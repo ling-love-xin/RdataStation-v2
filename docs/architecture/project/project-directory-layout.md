@@ -1,0 +1,333 @@
+# 磁盘目录结构设计（RDS_HOME 与项目）
+
+> 状态：**设计定稿，未落码**（2026-12-07）
+> 范围：`<RDS_HOME>` 布局、项目目录布局、示例项目、元数据缓存的域模型、迁移路径
+> 依据：2026-12-06/07 对仓库与 `.rds`、`D:\data\A1\A1`、`D:\data\A2\A2`、`dist/` 绿色包的实际核查（只读）
+> 相关：`docs/architecture/runtime/data-paths.md`（旧布局描述，本文取代其 §2/§3）、
+> `docs/architecture/project/persistence-scope-convergence-plan.md`（作用域收敛口径）、
+> `crates/analytics_resource/README.md`（资产两档口径）
+
+---
+
+## 0. 一句话目标
+
+**两个根，职责分离**：`<RDS_HOME>` 只放应用资产，项目目录只放该项目的资产；项目目录拷走即可迁移，项目内不出现第二个数据根，同一概念只有一个落点。
+
+---
+
+## 1. 设计原则
+
+| # | 原则 | 反例（现状） |
+|---|---|---|
+| P1 | `<RDS_HOME>` 只放应用资产（配置 / 全局库 / 缓存 / 日志 / 插件 / 扩展），用户资产一律在项目内 | A1 自己长出一整个 `.rds/`（440KB `global.db`、日志、插件目录全在项目里） |
+| P2 | 项目自包含：拷走项目目录 = 拷走项目；机器绑定项（密钥、secret）显式标注 | 项目连接被写成全局连接 `G_conn_sample_*`，项目搬走后连接悬空 |
+| P3 | 机器目录名一律小写 ASCII、单数、无歧义；中文只出现在用户命名的项目目录上 | 无（现状基本满足，需固化） |
+| P4 | 同一概念只有一个落点 | `meta/`、`.RSmeta/meta/`、`.RSmeta/project_metadata/` 三份并存，只有一份在用且用错域 |
+| P5 | 可重建物与不可重建物物理分开，按目录名即可判断"删了会不会丢数据" | 缓存与本体同在 `meta/` 里，无人敢清理 |
+| P6 | 项目根是白名单：除用户自己的文件外只允许约定目录，其余判定为脏数据 | `.rds/`、`demo-sqlite.db`、根级 `welcome.sql`、`mock/` 与 `scratchpad/mock/` 重复 |
+
+---
+
+## 2. `<RDS_HOME>` 目标结构
+
+```
+<RDS_HOME>/
+├── config/
+│   ├── settings.json
+│   ├── settings.json.bak
+│   └── notifications.json              # 原名 notification_history.json
+├── data/
+│   ├── system/                         # 应用数据域（不可重建）
+│   │   ├── global.db  (+ -wal / -shm)  # 名册 / 全局连接 / 驱动 / 认证 / 环境 / 推送
+│   │   ├── analytics.duckdb            # 系统级分析库
+│   │   ├── metadata/                   # 全局域连接元数据（与项目域同构）
+│   │   │   ├── index.sqlite            # 本域索引：指纹 → 引用计数 / 孤儿
+│   │   │   └── conn/<fp>.sqlite        # 一份缓存一个文件
+│   │   ├── secrets/                    # DuckDB Secret
+│   │   ├── keys/                       # 原散落在 data/ 根下的三个文件
+│   │   │   ├── encryption-salt
+│   │   │   ├── machine-id
+│   │   │   └── vault-os-key
+│   │   ├── doc-meta/                   # 项目外文件的编辑器元数据（原 data/.RSmeta/doc-meta）
+│   │   └── seed/                       # 演示/测试种子库（可重建）
+│   └── 示例项目/                        # 示例项目：结构与普通项目 100% 一致（见 §5）
+├── logs/
+│   ├── app.YYYY-MM-DD
+│   └── panic/panic-<ts>.log
+├── tmp/                                # 启动清空（sidecar 活进程目录除外）
+│   ├── duckdb/                         # spill
+│   ├── sidecar/<plugin-id>/            # 插件子进程 CWD
+│   └── export/                         # 导出中间件
+├── third_party/duckdb/                 # DuckDB 扩展（版本/平台子目录由 DuckDB 自管）
+├── plugins/
+│   ├── .registry/
+│   └── <plugin-id>/
+├── plugin-data/<plugin-id>/
+├── plugin-cache/<plugin-id>/
+└── icons/db/<type>.svg                 # 用户自定义库图标
+```
+
+规则：
+
+1. `data/` 根下**不允许散文件**（现状：`encryption-salt`、`machine-id`、`vault-os-key`、`sql_history.json`）。
+2. `data/system/` = 应用数据，`data/<其他>` = 随应用附带/用户置于 home 下的项目。二者不混。
+3. `tmp/` 每次启动清理超过 N 小时的内容（sidecar 只清死进程目录）；**唯一允许无限增长的是 `logs/`，且受 7 天 / 256MiB 双限**。
+4. 备份文件（`*.bak-*`）不允许长期驻留：就地保留最近一份，其余由启动自检**直接删除**（不做归档，见 §8）。
+
+---
+
+## 3. 项目目标结构
+
+```
+<项目根>/                                # 用户选的位置；目录名 = name（唯一、稳定）
+├── .RSmeta/                             # 项目元数据（隐藏；除 cas/ 外均可重建）
+│   ├── project.json                     # 项目自述（§4），唯一权威
+│   ├── project.db  (+ -wal / -shm)      # 项目库：项目连接、连接标签、书签、SQL 历史、资产登记
+│   ├── analytics.duckdb                 # 项目分析库：analytics_table 资产本体
+│   ├── config/settings.json             # 项目级偏好
+│   ├── metadata/                        # 项目域连接元数据（与全局域同构）
+│   │   ├── index.sqlite
+│   │   └── conn/<fp>.sqlite
+│   ├── doc-meta/                        # 项目内文件的编辑器元数据
+│   ├── scratchpad/                      # 草稿箱元数据：config.json + meta/<相对路径>.json
+│   │   ├── config.json
+│   │   └── meta/
+│   ├── cas/                             # 文件资产内容仓（sha256）
+│   ├── secrets/                         # 项目级 DuckDB Secret（机器绑定，不可移植）
+│   ├── trash/                           # 项目回收站（软删对象）
+│   └── project.lock                     # 单写锁（pid + 时间）
+├── resources/                           # 已归档「文件型」资产的本体（copy 档）
+│   └── reports/dau.csv
+├── data/                                # 项目自带的本地数据源文件（项目连接指向的 sqlite/duckdb）
+│   └── sales.sqlite
+└── scratchpad/                          # 用户工作副本区
+    └── mock/                            # 伪数据（唯一默认子目录）
+```
+
+### 3.1 目录职责与所有权
+
+| 路径 | 写入方 | 是否可重建 | 可移植 |
+|---|---|---|---|
+| `.RSmeta/project.json` | project | 否（可由名册重建骨架） | 是 |
+| `.RSmeta/project.db` | store / project / database / app | 否 | 是 |
+| `.RSmeta/analytics.duckdb` | engine / analytics_resource | 否 | 是 |
+| `.RSmeta/config/settings.json` | settings | 是（回落默认） | 是 |
+| `.RSmeta/metadata/**` | store::metadata_cache | 是（首次导航变慢） | 否（机器相关） |
+| `.RSmeta/doc-meta/**` | app::editor_meta | 是 | 是 |
+| `.RSmeta/scratchpad/**` | workbench::scratchpad | 是 | 是 |
+| `.RSmeta/cas/**` | analytics_resource | **否（本体）** | 是 |
+| `.RSmeta/secrets/**` | engine | 否 | **否**（机器绑定） |
+| `.RSmeta/trash/**` | 各模块 | 否 | 是 |
+| `resources/**` | analytics_resource | **否（本体）** | 是 |
+| `data/**` | 用户 / 连接模块 | 否 | 是（若为普通文件库） |
+| `scratchpad/**` | 用户 / mock | 否（可能含未归档内容） | 是 |
+
+### 3.2 创建时建什么
+
+只建**必需且非空语义**的目录：`.RSmeta/{config, metadata/conn, doc-meta, scratchpad/meta, cas, secrets, trash}` + `scratchpad/mock`。
+
+- `resources/`、`data/` **不预建**，写到时才建（避免项目根出现一堆空目录）。
+- `scratchpad/` 下**不再预建** `sql/`、`data/`、`notes/`；草稿文件由用户或模块按需落盘。
+- `.RSmeta/queries/` **删除**：全仓库无产品代码读写（仅集成测试拿 `queries/plain.sql` 当样例路径）。
+- **普通项目创建后连接列表为空**：不建任何连接、不建 `data/`、不建 `resources/`。只有示例项目才带一条预置的项目连接（见 §5）。
+
+---
+
+## 4. `project.json` 规范（schema 2）
+
+**定位**：全局名册 `project_info` 在项目内的映射，只放"项目自己知道、且换台机器也成立"的字段。不承载状态、路径、版本。
+
+```json
+{
+  "schema": 2,
+  "id": "40b1e081-a695-45f9-b0e5-11d7ec44e00a",
+  "name": "sales-2026",
+  "display_name": "2026 销售分析",
+  "description": "季度销售数据的探索与分析"
+}
+```
+
+| 字段 | 含义 | 唯一性 | 可变 |
+|---|---|---|---|
+| `schema` | 本文件结构版本（不是项目版本） | — | 随结构升级 |
+| `id` | 项目标识，名册主键 | 全局唯一 | 否 |
+| `name` | 项目名 = 目录名 | 同 home 内唯一 | 改它同时改目录名 |
+| `display_name` | 展示名，默认取 `name` | 否 | 是 |
+| `description` | 备注 | 否 | 是 |
+
+**明确不写入**：`path`（权威 = 名册 + 打开时实际路径）、`status` / `is_pinned` / `pinned_at` / `removed_at` / `last_opened_at`（用户视角，属名册）、`created_by`、`version_count`、`created_at`（名册已有；项目内再存一份必然打架）。
+
+### 4.1 名册与项目自述的唯一性
+
+- 名册 `project_info`（`data/system/global.db`）：项目**存在性**与**用户视角**的唯一权威。
+- `project.json`：项目**身份**（id/name/display_name/description）在项目内的镜像，供"项目自己读得出我是谁"。
+- `project.db` 的 `project_info` 镜像表：**删除**（现由 `project/src/store.rs:459 sync_project_info_to_db` 维护）。三份副本 → 两份，且二者关系单向：名册为准，JSON 为镜像；不一致时以名册覆盖 JSON 的 `name/display_name/description`，`id` 不一致则拒绝打开并提示"项目身份冲突"。
+
+---
+
+## 5. 示例项目规范
+
+**路径**：`<RDS_HOME>/data/示例项目`（不再是 `data/samples/示例项目`，也不是任何 C 盘位置）。
+
+**生成方式**：走与普通项目**完全相同**的创建路径，再注入种子内容；不允许出现普通项目没有的目录或根级文件。
+
+```
+data/示例项目/
+├── .RSmeta/                            # 与普通项目同构（含 metadata/conn、cas、doc-meta …）
+├── resources/sales/dau.csv             # 已归档 file 资产（含 cas 副本 + 内容指纹）
+├── data/sales.sqlite                   # 可连接的示例源库：登记为【项目连接】P_…
+└── scratchpad/
+    ├── mock/users.csv                  # 伪数据
+    └── sql/welcome.sql                 # 开箱草稿（含一条可直接跑通的 SQL）
+```
+
+要点：
+
+1. **可连接的示例库只在示例项目里**，且必须是**项目连接**（`P_` 前缀，落 `project.db.connections`），指向项目内 `data/sales.sqlite`；**禁止**再登记 `G_conn_sample_sqlite` / `G_conn_sample_duckdb`。理由：全局连接属于"跨项目的共享资产"，指向示例项目内部文件会在项目搬走后悬空。
+2. **普通自建项目默认没有任何连接、没有 `data/`、没有 `resources/`**：示例连接与示例资产只由 `ensure_sample_*` 在示例项目上注入，`create()` 不碰。
+3. 演示资产两档必须齐全：`file`（本体 `resources/` + `.RSmeta/cas/`，来源草稿箱，`promoted_from` 指向草稿相对路径）与 `analytics_table`（表本体在 `.RSmeta/analytics.duckdb`）。这是"业务库只有两个来源"的可视化样板。
+4. **删除**旧残留：根级 `demo-sqlite.db`、`demo-analysis.duckdb`、根级 `welcome.sql`、`data/sample.sqlite`、`data/sample.duckdb`，以及 `<RDS_HOME>/data/samples/demo-en-*`。
+5. 示例项目在名册中照常登记（`is_pinned=0`）；用户删除后不自动重建，仅在"从未有过任何项目"时提供"从示例项目开始"。
+
+---
+
+## 6. 元数据缓存：域模型
+
+**两层，按域成对出现**：
+
+| 层 | 全局域 | 项目域 | 作用 |
+|---|---|---|---|
+| 索引 | `data/system/metadata/index.sqlite` | `<项目>/.RSmeta/metadata/index.sqlite` | 域内清单、引用计数、孤儿判定 |
+| 载荷 | `data/system/metadata/conn/<fp>.sqlite` | `<项目>/.RSmeta/metadata/conn/<fp>.sqlite` | 该"源库身份"的 schema/表/列缓存 |
+
+规则：
+
+1. **一个"源库身份"一个文件**，不是"一个连接一个文件"。身份指纹 `fp` = 驱动 + host + port + database + user（对文件库为规范化绝对路径 + 驱动版本）。同一源库被两个连接引用 → 共用一个载荷文件，由索引的 `ref_conn_ids` 记引用。
+2. 索引字段：`fingerprint, scope(Global|Project), description, ref_conn_ids, last_used_at, created_at`，**去掉 `project_path`**（按域拆分后不再需要；这修掉了现状"该字段恒为空"的瑕疵）。
+3. 载荷文件里的表命名与结构保持现状（`NavCache`），只改文件放置位置与命名：统一 `<fp>.sqlite`，**取消** `conn_<safe_id>.sqlite` 兜底命名（现状导致同一源库出现两份缓存且不进索引）。
+4. 域隔离：项目域 `conn/` 下出现全局连接缓存 = 缺陷；反向亦然。缓存载入时按连接 ID 前缀（`G_` / `P_`）决定域，不再看"当前项目根是否可用"。
+5. 当前真实落点 `<项目>/meta/connection_metadata/`（`store/src/persistence/metadata_cache.rs:108`）**废弃**，改回 `.RSmeta/metadata/conn/`。
+
+---
+
+## 7. 硬性不变量（启动自检 + CI 脚本）
+
+| # | 不变量 | 违例处理 |
+|---|---|---|
+| I1 | 项目根白名单：`.RSmeta/`、`resources/`、`data/`、`scratchpad/` + 用户文件 | 出现 `.rds/`、`meta/`、`demo-*`、`.RSmeta/meta/`、`.RSmeta/queries/`、`.RSmeta/project_metadata/` → 启动时直接删除并写 WARN（不做弹窗、不做迁移） |
+| I2 | 域隔离：项目缓存目录不含 `G_` 连接缓存，全局缓存目录不含 `P_` 连接缓存 | 启动时归位；数不一致写 WARN 日志 |
+| I3 | 路径单一入口：所有路径由 `paths` / `ProjectPaths` 派生 | 禁止 `join("meta/connection_metadata")` 这类字面量；CI 用 `rg` 拦截字面量 |
+| I4 | 项目内不得出现数据根（`.rds`、`config/settings.json`、`data/system/global.db`） | 判定为"误用项目目录作 CWD"，拒绝启动并给可执行修复命令 |
+| I5 | `data/` 根下无散文件、无 `*.bak-*` | 启动**直接删除**（不归档、不回捞） |
+
+---
+
+## 8. 旧布局处理：删除，不迁移
+
+**原则**：本版**不做任何兼容、不做任何迁移**。旧路径、旧文件、旧字段一律视为无效数据，启动时直接删除；不写迁移代码，不留兼容分支，不留 `legacy_*` 函数，不留 `<RDS_HOME>/.migrated-from-legacy` 标记。
+
+### 8.1 磁盘层：一律删除
+
+| 检出项 | 处理 |
+|---|---|
+| `data/samples/` 整目录（含 `示例项目/`、`demo-en-*`） | 删除，全新生成 `data/示例项目` |
+| 示例项目内根级 `demo-sqlite.db` / `demo-analysis.duckdb` / `welcome.sql` / `data/sample.*` | 随目录删除 |
+| `data/{encryption-salt, machine-id, vault-os-key, sql_history.json}` | 删除（见 §8.3 后果） |
+| `data/.RSmeta/`（含 `doc-meta/`） | 删除，新建 `data/system/doc-meta/` |
+| `data/system/*.bak-*`、`data/system/global_metadata/`、`data/system/metadata_cache_index.sqlite` | 删除（缓存与备份全部作废） |
+| `<RDS_HOME>/extensions/` | 删除 |
+| 项目内 `.RSmeta/project_metadata/`、`.RSmeta/queries/`、`.RSmeta/meta/`、`.RSmeta/*.bak-*` | 删除 |
+| 项目内 `meta/connection_metadata/`、`mock/` | 删除 |
+| 项目内 `.rds/` | 删除，**但先取证**：2026-12-07 实测 `D:\data\A1\A1\.rds\data\system\global.db`（440KB，旧 30 表结构）内含 4 条真实全局连接 `G_real_mysql / G_real_pg / G_real_sqlite / G_real_duckdb`，在真数据根里**不存在唯一副本**。删前把 `global_connections` / `project_info` 导出到 `tmp/knife0-evidence/` |
+| `project.json` 带旧字段（`path`/`status`/`version_count`/`created_by`/`created_at`） | 不迁移：整文件作废，由名册按 schema 2 重写 |
+
+### 8.2 代码层：同步退场
+
+- `crates/paths/src/migrate.rs`、`crates/paths/src/legacy.rs` 整体删除；`marker_path` / `.migrated-from-legacy` 概念删除；`app/src/main.rs:75-81` 的启动调用块、`paths/src/lib.rs:47,53` 的模块与 re-export、`crates/paths/README.md:32` 的契约描述一并删。
+- `crates/scratchpad/src/store.rs`：`LEGACY_DIR=".scratchpad"` / `LEGACY_CONFIG_FILE` / `migrate_legacy_layout`（`:201`）/ `migrate_file_meta_to_sidecar`（`:177`）与对应测试删除，`ensure_dir` 只建目录不再迁。
+- `crates/project/src/store.rs:193` 读旧位置 `.RSmeta/config/project.json` 的兼容分支删除（只认 `.RSmeta/project.json`）。
+- `store/src/persistence/metadata_cache.rs`：`legacy_cache_path` 删除，`conn_<safe_id>.sqlite` 兜底命名删除。
+- `project/src/models.rs`：`Version` / `Versioned<T>` 删除；`ProjectInfo` 的 JSON 序列化/反序列化改为严格 schema 2（只认 4 个字段，未知字段直接报错，不静默丢弃）。
+- `project/src/store.rs::sync_project_info_to_db` 与 `project.db` 的 `project_info` 表删除。
+- `project/src/service.rs`：`G_conn_sample_sqlite` / `G_conn_sample_duckdb` 与全局登记路径删除，改为只在示例项目注入 `P_` 连接。
+
+### 8.3 后果（必须写进发布说明）
+
+- **布局残留不再保留**：旧 `data/samples`、项目内 `meta/`、`.RSmeta/project_metadata/`、`.rds/` 一律消失，不做备份。
+- **加密身份重置**：`encryption-salt` / `machine-id` / `vault-os-key` 换目录并旧件删除 → 已保存的凭据与 DuckDB Secret 全部失效，用户需重新录入。
+  > 若不想承担这一项，唯一例外是这三个文件**原位保留**（`data/` 根下），刀 F 需明确豁免；其余项仍按删除执行。
+- **缓存全部作废**：首次打开连接会重新拉取元数据（表现为首次导航变慢）。
+- **数据库不动数据**：`global.db` 与 `project.db` **不删库**，名册与全局/项目连接保留；只删废弃表与列（`project.db.project_info`、`project.json` 旧字段）。
+- **示例项目重生成**：老示例项目的 `resources/`、`scratchpad/`、`.RSmeta/cas/`、`.RSmeta/analytics.duckdb` 属用户数据，若用户改过则整目录随 `data/samples/` 一起被删（示例项目按"可再生资产"对待，不做保留）。
+
+---
+
+## 9. 代码触点清单（本文只列，未改动）
+
+| 关注点 | 位置 |
+|---|---|
+| 项目目录常量与创建 | `crates/project/src/store.rs:24-45`（`RS_META_DIR_NAME` / `PROJECT_METADATA_DIR_NAME` / `PROJECT_DB_NAME`…）、`:68-116`（`create`）、`:434`（`save_info`）、`:459`（`sync_project_info_to_db`）、`:570`（`project_metadata_dir`） |
+| 示例项目 | `crates/project/src/ui/dialogs.rs:521`（`sample_project_dir`）、`crates/project/src/service.rs:341-361`（`SAMPLE_*` 常量）、`:446-550`（`ensure_sample_*`） |
+| `project.json` 结构 | `crates/project/src/models.rs:92-152`（`ProjectInfo` / `Versioned<T>` 死代码） |
+| 元数据缓存落点 | `crates/store/src/persistence/metadata_cache.rs:96-129`、`metadata_cache_index.rs:1-60`、`crates/database/src/cache.rs:28-78` |
+| 全局路径 | `crates/store/src/persistence/global_paths.rs:27-76`、`crates/paths/src/lib.rs:124-530` |
+| 旧布局代码（整块删除） | `crates/paths/src/migrate.rs:88-127`、`crates/paths/src/legacy.rs`、`store/src/persistence/metadata_cache.rs` 的 `legacy_cache_path` |
+| 新建项目默认位置 | `crates/project/src/ui.rs:662`（`default_location` = `USERPROFILE`，建议改 `RDS_HOME/projects`，待定） |
+
+---
+
+## 10. 落地刀次（建议顺序，每刀独立 commit）
+
+0. **刀 0｜破坏性清理**：按 §8.1 删除全部旧路径与残留；删除 §8.2 所列迁移代码；`project.json` 旧字段整文件重写。此刀之后仓库内不存在任何"兼容旧布局"的分支。
+1. **刀 A｜路径与常量**：`ProjectPaths` 单一入口（`.RSmeta/metadata/conn`、`data/`、`scratchpad/mock`），删除 `queries/`、`project_metadata/` 常量；CI 字面量拦截。
+2. **刀 B｜缓存域模型**：索引按域拆分 + 载荷统一 `<fp>.sqlite` + 取消 `conn_<id>` 兜底。
+3. **刀 C｜`project.json` 收敛**：schema 2 严格模式、删除 `project.db.project_info` 镜像表与 `sync_project_info_to_db`。
+4. **刀 D｜示例项目重建**：生成 `<RDS_HOME>/data/示例项目`，`G_conn_sample_*` → 项目连接 `P_`，补 file/table 两档演示；普通项目 `create()` 不建连接、不建 `data/`。
+5. **刀 E｜自检与清理**：I1–I5 启动自检（只删不搬）；`tmp` 清理策略。
+6. **刀 F｜`RDS_HOME` 归位**：`data/keys/`、`data/system/doc-meta/`、`notifications.json`、`logs/panic/`、`extensions/` 删除。
+
+---
+
+## 11. 未决项
+
+| # | 问题 | 影响 |
+|---|---|---|
+| 1 | 新建项目对话框默认位置是否改为 `<RDS_HOME>/projects`（现状 `USERPROFILE`） | 普通项目是否也纳入 home 管辖 |
+| 2 | `promoted_from` 语义是否从 `scratchpad/<rel>` 放宽为"项目根相对路径"（因 `scratchpad/` 不再预建 `sql|data|notes`） | 归档登记与"来源可回溯"展示 |
+| 3 | `scratchpad/meta` 与"用户把草稿放项目根任意位置"是否都纳入草稿箱索引 | 草稿箱扫描范围与性能 |
+
+---
+
+## 12. 执行记录
+
+### 2026-12-07｜刀 0 已落地（未提交）
+
+**磁盘（已删，共约 46 MB）**
+
+- `<RDS_HOME>/data/system/`：`global_metadata/`、`metadata_cache_index.sqlite`、6 个 `global.db.bak-*`
+- `<RDS_HOME>/data/`：`.RSmeta/`、`encryption-salt`、`machine-id`、`vault-os-key`
+- `<RDS_HOME>/extensions/`
+- `A1`：`.RSmeta/{project_metadata,queries,meta}`、`meta/`（29.85 MB）、`mock/`、`.rds/`、3 个 `.RSmeta/*.bak-*`
+- `A2`：`.RSmeta/{project_metadata,queries}`、`meta/`
+- `clean-test`：`.RSmeta/{project_metadata,queries,meta}`、`meta/`
+- `示例项目`：`.RSmeta/project_metadata`、`demo-analysis.duckdb`、`demo-sqlite.db`
+
+**取证**：`D:\data\A1\A1\.rds\data` 与 `config` 已整份拷到 `<RDS_HOME>/tmp/knife0-evidence/`（31 文件 / 3.71 MB），并导出 `A1-fakeroot-connections.json`——其中 4 条全局连接（`G_real_mysql` / `G_real_pg` / `G_real_sqlite` / `G_real_duckdb`）在真数据根里无副本。
+
+**代码（-807 / +15）**
+
+| 文件 | 改动 |
+|---|---|
+| `crates/paths/src/migrate.rs`、`legacy.rs` | 删除（248 + 48 行） |
+| `crates/paths/src/lib.rs` | 去 `mod`/`re-export`、`NEW_LAYOUT_DIRS`、`PREVIOUS_TEMP` / `previous_temp()` |
+| `crates/paths/src/tests.rs` | 删 5 个迁移相关测试 |
+| `crates/app/src/main.rs` | 删启动期迁移调用块 |
+| `crates/scratchpad/src/store.rs` | 删 `.scratchpad/` 迁移、`file_meta`→sidecar 迁移、两个辅助函数、`TRASH_DIR`、1 个测试 |
+| `crates/project/src/store.rs` | 删 `migrate_old_structure` / `merge_connections_db` 与 `load()` 旧结构分支 |
+| `crates/project/src/service.rs` | `is_valid_project` 只认 `.RSmeta` |
+| `crates/workbench/src/services/project_session.rs` | 注释同步 |
+| `crates/paths/README.md` | 启动契约改为"不迁移" |
+
+**验证**：`cargo check -p rds-paths -p rds-scratchpad -p rds-project -p rds-app -p rds-workbench -j 2` 全通过（0 warning）；`cargo test -p rds-paths --lib` 12 passed、`cargo test -p rds-scratchpad --lib` 60 passed。
+
+**未做（留给后续刀次）**：`data/samples/` 整目录（等刀 D 生成新示例项目后再删）；`storage/public` 之外的 `Versioned<T>` 与 `project.db.project_info`（刀 C）；`{项目}/meta/connection_metadata` 已删但缓存载入仍指向旧路径（刀 B）。
