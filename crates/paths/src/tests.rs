@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use crate::{
     HomeOrigin, config_dir, data_dir, extensions_dir, home, home_origin, log_dir,
     plugin_cache_dir, plugin_data_dir, plugin_dir, plugin_registry_dir, plugins_dir,
-    sidecar_work_dir, temp_dir, validate_plugin_id,
+    projects_dir, sidecar_work_dir, temp_dir, validate_plugin_id,
 };
 
 /// 一个测试自己的临时目录（沿用其它 crate 的 `rds_*` 前缀约定）。
@@ -123,6 +123,7 @@ fn ensure_dirs_creates_every_derived_dir() {
         extensions_dir(),
         plugins_dir(),
         plugin_registry_dir(),
+        projects_dir(),
         home().join("plugin-data"),
         home().join("plugin-cache"),
         temp_dir().join("sidecar"),

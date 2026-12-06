@@ -146,7 +146,7 @@ fn run_layout_selfcheck() {
     let mut findings = paths::selfcheck::scan_home(&home);
 
     let mut project_roots: Vec<std::path::PathBuf> = Vec::new();
-    for base in [home.join("data"), home.join("projects")] {
+    for base in [home.join("data"), paths::projects_dir()] {
         let Ok(entries) = std::fs::read_dir(&base) else {
             continue;
         };

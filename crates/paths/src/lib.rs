@@ -8,6 +8,7 @@
 //! <RDS_HOME>/
 //! ├── config/settings.json        # 全局设置
 //! ├── data/                       # global.db / analytics.duckdb / 密钥库 / samples
+//! ├── projects/                   # 新建项目的默认父目录
 //! ├── logs/app.YYYY-MM-DD         # 日志（按天滚动）
 //! ├── tmp/                        # DuckDB spill / 联邦临时库 / 进程 scratch / sidecar 工作目录
 //! ├── extensions/                 # **DuckDB** 扩展（不是插件！）
@@ -129,6 +130,15 @@ pub fn config_dir() -> PathBuf {
 /// 全局数据目录：`<RDS_HOME>/data`（global.db / analytics.duckdb / 密钥库 / samples）。
 pub fn data_dir() -> PathBuf {
     home().join("data")
+}
+
+/// 项目默认父目录：`<RDS_HOME>/projects`（新建项目对话框的默认位置）。
+///
+/// 为什么放数据根下而不是用户主目录：这个软件以项目为入口，项目就是它的"文档"；
+/// 主目录根上堆一堆项目目录，既不好找也不好备份，还会和用户自己的文件夹混在一起。
+/// 用户在对话框里仍然可以改到任意位置——这里只决定**默认值**。
+pub fn projects_dir() -> PathBuf {
+    home().join("projects")
 }
 
 /// 日志目录：`<RDS_HOME>/logs`。
@@ -368,6 +378,7 @@ pub fn ensure_dirs() -> std::io::Result<()> {
         extensions_dir(),
         plugins_dir(),
         plugin_registry_dir(),
+        projects_dir(),
         home().join("plugin-data"),
         home().join("plugin-cache"),
         temp_dir().join("sidecar"),

@@ -1781,7 +1781,7 @@ fn create_dialog_inline_hint_updates_while_typing(cx: &mut TestAppContext) {
     );
     assert!(
         cx.debug_bounds("create-location-hint").is_none(),
-        "开框时位置是默认主目录，不该报红"
+        "开框时位置是默认值（数据根下 projects/），不该报红"
     );
 
     // 键入非法名（含路径分隔符）→ 名称提示应当立刻画出来。

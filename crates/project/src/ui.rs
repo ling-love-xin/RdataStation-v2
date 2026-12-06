@@ -663,11 +663,18 @@ impl ProjectInputs {
     }
 }
 
-/// 默认位置（用户主目录）。
+/// 新建项目的默认位置：`<RDS_HOME>/projects`。
+///
+/// 这个软件以项目为入口，项目就是它的"文档"——默认放在数据根下，用户找得到、也便于整体备份；
+/// 放主目录根（`USERPROFILE`）会和用户自己的文件夹混在一起，且换机迁移时最容易漏。
+/// 对话框里仍可改到任意位置，这里只决定**默认值**。
+///
+/// 这里顺手 `create_dir_all`：`location_hint` 判「位置不存在」就会红一行，而默认值本身
+/// 不该一开框就报错（`ensure_dirs` 正常路径已建过，这里只是兜住测试 / 半途启动的情况）。
 fn default_location() -> String {
-    std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .unwrap_or_else(|_| ".".to_string())
+    let dir = paths::projects_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    dir.to_string_lossy().into_owned()
 }
 
 // ==================== 子模块 ====================
