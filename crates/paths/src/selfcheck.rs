@@ -9,6 +9,7 @@
 //! 不需要窗口、不需要 store；放进 `paths` 才能被 app 在**任何库初始化之前**调用。
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use crate::project::{DATA_DIR_NAME, META_DIR_NAME, METADATA_DIR_NAME};
 
@@ -23,6 +24,8 @@ pub enum Rule {
     RootMisuse,
     /// I5 数据目录里散落文件 / 备份文件 / 该退场的目录。
     StrayData,
+    /// I6 `tmp/` 下长期没动过的残留（导出 / 构建 / 测试临时物）。
+    StaleTemp,
 }
 
 /// 命中项建议动作。
@@ -94,6 +97,11 @@ const RETIRED_META_DIRS: &[&str] = &["meta", "queries", "project_metadata"];
 const LEGACY_MARKER_FILE: &str = ".migrated-from-legacy";
 /// 数据根下允许以散文件形式存在的文件（§8.3 的唯一豁免：加密身份）。
 const DATA_ROOT_EXEMPT_FILES: &[&str] = &["encryption-salt", "machine-id", "vault-os-key"];
+/// `tmp/` 残留的判废阈值：超过这么多天没动过才算垃圾。
+///
+/// 定 7 天而不是"每次启动清空"：`tmp/` 里也有**正在用**的东西（导出中间文件、构建临时目录、
+/// 测试数据根），按年龄判比按"是不是本次会话创建"判更安全——运行中的进程会刷新 mtime。
+pub const TMP_MAX_AGE_DAYS: u64 = 7;
 
 /// 扫一个**项目根**（I1 / I2 的项目侧 / I4）。
 pub fn scan_project(root: &Path) -> Vec<Finding> {
@@ -173,12 +181,22 @@ pub fn scan_project(root: &Path) -> Vec<Finding> {
     }
 
     // I4：项目里出现数据根特征文件 = 把 `RDS_HOME` 当成项目打开了。
-    let settings = root.join("config").join("settings.json");
+    //
+    // 判定分两档：三条特征同时成立（`looks_like_data_root`）才是"这就是数据根"，落
+    // `RefuseStart`；单条命中只当可疑（用户可能把 `data/` 当备份拷进了项目），落 `Manual`。
+    // 只按单条就拒绝，会把人自己的项目判死——那是比"没报出来"更贵的错。
+    let data_root_signature = looks_like_data_root(root);
+    let misuse_action = if data_root_signature {
+        Action::RefuseStart
+    } else {
+        Action::Manual
+    };
+    let settings = root.join(SETTINGS_REL);
     if settings.is_file() {
         out.push(Finding {
             rule: Rule::RootMisuse,
             path: settings,
-            action: Action::RefuseStart,
+            action: misuse_action,
             detail: "项目里出现全局设置文件：多半是把数据根误当项目目录".to_string(),
             relocate_to: None,
         });
@@ -188,7 +206,7 @@ pub fn scan_project(root: &Path) -> Vec<Finding> {
         out.push(Finding {
             rule: Rule::RootMisuse,
             path: global_db,
-            action: Action::RefuseStart,
+            action: misuse_action,
             detail: "项目里出现全局系统库：多半是把数据根误当项目目录".to_string(),
             relocate_to: None,
         });
@@ -263,8 +281,61 @@ pub fn scan_home(home: &Path) -> Vec<Finding> {
         &mut out,
     );
 
+    // I6：`tmp/` 下超过阈值没动过的残留。
+    out.extend(scan_tmp_stale(
+        &home.join("tmp"),
+        SystemTime::now(),
+        Duration::from_secs(TMP_MAX_AGE_DAYS * 24 * 60 * 60),
+    ));
+
     out
 }
+
+/// 扫 `tmp` 下**超过 `max_age` 没动过**的条目（不递归、不看内容，只按 mtime 判）。
+///
+/// `now` 由调用方给：判定要能被测试钉住（`SystemTime` 不注入就只能靠"把文件时间改到过去"，
+/// 而 std 改不了 mtime）。生产侧传 `SystemTime::now()`。
+pub fn scan_tmp_stale(tmp: &Path, now: SystemTime, max_age: Duration) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(tmp) else {
+        return out;
+    };
+    let days = max_age.as_secs() / (24 * 60 * 60);
+    for entry in entries.flatten() {
+        let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
+            // 读不到 mtime 就不碰它：判不了年龄的东西一律当"可能还在用"。
+            continue;
+        };
+        if now.duration_since(modified).unwrap_or_default() < max_age {
+            continue;
+        }
+        out.push(Finding {
+            rule: Rule::StaleTemp,
+            path: entry.path(),
+            action: Action::Delete,
+            detail: format!("tmp 下超过 {days} 天没动过的残留（导出 / 构建 / 测试临时物）"),
+            relocate_to: None,
+        });
+    }
+    out
+}
+
+/// 这个目录是否**就是数据根**（而不是项目）——I4 的判据。
+///
+/// 三条同时成立才判：数据根的两个特征文件都在（`config/settings.json`、
+/// `data/system/global.db`）**且**没有 `.RSmeta`。
+///
+/// 为什么不是"命中任一特征就判"：用户完全可能把 `<RDS_HOME>/data` 整个当备份拷进项目里
+/// （于是项目里出现 `data/system/global.db`），单凭一条就把他的项目判死、拒绝打开，
+/// 代价远大于收益。加上"没有 `.RSmeta`"这条，真项目（一定有 `.RSmeta`）不可能被误杀。
+pub fn looks_like_data_root(dir: &Path) -> bool {
+    dir.join(SETTINGS_REL).is_file()
+        && dir.join(DATA_DIR_NAME).join("system").join("global.db").is_file()
+        && !dir.join(META_DIR_NAME).is_dir()
+}
+
+/// `config/settings.json` 相对数据根的子路径（判据与规则共用一处）。
+const SETTINGS_REL: &str = "config/settings.json";
 
 /// 扫某个目录（不递归）里的散文件，命中即记 I5；`exempt` 里的文件名跳过。
 fn collect_stray_files(dir: &Path, exempt: &[&str], out: &mut Vec<Finding>) {
@@ -438,11 +509,70 @@ mod tests {
         let root = temp_root("misuse");
         std::fs::create_dir_all(root.join("config")).unwrap();
         std::fs::write(root.join("config").join("settings.json"), "{}").unwrap();
+        std::fs::create_dir_all(root.join("data").join("system")).unwrap();
+        std::fs::write(root.join("data").join("system").join("global.db"), "sqlite").unwrap();
+
         let findings = scan_project(&root);
         let misuse: Vec<_> = findings.iter().filter(|f| f.rule == Rule::RootMisuse).collect();
-        assert_eq!(misuse.len(), 1);
-        assert_eq!(misuse[0].action, Action::RefuseStart);
+        assert_eq!(misuse.len(), 2, "{findings:?}");
+        assert!(
+            misuse.iter().all(|f| f.action == Action::RefuseStart),
+            "两条特征同时成立 = 这就是数据根，应拒绝当项目打开：{findings:?}"
+        );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 单条特征不算数据根：用户可能把 `RDS_HOME/data` 当备份拷进了项目，
+    /// 这种项目必须还能正常打开（只落 `Manual`）。
+    #[test]
+    fn a_single_data_root_trait_is_not_refused() {
+        let root = temp_root("misuse1");
+        std::fs::create_dir_all(root.join("data").join("system")).unwrap();
+        std::fs::write(root.join("data").join("system").join("global.db"), "sqlite").unwrap();
+        std::fs::write(root.join("README.md"), "用户文件").unwrap();
+
+        let findings = scan_project(&root);
+        let misuse: Vec<_> = findings.iter().filter(|f| f.rule == Rule::RootMisuse).collect();
+        assert_eq!(misuse.len(), 1, "{findings:?}");
+        assert_eq!(misuse[0].action, Action::Manual, "单条特征只报不动");
+
+        // 反例：有 `.RSmeta` 的真项目，即使同时有两份特征文件也不该被判成数据根。
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        std::fs::write(root.join("config").join("settings.json"), "{}").unwrap();
+        std::fs::create_dir_all(root.join(META_DIR_NAME)).unwrap();
+        assert!(!looks_like_data_root(&root), "有 .RSmeta 的是项目，不是数据根");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// tmp 残留：只有超过阈值没动过的才判废；刚动过的（可能还在用）不动。
+    #[test]
+    fn stale_tmp_is_reported_by_age() {
+        let home = temp_root("tmp");
+        let tmp = home.join("tmp");
+        std::fs::create_dir_all(tmp.join("old-export")).unwrap();
+        std::fs::write(tmp.join("old-export").join("part.parquet"), "x").unwrap();
+        std::fs::create_dir_all(tmp.join("fresh")).unwrap();
+        std::fs::write(tmp.join("fresh").join("holding.lock"), "x").unwrap();
+
+        let max_age = Duration::from_secs(TMP_MAX_AGE_DAYS * 24 * 60 * 60);
+        // 「现在」= 阈值内：两条都不该判废。
+        let fresh = scan_tmp_stale(&tmp, SystemTime::now(), max_age);
+        assert!(fresh.is_empty(), "刚创建的 tmp 不该被判废：{fresh:?}");
+
+        // 「现在」= 阈值之后：两条都该判废（都用同一个投影时间，与真实时钟无关）。
+        let later = SystemTime::now() + max_age + Duration::from_secs(60);
+        let stale = scan_tmp_stale(&tmp, later, max_age);
+        assert_eq!(stale.len(), 2, "{stale:?}");
+        assert!(stale.iter().all(|f| f.action == Action::Delete));
+        assert!(stale.iter().all(|f| f.rule == Rule::StaleTemp));
+
+        // 数据根扫描把这条规则接上了（`tmp/` 存在才算）。
+        let home_findings = scan_home(&home);
+        assert!(
+            !home_findings.iter().any(|f| f.rule == Rule::StaleTemp),
+            "真实时钟下刚建的 tmp 不该命中"
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// 数据根：散文件删除（加密身份三件豁免），`samples/` 与 `extensions/` 命中。

@@ -217,8 +217,9 @@ data/示例项目/
 | I1 | 项目根白名单：`.RSmeta/`、`resources/`、`data/`、`scratchpad/` + 用户文件 | 出现 `.rds/`、`meta/`、`demo-*`、`.RSmeta/meta/`、`.RSmeta/queries/`、`.RSmeta/project_metadata/` → 启动时直接删除并写 WARN（不做弹窗、不做迁移） |
 | I2 | 域隔离：项目缓存目录不含 `G_` 连接缓存，全局缓存目录不含 `P_` 连接缓存 | 启动时归位；数不一致写 WARN 日志 |
 | I3 | 路径单一入口：所有路径由 `paths` / `ProjectPaths` 派生 | 禁止 `join("meta/connection_metadata")` 这类字面量；CI 用 `rg` 拦截字面量 |
-| I4 | 项目内不得出现数据根（`.rds`、`config/settings.json`、`data/system/global.db`） | 判定为"误用项目目录作 CWD"，拒绝启动并给可执行修复命令 |
+| I4 | 项目内不得出现数据根（`.rds`、`config/settings.json`、`data/system/global.db`） | 三条特征同时成立（且无 `.RSmeta`）→ 判定为"把数据根当项目"，**拒绝把它当项目接管**（退回欢迎页）并打 ERROR + 修复命令；**不拒绝应用启动**（把用户锁在门外解决不了问题）。只命中单条 → 落"需人工处理"，只报不动（用户可能把 `data/` 当备份拷进了项目，不能因此判死他的项目） |
 | I5 | `data/` 根下无散文件、无 `*.bak-*` | 启动**直接删除**（不归档、不回捞） |
+| I6 | `tmp/` 下无超期残留（导出中间物、构建临时目录、测试数据根） | 超过 `TMP_MAX_AGE_DAYS=7` 天没动过 → fix 档直接删除（按 mtime 判；读不到 mtime 的一律不碰） |
 
 ---
 
@@ -626,3 +627,37 @@ panic 归位、档位解析）；`cargo test -p rds-ui-guard` 9 passed（新增 
 
 用例把数据根钉到 `temp_dir()/rds_seed_e2e_<pid>`（`paths::pin_root`）再建项目：开发机上常带 `RDS_HOME`，
 不钉会往用户的真实 `<RDS_HOME>/data/示例项目` 上写。
+
+### 2026-12-07｜刀 E 二期收口：I6 tmp 残留 + I4 拒绝档真正接线
+
+刀 E 二期此前只差两件：`tmp/` 没人管、I4 的 `RefuseStart` 只打日志不拦任何东西。两件都在此收口。
+
+**I6：`tmp/` 残留按年龄判废**
+
+| 点 | 内容 |
+|---|---|
+| 判据 | `paths::selfcheck::scan_tmp_stale(tmp, now, max_age)`：只看 `tmp/` 第一层条目的 mtime，不递归、不看内容、读不到 mtime 的一律不碰（判不了年龄的东西当"可能还在用"） |
+| 阈值 | `TMP_MAX_AGE_DAYS = 7`。不选"每次启动清空"：`tmp/` 里也有正在用的东西（导出中间文件、构建临时目录、测试数据根），按年龄比按"是否本次会话创建"安全 |
+| 动作 | `Action::Delete`，因此只有 `RDS_LAYOUT_SELFCHECK=fix` 才真删，清单照旧落 `logs/selfcheck/deleted-<时间戳>.log` |
+| 可测性 | `now` 由调用方注入（std 改不了 mtime，只能投影时间），`scan_home` 内部传 `SystemTime::now()` |
+
+**I4：从"只会打日志"变成"真的不接管"**
+
+原状：`scan_project` 产出 `RefuseStart`，`apply()` 把它丢进 `untouched`，日志写"将拒绝启动"，
+**没有任何代码拒绝任何东西**。真漏洞是 `workbench/src/services/project_session.rs::from_env`：
+它只判 `is_dir()`，`RDS_PROJECT_PATH` 指到 `<RDS_HOME>` 时会把数据根当项目接管（在数据根上建项目锁）。
+
+| 落点 | 改动 |
+|---|---|
+| `paths::selfcheck::looks_like_data_root(dir)`（新增） | 判据：`config/settings.json` **且** `data/system/global.db` **且** **没有** `.RSmeta`。三条同时成立才判——用户可能把 `RDS_HOME/data` 当备份拷进项目里，单条就拒绝会把他自己的项目判死 |
+| `selfcheck::scan_project` 的 I4 | 用同一判据分两档：三条成立 → `RefuseStart`；单条命中 → `Manual`（只报不动） |
+| `workbench::project_session::from_env` | 三道门：目录存在 → 不是数据根 → `is_valid_project`（有 `.RSmeta`）。数据根命中时打 ERROR + 修复命令（删掉该环境变量 / 改指具体项目）并返回 `None` |
+| `project::service::open` | 数据根命中时直接给一句人能看懂的话（"这是数据根（RDS_HOME），不是项目目录"，并指出 `<RDS_HOME>/projects`），不再只落到"缺少 .RSmeta" |
+| `app::run_layout_selfcheck` | 逐条打 `[自检·拒绝]` ERROR + 汇总（`共 N 项数据根误用，已拒绝接管（应用仍可正常启动）`），dry-run / fix 两档都打 |
+
+**口径**：I4 的"拒绝启动"落成**"拒绝把它当项目接管、退回欢迎页"**，不是"进程退出"。
+理由：能进欢迎页，用户就能自己挑正确的项目；把整个应用拒绝在外，只会让人以为软件坏了。
+
+**验证**：`cargo test -p rds-paths --lib` 27 passed（新增 `a_single_data_root_trait_is_not_refused`、
+`stale_tmp_is_reported_by_age`，`root_misuse_is_refused` 补成"三特征齐 + 两条都 `RefuseStart`"）；
+`cargo test -p rds-project -p rds-ui-guard` 74 + 18 passed；`cargo check -p rds-paths -p rds-project -p rds-workbench` Finished。

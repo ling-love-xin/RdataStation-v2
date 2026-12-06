@@ -173,6 +173,30 @@ fn run_layout_selfcheck() {
         return;
     }
 
+    // I4 的拒绝档：这里只负责把"这个目录不能被当项目打开"喊出来（真正拦截在
+    // `workbench::project_session` 与 `project::service::open`），且**不阻断应用启动**。
+    let mut refusals = 0usize;
+    for finding in findings
+        .iter()
+        .filter(|f| f.action == paths::selfcheck::Action::RefuseStart)
+    {
+        refusals += 1;
+        engine::logging::startup::record(
+            tracing::Level::ERROR,
+            format!(
+                "[自检·拒绝] {} —— 该目录不会被当项目打开；修复：别把数据根当项目路径（清掉 RDS_PROJECT_PATH / 从名册里移除该条目），真正的项目应在 {} 下",
+                finding.describe(),
+                paths::projects_dir().display()
+            ),
+        );
+    }
+    if refusals > 0 {
+        engine::logging::startup::record(
+            tracing::Level::ERROR,
+            format!("[自检·拒绝] 共 {refusals} 项数据根误用，已拒绝接管（应用仍可正常启动）"),
+        );
+    }
+
     if mode == paths::selfcheck_fix::Mode::DryRun {
         engine::logging::startup::record(
             tracing::Level::WARN,

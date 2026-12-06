@@ -34,18 +34,38 @@ pub fn resolve(cx: &App) -> Option<OpenProject> {
 }
 
 /// 1. 环境变量 `RDS_PROJECT_PATH`。
+///
+/// 三道门（缺一条都会把数据根当项目接管，后果是"项目锁建在数据根上 + 分析库指错"）：
+/// 目录存在 → 不是数据根（I4）→ 是有效项目（有 `.RSmeta`）。
 fn from_env() -> Option<OpenProject> {
     let raw = std::env::var_os("RDS_PROJECT_PATH")?;
     let path = PathBuf::from(raw);
-    if path.is_dir() {
-        Some(OpenProject::from_root(path))
-    } else {
+    if !path.is_dir() {
         tracing::warn!(
             "[ProjectSession] RDS_PROJECT_PATH 不是有效目录: {}",
             path.display()
         );
-        None
+        return None;
     }
+    // I4 拒绝档：数据根不是项目。这里**拒绝接管**（退回欢迎页），但**不拒绝应用启动**——
+    // 把用户锁在程序外面解决不了任何问题，能进欢迎页就能自己挑正确的项目。
+    if paths::selfcheck::looks_like_data_root(&path) {
+        tracing::error!(
+            "[ProjectSession] RDS_PROJECT_PATH 指向数据根（RDS_HOME），不是项目目录：{}；\
+             修复：删掉该环境变量，或改指具体项目目录（例如 <RDS_HOME>\\projects\\<项目名>），重启应用",
+            path.display()
+        );
+        return None;
+    }
+    if !project::service::is_valid_project(&path) {
+        tracing::warn!(
+            "[ProjectSession] RDS_PROJECT_PATH 指向的目录结构不完整（缺 {}）：{}",
+            paths::project::META_DIR_NAME,
+            path.display()
+        );
+        return None;
+    }
+    Some(OpenProject::from_root(path))
 }
 
 /// 2. 全局系统库最近打开项目（取前 5 条中**仍是有效项目**的第一条）。

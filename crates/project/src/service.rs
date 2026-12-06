@@ -525,6 +525,15 @@ pub fn open(root: &Path) -> Result<OpenOutcome, String> {
     if !root.is_dir() {
         return Err(format!("项目路径不存在: {}", root.display()));
     }
+    // I4：数据根不是项目。先给一句能看懂的话，再落到"结构不完整"的通用错误上——
+    // 这两条永远同时成立（数据根没有 `.RSmeta`），但报错信息的好坏差很多。
+    if paths::selfcheck::looks_like_data_root(root) {
+        return Err(format!(
+            "这个目录是数据根（RDS_HOME），不是项目目录：{}\n请选择 {} 下的具体项目",
+            root.display(),
+            paths::projects_dir().display()
+        ));
+    }
     if !is_valid_project(root) {
         return Err(format!(
             "项目结构不完整（缺少 {}）: {}",
