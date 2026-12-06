@@ -1965,7 +1965,14 @@ SQL 里 `FOR UPDATE` 这类写法**可能**与后文的 `END` 误配。这是设
 | `format_on_save` | 保存链在 workbench 文档命令口，格式化要插在写盘之前 | 用户已定"先不接" |
 | `editor.default_tab_size` / `default_hard_tabs` / `default_line_ending` / `default_encoding` | consumer 仍指旧路径，`SettingsService::editor_defaults` 零调用 | 需先裁"语言档案优先还是设置优先" |
 | `editor.inline_completion` | 刻意置灰 | 未排期 |
-| P3 余项 | `editor.*` 约 7 项、`result_panel.*` 7 项、`sql_analysis.*` 1 项 consumer 文本仍指旧 `crates/editor/src/...` | 纯文本订正，可一把扫完 |
 
 已闭合：`editor.env_timeout_ms`（`64a58ef4`，2026-12-06）——不再是写死常量，设置改完下一次执行即用。
 `editor.show_line_numbers`（`4af2ae98`）、折叠态落盘（`0d471b2a`）同步销号。
+P3 余项 consumer 文本（`01fe06f9`）——38 条路径 + 71 条 `path::symbol` 全量核对，0 缺失。
+
+### 19.12 分支卫生之后顺手补的两刀（2026-12-06）
+
+| 提交 | 刀 | 改了什么 | 验证 |
+| --- | --- | --- | --- |
+| `05ca60e8` | 布局锁定真正落 Dock | 2026-10 排查"分割线不能拖动"时把 render 里 `Settings → Shared → DockArea::set_locked` 整块注释了，锁按钮与设置项此后只改图标/存档。核实 `set_locked` 同值早退、文档写明 "Resizing stays available"，注释掉它不是解药。改为值变了才落，并记 `applied_layout_locked`（放 `WorkbenchView` 私有字段，不进 `Shared` 白名单） | `layout_lock_sync.rs` 1 条（两帧同步）+ `ui_contract.rs` 契约 16（守住那行别再被注释）；10 + 1 绿 |
+| `01fe06f9` | P3 consumer 全量订正 | 路径存在 + 符号在该文件两条口径扫 entries：`grid.rs` → `grid/{header,cell,status}.rs`、`view.rs` → `view/{render,workspace,actions}.rs`、`insight/src/view/set.rs` → `workspace/view/set.rs`、`duckdb_host.rs` 不存在的整条改真实链、`render_grid`/`insight_full_confirm_requested` 旧符号改现名（连带 `grid/delegate.rs` 注释） | 复核脚本 0 缺失 / 0 问题；`cargo test -p rds-settings --lib` 61 绿 |
