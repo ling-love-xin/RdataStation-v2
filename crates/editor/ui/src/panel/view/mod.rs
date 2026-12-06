@@ -33,7 +33,7 @@ use gpui_kit::*;
 
 use crate::body::{edit_commands, EditorBody, Refusal, Route, TextAction, ViewAction, BodyEvent};
 use crate::chrome::{
-    template_picker, toolbar, toolbar_customize, toolbar_right, DialectChoice, TemplateRow,
+    template_picker, toolbar, toolbar_customize, DialectChoice, TemplateRow,
 };
 use crate::commands;
 use crate::panel::{dispatch, EditorPanel};
@@ -85,6 +85,9 @@ mod restore;
 /// 主文件再次触到 1200 行硬拦，同一条责任线整块迁出
 mod doc_format;
 
+/// 工具栏「换连接」出口（`session.bind`）——主文件贴 1200 行硬线后整块迁出
+mod executor;
+
 /// 命令附带的参数：多数命令只靠 `tag` 就够，少数需要"这次针对谁"
 ///
 /// 为什么不塞进 `tag`：`tag` 是 `&'static str`（工具栏格与键位表共用同一份字面串），
@@ -107,6 +110,11 @@ pub enum HostCommandArgs {
     /// 只带目标档，不带"从哪来"：执行器当前档在宿主手里（`ChannelSwitch`），ui 的
     /// `SessionView.channel` 只是回写过的快照，拿它做前置条件会读到过期值。
     Channel(editor_model::channel::ExecChannel),
+    /// 工具栏连接下拉点了一条（`session.bind`）：宿主把这份文档改绑到该连接
+    ///
+    /// 只带连接 id：绑定是宿主的事实（执行目标 / 便携层 `DocMeta.binding` / 补全目录 /
+    /// 事务态都要跟着换），ui 改自己的 `SessionView` 只会让工具栏显示新连接、执行器还在旧库上跑。
+    Connection(String),
 }
 
 /// 交给宿主的命令：标签 + 面板此刻的执行素材
@@ -975,24 +983,6 @@ impl EditorView {
     /// 自定义工具栏：`···` 按钮 + 设置面板（行投影与挂事件见 `chrome::toolbar_customize`）
     fn render_toolbar_customize(&self, cx: &mut Context<Self>) -> AnyElement {
         toolbar_customize::render(cx.entity())
-    }
-
-    /// 本帧右对齐簇（通道 / 连接 / 只读开关的文案与按下态）
-    ///
-    /// 三格的事实来源全是会话绑定与锁快照：本层不查连接池、不问存储。
-    /// `···` 不在这里——它是视图偏好入口，渲染上固定在最右、不随簇移动。
-    pub fn right_cluster(&self) -> toolbar_right::RightCluster {
-        let session = self.panel.session();
-        toolbar_right::build(
-            session.exec(),
-            // 没有执行器时不提通道（"在哪跑"要有执行器才有意义）
-            session.backend().map(|_| session.channel()),
-            session.schema(),
-            // 整个锁快照：按下态 = 任一维锁着（用户裁决：锁的开关状态就是"能不能编辑"）
-            self.panel.lock(),
-            // 下拉可选项：可用性由宿主（services 的 `menu_items`）判定后推进来
-            session.channel_options().to_vec(),
-        )
     }
 
     /// 一格工具栏按钮（点击与键位层走同一条 `handle`：就地能力不被宿主挡在前面）

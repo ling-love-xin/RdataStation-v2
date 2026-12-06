@@ -13,6 +13,8 @@ use editor_model::channel::ExecChannel;
 use editor_model::readonly::ReadOnly;
 use editor_model::session::ExecTarget;
 
+use crate::chrome::executor_picker::{self, Candidate, PickerModel};
+
 /// 通道下拉的一项（宿主推来的展示态）
 ///
 /// 为什么带 `label` 而不是让 ui 自己 `channel.label()`：services 的 `menu_items` 会把
@@ -59,6 +61,8 @@ pub struct RightCluster {
     /// 锁按钮能不能点：只有"全部放行"或"仅 user 一维"时可点；
     /// 项目 / 过大 / 查看态 / 连接任一维锁着时点它不会解锁，按钮置灰
     lock_clickable: bool,
+    /// 连接下拉的候选（宿主推来；`None` = 没推，连接格退回纯显示）
+    executor: Option<PickerModel>,
 }
 
 impl RightCluster {
@@ -78,6 +82,28 @@ impl RightCluster {
 
     pub fn connection(&self) -> Option<&Slot> {
         self.connection.as_ref()
+    }
+
+    /// 连接下拉的候选（`None` = 宿主没推，连接格只显示）
+    pub fn executor(&self) -> Option<&PickerModel> {
+        self.executor.as_ref()
+    }
+
+    /// 连接格现在能不能点开：要有一条**可切换**的候选
+    /// （全是置灰项，或只剩当前这一条时，点了也没有可落地的选项）
+    pub fn connection_switchable(&self) -> bool {
+        self.executor
+            .as_ref()
+            .map(|model| model.rows().iter().any(|row| row.available && !row.bound))
+            .unwrap_or(false)
+    }
+
+    /// 带上连接候选（宿主推来；与 [`build`] 分开是为了老调用点不用多传一个空 vec）
+    ///
+    /// `bound_key` 是当前绑定的比较键：有连接 id 传 id，没有就传 `ExecTarget::label()`。
+    pub fn with_executor(mut self, candidates: &[Candidate], bound_key: Option<&str>) -> Self {
+        self.executor = Some(executor_picker::build(candidates, bound_key));
+        self
     }
 
     /// 锁的按下态（用户手动只读这一维）
@@ -158,5 +184,6 @@ pub fn build(
         connection: connection_slot,
         lock,
         lock_clickable,
+        executor: None,
     }
 }

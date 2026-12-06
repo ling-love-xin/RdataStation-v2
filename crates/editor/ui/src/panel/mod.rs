@@ -36,6 +36,7 @@ use editor_model::session::{BackendKind, ExecTarget};
 use editor_model::spec::mode::Mode;
 use editor_model::toolbar::{MoveDir, ToolbarItemId, ToolbarLayout};
 
+use crate::chrome::executor_picker::Candidate as ExecCandidate;
 use crate::chrome::toolbar_right::ChannelOption;
 
 /// 文档元数据的只读快照（权威在 `DocumentStore`，面板只用来显示标题与脏点）
@@ -177,6 +178,11 @@ pub struct SessionView {
     /// 真相在宿主（`ConnectionPort::in_transaction`），本层只存最近一次回读的结果；
     /// 事务开 / 提交由宿主在动作成功后回写（`EditorView::set_in_transaction`）。
     in_transaction: bool,
+    /// 连接下拉的候选（宿主按可见连接推来；空 = 工具栏连接格只显示、不可切）
+    ///
+    /// 与 `channel_options` 同一条口径：**可用性与清单都是宿主的事实**（连接池 / 运行时状态），
+    /// ui 不查连接、不猜哪条在线，只把宿主给的表摆出来。
+    executor_candidates: Vec<ExecCandidate>,
 }
 
 impl SessionView {
@@ -190,6 +196,7 @@ impl SessionView {
             schema: None,
             connection_dialect: None,
             in_transaction: false,
+            executor_candidates: Vec::new(),
         }
     }
 
@@ -204,6 +211,7 @@ impl SessionView {
             schema: None,
             connection_dialect: None,
             in_transaction: false,
+            executor_candidates: Vec::new(),
         }
     }
 
@@ -228,6 +236,12 @@ impl SessionView {
     /// 带上通道下拉的可选项（宿主推来；空 = 工具栏通道格只显示）
     pub fn with_channel_options(mut self, options: Vec<ChannelOption>) -> Self {
         self.channel_options = options;
+        self
+    }
+
+    /// 带上连接下拉的候选（宿主推来；空 = 工具栏连接格只显示）
+    pub fn with_executor_candidates(mut self, candidates: Vec<ExecCandidate>) -> Self {
+        self.executor_candidates = candidates;
         self
     }
 
@@ -267,6 +281,11 @@ impl SessionView {
     /// 通道下拉的可选项（宿主推来；空 = 只显示）
     pub fn channel_options(&self) -> &[ChannelOption] {
         &self.channel_options
+    }
+
+    /// 连接下拉的候选（宿主推来；空 = 连接格只显示）
+    pub fn executor_candidates(&self) -> &[ExecCandidate] {
+        &self.executor_candidates
     }
 
     pub fn schema(&self) -> Option<&str> {

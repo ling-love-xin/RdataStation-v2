@@ -61,8 +61,28 @@ fn picker_reports_empty_and_unavailable_states() {
 }
 
 #[test]
-fn picker_truncates_to_max_rows() {
-    let many: Vec<Candidate> = (0..(MAX_ROWS + 3))
+fn picker_marks_bound_by_stable_id_even_if_the_label_changed() {
+    // 连接候选的身份是 id：用户给连接改名后，勾选不该跟着丢
+    let candidates = vec![
+        Candidate::for_connection("conn-1", "销售库（改名后）", true),
+        Candidate::for_connection("conn-2", "供应库", true),
+    ];
+    let model = executor_picker::build(&candidates, Some("conn-1"));
+    assert_eq!(
+        model.bound().map(|row| row.label.as_str()),
+        Some("销售库（改名后）"),
+        "按 id 认绑定，label 只是给人看的"
+    );
+    assert_eq!(model.rows()[0].id.as_deref(), Some("conn-1"));
+    assert_eq!(
+        model.first_selectable().and_then(|row| row.id.as_deref()),
+        Some("conn-2"),
+        "默认落点是另一条可用连接"
+    );
+}
+
+#[test]
+fn picker_truncates_to_max_rows() {    let many: Vec<Candidate> = (0..(MAX_ROWS + 3))
         .map(|i| cand(BackendKind::Connection, &format!("conn-{i}"), true))
         .collect();
     let model = executor_picker::build(&many, None);

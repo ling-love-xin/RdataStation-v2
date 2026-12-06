@@ -25,7 +25,9 @@ use editor_model::command::SpecView;
 use editor_model::contract::svc::{ConnectionPort, MetaPort, MetadataPort, TableInfo};
 use editor_model::ids::{ConnRef, DocumentId, LangId};
 use editor_model::limits::FileTier;
-use editor_model::meta::types::{CursorSpot, FoldSpan, Selection};
+use editor_model::meta::types::{
+    BindingIntent, ConnFingerprint, CursorSpot, FoldSpan, Pinned, Selection,
+};
 use editor_model::recovery::SavedDoc;
 use editor_model::result::{Placement, ResultKind};
 
@@ -150,6 +152,11 @@ struct Entry {
     /// 读它的是「全部运行」建排程器那一步（`BatchPolicy::from_stop_on_failure`）。
     /// 不落盘：这是会话内的执行策略，先给出口，持久化另属设置项（未做）。
     stop_on_error: RefCell<HashMap<DocumentId, bool>>,
+    /// 结果区两条 I/O 口（与网关同一份）：换绑要重装跳转落点，而落点插座在网关字段上
+    result_io: Rc<RefCell<Option<ResultIoSlots>>>,
+    /// 自身的弱引用（构造后由网关回填；`session.bind` 重装 SQL 供给层要造
+    /// `completion_source` / `jump_sink` 这两个以 `Weak<Entry>` 为根的闭包）
+    weak_self: RefCell<Weak<Entry>>,
 }
 
 /// 接缝的实现：适配器 + 文档 → 面板实体对照表。
@@ -271,6 +278,7 @@ impl AppEditorGateway {
         let diag_ports: Rc<RefCell<Option<DiagPorts>>> = Rc::new(RefCell::new(None));
         let channel_switch: Rc<RefCell<Option<ChannelSwitch>>> = Rc::new(RefCell::new(None));
         let catalogs: Rc<RefCell<CatalogCache>> = Rc::new(RefCell::new(CatalogCache::new()));
+        let result_io: Rc<RefCell<Option<ResultIoSlots>>> = Rc::new(RefCell::new(None));
         let entry = Rc::new(Entry {
             adapter: Rc::clone(&adapter),
             views: Rc::clone(&views),
@@ -288,7 +296,12 @@ impl AppEditorGateway {
             channel_switch: Rc::clone(&channel_switch),
             inflight: RefCell::new(HashMap::new()),
             stop_on_error: RefCell::new(HashMap::new()),
+            result_io: Rc::clone(&result_io),
+            weak_self: RefCell::new(Weak::new()),
         });
+        // 回填自引用：命令出口跑在 `Entry` 自己的方法里，拿不到外层的 `Rc`，
+        // 只有弱引用够用（供给层闭包要它才能回读目录）
+        *entry.weak_self.borrow_mut() = Rc::downgrade(&entry);
         Rc::new(Self {
             adapter,
             views,
@@ -308,7 +321,7 @@ impl AppEditorGateway {
             diag_ports,
             catalogs,
             diag_fingerprint: RefCell::new(None),
-            result_io: Rc::new(RefCell::new(None)),
+            result_io,
             channel_switch,
             project_id: RefCell::new(String::new()),
         })
@@ -1089,7 +1102,9 @@ impl AppEditorGateway {
                     &bind,
                     diag_ports.borrow().as_ref(),
                     channels.borrow().as_ref(),
-                ));
+                ))
+                // 连接下拉候选：切模式不换连接，但下拉不能因此消失
+                .with_executor_candidates(executor_candidates_for(diag_ports.borrow().as_ref()));
             view.update(cx, |view, view_cx| {
                 view.bind_session(session, view_cx);
                 if let Some(label) = missing {
@@ -1482,6 +1497,8 @@ impl AppEditorGateway {
             self.diag_ports.borrow().as_ref(),
             self.channel_switch.borrow().as_ref(),
         );
+        // 连接下拉候选：清单与在线态都来自连接端口（渲染路径只读内存快照）
+        let executor_candidates = executor_candidates_for(self.diag_ports.borrow().as_ref());
         let panel = EditorPanel::new(
             id.clone(),
             SpecView::new(spec.shape(), spec.lang()).with_profile(Some(profile)),
@@ -1502,7 +1519,9 @@ impl AppEditorGateway {
                 .with_in_transaction(in_transaction)
                 // 工具栏通道格的当前档 + 下拉可选项（宿主判定，ui 只摆）
                 .with_channel(channel)
-                .with_channel_options(channel_options),
+                .with_channel_options(channel_options)
+                // 工具栏连接格的下拉候选（同样由宿主推：ui 不查连接池）
+                .with_executor_candidates(executor_candidates),
         )
         .with_mode(mode);
         let body = text.unwrap_or_default();
@@ -1724,6 +1743,31 @@ fn session_view(
 /// 执行器当前的档（没有开关 = 老装配，按源库报）
 fn current_channel(switch: Option<&ChannelSwitch>) -> ExecChannel {
     switch.map(ChannelSwitch::get).unwrap_or(ExecChannel::Source)
+}
+
+/// 工具栏连接下拉的候选（宿主判定：清单来自 `ConnectionPort::list`，可用性 = 当前已连接）
+///
+/// 行的身份是连接 id（`Candidate::for_connection` 的稳定键），显示名取用户给的名字
+/// （空名退回 id）——勾选按 id 比，所以改名不会丢勾选，也不要求文案与 `ExecTarget::label()`
+/// 逐字一致（那是执行侧的短标签，这里是给人挑的一份清单）。
+/// 没有端口（老装配 / 测试）时返回空表：连接格退回"只显示"，不假装有可选项。
+fn executor_candidates_for(ports: Option<&DiagPorts>) -> Vec<editor_ui::chrome::ExecCandidate> {
+    let Some(ports) = ports else {
+        return Vec::new();
+    };
+    ports
+        .connection
+        .list()
+        .into_iter()
+        .map(|info| {
+            let label = if info.name.trim().is_empty() {
+                info.id.clone()
+            } else {
+                info.name.clone()
+            };
+            editor_ui::chrome::ExecCandidate::for_connection(info.id, label, info.connected)
+        })
+        .collect()
 }
 
 /// 工具栏通道下拉的可选项（宿主判定，ui 只摆）
@@ -2837,6 +2881,135 @@ impl Entry {
                     );
                 }
             }
+            return Ran::Delegated;
+        }
+        // 工具栏连接下拉（`session.bind`）：把这份文档改绑到另一条连接。
+        //
+        // 一次换五处，漏一处就会出现"工具栏说 A、执行器跑 B"：
+        // ① 适配器 `SessionBind`（执行目标 / 可执行位）；② 便携层 `DocMeta.binding`（钉住，重开还原）；
+        // ③ SQL 供给层（按新绑定的方言重装词法 / 语义 / 跳转）；④ 视图方言；⑤ 视图会话快照。
+        // 事务态**不搬**：旧连接的事务归用户自己处理（不替人提交 / 回滚），
+        // 新连接的开关位在回写快照时现取。
+        //
+        // 回写一律进 `window.defer`：这条命令由工具栏点击（`&self` 借用期内）同步转进来，
+        // 同步 `view.update` 会撞"already being updated"（与 `sql.channel` 同一个坑）。
+        if command.tag == "session.bind" {
+            let Some(HostCommandArgs::Connection(conn_id)) = command.args else {
+                return Ran::Refused;
+            };
+            let Some(view) = self.views.borrow().get(id).cloned() else {
+                return Ran::NoDocument;
+            };
+            let Some(ports) = self.diag_ports.borrow().clone() else {
+                return Ran::Failed(RunError::Submit(
+                    "连接端口还没接上（宿主未装配诊断端口）".to_string(),
+                ));
+            };
+            // 只在宿主可见清单里绑：拿一个不存在的 id 绑，等于造一份永远连不上的文档
+            let Some(info) = ports
+                .connection
+                .list()
+                .into_iter()
+                .find(|info| info.id == conn_id)
+            else {
+                return Ran::Failed(RunError::Submit(
+                    "这条连接已不在当前清单里，请刷新导航后重试".to_string(),
+                ));
+            };
+            let bind = match SessionBind::new(
+                Some(ExecTarget::Connection(ConnRef::new(conn_id.clone()))),
+                Presentation::Dock,
+            ) {
+                Ok(bind) => bind,
+                Err(error) => return Ran::Failed(RunError::Submit(error.to_string())),
+            };
+            self.adapter.borrow_mut().set_binding(id, bind.clone());
+            // 便携层钉住：只写有路径的文档（查询面板 / 未命名没有跟随文件的元数据）
+            if let Some(meta) = self.meta.clone()
+                && let Some(path) = self
+                    .adapter
+                    .borrow()
+                    .store()
+                    .get(id)
+                    .and_then(|doc| doc.path().cloned())
+            {
+                let target = path.display().to_string();
+                if let Ok(snapshot) = meta.snapshot(&target) {
+                    let fingerprint = ports.connection.identity(&conn_id).map(|identity| {
+                        ConnFingerprint {
+                            dialect: identity.dialect,
+                            endpoint_digest: identity.endpoint_digest,
+                            database: identity.database,
+                            label: info.name.clone(),
+                        }
+                    });
+                    let next = Some(BindingIntent {
+                        declared: fingerprint.clone(),
+                        pinned: Some(Pinned {
+                            id: conn_id.clone(),
+                            fingerprint,
+                        }),
+                    });
+                    let mut portable = snapshot.portable;
+                    if portable.binding != next {
+                        portable.binding = next;
+                        if let Err(error) = meta.save_doc(&target, &portable) {
+                            tracing::warn!(
+                                document = id.as_str(),
+                                connection = conn_id.as_str(),
+                                %error,
+                                "editor: 连接绑定落盘失败"
+                            );
+                        }
+                    }
+                }
+            }
+            // 新会话快照按新绑定现算：方言对照、事务位、通道可选项、连接候选全换一份
+            let connection_dialect = connection_dialect_label(Some(&ports), &bind);
+            let in_tx = ports.connection.in_transaction(&conn_id);
+            let channel = current_channel(self.channel_switch.borrow().as_ref());
+            let channel_options = channel_options_for(
+                &bind,
+                Some(&ports),
+                self.channel_switch.borrow().as_ref(),
+            );
+            let session = session_view(&bind, connection_dialect, in_tx)
+                .with_channel(channel)
+                .with_channel_options(channel_options)
+                .with_executor_candidates(executor_candidates_for(Some(&ports)));
+            // 方言跟绑定走（便携层有显式覆盖时优先，见 `open_dialect`）：
+            // 供给层必须按新方言重建，否则 `#` / 反引号还按旧库规则上色（P0-a 同款）
+            let choice = self.open_dialect(id);
+            let supply = choice
+                .as_ref()
+                .and_then(|choice| rds_sql::SqlDialect::from_name(&choice.slug));
+            let weak_view = view.downgrade();
+            let entry_weak = self.weak_self.borrow().clone();
+            let jump_ports = Rc::clone(&self.result_io);
+            let doc = id.clone();
+            window.defer(cx, move |_window, cx| {
+                let Some(view) = weak_view.upgrade() else {
+                    return;
+                };
+                if let Some(entry) = entry_weak.upgrade() {
+                    install_sql_supply(
+                        &view,
+                        supply.as_ref(),
+                        Some(completion_source(Rc::downgrade(&entry), &doc)),
+                        Some(jump_sink(Rc::downgrade(&entry), &doc, jump_ports)),
+                        cx,
+                    );
+                }
+                view.update(cx, |view, view_cx| {
+                    match choice {
+                        Some(choice) => {
+                            view.set_dialect(choice, view_cx);
+                        }
+                        None => view.clear_dialect(view_cx),
+                    }
+                    view.bind_session(session, view_cx);
+                });
+            });
             return Ran::Delegated;
         }
         // 工具栏通道下拉（`sql.channel`）：改执行器的通道开关，再把快照回写视图。

@@ -1839,6 +1839,194 @@ fn switching_back_to_sql_says_which_connection_is_gone(cx: &mut TestAppContext) 
     });
 }
 
+/// 两条连接的诊断口：工具栏「换连接」要证明"换一条库 = 整份会话重绑"
+struct TwoConnPort;
+
+impl ConnectionPort for TwoConnPort {
+    fn list(&self) -> Vec<ConnectionInfo> {
+        vec![
+            ConnectionInfo {
+                id: "c1".to_string(),
+                name: "销售库".to_string(),
+                driver: "duckdb".to_string(),
+                connected: true,
+            },
+            ConnectionInfo {
+                id: "c2".to_string(),
+                name: "供应库".to_string(),
+                driver: "postgres".to_string(),
+                connected: true,
+            },
+        ]
+    }
+    fn is_connected(&self, id: &str) -> bool {
+        matches!(id, "c1" | "c2")
+    }
+    fn ensure_connected(&self, id: &str) -> Result<(), ContractError> {
+        if matches!(id, "c1" | "c2") {
+            Ok(())
+        } else {
+            Err(ContractError::new("没有这条连接"))
+        }
+    }
+    fn dialect(&self, id: &str) -> Option<String> {
+        match id {
+            "c1" => Some("duckdb".to_string()),
+            "c2" => Some("postgres".to_string()),
+            _ => None,
+        }
+    }
+    fn identity(&self, id: &str) -> Option<ConnIdentity> {
+        let (label, dialect, digest, database) = match id {
+            "c1" => ("销售库", "duckdb", "digest-c1", "sales"),
+            "c2" => ("供应库", "postgres", "digest-c2", "supply"),
+            _ => return None,
+        };
+        Some(ConnIdentity {
+            id: id.to_string(),
+            label: label.to_string(),
+            dialect: dialect.to_string(),
+            endpoint_digest: digest.to_string(),
+            database: Some(database.to_string()),
+        })
+    }
+}
+
+/// 工具栏连接格换库：执行目标 / 连接方言 / 候选勾选 / 便携层钉住四处都要跟着换
+///
+/// 只换执行目标是不够的——方言不换，`#` 注释与反引号还按旧库上色（P0-a 同款）；
+/// 便携层不换，下次打开又回到旧库。
+#[gpui_kit::test]
+fn switching_the_connection_rebinds_the_whole_session(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/a.sql", "select 1;")]));
+    let meta = Rc::new(FakeMeta::default());
+    let meta_port: Rc<dyn MetaPort> = meta.clone();
+    let (gateway, cx) = boot_with_meta(cx, exec, Arc::clone(&file), Some(meta_port));
+    gateway.attach_diagnostics(Arc::new(TwoConnPort), Arc::new(EmptyMetadata));
+
+    let key = cx
+        .update(|window, cx| {
+            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, Some("c1"), window, cx)
+        })
+        .expect("打开文件")
+        .key
+        .clone();
+
+    cx.update(|window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        assert!(
+            matches!(
+                view.read(cx).session().exec(),
+                Some(ExecTarget::Connection(conn)) if conn.as_str() == "c1"
+            ),
+            "前提：打开时绑在 c1"
+        );
+        assert_eq!(
+            view.read(cx).session().executor_candidates().len(),
+            2,
+            "候选 = 宿主可见连接（两条都摆出来）"
+        );
+        assert_eq!(
+            view.read(cx).session().connection_dialect(),
+            Some("DuckDB"),
+            "c1 的连接方言"
+        );
+        assert!(
+            view.read(cx).right_cluster().connection_switchable(),
+            "还有另一条可用连接 → 连接格能点开"
+        );
+        view.update(cx, |view, view_cx| {
+            view.request_bind("c2".to_string(), window, view_cx);
+        });
+    });
+    // 重绑走 `window.defer`（命令由工具栏点击同步转进来，同步 update 会撞"already being updated"）
+    cx.run_until_parked();
+    cx.update(|_window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        let session = view.read(cx).session();
+        assert!(
+            matches!(
+                session.exec(),
+                Some(ExecTarget::Connection(conn)) if conn.as_str() == "c2"
+            ),
+            "换连接要落到执行目标上：{:?}",
+            session.exec()
+        );
+        assert_eq!(
+            session.connection_dialect(),
+            Some("PostgreSQL"),
+            "连接方言必须跟着新绑定走"
+        );
+        assert!(
+            view.read(cx).right_cluster().connection_switchable(),
+            "两条连接里选一条之后另一条仍可切"
+        );
+        let bound = view
+            .read(cx)
+            .right_cluster()
+            .executor()
+            .and_then(|model| model.bound().map(|row| row.label.clone()));
+        assert_eq!(bound.as_deref(), Some("供应库"), "下拉里的勾选跟着换");
+    });
+
+    // 便携层钉住新连接：只对有路径的文档写（查询面板没有跟随文件的元数据）。
+    // 断言"落过一次带 c2 钉住的写"，不假定它是最后一次——`bind_session` 之后模式/语言
+    // 订阅还会再写一次（真实 `MetaPort` 的 snapshot 会带回刚写下的 binding，假体不会）。
+    let pinned = meta
+        .docs
+        .lock()
+        .map(|docs| {
+            docs.iter()
+                .filter(|(path, _)| path == "D:/proj/a.sql")
+                .filter_map(|(_, doc)| doc.binding.clone()?.pinned)
+                .find(|pinned| pinned.id == "c2")
+        })
+        .unwrap_or(None)
+        .expect("重绑要把新连接钉进便携层");
+    assert_eq!(
+        pinned.fingerprint.map(|fingerprint| fingerprint.endpoint_digest),
+        Some("digest-c2".to_string()),
+        "钉住要带端点指纹（下次打开按它认连接）"
+    );
+}
+
+/// 下拉里的 id 不在宿主清单里：不绑（绑一条不存在的库等于造一份永远连不上的文档）
+#[gpui_kit::test]
+fn binding_to_a_connection_that_is_gone_keeps_the_old_one(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/a.sql", "select 1;")]));
+    let (gateway, cx) = boot_with_file(cx, exec, Arc::clone(&file));
+    gateway.attach_diagnostics(Arc::new(TwoConnPort), Arc::new(EmptyMetadata));
+
+    let key = cx
+        .update(|window, cx| {
+            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, Some("c1"), window, cx)
+        })
+        .expect("打开文件")
+        .key
+        .clone();
+
+    cx.update(|window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        view.update(cx, |view, view_cx| {
+            view.request_bind("c9".to_string(), window, view_cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        assert!(
+            matches!(
+                view.read(cx).session().exec(),
+                Some(ExecTarget::Connection(conn)) if conn.as_str() == "c1"
+            ),
+            "绑不上就保持原样，不是解绑也不是乱绑：{:?}",
+            view.read(cx).session().exec()
+        );
+    });
+}
+
 /// 保存后同一份文档回到洁净：store 与视图两侧都要翻回（视图不翻回就永远显示"未保存"）
 #[gpui_kit::test]
 fn save_as_cleans_both_the_store_and_the_view(cx: &mut TestAppContext) {

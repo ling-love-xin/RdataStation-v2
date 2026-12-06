@@ -243,15 +243,50 @@ impl EditorView {
             }
         }
         if let Some(slot) = cluster.connection() {
-            right = right.child(
-                Button::new("editor-toolbar-connection")
-                    .ghost()
-                    .small()
-                    .label(slot.text().to_string())
-                    .tooltip(slot.tooltip().to_string())
-                    .debug_selector(|| "editor-toolbar-connection".to_string())
-                    .disabled(true),
-            );
+            let head = Button::new("editor-toolbar-connection")
+                .ghost()
+                .small()
+                .label(slot.text().to_string())
+                .tooltip(slot.tooltip().to_string())
+                .debug_selector(|| "editor-toolbar-connection".to_string());
+            // 有可切换的候选才做下拉：只剩当前这一条（或全离线）时退回纯显示，
+            // 点了弹一个没有落点的菜单比不弹更糟（与通道格同一条判据）
+            if cluster.connection_switchable() {
+                let rows = cluster
+                    .executor()
+                    .map(|model| model.rows().to_vec())
+                    .unwrap_or_default();
+                let menu_entity = entity.clone();
+                right = right.child(
+                    DropdownButton::new("editor-toolbar-connection-menu")
+                        .small()
+                        .button(head)
+                        .dropdown_menu(move |menu, _window, _cx| {
+                            let mut menu = menu;
+                            for row in rows.iter() {
+                                let item = PopupMenuItem::new(row.label.clone())
+                                    .disabled(!row.available)
+                                    .checked(row.bound);
+                                // 不可用项不挂点击（置灰只是外观）；没有 id 的行也不挂——
+                                // 绑定要的是连接 id，拿 label 去绑只会绑错库
+                                let conn_id = row.id.clone();
+                                let item_entity = menu_entity.clone();
+                                menu = menu.item(match (row.available, conn_id) {
+                                    (true, Some(conn_id)) => item.on_click(move |_, window, cx| {
+                                        let conn_id = conn_id.clone();
+                                        item_entity.update(cx, |this, this_cx| {
+                                            this.request_bind(conn_id, window, this_cx);
+                                        });
+                                    }),
+                                    _ => item,
+                                });
+                            }
+                            menu
+                        }),
+                );
+            } else {
+                right = right.child(head.disabled(true));
+            }
         }
         let lock_entity = entity.clone();
         let lock_tooltip = cluster.lock_tooltip();
@@ -289,5 +324,30 @@ impl EditorView {
             .child(right)
             .child(customize)
             .into_any_element()
+    }
+
+    /// 本帧右对齐簇（通道 / 连接 / 只读开关的文案与按下态）
+    ///
+    /// 三格的事实来源全是会话绑定与锁快照：本层不查连接池、不问存储。
+    /// `···` 不在这里——它是视图偏好入口，渲染上固定在最右、不随簇移动。
+    pub fn right_cluster(&self) -> toolbar_right::RightCluster {
+        let session = self.panel.session();
+        // 绑定的比较键：连接用 id（改名不丢勾选），其余执行器退回 `label()`
+        let bound_key = session.exec().map(|target| match target {
+            editor_model::session::ExecTarget::Connection(conn) => conn.as_str().to_string(),
+            other => other.label(),
+        });
+        toolbar_right::build(
+            session.exec(),
+            // 没有执行器时不提通道（"在哪跑"要有执行器才有意义）
+            session.backend().map(|_| session.channel()),
+            session.schema(),
+            // 整个锁快照：按下态 = 任一维锁着（用户裁决：锁的开关状态就是"能不能编辑"）
+            self.panel.lock(),
+            // 下拉可选项：可用性由宿主（services 的 `menu_items`）判定后推进来
+            session.channel_options().to_vec(),
+        )
+        // 连接下拉候选：与通道同一口径（宿主判定清单与在线态，ui 只摆）
+        .with_executor(session.executor_candidates(), bound_key.as_deref())
     }
 }

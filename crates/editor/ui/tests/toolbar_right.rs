@@ -8,6 +8,7 @@ use editor_model::ids::{ConnRef, KernelRef};
 use editor_model::readonly::ReadOnly;
 use editor_model::session::{ExecTarget, RunSpec};
 use rds_editor_ui::chrome::toolbar_right::{self, ChannelOption};
+use rds_editor_ui::chrome::ExecCandidate;
 
 #[test]
 fn no_binding_means_no_channel_and_no_connection_slot() {
@@ -180,4 +181,61 @@ fn the_channel_slot_becomes_a_dropdown_only_when_something_is_reachable() {
     );
     assert!(detached.channel().is_none(), "没有执行器就不摆通道格");
     assert!(detached.channel_menu().is_empty(), "没有执行器时菜单也一并丢掉");
+}
+
+#[test]
+fn connection_slot_opens_only_when_there_is_something_to_switch_to() {
+    let target = ExecTarget::Connection(ConnRef::new("conn-1"));
+    let candidates = vec![
+        ExecCandidate::for_connection("conn-1", "销售库", true),
+        ExecCandidate::for_connection("conn-2", "供应库", true),
+        ExecCandidate::for_connection("conn-3", "离线库", false),
+    ];
+    let cluster = toolbar_right::build(
+        Some(&target),
+        Some(ExecChannel::Source),
+        None,
+        ReadOnly::NONE,
+        Vec::new(),
+    )
+    .with_executor(&candidates, Some("conn-1"));
+    assert!(cluster.connection_switchable(), "还有另一条可用连接 → 能点开");
+    let model = cluster.executor().expect("候选已推");
+    assert_eq!(
+        model.bound().map(|row| row.label.as_str()),
+        Some("销售库"),
+        "按连接 id 认回当前绑定（显示名与 ExecTarget::label() 不一致也认得对）"
+    );
+    assert_eq!(
+        model.rows().iter().filter(|row| row.bound).count(),
+        1,
+        "一份绑定只标一行"
+    );
+    assert!(
+        !model.rows().iter().find(|row| row.label == "离线库").unwrap().available,
+        "未连接的候选置灰"
+    );
+
+    let solo = toolbar_right::build(
+        Some(&target),
+        Some(ExecChannel::Source),
+        None,
+        ReadOnly::NONE,
+        Vec::new(),
+    )
+    .with_executor(&[ExecCandidate::for_connection("conn-1", "销售库", true)], Some("conn-1"));
+    assert!(
+        !solo.connection_switchable(),
+        "只剩当前这一条时不做下拉（点了没有落点）"
+    );
+
+    let bare = toolbar_right::build(
+        Some(&target),
+        Some(ExecChannel::Source),
+        None,
+        ReadOnly::NONE,
+        Vec::new(),
+    );
+    assert!(bare.executor().is_none(), "宿主没推候选时连接格只显示");
+    assert!(!bare.connection_switchable());
 }

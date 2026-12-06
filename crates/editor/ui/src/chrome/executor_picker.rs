@@ -1,8 +1,8 @@
 // 责任: 执行器选择器的内容模型——把宿主给的候选排成"可用在前、当前绑定置顶并打勾"的一张表，
 // 并给出"一个都不可用"时的提示文案。不发现候选（发现属于 services / 宿主），不弹窗、不派发。
 //
-// 边界：候选的身份是 `label`（`ExecTarget::label()` 的原文本，如 `python -m pip` / `连接 conn-1`），
-// 本层只用它做"哪个是当前绑定"的比较键；`kind` 只用于分组显示与图标选择。
+// 边界：候选的身份优先用 `id`（连接 id 这类稳定键），没有 `id` 时退回 `label`
+// （`ExecTarget::label()` 的原文本，如 `python -m pip`）；`kind` 只用于分组显示与图标选择。
 
 use editor_model::session::BackendKind;
 
@@ -10,6 +10,8 @@ use editor_model::session::BackendKind;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
     pub kind: BackendKind,
+    /// 稳定身份（连接 id）；`None` = 只能用 `label` 当键（进程 / 内核这类没有库内 id 的候选）
+    pub id: Option<String>,
     /// 选择器里的一行（`ExecTarget::label()` / `ExecProgram::label()` 原文）
     pub label: String,
     /// 当前是否可用（可用性由宿主探测：程序存在 / 连接在 / 内核在）
@@ -20,6 +22,21 @@ impl Candidate {
     pub fn new(kind: BackendKind, label: impl Into<String>, available: bool) -> Self {
         Self {
             kind,
+            id: None,
+            label: label.into(),
+            available,
+        }
+    }
+
+    /// 连接候选：`id` 是连接 id（稳定键，改名不影响勾选），`label` 是给用户看的那一行
+    pub fn for_connection(
+        id: impl Into<String>,
+        label: impl Into<String>,
+        available: bool,
+    ) -> Self {
+        Self {
+            kind: BackendKind::Connection,
+            id: Some(id.into()),
             label: label.into(),
             available,
         }
@@ -30,6 +47,8 @@ impl Candidate {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub kind: BackendKind,
+    /// 稳定身份（连接 id；`None` = 退回 `label` 当键）
+    pub id: Option<String>,
     pub label: String,
     pub available: bool,
     /// 当前绑定（唯一一个；渲染成勾选态）
@@ -81,8 +100,9 @@ impl PickerModel {
 /// 从候选算出选择器
 ///
 /// 排序：绑定行 → 可用行 → 不可用行（同档保持入参顺序，不另排——候选顺序本身带语义，
-/// 例如"最近用的在前"）。`bound_label` 命中多个时只认第一个，避免一份绑定被标两次。
-pub fn build(candidates: &[Candidate], bound_label: Option<&str>) -> PickerModel {
+/// 例如"最近用的在前"）。`bound_key` 先比候选的稳定 `id`，没有再比 `label`——
+/// 连接改了显示名也不该丢勾选；同一个键命中多个时只认第一个，避免一份绑定被标两次。
+pub fn build(candidates: &[Candidate], bound_key: Option<&str>) -> PickerModel {
     if candidates.is_empty() {
         return PickerModel {
             rows: Vec::new(),
@@ -94,8 +114,10 @@ pub fn build(candidates: &[Candidate], bound_label: Option<&str>) -> PickerModel
     let mut ranked: Vec<(u8, usize, Row)> = Vec::with_capacity(candidates.len());
     for (order, candidate) in candidates.iter().enumerate() {
         let bound = !marked
-            && bound_label
-                .map(|label| label == candidate.label)
+            && bound_key
+                .map(|key| {
+                    candidate.id.as_deref() == Some(key) || candidate.label == key
+                })
                 .unwrap_or(false);
         if bound {
             marked = true;
@@ -112,6 +134,7 @@ pub fn build(candidates: &[Candidate], bound_label: Option<&str>) -> PickerModel
             order,
             Row {
                 kind: candidate.kind,
+                id: candidate.id.clone(),
                 label: candidate.label.clone(),
                 available: candidate.available,
                 bound,
