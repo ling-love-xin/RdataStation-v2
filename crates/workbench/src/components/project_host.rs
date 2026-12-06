@@ -128,6 +128,10 @@ pub fn build_host(
         Rc::new(move |cx: &mut App| {
             let root = shared.project.borrow().as_ref().map(|p| p.root.clone());
             tracing::info!(root = ?root, "【探针】on_opened：项目已打开/切换完成，宿主刷新连接与资源");
+            // 刀 D2：示例项目的演示资产（`resources/` 文件档 + 分析库表档）必须**先于**下面的
+            // 刷新落地，否则资产面板与草稿箱会先取到空清单、要用户手动刷新才看得见。
+            // 只对内置示例项目生效（自建项目默认没有），幂等且失败只告警。
+            crate::services::sample_seed::seed_if_sample(root.as_deref());
             // 欢迎页必须随「有项目」退场：`welcome_forced` 只在标题栏「回家」里被置 true，
             // 早先没有任何复位点，于是开过一次项目后欢迎 tab 会一直留在中央 tab 组里，
             // 切项目后看到的仍是项目列表（而不是编辑器）。

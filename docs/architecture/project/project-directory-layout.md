@@ -585,3 +585,44 @@ I4 的「拒绝启动 + 修复命令」（当前只写 WARN）；`tmp` 清理策
 **验证**：`cargo test -p rds-paths` 25 passed（新增 5：删除 + 账本、`Manual` 不动、数据根自保护、
 panic 归位、档位解析）；`cargo test -p rds-ui-guard` 9 passed（新增 3 + 常量守门口径修订 1）；
 `cargo check --workspace -j 2` / `cargo build -p rds-app -j 2` 通过。
+
+### 2026-12-07｜刀 D2 已落地：示例项目的两条来源演示（文件 ← 草稿箱，表 ← 分析库）
+
+刀 D 留的两个前置约束按用户「项目打开后首跑一次种子，由 workbench 或 analytics_resource 发起」落地，
+两处都在 `workbench` 里解开：
+
+1. **依赖方向**：种子放 `crates/workbench/src/services/sample_seed.rs`（`workbench` 本来就同时依赖
+   `project` 与 `analytics_resource`），`project` 对 `analytics_resource` 的依赖一条没加；
+2. **DuckDB 单句柄**：种子的落点是 `project_host::build_host` 的 `on_opened`——**项目已打开**、
+   但还没为它建联邦会话（`analysis_bases::sync` 只发布路径，不 ATTACH），所以此时按次开关项目分析库是安全的。
+   调用位置在 `refresh_after_open` 与资产面板刷新**之前**，面板第一次取数就能看到货。
+
+**落点**
+
+| 位置 | 改动 |
+|---|---|
+| `workbench/src/services/sample_seed.rs`（新增） | `seed_if_sample(Option<&Path>)`：`is_sample_project`（`<RDS_HOME>/data/示例项目`，两侧 canonicalize）守门 → 幂等（按显示名查 `analytics_resources` 存活行）→ 文件档 + 表档 |
+| `workbench/src/services/mod.rs` | 挂 `pub mod sample_seed;` |
+| `workbench/src/components/project_host.rs` | `on_opened` 开头调 `sample_seed::seed_if_sample(root)`（打开 / 切换项目都会走到） |
+
+**两条演示各自的口径**
+
+- 文件档：先写草稿 `scratchpad/示例-区域销售汇总.md`，再经 `ArchiveService::archive`（`File` + `Copy`，
+  `promoted_from = scratchpad/…`）落 `resources/示例/示例-区域销售汇总.md` + 登记行。
+  **草稿会被归档消费掉**（`service/archive.rs:262` 的口径：来源是 scratchpad 才删，本地文件不动）——
+  演示里写的就是这条，不假装"草稿箱还留一份工作副本"。
+- 表档：同一个 `ProjectDatabaseManager` 上建 `main.demo_region_sales`（6 个区域 × 订单数 / 金额），
+  出了作用域再调 `archive_table_at`（它自己要开一个 manager，手上有写连接时会报"已被占用"），
+  `consume_source = false` 所以源表留在分析库，SQL 里仍能查。
+
+**验证**（`cargo test -p rds-workbench --lib sample_seed`，4 passed）：
+
+| 用例 | 断言 |
+|---|---|
+| `the_sample_project_gets_both_assets_and_stays_idempotent` | 真建项目 → 种子 → `resources/示例/示例-区域销售汇总.md` 在、草稿已被消费、表档登记行 `row_count=6 / column_count=3`、两档各一条存活资产；**再跑一遍不新增** |
+| `a_self_made_project_is_not_seeded` | 自建目录不被判定成示例项目 |
+| `seed_table_sql_creates_the_declared_table` | 演示表 SQL 是建表语句且六个区域齐全 |
+| `draft_and_archive_paths_are_distinct` | 草稿与归档两条路径不同域 |
+
+用例把数据根钉到 `temp_dir()/rds_seed_e2e_<pid>`（`paths::pin_root`）再建项目：开发机上常带 `RDS_HOME`，
+不钉会往用户的真实 `<RDS_HOME>/data/示例项目` 上写。

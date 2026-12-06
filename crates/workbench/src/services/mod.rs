@@ -66,6 +66,8 @@ pub mod overview;
 /// 并在启动时注入 `plugin::set_ssh_tunnel`（见模块头"装配口径"）
 pub mod plugin_tunnel;
 pub mod project_session;
+/// 示例项目演示资产种子（刀 D2）：`resources/` 文件档 + 分析库表档，走真实归档链路
+pub mod sample_seed;
 pub mod query_export;
 pub mod query_history;
 pub use analytics_resource::jobs as resource_jobs;
