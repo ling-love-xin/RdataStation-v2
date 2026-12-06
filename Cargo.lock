@@ -8798,6 +8798,7 @@ version = "0.2.18"
 dependencies = [
  "chrono",
  "rds-engine",
+ "rds-paths",
  "rds-shared",
  "rusqlite",
  "uuid",
