@@ -461,4 +461,15 @@ data/示例项目/
 **未做（留刀 D2）**：`resources/` 归档文件演示（草稿箱→归档，`promoted_from`）与 `analytics_table` 演示表
 ——两者都要落 `analytics_resource` 的登记通路，与"新建项目不预建 `resources/`"的口径一起验，单独一刀更安全。
 
+刀 D2 的两个前置约束（已核实，不解决不要在 `project` crate 里硬做）：
+
+1. **依赖方向**：`project` 目前只依赖 `engine` / `paths` / `shared` / `workbench_shell`，
+   而归档入口在 `analytics_resource`（`ArchiveService` + `AnalyticsResourceStore`）。
+   在 `project` 里调它等于让"项目"反向依赖"分析归档"，与 `scratchpad → analytics_resource` 的既定方向相悖；
+   落点应是 `workbench`（示例项目的开箱内容属产品行为）或 `analytics_resource` 自己提供 seed 入口。
+2. **DuckDB 单句柄**：表档归档要 `Arc<ProjectDuckdbConnection>` 去读源表，而 Windows 上
+   `analytics.duckdb` 同一 PID 只允许一个句柄（`ProjectDuckdbConnection::new` 的注释已写明生产不要走它）。
+   `prepare_sample_project` 跑在"项目尚未打开"的时刻，此时另开句柄有 `File is already open` 风险；
+   要么改成"项目打开后首跑一次种子"，要么由已持句柄的一方发起。
+
 **验证**：`cargo check -p rds-project -j 2` 通过（0 error / 0 warning）；删除后 `data/samples` 不存在，名册仅剩 A1 / A2 / clean-test 三条。
