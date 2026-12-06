@@ -178,6 +178,7 @@ fn summary(id: &str, name: &str, status: &str) -> ProjectSummary {
         updated_at: "2026-09-11 10:00".to_string(),
         last_opened_at: None,
         path_exists: true,
+        outside_projects_dir: false,
         lock: None,
         missing_drivers: Vec::new(),
     }

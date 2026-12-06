@@ -103,7 +103,7 @@ pub fn seed_if_sample(project_root: Option<&Path>) {
 /// 比路径而不是比显示名：用户完全可能自己建一个叫"示例项目"的项目，
 /// 那种项目不该被塞演示资产。两侧都 `canonicalize` 过，避免 `D:\a\..\a` 这类写法绕过。
 fn is_sample_project(root: &Path) -> bool {
-    let sample: PathBuf = paths::data_dir().join("示例项目");
+    let sample: PathBuf = project::service::sample_project_dir();
     match (root.canonicalize(), sample.canonicalize()) {
         (Ok(left), Ok(right)) => left == right,
         // 示例项目目录还没建（首次点「从示例项目开始」）：退化成字面比较

@@ -26,6 +26,8 @@ pub enum Rule {
     StrayData,
     /// I6 `tmp/` 下长期没动过的残留（导出 / 构建 / 测试临时物）。
     StaleTemp,
+    /// I7 `logs/` 下超过保留期的日志 / 崩溃栈。
+    StaleLog,
 }
 
 /// 命中项建议动作。
@@ -102,6 +104,14 @@ const DATA_ROOT_EXEMPT_FILES: &[&str] = &["encryption-salt", "machine-id", "vaul
 /// 定 7 天而不是"每次启动清空"：`tmp/` 里也有**正在用**的东西（导出中间文件、构建临时目录、
 /// 测试数据根），按年龄判比按"是不是本次会话创建"判更安全——运行中的进程会刷新 mtime。
 pub const TMP_MAX_AGE_DAYS: u64 = 7;
+
+/// 应用日志（`logs/app.<日期>`）的保留天数。
+///
+/// 定 30 天：够覆盖"上周那次启动到底报了什么"，又不至于让 `logs/` 无限长。
+/// 崩溃栈单独一档更久（见 [`PANIC_LOG_MAX_AGE_DAYS`]）。
+pub const LOG_MAX_AGE_DAYS: u64 = 30;
+/// 崩溃栈（`logs/panic/*.log`）的保留天数。比普通日志长得多：它是事后唯一证据。
+pub const PANIC_LOG_MAX_AGE_DAYS: u64 = 90;
 
 /// 扫一个**项目根**（I1 / I2 的项目侧 / I4）。
 pub fn scan_project(root: &Path) -> Vec<Finding> {
@@ -287,6 +297,85 @@ pub fn scan_home(home: &Path) -> Vec<Finding> {
         SystemTime::now(),
         Duration::from_secs(TMP_MAX_AGE_DAYS * 24 * 60 * 60),
     ));
+
+    // I7：`logs/` 超过保留期的日志与崩溃栈。
+    out.extend(scan_logs_stale(
+        &home.join("logs"),
+        SystemTime::now(),
+        Duration::from_secs(LOG_MAX_AGE_DAYS * 24 * 60 * 60),
+        Duration::from_secs(PANIC_LOG_MAX_AGE_DAYS * 24 * 60 * 60),
+    ));
+
+    out
+}
+
+/// 扫 `logs/` 下**超过保留期**的日志文件。
+///
+/// 两档年龄：`logs/` 第一层的普通日志用 `app_max_age`，`logs/panic/` 的崩溃栈用
+/// `panic_max_age`（更久——崩溃栈是事后唯一证据）。
+///
+/// 只收**文件**，不递归下面别的目录：`logs/selfcheck/` 里是删除账本
+/// （`deleted-<时间戳>.log`），那是"删了也要留账"的凭据，**永不自动清**。
+pub fn scan_logs_stale(
+    logs: &Path,
+    now: SystemTime,
+    app_max_age: Duration,
+    panic_max_age: Duration,
+) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let app_days = app_max_age.as_secs() / (24 * 60 * 60);
+    let panic_days = panic_max_age.as_secs() / (24 * 60 * 60);
+
+    let Ok(entries) = std::fs::read_dir(logs) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if now.duration_since(modified).unwrap_or_default() < app_max_age {
+            continue;
+        }
+        out.push(Finding {
+            rule: Rule::StaleLog,
+            path: entry.path(),
+            action: Action::Delete,
+            detail: format!("应用日志超过保留期（{app_days} 天）"),
+            relocate_to: None,
+        });
+    }
+
+    let panic = logs.join("panic");
+    let Ok(entries) = std::fs::read_dir(&panic) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if now.duration_since(modified).unwrap_or_default() < panic_max_age {
+            continue;
+        }
+        out.push(Finding {
+            rule: Rule::StaleLog,
+            path: entry.path(),
+            action: Action::Delete,
+            detail: format!("崩溃栈超过保留期（{panic_days} 天）"),
+            relocate_to: None,
+        });
+    }
 
     out
 }
@@ -542,6 +631,59 @@ mod tests {
         std::fs::create_dir_all(root.join(META_DIR_NAME)).unwrap();
         assert!(!looks_like_data_root(&root), "有 .RSmeta 的是项目，不是数据根");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 日志保留：普通日志 30 天、崩溃栈 90 天，账本永不自动清。
+    #[test]
+    fn stale_logs_follow_the_retention_policy() {
+        let home = temp_root("logs");
+        let logs = home.join("logs");
+        std::fs::create_dir_all(logs.join("panic")).unwrap();
+        std::fs::create_dir_all(logs.join("selfcheck")).unwrap();
+        std::fs::write(logs.join("app.2026-01-01"), "old").unwrap();
+        std::fs::write(logs.join("panic").join("panic-1.log"), "stack").unwrap();
+        std::fs::write(logs.join("selfcheck").join("deleted-1.log"), "账本").unwrap();
+
+        let app_max = Duration::from_secs(LOG_MAX_AGE_DAYS * 24 * 60 * 60);
+        let panic_max = Duration::from_secs(PANIC_LOG_MAX_AGE_DAYS * 24 * 60 * 60);
+
+        // 刚写的：一条都不该判废。
+        assert!(scan_logs_stale(&logs, SystemTime::now(), app_max, panic_max).is_empty());
+
+        // 过了 30 天但不到 90 天：只清普通日志，崩溃栈留着。
+        let at_40 = SystemTime::now() + Duration::from_secs(40 * 24 * 60 * 60);
+        let stale = scan_logs_stale(&logs, at_40, app_max, panic_max);
+        assert_eq!(stale.len(), 1, "{stale:?}");
+        assert!(stale[0].path.ends_with("app.2026-01-01"));
+        assert_eq!(stale[0].rule, Rule::StaleLog);
+
+        // 过了 90 天：崩溃栈也该清。
+        let at_100 = SystemTime::now() + Duration::from_secs(100 * 24 * 60 * 60);
+        let stale = scan_logs_stale(&logs, at_100, app_max, panic_max);
+        assert_eq!(stale.len(), 2, "{stale:?}");
+        assert!(
+            !stale
+                .iter()
+                .any(|f| f.path.to_string_lossy().contains("deleted-1.log")),
+            "selfcheck 删除账本是凭据，永不被这条规则收走"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// 数据根扫描把这条规则接上了（`tmp/` 存在才算）。
+    #[test]
+    fn scan_home_wires_the_new_rules() {
+        let home = temp_root("wire");
+        std::fs::create_dir_all(home.join("tmp")).unwrap();
+        std::fs::create_dir_all(home.join("logs")).unwrap();
+        let findings = scan_home(&home);
+        assert!(
+            !findings
+                .iter()
+                .any(|f| f.rule == Rule::StaleTemp || f.rule == Rule::StaleLog),
+            "刚建的 tmp/logs 不该命中：{findings:?}"
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// tmp 残留：只有超过阈值没动过的才判废；刚动过的（可能还在用）不动。

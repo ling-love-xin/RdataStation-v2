@@ -514,12 +514,12 @@ pub(super) fn create_in_dir(
     }
 }
 
-/// 内置示例项目的落点：`<RDS_HOME>/data/示例项目`。
+/// 内置示例项目的落点（唯一来源：`project_service::sample_project_dir`）。
 ///
-/// 与自建项目**完全同构**（同一套 `.RSmeta/` + `scratchpad/` + `resources/` + `data/`），
-/// 只是默认多一个可连的 `data/sales.sqlite` 和一份开箱草稿。
+/// UI 侧保留这个薄封装，是因为它长期是"按钮点下去落到哪"的语义名；
+/// 真实路径推导只在 service 一处，名册判「是否在默认目录下」也用它。
 pub(super) fn sample_project_dir() -> PathBuf {
-    paths::data_dir().join("示例项目")
+    project_service::sample_project_dir()
 }
 
 /// 未保存拦截的「准备」阶段：按选择另存草稿，并清空编辑区。

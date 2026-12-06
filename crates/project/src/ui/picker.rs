@@ -480,6 +480,17 @@ pub(super) fn project_card(
                 .child(tr("● 已在另一实例打开")),
         );
     }
+    // 位置提示（**不是警告**）：默认父目录已改 `<RDS_HOME>/projects`，老项目多半建在别处，
+    // 照常可用——这里只说清"为什么它不在 projects 里"，不催人搬（搬动会让路径失效）。
+    // 内置示例项目在 `<RDS_HOME>/data/示例项目`，按设计就在外面，service 侧已排除。
+    if item.outside_projects_dir {
+        card = card.child(
+            div()
+                .text_xs()
+                .text_color(theme.colors.muted_foreground)
+                .child(tr("ⓘ 不在默认项目目录（projects）下")),
+        );
+    }
     // 右键菜单与 `⋯` 下拉同源（`card_menu_entries`）：右键一张卡片也能打开 / 固定 / 删除
     card.context_menu({
         let host = ProjectUiHost::clone(host);

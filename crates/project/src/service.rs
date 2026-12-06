@@ -19,6 +19,20 @@ use crate::{AcquireOutcome, LockInfo, ProjectLock, ProjectStore};
 /// 项目根下的内部元数据目录（统一来源：`store::RS_META_DIR_NAME`）。
 pub use crate::store::RS_META_DIR_NAME;
 
+/// 内置示例项目的目录名（落在 `<RDS_HOME>/data/` 下）。
+pub const SAMPLE_PROJECT_DIR_NAME: &str = "示例项目";
+
+/// 内置示例项目的落点：`<RDS_HOME>/data/示例项目`。
+///
+/// 与自建项目**完全同构**（同一套 `.RSmeta/` + `scratchpad/` + `resources/` + `data/`），
+/// 只是默认多一个可连的 `data/sales.sqlite` 和一份开箱草稿。
+///
+/// 放在 service 而不是 UI：名册的「位置是否在默认目录下」判定也要用它，
+/// 而 service 不该反向依赖 `ui`。
+pub fn sample_project_dir() -> PathBuf {
+    paths::data_dir().join(SAMPLE_PROJECT_DIR_NAME)
+}
+
 /// 项目名册条目（视图模型：名册记录 + 运行时探测结果）。
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -34,6 +48,11 @@ pub struct ProjectSummary {
     pub last_opened_at: Option<String>,
     /// 磁盘上路径是否仍存在。
     pub path_exists: bool,
+    /// 项目根是否**不在默认目录**（`<RDS_HOME>/projects`）下。
+    ///
+    /// 内置示例项目（`<RDS_HOME>/data/示例项目`）按设计就在外面，不算：
+    /// 这个标记只为"老版本建在别处的项目"给一句提示，不是警告。
+    pub outside_projects_dir: bool,
     /// 是否已被其他实例占用（`probe` 结果）。
     pub lock: Option<LockInfo>,
     /// 缺失驱动名列表（仅最近列表 / 打开时计算）。
@@ -239,6 +258,7 @@ fn summarize(record: ProjectInfoRecord, with_drivers: bool) -> ProjectSummary {
     } else {
         Vec::new()
     };
+    let outside_projects_dir = path_exists && outside_default_dir(&path);
     ProjectSummary {
         id: record.id,
         name: record.name,
@@ -250,9 +270,26 @@ fn summarize(record: ProjectInfoRecord, with_drivers: bool) -> ProjectSummary {
         updated_at: record.updated_at,
         last_opened_at: record.last_opened_at,
         path_exists,
+        outside_projects_dir,
         lock,
         missing_drivers,
     }
+}
+
+/// 项目根是否在默认目录之外（示例项目不算）。
+///
+/// 纯路径比较，不碰磁盘：名册里的 `path` 已经是绝对路径，`starts_with` 足够；
+/// 示例项目两侧都试一下 canonicalize（目录可能还没建）。
+fn outside_default_dir(path: &Path) -> bool {
+    if path.starts_with(paths::projects_dir()) {
+        return false;
+    }
+    let sample = sample_project_dir();
+    let same = match (path.canonicalize(), sample.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => path == sample,
+    };
+    !same
 }
 
 fn missing_driver_names(path: &Path) -> Vec<String> {
@@ -943,5 +980,29 @@ mod tests {
         assert_eq!(inspect_target(&base), TargetDirState::NonEmpty);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 名册的「位置提示」判据：默认目录内 / 示例项目 / 别处，三档各归各位。
+    ///
+    /// 这是纯路径判断（不碰磁盘），所以测试不需要真建目录；关键是不能把示例项目
+    /// 也标成"在外面"——它按设计就在 `data/` 下，标了就成天天响的假提示。
+    #[test]
+    fn outside_default_dir_separates_projects_sample_and_elsewhere() {
+        assert!(
+            !outside_default_dir(&paths::projects_dir().join("alpha")),
+            "默认父目录下的项目不提示"
+        );
+        assert!(
+            !outside_default_dir(&sample_project_dir()),
+            "内置示例项目在 data/ 下是设计如此，不算"
+        );
+        assert!(
+            outside_default_dir(Path::new("D:/data/A1/A1")),
+            "别处的老项目要提示"
+        );
+        assert!(
+            outside_default_dir(&paths::data_dir().join("自建的同名项目")),
+            "名字像示例项目但路径不同 -> 别处，仍要提示"
+        );
     }
 }

@@ -220,6 +220,7 @@ data/示例项目/
 | I4 | 项目内不得出现数据根（`.rds`、`config/settings.json`、`data/system/global.db`） | 三条特征同时成立（且无 `.RSmeta`）→ 判定为"把数据根当项目"，**拒绝把它当项目接管**（退回欢迎页）并打 ERROR + 修复命令；**不拒绝应用启动**（把用户锁在门外解决不了问题）。只命中单条 → 落"需人工处理"，只报不动（用户可能把 `data/` 当备份拷进了项目，不能因此判死他的项目） |
 | I5 | `data/` 根下无散文件、无 `*.bak-*` | 启动**直接删除**（不归档、不回捞） |
 | I6 | `tmp/` 下无超期残留（导出中间物、构建临时目录、测试数据根） | 超过 `TMP_MAX_AGE_DAYS=7` 天没动过 → fix 档直接删除（按 mtime 判；读不到 mtime 的一律不碰） |
+| I7 | `logs/` 下无超期日志 | 普通日志（`logs/app.*`）超 `LOG_MAX_AGE_DAYS=30`、崩溃栈（`logs/panic/*.log`）超 `PANIC_LOG_MAX_AGE_DAYS=90` → fix 档直接删除；**`logs/selfcheck/` 的删除账本永不自动清**（"删了也要留账"） |
 
 ---
 
@@ -290,7 +291,7 @@ data/示例项目/
 2. **刀 B｜缓存域模型**：索引按域拆分 + 载荷统一 `<fp>.sqlite` + 取消 `conn_<id>` 兜底。
 3. **刀 C｜`project.json` 收敛**：schema 2 严格模式、删除 `project.db.project_info` 镜像表与 `sync_project_info_to_db`。
 4. **刀 D｜示例项目重建（✅ 2026-12-07 已执行，file/table 演示留 D2）**：生成 `<RDS_HOME>/data/示例项目`，`G_conn_sample_*` → 项目连接 `P_conn_sample_sales`，补 file/table 两档演示；普通项目 `create()` 不建连接、不建 `data/`。
-5. **刀 E｜自检与清理（一期 dry-run ✅ 2026-12-07；二期 I3 守门 + 删除档 ✅ 2026-12-07；`tmp` 清理策略未做）**：I1–I5 启动自检；`RDS_LAYOUT_SELFCHECK=fix` 才是删除档，默认 dry-run，删除清单落 `logs/selfcheck/`。
+5. **刀 E｜自检与清理（一期 dry-run ✅ 2026-12-07；二期 I3 守门 + 删除档 ✅ 2026-12-07；`tmp` / `logs` 保留期 ✅ 2026-12-07）**：I1–I7 启动自检；`RDS_LAYOUT_SELFCHECK=fix` 才是删除档，默认 dry-run，删除清单落 `logs/selfcheck/`。
 6. **刀 F｜`RDS_HOME` 归位（✅ 2026-12-07：panic 日志进 `logs/panic/`、旧迁移标记删除）**：`data/keys/`、`data/system/doc-meta/`、`notifications.json`、`logs/panic/`、`extensions/` 删除。
 
 ---
@@ -299,9 +300,10 @@ data/示例项目/
 
 | # | 问题 | 影响 |
 |---|---|---|
-| 1 | 新建项目对话框默认位置是否改为 `<RDS_HOME>/projects`（现状 `USERPROFILE`） | 普通项目是否也纳入 home 管辖 |
-| 2 | `promoted_from` 语义是否从 `scratchpad/<rel>` 放宽为"项目根相对路径"（因 `scratchpad/` 不再预建 `sql|data|notes`） | 归档登记与"来源可回溯"展示 |
+| 1 | ~~新建项目对话框默认位置是否改为 `<RDS_HOME>/projects`~~ **已决（2026-12-07）**：默认改 `<RDS_HOME>/projects`，**已存项目不搬迁**；名册对"不在默认目录下"的项目给一行中性提示（提示不是警告） | 普通项目纳入 home 管辖 |
+| 2 | ~~`promoted_from` 语义是否放宽为"项目根相对路径"~~ **已决（2026-12-07）：不放宽**。它是**一字段两义**的过渡列（草稿写 `scratchpad/<rel>`、分发 / 升级写 `global:<id>`），而 `archive.rs::is_scratchpad_source` 用 `starts_with("scratchpad/")` 判定**"归档后删不删源文件"**——放宽取值等于把"删用户文件"的判据变模糊。跨来源的可回溯已由 031 的 `origin_kind`/`origin_ref`（`present/origin_chain.rs` 的来源链）承接，草稿这一跳仍留在 `promoted_from` | 归档登记与来源链 |
 | 3 | `scratchpad/meta` 与"用户把草稿放项目根任意位置"是否都纳入草稿箱索引 | 草稿箱扫描范围与性能 |
+| 4 | 031 回填给历史行写了 `origin_kind = 'scratchpad'`，但 `model/origin.rs::describe` 只认 `project` / `global` 两档 → 那批行的 `origin_ref` 目前**没人读**（详情页的「来源草稿」走的是 `promoted_from`，UI 不坏，属悬空数据） | 要么给 `describe` 补 `scratchpad` 分支，要么把回填改成不写；倾向后者（草稿来源只留 `promoted_from` 一处权威） |
 
 ---
 
@@ -661,3 +663,31 @@ panic 归位、档位解析）；`cargo test -p rds-ui-guard` 9 passed（新增 
 **验证**：`cargo test -p rds-paths --lib` 27 passed（新增 `a_single_data_root_trait_is_not_refused`、
 `stale_tmp_is_reported_by_age`，`root_misuse_is_refused` 补成"三特征齐 + 两条都 `RefuseStart`"）；
 `cargo test -p rds-project -p rds-ui-guard` 74 + 18 passed；`cargo check -p rds-paths -p rds-project -p rds-workbench` Finished。
+
+### 2026-12-07｜刀 E 收尾：`logs` 保留期（I7）+ 名册位置提示
+
+**I7：`logs/` 保留期**
+
+| 点 | 内容 |
+|---|---|
+| 判据 | `paths::selfcheck::scan_logs_stale(logs, now, app_max_age, panic_max_age)`：只收文件、不递归别的子目录 |
+| 两档 | 普通日志 `LOG_MAX_AGE_DAYS=30`；崩溃栈 `PANIC_LOG_MAX_AGE_DAYS=90`（事后唯一证据，留更久） |
+| 例外 | `logs/selfcheck/deleted-*.log` 是删除账本，**永不被这条规则收走**（只扫 `logs/` 第一层文件与 `logs/panic/` 文件） |
+| 动作 | `Delete`，同样只在 `RDS_LAYOUT_SELFCHECK=fix` 才执行 |
+
+**名册位置提示（未决项 1 的落法）**
+
+默认父目录已改成 `<RDS_HOME>/projects`，但**已存项目不搬迁**（搬动会让名册里的路径失效）。
+所以只在名册卡片上加一行中性提示，让人一眼看懂"为什么这个项目不在 projects 里"。
+
+| 点 | 内容 |
+|---|---|
+| 判据 | `ProjectSummary.outside_projects_dir`（`service.rs::outside_default_dir`）：`path.starts_with(projects_dir())` 为假、且不是内置示例项目 |
+| 为什么排除示例项目 | 示例项目按设计就在 `<RDS_HOME>/data/示例项目`，不排除的话那张卡会永远挂着提示 |
+| 示例项目路径收敛 | 新增 `project::service::sample_project_dir()` / `SAMPLE_PROJECT_DIR_NAME`；`ui/dialogs.rs` 的薄封装改为调用它，`workbench::sample_seed::is_sample_project` 也不再自己拼字面量 |
+| 展示 | 卡片一行 muted 文案「ⓘ 不在默认项目目录（projects）下」，**不是警告色**；`tr()` 键已登记 zh/en |
+
+**验证**：`cargo test -p rds-paths --lib` 29 passed（新增 `stale_logs_follow_the_retention_policy`、
+`scan_home_wires_the_new_rules`）；`cargo test -p rds-project -p rds-shared --lib` 75 + 91 passed
+（新增 `outside_default_dir_separates_projects_sample_and_elsewhere`）；
+`cargo test -p rds-workbench --lib sample_seed` 4 passed；`cargo check -p rds-workbench -p rds-app` Finished。
