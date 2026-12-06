@@ -466,7 +466,6 @@ impl ProjectDatabaseManager {
     ) -> Result<Self, CoreError> {
         let rsmeta_path = project_path.join(".RSmeta");
         let config_path = rsmeta_path.join("config");
-        let project_metadata_path = rsmeta_path.join("project_metadata");
 
         tokio::fs::create_dir_all(&rsmeta_path)
             .await
@@ -474,15 +473,8 @@ impl ProjectDatabaseManager {
         tokio::fs::create_dir_all(&config_path)
             .await
             .map_err(|e| io_error("create_dir", &config_path.to_string_lossy(), &e.to_string()))?;
-        tokio::fs::create_dir_all(&project_metadata_path)
-            .await
-            .map_err(|e| {
-                io_error(
-                    "create_dir",
-                    &project_metadata_path.to_string_lossy(),
-                    &e.to_string(),
-                )
-            })?;
+        // 只建 `.RSmeta` 与 `config/`：`project_metadata/` 属旧布局（缓存改到 `metadata/conn`），
+        // 之前这里还在建它，导致每打开一次项目就凭空冒出一个空目录（刀 A 漏点）。
 
         let sqlite_db_path = rsmeta_path.join(paths::project::PROJECT_DB_FILE);
         let sqlite_pool = ProjectSqlitePool::new(sqlite_db_path, sqlite_pool_size).await?;
@@ -986,9 +978,23 @@ mod tests {
     #[tokio::test]
     async fn test_project_db_creation() {
         let project_path = test_temp_dir("creation");
+        // 目录是固定名的（复用上一轮），先清干净，否则读到的“旧目录”是上轮产物。
+        let _ = std::fs::remove_dir_all(&project_path);
+        let _ = std::fs::create_dir_all(&project_path);
 
         let manager = ProjectDatabaseManager::open(&project_path, 3).await;
         assert!(manager.is_ok(), "创建项目数据库失败: {:?}", manager.err());
+        assert!(
+            project_path.join(".RSmeta").join("config").is_dir(),
+            "`.RSmeta/config` 应被建出来"
+        );
+        assert!(
+            !project_path
+                .join(".RSmeta")
+                .join("project_metadata")
+                .exists(),
+            "旧布局 `.RSmeta/project_metadata` 不该再被创建"
+        );
     }
 
     /// 打开项目时立即回填存量标签：旧项目库（行内 `tags` JSON 有值、权威表无记录）
