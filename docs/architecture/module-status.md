@@ -1,5 +1,9 @@
 # 模块状态与测试基线（实测版）
 
+> **路径基线**：下文的事件日志沿用**当时的源码路径**（`crates/editor/src/**`、`crates/engine/src/driver/**` 等，
+> 在写下它们的那一刻成立，属历史事实，不追改）。要查这些路径今天在哪，读
+> [`path-migration-map.md`](path-migration-map.md)（由 git 改名记录生成，含五条机械换算规则与两个陷阱）。
+
 > **本文件的定位**
 >
 > ：全仓

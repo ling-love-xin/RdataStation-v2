@@ -7,8 +7,15 @@
 ```
 docs/
 ├── README.md                    # 本文件（总览）
+├── CHANGELOG.md                 # 版本变更记录
 ├── project-progress.md          # 项目进度与计划
 ├── architecture/                # 架构设计（核心文档）
+│   ├── audits/                  # 审计程序与各类审计报告
+│   ├── dependencies/            # 依赖台账：核心包升级评估、私有 patch、重复依赖
+│   ├── runtime/                 # 运行时与数据目录、日志
+│   └── <模块>/                  # 各模块的 README / 架构 / 原型 / 开发方案
+├── business/                    # 对外业务向说明（业务定位、场景、硬指标）
+├── release/                     # 发布说明（notes/RDS-beta-<版本>.md）
 ├── migration/                   # v1 → v2 迁移记录
 ├── reports/                     # 测试报告
 ├── analysis/                    # 竞品分析、调研（不入库）
@@ -40,15 +47,27 @@ docs/
 | 插件 | 插件系统 | [`plugin/README.md`](architecture/plugin/README.md) |
 | 通知 | 通知系统（新） | [`notification-crate-design.md`](architecture/notification-crate-design.md) |
 | 联邦查询 | 多源跨源查询 | [`federation/README.md`](architecture/federation/README.md) |
+| 文件元数据 | 外部文件的元信息与指纹 | [`file-meta/README.md`](architecture/file-meta/README.md) |
+| SQL 语言服务 | 方言 / 语法服务 / EXPLAIN | [`sql/sql-language-service-architecture.md`](architecture/sql/sql-language-service-architecture.md) |
+| 界面规范 | 设计系统与样式统一 | [`ui/design-spec.md`](architecture/ui/design-spec.md) |
+| 审计 | 审计程序与报告 | [`audits/audit-program.md`](architecture/audits/audit-program.md) |
+| 依赖台账 | 升级评估与私有 patch | [`dependencies/dependency-strategy.md`](architecture/dependencies/dependency-strategy.md) |
 | 发布 | 发布流水线 | [`release/release-pipeline.md`](architecture/release/release-pipeline.md) |
 
-### 2. 迁移指南（`migration/`）
+### 2. 业务说明（`business/`）
+- [`README.md`](business/README.md) - 对外业务向：定位、三个场景、硬指标、明确不做什么（不含实现细节）
+
+### 3. 发布说明（`release/`）
+- [`README.md`](release/README.md) - 发布流程入口
+- `release/notes/RDS-beta-<版本>.md` - 每个 beta 的变更与验证口径
+
+### 4. 迁移指南（`migration/`）
 - v1 → v2 迁移记录与命令退役
 
-### 3. 测试报告（`reports/`）
+### 5. 测试报告（`reports/`）
 - 各模块的测试报告与性能基线
 
-### 4. 竞品分析（`analysis/`）
+### 6. 竞品分析（`analysis/`）
 - 竞品深度调研（不入库）
 - 参考项目：navop / zqlz / dbflux / dbui / sqlab / DBeaver / DataGrip
 
@@ -70,6 +89,17 @@ docs/
 - `docs/analysis/` - 竞品研究、过程性调研
 - `docs/**/_backup/` - 版本备份
 - `docs/**/_shots/` - 截图
+
+### 文档新鲜度：现行文档 vs 冻结历史
+
+| 类别 | 例子 | 路径引用怎么维护 |
+|------|------|------------------|
+| **现行文档**（随代码改） | 各模块 `README.md`、`*-architecture.md`、`overview.md`、`module-status.md`、`data-layer-wiring-matrix.md`、`driver-capability-matrix.md` | 引用源码必须写**当前路径**；改代码搬了文件就顺手改 |
+| **冻结历史**（记录当时事实） | `module-status.md` 的事件日志段、`*-dev-plan.md` 的进度段、`migration/**`、`release/notes/**`、`reports/**` | **不追改**：正文里的路径是当时的真相，改写等于篡改历史 |
+
+拆分前的旧路径（如 `crates/editor/src/**`、`crates/engine/src/driver/**`）现在在哪，
+统一查 [`architecture/path-migration-map.md`](architecture/path-migration-map.md)——
+该表由 git 改名记录生成，不靠文件名猜测。
 
 ## 阅读顺序建议
 
