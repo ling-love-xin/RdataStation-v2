@@ -303,11 +303,11 @@ data/示例项目/
 | 1 | ~~新建项目对话框默认位置是否改为 `<RDS_HOME>/projects`~~ **已决（2026-12-07）**：默认改 `<RDS_HOME>/projects`，**已存项目不搬迁**；名册对"不在默认目录下"的项目给一行中性提示（提示不是警告） | 普通项目纳入 home 管辖 |
 | 2 | ~~`promoted_from` 语义是否放宽为"项目根相对路径"~~ **已决（2026-12-07）：不放宽**。它是**一字段两义**的过渡列（草稿写 `scratchpad/<rel>`、分发 / 升级写 `global:<id>`），而 `archive.rs::is_scratchpad_source` 用 `starts_with("scratchpad/")` 判定**"归档后删不删源文件"**——放宽取值等于把"删用户文件"的判据变模糊。跨来源的可回溯已由 031 的 `origin_kind`/`origin_ref`（`present/origin_chain.rs` 的来源链）承接，草稿这一跳仍留在 `promoted_from` | 归档登记与来源链 |
 | 3 | ~~`scratchpad/meta` 与"用户把草稿放项目根任意位置"是否都纳入草稿箱索引~~ **已核实（2026-12-07 按源码）：都不是问题，问题本身不成立** | 见下方「草稿箱元数据落点（按源码核实）」 |
-| 4 | 031 回填给历史行写了 `origin_kind = 'scratchpad'`，但 `model/origin.rs::describe` 只认 `project` / `global` 两档 → 那批行的 `origin_ref` 目前**没人读**（详情页的「来源草稿」走的是 `promoted_from`，UI 不坏，属悬空数据） | 要么给 `describe` 补 `scratchpad` 分支，要么把回填改成不写；倾向后者（草稿来源只留 `promoted_from` 一处权威） |
+| 4 | ~~031 回填给历史行写了 `origin_kind = 'scratchpad'`~~ **已决（2026-12-07）：回填改成不写，历史数据清掉**。`promoted_from` 是草稿出处的唯一权威列（`is_scratchpad_source` 与详情页都读它），`describe` 只认 `project` / `global` → 写进去的 `origin_kind='scratchpad'` 永远没人读。031 的回填段已删，老库由 `043_clear_scratchpad_origin.sql` 擦除（`global:%` 那段保留） | 来源链只剩一处权威 |
 
 ### 草稿箱元数据落点（按源码核实，2026-12-07）
 
-**扫描范围**：草稿箱只认模块目录 `{project}/scratchpad/`（`store.rs::scan_dir_tree(&self.scratchpad_dir, …)`，`MAX_DEPTH=4`）。
+**扫描范围**：草稿箱只认模块目录 `{project}/scratchpad/`（`store.rs::scan_dir_tree(&self.scratchpad_dir, …)`，深度**不限**，见 `UNBOUNDED_DEPTH`）。
 不在 `scratchpad/` 下的文件根本不进草稿树——"用户把草稿放项目根任意位置"**不会、也不该**被索引（这正是"可见模块目录"设计的前提）。
 唯一例外是**引用**（`external_references`）：拖入项目外文件只写一条记录、**不动磁盘**，内容不在 `scratchpad/` 下但会出现在面板里。
 
@@ -709,3 +709,35 @@ panic 归位、档位解析）；`cargo test -p rds-ui-guard` 9 passed（新增 
 `scan_home_wires_the_new_rules`）；`cargo test -p rds-project -p rds-shared --lib` 75 + 91 passed
 （新增 `outside_default_dir_separates_projects_sample_and_elsewhere`）；
 `cargo test -p rds-workbench --lib sample_seed` 4 passed；`cargo check -p rds-workbench -p rds-app` Finished。
+
+### 2026-12-07｜草稿来源只留一处权威（未决项 4 收口）+ 释放文件夹深度限制
+
+**031 不再回填草稿出处**
+
+| 点 | 内容 |
+|---|---|
+| 删掉 | `031_analytics_table_payload.sql` 里 `promoted_from LIKE 'scratchpad/%'` → `origin_kind='scratchpad'` 那段（`global:%` → `global` 那段保留） |
+| 为什么 | `promoted_from` 已是草稿出处的唯一权威（`archive::is_scratchpad_source` 决定归档后删不删源文件、详情页「来源草稿」也读它）；`model/origin.rs::describe` 只认 `project` / `global`，`origin_kind='scratchpad'` 是没人读的悬空数据 |
+| 老库 | 新增 `043_clear_scratchpad_origin.sql`：`UPDATE analytics_resources SET origin_kind=NULL, origin_ref=NULL WHERE origin_kind='scratchpad'`（`promoted_from` 不动）。迁移靠 `include_dir!` + 文件名排序自动发现，加文件即生效 |
+| 为什么 031 改就地还要 043 | 031 在既有库上已执行过，改它对老库没有任何作用——**改 031 只影响新库，043 负责老库** |
+
+**释放文件夹深度限制**
+
+原状 `MAX_DEPTH = 4` 被用在两处，性质完全不同：
+
+| 用途 | 原行为 | 结论 |
+|---|---|---|
+| `list_local_entries(depth)` 的 `max_depth` | 懒加载粒度（`0` = 只列一层，面板展开再取） | **不是限制**，保留语义，只是改用 `UNBOUNDED_DEPTH` 表达"整棵树" |
+| `copy_dir_contents(depth)` 的递归闸 | 复制文件夹超过 4 层 → 第 5 层起**静默不复制**，复制体是半截的 | **真 bug**，直接删掉深度参数 |
+
+其余两个硬编码上限一并放开：`jobs::FLAT_LIST_MAX_DEPTH`（原 32，Quick Open 扁平清单）、
+`workbench::resource_host` 的 `list_local_entries(4)`（原 4，归档对话框的草稿候选——第 5 层起的草稿
+在选择器里**根本看不见**）。
+
+**为什么不担心失控**：`scan_dir_tree` / `copy_dir_contents` 都**不跟随符号链接**（`DirEntry::file_type`
+不 follow：链接目录既不进树也不递归），所以不存在环；其余"深"只可能是用户自己一层层建的目录，那是要展示的内容。
+条目数仍由 `flatten_files` 的 `limit` 截断，且会把「没全列」回传（不当成「就这么多」）。
+
+**验证**：`cargo test -p rds-scratchpad --lib` 61 passed（新增 `copy_entry_keeps_content_below_four_levels`：
+手写 7 层嵌套复制后最深层文件仍在）；`cargo check -p rds-scratchpad -p rds-workbench -j 2` Finished；
+043 的 SQL 用内存 SQLite 跑过（草稿行清空、`global` 行与 `promoted_from` 原样）。

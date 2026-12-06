@@ -95,8 +95,11 @@ impl ResourceHostBackend for WorkbenchResourceBackend {
         }
 
         let (store, runtime) = self.shared.scratchpad_store()?;
+        // 归档候选列**整棵**草稿树：以前卡 4 层，第 5 层起的草稿在对话框里根本看不见
+        // （选不到 ≠ 没有，用户只会以为丢了）。深度不再当安全阀，见
+        // `scratchpad::UNBOUNDED_DEPTH` 的注释（树扫描不跟随符号链接，无环）。
         let entries = runtime
-            .block_on(store.list_local_entries(4))
+            .block_on(store.list_local_entries(scratchpad::UNBOUNDED_DEPTH))
             .map_err(|e| format!("读草稿箱失败：{e}"))?;
         let file_meta = runtime
             .block_on(store.load_config())

@@ -210,11 +210,13 @@ struct Shared {
     op_results: Mutex<Vec<OpResult>>,
 }
 
-/// 扁平清单的最大递归深度。
+/// 扁平清单的递归深度：**整棵树**。
 ///
-/// 不用 `u32::MAX`：草稿箱是给人手动整理的小目录树，深度失控（错误嵌套 / 符号链接）
-/// 应当被截住，而不是让工作线程无限跑下去。
-const FLAT_LIST_MAX_DEPTH: u32 = 32;
+/// 以前卡 32 层，理由是"防符号链接 / 错误嵌套"，但 `scan_dir_tree` 根本不跟随符号链接
+/// （`DirEntry::file_type` 不 follow，链接目录既不进树也不递归），不存在环；
+/// 超过 32 层的真实目录被截断反而让 Quick Open 少文件。真正该防的是**条目数**，
+/// 那由调用方的 `limit` 截断（`flatten_files` 会把「没全列」回传出去）。
+const FLAT_LIST_MAX_DEPTH: u32 = crate::store::UNBOUNDED_DEPTH;
 
 /// 搜索上下文行数（与面板展示一致：命中行前后各 2 行）。
 const SEARCH_CONTEXT_LINES: usize = 2;

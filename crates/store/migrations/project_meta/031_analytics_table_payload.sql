@@ -55,12 +55,10 @@ WHERE promoted_from IS NOT NULL
   AND promoted_from LIKE 'global:%'
   AND origin_kind IS NULL;
 
-UPDATE analytics_resources
-SET origin_kind = 'scratchpad',
-    origin_ref = json_object('rel', promoted_from)
-WHERE promoted_from IS NOT NULL
-  AND promoted_from LIKE 'scratchpad/%'
-  AND origin_kind IS NULL;
+-- 草稿这一跳**不回填** `origin_kind`：`promoted_from` 本身就是草稿出处的唯一权威列
+-- （`archive::is_scratchpad_source` 靠 `starts_with("scratchpad/")` 决定归档后删不删源文件，
+-- 详情视图也直接读 `promoted_from`），而 `origin::describe` 只认 `project` / `global` 两档，
+-- 写进去的 `origin_kind='scratchpad'` 永远没人读＝死数据。历史库的回填由 043 清掉。
 
 -- 表名反查（G2 之后全局/项目都可能一版一张表，枚举面要从表名回到资产）
 CREATE INDEX IF NOT EXISTS idx_ar_analytics_table

@@ -2,7 +2,7 @@
 //!
 //! ## 职责与边界
 //!
-//! - **后端**（本文件）：目录递归扫描（深度上限 4、跳过隐藏项，与草稿箱 `store.rs` 同一口径）
+//! - **后端**（本文件）：目录递归扫描（**不限深度**、跳过隐藏项，与草稿箱 `store.rs` 同一口径）
 //!   + 文件内容逐行匹配 → [`SearchMatch`] / [`SearchResult`]。
 //! - **面板渲染**（第二阶段迁入）：`render_search_pane` 按文件分组命中列表，
 //!   类型图标（`type_icon`）由调用方注入，与 scratchpad 视图完全解耦。
@@ -41,8 +41,6 @@ pub struct SearchResult {
     pub truncated: bool,
 }
 
-/// 扫描深度上限（防异常深层目录拖垮搜索）。
-pub const MAX_DEPTH: u32 = 4;
 /// 命中结果上限。
 pub const MAX_SEARCH_RESULTS: usize = 500;
 /// 单文件读取超时（秒）。
@@ -75,7 +73,7 @@ pub fn glob_matches(pattern: &str, path: &str) -> bool {
     rec(pattern.as_bytes(), path.as_bytes())
 }
 
-/// 递归扫描目录（深度上限、跳过隐藏项），返回扁平文件路径清单。
+/// 递归扫描目录（不限深度、跳过隐藏项），返回扁平文件路径清单。
 ///
 /// 口径与草稿箱 `store::scan_dir_tree` 一致：`.` 开头（`.git`、`.RSmeta`、点文件）不进清单。
 /// `include` / `exclude` 为 VSCode 式文件过滤 glob（相对 root 的路径全串匹配，
@@ -87,11 +85,10 @@ pub async fn collect_files(
     exclude: Option<&str>,
     out: &mut Vec<std::path::PathBuf>,
 ) {
-    let mut stack: Vec<(std::path::PathBuf, u32)> = vec![(root.to_path_buf(), 0)];
-    while let Some((dir, depth)) = stack.pop() {
-        if depth > MAX_DEPTH {
-            continue;
-        }
+    // 不限深度：以前卡 4 层，深于 4 层的文件**永远搜不到**（用户只会以为搜索坏了）。
+    // 不会失控：`DirEntry::file_type` 不跟随符号链接（链接目录既不进栈也不递归），无环。
+    let mut stack: Vec<std::path::PathBuf> = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
         let Ok(mut read_dir) = tokio::fs::read_dir(&dir).await else {
             continue;
         };
@@ -102,7 +99,7 @@ pub async fn collect_files(
             }
             let path = entry.path();
             if entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false) {
-                stack.push((path, depth + 1));
+                stack.push(path);
             } else if entry
                 .file_type()
                 .await
@@ -366,6 +363,33 @@ pub mod view;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 回归：扫描曾经卡 4 层，深于 4 层的文件**永远搜不到**。
+    #[tokio::test]
+    async fn search_reaches_files_far_below_four_levels() {
+        let dir = std::env::temp_dir().join(format!("rds-search-deep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let deep = dir.join("d1/d2/d3/d4/d5/d6");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("deep.sql"), "select_deep_marker\n").unwrap();
+
+        let res = search_directory(
+            &dir,
+            "select_deep_marker",
+            false,
+            false,
+            false,
+            0,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.matches.len(), 1, "7 层深的文件也要被扫到");
+        assert_eq!(res.total_files_scanned, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[tokio::test]
     async fn search_directory_finds_lines_and_spans() {

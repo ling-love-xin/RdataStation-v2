@@ -12,7 +12,13 @@ use crate::models::{
 use engine::persistence::trash::{ProjectTrash, TrashEntry, TrashKind};
 use shared::error::{CoreError, StorageError};
 
-const MAX_DEPTH: u32 = 4;
+/// 「整棵树」的深度：`scan_dir_tree` 的 `max_depth` 传它就一撸到底。
+///
+/// 为什么可以真的不限深：`scan_dir_tree` 与 `copy_dir_contents` 都**不跟随符号链接**
+/// （`DirEntry::file_type` 不 follow，链接目录既不进树也不递归），所以不存在环；
+/// 其余深度失控的唯一来源是用户自己一层层建目录，那是要展示的东西，不该被截断。
+/// 懒加载粒度仍由调用方给 `max_depth` 决定：`0` = 只列这一层（面板展开时按需取）。
+pub const UNBOUNDED_DEPTH: u32 = u32::MAX;
 /// 草稿箱配置文件名（位于 `.RSmeta/scratchpad/` 内）。
 const CONFIG_FILE: &str = paths::project::SCRATCHPAD_CONFIG_FILE;
 /// 旧回收站目录名（v1 `.scratchpad/.trash`、上一版 `.RSmeta/scratchpad/.trash`）。
@@ -229,6 +235,9 @@ impl ScratchpadStore {
         Ok(())
     }
 
+    /// 列草稿箱条目。`depth` 是**懒加载粒度**，不是安全阀：
+    /// `0` = 只列这一层（文件夹的 `children` 为 `None`，面板展开时再取）；
+    /// [`UNBOUNDED_DEPTH`] = 整棵树一撸到底。
     pub async fn list_local_entries(&self, depth: u32) -> Result<Vec<ScratchpadEntry>, CoreError> {
         self.ensure_dir().await?;
         self.scan_dir_tree(&self.scratchpad_dir, 0, depth).await
@@ -1546,7 +1555,7 @@ impl ScratchpadStore {
                 Ok(entry) => {
                     let dest_rel = join_relative(target_parent, &candidate);
                     if is_dir {
-                        Box::pin(self.copy_dir_contents(&source_path, &dest_rel, 0)).await?;
+                        Box::pin(self.copy_dir_contents(&source_path, &dest_rel)).await?;
                     } else {
                         let dest_path = self.resolve_path(&dest_rel)?;
                         // 二进制安全：直接拷字节，不做 UTF-8 解码。
@@ -1572,16 +1581,12 @@ impl ScratchpadStore {
         }))
     }
 
-    /// 递归复制目录内容（深度上限 [`MAX_DEPTH`]，防异常深层目录）。
+    /// 递归复制目录内容（**不限深度**——以前卡 4 层，第 5 层起静默不复制＝丢数据）。
     async fn copy_dir_contents(
         &self,
         source_dir: &Path,
         dest_relative: &str,
-        depth: u32,
     ) -> Result<(), CoreError> {
-        if depth >= MAX_DEPTH {
-            return Ok(());
-        }
         let children = self.scan_dir_tree(source_dir, 0, 0).await?;
         for child in children {
             let name = child.name.clone();
@@ -1590,7 +1595,7 @@ impl ScratchpadStore {
                 .await?;
             let child_dest = join_relative(dest_relative, &name);
             if is_dir {
-                Box::pin(self.copy_dir_contents(&child.path, &child_dest, depth + 1)).await?;
+                Box::pin(self.copy_dir_contents(&child.path, &child_dest)).await?;
             } else {
                 let dest_path = self.resolve_path(&child_dest)?;
                 fs::copy(&child.path, &dest_path).await.map_err(|e| {
@@ -2387,6 +2392,46 @@ mod tests {
                 .join(MODULE_DIR_NAME)
                 .join("root_copy.sql")
                 .is_file()
+        );
+
+        std::fs::remove_dir_all(&project).ok();
+    }
+
+    /// 回归：复制曾经卡 4 层，第 5 层起**静默丢弃**（复制出来的目录是半截的）。
+    #[tokio::test]
+    async fn copy_entry_keeps_content_below_four_levels() {
+        let project = temp_project("copy_deep");
+        let store = ScratchpadStore::new(project.clone());
+        store.ensure_dir().await.unwrap();
+
+        // 手写 7 层嵌套（不走 create_entry，避免一路建到根下面多套一层语义）。
+        let mut rel = String::new();
+        for i in 0..7 {
+            rel = if rel.is_empty() {
+                format!("d{i}")
+            } else {
+                format!("{rel}/d{i}")
+            };
+        }
+        let src = project.join(MODULE_DIR_NAME).join(&rel);
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("deep.sql"), "select 7").unwrap();
+
+        store.copy_entry("d0", "").await.unwrap();
+
+        // 复制体在 `d0_copy`，内容相对路径是 `d1/…/d6/deep.sql`（`rel` 去掉首段 `d0`）。
+        let tail = rel.strip_prefix("d0/").unwrap().to_string();
+        assert_eq!(
+            std::fs::read_to_string(
+                project
+                    .join(MODULE_DIR_NAME)
+                    .join("d0_copy")
+                    .join(&tail)
+                    .join("deep.sql")
+            )
+            .unwrap(),
+            "select 7",
+            "整棵树都要复制，不能在中间某一层截断"
         );
 
         std::fs::remove_dir_all(&project).ok();

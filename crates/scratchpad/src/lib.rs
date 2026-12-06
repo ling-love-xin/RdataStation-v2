@@ -39,7 +39,9 @@ pub use models::{
     ScratchpadChangeEvent, ScratchpadConfig, ScratchpadEntry, ScratchpadEntryKind,
     ScratchpadResponse, SearchMatch, SearchResult,
 };
-pub use store::{MODULE_DIR_NAME, ORIGIN_SCRATCHPAD, ScratchpadStore, sidecar_path_for};
+pub use store::{
+    MODULE_DIR_NAME, ORIGIN_SCRATCHPAD, ScratchpadStore, UNBOUNDED_DEPTH, sidecar_path_for,
+};
 // 回收站已上提到 engine（中性化：不再返回 `ScratchpadEntry`，来源是字符串标记）。
 // 这里重导出保持 `scratchpad::ProjectTrash` 等旧路径可用。
 pub use engine::persistence::trash::{
