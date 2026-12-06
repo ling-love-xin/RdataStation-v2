@@ -160,12 +160,20 @@ pub struct ProjectFile {
 
 impl ProjectFile {
     /// 由运行时身份生成落盘形态。
+    ///
+    /// 显示名缺省时**按名字写出去**：口径是「显示名 = 名字」，不搞两套命名；
+    /// 文件里显式留一份，外部工具（脚本 / 编辑器）不用再猜这个字段怎么回落。
     pub fn from_info(info: &ProjectInfo) -> Self {
         Self {
             schema: PROJECT_FILE_SCHEMA,
             id: info.id.clone(),
             name: info.name.clone(),
-            display_name: info.display_name.clone(),
+            display_name: Some(
+                info.display_name
+                    .clone()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| info.name.clone()),
+            ),
             description: info.description.clone(),
         }
     }
@@ -277,6 +285,24 @@ mod tests {
         assert_eq!(info.id, "40b1e081");
         assert_eq!(info.display_name.as_deref(), Some("2026 销售分析"));
         assert_eq!(info.path, ProjectPath::local(root));
+    }
+
+    #[test]
+    fn project_file_writes_display_name_as_name_by_default() {
+        // 口径：显示名 = 名字。没有自定义显示名时，文件里也要有这一项，
+        // 否则外部工具读到的是「缺字段」而不是「等于名字」。
+        let info = ProjectInfo {
+            id: "40b1e081".to_string(),
+            name: "sales-2026".to_string(),
+            display_name: None,
+            description: None,
+            path: ProjectPath::local(std::path::Path::new("/tmp/sales-2026")),
+        };
+        let file = ProjectFile::from_info(&info);
+        assert_eq!(file.display_name.as_deref(), Some("sales-2026"));
+
+        let json = serde_json::to_string(&file).unwrap();
+        assert!(json.contains("\"display_name\":\"sales-2026\""), "实际：{json}");
     }
 
     #[test]
