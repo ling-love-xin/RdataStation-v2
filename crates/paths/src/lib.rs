@@ -44,13 +44,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-pub mod legacy;
-pub mod migrate;
-
 #[cfg(test)]
 mod tests;
-
-pub use migrate::{MigrationReport, migrate_legacy_layout};
 
 /// 数据根环境变量。
 const ENV_HOME: &str = "RDS_HOME";
@@ -62,22 +57,6 @@ const ENV_ASSETS: &str = "RDS_ASSETS_DIR";
 const FALLBACK_DIR_NAME: &str = "RdataStation";
 /// 可写性探测用的临时文件名（写完即删）。
 const PROBE_FILE: &str = ".rds-write-probe";
-
-/// 新布局的目录名（`migrate` 用它避免把新目录当旧数据搬）。
-///
-/// ⚠️ **新增顶层目录必须同步加到这里**：否则 `RDS_HOME` 恰好落在旧布局目录上时，
-/// 迁移会把新目录当旧数据搬走（历史坑：`data/` 被再搬一次成 `data/data/`）。
-pub(crate) const NEW_LAYOUT_DIRS: [&str; 9] = [
-    "config",
-    "data",
-    "logs",
-    "tmp",
-    "third_party",
-    "extensions",
-    "plugins",
-    "plugin-data",
-    "plugin-cache",
-];
 
 /// 插件 id 的最大字节数（够长且不撞文件系统上限）。
 const PLUGIN_ID_MAX_LEN: usize = 128;
@@ -117,8 +96,6 @@ impl HomeOrigin {
 
 static HOME: OnceLock<PathBuf> = OnceLock::new();
 static HOME_ORIGIN: OnceLock<HomeOrigin> = OnceLock::new();
-/// 重定向前的 `TEMP`（迁移要从旧临时目录里把数据捞回来，见 `legacy::temp_app_dir`）。
-static PREVIOUS_TEMP: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 /// 数据根。首次调用时解析并缓存（进程内恒定，避免多处解析出不同结果）。
 pub fn home() -> PathBuf {
@@ -412,9 +389,6 @@ pub fn ensure_dirs() -> std::io::Result<()> {
 pub fn install_process_temp_dir() -> std::io::Result<PathBuf> {
     let dir = temp_dir();
     std::fs::create_dir_all(&dir)?;
-    // 记下改造前的 TEMP：旧布局在"数据目录不可用"时曾回退到 %TEMP%/RdataStation，
-    // 迁移要能从那里把真实数据捞回来（见 `legacy::temp_app_dir`）。
-    let _ = PREVIOUS_TEMP.set(std::env::var_os("TEMP").map(PathBuf::from));
     // SAFETY: 见本函数文档的调用契约——此刻进程只有主线程。
     unsafe {
         std::env::set_var("TEMP", &dir);
@@ -422,11 +396,6 @@ pub fn install_process_temp_dir() -> std::io::Result<PathBuf> {
         std::env::set_var("TMPDIR", &dir);
     }
     Ok(dir)
-}
-
-/// 重定向前的 `TEMP`（未重定向时为 `None`）。
-pub(crate) fn previous_temp() -> Option<PathBuf> {
-    PREVIOUS_TEMP.get().cloned().flatten()
 }
 
 /// 一段人类可读的路径摘要（启动日志 / 报错诊断用）。

@@ -50,7 +50,7 @@ fn from_env() -> Option<OpenProject> {
 
 /// 2. 全局系统库最近打开项目（取前 5 条中**仍是有效项目**的第一条）。
 ///
-/// 「有效」= 目录存在 **且** `is_valid_project`（`.RSmeta` / `.rdata-station` 在）；
+/// 「有效」= 目录存在 **且** `is_valid_project`（`.RSmeta` 在）；
 /// 只判 `is_dir` 会把 DuckDB 已损坏、元数据被删的半坏项目也接管过来（并取写锁）。
 /// 单例未初始化时返回 `None`（不在此处降级建库，避免与启动装配重复打开）。
 fn from_recent_projects() -> Option<OpenProject> {

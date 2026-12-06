@@ -168,9 +168,9 @@ pub fn validate_project_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 判断目录是否是有效项目（含 `.RSmeta`，兼容旧 `.rdata-station` 结构）。
+/// 判断目录是否是有效项目（只认 `.RSmeta`；`.rdata-station` 旧结构本版起不再识别）。
 pub fn is_valid_project(path: &Path) -> bool {
-    path.join(RS_META_DIR_NAME).exists() || path.join(".rdata-station").exists()
+    path.join(RS_META_DIR_NAME).exists()
 }
 
 /// 探测目标目录状态。

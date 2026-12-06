@@ -127,18 +127,13 @@ impl ProjectStore {
     pub fn load(path: &Path) -> Result<Self, CoreError> {
         let meta_dir = path.join(RS_META_DIR_NAME);
 
-        // 如果新目录不存在，尝试迁移旧目录结构
+        // 本版起只认 `.RSmeta/`：旧结构（`.rdata-station/`）不再识别、不再迁移。
         if !meta_dir.exists() {
-            let old_meta_dir = path.join(".rdata-station");
-            if old_meta_dir.exists() {
-                Self::migrate_old_structure(path)?;
-            } else {
-                return Err(persistence::persistence_to_core_error(
-                    &meta_dir.display().to_string(),
-                    "load",
-                    "Project metadata directory not found",
-                ));
-            }
+            return Err(persistence::persistence_to_core_error(
+                &meta_dir.display().to_string(),
+                "load",
+                "Project metadata directory not found",
+            ));
         }
 
         // 加载项目信息（权威源 = project.json，镜像 project.db 只在 JSON 缺失时兜底；
@@ -175,168 +170,6 @@ impl ProjectStore {
         }
 
         Ok(Self { info, config: None })
-    }
-
-    /// 迁移旧目录结构到新结构
-    ///
-    /// 旧结构：.rdata-station/{meta,analytics,config,queries,extensions}
-    /// 新结构：.RSmeta/{project.db, project.json, analytics.duckdb, project_metadata/}
-    fn migrate_old_structure(project_path: &Path) -> Result<(), CoreError> {
-        let old_meta_dir = project_path.join(".rdata-station");
-        let new_meta_dir = project_path.join(RS_META_DIR_NAME);
-
-        // 创建新目录
-        fs::create_dir_all(&new_meta_dir)
-            .map_err(|e| persistence::io_to_core_error(e, &new_meta_dir, "create new directory"))?;
-
-        // 迁移 project.json
-        let old_config_path = old_meta_dir.join("config").join("project.json");
-        let new_config_path = new_meta_dir.join(PROJECT_JSON_NAME);
-        if old_config_path.exists() && !new_config_path.exists() {
-            fs::copy(&old_config_path, &new_config_path).map_err(|e| {
-                persistence::io_to_core_error(e, &old_config_path, "copy project.json")
-            })?;
-        }
-
-        // 迁移 analytics.duckdb
-        let old_analytics_path = old_meta_dir.join("analytics").join("data.duckdb");
-        let new_analytics_path = new_meta_dir.join(ANALYTICS_DB_NAME);
-        if old_analytics_path.exists() && !new_analytics_path.exists() {
-            fs::copy(&old_analytics_path, &new_analytics_path).map_err(|e| {
-                persistence::io_to_core_error(e, &old_analytics_path, "copy analytics.duckdb")
-            })?;
-        }
-
-        // 迁移 project.sqlite 到 project.db
-        let old_project_db = old_meta_dir.join("meta").join("project.sqlite");
-        let new_project_db = new_meta_dir.join(PROJECT_DB_NAME);
-        if old_project_db.exists() && !new_project_db.exists() {
-            fs::copy(&old_project_db, &new_project_db).map_err(|e| {
-                persistence::io_to_core_error(e, &old_project_db, "copy project.sqlite")
-            })?;
-        }
-
-        // 迁移 connections.db 到 project.db（合并）
-        let old_connections_db = old_meta_dir.join("meta").join("connections.db");
-        if old_connections_db.exists() {
-            // 将 connections.db 的 connections 表合并到 project.db
-            if new_project_db.exists() {
-                Self::merge_connections_db(&old_connections_db, &new_project_db)?;
-            }
-        }
-
-        // 创建 project_metadata 目录
-        let metadata_dir = new_meta_dir.join(PROJECT_METADATA_DIR_NAME);
-        fs::create_dir_all(&metadata_dir).map_err(|e| {
-            persistence::io_to_core_error(e, &metadata_dir, "create metadata directory")
-        })?;
-
-        tracing::info!("Migrated project from old structure to new .RSmeta structure");
-
-        Ok(())
-    }
-
-    /// 合并 connections.db 到 project.db
-    fn merge_connections_db(old_db: &Path, new_db: &Path) -> Result<(), CoreError> {
-        let old_conn = rusqlite::Connection::open(old_db).map_err(|e| {
-            persistence::persistence_to_core_error("old_connections", "open", &e.to_string())
-        })?;
-
-        let new_conn = rusqlite::Connection::open(new_db).map_err(|e| {
-            persistence::persistence_to_core_error("new_project_db", "open", &e.to_string())
-        })?;
-
-        // 从旧数据库读取所有连接
-        let mut stmt = old_conn
-            .prepare(
-                "SELECT id, name, db_type, host, port, database, username, password,
-                    properties, tags, is_active, created_at, updated_at
-             FROM connections",
-            )
-            .map_err(|e| {
-                persistence::persistence_to_core_error(
-                    "read_connections",
-                    "prepare",
-                    &e.to_string(),
-                )
-            })?;
-
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, i64>(4)?,
-                    row.get::<_, String>(5)?,
-                    row.get::<_, Option<String>>(6)?,
-                    row.get::<_, Option<String>>(7)?,
-                    row.get::<_, Option<String>>(8)?,
-                    row.get::<_, Option<String>>(9)?,
-                    row.get::<_, bool>(10)?,
-                    row.get::<_, String>(11)?,
-                    row.get::<_, String>(12)?,
-                ))
-            })
-            .map_err(|e| {
-                persistence::persistence_to_core_error("read_connections", "query", &e.to_string())
-            })?;
-
-        // 插入到新数据库
-        for row in rows {
-            let (
-                id,
-                name,
-                db_type,
-                host,
-                port,
-                database,
-                username,
-                password,
-                properties,
-                tags,
-                is_active,
-                created_at,
-                updated_at,
-            ) = row.map_err(|e| {
-                persistence::persistence_to_core_error("read_connections", "map", &e.to_string())
-            })?;
-
-            let is_active_str = if is_active { "1" } else { "0" };
-
-            new_conn
-                .execute(
-                    "INSERT OR IGNORE INTO connections
-                 (id, name, db_type, host, port, database, username, password,
-                  properties, tags, is_active, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-                    [
-                        &id,
-                        &name,
-                        &db_type,
-                        &host,
-                        &port.to_string(),
-                        &database,
-                        &username.unwrap_or_default(),
-                        &password.unwrap_or_default(),
-                        &properties.unwrap_or_default(),
-                        &tags.unwrap_or_default(),
-                        is_active_str,
-                        &created_at,
-                        &updated_at,
-                    ],
-                )
-                .map_err(|e| {
-                    persistence::persistence_to_core_error(
-                        "insert_connection",
-                        "execute",
-                        &e.to_string(),
-                    )
-                })?;
-        }
-
-        Ok(())
     }
 
     /// 获取项目信息
