@@ -1,6 +1,6 @@
 # RDS beta 0.2.18
 
-> 2026-12-04 · 相对 `RDS-beta-0.2.17` 的 97 个提交 · beta：本版只出 Windows 包
+> 2026-12-06 · 相对 `RDS-beta-0.2.17` 的 237 个提交 · beta：本版只出 Windows 包
 
 ## 本次重点
 
@@ -69,8 +69,10 @@
 
 ## 本版验证
 
-- `cargo clippy --workspace --all-targets -j 2`：exit 0、**0 error / 0 warning**，`Finished dev profile in 3m 19s`（前四轮从 18 处 lint 一路收到 0；并发过高会让 clippy-driver 崩 `0xc0000409`，全程固定 `-j 2`）。
-- 全量测试：见下方数字（`cargo test --workspace -j 2`，串行 `RUST_TEST_THREADS=1`）。
+- `cargo clippy --workspace --all-targets -j 2`：exit 0、**0 error / 0 warning**（前四轮从 18 处 lint 一路收到 0；并发过高会让 clippy-driver 崩 `0xc0000409`，全程固定 `-j 2`）。
+- 全量测试 `cargo test --workspace -j 1 --no-fail-fast`（`RUST_TEST_THREADS=1`）：**312 个测试块，6268 passed / 0 failed / 42 ignored**。本轮共修掉四处过期断言与一处 clippy 残留——ui_guard 的裸像素与 `HTML` 常量分叉、workbench 的 `network_refs` 迁移（决策 #136 起旧单值列不再参与建链与计数）、`Shared` 白名单缺 `bookmark_options_slot`、`FileMeta` 的 `field_reassign_with_default`。
+- 上述全量在 `8c12bc29` 上取得。其后仅有两个提交：`31a6b436`（把 `--all-targets` 的 19 处存量风格告警全部收掉，12 文件、136+/132−，均为语义等价改写）与 `33c49bc4`（纯文档）。针对 `31a6b436` 的改动面复验 `rds-editor-services` / `rds-result-panel` / `rds-engine` / `rds-connection` / `rds-app` 五个 crate：**89 个测试块，2028 passed / 0 failed / 9 ignored**。
+- 注意（本机环境）：本机 cargo 1.100.0 把每个 unit 的产物落在 `target/<profile>/build/<pkg>/<hash>/out`，`target/<profile>/deps` 为空、`.<fingerprint>` 不生成。项目外的空白工程同样如此，属机器级环境行为，不影响编译与测试结果，只让全量测试的链接阶段明显变长（279 个测试二进制逐个链接）。
 
 ## 下载与校验
 
