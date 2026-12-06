@@ -1165,7 +1165,7 @@ impl ResultGridDelegate {
 
     /// 【视觉自研】同步网格外观两项（斑马 / 密度）：面板视图偏好，不随 `set_data` 清掉。
     ///
-    /// 渲染处在每次组装 `DataTable` 时读（`grid/status.rs::render_grid`）：
+    /// 渲染处在每次组装 `DataTable` 时读（`grid/status.rs::render`）：
     /// 组件的 `DataTable` 每帧把自己的 options 灌进 `TableState`
     /// （`vendor/gpui-component/src/table/data_table.rs:224`），所以**无需重建表格状态**
     /// （选中 / 滚动位置 / 列宽都不丢），改完通知重绘即生效。

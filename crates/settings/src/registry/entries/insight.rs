@@ -24,7 +24,10 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "2048",
             effect: SettingEffect::Immediate,
             entry: SettingEntry::Page,
-            consumer: "crates/workbench/src/services/duckdb_host.rs（装配层经 install_insight_memory_limit_sink 应用到 DuckDBManager::set_memory_limit_mb）",
+            consumer: "crates/settings/src/service/insight.rs（落盘后调 sink）+ \
+                      crates/app/src/main.rs（装配 `install_insight_memory_limit_sink` \
+                      → `DuckDBManager::apply_memory_limit_mb`，连接级即时生效）+ \
+                      crates/workbench/src/components/insight_actions.rs::apply_insight_prefs（面板侧双写）",
             composite: false,
             disabled: false,
         },
@@ -42,7 +45,8 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "true",
             effect: SettingEffect::NextUse,
             entry: SettingEntry::Page,
-            consumer: "crates/workbench/src/components/insight_actions.rs::insight_full_confirm_requested（宿主弹窗判断）",
+            consumer: "crates/workbench/src/components/insight_actions.rs::attach_dialogs\
+                      （`InsightEvent::FullProfileConfirmRequested` 分支读设置：关=直接执行全量，开=弹确认）",
             composite: false,
             disabled: false,
         },
@@ -66,7 +70,7 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "30",
             effect: SettingEffect::Immediate,
             entry: SettingEntry::Page,
-            consumer: "crates/workbench/src/components/insight_actions.rs::apply_insight_prefs（宿主推送）+ crates/insight/src/view/set.rs（渲染）",
+            consumer: "crates/workbench/src/components/insight_actions.rs::apply_insight_prefs（宿主推送）+ crates/insight/src/workspace/view/set.rs（渲染）",
             composite: false,
             disabled: false,
         },
@@ -84,7 +88,7 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "true",
             effect: SettingEffect::Immediate,
             entry: SettingEntry::Page,
-            consumer: "crates/workbench/src/components/insight_actions.rs::apply_insight_prefs（宿主推送）+ crates/insight/src/workspace.rs（轮询与渲染）",
+            consumer: "crates/workbench/src/components/insight_actions.rs::apply_insight_prefs（宿主推送）+ crates/insight/src/workspace/mod.rs（轮询与渲染）",
             composite: false,
             disabled: false,
         },
