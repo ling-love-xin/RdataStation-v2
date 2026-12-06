@@ -284,7 +284,7 @@ data/示例项目/
 3. **刀 C｜`project.json` 收敛**：schema 2 严格模式、删除 `project.db.project_info` 镜像表与 `sync_project_info_to_db`。
 4. **刀 D｜示例项目重建（✅ 2026-12-07 已执行，file/table 演示留 D2）**：生成 `<RDS_HOME>/data/示例项目`，`G_conn_sample_*` → 项目连接 `P_conn_sample_sales`，补 file/table 两档演示；普通项目 `create()` 不建连接、不建 `data/`。
 5. **刀 E｜自检与清理（一期 dry-run ✅ 2026-12-07；删除开关待二期）**：I1–I5 启动自检（只删不搬）；`tmp` 清理策略。
-6. **刀 F｜`RDS_HOME` 归位**：`data/keys/`、`data/system/doc-meta/`、`notifications.json`、`logs/panic/`、`extensions/` 删除。
+6. **刀 F｜`RDS_HOME` 归位（✅ 2026-12-07：panic 日志进 `logs/panic/`、旧迁移标记删除）**：`data/keys/`、`data/system/doc-meta/`、`notifications.json`、`logs/panic/`、`extensions/` 删除。
 
 ---
 
@@ -521,3 +521,25 @@ data/示例项目/
 
 **未做（留刀 E 二期 / 刀 F）**：I1 / I5 的删除开关；I2 的自动归位；I3 的 CI `rg` 拦截；
 I4 的「拒绝启动 + 修复命令」（当前只写 WARN）；`tmp` 清理策略。
+
+### 2026-12-07｜刀 F 已落地：`logs/panic/` 归位 + 旧迁移标记退场
+
+**实况核对（`<RDS_HOME> = .rds`）**：`notifications.json`、`data/keys/`、`data/system/doc-meta/`
+在磁盘与代码里都已不存在（凭据在 `data/system/secrets/`，文档元数据在项目 `.RSmeta/doc-meta/`），
+故刀 F 的清单只剩两项真的要做。
+
+| 对象 | 处置 |
+|---|---|
+| `logs/` 根下 47 个 `panic-*.log` | 移入 `logs/panic/`（`logs/` 根只留按天滚动的 `app.YYYY-MM-DD`） |
+| `<RDS_HOME>/.migrated-from-legacy`（4327 B，刀 0 后已无代码读写） | 删除 |
+
+**代码**
+
+| 文件 | 改动 |
+|---|---|
+| `app/src/main.rs::install_panic_logger` | 落点 `logs/` → `logs/panic/`，注释写明为何单独一层 |
+| `paths/src/selfcheck.rs` | 新增两条 I1 检查：旧迁移标记、`logs/` 根下的 `panic-*.log`（后者建议归位而非删除） |
+
+**验证**：`cargo test -p rds-paths --lib` 20 passed / 0 failed（新增
+`legacy_marker_and_panic_logs_are_reported`）；`cargo test` 后真机扫描预期零命中
+（`data/samples` / `extensions` / `data/.RSmeta` / 标记 / `logs` 根 panic 全部已清）。

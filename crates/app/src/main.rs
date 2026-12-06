@@ -170,11 +170,14 @@ fn run_layout_selfcheck() {
     }
 }
 
-/// 把 panic 消息 + 回溯落到 `<RDS_HOME>/logs/panic-<unix时间>.log`。
+/// 把 panic 消息 + 回溯落到 `<RDS_HOME>/logs/panic/panic-<unix时间>.log`。
 ///
 /// 为何需要：GUI 进程被点着把窗口关掉时，终端里那一屏 panic 很容易随会话一起丢；
 /// 而 `0xc0000409`（fastfail）连“进程退出原因”都不给。落一份磁盘日志，
 /// 用户只要复现一次，开发者就能直接拿到栈（本仓已有这个口径：真机报错要能附日志）。
+///
+/// 为什么单独一个 `panic/` 子目录：`logs/` 根留给按天滚动的 `app.YYYY-MM-DD`，
+/// 崩溃日志是一次性证据、量不确定，混在根下会把按天滚动那一层搅乱（刀 F）。
 ///
 /// 失败不阻断（best-effort）：写日志本身出错时只往 stderr 说一句，不能因为写日志
 /// 而把原本的 panic 信息也弄丢。
@@ -183,7 +186,7 @@ fn install_panic_logger() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         default_hook(info);
-        let dir = paths::home().join("logs");
+        let dir = paths::home().join("logs").join("panic");
         let body = format!(
             "thread: {}\n{info}\n\n{}",
             std::thread::current().name().unwrap_or("<unnamed>"),

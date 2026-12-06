@@ -77,6 +77,8 @@ impl Finding {
 const PROJECT_ROOT_ALLOWED_DIRS: &[&str] = &[".RSmeta", "resources", "data", "scratchpad"];
 /// `.RSmeta` 下已退场的子目录名。
 const RETIRED_META_DIRS: &[&str] = &["meta", "queries", "project_metadata"];
+/// 旧版迁移标记文件名（刀 0 之后已无代码读写它）。
+const LEGACY_MARKER_FILE: &str = ".migrated-from-legacy";
 /// 数据根下允许以散文件形式存在的文件（§8.3 的唯一豁免：加密身份）。
 const DATA_ROOT_EXEMPT_FILES: &[&str] = &["encryption-salt", "machine-id", "vault-os-key"];
 
@@ -203,6 +205,20 @@ pub fn scan_home(home: &Path) -> Vec<Finding> {
     // I5：`data/` 根下的散文件（豁免加密身份三件）。
     collect_stray_files(&data, DATA_ROOT_EXEMPT_FILES, &mut out);
 
+    // I1：旧版迁移标记。刀 0 已把「迁移」概念整块删除，这个文件只是没人认领的残骸。
+    let marker = home.join(LEGACY_MARKER_FILE);
+    if marker.is_file() {
+        out.push(Finding {
+            rule: Rule::LegacyLayout,
+            path: marker,
+            action: Action::Delete,
+            detail: "旧版迁移标记；本版不做迁移，标记无意义".to_string(),
+        });
+    }
+
+    // I1：`logs/` 根下散落的 `panic-*.log`（刀 F 起统一进 `logs/panic/`）。
+    collect_panic_logs_at_root(&home.join("logs"), &mut out);
+
     // I2：全局缓存目录里出现项目连接（`P_`）。
     collect_foreign(
         &data.join("system").join("global_metadata"),
@@ -231,6 +247,25 @@ fn collect_stray_files(dir: &Path, exempt: &[&str], out: &mut Vec<Finding>) {
             action: Action::Delete,
             detail: "数据目录根下不应有散文件（应进子目录）".to_string(),
         });
+    }
+}
+
+/// 找 `logs/` 根下散落的 `panic-*.log`——它们应躺在 `logs/panic/` 里。
+fn collect_panic_logs_at_root(logs: &Path, out: &mut Vec<Finding>) {
+    let Ok(entries) = std::fs::read_dir(logs) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let is_file = entry.file_type().map(|t| t.is_file()).unwrap_or(false);
+        if is_file && name.starts_with("panic-") {
+            out.push(Finding {
+                rule: Rule::LegacyLayout,
+                path: entry.path(),
+                action: Action::MoveToOwningDomain,
+                detail: "panic 日志统一放 logs/panic/".to_string(),
+            });
+        }
     }
 }
 
@@ -268,6 +303,32 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).expect("建临时目录");
         dir
+    }
+
+    /// 数据根：旧迁移标记与 `logs/` 根下的 panic 日志都要被点名。
+    #[test]
+    fn legacy_marker_and_panic_logs_are_reported() {
+        let home = temp_root("marker");
+        std::fs::create_dir_all(home.join("logs/panic")).unwrap();
+        std::fs::write(home.join(LEGACY_MARKER_FILE), "{}").unwrap();
+        std::fs::write(home.join("logs").join("panic-123.log"), "stack").unwrap();
+        // 已经归位的那一份不该再被报。
+        std::fs::write(home.join("logs").join("panic").join("panic-456.log"), "stack").unwrap();
+
+        let findings = scan_home(&home);
+        assert!(
+            findings.iter().any(|f| f.path.ends_with(LEGACY_MARKER_FILE)),
+            "旧迁移标记应命中"
+        );
+        assert!(
+            findings.iter().any(|f| f.path.ends_with("panic-123.log")),
+            "logs 根下的 panic 日志应命中"
+        );
+        assert!(
+            !findings.iter().any(|f| f.path.ends_with("panic-456.log")),
+            "logs/panic/ 下的不应命中"
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// 干净项目：只有白名单目录 + 用户文件 → 一条都不报。
