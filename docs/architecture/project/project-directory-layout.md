@@ -283,8 +283,8 @@ data/示例项目/
 2. **刀 B｜缓存域模型**：索引按域拆分 + 载荷统一 `<fp>.sqlite` + 取消 `conn_<id>` 兜底。
 3. **刀 C｜`project.json` 收敛**：schema 2 严格模式、删除 `project.db.project_info` 镜像表与 `sync_project_info_to_db`。
 4. **刀 D｜示例项目重建（✅ 2026-12-07 已执行，file/table 演示留 D2）**：生成 `<RDS_HOME>/data/示例项目`，`G_conn_sample_*` → 项目连接 `P_conn_sample_sales`，补 file/table 两档演示；普通项目 `create()` 不建连接、不建 `data/`。
-5. **刀 E｜自检与清理**：I1–I5 启动自检（只删不搬）；`tmp` 清理策略。
-6. **刀 F｜`RDS_HOME` 归位**：`data/keys/`、`data/system/doc-meta/`、`notifications.json`、`logs/panic/`、`extensions/` 删除。
+5. **刀 E｜自检与清理（一期 dry-run ✅ 2026-12-07；删除开关待二期）**：I1–I5 启动自检（只删不搬）；`tmp` 清理策略。
+6. **刀 F｜`RDS_HOME` 归位（✅ 2026-12-07：panic 日志进 `logs/panic/`、旧迁移标记删除）**：`data/keys/`、`data/system/doc-meta/`、`notifications.json`、`logs/panic/`、`extensions/` 删除。
 
 ---
 
@@ -473,3 +473,73 @@ data/示例项目/
    要么改成"项目打开后首跑一次种子"，要么由已持句柄的一方发起。
 
 **验证**：`cargo check -p rds-project -j 2` 通过（0 error / 0 warning）；删除后 `data/samples` 不存在，名册仅剩 A1 / A2 / clean-test 三条。
+
+> 2026-12-07 复查：`data/samples/示例项目` 又出现了（`demo-sqlite.db`、`data/sample.sqlite` 均为 **0 字节**）——
+> 是仍在运行的旧映像按老代码路径建的空壳，不是新代码行为。已删除；重启到新 exe 后不会再生成。
+
+### 2026-12-07｜刀 A1 已落地：关闭项目后中央 tab 落回项目列表
+
+**问题**：关项目后 `active_ix` 仍指着编辑器面板。dock 渲染遇到"选中面板不可见"会回退到首个可见面板
+（`vendor/gpui-base/src/dock/tab_group.rs` 的 `active_panel()`），所以画面看着正常，但布局状态回写后
+下次启动仍停在空白编辑器，用户要再点一次才回到项目列表。
+
+**约束**：`on_closed` 的签名是 `HostAction = Rc<dyn Fn(&mut App)>`——回调发生在主窗口 update 期间，
+拿不到 `&mut Window`，而 `DockArea::select_panel` 必须带 window。
+
+**做法**：不动 `HostAction` 签名，改「置位 + 下一次 render 用 `cx.defer_in` 落位」，
+与属性面板 / 配置中心 / 搜索面板同一模式。
+
+| 文件 | 改动 |
+|---|---|
+| `workbench/src/view/mod.rs` | 新增 `focus_picker_pending: bool` |
+| `workbench/src/view/lifecycle.rs` | 构造时初始化为 `false` |
+| `workbench/src/view/workspace.rs` | `request_picker_focus` / `apply_pending_picker_focus`（`PanelId::from(picker.entity_id())`） |
+| `workbench/src/view/render.rs` | `init_workspace` 之后按需 `defer_in` 切 panel |
+| `workbench/src/components/project_host.rs` | `on_closed` 里置位 |
+
+**验证**：`cargo check -p rds-workbench -j 2` 通过。UI 级实机验证待用户重启新 exe 后确认
+（`rds-workbench` 的 `--lib` 测试在本机因栈溢出跑不了，该刀只有编译级证据）。
+
+### 2026-12-07｜刀 E 一期已落地：启动自检 dry-run（只扫只报）
+
+**档位**：§7 定义违例处理是「启动时直接删除」；本轮先落**报告档**——`selfcheck` 模块内不存在任何
+删除 / 移动 / 写入路径，命中项只产 `Finding` 并写 WARN。真机上跑一段确认无误报，再开删除开关（刀 E 二期）。
+
+| 文件 | 改动 |
+|---|---|
+| `paths/src/selfcheck.rs` | `scan_home` / `scan_project`；规则 I1 / I2 / I4 / I5，`Action::{Delete, MoveToOwningDomain, RefuseStart}` |
+| `paths/src/lib.rs` | 导出 `selfcheck` |
+| `app/src/main.rs` | `ensure_dirs()` 之后跑一次，逐条经 `logging::startup::record` 进日志 |
+
+**口径修正（实现时发现）**：I5「`data/` 根下无散文件」只适用于**数据根**。项目自己的 `data/`
+就是放数据文件的地方（示例项目的 `data/sales.sqlite` 在此），故 `scan_project` 不扫 `data/`——
+否则示例项目会被自己误报。
+
+**真机只读扫描（`<RDS_HOME> = .rds`）**：命中仅 `data/samples/`（旧示例目录空壳，已删）；
+`data/` 根无散文件、无 `extensions/`、无 `data/.RSmeta`；唯一的项目根 `data/示例项目` 除
+`.RSmeta/project_metadata/`（空目录，已删）外全部合规。
+
+**未做（留刀 E 二期 / 刀 F）**：I1 / I5 的删除开关；I2 的自动归位；I3 的 CI `rg` 拦截；
+I4 的「拒绝启动 + 修复命令」（当前只写 WARN）；`tmp` 清理策略。
+
+### 2026-12-07｜刀 F 已落地：`logs/panic/` 归位 + 旧迁移标记退场
+
+**实况核对（`<RDS_HOME> = .rds`）**：`notifications.json`、`data/keys/`、`data/system/doc-meta/`
+在磁盘与代码里都已不存在（凭据在 `data/system/secrets/`，文档元数据在项目 `.RSmeta/doc-meta/`），
+故刀 F 的清单只剩两项真的要做。
+
+| 对象 | 处置 |
+|---|---|
+| `logs/` 根下 47 个 `panic-*.log` | 移入 `logs/panic/`（`logs/` 根只留按天滚动的 `app.YYYY-MM-DD`） |
+| `<RDS_HOME>/.migrated-from-legacy`（4327 B，刀 0 后已无代码读写） | 删除 |
+
+**代码**
+
+| 文件 | 改动 |
+|---|---|
+| `app/src/main.rs::install_panic_logger` | 落点 `logs/` → `logs/panic/`，注释写明为何单独一层 |
+| `paths/src/selfcheck.rs` | 新增两条 I1 检查：旧迁移标记、`logs/` 根下的 `panic-*.log`（后者建议归位而非删除） |
+
+**验证**：`cargo test -p rds-paths --lib` 20 passed / 0 failed（新增
+`legacy_marker_and_panic_logs_are_reported`）；`cargo test` 后真机扫描预期零命中
+（`data/samples` / `extensions` / `data/.RSmeta` / 标记 / `logs` 根 panic 全部已清）。

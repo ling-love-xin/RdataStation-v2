@@ -154,10 +154,20 @@ pub fn build_host(
     // P_；选中与导航缓存一并归零（同一 refresh_after_open 逻辑，root=None）。
     let on_closed = {
         let shared = shared.clone();
+        let view = entity.clone();
         Rc::new(move |cx: &mut App| {
+            // 【探针】关项目这条路径以前完全没有日志，实机出问题是"看不见发生了什么"。
+            // 与 `on_opened` 的那条对齐：真机验证时日志里能对上"关 → 中央 tab 落位"。
+            tracing::info!("【探针】on_closed：项目已关闭，中央 tab 待落回项目列表");
             refresh_after_open(&shared, cx);
             // 关项目 = 解锁：还开着的文档必须立刻恢复可编辑（否则"关了项目还是打不了字"）
             refresh_editor_locks(&shared, cx);
+            // 关项目后中央 tab 要回到项目列表：否则停在上一个项目的空白编辑器上，
+            // 用户会以为"项目还开着"。窗口拿不到（回调只有 `&mut App`，且正在
+            // 主窗口 update 里），所以只置位，渲染期落位。
+            if let Some(view) = view.upgrade() {
+                view.update(cx, |this, cx| this.request_picker_focus(cx));
+            }
         })
     };
 

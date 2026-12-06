@@ -45,6 +45,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 pub mod project;
+pub mod selfcheck;
 #[cfg(test)]
 mod tests;
 

@@ -72,6 +72,10 @@ fn main() {
         eprintln!("[startup] 数据目录创建失败: {e}");
         engine::logging::startup::record(tracing::Level::ERROR, format!("数据目录创建失败: {e}"));
     }
+    // 0a. 目录布局自检（**dry-run**：只扫只报，不删不搬）。
+    //     规则见 docs/architecture/project/project-directory-layout.md §7。
+    //     先跑报告档：真机确认无误报后，再把命中项接到删除开关上（刀 E 二期）。
+    run_layout_selfcheck();
     // 0b. 旧布局（%APPDATA% / %LOCALAPPDATA% / ~/.rdatastation）不再兼容：
     //     本版起只认数据根，旧目录原样留在系统里由用户自行处理（不读、不搬、不删）。
     eprintln!(
@@ -119,11 +123,61 @@ fn main() {
     }
 }
 
-/// 把 panic 消息 + 回溯落到 `<RDS_HOME>/logs/panic-<unix时间>.log`。
+/// 目录布局自检（**dry-run**）：扫数据根与已知项目根，命中项写 WARN，不删除任何东西。
+///
+/// 规则与豁免见 `docs/architecture/project/project-directory-layout.md` §7 / §8.3。
+/// 扫到的项目根 = 数据根下 `data/`、`projects/` 里带 `.RSmeta` 的一级子目录
+/// （示例项目 `data/示例项目` 也在此列）。
+///
+/// 为什么要跑：旧布局的残留（`.rds/`、`meta/`、`data/samples/`）不会自己消失，
+/// 但没有一个地方会告诉你「它还在这里」；报告档的作用就是在日志里留证据。
+fn run_layout_selfcheck() {
+    let home = paths::home();
+    let mut findings = paths::selfcheck::scan_home(&home);
+
+    let mut project_roots: Vec<std::path::PathBuf> = Vec::new();
+    for base in [home.join("data"), home.join("projects")] {
+        let Ok(entries) = std::fs::read_dir(&base) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() && path.join(paths::project::META_DIR_NAME).is_dir() {
+                project_roots.push(path);
+            }
+        }
+    }
+    for root in &project_roots {
+        findings.extend(paths::selfcheck::scan_project(root));
+    }
+
+    if findings.is_empty() {
+        engine::logging::startup::record(
+            tracing::Level::INFO,
+            format!("目录布局自检通过（扫了 {} 个项目根）", project_roots.len()),
+        );
+        return;
+    }
+    engine::logging::startup::record(
+        tracing::Level::WARN,
+        format!(
+            "目录布局自检命中 {} 项（dry-run，未做任何删改）：",
+            findings.len()
+        ),
+    );
+    for finding in &findings {
+        engine::logging::startup::record(tracing::Level::WARN, finding.describe());
+    }
+}
+
+/// 把 panic 消息 + 回溯落到 `<RDS_HOME>/logs/panic/panic-<unix时间>.log`。
 ///
 /// 为何需要：GUI 进程被点着把窗口关掉时，终端里那一屏 panic 很容易随会话一起丢；
 /// 而 `0xc0000409`（fastfail）连“进程退出原因”都不给。落一份磁盘日志，
 /// 用户只要复现一次，开发者就能直接拿到栈（本仓已有这个口径：真机报错要能附日志）。
+///
+/// 为什么单独一个 `panic/` 子目录：`logs/` 根留给按天滚动的 `app.YYYY-MM-DD`，
+/// 崩溃日志是一次性证据、量不确定，混在根下会把按天滚动那一层搅乱（刀 F）。
 ///
 /// 失败不阻断（best-effort）：写日志本身出错时只往 stderr 说一句，不能因为写日志
 /// 而把原本的 panic 信息也弄丢。
@@ -132,7 +186,7 @@ fn install_panic_logger() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         default_hook(info);
-        let dir = paths::home().join("logs");
+        let dir = paths::home().join("logs").join("panic");
         let body = format!(
             "thread: {}\n{info}\n\n{}",
             std::thread::current().name().unwrap_or("<unnamed>"),

@@ -1187,19 +1187,21 @@ impl GlobalDatabaseManager {
     const PROJECT_CHECK_PATH_EXISTS: &'static str =
         "SELECT COUNT(*) FROM project_info WHERE path = ?1";
 
-    const PROJECT_UPDATE_BY_ID: &'static str = "UPDATE project_info SET name = ?2, description = ?3, path = ?4, status = ?5, updated_at = CURRENT_TIMESTAMP, last_opened_at = ?6 WHERE id = ?1";
+    const PROJECT_UPDATE_BY_ID: &'static str = "UPDATE project_info SET name = ?2, display_name = ?2, description = ?3, path = ?4, status = ?5, updated_at = CURRENT_TIMESTAMP, last_opened_at = ?6 WHERE id = ?1";
 
-    const PROJECT_UPDATE_BY_PATH: &'static str = "UPDATE project_info SET id = ?1, name = ?2, description = ?3, status = ?5, updated_at = CURRENT_TIMESTAMP, last_opened_at = ?6 WHERE path = ?4";
+    const PROJECT_UPDATE_BY_PATH: &'static str = "UPDATE project_info SET id = ?1, name = ?2, display_name = ?2, description = ?3, status = ?5, updated_at = CURRENT_TIMESTAMP, last_opened_at = ?6 WHERE path = ?4";
 
-    const PROJECT_INSERT: &'static str = "INSERT INTO project_info (id, name, description, path, status, updated_at, last_opened_at) VALUES (?1, ?2, ?3, ?4, ?5, CURRENT_TIMESTAMP, ?6)";
+    // 口径：显示名目前**就等于名字**，不分两套。落库时一并写入（`?2` 复用 name），
+    // 避免出现「名册有名字、`project.json` 没有显示名」这种两份不一致。
+    const PROJECT_INSERT: &'static str = "INSERT INTO project_info (id, name, display_name, description, path, status, updated_at, last_opened_at) VALUES (?1, ?2, ?2, ?3, ?4, ?5, CURRENT_TIMESTAMP, ?6)";
 
     const PROJECT_DELETE: &'static str = "DELETE FROM project_info WHERE id = ?1";
 
-    const PROJECT_UPDATE_INFO: &'static str = "UPDATE project_info SET name = ?2, description = ?3, updated_at = CURRENT_TIMESTAMP WHERE id = ?1";
+    const PROJECT_UPDATE_INFO: &'static str = "UPDATE project_info SET name = ?2, display_name = ?2, description = ?3, updated_at = CURRENT_TIMESTAMP WHERE id = ?1";
 
     /// 保存（upsert）：只更新基础列，保留 `is_pinned`/`pinned_at`/`removed_at`，
     /// 避免 `INSERT OR REPLACE` 整行替换导致固定 / 软删状态丢失。
-    const PROJECT_INSERT_OR_REPLACE: &'static str = "INSERT INTO project_info (id, name, description, path, status, updated_at, last_opened_at) VALUES (?1, ?2, ?3, ?4, ?5, CURRENT_TIMESTAMP, ?6) ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description, path = excluded.path, status = excluded.status, updated_at = CURRENT_TIMESTAMP, last_opened_at = excluded.last_opened_at";
+    const PROJECT_INSERT_OR_REPLACE: &'static str = "INSERT INTO project_info (id, name, display_name, description, path, status, updated_at, last_opened_at) VALUES (?1, ?2, ?2, ?3, ?4, ?5, CURRENT_TIMESTAMP, ?6) ON CONFLICT(id) DO UPDATE SET name = excluded.name, display_name = excluded.display_name, description = excluded.description, path = excluded.path, status = excluded.status, updated_at = CURRENT_TIMESTAMP, last_opened_at = excluded.last_opened_at";
 
     const PROJECT_SELECT_ALL: &'static str = "SELECT id, name, description, path, status, created_at, updated_at, last_opened_at, is_pinned, removed_at, display_name FROM project_info WHERE removed_at IS NULL ORDER BY is_pinned DESC, last_opened_at DESC";
 
@@ -1418,24 +1420,9 @@ impl GlobalDatabaseManager {
         Ok(())
     }
 
-    /// 只改「显示名」（`None` = 清除，界面回落到 `name`）。
-    ///
-    /// 与 `update_project_info`（改 name / description）分开：显示名是纯展示字段，
-    /// 改名不应牵动目录名，改显示名也不应动 `name`。
-    pub async fn set_project_display_name(
-        &self,
-        id: &str,
-        display_name: Option<&str>,
-    ) -> Result<(), CoreError> {
-        let conn = self.sqlite_pool.acquire().await?;
-        conn.inner()?
-            .execute(
-                "UPDATE project_info SET display_name = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1",
-                [id, display_name.unwrap_or("")],
-            )
-            .map_err(|e| Self::sqlite_persistence_error("set_project_display_name", e.to_string()))?;
-        Ok(())
-    }
+    // 曾经的 `set_project_display_name`（单独改显示名）已删除：口径是**显示名 = 名字**，
+    // 名字只由 `update_project_info` 改一处，`display_name` 跟着同一个 `?2` 写。
+    // 留两个写口只会让名册里出现「名字 A、显示名 B」的两份真相。
 
     /// 获取所有项目信息
     ///
@@ -2249,6 +2236,47 @@ mod tests {
         assert!(manager.duckdb_conn().acquire().await.is_ok());
 
         manager.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn project_display_name_follows_name() {
+        // 口径：显示名 = 名字。写入时两者必须一致，改名后也必须一起走，
+        // 否则名册里会出现「名字 A、显示名 B」两份真相。
+        let base = test_temp_dir("display_name");
+        let sqlite_path = base.join("system.db");
+        let duckdb_path = base.join("analytics.duckdb");
+        let _ = std::fs::remove_file(&sqlite_path);
+        let _ = std::fs::remove_file(&duckdb_path);
+
+        let manager = GlobalDatabaseManager::new(sqlite_path, duckdb_path, 2)
+            .await
+            .unwrap();
+
+        manager
+            .save_project_info_smart(
+                "p1",
+                "Alpha",
+                None,
+                "D:/tmp/alpha",
+                "active",
+                Some("2026-12-07"),
+            )
+            .await
+            .unwrap();
+        let record = manager.get_project_by_id("p1").await.unwrap().expect("名册里应有 p1");
+        assert_eq!(record.display_name.as_deref(), Some("Alpha"), "新建时显示名 = 名字");
+
+        manager
+            .update_project_info("p1", "Alpha2", Some("改过名"))
+            .await
+            .unwrap();
+        let record = manager.get_project_by_id("p1").await.unwrap().expect("名册里应有 p1");
+        assert_eq!(record.name, "Alpha2");
+        assert_eq!(
+            record.display_name.as_deref(),
+            Some("Alpha2"),
+            "改名后显示名必须跟着变"
+        );
     }
 
     #[tokio::test]

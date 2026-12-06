@@ -177,6 +177,7 @@ impl WorkbenchView {
             settings_window: None,
             project_inputs: None,
             project_picker: None,
+            focus_picker_pending: false,
             project_host: Some(host),
             _editor_subscription: None,
             _archive_subscription: None,

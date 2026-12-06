@@ -1170,6 +1170,37 @@ impl WorkbenchView {
         };
         sidebar.update(cx, |panel, cx| panel.request_scratchpad_refresh(cx));
     }
+
+    /// 关项目后把中央 tab 切回项目列表（欢迎页）。
+    ///
+    /// 只置位不落位：调用方是 `on_closed`（只有 `&mut App`，且在窗口 update 期间），
+    /// 真正切 tab 放在下一次 `render` 的 `defer_in` 里（见 `render.rs`）。
+    /// 不这么做的后果：`active_ix` 仍指着编辑器，虽然渲染会回退到首个可见 tab，
+    /// 但"关项目后停在空白编辑器"、布局状态回写后下次启动也停在编辑器。
+    pub(crate) fn request_picker_focus(&mut self, cx: &mut Context<Self>) {
+        self.focus_picker_pending = true;
+        cx.notify();
+    }
+
+    /// 落位 [`Self::request_picker_focus`] 请求：把项目列表 tab 选中。
+    ///
+    /// 不按「当前有没有项目」做判断：切换项目是「先关再开」，`on_closed` 一样置位，
+    /// 而在项目模式下项目列表并不在中央 Dock 里，`select_panel` 对不持有的面板
+    /// 直接返回（`DockArea::select_panel` 首行就是 `placement_of_panel` 取不到即返回），
+    /// 所以切换时这条请求是无害的空转——加判断反而可能在 root 尚未刷新的那一帧
+    /// 把真正的「关项目」也跳掉。
+    pub(crate) fn apply_pending_picker_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.focus_picker_pending) {
+            return;
+        }
+        let (Some(picker), Some(area)) = (self.project_picker.clone(), self.area.clone()) else {
+            return;
+        };
+        let id = PanelId::from(picker.entity_id());
+        area.update(cx, |area, cx| area.select_panel(id, window, cx));
+        // 【探针】落位结果写日志：关项目后是否真的请求了切回项目列表，实机可对账。
+        tracing::info!("【探针】关项目后中央 tab 已切回项目列表 picker={id:?}");
+    }
 }
 
 /// 把「需要主窗口」的项目动作投递口接到本窗口（`init_workspace` 里调用一次）。
