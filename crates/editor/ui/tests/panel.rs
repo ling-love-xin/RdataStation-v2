@@ -290,11 +290,15 @@ fn 有执行器但只读仍不能执行() {
 #[test]
 fn 语言服务开关与就绪位共同决定签名帮助() {
     use editor_model::lang::LspPolicy;
-    use editor_model::lang::registry::{PYTHON_PROFILE, SQL_PROFILE};
+    use editor_model::lang::registry::{JEDI, SQL_PROFILE};
 
     let mut panel = editable_panel();
-    // 外部服务那一档才谈得上"开关"：先按 Python 装策略（`EditorView::new` 的同一入口）
-    panel.set_lsp_policy(PYTHON_PROFILE.lsp);
+    // 外部服务那一档才谈得上"开关"：Python 档案暂为 `Off`（外部驱动未落），这里直接摆一条
+    // 外部策略——断的是面板的开关语义，不是某门语言的档案取值
+    panel.set_lsp_policy(LspPolicy::On {
+        launch: JEDI,
+        autostart: true,
+    });
     assert!(panel.lsp_switchable());
     assert!(!find_enabled(&panel, Place::Palette, "editor.signature-help"));
     panel.set_lsp_ready(true);
@@ -327,13 +331,17 @@ fn 语言服务开关与就绪位共同决定签名帮助() {
 #[test]
 fn 语言服务的状态栏文案按策略分三档() {
     use editor_model::lang::LspPolicy;
-    use editor_model::lang::registry::{PYTHON_PROFILE, SQL_PROFILE};
+    use editor_model::lang::registry::{JEDI, SQL_PROFILE};
 
     let mut panel = editable_panel();
     assert_eq!(panel.lsp_label(), None, "默认没装策略：不摆这一格");
     panel.set_lsp_policy(SQL_PROFILE.lsp);
     assert_eq!(panel.lsp_label(), Some("内置引擎"), "SQL 说内置引擎");
-    panel.set_lsp_policy(PYTHON_PROFILE.lsp);
+    // 外部服务一档：Python 档案暂为 `Off`，这里直接摆一条外部策略（同上一条用例的理由）
+    panel.set_lsp_policy(LspPolicy::On {
+        launch: JEDI,
+        autostart: true,
+    });
     assert_eq!(panel.lsp_label(), Some("语言服务"), "外部服务说语言服务");
     panel.toggle_lsp();
     assert_eq!(panel.lsp_label(), None, "用户关掉就不摆");

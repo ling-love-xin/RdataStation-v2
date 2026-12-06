@@ -58,7 +58,11 @@ const AUTO_EXTENSIONS: &[&str] = &[];
 
 /// `jedi-language-server` 的首选与回退（现状 `ports/editor_lsp.rs` 实测口径：
 /// 0.4x 起包内没有 `__main__`，`python -m jedi_language_server` 会 "No module named ...__main__"）
-const JEDI: LspLaunch = LspLaunch {
+///
+/// 现在是**备用档案**：Python 的语言服务策略已降为 `Off`（见 `PYTHON_PROFILE` 注释）——
+/// 起进程的驱动（spawn / 读写循环 / 事件回填）还没写，先不摆一份兑现不了的承诺。
+/// 驱动落地时把这里的 `pub` 收回、在档案里写回 `LspPolicy::On { launch: JEDI, autostart }` 即可。
+pub const JEDI: LspLaunch = LspLaunch {
     language_id: "python",
     command: "jedi-language-server",
     args: &[],
@@ -135,11 +139,14 @@ pub const PYTHON_PROFILE: LangProfile = LangProfile {
     // PEP 8：4 空格
     indent: IndentRules::new(4, false),
     completion: PYTHON_COMPLETION,
-    // 允许启动；打开 `.py` 就拉起来（补全 / 定义 / inlay 是 Python 的主要价值）
-    lsp: LspPolicy::On {
-        launch: JEDI,
-        autostart: true,
-    },
+    // 语言服务：**暂为 Off**（2026-12-06 据实降档）。外部 LSP 的协议层（framing / client /
+    // launch / parse）与状态机（`editor_services::lsp`）都在，但**没有驱动**——拉进程、读写
+    // 循环、把 completion/definition 回填内核槽位这一层没写，`LspHub` 在生产里零构造。
+    // 写 `On { autostart: true }` 的代价是：状态栏永远「未就绪」、`editor.toggle-lsp` 摆一个
+    // 按了没反应的开关（宿主对这个标签没有处理器）。据实降 `Off`：状态栏不摆语言服务、
+    // 开关按 `lsp_switchable` 谓词自动收起，用户看到的与系统实际能做的一致。
+    // 驱动落地后改回 `LspPolicy::On { launch: JEDI, autostart: true }`（档案一行）。
+    lsp: LspPolicy::Off,
     runnables: PYTHON_RUN,
     comment: CommentSyntax::HASH,
     fold: FoldPlan::CODE,

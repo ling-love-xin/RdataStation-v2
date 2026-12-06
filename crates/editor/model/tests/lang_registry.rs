@@ -132,9 +132,13 @@ fn sql_profile_serves_from_the_builtin_engine_and_uses_its_own_lexer() {
 #[test]
 fn python_profile_allows_lsp_and_offers_a_runnable_with_a_file_placeholder() {
     let python = LangRegistry::new().get(registry::PYTHON).expect("python 已注册");
-    assert!(python.lsp.is_on());
-    assert!(python.lsp.autostarts(), "打开 .py 就拉语言服务");
-    let launch = python.lsp.launch().expect("On 必须带 launch");
+    // 2026-12-06 据实降档：外部 LSP 的协议层与状态机都在，但驱动（拉进程 / 读写循环 /
+    // 事件回填）没写。档案先写 `Off`，不许摆一份兑现不了的承诺——状态栏与开关都跟着藏。
+    assert_eq!(python.lsp, LspPolicy::Off, "驱动没落之前，档案不许写 On");
+    assert!(!python.lsp.autostarts());
+    assert!(python.lsp.launch().is_none());
+    // 备用档案必须仍然可拉起（驱动落地时档案一行改回去就能用）
+    let launch = registry::JEDI;
     assert_eq!(launch.command, "jedi-language-server");
     assert_eq!(launch.language_id, "python");
     assert!(launch.fallback.is_some(), "0.4x 起没有 __main__，必须留回退方式");
@@ -164,11 +168,16 @@ fn turning_lsp_off_removes_it_from_the_completion_chain() {
         Vec::new(),
         "Builtin 不等于 On：不会因为有了内置引擎就把 LSP 源算进来"
     );
-    // 反过来：On 时它就在链里
-    assert_eq!(
-        registry::PYTHON_PROFILE.completion_chain(),
-        vec![CompletionSource::Lsp]
-    );
+    // 反过来：On 时它就在链里（Python 档案现为 `Off`，这里临时装一条 On 再验证）
+    let on = LangProfile {
+        lsp: LspPolicy::On {
+            launch: registry::JEDI,
+            autostart: true,
+        },
+        ..registry::PYTHON_PROFILE
+    };
+    assert_eq!(on.completion_chain(), vec![CompletionSource::Lsp]);
+    assert!(registry::PYTHON_PROFILE.completion_chain().is_empty());
 }
 
 /// 三档策略的判据必须互不重叠（否则状态栏与命令谓词会各说一套）
@@ -177,7 +186,11 @@ fn lsp_policy_states_are_mutually_exclusive() {
     let states = [
         LspPolicy::Off,
         LspPolicy::Builtin,
-        registry::PYTHON_PROFILE.lsp,
+        // Python 档案现为 `Off`（外部驱动未落），第三档用备用档案临时装一条
+        LspPolicy::On {
+            launch: registry::JEDI,
+            autostart: true,
+        },
     ];
     for policy in states {
         let flags = [policy.is_on(), policy.is_builtin(), policy.has_service()];
