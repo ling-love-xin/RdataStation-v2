@@ -128,18 +128,32 @@ paths 26（常量定义本身）、scratchpad 26、app 15、engine 12……
 真正的 `main.rs` / `lib.rs` / `assets.rs` / `theme_pack.rs` 只占少数。它出度 22（全仓第一），
 等价于"装配 + 业务编排"层。名字叫 app 会让新人以为它只是启动壳。
 
-### G5｜`default-members = ["crates/app"]`
+### G5｜`default-members = ["crates/app"]`（已消除）
 
-`Cargo.toml` 里 `default-members = ["crates/app"]`，所以不带 `-p` 的 `cargo check` / `cargo test`
-只覆盖 **app 的依赖闭包**，不覆盖 workbench 全量、也不覆盖与 app 无关的 crate。
-本系列各刀坚持 `cargo check --workspace -j 2` 正是因为这一点。
+原 `Cargo.toml` 里 `default-members = ["crates/app"]`，不带 `-p` 的 `cargo check` / `cargo test`
+只覆盖 **app 的依赖闭包**，与 app 无关的 crate（`ui_guard`、`mock`、`scratchpad`、`insight`…）
+永远得不到裸命令检查。
 
-### G6｜CI 不跑测试，且注释里的测试数与实测差 2.7 倍
+现态（`1fec4851`）：`default-members` 已删，`workspace_default_members` = **35 个全量**。
+实测依据：删后跑裸 `cargo check -j 2`，日志里出现 `rds-analytics-resource`、`rds-scratchpad`、
+`rds-mock`、`rds-result-panel`、`rds-app` 等 app 依赖图之外/末端的 crate。
 
-`.github/workflows/ci.yml` 只有三个实质动作：`cargo clippy-all -j 2`（Linux + Windows 矩阵）、
-`cargo test -p rds-ui-guard`、两个 Python 主题审计。文件头注释写"2000+ 项的权威口径仍是本机
-`cargo test-all`"，而实测是 **5,482 个测试函数**。CLAUDE 层结论：**5,482 个测试当前没有任何
-自动化门禁**，回归只能靠本机手跑。
+### G6｜CI 不跑测试，且注释里的测试数与实测差 2.7 倍（部分消除）
+
+原 `.github/workflows/ci.yml` 只有三个实质动作：`cargo clippy-all -j 2`（Linux + Windows 矩阵）、
+`cargo test -p rds-ui-guard`、两个 Python 主题审计；文件头注释写"2000+ 项"，而实测 **5,482 个
+测试函数** → **5,482 个测试没有任何自动化门禁**。
+
+现态（`3b7c1274`）：新增 `tests` job（Linux + Windows 矩阵，`-j 2`，`RUST_TEST_THREADS=1` 由
+`.cargo/config.toml` 钉死，DuckDB 内核走缓存），收 19 个**非 UI 层** crate：
+`paths` `ids` `cell` `property` `file-meta` `kernel` `exec-channel` `driver-sql` `content-search`
+`shared` `notification` `tag` `project` `store` `engine` `sql` `driver` `database` `connection`。
+同时改写文件头注释，把"有意不跑"的范围从"全部测试"收窄为"UI 层测试"，并写清理由。
+
+**仍然敞开**：UI 层 crate（`workbench`、`result_panel`、`editor-*`、`analytics_resource`、`insight`、
+`mock`、`plugin`、`settings`、`scratchpad`、`connection_dialog`、`app`、`workbench-shell`）的测试
+要 GPUI 图形栈，Linux runner 无显示服务；本机全量跑也会在 `rds-workbench` 栈溢出。
+G6 的剩余解法是"从 UI 层拆出无窗口子集"，不是"塞进 runner"。
 
 ## 6. 与本轮目录结构改造（刀 0–D）的关系
 
@@ -161,8 +175,8 @@ paths 26（常量定义本身）、scratchpad 26、app 15、engine 12……
 | G2 | `PROJECT_DB_NAME` 收敛到 `paths::ProjectPaths` 一处，另两处改为引用 | **R1 · ✅ 已执行** | 改动极小，消灭一类"改名漏改"的运行时错误 |
 | G3 | `join("project.db")` **生产代码已清零**（7 处 → 0，余 31 处在测试/example）；`.RSmeta` 字面量按 crate 分批清（415 → 408） | **R1 · 一期已执行** | 二期按 crate 清 `.RSmeta`，一并把测试里的断言改成 `ProjectPaths` |
 | G1 | `Connection::open` 生产调用（去掉测试后约 30 处）收敛到 `ProjectDatabaseManager` | **R2 排期** | 需要逐个判断"是否真需要独立连接"，属独立技术债 |
-| G6 | CI 增加 `cargo test --workspace --lib -j 2`（分片或夜间） | **R2 排期** | 5,482 个测试无门禁是最大风险；受 runner 内存限制需分片 |
-| G5 | `default-members` 改为全工作区，或至少补 `workbench` | **R2 排期** | 与 G6 同一刀更省事 |
+| G6 | CI 新增 `tests` job，收 19 个非 UI 层 crate（Linux + Windows 矩阵，`-j 2`）；UI 层拆分无窗口子集留二期 | **R2 · 一阶段已执行** | 5,482 个测试零门禁是最大风险；UI 层要图形栈，只能逐批拆 |
+| G5 | 删 `default-members`，默认成员改为全工作区 35 个 | **R2 · ✅ 已执行** | 与 G6 同一刀，裸 `cargo check` 口径才可信 |
 | G4 | `crates/app` 更名（如 `rds-shell`）或把 `editor_*` / `sql_*` 拆出独立 crate | **R3 主动不释放** | 纯改名收益低于改动面；真正收益在拆分，属架构级重排，不在当前优先级 |
 | — | `module-status.md` 用本文数据刷新 | **R1** | 台账过期会导致后续判断继续基于错数 |
 
