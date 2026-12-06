@@ -525,7 +525,87 @@ fn collect_consts(root: &Path) -> HashMap<String, Vec<(String, String)>> {
     out
 }
 
+/// 字面量取值集合（不含 `::` 的才算字面量；别名交给 [`alias_names`]）。
+fn literal_values(defs: &[(String, String)]) -> HashSet<&str> {
+    defs.iter()
+        .map(|(_, v)| v.as_str())
+        .filter(|v| !v.contains("::"))
+        .collect()
+}
+
+/// 别名指向的常量名（`paths::project::META_DIR_NAME` → `META_DIR_NAME`）。
+fn alias_names(defs: &[(String, String)]) -> HashSet<&str> {
+    defs.iter()
+        .map(|(_, v)| v.as_str())
+        .filter(|v| v.contains("::"))
+        .filter_map(|v| v.rsplit("::").next())
+        .collect()
+}
+
+/// 真分叉：两个及以上**字面量**且取值不同 → 返回可读明细；否则 `None`。
+///
+/// 别名不参与：它的值由被指向的常量决定，改别名不会造成"两个值只有一个生效"。
+fn divergent_literals(defs: &[(String, String)]) -> Option<String> {
+    if literal_values(defs).len() <= 1 {
+        return None;
+    }
+    Some(
+        defs.iter()
+            .filter(|(_, v)| !v.contains("::"))
+            .map(|(f, v)| format!("{v}  ({f})"))
+            .collect::<Vec<_>>()
+            .join("\n      "),
+    )
+}
+
+/// 负数自检：守门口径放宽后仍要能报出真分叉，且不能把别名判成违规。
+#[test]
+fn divergence_guard_still_catches_real_splits() {
+    let def = |f: &str, v: &str| (f.to_string(), v.to_string());
+
+    // 真分叉：`RESULT_PANE_HEIGHT` 20.0 / 18.0 那种
+    assert!(
+        divergent_literals(&[def("a.rs", "20.0"), def("b.rs", "18.0")]).is_some(),
+        "两个字面量不同必须判为分叉"
+    );
+    // 收敛后：同一字面量两处
+    assert!(divergent_literals(&[def("a.rs", "\".RSmeta\""), def("b.rs", "\".RSmeta\"")]).is_none());
+    // 单一来源 + re-export：别名不该被判成分叉（本次修订的起因）
+    assert!(
+        divergent_literals(&[
+            def("paths/src/project.rs", "\".RSmeta\""),
+            def("payload/mod.rs", "engine::persistence::connection_org_store::RS_META_DIR_NAME"),
+        ])
+        .is_none(),
+        "别名与字面量并存不是分叉"
+    );
+    // 纯别名，指向同一常量
+    let alias_a = def("a.rs", "paths::project::TRASH_DIR_NAME");
+    let alias_b = def("b.rs", "paths::project::TRASH_DIR_NAME");
+    assert!(divergent_literals(&[alias_a, alias_b]).is_none());
+    assert_eq!(
+        alias_names(&[def("a.rs", "paths::project::TRASH_DIR_NAME")]),
+        HashSet::from(["TRASH_DIR_NAME"])
+    );
+}
+
 /// 同名 `pub const` 跨 crate 定义时，取值必须一致（或登记在 `CONST_DIVERGENCE_ALLOWED`）。
+///
+/// ## 口径（2026-12-07 修订）
+///
+/// 只比**字面量**：文件里写死的 `".RSmeta"` / `30` / `Self { … }` 这种。
+/// 带 `::` 的取值是**别名**（`META_DIR_NAME = paths::project::META_DIR_NAME`），
+/// 它的值由被指向的常量决定，不存在"两个值只会有一个生效"的问题。
+///
+/// 改口径的原因：原实现拿取值文本直接比，于是**它自己推荐的** re-export 收敛
+/// （提示语就写着"改成 re-export 即可单一来源"）反倒被判成分叉——
+/// `paths::project::META_DIR_NAME` 与 `".RSmeta"` 文本不同、语义相同。
+/// 修完单一来源后守门变红，只能说明守门把对的写法当成了错的。
+///
+/// 现在分三档：
+/// - 字面量之间不一致 → 失败（真分叉）
+/// - 字面量 + 别名并存 → 只提示（需要人确认别名指向同一来源）
+/// - 纯别名，且指向不同的常量名 → 提示（同上）
 #[test]
 fn shared_constants_do_not_diverge() {
     let root = repo_root();
@@ -538,28 +618,40 @@ fn shared_constants_do_not_diverge() {
         if defs.len() < 2 || allowed.contains(name.as_str()) {
             continue;
         }
-        let values: HashSet<&str> = defs.iter().map(|(_, v)| v.as_str()).collect();
-        if values.len() > 1 {
-            let detail = defs
-                .iter()
-                .map(|(f, v)| format!("{v}  ({f})"))
-                .collect::<Vec<_>>()
-                .join("\n      ");
+        // 字面量定义（不含 `::`）
+        let literals: HashSet<&str> = literal_values(defs);
+        // 别名定义指向的常量名（取 `::` 链的最后一段）
+        let alias_targets: HashSet<&str> = alias_names(defs);
+
+        if let Some(detail) = divergent_literals(defs) {
             failures.push(format!(
                 "{name}: 跨文件取值分叉 —— 同名常量两个值只会有一个生效，\
                  改另一个不会报错也不会生效：\n      {detail}"
             ));
-        } else {
-            duplicates.push(format!(
-                "{name} = {}  （{} 处：{}）",
-                defs[0].1,
-                defs.len(),
-                defs.iter()
-                    .map(|(f, _)| f.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
+            continue;
         }
+
+        let literal_note = match literals.iter().next() {
+            Some(v) => (*v).to_string(),
+            None => format!("（纯别名 → {}）", alias_targets.iter().cloned().collect::<Vec<_>>().join(" / ")),
+        };
+        let mixed = !literals.is_empty() && !alias_targets.is_empty();
+        let multi_target = alias_targets.len() > 1;
+        duplicates.push(format!(
+            "{name} = {literal_note}  （{} 处：{}）{}",
+            defs.len(),
+            defs.iter()
+                .map(|(f, _)| f.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            if mixed {
+                "  ← 字面量与别名并存，需确认别名指向同一来源"
+            } else if multi_target {
+                "  ← 别名指向不同常量，需确认最终取值一致"
+            } else {
+                ""
+            }
+        ));
     }
 
     if !duplicates.is_empty() {
