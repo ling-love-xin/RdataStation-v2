@@ -1025,6 +1025,13 @@ impl EditorView {
 
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 谓词输入现算（§19.2）：选区在内核里变，本层收不到它的变更事件（`BodyEvent` 只有
+        // `Changed` / `GutterMarkerClick`），而工具栏每帧都会重建命令表——就在这一刻把
+        // "有没有选区"同步进面板。`run.execute-selection` / `editor.execute-selection` 的
+        // 置灰从此有真值，不再恒读 `EditorPanel` 里那个永远为 `false` 的初值。
+        // 判据只用内核的 `selected_range`（O(1)），不扫文本、不碰样式。
+        let has_selection = self.body.read(cx).selection_offsets(cx).is_some();
+        self.panel.set_has_selection(has_selection);
         let model = self.toolbar(cx);
         let cluster = self.right_cluster();
         let status = self.status(cx);
