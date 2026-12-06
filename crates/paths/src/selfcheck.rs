@@ -3,7 +3,7 @@
 //! 规则来源：`docs/architecture/project/project-directory-layout.md` §7（I1–I5）。
 //! 本模块只产出 [`Finding`]；真正动手的代码在 [`crate::selfcheck_fix`]，且要显式开
 //! `RDS_LAYOUT_SELFCHECK=fix` 才会跑，默认 dry-run。这样「判定」和「执行」分开：
-//! 判定可以被测试完整覆盖，执行只允许走隔离区（可逆）。
+//! 判定可以被测试完整覆盖，执行只删 `Action::Delete` 那类旧布局残骸并留账。
 //!
 //! 为什么放在 `rds-paths`：所有判定都只是「拿一个根 + 看目录里有什么」，不需要库、
 //! 不需要窗口、不需要 store；放进 `paths` 才能被 app 在**任何库初始化之前**调用。
@@ -27,12 +27,12 @@ pub enum Rule {
 
 /// 命中项建议动作。
 ///
-/// `Quarantine` / `Relocate` 是**修复档**（`selfcheck_fix`）唯一会动手的两类；
+/// `Delete` / `Relocate` 是**修复档**（`selfcheck_fix`）唯一会动手的两类；
 /// `Manual` 与 `RefuseStart` 永远只报不做——前者可能牵着用户数据，后者是诊断结论。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
-    /// 移入隔离区（`<RDS_HOME>/trash/selfcheck-<时间戳>/`），可逆，不是硬删除。
-    Quarantine,
+    /// 直接删除（`fix` 档执行；进账本 `<RDS_HOME>/logs/selfcheck/`，不进回收站）。
+    Delete,
     /// 归位到它该在的位置（见 [`Finding::relocate_to`]）。
     Relocate,
     /// 人工处理：可能含用户数据，或需要人判断该不该搬。
@@ -45,7 +45,7 @@ impl Action {
     /// 日志用的中文动作词。
     pub fn label(self) -> &'static str {
         match self {
-            Action::Quarantine => "移入隔离区",
+            Action::Delete => "删除",
             Action::Relocate => "归位",
             Action::Manual => "需人工处理",
             Action::RefuseStart => "将拒绝启动",
@@ -124,7 +124,7 @@ pub fn scan_project(root: &Path) -> Vec<Finding> {
                     )
                 } else {
                     (
-                        Action::Quarantine,
+                        Action::Delete,
                         "旧布局目录；现行结构只允许 .RSmeta / resources / data / scratchpad",
                     )
                 };
@@ -149,7 +149,7 @@ pub fn scan_project(root: &Path) -> Vec<Finding> {
                 out.push(Finding {
                     rule: Rule::LegacyLayout,
                     path: entry.path(),
-                    action: Action::Quarantine,
+                    action: Action::Delete,
                     detail: "`.RSmeta` 下已退场的子目录".to_string(),
                     relocate_to: None,
                 });
@@ -158,7 +158,7 @@ pub fn scan_project(root: &Path) -> Vec<Finding> {
                 out.push(Finding {
                     rule: Rule::LegacyLayout,
                     path: entry.path(),
-                    action: Action::Quarantine,
+                    action: Action::Delete,
                     detail: "备份文件不允许长期驻留，只保留最近一份（就地）".to_string(),
                     relocate_to: None,
                 });
@@ -211,7 +211,7 @@ pub fn scan_home(home: &Path) -> Vec<Finding> {
         out.push(Finding {
             rule: Rule::LegacyLayout,
             path: samples,
-            action: Action::Quarantine,
+            action: Action::Delete,
             detail: "示例项目已迁到 data/示例项目，samples/ 属旧布局".to_string(),
             relocate_to: None,
         });
@@ -221,7 +221,7 @@ pub fn scan_home(home: &Path) -> Vec<Finding> {
         out.push(Finding {
             rule: Rule::LegacyLayout,
             path: extensions,
-            action: Action::Quarantine,
+            action: Action::Delete,
             detail: "DuckDB 扩展目录已退场（不是插件目录）".to_string(),
             relocate_to: None,
         });
@@ -231,7 +231,7 @@ pub fn scan_home(home: &Path) -> Vec<Finding> {
         out.push(Finding {
             rule: Rule::LegacyLayout,
             path: legacy_meta,
-            action: Action::Quarantine,
+            action: Action::Delete,
             detail: "数据根下的 .RSmeta 属旧布局，文档元数据已迁到 data/system/doc-meta".to_string(),
             relocate_to: None,
         });
@@ -246,7 +246,7 @@ pub fn scan_home(home: &Path) -> Vec<Finding> {
         out.push(Finding {
             rule: Rule::LegacyLayout,
             path: marker,
-            action: Action::Quarantine,
+            action: Action::Delete,
             detail: "旧版迁移标记；本版不做迁移，标记无意义".to_string(),
             relocate_to: None,
         });
@@ -280,7 +280,7 @@ fn collect_stray_files(dir: &Path, exempt: &[&str], out: &mut Vec<Finding>) {
         out.push(Finding {
             rule: Rule::StrayData,
             path: entry.path(),
-            action: Action::Quarantine,
+            action: Action::Delete,
             detail: "数据目录根下不应有散文件（应进子目录）".to_string(),
             relocate_to: None,
         });
@@ -387,7 +387,7 @@ mod tests {
     }
 
     /// 旧布局：`.rds/`、`meta/`、`.RSmeta/project_metadata/` 全部命中 I1，
-    /// 但只有后两个可以自动隔离——`.rds/` 里可能躺着用户唯一的连接。
+    /// 但只有后两个可以自动删——`.rds/` 里可能躺着用户唯一的连接。
     #[test]
     fn legacy_dirs_are_reported() {
         let root = temp_root("legacy");
@@ -413,8 +413,8 @@ mod tests {
             Action::Manual,
             "旧数据根可能含用户数据，不许自动动手"
         );
-        assert_eq!(action_of("meta"), Action::Quarantine);
-        assert_eq!(action_of("project_metadata"), Action::Quarantine);
+        assert_eq!(action_of("meta"), Action::Delete);
+        assert_eq!(action_of("project_metadata"), Action::Delete);
         let _ = std::fs::remove_dir_all(&root);
     }
 

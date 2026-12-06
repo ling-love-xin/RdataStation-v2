@@ -228,11 +228,11 @@ data/示例项目/
 
 ### 8.1 磁盘层：一律删除
 
-> **2026-12-07 修订**：刀 E 二期落地时把"启动自检直接删"改成了**移入隔离区**——
-> `RDS_LAYOUT_SELFCHECK=fix` 时把可隔离项搬进 `<RDS_HOME>/trash/selfcheck-<时间戳>/`
-> 并写 `manifest.txt`（原路径 → 存放路径），回滚就是搬回去。默认档位仍是 dry-run，只报不动。
-> 下表的"删除"因此是**目标状态**（用户确认后由隔离区清空），不是启动时的动作。
-> 例外不变：项目内 `.rds/` 与 `demo-*` 永远不自动搬（可能含用户唯一的连接 / 改过的示例）。
+> **2026-12-07 口径确认**：启动自检的 `fix` 档（`RDS_LAYOUT_SELFCHECK=fix`）就是**直接删**，
+> 不进回收站、不进隔离区；每次删除把清单落到 `<RDS_HOME>/logs/selfcheck/deleted-<时间戳>.log`
+> （删了也要留账）。默认档位仍是 dry-run，只报不动。
+> 例外：项目内 `.rds/` 与 `demo-*` 落 `Manual`，永不自动删除（可能含用户唯一的连接 / 改过的示例）；
+> I2 域隔离命中的缓存文件同样只报——那是同步逻辑写错的症状，删掉只会把证据抹了。
 
 | 检出项 | 处理 |
 |---|---|
@@ -289,7 +289,7 @@ data/示例项目/
 2. **刀 B｜缓存域模型**：索引按域拆分 + 载荷统一 `<fp>.sqlite` + 取消 `conn_<id>` 兜底。
 3. **刀 C｜`project.json` 收敛**：schema 2 严格模式、删除 `project.db.project_info` 镜像表与 `sync_project_info_to_db`。
 4. **刀 D｜示例项目重建（✅ 2026-12-07 已执行，file/table 演示留 D2）**：生成 `<RDS_HOME>/data/示例项目`，`G_conn_sample_*` → 项目连接 `P_conn_sample_sales`，补 file/table 两档演示；普通项目 `create()` 不建连接、不建 `data/`。
-5. **刀 E｜自检与清理（一期 dry-run ✅ 2026-12-07；二期 I3 守门 + 隔离区修复档 ✅ 2026-12-07；`tmp` 清理策略未做）**：I1–I5 启动自检；`RDS_LAYOUT_SELFCHECK=fix` 才动手，动的是**移入隔离区**而非硬删。
+5. **刀 E｜自检与清理（一期 dry-run ✅ 2026-12-07；二期 I3 守门 + 删除档 ✅ 2026-12-07；`tmp` 清理策略未做）**：I1–I5 启动自检；`RDS_LAYOUT_SELFCHECK=fix` 才是删除档，默认 dry-run，删除清单落 `logs/selfcheck/`。
 6. **刀 F｜`RDS_HOME` 归位（✅ 2026-12-07：panic 日志进 `logs/panic/`、旧迁移标记删除）**：`data/keys/`、`data/system/doc-meta/`、`notifications.json`、`logs/panic/`、`extensions/` 删除。
 
 ---
@@ -550,11 +550,11 @@ I4 的「拒绝启动 + 修复命令」（当前只写 WARN）；`tmp` 清理策
 `legacy_marker_and_panic_logs_are_reported`）；`cargo test` 后真机扫描预期零命中
 （`data/samples` / `extensions` / `data/.RSmeta` / 标记 / `logs` 根 panic 全部已清）。
 
-### 2026-12-07｜刀 E 二期：I3 守门落地 + 修复档改成隔离区（不是删除）
+### 2026-12-07｜刀 E 二期：I3 守门落地 + 修复档接上删除
 
-一期的遗留是「删除开关还没接」。接的时候把 §8.1 的「一律删除」改成了**移入隔离区**，
-理由写在代码注释里：命中的目录可能躺着用户唯一的连接（旧 `.rds/global.db`）、改过的示例、
-手写的 SQL——判定再准也不该让一次误判直接吃掉用户的东西。隔离区可回滚，代价只是多一个目录。
+一期的遗留是「删除开关还没接」。落的时候先试过"移入隔离区"，用户拍板要按 §8.1 字面意思**直接删**：
+留着只会让目录继续变质，而"先搬到某个地方等以后清"最后就是没人清。所以 `fix` 档删就删，
+但**删了留账**——清单写 `<RDS_HOME>/logs/selfcheck/deleted-<时间戳>.log`，出问题能说清谁在什么时候删了什么。
 
 **I3 从「CI 里 grep」改成 Rust 守门**
 
@@ -575,13 +575,13 @@ I4 的「拒绝启动 + 修复命令」（当前只写 WARN）；`tmp` 清理策
 
 | 文件 | 改动 |
 |---|---|
-| `paths/src/selfcheck.rs` | `Action` 改 `{Quarantine, Relocate, Manual, RefuseStart}`，`Finding.relocate_to`；`.rds/` 与 `demo-*` 落 `Manual`（可能含用户数据），I2 域隔离落 `Manual`（搬过去只是把症状藏起来） |
-| `paths/src/selfcheck_fix.rs`（新增） | `Mode::{Off, DryRun, Fix}` 读 `RDS_LAYOUT_SELFCHECK`；`apply()` 把可隔离项移进 `<RDS_HOME>/trash/selfcheck-<时间戳>/`（同一轮写 `manifest.txt` 记原路径，用于回滚），`Relocate` 项归位到 `logs/panic/` |
+| `paths/src/selfcheck.rs` | `Action` 改 `{Delete, Relocate, Manual, RefuseStart}`，`Finding.relocate_to`；`.rds/` 与 `demo-*` 落 `Manual`，I2 域隔离落 `Manual` |
+| `paths/src/selfcheck_fix.rs`（新增） | `Mode::{Off, DryRun, Fix}` 读 `RDS_LAYOUT_SELFCHECK`；`apply()` 删 `Delete` 项（符号链接只删链接本身）、归位 `Relocate` 项（panic 日志 → `logs/panic/`）、写删除账本 |
 | `app/src/main.rs::run_layout_selfcheck` | 按档位分流；默认 dry-run 行为与一期完全一致 |
 
-**硬红线**（`refusal_reason`）：数据根本身、数据根的上级目录、文件系统根、已在隔离区内的路径一律拒绝；
-跨盘 `rename` 失败只记 `failed` 不静默；归位目标已有同名文件时不覆盖。
+**硬红线**（`refusal_reason`）：数据根本身、数据根的上级目录、文件系统根、项目回收站内的路径一律拒绝；
+删除失败记 ERROR 不静默；归位目标已有同名文件时不覆盖。
 
-**验证**：`cargo test -p rds-paths` 25 passed（新增 5：隔离 + 清单、`Manual` 不动、数据根自保护、
+**验证**：`cargo test -p rds-paths` 25 passed（新增 5：删除 + 账本、`Manual` 不动、数据根自保护、
 panic 归位、档位解析）；`cargo test -p rds-ui-guard` 9 passed（新增 3 + 常量守门口径修订 1）；
-`cargo check --workspace -j 2` / `cargo check -p rds-app -j 2` 通过。
+`cargo check --workspace -j 2` / `cargo build -p rds-app -j 2` 通过。

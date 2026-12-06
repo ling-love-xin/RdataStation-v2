@@ -132,10 +132,10 @@ fn main() {
 /// 档位由 `RDS_LAYOUT_SELFCHECK` 决定（`off` / `dry-run` 默认 / `fix`）：
 /// - `dry-run`：只写 WARN，不动磁盘。旧布局残留（`.rds/`、`meta/`、`data/samples/`）
 ///   不会自己消失，这一档的作用就是在日志里留证据。
-/// - `fix`：可隔离的搬进 `<RDS_HOME>/trash/selfcheck-<时间戳>/`（附 manifest，可回滚），
-///   panic 日志归位到 `logs/panic/`；`Manual` 档（可能含用户数据）一律不碰。
+/// - `fix`：删掉 `Delete` 档的旧布局残骸（`Manual` 档——可能含用户数据——一律不碰），
+///   panic 日志归位到 `logs/panic/`；删除清单落到 `logs/selfcheck/deleted-<时间戳>.log`。
 ///
-/// 默认必须是 dry-run：这是会动磁盘的代码，不能因为升个版本就自己开始搬用户文件。
+/// 默认必须是 dry-run：这是会删磁盘的代码，不能因为升个版本就自己开始删用户文件。
 fn run_layout_selfcheck() {
     let mode = paths::selfcheck_fix::Mode::from_env();
     if mode == paths::selfcheck_fix::Mode::Off {
@@ -197,10 +197,10 @@ fn run_layout_selfcheck() {
         format!("目录布局自检命中 {} 项，按 fix 档处理：", findings.len()),
     );
     let applied = paths::selfcheck_fix::apply(&findings, &home, stamp);
-    for (from, to) in &applied.quarantined {
+    for path in &applied.deleted {
         engine::logging::startup::record(
             tracing::Level::WARN,
-            format!("[自检·fix] 移入隔离区 {} → {}", from.display(), to.display()),
+            format!("[自检·fix] 已删除 {}", path.display()),
         );
     }
     for (from, to) in &applied.relocated {
@@ -218,21 +218,21 @@ fn run_layout_selfcheck() {
     for (path, reason) in &applied.failed {
         engine::logging::startup::record(
             tracing::Level::ERROR,
-            format!("[自检·fix] 未搬成 {}：{reason}", path.display()),
+            format!("[自检·fix] 未处理成 {}：{reason}", path.display()),
         );
     }
     engine::logging::startup::record(
         tracing::Level::INFO,
         format!(
-            "目录布局自检处理完毕：隔离 {} 项、归位 {} 项、留待人工 {} 项、失败 {} 项{}",
-            applied.quarantined.len(),
+            "目录布局自检处理完毕：删除 {} 项、归位 {} 项、留待人工 {} 项、失败 {} 项{}",
+            applied.deleted.len(),
             applied.relocated.len(),
             applied.untouched.len(),
             applied.failed.len(),
             applied
-                .trash_dir
+                .audit_log
                 .as_ref()
-                .map(|dir| format!("；隔离区 {}（manifest.txt 可回滚）", dir.display()))
+                .map(|log| format!("；删除账本 {}", log.display()))
                 .unwrap_or_default()
         ),
     );
