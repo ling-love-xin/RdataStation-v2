@@ -55,7 +55,7 @@
 
 **结论**：这条我们**领先**（真取消 + 错误按域分流 + `-32009` 连接失败码；dbflux 的错误集里既没有结构化 SQL 错也没有连接失败码）。值得补的是 dbui 的"整批提交在一个事务里 + 只读服务端强制"。
 
-### 1.4 导航树与元数据（`crates/database`、`crates/engine/src/driver/introspection.rs`）
+### 1.4 导航树与元数据（`crates/database`、`crates/driver/src/introspection.rs`）
 
 | 看哪里 | 学什么 |
 | --- | --- |

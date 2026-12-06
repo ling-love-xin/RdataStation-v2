@@ -62,19 +62,19 @@
 | 源登记与状态快照 | `.../federation/registry.rs`（✅ 别名三件套 / 挂载状态 / 会话快照） |
 | 多源会话与挂载 | `.../federation/session.rs`（✅ 多源只读挂载 + 按 owner 取**分析实例里的会话**（真值只有一份，2026-11-26 起不再自持缓存）+ 按源刷新 + **L2：`ensure_secret` / `attach_source` / `write_refusal`**） |
 | L2 凭据（会话级 Secret） | `.../federation/registry.rs`（✅ `SourceSecret` + `oracle_secret_from_url`：`oracle://…/服务名` → `CREATE SECRET`） |
-| 联邦档执行路径 | `crates/editor/src/ports/editor_exec/federation.rs`（✅ 源清单组装 + 三档分流 + 历史带参与源） |
-| 源清单（数据 / 菜单模型） | `crates/editor/src/sources.rs`（✅；`SourcesPort` + 纯函数 `menu_entries`） |
-| 源清单（快照翻译 / 视图 / 动作） | `workbench/src/services/editor_sources.rs`（✅）+ `editor/view/host.rs`（✅ `render_sources_picker`）+ `editor/src/execution.rs`（✅ `SourceAction` / `SourceNote`） |
-| 联邦档门控 | `crates/workbench/src/services/editor_channels.rs`（✅ 真值：≥ 2 个开了开关且可挂的连接） |
+| 联邦档执行路径 | `crates/editor/services/src/sql/federation.rs`（宿主侧组装：源清单 / 别名 / 主源 / 没参与；真开会话仍在引擎 `analysis::kernel::open`。M6 前的 `ports/editor_exec/federation.rs` 已删） |
+| 源清单（数据 / 挂载态） | `crates/engine/src/duckdb/federation/{registry.rs, session.rs}`（`FederatedSource` / `MountState` / `attach_source` / `write_refusal`） |
+| 源清单（视图 / 动作） | `crates/editor/ui/src/chrome/executor_picker.rs`（执行器与通道下拉）+ `crates/workbench/src/components/data_objects/`（源清单与 `SourceAction`）；旧 `editor/view/host.rs::render_sources_picker` 已随 M6 删除 |
+| 联邦档门控 | `crates/editor/services/src/sql/channel.rs::writes_source_object` 等纯判据（真值：≥ 2 个可挂连接且开关打开才允许切联邦档） |
 | 凭据台账与脱敏 | `crates/engine/tests/federation_credentials_probe.rs`（✅）+ `accel::scrub_credentials` |
 | L2 装扩展（社区仓库） | `accel::{extension_repository, install_sql}`（✅ L2 带 `FROM community`） |
 | L2（Oracle）真机台账 | `crates/engine/tests/oracle_probe.rs`（✅ 装/载 · Secret · 目录两段名 · 表函数 · 跨源 · **只读不可用**） |
-| L2 联邦路径真机验收 | `crates/workbench/tests/oracle_federation.rs`（✅ Oracle × MySQL：跨源 · 挂载 · 重挂 · 写拒绝 · 本地临时对象） |
+| L2 联邦路径真机验收 | **当前无对应用例**：旧 `crates/workbench/tests/oracle_federation.rs`（Oracle × MySQL 跨源 / 挂载 / 重挂 / 写拒绝）随旧 crate 在 M6 删除（备份标签 `backup/m6-pre-delete-old-crate-20261130`）；新栈真库覆盖是待补项，见 `../editor/editor-progress.md` M6-2b |
 | L3 桥接（拉数 → 临时表） | `.../federation/bridge.rs`（🟡 第二期） |
 | 单源加速会话（复用对象） | `crates/engine/src/duckdb/accel.rs`（✅） |
-| 扩展安装与状态 | `crates/engine/src/duckdb/extensions.rs`（✅） |
+| 扩展安装与状态 | `crates/engine/src/duckdb/extensions/mod.rs`（✅） |
 | 临时表生命周期 | `crates/engine/src/duckdb/{analysis.rs, temp_table.rs}`（✅） |
-| 通道档位（编辑器侧） | `crates/editor/src/channel.rs`（✅） |
+| 通道档位（编辑器侧） | 枚举与能力位在 `crates/exec-channel`（`ExecChannel`，经 `crates/editor/model/src/channel.rs` 出口）；可用性与写拦截在 `crates/editor/services/src/sql/channel.rs` |
 | 选型实测探针 | `crates/engine/tests/duckdb_extensions_probe.rs`（✅） |
 | 数据对象面板（DuckDB 视角全览，规格见 `federation-entry-design.md` §12） | `workbench/src/panels/data_objects_tab.rs` + `workbench/src/components/data_objects/`（✅ 2026-11-18：四形态分组（源/持久表/文件/临时表）、源行展开表/视图叶子、**加速档不占源段**（只在连接行写「已挂载」；2026-11-27 起判据 = 驱动能力 + 项目登记，连接开关已删）、加源文件线+连接线；未加载草稿与 tmp_i_/tmp_m_/tmp_p_ 均不进清单） |
 
@@ -122,16 +122,12 @@ RDS_TEST_ORACLE_URL='oracle://devuser:***@192.168.3.138:1521/XEPDB1' \
   RDS_TEST_SQLITE_PATH='D:\FossilT\T.fossil' \
   cargo test -p rds-engine -j 2 --test oracle_probe -- --nocapture --test-threads=1
 
-# 联邦档执行路径（工作台侧：组装 / 门控）
-cargo test -p rds-workbench -j 2 --lib -- services::editor
+# 联邦档执行路径（编辑器侧：源组装 / 门控，纯逻辑，不起库）
+cargo test -p rds-editor-services --lib -j 2
 
-# 真机：标记连接 → 跨源 → 撤标记拒绝（不需要应用先建连）
-RDS_TEST_MYSQL_URL='…' RDS_TEST_SQLITE_PATH='D:\FossilT\T.fossil' \
-  cargo test -p rds-workbench -j 2 --test federation_sources -- --nocapture --test-threads=1
-
-# 真机：L2（Oracle）× MySQL 走产品执行路径（跨源 · 挂载 · 重挂 · 写拒绝）
-RDS_TEST_MYSQL_URL='…' RDS_TEST_ORACLE_URL='oracle://user:pass@host:1521/XEPDB1' \
-  cargo test -p rds-workbench -j 2 --test oracle_federation -- --nocapture --test-threads=1
+# 说明：旧的两条工作台真机用例（--test federation_sources / --test oracle_federation）
+# 随旧 crate 在 M6 一起删除，现无对应用例；新栈真库覆盖挂在
+# docs/architecture/editor/editor-progress.md 的 M6-2b 待补项。
 ```
 
 ## 6. 文档地图

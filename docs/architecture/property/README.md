@@ -44,4 +44,4 @@
 | 描述模型 / 数据容器 / 状态 | `crates/property/src/{descriptor.rs, model.rs}` |
 | 取数（实时内省） / 注册表实现 | `crates/database/src/property_panel.rs` |
 | 面板渲染（tab 化） | `crates/workbench/src/panels/editor.rs` |
-| 请求入队 / 结果回填 | `crates/database/src/nav_jobs.rs` + `editor.rs::request_properties` |
+| 请求入队 / 结果回填 | `crates/database/src/nav_jobs/mod.rs` + `editor.rs::request_properties` |

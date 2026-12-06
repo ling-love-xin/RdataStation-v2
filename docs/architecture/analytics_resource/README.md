@@ -112,7 +112,7 @@ crates/analytics_resource/src/
 | 版本（内容指纹版本） | `src/store/version.rs`（`version_counts()` 批量给详情用；`get_resource_versions()` 给版本历史对话框） |
 | 打标 / 去标 / 标签管理 UI（chips + 标签对话框 + 筛选维） | `src/dialogs/tag/`（`mod.rs` 状态与类型、`open.rs` 入口、`menu.rs` 行尾菜单）、`src/detail_view/tag_preview.rs`、`src/filter/mod.rs` |
 | 分组管理入口 | `src/store/folder.rs`（建 / 改名 / 删 / 移动 + 批量映射）、`src/dialogs/group.rs`、`src/resource_view/groups.rs`（折叠区）、`src/resource_view/list_delegate/menu.rs`（行菜单）、`src/dnd.rs`（拖拽载荷 / 幽灵 / 落点语义） |
-| 回收站（移入 / 还原 / 永久删除 / 清空 + 对话框） | `crates/engine/src/persistence/trash.rs`（中性层 `ProjectTrash`）、`src/service/trash.rs`（四个动作 + 三条守卫）、`src/store/resource.rs`（软删 / 复活 / 永久删行）、`src/dialogs/trash/`（`mod.rs` 行模型与状态、`open.rs` 入口、`render.rs` 表头与条目行） |
+| 回收站（移入 / 还原 / 永久删除 / 清空 + 对话框） | `crates/store/src/persistence/trash.rs`（中性层 `ProjectTrash`）、`src/service/trash.rs`（四个动作 + 三条守卫）、`src/store/resource.rs`（软删 / 复活 / 永久删行）、`src/dialogs/trash/`（`mod.rs` 行模型与状态、`open.rs` 入口、`render.rs` 表头与条目行） |
 | 左 Dock 面板（列表 / 工具栏 / 状态行） | `src/resource_view/`：`mod.rs` 实体与宿主契约、`list.rs` 列表装配、`filters.rs` 工具栏、`groups.rs` 分组折叠、`init.rs` 构造、`status.rs` 状态行、`selection.rs` 多选、`accessors.rs` 读口；`list_delegate/` 行委托（`mod.rs` 编排、`menu.rs` 右键菜单、`group_header.rs` 分组头、`row.rs` 行信息）；`panel_render/` 面板骨架（`chrome.rs` / `banners.rs` / `empty.rs`） |
 | 视图模型（行、快照、详情、徽标语义） | `src/view_model/`：`row.rs` 行与快照、`detail.rs` 详情快照、`dialog_rows.rs` 对话框行、`row_meta` 仍留展示纯函数（徽标 / 行尾 / 点击归一化） |
 | 工具栏规则（搜索 / 筛选 / 排序） | `src/filter/mod.rs`（纯函数 + 单测；五个排序键，比原始时间戳 / 字节数，缺值排最后；`search_haystack` = 显示名 / 别名 / 来源表 / 标签名 / 尾部） |

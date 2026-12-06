@@ -70,18 +70,18 @@
 | --- | --- |
 | 面板布局 / 连接行 / 树渲染 / 右键菜单 | `crates/database/src/nav_view/`（模块根 `nav_view.rs`；`chrome.rs::{render_nav}` · `rows.rs::{render_group_header, render_connection_row, render_nav_node}` · `editors.rs` 行内编辑器 · 模块地图见 `database-navigator-architecture.md` §10） |
 | 宿主编排（连接清单 / 选中 / 提示 / 偏好 / 对话框） | 端口定义 `crates/database/src/nav_host.rs` + 宿主实现 `crates/workbench/src/components/nav_host.rs` |
-| 属性面板渲染 | `crates/workbench/src/panels/property_panel.rs::PropertyHostPanel`（中央 Dock 独立 tab）+ `crates/database/src/property_panel.rs` |
+| 属性面板渲染 | `crates/workbench/src/panels/property_panel/mod.rs::PropertyHostPanel`（中央 Dock 独立 tab）+ `crates/database/src/property_panel.rs` |
 | 左 / 右 Dock 装配、面板实体持有 | `crates/workbench/src/view/`（装配在 `workspace.rs`，持字段在 `mod.rs`）+ `crates/workbench/src/panels/mod.rs`（只转发渲染） |
-| 后台加载 / 预热 / 预取队列 | `crates/database/src/nav_jobs.rs` |
+| 后台加载 / 预热 / 预取队列 | `crates/database/src/nav_jobs/mod.rs` |
 | 连接 / 断开 / 隔离探测（桥接实现） | `crates/workbench/src/services/nav_runtime.rs`（经 `NavHost` 调用） |
-| 标签 / 分组 / 排序入口 | `crates/database/src/nav_store.rs` → `crates/engine/src/persistence/connection_org_store.rs` |
-| 展开态 / 选中 / 过滤持久化 | `crates/database/src/nav_store.rs` → `crates/engine/src/persistence/navigator_state.rs` |
-| 驱动目录（徽标形状 / 驱动名） | `crates/engine/src/persistence/driver_catalog.rs` |
+| 标签 / 分组 / 排序入口 | `crates/database/src/nav_store.rs` → `crates/store/src/persistence/connection_org_store.rs` |
+| 展开态 / 选中 / 过滤持久化 | `crates/database/src/nav_store.rs` → `crates/store/src/persistence/navigator_state.rs` |
+| 驱动目录（徽标形状 / 驱动名） | `crates/store/src/persistence/driver_catalog.rs` |
 | 树层级 / 懒加载 / 刷新粒度 | `crates/database/src/navigator_service.rs` |
 | 树节点模型 / 归属域短码 / 路径 | `crates/database/src/model.rs` |
 | L2 缓存读写 | `crates/database/src/cache.rs` |
 | 内省调用（catalog/schema/table/column…） | `crates/database/src/metadata_service.rs` |
-| 各数据库内省实现 / 能力位 | `crates/engine/src/driver/native/{mysql,postgres,sqlite,duckdb}.rs`（`MetadataBrowser`） |
+| 各数据库内省实现 / 能力位 | `crates/driver/src/native/{mysql,postgres,sqlite,duckdb}.rs`（`MetadataBrowser`） |
 | 键盘动作（↑↓ / F4 / Alt+↑↓） | `crates/database/src/commands.rs` |
 | ER 建模视图（模型 / 桥 / 布局；渲染待做） | `crates/database/src/er/`（`model.rs` 桥 · `layout.rs` 分层布局；设计见 `database-er-model-view-design.md`） |
 | 尺寸常量 | `crates/workbench_shell/src/ui.rs` |

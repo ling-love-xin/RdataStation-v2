@@ -72,10 +72,10 @@
 | 结构洞察（外键推断 / 类型不一致 / 孤立表 / 冗余列 / 健康分） | `crates/insight/src/schema_analyzer.rs`（分析器；元数据走**驱动接口**，无方言 SQL，D62）+ `schema_view.rs`（视图模型与导出）（现状：✅ Phase 4 一批；导出与下钻已接（D60）；✅ **入口已接**（2026-09-18）：导航树「结构洞察」→ `SchemaRef`；✅ **取数改走驱动元数据**（D62）：SQLite 也因此可用；真机四库验证） |
 | 领域类型（16 个 `pub struct/enum`） | `crates/insight/src/model/types.rs`（现状：✅ 已归位） |
 | 快照存储（列 / 表 / Schema 三类 + 元数据） | `crates/insight/src/store/{mod.rs, body.rs, meta.rs}`（现状：✅ 已归位；**同一进程对同一项目库不得重叠 open**，见架构 D41；按天数清理已可用） |
-| 服务门面（画像 / 检查器 / 规则 / 快照编排） | `crates/insight/src/service/{mod.rs, persistence.rs}`（现状：✅ 已归位）；结果集半边留在 `crates/workbench/src/services/result_service.rs` |
+| 服务门面（画像 / 检查器 / 规则 / 快照编排） | `crates/insight/src/service/{mod.rs, persistence.rs}`（✅ 已归位）；结果集半边不在工作台服务层——结果缓冲实体在 `crates/result_panel/`（`workbench/src/services/result_service.rs` 的兼容重导已在 M6 / B-2e 删除） |
 | 源取样通道（入口统一契约） | `crates/insight/src/model/mod.rs`（`SampleSource::{new, on_duckdb, duckdb_file}` / `InsightTarget::{SourceColumn, SourceTable}`）、`service/persistence.rs`（`sample_source_to_analysis_table` 按 `conn_id` 分流：源库连接走引擎打型，`None` 走内存库 `CREATE TABLE … AS`） |
-| 文件类数据源的读取器口径 | `crates/engine/src/duckdb/file_reader.rs`（`file_reader_function`：CSV / Parquet / Excel / JSON，**唯一定义处**；2026-09-19 从已删的 `dbi` 层摘出）、`crates/engine/src/duckdb/analysis.rs`（`create_analysis_temp_table_as`） |
-| 入口接线（三个右键「查看洞察」 + 结果集「洞察此列」；2026-10-30 菜单去重后「查看洞察」为唯一洞察入口） | 导航树 `crates/database/src/nav_view.rs`；分析存档 `crates/analytics_resource/src/resource_view.rs`（`can_view_stats` + `ResourcesHost::request_view_stats`）；草稿箱 `crates/scratchpad/src/{host,scratchpad_view}.rs`（`can_view_stats` / `view_stats` 走端口）；宿主实现 `workbench/src/components/{nav_host,resource_host,scratchpad_host}.rs` 与 `panels/shared.rs`（`insight_sample_sql` + `open_insight_source_*`）；**结果集**：`editor/src/shared.rs`（`InsightColumnPort`）+ `editor/src/view/results/grid.rs`（菜单项）+ `workbench/src/services/editor_insight.rs`（翻译成 `SampleSource`，**不物化**） |
+| 文件类数据源的读取器口径 | `crates/engine/src/duckdb/probe/file_reader.rs`（`file_reader_function`：CSV / Parquet / Excel / JSON，**唯一定义处**；2026-09-19 从已删的 `dbi` 层摘出）、`crates/engine/src/duckdb/temp_table/analysis.rs`（`create_analysis_temp_table_as`） |
+| 入口接线（三个右键「查看洞察」 + 结果集「洞察此列」；2026-10-30 菜单去重后「查看洞察」为唯一洞察入口） | 导航树 `crates/database/src/nav_view.rs`；分析存档 `crates/analytics_resource/src/resource_view/mod.rs`（`can_view_stats` + `ResourcesHost::request_view_stats`）；草稿箱 `crates/scratchpad/src/{host,scratchpad_view}.rs`（`can_view_stats` / `view_stats` 走端口）；宿主实现 `workbench/src/components/{nav_host,resource_host,scratchpad_host}.rs` 与 `panels/shared.rs`（`insight_sample_sql` + `open_insight_source_*`）；**结果集**：`editor/src/shared.rs`（`InsightColumnPort`）+ `editor/src/view/results/grid.rs`（菜单项）+ `workbench/src/services/editor_insight.rs`（翻译成 `SampleSource`，**不物化**） |
 | 右栏面板（集合 + 下钻，2026-10-30 对齐 EDA 原型） | `crates/insight/src/insight_view/{mod,state,render,probe}.rs`（**状态宿主**：目标 / 状态机 / 各载荷 / 集合多选 / 选择与折叠；Render 转发）+ `crates/insight/src/workspace/view/{mod,header,set,drill,column,table,multi,schema,history,overview}.rs`（渲染片段：header 工具栏 / set 集合列表 / drill 下钻区；`column` 被中间页复用，`table/multi/schema/history/overview` 旧 Tab 视角渲染保留待中间页 / 资产库复用，入口标 `#[allow(dead_code)]`）· `insight_view/tests.rs`（窗口级测试）（现状：✅ 集合 it-list + 下钻 drillzone 落地——多选质量对比 / 表画像前 8 列 / 列摘要 / 结构摘要 / 聚合占位；不显示假数据） |
 | 中间 EDA 工作页（D63–D66） | `crates/insight/src/workspace/mod.rs`（`InsightWorkspacePanel`：工具栏[画像 / 对比切换、刷新] + 概览五卡 + 值得关注跳列 + 列分布 + 缺失矩阵 + 关联 + 样本 + 多表对比三态；持同一 `InsightView` 宿主）；装配与双栏单源在 `crates/workbench/src/view/workspace.rs` 与 `panels/shared.rs` |
 | 规则管理对话框 | `crates/insight/src/rule_view/{mod,data,view}.rs`（现状：✅ Phase 2 二批） |
@@ -86,8 +86,8 @@
 | 右 Dock 装配（仅协议） | `crates/workbench/src/panels/`（`RightSidebarPanel`）、`view/`（`RightPanel::Insight`） |
 | 规则监听启动 / 项目切换跟随 | `crates/workbench/src/view/lifecycle.rs`（`WorkbenchView::new`）、`components/project_host.rs`（`refresh_after_open`） |
 | 规则资产（18 条 TOML：列 9 · 多列 6 · 表 3） | `crates/insight/insight-rules/` |
-| 规则索引表迁移 | `crates/engine/migrations/global/024_*.sql`、`project_meta/019_*.sql`（现状：✅ 已落地） |
-| 快照表迁移 | `crates/engine/migrations/project_analysis/002_insight_storage.sql`、`project_meta/008_insight_snapshots.sql`（✅ 已迁入） |
+| 规则索引表迁移 | `crates/store/migrations/global/024_*.sql`、`project_meta/019_*.sql`（现状：✅ 已落地） |
+| 快照表迁移 | `crates/store/migrations/project_analysis/002_insight_storage.sql`、`project_meta/008_insight_snapshots.sql`（✅ 已迁入） |
 | 尺寸常量 | `crates/workbench_shell/src/ui.rs` |
 | 契约测试范围 | 外壳 `crates/workbench/tests/ui_contract.rs`；洞察自有 `crates/insight/tests/ui_contract.rs`（常量契约 + 裸 px / 裸色 / 视图清单守卫，覆盖 `workspace.rs` 在内的全部视图源） |
 

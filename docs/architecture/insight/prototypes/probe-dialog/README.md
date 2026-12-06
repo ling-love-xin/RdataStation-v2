@@ -5,7 +5,7 @@
 **对应源码**：
 - `crates/insight/src/workspace/probe_dialog.rs`（弹窗实体）
 - `crates/insight/src/workspace/mod.rs`（`sync_probe_modal` 开关弹窗）
-- `crates/insight/src/insight_view.rs`（`confirm_probe_dialog`/`cancel_probe_dialog`/`probe_quick_amount`）
+- `crates/insight/src/insight_view/probe.rs`（`confirm_probe_dialog`/`cancel_probe_dialog`/`probe_quick_amount`）
 
 **当前状态**：**新建（尚无 HTML 原型）**。当前直接改 GPUI 源码，未先出原型。
 

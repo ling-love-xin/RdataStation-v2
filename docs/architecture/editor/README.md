@@ -5,7 +5,8 @@
 > **一句话**：一个内核、三档能力——文本模式是"不与数据库通信的记事本"，SQL 模式是 DBeaver 一档的脚本窗口（连接 + 执行 + 结果 + 历史），分析模式把文档变成**单元 + 会话 + 输出**的可执行笔记；核心始终是 SQL。
 >
 > 本文只提炼**特点 / 边界 / 代码地图 / 硬约束**；细节一律指向本目录内文档，**不复制设计**。
-> 状态（2026-10-13）：**Phase 0 + 1a + 1b 已完成**——执行闭环（执行族五项 / 分段抓取 / 中断与超时 / 事务 / 结果区 / 历史）、**三档执行通道**（源库 / 本地加速 / 联邦全部真接通，含 T1.6 联邦档「源清单 ▾」入口）、导出五档（含 Parquet / XLSX 经 DuckDB `COPY`）、B9 补全（打字即补 + `Ctrl+Space` + 模板片段）、B10 格式化 / 转译 / 执行计划、B15 本地 DuckDB 分析（预置菜单 + 自定义 SQL + 血缘摘要）均已落地。**Phase 2a 结果集就地编辑已落地**（双击脏格 → 提交变更，六道防线 + 只做 UPDATE，详见架构 §6 D23）；**Phase 2c 全部完成**（T2c-1~6：Schema 面包屑 / 方言段 / 英文微标 / 重设菜单 / 工具栏分组自定义 / 面板布局持久化，514 tests passed）；**T2c-1 验收收尾「切 schema 真影响执行」已落地**（2026-10-13，rds-editor 516 / rds-engine 532 测绿，见任务书 T2c-1 补记）。**分析模式的笔记本视图属 1c/2d，尚未开工**。已知问题与排期的**唯一权威**是架构文档 §12 与 `editor-impl-taskbook.md`。
+> **现状（2026-12-06）**：编辑器已按能力域拆成四个 crate（`model` / `ui` / `runtime` / `services`），旧单体 `crates/editor/src/**` 不存在；三模式（通用 / SQL / 分析）均已接线，分析模式走内置内核（`runtime/notebook` + `services/kernel`）与富输出（`runtime/output`）；结果区归 `crates/result_panel`。**现行遗留清单看 `editor-backlog.md`，进度台账看 `editor-progress.md`**；下面这条「状态（2026-10-13）」保留为当时快照，不再更新。
+> 状态（2026-10-13 快照）：**Phase 0 + 1a + 1b 已完成**——执行闭环（执行族五项 / 分段抓取 / 中断与超时 / 事务 / 结果区 / 历史）、**三档执行通道**（源库 / 本地加速 / 联邦全部真接通，含 T1.6 联邦档「源清单 ▾」入口）、导出五档（含 Parquet / XLSX 经 DuckDB `COPY`）、B9 补全（打字即补 + `Ctrl+Space` + 模板片段）、B10 格式化 / 转译 / 执行计划、B15 本地 DuckDB 分析（预置菜单 + 自定义 SQL + 血缘摘要）均已落地。**Phase 2a 结果集就地编辑已落地**（双击脏格 → 提交变更，六道防线 + 只做 UPDATE，详见架构 §6 D23）；**Phase 2c 全部完成**（T2c-1~6：Schema 面包屑 / 方言段 / 英文微标 / 重设菜单 / 工具栏分组自定义 / 面板布局持久化，514 tests passed）；**T2c-1 验收收尾「切 schema 真影响执行」已落地**（2026-10-13，rds-editor 516 / rds-engine 532 测绿，见任务书 T2c-1 补记）。**分析模式的笔记本视图属 1c/2d，尚未开工**。已知问题与排期的**唯一权威**是架构文档 §12 与 `editor-impl-taskbook.md`。
 >
 > **边界**：本模块拥有**编辑与执行**（编辑器内核 / 三模式 / 执行族 / 结果集 / 历史 / 单元与会话）。连接的新建与编辑属 M3；对象树与元数据内省属 M4；Mock 属 M7；洞察属 M8；DuckDB 分析资产属 M6。本模块只经服务/命令与它们协作（契约见架构 §3.4）。
 
@@ -18,7 +19,7 @@
 | **一个内核 + 三档能力** | 文本 ⊂ SQL ⊂ 分析，能力严格递进；模式只是"挂哪些服务、显示哪些 chrome、结果去哪"，**不做三套编辑器**（注：Phase 2b 拟把"文本模式"更名为"通用模式"并与 SQL 模式平行而非严格子集，现代码仍为 `EditorMode::Text`，口径以任务书为准） | 架构 D1、原型 §1.1 |
 | **模式可判定、切换有代价** | 显式 > 扩展名 > 入口语义；上/降级是显式动作（SQL→分析 需确认转换粒度），**禁止静默改字段** | 原型 §1.2 / §1.3、架构 D2/D3 |
 | **只读是两个维度** | 编辑器只读（不可输入）与连接只读（可输入、写语句被拦）分别表达 | 原型 §1.4、架构 D4 |
-| **折叠候选自算、机制用现成的** | 折什么由我们的纯函数算（括号组 / `CASE`·`BEGIN`·`IF` 块 / 多行注释与字面量），折起来的样子、chevron、点击折叠、开关都用内核现成的；**候选随文本重喂**（内核不会替我们平移） | 架构 D26、`fold.rs` / `view/fold.rs` |
+| **折叠候选自算、机制用现成的** | 折什么由我们的纯函数算（括号组 / `CASE`·`BEGIN`·`IF` 块 / 多行注释与字面量），折起来的样子、chevron、点击折叠、开关都用内核现成的；**候选随文本重喂**（内核不会替我们平移） | 架构 D26、`model/src/fold.rs` / `ui/src/body/fold.rs` |
 | **执行目标是显式的** | 选区优先 → 当前语句（词法级切分定位）→ 全部 → 批量；`Ctrl+Enter` 是主动作 | 原型 §5.1、架构 D7 |
 | **执行族与执行通道正交** | “执行什么”（当前语句 / 选区 / 全部 / 批量 / 新标签）与“在哪执行”（源库 / DuckDB 本地加速 / 联邦）是两个轴；通道用「执行位置」指示器表达、随文档绑定持久化 | 原型 §2.2 / §5.7、架构 D21 |
 | **结果单权威、多视图** | 一份 `ResultSet`，两个视图（停靠结果面板 / 单元内联输出）；同一结果不复制数据 | 架构 D6 |
@@ -41,8 +42,8 @@
 
 | 特点 | 含义 | 出处 |
 | --- | --- | --- |
-| **独立 crate** | 编辑器有独立状态与生命周期、稳定边界、使用方 ≥2 → `crates/editor`；`workbench` 退化为壳层装配 | 架构 §3.2、D17 |
-| **依赖只向下** | `workbench → editor → engine / database / shared / gpui-kit`；**editor 不依赖 workbench** | 架构 §3.1 |
+| **独立 crate** | 编辑器有独立状态与生命周期、稳定边界、使用方 ≥2；`workbench` 退化为壳层装配。2026-12 起为 `crates/editor/` 下四个子 crate（`model` / `ui` / `runtime` / `services`，包名 `rds-editor-*`） | 架构 §3.2、D17、`editor-design-optimal-2026-11.md` §10 |
+| **依赖只向下** | `app → workbench → editor-ui / editor-runtime → editor-services → editor-model → ids / exec-channel / shared / gpui-kit`；**editor 四个 crate 都不依赖 workbench**，`ui` 不得直接碰驱动或文件系统（门禁 ② 校验） | 架构 §3.1、`editor-design-optimal-2026-11.md` §10.7、`tools/editor-gates.ps1` |
 | **组件选型不手搓** | 代码编辑器用 `gpui_kit::component::input::Editor`；SQL 高亮走 **sqlglot tokenizer**（不引 tree-sitter）；网格用 `table::DataTable`；标签条优先用 Dock 自带能力 | 原型 §10、架构 D12/D13 |
 | **不引入 Zed 编辑器代码** | Zed 的 `editor/text/rope/language` 为 GPL-3.0-or-later（且包身份与依赖闭包不兼容）——**只借鉴设计** | 架构 D17 |
 | **不引入 LSP 作为内部协议** | 单进程内 Rust，LSP 只作将来接外部语言服务的适配层 | 架构 D11 |
@@ -61,56 +62,64 @@
 - **做**：文本/SQL/分析三模式的编辑体验、SQL 补全与诊断、执行族与**执行通道（源库/加速/联邦）**、结果集（含血缘与筛选/分析）、历史、单元与会话、`.rdsnote` 持久化、编辑器相关快捷键与 Action。
 - **不做**：连接新建/编辑对话框（M3）、对象树与内省实现（M4）、**独立表数据浏览面板（M4；结果集就地编辑已在 Phase 2a 落地，但不等于独立表浏览能力，驱动级 `table_editor` 能力位仍为 NotBuilt——此语义待定，见架构 §13）**、Mock 生成（M7）、洞察规则（M8）、通用 IDE 能力（Git / 终端 / 调试器）、Jupyter 全协议前端（第二期只做 sidecar 内核适配）。
 
-## 3. 代码地图（规划；括号内为现状）
+## 3. 代码地图（按 2026-12-06 的源码树；四个子 crate，一个文件一个责任）
+
+`crates/editor/` 下是四个子 crate：`model`（契约与纯逻辑）/ `ui`（视图）/ `runtime`（执行编排）/
+`services`（SQL、LSP、内核、进程、文件）。包名 `rds-editor-{model,ui,runtime,services}`。
+文件级预算与责任表见 `editor-design-optimal-2026-11.md` §10.2–§10.6。
 
 | 想改 | 去哪 |
 | --- | --- |
-| 文档 / 模式 / 只读 / 能力表 | `crates/editor/src/{model.rs, mode.rs}` |
-| 打开 / 关闭 / 激活 / 保存 / 脏状态 | `crates/editor/src/service.rs` |
-| 执行编排（目标解析 / 后台任务 / 回填 / 提交变更） | `crates/editor/src/execution.rs`（✅ 已落地：`ExecTarget` 含 `Commit`，提交在 `crates/editor/src/ports/editor_exec/runner.rs::commit_changes` 落库） |
-| 执行通道与门控（源库 / 加速 / 联邦） | `crates/editor/src/channel.rs` + `crates/connection/src/secret.rs` + `crates/engine/src/duckdb/federation.rs` |
-| 筛选下发 / DuckDB 分析 | `crates/editor/src/execution.rs` + `crates/engine/src/services/execution_service.rs` |
-| 结果网格（渲染 + 就地编辑） | `crates/editor/src/view/results/grid.rs`（✅ 已落地；`GridEditSink` 形状的编辑逻辑在 `changes.rs` / `editability.rs` / `execution.rs`，**未抽公开 trait**，架构 §3.6） |
-| 语句切分（词法级） | `crates/engine/src/sql/split.rs`（✅ 已落地；`SqlEngine::split_statements` 为唯一入口，`sql_parser_service` 已于 2026-12-02 删除） |
-| SQL 高亮区间 | `crates/engine/src/sql/highlight.rs`（✅ 已落地：tokenizer → 字节区间 + 类别，不上色） |
-| 结果集入库与淘汰 | `crates/editor/src/store.rs` |
-| 补全 | `crates/editor/src/completion.rs` + `crates/database/src/metadata_service.rs`（✅ B9 已消费；`primary_key` 方法供结果集编辑门控） |
-| 会话 / 单元 / 输出 | `crates/editor/src/session.rs`（✅ 已落地）；`notebook.rs` **未建**（1c/2d 范围） |
-| 三模式视图 | `crates/editor/src/view/{host.rs}`（✅ 一面板 = 一标签 = 一份文档） |
-| SQL 语义着色 | `crates/editor/src/view/highlight.rs`（✅ `TokenClass → 主题词汇`，颜色由主题解析） |
-| 折叠（候选纯函数 / 喂内核） | `crates/editor/src/fold.rs`（✅ 纯函数：括号组 / `CASE`·`BEGIN`·`IF` → `END` / 多行注释与字面量；档位与词法边界都在模块头）+ `crates/editor/src/view/fold.rs`（✅ 喂候选：构造一次 + 每次文本变更后重喂） |
-| Action / 快捷键 | `crates/editor/src/commands.rs` + `crates/app/src/main.rs` |
-| 中央区装配 | `crates/workbench/src/view/workspace.rs::init_workspace` |
-| SQL 执行 / 事务 / 取消 | `crates/engine/src/services/sql_service.rs` |
-| 历史存储 | `crates/engine/src/persistence/history_store.rs` |
-| 格式化 / 转译 / 执行计划 | `crates/engine/src/sql/{formatter.rs, script.rs, transpiler.rs, explain.rs}`（✅ B10 三个都接线了）：格式化与转译共用 **`script.rs`** 的“切分 → 逐条改写 → 原位回填”（区间外一个字节不动）；转译**先切分再逐条**（整篇 `transpile` 对脚本会静默丢语句）；执行计划的前缀按方言生成。编辑器侧的“改哪一段 / 光标去哪”分别在 `crates/editor/src/{format.rs, translate.rs}` |
-| 编辑器上下文持久化 | `crates/engine/src/persistence/workbench_context_store.rs` |
-| 尺寸常量 | `crates/editor/src/ui.rs` |
-| 结果集就地编辑（Phase 2a） | `crates/editor/src/{changes.rs, editability.rs}`（变更集三态 / 六道防线纯函数）+ `store.rs`（`DocumentResults.changes`、行键）+ `view/host.rs`（双击入口 / 提交·回滚按钮） |
-| Schema 面包屑 / 方言 / 状态栏（2c） | `crates/editor/src/connection.rs`（`SchemasPort`）+ `view/widgets/status_bar.rs` + `language_service.rs` |
-| 联邦源清单（T1.6） | `crates/editor/src/sources.rs` + `view/host.rs::render_sources_picker`（仅联邦档） |
-| 契约测试范围 | `crates/workbench/tests/ui_contract.rs` |
+| 文档 / 模式 / 只读 / 能力表 | `crates/editor/model/src/{doc.rs, spec/mode.rs, spec/preset.rs, readonly.rs}` |
+| 打开 / 关闭 / 激活 / 保存 / 脏状态 | `crates/editor/model/src/store.rs`（`DocumentStore`，`save_as` 在 `:158`）+ `crates/editor/services/src/fs/`（编码 / 换行 / 落盘）+ 宿主入口 `crates/app/src/editor_adapter.rs`、`editor_gateway.rs` |
+| 执行编排（提交 / 保序队列 / 派发 / 取消 / 批策略） | `crates/editor/runtime/src/exec/`：`mod.rs` 门面装配、`queue.rs` 同文档单跑 + 跨文档 `DEFAULT_MAX_PARALLEL=4`、`dispatch.rs` 计划→后端、`cancel.rs` 取消与超时、`policy.rs` 逐条独立/失败不中断/事务包裹、`event.rs` 事件归一 |
+| 连接后端数据面（门控 / 计时 / 信封） | `crates/editor/services/src/sql/executor.rs`——**不碰驱动**：发语句由宿主注入的 `SqlGateway` 承担；通道闸只调一次 `channel::statement_allowed` |
+| 执行通道与写源库拦截 | `crates/editor/services/src/sql/channel.rs` + `crates/connection/src/secret.rs` + `crates/engine/src/duckdb/federation/mod.rs` |
+| 筛选下发 / DuckDB 分析 | `crates/editor/services/src/sql/{analysis,plan}.rs` + `crates/engine/src/services/execution_service.rs` |
+| 结果网格 / 结果缓冲 / 就地编辑 | `crates/result_panel/src/`（`changes.rs` 的 `ChangeSet` 与六道防线、`export/` 五档导出）+ 宿主 adapter `crates/editor/ui/src/results/adapter.rs`（≤300 行硬约束） |
+| 语句切分（词法级） | `crates/sql/src/split.rs`（`SqlEngine::split_statements` 为唯一入口） |
+| SQL 高亮区间 | `crates/sql/src/highlight.rs`（tokenizer → 字节区间 + 类别，不上色） |
+| 格式化 / 转译 / 执行计划（计划侧） | `crates/sql/src/{formatter.rs, script/mod.rs, transpiler.rs, explain.rs}`；编辑器侧的“改哪一段 / 光标去哪”在 `crates/editor/services/src/sql/{format,translate,plan,rewrite}.rs` |
+| 补全（数据侧 / 弹层侧） | `crates/editor/services/src/sql/completion.rs`（缓存 / TTL / 预热 / 实时内省回落）+ `crates/editor/ui/src/body/completion.rs`；宿主供给在 `crates/app/src/sql_completion.rs`、`sql_supply.rs` |
+| 诊断（波浪线 / LSP 三态） | `crates/editor/services/src/sql/diagnostics.rs`、`lsp/` + `crates/editor/ui/src/body/diagnostics.rs`、`chrome/lsp_indicator.rs` |
+| 会话 / 单元 / 输出（模型侧） | `crates/editor/model/src/{session.rs, cell.rs, result.rs}`（`CellOutput` 归 `result::RichOutput`，运行状态归 runtime） |
+| 单元执行 / 内核 / 富输出（运行侧） | `crates/editor/runtime/src/{notebook/runner.rs, notebook/mod.rs, output/}` + `crates/editor/services/src/kernel/`（`backend.rs` / `protocol.rs`） |
+| 单元视图（卡片 / 输出渲染） | `crates/editor/ui/src/notebook/{mod.rs, cell_card.rs, output.rs}` |
+| 面板 / 模式视图 | `crates/editor/ui/src/panel/{mod.rs, state.rs, lifecycle.rs, dispatch.rs}` + `panel/view/`（`mod` / `status` / `toolbar_chrome` / `dialect` / `bookmarks` / `cells` / `restore` …） |
+| SQL 语义着色 | `crates/editor/ui/src/body/highlight.rs`（`TokenClass → 主题角色`）+ `syntect_highlight.rs` / `ts_highlight.rs` 两档渲染器 |
+| 折叠（候选纯函数 / 喂内核） | `crates/editor/model/src/fold.rs`（括号组 / `CASE`·`BEGIN`·`IF` → `END` / 多行注释与字面量）+ `crates/editor/ui/src/body/fold.rs`（构造一次 + 文本变更后重喂） |
+| 装饰层顺序（高亮 / 折叠 / inlay / 诊断 / 脏区） | `crates/editor/ui/src/body/decorations.rs` |
+| Action / 快捷键 | `crates/editor/ui/src/commands.rs`（`CommandSpec`）+ `crates/app/src/editor_keys.rs`（键位映射） |
+| 中央区装配 / 面板登记 | `crates/workbench/src/view/workspace.rs::init_workspace`；注入点 `crates/app/src/editor_wiring.rs` |
+| SQL 执行 / 事务 / 取消（引擎侧） | `crates/engine/src/services/sql_service.rs`（+ `execution_service.rs` / `fetch_exec.rs`） |
+| 历史（写入侧 / 存储） | `crates/editor/runtime/src/history.rs` → `crates/store/src/persistence/history_store.rs` |
+| 编辑器上下文持久化 | `crates/store/src/persistence/workbench_context_store.rs` |
+| 尺寸常量 | `crates/editor/ui/src/chrome/mod.rs`（`TOOLBAR_HEIGHT` / `STATUS_BAR_HEIGHT` / `CHROME_BORDER` …）；`widgets.rs` 只有文本省略小件 |
+| 契约测试 | `crates/workbench/tests/ui_contract.rs`（零裸色 / 零裸 px） |
+| 结构门禁 | `tools/editor-gates.ps1`（`pwsh -NoProfile -File`，五项：边界 / 责任头 / 行数 / 禁字符串分支 / 契约） |
 
-数据链路：`editor（编辑/执行编排）→ engine::SqlService（连接路由 / 取消 / 超时 / 缓存 / 历史）→ 驱动 → 目标库`；补全：`editor::completion → database::MetadataService → 驱动 MetadataBrowser`；结果：`engine::ResultSet → editor::ResultStore → 结果面板 / 内联输出`。**无 HTTP / IPC 层**。
+数据链路（现状）：`editor-ui 面板 → editor-runtime::exec（队列 + 派发）→ editor-services::sql::executor
+（门控 / 计时 / 信封）→ 宿主 SqlGateway（app 侧接 engine / database）→ 驱动 → 目标库`；
+补全：`services::sql::completion → 宿主 MetadataPort → 驱动 MetadataBrowser`；
+结果：`engine::ResultSet → result_panel（唯一缓冲）→ 停靠结果面板 / 单元内联输出`。**无 HTTP / IPC 层**。
 
-### 3.1 宿主执行器的落点（2026-11-08 目录化）
+### 3.1 旧路径怎么换算
 
-`crates/workbench/src/services/editor_exec.rs` 曾是单体（2058 行），整块迁入
-`crates/editor/src/ports/editor_exec/` 并按域分文件。历史台账（`editor-dev-plan.md`、
-`editor-impl-taskbook.md`、`result-panel.md`、`plugin-dev-plan.md`、`federation-dev-plan.md`
-等）里记的旧路径是**当时的事实**，按本表换算：
+本文档目录里的历史台账（`editor-dev-plan.md`、`editor-impl-taskbook.md`、`editor-progress.md`、
+`result-panel.md`、`result-panel-handoff.md` 等）记的 `crates/editor/src/**`、`editor/src/ports/editor_exec/*`
+是**当时的事实**，不追改。换算规则见 [`../path-migration-map.md`](../path-migration-map.md)：
 
-| 旧引用 | 现落点 |
+| 旧写法 | 现在在 |
 | --- | --- |
-| `editor_exec.rs::to_data`（含 `cell_json` 桥接） | `editor_exec/convert.rs` |
-| `::run` / `run_filtered` / `run_sorted_down` / `fetch_next` / `commit_changes` / `analyze` / `export_via_duckdb` / `run_script` / `run_cell` | `editor_exec/runner.rs` |
-| `::federated_plan` / `plan_from_records` / `run_on_federation` / `fetch_next_on_federation` / `run_rewritten_on_federation` | `editor_exec/federation.rs` |
-| `::run_on_accel` / `fetch_next_on_accel` / `run_rewritten_on_accel` | `editor_exec/accel_exec.rs` |
-| 连接解析（`resolve_conn_id` / `runtime_connection_string`） | `editor_exec/conn.rs` |
-| 历史带通道 / 参与源 | `editor_exec/history.rs` |
-| 入口、`runner_for_test` | `editor_exec/mod.rs` / `editor_exec/tests.rs` |
+| `crates/editor/src/{model.rs, mode.rs}` | `crates/editor/model/src/{doc.rs, spec/mode.rs}` |
+| `crates/editor/src/view/host.rs`、`view/analysis.rs`、`view/results/*` | `crates/editor/ui/src/panel/**`、`notebook/**`、`results/`（一个文件拆成多个，按符号查） |
+| `crates/editor/src/ports/editor_exec/*` | 拆成三层：编排 `runtime/src/exec/**`、数据面 `services/src/sql/executor.rs`、宿主 `crates/app/src/editor_gateway.rs` |
+| `crates/editor/src/execution.rs` | `runtime/src/exec/{queue,dispatch,cancel,policy,event}.rs` |
+| `crates/editor/src/{store.rs, session.rs, fold.rs}` | `model/src/{store.rs, session.rs, fold.rs}` |
+| `crates/editor/src/{completion.rs, connection.rs, sources.rs}` | `services/src/sql/{completion.rs, metadata.rs, federation.rs}` |
+| `crates/workbench/src/services/editor_*.rs`（`editor_exec` / `editor_channels` / `editor_insight` / `editor_lsp` …） | `crates/app/src/editor_*.rs`（`editor_gateway` / `editor_run` / `editor_exec_pump` …）+ 上述 services |
 
-旧文档里的 `editor_exec.rs:NNN` 行号在迁移后一律失效，按函数名查上表即可。
+旧文档里的 `xxx.rs:NNN` 行号在拆分后一律失效，按**函数名**在本表落点里查。
 
 ## 4. 改这个模块前必须遵守
 
@@ -130,24 +139,28 @@
 ## 5. 测试与验证
 
 ```sh
-# 模块回归（编辑器服务层 + 引擎 SQL 层；含 Phase 0 原语：切分 26 / 高亮 13 / 格式化 9 / 历史 4；B17 折叠纯函数 14）
-cargo test -p rds-editor -p rds-engine --lib -j 2
+# 模块回归（四个编辑器 crate + 引擎 SQL 层）
+cargo test -p rds-editor-model -p rds-editor-ui -p rds-editor-runtime -p rds-editor-services -p rds-engine --lib -j 2
 
-# P0.2 / P0.2b / P0.2c 真机探针（顺序亲和 + 驱动级事务 + **并发亲和**；凭据只从环境变量读；共 12 例）
+# P0.2 / P0.2b / P0.2c 真机探针（顺序亲和 + 驱动级事务 + **并发亲和**；凭据只从环境变量读）
 cargo test -p rds-engine --test transaction_affinity -j 2 -- --nocapture --test-threads=1
 
-# 能力探针（原型 §7.4 台账 ⚪ 候选的真实行为；离线、报告式输出）
-cargo test -p rds-engine --test sqlglot_capabilities -j 2 -- --nocapture --test-threads=1
+# 能力探针（sqlglot 台账 ⚪ 候选的真实行为；离线、报告式输出）——已随 rds-sql 迁出 engine
+cargo test -p rds-sql --test sqlglot_capabilities -j 2 -- --nocapture --test-threads=1
 
 # 契约（零裸色 / 零裸 px，扫描 editor + workbench）
 cargo test -p rds-workbench --test ui_contract -j 2
+
+# 结构门禁（边界 / 责任头 / 行数 / 禁字符串分支 / 契约五项）
+pwsh -NoProfile -File .\tools\editor-gates.ps1
 
 # 全工作区编译守卫
 cargo check --workspace --all-targets -j 2
 ```
 
+- 集成测试目录：`crates/editor/{model,runtime,services,ui}/tests/`（单测随文件 `#[cfg(test)]`）+ `crates/engine/tests/`（29 篇真机探针）。
 - 真机回归矩阵：MySQL / PostgreSQL / SQLite / DuckDB × 执行族（当前语句 / 选区 / 全部 / 批量）× 只读 / 可写 × 明暗主题。
-- 逐阶段验收场景见 `editor-dev-plan.md` §3（29 条）。
+- 逐阶段验收场景见 `editor-dev-plan.md` §3（当时 29 条）；现行进度台账是 `editor-progress.md` 与 `editor-backlog.md`。
 
 ## 6. 文档地图
 
