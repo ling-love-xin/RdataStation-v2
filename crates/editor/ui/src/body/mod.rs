@@ -257,6 +257,9 @@ pub struct EditorBody {
     line_numbers: bool,
     /// 已落到内核的那一份（`render` 同步点写，理由同 `edit_prefs_wall`）
     line_numbers_wall: bool,
+    /// 待恢复的折叠区间（本机层 `LocalDocState.view.folds`）：候选定下来之后才落内核，
+    /// 所以先存着，`render` 同步点等到有候选再折（见 `body::fold::flush_pending_folds`）
+    pending_folds: Vec<(usize, usize)>,
 }
 
 impl EditorBody {
@@ -346,6 +349,7 @@ impl EditorBody {
             // 行号两处出厂值一致（设置 `default_show_line_numbers = true`、内核默认也开）
             line_numbers: true,
             line_numbers_wall: true,
+            pending_folds: Vec::new(),
         }
     }
 
@@ -1144,6 +1148,8 @@ impl Render for EditorBody {
         self.flush_fold_options(window, cx);
         // 显示行号（`editor.show_line_numbers`）：同一个理由——`set_line_number` 要窗口
         self.flush_line_numbers(window, cx);
+        // 折叠态恢复（本机层 `LocalDocState.view.folds`）：候选齐了才折，落地不带窗口
+        self.flush_pending_folds(cx);
         // 0.10.0 的 `Input::render` 每帧都会把 `state.set_readonly(元素上的值)` 写回内核
         // （`gpui-component/src/input/input.rs:628`），所以只读位的唯一权威是本对象的字段，
         // 只在内核上调 `set_readonly` 会被下一帧抹掉（M5-3a 实测）。

@@ -364,15 +364,15 @@ struct FakeMeta {
     docs: Mutex<Vec<(String, DocMeta)>>,
     /// `snapshot` 返回的便携层（默认空；"按元数据覆盖语言"的用例往里塞 `language`）
     portable: Mutex<DocMeta>,
+    /// `snapshot` 返回的本机层（默认空；折叠态恢复的用例往里塞 `view.folds`）
+    local: Mutex<LocalDocState>,
 }
 
 impl MetaPort for FakeMeta {
     fn snapshot(&self, _path: &str) -> Result<DocSnapshot, ContractError> {
         let portable = self.portable.lock().map(|meta| meta.clone()).unwrap_or_default();
-        Ok(DocSnapshot {
-            portable,
-            local: LocalDocState::default(),
-        })
+        let local = self.local.lock().map(|state| state.clone()).unwrap_or_default();
+        Ok(DocSnapshot { portable, local })
     }
     fn save_doc(&self, path: &str, meta: &DocMeta) -> Result<(), ContractError> {
         if let Ok(mut docs) = self.docs.lock() {
@@ -459,6 +459,14 @@ fn adapter_with_file(exec: Arc<FakeExec>, file: Arc<FakeFile>) -> EditorAdapter 
 
 /// 方言由调用方指定的装配（执行计划用例专用）
 ///
+/// 建面板要读全局设置（折叠四项 / 行号 / 编辑开关）：生产里由 `settings::init` 装好，
+/// 夹具这边摆一份默认值。不摆的话 `materialize` 一读 `cx.global::<Settings>()` 就 panic。
+fn ensure_settings(cx: &mut gpui_kit::App) {
+    if !cx.has_global::<settings::model::Settings>() {
+        cx.set_global(settings::model::Settings::default());
+    }
+}
+
 /// 连接口同时喂给适配器与诊断端口（同一个 `Arc`）：执行计划读的就是诊断那个口，
 /// 装两份实例会让"目录认 duckdb、计划按 mssql 拒"这类分叉变得可能。
 fn boot_with_dialect<'a>(
@@ -469,6 +477,7 @@ fn boot_with_dialect<'a>(
     let slot: Rc<RefCell<Option<Rc<AppEditorGateway>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
     let (_, cx) = cx.add_window_view(move |window, cx| {
+        ensure_settings(cx);
         let connection: Arc<dyn ConnectionPort> = Arc::new(DialectPort(dialect));
         let metadata: Arc<dyn MetadataPort> = Arc::new(EmptyMetadata);
         let ports: Ports = Builder::new()
@@ -503,6 +512,7 @@ fn boot_with_connection(
     let slot: Rc<RefCell<Option<Rc<AppEditorGateway>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
     let (_, cx) = cx.add_window_view(move |window, cx| {
+        ensure_settings(cx);
         let metadata: Arc<dyn MetadataPort> = Arc::new(EmptyMetadata);
         let ports: Ports = Builder::new()
             .connection(Arc::clone(&connection))
@@ -562,6 +572,8 @@ fn boot_with_meta(
     let slot: Rc<RefCell<Option<Rc<AppEditorGateway>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
     let (_, cx) = cx.add_window_view(move |window, cx| {
+        // 同 `boot_with_meta`：面板一建就读设置，夹具自带一份默认
+        ensure_settings(cx);
         let gateway = AppEditorGateway::new_with_meta(
             adapter_with_file(exec.clone(), Arc::clone(&file)),
             meta.clone(),
@@ -601,6 +613,8 @@ fn boot_with_lockable(
     let slot: Rc<RefCell<Option<Rc<AppEditorGateway>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
     let (_, cx) = cx.add_window_view(move |window, cx| {
+        // 同 `boot_with_meta`：面板一建就读设置，夹具自带一份默认
+        ensure_settings(cx);
         let gateway = AppEditorGateway::new_with_meta(
             adapter_with_lockable(exec.clone(), Arc::clone(&file), Arc::clone(&lock)),
             None,
@@ -625,6 +639,8 @@ fn boot_with_kernel(
     let slot: Rc<RefCell<Option<Rc<AppEditorGateway>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
     let (_, cx) = cx.add_window_view(move |window, cx| {
+        // 同 `boot_with_meta`：面板一建就读设置，夹具自带一份默认
+        ensure_settings(cx);
         let ports: Ports = Builder::new()
             .connection(Arc::new(Connected))
             .metadata(Arc::new(EmptyMetadata))
@@ -1452,6 +1468,89 @@ fn closing_remembers_the_caret_before_letting_go(cx: &mut TestAppContext) {
         "关掉之前的位置也要记下"
     );
     assert!(gateway.documents().is_empty(), "文档确实已关掉");
+}
+
+/// 折叠态（C7 写半）：保存时把"折了哪几块"记进本机层 `view.folds`
+///
+/// 属性面板的"折叠 N 段"一直读这一格，但此前没有写入方——那份计数永远是 0。
+/// 口径与光标一致：只在保存 / 关闭这类接缝写，不随每次折叠写盘。
+/// 这条钉的是**建面板还没出帧**时保存：内核候选要等布局才有，账是空的，
+/// 此时不能把"还没来得及折"写成"用户全展开了"——队列里的原记忆要原样留住。
+#[gpui_kit::test]
+fn saving_before_the_first_frame_keeps_the_saved_folds(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    // 建面板要读全局设置（折叠四项 / 行号）：先摆默认，不读用户磁盘配置
+    cx.update(|cx| cx.set_global(settings::model::Settings::default()));
+    let exec = Arc::new(FakeExec::default());
+    let text = "SELECT *\nFROM t\nWHERE id IN (\n  1\n);\n";
+    let file = Arc::new(FakeFile::new(&[("D:/proj/a.sql", text)]));
+    let meta = Rc::new(FakeMeta::default());
+    let stored = vec![
+        editor_model::meta::types::FoldSpan { start_line: 2, end_line: 5 },
+        editor_model::meta::types::FoldSpan { start_line: 40, end_line: 42 },
+    ];
+    if let Ok(mut local) = meta.local.lock() {
+        local.view.folds = stored.clone();
+    }
+    let meta_port: Rc<dyn MetaPort> = meta.clone();
+    let (gateway, cx) = boot_with_meta(cx, exec, Arc::clone(&file), Some(meta_port));
+
+    let key = cx
+        .update(|window, cx| {
+            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+        })
+        .expect("打开文件")
+        .key
+        .clone();
+    cx.update(|_window, cx| gateway.save(&key, cx)).expect("保存");
+
+    let saved = meta.saved.lock().map(|s| s.clone()).unwrap_or_default();
+    assert_eq!(saved.len(), 1, "保存应当写一次本机层");
+    assert_eq!(
+        saved[0].1.view.folds, stored,
+        "还没出帧就保存：原记忆不能被空账抹掉"
+    );
+}
+
+/// 折叠态（C7 读半的接线）：打开时把本机层记的区间排进正文的待恢复队列
+///
+/// 队列 → 内核这一跳在 `crates/editor/ui/tests/fold_persist.rs` 用真实渲染钉住
+/// （headless 网关里的面板不挂窗，内核候选要等布局，这里只验接线）。
+#[gpui_kit::test]
+fn opening_queues_the_saved_folds_for_restore(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| cx.set_global(settings::model::Settings::default()));
+    let exec = Arc::new(FakeExec::default());
+    let text = "SELECT *\nFROM t\nWHERE id IN (\n  1\n);\n";
+    let file = Arc::new(FakeFile::new(&[("D:/proj/a.sql", text)]));
+    let meta = Rc::new(FakeMeta::default());
+    if let Ok(mut local) = meta.local.lock() {
+        local.view.folds = vec![
+            editor_model::meta::types::FoldSpan { start_line: 2, end_line: 5 },
+            // 文本里已没有的起点：内核那一步会跳过，接线这一层原样带着
+            editor_model::meta::types::FoldSpan { start_line: 40, end_line: 42 },
+        ];
+    }
+    let meta_port: Rc<dyn MetaPort> = meta.clone();
+    let (gateway, cx) = boot_with_meta(cx, exec, Arc::clone(&file), Some(meta_port));
+
+    let key = cx
+        .update(|window, cx| {
+            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+        })
+        .expect("打开文件")
+        .key
+        .clone();
+
+    let queued = cx.update(|_window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        view.read(cx).body().read(cx).pending_fold_spans().to_vec()
+    });
+    assert_eq!(
+        queued,
+        vec![(2, 5), (40, 42)],
+        "本机层记的区间要原样排进待恢复队列（真正的落值在渲染同步点）"
+    );
 }
 
 /// 打开路径的读侧（刀 3）：便携层 `DocMeta.language` 优先于扩展名判定。
@@ -3562,6 +3661,7 @@ fn boot_with_diagnostics(
     let slot: Rc<RefCell<Option<Rc<AppEditorGateway>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
     let (_, cx) = cx.add_window_view(move |window, cx| {
+        ensure_settings(cx);
         let connection: Arc<dyn ConnectionPort> = Arc::new(Connected);
         let file_port: Arc<dyn FilePort> = file;
         let ports: Ports = Builder::new()

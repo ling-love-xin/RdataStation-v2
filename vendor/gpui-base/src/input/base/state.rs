@@ -14752,6 +14752,19 @@ impl InputBaseState<crate::input::EditorMode> {
         self.display_map.folded_ranges().len()
     }
 
+    /// 当前折起来的区间（0 基闭区间，`(start_line, end_line)`）
+    ///
+    /// 【项目私有 patch】折叠态落盘用：上游只给了计数（`folded_count`）与候选表，
+    /// 落盘要记"折的是哪几块"。`end_line` 是内核语义下的末行（与 `FoldRange` 同口径）。
+    #[inline]
+    pub fn folded_spans(&self) -> Vec<(usize, usize)> {
+        self.display_map
+            .folded_ranges()
+            .iter()
+            .map(|range| (range.start_line, range.end_line))
+            .collect()
+    }
+
     /// 已登记的折叠候选数（【项目私有 patch】命令可点性读口）
     #[inline]
     pub fn fold_candidate_count(&self) -> usize {

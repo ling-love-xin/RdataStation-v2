@@ -136,6 +136,54 @@ impl EditorBody {
         });
         self.fold_show_wall = show;
     }
+
+    /// 当前折起来的区间（0 基闭区间）：宿主「保存 / 关闭」时记进本机层
+    ///
+    /// 只读内核的账（D-12 之后本层不再存第二份），`end_line` 照内核语义原样带出，
+    /// 恢复时按 start 行找回候选即可。
+    pub fn folded_spans(&self, cx: &App) -> Vec<(usize, usize)> {
+        self.state.read(cx).folded_spans()
+    }
+
+    /// 折叠态恢复入口：把本机层记的区间排进待恢复队列
+    ///
+    /// 候选由着色器算、要等内核重解析，建正文当拍不一定齐；所以这里只排队，
+    /// 真正的 `set_folded` 在 `render` 同步点做（见 [`Self::flush_pending_folds`]）。
+    pub fn restore_folds(&mut self, spans: Vec<(usize, usize)>, cx: &mut Context<Self>) {
+        if spans.is_empty() {
+            return;
+        }
+        self.pending_folds = spans;
+        cx.notify();
+    }
+
+    /// 还没落地的恢复队列（宿主判"这份文档是不是还没来得及画"）
+    ///
+    /// 用处只有一个：面板建好但**还没渲染**就保存时，内核账是空的、队列里有东西——
+    /// 这时候把空账写回本机层，等于替用户"全展开"了。宿主据此保留原值。
+    pub fn pending_fold_spans(&self) -> &[(usize, usize)] {
+        &self.pending_folds
+    }
+
+    /// render 同步点：候选齐了才按行号折起来（候选里没有的 start 行 = 文本已漂移，跳过）
+    pub(super) fn flush_pending_folds(&mut self, cx: &mut Context<Self>) {
+        if self.pending_folds.is_empty() {
+            return;
+        }
+        if self.state.read(cx).fold_candidate_count() == 0 {
+            // 还没候选（新文档首帧就这态）：留着下一帧再试，不清空
+            return;
+        }
+        let spans = std::mem::take(&mut self.pending_folds);
+        let state = self.state.clone();
+        state.update(cx, |state, state_cx| {
+            for (start_line, _) in spans {
+                // 返回值只表示"这一块还能不能折"：行号漂移后折不上就静默跳过，
+                // 不能因为一条旧记忆把整份恢复打断
+                let _ = state.set_folded(start_line, true, state_cx);
+            }
+        });
+    }
 }
 
 /// 按折叠策略算内核行号区间（不带运行期覆盖——只给"档案默认口径"的调用方与测试用；

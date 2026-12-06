@@ -1,9 +1,10 @@
-// 责任: 把宿主推来的**投影参数**与**谓词输入**转给正文 / 面板——四条口，同一套纪律（自身不留
+// 责任: 把宿主推来的**投影参数**与**谓词输入**转给正文 / 面板——五条口，同一套纪律（自身不留
 // 第二份真相：能转给正文的转给正文、由正文的渲染同步点落内核，谓词位直接写面板）：
 //   1. 编辑行为三开关（自动换行 / 自动闭合括号 / 智能缩进）；
 //   2. 折叠开关（总开关 + 缩进开关 + 自定义开/闭关键字对）；
 //   3. 显示行号（内核 `set_line_number`，落值与折叠同处渲染同步点）；
-//   4. 「有没有结果集」谓词位（`result.export` 的置灰依据）。
+//   4. 「有没有结果集」谓词位（`result.export` 的置灰依据）；
+//   5. 折叠态存取（本机层 `LocalDocState.view.folds` ↔ 正文待恢复队列 / 内核账）。
 //
 // 为什么单独一支：`panel/view/mod.rs` 已贴门禁 ⑦ 的 1200 行硬线（现 1199 行），这三五行转发
 // 放进去就得先拆别的段；与书签两档（`view/bookmarks.rs`）同一条口径：「宿主按设置推的投影参数」
@@ -43,6 +44,17 @@ impl EditorView {
     pub fn set_line_numbers(&mut self, on: bool, cx: &mut Context<Self>) {
         self.body
             .update(cx, |body, body_cx| body.set_line_numbers(on, body_cx));
+    }
+
+    /// 折叠态恢复（本机层 `LocalDocState.view.folds`）：归档到正文的待恢复队列
+    pub fn restore_folds(&mut self, spans: Vec<(usize, usize)>, cx: &mut Context<Self>) {
+        self.body
+            .update(cx, |body, body_cx| body.restore_folds(spans, body_cx));
+    }
+
+    /// 当前折起来的区间（宿主「保存 / 关闭」记本机层用）
+    pub fn folded_spans(&self, cx: &App) -> Vec<(usize, usize)> {
+        self.body.read(cx).folded_spans(cx)
     }
 
     /// 注入「这份文档此刻有没有结果集」这一位（`result.export` / 结果区命令的置灰依据）

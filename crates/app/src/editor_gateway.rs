@@ -25,7 +25,7 @@ use editor_model::command::SpecView;
 use editor_model::contract::svc::{ConnectionPort, MetaPort, MetadataPort, TableInfo};
 use editor_model::ids::{ConnRef, DocumentId, LangId};
 use editor_model::limits::FileTier;
-use editor_model::meta::types::{CursorSpot, Selection};
+use editor_model::meta::types::{CursorSpot, FoldSpan, Selection};
 use editor_model::recovery::SavedDoc;
 use editor_model::result::{Placement, ResultKind};
 
@@ -973,6 +973,40 @@ impl AppEditorGateway {
         });
     }
 
+    /// 折叠态恢复（读侧）：本机层 `LocalDocState.view.folds` → 正文待恢复队列（C7 的读半刀）
+    ///
+    /// 与 `restore_bookmarks` 同一条口径：读失败就跳过（不开面板的错由别处报），
+    /// 只吃本机层——折叠是"这台机器上看到的样子"，不随文件提交。
+    fn restore_folds(&self, id: &DocumentId, view: &Entity<EditorView>, cx: &mut App) {
+        let Some(meta) = self.meta.clone() else {
+            return;
+        };
+        let path = self
+            .adapter
+            .borrow()
+            .store()
+            .get(id)
+            .and_then(|doc| doc.path().cloned());
+        let Some(path) = path else {
+            return;
+        };
+        let Ok(snapshot) = meta.snapshot(&path.display().to_string()) else {
+            tracing::debug!(document = id.as_str(), "editor: 折叠态恢复跳过（本机层读失败）");
+            return;
+        };
+        let spans: Vec<(usize, usize)> = snapshot
+            .local
+            .view
+            .folds
+            .into_iter()
+            .map(|span| (span.start_line, span.end_line))
+            .collect();
+        if spans.is_empty() {
+            return;
+        }
+        view.update(cx, |view, view_cx| view.restore_folds(spans, view_cx));
+    }
+
     /// 模式订阅（写侧）：视图 `ModeChanged` → 适配器规格 + 执行绑定 + 视图会话快照 + 便携层落盘。
     ///
     /// 四条落点（共识 §5「模式 → 绑定」+ B 口径持久化）：
@@ -1108,6 +1142,29 @@ impl AppEditorGateway {
         let mut local = snapshot.local;
         local.cursor = Some(CursorSpot { line, column });
         local.selection = selection;
+        // 折叠态（C7）：内核的账 → 本机层 `view.folds`，重开时按 start 行找回候选。
+        // 与光标同一时机、同一理由：只在保存 / 关闭写一次，不随每次折叠写盘。
+        // 账是空的但队列里还有待恢复的区间 = 面板建好还没渲染过（内核候选要等布局才有）：
+        // 这时保留原记忆，别把"还没来得及折"当成"用户全展开了"。
+        let folded = entity.read(cx).folded_spans(cx);
+        local.view.folds = if folded.is_empty() {
+            entity
+                .read(cx)
+                .body()
+                .read(cx)
+                .pending_fold_spans()
+                .iter()
+                .map(|(start_line, end_line)| FoldSpan {
+                    start_line: *start_line,
+                    end_line: *end_line,
+                })
+                .collect()
+        } else {
+            folded
+                .into_iter()
+                .map(|(start_line, end_line)| FoldSpan { start_line, end_line })
+                .collect()
+        };
         let _ = meta.save_local(&target, &local);
     }
 
@@ -1537,6 +1594,8 @@ impl AppEditorGateway {
                 view.set_fold_options(options, view_cx);
             });
         }
+        // 折叠态恢复（C7）：本机层记的区间排进正文队列，候选齐了由渲染同步点折起来
+        self.restore_folds(id, &entity, cx);
         // 显示行号（`editor.show_line_numbers`）：建面板时按设置灌一次，设置页改动由
         // `reapply_line_numbers` 重推；内核落值在正文渲染同步点（见 `body/line_numbers.rs`）。
         {
