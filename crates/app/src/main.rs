@@ -123,15 +123,25 @@ fn main() {
     }
 }
 
-/// 目录布局自检（**dry-run**）：扫数据根与已知项目根，命中项写 WARN，不删除任何东西。
+/// 目录布局自检：扫数据根与已知项目根，按档位报告 / 执行可逆动作。
 ///
 /// 规则与豁免见 `docs/architecture/project/project-directory-layout.md` §7 / §8.3。
 /// 扫到的项目根 = 数据根下 `data/`、`projects/` 里带 `.RSmeta` 的一级子目录
 /// （示例项目 `data/示例项目` 也在此列）。
 ///
-/// 为什么要跑：旧布局的残留（`.rds/`、`meta/`、`data/samples/`）不会自己消失，
-/// 但没有一个地方会告诉你「它还在这里」；报告档的作用就是在日志里留证据。
+/// 档位由 `RDS_LAYOUT_SELFCHECK` 决定（`off` / `dry-run` 默认 / `fix`）：
+/// - `dry-run`：只写 WARN，不动磁盘。旧布局残留（`.rds/`、`meta/`、`data/samples/`）
+///   不会自己消失，这一档的作用就是在日志里留证据。
+/// - `fix`：可隔离的搬进 `<RDS_HOME>/trash/selfcheck-<时间戳>/`（附 manifest，可回滚），
+///   panic 日志归位到 `logs/panic/`；`Manual` 档（可能含用户数据）一律不碰。
+///
+/// 默认必须是 dry-run：这是会动磁盘的代码，不能因为升个版本就自己开始搬用户文件。
 fn run_layout_selfcheck() {
+    let mode = paths::selfcheck_fix::Mode::from_env();
+    if mode == paths::selfcheck_fix::Mode::Off {
+        return;
+    }
+
     let home = paths::home();
     let mut findings = paths::selfcheck::scan_home(&home);
 
@@ -154,20 +164,78 @@ fn run_layout_selfcheck() {
     if findings.is_empty() {
         engine::logging::startup::record(
             tracing::Level::INFO,
-            format!("目录布局自检通过（扫了 {} 个项目根）", project_roots.len()),
+            format!(
+                "目录布局自检通过（{}，扫了 {} 个项目根）",
+                mode.label(),
+                project_roots.len()
+            ),
         );
         return;
     }
+
+    if mode == paths::selfcheck_fix::Mode::DryRun {
+        engine::logging::startup::record(
+            tracing::Level::WARN,
+            format!(
+                "目录布局自检命中 {} 项（dry-run，未做任何删改；置 RDS_LAYOUT_SELFCHECK=fix 才执行）：",
+                findings.len()
+            ),
+        );
+        for finding in &findings {
+            engine::logging::startup::record(tracing::Level::WARN, finding.describe());
+        }
+        return;
+    }
+
+    // ---- fix 档 ----
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     engine::logging::startup::record(
         tracing::Level::WARN,
+        format!("目录布局自检命中 {} 项，按 fix 档处理：", findings.len()),
+    );
+    let applied = paths::selfcheck_fix::apply(&findings, &home, stamp);
+    for (from, to) in &applied.quarantined {
+        engine::logging::startup::record(
+            tracing::Level::WARN,
+            format!("[自检·fix] 移入隔离区 {} → {}", from.display(), to.display()),
+        );
+    }
+    for (from, to) in &applied.relocated {
+        engine::logging::startup::record(
+            tracing::Level::INFO,
+            format!("[自检·fix] 归位 {} → {}", from.display(), to.display()),
+        );
+    }
+    for path in &applied.untouched {
+        engine::logging::startup::record(
+            tracing::Level::WARN,
+            format!("[自检·fix] 需人工处理（未动）{}", path.display()),
+        );
+    }
+    for (path, reason) in &applied.failed {
+        engine::logging::startup::record(
+            tracing::Level::ERROR,
+            format!("[自检·fix] 未搬成 {}：{reason}", path.display()),
+        );
+    }
+    engine::logging::startup::record(
+        tracing::Level::INFO,
         format!(
-            "目录布局自检命中 {} 项（dry-run，未做任何删改）：",
-            findings.len()
+            "目录布局自检处理完毕：隔离 {} 项、归位 {} 项、留待人工 {} 项、失败 {} 项{}",
+            applied.quarantined.len(),
+            applied.relocated.len(),
+            applied.untouched.len(),
+            applied.failed.len(),
+            applied
+                .trash_dir
+                .as_ref()
+                .map(|dir| format!("；隔离区 {}（manifest.txt 可回滚）", dir.display()))
+                .unwrap_or_default()
         ),
     );
-    for finding in &findings {
-        engine::logging::startup::record(tracing::Level::WARN, finding.describe());
-    }
 }
 
 /// 把 panic 消息 + 回溯落到 `<RDS_HOME>/logs/panic/panic-<unix时间>.log`。

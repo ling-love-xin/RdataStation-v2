@@ -46,6 +46,7 @@ use std::sync::OnceLock;
 
 pub mod project;
 pub mod selfcheck;
+pub mod selfcheck_fix;
 #[cfg(test)]
 mod tests;
 

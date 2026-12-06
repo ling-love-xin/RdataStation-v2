@@ -1,9 +1,9 @@
-//! 启动自检（刀 E，**dry-run 版**）：只扫、只报，不删、不搬。
+//! 启动自检（刀 E）：只扫、只判，**不做任何删改**。
 //!
 //! 规则来源：`docs/architecture/project/project-directory-layout.md` §7（I1–I5）。
-//! 当前档位是「报告」——命中项一律产出 [`Finding`]，由调用方（应用启动链路）写成
-//! WARN 日志。等 dry-run 跑一段时间、确认真机上没有假阳性，再把 [`Action::Delete`]
-//! 那几档接上真正的删除开关。**本模块不存在任何删除 / 移动 / 写入代码路径。**
+//! 本模块只产出 [`Finding`]；真正动手的代码在 [`crate::selfcheck_fix`]，且要显式开
+//! `RDS_LAYOUT_SELFCHECK=fix` 才会跑，默认 dry-run。这样「判定」和「执行」分开：
+//! 判定可以被测试完整覆盖，执行只允许走隔离区（可逆）。
 //!
 //! 为什么放在 `rds-paths`：所有判定都只是「拿一个根 + 看目录里有什么」，不需要库、
 //! 不需要窗口、不需要 store；放进 `paths` 才能被 app 在**任何库初始化之前**调用。
@@ -25,13 +25,18 @@ pub enum Rule {
     StrayData,
 }
 
-/// 命中项建议动作（dry-run 下**只用于文案**，不执行）。
+/// 命中项建议动作。
+///
+/// `Quarantine` / `Relocate` 是**修复档**（`selfcheck_fix`）唯一会动手的两类；
+/// `Manual` 与 `RefuseStart` 永远只报不做——前者可能牵着用户数据，后者是诊断结论。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
-    /// 按文档应直接删除。
-    Delete,
-    /// 按文档应归位到另一域（I2）。
-    MoveToOwningDomain,
+    /// 移入隔离区（`<RDS_HOME>/trash/selfcheck-<时间戳>/`），可逆，不是硬删除。
+    Quarantine,
+    /// 归位到它该在的位置（见 [`Finding::relocate_to`]）。
+    Relocate,
+    /// 人工处理：可能含用户数据，或需要人判断该不该搬。
+    Manual,
     /// 按文档应拒绝启动并给修复命令（I4）。
     RefuseStart,
 }
@@ -40,8 +45,9 @@ impl Action {
     /// 日志用的中文动作词。
     pub fn label(self) -> &'static str {
         match self {
-            Action::Delete => "将删除",
-            Action::MoveToOwningDomain => "将归位",
+            Action::Quarantine => "移入隔离区",
+            Action::Relocate => "归位",
+            Action::Manual => "需人工处理",
             Action::RefuseStart => "将拒绝启动",
         }
     }
@@ -54,20 +60,27 @@ pub struct Finding {
     pub rule: Rule,
     /// 命中的绝对路径。
     pub path: PathBuf,
-    /// dry-run 下的建议动作。
+    /// 建议动作。
     pub action: Action,
     /// 人话说明（进日志，不做 i18n：这是给开发者看的）。
     pub detail: String,
+    /// [`Action::Relocate`] 的目标目录；其余动作为 `None`。
+    pub relocate_to: Option<PathBuf>,
 }
 
 impl Finding {
     /// 单行日志文本。
     pub fn describe(&self) -> String {
+        let target = match &self.relocate_to {
+            Some(to) => format!(" → {}", to.display()),
+            None => String::new(),
+        };
         format!(
-            "[自检·dry-run][{:?}] {} {}：{}",
+            "[自检][{:?}] {} {}{}：{}",
             self.rule,
             self.action.label(),
             self.path.display(),
+            target,
             self.detail
         )
     }
@@ -96,16 +109,31 @@ pub fn scan_project(root: &Path) -> Vec<Finding> {
             }
             let legacy = name == ".rds" || name == "meta" || name.starts_with("demo-");
             if legacy && !PROJECT_ROOT_ALLOWED_DIRS.contains(&name.as_str()) {
+                // `.rds/` 是旧版**项目内数据根**，里面可能躺着 global.db（唯一连接）、
+                // 保存的 SQL、连接配置——删掉就是删用户的东西，永远不自动动。
+                // `demo-*` 同理：可能是用户改过的旧示例。
+                let (action, detail) = if name == ".rds" {
+                    (
+                        Action::Manual,
+                        "旧版项目内数据根，可能含 global.db / 保存的 SQL；确认无独有内容后再删",
+                    )
+                } else if name.starts_with("demo-") {
+                    (
+                        Action::Manual,
+                        "旧示例项目目录，可能含用户改过的内容；确认后再删",
+                    )
+                } else {
+                    (
+                        Action::Quarantine,
+                        "旧布局目录；现行结构只允许 .RSmeta / resources / data / scratchpad",
+                    )
+                };
                 out.push(Finding {
                     rule: Rule::LegacyLayout,
                     path: entry.path(),
-                    action: Action::Delete,
-                    detail: if name == ".rds" {
-                        "旧版项目内数据根；删除前需确认其中的 global.db 无唯一连接".to_string()
-                    } else {
-                        "旧布局目录，现行结构只允许 .RSmeta / resources / data / scratchpad"
-                            .to_string()
-                    },
+                    action,
+                    detail: detail.to_string(),
+                    relocate_to: None,
                 });
             }
         }
@@ -121,16 +149,18 @@ pub fn scan_project(root: &Path) -> Vec<Finding> {
                 out.push(Finding {
                     rule: Rule::LegacyLayout,
                     path: entry.path(),
-                    action: Action::Delete,
+                    action: Action::Quarantine,
                     detail: "`.RSmeta` 下已退场的子目录".to_string(),
+                    relocate_to: None,
                 });
             }
             if !is_dir && name.contains(".bak-") {
                 out.push(Finding {
                     rule: Rule::LegacyLayout,
                     path: entry.path(),
-                    action: Action::Delete,
+                    action: Action::Quarantine,
                     detail: "备份文件不允许长期驻留，只保留最近一份（就地）".to_string(),
+                    relocate_to: None,
                 });
             }
         }
@@ -150,6 +180,7 @@ pub fn scan_project(root: &Path) -> Vec<Finding> {
             path: settings,
             action: Action::RefuseStart,
             detail: "项目里出现全局设置文件：多半是把数据根误当项目目录".to_string(),
+            relocate_to: None,
         });
     }
     let global_db = root.join("data").join("system").join("global.db");
@@ -159,6 +190,7 @@ pub fn scan_project(root: &Path) -> Vec<Finding> {
             path: global_db,
             action: Action::RefuseStart,
             detail: "项目里出现全局系统库：多半是把数据根误当项目目录".to_string(),
+            relocate_to: None,
         });
     }
 
@@ -179,8 +211,9 @@ pub fn scan_home(home: &Path) -> Vec<Finding> {
         out.push(Finding {
             rule: Rule::LegacyLayout,
             path: samples,
-            action: Action::Delete,
+            action: Action::Quarantine,
             detail: "示例项目已迁到 data/示例项目，samples/ 属旧布局".to_string(),
+            relocate_to: None,
         });
     }
     let extensions = home.join("extensions");
@@ -188,8 +221,9 @@ pub fn scan_home(home: &Path) -> Vec<Finding> {
         out.push(Finding {
             rule: Rule::LegacyLayout,
             path: extensions,
-            action: Action::Delete,
+            action: Action::Quarantine,
             detail: "DuckDB 扩展目录已退场（不是插件目录）".to_string(),
+            relocate_to: None,
         });
     }
     let legacy_meta = data.join(META_DIR_NAME);
@@ -197,8 +231,9 @@ pub fn scan_home(home: &Path) -> Vec<Finding> {
         out.push(Finding {
             rule: Rule::LegacyLayout,
             path: legacy_meta,
-            action: Action::Delete,
+            action: Action::Quarantine,
             detail: "数据根下的 .RSmeta 属旧布局，文档元数据已迁到 data/system/doc-meta".to_string(),
+            relocate_to: None,
         });
     }
 
@@ -211,13 +246,14 @@ pub fn scan_home(home: &Path) -> Vec<Finding> {
         out.push(Finding {
             rule: Rule::LegacyLayout,
             path: marker,
-            action: Action::Delete,
+            action: Action::Quarantine,
             detail: "旧版迁移标记；本版不做迁移，标记无意义".to_string(),
+            relocate_to: None,
         });
     }
 
     // I1：`logs/` 根下散落的 `panic-*.log`（刀 F 起统一进 `logs/panic/`）。
-    collect_panic_logs_at_root(&home.join("logs"), &mut out);
+    collect_panic_logs_at_root(&home.join("logs"), &home.join("logs").join("panic"), &mut out);
 
     // I2：全局缓存目录里出现项目连接（`P_`）。
     collect_foreign(
@@ -244,14 +280,15 @@ fn collect_stray_files(dir: &Path, exempt: &[&str], out: &mut Vec<Finding>) {
         out.push(Finding {
             rule: Rule::StrayData,
             path: entry.path(),
-            action: Action::Delete,
+            action: Action::Quarantine,
             detail: "数据目录根下不应有散文件（应进子目录）".to_string(),
+            relocate_to: None,
         });
     }
 }
 
 /// 找 `logs/` 根下散落的 `panic-*.log`——它们应躺在 `logs/panic/` 里。
-fn collect_panic_logs_at_root(logs: &Path, out: &mut Vec<Finding>) {
+fn collect_panic_logs_at_root(logs: &Path, panic_dir: &Path, out: &mut Vec<Finding>) {
     let Ok(entries) = std::fs::read_dir(logs) else {
         return;
     };
@@ -262,14 +299,19 @@ fn collect_panic_logs_at_root(logs: &Path, out: &mut Vec<Finding>) {
             out.push(Finding {
                 rule: Rule::LegacyLayout,
                 path: entry.path(),
-                action: Action::MoveToOwningDomain,
+                action: Action::Relocate,
                 detail: "panic 日志统一放 logs/panic/".to_string(),
+                relocate_to: Some(panic_dir.to_path_buf()),
             });
         }
     }
 }
 
 /// 找 `dir` 下以 `prefix` 开头的缓存文件（不递归）——域隔离检查。
+///
+/// 只报不搬：缓存文件放在错的域，是**同步逻辑写错了**的症状；把它搬到另一个域只是
+/// 把症状藏起来（搬过去的这条连接在对面可能另有同名文件，覆盖就是丢缓存）。
+/// 正确修法是让同步逻辑别再写错地方，所以这一档落 `Action::Manual`。
 fn collect_foreign(dir: &Path, prefix: &str, detail: &str, out: &mut Vec<Finding>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -280,8 +322,9 @@ fn collect_foreign(dir: &Path, prefix: &str, detail: &str, out: &mut Vec<Finding
             out.push(Finding {
                 rule: Rule::DomainIsolation,
                 path: entry.path(),
-                action: Action::MoveToOwningDomain,
+                action: Action::Manual,
                 detail: detail.to_string(),
+                relocate_to: None,
             });
         }
     }
@@ -343,7 +386,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// 旧布局：`.rds/`、`meta/`、`.RSmeta/project_metadata/` 全部命中 I1。
+    /// 旧布局：`.rds/`、`meta/`、`.RSmeta/project_metadata/` 全部命中 I1，
+    /// 但只有后两个可以自动隔离——`.rds/` 里可能躺着用户唯一的连接。
     #[test]
     fn legacy_dirs_are_reported() {
         let root = temp_root("legacy");
@@ -356,7 +400,21 @@ mod tests {
             .filter(|f| f.rule == Rule::LegacyLayout)
             .collect();
         assert_eq!(legacy.len(), 3, "三条旧目录应全部命中：{findings:?}");
-        assert!(legacy.iter().all(|f| f.action == Action::Delete));
+
+        let action_of = |suffix: &str| {
+            legacy
+                .iter()
+                .find(|f| f.path.ends_with(suffix))
+                .unwrap_or_else(|| panic!("{suffix} 未命中：{findings:?}"))
+                .action
+        };
+        assert_eq!(
+            action_of(".rds"),
+            Action::Manual,
+            "旧数据根可能含用户数据，不许自动动手"
+        );
+        assert_eq!(action_of("meta"), Action::Quarantine);
+        assert_eq!(action_of("project_metadata"), Action::Quarantine);
         let _ = std::fs::remove_dir_all(&root);
     }
 
