@@ -1928,3 +1928,40 @@ SQL 里 `FOR UPDATE` 这类写法**可能**与后文的 `END` 误配。这是设
 1. 导出默认形态 —— 我的建议：**CSV + 保存对话框（`all = true`）**，与 DBeaver「导出结果集」默认一致，格式菜单留后做。
 2. Python 语言服务 —— 我的建议：**档案降级 `Off` + 状态栏写实**（现在的 `On` 是"声明了跑不起来"，比没有更误导）。
 3. 保存时格式化 —— 我的建议：**先不接**，开关维持"登记但未生效"，等保存链整体过一遍时一起做。
+
+### 19.11 后续四刀（2026-12-06，仍未 push）
+
+§19.10 之后继续按 19.8 的顺序推进，四条待拍板里前三条已按建议落地。
+
+| 提交 | 刀 | 改了什么 | 验证 |
+| --- | --- | --- | --- |
+| `5577e6a8` | P0-b `result.export` + `has_result` | 网关新增导出分支：取面板 `Entity`，`window.defer` 里 `host.request(ResultRequest::Export { format: Csv, all: true })` 再 `flush_actions`（必须 defer，否则反向 update 视图 panic）；`EditorResultHost::resync` 在 `panel.sync` 之后把 `store.active(&document).is_some()` 推给 `set_has_result`（落在 `panel/view/host_prefs.rs`，不碰 1200 行的 `panel/view/mod.rs`） | `export_command_walks_the_result_export_chain`（先开导出参数窗再写盘） |
+| `bab7420e` | P1-b Python LSP 降档 | 查证：`editor/services/src/lsp/` 协议层齐（JSON-RPC / framing / caps / positions / launch），但**没有驱动**（拉进程、stdio 循环、回填内核槽位），`LspHub` 生产零构造。`PYTHON_PROFILE.lsp: On{JEDI} → Off`，状态栏据实显示"关闭" | `lang_registry.rs` / `panel.rs` 用例订正 |
+| `4af2ae98` | P2-a `editor.show_line_numbers` | `gpui-base` 加 `is_line_number()`；新建 `body/line_numbers.rs`（值真变了才 `cx.notify()`——只改字段不 notify 时渲染同步点不执行，实测内核仍是 true）；`render` 里 `flush_line_numbers`；网关建面板灌一次 + `reapply_line_numbers` 随设置变更重推 | `line_numbers.rs` 2 条（出厂真 → 推假生效 → 推真回得来；同值不重写） |
+| `0d471b2a` | P2-b 折叠态落盘/恢复（C7） | 内核加 `folded_spans()`；`fold.rs` 加 `folded_spans` / `restore_folds` / `pending_fold_spans` / `flush_pending_folds`（候选未算出时队列不清空）；`remember_view` 写 `local.view.folds`（未出帧时保留队列，避免把"还没折"写成"全展开"）；建面板后按本机层区间排队 | ui `fold_persist.rs` 2 条（内核真折、漂移跳过）；网关 2 条（未出帧保存不抹记忆、打开排队列） |
+
+**`4af2ae98` 带出的回归（本轮已修）**：`materialize` 开始读 `show_line_numbers`，而
+`crates/app/tests/editor_gateway.rs` 的五个 `boot_*` 夹具都没有装全局 `Settings`，导致整套
+"打开文档"用例 panic（`no state of type rds_settings::model::Settings exists`）。
+修法是新增 `ensure_settings(cx)` 在每个 `add_window_view` 闭包里摆一份默认——生产里由
+`settings::init` 装，夹具补同样一份。修好后该套 85 passed。
+
+**19.5 五处"零件齐、零生产调用"现在的账**
+
+| 处 | 状态 |
+| --- | --- |
+| 行号开关 | 已闭合（`4af2ae98`） |
+| 折叠态落盘 | 已闭合（`0d471b2a`） |
+| inlay | 仍零调用。`vendor/`（0.10 与 0.12）整目录 grep `inlay` 零命中——内核无此能力，要画得自叠 overlay，属新功能非接线，等裁决 |
+| 列级血缘面板 | 仍零调用。`lineage_column_panel(_with)` 只在 `#[cfg(test)]` 里被调，生产走 `sql_lineage_cards`；去留待裁决 |
+| 外部改动三态 | 仍零调用。`external_modified()` 是现成纯函数，只有测试在调；保存前三态提示属 §18.4 N3 产品决定 |
+
+**这一轮之后仍然断的**
+
+| 标签 / 项 | 缺什么 | 卡在哪 |
+| --- | --- | --- |
+| `format_on_save` | 保存链在 workbench 文档命令口，格式化要插在写盘之前 | 用户已定"先不接" |
+| `editor.default_tab_size` / `default_hard_tabs` / `default_line_ending` / `default_encoding` | consumer 仍指旧路径，`SettingsService::editor_defaults` 零调用 | 需先裁"语言档案优先还是设置优先" |
+| `editor.env_timeout_ms` | `editor_ports/exec.rs` 写死 60_000 | 未排期 |
+| `editor.inline_completion` | 刻意置灰 | 未排期 |
+| P3 余项 | `editor.*` 约 7 项、`result_panel.*` 7 项、`sql_analysis.*` 1 项 consumer 文本仍指旧 `crates/editor/src/...` | 纯文本订正，可一把扫完 |
