@@ -10,18 +10,26 @@
 
 ```text
 {project_path}/
-└── .RSmeta/                        # 项目元数据目录（物理隔离，删除项目数据只动这里）
-    ├── project.db                  # 项目级 SQLite（SQLite 迁移器 MigrationManager::ProjectMeta 建库）
-    ├── project.json                # ★ 权威源（ProjectInfo 序列化；详见 §3）
-    ├── analytics.duckdb            # 项目分析库（DuckDB 迁移器 migrate_at_path 建库；魔数断言 DUCK）
-    ├── project.lock                # 实例锁（OS 字节锁，进程崩溃自动释放）
-    ├── project.lock.owner          # 锁占用者信息（pid / 时间；与锁文件分离，见 lock.rs 注释）
-    ├── config/
-    │   └── settings.json           # 项目配置（ProjectConfig：默认连接 / extensions 自由槽；
-    │                               #   就地读写 update_config；extensions.rds.build_tag 记最近打开的构建标识）
-    ├── queries/                    # SQL 文件目录（预留）
-    └── project_metadata/           # 连接元数据缓存目录（每连接一个 .db；⚠️ 归属待定，见 wiring-matrix）
+├── .RSmeta/                        # 项目元数据目录（物理隔离）
+│   ├── project.db                  # 项目级 SQLite（ProjectMeta 迁移器建库）
+│   ├── project.json                # ★ 权威源（ProjectInfo 序列化；详见 §3）
+│   ├── analytics.duckdb            # 项目分析库（按需创建；魔数断言 DUCK）
+│   ├── project.lock                # 实例锁（OS 字节锁，进程崩溃自动释放）
+│   ├── project.lock.owner          # 锁占用者信息（pid / 时间）
+│   ├── config/settings.json        # 项目配置（ProjectConfig）
+│   ├── cas/                        # 内容寻址存储（资产本体）
+│   ├── doc-meta/                   # 编辑器本机层（按相对路径分层）
+│   ├── metadata/conn/              # L2 元数据缓存（每连接一个 .db）
+│   ├── secrets/                    # 项目级密钥材料
+│   ├── trash/                      # 项目回收站（不进系统回收站）
+│   └── scratchpad/meta/            # 草稿箱 sidecar（懒建：首次写元数据才出现）
+├── scratchpad/                     # 草稿箱（可见；mock/ 预建）
+├── resources/                      # 资产库受管内容（懒建）
+└── data/                           # 项目自有数据（示例项目放 sales.sqlite）
 ```
+
+> 目录口径的权威文档是 `project-directory-layout.md`（含 `ensure_layout` 的 10 个预建目录与全等断言）。
+> 本节只做索引：`queries/`、`project_metadata/`、`meta/`、`.rds/` 都是**已退役**目录，出现即视为脏数据被清理。
 
 ## 2. `project.db`（SQLite，项目级）
 

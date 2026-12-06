@@ -1231,8 +1231,8 @@ impl ScratchpadStore {
 
     /// 跨文件书签扫描（书签管理面，2026-11-25）：两处载体都要列。
     ///
-    /// ① 草稿箱文件：全树逐个读**集中 sidecar**（`.RSmeta/scratchpad/meta/**`，迁移期回退
-    ///    文件旁旧位置）。全树遍历 + 逐文件小读盘 → 归「重操作」走 jobs 工作线程（K1b 判据）。
+    /// ① 草稿箱文件：全树逐个读**集中 sidecar**（`.RSmeta/scratchpad/meta/**`）。全树遍历 +
+    ///    逐文件小读盘 → 归「重操作」走 jobs 工作线程（K1b 判据）。
     /// ② 项目内其他文件：书签在项目库 `file_bookmarks` 表（编辑器那侧写的），一次 `list_all`
     ///    取回。漏了这一段，那些书签在 UI 上就没有管理入口——用户口径是「单文件书签归编辑器，
     ///    跨文件管理归草稿箱书签分组」，分组必须覆盖两个载体。
@@ -2644,8 +2644,7 @@ mod tests {
     /// 与编辑器书签、草稿箱自己的连接/标签同一份文件）；按（路径, 行号）升序，含便签
     /// label；无书签的文件不产生行。
     ///
-    /// 兼容旧位置：以前编辑器把书签写进文件旁 `.{name}.meta.json`，集中 sidecar 为空时
-    /// 回退读一次（下次保存即搬到新位置）。
+    /// 只认集中 sidecar：文件旁旧位置 `.{name}.meta.json` 里的书签不再回退读取。
     #[tokio::test]
     async fn scan_bookmarks_reads_central_sidecars_only() {
         let project = temp_project("bookmarks");

@@ -409,7 +409,7 @@
 | 会话共享与刷新信号 | `crates/workbench/src/panels/`（`Shared`；`project` 字段类型为 `project::ui::OpenProject`） |
 | 存储 / 模型（不改表，只加列） | `crates/project/src/store.rs`（`update_config` 配置就地读写）/ `models.rs` |
 | 默认连接（U3，项目内偏好） | `crates/project/src/{store.rs,service.rs,ui.rs}`（`update_config` → `save_default_connection` → 设置·默认项）；`crates/workbench/src/components/project_host.rs`（候选来源） |
-| 示例项目 | 运行时生成到 `{data_dir}/RdataStation/samples/示例项目`（含 `welcome.sql`） |
+| 示例项目 | `<RDS_HOME>/data/示例项目`（与自建项目同构；草稿在 `scratchpad/welcome.sql`，示例库 `data/sales.sqlite`） |
 | 依赖接线 | 根 `Cargo.toml`、`crates/workbench/Cargo.toml` |
 | 主题 token（如需补） | `assets/themes/rds-theme.json` |
 
