@@ -5,8 +5,7 @@
 **对应源码**：
 - `crates/insight/src/workspace/mod.rs`（面板主装配）
 - `crates/insight/src/workspace/toolbar.rs`（顶部工具条）
-
-**当前状态**：已迁移自 `insight-workspace-prototype.html`（77KB），A 方案多标签布局已落地。
+**当前状态**：现址 `workspace.html`（75KB）；由 `docs/architecture/insight/insight-workspace-prototype.html` 改名迁入（`61ccde46`），A 方案多标签布局已落地。
 
 **待改点**：
 - [ ] 表名左对齐（当前居中，应与微标一致左对齐）

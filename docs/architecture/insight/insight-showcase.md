@@ -3,7 +3,7 @@
 > 右 Dock 里那个**把数据变成画像事实**的地方：点一下表或某一列，画像、检查器命中、结构健康就在右边。
 > **集合 + 下钻（对齐 EDA 原型）· 18 条规则 · 检查器四态事实画像 · 一条五步的闭环。**
 >
-> 本页是**可贴版**（纯文本 + 流程图，适合贴进 PR / wiki）；视觉版见 [`insight-showcase.html`](insight-showcase.html)（自包含、明暗双主题、离线可开，首屏的洞察面板按集合 + 下钻示意）。
+> 本页是**可贴版**（纯文本 + 流程图，适合贴进 PR / wiki）；视觉版见 [`prototypes/overview/overview.html`](prototypes/overview/overview.html)（自包含、明暗双主题、离线可开，首屏的洞察面板按集合 + 下钻示意）。
 > 两版的章节一一对应：视觉版把「集合 + 下钻」的示意放在首屏面板线框里，本页把它排在第 2 节。
 
 ---
@@ -330,8 +330,8 @@ flowchart TD
 | [`insight-architecture.md`](insight-architecture.md) | 为什么这样设计：九条不变式 · 分层与归属 · 状态所有权 · 数据流 · **D1–D66 决策表** · 已知问题 K1–K22 |
 | [`insight-dev-plan.md`](insight-dev-plan.md) | 做什么、做到哪：§0 进度记录（逐批带验证数字）· Phase 0–5 任务与落点 · **§10 收口清单（权威）** · §11 视图位移 |
 | [`insight-user-guide.md`](insight-user-guide.md) | 怎么用：入口 · 界面导览与怎么看数字 · 典型流程 · **§4 规则编写指南（对外契约）** · FAQ |
-| [`insight-eda-prototype.html`](insight-eda-prototype.html) | 现行交互原型基准：右栏集合 + 下钻（**2026-10-30 真机已对齐**）、列卡四区、多列配对与对比视图；旧 `insight-prototype-design.md` / `insight-prototype.html` / `insight-workspace-prototype.html` 为早期废弃稿，不再作对齐基准 |
-| [`insight-showcase.html`](insight-showcase.html) | 本页的**视觉版**：首屏面板展示右栏集合 + 下钻，卡片化排版 + 吸顶导航 |
+| [`prototypes/eda/eda.html`](prototypes/eda/eda.html) | 现行交互原型基准：右栏集合 + 下钻（**2026-10-30 真机已对齐**）、列卡四区、多列配对与对比视图；旧 `insight-prototype-design.md` / `prototype.html`（已删）为早期废弃稿，不再作对齐基准 |
+| [`prototypes/overview/overview.html`](prototypes/overview/overview.html) | 本页的**视觉版**：首屏面板展示右栏集合 + 下钻，卡片化排版 + 吸顶导航 |
 | [`insight-extension-notes.md`](insight-extension-notes.md) | 实现手段与第三方扩展调研（含不引扩展也能拿的统计量） |
 
 > 宣传稿的铁律：**数字只为表达服务，口径以模块文档为准**（本页数字快照 2026-10-25）。改了实现请顺手核对本页的关键数字（6 / 18 / 4 与第 14 节基线 244 / 14 / 4）。

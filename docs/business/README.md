@@ -60,7 +60,7 @@ RdataStation 想补的正是这一段：**取数、分析、留证，在同一�
 | Mock 生成器 | **143 种 / 15 分类** |
 | 内置驱动 | **4 条原生**（SQLite / DuckDB / PostgreSQL / MySQL）+ Oracle / SQL Server 驱动插件 |
 | 引擎素养 | SQLite 记事务元数据 · DuckDB 做分析计算，两套迁移器、两本账本，不混用 |
-| 代码底座 | Rust edition 2024 + GPUI-kit，**35 个 crate**，606,026 行（2026-12-06 实测） |
+| 代码底座 | Rust edition 2024 + GPUI-kit，**35 个 crate**，607,612 行（2026-12-06 本地实测：`crates/**/*.rs`） |
 
 ---
 
@@ -84,16 +84,16 @@ RdataStation 想补的正是这一段：**取数、分析、留证，在同一�
 
 ## 现在是什么状态
 
-**beta（0.2.7）**，Windows 上有真机验证。已跑通的模块都有真机截图；未接通的（如 M9 插件）就不放图。
+**beta（0.2.18）**，Windows 上有真机验证。已跑通的模块都有真机截图；未接通的（如 M9 插件）就不放图。
 
-![数据库导航](assets/screenshots/RDS-beta-0.2.7/导航栏.png)
+![数据库导航](../../assets/screenshots/RDS-beta-0.2.18/数据库导航栏.png)
 
-想动手试：克隆仓库，按 [快速开始](README.md#快速开始) 构建即可——不需要账号，不需要联网授权。
+想动手试：克隆仓库，按 [快速开始](../../README.md#快速开始) 构建即可——不需要账号，不需要联网授权。
 
 ---
 
 ## 想看得更深
 
-- 完整能力与技术细节：[`README.md`](README.md)
-- 模块架构与设计决策：[`docs/architecture/`](docs/architecture/)
-- 设计原型（可离线打开、可点着切状态）：[`docs/architecture/analytics_resource/`](docs/architecture/analytics_resource/)
+- 完整能力与技术细节：[`README.md`](../../README.md)
+- 模块架构与设计决策：[`docs/architecture/`](../architecture/)
+- 设计原型（可离线打开、可点着切状态）：[`docs/architecture/analytics_resource/`](../architecture/analytics_resource/)

@@ -7,7 +7,7 @@
 - `crates/insight/src/workspace/colcard/`（列卡分类型：numeric/text/boolean/datetime/folded）
 - `crates/insight/src/workspace/helpers.rs`（分布条渲染）
 
-**当前状态**：已迁移自 `insight-eda-prototype.html`（118KB）。
+**当前状态**：现址 `eda.html`（122KB）；由 `docs/architecture/insight/insight-eda-prototype.html` 改名迁入（`61ccde46`），同目录另有 `eda-by-type.html`（22KB）与按类型拆分的 `col-{num,text,bool,date}.html`。
 
 **已知问题**：
 - [ ] 点击列卡展开时 `Duplicate a11y node id` panic（根因：`dist_bars`/`mini_freq_rows` 用显示文本拼 id）

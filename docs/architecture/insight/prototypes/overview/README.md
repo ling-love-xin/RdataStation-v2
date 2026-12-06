@@ -4,9 +4,9 @@
 
 **对应源码**：
 - `crates/insight/src/workspace/overview.rs`（工作区总览）
-- `crates/insight/src/view/overview.rs`（旧视图总览）
+- `crates/insight/src/workspace/view/overview.rs`（旧视图总览）
 
-**当前状态**：已迁移自 `insight-showcase.html`（71KB）。
+**当前状态**：现址 `overview.html`（70KB）；由 `docs/architecture/insight/insight-showcase.html` 改名迁入（`61ccde46`）。
 
 **待办**：
 - [ ] 区分"工作区总览"与"旧视图总览"两个原型

@@ -910,7 +910,7 @@ HEAD `f8f2bf35`（2026-10-15 19:04「feat (property) 属性面板优化」）为
 
 **A.4 执行上下文模型决策（下一版本规划，不进 0.2.4 代码线）**：
 
-- 已完成 DBeaver 社区版 `devel` 分支源码调研（非产品行为转述；`master` ref 不存在，社区版主分支为 `devel`），对照本仓现状代码实测形成决策文档 [`../connection/execution-context-model.md`](../connection/execution-context-model.md)，并登记 `connection/README.md` §6 文档地图、`editor-backlog.md` 第二节。
+- 已完成 DBeaver 社区版 `devel` 分支源码调研（非产品行为转述；`master` ref 不存在，社区版主分支为 `devel`），对照本仓现状代码实测形成决策文档 [`connection/execution-context-model.md`](connection/execution-context-model.md)，并登记 `connection/README.md` §6 文档地图、`editor-backlog.md` 第二节。
 - 核心结论：**不做通用连接池**（桌面查询无并发吞吐压力；池化归还必须重置临时表 / `SET` 变量 / `search_path` / 残留事务 / 未关闭游标等会话状态，复杂度高收益低；DBeaver 社区版 `Driver.connect` 新建、`connection.close()` 直接关闭，同样不池化）。
 - 目标模型：Source 档 per-context 独立物理连接 + 独立事务 + 独立取消（惰性建连 / 关闭释放 / 空闲超时回收 / 语句锁 / 独立元数据上下文）；Accelerated、Federated 两档本地嵌入式会话维持现有复用键（`conn_id` / owner+源指纹），不拆 per-editor 独立实例。
 - 现状差距（实测）：物理连接、事务、取消令牌按 `conn_id` 跨文档共享，执行队列全局一份、单 `busy` 原子位 + 单工作线程 + 单 `running_connection` 槽；结果集 `ResultStore.documents[]` 已按文档分槽（这一层做对了，目标模型维持不动）。
