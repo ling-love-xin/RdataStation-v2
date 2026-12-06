@@ -160,7 +160,7 @@
 
 建议：改为**端口对象**（持有 `Rc<dyn Fn(...)>` 的强类型接口）或**事件**，与本仓库既有方向一致：
 
-- 正例 1：`crates/editor/src/shared.rs` 的 `EditorShared` + `services/{editor_exec, editor_files, editor_connections, editor_session}.rs` 的端口接线；
+- 正例 1：编辑器已按此路走完——契约只在 `crates/editor/model/src/contract/{exec,lsp,svc}.rs` 定义一次，实现在 `crates/editor/services` / `crates/editor/runtime`，装配在 `crates/app/src/editor_wiring.rs`（当年的 `editor/src/shared.rs::EditorShared` + `services/editor_*.rs` 已随旧 crate 删除）；
 - 正例 2：`SidebarEvent` 已把"导航 → 宿主"的 6 种协作做成枚举事件；
 - 依据：`rds-architecture` skill「Feature 间不得直接依赖对方的 view；协作走 command / event / shared service」。
 
@@ -169,14 +169,15 @@
 
 ### P1 — 事件路径同步 I/O → 后台任务 + 轮询回填
 
-草稿箱已经给出正例：`services/scratchpad_jobs.rs`（工作线程 + `enqueue_*` / `drain_*` + 面板 render
-期间回填，见 `scratchpad-architecture.md` K1/K1b）。把 nav.rs 的 4 处连接操作与 scratchpad_panel.rs 的
+草稿箱已经给出正例：`crates/scratchpad/src/jobs.rs`（工作线程 + `enqueue_*` / `drain_*` + 面板 render
+期间回填，见 `scratchpad-architecture.md` K1/K1b；旧址 `workbench/src/services/scratchpad_jobs.rs`）。把 nav.rs 的 4 处连接操作与 scratchpad_panel.rs 的
 14 处元数据级操作迁到同一形态，是**纯机械改造**，且能直接消除点击卡顿。
 
 ### P2 — 视图下沉到特性 crate（与本次拆分同源）
 
-`mock` / `insight` 已是正例（crate 自带 view + `WeakEntity` 句柄，workbench 只装配）；`crates/database/src/database_view.rs`
-与 `commands.rs` 至今是 3 行空占位，说明这是既定路线。现在模块边界 = 未来的 crate 边界，
+`mock` / `insight` 已是正例（crate 自带 view + `WeakEntity` 句柄，workbench 只装配）；数据库侧现已按此落地——
+`crates/database/src/{nav_view.rs, nav_host.rs, navigator_service.rs, nav_jobs/}` 与 `commands.rs`
+（当年 3 行空占位的 `database_view.rs` 已删，能力拆进上述文件）。现在模块边界 = 未来的 crate 边界，
 `crates/database/src/nav_view.rs`（原 `panels/nav.rs`，**已下沉**）、`panels/scratchpad_panel.rs` → `crates/scratchpad` 的搬迁成本已降到最低。
 
 **前置条件**：先做 P0（否则搬 `nav.rs` 会连带搬走半个 `Shared`）。
@@ -198,7 +199,7 @@
 | 契约 2c（新模块必须登记扫描） | `crates/workbench/tests/ui_contract.rs` |
 | 跨模块耦合通道（待收敛） | `crates/workbench/src/panels/shared.rs` 的 12 个字段（§3 表） |
 | 同步 I/O 待迁点（P1） | `nav.rs` 4 处 / `scratchpad_panel.rs` 14 处 `block_on` |
-| 后台任务正例（迁移目标形态） | `crates/workbench/src/services/scratchpad_jobs.rs`、`nav_jobs.rs` |
+| 后台任务正例（迁移目标形态） | `crates/scratchpad/src/jobs.rs`、`crates/database/src/nav_jobs/{mod,worker}.rs`（旧址 `workbench/src/services/scratchpad_jobs.rs`、`nav_jobs.rs`） |
 | M6 资产库面板装配（crate 内视图 + 宿主端口 + 后台取数） | `panels/resources.rs`、`components/resource_host.rs`、`services/resource_jobs.rs` |
 | 工作台 tab 业务数据概览卡片（后台取数 + 纯读渲染） | `panels/overview.rs`（渲染）、`services/overview.rs`（取数）、`panels/editor.rs`（宿主字段与任务） |
 | 插件管理页（中央常驻 tab，目录模块 + 复用左栏数据面） | `panels/plugin_manager/{mod,render,cards,detail,widgets,tests}.rs`；入口见 `panels/left_tabs/plugin_tab/{mod,delegate,panel,pure,render}.rs` 与 `view/workspace.rs` |

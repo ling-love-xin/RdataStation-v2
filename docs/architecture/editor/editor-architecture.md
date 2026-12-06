@@ -4,6 +4,13 @@
 > **2026-10-12 口径更新**：Phase 2a（T2a-1~7）已把**结果集单元格编辑 + 变更集 + 单事务批量提交**落地在 `crates/editor` 内（`changes.rs` / `editability.rs` / `store.rs` / `execution.rs` / `view/results/grid.rs` + 宿主 `workbench::services::editor_exec::EngineQueryRunner::commit_changes`）；D23 原决策（结果集只读、编辑归 M4）已被该期取代，详见 §6 D23 与 §3.6 的订正。最新排期与任务状态以 `editor-impl-taskbook.md` 为准。
 > 长什么样 / 怎么交互 → `editor-prototype-design.md`；做到哪 / 下一步 → `editor-dev-plan.md`；模块入口 → `README.md`。
 > 本文的"现状盘点"（§7）与"已知问题"（§12）是**权威清单**，含逐条代码证据。
+>
+> **⚠ 时点与路径（2026-12-06 补记）**：本文写于**单体 `crates/editor`** 时期，正文里的 `crates/editor/src/**`、
+> `editor_exec.rs`、`view/host.rs` 等路径与「一个 crate 内分层」的分层图**已被 2026-11/12 的四 crate 重构取代**
+> （现为 `crates/editor/{model,ui,runtime,services}`）。**决策意图（D1–D26）与不变式仍然有效**，
+> 结构/路径请以 [`editor-design-optimal-2026-11.md` §10](editor-design-optimal-2026-11.md) 与
+> [`README.md` §3](README.md) 为准；旧路径换算见 [`../path-migration-map.md`](../path-migration-map.md)。
+> §7 的"现状"数字是当时的实测，不再更新。
 
 ---
 

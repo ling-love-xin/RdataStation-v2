@@ -8,6 +8,11 @@
 >
 > **判据四级**：
 > **✅ 活**（有生产消费者，非测试）· **⚠️ 半接线**（读或写缺一半）· **❌ 零调用** · **🔒 有意不做**（附理由）
+>
+> **⚠ 路径时点（2026-12-06 补记）**：下文的 `engine/src/{persistence,migration,logging}`、`dbi/`、
+> `duckdb/{file_reader,extensions}.rs` 是 2026-09-19 实测时的路径。此后 `persistence/migration/logging`
+> 已整体迁入 `crates/store`、`dbi/` 已删除、`file_reader.rs` 已归 `duckdb/probe/`。表中的**结论**
+> （谁在用、谁零调用）仍按当时成立，读路径前请先过 [`path-migration-map.md`](path-migration-map.md)。
 
 ---
 
