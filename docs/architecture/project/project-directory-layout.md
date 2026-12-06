@@ -302,8 +302,26 @@ data/示例项目/
 |---|---|---|
 | 1 | ~~新建项目对话框默认位置是否改为 `<RDS_HOME>/projects`~~ **已决（2026-12-07）**：默认改 `<RDS_HOME>/projects`，**已存项目不搬迁**；名册对"不在默认目录下"的项目给一行中性提示（提示不是警告） | 普通项目纳入 home 管辖 |
 | 2 | ~~`promoted_from` 语义是否放宽为"项目根相对路径"~~ **已决（2026-12-07）：不放宽**。它是**一字段两义**的过渡列（草稿写 `scratchpad/<rel>`、分发 / 升级写 `global:<id>`），而 `archive.rs::is_scratchpad_source` 用 `starts_with("scratchpad/")` 判定**"归档后删不删源文件"**——放宽取值等于把"删用户文件"的判据变模糊。跨来源的可回溯已由 031 的 `origin_kind`/`origin_ref`（`present/origin_chain.rs` 的来源链）承接，草稿这一跳仍留在 `promoted_from` | 归档登记与来源链 |
-| 3 | `scratchpad/meta` 与"用户把草稿放项目根任意位置"是否都纳入草稿箱索引 | 草稿箱扫描范围与性能 |
+| 3 | ~~`scratchpad/meta` 与"用户把草稿放项目根任意位置"是否都纳入草稿箱索引~~ **已核实（2026-12-07 按源码）：都不是问题，问题本身不成立** | 见下方「草稿箱元数据落点（按源码核实）」 |
 | 4 | 031 回填给历史行写了 `origin_kind = 'scratchpad'`，但 `model/origin.rs::describe` 只认 `project` / `global` 两档 → 那批行的 `origin_ref` 目前**没人读**（详情页的「来源草稿」走的是 `promoted_from`，UI 不坏，属悬空数据） | 要么给 `describe` 补 `scratchpad` 分支，要么把回填改成不写；倾向后者（草稿来源只留 `promoted_from` 一处权威） |
+
+### 草稿箱元数据落点（按源码核实，2026-12-07）
+
+**扫描范围**：草稿箱只认模块目录 `{project}/scratchpad/`（`store.rs::scan_dir_tree(&self.scratchpad_dir, …)`，`MAX_DEPTH=4`）。
+不在 `scratchpad/` 下的文件根本不进草稿树——"用户把草稿放项目根任意位置"**不会、也不该**被索引（这正是"可见模块目录"设计的前提）。
+唯一例外是**引用**（`external_references`）：拖入项目外文件只写一条记录、**不动磁盘**，内容不在 `scratchpad/` 下但会出现在面板里。
+
+**元数据落点（不是数据库，是文件系统 JSON）**
+
+| 载体 | 位置 | 内容 |
+|---|---|---|
+| per-file sidecar（权威） | `{project}/.RSmeta/scratchpad/meta/{相对目录}/{文件名}.meta.json` | `file-meta` 的 `FileMeta`：`bookmarks`（书签 + 便签 label）、`last_connection`、执行元信息；草稿箱专属字段走 `extra`（`scratchpad.bound_connections` / `scratchpad.last_executed_at`） |
+| 模块配置 | `{project}/.RSmeta/scratchpad/config.json` | `external_references`（引用清单）；`ScratchpadConfig.file_meta` 是 per-file sidecar 之前的遗留字段——没有任何代码再往里写新条目（保存整个 config 时原样回写旧值），权威是 per-file sidecar |
+| 项目内普通文件的书签 | 项目库 `project.db` 的 `file_bookmarks` 表 | 编辑器侧写；草稿箱「书签」分组两处都扫（sidecar + 该表） |
+| 项目外文件的书签 | 文件旁 `.{name}.meta.json` | 会话内临时物，不列入任何管理面 |
+
+**为什么集中**：编辑器写书签、草稿箱写连接 / 标签**必须落同一个文件**（`store.rs:32-40` 的注释），否则同一文件出现两个 sidecar 各存一半，而且文件旁的 `.{name}.meta.json` 会污染用户可见的 `scratchpad/` 目录。`.RSmeta/` 已被 watcher 排除，写它不会自激刷新。
+**生命周期**：rename / 移动时 sidecar 跟着迁移；文件离开草稿箱（归档 / 移出）就删 sidecar（快照语义，回收站还原不恢复连接预选）。
 
 ---
 
