@@ -1180,8 +1180,11 @@ impl WorkbenchView {
 /// `do_close`（关会话）与 `open_path`（重配 Dock / 导航）都必须在主窗口发生，
 /// 在设置窗口执行会挂错宿主。
 ///
-/// `HomeDispatch` 的入参带调用方 host，因此这里不必再持一份 host 副本；
-/// 窗口用打开设置窗那一刻的 `AnyWindowHandle` 定位（主窗口关闭后投递失败即静默丢弃）。
+/// **必须区分发出窗口**：动作从主窗口自身发出时（无项目状态下的中央「项目」tab），
+/// 不能再走 `main.update` —— gpui 在某个窗口 update 期间会把该窗口的槽位 `take()`
+/// 走，重入只会拿到 `None` 并返回 `Err("window not found")`。早先这一路是 `let _ =`
+/// 吞掉错误，于是「创建项目 / 打开已有项目 / 项目切换」在主窗口里全部静默无效，
+/// 只有设置窗口的「项目」页能用。现在同窗口就地执行，跨窗口才投递，且失败要留日志。
 fn wire_project_home(
     host: &project::ui::ProjectUiHost,
     inputs: &project::ui::ProjectInputs,
@@ -1190,10 +1193,10 @@ fn wire_project_home(
 ) {
     let main = window.window_handle();
     let inputs = inputs.clone();
-    *host.home.borrow_mut() = Some(Rc::new(move |host_at_call, action, cx| {
+    *host.home.borrow_mut() = Some(Rc::new(move |host_at_call, action, window, cx| {
         let host = host_at_call.clone();
         let inputs = inputs.clone();
-        let _ = main.update(cx, |_root, window, cx| match action {
+        let run = move |window: &mut Window, cx: &mut App| match action {
             project::ui::HomeAction::Switch(path) => {
                 project::ui::request_switch(&host, &path, window, cx)
             }
@@ -1205,6 +1208,13 @@ fn wire_project_home(
             }
             project::ui::HomeAction::Sample => project::ui::create_sample(&host, window, cx),
             project::ui::HomeAction::Close => project::ui::request_close(&host, window, cx),
-        });
+        };
+        if window.window_handle().window_id() == main.window_id() {
+            // 已经在主窗口里：就地执行，不能重入。
+            run(window, cx);
+        } else if let Err(e) = main.update(cx, |_root, window, cx| run(window, cx)) {
+            // 主窗口已关闭（设置窗口还开着）：动作无处可去，至少别静默。
+            tracing::warn!("项目动作投回主窗口失败（主窗口可能已关闭）: {e}");
+        }
     }));
 }

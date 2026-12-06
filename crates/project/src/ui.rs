@@ -440,7 +440,12 @@ pub enum HomeAction {
 ///
 /// 入参带 `&ProjectUiHost`（调用方自身）——宿主实现里直接复用它调
 /// `request_switch` 等内置函数，不必再持一份 host 造成自引用。
-pub type HomeDispatch = Rc<dyn Fn(&ProjectUiHost, HomeAction, &mut App)>;
+///
+/// 还要带 `&mut Window`：宿主必须知道**动作是从哪个窗口发出的**。发出窗口就是
+/// 主窗口时（无项目状态下中央「项目」tab 就在主窗口里），不能再往主窗口投递——
+/// gpui 在该窗口 update 期间会把自己的槽位置空，重入必然 `Err("window not found")`，
+/// 只能在当前窗口就地执行。
+pub type HomeDispatch = Rc<dyn Fn(&ProjectUiHost, HomeAction, &mut Window, &mut App)>;
 
 /// 「项目中心」入口（= 全局设置的「项目」页）：标题栏菜单 / 选择器菜单点它跳过去。
 ///

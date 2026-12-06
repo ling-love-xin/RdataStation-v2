@@ -508,7 +508,7 @@ fn home_dispatch_takes_over_switch(cx: &mut TestAppContext) {
     let root = temp_root("dispatch-switch");
     host.set_current(Some(OpenProject::new(root.clone(), "在用的项目")));
     let actions = rec.clone();
-    host = host.with_home(Rc::new(move |_host, action, _cx| {
+    host = host.with_home(Rc::new(move |_host, action, _window, _cx| {
         actions.home_actions.borrow_mut().push(action);
     }));
     let (host, _inputs, cx) = open_harness(cx, host);
@@ -527,6 +527,39 @@ fn home_dispatch_takes_over_switch(cx: &mut TestAppContext) {
         "投递后当前项目不动（由主窗口处理）"
     );
     assert_eq!(rec.closed.get(), 0, "投递路径不应就地关闭项目");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 投递口必须带上「发出动作的窗口」：宿主靠它判断"是不是已经站在主窗口里"。
+///
+/// 这条是主窗口入口能用的前提——发出窗口 == 主窗口时宿主只能就地执行，不能再往
+/// 主窗口投递（gpui 在该窗口 update 期间会把自己的槽位置空，重入必然 `window not found`）。
+/// 少了这个入参，宿主只能盲投，于是主窗口里点「创建 / 打开 / 切换」全部静默失效。
+#[gpui_kit::test]
+fn home_dispatch_reports_the_originating_window(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let rec = Rc::new(Recorder::default());
+    let mut host = test_host(&rec);
+    let root = temp_root("dispatch-window");
+    host.set_current(Some(OpenProject::new(root.clone(), "在用的项目")));
+    let dispatched: Rc<Cell<Option<u64>>> = Rc::new(Cell::new(None));
+    let sink = dispatched.clone();
+    host = host.with_home(Rc::new(move |_host, _action, window, _cx| {
+        sink.set(Some(window.window_handle().window_id().as_u64()));
+    }));
+    let (host, _inputs, cx) = open_harness(cx, host);
+
+    let mut expected = 0u64;
+    cx.update(|window, cx| {
+        expected = window.window_handle().window_id().as_u64();
+        act_switch(&host, &root.join("另一个项目"), window, cx);
+    });
+
+    assert_eq!(
+        dispatched.get(),
+        Some(expected),
+        "投递口应收到发出动作的那个窗口"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 

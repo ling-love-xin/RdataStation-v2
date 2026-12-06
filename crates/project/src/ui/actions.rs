@@ -331,7 +331,7 @@ fn dispatch_home(
     fallback: impl FnOnce(&mut Window, &mut App),
 ) {
     match host.home.borrow().clone() {
-        Some(home) => home(host, action, cx),
+        Some(home) => home(host, action, window, cx),
         None => fallback(window, cx),
     }
 }
