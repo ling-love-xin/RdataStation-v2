@@ -14794,6 +14794,18 @@ impl InputBaseState<crate::input::EditorMode> {
         cx.notify();
     }
 
+    /// 【项目私有 patch】行号槽当前是否显示（只读回读口）
+    ///
+    /// 上游只有 `line_number()` 建构器与 `set_line_number()` 写口，外部无法判断"关行号"
+    /// 是否真的落进内核。与 `is_folding` 同一条口径补一个 getter（RDS 设置页
+    /// `editor.show_line_numbers` 的接线断言用）。
+    pub fn is_line_number(&self) -> bool {
+        match &self.mode {
+            LayoutMode::CodeEditor { line_number, .. } => *line_number,
+            _ => false,
+        }
+    }
+
     /// Set enable/disable showing the active line only while focused.
     ///
     /// Default: false

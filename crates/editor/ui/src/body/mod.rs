@@ -18,6 +18,7 @@ pub mod edit_prefs;
 pub mod fold;
 pub mod highlight;
 pub mod inlay;
+pub mod line_numbers;
 pub mod signature;
 pub mod syntect_highlight;
 pub mod ts_highlight;
@@ -252,6 +253,10 @@ pub struct EditorBody {
     /// 已落到内核的总开关（内核 `LayoutMode::code_editor.folding` 没有读口，
     /// 所以这里记一份"我们写下去过什么"，避免每帧重复 `set_folding`）
     fold_show_wall: bool,
+    /// 显示行号的**期望值**（宿主推；设置 `editor.show_line_numbers`）
+    line_numbers: bool,
+    /// 已落到内核的那一份（`render` 同步点写，理由同 `edit_prefs_wall`）
+    line_numbers_wall: bool,
 }
 
 impl EditorBody {
@@ -338,6 +343,9 @@ impl EditorBody {
             // 折叠两处出厂值也一致（设置 `default_show_folds = true`、内核 `folding: true`）
             fold_options: FoldOptions::default(),
             fold_show_wall: true,
+            // 行号两处出厂值一致（设置 `default_show_line_numbers = true`、内核默认也开）
+            line_numbers: true,
+            line_numbers_wall: true,
         }
     }
 
@@ -1134,6 +1142,8 @@ impl Render for EditorBody {
         self.flush_edit_prefs(window, cx);
         // 折叠总开关（`editor.show_folds`）的同一处同步点：`set_folding` 也要 `&mut Window`
         self.flush_fold_options(window, cx);
+        // 显示行号（`editor.show_line_numbers`）：同一个理由——`set_line_number` 要窗口
+        self.flush_line_numbers(window, cx);
         // 0.10.0 的 `Input::render` 每帧都会把 `state.set_readonly(元素上的值)` 写回内核
         // （`gpui-component/src/input/input.rs:628`），所以只读位的唯一权威是本对象的字段，
         // 只在内核上调 `set_readonly` 会被下一帧抹掉（M5-3a 实测）。

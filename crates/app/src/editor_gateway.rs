@@ -440,6 +440,20 @@ impl AppEditorGateway {
         }
     }
 
+    /// 把「显示行号」重灌到所有**已打开**的编辑视图（设置 `editor.show_line_numbers`）
+    ///
+    /// 旧栈在 `EditorHostPanel::render` 里读设置直接落内核 `set_line_number`（元素建构器
+    /// `Input::line_number` 每帧写回），新栈此前**零消费点**：开关看着能用，行号槽照旧。
+    /// 与 `reapply_edit_prefs` 同一条纪律：先克隆句柄再 `update`；视图只记期望值，
+    /// 内核落值在正文渲染时做（`set_line_number` 要 `Window`）。
+    pub fn reapply_line_numbers(&self, cx: &mut App) {
+        let on = settings::SettingsService::show_line_numbers(cx);
+        let views: Vec<Entity<EditorView>> = self.views.borrow().values().cloned().collect();
+        for view in views {
+            view.update(cx, |view, view_cx| view.set_line_numbers(on, view_cx));
+        }
+    }
+
     /// 把编辑行为三开关（自动换行 / 自动闭合括号 / 智能缩进）重灌到所有**已打开**的编辑视图
     /// （刀 D-14）。
     ///
@@ -1522,6 +1536,12 @@ impl AppEditorGateway {
             entity.update(cx, |view, view_cx| {
                 view.set_fold_options(options, view_cx);
             });
+        }
+        // 显示行号（`editor.show_line_numbers`）：建面板时按设置灌一次，设置页改动由
+        // `reapply_line_numbers` 重推；内核落值在正文渲染同步点（见 `body/line_numbers.rs`）。
+        {
+            let on = settings::SettingsService::show_line_numbers(cx);
+            entity.update(cx, |view, view_cx| view.set_line_numbers(on, view_cx));
         }
         if is_sql {
             let store = Rc::clone(&self.store);
