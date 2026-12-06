@@ -11,9 +11,11 @@
 // 并发口径与 worker 数对齐：`ExecRuntime` 默认 `DEFAULT_MAX_PARALLEL = 4`，这里也开 4 个 worker，
 // 保证"同时跑的每一格"都有一个线程等它——多开只是占内存，少开会把并行变成串行。
 //
-// 超时口径：Process 后端的单次硬超时沿用旧 crate 的脚本口径 `SCRIPT_TIMEOUT_MS = 60_000`
-//（`crates/editor/src/ports/editor_env.rs:73`），不在这里另编一个新数字。
+// 超时口径：Process 后端的单次硬超时来自设置 `editor.env_timeout_ms`（默认 60 秒，
+// `SettingsService::env_timeout_ms`）。装配层只把值塞进一个共享单元，设置变更时由安装层
+// 改写单元；后端每次开跑现读，做到"改后下一次执行即用"。
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use editor_model::channel::ExecChannel;
@@ -27,7 +29,8 @@ use editor_services::sql::analysis::AnalysisGateway;
 use editor_services::sql::executor::{ChannelSwitch, ConnectionExecutor, SqlGateway};
 use rds_kernel::KernelSpec;
 
-/// 进程后端的单次硬超时（毫秒）——与旧 crate 脚本超时同值
+/// 脚本超时的出厂值（毫秒）——设置项 `editor.env_timeout_ms` 的默认值与之同值。
+/// 只在装配时还没读到设置（或设置缺失）时当种子用，不再是运行期的唯一来源
 pub const SCRIPT_TIMEOUT_MS: u64 = 60_000;
 
 /// 装配好的执行通道：`service` 交给 `EditorAdapter`，`runtime` 自己拿着当保活句柄
@@ -38,6 +41,8 @@ pub struct WorkbenchExec {
     service: Arc<dyn ExecService>,
     /// 连接后端的通道开关（宿主切通道的唯一入口；执行器本体不重建）
     channel: ChannelSwitch,
+    /// 脚本超时的活单元：安装层在设置变更时改写它，`ProcessBackend` 每次开跑现读
+    process_timeout: Arc<AtomicU64>,
 }
 
 impl WorkbenchExec {
@@ -49,6 +54,11 @@ impl WorkbenchExec {
     /// 通道开关（交给网关：工具栏下拉切换 → 宿主 → 这里 → 执行器的门控与信封）
     pub fn channel_switch(&self) -> ChannelSwitch {
         self.channel.clone()
+    }
+
+    /// 脚本超时单元（安装层拿去随设置变更写值；后端每跑一次现读）
+    pub fn process_timeout(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.process_timeout)
     }
 
     /// 已注册的后端种类（启动自检：缺哪一种就在日志里说清楚）
@@ -118,10 +128,14 @@ pub fn assemble_exec_with_kernels(
     }
     // 先从句柄取一份再把它交出去：执行器进 `Arc` 之后宿主持有的就是这份开关
     let switch = connection.switch_handle();
+    // 超时单元在装配时定种子，之后由安装层按设置改写（`WorkbenchExec::process_timeout`）
+    let process_timeout = Arc::new(AtomicU64::new(process_timeout_ms));
     let exec = ExecRuntime::new(spawner)
         .with_parallelism(DEFAULT_MAX_PARALLEL)
         .with_backend(Arc::new(connection))
-        .with_backend(Arc::new(ProcessBackend::new(process_timeout_ms)))
+        .with_backend(Arc::new(ProcessBackend::with_live_timeout(Arc::clone(
+            &process_timeout,
+        ))))
         .with_backend(Arc::new(KernelBackend::new(kernel_specs)));
 
     let service: Arc<dyn ExecService> = Arc::new(exec.clone());
@@ -130,5 +144,6 @@ pub fn assemble_exec_with_kernels(
         exec,
         service,
         channel: switch,
+        process_timeout,
     })
 }

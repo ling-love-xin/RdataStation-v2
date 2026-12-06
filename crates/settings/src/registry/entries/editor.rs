@@ -304,8 +304,10 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "60000",
             effect: SettingEffect::Immediate,
             entry: SettingEntry::Page,
-            consumer: "crates/app/src/editor_ports/exec.rs 的 `SCRIPT_TIMEOUT_MS`（写死 60_000，本项未接线）\
-                      / crates/app/src/editor_install.rs（装配执行端口时传入）",
+            consumer: "SettingsService::env_timeout_ms → crates/app/src/main.rs（装配时当种子）\
+                      → crates/app/src/editor_install.rs（设更钩子改写共享单元）\
+                      → crates/app/src/editor_ports/exec.rs（`WorkbenchExec::process_timeout`）\
+                      → crates/editor/services/src/backend/process.rs（每跑一次现读）",
             composite: false,
             disabled: false,
         },

@@ -470,7 +470,10 @@ fn open_main_window(cx: &mut App) {
         let workspace = cx.new(WorkbenchView::new);
         // 编辑器接线（M5）：七端口 + 执行通道一次装满，装进工作台插座。
         // 失败只写日志、工作台以空态继续——编辑器起不来不该拖垮整个应用。
-        if let Err(reason) = rds_app::editor_install::install(workspace.read(cx).shared()) {
+        if let Err(reason) = rds_app::editor_install::install(
+            workspace.read(cx).shared(),
+            SettingsService::env_timeout_ms(cx),
+        ) {
             tracing::error!(reason = %reason, "编辑器装配失败，工作台以空态继续");
         }
         // E3【窗口退出草稿兜底】：平台关闭路径（点 ✕ / `Alt+F4`）没有任何钩子，

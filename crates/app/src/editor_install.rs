@@ -10,6 +10,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
 use editor_model::channel::ExecChannel;
@@ -20,7 +21,7 @@ use crate::editor_exec_pump::ExecPump;
 use crate::editor_gateway::AppEditorGateway;
 use crate::editor_ports::{
     assemble_exec_with_kernels, assemble_with_kernels, WorkbenchAnalysis, WorkbenchKernels,
-    WorkbenchMeta, WorkbenchSqlGateway, SCRIPT_TIMEOUT_MS,
+    WorkbenchMeta, WorkbenchSqlGateway,
 };
 use crate::editor_adapter::EditorAdapter;
 
@@ -28,7 +29,10 @@ use crate::editor_adapter::EditorAdapter;
 static EXEC: OnceLock<crate::editor_ports::WorkbenchExec> = OnceLock::new();
 
 /// 装配并装上插座；`Err(原因)` 是给人看的一句话，调用方写日志即可
-pub fn install(shared: &Shared) -> Result<(), String> {
+///
+/// `process_timeout_ms` 是脚本执行超时的**种子**（调用方读设置 `editor.env_timeout_ms` 传入）。
+/// 装配在这里拿不到 `cx`，所以运行期的更新走下面设置变更钩子，后端每次开跑现读。
+pub fn install(shared: &Shared, process_timeout_ms: u64) -> Result<(), String> {
     // 内核探测快照只探一次：菜单（`KernelPort::list`）与执行侧（`KernelBackend`）读同一份；
     // 装配时就起后台探测，别等用户先开内核菜单才填快照
     let kernels = Arc::new(WorkbenchKernels::new());
@@ -54,13 +58,15 @@ pub fn install(shared: &Shared) -> Result<(), String> {
         // 连接后端的写源库门控档：生产默认源库。**运行期可切**——工具栏通道下拉经
         // `sql.channel` → 网关 → `ChannelSwitch` 改它，不需要重建执行器（重建会丢在飞请求）
         ExecChannel::Source,
-        SCRIPT_TIMEOUT_MS,
+        process_timeout_ms,
         kernels.specs(),
     )
     .map_err(|error| error.message().to_string())?;
     let service = exec.service();
     // 通道开关先取出来再交出去：`EXEC` 是 `OnceLock`，set 之后就再也拿不到 `exec` 了
     let channel_switch = exec.channel_switch();
+    // 脚本超时单元同理先取出来：设置变更钩子要拿它改值（后端每次开跑现读）
+    let process_timeout = exec.process_timeout();
     EXEC.set(exec)
         .map_err(|_| "执行通道已经装过一份，不能重复装配".to_string())?;
 
@@ -123,6 +129,13 @@ pub fn install(shared: &Shared) -> Result<(), String> {
     {
         let weak_gateway = Rc::downgrade(&gateway);
         shared.install_bookmark_options(Rc::new(move |app: &mut gpui_kit::App| {
+            // 脚本执行超时（`editor.env_timeout_ms`，立即生效档）：只改这个共享单元，
+            // 后端下一次开跑现读——不重建执行器，也不打断在飞的请求。
+            // 放在网关升级之外：网关不在也该把设置值落下去，否则下次装配还是旧种子。
+            process_timeout.store(
+                settings::SettingsService::env_timeout_ms(app),
+                Ordering::Relaxed,
+            );
             if let Some(gateway) = weak_gateway.upgrade() {
                 gateway.reapply_bookmark_options(app);
                 // 同一个"设置变了"节拍顺手把编辑行为三开关也重灌（刀 D-14）：

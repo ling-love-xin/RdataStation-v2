@@ -8,7 +8,7 @@
 //     非零退出 / 超时 / 写码失败 → `Outcome::Error`，原因取 stderr 尾部（没有就报退出码）。
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -23,18 +23,30 @@ use crate::process::{self, run_streaming, CancelProbe};
 const STDERR_TAIL: usize = 400;
 
 pub struct ProcessBackend {
-    /// 单次运行的硬超时（毫秒）。0 视为由调用方另有时限，实际仍给 1ms 下限
-    timeout_ms: u64,
+    /// 单次运行的硬超时（毫秒）。**运行期可变**：设置页 `editor.env_timeout_ms` 是立即生效档，
+    /// 改完下一次执行就该用新值，所以这里存的是共享单元而不是拷贝进来的数字。
+    /// 0 视为由调用方另有时限，实际仍给 1ms 下限
+    timeout_ms: Arc<AtomicU64>,
     /// 在跑的请求：`handle` → 停止标志。`cancel` 只翻自己那条
     stops: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
 }
 
 impl ProcessBackend {
     pub fn new(timeout_ms: u64) -> Self {
+        Self::with_live_timeout(Arc::new(AtomicU64::new(timeout_ms)))
+    }
+
+    /// 用外部持有的超时单元建后端：设置变更侧改单元，下一次 `run` 就吃新值
+    pub fn with_live_timeout(timeout_ms: Arc<AtomicU64>) -> Self {
         Self {
             timeout_ms,
             stops: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// 当前生效的超时（毫秒）。读口给装配侧与用例确认"设置真的传到后端了"
+    pub fn timeout_ms(&self) -> u64 {
+        self.timeout_ms.load(Ordering::Relaxed)
     }
 
     fn stop_for(&self, handle: &str) -> Arc<AtomicBool> {
@@ -130,7 +142,9 @@ impl ExecBackend for ProcessBackend {
             };
 
             let started = Instant::now();
-            let outcome = run_streaming(&spec, request.code(), self.timeout_ms, Some(probe), Some(sink)).await;
+            // 超时在开跑这一刻取：设置改完，下一次执行（而不是下一次重启）就用新值
+            let timeout_ms = self.timeout_ms();
+            let outcome = run_streaming(&spec, request.code(), timeout_ms, Some(probe), Some(sink)).await;
             self.forget(&handle);
 
             let mut outcome = outcome?;

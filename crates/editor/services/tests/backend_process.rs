@@ -103,6 +103,39 @@ async fn missing_program_is_an_error_text_not_a_recorded_success() {
 
 #[cfg(windows)]
 #[tokio::test]
+async fn live_timeout_change_applies_to_the_next_run() {
+    // 设置项 `editor.env_timeout_ms` 标的是「改后下一次执行即用」：后端读的是共享单元，
+    // 不是装配时拷进来的数字。这条用例把两件事都钉住——先按短超时判超时，改单元后同一
+    // 后端再跑就放行。
+    let cell = Arc::new(std::sync::atomic::AtomicU64::new(400));
+    let backend = ProcessBackend::with_live_timeout(Arc::clone(&cell));
+    assert_eq!(backend.timeout_ms(), 400, "构造后读口应等于种子值");
+
+    let slow = backend
+        .run(request("p5", "ping -n 5 127.0.0.1"), silent())
+        .await
+        .expect("超时也是结论，不是 Err");
+    assert_eq!(slow.kind(), ResultKind::Error, "实际: {:?}", slow.outcome());
+    match slow.outcome() {
+        Outcome::Error(reason) => assert!(
+            reason.contains("执行超时"),
+            "该按超时判，实际原因: {reason}"
+        ),
+        other => panic!("短超时必须走 Error: {other:?}"),
+    }
+
+    // 同一后端，只改单元：下一次 run 必须按新值放行
+    cell.store(20_000, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(backend.timeout_ms(), 20_000);
+    let quick = backend
+        .run(request("p5", "echo hi"), silent())
+        .await
+        .expect("应跑完");
+    assert_eq!(quick.kind(), ResultKind::Stream, "实际: {:?}", quick.outcome());
+}
+
+#[cfg(windows)]
+#[tokio::test]
 async fn cancel_stops_the_in_flight_request_and_queued_runs_are_not_faked() {
     let backend = Arc::new(ProcessBackend::new(30_000));
     let handle = ExecHandle::new(DocumentId::new("doc-1"), "p4");

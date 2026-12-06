@@ -11,14 +11,15 @@ fn install_plugs_the_gateway_into_the_socket_and_refuses_a_second_time() {
     let shared = Shared::new();
     assert!(shared.editor_gateway().is_none(), "装之前插座必须是空的");
 
-    rds_app::editor_install::install(&shared).expect("空工作台也要能装");
+    rds_app::editor_install::install(&shared, rds_app::editor_ports::SCRIPT_TIMEOUT_MS)
+        .expect("空工作台也要能装");
     let gateway = shared.editor_gateway().expect("装完插座必须有实现");
     // 新装的工作台没有文档：tab 条应为空，而不是塞一份假文档
     assert!(gateway.documents().is_empty());
     assert!(gateway.active().is_none());
 
     // 第二次装配：执行通道的 runtime 只允许一份，这里必须如实报错而不是悄悄再开一条
-    let second = rds_app::editor_install::install(&shared);
+    let second = rds_app::editor_install::install(&shared, rds_app::editor_ports::SCRIPT_TIMEOUT_MS);
     assert_eq!(
         second.expect_err("第二次装配要失败"),
         "执行通道已经装过一份，不能重复装配"
