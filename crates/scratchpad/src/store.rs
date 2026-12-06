@@ -1250,16 +1250,9 @@ impl ScratchpadStore {
                 continue;
             };
             let relative_path = relative.to_string_lossy().replace('\\', "/");
-            // 书签与草稿箱其他元数据同源：读 `.RSmeta/scratchpad/meta/` 的集中 sidecar。
-            // 迁移期回退：旧实现把书签写在文件旁 `.{name}.meta.json`（外部文件也会写），
-            // 集中 sidecar 里还没有书签时读一次旧位置；编辑器下次保存即搬到新位置。
-            let mut meta = file_meta::read_meta_at(&self.sidecar_path(&relative_path))
+            // 书签与草稿箱其他元数据同源：只读 `.RSmeta/scratchpad/meta/` 的集中 sidecar。
+            let meta = file_meta::read_meta_at(&self.sidecar_path(&relative_path))
                 .unwrap_or_default();
-            if meta.bookmarks.is_empty()
-                && let Ok(legacy) = file_meta::read_meta(&entry.path)
-            {
-                meta.bookmarks = legacy.bookmarks;
-            }
             for bookmark in &meta.bookmarks {
                 rows.push(ScratchpadBookmarkRow {
                     relative_path: relative_path.clone(),
@@ -2654,12 +2647,12 @@ mod tests {
     /// 兼容旧位置：以前编辑器把书签写进文件旁 `.{name}.meta.json`，集中 sidecar 为空时
     /// 回退读一次（下次保存即搬到新位置）。
     #[tokio::test]
-    async fn scan_bookmarks_reads_central_sidecars_with_legacy_fallback() {
+    async fn scan_bookmarks_reads_central_sidecars_only() {
         let project = temp_project("bookmarks");
         let store = ScratchpadStore::new(project.clone());
         store.ensure_dir().await.unwrap();
 
-        // a.sql：新落点（集中 sidecar）两个书签；c.sql：旧落点（文件旁）一个书签。
+        // a.sql：两个书签写在集中 sidecar；c.sql：只有文件旁旧位置的一份（不再回退，扫不到）。
         // sub/b.md 无书签；点前缀 sidecar 不进树、也不该出现在扫描里。
         let a = store.scratchpad_dir.join("a.sql");
         std::fs::write(&a, "select 1\nselect 2\n").unwrap();
@@ -2683,7 +2676,7 @@ mod tests {
         std::fs::write(sub.join("b.md"), "note").unwrap();
 
         let rows = store.scan_bookmarks().await.unwrap();
-        assert_eq!(rows.len(), 3, "a.sql 两条 + c.sql 一条（旧位置回退）");
+        assert_eq!(rows.len(), 2, "只有 a.sql 的两条；文件旁旧落点不再回退");
         assert!(
             rows.iter().all(|row| row.scope == BookmarkScope::Scratchpad),
             "草稿箱行一律 Scratchpad 作用域"
@@ -2694,8 +2687,6 @@ mod tests {
         assert_eq!(rows[0].label, "开头");
         assert_eq!(rows[1].line, 2);
         assert_eq!(rows[1].label, "第二段");
-        assert_eq!(rows[2].relative_path, "c.sql");
-        assert_eq!(rows[2].label, "旧位置");
     }
 
     /// 书签管理面第二段（2026-12-05）：项目内**非草稿箱**文件的书签在项目库

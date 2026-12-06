@@ -64,7 +64,7 @@
   - 原地改 DDL：`project_id TEXT NOT NULL DEFAULT ''` + `id TEXT NOT NULL`，`PRIMARY KEY (project_id, id)`；
   - `save_editor_context(project_id, …)` upsert 冲突目标 `(project_id, id)`；
   - `load_editor_context` / `load_latest_editor_context` / `load_all_editor_contexts` 全带 `WHERE project_id = ?`；
-  - 启动迁移 `migrate_editor_contexts_scope`：没有 `project_id` 列的老表 `RENAME` 成 `editor_contexts_legacy_v1` 让位（不删数据，可回捞）；遗留表已存在时直接 DROP 当前旧表避免撞名。
+  - 启动迁移 `migrate_editor_contexts_scope`：~~没有 `project_id` 列的老表 `RENAME` 成 `editor_contexts_legacy_v1` 让位~~ **已撤销**——现在打开旧布局库直接返回错误（"editor_contexts 缺少 project_id：旧版库不再兼容，请删除 global.db 后重开"），不改名、不删表、不动数据。
 - `crates/app/src/editor_gateway.rs`
   - 网关持 `project_id: RefCell<String>` 快照 + `set_project_id`；`save_sessions` / `restore_sessions` 传作用域；
   - 删除 `:2019-2043` 的路径前缀过滤（`comparable_path*` 三个函数降为 `#[cfg(test)]` 只留 Windows 路径回归用例）。
@@ -73,9 +73,9 @@
 - `crates/app/src/editor_install.rs`
   - 装配期 `shared.project_root()` → `project_id_of` → `gateway.set_project_id`（与 `WorkbenchMeta::with_root` 同点位、同生命周期）。
 - `crates/app/src/editor_meta_migrate.rs`
-  - 旧会话一次性导入退场（旧行已读不到，无可搬数据）；纯函数 `import_rows` / `project_row` 与测试保留。
+  - ~~旧会话一次性导入退场；纯函数 `import_rows` / `project_row` 与测试保留。~~ **已整文件删除**（2026-12-07）：模块生产入口早已是空操作，只剩测试在用；旧版本不兼容，不再保留任何导入代码。
 
-**旧行处理**：老表整表让位成 `editor_contexts_legacy_v1`，任何项目都读不到（等价丢弃）；不删表、不删文件，便于回捞。理由：会话恢复是便利数据，不是用户资产；按"猜一个项目"迁移比丢弃更糟。
+**旧行处理**：不做任何迁移。旧布局库（会话表无 `project_id`）在打开时被**明确拒绝**，错误信息指向根因并建议清库；用户的表与行原样留在磁盘上，不被改名、不被删除。理由：会话恢复是便利数据，不是用户资产；按"猜一个项目"迁移比丢弃更糟，而静默按 `id` 单主键继续跑会互相覆盖，比报错更坏。
 
 **验收**
 
@@ -190,7 +190,7 @@
 
 | 数据 | 旧数据处置 | 可回滚性 |
 |---|---|---|
-| 编辑器会话 | 不迁移；旧表改名 `editor_contexts_legacy_v1` 保留 | 旧表还在，可回捞 |
+| 编辑器会话 | 不迁移、不改名；旧布局库（无 `project_id`）打开即报错拒绝，数据留在原表 | 数据未动，清库即彻底重来 |
 | 标签关联 | 直接丢弃；全局表停写停读、不删 | 全局表未删，可重建 |
 | SQL 历史 | 不迁移；`sql_history.json` 停读写、文件保留 | 代码回滚后仍读 JSON（旧数据已停写，按决定丢弃） |
 
@@ -209,7 +209,7 @@
 2. ~~标签旧关联~~ → 已拍板：丢弃。
 3. **历史容量**：已按"每项目 2000 / 全局总量 20000、收藏不裁"落码；要改数字只动 `PROJECT_HISTORY_LIMIT` / `GLOBAL_HISTORY_LIMIT` 两个常量。
 4. **全局连接历史行的可见性**：已按"按 `project_id` 过滤（项目内只看自己跑的）"落码；改成全项目共享可见 = 去掉 `ScopedHistory` 里的 `recent_of_project` / `query_of_project` 过滤。
-5. **`editor_meta_migrate` 旧会话导入**已退场——确认无需保留入口。
+5. ~~`editor_meta_migrate` 旧会话导入~~ → 已拍板：整文件删除（2026-12-07），旧版本不兼容。
 6. **`sql_history.json` 文件是否删除**：目前留原地不删（代码已不读不写）；要彻底清掉需要你点头。
 
 ## 7. 范围外（登记，不在本计划）

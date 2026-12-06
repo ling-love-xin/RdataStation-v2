@@ -175,11 +175,21 @@ impl WorkbenchContextStore {
                 })
             })?;
 
-            // 【作用域收敛 2026-12-04】会话表带上 `project_id`，主键从 `id` 改为
-            // `(project_id, id)`：同一个外部文件在两个项目里打开，不再互相覆盖。
-            // SQLite 改不了主键，只能整表让位；旧行按用户决定丢弃（会话是便利数据，
-            // 按"猜一个项目"迁移比丢弃更糟），旧表改名保留一版便于回滚。
-            migrate_editor_contexts_scope(conn)?;
+            // 【作用域收敛 2026-12-04】会话表带 `project_id`，主键 `(project_id, id)`：
+            // 同一外部文件在两个项目里打开不互相覆盖。
+            //
+            // 旧库（会话表没有 `project_id`）**不做迁移**：按 `id` 单主键继续用会静默
+            // 覆盖同路径的会话，所以宁可直接拒绝——报错让用户清掉旧 `global.db`。
+            if table_present(conn, "editor_contexts")?
+                && !column_present(conn, "editor_contexts", "project_id")?
+            {
+                return Err(CoreError::storage(StorageError::Persistence {
+                    store: "sqlite".to_string(),
+                    operation: "init_editor_contexts_table".to_string(),
+                    reason: "editor_contexts 缺少 project_id：旧版库不再兼容，请删除 global.db 后重开"
+                        .to_string(),
+                }));
+            }
 
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS editor_contexts (
@@ -638,52 +648,6 @@ impl WorkbenchContextStore {
     }
 }
 
-/// 会话表旧版（无 `project_id`）改名后的表名。
-///
-/// 保留一版而不是 DROP：迁移出问题时还能从这张表把用户开过的文档捞回来。
-/// 旧行不参与任何读取——按决定，旧会话等价丢弃。
-const LEGACY_EDITOR_CONTEXTS_TABLE: &str = "editor_contexts_legacy_v1";
-
-/// 把没有 `project_id` 的老 `editor_contexts` 整表让位（只做一次）。
-///
-/// SQLite 改不了主键，所以主键从 `id` 变成 `(project_id, id)` 只能新建表：
-/// 旧表改名保留，新表由后面的 `CREATE TABLE IF NOT EXISTS` 建出来。
-///
-/// 若上次迁移在“改名完成、建新表之前”中断，会留下一张同名遗留表——此时当前这张
-/// 旧表本就属于要丢弃的一批，直接删掉，避免 `RENAME` 撞名。
-fn migrate_editor_contexts_scope(conn: &Connection) -> Result<(), CoreError> {
-    if !table_present(conn, "editor_contexts")?
-        || column_present(conn, "editor_contexts", "project_id")?
-    {
-        return Ok(());
-    }
-
-    let operation = "migrate_editor_contexts_scope";
-    if table_present(conn, LEGACY_EDITOR_CONTEXTS_TABLE)? {
-        conn.execute("DROP TABLE editor_contexts", [])
-            .map_err(|e| {
-                CoreError::storage(StorageError::Persistence {
-                    store: "sqlite".to_string(),
-                    operation: operation.to_string(),
-                    reason: e.to_string(),
-                })
-            })?;
-    } else {
-        conn.execute(
-            &format!("ALTER TABLE editor_contexts RENAME TO {LEGACY_EDITOR_CONTEXTS_TABLE}"),
-            [],
-        )
-        .map_err(|e| {
-            CoreError::storage(StorageError::Persistence {
-                store: "sqlite".to_string(),
-                operation: operation.to_string(),
-                reason: e.to_string(),
-            })
-        })?;
-    }
-    Ok(())
-}
-
 /// 表是否存在（`sqlite_master` 精确匹配，不用 `LIKE`——表名里有下划线）。
 fn table_present(conn: &Connection, table: &str) -> Result<bool, CoreError> {
     let count: i64 = conn
@@ -1113,11 +1077,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// 【作用域收敛】没有 `project_id` 的老表整表让位：旧行不参与读取（等价丢弃），
-    /// 旧表改名保留一版；新表按 `(project_id, id)` 各记各的，重复打开幂等。
+    /// 【不兼容旧库】没有 `project_id` 的老表直接拒绝打开：按 `id` 单主键继续跑会
+    /// 静默覆盖同路径在不同项目的会话，所以宁可让用户清库。
     #[test]
-    fn an_old_scope_less_table_is_set_aside_and_its_rows_are_dropped() {
-        let (dir, db) = temp_db("scope_upgrade");
+    fn an_old_scope_less_table_is_rejected_instead_of_migrated() {
+        let (dir, db) = temp_db("scope_reject");
         // 先造一张“老库”的 editor_contexts（没有 project_id，主键是 id）
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let pool = runtime.block_on(async {
@@ -1149,62 +1113,25 @@ mod tests {
         });
         drop(runtime);
 
-        let store = WorkbenchContextStore::new(pool).expect("open store");
-
-        // 旧行读不到（按决定丢弃），但旧表还在，能回捞
+        let err = WorkbenchContextStore::new(pool)
+            .err()
+            .expect("旧布局必须被拒绝，不得静默按 id 单主键继续跑");
         assert!(
-            store
-                .load_editor_context("p1", "legacy.sql")
-                .expect("load")
-                .is_none(),
-            "旧行不带作用域，任何项目都读不到"
+            err.to_string().contains("project_id"),
+            "错误要指到根因（缺 project_id），实际：{err}"
         );
+        // 拒绝时不动用户的表：旧行仍在原表里，数据没被删也没被改名
         {
             let raw = rusqlite::Connection::open(&db).expect("raw conn");
             let kept: i64 = raw
                 .query_row(
-                    "SELECT COUNT(*) FROM editor_contexts_legacy_v1 WHERE id = 'legacy.sql'",
+                    "SELECT COUNT(*) FROM editor_contexts WHERE id = 'legacy.sql'",
                     [],
                     |row| row.get(0),
                 )
-                .expect("legacy 表还在");
-            assert_eq!(kept, 1, "旧表改名保留，不删用户数据");
+                .expect("原表可读");
+            assert_eq!(kept, 1, "拒绝打开不改动用户数据");
         }
-
-        // 新表按作用域各记各的：同一路径在两个项目各一行，互不覆盖
-        store
-            .save_editor_context("p1", &context("doc.sql", "sql"))
-            .expect("save p1");
-        store
-            .save_editor_context("p2", &context("doc.sql", "text"))
-            .expect("save p2");
-        assert_eq!(
-            store
-                .load_editor_context("p1", "doc.sql")
-                .expect("load")
-                .expect("p1 有")
-                .mode,
-            "sql"
-        );
-        assert_eq!(
-            store
-                .load_editor_context("p2", "doc.sql")
-                .expect("load")
-                .expect("p2 有")
-                .mode,
-            "text"
-        );
-
-        // 再开一次：不再改名、新数据还在（幂等）
-        let store_again = open_store(&db);
-        assert_eq!(
-            store_again
-                .load_all_editor_contexts("p2")
-                .expect("load all")
-                .len(),
-            1,
-            "重复打开不会把新表又让位一次"
-        );
 
         let _ = std::fs::remove_dir_all(dir);
     }

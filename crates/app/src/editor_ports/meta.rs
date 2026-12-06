@@ -8,8 +8,8 @@
 //
 // 与 `file-meta` 的分工（不升级它的结构）：
 //   - `FileMeta` 的 `extra` 里放 `editor.doc`（`Editor` 命名空间，与草稿箱 `scratchpad.*` 并列）；
-//   - `FileMeta.bookmarks` 仍同步写一份 `line + label`，旧编辑器（M6 前）仍能读；
-//     只对草稿箱文件成立——普通文件的书签改走项目库（见下）；
+//   - `FileMeta.bookmarks` 是草稿箱书签的存储面（草稿箱「书签」分组扫的就是它），
+//     `editor.doc` 只装编辑器自己的语义；普通文件的书签改走项目库 `file_bookmarks`；
 //   - 不碰 `FileMeta.schema_version`：`analytics_resource` 的归档用整份 `FileMeta` 的
 //     canonical bytes 算元数据 hash（`payload/manifest.rs:187-191`），改版本号会让旧资产全部失配。
 //
@@ -24,7 +24,7 @@ use std::rc::Rc;
 use editor_model::contract::svc::{DocSnapshot, MetaPort};
 use editor_model::contract::ContractError;
 use editor_model::meta::codec::{self, EXTRA_DOC};
-use editor_model::meta::types::{DocMeta, LastUsed, LocalDocState};
+use editor_model::meta::types::{DocMeta, LocalDocState};
 use workbench::panels::Shared;
 
 /// 项目内元数据根（唯一来源：`paths::project::META_DIR_NAME`）
@@ -116,16 +116,14 @@ impl WorkbenchMeta {
             .join(format!("{}.json", path_key(path)))
     }
 
-    /// 读便携层 + 旧字段兜底线索（`file-meta` 的 `last_connection` 是上一版写进去的记忆）
+    /// 读便携层
     ///
-    /// 书签来源按归属分流：草稿箱文件读集中 sidecar（没有时回退一次文件旁旧位置），
-    /// 项目内普通文件读项目库 `file_bookmarks`（库里没有时用 sidecar 旧数据做一次性迁移），
-    /// 项目外文件不加载（会话内临时物）。
-    fn read_portable(&self, path: &str) -> Result<(DocMeta, Option<String>), ContractError> {
+    /// 书签来源按归属分流：草稿箱文件读集中 sidecar，项目内普通文件读项目库
+    /// `file_bookmarks`，项目外文件不加载（会话内临时物）。
+    fn read_portable(&self, path: &str) -> Result<DocMeta, ContractError> {
         let target = self.portable_path(path);
         let shell = file_meta::read_meta_at(&target)
             .map_err(|error| ContractError::new(format!("元数据读取失败 {}: {error}", target.display())))?;
-        let legacy = shell.last_connection.clone();
         let mut meta = match shell.extra.get(EXTRA_DOC) {
             Some(value) => codec::doc_meta_from_value(value).map_err(|error| {
                 ContractError::new(format!("元数据解析失败 {}: {error}", target.display()))
@@ -133,45 +131,18 @@ impl WorkbenchMeta {
             None => DocMeta::default(),
         };
         match self.scratchpad_relative(path) {
-            Some(_) => {
-                if meta.bookmarks.is_empty()
-                    && let Ok(legacy_meta) = file_meta::read_meta(Path::new(path))
-                {
-                    meta.bookmarks = legacy_meta
-                        .bookmarks
-                        .into_iter()
-                        .map(|bookmark| editor_model::meta::types::Bookmark {
-                            line: bookmark.line,
-                            label: bookmark.label,
-                            anchor: String::new(),
-                        })
-                        .collect();
-                }
-            }
+            Some(_) => {}
             None => {
                 meta.bookmarks.clear();
-                // 项目内普通文件：书签在项目库（`file_bookmarks` 表）
+                // 项目内普通文件：书签只在项目库（`file_bookmarks` 表）
                 if let Some((root, key)) = self.bookmark_scope(path) {
                     match self.bookmark_store(&root).and_then(|store| {
                         store
                             .load(&key)
                             .map_err(|error| ContractError::new(format!("书签库读取失败: {error}")))
                     }) {
-                        Ok(found) if !found.rows.is_empty() => {
+                        Ok(found) => {
                             meta.bookmarks = found.rows.into_iter().map(bookmark_from_row).collect();
-                        }
-                        Ok(_) => {
-                            // 库里没有：旧版曾把非草稿箱书签写进文件旁 sidecar，
-                            // 读一次做一次性迁移（下次保存即写进库），不丢用户已有书签
-                            meta.bookmarks = shell
-                                .bookmarks
-                                .iter()
-                                .map(|bookmark| editor_model::meta::types::Bookmark {
-                                    line: bookmark.line,
-                                    label: bookmark.label.clone(),
-                                    anchor: String::new(),
-                                })
-                                .collect();
                         }
                         Err(error) => {
                             // 库坏了不该挡住打开文件：降级为空书签，原因进日志
@@ -181,7 +152,7 @@ impl WorkbenchMeta {
                 }
             }
         }
-        Ok((meta, legacy))
+        Ok(meta)
     }
 
     /// 读本机层（文件不存在 = 空）
@@ -201,20 +172,8 @@ impl WorkbenchMeta {
 
 impl MetaPort for WorkbenchMeta {
     fn snapshot(&self, path: &str) -> Result<DocSnapshot, ContractError> {
-        let (portable, legacy) = self.read_portable(path)?;
-        let mut local = self.read_local(path)?;
-        // 旧 sidecar 的 `last_connection` 是"上次实际用的连接"：只读兜底当本机记忆，
-        // 不升级成意图（无法判断它当初是声明还是顺手选的），也不回写
-        if local.last_used.is_none()
-            && let Some(id) = legacy
-                && !id.is_empty() {
-                    local.last_used = Some(LastUsed {
-                        id,
-                        label: String::new(),
-                        fingerprint: None,
-                        at_ms: 0,
-                    });
-                }
+        let portable = self.read_portable(path)?;
+        let local = self.read_local(path)?;
         Ok(DocSnapshot { portable, local })
     }
 
@@ -251,7 +210,7 @@ impl MetaPort for WorkbenchMeta {
             let value = codec::doc_meta_to_value(meta)
                 .map_err(|error| ContractError::new(format!("元数据编码失败: {error}")))?;
             shell.extra.insert(EXTRA_DOC.to_string(), value);
-            // 同步旧字段：旧编辑器（M6 前）读的是 `bookmarks`
+            // 同步草稿箱自己的书签字段（草稿箱「书签」分组读的是 `bookmarks`）
             shell.bookmarks = meta
                 .bookmarks
                 .iter()

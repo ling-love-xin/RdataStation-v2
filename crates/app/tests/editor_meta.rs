@@ -80,7 +80,7 @@ fn rich_meta() -> DocMeta {
 // ---- 便携层 ---------------------------------------------------------------------------------
 
 #[test]
-fn portable_round_trip_keeps_legacy_bookmarks_and_schema_version() {
+fn portable_round_trip_keeps_scratchpad_bookmarks_and_schema_version() {
     let project = temp_dir("portable");
     let store = WorkbenchMeta::with_root(Some(project.clone()));
     // 书签只对草稿箱文件持久化（铁律），往返测试必须走草稿箱路径。
@@ -150,34 +150,6 @@ fn bookmarks_of_project_files_land_in_the_project_db() {
 }
 
 #[test]
-fn bookmarks_left_in_a_legacy_sidecar_are_read_once_for_migration() {
-    let project = temp_dir("legacy-bookmarks");
-    let store = WorkbenchMeta::with_root(Some(project.clone()));
-    let path = seed_file(&project, "queries/legacy.sql");
-    let sidecar = file_meta::meta_path(std::path::Path::new(&path));
-
-    // 旧版把非草稿箱书签写进文件旁 sidecar
-    let shell = file_meta::FileMeta {
-        bookmarks: vec![file_meta::Bookmark {
-            line: 7,
-            label: "old".into(),
-        }],
-        ..Default::default()
-    };
-    fs::write(&sidecar, serde_json::to_string_pretty(&shell).expect("可编码")).expect("可写");
-
-    let snapshot = store.snapshot(&path).expect("快照可读");
-    assert_eq!(snapshot.portable.bookmarks.len(), 1, "库里没有时用旧 sidecar 兜底");
-    assert_eq!(snapshot.portable.bookmarks[0].line, 7);
-    assert!(snapshot.portable.bookmarks[0].anchor.is_empty(), "旧记录没有行锚");
-
-    // 下次保存即入库，同时把 sidecar 的旧书签清掉
-    store.save_doc(&path, &snapshot.portable).expect("迁移写回");
-    let again = store.snapshot(&path).expect("快照可读");
-    assert_eq!(again.portable.bookmarks.len(), 1, "迁移后仍可读");
-}
-
-#[test]
 fn bookmarks_of_files_outside_any_project_are_session_only() {
     let outside = temp_dir("outside-bookmarks");
     let file = outside.join("one-off.sql");
@@ -236,32 +208,6 @@ fn clearing_the_editor_segment_keeps_foreign_keys() {
     assert!(shell.bookmarks.is_empty());
 }
 
-#[test]
-fn legacy_last_connection_is_read_as_memory_without_writing_back() {
-    let project = temp_dir("legacy");
-    let store = WorkbenchMeta::with_root(Some(project.clone()));
-    let path = seed_file(&project, "queries/old.sql");
-    let sidecar = file_meta::meta_path(std::path::Path::new(&path));
-
-    let shell = file_meta::FileMeta {
-        last_connection: Some("conn-legacy".into()),
-        ..Default::default()
-    };
-    fs::write(&sidecar, serde_json::to_string_pretty(&shell).expect("可编码")).expect("可写");
-    let before = fs::read_to_string(&sidecar).expect("可读");
-
-    let snapshot = store.snapshot(&path).expect("快照可读");
-    let last = snapshot.local.last_used.expect("旧字段兜底成本机记忆");
-    assert_eq!(last.id, "conn-legacy");
-    assert!(snapshot.portable.is_empty(), "旧字段不升级为绑定意图");
-
-    assert_eq!(
-        fs::read_to_string(&sidecar).expect("可读"),
-        before,
-        "读路径不得回写 sidecar"
-    );
-}
-
 // ---- 本机层 ---------------------------------------------------------------------------------
 
 #[test]
@@ -300,7 +246,8 @@ fn local_state_for_outside_files_lands_in_the_data_root() {
     state.view.font_size = Some(12.0);
     store.save_local(&path, &state).expect("项目外可写");
 
-    let dir = paths::data_dir().join(".RSmeta").join("doc-meta");
+    // 项目外的本机层落在全局域：`<RDS_HOME>/data/system/doc-meta`（扁平命名，按路径摘要）
+    let dir = paths::data_dir().join("system").join("doc-meta");
     let entries: Vec<_> = fs::read_dir(&dir)
         .expect("数据根可读")
         .filter_map(|entry| entry.ok())
