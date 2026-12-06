@@ -1,4 +1,4 @@
-use std::sync::Arc;
+﻿use std::sync::Arc;
 
 use connection::config::{ChainHop, ConnectionMethod, SslConfig};
 use connection::chain::TunnelLease;
@@ -703,7 +703,7 @@ impl ConnectionService {
             connection_type == ConnectionType::Project || project_path.is_some();
         if should_check_project
             && let Some(pp) = project_path {
-                let db_path = std::path::Path::new(pp).join(".RSmeta").join("project.db");
+                let db_path = paths::ProjectPaths::new(pp).project_db();
                 if db_path.exists() {
                     let conn = rusqlite::Connection::open(&db_path)
                         .map_err(|e| CoreError::from(format!("打开项目数据库失败: {}", e)))?;

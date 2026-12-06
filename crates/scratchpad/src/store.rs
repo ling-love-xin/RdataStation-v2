@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+﻿use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use tokio::fs;
@@ -14,18 +14,20 @@ use shared::error::{CoreError, StorageError};
 
 const MAX_DEPTH: u32 = 4;
 /// 草稿箱配置文件名（位于 `.RSmeta/scratchpad/` 内）。
-const CONFIG_FILE: &str = "config.json";
+const CONFIG_FILE: &str = paths::project::SCRATCHPAD_CONFIG_FILE;
 /// 旧回收站目录名（v1 `.scratchpad/.trash`、上一版 `.RSmeta/scratchpad/.trash`）。
 /// 复制重名避让的最大尝试次数（`name_copy`、`name_copy_1` …）。
 const MAX_COPY_ATTEMPTS: usize = 1000;
-/// 项目元数据目录（与 `project` crate 的 `RS_META_DIR_NAME` 保持一致）。
-pub(crate) const META_DIR_NAME: &str = ".RSmeta";
+/// 项目元数据目录（唯一来源：`paths::project::META_DIR_NAME`）。
+pub(crate) const META_DIR_NAME: &str = paths::project::META_DIR_NAME;
 /// 草稿箱在项目元数据目录下的子目录名。
-const META_SUBDIR: &str = "scratchpad";
-/// per-file sidecar 元信息子目录：`{project}/.RSmeta/scratchpad/meta/`（第③步迁移）。
+const META_SUBDIR: &str = paths::project::SCRATCHPAD_DIR_NAME;
+/// per-file sidecar 元信息子目录：`{project}/.RSmeta/scratchpad/meta/`。
 const META_SUBDIR_FILES: &str = "meta";
 /// 草稿箱内容目录名（模块根，位于项目根下、可见）。
-pub const MODULE_DIR_NAME: &str = "scratchpad";
+pub const MODULE_DIR_NAME: &str = paths::project::SCRATCHPAD_DIR_NAME;
+/// 新建项目时唯一预建的草稿子目录（演示数据）。
+pub const MOCK_DIR_NAME: &str = paths::project::SCRATCHPAD_MOCK_DIR_NAME;
 
 /// 草稿文件 sidecar 的**唯一**路径规则：
 /// `{project}/.RSmeta/scratchpad/meta/{相对目录}/{文件名}.meta.json`
@@ -74,9 +76,11 @@ pub struct ScratchpadStore {
 
 impl ScratchpadStore {
     pub fn new(project_path: PathBuf) -> Self {
-        let scratchpad_dir = project_path.join(MODULE_DIR_NAME);
+        let layout = paths::ProjectPaths::new(project_path.clone());
+        let scratchpad_dir = layout.scratchpad_dir();
         let meta_dir = project_path.join(META_DIR_NAME).join(META_SUBDIR);
         let config_path = meta_dir.join(CONFIG_FILE);
+        // `mock/` 由项目创建流程预建（`ProjectPaths::ensure_layout`），存储层打开时不写盘。
         let trash = ProjectTrash::new(&project_path);
         Self {
             project_root: project_path,

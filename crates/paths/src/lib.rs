@@ -44,8 +44,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+pub mod project;
 #[cfg(test)]
 mod tests;
+
+pub use project::ProjectPaths;
 
 /// 数据根环境变量。
 const ENV_HOME: &str = "RDS_HOME";

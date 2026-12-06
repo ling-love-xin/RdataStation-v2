@@ -1,15 +1,25 @@
-//! 项目存储管理
+﻿//! 项目存储管理
 //!
 //! 负责项目的创建、加载、保存和管理。
 //! 支持本地项目（现阶段）和远程项目（DuckLake 预留）。
 //!
 //! 项目目录结构：
 //! {project_path}/
-//! └── .RSmeta/                           # 项目元数据目录
-//!     ├── project.db                     # 项目统一 SQLite（project_info, connections, settings）
-//!     ├── project.json                   # 项目配置文件（JSON，方便迁移）
-//!     ├── analytics.duckdb               # 项目分析数据
-//!     └── project_metadata/              # 数据库元数据目录（每个连接一个 .db 文件）
+//! ├── .RSmeta/                       # 项目私有元数据（布局唯一来源：`paths::ProjectPaths`）
+//! │   ├── project.json               # 名册 project_info 的项目侧镜像
+//! │   ├── project.db                 # 项目库（连接 / 设置 / 历史等项目内资产）
+//! │   ├── analytics.duckdb           # 项目分析库
+//! │   ├── config/settings.json       # 项目设置
+//! │   ├── metadata/                 # L2 元数据缓存（与全局 `data/system/metadata` 同构）
+//! │   │   ├── index.sqlite
+//! │   │   └── conn/<fp>.sqlite
+//! │   ├── scratchpad/               # 草稿箱（只预建 `mock/`）
+//! │   ├── doc-meta/ cas/ secrets/ trash/
+//! │   └── project.lock
+//! ├── resources/                     # 用户可见资产（分析归档「文件」档）
+//! └── data/                          # 项目自有数据文件（示例项目默认带一份）
+//!
+//! 目录名一律从 [`paths::ProjectPaths`] 取，本模块不再手写字面量。
 
 use std::fs;
 use std::path::Path;
@@ -17,23 +27,20 @@ use std::path::Path;
 use crate::models::{Project, ProjectConfig, ProjectInfo, ProjectPath};
 use engine::migration::{MigrationManager, MigrationType};
 use engine::persistence;
+use paths::ProjectPaths;
 use shared::error::CoreError;
 
-/// 项目元数据目录名称
-/// 项目元数据目录名称（**唯一来源**：`service` 与 `lock` 均复用本常量）。
-pub const RS_META_DIR_NAME: &str = ".RSmeta";
+/// 项目元数据目录名称（**唯一来源**：`paths::project::META_DIR_NAME`，`service` 与 `lock` 复用）。
+pub const RS_META_DIR_NAME: &str = paths::project::META_DIR_NAME;
 
 /// 项目元数据数据库文件名
-const PROJECT_DB_NAME: &str = "project.db";
+const PROJECT_DB_NAME: &str = paths::project::PROJECT_DB_FILE;
 
 /// 项目配置文件名
-const PROJECT_JSON_NAME: &str = "project.json";
+const PROJECT_JSON_NAME: &str = paths::project::PROJECT_JSON_FILE;
 
 /// 分析数据库文件名
-const ANALYTICS_DB_NAME: &str = "analytics.duckdb";
-
-/// 连接元数据目录名称
-const PROJECT_METADATA_DIR_NAME: &str = "project_metadata";
+const ANALYTICS_DB_NAME: &str = paths::project::ANALYTICS_DB_FILE;
 
 /// `ProjectConfig.extensions` 里记录「最近一次打开本项目的构建标识」的键。
 ///
@@ -66,19 +73,12 @@ impl ProjectStore {
     ///
     /// 返回创建的项目存储实例
     pub fn create(name: impl Into<String>, path: &Path) -> Result<Self, CoreError> {
-        // 创建 .RSmeta 目录结构
-        let meta_dir = path.join(RS_META_DIR_NAME);
-        let dirs = [
-            meta_dir.clone(),
-            meta_dir.join(PROJECT_METADATA_DIR_NAME),
-            meta_dir.join("config"),
-            meta_dir.join("queries"),
-        ];
-
-        for dir in &dirs {
-            fs::create_dir_all(dir)
-                .map_err(|e| persistence::io_to_core_error(e, path, "create directory"))?;
-        }
+        // `.RSmeta` 骨架由布局唯一入口建（不再有 `queries/`、`project_metadata/`）
+        let layout = ProjectPaths::new(path);
+        layout.ensure_layout().map_err(|e| {
+            persistence::io_to_core_error(e, &layout.meta_dir(), "create directory")
+        })?;
+        let meta_dir = layout.meta_dir();
 
         // 创建项目
         let project_path = ProjectPath::local(path);
@@ -188,11 +188,11 @@ impl ProjectStore {
             return Ok(config.clone());
         }
 
-        let config_path = self.info.path.local_path().map(|p| {
-            p.join(RS_META_DIR_NAME)
-                .join("config")
-                .join("settings.json")
-        });
+        let config_path = self
+            .info
+            .path
+            .local_path()
+            .map(|p| ProjectPaths::new(p).settings());
 
         let config = if let Some(path) = config_path {
             if path.exists() {
@@ -236,11 +236,7 @@ impl ProjectStore {
             .info
             .path
             .local_path()
-            .map(|p| {
-                p.join(RS_META_DIR_NAME)
-                    .join("config")
-                    .join("settings.json")
-            })
+            .map(|p| ProjectPaths::new(p).settings())
             .ok_or_else(|| {
                 persistence::persistence_to_core_error("config", "save", "Invalid project path")
             })?;
@@ -269,7 +265,7 @@ impl ProjectStore {
             .info
             .path
             .local_path()
-            .map(|p| p.join(RS_META_DIR_NAME).join(PROJECT_JSON_NAME))
+            .map(|p| ProjectPaths::new(p).project_json())
             .ok_or_else(|| {
                 persistence::persistence_to_core_error("project", "save", "Invalid project path")
             })?;
@@ -384,7 +380,7 @@ impl ProjectStore {
         self.info
             .path
             .local_path()
-            .map(|p| p.join(RS_META_DIR_NAME))
+            .map(|p| ProjectPaths::new(p).meta_dir())
             .ok_or_else(|| {
                 persistence::persistence_to_core_error(
                     "project",
@@ -396,108 +392,17 @@ impl ProjectStore {
 
     /// 获取项目数据库路径
     pub fn project_db_path(&self) -> Result<std::path::PathBuf, CoreError> {
-        self.meta_dir().map(|p| p.join(PROJECT_DB_NAME))
-    }
-
-    /// 获取连接元数据目录路径
-    pub fn project_metadata_dir(&self) -> Result<std::path::PathBuf, CoreError> {
-        self.meta_dir().map(|p| p.join(PROJECT_METADATA_DIR_NAME))
-    }
-
-    /// 获取指定连接的元数据数据库路径
-    pub fn connection_metadata_path(
-        &self,
-        connection_id: &str,
-    ) -> Result<std::path::PathBuf, CoreError> {
-        self.project_metadata_dir()
-            .map(|p| p.join(format!("{}.db", connection_id)))
-    }
-
-    /// 创建连接元数据数据库
-    pub fn create_connection_metadata(&self, connection_id: &str) -> Result<(), CoreError> {
-        let db_path = self.connection_metadata_path(connection_id)?;
-
-        // 确保父目录存在
-        if let Some(parent) = db_path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| persistence::io_to_core_error(e, parent, "create directory"))?;
-        }
-
-        // 创建连接元数据表
-        let conn = rusqlite::Connection::open(&db_path).map_err(|e| {
-            persistence::persistence_to_core_error("connection_metadata", "open", &e.to_string())
-        })?;
-
-        // 创建表结构
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS tables (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                schema TEXT,
-                comment TEXT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            );
-
-            CREATE TABLE IF NOT EXISTS columns (
-                id TEXT PRIMARY KEY,
-                table_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                data_type TEXT NOT NULL,
-                is_nullable BOOLEAN DEFAULT 1,
-                is_primary_key BOOLEAN DEFAULT 0,
-                comment TEXT,
-                ordinal_position INTEGER,
-                FOREIGN KEY (table_id) REFERENCES tables(id)
-            );
-
-            CREATE TABLE IF NOT EXISTS indexes (
-                id TEXT PRIMARY KEY,
-                table_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                columns TEXT,
-                is_unique BOOLEAN DEFAULT 0,
-                FOREIGN KEY (table_id) REFERENCES tables(id)
-            );
-
-            CREATE TABLE IF NOT EXISTS views (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                definition TEXT,
-                comment TEXT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            );
-
-            CREATE TABLE IF NOT EXISTS functions (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                return_type TEXT,
-                definition TEXT,
-                comment TEXT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            );",
-        )
-        .map_err(|e| {
-            persistence::persistence_to_core_error(
-                "connection_metadata",
-                "init_tables",
-                &e.to_string(),
-            )
-        })?;
-
-        Ok(())
-    }
-
-    /// 删除连接元数据数据库
-    pub fn delete_connection_metadata(&self, connection_id: &str) -> Result<(), CoreError> {
-        let db_path = self.connection_metadata_path(connection_id)?;
-
-        if db_path.exists() {
-            fs::remove_file(&db_path).map_err(|e| {
-                persistence::io_to_core_error(e, &db_path, "delete connection metadata")
-            })?;
-        }
-
-        Ok(())
+        self.info
+            .path
+            .local_path()
+            .map(|p| ProjectPaths::new(p).project_db())
+            .ok_or_else(|| {
+                persistence::persistence_to_core_error(
+                    "project",
+                    "project_db_path",
+                    "Invalid project path",
+                )
+            })
     }
 
     // to_project / load_connections / load_queries 已于 2026-10-01 移除（v1 遗留 stub，
@@ -602,26 +507,27 @@ mod tests {
 
     #[test]
     fn test_project_store_create() -> Result<(), CoreError> {
-        let project_path = test_temp_dir("create").join("test-project");
+        // 每次用唯一目录：上一轮的 duckdb 文件可能仍被映射，删不掉会污染断言
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let project_path = test_temp_dir("create").join(format!("test-project-{stamp}"));
 
         let store = ProjectStore::create("Test Project", &project_path).expect("创建项目失败");
 
         assert_eq!(store.info().name, "Test Project");
-        assert!(project_path.join(RS_META_DIR_NAME).exists());
-        assert!(
-            project_path
-                .join(RS_META_DIR_NAME)
-                .join(PROJECT_METADATA_DIR_NAME)
-                .exists()
-        );
-        assert!(
-            project_path
-                .join(RS_META_DIR_NAME)
-                .join(ANALYTICS_DB_NAME)
-                .exists()
-        );
-        assert!(project_path.join(RS_META_DIR_NAME).join("config").exists());
-        assert!(project_path.join(RS_META_DIR_NAME).join("queries").exists());
+        let layout = ProjectPaths::new(&project_path);
+        assert!(layout.meta_dir().exists());
+        // 新布局：缓存目录与全局同构（`metadata/conn`），旧 `project_metadata/` 不再创建
+        assert!(layout.metadata_conn_dir().exists());
+        assert!(layout.analytics_db().exists());
+        assert!(layout.config_dir().exists());
+        assert!(layout.scratchpad_mock_dir().exists());
+        assert!(!layout.meta_dir().join("queries").exists());
+        assert!(!layout.meta_dir().join("project_metadata").exists());
+        // 内容目录不预建
+        assert!(!layout.resources_dir().exists());
         Ok(())
     }
 
@@ -702,42 +608,19 @@ mod tests {
         Ok(())
     }
 
-    /// 项目级物理隔离：项目 A/B 的连接元数据互不可见
+    /// 项目级物理隔离：项目 A/B 的元数据缓存域互不可见
     #[test]
     fn test_project_level_isolation() -> Result<(), CoreError> {
         let base = test_temp_dir("isolation");
         let proj_a = ProjectStore::create("项目A", &base.join("proj-a"))?;
         let proj_b = ProjectStore::create("项目B", &base.join("proj-b"))?;
 
-        proj_a.create_connection_metadata("conn-supplier-a")?;
-        proj_b.create_connection_metadata("conn-inventory-b")?;
-
-        let list = |dir: &std::path::Path| -> std::io::Result<Vec<String>> {
-            Ok(std::fs::read_dir(dir)?
-                .filter_map(|e| e.ok())
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect())
-        };
-
-        let a_files = list(&proj_a.project_metadata_dir()?)?;
-        assert!(
-            a_files.iter().any(|f| f.contains("conn-supplier-a")),
-            "项目A 应有自己的连接元数据"
-        );
-        assert!(
-            !a_files.iter().any(|f| f.contains("conn-inventory-b")),
-            "项目A 不应看到项目B 的连接元数据（物理隔离）"
-        );
-
-        let b_files = list(&proj_b.project_metadata_dir()?)?;
-        assert!(
-            b_files.iter().any(|f| f.contains("conn-inventory-b")),
-            "项目B 应有自己的连接元数据"
-        );
-        assert!(
-            !b_files.iter().any(|f| f.contains("conn-supplier-a")),
-            "项目B 不应看到项目A 的连接元数据（物理隔离）"
-        );
+        let dir_a = ProjectPaths::new(base.join("proj-a")).metadata_conn_dir();
+        let dir_b = ProjectPaths::new(base.join("proj-b")).metadata_conn_dir();
+        assert_ne!(dir_a, dir_b, "两个项目的缓存域必须是不同目录");
+        assert!(dir_a.is_dir() && dir_b.is_dir());
+        assert_eq!(proj_a.info().name, "项目A");
+        assert_eq!(proj_b.info().name, "项目B");
         Ok(())
     }
 

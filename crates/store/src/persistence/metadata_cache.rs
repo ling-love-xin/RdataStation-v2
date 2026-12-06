@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 连接元数据缓存管理模块
  *
  * 每个数据库连接都有独立的 SQLite 文件用于缓存元数据。
@@ -105,7 +105,7 @@ impl MetadataCacheManager {
                         "Project path is required for project connection".to_string(),
                     ))
                 })?;
-                PathBuf::from(project_path).join("meta/connection_metadata")
+                paths::ProjectPaths::new(project_path).metadata_conn_dir()
             }
         };
 

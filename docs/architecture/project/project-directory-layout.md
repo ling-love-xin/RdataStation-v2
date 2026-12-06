@@ -331,3 +331,28 @@ data/示例项目/
 **验证**：`cargo check -p rds-paths -p rds-scratchpad -p rds-project -p rds-app -p rds-workbench -j 2` 全通过（0 warning）；`cargo test -p rds-paths --lib` 12 passed、`cargo test -p rds-scratchpad --lib` 60 passed。
 
 **未做（留给后续刀次）**：`data/samples/` 整目录（等刀 D 生成新示例项目后再删）；`storage/public` 之外的 `Versioned<T>` 与 `project.db.project_info`（刀 C）；`{项目}/meta/connection_metadata` 已删但缓存载入仍指向旧路径（刀 B）。
+
+### 2026-12-07｜刀 A 已落地：`ProjectPaths` 成为唯一路径入口
+
+**新增**
+
+- `crates/paths/src/project.rs`：`ProjectPaths`（`meta_dir` / `project_db` / `project_json` / `analytics_db` / `config_dir` / `settings` / `metadata_dir` / `metadata_conn_dir` / `metadata_index` / `doc_meta_dir` / `cas_dir` / `secrets_dir` / `trash_dir` / `lock_file` / `scratchpad_dir` / `scratchpad_mock_dir` / `resources_dir` / `data_dir`）与全部目录名常量；`ensure_layout()` 只建 `.RSmeta` 骨架 + `scratchpad/mock`，**不**预建 `resources/`、`data/`。
+- `paths::ProjectPaths` 在 crate 根重导出（`paths::ProjectPaths`）。
+
+**改（删重复实现）**
+
+| 位置 | 改动 |
+|---|---|
+| `crates/project/src/store.rs` | `create()` 走 `ensure_layout()`；删 `PROJECT_METADATA_DIR_NAME` 与 `project_metadata_dir` / `connection_metadata_path` / `create_connection_metadata` / `delete_connection_metadata`（第二套"每连接一个 .db"实现，仅测试在用）；配置 / `project.json` / `project.db` 路径改由 `ProjectPaths` 推导 |
+| `crates/project/src/lock.rs` | 删本地 `META_DIR=".RSmeta"` 副本，改 `paths::project::{META_DIR_NAME, LOCK_FILE}` |
+| `crates/project/src/service.rs` | `ensure_project_meta` / `delete_disk` 走 `ProjectPaths` |
+| `crates/scratchpad/src/store.rs` | `META_DIR_NAME` / `META_SUBDIR` / `MODULE_DIR_NAME` / `CONFIG_FILE` 全部指向 `paths::project::*`；`scratchpad_dir` 由 `ProjectPaths` 推导（仍在项目根，用户可见） |
+| `crates/store/src/persistence/metadata_cache.rs` | 缓存目录：全局 `data/system/metadata/conn`、项目 `.RSmeta/metadata/conn`（删 `global_metadata/` 与 `meta/connection_metadata/`） |
+| `crates/app/src/editor_ports/{meta,session}.rs` | 删 `MODULE_DIR=".RSmeta"` / `LOCAL_DIR` 本地常量；`doc-meta` 走 `ProjectPaths::doc_meta_dir()`，项目外落 `data/system/doc-meta`；`project.json` 走 `ProjectPaths::project_json()` |
+| `crates/engine/src/analysis/persistent.rs` | `analytics.duckdb` 走 `ProjectPaths::analytics_db()` |
+| `crates/connection_dialog/src/services/connection_service/{network,runtime}.rs` | 4 处 `pp/.RSmeta/project.db` 改 `ProjectPaths::project_db()` |
+| `crates/connection_dialog/src/services/workspace_loader.rs` | `is_project_root` 改判 `ProjectPaths::meta_dir().is_dir()`（删大小写扫描） |
+
+**验证**：`cargo check --workspace -j 2` 通过（0 error / 0 warning）；`cargo test -p rds-paths --lib` 14 passed、`cargo test -p rds-project --lib` 70 passed、`cargo test -p rds-scratchpad --lib` 60 passed。
+
+**顺手修掉的**：`crates/app/src/editor_ports/exec.rs` 未使用的 `Ordering` 导入；`test_project_store_create` 改为唯一临时目录（Windows 上旧 duckdb 文件被映射导致删不掉、断言误判）。

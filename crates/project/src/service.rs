@@ -1,4 +1,4 @@
-//! 项目服务（M1）：项目增删改查与生命周期编排。
+﻿//! 项目服务（M1）：项目增删改查与生命周期编排。
 //!
 //! 统一收口「项目名册」（全局系统库 `project_info`）与「项目本体」（`.RSmeta`），
 //! 供项目管理 UI（选择器 / 新建对话框 / 设置视图）调用。语义见
@@ -853,7 +853,7 @@ pub struct ProjectVersionRow {
 
 /// 确保项目元数据库存在且迁移到最新（项目版本表可能需要补齐）。
 fn ensure_project_meta(root: &Path) -> Result<std::path::PathBuf, String> {
-    let db_path = root.join(RS_META_DIR_NAME).join("project.db");
+    let db_path = paths::ProjectPaths::new(root).project_db();
     if !db_path.exists() {
         return Err(format!("项目元数据库不存在: {}", db_path.display()));
     }

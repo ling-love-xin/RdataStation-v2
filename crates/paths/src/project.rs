@@ -1,0 +1,253 @@
+﻿//! 项目目录布局的**唯一解析点**（设计见
+//! `docs/architecture/project/project-directory-layout.md`）。
+//!
+//! 项目是产品的最小单位：没有项目就没有工作区。一个项目目录长这样：
+//!
+//! ```text
+//! <项目根>/
+//! ├── .RSmeta/                  # 项目私有元数据（点号开头：资源管理器里默认隐藏）
+//! │   ├── project.json          # 名册 project_info 的镜像（id/name/display_name/description）
+//! │   ├── project.db            # 项目库：连接、设置、历史等项目内资产
+//! │   ├── analytics.duckdb     # 分析库（分析归档「表」档的本体）
+//! │   ├── config/settings.json # 项目设置
+//! │   ├── metadata/            # L2 元数据缓存（与全局同构）
+//! │   │   ├── index.sqlite     # 本域缓存索引
+//! │   │   └── conn/<fp>.sqlite # 一源库一份缓存
+//! │   ├── doc-meta/            # 文档元数据（编辑器侧车）
+//! │   ├── cas/                 # 分析归档「文件」档的内容寻址存储
+//! │   ├── secrets/             # 项目级凭据
+//! │   ├── trash/               # 项目内软删除
+//! │   └── project.lock         # 单实例锁
+//! ├── scratchpad/              # 草稿箱（用户可见草稿；新建时只建 `mock/`）
+//! ├── resources/               # 分析归档「文件」档的原始文件
+//! └── data/                    # 项目自有数据文件（示例项目才有，普通项目按需创建）
+//! ```
+//!
+//! **为什么放在 `rds-paths`**：`store` / `database` / `engine` 都要拼这些路径，而它们
+//! 都不能依赖 `rds-project`（会成环）。本 crate 在依赖图最底层，是唯一没有环的落点。
+//!
+//! **调用契约**：除本文件外，任何 crate 都不要再手写 `".RSmeta"` / `"project.db"` /
+//! `"metadata"` 这类字面量——换一个名字要改 N 处，且必漏。
+
+use std::path::{Path, PathBuf};
+
+/// 项目元数据目录名（点号开头：随项目走、默认隐藏、且不会被误当资产目录）。
+pub const META_DIR_NAME: &str = ".RSmeta";
+
+/// 项目库文件名。
+pub const PROJECT_DB_FILE: &str = "project.db";
+/// 项目配置快照文件名。
+pub const PROJECT_JSON_FILE: &str = "project.json";
+/// 项目分析库文件名。
+pub const ANALYTICS_DB_FILE: &str = "analytics.duckdb";
+/// 项目设置子目录名。
+pub const CONFIG_DIR_NAME: &str = "config";
+/// 项目设置文件名。
+pub const SETTINGS_FILE: &str = "settings.json";
+/// 项目元数据缓存目录名（与全局 `<RDS_HOME>/data/system/metadata` 同构）。
+pub const METADATA_DIR_NAME: &str = "metadata";
+/// 元数据缓存载荷子目录名（一个源库一份 `<fp>.sqlite`）。
+pub const METADATA_CONN_DIR_NAME: &str = "conn";
+/// 元数据缓存索引文件名。
+pub const METADATA_INDEX_FILE: &str = "index.sqlite";
+/// 文档元数据目录名。
+pub const DOC_META_DIR_NAME: &str = "doc-meta";
+/// 草稿箱目录名。
+pub const SCRATCHPAD_DIR_NAME: &str = "scratchpad";
+/// 草稿箱演示数据目录名（新建项目只建这一个子目录）。
+pub const SCRATCHPAD_MOCK_DIR_NAME: &str = "mock";
+/// 草稿箱配置文件（位于 `.RSmeta/scratchpad/` 内）。
+pub const SCRATCHPAD_CONFIG_FILE: &str = "config.json";
+/// 分析归档「文件」档的内容寻址存储目录名。
+pub const CAS_DIR_NAME: &str = "cas";
+/// 项目级凭据目录名。
+pub const SECRETS_DIR_NAME: &str = "secrets";
+/// 项目内软删除目录名。
+pub const TRASH_DIR_NAME: &str = "trash";
+/// 单实例锁文件名。
+pub const LOCK_FILE: &str = "project.lock";
+/// 用户可见资产目录名（分析归档「文件」档本体）。
+pub const RESOURCES_DIR_NAME: &str = "resources";
+/// 项目数据目录名（示例项目默认带一份，普通项目按需创建）。
+pub const DATA_DIR_NAME: &str = "data";
+
+/// 一个项目的全部目录/文件位置。构造后不可变，所有方法都是纯拼接。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectPaths {
+    root: PathBuf,
+}
+
+impl ProjectPaths {
+    /// 以项目根目录构造（不校验存在性：创建流程需要先拿路径再建目录）。
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    /// 项目根目录（用户在文件管理器里看到的那个目录）。
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    // ---------- 项目私有元数据：`.RSmeta/` ----------
+
+    /// `.RSmeta/`：项目私有元数据的根。
+    pub fn meta_dir(&self) -> PathBuf {
+        self.root.join(META_DIR_NAME)
+    }
+
+    /// `.RSmeta/project.db`：项目库（连接 / 设置 / 历史等项目内资产）。
+    pub fn project_db(&self) -> PathBuf {
+        self.meta_dir().join(PROJECT_DB_FILE)
+    }
+
+    /// `.RSmeta/project.json`：名册 `project_info` 的项目侧镜像。
+    pub fn project_json(&self) -> PathBuf {
+        self.meta_dir().join(PROJECT_JSON_FILE)
+    }
+
+    /// `.RSmeta/analytics.duckdb`：项目分析库。
+    pub fn analytics_db(&self) -> PathBuf {
+        self.meta_dir().join(ANALYTICS_DB_FILE)
+    }
+
+    /// `.RSmeta/config/`：项目设置目录。
+    pub fn config_dir(&self) -> PathBuf {
+        self.meta_dir().join(CONFIG_DIR_NAME)
+    }
+
+    /// `.RSmeta/config/settings.json`：项目设置文件。
+    pub fn settings(&self) -> PathBuf {
+        self.config_dir().join(SETTINGS_FILE)
+    }
+
+    /// `.RSmeta/metadata/`：项目域 L2 元数据缓存根（与全局 `data/system/metadata` 同构）。
+    pub fn metadata_dir(&self) -> PathBuf {
+        self.meta_dir().join(METADATA_DIR_NAME)
+    }
+
+    /// `.RSmeta/metadata/conn/`：一个源库一份 `<fp>.sqlite`。
+    pub fn metadata_conn_dir(&self) -> PathBuf {
+        self.metadata_dir().join(METADATA_CONN_DIR_NAME)
+    }
+
+    /// `.RSmeta/metadata/index.sqlite`：项目域缓存索引。
+    pub fn metadata_index(&self) -> PathBuf {
+        self.metadata_dir().join(METADATA_INDEX_FILE)
+    }
+
+    /// `.RSmeta/doc-meta/`：文档元数据（编辑器侧车）。
+    pub fn doc_meta_dir(&self) -> PathBuf {
+        self.meta_dir().join(DOC_META_DIR_NAME)
+    }
+
+    /// `scratchpad/`：草稿箱仓储根。
+    ///
+    /// **为什么在项目根而不是 `.RSmeta` 下**：草稿是用户内容（SQL / 数据文件），
+    /// 需要能被用户直接看到、复制、备份；`.RSmeta` 是机器私有区，用户不该进去翻。
+    pub fn scratchpad_dir(&self) -> PathBuf {
+        self.root.join(SCRATCHPAD_DIR_NAME)
+    }
+
+    /// `scratchpad/mock/`：草稿箱演示数据（新建项目唯一预建的草稿子目录）。
+    pub fn scratchpad_mock_dir(&self) -> PathBuf {
+        self.scratchpad_dir().join(SCRATCHPAD_MOCK_DIR_NAME)
+    }
+
+    /// `.RSmeta/cas/`：分析归档「文件」档的内容寻址存储。
+    pub fn cas_dir(&self) -> PathBuf {
+        self.meta_dir().join(CAS_DIR_NAME)
+    }
+
+    /// `.RSmeta/secrets/`：项目级凭据。
+    pub fn secrets_dir(&self) -> PathBuf {
+        self.meta_dir().join(SECRETS_DIR_NAME)
+    }
+
+    /// `.RSmeta/trash/`：项目内软删除。
+    pub fn trash_dir(&self) -> PathBuf {
+        self.meta_dir().join(TRASH_DIR_NAME)
+    }
+
+    /// `.RSmeta/project.lock`：单实例锁文件。
+    pub fn lock_file(&self) -> PathBuf {
+        self.meta_dir().join(LOCK_FILE)
+    }
+
+    // ---------- 用户可见目录 ----------
+
+    /// `resources/`：分析归档「文件」档的原始文件。
+    pub fn resources_dir(&self) -> PathBuf {
+        self.root.join(RESOURCES_DIR_NAME)
+    }
+
+    /// `data/`：项目自有数据文件。
+    pub fn data_dir(&self) -> PathBuf {
+        self.root.join(DATA_DIR_NAME)
+    }
+
+    /// 建出**新建项目应当存在**的目录（幂等）。
+    ///
+    /// 只建 `.RSmeta` 骨架：`resources/` / `data/` 属于内容目录，由首次写入方按需创建
+    /// （示例项目的这两份由示例包直接带进来，普通项目不该空着）。
+    pub fn ensure_layout(&self) -> std::io::Result<()> {
+        for dir in [
+            self.meta_dir(),
+            self.config_dir(),
+            self.metadata_conn_dir(),
+            self.doc_meta_dir(),
+            self.cas_dir(),
+            self.secrets_dir(),
+            self.trash_dir(),
+            self.scratchpad_mock_dir(),
+        ] {
+            std::fs::create_dir_all(&dir)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_is_anchored_at_project_root() {
+        let p = ProjectPaths::new("D:/p/A1");
+        assert_eq!(p.meta_dir(), Path::new("D:/p/A1/.RSmeta"));
+        assert_eq!(p.project_db(), Path::new("D:/p/A1/.RSmeta/project.db"));
+        assert_eq!(
+            p.metadata_conn_dir(),
+            Path::new("D:/p/A1/.RSmeta/metadata/conn")
+        );
+        assert_eq!(
+            p.metadata_index(),
+            Path::new("D:/p/A1/.RSmeta/metadata/index.sqlite")
+        );
+        assert_eq!(p.scratchpad_dir(), Path::new("D:/p/A1/scratchpad"));
+        assert_eq!(
+            p.scratchpad_mock_dir(),
+            Path::new("D:/p/A1/scratchpad/mock")
+        );
+        assert_eq!(p.resources_dir(), Path::new("D:/p/A1/resources"));
+    }
+
+    #[test]
+    fn ensure_layout_creates_skeleton_only() {
+        let root = std::env::temp_dir().join(format!("rds-paths-proj-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let p = ProjectPaths::new(&root);
+        p.ensure_layout().expect("建目录");
+
+        assert!(p.meta_dir().is_dir());
+        assert!(p.metadata_conn_dir().is_dir());
+        assert!(p.scratchpad_mock_dir().is_dir());
+        // 内容目录不预建
+        assert!(!p.resources_dir().exists());
+        assert!(!p.data_dir().exists());
+        // 已删除的旧目录不再出现
+        assert!(!p.meta_dir().join("queries").exists());
+        assert!(!p.meta_dir().join("project_metadata").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

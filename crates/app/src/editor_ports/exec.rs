@@ -1,4 +1,4 @@
-// 责任: 执行通道的生产装配——一条专用 runtime 当 `Spawner`，把 `ConnectionExecutor`（接 `SqlGateway`）、
+﻿// 责任: 执行通道的生产装配——一条专用 runtime 当 `Spawner`，把 `ConnectionExecutor`（接 `SqlGateway`）、
 //       `ProcessBackend` 与 `KernelBackend`（刀 D-1，内核会话按内核常驻）注册进 `ExecRuntime`；
 //       runtime 由本结构持有，保证 `Spawner` 的句柄不死。
 //
@@ -15,7 +15,7 @@
 // `SettingsService::env_timeout_ms`）。装配层只把值塞进一个共享单元，设置变更时由安装层
 // 改写单元；后端每次开跑现读，做到"改后下一次执行即用"。
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use editor_model::channel::ExecChannel;
