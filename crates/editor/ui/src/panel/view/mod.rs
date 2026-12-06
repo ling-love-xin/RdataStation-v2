@@ -1025,13 +1025,8 @@ impl EditorView {
 
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // 谓词输入现算（§19.2）：选区在内核里变，本层收不到它的变更事件（`BodyEvent` 只有
-        // `Changed` / `GutterMarkerClick`），而工具栏每帧都会重建命令表——就在这一刻把
-        // "有没有选区"同步进面板。`run.execute-selection` / `editor.execute-selection` 的
-        // 置灰从此有真值，不再恒读 `EditorPanel` 里那个永远为 `false` 的初值。
-        // 判据只用内核的 `selected_range`（O(1)），不扫文本、不碰样式。
-        let has_selection = self.body.read(cx).selection_offsets(cx).is_some();
-        self.panel.set_has_selection(has_selection);
+        // §19.2 谓词输入：`BodyEvent` 没有"选区变了"这一条，而工具栏每帧重建命令表，就在这一刻现算同步
+        self.panel.set_has_selection(self.body.read(cx).selection_offsets(cx).is_some());
         let model = self.toolbar(cx);
         let cluster = self.right_cluster();
         let status = self.status(cx);
@@ -1049,7 +1044,6 @@ impl Render for EditorView {
         let bar = self.status_bar_parts(&status, theme, entity.clone(), cx);
 
         // 正文外壳：分析模式下正文外面套一个单元卡（"单元 1" + 当前语言档名）。
-        //
         // 形态切换只改外壳，不动文本：全文就是**一个**单元（共识 §7.1：不另存为、不拆多单元、
         // 解析/序列化留给 #16，`.rdsnote` 此刻仍是文本）。通用 / SQL 仍是裸正文。
         let content = if self.mode() == Mode::Analysis {

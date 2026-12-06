@@ -175,3 +175,36 @@ fn a_pushed_lock_snapshot_keeps_the_user_lock_and_still_announces_the_stronger_c
         assert!(!right.contains("只读"), "状态栏仍然不重复只读事实：{right}");
     });
 }
+
+/// 谓词输入位（§19.2）：`has_selection` 由正文选区**每帧现算**，必须跟着内核走。
+///
+/// 这条以前没有生产者（`EditorPanel::set_has_selection` 在 crates 里没有任何调用点）：
+/// `run.execute-selection` / `editor.execute-selection` 的置灰恒读初值 `false`，谓词等于没写。
+/// 现在由 `render` 每帧把内核 `selected_range` 的结论同步进面板——断言点放在"出帧之后"。
+#[gpui_kit::test]
+fn has_selection_predicate_follows_the_kernel_selection(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(bound_panel(None), &SQL_PROFILE, "select 1;", window, cx)
+    });
+    draw(cx);
+    cx.update(|_window, cx| {
+        assert!(
+            !view.read(cx).panel().has_selection(),
+            "只有光标（空选区）时谓词为假"
+        );
+    });
+
+    cx.update(|_window, cx| {
+        let body = view.read(cx).body().clone();
+        body.update(cx, |body, body_cx| body.select_range(0, 6, body_cx));
+    });
+    draw(cx);
+    cx.update(|_window, cx| {
+        assert!(
+            view.read(cx).panel().has_selection(),
+            "选了 `select` 之后谓词要为真（否则两条 execute-selection 永远置灰）"
+        );
+    });
+}
+
