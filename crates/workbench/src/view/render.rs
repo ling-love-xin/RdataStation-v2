@@ -84,21 +84,25 @@ impl Render for WorkbenchView {
         // 三模式权威同步点：Shared 状态 → Dock。
         self.apply_left_mode(window, cx);
         self.apply_right_mode(window, cx);
-        // 布局锁定同步：Settings 状态 → Shared 状态 → Dock。
-        // 从设置页面读取布局锁定状态，然后同步到 Shared 结构体。
-        // 暂时注释掉，看看是否能解决分割线不能拖动的问题。
-        // let settings_locked = settings::SettingsService::layout_locked(cx);
-        // let shared_locked = self.shared.layout_locked.get();
-        // if settings_locked != shared_locked {
-        //     eprintln!("[DEBUG] 布局锁定同步：Settings.locked = {}, Shared.locked = {}, 正在同步", settings_locked, shared_locked);
-        //     self.shared.layout_locked.set(settings_locked);
-        // }
-        // if let Some(area) = self.area.clone() {
-        //     let locked = self.shared.layout_locked.get();
-        //     area.update(cx, |area, cx| {
-        //         area.set_locked(locked, window, cx);
-        //     });
-        // }
+        // 布局锁定同步：Settings → Shared → Dock（三处口径一致）。
+        // 历史：这段曾整块注释掉（注释说"看看是否能解决分割线不能拖动的问题"），
+        // 结果是状态栏锁按钮和设置页「锁定布局」都只改图标/存档，Dock 从没被锁过。
+        // 事实上 `DockArea::set_locked` 同值直接早退、且文档写明"Resizing stays
+        // available"——它压根不拦分割线拖动，注释掉它不是解药。这里按"值真变了才落"
+        // 重新接上：启动由 `init_workspace` 种 `Shared`，设置页改动下一帧经此同步。
+        let settings_locked = settings::SettingsService::layout_locked(cx);
+        if self.shared.layout_locked.get() != settings_locked {
+            self.shared.layout_locked.set(settings_locked);
+        }
+        if self.applied_layout_locked != Some(settings_locked) {
+            if let Some(area) = self.area.clone() {
+                area.update(cx, |area, cx| {
+                    area.set_locked(settings_locked, window, cx);
+                });
+                // 只有真落上了才记：`area` 尚未装配时保持 `None`，下次再试
+                self.applied_layout_locked = Some(settings_locked);
+            }
+        }
         // 侧边栏宽度同步：设置值 → Dock。
         // 只在设置页面的值发生变化时，才同步侧边栏宽度到 Dock，避免覆盖用户拖动分割线后的大小。
         //

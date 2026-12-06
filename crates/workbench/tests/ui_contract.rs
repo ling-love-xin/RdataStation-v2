@@ -1283,9 +1283,28 @@ fn quick_open_files_stay_within_size_budget() {
     }
 }
 
+/// 契约 16：布局锁定必须真的落到 `DockArea`，不能只改 Shared / 存档。
+///
+/// 2026-10 那次"分割线不能拖动"的排查把 render 里的同步整块注释掉了，
+/// 于是状态栏锁按钮与设置页「锁定布局」都变成只改图标和设置值——Dock 从没锁过。
+/// 而 `DockArea::set_locked` 自己同值早退、文档写明"Resizing stays available"，
+/// 根本不是拖不动的原因。这条契约守住那一行别再被注释回去。
+#[test]
+fn layout_lock_is_applied_to_the_dock_not_only_stored() {
+    let src = include_str!("../src/view/render.rs");
+    let applied = src.lines().any(|line| {
+        let code = line.trim_start();
+        !code.starts_with("//") && code.contains("set_locked(settings_locked")
+    });
+    assert!(
+        applied,
+        "render 里必须保留未注释的 `DockArea::set_locked(settings_locked, …)`：\
+         否则锁按钮与设置项都只改状态不落 Dock（2026-10 的旧病）"
+    );
+}
+
 /// 递归收集 `src/<rel>` 下的全部 `.rs` 文件（返回相对 `src/` 的路径，`/` 分隔）。
-fn scan_rs_sources(rel: &str) -> Vec<String> {
-    fn walk(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<String>) {
+fn scan_rs_sources(rel: &str) -> Vec<String> {    fn walk(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<String>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };

@@ -169,6 +169,12 @@ pub struct WorkbenchView {
     /// Dock 皮肤句柄（`init_workspace` 装配时持有；设置页「标签栏最大宽度 / 样式」
     /// 变更经 `on_settings_changed` 应用到这里，渲染读取点在 vendor `dock/tab_panel.rs`）。
     dock_skin: Option<Rc<DockSkin>>,
+    /// 已落到 `DockArea` 的布局锁定值（`None` = 还没落过）。
+    ///
+    /// 为什么不在 `Shared` 里再开一格：`Shared` 是宿主级共享状态的登记表
+    /// （`ui_contract` 有白名单），这一个是纯渲染簿记——只在 `render` 里读写，
+    /// 用来避免每帧调 `DockArea::set_locked`（同值虽然早退，但早退前的 `update` 仍是开销）。
+    applied_layout_locked: Option<bool>,
 }
 
 mod actions;

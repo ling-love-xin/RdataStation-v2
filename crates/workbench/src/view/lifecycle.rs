@@ -193,6 +193,7 @@ impl WorkbenchView {
             document_pump: None,
             catalog_pump: None,
             dock_skin: None,
+            applied_layout_locked: None,
         }
     }
 
