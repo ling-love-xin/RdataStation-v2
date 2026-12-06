@@ -1,4 +1,4 @@
-# 项目管理模块 · 接线矩阵
+﻿# 项目管理模块 · 接线矩阵
 
 > 状态：**2026-10-01 首版**（对照 `crates/project` 源码逐方法核实，`cargo check -p rds-project` 零告警）
 > **2026-11-22 复核**：行数按当前源码实测更新；补记本次三项新增的接线落点（`BUILD_TAG_KEY` 写盘、`location_hint` 行内校验、`last_create_location` 记忆——后两项的持久化在 `rds-settings`，不在本 crate）；复核“零调用”结论仍成立（`has_recent_available` 仍只被集成测试断言，`*_connection_metadata` 仍只被 store 自身与其单测调用）。同轮 clippy 清理后本 crate 告警 22 → 2（余 `OpenOutcome` 的 `large_enum_variant`、`dialog_footer_three` 的 8 参数，均为有意取舍，见 view-architecture §8）。
@@ -79,7 +79,7 @@
 | --- | --- | --- |
 | ~~`ProjectManager`（整个 struct）~~ | ✅ 已删 | 无生产调用方，v1 遗留；连同 `impl Default`、`lib.rs` re-export、`test_project_manager`（store 内）与集成测试 `manager_tracks_current_and_recent` 一并移除 |
 | ~~`to_project`~~ | ✅ 已删 | 无生产调用方 |
-| ~~`load_connections` / `load_queries`~~ | ✅ 已删 | 显式 stub（`SQL read not yet implemented`）；**`Project.connections` / `queries` 字段与 `ConnectionRef` / `QueryRef` 类型保留在 `models.rs` 作为 DuckLake 三期预留** |
+| ~~`load_connections` / `load_queries`~~ | ✅ 已删 | 显式 stub（`SQL read not yet implemented`）；`Project.connections` / `queries` 与 `ConnectionRef` / `QueryRef` 也已在刀 C 一并删除（从未有生产调用方） |
 | ~~`ProjectStore::connections` / `queries` 缓存字段~~ | ✅ 已删 | 仅被上述 stub 读取，一并移除 |
 
 **🟡 归属待定（未删，待三期一并决策）**
@@ -111,9 +111,9 @@
 | 类型 | 状态 | 说明 |
 | --- | --- | --- |
 | `ProjectPath::Remote` | 🟡 | DuckLake 远程预留（UI 已明示范围） |
-| `Versioned<T>` / `Version` / `VersionInfo` / `create_child` / `verify_checksum` | 🟡 | **未接入任何业务数据**；真实在用的是 `project_versions` 手动快照台账（见 service） |
-| `calculate_checksum` | 🟡 | 仅被未接线的 `Versioned<T>` 用；`DefaultHasher` 非加密，若真做内容级版本化须换 `sha2` |
-| `ConnectionRef` / `QueryRef` / `Project::connections` / `Project::queries` / `add_connection` / `add_query` | 🟡 | 模型存在，但 `load_connections` / `load_queries` 是 stub，**读侧空转** |
+| ~~`Versioned<T>` / `Version` / `VersionInfo` / `calculate_checksum`~~ | ✅ 已删（刀 C） | 从未接入业务数据；「版本」只剩 `project_versions` 手动快照台账（见 service） |
+
+| ~~`ConnectionRef` / `QueryRef` / `Project::connections` / `Project::queries`~~ | ✅ 已删（刀 C） | 读侧空转的预留模型，无生产调用方 |
 
 ### `ui.rs` + 子模块（✅ 全部已接线）
 
@@ -137,8 +137,9 @@
 2. **🟡 待三期一并决策**：`create_connection_metadata` / `connection_metadata_path` /
    `delete_connection_metadata`（`project_metadata/` 归属空洞）——与 DuckLake 一并定：project 提供、
    engine L2 缓存消费，或整体删除。
-3. **🟡 二选一**：版本化（`Versioned<T>` / checksum）——删除（维持「手动快照台账」）或真做内容级
-   版本化并把 `DefaultHasher` 换成 `sha2`（DuckLake 三期可一并定）。
+3. **✅ 已执行（2026-12-07，刀 C）**：版本化（`Versioned<T>` / `Version` / checksum）整体删除，
+   维持「手动快照台账」为唯一「版本」语义；`ProjectInfo` 同时去掉 `version_count` / `created_by` /
+   `status` / 时间戳，只留 `id / name / display_name / description / path`。
 
 ## 2026-11-23 第五刀：`ui.rs` 结构拆分
 

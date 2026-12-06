@@ -403,3 +403,32 @@ data/示例项目/
 | `crates/workbench/src/components/cache_dialog.rs` | 孤儿列表按域采集（全局 + 当前项目）、清理按域执行；"无法定位"分支随 `file_path` 非 Option 消失 |
 
 **验证**：`cargo check --workspace -j 2` 通过（0 error / 0 warning）；`cargo test -p rds-store --lib` 210 passed / 2 ignored。
+
+### 2026-12-07｜刀 C 已落地：`project.json` schema 2，删除镜像表与版本概念
+
+**`project.json`（新类型 `models::ProjectFile`）**
+
+- 只写四项 + 结构版本：`{"schema":2,"id","name","display_name","description"}`；
+- `#[serde(deny_unknown_fields)]`：旧文件里的 `path` / `status` / `version_count` 直接反序列化失败，
+  不静默忽略、不写回"看似正常"的新文件（旧布局一律删除重建）；
+- `schema != 2` → 中文明确报错：「旧布局不做迁移，请删除旧项目后重建」；
+- `ProjectInfo` 收敛为 `{id, name, display_name, description, path}`：`version_count`、`created_by`、
+  `status`、`created_at` / `updated_at` / `last_opened_at` 全部移出（它们是名册事实，项目文件不存）。
+
+**名册补 `display_name`**
+
+| 位置 | 改动 |
+|---|---|
+| `store/migrations/global/046_add_project_display_name.sql` | `ALTER TABLE project_info ADD COLUMN display_name TEXT` |
+| `global_db.rs` | 7 条 `project_info` SELECT 追加 `display_name`（索引 10，空串归一为 `None`）；`ProjectInfoRecord` 加字段；新增 `set_project_display_name(id, Option<&str>)` |
+
+**删除（不迁移）**
+
+| 位置 | 改动 |
+|---|---|
+| `project_meta/042_drop_project_mirror.sql` | `DROP TABLE IF EXISTS project`（项目库不再有项目自身镜像表） |
+| `project/src/store.rs` | 删 `sync_project_info_to_db` / `load_project_info_from_db`；`load()` 只认 `.RSmeta/project.json`，缺文件即报错（`project.db` 不再兜底） |
+| `project/src/models.rs` | 删 `Version` / `Versioned<T>` / `VersionInfo` / `calculate_checksum` / `ConnectionRef` / `QueryRef` / `Project::{connections, queries, add_connection, add_query, touch}` |
+| `project/src/service.rs` | 删 `status_key`；打开时不再为"最后打开时间"改写项目文件（名册 `open_project_by_path` 负责）；`relocate` 只改名册、保留原 `status`；`set_archived` 从名册回填 `name` / `description`（原实现会把备注冲成空串） |
+
+**验证**：`cargo check --workspace -j 2` 通过（0 error / 0 warning）；`cargo test -p rds-project --lib` 72 passed、`-p rds-store --lib` 210 passed / 2 ignored、`-p rds-engine --lib` 429 passed。`test_dual_layer_assembled` 断言反转为「`project` 表必须不存在、`connections` 表必须在」。

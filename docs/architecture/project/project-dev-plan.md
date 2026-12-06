@@ -107,8 +107,8 @@
 | 项 | 内容 | 落点 |
 | --- | --- | --- |
 | **P0.3 兑现** | `service.rs` 去重复 `Runtime::new`（multi-thread，每次建销工作线程池，比 engine `acquire_sync` 的 current-thread 短命 runtime 重一个数量级）→ **进程级 current-thread `OnceLock<Runtime>`，一次建、终身用**；`runtime()` 返回 `&'static Handle`，并仿 engine `acquire_sync` 加「已在 runtime 上下文则返回错误」护栏防嵌套 panic；`cargo check -p rds-project` 零告警 | `crates/project/src/service.rs` |
-| 双真相源权威 | 钉死「**`project.json` 是权威、`project.db` 的 project 表是镜像**」：写入口收敛到 `save_info`，读优先 JSON（镜像只在 JSON 缺失时兜底） | `store.rs` `save_info` / `load` 文档注释 |
-| 版本化定位 | `Versioned<T>` / `Version` / checksum 标注为「**未接入业务数据，DuckLake 预留**」；实际在用 `project_versions` 表的手动快照台账；`DefaultHasher` 标注非加密风险，若真做内容级版本化须换 `sha2` | `models.rs` |
+| project.json 唯一 | `project.json`（schema 2，只含 `id/name/display_name/description`）是项目身份的唯一落盘形态；`project.db` 的 `project` 镜像表已删（刀 C），`load` 缺 JSON 直接报错 | `store.rs` `save_info` / `load` |
+| 版本化定位 | `Versioned<T>` / `Version` / checksum 已删除（刀 C）；「版本」只剩 `project_versions` 手动快照台账 | `models.rs` |
 | 文档同步 | 原型 §11 落点映射对齐 dev-plan §6（A3 迁移后不再指向 workbench 的 project_ui / project_service） | `project-prototype-design.md` |
 | 接线矩阵 | 新增本模块接线矩阵，逐方法标 已接线 / 预留 / 待删（`ProjectManager`、`to_project`、三个 `connection_metadata` 方法确认无生产调用方） | 新建 `project-wiring-matrix.md` |
 

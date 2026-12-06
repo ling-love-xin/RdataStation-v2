@@ -14,7 +14,7 @@ use engine::migration::{MigrationManager, MigrationType};
 use engine::persistence::global_db::{GlobalDatabaseManager, ProjectInfoRecord};
 
 use crate::store::check_project_missing_drivers;
-use crate::{AcquireOutcome, LockInfo, ProjectLock, ProjectStatus, ProjectStore};
+use crate::{AcquireOutcome, LockInfo, ProjectLock, ProjectStore};
 
 /// 项目根下的内部元数据目录（统一来源：`store::RS_META_DIR_NAME`）。
 pub use crate::store::RS_META_DIR_NAME;
@@ -600,15 +600,9 @@ fn load_and_register(
     lock: Option<ProjectLock>,
     read_only: bool,
 ) -> Result<OpenedProject, String> {
-    let mut store = ProjectStore::load(root).map_err(|e| format!("加载项目失败: {e}"))?;
-    // 只读模式下不写 project.json。
-    if !read_only
-        && let Err(e) = store.update_info(|info| {
-            info.last_opened_at = Some(chrono::Utc::now());
-        })
-    {
-        tracing::warn!("更新项目最后打开时间失败: {e}");
-    }
+    let store = ProjectStore::load(root).map_err(|e| format!("加载项目失败: {e}"))?;
+    // 「最后打开时间」是名册字段（用户视角），由下面 `open_project_by_path` 落库；
+    // `project.json` 只存身份四项，这里不再为打开动作改写项目文件。
 
     let info = store.info().clone();
     let manager = manager()?;
@@ -706,13 +700,29 @@ pub fn set_archived(id: &str, root: &Path, archived: bool) -> Result<(), String>
     let manager = manager()?;
     let runtime = runtime()?;
     let path_str = root.to_string_lossy().to_string();
-    // 复用 upsert，仅改状态，保留固定/软删列。
-    let name = root
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
+    // 复用 upsert，仅改状态；`name` / `description` 从名册原值回填，
+    // 避免"只切个归档开关"把用户的显示名与备注冲掉（upsert 是整行 UPDATE）。
+    let existing = runtime
+        .block_on(manager.get_project_by_id(id))
+        .map_err(|e| format!("读取项目名册失败: {e}"))?;
+    let (name, description) = match existing {
+        Some(r) => (r.name, r.description),
+        None => (
+            root.file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            None,
+        ),
+    };
     runtime
-        .block_on(manager.save_project_info_smart(id, &name, None, &path_str, status, None))
+        .block_on(manager.save_project_info_smart(
+            id,
+            &name,
+            description.as_deref(),
+            &path_str,
+            status,
+            None,
+        ))
         .map_err(|e| format!("更新归档状态失败: {e}"))?;
     Ok(())
 }
@@ -797,7 +807,10 @@ pub fn has_recent_available() -> bool {
         .unwrap_or(false)
 }
 
-/// 重新定位：旧路径失效时，把项目指到新目录（同步名册与 `project.json`）。
+/// 重新定位：旧路径失效时，把项目指到新目录（**只改名册**）。
+///
+/// `project.json` 不存路径（schema 2），打开时的实际路径就是权威；这里无需改写
+/// 项目文件，只更新名册 `path`，并保留原有 `status`（归档态不能被"重新定位"冲掉）。
 pub fn relocate(id: &str, new_root: &Path) -> Result<(), String> {
     if !is_valid_project(new_root) {
         return Err(format!(
@@ -806,16 +819,17 @@ pub fn relocate(id: &str, new_root: &Path) -> Result<(), String> {
             new_root.display()
         ));
     }
-    // 同步项目本体路径（project.json / project.db）。
-    let mut store = ProjectStore::load(new_root).map_err(|e| format!("加载项目失败: {e}"))?;
-    store
-        .update_info(|info| info.path = crate::ProjectPath::local(new_root))
-        .map_err(|e| format!("写入项目路径失败: {e}"))?;
+    let store = ProjectStore::load(new_root).map_err(|e| format!("加载项目失败: {e}"))?;
     let info = store.info().clone();
-    let status = status_key(info.status);
 
     let manager = manager()?;
     let runtime = runtime()?;
+    let status = runtime
+        .block_on(manager.get_project_by_id(id))
+        .ok()
+        .flatten()
+        .map(|r| r.status)
+        .unwrap_or_else(|| "active".to_string());
     let path_str = new_root.to_string_lossy().to_string();
     runtime
         .block_on(manager.save_project_info_smart(
@@ -823,21 +837,11 @@ pub fn relocate(id: &str, new_root: &Path) -> Result<(), String> {
             &info.name,
             info.description.as_deref(),
             &path_str,
-            status,
+            &status,
             None,
         ))
         .map_err(|e| format!("更新名册路径失败: {e}"))?;
     Ok(())
-}
-
-/// `ProjectStatus` → 名册存储字符串。
-fn status_key(status: ProjectStatus) -> &'static str {
-    match status {
-        ProjectStatus::Active => "active",
-        ProjectStatus::Archived => "archived",
-        ProjectStatus::Syncing => "syncing",
-        ProjectStatus::Offline => "offline",
-    }
 }
 
 /// 项目版本台账行（只读展示）。

@@ -1,11 +1,22 @@
 //! 项目模型定义
 //!
-//! 定义项目的核心数据结构，支持版本化和 DuckLake 扩展。
+//! 项目身份 = **名册（`project_info`）+ 项目内 `project.json`**，两者只映射
+//! `id / name / display_name / description` 四项。路径、状态、时间戳、置顶 / 软删
+//! 都是"用户视角"或"本机视角"，**只存在于名册**，不写进项目文件——项目被拷走或换台
+//! 机器打开时，这些字段本来就该重新判定。
+//!
+//! 本项目**没有版本概念**：`Version` / `Versioned<T>` / `version_count` / `created_by`
+//! 已在刀 C 删除（它们从未接入任何业务数据，只让"版本"一词在界面上有两个含义）。
+//! 需要快照台账的地方（分析归档 `analytics_resource`）自己维护，不借用项目模型。
+//!
+//! 磁盘布局见 `docs/architecture/project/project-directory-layout.md`。
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
+
+/// `project.json` 的结构版本（**不是项目版本**，只用于结构升级时识别老文件）。
+pub const PROJECT_FILE_SCHEMA: u32 = 2;
 
 /// 项目路径类型
 ///
@@ -72,7 +83,7 @@ impl Default for ProjectPath {
     }
 }
 
-/// 项目状态
+/// 项目状态（**名册字段**，项目文件里不存）
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectStatus {
@@ -87,29 +98,25 @@ pub enum ProjectStatus {
     Offline,
 }
 
-/// 项目信息（轻量级元数据）
+/// 项目身份（运行时视图）
+///
+/// 只有"项目自己知道、且换台机器也成立"的字段；`path` 是打开时的实际路径，
+/// 不落盘（`project.json` 不写路径，名册才有）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectInfo {
-    /// 项目唯一标识
+    /// 项目唯一标识（= 名册 `project_info.id`）
     pub id: String,
-    /// 项目名称
+    /// 项目名（= 目录名）
     pub name: String,
-    /// 项目描述
+    /// 展示名（空则界面回落到 `name`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// 备注
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// 项目路径
+    /// 本项目**本次打开**所在的路径（不写进 `project.json`）
+    #[serde(skip)]
     pub path: ProjectPath,
-    /// 项目状态
-    pub status: ProjectStatus,
-    /// 创建时间
-    pub created_at: DateTime<Utc>,
-    /// 最后修改时间
-    pub updated_at: DateTime<Utc>,
-    /// 最后打开时间
-    pub last_opened_at: Option<DateTime<Utc>>,
-    /// 创建者（DuckLake 预留）
-    pub created_by: Option<String>,
-    /// 版本数量
-    pub version_count: u32,
 }
 
 /// 项目配置
@@ -125,203 +132,98 @@ pub struct ProjectConfig {
     pub extensions: HashMap<String, serde_json::Value>,
 }
 
-/// 版本信息
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Version {
-    /// 版本唯一标识（UUID）
+/// `project.json` 的落盘形态（schema 2，**严格模式**）
+///
+/// 只映射名册的四项：`id / name / display_name / description`。
+/// 明确不写：`path`、`status`、`is_pinned`、`pinned_at`、`removed_at`、
+/// `last_opened_at`、`created_at`、`created_by`、`version_count`。
+///
+/// `deny_unknown_fields` 是刻意的：旧文件里的 `path` / `status` / `version_count`
+/// 会让反序列化直接失败，而不是被静默忽略后写回一份"看似正常"的新文件——
+/// 旧布局一律删除重建，不做迁移。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectFile {
+    /// 结构版本（`PROJECT_FILE_SCHEMA`）
+    pub schema: u32,
+    /// 项目标识（名册主键）
     pub id: String,
-    /// 父版本ID（支持版本链）
-    pub parent: Option<String>,
-    /// 版本说明
-    pub message: String,
-    /// 创建时间
-    pub created_at: DateTime<Utc>,
-    /// 创建者（DuckLake 预留）
-    pub created_by: Option<String>,
+    /// 项目名（= 目录名）
+    pub name: String,
+    /// 展示名（缺省 = 用 `name`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// 备注
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
-/// 版本包装器
-///
-/// 为所有核心模型提供版本化支持
-///
-/// **接线现状（2026-10-01 核实）**：本类型及配套（`Version` / `VersionInfo` /
-/// `create_child` 版本链 / checksum 校验）目前**没有接入任何业务数据**——实际在用的是
-/// `project_versions` 表的**手动快照台账**（`service::list_versions` / `create_version`，
-/// 只记一行 message，不承载数据内容）。`Versioned<T>` 整体是 DuckLake 多人协同预留。
-///
-/// 若仍未立项，建议按「冻结零调用」口径处理：要么移除本类与 checksum 逻辑，要么
-/// 真做内容级版本化（届时 `calculate_checksum` 必须换成 `sha2`，见下）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Versioned<T> {
-    /// 实际数据
-    pub data: T,
-    /// 版本信息
-    pub version: Version,
-    /// 数据校验和
-    pub checksum: String,
-}
-
-impl<T> Versioned<T> {
-    /// 创建新的版本化数据
-    pub fn new(data: T, message: impl Into<String>) -> Self
-    where
-        T: Serialize,
-    {
-        let checksum = calculate_checksum(&data);
+impl ProjectFile {
+    /// 由运行时身份生成落盘形态。
+    pub fn from_info(info: &ProjectInfo) -> Self {
         Self {
-            data,
-            version: Version {
-                id: uuid::Uuid::new_v4().to_string(),
-                parent: None,
-                message: message.into(),
-                created_at: Utc::now(),
-                created_by: None,
-            },
-            checksum,
+            schema: PROJECT_FILE_SCHEMA,
+            id: info.id.clone(),
+            name: info.name.clone(),
+            display_name: info.display_name.clone(),
+            description: info.description.clone(),
         }
     }
 
-    /// 创建子版本
-    pub fn create_child(&self, data: T, message: impl Into<String>) -> Self
-    where
-        T: Serialize,
-    {
-        let checksum = calculate_checksum(&data);
-        Self {
-            data,
-            version: Version {
-                id: uuid::Uuid::new_v4().to_string(),
-                parent: Some(self.version.id.clone()),
-                message: message.into(),
-                created_at: Utc::now(),
-                created_by: None,
-            },
-            checksum,
+    /// 解析并校验为运行时身份（`path` 取打开时的实际路径）。
+    ///
+    /// 校验失败返回**人类可读**的原因，由调用方包成领域错误——这里不依赖
+    /// `shared::error`，避免 models 层再引一层错误类型。
+    pub fn into_info(self, path: &std::path::Path) -> Result<ProjectInfo, String> {
+        if self.schema != PROJECT_FILE_SCHEMA {
+            return Err(format!(
+                "project.json 结构版本为 {}，本版本只认 {}（旧布局不做迁移，请删除旧项目后重建）",
+                self.schema, PROJECT_FILE_SCHEMA
+            ));
         }
+        if self.id.trim().is_empty() {
+            return Err("project.json 缺少 id".to_string());
+        }
+        if self.name.trim().is_empty() {
+            return Err("project.json 缺少 name".to_string());
+        }
+        Ok(ProjectInfo {
+            id: self.id,
+            name: self.name,
+            display_name: self.display_name,
+            description: self.description,
+            path: ProjectPath::local(path),
+        })
     }
-
-    /// 验证数据完整性
-    pub fn verify_checksum(&self) -> bool
-    where
-        T: Serialize,
-    {
-        calculate_checksum(&self.data) == self.checksum
-    }
-}
-
-/// 计算数据校验和
-///
-/// ⚠️ **风险口径**：当前用 `DefaultHasher`（SipHash 固定种子）——**非加密、且输出可能随
-/// Rust 内部实现变化**，不保证跨版本 / 跨进程稳定。本函数只被未接线的 `Versioned<T>`
-/// 使用（见上），故暂可接受；若项目真要落地内容级版本化 / 完整性校验，**必须换成
-/// `sha2`**（与 M6 资产库的 sha256 指纹口径一致）。
-fn calculate_checksum<T: Serialize>(data: &T) -> String {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-
-    let json = serde_json::to_string(data).unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "Failed to serialize data for checksum calculation");
-        String::new()
-    });
-    let mut hasher = DefaultHasher::new();
-    json.hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
-}
-
-/// 版本元数据（存储在 SQLite 中）
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct VersionInfo {
-    pub id: String,
-    pub parent_id: Option<String>,
-    pub message: String,
-    pub created_at: DateTime<Utc>,
-    pub created_by: Option<String>,
-    pub entity_type: String, // "connection", "query", etc.
-    pub entity_id: String,
-}
-
-/// 连接引用（存储在项目中）
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ConnectionRef {
-    pub id: String,
-    pub name: String,
-    pub db_type: String,
-    /// 连接配置（加密存储）
-    pub config: String,
-    /// 版本信息
-    pub version: Version,
-}
-
-/// 查询引用（存储在项目中）
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct QueryRef {
-    pub id: String,
-    pub name: String,
-    /// 文件路径（相对项目根目录）
-    pub file_path: PathBuf,
-    /// 版本信息
-    pub version: Version,
 }
 
 /// 项目（完整结构）
 #[derive(Debug, Clone)]
 pub struct Project {
-    /// 项目信息
+    /// 项目身份
     pub info: ProjectInfo,
     /// 项目配置
     pub config: ProjectConfig,
-    /// 连接列表（从 SQLite 加载）
-    pub connections: Vec<ConnectionRef>,
-    /// 查询列表（从 SQLite 加载）
-    pub queries: Vec<QueryRef>,
 }
 
 impl Project {
     /// 创建新项目
     pub fn new(name: impl Into<String>, path: ProjectPath) -> Self {
-        let now = Utc::now();
-        let id = uuid::Uuid::new_v4().to_string();
-
         Self {
             info: ProjectInfo {
-                id,
+                id: uuid::Uuid::new_v4().to_string(),
                 name: name.into(),
+                display_name: None,
                 description: None,
                 path,
-                status: ProjectStatus::Active,
-                created_at: now,
-                updated_at: now,
-                last_opened_at: None,
-                created_by: None,
-                version_count: 0,
             },
             config: ProjectConfig::default(),
-            connections: Vec::new(),
-            queries: Vec::new(),
         }
     }
 
     /// 获取项目元数据目录
     pub fn meta_dir(&self) -> Option<PathBuf> {
         self.info.path.meta_dir()
-    }
-
-    /// 更新最后打开时间
-    pub fn touch(&mut self) {
-        self.info.last_opened_at = Some(Utc::now());
-        self.info.updated_at = Utc::now();
-    }
-
-    /// 添加连接引用
-    pub fn add_connection(&mut self, connection: ConnectionRef) {
-        self.connections.push(connection);
-        self.info.updated_at = Utc::now();
-    }
-
-    /// 添加查询引用
-    pub fn add_query(&mut self, query: QueryRef) {
-        self.queries.push(query);
-        self.info.updated_at = Utc::now();
     }
 }
 
@@ -346,26 +248,65 @@ mod tests {
     }
 
     #[test]
-    fn test_versioned_data() {
-        let data = "test data".to_string();
-        let versioned = Versioned::new(data.clone(), "Initial version");
-
-        assert_eq!(versioned.data, data);
-        assert!(versioned.verify_checksum());
-        assert!(versioned.version.parent.is_none());
-
-        let child = versioned.create_child("modified data".to_string(), "Second version");
-        assert_eq!(child.version.parent, Some(versioned.version.id));
-    }
-
-    #[test]
     fn test_project_creation() {
         let path = ProjectPath::local("/tmp/test-project");
         let project = Project::new("Test Project", path);
 
         assert_eq!(project.info.name, "Test Project");
-        assert_eq!(project.info.status, ProjectStatus::Active);
-        assert!(project.connections.is_empty());
-        assert!(project.queries.is_empty());
+        assert!(project.info.display_name.is_none());
+        assert!(project.info.description.is_none());
+    }
+
+    #[test]
+    fn project_file_round_trips_only_roster_fields() {
+        let root = std::path::Path::new("/tmp/sales-2026");
+        let file = ProjectFile {
+            schema: PROJECT_FILE_SCHEMA,
+            id: "40b1e081".to_string(),
+            name: "sales-2026".to_string(),
+            display_name: Some("2026 销售分析".to_string()),
+            description: Some("季度销售".to_string()),
+        };
+        let json = serde_json::to_string(&file).unwrap();
+        assert!(json.contains("\"schema\":2"));
+        assert!(!json.contains("path"));
+        assert!(!json.contains("status"));
+
+        let parsed: ProjectFile = serde_json::from_str(&json).unwrap();
+        let info = parsed.into_info(root).unwrap();
+        assert_eq!(info.id, "40b1e081");
+        assert_eq!(info.display_name.as_deref(), Some("2026 销售分析"));
+        assert_eq!(info.path, ProjectPath::local(root));
+    }
+
+    #[test]
+    fn old_project_json_is_rejected_not_silently_upgraded() {
+        // 旧布局（schema 缺失 + path/status/version_count）必须直接失败
+        let legacy = r#"{
+            "id": "x",
+            "name": "old",
+            "description": null,
+            "path": {"type": "local", "path": "D:/old"},
+            "status": "active",
+            "version_count": 3
+        }"#;
+        let err = serde_json::from_str::<ProjectFile>(legacy).unwrap_err();
+        assert!(
+            err.to_string().contains("schema") || err.to_string().contains("unknown field"),
+            "应报结构不符，实际：{err}"
+        );
+    }
+
+    #[test]
+    fn schema_mismatch_is_reported_in_chinese() {
+        let file = ProjectFile {
+            schema: 1,
+            id: "x".to_string(),
+            name: "old".to_string(),
+            display_name: None,
+            description: None,
+        };
+        let err = file.into_info(std::path::Path::new("/tmp/x")).unwrap_err();
+        assert!(err.contains("结构版本"));
     }
 }

@@ -24,7 +24,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::models::{Project, ProjectConfig, ProjectInfo, ProjectPath};
+use crate::models::{Project, ProjectConfig, ProjectFile, ProjectInfo, ProjectPath};
 use engine::migration::{MigrationManager, MigrationType};
 use engine::persistence;
 use paths::ProjectPaths;
@@ -136,38 +136,24 @@ impl ProjectStore {
             ));
         }
 
-        // 加载项目信息（权威源 = project.json，镜像 project.db 只在 JSON 缺失时兜底；
-        // 与 `save_info` 的「JSON 权威、SQLite 镜像」约定一致，见该函数文档注释）
+        // 读取项目身份（**唯一来源**：`.RSmeta/project.json`，schema 2 严格模式）。
+        // 没有 JSON 就不算有效项目：旧布局不做迁移，`project.db` 也不再兜底。
         let info_path = meta_dir.join(PROJECT_JSON_NAME);
-        let mut info: ProjectInfo = if info_path.exists() {
-            let content = fs::read_to_string(&info_path)
-                .map_err(|e| persistence::io_to_core_error(e, &info_path, "read"))?;
-            serde_json::from_str(&content).map_err(|e| {
+        if !info_path.exists() {
+            return Err(persistence::persistence_to_core_error(
+                &info_path.display().to_string(),
+                "load",
+                "project.json not found（旧布局不迁移，请删除后重建项目）",
+            ));
+        }
+        let content = fs::read_to_string(&info_path)
+            .map_err(|e| persistence::io_to_core_error(e, &info_path, "read"))?;
+        let info = serde_json::from_str::<ProjectFile>(&content)
+            .map_err(|e| {
                 persistence::deserialize_to_core_error("json", &content, &e.to_string())
             })?
-        } else {
-            // project.json 不存在，尝试从 project.db 读取
-            let db_path = meta_dir.join(PROJECT_DB_NAME);
-            if db_path.exists() {
-                match Self::load_project_info_from_db(&db_path, path) {
-                    Ok(info) => info,
-                    Err(_) => {
-                        // 数据库读取失败，使用默认名称
-                        Project::new("Unnamed Project", ProjectPath::local(path)).info
-                    }
-                }
-            } else {
-                // 数据库也不存在，使用默认名称
-                Project::new("Unnamed Project", ProjectPath::local(path)).info
-            }
-        };
-
-        // 打开路径是权威：迁移/移动后 project.json 里的 path 可能过期
-        // （2026-10-11 示例项目残留 Roaming 旧路径，导致 save_info 写回旧位置失败）。
-        // 只对 Local 类型修正；Remote（DuckLake 预留）不在这里处理。
-        if info.path.local_path().map(|p| p != path).unwrap_or(false) {
-            info.path = ProjectPath::local(path.to_path_buf());
-        }
+            .into_info(path)
+            .map_err(|e| persistence::persistence_to_core_error("project.json", "load", &e))?;
 
         Ok(Self { info, config: None })
     }
@@ -250,16 +236,14 @@ impl ProjectStore {
         Ok(())
     }
 
-    /// 保存项目信息到 project.json（**权威源**）。
+    /// 保存项目身份到 `project.json`（**唯一落盘形态**：schema 2）。
     ///
-    /// 双真相源约定：**`project.json` 是权威，`project.db` 的 `project` 表只是镜像**。
-    /// - 读：`load` 优先从 `project.json` 反序列化，镜像只在 JSON 缺失时兜底；
-    /// - 写：所有项目信息变更必须经 `save_info`（或其上层 `update_info`）这一个入口，
-    ///   这里把 JSON 与镜像一并写，避免某处只写一边造成静默分裂。
+    /// 只写名册的四项 `id / name / display_name / description`——路径、状态、时间戳、
+    /// 置顶 / 软删都属名册，不写进项目文件（见
+    /// `docs/architecture/project/project-directory-layout.md` §4）。
     ///
-    /// `project.json` 承担「可迁移 / 可 diff / 便于排障」，`project.db` 的 `project` 表
-    /// 只为「项目级查询 / 与 SQLite 侧其他表同库」提供镜像；两者不同步时以 JSON 为准，
-    /// 下次任意一次 `save_info` 会用 JSON 覆盖镜像。
+    /// **不再同步 `project.db`**：`project` 镜像表已随刀 C 删除（三份副本 → 两份，
+    /// 且关系单向：名册为准，本文件为镜像）。
     pub fn save_info(&self) -> Result<(), CoreError> {
         let info_path = self
             .info
@@ -270,100 +254,13 @@ impl ProjectStore {
                 persistence::persistence_to_core_error("project", "save", "Invalid project path")
             })?;
 
-        let content = serde_json::to_string_pretty(&self.info)
+        let content = serde_json::to_string_pretty(&ProjectFile::from_info(&self.info))
             .map_err(|e| persistence::serialize_to_core_error("json", &e.to_string()))?;
 
         fs::write(&info_path, content)
             .map_err(|e| persistence::io_to_core_error(e, &info_path, "write"))?;
 
-        // 同步到 project.db 的 project_info 表（镜像，见本函数文档注释）
-        self.sync_project_info_to_db()?;
-
         Ok(())
-    }
-
-    /// 同步项目信息到 project.db
-    ///
-    /// 保持 project.json 和 project_info 表数据一致
-    fn sync_project_info_to_db(&self) -> Result<(), CoreError> {
-        let meta_dir = self
-            .info
-            .path
-            .local_path()
-            .map(|p| p.join(RS_META_DIR_NAME))
-            .ok_or_else(|| {
-                persistence::persistence_to_core_error("project", "sync", "Invalid project path")
-            })?;
-
-        let db_path = meta_dir.join(PROJECT_DB_NAME);
-
-        if !db_path.exists() {
-            // project.db 尚未创建，跳过
-            return Ok(());
-        }
-
-        let conn = rusqlite::Connection::open(&db_path).map_err(|e| {
-            persistence::persistence_to_core_error("project.db", "open", &e.to_string())
-        })?;
-
-        conn.execute(
-            "INSERT OR REPLACE INTO project
-             (id, name, description, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            [
-                &self.info.id,
-                &self.info.name,
-                self.info.description.as_deref().unwrap_or(""),
-                &self.info.created_at.timestamp().to_string(),
-                &self.info.updated_at.timestamp().to_string(),
-            ],
-        )
-        .map_err(|e| persistence::persistence_to_core_error("project", "sync", &e.to_string()))?;
-
-        Ok(())
-    }
-
-    /// 从 project.db 加载项目信息
-    fn load_project_info_from_db(
-        db_path: &Path,
-        project_path: &Path,
-    ) -> Result<ProjectInfo, CoreError> {
-        let conn = rusqlite::Connection::open(db_path).map_err(|e| {
-            persistence::persistence_to_core_error("project.db", "open", &e.to_string())
-        })?;
-
-        let mut stmt = conn
-            .prepare("SELECT id, name, description, created_at, updated_at FROM project LIMIT 1")
-            .map_err(|e| {
-                persistence::persistence_to_core_error("project", "query", &e.to_string())
-            })?;
-
-        let info = stmt
-            .query_row([], |row| {
-                let id: String = row.get(0)?;
-                let name: String = row.get(1)?;
-                let description: Option<String> = row.get(2)?;
-                let created_at: i64 = row.get(3)?;
-                let updated_at: i64 = row.get(4)?;
-
-                Ok(ProjectInfo {
-                    id,
-                    name,
-                    description,
-                    path: ProjectPath::local(project_path),
-                    status: crate::models::ProjectStatus::Active,
-                    created_at: chrono::DateTime::from_timestamp(created_at, 0).unwrap_or_default(),
-                    updated_at: chrono::DateTime::from_timestamp(updated_at, 0).unwrap_or_default(),
-                    last_opened_at: None,
-                    created_by: None,
-                    version_count: 0,
-                })
-            })
-            .map_err(|e| {
-                persistence::persistence_to_core_error("project", "load", &e.to_string())
-            })?;
-
-        Ok(info)
     }
 
     /// 更新项目信息
@@ -565,14 +462,19 @@ mod tests {
             .map_err(|e| {
                 persistence::persistence_to_core_error("project.db", "query", &e.to_string())
             })?;
-        assert_eq!(cnt, 1, "project.db 应含 project 元数据表");
-        // 元数据已落库（create 时 save_info 同步）
-        let name: String = conn
-            .query_row("SELECT name FROM project LIMIT 1", [], |r| r.get(0))
+        assert_eq!(cnt, 0, "project.db 不再有 project 镜像表（刀 C 删除）");
+
+        // 连接表仍在（项目库只承载项目内资产，不承载项目自身信息）
+        let has_connections: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='connections'",
+                [],
+                |r| r.get(0),
+            )
             .map_err(|e| {
                 persistence::persistence_to_core_error("project.db", "query", &e.to_string())
             })?;
-        assert_eq!(name, "双层架构验证");
+        assert_eq!(has_connections, 1, "project.db 应含 connections 表");
 
         // 层 2：DuckDB 分析引擎 analytics.duckdb（项目级分析数据 / mock 落盘目标）
         let analytics_path = meta_dir.join(ANALYTICS_DB_NAME);
