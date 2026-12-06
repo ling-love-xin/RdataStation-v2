@@ -1929,7 +1929,7 @@ SQL 里 `FOR UPDATE` 这类写法**可能**与后文的 `END` 误配。这是设
 2. Python 语言服务 —— 我的建议：**档案降级 `Off` + 状态栏写实**（现在的 `On` 是"声明了跑不起来"，比没有更误导）。
 3. 保存时格式化 —— 我的建议：**先不接**，开关维持"登记但未生效"，等保存链整体过一遍时一起做。
 
-### 19.11 后续五刀（2026-12-06，仍未 push）
+### 19.11 后续六刀（2026-12-06，仍未 push）
 
 §19.10 之后继续按 19.8 的顺序推进，四条待拍板里前三条已按建议落地。
 
@@ -1940,6 +1940,7 @@ SQL 里 `FOR UPDATE` 这类写法**可能**与后文的 `END` 误配。这是设
 | `4af2ae98` | P2-a `editor.show_line_numbers` | `gpui-base` 加 `is_line_number()`；新建 `body/line_numbers.rs`（值真变了才 `cx.notify()`——只改字段不 notify 时渲染同步点不执行，实测内核仍是 true）；`render` 里 `flush_line_numbers`；网关建面板灌一次 + `reapply_line_numbers` 随设置变更重推 | `line_numbers.rs` 2 条（出厂真 → 推假生效 → 推真回得来；同值不重写） |
 | `0d471b2a` | P2-b 折叠态落盘/恢复（C7） | 内核加 `folded_spans()`；`fold.rs` 加 `folded_spans` / `restore_folds` / `pending_fold_spans` / `flush_pending_folds`（候选未算出时队列不清空）；`remember_view` 写 `local.view.folds`（未出帧时保留队列，避免把"还没折"写成"全展开"）；建面板后按本机层区间排队 | ui `fold_persist.rs` 2 条（内核真折、漂移跳过）；网关 2 条（未出帧保存不抹记忆、打开排队列） |
 | `9f251a07` | P3-b consumer 文案订正 | 16 项按实际接线点重写：`result_panel.*` 8 项（注入 = `editor_result_view.rs` 的 `set_*_initial`、写回 = `editor_result_actions.rs`）、`editor.*` 6 项（`inline_completion` 仅持久化；`default_*` 四项与 `env_timeout_ms` 如实"未接线"）、`sql_analysis.semantic_diagnostics` 1 项；顺带订正 `appearance.rs` / `sql_format.rs` ×2 / `nav_groups.rs` 的旧路径注释 | `cargo test -p rds-settings` 61 绿；`cargo check -p rds-app -p rds-workbench --tests` exit 0 |
+| `64a58ef4` | D-16 `editor.env_timeout_ms` 接线 | `ProcessBackend.timeout_ms` 由 `u64` 改 `Arc<AtomicU64>`（`new(u64)` 保旧语义 + `with_live_timeout(cell)` + 读口），`run` 开跑时现读；`WorkbenchExec` 持同一单元并暴露 `process_timeout()`；`editor_install::install` 增参，`main.rs` 传 `SettingsService::env_timeout_ms(cx)`，设置变更钩子（放在网关弱引用升级之外）store 新值；注册表 consumer 改真实链路 | `live_timeout_change_applies_to_the_next_run`（短超时判 Error「执行超时」→ 改单元 → 同一后端放行）；backend_process 5 绿、editor_install 1 绿、editor_ports 25 绿 |
 
 **`4af2ae98` 带出的回归（本轮已修）**：`materialize` 开始读 `show_line_numbers`，而
 `crates/app/tests/editor_gateway.rs` 的五个 `boot_*` 夹具都没有装全局 `Settings`，导致整套
@@ -1963,6 +1964,8 @@ SQL 里 `FOR UPDATE` 这类写法**可能**与后文的 `END` 误配。这是设
 | --- | --- | --- |
 | `format_on_save` | 保存链在 workbench 文档命令口，格式化要插在写盘之前 | 用户已定"先不接" |
 | `editor.default_tab_size` / `default_hard_tabs` / `default_line_ending` / `default_encoding` | consumer 仍指旧路径，`SettingsService::editor_defaults` 零调用 | 需先裁"语言档案优先还是设置优先" |
-| `editor.env_timeout_ms` | `editor_ports/exec.rs` 写死 60_000 | 未排期 |
 | `editor.inline_completion` | 刻意置灰 | 未排期 |
 | P3 余项 | `editor.*` 约 7 项、`result_panel.*` 7 项、`sql_analysis.*` 1 项 consumer 文本仍指旧 `crates/editor/src/...` | 纯文本订正，可一把扫完 |
+
+已闭合：`editor.env_timeout_ms`（`64a58ef4`，2026-12-06）——不再是写死常量，设置改完下一次执行即用。
+`editor.show_line_numbers`（`4af2ae98`）、折叠态落盘（`0d471b2a`）同步销号。
