@@ -72,6 +72,10 @@ fn main() {
         eprintln!("[startup] 数据目录创建失败: {e}");
         engine::logging::startup::record(tracing::Level::ERROR, format!("数据目录创建失败: {e}"));
     }
+    // 0a. 目录布局自检（**dry-run**：只扫只报，不删不搬）。
+    //     规则见 docs/architecture/project/project-directory-layout.md §7。
+    //     先跑报告档：真机确认无误报后，再把命中项接到删除开关上（刀 E 二期）。
+    run_layout_selfcheck();
     // 0b. 旧布局（%APPDATA% / %LOCALAPPDATA% / ~/.rdatastation）不再兼容：
     //     本版起只认数据根，旧目录原样留在系统里由用户自行处理（不读、不搬、不删）。
     eprintln!(
@@ -116,6 +120,53 @@ fn main() {
     if let Err(e) = handle.join() {
         eprintln!("[startup] 应用主线程异常退出: {e:?}");
         std::process::exit(1);
+    }
+}
+
+/// 目录布局自检（**dry-run**）：扫数据根与已知项目根，命中项写 WARN，不删除任何东西。
+///
+/// 规则与豁免见 `docs/architecture/project/project-directory-layout.md` §7 / §8.3。
+/// 扫到的项目根 = 数据根下 `data/`、`projects/` 里带 `.RSmeta` 的一级子目录
+/// （示例项目 `data/示例项目` 也在此列）。
+///
+/// 为什么要跑：旧布局的残留（`.rds/`、`meta/`、`data/samples/`）不会自己消失，
+/// 但没有一个地方会告诉你「它还在这里」；报告档的作用就是在日志里留证据。
+fn run_layout_selfcheck() {
+    let home = paths::home();
+    let mut findings = paths::selfcheck::scan_home(&home);
+
+    let mut project_roots: Vec<std::path::PathBuf> = Vec::new();
+    for base in [home.join("data"), home.join("projects")] {
+        let Ok(entries) = std::fs::read_dir(&base) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() && path.join(paths::project::META_DIR_NAME).is_dir() {
+                project_roots.push(path);
+            }
+        }
+    }
+    for root in &project_roots {
+        findings.extend(paths::selfcheck::scan_project(root));
+    }
+
+    if findings.is_empty() {
+        engine::logging::startup::record(
+            tracing::Level::INFO,
+            format!("目录布局自检通过（扫了 {} 个项目根）", project_roots.len()),
+        );
+        return;
+    }
+    engine::logging::startup::record(
+        tracing::Level::WARN,
+        format!(
+            "目录布局自检命中 {} 项（dry-run，未做任何删改）：",
+            findings.len()
+        ),
+    );
+    for finding in &findings {
+        engine::logging::startup::record(tracing::Level::WARN, finding.describe());
     }
 }
 
