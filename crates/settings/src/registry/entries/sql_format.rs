@@ -1,8 +1,9 @@
 //! SQL 格式化设置项登记。
 //!
-//! 十二 个旋钮都作用在**格式化输出**上（编辑器 Ctrl+Shift+F / 保存时自动格式化 / 设置页
-//! 预览共用同一份 `FormatOptions`），`SettingEffect::Immediate`：下次格式化即生效
-//! （消费方在格式化时拉取，见 `crates/editor/src/view/host/format.rs::format_options`）。
+//! 十二 个旋钮都作用在**格式化输出**上（编辑器 Ctrl+Shift+F / 设置页预览共用同一份
+//! `FormatOptions`），`SettingEffect::Immediate`：下次格式化即生效（消费方：格式化命令在
+//! `crates/app/src/editor_gateway.rs` 读设置 → `crates/editor/services/src/sql/format.rs::plan`；
+//! 设置页预览在 `crates/app/src/main.rs`）。**保存时自动格式化**仍是未接线项，见该条目 consumer。
 //!
 //! 格言：**排版不方言化**——排版引擎是 lax-sql（lossless，只调空白），它的 tokenizer
 //! 不接受方言；方言只用于转译与语义分析。所以本节没有方言设置项（旧的"跟随绑定连接出
@@ -33,7 +34,7 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "\"preserve\"",
             effect: SettingEffect::Immediate,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/view/host/format.rs::format_options（读设置注入 FormatOptions，页面预览共用）",
+            consumer: "crates/app/src/editor_gateway.rs（Ctrl+Shift+F：读设置 → format::plan → 正文回写）",
             composite: false,
             disabled: false,
         },
@@ -51,7 +52,7 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "\"space\"",
             effect: SettingEffect::Immediate,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/view/host/format.rs::format_options（读设置注入 FormatOptions，页面预览共用）",
+            consumer: "crates/app/src/editor_gateway.rs（Ctrl+Shift+F：读设置 → format::plan → 正文回写）",
             composite: false,
             disabled: false,
         },
@@ -69,7 +70,7 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "2",
             effect: SettingEffect::Immediate,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/view/host/format.rs::format_options（读设置注入 FormatOptions，页面预览共用）",
+            consumer: "crates/app/src/editor_gateway.rs（Ctrl+Shift+F：读设置 → format::plan → 正文回写）",
             composite: false,
             disabled: false,
         },
@@ -87,7 +88,7 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "\"trailing\"",
             effect: SettingEffect::Immediate,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/view/host/format.rs::format_options（读设置注入 FormatOptions，页面预览共用）",
+            consumer: "crates/app/src/editor_gateway.rs（Ctrl+Shift+F：读设置 → format::plan → 正文回写）",
             composite: false,
             disabled: false,
         },
@@ -105,7 +106,7 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "1",
             effect: SettingEffect::Immediate,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/view/host/format.rs::format_options（读设置注入 FormatOptions，页面预览共用）",
+            consumer: "crates/app/src/editor_gateway.rs（Ctrl+Shift+F：读设置 → format::plan → 正文回写）",
             composite: false,
             disabled: false,
         },
@@ -124,7 +125,7 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "120",
             effect: SettingEffect::Immediate,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/support/format.rs::options_from_settings（落盘值 → FormatOptions，编辑器与预览共用）",
+            consumer: "crates/editor/services/src/sql/format.rs::options_from_settings（落盘值 → FormatOptions；编辑器格式化与设置页预览共用）",
             composite: false,
             disabled: false,
         },
@@ -142,7 +143,7 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "\"expanded\"",
             effect: SettingEffect::Immediate,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/support/format.rs::options_from_settings（落盘值 → FormatOptions，编辑器与预览共用）",
+            consumer: "crates/editor/services/src/sql/format.rs::options_from_settings（落盘值 → FormatOptions；编辑器格式化与设置页预览共用）",
             composite: false,
             disabled: false,
         },
@@ -164,7 +165,7 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "\"auto\"",
             effect: SettingEffect::Immediate,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/support/format.rs::options_from_settings（落盘值 → FormatOptions，编辑器与预览共用）",
+            consumer: "crates/editor/services/src/sql/format.rs::options_from_settings（落盘值 → FormatOptions；编辑器格式化与设置页预览共用）",
             composite: false,
             disabled: false,
         },
@@ -182,7 +183,7 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "\"dprint-ignore\"",
             effect: SettingEffect::Immediate,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/support/format.rs::options_from_settings（落盘值 → FormatOptions，编辑器与预览共用）",
+            consumer: "crates/editor/services/src/sql/format.rs::options_from_settings（落盘值 → FormatOptions；编辑器格式化与设置页预览共用）",
             composite: false,
             disabled: false,
         },
@@ -200,7 +201,7 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "\"dprint-ignore-file\"",
             effect: SettingEffect::Immediate,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/support/format.rs::options_from_settings（落盘值 → FormatOptions，编辑器与预览共用）",
+            consumer: "crates/editor/services/src/sql/format.rs::options_from_settings（落盘值 → FormatOptions；编辑器格式化与设置页预览共用）",
             composite: false,
             disabled: false,
         },
@@ -218,7 +219,7 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "false",
             effect: SettingEffect::Immediate,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/view/host/format.rs::format_on_save_enabled（Ctrl+S 保存流程先 format_document 再落盘）",
+            consumer: "未接线：保存时格式化还没接进保存流程（`doc.save` 走工作台文档命令口）。Ctrl+Shift+F 已接，见 crates/app/src/editor_gateway.rs",
             composite: false,
             disabled: false,
         },
@@ -237,7 +238,7 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "false",
             effect: SettingEffect::Immediate,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/support/format.rs::options_from_settings（落盘值 → FormatOptions，编辑器与预览共用）",
+            consumer: "crates/editor/services/src/sql/format.rs::options_from_settings（落盘值 → FormatOptions；编辑器格式化与设置页预览共用）",
             composite: false,
             disabled: false,
         },
