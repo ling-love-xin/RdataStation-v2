@@ -160,8 +160,8 @@ pub fn scan_project(root: &Path) -> Vec<Finding> {
         });
     }
 
-    // I5（项目侧）：`data/` 根下不应有散文件。
-    collect_stray_files(&root.join(DATA_DIR_NAME), &[], &mut out);
+    // 注意：**不扫**项目自己的 `data/`。项目 `data/` 就是放用户数据文件的地方
+    // （示例项目的 `data/sales.sqlite` 就在这儿），散文件是合法的。I5 只针对数据根。
 
     out
 }
@@ -296,6 +296,20 @@ mod tests {
             .collect();
         assert_eq!(legacy.len(), 3, "三条旧目录应全部命中：{findings:?}");
         assert!(legacy.iter().all(|f| f.action == Action::Delete));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 项目 `data/` 里的数据文件是**合法**的（示例项目就有 `data/sales.sqlite`）——
+    /// I5 只针对数据根，别把它套到项目上。
+    #[test]
+    fn project_data_files_are_legal() {
+        let root = temp_root("pdata");
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::write(root.join("data").join("sales.sqlite"), "db").unwrap();
+        assert!(
+            scan_project(&root).is_empty(),
+            "项目 data/ 下的数据文件不应命中 I5"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

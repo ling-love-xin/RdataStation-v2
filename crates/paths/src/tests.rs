@@ -5,7 +5,7 @@
 //! ① 派生目录是否都挂在同一个根下（含插件 M9 的五个）；② 插件 id 白名单能不能挡住路径穿越；
 //! ③ 测试构建是否拿到了隔离数据根（不写产品目录）；④ 随包资源目录（`assets/`）取的是哪一份。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::{
     HomeOrigin, config_dir, data_dir, extensions_dir, home, home_origin, log_dir,
