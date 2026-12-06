@@ -2984,6 +2984,73 @@ impl Entry {
                 Err(error) => Ran::Failed(RunError::Submit(error.message().to_string())),
             };
         }
+        // 格式化（§19.1 P0 · `edit.format` / Ctrl+Shift+F）：算法全在
+        // `editor_services::sql::format::plan`（切分 → 选区吸附 → 逐条改写 → 原位回填），
+        // 本处只做接线——这条命令以前落在 `doc_commands` 端口上被当成"文档命令"静默丢弃。
+        //
+        // 素材随命令带来（`command.text` / `command.selection` / `command.offsets`），
+        // **不在 `fire` 借用期内回读视图**（同上一条 `sql.tx` 的借用约束）；
+        // 写回放 `window.defer`：`replace_text_keeping_undo` 保留撤销历史，只读文档回 `false`，
+        // 那时报"只读"而不是静默丢弃。
+        //
+        // 方言与「保存时格式化」同一口径（`open_dialect`：便携层 → 连接 → ANSI）；
+        // 选项取 `sql_format` 设置组，与设置页预览共用 `options_from_settings`，旋钮永远一致。
+        if command.tag == "edit.format" {
+            if !self.views.borrow().contains_key(id) {
+                return Ran::NoDocument;
+            }
+            let cursor = command.offsets.first().copied().unwrap_or(0);
+            let selection = command
+                .selection
+                .map(|(start, end)| start.min(end)..start.max(end))
+                .unwrap_or(cursor..cursor);
+            let dialect = self
+                .open_dialect(id)
+                .and_then(|choice| rds_sql::SqlDialect::from_name(&choice.slug))
+                .unwrap_or(rds_sql::SqlDialect::Ansi);
+            let options = editor_services::sql::format::options_from_settings(
+                &settings::SettingsService::sql_format(cx),
+            );
+            let plan =
+                editor_services::sql::format::plan(&command.text, selection, dialect, options);
+            let changed = plan.changes(&command.text);
+            let kept = plan.kept_verbatim;
+            let text = plan.text;
+            let (start, end) = plan
+                .selection
+                .map(|range| (range.start, range.end))
+                .unwrap_or((plan.cursor, plan.cursor));
+            let Some(view) = self.views.borrow().get(id).cloned() else {
+                return Ran::NoDocument;
+            };
+            window.defer(cx, move |window, cx| {
+                view.update(cx, |view, view_cx| {
+                    if changed && !view.replace_text_keeping_undo(text, window, view_cx) {
+                        view.report_failure(
+                            "这份文档是只读的，不能格式化".to_string(),
+                            view_cx,
+                        );
+                        return;
+                    }
+                    if changed {
+                        // 整篇重排后光标 / 选区按语句内偏移映射回去，否则按一下就被扔回文首
+                        let body = view.body().clone();
+                        body.update(view_cx, |body, body_cx| {
+                            body.select_range(start, end, body_cx);
+                        });
+                    }
+                    // 解析不了的语句引擎是**逐字保留**的：一条没排成时正文看起来"按了没反应"，
+                    // 必须说清有几条没排（与 `format_on_save` 同一条报账口径）
+                    if kept > 0 {
+                        view.report_failure(
+                            format!("{kept} 条语句解析失败，已逐字保留（其余已排版）"),
+                            view_cx,
+                        );
+                    }
+                });
+            });
+            return Ran::Delegated;
+        }
         // 停止执行（刀 D-6）：不取段、不提交，先于 `run.*` 的分叉拦下
         if command.tag == "run.cancel" {
             return self.cancel_run(command.tag, id, cx);

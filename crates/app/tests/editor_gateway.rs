@@ -3819,3 +3819,60 @@ fn the_tx_switch_begins_then_commits_on_the_bound_connection(cx: &mut TestAppCon
         "COMMIT 成功后开关态回落"
     );
 }
+
+// ---------- 刀 P0-a：`edit.format`（Ctrl+Shift+F）真的落地 ----------
+// 以前这条标签落在 `doc_commands` 端口的 `_ =>` 上、被当成"文档命令"静默丢弃：算法（切分→吸附→
+// 逐条改写→原位回填）、设置、撤销栈都在，只有末环没接。本用例走真实命令出口（`press`）钉接线本身：
+// 输出与 `format::plan` 的规划逐字一致，光标按语句内偏移映射回去，且不碰执行通道。
+
+/// 整篇重排 + 光标回到"原来那条语句里的同一位置"（不是文首）
+#[gpui_kit::test]
+fn format_command_rewrites_the_document_and_keeps_the_cursor(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    // 格式化读全局设置（`SettingsService::sql_format`）：先摆默认六旋钮，不读用户磁盘配置
+    cx.update(|cx| cx.set_global(settings::model::Settings::default()));
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+    let source = "select  1 from t;\nselect  2 from t;";
+    let key: DocKey = cx.update(|window, cx| {
+        gateway
+            .open_query(source, false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    let view = gateway.view_of(&key).expect("面板在");
+    // 光标落在第二条语句中间：整篇重排后要映射回新文本的同一语句内位置
+    let cursor = source.rfind('2').expect("第二条语句里有 2");
+    cx.update(|_window, cx| {
+        let body = view.read(cx).body().clone();
+        body.update(cx, |body, body_cx| body.select_range(cursor, cursor, body_cx));
+    });
+
+    press(&gateway, &key, "edit.format", cx);
+    cx.run_until_parked();
+
+    let options = editor_services::sql::format::options_from_settings(
+        &settings::model::Settings::default().sql_format,
+    );
+    let expected = editor_services::sql::format::plan(
+        source,
+        cursor..cursor,
+        rds_sql::SqlDialect::Ansi,
+        options,
+    );
+    assert_ne!(expected.text, source, "前提：默认旋钮确实会改写这段 SQL");
+
+    let (text, caret) = cx.update(|_, cx| {
+        let view = view.read(cx);
+        (view.text(cx), view.body().read(cx).cursor_offsets(cx))
+    });
+    assert_eq!(text, expected.text, "正文按规划逐字重排（方言 Ansi）");
+    assert_eq!(
+        caret.first().copied(),
+        Some(expected.cursor),
+        "光标按语句内偏移映射，不会被扔回文首"
+    );
+    assert!(
+        exec.submitted.lock().expect("锁没坏").is_empty(),
+        "格式化不是执行命令，不该提交 SQL"
+    );
+}
