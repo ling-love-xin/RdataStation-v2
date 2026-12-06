@@ -3876,3 +3876,53 @@ fn format_command_rewrites_the_document_and_keeps_the_cursor(cx: &mut TestAppCon
         "格式化不是执行命令，不该提交 SQL"
     );
 }
+
+// ---------- 刀 P0-b：`result.export` + `has_result` 谓词 ----------
+// 以前两处都是空壳：标签 `result.export` 落 `_ =>` 静默丢弃；`has_result` 字段只有 setter、
+// 零生产调用，导出按钮永远置灰。本用例钉两件事：谓词跟着存储翻、命令真把导出参数窗开出来。
+
+/// 导出命令必须走到结果宿主的导出链路，谓词跟着结果集翻转
+#[gpui_kit::test]
+fn export_command_walks_the_result_export_chain(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    cx.update(gpui_kit::init);
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+    // 导出口照装配时那样递进来：CSV 在 `DIALOG_FORMATS` 里，先开参数窗，确认后才问存哪；
+    // 这条用例只钉"命令把链路走到第一步"，保存对话框本身归 `editor_result_*` 的用例。
+    gateway.attach_result_io(
+        workbench::editor_seam::export_path_slot(),
+        workbench::editor_seam::export_dir_slot(),
+        workbench::editor_seam::reveal_object_slot(),
+    );
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    let view = gateway.view_of(&key).expect("面板已挂");
+    let has_result = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|_, cx| view.read(cx).panel().has_result())
+    };
+    assert!(!has_result(cx), "还没跑过：导出按钮应当置灰");
+    assert!(
+        !cx.update(|window, cx| window.has_active_dialog(cx)),
+        "前提：没有别的弹窗挡着"
+    );
+
+    seed_result(&gateway, &key, "select 1;", "c1");
+    let host = gateway.host_of(&key).expect("SQL 文档有结果区");
+    cx.update(|_, cx| host.update(cx, |host, host_cx| host.resync(host_cx)));
+    assert!(
+        has_result(cx),
+        "摆进结果后谓词必须翻真（否则按钮永远点不动）"
+    );
+
+    press(&gateway, &key, "result.export", cx);
+    cx.run_until_parked();
+    assert!(
+        cx.update(|window, cx| window.has_active_dialog(cx)),
+        "导出命令必须打开导出参数窗，不是空转"
+    );
+}

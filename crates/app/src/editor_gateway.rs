@@ -3051,6 +3051,33 @@ impl Entry {
             });
             return Ran::Delegated;
         }
+        // 导出结果（§19.1 P0 第二条）：不在这里自己写盘——结果宿主的导出链路
+        // （保存对话框 → 取数 → 编码 → 一次写盘）早已在 `editor_result_io` 里，这条只把它接上：
+        // 默认 CSV、导出全部行（DBeaver「导出结果集」的默认口径，也是 `ports.rs` 测试里
+        // 往队列压的那一组参数）。走 `request` + `flush_actions`——宿主给外部驱动留的正式入口，
+        // 不假装"用户点了结果区菜单"。
+        if command.tag == "result.export" {
+            let Some(host) = self.panels.borrow().get(id).cloned() else {
+                return Ran::NoDocument;
+            };
+            // 命令是从视图的 `fire` 里出来的，此刻 `EditorView` 正被 update——结果宿主的
+            // `request` 会反向 update 视图（谓词 / 提示），所以与 `edit.format` 同一条纪律：
+            // 推到下一帧再做，不在借用期内反手回去。
+            window.defer(cx, move |window, cx| {
+                host.update(cx, |host, host_cx| {
+                    host.request(
+                        result_panel::ports::ResultRequest::Export {
+                            format: result_panel::export::ExportFormat::Csv,
+                            all: true,
+                        },
+                        host_cx,
+                    );
+                    // 动作队列不落 `run_cx` 的钩子（那是回执/执行路径）：这里当场分派一次
+                    let _ = host.flush_actions(window, host_cx);
+                });
+            });
+            return Ran::Delegated;
+        }
         // 停止执行（刀 D-6）：不取段、不提交，先于 `run.*` 的分叉拦下
         if command.tag == "run.cancel" {
             return self.cancel_run(command.tag, id, cx);

@@ -827,6 +827,11 @@ impl EditorResultHost {
             sync_input(&document, store.store(), &self.edit_inputs)
         };
         self.panel.update(cx, |panel, cx| panel.sync(cx, input));
+        // 谓词输入（§19.2）：`result.export` 的置灰依据是「有没有结果集」，而结果集只在
+        // 本宿主的存储里——每次重投影顺手推一位，编辑器视图不留第二份真相。
+        let has_result = self.store.borrow().store().active(&document).is_some();
+        self.editor
+            .update(cx, |view, view_cx| view.set_has_result(has_result, view_cx));
         // 结果变化（替换 / 追加 / 选中切换）后，对比栏网格跟着同步（旧宿主同口径）。
         self.sync_compare_grid(cx);
         cx.notify();

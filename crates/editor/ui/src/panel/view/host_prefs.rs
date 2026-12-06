@@ -1,7 +1,8 @@
-// 责任: 把宿主按设置推来的**投影参数**转给正文——两条口，同一套纪律（先转给正文，由正文的
-// 渲染同步点落内核；面板层只是转发，不存第二份真相）：
+// 责任: 把宿主推来的**投影参数**与**谓词输入**转给正文 / 面板——三条口，同一套纪律（自身不留
+// 第二份真相：能转给正文的转给正文、由正文的渲染同步点落内核，谓词位直接写面板）：
 //   1. 编辑行为三开关（自动换行 / 自动闭合括号 / 智能缩进）；
-//   2. 折叠开关（总开关 + 缩进开关 + 自定义开/闭关键字对）。
+//   2. 折叠开关（总开关 + 缩进开关 + 自定义开/闭关键字对）；
+//   3. 「有没有结果集」谓词位（`result.export` 的置灰依据）。
 //
 // 为什么单独一支：`panel/view/mod.rs` 已贴门禁 ⑦ 的 1200 行硬线（现 1199 行），这三五行转发
 // 放进去就得先拆别的段；与书签两档（`view/bookmarks.rs`）同一条口径：「宿主按设置推的投影参数」
@@ -32,5 +33,18 @@ impl EditorView {
     pub fn set_fold_options(&mut self, options: FoldOptions, cx: &mut Context<Self>) {
         self.body
             .update(cx, |body, body_cx| body.set_fold_options(options, body_cx));
+    }
+
+    /// 注入「这份文档此刻有没有结果集」这一位（`result.export` / 结果区命令的置灰依据）
+    ///
+    /// 结果集只存在结果宿主的存储里（`editor_result_view.rs`），编辑器视图没有读口；宿主每次
+    /// 重投影（`resync`）把结论推一次。与前两条不同：这条不改正文，只写面板的谓词输入位，
+    /// 所以没有"渲染同步点"，改写后自己补一次重绘（工具栏与菜单按谓词重建命令表）。
+    pub fn set_has_result(&mut self, has_result: bool, cx: &mut Context<Self>) {
+        if self.panel.has_result() == has_result {
+            return;
+        }
+        self.panel.set_has_result(has_result);
+        cx.notify();
     }
 }
