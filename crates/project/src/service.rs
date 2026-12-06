@@ -1,4 +1,4 @@
-﻿//! 项目服务（M1）：项目增删改查与生命周期编排。
+//! 项目服务（M1）：项目增删改查与生命周期编排。
 //!
 //! 统一收口「项目名册」（全局系统库 `project_info`）与「项目本体」（`.RSmeta`），
 //! 供项目管理 UI（选择器 / 新建对话框 / 设置视图）调用。语义见
@@ -338,8 +338,10 @@ fn register_and_summarize(info: &crate::ProjectInfo) -> Result<ProjectSummary, S
 // ==================== Sample ====================
 
 /// 示例项目自带业务库的文件名（落在 `<root>/data/` 下）。
-pub const SAMPLE_SQLITE_FILE: &str = "sample.sqlite";
-pub const SAMPLE_DUCKDB_FILE: &str = "sample.duckdb";
+///
+/// 只保留**一个**可直接连的示例库：示例项目不预置 DuckDB 业务库（要对照方言请自建连接），
+/// 也不往全局连接里塞东西——它是这个项目自己的 `P_` 连接。
+pub const SAMPLE_SQLITE_FILE: &str = "sales.sqlite";
 
 /// 示例草稿：草稿箱模块根下（`<root>/scratchpad/welcome.sql`）。
 ///
@@ -349,16 +351,17 @@ pub const SAMPLE_DUCKDB_FILE: &str = "sample.duckdb";
 pub const SAMPLE_DRAFT_REL: &str = "scratchpad/welcome.sql";
 
 const SAMPLE_DRAFT_SQL: &str = r"-- RdataStation 示例项目 · 开箱草稿
--- 数据源（导航树 → 全局连接）：
---   示例 SQLite（销售库）  →  data/sample.sqlite（customers 6 行 / orders 12 行）
---   示例 DuckDB（销售库）  →  data/sample.duckdb（同构，便于对照 SQLite 与 DuckDB）
--- 两个库结构一致：先选一个连接，再执行下面这条。
+-- 数据源（导航树 → 项目连接）：
+--   示例 SQLite（销售库）  →  data/sales.sqlite（customers 6 行 / orders 12 行）
+-- 选中这个连接，再执行下面这条。
 select * from orders order by order_id;
 ";
 
 /// 示例连接 id（固定 → 重复调用是覆盖，不是新增）。
-pub const SAMPLE_SQLITE_CONN: &str = "G_conn_sample_sqlite";
-pub const SAMPLE_DUCKDB_CONN: &str = "G_conn_sample_duckdb";
+///
+/// 它是**项目连接**（`P_` 前缀，落在本项目 `.RSmeta/project.db` 的 `connections` 表），
+/// 不会污染全局连接列表，也不会出现在自建项目里。
+pub const SAMPLE_SQLITE_CONN: &str = "P_conn_sample_sales";
 
 const SAMPLE_SQLITE_SQL: &str = r"
 CREATE TABLE IF NOT EXISTS customers (
@@ -398,49 +401,7 @@ INSERT INTO orders VALUES (11,105,'欧洲',520.00,'refunded','2026-08-10 12:18:0
 INSERT INTO orders VALUES (12,106,'西南',880.00,'paid','2026-08-11 15:33:27');
 ";
 
-const SAMPLE_DUCKDB_SQL: &str = r"
-CREATE TABLE IF NOT EXISTS customers (
-    customer_id INTEGER PRIMARY KEY,
-    name        VARCHAR NOT NULL,
-    segment     VARCHAR,
-    country     VARCHAR,
-    city        VARCHAR
-);
-CREATE TABLE IF NOT EXISTS orders (
-    order_id    INTEGER PRIMARY KEY,
-    customer_id INTEGER NOT NULL,
-    region      VARCHAR,
-    amount      DECIMAL(12,2),
-    status      VARCHAR,
-    created_at  TIMESTAMP
-);
-DELETE FROM customers;
-DELETE FROM orders;
-INSERT INTO customers VALUES (101,'张伟','企业','中国','上海');
-INSERT INTO customers VALUES (102,'李娜','个人','中国','北京');
-INSERT INTO customers VALUES (103,'Alice Chen','企业','美国','New York');
-INSERT INTO customers VALUES (104,'王强','个人','中国','深圳');
-INSERT INTO customers VALUES (105,'Bob Miller','企业','德国','Berlin');
-INSERT INTO customers VALUES (106,'赵敏','个人','中国','成都');
-INSERT INTO orders VALUES (1,101,'华东',1299.00,'paid',TIMESTAMP '2026-08-01 09:12:44');
-INSERT INTO orders VALUES (2,102,'华北',88.50,'paid',TIMESTAMP '2026-08-01 09:15:02');
-INSERT INTO orders VALUES (3,103,'北美',2450.00,'pending',TIMESTAMP '2026-08-02 11:03:19');
-INSERT INTO orders VALUES (4,104,'华南',560.00,'paid',TIMESTAMP '2026-08-03 14:22:51');
-INSERT INTO orders VALUES (5,101,'华东',320.00,'refunded',TIMESTAMP '2026-08-04 08:40:10');
-INSERT INTO orders VALUES (6,105,'欧洲',7800.00,'paid',TIMESTAMP '2026-08-05 16:05:33');
-INSERT INTO orders VALUES (7,106,'西南',150.00,'paid',TIMESTAMP '2026-08-06 10:30:00');
-INSERT INTO orders VALUES (8,102,'华北',990.00,'pending',TIMESTAMP '2026-08-07 13:47:28');
-INSERT INTO orders VALUES (9,103,'北美',3100.00,'paid',TIMESTAMP '2026-08-08 09:02:15');
-INSERT INTO orders VALUES (10,104,'华南',210.00,'paid',TIMESTAMP '2026-08-09 17:55:42');
-INSERT INTO orders VALUES (11,105,'欧洲',520.00,'refunded',TIMESTAMP '2026-08-10 12:18:03');
-INSERT INTO orders VALUES (12,106,'西南',880.00,'paid',TIMESTAMP '2026-08-11 15:33:27');
-";
-
-/// 生成示例项目自带的两个业务库：`data/sample.sqlite` 与 `data/sample.duckdb`。
-///
-/// **由当前内核版本的 DuckDB 生成**：2.0 写出的库是 storage version 69，只有 2.0 能读。
-/// 仓库里 `examples/instance-project` 那份是 1.5 时代产物，升级后别再拿它当示例
-/// （A 项目的分析库打不开就是同一条边界的现实教训）。
+/// 生成示例项目自带的业务库：`data/sales.sqlite`（一个库两张表，12 行订单）。
 ///
 /// 幂等：`CREATE TABLE IF NOT EXISTS` + 先清后插；重复调用不会翻倍。
 pub fn ensure_sample_data(root: &Path) -> Result<(), String> {
@@ -453,79 +414,75 @@ pub fn ensure_sample_data(root: &Path) -> Result<(), String> {
     sqlite
         .execute_batch(SAMPLE_SQLITE_SQL)
         .map_err(|e| format!("写入示例 SQLite 失败: {e}"))?;
-    drop(sqlite);
-
-    let duck_path = data.join(SAMPLE_DUCKDB_FILE);
-    let duck =
-        duckdb::Connection::open(&duck_path).map_err(|e| format!("打开示例 DuckDB 失败: {e}"))?;
-    duck.execute_batch(SAMPLE_DUCKDB_SQL)
-        .map_err(|e| format!("写入示例 DuckDB 失败: {e}"))?;
     Ok(())
 }
 
-/// 把示例项目的两个业务库登记成**全局连接**（导航树里就能看到、可直接打开）。
+/// 把示例业务库登记成**本项目自己的连接**（`P_` 前缀，落 `.RSmeta/project.db`）。
 ///
-/// 只建连接记录（没有任何"直连开关"可写）；能不能当源由驱动决定（sqlite / duckdb 都能），
-/// 要不要用它当源由项目登记表决定——下面紧接着登记成联邦源，供源段直接可用。
+/// 三条口径：
+/// - **不进全局连接列表**：示例库是示例项目的一部分，删项目即消失，不该污染全局名册；
+/// - **只有示例项目有**：`prepare_sample_project` 只在示例项目上调用，自建项目默认没有任何连接；
+/// - 登记后再登记成项目源（`analysis_sources`），源段可直接用。
 pub fn ensure_sample_connections(root: &Path) -> Result<(), String> {
-    use engine::migration::global_init;
-    use engine::persistence::global_db::GlobalConnectionSaveInput;
+    use engine::persistence::ProjectDatabaseManager;
+    use engine::persistence::project_connection_store::{ProjectConnection, ProjectConnectionStore};
 
-    let manager = global_init::get_global_db_manager()
-        .ok_or_else(|| "全局连接库未初始化".to_string())?;
+    let path = root.join("data").join(SAMPLE_SQLITE_FILE);
+    if !path.is_file() {
+        return Err(format!("示例业务库不存在：{}", path.display()));
+    }
+    let name = "示例 SQLite（销售库）";
     let rt = runtime()?;
-    let data = root.join("data");
-
-    let items: [(&str, &str, &str, PathBuf); 2] = [
-        (
-            SAMPLE_SQLITE_CONN,
-            "示例 SQLite（销售库）",
-            "sqlite",
-            data.join(SAMPLE_SQLITE_FILE),
-        ),
-        (
-            SAMPLE_DUCKDB_CONN,
-            "示例 DuckDB（销售库）",
-            "duckdb",
-            data.join(SAMPLE_DUCKDB_FILE),
-        ),
-    ];
-
-    for (conn_id, name, db_type, path) in items {
-        if !path.is_file() {
-            return Err(format!("示例业务库不存在：{}", path.display()));
+    rt.block_on(async {
+        let manager = ProjectDatabaseManager::open(root, 2)
+            .await
+            .map_err(|e| format!("打开项目库失败: {e}"))?;
+        let store = ProjectConnectionStore::new(std::sync::Arc::new(manager));
+        // 幂等：已经登记过就只更新指向的文件（项目可能被挪过），不重复插入。
+        let existing = store
+            .get_connection(SAMPLE_SQLITE_CONN)
+            .await
+            .map_err(|e| format!("读取示例连接失败: {e}"))?;
+        if existing.is_some() {
+            return Ok(());
         }
-        let url = path.to_string_lossy().to_string();
-        rt.block_on(manager.save_global_connection(GlobalConnectionSaveInput {
-            conn_id,
-            name,
-            db_type,
-            url: &url,
-            username: None,
-            password: None,
-            tags: Some(r#"["sample"]"#),
-            server_version: None,
-            description: Some("RdataStation 示例项目自带（由当前内核版本生成）"),
-            driver_id: Some(db_type),
-            environment_id: None,
-            auth_config_id: None,
-            auth_method: None,
-            network_config_id: None,
-            network_refs: None,
-            options: None,
-            driver_properties: None,
-            advanced_options: None,
-            metadata_path: None,
-            schema_name: None,
-            save_password: false,
-        }))
-        .map_err(|e| format!("登记示例连接「{name}」失败: {e}"))?;
+        store
+            .create_connection(&ProjectConnection {
+                id: SAMPLE_SQLITE_CONN.to_string(),
+                name: name.to_string(),
+                driver: "sqlite".to_string(),
+                host: None,
+                port: None,
+                database: Some(path.to_string_lossy().to_string()),
+                schema_name: None,
+                username: None,
+                password_encrypted: None,
+                options: None,
+                tags: Some(r#"["sample"]"#.to_string()),
+                metadata_path: None,
+                is_active: true,
+                server_version: None,
+                description: Some("RdataStation 示例项目自带".to_string()),
+                driver_id: Some("sqlite".to_string()),
+                environment_id: None,
+                auth_config_id: None,
+                auth_method: None,
+                network_config_id: None,
+                network_refs: None,
+                driver_properties: None,
+                advanced_options: None,
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .await
+            .map_err(|e| format!("登记示例连接「{name}」失败: {e}"))
+    })?;
 
-        // 示例项目里就登记成项目源（`analysis_sources`）：源段直接可用、别名稳定。
-        // 登记只是意图；挂载与否是会话事实。幂等（已登记就不重复写），失败只记日志。
-        if let Err(e) = engine::analysis::registration::ensure_conn_registered(root, conn_id, name) {
-            tracing::warn!("示例连接「{name}」登记为项目源失败：{e}");
-        }
+    // 登记成项目源（`analysis_sources`）：源段直接可用、别名稳定。
+    // 登记只是意图；挂载与否是会话事实。幂等（已登记就不重复写），失败只记日志。
+    if let Err(e) = engine::analysis::registration::ensure_conn_registered(root, SAMPLE_SQLITE_CONN, name)
+    {
+        tracing::warn!("示例连接「{name}」登记为项目源失败：{e}");
     }
     Ok(())
 }

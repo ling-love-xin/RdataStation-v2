@@ -282,7 +282,7 @@ data/示例项目/
 1. **刀 A｜路径与常量**：`ProjectPaths` 单一入口（`.RSmeta/metadata/conn`、`data/`、`scratchpad/mock`），删除 `queries/`、`project_metadata/` 常量；CI 字面量拦截。
 2. **刀 B｜缓存域模型**：索引按域拆分 + 载荷统一 `<fp>.sqlite` + 取消 `conn_<id>` 兜底。
 3. **刀 C｜`project.json` 收敛**：schema 2 严格模式、删除 `project.db.project_info` 镜像表与 `sync_project_info_to_db`。
-4. **刀 D｜示例项目重建**：生成 `<RDS_HOME>/data/示例项目`，`G_conn_sample_*` → 项目连接 `P_`，补 file/table 两档演示；普通项目 `create()` 不建连接、不建 `data/`。
+4. **刀 D｜示例项目重建（✅ 2026-12-07 已执行，file/table 演示留 D2）**：生成 `<RDS_HOME>/data/示例项目`，`G_conn_sample_*` → 项目连接 `P_conn_sample_sales`，补 file/table 两档演示；普通项目 `create()` 不建连接、不建 `data/`。
 5. **刀 E｜自检与清理**：I1–I5 启动自检（只删不搬）；`tmp` 清理策略。
 6. **刀 F｜`RDS_HOME` 归位**：`data/keys/`、`data/system/doc-meta/`、`notifications.json`、`logs/panic/`、`extensions/` 删除。
 
@@ -432,3 +432,33 @@ data/示例项目/
 | `project/src/service.rs` | 删 `status_key`；打开时不再为"最后打开时间"改写项目文件（名册 `open_project_by_path` 负责）；`relocate` 只改名册、保留原 `status`；`set_archived` 从名册回填 `name` / `description`（原实现会把备注冲成空串） |
 
 **验证**：`cargo check --workspace -j 2` 通过（0 error / 0 warning）；`cargo test -p rds-project --lib` 72 passed、`-p rds-store --lib` 210 passed / 2 ignored、`-p rds-engine --lib` 429 passed。`test_dual_layer_assembled` 断言反转为「`project` 表必须不存在、`connections` 表必须在」。
+
+### 2026-12-07｜刀 D 已落地：示例项目搬到 `<RDS_HOME>/data/示例项目`，示例库改项目连接
+
+**落点**
+
+| 位置 | 改动 |
+|---|---|
+| `project/src/ui/dialogs.rs::sample_project_dir` | `data/samples/示例项目`（旧：`get_system_dir().parent()/samples`）→ `paths::data_dir().join("示例项目")`，即 `<RDS_HOME>/data/示例项目`；删掉 `get_system_dir()` 回退分支 |
+| `project/src/service.rs::SAMPLE_SQLITE_FILE` | `sample.sqlite` → `sales.sqlite`（`data/sales.sqlite`） |
+
+**只留一个可连的示例库，且是项目连接**
+
+- `SAMPLE_DUCKDB_FILE` / `SAMPLE_DUCKDB_SQL` / `SAMPLE_DUCKDB_CONN` 全部删除：示例项目不再预置 DuckDB 业务库；
+- `SAMPLE_SQLITE_CONN`：`G_conn_sample_sqlite` → `P_conn_sample_sales`；
+- `ensure_sample_connections` 改走 `ProjectDatabaseManager::open(root, 2)` + `ProjectConnectionStore::create_connection`，
+  落 `<project>/.RSmeta/project.db` 的 `connections` 表（`get_connection` 先探一次，幂等）；
+- 不再调用 `save_global_connection`：全局连接列表里不再出现任何示例条目；
+- 开箱草稿文案同步（只提 `data/sales.sqlite`，且从"全局连接"改为"项目连接"）。
+
+**磁盘清理（本机 dev 实例）**
+
+| 对象 | 处置 |
+|---|---|
+| `<RDS_HOME>/data/samples/`（含 `示例项目/`、`demo-en-analysis.duckdb`、`demo-en-sqlite.db`，5.18 MB） | 整目录删除 |
+| 名册 `project_info` 里指向 `data\samples\示例项目` 的那一行（id `40b1e081-…`） | 删除；下次点"从示例项目开始"按新路径重建 |
+
+**未做（留刀 D2）**：`resources/` 归档文件演示（草稿箱→归档，`promoted_from`）与 `analytics_table` 演示表
+——两者都要落 `analytics_resource` 的登记通路，与"新建项目不预建 `resources/`"的口径一起验，单独一刀更安全。
+
+**验证**：`cargo check -p rds-project -j 2` 通过（0 error / 0 warning）；删除后 `data/samples` 不存在，名册仅剩 A1 / A2 / clean-test 三条。

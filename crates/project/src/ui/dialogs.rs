@@ -514,16 +514,12 @@ pub(super) fn create_in_dir(
     }
 }
 
-/// 内置示例项目的落点：数据目录旁的 `samples/示例项目`。
+/// 内置示例项目的落点：`<RDS_HOME>/data/示例项目`。
 ///
-/// 解析不到系统目录时回退 `paths::data_dir()`——改造前这里退到 `%TEMP%`，
-/// 系统清理一跑示例项目就没了。
+/// 与自建项目**完全同构**（同一套 `.RSmeta/` + `scratchpad/` + `resources/` + `data/`），
+/// 只是默认多一个可连的 `data/sales.sqlite` 和一份开箱草稿。
 pub(super) fn sample_project_dir() -> PathBuf {
-    let base = engine::migration::get_system_dir()
-        .ok()
-        .and_then(|system| system.parent().map(std::path::Path::to_path_buf))
-        .unwrap_or_else(paths::data_dir);
-    base.join("samples").join("示例项目")
+    paths::data_dir().join("示例项目")
 }
 
 /// 未保存拦截的「准备」阶段：按选择另存草稿，并清空编辑区。
