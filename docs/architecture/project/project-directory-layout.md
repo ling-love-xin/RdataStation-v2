@@ -204,7 +204,7 @@ data/示例项目/
 
 1. **一个"源库身份"一个文件**，不是"一个连接一个文件"。身份指纹 `fp` = 驱动 + host + port + database + user（对文件库为规范化绝对路径 + 驱动版本）。同一源库被两个连接引用 → 共用一个载荷文件，由索引的 `ref_conn_ids` 记引用。
 2. 索引字段：`fingerprint, scope(Global|Project), description, ref_conn_ids, last_used_at, created_at`，**去掉 `project_path`**（按域拆分后不再需要；这修掉了现状"该字段恒为空"的瑕疵）。
-3. 载荷文件里的表命名与结构保持现状（`NavCache`），只改文件放置位置与命名：统一 `<fp>.sqlite`，**取消** `conn_<safe_id>.sqlite` 兜底命名（现状导致同一源库出现两份缓存且不进索引）。
+3. 载荷文件里的表命名与结构保持现状（`NavCache`），只改文件放置位置与命名：统一 `<fp>.sqlite`，**取消** `conn_<safe_id>.sqlite` 兜底命名（现状导致同一源库出现两份缓存且不进索引）。身份信息不全（内存库 / 地址空）时用 `local-<conn_id 的 FNV-1a64 哈希>.sqlite` 兜底，同一 conn_id 稳定复现、仍进索引、仍是一身份一文件。
 4. 域隔离：项目域 `conn/` 下出现全局连接缓存 = 缺陷；反向亦然。缓存载入时按连接 ID 前缀（`G_` / `P_`）决定域，不再看"当前项目根是否可用"。
 5. 当前真实落点 `<项目>/meta/connection_metadata/`（`store/src/persistence/metadata_cache.rs:108`）**废弃**，改回 `.RSmeta/metadata/conn/`。
 
@@ -356,3 +356,50 @@ data/示例项目/
 **验证**：`cargo check --workspace -j 2` 通过（0 error / 0 warning）；`cargo test -p rds-paths --lib` 14 passed、`cargo test -p rds-project --lib` 70 passed、`cargo test -p rds-scratchpad --lib` 60 passed。
 
 **顺手修掉的**：`crates/app/src/editor_ports/exec.rs` 未使用的 `Ordering` 导入；`test_project_store_create` 改为唯一临时目录（Windows 上旧 duckdb 文件被映射导致删不掉、断言误判）。
+
+### 2026-12-07｜刀 B 已落地：缓存按域落盘，索引与载荷同域
+
+**形态（`crates/store/src/persistence/metadata_cache_index.rs` 整份重写）**
+
+- `CacheDomain`（`Global` / `Project`）+ `CacheScope`：
+  - `CacheDomain::global()` → `<RDS_HOME>/data/system/metadata`
+  - `CacheDomain::project(root)` → `<project>/.RSmeta/metadata`
+  - `payload_dir()` = `<域>/conn`、`index_path()` = `<域>/index.sqlite`
+- 索引表改名 `cache_index`（`fingerprint, description, ref_conn_ids, last_used_at, created_at`），
+  **删掉恒为空的 `project_path` 列**；域隔离由"索引在哪个目录"保证，不再靠一列数据自证。
+- 生命周期按"域"收口：
+  - 登记：缓存**首次打开**时在 `build_metadata_path` 里就地 `record(&domain, fp, conn_id, canonical)`
+    （只有那里同时知道域与身份；注册表只有 `conn_id`，拿不到项目根）。
+  - 释放：`release(conn_id)` 只推进程内队列，下一次打开任一域索引时 `flush_pending` 统一摘除引用。
+- `list` / `orphans` / `prune_orphans` / `list_orphan_cache_entries` / `cleanup_orphan_cache_files`
+  全部改为接收 `&CacheDomain`；`OrphanCacheEntry.file_path` 改为非 Option（同域必然可定位）。
+
+**载荷命名统一**
+
+| 之前 | 现在 |
+|---|---|
+| 指纹命中 `meta_<fp>.sqlite` | `<fp>.sqlite` |
+| 未命中回退 `conn_<safe_id>.sqlite` | `local-<FNV-1a64 conn_id>.sqlite` |
+| 全局 `<RDS_HOME>/data/system/global_metadata/` | `<RDS_HOME>/data/system/metadata/conn/` |
+| 项目 `<project>/meta/connection_metadata/`（污染项目根） | `<project>/.RSmeta/metadata/conn/` |
+
+**删除（不迁移、不留兼容口）**
+
+- `MetadataCacheManager::legacy_cache_path()` / `copy_legacy_cache_if_absent()` 及 `open()` 里的调用
+  （旧 `conn_*.sqlite` 按需 copy 逻辑整块退场）与 `sanitize_conn_id_for_filename()`。
+- 单测 `legacy_cache_is_copied_to_fingerprint_path_on_first_open` 整块删除。
+- `register_identity` 里的索引登记调用（登记已下移到缓存打开点）。
+- `global_paths::get_global_metadata_dir()`（`data/metadata/global/`，"第四套位置"，无调用方）
+  及其在 `engine::migration` 的重导出；`GlobalDatabaseManager::new` 不再预建 `system/global_metadata`。
+
+**改**
+
+| 位置 | 改动 |
+|---|---|
+| `crates/store/src/persistence/metadata_cache.rs` | `build_metadata_path` 走 `CacheDomain` + `<fp>.sqlite` + 就地登记索引；新增 `fallback_fingerprint`；模块头注释重写 |
+| `crates/store/src/persistence/metadata_identity.rs` | `cache_file_name(fp)` → `{fp}.sqlite`（断言同步） |
+| `crates/store/src/persistence/metadata_identity_registry.rs` | 注释重写；`unregister_identity` 只排队释放 |
+| `crates/store/src/persistence/mod.rs` | 重导出改为 `CacheDomain` + 按域名（`cleanup_orphan_cache_files` 等），删 `index_path` |
+| `crates/workbench/src/components/cache_dialog.rs` | 孤儿列表按域采集（全局 + 当前项目）、清理按域执行；"无法定位"分支随 `file_path` 非 Option 消失 |
+
+**验证**：`cargo check --workspace -j 2` 通过（0 error / 0 warning）；`cargo test -p rds-store --lib` 210 passed / 2 ignored。

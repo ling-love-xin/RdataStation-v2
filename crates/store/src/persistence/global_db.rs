@@ -488,19 +488,8 @@ impl GlobalDatabaseManager {
         duckdb_path: PathBuf,
         sqlite_pool_size: usize,
     ) -> Result<Self, CoreError> {
-        // 确保全局元数据目录存在
-        let system_dir = sqlite_path.parent().ok_or_else(|| {
-            CoreError::common(CommonError::General(
-                "SQLite path has no parent directory".to_string(),
-            ))
-        })?;
-        let global_metadata_path = system_dir.join("global_metadata");
-        std::fs::create_dir_all(&global_metadata_path).map_err(|e| {
-            CoreError::common(CommonError::General(format!(
-                "Failed to create global metadata directory: {}",
-                e
-            )))
-        })?;
+        // 全局元数据目录（`<RDS_HOME>/data/system/metadata/conn`）由 `CacheDomain::global`
+        // 在首次打开缓存时就地创建——这里不再预建旧位置 `system/global_metadata`。
 
         let sqlite_pool = GlobalSqlitePool::new(sqlite_path.clone(), sqlite_pool_size).await?;
         // 全局库挂在进程根连接上（`rds_global` 别名）；这里只取一条会话克隆，

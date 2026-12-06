@@ -17,7 +17,7 @@ use gpui_kit::component::{ActiveTheme, Sizable as _, WindowExt as _};
 use gpui_kit::*;
 
 use engine::persistence::{
-    CacheScope, ConnectionType, MetadataCacheManager, cleanup_orphan_meta_files,
+    CacheDomain, CacheScope, ConnectionType, MetadataCacheManager, cleanup_orphan_cache_files,
     list_orphan_cache_entries, prune_cache_index_orphans,
 };
 
@@ -50,16 +50,31 @@ fn days_ago(secs: i64) -> String {
 
 /// 采集孤儿缓存条目（指纹索引，跨会话持久）。
 ///
-/// 孤儿 = 连接已删除（`release` 后引用清空）但缓存文件仍在；全局域可定位文件，
-/// 项目域索引无 `project_path`，仅展示、文件无法自动定位。
-fn collect_orphans() -> Vec<engine::persistence::OrphanCacheEntry> {
-    match list_orphan_cache_entries(None) {
-        Ok(entries) => entries,
-        Err(e) => {
-            tracing::warn!("[cache-dialog] 孤儿缓存条目读取失败: {e}");
-            Vec::new()
+/// 孤儿 = 连接已删除（`release` 后引用清空）但缓存文件仍在。缓存与索引**同域**
+/// （全局 `<RDS_HOME>/data/system/metadata`、项目 `<project>/.RSmeta/metadata`），
+/// 所以两个域的孤儿文件都能直接定位并清理。
+fn collect_orphans(shared: &Shared) -> Vec<engine::persistence::OrphanCacheEntry> {
+    let mut out = Vec::new();
+    for domain in cache_domains(shared) {
+        match list_orphan_cache_entries(&domain) {
+            Ok(entries) => out.extend(entries),
+            Err(e) => tracing::warn!("[cache-dialog] 孤儿缓存条目读取失败: {e}"),
         }
     }
+    out
+}
+
+/// 当前会话涉及的所有缓存域（全局 + 已打开项目）。
+fn cache_domains(shared: &Shared) -> Vec<CacheDomain> {
+    let mut domains = Vec::new();
+    match CacheDomain::global() {
+        Ok(d) => domains.push(d),
+        Err(e) => tracing::warn!("[cache-dialog] 全局缓存域解析失败: {e}"),
+    }
+    if let Some(root) = shared.project.borrow().as_ref().map(|p| p.root.clone()) {
+        domains.push(CacheDomain::project(&root));
+    }
+    domains
 }
 
 /// 连接 ID 前缀 → 元数据缓存归属（`G_` 全局目录；`P_` 项目目录）。
@@ -129,7 +144,7 @@ fn human_size(bytes: u64) -> String {
 pub fn open_cache_dialog(window: &mut Window, cx: &mut App, shared: &Shared) {
     let entries = Rc::new(RefCell::new(collect_entries(shared)));
     let entries_build = entries.clone();
-    let orphans = Rc::new(RefCell::new(collect_orphans()));
+    let orphans = Rc::new(RefCell::new(collect_orphans(shared)));
     let orphans_build = orphans.clone();
     let shared_build = shared.clone();
     window.open_dialog(cx, move |dialog, _window, cx| {
@@ -211,13 +226,10 @@ pub fn open_cache_dialog(window: &mut Window, cx: &mut App, shared: &Shared) {
         }
 
         // 孤儿缓存分区：连接已删除（引用清空）但缓存文件仍在，来自跨会话指纹索引。
-        // 全局域文件可定位删除；项目域索引无 project_path，仅展示（无法自动定位）。
+        // 索引与缓存同域，全局 / 项目两域的孤儿都能定位并清理。
         let orphan_list = orphans_build.borrow();
         let orphan_total: u64 = orphan_list.iter().map(|e| e.file_size).sum();
-        let orphan_global = orphan_list
-            .iter()
-            .filter(|e| e.scope == CacheScope::Global)
-            .count();
+        let orphan_count = orphan_list.len();
         body = body.child(Separator::horizontal().label(tr("孤儿缓存")));
         body = body.child(
             div()
@@ -226,7 +238,7 @@ pub fn open_cache_dialog(window: &mut Window, cx: &mut App, shared: &Shared) {
                 .gap_2()
                 .text_xs()
                 .child(div().flex_1().child(format!(
-                    "{orphan_global} 项可清理 · {}",
+                    "{orphan_count} 项可清理 · {}",
                     human_size(orphan_total)
                 )))
                 .child(
@@ -234,19 +246,21 @@ pub fn open_cache_dialog(window: &mut Window, cx: &mut App, shared: &Shared) {
                         .ghost()
                         .small()
                         .label(tr("清理孤儿"))
-                        .disabled(orphan_global == 0)
+                        .disabled(orphan_count == 0)
                         .on_click({
                             let shared = shared_build.clone();
                             let orphans = orphans_build.clone();
                             move |_, _, app| {
-                                // 先删全局孤儿文件、再清索引行（顺序避免索引先清后文件无法归类）。
-                                if let Err(e) = cleanup_orphan_meta_files(None) {
-                                    shared.say_error(format!("孤儿文件清理失败：{e}"), app);
+                                // 按域清理：先删文件、再清索引行（顺序避免索引先清后文件无法归类）。
+                                for domain in cache_domains(&shared) {
+                                    if let Err(e) = cleanup_orphan_cache_files(&domain) {
+                                        shared.say_error(format!("孤儿文件清理失败：{e}"), app);
+                                    }
+                                    if let Err(e) = prune_cache_index_orphans(&domain) {
+                                        shared.say_error(format!("孤儿索引清理失败：{e}"), app);
+                                    }
                                 }
-                                if let Err(e) = prune_cache_index_orphans() {
-                                    shared.say_error(format!("孤儿索引清理失败：{e}"), app);
-                                }
-                                *orphans.borrow_mut() = collect_orphans();
+                                *orphans.borrow_mut() = collect_orphans(&shared);
                                 shared.notify_host(app);
                             }
                         }),
@@ -288,12 +302,9 @@ pub fn open_cache_dialog(window: &mut Window, cx: &mut App, shared: &Shared) {
                                     days_ago(e.last_used_at)
                                 )),
                         )
-                        .child(div().text_color(theme.colors.muted_foreground).child(
-                            match &e.file_path {
-                                Some(_) => human_size(e.file_size),
-                                None => "无法定位".to_string(),
-                            },
-                        )),
+                        .child(div().text_color(theme.colors.muted_foreground).child(human_size(
+                                e.file_size,
+                            ))),
                 );
             }
         }

@@ -1,4 +1,4 @@
-﻿use std::sync::Arc;
+use std::sync::Arc;
 
 use connection::config::{ChainHop, ConnectionMethod, SslConfig};
 use connection::chain::TunnelLease;
@@ -553,7 +553,7 @@ impl ConnectionService {
         );
 
         // 指纹接线（2026-10-02）：登记 conn_id → 身份指纹，使指向同一物理库的多条连接
-        // （改名 / 改密码 / 加参数）在**作用域域内**共享同一份 L2 元数据缓存（meta_{fp}.sqlite）。
+        // （改名 / 改密码 / 加参数）在**作用域域内**共享同一份 L2 元数据缓存（<fp>.sqlite）。
         // 域隔离：全局连接在全局域、项目连接在项目域，互不互通。
         // 不可共享（内存库 / 地址空）→ 不登记，缓存路径回退 conn_id 分文件。
         self.register_identity_fingerprint(&conn_id, &db_type, &url, schema_name.as_deref());
@@ -1091,7 +1091,7 @@ impl ConnectionService {
     /// 指纹接线：把 `conn_id → 身份指纹` 登记进进程内注册表。
     ///
     /// 供连接建立 / 保存路径调用；`MetadataCacheManager` 与 `NavCache` 建缓存路径时
-    /// 查注册表取指纹（`meta_{fp}.sqlite`），同一物理库的多条连接在作用域域内共享。
+    /// 查注册表取指纹（`<fp>.sqlite`），同一物理库的多条连接在作用域域内共享。
     /// 不可共享（内存库 / 地址空 / 驱动族未知）时静默跳过 → 缓存回退 conn_id 分文件。
     ///
     /// `db_type` 用**驱动族 id**（`mysql` / `postgres` / `sqlite` / `duckdb`），

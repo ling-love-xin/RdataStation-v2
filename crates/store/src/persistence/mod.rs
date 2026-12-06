@@ -72,15 +72,15 @@ pub use global_registry::{get_global_db_manager, install_global_db_manager};
 // 全局数据库路径助手：自 engine `migration::global_init` 下沉，
 // store 各 store 与 engine 启动编排两侧共用（engine 经薄壳重导出保持路径）。
 pub use global_paths::{
-    get_global_data_dir, get_global_db_path, get_global_duckdb_path, get_global_metadata_dir,
-    get_secrets_dir, get_system_dir,
+    get_global_data_dir, get_global_db_path, get_global_duckdb_path, get_secrets_dir,
+    get_system_dir,
 };
 pub use metadata_cache::{
     ChunkResult, ConnectionType, FtsSearchResult, IndexEntry, IndexSearchHit, MetadataCacheManager,
     MetadataCacheOps, NameMatchMode, SchemaObjectCounts, TriggerInfo,
 };
 pub use metadata_cache_index::{
-    CacheIndexEntry, CacheScope, OrphanCacheEntry, cleanup_orphan_meta_files, index_path,
+    CacheDomain, CacheIndexEntry, CacheScope, OrphanCacheEntry, cleanup_orphan_cache_files,
     list as list_cache_index, list_orphan_cache_entries, orphans as orphans_cache_index,
     prune_orphans as prune_cache_index_orphans, record as record_cache_index,
     release as release_cache_index,

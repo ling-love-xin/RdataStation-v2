@@ -17,7 +17,7 @@
 //! 指纹只作**缓存键**，不作连接主键与唯一性约束（连接 ID 规则见 `id_prefix`）。
 //!
 //! 落地状态：`identity_fingerprint()` 已接入 `metadata_cache`——登记身份后
-//! 缓存路径切到 `meta_{fp}.sqlite`（同一物理库的多条连接在作用域域内共享一份，
+//! 缓存路径切到 `<fp>.sqlite`（同一物理库的多条连接在作用域域内共享一份，
 //! 回归见 `metadata_cache` 测试 `fingerprint_registration_switches_to_meta_path`）。
 //! 索引表（占用 / 孤儿 / 可读描述）另见
 //! `docs/architecture/connection/connection-dialog-architecture.md` §3.6。
@@ -151,7 +151,7 @@ impl ConnectionIdentity {
         Some(hex[..FINGERPRINT_LEN].to_string())
     }
 
-    /// 缓存文件名 `meta_{fp}.sqlite`（已接线：`metadata_cache` 的落盘路径按它分文件）。
+    /// 缓存文件名 `<fp>.sqlite`（已接线：`metadata_cache` 的落盘路径按它分文件）。
     pub fn cache_file_name(&self) -> Option<String> {
         self.fingerprint().as_deref().map(cache_file_name)
     }
@@ -221,7 +221,7 @@ fn resolve_family_with(type_id: &str, resolver: Option<fn(&str) -> Option<String
 
 /// 缓存文件名约定（与 [`ConnectionIdentity::fingerprint`] 配对使用）。
 pub fn cache_file_name(fingerprint: &str) -> String {
-    format!("meta_{fingerprint}.sqlite")
+    format!("{fingerprint}.sqlite")
 }
 
 /// 从连接记录构造缓存身份（**接线桥**，供保存 / 连接建立 / 删除路径统一注册）。
@@ -702,7 +702,7 @@ mod tests {
     ///
     /// D3 / D4 之后内置驱动 id 由 `mysql` / `postgres` 改名 `mysql_native` /
     /// `postgres_native`。旧口径把实现 id 原样写进 canonical，于是**同一物理库只是
-    /// 换了实现就换了 `meta_{fp}.sqlite`**，用户已经扫好的 L2 缓存当场读不到
+    /// 换了实现就换了 `<fp>.sqlite`**，用户已经扫好的 L2 缓存当场读不到
     /// （真机：MySQL `439cdbba…`→`8712861e…`、PG `a4ba0a56…`→`a4329bc0…`）。
     #[test]
     fn family_resolution_prefers_historical_table_over_resolver() {
@@ -795,10 +795,7 @@ mod tests {
             identity.cache_file_name(),
             Some(cache_file_name(&fingerprint))
         );
-        assert_eq!(
-            cache_file_name("0123456789abcdef"),
-            "meta_0123456789abcdef.sqlite"
-        );
+        assert_eq!(cache_file_name("0123456789abcdef"), "0123456789abcdef.sqlite");
     }
 
     // ==================== 接线桥：identity_from_url ====================

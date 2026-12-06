@@ -1,25 +1,25 @@
 //! 连接 ID → 身份指纹 进程内注册表（**接线桥**）。
 //!
-//! 背景：L2 元数据缓存按连接 ID 分文件（`conn_{id}.sqlite`），指向同一物理库的
+//! 背景：L2 元数据缓存早期按连接 ID 分文件（`conn_{id}.sqlite`），指向同一物理库的
 //! 多条连接会各自重建缓存。`metadata_identity` 提供纯函数（规范化串 + 指纹），
 //! 但缓存访问路径（`database::NavCache` / `engine::MetadataCacheManager`）只有
 //! `conn_id`，拿不到地址与主体——本模块在**有连接记录的路径**（保存 / 连接建立 /
 //! 删除）登记 `conn_id → 指纹`，缓存路径只查表即可决定文件名。
 //!
-//! 域隔离（用户约束，2026-10-02）：**全局与项目不互通**——指纹只在作用域域内共享，
-//! 全局连接（`G_`）在全局域，项目连接（`P_`）在项目域。域由缓存**存储目录**保证
-//! （`MetadataCacheManager::build_metadata_path`：
-//! 全局 → `{system}/global_metadata/`，项目 → `{project}/meta/connection_metadata/`），
+//! 域隔离：**全局与项目不互通**——指纹只在作用域域内共享。域由缓存**存储目录**保证
+//! （`MetadataCacheManager::build_metadata_path` 走 `CacheDomain`：
+//! 全局 → `<RDS_HOME>/data/system/metadata/conn/`，项目 → `<project>/.RSmeta/metadata/conn/`），
 //! 注册表只记 `conn_id → 指纹`，不跨域合并——同一物理库在全局域与项目域各有一份
 //! 缓存文件，互不相通。
 //!
-//! 指纹相同的两条连接（改名 / 改密码 / 加 SSL 参数）共享同一 `meta_{fp}.sqlite`，
+//! 指纹相同的两条连接（改名 / 改密码 / 加 SSL 参数）共享同一 `<fp>.sqlite`，
 //! 正是“同一物理库只扫一份元数据”的目的。不可共享（内存库 / 地址空）时
-//! `fingerprint()` 为 `None`——注册表不登记，缓存路径回退 `conn_{safe}.sqlite`
-//! （每连接独立，不共享）。
+//! `fingerprint()` 为 `None`——缓存路径改用 `local-<conn_id 哈希>.sqlite` 兜底，
+//! 仍然一身份一文件。
 //!
 //! 生命周期：连接保存 / 建立 → `register_identity`；连接删除 → `unregister_identity`。
-//! 注册表**不落盘**（索引表 `metadata_cache_index` 的持久化由「缓存管理」轮落地）。
+//! 注册表**不落盘**；落盘索引（`metadata_cache_index`）由缓存**首次打开**时登记
+//! （那时才知道域），删除连接只把引用释放排进队列，下次打开域索引时统一摘除。
 
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
@@ -80,29 +80,20 @@ impl Registry {
 
 /// 登记 `conn_id → 指纹`（连接保存 / 连接建立成功后调用；幂等，覆盖旧值）。
 ///
-/// **索引表联动（§14 #19 观察项 1）**：指纹可共享时同步落盘 `metadata_cache_index`
-/// （跨会话可读：引用计数 / 孤儿 / 可读描述）；写盘失败只降级告警——索引是
-/// 诊断 / 管理用途，不影响注册与缓存路径。
+/// **不再落盘索引**：索引必须落在"连接所属域"里（全局 / 项目），而这里只有 conn_id、
+/// 拿不到项目根。落盘登记已下移到 `MetadataCacheManager::build_metadata_path`
+/// （缓存首次打开时才知道域，边算路径边登记）。
 pub fn register_identity(conn_id: &str, identity: &ConnectionIdentity) {
     Registry::instance().register(conn_id, identity);
-    if let Some(fp) = identity.fingerprint()
-        && let Err(e) = super::metadata_cache_index::record(
-            &fp,
-            conn_id,
-            identity.canonical_string().unwrap_or_default().as_str(),
-        ) {
-            tracing::warn!("[cache-index] 指纹索引登记失败（不影响缓存路径）: {e}");
-        }
 }
 
 /// 注销某连接的指纹登记（连接删除时调用；不影响已落盘的缓存文件）。
 ///
-/// 索引表同步释放引用（引用清空 → 孤儿，`prune` 可清理）。
+/// 索引表同步释放引用（引用清空 → 孤儿，`prune` 可清理）：这里只推进进程内队列，
+/// 下一次打开任一域索引时统一摘除（那时才知道该连接属于哪个域）。
 pub fn unregister_identity(conn_id: &str) {
     Registry::instance().unregister(conn_id);
-    if let Err(e) = super::metadata_cache_index::release(conn_id) {
-        tracing::warn!("[cache-index] 指纹索引释放失败（不影响注销）: {e}");
-    }
+    let _ = super::metadata_cache_index::release(conn_id);
 }
 
 /// 查询某连接的指纹（缓存路径用；未登记 / 不可共享 → `None`）。
