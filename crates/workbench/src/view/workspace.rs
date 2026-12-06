@@ -1183,6 +1183,12 @@ impl WorkbenchView {
     }
 
     /// 落位 [`Self::request_picker_focus`] 请求：把项目列表 tab 选中。
+    ///
+    /// 不按「当前有没有项目」做判断：切换项目是「先关再开」，`on_closed` 一样置位，
+    /// 而在项目模式下项目列表并不在中央 Dock 里，`select_panel` 对不持有的面板
+    /// 直接返回（`DockArea::select_panel` 首行就是 `placement_of_panel` 取不到即返回），
+    /// 所以切换时这条请求是无害的空转——加判断反而可能在 root 尚未刷新的那一帧
+    /// 把真正的「关项目」也跳掉。
     pub(crate) fn apply_pending_picker_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !std::mem::take(&mut self.focus_picker_pending) {
             return;
@@ -1192,7 +1198,7 @@ impl WorkbenchView {
         };
         let id = PanelId::from(picker.entity_id());
         area.update(cx, |area, cx| area.select_panel(id, window, cx));
-        // 【探针】落位结果写日志：关项目后是否真的切到了项目列表，实机可对账。
+        // 【探针】落位结果写日志：关项目后是否真的请求了切回项目列表，实机可对账。
         tracing::info!("【探针】关项目后中央 tab 已切回项目列表 picker={id:?}");
     }
 }
