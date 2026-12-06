@@ -1789,6 +1789,8 @@ SQL 里 `FOR UPDATE` 这类写法**可能**与后文的 `END` 误配。这是设
   「按了没反应比没有更糟」（`panel/dispatch.rs:34` 注释）直接冲突。
 - 交互层已经做到了"能点"：`HANDLED`（`panel/dispatch.rs:61-101`）与 `tests/panel.rs` 的全覆盖断言
   只保证"ui 侧声明了处理器"，**不覆盖宿主侧**——这是断言口径本身的盲区。
+- **2026-12-06 进展**：`edit.format` 已补宿主处理器（19.10，`editor_gateway.rs` 新增分支）；
+  `lsp.toggle` / `lsp.signature-help` / `result.export` 三条仍断，等 19.9 的裁决（19.10 末尾）。
 
 ### 19.2 P1：三个谓词位仍无生产者（复核 N1，本轮更精确）
 
@@ -1805,6 +1807,9 @@ SQL 里 `FOR UPDATE` 这类写法**可能**与后文的 `END` 误配。这是设
   于是同一时刻"状态栏说有语言服务、命令表说没就绪"——两处口径不一致，本身就是缺陷。
 - 「执行选区」是唯一一个"谓词死了但处理器活着"的：绕过按钮直接派发 `run.execute-selection`
   能跑（`editor_run.rs:45`，空选区由 adapter 拒绝）。
+- **2026-12-06 进展**：`has_selection` 已接生产者——`render` 每帧现算（`panel/view/mod.rs:1028`），
+  用例 `tests/panel_toolbar_chrome.rs::has_selection_predicate_follows_the_kernel_selection`；
+  `has_result` / `lsp_ready` 仍 0（前者与 `result.export` 同一条链，后者等 19.9 的 LSP 裁决）。
 
 ### 19.3 P1：SQL 格式化整条链缺"落地点"（新发现，本轮最大一块）
 
@@ -1876,7 +1881,7 @@ SQL 里 `FOR UPDATE` 这类写法**可能**与后文的 `END` 误配。这是设
 | `editor.bookmark_hover_note` / `bookmark_column` | **已接**：`editor_gateway.rs:433-438 / 1497-1500` |
 | `editor.show_line_numbers` / `default_tab_size` / `default_hard_tabs` / `default_line_ending` / `default_encoding` / `env_timeout_ms` | **未接**（后者写死 `editor_ports/exec.rs:31 SCRIPT_TIMEOUT_MS = 60_000`） |
 | `editor.inline_completion` | 刻意置灰（`service/editor.rs:346-351` 注释写明） |
-| `sql_format.*` 11 项 | **未接**（见 19.3） |
+| `sql_format.*` 11 项 | **已接 10 项**（2026-12-06，`Ctrl+Shift+F` → `editor_gateway.rs`）；`format_on_save` 仍未接 |
 
 - 补充事实：`default_tab_size` 与语言档案存在**语义重叠**——新文档缩进取的是语言档案
   （`tests/panel_language.rs:86` 断言 SQL 默认 2 空格），全局默认值即使接上也会被档案覆盖。
@@ -1898,6 +1903,28 @@ SQL 里 `FOR UPDATE` 这类写法**可能**与后文的 `END` 误配。这是设
 2. **Python 语言服务**：真接一个外部进程，还是把档案改成 `Off` / `Builtin` 并在状态栏写实
    （现在的状态是"声明了、跑不起来"，用户看到的是开关按不动）。
 
+### 19.10 本轮落地（2026-12-06，四刀，未 push）
 
+按 19.8 的顺序动手，只做"结论已闭合"的部分；需要产品裁决的三条留在末尾。
 
+| 提交 | 刀 | 改了什么 | 验证 |
+| --- | --- | --- | --- |
+| `47b779e4` | P0-a `edit.format` | 网关新增格式化分支：素材取 `HostCommand`（`text` / `selection` / `offsets`），`window.defer` 里 `replace_text_keeping_undo` 回写（保留撤销），方言走 `open_dialect`、选项走 `options_from_settings`，光标 / 选区按 `plan.cursor` / `plan.selection` 映射，`kept_verbatim > 0` 经 `report_failure` 报账 | `format_command_rewrites_the_document_and_keeps_the_cursor`（真实 `fire` → 输出与 `plan` 逐字一致、光标 = `plan.cursor`、执行通道零提交） |
+| `3b78332a` | P1-a `has_selection` | `render` 每帧现算并同步进面板（内核 `InputEvent` 没有"选区变了"，不新增事件） | `has_selection_predicate_follows_the_kernel_selection`（出帧 → 只光标为假 → 选中为真） |
+| `5f6cdca7` | P3-a `sql_format.*` consumer | 10 项指向 `editor_gateway.rs` + `editor/services/src/sql/format.rs`；`format_on_save` 如实写"未接线" | `cargo test -p rds-settings` 61 绿 |
+| `55abfba0` | 门禁 ⑦ 回填 | 用例搬到 `panel_toolbar_chrome.rs`（`panel_view.rs` 本就在 1200 线）、`panel/view/mod.rs` 压回 1200 行 | `tools/editor-gates.ps1` ⑦ 只剩既有三项基线；`cargo test -p rds-editor-ui` 全绿 |
 
+**这一刀之后仍然断的（不是遗漏，是等裁决）**
+
+| 标签 / 项 | 缺什么 | 卡在哪 |
+| --- | --- | --- |
+| `result.export` + `has_result` | 宿主处理器 + 谓词生产者（两者必须一起做，否则按钮会亮着却没反应） | 19.9 补第 3 条：导出默认形态（CSV 直导 / 格式菜单 / 先摘入口） |
+| `lsp.toggle` / `lsp.signature-help` + `lsp_ready` | `LspHub` 生产零构造；内核 LSP 槽位里没有 signature help | 19.9 第 2 条：Python 接外部服务还是降级 `Off` |
+| `sql_format.format_on_save` | 保存流程在 workbench 文档命令口，格式化要插在写盘之前 | 建议单独一刀（保存是高风险路径），开关先保持"已登记、未生效" |
+| `editor.show_line_numbers` / `default_*` / `env_timeout_ms` | 仍是老口径 | 19.7 已登记；`default_*` 还要先裁"档案优先还是设置优先" |
+
+**19.9 三条待拍板（本轮问过、尚未得到答复，先按"不动"处理）**
+
+1. 导出默认形态 —— 我的建议：**CSV + 保存对话框（`all = true`）**，与 DBeaver「导出结果集」默认一致，格式菜单留后做。
+2. Python 语言服务 —— 我的建议：**档案降级 `Off` + 状态栏写实**（现在的 `On` 是"声明了跑不起来"，比没有更误导）。
+3. 保存时格式化 —— 我的建议：**先不接**，开关维持"登记但未生效"，等保存链整体过一遍时一起做。
