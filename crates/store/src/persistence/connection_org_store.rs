@@ -19,9 +19,11 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, params};
 use shared::error::{CoreError, StorageError};
 
-/// 项目元数据目录名：与 `project::store::RS_META_DIR_NAME` 保持一致（历史误写为 `.RSMETA`，
-/// 在大小写敏感的文件系统上会与项目模块分叉到两个目录）。
-pub const RS_META_DIR_NAME: &str = ".RSmeta";
+/// 项目元数据目录名（**唯一来源**：`paths::project::META_DIR_NAME`）。
+///
+/// 历史坑：这里曾自己写一份 `.RSmeta` 字面量，而项目模块另有一份；两份只要有一处被改，
+/// 在大小写敏感的文件系统上就会分叉到两个目录（早年还真的误写成过 `.RSMETA`）。
+pub const RS_META_DIR_NAME: &str = paths::project::META_DIR_NAME;
 /// 项目库文件名（**唯一来源**：`paths::project::PROJECT_DB_FILE`）。
 pub const PROJECT_DB_NAME: &str = paths::project::PROJECT_DB_FILE;
 

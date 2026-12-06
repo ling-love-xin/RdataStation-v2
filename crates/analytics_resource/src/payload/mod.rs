@@ -24,9 +24,8 @@ pub const RESOURCES_DIR_NAME: &str = "resources";
 pub const SCRATCHPAD_DIR_NAME: &str = "scratchpad";
 /// 项目内部元数据目录名。
 ///
-/// 直接引用 engine 已有常量，而不是再写一份字面量：`.RSmeta` 这一拼写当前有多处各自声明
-/// （`project::store` / `project::lock` / `engine::connection_org_store` / `engine::project_db`
-/// 内的字面量 / `scratchpad::store`），单一来源收敛见开发方案 P0.3。
+/// 链路：`paths::project::META_DIR_NAME` → `engine::persistence::connection_org_store::RS_META_DIR_NAME`
+/// → 这里。全仓只有 `rds-paths` 一处字面量，改名字只改那一处。
 pub const META_DIR_NAME: &str = engine::persistence::connection_org_store::RS_META_DIR_NAME;
 /// 计算指纹时的读取块大小。
 const HASH_CHUNK: usize = 64 * 1024;
