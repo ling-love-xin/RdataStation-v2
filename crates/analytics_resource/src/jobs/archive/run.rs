@@ -339,13 +339,9 @@ fn scratchpad_sidecar_path(
     project_root: &std::path::Path,
     dest: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
-    let relative = dest
-        .strip_prefix(project_root.join("scratchpad"))
-        .ok()?;
-    let mut out = project_root
-        .join(".RSmeta")
-        .join("scratchpad")
-        .join("meta");
+    let layout = paths::ProjectPaths::new(project_root);
+    let relative = dest.strip_prefix(layout.scratchpad_dir()).ok()?;
+    let mut out = layout.scratchpad_sidecar_root();
     if let Some(parent) = relative.parent()
         && !parent.as_os_str().is_empty() {
             out = out.join(parent);

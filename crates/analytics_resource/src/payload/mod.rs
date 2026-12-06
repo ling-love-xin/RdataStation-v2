@@ -19,14 +19,16 @@ pub(crate) use tokio::fs;
 pub(crate) use tokio::io::AsyncReadExt;
 
 /// 受管内容目录名（项目根下**可见**的模块目录）。
-pub const RESOURCES_DIR_NAME: &str = "resources";
+///
+/// 用 `::paths` 全路径：本模块里有个 `mod paths`（相对路径工具），直接把 crate 名遮住了。
+pub const RESOURCES_DIR_NAME: &str = ::paths::project::RESOURCES_DIR_NAME;
 /// 草稿箱目录名（项目根下**可见**；取回 / 检出落到这里）。
-pub const SCRATCHPAD_DIR_NAME: &str = "scratchpad";
+pub const SCRATCHPAD_DIR_NAME: &str = ::paths::project::SCRATCHPAD_DIR_NAME;
 /// 项目内部元数据目录名。
 ///
-/// 链路：`paths::project::META_DIR_NAME` → `engine::persistence::connection_org_store::RS_META_DIR_NAME`
-/// → 这里。全仓只有 `rds-paths` 一处字面量，改名字只改那一处。
-pub const META_DIR_NAME: &str = engine::persistence::connection_org_store::RS_META_DIR_NAME;
+/// 全仓只有 `rds-paths` 一处字面量（`paths::project::META_DIR_NAME`）；这里与
+/// `store::persistence::connection_org_store::RS_META_DIR_NAME` 都只是别名。
+pub const META_DIR_NAME: &str = ::paths::project::META_DIR_NAME;
 /// 计算指纹时的读取块大小。
 const HASH_CHUNK: usize = 64 * 1024;
 

@@ -58,6 +58,8 @@ pub const SCRATCHPAD_DIR_NAME: &str = "scratchpad";
 pub const SCRATCHPAD_MOCK_DIR_NAME: &str = "mock";
 /// 草稿箱配置文件（位于 `.RSmeta/scratchpad/` 内）。
 pub const SCRATCHPAD_CONFIG_FILE: &str = "config.json";
+/// 草稿箱 per-file 元信息子目录名（`.RSmeta/scratchpad/meta/`）。
+pub const SCRATCHPAD_META_SUBDIR: &str = "meta";
 /// 分析归档「文件」档的内容寻址存储目录名。
 pub const CAS_DIR_NAME: &str = "cas";
 /// 项目级凭据目录名。
@@ -151,6 +153,19 @@ impl ProjectPaths {
     /// `scratchpad/mock/`：草稿箱演示数据（新建项目唯一预建的草稿子目录）。
     pub fn scratchpad_mock_dir(&self) -> PathBuf {
         self.scratchpad_dir().join(SCRATCHPAD_MOCK_DIR_NAME)
+    }
+
+    /// `.RSmeta/scratchpad/`：草稿箱自身的元数据目录（`config.json` 在这里）。
+    pub fn scratchpad_meta_dir(&self) -> PathBuf {
+        self.meta_dir().join(SCRATCHPAD_DIR_NAME)
+    }
+
+    /// `.RSmeta/scratchpad/meta/`：草稿的 per-file sidecar 根
+    /// （`meta/<相对目录>/<文件名>.meta.json`）。
+    ///
+    /// 三处曾经各写一份这串拼接（草稿箱存储、归档登记、归档作业），改名字必漏。
+    pub fn scratchpad_sidecar_root(&self) -> PathBuf {
+        self.scratchpad_meta_dir().join(SCRATCHPAD_META_SUBDIR)
     }
 
     /// `.RSmeta/cas/`：分析归档「文件」档的内容寻址存储。

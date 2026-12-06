@@ -27,10 +27,10 @@ use editor_model::meta::codec::{self, EXTRA_DOC};
 use editor_model::meta::types::{DocMeta, LastUsed, LocalDocState};
 use workbench::panels::Shared;
 
-/// 项目内元数据根（与草稿箱 `scratchpad/meta`、资产库 `.RSmeta` 同根）
-const MODULE_DIR: &str = ".RSmeta";
-/// 项目内本机层子目录
-const LOCAL_DIR: &str = "doc-meta";
+/// 项目内元数据根（唯一来源：`paths::project::META_DIR_NAME`）
+const MODULE_DIR: &str = paths::project::META_DIR_NAME;
+/// 项目内本机层子目录（唯一来源：`paths::project::DOC_META_DIR_NAME`）
+const LOCAL_DIR: &str = paths::project::DOC_META_DIR_NAME;
 
 /// 文档元数据端口：项目根每调用现取（切项目后自然换根），测试可注入固定根
 pub struct WorkbenchMeta {

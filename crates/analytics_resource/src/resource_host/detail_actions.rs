@@ -297,8 +297,7 @@ pub(super) fn request_promote_to_global(
                 };
                 // 源库路径只作说明：真正打开哪个库由工作线程按项目根决定。
                 (
-                    root.join(crate::payload::META_DIR_NAME)
-                        .join("analytics.duckdb"),
+                    paths::ProjectPaths::new(&root).analytics_db(),
                     None,
                     PromoteKind::DataFile,
                     Some(if table.contains('.') {

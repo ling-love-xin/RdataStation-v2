@@ -1045,7 +1045,7 @@ fn resolve_draft_path(project_root: &Path, rel: &str) -> Result<PathBuf, Instanc
             },
         )));
     }
-    let mut out = project_root.join("scratchpad");
+    let mut out = paths::ProjectPaths::new(project_root).scratchpad_dir();
     for component in candidate.components() {
         match component {
             std::path::Component::Normal(name) => {

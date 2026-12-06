@@ -24,12 +24,6 @@ const CONFIG_FILE: &str = paths::project::SCRATCHPAD_CONFIG_FILE;
 /// 旧回收站目录名（v1 `.scratchpad/.trash`、上一版 `.RSmeta/scratchpad/.trash`）。
 /// 复制重名避让的最大尝试次数（`name_copy`、`name_copy_1` …）。
 const MAX_COPY_ATTEMPTS: usize = 1000;
-/// 项目元数据目录（唯一来源：`paths::project::META_DIR_NAME`）。
-pub(crate) const META_DIR_NAME: &str = paths::project::META_DIR_NAME;
-/// 草稿箱在项目元数据目录下的子目录名。
-const META_SUBDIR: &str = paths::project::SCRATCHPAD_DIR_NAME;
-/// per-file sidecar 元信息子目录：`{project}/.RSmeta/scratchpad/meta/`。
-const META_SUBDIR_FILES: &str = "meta";
 /// 草稿箱内容目录名（模块根，位于项目根下、可见）。
 pub const MODULE_DIR_NAME: &str = paths::project::SCRATCHPAD_DIR_NAME;
 /// 新建项目时唯一预建的草稿子目录（演示数据）。
@@ -45,10 +39,7 @@ pub const MOCK_DIR_NAME: &str = paths::project::SCRATCHPAD_MOCK_DIR_NAME;
 /// 公开成自由函数是为了让 app 侧不复制这条规则（铁律：同类路径只推导一次）。
 pub fn sidecar_path_for(project_root: &Path, relative_path: &str) -> PathBuf {
     let p = Path::new(relative_path);
-    let mut out = project_root
-        .join(META_DIR_NAME)
-        .join(META_SUBDIR)
-        .join(META_SUBDIR_FILES);
+    let mut out = paths::ProjectPaths::new(project_root).scratchpad_sidecar_root();
     if let Some(dir) = p.parent()
         && !dir.as_os_str().is_empty()
     {
@@ -84,7 +75,7 @@ impl ScratchpadStore {
     pub fn new(project_path: PathBuf) -> Self {
         let layout = paths::ProjectPaths::new(project_path.clone());
         let scratchpad_dir = layout.scratchpad_dir();
-        let meta_dir = project_path.join(META_DIR_NAME).join(META_SUBDIR);
+        let meta_dir = layout.scratchpad_meta_dir();
         let config_path = meta_dir.join(CONFIG_FILE);
         // `mock/` 由项目创建流程预建（`ProjectPaths::ensure_layout`），存储层打开时不写盘。
         let trash = ProjectTrash::new(&project_path);
@@ -2010,7 +2001,7 @@ mod tests {
 
         // 模块根 = 项目根下可见的 `scratchpad/`；内部元数据在 `.RSmeta/scratchpad`。
         assert!(project.join(MODULE_DIR_NAME).join("a.sql").is_file());
-        assert!(project.join(META_DIR_NAME).join(META_SUBDIR).is_dir());
+        assert!(paths::ProjectPaths::new(&project).scratchpad_meta_dir().is_dir());
 
         let entries = store.list_local_entries(2).await.unwrap();
         let names: Vec<_> = entries.iter().map(|e| e.name.clone()).collect();
@@ -2065,9 +2056,8 @@ mod tests {
         assert_eq!(entry.manifest.origin, ORIGIN_SCRATCHPAD);
         assert_eq!(entry.manifest.original_rel_path, "doomed.sql");
         assert!(
-            project
-                .join(META_DIR_NAME)
-                .join("trash")
+            paths::ProjectPaths::new(&project)
+                .trash_dir()
                 .join(&entry.manifest.id)
                 .join("payload")
                 .exists()
@@ -2120,9 +2110,8 @@ mod tests {
             .unwrap();
 
         assert!(
-            project
-                .join(META_DIR_NAME)
-                .join(META_SUBDIR)
+            paths::ProjectPaths::new(&project)
+                .scratchpad_meta_dir()
                 .join(CONFIG_FILE)
                 .is_file()
         );

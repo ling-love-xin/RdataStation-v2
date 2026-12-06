@@ -544,10 +544,7 @@ fn source_meta_path(project_root: &Path, req: &ArchiveRequest) -> Option<PathBuf
         .and_then(|from| from.strip_prefix("scratchpad/"))
     {
         let relative = Path::new(rel);
-        let mut sidecar = project_root
-            .join(".RSmeta")
-            .join("scratchpad")
-            .join("meta");
+        let mut sidecar = paths::ProjectPaths::new(project_root).scratchpad_sidecar_root();
         if let Some(parent) = relative.parent()
             && !parent.as_os_str().is_empty() {
                 sidecar = sidecar.join(parent);
