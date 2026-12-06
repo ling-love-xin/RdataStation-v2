@@ -6,6 +6,8 @@ edition.workspace = true
 [dependencies]
 shared = { workspace = true }
 engine = { workspace = true }
+# 项目库文件名唯一来源（`paths::project::PROJECT_DB_FILE`），不再本 crate 自查字面量
+paths = { workspace = true }
 rusqlite = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }

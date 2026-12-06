@@ -12,9 +12,8 @@ use shared::error::{CoreError, StorageError};
 
 use crate::model::{SCOPE_GLOBAL, SCOPE_PROJECT, Tag, normalize_name};
 
-/// 项目库文件名（与 `engine::persistence::connection_org_store` 的私有常量同值；
-/// `.RSmeta` 拼写多源收敛见开发方案 P0.3）。
-const PROJECT_DB_NAME: &str = "project.db";
+/// 项目库文件名（**唯一来源**：`paths::project::PROJECT_DB_FILE`）。
+const PROJECT_DB_NAME: &str = paths::project::PROJECT_DB_FILE;
 
 /// 标签定义 CRUD（[`TagTable`] 实现；[`TagStore`] 在其上扩展关联与治理）。
 pub trait TagDefinitions {
