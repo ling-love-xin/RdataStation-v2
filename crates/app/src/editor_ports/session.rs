@@ -1,4 +1,4 @@
-// 责任: 全局库 `editor_contexts` 行 ↔ 新栈 `SavedDoc` 快照的双向映射，加一个薄的读写口。
+﻿// 责任: 全局库 `editor_contexts` 行 ↔ 新栈 `SavedDoc` 快照的双向映射，加一个薄的读写口。
 //
 // 边界：
 //   - **只搬文档事实**：正文 / 光标 / 选区 / schema / 缩进 / 通道 / 连接绑定 / 模式。
@@ -171,7 +171,7 @@ impl WorkbenchSessions {
 /// 为什么不让调用方拿路径当身份：项目可搬可改名，路径会断；`ProjectInfo.id` 才是
 /// 跨移动不变的那一个。这里只读一个小 JSON，不碰项目库（启动期调用，不能等异步池）。
 pub fn project_id_of(root: &std::path::Path) -> Option<String> {
-    let path = root.join(".RSmeta").join("project.json");
+    let path = paths::ProjectPaths::new(root).project_json();
     let text = std::fs::read_to_string(&path).ok()?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
     value

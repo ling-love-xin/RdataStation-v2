@@ -72,13 +72,8 @@ fn main() {
         eprintln!("[startup] 数据目录创建失败: {e}");
         engine::logging::startup::record(tracing::Level::ERROR, format!("数据目录创建失败: {e}"));
     }
-    // 0b. 旧布局（%APPDATA%/RdataStation、%LOCALAPPDATA%/RdataStation、~/.rdatastation）
-    //     的数据一次性搬进数据根：只补不盖，一次过（含密钥库，否则存量连接密码解不开）。
-    let migration = paths::migrate_legacy_layout();
-    if !migration.is_empty() {
-        eprintln!("[startup] {}", migration.summary());
-        engine::logging::startup::record(tracing::Level::INFO, migration.summary());
-    }
+    // 0b. 旧布局（%APPDATA% / %LOCALAPPDATA% / ~/.rdatastation）不再兼容：
+    //     本版起只认数据根，旧目录原样留在系统里由用户自行处理（不读、不搬、不删）。
     eprintln!(
         "[startup] 数据根 {}（来源：{}）",
         paths::home().display(),

@@ -28,8 +28,8 @@ paths::assets_dir();          // 随包只读资源（主题 / 图标）——�
 ```
 
 启动契约：`crates/app/src/main.rs` 第一条语句调用 `paths::install_process_temp_dir()`
-（重定向 `TEMP`/`TMP`/`TMPDIR`，一次性覆盖所有 `std::env::temp_dir()` 调用点），
-紧跟 `paths::migrate_legacy_layout()` 做旧布局的一次性迁移。
+（重定向 `TEMP`/`TMP`/`TMPDIR`，一次性覆盖所有 `std::env::temp_dir()` 调用点）。
+**本 crate 不做任何旧布局迁移**：0.2.19 起只认当前布局，旧目录不读、不搬、不删。
 
 ## 边界
 

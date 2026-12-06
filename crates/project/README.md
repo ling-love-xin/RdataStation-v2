@@ -114,8 +114,8 @@
 
 | 文件                          | 职责                                                                                                                                                        |
 | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/models.rs`             | 域模型：`Project` / `ProjectInfo` / `ProjectPath` / `Versioned<T>`（版本化模型为 DuckLake 预留，未接业务，见接线矩阵）                                                 |
-| `src/store.rs`              | `.RSmeta` 创建 / 加载 / 迁移；配置就地读写（`update_config`）；依赖自检；双真相源唯一写入入口（`save_info`）                                                             |
+| `src/models.rs`             | 域模型：`Project` / `ProjectInfo`（id/name/display_name/description/path）/ `ProjectPath` / `ProjectStatus` / `ProjectFile`（`project.json` schema 2 严格模式）。**没有版本概念**——`Version` / `Versioned<T>` 已删                                  |
+| `src/store.rs`              | `.RSmeta` 创建 / 加载；配置就地读写（`update_config`）；依赖自检；`save_info` 只写 `project.json`（schema 2），不再有 `project.db` 镜像 |
 | `src/lock.rs`               | 实例锁：OS 文件锁 + `project.lock.owner` 占用者信息                                                                                                                   |
 | `src/service.rs`            | 编排：列表 / 创建 / 打开（含只读）/ 关闭 / 重命名 / 固定 / 归档 / 软删 / 恢复 / 硬删 / 移出 / 重定位 / 默认连接读写 / 版本台账（记录与删除）；进程级复用 tokio 运行时（P0.3）                            |
 | `src/ui.rs`                 | 公共面：选择器 / 排序 / 筛选类型与纯函数、`ProjectUiHost` 宿主桥、UI 状态（8 字段）与输入实体、`PendingAction` 与 `HomeAction` / `HomeDispatch` / `HubOpener`；末尾 `pub use` 五个子模块，`project::ui::*` 的对外路径不变                          |

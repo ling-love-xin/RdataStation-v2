@@ -192,7 +192,7 @@ fn soft_remove_forget_delete_disk() {
     );
 }
 
-/// 4) 迁移：项目文件夹移动后，名册与 project.json 指向新目录。
+/// 4) 迁移：项目文件夹移动后，**名册**指向新目录（`project.json` 不存 path，见 schema 2）。
 #[test]
 fn relocate_points_to_new_root() {
     let old_root = project_path("proj-reloc");
@@ -205,7 +205,7 @@ fn relocate_points_to_new_root() {
 
     service::relocate(&s.id, &new_root).expect("relocate");
 
-    // 名册指向新目录。
+    // 名册指向新目录（唯一真相源：path 只存在 `project_info` 里）。
     let rec = service::list_all()
         .expect("all")
         .into_iter()
@@ -216,12 +216,12 @@ fn relocate_points_to_new_root() {
         "名册应指向新目录，实际: {}",
         rec.path.display()
     );
-    // project.json 同步。
+    // project.json 只存身份（schema 2）：**不得**出现任何路径，搬迁不该改写它。
     let json = std::fs::read_to_string(new_root.join(".RSmeta").join("project.json"))
         .expect("读新 project.json");
     assert!(
-        json.contains("proj-reloc2"),
-        "project.json 应指向新目录，实际: {json}"
+        !json.contains("proj-reloc") && !json.contains("\"path\""),
+        "project.json 不应携带路径（schema 2 只存 id/name/display_name/description），实际: {json}"
     );
 
     // relocate 到非项目目录 → Err。

@@ -1,16 +1,17 @@
 name: CI
 
-# PR 与 main 上的编译门禁：**在打标签之前**发现「Windows 能编、Linux 编不过」这类问题，
-# 别等发布流水线红了才知道（发布流水线只管构建与打包，不重复跑检查）。
+# PR 与 main 上的编译 + 测试门禁：**在打标签之前**发现「Windows 能编、Linux 编不过」和
+# 「逻辑改坏了」两类问题，别等发布流水线红了才知道（发布流水线只管构建与打包，不重复跑检查）。
 #
-# 跑：cargo clippy-all（= `clippy --workspace --all-targets`，语义上已包含 check-all 的
-#     全量类型检查，只是额外多跑一遍 lint 规则）。
+# 跑三类：
+#   1. `cargo clippy-all`（= `clippy --workspace --all-targets`，语义上已含全量类型检查）；
+#   2. `tests` job：**非 UI 层** crate 的全量测试（名单见该 job 注释；本机同命令验证过全绿）；
+#   3. `ui_guard` job：`rds-ui-guard` 纯源码扫描 + 主题对比度 / 主题包审计。
 #
-# 有意不跑（理由见 docs/architecture/release/release-pipeline.md §9）：
-#   - 测试：GPUI 窗口测试要图形栈（Linux runner 无显示服务、Windows runner 只有软件适配
-#     器），2000+ 项的权威口径仍是本机 `cargo test-all`（基线见 module-status.md）
-#     —— 唯一例外是下面的 `ui_guard` job：`rds-ui-guard` 是纯源码扫描，不碰 GPUI、
-#     不吃 DuckDB、1.5 秒跑完，不跑它就等于把 UI 契约守门留在无人值守状态。
+# 仍有意不跑（测试口径见 docs/architecture/crate-landscape.md §5-G6）：
+#   - **UI 层 crate 的测试**（workbench / result_panel / editor-ui / analytics_resource 等）：
+#     GPUI 窗口测试要图形栈，Linux runner 无显示服务；本机全量跑也会 OOM。
+#     它们目前仍只能靠本机 `cargo test`，待拆分出无窗口子集后再逐步纳入 `tests` job。
 #   - `cargo fmt --check`：存量文件有 rustfmt 漂移（本仓只格式化本轮 hunk），一刀切会全红
 #   - 告警不设硬门禁：存量告警未清零前 `-- -D warnings` 会直接红掉；清零后再加（一行的事）
 #
@@ -98,6 +99,71 @@ jobs:
       # `-j 2`：与 README / .cargo/config.toml 同口径（重型 crate 并发编译吃满内存）
       - name: clippy-all（含全量 check）
         run: cargo clippy-all -j 2
+
+  # 非 UI 层测试门禁（2026-12-07 起）：先只收**不依赖 GPUI 窗口**的 crate。
+  #
+  # 为什么不全量：workbench / result_panel / editor-ui / analytics_resource 这些 crate 的
+  # 测试要图形栈（Linux runner 无显示服务），本机全量跑也会 OOM 崩在栈溢出 —— 把它们塞进 CI
+  # 只会换来长期红灯。所以这里锁的是"能在无窗口环境稳定跑通"的那一层，逐批扩。
+  #
+  # 名单里的每个 crate 都在本机以同一条命令验证过（`cargo test -p ... -j 2` 全绿，2026-12-07）。
+  # 尚未纳入：workbench、result-panel、editor-{ui,model,services,runtime}、analytics-resource、
+  # insight、mock、plugin、settings、scratchpad、connection-dialog、app、workbench-shell。
+  tests:
+    name: tests · 非 UI 层（${{ matrix.name }}）
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-22.04
+          - name: Windows
+            os: windows-latest
+
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 预建 TEMP 目录
+        shell: bash
+        run: mkdir -p .rds/tmp
+
+      - name: 安装 Linux 系统依赖
+        if: runner.os == 'Linux'
+        run: bash tools/install-linux-deps.sh
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@1.100.0
+
+      - name: 缓存 Cargo 依赖与构建产物
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: tests
+
+      - name: 缓存 DuckDB 预编译内核
+        uses: actions/cache@v4
+        with:
+          path: third_party/duckdb
+          key: duckdb-${{ runner.os }}-${{ hashFiles('.cargo/config.toml') }}
+
+      - name: 取 DuckDB 预编译内核
+        shell: bash
+        env:
+          GH_PROXY: ""
+        run: bash tools/fetch-duckdb.sh
+
+      # `-j 2` 与 clippy job 同口径；测试并发由 .cargo/config.toml 的 RUST_TEST_THREADS=1 钉死
+      # （多个 crate 共用同一个 DuckDB 文件句柄，Windows 上不许并发）。
+      - name: 非 UI crate 全量测试
+        run: >-
+          cargo test -j 2
+          -p rds-paths -p rds-ids -p rds-cell -p rds-property -p rds-file-meta
+          -p rds-kernel -p rds-exec-channel -p rds-driver-sql -p rds-content-search
+          -p rds-shared -p rds-notification -p rds-tag -p rds-project -p rds-store
+          -p rds-engine -p rds-sql -p rds-driver -p rds-database -p rds-connection
 
   # 全工作区 UI 契约守门：裸色值/裸尺寸基线 + 主题资产键名合法性。
   #

@@ -1,4 +1,4 @@
-﻿//! 数据源连接服务（Phase A：DataSourceService）
+//! 数据源连接服务（Phase A：DataSourceService）
 //!
 //! 组合层服务：类型/驱动/认证/网络/环境元数据查询 + 测试连接 + 保存/更新/删除。
 //! 持久化走 `GlobalDatabaseManager`（engine persistence），测试走
@@ -1666,7 +1666,7 @@ pub fn parse_url_host_port_db(
 }
 
 /// 指纹接线（2026-10-02）：登记 `conn_id → 身份指纹`，使指向同一物理库的多条连接
-/// 在**作用域域内**共享同一份 L2 元数据缓存（`meta_{fp}.sqlite`）。
+/// 在**作用域域内**共享同一份 L2 元数据缓存（`<fp>.sqlite`）。
 ///
 /// principal 优先显式用户名，回退 URL 内凭据；schema 参与指纹（可见对象集合）。
 /// 不可共享（内存库 / 地址空 / 驱动族未知）→ 静默跳过（缓存路径回退 conn_id 分文件）。

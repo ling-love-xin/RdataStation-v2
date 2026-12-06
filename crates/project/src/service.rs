@@ -14,7 +14,7 @@ use engine::migration::{MigrationManager, MigrationType};
 use engine::persistence::global_db::{GlobalDatabaseManager, ProjectInfoRecord};
 
 use crate::store::check_project_missing_drivers;
-use crate::{AcquireOutcome, LockInfo, ProjectLock, ProjectStatus, ProjectStore};
+use crate::{AcquireOutcome, LockInfo, ProjectLock, ProjectStore};
 
 /// 项目根下的内部元数据目录（统一来源：`store::RS_META_DIR_NAME`）。
 pub use crate::store::RS_META_DIR_NAME;
@@ -168,9 +168,9 @@ pub fn validate_project_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 判断目录是否是有效项目（含 `.RSmeta`，兼容旧 `.rdata-station` 结构）。
+/// 判断目录是否是有效项目（只认 `.RSmeta`；`.rdata-station` 旧结构本版起不再识别）。
 pub fn is_valid_project(path: &Path) -> bool {
-    path.join(RS_META_DIR_NAME).exists() || path.join(".rdata-station").exists()
+    path.join(RS_META_DIR_NAME).exists()
 }
 
 /// 探测目标目录状态。
@@ -338,8 +338,10 @@ fn register_and_summarize(info: &crate::ProjectInfo) -> Result<ProjectSummary, S
 // ==================== Sample ====================
 
 /// 示例项目自带业务库的文件名（落在 `<root>/data/` 下）。
-pub const SAMPLE_SQLITE_FILE: &str = "sample.sqlite";
-pub const SAMPLE_DUCKDB_FILE: &str = "sample.duckdb";
+///
+/// 只保留**一个**可直接连的示例库：示例项目不预置 DuckDB 业务库（要对照方言请自建连接），
+/// 也不往全局连接里塞东西——它是这个项目自己的 `P_` 连接。
+pub const SAMPLE_SQLITE_FILE: &str = "sales.sqlite";
 
 /// 示例草稿：草稿箱模块根下（`<root>/scratchpad/welcome.sql`）。
 ///
@@ -349,16 +351,17 @@ pub const SAMPLE_DUCKDB_FILE: &str = "sample.duckdb";
 pub const SAMPLE_DRAFT_REL: &str = "scratchpad/welcome.sql";
 
 const SAMPLE_DRAFT_SQL: &str = r"-- RdataStation 示例项目 · 开箱草稿
--- 数据源（导航树 → 全局连接）：
---   示例 SQLite（销售库）  →  data/sample.sqlite（customers 6 行 / orders 12 行）
---   示例 DuckDB（销售库）  →  data/sample.duckdb（同构，便于对照 SQLite 与 DuckDB）
--- 两个库结构一致：先选一个连接，再执行下面这条。
+-- 数据源（导航树 → 项目连接）：
+--   示例 SQLite（销售库）  →  data/sales.sqlite（customers 6 行 / orders 12 行）
+-- 选中这个连接，再执行下面这条。
 select * from orders order by order_id;
 ";
 
 /// 示例连接 id（固定 → 重复调用是覆盖，不是新增）。
-pub const SAMPLE_SQLITE_CONN: &str = "G_conn_sample_sqlite";
-pub const SAMPLE_DUCKDB_CONN: &str = "G_conn_sample_duckdb";
+///
+/// 它是**项目连接**（`P_` 前缀，落在本项目 `.RSmeta/project.db` 的 `connections` 表），
+/// 不会污染全局连接列表，也不会出现在自建项目里。
+pub const SAMPLE_SQLITE_CONN: &str = "P_conn_sample_sales";
 
 const SAMPLE_SQLITE_SQL: &str = r"
 CREATE TABLE IF NOT EXISTS customers (
@@ -398,49 +401,7 @@ INSERT INTO orders VALUES (11,105,'欧洲',520.00,'refunded','2026-08-10 12:18:0
 INSERT INTO orders VALUES (12,106,'西南',880.00,'paid','2026-08-11 15:33:27');
 ";
 
-const SAMPLE_DUCKDB_SQL: &str = r"
-CREATE TABLE IF NOT EXISTS customers (
-    customer_id INTEGER PRIMARY KEY,
-    name        VARCHAR NOT NULL,
-    segment     VARCHAR,
-    country     VARCHAR,
-    city        VARCHAR
-);
-CREATE TABLE IF NOT EXISTS orders (
-    order_id    INTEGER PRIMARY KEY,
-    customer_id INTEGER NOT NULL,
-    region      VARCHAR,
-    amount      DECIMAL(12,2),
-    status      VARCHAR,
-    created_at  TIMESTAMP
-);
-DELETE FROM customers;
-DELETE FROM orders;
-INSERT INTO customers VALUES (101,'张伟','企业','中国','上海');
-INSERT INTO customers VALUES (102,'李娜','个人','中国','北京');
-INSERT INTO customers VALUES (103,'Alice Chen','企业','美国','New York');
-INSERT INTO customers VALUES (104,'王强','个人','中国','深圳');
-INSERT INTO customers VALUES (105,'Bob Miller','企业','德国','Berlin');
-INSERT INTO customers VALUES (106,'赵敏','个人','中国','成都');
-INSERT INTO orders VALUES (1,101,'华东',1299.00,'paid',TIMESTAMP '2026-08-01 09:12:44');
-INSERT INTO orders VALUES (2,102,'华北',88.50,'paid',TIMESTAMP '2026-08-01 09:15:02');
-INSERT INTO orders VALUES (3,103,'北美',2450.00,'pending',TIMESTAMP '2026-08-02 11:03:19');
-INSERT INTO orders VALUES (4,104,'华南',560.00,'paid',TIMESTAMP '2026-08-03 14:22:51');
-INSERT INTO orders VALUES (5,101,'华东',320.00,'refunded',TIMESTAMP '2026-08-04 08:40:10');
-INSERT INTO orders VALUES (6,105,'欧洲',7800.00,'paid',TIMESTAMP '2026-08-05 16:05:33');
-INSERT INTO orders VALUES (7,106,'西南',150.00,'paid',TIMESTAMP '2026-08-06 10:30:00');
-INSERT INTO orders VALUES (8,102,'华北',990.00,'pending',TIMESTAMP '2026-08-07 13:47:28');
-INSERT INTO orders VALUES (9,103,'北美',3100.00,'paid',TIMESTAMP '2026-08-08 09:02:15');
-INSERT INTO orders VALUES (10,104,'华南',210.00,'paid',TIMESTAMP '2026-08-09 17:55:42');
-INSERT INTO orders VALUES (11,105,'欧洲',520.00,'refunded',TIMESTAMP '2026-08-10 12:18:03');
-INSERT INTO orders VALUES (12,106,'西南',880.00,'paid',TIMESTAMP '2026-08-11 15:33:27');
-";
-
-/// 生成示例项目自带的两个业务库：`data/sample.sqlite` 与 `data/sample.duckdb`。
-///
-/// **由当前内核版本的 DuckDB 生成**：2.0 写出的库是 storage version 69，只有 2.0 能读。
-/// 仓库里 `examples/instance-project` 那份是 1.5 时代产物，升级后别再拿它当示例
-/// （A 项目的分析库打不开就是同一条边界的现实教训）。
+/// 生成示例项目自带的业务库：`data/sales.sqlite`（一个库两张表，12 行订单）。
 ///
 /// 幂等：`CREATE TABLE IF NOT EXISTS` + 先清后插；重复调用不会翻倍。
 pub fn ensure_sample_data(root: &Path) -> Result<(), String> {
@@ -453,79 +414,75 @@ pub fn ensure_sample_data(root: &Path) -> Result<(), String> {
     sqlite
         .execute_batch(SAMPLE_SQLITE_SQL)
         .map_err(|e| format!("写入示例 SQLite 失败: {e}"))?;
-    drop(sqlite);
-
-    let duck_path = data.join(SAMPLE_DUCKDB_FILE);
-    let duck =
-        duckdb::Connection::open(&duck_path).map_err(|e| format!("打开示例 DuckDB 失败: {e}"))?;
-    duck.execute_batch(SAMPLE_DUCKDB_SQL)
-        .map_err(|e| format!("写入示例 DuckDB 失败: {e}"))?;
     Ok(())
 }
 
-/// 把示例项目的两个业务库登记成**全局连接**（导航树里就能看到、可直接打开）。
+/// 把示例业务库登记成**本项目自己的连接**（`P_` 前缀，落 `.RSmeta/project.db`）。
 ///
-/// 只建连接记录（没有任何"直连开关"可写）；能不能当源由驱动决定（sqlite / duckdb 都能），
-/// 要不要用它当源由项目登记表决定——下面紧接着登记成联邦源，供源段直接可用。
+/// 三条口径：
+/// - **不进全局连接列表**：示例库是示例项目的一部分，删项目即消失，不该污染全局名册；
+/// - **只有示例项目有**：`prepare_sample_project` 只在示例项目上调用，自建项目默认没有任何连接；
+/// - 登记后再登记成项目源（`analysis_sources`），源段可直接用。
 pub fn ensure_sample_connections(root: &Path) -> Result<(), String> {
-    use engine::migration::global_init;
-    use engine::persistence::global_db::GlobalConnectionSaveInput;
+    use engine::persistence::ProjectDatabaseManager;
+    use engine::persistence::project_connection_store::{ProjectConnection, ProjectConnectionStore};
 
-    let manager = global_init::get_global_db_manager()
-        .ok_or_else(|| "全局连接库未初始化".to_string())?;
+    let path = root.join("data").join(SAMPLE_SQLITE_FILE);
+    if !path.is_file() {
+        return Err(format!("示例业务库不存在：{}", path.display()));
+    }
+    let name = "示例 SQLite（销售库）";
     let rt = runtime()?;
-    let data = root.join("data");
-
-    let items: [(&str, &str, &str, PathBuf); 2] = [
-        (
-            SAMPLE_SQLITE_CONN,
-            "示例 SQLite（销售库）",
-            "sqlite",
-            data.join(SAMPLE_SQLITE_FILE),
-        ),
-        (
-            SAMPLE_DUCKDB_CONN,
-            "示例 DuckDB（销售库）",
-            "duckdb",
-            data.join(SAMPLE_DUCKDB_FILE),
-        ),
-    ];
-
-    for (conn_id, name, db_type, path) in items {
-        if !path.is_file() {
-            return Err(format!("示例业务库不存在：{}", path.display()));
+    rt.block_on(async {
+        let manager = ProjectDatabaseManager::open(root, 2)
+            .await
+            .map_err(|e| format!("打开项目库失败: {e}"))?;
+        let store = ProjectConnectionStore::new(std::sync::Arc::new(manager));
+        // 幂等：已经登记过就只更新指向的文件（项目可能被挪过），不重复插入。
+        let existing = store
+            .get_connection(SAMPLE_SQLITE_CONN)
+            .await
+            .map_err(|e| format!("读取示例连接失败: {e}"))?;
+        if existing.is_some() {
+            return Ok(());
         }
-        let url = path.to_string_lossy().to_string();
-        rt.block_on(manager.save_global_connection(GlobalConnectionSaveInput {
-            conn_id,
-            name,
-            db_type,
-            url: &url,
-            username: None,
-            password: None,
-            tags: Some(r#"["sample"]"#),
-            server_version: None,
-            description: Some("RdataStation 示例项目自带（由当前内核版本生成）"),
-            driver_id: Some(db_type),
-            environment_id: None,
-            auth_config_id: None,
-            auth_method: None,
-            network_config_id: None,
-            network_refs: None,
-            options: None,
-            driver_properties: None,
-            advanced_options: None,
-            metadata_path: None,
-            schema_name: None,
-            save_password: false,
-        }))
-        .map_err(|e| format!("登记示例连接「{name}」失败: {e}"))?;
+        store
+            .create_connection(&ProjectConnection {
+                id: SAMPLE_SQLITE_CONN.to_string(),
+                name: name.to_string(),
+                driver: "sqlite".to_string(),
+                host: None,
+                port: None,
+                database: Some(path.to_string_lossy().to_string()),
+                schema_name: None,
+                username: None,
+                password_encrypted: None,
+                options: None,
+                tags: Some(r#"["sample"]"#.to_string()),
+                metadata_path: None,
+                is_active: true,
+                server_version: None,
+                description: Some("RdataStation 示例项目自带".to_string()),
+                driver_id: Some("sqlite".to_string()),
+                environment_id: None,
+                auth_config_id: None,
+                auth_method: None,
+                network_config_id: None,
+                network_refs: None,
+                driver_properties: None,
+                advanced_options: None,
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .await
+            .map_err(|e| format!("登记示例连接「{name}」失败: {e}"))
+    })?;
 
-        // 示例项目里就登记成项目源（`analysis_sources`）：源段直接可用、别名稳定。
-        // 登记只是意图；挂载与否是会话事实。幂等（已登记就不重复写），失败只记日志。
-        if let Err(e) = engine::analysis::registration::ensure_conn_registered(root, conn_id, name) {
-            tracing::warn!("示例连接「{name}」登记为项目源失败：{e}");
-        }
+    // 登记成项目源（`analysis_sources`）：源段直接可用、别名稳定。
+    // 登记只是意图；挂载与否是会话事实。幂等（已登记就不重复写），失败只记日志。
+    if let Err(e) = engine::analysis::registration::ensure_conn_registered(root, SAMPLE_SQLITE_CONN, name)
+    {
+        tracing::warn!("示例连接「{name}」登记为项目源失败：{e}");
     }
     Ok(())
 }
@@ -600,15 +557,9 @@ fn load_and_register(
     lock: Option<ProjectLock>,
     read_only: bool,
 ) -> Result<OpenedProject, String> {
-    let mut store = ProjectStore::load(root).map_err(|e| format!("加载项目失败: {e}"))?;
-    // 只读模式下不写 project.json。
-    if !read_only
-        && let Err(e) = store.update_info(|info| {
-            info.last_opened_at = Some(chrono::Utc::now());
-        })
-    {
-        tracing::warn!("更新项目最后打开时间失败: {e}");
-    }
+    let store = ProjectStore::load(root).map_err(|e| format!("加载项目失败: {e}"))?;
+    // 「最后打开时间」是名册字段（用户视角），由下面 `open_project_by_path` 落库；
+    // `project.json` 只存身份四项，这里不再为打开动作改写项目文件。
 
     let info = store.info().clone();
     let manager = manager()?;
@@ -706,13 +657,29 @@ pub fn set_archived(id: &str, root: &Path, archived: bool) -> Result<(), String>
     let manager = manager()?;
     let runtime = runtime()?;
     let path_str = root.to_string_lossy().to_string();
-    // 复用 upsert，仅改状态，保留固定/软删列。
-    let name = root
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
+    // 复用 upsert，仅改状态；`name` / `description` 从名册原值回填，
+    // 避免"只切个归档开关"把用户的显示名与备注冲掉（upsert 是整行 UPDATE）。
+    let existing = runtime
+        .block_on(manager.get_project_by_id(id))
+        .map_err(|e| format!("读取项目名册失败: {e}"))?;
+    let (name, description) = match existing {
+        Some(r) => (r.name, r.description),
+        None => (
+            root.file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            None,
+        ),
+    };
     runtime
-        .block_on(manager.save_project_info_smart(id, &name, None, &path_str, status, None))
+        .block_on(manager.save_project_info_smart(
+            id,
+            &name,
+            description.as_deref(),
+            &path_str,
+            status,
+            None,
+        ))
         .map_err(|e| format!("更新归档状态失败: {e}"))?;
     Ok(())
 }
@@ -797,7 +764,10 @@ pub fn has_recent_available() -> bool {
         .unwrap_or(false)
 }
 
-/// 重新定位：旧路径失效时，把项目指到新目录（同步名册与 `project.json`）。
+/// 重新定位：旧路径失效时，把项目指到新目录（**只改名册**）。
+///
+/// `project.json` 不存路径（schema 2），打开时的实际路径就是权威；这里无需改写
+/// 项目文件，只更新名册 `path`，并保留原有 `status`（归档态不能被"重新定位"冲掉）。
 pub fn relocate(id: &str, new_root: &Path) -> Result<(), String> {
     if !is_valid_project(new_root) {
         return Err(format!(
@@ -806,16 +776,17 @@ pub fn relocate(id: &str, new_root: &Path) -> Result<(), String> {
             new_root.display()
         ));
     }
-    // 同步项目本体路径（project.json / project.db）。
-    let mut store = ProjectStore::load(new_root).map_err(|e| format!("加载项目失败: {e}"))?;
-    store
-        .update_info(|info| info.path = crate::ProjectPath::local(new_root))
-        .map_err(|e| format!("写入项目路径失败: {e}"))?;
+    let store = ProjectStore::load(new_root).map_err(|e| format!("加载项目失败: {e}"))?;
     let info = store.info().clone();
-    let status = status_key(info.status);
 
     let manager = manager()?;
     let runtime = runtime()?;
+    let status = runtime
+        .block_on(manager.get_project_by_id(id))
+        .ok()
+        .flatten()
+        .map(|r| r.status)
+        .unwrap_or_else(|| "active".to_string());
     let path_str = new_root.to_string_lossy().to_string();
     runtime
         .block_on(manager.save_project_info_smart(
@@ -823,21 +794,11 @@ pub fn relocate(id: &str, new_root: &Path) -> Result<(), String> {
             &info.name,
             info.description.as_deref(),
             &path_str,
-            status,
+            &status,
             None,
         ))
         .map_err(|e| format!("更新名册路径失败: {e}"))?;
     Ok(())
-}
-
-/// `ProjectStatus` → 名册存储字符串。
-fn status_key(status: ProjectStatus) -> &'static str {
-    match status {
-        ProjectStatus::Active => "active",
-        ProjectStatus::Archived => "archived",
-        ProjectStatus::Syncing => "syncing",
-        ProjectStatus::Offline => "offline",
-    }
 }
 
 /// 项目版本台账行（只读展示）。
@@ -853,7 +814,7 @@ pub struct ProjectVersionRow {
 
 /// 确保项目元数据库存在且迁移到最新（项目版本表可能需要补齐）。
 fn ensure_project_meta(root: &Path) -> Result<std::path::PathBuf, String> {
-    let db_path = root.join(RS_META_DIR_NAME).join("project.db");
+    let db_path = paths::ProjectPaths::new(root).project_db();
     if !db_path.exists() {
         return Err(format!("项目元数据库不存在: {}", db_path.display()));
     }

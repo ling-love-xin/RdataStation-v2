@@ -1,4 +1,4 @@
-//! 工作台连接数据加载器（M3 数据源连接 → 视图模型）
+﻿//! 工作台连接数据加载器（M3 数据源连接 → 视图模型）
 //!
 //! 生产入口与 `DataSourceService` 共用全局系统库单例
 //! （`<RDS_HOME>/data/system/global.db`，由 `initialize_global_system` 初始化），
@@ -156,21 +156,10 @@ fn environment_name_map(
 
 /// 项目根判定：目录存在且含项目元数据目录（`.RSmeta`）。
 ///
-/// 比较时**忽略大小写**：历史代码里同时存在 `.RSmeta`（项目模块，权威）与 `.RSmeta`（早
-/// 期 engine/workbench 写法）两种拼写，Windows 下同目录而大小写敏感系统会分叉。
-/// 这里宽容读，写路径由 engine 统一用权威拼写创建。
+/// 判定只走 `paths::ProjectPaths`：`.RSmeta` 的拼写与副目录布局由它一处权威，
+/// 这里不再自己扫目录名。
 pub(crate) fn is_project_root(root: &std::path::Path) -> bool {
-    if !root.is_dir() {
-        return false;
-    }
-    match std::fs::read_dir(root) {
-        Ok(entries) => entries.flatten().any(|e| {
-            // 注意带前导点：`.RSmeta` / `.rsmeta` 都算命中（容错大小写差异）。
-            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
-            name == ".rsmeta" && e.file_type().map(|t| t.is_dir()).unwrap_or(false)
-        }),
-        Err(_) => false,
-    }
+    root.is_dir() && paths::ProjectPaths::new(root).meta_dir().is_dir()
 }
 
 /// 读取项目库连接（P_ 本地）。

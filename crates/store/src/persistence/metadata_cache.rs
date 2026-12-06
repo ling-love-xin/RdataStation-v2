@@ -1,17 +1,18 @@
-/**
+﻿/**
  * 连接元数据缓存管理模块
  *
- * 每个数据库连接都有独立的 SQLite 文件用于缓存元数据。
- * 元数据缓存的存储位置跟随连接信息（**指纹接线 2026-10-02**）：
- * - 全局连接：存储到 system/global_metadata/meta_{fp}.sqlite（域内按身份指纹共享）
- * - 项目连接：存储到 project/meta/connection_metadata/meta_{fp}.sqlite（同上）
- * - 不可共享 / 未登记指纹：回退 conn_{safe_id}.sqlite（每连接独立）
+ * 每个数据库连接（按**身份指纹**归并）对应一个 SQLite 文件用于缓存元数据：
+ * - 全局域：`<RDS_HOME>/data/system/metadata/conn/<fp>.sqlite`
+ * - 项目域：`<project>/.RSmeta/metadata/conn/<fp>.sqlite`
+ * - 拿不到身份指纹（内存库 / 地址空）：`local-<conn_id 哈希>.sqlite`，仍是一身份一文件
  *
  * 设计理由：
  * - 大型数据库（如 Oracle）可能有 10 万+ 张表，元数据记录可达数百万条
  * - 独立文件避免单文件过大，提高查询性能
  * - 指纹键让指向同一物理库的多条连接（改名 / 改密码 / 加参数）共享一份缓存
- * - 域隔离：全局与项目目录分离，指纹只在作用域域内共享（用户约束 2026-10-02）
+ * - 域隔离：全局与项目目录分离且同构（`metadata/{index.sqlite, conn/}`），
+ *   指纹只在域内共享；三份索引之外**不再有** `global_metadata` / `meta/connection_metadata`
+ *   这类第二套位置（旧布局直接删除，不迁移）
  */
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -21,6 +22,21 @@ use rusqlite::{Connection, OptionalExtension};
 use crate::migration::{MigrationManager, MigrationType};
 use crate::persistence::metadata_cache_pool::{MetadataCachePool, PooledMetadataConnection};
 use shared::error::{CommonError, CoreError, StorageError};
+
+/// 拿不到身份指纹时的兜底指纹：`local-<FNV-1a 64 hex>`。
+///
+/// 仅用于"身份信息不全"的连接（内存库、地址为空）。保证仍然**一身份一文件**，
+/// 且同一 conn_id 多次调用稳定（重开缓存不会换文件名、不会产生孤儿）。
+fn fallback_fingerprint(conn_id: &str) -> String {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = OFFSET;
+    for byte in conn_id.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    format!("local-{:016x}", hash)
+}
 
 /// 连接类型枚举
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -64,50 +80,32 @@ impl MetadataCacheManager {
         })
     }
 
-    /// 将连接 ID 安全的转换为文件名片段
-    ///
-    /// 连接 ID 可能包含 Windows 非法字符（如 `:` `@` `/` `\` 等），
-    /// 这些字符不能出现在文件路径中。使用哈希映射将非法字符替换为安全替代品。
-    fn sanitize_conn_id_for_filename(conn_id: &str) -> String {
-        conn_id
-            .replace(':', "_")
-            .replace('@', "_at_")
-            .replace(['/', '\\', '*', '?', '"', '<', '>', '|'], "_")
-    }
-
     /// 构建元数据缓存数据库路径
     ///
-    /// **指纹接线（2026-10-02）**：先查进程内注册表（`metadata_identity_registry`），
-    /// 已登记指纹 → `meta_{fp}.sqlite`（同一物理库的多条连接**在作用域域内**共享一份）；
-    /// 未登记 / 不可共享（内存库、地址空）→ 回退 `conn_{safe_id}.sqlite`（每连接独立）。
+    /// 布局（`docs/architecture/project/project-directory-layout.md` §6）：
+    /// - 全局域：`<RDS_HOME>/data/system/metadata/conn/<fp>.sqlite`
+    /// - 项目域：`<project>/.RSmeta/metadata/conn/<fp>.sqlite`
     ///
-    /// **域隔离（用户约束）**：存储目录按作用域域分离——
-    /// - 全局连接（`G_`）：`<RDS_HOME>/data/system/global_metadata/`
-    /// - 项目连接（`P_`）：`{project_path}/meta/connection_metadata/`
-    ///
-    /// 指纹只在**域内**共享：同一物理库的全局连接共享全局目录的 `meta_{fp}.sqlite`，
-    /// 项目连接共享项目目录的 `meta_{fp}.sqlite`——全局与项目**互不互通**。
+    /// 文件名**永远是 `<fp>.sqlite`**：同一物理库的多条连接（改名 / 改密码 / 加参数）
+    /// 域内共享一份；拿不到身份指纹（内存库 / 地址空）时用 `local-<conn_id 哈希>` 兜底，
+    /// 仍然是一身份一文件，不再有 `conn_<safe_id>` 第二套命名。
     fn build_metadata_path(
         conn_id: &str,
         connection_type: ConnectionType,
         project_path: Option<&str>,
     ) -> Result<PathBuf, CoreError> {
-        let dir = match connection_type {
-            ConnectionType::Global => {
-                // 全局连接：存储到系统目录下的全局元数据目录
-                let system_dir = crate::persistence::get_system_dir()?;
-                system_dir.join("global_metadata")
-            }
+        let domain = match connection_type {
+            ConnectionType::Global => crate::persistence::CacheDomain::global()?,
             ConnectionType::Project => {
-                // 项目连接：存储到项目元数据目录下的连接元数据子目录
                 let project_path = project_path.ok_or_else(|| {
                     CoreError::common(CommonError::General(
                         "Project path is required for project connection".to_string(),
                     ))
                 })?;
-                PathBuf::from(project_path).join("meta/connection_metadata")
+                crate::persistence::CacheDomain::project(Path::new(project_path))
             }
         };
+        let dir = domain.payload_dir();
 
         // 确保目录存在
         std::fs::create_dir_all(&dir).map_err(|e| {
@@ -117,28 +115,27 @@ impl MetadataCacheManager {
             )))
         })?;
 
-        // 指纹路径（域内共享）；不可共享 / 未登记时回退 conn_id 分文件。
-        let file = match crate::persistence::identity_fingerprint(conn_id) {
-            Some(fp) => crate::persistence::cache_file_name(&fp),
-            None => {
-                let safe_id = Self::sanitize_conn_id_for_filename(conn_id);
-                format!("conn_{}.sqlite", safe_id)
-            }
-        };
-        Ok(dir.join(file))
+        // 指纹路径（域内共享）；拿不到身份指纹时用 conn_id 哈希兜底（仍一身份一文件）。
+        let fp = crate::persistence::identity_fingerprint(conn_id)
+            .unwrap_or_else(|| fallback_fingerprint(conn_id));
+        // 索引登记放在"知道域"的这里（注册表只有 conn_id，拿不到项目根）
+        if let Err(e) = crate::persistence::metadata_cache_index::record(
+            &domain,
+            &fp,
+            conn_id,
+            crate::persistence::identity_canonical(conn_id)
+                .unwrap_or_default()
+                .as_str(),
+        ) {
+            tracing::warn!("[cache-index] 缓存索引登记失败（不影响缓存路径）: {e}");
+        }
+        Ok(dir.join(crate::persistence::cache_file_name(&fp)))
     }
 
     /// 打开元数据缓存数据库
     ///
     /// 如果数据库不存在，将自动创建并执行迁移
     pub fn open(&self) -> Result<Connection, CoreError> {
-        // 观察项 3（legacy 迁移）：指纹接线前创建的旧 `conn_{safe}.sqlite` 缓存
-        // **按需 copy** 到当前（指纹）路径——旧文件保留不删，避免重新扫描；
-        // 回退路径（未登记指纹）两者同名，此调用天然为空操作。
-        if let Err(e) = self.copy_legacy_cache_if_absent() {
-            tracing::warn!("[metadata-cache] 旧缓存迁移跳过（不影响打开）: {e}");
-        }
-
         let conn = Connection::open(&self.db_path).map_err(|e| {
             CoreError::storage(StorageError::Persistence {
                 store: "sqlite".to_string(),
@@ -243,42 +240,6 @@ impl MetadataCacheManager {
         Ok(())
     }
 
-    /// 旧式连接独立缓存路径（指纹接线前：`conn_{safe_id}.sqlite`，同目录）。
-    pub fn legacy_cache_path(&self) -> PathBuf {
-        let safe_id = Self::sanitize_conn_id_for_filename(&self.conn_id);
-        let dir = self.db_path.parent().unwrap_or_else(|| Path::new("."));
-        dir.join(format!("conn_{safe_id}.sqlite"))
-    }
-
-    /// 存量旧缓存迁移（§14 #19 观察项 3，**按需 copy**）：
-    ///
-    /// 当前（指纹）路径**不存在**且旧 `conn_{safe}.sqlite` **存在** → copy 到指纹路径
-    /// （旧文件保留不删；schema 与现行一致，复用后免于重新扫描）。
-    /// 返回是否执行了迁移；`open()` 已自动调用（失败仅告警）。
-    pub fn copy_legacy_cache_if_absent(&self) -> Result<bool, CoreError> {
-        if self.db_path.exists() {
-            return Ok(false);
-        }
-        let legacy = self.legacy_cache_path();
-        if !legacy.exists() {
-            return Ok(false);
-        }
-        if let Some(parent) = self.db_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                CoreError::common(CommonError::General(format!(
-                    "Failed to create cache dir {:?}: {}",
-                    parent, e
-                )))
-            })?;
-        }
-        std::fs::copy(&legacy, &self.db_path).map_err(|e| {
-            CoreError::common(CommonError::General(format!(
-                "Failed to copy legacy cache {:?} → {:?}: {}",
-                legacy, self.db_path, e
-            )))
-        })?;
-        Ok(true)
-    }
 
     /// 检查元数据缓存是否存在
     pub fn exists(&self) -> bool {
@@ -4525,13 +4486,12 @@ mod tests {
         let conn_id = "test_mysql_001";
 
         let manager = MetadataCacheManager::new(conn_id, ConnectionType::Global, None).unwrap();
+        let path = manager.db_path().to_string_lossy().replace('\\', "/");
         assert!(
-            manager
-                .db_path()
-                .to_string_lossy()
-                .contains("global_metadata")
+            path.ends_with("data/system/metadata/conn")
+                || path.contains("/data/system/metadata/conn/")
         );
-        assert!(manager.db_path().to_string_lossy().contains(conn_id));
+        assert!(path.ends_with(".sqlite"));
     }
 
     #[test]
@@ -4544,24 +4504,23 @@ mod tests {
 
         let manager =
             MetadataCacheManager::new(conn_id, ConnectionType::Project, Some(&project_path))?;
+        let path = manager.db_path().to_string_lossy().replace('\\', "/");
         assert!(
-            manager
-                .db_path()
-                .to_string_lossy()
-                .contains("meta/connection_metadata")
+            path.contains("/.RSmeta/metadata/conn/"),
+            "项目缓存应落在 .RSmeta/metadata/conn 下，实际 {path}"
         );
-        assert!(manager.db_path().to_string_lossy().contains(conn_id));
+        assert!(path.ends_with(".sqlite"));
         Ok(())
     }
 
-    /// 指纹接线：登记身份后路径切到 `meta_{fp}.sqlite`（域内共享）。
+    /// 指纹接线：登记身份后路径切到指纹文件（域内共享）。
     #[test]
     fn fingerprint_registration_switches_to_meta_path() {
         use crate::persistence::metadata_identity::identity_from_url;
         use crate::persistence::{register_identity, unregister_identity};
 
         let conn_id = "G_conn_fp_wire_001";
-        // 先保证未登记（回退路径含 conn_id）
+        // 未登记 → 兜底指纹（local-<hash>），仍是一身份一文件
         let fallback = MetadataCacheManager::new(conn_id, ConnectionType::Global, None).unwrap();
         assert!(
             fallback
@@ -4569,10 +4528,10 @@ mod tests {
                 .file_name()
                 .unwrap()
                 .to_string_lossy()
-                .starts_with("conn_")
+                .starts_with("local-")
         );
 
-        // 登记身份后 → meta_{fp}.sqlite
+        // 登记身份后 → <fp>.sqlite
         let identity = identity_from_url(
             "mysql",
             "mysql://root:pw@db.internal:3306/orders",
@@ -4604,7 +4563,7 @@ mod tests {
             MetadataCacheManager::new("G_conn_fp_wire_002", ConnectionType::Global, None).unwrap();
         assert_eq!(alias_mgr.db_path(), manager.db_path());
 
-        // 注销后回退 conn_id 分文件
+        // 注销后回到兜底指纹（local-<hash>），仍是一身份一文件
         unregister_identity(conn_id);
         unregister_identity("G_conn_fp_wire_002");
         let after = MetadataCacheManager::new(conn_id, ConnectionType::Global, None).unwrap();
@@ -4614,7 +4573,7 @@ mod tests {
                 .file_name()
                 .unwrap()
                 .to_string_lossy()
-                .starts_with("conn_")
+                .starts_with("local-")
         );
     }
 
@@ -4628,71 +4587,6 @@ mod tests {
             .unwrap();
         assert!(bt >= 5000, "busy_timeout 应 ≥5s，实际 {bt}ms");
         std::fs::remove_file(manager.db_path()).ok();
-        Ok(())
-    }
-
-    /// 观察项 3：legacy 迁移——旧 `conn_{safe}.sqlite` 在指纹路径首次打开时
-    /// **按需 copy**（旧文件保留不删），复用免重新扫描。
-    #[test]
-    fn legacy_cache_is_copied_to_fingerprint_path_on_first_open() -> Result<(), CoreError> {
-        use crate::persistence::metadata_identity::identity_from_url;
-        use crate::persistence::{register_identity, unregister_identity};
-
-        let conn_id = "G_conn_leg_001";
-        let identity = identity_from_url(
-            "mysql",
-            "mysql://root:pw@db.internal:3306/orders",
-            Some("root"),
-            None,
-            Some(3306),
-        )
-        .expect("可共享");
-        register_identity(conn_id, &identity);
-
-        let manager = MetadataCacheManager::new(conn_id, ConnectionType::Global, None)?;
-        let fp_path = manager.db_path().clone();
-        assert!(
-            fp_path
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("meta_")
-        );
-        // 确保指纹路径尚不存在
-        std::fs::remove_file(&fp_path).ok();
-        let _ = std::fs::remove_file(format!("{}-wal", fp_path.display()));
-        let _ = std::fs::remove_file(format!("{}-shm", fp_path.display()));
-
-        // 造一份旧式缓存（含标记表），模拟指纹接线前的存量
-        let legacy = manager.legacy_cache_path();
-        {
-            let conn = rusqlite::Connection::open(&legacy).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE marker (v TEXT); INSERT INTO marker VALUES ('legacy-data');",
-            )
-            .unwrap();
-        }
-        assert!(legacy.exists(), "前置：旧缓存文件应存在");
-
-        // 首次 open → copy 到指纹路径；旧文件保留
-        let migrated = manager.copy_legacy_cache_if_absent()?;
-        assert!(migrated, "存在旧缓存且指纹路径缺失时应迁移");
-        assert!(fp_path.exists(), "指纹路径应已被 copy 创建");
-
-        // copy 出的数据可用（同一 schema）
-        let conn = rusqlite::Connection::open(&fp_path).unwrap();
-        let v: String = conn
-            .query_row("SELECT v FROM marker", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(v, "legacy-data", "迁移后的缓存应含旧数据");
-        assert!(legacy.exists(), "旧缓存文件应保留不删");
-
-        // 幂等：再次调用不再迁移
-        assert!(!manager.copy_legacy_cache_if_absent()?);
-
-        std::fs::remove_file(fp_path).ok();
-        std::fs::remove_file(&legacy).ok();
-        unregister_identity(conn_id);
         Ok(())
     }
 
@@ -4728,13 +4622,15 @@ mod tests {
             global_mgr
                 .db_path()
                 .to_string_lossy()
-                .contains("global_metadata")
+                .replace('\\', "/")
+                .contains("/data/system/metadata/conn/")
         );
         assert!(
             project_mgr
                 .db_path()
                 .to_string_lossy()
-                .contains("meta/connection_metadata")
+                .replace('\\', "/")
+                .contains("/.RSmeta/metadata/conn/")
         );
 
         unregister_identity(global_conn);

@@ -488,19 +488,8 @@ impl GlobalDatabaseManager {
         duckdb_path: PathBuf,
         sqlite_pool_size: usize,
     ) -> Result<Self, CoreError> {
-        // 确保全局元数据目录存在
-        let system_dir = sqlite_path.parent().ok_or_else(|| {
-            CoreError::common(CommonError::General(
-                "SQLite path has no parent directory".to_string(),
-            ))
-        })?;
-        let global_metadata_path = system_dir.join("global_metadata");
-        std::fs::create_dir_all(&global_metadata_path).map_err(|e| {
-            CoreError::common(CommonError::General(format!(
-                "Failed to create global metadata directory: {}",
-                e
-            )))
-        })?;
+        // 全局元数据目录（`<RDS_HOME>/data/system/metadata/conn`）由 `CacheDomain::global`
+        // 在首次打开缓存时就地创建——这里不再预建旧位置 `system/global_metadata`。
 
         let sqlite_pool = GlobalSqlitePool::new(sqlite_path.clone(), sqlite_pool_size).await?;
         // 全局库挂在进程根连接上（`rds_global` 别名）；这里只取一条会话克隆，
@@ -1212,9 +1201,9 @@ impl GlobalDatabaseManager {
     /// 避免 `INSERT OR REPLACE` 整行替换导致固定 / 软删状态丢失。
     const PROJECT_INSERT_OR_REPLACE: &'static str = "INSERT INTO project_info (id, name, description, path, status, updated_at, last_opened_at) VALUES (?1, ?2, ?3, ?4, ?5, CURRENT_TIMESTAMP, ?6) ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description, path = excluded.path, status = excluded.status, updated_at = CURRENT_TIMESTAMP, last_opened_at = excluded.last_opened_at";
 
-    const PROJECT_SELECT_ALL: &'static str = "SELECT id, name, description, path, status, created_at, updated_at, last_opened_at, is_pinned, removed_at FROM project_info WHERE removed_at IS NULL ORDER BY is_pinned DESC, last_opened_at DESC";
+    const PROJECT_SELECT_ALL: &'static str = "SELECT id, name, description, path, status, created_at, updated_at, last_opened_at, is_pinned, removed_at, display_name FROM project_info WHERE removed_at IS NULL ORDER BY is_pinned DESC, last_opened_at DESC";
 
-    const PROJECT_SELECT_REMOVED: &'static str = "SELECT id, name, description, path, status, created_at, updated_at, last_opened_at, is_pinned, removed_at FROM project_info WHERE removed_at IS NOT NULL ORDER BY removed_at DESC";
+    const PROJECT_SELECT_REMOVED: &'static str = "SELECT id, name, description, path, status, created_at, updated_at, last_opened_at, is_pinned, removed_at, display_name FROM project_info WHERE removed_at IS NOT NULL ORDER BY removed_at DESC";
 
     /// 固定 / 取消固定（`pinned_at` 仅在固定时记录）。
     const PROJECT_SET_PINNED: &'static str = "UPDATE project_info SET is_pinned = ?2, pinned_at = CASE WHEN ?2 = 1 THEN CURRENT_TIMESTAMP ELSE NULL END, updated_at = CURRENT_TIMESTAMP WHERE id = ?1";
@@ -1233,20 +1222,20 @@ impl GlobalDatabaseManager {
     const PROJECT_OPEN_UPDATE: &'static str =
         "UPDATE project_info SET last_opened_at = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2";
 
-    const PROJECT_OPEN_QUERY: &'static str = "SELECT id, name, description, path, status, created_at, updated_at, last_opened_at, is_pinned, removed_at FROM project_info WHERE id = ?1";
+    const PROJECT_OPEN_QUERY: &'static str = "SELECT id, name, description, path, status, created_at, updated_at, last_opened_at, is_pinned, removed_at, display_name FROM project_info WHERE id = ?1";
 
     /// 打开（按路径命中）不只是刷 `last_opened_at`：**同时清 `removed_at`** —— 打开这个动作
     /// 本身就是「要它回到名册」。不清的话，软删过的项目再被打开也仍是「已移除」，
     /// `PROJECT_GET_RECENT` 会跳过它，表现成「启动记不住上次项目」。
     const PROJECT_OPEN_BY_PATH_UPDATE: &'static str = "UPDATE project_info SET last_opened_at = ?1, updated_at = CURRENT_TIMESTAMP, removed_at = NULL WHERE path = ?2";
 
-    const PROJECT_OPEN_BY_PATH_QUERY: &'static str = "SELECT id, name, description, path, status, created_at, updated_at, last_opened_at, is_pinned, removed_at FROM project_info WHERE path = ?1";
+    const PROJECT_OPEN_BY_PATH_QUERY: &'static str = "SELECT id, name, description, path, status, created_at, updated_at, last_opened_at, is_pinned, removed_at, display_name FROM project_info WHERE path = ?1";
 
-    const PROJECT_GET_RECENT: &'static str = "SELECT id, name, description, path, status, created_at, updated_at, last_opened_at, is_pinned, removed_at FROM project_info WHERE removed_at IS NULL AND last_opened_at IS NOT NULL AND last_opened_at != '' ORDER BY is_pinned DESC, last_opened_at DESC LIMIT ?1";
+    const PROJECT_GET_RECENT: &'static str = "SELECT id, name, description, path, status, created_at, updated_at, last_opened_at, is_pinned, removed_at, display_name FROM project_info WHERE removed_at IS NULL AND last_opened_at IS NOT NULL AND last_opened_at != '' ORDER BY is_pinned DESC, last_opened_at DESC LIMIT ?1";
 
-    const PROJECT_GET_BY_ID: &'static str = "SELECT id, name, description, path, status, created_at, updated_at, last_opened_at, is_pinned, removed_at FROM project_info WHERE id = ?1";
+    const PROJECT_GET_BY_ID: &'static str = "SELECT id, name, description, path, status, created_at, updated_at, last_opened_at, is_pinned, removed_at, display_name FROM project_info WHERE id = ?1";
 
-    const PROJECT_GET_BY_PATH: &'static str = "SELECT id, name, description, path, status, created_at, updated_at, last_opened_at, is_pinned, removed_at FROM project_info WHERE path = ?1";
+    const PROJECT_GET_BY_PATH: &'static str = "SELECT id, name, description, path, status, created_at, updated_at, last_opened_at, is_pinned, removed_at, display_name FROM project_info WHERE path = ?1";
 
     /// 辅助函数：将数据库行转换为 ProjectInfoRecord
     fn row_to_project_record(
@@ -1263,6 +1252,11 @@ impl GlobalDatabaseManager {
             last_opened_at: row.get(7).ok(),
             is_pinned: row.get::<_, i64>(8).map(|v| v != 0).unwrap_or(false),
             removed_at: row.get(9).ok(),
+            display_name: row
+                .get::<_, Option<String>>(10)
+                .ok()
+                .flatten()
+                .filter(|s| !s.is_empty()),
         })
     }
 
@@ -1421,6 +1415,25 @@ impl GlobalDatabaseManager {
             )
             .map_err(|e| Self::sqlite_persistence_error("save_project_info", e.to_string()))?;
 
+        Ok(())
+    }
+
+    /// 只改「显示名」（`None` = 清除，界面回落到 `name`）。
+    ///
+    /// 与 `update_project_info`（改 name / description）分开：显示名是纯展示字段，
+    /// 改名不应牵动目录名，改显示名也不应动 `name`。
+    pub async fn set_project_display_name(
+        &self,
+        id: &str,
+        display_name: Option<&str>,
+    ) -> Result<(), CoreError> {
+        let conn = self.sqlite_pool.acquire().await?;
+        conn.inner()?
+            .execute(
+                "UPDATE project_info SET display_name = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1",
+                [id, display_name.unwrap_or("")],
+            )
+            .map_err(|e| Self::sqlite_persistence_error("set_project_display_name", e.to_string()))?;
         Ok(())
     }
 
@@ -2158,6 +2171,8 @@ pub struct ProjectInfoRecord {
     pub is_pinned: bool,
     /// 软删标记（非空 = 已移出名册，磁盘保留，可恢复）。
     pub removed_at: Option<String>,
+    /// 展示名（缺省时界面上回落到 `name`；`project.json` schema 2 镜像字段之一）。
+    pub display_name: Option<String>,
 }
 
 #[cfg(test)]

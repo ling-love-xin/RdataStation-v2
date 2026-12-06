@@ -434,9 +434,7 @@ pub fn reencrypt_project_network_configs(
 ) -> Result<usize, CoreError> {
     use rusqlite::OptionalExtension;
 
-    let db_path = project_root
-        .join(crate::persistence::connection_org_store::RS_META_DIR_NAME)
-        .join("project.db");
+    let db_path = paths::ProjectPaths::new(project_root).project_db();
     if !db_path.exists() {
         return Ok(0);
     }

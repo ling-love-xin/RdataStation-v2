@@ -2165,21 +2165,37 @@ mod tests {
         Ok(())
     }
 
-    /// 复现诊断（真机遗留问题）：中文路径库的打开 + 列表查询。
+    /// 中文路径库的打开 + 列表查询（驱动层直连，覆盖 rusqlite 的中文路径处理）。
     ///
-    /// 真机现象：`.rds\data\samples\示例项目\demo-sqlite.db`（中文目录）连接成功但
-    /// 树展开卡「加载中」，点击后应用偶发退出（日志止于窗口句柄失效）；英文路径同库
-    /// 正常。Python 打开同一库正常。本测试直连驱动层，确认挂点是否在 rusqlite
-    /// 中文路径打开 / 同步查询。
+    /// 早期版本硬编码了 `.rds\data\samples\示例项目\demo-sqlite.db`（真机诊断遗留）：
+    /// 那份文件随示例项目改版被删掉后，这个测试就变成"依赖本机磁盘布局"的假失败源。
+    /// 现在自建**中文名**临时目录 + 中文名库文件 + 建表，结论一致且可重复。
     #[tokio::test]
     async fn cn_path_open_and_list() -> Result<(), CoreError> {
-        let url = r"D:\RdataStation\RDS\RdataStation-v2\.rds\data\samples\示例项目\demo-sqlite.db";
-        let db = SqliteDatabase::new(url)?;
+        let dir = std::env::temp_dir().join(format!("rdata_test_中文路径_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("建中文目录");
+        let path = dir.join("示例库.db");
+        {
+            let seed = Connection::open(&path).expect("seed 中文路径库");
+            seed.execute_batch(
+                "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);\n\
+                 CREATE TABLE products (id INTEGER PRIMARY KEY, title TEXT);\n\
+                 CREATE VIEW v_order_overview AS SELECT * FROM customers;",
+            )
+            .expect("建表 / 建视图");
+        }
+
+        let db = SqliteDatabase::new(&format!("sqlite://{}", path.display()))?;
         let tables = db.list_tables("main", None).await?;
         assert!(
-            !tables.is_empty(),
-            "中文路径库应能列出表（Python 已验证 customers/products/orders/v_order_overview）"
+            tables.len() >= 2,
+            "中文路径库应能列出表（实际拿到 {} 项）",
+            tables.len()
         );
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 

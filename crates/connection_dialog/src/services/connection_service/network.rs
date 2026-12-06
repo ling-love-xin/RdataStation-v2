@@ -1,4 +1,4 @@
-//! 网络方式解析：网络档案（network_config_id）→ `ConnectionMethod` 协议链。
+﻿//! 网络方式解析：网络档案（network_config_id）→ `ConnectionMethod` 协议链。
 //!
 //! 从 `connection_service.rs` 拆出（P1 结构拆分）：只负责「档案 → 连接方式」的
 //! 解析与认证注入；连接生命周期（建连/关闭/探测/指纹）在 `runtime.rs`。
@@ -116,7 +116,6 @@ pub async fn resolve_network_method_with_project(
     network_config_id: Option<&str>,
     project_path: Option<&str>,
 ) -> Result<Option<ConnectionMethod>, CoreError> {
-    use std::path::Path;
 
     let Some(net_id) = network_config_id else {
         return Ok(None);
@@ -129,7 +128,7 @@ pub async fn resolve_network_method_with_project(
     // ===== P_ 前缀：项目级配置 =====
     if net_id.starts_with("P_") {
         if let Some(pp) = project_path {
-            let db_path = Path::new(pp).join(".RSmeta").join("project.db");
+            let db_path = paths::ProjectPaths::new(pp).project_db();
             if db_path.exists() {
                 if let Some((t, cfg, auth)) = project_query_two_layer(&db_path, net_id) {
                     return parse_network_config_json(&t, &cfg, auth.as_deref(), project_path)
@@ -175,7 +174,7 @@ pub async fn resolve_network_method_with_project(
     // ===== 向后兼容：无前缀时也查项目 DB =====
     if !net_id.starts_with("G_")
         && let Some(pp) = project_path {
-            let db_path = Path::new(pp).join(".RSmeta").join("project.db");
+            let db_path = paths::ProjectPaths::new(pp).project_db();
             if db_path.exists() {
                 if let Some((t, cfg, auth)) = project_query_two_layer(&db_path, net_id) {
                     return parse_network_config_json(&t, &cfg, auth.as_deref(), project_path)
@@ -446,7 +445,7 @@ async fn load_auth_data_from_db_for_network(
 
     // 全局未找到，尝试从项目数据库读取（项目级网络认证配置）
     if let Some(pp) = project_path {
-        let db_path = std::path::Path::new(pp).join(".RSmeta").join("project.db");
+        let db_path = paths::ProjectPaths::new(pp).project_db();
         if db_path.exists()
             && let Ok(conn) = rusqlite::Connection::open(&db_path)
                 && let Ok(Some(auth_config)) =

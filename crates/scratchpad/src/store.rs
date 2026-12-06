@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+﻿use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use tokio::fs;
@@ -14,19 +14,20 @@ use shared::error::{CoreError, StorageError};
 
 const MAX_DEPTH: u32 = 4;
 /// 草稿箱配置文件名（位于 `.RSmeta/scratchpad/` 内）。
-const CONFIG_FILE: &str = "config.json";
+const CONFIG_FILE: &str = paths::project::SCRATCHPAD_CONFIG_FILE;
 /// 旧回收站目录名（v1 `.scratchpad/.trash`、上一版 `.RSmeta/scratchpad/.trash`）。
-const TRASH_DIR: &str = ".trash";
 /// 复制重名避让的最大尝试次数（`name_copy`、`name_copy_1` …）。
 const MAX_COPY_ATTEMPTS: usize = 1000;
-/// 项目元数据目录（与 `project` crate 的 `RS_META_DIR_NAME` 保持一致）。
-pub(crate) const META_DIR_NAME: &str = ".RSmeta";
+/// 项目元数据目录（唯一来源：`paths::project::META_DIR_NAME`）。
+pub(crate) const META_DIR_NAME: &str = paths::project::META_DIR_NAME;
 /// 草稿箱在项目元数据目录下的子目录名。
-const META_SUBDIR: &str = "scratchpad";
-/// per-file sidecar 元信息子目录：`{project}/.RSmeta/scratchpad/meta/`（第③步迁移）。
+const META_SUBDIR: &str = paths::project::SCRATCHPAD_DIR_NAME;
+/// per-file sidecar 元信息子目录：`{project}/.RSmeta/scratchpad/meta/`。
 const META_SUBDIR_FILES: &str = "meta";
 /// 草稿箱内容目录名（模块根，位于项目根下、可见）。
-pub const MODULE_DIR_NAME: &str = "scratchpad";
+pub const MODULE_DIR_NAME: &str = paths::project::SCRATCHPAD_DIR_NAME;
+/// 新建项目时唯一预建的草稿子目录（演示数据）。
+pub const MOCK_DIR_NAME: &str = paths::project::SCRATCHPAD_MOCK_DIR_NAME;
 
 /// 草稿文件 sidecar 的**唯一**路径规则：
 /// `{project}/.RSmeta/scratchpad/meta/{相对目录}/{文件名}.meta.json`
@@ -52,9 +53,6 @@ pub fn sidecar_path_for(project_root: &Path, relative_path: &str) -> PathBuf {
 }
 /// 回收站条目来源：草稿箱。
 pub const ORIGIN_SCRATCHPAD: &str = "scratchpad";
-/// v1 旧布局：隐藏草稿目录与其中的配置文件名。
-const LEGACY_DIR: &str = ".scratchpad";
-const LEGACY_CONFIG_FILE: &str = ".scratchpad.json";
 
 /// 草稿箱存储。
 ///
@@ -78,9 +76,11 @@ pub struct ScratchpadStore {
 
 impl ScratchpadStore {
     pub fn new(project_path: PathBuf) -> Self {
-        let scratchpad_dir = project_path.join(MODULE_DIR_NAME);
+        let layout = paths::ProjectPaths::new(project_path.clone());
+        let scratchpad_dir = layout.scratchpad_dir();
         let meta_dir = project_path.join(META_DIR_NAME).join(META_SUBDIR);
         let config_path = meta_dir.join(CONFIG_FILE);
+        // `mock/` 由项目创建流程预建（`ProjectPaths::ensure_layout`），存储层打开时不写盘。
         let trash = ProjectTrash::new(&project_path);
         Self {
             project_root: project_path,
@@ -156,11 +156,6 @@ impl ScratchpadStore {
     }
 
     pub async fn ensure_dir(&self) -> Result<(), CoreError> {
-        // 先做一次旧布局迁移（仅当旧目录存在时执行，幂等且非破坏）。
-        self.migrate_legacy_layout().await;
-        // 第③步：把旧集中式 `config.json::file_meta` 迁到 per-file sidecar（幂等）。
-        self.migrate_file_meta_to_sidecar().await;
-
         fs::create_dir_all(&self.scratchpad_dir)
             .await
             .map_err(|e| io_err(&self.scratchpad_dir, "create_module_dir", e.to_string()))?;
@@ -169,117 +164,6 @@ impl ScratchpadStore {
             .map_err(|e| io_err(&self.meta_dir, "create_meta_dir", e.to_string()))?;
         self.trash.ensure_dir().await?;
         Ok(())
-    }
-
-    /// 一次性迁移：旧 `config.json` 里的 `file_meta` → per-file sidecar，并清空 config。
-    ///
-    /// 幂等：迁移后 `config.file_meta` 为空，下次进入直接跳过；单文件失败只记录、不阻断。
-    async fn migrate_file_meta_to_sidecar(&self) {
-        let Ok(mut config) = self.load_config().await else {
-            return;
-        };
-        if config.file_meta.is_empty() {
-            return;
-        }
-        let entries: Vec<(String, FileMeta)> = config.file_meta.drain().collect();
-        for (rel, meta) in entries {
-            if let Err(e) = self.update_sidecar(&rel, move |fm| meta.apply_to(fm)).await {
-                tracing::warn!("[Scratchpad] 迁移 file_meta → sidecar 失败 {rel}: {e}");
-            }
-        }
-        if let Err(e) = self.write_config_direct(&config).await {
-            tracing::warn!("[Scratchpad] 迁移后保存 config 失败: {e}");
-        }
-    }
-
-    /// 旧布局迁移（幂等、非破坏）：
-    /// - v1 `{project}/.scratchpad/` 内容 → `{project}/scratchpad/`（同名保留）；
-    ///   旧 `.scratchpad.json` → `config.json`；旧 `.trash/` → 项目级回收站；
-    /// - 上一版实现遗留的 `{meta}/.trash` → 项目级回收站。
-    ///
-    /// 单步失败只记录日志，不阻断存储使用。
-    async fn migrate_legacy_layout(&self) {
-        let legacy_dir = self.project_root.join(LEGACY_DIR);
-        if legacy_dir.is_dir() {
-            if let Err(e) = fs::create_dir_all(&self.scratchpad_dir).await {
-                tracing::warn!("[Scratchpad] 迁移：创建模块目录失败: {e}");
-            }
-            if let Err(e) = fs::create_dir_all(&self.meta_dir).await {
-                tracing::warn!("[Scratchpad] 迁移：创建元数据目录失败: {e}");
-            }
-            let _ = self.trash.ensure_dir().await;
-
-            // 1. 旧配置迁移（rename 失败时退回复制，兼容跨设备场景）。
-            let legacy_config = legacy_dir.join(LEGACY_CONFIG_FILE);
-            if legacy_config.is_file() && !self.config_path.exists()
-                && fs::rename(&legacy_config, &self.config_path).await.is_err()
-                    && let Ok(content) = fs::read(&legacy_config).await {
-                        let _ = fs::write(&self.config_path, content).await;
-                    }
-
-            // 2. 用户文件搬进模块根（跳过隐藏项；同名保留）。
-            self.move_dir_contents(&legacy_dir, &self.scratchpad_dir, true)
-                .await;
-
-            // 3. 旧回收站条目并入项目级回收站。
-            self.ingest_trash_dir(&legacy_dir.join(TRASH_DIR)).await;
-
-            // 4. 旧目录空了再删（非空则保留，点前缀保证不可见）。
-            let _ = fs::remove_dir(&legacy_dir).await;
-        }
-
-        // 上一版实现遗留：`{meta}/.trash` → 项目级回收站。
-        self.ingest_trash_dir(&self.meta_dir.join(TRASH_DIR)).await;
-    }
-
-    /// 把 `src` 下的条目移到 `dst`（可选跳过隐藏项；同名保留不覆盖）。
-    async fn move_dir_contents(&self, src: &Path, dst: &Path, skip_hidden: bool) {
-        let Ok(mut read_dir) = fs::read_dir(src).await else {
-            return;
-        };
-        // 先收集再移动，避免边遍历边改动目录。
-        let mut names: Vec<std::ffi::OsString> = Vec::new();
-        while let Ok(Some(entry)) = read_dir.next_entry().await {
-            names.push(entry.file_name());
-        }
-        for name in names {
-            if skip_hidden && name.to_string_lossy().starts_with('.') {
-                continue;
-            }
-            let dest = dst.join(&name);
-            if dest.exists() {
-                continue;
-            }
-            if let Err(e) = fs::rename(src.join(&name), &dest).await {
-                tracing::warn!("[Scratchpad] 迁移：移动 {name:?} 失败: {e}");
-            }
-        }
-    }
-
-    /// 把旧回收站目录里的条目逐一移入项目级回收站（按名称还原到模块根）。
-    async fn ingest_trash_dir(&self, old_trash: &Path) {
-        if !old_trash.is_dir() {
-            return;
-        }
-        if self.trash.ensure_dir().await.is_err() {
-            return;
-        }
-        let Ok(mut read_dir) = fs::read_dir(old_trash).await else {
-            return;
-        };
-        let mut names: Vec<std::ffi::OsString> = Vec::new();
-        while let Ok(Some(entry)) = read_dir.next_entry().await {
-            names.push(entry.file_name());
-        }
-        for name in names {
-            let name_str = name.to_string_lossy().to_string();
-            let source = old_trash.join(&name);
-            let _ = self
-                .trash
-                .move_to_trash(&source, ORIGIN_SCRATCHPAD, &name_str)
-                .await;
-        }
-        let _ = fs::remove_dir(old_trash).await;
     }
 
     pub async fn load_config(&self) -> Result<ScratchpadConfig, CoreError> {
@@ -2447,41 +2331,6 @@ mod tests {
             vec![("q.sql".to_string(), Some("G_2".to_string()))],
             "同一份草稿多条回执：最后一次执行的那个连接生效"
         );
-        std::fs::remove_dir_all(&project).ok();
-    }
-
-    #[tokio::test]
-    async fn legacy_layout_is_migrated() {
-        let project = temp_project("legacy");
-        let legacy = project.join(LEGACY_DIR);
-        std::fs::create_dir_all(legacy.join(TRASH_DIR)).unwrap();
-        std::fs::write(
-            legacy.join(LEGACY_CONFIG_FILE),
-            r#"{"external_references":[],"file_meta":{}}"#,
-        )
-        .unwrap();
-        std::fs::write(legacy.join("old.sql"), "select 1").unwrap();
-        std::fs::write(legacy.join(TRASH_DIR).join("gone.sql"), "x").unwrap();
-
-        let store = ScratchpadStore::new(project.clone());
-        store.ensure_dir().await.unwrap();
-
-        let meta = project.join(META_DIR_NAME).join(META_SUBDIR);
-        assert!(
-            project.join(MODULE_DIR_NAME).join("old.sql").is_file(),
-            "旧用户文件应迁到模块根"
-        );
-        assert!(meta.join(CONFIG_FILE).is_file(), "配置应迁到元数据目录");
-        assert!(
-            store
-                .list_trash()
-                .await
-                .unwrap()
-                .iter()
-                .any(|e| e.manifest.name == "gone.sql"),
-            "旧回收站条目应并入项目级回收站"
-        );
-
         std::fs::remove_dir_all(&project).ok();
     }
 

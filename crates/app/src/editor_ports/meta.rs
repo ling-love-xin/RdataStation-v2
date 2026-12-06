@@ -1,4 +1,4 @@
-// 责任: `MetaPort` 的工作台实现——把文档元数据的"两层、两个载体"落到真实文件系统。
+﻿// 责任: `MetaPort` 的工作台实现——把文档元数据的"两层、两个载体"落到真实文件系统。
 //
 // 载体（为什么是两个）：
 //   - 便携层（书签 / 编码换行缩进 / 绑定意图）落 `file-meta` 的同目录 sidecar
@@ -107,10 +107,11 @@ impl WorkbenchMeta {
             && let Ok(relative) = file.strip_prefix(&root) {
                 let mut name = relative.to_string_lossy().replace('\\', "/");
                 name.push_str(".json");
-                return root.join(MODULE_DIR).join(LOCAL_DIR).join(name);
+                return paths::ProjectPaths::new(&root).doc_meta_dir().join(name);
             }
+        // 项目外：全局文档元数据域（`<RDS_HOME>/data/system/doc-meta`）
         paths::data_dir()
-            .join(MODULE_DIR)
+            .join("system")
             .join(LOCAL_DIR)
             .join(format!("{}.json", path_key(path)))
     }

@@ -241,9 +241,7 @@ pub async fn switch_source(
         if project.removed_at.is_some() {
             continue;
         }
-        let db_path = std::path::Path::new(&project.path)
-            .join(".RSmeta")
-            .join("project.db");
+        let db_path = paths::ProjectPaths::new(&project.path).project_db();
         if !db_path.exists() {
             continue;
         }

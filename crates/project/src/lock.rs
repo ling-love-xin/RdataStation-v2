@@ -1,4 +1,4 @@
-//! 项目锁：防止同一项目被多个应用实例同时写入。
+﻿//! 项目锁：防止同一项目被多个应用实例同时写入。
 //!
 //! 采用**操作系统级文件锁**（`std::fs::File::try_lock`）：进程退出（含崩溃）时由
 //! 内核自动释放，不存在"残留锁文件导致永久无法打开"的问题。
@@ -20,12 +20,9 @@ use serde::{Deserialize, Serialize};
 use shared::error::CoreError;
 
 /// 锁文件名（位于项目 `.RSmeta/` 下）。
-pub const LOCK_FILE_NAME: &str = "project.lock";
+pub const LOCK_FILE_NAME: &str = paths::project::LOCK_FILE;
 /// 占用者信息文件名（与锁文件同目录）。
 pub const OWNER_FILE_NAME: &str = "project.lock.owner";
-
-/// 内部元数据目录名（与 `store.rs` 保持一致，避免各写各的）。
-const META_DIR: &str = ".RSmeta";
 
 /// 锁占用者信息（用于 UI 提示，不参与锁判定——判定由 OS 文件锁完成）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,12 +50,12 @@ pub struct ProjectLock {
 impl ProjectLock {
     /// 项目锁文件路径：`{root}/.RSmeta/project.lock`。
     pub fn lock_path(root: &Path) -> PathBuf {
-        root.join(META_DIR).join(LOCK_FILE_NAME)
+        root.join(paths::project::META_DIR_NAME).join(LOCK_FILE_NAME)
     }
 
     /// 占用者信息文件路径：`{root}/.RSmeta/project.lock.owner`。
     pub fn owner_path(root: &Path) -> PathBuf {
-        root.join(META_DIR).join(OWNER_FILE_NAME)
+        root.join(paths::project::META_DIR_NAME).join(OWNER_FILE_NAME)
     }
 
     /// 尝试获取项目写锁。

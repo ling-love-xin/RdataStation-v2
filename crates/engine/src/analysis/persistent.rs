@@ -1,4 +1,4 @@
-//! 项目分析库 · 持久表（结果集落库产物）的清单与删除口径。
+﻿//! 项目分析库 · 持久表（结果集落库产物）的清单与删除口径。
 //!
 //! 为什么单独立一层：`res_` 表的生命周期由**用户**决定（他存的，就得他能删），
 //! 而落库那一侧（`duckdb::temp_table::promote`）只管把表写进去。把「列 / 删」
@@ -21,7 +21,7 @@ use crate::duckdb::temp_table::promote::PERSIST_PREFIX;
 
 /// 项目分析库路径：`<项目>/.RSmeta/analytics.duckdb`（与资产库侧同一口径）。
 pub fn project_analysis_db_path(project_root: &Path) -> PathBuf {
-    project_root.join(".RSmeta").join("analytics.duckdb")
+    paths::ProjectPaths::new(project_root).analytics_db()
 }
 
 /// 列项目分析库里的**持久表**（`res_` 前缀），按名字排序。

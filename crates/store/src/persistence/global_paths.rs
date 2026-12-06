@@ -86,23 +86,6 @@ pub fn get_global_duckdb_path() -> Result<PathBuf, CoreError> {
     Ok(system_dir.join(GLOBAL_DUCKDB_NAME))
 }
 
-/// 获取全局元数据目录路径
-///
-/// 路径：`<RDS_HOME>/data/metadata/global/`
-pub fn get_global_metadata_dir() -> Result<PathBuf, CoreError> {
-    let data_dir = get_global_data_dir()?;
-    let metadata_dir = data_dir.join("metadata/global");
-
-    std::fs::create_dir_all(&metadata_dir).map_err(|e| {
-        CoreError::common(CommonError::General(format!(
-            "Failed to create global metadata directory: {}",
-            e
-        )))
-    })?;
-
-    Ok(metadata_dir)
-}
-
 /// 全局资产回收站根：`<RDS_HOME>/data/trash/global`
 ///
 /// 与项目 `.RSmeta/trash/` 同一套应用语义、两个后端；不调用 Windows 回收站。

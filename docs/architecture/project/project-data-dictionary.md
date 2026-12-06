@@ -94,50 +94,46 @@
 | created_at | TIMESTAMP | 默认 CURRENT_TIMESTAMP |
 
 索引：`idx_project_versions_created(created_at DESC)`。
-> **接线现状**：当前仅**手动快照台账**（`service::{list_versions, create_version}`，只记一行 message，不承载数据内容）；
-> `Versioned<T>` 内容级版本化 / checksum 未接入（DuckLake 三期，见 wiring-matrix）。
+> **接线现状**：当前仅**手动快照台账**（`service::{list_versions, create_version}`，只记一行 message，不承载数据内容）。
+> `Versioned<T>` 内容级版本化 / checksum 已在刀 C **删除**（从未接入业务数据）。
 
-## 3. `project.json`（权威源 schema）
+## 3. `project.json`（schema 2，严格模式）
 
-对应 `models::ProjectInfo`（serde 序列化），字段：
+对应 `models::ProjectFile`（`deny_unknown_fields`），**只映射名册四项**：
 
 ```json
 {
+  "schema": 2,
   "id": "<uuid>",
   "name": "项目名",
-  "description": null,
-  "path": { "kind": "local", "path": "D:/..." },
-  "status": "active",
-  "created_at": "<RFC3339>",
-  "updated_at": "<RFC3339>",
-  "last_opened_at": null,
-  "created_by": null,
-  "version_count": 0
+  "display_name": "展示名（可缺省）",
+  "description": "备注（可缺省）"
 }
 ```
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| id | String | 唯一 ID（uuid） |
-| name | String | 项目名 |
-| description | Option<String> | 描述（空 = 未写） |
-| path | ProjectPath | 路径；`Local{path}`（当前），`Remote` 为 DuckLake 预留 |
-| status | ProjectStatus | active / archived / syncing / offline（后两者 DuckLake 预留） |
-| created_at / updated_at | DateTime<Utc> | 时间戳 |
-| last_opened_at | Option<DateTime<Utc>> | 最后打开 |
-| created_by | Option<String> | DuckLake 预留 |
-| version_count | u32 | 版本快照数 |
+| schema | u32 | 结构版本，固定 `2`；不等即拒绝加载（旧布局不迁移） |
+| id | String | 项目标识（= 名册 `project_info.id`） |
+| name | String | 项目名（= 目录名） |
+| display_name | Option<String> | 展示名；空则界面回落到 `name` |
+| description | Option<String> | 备注 |
 
-> 镜像表 `project.db.project` 只同步 id / name / description / created_at / updated_at（见 §2.1）。
+> **不写入**：`path`、`status`、`is_pinned`、`pinned_at`、`removed_at`、`last_opened_at`、
+> `created_at`、`created_by`、`version_count` —— 这些是名册（用户视角）或本机视角的事实，
+> 项目文件里再存一份必然打架。
+> 旧镜像表 `project.db.project` 已在刀 C 删除（`project_meta/042_drop_project_mirror.sql`）。
 
 ## 4. `global.db` 名册表 `project_info`
 
-全局库 `global/001_init.sql` 建表 + `019_add_project_ui_state.sql` 加列。
+全局库 `global/001_init.sql` 建表 + `019_add_project_ui_state.sql` 加列 +
+`046_add_project_display_name.sql` 加 `display_name`。
 
 | 列 | 类型 | 说明 |
 | --- | --- | --- |
 | id | TEXT PK | 项目 ID |
 | name | TEXT NOT NULL | 项目名 |
+| display_name | TEXT | 展示名（`046` 新加；空 = 用 `name`） |
 | description | TEXT | 描述 |
 | path | TEXT NOT NULL | 项目路径 |
 | status | TEXT | 默认 'active' |
