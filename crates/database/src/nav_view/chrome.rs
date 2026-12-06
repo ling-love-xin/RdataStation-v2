@@ -257,8 +257,8 @@ impl NavView {
         let has_connected = connected_count > 0;
 
         // 统一容器（`PanelToolbar`）：36 高 / 左缘 12 / 1px 下边界 / 左槽徽标 + 右槽动作。
-        // 动作次序与原型一致：预热进度 → ＋新建源 → 新建分组 → ⟳ → 断开 → 全部连接/断开
-        // → 分组折叠 → 提交 N → ⋯。弹簧由左槽的 `flex_1` 提供，这里不再插 `div().flex_1()`。
+        // 动作次序与原型一致：预热进度 → 新建查询 → ＋新建源 → 新建分组 → ⟳ → 断开
+        // → 全部连接/断开 → 分组折叠 → 提交 N → ⋯。弹簧由左槽的 `flex_1` 提供，这里不再插 `div().flex_1()`。
         let header = PanelToolbar::new("nav-header")
                     // 面板头连接状态徽标：移到最左侧（去掉"数据源"标题）
                     .when_some(self.render_nav_conn_badge(cx), |t, badge| t.left(badge))
@@ -281,6 +281,31 @@ impl NavView {
                         .right(Separator::vertical())
                     })
                     .right(
+                // 新建查询：与 Quick Open 的 `file.new_query` 同一条出口（空 SQL + 当前选中连接），
+                // 不再只藏在 Ctrl+N 里。未选中连接时禁点——没有连接就是一份只读文档，
+                // 开出来也没有可执行的目标（与「无项目不许打开连接」同一口径）。
+                Button::new("nav-new-query")
+                    .ghost()
+                    .small()
+                    .icon(gpui_kit::assets::IconName::FileCode)
+                    .tooltip("新建查询（SQL 编辑器）")
+                    .disabled(current_conn.is_none())
+                    .on_click({
+                        let host = self.host.clone();
+                        let conn = current_conn.clone();
+                        move |_, _, app| {
+                            host.open_query(
+                                QueryRequest {
+                                    conn_id: conn.clone(),
+                                    sql: String::new(),
+                                    run: false,
+                                },
+                                app,
+                            );
+                        }
+                    }),
+            )
+            .right(
                 // 新建数据源（＋）：与编辑区「新建连接」同一条对话框入口。
                 Button::new("nav-new-connection")
                     .ghost()
