@@ -21,7 +21,9 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "true",
             effect: SettingEffect::Immediate,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/language/language_service/face_diag.rs（读 AnalysisPrefs 决定是否跑 semantic::diagnose）",
+            consumer: "crates/app/src/main.rs（设置变更推入 `engine::sql::set_prefs`）\
+                      / crates/app/src/editor_gateway.rs:1230（建面板读 `engine::sql::prefs().semantic_diagnostics` 传诊断）\
+                      / crates/editor/services/src/sql/diagnostics.rs（semantic 开关的落点）",
             composite: false,
             disabled: false,
         },

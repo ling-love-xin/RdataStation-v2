@@ -75,10 +75,11 @@ fn default_window_material() -> String {
 
 /// 编辑器常规设置。
 ///
-/// 消费方在 editor crate（`EditorHostPanel`）：行号开关即时生效（渲染同步到内核
-/// `set_line_number`），缩进 / 换行 / 编码是**新文档与无会话文档**的默认值——
-/// 已开文档的编码 / 换行 / 缩进仍走「重设 ▾」（文档级优先，见
-/// `crates/editor/src/view/host.rs` 的重设菜单）。
+/// 消费方在 app 装配层（`AppEditorGateway`）：行号开关即时生效（网关 `reapply_line_numbers`
+/// → 正文渲染同步点落内核 `set_line_number`）；缩进 / 换行 / 编码这三项**尚未接线**
+/// （`SettingsService::editor_defaults` 零调用）。已开文档的缩进走 `chrome/indent_panel.rs`
+/// 的重设菜单、编码 / 换行走 `panel/view/doc_format.rs` 的 `doc.reopen-encoding` /
+/// `doc.save-encoding` 命令（文档级优先）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AppearanceMode {

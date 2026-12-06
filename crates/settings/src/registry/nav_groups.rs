@@ -59,7 +59,8 @@ pub const RESOURCE_GROUP: &str = "资源";
 /// 时不该被要求跑去配置中心整页（2026-12-03 调整，原先「三叶」的口径作废）。
 ///
 /// 同一份铁律 §9 U3 另拒的是「运行环境」（编辑器 LSP 信息），那是
-/// `crates/editor/src/view/manage_env.rs` 的 `script_environments`，与本表这里的
+/// `crates/app/src/editor_ports/env.rs`（`EnvPort`，装配槽 `Slot::Env`）与
+/// `crates/editor/model` 的 `EnvInfo`，与本表这里的
 /// 「连接环境」（`environments` + `environment_policies`）是两件事，别混。
 ///
 /// 显示名：`domain_meta` 里叫「网络代理 / 环境策略」，这里用「网络链路 / 连接环境」——

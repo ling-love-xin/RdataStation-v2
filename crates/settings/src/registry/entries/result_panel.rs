@@ -149,9 +149,8 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "500",
             effect: SettingEffect::NextUse,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/view/host/construct.rs（面板创建时注入初值）\
-                      / crates/editor/src/view/host/results/dispatch.rs::SetSegmentRows（提交后写回）\
-                      / crates/editor/src/view/host/results/copy.rs::fetch_more（读面板当前值下发 limit）",
+            consumer: "crates/app/src/editor_result_view.rs（建面板注入 `set_segment_rows_initial`）\
+                      / crates/app/src/editor_result_actions.rs（状态行改值后 `set_result_panel_segment_rows` 写回）",
             composite: false,
             disabled: false,
         },
@@ -228,7 +227,8 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "true",
             effect: SettingEffect::NextUse,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/view/host/session.rs::save_session / restore_session（读开关决定是否落库与回读）",
+            consumer: "未接线：列宽落库在 crates/app/src/editor_ports/session.rs（\
+                      `workbench_context_store.result_column_widths`），本开关目前没有读取方",
             composite: false,
             disabled: false,
         },
@@ -251,8 +251,8 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "\"count,countdistinct\"",
             effect: SettingEffect::NextUse,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/view/host/construct.rs（面板创建时注入启用集）\
-                      / crates/editor/src/view/host/results/dispatch.rs（＋ / × / Reset 生效后写回）",
+            consumer: "crates/app/src/editor_result_view.rs（建面板注入 `set_stats_items_initial`）\
+                      / crates/app/src/editor_result_actions.rs（＋ / × / Reset 后 `set_result_panel_stats_items` 写回）",
             composite: false,
             disabled: false,
         },
@@ -275,8 +275,8 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "\"value\"",
             effect: SettingEffect::NextUse,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/view/host/construct.rs（面板创建时注入）\
-                      / crates/editor/src/view/host/results/dispatch.rs（排序钮生效后写回）",
+            consumer: "crates/app/src/editor_result_view.rs（建面板注入 `set_group_prefs_initial`）\
+                      / crates/app/src/editor_result_actions.rs（排序钮生效后 `set_result_panel_group_sort` 写回）",
             composite: false,
             disabled: false,
         },
@@ -297,8 +297,8 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "false",
             effect: SettingEffect::NextUse,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/view/host/construct.rs（面板创建时注入）\
-                      / crates/editor/src/view/host/results/dispatch.rs（「仅重复」钮生效后写回）",
+            consumer: "crates/app/src/editor_result_view.rs（建面板注入 `set_group_prefs_initial`）\
+                      / crates/app/src/editor_result_actions.rs（「仅重复」钮生效后 `set_result_panel_group_duplicates_only` 写回）",
             composite: false,
             disabled: false,
         },
@@ -323,8 +323,8 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "\"value\"",
             effect: SettingEffect::NextUse,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/view/host/construct.rs（面板创建时注入已启用集合）\
-                      / crates/editor/src/view/host/results/dispatch.rs（关闭 / 重开一页后写回）",
+            consumer: "crates/app/src/editor_result_view.rs（建面板注入 `set_open_tabs_initial`）\
+                      / crates/app/src/editor_result_actions.rs（关闭 / 重开一页后 `set_result_panel_open_tabs` 写回）",
             composite: false,
             disabled: false,
         },
@@ -350,8 +350,8 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "\"undo,redo\"",
             effect: SettingEffect::NextUse,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/view/host/construct.rs（面板创建时读本项注入隐藏集合）\
-                      / crates/editor/src/view/host/results/dispatch.rs::SetStatusCommandVisible（菜单切换后写回）",
+            consumer: "crates/app/src/editor_result_view.rs（建面板时读本项注入 `set_hidden_status_commands`）\
+                      / crates/app/src/editor_result_actions.rs（▾ 菜单切换后 `set_result_panel_hidden_status_commands` 写回）",
             composite: false,
             disabled: false,
         },
@@ -435,8 +435,9 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "true",
             effect: SettingEffect::Immediate,
             entry: SettingEntry::Page,
-            consumer: "crates/result_panel/src/panel/render.rs::render（筛选条整条显隐）\
-                      / crates/editor/src/view/host/construct.rs（构造期注入）",
+            consumer: "crates/result_panel/src/panel/render.rs::render（筛条整条显隐）\
+                      / crates/app/src/editor_result_view.rs（建面板注入 `set_show_filter_panel`）\
+                      / crates/app/src/editor_result_actions.rs（右键菜单切换后 `set_result_panel_show_filter_panel` 写回）",
             composite: false,
             disabled: false,
         },
@@ -532,8 +533,8 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "320",
             effect: SettingEffect::NextUse,
             entry: SettingEntry::Page,
-            consumer: "crates/result_panel/src/panel/sidebars.rs::set_right_sidebar_width_px（初值注入）\
-                      / crates/editor/src/view/host/results/dispatch.rs::EndResizeRightSidebar（拖完写回）",
+            consumer: "crates/app/src/editor_result_view.rs（建面板注入 `set_right_sidebar_width_px`）\
+                      / crates/app/src/editor_result_actions.rs（拖完 `set_result_panel_sidebar_width` 写回）",
             composite: false,
             disabled: false,
         },

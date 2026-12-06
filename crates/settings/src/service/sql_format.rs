@@ -2,7 +2,8 @@
 //! 与读写访问器、设置页预览出口。
 //!
 //! 消费模式是**拉**：编辑器在格式化时读当前值注入 `FormatOptions`
-//! （`crates/editor/src/view/host/format.rs::format_options`），无需 sink 推送。
+//! （`crates/editor/services/src/sql/format.rs::options_from_settings`；宿主在
+//! `crates/app/src/editor_gateway.rs` 的 `edit.format` 分支调用），无需 sink 推送。
 //! 设置页的实时预览走 [`install_sql_format_preview`]：本 crate 不依赖 engine
 //! （依赖方向），格式化计算由装配层（`crates/app/src/main.rs`）注入——设置页改值
 //! → global 更新 → 页面重渲 → 预览回调拿新值重算，天然实时。

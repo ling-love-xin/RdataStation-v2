@@ -198,7 +198,8 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "false",
             effect: SettingEffect::Immediate,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/lsp/completions.rs::CompletionProvider::inline_completion（内核槽位，未挂 AI 源）",
+            consumer: "crates/settings/src/service/editor.rs::set_inline_completion（仅持久化，置灰期不接内核）\
+                      / 内核 inline_completion 槽位在 vendor/gpui-base，AI 源未挂",
             composite: false,
             disabled: true,
         },
@@ -216,7 +217,8 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "4",
             effect: SettingEffect::NextUse,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/view/host.rs::EditorHostPanel::apply_settings_defaults（新建文档）",
+            consumer: "未接线：`crates/settings/src/service/editor.rs::editor_defaults` 零调用；\
+                      新文档缩进暂由语言档案（registry）决定",
             composite: false,
             disabled: false,
         },
@@ -234,7 +236,8 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "false",
             effect: SettingEffect::NextUse,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/view/host.rs::EditorHostPanel::apply_settings_defaults（新建文档）",
+            consumer: "未接线：`crates/settings/src/service/editor.rs::editor_defaults` 零调用；\
+                      制表符由语言档案（registry）决定",
             composite: false,
             disabled: false,
         },
@@ -252,7 +255,8 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "\"LF\"",
             effect: SettingEffect::NextUse,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/view/host.rs::EditorHostPanel::apply_settings_defaults（新建文档）",
+            consumer: "未接线：`crates/settings/src/service/editor.rs::editor_defaults` 零调用；\
+                      新文档按扩展名走 `editor/services/src/fs` 的 `FileFormat` 判定",
             composite: false,
             disabled: false,
         },
@@ -276,7 +280,8 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "\"UTF-8\"",
             effect: SettingEffect::NextUse,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/view/host.rs::EditorHostPanel::apply_settings_defaults（新建文档）",
+            consumer: "未接线：`crates/settings/src/service/editor.rs::editor_defaults` 零调用；\
+                      新文档编码沿用打开的字节原样（不按设置改写）",
             composite: false,
             disabled: false,
         },
@@ -299,7 +304,8 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "60000",
             effect: SettingEffect::Immediate,
             entry: SettingEntry::Page,
-            consumer: "crates/editor/src/view/host/env.rs::EditorHostPanel::run_script（随 ScriptRequest 进执行线程）",
+            consumer: "crates/app/src/editor_ports/exec.rs 的 `SCRIPT_TIMEOUT_MS`（写死 60_000，本项未接线）\
+                      / crates/app/src/editor_install.rs（装配执行端口时传入）",
             composite: false,
             disabled: false,
         },

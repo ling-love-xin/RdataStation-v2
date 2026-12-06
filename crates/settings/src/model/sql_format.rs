@@ -6,7 +6,7 @@
 //! ## 旋钮与 lax 的对应关系
 //!
 //! `crates/sql` 的排版引擎是 **lax-sql**（lossless，只调空白），本结构的每个字段都直接
-//! 映射到它的 `Configuration`（映射表在 `crates/editor/src/support/format.rs::options_from_settings`）：
+//! 映射到它的 `Configuration`（映射表在 `crates/editor/services/src/sql/format.rs::options_from_settings`）：
 //!
 //! - `keyword_case`：关键字大小写（`"preserve"` / `"upper"` / `"lower"`）
 //!   —— **唯一不走 lax 的一项**：lax 的关键字表只有 85 个通用词，本项目用 sqlglot 词法器
