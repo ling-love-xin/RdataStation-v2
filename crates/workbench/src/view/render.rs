@@ -8,6 +8,13 @@ impl Render for WorkbenchView {
         if self.area.is_none() {
             self.init_workspace(window, cx);
         }
+        // 关项目后把中央 tab 切回项目列表：`on_closed` 只置位（拿不到窗口），
+        // 落位在这里做——render 路径本身不直接改 dock，统一走 `defer_in`。
+        if self.focus_picker_pending {
+            cx.defer_in(window, |this, window, cx| {
+                this.apply_pending_picker_focus(window, cx);
+            });
+        }
         // 搜索结果标签页（「搜索: query」，VSCode 全局搜索形态）：草稿箱搜索完成
         // （`Shared::scratchpad_search` 有值）且面板未建 → `cx.defer_in` 建面板
         // （事件路径可改 dock；render 路径本身只读）。面板已建（含死弱引用升级成功）

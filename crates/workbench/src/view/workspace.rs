@@ -1170,6 +1170,29 @@ impl WorkbenchView {
         };
         sidebar.update(cx, |panel, cx| panel.request_scratchpad_refresh(cx));
     }
+
+    /// 关项目后把中央 tab 切回项目列表（欢迎页）。
+    ///
+    /// 只置位不落位：调用方是 `on_closed`（只有 `&mut App`，且在窗口 update 期间），
+    /// 真正切 tab 放在下一次 `render` 的 `defer_in` 里（见 `render.rs`）。
+    /// 不这么做的后果：`active_ix` 仍指着编辑器，虽然渲染会回退到首个可见 tab，
+    /// 但"关项目后停在空白编辑器"、布局状态回写后下次启动也停在编辑器。
+    pub(crate) fn request_picker_focus(&mut self, cx: &mut Context<Self>) {
+        self.focus_picker_pending = true;
+        cx.notify();
+    }
+
+    /// 落位 [`Self::request_picker_focus`] 请求：把项目列表 tab 选中。
+    pub(crate) fn apply_pending_picker_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.focus_picker_pending) {
+            return;
+        }
+        let (Some(picker), Some(area)) = (self.project_picker.clone(), self.area.clone()) else {
+            return;
+        };
+        let id = PanelId::from(picker.entity_id());
+        area.update(cx, |area, cx| area.select_panel(id, window, cx));
+    }
 }
 
 /// 把「需要主窗口」的项目动作投递口接到本窗口（`init_workspace` 里调用一次）。

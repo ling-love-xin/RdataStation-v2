@@ -105,6 +105,12 @@ pub struct WorkbenchView {
     project_inputs: Option<project::ui::ProjectInputs>,
     /// M1 项目选择器面板（中央 tab 组常驻 tab；强持有防 GC，见 `project_picker.rs`）。
     project_picker: Option<Entity<crate::panels::ProjectPickerPanel>>,
+    /// 待把中央 tab 切回项目列表（关项目后由 `on_closed` 置位，render 里消费）。
+    ///
+    /// 为什么不直接切：`on_closed` 只拿得到 `&mut App`，而 `DockArea::select_panel` 要
+    /// `&mut Window`；且该回调正在主窗口 update 期间执行，此时用窗口句柄重入必然失败
+    /// （与 `HomeDispatch` 同一个坑）。所以置位，交给下一次 render 的 `defer_in` 落位。
+    focus_picker_pending: bool,
     /// M1 项目视图宿主（构造期组装；项目视图位于 `project` crate）。
     project_host: Option<project::ui::ProjectUiHost>,
     /// 订阅句柄（保持连接选中事件的订阅存活）。
