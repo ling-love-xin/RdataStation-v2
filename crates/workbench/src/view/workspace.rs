@@ -1192,6 +1192,8 @@ impl WorkbenchView {
         };
         let id = PanelId::from(picker.entity_id());
         area.update(cx, |area, cx| area.select_panel(id, window, cx));
+        // 【探针】落位结果写日志：关项目后是否真的切到了项目列表，实机可对账。
+        tracing::info!("【探针】关项目后中央 tab 已切回项目列表 picker={id:?}");
     }
 }
 
