@@ -287,7 +287,7 @@ pub fn ensure_tables(conn: &Connection) -> Result<(), CoreError> {
 pub fn list_in_project(
     project_root: &std::path::Path,
 ) -> Result<Vec<AnalysisSourceRow>, CoreError> {
-    let path = project_root.join(".RSmeta").join("project.db");
+    let path = paths::ProjectPaths::new(project_root).project_db();
     if !path.exists() {
         return Ok(Vec::new());
     }
@@ -306,7 +306,7 @@ pub fn publish_project(
     if let Ok(mut slot) = PROJECT_ROOT.write() {
         *slot = Some(project_root.to_path_buf());
     }
-    let path = project_root.join(".RSmeta").join("project.db");
+    let path = paths::ProjectPaths::new(project_root).project_db();
     if !path.exists() {
         publish_aliases(&[]);
         publish_primary(None);
@@ -396,9 +396,10 @@ pub fn clear_primary(conn: &Connection) -> Result<(), CoreError> {
 pub fn open_in_project(
     project_root: &std::path::Path,
 ) -> Result<Connection, CoreError> {
-    let meta = project_root.join(".RSmeta");
-    std::fs::create_dir_all(&meta).map_err(|e| storage_err("create_RSmeta", e.to_string()))?;
-    let conn = Connection::open(meta.join("project.db"))
+    let layout = paths::ProjectPaths::new(project_root);
+    std::fs::create_dir_all(layout.meta_dir())
+        .map_err(|e| storage_err("create_RSmeta", e.to_string()))?;
+    let conn = Connection::open(layout.project_db())
         .map_err(|e| storage_err("open_project_db", e.to_string()))?;
     ensure_tables(&conn)?;
     Ok(conn)

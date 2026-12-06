@@ -79,7 +79,7 @@ pub fn load(project: Option<(&str, &Path)>, connected_flags: &[bool]) -> Overvie
 
 /// 项目元数据表 / 列行数（SQLite 只读打开：与主写连接并发读是安全的）。
 fn metadata_counts(root: &Path) -> Result<(usize, usize), String> {
-    let db = root.join(".RSmeta").join("project.db");
+    let db = paths::ProjectPaths::new(root).project_db();
     if !db.is_file() {
         return Err("项目库未初始化：缺 .RSmeta/project.db".to_string());
     }

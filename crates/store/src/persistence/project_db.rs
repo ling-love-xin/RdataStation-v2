@@ -484,7 +484,7 @@ impl ProjectDatabaseManager {
                 )
             })?;
 
-        let sqlite_db_path = rsmeta_path.join("project.db");
+        let sqlite_db_path = rsmeta_path.join(paths::project::PROJECT_DB_FILE);
         let sqlite_pool = ProjectSqlitePool::new(sqlite_db_path, sqlite_pool_size).await?;
 
         let duckdb_path = Self::analysis_db_path(project_path);

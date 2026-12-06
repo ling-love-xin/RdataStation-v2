@@ -107,17 +107,20 @@ busy_timeout、WAL 行为都不受池统一管控。`project` crate 自己就占
 现态：唯一来源是 `paths::project::PROJECT_DB_FILE`（刀 A 引入），三处全部改为引用它；
 `rds-tag` 为此新增一条 `paths` 依赖（叶子 crate，方向安全）。
 
-### G3｜`.RSmeta` 路径字面量仍广泛存在
+### G3｜`.RSmeta` 路径字面量仍广泛存在（生产侧 `project.db` 已清零）
 
-`paths::ProjectPaths`（刀 A）已是唯一权威，但直接写 `.RSmeta` 的地方仍有 **415 处**：
-workbench 90、project 66、store 53、analytics_resource 43、insight 36、connection_dialog 31、
+`paths::ProjectPaths`（刀 A）已是唯一权威，但直接写 `.RSmeta` 的地方仍有 **408 处**：
+workbench 90、project 66、store 46、analytics_resource 43、insight 36、connection_dialog 31、
 paths 26（常量定义本身）、scratchpad 26、app 15、engine 12……
 
-另有 **39 处**直接 `join("project.db")` 绕过 `ProjectPaths::project_db()`，其中 **24 处在生产代码**：
-`store/persistence/analysis_sources.rs`（5 处）、`store/project_db.rs`（6 处，管理器自身）、
-`file_bookmark_store.rs`（2 处）、`network_store.rs`（2 处）、`navigator_state.rs`、`vault_switch.rs`、
-`database/nav_store.rs`（2 处）、`insight/store/mod.rs`、`workbench/services/overview.rs`（2 处）、
-`workbench/services/plugin_tunnel.rs`、`engine/migration/global_init.rs`；其余 15 处在测试与 example。
+另有 **39 处**直接 `join("project.db")` 绕过 `ProjectPaths::project_db()`。**2026-12-07 已清生产代码**：
+
+- 原 24 处生产调用中，实际需改的是 **7 处**（其余 17 处虽在 `src/` 下但位于 `#[cfg(test)]` 模块内）：
+  `store/navigator_state.rs`、`store/analysis_sources.rs`（3 处）、`store/network_store.rs`、
+  `store/vault_switch.rs`、`store/project_db.rs`、`workbench/services/overview.rs`；
+- 现态：生产代码 **0 处**裸拼，剩余 **31 处全部在测试 / example**（`tests/`、`#[cfg(test)]`、`examples/`）；
+- `.RSmeta` 字面量由 **415 → 408**（同批改掉的 7 处）；其余 408 处里 paths 自身 26 处是常量定义，
+  剩余按 crate 分批清（G3 二期）。
 
 ### G4｜`crates/app` 已变成业务层，但名字没变
 
@@ -156,7 +159,7 @@ paths 26（常量定义本身）、scratchpad 26、app 15、engine 12……
 | 编号 | 处置 | 档位 | 理由 |
 |---|---|---|---|
 | G2 | `PROJECT_DB_NAME` 收敛到 `paths::ProjectPaths` 一处，另两处改为引用 | **R1 · ✅ 已执行** | 改动极小，消灭一类"改名漏改"的运行时错误 |
-| G3 | `join("project.db")` 39 处全量迁到 `ProjectPaths::project_db()`（先清 24 处生产代码）；`.RSmeta` 字面量按 crate 分批清 | **R1 / R2** | 生产代码先清，测试随刀清理；一次一刀、可编译验证 |
+| G3 | `join("project.db")` **生产代码已清零**（7 处 → 0，余 31 处在测试/example）；`.RSmeta` 字面量按 crate 分批清（415 → 408） | **R1 · 一期已执行** | 二期按 crate 清 `.RSmeta`，一并把测试里的断言改成 `ProjectPaths` |
 | G1 | `Connection::open` 生产调用（去掉测试后约 30 处）收敛到 `ProjectDatabaseManager` | **R2 排期** | 需要逐个判断"是否真需要独立连接"，属独立技术债 |
 | G6 | CI 增加 `cargo test --workspace --lib -j 2`（分片或夜间） | **R2 排期** | 5,482 个测试无门禁是最大风险；受 runner 内存限制需分片 |
 | G5 | `default-members` 改为全工作区，或至少补 `workbench` | **R2 排期** | 与 G6 同一刀更省事 |

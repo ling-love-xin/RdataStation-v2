@@ -104,9 +104,9 @@ impl NavigatorStateStore {
 
     /// 项目库（`{project}/.RSmeta/project.db`）。
     ///
-    /// 目录名与 `project::store::RS_META_DIR_NAME` 保持一致（历史误写为 `.RSMETA`）。
+    /// 路径一律走 [`paths::ProjectPaths`]，本模块不再拼 `.RSmeta` / `project.db` 字面量。
     pub fn open_project(root: &Path) -> Result<Self, CoreError> {
-        Self::open_at(root.join(".RSmeta").join("project.db"))
+        Self::open_at(paths::ProjectPaths::new(root).project_db())
     }
 
     fn ensure_tables(&self) -> Result<(), CoreError> {
