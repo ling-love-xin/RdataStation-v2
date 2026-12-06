@@ -1751,6 +1751,153 @@ SQL 里 `FOR UPDATE` 这类写法**可能**与后文的 `END` 误配。这是设
   命令写进 `.rds\tmp\*.py` 再 `python 脚本 2>&1 | Out-File -Encoding utf8 .rds\tmp\xxx.log`，用 `Read` 读日志。
 - 全仓"符号出现次数"统计很慢（>15s 自动转后台），用 `TaskOutput` 轮询。
 
+---
+
+## 19. 第六轮：以代码为准的重审（2026-12-06，单引擎收敛 `92439de0` 之后）
+
+本节**不复用** §18 的任何结论作为前提，全部重新举证。上一轮的 7 条（N1–N7）本轮逐条回到源码复核，
+另有 3 条新发现（19.1 / 19.3 / 19.4）比上一轮更硬。
+
+### 19.0 方法：三条反证通道
+
+1. **标签 → 处理器全表枚举**：从 `body/edit_commands.rs::route` 取权威落点表，再把 `editor_gateway.rs`
+   的 `command.tag ==` 分支、`RunCommand::parse`、workbench 的 `doc_commands` 端口三者合并成"宿主侧
+   实际能接的标签集合"，与 `Route::Host` 求差。
+2. **生产引用计数**：扫 `crates/**/*.rs`（剔除 `tests/ examples/ benches/`），只数"定义处以外的引用"。
+   定义 1 处 + 引用 1 处 = 该符号没有任何生产者。
+3. **consumer 文本反查**：设置项 `consumer` 里写的文件路径是否还存在。`crates/editor/src/` 已删除，
+   仍指向它的 29 项逐条判定"真未接 / 只是文本旧"。
+
+复跑：`python .rds\tmp\audit2_probe.py` → `.rds\tmp\audit2-probe.log`（15 个符号、45 条命中）。
+
+### 19.1 P0：四条 `Route::Host` 标签在宿主侧没有处理器（新发现）
+
+`Route::Host` 共 **25 个标签**（`body/edit_commands.rs:171-180`），宿主侧有落点的 **21 个**，
+差集是下面四条。它们都能从按键 / 工具栏 / 菜单触发，最终都落在
+`crates/workbench/src/view/workspace.rs:713` 的 `_ => tracing::debug!(tag, "文档命令未接线")`。
+
+| 标签 | 用户入口 | 宿主现状 | 证据 |
+| --- | --- | --- | --- |
+| `edit.format` | `Ctrl+Shift+F`（`app/src/editor_keys.rs:87`）、工具栏/菜单「格式化」（`model/src/command.rs:290-296`） | 网关无分支；doc 端口只接 5 个标签 | `editor_gateway.rs:2995-3004`、`workspace.rs:701-715` |
+| `lsp.toggle` | 工具栏/菜单/命令面板「语言服务」（`command.rs:499-505`，`places: ALL_PLACES`） | 同上；且 `EditorPanel::toggle_lsp`（`panel/mod.rs:694`）全仓零调用 | 同上 + `audit2-probe.log` |
+| `lsp.signature-help` | `Ctrl+Shift+Space`（`editor_keys.rs:91`） | 同上；`SignatureHelpView` / `from_help`（`body/signature.rs:74/132`）生产零构造 | 同上 |
+| `result.export` | 工具栏/菜单「导出结果」（`command.rs:486-492`） | 同上；且 `when: has_result` 恒假（19.2），属双重死 | 同上 |
+
+- 派发链是通的，断在最末一环：`panel/view/mod.rs:1129 / 1150 / 1178` 三个 `on_action` → `handle(tag)`
+  → `Route::Host` → `HostCommand` 进 sink → 网关 → doc 端口 → `:713` 丢弃。
+- 后果：**按下去没有任何反馈**（无 toast、无状态栏提示、日志还只是 `debug`）。这与本项目自己写下的口径
+  「按了没反应比没有更糟」（`panel/dispatch.rs:34` 注释）直接冲突。
+- 交互层已经做到了"能点"：`HANDLED`（`panel/dispatch.rs:61-101`）与 `tests/panel.rs` 的全覆盖断言
+  只保证"ui 侧声明了处理器"，**不覆盖宿主侧**——这是断言口径本身的盲区。
+
+### 19.2 P1：三个谓词位仍无生产者（复核 N1，本轮更精确）
+
+`UiState` 的唯一装配口 `panel/dispatch.rs:26-38` 是从面板读的，所以问题在于**面板字段没人写**：
+
+| 字段 | 初值 | setter | 生产调用 | 受影响命令 |
+| --- | --- | --- | --- | --- |
+| `has_selection`（`panel/mod.rs:322`，初值 `:359`） | `false` | `:623` | 0（仅定义） | `editor.execute-selection`（`command.rs:365-371`，`runnable_with_selection`） |
+| `has_result`（`:323`，初值 `:360`） | `false` | `:631` | 0 | `editor.export-result`（`:486-492`） |
+| `lsp_ready`（`:331`，初值 `:364`） | `false` | `:689` | 0 | `editor.signature-help`（`:426-432`） |
+
+- 状态栏走的是**另一份** SpecView：`panel/view/status.rs:73` 自己算
+  `lsp_ready: self.panel.lsp_active() || self.panel.lsp_policy().is_builtin()`。
+  于是同一时刻"状态栏说有语言服务、命令表说没就绪"——两处口径不一致，本身就是缺陷。
+- 「执行选区」是唯一一个"谓词死了但处理器活着"的：绕过按钮直接派发 `run.execute-selection`
+  能跑（`editor_run.rs:45`，空选区由 adapter 拒绝）。
+
+### 19.3 P1：SQL 格式化整条链缺"落地点"（新发现，本轮最大一块）
+
+三段都在，缺的是把它们连起来的那一步：
+
+| 段 | 现状 | 位置 |
+| --- | --- | --- |
+| 算法 | 完整：切分 → 逐条改写 → 原位回填 + 光标映射 + 失败逐字保留 | `editor/services/src/sql/format.rs:118 plan`（底层 `rds_sql::formatter`，`lax_sql::format_text` 真实现） |
+| 设置 | 11 项旋钮 + 「保存时格式化」全在册 | `settings/src/registry/entries/sql_format.rs`；`model/sql_format.rs:55` |
+| 落点 | **零** | `plan` / `formatting_dialect` / `transpile` 生产调用均为 0；`options_from_settings` 仅 `app/src/main.rs:217` 用于设置页预览 |
+
+- 直接后果：`Ctrl+Shift+F`、菜单「格式化」、`sql_format.format_on_save` 三者全部无效；
+  设置页那 11 个旋钮只改得动"预览样例"，改不动用户正文。
+- `sql_format.format_on_save` 的 `consumer` 写着 `crates/editor/src/view/host/format.rs::format_on_save_enabled`
+  （`entries/sql_format.rs:221`）——那个目录**已删除**。这是目前最明确的"文档写了、代码里没有"的证据。
+- 与 `sql.translate` 区分：转译（`sql.translate` / `sql.translate.to`）走 `app/src/sql_translate.rs`，是**通的**；
+  两者共用同一个 services 文件，但格式化这一半没接落点。
+
+### 19.4 P1：外部 LSP 链路整体未启动（Python 档）
+
+- 语言档案里 Python 明确声明了外部服务：`lang/registry.rs:139` `lsp: LspPolicy::On { … }`（autostart）。
+- 但 `LspHub` 的全部构造点在 `crates/editor/services/tests/lsp_hub.rs`（16 处命中无一在生产），
+  `crates/app/src` 里 `LspHub` / `doc_opened` / `set_lsp_ready` **零命中**。
+- 于是：Python 文档的 `lsp_switchable()`（`panel/mod.rs:662`）为真 → 菜单摆出「语言服务」开关 → 按下后
+  标签又落进 19.1 的死路。整条链是"档案声明了服务、运行期没有任何进程"。
+- 真正的语言能力目前只有 SQL 一路：`app/src/sql_supply.rs:118-158` 的装配口把
+  补全 / 语义高亮 / 跳转定义 / hover / code action 挂到内核槽位（`:142` / `:144` / `:148` / `:153` / `:155`）。
+- 内核 `Lsp` 结构（`vendor/gpui-base/src/input/editor/lsp/mod.rs:39-57`）的槽位是
+  completion / code_action / hover / definition / document_color / semantic_tokens / show_document ——
+  **没有 signature help**。所以签名帮助无法走内核，只能走自建弹层；而弹层没有任何数据来源（19.1）。
+
+### 19.5 P2：零件齐、生产零调用的四处（复核上轮）
+
+| 能力 | 零件 | 生产调用 | 结论 |
+| --- | --- | --- | --- |
+| inlay（类型/参数提示） | `body/inlay.rs`（`normalize` / `apply` / `visible_in` 全有测试） | `body/mod.rs:703 set_inlay` 计数 1（仅定义） | 渲染能力全哑 |
+| 列级血缘 | `services/sql/lineage.rs:168 / 180` | 只在同文件 `#[cfg(test)]` 与 `tests/` | 生产只走 `sql_lineage_cards` 那条 |
+| 外部改动检测 | `services/fs/mod.rs:126 external_modified` | 0 | 保存前无三态提示 |
+| 折叠态持久化 | `file-meta/src/lib.rs:65 folded_ranges` | 只在 file-meta 自身测试读写；`meta/types.rs:187 folds` 仅 `editor_meta_view.rs:164` 读来计数 | 折叠态不落盘（C7 仍在） |
+| 行号开关 | 内核 `set_line_number`（`vendor/gpui-base/src/input/base/state.rs:14787`） | `crates` 内 0 | `editor.show_line_numbers` 无效 |
+
+### 19.6 复核后仍成立，以及两条必须更正的旧结论
+
+仍然闭合（本轮重新抽过证据）：书签三铁律与项目库 `file_bookmarks`（`editor_ports/meta.rs:96/121/224`、
+`store/src/persistence/file_bookmark_store.rs:99`）；编码/行尾三命令（`doc.set-newline` / `doc.reopen-encoding` /
+`doc.save-encoding` ↔ `editor_gateway.rs:2791/2822/2891`）；对齐双入口（右键 + 状态栏 → `panel/view/align.rs`）；
+状态栏逐段动作穷尽；`run.*` 八条经 `editor_run.rs:41-53` 全落地；`sql.lineage/resources/explain/translate/tx`
+与 `help.function-manual` 在网关有真分支；`doc.open/save/save-as/panel.close/view.history` 在 workbench 端口。
+
+更正两条（上一轮写得不准，本轮以代码为准改口）：
+
+1. **查找替换不是我方自研 overlay**：`crates` 内 `SearchSession` 零命中，键盘注释已写明 `Ctrl+F` 由内核
+   `input::Search` 先拿（`app/src/editor_keys.rs:71`）；`vendor/gpui-base/src/input/editor/search.rs` +
+   `vendor/gpui-component/src/input/overlay.rs` 是**内核自带**。这块的"闭合"是继承了内核，不是我方实现。
+2. **分析模式不是"只有外壳"**：切分在 `panel/view/cells.rs:47`（`cell_scan::scan`），逐格执行是
+   `editor_adapter.rs:608-659` 每格一条 `ExecRequest`，整批由 `NotebookRunner` 排程（`editor_gateway.rs:3410-3426`），
+   输出走逐格卡片栈（`editor_output_view.rs:169`）。真正缺的是**跨格持久内核**——每格独立请求、独立进程，
+   没有共享会话，所以没有 `In[n]`、没有跨格变量、没有流式输出累积。这是"形态有了、语义没到"，不是"没有执行"。
+
+### 19.7 P3：29 个设置项的 consumer 口径漂移
+
+`entries/` 下仍写 `crates/editor/src/...` 的共 **29 项**：`editor.*` 10、`sql_format.*` 11、
+`result_panel.*` 7、`sql_analysis.*` 1。逐条判定的结果是"文本旧"混着"真未接"：
+
+| 分组 | 判定 |
+| --- | --- |
+| `result_panel.*` 7 项 | **已接**：`app/src/editor_result_view.rs:707-736` 注入 `set_type_style` / `set_hidden_status_commands` / `set_selection_stat_prefs` / `set_group_prefs_initial` |
+| `sql_analysis.semantic_diagnostics` | **已接**：`app/src/main.rs:203-208` 装配进引擎 |
+| `editor.bookmark_hover_note` / `bookmark_column` | **已接**：`editor_gateway.rs:433-438 / 1497-1500` |
+| `editor.show_line_numbers` / `default_tab_size` / `default_hard_tabs` / `default_line_ending` / `default_encoding` / `env_timeout_ms` | **未接**（后者写死 `editor_ports/exec.rs:31 SCRIPT_TIMEOUT_MS = 60_000`） |
+| `editor.inline_completion` | 刻意置灰（`service/editor.rs:346-351` 注释写明） |
+| `sql_format.*` 11 项 | **未接**（见 19.3） |
+
+- 补充事实：`default_tab_size` 与语言档案存在**语义重叠**——新文档缩进取的是语言档案
+  （`tests/panel_language.rs:86` 断言 SQL 默认 2 空格），全局默认值即使接上也会被档案覆盖。
+  接之前要先定"档案优先还是设置优先"，不能直接接。
+- 建议：本轮之后把 29 条 `consumer` 文本改到新栈路径。现在这份文本会让下一次审计照着旧路径误判，
+  属于"文档反向污染结论"。
+
+### 19.8 优先级
+
+1. **P0**（19.1）：四条标签先做二选一——要么补处理器，要么把入口摘掉。**不能留静默丢弃**。
+2. **P1**（19.2 / 19.3 / 19.4）：三个谓词位补生产者；格式化接线；Python 外部 LSP 决定接还是降级。
+3. **P2**（19.5）：inlay / 列级血缘 / 外部改动 / 折叠态落盘 / 行号开关。
+4. **P3**（19.7）：consumer 文本订正 + `default_*` 的优先序裁决。
+
+### 19.9 待拍板（在 §17.3、§18.4 之外新增两条）
+
+1. **格式化落地形态**：`Ctrl+Shift+F` 由 ui 侧直接改正文（`replace_text_keeping_undo`），还是走
+   `HostCommand` 交宿主执行？前者无网关往返、撤销粒度自然；后者与转译预览同一条链路。
+2. **Python 语言服务**：真接一个外部进程，还是把档案改成 `Off` / `Builtin` 并在状态栏写实
+   （现在的状态是"声明了、跑不起来"，用户看到的是开关按不动）。
+
 
 
 
