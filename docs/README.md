@@ -94,7 +94,7 @@ docs/
 
 | 类别 | 例子 | 路径引用怎么维护 |
 |------|------|------------------|
-| **现行文档**（随代码改） | 各模块 `README.md`、`*-architecture.md`、`overview.md`、`module-status.md`、`data-layer-wiring-matrix.md`、`driver-capability-matrix.md` | 引用源码必须写**当前路径**；改代码搬了文件就顺手改 |
+| **现行文档**（随代码改） | 各模块 `README.md`、`*-architecture.md`、`overview.md`、`module-status.md`、`driver-capability-matrix.md` | 引用源码必须写**当前路径**；改代码搬了文件就顺手改。例外：文首已挂「时点/路径」标记的（`editor/editor-architecture.md`、`data-layer-wiring-matrix.md`）结构看新文档，路径按对照表换算 |
 | **冻结历史**（记录当时事实） | `module-status.md` 的事件日志段、`*-dev-plan.md` 的进度段、`migration/**`、`release/notes/**`、`reports/**` | **不追改**：正文里的路径是当时的真相，改写等于篡改历史 |
 
 拆分前的旧路径（如 `crates/editor/src/**`、`crates/engine/src/driver/**`）现在在哪，
