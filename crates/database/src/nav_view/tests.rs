@@ -3299,6 +3299,40 @@ mod scroll_axis_contract {
     }
 }
 
+/// 行双击的时间窗口语义：同 key 500ms 内 = 第二击；换行 / 超时 / 三击都不算。
+///
+/// 这条钉住的是平台缺陷的绕法：`gpui-fast-windows` 不派客户区 `WM_LBUTTONDBLCLK`，
+/// `ClickEvent::click_count` 恒为 1，双击只能靠这个时间窗口判。若窗口条件写错，
+/// 表现是「单击被吃掉」或「双击永远不触发」——都比编译错误难发现。
+#[test]
+fn row_double_click_uses_same_key_within_window() {
+    use std::time::{Duration, Instant};
+
+    let mut slot: Option<(String, Instant)> = None;
+    let key = "P_conn/shop/public/orders";
+
+    // 第一击：记录，不是双击。
+    assert!(!super::rows::row_double_click(&mut slot, key));
+    assert!(slot.is_some(), "第一击必须留下记录");
+
+    // 立刻再点同一行：第二击。
+    assert!(super::rows::row_double_click(&mut slot, key));
+    assert!(slot.is_none(), "双击后清空：三击不该再算一次双击");
+
+    // 第三击（紧接着）：重新从第一击开始。
+    assert!(!super::rows::row_double_click(&mut slot, key));
+
+    // 换一行再点：不算双击。
+    assert!(!super::rows::row_double_click(&mut slot, "P_conn/other"));
+
+    // 超过窗口：同 key 也不算双击。
+    slot = Some((key.to_string(), Instant::now() - Duration::from_millis(800)));
+    assert!(
+        !super::rows::row_double_click(&mut slot, key),
+        "超过 500ms 的同一行点击仍是单击"
+    );
+}
+
 /// 「收起本组」只动本组成员：其它分组的展开项必须原样保留。
 ///
 /// 对应旧实现的反面：旧版取 `nav.groups` 里**全部**分组 id 做全局折叠，

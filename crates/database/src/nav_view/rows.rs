@@ -1607,14 +1607,13 @@ impl NavView {
                     // 行所属分组：点组内任意连接行也认领该组，面板头「收起 / 展开本组」
                     // 的观察目标因此跟着选中行走（不必先点一次组头）。
                     let scope_gid = scope_key.to_string();
-                    move |ev, window, app| {
+                    move |_ev, window, app| {
                         focus.focus(window, app);
-                        // 单击 = 只选中（键盘导航基准）；双击 = 展开 / 折叠。
-                        //
-                        // 这里对齐 DBeaver：`navigator.connection.doubleClick` 的默认档是
-                        // `EXPAND`。**单击不再展开**——否则双击会连跳两次（第一击展开、
-                        // 第二击折回），"双击展开"在视觉上变成闪一下。连接属性走右键
-                        // 「编辑连接…」/「查看属性」，双击不再打开属性。
+                        // 双击判定走自己的时间窗口（平台的 click_count 在客户区恒为 1，
+                        // 见 `NavView::take_row_double_click`）。
+                        let dbl_key = conn_id.clone();
+                        let is_double =
+                            entity.update(app, |this, _| this.take_row_double_click(&dbl_key));
                         let sel_key = conn_id.clone();
                         let gid_for_active = scope_gid.clone();
                         entity.update(app, |this, cx| {
@@ -1622,13 +1621,19 @@ impl NavView {
                             this.set_nav_selected(Some(sel_key.clone()), cx);
                             cx.notify();
                         });
-                        if ev.click_count() >= 2 {
-                            let conn_id = conn_id.clone();
-                            entity.update(app, |this, cx| {
-                                this.toggle_nav_node(&conn_id, &conn_id, NavPath::Connection, cx);
-                                cx.notify();
-                            });
+                        // 双击（第二击）：第一击已完成展开 / 折叠，这里不再动作，
+                        // 否则会「展开又折回」。连接属性走右键「编辑连接…」/「查看属性」。
+                        if is_double {
+                            return;
                         }
+                        // 单击：选中 + 展开 / 折叠。
+                        // 注：DBeaver 单击只选中（展开靠箭头），但我们的展开箭头没有点击
+                        // 通路，单击不展开就等于整棵树没法展开——所以这里保留单击展开。
+                        let conn_id = conn_id.clone();
+                        entity.update(app, |this, cx| {
+                            this.toggle_nav_node(&conn_id, &conn_id, NavPath::Connection, cx);
+                            cx.notify();
+                        });
                     }
                 })
                 .child(nav_disclosure(
@@ -2538,19 +2543,20 @@ this.host.open_right_panel(RightPanel::Insight, cx);
             .and_then(|q| nav_view_data_sql(&node.kind, Some(q.as_str())));
         row = row.on_click({
             let focus = self.focus_handle.clone();
-            move |ev, window, app| {
+            move |_ev, window, app| {
                 focus.focus(window, app);
+                // 双击判定走自己的时间窗口（平台的 click_count 在客户区恒为 1）。
+                let dbl_key = n_key.clone();
+                let is_double =
+                    entity.update(app, |this, _| this.take_row_double_click(&dbl_key));
                 let sel_key = n_key.clone();
                 entity.update(app, |this, cx| {
                     this.set_nav_selected(Some(sel_key.clone()), cx);
                     cx.notify();
                 });
-                // 单击 = 只选中；展开 / 打开只在双击时发生（DBeaver 口径：单击不 toggle）。
-                if ev.click_count() < 2 {
-                    return;
-                }
-                // 双击 ①：行为是「展开 / 折叠」→ 直接 toggle。
-                if dbl_behavior == NavObjectDoubleClick::Expand {
+                // 单击：选中 + 展开 / 折叠（与连接行同口径：展开箭头没有点击通路，
+                // 单击不展开就等于树没法展开）。
+                if !is_double {
                     if let Some(p) = n_path.clone() {
                         let conn_id = n_conn_id.clone();
                         let key = n_key.clone();
@@ -2559,6 +2565,11 @@ this.host.open_right_panel(RightPanel::Insight, cx);
                             cx.notify();
                         });
                     }
+                    return;
+                }
+                // 双击（第二击）：第一击已展开 / 折叠过，这里只做「打开」类动作。
+                // 双击 ①：行为是「展开 / 折叠」→ 第一击已完成，不再动作（否则折回）。
+                if dbl_behavior == NavObjectDoubleClick::Expand {
                     return;
                 }
                 // 双击 ②：行为是「打开属性 / 默认页」，且落页为「查看数据」→ 开查询并执行。
@@ -2581,6 +2592,7 @@ this.host.open_right_panel(RightPanel::Insight, cx);
                     return;
                 }
                 // 双击 ③：落页为「属性」（或没有可查看的数据）→ 打开属性面板。
+                // 没有属性的节点（文件夹等）双击等于第一击的展开 / 折叠，这里不重复动作。
                 if let Some(p) = n_property.clone() {
                     let req = PropertyRequest {
                         property: p,
@@ -2591,16 +2603,6 @@ this.host.open_right_panel(RightPanel::Insight, cx);
                     };
                     entity.update(app, |this, cx| {
                         this.host.show_properties(req, window, cx);
-                        cx.notify();
-                    });
-                    return;
-                }
-                // 双击 ④：没有属性可开的节点（如文件夹）→ 退回展开 / 折叠。
-                if let Some(p) = n_path.clone() {
-                    let conn_id = n_conn_id.clone();
-                    let key = n_key.clone();
-                    entity.update(app, |this, cx| {
-                        this.toggle_nav_node(&conn_id, &key, p, cx);
                         cx.notify();
                     });
                 }
@@ -3517,6 +3519,34 @@ this.host.open_right_panel(RightPanel::Insight, cx);
 /// 否则展开本组成员的第一层（子树仍收起，逐级展开留给用户点）。
 ///
 /// 返回 `true` 表示本次执行的是「收起」。
+/// 行点击的第二击判定（纯函数，便于用例钉住窗口语义）。
+///
+/// 为什么自己判：平台层（`gpui-fast-windows` 0.1.20）只处理 `WM_LBUTTONDOWN`，
+/// **客户区 `WM_LBUTTONDBLCLK` 没有派 MouseDown**，第二击的按下事件丢失，
+/// `ClickEvent::click_count` 恒为 1——`click_count >= 2` 在本平台是死代码
+/// （2026-12-07 实测：双击接线后导航整棵无法展开）。
+///
+/// 语义：同一个 key、距上次点击 ≤ 500ms（Windows 默认双击间隔）= 第二击。
+/// 判成第二击后清空记录，三击不再算一次双击。
+pub(super) fn row_double_click(
+    slot: &mut Option<(String, std::time::Instant)>,
+    key: &str,
+) -> bool {
+    const DOUBLE_CLICK_WINDOW: std::time::Duration = std::time::Duration::from_millis(500);
+    let now = std::time::Instant::now();
+    let is_double = matches!(
+        slot.as_ref(),
+        Some((last_key, at))
+            if last_key == key && now.duration_since(*at) <= DOUBLE_CLICK_WINDOW
+    );
+    *slot = if is_double {
+        None
+    } else {
+        Some((key.to_string(), now))
+    };
+    is_double
+}
+
 pub(super) fn toggle_fold_members(
     expanded: &mut std::collections::HashSet<String>,
     members: &[String],

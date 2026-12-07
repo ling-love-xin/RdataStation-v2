@@ -816,6 +816,13 @@ pub struct NavView {
     nav_group_focus_pending: bool,
     /// 驱动 id → 类型 / 显示名（徽标、hover 卡与属性面板共用；随组织数据一次性加载）。
     driver_catalog: RefCell<HashMap<String, DriverMeta>>,
+    /// 上一次行点击的（行 key, 时刻）：**行双击只能自己判**。
+    ///
+    /// 平台层（`gpui-fast-windows` 0.1.20）只给 `WM_LBUTTONDOWN` 发 MouseDown，
+    /// **客户区 `WM_LBUTTONDBLCLK` 没接**——第二击的按下事件直接丢失，`ClickEvent` 的
+    /// `click_count` 永远停在 1。所以 `click_count() >= 2` 在本平台是死代码（实测
+    /// 2026-12-07：双击接上线后导航整棵不能展开）。双击按「同一个 key + 时间窗口」判。
+    last_row_click: RefCell<Option<(String, std::time::Instant)>>,
 }
 
 impl NavView {
@@ -856,7 +863,19 @@ impl NavView {
             nav_search_focus_pending: false,
             nav_group_focus_pending: false,
             driver_catalog: RefCell::new(HashMap::new()),
+            last_row_click: RefCell::new(None),
         }
+    }
+
+    /// 这一击是不是「同一行的第二击」（= 双击）。
+    ///
+    /// 只按「行 key 相同 + 距上次点击 ≤ 500ms（Windows 默认双击间隔）」判，**不看**
+    /// `ClickEvent::click_count`：平台层不产生客户区双击事件（见 `last_row_click` 注释），
+    /// 那个计数在本平台永远是 1。
+    ///
+    /// 判成双击后清空记录：三击不应再触发一次双击动作（第一击已展开、第二击已动作）。
+    fn take_row_double_click(&self, key: &str) -> bool {
+        crate::nav_view::rows::row_double_click(&mut self.last_row_click.borrow_mut(), key)
     }
 }
 
