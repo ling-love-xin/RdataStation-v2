@@ -4,7 +4,7 @@
 > 本文件只做一件事：把原型里的每一个可用控件，落到 RDS 现有 Rust/GPUI 代码的真实文件与函数上，并说清分几刀、每刀怎么验、哪里可能翻车。
 > 日期：2026-12-07（刀 8 实录补于 2026-12-08）。当前主树 `main` 干净。
 >
-> **进度**：刀 0–刀 12 全部完成并合入 `main`（刀 11 = 编辑态左树与七页文案接入 i18n；刀 12 = 占位符模板 `tr_fmt` + `pages/` 词表补齐 139 键 + 静态守卫）。**仍未做**：人眼视觉核验（预览窗口只能用户侧启动）；`pages/` 之外旧面板的 i18n（`managers.rs` / `ref_picker.rs` / `config_center*.rs` / `type_tree.rs` / `staging.rs` 等）。
+> **进度**：刀 0–刀 13 全部完成并合入 `main`（刀 11 = 编辑态左树与七页文案接入 i18n；刀 12 = 占位符模板 `tr_fmt` + `pages/` 词表补齐 139 键 + 静态守卫；刀 13 = 编辑态四条定义收敛 + 「查询前 SQL」全链路打通）。**仍未做**：人眼视觉核验（预览窗口只能用户侧启动）；`pages/` 之外旧面板的 i18n（`managers.rs` / `ref_picker.rs` / `config_center*.rs` / `type_tree.rs` / `staging.rs` 等）。
 
 ---
 
@@ -707,7 +707,70 @@ pub fn tr_fmt(zh: &'static str, args: &[&dyn std::fmt::Display]) -> String
 
 **验证（全绿）**：`cargo check -p rds-connection-dialog --tests` 0 错 0 告警；`--lib` **182**（181 + 新守卫）；`dialog_window_smoke` **3**；`connection_render_matrix` **14**；`cargo test -p rds-shared --lib` **95**（92 + 3 条 tr_fmt / 占位符用例）；`rds-workbench` / `rds-workbench-shell` / `--examples` 三处 check 均 0 错 0 告警。**仍未做**：EN 模式下的视觉核验（预览 exe 在 agent 会话里建不了窗口）；`pages/` 之外的面板（`managers.rs` / `ref_picker.rs` / `config_center*.rs` / `type_tree.rs` / `staging.rs` 等）仍是中文。
 
-**合计约 14 人日**（不含真实环境回归等待时间；刀 11 / 12 在挂账里，未单列）。
+### 刀 13 · 编辑态四条定义收敛 + 「查询前 SQL」真释放（**已完成**，2026-12-08）
+
+刀 12 收尾后用户对**编辑态**补了四条定义，这一刀只收这四条，没有别的夹带：
+
+1. **没有草稿概念**——编辑态不该出现「暂存」这套动作；
+2. **只针对这一条连接**——提交的作用域是当前这条，不是批量；
+3. **底部按钮只有测试连接 / 取消 / 应用**——不是「保存 / 保存并退出」；
+4. **必须真正释放「查询前 SQL」**——不做假开关。
+
+**(a) 提交一：编辑态三按钮（`011c64c2`，移植到 `main` 为 `e8e4239f`）**
+
+- `footer.rs` 整体重写：新增 `pub(crate) enum FooterMode { Create, Edit }`，`Footer` 加 `mode` 字段；原来的 `do_batch_commit` **改名 `do_commit`**——同一个闭包按态分流，不复制两份提交路径（复制出来的两条路早晚各自漂移）。
+- `Create` = 测试连接 · 取消 / 保存 / 保存并退出；`Edit` = 测试连接 · 取消 / 应用（`.when(mode == Edit, |b| b.primary())`，新建态 primary 仍归「保存」）。
+- 重连确认条四段文案分态：编辑态「只应用 / 应用并重连」，新建态「只保存 / 保存并重连」。
+- 取消的 tooltip 也分态：「本次修改不保存」（编辑态）/「草稿会保留」（新建态）；`staging_flush` 只在 `Create` 调——编辑态本就不该有草稿。
+- `render.rs`：`drafts` 收集段与 `staging_flush` 用 `editing.is_none()` 门控；失败分支 `remove_drafts_at`、成功分支 `staging_clear` 同样只在非编辑态（编辑态可能还有用户没提交的草稿，清掉就是替他丢东西）。
+- 两处快捷键（`SaveConnection` 与 `InputEnter.secondary`）改为「编辑态走 commit、新建态走 stage」；`do_stage` 在编辑态的兜底提示改成「编辑态不暂存：本次修改在点「应用」时写入」。
+- locale +7 键（1844 → 1851），其中「本次只写库，不动正在运行的连接」是刀 9b 就用了 `tr()` 却一直漏登记的。
+
+**(b) 提交二：「查询前 SQL」全链路（`0603620f`，移植到 `main` 为 `0f79ada8`）**
+
+先划清语义（与刀 6 的「Bootstrap SQL 不做」不是一回事，别再拿那条理由挡这个）：
+
+| | 时机 | 本刀 |
+| --- | --- | --- |
+| Bootstrap SQL | 建连后**一次性** | 不做（刀 6 口径） |
+| 查询前 SQL | **每条**用户语句下发前 | 本刀实现 |
+
+四处边界都写进了代码注释与页面文案，两边必须一致：
+
+- **位置**：`engine::services::sql_service::execute` 的非事务分支内、schema 上下文应用之后、`is_dql` 判定之前；显式事务里（含 `auto_begin`）**不执行**——事务里插语句会打乱用户自己的语句序列。
+- **失败**：本次查询失败，错误带「查询前 SQL 执行失败（本次查询未下发）」+ 真正失败的那句；同时按 `record_history` 给**用户那条语句**记一条失败历史（不是给前置语句另立一条，用户看到的是他那条失败了）。
+- **缓存**：设了本项后该连接**既不读也不写**结果缓存。这是「假释放」最容易漏的一处——缓存命中会直接返回，前置语句根本没机会跑。
+- **策略**：前置语句同样过 `parse_and_route` + `policies.check_statement`，只读环境里的写语句在这里被拦（reason 写明「查询前 SQL 被环境策略拦截（本次查询未下发）」）。
+
+实现要点：
+
+- `connection/model.rs`：`SessionSettings` 增 `pre_query_sql: Option<String>`，只 trim 首尾——**中间换行必须原样保留**，否则 `--` 注释会吃掉后面所有语句；`apply_to_advanced_options` 的移除判据从「`default_schema` 非空」放宽为「两者皆空才移除 `session` 键」，避免清 schema 时连带删掉查询前 SQL（已加用例 `session_settings_pre_query_survives_schema_clear` / `session_pre_query_keeps_inner_newlines`）。
+- `driver/utils.rs`：`pub fn session_pre_query_sql(advanced_options) -> Option<String>` 纯函数，**不做方言过滤**——内容就是用户写的 SQL，猜方言只会让配置静默失效。
+- 对话框：`session_pre_query: Entity<TextareaState>`（多行；单行 `Input` 会吞换行，用户看到的和执行的就成了两回事），`collect` / `draft_to_save_input` / `ConnectionDraft` / `load_for_edit` 全接线；`load_for_edit` **先清空再回填**，否则连接没有 `advanced_options` 时会残留上一条连接的 SQL。
+- 页面：`session_page.rs` 新增第 ③ 段「查询前 SQL」+ 两条 hint；原来那行禁用的「Bootstrap SQL」删掉（它属于「本刀不做」，留着只会让人以为差一点就通），禁用区改列「隔离级别 / 空闲回收」两项。
+- 左树副标题：有 schema 报 schema，否则有查询前 SQL 报「查询前 SQL」。
+- locale +4 键（1851 → 1855）。
+
+**(c) 验证：新增一条端到端探针**
+
+`crates/engine/tests/pre_query_sql_probe.rs`（真 SQLite 文件 + `manager.update_connection_info` 注入配置），四条断言：
+
+1. 两条 SELECT + 那条 COUNT 自身 → 前置语句执行 **3** 次（每条语句前都跑，含计数语句自己）；
+2. 前置语句写错表名 → 本次查询失败，错误里同时出现「查询前 SQL」与表名；
+3. 清空配置后不再注入（计数仍是 3，旧配置没残留）；
+4. 打开 `use_cache` 连跑同一条 COUNT：第二次比第一次多 1 —— 相等就说明命中了缓存、前置被跳过（假释放）。
+
+第 1 条一开始按 2 写、跑红了：**COUNT 也是用户语句，它自己前面也会跑一次前置**，所以是 3。这个红比绿更有价值——它证明机制不是"建连时跑一次"。
+
+**(d) 合并方式（值得记一笔）**
+
+分支上除了本刀两个提交，还坐着一个 `7031c464`（editor-toolbar 的修复），与 `main` 的 `1e7679c5` **patch-id 完全一致**——同一改动被并行会话在两条线上各提交了一次。所以没有走 `merge`（会把重复改动再落一次），而是把本刀两个提交 `cherry-pick` 到 `main`，再删分支；`git diff <分支 tip> main` 为空，两棵树内容逐字节相同。
+
+**提交**：`feat(connection-dialog): 编辑态收敛为「测试连接/取消/应用」三按钮，提交只含这一条连接` + `feat(connection-dialog): 会话初始化页真正释放「查询前 SQL」`
+
+**验证（全绿）**：`cargo check -p rds-connection-dialog --tests` 0 错（唯一 warning 在依赖 `rds-paths`，非本刀引入）；`--lib` **182**；`dialog_window_smoke` **3**；`connection_render_matrix` **14**（注意包名是 `rds-workbench`，不是 `rds-connection-dialog`）；`rds-shared --lib` **95**；`rds-connection --lib` **178**；`rds-driver --lib schema_context_tests` **7**；`pre_query_sql_probe` **1 passed**（四条断言）。**仍未做**：视觉人眼核验（同前几刀，预览 exe 在 agent 会话里建不了窗口）；显式事务内不执行这一条只有代码与文案、没有探针覆盖。
+
+**合计约 14 人日**（不含真实环境回归等待时间；刀 11 / 12 / 13 在挂账里，未单列）。
 
 ---
 
