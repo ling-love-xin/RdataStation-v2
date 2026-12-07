@@ -141,7 +141,7 @@ DBeaver 的坑在 §10.5 已记：它靠"store 里有没有这个 key"判断覆�
 
 | # | 问题 | 裁定 | 对计划的影响 |
 | --- | --- | --- | --- |
-| a | 新建态（A 形态）要不要也用左树？ | **不动**：新建继续用现有页签，左树只给编辑态 | `render_panel` 按 `editing_id` 分派两套**外壳**；七个页面板是共用函数，不是两套实现。代价要说清：**这是长期双壳**——每加一个新页面，要同时确认"页签里怎么进去"和"左树里怎么进去"。缓解办法见 §6 刀 1 的 `shell_plan()` 说明 |
+| a | 新建态（A 形态）要不要也用左树？ | **不动**：新建继续用现有页签，左树只给编辑态 | `render_panel` 按 `editing_id` 分派两套**外壳**；七个页面板是共用函数，不是两套实现。代价要说清：**这是长期双壳**——每加一个新页面，要同时确认"页签里怎么进去"和"左树里怎么进去"。缓解办法见 §6 刀 1 的 `shell_for()` 说明 |
 | b | 元数据 / 错误超时里**没有消费点**的项怎么处理？ | **不发布**，页面写一行原因 | 元数据页最终可能只有 1–4 项、错误超时页只有 1 项上线；原型仍是完整版（原型用于讨论，产品只上有实现的部分） |
 | c | 对话框宽度 980px（`workbench_shell/src/ui.rs:376` `DIALOG_EDIT_WIDTH = 61.25rem`）加左树后内容区只剩 780 | **加宽到 1080**（67.5rem） | 只改这一个常量；左树宽度**新增** `DIALOG_NAV_WIDTH`，不复用 `DIALOG_SIDEBAR_WIDTH`（那是暂存列表面板的宽度） |
 
@@ -159,32 +159,39 @@ DBeaver 的坑在 §10.5 已记：它靠"store 里有没有这个 key"判断覆�
   - `pub(crate) enum EditorNode { Connection, Network, DriverProps, SessionInit, General, Metadata, Errors }`
   - `EditorNode::parent()` / `is_subnode()`——用于渲染缩进与"选子节点时父节点高亮"
   - `node_of_legacy_tab(ix)`：`1→Network`、`2→General`（旧"能力"）、`3|4→DriverProps`、`_→Connection`
-  - `legacy_tab_of(node)`：反向；三个新节点在旧格式里只能退到 `4`（旧 `Draft::active_tab` 只有 5 个槽位），**这是已知上限**，刀 1 会加可选 `editor_node` 键才真正闭合
+  - `legacy_tab_of(node)`：反向；三个新节点在旧格式里只能退到 `4`（旧 `Draft::active_tab` 只有 5 个槽位），**这是已知上限**。刀 1 实际没有加 `editor_node` 键：现在树里只有三个节点，全都落在 0/1/4 上，往返闭合；等刀 5–8 引入那三个新节点时再决定加不加键（那时若不加，切草稿会丢失"停在哪个新页"）
 - 单测 6 条（`pages.rs` 内 `mod tests`）：五个旧索引、越界、四页往返、新节点退化、父子标记、与 `normalize_tab_index` / `visible_tab_index` 的组合用法
 - 本刀**没有**动 `state.rs` / `staging.rs`：`active_node` 字段留到刀 1 与真正读它的渲染一起加，避免造一个"写了没人读"的字段
 - 验证：`cargo test -p rds-connection-dialog --lib pages::`；外观零变化（本刀不参与渲染）
 - 提交：`feat(connection-dialog): 引入编辑态节点模型与旧页签映射`
 
-### 刀 1 · 换壳：编辑态 TabBar → 左树（约 1.5 人日）
+### 刀 1 · 换壳：编辑态 TabBar → 左树（已完成，2026-12-07）
 
-- **先写 `shell_plan()`**：`fn shell_plan(editing: bool) -> Shell { LeftTree | Tabs }`，`editing` 来自 `editing_id.is_some()`。这是决策 a 的落地形式——外壳分派集中在一个函数里，不散落在 render 各段。
-- `render.rs:927-960` 的 `tab_bar` 只在 `Shell::Tabs` 分支渲染（新建态原样保留）；`Shell::LeftTree` 分支渲染 `Sidebar`：
-  ```
-  Sidebar::new("conn-nav")
-    .child(SidebarMenu::new().children(nodes.map(|n| SidebarMenuItem::new(label)
-        .icon(icon_of(n))
-        .active(active_node == n)
-        .suffix(|| badge_or_bang(n))            // 副标题 / ! 红点
-        .on_click(move |_,_,app| { active_node.set(n); ... })
-        .children(sub_nodes_of(n)))))
-  ```
-  子节点用 `children(...)` + `click_to_open(true)`（`menu.rs:203-226`）。
-- `state.rs`：加 `active_node: Rc<Cell<EditorNode>>`（默认 `Connection`）；`staging.rs:459-460` 恢复时同时写 `active_tab` 与 `active_node = node_of_legacy_tab(...)`。
-- `header.rs:130-145`：TabBar 只在新建态出现；编辑态 Header 退化为只读身份条。
-- 宽度：按 §5-c 改 `workbench_shell/src/ui.rs:376` 的 `DIALOG_EDIT_WIDTH` → 67.5rem；左树宽度**新增**常量 `DIALOG_NAV_WIDTH`（不与 `DIALOG_SIDEBAR_WIDTH` 共用）。配套检查 `DIALOG_TAB_BODY_HEIGHT`（20.5）在左树壳下是否还够高。
-- 内容区：`active_node` 分派到七个面板函数，先全部指向**旧实现**（`general_tab` / `network_tab` / `advanced_tab` 原样调用），保证这一刀只有外壳变化。
-- 验证：新建态回归（页签仍在、可切换、保存路径不变）+ 编辑态手点七节点；`dialog_window_smoke` 通过；节点切换 60 次无卡顿。
-- 提交：`feat(connection-dialog): 编辑态外壳换为左树导航（新建态保持页签）`
+**实际落地与本节的原始设想有三处偏离，理由写在下面（改的是实现路径，不是目标）。**
+
+1. **`shell_plan()` 最终叫 `shell_for(editing) -> DialogShell`**，放在 `pages.rs` 而不是 render 里：外壳判定和「旧页签索引 ↔ 节点」是同一组知识，分两个文件容易各自漂移。`DialogShell::{Tabs, LeftTree}`，全仓只有这一个判定点。
+2. **左树用 `list::List` + `NavTreeDelegate`，没用 `Sidebar`**（R3 式理由，对应 §5.9 台账里已有的「`connection_dialog` 左栏本体不用 `sidebar::Sidebar`」一条）：
+   - `Sidebar` 的子项没有任何 `on_action`（`vendor/gpui-component/src/sidebar/menu.rs` 全文），方向键走不了；`List` 自带 `List` key context（↑↓ 选中 / Enter 确认 / Esc 取消），键盘可达是白拿的——而键盘导航是用户 2026-12-07 明确点过的设计理念。
+   - `Sidebar` 取色写死 `sidebar` / `sidebar_accent` / `sidebar_border`，与本仓对话框口径（`list` / `list_hover` / `list_active`，不用 `sidebar_accent`）冲突；`ListItem` 的选中态正是 `list_active`。
+   - 七行以内、不需要折叠动画，`Sidebar` 的图标折叠 / offcanvas 能力用不上。
+3. **本刀不加宽对话框**（原计划写的 67.5rem 推迟到刀 10）。原因：左树是**替换**原来 200px 的左栏（类型树 + 暂存列表），右列可用宽度与今天完全一致；先加宽再等页面定型，等于用一个还没定内容的尺寸去挤现有表单。刀 10 页面全部落地后再一次性加宽并复核每个页面的换行。
+
+**实际改动清单**
+
+- `pages.rs`：`DialogShell` / `shell_for` / `nav_nodes(is_file_db)` / `nav_label` / `nav_key`；4 条单测（外壳两态、节点集合两型、每个可见节点都落在可见旧页签上、文案非空且互不相同）。
+- `nav_tree.rs`（新）：`NavTreeDelegate`，行 = `nav_nodes(...)`，`set_selected_index` 即切页（VSCode 设置树口径：点一下/按一下↑↓就换页，不必再按 Enter），`confirm` 空实现。
+- `mod.rs`：`mod nav_tree` + re-export；`ConnectionDialogState` 加 `active_node: Rc<Cell<EditorNode>>`、`nav_is_file_db: Rc<Cell<bool>>`、`nav_tree: Rc<RefCell<Option<Entity<ListState<NavTreeDelegate<H>>>>>>`。
+- `state.rs` / `staging.rs`：`active_node` 初值 `Connection`；草稿恢复时 `active_node = node_of_legacy_tab(active_tab)`（`Draft` 仍只存旧 `active_tab`，不新增字段）。
+- `workbench_shell/src/ui.rs`：新增 `DIALOG_NAV_WIDTH = 12.5`（与 `DIALOG_SIDEBAR_WIDTH` 同值不同义：左树不参与拖动）。
+- `render.rs`：`editing_now` / `shell` 分派；懒建 nav 列表；每帧把 `nav_is_file_db` 写进状态并校正 `active_node` 到本类型行集合内；列表选中行与 `active_node` 双向对齐（只在真不一致时写，避免每帧自激重绘）；`tab_ix_now` 在编辑态改由 `legacy_tab_of(active_node)` 提供；右列 `tab_bar` 变 `Option`；左列按壳二选一（编辑态是定宽导航列 `#conn-nav-tree`，新建态仍走 `h_resizable` 可拖侧栏）。
+
+**本刀只放三个节点**（连接设置 → 旧常规页 / 网络通道 → 旧网络页 / 高级 → 旧高级页），文件型库隐藏「网络通道」。元数据 / 常规 / 会话初始化 / 错误和超时**不出现**——用户口径「无消费点的项不发布」，点进去是空页比没有入口更糟。`DriverProps` 的文案暂时用旧页名「高级」（内容仍是合并的高级页，叫「驱动属性」名不副实），刀 4 拆页后改。
+
+**验证**：`cargo check -p rds-connection-dialog --tests` 零新增告警（只剩仓库既有的 `rds-project` 一条）；`cargo test -p rds-connection-dialog --lib` 150 passed（刀 0 基线 146 + 本刀 4）；新增窗口用例 `edit_mode_mounts_left_tree_and_new_mode_does_not`（`tests/dialog_window_smoke.rs`）——`Some(id)` 打开时 `#conn-nav-tree` 有非零宽度、`None` 打开时它不存在（`dialog_window_smoke` 2 passed）。这是本刀唯一的结构判据：外壳分派对了、导航列真的进了元素树。
+
+> **构建环境备注（已定位）**：中途连续几次构建失败，报 `invalid metadata files` / `can't find crate` / `crate ... required to be available in rlib format`，看起来像 target 缓存损坏。实际根因是 **内存不足**：日志里出现 `memory allocation of 2654224 bytes failed`，rustc 被 OOM 杀掉，留下残缺 rlib/rmeta。本机 16GB、可用约 6GB，GPUI + arrow 并行链接顶不住。
+>
+> 处置：`cargo clean -p` 定点清理受影响的包，并把并发降到 `-j 1`/`-j 2` 复跑即通过。**这不是代码问题**，但 CI 与本机都建议对 `rds-connection-dialog` 这类重依赖包限制并发，否则会反复出现「随机报找不到 crate」的假故障。
 
 ### 刀 2 · 连接设置页合并（约 2 人日）
 
