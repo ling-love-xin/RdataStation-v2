@@ -129,6 +129,7 @@ const SECRET_FIELD_KEYS: [&str; 2] = ["password", "passphrase"];
 mod advanced_tab;
 mod draft_list;
 mod footer;
+// 只读身份条（身份编辑已下沉到 `pages/identity.rs`）。
 mod header;
 mod helpers;
 mod managers;

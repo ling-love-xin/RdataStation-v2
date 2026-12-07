@@ -219,3 +219,63 @@ fn edit_mode_mounts_left_tree_and_new_mode_does_not(cx: &mut TestAppContext) {
         "新建态不该有左树（页签壳里由 TabBar 导航）"
     );
 }
+
+/// 身份下沉：`#conn-identity`（页面第一组）在**两态**都要挂上，且有尺寸。
+///
+/// 判据来自 2026-12-08 的裁定（走 DBeaver 口径）：名称 / 作用域 / 驱动 / 项目 / 分组 / 标签
+/// 的编辑位只在页面里，Header 退化为只读身份条。若哪天有人把身份搬回 Header，
+/// 这条用例会在两态任一侧报「身份分组未进元素树」。
+#[gpui_kit::test]
+fn identity_group_is_on_the_page_in_both_modes(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    let host_slot: Rc<RefCell<Option<Entity<Host>>>> = Rc::new(RefCell::new(None));
+    let host_slot_in = host_slot.clone();
+    let state_slot: Rc<RefCell<Option<Rc<ConnectionDialogState<Host>>>>> =
+        Rc::new(RefCell::new(None));
+    let state_slot_in = state_slot.clone();
+
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let state = Rc::new(ConnectionDialogState::<Host>::new(window, cx));
+        let shared = Rc::new(SharedState {
+            host: RefCell::new(None),
+        });
+        let host = cx.new(|_| Host {
+            shared: Rc::clone(&shared),
+        });
+        *shared.host.borrow_mut() = Some(host.clone());
+        *host_slot_in.borrow_mut() = Some(host.clone());
+        *state_slot_in.borrow_mut() = Some(state);
+        Root::new(host, window, cx)
+    });
+
+    let state = state_slot.borrow().clone().expect("对话框状态已创建");
+    let host = host_slot.borrow().clone().expect("宿主已创建");
+
+    for editing in [None, Some("identity-probe".to_string())] {
+        let label = if editing.is_some() { "编辑态" } else { "新建态" };
+        cx.update(|window, cx| {
+            state.open(
+                host.clone(),
+                Rc::new(SharedState {
+                    host: RefCell::new(None),
+                }),
+                editing.clone(),
+                window,
+                cx,
+            );
+        });
+        cx.update(|_, cx| host.update(cx, |_, cx| cx.notify()));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let identity = bounds_of(cx, "conn-identity")
+            .unwrap_or_else(|| panic!("{label}必须有身份分组（#conn-identity 未进元素树）"));
+        assert!(
+            f32::from(identity.size.width) > 0.0 && f32::from(identity.size.height) > 0.0,
+            "{label}的身份分组必须有尺寸，实际 {:?}",
+            identity.size
+        );
+        eprintln!("[smoke] {label} conn-identity bounds = {:?}", identity);
+    }
+}

@@ -27,7 +27,7 @@ pub(crate) struct ConnectionPage<'a, H: 'static> {
     pub(crate) ssl_key: &'a Entity<InputState>,
     /// 用户名。
     pub(crate) user: &'a Entity<InputState>,
-    /// 名称（首次使用引导用它判断「填写过没有」；Header 才是它的编辑位）。
+    /// 名称（身份分组的第一项；首次使用引导也用它判断「填写过没有」）。
     pub(crate) name: &'a Entity<InputState>,
     /// 密码（掩码显示，`value()` 仍是明文）。
     pub(crate) pass: &'a Entity<InputState>,
@@ -63,15 +63,21 @@ pub(crate) struct ConnectionPage<'a, H: 'static> {
     pub(crate) theme: &'a Theme,
     /// 共用的分组大纲构造器。
     pub(crate) make_section: &'a dyn Fn(&'static str, Icon, Hsla, &str, AnyElement) -> Div,
+    /// 「身份」分组的输入（名称 / 备注 / 作用域 / 驱动 / 项目 / 分组 / 标签）。
+    ///
+    /// 2026-12-08 起这两态共用：身份属于本页第一组，Header 只显示只读身份条。
+    pub(crate) identity: IdentityFields<'a, H>,
 }
 
 /// 本页会出现哪些分组，顺序即渲染顺序。
 ///
 /// 与原型（`docs/analysis/DBeaver连接配置页机制分析-2026-12-07.md` §General）一致：
-/// 文件型只有「连接设置」；认证仅网络型；SSL 还要驱动声明含 `ssl`
+/// 身份永远在最上；文件型没有认证 / SSL；认证仅网络型；SSL 还要驱动声明含 `ssl`
 /// （表单一进来就被策略禁用时也显示，好让用户看见那个被锁住的开关）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ConnectionPageSection {
+    /// 身份：名称 / 备注 / 作用域 / 驱动 / 项目 / 分组 / 标签（两态共用的唯一编辑位）。
+    Identity,
     /// 连接参数：地址 / 端口 / 库 / 用户名 / 密码 / 认证档案引用。
     Connection,
     /// 数据库认证：认证方法 + 凭据来源。
@@ -89,7 +95,10 @@ pub(crate) fn connection_page_sections(
     driver_declares_ssl: bool,
     form_disabled: bool,
 ) -> Vec<ConnectionPageSection> {
-    let mut sections = vec![ConnectionPageSection::Connection];
+    let mut sections = vec![
+        ConnectionPageSection::Identity,
+        ConnectionPageSection::Connection,
+    ];
     if !is_file_db {
         sections.push(ConnectionPageSection::Auth);
         if driver_declares_ssl || form_disabled {
@@ -99,12 +108,12 @@ pub(crate) fn connection_page_sections(
     sections
 }
 
-/// 连接设置页：单列分组大纲（顶部信息条常驻 + 分组，分组可折叠）。
+/// 连接设置页：单列分组大纲（身份 → 连接参数 → 认证 → 安全）。
 ///
 /// 卡片式并排已弃用：窄宽下会换行、卡高不齐、白底白框的输入框几乎看不见。
 /// 哪几组出现见 [`connection_page_sections`]（文件型没有认证 / SSL；SSL 还要驱动声明里含 `ssl`）。
-/// 身份字段（名称 / 作用域 / 项目 / 分组 / 标签）仍归 Header：`Header` 是两态共用的只读-可写身份条，
-/// 下沉到本页会同时改掉新建态的填写动线（见开发计划 §6 刀 2 的待裁项）。
+/// 身份字段（名称 / 作用域 / 驱动 / 项目 / 分组 / 标签）在 2026-12-08 从 Header 下沉到这里：
+/// 两态共用这一份，Header 只剩只读身份条（避免同一字段两个编辑面）。
 ///
 /// `cx` 用于读下拉与输入框当前值（认证方法 / SSL 模式 / 名称 / 地址），不做写回。
 pub(crate) fn connection_page_ui<H: 'static>(p: ConnectionPage<'_, H>, cx: &App) -> Div {
@@ -135,6 +144,7 @@ pub(crate) fn connection_page_ui<H: 'static>(p: ConnectionPage<'_, H>, cx: &App)
         save_credentials,
         theme,
         make_section,
+        identity,
     } = p;
     let state = Rc::clone(state);
     let shared = Rc::clone(shared);
@@ -711,6 +721,22 @@ pub(crate) fn connection_page_ui<H: 'static>(p: ConnectionPage<'_, H>, cx: &App)
         .gap(rems(GAP_MD))
         .when_some(onboarding, |d, o| d.child(o))
         .child(info_banner);
+    if sections.contains(&ConnectionPageSection::Identity) {
+        // 身份在页面最上（用户 2026-12-08 裁定）：名称 / 备注 / 作用域 / 驱动 / 项目 / 分组 / 标签。
+        // 两态共用，Header 只显示只读身份条。
+        // 外层 `debug_selector` 是窗口级测试锚点：证明「身份这一节长在页面里」，两态都该有。
+        outline = outline.child(
+            div()
+                .debug_selector(|| "conn-identity".to_string())
+                .child(make_section(
+                    "identity",
+                    lucide("icons/user-round.svg"),
+                    theme.colors.primary,
+                    tr("身份"),
+                    identity_group_ui(identity).into_any_element(),
+                )),
+        );
+    }
     outline = outline.child(make_section(
         "conn",
         lucide("icons/database.svg"),
@@ -757,20 +783,40 @@ pub(crate) fn connection_page_ui<H: 'static>(p: ConnectionPage<'_, H>, cx: &App)
 #[cfg(test)]
 mod tests {
     use super::{connection_page_sections, ConnectionPageSection};
-    use ConnectionPageSection::{Auth, Connection, Security};
+    use ConnectionPageSection::{Auth, Connection, Identity, Security};
+
+    #[test]
+    fn identity_is_always_the_first_group() {
+        // 身份（名称 / 作用域 / 驱动 / 项目 / 分组 / 标签）两态都要有，且永远在最上。
+        for (is_file_db, ssl, disabled) in [
+            (true, false, false),
+            (false, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let sections = connection_page_sections(is_file_db, ssl, disabled);
+            assert_eq!(sections.first(), Some(&Identity));
+        }
+    }
 
     #[test]
     fn file_db_has_no_auth_nor_security() {
         // 文件型库（SQLite / DuckDB 文件）没有网络认证也没有 TLS。
-        assert_eq!(connection_page_sections(true, true, false), vec![Connection]);
-        assert_eq!(connection_page_sections(true, true, true), vec![Connection]);
+        assert_eq!(
+            connection_page_sections(true, true, false),
+            vec![Identity, Connection]
+        );
+        assert_eq!(
+            connection_page_sections(true, true, true),
+            vec![Identity, Connection]
+        );
     }
 
     #[test]
     fn network_db_without_ssl_declaration_stops_at_auth() {
         assert_eq!(
             connection_page_sections(false, false, false),
-            vec![Connection, Auth]
+            vec![Identity, Connection, Auth]
         );
     }
 
@@ -778,7 +824,7 @@ mod tests {
     fn ssl_declaration_adds_security_group() {
         assert_eq!(
             connection_page_sections(false, true, false),
-            vec![Connection, Auth, Security]
+            vec![Identity, Connection, Auth, Security]
         );
     }
 
@@ -787,7 +833,7 @@ mod tests {
         // 表单被全量禁用时也要露出 SSL 组，否则用户看不到「被策略锁住」这件事。
         assert_eq!(
             connection_page_sections(false, false, true),
-            vec![Connection, Auth, Security]
+            vec![Identity, Connection, Auth, Security]
         );
     }
 }

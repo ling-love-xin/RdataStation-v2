@@ -1047,6 +1047,32 @@ impl<H: 'static> ConnectionDialogState<H> {
                 current_driver.as_ref(),
                 theme,
             );
+            // ---- 最小可保存集（B2）：缺口提示 ----
+            // 判据与 `ClonedDialogState::collect` 完全一致（类型/驱动 → 项目 → 名称 → 地址）：
+            // 点击时按**当前缺口**给理由（不再是笼统的「请填写名称、驱动与连接 URL」），
+            // 被拦下一次后把缺口字段的标签染 danger 色（只换颜色，不动行高）。
+            //
+            // 位置在「各 Tab 内容」之前：身份分组（页面第一组）要用 `missing_name` / `missing_driver`，
+            // 只读身份条也要用 `name_now`——两边都得在装配页面前拿到这几项。
+            let name_now = name.read(cx).value().to_string();
+            let url_now = url.read(cx).value().to_string();
+            let driver_is_empty = driver_now.trim().is_empty();
+            // 作用域「仅项目」（默认）却没有项目根 → 落库目标不存在，保存前要说清楚。
+            let needs_project = matches!(scope_from_label(&scope_sel), ConnectionScope::Project);
+            let has_project = !project_path.read(cx).value().trim().is_empty();
+            let blocker: Option<&'static str> = save_blocker(
+                type_badge_now.is_some(),
+                &driver_now,
+                &name_now,
+                &url_now,
+                is_file_db,
+                needs_project,
+                has_project,
+            );
+            let hint_on = blocked_hint.get();
+            let missing_name = hint_on && name_now.trim().is_empty();
+            let missing_driver = hint_on && driver_is_empty;
+
             let tab_content = match tab_ix_now {
                 1 => network_tab_ui(&state, &shared, &entity, theme, &make_section, cx),
                 4 => advanced_tab_ui(
@@ -1094,6 +1120,33 @@ impl<H: 'static> ConnectionDialogState<H> {
                         save_credentials: &save_credentials,
                         theme,
                         make_section: &make_section,
+                        // 身份分组（页面第一组）：原先住 Header 的整套编辑控件与它们的 handler，
+                        // 这里只是把同一份输入搬给页面——两态共用，Header 只读。
+                        identity: IdentityFields {
+                            type_badge: type_badge_now.clone(),
+                            name: &name,
+                            driver: &driver,
+                            scope: &scope,
+                            scope_value: &scope_sel,
+                            remark: &remark,
+                            project_sel: &project_sel,
+                            group_checks: &group_checks,
+                            group_sel: &group_sel,
+                            tags: helpers::parse_tags(tags_input.read(cx).value().as_ref()),
+                            tag_entry: &state.tag_entry,
+                            tag_suggestions: &state.tag_suggestions,
+                            drivers: &drivers_snapshot,
+                            selected_type_id: &selected_type_id,
+                            includes_project,
+                            needs_project,
+                            has_project,
+                            blocked_hint: &blocked_hint,
+                            missing_name,
+                            missing_driver,
+                            entity: &entity,
+                            state: &state,
+                            theme,
+                        },
                     },
                     cx,
                 ),
@@ -1153,64 +1206,18 @@ impl<H: 'static> ConnectionDialogState<H> {
                 theme,
             });
 
-            // ---- Header（对齐原型 §2）：名称 + 驱动类型 + 作用域 / 备注 / URI / 提示行 ----
-            // 整块已抽成 `header_ui`（参数见 `Header`）：三行布局、项目栏、作用域分段、类型徽标都在里面。
-            // 这里只留「最小可保存集」判据需要的两个前置事实：
-            // 作用域「仅项目」（默认）却没有项目根 → 落库目标不存在，保存前要说清楚。
-            let needs_project = matches!(scope_from_label(&scope_sel), ConnectionScope::Project);
-            let has_project = !project_path.read(cx).value().trim().is_empty();
-            // 作用域分段 / 项目栏 / 类型徽标 / 三行布局都在 `header_ui` 里（见文件尾 `Header`）。
-
-            // ---- 最小可保存集（B2）：缺口提示 ----
-            // 判据与 `ClonedDialogState::collect` 完全一致（类型/驱动 → 项目 → 名称 → 地址）：
-            // 点击时按**当前缺口**给理由（不再是笼统的「请填写名称、驱动与连接 URL」），
-            // 被拦下一次后把缺口字段的标签染 danger 色（只换颜色，不动 Header 行高）。
-            let name_now = name.read(cx).value().to_string();
-            let url_now = url.read(cx).value().to_string();
-            let driver_is_empty = driver_now.trim().is_empty();
-            let blocker: Option<&'static str> = save_blocker(
-                type_badge_now.is_some(),
-                &driver_now,
-                &name_now,
-                &url_now,
-                is_file_db,
-                needs_project,
-                has_project,
-            );
-            let hint_on = blocked_hint.get();
-            let missing_name = hint_on && name_now.trim().is_empty();
-            let missing_driver = hint_on && driver_is_empty;
-
-            // Header（两行固定布局，用户 2026-11-30 口径）：整块由 `header_ui` 组装。
-            // ① 名称（右缀备注弹层）+ 类型徽标 + 作用域分段；② 驱动类型 + 项目 / 分组 / 标签。
-            // 地址不再进 Header（唯一的编辑位在「常规 → 连接设置」）。
-            let header_ui = header_ui(
-                Header {
-                    type_badge: type_badge_now.clone(),
-                    name: &name,
-                    driver: &driver,
-                    scope: &scope,
-                    scope_value: &scope_sel,
-                    remark: &remark,
-                    project_sel: &project_sel,
-                    group_checks: &group_checks,
-                    group_sel: &group_sel,
-                    tags: helpers::parse_tags(tags_input.read(cx).value().as_ref()),
-                    tag_entry: &state.tag_entry,
-                    tag_suggestions: &state.tag_suggestions,
-                    drivers: &drivers_snapshot,
-                    selected_type_id: &selected_type_id,
-                    includes_project,
-                    needs_project,
-                    has_project,
-                    blocked_hint: &blocked_hint,
-                    missing_name,
-                    missing_driver,
-                    entity: &entity,
-                    state: &state,
-                    theme,
-                },
-            );
+            // ---- Header：单行只读身份条（用户 2026-12-08 裁定）----
+            // 名称 / 作用域 / 驱动 / 项目 / 分组 / 标签的**编辑位**全部下沉到「连接设置 → 身份」分组
+            // （`pages/identity.rs`，两态共用）；这里只剩「当前在配哪条连接」的只读摘要。
+            // 缺口提示（`missing_name` 等）在上文「最小可保存集」处已算好，页面与身份条共用同一份。
+            let header_ui = header_ui(Header {
+                type_badge: type_badge_now.clone(),
+                name: name_now.clone(),
+                scope_value: &scope_sel,
+                driver_value: &driver_now,
+                remark: &remark,
+                theme,
+            });
 
             // 结果行（#28：分级 + 详情）：级别决定图标与配色；摘要过长或带详情时提供「详情 / 复制」。
             //

@@ -19,8 +19,10 @@
 //! `node_of_legacy_tab(normalize_tab_index(draft.active_tab, is_file_db))`。
 
 mod connection_page;
+mod identity;
 
 pub(crate) use connection_page::*;
+pub(crate) use identity::*;
 
 /// 编辑态左树的节点。
 ///
