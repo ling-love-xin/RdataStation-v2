@@ -11,15 +11,55 @@ use rds_editor_ui::chrome::toolbar_right::{self, ChannelOption};
 use rds_editor_ui::chrome::ExecCandidate;
 
 #[test]
-fn no_binding_means_no_channel_and_no_connection_slot() {
-    // 只读会话：即使调用方硬塞一个通道，也不该摆出"在哪跑"和"连的谁"
-    let cluster = toolbar_right::build(None, Some(ExecChannel::Source), Some("sales"), ReadOnly::NONE, Vec::new());
+fn no_binding_hides_the_channel_but_still_offers_the_connection_slot() {
+    // 未绑定：通道不谈（"在哪跑"无从谈起），连接格反而**必须还在**——
+    // 它是这份文档就地绑定的唯一入口（启动那份空白 SQL、没选连接的新建查询、直接开的 .sql 都属这档）
+    let cluster = toolbar_right::build(
+        None,
+        Some(ExecChannel::Source),
+        Some("sales"),
+        ReadOnly::NONE,
+        Vec::new(),
+    );
     assert!(cluster.channel().is_none(), "没有执行器就不谈在哪跑");
-    assert!(cluster.connection().is_none(), "没有执行器就没有连接可摆");
+    assert!(!cluster.connection_bound(), "未绑定就该说自己未绑定");
+    assert_eq!(cluster.connection().text(), "选择连接");
+    assert_eq!(
+        cluster.connection().tooltip(),
+        "未绑定执行器：点这里选一条连接"
+    );
     assert!(!cluster.user_lock());
     assert!(!cluster.locked(), "全部放行时不按下");
-    assert!(cluster.lock_clickable());
+    assert!(
+        cluster.lock_clickable(),
+        "未绑定不影响只读开关（它只看那四维）"
+    );
     assert_eq!(cluster.lock_tooltip(), "编辑（点击切换为只读）");
+}
+
+#[test]
+fn an_unbound_session_can_open_the_picker_from_the_connection_slot() {
+    // 未绑定时没有"当前这一条"，所以只要有一条可用连接就点得开；选中即走 `session.bind`
+    let candidates = vec![
+        ExecCandidate::for_connection("conn-1", "销售库", true),
+        ExecCandidate::for_connection("conn-2", "供应库", false),
+    ];
+    let live =
+        toolbar_right::build(None, None, None, ReadOnly::NONE, Vec::new()).with_executor(&candidates, None);
+    assert!(live.connection_switchable(), "有一条可用就得能点开");
+    let model = live.executor().expect("候选已推");
+    assert!(
+        model.bound().is_none(),
+        "未绑定时不该有任何一行被标成勾选态"
+    );
+    assert_eq!(model.rows()[0].label, "销售库", "可用行排在置灰行前面");
+
+    let dead = toolbar_right::build(None, None, None, ReadOnly::NONE, Vec::new()).with_executor(
+        &[ExecCandidate::for_connection("conn-2", "供应库", false)],
+        None,
+    );
+    assert!(!dead.connection_switchable(), "全离线时不做下拉");
+    assert_eq!(dead.connection().text(), "选择连接");
 }
 
 #[test]
@@ -34,9 +74,9 @@ fn a_bound_connection_names_itself_and_appends_the_schema_when_bound() {
         "提示要说清这格是通道"
     );
     // 连接槽用的是 `ExecTarget::label()` 的原文：不编连接显示名
-    assert_eq!(bare.connection().expect("连接格").text(), "连接 conn-1");
+    assert_eq!(bare.connection().text(), "连接 conn-1");
     assert_eq!(
-        bare.connection().expect("连接格").tooltip(),
+        bare.connection().tooltip(),
         "当前连接：连接 conn-1"
     );
 
@@ -49,7 +89,7 @@ fn a_bound_connection_names_itself_and_appends_the_schema_when_bound() {
     );
     assert_eq!(bound.channel().expect("通道格").text(), "联邦", "通道跟着事实走");
     assert_eq!(
-        bound.connection().expect("连接格").text(),
+        bound.connection().text(),
         "连接 conn-1 · sales",
         "绑了 schema 就拼在后面（与状态栏同一口径）"
     );
@@ -66,7 +106,7 @@ fn a_process_or_kernel_target_uses_its_own_label() {
         Vec::new(),
     );
     assert!(cluster.channel().is_none(), "没给通道就不摆通道格");
-    assert_eq!(cluster.connection().expect("连接格").text(), "python");
+    assert_eq!(cluster.connection().text(), "python");
     assert!(cluster.user_lock());
     assert!(cluster.locked(), "用户手动只读也算锁着");
     assert!(cluster.lock_clickable(), "只有 user 一维时可点（点它自己解开）");
@@ -74,7 +114,7 @@ fn a_process_or_kernel_target_uses_its_own_label() {
 
     let kernel = ExecTarget::Kernel(KernelRef::new("k-7"));
     let cluster = toolbar_right::build(Some(&kernel), Some(ExecChannel::Source), None, ReadOnly::NONE, Vec::new());
-    assert_eq!(cluster.connection().expect("连接格").text(), "内核 k-7");
+    assert_eq!(cluster.connection().text(), "内核 k-7");
 }
 
 #[test]
@@ -109,7 +149,7 @@ fn a_blank_schema_is_not_rendered_as_a_binding() {    // 上游 `with_schema` �
             ReadOnly::NONE,
             Vec::new(),
         );
-        assert_eq!(cluster.connection().expect("连接格").text(), "连接 conn-1");
+        assert_eq!(cluster.connection().text(), "连接 conn-1");
     }
 }
 /// C1：通道格从"只显示"升级成下拉——可选项由宿主推来，全灰时退回纯显示

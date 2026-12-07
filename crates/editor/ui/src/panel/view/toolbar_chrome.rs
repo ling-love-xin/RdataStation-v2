@@ -188,8 +188,9 @@ impl EditorView {
         }
 
         // 右对齐簇：通道 / 连接 / 只读开关。通道格是真下拉（可选项由宿主推来：
-        // 只有后端注册过的那一档可点，其余置灰且原因在行尾）；连接格仍只显示——
-        // 换连接等于换整条会话，属工作台的活动文档绑定，不是工具栏能就地改的。
+        // 只有后端注册过的那一档可点，其余置灰且原因在行尾）；连接格同样可下拉——
+        // 换连接会连带换方言 / 词法 / 跳转与整条执行会话（宿主 `session.bind` 一处落地），
+        // 未绑定时它就写「选择连接」，是这份文档唯一的就地绑定入口。
         let mut right = div()
             .id("editor-toolbar-right")
             .test_support()
@@ -239,51 +240,61 @@ impl EditorView {
                 right = right.child(head.disabled(true));
             }
         }
-        if let Some(slot) = cluster.connection() {
-            let head = Button::new("editor-toolbar-connection")
-                .ghost()
-                .small()
-                .label(slot.text().to_string())
-                .tooltip(slot.tooltip().to_string())
-                .debug_selector(|| "editor-toolbar-connection".to_string());
-            // 有可切换的候选才做下拉：只剩当前这一条（或全离线）时退回纯显示，
-            // 点了弹一个没有落点的菜单比不弹更糟（与通道格同一条判据）
-            if cluster.connection_switchable() {
-                let rows = cluster
-                    .executor()
-                    .map(|model| model.rows().to_vec())
-                    .unwrap_or_default();
-                let menu_entity = entity.clone();
-                right = right.child(
-                    DropdownButton::new("editor-toolbar-connection-menu")
-                        .small()
-                        .button(head)
-                        .dropdown_menu(move |menu, _window, _cx| {
-                            let mut menu = menu;
-                            for row in rows.iter() {
-                                let item = PopupMenuItem::new(row.label.clone())
-                                    .disabled(!row.available)
-                                    .checked(row.bound);
-                                // 不可用项不挂点击（置灰只是外观）；没有 id 的行也不挂——
-                                // 绑定要的是连接 id，拿 label 去绑只会绑错库
-                                let conn_id = row.id.clone();
-                                let item_entity = menu_entity.clone();
-                                menu = menu.item(match (row.available, conn_id) {
-                                    (true, Some(conn_id)) => item.on_click(move |_, window, cx| {
-                                        let conn_id = conn_id.clone();
-                                        item_entity.update(cx, |this, this_cx| {
-                                            this.request_bind(conn_id, window, this_cx);
-                                        });
-                                    }),
-                                    _ => item,
-                                });
-                            }
-                            menu
-                        }),
-                );
-            } else {
-                right = right.child(head.disabled(true));
-            }
+        // 连接格**恒在**：它是这份文档"就地换/选执行器"的唯一入口。绑定时写 `连接名 · schema`，
+        // 未绑定时写「选择连接」——之前未绑定整格不画，结果启动那份空白 SQL、未选连接的新建查询
+        // 在工具栏上没有任何选连接的入口。
+        let slot = cluster.connection();
+        let bound = cluster.connection_bound();
+        let head = Button::new("editor-toolbar-connection")
+            .ghost()
+            .small()
+            .label(slot.text().to_string())
+            .tooltip(slot.tooltip().to_string())
+            .debug_selector(|| "editor-toolbar-connection".to_string());
+        // 有可切换的候选才做下拉：未绑定时所有连接都是候选；只剩当前这一条（或全离线）时
+        // 退回纯显示，点了弹一个没有落点的菜单比不弹更糟（与通道格同一条判据）
+        if cluster.connection_switchable() {
+            let rows = cluster
+                .executor()
+                .map(|model| model.rows().to_vec())
+                .unwrap_or_default();
+            let menu_entity = entity.clone();
+            right = right.child(
+                DropdownButton::new("editor-toolbar-connection-menu")
+                    .small()
+                    .button(head)
+                    .dropdown_menu(move |menu, _window, _cx| {
+                        let mut menu = menu;
+                        for row in rows.iter() {
+                            let item = PopupMenuItem::new(row.label.clone())
+                                .disabled(!row.available)
+                                .checked(row.bound);
+                            // 不可用项不挂点击（置灰只是外观）；没有 id 的行也不挂——
+                            // 绑定要的是连接 id，拿 label 去绑只会绑错库
+                            let conn_id = row.id.clone();
+                            let item_entity = menu_entity.clone();
+                            menu = menu.item(match (row.available, conn_id) {
+                                (true, Some(conn_id)) => item.on_click(move |_, window, cx| {
+                                    let conn_id = conn_id.clone();
+                                    item_entity.update(cx, |this, this_cx| {
+                                        this.request_bind(conn_id, window, this_cx);
+                                    });
+                                }),
+                                _ => item,
+                            });
+                        }
+                        menu
+                    }),
+            );
+        } else if bound {
+            // 已绑定但无可切换目标：纯显示（现状不变）
+            right = right.child(head.disabled(true));
+        } else {
+            // 未绑定又没有可用候选：占位写「选择连接」但置灰，tooltip 说清为什么点不动
+            right = right.child(
+                head.disabled(true)
+                    .tooltip("未绑定执行器：当前没有可用连接（先到导航里连上一条）"),
+            );
         }
         let lock_entity = entity.clone();
         let lock_tooltip = cluster.lock_tooltip();

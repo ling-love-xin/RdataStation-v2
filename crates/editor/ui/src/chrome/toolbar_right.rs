@@ -49,13 +49,16 @@ impl Slot {
     }
 }
 
-/// 右对齐簇快照（三格都可缺：没有执行器时通道与连接不摆，留下只读开关）
+/// 右对齐簇快照（通道格可缺：没有执行器时"在哪跑"无从谈起；连接格**恒在**——它是就地绑定的
+/// 唯一入口，未绑定时写「选择连接」，藏了它用户就没有入口去选）
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RightCluster {
     channel: Option<Slot>,
     /// 通道下拉的可选项（空 = 宿主没推可用性，退回"只显示不可切"的老形态）
     channel_menu: Vec<ChannelOption>,
-    connection: Option<Slot>,
+    connection: Slot,
+    /// 这一格现在说的是真实绑定（`false` = 未绑定，文案是「选择连接」）
+    connection_bound: bool,
     /// 只读锁四维快照（按下态 = 任一维锁着）
     lock: ReadOnly,
     /// 锁按钮能不能点：只有"全部放行"或"仅 user 一维"时可点；
@@ -80,8 +83,13 @@ impl RightCluster {
         self.channel_menu.iter().any(|option| option.available)
     }
 
-    pub fn connection(&self) -> Option<&Slot> {
-        self.connection.as_ref()
+    pub fn connection(&self) -> &Slot {
+        &self.connection
+    }
+
+    /// 连接格说的是真实绑定（`false` = 未绑定，文案「选择连接」）
+    pub fn connection_bound(&self) -> bool {
+        self.connection_bound
     }
 
     /// 连接下拉的候选（`None` = 宿主没推，连接格只显示）
@@ -91,6 +99,9 @@ impl RightCluster {
 
     /// 连接格现在能不能点开：要有一条**可切换**的候选
     /// （全是置灰项，或只剩当前这一条时，点了也没有可落地的选项）
+    ///
+    /// 未绑定时所有候选都是"可切换"的（没有 `bound` 行），所以只要有一条可用连接就能点开——
+    /// 这一格就是未绑定文档就地绑定的入口。
     pub fn connection_switchable(&self) -> bool {
         self.executor
             .as_ref()
@@ -139,7 +150,7 @@ impl RightCluster {
 
 /// 从会话快照算右对齐簇
 ///
-/// - `exec`：当前绑定的执行目标（`None` = 只读会话，通道与连接两格都不摆）；
+/// - `exec`：当前绑定的执行目标（`None` = 未绑定：连接格仍占位写「选择连接」，通道格不摆）；
 /// - `channel`：执行通道（与 `exec` 同时在场才显示——没有执行器时"在哪跑"无从谈起）；
 /// - `schema`：文档绑定的 schema（`None` = 用连接默认，此时不拼进连接格）；
 /// - `lock`：只读锁四维快照（按钮按下态与能否点都由它决定）；
@@ -167,21 +178,33 @@ pub fn build(
     } else {
         Vec::new()
     };
-    let connection_slot = exec.map(|target| {
-        let text = match schema {
-            // schema 决定未限定名解析到哪；没有绑定时不写"默认"——那会把"没有库"和"用默认库"
-            // 混成一件事（与状态栏同一口径）
-            Some(schema) => format!("{} · {schema}", target.label()),
-            None => target.label(),
-        };
-        Slot::new(text.clone(), format!("当前连接：{text}"))
-    });
+    let (connection_slot, connection_bound) = match exec {
+        Some(target) => {
+            let text = match schema {
+                // schema 决定未限定名解析到哪；没有绑定时不写"默认"——那会把"没有库"和"用默认库"
+                // 混成一件事（与状态栏同一口径）
+                Some(schema) => format!("{} · {schema}", target.label()),
+                None => target.label(),
+            };
+            (Slot::new(text.clone(), format!("当前连接：{text}")), true)
+        }
+        // 未绑定也要占位：这一格是"就地绑定"的唯一入口，藏了它用户就没法在这份文档上选连接
+        // （启动期那份空白 SQL、未选中连接的新建查询、直接打开的 .sql 都属于这一档）
+        None => (
+            Slot::new(
+                "选择连接".to_string(),
+                "未绑定执行器：点这里选一条连接".to_string(),
+            ),
+            false,
+        ),
+    };
     // 可点条件：除 user 外四维全放行（否则点它解不了锁，只会误导）
     let lock_clickable = !(lock.project || lock.too_large || lock.view_only || lock.connection);
     RightCluster {
         channel: channel_slot,
         channel_menu,
         connection: connection_slot,
+        connection_bound,
         lock,
         lock_clickable,
         executor: None,

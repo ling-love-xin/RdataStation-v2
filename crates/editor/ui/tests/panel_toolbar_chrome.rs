@@ -13,6 +13,7 @@ use editor_model::readonly::ReadOnly;
 use editor_model::session::{BackendKind, ExecTarget};
 use editor_model::spec::Shape;
 use gpui_kit::TestAppContext;
+use rds_editor_ui::chrome::ExecCandidate;
 use rds_editor_ui::chrome::status_bar::Slot;
 use rds_editor_ui::panel::{DocView, EditorPanel, EditorView, SessionView};
 
@@ -22,8 +23,8 @@ fn draw(cx: &mut gpui_kit::VisualTestContext) {
     });
 }
 
-/// 带真实绑定的面板：工具栏连接槽要的 `ExecTarget` 只有这里能造，
-/// "只有 backend 没有绑定"的会话按设计不摆连接格。
+/// 带真实绑定的面板：工具栏连接槽要的 `ExecTarget` 只有这里能造。
+/// （未绑定的那档另见 `unbound_panel`——连接格在那种会话里照样要摆，只是文案不同。）
 fn bound_panel(schema: Option<&str>) -> EditorPanel {
     EditorPanel::new(
         DocumentId::new("doc-2"),
@@ -32,6 +33,17 @@ fn bound_panel(schema: Option<&str>) -> EditorPanel {
         SessionView::new(BackendKind::Connection, "SQL 连接")
             .with_exec(Some(ExecTarget::Connection(ConnRef::new("conn-1"))))
             .with_schema(schema.map(str::to_string)),
+    )
+}
+
+/// 未绑定执行器的面板：`BackendKind::None` + 没有 `exec`——启动那份空白 SQL、
+/// 没选连接的新建查询、直接打开的 .sql 都是这一档
+fn unbound_panel(candidates: Vec<ExecCandidate>) -> EditorPanel {
+    EditorPanel::new(
+        DocumentId::new("doc-u"),
+        SpecView::new(Shape::Single, SQL),
+        DocView::new("query.sql", 1),
+        SessionView::new(BackendKind::None, "未绑定").with_executor_candidates(candidates),
     )
 }
 
@@ -204,6 +216,40 @@ fn has_selection_predicate_follows_the_kernel_selection(cx: &mut TestAppContext)
         assert!(
             view.read(cx).panel().has_selection(),
             "选了 `select` 之后谓词要为真（否则两条 execute-selection 永远置灰）"
+        );
+    });
+}
+
+/// 未绑定执行器（回归）：工具栏连接格**不许消失**——它写「选择连接」，点开就是执行器候选，
+/// 选中即走 `session.bind` 就地绑定。
+///
+/// 反证方向：把 `toolbar_right::build` 里连接槽改回 `exec.map(...)`，这条立刻红；
+/// 那正是"空白 SQL 打开后工具栏上没有选连接的入口"的成因。
+#[gpui_kit::test]
+fn an_unbound_document_keeps_the_connection_slot_on_the_toolbar(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let panel = unbound_panel(vec![ExecCandidate::for_connection("conn-1", "销售库", true)]);
+    let (view, cx) = cx
+        .add_window_view(|window, cx| EditorView::new(panel, &SQL_PROFILE, "select 1;", window, cx));
+    draw(cx);
+
+    assert!(
+        cx.debug_bounds("editor-toolbar-connection").is_some(),
+        "未绑定时连接格必须还在（这类文档唯一的选择入口）"
+    );
+    assert!(cx.debug_bounds("editor-ro-lock").is_some(), "只读开关照旧");
+    assert!(
+        cx.debug_bounds("editor-toolbar-channel").is_none(),
+        "没有执行器就不摆通道格（'在哪跑'无从谈起）"
+    );
+
+    cx.update(|_window, cx| {
+        let cluster = view.read(cx).right_cluster();
+        assert!(!cluster.connection_bound(), "这一格如实说自己未绑定");
+        assert_eq!(cluster.connection().text(), "选择连接");
+        assert!(
+            cluster.connection_switchable(),
+            "推来一条可用候选 → 这一格能点开（选中即绑定）"
         );
     });
 }
