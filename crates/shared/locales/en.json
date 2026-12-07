@@ -1842,5 +1842,12 @@
   "建连后多语句执行的错误分级与事务边界尚未设计，接入后在此开放": "Error grading and transaction boundaries for multi-statement runs after connecting are not designed yet; this opens once they are",
   "以上三项没有消费点，暂不发布；接上后在此逐个解锁（不做假开关）": "These three items have no consumer yet and are not shipped; each unlocks here once wired (no fake switches)",
   "连接保活": "Connection keepalive",
-  "会话级设置": "Session-level settings"
+  "会话级设置": "Session-level settings",
+  "应用中…": "Applying…",
+  "只应用，稍后手动重连": "Apply only, reconnect later",
+  "应用并重连": "Apply and reconnect",
+  "关闭对话框（Esc）：本次修改不保存": "Close dialog (Esc): this change will not be saved",
+  "应用（只写入这一条连接，不动暂存草稿箱）": "Apply (writes this connection only, leaves the draft box untouched)",
+  "编辑态不暂存：本次修改在点「应用」时写入": "Edit mode does not stage: changes are written when you click Apply",
+  "本次只写库，不动正在运行的连接": "Writes to storage only; running connections are left alone"
 }

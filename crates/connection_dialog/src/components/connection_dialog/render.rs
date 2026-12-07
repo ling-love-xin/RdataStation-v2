@@ -1471,12 +1471,13 @@ impl<H: 'static> ConnectionDialogState<H> {
                     if busy.get() != BusyOp::None {
                         return;
                     }
-                    // 编辑模式：修改不落草稿箱（已保存连接从导航栏编辑），「保存并退出」时统一 update。
+                    // 编辑模式：没有草稿概念，按钮也不提供「保存」——这里只兜住
+                    // 可能残留的旧快捷键路径（比如宿主另有绑定），如实说明动作去哪了。
                     if editing_id.borrow().is_some() {
                         set_result(
                             &result,
                             ResultLevel::Info,
-                            tr("编辑中的修改将在「保存并退出」时提交"),
+                            tr("编辑态不暂存：本次修改在点「应用」时写入"),
                         );
                         entity.update(app, |_, cx| cx.notify());
                         return;
@@ -1647,9 +1648,12 @@ impl<H: 'static> ConnectionDialogState<H> {
                         }
                     }
                     // 当前表单写回草稿（新建模式：光标位草稿持有最新值，参与批量提交）。
-                    dialog.staging_flush(app);
+                    // 编辑态没有草稿概念：不写回、也**不读**暂存栏——本次提交只含这一条连接
+                    // （用户 2026-12-08 口径）。以前编辑态会把「顺手新建的其他草稿」一起提交，
+                    // 点「应用」却改了别的连接，是把两件事混在了一次动作里。
                     let mut incomplete: Option<(String, String)> = None;
-                    {
+                    if editing.is_none() {
+                        dialog.staging_flush(app);
                         let drafts: Vec<ConnectionDraft> = dialog.drafts.borrow().clone();
                         for (idx, d) in drafts.iter().enumerate() {
                             if d.is_empty_draft() {
@@ -1729,7 +1733,15 @@ impl<H: 'static> ConnectionDialogState<H> {
                     let session_root = shared.current_project()
                         .map(|p| p.root.clone());
                     busy.set(BusyOp::Save);
-                    set_result(&result, ResultLevel::Info, format!("保存并退出：提交 {total} 条…"));
+                    set_result(
+                        &result,
+                        ResultLevel::Info,
+                        if editing.is_some() {
+                            tr("应用中…").to_string()
+                        } else {
+                            format!("保存并退出：提交 {total} 条…")
+                        },
+                    );
                     entity.update(app, |_, cx| cx.notify());
                     // 2) 后台线程：逐条落库（update / save 按 saved_id 路由；失败即停）。
                     let work = app.background_executor().spawn(async move {
@@ -1788,6 +1800,19 @@ impl<H: 'static> ConnectionDialogState<H> {
                         }
                     });
                     // 3) 续体：失败 → 已成功条目移出草稿箱，其余保留；全成功 → 清空草稿箱并关闭。
+                    //
+                    // 编辑态没有草稿箱：失败就留在对话框里给错误（草稿态没人可错），
+                    // 成功只报这一条连接的结果，**不动暂存栏**。
+                    let is_edit = editing.is_some();
+                    let edit_label = {
+                        let v = name.read(app).value().to_string();
+                        let v = v.trim().to_string();
+                        if v.is_empty() {
+                            editing.clone().unwrap_or_default()
+                        } else {
+                            v
+                        }
+                    };
                     let (busy_c, result_c, shared_c, dialog_c, reconnect_c) = (
                         busy.clone(),
                         result.clone(),
@@ -1802,27 +1827,51 @@ impl<H: 'static> ConnectionDialogState<H> {
                                 busy_c.set(BusyOp::None);
                                 if let Some((_idx, err)) = &outcome.fail {
                                     // 已成功的条目从草稿箱移除；失败及后续条目保留供修正重试。
-                                    dialog_c.remove_drafts_at(outcome.ok_indices, window, app);
-                                    // 刀 9b：这次没保存成功 ⇒ 把作答清零，下次点「保存并退出」重新问一遍
+                                    // 编辑态没有草稿箱：只报错，表单原样留着让用户改。
+                                    if !is_edit {
+                                        dialog_c.remove_drafts_at(outcome.ok_indices, window, app);
+                                    }
+                                    // 刀 9b：这次没保存成功 ⇒ 把作答清零，下次点提交重新问一遍
                                     // （否则会出现"问过了、但这遍没落库、于是新配置生效却没人重连"）。
                                     *dialog_c.reconnect_decision.borrow_mut() = None;
                                     set_result_ok(
                                         &result_c,
                                         false,
-                                        format!(
-                                            "保存失败：{err}（已成功的条目已移出暂存，其余保留，请修正后重试）"
-                                        ),
+                                        if is_edit {
+                                            format!("应用失败：{err}")
+                                        } else {
+                                            format!(
+                                                "保存失败：{err}（已成功的条目已移出暂存，其余保留，请修正后重试）"
+                                            )
+                                        },
                                     );
                                 } else {
                                     // 宿主副作用（连接列表 / Mock 刷新 / 状态栏提示）由宿主 trait 承载。
                                     shared_c.apply_saved_connections(
                                         outcome.items,
-                                        format!("已保存 {} 条连接", outcome.total),
+                                        if is_edit {
+                                            format!("已应用「{edit_label}」的修改")
+                                        } else {
+                                            format!("已保存 {} 条连接", outcome.total)
+                                        },
                                         app,
                                     );
                                     // 全成功：清空草稿箱（用户决策：提交后不留草稿）。
-                                    dialog_c.staging_clear(app);
-                                    let mut msg = if outcome.group_degrade > 0 {
+                                    // 编辑态不清：对话框里可能还有用户没提交的草稿，
+                                    // 「应用这一条」不是销毁它们的理由。
+                                    if !is_edit {
+                                        dialog_c.staging_clear(app);
+                                    }
+                                    let mut msg = if is_edit {
+                                        if outcome.group_degrade > 0 {
+                                            format!(
+                                                "已应用「{edit_label}」的修改（{} 条分组未同步）",
+                                                outcome.group_degrade
+                                            )
+                                        } else {
+                                            format!("已应用「{edit_label}」的修改")
+                                        }
+                                    } else if outcome.group_degrade > 0 {
                                         format!(
                                             "已保存 {} 条连接（{} 条分组未同步）",
                                             outcome.total, outcome.group_degrade
@@ -1860,12 +1909,21 @@ impl<H: 'static> ConnectionDialogState<H> {
             // 在途（busy）期间：测试与保存按钮置灰 + loading（防重复触发 / 并发写库），
             // 「取消」始终可点（用户随时能离开；在途任务回来后自己收尾）。
             let busy_now = busy.get();
-            // 底部动作条（测试 / 取消 / 保存 / 保存并退出 + 刀 9b 的重连确认条）。整块已抽成 `footer_ui`。
+            // 底部动作条。两种语义（用户 2026-12-08 口径）：
+            // - 新建态：测试连接 · 取消 / 保存（暂存） / 保存并退出（批量提交）；
+            // - 编辑态：测试连接 · 取消 / 应用——没有草稿概念、只针对这一条连接。
+            // 提交用的是**同一个**闭包：`do_batch_commit` 内部按 `editing_id` 分流，
+            // 编辑态只把这一条放进 pending，暂存栏不参与。
             let footer_ui = footer_ui(Footer {
                 busy: busy_now,
+                mode: if editing_now {
+                    FooterMode::Edit
+                } else {
+                    FooterMode::Create
+                },
                 do_test: &do_test,
                 do_stage: &do_stage,
-                do_batch_commit: &do_batch_commit,
+                do_commit: &do_batch_commit,
                 state: &state,
                 shared: &shared,
                 theme,
@@ -1902,9 +1960,17 @@ impl<H: 'static> ConnectionDialogState<H> {
                         // 焦点在输入框内时，Input 处理键后 `Enter` 会 propagate 到此兜底。
                         .key_context("connection-dialog")
                         .on_action({
+                            // Ctrl+Enter 的语义随态走：新建态 = 暂存一条（继续填下一条），
+                            // 编辑态 = 直接应用这一条（编辑态没有草稿可暂存）。
                             let do_stage = do_stage.clone();
+                            let do_commit = do_batch_commit.clone();
+                            let editing_for_key = editing_id.clone();
                             move |_: &SaveConnection, window, app| {
-                                do_stage(window, app);
+                                if editing_for_key.borrow().is_some() {
+                                    do_commit(window, app);
+                                } else {
+                                    do_stage(window, app);
+                                }
                             }
                         })
                         .on_action({
@@ -1940,6 +2006,8 @@ impl<H: 'static> ConnectionDialogState<H> {
                         // 此处只接管 secondary（Ctrl+Enter）作保存，普通 Enter 不处理。
                         .on_action({
                             let do_stage = do_stage.clone();
+                            let do_commit = do_batch_commit.clone();
+                            let editing_for_enter = editing_id.clone();
                             let driver_filter = driver_filter.clone();
                             let types_for_key = types_list.clone();
                             let drivers_for_key = drivers_list.clone();
@@ -1948,7 +2016,12 @@ impl<H: 'static> ConnectionDialogState<H> {
                             let shared_for_key = shared.clone();
                             move |action: &InputEnter, window, app| {
                                 if action.secondary {
-                                    do_stage(window, app);
+                                    // 与 Ctrl+Enter 同一口径：新建态暂存、编辑态应用。
+                                    if editing_for_enter.borrow().is_some() {
+                                        do_commit(window, app);
+                                    } else {
+                                        do_stage(window, app);
+                                    }
                                     return;
                                 }
                                 // 搜索框里回车 = 选中第一个匹配的类型：
