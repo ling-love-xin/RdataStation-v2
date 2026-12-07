@@ -1066,8 +1066,8 @@ impl<H: 'static> ConnectionDialogState<H> {
                     },
                     cx,
                 ),
-                _ => general_tab_ui(
-                    GeneralTab {
+                _ => connection_page_ui(
+                    ConnectionPage {
                         driver_value: driver_now.clone(),
                         auth_ref: &auth_ref,
                         auth_method: &auth_method,

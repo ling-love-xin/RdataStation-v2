@@ -129,14 +129,13 @@ const SECRET_FIELD_KEYS: [&str; 2] = ["password", "passphrase"];
 mod advanced_tab;
 mod draft_list;
 mod footer;
-mod general_tab;
 mod header;
 mod helpers;
 mod managers;
 // 编辑态左树导航（`List` + 委托，刀 1）。
 mod nav_tree;
 mod network_tab;
-// 编辑态左树的节点模型 + 外壳判定 + 旧页签索引映射。
+// 页面目录：节点模型 + 外壳判定 + 旧页签索引映射，以及 `pages/` 下的页面本体。
 mod pages;
 mod panels;
 mod project_picker;
@@ -149,7 +148,6 @@ mod type_tree;
 
 pub(crate) use advanced_tab::*;
 pub(crate) use footer::*;
-pub(crate) use general_tab::*;
 pub(crate) use header::*;
 pub(crate) use network_tab::*;
 pub(crate) use panels::*;

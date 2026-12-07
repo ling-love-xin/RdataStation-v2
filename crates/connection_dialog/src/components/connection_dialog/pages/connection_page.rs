@@ -1,12 +1,17 @@
-use super::*;
+// 本文件在 `pages/` 下，比其它页深一层：需要的都是 `connection_dialog` 模块里的共用件，
+// 所以从祖父模块取（`super` 只是 `pages`，它只导出本页与节点模型）。
+use super::super::*;
 
-/// 常规页所需输入（本模块里依赖最多的一页）。
+/// 「连接设置」页（刀 2 归位到 `pages/`；原 `general_tab.rs`，内容未改）。
 ///
-/// 传闻里的“一个大函数”就是它：连接设置（按驱动动态渲染）→ 数据库认证 → 连接安全
-/// → 组织（标签 / 分组）。它同时吃 14 个 `Entity`（输入框与下拉）、四份目录/派生数据、
+/// 分组顺序按原型（`docs/analysis/DBeaver连接配置页机制分析-2026-12-07.md` §General）：
+/// 连接参数 → 数据库认证 → 连接安全（SSL/TLS）。顺序由 [`connection_page_sections`] 单一给出，
+/// 渲染只按它的结果决定哪几组存在——别再在渲染里各自写 `if !is_file_db`。
+///
+/// 传闻里的“一个大函数”就是它：它同时吃 14 个 `Entity`（输入框与下拉）、四份目录/派生数据、
 /// 六个动作端点（状态 / 实体 / 宿主 / 管理器 / 结果行 / 三个 Rc 开关），
 /// 再加共用的分组构造器 `make_section`。
-pub(crate) struct GeneralTab<'a, H: 'static> {
+pub(crate) struct ConnectionPage<'a, H: 'static> {
     /// 当前驱动 id（信息条要显示短名；空 = 未选驱动）。
     pub(crate) driver_value: String,
     /// 认证档案引用下拉。
@@ -60,15 +65,50 @@ pub(crate) struct GeneralTab<'a, H: 'static> {
     pub(crate) make_section: &'a dyn Fn(&'static str, Icon, Hsla, &str, AnyElement) -> Div,
 }
 
-/// 常规页：单列分组大纲（顶部信息条常驻 + 四个分组，分组可折叠）。
+/// 本页会出现哪些分组，顺序即渲染顺序。
+///
+/// 与原型（`docs/analysis/DBeaver连接配置页机制分析-2026-12-07.md` §General）一致：
+/// 文件型只有「连接设置」；认证仅网络型；SSL 还要驱动声明含 `ssl`
+/// （表单一进来就被策略禁用时也显示，好让用户看见那个被锁住的开关）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ConnectionPageSection {
+    /// 连接参数：地址 / 端口 / 库 / 用户名 / 密码 / 认证档案引用。
+    Connection,
+    /// 数据库认证：认证方法 + 凭据来源。
+    Auth,
+    /// 连接安全（SSL/TLS），标题行右侧是总开关。
+    Security,
+}
+
+/// 分组集合的**单一事实源**：渲染只按它决定哪几组存在。
+///
+/// 抽出来是为了能单测——分组顺序是产品口径，不是渲染细节，
+/// 之前散在三个 `if` 里，改一处漏一处没人拦得住。
+pub(crate) fn connection_page_sections(
+    is_file_db: bool,
+    driver_declares_ssl: bool,
+    form_disabled: bool,
+) -> Vec<ConnectionPageSection> {
+    let mut sections = vec![ConnectionPageSection::Connection];
+    if !is_file_db {
+        sections.push(ConnectionPageSection::Auth);
+        if driver_declares_ssl || form_disabled {
+            sections.push(ConnectionPageSection::Security);
+        }
+    }
+    sections
+}
+
+/// 连接设置页：单列分组大纲（顶部信息条常驻 + 分组，分组可折叠）。
 ///
 /// 卡片式并排已弃用：窄宽下会换行、卡高不齐、白底白框的输入框几乎看不见。
-/// 分组集合随驱动类型而变：文件型只有「连接设置 + 组织」；
-/// SSL 分组还要驱动声明里含 `ssl` 才出现。
+/// 哪几组出现见 [`connection_page_sections`]（文件型没有认证 / SSL；SSL 还要驱动声明里含 `ssl`）。
+/// 身份字段（名称 / 作用域 / 项目 / 分组 / 标签）仍归 Header：`Header` 是两态共用的只读-可写身份条，
+/// 下沉到本页会同时改掉新建态的填写动线（见开发计划 §6 刀 2 的待裁项）。
 ///
 /// `cx` 用于读下拉与输入框当前值（认证方法 / SSL 模式 / 名称 / 地址），不做写回。
-pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div {
-    let GeneralTab {
+pub(crate) fn connection_page_ui<H: 'static>(p: ConnectionPage<'_, H>, cx: &App) -> Div {
+    let ConnectionPage {
         driver_value,
         auth_ref,
         auth_method,
@@ -662,7 +702,9 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
         }
     };
 
-    // 常规 Tab：**单列分组大纲**（info-banner 常驻 + 分组；分组可折叠，集合随驱动类型）。
+    // 连接设置页：**单列分组大纲**（info-banner 常驻 + 分组；分组可折叠）。
+    // 分组集合与顺序来自 `connection_page_sections`，这里只负责把每组的内容装进去。
+    let sections = connection_page_sections(is_file_db, driver_declares_ssl, form_disabled);
     let mut outline = div()
         .w_full()
         .v_flex()
@@ -676,9 +718,7 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
         tr("连接设置"),
         settings_body.into_any_element(),
     ));
-    // 认证 / SSL 仅网络型有意义：文件型只有「连接设置 + 组织」；
-    // SSL 分组另按驱动声明（supported_auth_types 含 ssl）显示。
-    if !is_file_db {
+    if sections.contains(&ConnectionPageSection::Auth) {
         outline = outline.child(make_section(
             "auth",
             lucide("icons/lock.svg"),
@@ -686,30 +726,68 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
             tr("数据库认证"),
             auth_body.into_any_element(),
         ));
-        if driver_declares_ssl || form_disabled {
-            // 安全连接分组：标题行右侧带总开关（默认关 = 收起、字段禁用、不落 ssl 覆盖）。
-            // 点标题行也等于切换开关——卡片只有一个「开 / 关」语义，不叠第二套折叠记忆。
-            let ssl_collapsed = !ssl_on;
-            let ssl_toggle = {
-                let cell = Rc::clone(&state.ssl_enabled);
-                let entity_toggle = entity.clone();
-                move |_window: &mut Window, app: &mut App| {
-                    cell.set(!cell.get());
-                    entity_toggle.update(app, |_, cx| cx.notify());
-                }
-            };
-            outline = outline.child(outline_section_with_trailing(
-                theme,
-                "ssl",
-                lucide("icons/shield-check.svg"),
-                theme.colors.info,
-                tr("连接安全（SSL/TLS）"),
-                ssl_collapsed,
-                ssl_toggle,
-                Some(ssl_switch.into_any_element()),
-                ssl_body.into_any_element(),
-            ));
-        }
+    }
+    if sections.contains(&ConnectionPageSection::Security) {
+        // 安全连接分组：标题行右侧带总开关（默认关 = 收起、字段禁用、不落 ssl 覆盖）。
+        // 点标题行也等于切换开关——卡片只有一个「开 / 关」语义，不叠第二套折叠记忆。
+        let ssl_collapsed = !ssl_on;
+        let ssl_toggle = {
+            let cell = Rc::clone(&state.ssl_enabled);
+            let entity_toggle = entity.clone();
+            move |_window: &mut Window, app: &mut App| {
+                cell.set(!cell.get());
+                entity_toggle.update(app, |_, cx| cx.notify());
+            }
+        };
+        outline = outline.child(outline_section_with_trailing(
+            theme,
+            "ssl",
+            lucide("icons/shield-check.svg"),
+            theme.colors.info,
+            tr("连接安全（SSL/TLS）"),
+            ssl_collapsed,
+            ssl_toggle,
+            Some(ssl_switch.into_any_element()),
+            ssl_body.into_any_element(),
+        ));
     }
     outline
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{connection_page_sections, ConnectionPageSection};
+    use ConnectionPageSection::{Auth, Connection, Security};
+
+    #[test]
+    fn file_db_has_no_auth_nor_security() {
+        // 文件型库（SQLite / DuckDB 文件）没有网络认证也没有 TLS。
+        assert_eq!(connection_page_sections(true, true, false), vec![Connection]);
+        assert_eq!(connection_page_sections(true, true, true), vec![Connection]);
+    }
+
+    #[test]
+    fn network_db_without_ssl_declaration_stops_at_auth() {
+        assert_eq!(
+            connection_page_sections(false, false, false),
+            vec![Connection, Auth]
+        );
+    }
+
+    #[test]
+    fn ssl_declaration_adds_security_group() {
+        assert_eq!(
+            connection_page_sections(false, true, false),
+            vec![Connection, Auth, Security]
+        );
+    }
+
+    #[test]
+    fn policy_disabled_form_still_shows_security_group() {
+        // 表单被全量禁用时也要露出 SSL 组，否则用户看不到「被策略锁住」这件事。
+        assert_eq!(
+            connection_page_sections(false, false, true),
+            vec![Connection, Auth, Security]
+        );
+    }
 }

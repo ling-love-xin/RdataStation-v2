@@ -193,12 +193,30 @@ DBeaver 的坑在 §10.5 已记：它靠"store 里有没有这个 key"判断覆�
 >
 > 处置：`cargo clean -p` 定点清理受影响的包，并把并发降到 `-j 1`/`-j 2` 复跑即通过。**这不是代码问题**，但 CI 与本机都建议对 `rds-connection-dialog` 这类重依赖包限制并发，否则会反复出现「随机报找不到 crate」的假故障。
 
-### 刀 2 · 连接设置页合并（约 2 人日）
+### 刀 2 · 连接设置页合并（**结构部分已完成**，2026-12-08）
 
-- 新文件 `pages/connection_page.rs`：搬 `general_tab.rs` 三组（连接设置 / 数据库认证 / 连接安全）+ Header 的身份字段（名称/作用域/项目/分组/备注/标签）——**注意顺序**：身份在上、连接参数在中、认证与 SSL 在下（原型顺序）。
-- `header.rs` 只留只读身份（名称文本 + 类型 + 驱动 + 作用域）；名称的编辑入口只在这一页（避免两个编辑面，这是原型 §10.9 的结论）。
-- 认证/凭据引用/SSL 六档的 handler 全量复用，不改逻辑。
-- 验证：preview 手测清单（切换六档 SSL 看 CA 位联动、切 cert 认证看用户/口令转只读、引用凭据后"换一条…"出现）；`cargo test -p rds-connection-dialog`。
+**先说探测结论，它改变了这一刀的定位**：`general_tab.rs` 现在的内容**已经就是**「连接设置 / 数据库认证 / 连接安全（SSL/TLS）」三组（`make_section("conn"…)` / `("auth"…)` / `outline_section_with_trailing("ssl"…)`）。所以本刀不是"搬表单"，真正的增量只有两件：**(a) 建 `pages/` 目录把页归位；(b) 身份字段要不要从 Header 下沉到本页**。(a) 已落地，(b) 涉及新建态、需要拍板（见下"待裁项"）。
+
+**已落地的改动（分支 `feat/connection-page-merge`）**
+
+- **`pages.rs` → `pages/mod.rs`**：Rust 不允许 `pages.rs` 与 `pages/mod.rs` 并存，所以原文件原地升级成目录入口；原有内容（`EditorNode` / `shell_for` / `nav_nodes` / `nav_label` / `nav_key` / 10 条单测）一字未改，只在顶部加了目录说明与 `mod connection_page; pub(crate) use connection_page::*;`。
+- **`general_tab.rs` → `pages/connection_page.rs`**：`GeneralTab` → `ConnectionPage`，`general_tab_ui` → `connection_page_ui`（名字对齐树节点 `EditorNode::Connection` 的文案「连接设置」，而不是旧页签名「常规」）。
+- **`use super::*;` 改成 `use super::super::*;`**：本文件在 `pages/` 下深一层，`super` 只是 `pages`（它只导出本页与节点模型），共用件要从 `connection_dialog` 取。这是唯一一处"文件搬运引起的语义修正"。
+- **分组顺序抽成单一事实源** `connection_page_sections(is_file_db, driver_declares_ssl, form_disabled) -> Vec<ConnectionPageSection>`（`Connection` / `Auth` / `Security`）。原来这三组的出现条件是散在渲染里的三层 `if`，改一处漏一处没人拦得住；现在渲染只按它的结果装内容，`contains(&Auth)` / `contains(&Security)`。
+- **新增 4 条单测**钉住产品口径：文件型只有 `Connection`（且表单禁用时也不加组）；网络型无 SSL 声明停在 `[Connection, Auth]`；有 SSL 声明追加 `Security`；表单被策略禁用时**也**露出 `Security`（让用户看见被锁住的开关）。
+- `mod.rs`：删 `mod general_tab;` 与 `pub(crate) use general_tab::*;`，页面经 `pages` 统一出口；`render.rs` 调用点两行改名。
+
+**验证**：`cargo test -p rds-connection-dialog --lib -j 2` → **154 passed**（刀 1 基线 150 + 本刀 4），0 failed、0 warning；`cargo test -p rds-connection-dialog --test dialog_window_smoke -j 1` → **2 passed**（含刀 1 加的 `edit_mode_mounts_left_tree_and_new_mode_does_not`）。`git diff -M` 显示两个文件被识别为 **rename**（`R`），不是删除+新建，diff 形状符合"只搬不改"。外观零变化。
+
+**待裁项 ①（阻塞原计划的身份下沉）**：本节原设想要求「`header.rs` 只留只读身份、名称编辑入口只在这一页」。但 `header.rs` 是**新建态与编辑态共用**的身份条（名称 + 备注弹层 + 类型徽标 + 作用域分段 + 驱动/项目/分组/标签），下沉会**同时改掉新建态的填写动线**，与用户明确口径「新建态目前挺好，先不动」「新建态保持现有页签不动」直接冲突。三条出路：
+
+| 选项 | 做法 | 代价 |
+| --- | --- | --- |
+| A | 两态都把身份下沉到页面，Header 退化为只读条 | 与原型最一致、单一编辑面；但新建态大变，动线从"顶上直接填"变成"先看页面" |
+| B（**当前实现，倾向**） | 身份留在 Header（两态都保留可编辑），本页只放连接参数 / 认证 / SSL | 零新建态改动、页面同源；代价是编辑态头部比原型"重"一些，身份与参数分处上下两段 |
+| C | 只编辑态下沉，Header 按壳分叉 | 会出现**两个编辑面**（新建态 Header + 编辑态页面），恰好是原型 §10.9 要消除的东西 |
+
+**待裁项 ②**：`DriverProps` 节点的文案现在借用旧页名「高级」，要等刀 4 把高级页拆成「驱动属性 + 环境与策略」才名副其实。
 - 提交：`feat(connection-dialog): 连接设置页合并连接参数/认证/SSL`
 
 ### 刀 3 · 网络通道子节点（约 0.5 人日）
@@ -292,7 +310,7 @@ DBeaver 的坑在 §10.5 已记：它靠"store 里有没有这个 key"判断覆�
 ```
 - **必须串行**：刀 0 → 刀 1（壳没换完，内容搬迁没地方放）；刀 9 必须最后（它要给每一页加 `missing()`）。
 - **可并行**：刀 3 / 4 / 6 互不相干（都只是"搬一组控件 + 一个子节点"）；刀 7 / 8 与它们也不冲突。
-- **依赖**：刀 5 依赖刀 2（身份字段要从 Header 搬出来，两刀同时改 Header 会打起来）。
+- **依赖**：刀 5 依赖刀 2 的**待裁项 ①**——身份字段若按选项 A 下沉，两刀会同时改 `header.rs`，必须串行；若按当前实现的选项 B（身份留 Header），刀 5 只加常规页自己的开关，与 Header 不冲突，可并行。
 
 ---
 
@@ -363,13 +381,12 @@ DBeaver 的坑在 §10.5 已记：它靠"store 里有没有这个 key"判断覆�
 
 ```
 crates/connection_dialog/src/components/connection_dialog/
-  pages.rs                    # 刀0：节点模型 + 旧索引映射
-  pages/connection_page.rs    # 刀2
+  pages/mod.rs                # 刀0 建的节点模型 + 旧索引映射；刀2 起同时是页面目录入口
+  pages/connection_page.rs    # 刀2（已完成，原 general_tab.rs 搬入并改名）
   pages/general_page.rs       # 刀5
   pages/session_page.rs       # 刀6
   pages/meta_page.rs          # 刀7
   pages/error_page.rs         # 刀8
-  pages/mod.rs
-  nav.rs                      # 刀1：左树装配（SidebarMenuItem 组装 + 副标题/红点）
+  nav_tree.rs                 # 刀1：左树装配（List + NavTreeDelegate）
 ```
-既有文件改动集中在：`render.rs`（壳）、`header.rs`（退化）、`state.rs`（状态与快照）、`staging.rs`（草稿兼容）、`footer.rs`（保存语义）、`advanced_tab.rs` / `network_tab.rs` / `general_tab.rs`（被搬空后删除或退化为薄包装）。
+既有文件改动集中在：`render.rs`（壳）、`state.rs`（状态与快照）、`staging.rs`（草稿兼容）、`footer.rs`（保存语义）、`network_tab.rs` / `advanced_tab.rs`（刀 3 / 刀 4 搬入 `pages/` 后删除）；`header.rs` 是否退化取决于刀 2 待裁项 ①。
