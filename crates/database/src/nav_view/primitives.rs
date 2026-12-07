@@ -500,18 +500,46 @@ pub(super) fn nav_kind_icon(kind: &NavNodeKind, expanded: bool) -> &'static str 
     }
 }
 
-/// 展开指示（`chevron-down` / `chevron-right`）。
+/// 展开指示（`chevron-down` / `chevron-right`），**箭头自带点击热区**。
 ///
 /// 槽宽固定 `w_2p5`（10px）——**与字符 `▾/▸` 时期同宽**：树行内容 = `pl` + 槽 + `gap_1`
 /// 恰好一个 `TREE_INDENT` 步长，「加载更多 / 已定位」行的 `pl` 靠这个对齐，
 /// 换图标不得让它漂移（图标居中，溢出槽宽 1px，落在既有的 `gap_1` 里）。
 /// 无子节点时留同宽空位，保证同层行标题左边缘对齐。
-pub(super) fn nav_disclosure(has_children: bool, expanded: bool, color: Hsla) -> Div {
+///
+/// ## 热区归箭头（对齐 DBeaver）
+///
+/// 此前箭头是**纯装饰**：整行单击兼做「选中 + 展开 / 折叠」，点箭头和点名字同一个结果，
+/// 于是"只想看细节不想切树"和"只想切树不动选中"两件事都做不到（DBeaver 二者是分开的）。
+/// 现在箭头自己吃点击并 `stop_propagation`：**只切展开 / 折叠，不改选中**；
+/// 行本体单击只选中（展开改由双击或箭头）。`stop_propagation` 在子元素点击里可用，
+/// 先例见 `vendor/gpui-component/src/dock/tab_panel.rs:666`（标签页 ✕ 不触发标签选中）。
+/// 高度撑满行（`h_full`）：10px 宽的槽按 12px 图标算，热区太窄不好点。
+pub(super) fn nav_disclosure(
+    key: &str,
+    has_children: bool,
+    expanded: bool,
+    color: Hsla,
+    on_toggle: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
     let slot = tree::disclosure_slot();
     if !has_children {
-        return slot;
+        return slot.into_any_element();
     }
-    slot.child(tree::disclosure_icon(expanded, color))
+    slot.h_full()
+        .cursor_pointer()
+        // 点击监听要挂 hitbox，必须先有元素 id（`on_click` 在 `Stateful<Div>` 上）。
+        .id(format!("nav-exp-{}", key))
+        // 静态选择器（测试 `debug_bounds("nav-expander")` 只能吃 `&'static str`）：
+        // 同一屏多行时取最后绘制那一行的 bounds，单行用例足够。
+        .debug_selector(|| "nav-expander".to_string())
+        .on_click(move |_ev, window, app| {
+            on_toggle(window, app);
+            // 不让这一击继续冒泡到行本体（否则又变成"点箭头顺带改选中"）。
+            app.stop_propagation();
+        })
+        .child(tree::disclosure_icon(expanded, color))
+        .into_any_element()
 }
 
 /// 限定名（`catalog.schema.name`，跳过空段）：用于复制与生成 SELECT。

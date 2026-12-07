@@ -1638,14 +1638,13 @@ impl NavView {
                             this.set_nav_selected(Some(sel_key.clone()), cx);
                             cx.notify();
                         });
-                        // 双击（第二击）：第一击已完成展开 / 折叠，这里不再动作，
-                        // 否则会「展开又折回」。连接属性走右键「编辑连接…」/「查看属性」。
-                        if is_double {
+                        // 单击只选中：展开 / 折叠归左边箭头自己的热区（`nav_disclosure`，
+                        // 对齐 DBeaver：点箭头切展开、点名字只选中）。
+                        if !is_double {
                             return;
                         }
-                        // 单击：选中 + 展开 / 折叠。
-                        // 注：DBeaver 单击只选中（展开靠箭头），但我们的展开箭头没有点击
-                        // 通路，单击不展开就等于整棵树没法展开——所以这里保留单击展开。
+                        // 双击（第二击）：切换展开 / 折叠（既有约定「连接节点双击固定
+                        // 展开 / 折叠」）。连接属性走右键「编辑连接…」/「查看属性」。
                         let conn_id = conn_id.clone();
                         entity.update(app, |this, cx| {
                             this.toggle_nav_node(&conn_id, &conn_id, NavPath::Connection, cx);
@@ -1659,7 +1658,18 @@ impl NavView {
                 // 既没 children 也没 loading → 槽是空的，一排连接行里只有已展开过的那条有箭头，
                 // 既没有可展开的暗示，也让同层行的图标左缘错开一格（用户实测截图）。
                 // 朝向仍由 `tree_open`（真实子树）决定：未加载 / 空的显示「收起」。
-                .child(nav_disclosure(true, tree_open, muted))
+                // 箭头自己吃点击（只切展开 / 折叠，不改选中）：与行本体的单击语义拆开。
+                .child(nav_disclosure(&conn_id, true, tree_open, muted, {
+                    let entity = cx.entity();
+                    let conn_id = conn_id.clone();
+                    move |_window, app| {
+                        let conn_id = conn_id.clone();
+                        entity.update(app, |this, cx| {
+                            this.toggle_nav_node(&conn_id, &conn_id, NavPath::Connection, cx);
+                            cx.notify();
+                        });
+                    }
+                }))
                 .group("nav-conn-row")
                 .child(badge)
                 .child({
@@ -2383,7 +2393,23 @@ this.host.open_right_panel(RightPanel::Insight, cx);
                 s.bg(selected_bg).child(tree::active_bar(active_border))
             })
             .when(!selected, move |s| s.hover(move |s| s.bg(hover)))
-            .child(nav_disclosure(node.has_children, tree_open, muted))
+            .child(nav_disclosure(&n_key, node.has_children, tree_open, muted, {
+                let entity = cx.entity();
+                let conn_id = n_conn_id.clone();
+                let key = n_key.clone();
+                let path = n_path.clone();
+                move |_window, app| {
+                    let Some(path) = path.clone() else {
+                        return;
+                    };
+                    let conn_id = conn_id.clone();
+                    let key = key.clone();
+                    entity.update(app, |this, cx| {
+                        this.toggle_nav_node(&conn_id, &key, path, cx);
+                        cx.notify();
+                    });
+                }
+            }))
             .child(nav_icon(kind_icon, ui::ICON_SIZE_SM, icon_color));
 
         // 行内重命名（S4-④）：F2 置位后本行标题替换为输入框（Enter 提交 / 关闭时销毁，
@@ -2573,9 +2599,13 @@ this.host.open_right_panel(RightPanel::Insight, cx);
                     this.set_nav_selected(Some(sel_key.clone()), cx);
                     cx.notify();
                 });
-                // 单击：选中 + 展开 / 折叠（与连接行同口径：展开箭头没有点击通路，
-                // 单击不展开就等于树没法展开）。
+                // 单击：只选中（展开 / 折叠归左边箭头自己的热区，对齐 DBeaver）。
                 if !is_double {
+                    return;
+                }
+                // 双击（第二击）：按设置行为动作。行为是「展开 / 折叠」→ 在这里切换
+                // （单击已不再切，所以双击正好一次切换）。
+                if dbl_behavior == NavObjectDoubleClick::Expand {
                     if let Some(p) = n_path.clone() {
                         let conn_id = n_conn_id.clone();
                         let key = n_key.clone();
@@ -2584,11 +2614,6 @@ this.host.open_right_panel(RightPanel::Insight, cx);
                             cx.notify();
                         });
                     }
-                    return;
-                }
-                // 双击（第二击）：第一击已展开 / 折叠过，这里只做「打开」类动作。
-                // 双击 ①：行为是「展开 / 折叠」→ 第一击已完成，不再动作（否则折回）。
-                if dbl_behavior == NavObjectDoubleClick::Expand {
                     return;
                 }
                 // 双击 ②：行为是「打开属性 / 默认页」，且落页为「查看数据」→ 开查询并执行。
@@ -2611,7 +2636,7 @@ this.host.open_right_panel(RightPanel::Insight, cx);
                     return;
                 }
                 // 双击 ③：落页为「属性」（或没有可查看的数据）→ 打开属性面板。
-                // 没有属性的节点（文件夹等）双击等于第一击的展开 / 折叠，这里不重复动作。
+                // 没有属性的节点（文件夹等）双击不动——展开 / 折叠已归箭头与「展开」行为。
                 if let Some(p) = n_property.clone() {
                     let req = PropertyRequest {
                         property: p,

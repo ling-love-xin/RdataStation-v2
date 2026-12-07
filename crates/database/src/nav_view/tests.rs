@@ -3430,3 +3430,78 @@ fn view_data_sql_has_no_row_limit() {
     // 表 / 视图但拿不到限定名：宁可空壳，也不注入指向不明对象的语句。
     assert!(nav_view_data_sql(&NavNodeKind::View, None).is_none());
 }
+
+/// 窗口级：**箭头与行名各管一件事**（对齐 DBeaver 的拆热区）。
+///
+/// - 点名字：只选中，不改展开态（此前单击兼做展开，点箭头和点名字是同一个结果）；
+/// - 点箭头：只切展开，不改选中。
+///
+/// 箭头靠 `stop_propagation` 断掉冒泡（先例 `vendor/gpui-component/src/dock/tab_panel.rs:666`
+/// 的标签页 ✕ 关闭按钮），所以既要断言「箭头生效」，也要断言「行本体的选中没跟着变」。
+#[gpui_kit::test]
+fn the_arrow_toggles_expansion_and_the_row_only_moves_the_selection(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let conn = "G_1";
+    let (view, cx) = open_nav_view_sized(cx, stub_host::StubNavHost::new(conn), None);
+    redraw(cx);
+
+    let row = cx.debug_bounds("nav-row-conn").expect("连接行应被画出");
+    cx.simulate_click(row.center(), gpui_kit::Modifiers::default());
+    redraw(cx);
+    cx.update(|_window, cx| {
+        let state = view.read(cx);
+        assert_eq!(
+            state.nav.borrow().selected_key.as_deref(),
+            Some(conn),
+            "单击行名要选中它"
+        );
+        assert!(
+            !state.nav.borrow().expanded.contains(conn),
+            "单击行名不再兼做展开（展开归左边箭头）"
+        );
+    });
+
+    // 选中先挪到别处，再点箭头：展开要切过去，而选中不许被顺走。
+    let expander = cx.debug_bounds("nav-expander").expect("连接行应有展开箭头");
+    cx.update(|_window, cx| {
+        view.update(cx, |this, cx| {
+            this.set_nav_selected(Some("elsewhere".to_string()), cx);
+        });
+    });
+    cx.simulate_click(expander.center(), gpui_kit::Modifiers::default());
+    redraw(cx);
+    cx.update(|_window, cx| {
+        let state = view.read(cx);
+        assert!(
+            state.nav.borrow().expanded.contains(conn),
+            "点箭头要切展开（否则树还是打不开）"
+        );
+        assert_eq!(
+            state.nav.borrow().selected_key.as_deref(),
+            Some("elsewhere"),
+            "点箭头不得改选中（否则又退回整行一个热区）"
+        );
+    });
+}
+
+/// 窗口级：行名双击仍然切展开（连接节点的既有约定「双击固定展开 / 折叠」）。
+///
+/// 单击不再展开之后，双击必须在**第二击**上把展开切一次（且只切一次，不能折回）。
+#[gpui_kit::test]
+fn double_clicking_a_row_toggles_expansion(cx: &mut gpui_kit::TestAppContext) {
+    let conn = "G_1";
+    let (view, cx) = open_nav_view_sized(cx, stub_host::StubNavHost::new(conn), None);
+    redraw(cx);
+
+    let row = cx.debug_bounds("nav-row-conn").expect("连接行应被画出");
+    cx.simulate_click(row.center(), gpui_kit::Modifiers::default());
+    cx.simulate_click(row.center(), gpui_kit::Modifiers::default());
+    redraw(cx);
+    cx.update(|_window, cx| {
+        assert!(
+            view.read(cx).nav.borrow().expanded.contains(conn),
+            "双击行名要切展开（第二击）"
+        );
+    });
+}
