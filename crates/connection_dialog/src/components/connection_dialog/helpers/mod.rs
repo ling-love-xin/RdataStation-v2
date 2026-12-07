@@ -164,9 +164,14 @@ pub(crate) fn dialog_width(viewport_w_rem: f32) -> Rems {
 
 /// 还差什么才能测试 / 保存：按顺序给出**第一个**缺口，全齐则 `None`。
 ///
-/// 判据与 `ClonedDialogState::collect` 逐项一致（类型/驱动 → 名称 → 地址），三处消费它：
-/// 保存 / 测试的拦截文案、Header 标签标红、以及后续若要给按钮置灰。
-/// 抽成纯函数是为了让它可单测——散在渲染里就没人能拦住判据漂移。
+/// 判断定义已经搬到 `pages::missing_list`（刀 9a：一处缺口要同时驱动「文案 / 左树跳转 /
+/// 树上 `!`」，判据必须是同一份）。本函数保留为**措辞回归护栏**：它存在的唯一意义是让
+/// `helpers/tests.rs` 里那 20+ 条断言继续锁住「先报哪个、怎么措辞」，一旦有人改乱了
+/// `missing_list` 的顺序或文案，测试会先叫。
+///
+/// 运行期代码不再调用它（`render` 直接用 `missing_list` + `blocker_message`），
+/// 因此只在测试构建里编译——否则 `pub(crate)` 无人调用会报 dead_code。
+#[cfg(test)]
 pub(crate) fn save_blocker(
     has_type: bool,
     driver_value: &str,
@@ -177,23 +182,17 @@ pub(crate) fn save_blocker(
     needs_project: bool,
     has_project: bool,
 ) -> Option<&'static str> {
-    if !has_type {
-        Some(tr("请先在左侧选择数据库类型"))
-    } else if driver_value.trim().is_empty() {
-        Some(tr("请选择驱动实现"))
-    } else if needs_project && !has_project {
-        Some(tr("请先选择项目（作用域为「仅项目」）"))
-    } else if name.trim().is_empty() {
-        Some(tr("请填写连接名称"))
-    } else if url.trim().is_empty() {
-        Some(if is_file_db {
-            tr("请选择或新建数据库文件（常规 → 连接设置）")
-        } else {
-            tr("请填写连接 URI")
-        })
-    } else {
-        None
-    }
+    super::pages::missing_list(
+        has_type,
+        driver_value,
+        name,
+        url,
+        is_file_db,
+        needs_project,
+        has_project,
+    )
+    .first()
+    .map(|m| m.message)
 }
 
 // ===== 地址口径（字段权威，URI 派生）=====

@@ -164,6 +164,21 @@ impl<H: 'static> ListDelegate for NavTreeDelegate<H> {
                     .text_color(theme.colors.muted_foreground),
             )
             .child(div().flex_1().min_w_0().overflow_hidden().child(label));
+        // 缺口标记（刀 9a）：保存/测试被拦过一次后，缺内容的节点上打 `!`。
+        //
+        // 只在 `blocked_hint` 之后出现：用户还在正常填写时不打扰（否则一进编辑态就满树红点，
+        // 那时「没填」和「填错了」在他眼里没有区别）。
+        if self.dialog.blocked_hint.get()
+            && has_missing_at(self.dialog.missing_nodes.borrow().as_slice(), node)
+        {
+            row = row.child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(theme.colors.danger)
+                    .child("!"),
+            );
+        }
         if let Some(sub) = subtitle {
             row = row.child(
                 div()

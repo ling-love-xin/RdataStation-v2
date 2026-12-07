@@ -1069,7 +1069,13 @@ impl<H: 'static> ConnectionDialogState<H> {
             // 作用域「仅项目」（默认）却没有项目根 → 落库目标不存在，保存前要说清楚。
             let needs_project = matches!(scope_from_label(&scope_sel), ConnectionScope::Project);
             let has_project = !project_path.read(cx).value().trim().is_empty();
-            let blocker: Option<&'static str> = save_blocker(
+            let hint_on = blocked_hint.get();
+            let missing_name = hint_on && name_now.trim().is_empty();
+            let missing_driver = hint_on && driver_is_empty;
+            // 缺口清单（刀 9a）：与 `blocker` 同一判据——`save_blocker` 就是它的首项。
+            // 逐帧刷新（判据只吃几个已读到的值，成本可忽略），给左树 `!` 与被拦下时的跳转用；
+            // 存的是**全部**缺口而不是第一条，否则一次只能标一页。
+            *self.missing_nodes.borrow_mut() = missing_list(
                 type_badge_now.is_some(),
                 &driver_now,
                 &name_now,
@@ -1078,9 +1084,6 @@ impl<H: 'static> ConnectionDialogState<H> {
                 needs_project,
                 has_project,
             );
-            let hint_on = blocked_hint.get();
-            let missing_name = hint_on && name_now.trim().is_empty();
-            let missing_driver = hint_on && driver_is_empty;
 
             // 过滤器四档全部以**连接 ID** 为键（`visible_databases` / `object_masks` 都是
             // `BTreeMap<conn_id, _>`）：编辑态取当前 ID，新建态为 `None` → 整组不渲染。
@@ -1336,6 +1339,9 @@ impl<H: 'static> ConnectionDialogState<H> {
                 let host_for_collect = host_input.clone();
                 let port_for_collect = port_input.clone();
                 let db_for_collect = db_input.clone();
+                // 刀 9a：被拦下时把左树跳到缺口页（缺口清单由 `render` 每帧写在这两个句柄上）。
+                let missing_nodes_h = Rc::clone(&self.missing_nodes);
+                let active_node_h = Rc::clone(&self.active_node);
                 Rc::new(move |window, app| {
                     // 在途：忽略重复触发（按钮已置灰，快捷键也会走到这儿）。
                     if busy.get() != BusyOp::None {
@@ -1364,12 +1370,21 @@ impl<H: 'static> ConnectionDialogState<H> {
                         app,
                     ) else {
                         // 拦截文案按**当前缺口**给，并把缺口字段的标签标红（见 `blocker`）。
+                        // 刀 9a：同时把左树跳到第一处缺口所在节点——文案已经写了页名，
+                        // 光写不跳等于让用户自己再找一遍。
                         blocked_hint.set(true);
-                        set_result_ok(
-                            &result,
-                            false,
-                            blocker.unwrap_or(tr("请填写名称、驱动与连接 URL")),
-                        );
+                        {
+                            let list = missing_nodes_h.borrow();
+                            if let Some(first) = list.first() {
+                                active_node_h.set(first.node);
+                            }
+                            set_result_ok(
+                                &result,
+                                false,
+                                blocker_message(list.as_slice())
+                                    .unwrap_or_else(|| tr("请填写名称、驱动与连接 URL").to_string()),
+                            );
+                        }
                         entity.update(app, |_, cx| cx.notify());
                         return;
                     };
@@ -1552,12 +1567,21 @@ impl<H: 'static> ConnectionDialogState<H> {
                             &pass,
                             app,
                         ) else {
+                            // 刀 9a：文案写页名 + 左树跳到该页（缺口清单见 `missing_nodes`）。
                             blocked_hint.set(true);
-                            set_result_ok(
-                                &result,
-                                false,
-                                blocker.unwrap_or(tr("请填写名称、驱动与连接 URL")),
-                            );
+                            {
+                                let list = dialog.missing_nodes.borrow();
+                                if let Some(first) = list.first() {
+                                    dialog.active_node.set(first.node);
+                                }
+                                set_result_ok(
+                                    &result,
+                                    false,
+                                    blocker_message(list.as_slice()).unwrap_or_else(|| {
+                                        tr("请填写名称、驱动与连接 URL").to_string()
+                                    }),
+                                );
+                            }
                             entity.update(app, |_, cx| cx.notify());
                             return;
                         };

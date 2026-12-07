@@ -4,7 +4,7 @@
 > 本文件只做一件事：把原型里的每一个可用控件，落到 RDS 现有 Rust/GPUI 代码的真实文件与函数上，并说清分几刀、每刀怎么验、哪里可能翻车。
 > 日期：2026-12-07（刀 8 实录补于 2026-12-08）。当前主树 `main` 干净。
 >
-> **进度**：刀 0–刀 8 已完成并合入 `main`；剩刀 9（保存语义）/ 刀 10（收尾）未开始。
+> **进度**：刀 0–刀 8 与刀 9a 已完成并合入 `main`；剩刀 9b（UNCHANGED + 重连询问）/ 刀 10（收尾）未开始（刀 9c 由持久层满足）。
 
 ---
 
@@ -524,16 +524,49 @@ fn effective_connect_timeout_ms(advanced_options: Option<&str>, global_ms: u64) 
 - 六项禁用项若将来接上消费点，先回本文件补一行矩阵再发布。
 - 提交：`feat(connection-dialog): 错误和超时页接入连接级建连超时覆盖`
 
-### 刀 9 · 保存语义（约 1.5 人日）
+### 刀 9 · 保存语义（原估 1.5 人日；**实际拆成 9a / 9b**，9c 已由持久层满足）
 
-四件事，全部在 `state.rs` 的 `collect`（`:1775` 起）与 `footer.rs`：
+> 拆分原因（2026-12-08）：四件事里「UNCHANGED」写歪会**静默丢数据**（用户改了一个字符却判定"没变"，改动不落盘），
+> 属于必须单独一刀、单独验证的风险项；「校验 + 定位」是纯加值、可纯函数单测。混在一刀里，
+> 出问题分不清是判据错了还是比较错了。
 
-1. **逐页校验 + 定位**：每页暴露 `fn missing(&self) -> Vec<Missing>`；保存时定位首个缺失节点，`active_node` 跳过去、输入框标红、节点打 `!`、顶部摘要变红。
-2. **UNCHANGED**：保存前与"上次保存快照"比（`staging.rs:339` 已有类似比较的雏形）——一致就**不落盘、不重连**。
-3. **重连询问**：有改动且当前已连接 → 二选一"稍后重连 / 立即重连"（复用现有 dialog 能力，不新手搓）。
-4. **解除引用即清口令**：`isSavePassword()==false` 语义对齐 DBeaver——**置空而不是留旧值**（`save_password` 字段已在 `connection/model.rs:126-129`）。
-- 验证：改一个字符再保存 → 不落盘（看 `updated_at` 不变）；改主机 → 弹重连；取消 → 全部回滚到上次保存态。
-- 提交：`feat(connection-dialog): 编辑态保存语义（校验定位/UNCHANGED/重连/清口令）`
+#### 刀 9a · 逐页校验 + 定位（**已完成并合入 `main`**）
+
+- **单一判据**：新增 `pages/validation.rs` —— `Missing { node, message }` + `missing_list(..) -> Vec<Missing>`
+  （**不短路**，一次收全部缺口）+ `blocker_message()` + `has_missing_at()`。`helpers::save_blocker`
+  降级为它的「首项视图」，并标 `#[cfg(test)]`：只作措辞回归护栏（`helpers/tests.rs` 那 20+ 条断言继续锁顺序与文案）。
+- **定位**：`do_test` / `do_batch_commit`（编辑态）在 `collect` 返回 `None` 时，按 `missing_nodes.first()` 写
+  `active_node` —— 左树跳到缺口页；结果行文案变成 `页面 › 缺什么`（如「连接设置 › 请填写连接名称」）。
+- **树上 `!`**：`nav_tree::render_item` 在 `blocked_hint` 为真时，给缺口节点打 `danger` 色 `!`；
+  未拦截过不出现（避免一进编辑态满树红点，"没填"和"填错了"在用户眼里就没区别了）。
+- **地址标红**：新增 `helpers/form.rs::form_field_danger`，只加一颗 4px `danger` 圆点、标签文字仍走 muted
+  （`danger` 压 muted 不足 4.5:1，12px 正文不合格；与 `header_label_state` 同口径）。落点：文件型「地址 / URI」行、网络型「URI」行。
+  名称 / 驱动仍走 Header 已有的圆点。
+- **为什么不给输入框描边标红**：`vendor/gpui-component/src/input/input.rs` 的 `Input` **没有** `invalid`，
+  只有 `input/group.rs:91` `InputGroup::invalid(bool)`；包一层 `InputGroup` 会改变本对话框输入框的视觉基线
+  （全仓唯一用法在 `crates/app/src/sql_lineage_window.rs:897`）。要动就是一次全局视觉口径变更，不在本刀偷偷做。
+- **验证**：`cargo check -p rds-connection-dialog --tests` 零错零告警；`--lib` **172 passed**（166 + 6 条新增判据测试）；
+  `dialog_window_smoke` **3 passed**；`connection_render_matrix` **14 passed**。
+- **仍未做**：真实窗口里的人眼核验（预览 exe 在 agent 会话里建不了窗口）；缺口目前全部落在「连接设置」页——
+  结构已经支持跨页（`Missing.node`），但"网络通道引用失效"这类跨页缺口**尚未升级为拦截项**（会改变保存行为，留到有消费点时再定）。
+- 提交：`feat(connection-dialog): 保存前缺口定位（单判据 + 跳页 + 树上标记）`
+
+#### 刀 9b · UNCHANGED + 重连询问（未开始）
+
+- **UNCHANGED 的难点（调研结论）**：`props` 的"驱动默认值同步"发生在 `render.rs:787-808`（render 是权威同步点）。
+  若"上次保存快照"在 `load_for_edit` 之后立刻取，就会与首帧同步后的 `props` 产生**假差异**（安全方向：多写一次）；
+  真正的风险是**指纹漏字段** → 假 unchanged → 静默丢改动。因此基线必须覆盖 `DataSourceSaveInput` **全部**字段，
+  否则应放弃 UNCHANGED、改为总是写入。
+- **重连询问**：`ConnectionDialogHost` 已有多个带默认实现的可选方法（`show_plugin_manager` / `show_config_center` /
+  `open_visible_databases` / `open_object_mask`），按同一范式加 `is_connection_open(conn_id) -> bool` 与
+  `reconnect_connection(..)`；workbench 侧数据源在 `workbench/src/services/nav_runtime.rs:239 is_connected`。
+  交互用 footer 内联两按钮确认条，比新开模态便宜，也不打断"保存并退出"的一次性收尾。
+
+#### 刀 9c · 解除引用即清口令（**已由持久层满足，无新增代码**）
+
+- `data_source_service.rs:1704-1713` `project_connection_from_input`：`input.save_password == Some(false)` →
+  `password_encrypted = None`（P0-4）；`collect` / `draft_to_save_input` 已写 `save_password: Some(self.save_credentials.get())`；
+  `state.rs` 已有既有测试断言「关掉保存凭据 → `save_password == Some(false)`」。语义与 DBeaver 一致：**置空，不留旧值**。
 
 ### 刀 10 · 收尾（约 1 人日）
 
@@ -620,8 +653,9 @@ fn effective_connect_timeout_ms(advanced_options: Option<&str>, global_ms: u64) 
 - [ ] 三态控件在"继承"态保存后，`advanced_options` 中**没有**该键
 - [x] 元数据页只出现一个真开关（显示系统对象，落 `advanced_options.navigator.show_system_objects`），DBeaver 的六项各有一行原因且无控件；该页可从左树进入（刀 7 落地）
 - [x] 错误和超时页只出现"打开连接超时"，其余项有说明不给假开关（刀 8 落地：落 `advanced_options.timeouts.connect_ms`，六项禁用行各带原因；端到端"3s 掐断"实测未做，值→duration 已有单测）
+- [x] 保存 / 测试被拦下时，左树跳到第一处缺口节点，结果行给「页面 › 缺什么」，缺口节点上出现 `!`（刀 9a 落地：判据单源 `pages::missing_list`，`missing_list_*` 6 条单测；人眼未验）
 - [ ] 未改动时保存 → `updated_at` 不变（UNCHANGED 生效）
-- [ ] 解除凭据引用后，连接记录里没有残留口令
+- [x] 解除凭据引用后，连接记录里没有残留口令（刀 9c：持久层 `project_connection_from_input` 在 `save_password=false` 时置 `password_encrypted=None`，`data_source_service.rs:1704-1713`；`state.rs` 既有测试断言 `save_password == Some(false)`）
 - [ ] 旧草稿（带 `active_tab=2/3/4`）打开后落到合理节点，不空白
 - [ ] `dialog_window_smoke` 与 `cargo test -p rds-connection-dialog` 全绿
 - [ ] 视觉经人工核验（明/暗两套主题各一次）
@@ -644,7 +678,9 @@ crates/connection_dialog/src/components/connection_dialog/
   pages/meta_page.rs          # 刀7：显示系统对象开关 + 六项未发布的书面理由（两张卡）
   pages/error_page.rs         # 刀8：建连超时覆盖 + 六项未发布的书面理由（三张卡）
                               #   同刀抽 `effective_connect_timeout_ms`（runtime.rs）并加单测
-  nav_tree.rs                 # 刀1：左树装配（List + NavTreeDelegate）
+  pages/validation.rs         # 刀9a：保存前缺口（Missing 带节点 + missing_list 不短路 + blocker_message）6 条单测
+  helpers/form.rs             # 刀9a：+ form_field_danger（标签加 4px danger 圆点，不动文字色）
+  nav_tree.rs                 # 刀1：左树装配（List + NavTreeDelegate）；刀9a：缺口节点打 `!`
   header.rs                   # 刀2 起：单行只读身份条（不再承载编辑）
 ```
 既有文件改动集中在：`render.rs`（壳 + 缺口提示上移 + 刀 4 的双层派发）、`state.rs`（状态与快照）、`staging.rs`（草稿兼容）、`footer.rs`（保存语义）。`advanced_tab.rs` **已于刀 4 删除**。

@@ -50,6 +50,7 @@ impl<H: 'static> ConnectionDialogState<H> {
             active_node: Rc::new(Cell::new(EditorNode::Connection)),
             nav_is_file_db: Rc::new(Cell::new(false)),
             nav_tree: Rc::new(RefCell::new(None)),
+            missing_nodes: Rc::new(RefCell::new(Vec::new())),
             env: cx.new(|cx| {
                 SelectState::new(
                     SearchableVec::new(Vec::<SharedString>::new()),

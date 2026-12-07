@@ -513,6 +513,12 @@ pub struct ConnectionDialogState<H: 'static> {
     /// 放这里而不是塞进委托的构造参数：编辑态改驱动会让行集合（有无「网络通道」）跟着变，
     /// 委托每帧读一次比"类型变了就重建列表"省事，也不丢选中态。
     pub nav_is_file_db: Rc<Cell<bool>>,
+    /// 保存前缺口的清单（刀 9a：`render` 每帧按 `pages::missing_list` 刷新）。
+    ///
+    /// 三处读它：左树给这些节点打 `!`、保存/测试被拦下时跳到第一处缺口、拦截文案。
+    /// 存整条 `Missing`（节点 + 文案）而不是只存节点：文案要在拦截那一刻现取，
+    /// 分开存两次就会有两份可能不同步的数据。
+    pub missing_nodes: Rc<RefCell<Vec<Missing>>>,
     pub env: Entity<SelectState<SearchableVec<SharedString>>>,
     pub env_list: Rc<RefCell<Vec<Environment>>>,
     /// 认证方法（选项来自当前驱动的 `supported_auth_types`；连接时用于注入凭据）。

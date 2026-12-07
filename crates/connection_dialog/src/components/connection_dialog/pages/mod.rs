@@ -32,6 +32,7 @@ mod identity;
 mod meta_page;
 mod network_page;
 mod session_page;
+mod validation;
 
 pub(crate) use connection_page::*;
 pub(crate) use driver_props_page::*;
@@ -42,6 +43,7 @@ pub(crate) use identity::*;
 pub(crate) use meta_page::*;
 pub(crate) use network_page::*;
 pub(crate) use session_page::*;
+pub(crate) use validation::*;
 
 /// 编辑态左树的节点。
 ///

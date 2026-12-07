@@ -19,6 +19,45 @@ pub(crate) fn dialog_form(theme: &Theme) -> Form {
         .columns(1)
 }
 
+/// 同 [`form_field`]，但标签左端可带一颗 `danger` 圆点（刀 9a 的「这行还差着」标记）。
+///
+/// 为什么只加圆点、不改文字色：`danger` 压 `muted_foreground` 这一档不足 4.5:1，
+/// 12px 正文不合格；圆点 4px 小于行高，不会把行撑高（与 `header_label_state` 同一口径）。
+/// 语义色只在这一处出现，标签文案仍走 muted，视觉上只是「多了一个提示点」。
+pub(crate) fn form_field_danger(
+    theme: &Theme,
+    label: impl Into<SharedString>,
+    danger: bool,
+    control: impl IntoElement,
+) -> Field {
+    let text = Rc::new(label.into());
+    let muted = theme.colors.muted_foreground;
+    let dot = theme.colors.danger;
+    Field::new()
+        .items_center()
+        .label_fn(move |_, _| {
+            let mut row = div()
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .text_xs()
+                .text_ellipsis()
+                .text_color(muted);
+            if danger {
+                row = row.child(
+                    div()
+                        .w(rems(0.25))
+                        .h(rems(0.25))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(dot),
+                );
+            }
+            row.child(text.to_string())
+        })
+        .child(control)
+}
+
 /// 表单字段：标签列（`text_xs` / muted）+ 控件列。
 ///
 /// `label_fn` 的闭包是 `Fn`（`Field` 内部按 `Rc` 存储、可多次调用），标签文案因此

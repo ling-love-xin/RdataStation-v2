@@ -217,6 +217,9 @@ pub(crate) fn connection_page_ui<H: 'static>(p: ConnectionPage<'_, H>, cx: &App)
     // 驱动声明的连接字段（`drivers.config_schema`）已在入口计算（`form_fields`）。
     // 地址行标签固定为「地址 / URI」（用户明确要求），字段标签不覆盖它。
     let addr_label = address_label(is_file_db);
+    // 地址缺口标记（刀 9a）：被拦过一次之后地址仍空 → 标签加一颗红点，
+    // 与「名称 / 驱动」的同口径标记凑成一组（`blocked_hint` 之前不出现，免得一进来满屏红）。
+    let missing_url = state.blocked_hint.get() && url.read(cx).value().trim().is_empty();
 
     // 未选类型 / 驱动：表单整体置灰不可输入（控件仍在，只改可用性）。
     // 分组① 连接设置（**按驱动动态渲染**）：
@@ -226,9 +229,10 @@ pub(crate) fn connection_page_ui<H: 'static>(p: ConnectionPage<'_, H>, cx: &App)
         // 表单容器＝组件 `Form::horizontal`（单列网格）：标签列 / 行距由组件给，
         // 不再手拼 `form_row` + `hint_line`（见 `helpers/form.rs`）。
         dialog_form(theme)
-            .child(form_field(
+            .child(form_field_danger(
                 theme,
                 addr_label,
+                missing_url,
                 div()
                     .h_flex()
                     .items_center()
@@ -301,9 +305,10 @@ pub(crate) fn connection_page_ui<H: 'static>(p: ConnectionPage<'_, H>, cx: &App)
         };
 
         // 行 2：URI。主机模式只读（由字段派生）；URI 模式可编辑（输入即反解析回字段）。
-        let uri_row = form_field(
+        let uri_row = form_field_danger(
             theme,
             tr("URI"),
+            missing_url,
             Input::new(url).disabled(form_disabled || !uri_editable),
         );
 
