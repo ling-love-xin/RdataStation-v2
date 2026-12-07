@@ -6,7 +6,7 @@
 //!
 //! 页面清单（随刀推进逐个落地）：
 //! - [`connection_page_ui`] —— 连接设置（连接参数 / 数据库认证 / 连接安全），刀 2
-//! - `network_tab_ui` —— 网络通道（暂留旧位置 `network_tab.rs`，刀 3 迁入）
+//! - [`network_page_ui`] —— 连接设置 › 网络通道（有序引用行），刀 3
 //! - `advanced_tab_ui` —— 高级（驱动属性 + 环境与策略 + 能力），刀 4 拆成两页
 //!
 //! 背景：编辑态曾是单层页签（`dialog_tab_defs`，内部索引 0 常规 / 1 网络 / 4 高级），
@@ -20,9 +20,11 @@
 
 mod connection_page;
 mod identity;
+mod network_page;
 
 pub(crate) use connection_page::*;
 pub(crate) use identity::*;
+pub(crate) use network_page::*;
 
 /// 编辑态左树的节点。
 ///
@@ -56,9 +58,6 @@ pub enum EditorNode {
 
 impl EditorNode {
     /// 所属顶层节点（顶层节点的 `parent` 是自己，便于"选中子节点时高亮父节点"）。
-    ///
-    /// 刀 3 引入父子缩进后由渲染消费；本刀树是扁平的，先留着。
-    #[allow(dead_code)]
     pub(crate) fn parent(self) -> Self {
         match self {
             Self::Network | Self::DriverProps | Self::SessionInit => Self::Connection,
@@ -66,8 +65,7 @@ impl EditorNode {
         }
     }
 
-    /// 是否是子节点（渲染时缩进一级；同 `parent`，刀 3 起消费）。
-    #[allow(dead_code)]
+    /// 是否是子节点（左树渲染时缩进一级）。
     pub(crate) fn is_subnode(self) -> bool {
         self.parent() != self
     }
@@ -136,6 +134,21 @@ pub(crate) fn nav_key(node: EditorNode) -> &'static str {
         EditorNode::General => "general",
         EditorNode::Metadata => "metadata",
         EditorNode::Errors => "errors",
+    }
+}
+
+/// 「网络通道」行右侧的副标题：启用链的跳数（0 跳 = 直连，断链优先报断）。
+///
+/// 数值来源是 `state.network_rows` 的**同一份**解析缓存（`helpers::net_rows_chain`），
+/// 左树不再自己解析一遍网络 JSON。写成纯函数：调用方给数，这里只决定文案，
+/// 于是"数从哪来"和"文案怎么写"各自可测。
+pub(crate) fn network_nav_subtitle(hops: usize, broken: bool) -> String {
+    if broken {
+        "断链".to_string()
+    } else if hops == 0 {
+        "直连".to_string()
+    } else {
+        format!("{hops} 跳")
     }
 }
 
@@ -283,6 +296,17 @@ mod tests {
             assert_eq!(legacy_tab_of(node), 4);
             assert_eq!(node_of_legacy_tab(legacy_tab_of(node)), EditorNode::DriverProps);
         }
+    }
+
+    #[test]
+    fn network_nav_subtitle_reports_hops_direct_and_broken() {
+        // 0 跳 = 直连（不写成「0 跳」，那会被读成"有链路但没节点"）。
+        assert_eq!(super::network_nav_subtitle(0, false), "直连");
+        assert_eq!(super::network_nav_subtitle(1, false), "1 跳");
+        assert_eq!(super::network_nav_subtitle(4, false), "4 跳");
+        // 断链优先：此时跳数为 0 也不能说"直连"——那会把失效的连接说成没配代理。
+        assert_eq!(super::network_nav_subtitle(0, true), "断链");
+        assert_eq!(super::network_nav_subtitle(3, true), "断链");
     }
 
     #[test]

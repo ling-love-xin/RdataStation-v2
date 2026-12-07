@@ -1,7 +1,9 @@
-use super::*;
+// 本文件在 `pages/` 下，比原先深一层：共用件从祖父模块（`connection_dialog`）取。
+use super::super::*;
 use shared::i18n::tr_dyn;
 
-/// 网络页：出口路径（只读）→ 网络节点（有序引用行）→ TLS（一行）。
+/// 网络通道页（刀 3 从 `network_tab.rs` 原样迁入，逻辑零改动）：出口路径（只读）→ 网络节点
+/// （有序引用行）→ TLS（一行）。
 ///
 /// 版式依据 2026-12-03 定稿原型（`examples/net_nodes_preview.rs`，提交 `a9a3b877`）：
 /// - 一行 = 一个对全局档案的引用；行序即执行顺序，停用行保留但不参与链路；
@@ -9,7 +11,7 @@ use shared::i18n::tr_dyn;
 /// - 增 / 删 / 改序 / 启停只改这一条连接，不碰档案本身（改档案去配置中心）。
 ///
 /// 解析在状态刷新时完成（`state.network_rows`），render 只读缓存，不读 JSON。
-pub(crate) fn network_tab_ui<H: 'static>(
+pub(crate) fn network_page_ui<H: 'static>(
     state: &Rc<ConnectionDialogState<H>>,
     shared: &Rc<dyn ConnectionDialogHost>,
     entity: &Entity<H>,

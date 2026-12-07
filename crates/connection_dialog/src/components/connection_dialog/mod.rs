@@ -135,7 +135,6 @@ mod helpers;
 mod managers;
 // 编辑态左树导航（`List` + 委托，刀 1）。
 mod nav_tree;
-mod network_tab;
 // 页面目录：节点模型 + 外壳判定 + 旧页签索引映射，以及 `pages/` 下的页面本体。
 mod pages;
 mod panels;
@@ -150,7 +149,6 @@ mod type_tree;
 pub(crate) use advanced_tab::*;
 pub(crate) use footer::*;
 pub(crate) use header::*;
-pub(crate) use network_tab::*;
 pub(crate) use panels::*;
 pub(crate) use result_row::*;
 pub(crate) use side_panel::*;

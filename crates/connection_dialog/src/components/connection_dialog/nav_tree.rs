@@ -9,7 +9,9 @@
 //!    `sidebar_accent`」——`ListItem` 的选中态正是 `list_active`（`list_item.rs`）。
 //! 3. 形状也对：七行以内、不需要折叠动画，`Sidebar` 的图标折叠 / offcanvas 能力用不上。
 //!
-//! 行与节点的对应关系全部来自 `pages.rs`（`nav_nodes` / `nav_label`），本文件只管画与转发。
+//! 行与节点的对应关系全部来自 `pages/mod.rs`（`nav_nodes` / `nav_label` / `network_nav_subtitle`），
+//! 本文件只管画与转发。刀 3 起子节点（网络通道 / 驱动属性 / 会话初始化）内容缩进一级，
+//! 且「网络通道」行右侧报启用跳数（`3 跳` / `直连` / `断链`）。
 
 use super::*;
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
@@ -61,6 +63,21 @@ impl<H: 'static> NavTreeDelegate<H> {
     fn node_at(&self, ix: IndexPath) -> Option<EditorNode> {
         nav_nodes(self.is_file_db()).get(ix.row).copied()
     }
+
+    /// 行右侧的副标题（只有「有量可报」的节点才有）。
+    ///
+    /// 「网络通道」读的是 `state.network_rows` 这份**解析缓存**（与网络页同一来源），
+    /// 左树不自己再解析一遍 `network_refs` 的 JSON。
+    fn subtitle(&self, node: EditorNode) -> Option<String> {
+        match node {
+            EditorNode::Network => {
+                let rows = self.dialog.network_rows.borrow();
+                let (hops, _tls, broken) = net_rows_chain(&rows);
+                Some(network_nav_subtitle(hops.len(), broken.is_some()))
+            }
+            _ => None,
+        }
+    }
 }
 
 impl<H: 'static> ListDelegate for NavTreeDelegate<H> {
@@ -86,7 +103,35 @@ impl<H: 'static> ListDelegate for NavTreeDelegate<H> {
     ) -> Option<ListItem> {
         let node = self.node_at(ix)?;
         let label = tr(nav_label(node));
+        let subtitle = self.subtitle(node);
         let theme = cx.theme();
+        // 子节点内容缩进一级（选中/悬停底色仍占满整行，与 VSCode 设置树一致：
+        // 是内容在层级里下沉，不是整行缩窄）。
+        let indent = if node.is_subnode() {
+            rems(2.0)
+        } else {
+            rems(0.0)
+        };
+        let mut row = div()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .pl(indent)
+            .child(
+                Icon::new(node_icon(node))
+                    .size(rems(crate::ui::ICON_SIZE_SM))
+                    .text_color(theme.colors.muted_foreground),
+            )
+            .child(div().flex_1().min_w_0().overflow_hidden().child(label));
+        if let Some(sub) = subtitle {
+            row = row.child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(sub),
+            );
+        }
         Some(
             // ElementId 用业务键（节点），不用行号：类型切换后行号会挪位。
             ListItem::new(ElementId::Name(SharedString::from(format!(
@@ -99,18 +144,7 @@ impl<H: 'static> ListDelegate for NavTreeDelegate<H> {
             // 行高与其它列表一致；字号跟随主题（`text_sm` = 主题的 14px 档）。
             .text_sm()
             .accessibility_label(label)
-            .child(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Icon::new(node_icon(node))
-                            .size(rems(crate::ui::ICON_SIZE_SM))
-                            .text_color(theme.colors.muted_foreground),
-                    )
-                    .child(div().flex_1().min_w_0().overflow_hidden().child(label)),
-            ),
+            .child(row),
         )
     }
 

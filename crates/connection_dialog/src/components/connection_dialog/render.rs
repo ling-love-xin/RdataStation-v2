@@ -1074,7 +1074,7 @@ impl<H: 'static> ConnectionDialogState<H> {
             let missing_driver = hint_on && driver_is_empty;
 
             let tab_content = match tab_ix_now {
-                1 => network_tab_ui(&state, &shared, &entity, theme, &make_section, cx),
+                1 => network_page_ui(&state, &shared, &entity, theme, &make_section, cx),
                 4 => advanced_tab_ui(
                     AdvancedTab {
                         env: &env,
