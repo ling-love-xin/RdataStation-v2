@@ -183,6 +183,12 @@ pub struct SessionView {
     /// 与 `channel_options` 同一条口径：**可用性与清单都是宿主的事实**（连接池 / 运行时状态），
     /// ui 不查连接、不猜哪条在线，只把宿主给的表摆出来。
     executor_candidates: Vec<ExecCandidate>,
+    /// 绑定连接的**库名**（`public@postgres` 里 `@` 后面那段；`None` = 连接没配库）
+    ///
+    /// 与 `schema` 分开：schema 是会话变量（可切），库是连接配置的一部分（切它等于换连接）。
+    database: Option<String>,
+    /// schema 下拉的候选（宿主按导航缓存推来；空 = 那一格只显示、不可切）
+    schema_candidates: Vec<String>,
 }
 
 impl SessionView {
@@ -197,6 +203,8 @@ impl SessionView {
             connection_dialect: None,
             in_transaction: false,
             executor_candidates: Vec::new(),
+            database: None,
+            schema_candidates: Vec::new(),
         }
     }
 
@@ -212,6 +220,8 @@ impl SessionView {
             connection_dialect: None,
             in_transaction: false,
             executor_candidates: Vec::new(),
+            database: None,
+            schema_candidates: Vec::new(),
         }
     }
 
@@ -242,6 +252,18 @@ impl SessionView {
     /// 带上连接下拉的候选（宿主推来；空 = 工具栏连接格只显示）
     pub fn with_executor_candidates(mut self, candidates: Vec<ExecCandidate>) -> Self {
         self.executor_candidates = candidates;
+        self
+    }
+
+    /// 带上绑定连接的库名（工具栏 schema 格 `public@库` 的后半段）
+    pub fn with_database(mut self, database: Option<String>) -> Self {
+        self.database = database.filter(|name| !name.trim().is_empty());
+        self
+    }
+
+    /// 带上 schema 下拉的候选（宿主推来；空 = 那一格只显示、不可切）
+    pub fn with_schema_candidates(mut self, candidates: Vec<String>) -> Self {
+        self.schema_candidates = candidates;
         self
     }
 
@@ -286,6 +308,16 @@ impl SessionView {
     /// 连接下拉的候选（宿主推来；空 = 连接格只显示）
     pub fn executor_candidates(&self) -> &[ExecCandidate] {
         &self.executor_candidates
+    }
+
+    /// 绑定连接的库名（`public@postgres` 的后半段；`None` = 连接没配库）
+    pub fn database(&self) -> Option<&str> {
+        self.database.as_deref()
+    }
+
+    /// schema 下拉的候选（宿主按导航缓存推来；空 = 那一格只显示）
+    pub fn schema_candidates(&self) -> &[String] {
+        &self.schema_candidates
     }
 
     pub fn schema(&self) -> Option<&str> {

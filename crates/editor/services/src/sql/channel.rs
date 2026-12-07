@@ -75,10 +75,13 @@ impl ChannelAvailabilitySet {
 /// 通道菜单里的一项
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelMenuItem {
-    /// 菜单上的文案（不可用时把原因缀在行尾）
+    /// 菜单上的文案：**只有档名**（不可选的档靠 `PopupMenuItem::disabled` 表达，
+    /// 原因不进文案——用户裁决：三档的括号说明不要摆在菜单上）
     pub label: String,
     pub channel: ExecChannel,
     pub available: bool,
+    /// 不可用的原因（菜单不显示；留给状态 / 日志 / 将来的悬停提示）
+    pub reason: Option<String>,
     /// 是不是当前选中的通道（菜单里打勾）
     pub current: bool,
 }
@@ -102,14 +105,12 @@ pub fn menu_items(
                     (gate.available, gate.reason)
                 }
             };
-            let label = match &reason {
-                Some(reason) => format!("{}（{reason}）", channel.label()),
-                None => channel.label().to_string(),
-            };
+            let label = channel.label().to_string();
             ChannelMenuItem {
                 label,
                 channel,
                 available,
+                reason,
                 current: channel == current,
             }
         })

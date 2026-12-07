@@ -1020,6 +1020,37 @@ impl AppEditorGateway {
         view.update(cx, |view, view_cx| view.restore_folds(spans, view_cx));
     }
 
+    /// schema 绑定恢复（读侧）：本机层 `LocalDocState.schema` → 适配器 + 视图面板。
+    ///
+    /// 与 `restore_folds` 同一条口径（只吃本机层、读失败就跳过）：schema 是"这份文件在这台
+    /// 机器上习惯落在哪个命名空间"，不是文件内容的一部分，不随文件提交；换台机器该回连接默认。
+    ///
+    /// 两处都要写：适配器那份决定**下一次执行**随请求走的 schema，面板那份决定工具栏
+    /// 那一格显示什么——只写一处就会出现"格子里写着 sales、跑在 public"。
+    fn restore_schema(&self, id: &DocumentId, view: &Entity<EditorView>, cx: &mut App) {
+        let Some(meta) = self.meta.clone() else {
+            return;
+        };
+        let path = self
+            .adapter
+            .borrow()
+            .store()
+            .get(id)
+            .and_then(|doc| doc.path().cloned());
+        let Some(path) = path else {
+            return;
+        };
+        let Ok(snapshot) = meta.snapshot(&path.display().to_string()) else {
+            tracing::debug!(document = id.as_str(), "editor: schema 恢复跳过（本机层读失败）");
+            return;
+        };
+        let Some(schema) = snapshot.local.schema else {
+            return;
+        };
+        self.adapter.borrow_mut().set_schema(id, Some(schema.clone()));
+        view.update(cx, |view, view_cx| view.set_schema(Some(schema), view_cx));
+    }
+
     /// 模式订阅（写侧）：视图 `ModeChanged` → 适配器规格 + 执行绑定 + 视图会话快照 + 便携层落盘。
     ///
     /// 四条落点（共识 §5「模式 → 绑定」+ B 口径持久化）：
@@ -1180,9 +1211,12 @@ impl AppEditorGateway {
                 .map(|(start_line, end_line)| FoldSpan { start_line, end_line })
                 .collect()
         };
+        // schema 绑定（本机层）：与光标 / 折叠同一时机写一次。它是"这台机器上这份文件习惯
+        // 落在哪个命名空间"，不写便携层（不随文件提交，换台机器回连接默认）。
+        // 从适配器读而不是从视图读：适配器那份才是执行请求用的那一份（两份必须同源）。
+        local.schema = self.adapter.borrow().schema_of(id);
         let _ = meta.save_local(&target, &local);
     }
-
     /// 文档当前文本（面板 / 测试读口；未打开或视图未挂时为 `None`）
     pub fn text_of(&self, key: &DocKey, cx: &App) -> Option<String> {
         let id = id_of(key);
@@ -1411,8 +1445,38 @@ impl AppEditorGateway {
         self.apply_language_override(&opened.id, cx);
         // 模式同理（B 口径）：先换适配器模式，`materialize` 才知道结果区按哪一档分叉
         self.apply_mode_override(&opened.id, cx);
+        // 打开就是"新开始"：通道闸放回源库（用户口径：导航里打开编辑器默认「执行通道：源库」）。
+        // 放在 `materialize` 之前，新面板首帧就按源库摆；闸是全局一处，见下面的理由。
+        if matches!(opened.how, How::New | How::Reused) {
+            self.reset_channel_on_open(cx);
+        }
         self.materialize(&opened.id, text, window, cx);
         Ok((DocKey::new(opened.id.as_str()), opened.how))
+    }
+
+    /// 把执行通道放回源库，并把所有已挂视图的快照一起改过来
+    ///
+    /// 通道闸在执行器里是**全局一个槽**（`ChannelSwitch`，`statement_allowed` 与结果徽标都读它），
+    /// 没有"每份文档一个通道"。所以打开新文档时只改本文档的快照是不成立的：别的文档还摆着
+    /// 「本地加速」，它显示的和真跑的就不是一回事。这里改闸之后把在册视图的快照一并改掉，
+    /// 工具栏、状态栏与执行口径才是同一句话。
+    ///
+    /// 没有开关（老装配 / 测试）时什么都不做：`current_channel` 本来就按源库兜底。
+    fn reset_channel_on_open(&self, cx: &mut App) {
+        let Some(switch) = self.channel_switch.borrow().clone() else {
+            return;
+        };
+        if switch.get() == ExecChannel::Source {
+            return;
+        }
+        switch.set(ExecChannel::Source);
+        // 先收集再 update：`view.update` 会跑渲染逻辑，借用期内再碰 `views` 会撞 RefCell
+        let views: Vec<Entity<EditorView>> = self.views.borrow().values().cloned().collect();
+        for view in views {
+            view.update(cx, |view, view_cx| {
+                view.set_channel(ExecChannel::Source, view_cx);
+            });
+        }
     }
 
     /// 把一次性写回的文本落地：视图在 → 改内核；视图不在 → 建面板（文本即初值）
@@ -1499,6 +1563,23 @@ impl AppEditorGateway {
         );
         // 连接下拉候选：清单与在线态都来自连接端口（渲染路径只读内存快照）
         let executor_candidates = executor_candidates_for(self.diag_ports.borrow().as_ref());
+        // 连接格 / schema 格的两份事实：库名（`public@库` 的后半段）与 schema 候选。
+        // 都只在**有绑定连接**时才问端口：未绑定文档的 schema 格写「选择数据库」，无从谈起。
+        let bound_conn = bound_connection(&bind);
+        let database = match (bound_conn, self.diag_ports.borrow().as_ref()) {
+            (Some(conn), Some(ports)) => ports
+                .connection
+                .identity(conn)
+                .and_then(|identity| identity.database),
+            _ => None,
+        };
+        let schema_candidates = match (bound_conn, self.diag_ports.borrow().as_ref()) {
+            (Some(conn), Some(ports)) => ports.connection.schemas(conn, database.as_deref()),
+            _ => Vec::new(),
+        };
+        // 文档绑定的 schema：打开 / 重开时从适配器回填（持久化那条路见 `remember_view`），
+        // 没有就走连接默认——面板与执行请求读同一份，不会出现"工具栏写着 A、跑在 B"
+        let doc_schema = self.adapter.borrow().schema_of(&id);
         let panel = EditorPanel::new(
             id.clone(),
             SpecView::new(spec.shape(), spec.lang()).with_profile(Some(profile)),
@@ -1521,7 +1602,11 @@ impl AppEditorGateway {
                 .with_channel(channel)
                 .with_channel_options(channel_options)
                 // 工具栏连接格的下拉候选（同样由宿主推：ui 不查连接池）
-                .with_executor_candidates(executor_candidates),
+                .with_executor_candidates(executor_candidates)
+                // 工具栏 schema 格：库名 + 候选 + 文档当前绑定（三格齐了才画得出 `public@库`）
+                .with_database(database)
+                .with_schema_candidates(schema_candidates)
+                .with_schema(doc_schema),
         )
         .with_mode(mode);
         let body = text.unwrap_or_default();
@@ -1632,6 +1717,8 @@ impl AppEditorGateway {
         }
         // 折叠态恢复（C7）：本机层记的区间排进正文队列，候选齐了由渲染同步点折起来
         self.restore_folds(id, &entity, cx);
+        // schema 绑定恢复：本机层记的那一格回填适配器与面板（执行与显示读同一份）
+        self.restore_schema(id, &entity, cx);
         // 显示行号（`editor.show_line_numbers`）：建面板时按设置灌一次，设置页改动由
         // `reapply_line_numbers` 重推；内核落值在正文渲染同步点（见 `body/line_numbers.rs`）。
         {
@@ -2941,6 +3028,9 @@ impl Entry {
                 Err(error) => return Ran::Failed(RunError::Submit(error.to_string())),
             };
             self.adapter.borrow_mut().set_binding(id, bind.clone());
+            // 换连接 = 换命名空间：旧 schema 在这条库上可能根本不存在，解绑回连接默认
+            // （不解就会让"绑定 conn-2 后在 sales 上跑"成为静默事实）
+            self.adapter.borrow_mut().set_schema(id, None);
             // 便携层钉住：只写有路径的文档（查询面板 / 未命名没有跟随文件的元数据）
             if let Some(meta) = self.meta.clone()
                 && let Some(path) = self
@@ -3050,6 +3140,58 @@ impl Entry {
             switch.set(channel);
             window.defer(cx, move |_window, cx| {
                 view.update(cx, |view, view_cx| view.set_channel(channel, view_cx));
+            });
+            return Ran::Delegated;
+        }
+        // 工具栏 schema 格（`session.schema`）：把选中的 schema 记到文档上，再把快照回写视图。
+        //
+        // 这里**不发现场 `SET search_path`**：会话上下文由执行路径随 `ExecRequest` 交引擎，
+        // 在同一连接上、执行用户语句前应用（PG `SET search_path` / MySQL `USE` / DuckDB `USE`，
+        // SQLite 无此概念）。现场发一条 `SET` 有两个真问题：只读环境的策略会把它拦掉
+        // （选 schema 与读写无关，不该被拦），且解绑时要另造一条恢复语句——引擎那条管道
+        // 两件事都办好了（不进历史、不记缓存、解绑按连接信息恢复默认）。
+        //
+        // 回写进 `window.defer`：这条命令由工具栏点击（`&self` 借用期内）同步转进来，
+        // 与 `sql.channel` 同一个坑。
+        if command.tag == "session.schema" {
+            let Some(HostCommandArgs::Schema(schema)) = command.args else {
+                return Ran::Refused;
+            };
+            let Some(view) = self.views.borrow().get(id).cloned() else {
+                return Ran::NoDocument;
+            };
+            // 没有绑定连接就没有"哪个库的 schema"这回事：明确拒绝，不记一个悬空的 schema
+            let Some(ports) = self.diag_ports.borrow().clone() else {
+                return Ran::Failed(RunError::Submit(
+                    "连接端口还没接上（宿主未装配诊断端口）".to_string(),
+                ));
+            };
+            let bind = self.adapter.borrow().binding(id).cloned();
+            let Some(conn) = bind.as_ref().and_then(bound_connection).map(str::to_string) else {
+                return Ran::Failed(RunError::Submit(
+                    "这份文档还没绑定连接：先选连接，再选 schema".to_string(),
+                ));
+            };
+            // 只在宿主给的候选里选：手搓一个不存在的名字只会让下一次执行报"schema 不存在"。
+            // 候选为空（导航还没展开过这条连接）= 无法校验，按用户的意图记下（库自己会裁决）
+            if let Some(name) = schema.as_deref() {
+                let database = ports
+                    .connection
+                    .identity(&conn)
+                    .and_then(|identity| identity.database);
+                let candidates = ports.connection.schemas(&conn, database.as_deref());
+                if !candidates.is_empty() && !candidates.iter().any(|candidate| candidate == name)
+                {
+                    return Ran::Failed(RunError::Submit(format!(
+                        "「{name}」不在这条连接的 schema 清单里，请先在导航里刷新后重试"
+                    )));
+                }
+            }
+            if !self.adapter.borrow_mut().set_schema(id, schema.clone()) {
+                return Ran::NoDocument;
+            }
+            window.defer(cx, move |_window, cx| {
+                view.update(cx, |view, view_cx| view.set_schema(schema, view_cx));
             });
             return Ran::Delegated;
         }

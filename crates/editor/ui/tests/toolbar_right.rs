@@ -1,7 +1,7 @@
 // 责任: 工具栏右对齐簇内容模型的行为合同——三格各自何时出现、文案取自哪个事实、只读提示两种态。
 //
 // 全部是纯函数断言（`chrome::toolbar_right::build` 不碰窗口、不碰 `Button`），
-// 窗口级的"真画出来了没有"由 `tests/panel_view.rs` 的 `the_toolbar_right_cluster_...` 负责。
+// 窗口级的"真画出来了没有"由 `tests/panel_toolbar_chrome.rs` 负责。
 
 use editor_model::channel::ExecChannel;
 use editor_model::ids::{ConnRef, KernelRef};
@@ -13,11 +13,13 @@ use rds_editor_ui::chrome::ExecCandidate;
 #[test]
 fn no_binding_hides_the_channel_but_still_offers_the_connection_slot() {
     // 未绑定：通道不谈（"在哪跑"无从谈起），连接格反而**必须还在**——
-    // 它是这份文档就地绑定的唯一入口（启动那份空白 SQL、没选连接的新建查询、直接开的 .sql 都属这档）
+    // 它是这份文档就地绑定的唯一入口（启动那份空白 SQL、没选连接的新建查询、直接开的 .sql 都属这档）。
+    // schema 格同样在，但只能写「选择数据库」：没有连接就没有"哪条库的 schema"
     let cluster = toolbar_right::build(
         None,
         Some(ExecChannel::Source),
         Some("sales"),
+        Some("business"),
         ReadOnly::NONE,
         Vec::new(),
     );
@@ -27,6 +29,11 @@ fn no_binding_hides_the_channel_but_still_offers_the_connection_slot() {
     assert_eq!(
         cluster.connection().tooltip(),
         "未绑定执行器：点这里选一条连接"
+    );
+    assert_eq!(cluster.schema().text(), "选择数据库");
+    assert!(
+        !cluster.schema_switchable(),
+        "没有连接时 schema 格不该能点开"
     );
     assert!(!cluster.user_lock());
     assert!(!cluster.locked(), "全部放行时不按下");
@@ -44,8 +51,8 @@ fn an_unbound_session_can_open_the_picker_from_the_connection_slot() {
         ExecCandidate::for_connection("conn-1", "销售库", true),
         ExecCandidate::for_connection("conn-2", "供应库", false),
     ];
-    let live =
-        toolbar_right::build(None, None, None, ReadOnly::NONE, Vec::new()).with_executor(&candidates, None);
+    let live = toolbar_right::build(None, None, None, None, ReadOnly::NONE, Vec::new())
+        .with_executor(&candidates, None);
     assert!(live.connection_switchable(), "有一条可用就得能点开");
     let model = live.executor().expect("候选已推");
     assert!(
@@ -54,45 +61,80 @@ fn an_unbound_session_can_open_the_picker_from_the_connection_slot() {
     );
     assert_eq!(model.rows()[0].label, "销售库", "可用行排在置灰行前面");
 
-    let dead = toolbar_right::build(None, None, None, ReadOnly::NONE, Vec::new()).with_executor(
-        &[ExecCandidate::for_connection("conn-2", "供应库", false)],
-        None,
-    );
+    let dead = toolbar_right::build(None, None, None, None, ReadOnly::NONE, Vec::new())
+        .with_executor(
+            &[ExecCandidate::for_connection("conn-2", "供应库", false)],
+            None,
+        );
     assert!(!dead.connection_switchable(), "全离线时不做下拉");
     assert_eq!(dead.connection().text(), "选择连接");
 }
 
 #[test]
-fn a_bound_connection_names_itself_and_appends_the_schema_when_bound() {
+fn a_bound_connection_names_itself_and_the_schema_gets_its_own_cell() {
     let target = ExecTarget::Connection(ConnRef::new("conn-1"));
 
-    let bare = toolbar_right::build(Some(&target), Some(ExecChannel::Source), None, ReadOnly::NONE, Vec::new());
+    let bare = toolbar_right::build(
+        Some(&target),
+        Some(ExecChannel::Source),
+        None,
+        None,
+        ReadOnly::NONE,
+        Vec::new(),
+    );
     assert_eq!(bare.channel().expect("通道格").text(), "源库");
     assert_eq!(
         bare.channel().expect("通道格").tooltip(),
         "执行通道：源库",
         "提示要说清这格是通道"
     );
-    // 连接槽用的是 `ExecTarget::label()` 的原文：不编连接显示名
+    // 连接槽用的是 `ExecTarget::label()` 的原文：不编连接显示名；schema / 库各有自己的格
     assert_eq!(bare.connection().text(), "连接 conn-1");
-    assert_eq!(
-        bare.connection().tooltip(),
-        "当前连接：连接 conn-1"
-    );
+    assert_eq!(bare.connection().tooltip(), "当前连接：连接 conn-1");
+    assert_eq!(bare.schema().text(), "默认库", "两边都没有时写「默认库」");
 
     let bound = toolbar_right::build(
         Some(&target),
         Some(ExecChannel::Federated),
         Some("sales"),
+        Some("business_db"),
         ReadOnly::NONE,
         Vec::new(),
     );
     assert_eq!(bound.channel().expect("通道格").text(), "联邦", "通道跟着事实走");
     assert_eq!(
         bound.connection().text(),
-        "连接 conn-1 · sales",
-        "绑了 schema 就拼在后面（与状态栏同一口径）"
+        "连接 conn-1",
+        "连接格只写绑的是谁，schema 不再串在后面"
     );
+    assert_eq!(bound.schema().text(), "sales@business_db", "schema@库");
+    assert_eq!(bound.schema().tooltip(), "当前 schema：sales（库 business_db）");
+}
+
+#[test]
+fn the_schema_cell_shows_one_name_when_schema_is_the_database() {
+    // MySQL / SQLite 这类 schema == 库的库：两者对上同一个名字时只显示一次，不写 `shop@shop`
+    let target = ExecTarget::Connection(ConnRef::new("conn-2"));
+    let cluster = toolbar_right::build(
+        Some(&target),
+        Some(ExecChannel::Source),
+        Some("shop"),
+        Some("shop"),
+        ReadOnly::NONE,
+        Vec::new(),
+    );
+    assert_eq!(cluster.schema().text(), "shop");
+
+    // 只有库：连接没选 schema 时显示库名（它就是当前解析范围）
+    let db_only = toolbar_right::build(
+        Some(&target),
+        Some(ExecChannel::Source),
+        None,
+        Some("shop"),
+        ReadOnly::NONE,
+        Vec::new(),
+    );
+    assert_eq!(db_only.schema().text(), "shop");
 }
 
 #[test]
@@ -102,6 +144,7 @@ fn a_process_or_kernel_target_uses_its_own_label() {
         Some(&process),
         None,
         None,
+        None,
         ReadOnly::NONE.with_user(true),
         Vec::new(),
     );
@@ -109,11 +152,21 @@ fn a_process_or_kernel_target_uses_its_own_label() {
     assert_eq!(cluster.connection().text(), "python");
     assert!(cluster.user_lock());
     assert!(cluster.locked(), "用户手动只读也算锁着");
-    assert!(cluster.lock_clickable(), "只有 user 一维时可点（点它自己解开）");
+    assert!(
+        cluster.lock_clickable(),
+        "只有 user 一维时可点（点它自己解开）"
+    );
     assert_eq!(cluster.lock_tooltip(), "只读（点击切回编辑）");
 
     let kernel = ExecTarget::Kernel(KernelRef::new("k-7"));
-    let cluster = toolbar_right::build(Some(&kernel), Some(ExecChannel::Source), None, ReadOnly::NONE, Vec::new());
+    let cluster = toolbar_right::build(
+        Some(&kernel),
+        Some(ExecChannel::Source),
+        None,
+        None,
+        ReadOnly::NONE,
+        Vec::new(),
+    );
     assert_eq!(cluster.connection().text(), "内核 k-7");
 }
 
@@ -126,9 +179,12 @@ fn a_lock_owned_by_another_dimension_makes_the_toggle_unclickable() {
         ReadOnly::from_tier(editor_model::limits::FileTier::Huge),
         ReadOnly::NONE.with_connection(true),
     ] {
-        let cluster = toolbar_right::build(None, None, None, lock, Vec::new());
+        let cluster = toolbar_right::build(None, None, None, None, lock, Vec::new());
         assert!(cluster.locked(), "任一维锁着 → 按下：{lock:?}");
-        assert!(!cluster.lock_clickable(), "用户维没锁时点它无效：{lock:?}");
+        assert!(
+            !cluster.lock_clickable(),
+            "用户维没锁时点它无效：{lock:?}"
+        );
         assert!(
             cluster.lock_tooltip().contains("无法切换"),
             "tooltip 要说清是文档状态锁定：{}",
@@ -138,20 +194,34 @@ fn a_lock_owned_by_another_dimension_makes_the_toggle_unclickable() {
 }
 
 #[test]
-fn a_blank_schema_is_not_rendered_as_a_binding() {    // 上游 `with_schema` 已把空白串归一成 `None`；纯函数层也自护，
-    // 免得出现 `连接 conn-1 · ` 这种尾巴
+fn a_blank_schema_is_not_rendered_as_a_binding() {
+    // 上游 `with_schema` 已把空白串归一成 `None`；纯函数层也自护，
+    // 免得 schema 格里出现空字 / 连接格尾巴
     let target = ExecTarget::Connection(ConnRef::new("conn-1"));
     for blank in [Some(""), Some("   ")] {
         let cluster = toolbar_right::build(
             Some(&target),
             Some(ExecChannel::Source),
             blank,
+            None,
             ReadOnly::NONE,
             Vec::new(),
         );
         assert_eq!(cluster.connection().text(), "连接 conn-1");
+        assert_eq!(cluster.schema().text(), "默认库", "空白 schema 按没绑");
     }
+    // 库名空白同理：不拼出 `sales@`
+    let cluster = toolbar_right::build(
+        Some(&target),
+        Some(ExecChannel::Source),
+        Some("sales"),
+        Some("  "),
+        ReadOnly::NONE,
+        Vec::new(),
+    );
+    assert_eq!(cluster.schema().text(), "sales");
 }
+
 /// C1：通道格从"只显示"升级成下拉——可选项由宿主推来，全灰时退回纯显示
 #[test]
 fn the_channel_slot_becomes_a_dropdown_only_when_something_is_reachable() {
@@ -163,12 +233,12 @@ fn the_channel_slot_becomes_a_dropdown_only_when_something_is_reachable() {
             available: true,
         },
         ChannelOption {
-            label: "本地加速（尚未接入）".to_string(),
+            label: "本地加速".to_string(),
             channel: ExecChannel::Accelerated,
             available: false,
         },
         ChannelOption {
-            label: "联邦（尚未接入）".to_string(),
+            label: "联邦".to_string(),
             channel: ExecChannel::Federated,
             available: false,
         },
@@ -177,16 +247,20 @@ fn the_channel_slot_becomes_a_dropdown_only_when_something_is_reachable() {
         Some(&target),
         Some(ExecChannel::Source),
         None,
+        None,
         ReadOnly::NONE,
         options.clone(),
     );
-    assert_eq!(live.channel_menu().len(), 3, "三项都摆出来（不可用的置灰，不是藏起来）");
+    assert_eq!(
+        live.channel_menu().len(),
+        3,
+        "三项都摆出来（不可用的置灰，不是藏起来）"
+    );
     assert!(live.channel_switchable(), "源库可切 → 这一格能点开");
     assert!(!live.channel_menu()[1].available, "加速档没有后端，必须置灰");
-    assert!(
-        live.channel_menu()[1].label.contains("尚未接入"),
-        "置灰项要把原因写进行尾：{}",
-        live.channel_menu()[1].label
+    assert_eq!(
+        live.channel_menu()[1].label, "本地加速",
+        "菜单文案只有档名：不可用的原因不再缀在行尾（用户裁决）"
     );
 
     let dead_options: Vec<ChannelOption> = options
@@ -200,6 +274,7 @@ fn the_channel_slot_becomes_a_dropdown_only_when_something_is_reachable() {
         Some(&target),
         Some(ExecChannel::Source),
         None,
+        None,
         ReadOnly::NONE,
         dead_options,
     );
@@ -212,6 +287,7 @@ fn the_channel_slot_becomes_a_dropdown_only_when_something_is_reachable() {
         None,
         Some(ExecChannel::Source),
         None,
+        None,
         ReadOnly::NONE,
         vec![ChannelOption {
             label: "源库".to_string(),
@@ -220,7 +296,10 @@ fn the_channel_slot_becomes_a_dropdown_only_when_something_is_reachable() {
         }],
     );
     assert!(detached.channel().is_none(), "没有执行器就不摆通道格");
-    assert!(detached.channel_menu().is_empty(), "没有执行器时菜单也一并丢掉");
+    assert!(
+        detached.channel_menu().is_empty(),
+        "没有执行器时菜单也一并丢掉"
+    );
 }
 
 #[test]
@@ -234,6 +313,7 @@ fn connection_slot_opens_only_when_there_is_something_to_switch_to() {
     let cluster = toolbar_right::build(
         Some(&target),
         Some(ExecChannel::Source),
+        None,
         None,
         ReadOnly::NONE,
         Vec::new(),
@@ -252,7 +332,12 @@ fn connection_slot_opens_only_when_there_is_something_to_switch_to() {
         "一份绑定只标一行"
     );
     assert!(
-        !model.rows().iter().find(|row| row.label == "离线库").unwrap().available,
+        !model
+            .rows()
+            .iter()
+            .find(|row| row.label == "离线库")
+            .unwrap()
+            .available,
         "未连接的候选置灰"
     );
 
@@ -260,10 +345,14 @@ fn connection_slot_opens_only_when_there_is_something_to_switch_to() {
         Some(&target),
         Some(ExecChannel::Source),
         None,
+        None,
         ReadOnly::NONE,
         Vec::new(),
     )
-    .with_executor(&[ExecCandidate::for_connection("conn-1", "销售库", true)], Some("conn-1"));
+    .with_executor(
+        &[ExecCandidate::for_connection("conn-1", "销售库", true)],
+        Some("conn-1"),
+    );
     assert!(
         !solo.connection_switchable(),
         "只剩当前这一条时不做下拉（点了没有落点）"
@@ -273,9 +362,34 @@ fn connection_slot_opens_only_when_there_is_something_to_switch_to() {
         Some(&target),
         Some(ExecChannel::Source),
         None,
+        None,
         ReadOnly::NONE,
         Vec::new(),
     );
     assert!(bare.executor().is_none(), "宿主没推候选时连接格只显示");
     assert!(!bare.connection_switchable());
+}
+
+/// 新格：schema 下拉只在"绑了连接 + 宿主播了候选"时点得开
+#[test]
+fn the_schema_cell_opens_only_when_the_host_pushed_candidates() {
+    let target = ExecTarget::Connection(ConnRef::new("conn-1"));
+    let empty = toolbar_right::build(
+        Some(&target),
+        Some(ExecChannel::Source),
+        Some("sales"),
+        Some("business_db"),
+        ReadOnly::NONE,
+        Vec::new(),
+    );
+    assert!(
+        !empty.schema_switchable(),
+        "宿主没推候选（导航还没展开过这条连接）→ 只显示"
+    );
+    assert!(empty.schema_options().is_empty());
+
+    let pushed = vec!["public".to_string(), "sales".to_string()];
+    let live = empty.with_schema_options(&pushed);
+    assert!(live.schema_switchable(), "有候选就能点开");
+    assert_eq!(live.schema_options(), pushed.as_slice());
 }

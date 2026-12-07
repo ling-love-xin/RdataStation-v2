@@ -115,6 +115,12 @@ pub enum HostCommandArgs {
     /// 只带连接 id：绑定是宿主的事实（执行目标 / 便携层 `DocMeta.binding` / 补全目录 /
     /// 事务态都要跟着换），ui 改自己的 `SessionView` 只会让工具栏显示新连接、执行器还在旧库上跑。
     Connection(String),
+    /// 工具栏 schema 格选了一项（`session.schema`）：宿主按方言下发会话切换并回写绑定
+    ///
+    /// `None` = 「用连接默认」（回到连接自己的 `search_path` / 当前库）；`Some` = 选中的 schema 名。
+    /// 真正能不能切、切完会话有没有变，是宿主的事实（要连库下发 `SET search_path` / `USE`），
+    /// ui 直接改 `SessionView.schema` 只会让工具栏显示新 schema、会话还在旧 schema 上解析。
+    Schema(Option<String>),
 }
 
 /// 交给宿主的命令：标签 + 面板此刻的执行素材
@@ -756,6 +762,26 @@ impl EditorView {
         self.panel.set_schema(schema);
         cx.emit(EditorViewEvent::StatusChanged);
         cx.notify();
+    }
+
+    /// 工具栏 schema 格点了一项：把目标 schema 交给宿主（会话语句在宿主手里下）
+    ///
+    /// 为什么不在 ui 里直接 `set_schema`：切换 schema 是**会话事实**——PG 要
+    /// `SET search_path`、MySQL 要 `USE`、SQLite / DuckDB 只改绑定；这条语句只能由宿主
+    /// 沿连接端口下发。ui 自己改 `SessionView.schema` 只会让格子里写着 `sales`、会话仍在
+    /// `public` 上解析未限定名（与 `request_channel` 同一条口径）。
+    pub fn request_schema(
+        &mut self,
+        schema: Option<String>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.fire_args(
+            "session.schema",
+            Some(HostCommandArgs::Schema(schema)),
+            window,
+            cx,
+        );
     }
 
     /// 当前文档绑定的 schema（`None` = 用连接默认）

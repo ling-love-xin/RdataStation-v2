@@ -70,6 +70,15 @@ pub trait ConnectionPort {
     fn commit_transaction(&self, _id: &str) -> Result<(), ContractError> {
         Err(ContractError::new("这个连接端口不支持事务"))
     }
+
+    /// 这条连接现有的 schema 名（工具栏 schema 下拉的候选）。
+    ///
+    /// **渲染路径可读**：实现必须是内存 / 本地缓存快照（导航侧已有 L2 索引），不得连库——
+    /// 下拉每帧都可能问它。默认空表：端口没接时下拉只有当前那一项（退化成纯显示），
+    /// 不假装"这条连接没有 schema"。
+    fn schemas(&self, _id: &str, _database: Option<&str>) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// 一张表（`schema` 缺省表示"默认 schema 里的表"）

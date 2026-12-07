@@ -53,14 +53,25 @@ fn unconnected_source_stays_selectable_with_a_hint() {
     let source = &items[0];
     assert_eq!(source.channel, ExecChannel::Source);
     assert!(source.available, "源库档永远可切（否则用户被锁在联邦里）");
-    assert!(source.label.contains("连接未建立"));
+    // 提示走 `reason`（菜单里靠置灰表达），文案只有档名——否则下拉里会拖着整句说明
+    assert_eq!(source.label, ExecChannel::Source.label());
+    assert!(
+        source.reason.as_deref().unwrap_or_default().contains("连接未建立"),
+        "{:?}",
+        source.reason
+    );
     assert!(source.current);
     assert!(!items[1].current && !items[2].current);
 
-    // 未接入的两档：置灰且说明原因
+    // 未接入的两档：置灰且把原因放在 `reason`
     for item in &items[1..] {
         assert!(!item.available);
-        assert!(item.label.contains("尚未接入"), "{}", item.label);
+        assert_eq!(item.label, item.channel.label());
+        assert!(
+            item.reason.as_deref().unwrap_or_default().contains("尚未接入"),
+            "{:?}",
+            item.reason
+        );
     }
 }
 

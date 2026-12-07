@@ -193,6 +193,27 @@ impl ConnectionPort for WorkbenchConnections {
         self.tx_open.borrow().contains(id)
     }
 
+    /// schema 候选：读导航侧 L2 索引（`NavCache`），**不连库**。
+    ///
+    /// 为什么不现查库：这个表是工具栏下拉的内容，打开 / 切换绑定时就要有；现查要把
+    /// 一次网络往返塞进切换动作里，而且离线 / 只读环境照样得能选。导航展开过的 schema
+    /// 已经落在缓存里，够用；缓存还没有就返回空表（那一格退化成纯显示，用户先去导航里展开）。
+    ///
+    /// `catalog` 传库名：PG 是真 schema 层，MySQL / SQLite / DuckDB 的导航把 schema 当 catalog 用。
+    fn schemas(&self, id: &str, database: Option<&str>) -> Vec<String> {
+        let Some(database) = database.map(str::trim).filter(|name| !name.is_empty()) else {
+            return Vec::new();
+        };
+        let root = self
+            .shared
+            .project_root()
+            .map(|path| path.to_string_lossy().to_string());
+        let Some(cache) = database::cache::NavCache::open(id, root.as_deref()) else {
+            return Vec::new();
+        };
+        cache.schemas(database).unwrap_or_default()
+    }
+
     /// 幂等：已经在事务里就直接成功（重复点不该再发一条 `BEGIN`）
     fn begin_transaction(&self, id: &str) -> Result<(), ContractError> {
         if self.in_transaction(id) {

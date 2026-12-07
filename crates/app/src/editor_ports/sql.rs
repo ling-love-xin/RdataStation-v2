@@ -93,17 +93,24 @@ impl SqlGateway for WorkbenchSqlGateway {
         fetch: FetchDirective,
         owner: &str,
     ) -> Result<QueryOutcome, ContractError> {
-        let (sender, receiver) = mpsc::channel();
-        let conn = conn_id.to_string();
-        let code = sql.to_string();
-        let owner = owner.to_string();
-        self.runtime.spawn(async move {
-            let outcome = run_engine(conn, code, fetch, owner).await;
-            let _ = sender.send(outcome);
-        });
-        receiver
-            .recv()
-            .map_err(|_| ContractError::new("执行通道没有返回（后台任务被丢弃）"))?
+        self.spawn_engine(conn_id, sql, fetch, owner, None)
+    }
+
+    /// 带 **schema 绑定**的一次执行（T2c-1）：`schema` 直通 `SqlExecuteOptions::schema`，
+    /// 由引擎在同一连接上、执行用户语句前应用方言映射（PG `SET search_path` /
+    /// MySQL `USE` / DuckDB `USE`；SQLite 无此概念）。`None` = 连接默认（从前绑过才恢复）。
+    ///
+    /// 为什么不由这里先发一条 `SET`：那条语句会被环境策略（只读档）拦下，
+    /// 而"选 schema"与读写无关；引擎这条管道不进历史、不记缓存、不受策略门控。
+    fn query_in_schema(
+        &self,
+        conn_id: &str,
+        sql: &str,
+        fetch: FetchDirective,
+        owner: &str,
+        schema: Option<&str>,
+    ) -> Result<QueryOutcome, ContractError> {
+        self.spawn_engine(conn_id, sql, fetch, owner, schema.map(str::to_string))
     }
 
     /// 一次执行把表与两项伴随事实一起带回（C6e）：影响行数取 `QueryResult::affected_rows`
@@ -114,7 +121,8 @@ impl SqlGateway for WorkbenchSqlGateway {
         let code = sql.to_string();
         // `spawn` 而不是 `block_on`：调用线程可能已经在别的 runtime 里
         self.runtime.spawn(async move {
-            let outcome = run_engine(conn, code, FetchDirective::default(), String::new()).await;
+            let outcome =
+                run_engine(conn, code, FetchDirective::default(), String::new(), None).await;
             let _ = sender.send(outcome);
         });
         receiver
@@ -148,12 +156,38 @@ impl SqlGateway for WorkbenchSqlGateway {
     }
 }
 
-/// 真执行：引擎一侧的 async 入口（刀 1b 起带取数指令；K5 起带结果主人）
+impl WorkbenchSqlGateway {
+    /// 把一次执行搬进本端口的 runtime，等结果回传（`spawn` + `recv` 是既有手法：
+    /// 调用线程可能已经在别的 runtime 里，`block_on` 会炸）
+    fn spawn_engine(
+        &self,
+        conn_id: &str,
+        sql: &str,
+        fetch: FetchDirective,
+        owner: &str,
+        schema: Option<String>,
+    ) -> Result<QueryOutcome, ContractError> {
+        let (sender, receiver) = mpsc::channel();
+        let conn = conn_id.to_string();
+        let code = sql.to_string();
+        let owner = owner.to_string();
+        self.runtime.spawn(async move {
+            let outcome = run_engine(conn, code, fetch, owner, schema).await;
+            let _ = sender.send(outcome);
+        });
+        receiver
+            .recv()
+            .map_err(|_| ContractError::new("执行通道没有返回（后台任务被丢弃）"))?
+    }
+}
+
+/// 真执行：引擎一侧的 async 入口（刀 1b 起带取数指令；K5 起带结果主人；T2c-1 起带 schema）
 async fn run_engine(
     conn: String,
     sql: String,
     fetch: FetchDirective,
     owner: String,
+    schema: Option<String>,
 ) -> Result<QueryOutcome, ContractError> {
     let manager = engine::connection_manager::get_connection_manager().clone();
     let service = SqlService::new(manager);
@@ -172,6 +206,9 @@ async fn run_engine(
                 // 【续取】从已加载行之后继续：跳行与截断都在引擎侧落
                 // （`window_sql` 的取舍见那边的注释），本桥只透传意图
                 after_row: fetch.after_row,
+                // 【T2c-1】文档绑定的 schema：引擎在同一连接上、执行用户语句前应用方言映射，
+                // 该语句是管道不是用户意图（不进历史、不记缓存、不受环境策略门控）
+                schema,
                 ..Default::default()
             },
         )

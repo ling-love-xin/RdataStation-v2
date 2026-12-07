@@ -6,8 +6,8 @@
 //
 // 通道格现在是**真下拉**：可选项由宿主推进来（`ChannelOption`，来自
 // `editor_services::sql::channel::menu_items`——可用性判断只在 services 一处），本层只做展示：
-// 打勾 = 当前通道、不可用 = 置灰且原因在行尾。切通道的执行语义回写走 `sql.channel` 命令，
-// 由宿主改执行器的通道开关；ui 不自己改 `SessionView.channel`。
+// 打勾 = 当前通道、不可用 = 置灰（原因不进菜单文案，用户裁决：不带括号说明）。切通道的执行
+// 语义回写走 `sql.channel` 命令，由宿主改执行器的通道开关；ui 不自己改 `SessionView.channel`。
 
 use editor_model::channel::ExecChannel;
 use editor_model::readonly::ReadOnly;
@@ -17,8 +17,9 @@ use crate::chrome::executor_picker::{self, Candidate, PickerModel};
 
 /// 通道下拉的一项（宿主推来的展示态）
 ///
-/// 为什么带 `label` 而不是让 ui 自己 `channel.label()`：services 的 `menu_items` 会把
-/// 不可用原因缀在行尾（"本地加速（尚未接入）"），文案口径只在那一处，ui 不二次拼接。
+/// 为什么带 `label` 而不是让 ui 自己 `channel.label()`：文案口径只在 services 一处；
+/// 不可用的档靠 `available == false`（菜单里置灰）表达，**原因不进文案**——
+/// 用户裁决：三档的括号说明不要摆在菜单上。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelOption {
     pub label: String,
@@ -26,7 +27,6 @@ pub struct ChannelOption {
     /// 这一档现在能不能切过去（后端没注册就是 `false`，点击被忽略而不是假装切了）
     pub available: bool,
 }
-
 
 /// 右对齐簇里的一格（文字 + 悬停提示）
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,7 +50,8 @@ impl Slot {
 }
 
 /// 右对齐簇快照（通道格可缺：没有执行器时"在哪跑"无从谈起；连接格**恒在**——它是就地绑定的
-/// 唯一入口，未绑定时写「选择连接」，藏了它用户就没有入口去选）
+/// 唯一入口，未绑定时写「选择连接」，藏了它用户就没有入口去选；schema 格同样恒在，
+/// 未绑定时写「选择数据库」并置灰）
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RightCluster {
     channel: Option<Slot>,
@@ -59,6 +60,10 @@ pub struct RightCluster {
     connection: Slot,
     /// 这一格现在说的是真实绑定（`false` = 未绑定，文案是「选择连接」）
     connection_bound: bool,
+    /// schema 格：`public@business_db` / 只有库或只有 schema 时单独显示
+    schema: Slot,
+    /// schema 下拉的候选（宿主按导航缓存推来；空 = 那一格只显示不可切）
+    schema_options: Vec<String>,
     /// 只读锁四维快照（按下态 = 任一维锁着）
     lock: ReadOnly,
     /// 锁按钮能不能点：只有"全部放行"或"仅 user 一维"时可点；
@@ -117,6 +122,27 @@ impl RightCluster {
         self
     }
 
+    /// schema 格：格内文字 + 悬停提示
+    pub fn schema(&self) -> &Slot {
+        &self.schema
+    }
+
+    /// schema 下拉的候选（空 = 只显示不可切：宿主导航缓存里没有这条连接的 schema）
+    pub fn schema_options(&self) -> &[String] {
+        &self.schema_options
+    }
+
+    /// 这一格现在能不能点开：绑了连接且宿主播了候选
+    pub fn schema_switchable(&self) -> bool {
+        self.connection_bound && !self.schema_options.is_empty()
+    }
+
+    /// 带上 schema 候选（宿主按导航缓存推来）
+    pub fn with_schema_options(mut self, options: &[String]) -> Self {
+        self.schema_options = options.to_vec();
+        self
+    }
+
     /// 锁的按下态（用户手动只读这一维）
     pub fn user_lock(&self) -> bool {
         self.lock.user
@@ -150,21 +176,24 @@ impl RightCluster {
 
 /// 从会话快照算右对齐簇
 ///
-/// - `exec`：当前绑定的执行目标（`None` = 未绑定：连接格仍占位写「选择连接」，通道格不摆）；
+/// - `exec`：当前绑定的执行目标（`None` = 未绑定：连接格仍占位写「选择连接」，通道格不摆，
+///   schema 格写「选择数据库」）；
 /// - `channel`：执行通道（与 `exec` 同时在场才显示——没有执行器时"在哪跑"无从谈起）；
-/// - `schema`：文档绑定的 schema（`None` = 用连接默认，此时不拼进连接格）；
+/// - `schema`：文档绑定的 schema（`None` = 用连接默认，此时格子里只写库名）；
+/// - `database`：绑定连接的库名（`public@库` 的后半段；`None` = 连接没配库）；
 /// - `lock`：只读锁四维快照（按钮按下态与能否点都由它决定）；
 /// - `channel_menu`：通道下拉的可选项（宿主推来；空 = 只显示不可切）。
 pub fn build(
     exec: Option<&ExecTarget>,
     channel: Option<ExecChannel>,
     schema: Option<&str>,
+    database: Option<&str>,
     lock: ReadOnly,
     channel_menu: Vec<ChannelOption>,
 ) -> RightCluster {
-    // 空白串当没绑：免得拼出 `连接 conn-1 · ` 这种尾巴。上游 `SessionView::with_schema`
-    // 已做归一，这里是纯函数自护——模型层不该依赖调用方守规矩。
-    let schema = schema.map(str::trim).filter(|s| !s.is_empty());
+    // 空白串当没绑：上游 `SessionView::with_schema` 已归一，这里是纯函数自护
+    let schema = normalize(schema);
+    let database = normalize(database);
     let channel_slot = match (exec, channel) {
         (Some(_), Some(channel)) => Some(Slot::new(
             channel.label().to_string(),
@@ -178,18 +207,16 @@ pub fn build(
     } else {
         Vec::new()
     };
+    // 连接格只写绑的是谁：schema / 库已经独立成格，不再串在这格里（用户裁决）
     let (connection_slot, connection_bound) = match exec {
-        Some(target) => {
-            let text = match schema {
-                // schema 决定未限定名解析到哪；没有绑定时不写"默认"——那会把"没有库"和"用默认库"
-                // 混成一件事（与状态栏同一口径）
-                Some(schema) => format!("{} · {schema}", target.label()),
-                None => target.label(),
-            };
-            (Slot::new(text.clone(), format!("当前连接：{text}")), true)
-        }
+        Some(target) => (
+            Slot::new(
+                target.label().to_string(),
+                format!("当前连接：{}", target.label()),
+            ),
+            true,
+        ),
         // 未绑定也要占位：这一格是"就地绑定"的唯一入口，藏了它用户就没法在这份文档上选连接
-        // （启动期那份空白 SQL、未选中连接的新建查询、直接打开的 .sql 都属于这一档）
         None => (
             Slot::new(
                 "选择连接".to_string(),
@@ -198,6 +225,7 @@ pub fn build(
             false,
         ),
     };
+    let schema_slot = schema_slot(exec, schema, database);
     // 可点条件：除 user 外四维全放行（否则点它解不了锁，只会误导）
     let lock_clickable = !(lock.project || lock.too_large || lock.view_only || lock.connection);
     RightCluster {
@@ -205,8 +233,47 @@ pub fn build(
         channel_menu,
         connection: connection_slot,
         connection_bound,
+        schema: schema_slot,
+        schema_options: Vec::new(),
         lock,
         lock_clickable,
         executor: None,
+    }
+}
+
+/// 空白串 / 纯空白都算"没绑"
+fn normalize(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|text| !text.is_empty())
+}
+
+/// schema 格的文案与提示
+///
+/// 口径（用户裁决）：`schema@db`；只有库或只有 schema 时单独显示；两边都没有时写「默认库」。
+/// 未绑定执行器时写「选择数据库」——这格是宿主按连接算出来的，没有连接就没有可选的库。
+fn schema_slot(exec: Option<&ExecTarget>, schema: Option<&str>, database: Option<&str>) -> Slot {
+    if exec.is_none() {
+        return Slot::new(
+            "选择数据库".to_string(),
+            "未绑定执行器：先选连接，才能选库 / schema".to_string(),
+        );
+    }
+    match (schema, database) {
+        // 只有 schema：写 schema（MySQL / SQLite 这类 schema == 库的库，两者会对上同一名字）
+        (Some(schema), Some(database)) if schema == database => {
+            Slot::new(schema.to_string(), format!("当前 schema：{schema}"))
+        }
+        (Some(schema), Some(database)) => Slot::new(
+            format!("{schema}@{database}"),
+            format!("当前 schema：{schema}（库 {database}）"),
+        ),
+        (Some(schema), None) => Slot::new(schema.to_string(), format!("当前 schema：{schema}")),
+        (None, Some(database)) => Slot::new(
+            database.to_string(),
+            format!("当前库：{database}（点这里选 schema）"),
+        ),
+        (None, None) => Slot::new(
+            "默认库".to_string(),
+            "按连接默认（点这里选 schema）".to_string(),
+        ),
     }
 }

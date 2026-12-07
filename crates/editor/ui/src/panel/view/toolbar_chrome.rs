@@ -10,7 +10,7 @@ use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
-use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::toolbar::{Toolbar, ToolbarGroup};
 use gpui_kit::component::{Sizable as _, Theme};
 use gpui_kit::*;
@@ -187,10 +187,12 @@ impl EditorView {
             );
         }
 
-        // 右对齐簇：通道 / 连接 / 只读开关。通道格是真下拉（可选项由宿主推来：
-        // 只有后端注册过的那一档可点，其余置灰且原因在行尾）；连接格同样可下拉——
-        // 换连接会连带换方言 / 词法 / 跳转与整条执行会话（宿主 `session.bind` 一处落地），
-        // 未绑定时它就写「选择连接」，是这份文档唯一的就地绑定入口。
+        // 右对齐簇：通道 / 连接 / schema / 只读开关。三格与最左模式控件**同形**
+        // （ghost 底、同尺寸、整颗可点、带 ▾，用户裁决）：点击落在「名字」上就弹菜单，
+        // 而不是只有右半截 ▾ 能点（旧 `DropdownButton` 是 split button，左半是动作按钮，
+        // 那时点名字没有任何反应）。
+        //
+        // 可选项全由宿主推来：可用性判断在 services 一处，ui 只摆（打勾 = 当前、置灰 = 不可选）。
         let mut right = div()
             .id("editor-toolbar-right")
             .test_support()
@@ -199,58 +201,42 @@ impl EditorView {
             .items_center()
             .gap_1();
         if let Some(slot) = cluster.channel() {
-            let head = Button::new("editor-toolbar-channel-head")
-                .ghost()
-                .small()
-                .label(slot.text().to_string())
-                .tooltip(slot.tooltip().to_string())
-                .debug_selector(|| "editor-toolbar-channel".to_string());
+            let head = cell_head("editor-toolbar-channel", slot);
             // 全是置灰项时退回"纯显示"：点了弹一个只有灰条的菜单，比不弹更糟
             if cluster.channel_switchable() {
                 let current = self.panel.session().channel();
                 let options = cluster.channel_menu().to_vec();
                 let menu_entity = entity.clone();
-                right = right.child(
-                    DropdownButton::new("editor-toolbar-channel")
-                        .small()
-                        .button(head)
-                        .dropdown_menu(move |menu, _window, _cx| {
-                            let mut menu = menu;
-                            for option in options.iter() {
-                                let channel = option.channel;
-                                let item = PopupMenuItem::new(option.label.clone())
-                                    .disabled(!option.available)
-                                    .checked(channel == current);
-                                // 不可用项不挂点击：置灰只是外观，真点了也不该发命令
-                                let item_entity = menu_entity.clone();
-                                menu = menu.item(if option.available {
-                                    item.on_click(move |_, window, cx| {
-                                        item_entity.update(cx, |this, this_cx| {
-                                            this.request_channel(channel, window, this_cx);
-                                        });
-                                    })
-                                } else {
-                                    item
+                right = right.child(head.dropdown_menu(move |menu, _window, _cx| {
+                    let mut menu = menu;
+                    for option in options.iter() {
+                        let channel = option.channel;
+                        let item = PopupMenuItem::new(option.label.clone())
+                            .disabled(!option.available)
+                            .checked(channel == current);
+                        // 不可用项不挂点击：置灰只是外观，真点了也不该发命令
+                        let item_entity = menu_entity.clone();
+                        menu = menu.item(if option.available {
+                            item.on_click(move |_, window, cx| {
+                                item_entity.update(cx, |this, this_cx| {
+                                    this.request_channel(channel, window, this_cx);
                                 });
-                            }
-                            menu
-                        }),
-                );
+                            })
+                        } else {
+                            item
+                        });
+                    }
+                    menu
+                }));
             } else {
                 right = right.child(head.disabled(true));
             }
         }
-        // 连接格**恒在**：它是这份文档"就地换/选执行器"的唯一入口。绑定时写 `连接名 · schema`，
-        // 未绑定时写「选择连接」——之前未绑定整格不画，结果启动那份空白 SQL、未选连接的新建查询
-        // 在工具栏上没有任何选连接的入口。
-        let slot = cluster.connection();
+        // 连接格**恒在**：它是这份文档"就地换/选执行器"的唯一入口。绑定时只写连接名
+        // （schema / 库已独立成格），未绑定时写「选择连接」——启动那份空白 SQL、未选连接的
+        // 新建查询、直接打开的 .sql 都靠它选第一条连接。
         let bound = cluster.connection_bound();
-        let head = Button::new("editor-toolbar-connection")
-            .ghost()
-            .small()
-            .label(slot.text().to_string())
-            .tooltip(slot.tooltip().to_string())
-            .debug_selector(|| "editor-toolbar-connection".to_string());
+        let head = cell_head("editor-toolbar-connection", cluster.connection());
         // 有可切换的候选才做下拉：未绑定时所有连接都是候选；只剩当前这一条（或全离线）时
         // 退回纯显示，点了弹一个没有落点的菜单比不弹更糟（与通道格同一条判据）
         if cluster.connection_switchable() {
@@ -259,33 +245,28 @@ impl EditorView {
                 .map(|model| model.rows().to_vec())
                 .unwrap_or_default();
             let menu_entity = entity.clone();
-            right = right.child(
-                DropdownButton::new("editor-toolbar-connection-menu")
-                    .small()
-                    .button(head)
-                    .dropdown_menu(move |menu, _window, _cx| {
-                        let mut menu = menu;
-                        for row in rows.iter() {
-                            let item = PopupMenuItem::new(row.label.clone())
-                                .disabled(!row.available)
-                                .checked(row.bound);
-                            // 不可用项不挂点击（置灰只是外观）；没有 id 的行也不挂——
-                            // 绑定要的是连接 id，拿 label 去绑只会绑错库
-                            let conn_id = row.id.clone();
-                            let item_entity = menu_entity.clone();
-                            menu = menu.item(match (row.available, conn_id) {
-                                (true, Some(conn_id)) => item.on_click(move |_, window, cx| {
-                                    let conn_id = conn_id.clone();
-                                    item_entity.update(cx, |this, this_cx| {
-                                        this.request_bind(conn_id, window, this_cx);
-                                    });
-                                }),
-                                _ => item,
+            right = right.child(head.dropdown_menu(move |menu, _window, _cx| {
+                let mut menu = menu;
+                for row in rows.iter() {
+                    let item = PopupMenuItem::new(row.label.clone())
+                        .disabled(!row.available)
+                        .checked(row.bound);
+                    // 不可用项不挂点击（置灰只是外观）；没有 id 的行也不挂——
+                    // 绑定要的是连接 id，拿 label 去绑只会绑错库
+                    let conn_id = row.id.clone();
+                    let item_entity = menu_entity.clone();
+                    menu = menu.item(match (row.available, conn_id) {
+                        (true, Some(conn_id)) => item.on_click(move |_, window, cx| {
+                            let conn_id = conn_id.clone();
+                            item_entity.update(cx, |this, this_cx| {
+                                this.request_bind(conn_id, window, this_cx);
                             });
-                        }
-                        menu
-                    }),
-            );
+                        }),
+                        _ => item,
+                    });
+                }
+                menu
+            }));
         } else if bound {
             // 已绑定但无可切换目标：纯显示（现状不变）
             right = right.child(head.disabled(true));
@@ -295,6 +276,47 @@ impl EditorView {
                 head.disabled(true)
                     .tooltip("未绑定执行器：当前没有可用连接（先到导航里连上一条）"),
             );
+        }
+        // schema 格**恒在**：`public@business_db`（只有库或只有 schema 时单独显示），未绑连接
+        // 时写「选择数据库」并置灰。候选取宿主导航缓存里的列表，选中后由宿主按方言下发
+        // `SET search_path` / `USE`（SQLite·DuckDB 不改会话，只改文档绑定）。
+        let head = cell_head("editor-toolbar-schema", cluster.schema());
+        if cluster.schema_switchable() {
+            let options = cluster.schema_options().to_vec();
+            let current = self.panel.session().schema().map(|name| name.to_string());
+            let menu_entity = entity.clone();
+            right = right.child(head.dropdown_menu(move |menu, _window, _cx| {
+                let mut menu = menu;
+                for name in options.iter() {
+                    let picked = name.clone();
+                    let item_entity = menu_entity.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(name.clone())
+                            .checked(current.as_deref() == Some(name.as_str()))
+                            .on_click(move |_, window, cx| {
+                                let picked = picked.clone();
+                                item_entity.update(cx, |this, this_cx| {
+                                    this.request_schema(Some(picked), window, this_cx);
+                                });
+                            }),
+                    );
+                }
+                // 「用连接默认」：schema 回 `None`（连接自己的默认 search_path / 当前库）
+                let reset = current.is_none();
+                let reset_entity = menu_entity.clone();
+                menu = menu.item(
+                    PopupMenuItem::new("用连接默认")
+                        .checked(reset)
+                        .on_click(move |_, window, cx| {
+                            reset_entity.update(cx, |this, this_cx| {
+                                this.request_schema(None, window, this_cx);
+                            });
+                        }),
+                );
+                menu
+            }));
+        } else {
+            right = right.child(head.disabled(true));
         }
         let lock_entity = entity.clone();
         let lock_tooltip = cluster.lock_tooltip();
@@ -350,6 +372,8 @@ impl EditorView {
             // 没有执行器时不提通道（"在哪跑"要有执行器才有意义）
             session.backend().map(|_| session.channel()),
             session.schema(),
+            // 库名进 schema 格（`public@业务库`），不再串在连接格文案里
+            session.database(),
             // 整个锁快照：按下态 = 任一维锁着（用户裁决：锁的开关状态就是"能不能编辑"）
             self.panel.lock(),
             // 下拉可选项：可用性由宿主（services 的 `menu_items`）判定后推进来
@@ -357,5 +381,22 @@ impl EditorView {
         )
         // 连接下拉候选：与通道同一口径（宿主判定清单与在线态，ui 只摆）
         .with_executor(session.executor_candidates(), bound_key.as_deref())
+        // schema 候选：宿主按导航缓存推来（空 = 这一格只显示，不可切）
+        .with_schema_options(session.schema_candidates())
     }
+}
+
+/// 右簇一格的头：与最左模式控件**同一个形态**（ghost 静止透明、`small` 尺寸、整颗可点、
+/// 带 ▾）——用户裁决：通道 / 连接 / schema 三格样式与文档模式一致，且"单击名字"就要弹菜单。
+///
+/// 菜单由调用方按可切换与否挂上去：无可选项时这只是一个置灰的显示格，不留 ▾ 的假承诺
+/// （▾ 仍在，但整颗 `disabled`，点击无落点）。
+fn cell_head(id: &'static str, slot: &toolbar_right::Slot) -> Button {
+    Button::new(format!("{id}-head"))
+        .ghost()
+        .small()
+        .label(slot.text().to_string())
+        .tooltip(slot.tooltip().to_string())
+        .dropdown_caret(true)
+        .debug_selector(move || id.to_string())
 }

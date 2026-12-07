@@ -93,6 +93,27 @@ pub trait SqlGateway: Send + Sync {
         self.query_with_meta(conn_id, sql)
     }
 
+    /// 带**schema 绑定**的一次执行（文档工具栏选的那一格随请求走到引擎）。
+    ///
+    /// 引擎在**同一连接**上、执行用户语句前应用方言映射（PG `SET search_path` /
+    /// MySQL `USE` / DuckDB `USE`；SQLite 无此概念），`None` = 连接默认（从前绑过才恢复）。
+    /// 为什么不是端口先自己发一条 `SET`：那条语句在只读环境会被环境策略拦下，
+    /// 而"选 schema"与读写无关；引擎这条管道不进历史、不记缓存、也不受策略门控。
+    ///
+    /// 默认退化为 [`Self::query_directed`]（schema 被忽略）：端口没接这条通道时
+    /// 未限定名仍落连接默认——调用方要知道，别把它当成"切了 schema"的证据。
+    fn query_in_schema(
+        &self,
+        conn_id: &str,
+        sql: &str,
+        fetch: FetchDirective,
+        owner: &str,
+        schema: Option<&str>,
+    ) -> Result<QueryOutcome, ContractError> {
+        let _ = schema;
+        self.query_directed(conn_id, sql, fetch, owner)
+    }
+
     /// 尽力中断该连接上正在跑的语句（不受理返回 false，调用方照实显示"无法中断"）
     fn cancel(&self, conn_id: &str) -> bool {
         let _ = conn_id;
@@ -237,9 +258,21 @@ impl ConnectionExecutor {
     /// 为什么要整段而不是逐条：写回提交是一批"要么全成、要么全不成"的语句
     /// （新增行 + 改格 + 删行），逐条隐式提交会让前半批留在库里、后半批报错。
     /// 回滚失败不吞原错——两个原因都写给用户，比只剩一句"出错了"有用。
-    fn run_atomic(&self, conn: &str, code: &str) -> Result<QueryOutcome, ContractError> {
+    fn run_atomic(
+        &self,
+        conn: &str,
+        code: &str,
+        owner: &str,
+        schema: Option<&str>,
+    ) -> Result<QueryOutcome, ContractError> {
         self.gateway.begin(conn)?;
-        match self.gateway.query_with_meta(conn, code) {
+        match self.gateway.query_in_schema(
+            conn,
+            code,
+            FetchDirective::default(),
+            owner,
+            schema,
+        ) {
             Ok(executed) => match self.gateway.commit(conn) {
                 Ok(()) => Ok(executed),
                 Err(error) => {
@@ -323,15 +356,17 @@ impl ExecBackend for ConnectionExecutor {
                     ))),
                 }
             } else if request.atomic() {
-                self.run_atomic(&conn, request.code())
+                self.run_atomic(&conn, request.code(), request.document().as_str(), request.schema())
             } else {
                 // 取数指令随请求走（刀 1b）：普通一页的请求指令是缺省值，行为不变。
-                // `owner` 也随请求走：端口要按结果主人登记落表（K5），关 tab 才能按它清场
-                self.gateway.query_directed(
+                // `owner` 也随请求走：端口要按结果主人登记落表（K5），关 tab 才能按它清场。
+                // schema 同理（T2c-1）：文档选的那一格随请求交端口，由引擎在同一连接上应用。
+                self.gateway.query_in_schema(
                     &conn,
                     request.code(),
                     request.fetch(),
                     request.document().as_str(),
+                    request.schema(),
                 )
             };
             let elapsed_ms = u64::try_from(started.elapsed().as_millis()).ok();

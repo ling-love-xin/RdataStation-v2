@@ -70,6 +70,13 @@ pub struct ExecRequest {
     atomic: bool,
     /// 取数指令（刀 1b：取下一段 / 取全部随请求走；缺省 = 普通一页）
     fetch: FetchDirective,
+    /// 这次执行要落在哪个 schema（`None` = 用连接默认）
+    ///
+    /// 随请求走到端口、由引擎在同一连接上、执行用户语句前应用方言映射
+    /// （PG `SET search_path` / MySQL `USE` / DuckDB `USE`；SQLite 无此概念）。
+    /// 为什么不放在端口外先发一条 `SET`：会话语句在**只读环境**会被环境策略拦下，
+    /// 而选 schema 本身与读写无关；引擎这条管道不进历史、不记缓存、不受策略影响。
+    schema: Option<String>,
 }
 
 impl ExecRequest {
@@ -90,7 +97,19 @@ impl ExecRequest {
             placement: Placement::Replace,
             atomic: false,
             fetch: FetchDirective::default(),
+            schema: None,
         }
+    }
+
+    /// 带上 schema 绑定（文档工具栏选的那一格；`None` = 连接默认）
+    pub fn with_schema(mut self, schema: Option<String>) -> Self {
+        self.schema = schema.filter(|name| !name.trim().is_empty());
+        self
+    }
+
+    /// 这次执行要落在哪个 schema（`None` = 连接默认）
+    pub fn schema(&self) -> Option<&str> {
+        self.schema.as_deref()
     }
 
     /// 落位（`NewSet` = 每次执行看新结果，`Append` = 接在选中那份后面）

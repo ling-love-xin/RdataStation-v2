@@ -333,6 +333,11 @@ struct DocView {
     /// 为什么要存下来而不是每次现算：判档的唯一时机是**打开那一刻**（文件大小在编辑
     /// 期间不会变，除非别的进程改写）；存下来才能让诊断泵、面板提示与接缝读到同一份结论。
     tier: FileTier,
+    /// 文档绑定的 schema（工具栏那一格选的；`None` = 连接默认）
+    ///
+    /// 存在适配器而不是只存在视图里：提交执行时要把它塞进 `ExecRequest`（否则文档选了
+    /// schema、跑起来仍落连接默认——这条链之前就是断的）；打开时也由它回填进视图。
+    schema: Option<String>,
 }
 
 /// 对外适配器
@@ -357,6 +362,24 @@ impl EditorAdapter {
 
     pub fn store(&self) -> &DocumentStore {
         &self.store
+    }
+
+    /// 换文档绑定的 schema（工具栏 schema 格唯一落点；`None` = 连接默认）
+    ///
+    /// 只改文档事实，**不在这里发语句**：会话上下文由执行路径随 `ExecRequest` 交引擎
+    /// 应用（只读环境不会被环境策略拦，也不留"显示切了、会话没切"的空窗）。
+    /// 返回 `false` = 文档不在（调用方按拒绝处理，不假装成功）。
+    pub fn set_schema(&mut self, id: &DocumentId, schema: Option<String>) -> bool {
+        let Some(view) = self.views.get_mut(id) else {
+            return false;
+        };
+        view.schema = schema.filter(|name| !name.trim().is_empty());
+        true
+    }
+
+    /// 文档绑定的 schema（`None` = 连接默认 / 未知文档）
+    pub fn schema_of(&self, id: &DocumentId) -> Option<String> {
+        self.views.get(id).and_then(|view| view.schema.clone())
     }
 
     /// 换文档的行尾序列（状态栏行尾段唯一落点）
@@ -540,6 +563,7 @@ impl EditorAdapter {
                         bind,
                         read_only: false,
                         tier: FileTier::Normal,
+                        schema: None,
                     },
                 );
                 Ok(Opened {
@@ -644,6 +668,15 @@ impl EditorAdapter {
             }
         self.seq += 1;
         let handle = ExecHandle::new(id.clone(), format!("cell-{index}-{}", self.seq));
+        // 格也是这份文档的正文：SQL 格同样按文档绑定的 schema 解析未限定名。
+        // 只有连接目标才带（内核格与 schema 无关），所以要在 `target` 被移进请求前先算出来。
+        let schema = match &target {
+            ExecTarget::Connection(_) => self
+                .views
+                .get(id)
+                .and_then(|view| view.schema.clone()),
+            _ => None,
+        };
         let request = ExecRequest::new(
             id.clone(),
             handle.key().to_string(),
@@ -651,7 +684,8 @@ impl EditorAdapter {
             lang,
             code.to_string(),
         )
-        .with_placement(Placement::NewSet);
+        .with_placement(Placement::NewSet)
+        .with_schema(schema);
         let plan = self
             .exec
             .submit(request)
@@ -736,6 +770,11 @@ impl EditorAdapter {
             Some(_) => return Err(RunError::NotSingle),
             None => return Err(RunError::Unknown(id.clone())),
         };
+        // schema 只在"跑的就是文档绑的那条连接"时随请求走（见下方 `.with_schema` 注释）
+        let schema = match (self.views.get(id), &target) {
+            (Some(view), target) if view.bind.exec() == Some(target) => view.schema.clone(),
+            _ => None,
+        };
         if self.ports.project.read_only() {
             return Err(RunError::ReadOnly);
         }
@@ -758,7 +797,10 @@ impl EditorAdapter {
         )
         .with_placement(placement)
         .with_fetch(fetch)
-        .with_atomic(atomic);
+        .with_atomic(atomic)
+        // schema 只跟文档自己的绑定走：重查别的连接（结果区按条目连接重跑）时不搬 schema——
+        // 那是另一条库的命名空间，搬过去只会把未限定名指到不存在的 schema 上
+        .with_schema(schema);
         let plan = self
             .exec
             .submit(request)
@@ -1002,6 +1044,7 @@ impl EditorAdapter {
                 bind,
                 read_only: false,
                 tier: FileTier::Normal,
+                schema: None,
             },
         );
         if !sql.is_empty() {
@@ -1100,6 +1143,7 @@ impl EditorAdapter {
                 // （内容没读进来、写回去等于清空文件，这条保证由 `lock().can_edit()` 兑现）。
                 read_only,
                 tier,
+                schema: None,
             },
         );
         // 超大文件不往视图写内容（空串会覆盖掉"没加载"这个事实，也让占用真的变小）
