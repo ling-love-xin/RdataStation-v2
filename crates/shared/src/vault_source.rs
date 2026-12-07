@@ -135,20 +135,23 @@ pub fn active_key() -> Result<[u8; 32], CoreError> {
     }
 }
 
-/// 解密可用钥集：当前档位 + 机器档 + 主密码已解锁档 + 系统档。
+/// 解密可用钥集：机器档 + 主密码已解锁档 + 系统档。
 ///
 /// 解密必须「多钥尝试」——切档时若有密文没被重加密（迁移中断 / 手工拷库），
 /// 至少还能用旧档解开，而不是让用户面对一堆读不出来的密码。
+///
+/// ⚠ 这条路径**全程只读**：盐、DPAPI 密钥、主密码库缺失时都只跳过，绝不补建。
+/// 旧实现会经 `active_key()` 间接调用 `machine_key()`，于是一次解密尝试就能顺手生成
+/// 一份新盐并落盘——把"盐暂时缺失（还能从备份捞回来）"变成"永久解不开"。
 pub fn candidates() -> Vec<[u8; 32]> {
     let mut keys = Vec::with_capacity(4);
-    keys.push(machine_key());
-    if let Ok(k) = os_key() {
+    if let Some(k) = crate::crypto::machine_key_if_available() {
+        keys.push(k);
+    }
+    if let Ok(Some(k)) = os_key_if_available() {
         keys.push(k);
     }
     if let Ok(k) = master_key() {
-        keys.push(k);
-    }
-    if let Ok(k) = active_key() {
         keys.push(k);
     }
     keys
@@ -183,21 +186,35 @@ pub fn prepare_source_key(
 // ===== 系统凭据档（Windows DPAPI）=====
 
 fn os_key() -> Result<[u8; 32], CoreError> {
-    let path = os_key_file();
-    if let Ok(protected) = fs::read(&path) {
-        let raw = dpapi_unprotect(&protected)?;
-        return key_from_slice(&raw);
+    if let Some(key) = os_key_if_available()? {
+        return Ok(key);
     }
     // 首次使用：随机生成，DPAPI 保护后落盘
     let key = random32()?;
     let protected = dpapi_protect(&key)?;
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path_parent() {
         fs::create_dir_all(parent)
             .map_err(|e| CoreError::common(CommonError::Internal(format!("创建目录失败: {e}"))))?;
     }
+    let path = os_key_file();
     fs::write(&path, protected)
         .map_err(|e| CoreError::common(CommonError::Internal(format!("写入系统密钥失败: {e}"))))?;
     Ok(key)
+}
+
+/// 只读版系统档密钥：文件不存在返回 `Ok(None)`，**不生成新密钥**（解密专用）。
+fn os_key_if_available() -> Result<Option<[u8; 32]>, CoreError> {
+    let path = os_key_file();
+    let protected = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(_) => return Ok(None),
+    };
+    let raw = dpapi_unprotect(&protected)?;
+    key_from_slice(&raw).map(Some)
+}
+
+fn path_parent() -> Option<PathBuf> {
+    os_key_file().parent().map(PathBuf::from)
 }
 
 fn key_from_slice(raw: &[u8]) -> Result<[u8; 32], CoreError> {
