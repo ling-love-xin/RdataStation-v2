@@ -1603,15 +1603,18 @@ impl NavView {
                 .on_click({
                     let entity = cx.entity();
                     let conn_id = conn_id.clone();
-                    let conn_name = conn.name.clone();
-                    let conn_driver = conn.driver.clone();
                     let focus = self.focus_handle.clone();
                     // 行所属分组：点组内任意连接行也认领该组，面板头「收起 / 展开本组」
                     // 的观察目标因此跟着选中行走（不必先点一次组头）。
                     let scope_gid = scope_key.to_string();
                     move |ev, window, app| {
                         focus.focus(window, app);
-                        // 单击选中（键盘导航基准）；双击打开属性；再次点击展开 / 折叠。
+                        // 单击 = 只选中（键盘导航基准）；双击 = 展开 / 折叠。
+                        //
+                        // 这里对齐 DBeaver：`navigator.connection.doubleClick` 的默认档是
+                        // `EXPAND`。**单击不再展开**——否则双击会连跳两次（第一击展开、
+                        // 第二击折回），"双击展开"在视觉上变成闪一下。连接属性走右键
+                        // 「编辑连接…」/「查看属性」，双击不再打开属性。
                         let sel_key = conn_id.clone();
                         let gid_for_active = scope_gid.clone();
                         entity.update(app, |this, cx| {
@@ -1620,32 +1623,12 @@ impl NavView {
                             cx.notify();
                         });
                         if ev.click_count() >= 2 {
-                            let req = PropertyRequest {
-                                property: PropertyRef {
-                                    conn_id: conn_id.clone(),
-                                    source,
-                                    catalog: None,
-                                    schema: None,
-                                    parent: None,
-                                    name: conn_name.clone(),
-                                    kind: PropertyKind::Connection,
-                                },
-                                conn_label: conn_name.clone(),
-                                driver: conn_driver.clone(),
-                                type_id: None,
-                                data: None,
-                            };
+                            let conn_id = conn_id.clone();
                             entity.update(app, |this, cx| {
-                                this.host.show_properties(req, window, cx);
+                                this.toggle_nav_node(&conn_id, &conn_id, NavPath::Connection, cx);
                                 cx.notify();
                             });
-                            return;
                         }
-                        let conn_id = conn_id.clone();
-                        entity.update(app, |this, cx| {
-                            this.toggle_nav_node(&conn_id, &conn_id, NavPath::Connection, cx);
-                            cx.notify();
-                        });
                     }
                 })
                 .child(nav_disclosure(
@@ -2541,6 +2524,18 @@ this.host.open_right_panel(RightPanel::Insight, cx);
                 })
             });
         }
+        // 对象双击：行为与落页都由宿主按设置给出（端口读取器，渲染期只读内存快照）。
+        // 对齐 DBeaver：`navigator.object.doubleClick` 默认 `EDIT`，
+        // `NAVIGATOR_DEFAULT_EDITOR_PAGE` 决定 EDIT 落到哪一页；连接节点的双击固定
+        // 展开 / 折叠（见连接行）。
+        let dbl_behavior = self.host.object_double_click(cx);
+        let dbl_page = self.host.default_editor_page(cx);
+        // 与右键「查看数据」同一口径（不带 LIMIT）：只给表 / 视图生成 SQL。
+        let dbl_data_sql = node
+            .property
+            .as_ref()
+            .map(|p| nav_qualified_name(p, &m_driver))
+            .and_then(|q| nav_view_data_sql(&node.kind, Some(q.as_str())));
         row = row.on_click({
             let focus = self.focus_handle.clone();
             move |ev, window, app| {
@@ -2550,21 +2545,57 @@ this.host.open_right_panel(RightPanel::Insight, cx);
                     this.set_nav_selected(Some(sel_key.clone()), cx);
                     cx.notify();
                 });
-                if ev.click_count() >= 2
-                    && let Some(p) = n_property.clone() {
-                        let req = PropertyRequest {
-                            property: p,
-                            conn_label: n_conn_label.clone(),
-                            driver: n_driver.clone(),
-                            type_id: None,
-                            data: None,
-                        };
+                // 单击 = 只选中；展开 / 打开只在双击时发生（DBeaver 口径：单击不 toggle）。
+                if ev.click_count() < 2 {
+                    return;
+                }
+                // 双击 ①：行为是「展开 / 折叠」→ 直接 toggle。
+                if dbl_behavior == NavObjectDoubleClick::Expand {
+                    if let Some(p) = n_path.clone() {
+                        let conn_id = n_conn_id.clone();
+                        let key = n_key.clone();
                         entity.update(app, |this, cx| {
-                            this.host.show_properties(req, window, cx);
+                            this.toggle_nav_node(&conn_id, &key, p, cx);
                             cx.notify();
                         });
-                        return;
                     }
+                    return;
+                }
+                // 双击 ②：行为是「打开属性 / 默认页」，且落页为「查看数据」→ 开查询并执行。
+                // 非数据对象（列 / 索引 / 例程…）拿不到 SQL，落到下面的属性分支。
+                if dbl_page == NavEditorPage::Data
+                    && let Some(sql) = dbl_data_sql.clone()
+                {
+                    let conn_id = n_conn_id.clone();
+                    entity.update(app, |this, cx| {
+                        this.host.open_query(
+                            QueryRequest {
+                                conn_id: Some(conn_id),
+                                sql,
+                                run: true,
+                            },
+                            cx,
+                        );
+                        cx.notify();
+                    });
+                    return;
+                }
+                // 双击 ③：落页为「属性」（或没有可查看的数据）→ 打开属性面板。
+                if let Some(p) = n_property.clone() {
+                    let req = PropertyRequest {
+                        property: p,
+                        conn_label: n_conn_label.clone(),
+                        driver: n_driver.clone(),
+                        type_id: None,
+                        data: None,
+                    };
+                    entity.update(app, |this, cx| {
+                        this.host.show_properties(req, window, cx);
+                        cx.notify();
+                    });
+                    return;
+                }
+                // 双击 ④：没有属性可开的节点（如文件夹）→ 退回展开 / 折叠。
                 if let Some(p) = n_path.clone() {
                     let conn_id = n_conn_id.clone();
                     let key = n_key.clone();

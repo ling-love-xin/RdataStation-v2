@@ -97,8 +97,48 @@ pub struct SavedViewMeta {
     pub filters: NavFilters,
 }
 
-/// 全局通知类型（映射到 gpui-kit `NotificationType`；宿主实现负责转换）。
+/// 对象双击行为（对齐 DBeaver `navigator.object.doubleClick` 的两档默认值）。
+///
+/// 连接节点的双击固定是 [`Self::Expand`]（DBeaver `navigator.connection.doubleClick`
+/// 默认 `EXPAND`），不读设置：连接属性走右键「编辑连接…」/「查看属性」。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavObjectDoubleClick {
+    /// 打开属性（或设置里指定的默认页）。
+    Edit,
+    /// 展开 / 折叠。
+    Expand,
+}
+
+impl NavObjectDoubleClick {
+    /// 从设置落盘值解析；认不出的一律按默认 `Edit`（与 DBeaver 默认一致）。
+    pub fn from_setting(value: &str) -> Self {
+        match value {
+            "expand" => Self::Expand,
+            _ => Self::Edit,
+        }
+    }
+}
+
+/// 对象双击「落到哪一页」（等价 DBeaver `NAVIGATOR_DEFAULT_EDITOR_PAGE`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavEditorPage {
+    /// 属性面板（我们只有这一页，等价 DBeaver 的对象编辑器默认页）。
+    Properties,
+    /// 查看数据：表 / 视图开 `select * from <限定名>` 并执行；非数据对象退回属性。
+    Data,
+}
+
+impl NavEditorPage {
+    /// 从设置落盘值解析；认不出的一律按 `Properties`。
+    pub fn from_setting(value: &str) -> Self {
+        match value {
+            "data" => Self::Data,
+            _ => Self::Properties,
+        }
+    }
+}
+
+/// 全局通知类型（映射到 gpui-kit `NotificationType`；宿主实现负责转换）。#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostNotify {
     /// 信息提示（中性）。
     Info,
@@ -189,6 +229,18 @@ pub trait NavHost: 'static {
     /// 数据库类型 → 简称（`type_id` → 简称；来源：设置「类型简称映射」表，
     /// 未登记回退类型名首 2 字母大写）。
     fn type_short(&self, type_id: &str, cx: &App) -> String;
+
+    /// 对象双击行为（设置项 `navigator.object_double_click`）。
+    ///
+    /// 默认实现给 `Edit`：宿主没接设置时退回 DBeaver 的默认语义，不把双击变成无动作。
+    fn object_double_click(&self, _cx: &App) -> NavObjectDoubleClick {
+        NavObjectDoubleClick::Edit
+    }
+
+    /// 对象双击落页（设置项 `navigator.default_editor_page`）。
+    fn default_editor_page(&self, _cx: &App) -> NavEditorPage {
+        NavEditorPage::Properties
+    }
 
     /// 当前筛选条件（面板头 facet）。
     fn nav_filters(&self, cx: &App) -> NavFilters;
@@ -364,4 +416,40 @@ pub trait NavHost: 'static {
     /// 这个看**结构**（源库内省 `information_schema` → 外键候选 / 类型不一致 /
     /// 孤立表 / 冗余列）——两套完全不同的取数，不共用通道。
     fn open_insight_schema(&self, schema: ObjectRef, cx: &mut App);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NavEditorPage, NavObjectDoubleClick};
+
+    /// 设置落盘值 → 端口枚举：认得出两档，认不出退回 DBeaver 默认档。
+    ///
+    /// 这条解析是「设置口径」与「视图行为」之间唯一的翻译层——加第三档时若忘了改
+    /// 这里，双击会静默退回默认行为（用户看到的是"设置不生效"），所以钉住。
+    #[test]
+    fn double_click_setting_values_map_to_port_enums() {
+        assert_eq!(
+            NavObjectDoubleClick::from_setting("edit"),
+            NavObjectDoubleClick::Edit
+        );
+        assert_eq!(
+            NavObjectDoubleClick::from_setting("expand"),
+            NavObjectDoubleClick::Expand
+        );
+        assert_eq!(
+            NavObjectDoubleClick::from_setting("bogus"),
+            NavObjectDoubleClick::Edit,
+            "认不出的值按 DBeaver 默认档 EDIT"
+        );
+
+        assert_eq!(
+            NavEditorPage::from_setting("properties"),
+            NavEditorPage::Properties
+        );
+        assert_eq!(NavEditorPage::from_setting("data"), NavEditorPage::Data);
+        assert_eq!(
+            NavEditorPage::from_setting("bogus"),
+            NavEditorPage::Properties
+        );
+    }
 }

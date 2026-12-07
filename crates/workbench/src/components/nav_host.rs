@@ -20,7 +20,10 @@ use std::rc::Rc;
 use gpui_kit::{App, Window};
 
 use database::model::{ObjectRef, PropertyRequest};
-use database::nav_host::{ConnectionProbe, NavFilters, NavHost, ObjectMaskRule, SavedViewMeta};
+use database::nav_host::{
+    ConnectionProbe, NavEditorPage, NavFilters, NavHost, NavObjectDoubleClick, ObjectMaskRule,
+    SavedViewMeta,
+};
 use workbench_shell::model::{ConnectionItem, GroupFormSeed, QueryRequest, RightPanel};
 
 use crate::panels::Shared;
@@ -275,6 +278,14 @@ impl NavHost for WorkbenchNavHost {
 
     fn set_row_estimate(&self, value: bool, cx: &mut App) {
         settings::SettingsService::set_row_estimate(value, cx);
+    }
+
+    fn object_double_click(&self, cx: &App) -> NavObjectDoubleClick {
+        NavObjectDoubleClick::from_setting(&settings::SettingsService::object_double_click(cx))
+    }
+
+    fn default_editor_page(&self, cx: &App) -> NavEditorPage {
+        NavEditorPage::from_setting(&settings::SettingsService::default_editor_page(cx))
     }
 
     // ==================== P1 连接级导航偏好 ====================

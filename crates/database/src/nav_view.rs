@@ -67,7 +67,9 @@ use crate::model::{
 use crate::nav::actions::NavActionId;
 use crate::nav::capability::NavOp;
 use crate::nav::family_profile;
-use crate::nav_host::{HostNotify, NavFilters, NavHost, ObjectMaskRule};
+use crate::nav_host::{
+    HostNotify, NavEditorPage, NavFilters, NavHost, NavObjectDoubleClick, ObjectMaskRule,
+};
 use crate::nav_rows::{NavRow, PlaceholderKind, search_hit_row_id, search_hit_row_key};
 use crate::sql_gen::DmlKind;
 use engine::persistence::driver_catalog::DriverMeta;
