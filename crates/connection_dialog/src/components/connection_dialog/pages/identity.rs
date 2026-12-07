@@ -168,34 +168,9 @@ pub(crate) fn identity_group_ui<H: 'static>(p: IdentityFields<'_, H>) -> Div {
             })
     };
 
-    // 类型徽标（仅图标，定宽 `BADGE_W`：类型名长短不移动后续元素；未辨识时显示 `?`）。
-    let type_badge_ui = {
-        let mut badge = div()
-            .flex_shrink_0()
-            .h_flex()
-            .items_center()
-            .justify_center()
-            .w(rems(BADGE_W))
-            .h(rems(BADGE_H))
-            .rounded(rems(GAP_SM))
-            .border_1()
-            .text_xs();
-        match &type_badge {
-            Some((icon, _name)) => {
-                badge = badge
-                    .border_color(theme.colors.border)
-                    .text_color(theme.colors.muted_foreground)
-                    .child(icon.clone());
-            }
-            None => {
-                badge = badge
-                    .border_color(theme.colors.warning)
-                    .text_color(theme.colors.warning)
-                    .child("?");
-            }
-        }
-        badge
-    };
+    // 类型徽标不在这里再画一遍：它已经在只读身份条最左侧（就在本组上方一行），
+// 同一屏出现两个同样的徽标会像是画重了。未选类型时的 `?` 告警也由身份条承担。
+    let _ = type_badge;
 
     // 驱动下拉：三种形态——可选实现 / 类型无可用驱动（只读占位）/ 未选类型（禁用占位）。
     // 三态都保持控件形态与行高一致；「去插件管理装驱动」的入口在侧栏，不重复放这里。
@@ -439,8 +414,6 @@ pub(crate) fn identity_group_ui<H: 'static>(p: IdentityFields<'_, H>) -> Div {
                 .min_w(rems(0.))
                 .child(header_label_state(theme, tr("名称"), missing_name))
                 .child(name_input_ui)
-                // 数据库微标跟在连接名称后面（它是名称的类型注脚，不是行首图标）。
-                .child(type_badge_ui)
                 .child(
                     // 分段 + 帮助按钮是一个控件簇：两者之间只留 4px，簇前留 12px。
                     div()

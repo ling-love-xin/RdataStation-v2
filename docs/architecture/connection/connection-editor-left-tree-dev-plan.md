@@ -208,15 +208,21 @@ DBeaver 的坑在 §10.5 已记：它靠"store 里有没有这个 key"判断覆�
 
 **验证**：`cargo test -p rds-connection-dialog --lib -j 2` → **154 passed**（刀 1 基线 150 + 本刀 4），0 failed、0 warning；`cargo test -p rds-connection-dialog --test dialog_window_smoke -j 1` → **2 passed**（含刀 1 加的 `edit_mode_mounts_left_tree_and_new_mode_does_not`）。`git diff -M` 显示两个文件被识别为 **rename**（`R`），不是删除+新建，diff 形状符合"只搬不改"。外观零变化。
 
-**待裁项 ①（阻塞原计划的身份下沉）**：本节原设想要求「`header.rs` 只留只读身份、名称编辑入口只在这一页」。但 `header.rs` 是**新建态与编辑态共用**的身份条（名称 + 备注弹层 + 类型徽标 + 作用域分段 + 驱动/项目/分组/标签），下沉会**同时改掉新建态的填写动线**，与用户明确口径「新建态目前挺好，先不动」「新建态保持现有页签不动」直接冲突。三条出路：
+**待裁项 ① 已裁决（2026-12-08，用户拍板走 A）**：身份字段**两态都下沉**到「连接设置」页第一组，Header 退化为单行只读身份条。选 A 的直接后果：**新建态的填写动线也变了**——名称 / 作用域 / 驱动 / 项目 / 分组 / 标签不再在头部横排，而是在页面最上的一组里；用户此前的「新建态先不动」由此被最新裁定覆盖。
 
-| 选项 | 做法 | 代价 |
-| --- | --- | --- |
-| A | 两态都把身份下沉到页面，Header 退化为只读条 | 与原型最一致、单一编辑面；但新建态大变，动线从"顶上直接填"变成"先看页面" |
-| B（**当前实现，倾向**） | 身份留在 Header（两态都保留可编辑），本页只放连接参数 / 认证 / SSL | 零新建态改动、页面同源；代价是编辑态头部比原型"重"一些，身份与参数分处上下两段 |
-| C | 只编辑态下沉，Header 按壳分叉 | 会出现**两个编辑面**（新建态 Header + 编辑态页面），恰好是原型 §10.9 要消除的东西 |
+**A 方案落地实录（同一分支 `feat/identity-into-page`，第二 commit）**
 
-**待裁项 ②**：`DriverProps` 节点的文案现在借用旧页名「高级」，要等刀 4 把高级页拆成「驱动属性 + 环境与策略」才名副其实。
+- `git mv header.rs pages/identity.rs`：原 Header 的**整套**编辑控件（名称输入 + 备注弹层 + HoverCard + 类型徽标 + 作用域分段 + `?` 提示 + 驱动三态下拉 + 项目 + 分组 + 标签芯片与「＋」弹层）与其 handler 一行没改，只改三处：结构体 `Header` → `IdentityFields`、函数 `header_ui` → `identity_group_ui`、**外层去掉 `muted` 底色 / 内边距 / 下边框**（它现在是页面里的一节，外框由 `make_section` 给）。文件头 `use super::*` 同样改 `use super::super::*`。
+- `header.rs` 重写为**只读身份条**（约 200 行 → 单行）：`类型徽标 + 名称文本（空值显示「未命名连接」，悬停浮备注）+ 作用域短名 chip + 驱动名 chip`。不承担任何写入；它回答的是「滚到任何一页，也知道自己在配哪条连接」。
+- `connection_page.rs`：`ConnectionPage` 增 `identity: IdentityFields<'a, H>`；`ConnectionPageSection` 增 `Identity` 且**恒为第一组**；渲染处用 `#conn-identity` 的 `debug_selector` 包一层做窗口级锚点。
+- `render.rs`：「最小可保存集」（`name_now` / `needs_project` / `has_project` / `blocker` / `missing_*`）整段**上移到各页内容之前**——页面第一组与只读身份条都要用这几项，不能再等到 Header 处才算。Header 调用点换成新的 6 字段形态。
+- 测试：分组断言改为 5 条（新增「`Identity` 恒为第一组」，四种驱动组合全覆盖）；`dialog_window_smoke.rs` 新增 `identity_group_is_on_the_page_in_both_modes`，`None` / `Some(id)` 两次打开都要 `#conn-identity` 有非零宽高。
+
+**验证**：`cargo check -p rds-connection-dialog --tests` 零告警；`cargo test --lib` **155 passed**；`dialog_window_smoke` **3 passed**（含新用例）。
+
+**已知取舍（A 的代价，记在册）**：名称与驱动现在只在「连接设置」页（`tab_ix_now == 0` / 树节点 `Connection`）可见。新建态若切到网络 / 高级页再点保存，缺口提示会告知「缺名称 / 缺驱动」，但用户需要自己退回该页——这与 DBeaver 一致（它的名称也只在「常规」页），但确实比原先"头部永远可填"多一步。若日后觉得碍事，最小改法是新建态把该页固定在页签首位并默认选中（现状已是首位）。
+
+**待裁项 ②（仍在册）**：`DriverProps` 节点的文案现在借用旧页名「高级」，要等刀 4 把高级页拆成「驱动属性 + 环境与策略」才名副其实。
 - 提交：`feat(connection-dialog): 连接设置页合并连接参数/认证/SSL`
 
 ### 刀 3 · 网络通道子节点（约 0.5 人日）
@@ -310,7 +316,7 @@ DBeaver 的坑在 §10.5 已记：它靠"store 里有没有这个 key"判断覆�
 ```
 - **必须串行**：刀 0 → 刀 1（壳没换完，内容搬迁没地方放）；刀 9 必须最后（它要给每一页加 `missing()`）。
 - **可并行**：刀 3 / 4 / 6 互不相干（都只是"搬一组控件 + 一个子节点"）；刀 7 / 8 与它们也不冲突。
-- **依赖**：刀 5 依赖刀 2 的**待裁项 ①**——身份字段若按选项 A 下沉，两刀会同时改 `header.rs`，必须串行；若按当前实现的选项 B（身份留 Header），刀 5 只加常规页自己的开关，与 Header 不冲突，可并行。
+- **依赖**：刀 5 不再与 Header 抢改动——身份已于刀 2 全部下沉，`header.rs` 只剩只读条；刀 5 只加常规页自己的开关（`show_system_objects` 等）。
 
 ---
 
@@ -383,10 +389,12 @@ DBeaver 的坑在 §10.5 已记：它靠"store 里有没有这个 key"判断覆�
 crates/connection_dialog/src/components/connection_dialog/
   pages/mod.rs                # 刀0 建的节点模型 + 旧索引映射；刀2 起同时是页面目录入口
   pages/connection_page.rs    # 刀2（已完成，原 general_tab.rs 搬入并改名）
+  pages/identity.rs           # 刀2（已完成，原 header.rs 的编辑控件搬入并改名）
   pages/general_page.rs       # 刀5
   pages/session_page.rs       # 刀6
   pages/meta_page.rs          # 刀7
   pages/error_page.rs         # 刀8
   nav_tree.rs                 # 刀1：左树装配（List + NavTreeDelegate）
+  header.rs                   # 刀2 起：单行只读身份条（不再承载编辑）
 ```
-既有文件改动集中在：`render.rs`（壳）、`state.rs`（状态与快照）、`staging.rs`（草稿兼容）、`footer.rs`（保存语义）、`network_tab.rs` / `advanced_tab.rs`（刀 3 / 刀 4 搬入 `pages/` 后删除）；`header.rs` 是否退化取决于刀 2 待裁项 ①。
+既有文件改动集中在：`render.rs`（壳 + 缺口提示上移）、`state.rs`（状态与快照）、`staging.rs`（草稿兼容）、`footer.rs`（保存语义）、`network_tab.rs` / `advanced_tab.rs`（刀 3 / 刀 4 搬入 `pages/` 后删除）。
