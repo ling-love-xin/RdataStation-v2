@@ -113,6 +113,11 @@ pub struct ConnectionDraft {
     pub session_schema: String,
     /// 会话初始化：保活空闲秒数（落 `driver_properties.keepalives_idle`；空 = 继承驱动默认）。
     pub session_keepalive: String,
+    /// 错误和超时：建连超时毫秒（落 `advanced_options.timeouts.connect_ms`；空 = 继承全局）。
+    ///
+    /// 刀 8 起进快照：草稿保存走 `draft_to_save_input`（不读表单控件），缺这个字段
+    /// 就会出现「暂存过一趟，超时设置静默丢失」。
+    pub error_connect_ms: String,
     pub active_tab: usize,
     pub props: Vec<(String, String)>,
     /// 策略覆盖勾选（存 `environment_policies.policy_type`；旧草稿的布尔数组解析失败即忽略；
@@ -241,6 +246,7 @@ impl<H: 'static> ConnectionDialogState<H> {
             cache_path: self.cache_path.read(cx).value().to_string(),
             session_schema: self.session_schema.read(cx).value().to_string(),
             session_keepalive: self.session_keepalive.read(cx).value().to_string(),
+            error_connect_ms: self.error_connect_ms.read(cx).value().to_string(),
             save_credentials: self.save_credentials.get(),
             show_system_objects: self.show_system_objects.get(),
             show_all_databases: self.show_all_databases.get(),
@@ -347,6 +353,7 @@ impl<H: 'static> ConnectionDialogState<H> {
             && d.cache_path.as_str() == &*self.cache_path.read(cx).value()
             && d.session_schema.as_str() == &*self.session_schema.read(cx).value()
             && d.session_keepalive.as_str() == &*self.session_keepalive.read(cx).value()
+            && d.error_connect_ms.as_str() == &*self.error_connect_ms.read(cx).value()
             && d.active_tab == self.active_tab.get()
             && d.props.as_slice() == self.props.borrow().as_slice()
             && d.sec_overrides.as_slice() == self.policy_override_keys.borrow().as_slice()
@@ -426,6 +433,8 @@ impl<H: 'static> ConnectionDialogState<H> {
             .update(cx, |s, cx| s.set_value(d.session_schema.clone(), window, cx));
         self.session_keepalive
             .update(cx, |s, cx| s.set_value(d.session_keepalive.clone(), window, cx));
+        self.error_connect_ms
+            .update(cx, |s, cx| s.set_value(d.error_connect_ms.clone(), window, cx));
         // 驱动：优先按驱动 id 定位（稳定），回退显示短名；同时把左侧类型恢复到条目值。
         let driver_value = if d.driver_id.is_empty() {
             d.driver_name.clone()

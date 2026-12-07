@@ -26,6 +26,8 @@ impl<H: 'static> ConnectionDialogState<H> {
         // 「会话初始化」页的两个输入（刀 6）：默认 schema / 保活空闲秒数。
         // 单开一组而不是复用上面的槽位：那一组是本体的字段源，借用会互相清内容。
         let (session_schema, session_keepalive, _, _) = state_inputs(window, cx);
+        // 「错误和超时」页的建连超时（刀 8）：单开一组，理由同上。
+        let (error_connect_ms, _, _, _) = state_inputs(window, cx);
         let driver_filter = cx.new(|cx| InputState::new(window, cx));
         let (host_input, port_input, db_input, _) = state_inputs(window, cx);
         let (project_path, ssl_ca, ssl_cert, ssl_key) = state_inputs(window, cx);
@@ -113,6 +115,7 @@ impl<H: 'static> ConnectionDialogState<H> {
             cache_path,
             session_schema,
             session_keepalive,
+            error_connect_ms,
             env_policies: Rc::new(RefCell::new(Vec::new())),
             policy_override_keys: Rc::new(RefCell::new(Vec::new())),
             env_policies_loaded_for: Rc::new(RefCell::new(None)),
@@ -1536,6 +1539,18 @@ impl<H: 'static> ConnectionDialogState<H> {
                     self.session_schema
                         .update(cx, |s, cx| s.set_value(schema, window, cx));
                 }
+                // 刀 8：错误和超时的建连超时覆盖回读（缺省即空 = 继承全局）。
+                // 这里**无条件**写回（含清空）：编辑态从 A 连接切到 B 连接时，
+                // 输入框里不能残留 A 的覆盖值，否则保存会把 A 的超时写到 B 身上。
+                let timeouts =
+                    connection::model::TimeoutSettings::from_advanced_options(Some(adv));
+                self.error_connect_ms.update(cx, |s, cx| {
+                    s.set_value(
+                        timeouts.connect_ms.map(|v| v.to_string()).unwrap_or_default(),
+                        window,
+                        cx,
+                    )
+                });
             }
 
         // 连接 options（第四行驱动附加项）：PG「显示所有数据库」/ Oracle「服务名·SID」。
@@ -1571,6 +1586,8 @@ pub(crate) struct ClonedDialogState {
     session_schema: Entity<InputState>,
     /// 「会话初始化」页：保活空闲秒数（空 = 继承驱动默认；落 `driver_properties.keepalives_idle`）。
     session_keepalive: Entity<InputState>,
+    /// 「错误和超时」页：建连超时毫秒（空 = 继承全局；落 `advanced_options.timeouts.connect_ms`）。
+    error_connect_ms: Entity<InputState>,
     props: Rc<RefCell<Vec<(String, String)>>>,
     // ---- Phase C ----
     scope: Entity<SelectState<SearchableVec<SharedString>>>,
@@ -1611,6 +1628,7 @@ impl<H: 'static> ConnectionDialogState<H> {
         cache_path: Entity<InputState>,
         session_schema: Entity<InputState>,
         session_keepalive: Entity<InputState>,
+        error_connect_ms: Entity<InputState>,
         props: Rc<RefCell<Vec<(String, String)>>>,
         scope: Entity<SelectState<SearchableVec<SharedString>>>,
         ssl_mode: Entity<SelectState<SearchableVec<SharedString>>>,
@@ -1640,6 +1658,7 @@ impl<H: 'static> ConnectionDialogState<H> {
             cache_path,
             session_schema,
             session_keepalive,
+            error_connect_ms,
             props,
             scope,
             ssl_mode,
@@ -1896,6 +1915,28 @@ impl ClonedDialogState {
                     .unwrap_or_default();
             }
         }
+        // 刀 8 错误和超时：建连超时覆盖 → `advanced_options.timeouts.connect_ms`。
+        // 同上走模型层合并：空白 / 非数字 / 0 一律「继承全局」（移除 timeouts 键）。
+        {
+            let ms_now = self
+                .error_connect_ms
+                .read(cx)
+                .value()
+                .trim()
+                .parse::<u64>()
+                .ok()
+                .filter(|v| *v > 0);
+            let raw = serde_json::Value::Object(adv.clone()).to_string();
+            let mut timeouts =
+                connection::model::TimeoutSettings::from_advanced_options(Some(&raw));
+            timeouts.connect_ms = ms_now;
+            if let Some(next) = timeouts.apply_to_advanced_options(Some(&raw)) {
+                adv = serde_json::from_str::<serde_json::Value>(&next)
+                    .ok()
+                    .and_then(|v| v.as_object().cloned())
+                    .unwrap_or_default();
+            }
+        }
         let advanced_options = if adv.is_empty() {
             None
         } else {
@@ -2074,6 +2115,25 @@ impl ClonedDialogState {
                 Some(schema_now)
             };
             if let Some(next) = session.apply_to_advanced_options(Some(&raw)) {
+                adv = serde_json::from_str::<serde_json::Value>(&next)
+                    .ok()
+                    .and_then(|v| v.as_object().cloned())
+                    .unwrap_or_default();
+            }
+        }
+        // 刀 8 错误和超时：建连超时覆盖（与 collect 同一模型层合并；清空 = 移除键）。
+        {
+            let ms_now = d
+                .error_connect_ms
+                .trim()
+                .parse::<u64>()
+                .ok()
+                .filter(|v| *v > 0);
+            let raw = serde_json::Value::Object(adv.clone()).to_string();
+            let mut timeouts =
+                connection::model::TimeoutSettings::from_advanced_options(Some(&raw));
+            timeouts.connect_ms = ms_now;
+            if let Some(next) = timeouts.apply_to_advanced_options(Some(&raw)) {
                 adv = serde_json::from_str::<serde_json::Value>(&next)
                     .ok()
                     .and_then(|v| v.as_object().cloned())
@@ -2372,6 +2432,7 @@ mod tests {
             dialog.cache_path.clone(),
             dialog.session_schema.clone(),
             dialog.session_keepalive.clone(),
+            dialog.error_connect_ms.clone(),
             dialog.props.clone(),
             dialog.scope.clone(),
             dialog.ssl_mode.clone(),

@@ -476,6 +476,8 @@ impl<H: 'static> ConnectionDialogState<H> {
         // 会话初始化页的两个输入（collect 组装 `advanced_options.session` 与保活前要读）。
         let session_schema = self.session_schema.clone();
         let session_keepalive = self.session_keepalive.clone();
+        // 错误和超时页：建连超时覆盖（collect / draft 写回要读）。
+        let error_connect_ms = self.error_connect_ms.clone();
         let props = self.props.clone();
         let props_synced = self.props_synced.clone();
         let prop_key = self.prop_key.clone();
@@ -1199,8 +1201,15 @@ impl<H: 'static> ConnectionDialogState<H> {
                     EditorNode::Metadata => {
                         meta_page_ui(&state, &entity, form_disabled, theme, &make_section)
                     }
-                    // 连接设置本身，以及尚未进 `nav_nodes` 的节点（错误和超时，刀 8 才落地）：
-                    // 一律回落连接设置——那里至少能填名称与驱动，不会给空页。
+                    // 错误和超时页（刀 8）：只发一项真开关（建连超时），其余六项给书面理由。
+                    // 全局默认值只为把「留空 = 继承」写成具体数字，不是第二份真相。
+                    EditorNode::Errors => error_page_ui(
+                        &error_connect_ms,
+                        settings::connection_defaults().connect_timeout_ms,
+                        theme,
+                        &make_section,
+                    ),
+                    // 只剩「连接设置」本身：那里至少能填名称与驱动，不会给空页。
                     _ => connection_page(cx),
                 },
                 DialogShell::Tabs => match tab_ix_now {
@@ -1312,6 +1321,7 @@ impl<H: 'static> ConnectionDialogState<H> {
                     save_credentials.clone(), show_system_objects.clone(),
                     show_all_databases.clone(), oracle_naming.clone(), ssl_enabled.clone(),
                     cache_path.clone(), session_schema.clone(), session_keepalive.clone(),
+                    error_connect_ms.clone(),
                     props.clone(),
                     scope.clone(), ssl_mode.clone(), ssl_ca.clone(),
                     ssl_cert.clone(), ssl_key.clone(), sec_overrides.clone(),
@@ -1493,6 +1503,7 @@ impl<H: 'static> ConnectionDialogState<H> {
                     save_credentials.clone(), show_system_objects.clone(),
                     show_all_databases.clone(), oracle_naming.clone(), ssl_enabled.clone(),
                     cache_path.clone(), session_schema.clone(), session_keepalive.clone(),
+                    error_connect_ms.clone(),
                     props.clone(),
                     scope.clone(), ssl_mode.clone(), ssl_ca.clone(),
                     ssl_cert.clone(), ssl_key.clone(), sec_overrides.clone(),

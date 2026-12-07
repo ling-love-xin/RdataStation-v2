@@ -566,6 +566,8 @@ pub struct ConnectionDialogState<H: 'static> {
     pub session_schema: Entity<InputState>,
     /// 「会话初始化」页：保活空闲秒数（空 = 继承驱动默认；落 `driver_properties.keepalives_idle`）。
     pub session_keepalive: Entity<InputState>,
+    /// 「错误和超时」页：建连超时毫秒（空 = 继承全局；落 `advanced_options.timeouts.connect_ms`）。
+    pub error_connect_ms: Entity<InputState>,
     /// 当前选中环境下的启用策略（来自 `environment_policies`，供高级 Tab 覆盖勾选）。
     /// 元素：(策略类型, 中文标签, 配置摘要)。
     pub env_policies: Rc<RefCell<Vec<(String, String, String)>>>,

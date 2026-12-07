@@ -299,6 +299,72 @@ impl SessionSettings {
     }
 }
 
+/// 连接级「错误和超时」（刀 8）。
+///
+/// 只建模**有消费点**的一项：`connect_ms` —— 建连超时（毫秒）。消费点是
+/// `connection_service/runtime.rs` 的建连循环：连接级覆盖优先，没有就继承全局
+/// `settings::connection_defaults().connect_timeout_ms`。
+///
+/// 不建模的六项（关闭超时 / 校验超时 / 出错回滚 / 断连恢复 / 重试次数 / 取消检查间隔）
+/// 在当前实现里没有消费通道，发布成控件就是假开关 —— 页面用禁用行写清原因，
+/// 理由与升级路径见开发计划 §6 刀 8。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub struct TimeoutSettings {
+    /// 建连超时（毫秒）；`None` = 继承全局。`0` 按「未设」处理——界面上清空或填 0
+    /// 都表示"用全局"，落库里必须是同一种形态。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_ms: Option<u64>,
+}
+
+impl TimeoutSettings {
+    /// advanced_options JSON 中承载本设置组的键。
+    pub const KEY: &'static str = "timeouts";
+
+    /// 从 `advanced_options` JSON 解析（缺失 / 非法 JSON / 无 `timeouts` 键 → 默认）。
+    ///
+    /// `connect_ms == Some(0)` 归一成 `None`：0 秒超时不可能是一次有意义的配置，
+    /// 真实的 0 只会让建连立刻失败。
+    pub fn from_advanced_options(raw: Option<&str>) -> Self {
+        let Some(raw) = raw else {
+            return Self::default();
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+            return Self::default();
+        };
+        let mut parsed = value
+            .get(Self::KEY)
+            .and_then(|s| serde_json::from_value::<TimeoutSettings>(s.clone()).ok())
+            .unwrap_or_default();
+        parsed.connect_ms = parsed.connect_ms.filter(|v| *v > 0);
+        parsed
+    }
+
+    /// 把本设置组**并入** `advanced_options` JSON（保留其它键）。
+    ///
+    /// `connect_ms` 为 `None` 时**移除**该键而不是写 `null`：与 [`SessionSettings`] 同口径——
+    /// "没设"和"设了个空"必须是同一种落库形态，否则旧配置比对会被空对象扰动。
+    pub fn apply_to_advanced_options(&self, raw: Option<&str>) -> Option<String> {
+        let mut value = raw
+            .and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok())
+            .filter(|v| v.is_object())
+            .unwrap_or_else(|| serde_json::json!({}));
+        let obj = value.as_object_mut()?;
+        match self.connect_ms.filter(|v| *v > 0) {
+            Some(_) => {
+                obj.insert(
+                    Self::KEY.into(),
+                    serde_json::to_value(*self).unwrap_or_else(|_| serde_json::json!({})),
+                );
+            }
+            None => {
+                obj.remove(Self::KEY);
+            }
+        }
+        Some(value.to_string())
+    }
+}
+
 /// 测试连接结果。
 ///
 /// 与原型「测试连接 → 成功（版本＋延迟）」反馈一致；失败时 `message` 承载可读原因。
@@ -610,6 +676,60 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&out).unwrap();
         // 清空 = 移除键（不是写 null），且不能碰其他键
         assert!(value.get("session").is_none(), "清空后不该留 session 键");
+        assert_eq!(value["ssl"]["mode"], "require");
+    }
+
+    #[test]
+    fn timeout_settings_default_to_inherit() {
+        assert_eq!(
+            TimeoutSettings::from_advanced_options(None).connect_ms,
+            None
+        );
+        // 非法 JSON / 无 timeouts 键 / 0 值：一律「继承全局」
+        assert_eq!(
+            TimeoutSettings::from_advanced_options(Some("{oops")).connect_ms,
+            None
+        );
+        assert_eq!(
+            TimeoutSettings::from_advanced_options(Some(r#"{"ssl":{"mode":"require"}}"#))
+                .connect_ms,
+            None
+        );
+        assert_eq!(
+            TimeoutSettings::from_advanced_options(Some(r#"{"timeouts":{"connect_ms":0}}"#))
+                .connect_ms,
+            None,
+            "0 秒超时没有意义，按未设处理"
+        );
+    }
+
+    #[test]
+    fn timeout_settings_merge_keeps_other_keys_and_round_trips() {
+        let raw = r#"{"ssl":{"mode":"require"},"session":{"default_schema":"sales"}}"#;
+        let out = TimeoutSettings {
+            connect_ms: Some(3_000),
+        }
+        .apply_to_advanced_options(Some(raw))
+        .expect("应产出 JSON");
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(value["timeouts"]["connect_ms"], 3_000);
+        // 其余分组必须原样保留（否则改一次超时会抹掉 SSL 与默认 schema）
+        assert_eq!(value["ssl"]["mode"], "require");
+        assert_eq!(value["session"]["default_schema"], "sales");
+        assert_eq!(
+            TimeoutSettings::from_advanced_options(Some(&out)).connect_ms,
+            Some(3_000)
+        );
+    }
+
+    #[test]
+    fn timeout_settings_clear_removes_key_not_null() {
+        let raw = r#"{"timeouts":{"connect_ms":3000},"ssl":{"mode":"require"}}"#;
+        let out = TimeoutSettings { connect_ms: None }
+            .apply_to_advanced_options(Some(raw))
+            .expect("应产出 JSON");
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert!(value.get("timeouts").is_none(), "清空后不该留 timeouts 键");
         assert_eq!(value["ssl"]["mode"], "require");
     }
 }

@@ -100,6 +100,22 @@ impl<H: 'static> NavTreeDelegate<H> {
                     None
                 }
             }
+            // 错误和超时（刀 8）：只在**覆盖**了建连超时时报值。继承全局是默认态，
+            // 人人都一样，写出来只是噪音（与「元数据」只报开项同一口径）。
+            EditorNode::Errors => {
+                let ms = self
+                    .dialog
+                    .error_connect_ms
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .to_string();
+                if ms.is_empty() {
+                    None
+                } else {
+                    Some(format!("{ms} ms"))
+                }
+            }
             _ => None,
         }
     }

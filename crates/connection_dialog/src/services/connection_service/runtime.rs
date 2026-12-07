@@ -423,9 +423,13 @@ impl ConnectionService {
             effective_url.contains('@'),
             if via.is_empty() { "直连" } else { &via }
         );
-        // 建连超时可配（settings）+ 失败自动重试一次。
-        let defaults = settings::connection_defaults();
-        let timeout = std::time::Duration::from_millis(defaults.connect_timeout_ms.max(1_000));
+        // 建连超时：连接级覆盖（`advanced_options.timeouts.connect_ms`）优先，
+        // 否则继承全局 `settings::connection_defaults()`（见 [`effective_connect_timeout_ms`]）。
+        let connect_ms = effective_connect_timeout_ms(
+            advanced_options.as_deref(),
+            settings::connection_defaults().connect_timeout_ms,
+        );
+        let timeout = std::time::Duration::from_millis(connect_ms);
         let max_attempts: u32 = 2;
         let mut attempt = 0u32;
         let routed = loop {
@@ -472,7 +476,9 @@ impl ConnectionService {
                     self.release_tunnels(&conn_id, "建连超时").await;
                     return Err(CoreError::connection(ConnectionError::Timeout {
                         conn_id: conn_id.clone(),
-                        duration_ms: defaults.connect_timeout_ms,
+                        // 报表里要写**这次实际用的**超时（连接级覆盖过的值），
+                        // 写全局默认会让人拿着「15s」去猜为什么 3s 就断了。
+                        duration_ms: connect_ms,
                     }));
                 }
             }
@@ -1303,10 +1309,73 @@ fn is_lan_url(url: &str) -> bool {
     }
 }
 
+/// 建连超时（毫秒）的唯一算法：连接级覆盖优先，缺省继承全局，最后夹到 1s 下限。
+///
+/// 抽成纯函数而不是留在 `add_connection` 里，是因为它是**唯一**决定「这次建连等多久」的地方，
+/// 也是错误和超时页（刀 8）那一个输入框的实际消费点——把它钉成可测的纯函数，
+/// 输入框存的值是否真的生效就不再依赖"看代码确认"。
+///
+/// 下限 1000ms：亚秒超时在真实网络里等于必然失败（TCP 握手 + TLS 都不止），
+/// 界面上「清空」与「0」都归为继承（`TimeoutSettings::from_advanced_options` 已把 `Some(0)` 归一为 `None`）。
+fn effective_connect_timeout_ms(advanced_options: Option<&str>, global_ms: u64) -> u64 {
+    connection::model::TimeoutSettings::from_advanced_options(advanced_options)
+        .connect_ms
+        .unwrap_or(global_ms)
+        .max(1_000)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::network::parse_network_config_json;
     use super::*;
+
+    /// 建连超时的三个分支：继承 / 覆盖 / 0 与亚秒值的处理。
+    ///
+    /// 这是「错误和超时」页那个输入框的实际消费点：存进去的毫秒值必须真的变成
+    /// `tokio::time::timeout` 的 duration，而不是只落库不改行为。
+    #[test]
+    fn connect_timeout_override_wins_over_global() {
+        let global = 5_000u64;
+        // 没配 → 继承全局
+        assert_eq!(effective_connect_timeout_ms(None, global), global);
+        assert_eq!(effective_connect_timeout_ms(Some("{}"), global), global);
+        assert_eq!(
+            effective_connect_timeout_ms(Some(r#"{"timeouts":{}}"#), global),
+            global
+        );
+        // 配了 → 覆盖全局
+        assert_eq!(
+            effective_connect_timeout_ms(Some(r#"{"timeouts":{"connect_ms":3000}}"#), global),
+            3_000
+        );
+        assert_eq!(
+            effective_connect_timeout_ms(Some(r#"{"timeouts":{"connect_ms":20000}}"#), global),
+            20_000,
+            "比全局大的覆盖值也要生效（放宽超时是常见诉求）"
+        );
+        // 0 / 负数 / 非数字 → 归一成继承（不写 null，也不变成 1ms）
+        assert_eq!(
+            effective_connect_timeout_ms(Some(r#"{"timeouts":{"connect_ms":0}}"#), global),
+            global
+        );
+        assert_eq!(
+            effective_connect_timeout_ms(Some(r#"{"timeouts":{"connect_ms":"abc"}}"#), global),
+            global
+        );
+        // 亚秒值被夹到下限 1s（TCP 握手 + TLS 都不止亚秒）
+        assert_eq!(
+            effective_connect_timeout_ms(Some(r#"{"timeouts":{"connect_ms":300}}"#), global),
+            1_000
+        );
+        // 同层其它键不受影响（这里是读取侧，只确认不会因别的键报错）
+        assert_eq!(
+            effective_connect_timeout_ms(
+                Some(r#"{"session":{"default_schema":"public"},"timeouts":{"connect_ms":4000}}"#),
+                global
+            ),
+            4_000
+        );
+    }
 
     /// 内联 SSL 覆盖的解析（纯函数）：只认 `advanced_options.ssl`，不造默认值。
     #[test]

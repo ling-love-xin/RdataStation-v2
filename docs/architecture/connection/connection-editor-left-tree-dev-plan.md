@@ -2,7 +2,9 @@
 
 > 依据：`docs/analysis/DBeaver连接配置页机制分析-2026-12-07.md`（§10 四页字段表、§13 对齐方案）、原型 `docs/analysis/connection-dialog-prototype/新增数据源-布局原型对比.html`（B 形态，功能已全接通，94 条 jsdom 断言通过）。
 > 本文件只做一件事：把原型里的每一个可用控件，落到 RDS 现有 Rust/GPUI 代码的真实文件与函数上，并说清分几刀、每刀怎么验、哪里可能翻车。
-> 日期：2026-12-07。当前主树 `main` 干净。
+> 日期：2026-12-07（刀 8 实录补于 2026-12-08）。当前主树 `main` 干净。
+>
+> **进度**：刀 0–刀 8 已完成并合入 `main`；剩刀 9（保存语义）/ 刀 10（收尾）未开始。
 
 ---
 
@@ -43,7 +45,7 @@
 | `init` | └ 会话初始化 | `pages/session_page.rs`（刀 6 已迁入：默认 schema / 保活 / 三项禁用说明） |
 | `gen` | 常规（顶层） | `pages/general_page.rs`（环境与策略 → 过滤器 → 页尾「会话初始化 →」→ 能力；刀 4 入前两组，刀 5 补过滤器，刀 6 补页尾入口） |
 | `meta` | 元数据（顶层） | `pages/meta_page.rs`（刀 7：显示系统对象开关 + 六项未发布的书面理由） |
-| `err` | 错误和超时（顶层） | **不存在**（仅全局 `connect_timeout_ms`） |
+| `err` | 错误和超时（顶层） | `pages/error_page.rs`（刀 8：建连超时覆盖 + 六项未发布的书面理由） |
 
 ---
 
@@ -91,7 +93,7 @@
 | 常规：过滤器四档 + 面板级 | store 已有（`navigator.visible_databases` / `global_mask` / `set_object_mask`） | **刀 5 已落地**：五行摘要 + 转发到既有对话框（不另存） | 已完成 |
 | 常规：列级过滤 | 无列级模型 | 禁用行 + 写明原因（已落地） | 不做 |
 | 元数据 6 项 | DBeaver 六项全部无消费点；本仓自有的 `navigator.show_system_objects` 有消费点但缺控件 | **刀 7 已落地**：六项逐项核查后 0 项发布（矩阵见 §6 刀 7），只发布「显示系统对象」，其余给书面理由 | 已完成（1 项 + 6 项说明） |
-| 错误和超时 7 项 | 只有全局 `connect_timeout_ms` | 只发布"打开连接超时"覆盖 | P1（1/7） |
+| 错误和超时 7 项 | 只有全局 `connect_timeout_ms` | **刀 8 已落地**：七项逐项核查后只发布「打开连接超时」（`advanced_options.timeouts.connect_ms`，纯函数 `effective_connect_timeout_ms` 为唯一读点），其余六项给书面理由（矩阵见 §6 刀 8） | 已完成（1 项 + 6 项说明） |
 | 保存语义：校验定位 / UNCHANGED / 重连询问 | 无（当前只校验名称/驱动） | 新增 | P1 |
 | 内层页签 / 驱动页注册 | — | **不做**（§11.3/§11.4 已论证） | 不做 |
 
@@ -455,12 +457,71 @@ DBeaver 的坑在 §10.5 已记：它靠"store 里有没有这个 key"判断覆�
 
 **提交**：`feat(connection-dialog): 元数据页（仅发布显示系统对象）+ 会话初始化进树`
 
-### 刀 8 · 错误和超时页（约 1 人日）
+### 刀 8 · 错误和超时页（**实录**；原估 1 人日）
+
+**计划原文（保留对照）**
 
 - 只发布**打开连接超时**：`advanced_options.timeouts.connect_ms`，消费点在同一处——`runtime.rs:427-428` 改成"连接覆盖优先，否则 `settings::connection_defaults()`"。
 - 其余六项（关闭超时 / 校验超时 / 出错回滚 / 断连恢复 / 重试次数 / 取消检查间隔）**不发布控件**，页底一行说明"这些机制当前没有对应实现"，避免假开关。
 - 注：§10.6 原文提到"全局 `query_timeout_ms`"——**订正**：该字段已裁撤，仅存在于旧配置容错用例（`settings/model/mod.rs:113/122`）。计划里不再引用它。
 - 验证：设 3000ms 指向一个黑洞地址，连接应在 ~3s 失败（现在固定 15s）。
+
+**七项消费点核查（结论：只有「打开连接超时」有落点）**
+
+| # | 项 | 消费点 | 处置 |
+| --- | --- | --- | --- |
+| 1 | 打开连接超时 | **有**：`connection_service/runtime.rs::add_connection` 的 `tokio::time::timeout` | 发布 |
+| 2 | 关闭超时 | 无：关闭是 `drop`，没有"等对端回应"的阶段 | 禁用行 + 原因 |
+| 3 | 校验超时 | 无独立一道：测试连接与正式建连走同一 `add_connection` | 禁用行 + 原因 |
+| 4 | 出错回滚 | 无：引擎没有按连接配置下发事务策略的通道 | 禁用行 + 原因 |
+| 5 | 断连自动恢复 | 无：重连只由用户动作 / `reconnect_connection` 触发，无守护协程 | 禁用行 + 原因 |
+| 6 | 重试次数 | 无：`add_connection` 是一次性尝试，失败后由用户再点一次 | 禁用行 + 原因 |
+| 7 | 取消检查间隔 | 无：查询取消走异步取消句柄，不是轮询式检查 | 禁用行 + 原因 |
+
+**存储口径**（`crates/connection/src/model.rs`）
+
+`TimeoutSettings { connect_ms: Option<u64> }`，键 `advanced_options.timeouts`：
+
+- `Some(0)` 在 `from_advanced_options` 里归一成 `None`（0 与"清空"同义，不写一个 1ms 的灾难值）；
+- `apply_to_advanced_options` 对 `None` **移除**键，不写 `null`（与 `SessionSettings` 同口径，避免 `{"timeouts":{"connect_ms":null}}` 这种要额外判断的三态）；
+- 3 条单测：默认继承 / 合并保留其它键且可往返 / 清空移键而非写 null。
+
+**消费点改动（唯一触及建连路径的地方）**
+
+原 `let timeout = Duration::from_millis(defaults.connect_timeout_ms.max(1_000));` 改成读连接级覆盖，并把这段算法抽成纯函数：
+
+```rust
+fn effective_connect_timeout_ms(advanced_options: Option<&str>, global_ms: u64) -> u64
+```
+
+理由：它是"这次建连等多久"的**唯一**决定点。抽成纯函数后，输入框里存的值是否真的生效不再靠"看代码确认"——`connect_timeout_override_wins_over_global`（新增 1 条）钉住继承 / 覆盖 / 放宽 / 0 / 非数字 / 亚秒夹到 1s / 同层其它键共存七个分支。
+
+`ConnectionError::Timeout { duration_ms }` 一并改成报**实际使用**的 `connect_ms`（原来固定报全局值，设了覆盖之后会报错数字骗人）。
+
+**UI 链路**（编辑态与新建态同源，不判断 `editing`）
+
+- `pages/error_page.rs`（新文件）：三张卡——① 超时（`Input` + 「毫秒」后缀 + 两行说明，其中一行把全局默认值写成具体数字）；② 连接生命周期（关闭 / 校验两项禁用说明）；③ 出错与恢复（回滚 / 恢复 / 重试 / 取消检查四项禁用说明）。
+- 实体 `error_connect_ms` 与 `session_schema` / `session_keepalive` 并列，一路穿到 `cloned_state`：`mod.rs`（字段）→ `state.rs`（`state_inputs` / `Self` / `ClonedDialogState` 字段与构造 / 回读 / `collect` 写回 / `draft_to_save_input` 写回）→ `staging.rs`（`ConnectionDraft` 字段 + 快照 + `apply_draft`）→ `render.rs`（取实体 + 两处 `cloned_state` 实参 + 派发）。
+- **回读段无条件写回**（含清空）：从 A 连接切到 B 连接时输入框不能残留 A 的覆盖值，否则保存会把 A 的超时写到 B 身上。这一点与 `session_schema` 的既有写法不同（那里只写不写空），是本刀的有意收紧。
+- 进树：`nav_nodes` 网络型 7 行 / 文件型 6 行，`Errors` 收尾（与 DBeaver 四顶层页的收尾位置一致）；`nav_tree.rs` 副标题只在**覆盖**时报「N ms」，继承是默认态不报。
+
+**验证**
+
+| 项 | 命令 | 结果 |
+| --- | --- | --- |
+| 静态 | `cargo check -p rds-connection-dialog --tests --offline -j 1` | 零错零告警 |
+| 宿主 | `cargo check -p rds-workbench --offline -j 1` | 零错 |
+| 依赖 | `cargo check -p rds-engine --offline -j 1` | 零错 |
+| 单元（模型） | `cargo test -p rds-connection --lib --offline -j 1` | **173 passed**（170 + 3 条 `TimeoutSettings`） |
+| 单元（对话框） | `cargo test -p rds-connection-dialog --lib --offline -j 1` | **166 passed**（165 + 1 条 `connect_timeout_override_wins_over_global`） |
+| 窗口 | `cargo test -p rds-connection-dialog --test dialog_window_smoke --offline -j 1` | **3 passed** |
+| 跨 crate | `cargo test -p rds-workbench --test connection_render_matrix --offline -j 1` | **14 passed** |
+
+**仍未做**
+
+- 计划里"设 3000ms 指向黑洞地址，连接应在 ~3s 失败"的**端到端实测**没做（本会话无对端环境，且预览 exe 建不了窗口）。已用纯函数单测覆盖到"值 → duration"这一段；剩下"duration → tokio 真的在 3s 掐断"属 tokio 语义，等有库环境时补一次手工实测。
+- 视觉核验（同上，用户侧跑预览 exe）。
+- 六项禁用项若将来接上消费点，先回本文件补一行矩阵再发布。
 - 提交：`feat(connection-dialog): 错误和超时页接入连接级建连超时覆盖`
 
 ### 刀 9 · 保存语义（约 1.5 人日）
@@ -512,7 +573,7 @@ DBeaver 的坑在 §10.5 已记：它靠"store 里有没有这个 key"判断覆�
 | 4 | 保存语义改动破坏既有回调 | 保存后导航不刷新 | `apply_saved_connections` / `dialog_redraw` 契约不动；只改"什么时候调用" |
 | 5 | 三态"继承"被写成复制值 | 全局调整后连接不跟随 | §4.2 硬规则 + 一条单测：继承态保存后 `advanced_options` 里不该出现该键 |
 | 6 | `navigator.show_system_objects` 双真相 | 刀 4 后一段时期：该键只有状态字段（`state.rs:1515/1831`、`staging.rs:123`），**没有任何 UI 开关**（`rg show_system_objects crates/connection_dialog` 只命中 state/staging），原「高级页里的旧开关」随 `advanced_tab.rs` 删除而消失 | **刀 7 已闭环**：开关只加在「元数据」页一处（`pages/meta_page.rs`），常规页不再放同名开关 |
-| 7 | 元数据/超时页出假开关 | 用户以为调了有效 | §5-b + 刀 7 前置核查；无消费点一律不发布 |
+| 7 | 元数据/超时页出假开关 | 用户以为调了有效 | §5-b + 刀 7 / 刀 8 前置核查；无消费点一律不发布。刀 8 唯一发布项已抽成纯函数 `effective_connect_timeout_ms` 并加单测，值是否生效不靠"看代码确认" |
 | 8 | 刀 6 的 `set_schema` 触发业务回归 | 建连变慢 / 报错阻断 | 已按「只 warn 不阻断」实现（建连 + 重连两处）；**真实 PG 用例仍未跑**（见 §6 刀 6「仍未做」） |
 | 9 | 对话框尺寸/布局改动影响 `workbench_shell` 其他面板 | 别的弹窗变形 | `EDIT_WIDTH` 是连接对话框专用常量，改前 `rg` 确认无第二个消费点 |
 
@@ -551,14 +612,14 @@ DBeaver 的坑在 §10.5 已记：它靠"store 里有没有这个 key"判断覆�
 
 ## 11. 验收标准
 
-- [ ] 编辑态打开后是左树，键盘可达（Tab 进树、上下移动、Enter 进入）；行集合刀 7 起为网络型 6 行 / 文件型 5 行，刀 8 加「错误和超时」后为 7 / 6 行
+- [ ] 编辑态打开后是左树，键盘可达（Tab 进树、上下移动、Enter 进入）；行集合刀 8 起为网络型 7 行 / 文件型 6 行（`nav_shows_only_pages_that_exist` 已钉住）
 - [ ] Header 只剩只读身份；名称只在"连接设置"页可编辑（不会出现两个编辑面）
 - [ ] 网络通道 / 驱动属性 / 会话初始化 是"连接设置"的子节点，与原型层级一致
 - [x] 常规页过滤器入口全部指向既有 store；改完去导航树看到同样效果，`advanced_options` 里没有多出第二份规则（刀 5 落地：五行摘要 + 三个「配置」转发到既有对话框，零新增存储）
 - [x] 会话初始化子节点只有两项可编辑（默认 schema / 保活），另三项带原因禁用；默认 schema 落 `advanced_options.session.default_schema`、保活落 `driver_properties.keepalives_idle`，且建连与重连后各下发一次（刀 6 落地；真实 PG 未实测）
 - [ ] 三态控件在"继承"态保存后，`advanced_options` 中**没有**该键
 - [x] 元数据页只出现一个真开关（显示系统对象，落 `advanced_options.navigator.show_system_objects`），DBeaver 的六项各有一行原因且无控件；该页可从左树进入（刀 7 落地）
-- [ ] 错误和超时页只出现"打开连接超时"，其余项有说明不给假开关
+- [x] 错误和超时页只出现"打开连接超时"，其余项有说明不给假开关（刀 8 落地：落 `advanced_options.timeouts.connect_ms`，六项禁用行各带原因；端到端"3s 掐断"实测未做，值→duration 已有单测）
 - [ ] 未改动时保存 → `updated_at` 不变（UNCHANGED 生效）
 - [ ] 解除凭据引用后，连接记录里没有残留口令
 - [ ] 旧草稿（带 `active_tab=2/3/4`）打开后落到合理节点，不空白
@@ -581,7 +642,8 @@ crates/connection_dialog/src/components/connection_dialog/
   pages/filters_section.rs    # 刀5：过滤器五行摘要 + 转发（filter_rows 纯函数 + 7 条单测）
   pages/session_page.rs       # 刀6：默认 schema + 保活 + 三项禁用说明（三张卡）
   pages/meta_page.rs          # 刀7：显示系统对象开关 + 六项未发布的书面理由（两张卡）
-  pages/error_page.rs         # 刀8
+  pages/error_page.rs         # 刀8：建连超时覆盖 + 六项未发布的书面理由（三张卡）
+                              #   同刀抽 `effective_connect_timeout_ms`（runtime.rs）并加单测
   nav_tree.rs                 # 刀1：左树装配（List + NavTreeDelegate）
   header.rs                   # 刀2 起：单行只读身份条（不再承载编辑）
 ```
