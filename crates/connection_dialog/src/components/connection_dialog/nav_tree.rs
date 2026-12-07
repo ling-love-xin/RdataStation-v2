@@ -68,7 +68,7 @@ impl<H: 'static> NavTreeDelegate<H> {
     ///
     /// 「网络通道」读的是 `state.network_rows` 这份**解析缓存**（与网络页同一来源），
     /// 左树不自己再解析一遍 `network_refs` 的 JSON。
-    fn subtitle(&self, node: EditorNode) -> Option<String> {
+    fn subtitle(&self, node: EditorNode, cx: &App) -> Option<String> {
         match node {
             EditorNode::Network => {
                 let rows = self.dialog.network_rows.borrow();
@@ -79,6 +79,17 @@ impl<H: 'static> NavTreeDelegate<H> {
             EditorNode::DriverProps => {
                 let rows = self.dialog.props.borrow();
                 Some(driver_props_nav_subtitle(rows.as_slice()))
+            }
+            // 会话初始化：只在设了默认 schema 时报它（保活留空是常态，报出来只会是噪音）。
+            EditorNode::SessionInit => {
+                let schema = self
+                    .dialog
+                    .session_schema
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .to_string();
+                if schema.is_empty() { None } else { Some(schema) }
             }
             _ => None,
         }
@@ -108,7 +119,7 @@ impl<H: 'static> ListDelegate for NavTreeDelegate<H> {
     ) -> Option<ListItem> {
         let node = self.node_at(ix)?;
         let label = tr(nav_label(node));
-        let subtitle = self.subtitle(node);
+        let subtitle = self.subtitle(node, cx);
         let theme = cx.theme();
         // 子节点内容缩进一级（选中/悬停底色仍占满整行，与 VSCode 设置树一致：
         // 是内容在层级里下沉，不是整行缩窄）。

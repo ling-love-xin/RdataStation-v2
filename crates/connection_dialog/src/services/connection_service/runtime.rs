@@ -537,6 +537,25 @@ impl ConnectionService {
             return Err(e);
         }
 
+        // 【刀 6】会话初始化：把连接记录里设的 `advanced_options.session.default_schema`
+        // 落到这条会话上（PG `SET search_path` / MySQL·DuckDB `USE`）。
+        // 会话级状态在物理连接重建时就丢了，所以重连路径在
+        // `ConnectionManager::reconnect_connection` 用**同一个纯函数**再补一次。
+        // 失败只告警不阻断：schema 设错或已被删掉不该让整条连接不可用（DBeaver 同策略），
+        // 用户下次查询会收到服务端自己的报错，那比"连不上库"更接近真相。
+        if let Some(schema_sql) =
+            engine::driver::utils::session_default_schema_sql(advanced_options.as_deref(), &db_type)
+        {
+            if let Err(e) = db.query(&schema_sql).await {
+                tracing::warn!(
+                    conn = %conn_id,
+                    schema_sql = %schema_sql,
+                    error = %e,
+                    "默认 schema 未能落到会话上（连接本身可用，未阻断）"
+                );
+            }
+        }
+
         // M3 本地加速：连接建立成功后注册 DuckDB Secret（联邦查询直连源库）。
         // 门控规则（2026-11-27 解耦）：只按能力——驱动有对应 DuckDB 扩展就注册；
         // 目标分析库按作用域（全局侧 → 全局分析库，项目侧 P_ → 项目分析库）；

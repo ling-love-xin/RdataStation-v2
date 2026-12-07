@@ -473,6 +473,9 @@ impl<H: 'static> ConnectionDialogState<H> {
         // 连接安全卡片总开关（collect 组装 ssl 覆盖前要读它）。
         let ssl_enabled = self.ssl_enabled.clone();
         let cache_path = self.cache_path.clone();
+        // 会话初始化页的两个输入（collect 组装 `advanced_options.session` 与保活前要读）。
+        let session_schema = self.session_schema.clone();
+        let session_keepalive = self.session_keepalive.clone();
         let props = self.props.clone();
         let props_synced = self.props_synced.clone();
         let prop_key = self.prop_key.clone();
@@ -1177,6 +1180,20 @@ impl<H: 'static> ConnectionDialogState<H> {
                     EditorNode::DriverProps => {
                         driver_props_page_ui(driver_props_panel(), theme, &make_section)
                     }
+                    EditorNode::SessionInit => {
+                        // 文件型库（SQLite）没有 schema 概念：输入框禁用并换说明，而不是藏卡片。
+                        let schema_available = current_driver
+                            .as_ref()
+                            .map(|d| !d.type_id.to_ascii_lowercase().starts_with("sqlite"))
+                            .unwrap_or(true);
+                        session_page_ui(
+                            &session_schema,
+                            &session_keepalive,
+                            schema_available,
+                            theme,
+                            &make_section,
+                        )
+                    }
                     EditorNode::General => general_page(cx),
                     // 连接设置本身，以及尚未进 `nav_nodes` 的节点（会话初始化 / 元数据 / 错误和超时，
                     // 刀 6–8 才落地）：一律回落连接设置——那里至少能填名称与驱动，不会给空页。
@@ -1290,7 +1307,8 @@ impl<H: 'static> ConnectionDialogState<H> {
                     auth_list.clone(), network_list.clone(), env_list.clone(),
                     save_credentials.clone(), show_system_objects.clone(),
                     show_all_databases.clone(), oracle_naming.clone(), ssl_enabled.clone(),
-                    cache_path.clone(), props.clone(),
+                    cache_path.clone(), session_schema.clone(), session_keepalive.clone(),
+                    props.clone(),
                     scope.clone(), ssl_mode.clone(), ssl_ca.clone(),
                     ssl_cert.clone(), ssl_key.clone(), sec_overrides.clone(),
                     drivers_list.clone(), selected_type.clone(), tags_input.clone(),
@@ -1470,7 +1488,8 @@ impl<H: 'static> ConnectionDialogState<H> {
                     auth_list.clone(), network_list.clone(), env_list.clone(),
                     save_credentials.clone(), show_system_objects.clone(),
                     show_all_databases.clone(), oracle_naming.clone(), ssl_enabled.clone(),
-                    cache_path.clone(), props.clone(),
+                    cache_path.clone(), session_schema.clone(), session_keepalive.clone(),
+                    props.clone(),
                     scope.clone(), ssl_mode.clone(), ssl_ca.clone(),
                     ssl_cert.clone(), ssl_key.clone(), sec_overrides.clone(),
                     drivers_list.clone(), selected_type.clone(), tags_input.clone(),

@@ -106,6 +106,13 @@ pub struct ConnectionDraft {
     pub ssl_cert: String,
     pub ssl_key: String,
     pub cache_path: String,
+    /// 会话初始化：默认 schema（落 `advanced_options.session.default_schema`；空 = 不干预）。
+    ///
+    /// 刀 6 起进快照：草稿保存走 `draft_to_save_input`（不读表单控件），缺这两个字段
+    /// 就会出现「暂存过一趟，会话设置静默丢失」。
+    pub session_schema: String,
+    /// 会话初始化：保活空闲秒数（落 `driver_properties.keepalives_idle`；空 = 继承驱动默认）。
+    pub session_keepalive: String,
     pub active_tab: usize,
     pub props: Vec<(String, String)>,
     /// 策略覆盖勾选（存 `environment_policies.policy_type`；旧草稿的布尔数组解析失败即忽略；
@@ -232,6 +239,8 @@ impl<H: 'static> ConnectionDialogState<H> {
             ssl_cert: self.ssl_cert.read(cx).value().to_string(),
             ssl_key: self.ssl_key.read(cx).value().to_string(),
             cache_path: self.cache_path.read(cx).value().to_string(),
+            session_schema: self.session_schema.read(cx).value().to_string(),
+            session_keepalive: self.session_keepalive.read(cx).value().to_string(),
             save_credentials: self.save_credentials.get(),
             show_system_objects: self.show_system_objects.get(),
             show_all_databases: self.show_all_databases.get(),
@@ -336,6 +345,8 @@ impl<H: 'static> ConnectionDialogState<H> {
             && d.ssl_cert.as_str() == &*self.ssl_cert.read(cx).value()
             && d.ssl_key.as_str() == &*self.ssl_key.read(cx).value()
             && d.cache_path.as_str() == &*self.cache_path.read(cx).value()
+            && d.session_schema.as_str() == &*self.session_schema.read(cx).value()
+            && d.session_keepalive.as_str() == &*self.session_keepalive.read(cx).value()
             && d.active_tab == self.active_tab.get()
             && d.props.as_slice() == self.props.borrow().as_slice()
             && d.sec_overrides.as_slice() == self.policy_override_keys.borrow().as_slice()
@@ -411,6 +422,10 @@ impl<H: 'static> ConnectionDialogState<H> {
             .update(cx, |s, cx| s.set_value(d.ssl_key.clone(), window, cx));
         self.cache_path
             .update(cx, |s, cx| s.set_value(d.cache_path.clone(), window, cx));
+        self.session_schema
+            .update(cx, |s, cx| s.set_value(d.session_schema.clone(), window, cx));
+        self.session_keepalive
+            .update(cx, |s, cx| s.set_value(d.session_keepalive.clone(), window, cx));
         // 驱动：优先按驱动 id 定位（稳定），回退显示短名；同时把左侧类型恢复到条目值。
         let driver_value = if d.driver_id.is_empty() {
             d.driver_name.clone()

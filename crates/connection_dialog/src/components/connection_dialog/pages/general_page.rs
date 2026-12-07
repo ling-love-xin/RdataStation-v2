@@ -52,12 +52,55 @@ pub(crate) fn general_page_ui<H: 'static>(p: GeneralPage<'_, H>, cx: &App) -> Di
     // → 能力（吃走 `capability_panel`，故最后调用）。
     let env = env_section_ui(&p, cx);
     let filters = filters_section(&p, cx);
+    // 刀 6：页尾指路「会话初始化」——该页在左树是「连接设置」的子节点，
+    // 深一层会让"默认 schema / 保活到底在哪"变成翻树才知道的事，这里给一条直达。
+    // 必须在 `capability_section_ui(p)` **之前**取：那一步按值吃掉 `p`。
+    let session = session_entry(p.state, p.entity, p.theme);
     let capability = capability_section_ui(p);
     let mut page = div().w_full().v_flex().gap(rems(GAP_MD)).child(env);
     if let Some(f) = filters {
         page = page.child(f);
     }
+    page = page.child(session);
     page.child(capability)
+}
+
+/// 页尾的「会话初始化 →」入口行。
+///
+/// 只切 `active_node`（左树唯一真值），不涉表单；选中与高亮由 render 的帧同步处理。
+fn session_entry<H: 'static>(
+    state: &Rc<ConnectionDialogState<H>>,
+    entity: &Entity<H>,
+    theme: &Theme,
+) -> Div {
+    let state = Rc::clone(state);
+    // 显式标注目标类型：`&Entity` 上的 `.clone()` 会解析成「克隆引用」，闭包就带上了借用。
+    let entity: Entity<H> = (*entity).clone();
+    div()
+        .h_flex()
+        .items_center()
+        .gap(rems(GAP_SM))
+        .w_full()
+        .px_1()
+        .child(lucide("icons/clock.svg"))
+        .child(
+            div()
+                .flex_1()
+                .min_w(rems(0.))
+                .text_xs()
+                .text_color(theme.colors.muted_foreground)
+                .child(tr("默认 schema 与连接保活不在本页：它们只影响建连之后的会话")),
+        )
+        .child(
+            Button::new("goto-session-init")
+                .ghost()
+                .with_size(Size::XSmall)
+                .label(tr("会话初始化 →"))
+                .on_click(move |_, _, app| {
+                    state.active_node.set(EditorNode::SessionInit);
+                    entity.update(app, |_, cx| cx.notify());
+                }),
+        )
 }
 
 /// 过滤器组（刀 5）：只在**编辑态**出现——四档全部以连接 ID 为键，新建态没有可写的槽。

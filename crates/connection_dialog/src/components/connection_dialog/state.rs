@@ -23,6 +23,9 @@ impl<H: 'static> ConnectionDialogState<H> {
         let (name, url, user, _) = state_inputs(window, cx);
         let pass = secret_input(window, cx);
         let (remark, cache_path, prop_key, prop_val) = state_inputs(window, cx);
+        // 「会话初始化」页的两个输入（刀 6）：默认 schema / 保活空闲秒数。
+        // 单开一组而不是复用上面的槽位：那一组是本体的字段源，借用会互相清内容。
+        let (session_schema, session_keepalive, _, _) = state_inputs(window, cx);
         let driver_filter = cx.new(|cx| InputState::new(window, cx));
         let (host_input, port_input, db_input, _) = state_inputs(window, cx);
         let (project_path, ssl_ca, ssl_cert, ssl_key) = state_inputs(window, cx);
@@ -108,6 +111,8 @@ impl<H: 'static> ConnectionDialogState<H> {
             // 「连接安全」卡片默认关（用户 2026-11-30）：卡片收起、SSL 字段禁用、不落 ssl 覆盖。
             ssl_enabled: Rc::new(Cell::new(false)),
             cache_path,
+            session_schema,
+            session_keepalive,
             env_policies: Rc::new(RefCell::new(Vec::new())),
             policy_override_keys: Rc::new(RefCell::new(Vec::new())),
             env_policies_loaded_for: Rc::new(RefCell::new(None)),
@@ -1459,6 +1464,18 @@ impl<H: 'static> ConnectionDialogState<H> {
             {
                 *self.props.borrow_mut() = map.into_iter().collect();
             }
+        // 刀 6：会话页的保活秒数从同一份 `props` 回读（单向：props → 输入框；
+        // 保存时以会话页输入为准覆盖该键，见 `ClonedDialogState::collect`）。
+        let keepalive_saved = self
+            .props
+            .borrow()
+            .iter()
+            .find(|(k, _)| k == connection::model::KEEPALIVE_IDLE_KEY)
+            .map(|(_, v)| v.clone());
+        if let Some(v) = keepalive_saved {
+            self.session_keepalive
+                .update(cx, |s, cx| s.set_value(v, window, cx));
+        }
 
         // 高级选项：ssl / policy_overrides（`network_chain` 内联链已撤下，见架构 §14 #25）。
         // 「连接安全」卡片开关先复位为「关」：新表单 / 无 ssl 覆盖的连接都按默认收起，
@@ -1513,6 +1530,12 @@ impl<H: 'static> ConnectionDialogState<H> {
                 // P1 导航设置（2026-10-25）：回读连接级导航偏好（缺失回退默认 = 隐藏系统对象）。
                 let nav = connection::model::NavigatorSettings::from_advanced_options(Some(adv));
                 self.show_system_objects.set(nav.show_system_objects);
+                // 刀 6：会话初始化的默认 schema 回读（缺省即空 = 不下发语句）。
+                let session = connection::model::SessionSettings::from_advanced_options(Some(adv));
+                if let Some(schema) = session.default_schema {
+                    self.session_schema
+                        .update(cx, |s, cx| s.set_value(schema, window, cx));
+                }
             }
 
         // 连接 options（第四行驱动附加项）：PG「显示所有数据库」/ Oracle「服务名·SID」。
@@ -1544,6 +1567,10 @@ pub(crate) struct ClonedDialogState {
     /// 「连接安全」卡片总开关（关 = 不写 ssl 覆盖）。
     ssl_enabled: Rc<Cell<bool>>,
     cache_path: Entity<InputState>,
+    /// 「会话初始化」页：默认 schema（空 = 服务端 / 库默认，不下发语句）。
+    session_schema: Entity<InputState>,
+    /// 「会话初始化」页：保活空闲秒数（空 = 继承驱动默认；落 `driver_properties.keepalives_idle`）。
+    session_keepalive: Entity<InputState>,
     props: Rc<RefCell<Vec<(String, String)>>>,
     // ---- Phase C ----
     scope: Entity<SelectState<SearchableVec<SharedString>>>,
@@ -1582,6 +1609,8 @@ impl<H: 'static> ConnectionDialogState<H> {
         oracle_naming: Rc<Cell<OracleNaming>>,
         ssl_enabled: Rc<Cell<bool>>,
         cache_path: Entity<InputState>,
+        session_schema: Entity<InputState>,
+        session_keepalive: Entity<InputState>,
         props: Rc<RefCell<Vec<(String, String)>>>,
         scope: Entity<SelectState<SearchableVec<SharedString>>>,
         ssl_mode: Entity<SelectState<SearchableVec<SharedString>>>,
@@ -1609,6 +1638,8 @@ impl<H: 'static> ConnectionDialogState<H> {
             oracle_naming,
             ssl_enabled,
             cache_path,
+            session_schema,
+            session_keepalive,
             props,
             scope,
             ssl_mode,
@@ -1751,11 +1782,24 @@ impl ClonedDialogState {
                 .find(|e| e.name == n.as_str())
                 .map(|e| e.id.clone())
         });
-        let driver_properties = if self.props.borrow().is_empty() {
+        // 刀 6 保活：`driver_properties.keepalives_idle`（秒）。键名必须是下划线形态——
+        // `tokio-postgres` 的配置解析只认 `keepalives_idle`，写成驼峰 `keepalivesIdle`
+        // 会落到「未知键 → UnknownOption」分支，连接直接失败（vendor tokio-postgres config.rs）。
+        // 会话页与驱动属性页共用同一份 `props`：会话页留空 = 不干预（保留属性页手填值）。
+        let keepalive_now = self.session_keepalive.read(cx).value().trim().to_string();
+        let mut props_rows = self.props.borrow().clone();
+        if !keepalive_now.is_empty() && keepalive_now.chars().all(|c| c.is_ascii_digit()) {
+            props_rows.retain(|(k, _)| k != connection::model::KEEPALIVE_IDLE_KEY);
+            props_rows.push((
+                connection::model::KEEPALIVE_IDLE_KEY.to_string(),
+                keepalive_now,
+            ));
+        }
+        let driver_properties = if props_rows.is_empty() {
             None
         } else {
             let map: std::collections::BTreeMap<String, String> =
-                self.props.borrow().iter().cloned().collect();
+                props_rows.iter().cloned().collect();
             serde_json::to_string(&map).ok()
         };
         // DuckDB 缓存路径 → metadata_path 落库（非空时）。
@@ -1833,6 +1877,25 @@ impl ClonedDialogState {
             })
             .unwrap_or_else(|_| serde_json::json!({})),
         );
+        // 刀 6 会话初始化：默认 schema → `advanced_options.session.default_schema`。
+        // 走模型层合并而不是直接 insert，保证「清空 = 移除 session 键」与读取侧同源
+        // （写 `null` 会让 `from_advanced_options` 与后续 `session` 子键都变得含糊）。
+        {
+            let schema_now = self.session_schema.read(cx).value().trim().to_string();
+            let raw = serde_json::Value::Object(adv.clone()).to_string();
+            let mut session = connection::model::SessionSettings::from_advanced_options(Some(&raw));
+            session.default_schema = if schema_now.is_empty() {
+                None
+            } else {
+                Some(schema_now)
+            };
+            if let Some(next) = session.apply_to_advanced_options(Some(&raw)) {
+                adv = serde_json::from_str::<serde_json::Value>(&next)
+                    .ok()
+                    .and_then(|v| v.as_object().cloned())
+                    .unwrap_or_default();
+            }
+        }
         let advanced_options = if adv.is_empty() {
             None
         } else {
@@ -1933,10 +1996,22 @@ impl ClonedDialogState {
                 .find(|e| e.name == n)
                 .map(|e| e.id.clone())
         });
-        let driver_properties = if d.props.is_empty() {
+        // 刀 6 会话初始化（与 collect 同口径）：
+        // 保活秒数并入驱动属性表（键名只认下划线 `keepalives_idle`），默认 schema 进 `session` 子对象。
+        let keepalive_now = d.session_keepalive.trim().to_string();
+        let mut props_rows = d.props.clone();
+        if !keepalive_now.is_empty() && keepalive_now.chars().all(|c| c.is_ascii_digit()) {
+            props_rows.retain(|(k, _)| k != connection::model::KEEPALIVE_IDLE_KEY);
+            props_rows.push((
+                connection::model::KEEPALIVE_IDLE_KEY.to_string(),
+                keepalive_now,
+            ));
+        }
+        let driver_properties = if props_rows.is_empty() {
             None
         } else {
-            let map: std::collections::BTreeMap<String, String> = d.props.iter().cloned().collect();
+            let map: std::collections::BTreeMap<String, String> =
+                props_rows.iter().cloned().collect();
             serde_json::to_string(&map).ok()
         };
         // 高级选项组装（与 collect 同规则）：SSL 覆盖仅当驱动声明 ssl 时落库；策略覆盖落已勾选的类型。
@@ -1987,6 +2062,24 @@ impl ClonedDialogState {
             })
             .unwrap_or_else(|_| serde_json::json!({})),
         );
+        // 刀 6 会话初始化：默认 schema → `advanced_options.session.default_schema`
+        // （与 collect 同一模型层合并；清空 = 移除键）。
+        {
+            let schema_now = d.session_schema.trim().to_string();
+            let raw = serde_json::Value::Object(adv.clone()).to_string();
+            let mut session = connection::model::SessionSettings::from_advanced_options(Some(&raw));
+            session.default_schema = if schema_now.is_empty() {
+                None
+            } else {
+                Some(schema_now)
+            };
+            if let Some(next) = session.apply_to_advanced_options(Some(&raw)) {
+                adv = serde_json::from_str::<serde_json::Value>(&next)
+                    .ok()
+                    .and_then(|v| v.as_object().cloned())
+                    .unwrap_or_default();
+            }
+        }
         let advanced_options = if adv.is_empty() {
             None
         } else {
@@ -2277,6 +2370,8 @@ mod tests {
             dialog.oracle_naming.clone(),
             dialog.ssl_enabled.clone(),
             dialog.cache_path.clone(),
+            dialog.session_schema.clone(),
+            dialog.session_keepalive.clone(),
             dialog.props.clone(),
             dialog.scope.clone(),
             dialog.ssl_mode.clone(),
@@ -2421,9 +2516,62 @@ mod tests {
         assert!(!adv_off.contains("\"ssl\""), "{adv_off}");
     }
 
-    /// 文件型（sqlite）：残留凭据 / 引用一律清噪，不落库。
-    #[gpui_kit::test]
-    fn draft_to_save_input_strips_file_db_noise(cx: &mut TestAppContext) {
+    /// 刀 6：会话初始化两字段的落库口径 —— 默认 schema 进 `advanced_options.session`，
+        /// 保活进 `driver_properties.keepalives_idle`（与驱动属性页同一份表，不另存）。
+        #[gpui_kit::test]
+        fn draft_to_save_input_writes_session_settings(cx: &mut TestAppContext) {
+            cx.update(gpui_kit::init);
+            let (_, cx) = cx.add_window_view(|_, _cx| Host);
+            let cx: &mut VisualTestContext = cx;
+            let cl = dialog(cx);
+
+            let draft = ConnectionDraft {
+                name: "会话设置".into(),
+                driver_id: "postgres".into(),
+                url: "postgres://db:5432/app".into(),
+                session_schema: "sales".into(),
+                session_keepalive: "30".into(),
+                props: vec![("sslmode".into(), "require".into())],
+                ..ConnectionDraft::empty()
+            };
+            let input = cl.draft_to_save_input(&draft).expect("应可提交");
+            let adv = input.advanced_options.as_deref().unwrap_or_default();
+            assert!(
+                adv.contains("\"session\"") && adv.contains("\"default_schema\":\"sales\""),
+                "{adv}"
+            );
+            let props = input.driver_properties.as_deref().unwrap_or_default();
+            assert!(
+                props.contains("\"keepalives_idle\":\"30\""),
+                "保活必须写成下划线键（驼峰会让 tokio-postgres 连不上）：{props}"
+            );
+            assert!(props.contains("\"sslmode\":\"require\""), "原有键不被清掉：{props}");
+
+            // 清空默认 schema → `session` 键被移除而不是写 null；保活留空 → 不覆盖已有键。
+            let mut cleared = draft.clone();
+            cleared.session_schema = "  ".into();
+            cleared.session_keepalive = String::new();
+            let input_cleared = cl.draft_to_save_input(&cleared).expect("应可提交");
+            let adv_cleared = input_cleared.advanced_options.as_deref().unwrap_or_default();
+            assert!(!adv_cleared.contains("\"session\""), "{adv_cleared}");
+            assert!(
+                adv_cleared.contains("\"navigator\""),
+                "其它键仍保留：{adv_cleared}"
+            );
+            let props_cleared = input_cleared.driver_properties.as_deref().unwrap_or_default();
+            assert!(!props_cleared.contains("keepalives_idle"), "{props_cleared}");
+
+            // 非数字保活：不写库（写进去就是一条会让连接失败的驱动属性）。
+            let mut junk = draft.clone();
+            junk.session_keepalive = "30s".into();
+            let input_junk = cl.draft_to_save_input(&junk).expect("应可提交");
+            let props_junk = input_junk.driver_properties.as_deref().unwrap_or_default();
+            assert!(!props_junk.contains("keepalives_idle"), "{props_junk}");
+        }
+
+        /// 文件型（sqlite）：残留凭据 / 引用一律清噪，不落库。
+        #[gpui_kit::test]
+        fn draft_to_save_input_strips_file_db_noise(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let (_, cx) = cx.add_window_view(|_, _cx| Host);
         let cx: &mut VisualTestContext = cx;

@@ -224,6 +224,81 @@ impl NavigatorSettings {
     }
 }
 
+/// 会话初始化偏好（刀 6，2026-12-08，对齐 DBeaver「连接设置 › 会话初始化」）。
+///
+/// 序列化进 `DataSource.advanced_options` JSON 的 `session` 子对象（其余键保留）。
+/// 只建模**有消费点**的一项：`default_schema` —— 建连成功（以及每次重连成功）后在会话里
+/// 执行方言对应的「切默认 schema」语句（PG `SET search_path` / MySQL `USE` / DuckDB `USE`），
+/// 让未限定名的第一条查询就落在它上面，不必用户先去导航里点一次 schema。
+///
+/// 不建模的项（隔离级别 / 空闲回收 / Bootstrap SQL）在当前实现里没有消费通道，
+/// 发布成开关就是假开关 —— 理由与替代路径见开发计划 §6 刀 6。
+/// 保活空闲秒数在 `driver_properties` 里的键名。
+///
+/// 必须是**下划线**形态：`tokio-postgres` 的配置解析只认 `keepalives_idle`，
+/// 驼峰 `keepalivesIdle` 会落入「未知键」分支直接让连接失败
+/// （vendor `tokio-postgres-0.7.18/src/config.rs`：`keepalives` / `keepalives_idle` /
+/// `keepalives_interval` / `keepalives_retries`）。
+pub const KEEPALIVE_IDLE_KEY: &str = "keepalives_idle";
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub struct SessionSettings {
+    /// 默认 schema（`None` / 空串 = 用服务端或库的默认，不下发任何语句）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_schema: Option<String>,
+}
+
+impl SessionSettings {
+    /// advanced_options JSON 中承载本设置组的键。
+    pub const KEY: &'static str = "session";
+
+    /// 从 `advanced_options` JSON 解析（缺失 / 非法 JSON / 无 `session` 键 → 默认，
+    /// 空白串按「未设」处理——界面上清空输入框等于取消默认 schema）。
+    pub fn from_advanced_options(raw: Option<&str>) -> Self {
+        let Some(raw) = raw else {
+            return Self::default();
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+            return Self::default();
+        };
+        let mut parsed = value
+            .get(Self::KEY)
+            .and_then(|s| serde_json::from_value::<SessionSettings>(s.clone()).ok())
+            .unwrap_or_default();
+        parsed.default_schema = parsed
+            .default_schema
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        parsed
+    }
+
+    /// 把本设置组**并入** `advanced_options` JSON（保留 ssl / network_chain / policy_overrides /
+    /// navigator 等其他键；原值为非对象或非法 JSON 时以全新对象开始）。
+    ///
+    /// `default_schema` 为空时**移除**该键而不是写 `null`：落库里「没设」与「设了个空」
+    /// 必须是同一种形态，否则旧配置比对 / UNCHANGED 判定会被空对象扰动。
+    pub fn apply_to_advanced_options(&self, raw: Option<&str>) -> Option<String> {
+        let mut value = raw
+            .and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok())
+            .filter(|v| v.is_object())
+            .unwrap_or_else(|| serde_json::json!({}));
+        let obj = value.as_object_mut()?;
+        match &self.default_schema {
+            Some(schema) if !schema.trim().is_empty() => {
+                obj.insert(
+                    Self::KEY.into(),
+                    serde_json::to_value(self).unwrap_or_else(|_| serde_json::json!({})),
+                );
+            }
+            _ => {
+                obj.remove(Self::KEY);
+            }
+        }
+        Some(value.to_string())
+    }
+}
+
 /// 测试连接结果。
 ///
 /// 与原型「测试连接 → 成功（版本＋延迟）」反馈一致；失败时 `message` 承载可读原因。
@@ -481,5 +556,60 @@ mod tests {
         assert!(back.success);
         assert_eq!(back.latency_ms, Some(12));
         assert_eq!(back.version.as_deref(), Some("8.4.0"));
+    }
+
+    #[test]
+    fn session_settings_default_to_none() {
+        assert_eq!(
+            SessionSettings::from_advanced_options(None).default_schema,
+            None
+        );
+        // 非法 JSON / 无 session 键 / 空白值：一律「未设」，不 panic 不静默留脏值
+        assert_eq!(
+            SessionSettings::from_advanced_options(Some("{oops")).default_schema,
+            None
+        );
+        assert_eq!(
+            SessionSettings::from_advanced_options(Some(r#"{"ssl":{"mode":"require"}}"#))
+                .default_schema,
+            None
+        );
+        assert_eq!(
+            SessionSettings::from_advanced_options(Some(r#"{"session":{"default_schema":"  "}}"#))
+                .default_schema,
+            None
+        );
+    }
+
+    #[test]
+    fn session_settings_merge_keeps_other_keys() {
+        let raw = r#"{"ssl":{"mode":"require"},"navigator":{"show_system_objects":true}}"#;
+        let out = SessionSettings {
+            default_schema: Some("sales".to_string()),
+        }
+        .apply_to_advanced_options(Some(raw))
+        .expect("应产出 JSON");
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(value["session"]["default_schema"], "sales");
+        // 其余键必须原样保留（否则改一次默认 schema 会顺手抹掉 SSL 与导航偏好）
+        assert_eq!(value["ssl"]["mode"], "require");
+        assert_eq!(value["navigator"]["show_system_objects"], true);
+        // 往返：再解析回来应得到同一个值
+        assert_eq!(
+            SessionSettings::from_advanced_options(Some(&out)).default_schema,
+            Some("sales".to_string())
+        );
+    }
+
+    #[test]
+    fn session_settings_clear_removes_key_not_null() {
+        let raw = r#"{"session":{"default_schema":"sales"},"ssl":{"mode":"require"}}"#;
+        let out = SessionSettings { default_schema: None }
+            .apply_to_advanced_options(Some(raw))
+            .expect("应产出 JSON");
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        // 清空 = 移除键（不是写 null），且不能碰其他键
+        assert!(value.get("session").is_none(), "清空后不该留 session 键");
+        assert_eq!(value["ssl"]["mode"], "require");
     }
 }

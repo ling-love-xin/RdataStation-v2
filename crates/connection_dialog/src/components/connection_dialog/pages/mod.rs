@@ -8,6 +8,7 @@
 //! - [`connection_page_ui`] —— 连接设置（连接参数 / 数据库认证 / 连接安全），刀 2
 //! - [`network_page_ui`] —— 连接设置 › 网络通道（有序引用行），刀 3
 //! - [`driver_props_page_ui`] —— 连接设置 › 驱动属性（kv 覆盖表），刀 4
+//! - [`session_page_ui`] —— 连接设置 › 会话初始化（默认 schema / 保活 / 三项禁用说明），刀 6
 //! - [`general_page_ui`] —— 常规（环境与策略 / 过滤器 / 能力），刀 4–5
 //! - [`filters_section_ui`] —— 常规 › 过滤器（四档摘要 + 面板级规则，刀 5）
 //!
@@ -26,6 +27,7 @@ mod filters_section;
 mod general_page;
 mod identity;
 mod network_page;
+mod session_page;
 
 pub(crate) use connection_page::*;
 pub(crate) use driver_props_page::*;
@@ -33,6 +35,7 @@ pub(crate) use filters_section::*;
 pub(crate) use general_page::*;
 pub(crate) use identity::*;
 pub(crate) use network_page::*;
+pub(crate) use session_page::*;
 
 /// 编辑态左树的节点。
 ///

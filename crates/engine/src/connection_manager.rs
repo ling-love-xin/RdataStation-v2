@@ -983,6 +983,10 @@ impl ConnectionManager {
                         },
                     )
                     .await;
+                    // 【刀 6】默认 schema 是**会话级**状态：物理连接重建后就丢了，必须补一次。
+                    // 不补的话用户设的默认 schema 只在第一次连上时有效（真机表现：
+                    // 重启软件 / 断线重连之后，未限定名又落回 public 或库默认）。
+                    self.apply_session_default_schema(conn_id, &db).await;
                     return Ok(db);
                 }
                 Err(e) if attempt < max_retries => {
@@ -1022,6 +1026,35 @@ impl ConnectionManager {
             conn_id: conn_id.clone(),
             reason: "Reconnect exhausted all retries".to_string(),
         }))
+    }
+
+    /// 【刀 6】把连接记录里的默认 schema 落到**新建立的**会话上。
+    ///
+    /// 与建连路径（`connection_dialog` 的 `runtime.rs`）共用
+    /// [`crate::driver::utils::session_default_schema_sql`]：同一份 `advanced_options` 解析、
+    /// 同一份方言映射（PG `SET search_path` / MySQL·DuckDB `USE` / SQLite 不发）。
+    ///
+    /// 失败只 `warn` 不返回错：schema 设错 / 已被删除不该让重连结论变成失败 ——
+    /// 用户跑查询时会收到服务端自己的报错，那比「连不上库」更接近真相（DBeaver 同策略）。
+    async fn apply_session_default_schema(&self, conn_id: &ConnId, db: &DynDatabase) {
+        let Some(info) = self.get_connection_info(conn_id).await else {
+            // 重连路径刚用过 config，正常不会缺；缺了也不该 panic 或阻断
+            return;
+        };
+        let Some(sql) = crate::driver::utils::session_default_schema_sql(
+            info.advanced_options.as_deref(),
+            &info.db_type,
+        ) else {
+            return;
+        };
+        if let Err(e) = db.query(&sql).await {
+            warn!(
+                conn_id = %conn_id,
+                schema_sql = %sql,
+                error = %e,
+                "重连后默认 schema 未能落到会话上（连接可用，未阻断）"
+            );
+        }
     }
 
     /// 检查连接健康状态并尝试重连

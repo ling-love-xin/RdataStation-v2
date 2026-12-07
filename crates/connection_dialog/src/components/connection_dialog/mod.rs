@@ -562,6 +562,10 @@ pub struct ConnectionDialogState<H: 'static> {
     /// 不写 `advanced_options.ssl`；开 = 卡片展开可配。属对话框级状态，不单列落库。
     pub ssl_enabled: Rc<Cell<bool>>,
     pub cache_path: Entity<InputState>,
+    /// 「会话初始化」页：默认 schema（空 = 服务端 / 库默认，不下发语句）。
+    pub session_schema: Entity<InputState>,
+    /// 「会话初始化」页：保活空闲秒数（空 = 继承驱动默认；落 `driver_properties.keepalives_idle`）。
+    pub session_keepalive: Entity<InputState>,
     /// 当前选中环境下的启用策略（来自 `environment_policies`，供高级 Tab 覆盖勾选）。
     /// 元素：(策略类型, 中文标签, 配置摘要)。
     pub env_policies: Rc<RefCell<Vec<(String, String, String)>>>,

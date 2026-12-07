@@ -670,6 +670,23 @@ pub fn schema_context_sql(schema: &str, flavor: SqlFlavor) -> Option<String> {
     }
 }
 
+/// 【刀 6】连接默认 schema 的**会话初始化语句**（纯函数）。
+///
+/// 与 [`schema_context_sql`] 的区别只在「值从哪来」：这里读的是连接记录里
+/// `advanced_options.session.default_schema`（用户在「会话初始化」页设的），
+/// 而不是本次请求显式选的 schema。建连成功后、每次重连成功后各调一次即可
+/// —— 会话级状态（`SET search_path` / `USE`）在物理连接重建时就丢了，重连必须补。
+///
+/// 返回 `None` 的三种情形都表示「什么都不该发」：没设默认 schema / 方言不认识 /
+/// 该方言没有 schema 概念（SQLite）。**失败只提示不阻断**由调用方负责（DBeaver 同策略）：
+/// 设了一个不存在的 schema，PG 会在语句执行时报错，但连接本身是健康的。
+pub fn session_default_schema_sql(advanced_options: Option<&str>, db_type: &str) -> Option<String> {
+    let schema =
+        connection::model::SessionSettings::from_advanced_options(advanced_options).default_schema?;
+    let flavor = flavor_from_db_type(db_type)?;
+    schema_context_sql(&schema, flavor)
+}
+
 /// 【T2c-1】把 schema 绑定**恢复成连接默认**的语句（解绑时用；纯函数可测）
 ///
 /// 为什么需要它：`SET search_path` / `USE` 都是**会话级**状态，不解绑就会残留——
@@ -993,7 +1010,7 @@ mod read_only_tests {
 mod schema_context_tests {
     use super::{
         SqlFlavor, default_schema_reset_sql, flavor_from_db_type, is_session_schema_statement,
-        schema_context_sql,
+        schema_context_sql, session_default_schema_sql,
     };
 
     /// 【T2c-1】方言归类：驱动 id 前缀 → 方言族；不认识的驱动不硬猜。
@@ -1095,6 +1112,40 @@ mod schema_context_tests {
         assert_eq!(
             schema_context_sql("my schema", SqlFlavor::PostgreSql).as_deref(),
             Some("SET search_path TO \"my schema\"")
+        );
+    }
+
+    /// 【刀 6】默认 schema 的会话初始化语句：值来自 advanced_options，不来自请求参数。
+    #[test]
+    fn session_default_schema_sql_reads_advanced_options() {
+        let adv = r#"{"session":{"default_schema":"sales"}}"#;
+        assert_eq!(
+            session_default_schema_sql(Some(adv), "postgres_native").as_deref(),
+            Some("SET search_path TO \"sales\"")
+        );
+        assert_eq!(
+            session_default_schema_sql(Some(adv), "mysql_native").as_deref(),
+            Some("USE `sales`")
+        );
+        // SQLite 没有 schema 概念 → 不发语句（不是发一条错的）
+        assert_eq!(session_default_schema_sql(Some(adv), "sqlite"), None);
+        // 方言认不出 / 没设 / 空白：一律 None
+        assert_eq!(
+            session_default_schema_sql(Some(r#"{"session":{"default_schema":"x"}}"#), "jdbc:foo"),
+            None
+        );
+        assert_eq!(session_default_schema_sql(None, "postgres_native"), None);
+        assert_eq!(
+            session_default_schema_sql(
+                Some(r#"{"session":{"default_schema":"  "}}"#),
+                "postgres_native"
+            ),
+            None
+        );
+        // 其他键不干扰（session 之外的东西不该被这次解析读到）
+        assert_eq!(
+            session_default_schema_sql(Some(r#"{"ssl":{"mode":"require"}}"#), "postgres_native"),
+            None
         );
     }
 }

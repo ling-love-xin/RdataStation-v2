@@ -40,8 +40,8 @@
 | `conn` | 连接设置（顶层） | `pages/connection_page.rs` 三组 + `pages/identity.rs` 身份字段 + `header.rs` 只读条 |
 | `net` | └ 网络通道 | `pages/network_page.rs`（整页，刀 3 已迁入） |
 | `adv` | └ 驱动属性 | `pages/driver_props_page.rs`（刀 4 已迁入） |
-| `init` | └ 会话初始化 | **不存在** |
-| `gen` | 常规（顶层） | `pages/general_page.rs`（环境与策略 → 过滤器 → 能力；刀 4 入前两组，刀 5 补过滤器） |
+| `init` | └ 会话初始化 | `pages/session_page.rs`（刀 6 已迁入：默认 schema / 保活 / 三项禁用说明） |
+| `gen` | 常规（顶层） | `pages/general_page.rs`（环境与策略 → 过滤器 → 页尾「会话初始化 →」→ 能力；刀 4 入前两组，刀 5 补过滤器，刀 6 补页尾入口） |
 | `meta` | 元数据（顶层） | **不存在** |
 | `err` | 错误和超时（顶层） | **不存在**（仅全局 `connect_timeout_ms`） |
 
@@ -81,8 +81,8 @@
 | 连接设置：SSL/TLS 六档 | 已有 | 搬 | P0 |
 | 网络通道：有序引用行 | 已有（`network_tab.rs`） | 搬成子节点 | P0 |
 | 驱动属性：kv 覆盖表 | 已有 | 搬成子节点 | P0 |
-| 会话初始化：默认 schema | `schema_name` 列有，但无"建连后 set_schema"调用 | 新增字段语义 + 建连钩子 | P0 |
-| 会话初始化：保活秒数 | PG 驱动已消费 `keepalivesIdle`（默认 60） | 只加 UI，写 `driver_properties` | P0 |
+| 会话初始化：默认 schema | `schema_name` 列**不是**默认 schema 的消费点（只用于元数据缓存分区指纹）；"建连后切 schema"原不存在 | **刀 6 已落地**：`advanced_options.session.default_schema` + 建连后/重连后各下发一次（文本框，见 §6 刀 6 偏离说明） | 已完成 |
+| 会话初始化：保活秒数 | 计划原文的 `keepalivesIdle` **写错**——`tokio-postgres` 只认 `keepalives_idle`（驼峰会 `UnknownOption` 直接失败） | **刀 6 已落地**：写 `driver_properties.keepalives_idle`，与驱动属性页同一份 `props` | 已完成 |
 | 会话初始化：隔离级别 / 空闲回收 / Bootstrap | 无通道，Bootstrap 还撞 SQL guard | **不发布**（页面留一行说明） | P2 |
 | 会话初始化：自动提交 | 已被 `TX_AUTO_COMMIT` 明确否决（手动事务） | **不出现控件** | 不做 |
 | 常规：名称/描述/归属/项目/分组/标签 | 刀 2 已随身份下沉到「连接设置」页 | 已就位（常规页不再重复） | P0 |
@@ -316,14 +316,79 @@ DBeaver 的坑在 §10.5 已记：它靠"store 里有没有这个 key"判断覆�
 
 **仍未做**：视觉核验（预览 exe 在本会话建不了窗口）。用户侧命令：`cargo run -p rds-connection-dialog --example connection-dialog-preview`，进「常规」节点看五行过滤器与三个「配置」按钮。
 
-### 刀 6 · 会话初始化子节点（约 1.5 人日）
+### 刀 6 · 会话初始化子节点（**实录**；原估 1.5 人日）
+
+**计划原文（保留对照）**
 
 - UI：默认 schema（下拉，**只列当前可见 schema**）+ 保活间隔（秒，空=继承 60）。其余三项（隔离级别/空闲回收/Bootstrap）以禁用态出现并各带一行原因。
 - 落库：`session.default_schema` → `advanced_options.session`；保活 → `driver_properties.keepalivesIdle`（PG 驱动已消费，见 `013_add_native_drivers.sql:47`）。
 - 建连后的 `set_schema`：在 `connection_service/runtime.rs` 建连成功分支调用 `driver/src/utils.rs:649-685` 的既有 `SET search_path`；失败**只提示、不阻断**（DBeaver 同策略）。
 - 硬约束：被 `schema.include/exclude` 隐藏的 schema 不能当默认值（否则设成功但树里看不见）；下拉来源与「数据库可见性」同一条。
-- 验证：真实 PG。设 `search_path` → 新查询 `SHOW search_path` 应为该 schema；设一个不存在的 schema → 连接仍成功 + 一条提示。
-- 提交：`feat(connection-dialog): 会话初始化子页（默认 schema/保活）`
+
+**一处计划被实证推翻：保活的键名**
+
+计划写的 `driver_properties.keepalivesIdle` 是**错的**，写下去会让连接直接失败。证据（vendor 源码，非文档推断）：
+
+- `tokio-postgres-0.7.18/src/config.rs:646` 认 `keepalives`、**:653 认 `keepalives_idle`**、`:662` `keepalives_interval`、`:671` `keepalives_retries`；
+- 同文件 `:715-719`：无法识别的键 → `UnknownOption`，连接**直接报错**（不是忽略）；
+- `descriptors.rs:654-656` 的注释也写明驼峰 `keepalivesIdle` 没有对应项。
+
+故落库键名定为 **`keepalives_idle`（下划线、秒）**，并在 `connection::model` 里收敛为常量 `KEEPALIVE_IDLE_KEY`，UI 与写入两侧共用，避免第二处手写字符串。另外 `tokio-postgres` 默认 `keepalives: true`（`config.rs:262`），不需要额外写 `keepalives=1`。
+
+链路已实证贯通：`driver_properties` → `registry/config.rs:257-300` `append_query_params` 原样追加到 URL query → `postgres_native.rs:147` `tokio_postgres::connect(url, tls)`。所以保活只需 UI 落 `props` 表，**零新增消费点**。
+
+**默认 schema 的执行时机：从「建连后」扩到「建连后 + 每次重连后」**
+
+计划只写建连成功分支。实测 `sql_service.rs` 的 `applied_schema`（`:473`）/`remember_schema`（`:482`）是 `SqlService` 实例内存表（`session_schemas`，`:468`），而生产入口是**短生命周期实例**、重连后还会残留——靠"每句 SQL 前注入 + 去重"不可靠。会话级 `SET search_path` / `USE` 本身就随物理连接重建失效，因此：
+
+- 建连后：`connection_service/runtime.rs` 的 `add_connection` 成功分支下发一次；
+- 重连后：`engine/src/connection_manager.rs` 的 `reconnect_connection` 成功分支调用新增私有方法 `apply_session_default_schema` 再下发一次；
+- 语句由纯函数 `driver::utils::session_default_schema_sql(advanced_options, db_type)` 生成（复用既有 `schema_context_sql` 的方言映射与引号转义），失败**只 `warn!` 不阻断**。
+
+**一处偏离计划：默认 schema 用文本输入，不是「只列可见 schema 的下拉」**
+
+编辑态拿不到可信的 schema 候选源：连接可能还没建、导航缓存不在 `connection_dialog` 手里，跨 crate 异步取会把一个文本框变成一条异步依赖链。做成"下拉但列表可能空/过期"比文本框更糟（会出现选了却不存在的值）。因此本刀用 `Input` + 两行说明（切换语义 / 失败只告警），并在 §12 记为后续升级项：**接入导航缓存后换下拉**。
+
+**三项未发布（禁用行 + 原因，不做假开关）**
+
+隔离级别（引擎没有把隔离级别下发给驱动的通道）、空闲回收（每连接一条物理连接，回收参数无落点）、Bootstrap SQL（多语句执行的错误分级与事务边界未设计）。页底一行统一说明"接上后在此逐个解锁"。
+
+**计划外补的两处（否则设置会静默丢失）**
+
+1. **草稿快照加字段**：`ConnectionDraft` 增 `session_schema` / `session_keepalive`，`snapshot_form` 写入、`form_matches_draft` 参与脏判定、`apply_draft` 回填、`draft_to_save_input` 消费。不补的话，"暂存过一趟再保存"会丢掉这两项——草稿路径不读表单控件。
+2. **常规页页尾「会话初始化 →」入口**：刀 5 留的 6 号项（当时目标页不存在）。本刀补上，只切 `active_node`。
+
+**落库形态**
+
+| 项 | 位置 | 空值语义 |
+| --- | --- | --- |
+| 默认 schema | `advanced_options.session.default_schema` | 走 `SessionSettings::apply_to_advanced_options`：空 → **移除 `session` 键**（不写 `null`，避免"没设"与"设了个空"两种形态） |
+| 保活空闲（秒） | `driver_properties.keepalives_idle` | 空 → 不动 `props`（保留驱动属性页手填值）；非纯数字 → 不写库 |
+
+`props` 是会话页与驱动属性页的**同一份**内存表：回读是单向的（`props` → 输入框，在连接回读时做一次），写入以会话页输入为准覆盖该键。
+
+**验证**
+
+| 项 | 命令 | 结果 |
+| --- | --- | --- |
+| 静态 | `cargo check -p rds-connection-dialog --tests --offline -j 1` | 零错零告警 |
+| 引擎 | `cargo check -p rds-engine --offline -j 1` | 零错（`reconnect` 分支 + 新方法编译通过） |
+| 宿主 | `cargo check -p rds-workbench --offline -j 1` | 零错 |
+| 模型 | `cargo test -p rds-connection --lib --offline -j 1` | **170 passed**（含 `SessionSettings` 3 条） |
+| 驱动 | `cargo test -p rds-driver --lib --offline -j 1` | **138 passed**（含 `session_default_schema_sql` 方言矩阵） |
+| 单元 | `cargo test -p rds-connection-dialog --lib --offline -j 1` | **165 passed**（刀 5 基线 164 + 本刀 1：`draft_to_save_input_writes_session_settings`） |
+| 窗口 | `cargo test -p rds-connection-dialog --test dialog_window_smoke --offline -j 1` | **3 passed** |
+| 跨 crate | `cargo test -p rds-workbench --test connection_render_matrix advanced_tab_absorbs --offline -j 1` | **1 passed** |
+
+新用例覆盖三件事：正向（`session.default_schema` 写入 + `keepalives_idle` 写入且不清掉原有 `sslmode`）、清空（`session` 键被移除、其它 `advanced_options` 键保留、`keepalives_idle` 不被写）、非数字保活（不写库）。
+
+**仍未做**
+
+- **真实 PG 实测**（计划里的验收项）：本会话无可用 PG 实例，"设 `search_path` → `SHOW search_path`"与"设不存在的 schema → 连接仍成功 + 一条告警"两条都未验证，需在有库的环境补跑。
+- 视觉核验：预览 exe 在本会话建不了窗口；用户侧 `cargo run -p rds-connection-dialog --example connection-dialog-preview` → 编辑态左树「连接设置 › 会话初始化」。
+- 「被 `schema.include/exclude` 隐藏的 schema 不能当默认值」这条硬约束**当前无从校验**（用文本框而非下拉，值不与可见性比对）；换成下拉时一并实现。
+
+**提交**：`feat(connection-dialog): 会话初始化子页（默认 schema / 保活 / 三项禁用说明）`
 
 ### 刀 7 · 元数据页（约 1.5 人日，含核查）
 
@@ -392,7 +457,7 @@ DBeaver 的坑在 §10.5 已记：它靠"store 里有没有这个 key"判断覆�
 | 5 | 三态"继承"被写成复制值 | 全局调整后连接不跟随 | §4.2 硬规则 + 一条单测：继承态保存后 `advanced_options` 里不该出现该键 |
 | 6 | `navigator.show_system_objects` 双真相 | 刀 4 后现状：该键只有状态字段（`state.rs:1515/1831`、`staging.rs:123`），**没有任何 UI 开关**（`rg show_system_objects crates/connection_dialog` 只命中 state/staging），原「高级页里的旧开关」随 `advanced_tab.rs` 删除而消失 | 刀 5 加开关时只加常规页一处，别在别处再开第二个 |
 | 7 | 元数据/超时页出假开关 | 用户以为调了有效 | §5-b + 刀 7 前置核查；无消费点一律不发布 |
-| 8 | 刀 6 的 `set_schema` 触发业务回归 | 建连变慢 / 报错阻断 | 只提示不阻断；失败不影响连接；加真实 PG 用例 |
+| 8 | 刀 6 的 `set_schema` 触发业务回归 | 建连变慢 / 报错阻断 | 已按「只 warn 不阻断」实现（建连 + 重连两处）；**真实 PG 用例仍未跑**（见 §6 刀 6「仍未做」） |
 | 9 | 对话框尺寸/布局改动影响 `workbench_shell` 其他面板 | 别的弹窗变形 | `EDIT_WIDTH` 是连接对话框专用常量，改前 `rg` 确认无第二个消费点 |
 
 ---
@@ -434,6 +499,7 @@ DBeaver 的坑在 §10.5 已记：它靠"store 里有没有这个 key"判断覆�
 - [ ] Header 只剩只读身份；名称只在"连接设置"页可编辑（不会出现两个编辑面）
 - [ ] 网络通道 / 驱动属性 / 会话初始化 是"连接设置"的子节点，与原型层级一致
 - [x] 常规页过滤器入口全部指向既有 store；改完去导航树看到同样效果，`advanced_options` 里没有多出第二份规则（刀 5 落地：五行摘要 + 三个「配置」转发到既有对话框，零新增存储）
+- [x] 会话初始化子节点只有两项可编辑（默认 schema / 保活），另三项带原因禁用；默认 schema 落 `advanced_options.session.default_schema`、保活落 `driver_properties.keepalives_idle`，且建连与重连后各下发一次（刀 6 落地；真实 PG 未实测）
 - [ ] 三态控件在"继承"态保存后，`advanced_options` 中**没有**该键
 - [ ] 错误和超时页只出现"打开连接超时"，其余项有说明不给假开关
 - [ ] 未改动时保存 → `updated_at` 不变（UNCHANGED 生效）
@@ -456,7 +522,7 @@ crates/connection_dialog/src/components/connection_dialog/
   pages/general_page.rs       # 刀4 起：环境与策略 + 能力（原 advanced_tab.rs rename 71%）；
                               #   刀5 起：页序改为 环境与策略 → 过滤器 → 能力
   pages/filters_section.rs    # 刀5：过滤器五行摘要 + 转发（filter_rows 纯函数 + 7 条单测）
-  pages/session_page.rs       # 刀6
+  pages/session_page.rs       # 刀6：默认 schema + 保活 + 三项禁用说明（三张卡）
   pages/meta_page.rs          # 刀7
   pages/error_page.rs         # 刀8
   nav_tree.rs                 # 刀1：左树装配（List + NavTreeDelegate）
