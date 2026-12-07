@@ -26,6 +26,10 @@ impl<H: 'static> ConnectionDialogState<H> {
         // 「会话初始化」页的两个输入（刀 6）：默认 schema / 保活空闲秒数。
         // 单开一组而不是复用上面的槽位：那一组是本体的字段源，借用会互相清内容。
         let (session_schema, session_keepalive, _, _) = state_inputs(window, cx);
+        // 「会话初始化」页的查询前 SQL（刀 13）：多行，单开一个 TextareaState。
+        // 用 `default_value` 之外不再设 placeholder——提示文案在页面里成行写，
+        // 不在输入框里塞半句话（用户口径：功能标签才需要说明，不铺满面板）。
+        let session_pre_query = cx.new(|cx| TextareaState::new(window, cx).rows(3));
         // 「错误和超时」页的建连超时（刀 8）：单开一组，理由同上。
         let (error_connect_ms, _, _, _) = state_inputs(window, cx);
         let driver_filter = cx.new(|cx| InputState::new(window, cx));
@@ -121,6 +125,7 @@ impl<H: 'static> ConnectionDialogState<H> {
             cache_path,
             session_schema,
             session_keepalive,
+            session_pre_query,
             error_connect_ms,
             env_policies: Rc::new(RefCell::new(Vec::new())),
             policy_override_keys: Rc::new(RefCell::new(Vec::new())),
@@ -1490,6 +1495,11 @@ impl<H: 'static> ConnectionDialogState<H> {
         // 「连接安全」卡片开关先复位为「关」：新表单 / 无 ssl 覆盖的连接都按默认收起，
         // 下面读到 ssl 子对象才置开（用户 2026-11-30 口径）。
         self.ssl_enabled.set(false);
+        // 刀 13：查询前 SQL 先清空，再由下面的回读按实际值填充。
+        // 为什么先清：连接可能压根没有 `advanced_options`（下面的 `if let` 整块不执行），
+        // 而多行框里残留上一条连接的 SQL 比显示为空危险得多——用户看不见的旧值会被当真写下去。
+        self.session_pre_query
+            .update(cx, |s, cx| s.set_value(String::new(), window, cx));
         if let Some(adv) = &ds.advanced_options
             && let Ok(v) = serde_json::from_str::<serde_json::Value>(adv) {
                 if let Some(ssl) = v.get("ssl").and_then(|c| c.as_object()) {
@@ -1545,6 +1555,11 @@ impl<H: 'static> ConnectionDialogState<H> {
                     self.session_schema
                         .update(cx, |s, cx| s.set_value(schema, window, cx));
                 }
+                // 刀 13：查询前 SQL 回读（缺省即空 = 不注入；上面已先清空，这里只填有值的）。
+                if let Some(pre) = session.pre_query_sql.clone() {
+                    self.session_pre_query
+                        .update(cx, |s, cx| s.set_value(pre, window, cx));
+                }
                 // 刀 8：错误和超时的建连超时覆盖回读（缺省即空 = 继承全局）。
                 // 这里**无条件**写回（含清空）：编辑态从 A 连接切到 B 连接时，
                 // 输入框里不能残留 A 的覆盖值，否则保存会把 A 的超时写到 B 身上。
@@ -1592,6 +1607,8 @@ pub(crate) struct ClonedDialogState {
     session_schema: Entity<InputState>,
     /// 「会话初始化」页：保活空闲秒数（空 = 继承驱动默认；落 `driver_properties.keepalives_idle`）。
     session_keepalive: Entity<InputState>,
+    /// 「会话初始化」页：查询前 SQL（多行；落 `advanced_options.session.pre_query_sql`）。
+    session_pre_query: Entity<TextareaState>,
     /// 「错误和超时」页：建连超时毫秒（空 = 继承全局；落 `advanced_options.timeouts.connect_ms`）。
     error_connect_ms: Entity<InputState>,
     props: Rc<RefCell<Vec<(String, String)>>>,
@@ -1641,6 +1658,7 @@ impl<H: 'static> ConnectionDialogState<H> {
             self.cache_path.clone(),
             self.session_schema.clone(),
             self.session_keepalive.clone(),
+            self.session_pre_query.clone(),
             self.error_connect_ms.clone(),
             self.props.clone(),
             self.scope.clone(),
@@ -1689,6 +1707,7 @@ impl<H: 'static> ConnectionDialogState<H> {
         cache_path: Entity<InputState>,
         session_schema: Entity<InputState>,
         session_keepalive: Entity<InputState>,
+        session_pre_query: Entity<TextareaState>,
         error_connect_ms: Entity<InputState>,
         props: Rc<RefCell<Vec<(String, String)>>>,
         scope: Entity<SelectState<SearchableVec<SharedString>>>,
@@ -1719,6 +1738,7 @@ impl<H: 'static> ConnectionDialogState<H> {
             cache_path,
             session_schema,
             session_keepalive,
+            session_pre_query,
             error_connect_ms,
             props,
             scope,
@@ -1958,16 +1978,24 @@ impl ClonedDialogState {
             .unwrap_or_else(|_| serde_json::json!({})),
         );
         // 刀 6 会话初始化：默认 schema → `advanced_options.session.default_schema`。
+        // 刀 13 同处补查询前 SQL → `advanced_options.session.pre_query_sql`。
         // 走模型层合并而不是直接 insert，保证「清空 = 移除 session 键」与读取侧同源
         // （写 `null` 会让 `from_advanced_options` 与后续 `session` 子键都变得含糊）。
         {
             let schema_now = self.session_schema.read(cx).value().trim().to_string();
+            // 只去首尾空白：中间的换行是用户的排版（多语句 / `--` 注释），不能压成一行。
+            let pre_query_now = self.session_pre_query.read(cx).value().trim().to_string();
             let raw = serde_json::Value::Object(adv.clone()).to_string();
             let mut session = connection::model::SessionSettings::from_advanced_options(Some(&raw));
             session.default_schema = if schema_now.is_empty() {
                 None
             } else {
                 Some(schema_now)
+            };
+            session.pre_query_sql = if pre_query_now.is_empty() {
+                None
+            } else {
+                Some(pre_query_now)
             };
             if let Some(next) = session.apply_to_advanced_options(Some(&raw)) {
                 adv = serde_json::from_str::<serde_json::Value>(&next)
@@ -2165,15 +2193,21 @@ impl ClonedDialogState {
             .unwrap_or_else(|_| serde_json::json!({})),
         );
         // 刀 6 会话初始化：默认 schema → `advanced_options.session.default_schema`
-        // （与 collect 同一模型层合并；清空 = 移除键）。
+        // 刀 13 同处补查询前 SQL；与 collect 同一模型层合并（清空 = 移除键）。
         {
             let schema_now = d.session_schema.trim().to_string();
+            let pre_query_now = d.session_pre_query.trim().to_string();
             let raw = serde_json::Value::Object(adv.clone()).to_string();
             let mut session = connection::model::SessionSettings::from_advanced_options(Some(&raw));
             session.default_schema = if schema_now.is_empty() {
                 None
             } else {
                 Some(schema_now)
+            };
+            session.pre_query_sql = if pre_query_now.is_empty() {
+                None
+            } else {
+                Some(pre_query_now)
             };
             if let Some(next) = session.apply_to_advanced_options(Some(&raw)) {
                 adv = serde_json::from_str::<serde_json::Value>(&next)
@@ -2493,6 +2527,7 @@ mod tests {
             dialog.cache_path.clone(),
             dialog.session_schema.clone(),
             dialog.session_keepalive.clone(),
+            dialog.session_pre_query.clone(),
             dialog.error_connect_ms.clone(),
             dialog.props.clone(),
             dialog.scope.clone(),
@@ -2653,6 +2688,7 @@ mod tests {
                 url: "postgres://db:5432/app".into(),
                 session_schema: "sales".into(),
                 session_keepalive: "30".into(),
+                session_pre_query: "SET statement_timeout = '30s'".into(),
                 props: vec![("sslmode".into(), "require".into())],
                 ..ConnectionDraft::empty()
             };
@@ -2660,6 +2696,11 @@ mod tests {
             let adv = input.advanced_options.as_deref().unwrap_or_default();
             assert!(
                 adv.contains("\"session\"") && adv.contains("\"default_schema\":\"sales\""),
+                "{adv}"
+            );
+            // 刀 13：查询前 SQL 也要真的落库（它和 default_schema 同住 `session` 子对象）
+            assert!(
+                adv.contains("\"pre_query_sql\":\"SET statement_timeout = '30s'\""),
                 "{adv}"
             );
             let props = input.driver_properties.as_deref().unwrap_or_default();
@@ -2673,6 +2714,7 @@ mod tests {
             let mut cleared = draft.clone();
             cleared.session_schema = "  ".into();
             cleared.session_keepalive = String::new();
+            cleared.session_pre_query = String::new();
             let input_cleared = cl.draft_to_save_input(&cleared).expect("应可提交");
             let adv_cleared = input_cleared.advanced_options.as_deref().unwrap_or_default();
             assert!(!adv_cleared.contains("\"session\""), "{adv_cleared}");
@@ -2682,6 +2724,34 @@ mod tests {
             );
             let props_cleared = input_cleared.driver_properties.as_deref().unwrap_or_default();
             assert!(!props_cleared.contains("keepalives_idle"), "{props_cleared}");
+
+            // 刀 13：只清 schema、保留查询前 SQL —— `session` 键必须在，
+            // 且 pre_query 不能被连带抹掉（那是"保存一次就静默丢配置"的头号原因）。
+            let mut only_pre = draft.clone();
+            only_pre.session_schema = "  ".into();
+            let input_only_pre = cl.draft_to_save_input(&only_pre).expect("应可提交");
+            let adv_only_pre = input_only_pre
+                .advanced_options
+                .as_deref()
+                .unwrap_or_default();
+            assert!(
+                !adv_only_pre.contains("default_schema"),
+                "schema 已清空：{adv_only_pre}"
+            );
+            assert!(
+                adv_only_pre.contains("\"pre_query_sql\":\"SET statement_timeout = '30s'\""),
+                "查询前 SQL 不能被 schema 清空连带删掉：{adv_only_pre}"
+            );
+
+            // 多行必须原样保留（JSON 里是转义换行 `\n`）；压成一行会让 `--` 注释吃掉后面的语句。
+            let mut multiline = draft.clone();
+            multiline.session_pre_query = "SET a = 1;\nSET b = 2;".into();
+            let input_multi = cl.draft_to_save_input(&multiline).expect("应可提交");
+            let adv_multi = input_multi.advanced_options.as_deref().unwrap_or_default();
+            assert!(
+                adv_multi.contains("SET a = 1;\\nSET b = 2;"),
+                "多行查询前 SQL 必须保留换行：{adv_multi}"
+            );
 
             // 非数字保活：不写库（写进去就是一条会让连接失败的驱动属性）。
             let mut junk = draft.clone();

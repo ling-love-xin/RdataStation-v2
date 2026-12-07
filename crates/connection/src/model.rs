@@ -247,6 +247,17 @@ pub struct SessionSettings {
     /// 默认 schema（`None` / 空串 = 用服务端或库的默认，不下发任何语句）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_schema: Option<String>,
+    /// 查询前 SQL（刀 13）：每条**用户语句**下发前，先在同一连接上执行这一段。
+    ///
+    /// 与「建连后一次性 Bootstrap SQL」不是同一项：后者（`bootstrap_sql`）仍未发布，
+    /// 因为它需要多语句执行的错误分级与事务边界设计；这里执行的是**每次**查询前的
+    /// 准备语句（典型用法：`SET statement_timeout` / `SET TIME ZONE` / 临时会话变量）。
+    ///
+    /// 消费点在 `engine::services::sql_service::execute` 的非事务分支：
+    /// 应用 schema 上下文之后、下发用户语句之前；**显式事务内不执行**（不污染事务），
+    /// 存在本项时该连接的结果缓存读写都关闭（否则命中缓存等于这段 SQL 没跑）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_query_sql: Option<String>,
 }
 
 impl SessionSettings {
@@ -270,30 +281,45 @@ impl SessionSettings {
             .default_schema
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        // 查询前 SQL 只去掉首尾空白：中间的换行/缩进是用户的排版，不能动
+        // （多语句、行注释都靠换行维持，压缩成一行会把 `--` 之后的语句吃掉）。
+        parsed.pre_query_sql = parsed
+            .pre_query_sql
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         parsed
     }
 
     /// 把本设置组**并入** `advanced_options` JSON（保留 ssl / network_chain / policy_overrides /
     /// navigator 等其他键；原值为非对象或非法 JSON 时以全新对象开始）。
     ///
-    /// `default_schema` 为空时**移除**该键而不是写 `null`：落库里「没设」与「设了个空」
+    /// 两个字段都为空时**移除**该键而不是写 `null`：落库里「没设」与「设了个空」
     /// 必须是同一种形态，否则旧配置比对 / UNCHANGED 判定会被空对象扰动。
+    /// 只有一项为空时不能直接 remove 整个键——否则会连带抹掉另一项（刀 13 加
+    /// `pre_query_sql` 时就必须把判据从"只 default_schema 非空"改成"两者皆空"）。
     pub fn apply_to_advanced_options(&self, raw: Option<&str>) -> Option<String> {
         let mut value = raw
             .and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok())
             .filter(|v| v.is_object())
             .unwrap_or_else(|| serde_json::json!({}));
         let obj = value.as_object_mut()?;
-        match &self.default_schema {
-            Some(schema) if !schema.trim().is_empty() => {
-                obj.insert(
-                    Self::KEY.into(),
-                    serde_json::to_value(self).unwrap_or_else(|_| serde_json::json!({})),
-                );
-            }
-            _ => {
-                obj.remove(Self::KEY);
-            }
+        let schema_set = self
+            .default_schema
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        let pre_query_set = self
+            .pre_query_sql
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        if schema_set || pre_query_set {
+            obj.insert(
+                Self::KEY.into(),
+                serde_json::to_value(self).unwrap_or_else(|_| serde_json::json!({})),
+            );
+        } else {
+            obj.remove(Self::KEY);
         }
         Some(value.to_string())
     }
@@ -652,6 +678,7 @@ mod tests {
         let raw = r#"{"ssl":{"mode":"require"},"navigator":{"show_system_objects":true}}"#;
         let out = SessionSettings {
             default_schema: Some("sales".to_string()),
+            pre_query_sql: None,
         }
         .apply_to_advanced_options(Some(raw))
         .expect("应产出 JSON");
@@ -670,13 +697,76 @@ mod tests {
     #[test]
     fn session_settings_clear_removes_key_not_null() {
         let raw = r#"{"session":{"default_schema":"sales"},"ssl":{"mode":"require"}}"#;
-        let out = SessionSettings { default_schema: None }
-            .apply_to_advanced_options(Some(raw))
-            .expect("应产出 JSON");
+        let out = SessionSettings {
+            default_schema: None,
+            pre_query_sql: None,
+        }
+        .apply_to_advanced_options(Some(raw))
+        .expect("应产出 JSON");
         let value: serde_json::Value = serde_json::from_str(&out).unwrap();
         // 清空 = 移除键（不是写 null），且不能碰其他键
         assert!(value.get("session").is_none(), "清空后不该留 session 键");
         assert_eq!(value["ssl"]["mode"], "require");
+    }
+
+    /// 刀 13：两个字段分别设 / 分别清，不能互相抹掉。
+    ///
+    /// 这条守的是「判据从『default_schema 非空』放宽到『两者皆空』」——
+    /// 只清 schema 时如果把整个 `session` 键 remove 掉，用户设的查询前 SQL
+    /// 就会在下次保存时静默消失（表单里有、库里没有）。
+    #[test]
+    fn session_settings_pre_query_survives_schema_clear() {
+        let only_pre = SessionSettings {
+            default_schema: None,
+            pre_query_sql: Some("SET statement_timeout = '30s'".to_string()),
+        }
+        .apply_to_advanced_options(Some(r#"{"ssl":{"mode":"require"}}"#))
+        .expect("应产出 JSON");
+        let value: serde_json::Value = serde_json::from_str(&only_pre).unwrap();
+        assert_eq!(
+            value["session"]["pre_query_sql"], "SET statement_timeout = '30s'",
+            "只设查询前 SQL 时必须落库（以前只认 default_schema 非空 → 会被整键移除）"
+        );
+        assert!(value["session"].get("default_schema").is_none());
+
+        // 清掉 schema、保留 pre_query：session 键仍在，且 pre_query 没丢
+        let after = SessionSettings {
+            default_schema: None,
+            pre_query_sql: Some("SET statement_timeout = '30s'".to_string()),
+        }
+        .apply_to_advanced_options(Some(
+            r#"{"session":{"default_schema":"sales","pre_query_sql":"SET statement_timeout = '30s'"}}"#,
+        ))
+        .expect("应产出 JSON");
+        let value: serde_json::Value = serde_json::from_str(&after).unwrap();
+        assert!(value["session"].get("default_schema").is_none());
+        assert_eq!(
+            value["session"]["pre_query_sql"], "SET statement_timeout = '30s'"
+        );
+
+        // 往返：解析回来值一致，且空白串归一成「未设」
+        assert_eq!(
+            SessionSettings::from_advanced_options(Some(&after)).pre_query_sql,
+            Some("SET statement_timeout = '30s'".to_string())
+        );
+        assert_eq!(
+            SessionSettings::from_advanced_options(Some(
+                r#"{"session":{"pre_query_sql":"   \n\t "}}"#
+            ))
+            .pre_query_sql,
+            None
+        );
+    }
+
+    /// 中间的换行 / 缩进必须原样保留：多语句与 `--` 行注释都靠换行分隔，
+    /// 一旦压成一行，注释会把后面的语句整段吃掉。
+    #[test]
+    fn session_pre_query_keeps_inner_newlines() {
+        let raw = r#"{"session":{"pre_query_sql":"  SET a = 1;\nSET b = 2;  "}}"#;
+        assert_eq!(
+            SessionSettings::from_advanced_options(Some(raw)).pre_query_sql,
+            Some("SET a = 1;\nSET b = 2;".to_string())
+        );
     }
 
     #[test]

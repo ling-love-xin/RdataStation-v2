@@ -1849,5 +1849,9 @@
   "关闭对话框（Esc）：本次修改不保存": "Close dialog (Esc): this change will not be saved",
   "应用（只写入这一条连接，不动暂存草稿箱）": "Apply (writes this connection only, leaves the draft box untouched)",
   "编辑态不暂存：本次修改在点「应用」时写入": "Edit mode does not stage: changes are written when you click Apply",
-  "本次只写库，不动正在运行的连接": "Writes to storage only; running connections are left alone"
+  "本次只写库，不动正在运行的连接": "Writes to storage only; running connections are left alone",
+  "查询前 SQL": "SQL before query",
+  "每条查询下发前在同一连接上执行一次（显式事务内不执行）；留空 = 不注入": "Runs once on the same connection before every query (not inside explicit transactions); empty = nothing is injected",
+  "执行失败 = 本次查询失败并报明原因；设了本项后该连接不读也不写结果缓存": "A failure fails the query and is reported; with this set, the connection reads and writes no result cache",
+  "以上两项没有消费点，暂不发布；接上后在此逐个解锁（不做假开关）": "These two have no consumer yet and are not exposed; each unlocks here once wired up (no fake switches)"
 }

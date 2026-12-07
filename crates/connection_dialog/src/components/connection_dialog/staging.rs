@@ -113,6 +113,11 @@ pub struct ConnectionDraft {
     pub session_schema: String,
     /// 会话初始化：保活空闲秒数（落 `driver_properties.keepalives_idle`；空 = 继承驱动默认）。
     pub session_keepalive: String,
+    /// 会话初始化：查询前 SQL（落 `advanced_options.session.pre_query_sql`；空 = 不注入）。
+    ///
+    /// 刀 13 起进快照：理由同上——草稿保存走 `draft_to_save_input`，缺字段就是静默丢失。
+    /// 存的是**原样多行文本**（只 trim 首尾），行内换行必须保留。
+    pub session_pre_query: String,
     /// 错误和超时：建连超时毫秒（落 `advanced_options.timeouts.connect_ms`；空 = 继承全局）。
     ///
     /// 刀 8 起进快照：草稿保存走 `draft_to_save_input`（不读表单控件），缺这个字段
@@ -246,6 +251,7 @@ impl<H: 'static> ConnectionDialogState<H> {
             cache_path: self.cache_path.read(cx).value().to_string(),
             session_schema: self.session_schema.read(cx).value().to_string(),
             session_keepalive: self.session_keepalive.read(cx).value().to_string(),
+            session_pre_query: self.session_pre_query.read(cx).value().to_string(),
             error_connect_ms: self.error_connect_ms.read(cx).value().to_string(),
             save_credentials: self.save_credentials.get(),
             show_system_objects: self.show_system_objects.get(),
@@ -353,6 +359,7 @@ impl<H: 'static> ConnectionDialogState<H> {
             && d.cache_path.as_str() == &*self.cache_path.read(cx).value()
             && d.session_schema.as_str() == &*self.session_schema.read(cx).value()
             && d.session_keepalive.as_str() == &*self.session_keepalive.read(cx).value()
+            && d.session_pre_query.as_str() == &*self.session_pre_query.read(cx).value()
             && d.error_connect_ms.as_str() == &*self.error_connect_ms.read(cx).value()
             && d.active_tab == self.active_tab.get()
             && d.props.as_slice() == self.props.borrow().as_slice()
@@ -433,6 +440,8 @@ impl<H: 'static> ConnectionDialogState<H> {
             .update(cx, |s, cx| s.set_value(d.session_schema.clone(), window, cx));
         self.session_keepalive
             .update(cx, |s, cx| s.set_value(d.session_keepalive.clone(), window, cx));
+        self.session_pre_query
+            .update(cx, |s, cx| s.set_value(d.session_pre_query.clone(), window, cx));
         self.error_connect_ms
             .update(cx, |s, cx| s.set_value(d.error_connect_ms.clone(), window, cx));
         // 驱动：优先按驱动 id 定位（稳定），回退显示短名；同时把左侧类型恢复到条目值。

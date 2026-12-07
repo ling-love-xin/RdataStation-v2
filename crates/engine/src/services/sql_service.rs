@@ -614,6 +614,17 @@ impl SqlService {
             None => DEFAULT_CONN_KEY.to_string(),
         };
         let info = self.manager.get_connection_info(&conn_key).await;
+        // ---- 刀 13：查询前 SQL（`advanced_options.session.pre_query_sql`）----
+        // 语义边界（本实现定死，页面文案与之逐条对应）：
+        // - **每条用户语句前**跑一次，只走**非事务**路径（显式事务内不跑，避免污染事务）；
+        // - 跑在 schema 上下文**之后**（同一物理连接），这样 `USE` / `set search_path`
+        //   先落地，前置语句里的未限定名与用户语句看到同一个 schema；
+        // - 存在本项时，该连接的结果缓存**读写都关**：命中缓存等于这段 SQL 没跑，
+        //   而用户的意图是"每条查询都带上这个前置"，缓存会让意图间歇性失效；
+        // - 失败**不静默**：本次查询直接失败，错误里点明是「查询前 SQL」，并照常留痕。
+        let pre_query = crate::driver::utils::session_pre_query_sql(
+            info.as_ref().and_then(|i| i.advanced_options.as_deref()),
+        );
         let policies = crate::services::policy_guard::resolve_for_connection(
             info.as_ref().and_then(|i| i.environment_id.as_deref()),
             info.as_ref().and_then(|i| i.advanced_options.as_deref()),
@@ -779,7 +790,15 @@ impl SqlService {
             .map(str::to_string)
             .or_else(|| applied_schema.clone());
         let query_cache = get_query_cache();
-        if options.use_cache && !options.fetch_all && !options.use_transaction && is_dql && !in_transaction {
+        // 刀 13：有「查询前 SQL」时不读缓存——前置语句可能改会话状态（超时 / 时区 /
+        // 变量），命中缓存会让它没机会跑，用户看到的是"有时生效、有时不生效"。
+        if options.use_cache
+            && !options.fetch_all
+            && !options.use_transaction
+            && is_dql
+            && !in_transaction
+            && pre_query.is_none()
+        {
             let connection_id = conn_id.as_deref().unwrap_or(DEFAULT_CONN_KEY);
             if let Some(cached_result) = query_cache
                 .get_scoped(connection_id, cache_schema.as_deref(), sql)
@@ -964,6 +983,64 @@ impl SqlService {
                 // 上下文真落上了才记（解绑发的恢复语句同样记：记为「默认」）
                 self.remember_schema(&tx_key, desired_schema);
             }
+            // ---- 刀 13：查询前 SQL（只在这条非事务路径上跑）----
+            //
+            // 事务内（含"自动提交关闭"自动开的事务）**不跑**：那一支的语句由事务对象执行，
+            // 把用户配置的前置语句塞进用户事务里等于替用户往事务里写东西（可能直接导致
+            // 事务回滚语义变化），不做。页面文案已写明这条边界。
+            //
+            // 环境策略同样适用：只读环境里，前置语句若有写操作在这里就被挡下，
+            // 而不是让它"绕着策略在每条查询前跑一遍"。
+            if let Some(pre) = pre_query.as_deref() {
+                let (pre_type, _) = SqlEngine::parse_and_route(pre, SqlDialect::Ansi);
+                if let Err(err) = policies.check_statement(&pre_type, pre) {
+                    let wrapped = CoreError::database(DatabaseError::Query {
+                        sql: pre.to_string(),
+                        reason: format!("查询前 SQL 被环境策略拦截（本次查询未下发）：{err}"),
+                        position: None,
+                        location: None,
+                    });
+                    if options.record_history {
+                        self.record_history(
+                            conn_id.as_deref(),
+                            &conn_key,
+                            sql,
+                            start_time.elapsed().as_millis() as u64,
+                            Some(wrapped.to_string()),
+                            None,
+                            None,
+                            options.channel.as_deref(),
+                            options.lineage.as_deref(),
+                        )
+                        .await;
+                    }
+                    return Err(wrapped);
+                }
+                if let Err(err) = db.query(pre).await {
+                    let wrapped = CoreError::database(DatabaseError::Query {
+                        sql: pre.to_string(),
+                        reason: format!("查询前 SQL 执行失败（本次查询未下发）：{err}"),
+                        position: None,
+                        location: None,
+                    });
+                    // 留痕记的是**用户那条 SQL**（他没得到结果），原因里点明是前置语句失败
+                    if options.record_history {
+                        self.record_history(
+                            conn_id.as_deref(),
+                            &conn_key,
+                            sql,
+                            start_time.elapsed().as_millis() as u64,
+                            Some(wrapped.to_string()),
+                            None,
+                            None,
+                            options.channel.as_deref(),
+                            options.lineage.as_deref(),
+                        )
+                        .await;
+                    }
+                    return Err(wrapped);
+                }
+            }
             if is_dql {
                 // 【续取】`after_row > 0` 且不是「取全部」：先跳行、再取一页。
                 //
@@ -1108,7 +1185,14 @@ impl SqlService {
         };
 
         // 将结果存入缓存（仅当启用缓存、非事务操作、会话不在事务中、且为 SELECT 查询时）
-        if options.use_cache && !options.fetch_all && !options.use_transaction && is_dql && !in_transaction {
+        // 刀 13：有查询前 SQL 时也不写缓存（读写同一判据，避免"写进去下次又不该命中"）。
+        if options.use_cache
+            && !options.fetch_all
+            && !options.use_transaction
+            && is_dql
+            && !in_transaction
+            && pre_query.is_none()
+        {
             let connection_id = match conn_id.as_deref() {
                 Some(id) => id,
                 None => DEFAULT_CONN_KEY,

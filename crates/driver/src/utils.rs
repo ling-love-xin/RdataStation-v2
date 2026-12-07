@@ -687,6 +687,19 @@ pub fn session_default_schema_sql(advanced_options: Option<&str>, db_type: &str)
     schema_context_sql(&schema, flavor)
 }
 
+/// 【刀 13】「查询前 SQL」（纯函数）：读 `advanced_options.session.pre_query_sql`。
+///
+/// 与 [`session_default_schema_sql`] 的分工：那一项是**建连后一次性**的会话初始化，
+/// 这一项是**每条用户语句前**都要跑的准备语句（`SET statement_timeout` / `SET TIME ZONE`
+/// / 临时会话变量等）。两者都从同一份 `session` 子对象里读，但生命周期完全不同。
+///
+/// 与 schema 初始化不同，这里**不做方言过滤**：内容是用户自己写的 SQL，驱动认不认由
+/// 服务端在真正执行时回答；这里替用户"猜方言不该发"只会让配置静默失效。
+/// 空白串按「未设」处理（界面上清空输入框 = 取消本项）。
+pub fn session_pre_query_sql(advanced_options: Option<&str>) -> Option<String> {
+    connection::model::SessionSettings::from_advanced_options(advanced_options).pre_query_sql
+}
+
 /// 【T2c-1】把 schema 绑定**恢复成连接默认**的语句（解绑时用；纯函数可测）
 ///
 /// 为什么需要它：`SET search_path` / `USE` 都是**会话级**状态，不解绑就会残留——
@@ -1010,7 +1023,7 @@ mod read_only_tests {
 mod schema_context_tests {
     use super::{
         SqlFlavor, default_schema_reset_sql, flavor_from_db_type, is_session_schema_statement,
-        schema_context_sql, session_default_schema_sql,
+        schema_context_sql, session_default_schema_sql, session_pre_query_sql,
     };
 
     /// 【T2c-1】方言归类：驱动 id 前缀 → 方言族；不认识的驱动不硬猜。
@@ -1147,6 +1160,34 @@ mod schema_context_tests {
             session_default_schema_sql(Some(r#"{"ssl":{"mode":"require"}}"#), "postgres_native"),
             None
         );
+    }
+
+    /// 【刀 13】查询前 SQL：整段原样取回（不做方言过滤），空白/缺失即 None。
+    ///
+    /// 不做方言过滤是刻意的：内容是用户自己写的 SQL，驱动认不认由服务端回答；
+    /// 这里替用户"猜方言不该发"只会让配置静默失效（与 schema 初始化相反，
+    /// 那一项是我们自己拼的语句，必须按方言生成）。
+    #[test]
+    fn session_pre_query_sql_is_passed_through_verbatim() {
+        let adv = r#"{"session":{"pre_query_sql":"SET statement_timeout = '30s'"}}"#;
+        assert_eq!(
+            session_pre_query_sql(Some(adv)).as_deref(),
+            Some("SET statement_timeout = '30s'")
+        );
+        // 多行 / 多语句原样保留（换行是排版，也是注释的边界）
+        let multi = r#"{"session":{"pre_query_sql":"SET a = 1;\nSET b = 2;"}}"#;
+        assert_eq!(
+            session_pre_query_sql(Some(multi)).as_deref(),
+            Some("SET a = 1;\nSET b = 2;")
+        );
+        // 没有 / 空白 / 非法 JSON / 只有别的键：一律 None（不清空别人的配置，也不发空语句）
+        assert_eq!(session_pre_query_sql(None), None);
+        assert_eq!(
+            session_pre_query_sql(Some(r#"{"session":{"pre_query_sql":"  \n "}}"#)),
+            None
+        );
+        assert_eq!(session_pre_query_sql(Some("{oops")), None);
+        assert_eq!(session_pre_query_sql(Some(r#"{"session":{"default_schema":"x"}}"#)), None);
     }
 }
 

@@ -10,10 +10,16 @@
 //! - **保活空闲（秒）** → `driver_properties.keepalives_idle`：与「驱动属性」页共用同一份键值表，
 //!   不是另存一份。键名只能是下划线形态——`tokio-postgres` 认 `keepalives_idle`，
 //!   驼峰 `keepalivesIdle` 会命中"未知键"分支让连接直接失败。
+//! - **查询前 SQL**（刀 13）→ `advanced_options.session.pre_query_sql`：**每条用户语句前**
+//!   在同一连接上执行一次；消费点在 `engine::services::sql_service::execute` 的非事务分支，
+//!   存在本项时该连接的结果缓存读写都关闭。失败不静默（本次查询失败、错误里点明来源）。
 //!
-//! 不发布的三项（隔离级别 / 空闲回收 / Bootstrap SQL）在本实现里没有任何消费通道，
+//! 不发布的两项（隔离级别 / 空闲回收）在本实现里没有任何消费通道，
 //! 做成开关就是假开关（用户口径：零容忍假东西）。这里用禁用行 + 一行原因如实说明，
 //! 后续接上消费点再逐个解锁，理由与升级路径见开发计划 §6 刀 6。
+//!
+//! 「Bootstrap SQL」（建连后一次性脚本）同样仍不发布：它需要多语句执行的错误分级与
+//! 事务边界设计；**查询前 SQL 不是它**，两者生命周期不同，不要拿这一项当那一项用。
 //!
 //! 编辑态与新建态同源：本页只读实体，不判断 `editing`。
 
@@ -26,6 +32,7 @@ use super::super::*;
 pub(crate) fn session_page_ui(
     session_schema: &Entity<InputState>,
     session_keepalive: &Entity<InputState>,
+    session_pre_query: &Entity<TextareaState>,
     schema_available: bool,
     theme: &Theme,
     make_section: &dyn Fn(&'static str, Icon, Hsla, &str, AnyElement) -> Div,
@@ -74,7 +81,26 @@ pub(crate) fn session_page_ui(
             ),
         ));
 
-    // ---- ③ 未发布的三项：禁用行 + 原因 ----
+    // ---- ③ 查询前 SQL（刀 13：真发布，不是开关占位）----
+    //
+    // 与「Bootstrap SQL」的区别写在两处：这里跑的是**每条语句前**的准备语句，
+    // 后者（建连后一次性）仍不发布（多语句错误分级 / 事务边界没设计）。
+    let pre_query_body = dialog_form(theme)
+        .child(form_field(
+            theme,
+            tr("查询前 SQL"),
+            Textarea::new(session_pre_query).h(rems(4.5)),
+        ))
+        .child(form_hint(
+            theme,
+            tr("每条查询下发前在同一连接上执行一次（显式事务内不执行）；留空 = 不注入"),
+        ))
+        .child(form_hint(
+            theme,
+            tr("执行失败 = 本次查询失败并报明原因；设了本项后该连接不读也不写结果缓存"),
+        ));
+
+    // ---- ④ 未发布的两项：禁用行 + 原因 ----
     let disabled_row = |title: &str, why: &str| -> Div {
         div()
             .h_flex()
@@ -111,17 +137,13 @@ pub(crate) fn session_page_ui(
             tr("空闲回收"),
             tr("连接池是每连接一条物理连接，回收参数没有落点，由驱动自身超时决定"),
         ))
-        .child(disabled_row(
-            tr("Bootstrap SQL"),
-            tr("建连后多语句执行的错误分级与事务边界尚未设计，接入后在此开放"),
-        ))
         .child(
             div()
                 .w_full()
                 .pt_1()
                 .text_xs()
                 .text_color(theme.colors.muted_foreground)
-                .child(tr("以上三项没有消费点，暂不发布；接上后在此逐个解锁（不做假开关）")),
+                .child(tr("以上两项没有消费点，暂不发布；接上后在此逐个解锁（不做假开关）")),
         );
 
     div()
@@ -141,6 +163,13 @@ pub(crate) fn session_page_ui(
             theme.colors.muted_foreground,
             tr("连接保活"),
             keepalive_body.into_any_element(),
+        ))
+        .child(make_section(
+            "session-pre-query",
+            lucide("icons/code.svg"),
+            theme.colors.muted_foreground,
+            tr("查询前 SQL"),
+            pre_query_body.into_any_element(),
         ))
         .child(make_section(
             "session-unsupported",

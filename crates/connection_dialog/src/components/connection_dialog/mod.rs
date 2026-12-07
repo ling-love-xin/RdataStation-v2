@@ -32,7 +32,7 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::collapsible::Collapsible;
 // 列表空态（媒体槽 + 标题 + 说明）走组件 `Empty`，替代手搓的灰字提示。
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 // 字段标签走组件 `Label`（字号 / 行高 / 文本色 / 无障碍节点统一，替代手写 div 文本）。
 use gpui_kit::component::label::Label;
 // 侧栏列表（类型 = 小节 + 行；暂存草稿同款）：组件自带↑↓/Enter/Esc、悬停/选中态与虚拟滚动（决策 #107）。
@@ -563,6 +563,13 @@ pub struct ConnectionDialogState<H: 'static> {
     pub session_schema: Entity<InputState>,
     /// 「会话初始化」页：保活空闲秒数（空 = 继承驱动默认；落 `driver_properties.keepalives_idle`）。
     pub session_keepalive: Entity<InputState>,
+    /// 「会话初始化」页：查询前 SQL（刀 13；多行。空 = 不注入）。
+    ///
+    /// 落 `advanced_options.session.pre_query_sql`；消费点在
+    /// `engine::services::sql_service::execute` 的非事务分支——**每条用户语句前**跑一次。
+    /// 用 `TextareaState` 而不是 `InputState`：前置语句常是多行（多条 `SET` / 带注释），
+    /// 单行框会把换行吞掉，用户看到的和执行的就不一样了。
+    pub session_pre_query: Entity<TextareaState>,
     /// 「错误和超时」页：建连超时毫秒（空 = 继承全局；落 `advanced_options.timeouts.connect_ms`）。
     pub error_connect_ms: Entity<InputState>,
     /// 当前选中环境下的启用策略（来自 `environment_policies`，供高级 Tab 覆盖勾选）。

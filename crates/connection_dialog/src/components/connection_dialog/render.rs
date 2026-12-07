@@ -481,6 +481,8 @@ impl<H: 'static> ConnectionDialogState<H> {
         // 会话初始化页的两个输入（collect 组装 `advanced_options.session` 与保活前要读）。
         let session_schema = self.session_schema.clone();
         let session_keepalive = self.session_keepalive.clone();
+        // 会话初始化页的查询前 SQL（多行；collect / draft 写回要读）。
+        let session_pre_query = self.session_pre_query.clone();
         // 错误和超时页：建连超时覆盖（collect / draft 写回要读）。
         let error_connect_ms = self.error_connect_ms.clone();
         let props = self.props.clone();
@@ -1220,6 +1222,7 @@ impl<H: 'static> ConnectionDialogState<H> {
                         session_page_ui(
                             &session_schema,
                             &session_keepalive,
+                            &session_pre_query,
                             schema_available,
                             theme,
                             &make_section,
@@ -1350,6 +1353,7 @@ impl<H: 'static> ConnectionDialogState<H> {
                     save_credentials.clone(), show_system_objects.clone(),
                     show_all_databases.clone(), oracle_naming.clone(), ssl_enabled.clone(),
                     cache_path.clone(), session_schema.clone(), session_keepalive.clone(),
+                    session_pre_query.clone(),
                     error_connect_ms.clone(),
                     props.clone(),
                     scope.clone(), ssl_mode.clone(), ssl_ca.clone(),
@@ -1529,6 +1533,7 @@ impl<H: 'static> ConnectionDialogState<H> {
                     save_credentials.clone(), show_system_objects.clone(),
                     show_all_databases.clone(), oracle_naming.clone(), ssl_enabled.clone(),
                     cache_path.clone(), session_schema.clone(), session_keepalive.clone(),
+                    session_pre_query.clone(),
                     error_connect_ms.clone(),
                     props.clone(),
                     scope.clone(), ssl_mode.clone(), ssl_ca.clone(),

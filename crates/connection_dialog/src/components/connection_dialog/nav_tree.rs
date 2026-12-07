@@ -81,6 +81,8 @@ impl<H: 'static> NavTreeDelegate<H> {
                 Some(driver_props_nav_subtitle(rows.as_slice()))
             }
             // 会话初始化：只在设了默认 schema 时报它（保活留空是常态，报出来只会是噪音）。
+            // 刀 13：没设 schema 但设了查询前 SQL 时报「查询前 SQL」——这一项不设是常态，
+            // 设了就是个值得一眼看见的事实（它会在每条语句前跑）。
             EditorNode::SessionInit => {
                 let schema = self
                     .dialog
@@ -89,7 +91,20 @@ impl<H: 'static> NavTreeDelegate<H> {
                     .value()
                     .trim()
                     .to_string();
-                if schema.is_empty() { None } else { Some(schema) }
+                if !schema.is_empty() {
+                    Some(schema)
+                } else if !self
+                    .dialog
+                    .session_pre_query
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .is_empty()
+                {
+                    Some(tr("查询前 SQL").to_string())
+                } else {
+                    None
+                }
             }
             // 元数据（刀 7）：唯一的开项是「显示系统对象」，默认关（= 树里不含系统命名空间）。
             // 只在**开**的时候报——默认态人人都一样，写出来只是噪音。
