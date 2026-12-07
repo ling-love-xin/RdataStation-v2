@@ -8,7 +8,8 @@
 //! - [`connection_page_ui`] —— 连接设置（连接参数 / 数据库认证 / 连接安全），刀 2
 //! - [`network_page_ui`] —— 连接设置 › 网络通道（有序引用行），刀 3
 //! - [`driver_props_page_ui`] —— 连接设置 › 驱动属性（kv 覆盖表），刀 4
-//! - [`general_page_ui`] —— 常规（环境与策略 / 能力；刀 5 补归属与过滤器）
+//! - [`general_page_ui`] —— 常规（环境与策略 / 过滤器 / 能力），刀 4–5
+//! - [`filters_section_ui`] —— 常规 › 过滤器（四档摘要 + 面板级规则，刀 5）
 //!
 //! 背景：编辑态曾是单层页签（`dialog_tab_defs`，内部索引 0 常规 / 1 网络 / 4 高级），
 //! 目标是四顶层左树 + 三个子节点。换壳之前先把"页签索引 ↔ 树节点"这张对照表钉死，
@@ -21,12 +22,14 @@
 
 mod connection_page;
 mod driver_props_page;
+mod filters_section;
 mod general_page;
 mod identity;
 mod network_page;
 
 pub(crate) use connection_page::*;
 pub(crate) use driver_props_page::*;
+pub(crate) use filters_section::*;
 pub(crate) use general_page::*;
 pub(crate) use identity::*;
 pub(crate) use network_page::*;

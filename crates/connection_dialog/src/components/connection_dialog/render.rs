@@ -1077,6 +1077,11 @@ impl<H: 'static> ConnectionDialogState<H> {
             let missing_name = hint_on && name_now.trim().is_empty();
             let missing_driver = hint_on && driver_is_empty;
 
+            // 过滤器四档全部以**连接 ID** 为键（`visible_databases` / `object_masks` 都是
+            // `BTreeMap<conn_id, _>`）：编辑态取当前 ID，新建态为 `None` → 整组不渲染。
+            // 与 `shell_for(editing_now)` 同源，不另开一处 `is_some()` 判断。
+            let editing_conn: Option<String> = editing_id.borrow().clone();
+
             // 页面本体（两态同一批函数——禁 `if editing` 分叉两份表单）。
             let connection_page = |cx: &App| {
                 connection_page_ui(
@@ -1139,10 +1144,12 @@ impl<H: 'static> ConnectionDialogState<H> {
                 )
             };
 
-            // 常规页（刀 4：环境与策略 + 能力；刀 5 再补归属与过滤器四档）。
+            // 常规页（刀 4：环境与策略 + 能力；刀 5 补过滤器四档摘要）。
             let general_page = |cx: &App| {
                 general_page_ui(
                     GeneralPage {
+                        conn_id: editing_conn.as_deref(),
+                        conn_name: &name_now,
                         env: &env,
                         env_list: &env_list,
                         env_policies: &env_policies,

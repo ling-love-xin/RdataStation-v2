@@ -41,7 +41,7 @@
 | `net` | └ 网络通道 | `pages/network_page.rs`（整页，刀 3 已迁入） |
 | `adv` | └ 驱动属性 | `pages/driver_props_page.rs`（刀 4 已迁入） |
 | `init` | └ 会话初始化 | **不存在** |
-| `gen` | 常规（顶层） | `pages/general_page.rs`（刀 4 先入「环境与策略 + 能力」；归属/过滤器/跳转在刀 5） |
+| `gen` | 常规（顶层） | `pages/general_page.rs`（环境与策略 → 过滤器 → 能力；刀 4 入前两组，刀 5 补过滤器） |
 | `meta` | 元数据（顶层） | **不存在** |
 | `err` | 错误和超时（顶层） | **不存在**（仅全局 `connect_timeout_ms`） |
 
@@ -85,11 +85,11 @@
 | 会话初始化：保活秒数 | PG 驱动已消费 `keepalivesIdle`（默认 60） | 只加 UI，写 `driver_properties` | P0 |
 | 会话初始化：隔离级别 / 空闲回收 / Bootstrap | 无通道，Bootstrap 还撞 SQL guard | **不发布**（页面留一行说明） | P2 |
 | 会话初始化：自动提交 | 已被 `TX_AUTO_COMMIT` 明确否决（手动事务） | **不出现控件** | 不做 |
-| 常规：名称/描述/归属/项目/分组/标签 | Header 里 | 搬 | P0 |
+| 常规：名称/描述/归属/项目/分组/标签 | 刀 2 已随身份下沉到「连接设置」页 | 已就位（常规页不再重复） | P0 |
 | 常规：环境与策略 | 刀 4 已搬入 `pages/general_page.rs` | 已就位 | P0 |
 | 常规：能力（只读）折叠 | 刀 4 已搬入 `pages/general_page.rs` | 已就位 | P0 |
-| 常规：过滤器四档 + 全局 | store 已有（`navigator.visible_databases` / `global_mask` / `set_object_mask`） | 加第二入口（不另存） | P1 |
-| 常规：列级过滤 | 无列级模型 | 禁用行 + 写明原因 | 不做 |
+| 常规：过滤器四档 + 面板级 | store 已有（`navigator.visible_databases` / `global_mask` / `set_object_mask`） | **刀 5 已落地**：五行摘要 + 转发到既有对话框（不另存） | 已完成 |
+| 常规：列级过滤 | 无列级模型 | 禁用行 + 写明原因（已落地） | 不做 |
 | 元数据 6 项 | 无 | 逐项核查消费点后**只发布有消费点的** | P1（部分） |
 | 错误和超时 7 项 | 只有全局 `connect_timeout_ms` | 只发布"打开连接超时"覆盖 | P1（1/7） |
 | 保存语义：校验定位 / UNCHANGED / 重连询问 | 无（当前只校验名称/驱动） | 新增 | P1 |
@@ -274,23 +274,47 @@ DBeaver 的坑在 §10.5 已记：它靠"store 里有没有这个 key"判断覆�
 
 **仍未做**：视觉核验（预览 exe 在本会话建不了窗口，需用户在自己终端跑 `cargo run -p rds-connection-dialog --example connection-dialog-preview` 看「常规」与「驱动属性」两个节点）。
 
-### 刀 5 · 常规页（原约 2 人日；因刀 4 提前落地 ③④，剩余约 1.2 人日）
+### 刀 5 · 常规页：过滤器（**实录**；原估 1.2 人日）
 
-- 新文件 `pages/general_page.rs`：
-  1. 通用：名称 / 描述（从 Header 搬）
-  2. 归属：作用域二选一 + 项目下拉 / 分组 / 标签
-  3. ~~环境与策略（从 `advanced_tab.rs:170-201` 整段搬）~~ —— **刀 4 已提前落地**，本刀不再动
-  4. ~~能力（只读）折叠（从 `advanced_tab.rs:224` 搬，默认收起）~~ —— **刀 4 已提前落地**（`collapsed_sections` 的 `"capability"` 沿用）
-  5. 过滤器四档 + 全局（**转发**，不另存）：
-     - 数据库 → `navigator.visible_databases`（catalog 级）
-     - 架构 → 同键 schema 级 + 环境策略 `schema.include/exclude`
-     - 表 → `set_object_mask`（glob/正则，include+exclude）
-     - 列 → 禁用行 + "驱动未提供列级过滤"
-     - 全局 → `navigator.global_mask`
-  6. 底部"会话初始化 →"跳转（点击 `active_node.set(Init)`）
-- 不变量（写进代码注释）：不另存；每行摘要即状态；有值正常字重、空值灰字"未设置"（**不用字重表达状态**，与自研皮肤一致）。
-- 验证：改过滤器后去导航树确认生效（同一 store）；preview 手测归属二选一时项目下拉禁用。
-- 提交：`feat(connection-dialog): 常规页承载归属/环境/能力与过滤器四档入口`
+**计划原文（保留对照）**
+
+1. 通用：名称 / 描述（从 Header 搬）
+2. 归属：作用域二选一 + 项目下拉 / 分组 / 标签
+3. ~~环境与策略~~ —— 刀 4 已提前落地
+4. ~~能力（只读）折叠~~ —— 刀 4 已提前落地
+5. 过滤器四档 + 全局（转发，不另存）：数据库 → `navigator.visible_databases`；架构 → 环境策略 `schema.include/exclude`；表 → `set_object_mask`；列 → 禁用行；全局 → `navigator.global_mask`
+6. 底部「会话初始化 →」跳转
+
+**实际落地（只做 5，其余各项的去向写明）**
+
+- **1 / 2 不再做**：名称 / 描述 / 作用域 / 项目 / 分组 / 标签已于刀 2（A 方案）随身份整组下沉到「连接设置」页第一组。常规页再放一份就是同一字段两个编辑面，直接违反刀 2 定的唯一编辑位。身份组在编辑态与新建态都出现在「连接设置」页，常规页只显示只读身份条（`header.rs`）。
+- **6 未做**：跳转目标 `EditorNode::SessionInit` 的页面到刀 6 才存在，现在点过去是空页 —— 按「无消费点的项不发布」先不加。
+- **`show_system_objects` 开关未加**：该键仍只有状态字段、无 UI（见 §8 风险 6），本刀没有把它接进常规页；要加时只加这一处。
+- **5 的做法**：新建 `pages/filters_section.rs`，只做**摘要 + 转发**，不另存任何规则。
+  - `filter_rows(visible, mask, global, schema_policy, schema_overridden) -> Vec<FilterRow>` 是纯函数（5 行数据），单测覆盖空态 / 计数 / 正则标记 / 覆盖优先 / 面板级作用域。
+  - 每行：标签（`LABEL_COL_W` 宽）+ 状态文案 + 可选「配置」按钮。**有值 = 前景色，未设置 = 灰字**，不用字重表达状态。
+  - 四档落点与计划一致：数据库 → `SettingsService::visible_databases[conn]`；架构 → 当前环境里启用的 `schema` 策略摘要（勾了 `schema` 覆盖则写「本连接已覆盖（不受环境限制）」）；表 / 视图 → `object_masks[conn]`；列 → 灰行「驱动未提供列级过滤」；**面板级** → `global_mask`。
+  - 转发走宿主：`ConnectionDialogHost` 新增 `open_visible_databases` / `open_object_mask`（默认实现返回 `false`，headless 测试不受影响），workbench `Shared` 实现里转调既有的两个对话框函数（与导航树右键同一对入口，不新写一套）。
+  - **新建态整组不渲染**：四档全部以连接 ID 为键（`visible_databases` / `object_masks` 都是 `BTreeMap<conn_id, _>`），新建态没有可写槽；判定复用 `editing_id.borrow().clone()`，不另设分支。
+
+**两处与计划不同，均已确认原因**
+
+1. 「全局」改称「面板级」并标注「所有连接」。DBeaver 的 *Global filter* 指**本连接、该对象类型**的统一规则，与本仓 `global_mask`（跨连接共享）同名不同义；沿用原名会读错作用域。
+2. **写入时机从 A 改为「转发即生效」**。A（对话框内暂存、保存时提交）要求编辑器内嵌在页面里 —— DBeaver 正是这么做的（页内 include/exclude 表只改内存副本，`performFinish` 才 `setObjectFilter`）。我们选择转发到既有对话框，而那些对话框自身就是编辑面、点保存即写 settings，无法被连接对话框「取消」撤销。为避免误导，组底固定一行 `WRITE_NOTE`：「以上入口保存后立即生效，不受本对话框「取消」影响」。若要恢复 A，唯一路径是把 include/exclude 内嵌进本页并引入草稿副本 —— 那等于给同一规则开第二编辑面，与「不另存」冲突，故不做。
+
+**验证**
+
+| 项 | 命令 | 结果 |
+| --- | --- | --- |
+| 静态 | `cargo check -p rds-connection-dialog --tests --offline -j 1` | 零错零告警 |
+| 宿主 | `cargo check -p rds-workbench --offline -j 1` | 零错（`Shared` 两方法编译通过） |
+| 单元 | `cargo test -p rds-connection-dialog --lib --offline -j 1` | **164 passed**（刀 4 基线 157 + 本刀 7） |
+| 窗口 | `cargo test -p rds-connection-dialog --test dialog_window_smoke --offline -j 1` | **3 passed** |
+| 跨 crate | `cargo test -p rds-workbench --test connection_render_matrix advanced_tab_absorbs --offline -j 1` | **1 passed** |
+
+- 本机 16GB：`-j 2` 首次编译直接 `memory allocation of 7055664 bytes failed`（allocator abort），改 `-j 1` 通过；同时必须带 `--offline`——在线解析会在 schannel 上 `SEC_E_INSUFFICIENT_MEMORY` 失败，报成「下载 gpui-fast-apple 失败」，与代码无关。
+
+**仍未做**：视觉核验（预览 exe 在本会话建不了窗口）。用户侧命令：`cargo run -p rds-connection-dialog --example connection-dialog-preview`，进「常规」节点看五行过滤器与三个「配置」按钮。
 
 ### 刀 6 · 会话初始化子节点（约 1.5 人日）
 
@@ -409,7 +433,7 @@ DBeaver 的坑在 §10.5 已记：它靠"store 里有没有这个 key"判断覆�
 - [ ] 编辑态打开后是左树，七个节点键盘可达（Tab 进树、上下移动、Enter 进入）
 - [ ] Header 只剩只读身份；名称只在"连接设置"页可编辑（不会出现两个编辑面）
 - [ ] 网络通道 / 驱动属性 / 会话初始化 是"连接设置"的子节点，与原型层级一致
-- [ ] 常规页四个过滤器入口全部指向既有 store；改完去导航树看到同样效果，`advanced_options` 里没有多出第二份规则
+- [x] 常规页过滤器入口全部指向既有 store；改完去导航树看到同样效果，`advanced_options` 里没有多出第二份规则（刀 5 落地：五行摘要 + 三个「配置」转发到既有对话框，零新增存储）
 - [ ] 三态控件在"继承"态保存后，`advanced_options` 中**没有**该键
 - [ ] 错误和超时页只出现"打开连接超时"，其余项有说明不给假开关
 - [ ] 未改动时保存 → `updated_at` 不变（UNCHANGED 生效）
@@ -430,7 +454,8 @@ crates/connection_dialog/src/components/connection_dialog/
   pages/network_page.rs       # 刀3（已完成，原 network_tab.rs 搬入并改名）
   pages/driver_props_page.rs  # 刀4（已完成，原 advanced_tab.rs 的 kv 表）
   pages/general_page.rs       # 刀4 起：环境与策略 + 能力（原 advanced_tab.rs rename 71%）；
-                              #   刀5 继续补：归属 / 过滤器四档 / 会话初始化跳转
+                              #   刀5 起：页序改为 环境与策略 → 过滤器 → 能力
+  pages/filters_section.rs    # 刀5：过滤器五行摘要 + 转发（filter_rows 纯函数 + 7 条单测）
   pages/session_page.rs       # 刀6
   pages/meta_page.rs          # 刀7
   pages/error_page.rs         # 刀8

@@ -58,6 +58,40 @@ pub trait ConnectionDialogHost {
         self.show_config_center(kind, window, cx)
     }
 
+    /// 打开「数据库可见性」对话框（常规页 › 过滤器 › 数据库）。
+    ///
+    /// 与 [`Self::show_plugin_manager`] 同口径：返回 `false` 表示宿主没挂这个对话框，
+    /// 调用方据此不假装成功。
+    ///
+    /// **写入时机**：该对话框自带保存按钮，保存即落盘，不受连接对话框「取消」影响
+    /// （常规页组底有一行固定说明，见 `pages::filters_section::WRITE_NOTE`）。
+    fn open_visible_databases(
+        &self,
+        conn_id: &str,
+        conn_name: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let _ = (conn_id, conn_name, window, cx);
+        false
+    }
+
+    /// 打开「对象名过滤器」对话框（常规页 › 过滤器 › 表 / 视图 与 面板级）。
+    ///
+    /// `conn_id = None` 走**面板级**规则（`navigator.global_mask`，作用于所有连接）——
+    /// 这与 DBeaver 的 “Global filter”（本连接、该对象类型的统一规则）**不是一回事**，
+    /// 命名上不要混用。写入时机同上：保存即生效。
+    fn open_object_mask(
+        &self,
+        conn_id: Option<&str>,
+        conn_name: Option<&str>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let _ = (conn_id, conn_name, window, cx);
+        false
+    }
+
     /// 批量保存成功后的宿主副作用（对应 workbench `Shared` 的
     /// `connections` 替换 + `refresh_mock_connections` + `notice` 提示）。
     ///

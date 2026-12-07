@@ -1436,6 +1436,52 @@ impl ConnectionDialogHost for Shared {
         Shared::show_config_center_at(self, kind, name, window, cx)
     }
 
+    /// 常规页 › 过滤器 › 数据库：转发到与导航树右键同一个「数据库可见性」对话框。
+    ///
+    /// 弹框候选清单按「当前项目根」定位元数据缓存；`nav_panel` 用于确定后重载该连接树。
+    /// 与 `NavHost::open_visible_databases_dialog` 取同一批数据，只是入口不同。
+    fn open_visible_databases(
+        &self,
+        conn_id: &str,
+        conn_name: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let root = self.project_root().map(|p| p.to_string_lossy().to_string());
+        let nav_view = self
+            .nav_panel
+            .borrow()
+            .clone()
+            .and_then(|w| w.upgrade())
+            .map(|e| e.downgrade());
+        crate::components::visible_databases_dialog::open_visible_databases_dialog(
+            conn_id,
+            conn_name,
+            root.as_deref(),
+            nav_view,
+            window,
+            cx,
+            self,
+        );
+        true
+    }
+
+    /// 常规页 › 过滤器 › 表 / 视图 与 面板级：转发到与导航树右键同一个对象名过滤器对话框。
+    ///
+    /// `conn_id = None` 是面板级（`navigator.global_mask`，作用于所有连接）。
+    fn open_object_mask(
+        &self,
+        conn_id: Option<&str>,
+        conn_name: Option<&str>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        crate::components::object_mask_dialog::open_object_mask_dialog(
+            conn_id, conn_name, window, cx,
+        );
+        true
+    }
+
     fn apply_saved_connections(&self, items: Vec<ConnectionItem>, notice: String, cx: &mut App) {
         *self.connections.borrow_mut() = items;
         self.refresh_mock_connections(cx);

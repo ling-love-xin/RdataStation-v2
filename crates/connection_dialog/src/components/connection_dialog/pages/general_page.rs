@@ -1,4 +1,4 @@
-//! 常规页（刀 4 起：先承载「环境与策略」「能力（只读）」两组；刀 5 再补归属与过滤器四档）。
+//! 常规页（刀 4 起承载「环境与策略」「能力（只读）」；刀 5 补「过滤器」）。
 //!
 //! 为什么是「常规」而不是继续留在「高级」：这两组回答的是"这条连接是谁、按什么策略连"，
 //! 属于连接的日常属性；而手填的驱动键值是少数派操作（还在后端未接状态），
@@ -6,14 +6,20 @@
 //!
 //! 内容整段搬自 `advanced_tab.rs`（刀 4 拆页），**只搬不改**：环境选择 + 策略覆盖两列收敛行、
 //! 「已覆盖」标记、能力矩阵的只读说明都保持原样。
+//!
+//! 刀 5 的「过滤器」见 [`super::filters_section`]：只做摘要 + 转发，不另存一份规则。
 
 use super::super::*;
 
-/// 常规页所需输入（刀 4 版：环境与策略 + 能力）。
+/// 常规页所需输入（刀 4 版：环境与策略 + 能力；刀 5 补连接身份与过滤器）。
 ///
 /// 与环境相关的四件套（下拉 / 目录 / 策略清单 / 覆盖键）必须一起给：
 /// 策略行的开关数量由清单决定，摘要由目录算出来。
 pub(crate) struct GeneralPage<'a, H: 'static> {
+    /// 编辑中的连接 ID（`None` = 新建态：过滤器四档都以连接为键，整组不出现）。
+    pub(crate) conn_id: Option<&'a str>,
+    /// 连接名（转发给过滤器二级对话框当标题）。
+    pub(crate) conn_name: &'a str,
     /// 环境下拉。
     pub(crate) env: &'a Entity<SelectState<SearchableVec<SharedString>>>,
     /// 环境目录（算「X · 策略生效中」摘要）。
@@ -38,19 +44,55 @@ pub(crate) struct GeneralPage<'a, H: 'static> {
     pub(crate) make_section: &'a dyn Fn(&'static str, Icon, Hsla, &str, AnyElement) -> Div,
 }
 
-/// 常规页：环境与策略 → 能力（只读，默认折叠）。
+/// 常规页：环境与策略 → 过滤器 → 能力（只读，默认折叠）。
 ///
-/// `cx` 只用于读环境下拉的当前值，不做任何写回。
+/// `cx` 用于读环境下拉的当前值、以及过滤器的四份持久化状态（纯读，不做写回）。
 pub(crate) fn general_page_ui<H: 'static>(p: GeneralPage<'_, H>, cx: &App) -> Div {
-    // 顺序即页序：环境与策略（要 `cx` 读下拉）→ 能力（吃走 `capability_panel`，故最后调用）。
+    // 顺序即页序：环境与策略（要 `cx` 读下拉）→ 过滤器（读 settings + 借 `p` 的字段）
+    // → 能力（吃走 `capability_panel`，故最后调用）。
     let env = env_section_ui(&p, cx);
+    let filters = filters_section(&p, cx);
     let capability = capability_section_ui(p);
-    div()
-        .w_full()
-        .v_flex()
-        .gap(rems(GAP_MD))
-        .child(env)
-        .child(capability)
+    let mut page = div().w_full().v_flex().gap(rems(GAP_MD)).child(env);
+    if let Some(f) = filters {
+        page = page.child(f);
+    }
+    page.child(capability)
+}
+
+/// 过滤器组（刀 5）：只在**编辑态**出现——四档全部以连接 ID 为键，新建态没有可写的槽。
+///
+/// 这里把四份状态读出来交给 [`filter_rows`] 算文案，再把渲染交给 [`filters_section_ui`]；
+/// 本函数不写任何设置（改配置一律经由二级对话框，见 `filters_section` 的模块注释）。
+fn filters_section<H: 'static>(p: &GeneralPage<'_, H>, cx: &App) -> Option<Div> {
+    let conn_id = p.conn_id?;
+    let visible = settings::SettingsService::visible_databases(conn_id, cx);
+    let mask = settings::SettingsService::object_mask(conn_id, cx);
+    let global = settings::SettingsService::global_mask(cx);
+    // 架构档的真相是**环境策略**：只取已启用的 `schema` 策略摘要。
+    let schema_policy = p
+        .env_policies
+        .borrow()
+        .iter()
+        .find(|(kind, _, _)| kind == "schema")
+        .map(|(_, _, summary)| summary.clone());
+    // 本连接勾了 `schema` 覆盖 = 不受环境限制（`policy_guard` 里覆盖即清空 include/exclude）。
+    let schema_overridden = p.overrides.borrow().iter().any(|k| k == "schema");
+    let rows = filter_rows(
+        visible.as_deref(),
+        &mask,
+        &global,
+        schema_policy.as_deref(),
+        schema_overridden,
+    );
+    Some(filters_section_ui(FiltersSection {
+        conn_id: Some(conn_id),
+        conn_name: p.conn_name,
+        rows,
+        shared: p.shared,
+        theme: p.theme,
+        make_section: p.make_section,
+    }))
 }
 
 /// 「环境与策略」一组（合并旧「环境」「安全策略」两卡）。
