@@ -134,6 +134,8 @@ mod header;
 mod helpers;
 mod managers;
 mod network_tab;
+// 编辑态左树的节点模型 + 旧页签索引映射（刀 0：接缝，不参与渲染）。
+mod pages;
 mod panels;
 mod project_picker;
 mod render;
