@@ -1,10 +1,19 @@
-use super::*;
+//! 常规页（刀 4 起：先承载「环境与策略」「能力（只读）」两组；刀 5 再补归属与过滤器四档）。
+//!
+//! 为什么是「常规」而不是继续留在「高级」：这两组回答的是"这条连接是谁、按什么策略连"，
+//! 属于连接的日常属性；而手填的驱动键值是少数派操作（还在后端未接状态），
+//! 把它塞在页首会让常规配置排在"实验性开关"后面。
+//!
+//! 内容整段搬自 `advanced_tab.rs`（刀 4 拆页），**只搬不改**：环境选择 + 策略覆盖两列收敛行、
+//! 「已覆盖」标记、能力矩阵的只读说明都保持原样。
 
-/// 高级页所需输入。
+use super::super::*;
+
+/// 常规页所需输入（刀 4 版：环境与策略 + 能力）。
 ///
-/// 这页依赖最多：环境下拉与目录（算策略摘要）、策略清单与覆盖键、管理器、状态与实体、宿主，
-/// 加上**两块预先建好的面板**与共用的分组构造器 `make_section`。
-pub(crate) struct AdvancedTab<'a, H: 'static> {
+/// 与环境相关的四件套（下拉 / 目录 / 策略清单 / 覆盖键）必须一起给：
+/// 策略行的开关数量由清单决定，摘要由目录算出来。
+pub(crate) struct GeneralPage<'a, H: 'static> {
     /// 环境下拉。
     pub(crate) env: &'a Entity<SelectState<SearchableVec<SharedString>>>,
     /// 环境目录（算「X · 策略生效中」摘要）。
@@ -17,13 +26,11 @@ pub(crate) struct AdvancedTab<'a, H: 'static> {
     pub(crate) state: &'a Rc<ConnectionDialogState<H>>,
     /// 要 notify 的实体。
     pub(crate) entity: &'a Entity<H>,
-    /// 宿主（打开管理器页后要重绘）。
+    /// 宿主（打开环境管理器后要重绘）。
     pub(crate) shared: &'a Rc<dyn ConnectionDialogHost>,
     /// 未选驱动：整页控件置灰。
     pub(crate) form_disabled: bool,
-    /// 驱动属性面板（页首，已由调用方建好）。
-    pub(crate) driver_props_panel: Div,
-    /// 能力矩阵（页尾，只读）。
+    /// 能力矩阵（只读，已由调用方建好）。
     pub(crate) capability_panel: Div,
     /// 取色。
     pub(crate) theme: &'a Theme,
@@ -31,14 +38,27 @@ pub(crate) struct AdvancedTab<'a, H: 'static> {
     pub(crate) make_section: &'a dyn Fn(&'static str, Icon, Hsla, &str, AnyElement) -> Div,
 }
 
-/// 高级页：驱动属性（页首）→ 环境与策略 → 能力（页尾）。
-///
-/// 驱动属性刻意放页首（引擎尚未把键值注入连接串，界面已如实标注「后端未接」），
-/// 能力清单是只读展示，放页尾——普通用户不必先读懂能力矩阵才敢保存。
+/// 常规页：环境与策略 → 能力（只读，默认折叠）。
 ///
 /// `cx` 只用于读环境下拉的当前值，不做任何写回。
-pub(crate) fn advanced_tab_ui<H: 'static>(p: AdvancedTab<'_, H>, cx: &App) -> Div {
-    let AdvancedTab {
+pub(crate) fn general_page_ui<H: 'static>(p: GeneralPage<'_, H>, cx: &App) -> Div {
+    // 顺序即页序：环境与策略（要 `cx` 读下拉）→ 能力（吃走 `capability_panel`，故最后调用）。
+    let env = env_section_ui(&p, cx);
+    let capability = capability_section_ui(p);
+    div()
+        .w_full()
+        .v_flex()
+        .gap(rems(GAP_MD))
+        .child(env)
+        .child(capability)
+}
+
+/// 「环境与策略」一组（合并旧「环境」「安全策略」两卡）。
+///
+/// 语义本是一体：策略清单属于环境，覆盖只是本连接相对环境的偏差——
+/// 拆两卡时还得靠一条提示句把关系串起来，读的人先要自己拼。
+pub(crate) fn env_section_ui<H: 'static>(p: &GeneralPage<'_, H>, cx: &App) -> Div {
+    let GeneralPage {
         env,
         env_list,
         env_policies,
@@ -47,16 +67,15 @@ pub(crate) fn advanced_tab_ui<H: 'static>(p: AdvancedTab<'_, H>, cx: &App) -> Di
         entity,
         shared,
         form_disabled,
-        driver_props_panel,
-        capability_panel,
         theme,
         make_section,
+        ..
     } = p;
     let overrides_click = Rc::clone(overrides);
     let state_click = Rc::clone(state);
     let shared_click = Rc::clone(shared);
+    let entity_click: Entity<H> = (*entity).clone();
 
-    // ===== 高级：环境 + 策略覆盖 + 导航 =====
     let env_summary = {
         let sel = env.read(cx).selected_value().cloned();
         if let Some(n) = sel {
@@ -83,7 +102,7 @@ pub(crate) fn advanced_tab_ui<H: 'static>(p: AdvancedTab<'_, H>, cx: &App) -> Di
             let on = keys.iter().any(|k| k == p_type);
             let p_type_click = p_type.clone();
             let state_click = state_click.clone();
-            let entity = entity.clone();
+            let entity = entity_click.clone();
             // 默认态不再写字，只留一个灰点——状态靠颜色区分，读起来是「开关 + 右侧标记」。
             let status = if on {
                 div()
@@ -112,7 +131,7 @@ pub(crate) fn advanced_tab_ui<H: 'static>(p: AdvancedTab<'_, H>, cx: &App) -> Di
                             "policy-{p_type}"
                         ))))
                         .checked(on)
-                        .disabled(form_disabled)
+                        .disabled(*form_disabled)
                         .on_click({
                             let state_click = state_click.clone();
                             let p_type_click = p_type_click.clone();
@@ -143,31 +162,7 @@ pub(crate) fn advanced_tab_ui<H: 'static>(p: AdvancedTab<'_, H>, cx: &App) -> Di
         rows
     };
 
-    let mut content = div().w_full().v_flex().gap(rems(GAP_MD));
-
-    // 卡片① 驱动属性（页首）：键值随连接保存，引擎尚未注入连接串（后端待接）——
-    // 不该埋在页尾；标题与其它卡同一套卡片语言（不再裸加粗标题）。
-    content = content.child(make_section(
-        "driver-props",
-        lucide("icons/sliders-horizontal.svg"),
-        theme.colors.primary,
-        tr("驱动属性"),
-        div()
-            .w_full()
-            .v_flex()
-            .gap(rems(GAP_SM))
-            .child(hint_line(
-                theme,
-                "键值随连接保存；引擎尚未把驱动属性注入连接串（后端未接），当前不改变连接行为",
-            ))
-            .child(driver_props_panel)
-            .into_any_element(),
-    ));
-
-    // 卡片② 环境与策略（合并旧「环境」「安全策略」两卡）。
-    // 语义本是一体：策略清单属于环境，覆盖只是本连接相对环境的偏差——
-    // 拆两卡时还得靠一条提示句把关系串起来，读的人先要自己拼。
-    content = content.child(make_section(
+    make_section(
         "env",
         lucide("icons/sliders-horizontal.svg"),
         theme.colors.primary,
@@ -208,26 +203,29 @@ pub(crate) fn advanced_tab_ui<H: 'static>(p: AdvancedTab<'_, H>, cx: &App) -> Di
             )
             .child(sec_rows)
             .into_any_element(),
-    ));
+    )
+}
 
-    // 卡片③ 能力（只读，默认折叠）：驱动未声明能力时也给一句明确说明，
-    // 不是让读者对着一张空矩阵猜「是没能力还是没加载」。
-    let capability_body = div()
+/// 「能力（只读）」一组（默认折叠）：驱动未声明能力时也给一句明确说明，
+/// 不是让读者对着一张空矩阵猜「是没能力还是没加载」。
+pub(crate) fn capability_section_ui<H: 'static>(p: GeneralPage<'_, H>) -> Div {
+    let GeneralPage {
+        capability_panel,
+        theme,
+        make_section,
+        ..
+    } = p;
+    let body = div()
         .w_full()
         .v_flex()
         .gap(rems(GAP_SM))
-        .child(hint_line(
-            theme,
-            "只读：来自驱动声明的 capabilities，不是可配置项",
-        ))
+        .child(hint_line(theme, "只读：来自驱动声明的 capabilities，不是可配置项"))
         .child(capability_panel);
-    content = content.child(make_section(
+    make_section(
         "capability",
         lucide("icons/info.svg"),
         theme.colors.muted_foreground,
         tr("能力（只读）"),
-        capability_body.into_any_element(),
-    ));
-    content
+        body.into_any_element(),
+    )
 }
-

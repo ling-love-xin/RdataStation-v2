@@ -7,7 +7,8 @@
 //! 页面清单（随刀推进逐个落地）：
 //! - [`connection_page_ui`] —— 连接设置（连接参数 / 数据库认证 / 连接安全），刀 2
 //! - [`network_page_ui`] —— 连接设置 › 网络通道（有序引用行），刀 3
-//! - `advanced_tab_ui` —— 高级（驱动属性 + 环境与策略 + 能力），刀 4 拆成两页
+//! - [`driver_props_page_ui`] —— 连接设置 › 驱动属性（kv 覆盖表），刀 4
+//! - [`general_page_ui`] —— 常规（环境与策略 / 能力；刀 5 补归属与过滤器）
 //!
 //! 背景：编辑态曾是单层页签（`dialog_tab_defs`，内部索引 0 常规 / 1 网络 / 4 高级），
 //! 目标是四顶层左树 + 三个子节点。换壳之前先把"页签索引 ↔ 树节点"这张对照表钉死，
@@ -19,10 +20,14 @@
 //! `node_of_legacy_tab(normalize_tab_index(draft.active_tab, is_file_db))`。
 
 mod connection_page;
+mod driver_props_page;
+mod general_page;
 mod identity;
 mod network_page;
 
 pub(crate) use connection_page::*;
+pub(crate) use driver_props_page::*;
+pub(crate) use general_page::*;
 pub(crate) use identity::*;
 pub(crate) use network_page::*;
 
@@ -99,24 +104,28 @@ pub(crate) fn shell_for(editing: bool) -> DialogShell {
 /// 文件型库没有网络页（与 `dialog_tab_defs` 同口径），这里同样不出现「网络通道」，
 /// 否则点进去是一张空页。
 pub(crate) fn nav_nodes(is_file_db: bool) -> &'static [EditorNode] {
-    const NETWORK_DB: [EditorNode; 3] = [
+    const NETWORK_DB: [EditorNode; 4] = [
         EditorNode::Connection,
         EditorNode::Network,
         EditorNode::DriverProps,
+        EditorNode::General,
     ];
-    const FILE_DB: [EditorNode; 2] = [EditorNode::Connection, EditorNode::DriverProps];
+    const FILE_DB: [EditorNode; 3] = [
+        EditorNode::Connection,
+        EditorNode::DriverProps,
+        EditorNode::General,
+    ];
     if is_file_db { &FILE_DB } else { &NETWORK_DB }
 }
 
 /// 节点在树里显示的文案。
 ///
-/// `DriverProps` 暂时显示旧页名「高级」：本刀的内容仍是合并的高级页（驱动属性 + 环境与策略 +
-/// 能力矩阵），叫「驱动属性」会名不副实；刀 4 把三组拆开后再改回「驱动属性」。
+/// 刀 4 起 `DriverProps` 名副其实（kv 表已单独成页），不再借用旧页名「高级」。
 pub(crate) fn nav_label(node: EditorNode) -> &'static str {
     match node {
         EditorNode::Connection => "连接设置",
         EditorNode::Network => "网络通道",
-        EditorNode::DriverProps => "高级",
+        EditorNode::DriverProps => "驱动属性",
         EditorNode::SessionInit => "会话初始化",
         EditorNode::General => "常规",
         EditorNode::Metadata => "元数据",
@@ -149,6 +158,18 @@ pub(crate) fn network_nav_subtitle(hops: usize, broken: bool) -> String {
         "直连".to_string()
     } else {
         format!("{hops} 跳")
+    }
+}
+
+/// 「驱动属性」行右侧的副标题：已填键的条数（空表给「未设置」）。
+///
+/// 只数**键非空**的行：空键行是用户点「＋」还没输入的半成品，它既不会落库也不该算进条数。
+pub(crate) fn driver_props_nav_subtitle(rows: &[(String, String)]) -> String {
+    let n = rows.iter().filter(|(k, _)| !k.trim().is_empty()).count();
+    if n == 0 {
+        "未设置".to_string()
+    } else {
+        format!("{n} 项")
     }
 }
 
@@ -200,19 +221,31 @@ mod tests {
 
     #[test]
     fn nav_shows_only_pages_that_exist() {
-        // 本刀的节点集合 = 三个已有页；加节点必须同时有页面，否则点进去是空页。
+        // 节点集合 = 已有页；加节点必须同时有页面，否则点进去是空页。
+        // 刀 4 起多了「常规」（环境与策略 / 能力已有内容，归属与过滤器在刀 5 补）。
         let net = nav_nodes(false);
         assert_eq!(
             net,
             &[
                 EditorNode::Connection,
                 EditorNode::Network,
-                EditorNode::DriverProps
+                EditorNode::DriverProps,
+                EditorNode::General,
             ]
         );
         // 文件型没有网络页（与 `dialog_tab_defs` 同口径）。
         let file = nav_nodes(true);
-        assert_eq!(file, &[EditorNode::Connection, EditorNode::DriverProps]);
+        assert_eq!(
+            file,
+            &[
+                EditorNode::Connection,
+                EditorNode::DriverProps,
+                EditorNode::General,
+            ]
+        );
+        // 「连接设置」恒为首行：它是唯一能落名称与驱动的页（缺口提示会让人回到这里）。
+        assert_eq!(net[0], EditorNode::Connection);
+        assert_eq!(file[0], EditorNode::Connection);
     }
 
     #[test]
@@ -222,7 +255,12 @@ mod tests {
         for is_file in [false, true] {
             for node in nav_nodes(is_file) {
                 let tab = legacy_tab_of(*node);
-                assert_ne!(tab, 2, "{node:?} 落到了已收敛的旧「能力」页");
+                // 「常规」是唯一允许落在旧索引 2 的节点：2 曾是「能力」页，收敛后已被
+                // `normalize_tab_index` 夹到 4；左树按节点派发，不读这个索引，
+                // 它只用于草稿里 `active_tab` 的兼容读写。
+                if *node != EditorNode::General {
+                    assert_ne!(tab, 2, "{node:?} 落到了已收敛的旧「能力」页");
+                }
                 assert_ne!(tab, 3, "{node:?} 落到了已收敛的旧「驱动属性」页");
                 if is_file {
                     assert_ne!(tab, 1, "文件型不该有网络页");
@@ -248,9 +286,18 @@ mod tests {
                 assert_ne!(nav_label(*a), nav_label(*b), "{a:?} 与 {b:?} 文案重复");
             }
         }
-        // 旧页名沿用：本刀内容仍是合并的高级页，不能写成「驱动属性」。
-        assert_eq!(nav_label(EditorNode::DriverProps), "高级");
+        // 刀 4 起 kv 表单独成页，文案必须叫「驱动属性」——旧页名「高级」会重新变成名不副实。
+        assert_eq!(nav_label(EditorNode::DriverProps), "驱动属性");
         assert_eq!(nav_label(EditorNode::Connection), "连接设置");
+        // 「高级」这个旧页名不该再出现在树上（环境与能力已归「常规」）。
+        for node in [
+            EditorNode::Connection,
+            EditorNode::Network,
+            EditorNode::DriverProps,
+            EditorNode::General,
+        ] {
+            assert_ne!(nav_label(node), "高级", "旧合并页名不得回到左树");
+        }
     }
 
     #[test]
@@ -307,6 +354,23 @@ mod tests {
         // 断链优先：此时跳数为 0 也不能说"直连"——那会把失效的连接说成没配代理。
         assert_eq!(super::network_nav_subtitle(0, true), "断链");
         assert_eq!(super::network_nav_subtitle(3, true), "断链");
+    }
+
+    #[test]
+    fn driver_props_nav_subtitle_counts_only_filled_keys() {
+        assert_eq!(super::driver_props_nav_subtitle(&[]), "未设置");
+        // 点「＋」后还没填键的空行不算（它既不会落库，也不该让树上报「1 项」）。
+        assert_eq!(
+            super::driver_props_nav_subtitle(&[("   ".to_string(), "x".to_string())]),
+            "未设置"
+        );
+        assert_eq!(
+            super::driver_props_nav_subtitle(&[
+                ("user".to_string(), "u".to_string()),
+                ("timeout".to_string(), "5".to_string()),
+            ]),
+            "2 项"
+        );
     }
 
     #[test]

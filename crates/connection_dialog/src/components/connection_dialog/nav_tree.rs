@@ -75,6 +75,11 @@ impl<H: 'static> NavTreeDelegate<H> {
                 let (hops, _tls, broken) = net_rows_chain(&rows);
                 Some(network_nav_subtitle(hops.len(), broken.is_some()))
             }
+            // 驱动属性：数已填的键（`props` 就是该页读写的那份内存表，不另算一遍）。
+            EditorNode::DriverProps => {
+                let rows = self.dialog.props.borrow();
+                Some(driver_props_nav_subtitle(rows.as_slice()))
+            }
             _ => None,
         }
     }

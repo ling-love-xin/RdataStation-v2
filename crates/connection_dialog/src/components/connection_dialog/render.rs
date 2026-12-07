@@ -1028,25 +1028,29 @@ impl<H: 'static> ConnectionDialogState<H> {
                 }
             };
 
-            // ---- 各 Tab 内容 ----
+            // ---- 各页内容 ----
             // 能力面板：原本是独立 Tab「能力」（只读矩阵）。
-            // 收敛后挂在「高级」页尾——普通用户不必先读懂能力清单才敢保存连接。
-            let capability_panel = {
-                let source_text = current_driver
-                    .as_ref()
-                    .map(|d| driver_source_text(state.driver_source(&d.id).as_ref()));
-                capability_panel_ui(&derived, current_driver.as_ref(), source_text, theme)
+            // 刀 4 起归「常规」页尾——普通用户不必先读懂能力清单才敢保存连接。
+            // 两个面板都改成**闭包按需构建**：`Div` 不可 Clone，而刀 4 之后
+            // 「驱动属性」在左树是独立节点、在页签壳是「高级」页首卡，同一份面板只能建一次。
+            let source_text = current_driver
+                .as_ref()
+                .map(|d| driver_source_text(state.driver_source(&d.id).as_ref()));
+            let capability_panel = || {
+                capability_panel_ui(&derived, current_driver.as_ref(), source_text.clone(), theme)
             };
             // 驱动属性面板（同上）：key-value 动态增删 + 每行「去向」标注。
-            let driver_props_panel = driver_props_panel_ui(
-                &props,
-                &prop_key,
-                &prop_val,
-                &result,
-                &entity,
-                current_driver.as_ref(),
-                theme,
-            );
+            let driver_props_panel = || {
+                driver_props_panel_ui(
+                    &props,
+                    &prop_key,
+                    &prop_val,
+                    &result,
+                    &entity,
+                    current_driver.as_ref(),
+                    theme,
+                )
+            };
             // ---- 最小可保存集（B2）：缺口提示 ----
             // 判据与 `ClonedDialogState::collect` 完全一致（类型/驱动 → 项目 → 名称 → 地址）：
             // 点击时按**当前缺口**给理由（不再是笼统的「请填写名称、驱动与连接 URL」），
@@ -1073,26 +1077,9 @@ impl<H: 'static> ConnectionDialogState<H> {
             let missing_name = hint_on && name_now.trim().is_empty();
             let missing_driver = hint_on && driver_is_empty;
 
-            let tab_content = match tab_ix_now {
-                1 => network_page_ui(&state, &shared, &entity, theme, &make_section, cx),
-                4 => advanced_tab_ui(
-                    AdvancedTab {
-                        env: &env,
-                        env_list: &env_list,
-                        env_policies: &env_policies,
-                        overrides: &sec_overrides,
-                        state: &state,
-                        entity: &entity,
-                        shared: &shared,
-                        form_disabled,
-                        driver_props_panel,
-                        capability_panel,
-                        theme,
-                        make_section: &make_section,
-                    },
-                    cx,
-                ),
-                _ => connection_page_ui(
+            // 页面本体（两态同一批函数——禁 `if editing` 分叉两份表单）。
+            let connection_page = |cx: &App| {
+                connection_page_ui(
                     ConnectionPage {
                         driver_value: driver_now.clone(),
                         auth_ref: &auth_ref,
@@ -1149,7 +1136,57 @@ impl<H: 'static> ConnectionDialogState<H> {
                         },
                     },
                     cx,
-                ),
+                )
+            };
+
+            // 常规页（刀 4：环境与策略 + 能力；刀 5 再补归属与过滤器四档）。
+            let general_page = |cx: &App| {
+                general_page_ui(
+                    GeneralPage {
+                        env: &env,
+                        env_list: &env_list,
+                        env_policies: &env_policies,
+                        overrides: &sec_overrides,
+                        state: &state,
+                        entity: &entity,
+                        shared: &shared,
+                        form_disabled,
+                        capability_panel: capability_panel(),
+                        theme,
+                        make_section: &make_section,
+                    },
+                    cx,
+                )
+            };
+
+            // ---- 内容派发：两种壳按各自的导航键选页，页面函数同源 ----
+            // 左树按**节点**派发（`active_node` 是唯一真值）；页签壳按**旧页签索引**派发。
+            // 两条路都只做"选哪一页"，页内不出现 `if editing`。
+            let tab_content = match shell {
+                DialogShell::LeftTree => match active_node_now {
+                    EditorNode::Network => {
+                        network_page_ui(&state, &shared, &entity, theme, &make_section, cx)
+                    }
+                    EditorNode::DriverProps => {
+                        driver_props_page_ui(driver_props_panel(), theme, &make_section)
+                    }
+                    EditorNode::General => general_page(cx),
+                    // 连接设置本身，以及尚未进 `nav_nodes` 的节点（会话初始化 / 元数据 / 错误和超时，
+                    // 刀 6–8 才落地）：一律回落连接设置——那里至少能填名称与驱动，不会给空页。
+                    _ => connection_page(cx),
+                },
+                DialogShell::Tabs => match tab_ix_now {
+                    1 => network_page_ui(&state, &shared, &entity, theme, &make_section, cx),
+                    // 「高级」页签（内部索引 4）= 驱动属性 + 常规两组：
+                    // 新建态页签不增不减（用户 2026-12-07 裁定），但内容由同一批页面函数拼装。
+                    4 => div()
+                        .w_full()
+                        .v_flex()
+                        .gap(rems(GAP_MD))
+                        .child(driver_props_page_ui(driver_props_panel(), theme, &make_section))
+                        .child(general_page(cx)),
+                    _ => connection_page(cx),
+                },
             };
 
             // Tab 内容区**填满右列剩余高度**（行高由外层两列行给定）+ 垂直滚动：切 Tab 不改变

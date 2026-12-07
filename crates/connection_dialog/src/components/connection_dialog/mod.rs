@@ -126,7 +126,6 @@ const SECRET_FIELD_KEYS: [&str; 2] = ["password", "passphrase"];
 
 // 页/块级拆分：原 `render.rs` 4300+ 行的巨型闭包按「页 + 块」切成独立文件，
 // render.rs 只保留主闭包与 `ConnectionDialogState` 的装配逻辑。
-mod advanced_tab;
 mod draft_list;
 mod footer;
 // 只读身份条（身份编辑已下沉到 `pages/identity.rs`）。
@@ -146,7 +145,6 @@ mod staging;
 mod state;
 mod type_tree;
 
-pub(crate) use advanced_tab::*;
 pub(crate) use footer::*;
 pub(crate) use header::*;
 pub(crate) use panels::*;
