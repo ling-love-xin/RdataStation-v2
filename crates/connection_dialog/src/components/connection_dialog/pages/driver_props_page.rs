@@ -33,7 +33,7 @@ pub(crate) fn driver_props_page_ui(
             .gap(rems(GAP_SM))
             .child(hint_line(
                 theme,
-                "键值随连接保存并注入驱动配置；只填目标驱动真正认的参数名——写错的键会让连接直接失败，而不是被忽略",
+                tr("键值随连接保存并注入驱动配置；只填目标驱动真正认的参数名——写错的键会让连接直接失败，而不是被忽略"),
             ))
             .child(panel)
             .into_any_element(),

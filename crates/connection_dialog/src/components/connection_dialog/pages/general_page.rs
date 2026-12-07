@@ -170,7 +170,7 @@ pub(crate) fn env_section_ui<H: 'static>(p: &GeneralPage<'_, H>, cx: &App) -> Di
                 .map(|e| format!("{} · 策略生效中", e.name))
                 .unwrap_or_else(|| format!("{n} · 策略生效中"))
         } else {
-            "未选择环境（使用连接默认策略）".to_string()
+            tr("未选择环境（使用连接默认策略）").to_string()
         }
     };
 
@@ -241,7 +241,7 @@ pub(crate) fn env_section_ui<H: 'static>(p: &GeneralPage<'_, H>, cx: &App) -> Di
         if policies.is_empty() {
             rows = rows.child(hint_line(
                 theme,
-                "无可覆盖策略：先在上方选择环境（策略清单来自 environment_policies）",
+                tr("无可覆盖策略：先在上方选择环境（策略清单来自 environment_policies）"),
             ));
         }
         rows
@@ -304,7 +304,7 @@ pub(crate) fn capability_section_ui<H: 'static>(p: GeneralPage<'_, H>) -> Div {
         .w_full()
         .v_flex()
         .gap(rems(GAP_SM))
-        .child(hint_line(theme, "只读：来自驱动声明的 capabilities，不是可配置项"))
+        .child(hint_line(theme, tr("只读：来自驱动声明的 capabilities，不是可配置项")))
         .child(capability_panel);
     make_section(
         "capability",

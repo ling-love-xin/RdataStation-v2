@@ -45,6 +45,8 @@ pub(crate) use network_page::*;
 pub(crate) use session_page::*;
 pub(crate) use validation::*;
 
+use shared::i18n::tr;
+
 /// 编辑态左树的节点。
 ///
 /// 七个值对应原型 `data-bpage` 的七个面板；其中 [`EditorNode::Network`] /
@@ -138,15 +140,18 @@ pub(crate) fn nav_nodes(is_file_db: bool) -> &'static [EditorNode] {
 /// 节点在树里显示的文案。
 ///
 /// 刀 4 起 `DriverProps` 名副其实（kv 表已单独成页），不再借用旧页名「高级」。
+///
+/// 文案一律过 [`tr`]：`locales/en.json` 里没有对应键时会静默回退中文原文，
+/// 所以新增节点的同时要补 `zh.json` + `en.json`（两份键集合由 `shared` 的单测对齐）。
 pub(crate) fn nav_label(node: EditorNode) -> &'static str {
     match node {
-        EditorNode::Connection => "连接设置",
-        EditorNode::Network => "网络通道",
-        EditorNode::DriverProps => "驱动属性",
-        EditorNode::SessionInit => "会话初始化",
-        EditorNode::General => "常规",
-        EditorNode::Metadata => "元数据",
-        EditorNode::Errors => "错误和超时",
+        EditorNode::Connection => tr("连接设置"),
+        EditorNode::Network => tr("网络通道"),
+        EditorNode::DriverProps => tr("驱动属性"),
+        EditorNode::SessionInit => tr("会话初始化"),
+        EditorNode::General => tr("常规"),
+        EditorNode::Metadata => tr("元数据"),
+        EditorNode::Errors => tr("错误和超时"),
     }
 }
 
@@ -170,9 +175,9 @@ pub(crate) fn nav_key(node: EditorNode) -> &'static str {
 /// 于是"数从哪来"和"文案怎么写"各自可测。
 pub(crate) fn network_nav_subtitle(hops: usize, broken: bool) -> String {
     if broken {
-        "断链".to_string()
+        tr("断链").to_string()
     } else if hops == 0 {
-        "直连".to_string()
+        tr("直连").to_string()
     } else {
         format!("{hops} 跳")
     }
@@ -184,7 +189,7 @@ pub(crate) fn network_nav_subtitle(hops: usize, broken: bool) -> String {
 pub(crate) fn driver_props_nav_subtitle(rows: &[(String, String)]) -> String {
     let n = rows.iter().filter(|(k, _)| !k.trim().is_empty()).count();
     if n == 0 {
-        "未设置".to_string()
+        tr("未设置").to_string()
     } else {
         format!("{n} 项")
     }

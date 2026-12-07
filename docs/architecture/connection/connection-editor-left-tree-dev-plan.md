@@ -4,7 +4,7 @@
 > 本文件只做一件事：把原型里的每一个可用控件，落到 RDS 现有 Rust/GPUI 代码的真实文件与函数上，并说清分几刀、每刀怎么验、哪里可能翻车。
 > 日期：2026-12-07（刀 8 实录补于 2026-12-08）。当前主树 `main` 干净。
 >
-> **进度**：刀 0–刀 9b、刀 10（收尾：加宽 / 死符号 / 探针 / 文档漂移）全部完成并合入 `main`。唯一未做的是人眼视觉核验（预览窗口只能用户侧启动）与 i18n 全量（独立一刀，不在收尾里夹带）。
+> **进度**：刀 0–刀 10 全部完成并合入 `main`；刀 11（编辑态左树与七页文案 i18n，刀 10 挂账的那一项）也已完成。**仍未做**：人眼视觉核验（预览窗口只能用户侧启动）；`pages/` 之外旧面板的 i18n 与带插值 `format!` 模板的占位符机制（两者都不属本计划范围，见 §10 与刀 11 的「本刀明确没做」）。
 
 ---
 
@@ -632,13 +632,42 @@ fn effective_connect_timeout_ms(advanced_options: Option<&str>, global_ms: u64) 
 
 **§12 原列的另两项，本轮核查后判定「不能按原写法做」：**
 - *旧页签索引兼容层收尸*：`dialog_tab_defs` / `normalize_tab_index` / `visible_tab_index` / `legacy_tab_of` / `node_of_legacy_tab` **删不得**——新建态仍是页签壳（`shell_for(editing)` 的 `Tabs` 分支），且磁盘上的旧草稿仍带 `active_tab`（`staging.rs:484` 还原时要 `normalize_tab_index`）。留着不是历史包袱，是双壳并存的必需接缝。
-- *i18n 全量*：未开始。本轮新增/改写的文案（驱动属性说明）沿用既有写法走 `tr()`；全量收敛是独立一刀（要处理 `tr()` 表与动态拼接），不在收尾刀里夹带。
+- *i18n 全量*：不在收尾刀里夹带，已另立**刀 11**（见下节）。
 
 **提交**：`chore(connection-dialog): 收尾——对话框加宽到 67.5rem / 清死符号 / 去掉调试探针 / 修文档漂移`
 
 **验证（全绿）**：`cargo check -p rds-connection-dialog --tests` 0 错 0 告警；`--lib` **181**；`dialog_window_smoke` **3**；`connection_render_matrix` **14**；`cargo check -p rds-workbench` 与 `-p rds-workbench-shell` 均 0 错 0 告警。**仍未做**：视觉人眼核验（预览 exe 在 agent 会话里建不了窗口，只能用户侧跑），故 §11「视觉经人工核验」一条保持未勾。
 
-**合计约 14 人日**（不含真实环境回归等待时间）。
+### 刀 11 · 编辑态左树与七页文案 i18n（**已完成**，2026-12-08）
+
+刀 10 明确挂账的那一项：本计划**产出/改写**的文案在英文模式下仍显示中文。这一刀只收这一段，不是「`connection_dialog` 全量英文化」。
+
+**(a) 先扫描再定范围（三轮）**
+`.rds/tmp/scan_i18n.py` → 文件总数 1243 / 已包 `tr` 385 / 待定 506；`scan_i18n2.py` 排掉注释后静态 366 + 带插值模板 175；`scan_i18n3.py` 把上一行并入判断、剔掉跨行 `tr(`，聚焦到 `pages/` 只剩 58 条候选。**关键发现：大部分「未包 tr」是按设计正确的**，不能一把梭：
+
+- `RefModalLabels` / `RefField.placeholder` / `FilterRow.label` 这类结构体存的是**中文 key**，渲染出口才 `tr()`（`helpers/ref_picker.rs:160` 注释、`:274 tr(field.placeholder)` 为证）——给它们再包一层会把「查表键」翻成英文，`tr` 查不到反向条目，反而更糟。
+- 带插值的 `format!` 模板**本仓没有 i18n 机制**：`format!` 首参必须是字面量，全仓 `tr(` 内带 `{}` 的写法先例为 0（只有 3 处无关的 `from_str("{}")`）。要支持得先造占位符方案，属另一件事，不在本刀。
+
+**(b) 实际改动**
+- `pages/mod.rs`：`nav_label` 七个节点全走 `tr`（连接设置 / 常规 / 网络通道 / 会话初始化 / 元数据 / 错误和超时 / 驱动属性）；`network_nav_subtitle`（断链 / 直连）、`driver_props_nav_subtitle`（未设置）。
+- `pages/connection_page.rs`：未选类型的说明句、文件型 hint、驱动未声明字段 hint、第一次配置数据源的两句。
+- `pages/driver_props_page.rs`：驱动属性说明句（刀 10 修正过的那句）。
+- `pages/general_page.rs`：未选择环境 / 无可覆盖策略 / 只读 capability 三句。
+- `pages/filters_section.rs`：`hint_line(theme, tr(WRITE_NOTE))`、`.child(tr(row.label).to_string())`，以及全部静态状态句（未设置（默认隐藏系统库）/ 本连接已覆盖 / 未设置（环境未限制 schema）/ 驱动未提供列级过滤 / 未设置 / （正则）/ 未设置（不影响任何连接））。
+- `pages/network_page.rs`：「未引用 = 直连…」hint、「缺失」chip。
+- **判定不改**：上面 (a) 的两类；`meta_page.rs` 全部（刀 7 已全 `tr`）；`filters_section.rs` 测试里的示例文案；`#[cfg(test)]` 内的断言字面量。
+- locale：`zh.json` / `en.json` 各 **+29 条**（各 1707），只追加不动既有条目，UTF-8 无 BOM、CRLF、两空格缩进。追加脚本 `read_text()` 的通用换行把正文读成了 LF，用 `.rds/tmp/fix_eol.py` 统一回 CRLF（两份各 1707 行、LF_ONLY=0），`git diff` 因此只有 31 增 2 减（2 减是末条补逗号与收尾 `}`）。
+
+**(c) 补一条守卫**
+`crates/shared/src/i18n.rs` 的 `connection_dialog_labels_are_localized` 列表 +14 个 key（七节点标签 + 断链/直连/未设置 + 数据库/架构/表 \/ 视图/列/面板级/缺失）。**为什么要有这条**：`tr` 未登记时静默回退中文，英文界面里露一句中文不会报错——只有逐个钉住才会红。
+
+**本刀明确没做（如实记录）**：`pages/` 之外的旧面板（`managers.rs` 14 条、`ref_picker.rs` 32 条、`config_center.rs` 9 条、`config_center_vault.rs` 8 条、`type_tree.rs` / `project_picker.rs` / `staging.rs` 各 3 条等）仍是中文；带插值的 `format!` 模板（扫描出 175 条）仍为中文，EN 模式下会与已英文化的静态状态混排（「已限定 {} 个库」这类）。这两个都写在 §10 的口径里，属后续独立空间。
+
+**提交**：`feat(connection-dialog): 编辑态左树与七页文案接入 i18n`
+
+**验证（全绿）**：`cargo check -p rds-connection-dialog --tests` 0 错 0 告警；`--lib` **181**；`dialog_window_smoke` **3**；`connection_render_matrix` **14**；`cargo test -p rds-shared --lib` **92**（含键集合对齐与上面那条新守卫）；`cargo check -p rds-workbench` / `-p rds-workbench-shell` / `-p rds-connection-dialog --examples` 均 0 错 0 告警。**仍未做**：EN 模式下的视觉核验（同刀 10，预览 exe 在 agent 会话里建不了窗口）。
+
+**合计约 14 人日**（不含真实环境回归等待时间；刀 11 在挂账里，未单列）。
 
 ---
 
@@ -755,3 +784,5 @@ crates/connection_dialog/src/components/connection_dialog/
 既有文件改动集中在：`render.rs`（壳 + 缺口提示上移 + 刀 4 的双层派发）、`state.rs`（状态与快照）、`staging.rs`（草稿兼容）、`footer.rs`（保存语义）。`advanced_tab.rs` **已于刀 4 删除**。
 
 刀 10 **不新增文件**，是净删除 + 文案纠正：删 `driver_service.rs` 三个死函数与一个枚举、`secret_integration.rs` 两个死包装、`mod.rs` 两个 `#[allow(dead_code)]` 孤儿（`conn_display_name` / `saved_result`）；改 `workbench_shell/src/ui.rs`（一处宽度常量 + 两处文档）、`pages/driver_props_page.rs`（说明句）、`pages/general_page.rs` / `connection_dialog/mod.rs`（模块头）、`helpers/tests.rs`（换一条守口径的用例）。
+
+刀 11 同样**不新增文件**：改 `pages/{mod,connection_page,driver_props_page,general_page,filters_section,network_page}.rs`（文案包 `tr`）、`crates/shared/locales/{zh,en}.json`（各 +29 键）、`crates/shared/src/i18n.rs`（守卫列表 +14 key）。

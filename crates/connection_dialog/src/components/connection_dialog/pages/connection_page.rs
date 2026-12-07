@@ -176,7 +176,7 @@ pub(crate) fn connection_page_ui<H: 'static>(p: ConnectionPage<'_, H>, cx: &App)
         .map(|(_, n)| n.clone())
         .unwrap_or_default();
     let info_text = if type_badge.is_none() {
-        "未选择数据库类型 · 请在左侧选择类型后选择驱动实现".to_string()
+        tr("未选择数据库类型 · 请在左侧选择类型后选择驱动实现").to_string()
     } else if driver_value.is_empty() {
         format!("{type_label} · 未选择驱动实现（右侧下拉）")
     } else if is_file_db {
@@ -272,7 +272,7 @@ pub(crate) fn connection_page_ui<H: 'static>(p: ConnectionPage<'_, H>, cx: &App)
             ))
             .child(form_hint(
                 theme,
-                "本地文件路径；「新建文件…」创建库文件（DuckDB 立即初始化可用；SQLite 首次连接自动初始化结构）",
+                tr("本地文件路径；「新建文件…」创建库文件（DuckDB 立即初始化可用；SQLite 首次连接自动初始化结构）"),
             ))
     } else {
         let mut form = dialog_form(theme);
@@ -443,7 +443,7 @@ pub(crate) fn connection_page_ui<H: 'static>(p: ConnectionPage<'_, H>, cx: &App)
             .child(host_port_row)
             .child(db_row);
         if form_fields.is_empty() && !form_disabled {
-            form = form.child(form_hint(theme, "驱动未声明连接字段：按内置字段展示"));
+            form = form.child(form_hint(theme, tr("驱动未声明连接字段：按内置字段展示")));
         }
         form
     };
@@ -703,13 +703,13 @@ pub(crate) fn connection_page_ui<H: 'static>(p: ConnectionPage<'_, H>, cx: &App)
                     .py_2()
                     .text_xs()
                     .text_color(theme.colors.foreground)
-                    .child(
+                    .child(tr(
                         "第一次配置数据源？① 左侧选数据库类型 → ② 选驱动实现 → ③ 填连接信息（文件型用「打开文件…」/「新建文件…」）→ ④ Ctrl+T 测试 → ⑤ Ctrl+Enter 保存",
-                    )
+                    ))
                     .child(
-                        div().text_color(theme.colors.muted_foreground).child(
+                        div().text_color(theme.colors.muted_foreground).child(tr(
                             "未保存的填写会留在左侧「草稿」区（关闭对话框不丢）；已保存的连接从数据源导航栏进入编辑。",
-                        ),
+                        )),
                     ),
             )
         } else {

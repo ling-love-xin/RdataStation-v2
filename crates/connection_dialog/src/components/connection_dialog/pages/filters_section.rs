@@ -75,7 +75,7 @@ pub(crate) fn filter_rows(
             label: "数据库",
             state: match visible {
                 Some(v) => format!("已限定 {} 个库", v.len()),
-                None => "未设置（默认隐藏系统库）".to_string(),
+                None => tr("未设置（默认隐藏系统库）").to_string(),
             },
             set: visible.is_some(),
             action: FilterAction::Databases,
@@ -83,11 +83,11 @@ pub(crate) fn filter_rows(
         FilterRow {
             label: "架构",
             state: if schema_overridden {
-                "本连接已覆盖（不受环境限制）".to_string()
+                tr("本连接已覆盖（不受环境限制）").to_string()
             } else {
                 match schema_policy {
                     Some(summary) => format!("环境策略：{summary}"),
-                    None => "未设置（环境未限制 schema）".to_string(),
+                    None => tr("未设置（环境未限制 schema）").to_string(),
                 }
             },
             set: schema_overridden || schema_policy.is_some(),
@@ -101,7 +101,7 @@ pub(crate) fn filter_rows(
         },
         FilterRow {
             label: "列",
-            state: "驱动未提供列级过滤".to_string(),
+            state: tr("驱动未提供列级过滤").to_string(),
             set: false,
             action: FilterAction::None,
         },
@@ -119,7 +119,7 @@ fn mask_state(rule: &ObjectMaskRule) -> String {
     let inc = rule.include.len();
     let exc = rule.exclude.len();
     if inc == 0 && exc == 0 {
-        return "未设置".to_string();
+        return tr("未设置").to_string();
     }
     let mut s = match (inc, exc) {
         (i, 0) => format!("只显示 {i} 条"),
@@ -127,7 +127,7 @@ fn mask_state(rule: &ObjectMaskRule) -> String {
         (i, e) => format!("只显示 {i} 条 · 排除 {e} 条"),
     };
     if rule.use_regex {
-        s.push_str("（正则）");
+        s.push_str(tr("（正则）"));
     }
     s
 }
@@ -137,7 +137,7 @@ fn panel_state(rule: &ObjectMaskRule) -> String {
     if rule.is_active() {
         format!("所有连接：{}", mask_state(rule))
     } else {
-        "未设置（不影响任何连接）".to_string()
+        tr("未设置（不影响任何连接）").to_string()
     }
 }
 
@@ -190,7 +190,7 @@ pub(crate) fn filters_section_ui(p: FiltersSection<'_>) -> Div {
                     .text_ellipsis()
                     .text_xs()
                     .text_color(theme.colors.muted_foreground)
-                    .child(row.label.to_string()),
+                    .child(tr(row.label).to_string()),
             )
             .child(
                 div()
@@ -257,7 +257,7 @@ pub(crate) fn filters_section_ui(p: FiltersSection<'_>) -> Div {
         .v_flex()
         .gap(rems(GAP_SM))
         .child(list)
-        .child(hint_line(theme, WRITE_NOTE));
+        .child(hint_line(theme, tr(WRITE_NOTE)));
 
     make_section(
         "filters",

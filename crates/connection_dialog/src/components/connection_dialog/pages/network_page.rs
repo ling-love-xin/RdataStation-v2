@@ -355,7 +355,7 @@ pub(crate) fn network_page_ui<H: 'static>(
     if rows.is_empty() {
         node_body = node_body.child(hint_line(
             theme,
-            "未引用 = 直连；需要跳板 / 代理 / 多跳，先「管理网络档案」新建，再回来引用。",
+            tr("未引用 = 直连；需要跳板 / 代理 / 多跳，先「管理网络档案」新建，再回来引用。"),
         ));
     }
 
@@ -367,7 +367,7 @@ pub(crate) fn network_page_ui<H: 'static>(
             .route
             .as_ref()
             .map(|r| r.kind_label)
-            .unwrap_or("缺失");
+            .unwrap_or(tr("缺失"));
 
         let hop_summary = match (row.route.as_ref(), row.enabled) {
             (None, _) => tr("档案已不存在").to_string(),
