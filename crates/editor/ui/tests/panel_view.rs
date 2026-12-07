@@ -213,7 +213,7 @@ fn toolbar_offers_every_toolbar_command_exactly_once(cx: &mut TestAppContext) {
     cx.update(|_window, cx| {
         let model = view.read(cx).toolbar(cx);
         let ids: Vec<&str> = model.entries().map(|e| e.id.as_str()).collect();
-        // 工具栏 = 布局段（默认可见且有命令的目录项）+ 固定段（布局目录之外的工具栏命令）
+        // 工具栏 = 布局的可见段（唯一按钮来源；模式控件是控件不算格子）
         let toolbar_commands: Vec<&str> = editor_model::command::placed(Place::Toolbar)
             .map(|command| command.id.as_str())
             .collect();
@@ -239,7 +239,7 @@ fn toolbar_offers_every_toolbar_command_exactly_once(cx: &mut TestAppContext) {
         let save = model
             .entries()
             .find(|e| e.id.as_str() == "editor.save")
-            .expect("保存命令在工具栏固定段");
+            .expect("保存命令在工具栏的文件段");
         assert!(save.enabled, "脏文档的保存必须可点");
     });
 }

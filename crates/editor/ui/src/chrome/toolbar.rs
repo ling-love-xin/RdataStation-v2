@@ -265,12 +265,12 @@ pub fn item_of(id: CommandId) -> Option<ToolbarItemId> {
 
 /// 命令 → 图标（一格一图，工具栏按图标摆，文案进 tooltip）
 ///
-/// 目录 12 项与旧栈 `crates/editor/src/support/toolbar.rs::ToolbarItemId::icon`
-/// （删除前提交 `9afa711a^`）逐项同值；固定段 / 前置命令按旧栈各自按钮的图标补齐，
-/// 使工具栏形态回到「图标 + tooltip」而不是文字按钮。
+/// 原布局 12 项与旧栈 `crates/editor/src/support/toolbar.rs::ToolbarItemId::icon`
+/// （删除前提交 `9afa711a^`）逐项同值；2026-12-08 并入目录的十项（原固定段 / 原最左前置）按
+/// 旧栈各自按钮的图标补齐，使工具栏形态回到「图标 + tooltip」而不是文字按钮。
 pub fn icon_of(id: CommandId) -> IconName {
     match id.as_str() {
-        // 目录 12 项（与旧栈 ToolbarItemId::icon 同值）
+        // 原布局 12 项（与旧栈 ToolbarItemId::icon 同值）
         "editor.execute" => IconName::Play,
         "editor.execute-all" => IconName::SquareTerminal,
         "editor.execute-current" => IconName::Play,
@@ -283,7 +283,7 @@ pub fn icon_of(id: CommandId) -> IconName {
         "editor.tx-auto-commit" => IconName::ArrowUpDown,
         "editor.format" => IconName::Replace,
         "editor.history" => IconName::Timeline,
-        // 固定段 / 最左前置
+        // 2026-12-08 并入目录的十项（原「固定段」八项 + 原「最左前置」两项），图标沿用旧栈
         "editor.save" => IconName::Save,
         "editor.save-as" => IconName::SaveAll,
         "editor.open" => IconName::FolderOpen,
@@ -368,7 +368,7 @@ fn entry_of(
 }
 
 /// 命令 id → 组（唯一映射表；**命令表里每一条都必须在这里登记**，
-/// 固定段与右键菜单按它分组，布局段不看它）
+/// 右键菜单按它分组；工具栏的段序不看它——工具栏段序只看 [`ToolbarLayout`]）
 pub fn group_of(id: CommandId) -> Option<Group> {
     let group = match id.as_str() {
         "editor.save" | "editor.save-as" | "editor.open" | "editor.close" | "editor.history" => {

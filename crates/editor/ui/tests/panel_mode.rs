@@ -1,4 +1,5 @@
-// 责任: 刀 4（模式切换）的窗口级断言——模式入口在**工具栏最左固定前置**、触发器真画出来、
+// 责任: 刀 4（模式切换）的窗口级断言——模式入口在**工具栏最左**（`editor-toolbar-prefix`
+// 这个 id 沿用旧名，里面只剩模式控件 + 发丝线）、触发器真画出来、
 // 切到分析把全文包成**一个**单元外壳、切回 SQL 拆掉外壳，语言与模式两轴互不动；
 // 状态栏保持刀 3 形态（左段只有标题 / 脏点 / 只读 / 档位 / 单文档，不承载模式段）。
 //
@@ -101,11 +102,11 @@ fn the_mode_picker_is_drawn_in_the_toolbar_prefix_and_the_status_bar_stays_clean
 
     assert!(
         cx.debug_bounds("editor-toolbar-prefix").is_some(),
-        "工具栏最左固定前置区必须真画出来"
+        "工具栏最左区（模式控件所在的 prefix 容器）必须真画出来"
     );
     assert!(
         cx.debug_bounds("editor-mode-indicator").is_some(),
-        "模式下拉的触发器必须画在工具栏前置区（有按钮模型不等于有人画控件）"
+        "模式下拉的触发器必须画在工具栏最左区（有按钮模型不等于有人画控件）"
     );
 }
 
