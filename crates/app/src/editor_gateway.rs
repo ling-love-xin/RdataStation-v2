@@ -1531,6 +1531,8 @@ impl AppEditorGateway {
         // 命令出口：`run.*` 三条走执行入口，其余 Host 命令仍按 M6a-2 的落地档处理
         let entry = Rc::downgrade(&self.entry);
         let command_id = id.clone();
+        // 失败回执要按文档找回视图（命令出口只拿得到 `Entry`，视图表在网关这边）
+        let notice_views = Rc::clone(&self.views);
         let entity = cx.new(|view_cx| {
             let mut view = EditorView::new(panel, profile, body, window, view_cx)
                 .with_change_sink(move |id: &DocumentId, _window, _cx| {
@@ -1547,6 +1549,21 @@ impl AppEditorGateway {
                     let tag = command.tag;
                     let ran = entry.run_command(command, &command_id, window, cx);
                     tracing::debug!(tag, document = command_id.as_str(), ?ran, "editor: 命令出口落地");
+                    // 拒因必须让人看见：以前只落一条 trace，用户点下去毫无反应，只能判断成"功能坏了"。
+                    // 这个 sink 由视图自己的 `update` 同步进来，不能再同步 update 视图（会撞
+                    // "already being updated"）——排到本帧之后，再交给视图转成 `ExecutionFailed`。
+                    let Ran::Failed(error) = &ran else {
+                        return;
+                    };
+                    let reason = error.to_string();
+                    let views = Rc::clone(&notice_views);
+                    let id = command_id.clone();
+                    window.defer(cx, move |_window, cx| {
+                        let Some(view) = views.borrow().get(&id).cloned() else {
+                            return;
+                        };
+                        view.update(cx, |view, view_cx| view.report_failure(reason, view_cx));
+                    });
                 });
             // 模板表由宿主注入（编辑器 UI 不依赖 store）：读不到库就给空表，
             // 工具栏那一格置灰，编辑本身不受影响

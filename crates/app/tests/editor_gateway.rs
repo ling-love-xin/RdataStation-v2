@@ -2007,6 +2007,9 @@ fn binding_to_a_connection_that_is_gone_keeps_the_old_one(cx: &mut TestAppContex
         .key
         .clone();
 
+    // 工作台在文档挂载时就拿座订阅（`lifecycle.rs` 的 `signals`），这里按同样顺序先取座，
+    // 否则 `signals` 到断言时才第一次调用，前面发出的信号就没人接。
+    let seat = cx.update(|_window, cx| gateway.signals(&key, cx).expect("已开文档必须有座"));
     cx.update(|window, cx| {
         let view = gateway.view_of(&key).expect("面板已挂");
         view.update(cx, |view, view_cx| {
@@ -2014,6 +2017,18 @@ fn binding_to_a_connection_that_is_gone_keeps_the_old_one(cx: &mut TestAppContex
         });
     });
     cx.run_until_parked();
+    // 拒因要上屏：命令出口返回 `Ran::Failed` 时排一帧把原因交给视图，
+    // 视图转成 `ExecutionFailed`，工作台据此弹通知。只落 trace 等于"点了没反应"。
+    cx.update(|_window, cx| {
+        let pending = seat.read(cx).pending().to_vec();
+        assert!(
+            pending.iter().any(|signal| matches!(
+                signal,
+                EditorSignal::ExecutionFailed { reason, .. } if reason.contains("已不在当前清单")
+            )),
+            "绑不上要把原因送给界面：{pending:?}"
+        );
+    });
     cx.update(|_window, cx| {
         let view = gateway.view_of(&key).expect("面板已挂");
         assert!(
