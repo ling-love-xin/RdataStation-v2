@@ -102,16 +102,28 @@ impl RightCluster {
         self.executor.as_ref()
     }
 
-    /// 连接格现在能不能点开：要有一条**可切换**的候选
-    /// （全是置灰项，或只剩当前这一条时，点了也没有可落地的选项）
+    /// 连接格现在能不能点开
     ///
-    /// 未绑定时所有候选都是"可切换"的（没有 `bound` 行），所以只要有一条可用连接就能点开——
-    /// 这一格就是未绑定文档就地绑定的入口。
+    /// 判据只有一条：**有没有可选项**。不再要求"可用"——离线连接照样能选，选中即由宿主
+    /// 建连（`session.bind` → `ensure_connected`），这正是"文件元数据里没有连接信息"时
+    /// 从工具栏打开连接的入口。只剩当前这一条绑定、或宿主根本没推候选时，才退回纯显示。
     pub fn connection_switchable(&self) -> bool {
-        self.executor
-            .as_ref()
-            .map(|model| model.rows().iter().any(|row| row.available && !row.bound))
-            .unwrap_or(false)
+        let Some(model) = self.executor.as_ref() else {
+            return false;
+        };
+        // 0 行也要能点开：菜单里给一句"还没有连接"，比一颗点不动的灰按钮有用
+        model.rows().is_empty() || model.rows().iter().any(|row| !row.bound)
+    }
+
+    /// 连接下拉的补充说明（要显示在菜单里）
+    ///
+    /// 两件事分开说：没有候选时告诉用户去哪建，溢出时说明只摆了前几行。
+    pub fn connection_note(&self) -> Option<String> {
+        let model = self.executor.as_ref()?;
+        if model.is_empty() {
+            return Some("还没有连接：先在导航里新建一条".to_string());
+        }
+        model.note().map(str::to_string)
     }
 
     /// 带上连接候选（宿主推来；与 [`build`] 分开是为了老调用点不用多传一个空 vec）
@@ -216,11 +228,12 @@ pub fn build(
             ),
             true,
         ),
-        // 未绑定也要占位：这一格是"就地绑定"的唯一入口，藏了它用户就没法在这份文档上选连接
+        // 未绑定也要占位：这一格是"就地绑定"的唯一入口，藏了它用户就没法在这份文档上选连接。
+        // 提示点明离线连接也能选（选中即建连），否则用户看到灰字会以为要去导航里先连上。
         None => (
             Slot::new(
                 "选择连接".to_string(),
-                "未绑定执行器：点这里选一条连接".to_string(),
+                "未绑定执行器：点这里选一条连接（未连上的会先建连）".to_string(),
             ),
             false,
         ),

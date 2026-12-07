@@ -1851,6 +1851,9 @@ fn current_channel(switch: Option<&ChannelSwitch>) -> ExecChannel {
 
 /// 工具栏连接下拉的候选（宿主判定：清单来自 `ConnectionPort::list`，可用性 = 当前已连接）
 ///
+/// `connected` 只是**快照事实**（显示顺序 / 勾选态要靠它），不再是"能不能选"：
+/// 离线连接照样可点，选中即走 `session.bind` → `ConnectionPort::ensure_connected` 现场建连。
+///
 /// 行的身份是连接 id（`Candidate::for_connection` 的稳定键），显示名取用户给的名字
 /// （空名退回 id）——勾选按 id 比，所以改名不会丢勾选，也不要求文案与 `ExecTarget::label()`
 /// 逐字一致（那是执行侧的短标签，这里是给人挑的一份清单）。
@@ -1879,10 +1882,11 @@ fn executor_candidates_for(ports: Option<&DiagPorts>) -> Vec<editor_ui::chrome::
 /// 可用性只有一处口径：`editor_services::sql::channel::menu_items`；**两档分析通道能不能选**
 /// 由 `editor_ports::channels::channel_availability` 从既有事实（登记档 / 驱动能力 / 本文档绑定）
 /// 现算——不再是 `ChannelAvailabilitySet::default()` 那个「尚未接入」占位。
-/// 判成不可用的项照旧置灰并缀原因：点了假装切过去、执行时才发现没实现，比置灰更糟。
+/// 判成不可用的项照旧置灰：点了假装切过去、执行时才发现没实现，比置灰更糟。
+/// （不可用的**原因**不再进菜单：`PopupMenuItem` 没有悬停位，用户裁决也不要在行尾缀括注。）
 ///
-/// `connected` 只在"源库"这一项上有影响（写进括注提示），查的是绑定连接此刻是否已建立；
-/// 没有诊断端口（老装配）时不谎报"未连接"，按已连接算。
+/// `connected` 只是把"绑定连接此刻是否已建立"带进来——源库档永远可切（连接没起来执行时
+/// 才提示）；没有诊断端口（老装配）时不谎报"未连接"，按已连接算。
 fn channel_options_for(
     bind: &SessionBind,
     diag: Option<&DiagPorts>,
@@ -3020,6 +3024,12 @@ impl Entry {
                     "这条连接已不在当前清单里，请刷新导航后重试".to_string(),
                 ));
             };
+            // 选连接即建连：工具栏的连接下拉里离线连接**不置灰**（元数据没连接信息的文档
+            // 要靠它开连接），选中这一下就是"把它连上"的时机。已连的是空操作；
+            // 失败（未打开项目 / 凭据解不开）如实拒绝，不写一份连不上的绑定。
+            if let Err(error) = ports.connection.ensure_connected(&conn_id) {
+                return Ran::Failed(RunError::Submit(format!("连接失败：{error}")));
+            }
             let bind = match SessionBind::new(
                 Some(ExecTarget::Connection(ConnRef::new(conn_id.clone()))),
                 Presentation::Dock,

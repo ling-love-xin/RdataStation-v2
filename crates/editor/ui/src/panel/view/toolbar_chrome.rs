@@ -235,47 +235,43 @@ impl EditorView {
         // 连接格**恒在**：它是这份文档"就地换/选执行器"的唯一入口。绑定时只写连接名
         // （schema / 库已独立成格），未绑定时写「选择连接」——启动那份空白 SQL、未选连接的
         // 新建查询、直接打开的 .sql 都靠它选第一条连接。
-        let bound = cluster.connection_bound();
         let head = cell_head("editor-toolbar-connection", cluster.connection());
-        // 有可切换的候选才做下拉：未绑定时所有连接都是候选；只剩当前这一条（或全离线）时
-        // 退回纯显示，点了弹一个没有落点的菜单比不弹更糟（与通道格同一条判据）
+        // 只要**有得选**就做下拉：离线连接同样能点（选中即由宿主建连），所以不再靠 `available`
+        // 决定能不能弹菜单——"文件元数据里没有连接信息"时，这一格就是打开连接的入口。
+        // 只剩当前这一条绑定时才退回纯显示（点了没有别的落点）。
         if cluster.connection_switchable() {
             let rows = cluster
                 .executor()
                 .map(|model| model.rows().to_vec())
                 .unwrap_or_default();
+            let note = cluster.connection_note();
             let menu_entity = entity.clone();
             right = right.child(head.dropdown_menu(move |menu, _window, _cx| {
                 let mut menu = menu;
+                // 补充说明（没有连接 / 只摆了前几行）：做成不可点的一行，菜单里说清楚
+                if let Some(note) = note.as_deref() {
+                    menu = menu.item(PopupMenuItem::new(note.to_string()).disabled(true));
+                }
                 for row in rows.iter() {
-                    let item = PopupMenuItem::new(row.label.clone())
-                        .disabled(!row.available)
-                        .checked(row.bound);
-                    // 不可用项不挂点击（置灰只是外观）；没有 id 的行也不挂——
-                    // 绑定要的是连接 id，拿 label 去绑只会绑错库
+                    let item = PopupMenuItem::new(row.label.clone()).checked(row.bound);
+                    // 没有 id 的行不挂点击——绑定要的是连接 id，拿 label 去绑只会绑错库
                     let conn_id = row.id.clone();
                     let item_entity = menu_entity.clone();
-                    menu = menu.item(match (row.available, conn_id) {
-                        (true, Some(conn_id)) => item.on_click(move |_, window, cx| {
+                    menu = menu.item(match conn_id {
+                        Some(conn_id) => item.on_click(move |_, window, cx| {
                             let conn_id = conn_id.clone();
                             item_entity.update(cx, |this, this_cx| {
                                 this.request_bind(conn_id, window, this_cx);
                             });
                         }),
-                        _ => item,
+                        None => item.disabled(true),
                     });
                 }
                 menu
             }));
-        } else if bound {
-            // 已绑定但无可切换目标：纯显示（现状不变）
-            right = right.child(head.disabled(true));
         } else {
-            // 未绑定又没有可用候选：占位写「选择连接」但置灰，tooltip 说清为什么点不动
-            right = right.child(
-                head.disabled(true)
-                    .tooltip("未绑定执行器：当前没有可用连接（先到导航里连上一条）"),
-            );
+            // 无可切换目标（只剩当前这一条，或宿主没推候选）：纯显示
+            right = right.child(head.disabled(true));
         }
         // schema 格**恒在**：`public@business_db`（只有库或只有 schema 时单独显示），未绑连接
         // 时写「选择数据库」并置灰。候选取宿主导航缓存里的列表，选中后由宿主按方言下发

@@ -55,7 +55,9 @@ fn picker_reports_empty_and_unavailable_states() {
         &[cand(BackendKind::Process, "python", false), cand(BackendKind::Kernel, "k", false)],
         None,
     );
-    assert_eq!(unavailable.note(), Some("当前没有可用执行器"));
+    // 全离线也**不再**出"当前没有可用执行器"：离线连接照样能选（选中即建连，见工具栏连接格），
+    // 菜单里再说一句"没得选"会与可点的行自相矛盾
+    assert_eq!(unavailable.note(), None);
     assert_eq!(unavailable.available_count(), 0);
     assert_eq!(unavailable.first_selectable(), None);
 }

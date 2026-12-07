@@ -75,42 +75,35 @@ impl ChannelAvailabilitySet {
 /// 通道菜单里的一项
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelMenuItem {
-    /// 菜单上的文案：**只有档名**（不可选的档靠 `PopupMenuItem::disabled` 表达，
-    /// 原因不进文案——用户裁决：三档的括号说明不要摆在菜单上）
+    /// 菜单上的文案：**只有档名**（不可选的档靠 `PopupMenuItem::disabled` 表达——
+    /// 用户裁决：三档的括号说明不要摆在菜单上，`PopupMenuItem` 也没有悬停位去承载它）
     pub label: String,
     pub channel: ExecChannel,
     pub available: bool,
-    /// 不可用的原因（菜单不显示；留给状态 / 日志 / 将来的悬停提示）
-    pub reason: Option<String>,
     /// 是不是当前选中的通道（菜单里打勾）
     pub current: bool,
 }
 
-/// 生成「执行位置 ▾」的菜单项（纯函数：哪项能点、为什么不能点都在这儿定）
+/// 生成「执行位置 ▾」的菜单项（纯函数：哪项能点都在这儿定）
+///
+/// `_connected` 只是把宿主的事实带进来（源库档永远可切：连接没起来只是执行时提示，
+/// 不在这里置灰，否则用户会被锁在联邦档里回不来），菜单本身不再消费它。
 pub fn menu_items(
     current: ExecChannel,
-    connected: bool,
+    _connected: bool,
     availability: &ChannelAvailabilitySet,
 ) -> Vec<ChannelMenuItem> {
     ExecChannel::ALL
         .into_iter()
         .map(|channel| {
-            let (available, reason) = match channel {
-                ExecChannel::Source if !connected => {
-                    (true, Some("连接未建立，执行时会提示".to_string()))
-                }
-                ExecChannel::Source => (true, None),
-                other => {
-                    let gate = availability.for_channel(other);
-                    (gate.available, gate.reason)
-                }
+            let available = match channel {
+                ExecChannel::Source => true,
+                other => availability.for_channel(other).available,
             };
-            let label = channel.label().to_string();
             ChannelMenuItem {
-                label,
+                label: channel.label().to_string(),
                 channel,
                 available,
-                reason,
                 current: channel == current,
             }
         })

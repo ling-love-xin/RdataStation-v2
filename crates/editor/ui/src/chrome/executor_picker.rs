@@ -144,12 +144,11 @@ pub fn build(candidates: &[Candidate], bound_key: Option<&str>) -> PickerModel {
     ranked.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut rows: Vec<Row> = ranked.into_iter().map(|(_, _, row)| row).collect();
 
-    let note = if rows.iter().all(|row| !row.available) {
-        Some("当前没有可用执行器".to_string())
-    } else if rows.len() > MAX_ROWS {
+    let note = if rows.len() > MAX_ROWS {
         rows.truncate(MAX_ROWS);
         Some(format!("仅显示前 {MAX_ROWS} 个执行器"))
     } else {
+        // 不再给"当前没有可用执行器"：离线连接**不是**不能选，选中即建连（见工具栏连接格）
         None
     };
 

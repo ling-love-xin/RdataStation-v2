@@ -28,7 +28,7 @@ fn no_binding_hides_the_channel_but_still_offers_the_connection_slot() {
     assert_eq!(cluster.connection().text(), "选择连接");
     assert_eq!(
         cluster.connection().tooltip(),
-        "未绑定执行器：点这里选一条连接"
+        "未绑定执行器：点这里选一条连接（未连上的会先建连）"
     );
     assert_eq!(cluster.schema().text(), "选择数据库");
     assert!(
@@ -46,28 +46,61 @@ fn no_binding_hides_the_channel_but_still_offers_the_connection_slot() {
 
 #[test]
 fn an_unbound_session_can_open_the_picker_from_the_connection_slot() {
-    // 未绑定时没有"当前这一条"，所以只要有一条可用连接就点得开；选中即走 `session.bind`
+    // 未绑定时没有"当前这一条"，所以只要有一条候选就点得开——**离线也算**：
+    // 选中即走 `session.bind`，由宿主先建连（"元数据里没有连接信息"时工具栏就是入口）
     let candidates = vec![
         ExecCandidate::for_connection("conn-1", "销售库", true),
         ExecCandidate::for_connection("conn-2", "供应库", false),
     ];
     let live = toolbar_right::build(None, None, None, None, ReadOnly::NONE, Vec::new())
         .with_executor(&candidates, None);
-    assert!(live.connection_switchable(), "有一条可用就得能点开");
+    assert!(live.connection_switchable(), "有候选就得能点开");
     let model = live.executor().expect("候选已推");
     assert!(
         model.bound().is_none(),
         "未绑定时不该有任何一行被标成勾选态"
     );
-    assert_eq!(model.rows()[0].label, "销售库", "可用行排在置灰行前面");
+    assert_eq!(model.rows()[0].label, "销售库", "可用行排在离线行前面");
+    assert_eq!(live.connection_note(), None, "有候选就不出补充说明");
 
+    // 全是离线连接：照样能点开（菜单里不置灰，选中即建连）
     let dead = toolbar_right::build(None, None, None, None, ReadOnly::NONE, Vec::new())
         .with_executor(
             &[ExecCandidate::for_connection("conn-2", "供应库", false)],
             None,
         );
-    assert!(!dead.connection_switchable(), "全离线时不做下拉");
+    assert!(dead.connection_switchable(), "离线连接也要能选");
     assert_eq!(dead.connection().text(), "选择连接");
+}
+
+/// 宿主一条候选都没推：连接格仍可点开，菜单里给一句"去哪建连接"
+/// （否则未绑定文档上只剩一颗点不动的灰按钮，用户没处可去）
+#[test]
+fn an_empty_picker_still_opens_and_tells_where_to_create_a_connection() {
+    let empty = toolbar_right::build(None, None, None, None, ReadOnly::NONE, Vec::new())
+        .with_executor(&[], None);
+    assert!(empty.connection_switchable(), "0 行也要能点开");
+    assert_eq!(
+        empty.connection_note().as_deref(),
+        Some("还没有连接：先在导航里新建一条"),
+        "空态要说清去哪建，而不是让用户对着灰格发呆"
+    );
+
+    // 只剩当前这一条绑定：没有别的落点，退回纯显示（与断连无关）
+    let solo = toolbar_right::build(
+        Some(&ExecTarget::Connection(ConnRef::new("conn-1"))),
+        Some(ExecChannel::Source),
+        None,
+        None,
+        ReadOnly::NONE,
+        Vec::new(),
+    )
+    .with_executor(
+        &[ExecCandidate::for_connection("conn-1", "销售库", true)],
+        Some("conn-1"),
+    );
+    assert!(!solo.connection_switchable(), "只剩当前这一条时不做下拉");
+    assert_eq!(solo.connection_note(), None);
 }
 
 #[test]

@@ -45,7 +45,7 @@ fn local_channels_refuse_writes_with_the_channel_specific_reason() {
 }
 
 #[test]
-fn unconnected_source_stays_selectable_with_a_hint() {
+fn unconnected_source_stays_selectable_with_a_bare_label() {
     let availability = ChannelAvailabilitySet::blocked("尚未接入");
     let items = menu_items(ExecChannel::Source, false, &availability);
 
@@ -53,25 +53,15 @@ fn unconnected_source_stays_selectable_with_a_hint() {
     let source = &items[0];
     assert_eq!(source.channel, ExecChannel::Source);
     assert!(source.available, "源库档永远可切（否则用户被锁在联邦里）");
-    // 提示走 `reason`（菜单里靠置灰表达），文案只有档名——否则下拉里会拖着整句说明
+    // 菜单文案只有档名——原因不进下拉（用户裁决；`PopupMenuItem` 也没有悬停位承载）
     assert_eq!(source.label, ExecChannel::Source.label());
-    assert!(
-        source.reason.as_deref().unwrap_or_default().contains("连接未建立"),
-        "{:?}",
-        source.reason
-    );
     assert!(source.current);
     assert!(!items[1].current && !items[2].current);
 
-    // 未接入的两档：置灰且把原因放在 `reason`
+    // 未接入的两档：置灰（可用性只走 `available`）
     for item in &items[1..] {
         assert!(!item.available);
         assert_eq!(item.label, item.channel.label());
-        assert!(
-            item.reason.as_deref().unwrap_or_default().contains("尚未接入"),
-            "{:?}",
-            item.reason
-        );
     }
 }
 
