@@ -8,8 +8,14 @@
 // 可见性。文件规模由行为合同撑起（每个改动方法都配一条反向用例）。
 //
 // 组 = 分隔符界定的连续段（原 `support/toolbar` 的口径）：连续的 `Item` 段构成一个组，
-// 分隔符归前一段尾、在自定义面板里显示为「┃ 竖线分隔符」行。固定项（模式指示器、右对齐簇）
-// 不参与本模型。
+// 分隔符归前一段尾、在自定义面板里显示为「┃ 竖线分隔符」行。
+//
+// 目录口径（2026-12-08 扩到全量）：**工具栏上除了最左的模式控件，凡是一颗命令按钮都在目录里**
+// ——执行簇、静态分析、视图动作，以及此前不进自定义范围的「书签 / 函数手册（原固定前置）」与
+// 「保存 / 另存为 / 打开 / 注释 / 运行脚本 / 解释计划 / 导出结果 / 语言服务（原固定段）」。
+// 也就是说，用户在 `···` 面板里能排、能藏的就是他眼睛看到的全部命令按钮；只有模式控件
+// （`chrome::mode_picker`，是控件不是命令）和右对齐簇（通道 / 连接 / 只读锁，是会话状态显示）
+// 仍不参与本模型。
 
 /// 工具栏项的唯一业务键（ElementId 用键不用下标）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -42,10 +48,32 @@ pub enum ToolbarItemId {
     Format,
     /// 历史（文档级）
     History,
+    /// 保存（脏且可编辑时可点）
+    Save,
+    /// 另存为
+    SaveAs,
+    /// 打开文件
+    Open,
+    /// 切换注释（行 / 块按语言档案）
+    ToggleComment,
+    /// 运行脚本（整篇当作一份脚本提交）
+    RunScript,
+    /// 解释计划（本地逻辑算子图，纯解析、不碰源库）
+    Plan,
+    /// 导出结果
+    ExportResult,
+    /// 语言服务开关（外部服务那档才有）
+    ToggleLsp,
+    /// 切换书签（光标所在行；按下态 = 该行已有书签）
+    ToggleBookmark,
+    /// 函数手册
+    FunctionManual,
 }
 
 impl ToolbarItemId {
     /// 目录（渲染与断言共用一份；顺序与布局无关，布局顺序看 [`ToolbarLayout`]）
+    ///
+    /// 顺序只影响两处：`decode` 给旧布局补缺项时的追加顺序，以及「目录完整性」用例的遍历序。
     pub const ALL: &'static [Self] = &[
         Self::ExecRun,
         Self::ExecAll,
@@ -61,6 +89,16 @@ impl ToolbarItemId {
         Self::TxAutoCommit,
         Self::Format,
         Self::History,
+        Self::Save,
+        Self::SaveAs,
+        Self::Open,
+        Self::ToggleComment,
+        Self::RunScript,
+        Self::Plan,
+        Self::ExportResult,
+        Self::ToggleLsp,
+        Self::ToggleBookmark,
+        Self::FunctionManual,
     ];
 
     /// 面板里的显示名（与工具栏按钮文案一致）
@@ -80,11 +118,21 @@ impl ToolbarItemId {
             Self::TxAutoCommit => "事务",
             Self::Format => "格式化",
             Self::History => "历史",
+            Self::Save => "保存",
+            Self::SaveAs => "另存为",
+            Self::Open => "打开文件",
+            Self::ToggleComment => "切换注释",
+            Self::RunScript => "运行脚本",
+            Self::Plan => "解释计划",
+            Self::ExportResult => "导出结果",
+            Self::ToggleLsp => "语言服务",
+            Self::ToggleBookmark => "切换书签",
+            Self::FunctionManual => "函数手册",
         }
     }
 
-    /// 默认可见性：执行簇默认只显示「执行 + 全部运行」；其余（新结果集、分析组、事务开关、
-    /// 格式化、历史）常驻——密度靠自定义面板调节，不靠默认隐藏
+    /// 默认可见性：执行簇默认只显示「执行 + 全部运行」；其余常驻——密度靠自定义面板调节，
+    /// 不靠默认隐藏
     ///
     /// 事务开关（`TxAutoCommit`）显示名是「事务」而不是旧栈的「自动提交」：刀 9 落成的是
     /// **手动事务**（点一下 BEGIN、再点 COMMIT），不是 `SET autocommit` 的开关，沿用旧名会误导。
@@ -102,10 +150,20 @@ impl ToolbarItemId {
                 | Self::TxAutoCommit
                 | Self::Format
                 | Self::History
+                | Self::Save
+                | Self::SaveAs
+                | Self::Open
+                | Self::ToggleComment
+                | Self::RunScript
+                | Self::Plan
+                | Self::ExportResult
+                | Self::ToggleLsp
+                | Self::ToggleBookmark
+                | Self::FunctionManual
         )
     }
 
-    /// 是否**不可隐藏**（执行主按钮永远在）
+    /// 是否**不可隐藏**（执行主按钮永远在；其余全可藏）
     pub fn fixed_visible(self) -> bool {
         matches!(self, Self::ExecRun)
     }
@@ -127,6 +185,16 @@ impl ToolbarItemId {
             Self::TxAutoCommit => "TxAutoCommit",
             Self::Format => "Format",
             Self::History => "History",
+            Self::Save => "Save",
+            Self::SaveAs => "SaveAs",
+            Self::Open => "Open",
+            Self::ToggleComment => "ToggleComment",
+            Self::RunScript => "RunScript",
+            Self::Plan => "Plan",
+            Self::ExportResult => "ExportResult",
+            Self::ToggleLsp => "ToggleLsp",
+            Self::ToggleBookmark => "ToggleBookmark",
+            Self::FunctionManual => "FunctionManual",
         }
     }
 
@@ -188,14 +256,21 @@ impl Default for ToolbarLayout {
 }
 
 impl ToolbarLayout {
-    /// 默认布局：`[执行, 全部运行, 执行当前语句, 执行选区, 批量执行 | 新结果集] │
-    /// [执行计划, 方言转换, 模板] │ [事务, 格式化, 历史]`
+    /// 默认布局（保持本刀之前的**视觉顺序与可见性**，只是把原先不参与自定义的两簇收进布局）
     ///
-    /// 执行簇默认只显示前两个；其余三项隐藏。各组之间各有一条竖线分隔符。
+    /// `[书签, 函数手册] │ [执行, 全部运行, 执行当前语句, 执行选区, 批量执行, 新结果集] │
+    /// [执行计划, 方言转换, 模板, 血缘, 资源] │ [事务, 格式化, 历史] │ [保存, 另存为, 打开] │
+    /// [切换注释] │ [运行脚本, 解释计划] │ [导出结果] │ [语言服务]`
+    ///
+    /// 执行簇默认只显示「执行 + 全部运行 + 新结果集」，中三格隐藏；其余全部常驻。
+    /// 段数 = 9 → 分隔符 8 条（每条分隔符切出一段，面板与工具栏共用这份投影）。
     pub fn default_layout() -> Self {
         let item = |id, visible| ToolbarSlot::Item { id, visible };
         Self {
             left: vec![
+                item(ToolbarItemId::ToggleBookmark, true),
+                item(ToolbarItemId::FunctionManual, true),
+                ToolbarSlot::Separator,
                 item(ToolbarItemId::ExecRun, true),
                 item(ToolbarItemId::ExecAll, true),
                 item(ToolbarItemId::ExecCurrent, false),
@@ -212,9 +287,29 @@ impl ToolbarLayout {
                 item(ToolbarItemId::TxAutoCommit, true),
                 item(ToolbarItemId::Format, true),
                 item(ToolbarItemId::History, true),
+                ToolbarSlot::Separator,
+                item(ToolbarItemId::Save, true),
+                item(ToolbarItemId::SaveAs, true),
+                item(ToolbarItemId::Open, true),
+                ToolbarSlot::Separator,
+                item(ToolbarItemId::ToggleComment, true),
+                ToolbarSlot::Separator,
+                item(ToolbarItemId::RunScript, true),
+                item(ToolbarItemId::Plan, true),
+                ToolbarSlot::Separator,
+                item(ToolbarItemId::ExportResult, true),
+                ToolbarSlot::Separator,
+                item(ToolbarItemId::ToggleLsp, true),
             ],
             folded: Vec::new(),
         }
+    }
+
+    /// 默认布局里竖线分隔符的条数（`has_extra_separator` 的基线，随默认布局一起变）
+    pub fn default_separator_count() -> usize {
+        Self::default_layout()
+            .separator_positions()
+            .len()
     }
 
     /// 投影组列表（组 = 连续项段；分隔符归前一段尾；前导 / 连续分隔符不产生空组）
@@ -392,11 +487,7 @@ impl ToolbarLayout {
 
     /// 是否有「新增」的竖线分隔符（默认布局之外、由用户在自定义面板加的）
     pub fn has_extra_separator(&self) -> bool {
-        self.left
-            .iter()
-            .filter(|slot| matches!(slot, ToolbarSlot::Separator))
-            .count()
-            > 2
+        self.separator_positions().len() > Self::default_separator_count()
     }
 
     /// 在左区末尾加一条竖线分隔符（之后用 [`Self::move_separator`] 移到想切开的位置）
@@ -472,11 +563,14 @@ impl ToolbarLayout {
         format!("{};{}", out.join(","), heads.join(","))
     }
 
-    /// 从 [`Self::encode`] 的字符串解码；非法 / 缺项 / 重复一律回 `None`（调用方保持默认）
+    /// 从 [`Self::encode`] 的字符串解码；未知名字 / 重复项 / 空串一律回 `None`（调用方保持默认）
     ///
-    /// 校验：目录里每一项必须**恰好出现一次**（顺序任意）、折叠键只留真实组头、未知名字 /
-    /// 空串 / 重复项都视为坏数据。分隔符位置宽松（前导 / 尾部 / 连续都接受，与 [`Self::groups`]
-    /// 忽略空段的投影一致）；旧会话没这列 → 调用方传 `None`，不覆盖默认。
+    /// 校验：未知名字 / 空串 / 重复项 = 坏数据。分隔符位置宽松（前导 / 尾部 / 连续都接受，与
+    /// [`Self::groups`] 忽略空段的投影一致）；旧会话没这列 → 调用方传 `None`，不覆盖默认。
+    ///
+    /// **缺项按旧版本布局处理**（`ToolbarItemId::ALL` 扩过项之后的老编码串）：缺的那些项按目录
+    /// 顺序补在末尾、可见性取 `visible_by_default`。这样升级只让新按钮出现在尾部，用户原先排过的
+    /// 顺序 / 可见性 / 分组一条都不丢——早先"缺项即整份作废、静默退回出厂序"会把用户排布抹掉。
     pub fn decode(code: &str) -> Option<Self> {
         let (slots_part, folded_part) = match code.split_once(';') {
             Some((left, right)) => (left, Some(right)),
@@ -507,8 +601,15 @@ impl ToolbarLayout {
                 visible: !hidden,
             });
         }
-        if seen.len() != ToolbarItemId::ALL.len() {
-            return None; // 缺项：目录必须全在，布局才有意义
+        // 缺项 = 目录扩过项之后的旧编码串：按目录顺序补在末尾（分组由末尾是否已有分隔符自然决定）
+        for id in ToolbarItemId::ALL {
+            if !seen.contains(id) {
+                seen.push(*id);
+                left.push(ToolbarSlot::Item {
+                    id: *id,
+                    visible: id.visible_by_default(),
+                });
+            }
         }
 
         let mut folded: Vec<ToolbarItemId> = Vec::new();
@@ -552,7 +653,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_layout_is_exec_plus_the_rest_visible() {
+    fn default_layout_keeps_the_pre_existing_visual_order() {
         let layout = ToolbarLayout::default_layout();
         for id in ToolbarItemId::ALL.iter().copied() {
             assert_eq!(
@@ -561,9 +662,31 @@ mod tests {
                 "{id:?} 的默认可见性必须与目录声明一致"
             );
         }
-        assert_eq!(layout.groups().len(), 3, "默认三个组");
-        assert_eq!(layout.separator_positions(), vec![6, 12], "两条分隔符切开三个组");
+        // 组头即视觉顺序：原固定前置（书签 / 函数手册）在最前，随后是原三段，
+        // 再往后是原固定段的五组（文件 / 注释 / 脚本 / 导出 / 语言服务）
+        let heads: Vec<ToolbarItemId> = layout.groups().iter().map(|group| group.head).collect();
+        assert_eq!(
+            heads,
+            vec![
+                ToolbarItemId::ToggleBookmark,
+                ToolbarItemId::ExecRun,
+                ToolbarItemId::Explain,
+                ToolbarItemId::TxAutoCommit,
+                ToolbarItemId::Save,
+                ToolbarItemId::ToggleComment,
+                ToolbarItemId::RunScript,
+                ToolbarItemId::ExportResult,
+                ToolbarItemId::ToggleLsp,
+            ],
+            "默认九段 = 原固定前置 + 原布局三段 + 原固定段五组"
+        );
+        assert_eq!(
+            layout.separator_positions(),
+            vec![2, 9, 15, 19, 23, 25, 28, 30],
+            "九段之间八条分隔符"
+        );
         assert!(!layout.has_extra_separator(), "默认没有新增分隔符");
+        assert!(catalog_is_complete(&layout), "目录 24 项全部落位");
     }
 
     #[test]
@@ -590,7 +713,6 @@ mod tests {
     #[test]
     fn decode_rejects_bad_data() {
         assert_eq!(ToolbarLayout::decode(""), None, "空串");
-        assert_eq!(ToolbarLayout::decode("ExecRun"), None, "缺项");
         assert_eq!(
             ToolbarLayout::decode("ExecRun,ExecRun|"), None,
             "重复项"
@@ -599,9 +721,34 @@ mod tests {
             ToolbarLayout::decode("NotAnItem,ExecAll"), None,
             "未知名字"
         );
-        // 删掉最后一个项，制造缺项
-        let missing_one = ToolbarLayout::default_layout().encode().replace("History", "");
-        assert_eq!(ToolbarLayout::decode(&missing_one), None, "少一项就不算布局");
+    }
+
+    #[test]
+    fn decode_pads_a_layout_that_predates_the_wider_catalog() {
+        // 目录从 14 项扩到 24 项之前落的编码串：认得的项原样保留，缺的按目录顺序补在末尾
+        // 槽位用 `,` 连接、分隔符自己占一个 token（`|`），所以竖线两侧都带逗号
+        let old = concat!(
+            "ExecRun,ExecAll,~ExecCurrent,~ExecSelection,~ExecBatch,ExecNewSet,|,",
+            "Explain,Translate,Template,Lineage,Resources,|,",
+            "TxAutoCommit,Format,History",
+        );
+        let Some(decoded) = ToolbarLayout::decode(old) else {
+            panic!("旧布局（缺项）必须能解，否则升级会把用户排布抹成出厂序")
+        };
+        assert!(catalog_is_complete(&decoded), "缺项必须补齐");
+        let groups = decoded.groups();
+        assert_eq!(groups.len(), 3, "旧两条分隔符切三段，补的项落在末段之后");
+        assert_eq!(groups[0].head, ToolbarItemId::ExecRun, "用户排过的组头不动");
+        assert_eq!(
+            groups[2].items.len(),
+            3 + 10,
+            "补进来的十项跟在旧末组之后（不新开分隔符）"
+        );
+        assert!(decoded.is_visible(ToolbarItemId::Save), "补的项按默认可见性落位");
+        assert!(
+            !decoded.is_visible(ToolbarItemId::ExecCurrent),
+            "旧隐藏态原样保留（不得被默认值翻成可见）"
+        );
     }
 
     #[test]
@@ -643,10 +790,10 @@ mod tests {
             assert!(layout.move_item(ToolbarItemId::ExecBatch, MoveDir::Right));
         }
         let groups = layout.groups();
-        assert_eq!(groups.len(), 3, "分隔符数量没变，组数就不变");
-        assert_eq!(groups[0].items.len(), 5, "第一组少一项（执行批量已跨过分隔符）");
-        assert_eq!(groups[1].items.len(), 6, "中间组多一项（原五项，接过执行批量）");
-        assert!(groups[1].items.contains(&ToolbarItemId::ExecBatch), "跨组后归属中间组");
+        assert_eq!(groups.len(), 9, "分隔符数量没变，组数就不变");
+        assert_eq!(groups[1].items.len(), 5, "执行组少一项（执行批量已跨过分隔符）");
+        assert_eq!(groups[2].items.len(), 6, "分析组多一项（原五项，接过执行批量）");
+        assert!(groups[2].items.contains(&ToolbarItemId::ExecBatch), "跨组后归属分析组");
     }
 
     #[test]
@@ -654,17 +801,23 @@ mod tests {
         let mut layout = ToolbarLayout::default_layout();
         assert!(layout.move_group(ToolbarItemId::Explain, MoveDir::Left));
         let groups = layout.groups();
-        assert_eq!(groups[0].head, ToolbarItemId::Explain, "分析组换到最前");
-        assert_eq!(groups[1].head, ToolbarItemId::ExecRun, "执行组退到第二");
+        assert_eq!(groups[1].head, ToolbarItemId::Explain, "分析组换到第二位（书签组仍在最前）");
+        assert_eq!(groups[2].head, ToolbarItemId::ExecRun, "执行组退到第三");
+        // 还能再左移一次挤掉书签组；到了最前才拒绝
+        assert!(layout.move_group(ToolbarItemId::Explain, MoveDir::Left));
+        assert_eq!(layout.groups()[0].head, ToolbarItemId::Explain, "分析组换到最前");
         assert!(!layout.move_group(ToolbarItemId::Explain, MoveDir::Left), "已在最左，再左移必失败");
     }
 
     #[test]
     fn moving_off_the_edge_is_refused() {
         let mut layout = ToolbarLayout::default_layout();
-        assert!(!layout.move_item(ToolbarItemId::ExecRun, MoveDir::Left), "首项不能左移");
-        assert!(!layout.move_item(ToolbarItemId::History, MoveDir::Right), "末项不能右移");
-        assert!(layout.move_item(ToolbarItemId::ExecRun, MoveDir::Right), "中间态可以移动");
+        assert!(!layout.move_item(ToolbarItemId::ToggleBookmark, MoveDir::Left), "首项不能左移");
+        assert!(!layout.move_item(ToolbarItemId::ToggleLsp, MoveDir::Right), "末项不能右移");
+        assert!(
+            layout.move_item(ToolbarItemId::ExecRun, MoveDir::Right),
+            "中间态可以移动"
+        );
     }
 
     #[test]
@@ -687,20 +840,20 @@ mod tests {
         let mut layout = ToolbarLayout::default_layout();
         assert!(layout.move_group(ToolbarItemId::TxAutoCommit, MoveDir::Left));
         let groups = layout.groups();
-        assert_eq!(groups.len(), 3, "换位不得把两组并成一个");
-        assert_eq!(groups[1].head, ToolbarItemId::TxAutoCommit);
+        assert_eq!(groups.len(), 9, "换位不得把两组并成一个");
+        assert_eq!(groups[2].head, ToolbarItemId::TxAutoCommit);
         assert_eq!(
-            groups[1].items,
+            groups[2].items,
             vec![
                 ToolbarItemId::TxAutoCommit,
                 ToolbarItemId::Format,
                 ToolbarItemId::History
             ]
         );
-        assert!(groups[1].tail_separator, "分隔符留在原处，仍是这一组的尾");
-        assert_eq!(groups[2].head, ToolbarItemId::Explain);
+        assert!(groups[2].tail_separator, "分隔符留在原处，仍是这一组的尾");
+        assert_eq!(groups[3].head, ToolbarItemId::Explain);
         assert_eq!(
-            groups[2].items,
+            groups[3].items,
             vec![
                 ToolbarItemId::Explain,
                 ToolbarItemId::Translate,
@@ -720,16 +873,18 @@ mod tests {
             !hidden.is_visible(ToolbarItemId::ExecCurrent),
             "隐藏项随项搬到新组，仍是隐藏"
         );
-        assert_eq!(hidden.groups().len(), 3, "组数不变");
+        assert_eq!(hidden.groups().len(), 9, "组数不变");
     }
 
     #[test]
     fn separators_can_be_added_removed_and_reset() {
         let mut layout = ToolbarLayout::default_layout();
+        let default_count = ToolbarLayout::default_separator_count();
+        assert_eq!(default_count, 8, "默认九段八线");
         layout.insert_separator();
-        assert!(layout.has_extra_separator(), "新增一条后已有第三条");
+        assert!(layout.has_extra_separator(), "新增一条后比默认多一条");
         let positions = layout.separator_positions();
-        assert_eq!(positions.len(), 3);
+        assert_eq!(positions.len(), default_count + 1);
         let Some(&last) = positions.last() else {
             panic!("至少一条")
         };
@@ -748,30 +903,19 @@ mod tests {
         let Some(&index) = layout.separator_positions().last() else {
             panic!("至少一条")
         };
+        // 末线原来卡在「导出结果」与「语言服务」之间；左移一格后两项并进同一段
         assert!(layout.move_separator(index, MoveDir::Left), "分隔符可以左移");
-        // 分隔符跨过 Resources 后，Resources 从分析组落到下一组：组数不变（段数由分隔符数量决定）
-        let Some(middle) = layout.group_of(ToolbarItemId::Explain) else {
-            panic!("分析组仍以 Explain 开头")
+        let groups = layout.groups();
+        assert_eq!(groups.len(), 8, "两条单项目段并成一段");
+        let Some(last) = groups.last() else {
+            panic!("至少一段")
         };
         assert_eq!(
-            middle.items,
-            vec![
-                ToolbarItemId::Explain,
-                ToolbarItemId::Translate,
-                ToolbarItemId::Template,
-                ToolbarItemId::Lineage
-            ],
-            "Resources 已被切到下一组"
+            last.items,
+            vec![ToolbarItemId::ExportResult, ToolbarItemId::ToggleLsp],
+            "导出结果与语言服务现在同段"
         );
-        assert_eq!(layout.groups().len(), 3, "只交换位置，不增加分隔符");
-        let Some(next_group) = layout.group_of(ToolbarItemId::Resources) else {
-            panic!("Resources 在新组")
-        };
-        assert_eq!(
-            next_group.items.len(),
-            4,
-            "下一组接过 Resources 后成为四项（Resources + 事务/格式化/历史）"
-        );
+
     }
 
     #[test]

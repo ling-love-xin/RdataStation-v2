@@ -1,4 +1,4 @@
-// 责任: 编辑面板工具栏整条装配——最左固定前置（模式下拉 / 书签 / 函数手册）、可横向滚动的段区
+// 责任: 编辑面板工具栏整条装配——最左模式控件（唯一不参与自定义的按钮位）、可横向滚动的段区
 // （溢出时两端浮出箭头）、右对齐簇与 `···` 定制入口，按 `ToolbarModel` 摆成一条工具栏。
 //
 // 边界: 只摆放，不决定内容——段 / 格 / 开关态来自 `chrome::toolbar::ToolbarModel`，右簇来自
@@ -84,9 +84,9 @@ impl EditorView {
             toolbar = toolbar.child(row);
         }
 
-        // 最左固定前置（旧栈「三颗固定前置」同序）：模式下拉 → 书签 → 函数手册。
-        // 放在可滚区之外：窄窗口挤的是中间按钮区，这一簇不会被横滚推走（共识 §1.1）。
-        let mut prefix = div()
+        // 最左的模式控件（唯一不参与自定义的按钮位）：它是控件不是命令，布局里没有对应项。
+        // 放在可滚区之外：窄窗口挤的是命令按钮区，模式入口不会被横滚推走。
+        let prefix = div()
             .id("editor-toolbar-prefix")
             .test_support()
             .debug_selector(|| "editor-toolbar-prefix".into())
@@ -94,18 +94,15 @@ impl EditorView {
             .flex_shrink_0()
             .items_center()
             .gap_1()
-            .child(mode_picker::render(self.mode(), entity.clone(), cx));
-        for entry in model.prefix() {
-            prefix = prefix.child(Self::command_button(entry, entity.clone()));
-        }
-        prefix = prefix.child(
-            div()
-                .mx_1()
-                .h_full()
-                // 前置簇与段区之间的发丝分隔线：与工具栏下界同一条线的粗细（`chrome::CHROME_BORDER`）
-                .w(CHROME_BORDER)
-                .bg(theme.colors.border),
-        );
+            .child(mode_picker::render(self.mode(), entity.clone(), cx))
+            .child(
+                div()
+                    .mx_1()
+                    .h_full()
+                    // 前置簇与段区之间的发丝分隔线：与工具栏下界同一条线的粗细（`chrome::CHROME_BORDER`）
+                    .w(CHROME_BORDER)
+                    .bg(theme.colors.border),
+            );
 
         // 工具栏：左边是可横向滚动的按钮区（溢出时两端浮出箭头），右边是固定右对齐簇，
         // 最右是 `···` 定制入口。滚区独占弹性宽度：窄窗口先挤按钮区，不动右簇。

@@ -29,6 +29,8 @@ pub enum Row {
     GroupHead {
         head: ToolbarItemId,
         collapsed: bool,
+        /// 本组能不能折叠（只有可见成员里含执行族时才有 ▾ 可收；否则不摆开关）
+        foldable: bool,
         can_move_left: bool,
         can_move_right: bool,
     },
@@ -106,6 +108,7 @@ pub fn build(layout: &ToolbarLayout) -> CustomizeModel {
         rows.push(Row::GroupHead {
             head: group.head,
             collapsed: layout.is_collapsed(group.head),
+            foldable: crate::chrome::toolbar::group_foldable(group, layout),
             can_move_left: index > 0,
             can_move_right: index + 1 < groups.len(),
         });
@@ -228,12 +231,13 @@ fn row(row: &Row, entity: &Entity<EditorView>, muted: Hsla) -> AnyElement {
         Row::GroupHead {
             head,
             collapsed,
+            foldable,
             can_move_left,
             can_move_right,
         } => {
             let head = *head;
             let toggle = ToolbarOp::ToggleCollapsed { head };
-            div()
+            let mut row = div()
                 .id(SharedString::from(format!(
                     "editor-toolbar-customize-group-{head:?}"
                 )))
@@ -254,8 +258,11 @@ fn row(row: &Row, entity: &Entity<EditorView>, muted: Hsla) -> AnyElement {
                         .text_xs()
                         .text_color(muted)
                         .child(head.label()),
-                )
-                .child(
+                );
+            // 折叠开关只给"真能折出 ▾ 成员"的组：其余组折了也只剩组首一件、菜单空空，
+            // 摆一个按了没反应的开关比不摆更糟
+            if *foldable {
+                row = row.child(
                     Switch::new(SharedString::from(format!("toolbar-fold-{head:?}")))
                         .checked(*collapsed)
                         .label("折叠")
@@ -267,28 +274,29 @@ fn row(row: &Row, entity: &Entity<EditorView>, muted: Hsla) -> AnyElement {
                                 });
                             }
                         }),
-                )
-                .child(move_button(
-                    entity.clone(),
-                    format!("toolbar-group-up-{head:?}"),
-                    IconName::ChevronUp,
-                    *can_move_left,
-                    ToolbarOp::MoveGroup {
-                        head,
-                        dir: MoveDir::Left,
-                    },
-                ))
-                .child(move_button(
-                    entity.clone(),
-                    format!("toolbar-group-down-{head:?}"),
-                    IconName::ChevronDown,
-                    *can_move_right,
-                    ToolbarOp::MoveGroup {
-                        head,
-                        dir: MoveDir::Right,
-                    },
-                ))
-                .into_any_element()
+                );
+            }
+            row.child(move_button(
+                entity.clone(),
+                format!("toolbar-group-up-{head:?}"),
+                IconName::ChevronUp,
+                *can_move_left,
+                ToolbarOp::MoveGroup {
+                    head,
+                    dir: MoveDir::Left,
+                },
+            ))
+            .child(move_button(
+                entity.clone(),
+                format!("toolbar-group-down-{head:?}"),
+                IconName::ChevronDown,
+                *can_move_right,
+                ToolbarOp::MoveGroup {
+                    head,
+                    dir: MoveDir::Right,
+                },
+            ))
+            .into_any_element()
         }
         Row::Item { id, visible, fixed } => {
             let id = *id;
@@ -435,12 +443,19 @@ mod tests {
     use super::{build, Row};
 
     #[test]
-    fn default_layout_projects_three_groups_and_two_separators() {
+    fn default_layout_projects_every_catalog_item_into_rows() {
         let layout = ToolbarLayout::default_layout();
         let model = build(&layout);
-        assert_eq!(model.group_count(), 3, "默认布局三段");
-        // 3 组头 + 14 成员（目录 14 项）+ 2 分隔符
-        assert_eq!(model.rows().len(), 19);
+        assert_eq!(model.group_count(), 9, "默认布局九段");
+        // 9 组头 + 24 成员（目录 24 项，含书签 / 函数手册 / 文件 / 语言服务）+ 8 分隔符
+        assert_eq!(model.rows().len(), 9 + 24 + 8);
+        // 每一位目录项都必须在面板里有行：有行才能排、才能藏
+        let items = model
+            .rows()
+            .iter()
+            .filter(|row| matches!(row, Row::Item { .. }))
+            .count();
+        assert_eq!(items, ToolbarItemId::ALL.len(), "目录项一个不漏地进面板");
         let heads: Vec<ToolbarItemId> = model
             .rows()
             .iter()
@@ -452,9 +467,15 @@ mod tests {
         assert_eq!(
             heads,
             vec![
+                ToolbarItemId::ToggleBookmark,
                 ToolbarItemId::ExecRun,
                 ToolbarItemId::Explain,
-                ToolbarItemId::TxAutoCommit
+                ToolbarItemId::TxAutoCommit,
+                ToolbarItemId::Save,
+                ToolbarItemId::ToggleComment,
+                ToolbarItemId::RunScript,
+                ToolbarItemId::ExportResult,
+                ToolbarItemId::ToggleLsp,
             ]
         );
     }
@@ -486,24 +507,27 @@ mod tests {
         let mut layout = ToolbarLayout::default_layout();
         assert!(layout.toggle_collapsed(ToolbarItemId::ExecRun));
         let model = build(&layout);
-        let heads: Vec<(ToolbarItemId, bool, bool, bool)> = model
+        let heads: Vec<(ToolbarItemId, bool, bool, bool, bool)> = model
             .rows()
             .iter()
             .filter_map(|row| match row {
                 Row::GroupHead {
                     head,
                     collapsed,
+                    foldable,
                     can_move_left,
                     can_move_right,
-                } => Some((*head, *collapsed, *can_move_left, *can_move_right)),
+                } => Some((*head, *collapsed, *foldable, *can_move_left, *can_move_right)),
                 _ => None,
             })
             .collect();
-        assert!(heads[0].1, "首组刚折叠上");
-        assert!(!heads[0].2, "首组不能再左移");
-        assert!(heads[0].3);
-        assert!(heads[2].2);
-        assert!(!heads[2].3, "末组不能再右移");
+        assert!(heads[1].1, "执行组刚折叠上（组序第二，书签组在前）");
+        assert!(heads[1].2, "执行组能折（▾ 菜单收得出执行族）");
+        assert!(!heads[0].2, "书签组不能折（菜单里收不出成员，不摆开关）");
+        assert!(!heads[0].3, "首组不能再左移");
+        assert!(heads[0].4);
+        assert!(heads[8].3);
+        assert!(!heads[8].4, "末组不能再右移");
     }
 
     #[test]
@@ -516,10 +540,11 @@ mod tests {
             .iter()
             .filter(|row| matches!(row, Row::Separator { .. }))
             .count();
-        assert_eq!(separators, 3, "末尾新增的分隔符也要有行（否则删不掉）");
+        let expected = ToolbarLayout::default_separator_count() + 1;
+        assert_eq!(separators, expected, "末尾新增的分隔符也要有行（否则删不掉）");
         match model.rows().last() {
             Some(Row::Separator { slot, index }) => {
-                assert_eq!(*index, 2);
+                assert_eq!(*index, expected - 1);
                 assert!(layout.separator_positions().contains(slot));
             }
             other => panic!("末行应是新增的分隔符，实际 {other:?}"),
@@ -542,9 +567,15 @@ mod tests {
         assert_eq!(
             heads,
             vec![
+                ToolbarItemId::ToggleBookmark,
                 ToolbarItemId::ExecRun,
                 ToolbarItemId::TxAutoCommit,
-                ToolbarItemId::Explain
+                ToolbarItemId::Explain,
+                ToolbarItemId::Save,
+                ToolbarItemId::ToggleComment,
+                ToolbarItemId::RunScript,
+                ToolbarItemId::ExportResult,
+                ToolbarItemId::ToggleLsp,
             ],
             "整组移动后，面板行序必须与工具栏一致"
         );

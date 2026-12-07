@@ -44,21 +44,30 @@ fn toolbar_follows_the_layout_order_and_visibility() {
     let layout = ToolbarLayout::default_layout();
     let model = toolbar::build(&spec, &state(), false, false, &layout, 3);
 
-    // 第一段 = 布局的执行组：执行 / 全部运行 / 新结果集
-    // （执行当前语句、执行选区默认隐藏；批量执行目录里有、命令还没有 → 不摆）
+    // 第一段 = 书签 / 函数手册（原「最左固定前置」的两颗，已并入自定义目录）
     let first = &model.sections()[0];
-    assert_eq!(first.title, "执行");
+    assert_eq!(first.title, "切换书签");
     assert_eq!(
         first.entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+        ["editor.toggle-bookmark", "editor.function-manual"]
+    );
+    assert!(first.tail_separator, "书签组后面跟着竖线分隔符");
+
+    // 第二段 = 布局的执行组：执行 / 全部运行 / 新结果集
+    // （执行当前语句、执行选区、批量执行目录里有、默认隐藏 → 不摆）
+    let exec = &model.sections()[1];
+    assert_eq!(exec.title, "执行");
+    assert_eq!(
+        exec.entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
         ["editor.execute", "editor.execute-all", "editor.execute-new-set"]
     );
-    assert!(first.tail_separator, "默认布局的执行组后面跟着竖线分隔符");
+    assert!(exec.tail_separator, "执行组后面同样跟着竖线分隔符");
 
-    // 第二段 = 布局的分析组：执行计划（第九刀）、模板（第十一刀）、血缘与资源（刀 7）、
+    // 第三段 = 布局的分析组：执行计划（第九刀）、模板（第十一刀）、血缘与资源（刀 7）、
     // 方言转译（刀 6）都已有命令 → 五格
-    assert_eq!(model.sections()[1].title, "执行计划");
+    assert_eq!(model.sections()[2].title, "执行计划");
     assert_eq!(
-        model.sections()[1].entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+        model.sections()[2].entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
         [
             "editor.explain",
             "editor.translate",
@@ -68,51 +77,39 @@ fn toolbar_follows_the_layout_order_and_visibility() {
         ],
         "分析组里执行计划 / 模板 / 血缘 / 资源 / 方言转译都接了命令"
     );
-    assert!(model.sections()[1].tail_separator, "分析组后面同样跟着竖线分隔符");
+    assert!(model.sections()[2].tail_separator, "分析组后面同样跟着竖线分隔符");
 
-    assert_eq!(model.sections()[2].title, "事务", "第三段的组首是事务开关（刀 9 接上命令）");
+    assert_eq!(model.sections()[3].title, "事务", "第四段的组首是事务开关（刀 9 接上命令）");
     assert_eq!(
-        model.sections()[2].entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+        model.sections()[3].entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
         ["editor.tx-auto-commit", "editor.format", "editor.history"],
         "事务开关已接上命令，与格式化 / 历史同段"
     );
-    assert!(!model.sections()[2].tail_separator, "默认布局最后一组不带尾分隔符");
+    assert!(model.sections()[3].tail_separator, "事务组后面还有分隔符（后面还有四组）");
 
-    // 布局之外仍声明在工具栏上的命令进固定段（保存 / 打开 / 注释 / 脚本 / 导出 / 语言服务）；
-    // 书签与函数手册不在段里：它们在可滚区之外的最左固定前置（旧栈三颗固定前置的后两颗）
-    let fixed: Vec<&str> = model
+    // 原「固定段」的五组现在同样是布局段：顺序就是默认布局的段序
+    let tail: Vec<Vec<&str>> = model
         .sections()
         .iter()
-        .skip(3)
-        .flat_map(|section| section.entries.iter().map(|entry| entry.id.as_str()))
+        .skip(4)
+        .map(|section| section.entries.iter().map(|entry| entry.id.as_str()).collect())
         .collect();
     assert_eq!(
-        fixed,
-        [
-            "editor.save",
-            "editor.save-as",
-            "editor.open",
-            "editor.toggle-comment",
-            "editor.run-script",
-            "editor.plan",
-            "editor.export-result",
-            "editor.toggle-lsp",
+        tail,
+        vec![
+            vec!["editor.save", "editor.save-as", "editor.open"],
+            vec!["editor.toggle-comment"],
+            vec!["editor.run-script", "editor.plan"],
+            vec!["editor.export-result"],
+            vec!["editor.toggle-lsp"],
         ],
-        "固定段收布局目录外的工具栏命令，按 Group 顺序"
+        "原固定段（文件 / 注释 / 脚本 / 导出 / 语言服务）已进入自定义布局，段序取默认布局"
     );
-    assert_eq!(
-        model
-            .prefix()
-            .iter()
-            .map(|entry| entry.id.as_str())
-            .collect::<Vec<_>>(),
-        ["editor.toggle-bookmark", "editor.function-manual"],
-        "最左固定前置 = 书签 → 函数手册（模式下拉是控件，由渲染层拼在首位）"
-    );
+    assert!(!model.sections()[8].tail_separator, "默认布局最后一组不带尾分隔符");
     assert_eq!(
         model.entries().count(),
-        19,
-        "11 格布局段 + 8 格固定段；两颗固定前置不在段内"
+        21,
+        "默认可见 21 格 = 书签组 2 + 执行组 3 + 分析组 5 + 事务组 3 + 原固定段 8"
     );
 }
 
@@ -126,11 +123,11 @@ fn toolbar_folds_a_group_into_head_plus_menu() {
     );
     let model = toolbar::build(&spec, &state(), false, false, &layout, 3);
 
-    let first = &model.sections()[0];
-    assert_eq!(first.title, "执行");
-    assert_eq!(first.entries.len(), 1, "折叠后段内只剩组首一件");
-    assert_eq!(first.entries[0].id.as_str(), "editor.execute");
-    let members: Vec<&str> = first
+    let exec = &model.sections()[1];
+    assert_eq!(exec.title, "执行");
+    assert_eq!(exec.entries.len(), 1, "折叠后段内只剩组首一件");
+    assert_eq!(exec.entries[0].id.as_str(), "editor.execute");
+    let members: Vec<&str> = exec
         .folded
         .as_ref()
         .expect("折了就该有 ▾ 成员")
@@ -142,10 +139,10 @@ fn toolbar_folds_a_group_into_head_plus_menu() {
         ["editor.execute-all", "editor.execute-new-set"],
         "▾ 成员 = 组内其余可见的执行族项，顺序仍取布局"
     );
-    assert!(first.tail_separator, "折叠不改段尾分隔符");
-    // 折叠只是把两格收进菜单：段没少、固定段没动
-    assert_eq!(model.entries().count(), 17, "19 格里少了进 ▾ 的两格");
-    assert_eq!(model.all_entries().count(), 19, "在场项总数不变");
+    assert!(exec.tail_separator, "折叠不改段尾分隔符");
+    // 折叠只是把两格收进菜单：段没少、其它段没动
+    assert_eq!(model.entries().count(), 19, "21 格里少了进 ▾ 的两格");
+    assert_eq!(model.all_entries().count(), 21, "在场项总数不变");
     assert!(model.section_of(CommandId::new("editor.execute-all")).is_some());
 }
 
@@ -160,10 +157,10 @@ fn toolbar_keeps_a_group_open_when_folding_would_leave_an_empty_menu() {
     assert!(layout.toggle_collapsed(ToolbarItemId::ExecRun));
     let model = toolbar::build(&spec, &state(), false, false, &layout, 3);
 
-    let first = &model.sections()[0];
-    assert!(first.folded.is_none(), "收不出成员就不折，不给空 ▾");
+    let exec = &model.sections()[1];
+    assert!(exec.folded.is_none(), "收不出成员就不折，不给空 ▾");
     assert_eq!(
-        first.entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+        exec.entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
         ["editor.execute"]
     );
 }
@@ -180,7 +177,7 @@ fn toolbar_hidden_items_disappear_and_order_comes_from_the_layout() {
     assert!(!ids.contains(&"editor.execute-all"), "藏掉的项不摆");
     // `move_item` 把历史挪到格式化前面：工具栏顺序跟着布局走，不是跟命令表走
     assert_eq!(
-        model.sections()[2].entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+        model.sections()[3].entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
         ["editor.tx-auto-commit", "editor.history", "editor.format"],
         "段内顺序 = 布局顺序（事务开关仍在本段组首）"
     );
@@ -191,13 +188,8 @@ fn toolbar_covers_every_layout_command() {
     let spec = sql_spec(Shape::Single);
     let layout = ToolbarLayout::default_layout();
     let model = toolbar::build(&spec, &state(), false, false, &layout, 3);
-    let ids: Vec<&str> = model
-        .prefix()
-        .iter()
-        .chain(model.entries())
-        .map(|entry| entry.id.as_str())
-        .collect();
-    // 目录 12 项现在全部有命令（刀 9 收尾）：凡默认可见 / 固定的项都必须在场
+    let ids: Vec<&str> = model.entries().map(|entry| entry.id.as_str()).collect();
+    // 目录 24 项全部有命令：凡默认可见 / 固定的项都必须在场
     for item in ToolbarItemId::ALL.iter().copied() {
         match toolbar::command_of(item) {
             Some(id) if item.fixed_visible() || item.visible_by_default() => {
@@ -206,11 +198,14 @@ fn toolbar_covers_every_layout_command() {
             _ => {}
         }
     }
-    // 固定段里的每条命令也必须在场（否则等于把功能入口藏起来）
+    // 反过来的铁律：凡声明要在工具栏上出现的命令，都必须有目录项 —— 否则它排不进自定义面板，
+    // 又会退回"固定段"那套例外（本刀之前的病根）
     for command in editor_model::command::placed(editor_model::command::Place::Toolbar) {
-        if toolbar::item_of(command.id).is_none() {
-            assert!(ids.contains(&command.id.as_str()), "{} 属于固定段，不得漏", command.id);
-        }
+        assert!(
+            toolbar::item_of(command.id).is_some(),
+            "{} 声明了 Place::Toolbar，却没有目录项",
+            command.id
+        );
     }
 }
 
@@ -223,9 +218,7 @@ fn toolbar_disables_what_predicates_forbid() {
     let model = toolbar::build(&spec, &ui, false, false, &layout, 3);
     let enabled = |id: &str| {
         model
-            .prefix()
-            .iter()
-            .chain(model.entries())
+            .entries()
             .find(|entry| entry.id.as_str() == id)
             .map(|entry| entry.enabled)
     };
@@ -277,9 +270,7 @@ fn toolbar_reports_toggle_states() {
     let model = toolbar::build(&spec, &ui, true, true, &layout, 3);
     let toggled = |id: &str| {
         model
-            .prefix()
-            .iter()
-            .chain(model.entries())
+            .entries()
             .find(|entry| entry.id.as_str() == id)
             .map(|entry| entry.toggled)
     };

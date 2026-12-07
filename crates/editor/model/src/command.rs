@@ -436,7 +436,9 @@ const FUNCTION_MANUAL: CommandSpec = CommandSpec {
     title: "函数手册",
     when: editable,
     action: ActionRef::new("help.function-manual"),
-    places: PALETTE_AND_MENU,
+    // 它一直摆在工具栏上（原「最左固定前置」的第三颗）；2026-12-08 起并入布局目录，
+    // 落位声明跟着补上 `Toolbar`，否则「凡工具栏按钮都进目录」的断言说不通
+    places: TOOLBAR_AND_MENU,
 };
 
 const TOGGLE_BOOKMARK: CommandSpec = CommandSpec {
@@ -474,7 +476,7 @@ const BOOKMARK_NOTE: CommandSpec = CommandSpec {
 /// 书签管理器：列表 + 搜索 + 双击跳转 / 改说明 / 删除
 ///
 /// 只要文档有路径就能用（只读文档也能整理书签），所以 `when` 与「切换书签」同档；
-/// 进命令面板与导航菜单，不占工具栏（工具栏前置是固定两项，塞第三个会挤掉执行簇）。
+/// 进命令面板与导航菜单，不占工具栏（工具栏那一位是「切换书签」，管理器的入口在书签分组里）。
 const BOOKMARK_MANAGER: CommandSpec = CommandSpec {
     id: CommandId::new("editor.bookmark-manager"),
     title: "书签管理器",

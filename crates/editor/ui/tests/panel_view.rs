@@ -890,11 +890,9 @@ fn toolbar_bookmark_toggle_follows_the_cursor(cx: &mut TestAppContext) {
         cx.update(|_window, cx| {
             let toolbar = view.read(cx).toolbar(cx);
             toolbar
-                .prefix()
-                .iter()
-                .chain(toolbar.all_entries())
+                .all_entries()
                 .find(|entry| entry.id.as_str() == "editor.toggle-bookmark")
-                .expect("工具栏最左固定前置必须有「切换书签」")
+                .expect("工具栏必须有「切换书签」")
                 .toggled
         })
     };

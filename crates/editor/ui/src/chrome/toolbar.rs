@@ -3,19 +3,24 @@
 //
 // 边界：顺序、可见性、分组**全部来自 `model::toolbar::ToolbarLayout`**（用户在自定义面板里排过的
 // 那一份，M7-F-4 主体）；命令的文案 / 谓词 / 标签来自 `model::command::COMMANDS`，本层只做三件事——
-//   1. 把布局的 12 项目录映射成命令（刀 9 已全部接上；目录项无命令时跳过，见 [`command_of`]）；
-//   2. 布局之外还留在 `Place::Toolbar` 上的命令（保存 / 打开 / 注释 / 脚本 / 书签 / 导出 / 语言服务）
-//      收进**固定段**排在其后——它们不在自定义范围，与旧库「固定区」同口径；
-//   3. 把两个"开关型"命令（书签 / 语言服务）映射成 `toggled`。
-// 新增组 = 改 `group_of` 一处（固定段与菜单共用）；目录项新增命令 = 改 `command_of` 一处。
+//   1. 把布局的目录项映射成命令（24 项已全部接上；目录项无命令时跳过，见 [`command_of`]）；
+//   2. 把两个"开关型"命令（书签 / 语言服务）映射成 `toggled`；
+//   3. 按布局分段（段 = 分隔符界定的连续项）。
+//
+// 全量口径（2026-12-08）：**工具栏上除模式控件（`mode_picker`，是控件不是命令）与右对齐簇
+// （通道 / 连接 / 只读锁，是会话状态显示）之外，凡命令按钮都进目录、都能在 `···` 面板里排与藏**
+// ——原「最左固定前置（书签 / 函数手册）」与「固定段（保存 / 另存为 / 打开 / 注释 / 运行脚本 /
+// 解释计划 / 导出结果 / 语言服务）」已并入布局，不再有"排不进自定义"的按钮。
+// 新增组 = 改 `model::toolbar::ToolbarLayout::default_layout` 一处；目录项新增命令 = 改
+// [`command_of`] 一处。
 
-use editor_model::command::{Place, SpecView, UiState};
+use editor_model::command::{SpecView, UiState};
 use editor_model::ids::CommandId;
 use editor_model::spec::mode::Mode;
 use editor_model::toolbar::{ToolbarItemId, ToolbarLayout};
 use gpui_kit::assets::IconName;
 
-/// 固定段 / 菜单的分组（从左到右的顺序即枚举顺序）
+/// 命令分组（右键菜单 / 命令面板的节标题用；工具栏段序改由布局决定，不再按它）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Group {
     /// 保存 / 另存为 / 打开
@@ -46,22 +51,6 @@ impl Group {
     }
 }
 
-/// 固定段的组序（与菜单同序；布局段不参与这一套）
-const ORDER: &[Group] = &[
-    Group::File,
-    Group::Edit,
-    Group::Run,
-    Group::Navigate,
-    Group::Output,
-    Group::Lsp,
-];
-
-/// 最左固定前置的命令（旧栈「三颗固定前置」的后两颗；首位是模式下拉控件）
-///
-/// 它们不进布局段、不进固定段、不进自定义面板：位置固定在最左、不参与横向滚动，
-/// 与旧栈 `toolbar_render` 的固定前置同口径（共识 §1.1）。
-pub const PREFIX_COMMANDS: &[&str] = &["editor.toggle-bookmark", "editor.function-manual"];
-
 /// 工具栏里的一格
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -77,16 +66,16 @@ pub struct Entry {
     pub toggled: bool,
 }
 
-/// 工具栏的一段（= 布局里被分隔符界定的连续项，或固定分组的一段）
+/// 工具栏的一段（= 布局里被分隔符界定的连续项）
 ///
 /// 渲染侧一段一个 `ToolbarGroup`：段边界即视觉分隔，不需要再插 `Separator`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolbarSection {
-    /// 段标题（布局段取组头项的目录名；固定段取 [`Group::title`]）
+    /// 段标题（取组头项的目录名）
     pub title: &'static str,
     /// 本段要摆的按钮（已过滤：隐藏项 / 无命令的目录项都不在里面）
     pub entries: Vec<Entry>,
-    /// 本段尾部有竖线分隔符（与布局投影同源；固定段恒 `false`）
+    /// 本段尾部有竖线分隔符（与布局投影同源）
     pub tail_separator: bool,
     /// `Some(其余成员)` = 本段**已折叠**：`entries` 只剩组首一件，其余在 ▾ 菜单里
     ///
@@ -112,28 +101,38 @@ const FOLD_MENU_FAMILY: &[ToolbarItemId] = &[
     ToolbarItemId::ExecNewSet,
 ];
 
+/// 某组能不能折叠（自定义面板据此决定是否摆折叠开关，工具栏据此决定折不折）
+///
+/// 判据 = 可见项 ≥ 2（一项折叠没有意义）且 ▾ 菜单真收得出成员（只有执行族能收）。
+/// 两处共用这一份判定：否则面板摆一个按了没反应、也不给 ▾ 的开关。
+pub fn group_foldable(
+    group: &editor_model::toolbar::ToolbarGroup,
+    layout: &ToolbarLayout,
+) -> bool {
+    let visible = group.visible_items(layout);
+    visible.len() >= 2
+        && visible
+            .iter()
+            .any(|item| *item != group.head && FOLD_MENU_FAMILY.contains(item))
+}
+
+
 /// 一次渲染用的工具栏快照
 ///
-/// `prefix` 是最左固定前置（模式下拉 / 书签 / 函数手册）：与旧栈「固定前置三颗」同口径，
-/// 不参与横向滚动、不进自定义面板；`sections` 才是可滚动的布局段与固定段。
+/// `sections` 即布局的全部段（顺序 / 可见性 / 分组都来自用户排过的那一份）；模式控件由渲染层
+/// 拼在最左，不属于本模型。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolbarModel {
-    prefix: Vec<Entry>,
     sections: Vec<ToolbarSection>,
 }
 
 impl ToolbarModel {
-    /// 最左固定前置（按旧栈顺序：书签 → 函数手册；模式下拉是控件，由渲染层拼在首位）
-    pub fn prefix(&self) -> &[Entry] {
-        &self.prefix
-    }
-
     pub fn sections(&self) -> &[ToolbarSection] {
         &self.sections
     }
 
     pub fn is_empty(&self) -> bool {
-        self.prefix.is_empty() && self.sections.is_empty()
+        self.sections.is_empty()
     }
 
     /// 摆出来的按钮（顺序 = 段顺序 + 段内顺序；折叠段的 ▾ 成员不在里面，见 [`Self::all_entries`]）
@@ -162,8 +161,7 @@ impl ToolbarModel {
 
 /// 从布局 + 命令表 + 状态位算出本帧工具栏
 ///
-/// 布局段是**权威**：顺序、可见性、分组都按它；固定段只收布局目录之外、仍声明要在工具栏上
-/// 出现的命令（它们排不进自定义面板，与旧库「固定区」同口径）。
+/// 布局是**唯一权威**：顺序、可见性、分组都按它（工具栏上除模式控件外没有第二处按钮来源）。
 /// `bookmarked` = 光标所在行已有书签；`lsp_on` = 语言服务对本文档处于开启态；
 /// `template_count` = 宿主注入的模板条数（0 → 「插入模板」这一格置灰：命令谓词只看
 /// `SpecView` / `UiState`，看不见模板表）。
@@ -177,24 +175,15 @@ pub fn build(
 ) -> ToolbarModel {
     let mut sections: Vec<ToolbarSection> = Vec::new();
 
-    // 0) 最左固定前置：书签 / 函数手册不跟布局走（旧栈同口径）
-    let prefix: Vec<Entry> = PREFIX_COMMANDS
-        .iter()
-        .map(|id| entry_of(CommandId::new(id), spec, ui, bookmarked, lsp_on, template_count))
-        .collect();
-
-    // 1) 布局段：目录 12 项按用户排过的顺序与可见性摆；整段没按钮就不生成（否则多一条空分隔）
+    // 目录 24 项按用户排过的顺序与可见性摆；整段没按钮就不生成（否则多一条空分隔）
     for group in layout.groups() {
         let visible = group.visible_items(layout);
         let mut entries = Vec::new();
         for item in &visible {
             let Some(id) = command_of(*item) else {
-                // 目录项没有命令（当前 12 项全接上，这条分支留给将来新增目录项）
+                // 目录项没有命令（当前 24 项全接上，这条分支留给将来新增目录项）
                 continue;
             };
-            if PREFIX_COMMANDS.contains(&id.as_str()) {
-                continue; // 已固定在最左，布局段不再摆第二份
-            }
             entries.push(entry_of(id, spec, ui, bookmarked, lsp_on, template_count));
         }
         if entries.is_empty() {
@@ -203,7 +192,7 @@ pub fn build(
         // 折叠：可见项 ≥ 2 才折（一项折叠没有意义），且 ▾ 菜单里真收得出成员；
         // 收不出就保持展开——宁可多摆两格，也不给一个点了没内容的下拉
         let mut folded = None;
-        if visible.len() >= 2 && layout.is_collapsed(group.head) {
+        if layout.is_collapsed(group.head) && group_foldable(&group, layout) {
             let members: Vec<Entry> = visible
                 .iter()
                 .filter(|item| **item != group.head && FOLD_MENU_FAMILY.contains(item))
@@ -223,39 +212,10 @@ pub fn build(
         });
     }
 
-    // 2) 固定段：`Place::Toolbar` 里不在布局目录的命令，按 `Group` 分组成段、排在布局段之后
-    for group in ORDER {
-        let mut entries = Vec::new();
-        for command in editor_model::command::placed(Place::Toolbar) {
-            if item_of(command.id).is_some() {
-                continue; // 已在布局段里摆过
-            }
-            if PREFIX_COMMANDS.contains(&command.id.as_str()) {
-                continue; // 已固定在最左
-            }
-            let Some(entry_group) = group_of(command.id) else {
-                continue;
-            };
-            if entry_group != *group {
-                continue;
-            }
-            entries.push(entry_of(command.id, spec, ui, bookmarked, lsp_on, template_count));
-        }
-        if entries.is_empty() {
-            continue;
-        }
-        sections.push(ToolbarSection {
-            title: group.title(),
-            entries,
-            tail_separator: false,
-            folded: None, // 固定段不在自定义范围，不折叠
-        });
-    }
-
-    ToolbarModel { prefix, sections }
+    ToolbarModel { sections }
 }
 
-/// 目录项 → 命令（12 项**全部**接上）
+/// 目录项 → 命令（24 项**全部**接上）
 ///
 /// 改这里等于改「工具栏上这一格按下去发什么」：只在目录项真正有命令时才接，
 /// 宁可这一段少一格，也不摆一个点了没反应的按钮（`ui/commands.rs` 文件头禁止空壳）。
@@ -263,6 +223,8 @@ pub fn build(
 /// `editor_services::sql::scope::statements`，逐条串行提交在 `app::editor_gateway::Entry`。
 /// `TxAutoCommit` 同日接上（`editor.tx-auto-commit`）：手动事务开关，事务端口见
 /// `editor_model::contract::svc::ConnectionPort`。
+/// 2026-12-08 补上原固定前置 / 固定段的十项（书签、函数手册、保存、另存为、打开、注释、
+/// 运行脚本、解释计划、导出结果、语言服务）：它们本来就摆在工具栏上，只是以前排不进自定义面板。
 pub fn command_of(item: ToolbarItemId) -> Option<CommandId> {
     let id = match item {
         ToolbarItemId::ExecRun => CommandId::new("editor.execute"),
@@ -279,6 +241,16 @@ pub fn command_of(item: ToolbarItemId) -> Option<CommandId> {
         ToolbarItemId::Resources => CommandId::new("editor.resources"),
         ToolbarItemId::Translate => CommandId::new("editor.translate"),
         ToolbarItemId::TxAutoCommit => CommandId::new("editor.tx-auto-commit"),
+        ToolbarItemId::Save => CommandId::new("editor.save"),
+        ToolbarItemId::SaveAs => CommandId::new("editor.save-as"),
+        ToolbarItemId::Open => CommandId::new("editor.open"),
+        ToolbarItemId::ToggleComment => CommandId::new("editor.toggle-comment"),
+        ToolbarItemId::RunScript => CommandId::new("editor.run-script"),
+        ToolbarItemId::Plan => CommandId::new("editor.plan"),
+        ToolbarItemId::ExportResult => CommandId::new("editor.export-result"),
+        ToolbarItemId::ToggleLsp => CommandId::new("editor.toggle-lsp"),
+        ToolbarItemId::ToggleBookmark => CommandId::new("editor.toggle-bookmark"),
+        ToolbarItemId::FunctionManual => CommandId::new("editor.function-manual"),
     };
     Some(id)
 }
