@@ -51,11 +51,14 @@ paths::assets_dir()      // 随包只读资源（主题 / 图标）——**不**
 
 **默认值规则**：
 
-1. **debug 构建**：可执行文件位于 `<repo>/.rds/target*/debug/` 时，优先 = **该 `.rds`**（`HomeOrigin::DevRepo`）。
+1. **debug 构建**：可执行文件在 `<repo>/.rds/target*/debug/` **或** `<repo>/target*/debug/` 时，优先 = **仓库根的那个 `.rds`**（`HomeOrigin::DevRepo`）。
    `.cargo/config.toml` 的 `RDS_HOME=.rds` 只对 `cargo run` / `cargo test` 的子进程生效；
    直接双击 `.rds/target-gf/debug/rds-app.exe` 不会带这个变量，旧规则会落到 exe 同级的
    `data/` / `plugins/`，于是「装到仓库 `.rds/plugins` 的插件」在界面里看不到。
-   现在 debug 构建按 exe 路径向上找 `.rds` 祖先，与 `cargo run` 保持同一数据根。
+   现在 debug 构建按 exe 路径向上找 `.rds` 祖先；默认的 `<repo>/target/debug/` 路径里没有
+   `.rds` 这一段，所以再加一条：祖先里遇到 `target` 且它的父目录存在 `.rds` 就取那个 `.rds`。
+   否则双击 `target\debug\rds-app.exe` 会在 target 里现造一套空数据根——项目列表为空、
+   日志不落 `.rds/logs`，`data/encryption-salt` 也跟着变成新的（存量的连接密码全部解不开）。
 2. **release 构建**：`RDS_HOME` 未设时 = **可执行文件所在目录**（即软件的安装目录）。
    - 一切生成物都在这个目录下，随软件装到哪就跟到哪，**不碰 C 盘**（除非软件本身装在 C 盘，那时用 `RDS_HOME` 覆盖）
    - 启动先探测可写性：不可写（如装在 `Program Files`）→ 回退 `%LOCALAPPDATA%/RdataStation` 并在日志里明确提示

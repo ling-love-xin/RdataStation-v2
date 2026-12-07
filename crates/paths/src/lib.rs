@@ -484,12 +484,33 @@ fn dev_repo_home() -> Option<PathBuf> {
     repo_home_from_exe(&exe)
 }
 
-/// 从可执行文件路径找最近的 `.rds` 祖先（纯函数，便于单测）。
+/// 从可执行文件路径推开发仓库的数据根（纯函数，便于单测）。
+///
+/// 两种布局都认：
+/// 1. 可执行文件在 `<repo>/.rds/target/<profile>/`（`CARGO_TARGET_DIR` 指进 `.rds`）——
+///    取路径上最近的 `.rds` 祖先；
+/// 2. 可执行文件在 `<repo>/target/<profile>/`（**默认** `CARGO_TARGET_DIR`）——
+///    路径里没有叫 `.rds` 的段，但 `target` 的父目录（仓库根）里有 `.rds`。
+///
+/// 不认第 2 种时，双击 `<repo>\target\debug\rds-app.exe` 会落到
+/// [`HomeOrigin::ExecutableDir`]，即在 `target\debug` 里造一套没有任何项目的空数据根，
+/// 症状是"窗口起来了但项目列表是空的、日志也写不到 `.rds\logs`"。
 #[cfg(debug_assertions)]
 fn repo_home_from_exe(exe: &Path) -> Option<PathBuf> {
-    exe.ancestors()
-        .find(|ancestor| ancestor.file_name().is_some_and(|name| name == ".rds"))
-        .map(Path::to_path_buf)
+    for ancestor in exe.ancestors() {
+        if ancestor.file_name().is_some_and(|name| name == ".rds") {
+            return Some(ancestor.to_path_buf());
+        }
+        if ancestor.file_name().is_some_and(|name| name == "target")
+            && let Some(repo) = ancestor.parent()
+        {
+            let home = repo.join(".rds");
+            if home.is_dir() {
+                return Some(home);
+            }
+        }
+    }
+    None
 }
 
 /// 可执行文件所在目录 = 安装目录。

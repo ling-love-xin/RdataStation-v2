@@ -157,14 +157,29 @@ fn test_build_is_isolated_from_the_product_root() {
 fn dev_exe_under_dot_rds_finds_the_repo_data_root() {
     #[cfg(debug_assertions)]
     {
+        // 布局 1：`CARGO_TARGET_DIR` 指进 `.rds` —— 取路径上最近的 `.rds` 祖先
         let exe = std::path::Path::new(r"D:\repo\.rds\target-gf\debug\rds-app.exe");
         assert_eq!(
             crate::repo_home_from_exe(exe),
             Some(std::path::PathBuf::from(r"D:\repo\.rds"))
         );
-        // 普通 target/debug 不在 .rds 下，应交给安装目录规则
-        let plain = std::path::Path::new(r"D:\repo\target\debug\rds-app.exe");
-        assert_eq!(crate::repo_home_from_exe(plain), None);
+
+        // 布局 2：默认 `target/debug` —— 仓库根有 `.rds` 就认它。
+        // 不认这一条的话，双击 `<repo>\target\debug\rds-app.exe` 会在 target 里造一套空数据根。
+        let repo = temp_root("dev_target");
+        std::fs::create_dir_all(repo.join(".rds")).unwrap();
+        let plain = repo.join("target").join("debug").join("rds-app.exe");
+        assert_eq!(
+            crate::repo_home_from_exe(&plain),
+            Some(repo.join(".rds")),
+            "仓库根有 .rds 时，target 下的 exe 应回到仓库数据根"
+        );
+
+        // 仓库根没有 `.rds`（发布包被拷到别处）→ 仍交给安装目录规则。
+        // 这里用合成路径：本仓 `TEMP` 已被指到 `.rds\tmp`，`temp_root()` 造出来的目录
+        // 反而挂在 `.rds` 下面，测不出"没有任何 `.rds` 祖先"的情形。
+        let orphan = std::path::Path::new(r"C:\rds_orphan_repo\target\debug\rds-app.exe");
+        assert_eq!(crate::repo_home_from_exe(orphan), None);
     }
 }
 
