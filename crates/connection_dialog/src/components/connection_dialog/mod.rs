@@ -58,7 +58,7 @@ use engine::persistence::connection_org_store::ConnectionGroup;
 use engine::persistence::driver_store::{DataSourceType, Driver};
 use engine::persistence::env_store::Environment;
 use engine::persistence::network_store::NetworkConfig;
-use shared::i18n::tr;
+use shared::i18n::{tr, tr_fmt};
 
 use crate::commands::{DraftNext, DraftPrev, SaveConnection, TestConnection};
 use crate::host::ConnectionDialogHost;

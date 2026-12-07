@@ -178,16 +178,19 @@ pub(crate) fn connection_page_ui<H: 'static>(p: ConnectionPage<'_, H>, cx: &App)
     let info_text = if type_badge.is_none() {
         tr("未选择数据库类型 · 请在左侧选择类型后选择驱动实现").to_string()
     } else if driver_value.is_empty() {
-        format!("{type_label} · 未选择驱动实现（右侧下拉）")
+        tr_fmt("{} · 未选择驱动实现（右侧下拉）", &[&type_label])
     } else if is_file_db {
-        format!("{type_label} · {driver_value} · 文件型数据库 · 无网络与 SSL 配置")
+        tr_fmt(
+            "{} · {} · 文件型数据库 · 无网络与 SSL 配置",
+            &[&type_label, &driver_value],
+        )
     } else {
         // 支持的方法取自驱动声明（不写死 password / ssh_key）。
         let methods = derived.auth_types.clone();
         let methods_text = if methods.is_empty() {
             tr("驱动未声明认证方法").to_string()
         } else {
-            format!("支持 {} 认证", methods.join(" / "))
+            tr_fmt("支持 {} 认证", &[&methods.join(" / ")])
         };
         format!(
             "{type_label} · {driver_value} · {} · {methods_text}",
@@ -545,22 +548,24 @@ pub(crate) fn connection_page_ui<H: 'static>(p: ConnectionPage<'_, H>, cx: &App)
     // 「保存到凭证中心」始终在，引用档案时置灰（开关语义由状态端点托底）。
     let mut auth_form = dialog_form(theme).child(auth_row1);
     if is_auth_ref {
-        auth_form = auth_form.child(form_note(reuse_note(
-            theme,
-            &format!(
-                "已引用认证档案 · 认证方法 {} · 用户名/密码只读（修改档案一处全量生效）{}",
-                if auth_method_now.is_empty() {
-                    tr("（未声明）").to_string()
-                } else {
-                    auth_method_now.clone()
-                },
-                // 「被引用 N 处」：计数在 `refresh_meta` 里按 id 批量取好，这里只查表。
-                match auth_ref_count {
-                    Some(n) if n > 0 => format!(" · 被 {n} 处引用"),
-                    _ => String::new(),
-                }
-            ),
-        )));
+        // 「被引用 N 处」：计数在 `refresh_meta` 里按 id 批量取好，这里只查表。
+        // 计数句是**追加句**（0 处时不出现），所以先拼主句再按需追一句，而不是塞进主模板。
+        let mut reuse_note_text = tr_fmt(
+            "已引用认证档案 · 认证方法 {} · 用户名/密码只读（修改档案一处全量生效）",
+            &[&if auth_method_now.is_empty() {
+                tr("（未声明）").to_string()
+            } else {
+                auth_method_now.clone()
+            }],
+        );
+        if let Some(n) = auth_ref_count
+            && n > 0
+        {
+            // 分隔符留在代码里：让它成为模板的一部分，英文侧就得为一个「 · 」进词表。
+            reuse_note_text.push_str(" · ");
+            reuse_note_text.push_str(&tr_fmt("被 {} 处引用", &[&n]));
+        }
+        auth_form = auth_form.child(form_note(reuse_note(theme, &reuse_note_text)));
     } else if auth_uses_credentials {
         auth_form = auth_form
             .child(form_field(
@@ -594,9 +599,9 @@ pub(crate) fn connection_page_ui<H: 'static>(p: ConnectionPage<'_, H>, cx: &App)
                     )),
             ));
     } else {
-        let note = format!(
-            "当前认证方式「{auth_method_now}」不使用用户名 / 密码（驱动声明：{}）",
-            derived.auth_types.join(" / ")
+        let note = tr_fmt(
+            "当前认证方式「{}」不使用用户名 / 密码（驱动声明：{}）",
+            &[&auth_method_now, &derived.auth_types.join(" / ")],
         );
         auth_form = auth_form.child(form_hint(theme, note));
     }

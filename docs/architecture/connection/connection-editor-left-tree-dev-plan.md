@@ -4,7 +4,7 @@
 > 本文件只做一件事：把原型里的每一个可用控件，落到 RDS 现有 Rust/GPUI 代码的真实文件与函数上，并说清分几刀、每刀怎么验、哪里可能翻车。
 > 日期：2026-12-07（刀 8 实录补于 2026-12-08）。当前主树 `main` 干净。
 >
-> **进度**：刀 0–刀 10 全部完成并合入 `main`；刀 11（编辑态左树与七页文案 i18n，刀 10 挂账的那一项）也已完成。**仍未做**：人眼视觉核验（预览窗口只能用户侧启动）；`pages/` 之外旧面板的 i18n 与带插值 `format!` 模板的占位符机制（两者都不属本计划范围，见 §10 与刀 11 的「本刀明确没做」）。
+> **进度**：刀 0–刀 12 全部完成并合入 `main`（刀 11 = 编辑态左树与七页文案接入 i18n；刀 12 = 占位符模板 `tr_fmt` + `pages/` 词表补齐 139 键 + 静态守卫）。**仍未做**：人眼视觉核验（预览窗口只能用户侧启动）；`pages/` 之外旧面板的 i18n（`managers.rs` / `ref_picker.rs` / `config_center*.rs` / `type_tree.rs` / `staging.rs` 等）。
 
 ---
 
@@ -656,18 +656,58 @@ fn effective_connect_timeout_ms(advanced_options: Option<&str>, global_ms: u64) 
 - `pages/filters_section.rs`：`hint_line(theme, tr(WRITE_NOTE))`、`.child(tr(row.label).to_string())`，以及全部静态状态句（未设置（默认隐藏系统库）/ 本连接已覆盖 / 未设置（环境未限制 schema）/ 驱动未提供列级过滤 / 未设置 / （正则）/ 未设置（不影响任何连接））。
 - `pages/network_page.rs`：「未引用 = 直连…」hint、「缺失」chip。
 - **判定不改**：上面 (a) 的两类；`meta_page.rs` 全部（刀 7 已全 `tr`）；`filters_section.rs` 测试里的示例文案；`#[cfg(test)]` 内的断言字面量。
-- locale：`zh.json` / `en.json` 各 **+29 条**（各 1707），只追加不动既有条目，UTF-8 无 BOM、CRLF、两空格缩进。追加脚本 `read_text()` 的通用换行把正文读成了 LF，用 `.rds/tmp/fix_eol.py` 统一回 CRLF（两份各 1707 行、LF_ONLY=0），`git diff` 因此只有 31 增 2 减（2 减是末条补逗号与收尾 `}`）。
+- locale：`zh.json` / `en.json` 各 **+29 键**（1676 → 1705 键；文件行数 1707，含收尾 `}`），只追加不动既有条目，UTF-8 无 BOM、CRLF、两空格缩进。追加脚本 `read_text()` 的通用换行把正文读成了 LF，用 `.rds/tmp/fix_eol.py` 统一回 CRLF（LF_ONLY=0），`git diff` 因此只有 31 增 2 减（2 减是末条补逗号与收尾 `}`）。
 
 **(c) 补一条守卫**
 `crates/shared/src/i18n.rs` 的 `connection_dialog_labels_are_localized` 列表 +14 个 key（七节点标签 + 断链/直连/未设置 + 数据库/架构/表 \/ 视图/列/面板级/缺失）。**为什么要有这条**：`tr` 未登记时静默回退中文，英文界面里露一句中文不会报错——只有逐个钉住才会红。
 
-**本刀明确没做（如实记录）**：`pages/` 之外的旧面板（`managers.rs` 14 条、`ref_picker.rs` 32 条、`config_center.rs` 9 条、`config_center_vault.rs` 8 条、`type_tree.rs` / `project_picker.rs` / `staging.rs` 各 3 条等）仍是中文；带插值的 `format!` 模板（扫描出 175 条）仍为中文，EN 模式下会与已英文化的静态状态混排（「已限定 {} 个库」这类）。这两个都写在 §10 的口径里，属后续独立空间。
+**本刀明确没做（如实记录）**：`pages/` 之外的旧面板（`managers.rs` 14 条、`ref_picker.rs` 32 条、`config_center.rs` 9 条、`config_center_vault.rs` 8 条、`type_tree.rs` / `project_picker.rs` / `staging.rs` 各 3 条等）仍是中文；带插值的 `format!` 模板仍为中文。**这两项里前者的后一半与后者已由刀 12 收掉**（见下节）：刀 12 补齐了 `pages/` 全部 211 条字面量的译文并加了静态守卫，`pages/` 之外的面板仍未动。
 
 **提交**：`feat(connection-dialog): 编辑态左树与七页文案接入 i18n`
 
 **验证（全绿）**：`cargo check -p rds-connection-dialog --tests` 0 错 0 告警；`--lib` **181**；`dialog_window_smoke` **3**；`connection_render_matrix` **14**；`cargo test -p rds-shared --lib` **92**（含键集合对齐与上面那条新守卫）；`cargo check -p rds-workbench` / `-p rds-workbench-shell` / `-p rds-connection-dialog --examples` 均 0 错 0 告警。**仍未做**：EN 模式下的视觉核验（同刀 10，预览 exe 在 agent 会话里建不了窗口）。
 
-**合计约 14 人日**（不含真实环境回归等待时间；刀 11 在挂账里，未单列）。
+### 刀 12 · 占位符模板机制 + `pages/` 词表补齐（**已完成**，2026-12-08）
+
+刀 11 收尾时我把两件事挂账：带插值的 `format!` 没有 i18n 机制、`pages/` 之外的面板仍是中文。本刀先做前者，并顺带发现刀 11 **并没有真的把 `pages/` 翻完**。
+
+**(a) 先戳破一个假机制（本轮最值得记的一条）**
+
+`network_page.rs` 原有 10 处写成 `tr_dyn(&format!("改跳失败：{msg}"))`。这看着像翻译，**实际从不命中**：`format!` 先把变量值拼进了句子，拼好的串再当 key 去查表，表里不可能有「改跳失败：connection refused」这种带具体错误文本的键，于是英文模式下照旧显示中文。全仓 `tr(` 里带 `{}` 的先例是 0（只有 3 处无关的 `from_str("{}")`），说明这条路本来就没通过。
+
+为什么不能反过来：`format!` 的首参必须是**字面量**，把 `tr()` 的返回值当格式串用不成立。所以正确形态只能是**把模板本身当 key**。
+
+**(b) 新机制：`shared::i18n::tr_fmt`**
+
+```rust
+pub fn tr_fmt(zh: &'static str, args: &[&dyn std::fmt::Display]) -> String
+```
+
+- 占位符一律写 `{}`，按**位置**依次填；英文译文可以按自己的语序重排（`"{} 跳"` → `"{} hops"`）；
+- 只有**含自然语言词句**的句子进词表；纯分隔符拼接（`"{} · {}"`）仍用 `format!`。例外是全角标点：`"{}："` → `"{}: "` 这类也进表；
+- 参数个数与占位符不一致时**不 panic**（界面文案不该让进程崩）：`debug_assert` 在开发/测试期直接红，release 下缺的参数保留 `{}` 原文、多余参数忽略；
+- 顺带加了 `is_registered(zh) -> bool`：判断「这句在英文下会不会露中文」而**不必切换全局语言**（`LOCALE` 是进程级状态，测试并行时切换会串味）。
+
+`tr_fmt` 落地的调用点（共 23 处，全部去掉 `tr_dyn(&format!(...))`）：`pages/mod.rs` 两条副标题；`filters_section.rs` 五行摘要（含「所有连接：」前缀与「（正则）」后缀）；`general_page.rs` 环境摘要；`connection_page.rs` 信息条三句、复用说明两句、非凭据认证说明；`error_page.rs` 建连超时 hint；`network_page.rs` 摘要/停用计数/路线来源/整链与单节点测试结果/改跳失败/档案跳数共 12 处。
+
+**(c) 词表补齐（本刀的主要体量）**
+
+按源码扫 `tr("…")` / `tr_fmt("…")` 字面量与 `en.json` 比对：`pages/` 共 **211 条字面量，只有 72 条真的登记过**——剩下 **139 条**虽然包了 `tr`，`en.json` 里根本没有，英文模式会原样显示中文。刀 11 当时只钉了 20 来个抽样键，所以「刀 11 完成」这个结论**只对被我改到的那几句成立**，我把它说过头了。
+
+139 条一次补齐（逐条给英文，脚本 `.rds/tmp/add_i18n_t2.py` 里有全文；缺一条就报错退出，不允许静默漏译）。词表 **1705 → 1844 键**，两份仍键集合一致、`zh` 键=值、UTF-8 无 BOM、CRLF、两空格缩进。
+
+**(d) 两条守卫**
+
+1. `shared` 新增 `template_placeholder_counts_match_between_zh_and_en`：扫全表，**译文占位符个数必须与中文键一致**（少一个＝英文界面少一段信息，多一个＝露出没填的 `{}`），同时校验模板键在 `zh.json` 里键=值。
+2. `connection_dialog` 新增 `pages_have_no_untranslated_tr_literals`：按 `CARGO_MANIFEST_DIR` 扫 `pages/*.rs` 的 `tr(` / `tr_fmt(` 字面量，逐个过 `is_registered`；跳过 `//` 注释行，并要求字面量总数 > 150（防止扫描器自己失效后静默通过）。
+
+第 2 条的**反向验证**（这条比「跑绿了」重要）：临时从 `en.json` 删掉 `"毫秒"` 再跑，用例变红并精确报 `error_page.rs:47 「毫秒」`；按字节还原后复跑变绿。中途踩到一个坑：`Copy-Item` 还原会**保留源文件的旧 mtime**，cargo 认为 `en.json` 没变、不重编，于是测试用的是旧二进制里 `include_str!` 的旧内容——必须先刷新 mtime 再跑，否则会误判成「还原失败」。
+
+**提交**：`feat(i18n): 占位符模板 tr_fmt + 补齐 pages 全部译文与静态守卫`
+
+**验证（全绿）**：`cargo check -p rds-connection-dialog --tests` 0 错 0 告警；`--lib` **182**（181 + 新守卫）；`dialog_window_smoke` **3**；`connection_render_matrix` **14**；`cargo test -p rds-shared --lib` **95**（92 + 3 条 tr_fmt / 占位符用例）；`rds-workbench` / `rds-workbench-shell` / `--examples` 三处 check 均 0 错 0 告警。**仍未做**：EN 模式下的视觉核验（预览 exe 在 agent 会话里建不了窗口）；`pages/` 之外的面板（`managers.rs` / `ref_picker.rs` / `config_center*.rs` / `type_tree.rs` / `staging.rs` 等）仍是中文。
+
+**合计约 14 人日**（不含真实环境回归等待时间；刀 11 / 12 在挂账里，未单列）。
 
 ---
 
@@ -786,3 +826,5 @@ crates/connection_dialog/src/components/connection_dialog/
 刀 10 **不新增文件**，是净删除 + 文案纠正：删 `driver_service.rs` 三个死函数与一个枚举、`secret_integration.rs` 两个死包装、`mod.rs` 两个 `#[allow(dead_code)]` 孤儿（`conn_display_name` / `saved_result`）；改 `workbench_shell/src/ui.rs`（一处宽度常量 + 两处文档）、`pages/driver_props_page.rs`（说明句）、`pages/general_page.rs` / `connection_dialog/mod.rs`（模块头）、`helpers/tests.rs`（换一条守口径的用例）。
 
 刀 11 同样**不新增文件**：改 `pages/{mod,connection_page,driver_props_page,general_page,filters_section,network_page}.rs`（文案包 `tr`）、`crates/shared/locales/{zh,en}.json`（各 +29 键）、`crates/shared/src/i18n.rs`（守卫列表 +14 key）。
+
+刀 12 也不新增文件：`crates/shared/src/i18n.rs`（`tr_fmt` / `fill` / `is_registered` + 3 条用例）、`pages/{mod,connection_page,error_page,filters_section,general_page,network_page}.rs`（23 处调用改用 `tr_fmt`，`pages/mod.rs` 加静态守卫用例）、`connection_dialog/mod.rs`（一处 import）、`locales/{zh,en}.json`（各 +139 键）。

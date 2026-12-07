@@ -74,7 +74,7 @@ pub(crate) fn filter_rows(
         FilterRow {
             label: "数据库",
             state: match visible {
-                Some(v) => format!("已限定 {} 个库", v.len()),
+                Some(v) => tr_fmt("已限定 {} 个库", &[&v.len()]),
                 None => tr("未设置（默认隐藏系统库）").to_string(),
             },
             set: visible.is_some(),
@@ -86,7 +86,7 @@ pub(crate) fn filter_rows(
                 tr("本连接已覆盖（不受环境限制）").to_string()
             } else {
                 match schema_policy {
-                    Some(summary) => format!("环境策略：{summary}"),
+                    Some(summary) => tr_fmt("环境策略：{}", &[&summary]),
                     None => tr("未设置（环境未限制 schema）").to_string(),
                 }
             },
@@ -122,9 +122,9 @@ fn mask_state(rule: &ObjectMaskRule) -> String {
         return tr("未设置").to_string();
     }
     let mut s = match (inc, exc) {
-        (i, 0) => format!("只显示 {i} 条"),
-        (0, e) => format!("排除 {e} 条"),
-        (i, e) => format!("只显示 {i} 条 · 排除 {e} 条"),
+        (i, 0) => tr_fmt("只显示 {} 条", &[&i]),
+        (0, e) => tr_fmt("排除 {} 条", &[&e]),
+        (i, e) => tr_fmt("只显示 {} 条 · 排除 {} 条", &[&i, &e]),
     };
     if rule.use_regex {
         s.push_str(tr("（正则）"));
@@ -135,7 +135,7 @@ fn mask_state(rule: &ObjectMaskRule) -> String {
 /// 面板级档的状态：作用域与表档不同，必须写清「所有连接」。
 fn panel_state(rule: &ObjectMaskRule) -> String {
     if rule.is_active() {
-        format!("所有连接：{}", mask_state(rule))
+        tr_fmt("所有连接：{}", &[&mask_state(rule)])
     } else {
         tr("未设置（不影响任何连接）").to_string()
     }

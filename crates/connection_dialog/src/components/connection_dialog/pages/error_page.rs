@@ -49,12 +49,14 @@ pub(crate) fn error_page_ui(
         ))
         .child(form_hint(
             theme,
-            // `tr` 只收 `&'static str`（i18n 表按字面值查），带数字的句子要自己拼。
-            format!(
+            // 带数字的句子走 `tr_fmt`：模板进词表，数字按位置填（英文侧能重排语序）。
+            tr_fmt(
                 "{}（{} ms）；{}",
-                tr("留空 = 继承全局默认"),
-                global_connect_ms,
-                tr("填 0 或非数字同样按继承处理")
+                &[
+                    &tr("留空 = 继承全局默认"),
+                    &global_connect_ms,
+                    &tr("填 0 或非数字同样按继承处理"),
+                ],
             ),
         ))
         .child(form_hint(

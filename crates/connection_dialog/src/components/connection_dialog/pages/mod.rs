@@ -45,7 +45,7 @@ pub(crate) use network_page::*;
 pub(crate) use session_page::*;
 pub(crate) use validation::*;
 
-use shared::i18n::tr;
+use shared::i18n::{tr, tr_fmt};
 
 /// 编辑态左树的节点。
 ///
@@ -179,7 +179,7 @@ pub(crate) fn network_nav_subtitle(hops: usize, broken: bool) -> String {
     } else if hops == 0 {
         tr("直连").to_string()
     } else {
-        format!("{hops} 跳")
+        tr_fmt("{} 跳", &[&hops])
     }
 }
 
@@ -191,7 +191,7 @@ pub(crate) fn driver_props_nav_subtitle(rows: &[(String, String)]) -> String {
     if n == 0 {
         tr("未设置").to_string()
     } else {
-        format!("{n} 项")
+        tr_fmt("{} 项", &[&n])
     }
 }
 
@@ -234,6 +234,74 @@ pub(crate) fn legacy_tab_of(node: EditorNode) -> usize {
 mod tests {
     use super::{legacy_tab_of, nav_label, nav_nodes, node_of_legacy_tab, shell_for, DialogShell, EditorNode};
     use crate::components::connection_dialog::helpers::{normalize_tab_index, visible_tab_index};
+
+    /// 静态守卫：`pages/` 里每个 `tr("…")` / `tr_fmt("…")` 字面量都必须进词表。
+    ///
+    /// 为什么要在测试里扫源码：`tr` 未登记时**静默回退中文原文**，英文界面里露一句中文
+    /// 既不报错也不崩，只能靠人眼看。2026-12-08 实测过这个洞——`pages/` 的 211 条字面量里
+    /// 有 139 条从没进过 `en.json`，而当时的用例只钉了 20 来个抽样键。
+    ///
+    /// 用 `is_registered` 而不是切 `set_locale(En)`：全局语言是进程级状态，测试并行时切换会串味。
+    /// 跳过行首是 `//` 的注释（文档里出现的 `tr("…")` 不是调用）。
+    #[test]
+    fn pages_have_no_untranslated_tr_literals() {
+        use shared::i18n::is_registered;
+        use std::path::PathBuf;
+
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("src/components/connection_dialog/pages");
+        assert!(dir.is_dir(), "扫描目录不存在：{}", dir.display());
+
+        let mut missing: Vec<String> = Vec::new();
+        let mut total = 0usize;
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .expect("读 pages/ 目录")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().map(|e| e == "rs").unwrap_or(false))
+            .collect();
+        files.sort();
+
+        for path in files {
+            let text = std::fs::read_to_string(&path).expect("读源文件");
+            for (ix, line) in text.lines().enumerate() {
+                if line.trim_start().starts_with("//") {
+                    continue;
+                }
+                for call in ["tr(\"", "tr_fmt(\""] {
+                    let mut from = 0usize;
+                    while let Some(at) = line[from..].find(call) {
+                        let abs = from + at;
+                        let start = abs + call.len();
+                        let Some(len) = line[start..].find('"') else { break };
+                        // 前一个字符必须是边界：`push_str("…")` 里也含 `str("`，
+                        // 不判边界就会把普通分隔符当成待翻译文案。
+                        let prev = line[..abs].chars().next_back();
+                        let bounded = !matches!(prev, Some(c) if c.is_alphanumeric() || c == '_');
+                        if bounded {
+                            let key = &line[start..start + len];
+                            total += 1;
+                            if !is_registered(key) {
+                                missing.push(format!(
+                                    "{}:{} 「{}」",
+                                    path.file_name().unwrap().to_string_lossy(),
+                                    ix + 1,
+                                    key
+                                ));
+                            }
+                        }
+                        from = start + len;
+                    }
+                }
+            }
+        }
+
+        assert!(total > 150, "扫描到的字面量太少（{total}），守卫可能失效了");
+        assert!(
+            missing.is_empty(),
+            "这些文案包了 tr 但没进词表，英文模式下会原样显示中文：\n{}",
+            missing.join("\n")
+        );
+    }
 
     #[test]
     fn shell_follows_editing_state() {

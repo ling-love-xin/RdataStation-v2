@@ -167,8 +167,8 @@ pub(crate) fn env_section_ui<H: 'static>(p: &GeneralPage<'_, H>, cx: &App) -> Di
             let list = env_list.borrow();
             list.iter()
                 .find(|e| e.name == n.as_str())
-                .map(|e| format!("{} · 策略生效中", e.name))
-                .unwrap_or_else(|| format!("{n} · 策略生效中"))
+                .map(|e| tr_fmt("{} · 策略生效中", &[&e.name]))
+                .unwrap_or_else(|| tr_fmt("{} · 策略生效中", &[&n]))
         } else {
             tr("未选择环境（使用连接默认策略）").to_string()
         }

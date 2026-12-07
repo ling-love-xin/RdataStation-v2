@@ -1,6 +1,5 @@
 // 本文件在 `pages/` 下，比原先深一层：共用件从祖父模块（`connection_dialog`）取。
 use super::super::*;
-use shared::i18n::tr_dyn;
 
 /// 网络通道页（刀 3 从 `network_tab.rs` 原样迁入，逻辑零改动）：出口路径（只读）→ 网络节点
 /// （有序引用行）→ TLS（一行）。
@@ -101,7 +100,7 @@ pub(crate) fn network_page_ui<H: 'static>(
                         .text_ellipsis()
                         .text_xs()
                         .text_color(theme.colors.info)
-                        .child(format!("{}：{}", tr("认证"), hop.auth)),
+                        .child(tr_fmt("{}：{}", &[&tr("认证"), &hop.auth])),
                 )
             })
     };
@@ -113,7 +112,7 @@ pub(crate) fn network_page_ui<H: 'static>(
 
     // 摘要句：一句话说清自己在什么拓扑里（失败态优先说为什么）。
     let summary = match chain_error.as_ref() {
-        Some(e) => tr_dyn(&format!("链路断点：{}", e)).to_string(),
+        Some(e) => tr_fmt("链路断点：{}", &[&e]),
         None if chain_hops.is_empty() => tr("直连：本机 → 目标数据库").to_string(),
         None => {
             let kinds: Vec<&str> = chain_hops
@@ -124,13 +123,10 @@ pub(crate) fn network_page_ui<H: 'static>(
             if kinds.is_empty() {
                 tr("经 SSL 档案：仅加密端点，不改路由").to_string()
             } else {
-                tr_dyn(&format!(
+                tr_fmt(
                     "经 {} 个节点 {} 跳：{}",
-                    enabled_count,
-                    kinds.len(),
-                    kinds.join(" → ")
-                ))
-                .to_string()
+                    &[&enabled_count, &kinds.len(), &kinds.join(" → ")],
+                )
             }
         }
     };
@@ -160,9 +156,10 @@ pub(crate) fn network_page_ui<H: 'static>(
                 .border_color(theme.colors.border)
                 .text_xs()
                 .text_color(theme.colors.muted_foreground)
-                .child(
-                    tr_dyn(&format!("还有 {} 跳", chain_hops.len() - MAX_HOPS_IN_PATH)).to_string(),
-                ),
+                .child(tr_fmt(
+                        "还有 {} 跳",
+                        &[&(chain_hops.len() - MAX_HOPS_IN_PATH)],
+                    )),
         );
     }
     if route_broken {
@@ -216,26 +213,20 @@ pub(crate) fn network_page_ui<H: 'static>(
             div()
                 .text_xs()
                 .text_color(theme.colors.muted_foreground)
-                .child(
-                    tr_dyn(&format!(
-                        "{disabled_count} 行已停用：档案不动，只是这条连接不走它"
-                    ))
-                    .to_string(),
-                ),
+                .child(tr_fmt(
+                    "{} 行已停用：档案不动，只是这条连接不走它",
+                    &[&disabled_count],
+                )),
         );
     }
     path_body = path_body.child(
         div()
             .text_xs()
             .text_color(theme.colors.muted_foreground)
-            .child(
-                tr_dyn(&format!(
-                    "路线由 {} 条启用引用按顺序派生（共 {} 行），改引用即改路线；此处只读",
-                    enabled_count,
-                    rows.len()
-                ))
-                .to_string(),
-            ),
+            .child(tr_fmt(
+                "路线由 {} 条启用引用按顺序派生（共 {} 行），改引用即改路线；此处只读",
+                &[&enabled_count, &rows.len()],
+            )),
     );
 
     // 整链测试：把启用行按顺序串成一条隧道跑一遍 —— 验「这条连接最终能不能通」。
@@ -245,13 +236,10 @@ pub(crate) fn network_page_ui<H: 'static>(
         None => (tr("整链未测").to_string(), theme.colors.muted_foreground),
         Some(NetTestState::Running) => (tr("整链测试中…").to_string(), theme.colors.muted_foreground),
         Some(NetTestState::Ok(ms)) => (
-            tr_dyn(&format!("✔ 整链通：链路到目标端口 {} ms", ms)).to_string(),
+            tr_fmt("✔ 整链通：链路到目标端口 {} ms", &[&ms]),
             theme.colors.success,
         ),
-        Some(NetTestState::Err(e)) => (
-            tr_dyn(&format!("✘ 整链不通：{e}")).to_string(),
-            theme.colors.danger,
-        ),
+        Some(NetTestState::Err(e)) => (tr_fmt("✘ 整链不通：{}", &[&e]), theme.colors.danger),
     };
     let chain_running = matches!(chain_test, Some(NetTestState::Running));
     path_body = path_body
@@ -377,7 +365,7 @@ pub(crate) fn network_page_ui<H: 'static>(
             (Some(r), true) if r.hops.len() == 1 => format!("{} · {}", r.hops[0].kind, r.hops[0].target),
             (Some(r), true) => {
                 let kinds: Vec<&str> = r.hops.iter().map(|h| h.kind).collect();
-                format!("{} 跳 · {}", r.hops.len(), kinds.join(" → "))
+                tr_fmt("{} 跳 · {}", &[&r.hops.len(), &kinds.join(" → ")])
             }
         };
 
@@ -680,13 +668,12 @@ pub(crate) fn network_page_ui<H: 'static>(
                     theme.colors.muted_foreground,
                 ),
                 Some(NetTestState::Ok(ms)) => (
-                    tr_dyn(&format!("✔ 本节点通（含其前启用行）：{ms} ms")).to_string(),
+                    tr_fmt("✔ 本节点通（含其前启用行）：{} ms", &[&ms]),
                     theme.colors.success,
                 ),
-                Some(NetTestState::Err(e)) => (
-                    tr_dyn(&format!("✘ 本节点不通：{e}")).to_string(),
-                    theme.colors.danger,
-                ),
+                Some(NetTestState::Err(e)) => {
+                    (tr_fmt("✘ 本节点不通：{}", &[&e]), theme.colors.danger)
+                }
             };
             let node_running = matches!(node_test, Some(NetTestState::Running));
             body = body
@@ -754,7 +741,7 @@ pub(crate) fn network_page_ui<H: 'static>(
                             .pl(rems(3.5))
                             .text_xs()
                             .text_color(theme.colors.danger)
-                            .child(tr_dyn(&format!("改跳失败：{msg}")).to_string()),
+                            .child(tr_fmt("改跳失败：{}", &[&msg])),
                     );
                 }
         }

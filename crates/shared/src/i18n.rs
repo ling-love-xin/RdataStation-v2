@@ -130,6 +130,65 @@ pub fn tr_dyn(zh: &str) -> &str {
     zh
 }
 
+/// 词表里是否登记了这条中文原文（**与当前语言无关**）。
+///
+/// 用途：需要判断「这句文案在英文模式下会不会露中文」而不想切换全局语言的场合——
+/// 例如按源码扫描做「包了 `tr` 却没进词表」的静态守卫（见
+/// `connection_dialog::pages::tests::pages_have_no_untranslated_tr_literals`）。
+pub fn is_registered(zh: &str) -> bool {
+    EN.contains_key(zh)
+}
+
+/// 同 [`tr`]，但支持**带插值的句子**：`tr_fmt("已限定 {} 个库", &[&n])`。
+///
+/// 为什么必须有这个函数：`format!` 之后再翻译是**做不到**的——拼好的句子里带着变量值，
+/// 拿它当 key 永远查不到表（旧写法 `tr_dyn(&format!("改跳失败：{msg}"))` 就是这种：
+/// 看着像翻译，实际从不命中，英文界面里照旧露中文）。而 `format!` 的首参必须是字面量，
+/// 也没法把 `tr()` 的返回值当格式串用。所以把**模板本身**当 key：中文模板进 `zh.json`
+/// 与 `en.json`，`en.json` 的值可以按英文语序**重排占位符**（`"{} 跳"` → `"{} hops"`）。
+///
+/// 约定：
+/// - 占位符一律写 `{}`（不用 `{0}` / `{name}`，也不带格式说明）；
+/// - 只有**含自然语言词句**的句子才进词表；纯分隔符拼接（`"{} · {}"` 这类）仍用 `format!`。
+///   例外是全角标点：中英标点不同（`"{}："` → `"{}: "`），这类也进词表。
+/// - 占位符个数与 `args` 必须一致：测试 `template_placeholder_counts_match_between_zh_and_en`
+///   守译文，`tr_fmt` 内部用 `debug_assert` 守调用点；release 下不 panic（界面文案不该让进程崩），
+///   缺的参数保留 `{}` 原文、多出的参数忽略。
+pub fn tr_fmt(zh: &'static str, args: &[&dyn std::fmt::Display]) -> String {
+    fill(tr(zh), args)
+}
+
+/// 把 `args` 按顺序填进模板的 `{}` 槽位（[`tr_fmt`] 的实现；模板已按当前语言选好）。
+fn fill(template: &str, args: &[&dyn std::fmt::Display]) -> String {
+    use std::fmt::Write as _;
+
+    let slots = template.matches("{}").count();
+    debug_assert_eq!(
+        slots,
+        args.len(),
+        "「{template}」有 {slots} 个占位符，却传了 {} 个参数",
+        args.len()
+    );
+
+    let mut out = String::with_capacity(template.len() + 16);
+    let mut rest = template;
+    let mut next = 0usize;
+    while let Some(at) = rest.find("{}") {
+        out.push_str(&rest[..at]);
+        match args.get(next) {
+            Some(arg) => {
+                let _ = write!(out, "{arg}");
+                next += 1;
+            }
+            // 参数不够：保留占位符原文，宁可露出 `{}` 也不要吞掉后面整句。
+            None => out.push_str("{}"),
+        }
+        rest = &rest[at + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,5 +325,55 @@ mod tests {
         assert_eq!(tr_dyn(&String::from("未登记词")), "未登记词");
         set_locale(Locale::Zh);
         assert_eq!(tr_dyn(&owned), "数据源");
+    }
+
+    /// 占位符模板：中文按原样填，英文用译文模板填；未登记模板回退中文模板（不丢参数）。
+    #[test]
+    fn tr_fmt_fills_slots_in_both_locales() {
+        let _guard = LOCALE_TEST_LOCK.lock().unwrap();
+        set_locale(Locale::Zh);
+        assert_eq!(tr_fmt("已限定 {} 个库", &[&2]), "已限定 2 个库");
+        assert_eq!(tr_fmt("未登记的模板 {} 与 {}", &[&1, &"a"]), "未登记的模板 1 与 a");
+
+        set_locale(Locale::En);
+        assert_eq!(tr_fmt("已限定 {} 个库", &[&2]), "Restricted to 2 database(s)");
+        // 未登记：回退中文模板，但参数照样填进去（不是原样吐出 `{}`）。
+        assert_eq!(tr_fmt("未登记的模板 {} 与 {}", &[&1, &"a"]), "未登记的模板 1 与 a");
+        set_locale(Locale::Zh);
+    }
+
+    /// 两个参数按**位置**对应，不按字面值猜：同值两参必须各占一个槽位。
+    #[test]
+    fn tr_fmt_substitutes_by_position_not_by_value() {
+        let _guard = LOCALE_TEST_LOCK.lock().unwrap();
+        set_locale(Locale::Zh);
+        assert_eq!(
+            tr_fmt("{} 与 {}", &[&"同一句", &"同一句"]),
+            "同一句 与 同一句"
+        );
+    }
+
+    /// 译文的占位符个数必须与中文模板一致：少一个就是英文界面里少一段信息，
+    /// 多一个就是露出一个没被填的 `{}`。这条用例把整张表扫一遍。
+    #[test]
+    fn template_placeholder_counts_match_between_zh_and_en() {
+        let zh = &*ZH;
+        let en = &*EN;
+        let mut bad = Vec::new();
+        for (key, translated) in en.iter() {
+            if !key.contains("{}") && !translated.contains("{}") {
+                continue;
+            }
+            let want = key.matches("{}").count();
+            let got = translated.matches("{}").count();
+            if want != got {
+                bad.push(format!("{key} → {translated}（zh {want} 个 / en {got} 个）"));
+            }
+            // 源语言基线：模板键在 zh 里必须键值相同（键就是中文原文）。
+            if zh.get(key).map(|v| v != key).unwrap_or(true) {
+                bad.push(format!("{key} 在 zh.json 里不是「键=值」"));
+            }
+        }
+        assert!(bad.is_empty(), "占位符不一致：\n{}", bad.join("\n"));
     }
 }
