@@ -211,11 +211,6 @@ fn resolve_target(
     }
 }
 
-/// 会话级 Secret 注册（默认目标：全局分析库 + `{system}/secrets`）。
-pub fn ensure_secret_registered(conn_id: &str, db_type: &str, url: &str) {
-    ensure_secret_registered_at(None, conn_id, db_type, url);
-}
-
 /// 该驱动类型是否有对应的 DuckDB 扩展（本地加速 / 联邦扫描可用）。
 ///
 /// 门控依据（用户规则 2026-10-03）：Secret 注册**只按是否有对应扩展**放行——
@@ -301,14 +296,13 @@ pub fn ensure_secret_registered_at(
     }
 }
 
-/// 删除连接时注销 Secret；返回是否确实移除了已有 Secret（默认目标：全局分析库）。
-pub fn remove_connection_secret(conn_id: &str) -> bool {
-    remove_connection_secret_at(None, conn_id)
-}
-
 /// 删除连接时注销 Secret（可指定目标库；`None` = 全局分析库）。
 ///
 /// 未注册过（未开启联邦加速）返回 false，不视为失败。
+///
+/// 收尾（2026-12-08）：早期还有一个不带 `target` 的同义包装 `remove_connection_secret`，
+/// 全仓无调用方（删除路径一律走本函数并显式传作用域目标），已删——两个入口只会在
+/// "该删哪个库的 Secret"上产生分歧。
 pub fn remove_connection_secret_at(target: Option<&std::path::Path>, conn_id: &str) -> bool {
     let Some((db, dir)) = resolve_target(target) else {
         return false;

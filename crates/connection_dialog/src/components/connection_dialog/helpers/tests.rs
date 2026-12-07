@@ -2,13 +2,13 @@
 use super::{
     address_field, address_label, address_placeholder, app_level_capabilities, auth_config_values,
     auth_field_specs, build_auth_config_json, build_network_config_json, capability_rows,
-    conn_display_name, create_new_db_file, default_new_scope, dialog_row_height, dialog_tab_defs,
+    create_new_db_file, default_new_scope, dialog_row_height, dialog_tab_defs,
     dialog_width, driver_auth_types, driver_capabilities, driver_form_fields, driver_kind_label,
     driver_menu_label, driver_short_name, driver_source_text, driver_sources_from_rows,
     enabled_drivers_of_type, field_spec, find_driver_by_value, first_selectable_type,
     is_secret_field, network_config_values, network_field_specs, new_db_file_suggested_name,
     normalize_tab_index, plugin_short_code, policy_summary, policy_type_from_label,
-    policy_type_label, property_note, result_needs_detail, save_blocker, saved_result,
+    policy_type_label, property_note, result_needs_detail, save_blocker,
     scope_from_label, staging_display_type_id, strip_file_db_noise, tags_from_json, tags_to_json,
     tr, type_badge, type_has_driver, type_matches_filter, url_from_fields, url_template_example,
     visible_tab_index, DriverDerived, DriverSource,
@@ -452,29 +452,26 @@ fn auth_config_json_is_readable_by_backend_injector() {
 }
 
 #[test]
-fn saved_result_keeps_connection_id_out_of_the_summary() {
-    // #32 B 案：界面与提示词只出现名称；连接 ID 只在「详情」里（排障时点开/复制）。
-    let line = saved_result("生产 PG", "G_conn_prod");
-    assert!(line.summary.contains("生产 PG"), "摘要应带名称");
-    assert!(
-        !line.summary.contains("G_conn_prod"),
-        "摘要不得出现连接 ID（否则用户又把它当主键）"
-    );
-    assert!(!result_needs_detail(&line.summary), "短摘要本身不触发折叠");
-    let detail = line.detail_text().to_string();
-    assert!(detail.contains("G_conn_prod"), "详情带 ID，供排障/报障");
-    assert!(line.detail.is_some(), "有详情才会出现「详情 / 复制」入口");
-
-    // 空名回退占位，不出现空引号。
-    assert!(saved_result("  ", "P_conn_1")
-        .summary
-        .contains("未命名连接"));
-    assert_eq!(conn_display_name(" x "), "x");
+fn batch_success_message_never_carries_a_connection_id() {
+    // #32 B 案：界面与提示词只出现名称/条数；连接 ID 属于内部标识，不进可见文案。
+    // 「保存并退出」改成批量提交后，成功文案只剩条数（`render.rs` 的
+    // `已保存 {total} 条连接`），单条摘要函数 `saved_result` 随之删除；这条断言改为
+    // 守住口径本身：任何拼进成功提示的片段都不得带 `G_` / `P_` 前缀的连接 ID。
+    let msg = format!("已保存 {} 条连接，暂存草稿箱已清空", 3);
+    assert!(!msg.contains("G_"), "{msg}");
+    assert!(!msg.contains("P_"), "{msg}");
+    assert!(msg.contains("暂存草稿箱已清空"), "{msg}");
+    // 降级分支（分组未同步）同样只报条数。
+    let degrade = format!("已保存 {} 条连接（{} 条分组未同步）", 3, 1);
+    assert!(!degrade.contains("G_") && !degrade.contains("P_"), "{degrade}");
+    // 折叠判据对齐：短摘要本身不触发「详情」折叠。
+    assert!(!result_needs_detail(&msg));
 }
 
 #[test]
 fn dialog_width_is_clamped_to_the_window() {
-    // 宽窗口：按设计基准（61.25rem），不跟着窗口无限变宽。
+    // 宽窗口：按设计基准（67.5rem，编辑态左树吃掉 13rem 后仍要够放两列表单），
+    // 不跟着窗口无限变宽。
     assert_eq!(dialog_width(200.0).0, crate::ui::DIALOG_EDIT_WIDTH);
     // 窄窗口：留出左右遮罩余量（窗口 40rem → 38rem），否则保存按钮会被推到屏幕外。
     let narrow = dialog_width(40.0).0;

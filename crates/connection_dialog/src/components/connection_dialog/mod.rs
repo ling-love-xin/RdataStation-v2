@@ -1,17 +1,20 @@
-//! 数据源连接对话框（Phase B：完整 Tab + 管理引用覆盖层）。
+//! 数据源连接对话框（双壳：新建态页签 / 编辑态左树；管理引用覆盖层）。
 //!
-//! 基于 gpui-kit 组件（当前 vendor **0.10.x**；API 一律以 `vendor/gpui-base`、
+//! 基于 gpui-kit 组件（当前 vendor **0.12.x**；API 一律以 `vendor/gpui-base`、
 //! `vendor/gpui-component` 本地源码为准，查证路径见 `.agents/skills/gpui-kit-dev/SKILL.md`）：
 //! - 模态层：`window.open_dialog`（WorkbenchView 挂载 `Root::render_dialog_layer`）；管理器用嵌套 Dialog；
 //! - 驱动/认证引用/网络引用/环境：`Select`（SearchableVec）；表单：`Form + Field + Input`；
 //! - Tab 条与开关：`component::tab::TabBar`（`underline()` / `segmented()`）与
 //!   `component::switch::Switch`（决策 #84 已完成自绘迁移，不再手写。）
 //!
-//! 现状范围（Phase B 起，2026-12-03 校准）：
-//! - 网络 Tab：**只读**——展示当前连接路径（直连 / 引用「网络档案」）+ TLS 提示；协议链的添加 /
-//!   启用 / 排序 / 删除在配置中心「网络」域，Tab 内只给「编辑档案」入口（架构 §14 #25 / #42）；
-//! - 高级 Tab：驱动属性（key-value 动态增删，标注「后端未接」）+ 环境选择 + 安全策略覆盖
-//!   （"已覆盖"标记）+ 能力矩阵（只读，页尾）；能力矩阵与驱动属性已并入本页，不再有独立 Tab；
+//! 现状范围（2026-12-08 校准，与 `pages::DialogShell` 同口径）：
+//! - **新建态**：页签壳（常规 / 网络 / 高级），左栏是类型树 + 暂存列表；
+//! - **编辑态**：左树壳，七行——连接设置（+ 网络通道 / 驱动属性 / 会话初始化）/ 常规 / 元数据 /
+//!   错误和超时。两套壳共用同一批页面函数（不允许按 `editing` 分叉出两份表单）；
+//! - 网络通道页：**只读展示**当前连接路径（直连 / 有序引用链）+ TLS 提示；协议链的增删改排序在
+//!   配置中心「网络」域，页内只给「编辑档案」入口（架构 §14 #25 / #42）；
+//! - 驱动属性页：key-value 覆盖表，键值随连接保存并注入驱动配置（见 `pages::driver_props_page` 的说明）；
+//! - 常规页：环境与策略（含"已覆盖"标记）+ 过滤器 + 能力矩阵（只读）；
 //! - 三管理器覆盖层：认证/网络/环境 CRUD（AES 密文落库）+ 引用联动（选中引用→字段只读→落库引用 ID）。
 
 use std::cell::{Cell, RefCell};
@@ -253,44 +256,9 @@ pub(crate) fn set_result(
     *result.borrow_mut() = Some(ResultLine::new(level, summary));
 }
 
-/// 连接显示名（空名回退占位，避免提示里出现空引号）。
 /// 该字段键是否为凭据（掩码输入 + 眼睛按钮；见 [`SECRET_FIELD_KEYS`]）。
 pub(crate) fn is_secret_field(key: &str) -> bool {
     SECRET_FIELD_KEYS.contains(&key)
-}
-
-/// 连接显示名（空名回退占位）。
-///
-/// `#[allow(dead_code)]`：批量提交（保存并退出）改为统一提示后，生产路径不再单独构造
-/// 单条成功结果行；本函数与 [`saved_result`] 保留——`helpers.rs` 有单测覆盖「ID 不进摘要」
-/// 的语义约束（#32 B 案），后续若恢复单条保存的明细展示直接复用。
-#[allow(dead_code)]
-pub(crate) fn conn_display_name(name: &str) -> &str {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        "未命名连接"
-    } else {
-        trimmed
-    }
-}
-
-/// 保存成功的结果行（#32 B 案：**界面与提示词只出现名称**，连接 ID 内部化）。
-///
-/// 摘要只有名称（供一行展示）；连接 ID 与落点放进「详情」——排障 / 报障时点开或
-/// 「复制」即可拿到，不需要把 ID 塞进每一行的可见文本。
-///
-/// `#[allow(dead_code)]`：批量提交（保存并退出）统一提示后生产路径不再调用，保留供
-/// `helpers.rs` 单测（ID 不进摘要）与后续单条保存明细复用。
-#[allow(dead_code)]
-pub(crate) fn saved_result(name: &str, conn_id: &str) -> ResultLine {
-    let shown = conn_display_name(name);
-    ResultLine::new(
-        ResultLevel::Success,
-        format!("已保存：{shown}（保存并退出时统一提交，草稿箱已清空）"),
-    )
-    .with_detail(format!(
-        "已保存：{shown}\n连接 ID（内部标识，界面不展示）：{conn_id}\n保存并退出时批量提交，暂存草稿箱已清空。"
-    ))
 }
 
 /// 管理器列表条目：名称 + 类型 + 被引用计数（原型 §3.6 要求显示引用计数）。

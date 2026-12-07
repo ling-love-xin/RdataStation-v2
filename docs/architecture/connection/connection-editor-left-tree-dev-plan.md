@@ -4,7 +4,7 @@
 > 本文件只做一件事：把原型里的每一个可用控件，落到 RDS 现有 Rust/GPUI 代码的真实文件与函数上，并说清分几刀、每刀怎么验、哪里可能翻车。
 > 日期：2026-12-07（刀 8 实录补于 2026-12-08）。当前主树 `main` 干净。
 >
-> **进度**：刀 0–刀 8、刀 9a、刀 9b（UNCHANGED + 重连询问）已完成并合入 `main`；只剩刀 10（收尾：旧兼容层 / i18n / 文档同步 / 对话框加宽）未开始（刀 9c 由持久层满足）。
+> **进度**：刀 0–刀 9b、刀 10（收尾：加宽 / 死符号 / 探针 / 文档漂移）全部完成并合入 `main`。唯一未做的是人眼视觉核验（预览窗口只能用户侧启动）与 i18n 全量（独立一刀，不在收尾里夹带）。
 
 ---
 
@@ -610,13 +610,33 @@ fn effective_connect_timeout_ms(advanced_options: Option<&str>, global_ms: u64) 
   `password_encrypted = None`（P0-4）；`collect` / `draft_to_save_input` 已写 `save_password: Some(self.save_credentials.get())`；
   `state.rs` 已有既有测试断言「关掉保存凭据 → `save_password == Some(false)`」。语义与 DBeaver 一致：**置空，不留旧值**。
 
-### 刀 10 · 收尾（约 1 人日）
+### 刀 10 · 收尾（**已完成**，2026-12-08）
 
-- 旧索引兼容层收尸：`helpers/mod.rs:421-444` 只保留映射函数，删掉"2/3 并入 4"的历史注释；`rg "active_tab" crates/connection_dialog` 应只剩映射层一处。
-- i18n：新增文案全走 `tr()`，不硬编码中文。
-- 文档：更新本文件状态列 + `docs/analysis/…机制分析-2026-12-07.md` §13.4 的"已落地/仍模拟"两张表。
-- 原型同步（按 §5-a 拍板）：若统一左树，A 形态改一版。
-- 提交：`chore(connection-dialog): 左树改造收尾（兼容层/i18n/文档）`
+原计划三件事，实际做成四件——**计划里那两项有两项不成立**，理由都写在下面。
+
+**(a) 对话框加宽 61.25 → 67.5rem（980 → 1080px）**
+编辑态换成「左树 + 内容区」后，内容区只剩 980 − 左树 13rem ≈ 772px，两列表单在窄屏下反复折行。只改 `crates/workbench_shell/src/ui.rs` 一处常量 `DIALOG_EDIT_WIDTH`（高度 `DIALOG_BODY_HEIGHT` = 32.5rem、行高、列宽各自独立不跟着变）；设置页弹层有自己的 `SETTINGS_PAGE_WIDTH` = 61.25，两处已不再同档——`ui.rs` 与 `helpers/dialog_width` 的文档、`helpers/tests.rs` 的 `dialog_width_is_clamped_to_the_window` 注释一并改口径（常量值本身没动，用例仍绿）。
+
+**(b) 死符号清理**
+- `services/driver_service.rs`：删 `list_driver_files` / `install_driver`（只返回"后续版本开放"占位错误）/ `check_driver_for_project` + `DriverAvailability`（全仓 grep 只命中定义处），连带不再需要的 `DriverFile` / `ProjectConnectionStore` 导入；结构注释写明「驱动安装真实入口是插件管理页 `show_plugin_manager`」。保留 `new` / `get_available_drivers` / `get_data_source_types`（`data_source_service.rs` 仍在调）。
+- `services/secret_integration.rs`：删两个无人调用的 `None` 默认目标包装 `ensure_secret_registered` / `remove_connection_secret`（`_at` / `_gated` 变体仍在用，调用点 10 处）；`remove_connection_secret_at` 的文档补一句"两个入口会在该删哪个库上产生分歧"。
+- `mod.rs`：删 `#[allow(dead_code)]` 的两个孤儿 `conn_display_name` / `saved_result`——它们是"保存并退出"改成批量提交后剩下的单条成功行构造器，生产路径已不调用，只靠 `#[allow(dead_code)]` 活着。随之把 `helpers/tests.rs:454` 的 `saved_result_keeps_connection_id_out_of_the_summary`（守 #32 B 案「ID 不进可见文案」）**换成守口径本身**的 `batch_success_message_never_carries_a_connection_id`：现在成功文案只剩条数（`已保存 {total} 条连接…`），连接 ID 在结构上就进不去，原用例守的是一个不再存在的函数。库用例总数 **181 不变**（删一换一）。
+
+**(c) 调试探针该留的留、该删的删**
+`render.rs` 删掉 3 处 `tracing::info!("【探针】…")`（测试连接 / 保存 / 保存并退出）及只为打日志存在的 `driver_now` / `url_now` 局部量，文件内现无 `tracing::`；`staging.rs` 那 1 处正常日志保留。
+
+**(d) 文档漂移（本轮最值得记的一条）**
+`pages/driver_props_page.rs` 的说明原写「引擎尚未把驱动属性注入连接串（后端未接），当前不改变连接行为」——**这句是错的**，留着会让用户不敢填、也让后来人以为这里没有消费点。现读代码取证：`connection_service/runtime.rs:531` 调 `apply_driver_properties`（`:842` 实现，逐键塞进 `DriverConnectionConfig.driver_properties`），消费端 `crates/driver/src/factory.rs`：SQLite `:39` / DuckDB `:102` 走 `new_with_properties`、MySQL `:135-144` 把 `prefer_socket` 写进连接串、PG 的键落 `tokio_postgres::Config`（刀 6 已实证 `keepalives_idle` 生效、**未知键会让连接直接失败而不是被忽略**）。文案改为「键值随连接保存并注入驱动配置；只填目标驱动真正认的参数名——写错的键会让连接直接失败，而不是被忽略」。`general_page.rs` 里"还在后端未接状态"的半句同样改掉；`connection_dialog/mod.rs` 的模块头按双壳现状重写（原文还写着"Phase B：完整 Tab"）。
+
+**两处「（后端未接）」保留**（`pages/connection_page.rs:375` 显示所有数据库 / `:416` Oracle 连接方式）：逐个 grep 过，两个值只在本 crate 内 `set` / 读回 / 落 `options.show_all_databases`、`options.oracle_naming`，`crates/` 下**没有**任何引擎或导航侧消费点，标注属实。
+
+**§12 原列的另两项，本轮核查后判定「不能按原写法做」：**
+- *旧页签索引兼容层收尸*：`dialog_tab_defs` / `normalize_tab_index` / `visible_tab_index` / `legacy_tab_of` / `node_of_legacy_tab` **删不得**——新建态仍是页签壳（`shell_for(editing)` 的 `Tabs` 分支），且磁盘上的旧草稿仍带 `active_tab`（`staging.rs:484` 还原时要 `normalize_tab_index`）。留着不是历史包袱，是双壳并存的必需接缝。
+- *i18n 全量*：未开始。本轮新增/改写的文案（驱动属性说明）沿用既有写法走 `tr()`；全量收敛是独立一刀（要处理 `tr()` 表与动态拼接），不在收尾刀里夹带。
+
+**提交**：`chore(connection-dialog): 收尾——对话框加宽到 67.5rem / 清死符号 / 去掉调试探针 / 修文档漂移`
+
+**验证（全绿）**：`cargo check -p rds-connection-dialog --tests` 0 错 0 告警；`--lib` **181**；`dialog_window_smoke` **3**；`connection_render_matrix` **14**；`cargo check -p rds-workbench` 与 `-p rds-workbench-shell` 均 0 错 0 告警。**仍未做**：视觉人眼核验（预览 exe 在 agent 会话里建不了窗口，只能用户侧跑），故 §11「视觉经人工核验」一条保持未勾。
 
 **合计约 14 人日**（不含真实环境回归等待时间）。
 
@@ -663,7 +683,8 @@ fn effective_connect_timeout_ms(advanced_options: Option<&str>, global_ms: u64) 
 | 窗口 | `tests/dialog_window_smoke.rs` | 层与面板真有尺寸（防白板） | `cargo test -p rds-connection-dialog --test dialog_window_smoke` |
 | 静态 | clippy + 无硬编码中文 | 质量 | `cargo clippy -p rds-connection-dialog --all-targets`；`rg -n '"[^"]*[\p{Han}]' crates/connection_dialog/src/components/connection_dialog/pages/` |
 | 真实环境 | 本地 PG（有则用） | 默认 schema / 建连超时 / SSL 六档 | 手测清单见各刀 |
-| 回归 | `rg "active_tab" crates/connection_dialog` | 兼容层只剩映射 | 刀 10 |
+| 回归 | `rg "active_tab" crates/connection_dialog` | 兼容层只剩映射 | 刀 10 结论：**兼容层保留**（新建态仍用页签壳 + 旧草稿仍带 `active_tab`），只在刀 10 改口径说明 |
+| 静态（刀 10） | `rg "allow\(dead_code\)"` / `rg "【探针】"` / `rg "后端未接"` | 死符号 / 调试残留 / 错标 | 分别为：仅剩 `state.rs:621` 的 `cfg_attr(not(test), …)`；`【探针】` 0 处（"探针"仅剩 2 处业务叙述）；"后端未接"文案仅剩 `connection_page.rs:375/416` 两处（已核实无下游消费点）+ `driver_props_page.rs:9` 一处记录该措辞为何被推翻的注释 |
 | 视觉 | **人眼过一遍**（jsdom 无布局） | 字号/间距/暗色 | 必须人工，不写在自动断言里 |
 
 每一刀的最低门槛：`cargo check` + 该刀相关单测 + preview 能开且该节点可操作。**不做"先全写完再一起验"**。
@@ -703,6 +724,8 @@ fn effective_connect_timeout_ms(advanced_options: Option<&str>, global_ms: u64) 
 - [ ] 旧草稿（带 `active_tab=2/3/4`）打开后落到合理节点，不空白
 - [ ] `dialog_window_smoke` 与 `cargo test -p rds-connection-dialog` 全绿
 - [ ] 视觉经人工核验（明/暗两套主题各一次）
+- [x] 对话框加宽到 67.5rem（1080px），窄窗口仍按 `dialog_width` 夹住（刀 10；`dialog_width_is_clamped_to_the_window` 三条断言覆盖宽/窄/极窄）
+- [x] 本模块无 `#[allow(dead_code)]` 孤儿、无调试探针、无"后端未接"错标（刀 10：`rg 'allow\(dead_code\)' crates/connection_dialog` 只剩 `state.rs:621` 的 `cfg_attr(not(test), …)`）
 
 ---
 
@@ -730,3 +753,5 @@ crates/connection_dialog/src/components/connection_dialog/
   header.rs                   # 刀2 起：单行只读身份条（不再承载编辑）
 ```
 既有文件改动集中在：`render.rs`（壳 + 缺口提示上移 + 刀 4 的双层派发）、`state.rs`（状态与快照）、`staging.rs`（草稿兼容）、`footer.rs`（保存语义）。`advanced_tab.rs` **已于刀 4 删除**。
+
+刀 10 **不新增文件**，是净删除 + 文案纠正：删 `driver_service.rs` 三个死函数与一个枚举、`secret_integration.rs` 两个死包装、`mod.rs` 两个 `#[allow(dead_code)]` 孤儿（`conn_display_name` / `saved_result`）；改 `workbench_shell/src/ui.rs`（一处宽度常量 + 两处文档）、`pages/driver_props_page.rs`（说明句）、`pages/general_page.rs` / `connection_dialog/mod.rs`（模块头）、`helpers/tests.rs`（换一条守口径的用例）。
