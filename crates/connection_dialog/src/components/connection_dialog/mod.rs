@@ -140,6 +140,7 @@ mod panels;
 mod project_picker;
 mod render;
 mod result_row;
+mod save_fingerprint;
 mod side_panel;
 mod staging;
 mod state;
@@ -149,6 +150,7 @@ pub(crate) use footer::*;
 pub(crate) use header::*;
 pub(crate) use panels::*;
 pub(crate) use result_row::*;
+pub(crate) use save_fingerprint::*;
 pub(crate) use side_panel::*;
 pub use draft_list::DraftListDelegate;
 pub(crate) use helpers::*;
@@ -519,6 +521,13 @@ pub struct ConnectionDialogState<H: 'static> {
     /// 存整条 `Missing`（节点 + 文案）而不是只存节点：文案要在拦截那一刻现取，
     /// 分开存两次就会有两份可能不同步的数据。
     pub missing_nodes: Rc<RefCell<Vec<Missing>>>,
+    /// 打开对话框时的保存指纹基线（刀 9b；`None` = 还没建立 → 一律视为有改动）。
+    ///
+    /// 由 `render` 在"驱动已解析 + 驱动属性默认值已同步"之后取一次，`open()` 每次都清空。
+    /// 编辑态保存时若当前指纹与它相同 → 不写库、不重连（`updated_at` 不动）。
+    /// 为什么不在 `open()` 里取：那一刻 `props` 还没被驱动的默认值填过，取了就必然与
+    /// 保存时的输出不一致（假差异），UNCHANGED 也就永远不会成立。
+    pub save_baseline: Rc<RefCell<Option<String>>>,
     pub env: Entity<SelectState<SearchableVec<SharedString>>>,
     pub env_list: Rc<RefCell<Vec<Environment>>>,
     /// 认证方法（选项来自当前驱动的 `supported_auth_types`；连接时用于注入凭据）。

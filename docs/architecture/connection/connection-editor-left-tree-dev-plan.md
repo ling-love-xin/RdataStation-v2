@@ -4,7 +4,7 @@
 > 本文件只做一件事：把原型里的每一个可用控件，落到 RDS 现有 Rust/GPUI 代码的真实文件与函数上，并说清分几刀、每刀怎么验、哪里可能翻车。
 > 日期：2026-12-07（刀 8 实录补于 2026-12-08）。当前主树 `main` 干净。
 >
-> **进度**：刀 0–刀 8 与刀 9a 已完成并合入 `main`；剩刀 9b（UNCHANGED + 重连询问）/ 刀 10（收尾）未开始（刀 9c 由持久层满足）。
+> **进度**：刀 0–刀 8、刀 9a、刀 9b 的 UNCHANGED 已完成并合入 `main`；剩刀 9b 的「重连询问」/ 刀 10（收尾）未开始（刀 9c 由持久层满足）。
 
 ---
 
@@ -551,16 +551,37 @@ fn effective_connect_timeout_ms(advanced_options: Option<&str>, global_ms: u64) 
   结构已经支持跨页（`Missing.node`），但"网络通道引用失效"这类跨页缺口**尚未升级为拦截项**（会改变保存行为，留到有消费点时再定）。
 - 提交：`feat(connection-dialog): 保存前缺口定位（单判据 + 跳页 + 树上标记）`
 
-#### 刀 9b · UNCHANGED + 重连询问（未开始）
+#### 刀 9b · UNCHANGED + 重连询问（**UNCHANGED 已完成**；重连询问未开始）
 
-- **UNCHANGED 的难点（调研结论）**：`props` 的"驱动默认值同步"发生在 `render.rs:787-808`（render 是权威同步点）。
-  若"上次保存快照"在 `load_for_edit` 之后立刻取，就会与首帧同步后的 `props` 产生**假差异**（安全方向：多写一次）；
-  真正的风险是**指纹漏字段** → 假 unchanged → 静默丢改动。因此基线必须覆盖 `DataSourceSaveInput` **全部**字段，
-  否则应放弃 UNCHANGED、改为总是写入。
-- **重连询问**：`ConnectionDialogHost` 已有多个带默认实现的可选方法（`show_plugin_manager` / `show_config_center` /
+**UNCHANGED（已完成并合入 `main`）**
+
+- **难点（开工前调研结论）**：`props` 的"驱动默认值同步"发生在 `render`（render 是权威同步点）。
+  若基线在 `load_for_edit` 之后、`open()` 里面取，会与"同步之后的 props"产生**假差异**，UNCHANGED 永不成立。
+- **落地**：
+  - 新增 `save_fingerprint.rs`：`save_fingerprint(&DataSourceSaveInput) -> String`（每段带长度前缀 + `\u{1}` 分隔）
+    + `fingerprint_unchanged(baseline, current)`。
+  - **防漏字段的机制是编译期 + 测试双保险**：指纹里对 `DataSourceSaveInput` 做**穷举解构**（不带 `..`），
+    上游加字段这里直接编译失败；单测 `fingerprint_covers_every_field` 对 20 个字段各改一次、断言指纹必变，
+    并断言"用例条数 == 字段数"（加字段忘补用例也会红）。
+  - 状态：`ConnectionDialogState.save_baseline: Rc<RefCell<Option<String>>>`，`open()` 每次清空；
+    `render` 在「驱动已解析 + 驱动属性默认值已同步」之后用 `collect_current()` 取一次
+    （`collect_current` = `cloned_state` + `collect`，与「保存并退出」**同一条装配路径**，因此基线等于"此刻保存会写出什么"）。
+  - 保存：`do_batch_commit` 的编辑条目先比指纹，一致则不 push 进 `pending`（不写库、`updated_at` 不动、不需要重连）；
+    若此时也没有草稿，直接关窗并给「未检测到改动：连接保持原样（未写入数据库，更新时间未变）」。
+  - **安全方向**：基线缺失（表单没填够 / 驱动没解析出来）⇒ 一律按"有改动"处理，宁可多写一次。
+- **验证**：`cargo check -p rds-connection-dialog --tests` 零错零告警；`--lib` **176 passed**（172 + 4 条指纹测试）。
+- **仍未做（如实记录）**：
+  ① "改一个字符再保存 → `updated_at` 不变"的**端到端实测**没做（需要真窗口 + 真库，预览 exe 在 agent 会话里建不了窗口）；
+  ② 关窗那句提示**不会出现在状态栏**——`ConnectionDialogHost` 目前没有"发一条非保存类提示"的通道，
+  要补的话是新增一个默认空实现的 trait 方法（连带 workbench 侧实现），已列入按需项，不在本刀擅自开口子。
+
+**重连询问（未开始）**
+
+- `ConnectionDialogHost` 已有多个带默认实现的可选方法（`show_plugin_manager` / `show_config_center` /
   `open_visible_databases` / `open_object_mask`），按同一范式加 `is_connection_open(conn_id) -> bool` 与
   `reconnect_connection(..)`；workbench 侧数据源在 `workbench/src/services/nav_runtime.rs:239 is_connected`。
-  交互用 footer 内联两按钮确认条，比新开模态便宜，也不打断"保存并退出"的一次性收尾。
+- 交互用 footer 内联两按钮确认条（「立即重连」/「稍后」），比新开模态便宜，也不打断"保存并退出"的一次性收尾。
+- 触发条件：本条连接指纹**有变**且 `is_connection_open` 为真；未改动（UNCHANGED）时不问。
 
 #### 刀 9c · 解除引用即清口令（**已由持久层满足，无新增代码**）
 
@@ -655,6 +676,7 @@ fn effective_connect_timeout_ms(advanced_options: Option<&str>, global_ms: u64) 
 - [x] 错误和超时页只出现"打开连接超时"，其余项有说明不给假开关（刀 8 落地：落 `advanced_options.timeouts.connect_ms`，六项禁用行各带原因；端到端"3s 掐断"实测未做，值→duration 已有单测）
 - [x] 保存 / 测试被拦下时，左树跳到第一处缺口节点，结果行给「页面 › 缺什么」，缺口节点上出现 `!`（刀 9a 落地：判据单源 `pages::missing_list`，`missing_list_*` 6 条单测；人眼未验）
 - [ ] 未改动时保存 → `updated_at` 不变（UNCHANGED 生效）
+- [x] 指纹覆盖 `DataSourceSaveInput` 全部字段，漏字段会编译失败 / 测试变红（刀 9b：穷举解构 + 20 字段逐条断言；**端到端 `updated_at` 实测未做**）
 - [x] 解除凭据引用后，连接记录里没有残留口令（刀 9c：持久层 `project_connection_from_input` 在 `save_password=false` 时置 `password_encrypted=None`，`data_source_service.rs:1704-1713`；`state.rs` 既有测试断言 `save_password == Some(false)`）
 - [ ] 旧草稿（带 `active_tab=2/3/4`）打开后落到合理节点，不空白
 - [ ] `dialog_window_smoke` 与 `cargo test -p rds-connection-dialog` 全绿
@@ -679,6 +701,7 @@ crates/connection_dialog/src/components/connection_dialog/
   pages/error_page.rs         # 刀8：建连超时覆盖 + 六项未发布的书面理由（三张卡）
                               #   同刀抽 `effective_connect_timeout_ms`（runtime.rs）并加单测
   pages/validation.rs         # 刀9a：保存前缺口（Missing 带节点 + missing_list 不短路 + blocker_message）6 条单测
+  save_fingerprint.rs         # 刀9b：保存指纹（穷举解构防漏字段）+ fingerprint_unchanged，4 条单测
   helpers/form.rs             # 刀9a：+ form_field_danger（标签加 4px danger 圆点，不动文字色）
   nav_tree.rs                 # 刀1：左树装配（List + NavTreeDelegate）；刀9a：缺口节点打 `!`
   header.rs                   # 刀2 起：单行只读身份条（不再承载编辑）

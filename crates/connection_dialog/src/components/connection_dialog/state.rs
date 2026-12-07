@@ -51,6 +51,8 @@ impl<H: 'static> ConnectionDialogState<H> {
             nav_is_file_db: Rc::new(Cell::new(false)),
             nav_tree: Rc::new(RefCell::new(None)),
             missing_nodes: Rc::new(RefCell::new(Vec::new())),
+            // 刀 9b：保存指纹基线，打开对话框后由 render 在"驱动属性默认值已同步"之后取一次。
+            save_baseline: Rc::new(RefCell::new(None)),
             env: cx.new(|cx| {
                 SelectState::new(
                     SearchableVec::new(Vec::<SharedString>::new()),
@@ -1606,6 +1608,61 @@ pub(crate) struct ClonedDialogState {
 }
 
 impl<H: 'static> ConnectionDialogState<H> {
+    /// 用**当前表单**构造保存输入（`None` = 表单还不完整 / 驱动未定）。
+    ///
+    /// 只服务一件事（刀 9b）：在 render 里「驱动已解析 + 驱动属性默认值已同步」之后取
+    /// **保存指纹基线**。之所以走这条而不是自己拼一份快照：它和「保存并退出」用的是
+    /// 同一条装配路径（`cloned_state` + `collect`），所以基线天然等于"这一刻点保存会写出什么"，
+    /// 不会出现两套口径（漏一个字段就等于改了却不落盘）。
+    pub(crate) fn collect_current(self: &Rc<Self>, cx: &mut App) -> Option<DataSourceSaveInput> {
+        let cloned = Self::cloned_state(
+            self.name.clone(),
+            self.url.clone(),
+            self.user.clone(),
+            self.pass.clone(),
+            self.driver.clone(),
+            self.remark.clone(),
+            self.auth_method.clone(),
+            self.auth_ref.clone(),
+            self.network_ref.clone(),
+            self.network_refs.clone(),
+            self.env.clone(),
+            self.auth_list.clone(),
+            self.network_list.clone(),
+            self.env_list.clone(),
+            self.save_credentials.clone(),
+            self.show_system_objects.clone(),
+            self.show_all_databases.clone(),
+            self.oracle_naming.clone(),
+            self.ssl_enabled.clone(),
+            self.cache_path.clone(),
+            self.session_schema.clone(),
+            self.session_keepalive.clone(),
+            self.error_connect_ms.clone(),
+            self.props.clone(),
+            self.scope.clone(),
+            self.ssl_mode.clone(),
+            self.ssl_ca.clone(),
+            self.ssl_cert.clone(),
+            self.ssl_key.clone(),
+            self.policy_override_keys.clone(),
+            self.drivers.clone(),
+            self.selected_type.clone(),
+            self.tags_input.clone(),
+        );
+        cloned.collect(
+            &self.name,
+            &self.driver,
+            &self.url,
+            &self.host_input,
+            &self.port_input,
+            &self.db_input,
+            &self.user,
+            &self.pass,
+            cx,
+        )
+    }
+
     pub(crate) fn cloned_state(
         _name: Entity<InputState>,
         _url: Entity<InputState>,

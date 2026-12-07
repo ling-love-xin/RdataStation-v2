@@ -360,6 +360,8 @@ impl<H: 'static> ConnectionDialogState<H> {
         // 重入保护：先关闭已有的本对话框层，避免连续 open 叠加（幂等打开）。
         window.close_dialog(cx);
         *self.editing_id.borrow_mut() = editing_id.clone();
+        // 刀 9b：基线属于「这一次打开」——重开必须重取（换了连接、或上次保存后值已变）。
+        *self.save_baseline.borrow_mut() = None;
         // 缺口标红是**本轮尝试**的反馈：重新打开对话框时清掉（否则上次点过保存、
         // 关掉再开时，一张空表单直接就是红的）。`busy` 有意**不**重置：在途的测试 / 保存
         // 不能被“重开一次”解禁，否则会并发建连 / 并发写库。
@@ -965,6 +967,27 @@ impl<H: 'static> ConnectionDialogState<H> {
                 }
             }
 
+            // ---- 保存指纹基线（刀 9b）----
+            // 目的：编辑态点「保存并退出」时，若表单与**打开时**一模一样，就不写库
+            // （`updated_at` 不动、也不需要重连）。
+            //
+            // 为什么取在这里而不是 `open()`：上面几步刚把"驱动声明的属性默认值"同步进 `props`，
+            // 在 `open()` 里取会把"默认值尚未填入"的那一帧当成基线，之后每次保存都会判成
+            // "有改动"（UNCHANGED 永不成立）。这里再要求 `current_driver` 已解析，
+            // 避免用未加载完的驱动目录算出与保存时不同的 `db_type`。
+            //
+            // 走 `collect_current()`（= 与保存同一条装配路径），所以基线等于
+            // "此刻点保存会写出什么"；任何一步取不到（表单不全）就保持 `None`，
+            // 后续一律按"有改动"处理——宁可多写一次，也不静默丢改动。
+            if editing_now && current_driver.is_some() {
+                let need_baseline = self.save_baseline.borrow().is_none();
+                if need_baseline
+                    && let Some(input) = self.collect_current(cx)
+                {
+                    *self.save_baseline.borrow_mut() = Some(save_fingerprint(&input));
+                }
+            }
+
             let theme = cx.theme();
 
             // ---- Tab 条（gpui-component `TabBar::underline`，决策 #84）----
@@ -1554,6 +1577,8 @@ impl<H: 'static> ConnectionDialogState<H> {
                         Option<String>,  // 落库目标项目路径（编辑条目用表单，草稿用各自快照）
                         Vec<String>,     // 分组 id
                     )> = Vec::new();
+                    // 刀 9b：编辑条目被判「没改动」（只有这一条有基线；草稿箱条目每次都是新建）。
+                    let mut edit_unchanged = false;
                     let editing = editing_id.borrow().clone();
                     if let Some(cid) = &editing {
                         let Some(input) = state.collect(
@@ -1600,7 +1625,17 @@ impl<H: 'static> ConnectionDialogState<H> {
                             .filter(|(_, _, checked)| *checked)
                             .map(|(gid, _, _)| gid.clone())
                             .collect();
-                        pending.push((None, Some(cid.clone()), input, pp, groups));
+                        // 刀 9b：与打开时的基线比。一致 → 不落盘（`updated_at` 不动）、不需要重连；
+                        // 基线缺失（表单没填够 / 驱动没解析出来）时 `fingerprint_unchanged` 返回 false，
+                        // 于是照旧写入——方向是"宁可多写一次"，绝不静默丢改动。
+                        if fingerprint_unchanged(
+                            dialog.save_baseline.borrow().as_deref(),
+                            &save_fingerprint(&input),
+                        ) {
+                            edit_unchanged = true;
+                        } else {
+                            pending.push((None, Some(cid.clone()), input, pp, groups));
+                        }
                     }
                     // 当前表单写回草稿（新建模式：光标位草稿持有最新值，参与批量提交）。
                     dialog.staging_flush(app);
@@ -1646,6 +1681,18 @@ impl<H: 'static> ConnectionDialogState<H> {
                         return;
                     }
                     if pending.is_empty() {
+                        // 刀 9b：唯一"没有条目要提交"却不是错误的场景 = 编辑条目判为未改动。
+                        // 关窗（「保存并退出」的承诺）并给一句说明，而不是报「暂存列表为空」。
+                        if edit_unchanged {
+                            set_result(
+                                &result,
+                                ResultLevel::Success,
+                                tr("未检测到改动：连接保持原样（未写入数据库，更新时间未变）"),
+                            );
+                            shared.dialog_redraw(app);
+                            window.close_dialog(app);
+                            return;
+                        }
                         set_result_ok(
                             &result,
                             false,
