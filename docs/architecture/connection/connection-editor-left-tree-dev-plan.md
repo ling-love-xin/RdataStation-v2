@@ -37,8 +37,8 @@
 
 | 原型 `data-bpage` | 左树位置 | 现状在哪 |
 | --- | --- | --- |
-| `conn` | 连接设置（顶层） | Header 身份字段 + `general_tab.rs` 三组 |
-| `net` | └ 网络通道 | `network_tab.rs`（整页） |
+| `conn` | 连接设置（顶层） | `pages/connection_page.rs` 三组 + `pages/identity.rs` 身份字段 + `header.rs` 只读条 |
+| `net` | └ 网络通道 | `pages/network_page.rs`（整页，刀 3 已迁入） |
 | `adv` | └ 驱动属性 | `advanced_tab.rs:150-168`（第一组） |
 | `init` | └ 会话初始化 | **不存在** |
 | `gen` | 常规（顶层） | Header 身份字段 + `advanced_tab.rs:170-201`（环境与策略）+ `:224-…`（能力只读） |
@@ -231,6 +231,16 @@ DBeaver 的坑在 §10.5 已记：它靠"store 里有没有这个 key"判断覆�
 - 副标题 = 启用跳数；空态一行"直连"。
 - 提交：`refactor(connection-dialog): 网络通道降级为连接设置子节点`
 
+**已落地实录（分支 `feat/network-page-node`，2026-12-08）**
+
+- **`network_tab.rs` → `pages/network_page.rs`**：`git mv` 搬运，`network_tab_ui` → `network_page_ui`（对齐树节点文案「网络通道」，与刀 2 的 `connection_page_ui` 同名法）；`use super::*` → `use super::super::*`。页内**一行逻辑未改**：`net_expanded` / `net_tests` / 链增删跳 / `ref_field_ui` / TLS 行全部原样搬走，diff 显示为 rename。
+- **`mod.rs`** 删 `mod network_tab;` 与 `pub(crate) use network_tab::*;`（页面统一从 `pages` 出口）；`render.rs:1077` 唯一调用点改名（已 grep 确认全仓只此一处）。
+- **左树父子缩进**（`nav_tree.rs`）：子节点内容 `pl(rems(2.0))`（32px，正好落在父行文字左缘下方），**悬停/选中底色仍占满整行**——缩进的是内容不是行，与 VSCode 设置树一致。`pages::EditorNode::{parent, is_subnode}` 由此真正被消费，两处 `#[allow(dead_code)]` 一并删掉。
+- **「网络通道」副标题**：新增纯函数 `pages::network_nav_subtitle(hops, broken) -> String`，三态 `N 跳` / `直连` / `断链`。数值来源是 `state.network_rows` 这份**解析缓存**（`helpers::net_rows_chain`，与网络页同一来源），左树不重复解析 `network_refs` JSON。补 `断链` 一态是计划外的一处增补：链路不可用时报「直连」会把失效的连接说成没配代理，属误导。
+- **副标题没用 `ListItem::suffix`**：读 `vendor/gpui-component/src/list/list_item.rs` 的 `render`（L240-259），children 被包在 `div().w_full()` 里、suffix 是其**兄弟**且 `justify_between`；`w_full` 与 suffix 抢宽，文字一长就会被挤。所以副标题作为本行 `div().h_flex()` 的第三个子项（`flex_shrink_0` + `text_xs` + `muted_foreground`），标签用 `flex_1 min_w_0` 让位。
+- **验证**：`cargo check -p rds-connection-dialog --tests -j 2` → 0 warning；`cargo test --lib -j 2` → **156 passed**（刀 2 基线 155 + 本刀新增 `network_nav_subtitle_reports_hops_direct_and_broken`）；`dialog_window_smoke -j 1` → **3 passed**。视觉仍未目视核验（预览 exe 在本会话建不了窗口），缩进量与副标题实际观感待用户在自己终端 `cargo run -p rds-connection-dialog --example connection-dialog-preview` 确认。
+- 提交：`refactor(connection-dialog): 网络通道降级为连接设置子节点`
+
 ### 刀 4 · 驱动属性子节点（约 0.5 人日）
 
 - 搬 `advanced_tab.rs:150-168` 的 kv 表；重复键标红规则保留。
@@ -390,6 +400,7 @@ crates/connection_dialog/src/components/connection_dialog/
   pages/mod.rs                # 刀0 建的节点模型 + 旧索引映射；刀2 起同时是页面目录入口
   pages/connection_page.rs    # 刀2（已完成，原 general_tab.rs 搬入并改名）
   pages/identity.rs           # 刀2（已完成，原 header.rs 的编辑控件搬入并改名）
+  pages/network_page.rs       # 刀3（已完成，原 network_tab.rs 搬入并改名）
   pages/general_page.rs       # 刀5
   pages/session_page.rs       # 刀6
   pages/meta_page.rs          # 刀7
@@ -397,4 +408,4 @@ crates/connection_dialog/src/components/connection_dialog/
   nav_tree.rs                 # 刀1：左树装配（List + NavTreeDelegate）
   header.rs                   # 刀2 起：单行只读身份条（不再承载编辑）
 ```
-既有文件改动集中在：`render.rs`（壳 + 缺口提示上移）、`state.rs`（状态与快照）、`staging.rs`（草稿兼容）、`footer.rs`（保存语义）、`network_tab.rs` / `advanced_tab.rs`（刀 3 / 刀 4 搬入 `pages/` 后删除）。
+既有文件改动集中在：`render.rs`（壳 + 缺口提示上移）、`state.rs`（状态与快照）、`staging.rs`（草稿兼容）、`footer.rs`（保存语义）、`advanced_tab.rs`（刀 4 搬入 `pages/` 后删除）。
