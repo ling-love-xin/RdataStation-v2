@@ -131,6 +131,12 @@ pub fn value_by_key(settings: &Settings, key: &str) -> Option<SettingValue> {
         Slot::NavigatorAutoConnectStartup => {
             SettingValue::Bool(settings.navigator.auto_connect_on_startup)
         }
+        Slot::NavigatorObjectDoubleClick => {
+            SettingValue::Text(settings.navigator.object_double_click.clone())
+        }
+        Slot::NavigatorDefaultEditorPage => {
+            SettingValue::Text(settings.navigator.default_editor_page.clone())
+        }
         Slot::ResourcesKeepVersions => {
             SettingValue::Number(settings.resources.keep_versions as f64)
         }
@@ -455,6 +461,8 @@ impl SettingsService {
             | Slot::NavigatorShowChips
             | Slot::NavigatorShowSearch
             | Slot::NavigatorAutoConnectStartup
+            | Slot::NavigatorObjectDoubleClick
+            | Slot::NavigatorDefaultEditorPage
             | Slot::NavigatorFilters
             | Slot::NavigatorSavedViews
             | Slot::NavigatorVisibleDatabases

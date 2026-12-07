@@ -95,6 +95,30 @@ pub struct Navigator {
     /// 空规则 = 不启用；与 per-conn mask、facet 均为 AND。
     #[serde(default)]
     pub global_mask: ObjectMaskRule,
+    /// 对象（表 / 视图 / 列 / 文件夹…）双击行为，对齐 DBeaver
+    /// `navigator.object.doubleClick`：`edit` = 打开属性或默认页，`expand` = 展开 / 折叠。
+    ///
+    /// 连接节点的双击固定为展开 / 折叠（DBeaver `navigator.connection.doubleClick`
+    /// 的默认档 `EXPAND`），不跟这一项走——连接属性走右键「编辑连接…」/「查看属性」。
+    #[serde(default = "default_object_double_click")]
+    pub object_double_click: String,
+    /// 对象双击「落到哪一页」，等价 DBeaver `NAVIGATOR_DEFAULT_EDITOR_PAGE`：
+    /// `properties` = 属性面板（DBeaver 的空默认页 ≈ 对象编辑器默认页），
+    /// `data` = 查看数据（表 / 视图开 `select * from <限定名>` 并执行；非数据对象退回属性）。
+    /// 只在 `object_double_click = edit` 时生效。
+    #[serde(default = "default_editor_page")]
+    pub default_editor_page: String,
+}
+
+/// 对象双击行为默认值：`edit`（与 DBeaver 默认一致）。
+fn default_object_double_click() -> String {
+    "edit".to_string()
+}
+
+/// 对象双击落页默认值：`properties`（DBeaver 的 `NAVIGATOR_DEFAULT_EDITOR_PAGE` 默认空串，
+/// 即交给对象编辑器的默认页；我们只有属性一页，等价于属性）。
+fn default_editor_page() -> String {
+    "properties".to_string()
 }
 
 /// 对象名过滤规则（B-1，glob / 正则双档，由 `use_regex` 切换）。
@@ -143,6 +167,8 @@ impl Default for Navigator {
             show_inline_size: true,
             object_masks: BTreeMap::new(),
             global_mask: ObjectMaskRule::default(),
+            object_double_click: default_object_double_click(),
+            default_editor_page: default_editor_page(),
         }
     }
 }

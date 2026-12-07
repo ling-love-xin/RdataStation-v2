@@ -90,6 +90,27 @@ pub(crate) fn apply_slot(
         | Slot::NavigatorSavedViews
         | Slot::NavigatorVisibleDatabases
         | Slot::NavigatorGlobalMask => return false,
+        Slot::NavigatorObjectDoubleClick => {
+            let Some(v) = value.as_text() else {
+                return false;
+            };
+            // 值域收窄：落盘只认这两档（界面给的是 Enum，越界值一律拒绝而不是静默写成默认）。
+            let v = match v {
+                "edit" | "expand" => v.to_string(),
+                _ => return false,
+            };
+            SettingsService::set_object_double_click(v, cx);
+        }
+        Slot::NavigatorDefaultEditorPage => {
+            let Some(v) = value.as_text() else {
+                return false;
+            };
+            let v = match v {
+                "properties" | "data" => v.to_string(),
+                _ => return false,
+            };
+            SettingsService::set_default_editor_page(v, cx);
+        }
         _ => return false,
     }
     true
@@ -370,6 +391,37 @@ impl SettingsService {
         {
             let settings = cx.global_mut::<Settings>();
             settings.navigator.global_mask = rule;
+        }
+        let settings = cx.global::<Settings>().clone();
+        persist(&settings);
+        cx.refresh_windows();
+    }
+    /// 对象双击行为（`"edit"` / `"expand"`；对齐 DBeaver `navigator.object.doubleClick`）。
+    ///
+    /// 读出来的值一定是两档之一：落盘写入已收窄值域，旧配置缺失走 serde 默认。
+    pub fn object_double_click(cx: &App) -> String {
+        cx.global::<Settings>().navigator.object_double_click.clone()
+    }
+    /// 设置并持久化对象双击行为。
+    pub fn set_object_double_click(behavior: String, cx: &mut App) {
+        {
+            let settings = cx.global_mut::<Settings>();
+            settings.navigator.object_double_click = behavior;
+        }
+        let settings = cx.global::<Settings>().clone();
+        persist(&settings);
+        // 导航面板按需重渲染：双击行为读的是设置，不通知这一帧还是旧行为。
+        cx.refresh_windows();
+    }
+    /// 对象双击落页（`"properties"` / `"data"`；等价 DBeaver `NAVIGATOR_DEFAULT_EDITOR_PAGE`）。
+    pub fn default_editor_page(cx: &App) -> String {
+        cx.global::<Settings>().navigator.default_editor_page.clone()
+    }
+    /// 设置并持久化对象双击落页。
+    pub fn set_default_editor_page(page: String, cx: &mut App) {
+        {
+            let settings = cx.global_mut::<Settings>();
+            settings.navigator.default_editor_page = page;
         }
         let settings = cx.global::<Settings>().clone();
         persist(&settings);

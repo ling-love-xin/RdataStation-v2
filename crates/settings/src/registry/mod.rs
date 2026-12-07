@@ -169,6 +169,12 @@ pub enum Slot {
     NavigatorShowSearch,
     /// 启动时自动连接上次打开的连接（默认关，2026-10-28 补登记）。
     NavigatorAutoConnectStartup,
+    /// 对象双击行为（`"edit"` / `"expand"`；对齐 DBeaver `navigator.object.doubleClick`，
+    /// 默认 `edit`）。消费方：导航树对象行双击。
+    NavigatorObjectDoubleClick,
+    /// 对象双击落页（`"properties"` / `"data"`；等价 DBeaver `NAVIGATOR_DEFAULT_EDITOR_PAGE`，
+    /// 默认 `properties`）。只在双击行为为 `edit` 时生效。
+    NavigatorDefaultEditorPage,
     ResourcesKeepVersions,
     ResourcesDefaultSort,
     ResourcesCollapsedGroups,
@@ -362,6 +368,8 @@ pub fn slot_for(key: &str) -> Option<Slot> {
         "navigator.show_chips" => Slot::NavigatorShowChips,
         "navigator.show_search" => Slot::NavigatorShowSearch,
         "navigator.auto_connect_on_startup" => Slot::NavigatorAutoConnectStartup,
+        "navigator.object_double_click" => Slot::NavigatorObjectDoubleClick,
+        "navigator.default_editor_page" => Slot::NavigatorDefaultEditorPage,
         "resources.keep_versions" => Slot::ResourcesKeepVersions,
         "resources.default_sort" => Slot::ResourcesDefaultSort,
         "resources.collapsed_groups" => Slot::ResourcesCollapsedGroups,
@@ -506,6 +514,7 @@ pub fn slot_kind(slot: Slot) -> KindTag {
         Slot::NavigatorShowChips
         | Slot::NavigatorShowSearch
         | Slot::NavigatorAutoConnectStartup => KindTag::Bool,
+        Slot::NavigatorObjectDoubleClick | Slot::NavigatorDefaultEditorPage => KindTag::Enum,
         Slot::LanDisableTls => KindTag::BoolPair,
         Slot::ProjectSortMode => KindTag::Enum,
         // 内部记忆（上次新建用的父目录）：读写走新建项目对话框，不上设置页。

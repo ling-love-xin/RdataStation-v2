@@ -442,4 +442,54 @@ mod tests {
             assert_eq!(SettingsService::visible_databases("P_other", cx), None);
         });
     }
+
+    /// 对象双击两键（对齐 DBeaver `navigator.object.doubleClick` / 默认页）：
+    /// 默认值、合法值往返、**越界值被拒且不污染模型**。
+    ///
+    /// 值域收窄在 `apply_slot` 里，这里从 `apply_by_key` 打进去，走的是设置页真正走的
+    /// 那条通路——如果哪天有人把收窄删了，这个用例会红。
+    #[gpui_kit::test]
+    fn navigator_double_click_slots_roundtrip_and_reject_out_of_range(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            SettingsService::init(cx);
+
+            // 默认值 = DBeaver 的默认档：对象双击 EDIT、落页未指定（我们这边落到属性）。
+            assert_eq!(SettingsService::object_double_click(cx), "edit");
+            assert_eq!(SettingsService::default_editor_page(cx), "properties");
+
+            SettingsService::set_object_double_click("expand".into(), cx);
+            SettingsService::set_default_editor_page("data".into(), cx);
+            assert_eq!(SettingsService::object_double_click(cx), "expand");
+            assert_eq!(SettingsService::default_editor_page(cx), "data");
+
+            // 越界值：apply 返回 false，模型保持原值（不能把 "bogus" 写进去让读取方猜）。
+            assert!(!SettingsService::apply_by_key(
+                "navigator.object_double_click",
+                SettingValue::Text("bogus".into()),
+                None,
+                cx,
+            ));
+            assert_eq!(SettingsService::object_double_click(cx), "expand");
+
+            assert!(!SettingsService::apply_by_key(
+                "navigator.default_editor_page",
+                SettingValue::Text("bogus".into()),
+                None,
+                cx,
+            ));
+            assert_eq!(SettingsService::default_editor_page(cx), "data");
+
+            // 合法值经同一条通路可写回。
+            assert!(SettingsService::apply_by_key(
+                "navigator.object_double_click",
+                SettingValue::Text("edit".into()),
+                None,
+                cx,
+            ));
+            assert_eq!(SettingsService::object_double_click(cx), "edit");
+        });
+    }
 }
