@@ -13,6 +13,7 @@
 pub mod chain;
 pub mod config;
 pub mod connector;
+pub mod credential;
 pub mod factory;
 pub mod known_hosts;
 pub mod layer;

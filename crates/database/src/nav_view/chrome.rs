@@ -390,12 +390,12 @@ impl NavView {
                             let entity = cx.entity();
                             let conn = current_conn.clone();
                             let root = project_root.clone();
-                            move |_, _, app| {
+                            move |_, window, app| {
                                 let Some(cid) = conn.clone() else {
                                     return;
                                 };
                                 entity.update(app, |this, cx| {
-                                    this.toggle_connection(&cid, root.as_deref(), cx);
+                                    this.toggle_connection(&cid, root.as_deref(), window, cx);
                                 });
                             }
                         }),
@@ -418,23 +418,38 @@ impl NavView {
                     .on_click({
                         let entity = cx.entity();
                         let root = project_root.clone();
-                        move |_, _, app: &mut App| {
+                        move |_, window, app: &mut App| {
                             entity.update(app, |this, cx| {
                                 let conns = this.host.connections();
                                 let connected: std::collections::HashSet<String> =
                                     this.nav.borrow().connected.iter().cloned().collect();
                                 let mut pending = 0usize;
                                 if has_unconnected {
-                                    // 全部连接
+                                    // 全部连接：缺密码的连接**不在这里弹编辑框**（批量连会
+                                    // 叠着开好几个），只数出来汇总提示一次，让用户逐条补。
+                                    let mut no_password = 0usize;
                                     for c in &conns {
                                         let already =
                                             this.host.is_connected(&c.id) || connected.contains(&c.id);
-                                        if !already {
-                                            pending += 1;
-                                            this.toggle_connection(&c.id, root.as_deref(), cx);
+                                        if already {
+                                            continue;
                                         }
+                                        if this.host.missing_credential(&c.id).is_some() {
+                                            no_password += 1;
+                                            continue;
+                                        }
+                                        pending += 1;
+                                        this.toggle_connection(&c.id, root.as_deref(), window, cx);
                                     }
-                                    if pending == 0 {
+                                    if no_password > 0 {
+                                        this.host.notice(
+                                            format!(
+                                                "{no_password} 条连接还没有保存密码，已跳过：右键该连接 → 编辑连接…"
+                                            ),
+                                            cx,
+                                        );
+                                    }
+                                    if pending == 0 && no_password == 0 {
                                         this.host
                                             .notice(tr("连接均已就绪，无需重复连接").to_string(), cx);
                                     }
@@ -445,7 +460,7 @@ impl NavView {
                                             this.host.is_connected(&c.id) || connected.contains(&c.id);
                                         if already {
                                             pending += 1;
-                                            this.toggle_connection(&c.id, None, cx);
+                                            this.toggle_connection(&c.id, None, window, cx);
                                         }
                                     }
                                     if pending == 0 {
@@ -1737,11 +1752,12 @@ impl NavView {
                                     .ghost()
                                     .xsmall()
                                     .label(if r.connected { "断开" } else { "连接" })
-                                    .on_click(move |_, _, app| {
+                                    .on_click(move |_, window, app| {
                                         entity.update(app, |this, cx| {
                                             this.toggle_connection(
                                                 &cid,
                                                 root.as_deref().and_then(|p| p.to_str()),
+                                                window,
                                                 cx,
                                             );
                                         });

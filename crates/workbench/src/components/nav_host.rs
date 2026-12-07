@@ -371,6 +371,14 @@ impl NavHost for WorkbenchNavHost {
         nav_runtime::connect_entry(conn_id, root.as_deref())
     }
 
+    fn missing_credential(&self, conn_id: &str) -> Option<String> {
+        // 读不到记录（已删 / 库打不开）时不拦：让 `connect` 自己报那条错误，
+        // 这里只说"缺密码"，不该掩盖更根本的问题。
+        let root = self.root_text();
+        let ds = nav_runtime::load_entry(conn_id, root.as_deref()).ok()?;
+        connection::credential::missing_password_reason(&ds)
+    }
+
     fn disconnect(&self, conn_id: &str) -> Result<(), String> {
         nav_runtime::disconnect_entry(conn_id)
     }

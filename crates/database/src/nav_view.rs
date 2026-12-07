@@ -823,6 +823,11 @@ pub struct NavView {
     /// `click_count` 永远停在 1。所以 `click_count() >= 2` 在本平台是死代码（实测
     /// 2026-12-07：双击接上线后导航整棵不能展开）。双击按「同一个 key + 时间窗口」判。
     last_row_click: RefCell<Option<(String, std::time::Instant)>>,
+    /// 本会话内已经为「缺密码」弹过编辑框的连接 id。
+    ///
+    /// 拦一次是补凭据的提醒，拦两次就成了连不上：确有服务器用空口令（如本机 root 空密码），
+    /// 用户第二次点「连接」时按空密码直连，日志里留一条 warn 说明这是他选的。
+    cred_prompted: RefCell<HashSet<String>>,
 }
 
 impl NavView {
@@ -864,6 +869,7 @@ impl NavView {
             nav_group_focus_pending: false,
             driver_catalog: RefCell::new(HashMap::new()),
             last_row_click: RefCell::new(None),
+            cred_prompted: RefCell::new(HashSet::new()),
         }
     }
 

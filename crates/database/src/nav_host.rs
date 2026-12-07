@@ -314,6 +314,15 @@ pub trait NavHost: 'static {
     /// 建立运行时连接（URL 组装 + 网络档案解析在宿主侧）。
     fn connect(&self, conn_id: &str) -> Result<(), String>;
 
+    /// 连接前的凭据预检：返回 `Some(提示)` 表示**这条连接缺密码、不该拿空密码直连**。
+    ///
+    /// 判定归宿主（连接记录只在那里读得到）；视图拿到 `Some` 后的动作是"打开「编辑连接…」
+    /// 让用户补密码"，而不是发一个注定 1045 的建连请求。默认不拦——只有确实能读到连接
+    /// 记录的宿主（工作台）才实现它。
+    fn missing_credential(&self, _conn_id: &str) -> Option<String> {
+        None
+    }
+
     /// 关闭运行时连接。**保留**元数据缓存与状态（缓存只在「缓存管理」中清理）。
     fn disconnect(&self, conn_id: &str) -> Result<(), String>;
 

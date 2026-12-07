@@ -784,7 +784,7 @@ impl NavView {
                 // 闭包 move 自己的拷贝，不动原 `gid`（后面拖排序还要用它）。
                 let gid_for_connect = gid.clone();
                 let ungrouped_for_connect = is_ungrouped;
-                move |_, _, app: &mut App| {
+                move |_, window, app: &mut App| {
                     entity.update(app, |this, cx| {
                         // 未分组 = 伪分组，成员走 `ungrouped_order`；自定义分组走 `group_order`。
                         let member_ids: Vec<String> = {
@@ -804,13 +804,27 @@ impl NavView {
                             view.connected.iter().cloned().collect()
                         };
                         let mut pending = 0usize;
+                        let mut no_password = 0usize;
                         for c in &conns {
                             if member_ids.contains(&c.id) && !connected.contains(&c.id) {
+                                // 批量连接：缺密码的连接不在这里开编辑框，只数出来汇总提示。
+                                if this.host.missing_credential(&c.id).is_some() {
+                                    no_password += 1;
+                                    continue;
+                                }
                                 pending += 1;
-                                this.toggle_connection(&c.id, None, cx);
+                                this.toggle_connection(&c.id, None, window, cx);
                             }
                         }
-                        if pending == 0 {
+                        if no_password > 0 {
+                            this.host.notice(
+                                format!(
+                                    "{no_password} 条连接还没有保存密码，已跳过：右键该连接 → 编辑连接…"
+                                ),
+                                cx,
+                            );
+                        }
+                        if pending == 0 && no_password == 0 {
                             this.host
                                 .notice(tr("该分组连接均已就绪，无需重复连接").to_string(), cx);
                         }
@@ -829,7 +843,7 @@ impl NavView {
                 // 闭包 move 自己的拷贝，不动原 `gid`（后面拖排序还要用它）。
                 let gid_for_disconnect = gid.clone();
                 let ungrouped_for_disconnect = is_ungrouped;
-                move |_, _, app: &mut App| {
+                move |_, window, app: &mut App| {
                     entity.update(app, |this, cx| {
                         // 未分组 = 伪分组，成员走 `ungrouped_order`；自定义分组走 `group_order`。
                         let member_ids: Vec<String> = {
@@ -853,7 +867,7 @@ impl NavView {
                                     this.host.is_connected(&c.id) || connected.contains(&c.id);
                                 if already {
                                     pending += 1;
-                                    this.toggle_connection(&c.id, None, cx);
+                                    this.toggle_connection(&c.id, None, window, cx);
                                 }
                             }
                         }
@@ -1545,11 +1559,11 @@ impl NavView {
                                 .path("icons/refresh-cw.svg")
                                 .text_color(danger),
                         )
-                        .on_click(move |_, _, app: &mut App| {
+                        .on_click(move |_, window, app: &mut App| {
                             let cid = cid_retry.clone();
                             let root = root_retry.clone();
                             entity.update(app, |this, cx| {
-                                this.toggle_connection(&cid, root.as_deref(), cx);
+                                this.toggle_connection(&cid, root.as_deref(), window, cx);
                                 cx.notify();
                             });
                         }),
@@ -1875,12 +1889,12 @@ impl NavView {
                         let mut menu = menu
                             .item(
                                 PopupMenuItem::new(if is_connected { "断开" } else { "连接" })
-                                    .on_click(move |_, _, app| {
+                                    .on_click(move |_, window, app| {
                                         tracing::info!(conn_id = %cid_connect, "【探针】右键菜单「连接」on_click 触发");
                                         let cid = cid_connect.clone();
                                         let root = root_connect.clone();
                                         e_connect.update(app, |this, cx| {
-                                            this.toggle_connection(&cid, root.as_deref(), cx)
+                                            this.toggle_connection(&cid, root.as_deref(), window, cx)
                                         });
                                     }),
                             )

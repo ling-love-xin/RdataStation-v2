@@ -443,6 +443,13 @@ impl NavView {
         if already {
             return true;
         }
+        // 这条路径手里没有窗口（展开箭头 → 隐式建连），开不了对话框；
+        // 但仍然不能拿空密码去撞服务器：直接说清怎么补，并放弃本次展开。
+        if let Some(reason) = self.host.missing_credential(conn_id) {
+            self.host
+                .notice(format!("{reason}（右键该连接 → 编辑连接…）"), cx);
+            return false;
+        }
         match self.host.connect(conn_id) {
             Ok(()) => {
                 {
@@ -1464,6 +1471,12 @@ impl NavView {
             if already {
                 continue;
             }
+            // 缺密码的连接不参与启动预连：预连是后台静默动作，没地方让用户补凭据，
+            // 连上去只会吃一个 1045（真机上就是这类噪声日志的来源）。
+            if self.host.missing_credential(&conn_id).is_some() {
+                tracing::info!(conn_id = %conn_id, "启动预连跳过：该连接没有保存密码");
+                continue;
+            }
             tracing::info!(conn_id = %conn_id, "启动预连（最多 3 个）：后台建连上次展开的连接");
             // 登记为「预连中」：成功后只标记已连接，不自动展开加载
             // （见 `NavViewState::prewarming` 的注释：全树并发回源会压垮连接池）。
@@ -1955,6 +1968,7 @@ impl NavView {
         &mut self,
         conn_id: &str,
         project_root: Option<&str>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         tracing::info!(conn_id = %conn_id, "【探针】toggle_connection 被调用");
@@ -1964,6 +1978,15 @@ impl NavView {
         let already =
             self.host.is_connected(conn_id) || self.nav.borrow().connected.contains(conn_id);
         tracing::info!(conn_id = %conn_id, already, "【探针】already 判定");
+        if !already {
+            if let Some(reason) = self.prompt_missing_credential(conn_id) {
+                // 缺密码不是连接错误：不派建连（否则必然 1045），直接把补凭据的入口摆到眼前。
+                self.host.notice(reason, cx);
+                self.host.edit_connection(conn_id, window, cx);
+                cx.notify();
+                return;
+            }
+        }
         let outcome = if already {
             self.host.disconnect(conn_id).map(|_| false)
         } else {
@@ -2003,6 +2026,24 @@ impl NavView {
             Err(e) => self.host.notice(format!("连接操作失败: {e}"), cx),
         }
         cx.notify();
+    }
+
+    /// 连接前的凭据预检：缺密码就拦下，返回要给用户看的那句话。
+    ///
+    /// 拦下来之后由调用方打开「编辑连接…」（复用现成对话框，不另做弹窗）。
+    /// **每个连接每会话只拦一次**：真有空口令的服务器（本机 root 空密码很常见），
+    /// 拦第二次就等于让用户永远连不上；第二次起按空密码直连，留一条 warn 作痕。
+    fn prompt_missing_credential(&mut self, conn_id: &str) -> Option<String> {
+        let reason = self.host.missing_credential(conn_id)?;
+        let first_time = self.cred_prompted.borrow_mut().insert(conn_id.to_string());
+        if !first_time {
+            tracing::warn!(
+                conn_id = %conn_id,
+                "该连接没有保存密码且用户已知情，按空密码直连"
+            );
+            return None;
+        }
+        Some(reason)
     }
 
     /// 启动预热进度轮询（已有存活任务时不重复启动）。
