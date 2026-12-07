@@ -140,3 +140,82 @@ fn open_renders_visible_dialog_layer_with_nonzero_bounds(cx: &mut TestAppContext
 
     eprintln!("[smoke] dialog-layer bounds = {:?}", layer);
 }
+
+/// 编辑态换壳：左树必须真的挂上（有尺寸），新建态的页签壳里不能出现它。
+///
+/// 这是刀 1 的唯一结构判据：`pages::shell_for(editing)` 分派正确 + 导航列进了元素树。
+/// 用 `None` / `Some(id)` 两次打开同一个对话框，比对 `#conn-nav-tree` 的有无。
+#[gpui_kit::test]
+fn edit_mode_mounts_left_tree_and_new_mode_does_not(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    let host_slot: Rc<RefCell<Option<Entity<Host>>>> = Rc::new(RefCell::new(None));
+    let host_slot_in = host_slot.clone();
+
+    let state_slot: Rc<RefCell<Option<Rc<ConnectionDialogState<Host>>>>> =
+        Rc::new(RefCell::new(None));
+    let state_slot_in = state_slot.clone();
+
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let state = Rc::new(ConnectionDialogState::<Host>::new(window, cx));
+        let shared = Rc::new(SharedState {
+            host: RefCell::new(None),
+        });
+        let host = cx.new(|_| Host {
+            shared: Rc::clone(&shared),
+        });
+        *shared.host.borrow_mut() = Some(host.clone());
+        *host_slot_in.borrow_mut() = Some(host.clone());
+        *state_slot_in.borrow_mut() = Some(state);
+        Root::new(host, window, cx)
+    });
+
+    let state = state_slot.borrow().clone().expect("对话框状态已创建");
+    let host = host_slot.borrow().clone().expect("宿主已创建");
+
+    // ① 编辑态：`Some(id)` → 左树。库里没有这条连接时 `load_for_edit` 直接返回，
+    //    表单为空但**外壳照常渲染**，正好用来单独验证外壳。
+    cx.update(|window, cx| {
+        state.open(
+            host.clone(),
+            Rc::new(SharedState {
+                host: RefCell::new(None),
+            }),
+            Some("nav-shell-probe".to_string()),
+            window,
+            cx,
+        );
+    });
+    cx.update(|_, cx| host.update(cx, |_, cx| cx.notify()));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let nav = bounds_of(cx, "conn-nav-tree");
+    let nav = nav.unwrap_or_else(|| panic!("编辑态必须有左树（#conn-nav-tree 未进元素树）"));
+    assert!(
+        f32::from(nav.size.width) > 0.0,
+        "左树必须有非零宽度，实际 {:?}",
+        nav.size
+    );
+
+    // ② 新建态：`None` → 页签壳，左树必须消失（否则两套壳同时在场）。
+    cx.update(|window, cx| {
+        state.open(
+            host.clone(),
+            Rc::new(SharedState {
+                host: RefCell::new(None),
+            }),
+            None,
+            window,
+            cx,
+        );
+    });
+    cx.update(|_, cx| host.update(cx, |_, cx| cx.notify()));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert!(
+        bounds_of(cx, "conn-nav-tree").is_none(),
+        "新建态不该有左树（页签壳里由 TabBar 导航）"
+    );
+}

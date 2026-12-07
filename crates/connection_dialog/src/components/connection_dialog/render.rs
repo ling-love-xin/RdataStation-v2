@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::data_source_service::ReferenceField;
+use gpui_kit::component::IndexPath;
 use shared::i18n::tr;
 
 /// 「保存并退出」批量提交的**后台结果**（用户决策 2026-10-02：批量落库暂存栏全部条目）。
@@ -922,42 +923,85 @@ impl<H: 'static> ConnectionDialogState<H> {
                 ResizableState::default()
             });
 
+            // ---- 外壳分派 + 编辑态左树的列表 ----
+            // 新建态保持页签（用户 2026-12-07 裁定），编辑态换成左树；判定只在 `shell_for` 一处。
+            let editing_now = editing_id.borrow().is_some();
+            let shell = shell_for(editing_now);
+            // 行集合随类型走（文件型没有「网络通道」）：委托每帧读这个标记，行数与页数才不会错位。
+            state.nav_is_file_db.set(is_file_db);
+            // 懒建（与 `type_tree` 同一套做法）：委托要拿对话框自身的 `Rc`，`new()` 里拿不到自己。
+            if self.nav_tree.borrow().is_none() {
+                let list = cx.new(|cx| {
+                    ListState::new(
+                        NavTreeDelegate::new(Rc::clone(self), entity.clone(), shared.clone()),
+                        window,
+                        cx,
+                    )
+                });
+                *self.nav_tree.borrow_mut() = Some(list);
+            }
+            let nav_list = self.nav_tree.borrow().clone();
+            // 当前节点必须落在本类型的行集合里：文件型点了「网络通道」再改回网络型之前，
+            // 或者草稿恢复到一个本类型没有的节点上，都要先归位到第一行，否则右列空白。
+            let nodes_now = nav_nodes(is_file_db);
+            if !nodes_now.contains(&state.active_node.get()) {
+                state.active_node.set(nodes_now[0]);
+            }
+            let active_node_now = state.active_node.get();
+            // 列表选中行与 `active_node` 对齐（只在真的不一致时写，避免每帧自激重绘）。
+            // 走 `set_selected_index` 不会反向改 `active_node`：委托里对"值没变"提前 return 了。
+            if let Some(list) = nav_list.as_ref() {
+                let want_row = nodes_now.iter().position(|n| *n == active_node_now);
+                let cur_row = list.read(cx).selected_index().map(|ix| ix.row);
+                if cur_row != want_row {
+                    list.update(cx, |s, cx| {
+                        s.set_selected_index(want_row.map(IndexPath::new), window, cx);
+                    });
+                }
+            }
+
             let theme = cx.theme();
 
             // ---- Tab 条（gpui-component `TabBar::underline`，决策 #84）----
+            // 只出现在**新建态**（页签壳）；编辑态由左树承担导航（`DialogShell::LeftTree`）。
             // 呈现在收敛后的三页（无网络型 → 两页）：常规 / 网络 / 高级（#110）。
             // 「可见下标 ⇄ 内部索引」仍需映射：文件型藏起「网络」；2 / 3 已并入 4。
             let tab_defs: Vec<(&'static str, usize)> = dialog_tab_defs(is_file_db);
-            let tab_ix_now = normalize_tab_index(active_tab.get(), is_file_db);
-            let tab_selected = visible_tab_index(&tab_defs, tab_ix_now);
-            let tab_bar = div()
-                .border_b_1()
-                .border_color(theme.colors.border)
-                .child(
-                    TabBar::new("conn-tabs")
-                        .underline()
-                        .with_size(Size::Small)
-                        .selected_index(tab_selected)
-                        // 标题（常规/网络/高级）本身只有两个字，`underline` 变体左右的
-                        // inner padding 是 0，标签之间只剩 TabBar 的 12px 间隔 → 显得挤。
-                        // 每个页签自己补 12px 左右内距（下划线随之变宽），不改组件实现。
-                        .children(
-                            tab_defs
-                                .iter()
-                                .map(|(label, _)| Tab::new().label(*label).px(rems(GAP_LG))),
-                        )
-                        .on_click({
-                            let defs = tab_defs.clone();
-                            let active_tab = active_tab.clone();
-                            let entity = entity.clone();
-                            move |ix, _window, app| {
-                                if let Some((_, tab_ix)) = defs.get(*ix) {
-                                    active_tab.set(*tab_ix);
-                                    entity.update(app, |_, cx| cx.notify());
+            let tab_ix_now = match shell {
+                DialogShell::LeftTree => legacy_tab_of(active_node_now),
+                DialogShell::Tabs => normalize_tab_index(active_tab.get(), is_file_db),
+            };
+            let tab_bar = match shell {
+                DialogShell::LeftTree => None,
+                DialogShell::Tabs => {
+                    let tab_selected = visible_tab_index(&tab_defs, tab_ix_now);
+                    Some(div().border_b_1().border_color(theme.colors.border).child(
+                        TabBar::new("conn-tabs")
+                            .underline()
+                            .with_size(Size::Small)
+                            .selected_index(tab_selected)
+                            // 标题（常规/网络/高级）本身只有两个字，`underline` 变体左右的
+                            // inner padding 是 0，标签之间只剩 TabBar 的 12px 间隔 → 显得挤。
+                            // 每个页签自己补 12px 左右内距（下划线随之变宽），不改组件实现。
+                            .children(
+                                tab_defs
+                                    .iter()
+                                    .map(|(label, _)| Tab::new().label(*label).px(rems(GAP_LG))),
+                            )
+                            .on_click({
+                                let defs = tab_defs.clone();
+                                let active_tab = active_tab.clone();
+                                let entity = entity.clone();
+                                move |ix, _window, app| {
+                                    if let Some((_, tab_ix)) = defs.get(*ix) {
+                                        active_tab.set(*tab_ix);
+                                        entity.update(app, |_, cx| cx.notify());
+                                    }
                                 }
-                            }
-                        }),
-                );
+                            }),
+                    ))
+                }
+            };
 
             // ---- 单列分组大纲：共用的分组构造器（常规与高级 Tab 同一套排版）----
             // 分组标题行 = 折叠手柄；折叠态存 `collapsed_sections`（纯 UI 偏好）。
@@ -1758,48 +1802,85 @@ impl<H: 'static> ConnectionDialogState<H> {
             );
             let side_width = theme.font_size * crate::ui::DIALOG_SIDEBAR_WIDTH;
 
-            let body = body.child(
-                h_resizable("conn-body-split")
-                    // 左列 `fixed()`：窗口 / 对话框变宽变窄时保持用户拖到的宽度，差值由右列吸收；
-                    // 不然拖宽之后一改窗口大小，比例会被重新摊回默认值。
-                    .with_state(&split_state)
-                    .child(
-                        resizable_panel()
-                            .size(side_width)
-                            .size_range(side_range)
-                            .fixed()
-                            .child(side_panel),
-                    )
-                    .child(resizable_panel().child(
-                        div()
-                            // 右列：Header + Tab 条定高，Tab 内容区 `flex_1` 吃剩余高度
-                            // + 结果行固定行高——三者加起来恰好等于行高，底部不会被裁。
-                            //
-                            // `min_h_0` 是关键：flex 子项的 `min-height: auto` 默认是
-                            // **内容最小高**，不给 0 的话长内容（常规 Tab 约 800px）会把列
-                            // 撞得比行高还高，`flex_1` 也就压不住内容区（实测：Tab 0 = 801px）。
-                            .v_flex()
-                            .flex_1()
-                            .h_full()
-                            .min_h_0()
-                            .min_w(rems(0.))
-                            .gap_2()
-                            .child(header_ui)
-                            .child(tab_bar)
-                            .child(tab_body)
-                            .child(
-                                div()
-                                    .id("conn-result-row")
-                                    // 测试快照：结果行是右列的**最后一个固定高度块**——
-                                    // 它的底边是否超出 `conn-body-row` 底边，就是“右列溢出 / 被裁”
-                                    // 的直接判据（旧实现这里超出 168px）。
-                                    .test_support()
-                                    .flex_shrink_0()
-                                    .px(rems(GAP_LG))
-                                    .child(result_ui),
-                            ),
-                    )),
+            // 右列：Header + （页签壳）Tab 条 定高，内容区 `flex_1` 吃剩余高度
+            // + 结果行固定行高——三者加起来恰好等于行高，底部不会被裁。
+            //
+            // `min_h_0` 是关键：flex 子项的 `min-height: auto` 默认是
+            // **内容最小高**，不给 0 的话长内容（常规 Tab 约 800px）会把列
+            // 撞得比行高还高，`flex_1` 也就压不住内容区（实测：Tab 0 = 801px）。
+            let mut right_col = div()
+                .v_flex()
+                .flex_1()
+                .h_full()
+                .min_h_0()
+                .min_w(rems(0.))
+                .gap_2()
+                .child(header_ui);
+            // 编辑态没有 Tab 条（导航在左树）：不给 `None` 占位，右列顶部直接是 Header。
+            if let Some(bar) = tab_bar {
+                right_col = right_col.child(bar);
+            }
+            let right_col = right_col.child(tab_body).child(
+                div()
+                    .id("conn-result-row")
+                    // 测试快照：结果行是右列的**最后一个固定高度块**——
+                    // 它的底边是否超出 `conn-body-row` 底边，就是“右列溢出 / 被裁”
+                    // 的直接判据（旧实现这里超出 168px）。
+                    .test_support()
+                    .flex_shrink_0()
+                    .px(rems(GAP_LG))
+                    .child(result_ui),
             );
+
+            // 左列两种壳：
+            // - 新建态 = 可拖动侧栏（类型树 + 暂存列表），分隔条与拖拽全交给 `h_resizable`；
+            // - 编辑态 = 固定宽度导航树（`DIALOG_NAV_WIDTH`），不参与拖动——树只有一行行页面名，
+            //   宽度不需要用户调；拖动句柄留着反而会和"整块导航"的直觉冲突。
+            let body = match shell {
+                DialogShell::LeftTree => body.child(
+                    div()
+                        .h_flex()
+                        .items_stretch()
+                        .w_full()
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            div()
+                                .id("conn-nav-tree")
+                                // 测试锚点：`debug_bounds` 只认 `debug_selector`（`id` 到不了观测里）。
+                                // 编辑态有它、新建态没有——这是「换壳生效」的结构判据。
+                                .debug_selector(|| "conn-nav-tree".to_string())
+                                .test_support()
+                                .flex_shrink_0()
+                                .w(theme.font_size * crate::ui::DIALOG_NAV_WIDTH)
+                                .h_full()
+                                .min_h_0()
+                                .py_2()
+                                .px_1()
+                                // 与右列同一底色语汇（右列是 `muted`），分隔线只留 1px 边框。
+                                .border_r_1()
+                                .border_color(theme.colors.border)
+                                .when_some(nav_list.as_ref(), |d, list| {
+                                    d.child(List::new(list).w_full())
+                                }),
+                        )
+                        .child(right_col),
+                ),
+                DialogShell::Tabs => body.child(
+                    h_resizable("conn-body-split")
+                        // 左列 `fixed()`：窗口 / 对话框变宽变窄时保持用户拖到的宽度，差值由右列吸收；
+                        // 不然拖宽之后一改窗口大小，比例会被重新摊回默认值。
+                        .with_state(&split_state)
+                        .child(
+                            resizable_panel()
+                                .size(side_width)
+                                .size_range(side_range)
+                                .fixed()
+                                .child(side_panel),
+                        )
+                        .child(resizable_panel().child(right_col)),
+                ),
+            };
 
             PanelView {
                 body: body.into_any_element(),

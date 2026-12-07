@@ -41,6 +41,10 @@ impl<H: 'static> ConnectionDialogState<H> {
             result_expanded: Rc::new(Cell::new(false)),
             remark,
             active_tab: Rc::new(Cell::new(0)),
+            // 编辑态左树的默认落点：第一个节点（= 连接设置）。
+            active_node: Rc::new(Cell::new(EditorNode::Connection)),
+            nav_is_file_db: Rc::new(Cell::new(false)),
+            nav_tree: Rc::new(RefCell::new(None)),
             env: cx.new(|cx| {
                 SelectState::new(
                     SearchableVec::new(Vec::<SharedString>::new()),

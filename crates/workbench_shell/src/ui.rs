@@ -420,6 +420,11 @@ pub const DIALOG_SIDEBAR_WIDTH: f32 = 12.5;
 pub const DIALOG_SIDEBAR_MIN_WIDTH: f32 = 8.0;
 /// 对话框侧栏可拖上限比例（两列行宽的 2/5；剩余给右列表单，用户 2026-12-03 口径）
 pub const DIALOG_SIDEBAR_MAX_RATIO: f32 = 0.4;
+/// 编辑态左树宽（12.5rem = 200px；`conn-nav-tree`）
+///
+/// 与 `DIALOG_SIDEBAR_WIDTH` 数值相同但**语义不同**：侧栏是可拖的两列行左列，左树是
+/// 编辑态替代 `TabBar` 的导航列，不参与拖动。分开命名是为了将来一处调整不牵连另一处。
+pub const DIALOG_NAV_WIDTH: f32 = 12.5;
 /// 认证方法 / 引用配置标签列宽（5.75rem = 92px；`flex_shrink_0` 定宽让值列对齐）
 pub const DIALOG_LABEL_COLUMN_WIDTH: f32 = 5.75;
 /// 测试消息 / 结果占位高（1.125rem = 18px = `text_xs` 行高；无消息时空 div 占位防跳动）

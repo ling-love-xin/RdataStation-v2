@@ -458,6 +458,9 @@ impl<H: 'static> ConnectionDialogState<H> {
         // 文件型的「网络」由渲染入口按类型再归一（那里才有 `is_file_db`）。
         self.active_tab
             .set(normalize_tab_index(d.active_tab, false));
+        // 左树节点跟随草稿里的页签（草稿只存 0/1/4 三档；2/3 已收敛到 4）。
+        self.active_node
+            .set(node_of_legacy_tab(self.active_tab.get()));
         *self.props.borrow_mut() = d.props;
         *self.policy_override_keys.borrow_mut() = d.sec_overrides;
         // 第四行驱动附加项（草稿仅内存保存这两个值；已保存连接由 options 回读覆盖）。

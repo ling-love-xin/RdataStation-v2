@@ -1,4 +1,6 @@
-//! 编辑态左树的**节点模型**与旧页签索引的**双向映射**（刀 0：只建接缝，不改视觉）。
+//! 编辑态左树的**节点模型**、外壳判定与旧页签索引的**双向映射**。
+//!
+//! 刀 0 只建接缝；刀 1 起由 `render.rs` 消费 [`shell_for`] / [`nav_nodes`] / [`nav_label`]。
 //!
 //! 背景：现在编辑态是单层页签（`dialog_tab_defs`，内部索引 0 常规 / 1 网络 / 4 高级），
 //! 目标是四顶层左树 + 三个子节点。换壳之前先把"页签索引 ↔ 树节点"这张对照表钉死，
@@ -14,8 +16,15 @@
 /// 七个值对应原型 `data-bpage` 的七个面板；其中 [`EditorNode::Network`] /
 /// [`EditorNode::DriverProps`] / [`EditorNode::SessionInit`] 是
 /// [`EditorNode::Connection`] 的**子节点**（见 [`EditorNode::parent`]）。
+///
+/// `pub` 而非 `pub(crate)`：它出现在 `ConnectionDialogState::active_node` 这个 pub 字段上，
+/// 类型比字段更私会让 rustc 报 `private_interfaces`。
+//
+// 三个"将来才有页面"的节点（会话初始化 / 元数据 / 错误和超时）目前在 `nav_label` /
+// `nav_key` / `legacy_tab_of` 的 match 里出现，但还没有构造点——刀 5–8 才有。
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EditorNode {
+pub enum EditorNode {
     /// 连接设置（连接参数 + 数据库认证 + 连接安全）
     Connection,
     /// 连接设置 › 网络通道（有序引用行）
@@ -34,6 +43,9 @@ pub(crate) enum EditorNode {
 
 impl EditorNode {
     /// 所属顶层节点（顶层节点的 `parent` 是自己，便于"选中子节点时高亮父节点"）。
+    ///
+    /// 刀 3 引入父子缩进后由渲染消费；本刀树是扁平的，先留着。
+    #[allow(dead_code)]
     pub(crate) fn parent(self) -> Self {
         match self {
             Self::Network | Self::DriverProps | Self::SessionInit => Self::Connection,
@@ -41,9 +53,76 @@ impl EditorNode {
         }
     }
 
-    /// 是否是子节点（渲染时缩进一级）。
+    /// 是否是子节点（渲染时缩进一级；同 `parent`，刀 3 起消费）。
+    #[allow(dead_code)]
     pub(crate) fn is_subnode(self) -> bool {
         self.parent() != self
+    }
+}
+
+/// 对话框外壳：新建态沿用页签，编辑态用左树（用户 2026-12-07 裁定，**长期双壳**）。
+///
+/// 两套壳只决定「导航怎么摆」，页面本体是同一批函数——不允许按 `editing` 分叉出两份表单。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DialogShell {
+    /// 页签（新建态）：左栏仍是类型树 + 暂存列表，右列顶部是 `TabBar`。
+    Tabs,
+    /// 左树（编辑态）：左栏是导航树，右列顶部不再有 `TabBar`。
+    LeftTree,
+}
+
+/// 当前该用哪套外壳（唯一判定点，别在渲染里再写一遍 `editing_id.is_some()`）。
+pub(crate) fn shell_for(editing: bool) -> DialogShell {
+    if editing {
+        DialogShell::LeftTree
+    } else {
+        DialogShell::Tabs
+    }
+}
+
+/// 编辑态左树当前可见的节点。
+///
+/// **只放已经有内容的页**（用户口径：无消费点的项不发布）。所以本刀只有三行——
+/// 旧的三页各占一个节点；元数据 / 常规 / 会话初始化 / 错误和超时随刀 5–8 逐页落地后再加进来。
+///
+/// 文件型库没有网络页（与 `dialog_tab_defs` 同口径），这里同样不出现「网络通道」，
+/// 否则点进去是一张空页。
+pub(crate) fn nav_nodes(is_file_db: bool) -> &'static [EditorNode] {
+    const NETWORK_DB: [EditorNode; 3] = [
+        EditorNode::Connection,
+        EditorNode::Network,
+        EditorNode::DriverProps,
+    ];
+    const FILE_DB: [EditorNode; 2] = [EditorNode::Connection, EditorNode::DriverProps];
+    if is_file_db { &FILE_DB } else { &NETWORK_DB }
+}
+
+/// 节点在树里显示的文案。
+///
+/// `DriverProps` 暂时显示旧页名「高级」：本刀的内容仍是合并的高级页（驱动属性 + 环境与策略 +
+/// 能力矩阵），叫「驱动属性」会名不副实；刀 4 把三组拆开后再改回「驱动属性」。
+pub(crate) fn nav_label(node: EditorNode) -> &'static str {
+    match node {
+        EditorNode::Connection => "连接设置",
+        EditorNode::Network => "网络通道",
+        EditorNode::DriverProps => "高级",
+        EditorNode::SessionInit => "会话初始化",
+        EditorNode::General => "常规",
+        EditorNode::Metadata => "元数据",
+        EditorNode::Errors => "错误和超时",
+    }
+}
+
+/// 节点的稳定标识（`ElementId` 用；改文案不影响它）。
+pub(crate) fn nav_key(node: EditorNode) -> &'static str {
+    match node {
+        EditorNode::Connection => "connection",
+        EditorNode::Network => "network",
+        EditorNode::DriverProps => "driver-props",
+        EditorNode::SessionInit => "session-init",
+        EditorNode::General => "general",
+        EditorNode::Metadata => "metadata",
+        EditorNode::Errors => "errors",
     }
 }
 
@@ -67,12 +146,11 @@ pub(crate) fn node_of_legacy_tab(ix: usize) -> EditorNode {
     }
 }
 
-/// 树节点 → 旧页签索引（写草稿用）。
+/// 树节点 → 旧页签索引（内容派发用）。
 ///
-/// **刀 0 的已知上限**：旧的 `Draft::active_tab` 只有 0/1/2/3/4 五个槽位，
-/// 表达不了 `SessionInit` / `Metadata` / `Errors` 三个新节点，一律退到 `4`（驱动属性）。
-/// 刀 1 起草稿会额外写一个可选的 `editor_node` 键（缺省回退本函数），届时往返才真正闭合。
-#[allow(dead_code)] // 刀 1 起由草稿序列化消费；此处先与反向映射成对给出，避免两处各写一份。
+/// **已知上限**：旧的 `Draft::active_tab` 只有 0/1/2/3/4 五个槽位，表达不了
+/// `SessionInit` / `Metadata` / `Errors` 三个新节点，一律退到 `4`（高级页）。
+/// 这三个节点在刀 5–8 才有真页面，届时再决定是否给草稿加可选的 `editor_node` 键。
 pub(crate) fn legacy_tab_of(node: EditorNode) -> usize {
     match node {
         EditorNode::Connection => 0,
@@ -85,8 +163,69 @@ pub(crate) fn legacy_tab_of(node: EditorNode) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{legacy_tab_of, node_of_legacy_tab, EditorNode};
+    use super::{legacy_tab_of, nav_label, nav_nodes, node_of_legacy_tab, shell_for, DialogShell, EditorNode};
     use crate::components::connection_dialog::helpers::{normalize_tab_index, visible_tab_index};
+
+    #[test]
+    fn shell_follows_editing_state() {
+        assert_eq!(shell_for(true), DialogShell::LeftTree, "编辑态用左树");
+        assert_eq!(shell_for(false), DialogShell::Tabs, "新建态保持页签（用户 2026-12-07 裁定）");
+    }
+
+    #[test]
+    fn nav_shows_only_pages_that_exist() {
+        // 本刀的节点集合 = 三个已有页；加节点必须同时有页面，否则点进去是空页。
+        let net = nav_nodes(false);
+        assert_eq!(
+            net,
+            &[
+                EditorNode::Connection,
+                EditorNode::Network,
+                EditorNode::DriverProps
+            ]
+        );
+        // 文件型没有网络页（与 `dialog_tab_defs` 同口径）。
+        let file = nav_nodes(true);
+        assert_eq!(file, &[EditorNode::Connection, EditorNode::DriverProps]);
+    }
+
+    #[test]
+    fn every_visible_node_maps_to_a_visible_legacy_tab() {
+        // 防止「树上有节点、页签里没有对应页」导致的白页：网络型三页、文件型两页都在
+        // `dialog_tab_defs` 的可见集合里。
+        for is_file in [false, true] {
+            for node in nav_nodes(is_file) {
+                let tab = legacy_tab_of(*node);
+                assert_ne!(tab, 2, "{node:?} 落到了已收敛的旧「能力」页");
+                assert_ne!(tab, 3, "{node:?} 落到了已收敛的旧「驱动属性」页");
+                if is_file {
+                    assert_ne!(tab, 1, "文件型不该有网络页");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nav_labels_are_non_empty_and_distinct() {
+        let all = [
+            EditorNode::Connection,
+            EditorNode::Network,
+            EditorNode::DriverProps,
+            EditorNode::SessionInit,
+            EditorNode::General,
+            EditorNode::Metadata,
+            EditorNode::Errors,
+        ];
+        for (i, a) in all.iter().enumerate() {
+            assert!(!nav_label(*a).is_empty());
+            for b in &all[i + 1..] {
+                assert_ne!(nav_label(*a), nav_label(*b), "{a:?} 与 {b:?} 文案重复");
+            }
+        }
+        // 旧页名沿用：本刀内容仍是合并的高级页，不能写成「驱动属性」。
+        assert_eq!(nav_label(EditorNode::DriverProps), "高级");
+        assert_eq!(nav_label(EditorNode::Connection), "连接设置");
+    }
 
     #[test]
     fn legacy_tab_indices_map_to_nodes() {

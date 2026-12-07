@@ -133,8 +133,10 @@ mod general_tab;
 mod header;
 mod helpers;
 mod managers;
+// 编辑态左树导航（`List` + 委托，刀 1）。
+mod nav_tree;
 mod network_tab;
-// 编辑态左树的节点模型 + 旧页签索引映射（刀 0：接缝，不参与渲染）。
+// 编辑态左树的节点模型 + 外壳判定 + 旧页签索引映射。
 mod pages;
 mod panels;
 mod project_picker;
@@ -156,6 +158,8 @@ pub(crate) use side_panel::*;
 pub use draft_list::DraftListDelegate;
 pub(crate) use helpers::*;
 pub(crate) use managers::*;
+pub(crate) use nav_tree::NavTreeDelegate;
+pub(crate) use pages::*;
 pub use project_picker::{
     PROJECT_NEW_LABEL, PROJECT_NONE_LABEL, PROJECT_OPEN_LABEL, ProjectItem, ProjectItemKind,
 };
@@ -507,6 +511,13 @@ pub struct ConnectionDialogState<H: 'static> {
     pub remark: Entity<InputState>,
     /// 0 常规 / 1 网络 / 2 能力 / 3 驱动属性 / 4 高级。
     pub active_tab: Rc<Cell<usize>>,
+    /// 编辑态左树的当前节点（新建态不使用，页签仍走 `active_tab`）。
+    pub active_node: Rc<Cell<EditorNode>>,
+    /// 当前选中类型是否属于「文件型库」（每帧由 render 写入；左树行集合与它同源）。
+    ///
+    /// 放这里而不是塞进委托的构造参数：编辑态改驱动会让行集合（有无「网络通道」）跟着变，
+    /// 委托每帧读一次比"类型变了就重建列表"省事，也不丢选中态。
+    pub nav_is_file_db: Rc<Cell<bool>>,
     pub env: Entity<SelectState<SearchableVec<SharedString>>>,
     pub env_list: Rc<RefCell<Vec<Environment>>>,
     /// 认证方法（选项来自当前驱动的 `supported_auth_types`；连接时用于注入凭据）。
@@ -661,6 +672,11 @@ pub struct ConnectionDialogState<H: 'static> {
     ///
     /// `open()` 里懒建（委托要拿对话框自身的 `Rc`，`new()` 里还拿不到）。
     pub type_tree: Rc<RefCell<Option<Entity<ListState<TypeTreeDelegate<H>>>>>>,
+    /// 编辑态左树（`List` 组件；行 = `pages::nav_nodes`）。
+    ///
+    /// 与 `type_tree` 同样在 render 里懒建（委托要拿对话框自身的 `Rc`）。
+    /// 新建态不用它，但把它建好放在这里没有代价——切到编辑态就是现成的。
+    pub nav_tree: Rc<RefCell<Option<Entity<ListState<NavTreeDelegate<H>>>>>>,
 }
 
 /// 创建一个**掩码显示**的单行输入（凭据：密码 / 私钥口令）。
