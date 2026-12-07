@@ -1,0 +1,368 @@
+# 连接配置「编辑态左树」开发计划
+
+> 依据：`docs/analysis/DBeaver连接配置页机制分析-2026-12-07.md`（§10 四页字段表、§13 对齐方案）、原型 `docs/analysis/connection-dialog-prototype/新增数据源-布局原型对比.html`（B 形态，功能已全接通，94 条 jsdom 断言通过）。
+> 本文件只做一件事：把原型里的每一个可用控件，落到 RDS 现有 Rust/GPUI 代码的真实文件与函数上，并说清分几刀、每刀怎么验、哪里可能翻车。
+> 日期：2026-12-07。当前主树 `main` 干净。
+
+---
+
+## 0. 一句话结论
+
+现在这块面板是**单层页签 + 两行 Header**（常规 / 网络 / 高级，内部索引 0 / 1 / 4）。原型要的是**四顶层左树 + 三个子节点**。所以这不是"调样式"，是**换外壳 + 重新分配字段归属**，必须按刀切，且第一刀只能动接缝、不能动视觉——否则旧草稿、暂存列表、smoke 用例会同时红。
+
+改动范围：`crates/connection_dialog`（主体）+ `crates/connection`（`advanced_options` 子对象）+ 只读引用 `crates/settings`（全局默认值）。**不动** SQL 执行、事务、策略判定。唯二触及"建连路径"的是刀 6（建连后 `set_schema`）与刀 8（超时覆盖读值），都不改执行语义。
+
+---
+
+## 1. 目标形态
+
+```
+┌ 编辑连接 · zz-jump-a ─────────────────────────────────────┐  ← Header 退化为只读身份条
+├──────────────┬───────────────────────────────────────────┤
+│ 连接设置  3  │                                           │
+│  ├ 网络通道  │            当前节点的内容区                │
+│  ├ 驱动属性  │        （单列分组大纲，可滚动）             │
+│  └ 会话初始化│                                           │
+│ 常规      1  │                                           │
+│ 元数据    0  │                                           │
+│ 错误和超时 1 │                                           │
+├──────────────┴───────────────────────────────────────────┤
+│ [测试连接]                    [取消] [保存]                │
+└──────────────────────────────────────────────────────────┘
+```
+
+节点右侧的 `3 / 1 / 0 / 1` 是"本节点有值/有覆盖的项数"（来自原型的副标题），缺失项在节点上打 `!`——复用现有 Header 的 `danger` 小圆点语义（`helpers/mod.rs:66-89` `header_label_state`）。
+
+**四个顶层 + 三个子节点**，与原型 `data-bpage` 七值一一对应：
+
+| 原型 `data-bpage` | 左树位置 | 现状在哪 |
+| --- | --- | --- |
+| `conn` | 连接设置（顶层） | Header 身份字段 + `general_tab.rs` 三组 |
+| `net` | └ 网络通道 | `network_tab.rs`（整页） |
+| `adv` | └ 驱动属性 | `advanced_tab.rs:150-168`（第一组） |
+| `init` | └ 会话初始化 | **不存在** |
+| `gen` | 常规（顶层） | Header 身份字段 + `advanced_tab.rs:170-201`（环境与策略）+ `:224-…`（能力只读） |
+| `meta` | 元数据（顶层） | **不存在** |
+| `err` | 错误和超时（顶层） | **不存在**（仅全局 `connect_timeout_ms`） |
+
+---
+
+## 2. 现状核对（都是本次现读的代码，不是记忆）
+
+| # | 事实 | 位置 |
+| --- | --- | --- |
+| 1 | 外壳是 `TabBar::underline`，页集合由 `dialog_tab_defs()` 决定：网络型 3 页（常规/网络/高级），文件型 2 页 | `render.rs:927-960`、`helpers/mod.rs:413-419` |
+| 2 | 内部索引是 0/1/4，"能力(2)""驱动属性(3)"已并入高级，靠 `normalize_tab_index` / `visible_tab_index` 兜旧草稿 | `helpers/mod.rs:421-444`、`helpers/tests.rs:613-641` |
+| 3 | 页签状态是 `Rc<Cell<usize>>`，草稿序列化按 `normalize_tab_index(d.active_tab, false)` 还原 | `state.rs:43`、`mod.rs:507`、`staging.rs:109/240/339/459-460` |
+| 4 | Header 两行：第一行 名称/驱动/作用域/项目/分组/备注/标签，第二行就是 TabBar | `header.rs:61-140`、`:440`、`:472` |
+| 5 | 常规页是三组单列大纲：连接设置 / 数据库认证 / 连接安全（SSL） | `general_tab.rs:672`、`:682`、`:706` |
+| 6 | 高级页是三组：驱动属性 / 环境与策略 / 能力（只读） | `advanced_tab.rs:150`、`:170`、`:224` |
+| 7 | 已落库的连接级扩展点全在 `advanced_options` JSON：`ssl` / `policy_overrides` / `navigator`，按"子对象 + 保留其他键"合并 | `state.rs:1775-1836`（写）、`:1459-1512`（读）、`connection/model.rs:174-225`（`NavigatorSettings` 范式） |
+| 8 | 连接表结构：`options`、`advanced_options`、`driver_properties`、`schema_name`、`network_refs` 都是既有列；最新迁移 `project_meta/043`、`global/046` | `store/migrations/project_meta/002_refactor_connections.sql`、`010`、`041` |
+| 9 | 全局连接默认值只有两项：`connect_timeout_ms`（15000）、`lan_disable_tls`。**`query_timeout_ms` 是已裁撤字段**，只出现在旧配置容错用例里 | `settings/model/connection.rs:5-16`、`settings/model/mod.rs:107-123` |
+| 10 | 超时的唯一消费点是建连：`settings::connection_defaults().connect_timeout_ms` → `Duration` | `connection_service/runtime.rs:427-428`、`:475` |
+| 11 | 对话框新增/编辑共用一套状态，靠 `editing_id: Option<String>` 区分 | `state.rs:115`、`staging.rs:351-380`、`render.rs:1647` |
+| 12 | 有独立预览窗口（只开面板本体，不用起工作台） | `examples/preview.rs`，`cargo run -p rds-connection-dialog --example connection-dialog-preview` |
+| 13 | 有窗口级冒烟（层与面板必须真有非零 bounds） | `tests/dialog_window_smoke.rs` |
+| 14 | gpui-kit 有现成左树件：`Sidebar` / `SidebarMenu` / `SidebarMenuItem`（`.active()` / `.children()` / `.suffix()` / `.key()` / `.click_to_open()`，`Role::Tree`） | `vendor/gpui-component/src/sidebar/menu.rs:122-246`、`sidebar/mod.rs:234-310` |
+
+> 第 14 条是"第一铁律"的结论：**左树不需要手搓**。`SidebarMenuItem` 已经同时给了图标、子节点、选中态、行尾后缀（正好放副标题与 `!` 红点）、以及子菜单展开。唯一待确认的是**键盘方向键**（见 §6 风险 3）。
+
+---
+
+## 3. 差距矩阵
+
+| 原型能力 | 现状 | 动作 | 档 |
+| --- | --- | --- | --- |
+| 左树外壳 + 子节点 | 页签 | 换壳（`Sidebar`） | P0 |
+| Header 退化为身份条 | Header 兼做表单 | 拆字段 | P0 |
+| 连接设置：连接参数（含 URI 双模式） | 已有（`general_tab.rs` 连接设置组） | 搬 | P0 |
+| 连接设置：认证 + 凭据引用器 | 已有 | 搬 | P0 |
+| 连接设置：SSL/TLS 六档 | 已有 | 搬 | P0 |
+| 网络通道：有序引用行 | 已有（`network_tab.rs`） | 搬成子节点 | P0 |
+| 驱动属性：kv 覆盖表 | 已有 | 搬成子节点 | P0 |
+| 会话初始化：默认 schema | `schema_name` 列有，但无"建连后 set_schema"调用 | 新增字段语义 + 建连钩子 | P0 |
+| 会话初始化：保活秒数 | PG 驱动已消费 `keepalivesIdle`（默认 60） | 只加 UI，写 `driver_properties` | P0 |
+| 会话初始化：隔离级别 / 空闲回收 / Bootstrap | 无通道，Bootstrap 还撞 SQL guard | **不发布**（页面留一行说明） | P2 |
+| 会话初始化：自动提交 | 已被 `TX_AUTO_COMMIT` 明确否决（手动事务） | **不出现控件** | 不做 |
+| 常规：名称/描述/归属/项目/分组/标签 | Header 里 | 搬 | P0 |
+| 常规：环境与策略 | `advanced_tab.rs:170-201` | 搬 | P0 |
+| 常规：能力（只读）折叠 | `advanced_tab.rs:224` | 搬 | P0 |
+| 常规：过滤器四档 + 全局 | store 已有（`navigator.visible_databases` / `global_mask` / `set_object_mask`） | 加第二入口（不另存） | P1 |
+| 常规：列级过滤 | 无列级模型 | 禁用行 + 写明原因 | 不做 |
+| 元数据 6 项 | 无 | 逐项核查消费点后**只发布有消费点的** | P1（部分） |
+| 错误和超时 7 项 | 只有全局 `connect_timeout_ms` | 只发布"打开连接超时"覆盖 | P1（1/7） |
+| 保存语义：校验定位 / UNCHANGED / 重连询问 | 无（当前只校验名称/驱动） | 新增 | P1 |
+| 内层页签 / 驱动页注册 | — | **不做**（§11.3/§11.4 已论证） | 不做 |
+
+---
+
+## 4. 数据模型决定（这节决定后面八刀怎么写）
+
+### 4.1 不新增表、不新增列，全部落 `advanced_options` 子对象
+
+理由不是"省事"，是**已经有一条跑通的范式**：`NavigatorSettings`（`connection/model.rs:174-225`）定义了 `const KEY`、`from_advanced_options`（坏 JSON / 缺键一律回默认、不 panic）、`apply_to_advanced_options`（保留 `ssl` / `policy_overrides` 等其他键）。新字段照抄这个范式，写读两端各自有单测，就不会出现"读得出来但保存被覆盖"。
+
+新增四个子对象（全部可选、全部"键不存在 = 继承"）：
+
+```jsonc
+{
+  "ssl": { "mode": "require" },            // 既有
+  "policy_overrides": ["security"],         // 既有
+  "navigator": { "show_system_objects": true }, // 既有
+  "session": {                              // 新 · 会话初始化
+    "default_schema": "public",
+    "keepalive_secs": 60
+  },
+  "timeouts": {                             // 新 · 错误和超时（只发布这一项）
+    "connect_ms": 30000
+  },
+  "meta": {                                 // 新 · 元数据（核查通过的项才写）
+    "case_sensitive": true
+  }
+}
+```
+
+### 4.2 "继承"必须是真空缺，不是复制全局值
+
+DBeaver 的坑在 §10.5 已记：它靠"store 里有没有这个 key"判断覆盖，用户在界面上看不出"这个值是我手写的还是继承来的"。我们统一：
+
+- 三态控件 = `继承 / 开 / 关`（下拉），数字控件 = **空 = 继承**（placeholder 显示当前继承到的值）；
+- 继承态**不写键**（写 `null` 也不行，要真删键）；全局值改了，继承的连接自动跟随；
+- 左树副标题只数"覆盖项"，不数继承项。
+
+### 4.3 新建态与编辑态共用一套状态
+
+`editing_id` 已存在（`state.rs:115`）。不需要两套状态机，只需要两套**页集合**（§5 决定点 a）。
+
+---
+
+## 5. 三条已拍板的口径（2026-12-07 用户裁定）
+
+| # | 问题 | 裁定 | 对计划的影响 |
+| --- | --- | --- | --- |
+| a | 新建态（A 形态）要不要也用左树？ | **不动**：新建继续用现有页签，左树只给编辑态 | `render_panel` 按 `editing_id` 分派两套**外壳**；七个页面板是共用函数，不是两套实现。代价要说清：**这是长期双壳**——每加一个新页面，要同时确认"页签里怎么进去"和"左树里怎么进去"。缓解办法见 §6 刀 1 的 `shell_plan()` 说明 |
+| b | 元数据 / 错误超时里**没有消费点**的项怎么处理？ | **不发布**，页面写一行原因 | 元数据页最终可能只有 1–4 项、错误超时页只有 1 项上线；原型仍是完整版（原型用于讨论，产品只上有实现的部分） |
+| c | 对话框宽度 980px（`workbench_shell/src/ui.rs:376` `DIALOG_EDIT_WIDTH = 61.25rem`）加左树后内容区只剩 780 | **加宽到 1080**（67.5rem） | 只改这一个常量；左树宽度**新增** `DIALOG_NAV_WIDTH`，不复用 `DIALOG_SIDEBAR_WIDTH`（那是暂存列表面板的宽度） |
+
+> 决策 a 带来的一个硬要求：**编辑态与新建态的页内容必须同源**。刀 1 起，每个页面函数只接受"当前是编辑还是新建"作为参数决定差异（例如名称字段是否可编辑、保存按钮语义），**不允许**出现 `if editing { 编辑版表单 } else { 新建版表单 }` 这种分叉——那就会变成维护两份表单，和决策 a 的初衷相反。
+
+---
+
+## 6. 分刀计划
+
+每刀独立可编译、可回滚、可单独提交。分支：`feat/connection-editor-left-tree`（一刀一 commit，验完合 main 再删分支）。
+
+### 刀 0 · 接缝：节点模型 + 旧索引映射（**已完成**，2026-12-07）
+
+- 新增 `components/connection_dialog/pages.rs`（已在 `mod.rs` 声明 `mod pages;`）：
+  - `pub(crate) enum EditorNode { Connection, Network, DriverProps, SessionInit, General, Metadata, Errors }`
+  - `EditorNode::parent()` / `is_subnode()`——用于渲染缩进与"选子节点时父节点高亮"
+  - `node_of_legacy_tab(ix)`：`1→Network`、`2→General`（旧"能力"）、`3|4→DriverProps`、`_→Connection`
+  - `legacy_tab_of(node)`：反向；三个新节点在旧格式里只能退到 `4`（旧 `Draft::active_tab` 只有 5 个槽位），**这是已知上限**，刀 1 会加可选 `editor_node` 键才真正闭合
+- 单测 6 条（`pages.rs` 内 `mod tests`）：五个旧索引、越界、四页往返、新节点退化、父子标记、与 `normalize_tab_index` / `visible_tab_index` 的组合用法
+- 本刀**没有**动 `state.rs` / `staging.rs`：`active_node` 字段留到刀 1 与真正读它的渲染一起加，避免造一个"写了没人读"的字段
+- 验证：`cargo test -p rds-connection-dialog --lib pages::`；外观零变化（本刀不参与渲染）
+- 提交：`feat(connection-dialog): 引入编辑态节点模型与旧页签映射`
+
+### 刀 1 · 换壳：编辑态 TabBar → 左树（约 1.5 人日）
+
+- **先写 `shell_plan()`**：`fn shell_plan(editing: bool) -> Shell { LeftTree | Tabs }`，`editing` 来自 `editing_id.is_some()`。这是决策 a 的落地形式——外壳分派集中在一个函数里，不散落在 render 各段。
+- `render.rs:927-960` 的 `tab_bar` 只在 `Shell::Tabs` 分支渲染（新建态原样保留）；`Shell::LeftTree` 分支渲染 `Sidebar`：
+  ```
+  Sidebar::new("conn-nav")
+    .child(SidebarMenu::new().children(nodes.map(|n| SidebarMenuItem::new(label)
+        .icon(icon_of(n))
+        .active(active_node == n)
+        .suffix(|| badge_or_bang(n))            // 副标题 / ! 红点
+        .on_click(move |_,_,app| { active_node.set(n); ... })
+        .children(sub_nodes_of(n)))))
+  ```
+  子节点用 `children(...)` + `click_to_open(true)`（`menu.rs:203-226`）。
+- `state.rs`：加 `active_node: Rc<Cell<EditorNode>>`（默认 `Connection`）；`staging.rs:459-460` 恢复时同时写 `active_tab` 与 `active_node = node_of_legacy_tab(...)`。
+- `header.rs:130-145`：TabBar 只在新建态出现；编辑态 Header 退化为只读身份条。
+- 宽度：按 §5-c 改 `workbench_shell/src/ui.rs:376` 的 `DIALOG_EDIT_WIDTH` → 67.5rem；左树宽度**新增**常量 `DIALOG_NAV_WIDTH`（不与 `DIALOG_SIDEBAR_WIDTH` 共用）。配套检查 `DIALOG_TAB_BODY_HEIGHT`（20.5）在左树壳下是否还够高。
+- 内容区：`active_node` 分派到七个面板函数，先全部指向**旧实现**（`general_tab` / `network_tab` / `advanced_tab` 原样调用），保证这一刀只有外壳变化。
+- 验证：新建态回归（页签仍在、可切换、保存路径不变）+ 编辑态手点七节点；`dialog_window_smoke` 通过；节点切换 60 次无卡顿。
+- 提交：`feat(connection-dialog): 编辑态外壳换为左树导航（新建态保持页签）`
+
+### 刀 2 · 连接设置页合并（约 2 人日）
+
+- 新文件 `pages/connection_page.rs`：搬 `general_tab.rs` 三组（连接设置 / 数据库认证 / 连接安全）+ Header 的身份字段（名称/作用域/项目/分组/备注/标签）——**注意顺序**：身份在上、连接参数在中、认证与 SSL 在下（原型顺序）。
+- `header.rs` 只留只读身份（名称文本 + 类型 + 驱动 + 作用域）；名称的编辑入口只在这一页（避免两个编辑面，这是原型 §10.9 的结论）。
+- 认证/凭据引用/SSL 六档的 handler 全量复用，不改逻辑。
+- 验证：preview 手测清单（切换六档 SSL 看 CA 位联动、切 cert 认证看用户/口令转只读、引用凭据后"换一条…"出现）；`cargo test -p rds-connection-dialog`。
+- 提交：`feat(connection-dialog): 连接设置页合并连接参数/认证/SSL`
+
+### 刀 3 · 网络通道子节点（约 0.5 人日）
+
+- `network_tab.rs` 整页搬进 `Conn → Net` 节点，逻辑零改动（包括 `net_expanded` / `net_tests` 这些纯 UI 态）。
+- 副标题 = 启用跳数；空态一行"直连"。
+- 提交：`refactor(connection-dialog): 网络通道降级为连接设置子节点`
+
+### 刀 4 · 驱动属性子节点（约 0.5 人日）
+
+- 搬 `advanced_tab.rs:150-168` 的 kv 表；重复键标红规则保留。
+- 副标题 = 条数。
+- 提交：`refactor(connection-dialog): 驱动属性降级为连接设置子节点`
+
+### 刀 5 · 常规页（约 2 人日）
+
+- 新文件 `pages/general_page.rs`：
+  1. 通用：名称 / 描述（从 Header 搬）
+  2. 归属：作用域二选一 + 项目下拉 / 分组 / 标签
+  3. 环境与策略（从 `advanced_tab.rs:170-201` 整段搬）
+  4. 能力（只读）折叠（从 `advanced_tab.rs:224` 搬，默认收起——沿用 `collapsed_sections` 里的 `"capability"`）
+  5. 过滤器四档 + 全局（**转发**，不另存）：
+     - 数据库 → `navigator.visible_databases`（catalog 级）
+     - 架构 → 同键 schema 级 + 环境策略 `schema.include/exclude`
+     - 表 → `set_object_mask`（glob/正则，include+exclude）
+     - 列 → 禁用行 + "驱动未提供列级过滤"
+     - 全局 → `navigator.global_mask`
+  6. 底部"会话初始化 →"跳转（点击 `active_node.set(Init)`）
+- 不变量（写进代码注释）：不另存；每行摘要即状态；有值正常字重、空值灰字"未设置"（**不用字重表达状态**，与自研皮肤一致）。
+- 验证：改过滤器后去导航树确认生效（同一 store）；preview 手测归属二选一时项目下拉禁用。
+- 提交：`feat(connection-dialog): 常规页承载归属/环境/能力与过滤器四档入口`
+
+### 刀 6 · 会话初始化子节点（约 1.5 人日）
+
+- UI：默认 schema（下拉，**只列当前可见 schema**）+ 保活间隔（秒，空=继承 60）。其余三项（隔离级别/空闲回收/Bootstrap）以禁用态出现并各带一行原因。
+- 落库：`session.default_schema` → `advanced_options.session`；保活 → `driver_properties.keepalivesIdle`（PG 驱动已消费，见 `013_add_native_drivers.sql:47`）。
+- 建连后的 `set_schema`：在 `connection_service/runtime.rs` 建连成功分支调用 `driver/src/utils.rs:649-685` 的既有 `SET search_path`；失败**只提示、不阻断**（DBeaver 同策略）。
+- 硬约束：被 `schema.include/exclude` 隐藏的 schema 不能当默认值（否则设成功但树里看不见）；下拉来源与「数据库可见性」同一条。
+- 验证：真实 PG。设 `search_path` → 新查询 `SHOW search_path` 应为该 schema；设一个不存在的 schema → 连接仍成功 + 一条提示。
+- 提交：`feat(connection-dialog): 会话初始化子页（默认 schema/保活）`
+
+### 刀 7 · 元数据页（约 1.5 人日，含核查）
+
+- **先核查再写 UI**（半天）：对 6 项各查"读这个值的地方在哪"，产出矩阵表；查不到消费点的项，按 §5-b 拍板处理。
+  - 已知确定：`独立元数据连接` 无（我们是单通道，无 metadata 专用连接概念）→ 不发布。
+  - 已知确定：`服务端对象过滤` 无（`schema.include/exclude` 是客户端列举时过滤，`metadata_service.rs:169-175`）→ 不发布。
+  - 待核查：大小写敏感标识符、附加 DDL 信息、禁用额外元数据读取、读取昂贵属性（行数/大小）。
+- 存储：`advanced_options.meta.<key>`，三态（继承/开/关）。
+- 提交：`feat(connection-dialog): 元数据页（仅发布有消费点的覆盖项）`
+
+### 刀 8 · 错误和超时页（约 1 人日）
+
+- 只发布**打开连接超时**：`advanced_options.timeouts.connect_ms`，消费点在同一处——`runtime.rs:427-428` 改成"连接覆盖优先，否则 `settings::connection_defaults()`"。
+- 其余六项（关闭超时 / 校验超时 / 出错回滚 / 断连恢复 / 重试次数 / 取消检查间隔）**不发布控件**，页底一行说明"这些机制当前没有对应实现"，避免假开关。
+- 注：§10.6 原文提到"全局 `query_timeout_ms`"——**订正**：该字段已裁撤，仅存在于旧配置容错用例（`settings/model/mod.rs:113/122`）。计划里不再引用它。
+- 验证：设 3000ms 指向一个黑洞地址，连接应在 ~3s 失败（现在固定 15s）。
+- 提交：`feat(connection-dialog): 错误和超时页接入连接级建连超时覆盖`
+
+### 刀 9 · 保存语义（约 1.5 人日）
+
+四件事，全部在 `state.rs` 的 `collect`（`:1775` 起）与 `footer.rs`：
+
+1. **逐页校验 + 定位**：每页暴露 `fn missing(&self) -> Vec<Missing>`；保存时定位首个缺失节点，`active_node` 跳过去、输入框标红、节点打 `!`、顶部摘要变红。
+2. **UNCHANGED**：保存前与"上次保存快照"比（`staging.rs:339` 已有类似比较的雏形）——一致就**不落盘、不重连**。
+3. **重连询问**：有改动且当前已连接 → 二选一"稍后重连 / 立即重连"（复用现有 dialog 能力，不新手搓）。
+4. **解除引用即清口令**：`isSavePassword()==false` 语义对齐 DBeaver——**置空而不是留旧值**（`save_password` 字段已在 `connection/model.rs:126-129`）。
+- 验证：改一个字符再保存 → 不落盘（看 `updated_at` 不变）；改主机 → 弹重连；取消 → 全部回滚到上次保存态。
+- 提交：`feat(connection-dialog): 编辑态保存语义（校验定位/UNCHANGED/重连/清口令）`
+
+### 刀 10 · 收尾（约 1 人日）
+
+- 旧索引兼容层收尸：`helpers/mod.rs:421-444` 只保留映射函数，删掉"2/3 并入 4"的历史注释；`rg "active_tab" crates/connection_dialog` 应只剩映射层一处。
+- i18n：新增文案全走 `tr()`，不硬编码中文。
+- 文档：更新本文件状态列 + `docs/analysis/…机制分析-2026-12-07.md` §13.4 的"已落地/仍模拟"两张表。
+- 原型同步（按 §5-a 拍板）：若统一左树，A 形态改一版。
+- 提交：`chore(connection-dialog): 左树改造收尾（兼容层/i18n/文档）`
+
+**合计约 14 人日**（不含真实环境回归等待时间）。
+
+---
+
+## 7. 顺序与并行度
+
+```
+刀0 ──► 刀1 ──┬─► 刀2 ──┬─► 刀5 ──► 刀9 ──► 刀10
+              │         ├─► 刀3 ──┤
+              │         ├─► 刀4 ──┤
+              │         └─► 刀6 ──┘
+              └─► 刀7（需先核查）─►
+              └─► 刀8（独立，消费点已知）
+```
+- **必须串行**：刀 0 → 刀 1（壳没换完，内容搬迁没地方放）；刀 9 必须最后（它要给每一页加 `missing()`）。
+- **可并行**：刀 3 / 4 / 6 互不相干（都只是"搬一组控件 + 一个子节点"）；刀 7 / 8 与它们也不冲突。
+- **依赖**：刀 5 依赖刀 2（身份字段要从 Header 搬出来，两刀同时改 Header 会打起来）。
+
+---
+
+## 8. 风险与对策
+
+| # | 风险 | 影响 | 对策 |
+| --- | --- | --- | --- |
+| 1 | 旧草稿索引兼容 | 用户打开旧草稿落到空白页 | 刀 0 双写 + `node_of_legacy_tab` 单测；序列化仍写旧字段 |
+| 2 | 宽度 980 加左树后内容区塌 | 两列行折行、标签列错位 | §5-c 拍板；行宽全走 `ui.rs` 常量，改一处 |
+| 3 | `Sidebar` 键盘方向键 / 焦点 | 左树只能用鼠标 | **开工前 30 分钟预检**：读 `vendor/gpui-component/src/sidebar/*` 的键盘处理；不支持则改用 `List` + `ListDelegate`（有 `set_selected_index`，`list/delegate.rs:119`），不留不可键盘操作的树 |
+| 4 | 保存语义改动破坏既有回调 | 保存后导航不刷新 | `apply_saved_connections` / `dialog_redraw` 契约不动；只改"什么时候调用" |
+| 5 | 三态"继承"被写成复制值 | 全局调整后连接不跟随 | §4.2 硬规则 + 一条单测：继承态保存后 `advanced_options` 里不该出现该键 |
+| 6 | `navigator.show_system_objects` 双真相 | 常规页与高级页各一个同名开关 | 只保留常规页一处；刀 5 同时删 `advanced_tab` 里的旧开关 |
+| 7 | 元数据/超时页出假开关 | 用户以为调了有效 | §5-b + 刀 7 前置核查；无消费点一律不发布 |
+| 8 | 刀 6 的 `set_schema` 触发业务回归 | 建连变慢 / 报错阻断 | 只提示不阻断；失败不影响连接；加真实 PG 用例 |
+| 9 | 对话框尺寸/布局改动影响 `workbench_shell` 其他面板 | 别的弹窗变形 | `EDIT_WIDTH` 是连接对话框专用常量，改前 `rg` 确认无第二个消费点 |
+
+---
+
+## 9. 验证矩阵
+
+| 层 | 手段 | 覆盖 | 命令 |
+| --- | --- | --- | --- |
+| 单元 | 映射 / 三态读写 / 校验函数 | 逻辑 | `cargo test -p rds-connection-dialog` |
+| 组件 | `examples/preview.rs` 独立窗口 | 七节点切换、表单交互 | `cargo run -p rds-connection-dialog --example connection-dialog-preview` |
+| 窗口 | `tests/dialog_window_smoke.rs` | 层与面板真有尺寸（防白板） | `cargo test -p rds-connection-dialog --test dialog_window_smoke` |
+| 静态 | clippy + 无硬编码中文 | 质量 | `cargo clippy -p rds-connection-dialog --all-targets`；`rg -n '"[^"]*[\p{Han}]' crates/connection_dialog/src/components/connection_dialog/pages/` |
+| 真实环境 | 本地 PG（有则用） | 默认 schema / 建连超时 / SSL 六档 | 手测清单见各刀 |
+| 回归 | `rg "active_tab" crates/connection_dialog` | 兼容层只剩映射 | 刀 10 |
+| 视觉 | **人眼过一遍**（jsdom 无布局） | 字号/间距/暗色 | 必须人工，不写在自动断言里 |
+
+每一刀的最低门槛：`cargo check` + 该刀相关单测 + preview 能开且该节点可操作。**不做"先全写完再一起验"**。
+
+---
+
+## 10. 明确不做（及理由）
+
+| 不做 | 理由（已取证） |
+| --- | --- |
+| 内层页签（网络通道每个 handler 一个 tab） | 我们是同一形态重复 N 次（引用 + 启停），行列表 + 展开已能表达；DBeaver 的页签是装"形态各异、数量不定"的容器（§11.3） |
+| 驱动页注册机制（`IDialogPageProvider`） | 我们驱动是数据驱动（`driver_properties` + `config_schema`），不是 Java 插件类加载（§11.4） |
+| 连接级「只读」开关 | 与既有环境策略 `readonly` 同义，放两处就是双开关（§11.1） |
+| 连接级对象过滤器另存一份 | 与导航树 store 双真相；本计划只加第二入口（§11.2 + §13.2） |
+| 列级过滤 | 无列级模型，不假装可用 |
+| 自动提交（会话初始化） | `TX_AUTO_COMMIT` 已否决连接级 `SET autocommit`（`editor/model/src/command.rs:544-557`） |
+| Bootstrap queries | 只能在 SQL guard 白名单内（`sql/src/guard.rs:12`），安全面未设计 |
+| `query_timeout_ms` 全局默认 | 该字段已裁撤，不作为本计划依据 |
+
+---
+
+## 11. 验收标准
+
+- [ ] 编辑态打开后是左树，七个节点键盘可达（Tab 进树、上下移动、Enter 进入）
+- [ ] Header 只剩只读身份；名称只在"连接设置"页可编辑（不会出现两个编辑面）
+- [ ] 网络通道 / 驱动属性 / 会话初始化 是"连接设置"的子节点，与原型层级一致
+- [ ] 常规页四个过滤器入口全部指向既有 store；改完去导航树看到同样效果，`advanced_options` 里没有多出第二份规则
+- [ ] 三态控件在"继承"态保存后，`advanced_options` 中**没有**该键
+- [ ] 错误和超时页只出现"打开连接超时"，其余项有说明不给假开关
+- [ ] 未改动时保存 → `updated_at` 不变（UNCHANGED 生效）
+- [ ] 解除凭据引用后，连接记录里没有残留口令
+- [ ] 旧草稿（带 `active_tab=2/3/4`）打开后落到合理节点，不空白
+- [ ] `dialog_window_smoke` 与 `cargo test -p rds-connection-dialog` 全绿
+- [ ] 视觉经人工核验（明/暗两套主题各一次）
+
+---
+
+## 12. 新增文件清单（便于评审 diff 形状）
+
+```
+crates/connection_dialog/src/components/connection_dialog/
+  pages.rs                    # 刀0：节点模型 + 旧索引映射
+  pages/connection_page.rs    # 刀2
+  pages/general_page.rs       # 刀5
+  pages/session_page.rs       # 刀6
+  pages/meta_page.rs          # 刀7
+  pages/error_page.rs         # 刀8
+  pages/mod.rs
+  nav.rs                      # 刀1：左树装配（SidebarMenuItem 组装 + 副标题/红点）
+```
+既有文件改动集中在：`render.rs`（壳）、`header.rs`（退化）、`state.rs`（状态与快照）、`staging.rs`（草稿兼容）、`footer.rs`（保存语义）、`advanced_tab.rs` / `network_tab.rs` / `general_tab.rs`（被搬空后删除或退化为薄包装）。
