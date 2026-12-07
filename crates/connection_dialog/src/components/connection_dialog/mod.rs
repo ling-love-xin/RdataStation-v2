@@ -138,6 +138,8 @@ mod nav_tree;
 mod pages;
 mod panels;
 mod project_picker;
+// 「保存后要重连吗」的纯判据（刀 9b 后半；闭包里只搬运，判据在这里单测）。
+mod reconnect;
 mod render;
 mod result_row;
 mod save_fingerprint;
@@ -157,6 +159,7 @@ pub(crate) use helpers::*;
 pub(crate) use managers::*;
 pub(crate) use nav_tree::NavTreeDelegate;
 pub(crate) use pages::*;
+pub(crate) use reconnect::*;
 pub use project_picker::{
     PROJECT_NEW_LABEL, PROJECT_NONE_LABEL, PROJECT_OPEN_LABEL, ProjectItem, ProjectItemKind,
 };
@@ -528,6 +531,17 @@ pub struct ConnectionDialogState<H: 'static> {
     /// 为什么不在 `open()` 里取：那一刻 `props` 还没被驱动的默认值填过，取了就必然与
     /// 保存时的输出不一致（假差异），UNCHANGED 也就永远不会成立。
     pub save_baseline: Rc<RefCell<Option<String>>>,
+    /// 刀 9b：「保存后要按新配置重连吗」的待确认项（`Some` = 底部显示确认条）。
+    ///
+    /// 值是 `(连接 id, 连接名)`：id 送宿主去重连，名字只用于文案。只在三条同时成立时置位——
+    /// 编辑中的这条连接**真要被写**（指纹判定有改动）、运行时**确实连着它**、且**还没问过**。
+    pub reconnect_prompt: Rc<RefCell<Option<(String, String)>>>,
+    /// 刀 9b：用户对上面那条询问的作答（`None` = 还没问过；`Some(true)` = 保存后重连）。
+    ///
+    /// 为什么要独立一份"已作答"：确认条收起来之后与"还没问过"都是空，光看
+    /// `reconnect_prompt` 分不清，「保存并退出」重入时会反复追问。作答一次即放行。
+    /// 落库失败时由续体重新置回 `None`（下次再问），不留"问过但那次数没保存成功"的错位。
+    pub reconnect_decision: Rc<RefCell<Option<bool>>>,
     pub env: Entity<SelectState<SearchableVec<SharedString>>>,
     pub env_list: Rc<RefCell<Vec<Environment>>>,
     /// 认证方法（选项来自当前驱动的 `supported_auth_types`；连接时用于注入凭据）。

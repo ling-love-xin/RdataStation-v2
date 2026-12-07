@@ -4,7 +4,7 @@
 > 本文件只做一件事：把原型里的每一个可用控件，落到 RDS 现有 Rust/GPUI 代码的真实文件与函数上，并说清分几刀、每刀怎么验、哪里可能翻车。
 > 日期：2026-12-07（刀 8 实录补于 2026-12-08）。当前主树 `main` 干净。
 >
-> **进度**：刀 0–刀 8、刀 9a、刀 9b 的 UNCHANGED 已完成并合入 `main`；剩刀 9b 的「重连询问」/ 刀 10（收尾）未开始（刀 9c 由持久层满足）。
+> **进度**：刀 0–刀 8、刀 9a、刀 9b（UNCHANGED + 重连询问）已完成并合入 `main`；只剩刀 10（收尾：旧兼容层 / i18n / 文档同步 / 对话框加宽）未开始（刀 9c 由持久层满足）。
 
 ---
 
@@ -551,7 +551,7 @@ fn effective_connect_timeout_ms(advanced_options: Option<&str>, global_ms: u64) 
   结构已经支持跨页（`Missing.node`），但"网络通道引用失效"这类跨页缺口**尚未升级为拦截项**（会改变保存行为，留到有消费点时再定）。
 - 提交：`feat(connection-dialog): 保存前缺口定位（单判据 + 跳页 + 树上标记）`
 
-#### 刀 9b · UNCHANGED + 重连询问（**UNCHANGED 已完成**；重连询问未开始）
+#### 刀 9b · UNCHANGED + 重连询问（**两半都已完成并合入 `main`**）
 
 **UNCHANGED（已完成并合入 `main`）**
 
@@ -575,13 +575,34 @@ fn effective_connect_timeout_ms(advanced_options: Option<&str>, global_ms: u64) 
   ② 关窗那句提示**不会出现在状态栏**——`ConnectionDialogHost` 目前没有"发一条非保存类提示"的通道，
   要补的话是新增一个默认空实现的 trait 方法（连带 workbench 侧实现），已列入按需项，不在本刀擅自开口子。
 
-**重连询问（未开始）**
+**重连询问（已完成）**
 
-- `ConnectionDialogHost` 已有多个带默认实现的可选方法（`show_plugin_manager` / `show_config_center` /
-  `open_visible_databases` / `open_object_mask`），按同一范式加 `is_connection_open(conn_id) -> bool` 与
-  `reconnect_connection(..)`；workbench 侧数据源在 `workbench/src/services/nav_runtime.rs:239 is_connected`。
-- 交互用 footer 内联两按钮确认条（「立即重连」/「稍后」），比新开模态便宜，也不打断"保存并退出"的一次性收尾。
-- 触发条件：本条连接指纹**有变**且 `is_connection_open` 为真；未改动（UNCHANGED）时不问。
+- **宿主能力（两条，都带默认实现）**：`ConnectionDialogHost::is_connection_open(conn_id) -> bool`（默认 `false`）
+  与 `reconnect_connection(conn_id, cx) -> bool`（默认 `false`）。默认值的方向是**不打扰**：
+  宿主没接能力时保存流程与以前逐字节一致，绝不会对着草稿箱里一堆没连上的连接弹无意义确认。
+- **workbench 实现**：`is_connection_open` = `nav_runtime::is_connected`（导航树同一个判据，不另算一套）；
+  `reconnect_connection` = `disconnect_entry` → `connect_entry(conn_id, 当前项目根)`，
+  返回"是否**已发起**"而不是"是否连上"——建连在后台线程，成败由导航泵回填，这里不替它下结论。
+  断不开就直接 `false`（带着旧连接继续跑，比报个错更糟）。
+- **判据抽成纯函数**（新文件 `reconnect.rs`）：`needs_reconnect_prompt(will_write, answered, is_open)`
+  与 `should_reconnect(answered, wrote_this_connection)`，5 条单测钉住"什么时候问 / 什么时候不问"。
+  抽出来的理由很实在：这三条判据是交互正确性的要害，而它长在 render 闭包里、只有真窗口能跑。
+- **交互**：footer 顶部横贯一条确认条（提示 `连接「X」正在进行中…`）＋ 两按钮
+  「只保存，稍后手动重连」/「保存并重连」。确认条在场时「测试连接 / 保存 / 保存并退出」置灰
+  ——此刻下一步只能是二选一；「取消」始终可点。配色只用 `list_hover` + `border` 两个 token。
+- **状态机**：`reconnect_prompt: Rc<RefCell<Option<(id, name)>>>`（有值 = 显示确认条）＋
+  `reconnect_decision: Rc<RefCell<Option<bool>>>`（已作答）。**为什么要第二份**：确认条收起来之后
+  与"还没问过"都是空，只靠 prompt 分不清，「保存并退出」重入会反复追问。
+- **两条实现细节（都是踩过的）**：
+  ① 询问位置必须在 `staging_flush` **之前**——第一遍在这里返回，草稿只会在作答后的第二遍刷一次；
+  ② footer 里两个按钮的闭包**各写一遍**，不要抽成"返回闭包的工厂函数"：gpui 的高阶生命周期签名
+  过不了 `Fn` 的推断，实测报 `` implementation of `Fn` is not general enough ``（4 个 error）。
+- **失败路径**：落库失败时续体把 `reconnect_decision` 清回 `None`，下次点保存重新问一遍
+  （否则会出现"问过了、这遍没存成、新配置生效却没人重连"的错位）。
+- **验证**：dialog check 零错零告警；`--lib` **181 passed**（176 + 5）；smoke **3**；matrix **14**；
+  `cargo check -p rds-workbench` 零错零告警。
+- **仍未做（如实记录）**：真窗口里的观感（确认条高度 / 文案换行 / 两按钮与右簇的视觉对齐）**未经目视确认**；
+  「连接确实处于打开态」的端到端实测也没做（需要真库 + 真窗口，预览 exe 在 agent 会话里建不了窗口）。
 
 #### 刀 9c · 解除引用即清口令（**已由持久层满足，无新增代码**）
 
@@ -676,6 +697,7 @@ fn effective_connect_timeout_ms(advanced_options: Option<&str>, global_ms: u64) 
 - [x] 错误和超时页只出现"打开连接超时"，其余项有说明不给假开关（刀 8 落地：落 `advanced_options.timeouts.connect_ms`，六项禁用行各带原因；端到端"3s 掐断"实测未做，值→duration 已有单测）
 - [x] 保存 / 测试被拦下时，左树跳到第一处缺口节点，结果行给「页面 › 缺什么」，缺口节点上出现 `!`（刀 9a 落地：判据单源 `pages::missing_list`，`missing_list_*` 6 条单测；人眼未验）
 - [ ] 未改动时保存 → `updated_at` 不变（UNCHANGED 生效）
+- [x] 有改动且连接正在运行时保存 → 先问「重连 / 稍后」（`reconnect.rs` 5 条单测钉判据；**真窗口观感未目视确认**）
 - [x] 指纹覆盖 `DataSourceSaveInput` 全部字段，漏字段会编译失败 / 测试变红（刀 9b：穷举解构 + 20 字段逐条断言；**端到端 `updated_at` 实测未做**）
 - [x] 解除凭据引用后，连接记录里没有残留口令（刀 9c：持久层 `project_connection_from_input` 在 `save_password=false` 时置 `password_encrypted=None`，`data_source_service.rs:1704-1713`；`state.rs` 既有测试断言 `save_password == Some(false)`）
 - [ ] 旧草稿（带 `active_tab=2/3/4`）打开后落到合理节点，不空白
@@ -702,6 +724,7 @@ crates/connection_dialog/src/components/connection_dialog/
                               #   同刀抽 `effective_connect_timeout_ms`（runtime.rs）并加单测
   pages/validation.rs         # 刀9a：保存前缺口（Missing 带节点 + missing_list 不短路 + blocker_message）6 条单测
   save_fingerprint.rs         # 刀9b：保存指纹（穷举解构防漏字段）+ fingerprint_unchanged，4 条单测
+  reconnect.rs                # 刀9b：needs_reconnect_prompt / should_reconnect 判据，5 条单测
   helpers/form.rs             # 刀9a：+ form_field_danger（标签加 4px danger 圆点，不动文字色）
   nav_tree.rs                 # 刀1：左树装配（List + NavTreeDelegate）；刀9a：缺口节点打 `!`
   header.rs                   # 刀2 起：单行只读身份条（不再承载编辑）

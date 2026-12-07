@@ -1482,6 +1482,31 @@ impl ConnectionDialogHost for Shared {
         true
     }
 
+    /// 刀 9b：运行时是否已连上（与导航树同一个判据，不再各算一套）。
+    fn is_connection_open(&self, conn_id: &str) -> bool {
+        crate::services::nav_runtime::is_connected(conn_id)
+    }
+
+    /// 刀 9b：先断开再按新配置建连。
+    ///
+    /// 返回"是否已发起"：`connect_entry` 只把建连丢给后台线程就返回，
+    /// 真正成败由导航面板的轮询泵回填，这里不能替它下结论。
+    /// 断开失败直接如实返回 `false`——带着旧连接继续跑比报错更糟（新配置没生效还以为生效了）。
+    fn reconnect_connection(&self, conn_id: &str, cx: &mut App) -> bool {
+        if let Err(e) = crate::services::nav_runtime::disconnect_entry(conn_id) {
+            self.say(format!("重连前断开失败：{e}"), cx);
+            return false;
+        }
+        let root = self.project_root().map(|p| p.to_string_lossy().to_string());
+        match crate::services::nav_runtime::connect_entry(conn_id, root.as_deref()) {
+            Ok(()) => true,
+            Err(e) => {
+                self.say(format!("重连失败：{e}"), cx);
+                false
+            }
+        }
+    }
+
     fn apply_saved_connections(&self, items: Vec<ConnectionItem>, notice: String, cx: &mut App) {
         *self.connections.borrow_mut() = items;
         self.refresh_mock_connections(cx);

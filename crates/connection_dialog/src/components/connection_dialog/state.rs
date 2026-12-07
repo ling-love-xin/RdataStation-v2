@@ -53,6 +53,9 @@ impl<H: 'static> ConnectionDialogState<H> {
             missing_nodes: Rc::new(RefCell::new(Vec::new())),
             // 刀 9b：保存指纹基线，打开对话框后由 render 在"驱动属性默认值已同步"之后取一次。
             save_baseline: Rc::new(RefCell::new(None)),
+            // 刀 9b：「保存后要重连吗」的待确认项与作答（都只在编辑态用到；打开时清空）。
+            reconnect_prompt: Rc::new(RefCell::new(None)),
+            reconnect_decision: Rc::new(RefCell::new(None)),
             env: cx.new(|cx| {
                 SelectState::new(
                     SearchableVec::new(Vec::<SharedString>::new()),

@@ -92,6 +92,24 @@ pub trait ConnectionDialogHost {
         false
     }
 
+    /// 运行时是否已连上这条连接（刀 9b「保存后要重连吗」的询问判据）。
+    ///
+    /// 默认 `false`：宿主没接这个能力时**不弹询问**，保存流程与以前逐字节一致——
+    /// 宁可少一次贴心，也不要对着一堆"没连上"的连接弹无意义的重连确认。
+    fn is_connection_open(&self, conn_id: &str) -> bool {
+        let _ = conn_id;
+        false
+    }
+
+    /// 按刚落库的新配置重连（先断开再建连）。
+    ///
+    /// 返回是否**已发起**重连：建连本身是后台线程，这里只能承诺"已经发出去了"。
+    /// 默认 `false` ⇒ 调用方把提示降级成「请手动重连」，不假装连上了。
+    fn reconnect_connection(&self, conn_id: &str, cx: &mut App) -> bool {
+        let _ = (conn_id, cx);
+        false
+    }
+
     /// 批量保存成功后的宿主副作用（对应 workbench `Shared` 的
     /// `connections` 替换 + `refresh_mock_connections` + `notice` 提示）。
     ///

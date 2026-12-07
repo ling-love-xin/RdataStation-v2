@@ -362,6 +362,9 @@ impl<H: 'static> ConnectionDialogState<H> {
         *self.editing_id.borrow_mut() = editing_id.clone();
         // 刀 9b：基线属于「这一次打开」——重开必须重取（换了连接、或上次保存后值已变）。
         *self.save_baseline.borrow_mut() = None;
+        // 刀 9b：重连询问也属于「这一次打开」（上次的作答不能延续到另一条连接）。
+        *self.reconnect_prompt.borrow_mut() = None;
+        *self.reconnect_decision.borrow_mut() = None;
         // 缺口标红是**本轮尝试**的反馈：重新打开对话框时清掉（否则上次点过保存、
         // 关掉再开时，一张空表单直接就是红的）。`busy` 有意**不**重置：在途的测试 / 保存
         // 不能被“重开一次”解禁，否则会并发建连 / 并发写库。
@@ -1637,6 +1640,31 @@ impl<H: 'static> ConnectionDialogState<H> {
                             pending.push((None, Some(cid.clone()), input, pp, groups));
                         }
                     }
+                    // 刀 9b：这条连接**真要被写**、运行时又**确实连着它** ⇒ 先问「保存后要重连吗」，
+                    // 不在这一下里静默落盘。三道判据缺一不问：
+                    //   - 没改动（`edit_unchanged`）：写都不写，重连无从谈起；
+                    //   - 宿主没接 `is_connection_open`（默认 false）：不打扰；
+                    //   - 已作答（`reconnect_decision` 为 `Some`）：这是作答后的重入，直接放行。
+                    // 位置必须在 `staging_flush` **之前**：第一遍在这里就返回，草稿只会在第二遍刷一次，
+                    // 否则重入时会把同一份表单刷两遍进草稿箱。
+                    if let Some(cid) = &editing {
+                        let will_write = pending
+                            .iter()
+                            .any(|(idx, id, _, _, _)| idx.is_none() && id.as_deref() == Some(cid.as_str()));
+                        let answered = *dialog.reconnect_decision.borrow();
+                        if needs_reconnect_prompt(will_write, answered, shared.is_connection_open(cid)) {
+                            let shown = name.read(app).value().to_string();
+                            let shown = if shown.trim().is_empty() {
+                                cid.clone()
+                            } else {
+                                shown.trim().to_string()
+                            };
+                            *dialog.reconnect_prompt.borrow_mut() = Some((cid.clone(), shown));
+                            shared.dialog_redraw(app);
+                            entity.update(app, |_, cx| cx.notify());
+                            return;
+                        }
+                    }
                     // 当前表单写回草稿（新建模式：光标位草稿持有最新值，参与批量提交）。
                     dialog.staging_flush(app);
                     let mut incomplete: Option<(String, String)> = None;
@@ -1702,6 +1730,20 @@ impl<H: 'static> ConnectionDialogState<H> {
                         return;
                     }
                     let total = pending.len();
+                    // 刀 9b：作答「保存并重连」且这条连接确实进了 pending 才带 id 进续体。
+                    let wrote_this_connection = editing.as_ref().is_some_and(|cid| {
+                        pending
+                            .iter()
+                            .any(|(idx, id, _, _, _)| idx.is_none() && id.as_deref() == Some(cid.as_str()))
+                    });
+                    let reconnect_id = if should_reconnect(
+                        *dialog.reconnect_decision.borrow(),
+                        wrote_this_connection,
+                    ) {
+                        editing.clone()
+                    } else {
+                        None
+                    };
                     // 列表刷新用**当前会话项目根**（保存落点由各条目 project_path 决定，可不同）。
                     let session_root = shared.current_project()
                         .map(|p| p.root.clone());
@@ -1765,8 +1807,13 @@ impl<H: 'static> ConnectionDialogState<H> {
                         }
                     });
                     // 3) 续体：失败 → 已成功条目移出草稿箱，其余保留；全成功 → 清空草稿箱并关闭。
-                    let (busy_c, result_c, shared_c, dialog_c) =
-                        (busy.clone(), result.clone(), shared.clone(), dialog.clone());
+                    let (busy_c, result_c, shared_c, dialog_c, reconnect_c) = (
+                        busy.clone(),
+                        result.clone(),
+                        shared.clone(),
+                        dialog.clone(),
+                        reconnect_id,
+                    );
                     entity.update(app, |_, cx| {
                         cx.spawn_in(window, async move |editor, cx| {
                             let outcome = work.await;
@@ -1775,6 +1822,9 @@ impl<H: 'static> ConnectionDialogState<H> {
                                 if let Some((_idx, err)) = &outcome.fail {
                                     // 已成功的条目从草稿箱移除；失败及后续条目保留供修正重试。
                                     dialog_c.remove_drafts_at(outcome.ok_indices, window, app);
+                                    // 刀 9b：这次没保存成功 ⇒ 把作答清零，下次点「保存并退出」重新问一遍
+                                    // （否则会出现"问过了、但这遍没落库、于是新配置生效却没人重连"）。
+                                    *dialog_c.reconnect_decision.borrow_mut() = None;
                                     set_result_ok(
                                         &result_c,
                                         false,
@@ -1791,7 +1841,7 @@ impl<H: 'static> ConnectionDialogState<H> {
                                     );
                                     // 全成功：清空草稿箱（用户决策：提交后不留草稿）。
                                     dialog_c.staging_clear(app);
-                                    let msg = if outcome.group_degrade > 0 {
+                                    let mut msg = if outcome.group_degrade > 0 {
                                         format!(
                                             "已保存 {} 条连接（{} 条分组未同步）",
                                             outcome.total, outcome.group_degrade
@@ -1799,6 +1849,14 @@ impl<H: 'static> ConnectionDialogState<H> {
                                     } else {
                                         format!("已保存 {} 条连接，暂存草稿箱已清空", outcome.total)
                                     };
+                                    // 刀 9b：重连只能承诺"已发起"——建连在后台线程，成败由导航泵回填。
+                                    if let Some(cid) = &reconnect_c {
+                                        if shared_c.reconnect_connection(cid, app) {
+                                            msg.push_str(tr("；已按新配置发起重连"));
+                                        } else {
+                                            msg.push_str(tr("；重连未发起，请手动重连"));
+                                        }
+                                    }
                                     set_result(&result_c, ResultLevel::Success, msg);
                                     window.close_dialog(app);
                                 }
@@ -1821,7 +1879,7 @@ impl<H: 'static> ConnectionDialogState<H> {
             // 在途（busy）期间：测试与保存按钮置灰 + loading（防重复触发 / 并发写库），
             // 「取消」始终可点（用户随时能离开；在途任务回来后自己收尾）。
             let busy_now = busy.get();
-            // 底部动作条（测试 / 取消 / 保存 / 保存并退出）。整块已抽成 `footer_ui`。
+            // 底部动作条（测试 / 取消 / 保存 / 保存并退出 + 刀 9b 的重连确认条）。整块已抽成 `footer_ui`。
             let footer_ui = footer_ui(Footer {
                 busy: busy_now,
                 do_test: &do_test,
@@ -1829,6 +1887,7 @@ impl<H: 'static> ConnectionDialogState<H> {
                 do_batch_commit: &do_batch_commit,
                 state: &state,
                 shared: &shared,
+                theme,
             });
 
             // 两列行的实际行高：设计基准 32.5rem，但先按**窗口可用高度**夹住——矮窗口
