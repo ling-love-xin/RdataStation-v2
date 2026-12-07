@@ -91,6 +91,15 @@ impl<H: 'static> NavTreeDelegate<H> {
                     .to_string();
                 if schema.is_empty() { None } else { Some(schema) }
             }
+            // 元数据（刀 7）：唯一的开项是「显示系统对象」，默认关（= 树里不含系统命名空间）。
+            // 只在**开**的时候报——默认态人人都一样，写出来只是噪音。
+            EditorNode::Metadata => {
+                if self.dialog.show_system_objects.get() {
+                    Some("含系统对象".to_string())
+                } else {
+                    None
+                }
+            }
             _ => None,
         }
     }

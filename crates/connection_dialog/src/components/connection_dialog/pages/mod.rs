@@ -11,6 +11,7 @@
 //! - [`session_page_ui`] —— 连接设置 › 会话初始化（默认 schema / 保活 / 三项禁用说明），刀 6
 //! - [`general_page_ui`] —— 常规（环境与策略 / 过滤器 / 能力），刀 4–5
 //! - [`filters_section_ui`] —— 常规 › 过滤器（四档摘要 + 面板级规则，刀 5）
+//! - [`meta_page_ui`] —— 元数据（系统对象开关 / 六项未发布的书面理由），刀 7
 //!
 //! 背景：编辑态曾是单层页签（`dialog_tab_defs`，内部索引 0 常规 / 1 网络 / 4 高级），
 //! 目标是四顶层左树 + 三个子节点。换壳之前先把"页签索引 ↔ 树节点"这张对照表钉死，
@@ -26,6 +27,7 @@ mod driver_props_page;
 mod filters_section;
 mod general_page;
 mod identity;
+mod meta_page;
 mod network_page;
 mod session_page;
 
@@ -34,6 +36,7 @@ pub(crate) use driver_props_page::*;
 pub(crate) use filters_section::*;
 pub(crate) use general_page::*;
 pub(crate) use identity::*;
+pub(crate) use meta_page::*;
 pub(crate) use network_page::*;
 pub(crate) use session_page::*;
 
@@ -104,22 +107,27 @@ pub(crate) fn shell_for(editing: bool) -> DialogShell {
 
 /// 编辑态左树当前可见的节点。
 ///
-/// **只放已经有内容的页**（用户口径：无消费点的项不发布）。所以本刀只有三行——
-/// 旧的三页各占一个节点；元数据 / 常规 / 会话初始化 / 错误和超时随刀 5–8 逐页落地后再加进来。
+/// **只放已经有内容的页**（用户口径：无消费点的项不发布）。刀 7 起六行——
+/// 「连接设置」带三个子节点（网络通道 / 驱动属性 / 会话初始化），后接常规 / 元数据；
+/// 「错误和超时」随刀 8 落地后再加进来。
 ///
 /// 文件型库没有网络页（与 `dialog_tab_defs` 同口径），这里同样不出现「网络通道」，
 /// 否则点进去是一张空页。
 pub(crate) fn nav_nodes(is_file_db: bool) -> &'static [EditorNode] {
-    const NETWORK_DB: [EditorNode; 4] = [
+    const NETWORK_DB: [EditorNode; 6] = [
         EditorNode::Connection,
         EditorNode::Network,
         EditorNode::DriverProps,
+        EditorNode::SessionInit,
         EditorNode::General,
+        EditorNode::Metadata,
     ];
-    const FILE_DB: [EditorNode; 3] = [
+    const FILE_DB: [EditorNode; 5] = [
         EditorNode::Connection,
         EditorNode::DriverProps,
+        EditorNode::SessionInit,
         EditorNode::General,
+        EditorNode::Metadata,
     ];
     if is_file_db { &FILE_DB } else { &NETWORK_DB }
 }
@@ -228,7 +236,8 @@ mod tests {
     #[test]
     fn nav_shows_only_pages_that_exist() {
         // 节点集合 = 已有页；加节点必须同时有页面，否则点进去是空页。
-        // 刀 4 起多了「常规」（环境与策略 / 能力已有内容，归属与过滤器在刀 5 补）。
+        // 刀 6 补了「会话初始化」页、刀 7 补了「元数据」页，两行同时进树
+        // （刀 6 只落了页面与副标题，`nav_nodes` 当时没加，树上看不到——刀 7 一并补齐）。
         let net = nav_nodes(false);
         assert_eq!(
             net,
@@ -236,7 +245,9 @@ mod tests {
                 EditorNode::Connection,
                 EditorNode::Network,
                 EditorNode::DriverProps,
+                EditorNode::SessionInit,
                 EditorNode::General,
+                EditorNode::Metadata,
             ]
         );
         // 文件型没有网络页（与 `dialog_tab_defs` 同口径）。
@@ -246,12 +257,21 @@ mod tests {
             &[
                 EditorNode::Connection,
                 EditorNode::DriverProps,
+                EditorNode::SessionInit,
                 EditorNode::General,
+                EditorNode::Metadata,
             ]
         );
         // 「连接设置」恒为首行：它是唯一能落名称与驱动的页（缺口提示会让人回到这里）。
         assert_eq!(net[0], EditorNode::Connection);
         assert_eq!(file[0], EditorNode::Connection);
+        // 三个子节点紧跟父节点之后（树的层级顺序，不是显式折叠结构）。
+        assert_eq!(net[1].parent(), EditorNode::Connection);
+        assert_eq!(net[2].parent(), EditorNode::Connection);
+        assert_eq!(net[3].parent(), EditorNode::Connection);
+        // 「元数据」是顶层页，排在最后一行（错误和超时留给刀 8）。
+        assert_eq!(*net.last().unwrap(), EditorNode::Metadata);
+        assert!(!net.last().unwrap().is_subnode());
     }
 
     #[test]

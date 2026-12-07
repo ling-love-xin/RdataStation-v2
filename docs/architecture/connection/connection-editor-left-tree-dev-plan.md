@@ -42,7 +42,7 @@
 | `adv` | └ 驱动属性 | `pages/driver_props_page.rs`（刀 4 已迁入） |
 | `init` | └ 会话初始化 | `pages/session_page.rs`（刀 6 已迁入：默认 schema / 保活 / 三项禁用说明） |
 | `gen` | 常规（顶层） | `pages/general_page.rs`（环境与策略 → 过滤器 → 页尾「会话初始化 →」→ 能力；刀 4 入前两组，刀 5 补过滤器，刀 6 补页尾入口） |
-| `meta` | 元数据（顶层） | **不存在** |
+| `meta` | 元数据（顶层） | `pages/meta_page.rs`（刀 7：显示系统对象开关 + 六项未发布的书面理由） |
 | `err` | 错误和超时（顶层） | **不存在**（仅全局 `connect_timeout_ms`） |
 
 ---
@@ -90,7 +90,7 @@
 | 常规：能力（只读）折叠 | 刀 4 已搬入 `pages/general_page.rs` | 已就位 | P0 |
 | 常规：过滤器四档 + 面板级 | store 已有（`navigator.visible_databases` / `global_mask` / `set_object_mask`） | **刀 5 已落地**：五行摘要 + 转发到既有对话框（不另存） | 已完成 |
 | 常规：列级过滤 | 无列级模型 | 禁用行 + 写明原因（已落地） | 不做 |
-| 元数据 6 项 | 无 | 逐项核查消费点后**只发布有消费点的** | P1（部分） |
+| 元数据 6 项 | DBeaver 六项全部无消费点；本仓自有的 `navigator.show_system_objects` 有消费点但缺控件 | **刀 7 已落地**：六项逐项核查后 0 项发布（矩阵见 §6 刀 7），只发布「显示系统对象」，其余给书面理由 | 已完成（1 项 + 6 项说明） |
 | 错误和超时 7 项 | 只有全局 `connect_timeout_ms` | 只发布"打开连接超时"覆盖 | P1（1/7） |
 | 保存语义：校验定位 / UNCHANGED / 重连询问 | 无（当前只校验名称/驱动） | 新增 | P1 |
 | 内层页签 / 驱动页注册 | — | **不做**（§11.3/§11.4 已论证） | 不做 |
@@ -289,7 +289,7 @@ DBeaver 的坑在 §10.5 已记：它靠"store 里有没有这个 key"判断覆�
 
 - **1 / 2 不再做**：名称 / 描述 / 作用域 / 项目 / 分组 / 标签已于刀 2（A 方案）随身份整组下沉到「连接设置」页第一组。常规页再放一份就是同一字段两个编辑面，直接违反刀 2 定的唯一编辑位。身份组在编辑态与新建态都出现在「连接设置」页，常规页只显示只读身份条（`header.rs`）。
 - **6 未做**：跳转目标 `EditorNode::SessionInit` 的页面到刀 6 才存在，现在点过去是空页 —— 按「无消费点的项不发布」先不加。
-- **`show_system_objects` 开关未加**：该键仍只有状态字段、无 UI（见 §8 风险 6），本刀没有把它接进常规页；要加时只加这一处。
+- **`show_system_objects` 开关未加**：该键仍只有状态字段、无 UI（见 §8 风险 6），本刀没有把它接进常规页；**刀 7 已补在「元数据」页**（它是元数据读取的开关，不是常规页的属性）。
 - **5 的做法**：新建 `pages/filters_section.rs`，只做**摘要 + 转发**，不另存任何规则。
   - `filter_rows(visible, mask, global, schema_policy, schema_overridden) -> Vec<FilterRow>` 是纯函数（5 行数据），单测覆盖空态 / 计数 / 正则标记 / 覆盖优先 / 面板级作用域。
   - 每行：标签（`LABEL_COL_W` 宽）+ 状态文案 + 可选「配置」按钮。**有值 = 前景色，未设置 = 灰字**，不用字重表达状态。
@@ -390,7 +390,9 @@ DBeaver 的坑在 §10.5 已记：它靠"store 里有没有这个 key"判断覆�
 
 **提交**：`feat(connection-dialog): 会话初始化子页（默认 schema / 保活 / 三项禁用说明）`
 
-### 刀 7 · 元数据页（约 1.5 人日，含核查）
+### 刀 7 · 元数据页（**实录**；原估 1.5 人日）
+
+**计划原文（保留对照）**
 
 - **先核查再写 UI**（半天）：对 6 项各查"读这个值的地方在哪"，产出矩阵表；查不到消费点的项，按 §5-b 拍板处理。
   - 已知确定：`独立元数据连接` 无（我们是单通道，无 metadata 专用连接概念）→ 不发布。
@@ -398,6 +400,60 @@ DBeaver 的坑在 §10.5 已记：它靠"store 里有没有这个 key"判断覆�
   - 待核查：大小写敏感标识符、附加 DDL 信息、禁用额外元数据读取、读取昂贵属性（行数/大小）。
 - 存储：`advanced_options.meta.<key>`，三态（继承/开/关）。
 - 提交：`feat(connection-dialog): 元数据页（仅发布有消费点的覆盖项）`
+
+**核查矩阵（6 项全部查完，结论：计划设想的 `advanced_options.meta.*` 一个都不需要建）**
+
+| # | DBeaver 项（key） | "读这个值的地方"在本仓是否存在 | 证据 | 处置 |
+| --- | --- | --- | --- | --- |
+| 1 | 独立元数据连接 `META_SEPARATE_CONNECTION` | 否 | 每条连接只有一条物理通道；无 metadata 专用连接池概念 | 不发布 |
+| 2 | 大小写敏感标识符 `META_CASE_SENSITIVE` | 否 | 标识符引号/折叠由方言固定：`database/src/nav/dialect/{postgresql,mysql,sqlite}.rs` 的 `quote_ident`，无连接级入参；全仓 `case_sensitive` 命中项均属内容搜索/会话键归一化，与此无关 | 不发布 |
+| 3 | 附加 DDL 信息 `META_EXTRA_DDL_INFO` | 否 | DDL 是客户端**拼装**而非查询：`database/src/sql_gen.rs` 的 `ddl_*` 单测族 + `property_panel.rs:647 ddl_section`；没有"额外读一次 DDL"的往返可省 | 不发布 |
+| 4 | 服务端对象过滤 `META_USE_SERVER_SIDE_FILTERS` | 否 | 列举后客户端过滤（`database/src/metadata_service.rs` 只做 `browser.get_*` / `db.list_*` 直通，过滤在调用方） | 不发布 |
+| 5 | 禁用额外元数据读取 `META_DISABLE_EXTRA_READ` | 否（无统一 gate） | 索引/约束是**展开某表时**按需调用（`metadata_service.rs:251 list_indexes`、`:265 list_constraints`），连接初始化不批量读，没有可关的总开关 | 不发布 |
+| 6 | 读取昂贵属性 `READ_EXPENSIVE_PROPERTIES` | **是，但已有主** | 全局 `navigator.row_estimate`（`settings/src/registry/entries/navigator.rs:227`，consumer 写明 `nav_view/actions.rs` 门控估计任务）；连接页再放一个 = 同一开关两个位置（双真相） | 不发布，指路全局 |
+
+**结论：DBeaver 这六项在本仓 0 项可落地。** 计划里的 `advanced_options.meta.<key>` 三态存储层不建——没有消费者的字段建了就是负债。
+
+**实际发布的那一项（本仓既有能力，DBeaver 挂在别处）**
+
+`显示系统对象` → `advanced_options.navigator.show_system_objects`：
+
+- 消费点：`workbench/src/components/nav_host.rs:293-303`（`NavHost::show_system_objects`，编辑回读与导航树列举同源，都走 `nav_runtime::load_entry` 读 `advanced_options.navigator`）。
+- 存储链路在刀 6 之前就已完整（`state.rs:1532` 回读、`:1875` 写回、`staging.rs:245` 草稿快照），**唯独没有控件**——这是 §8 风险 6 / 刀 6 遗留 ③ 的补口。
+
+**顺带补齐（刀 6 缺口，同一处代码区域）**
+
+`nav_nodes` 刀 6 只加了页面与副标题，没把 `SessionInit` 加进行集合，导致该页在左树不可见（只能从常规页页尾「会话初始化 →」进入，进去后树上无选中行）。本刀把 `SessionInit` 与 `Metadata` 一起进树：
+
+| 形态 | 行集合 |
+| --- | --- |
+| 网络型 | 连接设置 / 网络通道 / 驱动属性 / 会话初始化 / 常规 / 元数据 |
+| 文件型 | 连接设置 / 驱动属性 / 会话初始化 / 常规 / 元数据 |
+
+`nav_shows_only_pages_that_exist` 同步改为钉 6 行 / 5 行，另加三条顺序断言（三个子节点紧跟父节点、元数据在末行且非子节点）。
+
+**页面结构（`pages/meta_page.rs`，新文件）**
+
+- 卡 1「系统对象」：`Switch`（`form_disabled` 未选驱动时置灰）+ 两行说明（系统对象指什么；只改导航树列举，不改服务端权限）。
+- 卡 2「其他元数据项」：六行禁用说明，一行一句原因（与 `session_page.rs` 的「禁用行 + 原因」同款形态），末行统一「不做假开关」。
+- 左树副标题：`Metadata` 只在**开**时报「含系统对象」，默认（关）不报——默认态人人相同，写出来是噪音（与 `SessionInit` 只在设了默认 schema 时报同一原则）。
+
+**验证**
+
+| 项 | 命令 | 结果 |
+| --- | --- | --- |
+| 静态 | `cargo check -p rds-connection-dialog --tests --offline -j 1` | 零错零告警 |
+| 宿主 | `cargo check -p rds-workbench --offline -j 1` | 零错 |
+| 单元 | `cargo test -p rds-connection-dialog --lib --offline -j 1` | **165 passed**（与刀 6 持平：本刀无新增用例，改的是既有 `nav_*` 断言） |
+| 窗口 | `cargo test -p rds-connection-dialog --test dialog_window_smoke --offline -j 1` | **3 passed** |
+| 跨 crate | `cargo test -p rds-workbench --test connection_render_matrix --offline -j 1` | **14 passed**（本次跑全量，含 `advanced_tab_absorbs`） |
+
+**仍未做**
+
+- 视觉核验：预览 exe 在本会话建不了窗口；用户侧 `cargo run -p rds-connection-dialog --example connection-dialog-preview` → 编辑态左树「元数据」。
+- 六项里任何一项若将来接上消费点（如给驱动加"元数据连接"），需先在本文件补一行矩阵再发布。
+
+**提交**：`feat(connection-dialog): 元数据页（仅发布显示系统对象）+ 会话初始化进树`
 
 ### 刀 8 · 错误和超时页（约 1 人日）
 
@@ -442,7 +498,7 @@ DBeaver 的坑在 §10.5 已记：它靠"store 里有没有这个 key"判断覆�
 ```
 - **必须串行**：刀 0 → 刀 1（壳没换完，内容搬迁没地方放）；刀 9 必须最后（它要给每一页加 `missing()`）。
 - **可并行**：刀 3 / 4 / 6 互不相干（都只是"搬一组控件 + 一个子节点"）；刀 7 / 8 与它们也不冲突。
-- **依赖**：刀 5 不再与 Header 抢改动——身份已于刀 2 全部下沉，`header.rs` 只剩只读条；刀 5 只加常规页自己的开关（`show_system_objects` 等）。
+- **依赖**：刀 5 不再与 Header 抢改动——身份已于刀 2 全部下沉，`header.rs` 只剩只读条；`show_system_objects` 最终落在刀 7 的「元数据」页（它是元数据读取开关，不属常规页属性）。
 
 ---
 
@@ -455,7 +511,7 @@ DBeaver 的坑在 §10.5 已记：它靠"store 里有没有这个 key"判断覆�
 | 3 | `Sidebar` 键盘方向键 / 焦点 | 左树只能用鼠标 | **开工前 30 分钟预检**：读 `vendor/gpui-component/src/sidebar/*` 的键盘处理；不支持则改用 `List` + `ListDelegate`（有 `set_selected_index`，`list/delegate.rs:119`），不留不可键盘操作的树 |
 | 4 | 保存语义改动破坏既有回调 | 保存后导航不刷新 | `apply_saved_connections` / `dialog_redraw` 契约不动；只改"什么时候调用" |
 | 5 | 三态"继承"被写成复制值 | 全局调整后连接不跟随 | §4.2 硬规则 + 一条单测：继承态保存后 `advanced_options` 里不该出现该键 |
-| 6 | `navigator.show_system_objects` 双真相 | 刀 4 后现状：该键只有状态字段（`state.rs:1515/1831`、`staging.rs:123`），**没有任何 UI 开关**（`rg show_system_objects crates/connection_dialog` 只命中 state/staging），原「高级页里的旧开关」随 `advanced_tab.rs` 删除而消失 | 刀 5 加开关时只加常规页一处，别在别处再开第二个 |
+| 6 | `navigator.show_system_objects` 双真相 | 刀 4 后一段时期：该键只有状态字段（`state.rs:1515/1831`、`staging.rs:123`），**没有任何 UI 开关**（`rg show_system_objects crates/connection_dialog` 只命中 state/staging），原「高级页里的旧开关」随 `advanced_tab.rs` 删除而消失 | **刀 7 已闭环**：开关只加在「元数据」页一处（`pages/meta_page.rs`），常规页不再放同名开关 |
 | 7 | 元数据/超时页出假开关 | 用户以为调了有效 | §5-b + 刀 7 前置核查；无消费点一律不发布 |
 | 8 | 刀 6 的 `set_schema` 触发业务回归 | 建连变慢 / 报错阻断 | 已按「只 warn 不阻断」实现（建连 + 重连两处）；**真实 PG 用例仍未跑**（见 §6 刀 6「仍未做」） |
 | 9 | 对话框尺寸/布局改动影响 `workbench_shell` 其他面板 | 别的弹窗变形 | `EDIT_WIDTH` 是连接对话框专用常量，改前 `rg` 确认无第二个消费点 |
@@ -495,12 +551,13 @@ DBeaver 的坑在 §10.5 已记：它靠"store 里有没有这个 key"判断覆�
 
 ## 11. 验收标准
 
-- [ ] 编辑态打开后是左树，七个节点键盘可达（Tab 进树、上下移动、Enter 进入）
+- [ ] 编辑态打开后是左树，键盘可达（Tab 进树、上下移动、Enter 进入）；行集合刀 7 起为网络型 6 行 / 文件型 5 行，刀 8 加「错误和超时」后为 7 / 6 行
 - [ ] Header 只剩只读身份；名称只在"连接设置"页可编辑（不会出现两个编辑面）
 - [ ] 网络通道 / 驱动属性 / 会话初始化 是"连接设置"的子节点，与原型层级一致
 - [x] 常规页过滤器入口全部指向既有 store；改完去导航树看到同样效果，`advanced_options` 里没有多出第二份规则（刀 5 落地：五行摘要 + 三个「配置」转发到既有对话框，零新增存储）
 - [x] 会话初始化子节点只有两项可编辑（默认 schema / 保活），另三项带原因禁用；默认 schema 落 `advanced_options.session.default_schema`、保活落 `driver_properties.keepalives_idle`，且建连与重连后各下发一次（刀 6 落地；真实 PG 未实测）
 - [ ] 三态控件在"继承"态保存后，`advanced_options` 中**没有**该键
+- [x] 元数据页只出现一个真开关（显示系统对象，落 `advanced_options.navigator.show_system_objects`），DBeaver 的六项各有一行原因且无控件；该页可从左树进入（刀 7 落地）
 - [ ] 错误和超时页只出现"打开连接超时"，其余项有说明不给假开关
 - [ ] 未改动时保存 → `updated_at` 不变（UNCHANGED 生效）
 - [ ] 解除凭据引用后，连接记录里没有残留口令
@@ -523,7 +580,7 @@ crates/connection_dialog/src/components/connection_dialog/
                               #   刀5 起：页序改为 环境与策略 → 过滤器 → 能力
   pages/filters_section.rs    # 刀5：过滤器五行摘要 + 转发（filter_rows 纯函数 + 7 条单测）
   pages/session_page.rs       # 刀6：默认 schema + 保活 + 三项禁用说明（三张卡）
-  pages/meta_page.rs          # 刀7
+  pages/meta_page.rs          # 刀7：显示系统对象开关 + 六项未发布的书面理由（两张卡）
   pages/error_page.rs         # 刀8
   nav_tree.rs                 # 刀1：左树装配（List + NavTreeDelegate）
   header.rs                   # 刀2 起：单行只读身份条（不再承载编辑）

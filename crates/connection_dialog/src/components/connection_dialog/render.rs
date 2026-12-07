@@ -1195,8 +1195,12 @@ impl<H: 'static> ConnectionDialogState<H> {
                         )
                     }
                     EditorNode::General => general_page(cx),
-                    // 连接设置本身，以及尚未进 `nav_nodes` 的节点（会话初始化 / 元数据 / 错误和超时，
-                    // 刀 6–8 才落地）：一律回落连接设置——那里至少能填名称与驱动，不会给空页。
+                    // 元数据页（刀 7）：只发一项真开关（显示系统对象），其余五项给书面理由。
+                    EditorNode::Metadata => {
+                        meta_page_ui(&state, &entity, form_disabled, theme, &make_section)
+                    }
+                    // 连接设置本身，以及尚未进 `nav_nodes` 的节点（错误和超时，刀 8 才落地）：
+                    // 一律回落连接设置——那里至少能填名称与驱动，不会给空页。
                     _ => connection_page(cx),
                 },
                 DialogShell::Tabs => match tab_ix_now {
