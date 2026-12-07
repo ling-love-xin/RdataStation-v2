@@ -829,10 +829,18 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 下面两个早退以前是裸 `return`：按了 `Ctrl+S` 却什么都没发生、日志里也没痕迹，
+        // 用户只能判断成"保存坏了"。保存链路的每个放弃点都要留回执（状态栏 + 日志）。
         let Some(gateway) = self.shared.editor_gateway() else {
+            tracing::warn!("保存未执行：编辑器网关不可用");
+            self.shared
+                .say_error("保存未执行：编辑器尚未就绪，请稍后重试", cx);
             return;
         };
         let Some(face) = gateway.documents().into_iter().find(|face| face.key == *key) else {
+            tracing::warn!(key = key.as_str(), "保存未执行：目标文档不在打开列表");
+            self.shared
+                .say_error("保存未执行：目标文档已关闭，请重新打开后再保存", cx);
             return;
         };
         if face.untitled {
@@ -859,9 +867,17 @@ impl WorkbenchView {
     /// 而"当前是哪份文档"只由宿主的活动指针回答。
     pub fn save_active_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(gateway) = self.shared.editor_gateway() else {
+            tracing::warn!("保存未执行：编辑器网关不可用");
+            self.shared
+                .say_error("保存未执行：编辑器尚未就绪，请稍后重试", cx);
             return;
         };
         let Some(key) = gateway.active() else {
+            // 焦点在编辑器里但一份文档都没开：以前这里静默 return，
+            // 用户按 `Ctrl+S` 得不到任何回应，误以为"保存功能没接线"。
+            tracing::warn!("保存未执行：当前没有活动文档");
+            self.shared
+                .say_error("保存未执行：当前没有打开的文档", cx);
             return;
         };
         self.save_document(&key, window, cx);
@@ -872,9 +888,15 @@ impl WorkbenchView {
     /// 写盘失败进二次确认（重试 / 另存为 / 取消保存）；用户取消选择则什么都不做。
     pub fn save_active_editor_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(gateway) = self.shared.editor_gateway() else {
+            tracing::warn!("另存为未执行：编辑器网关不可用");
+            self.shared
+                .say_error("另存为未执行：编辑器尚未就绪，请稍后重试", cx);
             return;
         };
         let Some(key) = gateway.active() else {
+            tracing::warn!("另存为未执行：当前没有活动文档");
+            self.shared
+                .say_error("另存为未执行：当前没有打开的文档", cx);
             return;
         };
         let _ = self.offer_save_as(&key, window, cx, SaveFailureOrigin::SaveAs);
@@ -895,9 +917,15 @@ impl WorkbenchView {
         origin: SaveFailureOrigin,
     ) -> bool {
         let Some(gateway) = self.shared.editor_gateway() else {
+            tracing::warn!("另存为未执行：编辑器网关不可用");
+            self.shared
+                .say_error("另存为未执行：编辑器尚未就绪，请稍后重试", cx);
             return false;
         };
         let Some(face) = gateway.documents().into_iter().find(|face| face.key == *key) else {
+            tracing::warn!(key = key.as_str(), "另存为未执行：目标文档不在打开列表");
+            self.shared
+                .say_error("另存为未执行：目标文档已关闭，请重新打开后再保存", cx);
             return false;
         };
         let current = face
@@ -916,6 +944,14 @@ impl WorkbenchView {
         let Some(path) =
             crate::services::editor_file_dialogs::pick_save_path(current.as_deref(), default_name, &default_dir)
         else {
+            // `rfd` 只回 `None`，分不清"用户点了取消"与"对话框没弹出来"。以前这里静默
+            // 返回，两种情况的共同表现都是"按了 Ctrl+S 毫无反应"。给一条回执后至少能
+            // 判档：状态栏有"已取消另存为"= 对话框确实弹过；连这条都没有 = 请求更早就丢了。
+            tracing::warn!(
+                key = key.as_str(),
+                "另存为未落盘：文件对话框未返回路径（用户取消，或系统对话框未弹出）"
+            );
+            self.shared.say("已取消另存为", cx);
             return false;
         };
         match gateway.save_as(key, &path, cx) {

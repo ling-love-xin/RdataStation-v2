@@ -2243,7 +2243,13 @@ impl NavView {
     ) -> Option<PreparedCommit> {
         let plan = self.nav.borrow().commit_plan();
         if plan.is_empty() {
-            self.host.notice(tr("待提交清单为空").to_string(), cx);
+            // `Ctrl+S` 在导航树里是"提交暂存"，焦点在编辑器里才是"保存文件"——同一个键
+            // 两种语义，空集时不点明出处，用户会以为保存功能坏了。
+            self.host.notice(
+                tr("待提交清单为空（导航树里的 Ctrl+S 是提交暂存；保存文件请先把焦点放到编辑器正文）")
+                    .to_string(),
+                cx,
+            );
             return None;
         }
         let total = plan.len();
