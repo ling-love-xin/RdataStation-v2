@@ -255,6 +255,51 @@ fn a_blank_schema_is_not_rendered_as_a_binding() {
     assert_eq!(cluster.schema().text(), "sales");
 }
 
+/// 连接格写**连接名**而不是 `连接 <id>`：id 是执行侧的短标签（`G_conn_sample_duckdb`），
+/// 工具栏这一格是用户唯一肉眼认连接的地方。名字只有候选里有（宿主从连接库读来），
+/// 所以改写发生在 `with_executor`；候选里认不回这条绑定就退回原文案（不猜名字）。
+#[test]
+fn a_bound_connection_takes_its_name_from_the_host_candidates() {
+    let target = ExecTarget::Connection(ConnRef::new("G_conn_sample_duckdb"));
+    let candidates = vec![
+        ExecCandidate::for_connection("G_conn_sample_duckdb", "示例 DuckDB（销售库）", true),
+        ExecCandidate::for_connection("G_conn_business", "业务库", true),
+    ];
+    let live = toolbar_right::build(
+        Some(&target),
+        Some(ExecChannel::Source),
+        Some("main"),
+        Some("main"),
+        ReadOnly::NONE,
+        Vec::new(),
+    )
+    .with_executor(&candidates, Some("G_conn_sample_duckdb"));
+    assert_eq!(
+        live.connection().text(),
+        "示例 DuckDB（销售库）",
+        "摆给用户看的是连接名，不是内部 id"
+    );
+    assert_eq!(
+        live.connection().tooltip(),
+        "当前连接：示例 DuckDB（销售库）"
+    );
+
+    // 候选里没有这条绑定（宿主还没推 / 连接已被删）：保留 `ExecTarget::label()`，不编名字
+    let orphan = toolbar_right::build(
+        Some(&target),
+        Some(ExecChannel::Source),
+        None,
+        None,
+        ReadOnly::NONE,
+        Vec::new(),
+    )
+    .with_executor(
+        &[ExecCandidate::for_connection("G_conn_business", "业务库", true)],
+        Some("G_conn_sample_duckdb"),
+    );
+    assert_eq!(orphan.connection().text(), "连接 G_conn_sample_duckdb");
+}
+
 /// C1：通道格从"只显示"升级成下拉——可选项由宿主推来，全灰时退回纯显示
 #[test]
 fn the_channel_slot_becomes_a_dropdown_only_when_something_is_reachable() {

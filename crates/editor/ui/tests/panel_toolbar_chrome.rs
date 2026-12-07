@@ -94,6 +94,32 @@ fn the_toolbar_right_cluster_shows_the_binding_and_toggles_a_user_lock(cx: &mut 
             "工具栏右簇缺 `{id}`（三格必须真画出来，不能只停留在内容模型）"
         );
     }
+    // 执行落点三格（通道 / 连接 / database）共用一个框：框必须真画出来，且三格都落在框里
+    // （只改模型不改布局的写法会在这里翻车——框是布局层的产物，不是内容模型的字段）
+    let group = cx
+        .debug_bounds("editor-toolbar-exec-group")
+        .expect("三格必须套在同一个框里");
+    for id in [
+        "editor-toolbar-channel",
+        "editor-toolbar-connection",
+        "editor-toolbar-schema",
+    ] {
+        let cell = cx.debug_bounds(id).expect("执行落点三格必须都在");
+        assert!(
+            cell.left() >= group.left() && cell.right() <= group.right(),
+            "`{id}` 越出分组框左右缘：{cell:?} vs {group:?}"
+        );
+        assert!(
+            cell.top() >= group.top() && cell.bottom() <= group.bottom(),
+            "`{id}` 越出分组框上下缘：{cell:?} vs {group:?}"
+        );
+    }
+    // 只读开关不进这个框：它管的是"能不能写"，不是"在哪跑"
+    let lock = cx.debug_bounds("editor-ro-lock").expect("只读开关照旧");
+    assert!(
+        lock.left() >= group.right(),
+        "只读开关应留在分组框外（框只圈执行落点三格）：{lock:?} vs {group:?}"
+    );
     // 定制入口仍在最右：右簇是加在滚区与它之间的，不是替代
     assert!(cx.debug_bounds("editor-toolbar-customize").is_some(), "定制入口必须仍在最右");
 

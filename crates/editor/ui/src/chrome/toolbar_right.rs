@@ -129,8 +129,19 @@ impl RightCluster {
     /// 带上连接候选（宿主推来；与 [`build`] 分开是为了老调用点不用多传一个空 vec）
     ///
     /// `bound_key` 是当前绑定的比较键：有连接 id 传 id，没有就传 `ExecTarget::label()`。
+    ///
+    /// 顺带把连接格的文案改写成**连接名**：`ExecTarget::label()` 只有 `连接 <id>`，那是给
+    /// 日志 / 状态栏看的短标识；工具栏这一格是用户唯一肉眼认连接的地方，摆 id 等于让他读
+    /// `G_conn_sample_duckdb`。连接名只在这里有（候选由宿主从连接库读来），所以改写落在这里。
+    /// 候选里找不到这条绑定（旧测试的 bare 形状 / 候选尚未推送）时保留原文案，不猜名字。
     pub fn with_executor(mut self, candidates: &[Candidate], bound_key: Option<&str>) -> Self {
-        self.executor = Some(executor_picker::build(candidates, bound_key));
+        let model = executor_picker::build(candidates, bound_key);
+        if self.connection_bound {
+            if let Some(name) = model.bound().map(|row| row.label.clone()) {
+                self.connection = Slot::new(name.clone(), format!("当前连接：{name}"));
+            }
+        }
+        self.executor = Some(model);
         self
     }
 

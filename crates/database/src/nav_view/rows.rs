@@ -1259,10 +1259,13 @@ impl NavView {
                 view.errors.get(&conn.id).cloned(),
             )
         };
-        // #31 展开图标与**真实子树**同步：`expanded` 只是意图（会跨重启恢复），
-        // 树是否有内容取决于 children 是否已加载 / 是否正在加载。
-        // 未连接或空连接：children 永远为空且不会排队加载 → 图标应显示「收起」
-        // （此前显示展开但树关着，正是用户反馈的「图标展开、树关闭」）。
+        // #31 展开图标的**朝向**与真实子树同步：`expanded` 只是意图（会跨重启恢复），
+        // 树里真有内容取决于 children 是否已加载 / 是否正在加载。
+        // 未连接或空连接：children 永远为空且不会排队加载 → 箭头朝「收起」
+        // （此前朝「展开」但树关着，正是用户反馈的「图标展开、树关闭」）。
+        //
+        // 槽**本身**恒在（见下面渲染处 `nav_disclosure(true, …)`）：连接必然有下一级，
+        // 能否展开不看"加载到了没有"——否则没点开过的连接连箭头都没有。
         let (children_nonempty, loading_here) = {
             let view = self.nav.borrow();
             (
@@ -1650,11 +1653,13 @@ impl NavView {
                         });
                     }
                 })
-                .child(nav_disclosure(
-                    children_nonempty || loading_here,
-                    tree_open,
-                    muted,
-                ))
+                // 展开槽**恒在**（对齐对象行 `nav_disclosure(node.has_children, …)`）：
+                // 连接必然有下一级（catalog / database），能不能展开不取决于"子节点是否已加载"。
+                // 此前用 `children_nonempty || loading_here` 当 `has_children`：没点开过的连接
+                // 既没 children 也没 loading → 槽是空的，一排连接行里只有已展开过的那条有箭头，
+                // 既没有可展开的暗示，也让同层行的图标左缘错开一格（用户实测截图）。
+                // 朝向仍由 `tree_open`（真实子树）决定：未加载 / 空的显示「收起」。
+                .child(nav_disclosure(true, tree_open, muted))
                 .group("nav-conn-row")
                 .child(badge)
                 .child({

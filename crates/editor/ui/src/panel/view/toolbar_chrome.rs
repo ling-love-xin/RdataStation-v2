@@ -200,6 +200,24 @@ impl EditorView {
             .flex_shrink_0()
             .items_center()
             .gap_1();
+        // 「在哪跑 / 跑在哪条连接 / 哪个库」三格合成一个框（用户裁决）：三颗按钮各自 ghost
+        // 透明，靠外层这一圈凹槽底色区分「这是一组」——它们说的是同一件事（执行落点），
+        // 与右侧的只读锁、最右的 `···` 不是同类。底色取 `muted`（`toolbar.background` 只比它
+        // 深一档，单靠底色看不出框），再补 1px `border.variant` 让边界成立；圆角与内距都走
+        // 主题 token，不写裸值。
+        let mut exec_group = div()
+            .id("editor-toolbar-exec-group")
+            .test_support()
+            .debug_selector(|| "editor-toolbar-exec-group".to_string())
+            .h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_0()
+            .p_0p5()
+            .rounded(theme.radius)
+            .bg(theme.colors.muted)
+            .border_1()
+            .border_color(theme.colors.border_variant);
         if let Some(slot) = cluster.channel() {
             let head = cell_head("editor-toolbar-channel", slot);
             // 全是置灰项时退回"纯显示"：点了弹一个只有灰条的菜单，比不弹更糟
@@ -207,7 +225,7 @@ impl EditorView {
                 let current = self.panel.session().channel();
                 let options = cluster.channel_menu().to_vec();
                 let menu_entity = entity.clone();
-                right = right.child(head.dropdown_menu(move |menu, _window, _cx| {
+                exec_group = exec_group.child(head.dropdown_menu(move |menu, _window, _cx| {
                     let mut menu = menu;
                     for option in options.iter() {
                         let channel = option.channel;
@@ -229,7 +247,7 @@ impl EditorView {
                     menu
                 }));
             } else {
-                right = right.child(head.disabled(true));
+                exec_group = exec_group.child(head.disabled(true));
             }
         }
         // 连接格**恒在**：它是这份文档"就地换/选执行器"的唯一入口。绑定时只写连接名
@@ -246,7 +264,7 @@ impl EditorView {
                 .unwrap_or_default();
             let note = cluster.connection_note();
             let menu_entity = entity.clone();
-            right = right.child(head.dropdown_menu(move |menu, _window, _cx| {
+            exec_group = exec_group.child(head.dropdown_menu(move |menu, _window, _cx| {
                 let mut menu = menu;
                 // 补充说明（没有连接 / 只摆了前几行）：做成不可点的一行，菜单里说清楚
                 if let Some(note) = note.as_deref() {
@@ -271,7 +289,7 @@ impl EditorView {
             }));
         } else {
             // 无可切换目标（只剩当前这一条，或宿主没推候选）：纯显示
-            right = right.child(head.disabled(true));
+            exec_group = exec_group.child(head.disabled(true));
         }
         // schema 格**恒在**：`public@business_db`（只有库或只有 schema 时单独显示），未绑连接
         // 时写「选择数据库」并置灰。候选取宿主导航缓存里的列表，选中后由宿主按方言下发
@@ -281,7 +299,7 @@ impl EditorView {
             let options = cluster.schema_options().to_vec();
             let current = self.panel.session().schema().map(|name| name.to_string());
             let menu_entity = entity.clone();
-            right = right.child(head.dropdown_menu(move |menu, _window, _cx| {
+            exec_group = exec_group.child(head.dropdown_menu(move |menu, _window, _cx| {
                 let mut menu = menu;
                 for name in options.iter() {
                     let picked = name.clone();
@@ -312,8 +330,9 @@ impl EditorView {
                 menu
             }));
         } else {
-            right = right.child(head.disabled(true));
+            exec_group = exec_group.child(head.disabled(true));
         }
+        right = right.child(exec_group);
         let lock_entity = entity.clone();
         let lock_tooltip = cluster.lock_tooltip();
         let lock_clickable = cluster.lock_clickable();

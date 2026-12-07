@@ -408,6 +408,13 @@ impl NavView {
             // 取不到运行时句柄，冒泡为 `[CONN_NOT_FOUND]`（用户看到的“连不上”）。
             if matches!(path, NavPath::Connection) && !self.ensure_connected_for_browse(conn_id, cx)
             {
+                // 这次点击没把连接建起来（缺凭据 / 建连被拒）：**撤回刚插的展开意图**。
+                // 不撤回会有两个后果：箭头记着「已展开」但树永远拉不出内容（用户看到的
+                // 「点了没反应 / 树打不开」），而且展开态会被写进 `navigator_state` 跨重启恢复，
+                // 下次启动照样是一棵「展开着、空着」的连接。原因已经由 notice 说出来。
+                if !was_expanded {
+                    self.nav.borrow_mut().expanded.remove(key);
+                }
                 self.mark_nav_state_dirty(conn_id, cx);
                 return;
             }

@@ -154,8 +154,9 @@ impl DocView {
 pub struct SessionView {
     backend: Option<BackendKind>,
     label: String,
-    /// 执行目标本体（`ExecTarget::label()` 是工具栏连接槽的原文：`连接 conn-1` / `内核 …` /
-    /// `python -u …`）；`None` = 只读会话，工具栏不摆连接格
+    /// 执行目标本体（`ExecTarget::label()` 只有执行侧的短标签：`连接 conn-1` / `内核 …` /
+    /// `python -u …`；工具栏连接格在**有连接名可查**时改写成连接名，见
+    /// `chrome::toolbar_right::RightCluster::with_executor`）；`None` = 只读会话，工具栏不摆连接格
     exec: Option<ExecTarget>,
     /// 执行通道：决定语句在哪跑、能不能写源库（`Source` 以外只读）
     channel: ExecChannel,
