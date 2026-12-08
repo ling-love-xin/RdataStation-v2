@@ -5,7 +5,7 @@ use super::{
     create_new_db_file, default_new_scope, dialog_row_height, dialog_tab_defs,
     dialog_width, driver_auth_types, driver_capabilities, driver_form_fields, driver_kind_label,
     driver_menu_label, driver_short_name, driver_source_text, driver_sources_from_rows,
-    enabled_drivers_of_type, field_spec, find_driver_by_value, first_selectable_type,
+    enabled_drivers_of_type, field_spec, find_driver_by_value, first_selectable_type, header_label_id,
     is_secret_field, network_config_values, network_field_specs, new_db_file_suggested_name,
     normalize_tab_index, plugin_short_code, policy_summary, policy_type_from_label,
     policy_type_label, property_note, result_needs_detail, save_blocker,
@@ -1696,4 +1696,14 @@ fn network_route_view_reports_broken_config_instead_of_pretending() {
     assert!(r.tls);
     assert!(r.hops.is_empty());
     assert!(r.error.is_none());
+}
+
+/// 回归（2026-12-08 崩溃）：`header_label_state` 是 `Label::new` 的唯一调用点，
+/// 「名称」「驱动」两个标签若共用 `ElementId::CodeLocation` 默认 id，无障碍树会出现
+/// 重复节点 id，debug 构建直接 panic（`Duplicate a11y node id`，用户实测「编辑连接
+/// 卡顿后退出」）。这里钉住 id 的两条性质：同文案稳定、不同文案互异。
+#[test]
+fn header_label_ids_are_stable_per_text_and_distinct_across_texts() {
+    assert_eq!(header_label_id("名称"), header_label_id("名称"));
+    assert_ne!(header_label_id("名称"), header_label_id("驱动"));
 }

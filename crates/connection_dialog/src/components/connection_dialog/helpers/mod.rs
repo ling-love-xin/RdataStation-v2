@@ -51,6 +51,17 @@ pub(crate) use crate::ui::{
     DIALOG_ROW_HEIGHT as ROW_H, DIALOG_STAGING_HEIGHT as STAGING_H, GAP_LG, GAP_MD, GAP_SM,
 };
 
+/// Header 标签的无障碍节点 id。
+///
+/// `Label::new` 的默认 id 是 `ElementId::CodeLocation(调用点)`，而 `header_label_state`
+/// 是唯一调用点、每帧要为「名称」与「驱动」两行各渲染一次 —— 默认 id 会让两个节点撞车，
+/// 无障碍树出现重复节点 id 时 `gpui-fast` 的 `A11yNodeBuilder::can_push` 在 debug 构建
+/// 直接 panic（2026-12-08 用户实测「编辑连接卡顿后退出」，日志
+/// `Duplicate a11y node id`）。因此 id 必须带上文案本身：同一文案稳定、不同文案互异。
+fn header_label_id(text: &'static str) -> ElementId {
+    ElementId::from((ElementId::from("dlg-header-label"), text))
+}
+
 /// Header 标签列宽（rem）：按最长标签「名称」（2 字）定。第二行的四个字段标识已改成
 /// 纯图标（16px），不再占用文字标签列；只有第一行的「名称」还用这列宽。
 pub(crate) const LABEL_W: f32 = 3.25;
@@ -83,6 +94,7 @@ pub(crate) fn header_label_state(theme: &Theme, text: &'static str, missing: boo
         // Header 整块底色是 `muted`，而 `muted_foreground` 压 `muted` 暗色只有 3.16:1
         // （12px 正文不合格）；正常态与缺失态文字都走 `foreground`（明暗 11.39 / 6.80）。
         Label::new(text)
+            .id(header_label_id(text))
             .text_xs()
             .text_color(theme.colors.foreground),
     )
