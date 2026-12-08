@@ -737,51 +737,52 @@ impl ScratchpadView {
         Ok((ScratchpadStore::new(root), rt))
     }
 
-    /// 懒创建草稿箱输入框（名称内联编辑 + 文件名过滤）并订阅事件。
-    /// 更多菜单拖拽排序（2026-10-12）：把 `key` 相对当前显示顺序移动 `delta` 格，
-    /// 重算全部按钮的 `order` 并落盘。`delta` 由 on_drag_move 的鼠标位移换算。
-    pub(super) fn reorder_toolbar(
+    /// 自定义工具栏面板发出的一次布局改动：改权威布局 → 变了就落盘 → 出帧
+    ///
+    /// 回调只经这一个入口（面板按行挂 [`ScratchpadToolbarOp`]）。与编辑器同款语义：
+    /// 只有真的改了才写设置（`persist_toolbar_cfg` 写的是编码串，没变就不该动磁盘）；
+    /// 没变化（边缘移动 / 项不在布局里）也 `notify`，让面板上的控件回弹到实际态。
+    pub(super) fn apply_toolbar_op(
         &mut self,
-        key: ToolbarButtonKey,
-        delta: i32,
+        op: ScratchpadToolbarOp,
+        _window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let mut v = self.scratchpad.borrow_mut();
-        let default_order = |k: ToolbarButtonKey| {
-            ToolbarButtonKey::ALL
-                .iter()
-                .position(|x| *x == k)
-                .unwrap_or(usize::MAX) as i32
+    ) -> bool {
+        use toolbar_ui::ToolbarOp;
+        let changed = {
+            let mut v = self.scratchpad.borrow_mut();
+            match op {
+                ToolbarOp::SetVisible { id, on } => v.toolbar.set_visible(id, on),
+                ToolbarOp::ToggleCollapsed { group } => v.toolbar.toggle_collapsed(group).is_some(),
+                ToolbarOp::MoveItem { group, id, step } => v.toolbar.move_item(group, id, step),
+                ToolbarOp::MoveItemTo { group, id, edge } => {
+                    v.toolbar.move_item_to(group, id, edge)
+                }
+                ToolbarOp::MoveNode { node, step } => v.toolbar.move_node(node, step),
+                ToolbarOp::MoveNodeTo { node, edge } => v.toolbar.move_node_to(node, edge),
+                // 分槽工具栏的核心动作：整组 / 独立项换右区或回左区
+                ToolbarOp::Flip { node } => v.toolbar.flip_side(node),
+                ToolbarOp::SplitAfter { group, item } => {
+                    v.toolbar.split_group_after(group, item).is_some()
+                }
+                ToolbarOp::MergeWithNext { group } => v.toolbar.merge_with_next(group),
+                // 草稿箱没有"全局默认"：重置就是回出厂（左 6 右 2）
+                ToolbarOp::Reset => {
+                    v.toolbar = scratchpad_toolbar::factory_layout();
+                    true
+                }
+                // 面板上没摆「设为默认」（`save_default_label: None`），这条到不了
+                ToolbarOp::SaveAsDefault => false,
+            }
         };
-        let mut keys: Vec<ToolbarButtonKey> = ToolbarButtonKey::ALL.to_vec();
-        keys.sort_by_key(|k| {
-            v.toolbar_cfg
-                .get(k)
-                .map(|c| c.order)
-                .filter(|o| *o >= 0)
-                .unwrap_or_else(|| default_order(*k))
-        });
-        let Some(idx) = keys.iter().position(|k| *k == key) else {
-            return;
-        };
-        let new_idx = (idx as i32 + delta).clamp(0, keys.len() as i32 - 1) as usize;
-        if new_idx == idx {
-            return;
+        if changed {
+            self.persist_toolbar_cfg(cx);
         }
-        keys.remove(idx);
-        keys.insert(new_idx, key);
-        for (i, k) in keys.iter().enumerate() {
-            let cfg = v.toolbar_cfg.entry(*k).or_insert_with(|| ToolbarButtonCfg {
-                visible: true,
-                side: k.default_side_text().to_string(),
-                order: -1,
-            });
-            cfg.order = i as i32;
-        }
-        drop(v);
-        self.persist_toolbar_cfg(cx);
+        cx.notify();
+        changed
     }
 
+    /// 懒创建草稿箱输入框（名称内联编辑 + 文件名过滤）并订阅事件。
     pub(super) fn ensure_scratchpad_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.scratchpad.borrow().name_input.is_some() {
             return;

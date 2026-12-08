@@ -56,6 +56,13 @@ pub(crate) fn command_specs() -> Vec<CommandSpec> {
             action: Action::NewDocument(DocPreset::Text),
         },
         CommandSpec {
+            id: "file.open",
+            label: "打开文件…",
+            shortcut: "Ctrl+O",
+            keywords: "open file script 打开 脚本 导入",
+            action: Action::OpenFileDialog,
+        },
+        CommandSpec {
             id: "panel.draft",
             label: "打开草稿箱",
             shortcut: "",

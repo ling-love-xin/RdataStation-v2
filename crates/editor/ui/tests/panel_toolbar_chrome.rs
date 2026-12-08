@@ -280,3 +280,62 @@ fn an_unbound_document_keeps_the_connection_slot_on_the_toolbar(cx: &mut TestApp
     });
 }
 
+/// 连接格是 **split** 形态（用户裁决 2026-12-08，对齐 DBeaver 的 split button）：
+/// 左半是动作——点开「选择连接」弹窗（候选摊成带副行的表，选中即 `session.bind`）；
+/// 右半 `▾` 才是候选菜单。此前一整颗 `Button + dropdown_menu` 把两个语义压进一个热区。
+///
+/// 反证方向：把左半改回只有菜单（去掉 `on_click` 里的 `exec_target::open`），这条立刻红——
+/// 那正是"点名字与点 ▾ 没有任何区别"的成因。
+#[gpui_kit::test]
+fn the_connection_cell_left_half_opens_the_picker_dialog(cx: &mut TestAppContext) {
+    use gpui_kit::component::Root;
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::AppContext as _;
+    use rds_editor_ui::panel::{HostCommand, HostCommandArgs};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    cx.update(gpui_kit::init);
+    // 对话框归窗口 Root 的插件层：不装这一层，`open_dialog` 会当场报
+    // "component window state is missing"（生产由 `main.rs` 装）
+    cx.update(gpui_kit::component::init);
+
+    let fired: Rc<RefCell<Vec<(&'static str, Option<HostCommandArgs>)>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    let sink = {
+        let fired = Rc::clone(&fired);
+        move |command: HostCommand, _: &mut gpui_kit::Window, _: &mut gpui_kit::App| {
+            fired.borrow_mut().push((command.tag, command.args.clone()));
+        }
+    };
+    let panel = unbound_panel(vec![ExecCandidate::for_connection("conn-1", "销售库", true)]);
+    let (_root, cx) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| {
+            EditorView::new(panel, &SQL_PROFILE, "select 1;", window, cx).with_command_sink(sink)
+        });
+        Root::new(view, window, cx)
+    });
+    draw(cx);
+
+    let cell = cx
+        .debug_bounds("editor-toolbar-connection")
+        .expect("连接格必须真画进工具栏");
+    cx.simulate_click(cell.center(), gpui_kit::Modifiers::default());
+    draw(cx);
+    draw(cx);
+
+    assert!(
+        cx.update(|window, cx| window.has_active_dialog(cx)),
+        "点左半必须开「选择连接」弹窗，而不是弹菜单"
+    );
+    assert!(
+        cx.debug_bounds("editor-exec-picker-row").is_some(),
+        "弹窗里必须真摆出候选行"
+    );
+
+    // 行点击在 headless 下拿不到对话框层的命中（同 `panel_view.rs` 记录的限制），
+    // 因此这里只断言弹窗内容；选中后的转发由 `toolbar_right.rs` 的纯函数用例与
+    // `session.bind` 通路（`request_bind`）共同覆盖。
+    cx.update(|window, cx| window.close_all_dialogs(cx));
+}
+

@@ -1262,6 +1262,14 @@ impl DataSourceService {
         input: &DataSourceSaveInput,
         project_path: Option<&str>,
     ) -> TestResult {
+        // 凭据预检（2026-12-08）：口令认证 + 密码为空时，服务器必然拒绝；
+        // 而 tokio-postgres 在密码缺失时只回一句 "invalid configuration"
+        // （`Error::config("password missing")` 的 Display 不含原因，见驱动层
+        // `connect_error_text`）。在这里先给出能直接照做的结论，不把不可诊断的
+        // 驱动原文丢给用户。
+        if let Some(hint) = missing_password_hint(input) {
+            return TestResult::err(hint);
+        }
         let url = build_effective_url(input);
         let (config, guards, notes) = match ConnectionService::build_probe_config(
             Some(self.global_db),
@@ -1521,6 +1529,27 @@ fn cleanup_connection_org(
             tracing::warn!(target: "data_source_service", conn_id, error = %e, "连接组织关系清理失败")
         }
     }
+}
+
+/// 「测试连接」等入口的凭据预检（与 `connection::credential::credentials_complete`
+/// 同一份规则）。
+///
+/// 规则不能在这边另写一套：导航侧用 `missing_password_reason` 拦截，对话框这边若
+/// 用不同判定，就会出现「导航拦下了、测试连接却放过去并报驱动错误」的分叉。
+fn missing_password_hint(input: &DataSourceSaveInput) -> Option<String> {
+    let has_password = input.password.as_deref().is_some_and(|p| !p.is_empty());
+    if connection::credential::credentials_complete(
+        &input.db_type,
+        has_password,
+        input.auth_config_id.as_deref(),
+        input.auth_method.as_deref(),
+    ) {
+        return None;
+    }
+    Some(format!(
+        "「{}」还没有填写密码：这条连接按口令认证，密码为空时服务器必然拒绝，所以不会真的发起连接。请在「密码」处填写后再测试。",
+        input.name
+    ))
 }
 
 /// 构建有效 URL：URL 无凭据但单独提供 username / password 时注入 userinfo

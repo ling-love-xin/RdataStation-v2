@@ -297,7 +297,14 @@ fn a_bound_connection_takes_its_name_from_the_host_candidates() {
         &[ExecCandidate::for_connection("G_conn_business", "业务库", true)],
         Some("G_conn_sample_duckdb"),
     );
-    assert_eq!(orphan.connection().text(), "连接 G_conn_sample_duckdb");
+    // 候选里没有这条绑定（宿主还没推 / 连接已被删）：保留 `ExecTarget::label()`，不编名字。
+    // 「连接 G_conn_sample_duckdb」长 21 字，超了格子上限（20）→ 格内截断带「…」，全文留 tooltip
+    assert_eq!(orphan.connection().text(), "连接 G_conn_sample_du…");
+    assert_eq!(
+        orphan.connection().tooltip(),
+        "当前连接：连接 G_conn_sample_duckdb",
+        "tooltip 仍是全文"
+    );
 }
 
 /// C1：通道格从"只显示"升级成下拉——可选项由宿主推来，全灰时退回纯显示
@@ -470,4 +477,92 @@ fn the_schema_cell_opens_only_when_the_host_pushed_candidates() {
     let live = empty.with_schema_options(&pushed);
     assert!(live.schema_switchable(), "有候选就能点开");
     assert_eq!(live.schema_options(), pushed.as_slice());
+}
+
+/// 文件库（DuckDB / SQLite）的 `database` 是磁盘路径，不是库名：
+/// 这一格说「数据库/schema」，地址整段不许进格子（用户裁决 2026-12-08）
+#[test]
+fn a_file_database_never_prints_its_path_in_the_schema_cell() {
+    let target = ExecTarget::Connection(ConnRef::new("conn-duck"));
+    let path = r"D:\RdataStation\RDS\RdataStation-v2\.rds\data\samples\示例项目\data\sample.duckdb";
+    let cluster = toolbar_right::build(
+        Some(&target),
+        Some(ExecChannel::Source),
+        Some("main"),
+        Some(path),
+        ReadOnly::NONE,
+        Vec::new(),
+    );
+    assert_eq!(cluster.schema().text(), "main", "有 schema 就只写 schema");
+    assert!(
+        !cluster.schema().tooltip().contains(r"示例项目\data"),
+        "tooltip 也不许回摆整条地址：{}",
+        cluster.schema().tooltip()
+    );
+    assert!(
+        cluster.schema().tooltip().contains("sample.duckdb"),
+        "文件名要留下（用户靠它认是哪个库文件）：{}",
+        cluster.schema().tooltip()
+    );
+
+    // 没有 schema 就写「默认库」，不退回路径
+    let bare = toolbar_right::build(
+        Some(&target),
+        Some(ExecChannel::Source),
+        None,
+        Some(path),
+        ReadOnly::NONE,
+        Vec::new(),
+    );
+    assert_eq!(bare.schema().text(), "默认库");
+    assert!(bare.schema().tooltip().contains("sample.duckdb"));
+}
+
+/// 服务端库（真库名）不受上一条影响：`schema@库` 照旧成立
+#[test]
+fn a_server_database_still_prints_schema_at_database() {
+    let target = ExecTarget::Connection(ConnRef::new("conn-pg"));
+    let cluster = toolbar_right::build(
+        Some(&target),
+        Some(ExecChannel::Source),
+        Some("public"),
+        Some("business_db"),
+        ReadOnly::NONE,
+        Vec::new(),
+    );
+    assert_eq!(cluster.schema().text(), "public@business_db");
+}
+
+/// 三格不许占太多：长名字按字符截到 20 字，全文只留在 tooltip；
+/// `public@business_db`（18 字）这类正常口径必须原样可读
+#[test]
+fn long_slot_text_is_capped_and_the_tooltip_keeps_the_full_name() {
+    let long = "华东区域销售数据分析生产库夜间批量归档任务";
+    assert!(long.chars().count() > 20, "样例本身要超上限");
+    let candidates = vec![ExecCandidate::for_connection("conn-1", long, true)];
+    let cluster = toolbar_right::build(
+        Some(&ExecTarget::Connection(ConnRef::new("conn-1"))),
+        Some(ExecChannel::Source),
+        Some(long),
+        Some(long),
+        ReadOnly::NONE,
+        Vec::new(),
+    )
+    .with_executor(&candidates, Some("conn-1"));
+    assert_eq!(
+        cluster.connection().text().chars().count(),
+        20,
+        "格内文案到 20 字封顶"
+    );
+    assert!(cluster.connection().text().ends_with('…'), "截断要有省略号");
+    assert_eq!(
+        cluster.connection().tooltip(),
+        format!("当前连接：{long}"),
+        "tooltip 保留全文"
+    );
+    assert_eq!(
+        cluster.schema().text().chars().count(),
+        20,
+        "同一库名在 schema 格同样封顶"
+    );
 }

@@ -311,5 +311,26 @@ pub fn entries() -> Vec<SettingSpec> {
             composite: false,
             disabled: false,
         },
+        SettingSpec {
+            key: "editor.toolbar_default",
+            section: "editor",
+            section_label: "编辑器",
+            group: "toolbar",
+            group_label: Some("工具栏"),
+            label: "默认工具栏布局",
+            hint: "工具栏自定义面板「设为默认」写进来的编码串；新文档按它出生，其它文档「重置默认」回到它（空 = 回出厂九组序）",
+            hint_inline: false,
+            kind: SettingKind::Text,
+            presets: &[],
+            // 空串 = 没有默认（与 `apply_slot` / `value_by_key` 的"空串互译"同一口径）
+            default_json: "\"\"",
+            effect: SettingEffect::NextUse,
+            entry: SettingEntry::Module,
+            consumer: "SettingsService::editor_toolbar_default → crates/app/src/editor_gateway.rs\
+                      （`materialize` 建面板时当出生布局 / 「设为默认」订阅里回写）\
+                      → crates/editor/ui/src/panel/mod.rs（`toolbar_default`，`reset_toolbar` 读它）",
+            composite: false,
+            disabled: false,
+        },
     ]
 }

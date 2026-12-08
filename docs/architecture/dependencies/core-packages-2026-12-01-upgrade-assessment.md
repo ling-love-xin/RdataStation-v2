@@ -526,6 +526,17 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 另 3 项（排序图标 / 筛选历史浮层 / `kv_row`）经复核判**R3 保留自绘**——组件形态与自研视觉不等值、且排序图标一项连交互模型都不同构（见各行理由与复核触发条件）。
 R2 两项（六个弹层迁 `open_dialog`——**已收口（6/6 迁完 + 收口刀）**、即时反馈接 `push_notification`）、R3 六项（行号槽 / 状态行外壳 / 翻页 / 表头徽标 / 统计与分组结果表 / 执行中进度）。
 
+**自建 crate 登记：`rds-toolbar-layout` / `rds-toolbar-ui`（2026-12-08，「工具栏自定义统一」刀 5）**
+
+按 AGENTS.md「第一铁律」第 3 步（确需自建必须在 §5.9 登记档位与理由）。两项均已过三步自查，结论是**能力缺口**而非漏接：
+
+| 自建项 | 档 | 三步自查结果（证据） | 理由与复核触发 |
+|---|---|---|---|
+| `rds-toolbar-layout`（`crates/toolbar-layout`，纯模型：显隐 / 顺序 / 分槽 / 折叠 / 分隔符 / 编码） | **R3 主动自建** | ① `vendor/gpui-component/src/toolbar.rs` **存在**；`rg "pub fn "` 只有 `new` / `disabled` / `child` / `children` / `content` / `contents`（`Toolbar`）与 `new` / `label` / `child` / `children` / `content`（`ToolbarGroup`）；② `rg -n "toolbar" crates/` 无任何布局模型 | 组件只负责「把子元素摆成一行」，**没有**显隐、排序、跨槽、折叠、持久化中的任何一项，也没有可注入的 delegate/provider 扩展点。工具栏的"哪些按钮、什么顺序、在哪一槽、用户改过没有"是**数据模型**，放在 UI crate 里会迫使非 UI 层（设置校验、迁移单测）依赖 gpui-kit。**复核触发**：上游为 `Toolbar` 引入布局/持久化扩展点（delegate 或 state 快照）时重评 R1 |
+| `rds-toolbar-ui`（`crates/toolbar-ui`，通用自定义面板：行投影 + Popover 装配） | **R3 主动自建** | ① 组件里的 `Popover` / `Switch` / `Toggle` / `Button` / `Separator` **全部用上**，没有手搓控件；② 组件无"自定义面板"这类复合件；③ 本仓无同类复合件（编辑器与草稿箱两处各写一份是实现重复，抽取正是为了消除它） | 自建部分只有**装配逻辑**（`Row` 投影、`ToolbarOp` 分发、id 前缀约定），视觉与交互全部来自组件。抽成独立 crate 的理由是编辑器（单槽）与草稿箱（双槽）共用同一套面板，避免第三处工具栏再抄一遍。**复核触发**：组件出现「列表项自定义/可重排」类官方复合件时，把行投影换过去 |
+
+两项都**不含**自绘图标、自绘开关、自绘弹层——即 §5.9 判 R3 时最容易被质疑的"手搓"面为零。
+
 **"完全释放"的定义（治理口径）**：不是"每项都用上"，而是**台账里每一项都有档位与书面理由**，且：
 1. 每次代际升级前重跑 `.rds/tmp/comp_audit.py`，与台账 diff，新增/消失的符号必须归入某一档；
 2. R4 项随 §8.2 补丁清单联动，补丁能退役时台账同步销号；

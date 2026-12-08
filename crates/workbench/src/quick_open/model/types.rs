@@ -141,6 +141,11 @@ pub enum Action {
     RevealMetadata(engine::ObjectRef),
     /// 在中央编辑区打开一份草稿（绝对路径；可写 / 只读由编辑器按路径自己判定）。
     OpenDocument(std::path::PathBuf),
+    /// 弹「打开文件」系统对话框（`Ctrl+O` 的命令面入口）。
+    ///
+    /// 可多选，选中的每个文件各开一个页签——与快捷键走同一条实现（`open_file_via_dialog`），
+    /// 命令面只是让它可被发现，不另开一份打开逻辑。
+    OpenFileDialog,
 }
 
 /// 一行结果。

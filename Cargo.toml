@@ -28,6 +28,8 @@ members = [
     "crates/paths",
     "crates/ids",
     "crates/exec-channel",
+    "crates/toolbar-layout",
+    "crates/toolbar-ui",
     "crates/shared",
     "crates/settings",
     "crates/workbench_shell",
@@ -93,6 +95,14 @@ paths = { path = "crates/paths", package = "rds-paths" }
 ids = { path = "crates/ids", package = "rds-ids" }
 # 执行通道语义（源库 / 加速 / 联邦）：编辑器与工作台共读，零依赖（2026-11-28 自 editor_model 抽出）。
 exec-channel = { path = "crates/exec-channel", package = "rds-exec-channel" }
+# 工具栏自定义**布局模型**的纯数据 crate（项目录 trait / 两槽布局 / 编码串）：零依赖。
+# 名字带 `layout` 是有意的：它不是工具栏组件（渲染在 gpui-kit 的 `Toolbar` + `PanelToolbar` 外壳里），
+# 只管"摆哪些、什么顺序、在哪一槽、用户改过没有"。编辑器契约层（editor_model）与草稿箱共用一份，
+# 方向只向下（2026-12-08 自 editor_model 抽出；2026-12-09 由 `rds-toolbar` 更名，原名易被读成组件）。
+toolbar-layout = { path = "crates/toolbar-layout", package = "rds-toolbar-layout" }
+# 工具栏自定义**面板**的通用渲染层（三类行 + Popover + 操作回调）：只依赖 `toolbar-layout` 与 gpui-kit，
+# 不认识任何业务视图。编辑器与草稿箱各传自己的行投影 / 图标 / 落地回调（2026-12-08 刀 2）。
+toolbar-ui = { path = "crates/toolbar-ui", package = "rds-toolbar-ui" }
 # 单元格值的唯一类型（`CellValue`）：只依赖 serde，编辑器契约层与结果面板共用一份显示口径
 # （2026-12-02 自 editor_model 抽出；两侧依赖方向互斥，见 crate 头注释）。
 cell = { path = "crates/cell", package = "rds-cell" }

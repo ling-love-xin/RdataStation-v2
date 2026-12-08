@@ -21,7 +21,6 @@ use editor_model::lang::registry::LangRegistry;
 use editor_model::lang::LangProfile;
 use editor_model::readonly::ReadOnly;
 use editor_model::spec::mode::Mode;
-use editor_model::toolbar::ToolbarLayout;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::alert::Alert;
@@ -87,6 +86,13 @@ mod doc_format;
 
 /// 工具栏「换连接」出口（`session.bind`）——主文件贴 1200 行硬线后整块迁出
 mod executor;
+
+/// 工具栏布局四条口（读 / 回写 / 灌默认 / 面板一次点击落地）——刀 3 加「设为默认」后
+/// 主文件重新越过 1200 行硬拦，同一条责任线整块迁出；API 与签名一字未变
+///
+/// 模块名带 `_layout`：`chrome::toolbar` 已被本文件的渲染路径引入（`toolbar::ToolbarModel`
+/// 那份），同叫 `toolbar` 会让 `use crate::chrome::{toolbar, ..}` 与新模块撞名。
+mod toolbar_layout;
 
 /// 命令附带的参数：多数命令只靠 `tag` 就够，少数需要"这次针对谁"
 ///
@@ -231,6 +237,14 @@ pub enum EditorViewEvent {
     BookmarksChanged {
         document: DocumentId,
         bookmarks: Vec<editor_model::meta::types::Bookmark>,
+    },
+    /// 用户点了工具栏自定义面板的「设为默认」（刀 3）：把这份布局存成全局默认。
+    ///
+    /// 默认值是**跨文档的**事实（新开文档按它出生、「重置」回到它），只有宿主知道存到哪
+    /// （设置库）；所以面板只把编码串抛出去，写不写得进设置库由宿主负责、写失败用通知说明。
+    /// 事件不带 `document`：存的是全局默认，不是这一份文档的偏好。
+    ToolbarDefaultRequested {
+        code: String,
     },
 }
 
@@ -787,59 +801,6 @@ impl EditorView {
     /// 当前文档绑定的 schema（`None` = 用连接默认）
     pub fn schema(&self) -> Option<&str> {
         self.panel.session().schema()
-    }
-
-    /// 回写工具栏布局（会话恢复 / 自定义面板排过顺序后由宿主或面板自身调）
-    pub fn set_toolbar_layout(
-        &mut self,
-        layout: editor_model::toolbar::ToolbarLayout,
-        cx: &mut Context<Self>,
-    ) {
-        self.panel.set_toolbar_layout(layout);
-        cx.emit(EditorViewEvent::StatusChanged);
-        cx.notify();
-    }
-
-    /// 当前工具栏布局（落盘与会话恢复读这一份）
-    pub fn toolbar_layout(&self) -> &ToolbarLayout {
-        self.panel.toolbar_layout()
-    }
-
-    /// 自定义面板发出的一次布局改动：改面板状态 → 通知宿主 → 出帧
-    ///
-    /// 回调只经这一个入口（渲染侧按行挂 [`toolbar_customize::ToolbarOp`]）：布局是视图偏好，
-    /// 改完要落进 `SavedDoc.toolbar`（宿主在快照里 `toolbar_layout().encode()` 现取），所以
-    /// 真变了才发 `StatusChanged`；没变化（边缘移动 / 隐藏固定项）也 `notify`，让控件回弹到实际态。
-    pub fn apply_toolbar_op(
-        &mut self,
-        op: toolbar_customize::ToolbarOp,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        use toolbar_customize::ToolbarOp;
-        let changed = match op {
-            ToolbarOp::SetVisible { id, on } => self.panel.set_toolbar_visible(id, on),
-            ToolbarOp::MoveItem { id, dir } => self.panel.move_toolbar_item(id, dir),
-            ToolbarOp::MoveGroup { head, dir } => self.panel.move_toolbar_group(head, dir),
-            ToolbarOp::ToggleCollapsed { head } => {
-                self.panel.toggle_toolbar_collapsed(head);
-                true
-            }
-            ToolbarOp::InsertSeparator => {
-                self.panel.insert_toolbar_separator();
-                true
-            }
-            ToolbarOp::MoveSeparator { slot, dir } => self.panel.move_toolbar_separator(slot, dir),
-            ToolbarOp::RemoveSeparator { slot } => self.panel.remove_toolbar_separator(slot),
-            ToolbarOp::Reset => {
-                self.panel.reset_toolbar();
-                true
-            }
-        };
-        if changed {
-            cx.emit(EditorViewEvent::StatusChanged);
-        }
-        cx.notify();
-        changed
     }
 
     /// 已注入的命令出口（宿主可取出复用；未注入为 `None`）

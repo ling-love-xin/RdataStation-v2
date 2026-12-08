@@ -36,7 +36,7 @@
 //! 结构设计：`docs/architecture/layout/panels-coupling-plan.md` §9。
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::base::Disableable as _;
@@ -50,7 +50,6 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::toolbar::ToolbarGroup;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -70,6 +69,8 @@ use crate::jobs as scratchpad_jobs;
 use crate::ScratchpadWatcher;
 
 use workbench_shell::panel_toolbar::PanelToolbar;
+// 工具栏布局的权威类型（目录 / 排布规则都在 `rds-toolbar`，本 crate 不另立一份）
+use toolbar_layout::Layout;
 use workbench_shell::tree;
 use workbench_shell::ui;
 
@@ -86,10 +87,12 @@ mod chrome;
 mod dnd;
 mod primitives;
 mod rows;
+mod scratchpad_toolbar;
 mod search;
 
 use dnd::*;
 use primitives::*;
+pub use scratchpad_toolbar::ScratchpadToolbarItem;
 use search::*;
 
 // 跨 crate 公开面：路径保持 `scratchpad_view::{...}` 不变（`lib.rs` 与编辑器都在用）。
@@ -118,100 +121,11 @@ struct ScratchpadConflict {
     diff: Option<DiffResult>,
 }
 
-/// 普通视图工具栏按钮（⋯ 更多设置可单独显示/隐藏与左/右换位；⋯ 本身恒显）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ToolbarButtonKey {
-    Search,
-    NewFile,
-    NewFolder,
-    Reference,
-    Import,
-    /// 打开磁盘上的文件到编辑器（**原地打开**，不复制进草稿箱——复制是 [`Self::Import`]）
-    Open,
-    Sort,
-    Refresh,
-}
+/// 普通视图工具栏按钮（目录与布局口径在 `scratchpad_toolbar`，这里只留旧名以免改动全部调用点）
+pub type ToolbarButtonKey = ScratchpadToolbarItem;
 
-/// 工具栏按钮的持久化配置（settings 模型类型别名：落盘 `{ visible, side }`）。
-pub type ToolbarButtonCfg = settings::model::ToolbarButtonCfg;
-
-impl ToolbarButtonKey {
-    /// 全部按钮（⋯ 菜单顺序 = 原型 647-653）。
-    pub const ALL: [ToolbarButtonKey; 8] = [
-        Self::Search,
-        Self::NewFile,
-        Self::NewFolder,
-        Self::Reference,
-        Self::Import,
-        Self::Open,
-        Self::Sort,
-        Self::Refresh,
-    ];
-
-    /// 落盘稳定标识（settings 键；与 `from_str` 互逆）。
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Search => "search",
-            Self::NewFile => "new_file",
-            Self::NewFolder => "new_folder",
-            Self::Reference => "reference",
-            Self::Import => "import",
-            Self::Open => "open",
-            Self::Sort => "sort",
-            Self::Refresh => "refresh",
-        }
-    }
-
-    /// 稳定标识 → 按钮；未知标识返回 `None`（旧配置里出现陌生键时忽略）。
-    pub fn from_str(s: &str) -> Option<Self> {
-        Some(match s {
-            "search" => Self::Search,
-            "new_file" => Self::NewFile,
-            "new_folder" => Self::NewFolder,
-            "reference" => Self::Reference,
-            "import" => Self::Import,
-            "open" => Self::Open,
-            "sort" => Self::Sort,
-            "refresh" => Self::Refresh,
-            _ => return None,
-        })
-    }
-
-    /// 菜单文案（原型 647-653）。
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Search => "搜索入口",
-            Self::NewFile => "新建文件",
-            Self::NewFolder => "新建目录",
-            Self::Reference => "引用入口",
-            Self::Import => "导入入口",
-            Self::Open => "打开文件",
-            Self::Sort => "排序",
-            Self::Refresh => "刷新",
-        }
-    }
-
-    /// 默认所在侧（原型 shortcut 文本：左 / 右）。
-    pub fn side(self) -> &'static str {
-        match self {
-            Self::Search
-            | Self::NewFile
-            | Self::NewFolder
-            | Self::Reference
-            | Self::Import
-            | Self::Open => "左",
-            Self::Sort | Self::Refresh => "右",
-        }
-    }
-
-    /// 默认侧的落盘值（`left` / `right`）。
-    pub fn default_side_text(self) -> &'static str {
-        match self.side() {
-            "左" => "left",
-            _ => "right",
-        }
-    }
-}
+/// 工具栏自定义面板发出的操作（类型别名，省掉每个调用点的泛型实参）
+pub type ScratchpadToolbarOp = toolbar_ui::ToolbarOp<ScratchpadToolbarItem>;
 
 /// 草稿箱面板视图状态。
 ///
@@ -252,10 +166,6 @@ pub struct ScratchpadViewState {
     bookmarks_loading: bool,
     /// 书签列表已加载过（空结果也不重扫，直到外部改动/项目切换置回 false）。
     bookmarks_loaded: bool,
-    /// 更多菜单拖拽排序进行中的按钮（on_drag 开始写入，on_drag_move 每帧重排）。
-    /// 注：拖拽排序尚未接线（调整面板四栏的自绘 grip 已就位），字段暂只写不读 → 预留。
-    #[allow(dead_code)]
-    toolbar_drag: Option<ToolbarButtonKey>,
     /// 已展开的文件夹路径集合。
     expanded: HashSet<String>,
     /// 当前选中条目路径集合（多选）。
@@ -342,10 +252,10 @@ pub struct ScratchpadViewState {
     /// `is_hovered_ignoring_last_input` 门控）——鼠标拖出窗口时 hover 先丢，
     /// Exited 不再送达，提示条会残留。此字段配合轮询兜底复位。
     external_drag_since: Option<std::time::Instant>,
-    /// 工具栏按钮配置（⋯ 更多设置，2026-10-11 原型 644-658 对齐 + 持久化接线）：
-    /// `key → { visible, side }`；缺省 = 显示 + 默认位置（左 6 右 2），⋯ 恒显。
-    /// 空表 = 全默认（与 `settings.scratchpad.toolbar` 空表语义一致）。
-    toolbar_cfg: BTreeMap<ToolbarButtonKey, ToolbarButtonCfg>,
+    /// 工具栏布局（⋯ 自定义面板，2026-12-08 起由 `rds-toolbar` 接管）：
+    /// 权威状态就是这一份，渲染是纯读路径，改动只走 `apply_toolbar_op`。
+    /// 出厂 = 左 6 右 2（`scratchpad_toolbar::factory_layout`）；⋯ 入口本身不在布局里、恒显。
+    toolbar: Layout<ScratchpadToolbarItem>,
     /// 标签筛选（统一规格 §7.3）：`Some(tag_id)` = 只显示打了该标签的草稿文件（平铺）；
     /// `None` = 全部。与文件名过滤相互独立（可叠加：两者都过才显示）。
     tag_filter: Option<String>,
@@ -436,7 +346,6 @@ impl Default for ScratchpadViewState {
             bookmarks: Vec::new(),
             bookmarks_loading: false,
             bookmarks_loaded: false,
-            toolbar_drag: None,
             expanded: HashSet::new(),
             selected: HashSet::new(),
             anchor: None,
@@ -481,8 +390,8 @@ impl Default for ScratchpadViewState {
             external_drag_over: false,
             external_drag_count: 0,
             external_drag_since: None,
-            // 工具栏按钮配置（⋯ 更多设置）：空表 = 全部显示 + 默认位置（缺省语义）。
-            toolbar_cfg: BTreeMap::new(),
+            // 出厂布局：左 6 右 2（设置里存过串的话，`ScratchpadView::new` 随后覆盖）
+            toolbar: scratchpad_toolbar::factory_layout(),
             tag_filter: None,
             entry_tags: HashMap::new(),
             project_tags: Vec::new(),
@@ -551,22 +460,28 @@ pub struct ScratchpadView {
 impl ScratchpadView {
     /// 构造：注入宿主端口。
     pub fn new(host: Rc<dyn ScratchpadHost>, cx: &mut Context<Self>) -> Self {
-        // ⋯ 更多设置持久化（2026-10-11 接线）：启动时读入用户配置的工具栏布局；
+        // 工具栏布局（2026-12-08 起走 `scratchpad.toolbar_layout` 编码串）：
+        // 1) 新键有串 → 按串解（解不开回出厂）；
+        // 2) 新键为空但旧键 `scratchpad.toolbar` 有内容 → 一次性迁进内存（旧表只读不写，
+        //    等用户下次动面板才落新键——这样回退到旧版本时配置还在）；
+        // 3) 都没有 → 出厂（左 6 右 2）。
         // `try_global` 兼容测试环境（未 init Settings global 时用全默认）。
-        let toolbar_cfg = cx
-            .try_global::<settings::model::Settings>()
-            .map(|s| {
-                s.scratchpad
-                    .toolbar
-                    .iter()
-                    .filter_map(|(key, cfg)| {
-                        ToolbarButtonKey::from_str(key).map(|k| (k, cfg.clone()))
-                    })
-                    .collect::<BTreeMap<_, _>>()
-            })
-            .unwrap_or_default();
+        let toolbar = match cx.try_global::<settings::model::Settings>() {
+            Some(_) => match settings::SettingsService::scratchpad_toolbar_layout(cx) {
+                Some(code) => scratchpad_toolbar::layout_from_code(&code),
+                None => {
+                    let legacy = settings::SettingsService::legacy_scratchpad_toolbar(cx);
+                    if legacy.is_empty() {
+                        scratchpad_toolbar::factory_layout()
+                    } else {
+                        scratchpad_toolbar::layout_from_legacy(&legacy)
+                    }
+                }
+            },
+            None => scratchpad_toolbar::factory_layout(),
+        };
         let state = ScratchpadViewState {
-            toolbar_cfg,
+            toolbar,
             ..Default::default()
         };
         Self {

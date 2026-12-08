@@ -1,0 +1,16 @@
+[package]
+name = "rds-toolbar-layout"
+version.workspace = true
+edition.workspace = true
+description = "工具栏自定义布局的纯数据模型：项目录 trait、两槽有序布局、组投影、可见性/折叠/移动、稳定编码串"
+
+# 零依赖（连 serde 都不需要：编码串自己写，格式人可读、可手改）。
+# 这是**契约层**：不得引入 gpui / settings / 任何特性 crate——编辑器契约层
+# （rds-editor-model）与草稿箱（rds-scratchpad）都要依赖它，方向只能向下。
+#
+# 名字带 `layout` 是有意的（2026-12-09 由 `rds-toolbar` 更名）：本 crate **不是**工具栏组件，
+# 一行 UI 都没有——工具栏的渲染是 gpui-kit 的 `toolbar::Toolbar`（内层，管 roving 焦点与 a11y）
+# 加 `workbench_shell::PanelToolbar`（外壳，管高度/内距/底色/分隔线）；自定义面板在 `rds-toolbar-ui`。
+
+[lints]
+workspace = true

@@ -52,13 +52,14 @@ fn toolbar_customize_ops_reshape_the_toolbar(cx: &mut TestAppContext) {
     );
 
     // 打开默认隐藏项 → 工具栏多一格
-    let changed = cx.update(|_window, cx| {
+    let changed = cx.update(|window, cx| {
         view.update(cx, |view, cx| {
             view.apply_toolbar_op(
                 ToolbarOp::SetVisible {
                     id: ToolbarItemId::ExecCurrent,
                     on: true,
                 },
+                window,
                 cx,
             )
         })
@@ -78,15 +79,13 @@ fn toolbar_customize_ops_reshape_the_toolbar(cx: &mut TestAppContext) {
         );
     });
 
-    // 折叠首组 → 段内只剩组首，其余成员进 ▾
-    cx.update(|_window, cx| {
+    // 折叠执行组 → 只收面板里的成员行，工具栏本体仍是三格（摆成 DropdownButton）
+    cx.update(|window, cx| {
+        let group = view.read(cx).toolbar_layout().group_of_item(ToolbarItemId::ExecRun)
+            .map(|(group, _)| group)
+            .expect("执行项在默认布局的执行组里");
         let changed = view.update(cx, |view, cx| {
-            view.apply_toolbar_op(
-                ToolbarOp::ToggleCollapsed {
-                    head: ToolbarItemId::ExecRun,
-                },
-                cx,
-            )
+            view.apply_toolbar_op(ToolbarOp::ToggleCollapsed { group }, window, cx)
         });
         assert!(changed, "切换折叠必须报变化");
     });
@@ -96,14 +95,17 @@ fn toolbar_customize_ops_reshape_the_toolbar(cx: &mut TestAppContext) {
         let section = model
             .section_of(CommandId::new("editor.execute"))
             .expect("执行按钮所在段");
-        assert!(section.folded.is_some(), "折叠后该段应只剩组首 + ▾");
-        assert_eq!(section.entries.len(), 1, "段内只留组首一件");
+        assert_eq!(
+            section.entries.len(),
+            4,
+            "折叠不动工具栏段（执行 / 全部 / 当前 / 新结果集）"
+        );
     });
 
     // 重置 → 默认：隐藏项重新消失、折叠清空
-    cx.update(|_window, cx| {
+    cx.update(|window, cx| {
         view.update(cx, |view, cx| {
-            view.apply_toolbar_op(ToolbarOp::Reset, cx);
+            view.apply_toolbar_op(ToolbarOp::Reset, window, cx);
         });
     });
     draw(cx);
@@ -115,10 +117,16 @@ fn toolbar_customize_ops_reshape_the_toolbar(cx: &mut TestAppContext) {
                 .any(|entry| entry.id.as_str() == "editor.execute-current"),
             "重置后默认隐藏项必须重新消失"
         );
-        let section = model
-            .section_of(CommandId::new("editor.execute"))
-            .expect("执行按钮所在段");
-        assert!(section.folded.is_none(), "重置后折叠必须清空");
+        let group = view
+            .read(cx)
+            .toolbar_layout()
+            .group_of_item(ToolbarItemId::ExecRun)
+            .map(|(group, _)| group);
+        assert_eq!(
+            group.and_then(|group| view.read(cx).toolbar_layout().group_by_id(group).map(|g| g.collapsed)),
+            Some(false),
+            "重置后折叠必须清空"
+        );
     });
 }
 

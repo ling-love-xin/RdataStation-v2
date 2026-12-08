@@ -106,6 +106,10 @@ pub fn value_by_key(settings: &Settings, key: &str) -> Option<SettingValue> {
             SettingValue::Text(settings.editor.default_line_ending.clone())
         }
         Slot::EditorDefaultEncoding => SettingValue::Text(settings.editor.default_encoding.clone()),
+        // 空串 = 没有默认（与 `apply_slot` 的空串写入同一口径）
+        Slot::EditorToolbarDefault => {
+            SettingValue::Text(settings.editor.toolbar_default.clone())
+        }
         Slot::NavigatorSourceShortCode => SettingValue::Bool(settings.navigator.source_short_code),
         Slot::NavigatorShowTags => SettingValue::Bool(settings.navigator.show_tags),
         Slot::NavigatorShowScope => SettingValue::Bool(settings.navigator.show_scope),
@@ -163,6 +167,10 @@ pub fn value_by_key(settings: &Settings, key: &str) -> Option<SettingValue> {
         }
         // 复合值（工具栏按钮布局）：读写走草稿箱 ⋯ 菜单自己的入口。
         Slot::ScratchpadToolbar => return None,
+        // 编码串（新口径）：空串 = 未定制。
+        Slot::ScratchpadToolbarLayout => {
+            SettingValue::Text(settings.scratchpad.toolbar_layout.clone())
+        }
         Slot::InsightMemoryLimitMb => SettingValue::Number(settings.insight.memory_limit_mb as f64),
         Slot::InsightFullScanConfirm => SettingValue::Bool(settings.insight.full_scan_confirm),
         Slot::InsightWorkSetLimit => SettingValue::Number(settings.insight.work_set_limit as f64),
@@ -449,6 +457,7 @@ impl SettingsService {
             | Slot::EditorDefaultHardTabs
             | Slot::EditorDefaultLineEnding
             | Slot::EditorDefaultEncoding
+            | Slot::EditorToolbarDefault
             | Slot::EditorEnvTimeoutMs => editor::apply_slot(slot, value, window, cx),
             Slot::NavigatorSourceShortCode
             | Slot::NavigatorShowTags
@@ -481,7 +490,9 @@ impl SettingsService {
             Slot::StartupDefaultLeftPanel | Slot::StartupRestoreLastWorkspace => {
                 startup::apply_slot(slot, value, window, cx)
             }
-            Slot::ScratchpadToolbar => scratchpad::apply_slot(slot, value, window, cx),
+            Slot::ScratchpadToolbar | Slot::ScratchpadToolbarLayout => {
+                scratchpad::apply_slot(slot, value, window, cx)
+            }
             Slot::InsightMemoryLimitMb
             | Slot::InsightFullScanConfirm
             | Slot::InsightWorkSetLimit

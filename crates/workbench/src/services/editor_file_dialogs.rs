@@ -29,6 +29,19 @@ pub fn pick_open_path() -> Option<PathBuf> {
     dialog.pick_file()
 }
 
+/// 弹「打开文件」（**多选**）；用户取消返回 `None`
+///
+/// 多选是 DBeaver 的既有行为：一次挑几个脚本，选中项各自开一个页签
+/// （DBeaver 侧由 `NavigatorHandlerObjectOpen` 循环 `openNavigatorNode` 实现）。
+/// 只接受单个文件的调用方（资产库导入）继续用 [`pick_open_path`]，两者共用过滤器表。
+pub fn pick_open_paths() -> Option<Vec<PathBuf>> {
+    let mut dialog = rfd::FileDialog::new().set_title("打开文件");
+    for (name, extensions) in FILTERS {
+        dialog = dialog.add_filter(*name, extensions);
+    }
+    dialog.pick_files()
+}
+
 /// 弹「另存为」；用户取消返回 `None`
 ///
 /// `current` = 文档已有路径（给默认目录与文件名）；未命名文档传 `None` 时用

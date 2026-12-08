@@ -235,6 +235,11 @@ impl WorkbenchView {
                 // 可写 / 只读由编辑器按路径自己判定，这里不重复一份“哪些路径只读”的口径。
                 self.shared.request_open_in_editor(path);
             }
+            Action::OpenFileDialog => {
+                // 与 `Ctrl+O` 同一条实现：多选、逐个开页签、超过 3 个先确认，
+                // 判据只在 `open_file_via_dialog` 里写一份。
+                self.open_file_via_dialog(window, cx);
+            }
         }
         if !keep_open {
             self.shared.quick_open.set(false);

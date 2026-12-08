@@ -35,11 +35,17 @@ $crates = [ordered]@{
 $allowedDeps = @{
     # `unicode-width`：显示宽度查表（CJK / 全角按 2 格）。只给 `model::align` 算对齐的目标列，
     # 无 IO / 无 UI / 无时间，属"文本度量"而非能力层；理由同步写在 crates/editor/model/Cargo.toml。
-    'rds-editor-model'    = @('ids','exec-channel','cell','serde','serde_json','unicode-width')
+    # `toolbar-layout`（rds-toolbar-layout）：工具栏**布局模型**，零依赖、无 IO / 无 UI，与 `cell` /
+    # `exec-channel` 同性质（2026-12-08 抽出；2026-12-09 由 `rds-toolbar` 更名，原名易被读成组件，
+    # 理由见 crates/toolbar-layout/Cargo.toml 头注释）。
+    'rds-editor-model'    = @('ids','exec-channel','cell','toolbar-layout','serde','serde_json','unicode-width')
     # `syntect` / `two-face`：语法引擎（与 gpui-kit 的 tree-sitter 同层），只给长尾语言查语法，
     # 不进业务判据；加它们的理由写在 crates/editor/ui/Cargo.toml 与
     # docs/architecture/dependencies/core-packages-2026-12-01-upgrade-assessment.md §5.12 ⑥。
-    'rds-editor-ui'       = @('editor_model', 'gpui-kit', 'syntect', 'two-face')
+    # `toolbar-ui`（rds-toolbar-ui）：工具栏自定义**面板**的通用渲染层，只依赖 `toolbar-layout` + gpui-kit，
+    # 不认识任何业务视图（编辑器注入行投影 / 图标 / 落地回调），与 gpui-kit 同层而非能力层
+    # （2026-12-08 刀 2，见 crates/toolbar-ui/Cargo.toml 头注释）。
+    'rds-editor-ui'       = @('editor_model', 'toolbar-ui', 'gpui-kit', 'syntect', 'two-face')
     'rds-editor-runtime'  = @('editor_model', 'tokio', 'tokio-util')
     'rds-editor-services' = @(
         'editor_model', 'engine', 'database', 'shared', 'rds-sql', 'rds-kernel',

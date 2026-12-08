@@ -34,7 +34,7 @@ use editor_model::limits::FileTier;
 use editor_model::readonly::ReadOnly;
 use editor_model::session::{BackendKind, ExecTarget};
 use editor_model::spec::mode::Mode;
-use editor_model::toolbar::{MoveDir, ToolbarItemId, ToolbarLayout};
+use editor_model::toolbar::{Edge, GroupId, NodeRef, Step, ToolbarItemId, ToolbarLayout};
 
 use crate::chrome::executor_picker::Candidate as ExecCandidate;
 use crate::chrome::toolbar_right::ChannelOption;
@@ -387,6 +387,11 @@ pub struct EditorPanel {
     /// 出段——目录 24 项经 `command_of` 映射成命令，没有第二处按钮来源（原「固定段」与「最左固定
     /// 前置」于 2026-12-08 并入目录，模式控件除外：它是控件不是命令）。
     toolbar: ToolbarLayout,
+    /// 全局默认工具栏布局（刀 3）：`None` = 没人存过默认，`reset` 回出厂
+    ///
+    /// 由宿主在建设视图时从设置库灌进来（`EditorView::set_toolbar_default`）；用户点「设为默认」
+    /// 后宿主写完设置再广播一份给所有已开视图，所以同一次会话里各文档的「重置」目标是一致的。
+    toolbar_default: Option<ToolbarLayout>,
     /// 「遇错即停」（刀 D-8）：批量执行 / 「全部运行」中途失败后不再交下一格
     ///
     /// 为什么放在面板而不是宿主私有：菜单勾选态（`MenuModel::Item::toggled`）每帧从
@@ -416,6 +421,8 @@ impl EditorPanel {
             lsp_enabled: true,
             lsp_ready: false,
             toolbar: ToolbarLayout::default_layout(),
+            // 出厂态没有"用户默认"：宿主要么在建设视图时灌一份，要么就让「重置」回出厂
+            toolbar_default: None,
             // 默认不中断：与 `BatchPolicy::default()` 同档，打开开关才切「遇错即停」
             stop_on_error: false,
         }
@@ -597,39 +604,72 @@ impl EditorPanel {
         self.toolbar.set_visible(id, on)
     }
 
-    /// 单项移动（可跨组：跨过分隔符后自然形成新组）；返回是否真的移动了
-    pub fn move_toolbar_item(&mut self, id: ToolbarItemId, dir: MoveDir) -> bool {
-        self.toolbar.move_item(id, dir)
+    /// 分组内单项前后挪一格；返回是否真的移动了（组内边缘回 `false`）
+    pub fn move_toolbar_item(&mut self, group: GroupId, id: ToolbarItemId, step: Step) -> bool {
+        self.toolbar.move_item(group, id, step)
     }
 
-    /// 整组移动（与相邻组整体换位）；返回是否真的移动了（边缘回 `false`）
-    pub fn move_toolbar_group(&mut self, head: ToolbarItemId, dir: MoveDir) -> bool {
-        self.toolbar.move_group(head, dir)
+    /// 组内单项跳到组首 / 组尾；返回是否真的移动了
+    pub fn move_toolbar_item_to(&mut self, group: GroupId, id: ToolbarItemId, edge: Edge) -> bool {
+        self.toolbar.move_item_to(group, id, edge)
     }
 
-    /// 切换某组折叠（只显示组首 + ▾）
-    pub fn toggle_toolbar_collapsed(&mut self, head: ToolbarItemId) {
-        self.toolbar.toggle_collapsed(head);
+    /// 一级节点（整组或独立项）前后挪一格；返回是否真的移动了（边缘回 `false`）
+    pub fn move_toolbar_node(&mut self, node: NodeRef<ToolbarItemId>, step: Step) -> bool {
+        self.toolbar.move_node(node, step)
     }
 
-    /// 在左区末尾补一条竖线分隔符（之后用 [`Self::move_toolbar_separator`] 移到想切的位置）
-    pub fn insert_toolbar_separator(&mut self) {
-        self.toolbar.insert_separator();
+    /// 一级节点跳到序列首 / 尾；返回是否真的移动了
+    pub fn move_toolbar_node_to(&mut self, node: NodeRef<ToolbarItemId>, edge: Edge) -> bool {
+        self.toolbar.move_node_to(node, edge)
     }
 
-    /// 移动某条竖线分隔符（`slot` 来自 `separator_positions`）
-    pub fn move_toolbar_separator(&mut self, slot: usize, dir: MoveDir) -> bool {
-        self.toolbar.move_separator(slot, dir)
+    /// 换区（左区 ⇄ 右区）；返回是否真的换了
+    pub fn flip_toolbar_node(&mut self, node: NodeRef<ToolbarItemId>) -> bool {
+        self.toolbar.flip_side(node)
     }
 
-    /// 删除某条竖线分隔符
-    pub fn remove_toolbar_separator(&mut self, slot: usize) -> bool {
-        self.toolbar.remove_separator(slot)
+    /// 切换某组折叠（面板里收拢成员行）；返回切换后的状态（组不在 → `None`）
+    pub fn toggle_toolbar_collapsed(&mut self, group: GroupId) -> Option<bool> {
+        self.toolbar.toggle_collapsed(group)
     }
 
-    /// 回到默认布局（清折叠 / 可见性回默认 / 删新增分隔符）
+    /// 在某项之后切一刀，把后面的成员另起一组；返回新组 id（切不出来 → `None`）
+    pub fn split_toolbar_group(
+        &mut self,
+        group: GroupId,
+        item: ToolbarItemId,
+    ) -> Option<GroupId> {
+        self.toolbar.split_group_after(group, item)
+    }
+
+    /// 与下一个节点合并；返回是否真的合并了（没有下一个节点 → `false`）
+    pub fn merge_toolbar_group_with_next(&mut self, group: GroupId) -> bool {
+        self.toolbar.merge_with_next(group)
+    }
+
+    /// 回到默认布局（有用户默认回默认、没默认回出厂；清折叠 / 可见性 / 新增分隔符）
+    ///
+    /// 「默认」是宿主从设置库灌进来的全局默认（`toolbar_default`），不是本文件自己的偏好：
+    /// 没有它时行为与统一前完全一致（回出厂九组序）。
     pub fn reset_toolbar(&mut self) {
-        self.toolbar.reset();
+        match self.toolbar_default.clone() {
+            Some(default) => self.toolbar = default,
+            None => self.toolbar.reset(),
+        }
+    }
+
+    /// 当前工具栏的"重置目标"（`None` = 回出厂）；仅用于显示与测试读数
+    pub fn toolbar_default_layout(&self) -> Option<&ToolbarLayout> {
+        self.toolbar_default.as_ref()
+    }
+
+    /// 灌入全局默认布局（宿主在建设视图 / 用户「设为默认」后调用）
+    ///
+    /// 传 `None` 表示"没有默认"：已排好的工具栏**不跟着变**（那是回滚用户当次的排布，
+    /// 与"清除默认"不是一回事），只影响之后点「重置」的落点。
+    pub fn set_toolbar_default(&mut self, layout: Option<ToolbarLayout>) {
+        self.toolbar_default = layout;
     }
 
     pub fn state(&self) -> &PanelState {

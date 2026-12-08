@@ -11,13 +11,13 @@
 // （通道 / 连接 / 只读锁，是会话状态显示）之外，凡命令按钮都进目录、都能在 `···` 面板里排与藏**
 // ——原「最左固定前置（书签 / 函数手册）」与「固定段（保存 / 另存为 / 打开 / 注释 / 运行脚本 /
 // 解释计划 / 导出结果 / 语言服务）」已并入布局，不再有"排不进自定义"的按钮。
-// 新增组 = 改 `model::toolbar::ToolbarLayout::default_layout` 一处；目录项新增命令 = 改
+// 新增组 = 改 `model::toolbar::ToolbarItemId::default_groups` 一处；目录项新增命令 = 改
 // [`command_of`] 一处。
 
 use editor_model::command::{SpecView, UiState};
 use editor_model::ids::CommandId;
 use editor_model::spec::mode::Mode;
-use editor_model::toolbar::{ToolbarItemId, ToolbarLayout};
+use editor_model::toolbar::{GroupId, Side, ToolbarItem as _, ToolbarItemId, ToolbarLayout};
 use gpui_kit::assets::IconName;
 
 /// 命令分组（右键菜单 / 命令面板的节标题用；工具栏段序改由布局决定，不再按它）
@@ -66,54 +66,19 @@ pub struct Entry {
     pub toggled: bool,
 }
 
-/// 工具栏的一段（= 布局里被分隔符界定的连续项）
+/// 工具栏的一段（= 布局里一个组）
 ///
 /// 渲染侧一段一个 `ToolbarGroup`：段边界即视觉分隔，不需要再插 `Separator`。
+/// 段内的形态由 `entries` 的长度决定（见 `toolbar_chrome`）：≥2 件摆成 `DropdownButton`
+/// （左半首项 + 右半其余），1 件就是普通按钮，0 件整段不出现。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolbarSection {
-    /// 段标题（取组头项的目录名）
+    /// 组 id（面板里折叠 / 整组移动的键；渲染层只用它出稳定的 ElementId）
+    pub group: GroupId,
+    /// 段标题（取组内第一项的目录名）
     pub title: &'static str,
     /// 本段要摆的按钮（已过滤：隐藏项 / 无命令的目录项都不在里面）
     pub entries: Vec<Entry>,
-    /// 本段尾部有竖线分隔符（与布局投影同源）
-    pub tail_separator: bool,
-    /// `Some(其余成员)` = 本段**已折叠**：`entries` 只剩组首一件，其余在 ▾ 菜单里
-    ///
-    /// `None` = 展开（默认）。折叠判定与旧库同口径：可见项 ≥ 2 且布局记了
-    /// `is_collapsed(head)`；菜单只收执行族（见 [`FOLD_MENU_FAMILY`]）。
-    pub folded: Option<Vec<Entry>>,
-}
-
-/// 折叠 ▾ 菜单收哪些项
-///
-/// 只收执行族：旧库实证（`render_collapsed_group` 注释）——其余目录项的动作要
-/// `&mut Window`，而菜单回调拿不到可靠的窗口；执行族动作都不需要窗口。
-///
-/// 比旧库多收 `ExecNewSet` 一项（旧库清单是 Run/All/Current/Selection/Batch）：它同样是
-/// 不需窗口的执行族，漏收会让折叠后丢掉「在新结果标签中执行」这个入口——折叠是收纳，
-/// 不该吞按钮。
-const FOLD_MENU_FAMILY: &[ToolbarItemId] = &[
-    ToolbarItemId::ExecRun,
-    ToolbarItemId::ExecAll,
-    ToolbarItemId::ExecCurrent,
-    ToolbarItemId::ExecSelection,
-    ToolbarItemId::ExecBatch,
-    ToolbarItemId::ExecNewSet,
-];
-
-/// 某组能不能折叠（自定义面板据此决定是否摆折叠开关，工具栏据此决定折不折）
-///
-/// 判据 = 可见项 ≥ 2（一项折叠没有意义）且 ▾ 菜单真收得出成员（只有执行族能收）。
-/// 两处共用这一份判定：否则面板摆一个按了没反应、也不给 ▾ 的开关。
-pub fn group_foldable(
-    group: &editor_model::toolbar::ToolbarGroup,
-    layout: &ToolbarLayout,
-) -> bool {
-    let visible = group.visible_items(layout);
-    visible.len() >= 2
-        && visible
-            .iter()
-            .any(|item| *item != group.head && FOLD_MENU_FAMILY.contains(item))
 }
 
 
@@ -135,27 +100,21 @@ impl ToolbarModel {
         self.sections.is_empty()
     }
 
-    /// 摆出来的按钮（顺序 = 段顺序 + 段内顺序；折叠段的 ▾ 成员不在里面，见 [`Self::all_entries`]）
+    /// 摆出来的按钮（顺序 = 段顺序 + 段内顺序）
     pub fn entries(&self) -> impl Iterator<Item = &Entry> {
         self.sections.iter().flat_map(|section| section.entries.iter())
     }
 
-    /// 全部在场项 = 段内按钮 + 折叠菜单成员（"不漏命令"与开关态断言按它来）
+    /// 全部在场项（"不漏命令"与开关态断言按它来）
     pub fn all_entries(&self) -> impl Iterator<Item = &Entry> {
-        self.sections
-            .iter()
-            .flat_map(|section| section.entries.iter().chain(section.folded.iter().flatten()))
+        self.sections.iter().flat_map(|section| section.entries.iter())
     }
 
-    /// 某一格在哪一段（测试与日志定位用；折叠菜单成员也算在本段；不在场返回 `None`）
+    /// 某一格在哪一段（测试与日志定位用；不在场返回 `None`）
     pub fn section_of(&self, id: CommandId) -> Option<&ToolbarSection> {
-        self.sections.iter().find(|section| {
-            section.entries.iter().any(|entry| entry.id == id)
-                || section
-                    .folded
-                    .as_ref()
-                    .is_some_and(|members| members.iter().any(|entry| entry.id == id))
-        })
+        self.sections
+            .iter()
+            .find(|section| section.entries.iter().any(|entry| entry.id == id))
     }
 }
 
@@ -175,40 +134,25 @@ pub fn build(
 ) -> ToolbarModel {
     let mut sections: Vec<ToolbarSection> = Vec::new();
 
-    // 目录 24 项按用户排过的顺序与可见性摆；整段没按钮就不生成（否则多一条空分隔）
-    for group in layout.groups() {
-        let visible = group.visible_items(layout);
-        let mut entries = Vec::new();
-        for item in &visible {
-            let Some(id) = command_of(*item) else {
+    // 目录 24 项按用户排过的顺序与可见性摆；整组没按钮就不生成（否则多一条空分隔）
+    for group in layout.groups(Side::Primary) {
+        let entries: Vec<Entry> = group
+            .visible_items()
+            .into_iter()
+            .filter_map(|item| {
                 // 目录项没有命令（当前 24 项全接上，这条分支留给将来新增目录项）
-                continue;
-            };
-            entries.push(entry_of(id, spec, ui, bookmarked, lsp_on, template_count));
-        }
+                let id = command_of(item)?;
+                Some(entry_of(id, spec, ui, bookmarked, lsp_on, template_count))
+            })
+            .collect();
         if entries.is_empty() {
             continue;
         }
-        // 折叠：可见项 ≥ 2 才折（一项折叠没有意义），且 ▾ 菜单里真收得出成员；
-        // 收不出就保持展开——宁可多摆两格，也不给一个点了没内容的下拉
-        let mut folded = None;
-        if layout.is_collapsed(group.head) && group_foldable(&group, layout) {
-            let members: Vec<Entry> = visible
-                .iter()
-                .filter(|item| **item != group.head && FOLD_MENU_FAMILY.contains(item))
-                .filter_map(|item| command_of(*item))
-                .map(|id| entry_of(id, spec, ui, bookmarked, lsp_on, template_count))
-                .collect();
-            if !members.is_empty() {
-                entries.truncate(1); // 段内只留组首一件；其余进 ▾
-                folded = Some(members);
-            }
-        }
         sections.push(ToolbarSection {
-            title: group.head.label(),
+            group: group.id,
+            // 段标题取组内第一项：项被移走后标题跟着换，与工具栏左半显示一致
+            title: group.items[0].id.label(),
             entries,
-            tail_separator: group.tail_separator,
-            folded,
         });
     }
 

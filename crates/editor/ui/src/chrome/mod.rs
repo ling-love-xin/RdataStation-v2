@@ -48,7 +48,7 @@ pub use status_bar::{
 };
 pub use template_picker::TemplateRow;
 pub use toolbar::{Entry, Group, ToolbarModel};
-pub use toolbar_customize::{CustomizeModel, Row as CustomizeRow, ToolbarOp};
+pub use toolbar_customize::{CustomizeModel, ToolbarOp};
 pub use toolbar_right::{RightCluster, Slot as RightSlot};
 
 /// 工具栏容器高（2.25rem = 36px @16px 基准；与面板头同档）

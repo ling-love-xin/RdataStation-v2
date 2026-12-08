@@ -615,8 +615,8 @@ impl WorkbenchView {
             return;
         }
         // 控制台档（`open_console`）：寿命就是这一次打开——关了内容就没有，问"要不要保存"
-        // 等于给一个注定要丢的缓存弹保存框。直接摘，但事务闸门仍要过（连接上的未提交
-        // 事务是引擎里的事实，跟 tab 死活无关）。
+// 等于给一个注定要丢的缓存弹保存框。直接摘，但事务闸门仍要过（连接上的未提交
+// 事务是引擎里的事实，跟 tab 死活无关）。
         if face.transient {
             self.discard_document(&key, window, cx);
             return;
@@ -1052,15 +1052,52 @@ impl WorkbenchView {
 
     /// 「打开文件」（`Ctrl+O`）：系统文件对话框 → 在编辑器中打开
     ///
+    /// 可多选（对齐 DBeaver）：选中的每个文件各开一个页签；**超过 3 个先确认**——
+    /// 阈值与判据照搬 DBeaver `NavigatorHandlerObjectOpen`（`MAX_OBJECT_SIZE_NO_CONFIRM = 3`，
+    /// 且用 `size() > 3` 才弹），多选里误选整个目录时不至于把布局冲掉。
+    ///
     /// 已在编辑器里打开过的路径**只激活、不重读**（去重规则在适配器 `open_file`）。
     /// 这条入口在宿主侧：它要开**新文档**（挂面板），不是某份文档上的动作。
     pub fn open_file_via_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = crate::services::editor_file_dialogs::pick_open_path() else {
+        let Some(paths) = crate::services::editor_file_dialogs::pick_open_paths() else {
             return;
         };
-        tracing::info!(path = %path.display(), "【探针】open_file_via_dialog：系统文件对话框已选定路径（Ctrl+O）");
-        if let Err(error) = self.open_in_editor(path, window, cx) {
-            self.shared.say_error(format!("打开文件失败：{error}"), cx);
+        if paths.is_empty() {
+            return;
+        }
+        tracing::info!(
+            count = paths.len(),
+            "【探针】open_file_via_dialog：系统文件对话框已选定路径（Ctrl+O）"
+        );
+        if paths.len() > OPEN_MANY_CONFIRM_THRESHOLD {
+            open_many_confirm(paths, cx.entity().downgrade(), window, cx);
+            return;
+        }
+        self.open_paths(paths, window, cx);
+    }
+
+    /// 按顺序逐个打开（DBeaver 的循环语义）：单个失败**不中断**，末尾统一报一条。
+    ///
+    /// 最后打开的那份是前台页签——与 DBeaver 逐个 `openEditor` 的观感一致。
+    pub fn open_paths(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut failed: Vec<String> = Vec::new();
+        for path in paths {
+            if let Err(reason) = self.open_in_editor(path.clone(), window, cx) {
+                failed.push(format!("{}：{reason}", path.display()));
+            }
+        }
+        if !failed.is_empty() {
+            let summary = format!(
+                "{} 个文件未能打开 — {}",
+                failed.len(),
+                failed.join("；")
+            );
+            self.shared.say_error(summary, cx);
         }
     }
 
@@ -1103,6 +1140,65 @@ impl SaveFailureOrigin {
             Self::Save | Self::SaveAs => Self::SaveAs,
         }
     }
+}
+
+/// 一次打开多个文件时，超过这个数量先确认。
+///
+/// 值取自 DBeaver `NavigatorHandlerObjectOpen.MAX_OBJECT_SIZE_NO_CONFIRM = 3`
+/// （那边也是 `selection.size() > 3` 才弹，判据一并照搬）。
+const OPEN_MANY_CONFIRM_THRESHOLD: usize = 3;
+
+/// 一次打开过多文件的确认（`Ctrl+O` 多选超过 [`OPEN_MANY_CONFIRM_THRESHOLD`] 个）。
+fn open_many_confirm(
+    paths: Vec<std::path::PathBuf>,
+    weak: gpui_kit::WeakEntity<WorkbenchView>,
+    window: &mut Window,
+    cx: &mut Context<WorkbenchView>,
+) {
+    use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+    use gpui_kit::component::dialog::DialogFooter;
+    use gpui_kit::component::WindowExt as _;
+
+    let count = paths.len();
+    window.open_dialog(cx, move |dialog, _window, cx| {
+        let muted = cx.theme().colors.muted_foreground;
+
+        let body = div()
+            .v_flex()
+            .w_full()
+            .gap_2()
+            .child(format!("将打开 {count} 个标签页。"))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child("一次开太多会挤掉当前的编辑器布局；选多了可以取消后重选。"),
+            );
+
+        let cancel = Button::new("open-many-cancel")
+            .label("取消")
+            .on_click(|_, window, cx| window.close_dialog(cx));
+
+        let confirm = Button::new("open-many-confirm")
+            .label("打开")
+            .with_variant(ButtonVariant::Primary)
+            .on_click({
+                let paths = paths.clone();
+                let weak = weak.clone();
+                move |_, window, cx| {
+                    if let Some(view) = weak.upgrade() {
+                        let paths = paths.clone();
+                        let _ = view.update(cx, |this, cx| this.open_paths(paths, window, cx));
+                    }
+                    window.close_dialog(cx);
+                }
+            });
+
+        dialog
+            .title("打开多个文件")
+            .child(crate::components::dialog_helpers::standard_dialog_body(body))
+            .footer(DialogFooter::new().child(cancel).child(confirm))
+    });
 }
 
 /// 写盘失败后的二次确认（重试 / 另存为… / 取消保存）——宿主级对话框。

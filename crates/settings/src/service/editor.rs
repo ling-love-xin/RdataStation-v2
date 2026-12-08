@@ -130,6 +130,18 @@ pub(crate) fn apply_slot(
             }
             SettingsService::set_env_timeout_ms(n as i64, cx);
         }
+        Slot::EditorToolbarDefault => {
+            let Some(v) = value.as_text() else {
+                return false;
+            };
+            // 空串 = 清除默认（回出厂）；非空原样存。编码串的合法性由消费方
+            // `rds-editor-model::toolbar::decode` 兜底（解不开就走出厂序，不在这里复制一份语法）。
+            let trimmed = v.trim();
+            SettingsService::set_editor_toolbar_default(
+                (!trimmed.is_empty()).then(|| trimmed.to_string()),
+                cx,
+            );
+        }
         _ => return false,
     }
     true
@@ -396,6 +408,26 @@ impl SettingsService {
         {
             let settings = cx.global_mut::<Settings>();
             settings.editor.env_timeout_ms = ms.clamp(1_000, 3_600_000);
+        }
+        persist(&cx.global::<Settings>().clone());
+    }
+    /// 全局默认工具栏布局（编码串；`None` = 没人存过默认）。
+    ///
+    /// 读点有两处：`materialize` 建面板时当新文档的出生布局、「设为默认」广播时回灌已开视图。
+    /// 落盘形态是空串（设置库不带可选形态），对外仍按 `Option` 给：调用方不必自己判空串。
+    pub fn editor_toolbar_default(cx: &App) -> Option<String> {
+        let code = cx.global::<Settings>().editor.toolbar_default.trim();
+        (!code.is_empty()).then(|| code.to_string())
+    }
+    /// 写入全局默认工具栏布局（`None` = 清除默认，之后「重置」回出厂序）。
+    ///
+    /// 不校验编码串语法：布局格式归 `rds-editor-model::toolbar`，本 crate 不认它的含义
+    /// （同 `default_line_ending` 只存 `"LF"` / `"CRLF"` 的口径——值域由消费方解释，
+    /// 解不开时消费方按"保留现状 / 回出厂"处理，而不是在这里复制一份语法）。
+    pub fn set_editor_toolbar_default(code: Option<String>, cx: &mut App) {
+        {
+            let settings = cx.global_mut::<Settings>();
+            settings.editor.toolbar_default = code.unwrap_or_default();
         }
         persist(&cx.global::<Settings>().clone());
     }

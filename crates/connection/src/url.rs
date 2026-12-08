@@ -46,7 +46,16 @@ pub fn build_connection_url(ds: &DataSource) -> Result<String, String> {
         _ => None,
     };
 
-    let host = ds.host.clone().unwrap_or_else(|| "127.0.0.1".to_string());
+    // `Some("")` 不能等同于 `None`：空串会拼出 `postgres://user@:5432/db`，
+// tokio-postgres 报 "both host and hostaddr are missing"（Display 只剩
+// "invalid configuration"）。地址缺失是**待补的输入**，直接说清楚是哪条连接。
+let host = match ds.host.as_deref() {
+    Some(h) if h.trim().is_empty() => {
+        return Err(format!("连接「{}」缺少主机地址（host 为空）", ds.name))
+    }
+    Some(h) => h.trim().to_string(),
+    None => "127.0.0.1".to_string(),
+};
     let port = ds.port.map(|p| format!(":{p}")).unwrap_or_default();
     let database = ds.database.clone().unwrap_or_default();
     let cred = match (ds.username.as_deref(), password.as_deref()) {
@@ -196,6 +205,20 @@ mod tests {
             build_connection_url(&d).expect("build"),
             "mysql://root@127.0.0.1:3306/orders"
         );
+    }
+
+    #[test]
+    fn test_build_url_empty_host_errors_instead_of_silent_loopback() {
+        // 空串曾等价于「没填」，拼出 `postgres://u@:5432/db`，tokio-postgres 只回
+        // "invalid configuration"，用户完全看不出是地址没填。
+        let d = ds("postgres", Some(""), Some(5432), Some("db"));
+        let err = build_connection_url(&d).expect_err("空 host 必须报错");
+        assert!(err.contains("主机地址"), "错误要点明缺什么: {err}");
+        assert!(err.contains("demo"), "错误要点明是哪条连接: {err}");
+
+        // `None` 仍保留既有回退（不是这次要改的语义）。
+        let none_host = ds("postgres", None, Some(5432), Some("db"));
+        assert!(build_connection_url(&none_host).is_ok());
     }
 
     #[test]

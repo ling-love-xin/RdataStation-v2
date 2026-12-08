@@ -73,6 +73,17 @@ pub struct Editor {
     /// 每次执行时由宿主读出来随 `ScriptRequest` 进执行线程（工作线程不碰全局设置）。
     #[serde(default = "default_env_timeout_ms")]
     pub env_timeout_ms: i64,
+    /// 全局默认工具栏布局（编码串；**空串 = 没人存过默认**，新文档产出厂序、「重置」回出厂）。
+    ///
+    /// 为什么是 `String` 而不是 `Option<String>`：设置库的登记不变式要求"登记默认 == 模型默认 ==
+    /// 声明形态"三者同形（`registry::tests::registered_defaults_match_the_model`），而
+    /// `SettingValue` 没有可选形态——空串是这里唯一的零值，语义与 `default_line_ending`
+    /// 那几项"落盘值由消费方解释"的口径一致。
+    ///
+    /// 写入口是编辑器自定义面板的「设为默认」（`EditorViewEvent::ToolbarDefaultRequested`
+    /// → 宿主 `set_editor_toolbar_default`），新文档在 `materialize` 建面板时读出来当出生布局。
+    #[serde(default = "default_toolbar_default")]
+    pub toolbar_default: String,
 }
 
 impl Default for Editor {
@@ -94,8 +105,14 @@ impl Default for Editor {
             default_line_ending: default_line_ending(),
             default_encoding: default_encoding(),
             env_timeout_ms: default_env_timeout_ms(),
+            toolbar_default: default_toolbar_default(),
         }
     }
+}
+
+/// 没有"用户默认工具栏"（空串；出厂序由 `rds-editor-model::toolbar` 自己给）
+fn default_toolbar_default() -> String {
+    String::new()
 }
 
 fn default_show_line_numbers() -> bool {

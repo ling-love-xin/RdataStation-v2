@@ -9,6 +9,8 @@ description = "编辑器契约与纯逻辑：文档 / 会话 / 单元 / 文本 /
 ids.workspace = true
 # 执行通道语义的唯一实现点（编辑器与工作台共读）
 exec-channel.workspace = true
+# 工具栏布局的通用模型（`Layout` / `Slot` / `Side` / 编码串）：零依赖，本 crate 只做目录与别名
+toolbar-layout.workspace = true
 # 单元格值（`CellValue`）的唯一定义处：只依赖 serde，结果面板读同一份（本 crate 只 re-export）
 cell.workspace = true
 # `.rdsnote` 的落盘形状与版本分派（M1-4）。serde 只带来派生宏；serde_json 只用来做

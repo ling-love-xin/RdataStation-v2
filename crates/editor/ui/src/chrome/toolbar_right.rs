@@ -28,7 +28,18 @@ pub struct ChannelOption {
     pub available: bool,
 }
 
+/// 格子里文字最多占多少字（超出以「…」收尾，全文只留进 tooltip）
+///
+/// 用户裁决 2026-12-08：通道 / 连接 / 数据库三格**不允许占太多**工具栏宽度。
+/// 截断放在内容模型里而不是视图里：视图层的 `Button` 不负责省略号，长文案会直接把
+/// 右对齐簇撑爆；这里按字符截断，中文与 ASCII 混排都不劈开。
+/// 20 这个上限是量出来的：正常口径 `public@business_db` 长 18、`示例 DuckDB（销售库）`
+/// 长 14，都要原样可读；再长的名字才截。
+const SLOT_TEXT_MAX: usize = 20;
+
 /// 右对齐簇里的一格（文字 + 悬停提示）
+///
+/// `text` 是格内展示（已截断），`tooltip` 保留全文——看不全的名字靠悬停补。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Slot {
     text: String,
@@ -37,7 +48,10 @@ pub struct Slot {
 
 impl Slot {
     fn new(text: String, tooltip: String) -> Self {
-        Self { text, tooltip }
+        Self {
+            text: cap_text(&text, SLOT_TEXT_MAX),
+            tooltip,
+        }
     }
 
     pub fn text(&self) -> &str {
@@ -270,10 +284,39 @@ fn normalize(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|text| !text.is_empty())
 }
 
+/// 按字符截断：超出 `max` 时留 `max - 1` 个字再加「…」
+fn cap_text(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// 这条"库名"其实是磁盘路径吗（SQLite / DuckDB 这类文件库，`database` 存的是文件路径）
+///
+/// 判据只看分隔符：真库名（`business` / `sales` / `postgres`）不会带 `/` 或 `\`。
+fn looks_like_path(database: &str) -> bool {
+    database.contains('/') || database.contains('\\')
+}
+
+/// 文件库的文件名（`…\示例项目\data\sample.duckdb` → `sample.duckdb`）
+///
+/// 只进 tooltip：格子里不摆地址（用户裁决），但"哪个库文件"这条事实不该丢。
+fn file_name(path: &str) -> &str {
+    path.rsplit(|c| c == '/' || c == '\\').next().unwrap_or(path)
+}
+
 /// schema 格的文案与提示
 ///
 /// 口径（用户裁决）：`schema@db`；只有库或只有 schema 时单独显示；两边都没有时写「默认库」。
 /// 未绑定执行器时写「选择数据库」——这格是宿主按连接算出来的，没有连接就没有可选的库。
+///
+/// **文件库不摆地址**（用户裁决 2026-12-08）：SQLite / DuckDB 这类库，宿主推来的
+/// `database` 是磁盘路径（`…\示例项目\data\sample.duckdb`），那不是"库名"。这一格说的是
+/// 数据库/schema，所以路径整段不进格子——有 schema 就只写 schema，没有就写「默认库」；
+/// 文件名挪到 tooltip 里，需要知道是哪个库文件时悬停即可。
 fn schema_slot(exec: Option<&ExecTarget>, schema: Option<&str>, database: Option<&str>) -> Slot {
     if exec.is_none() {
         return Slot::new(
@@ -281,6 +324,14 @@ fn schema_slot(exec: Option<&ExecTarget>, schema: Option<&str>, database: Option
             "未绑定执行器：先选连接，才能选库 / schema".to_string(),
         );
     }
+    // 文件库：路径只留文件名进 tooltip，格子里的"库"视为不存在
+    let (database, file_db) = match database {
+        Some(path) if looks_like_path(path) => (None, Some(file_name(path))),
+        other => (other, None),
+    };
+    let file_note = file_db
+        .map(|name| format!("（库文件 {name}）"))
+        .unwrap_or_default();
     match (schema, database) {
         // 只有 schema：写 schema（MySQL / SQLite 这类 schema == 库的库，两者会对上同一名字）
         (Some(schema), Some(database)) if schema == database => {
@@ -290,14 +341,17 @@ fn schema_slot(exec: Option<&ExecTarget>, schema: Option<&str>, database: Option
             format!("{schema}@{database}"),
             format!("当前 schema：{schema}（库 {database}）"),
         ),
-        (Some(schema), None) => Slot::new(schema.to_string(), format!("当前 schema：{schema}")),
+        (Some(schema), None) => Slot::new(
+            schema.to_string(),
+            format!("当前 schema：{schema}{file_note}"),
+        ),
         (None, Some(database)) => Slot::new(
             database.to_string(),
             format!("当前库：{database}（点这里选 schema）"),
         ),
         (None, None) => Slot::new(
             "默认库".to_string(),
-            "按连接默认（点这里选 schema）".to_string(),
+            format!("按连接默认（点这里选 schema）{file_note}"),
         ),
     }
 }

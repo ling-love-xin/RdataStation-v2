@@ -160,8 +160,40 @@ pub fn merge_credentials(url: &str, username: &str, password: &str) -> String {
     let prefix = &url[..scheme_end + 3];
     let rest = &url[scheme_end + 3..];
 
-    if rest.contains('@') {
-        return url.to_string();
+    // `@` 只在 authority（到路径 / 查询 / 片段为止）里有意义。
+    let auth_end = rest
+        .find(|c| c == '/' || c == '?' || c == '#')
+        .unwrap_or(rest.len());
+    let authority = &rest[..auth_end];
+    let tail = &rest[auth_end..];
+
+    if let Some(at) = authority.rfind('@') {
+        let existing_userinfo = &authority[..at];
+        let host = &authority[at + 1..];
+        // `user:pass@` 是显式凭据（用户在 URI 里手填的）：不覆盖。
+        let has_password = existing_userinfo
+            .split_once(':')
+            .is_some_and(|(_, p)| !p.is_empty());
+        if has_password {
+            return url.to_string();
+        }
+        // `user@` 只有用户名。表单把凭据拆成「用户名 / 密码」两格时，派生出来的
+        // URL 正好是这个形态——此时必须把密码补进去，否则口令认证的连接永远拼
+        // 不出密码（真机：密码框已填，仍报 "password missing"）。
+        if password.is_empty() {
+            return url.to_string();
+        }
+        let user = if username.is_empty() {
+            existing_userinfo
+        } else {
+            username
+        };
+        let userinfo = format!(
+            "{}:{}",
+            utf8_percent_encode(user, USERINFO_ESCAPE),
+            utf8_percent_encode(password, USERINFO_ESCAPE)
+        );
+        return format!("{prefix}{userinfo}@{host}{tail}");
     }
 
     let user = utf8_percent_encode(username, USERINFO_ESCAPE);
@@ -175,7 +207,7 @@ pub fn merge_credentials(url: &str, username: &str, password: &str) -> String {
         )
     };
 
-    format!("{}{}@{}", prefix, userinfo, rest)
+    format!("{prefix}{userinfo}@{rest}")
 }
 
 /// 向 PostgreSQL URL 中注入 SSL 证书参数。
@@ -757,6 +789,32 @@ mod tests {
         );
         assert_eq!(merge_credentials("mysql://h/db", "", ""), "mysql://h/db");
         assert_eq!(merge_credentials("C:/data/a.db", "u", "p"), "C:/data/a.db");
+    }
+
+    #[test]
+    fn merge_credentials_fills_password_when_only_user_is_present() {
+        // 表单把凭据拆成两格：派生 URL 是 `postgres@host`（只有用户名）。
+        // 旧实现见 `@` 就整体跳过，密码永远进不去 → 口令认证连接报
+        // "password missing"（真机：密码框已填仍失败）。
+        assert_eq!(
+            merge_credentials("postgres_native://postgres@h:5432/postgres", "postgres", "postgresql"),
+            "postgres_native://postgres:postgresql@h:5432/postgres"
+        );
+        // 表单用户名留空时，沿用 URL 里已有的用户名。
+        assert_eq!(
+            merge_credentials("postgres://postgres@h/db", "", "pw"),
+            "postgres://postgres:pw@h/db"
+        );
+        // 密码需转义，且不能吞掉路径 / 查询串。
+        assert_eq!(
+            merge_credentials("postgres://u@h:5432/db?sslmode=require", "u", "p@ss:w"),
+            "postgres://u:p%40ss%3Aw@h:5432/db?sslmode=require"
+        );
+        // 只有用户名、没有新密码：保持原样（改用户名不该顺手清密码，这里也没有可补的）。
+        assert_eq!(
+            merge_credentials("postgres://u@h/db", "u", ""),
+            "postgres://u@h/db"
+        );
     }
 
     #[test]

@@ -376,3 +376,78 @@ fn an_open_request_lands_in_a_sql_editor_tab(cx: &mut TestAppContext) {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// `Ctrl+O` 多选（对齐 DBeaver）：一次选 N 个文件 → N 个页签，顺序按对话框给的顺序，
+/// 前台是最后打开的那份；同一路径重复选中只激活、不重复入册。
+#[gpui_kit::test]
+fn open_paths_opens_one_tab_per_file(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        if !cx.has_global::<settings::model::Settings>() {
+            cx.set_global(settings::model::Settings::default());
+        }
+    });
+
+    let root = temp_dir("multi");
+    let a = root.join("a.sql");
+    let b = root.join("b.sql");
+    std::fs::write(&a, "select 1;\n").expect("写 a.sql");
+    std::fs::write(&b, "select 2;\n").expect("写 b.sql");
+    let a_path = a.display().to_string();
+    let b_path = b.display().to_string();
+
+    let mut project = project::ui::OpenProject::from_root(root.clone());
+    project.name = "临时项目".to_string();
+    let (view, gateway, cx) = open_workbench(project, cx);
+    // 首帧：装配完成，启动那份未命名文档入册
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    assert_eq!(
+        gateway.documents().len(),
+        1,
+        "首帧只该有启动那份未命名文档"
+    );
+
+    // 对话框返回两个路径（生产里由 `pick_open_paths` 给）
+    cx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            this.open_paths(vec![a.clone(), b.clone()], window, cx)
+        })
+    });
+
+    assert_eq!(
+        gateway.opened_files(),
+        vec![a_path.clone(), b_path.clone()],
+        "按对话框给的顺序逐个打开，一个文件一个页签"
+    );
+    assert_eq!(
+        gateway.documents().len(),
+        3,
+        "1 份启动文档 + 2 份新开文档"
+    );
+    let active = gateway.0.borrow().active.clone().expect("应当有前台文档");
+    let b_key = gateway
+        .documents()
+        .into_iter()
+        .find(|face| face.path.as_deref() == Some(b_path.as_str()))
+        .expect("b.sql 应当已入册")
+        .key;
+    assert_eq!(
+        active, b_key,
+        "最后打开的那份是前台（对齐 DBeaver 逐个 openEditor 的观感）"
+    );
+
+    // 同一路径再选一次：只激活，不再入册一份
+    cx.update(|window, cx| {
+        view.update(cx, |this, cx| this.open_paths(vec![a.clone()], window, cx))
+    });
+    assert_eq!(
+        gateway.documents().len(),
+        3,
+        "已打开的路径不该重复入册（去重规则在网关 open_file）"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

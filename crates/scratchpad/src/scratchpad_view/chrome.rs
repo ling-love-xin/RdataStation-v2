@@ -7,7 +7,6 @@ use super::*;
 
 use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable;
-use gpui_kit::component::button::Toggle;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::dialog::{Dialog, DialogButtonProps, DialogContent};
@@ -15,17 +14,12 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::DropdownMenu;
 use workbench_shell::tree::GroupHeader;
 
-/// 拖拽期间的浮层视图（gpui `on_drag` 要求 W: Render；内容透明，仅承接拖拽会话）。
-pub(super) struct ToolbarDragOverlay;
-impl gpui_kit::Render for ToolbarDragOverlay {
-    fn render(
-        &mut self,
-        _: &mut gpui_kit::Window,
-        _: &mut gpui_kit::Context<Self>,
-    ) -> impl gpui_kit::IntoElement {
-        gpui_kit::div().w_full().h_full()
-    }
-}
+use crate::scratchpad_view::scratchpad_toolbar;
+
+/// 自定义工具栏面板的 id 前缀（面板 / 各行 / 行内控件的 ElementId 由它拼出）
+const SP_TOOLBAR_CUSTOMIZE_PREFIX: &str = "scratchpad-toolbar-customize";
+/// 面板宽（rem：Sheet 里两行式列表，比编辑器面板宽一点）
+const SP_TOOLBAR_CUSTOMIZE_WIDTH: f32 = 22.0;
 
 impl ScratchpadView {
     /// 草稿箱面板（M5）：根 = `{project}/scratchpad/`。
@@ -1207,231 +1201,62 @@ impl ScratchpadView {
         };
 
         let mut toolbar = div().v_flex().w_full();
-        // ── 更多设置（2026-10-11 原型 644-658 对齐 + 持久化接线）：菜单勾选显示/隐藏
-        // 各入口 + 左右位置调整 + 重置为默认布局；配置项 `settings.scratchpad.toolbar`
-        // （空表 = 全部显示 + 默认位置（6 左 2 右））。状态快照在渲染时捕获进菜单：菜单每次
-        // 打开重建菜单，点击后 notify 重渲染刷新快照，因此 checked/位置初始化始终与最近渲染一致。
-        let (tb_cfg, more_entity) = {
-            let view = self.scratchpad.borrow();
-            (view.toolbar_cfg.clone(), entity.clone())
-        };
-        // 菜单每次打开重建：闭包需捕获外部 clone（闭包体内的 `clone()` 与
-        // 菜单闭包需捕获外部 clone（闭包体内的 `clone()` 与 move 捕获整个 tb_cfg。
-        // 与下方过滤判断的借用冲突）
-        let menu_cfg = tb_cfg.clone();
-        let more_btn = Button::new("sp-more-trigger")
-            .ghost()
-            .small()
-            .icon(Icon::empty().path("icons/ellipsis-vertical.svg"))
-            .tooltip(tr("更多设置（显示/隐藏/左右位置/拖拽排序）"))
-            .dropdown_menu(move |menu, _, _| {
-                let entity = more_entity.clone();
-                let cfg = menu_cfg.clone();
-                let mut menu = menu;
-                menu = menu.item(PopupMenuItem::label(tr("工具栏按钮")));
-                for key in ToolbarButtonKey::ALL {
-                    let entity = entity.clone();
-                    let current = cfg.get(&key).cloned().unwrap_or_default();
-                    let checked = current.visible;
-                    // 键不存在（用户没改过）→ 按钮默认侧；存在则取落盘 side（非 right 兜底左）。
-                    let cur_side = cfg
-                        .get(&key)
-                        .map(|c| if c.side == "right" { "right" } else { "left" })
-                        .unwrap_or_else(|| key.default_side_text());
-                    // 行点击 = 切换显示/隐藏（保留既有交互）；「放在左」「放在右」按钮
-                    // `app.stop_propagation()` 后只切位置，不触发行显隐。
-                    let row_entity = entity.clone();
-                    let row = PopupMenuItem::element(move |_window, _app| {
-                        let entity = entity.clone();
-                        let key = key;
-                        let cur_side = cur_side;
-                        let checked = checked;
-                        let key_icon = match key {
-                            ToolbarButtonKey::Search => Icon::new(IconName::Search),
-                            ToolbarButtonKey::NewFile => Icon::new(IconName::Plus),
-                            ToolbarButtonKey::NewFolder => Icon::new(IconName::Folder),
-                            ToolbarButtonKey::Reference => Icon::empty().path("icons/link.svg"),
-                            ToolbarButtonKey::Import => Icon::new(IconName::Inbox),
-                            ToolbarButtonKey::Open => {
-                                Icon::empty().path("icons/folder-open.svg")
-                            }
-                            ToolbarButtonKey::Sort => {
-                                Icon::empty().path("icons/sort-ascending.svg")
-                            }
-                            ToolbarButtonKey::Refresh => Icon::new(IconName::RefreshCw),
-                        }
-                        .size(rems(1.));
-                        // 可见：眼睛图标（eye=显示 / eye-off=隐藏），点击切换。
-                        let eye_btn = {
-                            let entity = entity.clone();
-                            Button::new(format!("sp-eye-{}", key.as_str()))
-                                .ghost()
-                                .small()
-                                .icon(if checked {
-                                    IconName::Eye
-                                } else {
-                                    IconName::EyeOff
-                                })
-                                .tooltip(if checked {
-                                    "隐藏该按钮"
-                                } else {
-                                    "显示该按钮"
-                                })
-                                .on_click(move |_, _, app| {
-                                    app.stop_propagation();
-                                    entity.update(app, |this, cx| {
-                                        let mut v = this.scratchpad.borrow_mut();
-                                        let cfg = v.toolbar_cfg.entry(key).or_insert_with(|| {
-                                            ToolbarButtonCfg {
-                                                visible: true,
-                                                side: key.default_side_text().to_string(),
-                                                order: -1,
-                                            }
-                                        });
-                                        cfg.visible = !cfg.visible;
-                                        drop(v);
-                                        this.persist_toolbar_cfg(cx);
-                                        cx.notify();
-                                    });
-                                })
-                        };
-                        // 左右：Toggle 滑动开关（panel-left / panel-right），当前侧 checked。
-                        let side_toggle = |target: &'static str, active: bool| {
-                            let entity = entity.clone();
-                            Toggle::new(format!("sp-st-{target}-{}", key.as_str()))
-                                .icon(
-                                    Icon::empty()
-                                        .path(if target == "left" {
-                                            "icons/panel-left.svg"
-                                        } else {
-                                            "icons/panel-right.svg"
-                                        })
-                                        .size(rems(1.)),
-                                )
-                                .checked(active)
-                                .tooltip(if target == "left" {
-                                    "放在左侧"
-                                } else {
-                                    "放在右侧"
-                                })
-                                .on_click(move |_, _, app| {
-                                    app.stop_propagation();
-                                    entity.update(app, |this, cx| {
-                                        let mut v = this.scratchpad.borrow_mut();
-                                        let cfg = v.toolbar_cfg.entry(key).or_insert_with(|| {
-                                            ToolbarButtonCfg {
-                                                visible: true,
-                                                side: key.default_side_text().to_string(),
-                                                order: -1,
-                                            }
-                                        });
-                                        cfg.side = target.to_string();
-                                        drop(v);
-                                        this.persist_toolbar_cfg(cx);
-                                        cx.notify();
-                                    });
-                                })
-                        };
-                        // 顺序调整 ↑↓（2026-10-12 用户补充：工具栏按钮顺序可调；order 持久化）。
-                        // 拖拽把手：on_drag 开始（携带 ToolbarButtonKey），on_drag_move 按位移重排。
-                        let grip = {
-                            let entity = entity.clone();
-                            div()
-                                .id(format!("sp-grip-{}", key.as_str()))
-                                .h_flex()
-                                .items_center()
-                                .justify_center()
-                                .w(rems(1.5))
-                                .h(rems(1.5))
-                                .rounded_sm()
-                                .cursor_grab()
-                                .child(Icon::empty().path("icons/grip-vertical.svg").size(rems(1.)))
-                                .tooltip(move |window, cx| {
-                                    Tooltip::element(move |_, _| {
-                                        div().text_xs().child(tr("拖动调整顺序"))
-                                    })
-                                    .build(window, cx)
-                                })
-                                .on_drag(key, |_, _, _, cx| cx.new(|_| ToolbarDragOverlay))
-                                .on_drag_move::<ToolbarButtonKey>(move |event, _, app| {
-                                    let pos_y = event.event.position.y.as_f32();
-                                    let row_h = event.bounds.size.height.as_f32();
-                                    let row_top = event.bounds.top().as_f32() - row_h / 2.0;
-                                    let delta = ((pos_y - row_top) / row_h).round() as i32;
-                                    if delta != 0 {
-                                        entity.update(app, |this, cx| {
-                                            this.reorder_toolbar(key, delta, cx);
-                                            cx.notify();
-                                        });
-                                    }
-                                })
-                        };
-                        div()
-                            .h_flex()
-                            .w_full()
-                            .gap_1()
-                            .items_center()
-                            .child(key_icon)
-                            .child(Label::new(key.label()))
-                            .child(div().flex_1())
-                            .child(eye_btn)
-                            .child(side_toggle("left", cur_side == "left"))
-                            .child(side_toggle("right", cur_side == "right"))
-                            .child(grip)
-                    })
-                    .checked(checked)
-                    .on_click(move |_, _, app| {
-                        row_entity.update(app, |this, cx| {
-                            let mut v = this.scratchpad.borrow_mut();
-                            let cfg =
-                                v.toolbar_cfg
-                                    .entry(key)
-                                    .or_insert_with(|| ToolbarButtonCfg {
-                                        visible: true,
-                                        side: key.default_side_text().to_string(),
-                                        order: -1,
-                                    });
-                            cfg.visible = !cfg.visible;
-                            drop(v);
-                            this.persist_toolbar_cfg(cx);
-                            cx.notify();
-                        });
-                    });
-                    menu = menu.item(row);
+        // ── 自定义工具栏（2026-12-09 二次改版：面板换成 Sheet + 两级行）
+        // 面板内容 = 布局投影出的「组 / 项」两级行，行上的眼睛 / 换区 / ⋯ 折成 `ToolbarOp`
+        // 回 `apply_toolbar_op`：本文件不再自己摆开关与移动按钮。
+        // 入口 id 与 selector 仍是 `sp-more-trigger`（元素级对齐测试与自动化按它定位）。
+        let more_btn = {
+            let entity = entity.clone();
+            let rows = {
+                let entity = entity.clone();
+                move |cx: &App| {
+                    let layout = entity.read(cx).scratchpad.borrow().toolbar.clone();
+                    toolbar_ui::project_rows(&layout, true, toolbar_ui::foldable_when_multiple)
                 }
-                menu = menu.item(PopupMenuItem::separator());
-                menu = menu.item(PopupMenuItem::new(tr("重置为默认布局")).on_click(
-                    move |_, _, app| {
-                        entity.update(app, |this, cx| {
-                            this.scratchpad.borrow_mut().toolbar_cfg.clear();
-                            this.persist_toolbar_cfg(cx);
-                            cx.notify();
-                        });
-                    },
-                ));
-                menu
-            });
-
-        // 可见性 + 所在侧（缺失 = 显示 + 默认侧；side 非 right 兜底左）。
-        let tb_visible =
-            |key: ToolbarButtonKey| tb_cfg.get(&key).map(|c| c.visible).unwrap_or(true);
-        let tb_side = |key: ToolbarButtonKey| {
-            tb_cfg
-                .get(&key)
-                .map(|c| if c.side == "right" { "right" } else { "left" })
-                .unwrap_or_else(|| key.default_side_text())
+            };
+            let on_op = move |op: ScratchpadToolbarOp, window: &mut Window, cx: &mut App| {
+                entity.update(cx, |this, cx| this.apply_toolbar_op(op, window, cx));
+            };
+            toolbar_ui::customize_button(
+                toolbar_ui::CustomizeConfig {
+                    id_prefix: SP_TOOLBAR_CUSTOMIZE_PREFIX,
+                    entry_selector: "sp-more-trigger",
+                    entry_tooltip: "自定义工具栏（显示/隐藏、左右位置、顺序）",
+                    // 视觉与统一之前一致：竖排三点
+                    entry_icon: Some("icons/ellipsis-vertical.svg"),
+                    width_rems: SP_TOOLBAR_CUSTOMIZE_WIDTH,
+                    // 草稿箱没有"全局默认"这回事：重置 = 回出厂（左 6 右 2）
+                    save_default_label: None,
+                },
+                rows,
+                scratchpad_toolbar::icon_of_item,
+                on_op,
+            )
         };
-        // 按钮按「可见性 + 所在侧」归组；左右分组挂 debug_selector（元素级对齐测试锚点，
-        // 与 `sp-res-file-text-*` 同为先例）：空组宽度为 0，可像素级断言「按钮已隐藏」。
-        // B2（2026-10-28）：按钮进 `Toolbar`/`ToolbarGroup`（roving 键盘焦点 + a11y + 统一
-        // size 托管），左右分组保留为 debug 锚点包装（测试断言语义不变）。
-        let mut left_btns: Vec<Button> = Vec::new();
-        let mut right_btns: Vec<Button> = Vec::new();
+
+        // 两槽的可见按钮（布局是唯一真相：顺序 / 显隐 / 归槽都由它说；渲染是纯读路径）
+        let (left_ids, right_ids) = {
+            let layout = self.scratchpad.borrow().toolbar.clone();
+            let collect = |side: toolbar_layout::Side| {
+                layout
+                    .groups(side)
+                    .into_iter()
+                    .flat_map(|group| group.visible_items())
+                    .collect::<Vec<ToolbarButtonKey>>()
+            };
+            (
+                collect(toolbar_layout::Side::Primary),
+                collect(toolbar_layout::Side::Secondary),
+            )
+        };
+
+        // 按钮池：先按目录造一遍（图标 / 提示 / 回调与统一之前逐字相同），再按布局顺序取用。
+        // 顺序必须由布局决定——目录序只是"没有自定义时的出厂序"，不是渲染序。
         let (hdr_sort, hdr_sort_desc) = {
             let v = self.scratchpad.borrow();
             (v.sort, v.sort_desc)
         };
-        let buttons = [
+        let mut pool: Vec<(ToolbarButtonKey, Button)> = vec![
             (
                 ToolbarButtonKey::Search,
                 tool_icon_btn(
@@ -1509,36 +1334,28 @@ impl ScratchpadView {
                 ),
             ),
         ];
-        let mut ordered: Vec<_> = buttons.into_iter().collect();
-        // 工具栏顺序（2026-10-12 用户补充：⋯ 菜单 ↑↓ 调整）：已调整（order ≥ 0）按 order 升序；
-        // 未调整（order = -1）按原型默认序（ALL 枚举序）。
-        let default_order = |k: ToolbarButtonKey| {
-            ToolbarButtonKey::ALL
-                .iter()
-                .position(|x| *x == k)
-                .unwrap_or(usize::MAX) as i32
+        let mut take = |id: ToolbarButtonKey| -> Option<Button> {
+            pool.iter()
+                .position(|(key, _)| *key == id)
+                .map(|index| pool.remove(index).1)
         };
-        ordered.sort_by_key(|(k, _)| {
-            tb_cfg
-                .get(k)
-                .map(|c| c.order)
-                .filter(|o| *o >= 0)
-                .unwrap_or_else(|| default_order(*k))
-        });
-        for (key, btn) in ordered {
-            if !tb_visible(key) {
-                continue;
-            }
-            if tb_side(key) == "right" {
-                right_btns.push(btn);
-            } else {
+        let mut left_btns: Vec<Button> = Vec::new();
+        for id in &left_ids {
+            if let Some(btn) = take(*id) {
                 left_btns.push(btn);
             }
         }
+        let mut right_btns: Vec<Button> = Vec::new();
+        for id in &right_ids {
+            if let Some(btn) = take(*id) {
+                right_btns.push(btn);
+            }
+        }
+
         toolbar = toolbar.child(
             // 统一容器（`PanelToolbar`）：36 高 / 左缘 12 / 1px 下边界；
-            // 左槽 = 配置在「左」的按钮组，右槽 = 右组 + ⋯ 菜单。中间弹簧由左槽的
-            // `flex_1` 提供——两组才能分居两端（⋯ 菜单的「放在左/右」随之可见）。
+            // 左槽 = 主槽按钮组，右槽 = 副槽按钮组 + ⋯ 入口。中间弹簧由左槽的
+            // `flex_1` 提供——两组才能分居两端（「放在左/右」随之可见）。
             // 此前把 Toolbar 包进 h_flex 行：flex 子元素按内容收缩不铺满，弹簧恒 0 宽，
             // 左右两组永远贴在一起（2026-11-24 用户目视反馈①）。
             PanelToolbar::new("sp-toolbar")
@@ -2400,31 +2217,21 @@ impl ScratchpadView {
         drafts
     }
 
-    /// 更多设置持久化（2026-10-11 接线）：把面板 `toolbar_cfg` 全量写回
-    /// `settings.scratchpad.toolbar`（与默认一致的键不落盘，保持「空表 = 全部显示 +
-    /// 默认位置」定义），再原子写盘。落盘失败不改本进程已生效。
-    /// （`settings::save_settings` 会记录原因，见上面的 `last_save_error`）。
+    /// 工具栏布局持久化（2026-12-08 改口径）：把当前布局编码成串写进
+    /// `settings.scratchpad.toolbar_layout`；等于出厂布局时写空串（「空串 = 未定制」）。
+    ///
+    /// 旧键 `settings.scratchpad.toolbar` **一个字节都不动**：它只在新键为空时被读一次
+    /// （迁移在 `ScratchpadView::new`），留着是为了回退到旧版本时用户的排布还在。
     pub(super) fn persist_toolbar_cfg(&self, cx: &mut Context<Self>) {
-        let map = {
+        let code = {
             let v = self.scratchpad.borrow();
-            let mut out = std::collections::BTreeMap::new();
-            for (key, cfg) in &v.toolbar_cfg {
-                // 与默认完全一致（显示 + 默认侧 + 未调整顺序）的键不落盘：空表 = 全默认语义。
-                // B3（2026-10-28）：补齐 `order` 维度——用户拖拽重排过（order ≥ 0）的按钮
-                // 必须落盘，否则重启后顺序回退到原型默认序。
-                if cfg.visible && cfg.side == key.default_side_text() && cfg.order < 0 {
-                    continue;
-                }
-                out.insert(key.as_str().to_string(), cfg.clone());
-            }
-            out
+            scratchpad_toolbar::code_of_layout(&v.toolbar)
         };
         if cx.has_global::<settings::model::Settings>() {
-            cx.global_mut::<settings::model::Settings>()
-                .scratchpad
-                .toolbar = map;
-            let snapshot = cx.global::<settings::model::Settings>().clone();
-            let _ = settings::save_settings(&snapshot);
+            settings::SettingsService::set_scratchpad_toolbar_layout(
+                (!code.is_empty()).then_some(code),
+                cx,
+            );
         }
     }
 

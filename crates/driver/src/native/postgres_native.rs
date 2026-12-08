@@ -113,6 +113,20 @@ pub struct PostgresNativeDatabase {
     tls_make: Option<DomainTlsConnector>,
 }
 
+/// 把 tokio-postgres 的错误展开成能直接定位修法的文本。
+///
+/// `tokio_postgres::Error` 的 `Display` **只打印分类**：`Kind::Config` 一律
+/// "invalid configuration"，真实原因（`password missing`、
+/// "both host and hostaddr are missing"、"invalid number of ports"）挂在
+/// `source()` 上（tokio-postgres 0.7.18 `src/error/mod.rs:399` / `:408`）。
+/// 驱动错误是用户唯一能看到的线索，丢掉 cause 等于让人去猜。
+fn connect_error_text(e: &tokio_postgres::Error) -> String {
+    match std::error::Error::source(e) {
+        Some(cause) => format!("{e}（{cause}）"),
+        None => e.to_string(),
+    }
+}
+
 impl PostgresNativeDatabase {
     /// 从连接 URL 创建新的 PostgreSQL 数据库实例
     pub async fn new(url: &str) -> Result<Self, CoreError> {
@@ -150,7 +164,7 @@ impl PostgresNativeDatabase {
                 CoreError::database(DatabaseError::Driver {
                     db_type: "postgres_native".to_string(),
                     operation: "connect".to_string(),
-                    source: e.to_string(),
+                    source: connect_error_text(&e),
                 })
             })?;
 

@@ -17,6 +17,7 @@ use gpui_kit::*;
 
 use super::EditorView;
 use crate::chrome::{CHROME_BORDER, mode_picker, template_picker, toolbar, toolbar_right};
+use crate::dialogs;
 
 impl EditorView {
     /// 一整条工具栏（不含状态栏）：前置固定区 + 可滚段区 + 右簇 + 定制入口
@@ -32,53 +33,53 @@ impl EditorView {
     ) -> AnyElement {
         let mut toolbar = Toolbar::new("editor-toolbar");
         for (index, section) in model.sections().iter().enumerate() {
-            // 段边界就是视觉分隔（布局的分隔符与固定分组都已折算成段）
+            // 段边界就是视觉分隔（布局的组界已折算成段）
             let mut row = ToolbarGroup::new(format!("editor-toolbar-section-{index}"));
-            match &section.folded {
-                Some(members) => {
-                    // 折叠组 = 组首按钮 + ▾（旧库 `DropdownButton` 同形）：段只剩组首一件，
-                    // 其余执行族成员在 ▾ 菜单里，点击仍回到同一个 `handle`
-                    let head = Self::command_button(&section.entries[0], entity.clone());
-                    let members = members.clone();
-                    let menu_entity = entity.clone();
-                    row = row.child(
-                        DropdownButton::new(format!("editor-toolbar-folded-{index}"))
-                            .small()
-                            .button(head)
-                            .dropdown_menu(move |menu, _window, _cx| {
-                                let mut menu = menu;
-                                for entry in members.iter() {
-                                    let action = entry.action;
-                                    let entry_entity = menu_entity.clone();
-                                    menu = menu.item(
-                                        PopupMenuItem::new(entry.title)
-                                            .disabled(!entry.enabled)
-                                            .on_click(move |_, window, cx| {
-                                                entry_entity.update(cx, |this, this_cx| {
-                                                    this.handle(action, window, this_cx);
-                                                });
-                                            }),
-                                    );
-                                }
-                                menu
-                            }),
-                    );
-                }
-                None => {
-                    for entry in &section.entries {
-                        // 「插入模板」这一格是弹层入口：模板表会随宿主注入变化，按钮本身
-                        // 带不了下拉（`Entry` 是单命令格），所以这一格换成选择器
-                        if entry.id.as_str() == "editor.insert-template" {
-                            // `child` 要 `Sizable`（用来把尺寸传给控件），弹层入口不是控件，
-                            // 走 `content` 这条"非尺寸内容"通道摆同一格里
-                            row = row.content(template_picker::render(
-                                self,
-                                entity.clone(),
-                            ));
-                            continue;
-                        }
-                        row = row.child(Self::command_button(entry, entity.clone()));
+            let entries = &section.entries;
+            // 组内第一件是模板选择器时不做 DropdownButton：那个格子不是 `Button`，
+            // 组首摆不进左半，整组退化成普通按钮排（宁可多占一格也不丢入口）
+            let head_is_picker = entries
+                .first()
+                .is_some_and(|entry| entry.id.as_str() == "editor.insert-template");
+            if entries.len() >= 2 && !head_is_picker {
+                // 组 = 左半第一件（自己的图标 / 提示 / 点击）+ 右半 ▾（其余件）
+                let head = Self::command_button(&entries[0], entity.clone());
+                let rest: Vec<toolbar::Entry> = entries[1..].to_vec();
+                let menu_entity = entity.clone();
+                row = row.child(
+                    DropdownButton::new(format!("editor-toolbar-group-{index}"))
+                        .small()
+                        .button(head)
+                        .menu_accessibility_label(section.title)
+                        .dropdown_menu(move |menu, _window, _cx| {
+                            let mut menu = menu;
+                            for entry in rest.iter() {
+                                let action = entry.action;
+                                let entry_entity = menu_entity.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(entry.title)
+                                        .disabled(!entry.enabled)
+                                        .on_click(move |_, window, cx| {
+                                            entry_entity.update(cx, |this, this_cx| {
+                                                this.handle(action, window, this_cx);
+                                            });
+                                        }),
+                                );
+                            }
+                            menu
+                        }),
+                );
+            } else {
+                for entry in entries {
+                    // 「插入模板」这一格是弹层入口：模板表会随宿主注入变化，按钮本身
+                    // 带不了下拉（`Entry` 是单命令格），所以这一格换成选择器
+                    if entry.id.as_str() == "editor.insert-template" {
+                        // `child` 要 `Sizable`（用来把尺寸传给控件），弹层入口不是控件，
+                        // 走 `content` 这条"非尺寸内容"通道摆同一格里
+                        row = row.content(template_picker::render(self, entity.clone()));
+                        continue;
                     }
+                    row = row.child(Self::command_button(entry, entity.clone()));
                 }
             }
             toolbar = toolbar.child(row);
@@ -187,10 +188,13 @@ impl EditorView {
             );
         }
 
-        // 右对齐簇：通道 / 连接 / schema / 只读开关。三格与最左模式控件**同形**
-        // （ghost 底、同尺寸、整颗可点、带 ▾，用户裁决）：点击落在「名字」上就弹菜单，
-        // 而不是只有右半截 ▾ 能点（旧 `DropdownButton` 是 split button，左半是动作按钮，
-        // 那时点名字没有任何反应）。
+        // 右对齐簇：通道 / 连接 / schema / 只读开关。
+        //
+        // 形态（用户裁决 2026-12-08，对齐 DBeaver 的 split button）：连接格与数据库格是
+        // `DropdownButton` 的**两半**——左半是动作（点开「选择」弹窗：把候选摊成带副行的表），
+        // 右半 `▾` 才是候选下拉菜单（同一份候选，激活的排前面）。此前三格被做成一整颗
+        // `Button + dropdown_menu`，左半的动作与右半的菜单挤在同一个热区里。
+        // 通道格只有一个动作（换执行通道），保持整颗点开菜单。
         //
         // 可选项全由宿主推来：可用性判断在 services 一处，ui 只摆（打勾 = 当前、置灰 = 不可选）。
         let mut right = div()
@@ -253,7 +257,7 @@ impl EditorView {
         // 连接格**恒在**：它是这份文档"就地换/选执行器"的唯一入口。绑定时只写连接名
         // （schema / 库已独立成格），未绑定时写「选择连接」——启动那份空白 SQL、未选连接的
         // 新建查询、直接打开的 .sql 都靠它选第一条连接。
-        let head = cell_head("editor-toolbar-connection", cluster.connection());
+        let head = cell_action_head("editor-toolbar-connection", cluster.connection());
         // 只要**有得选**就做下拉：离线连接同样能点（选中即由宿主建连），所以不再靠 `available`
         // 决定能不能弹菜单——"文件元数据里没有连接信息"时，这一格就是打开连接的入口。
         // 只剩当前这一条绑定时才退回纯显示（点了没有别的落点）。
@@ -262,31 +266,79 @@ impl EditorView {
                 .executor()
                 .map(|model| model.rows().to_vec())
                 .unwrap_or_default();
+            let menu_rows = rows.clone();
             let note = cluster.connection_note();
             let menu_entity = entity.clone();
-            exec_group = exec_group.child(head.dropdown_menu(move |menu, _window, _cx| {
-                let mut menu = menu;
-                // 补充说明（没有连接 / 只摆了前几行）：做成不可点的一行，菜单里说清楚
-                if let Some(note) = note.as_deref() {
-                    menu = menu.item(PopupMenuItem::new(note.to_string()).disabled(true));
-                }
-                for row in rows.iter() {
-                    let item = PopupMenuItem::new(row.label.clone()).checked(row.bound);
-                    // 没有 id 的行不挂点击——绑定要的是连接 id，拿 label 去绑只会绑错库
-                    let conn_id = row.id.clone();
-                    let item_entity = menu_entity.clone();
-                    menu = menu.item(match conn_id {
-                        Some(conn_id) => item.on_click(move |_, window, cx| {
-                            let conn_id = conn_id.clone();
-                            item_entity.update(cx, |this, this_cx| {
-                                this.request_bind(conn_id, window, this_cx);
-                            });
+            // 左半动作：把同一份候选摊成弹窗（带 `已连线 / 未连线` 副行）。
+            let pick_rows: Vec<dialogs::exec_target::Row> = rows
+                .iter()
+                .map(|row| match row.id.as_deref() {
+                    Some(id) => dialogs::exec_target::Row::pick(
+                        id.to_string(),
+                        row.label.clone(),
+                        Some(if row.available {
+                            "已连线".to_string()
+                        } else {
+                            "未连线（选中即建连）".to_string()
                         }),
-                        None => item.disabled(true),
-                    });
-                }
-                menu
-            }));
+                        row.bound,
+                    ),
+                    None => dialogs::exec_target::Row::disabled(
+                        row.label.clone(),
+                        row.label.clone(),
+                        Some("没有稳定连接 id，无法绑定".to_string()),
+                    ),
+                })
+                .collect();
+            let dlg_entity = entity.clone();
+            let head = head.on_click(move |_, window, cx| {
+                let entity = dlg_entity.clone();
+                let rows = pick_rows.clone();
+                dialogs::exec_target::open(
+                    window,
+                    cx,
+                    "选择连接",
+                    "还没有可选连接——先在数据导航栏新建一条",
+                    rows,
+                    move |chosen, window, cx| {
+                        let Some(conn_id) = chosen else {
+                            return;
+                        };
+                        entity.update(cx, |this, this_cx| {
+                            this.request_bind(conn_id, window, this_cx);
+                        });
+                    },
+                );
+            });
+            exec_group = exec_group.child(
+                DropdownButton::new("editor-toolbar-connection")
+                    .small()
+                    .button(head)
+                    // 右半 ▾：同一份候选的轻量菜单（激活的排前面，由 `executor_picker` 排好）
+                    .dropdown_menu(move |menu, _window, _cx| {
+                        let mut menu = menu;
+                        // 补充说明（没有连接 / 只摆了前几行）：做成不可点的一行
+                        if let Some(note) = note.as_deref() {
+                            menu = menu.item(PopupMenuItem::new(note.to_string()).disabled(true));
+                        }
+                        for row in menu_rows.iter() {
+                            let item = PopupMenuItem::new(row.label.clone()).checked(row.bound);
+                            // 没有 id 的行不挂点击——绑定要的是连接 id，拿 label 去绑只会绑错库
+                            let conn_id = row.id.clone();
+                            let item_entity = menu_entity.clone();
+                            menu = menu.item(match conn_id {
+                                Some(conn_id) => item.on_click(move |_, window, cx| {
+                                    let conn_id = conn_id.clone();
+                                    item_entity.update(cx, |this, this_cx| {
+                                        this.request_bind(conn_id, window, this_cx);
+                                    });
+                                }),
+                                None => item.disabled(true),
+                            });
+                        }
+                        menu
+                    }),
+            );
         } else {
             // 无可切换目标（只剩当前这一条，或宿主没推候选）：纯显示
             exec_group = exec_group.child(head.disabled(true));
@@ -294,41 +346,99 @@ impl EditorView {
         // schema 格**恒在**：`public@business_db`（只有库或只有 schema 时单独显示），未绑连接
         // 时写「选择数据库」并置灰。候选取宿主导航缓存里的列表，选中后由宿主按方言下发
         // `SET search_path` / `USE`（SQLite·DuckDB 不改会话，只改文档绑定）。
-        let head = cell_head("editor-toolbar-schema", cluster.schema());
-        if cluster.schema_switchable() {
+        //
+        // 「能点开」只看**有没有绑定连接**（用户裁决 2026-12-08）：路径/库名这一格点名字就该
+        // 出弹窗，候选清单为空不是理由——弹窗里明说「先去导航展开这条连接」，右侧 ▾ 仍给
+        // 「用连接默认」这条唯一落点比一颗死灰按钮有用。
+        let head = cell_action_head("editor-toolbar-schema", cluster.schema());
+        if cluster.connection_bound() {
             let options = cluster.schema_options().to_vec();
             let current = self.panel.session().schema().map(|name| name.to_string());
             let menu_entity = entity.clone();
-            exec_group = exec_group.child(head.dropdown_menu(move |menu, _window, _cx| {
-                let mut menu = menu;
-                for name in options.iter() {
-                    let picked = name.clone();
-                    let item_entity = menu_entity.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(name.clone())
-                            .checked(current.as_deref() == Some(name.as_str()))
-                            .on_click(move |_, window, cx| {
-                                let picked = picked.clone();
-                                item_entity.update(cx, |this, this_cx| {
-                                    this.request_schema(Some(picked), window, this_cx);
-                                });
-                            }),
-                    );
-                }
-                // 「用连接默认」：schema 回 `None`（连接自己的默认 search_path / 当前库）
-                let reset = current.is_none();
-                let reset_entity = menu_entity.clone();
-                menu = menu.item(
-                    PopupMenuItem::new("用连接默认")
-                        .checked(reset)
-                        .on_click(move |_, window, cx| {
-                            reset_entity.update(cx, |this, this_cx| {
-                                this.request_schema(None, window, this_cx);
-                            });
-                        }),
+            let menu_options = options.clone();
+            let menu_current = current.clone();
+            // 左半动作：同一份候选摊成弹窗（schema 格多一条「用连接默认」）。
+            let mut pick_rows: Vec<dialogs::exec_target::Row> = options
+                .iter()
+                .map(|name| {
+                    dialogs::exec_target::Row::pick(
+                        name.clone(),
+                        name.clone(),
+                        None,
+                        current.as_deref() == Some(name.as_str()),
+                    )
+                })
+                .collect();
+            if pick_rows.is_empty() {
+                pick_rows.push(dialogs::exec_target::Row::disabled(
+                    "还没有候选清单".to_string(),
+                    "还没有候选清单".to_string(),
+                    Some("先在数据导航栏展开这条连接，schema / 数据库才进得了这一格".to_string()),
+                ));
+            }
+            pick_rows.push(dialogs::exec_target::Row::reset(
+                "用连接默认",
+                Some("跟连接自己的 search_path / 当前库走".to_string()),
+                current.is_none(),
+            ));
+            let dlg_entity = entity.clone();
+            let head = head.on_click(move |_, window, cx| {
+                let entity = dlg_entity.clone();
+                let rows = pick_rows.clone();
+                dialogs::exec_target::open(
+                    window,
+                    cx,
+                    "选择数据库",
+                    "这条连接下还没有 database / schema 清单",
+                    rows,
+                    move |chosen, window, cx| {
+                        entity.update(cx, |this, this_cx| {
+                            this.request_schema(chosen, window, this_cx);
+                        });
+                    },
                 );
-                menu
-            }));
+            });
+            exec_group = exec_group.child(
+                DropdownButton::new("editor-toolbar-schema")
+                    .small()
+                    .button(head)
+                    // 右半 ▾：数据库 / schema 候选（末位固定「用连接默认」）
+                    .dropdown_menu(move |menu, _window, _cx| {
+                        let mut menu = menu;
+                        if menu_options.is_empty() {
+                            menu = menu.item(
+                                PopupMenuItem::new("还没有候选清单——先在导航展开这条连接")
+                                    .disabled(true),
+                            );
+                        }
+                        for name in menu_options.iter() {
+                            let picked = name.clone();
+                            let item_entity = menu_entity.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(name.clone())
+                                    .checked(menu_current.as_deref() == Some(name.as_str()))
+                                    .on_click(move |_, window, cx| {
+                                        let picked = picked.clone();
+                                        item_entity.update(cx, |this, this_cx| {
+                                            this.request_schema(Some(picked), window, this_cx);
+                                        });
+                                    }),
+                            );
+                        }
+                        // 「用连接默认」：schema 回 `None`（连接自己的默认 search_path / 当前库）
+                        let reset = menu_current.is_none();
+                        let reset_entity = menu_entity.clone();
+                        menu.item(
+                            PopupMenuItem::new("用连接默认")
+                                .checked(reset)
+                                .on_click(move |_, window, cx| {
+                                    reset_entity.update(cx, |this, this_cx| {
+                                        this.request_schema(None, window, this_cx);
+                                    });
+                                }),
+                        )
+                    }),
+            );
         } else {
             exec_group = exec_group.child(head.disabled(true));
         }
@@ -413,5 +523,22 @@ fn cell_head(id: &'static str, slot: &toolbar_right::Slot) -> Button {
         .label(slot.text().to_string())
         .tooltip(slot.tooltip().to_string())
         .dropdown_caret(true)
+        .debug_selector(move || id.to_string())
+}
+
+/// 右簇里「左半是动作」那类格的左半按钮（连接格 / 数据库格，`DropdownButton` 的内层按钮）。
+///
+/// 与 [`cell_head`] 的唯一差别：**不带 ▾**——split 形态的 `▾` 由 `DropdownButton` 右半渲染，
+/// 内层再画一个会在一格里出现两个箭头。工具提示补一句"点这里开选择弹窗"，把左半的语义
+/// 说清楚（左半 ≠ 下拉，左半是摊开的候选表；右半 `▾` 才是下拉）。
+fn cell_action_head(id: &'static str, slot: &toolbar_right::Slot) -> Button {
+    Button::new(format!("{id}-head"))
+        .ghost()
+        .small()
+        .label(slot.text().to_string())
+        .tooltip(format!(
+            "{}\n点名字开「选择」弹窗，点右侧 ▾ 开候选菜单",
+            slot.tooltip()
+        ))
         .debug_selector(move || id.to_string())
 }

@@ -1169,7 +1169,14 @@ fn a_snapshot_restores_the_toolbar_layout_but_a_missing_or_broken_code_keeps_the
 
     // 回写口：宿主排过顺序后写进来，读得回同一份
     let mut moved = ToolbarLayout::default_layout();
-    assert!(moved.move_group(ToolbarItemId::ExecRun, editor_model::toolbar::MoveDir::Right));
+    let group = moved
+        .group_of_item(ToolbarItemId::ExecRun)
+        .map(|(group, _)| group)
+        .expect("执行项在默认布局的执行组里");
+    assert!(moved.move_node(
+        editor_model::toolbar::NodeRef::Group(group),
+        editor_model::toolbar::Step::Next
+    ));
     cx.update(|_window, cx| {
         view.update(cx, |view, cx| view.set_toolbar_layout(moved.clone(), cx));
     });

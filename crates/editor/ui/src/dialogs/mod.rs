@@ -5,6 +5,7 @@
 
 pub mod bookmark_manager;
 pub mod bookmark_note;
+pub mod exec_target;
 pub mod export_result;
 pub mod file_info;
 pub mod function_manual;

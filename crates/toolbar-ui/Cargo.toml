@@ -1,0 +1,19 @@
+[package]
+name = "rds-toolbar-ui"
+version.workspace = true
+edition.workspace = true
+description = "工具栏自定义面板的通用渲染层：三类行 + Popover 面板 + 操作回调，不认识任何业务视图"
+
+[dependencies]
+# 只允许「纯模型 + gpui-kit」两组（与 `rds-editor-ui` 同一口径，见 tools/editor-gates.ps1）。
+# `toolbar-layout`（rds-toolbar-layout）：布局模型与 `ToolbarOp` 的移动方向语义，零依赖、无 IO / 无 UI。
+# 本 crate 不依赖任何编辑器 / 草稿箱 / 宿主视图：行的来源与操作落地都由调用方注入。
+toolbar-layout.workspace = true
+gpui-kit.workspace = true
+
+[dev-dependencies]
+# headless 测试窗口所需的支撑（不是生产依赖）。
+gpui-kit = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

@@ -12,7 +12,7 @@ use editor_model::limits::FileTier;
 use editor_model::readonly::ReadOnly;
 use editor_model::session::BackendKind;
 use editor_model::spec::Shape;
-use editor_model::toolbar::{ToolbarItemId, ToolbarLayout};
+use editor_model::toolbar::{Step, ToolbarItem as _, ToolbarItemId, ToolbarLayout};
 
 use rds_editor_ui::body::diagnostics::{Diag, Summary};
 use rds_editor_ui::chrome::menu;
@@ -51,7 +51,7 @@ fn toolbar_follows_the_layout_order_and_visibility() {
         first.entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
         ["editor.toggle-bookmark", "editor.function-manual"]
     );
-    assert!(first.tail_separator, "书签组后面跟着竖线分隔符");
+    assert_eq!(first.group, 0, "段号 = 布局里的组 id，渲染侧拿它出稳定的 ElementId");
 
     // 第二段 = 布局的执行组：执行 / 全部运行 / 新结果集
     // （执行当前语句、执行选区、批量执行目录里有、默认隐藏 → 不摆）
@@ -61,7 +61,6 @@ fn toolbar_follows_the_layout_order_and_visibility() {
         exec.entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
         ["editor.execute", "editor.execute-all", "editor.execute-new-set"]
     );
-    assert!(exec.tail_separator, "执行组后面同样跟着竖线分隔符");
 
     // 第三段 = 布局的分析组：执行计划（第九刀）、模板（第十一刀）、血缘与资源（刀 7）、
     // 方言转译（刀 6）都已有命令 → 五格
@@ -77,7 +76,6 @@ fn toolbar_follows_the_layout_order_and_visibility() {
         ],
         "分析组里执行计划 / 模板 / 血缘 / 资源 / 方言转译都接了命令"
     );
-    assert!(model.sections()[2].tail_separator, "分析组后面同样跟着竖线分隔符");
 
     assert_eq!(model.sections()[3].title, "事务", "第四段的组首是事务开关（刀 9 接上命令）");
     assert_eq!(
@@ -85,7 +83,6 @@ fn toolbar_follows_the_layout_order_and_visibility() {
         ["editor.tx-auto-commit", "editor.format", "editor.history"],
         "事务开关已接上命令，与格式化 / 历史同段"
     );
-    assert!(model.sections()[3].tail_separator, "事务组后面还有分隔符（后面还有四组）");
 
     // 原「固定段」的五组现在同样是布局段：顺序就是默认布局的段序
     let tail: Vec<Vec<&str>> = model
@@ -105,7 +102,6 @@ fn toolbar_follows_the_layout_order_and_visibility() {
         ],
         "原固定段（文件 / 注释 / 脚本 / 导出 / 语言服务）已进入自定义布局，段序取默认布局"
     );
-    assert!(!model.sections()[8].tail_separator, "默认布局最后一组不带尾分隔符");
     assert_eq!(
         model.entries().count(),
         21,
@@ -113,52 +109,43 @@ fn toolbar_follows_the_layout_order_and_visibility() {
     );
 }
 
+/// 折叠（`collapsed`）只收面板里的成员行，**不动工具栏本体**：组在工具栏上永远是
+/// `DropdownButton`（左半首项 + 右半其余），折起来会让下拉消失，那是负体验。
 #[test]
-fn toolbar_folds_a_group_into_head_plus_menu() {
+fn collapsing_a_group_only_folds_the_panel_not_the_toolbar() {
     let spec = sql_spec(Shape::Single);
     let mut layout = ToolbarLayout::default_layout();
-    assert!(
-        layout.toggle_collapsed(ToolbarItemId::ExecRun),
+    let (group, _) = layout
+        .group_of_item(ToolbarItemId::ExecRun)
+        .expect("执行项在默认布局的执行组里");
+    assert_eq!(
+        layout.toggle_collapsed(group),
+        Some(true),
         "默认展开，切一次应变成折叠"
     );
     let model = toolbar::build(&spec, &state(), false, false, &layout, 3);
 
     let exec = &model.sections()[1];
     assert_eq!(exec.title, "执行");
-    assert_eq!(exec.entries.len(), 1, "折叠后段内只剩组首一件");
-    assert_eq!(exec.entries[0].id.as_str(), "editor.execute");
-    let members: Vec<&str> = exec
-        .folded
-        .as_ref()
-        .expect("折了就该有 ▾ 成员")
-        .iter()
-        .map(|entry| entry.id.as_str())
-        .collect();
     assert_eq!(
-        members,
-        ["editor.execute-all", "editor.execute-new-set"],
-        "▾ 成员 = 组内其余可见的执行族项，顺序仍取布局"
+        exec.entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+        ["editor.execute", "editor.execute-all", "editor.execute-new-set"],
+        "折叠不改工具栏段：三格仍在（渲染层摆成 DropdownButton）"
     );
-    assert!(exec.tail_separator, "折叠不改段尾分隔符");
-    // 折叠只是把两格收进菜单：段没少、其它段没动
-    assert_eq!(model.entries().count(), 19, "21 格里少了进 ▾ 的两格");
-    assert_eq!(model.all_entries().count(), 21, "在场项总数不变");
-    assert!(model.section_of(CommandId::new("editor.execute-all")).is_some());
+    assert_eq!(model.entries().count(), 21, "在场格数一格不少");
 }
 
+/// 组里只剩一件时可折但没意义（面板仍给开关），工具栏退化成普通按钮——
+/// 这条由 `entries.len()` 决定，与 `collapsed` 无关。
 #[test]
-fn toolbar_keeps_a_group_open_when_folding_would_leave_an_empty_menu() {
-    // 只剩组首一件时折叠没有意义（旧库同口径 `visible.len() >= 2`）：
-    // 藏掉另外两项后，即使布局记着折叠，也按展开摆
+fn a_single_entry_group_has_nothing_to_fold() {
     let spec = sql_spec(Shape::Single);
     let mut layout = ToolbarLayout::default_layout();
     assert!(layout.set_visible(ToolbarItemId::ExecAll, false));
     assert!(layout.set_visible(ToolbarItemId::ExecNewSet, false));
-    assert!(layout.toggle_collapsed(ToolbarItemId::ExecRun));
     let model = toolbar::build(&spec, &state(), false, false, &layout, 3);
 
     let exec = &model.sections()[1];
-    assert!(exec.folded.is_none(), "收不出成员就不折，不给空 ▾");
     assert_eq!(
         exec.entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
         ["editor.execute"]
@@ -170,7 +157,10 @@ fn toolbar_hidden_items_disappear_and_order_comes_from_the_layout() {
     let spec = sql_spec(Shape::Single);
     let mut layout = ToolbarLayout::default_layout();
     assert!(layout.set_visible(ToolbarItemId::ExecAll, false));
-    assert!(layout.move_item(ToolbarItemId::History, editor_model::toolbar::MoveDir::Left));
+    let (group, _) = layout
+        .group_of_item(ToolbarItemId::History)
+        .expect("历史在事务组里");
+    assert!(layout.move_item(group, ToolbarItemId::History, Step::Prev));
     let model = toolbar::build(&spec, &state(), false, false, &layout, 3);
 
     let ids: Vec<&str> = model.entries().map(|entry| entry.id.as_str()).collect();

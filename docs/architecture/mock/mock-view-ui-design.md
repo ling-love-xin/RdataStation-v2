@@ -276,7 +276,7 @@ pub struct UserGenerator {
 | 决策点 | 结论 | 依据 |
 | --- | --- | --- |
 | 库对话框形态 | 新增「生成器库」对话框（`generator_library.rs`）：顶部搜索框 + `TabBar` 双视角（业务/技术）+ 分组行（`Button` 展开/收起 + 行尾「＋」`Button`，键盘可达）+ 展开的生成器项（选中写回列）；**精调层内嵌**（点「＋」切到创建表单，保存后回浏览） | 避免嵌套 `open_dialog`（gpui 对话框单实例）；分组行不手搓 div |
-| 精调层下拉 | `select::{Select, SelectState}` + `SearchableVec`（3 个下拉：类型/业务组/基础生成器） | **不用 `Button`+`dropdown_menu`**——vendor `dropdown_button.rs:207` 触发器 id 硬编码 `"popup"`，同帧只允许一个 DropdownButton；`Select` 是常驻 inline 下拉，多实例无冲突 |
+| 精调层下拉 | `select::{Select, SelectState}` + `SearchableVec`（3 个下拉：类型/业务组/基础生成器） | 形态选择：常驻 inline 下拉。**原先「vendor 触发器 id 硬编码 `"popup"`、同帧只允许一个 DropdownButton」的依据已于 2026-12-08 证伪**——`Window::use_keyed_state` 走 `with_global_id`（`gpui-fast-0.1.20/src/window.rs:3568-3577`、`4854-4872`），key 压进 `element_id_stack` 后取**整条元素路径**，同名字面量在不同父节点下是两个不同的 `GlobalElementId`；探针实测（vendor 恢复上游原样、同帧两个 `DropdownButton`）与 `cargo test -p rds-editor-ui --tests` 全绿均确认不撞 id，多实例可用 |
 | Bool 参数 | 精调层参数区 Bool → `Switch::new(id).checked(..).on_click(..)`（13 个 Bool 参数不再退化成文本框） | 上轮质询的「全是数字框」观感来源之一；`switch.rs` API 实证 |
 | 参数区重建 | 基础生成器 `Select` 变化 → 按 `spec_of(base).params` 重建输入行（Int/Float→`Input`，Text→`Input`，Bool→`Switch`，Complex→`Textarea`） | 与列编辑 `rebuild_params` 同构 |
 | 生成器菜单接入 | `generator_menu` 顶部加「自定义」区（空则不显示）；项点击 `apply_user_generator` | 主路径（字段行菜单）直接可用；「搜索生成器…」对话框暂不含自定义（记录在册，List 是 `&'static GeneratorSpec`，自定义非静态） |

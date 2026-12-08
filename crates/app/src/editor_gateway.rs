@@ -193,6 +193,10 @@ pub struct AppEditorGateway {
     /// `DocMeta.bookmarks`）。与上面三份分开的同一理由：从面板建好那刻就接上，
     /// 否则关掉面板前打的最后一个书签不会落盘。
     bookmark_subs: Rc<RefCell<HashMap<DocumentId, Subscription>>>,
+    /// 工具栏「设为默认」订阅（每份挂过面板的文档一份：视图 `ToolbarDefaultRequested`
+    /// → 设置库 `editor.toolbar_default`）。存的是**全局默认**，不是这份文档的偏好——
+    /// 但订阅本身仍随文档挂/摘，理由同上面几份：从面板建好那刻就接上。
+    toolbar_default_subs: Rc<RefCell<HashMap<DocumentId, Subscription>>>,
     /// 中央 Dock 的弱句柄（`mount` 时记下；`close` / `discard` 要靠它摘面板）
     area: Rc<RefCell<Option<WeakEntity<DockArea>>>>,
     /// 执行成功回执（接缝 `take_exec_receipts` 的源）：回执泵每帧把"跑成功的文档"
@@ -322,6 +326,7 @@ impl AppEditorGateway {
             mode_subs: Rc::new(RefCell::new(HashMap::new())),
             dialect_subs: Rc::new(RefCell::new(HashMap::new())),
             bookmark_subs: Rc::new(RefCell::new(HashMap::new())),
+            toolbar_default_subs: Rc::new(RefCell::new(HashMap::new())),
             area: Rc::new(RefCell::new(None)),
             exec_receipts: Rc::new(RefCell::new(Vec::new())),
             diag_ports,
@@ -596,6 +601,8 @@ impl AppEditorGateway {
         self.lang_subs.borrow_mut().remove(&id);
         // 模式订阅同一条寿命线
         self.mode_subs.borrow_mut().remove(&id);
+        // 工具栏默认订阅同理（它写的是全局设置，但事件源仍绑在这份视图上）
+        self.toolbar_default_subs.borrow_mut().remove(&id);
         // 控制台旁表同步清键：文档没了还留着 id，复用同一个 id 时会凭空变成控制台
         self.transient.borrow_mut().remove(&id);
         Ok(())
@@ -955,6 +962,39 @@ impl AppEditorGateway {
             let _ = cx;
         });
         self.bookmark_subs.borrow_mut().insert(id.clone(), sub);
+    }
+
+    /// 工具栏「设为默认」订阅（刀 3）：视图点了 → 设置库落一份全局默认 → 回灌所有已开视图
+    ///
+    /// 为什么要广播：`toolbar_default` 是**每份面板各存一份**的读数（`Reset` 读它），
+    /// 只写设置库的话，同一次会话里其它文档的「重置默认」还指向旧目标，点了像没反应。
+    /// 写盘失败不回滚（本会话的目标已经切过去了；下次启动才回旧值——与书签同一口径）。
+    fn subscribe_toolbar_default(&self, id: &DocumentId, view: &Entity<EditorView>, cx: &mut App) {
+        let subs = Rc::clone(&self.toolbar_default_subs);
+        let views = Rc::clone(&self.views);
+        let document = id.clone();
+        let sub = cx.subscribe(view, move |_view, event: &EditorViewEvent, cx| {
+            let EditorViewEvent::ToolbarDefaultRequested { code } = event else {
+                return;
+            };
+            settings::SettingsService::set_editor_toolbar_default(Some(code.clone()), cx);
+            let Some(layout) = editor_model::toolbar::ToolbarLayout::decode(code) else {
+                tracing::warn!(
+                    document = document.as_str(),
+                    "editor: 默认工具栏布局解不开，只落库不回灌"
+                );
+                return;
+            };
+            // 先把实体拷出来再逐个 update：持着 `views` 的 borrow 去改视图，
+            // 万一某次 update 里又动了 `views` 就是 RefCell 双借用 panic
+            let all: Vec<Entity<EditorView>> = views.borrow().values().cloned().collect();
+            for view in all {
+                view.update(cx, |view, view_cx| {
+                    view.set_toolbar_default(Some(layout.clone()), view_cx);
+                });
+            }
+        });
+        subs.borrow_mut().insert(id.clone(), sub);
     }
 
     /// 打开文档后把便携层书签灌回面板（按行锚找回，`Lost` 丢弃）
@@ -1691,6 +1731,8 @@ impl AppEditorGateway {
         // 顺序反了的话"灌入"这一步的 emit 会落在订阅之前，等于白写一次
         self.subscribe_bookmarks(id, &entity, cx);
         self.restore_bookmarks(id, &entity, cx);
+        // 「设为默认」（刀 3）：把当前布局写成全局默认，并回灌所有已开视图
+        self.subscribe_toolbar_default(id, &entity, cx);
         // 书签 gutter 两档（刀 3）：悬停说明 / 常显书签列是**投影参数**，权威在设置层。
         // 视图按设置默认（开/开）建，这里把用户改过的那份灌进去——否则关掉悬停说明
         // 要等下一次开文档才生效（设置页改动的即时重推见 `reapply_bookmark_options`）。
@@ -1733,6 +1775,18 @@ impl AppEditorGateway {
         {
             let on = settings::SettingsService::show_line_numbers(cx);
             entity.update(cx, |view, view_cx| view.set_line_numbers(on, view_cx));
+        }
+        // 工具栏默认布局（刀 3「设为默认」）：用户存过默认就按它出生，「重置」也回它。
+        // 解码失败静默回出厂（同 `panel/view/restore.rs` 的口径：解不开不等于"用默认序"，
+        // 但这里是建面板，没有"现状"可保留）。会话恢复路径随后会用 `SavedDoc.toolbar`
+        // 覆盖这一份（`restore_sessions` → `view.restore`），所以排过布局的旧文档不受影响。
+        if let Some(code) = settings::SettingsService::editor_toolbar_default(cx)
+            && let Some(layout) = editor_model::toolbar::ToolbarLayout::decode(&code)
+        {
+            entity.update(cx, |view, view_cx| {
+                view.set_toolbar_layout(layout.clone(), view_cx);
+                view.set_toolbar_default(Some(layout), view_cx);
+            });
         }
         if is_sql {
             let store = Rc::clone(&self.store);
@@ -2450,6 +2504,9 @@ impl EditorGateway for AppEditorGateway {
                     EditorViewEvent::DialectChanged { .. } => return,
                     // 书签落盘同理：`subscribe_bookmarks` 直接写便携层
                     EditorViewEvent::BookmarksChanged { .. } => return,
+                    // 「设为默认」同理：`subscribe_toolbar_default` 直接写设置库并广播，
+                    // 工作台不认识"默认布局"，也不该为它绕一圈
+                    EditorViewEvent::ToolbarDefaultRequested { .. } => return,
                 };
                 seat_in_cb.update(cx, |seat, cx| seat.push(signal, cx));
             },

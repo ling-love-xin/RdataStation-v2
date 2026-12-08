@@ -22,6 +22,10 @@ content_search.workspace = true
 file_meta.workspace = true
 # ⋯ 更多设置持久化（2026-10-11 接线：工具栏显示/隐藏与左/右位置写入用户配置）。
 settings.workspace = true
+# 工具栏布局模型（2026-12-08 统一：目录 / 排布 / 编码串，与编辑器共用同一套规则；2026-12-09 更名）。
+toolbar-layout.workspace = true
+# 工具栏自定义面板（通用渲染层：行投影 + Popover 面板，草稿箱只注入前缀 / 图标 / 回调）。
+toolbar-ui.workspace = true
 
 # ===== GPUI-kit 视图层 =====
 # 草稿箱视图自带（下沉后本 crate 就是它的家）：要取 `cx.theme()`、要命名 `App`。

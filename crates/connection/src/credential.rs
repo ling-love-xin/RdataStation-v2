@@ -24,38 +24,56 @@ const FILE_DRIVERS: [&str; 2] = ["sqlite", "duckdb"];
 /// 取值按 `DataSource::auth_method` 的字符串惯例（对话框写入的是小写标识）。
 const NON_PASSWORD_AUTH: [&str; 6] = ["os", "os_auth", "trust", "kerberos", "iam", "none"];
 
+/// 凭据是否齐全（判定本体）。
+///
+/// 与 [`missing_password_reason`] 是同一份规则，单独暴露是因为**有些调用方拿不到
+/// `DataSource`**——连接对话框的「测试连接」只有表单快照（`DataSourceSaveInput`），
+/// 不该为了复用一条规则去伪造一条记录。
+///
+/// 判定顺序（任一成立即齐全）：
+/// 1. 文件型驱动（sqlite / duckdb）——没有认证环节；
+/// 2. 已填密码——有凭据；
+/// 3. 引用了认证配置档案（`auth_config_id`）——凭据来自档案而非本行；
+/// 4. `auth_method` 是非口令认证方式。
+pub fn credentials_complete(
+    db_type: &str,
+    has_password: bool,
+    auth_config_id: Option<&str>,
+    auth_method: Option<&str>,
+) -> bool {
+    if FILE_DRIVERS.contains(&db_type) {
+        return true;
+    }
+    if has_password {
+        return true;
+    }
+    if auth_config_id.is_some_and(|id| !id.trim().is_empty()) {
+        return true;
+    }
+    if let Some(method) = auth_method {
+        let method = method.trim().to_ascii_lowercase();
+        if !method.is_empty() && NON_PASSWORD_AUTH.contains(&method.as_str()) {
+            return true;
+        }
+    }
+    false
+}
+
 /// 判断该连接是否缺口令。
 ///
 /// 返回 `Some(提示文案)` 表示**不该拿空密码去连**；`None` 表示照常建连。
-///
-/// 判定顺序（任一成立即放行）：
-/// 1. 文件型驱动（sqlite / duckdb）——没有认证环节；
-/// 2. 已存密码（`password_encrypted` 非空）——有凭据；
-/// 3. 引用了认证配置档案（`auth_config_id`）——凭据来自档案而非本行；
-/// 4. `auth_method` 是非口令认证方式。
 pub fn missing_password_reason(ds: &DataSource) -> Option<String> {
-    if FILE_DRIVERS.contains(&ds.db_type.as_str()) {
-        return None;
-    }
-    if ds
+    let has_password = ds
         .password_encrypted
         .as_deref()
-        .is_some_and(|p| !p.trim().is_empty())
-    {
+        .is_some_and(|p| !p.trim().is_empty());
+    if credentials_complete(
+        &ds.db_type,
+        has_password,
+        ds.auth_config_id.as_deref(),
+        ds.auth_method.as_deref(),
+    ) {
         return None;
-    }
-    if ds
-        .auth_config_id
-        .as_deref()
-        .is_some_and(|id| !id.trim().is_empty())
-    {
-        return None;
-    }
-    if let Some(method) = ds.auth_method.as_deref() {
-        let method = method.trim().to_ascii_lowercase();
-        if !method.is_empty() && NON_PASSWORD_AUTH.contains(&method.as_str()) {
-            return None;
-        }
     }
     Some(format!(
         "「{}」还没有保存密码：已打开「编辑连接…」，填好密码保存后再连接",
@@ -133,5 +151,39 @@ mod tests {
         let mut pwd = ds("mssql");
         pwd.auth_method = Some("password".into());
         assert!(missing_password_reason(&pwd).is_some());
+    }
+
+    #[test]
+    fn parts_agree_with_source_verdict() {
+        // 同一组条件，两条入口（DataSource / 表单快照）必须给出同一结论，
+        // 否则「导航拦下了、测试连接却放过去」这类分叉会重新长出来。
+        let d = ds("postgres");
+        assert_eq!(
+            missing_password_reason(&d).is_some(),
+            !credentials_complete("postgres", false, None, None)
+        );
+
+        let mut with_pass = ds("postgres");
+        with_pass.password_encrypted = Some("Y2lwaGVy".into());
+        assert_eq!(
+            missing_password_reason(&with_pass).is_some(),
+            !credentials_complete("postgres", true, None, None)
+        );
+
+        assert!(credentials_complete("sqlite", false, None, None));
+        assert!(credentials_complete("duckdb", false, None, None));
+        assert!(credentials_complete("postgres", false, None, Some("trust")));
+        assert!(credentials_complete(
+            "postgres",
+            false,
+            Some("auth_1"),
+            None
+        ));
+        assert!(!credentials_complete(
+            "postgres",
+            false,
+            None,
+            Some("password")
+        ));
     }
 }

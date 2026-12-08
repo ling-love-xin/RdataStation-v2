@@ -8432,6 +8432,7 @@ dependencies = [
  "rds-cell",
  "rds-exec-channel",
  "rds-ids",
+ "rds-toolbar-layout",
  "serde",
  "serde_json",
  "unicode-width",
@@ -8467,6 +8468,7 @@ version = "0.2.18"
 dependencies = [
  "gpui-kit",
  "rds-editor-model",
+ "rds-toolbar-ui",
  "syntect",
  "two-face",
 ]
@@ -8710,6 +8712,8 @@ dependencies = [
  "rds-settings",
  "rds-shared",
  "rds-tag",
+ "rds-toolbar-layout",
+ "rds-toolbar-ui",
  "rds-workbench-shell",
  "regex",
  "rusqlite",
@@ -8802,6 +8806,18 @@ dependencies = [
  "rds-shared",
  "rusqlite",
  "uuid",
+]
+
+[[package]]
+name = "rds-toolbar-layout"
+version = "0.2.18"
+
+[[package]]
+name = "rds-toolbar-ui"
+version = "0.2.18"
+dependencies = [
+ "gpui-kit",
+ "rds-toolbar-layout",
 ]
 
 [[package]]

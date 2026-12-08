@@ -136,6 +136,11 @@ pub enum Slot {
     EditorDefaultEncoding,
     /// 【2026-11-08】脚本执行超时（毫秒，默认 60000；随 `ScriptRequest` 进执行线程）。
     EditorEnvTimeoutMs,
+    /// 【2026-12-08】全局默认工具栏布局（编码串；空串 = 没有默认）。
+    ///
+    /// 写入口是编辑器自定义面板的「设为默认」，不摆设置页（`SettingEntry::Module`）：
+    /// 排布局这件事只能在工具栏旁边做，设置页列一栏"布局编码串"没有可读性。
+    EditorToolbarDefault,
     AppearanceFontSize,
     AppearanceLocale,
     AppearanceTabBarMaxWidth,
@@ -190,6 +195,11 @@ pub enum Slot {
     StartupRestoreLastWorkspace,
     /// 草稿箱工具栏布局（复合值：按钮稳定标识 → { visible, side }；读写走 ⋯ 菜单）。
     ScratchpadToolbar,
+    /// 草稿箱工具栏布局（新口径：`rds-toolbar` 编码串，空串 = 未定制 → 出厂布局）。
+    ///
+    /// 与上面的 `ScratchpadToolbar` 并存是**降级安全**：旧键只读不写（老版本读得到），
+    /// 新键写了就忽略旧键。一个版本周期后可单独删旧键。
+    ScratchpadToolbarLayout,
     InsightMemoryLimitMb,
     InsightFullScanConfirm,
     InsightWorkSetLimit,
@@ -347,6 +357,7 @@ pub fn slot_for(key: &str) -> Option<Slot> {
         "editor.default_line_ending" => Slot::EditorDefaultLineEnding,
         "editor.default_encoding" => Slot::EditorDefaultEncoding,
         "editor.env_timeout_ms" => Slot::EditorEnvTimeoutMs,
+        "editor.toolbar_default" => Slot::EditorToolbarDefault,
         "appearance.font_size" => Slot::AppearanceFontSize,
         "appearance.locale" => Slot::AppearanceLocale,
         "appearance.tab_bar_max_width" => Slot::AppearanceTabBarMaxWidth,
@@ -382,6 +393,7 @@ pub fn slot_for(key: &str) -> Option<Slot> {
         "startup.default_left_panel" => Slot::StartupDefaultLeftPanel,
         "startup.restore_last_workspace" => Slot::StartupRestoreLastWorkspace,
         "scratchpad.toolbar" => Slot::ScratchpadToolbar,
+        "scratchpad.toolbar_layout" => Slot::ScratchpadToolbarLayout,
         "insight.memory_limit_mb" => Slot::InsightMemoryLimitMb,
         "insight.full_scan_confirm" => Slot::InsightFullScanConfirm,
         "insight.work_set_limit" => Slot::InsightWorkSetLimit,
@@ -485,6 +497,9 @@ pub fn slot_kind(slot: Slot) -> KindTag {
         Slot::EditorEnvTimeoutMs => KindTag::Number,
         Slot::EditorDefaultLineEnding | Slot::EditorDefaultEncoding => KindTag::Enum,
         Slot::EditorFoldOpenKeywords | Slot::EditorFoldCloseKeywords => KindTag::Text,
+        // 工具栏默认布局是编码串：类型上是文本，但值域由 `rds-editor-model::toolbar` 的解释器管，
+        // 设置页不列（`SettingEntry::Module`），只给面板一个可读可写的键（`decode` 失败即拒写）。
+        Slot::EditorToolbarDefault => KindTag::Text,
         Slot::AppearanceFontSize => KindTag::Number,
         Slot::AppearanceLocale => KindTag::Enum,
         Slot::AppearanceTabBarMaxWidth => KindTag::Number,
@@ -524,6 +539,8 @@ pub fn slot_kind(slot: Slot) -> KindTag {
         Slot::StartupRestoreLastWorkspace => KindTag::Bool,
         // 复合值（工具栏按钮布局）：没有页面写入路径，读写走草稿箱 ⋯ 菜单。
         Slot::ScratchpadToolbar => KindTag::Composite,
+        // 编码串（`rds-toolbar` 的 `Layout::encode`；空串 = 未定制，回出厂布局）。
+        Slot::ScratchpadToolbarLayout => KindTag::Text,
         Slot::InsightMemoryLimitMb
         | Slot::InsightWorkSetLimit
         | Slot::InsightStatementTimeoutMs

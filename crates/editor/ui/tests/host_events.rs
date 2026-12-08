@@ -240,13 +240,14 @@ fn a_toolbar_customize_change_reports_status_changed(cx: &mut TestAppContext) {
     });
     let (seen, _recorder, _sub) = cx.update(|window, cx| collect(&view, window, cx));
 
-    cx.update(|_window, cx| {
+    cx.update(|window, cx| {
         view.update(cx, |view, cx| {
             view.apply_toolbar_op(
                 ToolbarOp::SetVisible {
                     id: ToolbarItemId::ExecCurrent,
                     on: true,
                 },
+                window,
                 cx,
             );
         });
@@ -258,13 +259,14 @@ fn a_toolbar_customize_change_reports_status_changed(cx: &mut TestAppContext) {
     );
 
     // 隐藏「执行」主按钮：模型按 `fixed_visible` 拒绝，属于空操作
-    cx.update(|_window, cx| {
+    cx.update(|window, cx| {
         let changed = view.update(cx, |view, cx| {
             view.apply_toolbar_op(
                 ToolbarOp::SetVisible {
                     id: ToolbarItemId::ExecRun,
                     on: false,
                 },
+                window,
                 cx,
             )
         });

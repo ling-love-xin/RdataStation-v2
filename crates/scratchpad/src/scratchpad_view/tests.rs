@@ -10,7 +10,7 @@
 /// 窗口级交互（真点击、真轮询）不在这一层，见 `scratchpad-user-guide.md` §9 验收清单。
 use super::{
     ScratchpadEntry, ScratchpadEntryKind, ScratchpadSearchMode, ScratchpadSearchView,
-    ScratchpadSort, ScratchpadTemplate, ToolbarButtonCfg, ToolbarButtonKey, archive_targets,
+    ScratchpadSort, ScratchpadTemplate, ToolbarButtonKey, archive_targets,
     flatten_scratchpad, join_scratchpad_rel, scratchpad_apply_template_ext,
     scratchpad_entry_matches, scratchpad_paste_target_of, scratchpad_shows_dirty_dot,
     scratchpad_size_label, scratchpad_sort_entries, scratchpad_split_name,
@@ -18,6 +18,7 @@ use super::{
 };
 use crate::jobs::SearchPayload;
 use crate::scratchpad_view::scratchpad_jobs;
+use crate::scratchpad_view::scratchpad_toolbar;
 use crate::{DiffLineKind, scratchpad_view::scratchpad_diff_marker};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -831,8 +832,8 @@ fn toolbar_more_toggles_visibility_and_reset(cx: &mut TestAppContext) {
         "默认左侧 6 个入口应全部渲染（宽 > 0），实测 {default_w:?}"
     );
 
-    // 模拟 ⋯ 菜单点击切换：逐个隐藏左侧 6 个入口（与菜单 on_click 同一逻辑：
-    // `entry(key).or_insert(默认).visible = !visible`；点击切换本身由 PopupMenu on_click 派发）。
+    // 模拟面板上逐项关掉左侧 6 个入口（与面板行 `SetVisible{on:false}` 同一落点：
+    // 布局是唯一真相，`set_visible` 改的就是它；行上的开关由 `apply_toolbar_op` 转进来）。
     cx.update(|_w, cx| {
         panel.update(cx, |view, cx| {
             for key in [
@@ -843,16 +844,10 @@ fn toolbar_more_toggles_visibility_and_reset(cx: &mut TestAppContext) {
                 ToolbarButtonKey::Open,
                 ToolbarButtonKey::Reference,
             ] {
-                let mut v = view.scratchpad.borrow_mut();
-                let cfg = v
-                    .toolbar_cfg
-                    .entry(key)
-                    .or_insert_with(|| ToolbarButtonCfg {
-                        visible: true,
-                        side: key.default_side_text().to_string(),
-                        ..Default::default()
-                    });
-                cfg.visible = !cfg.visible;
+                view.scratchpad
+                    .borrow_mut()
+                    .toolbar
+                    .set_visible(key, false);
             }
             cx.notify();
         });
@@ -869,10 +864,10 @@ fn toolbar_more_toggles_visibility_and_reset(cx: &mut TestAppContext) {
         "隐藏左侧全部入口后左分组应为空（宽归 0），实测 {hidden_w:?}"
     );
 
-    // 重置为默认布局：清空配置 → 全部恢复显示。
+    // 重置为出厂布局（面板「重置」= `ToolbarOp::Reset`）：全部恢复显示 + 回默认分槽。
     cx.update(|_w, cx| {
         panel.update(cx, |view, cx| {
-            view.scratchpad.borrow_mut().toolbar_cfg.clear();
+            view.scratchpad.borrow_mut().toolbar = scratchpad_toolbar::factory_layout();
             cx.notify();
         });
     });
@@ -896,16 +891,14 @@ fn toolbar_more_toggles_visibility_and_reset(cx: &mut TestAppContext) {
         .width;
     cx.update(|_w, cx| {
         panel.update(cx, |view, cx| {
-            let mut v = view.scratchpad.borrow_mut();
-            let cfg = v
-                .toolbar_cfg
-                .entry(ToolbarButtonKey::Sort)
-                .or_insert_with(|| ToolbarButtonCfg {
-                    visible: true,
-                    side: ToolbarButtonKey::Sort.default_side_text().to_string(),
-                    ..Default::default()
-                });
-            cfg.side = "left".to_string();
+            let mut layout = view.scratchpad.borrow().toolbar.clone();
+            // 组是换区单位：搬「排序 / 刷新」所在的那一组回主区
+            let group = layout
+                .group_of_item(ToolbarButtonKey::Sort)
+                .map(|(group, _)| group)
+                .expect("排序项属于副区那一组");
+            assert!(layout.flip_side(toolbar_layout::NodeRef::Group(group)));
+            view.scratchpad.borrow_mut().toolbar = layout;
             cx.notify();
         });
     });
@@ -929,15 +922,16 @@ fn toolbar_more_toggles_visibility_and_reset(cx: &mut TestAppContext) {
         "排序离开右组后右分组应变窄（{right_default_w:?} → {moved_right_w:?}）"
     );
 
-    // 右侧排序/刷新与 ⋯ 本身恒显（不受左侧隐藏影响）。
-    let right_w = cx
-        .debug_bounds("sp-toolbar-right")
-        .expect("右分组必须渲染（⋯ 锚点）")
+    // 副区搬空后右槽宽度自然为 0（组是换区单位，整组搬走后那一槽没有按钮）；
+    // 但 ⋯ 入口挂在工具栏自己的右槽上，必须仍然渲染 —— 否则藏光/搬空后再也调不回来。
+    let more_w = cx
+        .debug_bounds("sp-more-trigger")
+        .expect("⋯ 入口必须渲染")
         .size
         .width;
     assert!(
-        right_w > Pixels::ZERO,
-        "右侧按钮应保持渲染，实测 {right_w:?}"
+        more_w > Pixels::ZERO,
+        "副区搬空后 ⋯ 入口仍须可点，实测 {more_w:?}"
     );
 }
 
@@ -1207,14 +1201,14 @@ fn toolbar_button_catalog_covers_open_file() {
         );
     }
     assert_eq!(
-        ToolbarButtonKey::Open.side(),
-        "左",
-        "打开文件属容器入口，默认与「导入」同侧"
+        ToolbarButtonKey::Open.default_side(),
+        toolbar_layout::Side::Primary,
+        "打开文件属容器入口，默认与「导入」同侧（左槽）"
     );
     assert_eq!(
-        ToolbarButtonKey::Open.default_side_text(),
-        "left",
-        "默认侧落盘值必须与 side() 一致"
+        ToolbarButtonKey::Sort.default_side(),
+        toolbar_layout::Side::Secondary,
+        "排序/刷新是右槽（出厂布局由 factory_layout 挪过去）"
     );
     // 顺序：导入之后、排序之前（排序/刷新是右侧组，插在中间会打乱左右分组语义）。
     let order: Vec<&str> = ToolbarButtonKey::ALL.iter().map(|k| k.as_str()).collect();
