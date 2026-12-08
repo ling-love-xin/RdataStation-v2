@@ -1901,7 +1901,48 @@ impl NavView {
                         let e_refresh = entity.clone();
                         let cid_refresh = conn_id.clone();
                         let name_refresh = conn_name.clone();
+                        // DBeaver「SQL 编辑器 ▸」子菜单（2026-12-08 用户指定的唯一菜单项）。
+                        // 对齐的是入口语义，不是 DBeaver 的四条命令：我方「打开 SQL 编辑器」
+                        // 与「新建 SQL 编辑器」是同一个动作（空查询 + 绑定连接），不能拆两项；
+                        // 「最近编辑的 SQL 脚本」没有按连接分组的脚本历史，落到全局执行历史
+                        // 面板（`RightPanel::History`）；「SQL 控制台」全仓无此概念，不造。
+                        let host_new_sql = host.clone();
+                        let cid_new_sql = conn_id.clone();
+                        let e_sql_history = entity.clone();
                         let mut menu = menu
+                            .submenu(tr("SQL 编辑器"), window, cx, move |m, _w, _c| {
+                                let host_new = host_new_sql.clone();
+                                let cid_new = cid_new_sql.clone();
+                                let e_hist = e_sql_history.clone();
+                                m.item(
+                                    PopupMenuItem::new(tr("新建 SQL 编辑器")).on_click(
+                                        move |_, _, app| {
+                                            // 与对象菜单 `OpenSql` 同一处理器：只入队打开查询，
+                                            // 开文档与聚焦由宿主 render 统一做。
+                                            host_new.open_query(
+                                                QueryRequest {
+                                                    conn_id: Some(cid_new.clone()),
+                                                    sql: String::new(),
+                                                    run: false,
+                                                },
+                                                app,
+                                            );
+                                        },
+                                    ),
+                                )
+                                .item(
+                                    PopupMenuItem::new(tr("最近编辑的 SQL 脚本")).on_click(
+                                        move |_, _, app| {
+                                            e_hist.update(app, |this, cx| {
+                                                this.host.open_right_panel(
+                                                    RightPanel::History,
+                                                    cx,
+                                                )
+                                            });
+                                        },
+                                    ),
+                                )
+                            })
                             .item(
                                 PopupMenuItem::new(if is_connected { "断开" } else { "连接" })
                                     .on_click(move |_, window, app| {
@@ -2142,23 +2183,10 @@ impl NavView {
                                     });
                                 }),
                         )
-                        // 通用模块入口（与连接状态无关）：SQL 编辑器 / 洞察。
+                        // 通用模块入口（与连接状态无关）：洞察。SQL 编辑器入口已上移到
+                        // 菜单首项的「SQL 编辑器 ▸」子菜单，不在此重复。
                         // Mock 只针对表 / 视图，见 `render_nav_node` 的对象菜单。
                         .separator()
-                        .item(PopupMenuItem::new(tr("在 SQL 编辑器中打开")).on_click({
-                            // `host` 是上层块里的局部（`self` 不能进 'static 闭包）
-                            let host = host.clone();
-                            let cid = conn_id.clone();
-                            move |_, _, app| {
-                                // B11：只入队「打开查询」请求，开文档在宿主 render 里做
-                                // （菜单回调拿不到 `Window`；绑定该连接 + 聚焦都由宿主完成）
-                                host.open_query(QueryRequest {
-                                    conn_id: Some(cid.clone()),
-                                    sql: String::new(),
-                                    run: false,
-                                }, app);
-                                                            }
-                        }))
                         .item(PopupMenuItem::new(tr("查看洞察")).on_click({
                             let e = entity.clone();
                             move |_, _, app| {
