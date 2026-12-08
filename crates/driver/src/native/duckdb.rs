@@ -4,7 +4,8 @@
 //! DuckDB 是嵌入式分析型数据库，专为 OLAP 场景优化。
 //!
 //! ## 关键约束
-//! - DuckDB 不支持 schema 层级 — list_schemas 返回空 vec
+//! - catalog = DuckDB **database**（一个 `.duckdb` 文件一个 catalog，`ATTACH` 进来的
+//!   库是同级 catalog）；schema 是真实层级（`CREATE SCHEMA`），见 `has_schema_level`
 //! - Statement 必须先执行 `query([])` 才能访问 column metadata
 //! - 多进程同时打开同一 .duckdb 文件可能导致锁冲突
 
@@ -999,8 +1000,29 @@ impl Database for DuckDbDatabase {
         Ok(())
     }
 
+    /// 目录（catalog）名单 = DuckDB **database** 名单。
+    ///
+    /// 口径与 DBeaver 的 DuckDB 模型一致（`DuckMetaModel.createCatalogImpl` →
+    /// `DuckDBGenericCatalog`）：一个 `.duckdb` 文件就是一个 database、树上一个 catalog；
+    /// 通过 `ATTACH` 挂进来的库是**同级** catalog，而不是这个库里的一个 schema。
+    ///
+    /// 此前写死 `vec!["main"]`：挂载多库后树上永远只有一个 `main`，其余库的对象要么
+    /// 完全看不到（`get_schemas` 又按 schema 名跨库串），要么混进 `main` 的名单里。
+    ///
+    /// `internal = true` 的 `system` / `temp` 是引擎自带库，不是用户数据库，不进名单
+    /// （真机探针 2.0.1：`duckdb_databases()` = database_name, database_oid, path,
+    /// comment, tags, internal, type, readonly, encrypted, cipher, options）。
     async fn list_catalogs(&self) -> Result<Vec<String>, CoreError> {
-        Ok(vec!["main".to_string()])
+        let result = self
+            .query(
+                "SELECT database_name FROM duckdb_databases() \
+                 WHERE NOT internal ORDER BY database_name",
+            )
+            .await?;
+        Ok(crate::utils::batch_to_string_rows(&result)
+            .into_iter()
+            .filter_map(|row| row.into_iter().next())
+            .collect())
     }
 
     async fn list_tables(
@@ -1046,12 +1068,22 @@ impl Database for DuckDbDatabase {
     /// `information_schema` 那套三层命名）。
     async fn list_sequences(
         &self,
-        _catalog: &str,
-        _schema: Option<&str>,
+        catalog: &str,
+        schema: Option<&str>,
     ) -> Result<Vec<crate::NodeInfo>, CoreError> {
-        let result = self
-            .query("SELECT sequence_name FROM duckdb_sequences() ORDER BY sequence_name")
-            .await?;
+        // 目录条件与 schema 条件都要有：`duckdb_sequences()` 是全引擎视图，attached 库的
+        // 序列会跟在主库序列后面一起返回（此前两者都没过滤）。
+        let mut params = vec![Value::Text(catalog.trim().to_string())];
+        let mut sql = format!(
+            "SELECT sequence_name FROM duckdb_sequences() WHERE {}",
+            duckdb_catalog_predicate("database_name")
+        );
+        if let Some(schema) = schema.filter(|s| !s.trim().is_empty()) {
+            sql.push_str(" AND schema_name = ?");
+            params.push(Value::Text(schema.to_string()));
+        }
+        sql.push_str(" ORDER BY sequence_name");
+        let result = self.query_with_params(&sql, params).await?;
         Ok(crate::utils::batch_to_string_rows(&result)
             .into_iter()
             .map(|row| {
@@ -1098,7 +1130,7 @@ impl Database for DuckDbDatabase {
 
     async fn list_indexes(
         &self,
-        _catalog: &str,
+        catalog: &str,
         schema: Option<&str>,
         table: &str,
     ) -> Result<Vec<IndexDetail>, CoreError> {
@@ -1117,21 +1149,23 @@ impl Database for DuckDbDatabase {
         //  schema_name, schema_oid, index_name, index_oid, table_name, table_oid, comment,
         //  tags, is_unique, is_primary, expressions, sql；本查询用到的四列及"没有 index_type /
         //  expression"的结论不变）
+        // `database_name` 条件必须有：attached 库里同名 schema.table 的索引会一起返回。
         let mut stmt = conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT index_name, is_unique, is_primary,
                         COALESCE(array_to_string(expressions, ','), '')
                    FROM duckdb_indexes()
-                  WHERE schema_name = ? AND table_name = ?
+                  WHERE {} AND schema_name = ? AND table_name = ?
                   ORDER BY index_name",
-            )
+                duckdb_catalog_predicate("database_name")
+            ))
             .map_err(|e| {
                 CoreError::database(DatabaseError::query("list_indexes", e.to_string()))
             })?;
 
         let schema = schema.filter(|s| !s.trim().is_empty()).unwrap_or("main");
         let rows = stmt
-            .query_map([schema, table], |row| {
+            .query_map([catalog.trim(), schema, table], |row| {
                 Ok((
                     row.get::<_, String>(0)?,         // index_name
                     row.get::<_, bool>(1)?,           // is_unique
@@ -1258,7 +1292,7 @@ impl Database for DuckDbDatabase {
     ///   属性面板「列」分区里已有「非空」一列，再来一行约束是重复噪音。
     async fn list_constraints(
         &self,
-        _catalog: &str,
+        catalog: &str,
         schema: Option<&str>,
         table: &str,
     ) -> Result<Vec<ConstraintDetail>, CoreError> {
@@ -1272,25 +1306,27 @@ impl Database for DuckDbDatabase {
         })?;
 
         let mut stmt = conn
-            .prepare(
+            .prepare(&format!(
                 // 列表列**必须在 SQL 里转成文本**：duckdb-rs 的 `row.get::<String>` 对
                 // `List` 类型的列会直接报 `Invalid column type List`（探针实测）。
                 // `array_to_string` 比 `CAST(... AS VARCHAR)` 更干净（不用再拆方括号）。
+                // `database_name` 条件：attached 库同名 schema.table 的约束不混进来。
                 "SELECT constraint_name, constraint_type,
                         COALESCE(array_to_string(constraint_column_names, ','), ''),
                         COALESCE(referenced_table, ''),
                         COALESCE(array_to_string(referenced_column_names, ','), '')
                    FROM duckdb_constraints()
-                  WHERE schema_name = ? AND table_name = ? AND constraint_type <> 'NOT NULL'
+                  WHERE {} AND schema_name = ? AND table_name = ? AND constraint_type <> 'NOT NULL'
                   ORDER BY constraint_index",
-            )
+                duckdb_catalog_predicate("database_name")
+            ))
             .map_err(|e| {
                 CoreError::database(DatabaseError::query("list_constraints", e.to_string()))
             })?;
 
         let schema = schema.filter(|s| !s.trim().is_empty()).unwrap_or("main");
         let rows = stmt
-            .query_map([schema, table], |row| {
+            .query_map([catalog.trim(), schema, table], |row| {
                 Ok((
                     row.get::<_, Option<String>>(0)?, // constraint_name
                     row.get::<_, String>(1)?,         // constraint_type
@@ -1337,16 +1373,27 @@ impl Database for DuckDbDatabase {
     /// （真机确认：表与视图都有，临时表也在 `duckdb_tables()` 里）。
     async fn get_table_ddl(
         &self,
-        _catalog: &str,
-        _schema: Option<&str>,
+        catalog: &str,
+        schema: Option<&str>,
         table: &str,
     ) -> Result<Option<String>, CoreError> {
+        // 三条件缺一不可：attached 库的同名视图 / 表会跟主库一起返回（`UNION ALL` 还会
+        // 让两份 DDL 都进结果集）。catalog 空串按当前库处理，与其它内省同一口径。
+        let schema = schema.filter(|s| !s.trim().is_empty()).unwrap_or("main");
         let result = self
             .query_with_params(
-                "SELECT sql FROM duckdb_tables() WHERE table_name = ?1 \
+                "SELECT sql FROM duckdb_tables() \
+                  WHERE database_name = COALESCE(NULLIF(?1, ''), current_database()) \
+                    AND schema_name = ?2 AND table_name = ?3 \
                  UNION ALL \
-                 SELECT sql FROM duckdb_views() WHERE view_name = ?1",
-                vec![Value::Text(table.to_string())],
+                 SELECT sql FROM duckdb_views() \
+                  WHERE database_name = COALESCE(NULLIF(?1, ''), current_database()) \
+                    AND schema_name = ?2 AND view_name = ?3",
+                vec![
+                    Value::Text(catalog.trim().to_string()),
+                    Value::Text(schema.to_string()),
+                    Value::Text(table.to_string()),
+                ],
             )
             .await?;
         Ok(result
@@ -1361,6 +1408,20 @@ impl Database for DuckDbDatabase {
             })
             .filter(|s| !s.trim().is_empty()))
     }
+}
+
+/// catalog 谓词：`{column} = COALESCE(NULLIF(?, ''), current_database())`。
+///
+/// 元数据层把"未指定 catalog"归一成空串传下来（`metadata_service` 的口径注释），
+/// 空串在这里落回当前库 —— 不必为了一次过滤多发一条 `SELECT current_database()`。
+/// 绑定参数时 catalog 必须排在**第一个**占位符位。
+///
+/// 真机口径（DuckDB 2.0.1 探针）：`duckdb_databases()` / `duckdb_tables()` /
+/// `duckdb_views()` / `duckdb_indexes()` / `duckdb_constraints()` / `duckdb_sequences()`
+/// 都有 `database_name` 列；`information_schema.schemata` 是 `catalog_name`，
+/// `information_schema.tables` / `.columns` 是 `table_catalog`。
+fn duckdb_catalog_predicate(column: &str) -> String {
+    format!("{column} = COALESCE(NULLIF(?, ''), current_database())")
 }
 
 /// DuckDB 事务句柄
@@ -1579,19 +1640,33 @@ impl crate::MetadataBrowser for DuckDbDatabase {
     }
 
     async fn get_catalogs(&self) -> Result<Vec<crate::NodeInfo>, CoreError> {
-        Ok(vec![crate::NodeInfo::new(
-            "main",
-            crate::SchemaObjectKind::Catalog,
-        )])
+        Ok(self
+            .list_catalogs()
+            .await?
+            .into_iter()
+            .map(|name| crate::NodeInfo::new(name, crate::SchemaObjectKind::Catalog))
+            .collect())
     }
 
-    async fn get_schemas(&self, _catalog: &str) -> Result<Vec<crate::NodeInfo>, CoreError> {
-        // `information_schema.schemata` 里每个 attached database 各给一行 `main`
-        // （探针实测同一库出现三次 main），所以用 DISTINCT 去重。系统 schema
-        // （information_schema / pg_catalog）的真值原样返回，是否显示由导航层的
-        // 「显示系统对象」开关决定 —— 驱动不替它做过滤。
+    async fn get_schemas(&self, catalog: &str) -> Result<Vec<crate::NodeInfo>, CoreError> {
+        // `catalog_name` 必须过滤：每个 attached database 都有自己的 `main`
+        // （真机探针 2.0.1：attach 后 schemata 里 att1.main 与主库 main 各一行）。
+        // 旧实现没有 catalog 条件、只能靠 `DISTINCT` 把同名 `main` 压成一行——代价是
+        // 别人库里的 schema（as1 / s1）全混进同一个节点，等于串库。
+        // 系统 schema 在 2.0.1 里挂在 `system` **库**下而不是用户库下（探针实测：
+        // `system.information_schema` / `system.main` / `system.pg_catalog`），
+        // 按 catalog 过滤后本就列不出来 —— 也就是说 DuckDB 的「显示系统对象」开关
+        // 在 schema 层没有可显示对象。真要看系统表得单独查 `system` 库，
+        // 而不是把这里的 catalog 条件放宽（那会重新串库）。
         let result = self
-            .query("SELECT DISTINCT schema_name FROM information_schema.schemata ORDER BY schema_name")
+            .query_with_params(
+                &format!(
+                    "SELECT schema_name FROM information_schema.schemata \
+                     WHERE {} ORDER BY schema_name",
+                    duckdb_catalog_predicate("catalog_name")
+                ),
+                vec![Value::Text(catalog.trim().to_string())],
+            )
             .await?;
         Ok(crate::utils::batch_to_string_rows(&result)
             .into_iter()
@@ -1603,14 +1678,20 @@ impl crate::MetadataBrowser for DuckDbDatabase {
 
     async fn get_tables(
         &self,
-        _catalog: &str,
+        catalog: &str,
         schema: &str,
     ) -> Result<Vec<crate::NodeInfo>, CoreError> {
         let result = self
             .query_with_params(
-                "SELECT table_name, table_type FROM information_schema.tables \
-                 WHERE table_schema = ? ORDER BY table_name",
-                vec![Value::Text(schema.to_string())],
+                &format!(
+                    "SELECT table_name, table_type FROM information_schema.tables \
+                     WHERE {} AND table_schema = ? ORDER BY table_name",
+                    duckdb_catalog_predicate("table_catalog")
+                ),
+                vec![
+                    Value::Text(catalog.trim().to_string()),
+                    Value::Text(schema.to_string()),
+                ],
             )
             .await?;
         let nodes: Vec<crate::NodeInfo> = match &result.payload {
@@ -1644,15 +1725,18 @@ impl crate::MetadataBrowser for DuckDbDatabase {
 
     async fn get_table_detail(
         &self,
-        _catalog: &str,
+        catalog: &str,
         schema: &str,
         table: &str,
     ) -> Result<crate::NodeDetail, CoreError> {
-        // 列序契约见 `utils::PG_TABLE_DETAIL_SQL` 的文档；schema 与表名都走参数绑定。
+        // 列序契约见 `utils::PG_TABLE_DETAIL_SQL` 的文档；catalog / schema / 表名都走参数绑定。
+        // catalog 这一条不能省：attached 库里有同名 schema.table 时，不带 catalog 会把
+        // 别人库的列拼进来（真机探针：`t1` 在主库与 att1 的 s1 下各有一份）。
         let result = self
             .query_with_params(
                 crate::utils::DUCK_TABLE_DETAIL_SQL,
                 vec![
+                    Value::Text(catalog.trim().to_string()),
                     Value::Text(schema.to_string()),
                     Value::Text(table.to_string()),
                 ],
@@ -1744,10 +1828,11 @@ mod tests {
         db.query("CREATE TABLE t(a INT, b TEXT)").await?;
         db.query("CREATE INDEX i_a ON t(a)").await?;
 
-        let explicit = db.list_columns("main", Some("main"), "t").await?;
-        let blank = db.list_columns("main", Some(""), "t").await?;
-        let missing = db.list_columns("main", None, "t").await?;
-        assert_eq!(explicit.len(), 2, "对照：显式 main 应有两列");
+        // catalog 两档都要通：显式真名（文件主干 `blank`）与空串（→ current_database()）。
+        let explicit = db.list_columns("blank", Some("main"), "t").await?;
+        let blank = db.list_columns("", Some(""), "t").await?;
+        let missing = db.list_columns("", None, "t").await?;
+        assert_eq!(explicit.len(), 2, "对照：显式 catalog + main 应有两列");
         assert_eq!(
             blank.len(),
             2,
@@ -1757,10 +1842,10 @@ mod tests {
         assert_eq!(missing.len(), 2, "None 也走同一兜底");
 
         let idx_explicit =
-            <DuckDbDatabase as crate::MetadataBrowser>::get_indexes(&db, "main", "main", "t")
+            <DuckDbDatabase as crate::MetadataBrowser>::get_indexes(&db, "blank", "main", "t")
                 .await?;
         let idx_blank =
-            <DuckDbDatabase as crate::MetadataBrowser>::get_indexes(&db, "main", "", "t").await?;
+            <DuckDbDatabase as crate::MetadataBrowser>::get_indexes(&db, "", "", "t").await?;
         assert_eq!(
             idx_blank.len(),
             idx_explicit.len(),
@@ -1787,7 +1872,7 @@ mod tests {
         db.query("CREATE TABLE t(a INT, b TEXT)").await?;
         db.query("CREATE VIEW v AS SELECT a FROM t").await?;
 
-        let objs = <DuckDbDatabase as crate::Database>::introspect_schema_objects(&db, "main", "")
+        let objs = <DuckDbDatabase as crate::Database>::introspect_schema_objects(&db, "", "")
             .await?;
         let names: Vec<&str> = objs.tables.iter().map(|n| n.name.as_str()).collect();
         assert!(
@@ -1799,7 +1884,7 @@ mod tests {
             "视图也在 list_tables 结果里，实际 {names:?}"
         );
 
-        let control = db.list_tables("main", Some("main")).await?;
+        let control = db.list_tables("", Some("main")).await?;
         assert_eq!(
             objs.tables.len(),
             control.len(),
@@ -1831,7 +1916,7 @@ mod tests {
         db.query("CREATE TABLE main.t(x BIGINT)").await?;
 
         let schemas =
-            <DuckDbDatabase as crate::MetadataBrowser>::get_schemas(&db, "main").await?;
+            <DuckDbDatabase as crate::MetadataBrowser>::get_schemas(&db, "").await?;
         let names: Vec<&str> = schemas.iter().map(|n| n.name.as_str()).collect();
         assert!(names.contains(&"main"), "main 必须在：{names:?}");
         assert!(names.contains(&"s1"), "用户 schema 必须在：{names:?}");
@@ -1840,18 +1925,30 @@ mod tests {
             1,
             "main 不能重复（schemata 每个 attached db 各给一行）：{names:?}"
         );
+        assert!(
+            !names.contains(&"information_schema") && !names.contains(&"pg_catalog"),
+            "系统 schema 挂在 system 库下，不应混进用户库：{names:?}"
+        );
 
-        let s1_tables = db.list_tables("main", Some("s1")).await?;
+        let catalogs = <DuckDbDatabase as crate::MetadataBrowser>::get_catalogs(&db).await?;
+        let cat_names: Vec<&str> = catalogs.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(
+            cat_names,
+            vec!["schema"],
+            "catalog 名单 = 数据库名（文件主干），且 internal 的 system / temp 不出现"
+        );
+
+        let s1_tables = db.list_tables("", Some("s1")).await?;
         assert_eq!(s1_tables.len(), 1, "{s1_tables:?}");
         assert_eq!(s1_tables[0].name, "t");
 
-        let main_tables = db.list_tables("main", None).await?;
+        let main_tables = db.list_tables("", None).await?;
         assert!(
             main_tables.iter().any(|n| n.name == "t"),
             "main schema 里的同名表也必须在：{main_tables:?}"
         );
 
-        let cols = db.list_columns("main", Some("s1"), "t").await?;
+        let cols = db.list_columns("", Some("s1"), "t").await?;
         assert_eq!(
             cols.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
             vec!["a", "b"],
@@ -1862,14 +1959,128 @@ mod tests {
             "主键列要标出来：{cols:?}"
         );
 
-        let idx = db.list_indexes("main", Some("s1"), "t").await?;
+        let idx = db.list_indexes("", Some("s1"), "t").await?;
         assert_eq!(idx.len(), 1, "{idx:?}");
         assert_eq!(idx[0].name, "i_s1_t");
 
-        let cons = db.list_constraints("main", Some("s1"), "t").await?;
+        let cons = db.list_constraints("", Some("s1"), "t").await?;
         assert!(
             cons.iter().any(|c| c.constraint_type == "PRIMARY KEY"),
             "约束必须按 schema 取：{cons:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    /// ATTACH 进来的库是**同级 catalog**，不是主库里的一个 schema —— 对齐 DBeaver 的
+    /// DuckDB 模型（`DuckMetaModel.createCatalogImpl` → `DuckDBGenericCatalog`：一个
+    /// `.duckdb` 文件就是一个 database / catalog）。
+    ///
+    /// 这条用例钉的是「旧实现必串库」的三个点：`list_catalogs` 写死 `main`（attached 库
+    /// 根本不出现在树上）、`get_schemas` 无 catalog 条件（只能靠 DISTINCT 压同名 `main`，
+    /// 别人的 `as1` 会混进来）、`get_tables` 只有 `table_schema` 条件（同名
+    /// `s1.t` 两库各一份，取到哪份看引擎顺序）。
+    #[tokio::test]
+    async fn attached_databases_are_sibling_catalogs() -> Result<(), CoreError> {
+        let id = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "rds_duckdb_attach_{}_{id}",
+            std::process::id()
+        ));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).ok();
+        let main_path = dir.join("primary_db.duckdb");
+        let att_path = dir.join("attached_db.duckdb");
+        let db = DuckDbDatabase::new(&format!("duckdb://{}", main_path.display()))?;
+
+        // 两库放同名 schema + 同名表，列数不同：串库时列详情会立刻对不上。
+        db.query("DROP SCHEMA IF EXISTS s1 CASCADE").await?;
+        db.query("CREATE SCHEMA s1").await?;
+        db.query("CREATE TABLE s1.t(a INT, b INT, PRIMARY KEY(a))")
+            .await?;
+        db.query("CREATE INDEX i_main ON s1.t(b)").await?;
+        db.query(&format!(
+            "ATTACH '{}' AS att1",
+            att_path.display().to_string().replace('\\', "/")
+        ))
+        .await?;
+        db.query("DROP SCHEMA IF EXISTS att1.as1 CASCADE").await?;
+        db.query("CREATE SCHEMA att1.as1").await?;
+        db.query("CREATE TABLE att1.as1.t(x BIGINT)").await?;
+
+        // 1) catalog 层：主库 + attached 库各一个，internal 的 system / temp 不出现。
+        let catalogs = <DuckDbDatabase as crate::MetadataBrowser>::get_catalogs(&db).await?;
+        let mut cat_names: Vec<&str> = catalogs.iter().map(|n| n.name.as_str()).collect();
+        cat_names.sort_unstable();
+        assert_eq!(
+            cat_names,
+            vec!["att1", "primary_db"],
+            "catalog 名单必须是数据库名，且不含 internal 库"
+        );
+
+        // 2) schema 层按 catalog 隔离：att1 的 as1 不能出现在主库节点下。
+        let main_schemas =
+            <DuckDbDatabase as crate::MetadataBrowser>::get_schemas(&db, "primary_db").await?;
+        let main_names: Vec<&str> = main_schemas.iter().map(|n| n.name.as_str()).collect();
+        assert!(main_names.contains(&"s1"), "主库要有 s1：{main_names:?}");
+        assert!(
+            !main_names.contains(&"as1"),
+            "attached 库的 schema 不能混进主库：{main_names:?}"
+        );
+        let att_schemas =
+            <DuckDbDatabase as crate::MetadataBrowser>::get_schemas(&db, "att1").await?;
+        let att_names: Vec<&str> = att_schemas.iter().map(|n| n.name.as_str()).collect();
+        assert!(att_names.contains(&"as1"), "att1 要有 as1：{att_names:?}");
+
+        // 3) 表 / 列 / 索引 / 约束 / DDL 全部按 catalog 命中，不串到同名 s1.t。
+        let main_tables = db.list_tables("primary_db", Some("s1")).await?;
+        assert_eq!(main_tables.len(), 1, "{main_tables:?}");
+        let main_cols = db.list_columns("primary_db", Some("s1"), "t").await?;
+        assert_eq!(
+            main_cols.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            vec!["a", "b"],
+            "主库 s1.t 是两列"
+        );
+        let att_cols = db.list_columns("att1", Some("as1"), "t").await?;
+        assert_eq!(
+            att_cols.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            vec!["x"],
+            "att1 的同名表只有一列（串库时会读成主库那份）"
+        );
+        assert_eq!(
+            db.list_indexes("primary_db", Some("s1"), "t").await?.len(),
+            1,
+            "主库索引只算自己那份"
+        );
+        assert!(
+            db.list_indexes("att1", Some("as1"), "t").await?.is_empty(),
+            "att1 没有二级索引，不能把主库的算进来"
+        );
+        assert!(
+            db.list_constraints("primary_db", Some("s1"), "t")
+                .await?
+                .iter()
+                .any(|c| c.constraint_type == "PRIMARY KEY"),
+            "主库主键要在"
+        );
+
+        let main_ddl = db
+            .get_table_ddl("primary_db", Some("s1"), "t")
+            .await?
+            .expect("主库表的 DDL 必须取到");
+        let att_ddl = db
+            .get_table_ddl("att1", Some("as1"), "t")
+            .await?
+            .expect("att1 表的 DDL 必须取到");
+        // DuckDB 的 `CREATE TABLE` 不给列名加引号，按类型片段核对。
+        assert!(
+            main_ddl.contains("b INTEGER") && !main_ddl.contains("x BIGINT"),
+            "DDL 不能串库：{main_ddl}"
+        );
+        assert!(
+            att_ddl.contains("x BIGINT") && !att_ddl.contains("b INTEGER"),
+            "DDL 不能串库：{att_ddl}"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1889,7 +2100,7 @@ mod tests {
         // 临时库文件按序号命名，重跑会命中上一次的库文件；先清掉残留对象。
         db.query("DROP SEQUENCE IF EXISTS seq_a").await?;
         db.query("CREATE SEQUENCE seq_a START 1").await?;
-        let sequences = db.list_sequences("main", None).await?;
+        let sequences = db.list_sequences("", None).await?;
         assert_eq!(sequences.len(), 1, "空库里只有这一条用户序列：{sequences:?}");
         let found = sequences.iter().find(|n| n.name == "seq_a");
         assert!(found.is_some(), "序列必须被内省出来：{sequences:?}");

@@ -434,6 +434,16 @@ pub fn row_estimate_sql(driver: &str, schema: &str) -> Option<String> {
     crate::nav::dialect_of(driver).row_estimate_sql(schema)
 }
 
+/// 带 catalog 上下文的行估计 SQL（导航后台任务走这条）。
+///
+/// 「一个连接承载多个 catalog」的族（DuckDB 的 `ATTACH`）必须按 catalog 过滤：只给
+/// schema 时，attached 库里同名 `schema.table` 的行数会并进主库那份名单。其余族
+/// （PG 的 catalog 就是连接 database、MySQL 的 catalog 与 schema 同值）忽略 catalog，
+/// 结果与 [`row_estimate_sql`] 逐字相同。
+pub fn row_estimate_sql_in(driver: &str, catalog: &str, schema: &str) -> Option<String> {
+    crate::nav::dialect_of(driver).row_estimate_sql_in(catalog, schema)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1077,6 +1087,32 @@ mod tests {
         assert!(sql.contains("'it''s'"), "{sql}");
         let pg = super::row_estimate_sql("postgresql", "a'b").unwrap();
         assert!(pg.contains("'a''b'"), "{pg}");
+    }
+
+    /// catalog 版行估计（导航后台任务用）：DuckDB 按库名过滤，空串落回当前库；
+    /// PG / MySQL 忽略 catalog，输出与 `row_estimate_sql` 逐字相同（不因多一个参数变形）。
+    #[test]
+    fn row_estimate_sql_in_by_catalog() {
+        let att = super::row_estimate_sql_in("duckdb", "att1", "main").unwrap();
+        assert!(att.contains("database_name = 'att1'"), "{att}");
+        assert!(!att.contains("current_database()"), "{att}");
+
+        let cur = super::row_estimate_sql_in("duckdb", "", "main").unwrap();
+        assert!(cur.contains("database_name = current_database()"), "{cur}");
+        let spaced = super::row_estimate_sql_in("duckdb", "  ", "main").unwrap();
+        assert_eq!(cur, spaced, "纯空白 catalog 与空串同口径");
+
+        let esc = super::row_estimate_sql_in("duckdb", "a'b", "main").unwrap();
+        assert!(esc.contains("'a''b'"), "库名必须转义：{esc}");
+
+        for d in ["postgresql", "postgres", "mysql"] {
+            assert_eq!(
+                super::row_estimate_sql_in(d, "whatever", "public"),
+                super::row_estimate_sql(d, "public"),
+                "{d} 的 catalog 应被忽略"
+            );
+        }
+        assert!(super::row_estimate_sql_in("sqlite", "main", "main").is_none());
     }
 
     // ── drop_object_sql / truncate_table_sql（B6 破坏性 DDL 薄包装）──────────────

@@ -182,33 +182,43 @@ pub const MY_TABLE_DETAIL_SQL: &str = "\
 ///   `Invalid column type List`）。
 ///
 /// 复合外键用 `len(...) = 1` 挡掉（同 PG / MySQL 口径）。
+///
+/// **参数序（2026-12-08 起三参）**：`?1` = catalog（空串 = 当前库）、`?2` = schema、
+/// `?3` = 表名。catalog 条件用 `COALESCE(NULLIF(?, ''), current_database())`：元数据层
+/// 把"未指定 catalog"归一成空串传下来，这里让空串落回当前库，不必再发一次查询问库名。
+/// 没有它时，attached 库里同名的 `schema.table` 会把列 / 主键 / 外键拼到同一份结果里。
 pub const DUCK_TABLE_DETAIL_SQL: &str = "\
             SELECT c.column_name, c.data_type, c.is_nullable, CAST(c.ordinal_position AS VARCHAR) AS ordinal_position, \
                    CASE WHEN EXISTS (SELECT 1 FROM duckdb_constraints() k \
-                                      WHERE k.schema_name = c.table_schema AND k.table_name = c.table_name \
+                                      WHERE k.database_name = c.table_catalog \
+                                        AND k.schema_name = c.table_schema AND k.table_name = c.table_name \
                                         AND k.constraint_type = 'PRIMARY KEY' \
                                         AND list_contains(k.constraint_column_names, c.column_name)) \
                         THEN 'PRI' ELSE '' END AS column_key, \
                    c.column_default, COALESCE(c.column_comment, '') AS column_comment, \
                    COALESCE((SELECT k.referenced_table FROM duckdb_constraints() k \
-                              WHERE k.schema_name = c.table_schema AND k.table_name = c.table_name \
+                              WHERE k.database_name = c.table_catalog \
+                                AND k.schema_name = c.table_schema AND k.table_name = c.table_name \
                                 AND k.constraint_type = 'FOREIGN KEY' \
                                 AND list_contains(k.constraint_column_names, c.column_name) \
                                 AND len(k.constraint_column_names) = 1 LIMIT 1), '') AS ref_table, \
                    COALESCE((SELECT array_to_string(k.referenced_column_names, ',') \
                                FROM duckdb_constraints() k \
-                              WHERE k.schema_name = c.table_schema AND k.table_name = c.table_name \
+                              WHERE k.database_name = c.table_catalog \
+                                AND k.schema_name = c.table_schema AND k.table_name = c.table_name \
                                 AND k.constraint_type = 'FOREIGN KEY' \
                                 AND list_contains(k.constraint_column_names, c.column_name) \
                                 AND len(k.constraint_column_names) = 1 LIMIT 1), '') AS ref_column, \
                    CASE WHEN EXISTS (SELECT 1 FROM duckdb_constraints() k \
-                                      WHERE k.schema_name = c.table_schema AND k.table_name = c.table_name \
+                                      WHERE k.database_name = c.table_catalog \
+                                        AND k.schema_name = c.table_schema AND k.table_name = c.table_name \
                                         AND k.constraint_type = 'FOREIGN KEY' \
                                         AND list_contains(k.constraint_column_names, c.column_name)) \
                         THEN '1' ELSE '' END AS is_fk, \
                    '' AS is_identity, '' AS identity_generation, '' AS collation \
               FROM information_schema.columns c \
-             WHERE c.table_schema = ? AND c.table_name = ? \
+             WHERE c.table_catalog = COALESCE(NULLIF(?, ''), current_database()) \
+               AND c.table_schema = ? AND c.table_name = ? \
              ORDER BY c.ordinal_position";
 
 /// MySQL：列出某表的约束（两个 MySQL 驱动共用，勿抄第二份）。

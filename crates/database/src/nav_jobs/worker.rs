@@ -974,7 +974,9 @@ pub(super) fn run_job(rt: &tokio::runtime::Runtime, job: Job) {
             // 行估计 / 大小两个查询独立：方言各自 None 兜底，互不牵连；两者都不支持才
             // 直接空结果收尾（入队侧已判一次，这里是兜底——不发真 COUNT / 大小查询）。
             let dialect = crate::nav::dialect_of(&driver);
-            let est_sql = dialect.row_estimate_sql(&schema);
+            // catalog 一起传：DuckDB 一个连接挂多个库时，只按 schema 过滤会把 attached
+            // 库的同名 schema.table 行数并进这份名单（见 `row_estimate_sql_in`）。
+            let est_sql = crate::sql_gen::row_estimate_sql_in(&driver, &catalog, &schema);
             let size_sql = dialect.table_size_sql(&schema);
             if est_sql.is_none() && size_sql.is_none() {
                 lock(&shared().row_estimates).push(RowEstimateResult {

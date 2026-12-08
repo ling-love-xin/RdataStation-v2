@@ -75,19 +75,37 @@ impl DialectSpi for DuckdbDialect {
     }
 
     /// 目录级行估计：`duckdb_tables().estimated_size` 就是行数估计（memory / parquet
-    /// 上通常精确，压缩列存上是估计）。`database_name` 必须限定到 `current_database()`：
+    /// 上通常精确，压缩列存上是估计）。`database_name` 必须限定到当前库：
     /// attached 库的同名 `schema.table` 否则会混进同一份名单。
     fn row_estimate_sql(&self, schema: &str) -> Option<String> {
-        let esc = schema.replace('\'', "''");
-        Some(format!(
-            "SELECT table_name, estimated_size FROM duckdb_tables() \
-             WHERE schema_name = '{esc}' AND database_name = current_database()"
+        Some(Self::row_estimate_sql_for(schema, None))
+    }
+
+    /// catalog 版行估计：catalog = DuckDB database 名（树上一个 catalog = 一个库）。
+    /// 空 catalog（元数据层"未指定"）落回 `current_database()`，与驱动内省同一口径。
+    fn row_estimate_sql_in(&self, catalog: &str, schema: &str) -> Option<String> {
+        let catalog = catalog.trim();
+        Some(Self::row_estimate_sql_for(
+            schema,
+            (!catalog.is_empty()).then_some(catalog),
         ))
     }
     // 表数据段体积：None（DuckDB 目录没有字节统计，不编一个假数）。
 }
 
 impl DuckdbDialect {
+    /// 行估计 SQL 本体：`catalog = None` → 当前库，否则用引号转义后的库名。
+    fn row_estimate_sql_for(schema: &str, catalog: Option<&str>) -> String {
+        let esc = schema.replace('\'', "''");
+        let db = match catalog {
+            Some(c) => format!("'{}'", c.replace('\'', "''")),
+            None => "current_database()".to_string(),
+        };
+        format!(
+            "SELECT table_name, estimated_size FROM duckdb_tables() \
+             WHERE schema_name = '{esc}' AND database_name = {db}"
+        )
+    }
     /// 对象引用：`main`（或未给 schema）用裸名，其它 schema 带前缀。
     ///
     /// `RENAME TO` 之后的名字仍用裸名——DuckDB 只接受不带 schema 的新名。

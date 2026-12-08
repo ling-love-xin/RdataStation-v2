@@ -106,6 +106,16 @@ pub trait DialectSpi: Send + Sync {
         None
     }
 
+    /// 带 catalog 上下文的目录级行估计 SQL。
+    ///
+    /// 默认实现忽略 `catalog`：catalog 就是连接作用域的族（PostgreSQL 一个连接只连一个
+    /// database）与 catalog/schema 同值的族（MySQL）都不需要它。**一个连接承载多个 catalog**
+    /// 的族（DuckDB：`ATTACH` 进来的库与主库共用一个连接）必须覆盖它，否则 attached 库里
+    /// 同名的 `schema.table` 行数会并进主库那份名单。
+    fn row_estimate_sql_in(&self, _catalog: &str, schema: &str) -> Option<String> {
+        self.row_estimate_sql(schema)
+    }
+
     /// 目录级表数据段大小 SQL；`None` = 本族不查大小（徽标安静消失，不报错）。
     ///
     /// 返回两列：表名 + 数据段字节数（可为 `NULL`，由任务层解析为 `None`）；schema 转义
