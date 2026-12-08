@@ -190,6 +190,11 @@ impl Render for WorkbenchView {
         if let Some(request) = self.shared.take_query_request() {
             self.open_query_document(request, window, cx);
         }
+        // N-5：连接行右键「打开 SQL 控制台」——给该连接开一份用完即弃的空白 SQL。
+        // 同样只入队不直接开：菜单回调拿不到 `Window`，消费点必须在这里。
+        if let Some(conn_id) = self.shared.take_console_request() {
+            self.open_console_document(&conn_id, window, cx);
+        }
 
         let area = self.area.clone().expect("workspace initialized");
         // edition 2024：`.then(|| ...)` 闭包会同时独占 `cx`/`self`，改为显式 if（也更符合

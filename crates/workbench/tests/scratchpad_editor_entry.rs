@@ -106,6 +106,7 @@ impl EditorGateway for RecordingGateway {
             title: "未命名".to_string(),
             preset,
             untitled: true,
+            transient: false,
             connection: None,
             path: None,
             dirty: false,
@@ -126,6 +127,16 @@ impl EditorGateway for RecordingGateway {
         _cx: &mut App,
     ) -> Result<DocKey, String> {
         Err("记录型网关不实现 open_query".to_string())
+    }
+
+    fn open_console(
+        &self,
+        _preset: DocPreset,
+        _conn: Option<&str>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Result<DocKey, String> {
+        Err("记录型网关不实现 open_console".to_string())
     }
 
     fn open_file(
@@ -162,6 +173,7 @@ impl EditorGateway for RecordingGateway {
             title,
             preset: DocPreset::Sql,
             untitled: false,
+            transient: false,
             connection: None,
             path: Some(display),
             dirty: false,

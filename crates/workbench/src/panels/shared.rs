@@ -417,6 +417,13 @@ pub struct Shared {
     /// B11：请求在中央编辑器里打开一条查询（导航「在 SQL 编辑器中打开 / 查看数据 / 生成 SQL」
     /// 与拖拽都入这里，宿主 render 消费）。字段同样私有，走 `request_query` / `take_query_request`。
     query_request: Rc<RefCell<Option<QueryRequest>>>,
+    /// 「打开 SQL 控制台」请求（连接行右键菜单发起，宿主 render 消费）。
+    ///
+    /// 为什么不复用 `query_request`：查询请求带 SQL 文本、语义是"在编辑器里打开这一段"，
+    /// 而控制台是"给这条连接开一个用完即弃的空白文档"——两者落点不同（后者要 `open_console`
+    /// 记旁表），混一条通道就得在消费点猜意图。同口径：字段私有，走
+    /// `request_console` / `take_console_request`。
+    console_request: Rc<RefCell<Option<String>>>,
     /// M1 项目管理 UI 状态（选择器 / 菜单 / 对话框 / 设置 / 项目锁）。
     pub project_ui: Rc<RefCell<project::ui::ProjectUiState>>,
     /// M7：Mock 面板实体句柄（弱引用；用于导航右键定向导入源库结构）。
@@ -569,6 +576,7 @@ impl Shared {
             open_file_request: Rc::new(RefCell::new(None)),
             reveal_request: Rc::new(RefCell::new(None)),
             query_request: Rc::new(RefCell::new(None)),
+            console_request: Rc::new(RefCell::new(None)),
             project_ui: Rc::new(RefCell::new(Default::default())),
             editor_bridge: Rc::new(RefCell::new(None)),
             editor_gateway: crate::editor_seam::slot(),
@@ -749,6 +757,19 @@ impl Shared {
     /// 取出（并清空）「打开查询」请求：宿主 render 每帧调用一次。
     pub fn take_query_request(&self) -> Option<QueryRequest> {
         self.query_request.borrow_mut().take()
+    }
+
+    /// 请求给一条连接开「SQL 控制台」（连接行右键菜单发起）。
+    ///
+    /// 与 [`Self::request_query`] 同一口径：生产端拿不到 `Window`，只入队，由宿主 render 消费。
+    pub fn request_console(&self, conn_id: &str, cx: &mut App) {
+        *self.console_request.borrow_mut() = Some(conn_id.to_string());
+        self.notify_host(cx);
+    }
+
+    /// 取出（并清空）「打开控制台」请求：宿主 render 每帧调用一次。
+    pub fn take_console_request(&self) -> Option<String> {
+        self.console_request.borrow_mut().take()
     }
 
     /// 消费导航拖拽兜底（表 / 视图 → 中央编辑器）：与导航「查看数据 / 生成 SQL」同口径，

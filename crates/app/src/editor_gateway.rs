@@ -14,7 +14,7 @@
 //     保存成功后翻回 false 要走 `mark_saved`，该路径（保存链）尚未接到新栈。
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -224,6 +224,12 @@ pub struct AppEditorGateway {
     /// 与 `WorkbenchMeta::with_root` 同一口径——快照而不是每次现读，切项目由上层重装
     /// 网关。`RefCell` 是因为网关以 `Rc<Self>` 共享，装配点在构造之后才注入。
     project_id: RefCell<String>,
+    /// 控制台档的文档（`open_console` 开出，`save_as` 成功后退役）。
+    ///
+    /// 为什么用旁表而不是改编辑器文档模型：编辑器不认"控制台"这个概念，它的文档
+    /// 只有"有没有路径"；而控制台真正特殊的是**寿命**（关即丢 / 不进会话 / 不收成草稿），
+    /// 那是宿主与工作台的事。旁表随 `close_inner` 一起清，不会漏键。
+    transient: Rc<RefCell<HashSet<DocumentId>>>,
 }
 
 /// 结果区 I/O 的两支插座（由工作台经端口注入，能力本身只在工作台那层）
@@ -324,6 +330,7 @@ impl AppEditorGateway {
             result_io,
             channel_switch,
             project_id: RefCell::new(String::new()),
+            transient: Rc::new(RefCell::new(HashSet::new())),
         })
     }
 
@@ -589,6 +596,8 @@ impl AppEditorGateway {
         self.lang_subs.borrow_mut().remove(&id);
         // 模式订阅同一条寿命线
         self.mode_subs.borrow_mut().remove(&id);
+        // 控制台旁表同步清键：文档没了还留着 id，复用同一个 id 时会凭空变成控制台
+        self.transient.borrow_mut().remove(&id);
         Ok(())
     }
 
@@ -2118,6 +2127,8 @@ impl EditorGateway for AppEditorGateway {
                 preset: face_preset(adapter.spec(doc.id())),
                 // 没有路径 = 新建查询 / 新建笔记：项目切换的草稿拦截只认这一类
                 untitled: doc.path().is_none(),
+                // 控制台档由旁表回答（开文档时记入、另存为成功后退役、关闭时清键）
+                transient: self.transient.borrow().contains(doc.id()),
                 // 另存为要拿"当前路径"定默认目录 / 文件名（未命名给 `None`）
                 path: doc.path().map(|path| path.display().to_string()),
                 connection: adapter
@@ -2152,6 +2163,26 @@ impl EditorGateway for AppEditorGateway {
             request = request.with_connection(Some(ConnRef::new(conn)));
         }
         self.open(request, window, cx)
+    }
+
+    /// 控制台：与 `open_untitled` 同一份请求，只多记一个旁表键。
+    ///
+    /// 「打开」的复用规则仍生效（空未命名文档会被复用）：复用时同样升格为控制台——
+    /// 那份文档本来就是空的，用户感知不到差别，反而省一个空 tab。
+    fn open_console(
+        &self,
+        preset: DocPreset,
+        conn: Option<&str>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<DocKey, String> {
+        let mut request = OpenRequest::untitled(open_preset(preset));
+        if let Some(conn) = conn {
+            request = request.with_connection(Some(ConnRef::new(conn)));
+        }
+        let key = self.open(request, window, cx)?;
+        self.transient.borrow_mut().insert(id_of(&key));
+        Ok(key)
     }
 
     fn active(&self) -> Option<DocKey> {
@@ -2307,6 +2338,8 @@ impl EditorGateway for AppEditorGateway {
         // 换扩展名 = 换了"按什么语言读"：适配器规格已按新路径重判，视图档案必须跟着换，
         // 否则状态栏与着色停在旧语言（`save_as` 历来只改规格、不通知视图一侧）
         self.sync_view_language(&id_of(key), cx);
+        // 有了落点就退役控制台身份：这份文档从此按普通文档活（可保存、随会话恢复）
+        self.transient.borrow_mut().remove(&id_of(key));
         // `documents()` 每帧现取，标题 / 规格下一帧自然就是新值，不需要额外通知
         Ok(())
     }

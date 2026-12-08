@@ -172,6 +172,15 @@ pub struct DocumentFace {
     /// 为什么要在面上带一位：项目切换的「未保存草稿拦截」只认未命名文档（有路径的是
     /// 真实文件，不该被碰）；工作台不读编辑器文档字段，只能由这一位区分。
     pub untitled: bool,
+    /// 控制台档（`open_console` 开出、`另存为` 之后退役）：**不可保存**的临时文档。
+    ///
+    /// 语义四条，全部由工作台按这一位分支（接缝不替它判）：
+    /// ① 关闭即丢弃——不问三态确认；② `Ctrl+S` 只能走另存为（与未命名同一条路）；
+    /// ③ 不进会话库（下次启动不恢复）；④ 项目切换不收进项目根，也不列进草稿清单。
+    ///
+    /// 为什么是文档面上的位而不是新预设：控制台的文本形态与「新建查询」完全一样，
+    /// 差别只在保存与关闭两处的寿命，写成预设会把它复制成第二套编辑器。
+    pub transient: bool,
     /// 绑定连接（状态栏 / 「打开」复用判据）；`None` = 跟随当前活动连接
     pub connection: Option<String>,
     /// 落点绝对路径（未命名文档为 `None`）。
@@ -245,6 +254,20 @@ pub trait EditorGateway {
     /// `conn` = 要绑定的连接 id（新建查询会带上当前选中的连接；其它形态忽略）。
     /// 失败原因必须是可直接展示的中文。
     fn open_untitled(
+        &self,
+        preset: DocPreset,
+        conn: Option<&str>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<DocKey, String>;
+
+    /// 新建一份**控制台**：与 [`Self::open_untitled`] 同一个文本形态，但寿命不同——
+    /// 没有落点、`Ctrl+S` 只能另存为、关闭即丢弃（不问「保存 / 不保存 / 取消」）、
+    /// 不进会话库、项目切换不收成草稿。面里以 [`DocumentFace::transient`] 标识。
+    ///
+    /// 为什么不复用 `open_untitled` 加参数：那一口的三个调用方（新建查询 / 新建笔记 /
+    /// 新建文件）都要长期保存，默认必须是「可保存」；控制台是唯一例外，单开一口更不容易误用。
+    fn open_console(
         &self,
         preset: DocPreset,
         conn: Option<&str>,
@@ -766,6 +789,21 @@ mod tests {
             Ok(DocKey::new("doc-1"))
         }
 
+        fn open_console(
+            &self,
+            preset: DocPreset,
+            conn: Option<&str>,
+            _window: &mut Window,
+            _cx: &mut App,
+        ) -> Result<DocKey, String> {
+            self.log(&format!(
+                "open_console:{}:{}",
+                preset.key(),
+                conn.unwrap_or("<none>")
+            ));
+            Ok(DocKey::new("console-1"))
+        }
+
         fn open_file(
             &self,
             path: &Path,
@@ -905,6 +943,7 @@ mod tests {
             title: format!("{key}.sql"),
             preset: DocPreset::Sql,
             untitled: false,
+            transient: false,
             connection: None,
             path: None,
             dirty: false,

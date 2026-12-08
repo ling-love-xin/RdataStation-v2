@@ -112,14 +112,17 @@ SQL 编辑器 ▸            新建空白查询 / 打开最近编辑的脚本 / 
 | 刀 | 内容 | 状态 / 验收 |
 | --- | --- | --- |
 | N-1 | 连接行菜单：拆「连接 / 断开重连 / 断开连接」 | **本批不做**（用户裁剪） |
-| N-2 | 连接行菜单：`SQL 编辑器 ▸` 子菜单 | **已完成**：`rows.rs:1904-1945`，菜单首项即子菜单，落 2 条真实动作——「新建 SQL 编辑器」（`open_query` 空查询 + 绑定连接）与「最近编辑的 SQL 脚本」（`RightPanel::History`）；末尾原「在 SQL 编辑器中打开」单项同步删除（同一处理器，避免重复入口）；i18n 三键已进 `zh.json` / `en.json`。DBeaver 的「打开 SQL 控制台」在我们这里**没有对应概念**，不造 |
+| N-2 | 连接行菜单：`SQL 编辑器 ▸` 子菜单 | **已完成**：`rows.rs:1904-1945`，菜单首项即子菜单，落 2 条真实动作——「新建 SQL 编辑器」（`open_query` 空查询 + 绑定连接）与「最近编辑的 SQL 脚本」（`RightPanel::History`）；末尾原「在 SQL 编辑器中打开」单项同步删除（同一处理器，避免重复入口）；i18n 三键已进 `zh.json` / `en.json`。DBeaver 的「打开 SQL 控制台」由 N-5 补齐（第三项） |
 | N-3 | 「新建连接」「编辑连接…」F4 + 默认项强调 | **本批不做** |
 | N-4 | 连接菜单迁进 L4 注册表 | **本批不做**（菜单仍在 `rows.rs` 手写 builder） |
 | D-1 | 驱动 catalog 维度修正（B1） | **已完成**：`cargo check -p rds-driver -p rds-database` 通过；`cargo test -p rds-driver --lib duckdb` 19/19 通过（含新增 attach 用例） |
 | D-2 | 导航 catalog 层（B2） | **取消**：取证证明 catalog 层本就通用，改动已全部落在驱动内省 |
 | D-3 | ATTACH 放行 + 附加数据库配置（B3） | **本批不做** |
+| N-5 | 连接行菜单：`SQL 编辑器 ▸ → 打开 SQL 控制台` | **已完成**（2026-12-08）：`DocumentFace` 新增 `transient` 位 + `EditorGateway::open_console`（app 侧用旁表 `transient: HashSet<DocumentId>` 记档，`save_as` 成功即退役、`close_inner` 清键）。语义四条全落：① `Ctrl+S` 只能另存为（控制台本来就无落点 → `SaveError::NoPath` → `save_active` / `save_then_close` 走 `offer_save_as`）；② 关闭即丢弃（`close_editor_document` 在事务闸门之后对 `transient` 直接 `discard_document`，不弹三态）；③ 不进会话库（`save_sessions` 的 `worth_saving()` 本就拒 `path.is_none()`，无需改）；④ 项目切换不收成草稿（`project_host::drafts_from` 过滤 `transient`；`close_untitled_editor_documents` 反向豁免，不把用户敲着的控制台 SQL 顺手抹掉）。隧道口 `NavHost::open_console` → `Shared::request_console/take_console_request` → 宿主 `render` → `open_console_document` |
 
-> N-2 的能力现实：我方「新建 SQL 编辑器」与「打开 SQL 编辑器」是同一个动作（`QueryRequest{sql:"",run:false}`），不能像 DBeaver 拆成两条；「最近编辑的 SQL 脚本」没有按连接分组的脚本历史，只有全局**执行历史**（`HistoryPort`，过滤维度无连接），所以落到「打开历史面板」。「SQL 控制台」全仓无概念，不新增。
+> N-2 的能力现实：我方「新建 SQL 编辑器」与「打开 SQL 编辑器」是同一个动作（`QueryRequest{sql:"",run:false}`），不能像 DBeaver 拆成两条；「最近编辑的 SQL 脚本」没有按连接分组的脚本历史，只有全局**执行历史**（`HistoryPort`，过滤维度无连接），所以落到「打开历史面板」。「SQL 控制台」在 N-5 之前全仓无概念，现已按「用完即弃的临时文档」补齐（见 §3 N-5）。
+
+**D6｜控制台语义**（用户 2026-12-08 定义）：打开一份**不可以保存**的文件（`Ctrl+S` 只能另存为），关闭文件即删除。据此取舍三点：① 不新增编辑器预设，用文档面上的 `transient` 位表达"寿命"而不是"形态"；② 关闭不问三态（问了也等于给缓存弹保存框），但**事务闸门照过**——连接上未提交事务是引擎事实；③ 项目切换不关它（避免抹掉用户正敲的 SQL），同时不把它收进项目根草稿。
 
 ---
 
@@ -131,7 +134,9 @@ SQL 编辑器 ▸            新建空白查询 / 打开最近编辑的脚本 / 
 
 **D3｜DuckDB 多库**：用户 2026-12-08 拍板「对齐 DBeaver 的 catalog 映射逻辑」→ 执行 D-1；D-2 经取证取消（导航层无需改）；D-3 不做。
 
-**仍然开放（不在本批）**：`system` / `temp` 两个 internal catalog 是否要在树里显示——DBeaver 侧取决于外部 JDBC 驱动 `getCatalogs()` 的实现，本地 `dbeaver-ref` 无法验证；我们当前 `WHERE NOT internal` 一律隐藏。若要放开，需要真机跑一次 DBeaver 确认，再决定是否加「显示系统对象」的消费点。
+**D4｜单库 catalog 命名**：用户 2026-12-08 接受「一个 `.duckdb` 文件在树上就是一个 catalog 节点，名字取文件主干（如 `probe_main`）」的多一层观感，**不做**单库折叠 / 改名。
+
+**D5｜`system` / `temp` 是否显示**（2026-12-08 修正上一版的"仍然开放"表述）：开关本来就存在——连接属性页「显示系统对象」→ `advanced_options.navigator.show_system_objects`，消费点 `navigator_service` 的 `nav_keep_object`（`load_catalogs` `:417` / `load_schemas` `:475`）。但对 DuckDB 的 `system` / `temp` 这开关**当前无效**，两个原因叠加：`nav_is_system_catalog`（`:88-93`）的名单里没有这两个名字；驱动 `list_catalogs` 已 `WHERE NOT internal` 提前滤掉，导航层根本收不到这两行。要让开关真正管到它们，需驱动返回含 internal 的全量 + 导航层按 **DuckDB 族**补系统名单（不能全局加 `system` / `temp`，会误伤 PG / MySQL 的同名用户库）。默认观感与 DBeaver 一致，故本批不动。
 
 **待查项（动手前必须先确认，不能猜）**：`PopupMenuItem` 是否支持菜单项强调/加粗样式（决定 N-3 的"默认项加粗"怎么做）；`reconnect_connection` 现签名与调用约束（`engine` 侧已有，但导航侧是否已有调用点）。
 

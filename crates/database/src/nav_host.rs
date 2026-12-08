@@ -363,6 +363,13 @@ pub trait NavHost: 'static {
     /// 把一份查询送到中央编辑区（「在 SQL 编辑器中打开」/「查看数据」/「生成 SQL」）。
     fn open_query(&self, request: QueryRequest, cx: &mut App);
 
+    /// 给一条连接开「SQL 控制台」（对齐 DBeaver：用完即弃的空白查询）。
+    ///
+    /// 与 [`NavHost::open_query`] 分开一口：语义是"开一份**不可保存**的临时文档"
+    /// （`Ctrl+S` 只能另存为、关闭即丢弃），不是往现有文档里塞一段 SQL。
+    /// 实现方只入队，真正的开文档在宿主 render。
+    fn open_console(&self, conn_id: &str, cx: &mut App);
+
     /// 打开「编辑数据源连接」对话框。
     fn edit_connection(&self, conn_id: &str, window: &mut Window, cx: &mut App);
 

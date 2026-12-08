@@ -745,6 +745,56 @@ fn an_untitled_query_carries_the_connection_it_was_created_for(cx: &mut TestAppC
     );
 }
 
+/// 控制台档（N-5）：「打开 SQL 控制台」开的文档面自报 `transient`，`Ctrl+S` 只能另存为
+/// （`NoPath`），一旦另存为给了落点就退役成普通文档。
+#[gpui_kit::test]
+fn a_console_is_transient_until_save_as_gives_it_a_path(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/keep.sql", "select 1")]));
+    let (gateway, cx) = boot_with_file(cx, exec, Arc::clone(&file));
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_console(DocPreset::Sql, Some("c1"), window, cx)
+            .expect("开控制台")
+    });
+
+    let face = gateway
+        .documents()
+        .into_iter()
+        .find(|face| face.key == key)
+        .expect("控制台必须出现在清单里");
+    assert!(face.transient, "控制台必须自报 transient（否则关它会弹保存框）");
+    assert!(face.untitled, "控制台没有落点");
+    assert_eq!(
+        face.connection.as_deref(),
+        Some("c1"),
+        "控制台要绑定发起它的连接"
+    );
+
+    // 没有落点：接缝这一口必须给 NoPath（调用方据此走另存为），不能真去写盘
+    let error = cx
+        .update(|_, cx| gateway.save(&key, cx))
+        .expect_err("控制台不能直接保存");
+    assert!(
+        !error.is_write_failure(),
+        "没有落点不是写盘失败：{}",
+        error.to_string()
+    );
+
+    // 另存为给了落点 → 退役：从这一刻起它是普通文档（可保存、随会话恢复）
+    let target = PathBuf::from(r"D:\proj\keep.sql");
+    cx.update(|_, cx| gateway.save_as(&key, &target, cx))
+        .expect("另存为应成功");
+    let face = gateway
+        .documents()
+        .into_iter()
+        .find(|face| face.key == key)
+        .expect("另存为不换文档");
+    assert!(!face.transient, "有了落点就不再是控制台");
+    assert!(!face.untitled, "有了落点就不是未命名");
+}
+
 #[gpui_kit::test]
 fn the_same_empty_query_is_reused_so_the_key_does_not_move(cx: &mut TestAppContext) {
     let exec = Arc::new(FakeExec::default());

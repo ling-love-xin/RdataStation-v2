@@ -1905,15 +1905,20 @@ impl NavView {
                         // 对齐的是入口语义，不是 DBeaver 的四条命令：我方「打开 SQL 编辑器」
                         // 与「新建 SQL 编辑器」是同一个动作（空查询 + 绑定连接），不能拆两项；
                         // 「最近编辑的 SQL 脚本」没有按连接分组的脚本历史，落到全局执行历史
-                        // 面板（`RightPanel::History`）；「SQL 控制台」全仓无此概念，不造。
+                        // 面板（`RightPanel::History`）；「打开 SQL 控制台」= 用完即弃的空白
+                        // 查询（不可保存、关闭即删，见 `NavHost::open_console`）。
                         let host_new_sql = host.clone();
                         let cid_new_sql = conn_id.clone();
                         let e_sql_history = entity.clone();
+                        let host_console = host.clone();
+                        let cid_console = conn_id.clone();
                         let mut menu = menu
                             .submenu(tr("SQL 编辑器"), window, cx, move |m, _w, _c| {
                                 let host_new = host_new_sql.clone();
                                 let cid_new = cid_new_sql.clone();
                                 let e_hist = e_sql_history.clone();
+                                let host_con = host_console.clone();
+                                let cid_con = cid_console.clone();
                                 m.item(
                                     PopupMenuItem::new(tr("新建 SQL 编辑器")).on_click(
                                         move |_, _, app| {
@@ -1939,6 +1944,14 @@ impl NavView {
                                                     cx,
                                                 )
                                             });
+                                        },
+                                    ),
+                                )
+                                .item(
+                                    PopupMenuItem::new(tr("打开 SQL 控制台")).on_click(
+                                        move |_, _, app| {
+                                            // 只入队：开文档要窗口，消费点在宿主 render。
+                                            host_con.open_console(&cid_con, app);
                                         },
                                     ),
                                 )

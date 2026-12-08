@@ -83,6 +83,7 @@ mod tests {
             title: format!("{key}.sql"),
             preset: DocPreset::Sql,
             untitled: path.is_none(),
+            transient: false,
             connection: connection.map(str::to_string),
             path: path.map(str::to_string),
             dirty: false,

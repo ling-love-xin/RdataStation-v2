@@ -392,6 +392,8 @@ impl WorkbenchView {
     /// 关闭所有**未命名**文档（M1 项目切换的「未保存草稿」拦截用：内容已另存或用户选择丢弃）
     ///
     /// 只关未命名的：有路径的文档是真实文件，项目切换不该把它们关掉。
+    /// 控制台档**不在此列**：它的内容只属于这一次会话，但项目切换不该顺手把用户敲着的
+    /// SQL 抹掉——它不落草稿、不进项目根（见 `project_host::drafts_from`），留着无害。
     /// 走到这里时脏状态已被上游处理过（已保存 / 用户选了丢弃），所以用 `discard` 直接收，
     /// 不再问一遍——项目切换不该弹两次确认。
     pub fn close_untitled_editor_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -401,7 +403,7 @@ impl WorkbenchView {
         let untitled: Vec<crate::editor_seam::DocKey> = gateway
             .documents()
             .into_iter()
-            .filter(|face| face.untitled)
+            .filter(|face| face.untitled && !face.transient)
             .map(|face| face.key)
             .collect();
         for key in untitled {
@@ -509,7 +511,7 @@ impl WorkbenchView {
         let blank = gateway
             .documents()
             .into_iter()
-            .find(|face| face.untitled)
+            .find(|face| face.untitled && !face.transient)
             .map(|face| face.key);
 
         // 顺序由实现方按库的倒序取反给出（最早编辑的先开），工作台只按序挂 tab
@@ -536,7 +538,7 @@ impl WorkbenchView {
             && gateway
                 .documents()
                 .into_iter()
-                .any(|face| face.key == blank && face.untitled)
+                .any(|face| face.key == blank && face.untitled && !face.transient)
         {
             if let Err(reason) = gateway.discard(&blank, window, cx) {
                 tracing::warn!("收掉启动空标签失败：{reason}");
@@ -610,6 +612,13 @@ impl WorkbenchView {
         {
             let weak = cx.entity().downgrade();
             open_tx_confirm(face.title.clone(), key, conn, weak, window, cx);
+            return;
+        }
+        // 控制台档（`open_console`）：寿命就是这一次打开——关了内容就没有，问"要不要保存"
+        // 等于给一个注定要丢的缓存弹保存框。直接摘，但事务闸门仍要过（连接上的未提交
+        // 事务是引擎里的事实，跟 tab 死活无关）。
+        if face.transient {
+            self.discard_document(&key, window, cx);
             return;
         }
         // 干净：直接摘；脏：三态确认（取消什么都不做——小改动常来自误触关闭）
@@ -999,6 +1008,35 @@ impl WorkbenchView {
             Err(reason) => self
                 .shared
                 .say_error(format!("新建文档失败：{reason}"), cx),
+        }
+    }
+
+    /// 「打开 SQL 控制台」（导航连接行右键）：给这条连接开一份**用完即弃**的空白 SQL。
+    ///
+    /// 与新建查询的差别只在寿命（接缝的 `open_console` → `DocumentFace::transient`）：
+    /// 不可保存（`Ctrl+S` 只能另存为）、关闭即丢弃（不问三态）、不进会话库、
+    /// 项目切换不收成草稿。对齐 DBeaver 的「打开 SQL 控制台」语义。
+    pub fn open_console_document(
+        &mut self,
+        conn_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(gateway) = self.shared.editor_gateway() else {
+            self.shared
+                .say_error("编辑器未装配（接缝插座为空）".to_string(), cx);
+            return;
+        };
+        match gateway.open_console(
+            crate::editor_seam::DocPreset::Sql,
+            Some(conn_id),
+            window,
+            cx,
+        ) {
+            Ok(key) => self.show_document(key, window, cx),
+            Err(reason) => self
+                .shared
+                .say_error(format!("打开 SQL 控制台失败：{reason}"), cx),
         }
     }
 

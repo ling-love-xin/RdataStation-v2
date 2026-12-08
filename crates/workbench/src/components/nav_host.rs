@@ -453,6 +453,11 @@ impl NavHost for WorkbenchNavHost {
         self.shared.notify_host(cx);
     }
 
+    /// N-5：只入队（`Shared::request_console` 自带通知），开文档在宿主 render。
+    fn open_console(&self, conn_id: &str, cx: &mut App) {
+        self.shared.request_console(conn_id, cx);
+    }
+
     fn edit_connection(&self, conn_id: &str, window: &mut Window, cx: &mut App) {
         self.shared.edit_connection(conn_id.to_string(), window, cx);
     }

@@ -59,7 +59,8 @@ impl EditorBridge {
 /// 草稿清单的取值规则（独立成函数：`EditorBridge` 要 `WeakEntity` 宿主，测不了它本身）
 ///
 /// 规则：只认接缝。未命名（`DocumentFace::untitled`）+ 文本非空 = 要看管的草稿；
-/// 网关未装 / 接缝无文档 → 空清单（不退回旧服务）。
+/// 控制台档（`transient`）**不算草稿**：它的内容只活到关闭那一刻，收进项目根的草稿
+/// 等于把一个"关掉就该没"的东西偷偷存下来；网关未装 / 接缝无文档 → 空清单（不退回旧服务）。
 fn drafts_from(
     gateway: Option<Rc<dyn EditorGateway>>,
     cx: &App,
@@ -71,7 +72,7 @@ fn drafts_from(
     let active = gateway.active().map(|key| key.as_str().to_string());
     let drafts = faces
         .into_iter()
-        .filter(|face| face.untitled)
+        .filter(|face| face.untitled && !face.transient)
         .filter_map(|face| {
             let content = gateway.content(&face.key, cx)?;
             (!content.trim().is_empty()).then(|| (face.key.as_str().to_string(), content))
@@ -562,6 +563,16 @@ mod tests {
             Err("用例不新建".to_string())
         }
 
+        fn open_console(
+            &self,
+            _preset: crate::editor_seam::DocPreset,
+            _conn: Option<&str>,
+            _window: &mut Window,
+            _cx: &mut App,
+        ) -> Result<DocKey, String> {
+            Err("用例不开控制台".to_string())
+        }
+
         fn open_query(
             &self,
             _sql: &str,
@@ -668,6 +679,7 @@ mod tests {
             title: key.to_string(),
             preset: crate::editor_seam::DocPreset::Sql,
             untitled,
+            transient: false,
             connection: None,
             path: None,
             dirty: true,
@@ -735,6 +747,29 @@ mod tests {
             let (drafts, active) = drafts_from(Some(Rc::new(seam)), cx);
             assert!(drafts.is_empty());
             assert!(active.is_none());
+        });
+    }
+
+    /// 控制台档（`transient`）即使有内容也不算草稿：它关掉就该没了，收进项目根等于偷偷存下来
+    #[gpui_kit::test]
+    fn console_documents_are_never_drafts(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let mut console = face("console-1", true);
+            console.transient = true;
+            let seam = SeamGateway {
+                faces: vec![console, face("doc-1", true)],
+                contents: vec![
+                    ("console-1".to_string(), "select 42;".to_string()),
+                    ("doc-1".to_string(), "select 1;".to_string()),
+                ],
+                active: Some("console-1".to_string()),
+            };
+            let (drafts, active) = drafts_from(Some(Rc::new(seam)), cx);
+            assert_eq!(drafts.len(), 1, "控制台不进草稿清单");
+            assert_eq!(drafts[0].0, "doc-1");
+            // 活动指针仍原样回传：调用方据此知道"用户在看哪份"，但控制台不会被挑来保存
+            assert_eq!(active.as_deref(), Some("console-1"));
+            assert_eq!(pick_draft(&drafts, active.as_deref()), "select 1;");
         });
     }
 }
