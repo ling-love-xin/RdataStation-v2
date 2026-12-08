@@ -118,6 +118,14 @@ pub struct ConnectionDraft {
     /// 刀 13 起进快照：理由同上——草稿保存走 `draft_to_save_input`，缺字段就是静默丢失。
     /// 存的是**原样多行文本**（只 trim 首尾），行内换行必须保留。
     pub session_pre_query: String,
+    /// 会话初始化：Bootstrap SQL（落 `advanced_options.session.bootstrap_sql`；空 = 不执行）。
+    ///
+    /// 刀 14 起进快照：草稿保存走 `draft_to_save_input`，缺字段就是"暂存一趟后建连脚本静默丢失"。
+    /// 与 `session_pre_query` 分开存：两者生命周期不同（建连后一次 / 每条语句前），
+    /// 存成一个字段就没法表达"只配了其中一个"。
+    pub session_bootstrap: String,
+    /// 会话初始化：Bootstrap SQL 失败时是否放过（落 `advanced_options.session.bootstrap_ignore_errors`）。
+    pub session_bootstrap_ignore_errors: bool,
     /// 错误和超时：建连超时毫秒（落 `advanced_options.timeouts.connect_ms`；空 = 继承全局）。
     ///
     /// 刀 8 起进快照：草稿保存走 `draft_to_save_input`（不读表单控件），缺这个字段
@@ -252,6 +260,8 @@ impl<H: 'static> ConnectionDialogState<H> {
             session_schema: self.session_schema.read(cx).value().to_string(),
             session_keepalive: self.session_keepalive.read(cx).value().to_string(),
             session_pre_query: self.session_pre_query.read(cx).value().to_string(),
+            session_bootstrap: self.session_bootstrap.read(cx).value().to_string(),
+            session_bootstrap_ignore_errors: self.session_bootstrap_ignore_errors.get(),
             error_connect_ms: self.error_connect_ms.read(cx).value().to_string(),
             save_credentials: self.save_credentials.get(),
             show_system_objects: self.show_system_objects.get(),
@@ -360,6 +370,8 @@ impl<H: 'static> ConnectionDialogState<H> {
             && d.session_schema.as_str() == &*self.session_schema.read(cx).value()
             && d.session_keepalive.as_str() == &*self.session_keepalive.read(cx).value()
             && d.session_pre_query.as_str() == &*self.session_pre_query.read(cx).value()
+            && d.session_bootstrap.as_str() == &*self.session_bootstrap.read(cx).value()
+            && d.session_bootstrap_ignore_errors == self.session_bootstrap_ignore_errors.get()
             && d.error_connect_ms.as_str() == &*self.error_connect_ms.read(cx).value()
             && d.active_tab == self.active_tab.get()
             && d.props.as_slice() == self.props.borrow().as_slice()
@@ -442,6 +454,10 @@ impl<H: 'static> ConnectionDialogState<H> {
             .update(cx, |s, cx| s.set_value(d.session_keepalive.clone(), window, cx));
         self.session_pre_query
             .update(cx, |s, cx| s.set_value(d.session_pre_query.clone(), window, cx));
+        self.session_bootstrap
+            .update(cx, |s, cx| s.set_value(d.session_bootstrap.clone(), window, cx));
+        self.session_bootstrap_ignore_errors
+            .set(d.session_bootstrap_ignore_errors);
         self.error_connect_ms
             .update(cx, |s, cx| s.set_value(d.error_connect_ms.clone(), window, cx));
         // 驱动：优先按驱动 id 定位（稳定），回退显示短名；同时把左侧类型恢复到条目值。

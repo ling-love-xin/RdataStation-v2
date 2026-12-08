@@ -1,6 +1,7 @@
 //! SQL 执行基础设施服务层（自 v1 `core/services` 迁移）
 //!
 //! - `sql_service`：SQL 统一执行入口（连接管理 + 缓存 + 历史记录）
+//! - `session_init`：建连后一次的会话初始化（Bootstrap SQL；刀 14）
 //! - `duckdb_service`：DuckDB 专用服务（临时表 / 行转 Arrow / 列洞察数据）
 //! - `execution_service`：执行编排（串行/并发执行）
 //! - `explain_service`：解释查询 / 执行计划（DuckDB 结构化计划、三层、剖析）
@@ -19,5 +20,6 @@ pub mod explain_service;
 pub mod fetch_exec;
 pub mod policy_guard;
 pub mod result_types;
+pub mod session_init;
 pub mod sql_service;
 pub mod vault_service;

@@ -543,8 +543,31 @@ impl ConnectionService {
             return Err(e);
         }
 
+        // 【刀 14】Bootstrap SQL：每次建连成功后执行一次（重连路径在
+        // `ConnectionManager::apply_session_init` 用同一套函数再补一次）。
+        //
+        // 失败策略与 DBeaver 一致：未勾「忽略 SQL 错误」时**建连失败**——否则用户会拿到
+        // 一条"连上了但会话没初始化"的连接，之后的查询在错误的会话参数下静默跑偏。
+        // 这条连接还没被任何人拿走，作废的代价只是重填一次对话框。
+        if let Err(reason) =
+            engine::services::session_init::apply_bootstrap(&db, advanced_options.as_deref()).await
+        {
+            tracing::warn!(
+                conn = %conn_id,
+                reason = %reason,
+                "Bootstrap SQL 失败，本次建连作废"
+            );
+            let _ = self.manager.close_connection(&conn_id).await;
+            self.release_tunnels(&conn_id, "Bootstrap SQL 失败").await;
+            return Err(CoreError::common(shared::error::CommonError::General(
+                reason,
+            )));
+        }
+
         // 【刀 6】会话初始化：把连接记录里设的 `advanced_options.session.default_schema`
         // 落到这条会话上（PG `SET search_path` / MySQL·DuckDB `USE`）。
+        // 排在 Bootstrap 之后：默认 schema 是页面上显式选的那一项，不该被用户
+        // Bootstrap 里的 `SET search_path` 盖掉。
         // 会话级状态在物理连接重建时就丢了，所以重连路径在
         // `ConnectionManager::reconnect_connection` 用**同一个纯函数**再补一次。
         // 失败只告警不阻断：schema 设错或已被删掉不该让整条连接不可用（DBeaver 同策略），

@@ -1853,5 +1853,9 @@
   "查询前 SQL": "SQL before query",
   "每条查询下发前在同一连接上执行一次（显式事务内不执行）；留空 = 不注入": "Runs once on the same connection before every query (not inside explicit transactions); empty = nothing is injected",
   "执行失败 = 本次查询失败并报明原因；设了本项后该连接不读也不写结果缓存": "A failure fails the query and is reported; with this set, the connection reads and writes no result cache",
-  "以上两项没有消费点，暂不发布；接上后在此逐个解锁（不做假开关）": "These two have no consumer yet and are not exposed; each unlocks here once wired up (no fake switches)"
+  "以上两项没有消费点，暂不发布；接上后在此逐个解锁（不做假开关）": "These two have no consumer yet and are not exposed; each unlocks here once wired up (no fake switches)",
+  "每次建连成功后执行一次（首连与每次重连各一次），多句用分号分隔；连接池型驱动（SQLite / MySQL）上只作用于建连时那条物理连接，要每条语句都生效请用「查询前 SQL」": "Runs once after each successful connect (first connect and every reconnect); separate statements with semicolons. On pooled drivers (SQLite / MySQL) it only reaches the physical connection used at connect time — use \"Pre-query SQL\" when it must apply to every statement",
+  "忽略 SQL 错误（单条失败只记告警，继续建连）": "Ignore SQL errors (a failing statement only logs a warning; connecting continues)",
+  "不勾时任何一条失败都会让建连失败并报出是第几条；白名单违规不受此开关影响": "When unchecked, any failure aborts connecting and reports which statement failed; whitelist violations are never affected by this switch",
+  "只允许会话设置类语句（SET / USE / RESET / ALTER SESSION / PRAGMA）；SET GLOBAL、SET PERSIST 与其他语句会被拒绝": "Only session-setting statements are allowed (SET / USE / RESET / ALTER SESSION / PRAGMA); SET GLOBAL, SET PERSIST and other statements are rejected"
 }

@@ -483,6 +483,9 @@ impl<H: 'static> ConnectionDialogState<H> {
         let session_keepalive = self.session_keepalive.clone();
         // 会话初始化页的查询前 SQL（多行；collect / draft 写回要读）。
         let session_pre_query = self.session_pre_query.clone();
+        // 会话初始化页的 Bootstrap SQL 与它的「忽略 SQL 错误」开关（刀 14）。
+        let session_bootstrap = self.session_bootstrap.clone();
+        let session_bootstrap_ignore_errors = self.session_bootstrap_ignore_errors.clone();
         // 错误和超时页：建连超时覆盖（collect / draft 写回要读）。
         let error_connect_ms = self.error_connect_ms.clone();
         let props = self.props.clone();
@@ -1220,9 +1223,12 @@ impl<H: 'static> ConnectionDialogState<H> {
                             .map(|d| !d.type_id.to_ascii_lowercase().starts_with("sqlite"))
                             .unwrap_or(true);
                         session_page_ui(
+                            &state,
+                            &entity,
                             &session_schema,
                             &session_keepalive,
                             &session_pre_query,
+                            &session_bootstrap,
                             schema_available,
                             theme,
                             &make_section,
@@ -1354,6 +1360,8 @@ impl<H: 'static> ConnectionDialogState<H> {
                     show_all_databases.clone(), oracle_naming.clone(), ssl_enabled.clone(),
                     cache_path.clone(), session_schema.clone(), session_keepalive.clone(),
                     session_pre_query.clone(),
+                    session_bootstrap.clone(),
+                    session_bootstrap_ignore_errors.clone(),
                     error_connect_ms.clone(),
                     props.clone(),
                     scope.clone(), ssl_mode.clone(), ssl_ca.clone(),
@@ -1534,6 +1542,8 @@ impl<H: 'static> ConnectionDialogState<H> {
                     show_all_databases.clone(), oracle_naming.clone(), ssl_enabled.clone(),
                     cache_path.clone(), session_schema.clone(), session_keepalive.clone(),
                     session_pre_query.clone(),
+                    session_bootstrap.clone(),
+                    session_bootstrap_ignore_errors.clone(),
                     error_connect_ms.clone(),
                     props.clone(),
                     scope.clone(), ssl_mode.clone(), ssl_ca.clone(),

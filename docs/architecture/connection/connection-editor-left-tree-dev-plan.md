@@ -4,7 +4,7 @@
 > 本文件只做一件事：把原型里的每一个可用控件，落到 RDS 现有 Rust/GPUI 代码的真实文件与函数上，并说清分几刀、每刀怎么验、哪里可能翻车。
 > 日期：2026-12-07（刀 8 实录补于 2026-12-08）。当前主树 `main` 干净。
 >
-> **进度**：刀 0–刀 13 全部完成并合入 `main`（刀 11 = 编辑态左树与七页文案接入 i18n；刀 12 = 占位符模板 `tr_fmt` + `pages/` 词表补齐 139 键 + 静态守卫；刀 13 = 编辑态四条定义收敛 + 「查询前 SQL」全链路打通）。**仍未做**：人眼视觉核验（预览窗口只能用户侧启动）；`pages/` 之外旧面板的 i18n（`managers.rs` / `ref_picker.rs` / `config_center*.rs` / `type_tree.rs` / `staging.rs` 等）。
+> **进度**：刀 0–刀 14 全部完成并合入 `main`（刀 11 = 编辑态左树与七页文案接入 i18n；刀 12 = 占位符模板 `tr_fmt` + `pages/` 词表补齐 139 键 + 静态守卫；刀 13 = 编辑态四条定义收敛 + 「查询前 SQL」全链路打通；刀 14 = 补上 DBeaver 的 Bootstrap SQL，并把「建连后一次」与「每条语句前」的边界写进页面）。**仍未做**：人眼视觉核验（预览窗口只能用户侧启动）；`pages/` 之外旧面板的 i18n（`managers.rs` / `ref_picker.rs` / `config_center*.rs` / `type_tree.rs` / `staging.rs` 等）；连接池型驱动（SQLite / MySQL）的会话状态重放——Bootstrap 目前只作用于建连那条物理连接。
 
 ---
 
@@ -773,6 +773,54 @@ pub fn tr_fmt(zh: &'static str, args: &[&dyn std::fmt::Display]) -> String
 **验证（全绿）**：`cargo check -p rds-connection-dialog --tests` 0 错（唯一 warning 在依赖 `rds-paths`，非本刀引入）；`--lib` **182**；`dialog_window_smoke` **3**；`connection_render_matrix` **14**（注意包名是 `rds-workbench`，不是 `rds-connection-dialog`）；`rds-shared --lib` **95**；`rds-connection --lib` **178**；`rds-driver --lib schema_context_tests` **7**；`pre_query_sql_probe` **1 passed**（四条断言）。**仍未做**：视觉人眼核验（同前几刀，预览 exe 在 agent 会话里建不了窗口）；显式事务内不执行这一条只有代码与文案、没有探针覆盖。
 
 **合计约 14 人日**（不含真实环境回归等待时间；刀 11 / 12 / 13 在挂账里，未单列）。
+
+---
+
+### 刀 14 · 补上 DBeaver 的「Bootstrap SQL」（**已完成**，2026-12-08）
+
+**起因**：用户问「Bootstrap SQL 与查询前 SQL 的差异是什么，有没有对齐 DBeaver」。取证结论是**没对齐，而且是两层不同的东西**——刀 13 只实现了「每条语句前」，DBeaver 的 Bootstrap 是「建连后一次」。用户据此定：补上 Bootstrap，两个控件各管一段。
+
+**(a) DBeaver 侧取证（本地 `D:\RdataStation\RDS\dbeaver-ref`）**
+
+| 事实 | 位置 |
+| --- | --- |
+| `initQueries` 是 `List<String>`，不是单条 | `DBPConnectionBootstrap.java`（类注释：Bootstrap properties are applied to each opened connection after data-source initialization） |
+| 执行点：context 打开时按序逐条跑，带 `GeneralUtils.replaceVariables` 变量替换 | `AbstractExecutionContext#initContextBootstrap`（:113-143） |
+| 单条失败且未勾 `ignoreErrors` → 抛 `DBCException`（**整条连接失败**）；勾了 → `log.warn` 继续 | 同上 |
+| UI tooltip：SQL queries to execute right after connection establishment | `ConnectionPageInitialization.java:351-353` + `UIConnectionMessages.properties:428` |
+| 全仓**没有**「每条语句前」的前置钩子 | `SQLEditorListener.beforeQueryExecute` 只是 UI 回调 |
+
+**(b) 先只改文档（提交 `ba0c7e0d`）**
+
+修掉两处已失效的论据，不夹带代码：本节刀 13 表里的「刀 13 时未做」改成「刀 14 已落地」+ 失效理由补注；`docs/analysis/DBeaver连接配置页机制分析-2026-12-07.md`（gitignore，不入库）补 §12.4「DBeaver Bootstrap SQL 的真实语义」六条证据，并把 §12.0 / §12.1 / §13.1 里「DBeaver 同样不把初始化当致命错误」这种对 Bootstrap 不成立的话改掉。
+
+**(c) 实现（两个新字段 + 一个新模块 + 两处接线 + 一张卡）**
+
+- `connection/model.rs`：`SessionSettings` 增 `bootstrap_sql: Option<String>` / `bootstrap_ignore_errors: bool`。两处刻意设计：`from_advanced_options` 里 **bootstrap 为空则强制 `ignore=false`**；`apply_to_advanced_options` 落库用 `ignore && bootstrap_set`——防「只有一个忽略开关、没有语句」的假开关。合并判据从 `schema_set || pre_query_set` 扩成三项。
+- 新模块 `engine/src/services/session_init.rs`：`bootstrap_statements()`（切分 + 逐条白名单，错误带「第 N 条（第 M 行）」）、`apply_bootstrap()`（按序执行，返回已处理条数）、`check_allowed()`、`first_word()`（跳注释取首关键字）、`one_line()`（日志截断），7 条单测。
+- **白名单口径**：`SET`（拒 `GLOBAL` / `PERSIST` / `PERSIST_ONLY`）、`USE`、`RESET`、`ALTER SESSION`（Oracle 写法，其他 `ALTER` 拒）、`PRAGMA`（拒 `writable_schema`）；含 `rds_global` 一律拒。中途从「只 SET/USE/RESET」扩到这套，原因：只允许前三者会让这项在 Oracle 与 SQLite 上变成**一句也写不出来的死开关**。**白名单违规永远致命**，勾「忽略错误」也不放过——那是配置错误，不是运行时故障。
+- 接线复用刀 6 已建的两处建连后执行点：`connection_manager.rs` 把 `apply_session_default_schema` 重写为 `apply_session_init`（先 Bootstrap 后默认 schema，Bootstrap 失败 `remove_connection` 并 Err）；`runtime.rs` 首连在 `add_connection` 之后、落 schema 之前调，失败则 `close_connection` + `release_tunnels` + Err。
+- 页面：会话初始化页第 ④ 张卡「Bootstrap SQL」（`Textarea` 4.5rem + `Switch` 忽略错误 + 3 条 hint）；`mod.rs` / `state.rs`（含 `ClonedDialogState` 36 参）/ `staging.rs`（快照 / 比较 / 恢复）/ `render.rs` 全链路接线。locale 1855 → 1859。
+
+**(d) 连接池边界（实测发现，写进了代码与页面文案）**
+
+Bootstrap 执行的是**建连当下那一条物理连接**的会话状态。DBeaver 每会话只有一条物理连接，所以「建连后一次」= 整个会话生效；我们的 SQLite（`sqlite_pool.rs` pop / replenish）与 MySQL（`mysql_async::Pool`）是连接池，后续 `db.query` 可能换连接。探针里能复现：建连写 `PRAGMA busy_timeout = 4321`，下一次查询读回旧值。PostgreSQL / DuckDB 原生驱动是单连接，没有这个落差。
+
+处理方式：不偷偷 replay（那要按驱动补会话状态重放，MySQL 只为默认 schema 做了 `replay_session_sql`），而是**在页面 hint 里写明边界并指出替代项**——要每条语句都生效请用「查询前 SQL」。模块头注释同步记了这条与证据位置。
+
+**(e) 端到端探针 `crates/engine/tests/bootstrap_sql_probe.rs`（5 条断言，全绿）**
+
+1. `PRAGMA journal_mode` `delete → wal`（真的执行，不是"没报错"）；
+2. 白名单拦 `CREATE TABLE`，勾忽略也拦；
+3. 第二条**运行期**失败（`SET timezone = 'UTC'` 在 SQLite 上不认）→ 整体 Err 且错误指向第 2 条；
+4. 同两条勾「忽略 SQL 错误」→ `Ok(2)`；
+5. 无配置 / 只有「查询前 SQL」→ 0 条（两条通道不串）。
+
+两处断言口径是跑红之后改对的，值得记：① 原用 `busy_timeout` 读回当证据，被连接池打脸（换连接就丢），换成 `journal_mode`（写进库文件头）；② 原用 `SELECT * FROM no_such_table` 当"坏语句"，结果被白名单先拦——那测的是规则不是失败策略，换成白名单内但在 SQLite 上会失败的 `SET timezone`。
+
+**提交**：`feat(connection): 会话初始化新增 Bootstrap SQL（建连后一次，含忽略错误与白名单）`
+
+**验证（全绿）**：`cargo check -p rds-engine -p rds-connection -p rds-connection-dialog --tests` 0 错 0 warning；`rds-connection-dialog --lib` **182**；`rds-connection --lib` **180**；`rds-engine --lib services::session_init` **7**；`rds-shared --lib` **95**（locale 键 1859，`zh==en` 且 `zh[k]==k`）；`bootstrap_sql_probe` **1 passed / 5 断言**。**仍未做**：视觉人眼核验（同前几刀）；「测试连接」按钮不跑 Bootstrap（它只 create/ping/drop，页面文案未承诺）；连接池型驱动下的会话重放（记入挂账，属另一刀）。
 
 ---
 

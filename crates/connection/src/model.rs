@@ -249,8 +249,7 @@ pub struct SessionSettings {
     pub default_schema: Option<String>,
     /// 查询前 SQL（刀 13）：每条**用户语句**下发前，先在同一连接上执行这一段。
     ///
-    /// 与「建连后一次性 Bootstrap SQL」不是同一项：后者（`bootstrap_sql`）仍未发布，
-    /// 因为它需要多语句执行的错误分级与事务边界设计；这里执行的是**每次**查询前的
+    /// 与「建连后一次性」的 [`Self::bootstrap_sql`] 严格区分：这一项是**每次**查询前的
     /// 准备语句（典型用法：`SET statement_timeout` / `SET TIME ZONE` / 临时会话变量）。
     ///
     /// 消费点在 `engine::services::sql_service::execute` 的非事务分支：
@@ -258,6 +257,23 @@ pub struct SessionSettings {
     /// 存在本项时该连接的结果缓存读写都关闭（否则命中缓存等于这段 SQL 没跑）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pre_query_sql: Option<String>,
+    /// Bootstrap SQL（刀 14）：**每次建连成功后**执行一次（首连 + 每次重连）。
+    ///
+    /// 对齐 DBeaver「Initialization › Bootstrap SQL queries」的时机，但边界更严：
+    /// 只放行会话设置类语句（`SET` / `USE` / `RESET` / `ALTER SESSION` / `PRAGMA`，
+    /// 且拒绝 `SET GLOBAL` / `SET PERSIST` / `PRAGMA writable_schema` 与含 `rds_global` 的语句），
+    /// 白名单在 `engine::services::session_init` 里。
+    ///
+    /// 多句用 `;` 分隔，按序执行；与 `pre_query_sql` 的区别只在**频率**：
+    /// 这里每连接一次，那里每条语句一次。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bootstrap_sql: Option<String>,
+    /// Bootstrap SQL 失败时是否只告警继续（对齐 DBeaver「Ignore SQL errors」）。
+    ///
+    /// 默认 `false` = 失败即致命（建连失败）。只有真正存在 `bootstrap_sql` 时才有意义；
+    /// 单独打开它不会让 `session` 键留在 JSON 里（见 `apply_to_advanced_options`）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bootstrap_ignore_errors: bool,
 }
 
 impl SessionSettings {
@@ -287,6 +303,16 @@ impl SessionSettings {
             .pre_query_sql
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        // Bootstrap SQL 同理：只去首尾空白，多句之间的换行与 `;` 一律原样交给切分器
+        parsed.bootstrap_sql = parsed
+            .bootstrap_sql
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        // 「忽略错误」只在这一段真的存在时才算设置；空 Bootstrap 留着它会让
+        // 「有没有配置」和「要不要忽略」两件事糊在一起，UNCHANGED 判定也会被扰动
+        if parsed.bootstrap_sql.is_none() {
+            parsed.bootstrap_ignore_errors = false;
+        }
         parsed
     }
 
@@ -313,10 +339,21 @@ impl SessionSettings {
             .as_deref()
             .map(|s| !s.trim().is_empty())
             .unwrap_or(false);
-        if schema_set || pre_query_set {
+        let bootstrap_set = self
+            .bootstrap_sql
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        if schema_set || pre_query_set || bootstrap_set {
             obj.insert(
                 Self::KEY.into(),
-                serde_json::to_value(self).unwrap_or_else(|_| serde_json::json!({})),
+                // 「忽略错误」只随 Bootstrap 一起落库：没配 SQL 却留下 true，
+                // 会让下一次读到"有个开关是开的"而无处生效（假开关的另一种形态）
+                serde_json::to_value(SessionSettings {
+                    bootstrap_ignore_errors: self.bootstrap_ignore_errors && bootstrap_set,
+                    ..self.clone()
+                })
+                .unwrap_or_else(|_| serde_json::json!({})),
             );
         } else {
             obj.remove(Self::KEY);
@@ -679,6 +716,7 @@ mod tests {
         let out = SessionSettings {
             default_schema: Some("sales".to_string()),
             pre_query_sql: None,
+            ..Default::default()
         }
         .apply_to_advanced_options(Some(raw))
         .expect("应产出 JSON");
@@ -700,6 +738,7 @@ mod tests {
         let out = SessionSettings {
             default_schema: None,
             pre_query_sql: None,
+            ..Default::default()
         }
         .apply_to_advanced_options(Some(raw))
         .expect("应产出 JSON");
@@ -719,6 +758,7 @@ mod tests {
         let only_pre = SessionSettings {
             default_schema: None,
             pre_query_sql: Some("SET statement_timeout = '30s'".to_string()),
+            ..Default::default()
         }
         .apply_to_advanced_options(Some(r#"{"ssl":{"mode":"require"}}"#))
         .expect("应产出 JSON");
@@ -733,6 +773,7 @@ mod tests {
         let after = SessionSettings {
             default_schema: None,
             pre_query_sql: Some("SET statement_timeout = '30s'".to_string()),
+            ..Default::default()
         }
         .apply_to_advanced_options(Some(
             r#"{"session":{"default_schema":"sales","pre_query_sql":"SET statement_timeout = '30s'"}}"#,
@@ -767,6 +808,76 @@ mod tests {
             SessionSettings::from_advanced_options(Some(raw)).pre_query_sql,
             Some("SET a = 1;\nSET b = 2;".to_string())
         );
+    }
+
+    /// 刀 14：Bootstrap SQL 与查询前 SQL 是**两个独立项**，各自设 / 清都不能互相抹掉。
+    #[test]
+    fn session_bootstrap_and_pre_query_are_independent() {
+        let only_bootstrap = SessionSettings {
+            bootstrap_sql: Some("SET TIME ZONE 'UTC'".to_string()),
+            bootstrap_ignore_errors: true,
+            ..Default::default()
+        }
+        .apply_to_advanced_options(Some(r#"{"ssl":{"mode":"require"}}"#))
+        .expect("应产出 JSON");
+        let value: serde_json::Value = serde_json::from_str(&only_bootstrap).unwrap();
+        assert_eq!(value["session"]["bootstrap_sql"], "SET TIME ZONE 'UTC'");
+        assert_eq!(value["session"]["bootstrap_ignore_errors"], true);
+        assert!(value["session"].get("pre_query_sql").is_none());
+        assert_eq!(value["ssl"]["mode"], "require");
+
+        // 反向：在只设 Bootstrap 的记录上再设查询前 SQL，两项都要在
+        let both = SessionSettings {
+            pre_query_sql: Some("SET statement_timeout = '5s'".to_string()),
+            bootstrap_sql: Some("SET TIME ZONE 'UTC'".to_string()),
+            ..Default::default()
+        }
+        .apply_to_advanced_options(Some(&only_bootstrap))
+        .expect("应产出 JSON");
+        let value: serde_json::Value = serde_json::from_str(&both).unwrap();
+        assert_eq!(value["session"]["bootstrap_sql"], "SET TIME ZONE 'UTC'");
+        assert_eq!(
+            value["session"]["pre_query_sql"],
+            "SET statement_timeout = '5s'"
+        );
+
+        // 清掉 Bootstrap 但保留查询前 SQL：session 键仍在，且 pre_query 没丢
+        let cleared = SessionSettings {
+            pre_query_sql: Some("SET statement_timeout = '5s'".to_string()),
+            ..Default::default()
+        }
+        .apply_to_advanced_options(Some(&both))
+        .expect("应产出 JSON");
+        let value: serde_json::Value = serde_json::from_str(&cleared).unwrap();
+        assert!(value["session"].get("bootstrap_sql").is_none());
+        assert_eq!(
+            value["session"]["pre_query_sql"],
+            "SET statement_timeout = '5s'"
+        );
+    }
+
+    /// 「忽略 SQL 错误」只在真的配了 Bootstrap 时才算设置：没配 SQL 却留一个 true，
+    /// 就是"配了无效"的假开关，还会扰动 UNCHANGED 判定。
+    #[test]
+    fn bootstrap_ignore_errors_without_sql_is_not_persisted() {
+        let out = SessionSettings {
+            bootstrap_ignore_errors: true,
+            ..Default::default()
+        }
+        .apply_to_advanced_options(Some(r#"{"ssl":{"mode":"require"}}"#))
+        .expect("应产出 JSON");
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert!(
+            value.get("session").is_none(),
+            "没配 Bootstrap SQL 却留下 session 键 = 假开关：{out}"
+        );
+
+        // 读回来同样归一：空白 bootstrap_sql + true → 两项都当没设
+        let parsed = SessionSettings::from_advanced_options(Some(
+            r#"{"session":{"bootstrap_sql":"   ","bootstrap_ignore_errors":true}}"#,
+        ));
+        assert_eq!(parsed.bootstrap_sql, None);
+        assert!(!parsed.bootstrap_ignore_errors);
     }
 
     #[test]

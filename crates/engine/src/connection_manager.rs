@@ -983,10 +983,22 @@ impl ConnectionManager {
                         },
                     )
                     .await;
-                    // 【刀 6】默认 schema 是**会话级**状态：物理连接重建后就丢了，必须补一次。
-                    // 不补的话用户设的默认 schema 只在第一次连上时有效（真机表现：
-                    // 重启软件 / 断线重连之后，未限定名又落回 public 或库默认）。
-                    self.apply_session_default_schema(conn_id, &db).await;
+                    // 【刀 6 / 刀 14】会话初始化是**会话级**状态：物理连接重建后就丢了，必须补一次。
+                    // 顺序照 DBeaver `initContextBootstrap`：先 Bootstrap SQL，再落默认 schema
+                    // （后者是用户显式设的默认值，排在后面才不会被打架的前置语句盖掉）。
+                    if let Err(reason) = self.apply_session_init(conn_id, &db).await {
+                        // 未勾「忽略 SQL 错误」时 Bootstrap 失败 = 建连失败（DBeaver 同策）。
+                        // 这条新连接不能让调用方拿到：拿走了就是一条"看着连上了、会话没初始化"的连接。
+                        warn!(
+                            conn_id = %conn_id,
+                            reason = %reason,
+                            "Bootstrap SQL 失败，本次重连作废"
+                        );
+                        self.connections.write().await.remove(conn_id);
+                        return Err(CoreError::common(shared::error::CommonError::General(
+                            reason,
+                        )));
+                    }
                     return Ok(db);
                 }
                 Err(e) if attempt < max_retries => {
@@ -1028,24 +1040,30 @@ impl ConnectionManager {
         }))
     }
 
-    /// 【刀 6】把连接记录里的默认 schema 落到**新建立的**会话上。
+    /// 【刀 6 / 刀 14】把连接记录里的会话初始化项落到**新建立的**会话上。
     ///
-    /// 与建连路径（`connection_dialog` 的 `runtime.rs`）共用
-    /// [`crate::driver::utils::session_default_schema_sql`]：同一份 `advanced_options` 解析、
-    /// 同一份方言映射（PG `SET search_path` / MySQL·DuckDB `USE` / SQLite 不发）。
+    /// 顺序固定：先 Bootstrap SQL（刀 14，用户自己写的会话设置），再默认 schema（刀 6）。
+    /// 反过来会让「默认 schema」被用户 Bootstrap 里那句 `SET search_path` 盖掉——
+    /// 默认 schema 是页面上显式选的那一项，得赢。
     ///
-    /// 失败只 `warn` 不返回错：schema 设错 / 已被删除不该让重连结论变成失败 ——
-    /// 用户跑查询时会收到服务端自己的报错，那比「连不上库」更接近真相（DBeaver 同策略）。
-    async fn apply_session_default_schema(&self, conn_id: &ConnId, db: &DynDatabase) {
+    /// 两个入口共用同一套纯函数（`runtime.rs` 首连也走这条口径），否则首连与重连会分叉。
+    ///
+    /// 失败策略分两种，别混：
+    /// - **Bootstrap SQL**：`Err` 返回给调用方（未勾「忽略 SQL 错误」时建连失败）；
+    /// - **默认 schema**：只 `warn` 不阻断。schema 设错 / 已被删除不该让重连结论变成失败，
+    ///   用户跑查询时会收到服务端自己的报错，那比「连不上库」更接近真相（DBeaver 同策略）。
+    async fn apply_session_init(&self, conn_id: &ConnId, db: &DynDatabase) -> Result<(), String> {
         let Some(info) = self.get_connection_info(conn_id).await else {
             // 重连路径刚用过 config，正常不会缺；缺了也不该 panic 或阻断
-            return;
+            return Ok(());
         };
+        crate::services::session_init::apply_bootstrap(db, info.advanced_options.as_deref())
+            .await?;
         let Some(sql) = crate::driver::utils::session_default_schema_sql(
             info.advanced_options.as_deref(),
             &info.db_type,
         ) else {
-            return;
+            return Ok(());
         };
         if let Err(e) = db.query(&sql).await {
             warn!(
@@ -1055,6 +1073,7 @@ impl ConnectionManager {
                 "重连后默认 schema 未能落到会话上（连接可用，未阻断）"
             );
         }
+        Ok(())
     }
 
     /// 检查连接健康状态并尝试重连

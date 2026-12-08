@@ -570,6 +570,17 @@ pub struct ConnectionDialogState<H: 'static> {
     /// 用 `TextareaState` 而不是 `InputState`：前置语句常是多行（多条 `SET` / 带注释），
     /// 单行框会把换行吞掉，用户看到的和执行的就不一样了。
     pub session_pre_query: Entity<TextareaState>,
+    /// 「会话初始化」页：Bootstrap SQL（刀 14；多行。空 = 不执行）。
+    ///
+    /// 落 `advanced_options.session.bootstrap_sql`；消费点分两处（首连 + 每次重连），
+    /// 实现在 `engine::services::session_init::apply_bootstrap`——**每次建连成功后**跑一次。
+    /// 只放行会话设置类语句（SET / USE / RESET / ALTER SESSION / PRAGMA，拒 `SET GLOBAL` /
+    /// `SET PERSIST` / `PRAGMA writable_schema` / `rds_global`）。
+    pub session_bootstrap: Entity<TextareaState>,
+    /// Bootstrap 单条失败是否只告警继续（落 `session.bootstrap_ignore_errors`，DBeaver 同项）。
+    ///
+    /// 白名单违规不受它影响：配置错误永远当场失败，放过只会让人以为配好了。
+    pub session_bootstrap_ignore_errors: Rc<Cell<bool>>,
     /// 「错误和超时」页：建连超时毫秒（空 = 继承全局；落 `advanced_options.timeouts.connect_ms`）。
     pub error_connect_ms: Entity<InputState>,
     /// 当前选中环境下的启用策略（来自 `environment_policies`，供高级 Tab 覆盖勾选）。

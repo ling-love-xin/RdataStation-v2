@@ -30,6 +30,9 @@ impl<H: 'static> ConnectionDialogState<H> {
         // 用 `default_value` 之外不再设 placeholder——提示文案在页面里成行写，
         // 不在输入框里塞半句话（用户口径：功能标签才需要说明，不铺满面板）。
         let session_pre_query = cx.new(|cx| TextareaState::new(window, cx).rows(3));
+        // 「会话初始化」页的 Bootstrap SQL（刀 14）：建连后一次性脚本，多行、单开一个 TextareaState。
+        // 与查询前 SQL 分开两个控件：两者频率不同（一次 / 每条），塞进同一个框就只能二选一。
+        let session_bootstrap = cx.new(|cx| TextareaState::new(window, cx).rows(3));
         // 「错误和超时」页的建连超时（刀 8）：单开一组，理由同上。
         let (error_connect_ms, _, _, _) = state_inputs(window, cx);
         let driver_filter = cx.new(|cx| InputState::new(window, cx));
@@ -126,6 +129,10 @@ impl<H: 'static> ConnectionDialogState<H> {
             session_schema,
             session_keepalive,
             session_pre_query,
+            session_bootstrap,
+            // 「忽略 SQL 错误」默认关（DBeaver 默认也是关）：脚本写错时应该当场失败，
+            // 而不是被静默放过、留一条"看着连上了、会话参数没生效"的连接。
+            session_bootstrap_ignore_errors: Rc::new(Cell::new(false)),
             error_connect_ms,
             env_policies: Rc::new(RefCell::new(Vec::new())),
             policy_override_keys: Rc::new(RefCell::new(Vec::new())),
@@ -1500,6 +1507,11 @@ impl<H: 'static> ConnectionDialogState<H> {
         // 而多行框里残留上一条连接的 SQL 比显示为空危险得多——用户看不见的旧值会被当真写下去。
         self.session_pre_query
             .update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        // 刀 14：Bootstrap 与「忽略错误」同样先复位——上一条连接的建连脚本残留在框里，
+        // 一旦保存就会写到这条连接上（而且它会在每次建连时真被执行）。
+        self.session_bootstrap
+            .update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        self.session_bootstrap_ignore_errors.set(false);
         if let Some(adv) = &ds.advanced_options
             && let Ok(v) = serde_json::from_str::<serde_json::Value>(adv) {
                 if let Some(ssl) = v.get("ssl").and_then(|c| c.as_object()) {
@@ -1560,6 +1572,13 @@ impl<H: 'static> ConnectionDialogState<H> {
                     self.session_pre_query
                         .update(cx, |s, cx| s.set_value(pre, window, cx));
                 }
+                // 刀 14：Bootstrap SQL 与「忽略 SQL 错误」回读（缺省即空 / 关）。
+                if let Some(bootstrap) = session.bootstrap_sql.clone() {
+                    self.session_bootstrap
+                        .update(cx, |s, cx| s.set_value(bootstrap, window, cx));
+                }
+                self.session_bootstrap_ignore_errors
+                    .set(session.bootstrap_ignore_errors);
                 // 刀 8：错误和超时的建连超时覆盖回读（缺省即空 = 继承全局）。
                 // 这里**无条件**写回（含清空）：编辑态从 A 连接切到 B 连接时，
                 // 输入框里不能残留 A 的覆盖值，否则保存会把 A 的超时写到 B 身上。
@@ -1609,6 +1628,11 @@ pub(crate) struct ClonedDialogState {
     session_keepalive: Entity<InputState>,
     /// 「会话初始化」页：查询前 SQL（多行；落 `advanced_options.session.pre_query_sql`）。
     session_pre_query: Entity<TextareaState>,
+    /// 「会话初始化」页：Bootstrap SQL（多行；落 `advanced_options.session.bootstrap_sql`）。
+    /// 建连成功后执行一次（首连 + 每次重连），与上面的查询前 SQL 是两件事。
+    session_bootstrap: Entity<TextareaState>,
+    /// 「会话初始化」页：Bootstrap 失败是否放过（落 `session.bootstrap_ignore_errors`）。
+    session_bootstrap_ignore_errors: Rc<Cell<bool>>,
     /// 「错误和超时」页：建连超时毫秒（空 = 继承全局；落 `advanced_options.timeouts.connect_ms`）。
     error_connect_ms: Entity<InputState>,
     props: Rc<RefCell<Vec<(String, String)>>>,
@@ -1659,6 +1683,8 @@ impl<H: 'static> ConnectionDialogState<H> {
             self.session_schema.clone(),
             self.session_keepalive.clone(),
             self.session_pre_query.clone(),
+            self.session_bootstrap.clone(),
+            self.session_bootstrap_ignore_errors.clone(),
             self.error_connect_ms.clone(),
             self.props.clone(),
             self.scope.clone(),
@@ -1708,6 +1734,8 @@ impl<H: 'static> ConnectionDialogState<H> {
         session_schema: Entity<InputState>,
         session_keepalive: Entity<InputState>,
         session_pre_query: Entity<TextareaState>,
+        session_bootstrap: Entity<TextareaState>,
+        session_bootstrap_ignore_errors: Rc<Cell<bool>>,
         error_connect_ms: Entity<InputState>,
         props: Rc<RefCell<Vec<(String, String)>>>,
         scope: Entity<SelectState<SearchableVec<SharedString>>>,
@@ -1739,6 +1767,8 @@ impl<H: 'static> ConnectionDialogState<H> {
             session_schema,
             session_keepalive,
             session_pre_query,
+            session_bootstrap,
+            session_bootstrap_ignore_errors,
             error_connect_ms,
             props,
             scope,
@@ -1985,6 +2015,8 @@ impl ClonedDialogState {
             let schema_now = self.session_schema.read(cx).value().trim().to_string();
             // 只去首尾空白：中间的换行是用户的排版（多语句 / `--` 注释），不能压成一行。
             let pre_query_now = self.session_pre_query.read(cx).value().trim().to_string();
+            // 刀 14：Bootstrap 同样只去首尾空白（多句之间的换行与 `;` 交给切分器）。
+            let bootstrap_now = self.session_bootstrap.read(cx).value().trim().to_string();
             let raw = serde_json::Value::Object(adv.clone()).to_string();
             let mut session = connection::model::SessionSettings::from_advanced_options(Some(&raw));
             session.default_schema = if schema_now.is_empty() {
@@ -1997,6 +2029,14 @@ impl ClonedDialogState {
             } else {
                 Some(pre_query_now)
             };
+            // 「忽略 SQL 错误」只在真配了 Bootstrap 时才算设置（没配却留 true = 假开关）。
+            let bootstrap_set = !bootstrap_now.is_empty();
+            session.bootstrap_sql = if bootstrap_set {
+                Some(bootstrap_now)
+            } else {
+                None
+            };
+            session.bootstrap_ignore_errors = self.session_bootstrap_ignore_errors.get() && bootstrap_set;
             if let Some(next) = session.apply_to_advanced_options(Some(&raw)) {
                 adv = serde_json::from_str::<serde_json::Value>(&next)
                     .ok()
@@ -2193,10 +2233,13 @@ impl ClonedDialogState {
             .unwrap_or_else(|_| serde_json::json!({})),
         );
         // 刀 6 会话初始化：默认 schema → `advanced_options.session.default_schema`
-        // 刀 13 同处补查询前 SQL；与 collect 同一模型层合并（清空 = 移除键）。
+        // 刀 13 同处补查询前 SQL、刀 14 再补 Bootstrap SQL；与 collect 同一模型层合并（清空 = 移除键）。
         {
             let schema_now = d.session_schema.trim().to_string();
             let pre_query_now = d.session_pre_query.trim().to_string();
+            // Bootstrap 与查询前 SQL 分别从草稿的两个字段取：草稿里少一个字段，
+            // 「暂存一趟再保存」就会把那一项静默抹掉。
+            let bootstrap_now = d.session_bootstrap.trim().to_string();
             let raw = serde_json::Value::Object(adv.clone()).to_string();
             let mut session = connection::model::SessionSettings::from_advanced_options(Some(&raw));
             session.default_schema = if schema_now.is_empty() {
@@ -2209,6 +2252,13 @@ impl ClonedDialogState {
             } else {
                 Some(pre_query_now)
             };
+            let bootstrap_set = !bootstrap_now.is_empty();
+            session.bootstrap_sql = if bootstrap_set {
+                Some(bootstrap_now)
+            } else {
+                None
+            };
+            session.bootstrap_ignore_errors = d.session_bootstrap_ignore_errors && bootstrap_set;
             if let Some(next) = session.apply_to_advanced_options(Some(&raw)) {
                 adv = serde_json::from_str::<serde_json::Value>(&next)
                     .ok()
@@ -2528,6 +2578,8 @@ mod tests {
             dialog.session_schema.clone(),
             dialog.session_keepalive.clone(),
             dialog.session_pre_query.clone(),
+            dialog.session_bootstrap.clone(),
+            dialog.session_bootstrap_ignore_errors.clone(),
             dialog.error_connect_ms.clone(),
             dialog.props.clone(),
             dialog.scope.clone(),
@@ -2759,6 +2811,39 @@ mod tests {
             let input_junk = cl.draft_to_save_input(&junk).expect("应可提交");
             let props_junk = input_junk.driver_properties.as_deref().unwrap_or_default();
             assert!(!props_junk.contains("keepalives_idle"), "{props_junk}");
+
+            // 刀 14：草稿里的 Bootstrap 也必须真的落库，且与查询前 SQL 各占一个键；
+            // 「忽略 SQL 错误」随它一起落，没配 SQL 时不许留下孤零零的 true。
+            let mut boot = draft.clone();
+            boot.session_bootstrap = "SET TIME ZONE 'UTC'".into();
+            boot.session_bootstrap_ignore_errors = true;
+            let input_boot = cl.draft_to_save_input(&boot).expect("应可提交");
+            let adv_boot = input_boot.advanced_options.as_deref().unwrap_or_default();
+            assert!(
+                adv_boot.contains("\"bootstrap_sql\":\"SET TIME ZONE 'UTC'\""),
+                "Bootstrap 必须落库：{adv_boot}"
+            );
+            assert!(
+                adv_boot.contains("\"bootstrap_ignore_errors\":true"),
+                "忽略开关随 Bootstrap 落库：{adv_boot}"
+            );
+            assert!(
+                adv_boot.contains("\"pre_query_sql\""),
+                "两者互不影响：{adv_boot}"
+            );
+
+            let mut boot_cleared = draft.clone();
+            boot_cleared.session_bootstrap = "   ".into();
+            boot_cleared.session_bootstrap_ignore_errors = true;
+            let input_boot_cleared = cl.draft_to_save_input(&boot_cleared).expect("应可提交");
+            let adv_boot_cleared = input_boot_cleared
+                .advanced_options
+                .as_deref()
+                .unwrap_or_default();
+            assert!(
+                !adv_boot_cleared.contains("bootstrap"),
+                "没配 SQL 就不该留下开关：{adv_boot_cleared}"
+            );
         }
 
         /// 文件型（sqlite）：残留凭据 / 引用一律清噪，不落库。
