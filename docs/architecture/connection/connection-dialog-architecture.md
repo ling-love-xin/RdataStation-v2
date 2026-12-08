@@ -859,6 +859,7 @@ flowchart LR
 > **#19/#21/#10 收敛轮（2026-10-03）**：#19 三个观察项全部收敛（索引表落盘 + `busy_timeout` + legacy copy，engine 526 lib 全绿）；#21 关闭清理（`ProjectUiHost::on_closed` + workbench 注入，project 43 全绿）；#10 原型 HTML 同步（作用域默认项目 + 问号徽标、保存=暂存 / 保存并关闭=批量写入、DuckDB Secret 门控、known_hosts TOFU、决策同步戳）。**§14 剩余**：#22 / #23（M4 侧）、#35（settings crate）、#36（详情入口噪音，待 USIT）、#9 残留（`WorkbenchView` 可测试化）、#11（页面美化，待用户指定区域）、#16（文档瘦身，方案已出待确认）。
 > **MVP 设计审查轮（2026-10-03，不排期）**：对「新增数据源类型（http / nosql / mssql）动态渲染五 Tab」做设计核实——**结论：五 Tab 渲染零类型写死，全部由 `DriverDescriptor` 声明派生**（常规 = fields[] + SSL 卡；网络 = `is_file` 门控；能力 = capabilities 只读；驱动属性 = properties 透传；高级 = 环境 + 策略 + 加速），新增类型 UI 零改动；**真实成本在四道闸**（驱动声明 ✅ 就绪 / 驱动注册 ⚠️ WASM 插件发现器空实现 → 仅 6 内置工厂 / 连接器实现 ⚠️ 每类型一套 / 认证字典 ⚠️ `AUTH_TYPES` 6 类无 bearer / api_key）。**观察项登记 #41（不排期）**。
 > **注（2026-11-18，本模块打磨第 3 刀）**：上一段的「五 Tab」为当时版面；现行为三页（常规 / 网络 / 高级；文件型两页），能力与驱动属性并入高级页、驱动属性置页首。派生机制结论不变——三页内容同样全部来自 `DriverDescriptor` 声明。
+> **注（2026-12-08，刀 14）**：会话初始化补齐 DBeaver 的 **Bootstrap SQL**（建连后一次 + 忽略 SQL 错误 + 白名单），与「查询前 SQL」（每条语句前）分成两个控件。本轮新增两条待办：**#45** Bootstrap 在连接池型驱动上只作用于建连那条物理连接（实测，页面 hint 已写明并指向「查询前 SQL」）、**#46** 「测试连接」不执行 Bootstrap（结论可能与真实连接不一致）。实施与验证细节见 `connection-editor-left-tree-dev-plan.md` 刀 14 节。
 
 **已关闭（驱动类型审计轮，2026-09-19：SSL 卡片生效 · Official 驱动连接串 · Secret 族归一）**
 
@@ -1030,6 +1031,8 @@ flowchart LR
 | 42 | ⚪ | **网络两层缺「档案侧」创建与编辑入口（2026-11-20 记录，决策 #122 的已知缺口）**：`net_resources` / `chains` 只能经**连接对话框的网络 Tab** 保存；档案域列表能看 / 能删，但没有「新建链」与「编辑某条链的某一跳」 | 用户想把一条链从连接里抽出来复用、或改某一跳的主机，只能复制 `ChainHop` JSON 再导入；链的图形化编辑（拖拽 / 排序 / 每跳独立表单）完全缺失 | 档案域加「链编辑器」：复用 `network_field_specs` 逐跳表单 + `chain` 的 `upsert_chain_from_config`；先做「逐跳表单」再谈图形化 |
 | 43 | ⚪ | **环境策略没有「独立成态」与「影响面预览」**：策略现在只是环境表单里的一组开关行（`mgr-policy-{i}`），原型 ⑨ 设想的是「策略列表 + 这条策略影响哪些连接」 | 用户不知道该改一条策略会波及多少连接；多环境并排比对也无入口 | 环境域加「策略」子视图（列表 + 启用态 + 引用连接数，复用 `count_references_batch`）；影响面预览属「先看后改」类，需先有 dry-run 口径 |
 | 44 | ⚪ | **密钥三档缺「切档前预览」与「换机迁移包」（2026-11-20 记录，决策 #131/#132 的已知缺口）**：切档现在只有**事后**结果行（重加密条数 / 失败原因）；没有「先算将换钥多少行、哪几张表」的 dry-run，也没有「拷 `data/` + 口令即可换机」的打包 / 校验入口 | 用户在大库上切档只能盲切（失败虽不改档，但耗时不可预期）；换机时要自己猜哪些文件要一起搬（档位文件 + `vault-master-key` + 各项目 `.RSmeta/project.db`） | 切档前用同一遍历只读统计（`reencrypt_project` 的计数分支）出预览；迁移包 = 显式清单 + 校验和，不做自动上传 |
+| 45 | 🟡 | **Bootstrap SQL 在连接池型驱动上只作用于建连那条物理连接（2026-12-08 刀 14 记录，实测）**：`apply_bootstrap` 执行的是建连当下那条连接的会话状态；SQLite（`sqlite_pool.rs` pop/replenish）与 MySQL（`mysql_async::Pool`）后续 `db.query` 可能换连接，连接级参数不跟过去（探针复现：`busy_timeout = 4321` 写下去，下一次查询读回旧值）。PostgreSQL / DuckDB 原生驱动是单连接，无此落差 | 用户在 SQLite / MySQL 上配的 `SET` / `PRAGMA` 可能"配了没生效"；页面 hint 已写明并指向「查询前 SQL」，但机制层面仍是缺口 | 按驱动补「会话状态重放」：把 Bootstrap 语句登记进驱动侧的 session 上下文，每条连接被取出时补跑一次（MySQL 的 `replay_session_sql` 已为默认 schema 做过同一件事，可扩成多语句）。未做前不要扩大 Bootstrap 的承诺范围 |
+| 46 | ⚪ | **「测试连接」不执行 Bootstrap SQL（2026-12-08 刀 14 记录）**：`DataSourceService::test` → `connection_probe::test_connection(config)` 只 create / ping / drop，不经 `session_init` | 配了写错的 Bootstrap 时，测试连接报成功、真实连接才失败，两者结论不一致 | 收窄口径（页面文案已只说"每次建连成功后"，未承诺测试也会跑）或给探针加一个变体：`test_connection_with_advanced_options`，跑完 Bootstrap 但失败只降级为 warning 级结果行 |
 
 ---
 
