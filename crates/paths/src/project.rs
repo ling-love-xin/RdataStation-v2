@@ -65,10 +65,18 @@ pub const SCRATCHPAD_META_SUBDIR: &str = "meta";
 pub const CAS_DIR_NAME: &str = "cas";
 /// 项目级凭据目录名。
 pub const SECRETS_DIR_NAME: &str = "secrets";
+/// 项目级凭据目录下、**分析引擎**子目录名（引擎实例一份）。
+pub const SECRETS_ENGINE_DIR_NAME: &str = "engine";
+/// 项目级凭据目录下、**用户连接**子目录名（其下再按 `conn_id` 分）。
+pub const SECRETS_CONNECTIONS_DIR_NAME: &str = "connections";
 /// 用户连接库（DuckDB 文件）的项目级落点目录名。
 pub const DUCKDB_DIR_NAME: &str = "duckdb";
 /// 其中 DuckDB 扩展的安装目录名（DuckDB 会再追加 `<版本>/<平台>`）。
 pub const DUCKDB_EXTENSIONS_DIR_NAME: &str = "extensions";
+/// 引擎扩展的**能力白名单**（字节仍在系统目录，这里只放 policy）。
+pub const ENGINE_EXTENSIONS_POLICY_FILE: &str = "engine_extensions.policy";
+/// 用户连接扩展的白名单 + 指纹 + 自动加载开关。
+pub const CONNECTION_EXTENSIONS_POLICY_FILE: &str = "connection_extensions.policy";
 /// 项目内软删除目录名。
 pub const TRASH_DIR_NAME: &str = "trash";
 /// 单实例锁文件名。
@@ -183,6 +191,24 @@ impl ProjectPaths {
         self.meta_dir().join(SECRETS_DIR_NAME)
     }
 
+    /// `.RSmeta/secrets/engine/`：**分析引擎**实例的凭据目录（一个项目一份）。
+    ///
+    /// 与用户连接分开两棵子树，因为 DuckDB 启动时会把 `secret_directory` 下**直接**
+    /// 存放的 `.duckdb_secret` 自动载入：混在一层，引擎会看到用户连接的全部凭据。
+    pub fn secrets_engine_dir(&self) -> PathBuf {
+        self.secrets_dir().join(SECRETS_ENGINE_DIR_NAME)
+    }
+
+    /// `.RSmeta/secrets/connections/<conn_id>/`：**用户连接**自己的凭据目录。
+    ///
+    /// 一个连接一份：两条 duckdb 连接各自持有独立实例，凭据不该互相看见。
+    /// `conn_id` 由调用方保证是已净化的标识（连接 id 的字符集由 `connection` 侧约束）。
+    pub fn secrets_connection_dir(&self, conn_id: &str) -> PathBuf {
+        self.secrets_dir()
+            .join(SECRETS_CONNECTIONS_DIR_NAME)
+            .join(conn_id)
+    }
+
     /// `.RSmeta/duckdb/`：**用户连接库**（直连的 DuckDB 文件）的项目级落点根。
     ///
     /// 与**引擎扩展**（`<RDS_HOME>/third_party/duckdb`，系统级、全项目共用）不是一回事：
@@ -198,6 +224,22 @@ impl ProjectPaths {
     /// `<内核版本>/<平台>`（如 `v2.0.1/windows_amd64`）。
     pub fn duckdb_extensions_dir(&self) -> PathBuf {
         self.duckdb_dir().join(DUCKDB_EXTENSIONS_DIR_NAME)
+    }
+
+    /// `.RSmeta/duckdb/engine_extensions.policy`：引擎扩展的能力白名单。
+    ///
+    /// 只放 policy，不放字节：引擎扩展的 `.duckdb_extension` 仍在
+    /// `<RDS_HOME>/third_party/duckdb`（系统级、全项目共用一份，避免每项目几十 MB 冗余）。
+    /// 文件缺失 = 未表态，由 `store::duckdb_policy` 给出默认值，读取时不落盘。
+    pub fn engine_extensions_policy(&self) -> PathBuf {
+        self.duckdb_dir().join(ENGINE_EXTENSIONS_POLICY_FILE)
+    }
+
+    /// `.RSmeta/duckdb/connection_extensions.policy`：用户连接扩展的白名单 / 指纹 / 自动加载。
+    ///
+    /// 与引擎侧分开两个文件：用户可单独打开一侧的自动加载，不影响另一侧。
+    pub fn connection_extensions_policy(&self) -> PathBuf {
+        self.duckdb_dir().join(CONNECTION_EXTENSIONS_POLICY_FILE)
     }
 
     /// `.RSmeta/trash/`：项目内软删除。
@@ -267,6 +309,43 @@ mod tests {
             Path::new("D:/p/A1/scratchpad/mock")
         );
         assert_eq!(p.resources_dir(), Path::new("D:/p/A1/resources"));
+    }
+
+    /// 引擎与用户连接的凭据必须落在**两棵不同的子树**下——DuckDB 会把
+    /// `secret_directory` 下直接存放的 `.duckdb_secret` 自动载入，混层就是串味。
+    #[test]
+    fn secrets_are_split_between_engine_and_each_connection() {
+        let p = ProjectPaths::new("D:/p/A1");
+        assert_eq!(
+            p.secrets_engine_dir(),
+            Path::new("D:/p/A1/.RSmeta/secrets/engine")
+        );
+        assert_eq!(
+            p.secrets_connection_dir("conn-001"),
+            Path::new("D:/p/A1/.RSmeta/secrets/connections/conn-001")
+        );
+        assert_eq!(
+            p.secrets_connection_dir("conn-002"),
+            Path::new("D:/p/A1/.RSmeta/secrets/connections/conn-002")
+        );
+        assert_ne!(
+            p.secrets_engine_dir(),
+            p.secrets_connection_dir("engine"),
+            "连接名恰好叫 engine 也不能和引擎目录重合"
+        );
+    }
+
+    #[test]
+    fn extension_policies_live_under_project_duckdb_dir() {
+        let p = ProjectPaths::new("D:/p/A1");
+        assert_eq!(
+            p.engine_extensions_policy(),
+            Path::new("D:/p/A1/.RSmeta/duckdb/engine_extensions.policy")
+        );
+        assert_eq!(
+            p.connection_extensions_policy(),
+            Path::new("D:/p/A1/.RSmeta/duckdb/connection_extensions.policy")
+        );
     }
 
     #[test]

@@ -8790,6 +8790,7 @@ dependencies = [
  "sha2 0.10.9",
  "specta",
  "tokio",
+ "toml 1.1.5+spec-1.1.0",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",

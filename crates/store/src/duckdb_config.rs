@@ -7,8 +7,11 @@
 //!
 //! engine `DuckDBManager` 保留同名 `pub(crate)` 委托，engine 内部调用零改动。
 
+use std::path::{Path, PathBuf};
+
 use duckdb::Connection;
 
+use paths::ProjectPaths;
 use shared::error::{CommonError, CoreError};
 
 /// 内存库的内存上限默认值（可用 [`ENV_MEMORY_LIMIT`] 覆盖）。
@@ -29,6 +32,67 @@ const DEFAULT_TEMP_SIZE_LIMIT: &str = "10GB";
 /// 覆盖溢写目录上限的环境变量。
 const ENV_TEMP_SIZE_LIMIT: &str = "RDS_DUCKDB_MAX_TEMP_SIZE";
 
+/// 一条 DuckDB 连接属于谁——决定扩展 / 凭据的落点与自动加载行为。
+///
+/// 项目为根之后，"系统级默认 + 用户属性反向覆盖"这个隐含假设不成立（见
+/// `docs/architecture/database/engine-project-root-and-parquet-assets.md` §5.4），
+/// 所以把作用域显式化。三个变体的差异：
+///
+/// | 项 | `System` | `Engine` | `UserConnection` |
+/// | --- | --- | --- | --- |
+/// | 扩展目录 | 系统 | 系统（字节共用一份） | 项目 |
+/// | 凭据目录 | 系统 | 项目（`secrets/engine`） | 项目（`secrets/connections/<id>`） |
+/// | 自动加载 | 开 | 关（按 policy 显式 `LOAD`） | 关（由 policy 决定，本刀未接线） |
+///
+/// [`DuckDbScope::System`] 是**过渡变体**：它保持改造前的系统级语义，让所有现有
+/// 调用点零改动。刀 5 / 刀 6 收口后删除，届时每个调用点都必须显式说明自己是谁。
+#[derive(Debug, Clone, Copy)]
+pub enum DuckDbScope<'a> {
+    /// 系统级默认（改造前的行为）。
+    System,
+    /// 分析引擎实例（一个项目一个实例）。
+    Engine { project: &'a Path },
+    /// 用户连接自己的 DuckDB 库（一个连接一个目录）。
+    UserConnection { project: &'a Path, conn_id: &'a str },
+}
+
+impl DuckDbScope<'_> {
+    /// `SET extension_directory` 的取值。
+    ///
+    /// 引擎与系统共用 `<RDS_HOME>/third_party/duckdb`：扩展字节是全项目共用的一份
+    /// （约 141 MB），按项目复制没有收益；项目侧只有 policy。
+    pub fn extension_directory(self) -> PathBuf {
+        match self {
+            Self::System | Self::Engine { .. } => paths::extensions_dir(),
+            Self::UserConnection { project, .. } => {
+                ProjectPaths::new(project).duckdb_extensions_dir()
+            }
+        }
+    }
+
+    /// `SET secret_directory` 的取值；`None` = 取不到，跳过设置（保持旧行为）。
+    pub fn secret_directory(self) -> Option<PathBuf> {
+        match self {
+            Self::System => crate::persistence::get_secrets_dir().ok(),
+            Self::Engine { project } => Some(ProjectPaths::new(project).secrets_engine_dir()),
+            Self::UserConnection { project, conn_id } => {
+                Some(ProjectPaths::new(project).secrets_connection_dir(conn_id))
+            }
+        }
+    }
+
+    /// `SET autoload_known_extensions` 的取值。
+    ///
+    /// 引擎侧恒为关：能力由 `engine_extensions.policy` 白名单逐个显式 `LOAD`，
+    /// 否则用户一条 `LOAD` 就能绕过 policy（见方案 §5.2）。
+    pub fn autoload_known_extensions(self) -> bool {
+        match self {
+            Self::System => true,
+            Self::Engine { .. } | Self::UserConnection { .. } => false,
+        }
+    }
+}
+
 /// 配置 DuckDB 连接的默认参数。
 ///
 /// **所有长期存活的 DuckDB 连接都要过这里**（全局 / 项目 / 读取池 / 加速会话 / duckdb 驱动）。
@@ -40,14 +104,14 @@ const ENV_TEMP_SIZE_LIMIT: &str = "RDS_DUCKDB_MAX_TEMP_SIZE";
 /// 0. **数据根**：`home_directory` 钉到 `<RDS_HOME>`——DuckDB 的默认派生路径（默认扩展目录、
 ///    默认密钥目录、文件缓存）都以 `~/.duckdb` 为根；钉住它之后，**即便某处漏设了下面两条
 ///    显式目录**，产物也只会落在数据根内，不会写用户家目录；
-/// 1. **扩展目录**：一律 `<RDS_HOME>/third_party/duckdb`（可整体删除/预置，版本层由 DuckDB
-///    自己在下面追加 `<版本>/<平台>/`）；
+/// 1. **扩展目录**：由作用域决定（见 [`DuckDbScope::extension_directory`]）——引擎与
+///    系统级共用 `<RDS_HOME>/third_party/duckdb`（可整体删除/预置，版本层由 DuckDB
+///    自己在下面追加 `<版本>/<平台>/`），用户连接用项目目录；
 /// 2. **不静默联网**：`autoinstall_known_extensions = false`——SQL 里出现未安装的扩展
 ///    函数时**报错**而不是偷偷下载（企业内网里那是“莫名卡住”）；`INSTALL` 一律由我们
 ///    显式做（见 engine `duckdb/extensions.rs` 与联邦的扩展门控）；
-/// 3. **已装的自动加载**：`autoload_known_extensions = true`——它只加载**本地已装**的
-///    扩展，无网络副作用，保住日常体验（关掉它会让“之前能用”的查询突然报未加载）；
-///    同时显式允许社区扩展（联邦要用 `mssql` / `oracle_scanner`，它们都是社区扩展）；
+/// 3. **自动加载**：系统级作用域沿用 `true`（加载**本地已装**，无网络副作用，保住日常
+///    体验）；项目作用域恒为 `false`，能力由 policy 白名单逐个显式 `LOAD`；
 /// 4. **内存闸**：`memory_limit`（DuckDB 默认是物理内存的 80%——桌面应用不该把机器吃光）；
 /// 5. **溢写口**：`temp_directory` 钉到数据根的 `tmp/`（到顶时溢写到这里，而不是系统
 ///    临时目录；那是用户清理不到的角落），并给溢写总量上也一把限。
@@ -63,8 +127,16 @@ const ENV_TEMP_SIZE_LIMIT: &str = "RDS_DUCKDB_MAX_TEMP_SIZE";
 /// - `Ok(())`: 配置成功
 /// - `Err(CoreError)`: 配置失败
 pub fn configure_connection(conn: &Connection) -> Result<(), CoreError> {
+    configure(conn, DuckDbScope::System)
+}
+
+/// 按显式作用域配置一条 DuckDB 连接。
+///
+/// 落点与自动加载由 `scope` 决定（见 [`DuckDbScope`]），其余设置（内存闸、溢写口、
+/// 临时目录、`home_directory` 兜底）对所有作用域一致。
+pub fn configure(conn: &Connection, scope: DuckDbScope<'_>) -> Result<(), CoreError> {
     // 扩展目录：尽量先建出来（`INSTALL` 与离线预置都需要它）
-    let extensions_dir = paths::extensions_dir();
+    let extensions_dir = scope.extension_directory();
     if let Err(e) = std::fs::create_dir_all(&extensions_dir) {
         tracing::warn!(
             "[duckdb] 扩展目录 {} 建不出来（{e}）：安装扩展时可能失败",
@@ -87,23 +159,34 @@ pub fn configure_connection(conn: &Connection) -> Result<(), CoreError> {
         format!("SET extension_directory = '{}'", extensions_dir.display()),
         // 不静默联网（未装的扩展直接报错；装上是我们的事）
         "SET autoinstall_known_extensions = false".to_string(),
-        // 已装的自动加载（无网络副作用）
-        "SET autoload_known_extensions = true".to_string(),
+        // 自动加载：系统级作用域沿用旧行为（加载本地已装）；项目作用域恒关，
+        // 由 policy 白名单显式 `LOAD`——否则一条 SQL 就能绕过 policy。
+        format!(
+            "SET autoload_known_extensions = {}",
+            scope.autoload_known_extensions()
+        ),
     ];
 
-    // Secret 目录：凭据由 `workbench::services::secret_integration` 注册到
-    // `{system}/secrets`，会话必须指向同一个目录才看得到它们。
+    // Secret 目录：由作用域决定（系统 / 项目引擎 / 某个用户连接）。
     // **不设的后果**：挂网络源时连接串里的口令是脱敏的（`user:******@`），
     // DuckDB 拿 `******` 去认证 → 真机上表现为“加速 / 联邦挂不上源库”，
     // 而错误信息只说认证失败，看不出是目录没对上。
     //
     // 这一条**单独执行**且容错，原因见下面 `execute_batch` 处的注释。
-    let secret_setting = match crate::persistence::get_secrets_dir() {
-        Ok(dir) => Some(format!("SET secret_directory = '{}'", dir.display())),
-        Err(e) => {
-            tracing::warn!(
-                "[duckdb] Secret 目录不可用（{e}）：本地加速 / 联邦的网络源可能认证失败"
-            );
+    let secret_setting = match scope.secret_directory() {
+        Some(dir) => {
+            // 项目作用域下目录可能还不存在（首次打开）；建不出来只告警，
+            // 设置照发——目录真的不可写时会在认证阶段暴露成“找不到凭据”。
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                tracing::warn!(
+                    "[duckdb] 凭据目录 {} 建不出来（{e}）：本地加速 / 联邦的网络源可能认证失败",
+                    dir.display()
+                );
+            }
+            Some(format!("SET secret_directory = '{}'", dir.display()))
+        }
+        None => {
+            tracing::warn!("[duckdb] Secret 目录不可用：本地加速 / 联邦的网络源可能认证失败");
             None
         }
     };
@@ -158,19 +241,20 @@ pub fn configure_connection(conn: &Connection) -> Result<(), CoreError> {
     // 所以这里只吞这一句话对应的错误（留 warn），其余错误照旧致命：
     // 目录真的写错 / 权限不对时，仍会在挂源认证阶段以「找不到凭据」暴露出来。
     if let Some(setting) = &secret_setting
-        && let Err(error) = conn.execute_batch(&format!("{setting};")) {
-            let text = error.to_string();
-            if text.contains("secret manager is used") {
-                tracing::warn!(
-                    "[duckdb] {setting} 本次未生效（{error}）：secret manager 已被本进程用过的实例占用，\
+        && let Err(error) = conn.execute_batch(&format!("{setting};"))
+    {
+        let text = error.to_string();
+        if text.contains("secret manager is used") {
+            tracing::warn!(
+                "[duckdb] {setting} 本次未生效（{error}）：secret manager 已被本进程用过的实例占用，\
                      DuckDB 不允许再改目录；上一次配置已指向同一处，保持原值即可"
-                );
-            } else {
-                return Err(CoreError::common(CommonError::General(format!(
-                    "配置 DuckDB 连接失败: {error}（设置：{setting}）"
-                ))));
-            }
+            );
+        } else {
+            return Err(CoreError::common(CommonError::General(format!(
+                "配置 DuckDB 连接失败: {error}（设置：{setting}）"
+            ))));
         }
+    }
 
     // 只在 debug 级：本函数对每个连接都会跑（非 Windows 还有读取连接池）
     tracing::debug!("[duckdb] 连接配置已应用：{}", settings.join("; "));
@@ -326,5 +410,102 @@ mod tests {
             size_setting(Some(OsString::from("   ")), default, "RDS_TEST"),
             default
         );
+    }
+
+    /// 读一条会话设置的字符串值（DuckDB 原样回显，不做路径归一化）。
+    fn setting(conn: &Connection, key: &str) -> String {
+        conn.query_row(&format!("SELECT current_setting('{key}')"), [], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap_or_else(|_| format!("<读不到 {key}>"))
+        .replace('\\', "/")
+    }
+
+    fn bool_setting(conn: &Connection, key: &str) -> bool {
+        conn.query_row(&format!("SELECT current_setting('{key}')"), [], |row| {
+            row.get::<_, bool>(0)
+        })
+        .unwrap_or_else(|_| panic!("读不到 {key}"))
+    }
+
+    fn temp_project(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("rds-scope-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// 引擎作用域：扩展仍在系统目录（字节共用一份），凭据落项目 `secrets/engine`，
+    /// 自动加载恒关（能力要按 policy 显式 `LOAD`）。
+    #[test]
+    fn configure_engine_scope_uses_project_secret_dir() {
+        let project = temp_project("engine");
+        let conn = Connection::open_in_memory().unwrap();
+        configure(&conn, DuckDbScope::Engine { project: &project }).expect("配置引擎连接");
+
+        let expected = |p: std::path::PathBuf| p.display().to_string().replace('\\', "/");
+
+        assert_eq!(
+            setting(&conn, "extension_directory"),
+            expected(paths::extensions_dir()),
+            "引擎扩展字节在系统目录，不按项目复制"
+        );
+        assert_eq!(
+            setting(&conn, "secret_directory"),
+            expected(project.join(".RSmeta").join("secrets").join("engine")),
+            "引擎凭据落项目级"
+        );
+        assert!(
+            project
+                .join(".RSmeta")
+                .join("secrets")
+                .join("engine")
+                .is_dir(),
+            "配置时就该把凭据目录建出来"
+        );
+        assert!(
+            !bool_setting(&conn, "autoload_known_extensions"),
+            "引擎侧不许自动加载：policy 之外的东西不能进来"
+        );
+
+        let _ = std::fs::remove_dir_all(&project);
+    }
+
+    /// 用户连接作用域：扩展在项目目录，凭据按 `conn_id` 一连接一目录。
+    #[test]
+    fn configure_user_connection_scope_is_per_connection() {
+        let project = temp_project("conn");
+        let conn = Connection::open_in_memory().unwrap();
+        configure(
+            &conn,
+            DuckDbScope::UserConnection {
+                project: &project,
+                conn_id: "conn-001",
+            },
+        )
+        .expect("配置用户连接");
+
+        let expected = |p: std::path::PathBuf| p.display().to_string().replace('\\', "/");
+
+        assert_eq!(
+            setting(&conn, "extension_directory"),
+            expected(project.join(".RSmeta").join("duckdb").join("extensions")),
+            "用户连接的扩展落项目目录，不写 C 盘也不串别的项目"
+        );
+        assert_eq!(
+            setting(&conn, "secret_directory"),
+            expected(
+                project
+                    .join(".RSmeta")
+                    .join("secrets")
+                    .join("connections")
+                    .join("conn-001")
+            )
+        );
+        assert!(
+            !bool_setting(&conn, "autoload_known_extensions"),
+            "自动加载由 connection policy 决定，本刀未接线前先关"
+        );
+
+        let _ = std::fs::remove_dir_all(&project);
     }
 }
