@@ -84,6 +84,7 @@ pub fn render(entity: Entity<EditorView>) -> AnyElement {
             entry_tooltip: "自定义工具栏",
             entry_icon: None,
             width_rems: crate::chrome::TOOLBAR_CUSTOMIZE_WIDTH,
+            max_height_rems: crate::chrome::TOOLBAR_CUSTOMIZE_MAX_HEIGHT,
             // 编辑器工具栏是"全局默认布局"的持有者：其它文档「重置」都回到这份（刀 3）
             save_default_label: Some("设为默认"),
         },

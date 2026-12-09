@@ -18,8 +18,10 @@ use crate::scratchpad_view::scratchpad_toolbar;
 
 /// 自定义工具栏面板的 id 前缀（面板 / 各行 / 行内控件的 ElementId 由它拼出）
 const SP_TOOLBAR_CUSTOMIZE_PREFIX: &str = "scratchpad-toolbar-customize";
-/// 面板宽（rem：Sheet 里两行式列表，比编辑器面板宽一点）
+/// 面板宽（rem：两行式列表，比编辑器面板宽一点）
 const SP_TOOLBAR_CUSTOMIZE_WIDTH: f32 = 22.0;
+/// 面板最大高（rem）：草稿箱两槽 + 二级行比编辑器更长，封顶后由列表自己滚
+const SP_TOOLBAR_CUSTOMIZE_MAX_HEIGHT: f32 = 24.0;
 
 impl ScratchpadView {
     /// 草稿箱面板（M5）：根 = `{project}/scratchpad/`。
@@ -1201,9 +1203,10 @@ impl ScratchpadView {
         };
 
         let mut toolbar = div().v_flex().w_full();
-        // ── 自定义工具栏（2026-12-09 二次改版：面板换成 Sheet + 两级行）
+        // ── 自定义工具栏（2026-12-09 二次改版 + 同日形态回退）
         // 面板内容 = 布局投影出的「组 / 项」两级行，行上的眼睛 / 换区 / ⋯ 折成 `ToolbarOp`
         // 回 `apply_toolbar_op`：本文件不再自己摆开关与移动按钮。
+        // 面板形态：贴在 `sp-more-trigger` 下方的浮层（不是右侧抽屉），高度封顶后列表自己滚。
         // 入口 id 与 selector 仍是 `sp-more-trigger`（元素级对齐测试与自动化按它定位）。
         let more_btn = {
             let entity = entity.clone();
@@ -1225,6 +1228,7 @@ impl ScratchpadView {
                     // 视觉与统一之前一致：竖排三点
                     entry_icon: Some("icons/ellipsis-vertical.svg"),
                     width_rems: SP_TOOLBAR_CUSTOMIZE_WIDTH,
+                    max_height_rems: SP_TOOLBAR_CUSTOMIZE_MAX_HEIGHT,
                     // 草稿箱没有"全局默认"这回事：重置 = 回出厂（左 6 右 2）
                     save_default_label: None,
                 },

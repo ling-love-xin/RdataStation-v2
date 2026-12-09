@@ -101,7 +101,8 @@ pub const TOOLBAR_CUSTOMIZE_WIDTH: f32 = 20.0;
 
 /// 自定义工具栏面板的最大高（26rem = 416px @16px 基准）
 ///
-/// 默认布局 18 行 ≈ 430px，加上用户加的分隔符会继续长高；超过就滚动，不让弹层顶到窗口底。
+/// 面板锚在工具栏 ⋯ 按钮**下方**（`Anchor::TopLeft` 的 `Popover`，不是窗口边缘的抽屉），
+/// 九组全展开约 700px；超过这条线就由面板内的列表自己滚，不让弹层长到窗口底之外被裁。
 pub const TOOLBAR_CUSTOMIZE_MAX_HEIGHT: f32 = 26.0;
 
 /// 模板选择器面板宽（18rem = 288px @16px 基准）

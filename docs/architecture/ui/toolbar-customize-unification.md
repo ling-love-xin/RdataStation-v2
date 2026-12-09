@@ -738,3 +738,63 @@ settings 键不变（`editor.toolbar_default` / `scratchpad.toolbar_layout`）�
 3. **`panel_toolbar_chrome.rs` / `toolbar_right.rs` 两个测试文件**在并行会话的改动清单里，
    本次没有按新模型改写它们的旧口径 —— 目前编译与测试都过（它们断言的是元素 id 而非模型字段），
    但若并行会话那边继续动，冲突面在这里。
+
+---
+
+## §19 形态回退：面板由右侧 Sheet 抽屉改为贴「⋯」的 Popover（2026-12-09）
+
+**与前两节冲突时以本节为准**：§17.6「面板：Popover → Sheet」与 §18.1 刀 2「Sheet + 两级行」描述的
+右侧抽屉形态**已被推翻**，本节记录推翻的原因与当前真实形态。
+
+### 19.1 用户裁决（原话）
+
+> 「这两个 sheet 直接在按钮下方 简单弹窗即可，而不是靠近左侧，同时修改的还有 全局状态栏处分析引擎的设计，
+> 区域不应该完全填充」「我们 sheet 大小 高低 应该是合理的」
+
+即：面板要**贴着触发按钮**在它下方弹出，不要从窗口边缘滑出、不要撑满一列。
+
+### 19.2 为什么 Sheet 做不到（组件事实，非判断）
+
+| 事实 | 出处 |
+| --- | --- |
+| `Sheet` 只能贴窗口四边：`Placement::{Top,Right,Bottom,Left}` 分别渲染成 `top_0()` / `right_0()` / `bottom_0()` / `left_0()` | `vendor/gpui-component/src/sheet.rs:207-212` |
+| 它没有 `anchor` / `offset`，也没有「贴某个元素出现」的入口 | 同上（`Sheet` 公开面只有 `title/footer/size/resizable/overlay/overlay_closable/on_close`） |
+| 默认 `Placement::Right` + 350px，且渲染层自带 `flex_1 + overflow_y_scrollbar` 的满高滚动区 | `sheet.rs:236-244` |
+
+「贴按钮下方」+「尺寸合理」两条，用 `Sheet` 无法同时满足 —— 不是参数没调对。
+
+### 19.3 现在的真实形态
+
+```
+Popover::new(config.id("popover"))
+    .anchor(Anchor::TopLeft)      // 工具栏贴窗口顶部：向下开、与按钮左沿对齐
+    .overlay_closable(true)       // 点外部收起
+    .trigger(trigger)             // Button（Popover::trigger 要求 T: Selectable）
+    .content(|_state, _window, cx| panel_body(config, &rows, &icon, &on_op, cx))
+```
+
+- `customize_button(config, rows, icon, on_op)` 构造 `Button` 后转调
+  `customize_popover(config, trigger, rows, icon, on_op)`（想换入口样式时直接调后者）。
+- 面板主体抽成 `panel_body(config, &rows, &icon, &on_op, cx: &App)`：
+  动作栏（`N 组 · M 项` + 恢复默认 + 设为默认）→ 分隔线 → `flex_1 min_h_0 overflow_y_scrollbar` 的列表；
+  根节点 `w(rems(width_rems)).max_h(rems(max_height_rems))`。
+- `CustomizeConfig` 重新引入 `max_height_rems`（Popover 必须自己封顶，组件不会给满高滚动区）：
+  编辑器 `TOOLBAR_CUSTOMIZE_MAX_HEIGHT = 26.0`，草稿箱 `SP_TOOLBAR_CUSTOMIZE_MAX_HEIGHT = 24.0`。
+- 开合交给组件记账（非受控）：工具栏面板没有互斥对象，不需要像状态栏那样由视图持有 `Option<Open>`。
+- 删除了 `open_customize_sheet`；不再 import `WindowExt`。
+
+### 19.4 与 §18 的关系
+
+§18 的**模型层结论全部有效**（组一等公民、编码 v2、`GroupId` 跨槽唯一、`collapsed` 只管面板、
+草稿箱两区平铺、`ToolbarOp` 11 变体）。被推翻的只有**承载容器**这一层：`Sheet` → `Popover`。
+`apply_toolbar_op(op, window, cx)` 的 `Window` 参数仍然需要（动作里有需要 `window` 的分支），保留。
+
+### 19.5 验证
+
+- `cargo check -p rds-toolbar-ui -p rds-editor-ui -p rds-scratchpad --all-targets`（`-j 2`）通过、零 warning。
+- `cargo test -p rds-toolbar-ui`：6 passed；编辑器工具栏四个 target：6 / 2 / 3 / 15 passed。
+- 真机目视未做（按项目约定不擅自启动程序）。
+
+**注**：`--all-targets` 一次并行编十几个 test binary 会在本机（空闲内存 ~5GB）触发
+`memory allocation of 1048576 bytes failed`，随后出现一连串「can't find crate」假错 ——
+判据是日志里的 `Finished`，不是退出码；重跑一律加 `-j 2`（或 `-j 1`）。

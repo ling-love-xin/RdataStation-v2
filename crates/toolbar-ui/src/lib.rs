@@ -1,16 +1,20 @@
-// 责任: 工具栏自定义面板的通用渲染层 —— 把布局模型投影成「组 / 项」两级行，画成右侧 Sheet，
-// 并把每次点击折成一次 [`ToolbarOp`] 交回调用方。本 crate 不认识任何具体工具栏或业务视图。
+// 责任: 工具栏自定义面板的通用渲染层 —— 把布局模型投影成「组 / 项」两级行，画成**锚在入口按钮
+// 下方的浮层**，并把每次点击折成一次 [`ToolbarOp`] 交回调用方。本 crate 不认识任何具体工具栏或业务视图。
 //
 // 边界：只依赖 `rds-toolbar-layout`（纯模型）与 gpui-kit。行从哪来、每项画什么图标、操作落到
 // 哪个视图，全由调用方注入（[`customize_button`] 的 `rows` / `icon` / `on_op` 三个参数）。
 // 本层不校验移动合法性——禁用位一律照模型投影出来的位置摆（灰不灰由投影说）。
 //
-// 为什么是 Sheet 而不是 Popover：面板要放「组 + 成员」两级、每行三个控件，弹层一旦超过视口底部
-// 就被截断；Sheet 占满窗口高度并自带滚动区，`Popover` 只能给 `max_h` 上限。
-// `DropdownMenu` 也不用：菜单实体是缓存的，改完可见性后内容会陈旧（旧实现踩过）。
+// 形态（用户 2026-12-09 裁决）：面板是**贴着 ⋯ 按钮往下开的小浮层**，不是从窗口边缘滑出的抽屉。
+// 曾经走过两条路，都不再采用：
+//   - 右侧 `Sheet`：`Sheet` 只能贴窗口四边、没有 anchor（`vendor/gpui-component/src/sheet.rs`
+//     的四条 placement 全是 `*_0()` 贴边），视觉上离按钮很远、还强制撑满一列的整高；
+//   - `DropdownMenu`：菜单实体是缓存的，改完可见性后内容会陈旧（旧实现踩过）。
+// `Popover` 是唯一能同时满足「锚在按钮上」与「内容每帧按当前布局重算」的容器
+// （`content` 回调每帧重跑，`vendor/gpui-component/src/popover.rs:260-273`）。
 //
-// Sheet 的 builder 是 `Fn`，层重建时会再跑一遍——所以 `rows` / `icon` / `on_op` 都按 `Clone`
-// 约束（调用方捕获的是实体句柄，clone 是廉价的），且本层绝不在 builder 里建持久实体。
+// 尺寸：宽 `width_rems`、高封顶 `max_height_rems`（都按 rem，随界面字号缩放），超出由列表自己滚。
+// 封顶是必须的——`Popover` 不像 `Sheet` 那样自带滚动区，不封顶就直接长到视口外被裁。
 //
 // 竖线不再是一个对象：工具栏渲染在相邻节点之间自动画分隔，面板里没有「分隔符行」，
 // 也就不存在「加一条 / 删一条 / 挪一条」——切组用「自此另起一组」「与下一组合并」。
@@ -20,9 +24,10 @@ use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::Icon;
 use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton, Toggle};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::separator::Separator;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::*;
 use toolbar_layout::{Edge, Group, GroupId, Item, Layout, Node, NodeRef, Side, Step, ToolbarItem};
 
@@ -166,11 +171,13 @@ pub struct CustomizeConfig {
     pub entry_tooltip: &'static str,
     /// 入口按钮的图标（资源路径，如 `icons/ellipsis-vertical.svg`）；`None` = 组件库的 `Ellipsis`
     pub entry_icon: Option<&'static str>,
-    /// Sheet 宽度（rem 倍率，随界面字号缩放；不写像素）
-    ///
-    /// 旧实现的 `max_height_rems` 不要了：`Popover` 时代要靠它给弹层封顶，
-    /// Sheet 高度由窗口决定、列表自己滚动。
+    /// 面板宽度（rem 倍率，随界面字号缩放；不写像素）
     pub width_rems: f32,
+    /// 面板高度上限（rem 倍率）：超过就由列表自己滚
+    ///
+    /// `Popover` 没有 `Sheet` 那种「占满窗口高度 + 自带滚动区」的托管
+    /// （`vendor/gpui-component/src/sheet.rs:236-244`），高度只能自己封顶。
+    pub max_height_rems: f32,
     /// 底部「设为默认」按钮的文案；`None` = 该工具栏不提供"存默认"（只回出厂重置）
     pub save_default_label: Option<&'static str>,
 }
@@ -267,10 +274,10 @@ fn row_item<I: ToolbarItem>(
     }
 }
 
-/// 自定义工具栏的入口按钮：点一下打开面板
+/// 自定义工具栏的入口按钮：点一下在按钮下方展开面板
 ///
 /// 三个注入点：
-/// - `rows`：打开面板时现算行（Sheet 的 builder 每帧重建，布局改了立刻反映）；
+/// - `rows`：面板每帧现算行（Popover 的内容回调每帧重跑，布局改了立刻反映）；
 /// - `icon`：每项在面板里的图标（模型不依赖图标与主题，那是 ui 的事）；
 /// - `on_op`：一次点击的落地（调用方通常转调自己的单一入口方法）。
 pub fn customize_button<I, R, C, O>(
@@ -285,7 +292,7 @@ where
     C: Fn(I) -> Option<IconName> + Clone + 'static,
     O: Fn(ToolbarOp<I>, &mut Window, &mut App) + Clone + 'static,
 {
-    Button::new(SharedString::from(config.entry_selector))
+    let trigger = Button::new(SharedString::from(config.entry_selector))
         .ghost()
         .small()
         .icon(match config.entry_icon {
@@ -293,94 +300,114 @@ where
             None => Icon::new(IconName::Ellipsis),
         })
         .tooltip(config.entry_tooltip)
-        .debug_selector(move || config.entry_selector.to_string())
-        .on_click(move |_, window, cx| {
-            open_customize_sheet(window, cx, config, rows.clone(), icon.clone(), on_op.clone());
-        })
-        .into_any_element()
+        .debug_selector(move || config.entry_selector.to_string());
+    customize_popover(config, trigger, rows, icon, on_op)
 }
 
-/// 打开面板（调用方也可以自己给一个别的入口，不必用 [`customize_button`] 的按钮）
-pub fn open_customize_sheet<I, R, C, O>(
-    window: &mut Window,
-    cx: &mut App,
+/// 把面板挂在**调用方给的按钮**上（入口想换样式就用这个，不必套默认的 ⋯ 图标按钮）
+///
+/// 锚点是 `Anchor::TopLeft`：弹层从按钮下方展开、与按钮左沿对齐——工具栏贴窗口顶部，
+/// 下方才有地方（状态栏那套 `Anchor::BottomLeft` 是向上开，两侧别抄错）。
+/// 开合交给组件自己记账：工具栏面板没有互斥对象，不需要像状态栏那样由视图持有
+/// `Option<Open>` 这一格。
+pub fn customize_popover<I, R, C, O>(
     config: CustomizeConfig,
+    trigger: Button,
     rows: R,
     icon: C,
     on_op: O,
-) where
+) -> AnyElement
+where
     I: ToolbarItem,
     R: Fn(&App) -> Vec<Row<I>> + Clone + 'static,
     C: Fn(I) -> Option<IconName> + Clone + 'static,
     O: Fn(ToolbarOp<I>, &mut Window, &mut App) + Clone + 'static,
 {
-    let width = rems(config.width_rems);
-    window.open_sheet(cx, move |sheet, _window, cx| {
-        let muted = cx.theme().colors.muted_foreground;
-        let model = rows(cx);
-        let group_count = model
-            .iter()
-            .filter(|row| matches!(row, Row::Group { .. }))
-            .count();
-        let item_count = model
-            .iter()
-            .map(|row| match row {
-                Row::Group { items, .. } => items.len(),
-                Row::Item { .. } => 1,
-            })
-            .sum::<usize>();
+    Popover::new(config.id("popover"))
+        .anchor(Anchor::TopLeft)
+        .overlay_closable(true)
+        .trigger(trigger)
+        .content(move |_state, _window, cx| panel_body(config, &rows, &icon, &on_op, cx))
+        .into_any_element()
+}
 
-        // 动作栏在面板顶部：整份布局的存 / 恢复，与逐行的排布动作分开
-        let mut actions = div()
-            .h_flex()
-            .w_full()
-            .items_center()
-            .gap_1()
-            .child(
-                div()
-                    .flex_1()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(format!("{group_count} 组 · {item_count} 项")),
-            )
-            .child(reset_button(config, on_op.clone()));
-        if let Some(label) = config.save_default_label {
-            actions = actions.child(save_default_button(config, on_op.clone(), label));
-        }
+/// 面板本体：动作栏（计数 + 恢复默认 / 设为默认）+ 两级行列表
+///
+/// 由 `Popover::content` **每帧**调用（`vendor/gpui-component/src/popover.rs:260-273`），
+/// 所以这里只读、不建实体：`rows(cx)` 现算，点击回调拿到的也是调用方的实体句柄。
+fn panel_body<I, R, C, O>(
+    config: CustomizeConfig,
+    rows: &R,
+    icon: &C,
+    on_op: &O,
+    cx: &App,
+) -> AnyElement
+where
+    I: ToolbarItem,
+    R: Fn(&App) -> Vec<Row<I>>,
+    C: Fn(I) -> Option<IconName>,
+    O: Fn(ToolbarOp<I>, &mut Window, &mut App) + Clone + 'static,
+{
+    let muted = cx.theme().colors.muted_foreground;
+    let model = rows(cx);
+    let group_count = model
+        .iter()
+        .filter(|row| matches!(row, Row::Group { .. }))
+        .count();
+    let item_count = model
+        .iter()
+        .map(|row| match row {
+            Row::Group { items, .. } => items.len(),
+            Row::Item { .. } => 1,
+        })
+        .sum::<usize>();
 
-        let mut list = div()
-            .id(config.id("list"))
-            .test_support()
-            .v_flex()
-            .w_full()
-            .gap_1();
-        for row in model {
-            list = list.child(row_view(config, row, &icon, &on_op, muted));
-        }
+    // 动作栏在面板顶部：整份布局的存 / 恢复，与逐行的排布动作分开
+    let mut actions = div()
+        .h_flex()
+        .w_full()
+        .items_center()
+        .gap_1()
+        .child(
+            div()
+                .flex_1()
+                .text_xs()
+                .text_color(muted)
+                .child(format!("{group_count} 组 · {item_count} 项")),
+        )
+        .child(reset_button(config, on_op.clone()));
+    if let Some(label) = config.save_default_label {
+        actions = actions.child(save_default_button(config, on_op.clone(), label));
+    }
 
-        sheet
-            .title("自定义工具栏")
-            .size(width)
-            .resizable(false)
-            .child(
-                div()
-                    .v_flex()
-                    .w_full()
-                    .h_full()
-                    .gap_2()
-                    .child(actions)
-                    .child(Separator::horizontal())
-                    .child(
-                        div()
-                            .id(config.id("panel"))
-                            .test_support()
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scrollbar()
-                            .child(list),
-                    ),
-            )
-    });
+    let mut list = div()
+        .id(config.id("list"))
+        .test_support()
+        .v_flex()
+        .w_full()
+        .gap_1();
+    for row in model {
+        list = list.child(row_view(config, row, icon, on_op, muted));
+    }
+
+    div()
+        .id(config.id("panel"))
+        .test_support()
+        .v_flex()
+        .w(rems(config.width_rems))
+        // 高度封顶 + 列表自己滚：Popover 没有 Sheet 那种「整高 + 托管滚动」
+        .max_h(rems(config.max_height_rems))
+        .gap_2()
+        .child(actions)
+        .child(Separator::horizontal())
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scrollbar()
+                .child(list),
+        )
+        .into_any_element()
 }
 
 /// 面板里的「图标功能」列（定宽 4 / 居中 / muted；没有图标也占位，保证各行文字左缘对齐）
@@ -989,6 +1016,7 @@ mod tests {
             entry_tooltip: "自定义工具栏",
             entry_icon: None,
             width_rems: 22.0,
+            max_height_rems: 24.0,
             save_default_label,
         }
     }
