@@ -16,7 +16,7 @@ use shared::error::{CommonError, CoreError};
 use shared::models::QueryResult;
 
 use crate::duckdb::accel::{self, AccelSource};
-use crate::duckdb::federation::registry::FederatedSource;
+use crate::duckdb::federation::registry::{FederatedSource, SessionSnapshot};
 use crate::duckdb::instance::{self, AnalysisSession};
 
 use super::channel::AnalysisChannel;
@@ -120,6 +120,23 @@ impl SessionHandle {
                 "源库直连档没有 DuckDB 会话：SQL 应由驱动执行，不该交给内核".to_string(),
             )),
             Self::Instance { session, .. } => session.run(sql),
+        }
+    }
+
+    /// 会话快照（逐源挂载事实 + 主源回退说明）；`None` = 这一档没有 DuckDB 会话。
+    ///
+    /// 纯内存读、不拿连接锁：**执行期**出错时用它把"哪个源没挂上"缀到报错后面
+    /// （`editor_services::sql::federation::explain_federation_error`）。
+    /// 不接这一步的后果：源没挂上时用户只看到 `Catalog "shop" does not exist`，
+    /// 会去查表名，而真因在挂载。
+    pub fn snapshot(&self) -> Option<SessionSnapshot> {
+        match self {
+            Self::None => None,
+            Self::Instance { session, .. } => Some(SessionSnapshot {
+                primary: session.primary_alias(),
+                sources: session.mounted_sources(),
+                primary_note: session.primary_note(),
+            }),
         }
     }
 }
@@ -301,6 +318,13 @@ mod tests {
 
     fn source_plan() -> crate::analysis::mount::SessionPlan {
         plan_for(&AnalysisChannel::Source, &[], None, "orders").unwrap()
+    }
+
+    /// 没有 DuckDB 会话的档位：`snapshot()` 必须是 `None`（调用方据此决定不补说明）
+    #[test]
+    fn source_channel_has_no_snapshot() {
+        assert!(SessionHandle::None.snapshot().is_none());
+        assert!(!SessionHandle::None.has_session());
     }
 
     fn accel_plan() -> crate::analysis::mount::SessionPlan {

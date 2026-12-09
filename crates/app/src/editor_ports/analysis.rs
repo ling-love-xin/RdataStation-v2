@@ -20,7 +20,8 @@ use editor_model::contract::ContractError;
 use editor_services::sql::analysis::{accel_plan, AnalysisGateway, AnalysisRequest};
 use editor_services::sql::executor::QueryOutcome;
 use editor_services::sql::federation::{
-    apply_registered_primary, plan_from_records, FedSourceRecord, FederatedPlan,
+    apply_registered_primary, explain_federation_error, plan_from_records, FedSourceRecord,
+    FederatedPlan,
 };
 use engine::analysis::channel::AnalysisChannel;
 use engine::analysis::kernel::{
@@ -98,7 +99,20 @@ async fn execute(
         }
     };
     let result = handle.run(sql).map_err(|error| {
-        ContractError::new(format!("{}通道执行失败：{error}", channel.label()))
+        let text = error.to_string();
+        // 联邦档的最后一公里：DuckDB 只会说 `Catalog "shop" does not exist`（它不知道
+        // 那是我们没挂上的源）。把该源的挂载失败原话缀上去——否则用户会去查表名，
+        // 而真因在挂载（缺库名 / 参数被拒 / 源库连不上）。
+        //
+        // 只在联邦档做：源库档没有 DuckDB 会话（`snapshot()` 为 None），加速档单源、
+        // 挂载失败在开会话时就已报错，走不到这里。
+        let text = match handle.snapshot() {
+            Some(snapshot) if channel == ExecChannel::Federated => {
+                explain_federation_error(&snapshot, text)
+            }
+            _ => text,
+        };
+        ContractError::new(format!("{}通道执行失败：{text}", channel.label()))
     })?;
     // 分析档没有 `after_row`：结果一定是"全部"，`truncated` 恒 false
     let table = super::sql::table(result, false)?;
