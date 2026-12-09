@@ -2130,6 +2130,25 @@ fn save_problem(error: SaveError) -> SaveProblem {
     SaveProblem::Other(text)
 }
 
+/// 打开文档前按需建连（DBeaver 同语义：开 SQL 编辑器顺手连上）。
+///
+/// 为什么需要：导航的「SQL 编辑器 / SQL 控制台」入口只把连接 id 带进请求，
+/// `open_document` 只记 `SessionBind`、不建连；于是文档开出来是「连接未建立」态，
+/// 点执行第一步就被 `RunError::NotConnected` 拒（用户看到的就是“编辑器无法执行 SQL”）。
+///
+/// 建连走端口同一条通道（`ensure_connected` → 导航运行时异步 spawn + 导航泵回填快照），
+/// 所以这里**不阻塞** UI 线程；失败也不拦开文档——文档本身可编辑，失败原因由导航面板报。
+fn connect_before_open(adapter: &Rc<RefCell<EditorAdapter>>, conn: Option<&str>) {
+    let Some(conn) = conn else { return };
+    let port = adapter.borrow().ports().connection.clone();
+    if port.is_connected(conn) {
+        return;
+    }
+    if let Err(error) = port.ensure_connected(conn) {
+        tracing::warn!(connection = conn, error = %error, "editor: 打开文档前的建连没有发起");
+    }
+}
+
 /// 执行计划被拒的对外理由（`None` = 连方言都取不到）
 ///
 /// 两句话分开说，是因为"没绑连接"和"绑了但不支持"对用户是两件事：前者去选执行器就解决，
@@ -2212,6 +2231,7 @@ impl EditorGateway for AppEditorGateway {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<DocKey, String> {
+        connect_before_open(&self.adapter, conn);
         let mut request = OpenRequest::untitled(open_preset(preset));
         if let Some(conn) = conn {
             request = request.with_connection(Some(ConnRef::new(conn)));
@@ -2230,6 +2250,7 @@ impl EditorGateway for AppEditorGateway {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<DocKey, String> {
+        connect_before_open(&self.adapter, conn);
         let mut request = OpenRequest::untitled(open_preset(preset));
         if let Some(conn) = conn {
             request = request.with_connection(Some(ConnRef::new(conn)));
@@ -2314,6 +2335,7 @@ impl EditorGateway for AppEditorGateway {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<DocKey, String> {
+        connect_before_open(&self.adapter, conn);
         let request = OpenRequest::query(sql, run)
             .with_connection(conn.map(|id| ConnRef::new(id.to_string())));
         self.open(request, window, cx)

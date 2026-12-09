@@ -71,6 +71,54 @@ impl ConnectionPort for Connected {
     }
 }
 
+/// 离线连接口：`ensure_connected` 把它变成已连，并记下被问过哪些 id。
+///
+/// 存在的理由：`Connected` 一开始就是通的，`ensure_connected` 永远不会被调到，
+/// 「打开文档顺手建连」这条行为只有离线态才看得见（导航入口只传 id、不建连）。
+struct OfflineConn {
+    id: &'static str,
+    name: &'static str,
+    connected: Cell<bool>,
+    ensured: RefCell<Vec<String>>,
+}
+
+impl OfflineConn {
+    fn new(id: &'static str, name: &'static str) -> Self {
+        Self {
+            id,
+            name,
+            connected: Cell::new(false),
+            ensured: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl ConnectionPort for OfflineConn {
+    fn list(&self) -> Vec<ConnectionInfo> {
+        vec![ConnectionInfo {
+            id: self.id.to_string(),
+            name: self.name.to_string(),
+            driver: "duckdb".to_string(),
+            connected: self.connected.get(),
+        }]
+    }
+    fn is_connected(&self, id: &str) -> bool {
+        id == self.id && self.connected.get()
+    }
+    fn ensure_connected(&self, id: &str) -> Result<(), ContractError> {
+        self.ensured.borrow_mut().push(id.to_string());
+        if id == self.id {
+            self.connected.set(true);
+            Ok(())
+        } else {
+            Err(ContractError::new("没有这条连接"))
+        }
+    }
+    fn dialect(&self, _id: &str) -> Option<String> {
+        Some("duckdb".to_string())
+    }
+}
+
 /// 方言可配置的连接口：执行计划用例要证明「duckdb 加前缀、mssql 明确拒绝」两条都是真行为
 struct DialectPort(&'static str);
 impl ConnectionPort for DialectPort {
@@ -793,6 +841,49 @@ fn a_console_is_transient_until_save_as_gives_it_a_path(cx: &mut TestAppContext)
         .expect("另存为不换文档");
     assert!(!face.transient, "有了落点就不再是控制台");
     assert!(!face.untitled, "有了落点就不是未命名");
+}
+
+#[gpui_kit::test]
+fn opening_a_document_connects_the_offline_connection_first(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let offline = Arc::new(OfflineConn::new("c1", "本地 DuckDB"));
+    let (gateway, cx) = boot_with_connection(cx, exec, offline.clone());
+
+    assert!(!offline.connected.get(), "前提：开局这条连接是离线的");
+
+    // 导航「SQL 编辑器」入口走的就是这一口：只带连接 id，不建连
+    let query = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1", false, Some("c1"), window, cx)
+            .expect("开查询")
+    });
+    assert_eq!(
+        offline.ensured.borrow().as_slice(),
+        ["c1"],
+        "开 SQL 编辑器必须先发起建连（否则第一次执行就被「尚未建立」拒）"
+    );
+    assert!(
+        offline.connected.get(),
+        "建连结果要落到快照上，后续执行才认"
+    );
+    let face = gateway
+        .documents()
+        .into_iter()
+        .find(|face| face.key == query)
+        .expect("查询必须出现在清单里");
+    assert_eq!(face.connection.as_deref(), Some("c1"), "文档仍绑同一条连接");
+
+    // 已通了不再重复发起：第二次开文档不该再问一次建连
+    cx.update(|window, cx| {
+        gateway
+            .open_console(DocPreset::Sql, Some("c1"), window, cx)
+            .expect("开控制台")
+    });
+    assert_eq!(
+        offline.ensured.borrow().len(),
+        1,
+        "已连通的连接不该被重复建连"
+    );
 }
 
 #[gpui_kit::test]
