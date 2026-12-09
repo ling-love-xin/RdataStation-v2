@@ -7,12 +7,11 @@ use duckdb::Connection;
 
 use shared::error::{CommonError, CoreError};
 
-/// DuckDB 连接池默认配置
+/// 读取连接池默认配置
+///
+/// 只作为 `set_read_pool_size()` 的返回值保留；实际连接池当前恒为空（见 `open()`），
+/// 读写共用唯一连接，因此这是"将来要开多连接"时的目标值，不是当前生效值。
 const DEFAULT_READ_POOL_SIZE: usize = 4;
-#[cfg(not(windows))]
-const MIN_READ_POOL_SIZE: usize = 1;
-#[cfg(not(windows))]
-const MAX_READ_POOL_SIZE: usize = 6;
 
 /// 全局 DuckDB 内存实例（单例）
 static GLOBAL_DUCKDB: OnceLock<Arc<Mutex<duckdb::Connection>>> = OnceLock::new();
@@ -393,7 +392,8 @@ impl DuckDBManager {
         Ok(DuckDBManager {
             db_path: path.to_path_buf(),
             write_conn,
-            // Windows：读连接池留空，read_conn() 回退到唯一连接
+            // 读连接池恒为空：读写共用唯一连接。不分平台的原因见上——
+            // 单连接是本项目的既定形态，`read_conn()` 与 `maintenance_conn()` 都回退到这里。
             read_pool: Vec::new(),
             maintenance_conn: None,
             read_index: AtomicUsize::new(0),
@@ -492,35 +492,6 @@ impl DuckDBManager {
     /// 不静默联网 / 已装自动加载 / 内存闸 / 溢写口）的完整说明见 `rds_store::duckdb_config`。
     pub(crate) fn configure_connection(conn: &Connection) -> Result<(), CoreError> {
         rds_store::duckdb_config::configure_connection(conn)
-    }
-
-    /// 创建读取连接池。
-    ///
-    /// # 参数
-    /// - `db`: Database 实例
-    /// - `size`: 连接池大小
-    ///
-    /// # 返回
-    /// - `Ok(Vec<Connection>)`: 连接池
-    /// - `Err(CoreError)`: 创建失败
-    #[cfg(not(windows))]
-    fn create_read_pool(path: &Path, size: usize) -> Result<Vec<Connection>, CoreError> {
-        let clamped_size = size.clamp(MIN_READ_POOL_SIZE, MAX_READ_POOL_SIZE);
-        let mut pool = Vec::with_capacity(clamped_size);
-
-        for i in 0..clamped_size {
-            let conn = Connection::open(path).map_err(|e| {
-                CoreError::common(CommonError::General(format!(
-                    "创建读取连接池第 {} 个连接失败: {}",
-                    i, e
-                )))
-            })?;
-
-            Self::configure_connection(&conn)?;
-            pool.push(conn);
-        }
-
-        Ok(pool)
     }
 
     /// 设置读取连接池大小。
@@ -628,27 +599,16 @@ mod tests {
             conn_ptrs.push(conn as *const Connection);
         }
 
-        // 轮询语义：Windows 单连接模式下所有读取连接回退到唯一连接（池为空），
-        // 非 Windows 多连接池模式应轮询覆盖全部读取连接
-        #[cfg(windows)]
-        {
-            let unique: std::collections::HashSet<_> = conn_ptrs.iter().collect();
-            assert_eq!(unique.len(), 1, "Windows 单连接模式应复用唯一连接");
-            assert_eq!(
-                conn_ptrs[0],
-                manager.write_conn() as *const Connection,
-                "单连接模式读取连接应等于写连接"
-            );
-        }
-        #[cfg(not(windows))]
-        {
-            let unique: std::collections::HashSet<_> = conn_ptrs.iter().collect();
-            assert_eq!(
-                unique.len(),
-                DEFAULT_READ_POOL_SIZE,
-                "轮询应覆盖所有读取连接"
-            );
-        }
+        // 连接池恒为空，读写共用唯一写连接（不分平台：见 `open()` 的说明）。
+        // 这里曾按 `cfg(not(windows))` 断言"轮询覆盖 4 个连接"，与实现不符，
+        // 在 Linux CI 上长期为红。
+        let unique: std::collections::HashSet<_> = conn_ptrs.iter().collect();
+        assert_eq!(unique.len(), 1, "单连接模式应复用唯一连接");
+        assert_eq!(
+            conn_ptrs[0],
+            manager.write_conn() as *const Connection,
+            "单连接模式读取连接应等于写连接"
+        );
 
         cleanup_test_db(&db_path);
         Ok(())
@@ -664,15 +624,8 @@ mod tests {
         // 维护连接应该是同一个
         assert_eq!(conn1 as *const Connection, conn2 as *const Connection);
 
-        // 维护连接与写入连接的关系：Windows 单连接模式二者相同（复用唯一连接），
-        // 非 Windows 多连接模式下二者不同
-        #[cfg(windows)]
+        // 维护连接恒为 None，回退到唯一写连接（与 `open()` 一致，不分平台）
         assert_eq!(
-            conn1 as *const Connection,
-            manager.write_conn() as *const Connection
-        );
-        #[cfg(not(windows))]
-        assert_ne!(
             conn1 as *const Connection,
             manager.write_conn() as *const Connection
         );

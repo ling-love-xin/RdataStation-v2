@@ -343,11 +343,17 @@ mod tests {
     use super::{DiskExtension, ExtensionDrift, ReportedExtension, assemble, judge};
     use crate::persistence::extension_store::DuckdbExtensionRow;
 
+    /// 扩展目录 `<root>/<kernel>/<platform>/<name>.duckdb_extension` 的平台无关拼法。
+    /// `parse_layout` 走 `Path::parent()`，而 `\` 在 Linux 上不是分隔符——写死 Windows
+    /// 路径会让 Linux CI 解析不出 kernel，`kernel_mismatch` 用例因此变红。
+    fn ext_path(kernel: &str, name: &str) -> String {
+        let s = std::path::MAIN_SEPARATOR;
+        format!("rds{s}extensions{s}{kernel}{s}windows_amd64{s}{name}.duckdb_extension")
+    }
+
     fn registered(name: &str, kernel: &str, source: &str) -> DuckdbExtensionRow {
         let mut row = DuckdbExtensionRow::installed(name, kernel, "windows_amd64", source);
-        row.file_path = Some(format!(
-            r"C:\rds\extensions\{kernel}\windows_amd64\{name}.duckdb_extension"
-        ));
+        row.file_path = Some(ext_path(kernel, name));
         row.installed_at = "2026-11-14 01:00:00".to_string();
         row
     }
@@ -355,9 +361,7 @@ mod tests {
     fn disk(name: &str, kernel: &str) -> DiskExtension {
         DiskExtension {
             name: name.to_string(),
-            path: format!(
-                r"C:\rds\extensions\{kernel}\windows_amd64\{name}.duckdb_extension"
-            ),
+            path: ext_path(kernel, name),
             size_bytes: Some(1_000),
             kernel_version: kernel.to_string(),
             platform: "windows_amd64".to_string(),
@@ -368,9 +372,7 @@ mod tests {
         ReportedExtension {
             name: name.to_string(),
             installed: true,
-            install_path: Some(format!(
-                r"C:\rds\extensions\{kernel}\windows_amd64\{name}.duckdb_extension"
-            )),
+            install_path: Some(ext_path(kernel, name)),
         }
     }
 

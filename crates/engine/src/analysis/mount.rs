@@ -379,7 +379,10 @@ mod tests {
     #[test]
     fn duckdb_file_owner_name_is_file_stem() {
         // primary 用文件主干名比较（ATTACH 后 catalog 默认取 stem）
-        let mounts = [MountSpec::duckdb_file(r"D:\data\an.duckdb")];
+        // 分隔符必须跟随平台：`\` 在 Linux 上不是分隔符，Path::file_stem 会把整串当主干，
+        // 这条用例曾在 Linux CI 上得到 "D:\data\an"
+        let path = format!("data{0}an.duckdb", std::path::MAIN_SEPARATOR);
+        let mounts = [MountSpec::duckdb_file(path)];
         assert_eq!(mounts[0].owner_name_for_test(), "an");
     }
 
