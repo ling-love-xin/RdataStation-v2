@@ -1054,7 +1054,11 @@ fn test_connection_reports_unknown_driver_without_io() {
     let service = make_service(&dir);
     let rt = runtime();
 
-    let result = rt.block_on(service.test(&input("bad", "no_such_driver", "x://y"), None));
+    // 凭据预检（2026-12-08）排在驱动解析之前：口令为空的网络连接会在这一步被拦下，
+    // 根本走不到「驱动未注册」。这条用例要测的是**驱动解析**，所以先把口令填上。
+    let mut bad = input("bad", "no_such_driver", "x://y");
+    bad.password = Some("pwd".into());
+    let result = rt.block_on(service.test(&bad, None));
     assert!(!result.success);
     assert!(
         result.message.contains("驱动") || result.message.contains("no_such_driver"),

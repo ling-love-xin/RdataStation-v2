@@ -213,19 +213,20 @@ fn editing_saved_connection_backfills_form(cx: &mut TestAppContext) {
         "编辑既有连接不应把已保存条目录入暂存区"
     );
 
-    // 6) 两列同底 + 右列不溢出：目录就绪（类型树有内容）时，侧栏不得把对话框撑高；
-    //    且右列最后一个固定块（结果行）必须装得进这一行——行高是固定的
-    //    （`rems(BODY_H)` 三向夹住），越出的部分会被 Dialog 的 body 裁掉
-    //    （旧实现：Tab 内容区写死 `rems(BODY_H)`，结果行被顶出行底 168px）。
+    // 6) 两列同底 + 右列不溢出：**编辑态左列是导航树**（0.2.19 起左树壳），
+    //    不是新建态那条可拖动的类型侧栏（`conn-side-panel` 只在 Tabs 壳里）。
+    //    左列照样要填满行高、不得把对话框撑高；右列最后一个固定块（结果行）必须
+    //    装得进这一行——行高固定（`rems(BODY_H)` 三向夹住），越出的部分会被
+    //    Dialog 的 body 裁掉（旧实现：Tab 内容区写死 `rems(BODY_H)`，结果行被顶出 168px）。
     dialog.active_tab.set(0);
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    // 快照按 `.id()` + `.test_support()` 取（kit 观测）：取不到就 panic，不再靠 `expect` 拼。
+    // 快照按 `.id()`/`debug_selector` + `.test_support()` 取（kit 观测）：取不到就 panic。
     let row = snap(cx, "conn-body-row").bounds();
-    let side = snap(cx, "conn-side-panel").bounds();
+    let nav = snap(cx, "conn-nav-tree").bounds();
     let result = snap(cx, "conn-result-row").bounds();
     assert_eq!(
-        side.size.height, row.size.height,
-        "侧栏应填满行高（目录 / 类型树不得把对话框撑高）"
+        nav.size.height, row.size.height,
+        "编辑态导航树应填满行高（页面名不得把对话框撑高）"
     );
     let row_bottom = row.origin.y + row.size.height;
     let result_bottom = result.origin.y + result.size.height;
