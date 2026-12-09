@@ -7,7 +7,7 @@
 
 ## 0. 一句话
 
-底栏「数据连接」换成「分析引擎」；点击从底部弹出 `Sheet`，里面是一块**只读快照 + 少量可控阀门**的仪表盘：健康度一眼可见、限制可直接改、会话/语句可取消、磁盘占用可看清。
+底栏「数据连接」换成「分析引擎」；点击后在 chip 上**向上弹出浮层**（`Popover`，2026-12-09 起，见 §14），里面是一块**只读快照 + 少量可控阀门**的仪表盘：健康度一眼可见、限制可直接改、会话/语句可取消、磁盘占用可看清。
 
 ## 1. 设计原则
 
@@ -19,7 +19,11 @@
 
 ## 2. 信息架构
 
-一个 Bottom Sheet，四块 + 一条页脚。默认高 460px，可拖高，点遮罩关闭。
+一个贴 chip 向上开的浮层，四块 + 一条页脚。宽 608px（38rem）、高上限 544px（34rem），超出部分由主体区自己滚，
+点外部 / Esc 关闭；**不再占满窗口宽度**（2026-12-09 用户裁决，见 §14）。
+
+> 下面的示意图只示意**内容与顺序**，不代表实际宽度：真实浮层是 608px 宽的窄面板，
+> 四块全部竖向堆叠（`v_flex().w_full()`），chip 行自带 `flex_wrap()`。
 
 ```
 ┌ 分析引擎 ─────────────────────────────── DuckDB 2.0.1 · 单实例  ✕ ┐
@@ -117,7 +121,7 @@ ratio = used / limit
 - 文案：`分析引擎：就绪` / `分析引擎：1 条查询` / `分析引擎：未启动`。
 - 前面一枚 `IconName::Database`（或现有引擎图标），尺寸/间距对齐旁边 LSP chip。
 - tooltip：`内存 1.8 GB / 4 GB · 临时表 12 个`。
-- 点击：`window.open_sheet_at(Placement::Bottom, cx, builder)`（`vendor/gpui-component/src/window_ext.rs:30`），chip 内联构造（`&mut App` 签名限制同 `version_chip`）。
+- 点击：`Popover::new("engine-health-popover").anchor(Anchor::BottomLeft).trigger(Button)`（`Anchor::BottomLeft` = 向上开、与按钮左沿对齐）；触发元素必须是 `Button`（`Popover::trigger` 的 `T: Selectable` 约束），故 chip 为 `Button::new("engine-health-chip").xsmall().custom(...)`，与旁边 LSP chip 同款。
 - 取数只用 `AnalysisInstance::current()`（不 I/O），chip 每帧可读；状态从最近一次快照取，没有快照就是「就绪/未启动」。
 
 ## 4. 数据通路
@@ -158,7 +162,7 @@ SELECT * FROM duckdb_temporary_files()
 ### 4.2 UI 侧新增（`crates/workbench`）
 
 ```
-src/components/engine_health/mod.rs      // 入口：open_engine_sheet(window, cx)
+src/components/engine_health/mod.rs      // 入口：engine_popover(read_only, workbench, trigger)
 src/components/engine_health/view.rs     // EngineHealthView：持有快照 + 轮询
 src/components/engine_health/format.rs   // 纯函数：bytes→人话、状态分档、tag 中文名
 src/components/engine_health/sections.rs // 四块的渲染
@@ -169,13 +173,22 @@ src/view/actions.rs                      // 用 engine chip 换掉连接文本
 打开流程：
 
 ```
-EngineHealthView::open(window, cx) {
-    let view = cx.new(|cx| EngineHealthView::new(cx));   // 实体先建（builder 会重建）
-    view.read(cx).refresh_now(cx);                        // 先采一次，打开即有数
-    window.open_sheet_at(Placement::Bottom, cx, move |sheet, _, _| {
-        sheet.title(...).size(px(460.)).resizable(true)
-             .child(view.clone())          // AnyView
-    });
+engine_popover(read_only, workbench, trigger) {
+    let slot: Rc<RefCell<Option<Entity<EngineHealthView>>>> = Rc::new(RefCell::new(None));
+    Popover::new("engine-health-popover")
+        .anchor(Anchor::BottomLeft)          // 状态栏贴底边：向上开
+        .overlay_closable(true)
+        .on_open_change(move |open, window, cx| {
+            if *open {
+                let view = cx.new(|cx| EngineHealthView::new(window, cx, read_only));
+                view.update(cx, |view, cx| view.ensure_poll(cx));   // 先采一次，打开即有数
+                *slot.borrow_mut() = Some(view);
+            } else {
+                *slot.borrow_mut() = None;                            // 关掉即释放
+            }
+        })
+        .trigger(trigger)
+        .content(move |_state, _window, cx| panel(&entity, workbench, cx))
 }
 ```
 
@@ -191,7 +204,7 @@ executor.spawn(async move {
 }).detach();
 ```
 
-实体随 Sheet 一起释放（builder 的 `Rc` 掉了 → `Weak` 升级失败 → 循环退出），无需显式停。
+实体随浮层一起释放（关闭时槽位清空 → 实体丢弃 → `Weak` 升级失败 → 循环退出），无需显式停。
 
 ## 5. 交互细节
 
@@ -200,13 +213,14 @@ executor.spawn(async move {
 | 引擎未启动（`current()` 为 None） | 空态卡：`分析引擎会在第一次查询时自动启动` + `[现在启动]`（后台调 `instance()`，成功后刷新） |
 | 快照失败 | 顶部黄条：`读数失败：{原因}`，保留上一份快照并标注 `数据停在 HH:MM:SS` |
 | 改限制时引擎在跑 | 允许；写设置成功 → 下一次快照即可看到新上限；失败 → 行内红字（不弹 toast） |
-| 关闭 Sheet | `window.close_sheet(cx)`；轮询随实体释放自然停 |
+| 关闭浮层 | 点外部 / Esc / 再点 chip（组件记账）；页脚「打开设置 · 洞察」先 `PopoverState::dismiss` 再跳页，免得设置页压在浮层上 |
 | 项目切换 | 面板标题下小字显示当前项目库名（`analytics`），切项目后下一次快照自然变 |
 | 查询在跑 | chip 与状态灯同时显示「忙」；面板不抢焦点 |
 
 ## 6. 为什么不是别的形态
 
-- **不做独立窗口**：这是低频巡检，Sheet 更贴近「从底栏点出来的抽屉」，也符合用户「向上弹出」的要求。
+- **不做独立窗口**：这是低频巡检，贴 chip 弹出的浮层更贴近「从底栏点出来的东西」，也符合用户「向上弹出」的要求。
+- **不用底部满宽 `Sheet`**（2026-12-09 起）：`Placement::Bottom` 是 `bottom_0().left_0().right_0()`，横向必然吃掉整个底边；用户要求「区域不应该完全填充」。
 - **不塞进设置页**：设置页是「配置」，这里是「体检 + 紧急处置」，混在一起会让设置页变成仪表盘。
 - **不复用洞察工具栏那块**：那块是给洞察视图用的常驻小字（`内存 X / 上限 · 临时表 N`），没有处置能力，也没有会话/语句维度。
 
@@ -245,7 +259,8 @@ executor.spawn(async move {
 - 默认：`memory_limit` 12.5 GiB、`max_temp_directory_size` = 可用磁盘 90%、`threads` = 8。
 - 现有读数接口：`DuckDBManager::memory_stats()`（上限 / 逻辑大小 / 临时表数），洞察工具栏 5s 轮询、数据对象面板刷新时各取一次。
 - 现有设置项：`insight.memory_limit_mb`（256–16384，Immediate）、`insight.statement_timeout_ms`（Immediate）、`insight.work_set_limit`、`insight.status_usage`。
-- Sheet：`Placement::Bottom` 时 `size` 是高度、0.15s 滑入、`overlay` 默认 true；打开入口 `window.open_sheet_at`；关闭 `window.close_sheet`。
+- 承载容器（2026-12-09 起）：`Popover` + `Anchor::BottomLeft`（状态栏贴底边，向上开、与按钮左沿对齐）；开合由组件记账（非受控），关闭走 `PopoverState::dismiss`。
+- ~~Sheet：`Placement::Bottom` 时 `size` 是高度、0.15s 滑入、`overlay` 默认 true；打开入口 `window.open_sheet_at`；关闭 `window.close_sheet`。~~ → 已弃用，理由见 §14。
 - 会话：`control` 连接专供建会话/挂载/维护，不承载用户查询 → 快照不会被长查询卡住。
 
 ### 9.1 溢写上限（`max_temp_directory_size`）实测补充（2026-11-28）
@@ -515,6 +530,42 @@ system.total_bytes_spilled = 0
 **后手**（不现在做）：升级 DuckDB 后重跑 `.rds/tmp/probe_live_metrics7.py`；若那时 live 计数器有非零值，
 它比 profiler 文件更轻，可直接补进任务行（任务行已有 `running / current_sql / running_since_ms`，
 只差这 4 个计数，且该函数原生、零依赖）。
+
+## 14. 变更记录：承载容器由底部满宽 Sheet → 贴 chip 浮层（2026-12-09）
+
+**用户原话**：「这两个 sheet 直接在按钮下方 简单弹窗即可，而不是靠近左侧，同时修改的还有 全局状态栏处分析引擎的设计，区域不应该完全填充」「我们 sheet 大小 高低 应该是合理的」。
+
+**问题（读源码确认，非推测）**
+
+| 事实 | 出处 |
+| --- | --- |
+| `Placement::Bottom` 的实现是 `bottom_0().left_0().right_0()` → 横向占满整窗 | `vendor/gpui-component/src/sheet.rs:207-212` |
+| `Sheet` 自带 `flex_1 + overflow_y_scrollbar` 的满高滚动区，`size` 只能给一个高度 | `vendor/gpui-component/src/sheet.rs:236-244` |
+| `Sheet` 四种 placement 全是边缘贴边，**无 anchor / offset**，做不到「贴某个按钮出现」 | 同上 |
+
+**改法**
+
+1. 入口 `open_engine_sheet(window, cx, …)` → `engine_popover(read_only, workbench, trigger)`：`Popover` +
+   `Anchor::BottomLeft`（向上开、左沿对齐）+ `overlay_closable(true)`，开合交给组件记账。
+2. 实体按需建：`on_open_change(true)` 里 `cx.new` 并把实体放进 `Rc<RefCell<Option<_>>>` 槽位；
+   `on_open_change(false)` 清槽 → 实体丢弃 → 轮询持的 `Weak` 升级失败自然退出。
+3. 尺寸：宽度 `PANEL_WIDTH = 38.0rem`（608px），高度上限 `PANEL_MAX_HEIGHT = 34.0rem`（544px），
+   超出由主体区自己滚（替代 `SHEET_HEIGHT = 28.75rem`）。
+4. 标题与页脚自绘（`Popover` 没有 `title` / `footer` 槽）：标题 = `分析引擎` + `{version} · 单实例`；
+   页脚沿用 `sections::footer`，签名从 `&mut App` 收窄成 `&App`（`content` 每帧只有 `&App` 这一档），
+   「打开设置 · 洞察」由 `window.close_sheet` 换成 `PopoverState::dismiss`。
+5. 触发元素：自绘 `div#engine-health-chip` → `Button::new("engine-health-chip").xsmall().custom(...)`
+   （`Popover::trigger` 要求 `T: Selectable`，元素侧只有 `Button` 实现），视觉与旁边 LSP chip 同源。
+
+**版式影响评估**：`sections::body` 四块全部 `v_flex().w_full()`（无并排多列），chip 行已 `flex_wrap()`，
+收窄到 608px 不会挤爆，也不需要改 `sections.rs` 的任何行结构。
+
+**验证**：`cargo check -p rds-workbench --all-targets`（`-j 2`）通过、零 warning；
+`cargo test -p rds-workbench --test a11y_roles`（4 passed）、`--test ui_contract`（10 passed）。
+真机目视未做（按项目约定不擅自启动程序）。
+
+**同一轮的另一处同源改造**（工具栏自定义面板，见 `toolbar-customize-unification.md` §19）：
+右侧 Sheet 抽屉 → 贴「⋯」按钮下方的 `Popover`（`Anchor::TopLeft`）。两处都废弃了「用 Sheet 承载浮层」这条路。
 
 
 

@@ -547,34 +547,32 @@ impl WorkbenchView {
                 })
         };
 
-        // 分析引擎入口（替代原「连接：{name}」）：签名要 window 才能开 Sheet，
-        // 故与 version_chip 一样内联构造（`sb_toggle` 只给 `&mut App`）。
+        // 分析引擎入口（替代原「连接：{name}」）：状态栏贴窗口底边，面板从 chip 处
+        // 向上开（设计见 docs/architecture/ui/status-bar-analysis-engine.md）。
+        //
+        // 触发元素必须是 `Button`（`Popover::trigger` 要求 `Selectable`，元素侧唯一实现者是
+        // `Button`）；与 `lsp_status_item` 同款：`.xsmall()` + 自定义变体对齐状态栏本色
+        // （`primary` / `primary_foreground`），避开把 h_6 的按钮挤进 `text_xs` 的状态栏里撑高整条。
         let engine_chip = {
             use gpui_kit::component::Icon as KitIcon;
             let fg = theme.colors.primary_foreground;
             let hover = theme.colors.primary_active;
             let workbench = entity.downgrade();
-            div()
-                .id("engine-health-chip")
-                .flex_none()
-                .h_flex()
-                .items_center()
-                .gap_1()
-                .px_1()
-                .rounded_sm()
-                .cursor_pointer()
-                .text_color(fg)
-                .hover(move |s| s.bg(hover))
-                .child(KitIcon::new(CatalogIcon::Database).size_3p5())
-                .child(div().child(engine_text))
-                .on_click(move |_, window, app| {
-                    crate::components::engine_health::open_engine_sheet(
-                        window,
-                        app,
-                        engine_read_only,
-                        workbench.clone(),
+            crate::components::engine_health::engine_popover(
+                engine_read_only,
+                workbench,
+                Button::new("engine-health-chip")
+                    .custom(
+                        ButtonCustomVariant::new(cx)
+                            .color(cx.theme().transparent)
+                            .foreground(fg)
+                            .hover(hover),
                     )
-                })
+                    .xsmall()
+                    .icon(KitIcon::new(CatalogIcon::Database).size_3p5())
+                    .label(engine_text)
+                    .tooltip(tr("分析引擎健康度")),
+            )
         };
 
         // 状态栏背景品牌珊瑚色（theme.colors.primary 派生，见 theme-design §5.4），文字取配对前景色。

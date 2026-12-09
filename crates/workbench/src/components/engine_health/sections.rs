@@ -11,7 +11,8 @@ use gpui_kit::component::badge::Badge;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::separator::Separator;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size, Theme, WindowExt as _};
+use gpui_kit::component::popover::PopoverState;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size, Theme};
 use gpui_kit::*;
 
 use super::format::{self, HealthLevel, TASK_SQL_CHARS};
@@ -43,10 +44,16 @@ pub(super) fn body(
 }
 
 /// 页脚：上次刷新 + 刷新 + 打开设置（跳「洞察」页）。
+///
+/// `cx` 只要 `&App`：本段只读快照与主题，写操作都在按钮回调里拿 `&mut App`
+/// （`Popover::content` 每帧重跑，能给的只有 `&App` 这一档）。
+/// `popover` 是承载本面板的 `PopoverState`——「打开设置」要先把自己收起来，
+/// 否则设置对话框会压在这个浮层上面（原 Sheet 版本对应 `window.close_sheet`）。
 pub(super) fn footer(
     view: &Entity<EngineHealthView>,
     workbench: WeakEntity<WorkbenchView>,
-    cx: &mut App,
+    popover: Entity<PopoverState>,
+    cx: &App,
 ) -> Div {
     let theme = cx.theme().clone();
     let refresh = view.clone();
@@ -75,7 +82,7 @@ pub(super) fn footer(
         .child(
             view::panel_button("engine-health-open-settings", "打开设置 · 洞察").on_click(
                 move |_, window, app| {
-                    window.close_sheet(app);
+                    popover.update(app, |state, cx| state.dismiss(window, cx));
                     if let Some(workbench) = workbench.clone().upgrade() {
                         workbench.update(app, |this, cx| {
                             this.open_settings_at(Some("insight"), window, cx);

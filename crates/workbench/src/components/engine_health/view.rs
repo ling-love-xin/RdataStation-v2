@@ -9,6 +9,8 @@
 //! `App`，而设置服务要 `&mut App`；先改实体状态（`entity.update`）再写设置，
 //! 两次借用互不重叠。
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use engine::duckdb::health::EngineSnapshot;
@@ -17,7 +19,9 @@ use gpui_kit::assets::IconName as CatalogIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::{ActiveTheme as _, Icon, Placement, Sizable as _, WindowExt as _};
+use gpui_kit::component::popover::{Popover, PopoverState};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::*;
 use shared::i18n::tr;
 use super::format::{chip_text, clock_text, human_bytes, percent_text};
@@ -159,46 +163,95 @@ impl Render for EngineHealthView {
     }
 }
 
-/// 打开面板（底栏点击入口）。
+/// 面板（底栏点击入口）：贴触发 chip **向上**开的浮层。
 ///
-/// 实体必须在 `open_sheet_at` **之前**建好：builder 是 `Fn`，层重建时会再跑一遍。
-pub fn open_engine_sheet(
-    window: &mut Window,
-    cx: &mut App,
+/// 为什么不是底部 `Sheet`（用户 2026-12-09：「区域不应该完全填充」「大小高低应该是合理的」）：
+/// `Placement::Bottom` 的实现是 `bottom_0().left_0().right_0()`（`vendor/gpui-component/src/sheet.rs`），
+/// 横向必然占满整窗、纵向自带 `flex_1 + overflow_y_scrollbar` 的满高滚动区 —— 一条状态栏
+/// 上的读数面板不该吃掉整个底边。`Sheet` 也没有 anchor 能力（四种 placement 全是边缘贴边），
+/// 所以「贴按钮开」只能走 `Popover`。
+///
+/// 实体按需建：打开时 `cx.new`（`on_open_change(true)`），关闭即丢引用 —— 轮询持的是
+/// `Weak`（见 [`EngineHealthView::ensure_poll`]），升级失败自然退出，不常驻后台节拍。
+pub fn engine_popover(
     read_only: bool,
     workbench: WeakEntity<WorkbenchView>,
-) {
-    let view = cx.new(|cx| EngineHealthView::new(window, cx, read_only));
-    let entity = view.clone();
-    entity.update(cx, |view, cx| view.ensure_poll(cx));
-    let title_view = entity.clone();
-    window.open_sheet_at(Placement::Bottom, cx, move |sheet, _window, cx| {
-        let version = title_view
-            .read(cx)
-            .snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.version.clone())
-            .unwrap_or_else(|| "DuckDB".to_string());
-        let theme = cx.theme();
-        sheet
-            .title(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(tr("分析引擎"))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.colors.muted_foreground)
-                            .child(format!("{version} · 单实例")),
-                    ),
-            )
-            .size(rems(ui::SHEET_HEIGHT))
-            .resizable(true)
-            .footer(sections::footer(&title_view, workbench.clone(), cx))
-            .child(title_view.clone())
-    });
+    trigger: Button,
+) -> AnyElement {
+    let slot: Rc<RefCell<Option<Entity<EngineHealthView>>>> = Rc::new(RefCell::new(None));
+    let slot_open = slot.clone();
+    let slot_content = slot.clone();
+    Popover::new("engine-health-popover")
+        // 锚在状态栏 chip 上：向上开、与按钮左沿对齐（`Anchor::TopLeft` 是向下开，别抄错）
+        .anchor(Anchor::BottomLeft)
+        .overlay_closable(true)
+        .on_open_change(move |open, window, cx| {
+            if *open {
+                let view = cx.new(|cx| EngineHealthView::new(window, cx, read_only));
+                view.update(cx, |view, cx| view.ensure_poll(cx));
+                *slot_open.borrow_mut() = Some(view);
+            } else {
+                *slot_open.borrow_mut() = None;
+            }
+        })
+        .trigger(trigger)
+        .content(move |_state, _window, cx| {
+            // 内容闭包每帧重跑：只读槽位，不在这里建实体
+            let Some(entity) = slot_content.borrow().clone() else {
+                return div().into_any_element();
+            };
+            panel(&entity, workbench.clone(), cx)
+        })
+        .into_any_element()
+}
+
+/// 浮层本体：标题（面板名 + 引擎版本）→ 可滚动的四块 → 页脚。
+///
+/// `cx` 由 `Popover::content` 给（`&mut Context<PopoverState>`），只当 `&App` 用：
+/// 主体交给 `Render for EngineHealthView`（`sections::body`），页脚在这里拼。
+fn panel(
+    entity: &Entity<EngineHealthView>,
+    workbench: WeakEntity<WorkbenchView>,
+    cx: &mut Context<PopoverState>,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    let version = entity
+        .read(cx)
+        .snapshot
+        .as_ref()
+        .map(|snapshot| snapshot.version.clone())
+        .unwrap_or_else(|| "DuckDB".to_string());
+    // 页脚要能收面板：「打开设置」先关浮层再跳页，否则设置对话框会压在浮层上面
+    let popover = cx.entity();
+    div()
+        .id("engine-health-panel")
+        .v_flex()
+        .w(rems(ui::PANEL_WIDTH))
+        .max_h(rems(ui::PANEL_MAX_HEIGHT))
+        .gap_2()
+        .child(
+            div()
+                .h_flex()
+                .w_full()
+                .items_center()
+                .gap_2()
+                .child(tr("分析引擎"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.colors.muted_foreground)
+                        .child(format!("{version} · 单实例")),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scrollbar()
+                .child(entity.clone()),
+        )
+        .child(sections::footer(entity, workbench, popover, cx))
+        .into_any_element()
 }
 
 // ===== 写操作（自由函数：设置服务要 &mut App） =====

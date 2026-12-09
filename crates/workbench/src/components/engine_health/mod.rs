@@ -1,16 +1,15 @@
-//! 分析引擎健康度面板（底栏入口 → 底部 `Sheet` 向上弹出）。
+//! 分析引擎健康度面板（底栏 chip → 贴 chip 向上开的浮层）。
 //!
-//! 设计：`docs/architecture/ui/status-bar-analysis-engine.md`（v3 定稿）。
+//! 设计：`docs/architecture/ui/status-bar-analysis-engine.md`（v3 定稿；2026-12-09 起
+//! 承载容器由底部满宽 `Sheet` 改为 `Popover`，见 `view::engine_popover` 的注释）。
 //! 分工：`format` 纯函数（可单测）、`view` 实体 + 轮询 + 处置动作、`sections` 版式、
 //! `ui` 尺寸常量（rem）。
 //!
-//! 只导出两样：`open_engine_sheet`（开面板）+ `engine_chip_text`（底栏文案）。
-//! 底栏没有 tooltip：0.10 里 `Div::tooltip` 要 `Fn` 闭包，不值得为一句提示多建实体
-//! （原因记在设计文档 §10）。
+//! 只导出两样：`engine_popover`（装配浮层与触发按钮）+ `engine_chip_text`（底栏文案）。
 
 mod format;
 mod sections;
 mod ui;
 mod view;
 
-pub use view::{engine_chip_text, open_engine_sheet};
+pub use view::{engine_chip_text, engine_popover};
