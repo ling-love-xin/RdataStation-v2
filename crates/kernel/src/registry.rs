@@ -633,9 +633,17 @@ mod tests {
         .unwrap();
 
         // 环境的 bin 目录里放一个假的 python（验证裸名绝对化）
-        let scripts = root.join("Scripts");
-        std::fs::create_dir_all(&scripts).unwrap();
-        std::fs::write(scripts.join("python.exe"), b"").unwrap();
+        // 目录名与可执行名必须跟随平台：`find_env_executable` 在 Windows 上找
+        // `Scripts/python.exe`，其余平台找 `bin/python`——写死 Windows 布局会让
+        // Linux CI 找不到候选文件，裸名原样留在 argv 里。
+        let env_bin = if cfg!(windows) {
+            root.join("Scripts")
+        } else {
+            root.join("bin")
+        };
+        let exe_name = if cfg!(windows) { "python.exe" } else { "python" };
+        std::fs::create_dir_all(&env_bin).unwrap();
+        std::fs::write(env_bin.join(exe_name), b"").unwrap();
 
         let found = scan_kernelspecs(std::slice::from_ref(&data_dir));
         assert_eq!(found.len(), 2, "两个 spec 都应被扫到（rust 在转换阶段才丢）");
@@ -644,9 +652,10 @@ mod tests {
         let spec = &specs[0];
         assert_eq!(spec.id, "ks:py3");
         assert_eq!(spec.language, KernelLanguage::Python);
-        // 裸名 `python` 被替换成该环境 Scripts\python.exe 的绝对路径
-        assert!(
-            spec.launch.argv[0].contains("Scripts"),
+        // 裸名 `python` 被替换成该环境 bin 目录里那个文件的绝对路径
+        assert_eq!(
+            PathBuf::from(&spec.launch.argv[0]),
+            env_bin.join(exe_name),
             "裸名未被绝对化：{:?}",
             spec.launch.argv
         );
