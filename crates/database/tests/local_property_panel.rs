@@ -84,10 +84,11 @@ async fn panel_case(driver: &str, ddl_needle: &str, ext: &str) {
     }
 
     let metadata = MetadataService::new(manager.clone());
-    // DuckDB 有真实的 schema 层（`get_catalogs` = `main`，`get_schemas` = `main` 等），
-    // 导航给的是 `catalog=main / schema=main`；SQLite 没有 schema 概念（两段都留空）。
+    // DuckDB（`1d64417f` 起）一文件一库：catalog 名取自 `duckdb_databases()`（= 文件主干名），
+    // 不再是 `main`；元数据层「未指定」用空串，驱动侧落回 `current_database()`。
+    // schema 仍是一层真实结构（`main`）。SQLite 没有 schema 概念（两段都留空）。
     let (catalog, schema) = if driver == "duckdb" {
-        (Some("main"), Some("main"))
+        (None, Some("main"))
     } else {
         (None, None)
     };
