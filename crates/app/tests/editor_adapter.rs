@@ -66,6 +66,31 @@ impl ConnectionPort for DownConnection {
     }
 }
 
+/// 带名字的断连口：拒因要报连接名（用户不该在文案里看到内部 id）
+struct NamedDownConnection {
+    id: &'static str,
+    name: &'static str,
+}
+impl ConnectionPort for NamedDownConnection {
+    fn list(&self) -> Vec<ConnectionInfo> {
+        vec![ConnectionInfo {
+            id: self.id.to_string(),
+            name: self.name.to_string(),
+            driver: "postgres".to_string(),
+            connected: false,
+        }]
+    }
+    fn is_connected(&self, id: &str) -> bool {
+        id != self.id
+    }
+    fn ensure_connected(&self, _id: &str) -> Result<(), ContractError> {
+        Ok(())
+    }
+    fn dialect(&self, _id: &str) -> Option<String> {
+        None
+    }
+}
+
 struct EmptyMetadata;
 impl MetadataPort for EmptyMetadata {
     fn tables(&self, _conn: &str, _schema: Option<&str>) -> Vec<TableInfo> {
@@ -660,6 +685,32 @@ fn disconnected_connection_is_refused_before_submit() {
         Err(RunError::NotConnected("pg".to_string()))
     );
     assert!(exec.submitted().is_empty(), "未连接不该进队列");
+}
+
+/// 拒因要说连接名，不是连接 id：`P_conn_xxx` 这种内部键不该出现在用户读到的句子里
+#[test]
+fn not_connected_refusal_speaks_the_connection_name() {
+    let file = Arc::new(FakeFile::new(&[]));
+    let exec = Arc::new(FakeExec::default());
+    let exec_port: Arc<dyn ExecService> = exec.clone();
+    let mut ports = ports(false, file);
+    ports.connection = Arc::new(NamedDownConnection {
+        id: "c-sales",
+        name: "销售库",
+    });
+    let mut adapter = EditorAdapter::new(ports, exec_port);
+    let mut text = MemText::default();
+    let opened = adapter
+        .open_document(
+            OpenRequest::query("SELECT 1", false).with_connection(Some(conn("c-sales"))),
+            &mut text,
+        )
+        .expect("打开");
+    let error = adapter.run_all(&opened.id, &text).unwrap_err();
+    assert_eq!(error, RunError::NotConnected("销售库".to_string()));
+    let shown = error.to_string();
+    assert!(shown.contains("销售库"), "文案要点名连接：{shown}");
+    assert!(!shown.contains("c-sales"), "文案不该漏内部 id：{shown}");
 }
 
 // ---------- 聚焦 / 出示 / 关闭 ----------

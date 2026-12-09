@@ -291,7 +291,7 @@ impl fmt::Display for RunError {
             RunError::NotRunnable => write!(f, "这份文档没有执行器"),
             RunError::Empty => write!(f, "没有可执行内容"),
             RunError::ReadOnly => write!(f, "项目处于只读模式，执行已被拒绝"),
-            RunError::NotConnected(conn) => write!(f, "连接 {conn} 尚未建立，先连接再执行"),
+            RunError::NotConnected(conn) => write!(f, "连接「{conn}」尚未建立，先连接再执行"),
             RunError::Submit(reason) => write!(f, "{reason}"),
             RunError::NotCells => write!(f, "这份文档没有格：按语句执行请用「执行」"),
             RunError::CellEmpty(index) => write!(f, "第 {} 格没有可执行内容", index + 1),
@@ -664,7 +664,7 @@ impl EditorAdapter {
         // 连接就绪：端口是 UI 线程对象，在提交侧判（与 `run_on_flagged` 同一处、同一句）
         if let ExecTarget::Connection(conn) = &target
             && !self.ports.connection.is_connected(conn.as_str()) {
-                return Err(RunError::NotConnected(conn.as_str().to_string()));
+                return Err(RunError::NotConnected(self.connection_label(conn.as_str())));
             }
         self.seq += 1;
         let handle = ExecHandle::new(id.clone(), format!("cell-{index}-{}", self.seq));
@@ -755,6 +755,21 @@ impl EditorAdapter {
         self.run_on_flagged(id, target, code, placement, FetchDirective::default(), true)
     }
 
+    /// 连接在界面上的叫法：优先连接名，查不到才退回 id。
+    ///
+    /// 为什么不在 `RunError` 的 `Display` 里查：`Display` 没有端口，只有快照读取在
+    /// `ConnectionPort::list()`（渲染路径也在用它）。拒因在提交侧成形，名字在这一刻取。
+    fn connection_label(&self, id: &str) -> String {
+        self.ports
+            .connection
+            .list()
+            .into_iter()
+            .find(|info| info.id == id)
+            .map(|info| info.name)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| id.to_string())
+    }
+
     /// [`Self::run_on`] / [`Self::run_commit`] 的共同实现（闸序只有一份）
     fn run_on_flagged(
         &mut self,
@@ -784,7 +799,7 @@ impl EditorAdapter {
         // 连接就绪：端口是 UI 线程对象，在提交侧判（异步后端不持端口）
         if let ExecTarget::Connection(conn) = &target
             && !self.ports.connection.is_connected(conn.as_str()) {
-                return Err(RunError::NotConnected(conn.as_str().to_string()));
+                return Err(RunError::NotConnected(self.connection_label(conn.as_str())));
             }
         self.seq += 1;
         let handle = ExecHandle::new(id.clone(), format!("run-{}", self.seq));
