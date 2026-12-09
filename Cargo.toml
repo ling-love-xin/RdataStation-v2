@@ -77,7 +77,7 @@ should_implement_trait = "allow"
 await_holding_lock = "allow"
 
 [workspace.package]
-version = "0.2.18"
+version = "0.2.19"
 edition = "2024"
 
 # ============================================================================
