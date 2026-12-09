@@ -72,7 +72,39 @@
 - panic 日志统一进 `logs/panic/`，清掉旧迁移标记。
 - 执行通道补三刀**真库覆盖**：适配器入口直连 DuckDB、MySQL / PG 真库执行。
 
-## 已知限制
+## 本版验证
 
+- `cargo clippy --workspace --all-targets -j 1 -- -D warnings`：在**空 `target`** 上重编复验，`Finished dev profile in 15m 16s`，**0 error / 0 warning**。本版共收掉 12 处 lint（`collapsible_if` 六处改 let-chains、`needless_borrow`、`manual_pattern_char_comparison`、`redundant_closure`、`unused_unit`、`let_underscore_untyped` 等），全部为等价改写。
+- 全量测试 `cargo test --workspace -j 1 --no-fail-fast`（`RUST_TEST_THREADS=1`，`RUST_MIN_STACK=1GiB`）：**336 个 test result 块，6455 passed / 43 ignored，1 处失败**。失败项 `rds-workbench --test mock_generator::persist_writes_many_rows_in_one_go` 的 panic 是 DuckDB 打不开临时库（`Cannot open file "…\.rds\tmp\rds_mg_persist_many_27204\analytics.duckdb": 另一个程序正在使用此文件`），属跑全量时并发进程占用 `.rds/tmp` 的环境问题：该 target 串行单独复跑 **12 passed / 0 failed**，用例本身无缺陷。
+- 本版修掉五处过期断言与一处产品口径分叉：
+  - `editing_saved_connection_backfills_form`：0.2.19 起编辑态左列是导航树（`conn-nav-tree`），`conn-side-panel` 只存在于新建态页签壳，断言锚点随之改。
+  - `test_connection_reports_unknown_driver_without_io`：凭据预检排在驱动解析之前，缺口令会先被拦下，用例补口令。
+  - `global_service_singleton`：密钥目录另有来源（`get_secrets_dir()`），用例补 `.with_secret_dir(...)`，否则断言读的是私有库。
+  - **`navigator_reads_tables_and_columns` 抓到的是真缺陷**：`load_navigator_tree` 把 catalog 写死成 `main`，而驱动谓词是 `COALESCE(NULLIF(?,''), current_database())`、文件库 catalog 名是文件主干（`analytics.duckdb` → `analytics`），表清单恒为空——改传空串后恢复。
+  - **`missing_password_hint` 口径分叉**：落库路径会回退取 URL userinfo 里的口令，预检只看 `input.password`，于是「URL 里带口令」的连接能存能连却被判缺密码；预检补同口径回退并加单测。
+
+## 下载与校验
+
+| 平台 | 文件 | 说明 |
+| --- | --- | --- |
+| Windows x86_64 | `rds-app-0.2.19-windows-x86_64.zip` | 解压即用，含 DuckDB 2.0.1 动态库与 `assets/`（主题与图标） |
+| 校验 | `rds-app-0.2.19-windows-x86_64.zip.sha256` | `Get-FileHash -Algorithm SHA256` 或 `sha256sum -c` |
+
+- **未签名**：首次运行会有 SmartScreen 提示，选「更多信息 → 仍要运行」。
+- macOS / Linux 包在定版（`v*`）标签里出，beta 只构建 Windows。
+- 与 `0.2.18` 库兼容：DuckDB 仍是 2.0.1（storage version 69）。**但项目目录不兼容**：旧布局迁移链已删除，请用 0.2.19 新建项目目录。
+
+## 已知问题
+
+- beta 只出 Windows 包；Linux / macOS 需要等定版标签。
+- 未签名、未公证：Windows SmartScreen 会拦一次。
+- **项目目录不兼容 0.2.18 及更早**：`.RSmeta` / `project.json` schema 2 是新布局，迁移与兼容分支本版已删（有意为之）。
+- 驱动能力靠插件：Oracle / SQL Server 需要装对应驱动插件包。
+- 落表档默认阈值 96 MiB 以下的常规结果仍全程在内存。
+- 超大文件档（Huge）只有提示文案，没有「重载 / 改用外部工具 / 截取片段」的按键入口。
+- 提交成功后不自动重查；DELETE 的删除标记会留着，状态栏计数不清零。
+- 语言服务（Python LSP）本版仍不提供，状态栏显示「语言服务：本版未启用」。
 - 联邦会话的结果区尚无「挂了哪些源 / 跨源怎么写」的引导小字（源清单在数据面板可见）。
-- 旧布局迁移与兼容分支已删除：升级到本版请用新布局的项目目录，不做就地迁移。
+- `cargo fmt --check` 仍不作闸门：存量文件有 rustfmt 漂移，本仓只格式化改动 hunk。
+
+**完整对比**：https://github.com/ling-love-xin/RdataStation-v2/compare/RDS-beta-0.2.18...RDS-beta-0.2.19
