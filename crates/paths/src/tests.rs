@@ -158,10 +158,13 @@ fn dev_exe_under_dot_rds_finds_the_repo_data_root() {
     #[cfg(debug_assertions)]
     {
         // 布局 1：`CARGO_TARGET_DIR` 指进 `.rds` —— 取路径上最近的 `.rds` 祖先
-        let exe = std::path::Path::new(r"D:\repo\.rds\target-gf\debug\rds-app.exe");
+        // 分隔符跟随平台：`\` 在 Linux 上不是分隔符，写死 Windows 路径会让
+        // `Path::ancestors()` 只剩自身，找不到 `.rds`（Linux CI 上曾得到 None）。
+        let sep = std::path::MAIN_SEPARATOR;
+        let exe = std::path::PathBuf::from(format!("{sep}repo{sep}.rds{sep}target-gf{sep}debug{sep}rds-app.exe"));
         assert_eq!(
-            crate::repo_home_from_exe(exe),
-            Some(std::path::PathBuf::from(r"D:\repo\.rds"))
+            crate::repo_home_from_exe(&exe),
+            Some(std::path::PathBuf::from(format!("{sep}repo{sep}.rds")))
         );
 
         // 布局 2：默认 `target/debug` —— 仓库根有 `.rds` 就认它。
@@ -178,8 +181,11 @@ fn dev_exe_under_dot_rds_finds_the_repo_data_root() {
         // 仓库根没有 `.rds`（发布包被拷到别处）→ 仍交给安装目录规则。
         // 这里用合成路径：本仓 `TEMP` 已被指到 `.rds\tmp`，`temp_root()` 造出来的目录
         // 反而挂在 `.rds` 下面，测不出"没有任何 `.rds` 祖先"的情形。
-        let orphan = std::path::Path::new(r"C:\rds_orphan_repo\target\debug\rds-app.exe");
-        assert_eq!(crate::repo_home_from_exe(orphan), None);
+        let orphan_path = format!("{sep}rds_orphan_repo{sep}target{sep}debug{sep}rds-app.exe");
+        assert_eq!(
+            crate::repo_home_from_exe(std::path::Path::new(&orphan_path)),
+            None
+        );
     }
 }
 
