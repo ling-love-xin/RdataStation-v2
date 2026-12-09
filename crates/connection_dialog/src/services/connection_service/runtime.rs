@@ -560,6 +560,11 @@ impl ConnectionService {
         if let Some(ref props_json) = driver_properties {
             Self::apply_driver_properties(&mut driver_config, props_json);
         }
+        // 重连配置也要带项目目录：上面那次注入只在内存里、不写库（不污染用户属性），
+        // 重连若只靠库里存的属性，会掉回 `configure_connection` 的系统级默认。
+        for (key, dir) in duckdb_scope_dir_defaults(&db_type, project_path.as_deref()) {
+            driver_config.driver_properties.entry(key).or_insert(dir);
+        }
 
         // 添加到连接管理器
         if let Err(e) = self
