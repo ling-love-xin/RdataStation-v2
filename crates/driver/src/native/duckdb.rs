@@ -123,6 +123,43 @@ pub(crate) fn plan_connection(
                     verify: Some(value.to_string()),
                 });
             }
+            // —— 三个落盘目录 ——
+            //
+            // `configure_connection` 给的是**引擎默认**（系统级：`<RDS_HOME>` /
+            // `third_party/duckdb` / `data/system/secrets`）。用户直连的 DuckDB 文件不是
+            // 引擎的库，凭据与扩展应跟着**项目**走：不写 `~/.duckdb`（C 盘），也不与
+            // 别的项目共用系统级目录。这三个键让属性页能显式覆盖默认，顺序上排在后、
+            // 用户值赢（见 `new_with_properties` 的头注释）。
+            //
+            // 不读回校验：DuckDB 会把目录归一化（去尾分隔符 / 反斜杠形态），
+            // 字符串比对会误报「未生效」，而 SET 本身失败已经足够暴露问题。
+            "home_directory" | "homedirectory" => {
+                let dir = directory_literal(value).map_err(|e| attr_err(key, value, e))?;
+                plan.settings.push(PlannedSetting {
+                    key: raw_key.clone(),
+                    applied_as: "home_directory",
+                    sql: format!("SET home_directory = '{dir}'"),
+                    verify: None,
+                });
+            }
+            "extension_directory" | "extensiondirectory" => {
+                let dir = directory_literal(value).map_err(|e| attr_err(key, value, e))?;
+                plan.settings.push(PlannedSetting {
+                    key: raw_key.clone(),
+                    applied_as: "extension_directory",
+                    sql: format!("SET extension_directory = '{dir}'"),
+                    verify: None,
+                });
+            }
+            "secret_directory" | "secretdirectory" => {
+                let dir = directory_literal(value).map_err(|e| attr_err(key, value, e))?;
+                plan.settings.push(PlannedSetting {
+                    key: raw_key.clone(),
+                    applied_as: "secret_directory",
+                    sql: format!("SET secret_directory = '{dir}'"),
+                    verify: None,
+                });
+            }
             "preserve_insertion_order" | "preserveinsertionorder" => {
                 let on = match value.to_ascii_lowercase().as_str() {
                     "1" | "true" | "on" | "yes" => true,
@@ -345,8 +382,25 @@ impl DuckDbDatabase {
 fn apply_settings(conn: &Connection, plan: &DuckDbPlan) -> Result<(), CoreError> {
     let mut applied: Vec<&str> = Vec::new();
     for s in &plan.settings {
-        conn.execute(&s.sql, [])
-            .map_err(|e| setting_err(&s.key, &s.sql, e.to_string()))?;
+        if let Err(e) = conn.execute(&s.sql, []) {
+            // DuckDB 2.0 的硬限制：secret manager 一经使用，`secret_directory` 就改不动
+            // （`Changing Secret Manager settings after the secret manager is used`）。
+            // 同一进程里同一 `.duckdb` 文件被第二次打开时必然撞上；此时旧目录仍在用，
+            // 报致命错只会把「切回一条已存在的连接」变成「建连失败」。只吞这一句，
+            // 其余键照旧严格（取值非法 / 权限问题仍然报错）。
+            if s.applied_as == "secret_directory"
+                && e.to_string().contains("secret manager is used")
+            {
+                tracing::warn!(
+                    driver = "duckdb",
+                    key = %s.key,
+                    "secret_directory 本次未生效（{e}）：本进程的 secret manager 已被占用，\
+                     DuckDB 不允许再改目录；需重开应用才能切到新目录"
+                );
+                continue;
+            }
+            return Err(setting_err(&s.key, &s.sql, e.to_string()));
+        }
 
         if let Some(want) = &s.verify {
             // `current_setting` 的原生类型五花八门（threads → 整数、preserve_insertion_order → 布尔），
@@ -2144,6 +2198,25 @@ mod tests {
         );
         assert_eq!(plan.access_mode, Some(AccessMode::ReadOnly));
         assert_eq!(plan.unknown, vec!["无关键".to_string()]);
+
+        // 三个落盘目录（用户连接库的项目级默认）必须能规划出 SET，且不进「未识别」
+        let dirs = plan_connection(&props(&[
+            ("secret_directory", "D:/p/.RSmeta/secrets"),
+            ("extensionDirectory", "D:/p/.RSmeta/duckdb/extensions"),
+            ("home_directory", "D:/p"),
+        ]))
+        .expect("目录键应在白名单内");
+        let dir_applied: Vec<&str> = dirs.settings.iter().map(|s| s.applied_as).collect();
+        assert_eq!(
+            dir_applied,
+            vec!["extension_directory", "home_directory", "secret_directory"],
+            "按 key 排序"
+        );
+        assert!(
+            dirs.unknown.is_empty(),
+            "目录键不该落进未识别：{:?}",
+            dirs.unknown
+        );
 
         // 非法值：报错要能看见键与值
         let err = plan_connection(&props(&[("threads", "many")]))

@@ -94,6 +94,8 @@
 │   │   └── meta/
 │   ├── cas/                             # 文件资产内容仓（sha256）
 │   ├── secrets/                         # 项目级 DuckDB Secret（机器绑定，不可移植）
+│   ├── duckdb/                          # 用户连接库（直连 duckdb 文件）的落点
+│   │   └── extensions/                  # 它的 DuckDB 扩展（DuckDB 再追加 <版本>/<平台>）
 │   ├── trash/                           # 项目回收站（软删对象）
 │   └── project.lock                     # 单写锁（pid + 时间）
 ├── resources/                           # 已归档「文件型」资产的本体（copy 档）
@@ -117,6 +119,7 @@
 | `.RSmeta/scratchpad/**` | workbench::scratchpad | 是 | 是 |
 | `.RSmeta/cas/**` | analytics_resource | **否（本体）** | 是 |
 | `.RSmeta/secrets/**` | engine | 否 | **否**（机器绑定） |
+| `.RSmeta/duckdb/**` | driver（用户连接库） | 是（重装扩展即可） | **否**（按版本/平台编译） |
 | `.RSmeta/trash/**` | 各模块 | 否 | 是 |
 | `resources/**` | analytics_resource | **否（本体）** | 是 |
 | `data/**` | 用户 / 连接模块 | 否 | 是（若为普通文件库） |
@@ -124,12 +127,13 @@
 
 ### 3.2 创建时建什么
 
-只建**必需且非空语义**的目录（`ProjectPaths::ensure_layout()` 的完整产出，共 10 个，由
+只建**必需且非空语义**的目录（`ProjectPaths::ensure_layout()` 的完整产出，共 12 个，由
 `paths::project::tests::layout_skeleton_is_exactly_the_documented_set` 逐项钉死）：
 
 ```
 .RSmeta/  .RSmeta/config  .RSmeta/metadata  .RSmeta/metadata/conn
 .RSmeta/doc-meta  .RSmeta/cas  .RSmeta/secrets  .RSmeta/trash
+.RSmeta/duckdb  .RSmeta/duckdb/extensions
 scratchpad/  scratchpad/mock
 ```
 
@@ -383,7 +387,7 @@ data/示例项目/
 
 **新增**
 
-- `crates/paths/src/project.rs`：`ProjectPaths`（`meta_dir` / `project_db` / `project_json` / `analytics_db` / `config_dir` / `settings` / `metadata_dir` / `metadata_conn_dir` / `metadata_index` / `doc_meta_dir` / `cas_dir` / `secrets_dir` / `trash_dir` / `lock_file` / `scratchpad_dir` / `scratchpad_mock_dir` / `resources_dir` / `data_dir`）与全部目录名常量；`ensure_layout()` 只建 `.RSmeta` 骨架 + `scratchpad/mock`，**不**预建 `resources/`、`data/`。
+- `crates/paths/src/project.rs`：`ProjectPaths`（`meta_dir` / `project_db` / `project_json` / `analytics_db` / `config_dir` / `settings` / `metadata_dir` / `metadata_conn_dir` / `metadata_index` / `doc_meta_dir` / `cas_dir` / `secrets_dir` / `duckdb_dir` / `duckdb_extensions_dir` / `trash_dir` / `lock_file` / `scratchpad_dir` / `scratchpad_mock_dir` / `resources_dir` / `data_dir`）与全部目录名常量；`ensure_layout()` 只建 `.RSmeta` 骨架 + `scratchpad/mock`，**不**预建 `resources/`、`data/`。
 - `paths::ProjectPaths` 在 crate 根重导出（`paths::ProjectPaths`）。
 
 **改（删重复实现）**

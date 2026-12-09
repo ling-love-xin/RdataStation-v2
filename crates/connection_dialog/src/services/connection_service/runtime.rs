@@ -116,6 +116,33 @@ pub struct ConnectionService {
     tunnel_pool: connection::chain::TunnelPool,
 }
 
+/// 用户连接库（直连 DuckDB 文件）在项目内时的默认落点。
+///
+/// 只回答「该往哪写」，不建目录、不碰连接；由建连方决定是否真的落盘。
+/// 返回空表示不注入：不是 duckdb，或是没有项目根的全局连接。
+///
+/// 引擎自己那套（`<RDS_HOME>/third_party/duckdb` + `data/system/secrets`）是**引擎扩展**
+/// 与系统级凭据，别和这里混——这里只服务「用户连的那个 duckdb 文件」。
+fn duckdb_scope_dir_defaults(db_type: &str, scope_root: Option<&str>) -> Vec<(String, String)> {
+    if !db_type.eq_ignore_ascii_case("duckdb") {
+        return Vec::new();
+    }
+    let Some(root) = scope_root else {
+        return Vec::new();
+    };
+    let project = paths::ProjectPaths::new(root);
+    vec![
+        (
+            "secret_directory".to_string(),
+            project.secrets_dir().display().to_string(),
+        ),
+        (
+            "extension_directory".to_string(),
+            project.duckdb_extensions_dir().display().to_string(),
+        ),
+    ]
+}
+
 impl ConnectionService {
     /// 创建新的连接服务
     ///
@@ -447,6 +474,8 @@ impl ConnectionService {
                     auth_config_id
                         .as_deref()
                         .and_then(connection::secret_ref::credential_ref),
+                    // 用户连接库按项目落目录：只有项目内连接才有根（全局连接为 None）
+                    project_path.as_deref(),
                 ),
             )
             .await;
@@ -1122,6 +1151,8 @@ impl ConnectionService {
         tls: Option<connection::config::TlsRequest>,
         server_name: Option<String>,
         auth_ref: Option<String>,
+        // 连接所属项目的根（`P_` 连接才有）：用户连接库的凭据 / 扩展默认落这里。
+        scope_root: Option<&str>,
     ) -> Result<engine::RoutedDatabase, CoreError> {
         let mut config = DriverConnectionConfig::new(db_type)
             .with_url_override(url)
@@ -1132,6 +1163,28 @@ impl ConnectionService {
         if let Some(props_json) = driver_properties {
             Self::apply_driver_properties(&mut config, props_json);
         }
+
+        // 用户连接库（直连的 DuckDB 文件）：凭据与扩展默认跟着**项目**走。
+        //
+        // `configure_connection` 的应用默认是引擎自己那套**系统级**目录（`<RDS_HOME>` /
+        // `third_party/duckdb` / `data/system/secrets`），那是给分析引擎用的。用户连的
+        // duckdb 文件不是引擎的库：跟系统级目录共用会跨项目串味（`CREATE OR REPLACE
+        // SECRET` 互相覆盖、扩展全堆一份），写到 `~/.duckdb` 又会污染 C 盘。
+        // 用户显式在驱动属性里写了的键不覆盖（属性赢，顺序见 `new_with_properties`）。
+        for (key, dir) in duckdb_scope_dir_defaults(db_type, scope_root) {
+            if config.driver_properties.contains_key(&key) {
+                continue;
+            }
+            if let Err(error) = std::fs::create_dir_all(&dir) {
+                tracing::warn!(
+                    dir = %dir,
+                    %error,
+                    "项目内 DuckDB 目录建不出来：扩展 / 凭据可能写不下去"
+                );
+            }
+            config.driver_properties.insert(key, dir);
+        }
+
         // 返回路由结论而不只是实例：族回退时「实际在跑的驱动」要落进连接信息（A7）
         DataSourceRouter::route(config).await
     }
@@ -1596,6 +1649,33 @@ mod tests {
         assert!(
             !err.to_string().contains("网络配置无法解析"),
             "旧单值列不应再触发 A2 拦截：{err}"
+        );
+    }
+
+    #[test]
+    fn duckdb_scope_dirs_follow_project_and_skip_other_drivers() {
+        let dirs = duckdb_scope_dir_defaults("duckdb", Some("D:/proj"));
+        assert_eq!(dirs.len(), 2, "两条默认：凭据目录 + 扩展目录");
+        assert_eq!(dirs[0].0, "secret_directory");
+        assert!(
+            dirs[0].1.starts_with("D:/proj") && dirs[0].1.contains("secrets"),
+            "凭据应落项目 .RSmeta/secrets：{}",
+            dirs[0].1
+        );
+        assert_eq!(dirs[1].0, "extension_directory");
+        assert!(
+            dirs[1].1.replace('\\', "/").contains(".RSmeta/duckdb/extensions"),
+            "扩展应落项目 .RSmeta/duckdb/extensions：{}",
+            dirs[1].1
+        );
+
+        assert!(
+            duckdb_scope_dir_defaults("duckdb", None).is_empty(),
+            "全局连接没有项目根，不注入"
+        );
+        assert!(
+            duckdb_scope_dir_defaults("postgres", Some("D:/proj")).is_empty(),
+            "非 duckdb 连接不注入"
         );
     }
 

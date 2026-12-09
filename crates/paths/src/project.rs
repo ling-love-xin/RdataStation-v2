@@ -16,6 +16,7 @@
 //! │   ├── doc-meta/            # 文档元数据（编辑器侧车）
 //! │   ├── cas/                 # 分析归档「文件」档的内容寻址存储
 //! │   ├── secrets/             # 项目级凭据
+//! │   ├── duckdb/              # 用户连接库（直连 duckdb 文件）的扩展落点
 //! │   ├── trash/               # 项目内软删除
 //! │   └── project.lock         # 单实例锁
 //! ├── scratchpad/              # 草稿箱（用户可见草稿；新建时只建 `mock/`）
@@ -64,6 +65,10 @@ pub const SCRATCHPAD_META_SUBDIR: &str = "meta";
 pub const CAS_DIR_NAME: &str = "cas";
 /// 项目级凭据目录名。
 pub const SECRETS_DIR_NAME: &str = "secrets";
+/// 用户连接库（DuckDB 文件）的项目级落点目录名。
+pub const DUCKDB_DIR_NAME: &str = "duckdb";
+/// 其中 DuckDB 扩展的安装目录名（DuckDB 会再追加 `<版本>/<平台>`）。
+pub const DUCKDB_EXTENSIONS_DIR_NAME: &str = "extensions";
 /// 项目内软删除目录名。
 pub const TRASH_DIR_NAME: &str = "trash";
 /// 单实例锁文件名。
@@ -178,6 +183,23 @@ impl ProjectPaths {
         self.meta_dir().join(SECRETS_DIR_NAME)
     }
 
+    /// `.RSmeta/duckdb/`：**用户连接库**（直连的 DuckDB 文件）的项目级落点根。
+    ///
+    /// 与**引擎扩展**（`<RDS_HOME>/third_party/duckdb`，系统级、全项目共用）不是一回事：
+    /// 这里是用户自己那条 duckdb 连接在项目内留下的凭据与扩展，随项目走，
+    /// 既不该写到 `~/.duckdb`（C 盘），也不该落进系统级目录与其他项目串味。
+    pub fn duckdb_dir(&self) -> PathBuf {
+        self.meta_dir().join(DUCKDB_DIR_NAME)
+    }
+
+    /// `.RSmeta/duckdb/extensions/`：用户连接库的 DuckDB 扩展目录。
+    ///
+    /// 交给 `SET extension_directory` 的是这一层；DuckDB 会自己再追加
+    /// `<内核版本>/<平台>`（如 `v2.0.1/windows_amd64`）。
+    pub fn duckdb_extensions_dir(&self) -> PathBuf {
+        self.duckdb_dir().join(DUCKDB_EXTENSIONS_DIR_NAME)
+    }
+
     /// `.RSmeta/trash/`：项目内软删除。
     pub fn trash_dir(&self) -> PathBuf {
         self.meta_dir().join(TRASH_DIR_NAME)
@@ -212,6 +234,7 @@ impl ProjectPaths {
             self.doc_meta_dir(),
             self.cas_dir(),
             self.secrets_dir(),
+            self.duckdb_extensions_dir(),
             self.trash_dir(),
             self.scratchpad_mock_dir(),
         ] {
@@ -285,6 +308,8 @@ mod tests {
                 ".RSmeta/cas".to_string(),
                 ".RSmeta/config".to_string(),
                 ".RSmeta/doc-meta".to_string(),
+                ".RSmeta/duckdb".to_string(),
+                ".RSmeta/duckdb/extensions".to_string(),
                 ".RSmeta/metadata".to_string(),
                 ".RSmeta/metadata/conn".to_string(),
                 ".RSmeta/secrets".to_string(),
@@ -292,7 +317,7 @@ mod tests {
                 "scratchpad".to_string(),
                 "scratchpad/mock".to_string(),
             ],
-            "项目骨架就是这 10 个目录；`.RSmeta/scratchpad/` 是首次写 sidecar 时才建的"
+            "项目骨架就是这 12 个目录；`.RSmeta/scratchpad/` 是首次写 sidecar 时才建的"
         );
 
         let _ = std::fs::remove_dir_all(&root);
