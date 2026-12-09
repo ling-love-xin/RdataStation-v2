@@ -161,9 +161,7 @@ pub fn merge_credentials(url: &str, username: &str, password: &str) -> String {
     let rest = &url[scheme_end + 3..];
 
     // `@` 只在 authority（到路径 / 查询 / 片段为止）里有意义。
-    let auth_end = rest
-        .find(|c| c == '/' || c == '?' || c == '#')
-        .unwrap_or(rest.len());
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..auth_end];
     let tail = &rest[auth_end..];
 

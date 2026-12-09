@@ -1132,7 +1132,6 @@ mod tests {
             count,
             foldable,
             collapsed,
-            side: _,
             ..
         } = &rows[0]
         else {

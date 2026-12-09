@@ -1185,7 +1185,7 @@ fn legacy_code_migrates_each_pipe_segment_to_a_group() {
         let first = group_ids(&layout)[0];
         assert_eq!(layout.node_of_item(TestItem::B), Some(NodeRef::Group(first)));
         assert_eq!(
-            layout.group_of_item(TestItem::B).map(|(group, index)| (group, index)),
+            layout.group_of_item(TestItem::B),
             Some((first, 1))
         );
     }

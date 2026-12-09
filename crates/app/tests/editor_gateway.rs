@@ -827,7 +827,7 @@ fn a_console_is_transient_until_save_as_gives_it_a_path(cx: &mut TestAppContext)
     assert!(
         !error.is_write_failure(),
         "没有落点不是写盘失败：{}",
-        error.to_string()
+        error
     );
 
     // 另存为给了落点 → 退役：从这一刻起它是普通文档（可保存、随会话恢复）

@@ -1188,7 +1188,7 @@ fn open_many_confirm(
                 move |_, window, cx| {
                     if let Some(view) = weak.upgrade() {
                         let paths = paths.clone();
-                        let _ = view.update(cx, |this, cx| this.open_paths(paths, window, cx));
+                        view.update(cx, |this, cx| this.open_paths(paths, window, cx));
                     }
                     window.close_dialog(cx);
                 }

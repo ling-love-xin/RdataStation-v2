@@ -144,8 +144,8 @@ async fn seed_async(root: &Path) -> Result<(), String> {
             Err(error) => problems.push(error),
         }
     }
-    if need_table_archive {
-        if let Err(error) = archive_table_at(
+    if need_table_archive
+        && let Err(error) = archive_table_at(
             root,
             &ArchiveTableRequest {
                 name: SEED_TABLE_NAME.to_string(),
@@ -157,9 +157,8 @@ async fn seed_async(root: &Path) -> Result<(), String> {
         )
         .await
         .map_err(|e| format!("归档示例表失败: {e}"))
-        {
-            problems.push(error);
-        }
+    {
+        problems.push(error);
     }
     if problems.is_empty() {
         Ok(())

@@ -150,10 +150,10 @@ impl RightCluster {
     /// 候选里找不到这条绑定（旧测试的 bare 形状 / 候选尚未推送）时保留原文案，不猜名字。
     pub fn with_executor(mut self, candidates: &[Candidate], bound_key: Option<&str>) -> Self {
         let model = executor_picker::build(candidates, bound_key);
-        if self.connection_bound {
-            if let Some(name) = model.bound().map(|row| row.label.clone()) {
-                self.connection = Slot::new(name.clone(), format!("当前连接：{name}"));
-            }
+        if self.connection_bound
+            && let Some(name) = model.bound().map(|row| row.label.clone())
+        {
+            self.connection = Slot::new(name.clone(), format!("当前连接：{name}"));
         }
         self.executor = Some(model);
         self
@@ -305,7 +305,7 @@ fn looks_like_path(database: &str) -> bool {
 ///
 /// 只进 tooltip：格子里不摆地址（用户裁决），但"哪个库文件"这条事实不该丢。
 fn file_name(path: &str) -> &str {
-    path.rsplit(|c| c == '/' || c == '\\').next().unwrap_or(path)
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
 /// schema 格的文案与提示

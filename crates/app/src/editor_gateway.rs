@@ -1628,7 +1628,7 @@ impl AppEditorGateway {
         };
         // 文档绑定的 schema：打开 / 重开时从适配器回填（持久化那条路见 `remember_view`），
         // 没有就走连接默认——面板与执行请求读同一份，不会出现"工具栏写着 A、跑在 B"
-        let doc_schema = self.adapter.borrow().schema_of(&id);
+        let doc_schema = self.adapter.borrow().schema_of(id);
         let panel = EditorPanel::new(
             id.clone(),
             SpecView::new(spec.shape(), spec.lang()).with_profile(Some(profile)),

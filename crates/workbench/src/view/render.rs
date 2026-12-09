@@ -101,14 +101,14 @@ impl Render for WorkbenchView {
         if self.shared.layout_locked.get() != settings_locked {
             self.shared.layout_locked.set(settings_locked);
         }
-        if self.applied_layout_locked != Some(settings_locked) {
-            if let Some(area) = self.area.clone() {
-                area.update(cx, |area, cx| {
-                    area.set_locked(settings_locked, window, cx);
-                });
-                // 只有真落上了才记：`area` 尚未装配时保持 `None`，下次再试
-                self.applied_layout_locked = Some(settings_locked);
-            }
+        if self.applied_layout_locked != Some(settings_locked)
+            && let Some(area) = self.area.clone()
+        {
+            area.update(cx, |area, cx| {
+                area.set_locked(settings_locked, window, cx);
+            });
+            // 只有真落上了才记：`area` 尚未装配时保持 `None`，下次再试
+            self.applied_layout_locked = Some(settings_locked);
         }
         // 侧边栏宽度同步：设置值 → Dock。
         // 只在设置页面的值发生变化时，才同步侧边栏宽度到 Dock，避免覆盖用户拖动分割线后的大小。

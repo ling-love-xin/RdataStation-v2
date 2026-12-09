@@ -608,15 +608,14 @@ impl ConnectionService {
         // 用户下次查询会收到服务端自己的报错，那比"连不上库"更接近真相。
         if let Some(schema_sql) =
             engine::driver::utils::session_default_schema_sql(advanced_options.as_deref(), &db_type)
+            && let Err(e) = db.query(&schema_sql).await
         {
-            if let Err(e) = db.query(&schema_sql).await {
-                tracing::warn!(
-                    conn = %conn_id,
-                    schema_sql = %schema_sql,
-                    error = %e,
-                    "默认 schema 未能落到会话上（连接本身可用，未阻断）"
-                );
-            }
+            tracing::warn!(
+                conn = %conn_id,
+                schema_sql = %schema_sql,
+                error = %e,
+                "默认 schema 未能落到会话上（连接本身可用，未阻断）"
+            );
         }
 
         // M3 本地加速：连接建立成功后注册 DuckDB Secret（联邦查询直连源库）。

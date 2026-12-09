@@ -1985,14 +1985,14 @@ impl NavView {
         let already =
             self.host.is_connected(conn_id) || self.nav.borrow().connected.contains(conn_id);
         tracing::info!(conn_id = %conn_id, already, "【探针】already 判定");
-        if !already {
-            if let Some(reason) = self.prompt_missing_credential(conn_id) {
-                // 缺密码不是连接错误：不派建连（否则必然 1045），直接把补凭据的入口摆到眼前。
-                self.host.notice(reason, cx);
-                self.host.edit_connection(conn_id, window, cx);
-                cx.notify();
-                return;
-            }
+        if !already
+            && let Some(reason) = self.prompt_missing_credential(conn_id)
+        {
+            // 缺密码不是连接错误：不派建连（否则必然 1045），直接把补凭据的入口摆到眼前。
+            self.host.notice(reason, cx);
+            self.host.edit_connection(conn_id, window, cx);
+            cx.notify();
+            return;
         }
         let outcome = if already {
             self.host.disconnect(conn_id).map(|_| false)
