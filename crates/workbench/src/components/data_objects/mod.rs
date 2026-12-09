@@ -1764,18 +1764,22 @@ pub fn collect(shared: &Shared) -> Collected {
                 for mounted in session.mounted_sources() {
                     let alias = mounted.alias().to_string();
                     let (note, failed) = match &mounted.state {
-                        engine::duckdb::federation::registry::MountState::Ready { tables } => (
-                            format!(
-                                "{} 张表 · {}",
-                                tables,
-                                if primary.as_deref() == Some(alias.as_str()) {
-                                    "主源"
-                                } else {
-                                    "已挂载"
-                                }
-                            ),
-                            None,
-                        ),
+                        engine::duckdb::federation::registry::MountState::Ready { tables, note } => {
+                            let role = if primary.as_deref() == Some(alias.as_str()) {
+                                "主源"
+                            } else {
+                                "已挂载"
+                            };
+                            // 降级说明（客户端库参数回退）必须露出来：参数悄悄不生效
+                            // 比直接挂不上更难查
+                            match note {
+                                Some(extra) => (
+                                    format!("{} 张表 · {} · {}", tables, role, extra),
+                                    None,
+                                ),
+                                None => (format!("{} 张表 · {}", tables, role), None),
+                            }
+                        }
                         engine::duckdb::federation::registry::MountState::Failed(reason) => {
                             (String::new(), Some(reason.clone()))
                         }

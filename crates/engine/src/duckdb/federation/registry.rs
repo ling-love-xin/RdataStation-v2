@@ -291,6 +291,48 @@ impl FederatedSource {
             }
         }
     }
+
+    /// 连接串里带的「客户端库参数」（`?application_name=…&max_allowed_packet=…` 这类）
+    ///
+    /// 为什么单独拿出来：`ATTACH` 把整串交给 DuckDB 的 scanner，而 scanner 对**不认识**的
+    /// 参数是**硬失败**（真机：`mysql_scanner` → `Invalid URI string - unsupported attribute
+    /// "max_allowed_packet"`）。这些参数对原驱动（sqlx / 原生驱动）有意义，对 scanner 未必，
+    /// 所以挂载要能「先带着试、不行剥掉再试」，并在回退时把没生效的参数说出来。
+    ///
+    /// 只对 L1 网络型有值：文件型（sqlite / duckdb）是裸路径，路径里的 `?` 不是参数；
+    /// L2（Oracle）的 `ATTACH` 目标是 Secret 名，连接串不进语句。
+    pub fn client_params(&self) -> Vec<String> {
+        if self.secret.is_some() || !matches!(self.kind, AccelKind::MySql | AccelKind::PostgreSql)
+        {
+            return Vec::new();
+        }
+        let Some((_, query)) = self.connection_string.split_once('?') else {
+            return Vec::new();
+        };
+        query
+            .split('&')
+            .map(str::trim)
+            .filter(|param| !param.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// 剥掉客户端库参数后的 `ATTACH`（本来就没有参数 → `None`，调用方不必重试）
+    pub fn attach_sql_without_client_params(&self) -> Option<String> {
+        if self.client_params().is_empty() {
+            return None;
+        }
+        let base = self
+            .connection_string
+            .split_once('?')
+            .map(|(head, _)| head)
+            .unwrap_or(self.connection_string.as_str());
+        let literal = quote_literal(base);
+        Some(match self.kind.attach_type() {
+            Some(kind) => format!("ATTACH {literal} AS {} (TYPE {kind}, READ_ONLY)", self.alias),
+            None => format!("ATTACH {literal} AS {} (READ_ONLY)", self.alias),
+        })
+    }
 }
 
 /// 展示名 → 可用的 SQL 别名（纯函数）
@@ -398,7 +440,13 @@ pub fn validate_alias(alias: &str) -> Result<(), String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MountState {
     /// 挂上了（`tables` 是挂载时的表数量，纯展示）
-    Ready { tables: usize },
+    ///
+    /// `note`：挂载过程中的**降级说明**（当前只有一类——客户端库参数没被扫描器接受、
+    /// 已回退成不带参数的挂载）。界面必须显示出来：参数悄悄不生效比直接失败更难查。
+    Ready {
+        tables: usize,
+        note: Option<String>,
+    },
     /// 挂不上 / 挂了又掉（原话在这里，不翻译不改写）
     Failed(String),
 }
@@ -640,6 +688,62 @@ mod tests {
         assert!(no_credentials.contains("凭据"), "{no_credentials}");
         let wrong_shape = oracle_secret_from_url("o", "192.168.3.138:1521/XEPDB1").unwrap_err();
         assert!(wrong_shape.contains("形状"), "{wrong_shape}");
+    }
+
+    /// 客户端库参数：先带着试（`attach_sql` 原样），挂不上再剥（`attach_sql_without_client_params`）
+    ///
+    /// 真机口径：`mysql_scanner` 对不认识的 URL 参数是**硬失败**
+    /// （`Invalid URI string - unsupported attribute "max_allowed_packet"`），
+    /// 但 `application_name` 这类又是它认的 —— 所以不能一律剥，只能两跳。
+    #[test]
+    fn client_params_ride_the_first_attach_and_are_peeled_for_the_retry() {
+        let mysql = FederatedSource::new(
+            "C1",
+            "shop",
+            "mysql_native",
+            "mysql://u:p@h:3306/shop?application_name=rds&max_allowed_packet=64MB",
+        )
+        .expect("组装网络源");
+        assert_eq!(
+            mysql.client_params(),
+            vec![
+                "application_name=rds".to_string(),
+                "max_allowed_packet=64MB".to_string()
+            ]
+        );
+        // 第一跳：参数仍在（能透过 scanner 的参数就该生效）
+        let first = mysql.attach_sql();
+        assert!(first.contains("max_allowed_packet=64MB"), "{first}");
+
+        // 第二跳：剥干净，库名 / 类型 / 只读三样一个都不能丢
+        let retry = mysql
+            .attach_sql_without_client_params()
+            .expect("有参数就必须能剥");
+        assert!(!retry.contains('?'), "{retry}");
+        assert!(retry.contains("mysql://u:p@h:3306/shop"), "{retry}");
+        assert!(retry.contains("(TYPE mysql, READ_ONLY)"), "{retry}");
+        assert_eq!(retry.matches("ATTACH").count(), 1);
+    }
+
+    /// 没有可剥的东西就不重试（无参源直接报原话；文件路径里的 `?` 不是参数）
+    #[test]
+    fn client_params_retry_is_skipped_when_there_is_nothing_to_peel() {
+        let pg = FederatedSource::new("C2", "pgdb", "postgres_native", "postgres://u:p@h:5432/w")
+            .expect("网络源");
+        assert!(pg.client_params().is_empty());
+        assert!(pg.attach_sql_without_client_params().is_none());
+
+        // 文件型的 `?` 属于文件名：剥掉会挂到另一个不存在的库上
+        let sqlite = FederatedSource::new("C3", "lite", "sqlite", "sqlite://D:/data/we?ird.db")
+            .expect("文件源");
+        assert!(sqlite.client_params().is_empty());
+        assert!(sqlite.attach_sql_without_client_params().is_none());
+
+        // L2 的 ATTACH 目标是 Secret 名，连接串不进语句 → 也不参与回退
+        let oracle = FederatedSource::new("C4", "ora", "oracle", "oracle://u:p@h:1521/S")
+            .expect("L2 源");
+        assert!(oracle.client_params().is_empty());
+        assert!(oracle.attach_sql_without_client_params().is_none());
     }
 
     /// L2 不能做本地加速（`AccelSource` 走的是另一条路，这里把边界钉在 `kind` 上）

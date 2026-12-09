@@ -505,6 +505,7 @@ fn attach_source(conn: &Connection, source: &FederatedSource) -> MountState {
     if is_attached(conn, &source.alias) {
         return MountState::Ready {
             tables: count_tables(conn, &source.alias).unwrap_or(0),
+            note: None,
         };
     }
     let outcome = ensure_secret(conn, source).and_then(|()| {
@@ -514,9 +515,34 @@ fn attach_source(conn: &Connection, source: &FederatedSource) -> MountState {
     match outcome {
         Ok(()) => MountState::Ready {
             tables: count_tables(conn, &source.alias).unwrap_or(0),
+            note: None,
         },
-        // 错误文本脱敏：凭据随 `ATTACH` 串进 DuckDB，报错会把参数回显出来
-        Err(reason) => MountState::Failed(scrub_error(&source.connection_string, reason)),
+        Err(reason) => {
+            // 第一跳失败：连接串里的**客户端库参数**（`application_name` / max_allowed_packet
+            // 这类）对原驱动有意义，对 scanner 未必——scanner 对不认识的键是硬失败。剥掉
+            // 参数再挂一次；成功就把"哪几个参数没生效"写进 note（不静默）。
+            if let Some(retry) = source.attach_sql_without_client_params() {
+                match conn.execute_batch(&retry) {
+                    Ok(()) => {
+                        let params = source.client_params().join("、");
+                        return MountState::Ready {
+                            tables: count_tables(conn, &source.alias).unwrap_or(0),
+                            note: Some(format!(
+                                "已挂载，但客户端库参数未生效：{params}（扫描器不接受，已回退为不带参数的挂载）"
+                            )),
+                        };
+                    }
+                    Err(second) => {
+                        // 两跳都失败：报第二跳（更接近真因），并补可执行的下一步
+                        let reason =
+                            explain_attach_failure(&source.alias, &second, &source.connection_string);
+                        return MountState::Failed(reason);
+                    }
+                }
+            }
+            // 错误文本脱敏：凭据随 `ATTACH` 串进 DuckDB，报错会把参数回显出来
+            MountState::Failed(scrub_error(&source.connection_string, reason))
+        }
     }
 }
 
@@ -563,6 +589,27 @@ pub(crate) fn mount_into(
 /// 挂载 / 卸载失败的原话（点名源：跨源场景里“哪个源出问题”是最重要的信息）
 fn attach_error(alias: &str, error: &duckdb::Error) -> String {
     format!("源 {alias}：{error}")
+}
+
+/// 裸失败的二次加工：只在能**确定**原因时补一句可执行的下一步，其余原话照转。
+///
+/// 当前只覆盖一条真机反复踩到的：MySQL 的 scanner 必须带库名（`…/db`），连接里没填库
+/// 时报 `no database was provided` —— 这句话对用户没有指向性，得告诉他去哪儿补。
+fn explain_attach_failure(alias: &str, error: &duckdb::Error, connection_string: &str) -> String {
+    attach_failure_hint(alias, &error.to_string(), connection_string)
+}
+
+/// [`explain_attach_failure`] 的纯文本部分（错误对象不进这里，便于单测口径）
+fn attach_failure_hint(alias: &str, text: &str, connection_string: &str) -> String {
+    let composed = if text.contains("no database was provided") {
+        format!(
+            "源 {alias}：这个连接没有指定数据库，DuckDB 的 mysql 扫描器必须带库名才能挂载——\
+             在该连接的「数据库」里填一个库名后再试（原始报错：{text}）"
+        )
+    } else {
+        format!("源 {alias}：{text}")
+    };
+    scrub_error(connection_string, composed)
 }
 
 /// 错误文本脱敏（凭据随 `ATTACH` 串进 DuckDB，报错会把参数回显出来）
@@ -836,8 +883,8 @@ fn snapshot_of(session: &AnalysisSession) -> SessionSnapshot {
 mod tests {
     // 安全模式：**不通配导入**
     use super::{
-        BaseMount, FederatedSession, GLOBAL_BASE_ALIAS, PROJECT_BASE_ALIAS, file_view_sql,
-        set_bases, write_refusal,
+        BaseMount, FederatedSession, GLOBAL_BASE_ALIAS, PROJECT_BASE_ALIAS, attach_failure_hint,
+        file_view_sql, set_bases, write_refusal,
     };
     use crate::duckdb::federation::registry::{FederatedSource, MountState, MountedSource};
     use std::sync::Arc;
@@ -1224,11 +1271,32 @@ mod tests {
         }
     }
 
+    /// 挂不上时的说明：只能补**确定**原因的那一句，其余原话照转；口令不许回显
+    #[test]
+    fn attach_failure_hint_points_at_the_missing_database_and_keeps_other_errors_verbatim() {
+        let raw = "Parser Error: invalid URL \"mysql://u:p@h:3306/\": no database was provided";
+        let hint = attach_failure_hint("shop", raw, "mysql://u:p@h:3306/");
+        assert!(hint.starts_with("源 shop："), "{hint}");
+        // 可执行的一步：告诉用户去哪儿补库名
+        assert!(hint.contains("「数据库」里填一个库名"), "{hint}");
+        // 原话保留（用户要能拿去搜）
+        assert!(hint.contains("no database was provided"), "{hint}");
+        // 脱敏：URL 里的口令不能随说明出去
+        assert!(!hint.contains("u:p@"), "{hint}");
+
+        // 认不出的原因只加源名，不硬套提示（猜原因比不解释更坏）
+        let plain = attach_failure_hint("pg1", "IO Error: Connection refused", "postgres://u:p@h:5432/w");
+        assert_eq!(plain, "源 pg1：IO Error: Connection refused", "{plain}");
+    }
+
     /// 造一个“已挂上”的条目（只给判定用，不连任何库）
     fn ready(source: FederatedSource) -> MountedSource {
         MountedSource {
             source,
-            state: MountState::Ready { tables: 0 },
+            state: MountState::Ready {
+                tables: 0,
+                note: None,
+            },
         }
     }
 

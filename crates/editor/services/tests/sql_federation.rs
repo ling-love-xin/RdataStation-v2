@@ -30,7 +30,10 @@ fn snapshot_of(plan_sources: &[FederatedSource], failed: Option<(&str, &str)>) -
                 Some((alias, reason)) if alias == source.alias => {
                     MountState::Failed(reason.to_string())
                 }
-                _ => MountState::Ready { tables: 3 },
+                _ => MountState::Ready {
+                    tables: 3,
+                    note: None,
+                },
             };
             mounted(source, state)
         })

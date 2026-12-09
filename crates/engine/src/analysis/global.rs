@@ -141,7 +141,7 @@ fn ensure_alias_attached(
         .find(|entry| entry.source.alias == alias)
         .map(|entry| match &entry.state {
             crate::duckdb::federation::registry::MountState::Failed(text) => text.clone(),
-            crate::duckdb::federation::registry::MountState::Ready { tables } => {
+            crate::duckdb::federation::registry::MountState::Ready { tables, .. } => {
                 format!("状态 Ready（{tables} 张表），但 catalog 里查不到")
             }
         })

@@ -25,7 +25,10 @@ fn mounted(conn: &str, alias: &str, kind: AccelKind) -> MountedSource {
             connection_string: String::new(),
             secret: None,
         },
-        state: MountState::Ready { tables: 1 },
+        state: MountState::Ready {
+            tables: 1,
+            note: None,
+        },
     }
 }
 

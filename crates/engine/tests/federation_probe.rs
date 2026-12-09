@@ -30,7 +30,7 @@ fn tables_of(session: &FederatedSession, alias: &str) -> usize {
         .find(|entry| entry.alias() == alias)
         .unwrap_or_else(|| panic!("快照里没有源 {alias}"));
     match &entry.state {
-        MountState::Ready { tables } => *tables,
+        MountState::Ready { tables, .. } => *tables,
         MountState::Failed(reason) => panic!("源 {alias} 没挂上：{reason}"),
     }
 }

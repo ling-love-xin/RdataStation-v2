@@ -86,7 +86,7 @@ pub fn snapshot() -> Vec<CatalogInfo> {
             };
             for mounted in session.mounted_sources() {
                 let state = match &mounted.state {
-                    super::federation::registry::MountState::Ready { tables } => CatalogState::Ready {
+                    super::federation::registry::MountState::Ready { tables, .. } => CatalogState::Ready {
                         tables: *tables,
                     },
                     super::federation::registry::MountState::Failed(reason) => {
