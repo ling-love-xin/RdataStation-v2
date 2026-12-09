@@ -44,8 +44,11 @@ fn make_service_with_db(dir: &Path) -> (&'static GlobalDatabaseManager, DataSour
         ))
         .expect("init global db");
     let manager: &'static GlobalDatabaseManager = Box::leak(Box::new(manager));
-    let service =
-        DataSourceService::new(manager).with_analysis_db(dir.join("secret-target.duckdb"));
+    let service = DataSourceService::new(manager)
+        .with_analysis_db(dir.join("secret-target.duckdb"))
+        // Secret 目录隔离：产品默认是 `{system}/secrets`（引擎读的同一处），
+        // 测试不能往真实系统目录写文件。
+        .with_secret_dir(dir.join("secrets"));
     (manager, service)
 }
 
@@ -292,11 +295,12 @@ fn duckdb_file_source_never_registers_secret_even_with_federation() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 门控规则（2026-10-03）：项目侧保存（P_）开启加速且类型有扩展 →
-/// Secret 注册到**项目分析库**（{项目}/.RSmeta/analytics.duckdb），全局分析库不受影响；
-/// 项目侧删除 → 从项目分析库移除。
+/// 口径（2026-12-09）：Secret 落盘目录**恒为分析引擎读的 `{system}/secrets`**；
+/// 项目作用域只决定「归属哪个分析库」这一语义，不再把凭据写进 `{项目}/.RSmeta/secrets`
+/// ——引擎的 `secret_directory` 全进程一个值，写到别处就是「注册成功、挂载说找不到凭据」。
+/// 测试通过 `with_secret_dir` 注入临时目录替代系统目录。
 #[test]
-fn project_side_save_registers_secret_to_project_analysis_db_and_delete_removes() {
+fn project_side_secret_lands_in_engine_secret_dir_not_project() {
     let dir = temp_dir("proj-secret");
     let service = make_service(&dir);
     let rt = runtime();
@@ -310,58 +314,50 @@ fn project_side_save_registers_secret_to_project_analysis_db_and_delete_removes(
         .expect("save");
     assert!(id.starts_with("P_conn_"), "项目侧应生成 P_ 前缀：{id}");
 
-    // 项目分析库 + 其 secrets/ 子目录（resolve_target(Some(项目分析库)) 的布局）
-    let project_analysis_db = ProjectDatabaseManager::analysis_db_path(&project_root);
-    let project_secret_dir = project_root.join(".RSmeta").join("secrets");
-    assert!(
-        project_analysis_db.exists(),
-        "项目侧注册应真实打开项目分析库：{}",
-        project_analysis_db.display()
-    );
+    // 引擎 Secret 目录（make_service 注入的 dir/secrets）
+    let engine_secret_dir = dir.join("secrets");
     let mgr = connection::secret::SecretManager::open_with_dir(
-        &project_analysis_db,
-        Some(&project_secret_dir),
+        &engine_secret_dir,
+        Some(&engine_secret_dir),
     )
-    .expect("open project secret db");
-    let secrets = mgr.list().expect("list project secrets");
+    .expect("open engine secret dir");
+    let secrets = mgr.list().expect("list engine secrets");
     assert_eq!(
         secrets.len(),
         1,
-        "项目侧保存应注册到项目分析库：{secrets:?}"
+        "项目侧保存应注册到引擎 Secret 目录：{secrets:?}"
     );
     assert_eq!(secrets[0].name, id.to_lowercase());
     drop(mgr);
 
-    // 全局分析库不应有这条 Secret（作用域隔离）
-    let global_secret_db = dir.join("secret-target.duckdb");
-    let global_secret_dir = dir.join("secrets");
-    let gmgr = connection::secret::SecretManager::open_with_dir(
-        &global_secret_db,
-        Some(&global_secret_dir),
-    )
-    .expect("open global secret db");
-    assert!(
-        gmgr.list().expect("list global").is_empty(),
-        "项目侧 Secret 不应进全局分析库"
+    // 项目 `.RSmeta/secrets` 不再兜凭据（旧口径遗留的目录应为空/不存在）
+    let project_secret_dir = project_root.join(".RSmeta").join("secrets");
+    let project_files = std::fs::read_dir(&project_secret_dir)
+        .map(|d| d.count())
+        .unwrap_or(0);
+    assert_eq!(
+        project_files,
+        0,
+        "项目 .RSmeta/secrets 不应再出现 Secret 文件：{}",
+        project_secret_dir.display()
     );
-    drop(gmgr);
 
-    // 项目侧删除 → 从项目分析库移除
+    // 项目侧删除 → 从引擎 Secret 目录移除
     let result = rt
         .block_on(service.delete(&id, Some(&project_root.to_string_lossy())))
         .expect("delete");
     assert!(
         result.removed_secret,
-        "项目侧删除应清理项目分析库 Secret：{result:?}"
+        "项目侧删除应清理引擎 Secret：{result:?}"
     );
     let mgr = connection::secret::SecretManager::open_with_dir(
-        &project_analysis_db,
-        Some(&project_secret_dir),
+        &engine_secret_dir,
+        Some(&engine_secret_dir),
     )
-    .expect("reopen project secret db");
+    .expect("reopen engine secret dir");
     assert!(
         mgr.list().expect("list").is_empty(),
-        "项目分析库 Secret 应被移除"
+        "引擎 Secret 应被移除"
     );
     drop(mgr);
 

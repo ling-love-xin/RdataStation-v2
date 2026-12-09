@@ -119,6 +119,8 @@ pub struct DataSourceService {
     drivers: DriverService,
     /// DuckDB Secret 目标库；`None` = 全局分析库（测试/多环境可注入）。
     analysis_db: Option<std::path::PathBuf>,
+    /// Secret 落盘目录；`None` = `{system}/secrets`（引擎读的同一处，测试可注入）。
+    secret_dir: Option<std::path::PathBuf>,
 }
 
 impl DataSourceService {
@@ -128,6 +130,7 @@ impl DataSourceService {
             global_db,
             drivers: DriverService::new(global_db),
             analysis_db: None,
+            secret_dir: None,
         }
     }
 
@@ -145,6 +148,43 @@ impl DataSourceService {
     pub fn with_analysis_db(mut self, path: impl Into<std::path::PathBuf>) -> Self {
         self.analysis_db = Some(path.into());
         self
+    }
+
+    /// 指定 Secret 落盘目录（测试 / 多环境注入；不设则用 `{system}/secrets`）。
+    ///
+    /// 产品路径**不应**设置：分析引擎的 `secret_directory` 全进程一个值，
+    /// 写到处别的目录引擎读不到（注册成功、挂载说找不到凭据）。
+    pub fn with_secret_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
+        self.secret_dir = Some(dir.into());
+        self
+    }
+
+    /// Secret 注册（能力门控）：有注入目录走注入目录，否则走系统级默认。
+    fn register_secret(
+        &self,
+        target: Option<&std::path::Path>,
+        conn_id: &str,
+        db_type: &str,
+        url: &str,
+    ) {
+        match self.secret_dir.as_deref() {
+            Some(dir) => super::secret_integration::ensure_secret_registered_gated_in_dir(
+                dir, conn_id, db_type, url,
+            ),
+            None => super::secret_integration::ensure_secret_registered_gated(
+                target, conn_id, db_type, url,
+            ),
+        }
+    }
+
+    /// Secret 注销：有注入目录走注入目录，否则走系统级默认。
+    fn unregister_secret(&self, target: Option<&std::path::Path>, conn_id: &str) -> bool {
+        match self.secret_dir.as_deref() {
+            Some(dir) => {
+                super::secret_integration::remove_connection_secret_in_dir(dir, conn_id)
+            }
+            None => super::secret_integration::remove_connection_secret_at(target, conn_id),
+        }
     }
 
     // ==================== 元数据查询 ====================
@@ -924,7 +964,7 @@ impl DataSourceService {
                 .await?;
             // Secret 联动：门控注册（2026-11-27 起只按能力：有对应 DuckDB 扩展就注册；
             // 目标为全局分析库；失败仅告警，不影响连接）。
-            super::secret_integration::ensure_secret_registered_gated(
+            self.register_secret(
                 self.analysis_db.as_deref(),
                 &conn_id,
                 &input.db_type,
@@ -955,7 +995,7 @@ impl DataSourceService {
             // 目标为**项目分析库**（{项目}/.RSmeta/analytics.duckdb）。
             let project_analysis_db =
                 super::secret_integration::analysis_db_for_scope(&pid, Some(&path));
-            super::secret_integration::ensure_secret_registered_gated(
+            self.register_secret(
                 project_analysis_db.as_deref(),
                 &pid,
                 &input.db_type,
@@ -1009,7 +1049,7 @@ impl DataSourceService {
             // 2026-11-27 起不再有「开关关掉就移除」分支：Secret 只在删除连接时清理。
             let project_analysis_db =
                 super::secret_integration::analysis_db_for_scope(conn_id, Some(path));
-            super::secret_integration::ensure_secret_registered_gated(
+            self.register_secret(
                 project_analysis_db.as_deref(),
                 conn_id,
                 &input.db_type,
@@ -1095,7 +1135,7 @@ impl DataSourceService {
             // 一致性清理：标签 + 分组成员（避免孤儿数据）。
             cleanup_connection_org(self.global_db, conn_id, Some(path));
             // Secret 清理（项目侧补齐，2026-10-03）：目标为项目分析库；未注册过不算失败。
-            let removed_secret = super::secret_integration::remove_connection_secret_at(
+            let removed_secret = self.unregister_secret(
                 super::secret_integration::analysis_db_for_scope(conn_id, Some(path)).as_deref(),
                 conn_id,
             );
@@ -1115,7 +1155,7 @@ impl DataSourceService {
         self.global_db.delete_global_connection(conn_id).await?;
 
         // Secret 清理（分析库持久 Secret；未注册过不算失败）。
-        let removed_secret = super::secret_integration::remove_connection_secret_at(
+        let removed_secret = self.unregister_secret(
             self.analysis_db.as_deref(),
             conn_id,
         );

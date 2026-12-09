@@ -188,27 +188,24 @@ fn analysis_db_path() -> Option<std::path::PathBuf> {
 
 /// 解析 Secret 目标：`(数据库文件, Secret 落盘目录)`。
 ///
-/// 默认（`None`）：全局分析库 + `{system}/secrets`（应用可控目录，不写用户主目录
-/// `~/.duckdb`；DuckDB 会话的 `secret_directory` 也指向同一处，见
-/// `DuckDBManager::configure_connection`）；`Some(db)`：以该库所在目录的 `secrets/` 子目录为
-/// Secret 目录（测试/多环境隔离）。
+/// **目录只有一个来源**：`{system}/secrets`（`engine::migration::get_secrets_dir`）。
+/// 消费方是**分析引擎**——一个进程一个实例，`secret_directory` 全进程一个值
+/// （`DuckDBManager::configure_connection` 设的就是这一处）。所以 `P_` 与 `G_`
+/// 必须写同一处；以前按 `Some(db)` 取 `db.parent()/secrets`，结果项目连接的凭据写进
+/// `{项目}/.RSmeta/secrets`、引擎却只读 `{system}/secrets`——「注册成功、挂载说找不到凭据」。
+///
+/// `target` 现在只决定**归属库**（语义 / 日志用）：`None` = 全局分析库，
+/// `Some(db)` = 调用方给的作用域库。项目级 `.RSmeta/secrets` 归**用户连接库**
+/// （用户自己连的 duckdb 文件，见 `ProjectPaths::secrets_dir`），不是这里。
 fn resolve_target(
     target: Option<&std::path::Path>,
 ) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
-    match target {
-        Some(db) => {
-            let dir = db
-                .parent()
-                .unwrap_or_else(|| std::path::Path::new("."))
-                .join("secrets");
-            Some((db.to_path_buf(), dir))
-        }
-        None => {
-            let db = analysis_db_path()?;
-            let dir = engine::migration::get_secrets_dir().ok()?;
-            Some((db, dir))
-        }
-    }
+    let dir = engine::migration::get_secrets_dir().ok()?;
+    let db = match target {
+        Some(db) => db.to_path_buf(),
+        None => analysis_db_path()?,
+    };
+    Some((db, dir))
 }
 
 /// 该驱动类型是否有对应的 DuckDB 扩展（本地加速 / 联邦扫描可用）。
@@ -266,12 +263,44 @@ pub fn ensure_secret_registered_gated(
     ensure_secret_registered_at(target, conn_id, db_type, url);
 }
 
-/// 会话级 Secret 注册（可指定目标库；`None` = 全局分析库）。
+/// 门控 + 指定目录（测试 / 多环境隔离用）。
+pub fn ensure_secret_registered_gated_in_dir(
+    dir: &std::path::Path,
+    conn_id: &str,
+    db_type: &str,
+    url: &str,
+) {
+    if !has_federable_extension(db_type) {
+        tracing::info!(
+            "[secret] 连接 {}（{db_type}）无对应 DuckDB 扩展，跳过 Secret 注册",
+            conn_id
+        );
+        return;
+    }
+    ensure_secret_registered_in_dir(dir, conn_id, db_type, url);
+}
+
+/// 会话级 Secret 注册（可指定归属库；`None` = 全局分析库）。
 ///
-/// Secret 以 `PERSISTENT` 方式落盘到 Secret 目录，跨会话可用；
-/// `target` 供测试/多环境注入，避免触碰用户真实分析库与默认 Secret 存储。
+/// Secret 以 `PERSISTENT` 方式落盘到 `{system}/secrets`（跨会话可用，会话读的也是这一处）；
+/// `target` 只决定归属库，**不再决定目录**——需要隔离目录的测试请直接用
+/// [`SecretManager::open_with_dir`]。
 pub fn ensure_secret_registered_at(
     target: Option<&std::path::Path>,
+    conn_id: &str,
+    db_type: &str,
+    url: &str,
+) {
+    let Some((_db, dir)) = resolve_target(target) else {
+        return;
+    };
+    ensure_secret_registered_in_dir(&dir, conn_id, db_type, url);
+}
+
+/// 指定落盘目录的注册（测试 / 多环境隔离用；产品路径请走
+/// [`ensure_secret_registered_gated`]）。
+pub fn ensure_secret_registered_in_dir(
+    dir: &std::path::Path,
     conn_id: &str,
     db_type: &str,
     url: &str,
@@ -279,10 +308,7 @@ pub fn ensure_secret_registered_at(
     if secret_type_of(db_type).is_none() {
         return; // 非联邦目标类型不注册
     }
-    let Some((db, dir)) = resolve_target(target) else {
-        return;
-    };
-    match SecretManager::open_with_dir(&db, Some(&dir))
+    match SecretManager::open_with_dir(dir, Some(dir))
         .and_then(|mgr| register_connection_secret(&mgr, conn_id, db_type, url))
     {
         Ok(()) => tracing::info!(
@@ -304,11 +330,16 @@ pub fn ensure_secret_registered_at(
 /// 全仓无调用方（删除路径一律走本函数并显式传作用域目标），已删——两个入口只会在
 /// "该删哪个库的 Secret"上产生分歧。
 pub fn remove_connection_secret_at(target: Option<&std::path::Path>, conn_id: &str) -> bool {
-    let Some((db, dir)) = resolve_target(target) else {
+    let Some((_db, dir)) = resolve_target(target) else {
         return false;
     };
+    remove_connection_secret_in_dir(&dir, conn_id)
+}
+
+/// 指定落盘目录的注销（测试 / 多环境隔离用）。
+pub fn remove_connection_secret_in_dir(dir: &std::path::Path, conn_id: &str) -> bool {
     let name = sanitize_secret_name(conn_id);
-    match SecretManager::open_with_dir(&db, Some(&dir)).and_then(|mgr| mgr.remove(&name)) {
+    match SecretManager::open_with_dir(dir, Some(dir)).and_then(|mgr| mgr.remove(&name)) {
         Ok(()) => {
             tracing::info!("[secret] 已移除连接 {} 的 DuckDB Secret", conn_id);
             true
@@ -462,5 +493,28 @@ mod tests {
         );
         // 项目侧但项目路径缺失 → None（调用方跳过，不静默写错位置）
         assert!(analysis_db_for_scope("P_conn_x", None).is_none());
+    }
+
+    /// 项目侧与全局侧必须落**同一个** Secret 目录：引擎只有一个实例、
+    /// `secret_directory` 全进程一个值（`DuckDBManager::configure_connection` 设的是
+    /// `{system}/secrets`）。按项目分目录会表现为「注册成功、挂载说找不到凭据」。
+    #[test]
+    fn test_resolve_target_always_uses_system_secret_dir() {
+        let expected = engine::migration::get_secrets_dir().expect("系统 Secret 目录可定位");
+
+        let project = resolve_target(Some(std::path::Path::new(
+            "C:/proj/.RSmeta/analytics.duckdb",
+        )))
+        .expect("项目侧目标应可解析");
+        assert_eq!(project.1, expected, "P_ 也必须写系统级 Secret 目录");
+        assert!(
+            project.0.ends_with("analytics.duckdb"),
+            "归属库不变：{}",
+            project.0.display()
+        );
+
+        if let Some(global) = resolve_target(None) {
+            assert_eq!(global.1, expected, "G_ 与 P_ 同目录");
+        }
     }
 }
