@@ -493,36 +493,57 @@ fn collect_consts(root: &Path) -> HashMap<String, Vec<(String, String)>> {
         let Ok(content) = fs::read_to_string(path) else {
             continue;
         };
+        // 只收**模块级** `pub const`。`impl` 内的关联常量（`Type::KEY`）属于类型命名
+        // 空间：同一类型重复定义同名常量会直接编译失败，跨文件「取值分叉」在语义上
+        // 不成立；原来的按名聚合会把 `NavigatorSettings::KEY` / `SessionSettings::KEY`
+        // / `TimeoutSettings::KEY` 这类三处不同值误报成分叉。用大括号深度判定是否在
+        // `impl` 块内（`impl` 单行开头且带 `{` 是本仓的统一写法）。
+        let mut depth: i32 = 0;
+        let mut impl_base: Option<i32> = None;
         for line in content.lines() {
             if line.trim_start().starts_with("#[cfg(test)]") {
                 break;
             }
-            let Some(rest) = line.trim_start().strip_prefix("pub const ") else {
-                continue;
-            };
-            let name: String = rest
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect();
-            if name.is_empty() {
-                continue;
+            let trimmed = line.trim_start();
+            if impl_base.is_none() && trimmed.starts_with("impl") && line.contains('{') {
+                impl_base = Some(depth);
             }
-            let Some(eq) = rest.find('=') else {
-                continue;
-            };
-            let value = rest[eq + 1..]
-                .trim()
-                .trim_end_matches(';')
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            if value.is_empty() {
-                continue;
+            if impl_base.is_none() {
+                if let Some((name, value)) = const_from_line(trimmed) {
+                    out.entry(name).or_default().push((rel.clone(), value));
+                }
             }
-            out.entry(name).or_default().push((rel.clone(), value));
+            depth += line.matches('{').count() as i32;
+            depth -= line.matches('}').count() as i32;
+            if impl_base.is_some_and(|base| depth <= base) {
+                impl_base = None;
+            }
         }
     }
     out
+}
+
+/// `pub const NAME: T = VALUE;`（已去掉行首空白）→ `(NAME, VALUE)`。
+fn const_from_line(trimmed: &str) -> Option<(String, String)> {
+    let rest = trimmed.strip_prefix("pub const ")?;
+    let name: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if name.is_empty() {
+        return None;
+    }
+    let eq = rest.find('=')?;
+    let value = rest[eq + 1..]
+        .trim()
+        .trim_end_matches(';')
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if value.is_empty() {
+        return None;
+    }
+    Some((name, value))
 }
 
 /// 字面量取值集合（不含 `::` 的才算字面量；别名交给 [`alias_names`]）。
