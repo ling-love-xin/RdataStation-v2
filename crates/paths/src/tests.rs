@@ -251,6 +251,50 @@ fn empty_themes_dir_does_not_shadow_real_assets() {
     );
 }
 
+/// 开发构建的扩展目录：两种 target 布局都要认，缺目录就不认（不凭空造空扩展根）。
+///
+/// 口径见 `extensions_dir`：开发期扩展装到**仓库根** `third_party/duckdb`，
+/// 与 `DUCKDB_LIB_DIR` 同一个 `third_party`，`cargo clean` 与删 `.rds` 都不带走它。
+#[cfg(debug_assertions)]
+#[test]
+fn dev_extensions_dir_follows_the_target_directory_shape() {
+    let root = temp_root("dev_ext");
+    let repo = root.join("repo");
+    let ext = repo.join("third_party").join("duckdb");
+    std::fs::create_dir_all(&ext).unwrap();
+
+    // 布局 1：`<repo>/target/debug/rds-app.exe`
+    let exe1 = repo.join("target").join("debug").join("rds-app.exe");
+    assert_eq!(
+        crate::repo_extensions_from_exe(&exe1),
+        Some(ext.clone()),
+        "默认 target 布局应指到 <repo>/third_party/duckdb"
+    );
+
+    // 布局 2：`<repo>/.rds/target/debug/deps/x.exe`（CARGO_TARGET_DIR 指进 .rds）
+    let exe2 = repo
+        .join(".rds")
+        .join("target")
+        .join("debug")
+        .join("deps")
+        .join("x.exe");
+    assert_eq!(
+        crate::repo_extensions_from_exe(&exe2),
+        Some(ext.clone()),
+        "`.rds/target` 布局要再上跳一级到仓库根"
+    );
+
+    // 目录不在位：不认（回退到数据根，不去造一个空扩展根）
+    let bare = root.join("bare");
+    let exe3 = bare.join("target").join("debug").join("rds-app.exe");
+    std::fs::create_dir_all(bare.join("target").join("debug")).unwrap();
+    assert_eq!(crate::repo_extensions_from_exe(&exe3), None);
+
+    // 没有 `target` 段的路径（安装目录布局）不认
+    let exe4 = root.join("install").join("rds-app.exe");
+    assert_eq!(crate::repo_extensions_from_exe(&exe4), None);
+}
+
 /// 写一份最小「像随包资源」的目录：`themes/rds-theme.json`。
 fn write_theme_pack(assets: &std::path::Path) {
     let themes = assets.join("themes");

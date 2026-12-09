@@ -30,6 +30,7 @@
 //! | `RDS_HOME` | 覆盖整个数据根 | 可执行文件所在目录（不可写时回退平台本地数据目录） |
 //! | `RDS_TEMP_DIR` | 只覆盖临时目录（放到机械盘 / 网络盘会拖慢 DuckDB spill） | `<RDS_HOME>/tmp` |
 //! | `RDS_ASSETS_DIR` | 覆盖**随包只读资源**目录（主题 / 图标） | 可执行文件同级 `assets/` → 开发期仓库 `assets/` |
+//! | `RDS_EXTENSIONS_DIR` | 覆盖 DuckDB 扩展目录（引擎扩展装在哪） | 开发期仓库 `third_party/duckdb` → 否则 `<RDS_HOME>/third_party/duckdb` |
 //!
 //! ⚠️ 上面那张表里只有 `assets/` 不是生成物：它随安装包走、只读，**不落在 `RDS_HOME` 下**。
 //! 为什么也放在本 crate：发布版由云端构建，编译期路径（`CARGO_MANIFEST_DIR`）指的是构建机的
@@ -59,6 +60,8 @@ const ENV_HOME: &str = "RDS_HOME";
 const ENV_TEMP: &str = "RDS_TEMP_DIR";
 /// 随包只读资源目录环境变量（单独覆盖）。
 const ENV_ASSETS: &str = "RDS_ASSETS_DIR";
+/// DuckDB 扩展目录环境变量（单独覆盖；开发期指到别处 / 排查"扩展装到哪"时用）。
+const ENV_EXTENSIONS_DIR: &str = "RDS_EXTENSIONS_DIR";
 /// 回退目录名：数据根不可写时落到平台本地数据目录下的这个名字（与旧布局同名，便于识别）。
 const FALLBACK_DIR_NAME: &str = "RdataStation";
 /// 可写性探测用的临时文件名（写完即删）。
@@ -154,7 +157,7 @@ pub fn temp_dir() -> PathBuf {
     }
 }
 
-/// DuckDB 扩展目录：`<RDS_HOME>/third_party/duckdb`。
+/// DuckDB 扩展目录：开发构建 = 仓库根 `<repo>/third_party/duckdb`；其余 = `<RDS_HOME>/third_party/duckdb`。
 ///
 /// ⚠️ 这是 **DuckDB 的 SQL 扩展**，与插件系统（M9）无关；插件用 [`plugins_dir`]。
 ///
@@ -164,8 +167,58 @@ pub fn temp_dir() -> PathBuf {
 ///
 /// 归到 `third_party/` 的理由：这些是**可下载重建的第三方二进制**，不是用户数据——
 /// 允许整目录删除/预置，也必须能一眼看出"这不是我们的东西"（`data/` 里的才是用户数据）。
+///
+/// 取值顺序：
+/// 1. `RDS_EXTENSIONS_DIR`（显式覆盖，排查"扩展装到哪"时用）；
+/// 2. **开发构建（debug）**：仓库根 `<repo>/third_party/duckdb`（若存在）——
+///    与 `DUCKDB_LIB_DIR` 同一个 `third_party`，`cargo clean` / 删 `.rds` 都不会带走它，
+///    也不会碰用户家目录的 `~/.duckdb`。测试构建（`test-support` 隔离根）不参与，
+///    否则测试会往仓库里写扩展；
+/// 3. `<RDS_HOME>/third_party/duckdb`（发布版走这条：随安装目录/数据根走）。
 pub fn extensions_dir() -> PathBuf {
+    if let Some(raw) = std::env::var_os(ENV_EXTENSIONS_DIR)
+        && !raw.as_os_str().is_empty()
+    {
+        return PathBuf::from(raw);
+    }
+    #[cfg(debug_assertions)]
+    if test_root().is_none()
+        && let Some(dir) = dev_repo_extensions_dir()
+    {
+        return dir;
+    }
     home().join("third_party").join("duckdb")
+}
+
+/// 开发构建的扩展目录：从可执行文件路径推仓库根，取 `<repo>/third_party/duckdb`。
+///
+/// 与 [`dev_repo_home`] 同一套推导（按 exe 向上找 `target`），**不烘焙**
+/// `CARGO_MANIFEST_DIR`：临时 worktree 里构建时那会指向别的仓库。
+#[cfg(debug_assertions)]
+fn dev_repo_extensions_dir() -> Option<PathBuf> {
+    repo_extensions_from_exe(&std::env::current_exe().ok()?)
+}
+
+/// 从可执行文件路径推 `<repo>/third_party/duckdb`（纯函数，便于单测）。
+///
+/// 两种布局都认（与 [`repo_home_from_exe`] 相同）：
+/// 1. `<repo>/target/<profile>/[deps/]exe` → `target` 的父目录就是仓库根；
+/// 2. `<repo>/.rds/target/<profile>/exe` → `target` 的父目录是 `.rds`，再上一级才是仓库根。
+///
+/// 目录不存在就返回 `None`（回退到数据根，不凭空造一个空扩展目录）。
+#[cfg(debug_assertions)]
+fn repo_extensions_from_exe(exe: &Path) -> Option<PathBuf> {
+    for ancestor in exe.ancestors() {
+        if ancestor.file_name().is_some_and(|name| name == "target") {
+            let mut repo = ancestor.parent()?;
+            if repo.file_name().is_some_and(|name| name == ".rds") {
+                repo = repo.parent()?;
+            }
+            let dir = repo.join("third_party").join("duckdb");
+            return dir.is_dir().then_some(dir);
+        }
+    }
+    None
 }
 
 // ==================== 随包只读资源（`assets/`）====================
