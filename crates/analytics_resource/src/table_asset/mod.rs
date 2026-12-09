@@ -7,9 +7,11 @@
 pub mod diff;
 pub mod gc;
 pub mod manifest;
+pub mod parquet;
 
 pub use crate::service::table_asset::{
     ArchiveTableOutcome, ArchiveTableRequest, TableCheckoutOutcome, TableConsumeOutcome,
     abandon_table_checkout, archive_table_at, checkout_table_asset, consume_table_checkout,
     manifest_for_table, restore_table_asset_version,
 };
+pub use parquet::{TableBlob, TableCas, ensure_parquet_roundtrip_safe};
