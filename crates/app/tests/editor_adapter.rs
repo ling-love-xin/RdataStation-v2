@@ -20,7 +20,7 @@ use editor_model::doc::FileFormat;
 use editor_model::ids::{ConnRef, DocumentId, KernelRef, LangId};
 use editor_model::lang::registry::{MARKDOWN, SQL};
 use editor_model::readonly::LockCause;
-use editor_model::result::Placement;
+use editor_model::result::{Outcome, Placement};
 use editor_model::session::{ExecTarget, Presentation};
 use editor_model::spec::preset::{ANALYSIS, GENERAL, SQL as SQL_PRESET};
 use editor_model::store::DocumentStore;
@@ -28,6 +28,8 @@ use editor_model::store::DocumentStore;
 use rds_app::editor_adapter::{
     append_sql, DocumentText, EditorAdapter, How, OpenError, OpenRequest, RunError, SaveError,
 };
+use rds_app::editor_ports::exec::assemble_exec;
+use rds_app::editor_ports::sql::WorkbenchSqlGateway;
 use rds_app::editor_wiring::{Builder, Ports};
 
 // ---------- 伪装端口 ----------
@@ -966,5 +968,84 @@ fn run_cell_honours_the_project_lock() {
         other => panic!("项目只读时格执行必须被拒: {other:?}"),
     }
     assert!(exec.submitted().is_empty());
+}
+
+// ---------- 真库一条（任务板 #13 第二刀） ----------
+
+/// 编辑器入口（`run` → `run_on` 的整条闸序）对着**真** DuckDB 连接跑一条真 SQL：
+/// 适配器受理、编排层回执里是一张 1 行 1 列的表。
+///
+/// 与 `editor_real_duckdb.rs` 的分工：那边从 `assemble_exec` 起、绕开适配器；
+/// 这边从 `EditorAdapter::run` 起，验的是"文档绑真连接 → 过闸 → 真库 → 真回执"。
+/// 端口只有连接就绪是假口径（`EmptyConnection` 一律报就绪，与其余用例同源），
+/// 执行面露 `WorkbenchSqlGateway` + 引擎 + DuckDb 驱动，全是生产实现。
+#[test]
+fn a_document_bound_to_a_real_duckdb_connection_gets_a_real_table_back() {
+    // 内置驱动（含 DuckDbDriverFactory）先注册，否则引擎 `resolve_with_report` 报 DriverNotFound。
+    engine::driver::AutoDriverRegistrar::auto_register();
+
+    let runtime = tokio::runtime::Runtime::new().expect("测试 runtime");
+    let conn_id = runtime.block_on(async {
+        let mut config = engine::driver::DriverConnectionConfig::new("duckdb");
+        config.name = Some("editor_adapter 真库".to_string());
+        // `:memory:`：不与其它测试抢同一个 DuckDB 文件句柄（Windows 上同文件同进程只允许 1 个）
+        config.database = Some(":memory:".to_string());
+        engine::connection_manager::get_connection_manager()
+            .create_connection_with_registry(config)
+            .await
+            .expect("建 DuckDB 连接")
+            .0
+    });
+    drop(runtime);
+
+    let file = Arc::new(FakeFile::new(&[]));
+    let exec = assemble_exec(
+        Arc::new(WorkbenchSqlGateway::new().expect("SQL 网关")),
+        editor_model::channel::ExecChannel::Source,
+        60_000,
+    )
+    .expect("装配执行面");
+    let service = exec.service();
+    let mut adapter = EditorAdapter::new(ports(false, Arc::clone(&file)), Arc::clone(&service));
+    let mut text = MemText::default();
+
+    let opened = adapter
+        .open_document(
+            OpenRequest::query("select 1;", false).with_connection(Some(conn(&conn_id))),
+            &mut text,
+        )
+        .expect("打开查询文档");
+
+    adapter
+        .run(&opened.id, "select 1;")
+        .expect("真连接下的整篇执行必须被受理，不许被闸拒");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut table = None;
+    while table.is_none() {
+        for event in service.drain() {
+            let ExecEvent::Finished { envelope } = event else {
+                continue;
+            };
+            match envelope.into_outcome() {
+                Outcome::Table(data) => table = Some(data),
+                other => panic!("真库执行应回表格，实际 {other:?}"),
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "20 秒内没有收到真库回执"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    let table = table.expect("已收到表格");
+    assert_eq!(table.row_count(), 1, "select 1 应回 1 行：{table:?}");
+    assert_eq!(table.columns().len(), 1, "select 1 应回 1 列：{table:?}");
+    assert_eq!(
+        table.rows()[0].first().map(|cell| cell.as_text()),
+        Some("1".to_string()),
+        "单元格应是 1：{table:?}"
+    );
 }
 
