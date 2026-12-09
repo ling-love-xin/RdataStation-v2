@@ -1683,13 +1683,31 @@ impl AppEditorGateway {
                     let tag = command.tag;
                     let ran = entry.run_command(command, &command_id, window, cx);
                     tracing::debug!(tag, document = command_id.as_str(), ?ran, "editor: 命令出口落地");
-                    // 拒因必须让人看见：以前只落一条 trace，用户点下去毫无反应，只能判断成"功能坏了"。
+                    // 执行链的**唯一 info 级锚点**：以前这条链只到 debug，出事时日志里什么都查不到，
+                    // 只能靠猜是"没提交"还是"提交了没人收"。
+                    match &ran {
+                        Ran::Submitted { scope, notified } => tracing::info!(
+                            tag,
+                            document = command_id.as_str(),
+                            ?scope,
+                            notified,
+                            "editor: 执行已提交到通道"
+                        ),
+                        Ran::Refused | Ran::NoDocument | Ran::Unrouted => tracing::info!(
+                            tag,
+                            document = command_id.as_str(),
+                            ?ran,
+                            "editor: 执行没有落地"
+                        ),
+                        _ => {}
+                    }
+                    // 每一档非"已提交且有结果区"的结局都必须让人看见：以前只有 `Ran::Failed` 有出口，
+                    // 其余几档只落一条 debug trace，用户点下去毫无反应，只能判断成"功能坏了"。
                     // 这个 sink 由视图自己的 `update` 同步进来，不能再同步 update 视图（会撞
                     // "already being updated"）——排到本帧之后，再交给视图转成 `ExecutionFailed`。
-                    let Ran::Failed(error) = &ran else {
+                    let Some(reason) = outcome_notice(tag, &ran) else {
                         return;
                     };
-                    let reason = error.to_string();
                     let views = Rc::clone(&notice_views);
                     let id = command_id.clone();
                     window.defer(cx, move |_window, cx| {
@@ -2146,6 +2164,34 @@ fn connect_before_open(adapter: &Rc<RefCell<EditorAdapter>>, conn: Option<&str>)
     }
     if let Err(error) = port.ensure_connected(conn) {
         tracing::warn!(connection = conn, error = %error, "editor: 打开文档前的建连没有发起");
+    }
+}
+
+/// 命令落地后**用户必须看见**的那句话（`None` = 这一档不必提示）
+///
+/// 为什么要有它：以前只有 `Ran::Failed` 有出口，`Refused` / `NoDocument` / `Unrouted` /
+/// `Submitted { notified: false }` 全落一条 debug trace——用户按了执行，界面毫无反应，
+/// 只能判断成"功能坏了"。这四档各自意味着完全不同的事，逐档给人话：
+///
+/// - `Refused`：没有可跑的东西（空文档 / 只有注释 / 光标不在语句上 / 没选中内容）；
+/// - `NoDocument`：这份文档还没建模，命令根本没落到任何面板上；
+/// - `Unrouted`：文档命令口没装（装配没走到 `init_workspace`），命令没有去处；
+/// - `Submitted { notified: false }`：**提交成功但没人收结果**——跑是跑了，回执没有结果区
+///   可落，用户永远看不到那份数据，这正是"执行了但什么都没发生"的最常见成因。
+fn outcome_notice(tag: &str, ran: &Ran) -> Option<String> {
+    match ran {
+        Ran::Failed(error) => Some(error.to_string()),
+        Ran::Refused => Some(match tag {
+            "run.execute-selection" => "没有选中内容，本次没有提交执行".to_string(),
+            "run.execute-all" => "这份文档里没有可执行的格".to_string(),
+            _ => "这里没有可执行的内容（空文档 / 只有注释 / 光标处没有语句）".to_string(),
+        }),
+        Ran::NoDocument => Some("这份文档还没建好面板，命令没有落地——关掉重开一次".to_string()),
+        Ran::Unrouted => Some("文档命令通道还没接上（工作台未装配），这一步没有执行".to_string()),
+        Ran::Submitted {
+            notified: false, ..
+        } => Some("已提交执行，但这份文档没有结果区，结果不会显示".to_string()),
+        _ => None,
     }
 }
 
@@ -4263,6 +4309,68 @@ impl Entry {
             return true;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod outcome_notice_tests {
+    use super::{outcome_notice, Ran, RunError, RunScope};
+
+    /// 四档"静默结局"必须各有各的说法：不能都塌成一句，也不能默默无闻
+    #[test]
+    fn every_silent_outcome_gets_its_own_sentence() {
+        assert_eq!(
+            outcome_notice("run.execute-selection", &Ran::Refused).as_deref(),
+            Some("没有选中内容，本次没有提交执行")
+        );
+        assert_eq!(
+            outcome_notice("run.execute", &Ran::Refused).as_deref(),
+            Some("这里没有可执行的内容（空文档 / 只有注释 / 光标处没有语句）")
+        );
+        assert!(
+            outcome_notice("run.execute-all", &Ran::Refused)
+                .is_some_and(|reason| reason.contains("没有可执行的格"))
+        );
+        assert!(
+            outcome_notice("run.execute", &Ran::NoDocument)
+                .is_some_and(|reason| reason.contains("还没建好面板"))
+        );
+        assert!(
+            outcome_notice("doc.save", &Ran::Unrouted)
+                .is_some_and(|reason| reason.contains("还没接上"))
+        );
+        assert!(
+            outcome_notice(
+                "run.execute",
+                &Ran::Submitted {
+                    scope: RunScope::Statement,
+                    notified: false,
+                }
+            )
+            .is_some_and(|reason| reason.contains("结果不会显示"))
+        );
+        assert_eq!(
+            outcome_notice(
+                "run.execute",
+                &Ran::Submitted {
+                    scope: RunScope::Statement,
+                    notified: true,
+                }
+            ),
+            None,
+            "正常提交不该弹任何提示"
+        );
+        assert_eq!(
+            outcome_notice("run.execute", &Ran::Delegated),
+            None,
+            "转交出去的命令由工作台自己报"
+        );
+        let failed = outcome_notice("run.execute", &Ran::Failed(RunError::ReadOnly));
+        assert_eq!(
+            failed.as_deref(),
+            Some(RunError::ReadOnly.to_string().as_str()),
+            "适配器拒因原样上屏，不再另拼一句"
+        );
     }
 }
 

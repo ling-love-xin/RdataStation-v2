@@ -3696,7 +3696,78 @@ fn a_channel_switch_reaches_the_subscriber_as_two_seam_signals(cx: &mut TestAppC
     });
 }
 
-/// 执行失败带原因到座：宿主据此弹全局错误通知（旧 `ExecutionFailed(reason)` 的等价）
+/// 空文档按执行：必须给一句人话，而不是"点了没反应"
+///
+/// 以前 `Ran::Refused` 只落一条 debug trace——用户按 F5，界面毫无变化，只能判断成功能坏了。
+#[gpui_kit::test]
+fn an_empty_document_says_there_is_nothing_to_run(cx: &mut TestAppContext) {
+    use workbench::editor_seam::EditorSignal;
+
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("", false, Some("c1"), window, cx)
+            .expect("打开空查询")
+    });
+    let seat = cx
+        .update(|_, cx| gateway.signals(&key, cx))
+        .expect("已开文档必须有座");
+    let view = gateway.view_of(&key).expect("视图实体");
+
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.fire("run.execute", window, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let pending = seat.read(cx).pending();
+        assert!(
+            pending.iter().any(|signal| matches!(
+                signal,
+                EditorSignal::ExecutionFailed { reason, .. } if reason.contains("没有可执行的内容")
+            )),
+            "空文档执行必须说明原因，实际到座的是 {pending:?}"
+        );
+    });
+}
+
+/// 提交成功但没有结果区：必须说清"结果不会显示"
+///
+/// `Submitted { notified: false }` 是最容易装成"执行了但什么都没发生"的一档：
+/// 请求确实发出去了，回执却没有结果区可落。装配里没装回执泵（本夹具即如此）就会走到这一档。
+#[gpui_kit::test]
+fn a_submit_without_a_result_area_says_the_results_will_not_show(cx: &mut TestAppContext) {
+    use workbench::editor_seam::EditorSignal;
+
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    let seat = cx
+        .update(|_, cx| gateway.signals(&key, cx))
+        .expect("已开文档必须有座");
+    let view = gateway.view_of(&key).expect("视图实体");
+
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.fire("run.execute", window, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let pending = seat.read(cx).pending();
+        assert!(
+            pending.iter().any(|signal| matches!(
+                signal,
+                EditorSignal::ExecutionFailed { reason, .. } if reason.contains("结果不会显示")
+            )),
+            "没有结果区时不能装作跑完了，实际到座的是 {pending:?}"
+        );
+    });
+}
+
+
 #[gpui_kit::test]
 fn an_execution_failure_reaches_the_seat_with_its_reason(cx: &mut TestAppContext) {
     use workbench::editor_seam::EditorSignal;
