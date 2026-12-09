@@ -10,6 +10,9 @@
 //! - 目标不带 catalog / schema 时按会话当前默认 catalog 判（`USE rds_global` 之后的裸名就是全局）；
 //! - `CREATE TEMP` 只落 temp schema，不算写全局；
 //! - `ATTACH` / `DETACH` / `USE rds_global` / 含 `rds_global` 的 `SET search_path`：直接拒；
+//! - `CREATE` / `DROP` / `ALTER` 的对象是**容器内对象**（`schema` / `sequence` / `index` /
+//!   `macro` / `type` / `function` / `view` / `table` / `secret`）时放行：目标是当前 catalog，
+//!   写不到全局库；对象词认不出（如 `DATABASE`）或目标段点到 `rds_global` / `rds_archive` 仍拒；
 //! - 分类不了的 `Command`（`CALL` / `COPY` 到库文件 / `VACUUM` / `EXPORT` …）：默认拒，
 //!   宁可在真实语句上收集误伤再放宽。
 
@@ -201,10 +204,33 @@ fn classify_command_parts(kind: &str, body: &str, report: &mut SqlWriteReport) {
             }
         }
         "COPY" => classify_copy(&body_lower, report),
+        // `CREATE SCHEMA` / `CREATE MACRO` / `CREATE INDEX` 这类 sqlglot 解析不出的 DDL：
+        // 目标是**当前 catalog 里的容器内对象**，写不到全局库。此前它们落进下面的
+        // 「不可分类 → 拒」，导致分析引擎里 `CREATE SCHEMA s1` 直接报「不在可安全分类的
+        // 白名单里」；对象词认不出（如 `DATABASE`）或目标段点到全局库 / 归档 schema 时仍拒。
+        "CREATE" | "DROP" | "ALTER" => {
+            // 只看目标段：`CREATE TABLE c AS SELECT * FROM rds_global.t` 是「读全局、写自己」，
+            // 这类已经被 `Statement::CreateTable` 分支判过；能走到这里的是解析失败的写法，
+            // 仍按目标段判，避免把 `AS SELECT` 后面的只读引用算成写。
+            let head = body_lower.split(" as ").next().unwrap_or(&body_lower);
+            if head.contains(GLOBAL_CATALOG) {
+                report.writes_global = true;
+                return;
+            }
+            if head.contains(ARCHIVE_SCHEMA) {
+                report.writes_archive = true;
+                return;
+            }
+            if catalog_local_object(head).is_none() {
+                report.unclassifiable = Some(format!(
+                    "语句「{kind}」不在可安全分类的白名单里（全局写守卫默认拒绝）"
+                ));
+            }
+        }
         // 明确会改文件 / 会话之外状态，或分类不了：user / process 一律拒。
         "CALL" | "EXPORT" | "IMPORT" | "LOAD" | "INSTALL" | "VACUUM" | "CHECKPOINT" | "ANALYZE"
-        | "PRAGMA" | "GRANT" | "REVOKE" | "COMMENT" | "CREATE" | "DROP" | "ALTER" | "TRUNCATE"
-        | "INSERT" | "UPDATE" | "DELETE" | "MERGE" => {
+        | "PRAGMA" | "GRANT" | "REVOKE" | "COMMENT" | "TRUNCATE" | "INSERT" | "UPDATE" | "DELETE"
+        | "MERGE" => {
             if body_lower.contains(ARCHIVE_SCHEMA) {
                 report.writes_archive = true;
             }
@@ -216,6 +242,25 @@ fn classify_command_parts(kind: &str, body: &str, report: &mut SqlWriteReport) {
             report.unclassifiable = Some(format!("语句「{kind}」无法分类（全局写守卫默认拒绝）"));
         }
     }
+}
+
+/// `CREATE` / `DROP` / `ALTER` 后面的对象类型是不是**只存在于当前 catalog**
+///
+/// 跳过 `OR REPLACE` / `IF NOT EXISTS` / `TEMP` 这些修饰词，取第一个对象词。
+/// 认不出、或对象本身是 catalog 级（`DATABASE`）时返回 `None`，调用方据此继续拒。
+fn catalog_local_object(head_lower: &str) -> Option<String> {
+    const KINDS: [&str; 9] = [
+        "schema", "sequence", "index", "macro", "type", "function", "view", "table", "secret",
+    ];
+    for word in head_lower.split_whitespace() {
+        let word = word.trim_matches(|c: char| c == '"' || c == '`' || c == ';' || c == ',');
+        match word {
+            "or" | "replace" | "if" | "not" | "exists" | "unique" | "temp" | "temporary" => continue,
+            other if KINDS.contains(&other) => return Some(other.to_string()),
+            _ => return None,
+        }
+    }
+    None
 }
 
 fn classify_copy(body_lower: &str, report: &mut SqlWriteReport) {
@@ -316,6 +361,56 @@ mod tests {
                 .is_some()
         );
         assert!(report("COPY rds_global.t FROM '/tmp/x.csv'", "main").writes_global);
+    }
+
+    #[test]
+    fn container_local_ddl_is_allowed() {
+        // 分析引擎里建 schema / 宏 / 索引 / 序列：目标是当前 catalog，写不到全局库。
+        // 这些写法 sqlglot 解析不出（Statement 里没有对应变体），此前会被整条拒掉。
+        for sql in [
+            "CREATE SCHEMA s1",
+            "CREATE SCHEMA IF NOT EXISTS s1",
+            "DROP SCHEMA s1",
+            "DROP SCHEMA IF EXISTS s1 CASCADE",
+            "CREATE MACRO add_one(a) AS a + 1",
+            "CREATE OR REPLACE MACRO add_one(a) AS a + 1",
+            "CREATE INDEX idx_t ON t (a)",
+            "DROP INDEX idx_t",
+            "CREATE SEQUENCE seq1 START 1",
+            "ALTER SEQUENCE seq1 RESTART",
+            "CREATE SECRET s1 (TYPE s3, KEY_ID 'x', SECRET 'y')",
+        ] {
+            let r = report(sql, "project");
+            assert!(r.unclassifiable.is_none(), "{sql} → {:?}", r.unclassifiable);
+            assert!(!r.writes_global, "{sql}");
+            assert!(!r.denied_for_global_reader(), "{sql}");
+        }
+    }
+
+    #[test]
+    fn container_local_ddl_touching_global_or_archive_is_still_denied() {
+        for sql in [
+            "CREATE SCHEMA rds_global",
+            "DROP SCHEMA rds_global",
+            "ALTER SCHEMA rds_archive RENAME TO other",
+        ] {
+            let r = report(sql, "project");
+            assert!(
+                r.writes_global || r.writes_archive,
+                "{sql} → {r:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_object_kinds_are_still_denied() {
+        // 对象词认不出就不猜：`DATABASE` 是 catalog 级，不能当容器内对象放行。
+        for sql in ["CREATE DATABASE x", "ALTER DATABASE x SET x = 1"] {
+            assert!(
+                report(sql, "project").unclassifiable.is_some(),
+                "{sql} 该继续拒"
+            );
+        }
     }
 
     #[test]
