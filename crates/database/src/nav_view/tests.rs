@@ -9,7 +9,7 @@ use super::nav_type_badge;
 use super::{
     EnqueueOutcome, NavBadgeStatus, NavViewState, RevealTarget, StagedOp, insight_schema_target,
     key_in_subtree, nav_badge_pulses, nav_data_target, nav_forget_attempt, nav_kind_icon,
-    nav_load_is_retry, nav_merge_page, nav_object_type_label, nav_order_members, nav_relative_time,
+    nav_load_is_retry, nav_object_type_label, nav_order_members, nav_relative_time,
     nav_reorder, nav_scope_tooltip, nav_search_hit_property, nav_search_hit_ref,
     nav_search_query_ready, nav_selection_is_persistable, nav_step, nav_type_label,
     nav_type_short_label, nav_view_data_sql, parse_nav_search, search_hit_row_id,
@@ -275,14 +275,13 @@ mod stub_host {
 /// 播种定位要用的四层（连接 → catalog → schema → 表文件夹）已加载状态。
 ///
 /// 为什么不用真连接：真链路要驱动 + 冷启动内省；定位的**决策**只依赖这四层的存在与否，
-/// 所以把状态直接摆好，测的就是决策本身（真正的取数已由 engine / database 的分页测试钉住）。
+/// 所以把状态直接摆好，测的就是决策本身（真正的取数已由 engine / database 的加载测试钉住）。
 fn seed_reveal_state(
     view: &super::NavView,
     conn: &str,
     catalog: &str,
     schema: &str,
     folder_children: Vec<NavNode>,
-    folder_total: Option<usize>,
 ) {
     let catalog_key = NavNode::child_key(conn, &[catalog]);
     let schema_key = NavNode::child_key(conn, &[catalog, schema]);
@@ -326,9 +325,6 @@ fn seed_reveal_state(
         )],
     );
     s.children.insert(folder_key.clone(), folder_children);
-    if let Some(total) = folder_total {
-        s.child_total.insert(folder_key, total);
-    }
 }
 
 fn table_node(conn: &str, catalog: &str, schema: &str, name: &str) -> NavNode {
@@ -515,7 +511,7 @@ fn connect_success_skips_collapsed_root(cx: &mut gpui_kit::TestAppContext) {
 }
 
 /// D9（#64）：`refresh_node` 刷新 catalog 子树——expanded 逐层保留（diff-merge 口径），
-/// 子树内的定位窗 / 在途标记 / 选中锚点一并清空；子树外簿记不动。
+/// 子树内的在途标记 / 计数簿记 / 选中锚点一并清空；子树外簿记不动。
 #[gpui_kit::test]
 fn refresh_node_keeps_expanded_and_clears_subtree_bookkeeping(cx: &mut gpui_kit::TestAppContext) {
     let conn = "G_1";
@@ -530,7 +526,6 @@ fn refresh_node_keeps_expanded_and_clears_subtree_bookkeeping(cx: &mut gpui_kit:
         for key in [conn, &catalog_key, &schema_key, &folder_key] {
             s.expanded.insert(key.to_string());
         }
-        s.jumped.insert(folder_key.clone(), 3);
         s.loading.insert(schema_key.clone());
         s.selected_key = Some(selected.clone());
     });
@@ -544,19 +539,17 @@ fn refresh_node_keeps_expanded_and_clears_subtree_bookkeeping(cx: &mut gpui_kit:
         let s = view.read(cx).nav.borrow();
         (
             s.expanded.iter().cloned().collect::<Vec<_>>(),
-            s.jumped.keys().cloned().collect::<Vec<_>>(),
             s.loading.iter().cloned().collect::<Vec<_>>(),
             s.selected_key.clone(),
         )
     });
-    let (expanded, jumped, loading, selected_key) = snapshot;
+    let (expanded, loading, selected_key) = snapshot;
     for key in [conn, &catalog_key, &schema_key, &folder_key] {
         assert!(
             expanded.contains(&key.to_string()),
             "expanded 应保留子树展开态：{key}"
         );
     }
-    assert!(jumped.is_empty(), "子树内定位窗应随刷新清空");
     // 子树内在途标记应清空；子树外（连接根）由 render 恢复机制重新入队，属正常在途。
     let subtree_loading: Vec<_> = loading
         .iter()
@@ -592,7 +585,7 @@ fn refresh_node_keeps_selection_outside_subtree(cx: &mut gpui_kit::TestAppContex
     );
 }
 
-/// D9（#64）：`refresh_all` 整盘清场——定位窗 / 选中锚点清空，子层在途标记回收；
+/// D9（#64）：`refresh_all` 整盘清场——选中锚点清空，子层在途标记回收；
 /// 仍展开的连接根 expanded 保留（下面按 roots 重载）。
 #[gpui_kit::test]
 fn refresh_all_clears_bookkeeping_keeps_root_expanded(cx: &mut gpui_kit::TestAppContext) {
@@ -602,7 +595,6 @@ fn refresh_all_clears_bookkeeping_keeps_root_expanded(cx: &mut gpui_kit::TestApp
     cx.update(|_window, cx| {
         let mut s = view.read(cx).nav.borrow_mut();
         s.expanded.insert(conn.to_string());
-        s.jumped.insert(conn.to_string(), 0);
         s.loading.insert(orphan_loading.clone());
         s.selected_key = Some(conn.to_string());
     });
@@ -613,14 +605,12 @@ fn refresh_all_clears_bookkeeping_keeps_root_expanded(cx: &mut gpui_kit::TestApp
         let s = view.read(cx).nav.borrow();
         (
             s.expanded.contains(conn),
-            s.jumped.is_empty(),
             !s.loading.contains(&orphan_loading),
             s.selected_key.is_none(),
         )
     });
-    let (root_expanded, jumped_cleared, orphan_loading_cleared, selection_cleared) = snapshot;
+    let (root_expanded, orphan_loading_cleared, selection_cleared) = snapshot;
     assert!(root_expanded, "仍展开的连接根 expanded 应保留");
-    assert!(jumped_cleared, "定位窗应整盘清空");
     assert!(orphan_loading_cleared, "子层在途标记应随刷新清空");
     assert!(selection_cleared, "选中锚点应整盘清空");
 }
@@ -642,7 +632,6 @@ fn first_page_replace_prunes_orphan_expanded_keys(cx: &mut gpui_kit::TestAppCont
             "shop",
             "public",
             vec![table_node(conn, "shop", "public", "deleted")],
-            Some(1),
         );
         let mut s = view.read(cx).nav.borrow_mut();
         for key in [conn, &catalog_key, &schema_key, &folder_key, &old_tab] {
@@ -661,15 +650,8 @@ fn first_page_replace_prunes_orphan_expanded_keys(cx: &mut gpui_kit::TestAppCont
                         schema: "public".to_string(),
                         folder: NavFolder::Tables,
                     },
-                    offset: 0,
-                    jumped_to: None,
                     conn_fingerprint: None,
-                    result: Ok(crate::navigator_service::NavPage {
-                        nodes: vec![table_node(conn, "shop", "public", "orders")],
-                        total: 1,
-                        offset: 0,
-                        has_more: false,
-                    }),
+                    result: Ok(vec![table_node(conn, "shop", "public", "orders")]),
                 }],
                 cx,
             );
@@ -713,7 +695,6 @@ fn visible_rows_follow_expansion_parent_before_child(cx: &mut gpui_kit::TestAppC
                 table_node(conn, "shop", "public", "customers"),
                 table_node(conn, "shop", "public", "orders"),
             ],
-            None,
         );
         // 连接未展开：只有连接行本身可见（我们播种的 catalog/schema 都还没展开）
         view.read(cx).nav.borrow_mut().expanded.clear();
@@ -825,7 +806,6 @@ fn nav_tree_rows_are_laid_out_by_the_virtual_list(cx: &mut gpui_kit::TestAppCont
             "shop",
             "public",
             vec![table_node(conn, "shop", "public", "customers")],
-            None,
         );
         let mut state = view.read(cx).nav.borrow_mut();
         state.expanded.clear();
@@ -893,7 +873,6 @@ fn nav_group_rename_edits_in_place(cx: &mut gpui_kit::TestAppContext) {
             "shop",
             "public",
             vec![table_node(conn, "shop", "public", "customers")],
-            None,
         );
         view.update(cx, |view, cx| {
             let mut state = view.nav.borrow_mut();
@@ -1017,7 +996,6 @@ fn tree_vertical_wheel_does_not_drift_the_horizontal_shell(cx: &mut gpui_kit::Te
             "shop",
             "public",
             vec![table_node(conn, "shop", "public", "customers")],
-            None,
         );
         let mut state = view.read(cx).nav.borrow_mut();
         state.expanded.clear();
@@ -1112,7 +1090,7 @@ fn reveal_scrolls_a_row_that_is_out_of_view(cx: &mut gpui_kit::TestAppContext) {
         let tables: Vec<NavNode> = (0..60)
             .map(|i| table_node(conn, "shop", "public", &format!("t{i}")))
             .collect();
-        seed_reveal_state(view.read(cx), conn, "shop", "public", tables, None);
+        seed_reveal_state(view.read(cx), conn, "shop", "public", tables);
     });
     redraw(cx);
     let before = cx.update(|_window, cx| view.read(cx).list_scroll.base_handle().offset().y);
@@ -1164,7 +1142,6 @@ fn collected_rows_match_render_order(cx: &mut gpui_kit::TestAppContext) {
                 table_node(conn, "shop", "public", "customers"),
                 table_node(conn, "shop", "public", "orders"),
             ],
-            None,
         );
         view.read(cx).nav.borrow_mut().expanded.clear();
     });
@@ -1195,58 +1172,11 @@ fn collected_rows_match_render_order(cx: &mut gpui_kit::TestAppContext) {
         ])
     );
 
-    // 分页未拉完：数据侧 5 条、只加载了 2 条 → 末行是「加载更多」
-    cx.update(|_window, cx| {
-        view.update(cx, |view, cx| {
-            view.nav
-                .borrow_mut()
-                .child_total
-                .insert(folder_key.to_string(), 5);
-            cx.notify();
-        });
-    });
-    let rows = assert_collect_matches_render(&view, cx, "分页未拉完");
-    assert!(
-        matches!(rows.last(), Some(NavRow::More { .. })),
-        "末行应该是「加载更多」，实际：{:?}",
-        all_keys(&rows)
-    );
-
-    // 定位窗口：「已定位」行在子节点前，且这一窗里不摆「加载更多」
-    cx.update(|_window, cx| {
-        view.update(cx, |view, cx| {
-            view.nav
-                .borrow_mut()
-                .jumped
-                .insert(folder_key.to_string(), 3);
-            cx.notify();
-        });
-    });
-    let rows = assert_collect_matches_render(&view, cx, "定位窗口");
-    let jump_at = rows
-        .iter()
-        .position(|row| matches!(row, NavRow::Jump { .. }))
-        .expect("定位窗口应有「已定位」行");
-    let folder_at = rows
-        .iter()
-        .position(|row| row.key() == folder_key)
-        .expect("文件夹行应该在");
-    assert_eq!(
-        jump_at,
-        folder_at + 1,
-        "「已定位」行紧跟在文件夹行之后、子节点之前"
-    );
-    assert!(
-        !rows.iter().any(|row| matches!(row, NavRow::More { .. })),
-        "定位窗口里不摆「加载更多」（按条数往后翻会跳错地方）"
-    );
-
     // 过滤：连接名不命中时整棵树会空，所以让标签命中连接；
-    // 文件夹名命中但两张表不命中（分页未拉完 → 本地过滤不得把整支隐藏）。
+    // 文件夹名命中但两张表不命中 → 文件夹仍在（类别名本身命中），子行全跳并摆容器级空态。
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
             let mut state = view.nav.borrow_mut();
-            state.jumped.clear();
             state.tags.insert(
                 conn.to_string(),
                 vec![tag::Tag {
@@ -1272,17 +1202,18 @@ fn collected_rows_match_render_order(cx: &mut gpui_kit::TestAppContext) {
             catalog_key,
             schema_key,
             folder_key,
-            "G_1/shop/public/tables#more",
+            &format!("{folder_key}#placeholder:filter-empty"),
         ]),
-        "两张表不命中被跳过；分页未拉完的文件夹仍可见（否则连「加载更多」都点不到）"
+        "两张表不命中被跳过；文件夹自身名命中仍可见，并摆一条容器级空态"
     );
+    // 类别文件夹一次拉全，「加载更多」这一行已从 `NavRow` 里彻底移除，
+    // 此处无需再断言（类型层面已不可能出现）。
 
     // 同一连接在两个分组：主组是全亮行（带子树），另一个组只指路（引用行）。
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
             let mut state = view.nav.borrow_mut();
             state.tags.clear();
-            state.child_total.clear();
             state.groups = vec![
                 engine::persistence::ConnectionGroup {
                     id: "g1".to_string(),
@@ -1371,7 +1302,6 @@ fn reveal_ref_expands_the_chain_and_selects_the_target(cx: &mut gpui_kit::TestAp
                 table_node(conn, "shop", "public", "customers"),
                 table_node(conn, "shop", "public", "orders"),
             ],
-            None,
         );
     });
 
@@ -1410,20 +1340,19 @@ fn reveal_ref_expands_the_chain_and_selects_the_target(cx: &mut gpui_kit::TestAp
     );
 }
 
-/// 窗口级：目标在**已全部加载**的文件夹里也找不到时，如实说一句并不留悬念。
+/// 窗口级：目标在已完全加载的文件夹里找不到时，如实说一句并不留悬念。
 #[gpui_kit::test]
 fn reveal_ref_reports_when_the_object_is_missing(cx: &mut gpui_kit::TestAppContext) {
     let conn = "G_1";
     let (view, cx) = open_nav_view(cx, conn);
     cx.update(|_window, cx| {
+        // 类别文件夹一次拉全：这 1 条就是全部，目标不在里面就是真的没有。
         seed_reveal_state(
             view.read(cx),
             conn,
             "shop",
             "public",
             vec![table_node(conn, "shop", "public", "customers")],
-            // 全量已加载（total == loaded）→ 不可能再翻页，只能如实说没有
-            Some(1),
         );
     });
 
@@ -1437,36 +1366,6 @@ fn reveal_ref_reports_when_the_object_is_missing(cx: &mut gpui_kit::TestAppConte
         assert!(nav.reveal.is_none(), "找不到必须收尾（不能永远转圈）");
         let note = nav.reveal_note.clone().expect("要给一句可读说明");
         assert!(note.contains("未在索引里找到"), "说明要具体：{note}");
-    });
-}
-
-/// 窗口级：大 schema（分页）下目标不在已加载窗口里 → 应发出「跳页」请求并等回执。
-#[gpui_kit::test]
-fn reveal_ref_asks_for_the_target_page_in_a_paged_folder(cx: &mut gpui_kit::TestAppContext) {
-    let conn = "G_1";
-    let (view, cx) = open_nav_view(cx, conn);
-    cx.update(|_window, cx| {
-        seed_reveal_state(
-            view.read(cx),
-            conn,
-            "shop",
-            "public",
-            vec![table_node(conn, "shop", "public", "customers")],
-            // 数据侧还有一大截：目标可能在没取回来的那部分里
-            Some(600),
-        );
-    });
-
-    let object = ObjectRef::new(conn, ObjectKind::Table, "shop", "public", "", "orders");
-    cx.update(|_window, cx| {
-        view.update(cx, |view, cx| view.reveal_ref(&object, cx));
-    });
-
-    cx.update(|_window, cx| {
-        let nav = view.read(cx).nav.borrow();
-        let target = nav.reveal.as_ref().expect("分页时要挂着待完成的定位");
-        assert!(target.jumping, "应已发出跳页请求（位次 → 那一页）并等回执");
-        assert!(nav.reveal_note.is_none(), "还没到放弃的时候，不该先写提示");
     });
 }
 
@@ -1997,7 +1896,6 @@ fn clear_search_action_clears_only_the_search_box(cx: &mut gpui_kit::TestAppCont
             "shop",
             "public",
             vec![table_node(conn, "shop", "public", "orders")],
-            None,
         );
     });
     redraw(cx);
@@ -2073,7 +1971,6 @@ fn panel_state_is_restored_on_the_next_open(cx: &mut gpui_kit::TestAppContext) {
                 "shop",
                 "public",
                 vec![table_node(conn, "shop", "public", "orders")],
-                None,
             );
             // 本次会话真的从库里恢复（去掉 `seed_reveal_state` 的“已加载”标记）
             view.update(cx, |view, cx| {
@@ -2189,7 +2086,6 @@ fn search_hit_rows_join_the_list_and_the_roaming_order(cx: &mut gpui_kit::TestAp
             "shop",
             "public",
             vec![table_node(conn, "shop", "public", "orders")],
-            None,
         );
     });
     redraw(cx);
@@ -2450,34 +2346,6 @@ fn search_hit_ref_agrees_with_tree_side_ref() {
         "搜索与树必须给出同一个 key"
     );
     assert_eq!(from_hit, from_tree);
-}
-
-/// 分页追加：按 key 去重，并返回新增条数（追加方靠它判断“是否翻到底”）。
-#[test]
-fn merge_page_dedupes_by_key_and_reports_appended() {
-    let node = |key: &str| {
-        NavNode::new(
-            key.to_string(),
-            key.to_string(),
-            "P_conn_merge",
-            NavNodeKind::Table { row_estimate: None },
-            false,
-        )
-    };
-
-    let mut loaded = vec![node("a"), node("b")];
-    // 与已有重叠一条（b）+ 新的一条（c）
-    let appended = nav_merge_page(&mut loaded, vec![node("b"), node("c")]);
-    assert_eq!(appended, 1, "只有 c 是新增");
-    assert_eq!(
-        loaded.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
-        vec!["a", "b", "c"],
-        "顺序保持：已加载在前、新页在后"
-    );
-
-    // 整页重复（刷新后二次读交叠）：新增 0，长度不变
-    assert_eq!(nav_merge_page(&mut loaded, vec![node("a")]), 0);
-    assert_eq!(loaded.len(), 3, "重复节点不得再入列（元素 id 会冲突）");
 }
 
 #[test]
@@ -3021,7 +2889,6 @@ fn placeholder_filter_empty_lands_inside_the_matching_container(cx: &mut gpui_ki
             "shop",
             "public",
             vec![table_node(conn, "shop", "public", "customers")],
-            None,
         );
         view.update(cx, |view, _cx| {
             let mut nav = view.nav.borrow_mut();

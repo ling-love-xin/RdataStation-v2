@@ -216,9 +216,10 @@ const CONST_DIVERGENCE_ALLOWED: &[(&str, &str)] = &[
     ),
     (
         "PAGE_SIZE",
-        "导航树分页（`nav_jobs::PAGE_SIZE` = `NAV_FOLDER_PAGE_SIZE`）与审计页分页\
-         （`audit_view::pure::PAGE_SIZE` = 50）是两个列表各自的页长；main 的 C6f 审计面板\
-         （2026-11-30 合入）带入第二份，本分支合并 main 后随之上门禁，故在此登记",
+        "日志对话框每页 500 条（`components/log_dialog.rs`）与审计页分页 \
+         （`audit_view::pure::PAGE_SIZE` = 50）是两个列表各自的页长；\
+         导航树类别文件夹 2026-12-10 改为一次拉全、`nav_jobs::PAGE_SIZE` 已删除，\
+         与本次登记无关（本条继续覆盖上面这两处）",
     ),
     (
         "HTML",

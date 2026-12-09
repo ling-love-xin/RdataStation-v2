@@ -5,8 +5,8 @@
 //! 树以前是**自绘递归**：`render_nav_tree` 带着 `render_connection_row` → `render_nav_node`
 //! 一层层往下画，顺便把「键盘漫游顺序」累加进 `nav_order`。那样有两个后果：
 //!
-//! 1. **有几行就画几行**——十万张表的 schema 展开一次就得建十万个元素（今天靠
-//!    「首屏 200 + 加载更多」限流，不是虚拟滚动）；
+//! 1. **有几行就画几行**——十万张表的 schema 展开一次就得建十万个元素（分页退场后
+//!    靠虚拟列表只画视口内那几行，枚举本身只是廉价的 `Vec`）；
 //! 2. 顺序是**渲染的副产物**，想拿它做别的（滚动定位、跳转）只能等渲染完。
 //!
 //! 现在把「哪些行可见、按什么顺序」抽成一次性算出的 `Vec<NavRow>`：
@@ -85,14 +85,6 @@ pub(crate) enum NavRow {
         depth: usize,
         scope_key: String,
     },
-    /// 「加载更多」行（大 schema 分页）。
-    More { node: Box<NavNode>, depth: usize },
-    /// 「已定位到第 N 条」行（定位窗口的说明与回头路）。
-    Jump {
-        node: Box<NavNode>,
-        depth: usize,
-        position: usize,
-    },
     /// 索引搜索命中行。
     ///
     /// 为何进列表而不是单独的「结果区块」：以前它是虚拟列表之上一个自带 128px 上限的
@@ -136,9 +128,8 @@ impl NavRow {
     /// 业务键（选中锚点、键盘漫游、元素 id 都用它）。
     ///
     /// 与旧 `NavOrderItem::key` 同源：连接行是连接 id，树行是节点 key；
-    /// 分组头用 `group:{id}`、引用行用 `ref:{分组}:{连接}`、「更多」/「定位」行
-    /// 用节点 key 加后缀——**同一行的键在重构前后必须逐字一致**，否则持久化的
-    /// 选中态与展开态会在升级那一次对不上。
+    /// 分组头用 `group:{id}`、引用行用 `ref:{分组}:{连接}`——**同一行的键在重构前后
+    /// 必须逐字一致**，否则持久化的选中态与展开态会在升级那一次对不上。
     pub(crate) fn key(&self) -> String {
         match self {
             NavRow::GroupHeader { id, .. } => format!("group:{id}"),
@@ -147,8 +138,6 @@ impl NavRow {
                 conn, scope_key, ..
             } => format!("ref:{scope_key}:{}", conn.id),
             NavRow::Tree { node, .. } => node.key.clone(),
-            NavRow::More { node, .. } => format!("{}#more", node.key),
-            NavRow::Jump { node, .. } => format!("{}#jump", node.key),
             NavRow::SearchHit { hit, ix } => search_hit_row_key(*ix, hit),
             NavRow::Placeholder {
                 kind, scope_key, ..
@@ -171,8 +160,6 @@ impl NavRow {
             NavRow::Tree {
                 node, scope_key, ..
             } => format!("nav-node-{scope_key}::{}", node.key),
-            NavRow::More { node, .. } => format!("nav-more-{}", node.key),
-            NavRow::Jump { node, .. } => format!("nav-jumped-{}", node.key),
             NavRow::SearchHit { hit, ix } => search_hit_row_id(*ix, hit),
             NavRow::Placeholder {
                 kind, scope_key, ..
@@ -191,9 +178,7 @@ impl NavRow {
             NavRow::Connection { conn, .. } | NavRow::Reference { conn, .. } => {
                 Some(conn.id.as_str())
             }
-            NavRow::Tree { node, .. } | NavRow::More { node, .. } | NavRow::Jump { node, .. } => {
-                Some(node.connection_id.as_str())
-            }
+            NavRow::Tree { node, .. } => Some(node.connection_id.as_str()),
             NavRow::SearchHit { hit, .. } => Some(hit.conn_id.as_str()),
             NavRow::Placeholder { .. } => None,
         }
@@ -209,14 +194,11 @@ impl NavRow {
         )
     }
 
-    /// 树行 / 「更多」/「定位」行携带的节点（连接 / 分组头 / 搜索命中 / 占位行为 `None`）。
-    /// 仅测试使用。
+    /// 树行携带的节点（连接 / 分组头 / 搜索命中 / 占位行为 `None`）。仅测试使用。
     #[cfg(test)]
     pub(crate) fn node(&self) -> Option<&NavNode> {
         match self {
-            NavRow::Tree { node, .. } | NavRow::More { node, .. } | NavRow::Jump { node, .. } => {
-                Some(node)
-            }
+            NavRow::Tree { node, .. } => Some(node),
             _ => None,
         }
     }

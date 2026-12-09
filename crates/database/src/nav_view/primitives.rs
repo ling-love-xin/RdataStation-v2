@@ -348,8 +348,8 @@ pub(super) fn size_badge_text(
 }
 
 /// D12 文件夹子计数徽标文本（纯函数）：档案 `show_child_count` 开启 + 文件夹类型 +
-/// 计数大于 0 才返回；候选总数优先（`child_total`，分页前由数据侧告知），缺省回退已
-/// 加载子节点数；零个不显。
+/// 计数大于 0 才返回；类别文件夹一次拉全，`total` 与已加载条数同源，缺省回退已加载数；
+/// 零个不显。
 pub(super) fn folder_count_label(
     profile: &family_profile::InlineStatsProfile,
     kind: &NavNodeKind,
@@ -364,29 +364,6 @@ pub(super) fn folder_count_label(
     }
     let count = total.unwrap_or(loaded);
     (count > 0).then(|| count.to_string())
-}
-
-/// 「加载更多」行文案（纯函数；DBeaver `visible/total` 口径，D:13）。
-///
-/// - `fetching`：本轮点过「加载更多」、后台在途 → 取数中文案，禁用其余计数口径；
-/// - `filtering`：本地筛选词非空且分页未拉完 → 追加「筛选仅覆盖已加载」，避免用户误以为
-///   “搜不到 = 库里没有”；
-/// - 常规：`可见 {loaded} / 共 {total}`。
-pub(super) fn more_row_label(
-    loaded: usize,
-    total: usize,
-    filtering: bool,
-    fetching: bool,
-) -> String {
-    if fetching {
-        return "加载中…".to_string();
-    }
-    let base = format!("可见 {loaded} / 共 {total}");
-    if filtering {
-        format!("{base}；筛选仅覆盖已加载")
-    } else {
-        base
-    }
 }
 
 /// D8 合并窗口内六类结果的回填顺序（与泵现状顺序一致）：
@@ -880,23 +857,6 @@ pub(super) fn nav_relative_time(now: SystemTime, then: SystemTime) -> String {
     } else {
         format!("{} 天前", seconds / DAY)
     }
-}
-
-/// 把一页结果并入已加载列表，返回**新增**条数（去重后）。
-///
-/// 抽成纯函数是为了可测：索引翻页理论上不重叠，但刷新 / 结构变更后两次读可能交叠，
-/// 重复节点会在树上出现两次（key 相同 → 元素 id 冲突，删除 / 选中都会错位）。
-pub(super) fn nav_merge_page(loaded: &mut Vec<NavNode>, page: Vec<NavNode>) -> usize {
-    // 用 owned key 集合（而非 `&str` 视图）：下面要把节点按值移入 `loaded`，
-    // 借 `loaded` 里的 key 会与 `push` 的可变借用冲突。每页一次克隆，代价可忽略。
-    let mut seen: HashSet<String> = loaded.iter().map(|n| n.key.clone()).collect();
-    let before = loaded.len();
-    for node in page {
-        if seen.insert(node.key.clone()) {
-            loaded.push(node);
-        }
-    }
-    loaded.len() - before
 }
 
 /// 高亮分段（纯函数，可单测）：把 `name` 中与 `filter`（已小写）匹配的每一段
@@ -1406,9 +1366,7 @@ pub(super) fn prune_expanded(
 /// 背景（app_run57/58 铁证）：池连接被网络层静默丢弃后，`test_before_acquire`
 /// 验证/查询挂在 TCP 半开上超时——这类失败重入队后 sqlx 已把死连接回收并新建，
 /// 第二次秒过；权限/对象不存在等业务失败重试无意义，交给红字 + 用户重试。
-pub(super) fn nav_error_is_connection(
-    result: &Result<crate::navigator_service::NavPage, String>,
-) -> bool {
+pub(super) fn nav_error_is_connection(result: &Result<Vec<crate::model::NavNode>, String>) -> bool {
     let Err(err) = result else {
         return false;
     };
@@ -1445,8 +1403,6 @@ pub(super) fn nav_row_height(
         NavRow::GroupHeader { .. } => ui::ROW_HEIGHT_COMPACT,
         NavRow::Connection { .. } | NavRow::Reference { .. } => ui::NAV_ROW_CONNECTION,
         NavRow::Tree { .. }
-        | NavRow::More { .. }
-        | NavRow::Jump { .. }
         | NavRow::SearchHit { .. }
         | NavRow::Placeholder { .. } => ui::NAV_ROW_TREE,
     };
@@ -1518,7 +1474,7 @@ mod tests {
     use super::{
         NavHitBadgeRole, PUMP_BATCH_ORDER, StagedOp, batches_present, comment_subline_text,
         compile_mask, folder_count_label, format_data_length, format_row_estimate,
-        host_subline_text, key_in_subtree, mask_passes, more_row_label, nav_glob_match,
+        host_subline_text, key_in_subtree, mask_passes, nav_glob_match,
         nav_highlight_segments, nav_hit_source_badge, nav_mask_passes, nav_node_matches,
         nav_object_masked, nav_snippet_segments, nav_tag_palette_index, placeholder_decision,
         placeholder_message, prune_expanded, prune_subtree_keys, selected_key_in_subtree,
@@ -1531,7 +1487,6 @@ mod tests {
     use crate::nav_host::ObjectMaskRule;
     use crate::nav_jobs;
     use crate::nav_rows::PlaceholderKind;
-    use crate::navigator_service::NavPage;
 
     /// 同名同档（跨调用稳定）；不同名分布在不同档（至少不完全扎堆）。
     #[test]
@@ -2035,18 +1990,6 @@ mod tests {
         );
     }
 
-    /// 「加载更多」行文案：常规可见/共；筛选追加覆盖范围提示；取数中固定文案。
-    #[test]
-    fn more_row_label_follows_filter_and_fetching_state() {
-        assert_eq!(more_row_label(2, 5, false, false), "可见 2 / 共 5");
-        assert_eq!(
-            more_row_label(2, 5, true, false),
-            "可见 2 / 共 5；筛选仅覆盖已加载"
-        );
-        assert_eq!(more_row_label(2, 5, false, true), "加载中…");
-        assert_eq!(more_row_label(2, 5, true, true), "加载中…");
-    }
-
     /// D8：六类全空 → 不需要本轮状态写入与重绘（跳过 `weak.update`，直接进 idle 判定）。
     #[test]
     fn batches_present_all_empty_is_false() {
@@ -2074,15 +2017,8 @@ mod tests {
             conn_id: "c".into(),
             project_root: None,
             path: NavPath::Connection,
-            offset: 0,
-            jumped_to: None,
             conn_fingerprint: None,
-            result: Ok(NavPage {
-                nodes: vec![],
-                total: 0,
-                offset: 0,
-                has_more: false,
-            }),
+            result: Ok(vec![]),
         }];
         let sql = vec![nav_jobs::SqlGenResult {
             key: "k".into(),
@@ -2157,7 +2093,7 @@ mod tests {
     }
 
     /// D9：`prune_subtree_keys` 回收集合内根与前缀 key，保留其余（refresh_node 清
-    /// jumped/loading 同口径）。
+    /// 子树簿记同口径）。
     #[test]
     fn prune_subtree_keys_drops_root_and_descendants_only() {
         let set: HashSet<String> = [

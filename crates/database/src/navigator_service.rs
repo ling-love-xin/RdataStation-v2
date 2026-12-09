@@ -9,9 +9,10 @@
 //!
 //! 层次：Connection → Catalog → Schema → 类别文件夹 → 表/视图 → 列。
 //!
-//! 分页（C4）：类别文件夹支持按 `metadata_index` 分块加载（`load_children_page`）。
-//! 小 schema（≤ [`CHUNK_THRESHOLD`]）保持「一次拉全 + 进程内 L1」的既有路径，
-//! 大 schema 才走索引分块——两者行为差异只在阈值两侧，避免为了分页把热路径复杂化。
+//! 类别文件夹**一次拉全**（2026-12-10）：树里不再有「加载更多」——表 / 视图与
+//! 其它类别一样，展开即取该类别全部对象，交给虚拟列表只画视口内那几行。
+//! 曾经的 C4 分页（`metadata_index` 分块 + 每页 200）已整体退场：分页只带来
+//! 「可见 x / 共 y」这层交互噪音，而渲染早已是虚拟列表，真正的代价只剩那一次元数据查询。
 
 use std::sync::Arc;
 
@@ -22,9 +23,6 @@ pub const MAX_INLINE_COLUMNS: usize = 50;
 use engine::cache::{CacheManager, MetadataCache};
 use engine::connection_manager::ConnectionManager;
 use engine::driver::traits::{ColumnDetail, NodeInfo, SchemaObjectKind, SchemaObjects};
-// 索引计数类型仅测试使用（`indexed_folder_count` 参数；生产计数判定走 L2 缓存）。
-#[cfg(test)]
-use engine::persistence::SchemaObjectCounts;
 use shared::error::CoreError;
 
 use crate::cache::NavCache;
@@ -36,29 +34,6 @@ use property::PropertyKind;
 /// 无 Catalog 层级时的退化容器名（SQLite / DuckDB 等）。
 const FALLBACK_CONTAINER: &str = "main";
 
-/// 走索引分块而非一次拉全的对象数阈值（单类别，表 / 视图各自判断）。
-///
-/// 为什么取 500：UI 首批渲染 200 条（`workbench_shell::ui::NAV_FOLDER_PAGE_SIZE`），
-/// 500 以内一次拉全的代价（命中 L1 是内存拷贝）小于多一次后台往返；超过 500 后
-/// 首个屏的耗时与常驻内存都随对象数线性上长，才值得付出分页的复杂度。
-/// 同样重要的原因：阈值以下完全走旧路径 = 零回归风险。
-pub const CHUNK_THRESHOLD: usize = 500;
-
-/// 一页导航子节点（分块加载的返回值）。
-///
-/// 为什么需要 `total`：客户端分页要知道“还有多少没拉”。仅靠已加载条数推算不出——
-/// 大 schema 的已加载数永远停在首批上，于是「加载更多」要么不出现、要么无限出现。
-#[derive(Debug, Clone)]
-pub struct NavPage {
-    /// 本页节点。
-    pub nodes: Vec<NavNode>,
-    /// 该路径下的对象总数（大 schema 来自 `metadata_index` 计数，小 schema 来自全量结果长度）。
-    pub total: usize,
-    /// 本页起始下标（0 = 首屏）。
-    pub offset: usize,
-    /// 是否还有后续页。
-    pub has_more: bool,
-}
 
 /// 导航服务：按路径懒加载对象树（cache-aside）。
 pub struct NavigatorService {
@@ -236,156 +211,6 @@ impl NavigatorService {
                 table,
             } => self.load_columns(conn_id, catalog, schema, table).await,
         }
-    }
-
-    /// 按展开路径加载子节点（支持分页：`offset` / `limit` 对类别文件夹生效）。
-    ///
-    /// 非「类别文件夹」路径只有一个隐含的整页（忽略 `offset`、不裁 `limit`）：
-    /// catalog / schema / 列的数量级远小于表对象，分页收益不抵复杂度。
-    pub async fn load_children_page(
-        &self,
-        conn_id: &str,
-        path: &NavPath,
-        offset: usize,
-        limit: usize,
-        visible: Option<&std::collections::BTreeSet<String>>,
-        show_system: bool,
-    ) -> Result<NavPage, CoreError> {
-        match path {
-            NavPath::Folder {
-                catalog,
-                schema,
-                folder,
-            } => {
-                self.load_object_page(conn_id, catalog, schema, *folder, offset, limit)
-                    .await
-            }
-            _ => {
-                let nodes = self
-                    .load_children(conn_id, path, visible, show_system)
-                    .await?;
-                let total = nodes.len();
-                Ok(NavPage {
-                    nodes,
-                    total,
-                    offset: 0,
-                    has_more: false,
-                })
-            }
-        }
-    }
-
-    /// 类别文件夹 → 一页对象。
-    ///
-    /// 优先走 `metadata_index` 分块（仅大 schema）；否则回落既有全量路径
-    /// （L1 → L2 → 实时内省，并在写 L2 时重建索引）。
-    async fn load_object_page(
-        &self,
-        conn_id: &str,
-        catalog: &str,
-        schema: &str,
-        folder: NavFolder,
-        offset: usize,
-        limit: usize,
-    ) -> Result<NavPage, CoreError> {
-        if let Some(page) = self.index_page(conn_id, catalog, schema, folder, offset, limit) {
-            return Ok(page);
-        }
-
-        // 全量回退：索引不可用（冷启动 / 该类别为空）或对象数未超阈值。
-        // 这一趟会把实时结果写 L2 并在表文件夹这趟重建索引，下次展开即可分块。
-        // 独立路径无共享 batch：临时 None → 单次批量内省（一条连接拿全部类别）。
-        let mut batch = None;
-        let objects = self
-            .collect_objects(conn_id, catalog, schema, folder, &mut batch)
-            .await?;
-        let total = objects.len();
-        let nodes = Self::object_nodes(conn_id, catalog, schema, folder, objects);
-        Ok(NavPage {
-            nodes,
-            total,
-            offset: 0,
-            has_more: false,
-        })
-    }
-
-    /// 从 `metadata_index` 取一页（表 / 视图）。
-    ///
-    /// 返回 `None` 的四种情形（全部由调用方回退全量路径）：
-    /// 1. `fresh`（刷新）：必须看实时结果，索引是刷新前的旧数据；
-    /// 2. 缓存不可用 / 没有 `schema_id`（项目连接缺项目根等）；
-    /// 3. 索引尚未重建（冷启动：计数全 0）；
-    /// 4. 该类别未超 [`CHUNK_THRESHOLD`]（小 schema 走 L1 命中更快）。
-    fn index_page(
-        &self,
-        conn_id: &str,
-        catalog: &str,
-        schema: &str,
-        folder: NavFolder,
-        offset: usize,
-        limit: usize,
-    ) -> Option<NavPage> {
-        if self.fresh || !matches!(folder, NavFolder::Tables | NavFolder::Views) {
-            return None;
-        }
-        let want_view = folder == NavFolder::Views;
-        let cache = self.cache(conn_id)?;
-        let schema_id = cache.schema_id(catalog, schema)?;
-        let counts = cache.object_counts(schema_id)?;
-        let total = if want_view {
-            counts.view_count
-        } else {
-            counts.table_count
-        };
-        if total <= CHUNK_THRESHOLD {
-            return None;
-        }
-        let chunk = cache.objects_chunk(schema_id, want_view, offset, limit)?;
-
-        // 索引只有名字（没有注释列），故这里只映射名称与类别；
-        // 排序按索引的稳定顺序（名称升序）——分块翻页不能有随机顺序。
-        let objects: Vec<NodeInfo> = chunk
-            .items
-            .iter()
-            .map(|entry| {
-                NodeInfo::new(
-                    entry.object_name.clone(),
-                    if want_view {
-                        SchemaObjectKind::View
-                    } else {
-                        SchemaObjectKind::Table
-                    },
-                )
-            })
-            .collect();
-        let nodes = Self::object_nodes(conn_id, catalog, schema, folder, objects);
-        Some(NavPage {
-            nodes,
-            total: chunk.total,
-            offset: chunk.offset,
-            has_more: chunk.has_more,
-        })
-    }
-
-    /// 目标对象在其类别文件夹里的**零基位次**（仅表 / 视图这类会分页的文件夹有意义）。
-    ///
-    /// 与 [`Self::index_page`] 用同一套前提：拿不到缓存 / 没 `schema_id` / 索引里没这个对象，
-    /// 一律返回 `None`——调用方据此**如实告知**（而不是跳到第一页假装成功）。
-    pub fn object_position(&self, conn_id: &str, path: &NavPath, name: &str) -> Option<usize> {
-        let NavPath::Folder {
-            catalog,
-            schema,
-            folder,
-        } = path
-        else {
-            return None;
-        };
-        if !matches!(folder, NavFolder::Tables | NavFolder::Views) {
-            return None;
-        }
-        let cache = self.cache(conn_id)?;
-        let schema_id = cache.schema_id(catalog, schema)?;
-        cache.object_position(schema_id, *folder == NavFolder::Views, name)
     }
 
     /// 连接根 → Catalog 列表；无 Catalog 时退化为单一 `main` 容器。
@@ -602,23 +427,6 @@ impl NavigatorService {
             .iter()
             .map(|folder| Self::folder_node(conn_id, catalog, schema, *folder, None))
             .collect())
-    }
-
-    /// 某类别的计数能否直接信索引；`None` = 必须全量收集。
-    ///
-    /// **只有「表」能信**（索引重建挂在表文件夹那趟：一次实时内省同时拿到表与视图，
-    /// 重建会覆盖两者）。而视图是**另一趟**才写进 L2 的（先展开表、以后再展开视图），
-    /// 那一趟不重建索引——此时索引里 `view_count = 0`，照它判定就会把**视图文件夹整支隐藏**。
-    /// 例程 / 序列 / 触发器根本不在索引里（不在缓存范围内），自然也不能信。
-    #[cfg(test)]
-    fn indexed_folder_count(
-        folder: NavFolder,
-        counts: Option<&SchemaObjectCounts>,
-    ) -> Option<usize> {
-        match (folder, counts) {
-            (NavFolder::Tables, Some(counts)) => Some(counts.table_count),
-            _ => None,
-        }
     }
 
     /// 类别文件夹节点（DBeaver 分块模型：静态渲染，无计数——对象数在点击文件夹
@@ -997,9 +805,9 @@ impl NavigatorService {
                                     node
                                 })
                                 .collect();
-                            // 命中 L2 → 回填 L1
-                            // （大 schema 不回填：与下方实时路径同一条门禁）
-                            if objs.len() <= CHUNK_THRESHOLD {
+                            // 命中 L2 → 回填 L1（不分大小：一次拉全之后 L1 是下次展开
+                            // 唯一的复用来源，留空就等于每次重新读盘）。
+                            {
                                 let backfill = objs.clone();
                                 self.l1_write(move |l1| {
                                     if want_view {
@@ -1051,16 +859,12 @@ impl NavigatorService {
                 } else {
                     tables_half.clone()
                 };
-                // **大 schema 不进 L1**：L1 是进程内常驻，万级对象的 `Vec<NodeInfo>`
-                // 会一直占着内存；而这类 schema 的下一次展开会走索引分块（`index_page`），
-                // 本来就不读 L1，写了也白占。
-                // L2 照写不误（落到磁盘，按需分页读），只是不在内存里留整份。
-                if object_count <= CHUNK_THRESHOLD {
-                    self.l1_write(move |l1| {
-                        l1.set_tables(conn_id, catalog, Some(schema), tables_half);
-                        l1.set_views(conn_id, catalog, Some(schema), views_half);
-                    });
-                }
+                // L1 全量回填（不分大小）：类别文件夹一次拉全，L1 是后续展开 /
+                        // 切类别时的唯一内存副本，跳过它等于每次重新读 L2。
+                        self.l1_write(move |l1| {
+                            l1.set_tables(conn_id, catalog, Some(schema), tables_half);
+                            l1.set_views(conn_id, catalog, Some(schema), views_half);
+                        });
                 if let Some(c) = cache.as_mut() {
                     // 清旧行时机：刷新（fresh）**或**该 schema 是半成品（未完成扫描）。
                     // 半成品（进程中途退出留下「有 schema 行、对象不完整」）重扫时必须
@@ -1249,8 +1053,8 @@ impl NavigatorService {
             // 例程合并（过程 + 函数），与 collect_objects 的 routines 分支同口径
             let mut routines_all = objects.procedures.clone();
             routines_all.extend(objects.functions.clone());
-            // L1：小 schema 全类别进内存（大 schema 走索引分块，不写 L1）
-            if table_count <= CHUNK_THRESHOLD {
+            // L1：全类别进内存（不分大小——树不再分页，展开就吃这一份）
+            {
                 let (t, v) = (tables_half.clone(), views_half.clone());
                 let (s, g) = (objects.sequences.clone(), objects.triggers.clone());
                 let (cid, cat, sch) =
@@ -1918,11 +1722,12 @@ mod l1_tests {
 }
 
 #[cfg(test)]
-mod paging_tests {
-    //! 分页接线测试（C4）：大 schema 走 `metadata_index` 分块，小 schema 保持全量。
+mod full_load_tests {
+    //! 类别文件夹**一次拉全**（2026-12-10 取消分页）。
     //!
     //! 手法与 `l1_tests` 同理：连接管理器是**空的**，任何真正的实时内省都会失败。
-    //! 因此「分页返回 Ok」本身证明这一页是缓存（L2 索引 / 规范化表）里取的，没有回源库。
+    //! 因此「返回 Ok」本身证明结果来自缓存（L2 规范化表），没有回源库；
+    //! 条数则证明不再有任何分页截断。
 
     use std::sync::Arc;
 
@@ -1934,34 +1739,18 @@ mod paging_tests {
     use super::*;
     use crate::cache::NavCache;
 
-    /// 大 schema 的对象数（> `CHUNK_THRESHOLD`）。
+    /// 大 schema 的对象数（旧分页阈值是 500，这里刻意越过它）。
     const BIG: usize = 600;
-    /// 一页的条数（与 UI 首批同量级）。
-    const PAGE: usize = 200;
 
     fn temp_root(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("rds_navpage_{tag}_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rds_navfull_{tag}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("建临时项目根");
         dir
     }
 
-    fn object(name: String, kind: SchemaObjectKind) -> NodeInfo {
-        NodeInfo::new(name, kind)
-    }
-
     /// 在项目缓存里写入一个 schema 与 `count` 个对象（模拟冷启动内省之后的落盘状态）。
-    ///
-    /// `with_index` 控制是否重建 `metadata_index`：分页测试必须建（分页读的是索引），
-    /// 「大 schema 不进 L1」一例故意不建（逼它走 L2 全量回退分支）。
-    fn seed(
-        conn_id: &str,
-        root: &str,
-        schema: &str,
-        count: usize,
-        view: bool,
-        with_index: bool,
-    ) -> Vec<String> {
+    fn seed(conn_id: &str, root: &str, schema: &str, count: usize, view: bool) -> Vec<String> {
         let kind = if view {
             SchemaObjectKind::View
         } else {
@@ -1974,17 +1763,19 @@ mod paging_tests {
             let sid = cache.schema_id("main", schema).expect("schema_id");
             let objects: Vec<NodeInfo> = names
                 .iter()
-                .map(|n| object(n.clone(), kind.clone()))
+                .map(|n| NodeInfo::new(n.clone(), kind.clone()))
                 .collect();
             cache.put_objects(sid, &objects);
-            if with_index {
-                cache.rebuild_index("main", schema);
-            }
+            cache.rebuild_index("main", schema);
         }
         names
     }
 
-    fn service(root: &str, fresh: bool) -> NavigatorService {
+    /// 空连接管理器的服务；先清该连接的 L1（进程内单例在测试间共享，不清会串味）。
+    fn service(conn_id: &str, root: &str, fresh: bool) -> NavigatorService {
+        if let Ok(manager) = engine::cache::CacheManager::instance().lock() {
+            manager.invalidate_connection(conn_id);
+        }
         NavigatorService::with_context(
             Arc::new(ConnectionManager::new()),
             Some(root.to_string()),
@@ -2012,306 +1803,91 @@ mod paging_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// 计数来源：只有「表」能信索引计数。
-    ///
-    /// 反例场景（曾经真会出错）：索引里只有表行、而 L2 里有视图
-    /// （先展开表、以后再展开视图——视图那趟不重建索引），
-    /// 此时若照索引的 `view_count = 0` 判定，视图文件夹会整支从树上消失。
-    #[test]
-    fn only_tables_trust_index_counts() {
-        let counts = SchemaObjectCounts {
-            table_count: 7,
-            view_count: 0,
-            column_count: 3,
-            routine_count: 0,
-            total: 10,
-        };
-        assert_eq!(
-            NavigatorService::indexed_folder_count(NavFolder::Tables, Some(&counts)),
-            Some(7)
-        );
-        assert_eq!(
-            NavigatorService::indexed_folder_count(NavFolder::Views, Some(&counts)),
-            None,
-            "视图不得照索引计数判定（索引缺 view 行时会把文件夹隐藏）"
-        );
-        for folder in [
-            NavFolder::Routines,
-            NavFolder::Sequences,
-            NavFolder::Triggers,
-        ] {
-            assert_eq!(
-                NavigatorService::indexed_folder_count(folder, Some(&counts)),
-                None,
-                "{folder:?} 不在索引里，必须全量收集"
-            );
-        }
-        // 索引不可用（冷启动）→ 一律回退全量
-        assert_eq!(
-            NavigatorService::indexed_folder_count(NavFolder::Tables, None),
-            None
-        );
-    }
-
-    /// 大 schema 首屏：只取一页，`total` 告知真实总数（客户端分页靠它才有“余量”）。
+    /// 600 张表：一次全给，不再有「首屏 200」。
     #[tokio::test]
-    async fn large_schema_first_page_comes_from_index() {
-        let root = temp_root("first_page");
+    async fn large_schema_returns_every_object_in_one_load() {
+        let root = temp_root("all");
         let root_s = root.to_string_lossy().to_string();
-        let conn_id = "P_page_first";
-        seed(conn_id, &root_s, "public", BIG, false, true);
+        let conn_id = "P_full_all";
+        seed(conn_id, &root_s, "public", BIG, false);
 
-        let page = service(&root_s, false)
-            .load_children_page(
-                conn_id,
-                &folder("public", NavFolder::Tables),
-                0,
-                PAGE,
-                None,
-                false,
-            )
+        let nodes = service(conn_id, &root_s, false)
+            .load_children(conn_id, &folder("public", NavFolder::Tables), None, false)
             .await
-            .expect("应从 L2 索引分页，不该回源库");
-        assert_eq!(page.nodes.len(), PAGE, "首屏只取一页");
-        assert_eq!(page.total, BIG, "总数来自索引计数");
-        assert!(page.has_more, "600 条取 200 条应报告还有后续");
-        assert_eq!(page.offset, 0);
-        // 索引顺序稳定（名称升序）：翻页不能有随机顺序
-        assert_eq!(page.nodes[0].name, "t0000");
-        assert_eq!(page.nodes[PAGE - 1].name, "t0199");
+            .expect("应从 L2 全量返回，不该回源库");
+        assert_eq!(nodes.len(), BIG, "必须一次给全，不得截断");
+        assert_eq!(nodes[0].name, "t0000");
+        assert_eq!(nodes[BIG - 1].name, "t0599", "最后一张表也要在");
 
         cleanup(&root, conn_id);
     }
 
-    /// 定位：位次 → 页起点 → 那一页里**真有目标**。
-    ///
-    /// 这是「搜索命中在树中定位」在大 schema 上的生死线：位次算错一，
-    /// 跳过去的那一页里就没有它，而界面会说「已定位」（比不定位更糟）。
+    /// 大 schema 命中 L2 后照样写 L1（旧实现为分页刻意跳过它）。
     #[tokio::test]
-    async fn object_position_lands_on_a_page_containing_the_target() {
-        let root = temp_root("locate_position");
+    async fn large_schema_is_kept_in_l1_for_the_next_expand() {
+        let root = temp_root("l1");
         let root_s = root.to_string_lossy().to_string();
-        let conn_id = "P_page_locate";
-        seed(conn_id, &root_s, "public", BIG, false, true);
-        let svc = service(&root_s, false);
+        let conn_id = "P_full_l1";
+        seed(conn_id, &root_s, "public", BIG, false);
 
-        let path = folder("public", NavFolder::Tables);
-        // 末尾那一条最考验人：位次 599，页起点应是 400（按页向下取整）
-        let position = svc
-            .object_position(conn_id, &path, "t0599")
-            .expect("t0599 应在索引里");
-        assert_eq!(position, BIG - 1);
-
-        let page_size = PAGE;
-        let offset = position - (position % page_size);
-        let page = svc
-            .load_children_page(conn_id, &path, offset, page_size, None, false)
+        let svc = service(conn_id, &root_s, false);
+        let nodes = svc
+            .load_children(conn_id, &folder("public", NavFolder::Tables), None, false)
             .await
-            .expect("应从 L2 索引取页");
-        assert!(
-            page.nodes.iter().any(|n| n.name == "t0599"),
-            "按位次取的那一页里必须有目标（否则定位会停在别处）"
-        );
-
-        // 索引里没有的对象：绝不能退化成「位次 0」（那会把人送到第一页并声称定位成功）
-        assert_eq!(svc.object_position(conn_id, &path, "不存在"), None);
-        // 不分页的类别不做定位（它们的行总是全量加载，直接选中即可）
-        assert_eq!(
-            svc.object_position(conn_id, &folder("public", NavFolder::Routines), "t0000"),
-            None
-        );
-        // 非文件夹路径不猜位次
-        assert_eq!(
-            svc.object_position(
-                conn_id,
-                &NavPath::Schema {
-                    catalog: "main".into(),
-                    schema: "public".into(),
-                },
-                "public"
-            ),
-            None
-        );
-
-        cleanup(&root, conn_id);
-    }
-
-    /// 第二页与首屏不重叠；翻到底后 `has_more` 归 false。
-    #[tokio::test]
-    async fn second_page_is_disjoint_and_last_page_reports_no_more() {
-        let root = temp_root("second_page");
-        let root_s = root.to_string_lossy().to_string();
-        let conn_id = "P_page_second";
-        seed(conn_id, &root_s, "public", BIG, false, true);
-        let svc = service(&root_s, false);
-
-        let first = svc
-            .load_children_page(
-                conn_id,
-                &folder("public", NavFolder::Tables),
-                0,
-                PAGE,
-                None,
-                false,
-            )
-            .await
-            .expect("首屏");
-        let second = svc
-            .load_children_page(
-                conn_id,
-                &folder("public", NavFolder::Tables),
-                PAGE,
-                PAGE,
-                None,
-                false,
-            )
-            .await
-            .expect("第二页");
-        assert_eq!(second.nodes.len(), PAGE);
-        assert_eq!(second.nodes[0].name, "t0200", "第二页应从第 200 条继续");
-        assert!(
-            second
-                .nodes
-                .iter()
-                .all(|n| !first.nodes.iter().any(|f| f.key == n.key)),
-            "两页不得重叠"
-        );
-
-        let last = svc
-            .load_children_page(
-                conn_id,
-                &folder("public", NavFolder::Tables),
-                2 * PAGE,
-                PAGE,
-                None,
-                false,
-            )
-            .await
-            .expect("末页");
-        assert_eq!(last.nodes.len(), BIG - 2 * PAGE);
-        assert!(!last.has_more, "最后一块不得再报告有余量");
-
-        cleanup(&root, conn_id);
-    }
-
-    /// 视图文件夹同样能分页（引擎侧原实现把 `object_type='table'` 写死，视图读不到）。
-    #[tokio::test]
-    async fn views_folder_pages_from_index() {
-        let root = temp_root("views");
-        let root_s = root.to_string_lossy().to_string();
-        let conn_id = "P_page_views";
-        seed(conn_id, &root_s, "public", BIG, true, true);
-
-        let page = service(&root_s, false)
-            .load_children_page(
-                conn_id,
-                &folder("public", NavFolder::Views),
-                0,
-                PAGE,
-                None,
-                false,
-            )
-            .await
-            .expect("视图文件夹应能从索引分页");
-        assert_eq!(page.nodes.len(), PAGE);
-        assert_eq!(page.total, BIG);
-        assert!(page.has_more);
-        assert!(
-            page.nodes
-                .iter()
-                .all(|n| matches!(n.kind, NavNodeKind::View)),
-            "视图页的节点类型必须是视图"
-        );
-
-        cleanup(&root, conn_id);
-    }
-
-    /// 小 schema 不进入分块路径：页就是全量，也没有「加载更多」。
-    #[tokio::test]
-    async fn small_schema_returns_all_without_more() {
-        let root = temp_root("small");
-        let root_s = root.to_string_lossy().to_string();
-        let conn_id = "P_page_small";
-        seed(conn_id, &root_s, "public", 3, false, true);
-
-        let page = service(&root_s, false)
-            .load_children_page(
-                conn_id,
-                &folder("public", NavFolder::Tables),
-                0,
-                PAGE,
-                None,
-                false,
-            )
-            .await
-            .expect("小 schema 应从 L2 全量返回");
-        assert_eq!(page.nodes.len(), 3);
-        assert_eq!(page.total, 3);
-        assert!(!page.has_more);
-
-        cleanup(&root, conn_id);
-    }
-
-    /// 刷新（`fresh`）不得吃索引：索引是刷新前的旧数据，必须回源实时内省
-    /// （空连接管理器下必然失败——这正是本条要断言的）。
-    #[tokio::test]
-    async fn fresh_mode_ignores_index() {
-        let root = temp_root("fresh");
-        let root_s = root.to_string_lossy().to_string();
-        let conn_id = "P_page_fresh";
-        seed(conn_id, &root_s, "public", BIG, false, true);
-
-        assert!(
-            service(&root_s, true)
-                .load_children_page(
-                    conn_id,
-                    &folder("public", NavFolder::Tables),
-                    0,
-                    PAGE,
-                    None,
-                    false
-                )
-                .await
-                .is_err(),
-            "刷新模式必须以实时内省为准，不得直接返回索引里的旧列表"
-        );
-
-        cleanup(&root, conn_id);
-    }
-
-    /// 大 schema 不进 L1：L2 有 600 行、索引缺失时走全量回退，
-    /// 但结果**不得**写进进程内 L1（否则万级对象会常驻内存）。
-    #[tokio::test]
-    async fn large_schema_is_not_kept_in_l1() {
-        let root = temp_root("no_l1");
-        let root_s = root.to_string_lossy().to_string();
-        let conn_id = "P_page_no_l1";
-        // 故意不建索引：逼它走「L2 全量」回退分支（模拟索引尚未重建的窗口）。
-        seed(conn_id, &root_s, "public", BIG, false, false);
-
-        let svc = service(&root_s, false);
-        let page = svc
-            .load_children_page(
-                conn_id,
-                &folder("public", NavFolder::Tables),
-                0,
-                PAGE,
-                None,
-                false,
-            )
-            .await
-            .expect("索引缺失时应回退 L2 全量（仍不应回源库）");
-        assert_eq!(page.total, BIG);
-        assert!(!page.has_more, "全量回退路径是一次拉全");
+            .expect("L2 命中");
+        assert_eq!(nodes.len(), BIG);
 
         let l1 = engine::cache::CacheManager::instance()
             .lock()
             .expect("CacheManager 单例")
             .metadata_cache();
         let mut guard = l1.lock().expect("锁 L1");
+        let cached = guard
+            .get_tables(conn_id, "main", Some("public"))
+            .expect("大 schema 也要进 L1：下次展开靠它 0 耗时");
+        assert_eq!(cached.len(), BIG);
+
+        cleanup(&root, conn_id);
+    }
+
+    /// 视图文件夹同样一次拉全（引擎侧曾把 `object_type='table'` 写死，视图读不到）。
+    #[tokio::test]
+    async fn views_folder_returns_every_view() {
+        let root = temp_root("views");
+        let root_s = root.to_string_lossy().to_string();
+        let conn_id = "P_full_views";
+        seed(conn_id, &root_s, "public", BIG, true);
+
+        let nodes = service(conn_id, &root_s, false)
+            .load_children(conn_id, &folder("public", NavFolder::Views), None, false)
+            .await
+            .expect("视图文件夹应从 L2 全量返回");
+        assert_eq!(nodes.len(), BIG);
         assert!(
-            guard.get_tables(conn_id, "main", Some("public")).is_none(),
-            "大 schema 不得驻留 L1（万级对象会一直占着内存）"
+            nodes
+                .iter()
+                .all(|n| matches!(n.kind, NavNodeKind::View)),
+            "视图文件夹里的节点类型必须是视图"
+        );
+
+        cleanup(&root, conn_id);
+    }
+
+    /// 刷新（`fresh`）不得吃缓存：必须回源实时内省
+    /// （空连接管理器下必然失败——这正是本条要断言的）。
+    #[tokio::test]
+    async fn fresh_mode_ignores_cache() {
+        let root = temp_root("fresh");
+        let root_s = root.to_string_lossy().to_string();
+        let conn_id = "P_full_fresh";
+        seed(conn_id, &root_s, "public", BIG, false);
+
+        assert!(
+            service(conn_id, &root_s, true)
+                .load_children(conn_id, &folder("public", NavFolder::Tables), None, false)
+                .await
+                .is_err(),
+            "刷新模式必须以实时内省为准，不得直接返回缓存里的旧列表"
         );
 
         cleanup(&root, conn_id);

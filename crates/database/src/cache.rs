@@ -15,8 +15,8 @@
 
 use engine::driver::traits::{ColumnDetail, NodeInfo, SchemaObjectKind};
 use engine::persistence::{
-    ChunkResult, ConnectionType, FtsSearchResult, IndexEntry, IndexSearchHit, MetadataCacheManager,
-    MetadataCacheOps, MetadataCachePool, NameMatchMode, SchemaObjectCounts,
+    ConnectionType, FtsSearchResult, IndexSearchHit, MetadataCacheManager, MetadataCacheOps,
+    MetadataCachePool, NameMatchMode,
 };
 
 use crate::model::NavSource;
@@ -315,77 +315,6 @@ impl NavCache {
             })
             .collect();
         if out.is_empty() { None } else { Some(out) }
-    }
-
-    /// 该 schema 在 `metadata_index` 里的计数（分块读的前置判断）。
-    ///
-    /// 索引为空（冷启动、尚未重建）时返回 `Some(全 0)`——调用方**不能**把它当作
-    /// 「schema 里没有对象」，而要回落实时内省；故这里把「表/视图计数均为 0」视为不可用。
-    pub fn object_counts(&self, schema_id: i64) -> Option<SchemaObjectCounts> {
-        let counts = self
-            .ops
-            .get_schema_object_counts(&self.conn_id, schema_id)
-            .ok()?;
-        if counts.table_count == 0 && counts.view_count == 0 && counts.routine_count == 0 {
-            return None;
-        }
-        Some(counts)
-    }
-
-    /// 分块读取某 schema 下的表 / 视图名（`want_view` 区分类别）。
-    ///
-    /// 返回 `None` 表示「索引里没有这一类别」——两种情形：索引尚未重建（冷启动），
-    /// 或该类别真的为空。两者都应由调用方回落实时内省，以实时结果为准。
-    pub fn objects_chunk(
-        &self,
-        schema_id: i64,
-        want_view: bool,
-        offset: usize,
-        limit: usize,
-    ) -> Option<ChunkResult<IndexEntry>> {
-        let object_type = if want_view { "view" } else { "table" };
-        let chunk = self
-            .ops
-            .get_objects_chunk(
-                &self.conn_id,
-                Some(schema_id),
-                object_type,
-                offset as i64,
-                limit as i64,
-            )
-            .ok()?;
-        if chunk.total == 0 {
-            return None;
-        }
-        Some(chunk)
-    }
-
-    /// 目标对象在某类别里的**零基位次**（与 [`Self::objects_chunk`] 同一排序口径）。
-    ///
-    /// 用途：搜索命中「在树中定位」时，大 schema 只加载了首屏，需要直接跳到目标所在的那一页。
-    ///
-    /// 返回 `None` 的两种情形必须区分对待（由调用方决定文案）：
-    /// 索引里**没有这个对象**（未重建 / 已删），或索引读取失败。
-    /// 两者都不能当作「位次 0」——那会把用户送到第一页并声称定位成功。
-    pub fn object_position(&self, schema_id: i64, want_view: bool, name: &str) -> Option<usize> {
-        let object_type = if want_view { "view" } else { "table" };
-        match self
-            .ops
-            .get_object_position(&self.conn_id, Some(schema_id), object_type, name)
-        {
-            Ok(pos) => pos.map(|p| p.max(0) as usize),
-            Err(e) => {
-                tracing::warn!(
-                    connection_id = %self.conn_id,
-                    schema_id,
-                    object_type,
-                    name,
-                    error = %e,
-                    "对象位次查询失败（本次不做定位）"
-                );
-                None
-            }
-        }
     }
 
     /// 按名称搜索该连接的索引（`mode` 选定前缀 / 包含匹配，见 [`NameMatchMode`]）。

@@ -16,18 +16,11 @@ pub struct LoadResult {
     pub conn_id: String,
     pub project_root: Option<String>,
     pub path: NavPath,
-    /// 本块结果的起始下标（0 = 首屏；>0 = 「加载更多」追加页）。
-    pub offset: usize,
-    /// 这是一次「定位」的结果：值为目标在**全量**里的绝对位次。
-    ///
-    /// 与「加载更多」的区别必须靠它区分（两者 `offset` 都 > 0）：
-    /// 加载更多是**追加**语义（并到已有行后面），定位是**换窗**语义
-    /// （当前只展示这一窗，界顶那行说清「已定位到第 N 条」并可回到开头）。
-    pub jumped_to: Option<usize>,
     /// S2-② 迟到 stale guard：**执行时**的连接配置指纹快照（`None` = 连接未注册 /
     /// 不可共享，跳过指纹比对）。回填前与当前指纹比对：配置已变更 → 丢弃这次写回。
     pub conn_fingerprint: Option<String>,
-    pub result: Result<crate::navigator_service::NavPage, String>,
+    /// 该路径的子节点**全量**（类别文件夹一次拉全，没有分页）。
+    pub result: Result<Vec<crate::model::NavNode>, String>,
 }
 
 /// 属性加载结果（回传主线程）。
@@ -108,12 +101,6 @@ pub const PREFETCH_BATCH: usize = 20;
 /// S3-④ 行估计触发表数下限：表名单 ≥ 该值才排估计任务（小 schema 不值得一次
 /// 目录级统计查询；对齐 B 档文档 §1.4.2「阈值 20 张」）。
 pub const ROW_ESTIMATE_MIN_TABLES: usize = 20;
-
-/// 一页导航对象数。
-///
-/// **为什么直接用 UI 的首批渲染常量**：分页的两侧必须同尺寸——取回一页、渲染窗口
-/// 就长一页；若各用各的常量，要么取回 200 条只能显示一半，要么“加载更多”永远按不完。
-pub const PAGE_SIZE: usize = workbench_shell::ui::NAV_FOLDER_PAGE_SIZE;
 
 /// 单个导航任务的**内省超时**。
 ///

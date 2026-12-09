@@ -904,56 +904,13 @@ impl NavView {
             return;
         }
 
-        // ④ 不在已加载的那一窗里：数据侧还有就跳页；已经全加载了就如实说没有
-        let (total, already_jumped) = {
-            let view = self.nav.borrow();
-            (
-                view.child_total.get(&parent_key).copied(),
-                view.jumped.contains_key(&parent_key),
-            )
-        };
-        let paged = total.map(|t| t > children.len()).unwrap_or(false);
-        let jumpable = matches!(target.folder, Some(NavFolder::Tables | NavFolder::Views));
-        if paged && jumpable && !target.jumping && !already_jumped {
-            if let Some(t) = self.nav.borrow_mut().reveal.as_mut() {
-                t.jumping = true;
-            }
-            let Some(path) = levels.last().map(|(_, p)| p.clone()) else {
-                return;
-            };
-            let root = self
-                .host
-                .project_root()
-                .map(|p| p.to_string_lossy().to_string());
-            nav_jobs::enqueue_locate_page(
-                &target.conn_id,
-                root.as_deref(),
-                &parent_key,
-                path,
-                &target.name,
-                nav_jobs::PAGE_SIZE,
-                // S3-① 定位也带白名单快照：定位页的过滤口径与首屏一致。
-                self.host.visible_databases(&target.conn_id, cx),
-                // P1 导航设置快照：定位页过滤口径与首屏一致（2026-10-25）。
-                self.host.show_system_objects(&target.conn_id, cx),
-            );
-            self.ensure_nav_pump(cx);
-            return;
-        }
-
-        // 不留悬念：不支持的类别 / 索引里确实没有，都当场说清楚
-        let note = if paged && !jumpable {
-            format!(
-                "「{}」所在类别不支持跳页定位（仅表 / 视图可分页）",
-                target.name
-            )
-        } else {
-            format!("未在索引里找到「{}」（可能索引尚未重建）", target.name)
-        };
+        // ④ 类别文件夹一次拉全：走到这里说明确实不在里面，如实说没有
+        // （分页退场后不再有「跳页定位」，也就没有「已定位第 N 条」那一窗）。
         {
             let mut view = self.nav.borrow_mut();
             view.reveal = None;
-            view.reveal_note = Some(note);
+            view.reveal_note =
+                Some(format!("未在索引里找到「{}」（可能索引尚未重建）", target.name));
         }
         cx.notify();
     }
@@ -1153,50 +1110,32 @@ impl NavView {
                     continue;
                 }
                 match r.result {
-                    Ok(page) => {
+                    Ok(nodes) => {
                         view.errors.remove(&key);
                         // 重试成功后清除重试标记：下次同类失败仍可再自动重试一次。
                         view.retried.remove(&key);
                         // 面板底「元数据更新于 X 分钟前」的事实源（取数成功就算一次）。
                         view.last_loaded_at = Some(SystemTime::now());
-                        if let Some(pos) = r.jumped_to {
-                            // 定位：**换窗**（当前只展示含目标的那一页），不是追加——
-                            // 追加会把一窗行拼在前缀后面，既不对也不好解释。
-                            view.jumped.insert(key.clone(), pos);
-                            view.children.insert(key.clone(), page.nodes);
-                            view.child_total.insert(key.clone(), page.total);
-                        } else if r.offset == 0 {
-                            // 首屏：整体替换（刷新 / 重新展开都走这里）。
-                            // 同时也是「回到开头」那条路：定位窗口到此结束。
-                            view.jumped.remove(&key);
-                            view.children.insert(key.clone(), page.nodes);
-                            view.child_total.insert(key.clone(), page.total);
-                            // D9：回收 expanded 中已不存在节点的残留 key（避免状态集膨胀、
-                            // 恢复展开态时对不存在 key 空排队）。白名单 = 现存容器 key ∪
-                            // 现存节点 key ∪ 连接根 key；追加页 / 定位换窗分支不回收。
-                            let existing: HashSet<String> = view
-                                .children
-                                .keys()
-                                .cloned()
-                                .chain(view.children.values().flatten().map(|n| n.key.clone()))
-                                .collect();
-                            let root_keys: HashSet<String> = self
-                                .host
-                                .connections()
-                                .iter()
-                                .map(|c| c.id.clone())
-                                .collect();
-                            view.expanded = prune_expanded(&view.expanded, &existing, &root_keys);
-                        } else {
-                            // 追加页：去重后并入（见 `nav_merge_page`）。
-                            let entry = view.children.entry(key.clone()).or_default();
-                            let appended = nav_merge_page(entry, page.nodes);
-                            let loaded = entry.len();
-                            // 索引计数与实际行数可能不一致（索引陈旧）：翻到底（空块）就收敛到
-                            // 实际已加载数，否则「加载更多」会永远挂在树上、点了没反应。
-                            let total = if appended == 0 { loaded } else { page.total };
-                            view.child_total.insert(key.clone(), total);
-                        }
+                        // 一次拉全：整体替换（展开 / 刷新 / 重试都走这里）。
+                        let total = nodes.len();
+                        view.children.insert(key.clone(), nodes);
+                        view.child_total.insert(key.clone(), total);
+                        // D9：回收 expanded 中已不存在节点的残留 key（避免状态集膨胀、
+                        // 恢复展开态时对不存在 key 空排队）。白名单 = 现存容器 key ∪
+                        // 现存节点 key ∪ 连接根 key。
+                        let existing: HashSet<String> = view
+                            .children
+                            .keys()
+                            .cloned()
+                            .chain(view.children.values().flatten().map(|n| n.key.clone()))
+                            .collect();
+                        let root_keys: HashSet<String> = self
+                            .host
+                            .connections()
+                            .iter()
+                            .map(|c| c.id.clone())
+                            .collect();
+                        view.expanded = prune_expanded(&view.expanded, &existing, &root_keys);
                     }
                     Err(e) => {
                         // 失败必须留痕：树上那行红字是**屏幕级**的，关掉窗口就没了；
@@ -1205,7 +1144,6 @@ impl NavView {
                             conn_id = %r.conn_id,
                             key = %key,
                             path = ?r.path,
-                            offset = r.offset,
                             error = %e,
                             "导航加载失败（树内提示：展开后那一行红字）"
                         );
@@ -1932,16 +1870,6 @@ impl NavView {
         self.nav.borrow().collapsed_groups.contains(group_id)
     }
 
-    /// 该节点的对象总数（数据侧）；未知时回落到已加载条数。
-    pub(super) fn node_total(&self, key: &str, loaded: usize) -> usize {
-        self.nav
-            .borrow()
-            .child_total
-            .get(key)
-            .copied()
-            .unwrap_or(loaded)
-    }
-
     /// 删除连接（物理删除；元数据缓存保留）。
     pub(super) fn delete_connection(&mut self, conn_id: &str, name: &str, cx: &mut Context<Self>) {
         tracing::info!(conn_id = %conn_id, name = %name, "【探针】右键菜单「删除连接」确认后执行");
@@ -2108,13 +2036,10 @@ impl NavView {
                 .retain(|k| k != key && !k.starts_with(&prefix));
             view.errors
                 .retain(|k, _| k != key && !k.starts_with(&prefix));
-            // 分页簿记也要清：孩子清了而总数留着的话，「加载更多」会按旧总数
-            // 报出已不存在的余量（甚至对着空列表显示“余 5000”）。
+            // 子层簿记同口径清掉（计数 / 在途标记按子树回收）；旧实现漏清，刷新后残留
+            // 旧「加载中…」占位。
             view.child_total
                 .retain(|k, _| k != key && !k.starts_with(&prefix));
-            // D9：定位窗 / 在途标记同口径按子树回收；旧实现漏清，刷新后残留旧定位提示
-            // 与旧「加载中…」占位。
-            view.jumped.retain(|k, _| outside(k));
             view.loading.retain(|k| outside(k));
             // 选中锚点落在被刷新子树内则清空；子树外的选中保持不动。
             if selected_key_in_subtree(view.selected_key.as_deref(), key, &prefix) {
@@ -2151,9 +2076,8 @@ impl NavView {
             view.attempted.clear();
             view.errors.clear();
             view.child_total.clear();
-            // D9：定位窗 / 在途标记 / 选中锚点整盘清掉；expanded 保留（仍展开的连接根
+            // 在途标记 / 选中锚点整盘清掉；expanded 保留（仍展开的连接根
             // 由下面按 roots 重载，子层展开态在回填后沿 expanded 再次懒加载）。
-            view.jumped.clear();
             view.loading.clear();
             view.selected_key = None;
         }

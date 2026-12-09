@@ -32,7 +32,7 @@
 ## 公开接口
 
 ```text
-pub mod navigator_service;  // 导航服务：load_children / load_children_page(分页) / object_position
+pub mod navigator_service;  // 导航服务：load_children（子节点一次拉全，类别文件夹不分页）
                             //   / warm_schemas(预热) / prefetch_columns(表列预取) / load_properties 入口
 pub mod metadata_service;   // 内省取数：list_catalogs / has_schema_level / list_schemas / list_tables
                             //   / list_columns / list_indexes / list_constraints / list_procedures
@@ -41,7 +41,7 @@ pub mod metadata_service;   // 内省取数：list_catalogs / has_schema_level /
 pub mod nav_jobs;           // 后台任务队列：LoadChildren / LoadProperties / SearchIndex / Warm
                             //   / PrefetchColumns / GenerateDml / TestConnection
 pub mod model;              // NavPath / NavNode / NavSource / PropertyRef / PropertyRequest(含 data)
-pub mod nav_view;           // 视图状态（展开 / 选中 / 过滤 / 分页游标）与行交互载荷
+pub mod nav_view;           // 视图状态（展开 / 选中 / 过滤 / 计数徽标）与行交互载荷
 pub mod property_panel;     // load_properties（属性 + 数据同一次往返）+ provider 分派骨架
 pub mod property_providers; // 各驱动 provider 注册（pg/sqlite/duckdb/mysql）
 pub mod table_data;         // 数据预览分页核心：TableDataRequest / load_table_data（引号转义走 `nav::dialect_of`）

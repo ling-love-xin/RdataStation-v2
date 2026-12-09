@@ -12,7 +12,7 @@
 //! （loading 状态保持，UI 显示「加载中」，不丢任务）。
 //!
 //! 任务类型：
-//! - `LoadChildren`：导航树懒加载 / 分页加载（主线程 render 不再做 I/O）；
+//! - `LoadChildren`：导航树懒加载（子节点一次拉全；主线程 render 不做 I/O）；
 //! - `SearchIndex`：搜索框的跨连接索引搜索（命中行回填到导航树列表最前，`NavRow::SearchHit`）；
 //! - `LoadProperties`：属性面板对象加载；
 //! - `GenerateDml`：右键「生成 INSERT/UPDATE/DELETE」（先取列，再拼模板）；
@@ -36,14 +36,14 @@ pub use hits::{
     SearchConsumer, SearchHit, SearchKind, SearchResult, SearchTarget,
 };
 pub use model::{
-    ColumnTarget, ConnectResult, JOB_TIMEOUT, LoadResult, PAGE_SIZE, PREFETCH_BATCH, PropsResult,
+    ColumnTarget, ConnectResult, JOB_TIMEOUT, LoadResult, PREFETCH_BATCH, PropsResult,
     ROW_ESTIMATE_MIN_TABLES, RowEstimateResult, SqlGenResult, TestConnResult,
 };
 pub use worker::{
     JobPriority, cancel_warm, connect_pending_dec, connect_pending_inc, drain_connect_results,
     drain_load_results, drain_props_results, drain_row_estimates, drain_search_results,
     drain_sql_results, drain_test_results, drop_conn_sem, enqueue_generate_dml, enqueue_load,
-    enqueue_load_page, enqueue_locate_page, enqueue_properties, enqueue_row_estimate,
+    enqueue_properties, enqueue_row_estimate,
     enqueue_search, enqueue_test_connection, enqueue_warm_completion, has_pending_connect,
     has_pending_loads, has_pending_props, has_pending_row_estimates, has_pending_search,
     has_pending_sql, has_pending_test, nav_result_is_stale, picker_catalog_schemas,

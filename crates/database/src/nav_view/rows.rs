@@ -88,21 +88,6 @@ impl NavView {
             } => self
                 .render_nav_node(node, *depth, scope_key, cx)
                 .into_any_element(),
-            NavRow::More { node, depth, .. } => {
-                let (loaded, total) = self.nav_more_numbers(node);
-                self.render_more_row(node, loaded, total, *depth, cx)
-                    .into_any_element()
-            }
-            NavRow::Jump {
-                node,
-                depth,
-                position,
-                ..
-            } => {
-                let loaded = self.nav_node_loaded(&node.key);
-                self.render_jumped_row(node, *position, loaded, *depth, cx)
-                    .into_any_element()
-            }
             NavRow::SearchHit { hit, ix } => {
                 self.render_search_hit(hit, *ix, cx).into_any_element()
             }
@@ -127,15 +112,6 @@ impl NavView {
             .unwrap_or(0)
     }
 
-    /// 「加载更多」行的两个数：已加载 / 数据侧总数。
-    pub(super) fn nav_more_numbers(&self, node: &NavNode) -> (usize, usize) {
-        let loaded = self.nav_node_loaded(&node.key);
-        if !matches!(&node.kind, NavNodeKind::Folder(_)) {
-            return (loaded, loaded);
-        }
-        (loaded, self.node_total(&node.key, loaded))
-    }
-
     /// 虚拟列表的每行高度（`v_virtual_list` 只吃「每行多高」：它按给定高度定义布局，
     /// 不会反过来测量行内容）。
     ///
@@ -156,8 +132,8 @@ impl NavView {
     /// 为何是投影而不是渲染副产物：渲染现在只画视口内那几行，没被画到的行也得能
     /// ↑↓ 走到（否则“滚到哪才能选到哪”，与「在树中定位」的需求直接冲突）。
     ///
-    /// 分组头是容器标题（[`NavRow::selectable`] 为假）不进序列；引用行 / 「更多」/
-    /// 「已定位」/ 搜索命中行**进**序列——它们可点可选中，旧口径漏列会让 ↓ 跳过一行看得见的行。
+    /// 分组头是容器标题（[`NavRow::selectable`] 为假）不进序列；引用行 / 搜索命中行**进**
+    /// 序列——它们可点可选中，旧口径漏列会让 ↓ 跳过一行看得见的行。
     pub(super) fn sync_nav_order(&self) {
         let view = self.nav.borrow();
         let mut order = self.nav_order.borrow_mut();
@@ -189,10 +165,6 @@ impl NavView {
                     node.has_children,
                     Some(node.name.clone()),
                 ),
-                // 「更多」/「已定位」行自己带点击行为（见 `render_more_row`）。
-                NavRow::More { node, .. } | NavRow::Jump { node, .. } => {
-                    (node.connection_id.clone(), None, None, false, None)
-                }
                 // 搜索命中行：Enter 开属性面板（与行单击同一件事）；它不在树上，
                 // 没有展开路径（←→ 落在它上面是无操作，要定位得点行尾的「定位」）。
                 NavRow::SearchHit { hit, .. } => (
@@ -439,19 +411,10 @@ impl NavView {
             let tree_rows = rows.iter().any(|row| {
                 matches!(
                     row,
-                    NavRow::Connection { .. }
-                        | NavRow::Reference { .. }
-                        | NavRow::Tree { .. }
-                        | NavRow::More { .. }
-                        | NavRow::Jump { .. }
+                    NavRow::Connection { .. } | NavRow::Reference { .. } | NavRow::Tree { .. }
                 )
             });
-            let object_rows = rows.iter().any(|row| {
-                matches!(
-                    row,
-                    NavRow::Tree { .. } | NavRow::More { .. } | NavRow::Jump { .. }
-                )
-            });
+            let object_rows = rows.iter().any(|row| matches!(row, NavRow::Tree { .. }));
             if let Some(kind) = placeholder_decision(
                 filter_active,
                 search_active,
@@ -575,24 +538,14 @@ impl NavView {
         // 同一帧把全部展开节点入队（真机：展开连接根 → 6 个 schema 任务瞬间入队 →
         // 池被打爆 / acquire 8s 超时）。内容加载只由点击（`toggle_nav_node`）触发。
         let expanded = self.nav.borrow().expanded.contains(&node.key);
-        let (skip, expanded_eff, children, pending_more, search_active) = {
+        let (skip, expanded_eff, children, search_active) = {
             let view = self.nav.borrow();
             let children = view.children.get(&node.key).cloned().unwrap_or_default();
-            // 分页未拉完时，本地过滤只能覆盖**已加载**部分：此时不能因“已加载的都不匹配”
-            // 就把整支隐藏——那会让用户连「加载更多」都点不到，看上去像对象不存在。
-            let pending_more = view
-                .child_total
-                .get(&node.key)
-                .map(|total| *total > children.len())
-                .unwrap_or(false);
-            let skip = !filter.is_empty()
-                && !pending_more
-                && !nav_node_matches(&view.children, node, &filter);
+            let skip = !filter.is_empty() && !nav_node_matches(&view.children, node, &filter);
             (
                 skip,
                 expanded || !filter.is_empty(),
                 children,
-                pending_more,
                 view.search_query.is_some(),
             )
         };
@@ -600,7 +553,7 @@ impl NavView {
             return;
         }
         // B-1 对象名 mask：只滤**已加载**的对象叶子行（对象层），不滤连接 / catalog /
-        // schema / 文件夹 / 列；`child_total` 保持原始候选计数（分页「加载更多」依据）。
+        // schema / 文件夹 / 列；`child_total` 是类别文件夹的计数（一次拉全后的条数）。
         // mask 是面板偏好，渲染期读 settings 属纯读（无 I/O）；规则变更由
         // `set_object_mask` / `set_global_mask` 触发重绘，无需重搜 / 重载。
         if nav_object_kind_masked(&node.kind)
@@ -620,26 +573,8 @@ impl NavView {
         if !expanded_eff {
             return;
         }
-        // 类别文件夹分页：大 schema 分批取，「加载更多」逐页拉。
-        //
-        // 这里**不再有渲染窗口**（旧的 `page_limit`）：已加载的行全部进列表，
-        // 只画视口内那几行是虚拟列表的事。
-        let is_folder = matches!(&node.kind, NavNodeKind::Folder(_));
-        let loaded = children.len();
-        let total = if is_folder {
-            self.node_total(&node.key, loaded)
-        } else {
-            loaded
-        };
-        // 定位窗口：先摆说明与回头路，再摆这一窗的行。
-        let jumped_to = self.nav.borrow().jumped.get(&node.key).copied();
-        if let Some(position) = jumped_to {
-            rows.push(NavRow::Jump {
-                node: Box::new(node.clone()),
-                depth,
-                position,
-            });
-        }
+        // 类别文件夹：子节点已一次拉全，这里只是把已加载的行全部放进列表；
+        // 只画视口内那几行是虚拟列表的事（旧的 `page_limit` / 分页窗口都已退场）。
         let before = rows.len();
         for child in &children {
             self.collect_node_rows(rows, child, depth + 1, scope_key, cx);
@@ -647,22 +582,12 @@ impl NavView {
         // 本地筛选下容器自身可见、子层无一匹配：摆一条容器级空态占位。
         // 索引搜索空命中属整面板语义，由 `collect_nav_rows` 顶层统一判定，容器内不重复摆。
         let loading = self.nav.borrow().loading.contains(&node.key);
-        if !pending_more && !search_active && !filter.is_empty() && !loading && rows.len() == before
-        {
+        if !search_active && !filter.is_empty() && !loading && rows.len() == before {
             rows.push(NavRow::Placeholder {
                 kind: PlaceholderKind::FilterEmpty,
                 depth: depth + 1,
                 scope_key: node.key.clone(),
                 message: placeholder_message(PlaceholderKind::FilterEmpty, ""),
-            });
-        }
-        // 「加载更多」只剩一个意思：数据侧还有没取的。
-        // **定位窗口例外**：那时的行集是一窗不是前缀，按条数往后翻会跳错地方，
-        // 回头路走顶上那行「点此回到开头」。
-        if is_folder && jumped_to.is_none() && loaded < total {
-            rows.push(NavRow::More {
-                node: Box::new(node.clone()),
-                depth,
             });
         }
     }
@@ -2306,23 +2231,14 @@ this.host.open_right_panel(RightPanel::Insight, cx);
             )
         };
         // #31 节点行图标与**真实子树**同步：`expanded`（跨重启恢复 / 筛选激活）只是意图；
-        // 子树是否真的展开取决于 children 是否已加载、分页是否未拉完、是否正在加载。
+        // 子树是否真的展开取决于 children 是否已加载、是否正在加载。
         // 恢复会话时曾展开的节点 children 为空且未排队加载 → 图标显示「收起」（树确实关着）。
-        let (children_nonempty, pending_more, loading_here) = {
+        let (children_nonempty, loading_here) = {
             let view = self.nav.borrow();
             let children = view.children.get(&node.key).cloned().unwrap_or_default();
-            let pending_more = view
-                .child_total
-                .get(&node.key)
-                .map(|total| *total > children.len())
-                .unwrap_or(false);
-            (
-                !children.is_empty(),
-                pending_more,
-                view.loading.contains(&node.key),
-            )
+            (!children.is_empty(), view.loading.contains(&node.key))
         };
-        let tree_open = expanded && (children_nonempty || pending_more || loading_here);
+        let tree_open = expanded && (children_nonempty || loading_here);
         let kind_icon = nav_kind_icon(&node.kind, tree_open);
         // 图标颜色只承载状态：正常情况下中性色（类别靠形状，见 `nav_kind_icon`），
         // 加载失败才转 `danger`——与连接行「徽标色 = 状态」是同一套语言。
@@ -2593,13 +2509,13 @@ this.host.open_right_panel(RightPanel::Insight, cx);
                 );
             }
         }
-        // D12 文件夹子计数徽标：档案开启才显；候选总数优先（`child_total`，分页前由
-        // 数据侧告知），缺省回退已加载子节点长度；零个不显；门控判定走纯函数。
+        // D12 文件夹子计数徽标：档案开启才显；子节点一次拉全，直接用已加载的条数；
+        // 零个不显；门控判定走纯函数。
         if let Some(label) = folder_count_label(
             inline,
             &node.kind,
             self.nav.borrow().child_total.get(&node.key).copied(),
-            node.children.len(),
+            self.nav_node_loaded(&node.key),
         ) {
             row = row.child(div().flex_none().text_xs().text_color(muted).child(label));
         }
@@ -3188,189 +3104,9 @@ this.host.open_right_panel(RightPanel::Insight, cx);
                     }),
             );
         }
-        // 子树与「加载更多」/「已定位」行不在这一行里：它们是**同桌的其它行**
-        //（`collect_nav_rows` 把它们摆在同一层），所以这里不递归、不再往下画。
+        // 子树不在这一行里：它们是**同桌的其它行**（`collect_nav_rows` 把子层摆在同一层），
+        // 所以这里不递归、不再往下画。
         block
-    }
-
-    /// 「加载更多」/「显示更多」行（大 schema 分页）。
-    ///
-    /// 两种语义分开（用户点击的代价不同，必须区分）：
-    /// - `total > loaded`：数据侧还有没取的（索引分页）→ 点击**排队取下一页**；
-    /// - 否则：数据已到手，只是超出渲染窗口 → 点击**只放大窗口**，不重查也不排队。
-    pub(super) fn render_more_row(
-        &self,
-        node: &NavNode,
-        loaded: usize,
-        total: usize,
-        depth: usize,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let pri = cx.theme().colors.primary;
-        let muted = cx.theme().colors.muted_foreground;
-        let hover = cx.theme().colors.list_hover;
-        let selected_bg = cx.theme().colors.list_active;
-        let active_border = cx.theme().colors.list_active_border;
-        let indent = ui::TREE_BASE_PADDING + (depth as f32 + 1.0) * ui::TREE_INDENT;
-        let entity = cx.entity();
-        let key = node.key.clone();
-        // 带筛选时，本地过滤只能命中**已加载**的那些：这一点必须说出口，
-        // 否则用户会以为“搜不到 = 库里没有”。
-        let filtering = !self.nav.borrow().filter.is_empty();
-        // 取数中的那一帧改文案：否则行外观不变、再点也静默无反应（单线程串行队列）。
-        let fetching = self.nav.borrow().loading.contains(&key);
-        let label = more_row_label(loaded, total, filtering, fetching);
-        let selected = self.nav_row_selected(&key);
-        let conn_id = node.connection_id.clone();
-        let path = node.expand_path.clone();
-        div()
-            .id(format!("nav-more-{key}"))
-            .debug_selector(|| "nav-row-more".to_string())
-            .h_flex()
-            .items_center()
-            .w_full()
-            .h(rems(ui::NAV_ROW_TREE))
-            .pl(rems(indent))
-            .pr_1()
-            .relative()
-            .cursor_pointer()
-            .when(selected, |s| {
-                s.bg(selected_bg).child(tree::active_bar(active_border))
-            })
-            // 这行也进键盘漫游（`NavRow::selectable`）：悬停 / 选中都要有反馈。
-            .when(!selected, move |s| s.hover(move |s| s.bg(hover)))
-            // 定高槽位（`NAV_ROW_TREE`）：长文案截断，不靠换行（虚拟列表不回写实测行高）。
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_xs()
-                    .text_color(if fetching { muted } else { pri })
-                    .text_ellipsis()
-                    .child(label),
-            )
-            .on_click(move |_, _, app| {
-                let k = key.clone();
-                let conn_id = conn_id.clone();
-                let path = path.clone();
-                entity.update(app, |this, cx| {
-                    // 已在取数就别重复排队：后台任务是单线程串行的，重复点会叠成一串。
-                    if this.nav.borrow().loading.contains(&k) {
-                        return;
-                    }
-                    let Some(path) = path.clone() else { return };
-                    let root = this
-                        .host
-                        .project_root()
-                        .map(|p| p.to_string_lossy().to_string());
-                    this.nav.borrow_mut().loading.insert(k.clone());
-                    // 「加载更多」是用户手点：高优先（S2-①），插到后台批次前面。
-                    // S3-①：白名单快照与首屏一致（否则追加页的过滤口径会漂移）。
-                    let visible = this.host.visible_databases(&conn_id, cx);
-                    // P1：导航偏好快照与首屏一致（2026-10-25）。
-                    let show_system = this.host.show_system_objects(&conn_id, cx);
-                    nav_jobs::enqueue_load_page(
-                        &conn_id,
-                        root.as_deref(),
-                        &k,
-                        path,
-                        false,
-                        loaded,
-                        nav_jobs::PAGE_SIZE,
-                        JobPriority::User,
-                        visible,
-                        show_system,
-                    );
-                    this.ensure_nav_pump(cx);
-                    cx.notify();
-                });
-            })
-    }
-
-    /// 「已定位到第 N 条」行（定位窗口的说明与回头路）。
-    ///
-    /// 为什么必须有它：定位跳到的是**一窗**而不是前缀，不说清楚用户会以为上面的对象没了；
-    /// 同时它是回开头的唯一入口（定位窗口里不摆「加载更多」，那条语义对不上）。
-    pub(super) fn render_jumped_row(
-        &self,
-        node: &NavNode,
-        position: usize,
-        loaded: usize,
-        depth: usize,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let muted = cx.theme().colors.muted_foreground;
-        let hover = cx.theme().colors.list_hover;
-        let selected_bg = cx.theme().colors.list_active;
-        let active_border = cx.theme().colors.list_active_border;
-        let indent = ui::TREE_BASE_PADDING + (depth as f32 + 1.0) * ui::TREE_INDENT;
-        let entity = cx.entity();
-        let key = node.key.clone();
-        let selected = self.nav_row_selected(&key);
-        let conn_id = node.connection_id.clone();
-        let path = node.expand_path.clone();
-        div()
-            .id(format!("nav-jumped-{key}"))
-            .debug_selector(|| "nav-row-jump".to_string())
-            .h_flex()
-            .items_center()
-            .w_full()
-            .h(rems(ui::NAV_ROW_TREE))
-            .pl(rems(indent))
-            .pr_1()
-            .relative()
-            .cursor_pointer()
-            .when(selected, |s| {
-                s.bg(selected_bg).child(tree::active_bar(active_border))
-            })
-            .when(!selected, move |s| s.hover(move |s| s.bg(hover)))
-            // 文案压到最短（旧文案 ≈288px，超过 240px 面板的可用宽度，必然换行撑破定高槽位）；
-            // 仍然截断兜底：`NAV_ROW_TREE` 是虚拟列表钉死的行高。
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_xs()
-                    .text_color(muted)
-                    .text_ellipsis()
-                    .child(format!(
-                        "已定位第 {} 条（本窗 {}）· 回开头",
-                        position + 1,
-                        loaded
-                    )),
-            )
-            .on_click(move |_, _, app| {
-                let k = key.clone();
-                let conn_id = conn_id.clone();
-                let path = path.clone();
-                entity.update(app, |this, cx| {
-                    this.nav.borrow_mut().jumped.remove(&k);
-                    let Some(path) = path.clone() else { return };
-                    let root = this
-                        .host
-                        .project_root()
-                        .map(|p| p.to_string_lossy().to_string());
-                    this.nav.borrow_mut().loading.insert(k.clone());
-                    // 「回开头」也是用户手点：高优先（S2-①）；白名单快照同首屏（S3-①）。
-                    let visible = this.host.visible_databases(&conn_id, cx);
-                    // P1：导航偏好快照与首屏一致（2026-10-25）。
-                    let show_system = this.host.show_system_objects(&conn_id, cx);
-                    nav_jobs::enqueue_load_page(
-                        &conn_id,
-                        root.as_deref(),
-                        &k,
-                        path,
-                        false,
-                        0,
-                        nav_jobs::PAGE_SIZE,
-                        JobPriority::User,
-                        visible,
-                        show_system,
-                    );
-                    this.ensure_nav_pump(cx);
-                    cx.notify();
-                });
-            })
     }
 
     /// 空态占位行：不可选中、不进漫游、不挂菜单；只承担「这里确实没有东西」的状态可见性。

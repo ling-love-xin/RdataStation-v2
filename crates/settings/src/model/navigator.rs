@@ -87,7 +87,7 @@ pub struct Navigator {
     ///
     /// 键不存在 = 该连接不过滤；键存在 = 按规则过滤**已加载**的对象行（表 / 视图 /
     /// 例程 / 序列 / 触发器，只作用于对象层，catalog / schema 层不进 mask）。
-    /// 过滤是纯内存操作：只滤已加载进 `children` 的子集，`child_total`（分页判断）
+    /// 过滤是纯内存操作：只滤已加载进 `children` 的子集，`child_total`（计数徽标口径）
     /// 保持原始候选计数不变。断连连接的缓存对象照常过滤（B-1-E）。
     #[serde(default)]
     pub object_masks: BTreeMap<String, ObjectMaskRule>,

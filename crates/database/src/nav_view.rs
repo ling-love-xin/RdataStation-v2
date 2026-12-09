@@ -124,8 +124,6 @@ pub(crate) struct RevealTarget {
     /// 列命中时的所属表：需要在文件夹里再展开一层。
     parent: Option<String>,
     name: String,
-    /// 已发出「定位页」请求（等回执；避免每帧重发）。
-    jumping: bool,
 }
 
 impl RevealTarget {
@@ -148,7 +146,6 @@ impl RevealTarget {
             folder,
             parent: (!object.parent.is_empty()).then(|| object.parent.clone()),
             name: object.name.clone(),
-            jumping: false,
         })
     }
 
@@ -378,14 +375,10 @@ pub struct NavViewState {
     recent: Vec<String>,
     /// 连接 ID → **显式主组** ID（仅用户显式指定过的连接；缺省回退到分组排序推导）。
     primary_group: HashMap<String, String>,
-    /// 节点 key → 该路径下的对象总数（来自 `metadata_index` 计数或全量结果长度）。
+    /// 节点 key → 该路径下的对象总数（= 子节点条数，来自一次拉全的结果）。
     ///
-    /// 大 schema 只加载首屏时，仅靠 `children` 长度无法判断“还有没有”，必须由数据侧告知。
-    ///
-    /// 旧的 `page_limit`（「屏上允许出现多少条」的渲染窗口）已退场（2026-09-20）：
-    /// 虚拟列表只画视口内那几行，已加载的行全部进列表也不会多花代价；
-    /// 于是双轨（`child_total` 与 `page_limit`）与「显示更多（只放大窗口）」半套一起删掉，
-    /// 「加载更多」只剩一个意思：**数据侧还有没取的**。
+    /// 分页退场（2026-12-10）后这里不再承担「还有没取的」判定，只作为计数徽标 /
+    /// 首行的显示口径；`children` 长度即真相，故写入时直接用本次结果长度。
     child_total: HashMap<String, usize>,
     /// 已发给后台的索引搜索词（`None` = 当前无搜索；用于“查询词变了才重搜”）。
     search_query: Option<String>,
@@ -431,11 +424,6 @@ pub struct NavViewState {
     /// 待定位目标（搜索结果行的「定位」→ 展开链路并选中它）。跨帧推进，见
     /// [`NavView::pump_reveal`]。
     reveal: Option<RevealTarget>,
-    /// 已「定位窗口」打开的文件夹 key → 目标在这一类的**全量**里的绝对位次。
-    ///
-    /// 存它有两个用处：顶上那行「已定位到第 N 条」要说准数；有它时不摆「加载更多」
-    /// （那时的行集是**一窗**不是前缀，按条数往后翻会跳错）。
-    jumped: HashMap<String, usize>,
     /// 定位失败的一行如实说明（没找到 / 索引没重建）；成功或未开定位时为空。
     reveal_note: Option<String>,
     /// 连接 ID → 标签实体列表（一次读库缓存，避免渲染期逐条查询；定义在 `tags` 表，

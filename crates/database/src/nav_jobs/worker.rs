@@ -17,8 +17,8 @@ use super::hits::{
     search_targets,
 };
 use super::model::{
-    ColumnTarget, ConnectResult, JOB_TIMEOUT, LoadResult, PAGE_SIZE, PropsResult,
-    RowEstimateResult, SqlGenResult, TestConnResult, parse_name_value_pairs, timeout_error,
+    ColumnTarget, ConnectResult, JOB_TIMEOUT, LoadResult, PropsResult, RowEstimateResult,
+    SqlGenResult, TestConnResult, parse_name_value_pairs, timeout_error,
 };
 
 /// 每连接元数据任务并发上限 = 1：同连接内省 / 属性 / 取列严格串行（驱动单连接 Mutex
@@ -128,13 +128,6 @@ pub(crate) enum Job {
         key: String,
         path: NavPath,
         fresh: bool,
-        /// 分页起始下标（0 = 首屏；>0 = 「加载更多」）。
-        offset: usize,
-        /// 本页上限（[`PAGE_SIZE`]）。
-        limit: usize,
-        /// 「定位到某个对象」：按名字先算位次，再把 `offset` 改为它所在的那一页。
-        /// `None` = 普通分页（首屏 / 加载更多）。
-        object: Option<String>,
         /// S3-① 可见库白名单快照（入队时从宿主取）：`None` = 默认模式隐藏系统库 /
         /// 系统 schema；`Some` = 白名单模式。与任务一起快照——执行时连接配置可能
         /// 已变（白名单本身在 settings，不随连接配置走，但保持一致的成本极低）。
@@ -627,8 +620,6 @@ pub(super) fn report_failure(ticket: Ticket, reason: &str) {
                 conn_id,
                 project_root,
                 path,
-                offset: 0,
-                jumped_to: None,
                 conn_fingerprint: None,
                 result: Err(reason.to_string()),
             });
@@ -766,9 +757,6 @@ pub(super) fn run_job(rt: &tokio::runtime::Runtime, job: Job) {
             key,
             path,
             fresh,
-            offset,
-            limit,
-            object,
             visible_databases,
             show_system_objects,
         } => {
@@ -804,26 +792,12 @@ pub(super) fn run_job(rt: &tokio::runtime::Runtime, job: Job) {
                 project_root.clone(),
                 fresh,
             );
-            // 定位：位次 → 页起点。算不出位次就**如实**沿用原 offset 并让 `jumped_to` 为 None
-            // （界面那时会说「索引里没有它」，绝不假装定位成功）。
-            let (offset, jumped_to) = match object.as_deref() {
-                Some(name) => match svc.object_position(&conn_id, &path, name) {
-                    Some(pos) => {
-                        let page = limit.max(1);
-                        (pos - (pos % page), Some(pos))
-                    }
-                    None => (offset, None),
-                },
-                None => (offset, None),
-            };
             let outcome = rt.block_on(async {
                 tokio::time::timeout(
                     JOB_TIMEOUT,
-                    svc.load_children_page(
+                    svc.load_children(
                         &conn_id,
                         &path,
-                        offset,
-                        limit,
                         visible_databases.as_ref(),
                         show_system_objects,
                     ),
@@ -831,7 +805,7 @@ pub(super) fn run_job(rt: &tokio::runtime::Runtime, job: Job) {
                 .await
             });
             let result = match outcome {
-                Ok(page) => page.map_err(|e| e.to_string()),
+                Ok(nodes) => nodes.map_err(|e| e.to_string()),
                 Err(_) => Err(timeout_error("加载子节点")),
             };
             tracing::info!(key = %key, elapsed_ms = t_exec.elapsed().as_millis(), ok = result.is_ok(), "导航任务完成");
@@ -868,8 +842,6 @@ pub(super) fn run_job(rt: &tokio::runtime::Runtime, job: Job) {
                 conn_id,
                 project_root,
                 path,
-                offset,
-                jumped_to,
                 conn_fingerprint,
                 result,
             });
@@ -1237,8 +1209,11 @@ pub fn nav_result_is_stale(
     !conn_exists || !conn_connected || (fp_at_issue.is_some() && fp_at_issue != fp_now)
 }
 
-/// 提交导航树懒加载（首屏 / 恢复展开态）。
+/// 提交导航树懒加载（展开某节点 / 恢复展开态）。
 ///
+/// `priority`：用户手点（展开）传 [`JobPriority::User`]，
+/// 后台恢复（展开态恢复 / 刷新）传 [`JobPriority::Background`]——
+/// 高优任务在 worker 侧插到低优前面（见 [`worker`] 的堆调度）。
 /// `visible_databases`（S3-①）：入队时的可见库白名单快照（`None` = 默认隐藏系统库）。
 /// `show_system_objects`（P1，2026-10-25）：连接级「显示系统对象」开关快照。
 #[allow(clippy::too_many_arguments)]
@@ -1252,40 +1227,6 @@ pub fn enqueue_load(
     visible_databases: Option<std::collections::BTreeSet<String>>,
     show_system_objects: bool,
 ) {
-    enqueue_load_page(
-        conn_id,
-        project_root,
-        key,
-        path,
-        fresh,
-        0,
-        PAGE_SIZE,
-        priority,
-        visible_databases,
-        show_system_objects,
-    );
-}
-
-/// 提交导航树分页加载（`offset` = 已加载条数，即可「加载更多」）。
-///
-/// `priority`：用户手点（展开 / 加载更多）传 [`JobPriority::User`]，
-/// 后台恢复（展开态恢复 / 刷新 / 定位链）传 [`JobPriority::Background`]——
-/// 高优任务在 worker 侧插到低优前面（见 [`worker`] 的堆调度）。
-/// `visible_databases`（S3-①）：入队时的可见库白名单快照。
-/// `show_system_objects`（P1，2026-10-25）：连接级「显示系统对象」开关快照。
-#[allow(clippy::too_many_arguments)]
-pub fn enqueue_load_page(
-    conn_id: &str,
-    project_root: Option<&str>,
-    key: &str,
-    path: NavPath,
-    fresh: bool,
-    offset: usize,
-    limit: usize,
-    priority: JobPriority,
-    visible_databases: Option<std::collections::BTreeSet<String>>,
-    show_system_objects: bool,
-) {
     shared().pending_loads.fetch_add(1, Ordering::SeqCst);
     tracing::info!(conn_id = %conn_id, key = %key, fresh, priority = ?priority, "导航任务入队");
     submit(
@@ -1295,47 +1236,10 @@ pub fn enqueue_load_page(
             key: key.to_string(),
             path,
             fresh,
-            offset,
-            limit,
-            object: None,
             visible_databases,
             show_system_objects,
         },
         priority,
-    );
-}
-
-/// 提交「定位到某个对象」的页加载。
-///
-/// 与 [`enqueue_load_page`] 分开命名（而不是加个 `Option` 参数）：调用点的意图不同——
-/// 一个是在当前窗口往后翻，另一个是**换窗跳到目标**；混在一个签名里最容易接错。
-/// 定位链是后台路径（用户的目标是最终定位，中间层展开不该插到手点前面）。
-/// `visible_databases`（S3-①）：入队时的可见库白名单快照。
-pub fn enqueue_locate_page(
-    conn_id: &str,
-    project_root: Option<&str>,
-    key: &str,
-    path: NavPath,
-    object: &str,
-    limit: usize,
-    visible_databases: Option<std::collections::BTreeSet<String>>,
-    show_system_objects: bool,
-) {
-    shared().pending_loads.fetch_add(1, Ordering::SeqCst);
-    submit(
-        Job::LoadChildren {
-            conn_id: conn_id.to_string(),
-            project_root: project_root.map(|s| s.to_string()),
-            key: key.to_string(),
-            path,
-            fresh: false,
-            offset: 0,
-            limit,
-            object: Some(object.to_string()),
-            visible_databases,
-            show_system_objects,
-        },
-        JobPriority::Background,
     );
 }
 
