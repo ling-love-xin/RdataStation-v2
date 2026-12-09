@@ -1,0 +1,307 @@
+# 分析引擎以项目为根 + 资产 Parquet 化 + 凭证/扩展分层
+
+> 状态：草案（2026-12-09）。本文是四条决定的合并方案，不包含已落地代码。
+> 前置阅读：`analysis-instance-sessions.md`（单实例 + 每编辑器一条会话）、
+> `../analytics_resource/duckdb-ownership-m6-slimming.md`（所有权收口与全局写守卫）。
+
+## 1. 结论先行
+
+| 主题 | 现状 | 目标 |
+| --- | --- | --- |
+| 引擎根 | `open_in_memory()` + `ATTACH analytics` + `ATTACH rds_global`（两者 RW） | `<项目>/.RSmeta/analytics.duckdb` 为根，另 `ATTACH ':memory:' AS memory` |
+| 全局资产库 | `<RDS_HOME>/data/system/analytics.duckdb`（`rds_global`） | **删除**；表型资产改 Parquet + CAS |
+| 全局写守卫 | `sql/guard.rs` 拒写 `rds_global`、拒 `USE rds_global` | 整层删除 |
+| 引擎 Secret | 全系统一个目录 `data/system/secrets` | 项目级 `<项目>/.RSmeta/secrets/engine` |
+| 用户连接 Secret | 项目内所有连接共用一个目录 | **一连接一目录** `secrets/connections/<conn_id>` |
+| 引擎扩展 | 系统目录 + `autoload=true` | 系统目录（字节）+ 项目 `engine_extensions.policy`（能力） |
+| 用户连接扩展 | 项目目录 + `autoload=true` | 项目目录（字节）+ 项目 `connection_extensions.policy`（能力 + 指纹 + 可选自动加载） |
+| 无项目状态 | 合法（`ensure(None, …)`） | **不再存在**：实例只在项目打开时创建 |
+
+四条决定之间是解耦的：Parquet 只解决资产存储，项目为根只解决实例生命周期，Secret 与扩展各自独立。落地顺序见 §9。
+
+## 2. 引擎根：项目文件 + 内存挂载
+
+### 2.1 形态
+
+```text
+<项目>/.RSmeta/analytics.duckdb        ← 根（main），catalog 名预期 = analytics
+  ├── memory                            ← ATTACH ':memory:' AS memory（临时结果）
+  │     └── rds_tmp                     ← 跨会话临时 schema（不落盘）
+  └── <源别名>                          ← 联邦 / 加速挂载（只读）
+```
+
+- 根库即项目分析库，`query_results` / `analytics` / insight 存储都在这里。
+- `ATTACH ':memory:' AS memory` 保留 `memory.rds_tmp` 的全部引用（仓内约 76 处），临时结果仍然不落盘。
+- `home_directory` 仍钉在 `<RDS_HOME>`；`temp_directory` 仍钉在 `<RDS_HOME>/tmp`。
+
+### 2.2 需要实测的一条
+
+DuckDB 的根 catalog 名 = 文件名去扩展名，因此预期是 `analytics`，现有 `analytics.xxx` 限定名与 `USE analytics` 可原样保留。
+**这条必须在动根之前验一次**（`SELECT current_database()`、`duckdb_databases()`）。
+若不叫 `analytics`，只能改文件名——同一文件不允许二次 `ATTACH`，没有别名退路。
+
+### 2.3 生命周期
+
+- 打开项目 → `Connection::open(<项目>/analytics.duckdb)` → 配置 → 跑 `project_analysis` 迁移 → 建 `memory.rds_tmp` → 挂源。
+- 关闭项目 → 关全部会话 → 释放根连接（WAL 落盘）。
+- 切项目 = 关闭 + 打开，**不再有** `DETACH/ATTACH analytics` 这条路径。
+- 同项目第二个实例：撞文件锁，明确报“该项目已在另一个窗口打开”（与今天 `ATTACH ... (READ_WRITE)` 的行为一致，不是新增限制）。
+- 崩溃恢复：DuckDB WAL 自动回放；不再有“根是内存、会话全丢但不影响磁盘”的形态。
+
+### 2.4 连带删除
+
+| 位置 | 动作 |
+| --- | --- |
+| `shared/src/duckdb_root.rs` | `ensure/ensure_write/isolated` 的 `global` 参数删除；`GLOBAL_ALIAS` 删除；`ensure_bases` 只保项目 + `memory` |
+| `engine/src/duckdb/instance.rs` | `instance()` 语义从“进程单例”改为“当前项目实例”；`drop_instance` 常驻路径 |
+| `store/src/persistence/global_db.rs` | 删 `duckdb_conn` 句柄与 `init_duckdb_tables` |
+| `sql/src/guard.rs` | 删全局写守卫（`writes_global` / `touches_global_catalog` 及相关测试） |
+| `engine/src/services/session_init.rs` | 删 `rds_global` 拒绝规则 |
+| `store/src/persistence/analysis_sources.rs` | `PROJECT_ROOT` / `current_project_root` 的全局分支删除 |
+
+## 3. 资产：表型改 Parquet
+
+### 3.1 落点
+
+```text
+<RDS_HOME>/data/system/
+├── global.db                                   ← 资产元数据（不变）
+└── cas/                                        ← 内容寻址（沿用）
+    ├── objects/<hh>/<sha256>                   ← 文件型资产 blob（现状）
+    └── tables/<hh>/<sha256>.parquet            ← 表型资产 blob（新增）
+```
+
+表型资产**不再有** `rds_global.res_*` 表；一个版本 = 一个不可变 parquet + 一条 manifest。
+
+### 3.2 manifest 扩展
+
+在现有文件 manifest 基础上增加表相关字段：
+
+| 字段 | 含义 |
+| --- | --- |
+| `kind = "table"` | 区分文件 / 表 |
+| `schema` | 列名 + DuckDB 类型（按顺序） |
+| `rows` | 行数 |
+| `blob_sha256` / `bytes` | 与文件型一致 |
+| `source_hash` | 上游内容指纹（升级自哪个项目表 + 该表的 `content_hash`） |
+| `duckdb_version` | 写入时版本（读取兼容性排查用） |
+
+### 3.3 动作映射
+
+| 现有 | 新形态 |
+| --- | --- |
+| `CREATE TABLE rds_global.res_x_<ts> AS SELECT * FROM analytics.y` | `COPY (SELECT * FROM analytics.y) TO '<cas>/tables/staging/<tmp>.parquet' (FORMAT parquet, COMPRESSION zstd)` → 校验 → rename → 登记 |
+| `SELECT * FROM rds_global.res_x` | `SELECT * FROM read_parquet('<abs>')`；需要常用名时在项目库建视图 `analytics.v_<asset>` |
+| `table_ref` 指向全局表名 | 指向 manifest（与文件型相同结构） |
+| `restore_global_table_version` | 新 head 指向旧 manifest，不复制字节 |
+| `prune_version_tables` | 删 blob，交给 CAS mark-sweep（24h grace） |
+| `rds_archive.arc_*` 存档 | 同样落 parquet，schema 归 `arc` |
+
+### 3.4 类型边界
+
+升级前探测列类型：`ENUM` / `UNION` / `HUGEINT` / `BIT` 等 Parquet 往返有风险的，**拒绝升级并说明列名与类型**，不静默降精度。
+`STRUCT/LIST/MAP/DECIMAL/TIMESTAMP` 按 Parquet 标准往返，需一次真机回归。
+
+### 3.5 存量迁移
+
+- 扫描 `rds_global` 中所有 `res_*` / `arc_*` 表 → 逐张导出 parquet → 写 manifest → 回填登记行的 `analytics_table` 为 `cas:<sha256>`。
+- 本机实测该库 798 KB、无 `res_*` / `rds_archive`（二进制扫描零命中），迁移成本为零；他人环境需一次性脚本。
+- 迁移完成后 `analytics.duckdb`（全局）可删。
+
+### 3.6 跨机器与预取缓存
+
+**先解决一个设计前提：不在 SQL / 视图里持久化绝对路径。**
+
+- manifest 只存 `blob_sha256` 与相对键；登记行存逻辑引用 `cas:<sha256>`。
+- 物化发生在**打开时**：把 `cas:<sha>` 解析成本机 `<RDS_HOME>/data/system/cas/tables/<hh>/<sha>.parquet`，据此生成或刷新视图（`analytics.v_<asset>`）。
+- 项目被移动 / 换机器：视图在下次打开时按本机 CAS 根重建，不会留下失效的绝对路径。
+
+**缺 blob 时**：明确报“资产不在本机”（附资产名与 sha 前 12 位），不把 DuckDB 的 `No files found` 抛给用户。
+
+**预取**：
+
+1. 打开项目时扫描该项目 pin 的 manifest（`table_ref`、分发引用的 `origin`），对照本机 CAS；
+2. 缺的进“待取”队列，后台按来源拉取到 `cas/tables/`；
+3. 拉取完成前该资产状态为“取回中”，不被标记为可用（不做半可用）；
+4. 拉取失败保留在待取清单，管理面可重试。
+
+**与 GC 的关系**：blob 去留由“是否有存活引用”（`global.db` / `project.db` 的 manifest 引用）决定，与文件型资产同一套 mark-sweep。预取在写 blob 的同时写引用；没有引用的预取对象才会被回收。缓存目录就是资产 CAS，不另设一层缓存树（内容寻址天然去重）。
+
+**来源**：见 §11。可能是项目包内相对路径、共享盘或对象存储；解析顺序放配置里，不写死在代码中。
+
+## 4. Secret 分层
+
+### 4.1 目录
+
+```text
+<项目>/.RSmeta/secrets/
+├── engine/                      ← 分析引擎实例（一个项目一份）
+└── connections/<conn_id>/       ← 用户连接（一个连接一份）
+```
+
+分两棵子树的原因：DuckDB 启动时会把 `secret_directory` 下**直接**存放的 `.duckdb_secret` 自动载入。混在一层，引擎会看到用户连接的全部凭据，隔离失效。
+
+### 4.2 引擎
+
+- 实例打开时 `SET secret_directory = <项目>/.RSmeta/secrets/engine`。此时 SecretManager 未被使用，设置必成功；实例关闭即释放，“用过不能再改”不再是问题。
+- 联邦凭据：**PERSISTENT** 落该目录。G_（全局登记）连接被多个项目当源时，凭据会在每个项目各存一份。
+  - 接受这个复制：文件约 400 B，磁盘成本可忽略。
+  - 轮换代价：改一次 G_ 密码不会自动同步到各项目；认证失败时给明确提示——“该连接的凭据可能已在别处轮换，请在连接属性里更新后重试”，并附项目路径。
+- 同时**保留**会话级 Secret 作为可选路径（`CREATE OR REPLACE SECRET` 不带 PERSISTENT）：Oracle 已是此路径（`federation/session.rs`）；不想落盘的 L1 源也可走它。
+  - 前置：挂载时需拿到明文连接串。`FederatedSource::new` 注释写“`url` 是运行时连接串（含凭据）”，但 `duckdb_config.rs` 又记着“连接串里的口令是脱敏的，靠 Secret 目录补”。**这两处必须核对 `federated_records()` 的取数路径后再决定 L1 默认走哪条。**
+
+### 4.3 用户连接
+
+- `secret_directory = <项目>/.RSmeta/secrets/connections/<conn_id>`；建连时 `create_dir_all`，删连接时删整个目录。
+- 因为目录已按连接分，文件名不必再带前缀，直接用 secret 名。
+- 全局作用域连接（若仍允许在项目中打开）同样落当前项目的 `connections/<conn_id>`——“无项目状态”取消后，不存在没有项目归属的连接。
+
+### 4.4 存量迁移
+
+- `{system}/secrets/*.duckdb_secret` 中，`p_…` 前缀的按连接所属项目分发到 `secrets/engine/`；
+- `g_…` 前缀的不迁移，标记为“待重建”，首次使用时按连接重新注册（避免猜它属于哪个项目）；
+- 迁移脚本幂等，失败不阻塞启动，只在管理面留一条待处理项。
+
+## 5. 扩展：两个 policy 文件
+
+### 5.1 文件
+
+```text
+<项目>/.RSmeta/duckdb/
+├── engine_extensions.policy        ← 引擎扩展的能力白名单（字节在系统目录）
+├── connection_extensions.policy    ← 用户连接扩展的白名单 + 指纹 + 是否自动加载（字节在项目目录）
+└── extensions/v<ver>/<platform>/   ← 用户连接扩展的字节（现状位置，保留）
+```
+
+两个文件分开：用户可单独控制两侧，`connection` 侧允许 `auto_load = true` 而不影响引擎。
+
+### 5.2 格式
+
+`engine_extensions.policy`：
+
+```toml
+allow = ["mysql", "postgres", "sqlite"]
+pin = "v2.0.1"          # 可选：锁版本；空 = 跟随内核
+```
+
+- 引擎侧恒为显式加载：`autoload_known_extensions = false`，打开项目时按 `allow` 逐个 `LOAD`。
+- 引擎会话里 `LOAD` / `INSTALL` 语句一律拒绝（SQL 守卫），否则用户一条语句就能绕过 policy。
+
+`connection_extensions.policy`：
+
+```toml
+auto_load = false        # 用户可单独打开
+allow = ["httpfs"]
+require_sha256 = true
+
+[files]
+httpfs = "9f2c…"          # 安装时写入
+```
+
+- `auto_load = true` 时：**不用 DuckDB 的 `autoload`**，而是在连接建立时按 `allow` 逐个校验指纹再 `LOAD`。用户感知是“自动”，机制是“显式且可校验”——指纹校验不会被绕过。
+- `auto_load = false` 时：用户 SQL 用到未加载扩展 → 明确报“本项目未安装/未启用 x”，附“安装到本项目”入口。
+- `require_sha256 = true`（默认）：磁盘文件与登记指纹不符 → 拒绝加载并提示；未登记的 `.duckdb_extension` → 跳过并提示“检测到未登记文件，是否登记”。
+- 用户显式在连接属性里写的 `extension_directory` / `secret_directory` 仍然优先（属性赢），但**必须过同一条指纹规则**。
+
+### 5.3 信任边界
+
+`LOAD` 等于执行原生代码。引擎扩展由我们分发、位于 `<RDS_HOME>`，按“可信代码”处理；项目目录里的 `.duckdb_extension` 随项目走、可能来自他人，按**不可信输入**处理，故有指纹校验与“未登记不加载”。
+
+### 5.4 配置项的形状也要改
+
+现状 `store/src/duckdb_config.rs::configure_connection(conn)` 隐式假设“系统级默认”，用户连接再靠属性反向覆盖。项目为根之后这个假设不成立，改成显式作用域：
+
+```rust
+pub enum DuckDbScope<'a> {
+    Engine { project: &'a Path },
+    UserConnection { project: &'a Path, conn_id: &'a str },
+}
+pub fn configure(conn: &Connection, scope: DuckDbScope<'_>) -> Result<(), CoreError>;
+```
+
+| 项 | Engine | UserConnection |
+| --- | --- | --- |
+| `home_directory` | `<RDS_HOME>` | `<RDS_HOME>` |
+| `extension_directory` | `<RDS_HOME>/third_party/duckdb` | `<项目>/.RSmeta/duckdb/extensions` |
+| `secret_directory` | `<项目>/.RSmeta/secrets/engine` | `<项目>/.RSmeta/secrets/connections/<conn_id>` |
+| `autoload_known_extensions` | `false` | 由 policy 决定 |
+| `autoinstall_known_extensions` | `false` | `false` |
+| `memory_limit` / `temp_directory` | 同现状 | 同现状 |
+
+属性覆盖仍保留在 `driver/src/native/duckdb.rs`（用户值最后应用），但 `configure` 已是正确的作用域默认值，不再是“先给错的再改回来”。
+
+## 6. 数据流总览
+
+```text
+打开项目
+└── DuckDbEngine（根 = <项目>/.RSmeta/analytics.duckdb）
+    ├── configure(Engine{project})
+    │     ├── extension_directory = <RDS_HOME>/third_party/duckdb
+    │     ├── secret_directory    = <项目>/.RSmeta/secrets/engine
+    │     └── autoload = false
+    ├── 跑 project_analysis 迁移
+    ├── ATTACH ':memory:' AS memory → CREATE SCHEMA rds_tmp
+    ├── 按 engine_extensions.policy 逐个 LOAD（失败 → 该项目能力缺失，明确报）
+    └── 每个文档一个 AnalysisSession
+          └── 联邦源 ATTACH（Secret 走 secrets/engine 或会话级）
+
+用户连接自己的 DuckDB 文件
+└── Connection::open(<file>)   ← 独立实例
+    ├── configure(UserConnection{project, conn_id})
+    ├── 按 connection_extensions.policy 校验 + LOAD
+    └── 用户属性最后覆盖
+```
+
+## 7. 风险
+
+| 风险 | 说明 | 缓解 |
+| --- | --- | --- |
+| catalog 名不是 `analytics` | 限定名全仓要改 | 动根前实测一次 |
+| `memory.rds_tmp` 的 `search_path` | `USE <源>` 会重置 search_path | 已有“切回后重新钉 `memory.rds_tmp`”的逻辑（`accel.rs`），换根后要重验 |
+| 切项目成本 | 关实例 = 全部会话失效 | 确认切项目流程本来就重建工作区；否则先补“等待、提示” |
+| 测试隔离 | engine 441 个单测目前用内存根 `isolated()`，换文件根后每例一个临时库 | 保留 `isolated()` 用内存根（测试专用），生产路径才用文件根 |
+| Parquet 类型边界 | ENUM/UNION/HUGEINT/BIT | 升级前探测，拒绝而非降精度 |
+| 指纹校验误伤存量 | 已有项目没有 policy | 首次打开时按磁盘现状生成 policy（`require_sha256=false` 起步，用户可改 true） |
+| G_ 凭据轮换不同步 | 每项目一份 | 认证失败文案点明“可能已轮换 + 项目路径” |
+| 项目体积 | 扩展目录 + 几十 MB | 确认 `.RSmeta/duckdb/extensions` 在 `.gitignore`；项目导出清单排除它 |
+
+## 8. 验收口径
+
+1. `cargo test -p rds-engine --lib`、`-p rds-sql --lib`、`-p rds-analytics-resource --lib -- --test-threads=1` 全绿。
+2. `--test global_write_guard` 随守卫一起删除；不得留下引用。
+3. 真机：打开项目 A → 根 `current_database() = analytics`；`memory.rds_tmp` 可见；联邦 MySQL + SQLite 同会话 join 通过。
+4. 打开项目 B 的第二个实例 → 明确报“已在本窗口打开”，不是 DuckDB 原文。
+5. 表型资产升级 → CAS 出现 parquet；`read_parquet` 行数与原表一致；版本恢复不复制字节。
+6. Secret：项目 A 的 `secrets/engine` 里没有项目 B 的凭据文件；用户连接 A 看不到连接 B 的目录。
+7. 扩展：删掉 policy 里的一项 → 该项目立即失去该能力；往项目目录塞一个未登记 `.duckdb_extension` → 不加载且提示。
+
+## 9. 落地顺序（一刀一 commit）
+
+| 刀 | 内容 | 可独立回退 |
+| --- | --- | --- |
+| 0 | `DuckDbScope` + 两个 policy 文件的读写与默认值（行为不变） | 是 |
+| 1 | Parquet 表资产写入路径（新资产走新路，旧路径保留） | 是 |
+| 2 | 存量 `res_*` 导出 + 全局库停写 | 是 |
+| 3 | 摘 `rds_global` + 删全局守卫 / `global_db` duckdb 句柄 | 是 |
+| 4 | 引擎根换项目库 + `ATTACH ':memory:' AS memory` | 是（回退到 memory 根） |
+| 5 | Secret 分层（引擎项目级 + 用户连接按连接）+ 存量迁移 | 是 |
+| 6 | 扩展双 policy 生效 + `autoload` 改造 + `LOAD/INSTALL` 守卫 | 是 |
+| 7 | 文档回写（README / 架构文档 / 用户手册） | — |
+
+0–3 不依赖 4，可先做；4 是引擎内部改动，5/6 又依赖 4 的实例生命周期。
+
+## 10. 已定事项（2026-12-09）
+
+1. **policy 随项目走，扩展字节不走。**
+   `engine_extensions.policy` 与 `connection_extensions.policy` 都进项目、随项目导出/共享；`extensions/` 目录排除在导出与打包之外。
+   打开项目时 policy 存在但字节缺失：按 policy 尝试加载，失败只降级该能力并给出“扩展未随项目携带，请安装到本项目”，不阻塞打开。
+
+2. **`pin` 与系统实际版本不一致：用系统版本 + 警告。**
+   不拒绝启动。日志 warn + 管理面状态行一条（“项目 pin v2.0.1，系统实际 v2.0.2，已按系统版本加载”）。
+   理由：扩展是能力而不是数据契约，版本差异最多表现为行为变化，不该把项目挡在门外。
+
+3. **跨机器预取缓存：做。** 形态见 §3.6。
+
+## 11. 未决
+
+1. 预取缓存的**来源**还没有定义：跨机器意味着 blob 必须来自某处（共享盘 / 对象存储 / 用户同步目录）。在来源确定前，缺 blob 只能报“资产不在本机”，不能猜路径。
