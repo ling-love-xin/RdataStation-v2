@@ -152,6 +152,9 @@ fn each_status_segment_opens_its_popup(cx: &mut TestAppContext) {
         ("editor-file-info", StatusPopup::FileInfo),
         ("editor-goto", StatusPopup::Goto),
         ("editor-invisibles", StatusPopup::Invisibles),
+        // 缩进是输入型：打开时要在**本轮 update 内**建表单实体。实体自己再读视图即重入
+        // （GPUI `Entity::read` 在实体正被更新时 panic），用户看到的是「点缩进就卡死」。
+        ("editor-indent", StatusPopup::Indent),
     ] {
         let bounds = cx
             .debug_bounds(id)

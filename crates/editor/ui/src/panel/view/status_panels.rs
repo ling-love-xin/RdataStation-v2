@@ -142,8 +142,12 @@ impl EditorView {
 
     fn rebuild_indent_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let target = cx.entity();
+        // 当前宽度在打开这一刻抓成快照：表单是**本轮 update 里**建的，它自己再读 target 就是重入读
+        // （GPUI `Entity::read` 在实体正被更新时直接 panic，用户看到的是「点一下缩进就卡死」）。
+        // 与 `rebuild_align_form` 同一条理由。
+        let current = self.indent(cx);
         self.forms.indent = Some(crate::chrome::indent_panel::IndentForm::build(
-            target, window, cx,
+            target, current, window, cx,
         ));
     }
 

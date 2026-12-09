@@ -67,17 +67,22 @@ pub(crate) struct IndentForm {
 
 impl IndentForm {
     /// 建表单：输入框预填当前宽度，并把焦点交给它
+    ///
+    /// `current` 由调用方在**打开那一刻**取好传进来：本函数跑在 `Context<EditorView>` 里、
+    /// 同一实体正被 `&mut` 持有，自己 `target.read(cx)` 是重入读（GPUI 直接 panic）。
+    /// 「对齐」面板踩过同一个坑（`panel/view/status_panels.rs::rebuild_align_form` 的注记）。
     pub(crate) fn build(
         target: Entity<EditorView>,
+        current: IndentRules,
         window: &mut Window,
         cx: &mut Context<EditorView>,
     ) -> Entity<Self> {
-        let current = target.read(cx).indent(cx).tab_size();
+        let tab_size = current.tab_size().to_string();
         let width = cx.new(|cx| {
             let mut state = InputState::new(window, cx)
                 .placeholder(format!("缩进宽度（{INDENT_MIN}–{INDENT_MAX}）"))
                 .submit_on_enter(true);
-            state.set_value(current.to_string(), window, cx);
+            state.set_value(tab_size, window, cx);
             state
         });
         let focus = width.read(cx).focus_handle(cx).clone();
