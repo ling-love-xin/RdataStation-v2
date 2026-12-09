@@ -146,7 +146,10 @@ impl FederatedSession {
                 reason,
             )));
         }
-        let err = self.session.run(sql).map_err(|error| self.scrub_error(error))?;
+        let err = self
+            .session
+            .run(sql)
+            .map_err(|error| self.scrub_error(error, sql))?;
         Ok(err)
     }
 
@@ -163,17 +166,22 @@ impl FederatedSession {
         write_refusal(&mounted, self.session.primary_alias().as_deref(), sql)
     }
 
-    /// 把错误文本里可能出现的源凭据抹掉（每个源一条规则；命中即换，没命中就原样）
-    fn scrub_error(&self, error: CoreError) -> CoreError {
+    /// 把错误文本里可能出现的源凭据抹掉（每个源一条规则；命中即换，没命中就原样），
+    /// 再把「只读挂载拒写」的内部话翻成用户能看懂的一句。
+    fn scrub_error(&self, error: CoreError, sql: &str) -> CoreError {
         let text = error.to_string();
         let mut scrubbed = text.clone();
         for entry in self.session.mounted_sources().iter() {
             scrubbed = scrub_credentials(&entry.source.connection_string, &scrubbed);
         }
-        if scrubbed == text {
+        let message = match read_only_write_hint(sql, &scrubbed) {
+            Some(hint) => hint,
+            None => scrubbed,
+        };
+        if message == text {
             return error;
         }
-        CoreError::common(shared::error::CommonError::General(scrubbed))
+        CoreError::common(shared::error::CommonError::General(message))
     }
 
     /// 重新挂载某个源：源库里**新建的表**要这样才看得见（数据本来就是实时的）
@@ -617,6 +625,26 @@ fn scrub_error(connection_string: &str, text: String) -> String {
     scrub_credentials(connection_string, &text)
 }
 
+/// DuckDB 对「只读挂载上的写」回的就是这句内部话（不含 `read_only` 字样）
+const DUCKDB_PREPARE_NO_ROWS: &str =
+    "statements that do not produce result sets cannot be run";
+
+/// 只读挂载拒写 → 一句用户能看懂的话（原文保留，便于排查）
+///
+/// 真机对照（2026-12-09）：同一个跨 catalog DDL 在**可写**挂载上全部成功
+/// （`ATTACH 'w.duckdb' AS w` → `CREATE TABLE w.main.t (a INTEGER)`、`INSERT`、`DROP` 均 OK），
+/// 只在 `READ_ONLY` 的联邦源上回这句 PREPARE 错——所以它确实等于「源库只读」，
+/// 既不是语法问题，也不该原样抛给用户。
+fn read_only_write_hint(sql: &str, text: &str) -> Option<String> {
+    if crate::driver::utils::returns_rows(sql) || !text.contains(DUCKDB_PREPARE_NO_ROWS) {
+        return None;
+    }
+    Some(format!(
+        "这条语句要写源库，被拒绝了：联邦源以 READ_ONLY 挂载，只能读\
+         （要改数据请直接连源库执行）。DuckDB 原文：{text}"
+    ))
+}
+
 /// 挂载时的表数量（纯展示；数不出来记 0，不因此把源判成失败）
 fn count_tables(conn: &Connection, alias: &str) -> Result<usize, String> {
     conn.query_row(
@@ -884,7 +912,7 @@ mod tests {
     // 安全模式：**不通配导入**
     use super::{
         BaseMount, FederatedSession, GLOBAL_BASE_ALIAS, PROJECT_BASE_ALIAS, attach_failure_hint,
-        file_view_sql, set_bases, write_refusal,
+        file_view_sql, read_only_write_hint, set_bases, write_refusal,
     };
     use crate::duckdb::federation::registry::{FederatedSource, MountState, MountedSource};
     use std::sync::Arc;
@@ -1287,6 +1315,27 @@ mod tests {
         // 认不出的原因只加源名，不硬套提示（猜原因比不解释更坏）
         let plain = attach_failure_hint("pg1", "IO Error: Connection refused", "postgres://u:p@h:5432/w");
         assert_eq!(plain, "源 pg1：IO Error: Connection refused", "{plain}");
+    }
+
+    /// 写源库被拒：DuckDB 只回一句 PREPARE 内部话，要翻成「源库只读」，原文留着排查
+    #[test]
+    fn read_only_write_gets_a_readable_hint() {
+        let raw = "[DB_QUERY] Query failed: Binder Error: PREPARE error: statements that do not \
+                   produce result sets cannot be run";
+        let hint = read_only_write_hint("CREATE TABLE src.main.t (a INTEGER)", raw)
+            .expect("只读源上的写该被翻译");
+        assert!(hint.contains("READ_ONLY"), "{hint}");
+        assert!(hint.contains("只能读"), "{hint}");
+        assert!(hint.contains("statements that do not produce result sets"), "原文要留着：{hint}");
+
+        // 读语句不背这个锅
+        assert!(read_only_write_hint("SELECT * FROM src.main.t", raw).is_none());
+        // 别的错误一个字都不改（猜原因比不解释更坏）
+        assert!(read_only_write_hint(
+            "CREATE TABLE src.main.t (a INTEGER)",
+            "Parser Error: syntax error at or near \"FROM\""
+        )
+        .is_none());
     }
 
     /// 造一个“已挂上”的条目（只给判定用，不连任何库）
