@@ -35,15 +35,20 @@ pub fn load_navigator_tree(duckdb_path: &Path) -> Result<Vec<NavTable>, String> 
 
     let runtime = tokio::runtime::Runtime::new().map_err(|e| format!("无法启动异步运行时: {e}"))?;
     runtime.block_on(async {
+        // catalog 传空串：驱动的 catalog 谓词是
+        // `table_catalog = COALESCE(NULLIF(?, ''), current_database())`，
+        // 空串落回 `current_database()`。文件库的 catalog 名是**文件主干**
+        // （`analytics.duckdb` → `analytics`），写死 `main` 会把条件钉在一个
+        // 不存在的 catalog 上 → 表清单恒为空（0.2.19 一文件一库改造后实测）。
         let tables = db
-            .list_tables("main", Some("main"))
+            .list_tables("", Some("main"))
             .await
             .map_err(|e| format!("读取表清单失败: {e}"))?;
 
         let mut out = Vec::new();
         for t in tables {
             let cols = db
-                .list_columns("main", Some("main"), &t.name)
+                .list_columns("", Some("main"), &t.name)
                 .await
                 .map_err(|e| format!("读取表「{}」列失败: {e}", t.name))?;
             out.push(NavTable {
