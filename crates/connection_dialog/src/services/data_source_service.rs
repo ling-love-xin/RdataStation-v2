@@ -1577,7 +1577,14 @@ fn cleanup_connection_org(
 /// 规则不能在这边另写一套：导航侧用 `missing_password_reason` 拦截，对话框这边若
 /// 用不同判定，就会出现「导航拦下了、测试连接却放过去并报驱动错误」的分叉。
 fn missing_password_hint(input: &DataSourceSaveInput) -> Option<String> {
-    let has_password = input.password.as_deref().is_some_and(|p| !p.is_empty());
+    // URL 内联凭据算「已填」：落库路径（`GlobalDatabaseManager::save_global_connection`）
+    // 在 `input.password` 为空时会回退取 URL userinfo 里的口令（`input.password.or(url_password)`）。
+    // 两边口径必须一致，否则「URL 里写了口令」的连接能存进库、也连得上，却在这一步
+    // 被判成缺密码——用户看到要补密码，补完才发现原来那条 URL 本来就能连。
+    let has_password = input.password.as_deref().is_some_and(|p| !p.is_empty())
+        || connection::url::extract_credentials_from_url(&input.url)
+            .1
+            .is_some_and(|p| !p.is_empty());
     if connection::credential::credentials_complete(
         &input.db_type,
         has_password,
@@ -2144,6 +2151,29 @@ mod tests {
             build_effective_url(&input),
             "mysql://root:pwd@10.0.0.1:3306/db"
         );
+    }
+
+    #[test]
+    fn test_missing_password_hint_accepts_url_credentials() {
+        // URL 内联口令 = 已填（与落库回退同口径）：不该再提示「还没有填写密码」。
+        let inline = DataSourceSaveInput::new("a", "mysql", "mysql://u:p@h:3306/db");
+        assert_eq!(missing_password_hint(&inline), None);
+
+        // 只有用户名、没有口令 → 仍然拦（这是真的缺口令）。
+        let user_only = DataSourceSaveInput::new("a", "mysql", "mysql://u@h:3306/db");
+        assert!(
+            missing_password_hint(&user_only).is_some(),
+            "只有用户名不算填了口令"
+        );
+
+        // 显式口令字段：仍然放行。
+        let mut field = DataSourceSaveInput::new("a", "mysql", "mysql://h:3306/db");
+        field.password = Some("pwd".into());
+        assert_eq!(missing_password_hint(&field), None);
+
+        // 文件型本来就没有凭据语义。
+        let file = DataSourceSaveInput::new("a", "sqlite", "sqlite:///C:/data/a.db");
+        assert_eq!(missing_password_hint(&file), None);
     }
 
     #[test]
