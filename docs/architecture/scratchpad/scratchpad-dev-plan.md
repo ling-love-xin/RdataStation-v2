@@ -6,9 +6,12 @@
 > 本方案核心变更：草稿箱根 = **模块目录 `{project}/scratchpad/`**（可见），内部元数据 `.RSmeta/scratchpad/`，回收站为**项目级** `.RSmeta/trash/`（草稿 + 资源共用）
 > 复用 `connection-dev-plan.md` 的推进方式：Phase 划分 → 文件落点 → 验收 → 测试场景 → 风险
 
-> **路径注（2026-12-10 刀55）**：单测文件 `crates/scratchpad/src/scratchpad_view/tests.rs` 已拆成 `tests/` 目录 8 个文件
-> （`support` / `pure` / `panel` / `search` / `toolbar` / `tree` / `ops` / `mod`）。本文早期段落里出现的
-> `tests.rs::xxx` 指针是拆分前的历史写法，对应关系见「2026-12-10（刀55）」节的映射表。
+> **路径注（2026-12-10 刀55，刀57 补）**：单测文件 `crates/scratchpad/src/scratchpad_view/tests.rs` 已拆成 `tests/` 目录
+> 8 个文件（`support` / `pure` / `panel` / `search` / `toolbar` / `tree` / `ops` / `mod`），刀57 又加了 `boundary.rs`
+> （渲染边界守卫，共 9 个）。本文早期段落里出现的 `tests.rs::xxx` 指针是拆分前的历史写法，对应关系见「2026-12-10（刀55）」节的映射表。
+>
+> **渲染边界注（刀57）**：本文早期段落提到的「`render_*` 都在 `impl ScratchpadView` 上」已过时 ——
+> 现在渲染在 `impl<'a> ScratchpadChrome<'a>`（只持 `&ScratchpadView`），视图侧只留 `render_scratchpad` 入口壳。
 
 ### 2026-12-10（刀45–刀47）— 替换改两阶段 + 跨目录复制保留原名 + 文档对账
 
@@ -101,10 +104,10 @@ W7 原先是「剪贴板锁在模块内、跨模块无通道」，两条候选�
 `only_old = 0`、`only_new = 0`；`cargo test -p rds-scratchpad` **75 passed**、
 `cargo clippy -p rds-scratchpad --all-targets` 计数 0、`cargo check -p rds-workbench -p rds-app` exit 0。
 
-**没做的事**：§7 建议 4 提的 `ScratchpadChrome` 纯渲染类型（把 `&mut self` 的渲染方法变成
-`&ScratchpadState + 回调束`，用编译期保证 render 纯读）——那是签名级改造，会影响全部渲染函数与
-所有 `cx.listener` 闭包，代价明显高于切文件，等一次明确拍板；`store.rs` / `actions.rs` / `tests.rs` 的拆分已由刀53 / 刀54 / 刀55
-按「纯搬家」做完（W5 四项全部收口），签名未变，因此与建议 4 不冲突。
+**没做的事**：§7 建议 4 提的 `ScratchpadChrome` 纯渲染类型 —— **后续已由刀57 落地**（见本文件
+「2026-12-10（刀57）」节：改为 `Deref` 到视图，方法体零改写，不再需要重写全部 `cx.listener`，
+代价从「签名级」降到「块级」）；`store.rs` / `actions.rs` / `tests.rs` 的拆分已由刀53 / 刀54 / 刀55
+按「纯搬家」做完（W5 四项全部收口）。
 
 ### 2026-12-10（刀53）— `store.rs` 拆成 `store/` 目录（W5 第二步）
 
@@ -201,7 +204,61 @@ W7 原先是「剪贴板锁在模块内、跨模块无通道」，两条候选�
 规模：38 文件 15536 行 → **45 文件 15608 行**（模块头与文件级文档 +72 行）。
 
 **W5 收口结论**：四刀（`chrome.rs` / `store.rs` / `actions.rs` / `tests.rs`）全部拆完，`src` 无 1000 行以上文件，
-最大为 `jobs.rs` 1369。**没做的事**：建议 4 的类型化抽离（`ScratchpadChrome` 纯渲染）仍待拍板 —— 四刀都只切文件，方法签名未变。
+最大为 `jobs.rs` 1369。
+
+### 2026-12-10（刀56）— 弹窗渲染收成 `&self`（建议 4 的铺垫）
+
+`chrome_dialogs.rs` 四个 `render_*_dialog`（替换 / 导入 / 冲突 / 重命名）原本标 `&mut self`，
+实测函数体内**零 `self.method(` 调用、零字段直写**（状态变更全走 `entity.update(...)` 回事件路径），
+故直接收成 `&self`：零行为变化、零逻辑改写。同时删掉刀52–刀55 拆分遗留的三个空 `impl ScratchpadView {}`
+（`chrome_header.rs` / `chrome_search.rs` / `chrome_refs_trash.rs` 文件末尾）。
+
+验证：`cargo check -p rds-scratchpad` exit 0（0 告警）、`cargo test` 75 passed、`cargo clippy --all-targets` 0/0。
+提交 `0d4d4e43`（4 files changed, +6 −16）。
+
+### 2026-12-10（刀57）— 只读渲染边界 `ScratchpadChrome`（建议 4 落地）
+
+**问题**：`render_*` 与动作方法共用一个 `impl ScratchpadView`，「render 只读」只能靠评审纪律；
+刀52–刀55 只切文件，签名未变，根因仍在。
+
+**做法**：按类型切，不给每个方法重写签名。
+
+| 位置 | 改动 |
+| --- | --- |
+| `chrome.rs` 顶部 | 新增 `pub(crate) struct ScratchpadChrome<'a> { view: &'a ScratchpadView }` + `new()` + `impl Deref<Target = ScratchpadView>` |
+| `chrome_header` / `chrome_search` / `chrome_tree` / `chrome_refs_trash` / `chrome_dialogs` / `rows` | 各自的渲染 `impl` 块整体换成 `impl<'a> ScratchpadChrome<'a>`，块内 `Context<Self>` → `Context<ScratchpadView>`、`Entity<Self>` → `Entity<ScratchpadView>` |
+| `chrome.rs` | `render_scratchpad` 拆两层：视图侧入口壳 `&mut self`（只做「首帧 `request_scratchpad_load`」+「`ensure_scratchpad_inputs`」两件 render 期副作用）→ `ScratchpadChrome::new(self).render_body(window, cx)`；`render_body` 为 `&self` |
+| `rows.rs` | `is_edit_row` / `edit_row_depth` / `real_index` 本来就在 `ScratchpadRowCtx` 上，不动；`set_scratchpad_template(&mut self)` 单独留一个 `impl ScratchpadView`（动作不是渲染）；其余转 Chrome |
+| `scratchpad_view.rs` | `pub(crate) use chrome::ScratchpadChrome;`（兄弟模块靠 `use super::*` 取） |
+| `tests/boundary.rs`（新） | 三条源码级守卫，见下 |
+
+**为什么字段访问不用改**：`Deref` 之后 `self.scratchpad` / `self.host` / `self.focus_handle` / `self.dirty_seen` /
+`self.content_hit_cache` 全部自动解引用，渲染函数体**一个字符不用动**；同时 `&mut self` 动作方法经 `&ScratchpadView`
+不可达 → 编译期挡住「render 里改状态」。
+
+**守卫（`tests/boundary.rs`，`include_str!` 读源码，不依赖工作目录，也不需要窗口）**：
+
+1. `chrome*.rs` / `rows.rs` 中任何 `fn render_*` 不许带 `&mut self`（唯一豁免入口壳 `render_scratchpad`）；
+2. 六个渲染文件必须真的挂着 `ScratchpadChrome`；
+3. 入口壳唯一，且必须委派 `ScratchpadChrome::new(self).render_body(window, cx)`（防止「再开一个壳」绕过边界）。
+
+**代价 / 有意不做的部分**：
+- `Deref` 拿的是整个视图，编译器挡不住渲染里 `self.scratchpad.borrow_mut()` 的运行时 panic（靠评审 + 用例守）；
+  要连这半边也变成编译错误，得改成「`&ScratchpadState + &dyn Host` 显式快照」，全部渲染方法体的字段访问与
+  `cx.listener` 的 `this` 类型都要跟着改，改动面约等于重写渲染层 —— 当前判定不做（记在 `scratchpad-backlog.md` §9.2 第 7 条）。
+- 没有引入「回调束」：事件路径已由 `cx.listener` + `Entity` 承担，再包一层只是样板。
+
+**踩到的坑（留档）**：① 私有模块里的类型要 `pub(crate)` 才能被 `pub(crate) use` 重导出（`pub(super)` 会 E0365）；
+② 工作区是 **edition 2024**，RPIT 默认捕获所有在作用域内的生命周期 → `render_body(&self) -> impl IntoElement`
+会被临时值 `ScratchpadChrome::new(self)` 的借用卡住（E0716），返回类型必须写 `impl IntoElement + use<>`；
+③ `rows.rs` 里的 `scratchpad_row_height` 是 Chrome 块内关联函数，`chrome_tree.rs` 调用点要用 `Self::`
+而不是 `ScratchpadView::`；④ 虚拟列表闭包里的 `this.scratchpad_row(...)` 要改写成
+`ScratchpadChrome::new(this).scratchpad_row(...)`。
+
+**验证**：`cargo check -p rds-scratchpad`（lib + `--all-targets`）exit 0、0 告警；`cargo test -p rds-scratchpad`
+**78 passed / 0 failed**（原 75 + 新 3 条守卫）；`cargo clippy -p rds-scratchpad --all-targets` 0/0；
+下游 `cargo check -p rds-workbench -p rds-app` exit 0。提交 `b1fbabe2`（10 files changed, +178 −36）。
+规模：45 文件 15608 行 → **46 文件 15740 行**（边界类型 + 入口壳 + 守卫用例）。
 
 ### 11-29 ~ 12-09 补记（当时未入册）
 

@@ -4,7 +4,7 @@
 > 与 [`scratchpad-architecture.md`](./scratchpad-architecture.md) §13 互指：§13 记「问题是什么、怎么修」，
 > 本文记「还差多少、修没修、值不值得换设计」。
 > **口径**：所有规模数字都是本机实测（命令见 §5），不引用旧文档的过时口径。
-> **最近一次复核：2026-12-10**（刀45 替换两阶段 / 刀46 复制命名 / 刀47 文档对账 / 刀48–50 用例补齐 / 刀51 剪贴板双向互通 / 刀52 `chrome.rs` 按职责拆分 / 刀53 `store.rs` 拆成 `store/` 目录 / 刀54 `actions.rs` 拆成 8 个 `actions*.rs` / 刀55 `tests.rs` 拆成 `tests/` 8 个文件，见 §9）。
+> **最近一次复核：2026-12-10**（刀45 替换两阶段 / 刀46 复制命名 / 刀47 文档对账 / 刀48–50 用例补齐 / 刀51 剪贴板双向互通 / 刀52 `chrome.rs` 按职责拆分 / 刀53 `store.rs` 拆成 `store/` 目录 / 刀54 `actions.rs` 拆成 8 个 `actions*.rs` / 刀55 `tests.rs` 拆成 `tests/` 8 个文件 / 刀56 弹窗渲染收 `&self` / 刀57 只读渲染边界 `ScratchpadChrome`，见 §9）。
 
 ## 1. 完成度结论
 
@@ -34,7 +34,7 @@
 | P3-1 | 待拍板 | 外部引用目录**不能在树内展开**，只作「打开位置」入口；2026-12-08 起整块引用区已可折叠（`refs_expanded` + `Collapsible`），但没有目录级展开 | `external_refs` 只渲染一行；跨根路径树的读写策略未定义 | ⏳ 部分（折叠已做；目录级展开待拍板，架构 §13.3 K6） |
 | P3-2 | 待拍板 | 多文件 Tab 与草稿箱的边界：Tab 体系属编辑器侧，脏点/冲突已接但「草稿是否该有自己的 Tab」未定 | `open_in_editor` 只保证「同路径激活」 | ❌ 待拍板（K7） |
 | P3-3 | 低 | 冲突改真模态（现为「冲突条 + 中央 Diff 面板」，内容等价、交互不是模态） | `render_scratchpad_diff_pane` | ❌ 待拍板（K8 相邻） |
-| P4-1 | 工程债 | 巨型文件：原 `store.rs` **3188** / `actions.rs` **2338** / `tests.rs` **1681**；渲染分支与状态变更混在同一个 `impl` 里 | §5 实测（2026-12-10） | **🟡 部分（刀52 + 刀53 + 刀54）**：`chrome.rs` 2743 → 6 个文件（装配 579 / 头 575 / 搜索 553 / 弹窗 517 / 引用回收站 364 / 树 226）；`store.rs` 3188 → `store/` 11 个文件（最大 `store/tests.rs` 946）；`actions.rs` 2338 → 8 个 `actions*.rs`（最大 677，余 172–309）。三刀逻辑行均零变化。**余 `scratchpad_view/tests.rs` 1681**；**建议 4 的 `ScratchpadChrome` 类型化抽离待拍板** |
+| P4-1 | 工程债 | 巨型文件：原 `store.rs` **3188** / `actions.rs` **2338** / `tests.rs` **1681**；渲染分支与状态变更混在同一个 `impl` 里 | §5 实测（2026-12-10） | **🟢 已收口（刀52–刀57）**：`chrome.rs` 2743 → 6 个文件（装配 579 / 头 571 / 搜索 549 / 弹窗 519 / 引用回收站 360 / 树 226）；`store.rs` 3188 → `store/` 11 个文件（最大 `store/tests.rs` 946）；`actions.rs` 2338 → 8 个 `actions*.rs`（最大 677）；`tests.rs` 1681 → `tests/` 9 个文件（最大 `tests/toolbar.rs` 407）。**根因也已处理**：刀56 弹窗渲染收 `&self`、刀57 引入 `ScratchpadChrome` 只读边界（`&mut self` 在 render 期不可达），并加 `tests/boundary.rs` 守卫 |
 | P4-2 | 工程债 | 工具栏「显示不全」：**2026-12-10 实测后降级为「零余量容量上限」**，不是缺口 | `chrome.rs` 两槽平铺；实测最窄档（256px）出厂 6+2 与「8 个全塞左槽」都放得下（左槽 `12..156` / `12..204`，`⋯` `220..244`，右缘 ≤244 < 244 上限），200px 才叠压（左缘 156 > 右组左缘 112），而 200px 低于 `LEFT_DOCK_MIN`（16rem），侧栏拖不到 | **✅ 已澄清（刀49）**：不加折叠、只钉天花板——`toolbar_fits_the_narrowest_dock_width_even_with_all_buttons_on_one_side` 守住；再加第 9 枚按钮或往左槽加文字前必须先抬 `LEFT_DOCK_MIN` |
 | P4-3 | 文档滞后 | 测试基线三处不同步（`docs/.../README.md` §1「52 项」、§5「56 项」、实测 70）、`README.md` 仍列「旧布局一次性迁移」（代码 `f742418a` 已删）、`jobs.rs` 注释仍写「含旧布局迁移」 | 刀47 对账 | **✅ 已修（刀47，2026-12-10）** |
 
@@ -164,10 +164,12 @@ Get-Clipboard -Format FileDropList                              # Shell 侧交�
 刀55 把原 `scratchpad_view/tests.rs`（1681 行，W5 最后一块）切成 `tests/` 目录 8 个文件：
 `mod.rs` 16 / `support.rs` 180 / `pure.rs` 320 / `panel.rs` 133 / `search.rs` 247 / `toolbar.rs` 407 / `tree.rs` 100 / `ops.rs` 350，
 最大文件降到 **407 行**，模块头与文件级文档开销 +72 行，逻辑行零变化（同法比对：1376 条逻辑行，两侧差额 0/0）。
+刀57 又在同目录加 `boundary.rs` 91 行（三条边界守卫），`tests/` 现为 **9 个文件**（`mod.rs` 17）。
 至此 W5 四项（`chrome.rs` / `store.rs` / `actions.rs` / `tests.rs`）全部拆完，草稿箱 src 无 1000 行以上文件（最大 `jobs.rs` 1369）。
 
 规模对比基线（2026-11-28，**非空行**口径 `Measure-Object -Line`，与上表物理行数是两套口径，勿混用）：合计 12769 行、56 项测试；
-今日同口径为 14485 行、75 项测试（物理行数 **15427** 含空行与注释；刀53 后 **15524**；刀54 后 **15536**；刀55 后 **15608**）。
+今日同口径为 **14911 行、78 项测试**（物理行数 **15740** 含空行与注释；刀53 后 15524；刀54 后 15536；刀55 后 15608；
+刀56 后 **15598**、刀57 后 **15740**）。
 增量来自刀42–刀54 的功能落地与用例
 （导入 Dialog / 剪贴板粘贴 / 替换两阶段 / 书签管理面 / 工具栏统一 / 粘贴整链 / 容量天花板 / 导入链 /
 系统文件剪贴板互通），不是重构膨胀。
@@ -236,18 +238,28 @@ Get-Clipboard -Format FileDropList                              # Shell 侧交�
 | 不一致时「整批拒绝」 | **逐文件跳过**：`skipped` 计数回传，提示「N 个文件因预览后被改动而跳过」，其余照写 | 整批拒绝在「只改了一个文件」时太粗暴；跳过同样保证不改用户没看过的内容 |
 | 执行阶段重新搜索 | **不重搜**，只认预览给出的文件清单 + 指纹 | 重搜会把预览后新增的命中一起改掉，违背「所见即所改」 |
 
-### 建议 4：巨型文件的根因是「渲染与状态混在一个 impl」，拆文件解决不了（收益中，代价中）
+### 建议 4：巨型文件的根因是「渲染与状态混在一个 impl」，拆文件解决不了（收益中，代价中）— **已落地（刀56 + 刀57）**
 
-> **现状注（2026-12-10）**：W5 的「按行数切文件」已由刀52–刀55 全部做完（`chrome.rs` / `store.rs` / `actions.rs` / `tests.rs`，
-> 最大文件已降到 `jobs.rs` 1369），**但这只是搬文件、签名未变** —— 本节说的根因（`render_*` 与状态变更共用一个 `impl ScratchpadView`）
-> 依然成立，`ScratchpadChrome` 纯渲染类型化抽离仍是未做的独立议题（等拍板）。
+> **现状注（2026-12-10，刀57 后）**：W5 的「按行数切文件」由刀52–刀55 做完后，本节说的根因（`render_*` 与状态变更共用一个 `impl ScratchpadView`）已由刀56 + 刀57 处理：
+> `render_*` 全部搬进 `ScratchpadChrome<'a>`（只持 `&ScratchpadView`），视图侧只留一个 `render_scratchpad(&mut self)` 入口壳
+> 承担两件 render 期副作用（首帧触发加载、懒建输入框），然后委派 `render_body`。**「render 期改状态」现在是编译错误**，
+> 不再靠评审纪律；`tests/boundary.rs` 把这条边界钉成三条可回归断言。
+>
+> 与下面原始设想的两处有意偏离（更省、可回退）：
+> 1. 入参不是 `&ScratchpadState + &dyn Host + 回调束`，而是直接 `Deref` 到 `ScratchpadView` —— 因为现有 `render_*` 已经全是
+>    `&self + &mut Context<Self>`，字段访问自动解引用后**方法体零改写**；反过来先拆 `&ScratchpadState` 会把 `cx.listener`
+>    的 `this` 类型一起搅动，收益不增加、改动面翻倍。
+> 2. 没有引入「回调束 / 渲染快照」这层中间物：事件路径已经是 `cx.listener` + `Entity`，再包一层只是多一层样板。
+>
+> 仍开放（都不阻塞，按需再做）：见文末「仍未拍板」第 6 条——是否要把 `Deref` 进一步收紧成显式字段快照，用于规避
+> 「渲染里 `borrow_mut()` 运行时 panic」这另一半风险（当前靠评审 + 用例守，编译器只管住 `&mut self`）。
 
 `chrome.rs` 2688 行里绝大部分是 `render_*` 分支（工具栏 / 搜索 / 引用 / 回收站 / 撤销 / 状态行），
 它们只读状态、只吐元素，却和「状态变更方法」共用一个 `impl ScratchpadView`。更优的切法是
 **按职责切类型**，而不是按行数切文件：
 
 - `ScratchpadState`（`RefCell` 里的纯数据，已有）；
-- `ScratchpadChrome<'a>`：纯渲染结构，入参 `&ScratchpadState + &dyn Host + 回调束`，无 `&mut self`；
+- `ScratchpadChrome<'a>`：纯渲染结构，无 `&mut self`（刀57 实现为 `{ view: &'a ScratchpadView }` + `Deref`，见上方现状注）；
 - `ScratchpadView`：只留状态变更 + 动作派发（`actions*.rs` 那一族）。
 
 收益：渲染函数无法偷偷改状态（编译期保证「render 纯读」），巨型 `impl` 自然消失。
@@ -353,7 +365,7 @@ Get-Clipboard -Format FileDropList                              # Shell 侧交�
     状态栏显示「已导入所选文件」、**外部源文件仍在**（只复制）。
     再验一次「剪切不写系统剪贴板」：草稿里「剪切」某文件 → 到资源管理器 `Ctrl+V` → 应粘不出东西。
 
-## 9. 2026-12-10 复核与本次落地（刀45–刀55）
+## 9. 2026-12-10 复核与本次落地（刀45–刀57）
 
 ### 9.1 本次改了什么
 
@@ -372,12 +384,16 @@ Get-Clipboard -Format FileDropList                              # Shell 侧交�
 
 | 刀54 | 巨型文件拆分（W5 第三步） | `40557fba` | `actions.rs` 2338 行按职责切成 8 个：加载泵 `actions.rs` 677（`apply_scratchpad_*` / watch / dirty / `scratchpad_store` / `apply_toolbar_op` / `ensure_scratchpad_inputs`）、编辑 `actions_edit.rs` 309、搜索替换 `actions_search.rs` 259、弹窗 `actions_dialogs.rs` 240、标签与引用 `actions_tags_refs.rs` 236、导航 `actions_nav.rs` 228、冲突 `actions_conflict.rs` 222、剪贴板 `actions_clipboard.rs` 172。仍是同一 `impl ScratchpadView` 的搬迁（非首组方法加 `pub(super)`），`scratchpad_view.rs` 的 `mod` 声明同步补齐 7 条。**零逻辑变化的证据**：同法「逐行多重集比对」→ 旧 1734 条逻辑行 / 新 1734 条，`only_old 0`、`only_new 0`；`cargo test -p rds-scratchpad` 75 passed、`cargo clippy --all-targets` 0 告警、`rds-workbench`+`rds-app` check exit 0 |
 | 刀55 | 巨型文件拆分（W5 第四步，收口） | `ad3fcfd4` | `scratchpad_view/tests.rs` 1681 行切成 `tests/` 目录 8 个文件：`mod.rs` 16（模块声明）、`support.rs` 180（`file` / `folder` 夹具、`TestHost` + `ScratchpadHost` impl、`panel_root` / `panel_load` / `host_with` / `wait_ops`、`SizedDraftsHarness` / `WidthHarness`）、`pure.rs` 320（12 条纯函数用例）、`panel.rs` 133、`search.rs` 247、`toolbar.rs` 407、`tree.rs` 100、`ops.rs` 350。**零逻辑变化的证据**：同法「逐行多重集比对」→ 旧 1376 条逻辑行 / 新 1376 条，`only_old 0`、`only_new 0`；`cargo test -p rds-scratchpad` 75 passed（22 tokio + 16 gpui + 37 普通，与拆分前一致）、`cargo clippy --all-targets` 0 告警、`rds-workbench`+`rds-app` check exit 0 |
+| 刀56 | 弹窗渲染收成 `&self`（建议 4 铺垫） | `0d4d4e43` | `chrome_dialogs.rs` 四个 `render_*_dialog` 由 `&mut self` → `&self`（函数体内零 `self.method(` 调用、零字段写，变更全走 `entity.update(...)` 回事件路径，故零代价）；同时删掉刀52–55 拆分遗留的三个空 `impl ScratchpadView {}`（`chrome_header` / `chrome_search` / `chrome_refs_trash` 末尾）。check 0 告警、75 passed、clippy 0 告警 |
+| 刀57 | 只读渲染边界 `ScratchpadChrome`（建议 4 落地） | `b1fbabe2` | 新增 `pub(crate) struct ScratchpadChrome<'a> { view: &'a ScratchpadView }` + `new()` + `Deref<Target = ScratchpadView>`（`chrome.rs` 顶部）；`chrome_header` / `chrome_search` / `chrome_tree` / `chrome_refs_trash` / `chrome_dialogs` / `rows` 的渲染 impl 块整体转 `impl<'a> ScratchpadChrome<'a>`，块内 `Context<Self>` → `Context<ScratchpadView>`、`Entity<Self>` → `Entity<ScratchpadView>`；`chrome.rs` 的 `render_scratchpad` 拆成「视图侧入口壳（保留首帧 `request_scratchpad_load` + `ensure_scratchpad_inputs` 两件副作用）」+ `render_body(&self)`；`rows.rs` 的 `set_scratchpad_template(&mut self)` 单独留在视图侧（动作不是渲染）。新增 `tests/boundary.rs` 三条守卫：① `chrome*.rs` / `rows.rs` 内任何 `fn render_*` 不许带 `&mut self`（唯一豁免入口壳）；② 六个渲染文件必须挂着 `ScratchpadChrome`；③ 入口壳唯一且必须委派 `ScratchpadChrome::new(self).render_body(...)`。验证：check 0 告警（lib + all-targets）、78 passed（原 75 + 新 3）、clippy --all-targets 0 告警、下游 `rds-workbench`+`rds-app` check exit 0 |
 
 > 刀53 的路径坑（留档）：`store.rs` 里 `paths::project::SCRATCHPAD_CONFIG_FILE` 指的是 `paths` **crate**，新模块若命名 `paths` 会把它遮住 → 文件改叫 `path_ops.rs`；源文件带 UTF-8 BOM，复制 import 块必须 `lstrip("\ufeff")`，否则每份文件首行都是非法 token。
 
 > 刀54 的坑（留档）：脚本按 `impl ScratchpadView {$` 找 impl 头，但源文件是 CRLF，`$` 前残留 `\r` 导致匹配失败 → 读入时先 `replace("\r\n","\n")`、写出时 `"\r\n".join` 还原；否则会把整段方法判成「impl 外代码」。
 
 > 刀55 的坑（留档）：① `support.rs` 里的夹具对同级测试模块不可见 → 需按顶层 `fn` / `struct` / 字段逐个加 `pub(super)`（脚本里叫 `publish_support()`）；② 按行号切块时若起点落在 `///` 文档注释中间，`#[gpui_kit::test]` 会与 doc 注释被空行隔开 → clippy 报 `empty line after outer attribute`，必须按真实 doc 起点回退；③ `toolbar.rs` 里原本函数体内的 `use super::ToolbarButtonKey;` 因层级下沉失效 → 改 `use crate::scratchpad_view::ToolbarButtonKey;`；④ `support.rs` 需自带 `use std::path::PathBuf;`（`file` / `folder` 签名用到）。
+
+> 刀57 的坑（留档）：① `ScratchpadChrome` 定义在私有模块 `chrome` 里，兄弟模块靠 `use super::*` 取需在 `scratchpad_view.rs` 里 `pub(crate) use chrome::ScratchpadChrome;`（`pub(super)` 重导出私有项会报 E0365）；② 工作区是 **edition 2024**，RPIT 默认捕获所有在作用域内的生命周期 → `render_body(&self) -> impl IntoElement` 会被临时值 `ScratchpadChrome::new(self)` 的借用卡住（E0716），返回类型要写 `impl IntoElement + use<>`；③ `rows.rs` 里 `scratchpad_row_height` 是 Chrome 块内的关联函数，`chrome_tree.rs` 调用点要用 `Self::` 而不是 `ScratchpadView::`；④ 虚拟列表闭包里的 `this.scratchpad_row(...)` 在边界改造后要写 `ScratchpadChrome::new(this).scratchpad_row(...)`。
 
 > 拆分脚本一律「先读全量再写」：曾有 PowerShell 一行 python 在同一个 `io.open(p,'w')` 表达式里读同一文件，把 11 个文件写成 0 字节（刀53）。
 
@@ -395,7 +411,8 @@ Get-Clipboard -Format FileDropList                              # Shell 侧交�
   （**W5 已全部拆完**：`chrome.rs` 刀52 六个文件均 ≤579 行、`store.rs` 刀53 十一个文件均 ≤946 行、
   `actions.rs` 刀54 八个文件均 ≤677 行、`tests.rs` 刀55 八个文件均 ≤407 行；草稿箱 `src` 已无 1000 行以上文件，最大 `jobs.rs` 1369。
   W2 已由刀48 + 刀50 补齐（余下的弹窗可见性受测试窗 `WindowState` 限制）；W4 已由刀49 实测澄清为
-  「零余量容量上限」而非缺口；W7 已由刀51 打通「草稿 ↔ 系统剪贴板」，应用内总线仍留在 §7 建议 6。）
+  「零余量容量上限」而非缺口；W7 已由刀51 打通「草稿 ↔ 系统剪贴板」，应用内总线仍留在 §7 建议 6。
+  建议 4 已由刀56 + 刀57 落地：渲染与状态在类型层分家。）
 - **仍需用户拍板**：
   1. ~~W4 的最小复现口径~~ **已闭环（刀49 实测）**：256px 下不叠压、余量 0px；不需要折叠，只需在加按钮前抬 `LEFT_DOCK_MIN`；
   2. W3 引用目录是否要目录级展开（当前整块折叠、行平铺）；
@@ -407,3 +424,7 @@ Get-Clipboard -Format FileDropList                              # Shell 侧交�
   6. （新，低）**系统剪贴板 → 草稿 的导入提示复用「已导入所选文件」**：不再区分来源。
      若希望提示写清「来自系统剪贴板 N 项」，需要给 `OpResult::Import` 带来源标签（小改，涉及
      `jobs` 与 `apply_scratchpad_ops` 两处文案）。
+  7. （新，低）**`ScratchpadChrome` 要不要再收紧成显式字段快照**：现在靠 `Deref` 拿到整个视图，
+     编译器挡住的是「`&mut self` 动作方法」，但挡不住渲染里 `self.scratchpad.borrow_mut()` 的运行时 panic。
+     若把入参改成 `&ScratchpadState + &dyn Host` 的显式快照，这半边也能变成编译错误，代价是全部渲染
+     方法体要改字段访问、`cx.listener` 的 `this` 类型要跟着调（改动面约等于重写一遍渲染层）。当前判定不做。
