@@ -300,7 +300,14 @@ K4 的后端改动最小形态：在 `ensure()` 的 `Err` 分支前，由**调�
 - 拒绝返回 `ProjectGateDenied{extension,label,policy_path,detail}`，`message()` 把「项目未启用」与「本机没装」**分开说**，并指出该改哪个文件。
 - `accel::ensure_extension` 先过门再走能力层：被拒写 `EXTENSION_FAILURES` + `warn`，**不联网 INSTALL**。`INSTALL` 是能力层本职，不收。
 
-写入口只有一处：`store::duckdb_policy::enable_engine(path, extension)`（幂等、非法名不落盘、保留 `pin`），`engine::duckdb::extensions::enable_project_ability(root, extension)` 只负责路径推导。
+写入口只有一处：`store::duckdb_policy::enable_engine(path, extension)`（幂等、非法名不落盘、保留 `pin`），`engine::duckdb::extensions::enable_project_ability(root, extension)` 只负责路径推导。它的对称面 `disable_project_ability(root, extension)` 从完整白名单里摘掉一项（本来没开就幂等返回；没有项目根同样报错，不留「落全局」的退路）。
+
+**策略编辑的界面入口**（2026-12-11）：插件管理页「引擎扩展」区展开后，清单一节下面接一节
+「本项目允许哪些能力」——五项能力逐行一个受控 `Switch`（`AbilityPolicyRow` ←
+`project_ability_rows(root)`，项目根取 `duckdb_root::current_project()`，与策略门同一个来源）。
+清单答「本机有没有」，这一节答「本项目允不允许」，两者在同一页但分开陈述，不许合并成一句
+「可用 / 不可用」。写入在后台 executor、回主线程再重读，所以写失败时开关仍显示真实状态。
+没有打开项目时不显示任何开关，明说「能力开关属于项目，不存在全局状态」。
 
 界面闭环（「拦一下但给一键启用」）：数据对象面板挂源 → 按 `db_type` 查 `AccelKind::federable_ability_of` → 过策略门 → 被拦时弹「项目未启用「X」」，主按钮**启用并继续**（写 policy 后立刻重走挂载），次按钮**先不启用**（什么都不写）。DuckDB 文件源无对应扩展能力，不进这道门。
 
