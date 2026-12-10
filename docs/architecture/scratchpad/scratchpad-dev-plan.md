@@ -6,7 +6,39 @@
 > 本方案核心变更：草稿箱根 = **模块目录 `{project}/scratchpad/`**（可见），内部元数据 `.RSmeta/scratchpad/`，回收站为**项目级** `.RSmeta/trash/`（草稿 + 资源共用）
 > 复用 `connection-dev-plan.md` 的推进方式：Phase 划分 → 文件落点 → 验收 → 测试场景 → 风险
 
-### 2026-11-28（三十二次）— 完成度审计 + 剪贴板粘贴闭环 + 导入改应用内弹窗
+### 2026-12-10（刀45–刀47）— 替换改两阶段 + 跨目录复制保留原名 + 文档对账
+
+用户第三次追问「草稿模块的遗留问题」，按当时给出的优先级动手：**W1 替换预览 → W6 复制命名 → 文档对账**，
+一刀一提交，全部在功能分支上做完再合回 `main`。
+
+| 刀 | 改动 | 位置 |
+| --- | --- | --- |
+| 45 | **批量替换改「预览 → 确认」两阶段**：`ReplaceRequest` / `ReplacePlan` / `ReplacePlanFile{file,hits,hunks,truncated,fingerprint}` / `ReplaceReview`。`Job::ReplacePlan` 只搜不写，逐文件算行级 hunk（`similar::TextDiff`，每文件 ≤8 段、总共 ≤200 文件，超出标 `truncated`）与内容指纹（FNV-1a 64）；预览窗列出「将替换 N 处 / 涉及 M 个文件」+ 每文件 `- 旧 / + 新`；`Job::ReplaceAll { stamps }` **只认预览给出的文件清单**（不重搜），逐文件 `replace_in_file_if_unchanged`，指纹不符则跳过并统计，完成后重搜一次并提示「N 个文件因预览后被改动而跳过」 | `models.rs`、`store.rs`（`compile_replace_regex` / `apply_replacement` / `content_fingerprint` / `plan_hunks` / `plan_replace_in_file` / `replace_in_file_if_unchanged`）、`jobs.rs`、`scratchpad_view.rs`（`replace_review`）、`actions.rs`（`confirm_replace_all` / `cancel_replace_all`）、`chrome.rs`（`render_replace_dialog`） |
+| 46 | **跨目录复制保留原名**：`copy_entry` 先判目标目录是否等于源所在目录——同目录 `name_copy` → `name_copy_1`；跨目录先按原名，撞名才 `_copy`（资源管理器 / VSCode 语义）。粘贴（`Paste` → `copy_entry`）随之修正 | `store.rs::copy_entry` |
+| 47 | **文档与注释对账**：`scratchpad-backlog.md`（§1/§2/§4/§5/§7/§8 全量复核 + 新增 §9）、`docs/.../README.md`（删「旧布局一次性迁移」、测试数 52/56 → 70、§7 下一步勾掉两项）、`crates/scratchpad/README.md`（能力表：替换两阶段 / 复制命名）、`jobs.rs`（删「含旧布局迁移」过期注释） | 文档 + 一行注释 |
+
+**验证**：`cargo test -p rds-scratchpad -j 2` → **70 passed / 0 failed / 0 warning**；
+`cargo clippy -p rds-scratchpad --all-targets -j 2` → exit 0、warning/error 0；
+`cargo check -p rds-workbench -p rds-app -j 2` → exit 0（刀45/46 改的是 crate 内契约，下游无破坏）。
+**未做真机点击验收**：验收步骤见 `scratchpad-backlog.md` §8 第 11–12 条（新增替换预览与 TOCTOU 两条）。
+
+**设计设想与落地差异（据实记录）**：计划态用 `ReplaceReview{request,plan}` 而非 `plan_id`（只服务一次确认，
+不需要失效表）；预览放弹窗而非中央 Diff 面板（一次性决策，省注意力）；指纹用内容 hash 而非 mtime+size
+（touch / 同步工具会误伤）；不一致时**逐文件跳过**而非整批拒绝。
+
+### 11-29 ~ 12-09 补记（当时未入册）
+
+| 日期 | 内容 | 提交 / 位置 |
+| --- | --- | --- |
+| 12-01 前后 | **书签落点收敛**：编辑器为草稿文件也写集中 sidecar（`.RSmeta/scratchpad/meta/`），三方（编辑器 / 草稿箱 / 归档）口径统一 | `82676885` |
+| 12-03 | **书签两处载体**：单文件书签 + 跨文件管理面共用 `file_bookmarks` / sidecar 约定（`file_bookmark_store.rs`） | `ab4c48ca` |
+| 12-03 | 存书签后**刷新书签分组**（不必手动收起展开） | `c68e97fc` |
+| 12-04 | **工具栏统一**：`toolbar-layout`（`Layout`/`Side`/`ToolbarItem`/`project_rows`/`foldable_when_multiple`）+ `toolbar-ui`（`customize_button`）；草稿箱侧只剩「目录 ↔ 布局 ↔ 编码串」换算；自定义面板由右侧 Sheet 改贴按钮 Popover；clippy 清零 | `ed554640` / `e96c8c20` / `e20eb9a0` |
+| 12-04 | 工具栏加「打开文件」入口 | `cea23b30` |
+| 12-05 前后 | **深度限制释放**：`MAX_DEPTH=4` → `UNBOUNDED_DEPTH`（搜索 / 递归复制不再被截断） | `05379b60` |
+| 12-05 | **`ProjectPaths` 唯一入口**：`.RSmeta` / `scratchpad` / `mock` 名字只在 `paths` 定义 | `c81a9bfe` / `509dedb2` |
+| 12-05 | 删旧布局一次性迁移（store.rs −155 行）与 v1 编辑器会话/书签迁移链 | `f742418a` / `fbf256da` |
+| 12-08 | **刀44**：`MetaPort` 端口落地（`crates/app/src/editor_ports/meta.rs`：便携层 = 集中/external sidecar、本机层 = `.RSmeta/doc-meta/`，原子写），W8 与建议 7 收口 | `91ec18b7` |
 
 用户提问「草稿箱完成度如何」，并拍板两件事：**把审计发现的问题写进文件**、**导入改用应用内**。
 本轮先做实证审计（不改代码），再落地 P1/P2 两条，其余入台账（`scratchpad-backlog.md`）。

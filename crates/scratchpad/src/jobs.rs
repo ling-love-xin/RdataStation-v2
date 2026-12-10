@@ -390,7 +390,7 @@ fn worker(rx: mpsc::Receiver<Job>) {
             } => {
                 let store = ScratchpadStore::new(project_root);
                 let loaded = rt.block_on(async {
-                    // 先确保目录/元数据就绪（含旧布局迁移，幂等）。
+                    // 先确保目录/元数据就绪（幂等，纯 create_dir_all）。
                     if let Err(e) = store.ensure_dir().await {
                         return Err(e.to_string());
                     }

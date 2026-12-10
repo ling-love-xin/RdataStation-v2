@@ -120,18 +120,15 @@ M4 数据源管理/导航       M5 草稿箱（本文）          M6 资产库/�
 - **绝不存凭据**：连接密码在 `connection` 的 `auth_store`（AES-256-GCM）；这里只有 ID。
 - 配置读写有内存缓存 + 锁（`config_cache`），避免每帧重复解析。
 
-### 3.3 旧布局迁移（`migrate_legacy_layout`）
+### 3.3 旧布局迁移（已删除，2026-12 起不再有迁移逻辑）
 
-v1/早期 v2 用过 `{项目}/.scratchpad/` + `.scratchpad.json`，迁移规则（幂等、非破坏）：
+v1/早期 v2 用过 `{项目}/.scratchpad/` + `.scratchpad.json`。这段一次性迁移（`migrate_legacy_layout`，
+规则为「`.scratchpad/**` → `scratchpad/**` 不覆盖 / `.scratchpad.json` → `.RSmeta/scratchpad/config.json` /
+旧 `.trash` 并入项目级回收站 / 清理空壳目录」，幂等非破坏）已于提交 `f742418a` **整段删除**
+（store.rs −155 行）——迁移窗口早已关闭，留着只会让每个新读者以为还存在"两套布局"。
 
-| 旧 | 新 |
-| --- | --- |
-| `.scratchpad/**`（内容） | `scratchpad/**`（不覆盖同名） |
-| `.scratchpad.json` | `.RSmeta/scratchpad/config.json` |
-| `.scratchpad/.trash/**`、早期 `.RSmeta/scratchpad/.trash/**` | 项目级 `.RSmeta/trash/`（逐条建 manifest） |
-| 迁移后遗留的空壳目录 | 清理 |
-
-迁移只在 `ensure_dir()` 内触发一次（旧目录存在时），失败不会破坏原数据。
+现在 `ensure_dir()` 只做三件事：`create_dir_all(scratchpad/)`、`create_dir_all(.RSmeta/scratchpad/)`、
+回收站目录就绪。路径布局只在 `paths::ProjectPaths` 定义（`c81a9bfe` / `509dedb2`）。
 
 ## 4. 项目级回收站
 
@@ -189,7 +186,7 @@ render_scratchpad（首次 or loaded=false）
       · 有项目 → scratchpad::jobs::enqueue_root_load(root, 已展开子目录)
                  并把返回的 seq 记入 view.load_seq（丢弃过期结果）
   → 工作线程（scratchpad::jobs::worker）在 tokio 运行时内完成：
-      ensure_dir（含旧布局迁移，幂等）
+      ensure_dir（幂等：建目录，无迁移）
       list_local_entries(0)（仅模块根）
       external_reference_status()（探测引用路径存在性）
       list_trash()
@@ -228,7 +225,7 @@ render_scratchpad（首次 or loaded=false）
 | 操作 | 后端 | 要点 |
 | --- | --- | --- |
 | 剪切移动 | `move_entry(src, dst_parent)` | 同名/同路径直接拒绝；`file_meta` 键随之迁移 |
-| 复制 | `copy_entry(src, dst_parent)` | 文件与**文件夹递归**；命名避让 `_copy`/`_copy_N`（上限 1000）；**拒绝复制到自身子树**（防递归无界）；文件用 `fs::copy` 保证二进制安全；`copy_dir_contents` 深度上限 `MAX_DEPTH` |
+| 复制 | `copy_entry(src, dst_parent)` | 文件与**文件夹递归**；命名避让（上限 1000 次尝试）：**同目录** `name_copy` / `name_copy_N`（原名必然撞源文件），**跨目录**先按原名落、撞名才 `_copy`（2026-12-10 刀46，对齐资源管理器 / VSCode）；**拒绝复制到自身子树**（防递归无界）；文件用 `fs::copy` 保证二进制安全；`copy_dir_contents` 深度为 `UNBOUNDED_DEPTH` |
 
 ### 6.5 删除 → 回收站 → 撤销
 
@@ -508,17 +505,17 @@ multi-root 会把三件事的复杂度抬高一个量级：项目会话（一个
 | 重操作后台化 | 导入 / 粘贴 / 清空回收站 / 搜索 / 替换都在工作线程执行，UI 线程只做入队与回填；长任务期间界面可继续交互（可切换面板、浏览其他内容） |
 | 懒加载 | 首次只取模块根 `depth=0`；展开时 `list_directory_entries` |
 | 虚拟化 | `v_virtual_list` 只渲染可视区行；行高逐行给出（重命名行用控件高，内联新建文件行再加一行模板 chip 块 `SCRATCHPAD_ROW_CHIPS`） |
-| 搜索预算 | `MAX_DEPTH=4`、单文件 30 s、总数 500、每行命中区间 ≤16 |
+| 搜索预算 | 深度不限（`UNBOUNDED_DEPTH`，2026-12-05 起释放；`MAX_DEPTH=4` 已删）、单文件 30 s、总数 500（`content_search::{SEARCH_PER_FILE_TIMEOUT_SECS, MAX_SEARCH_RESULTS}`）、每行命中区间 ≤16 |
 | 配置缓存 | `config_cache` + `Mutex`，避免每帧解析 JSON |
-| 复制预算 | 名称避让 ≤1000 次尝试；递归深度 ≤`MAX_DEPTH` |
+| 复制预算 | 名称避让 ≤1000 次尝试；递归深度不限（`UNBOUNDED_DEPTH`） |
 | 过期结果防护 | 模块根加载带自增 `seq`；项目关闭/切换时 `invalidate_loads()` 推进序号，旧结果一律丢弃 |
 | 外部改动去抰 | 只监听内容目录（不含 `.RSmeta`）；1.2 s 轮询标记合并事件风暴；重拉时保留已展开子目录 |
 | 可观测 | 面板底部状态行：加载中 / 文件数 / 文件夹数 / 引用数 / 回收站数 / 排序；搜索结果头部：命中数 / 扫描文件数 / 开关标记 |
 
 ## 11. 测试策略
 
-- **crate 层（已自动化）**：`#[tokio::test]` + 临时项目目录 + 面板纯函数，覆盖 **42 项**（2026-10-13 实测；store 17 / jobs 6 / watch 2 / models 1 / 面板纯函数与窗口级 16）：
-  模块根与元数据隔离、内部路径拒绝、回收站来源与原路径、跨模块还原拒绝、旧布局迁移、引用状态与重命名校验、引用重定位、绑定往返、绑定与最近执行回读（含预选优先级）、绝对路径→模块内相对路径、回执→草稿映射（模块过滤 + 后到者胜）、搜索正则与大小写、命中区间（含 Unicode 变宽回退）、递归复制与重名避让、字面量/正则替换与 `$` 语义、Diff 行分类与两侧行号、面板纯函数（排序/压平/模板后缀/搜索结果映射/脏点判据/Diff 行前级）、后台任务（根加载/目录加载/导入与清空回收站/粘贴/搜索替换共用载荷）。
+- **crate 层（已自动化）**：`#[tokio::test]` + 临时项目目录 + 面板纯函数，覆盖 **70 项**（2026-12-10 实测；20 tokio / 11 gpui / 36 普通）：
+  模块根与元数据隔离、内部路径拒绝、回收站来源与原路径、跨模块还原拒绝、引用状态与重命名校验、引用重定位、绑定往返、绑定与最近执行回读（含预选优先级）、绝对路径→模块内相对路径、回执→草稿映射（模块过滤 + 后到者胜）、搜索正则与大小写、命中区间（含 Unicode 变宽回退）、递归复制与重名避让（同目录 `_copy` / 跨目录保留原名）、字面量/正则替换与 `$` 语义、**替换计划（零写盘、hunk 截断、指纹跳过过期文件）**、Diff 行分类与两侧行号、面板纯函数（排序/压平/模板后缀/搜索结果映射/脏点判据/Diff 行前级）、后台任务（根加载/目录加载/导入与清空回收站/粘贴/搜索替换两阶段）。
 - **面板层（窗口级，K10 已自动化，2026-10-09）**：gpui 测试窗口 + 最小宿主 `TestHost`，覆盖 3 项：面板渲染不 panic +「↓ 选中 → 打开」经宿主端口收到绝对路径、只读拒绝经宿主提示、命中面板构建 + 跳转回调不误触发。真点击与真轮询仍见 `scratchpad-user-guide.md` §9 验收清单。
 - **搜索态结果树对齐（2026-10-11，元素级像素断言）**：`search_result_hit_text_aligns_with_file_name` —— 注入 `search_view`（1 条命中）→ `window.draw` 一帧 → `VisualTestContext::debug_bounds` 断言**命中明细文本起点与文件节点名文本起点 `origin.x` 相等**。**关键机制**：gpui 的 `.id()` 不注册 debug_bounds，必须用 `.debug_selector()`（`div::debug_selector`，test-support 下编译）——文件行/命中行文本容器两者都挂（`rows.rs`）。此前基于截图/OCR 的对齐验证全部作废（豆包内嵌浏览器前台覆盖 rds-app 窗口，读数矛盾）。
 - **未自动化原因（剩余部分）**：多选（Ctrl/Shift/Ctrl+A）、剪贴板、模板与落点、虚拟列表滚动、替换栏、脏点生灭、冲突条与 Diff 面板仍需真点击/真轮询环境；架构约定窗口测试走宿主入口，已在 `workbench` 侧接续（§13.4 已清 K10，属后续工作项）。
@@ -528,7 +525,7 @@ multi-root 会把三件事的复杂度抬高一个量级：项目会话（一个
 | 设计点 | 代码落点 |
 | --- | --- |
 | 根 / 元数据 / 回收站路径 | `crates/scratchpad/src/store.rs::{new, ensure_dir, META_DIR_NAME, MODULE_DIR_NAME}`；回收站已上提到 `crates/engine/src/persistence/trash.rs`（`ProjectTrash::new`，P0.8；`scratchpad` 仅重导出） |
-| 旧布局迁移 | `store.rs::migrate_legacy_layout` |
+| ~~旧布局迁移~~ | **已删除**（`f742418a`）：`ensure_dir` 只建目录；路径唯一来源 `paths::ProjectPaths` |
 | 路径防护 | `store.rs::{resolve_path_impl, validate_name, relative_path_of}`（`relative_path_of` = 反向：绝对路径 → 模块内相对路径，供「这个路径是不是草稿」的判定） |
 | 列表 / 懒加载 | `store.rs::{list_local_entries, list_directory_entries, scan_dir_tree}` |
 | 递归复制 / 移动 | `store.rs::{copy_entry, copy_dir_contents, move_entry}` |
@@ -539,13 +536,13 @@ multi-root 会把三件事的复杂度抬高一个量级：项目会话（一个
 | 面板视图与编排 | `scratchpad/src/scratchpad_view.rs`（模块根：`ScratchpadView` 结构与协议 `new` / `render_scratchpad` / `ensure_scratchpad_pump`、状态类型 `ScratchpadViewState`、行输入模型 `ScratchpadRowCtx` / `ScratchpadRowColors`；**2026-09-16 由 workbench 下沉，宿主能力走 `ScratchpadHost`**）；**2026-09-20 拆分**（见 §8 D17）：`scratchpad_view/{primitives,search,rows,chrome,actions,dnd,tests}.rs`，拆分脚本 `tools/split_scratchpad_view.py`（一次性，已执行） |
 | 行共用原语与行高预算 | `workbench_shell::tree::{active_bar, disclosure_slot, disclosure_icon, indent_spacer, indent_rem, RowHeight, row_sizes}`（2026-09-20 起导航 / 草稿箱 / 资产库 / Mock 共用）；行高预算在 `scratchpad_view/rows.rs::scratchpad_row_height`，尺寸常量在 `workbench_shell/src/ui.rs`；**行态口径的权威表**：`docs/architecture/theme/ui-constraints.md` §8.3（本表的 D14–D16 就是它的一部分，改口径改那一处） |
 | 宿主端口与装配 | `scratchpad/src/host.rs`（trait）+ `workbench/src/components/scratchpad_host.rs`（实现）+ `workbench/src/panels/mod.rs`（`SidebarPanel` 持 `Entity<ScratchpadView>`） |
-| 搜索结果与替换栏 | `rds-search` crate（2026-10-10 抽离，命令面板可复用）+ `scratchpad_view/{chrome.rs::render_scratchpad_search, actions.rs::{run_scratchpad_content_search, replace_scratchpad_all, replace_scratchpad_file}, jobs.rs::{enqueue_search, enqueue_replace_all, enqueue_replace_one}}` + `workbench/src/panels/editor.rs`（`replace_scratchpad_all`、`show_search_results`） |
+| 搜索结果与替换 | `rds-search` crate（2026-10-10 抽离，命令面板可复用）+ `scratchpad_view/{chrome.rs::render_scratchpad_search, actions.rs::{run_scratchpad_content_search, replace_scratchpad_all, confirm_replace_all, cancel_replace_all, replace_scratchpad_file}, jobs.rs::{enqueue_search, enqueue_replace_plan, enqueue_replace_all, enqueue_replace_one}}` + `workbench/src/panels/search_results.rs`（结果面板宿主） |
 | 搜索结果树对齐（2026-10-11） | `scratchpad_view/rows.rs::render_search_results_tree`：目录行/文件行与草稿箱树同构（`tree::indent_spacer(TREE_INDENT, n)` + `tree::disclosure_slot` + 类型微标 `Icon::empty().path(scratchpad_type_icon)` 同取色）；命中明细行用**同款微标 Icon**（空 `div` 占位不占宽度导致命中文本左移 16 px，已修）；文件行/命中行文本容器挂 `.debug_selector()` 供像素断言 |
 | 快捷键与尺寸 | `scratchpad/src/commands.rs`、`workbench/src/commands.rs`、`workbench_shell/src/ui.rs`、`app/src/main.rs` |
 | 文件类型色点 | `scratchpad/src/scratchpad_view.rs::scratchpad_icon_color` |
 | 后台加载（K1） | `scratchpad/src/jobs.rs`（`enqueue_root_load` / `enqueue_dir_load` / `drain_loads` / `drain_dirs` / `invalidate_loads`）+ `scratchpad_view.rs::{request_scratchpad_load, ensure_scratchpad_pump, apply_scratchpad_loads, apply_scratchpad_dirs}` |
 | 文件监控（Phase A5） | `scratchpad/src/watch.rs`（`ScratchpadWatcher` / `ChangeFlag`）+ `scratchpad_view.rs::{ensure_scratchpad_watch, ensure_scratchpad_watch_poll}` |
-| 重操作后台化（K1b） | 同上模块的 `enqueue_import` / `enqueue_paste` / `enqueue_empty_trash` / `enqueue_search` / `enqueue_replace_all` / `drain_ops` + `scratchpad_view.rs::apply_scratchpad_ops`（侧栏）与 `EditorPanel::replace_scratchpad_all`（仅入队） |
+| 重操作后台化（K1b） | 同上模块的 `enqueue_import` / `enqueue_paste` / `enqueue_empty_trash` / `enqueue_search` / `enqueue_replace_plan` / `enqueue_replace_all` / `drain_ops` + `scratchpad_view.rs::apply_scratchpad_ops`（侧栏；替换计划回填 `replace_review`） |
 | 拖入编辑器插入（C-5 前半） | `shared/src/drag.rs::InsertFileDrag`（载荷）+ `scratchpad_view.rs::{on_drag, ScratchpadDragGhost}` + `editor/src/view/host.rs::{on_drop, insert_file_contents}` |
 | 冲突 Diff（C-4） | `scratchpad_view.rs::{detect_scratchpad_conflicts, render_scratchpad_diff_pane, ScratchpadDiffView}` + `jobs.rs::enqueue_diff` + `host.rs::{draft_content, reload_draft, show_diff}` + `workbench/src/panels/editor.rs::set_scratchpad_diff` |
 | 执行后回写连接（C-2 后半） | `editor::shared::{ExecReceipt, drain_exec_receipts}`（编辑器的公告）+ `workbench/src/services/scratchpad_meta.rs`（1 s 一拍、`draft_targets` 过滤）+ `store.rs::update_file_meta` |

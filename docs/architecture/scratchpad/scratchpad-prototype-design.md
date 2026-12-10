@@ -180,8 +180,8 @@ v1 的草稿箱是项目下的隐藏子目录 `{project}/.scratchpad/`。v2 定�
 | 新建 / 重命名 | 内联输入（✓/✕，Enter 提交）；不选中文件夹时建在模块根 | `create_entry` / `rename_entry` |
 | 删除 | 多选批量→**项目级**回收站 `.RSmeta/trash/`；底部撤销栏（5s 自动消失） | `delete_entry` / `restore_from_trash` |
 | 剪切移动 | ✂ 后 📋 → 移入选中文件夹（未选文件夹则根） | `move_entry` |
-| 复制 | ⧉ 后 📋 → 生成 `_copy` 副本（文件与**文件夹递归**均支持；复制到自身子树被拒） | `copy_entry` |
-| **导入** | 系统文件对话框（多选）→ **复制**进草稿箱 | `import_external_file` |
+| 复制 | ⧉ 后 📋 → 同目录生成 `_copy` 副本、跨目录沿用原名（撞名才 `_copy`）；文件与**文件夹递归**均支持；复制到自身子树被拒 | `copy_entry` |
+| **导入** | 应用内 Dialog：路径输入 /「浏览…」回填 → 清单去重 → **复制**进草稿箱（同名 `x_1`、`x_2`…） | `import_external_file` |
 | **引用** | 选文件或目录 → 自定义别名 → **只记路径**；可改名 / 打开 / 移除；失效项置灰 + 「（丢失）」+ `⟲` **重新引用**（只改路径） | `add` / `rename` / `remove` / `update_external_reference_path`、`external_reference_status` |
 | 打开所在位置 | 系统文件管理器定位（草稿项与引用项均可） | `open_in_system_explorer` |
 | 用系统应用打开 | 调系统默认程序打开（`ShellExecuteW`；2026-10-10 语义澄清后保留） | 宿主命令 |

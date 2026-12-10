@@ -311,7 +311,7 @@ ul.plain li b,ul.plain li strong{color:var(--fg);}
         <tbody>
           <tr><td><code>.RSmeta</code> 不经 API 读写（点前缀路径一律拒绝）</td><td>内部文件不该出现在列表、搜索、复制里</td></tr>
           <tr><td>回收站是<b>项目级</b>的，条目带 <code>origin</code></td><td>草稿与将来的「资源删除」共用一个回收站；还原时只认自己的来源</td></tr>
-          <tr><td>迁移是<b>幂等 + 非破坏 + 同名不覆盖</b></td><td>用户在旧布局里可能有正经文件，迁移不能吃掉它</td></tr>
+          <tr><td>路径布局只有<b>一处定义</b>（<code>paths::ProjectPaths</code>）</td><td>草稿箱、归档、编辑器共用同一来源；旧布局迁移已整段删除，不再有"两套路径"</td></tr>
         </tbody>
       </table>
     </div>
@@ -378,8 +378,8 @@ ul.plain li b,ul.plain li strong{color:var(--fg);}
     <table>
       <thead><tr><th style="width:36%">套件</th><th style="width:78px">数量</th><th>守什么</th></tr></thead>
       <tbody>
-        <tr><td>模块单测 <code>cargo test -p rds-scratchpad --lib</code></td><td><b>36</b></td>
-            <td>模块根与元数据隔离 · 路径防护 · 回收站来源与还原拒绝 · 旧布局迁移 · 引用状态/改名/重定位 · 绑定与最近执行回读（含预选优先级）· 绝对路径 ↔ 模块内相对路径 · 回执 → 草稿映射（模块过滤 + 后到者胜）· 搜索（正则/大小写/命中区间，含 Unicode 变宽回退）· 递归复制与重名避让 · 替换（字面量 <code>$</code> 语义）· Diff 行分类与两侧行号 · 面板纯函数 · 后台任务</td></tr>
+        <tr><td>模块单测 <code>cargo test -p rds-scratchpad --lib</code></td><td><b>70</b></td>
+            <td>模块根与元数据隔离 · 路径防护 · 回收站来源与还原拒绝 · 引用状态/改名/重定位 · 绑定与最近执行回读（含预选优先级）· 绝对路径 ↔ 模块内相对路径 · 回执 → 草稿映射（模块过滤 + 后到者胜）· 搜索（正则/大小写/命中区间，含 Unicode 变宽回退）· 递归复制与重名避让（同目录 <code>_copy</code> / 跨目录保留原名）· 替换（字面量 <code>$</code> 语义；计划零写盘 / hunk 截断 / 指纹跳过）· Diff 行分类与两侧行号 · 面板纯函数 · 后台任务（搜索替换两阶段）</td></tr>
         <tr><td>界面契约 <code>--test ui_contract</code></td><td><b>7</b></td>
             <td>零裸尺寸 / 零裸色值 · 面板模块登记 · <code>Shared</code> 字段白名单（含下沉视图清单）</td></tr>
         <tr><td>编辑器联动回归 <code>cargo test -p rds-editor --lib</code></td><td><b>217</b></td>

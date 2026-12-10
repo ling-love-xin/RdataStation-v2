@@ -5,7 +5,7 @@
 > **宣传页（一页看懂）**：[`scratchpad-showcase.html`](scratchpad-showcase.html)（视觉版，明暗双主题、离线可开、吸顶导航）· [`scratchpad-showcase.md`](scratchpad-showcase.md)（可贴版，适合贴进 PR / wiki）
 >
 > 本文只提炼**特点 / 边界 / 代码地图 / 硬约束**；细节指向本目录内文档，**不复制设计**。
-> 状态：**面板与存储闭环已落地**（2026-09-15）——Phase A/B 全部完成；**Phase C（编辑器联动）已接**（打开 / 连接预选与执行回写 / 脏点 / 冲突 Diff / 拖入编辑器插入，2026-09-16 ~ 09-17；**系统文件拖入树导入 · 命中跳行，2026-10-09**）；**Phase D（归档/取回/版本）已通**——本体在 `analytics_resource` 侧建成（**copy 语义**，2026-10-13 裁决），草稿箱侧右键「归档为存档…」入口 2026-11-06 接入；文件元数据已迁 per-file sidecar（2026-10-29）；2026-11-24 目视四项修复（工具栏 Toolbar 布局 / 搜索行底色 / 分组头底色 / 属性面板接 sidecar）。
+> 状态：**面板与存储闭环已落地**（2026-09-15）——Phase A/B 全部完成；**Phase C（编辑器联动）已接**（打开 / 连接预选与执行回写 / 脏点 / 冲突 Diff / 拖入编辑器插入，2026-09-16 ~ 09-17；**系统文件拖入树导入 · 命中跳行，2026-10-09**）；**Phase D（归档/取回/版本）已通**——本体在 `analytics_resource` 侧建成（**copy 语义**，2026-10-13 裁决），草稿箱侧右键「归档为存档…」入口 2026-11-06 接入；文件元数据已迁 per-file sidecar（2026-10-29）；2026-11-24 目视四项修复（工具栏 Toolbar 布局 / 搜索行底色 / 分组头底色 / 属性面板接 sidecar）；**2026-12-10 收口**：批量替换改「预览 → 确认」（刀45）、跨目录复制保留原名（刀46）、文档与测试基线对账（刀47）。
 
 ## 1. 模块特点
 
@@ -29,8 +29,8 @@
 | **回收站为项目级** | `.RSmeta/trash/<id>/{payload, manifest.json}`，条目自带 `origin` + `original_rel_path`，草稿与将来的资源删除共用；草稿箱只还原 `origin = "scratchpad"` 的条目 | 架构 §4 |
 | **元数据只存 ID / 路径** | sidecar `file_meta` 记 `last_connection_id` / `last_executed_at` / `bound_connections`（**均为连接 ID**），凭据始终在 `auth_store`；快照语义：文件离开草稿箱即清理 sidecar | 架构 §3.2 |
 | **路径防护** | `resolve_path` 拒绝 `..` 穿越与点前缀（`.RSmeta` 等）路径；列表跳过点前缀条目 | 架构 §5 |
-| **旧布局一次性迁移** | 旧 `{项目}/.scratchpad/` → 新布局（配置进 `.RSmeta/scratchpad/`、内容进 `scratchpad/`、旧回收站并入项目级回收站）；幂等、非破坏、同名不覆盖 | 架构 §3.3 |
-| **惰性加载 + 虚拟化** | 树只取模块根，展开时按目录拉取；渲染走 `v_virtual_list`（只画可视区行）；`MAX_DEPTH=4` 只约束搜索/递归复制 | 架构 §6.2 |
+| **旧布局已无迁移负担** | 旧 `{项目}/.scratchpad/` 的一次性迁移已整段删除（`f742418a`，2026-11-24）；路径布局只在 `paths::ProjectPaths` 定义，草稿箱、归档、编辑器共用同一来源 | 架构 §3 |
+| **惰性加载 + 虚拟化** | 树只取模块根，展开时按目录拉取；渲染走 `v_virtual_list`（只画可视区行）；递归深度已释放（`UNBOUNDED_DEPTH`，2026-11-24 起不再有 `MAX_DEPTH=4`） | 架构 §6.2 |
 
 ### 架构与约束
 
@@ -54,7 +54,7 @@
 
 | 特点 | 含义 | 出处 |
 | --- | --- | --- |
-| **业务在 crate、视图也在 crate** | 递归复制 / 搜索 / 替换 / 引用重定位等语义与**面板视图**都在 `crates/scratchpad`（52 项单测：域逻辑 + 面板纯函数 + 后台任务 + 窗口级回归）；workbench 只剩宿主端口实现与左 Dock 装配 | 架构 §7.1 |
+| **业务在 crate、视图也在 crate** | 递归复制（同目录 `_copy` / 跨目录保留原名）/ 搜索 / 替换（先预览后确认）/ 引用重定位等语义与**面板视图**都在 `crates/scratchpad`（**70 项单测**：域逻辑 + 面板纯函数 + 后台任务 + 窗口级回归，2026-12-10 实测）；workbench 只剩宿主端口实现与左 Dock 装配 | 架构 §7.1 |
 | **命令要限并发** | 并发链接重型 crate 会耗尽内存（DuckDB 已改动态链接）：`cargo check/test` 必须带 `-j 2` | 本文 §5 |
 | **设计先于实现** | 本轮补模块入口 + 架构 + 使用手册；原型/开发方案的进度记录逐轮追加 | 本文 §6 |
 
@@ -73,7 +73,7 @@
 | 位置 | 职责（括号内为现状） |
 | --- | --- |
 | `crates/scratchpad/src/watch.rs` | 模块目录文件监控：`ScratchpadWatcher`（`notify` 递归监听）+ `ChangeFlag`（外部改动 → 变更标记） |
-| `crates/scratchpad/src/store.rs` | `ScratchpadStore`：根/元数据路径、`ensure_dir`、旧布局迁移、列表（懒加载按目录）、CRUD、`move_entry`/`copy_entry`（递归）、内容搜索（子串/正则 + 大小写，带命中区间）、`replace_in_file`、`diff_with_content`、导入、外部引用 CRUD + 可用性探测 + 重定位、`file_meta` 绑定、路径防护 |
+| `crates/scratchpad/src/store.rs` | `ScratchpadStore`：根/元数据路径、`ensure_dir`（只建目录，无迁移）、列表（懒加载按目录）、CRUD、`move_entry`/`copy_entry`（递归；同目录 `_copy` / 跨目录保留原名）、内容搜索（子串/正则 + 大小写，带命中区间）、替换（`plan_replace_in_file` 只算计划 + 指纹 / `replace_in_file_if_unchanged` 校验后写）、`diff_with_content`、导入、外部引用 CRUD + 可用性探测 + 重定位、`file_meta` 绑定、路径防护 |
 | `crates/scratchpad/src/trash.rs` | `ProjectTrash` / `TrashManifest` / `TrashEntry`：项目级回收站（来源 + 原相对路径 + 还原/清除） |
 | `crates/scratchpad/src/models.rs` | 域模型：`ScratchpadEntry` / `SearchMatch`（含 `match_spans`）/ `ExternalReference(Status)` / `FileMeta` / `AnalyzableFile` / `ReplaceResult` / `DiffResult` 等 |
 | `crates/scratchpad/src/jobs.rs` | 草稿箱后台任务（crate 内）：单工作线程 + tokio 运行时执行加载与重操作（导入/粘贴/清空回收站/搜索/替换/**冲突 Diff**），结果队列 + 请求序号防过期 |
@@ -82,7 +82,7 @@
 | `crates/scratchpad/src/host.rs` | `ScratchpadHost` 端口（**本 crate 定义、宿主实现**）：项目根 / 只读判定 / 状态栏提示 / 宿主重绘 / 搜索结果投递 / 在中央编辑器打开文件 / **脏文档集合**（`dirty_files`，默认空集） |
 | `crates/scratchpad/src/commands.rs` | 面板键盘动作（`ScratchpadNewFile` / `ScratchpadRename` / `ScratchpadDelete` / `ScratchpadOpen` / ↑↓ / `ScratchpadSelectAll` / `ScratchpadCancelEdit`） |
 | `crates/workbench/src/components/scratchpad_host.rs` | 宿主端口实现（`WorkbenchScratchpadHost`）：**只做转接，不加戏**，全部落到 `Shared`；脏文档集合 / 缓冲区读写（`dirty_files` / `draft_content` / `reload_draft`）落在编辑器句柄上 |
-| `crates/workbench/src/panels/editor.rs`（`EditorPanel`） | 内容搜索结果面板与替换栏：`render_scratchpad_search_pane`、`replace_scratchpad_all` |
+| `crates/workbench/src/panels/search_results.rs`（`SearchResultsHostPanel`） | 内容搜索结果面板宿主：`ScratchpadHost::show_search_results` → `Shared` → 本面板渲染 `scratchpad::scratchpad_view::render_scratchpad_search_pane`；替换入口在草稿箱侧栏搜索区（`chrome.rs` 替换行 → `actions.rs::replace_scratchpad_all` → 预览 Dialog） |
 | `crates/workbench/src/panels/shared.rs`（`Shared`） | 跨面板共享态：`request_open_in_editor` / `take_open_in_editor`（打开草稿）、`scratchpad_search`（搜索结果）、`scratchpad_pump_request`（轮询印接力）、`scratchpad_store`（元数据级操作） |
 | `crates/workbench/src/panels/mod.rs`（`SidebarPanel`） | 左 Dock 装配：持 `Entity<ScratchpadView>`，`LeftPanel::Draft` 分支转发渲染 |
 | `crates/workbench/src/commands.rs`、`crates/workbench_shell/src/ui.rs` | `scratchpad` key context 动作；`SCRATCHPAD_GROUP_MAX_HEIGHT` / `SCRATCHPAD_EMPTY_ICON_SIZE` 等尺寸常量（外壳 crate，经 `crate::ui` 重导） |
@@ -111,10 +111,11 @@
 env RUSTC="<toolchain>/bin/rustc.exe" "<toolchain>/bin/cargo.exe" \
   check -p rds-scratchpad -p rds-workbench -p rds-app --all-targets -j 2
 
-# 单测（56 项，2026-11-28 实测：模块根隔离 / 路径防护 / 回收站来源 / 跨模块还原拒绝 / 旧布局迁移 / 引用状态与重定位 /
-# 绑定与最近执行回读 / 绝对路径→模块内相对路径 / 搜索区间 / 正则大小写 / 递归复制 / 替换 / 标签关联读写 /
-# Diff 行分类与两侧行号·行前级 / 面板纯函数（排序·压平·模板后缀·搜索结果映射·脏点判据·粘贴落点）/
-# 后台任务（加载·粘贴·导入·搜索替换）/ 窗口级回归（树空白·面板尺寸·对齐断言·工具栏左右分组分离））
+# 单测（70 项，2026-12-10 实测：路径防护 / 回收站来源 / 跨模块还原拒绝 / 引用状态与重定位 /
+# 绑定与最近执行回读 / 绝对路径→模块内相对路径 / 搜索区间 / 正则大小写 / 递归复制（同目录·跨目录） /
+# 替换（计划零写盘·指纹跳过·hunk 截断）/ 标签关联读写 / Diff 行分类与两侧行号·行前级 /
+# 面板纯函数（排序·压平·模板后缀·搜索结果映射·脏点判据·粘贴落点）/
+# 后台任务（加载·粘贴·导入·搜索替换两阶段）/ 窗口级回归（树空白·面板尺寸·对齐断言·工具栏左右分组分离））
 env RUSTC="<toolchain>/bin/rustc.exe" "<toolchain>/bin/cargo.exe" test -p rds-scratchpad -j 2 --lib
 
 # 宿主侧（回执→相对路径的纯函数）
@@ -148,7 +149,10 @@ env RUSTC="<toolchain>/bin/rustc.exe" "<toolchain>/bin/cargo.exe" test -p rds-wo
 | ~~书签管理面~~ ✅ **已实现（2026-11-25）** | 跨文件书签 | 第四分区（VSCode 资源管理器式分区：多开均分 / 单开占满 / 收起沉底）；含便签 `label`；点击跳行。单文件书签在编辑器（Ctrl+Shift+B / F8）。**余**：归档侧只读查看（归档搬 sidecar，与 K8 同批）；树行书签角标（可选） |
 | ~~剪贴板粘贴入口~~ ✅ **已闭环（2026-11-28）** | 面板交互断链 | 新增 `ScratchpadPaste`（`ctrl-v` + 右键「粘贴」）：文件夹 → 目录内、文件 → 同级父目录、无选中/多选 → 模根；剪切成功后剪贴板清空。落点判据抽成纯函数并有单测 |
 | ~~导入改应用内弹窗~~ ✅ **已实现（2026-11-28，用户拍板）** | 形态统一 | 与「添加外部引用」同形态 Dialog：路径输入 +「加入」+「浏览…」回填 + 清单去重；系统文件选择器退为填表辅助 |
-| 批量替换的 Diff 预览 | **下一迭代** | 需两阶段 job 契约（先算计划零写盘 → 确认 → 校验指纹后写），不是 UI 提示能替代（见 backlog §7 建议 3） |
+| ~~批量替换的 Diff 预览~~ ✅ **已实现（2026-12-10，刀45）** | 搜索替换 | 两阶段 job：`Job::ReplacePlan`（零写盘 + 行级 hunk + 内容指纹）→「替换预览」Dialog → `Job::ReplaceAll { stamps }`（只认预览清单，逐文件指纹校验，被外部改动的跳过并提示）。设计设想与落地差异见 `scratchpad-backlog.md` §7 建议 3 |
+| ~~复制固定加 `_copy`~~ ✅ **已实现（2026-12-10，刀46）** | 文件操作 | 同目录复制才改名（`name_copy` / `name_copy_1`）；跨目录先按原名，撞名才 `_copy`（资源管理器 / VSCode 语义）。粘贴走同一函数，语义一并修正 |
+| 工具栏窄窗折叠（宽度自适应） | 待复现 | 结构已统一到 `toolbar-layout` / `toolbar-ui`，但左右两槽仍是平铺；需要「显示不全」的最小复现口径 |
+| 视图级粘贴链路测试 | 测试债 | 现有域级 + job 级用例；缺「视图事件 → 落盘」整链（backlog §4 W2） |
 | ~~未命名 SQL 看不到~~ ✅ **已闭环（2026-11-25）** | 编辑器联动 | 导航打开的 untitled 文档另存为**默认目录 = 草稿箱根**（`editor_files::attach` 端口加目录提供者），保存落 `scratchpad/` 后 watcher 自动上树 |
 | 属性面板组件形态 | 待拍板 | 数据已接 sidecar（2026-11-24）；当前 Dialog + DescriptionList，形态待用户确认 |
 | 工具栏按钮 hover 提示 | 对齐原型 | 原型 HTML 用 `title=`；gpui-kit 有 `.tooltip()` 可接（大部分入口已带） |
