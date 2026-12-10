@@ -63,6 +63,50 @@ pub fn load_entry_with(
         .ok_or_else(|| "数据源不存在".to_string())
 }
 
+/// 挂源需要的「驱动 + 可用 URL」：**活连接优先，冷启动回落到已保存记录**。
+///
+/// 为什么不能只用 `ConnectionInfo.url`：持久化记录里的地址是**脱敏**的（`******`），
+/// 冷启动后拿它去 ATTACH 必然认证失败——这正是"联邦路线不通"的入口那处。
+/// 活连接那一路取的是运行时配置（`to_url()`：含凭据、含隧道本地端口），
+/// 没有活连接时回读记录并解出密文口令（`DataSourceService::effective_url`）。
+///
+/// 两级都落空才报错，错误文案要说清"为什么需要先保存/先连一次"。
+pub fn resolve_source_target(
+    conn_id: &str,
+    project_path: Option<&str>,
+) -> Result<(String, String), String> {
+    let rt = bridge_runtime()?;
+    let manager = engine::connection_manager::get_connection_manager();
+    let (db_type, url) =
+        if let Some(config) = rt.block_on(manager.get_connection_config(&conn_id.to_string())) {
+            let url = config
+                .to_url()
+                .map_err(|e| format!("组装连接地址失败：{e}"))?;
+            (config.driver.clone(), url)
+        } else {
+            let service = DataSourceService::global().map_err(|e| e.to_string())?;
+            let resolved = rt
+                .block_on(service.effective_url(conn_id, project_path))
+                .map_err(|e| format!("读连接记录失败：{e}"))?;
+            resolved.ok_or_else(|| {
+                format!("连接 {conn_id} 既没有连上、也没有保存记录：先在连接对话框里保存一次再挂载")
+            })?
+        };
+    // 保底：脱敏地址（`******`）拿去 ATTACH 只会得到一句"认证失败"，把根因提前说清。
+    // 正常路径不该走到这里——它是"有人又把显示用地址当连接地址"的报警器。
+    if looks_masked(&url) {
+        return Err(format!(
+            "连接 {conn_id} 的地址是脱敏串（`******`），不能用于挂载：先连一次，或在对话框里重新保存凭据"
+        ));
+    }
+    Ok((db_type, url))
+}
+
+/// 脱敏地址识别（`connection::url::mask_password_in_url` 的产物）。
+fn looks_masked(url: &str) -> bool {
+    url.contains("******")
+}
+
 /// 连接一条已保存数据源（按记录字段组装 URL；`project_path` 项目连接需提供）。
 ///
 /// **调度式（2026-10-03，修复 UI 卡死）**：真正的建连（含不可达主机的超时重试）改在
@@ -245,7 +289,7 @@ pub fn is_connected(conn_id: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::connect_entry;
+    use super::{connect_entry, looks_masked};
 
     /// 无项目 = 不许打开连接：必须先于任何服务/运行时初始化就拒绝。
     ///
@@ -257,6 +301,18 @@ mod tests {
         assert!(
             error.contains("未打开项目"),
             "报错要说清是被项目边界挡住，实际：{error}"
+        );
+    }
+
+    /// 挂载取值不许用显示串：`******` 是界面地址的标记，拿去 ATTACH 只会得到
+    /// 一句无法诊断的"认证失败"，所以这一层要先认出来。
+    #[test]
+    fn masked_urls_are_recognized_before_attach() {
+        assert!(looks_masked("mysql://root:******@10.0.0.5:3306/demo"));
+        assert!(looks_masked("postgres://u:******@h:5432/db?sslmode=require"));
+        assert!(
+            !looks_masked("mysql://root:realpw@10.0.0.5:3306/demo"),
+            "带真凭据的地址不能被误判"
         );
     }
 }

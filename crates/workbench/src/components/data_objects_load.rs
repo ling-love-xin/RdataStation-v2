@@ -376,26 +376,22 @@ pub fn analyze_asset_version(
 ///
 /// 这是规格 §8 补上的缺口（铁律第 37 条记着的「workbench 里零挂载入口」）。
 /// 挂载走 `accel::ensure_on_instance`（2026-11-26 起加速档落分析实例，不再自建会话）。
-/// 凭据取法与编辑器侧同一口径：
-/// 连接管理器给 `db_type`，运行时连接串（`url_override`，带凭据）优先，
-/// 拿不到才退回 `ConnectionInfo.url`——DuckDB 1.5.5 的 mysql/pg 扫描器不认
-/// Secret，凭据只能随连接串进 ATTACH。
+/// 凭据取法与编辑器侧同一口径：**活连接优先、冷启动回落已保存记录**（见
+/// [`crate::services::nav_runtime::resolve_source_target`]）——持久化地址是脱敏的，
+/// 拿它 ATTACH 必失败，这是 2026-12-11 之前"冷启动挂不上"的根因。
+/// DuckDB 2.x 的 mysql/pg 扫描器不认 Secret，凭据只能随连接串进 ATTACH。
 pub fn mount_network_source(shared: &Shared, conn_id: &str, cx: &mut App, window: &mut Window) {
-    let manager = engine::connection_manager::get_connection_manager();
-    let rt = match crate::services::nav_runtime::bridge_runtime() {
-        Ok(rt) => rt,
-        Err(error) => {
-            shared.say_error(format!("异步运行时不可用：{error}"), cx);
-            return;
-        }
-    };
-    let info = match rt.block_on(manager.get_connection_info(&conn_id.to_string())) {
-        Some(info) => info,
-        None => {
-            shared.say_error(
-                format!("拿不到连接 {conn_id} 的信息，无法在本地挂载它"),
-                cx,
-            );
+    let project_root = shared::duckdb_root::current_project();
+    let project_text = project_root
+        .as_ref()
+        .map(|path| path.to_string_lossy().into_owned());
+    let (db_type, url) = match crate::services::nav_runtime::resolve_source_target(
+        conn_id,
+        project_text.as_deref(),
+    ) {
+        Ok(target) => target,
+        Err(reason) => {
+            shared.say_error(format!("挂载失败：{reason}"), cx);
             return;
         }
     };
@@ -404,9 +400,9 @@ pub fn mount_network_source(shared: &Shared, conn_id: &str, cx: &mut App, window
     // 拦下不直接失败：给一个「启用并继续」——写的是项目的 `engine_extensions.policy`，
     // 写成功后立刻重走一遍挂载（能力层那时才会去 LOAD / 缺文件才 INSTALL）。
     if let Some((extension, label)) =
-        engine::duckdb::accel::AccelKind::federable_ability_of(&info.db_type)
+        engine::duckdb::accel::AccelKind::federable_ability_of(&db_type)
         && let Err(denied) = engine::duckdb::extensions::project_gate_by_extension(
-            shared::duckdb_root::current_project().as_deref(),
+            project_root.as_deref(),
             extension,
             label,
         )
@@ -414,12 +410,7 @@ pub fn mount_network_source(shared: &Shared, conn_id: &str, cx: &mut App, window
         offer_enable_ability(shared, conn_id, denied, window, cx);
         return;
     }
-    let url = rt
-        .block_on(manager.get_connection_config(&conn_id.to_string()))
-        .and_then(|config| config.url_override)
-        .filter(|url| !url.trim().is_empty())
-        .unwrap_or_else(|| info.url.clone());
-    let source = match engine::duckdb::accel::AccelSource::new(conn_id, &info.db_type, &url) {
+    let source = match engine::duckdb::accel::AccelSource::new(conn_id, &db_type, &url) {
         Ok(source) => source,
         Err(reason) => {
             shared.say_error(format!("挂载失败：{reason}"), cx);
