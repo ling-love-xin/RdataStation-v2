@@ -135,6 +135,31 @@ pub fn ensure_engine(path: &Path) -> Result<EngineExtensionsPolicy, CoreError> {
     Ok(policy)
 }
 
+/// 把一个扩展**启用进**项目引擎策略（缺文件时先取默认值，再追加）。
+///
+/// 用途：挂源被策略层拦下时，界面上的「启用并继续」写的就是这里——它是
+/// **项目级开关**的唯一写入口，写的是 allow 列表，不碰任何字节。
+///
+/// 三条约定：
+/// - 幂等：已允许的扩展名不会重复追加（也不重排已有顺序）；
+/// - 非法名字直接报错（`allow` 会进 `LOAD`，是不可信输入），且**不落盘**；
+/// - 保留 `pin`：启用一个能力不改用户锁定的版本。
+pub fn enable_engine(path: &Path, extension: &str) -> Result<EngineExtensionsPolicy, CoreError> {
+    let mut policy = load_engine(path)?.unwrap_or_default();
+    let validated = normalize_names(vec![extension.to_string()], path)?;
+    let Some(name) = validated.into_iter().next() else {
+        return Err(common_err(format!(
+            "启用扩展失败：没给扩展名（策略文件 {}）",
+            path.display()
+        )));
+    };
+    if !policy.allows(&name) {
+        policy.allow.push(name);
+    }
+    save_engine(path, &policy)?;
+    Ok(policy)
+}
+
 // ---------- 用户连接侧 ----------
 
 /// 读用户连接策略。文件不存在返回 `Ok(None)`。
@@ -343,6 +368,51 @@ mod tests {
         assert!(
             error.to_string().contains("mysql; DROP TABLE t"),
             "错误要点名非法项：{error}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn enable_engine_appends_idempotently_and_keeps_pin() {
+        let dir = temp_dir("enable");
+        let path = dir.join("engine_extensions.policy");
+
+        // 文件不存在：先取默认白名单，再追加
+        let policy = enable_engine(&path, "oracle_scanner").expect("启用");
+        assert!(policy.allows("oracle_scanner"));
+        assert!(
+            policy.allows("postgres"),
+            "启用新能力不该把默认白名单冲掉"
+        );
+
+        // 幂等：重复启用不产生第二行，也不重排
+        let before = policy.allow.clone();
+        let again = enable_engine(&path, "oracle_scanner").expect("重复启用");
+        assert_eq!(again.allow, before, "重复启用必须幂等");
+
+        // 保留 pin
+        save_engine(
+            &path,
+            &EngineExtensionsPolicy {
+                allow: vec!["postgres".into()],
+                pin: Some("v2.0.1".into()),
+            },
+        )
+        .expect("写");
+        let pinned = enable_engine(&path, "oracle_scanner").expect("启用");
+        assert_eq!(pinned.pin.as_deref(), Some("v2.0.1"), "启用能力不动版本锁");
+
+        // 非法名字：报错且**不改文件**
+        let snapshot = std::fs::read_to_string(&path).expect("读");
+        assert!(
+            enable_engine(&path, "pg; DROP TABLE t").is_err(),
+            "非法扩展名必须报错"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("再读"),
+            snapshot,
+            "校验失败时文件不能被改写"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
