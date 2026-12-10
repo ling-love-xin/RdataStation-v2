@@ -82,7 +82,7 @@
 | `crates/scratchpad/src/host.rs` | `ScratchpadHost` 端口（**本 crate 定义、宿主实现**）：项目根 / 只读判定 / 状态栏提示 / 宿主重绘 / 搜索结果投递 / 在中央编辑器打开文件 / **脏文档集合**（`dirty_files`，默认空集） |
 | `crates/scratchpad/src/commands.rs` | 面板键盘动作（`ScratchpadNewFile` / `ScratchpadRename` / `ScratchpadDelete` / `ScratchpadOpen` / ↑↓ / `ScratchpadSelectAll` / `ScratchpadCancelEdit`） |
 | `crates/workbench/src/components/scratchpad_host.rs` | 宿主端口实现（`WorkbenchScratchpadHost`）：**只做转接，不加戏**，全部落到 `Shared`；脏文档集合 / 缓冲区读写（`dirty_files` / `draft_content` / `reload_draft`）落在编辑器句柄上 |
-| `crates/workbench/src/panels/search_results.rs`（`SearchResultsHostPanel`） | 内容搜索结果面板宿主：`ScratchpadHost::show_search_results` → `Shared` → 本面板渲染 `scratchpad::scratchpad_view::render_scratchpad_search_pane`；替换入口在草稿箱侧栏搜索区（`chrome.rs` 替换行 → `actions.rs::replace_scratchpad_all` → 预览 Dialog） |
+| `crates/workbench/src/panels/search_results.rs`（`SearchResultsHostPanel`） | 内容搜索结果面板宿主：`ScratchpadHost::show_search_results` → `Shared` → 本面板渲染 `scratchpad::scratchpad_view::render_scratchpad_search_pane`（`chrome_search.rs`）；替换入口在草稿箱侧栏搜索区（替换行 → `actions.rs::replace_scratchpad_all` → 预览 Dialog 在 `chrome_dialogs.rs`） |
 | `crates/workbench/src/panels/shared.rs`（`Shared`） | 跨面板共享态：`request_open_in_editor` / `take_open_in_editor`（打开草稿）、`scratchpad_search`（搜索结果）、`scratchpad_pump_request`（轮询印接力）、`scratchpad_store`（元数据级操作） |
 | `crates/workbench/src/panels/mod.rs`（`SidebarPanel`） | 左 Dock 装配：持 `Entity<ScratchpadView>`，`LeftPanel::Draft` 分支转发渲染 |
 | `crates/workbench/src/commands.rs`、`crates/workbench_shell/src/ui.rs` | `scratchpad` key context 动作；`SCRATCHPAD_GROUP_MAX_HEIGHT` / `SCRATCHPAD_EMPTY_ICON_SIZE` 等尺寸常量（外壳 crate，经 `crate::ui` 重导） |

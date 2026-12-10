@@ -84,6 +84,11 @@ use crate::host::ScratchpadHost;
 
 mod actions;
 mod chrome;
+mod chrome_dialogs;
+mod chrome_header;
+mod chrome_refs_trash;
+mod chrome_search;
+mod chrome_tree;
 mod dnd;
 mod primitives;
 mod rows;

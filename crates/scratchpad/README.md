@@ -65,6 +65,13 @@
 | ~~`src/state.rs`~~ | ~~`ScratchpadState` 进程级状态壳~~ **已删（2026-10-09，K11）**：无使用方即删；store 按窗口构造、watcher 面板自持 |
 | `src/jobs.rs` | 后台任务：单工作线程 + tokio 运行时执行加载与重操作（导入 / 粘贴 / 清空回收站 / 搜索 / **替换计划与执行** / **冲突 Diff**），结果队列 + 请求序号防过期（视图只入队 / 轮询 / 回填） |
 | `src/scratchpad_view.rs` | 面板视图（`ScratchpadView`）：工具栏 / 搜索 / 树 / 引用 / 回收站 / 撤销栏 / 状态行、剪贴板与多选、键盘导航、脏点回显、**冲突条**、**拖起文件行**（载荷 `shared::InsertFileDrag`）；另提供中央编辑区的两套只读投影（搜索结果面板 / 冲突 Diff 面板）；含纯函数辅助与其单测 |
+| `src/scratchpad_view/chrome.rs` | 面板外壳**装配点**：`render_scratchpad` 把面板头 / 搜索行 / 树 / 引用 / 回收站 / 撤销栏 / 状态行拼成主视图；工具栏配置持久化（`persist_toolbar_cfg`） |
+| `src/scratchpad_view/chrome_header.rs` | 面板头 / 分组头 / 书签分区（只读投影；自定义工具栏 Popover 的常量也在这里） |
+| `src/scratchpad_view/chrome_search.rs` | 搜索行与搜索结果面板（模式 chip、`.*` / `Aa`、虚拟列表与命中高亮） |
+| `src/scratchpad_view/chrome_tree.rs` | 草稿树装配（行高表、虚拟列表、空态） |
+| `src/scratchpad_view/chrome_refs_trash.rs` | 外部引用分区 + 回收站分区 |
+| `src/scratchpad_view/chrome_dialogs.rs` | 四个弹窗渲染（外部引用 / 导入 / 替换预览 / 标签） |
+| `src/scratchpad_view/rows.rs` | 草稿树的**行**：行高预算（虚拟列表硬契约）、单行渲染、内联编辑行、空态 |
 | `src/host.rs` | `ScratchpadHost` 端口（**本 crate 定义、宿主实现**）：项目根 / 只读判定 / 状态栏提示 / 宿主重绘 / 搜索结果投递 / 在编辑器打开文件 / 脏文档集合（`dirty_files`）/ 缓冲区读写（`draft_content` / `reload_draft`）/ 冲突 Diff 投递（`show_diff`）/ **系统文件剪贴板**（`copy_files_to_system_clipboard` / `system_clipboard_files`，均带默认实现；平台 FFI 在 `shared::file_clipboard`） |
 | `src/commands.rs` | 面板键盘动作（`Scratchpad*` 系列 Action） |
 

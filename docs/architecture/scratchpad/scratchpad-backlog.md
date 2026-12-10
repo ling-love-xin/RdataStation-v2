@@ -4,7 +4,7 @@
 > 与 [`scratchpad-architecture.md`](./scratchpad-architecture.md) §13 互指：§13 记「问题是什么、怎么修」，
 > 本文记「还差多少、修没修、值不值得换设计」。
 > **口径**：所有规模数字都是本机实测（命令见 §5），不引用旧文档的过时口径。
-> **最近一次复核：2026-12-10**（刀45 替换两阶段 / 刀46 复制命名 / 刀47 文档对账 / 刀48–50 用例补齐 / 刀51 剪贴板双向互通，见 §9）。
+> **最近一次复核：2026-12-10**（刀45 替换两阶段 / 刀46 复制命名 / 刀47 文档对账 / 刀48–50 用例补齐 / 刀51 剪贴板双向互通 / 刀52 `chrome.rs` 按职责拆分，见 §9）。
 
 ## 1. 完成度结论
 
@@ -34,7 +34,7 @@
 | P3-1 | 待拍板 | 外部引用目录**不能在树内展开**，只作「打开位置」入口；2026-12-08 起整块引用区已可折叠（`refs_expanded` + `Collapsible`），但没有目录级展开 | `external_refs` 只渲染一行；跨根路径树的读写策略未定义 | ⏳ 部分（折叠已做；目录级展开待拍板，架构 §13.3 K6） |
 | P3-2 | 待拍板 | 多文件 Tab 与草稿箱的边界：Tab 体系属编辑器侧，脏点/冲突已接但「草稿是否该有自己的 Tab」未定 | `open_in_editor` 只保证「同路径激活」 | ❌ 待拍板（K7） |
 | P3-3 | 低 | 冲突改真模态（现为「冲突条 + 中央 Diff 面板」，内容等价、交互不是模态） | `render_scratchpad_diff_pane` | ❌ 待拍板（K8 相邻） |
-| P4-1 | 工程债 | 三个巨型文件：`store.rs` **2860 行** / `chrome.rs` **2688 行** / `actions.rs` **2224 行**；渲染分支与状态变更混在同一个 `impl` 里 | §5 实测（2026-12-10） | ❌ 未做（§7 建议 4） |
+| P4-1 | 工程债 | 巨型文件：`store.rs` **3188** / `actions.rs` **2338** / `tests.rs` **1681**；渲染分支与状态变更混在同一个 `impl` 里 | §5 实测（2026-12-10） | **🟡 部分（刀52）**：`chrome.rs` 2743 行已按职责切成 6 个文件（装配 579 / 头 575 / 搜索 553 / 弹窗 517 / 引用回收站 364 / 树 226），逻辑行零变化；`store.rs` / `actions.rs` 待拆，**建议 4 的 `ScratchpadChrome` 类型化抽离待拍板** |
 | P4-2 | 工程债 | 工具栏「显示不全」：**2026-12-10 实测后降级为「零余量容量上限」**，不是缺口 | `chrome.rs` 两槽平铺；实测最窄档（256px）出厂 6+2 与「8 个全塞左槽」都放得下（左槽 `12..156` / `12..204`，`⋯` `220..244`，右缘 ≤244 < 244 上限），200px 才叠压（左缘 156 > 右组左缘 112），而 200px 低于 `LEFT_DOCK_MIN`（16rem），侧栏拖不到 | **✅ 已澄清（刀49）**：不加折叠、只钉天花板——`toolbar_fits_the_narrowest_dock_width_even_with_all_buttons_on_one_side` 守住；再加第 9 枚按钮或往左槽加文字前必须先抬 `LEFT_DOCK_MIN` |
 | P4-3 | 文档滞后 | 测试基线三处不同步（`docs/.../README.md` §1「52 项」、§5「56 项」、实测 70）、`README.md` 仍列「旧布局一次性迁移」（代码 `f742418a` 已删）、`jobs.rs` 注释仍写「含旧布局迁移」 | 刀47 对账 | **✅ 已修（刀47，2026-12-10）** |
 
@@ -80,7 +80,7 @@
 | ~~W2~~ | ~~粘贴真落盘 / 导入弹窗交互的**窗口级**测试~~ | **✅ 已补（刀48 + 刀50，2026-12-10）**：`paste_lands_on_disk_beside_selection_and_at_root` 走完「剪贴板绝对路径 → 相对换算 → 落点 → 真后台线程 → `drain_ops` → 回填 → 磁盘断言」；`import_dialog_copies_into_module_root_and_rejects_missing_paths` 覆盖「路径不存在 → 返回 false + 提示」与「有效路径 → 复制进模块根 + 通知 + 关窗」 | **余**：弹窗的**可见性与点按**仍只能手工验收——Dialog 的 `render` 需要 `WindowState` 根实体，测试窗口没有（实测 panic 在 `gpui_component::root::WindowState::read`），补它要先给测试窗装 `Root` |
 | W3 | 引用目录跨根展开（P3-1） | 整块折叠已做；目录级展开是产品决定（只读引用要不要可展开） | 等拍板 |
 | ~~W4~~ | ~~工具栏「显示不全」（P4-2）~~ | **✅ 已澄清（刀49，2026-12-10 实测）**：受支持的最窄侧栏（`LEFT_DOCK_MIN` = 16rem = 256px）下，出厂 6+2 与「8 个全塞左槽」都恰好放得下，余量 **0px**；只有 200px（低于下限、拖不到）才叠压（左组 12..156 撞右组 112..160）。**结论**：不引入折叠，改为把「零余量天花板」钉成回归用例（`toolbar_fits_the_narrowest_dock_width_even_with_all_buttons_on_one_side`） | 若将来加第 9 枚按钮 / 往左槽塞文字或下拉：先抬 `LEFT_DOCK_MIN`，再跑该用例 |
-| W5 | 巨型文件拆分（P4-1） | 属结构性重构，不与功能收口混提交（当前 `store.rs` 2860 / `chrome.rs` 2688 / `actions.rs` 2224） | 见 §7 建议 4；单独分支 |
+| W5 | 巨型文件拆分（P4-1） | 属结构性重构，不与功能收口混提交。**2026-12-10 刀52 已拆 `chrome.rs`**（2743 → 579/575/553/517/364/226 六个文件，逐行多重集比对证明零逻辑变化）；余 `store.rs` 3188 / `actions.rs` 2338 / `tests.rs` 1681 | 见 §7 建议 4；余下部分按「一刀一提交」继续 |
 | ~~W6~~ | ~~复制固定加 `_copy` 后缀，跨目录也加~~ | **✅ 已修（刀46，2026-12-10）**：`copy_entry` 先判目标目录是否等于源所在目录；同目录 `name_copy` → `name_copy_1`，跨目录先按原名、撞名才 `_copy`。粘贴（`Paste` → `copy_entry`）语义随之修正 | 用例：跨目录保留原名 / 跨目录撞名加 `_copy` / 同目录必加 `_copy` 三条 |
 | ~~W7~~ | ~~**剪贴板状态锁在草稿箱模块内**，跨模块搬运没有通道~~ | **✅ 已修（刀51，2026-12-10）**：新模块 `shared::file_clipboard`（Windows `CF_HDROP` 读写，`windows-sys` FFI）+ `ScratchpadHost::{copy_files_to_system_clipboard, system_clipboard_files}` 两个带默认实现的端口方法。**复制**把绝对路径写进系统剪贴板（资源管理器可粘贴），**剪切**不写（避免二次搬运）；内部剪贴板为空时 `ctrl-v` 读系统剪贴板并**复制**导入（文件 + 目录，落点沿用选中目录）。**余**：应用内跨模块总线（`FileOpsBus`，含归档 ↔ 草稿）仍是 §7 建议 6 的完整形态，未做 | 若之后做总线：把 `ProviderId::System` 作为其中一个源，这两个端口方法退化为总线的一个后端 |
 | ~~W8~~ | ~~文件元数据两套 sidecar 口径，书签不随归档往返~~ | **✅ 已修（2026-12-08 / 12-09）**：书签落点收敛到集中 sidecar（`82676885`）+ `MetaPort` 端口（`crates/app/src/editor_ports/meta.rs`，草稿文件便携层 = `.RSmeta/scratchpad/meta/`，本机层 = `.RSmeta/doc-meta/`），归档采集（`archive.rs::source_meta_path`）与取回读写同一路径。**余**：端到端用例仍只到 service 层（`t132`） | 补一条「书签 → 归档 → 取回 → 编辑器可见」全链用例 |
@@ -108,27 +108,34 @@ Get-Clipboard -Format FileDropList                              # Shell 侧交�
 | 文件 | 行数 |
 | --- | ---: |
 | `store.rs` | 3188 |
-| `scratchpad_view/chrome.rs` | 2743 |
 | `scratchpad_view/actions.rs` | 2338 |
 | `scratchpad_view/tests.rs` | 1681 |
 | `jobs.rs` | 1369 |
 | `scratchpad_view/rows.rs` | 1054 |
 | `scratchpad_view/primitives.rs` | 871 |
-| `scratchpad_view.rs` | 556 |
+| `scratchpad_view/chrome.rs` | 579 |
+| `scratchpad_view/chrome_header.rs` | 575 |
+| `scratchpad_view.rs` | 561 |
+| `scratchpad_view/chrome_search.rs` | 553 |
+| `scratchpad_view/chrome_dialogs.rs` | 517 |
 | `models.rs` | 457 |
 | `scratchpad_view/scratchpad_toolbar.rs` | 382 |
+| `scratchpad_view/chrome_refs_trash.rs` | 364 |
 | `scratchpad_view/search.rs` | 282 |
+| `scratchpad_view/chrome_tree.rs` | 226 |
 | `host.rs` | 187 |
 | `watch.rs` | 139 |
 | `lib.rs` | 53 |
 | `scratchpad_view/dnd.rs` | 28 |
 | `commands.rs` | 23 |
-| **合计（16 个文件）** | **15351** |
+| **合计（21 个文件）** | **15427** |
 
 配套：`crates/shared/src/file_clipboard.rs` **297 行**（`CF_HDROP` 载荷编解码 + Windows FFI + 5 项单测 + 1 项真机探针），不计入草稿箱规模。
+刀52 把原 `chrome.rs`（2743 行）按职责切成 6 个文件，模块头开销 +76 行，逻辑行零变化
+（拆分后做了「逐行多重集比对」：允许的差异只有 `pub(super)`、import、模块文档、重复常量删除）。
 
 规模对比基线（2026-11-28，**非空行**口径 `Measure-Object -Line`，与上表物理行数是两套口径，勿混用）：合计 12769 行、56 项测试；
-今日同口径为 14485 行、75 项测试（物理行数 15351，含空行与注释）。增量来自刀42–刀51 的功能落地与用例
+今日同口径为 14485 行、75 项测试（物理行数 **15427**，含空行与注释；刀52 拆分再加 76 行模块头）。增量来自刀42–刀52 的功能落地与用例
 （导入 Dialog / 剪贴板粘贴 / 替换两阶段 / 书签管理面 / 工具栏统一 / 粘贴整链 / 容量天花板 / 导入链 /
 系统文件剪贴板互通），不是重构膨胀。
 
@@ -309,7 +316,7 @@ Get-Clipboard -Format FileDropList                              # Shell 侧交�
     状态栏显示「已导入所选文件」、**外部源文件仍在**（只复制）。
     再验一次「剪切不写系统剪贴板」：草稿里「剪切」某文件 → 到资源管理器 `Ctrl+V` → 应粘不出东西。
 
-## 9. 2026-12-10 复核与本次落地（刀45–刀47）
+## 9. 2026-12-10 复核与本次落地（刀45–刀52）
 
 ### 9.1 本次改了什么
 
@@ -323,6 +330,8 @@ Get-Clipboard -Format FileDropList                              # Shell 侧交�
 | 刀50 | 导入链用例（W2 余项） | `1f59f9fa` | `tests.rs::import_dialog_copies_into_module_root_and_rejects_missing_paths`：不存在路径 → 返回 false + 提示「请先添加要导入的文件路径」；有效路径 → 关窗 + 后台复制 + 磁盘上有 `scratchpad/raw.csv` + 通知「已导入所选文件」。**限制**：测试窗无 `WindowState` 根实体，Dialog 渲染即 panic，故弹窗可见性不在此断言 |
 | 刀51 | 剪贴板跨应用互通（W7） | 本文所在提交 | `shared/src/file_clipboard.rs`：`build_payload` / `parse_payload` 纯函数（DROPFILES 头 + UTF-16LE 双 NUL + ANSI 容错 + 截断不 panic）、`write_paths` / `read_paths` 走 `windows-sys`（`OpenClipboard` / `GlobalAlloc` / `SetClipboardData` / `GlobalSize`；`CF_HDROP = 15` 因 0.61 未导出常量而自定义）；`host.rs` 加两个带默认实现的端口方法；`actions.rs` 复制投系统剪贴板、内部剪贴板为空时从系统剪贴板导入；`store::import_external_entry(source, target)` 支持目录与落点，`jobs::Job::Import` 加 `target`；拖入不再拒绝文件夹。用例：`copy_publishes_absolute_paths_to_system_clipboard_but_cut_does_not`、`paste_imports_files_from_system_clipboard_into_selected_folder`；真机探针 `probe_round_trip_through_the_real_clipboard`（`#[ignore]`）写后读回一致，PowerShell `Get-Clipboard -Format FileDropList` 交叉复核到同一批路径 |
 
+| 刀52 | 巨型文件拆分（W5 第一步） | 本文所在提交 | `chrome.rs` 2743 行按职责切成 6 个：装配 `chrome.rs` 579 / 头与书签 `chrome_header.rs` 575 / 搜索 `chrome_search.rs` 553 / 弹窗 `chrome_dialogs.rs` 517 / 引用回收站 `chrome_refs_trash.rs` 364 / 树 `chrome_tree.rs` 226。全部是 `impl ScratchpadView` 的搬迁：跨文件方法加 `pub(super)`，常量只留在真正使用它的 `chrome_header.rs`，import 用 `cargo fix` 收敛到零告警。**零逻辑变化的证据**：拆分前后做「逐行多重集比对」（忽略空行 / 注释 / `use` / `pub(super)` / `impl` 大括号），两侧差额均为 **0**；`cargo test -p rds-scratchpad` 75 passed、clippy 0 告警、`rds-workbench`+`rds-app` check exit 0 |
+
 ### 9.2 复核结论（与 12-08 那次相比的变化）
 
 - **已不再是问题**：
@@ -333,7 +342,8 @@ Get-Clipboard -Format FileDropList                              # Shell 侧交�
      只剩「目录 ↔ 布局 ↔ 编码串」换算，旧 `scratchpad.toolbar` BTreeMap 只服务一次性迁移。
   4. 深度限制已释放（`UNBOUNDED_DEPTH`），旧的 `MAX_DEPTH=4` 不再约束搜索/复制。
   5. 旧布局迁移整段删除（`f742418a`），`ProjectPaths` 成为路径唯一来源。
-- **仍是问题**（按优先级）：**W5** 巨型文件拆分（`store.rs` 3188 / `chrome.rs` 2743 / `actions.rs` 2338，物理行）
+- **仍是问题**（按优先级）：**W5** 巨型文件拆分 —— `chrome.rs` 已拆（刀52，六个文件均 ≤579 行），
+  余 `store.rs` 3188 / `actions.rs` 2338 / `tests.rs` 1681（物理行）
   → **W3** 引用目录级展开（等拍板）。
   （W2 已由刀48 + 刀50 补齐（余下的弹窗可见性受测试窗 `WindowState` 限制）；W4 已由刀49 实测澄清为
   「零余量容量上限」而非缺口；W7 已由刀51 打通「草稿 ↔ 系统剪贴板」，应用内总线仍留在 §7 建议 6。）

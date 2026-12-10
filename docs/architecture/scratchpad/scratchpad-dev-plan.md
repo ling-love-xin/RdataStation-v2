@@ -76,6 +76,31 @@ W7 原先是「剪贴板锁在模块内、跨模块无通道」，两条候选�
 
 **未做**：应用内跨模块总线（`FileOpsBus`，归档 ↔ 草稿）；外部剪贴板的「剪切」语义（有意不做，避免删外部源）。
 
+### 2026-12-10（刀52）— `chrome.rs` 按职责拆分（W5 第一步）
+
+`chrome.rs` 2743 行里塞着装配 + 面板头 + 搜索 + 树 + 引用回收站 + 四个弹窗。按**职责边界**（不是按行数）
+切成 6 个文件，全部是同一 `impl ScratchpadView` 的方法搬迁：
+
+| 文件 | 行数 | 内容 |
+| --- | ---: | --- |
+| `chrome.rs` | 579 | 装配 `render_scratchpad` + `persist_toolbar_cfg` |
+| `chrome_header.rs` | 575 | 面板头 / 分组头 / 书签分区（自定义工具栏常量迁到这里，因为只有它用） |
+| `chrome_search.rs` | 553 | 搜索行与搜索结果面板 |
+| `chrome_dialogs.rs` | 517 | 外部引用 / 导入 / 替换预览 / 标签四个弹窗 |
+| `chrome_refs_trash.rs` | 364 | 外部引用分区 + 回收站分区 |
+| `chrome_tree.rs` | 226 | 树装配（行高表 / 虚拟列表 / 空态） |
+
+搬迁规则：跨文件调用的方法加 `pub(super)`（父模块 = `scratchpad_view`，兄弟互见）；
+`use` 只留各文件真正用到的（`cargo fix` 收敛）；常量不复制，留在唯一使用者所在文件。
+
+**零逻辑变化的证据**：拆分前后做逐行多重集比对（忽略空行 / 注释 / `use` / `pub(super)` / `impl` 括号），
+`only_old = 0`、`only_new = 0`；`cargo test -p rds-scratchpad` **75 passed**、
+`cargo clippy -p rds-scratchpad --all-targets` 计数 0、`cargo check -p rds-workbench -p rds-app` exit 0。
+
+**没做的事**：§7 建议 4 提的 `ScratchpadChrome` 纯渲染类型（把 `&mut self` 的渲染方法变成
+`&ScratchpadState + 回调束`，用编译期保证 render 纯读）——那是签名级改造，会影响全部渲染函数与
+所有 `cx.listener` 闭包，代价明显高于切文件，等一次明确拍板；`store.rs` / `actions.rs` 的拆分同理。
+
 ### 11-29 ~ 12-09 补记（当时未入册）
 
 | 日期 | 内容 | 提交 / 位置 |
