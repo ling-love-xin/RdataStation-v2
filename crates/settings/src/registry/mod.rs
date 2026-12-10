@@ -275,6 +275,9 @@ pub enum Slot {
     ResultPanelSegmentRows,
     /// 【取数口径】直接获取所有结果集（不分段、一直取到底；引擎侧 `cap = None`）。
     ResultPanelFetchAll,
+    /// 【取全部确认】点「获取全部数据」是否先弹确认框（默认开；对齐 DBeaver
+    /// `ResultSetPreferences.CONFIRM_RS_FETCH_ALL` 与浮层里的「不再询问」开关）。
+    ResultPanelConfirmFetchAll,
     /// 【DBeaver 工具条配置】状态栏被隐藏的命令 id 列表（逗号分隔，自由文本）。
     ResultPanelHiddenStatusCommands,
     /// 【计算页持久化】启用的统计项 id 列表（逗号分隔，顺序即行序）。
@@ -432,6 +435,7 @@ pub fn slot_for(key: &str) -> Option<Slot> {
         "result_panel.height_rem" => Slot::ResultPanelHeight,
         "result_panel.segment_rows" => Slot::ResultPanelSegmentRows,
         "result_panel.fetch_all" => Slot::ResultPanelFetchAll,
+        "result_panel.confirm_fetch_all" => Slot::ResultPanelConfirmFetchAll,
         "result_panel.hidden_status_commands" => Slot::ResultPanelHiddenStatusCommands,
         "result_panel.stats_items" => Slot::ResultPanelStatsItems,
         "result_panel.group_sort" => Slot::ResultPanelGroupSort,
@@ -567,6 +571,8 @@ pub fn slot_kind(slot: Slot) -> KindTag {
         Slot::ResultPanelHeight => KindTag::Number,
         // 【取数口径】取全部开关（设置页勾选；宿主网关每次执行读取）。
         Slot::ResultPanelFetchAll => KindTag::Bool,
+        // 【取全部确认】问 / 不问（浮层里的「不再询问」写它，设置页也可改）。
+        Slot::ResultPanelConfirmFetchAll => KindTag::Bool,
         // 自由文本（逗号分隔的命令 id）：面板末端 ▾ 菜单与设置页都可写。
         Slot::ResultPanelHiddenStatusCommands => KindTag::Text,
         // 自由文本（逗号分隔的统计项 id）：计算页工具条 ＋ / 行尾 × / Reset 与设置页都可写。

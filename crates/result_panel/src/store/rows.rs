@@ -210,10 +210,15 @@ impl Rows {
             return NullBits::Unknown;
         }
         let cols = self.row(0).map_or(0, <[CellValue]>::len);
+        // 逐页直读，**不**走 `self.iter()`：那条每行都要 `page_of` 二分（页数上万时
+        // 一份 100 万行的结果就是 100 万次二分）。这里页游标天然单调，每行 O(1)。
+        // 位图一次按精确容量开好（`rows × cols` 个 bool），避免 push 过程中反复扩容。
         let mut bits = Vec::with_capacity(self.len.saturating_mul(cols));
-        for row in self.iter() {
-            for column in 0..cols {
-                bits.push(matches!(row.get(column), Some(CellValue::Null)));
+        for page in self.pages.iter() {
+            for row in page.iter() {
+                for column in 0..cols {
+                    bits.push(matches!(row.get(column), Some(CellValue::Null)));
+                }
             }
         }
         NullBits::Exact {

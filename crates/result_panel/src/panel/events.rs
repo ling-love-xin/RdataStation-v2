@@ -646,6 +646,23 @@ impl ResultPanel {
         self.queue.request(crate::ports::ResultRequest::FetchMore, cx);
     }
 
+    /// 【取数在途】宿主在「取数请求真提交出去」那一帧把这一位置真（回执落地后清回）。
+    ///
+    /// 面板自己判不了在途：`FetchMore` / `FetchAll` 只是入队，真正跑在宿主的执行通道里
+    /// （独立 tokio runtime），面板拿不到「这一轮跑完没」。所以这一位由宿主推，面板只消费：
+    /// 状态栏两钮据此置灰、并摆一颗 `Spinner` + 「取数中…」。
+    ///
+    /// 为什么不能只靠 `sync`（`ResultSyncInput::loading_more`）：回执落地才会 `sync`，
+    /// 而从点下到回执之间有整段库往返——那一段正是用户以为卡死、连点几次（每次都是
+    /// 一次全量重查）的窗口。
+    pub fn set_fetching_more(&mut self, fetching: bool, cx: &mut Context<Self>) {
+        if self.fetching_more == fetching {
+            return;
+        }
+        self.fetching_more = fetching;
+        cx.notify();
+    }
+
     /// 【第 72 批】`CTRL+SHIFT+=` 的取全部入口（DBeaver `fetch.all`，`plugin.xml:1070`）
     ///
     /// 与状态栏「获取全部数据」钮**同一条路**：只送 [`crate::ports::ResultRequest::AskFetchAll`]
@@ -1612,7 +1629,23 @@ impl ResultPanel {
             return;
         }
         self.fetch_all_confirm_open = true;
+        // 【取全部确认】「不再询问」每次都从「没勾」开始：勾选框不该替用户记上次的选择，
+        // 真值在设置项里（用户真想关掉，勾一次并点继续就永久关掉了）。
+        self.fetch_all_confirm_dont_ask = false;
         self.open_fetch_all_confirm_dialog(window, cx);
+        cx.notify();
+    }
+
+    /// 【取全部确认】浮层里「不再询问」勾选框的新态（勾 = true）。
+    ///
+    /// 只改本帧态，不碰设置：写盘要宿主出手（面板不认识 settings crate），
+    /// 用户在浮层上点「继续」时随 [`crate::ports::ResultRequest::SetFetchAllConfirm`]
+    /// 一起送出去——中途取消就等于没勾过。
+    pub(crate) fn set_fetch_all_confirm_dont_ask(&mut self, checked: bool, cx: &mut Context<Self>) {
+        if self.fetch_all_confirm_dont_ask == checked {
+            return;
+        }
+        self.fetch_all_confirm_dont_ask = checked;
         cx.notify();
     }
 

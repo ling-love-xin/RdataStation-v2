@@ -265,6 +265,12 @@ pub struct ResultControls {
     /// `ActiveStatusMessage` + `UIIcon.COMPILE`，点它异步 `readRowCount`，算完把数字
     /// **就地显示在标签上**）。面板构造：点击 → 宿主跑 `count(*)`；`None` = 不摆
     pub count_rows: Option<AnyElement>,
+    /// 【取数在途】忙碌指示（转圈 + 「取数中…」；面板注入，`None` = 没在取数）
+    ///
+    /// 摆在「获取下一段 / 获取全部」之后、导出分隔线之前：它说明的是这两颗钮的状态，
+    /// 位置跟着它们走。DBeaver 那侧没有这颗元素——它在底部进度条报「Fetching …」，
+    /// 本仓没有那条进度条，把提示放到按钮身边是**有意差异**（属本仓自研呈现，不是复刻）。
+    pub busy: Option<AnyElement>,
 }
 
 /// 结果区一次要画的东西（面板一次读齐；`render` 只负责画）
@@ -827,6 +833,8 @@ pub fn render_status_row(
     left_ops.append(&mut pager_ops);
     left_ops.extend(fetch_page);
     left_ops.extend(fetch_all);
+    // 【取数在途】忙碌指示紧跟两钮（`None` = 没在取数，不出任何元素）
+    left_ops.extend(controls.busy);
     if !left_ops.is_empty() && export_op.is_some() {
         left_ops.push(separator());
     }

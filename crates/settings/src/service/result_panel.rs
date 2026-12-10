@@ -191,6 +191,17 @@ pub(crate) fn apply_slot(
             }
             persist(&cx.global::<Settings>().clone());
         }
+        Slot::ResultPanelConfirmFetchAll => {
+            // 【取全部确认】问 / 不问：布尔项，下一次点「获取全部数据」即生效。
+            let Some(ask) = value.as_bool() else {
+                return false;
+            };
+            {
+                let settings = cx.global_mut::<Settings>();
+                settings.result_panel.confirm_fetch_all = ask;
+            }
+            persist(&cx.global::<Settings>().clone());
+        }
         Slot::ResultPanelSidebarWidth => {
             // 【R5】右栏宽度：数值项，超出 192~640 直接拒绝（不静默夹取 ——
             // 手柄拖拽路径自己夹，设置页手填则按登记范围报错）。
@@ -619,8 +630,24 @@ impl crate::service::SettingsService {
         persist(&cx.global::<Settings>().clone());
     }
 
-    /// 【工具条配置】写状态栏隐藏的命令 id 列表（面板末端 ▾ 菜单点一次就落一次盘）。
+    /// 【取全部确认】写「点获取全部数据是否先确认」。
     ///
+    /// 唯一调用方是确认浮层里的「不再询问」（勾上 + 点「继续」= 写 false，对齐 DBeaver
+    /// `ConfirmationDialog.buttonPressed` 把 `NEVER` 写进 `confirm.CONFIRM_RS_FETCH_ALL`）。
+    /// 设置页也能改同一项，所以这里不做单向限制：为 true 时同样写回（用户可重新打开）。
+    /// 与现值相同则不写盘。
+    pub fn set_result_panel_confirm_fetch_all(ask: bool, cx: &mut App) {
+        if cx.global::<Settings>().result_panel.confirm_fetch_all == ask {
+            return;
+        }
+        {
+            let settings = cx.global_mut::<Settings>();
+            settings.result_panel.confirm_fetch_all = ask;
+        }
+        persist(&cx.global::<Settings>().clone());
+    }
+
+    /// 【工具条配置】写状态栏隐藏的命令 id 列表（面板末端 ▾ 菜单点一次就落一次盘）。
     /// 与现值相同则不写盘；面板自己已经重绘，这里不 `refresh_windows`。
     pub fn set_result_panel_hidden_status_commands(list: &str, cx: &mut App) {
         let normalized = normalize_command_list(list);

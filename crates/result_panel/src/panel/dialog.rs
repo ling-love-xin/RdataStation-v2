@@ -350,7 +350,32 @@ impl ResultPanel {
                                         .child(SharedString::from(format!(
                                             "当前已取 {rows} 行，新抓到的行会接在后面。"
                                         )))
-                                })),
+                                }))
+                                // 【取全部确认】「不再询问」：对齐 DBeaver 的
+                                // `ConfirmationDialog.toggleMessage`（勾上 + 确定 → 把
+                                // `NEVER` 写进 `confirm.CONFIRM_RS_FETCH_ALL`，`:297-352`）。
+                                // 只在本帧记账，写盘在「继续」那一下（取消 = 没勾过）。
+                                .child({
+                                    let panel = panel.clone();
+                                    let ticked = panel
+                                        .upgrade()
+                                        .is_some_and(|panel| panel.read(cx).fetch_all_confirm_dont_ask);
+                                    Checkbox::new(ElementId::Name(SharedString::from(
+                                        "editor-result-fetch-all-confirm-dont-ask",
+                                    )))
+                                        .checked(ticked)
+                                        .label(tr("以后不再询问"))
+                                        .on_click(move |checked, _window, app| {
+                                            if let Some(panel) = panel.upgrade() {
+                                                let checked = *checked;
+                                                panel.update(app, |panel, cx| {
+                                                    panel.set_fetch_all_confirm_dont_ask(
+                                                        checked, cx,
+                                                    )
+                                                });
+                                            }
+                                        })
+                                }),
                         )
                         .child(
                             div()
@@ -383,16 +408,35 @@ impl ResultPanel {
                                             );
                                         }),
                                 )
-                                .child(
+                                .child({
+                                    // 勾了「不再询问」就先落一次设置，再发真取数：
+                                    // 顺序与 DBeaver 一致（先记 `NEVER` 再 `runDataPump`）。
+                                    let go_panel = panel.clone();
                                     Button::new("editor-result-fetch-all-go")
                                         .primary()
                                         .small()
                                         .label(tr("继续"))
                                         .debug_selector(|| "editor-result-fetch-all-go".to_string())
                                         .on_click(move |_, _window, app| {
+                                            let dont_ask = go_panel
+                                                .upgrade()
+                                                .is_some_and(|panel| {
+                                                    panel.read(app).fetch_all_confirm_dont_ask
+                                                });
+                                            if dont_ask {
+                                                go_queue.request(
+                                                    ResultRequest::SetFetchAllConfirm { ask: false },
+                                                    app,
+                                                );
+                                            }
+                                            // 「继续」= 确认并关框（DBeaver 按 `YES` 后对话框自行收）
+                                            go_queue.request(
+                                                ResultRequest::CloseFetchAllConfirm,
+                                                app,
+                                            );
                                             go_queue.request(ResultRequest::FetchAll, app);
-                                        }),
-                                ),
+                                        })
+                                }),
                         ),
                 )
                 .on_close(move |_, _window, cx| {

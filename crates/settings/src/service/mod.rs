@@ -266,6 +266,10 @@ pub fn value_by_key(settings: &Settings, key: &str) -> Option<SettingValue> {
         }
         // 【取数口径】直接获取所有结果集（默认关）
         Slot::ResultPanelFetchAll => SettingValue::Bool(settings.result_panel.fetch_all),
+        // 【取全部确认】问 / 不问（默认问；浮层「不再询问」写它）
+        Slot::ResultPanelConfirmFetchAll => {
+            SettingValue::Bool(settings.result_panel.confirm_fetch_all)
+        }
         // 【工具条配置】隐藏命令 id 列表（逗号分隔自由文本）
         Slot::ResultPanelHiddenStatusCommands => {
             SettingValue::Text(settings.result_panel.hidden_status_commands.clone())
@@ -558,7 +562,10 @@ impl SettingsService {
             | Slot::ResultPanelFontTemporal
             | Slot::ResultPanelFontBool
             | Slot::ResultPanelFontBlob
-            | Slot::ResultPanelShowFilterPanel => result_panel::apply_slot(slot, value, window, cx),
+            | Slot::ResultPanelShowFilterPanel
+            | Slot::ResultPanelConfirmFetchAll => {
+                result_panel::apply_slot(slot, value, window, cx)
+            }
             Slot::LayoutLocked
             | Slot::LayoutDashboardEnabled
             | Slot::LayoutLeftSidebarWidth

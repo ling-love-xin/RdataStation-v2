@@ -193,6 +193,11 @@ pub struct ResultSyncInput {
     /// 还能取下一段
     pub has_more: bool,
     /// 正在取下一段（滚动到底自动加载的进行态）
+    ///
+    /// 【取数在途】两个来源，都是宿主推的：`FetchMore` 与 `FetchAll` 真提交出去那一帧
+    /// （宿主 `EditorResultHost::flush_actions` 置位），回执落槽那一帧清回
+    /// （`on_envelope`）。消费方是状态栏两颗取数钮的置灰与「取数中…」。
+    /// 早先它只写不读（`sync_input` 里恒 `false`），两钮因此从无在途态。
     pub loading_more: bool,
     /// 「洞察此列」能不能给
     pub insight_available: bool,
@@ -271,6 +276,13 @@ pub struct ResultPanel {
     /// 打开由宿主决定（判完「还有没有下一段」才来调 `open_fetch_all_confirm`），
     /// 面板只负责呈现与收口。
     pub(crate) fetch_all_confirm_open: bool,
+    /// 【取全部确认】浮层里那颗「不再询问」勾选框的本帧态（**只活到浮层关闭**）。
+    ///
+    /// 真值不在这里：写盘的那一份是设置项 `result_panel.confirm_fetch_all`（面板不认识
+    /// settings crate，只能把意图经 [`crate::ports::ResultRequest::SetFetchAllConfirm`]
+    /// 交给宿主落地）。本字段只回答一件事——「这次点继续要不要顺手把它关掉」。
+    /// 每次打开浮层都置回 false（默认不替用户改设置，对齐 DBeaver 复选框出生未勾）。
+    pub(crate) fetch_all_confirm_dont_ask: bool,
     /// 【第 75 批】「跳转到列」浮层（DBeaver `CMD_GO_TO_COLUMN` → `askForColumnToGo`，
     /// `ResultSetHandlerMain:526-534 / 762-849`）。
     ///

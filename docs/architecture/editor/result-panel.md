@@ -11239,6 +11239,123 @@ render：v_resizable("editor-result-split").with_state(&self.split_state)
   但没有「模拟按下手柄并 mouse-up」的现成入口，自己造一套拖拽模拟收益不抵。
   记为**已知缺口**，需人工拖一次确认（拖动 → 关窗重开 → 高度是否沿用）。
 
+### 9.78 状态栏「获取数据 / 获取全部数据」：图标化、可关确认、在途闸门（2026-12-10）
+
+用户三问并已拍板「按刀 B 做、刀 D 也做，总原则最好对齐 DBeaver」：两钮是不是没接线？
+为什么「获取全部数据」要先确认、点下去还像卡死？为什么是文字而不是图标？三问的答案
+分别是「命令链是通的，断的是**在途状态**」「照搬了 DBeaver 的确认框、没搬它的『不再询问』，
+且没有在途闸门 → 连点即多次并发全量重查」「DBeaver 那两颗就是图标」。
+
+#### 9.78.1 事实（先取证，不改代码）
+
+- 命令链本来就通：点钮 → `ResultRequest::FetchMore`（`panel/render.rs`）/`AskFetchAll`
+  → 宿主分派 → `Plan::Run` → 执行 → 回执落槽；集成用例
+  `tests/editor_result_exec.rs`、`tests/editor_result_view.rs` 已覆盖。
+- 断的是**在途**，三处：`crates/app/src/editor_result_view.rs::sync_input` 把
+  `loading_more` 硬编码 `false`；`ResultPanel.fetching_more` 只写不读（零渲染消费）；
+  两钮既无 `.disabled()` 也无在途闸门，翻译侧 `editor_result_exec.rs` 明写
+  「没有 `can_fetch_more` 也照跑」。
+- 确认框：第 72 批对齐 DBeaver `CONFIRM_RS_FETCH_ALL` 加的（`panel/dialog.rs`），
+  但 DBeaver 的 `ConfirmationDialog.confirmAction` 带「不再询问」勾选
+  （`toggleMessage` 读 `confirm.general.toggleMessage`，按下后把 `ALWAYS`/`NEVER` 写进
+  `confirm.CONFIRM_RS_FETCH_ALL`），本仓只搬了弹窗没搬开关。
+- 图标：`dbeaver-ref/plugins/org.jkiss.dbeaver.ui.editors.data/plugin.xml` 里
+  `fetch.page` → `icons/sql/resultset_fetch_page.svg`（单枚向下箭头）、`fetch.all` →
+  `resultset_fetch_all.svg`（双枚）——本仓写文字属孤例。
+- 卡死的机械原因（三条）：确认后浮层不关、`has_more` 仍真、按钮仍可点 → 再点再弹再发，
+  而 `FetchAll` 是 `placement: Replace` 从头取到底，连点三次 = 三个全量重查并发；
+  确认到回执落地之间界面零变化（无转圈、不置灰、状态行无字），与真卡死无法区分；
+  落地时 UI 线程做整份结果的全量遍历。
+
+#### 9.78.2 刀 A：两钮改图标 + 常驻置灰
+
+- `.label(..)` 换成 `.icon(IconName::ChevronDown)` / `.icon(IconName::ChevronsDown)`
+  （与翻页四钮的 `ChevronLeft/Right` 同族），tooltip 保留。
+- **常驻**：此前 `has_more` 为假时元素直接不注入，取完之后按钮凭空消失。现在始终渲染，
+  `has_more` 为假时 `.disabled(true)`——对齐 DBeaver「命令因 `isHasMoreData()` 为假而置灰」。
+- **有意未做**：`status_action_placeholders()` 的 13 项**没有**补 FetchPage/FetchAll。
+  补表会改变 `FIRST_PAGER_ACTION` / `FIRST_SYSTEM_ACTION` 两个分组下标，并牵动
+  `grid/tests.rs::status_action_placeholders_follow_dbeaver_group_order` 的切片断言；
+  收益只是「无结果集回退态少两颗凭空消失的钮」，风险大于收益，按已知差异处理。
+
+#### 9.78.3 刀 B：确认框可关（设置项 + 浮层勾选）
+
+- 新增设置项 `result_panel.confirm_fetch_all`（bool，默认 **true**）。四段链路照
+  `height_rem` 范式：模型字段 + 默认值函数 / `Slot::ResultPanelConfirmFetchAll` +
+  `slot_for` 键映射 + `slot_kind` / `SettingSpec`（`section: result_panel`、`group: data`、
+  `SettingKind::Bool`、`default_json: "true"`）/ `value_by_key` 读臂 + `apply_slot` 写臂 /
+  公开写入口 `SettingsService::set_result_panel_confirm_fetch_all`。
+- 浮层加「以后不再询问」`Checkbox`（组件 `checkbox::Checkbox`，不自绘）：**只在本帧记账**
+  （`ResultPanel::fetch_all_confirm_dont_ask`，每次打开重置为 false），点「继续」时先发
+  `ResultRequest::SetFetchAllConfirm { ask: false }` 再发 `FetchAll`——顺序对齐 DBeaver
+  「先记 `NEVER` 再 `runDataPump`」；中途取消 = 没勾过。
+- 面板不认识 settings crate（依赖只能向下），所以写盘经新请求
+  `ResultRequest::SetFetchAllConfirm { ask }` 交宿主落地
+  （`editor_result_actions.rs` → `with_settings` → `set_result_panel_confirm_fetch_all`）。
+- 宿主 `AskFetchAll` 改成三岔：无下一段 → 只回提示（不弹）；设置说问 → 开浮层；
+  设置说不问 → 直接 `return Some(ResultRequest::FetchAll)` 交回执行层（不弹框）。
+  缺 `Settings` 全局（headless）时按「问」处理，最保守。
+- **顺带修掉一个真 bug**：「继续」此前只发 `FetchAll`，**没有任何一路关框**——
+  浮层留屏、拦着背景输入，用户看到的就是「点了没反应」。现在「继续」显式追加
+  `ResultRequest::CloseFetchAllConfirm`（DBeaver 按 `YES` 后对话框自行收）。
+
+#### 9.78.4 刀 C：在途闸门 + 忙碌反馈
+
+- `EditorResultHost` 新增 `fetching: Rc<RefCell<HashSet<DocumentId>>>`（集合而非 bool：
+  用户可以在 A 文档取数期间切到 B，单个 bool 会把 A 的在途算到 B 头上）。
+- **置位**：`flush_actions` 在出口回 `Reply::Submitted` 且请求为 `FetchMore`/`FetchAll`
+  时插入当前文档（`Refused` / `Failed` 不置），并立刻 `panel.set_fetching_more(true)`——
+  不等回执，点下去这一帧就要有反应。
+- **清位**：泵的通知循环改调新方法 `EditorResultHost::on_envelope(&touched, cx)`
+  （先清位再 `resync`）。成功、失败、被取消都清——一次执行错误若不清，两钮会永久置灰。
+- **投影**：`resync` 在 `sync_input` 之后用 `ResultSyncInput { loading_more: 在途?, ..input }`
+  覆盖那一位（不改 `sync_input` 签名，避免 ~20 处测试调用点跟着改）。
+- **UI**：两钮 `.disabled(!has_more || fetching_more)`；两钮之后、导出分隔线之前插
+  `Spinner` + 「取数中…」（`ResultControls::busy` 新槽位，只由状态行消费）。
+
+#### 9.78.5 刀 D：落地成本（只动证得住的那一处）
+
+`Rows::null_bits()` 原先走 `self.iter()`，而 `iter()` 对**每一行**都要 `page_of` 二分
+（页数上万时，100 万行 = 100 万次二分）。改为逐页直读：页游标天然单调，每行 O(1)，
+位图仍按 `rows × cols` 精确开容量。语义（`NullBits::Exact` 的逐格判据、空结果返回
+`Unknown`）一字未改。
+
+**评估过但本轮未动**（如实记，不假装做了）：
+- `Rows::from_matrix` / `null_bits()` / `try_spill` 仍是三次全量遍历。`from_matrix` 只是
+  把行搬进页（不逐格触碰），`null_bits` 是唯一纯扫描（已按上面收敛），`try_spill` 里的
+  遍历是灌 DuckDB 的必要 I/O，三者无法合并成一次而不改 `Rows` 的公开面。
+- `try_spill_with_limit` 里的 `memory_rows().cloned()` 看着像深拷贝，实际 `clone` 只加一次
+  `Arc` 引用计数（`Rows` 是分页 `Arc` 容器），**不是**性能问题，故不动。
+- 把 `entry_of` 整体挪到回执侧 tokio 线程是更大的结构改动（回执入口分散在泵与端口），
+  本轮不做。
+
+#### 9.78.6 验证与缺口（如实）
+
+- **编译验证（首轮，刀 A/B/C）**：`cargo check -p rds-result-panel --lib -j 1` **通过**
+  （`Finished dev profile [unoptimized] target(s) in 4m 36s`，0 error 0 warning）。
+- **编译验证（复核轮）**：`cargo check -p rds-app --lib -j 1` **首跑红** —— `E0282`：
+  `flush_actions` 里 `let pairs = leftover.into_iter().map(…).collect()` 推到
+  `sink(pairs, …)` 时缺类型标注（`ExecSink` 是 `Rc<dyn Fn(Vec<(ResultRequest, PanelFacts)>, …)>`，
+  trait object 的入参类型不参与 `collect` 的推断）。补
+  `let pairs: Vec<(ResultRequest, PanelFacts)>` 后通过（`Finished dev profile … in 14.52s`）；
+  刀 D 改动后同一命令再通过一次。
+- **一次错误归因的更正（勿再复现）**：本轮中途多次出现
+  `memory allocation of 2096640 bytes failed` / `could not compile windows (lib)`（`0xc0000409`），
+  一度误判为"内存压力下的环境问题"。实际成因是**命令里加了
+  `CARGO_PROFILE_DEV_DEBUG=0` 与 `CARGO_INCREMENTAL=0`**：这两个变量参与 profile 指纹，
+  改了就令整套依赖（含最重的 `windows 0.62.2`）判为失效、从零重编，在提交内存紧张时
+  必然崩。去掉这两个覆盖、沿用仓库既有 profile 后，本目录的依赖树是**热的**，同一命令
+  4 分 36 秒走完。**结论：本项目编译不要覆盖 `CARGO_PROFILE_DEV_DEBUG` /
+  `CARGO_INCREMENTAL`，也不要在 target 目录无谓重建。**（复核轮再次实证：加了
+  `CARGO_INCREMENTAL=0` 后 `cargo test -p rds-app` 直接 `E0463: can't find crate for rds_app`。）
+- **实机点击未验证**（禁 GUI 自动截图/启动，需人工确认）：待人工点一次
+  「获取全部数据 → 继续」，确认：框会关、两钮置灰并出现「取数中…」、回执落地后恢复；
+  再勾一次「以后不再询问」并继续，确认下次点同一颗钮**不再弹框**（设置项
+  `result_panel.confirm_fetch_all` 落盘为 `false`）。
+- 既有用例面：`fetch_all_confirm_renders_only_while_open` 等断言的选择器与标志都未改名，
+  新增的 `busy` 槽位不参与该用例；`ResultControls` 只有两处字面量构造（`panel/render.rs`），
+  均已补 `busy` 字段。
+
 ## 20. 有意差异汇总
 
 全部「有意为之、勿当 bug 修」的偏离集中在这里，按功能域分组；每条回指原小节，细节看原文。
@@ -11320,6 +11437,9 @@ render：v_resizable("editor-result-split").with_state(&self.split_state)
 | 筛选设置打开即把焦点交给「自定义排序」输入框 | §9.63.4 |
 | `ESC` 走 app 级 interceptor（不可重绑、设置页不列）；无浮层时零影响 | §9.64.5 |
 | 鼠标 ✕ 三条出口不交回焦点（只收 `cx`、没有 window） | §9.64.8 |
+| 取数忙碌指示摆在状态栏两钮旁（DBeaver 在底部进度条报「Fetching …」，本仓没有那条进度条）；属自研呈现，不是复刻 | §9.78.4 |
+| 状态栏占位表（`status_action_placeholders`）未补 FetchPage/FetchAll：无结果集回退态下这两颗仍不渲染；补表会动 `FIRST_PAGER_ACTION` / `FIRST_SYSTEM_ACTION` 两个分组下标与既有切片断言 | §9.78.2 |
+| 「取全部确认」只有「问 / 不问」一档布尔（DBeaver 的 `CONFIRM_RS_FETCH_ALL` 可存 `ALWAYS` / `NEVER` 两档；本仓「总是问」= 出厂值，不再单独记） | §9.78.3 |
 | 「复制列名选项」三行是可编辑输入框 + 右邻独立 caret 按候选填入（真值是一个 `Combo(SWT.DROP_DOWN)` 内嵌箭头）；提示行固定中文原文 | §9.73.3 |
 
 ### 20.5 筛选与存档

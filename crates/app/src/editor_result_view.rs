@@ -13,6 +13,7 @@
 //     会重入正在渲染的实体（`result_panel/examples/preview.rs:47-50` 的实测结论）。
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use editor_model::ids::DocumentId;
@@ -296,6 +297,16 @@ pub struct EditorResultHost {
     /// 导航定位口（M7-3-4b-2b-2）：引用页「打开目标对象」把目标表交给工作台 `request_reveal`。
     /// `None` = 未装配 → 如实报「未接入导航定位」。
     pub(crate) reveal_object: Option<workbench::editor_seam::RevealObjectPort>,
+    /// 【取数在途】哪些文档正有一份取数（`FetchMore` / `FetchAll`）在跑——**取数的唯一在途真相**。
+    ///
+    /// 为什么是集合而不是一个 bool：宿主服务「当前活动文档」，但执行是异步的，
+    /// 用户可以在 A 文档取数期间切到 B——单个 bool 会把 A 的在途算到 B 头上。
+    /// 置位时机 = 出口回 `Submitted`（真提交出去了，`Refused`/`Failed` 不算）；
+    /// 清位时机 = 泵把回执落槽后调 [`Self::on_envelope`]（成功失败都清，否则一次执行错误
+    /// 会把两钮永久按住）。
+    /// 读它的地方只有两处：`resync` 灌 `loading_more`（面板据此置灰两钮 + 摆转圈）、
+    /// `flush_actions` 之后的即时置位（回执落地前界面上要立刻有反应）。
+    pub(crate) fetching: Rc<RefCell<HashSet<DocumentId>>>,
 }
 
 impl EditorResultHost {
@@ -610,6 +621,7 @@ impl EditorResultHost {
             export_path: None,
             export_dir: None,
             reveal_object: None,
+            fetching: Rc::new(RefCell::new(HashSet::new())),
         }
     }
 
@@ -825,6 +837,12 @@ impl EditorResultHost {
         let input = {
             let store = self.store.borrow();
             sync_input(&document, store.store(), &self.edit_inputs)
+        };
+        // 【取数在途】`sync_input` 是纯投影（它看不到执行通道），在途这一位只能由宿主补：
+        // 两钮置灰与「取数中…」全靠它，早先这里恒为 false 就是「点了没反应」的根源之一。
+        let input = ResultSyncInput {
+            loading_more: self.fetching.borrow().contains(&document),
+            ..input
         };
         self.panel.update(cx, |panel, cx| panel.sync(cx, input));
         // 谓词输入（§19.2）：`result.export` 的置灰依据是「有没有结果集」，而结果集只在
@@ -1068,18 +1086,31 @@ impl EditorResultHost {
         };
         // 面板事实在**宿主侧**读好再递出去：历史指针是面板态，出口拿不到面板实体；
         // 而且此刻宿主正持 `&mut self`，出口若自己来读就会重入。
-        let pairs = leftover
+        let pairs: Vec<(ResultRequest, PanelFacts)> = leftover
             .into_iter()
             .map(|request| {
                 let facts = self.facts_for(&request, cx);
                 (request, facts)
             })
             .collect();
+        // 出口吃走 `pairs`，所以先把请求抄一份：回执与请求一一对应（出口按入参顺序回），
+        // 靠它认哪一条是真提交出去的取数请求。
+        let requests: Vec<ResultRequest> =
+            pairs.iter().map(|(request, _)| request.clone()).collect();
         let replies = sink(pairs, window, cx);
-        for reply in replies {
+        // 【取数在途】这一次真提交了几份取数：置位之后面板立刻置灰两钮并摆转圈，
+        // 用户不再「点了像卡死、再点一次」——连点即多次全量重查，正是之前卡死的机械原因。
+        let mut started_fetch = false;
+        for (reply, request) in replies.into_iter().zip(requests) {
             match reply {
                 // 回执里的面板回写由宿主落地（出口只交"要干什么"）。
                 Reply::Submitted(writes) => {
+                    if matches!(
+                        request,
+                        ResultRequest::FetchMore | ResultRequest::FetchAll
+                    ) {
+                        started_fetch = true;
+                    }
                     for write in writes {
                         self.apply_write(write, cx);
                     }
@@ -1089,7 +1120,33 @@ impl EditorResultHost {
                 Reply::Unrouted | Reply::NoResult | Reply::Failed(_) => {}
             }
         }
+        if started_fetch {
+            let document = self.document(cx);
+            self.fetching.borrow_mut().insert(document);
+            // 不等回执：这一帧就要有反应（回执要等一次完整的库往返）。
+            self.panel
+                .update(cx, |panel, cx| panel.set_fetching_more(true, cx));
+        }
         Vec::new()
+    }
+
+    /// 回执落槽之后的收口（泵在通知循环里调，替代裸 `resync`）。
+    ///
+    /// 除了重投影，还要把「在途」这一位清掉：成功、失败、被取消都要清——一次执行错误
+    /// 若不清，两钮会永久置灰（用户在界面上没有任何补救手段）。清位必须早于 `resync`，
+    /// 否则这一轮投影仍是旧的「取数中」。
+    ///
+    /// `touched` 传给整个泵（可能一次影响多个文档：批量执行），**凡是落在其中的文档都清**
+    /// ——不能只清"当前活动文档"：取数在 A、用户在回执落地前切到 B 时，只清当前文档会让
+    /// A 的那一位永远留着（A 的两钮就此永久置灰，且没有任何交互能救回来）。
+    pub fn on_envelope(&mut self, touched: &[DocumentId], cx: &mut Context<Self>) {
+        {
+            let mut fetching = self.fetching.borrow_mut();
+            for document in touched {
+                fetching.remove(document);
+            }
+        }
+        self.resync(cx);
     }
 
     /// 出口要的面板事实（筛选文本 / 历史目标 / 历史某条 / 写回提交草稿）

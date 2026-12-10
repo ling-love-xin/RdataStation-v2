@@ -357,9 +357,9 @@ impl ExecPump {
             }
         }
 
-        for document in touched_documents {
+        for document in &touched_documents {
             for (known, host) in &self.hosts {
-                if known != &document {
+                if known != document {
                     continue;
                 }
                 match host {
@@ -367,7 +367,9 @@ impl ExecPump {
                         let Some(host) = weak.upgrade() else {
                             continue;
                         };
-                        host.update(cx, |host, cx| host.resync(cx));
+                        // 【取数在途】走 `on_envelope` 而不是裸 `resync`：它先把本宿主的
+                        // 「在途」清掉再投影，否则两钮在回执落地后仍保持置灰。
+                        host.update(cx, |host, cx| host.on_envelope(&touched_documents, cx));
                         pumped.notified += 1;
                     }
                     HostRef::Plain(weak) => {

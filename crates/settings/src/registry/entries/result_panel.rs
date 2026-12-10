@@ -178,6 +178,28 @@ pub fn entries() -> Vec<SettingSpec> {
             disabled: false,
         },
         SettingSpec {
+            // 【取全部确认】对齐 DBeaver `CONFIRM_RS_FETCH_ALL`：出厂问一声，
+            // 浮层里勾「不再询问」后写 false（= DBeaver 的 `NEVER`）
+            key: "result_panel.confirm_fetch_all",
+            section: "result_panel",
+            section_label: "结果集面板",
+            group: "data",
+            group_label: Some("数据与显示"),
+            label: "获取全部数据前先确认",
+            hint: "关闭后点「获取全部数据」不再弹确认框，直接开始抓全量。\
+                 确认框里勾「不再询问」也会把它关掉（对齐 DBeaver 的「不再显示此消息」）",
+            hint_inline: true,
+            kind: SettingKind::Bool,
+            presets: &[],
+            default_json: "true",
+            effect: SettingEffect::NextUse,
+            entry: SettingEntry::Page,
+            consumer: "crates/app/src/editor_result_actions.rs（AskFetchAll 读它决定弹不弹确认框）\
+                      / crates/app/src/editor_result_actions.rs（浮层「不再询问」写回）",
+            composite: false,
+            disabled: false,
+        },
+        SettingSpec {
             key: "result_panel.loop_selection",
             section: "result_panel",
             section_label: "结果集面板",

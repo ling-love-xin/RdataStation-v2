@@ -16,6 +16,7 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::Icon;
 use gpui_kit::component::separator::Separator;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -911,45 +912,69 @@ impl ResultPanel {
                 })
                 .into_any_element()
         });
-        // 【B5b】获取数据：只在这份结果真还有下一段时摆（状态行⑦里）
-        let more = self
-            .status
-            .as_ref()
-            .is_some_and(|status| status.has_more)
-            .then(|| {
-                let queue = self.queue.clone();
-                Button::new("editor-result-more")
-                    .ghost()
-                    .small()
-                    .debug_selector(|| "editor-result-more".to_string())
-                    .label(tr("获取数据"))
-                    .tooltip(tr("获取下一段数据"))
-                    .on_click(move |_, _window, app| {
-                        queue.request(ResultRequest::FetchMore, app);
-                    })
-                    .into_any_element()
-            });
-        // 【DBeaver 对齐】获取全部数据：只在这份结果真还有下一段时摆（一次性抓全量）。
+        // 【B5b】获取数据（≈ DBeaver 的 `fetch.page`）：**常驻**状态行⑦，可点性由「还有没有
+        // 下一段」决定。对齐 DBeaver 的口径：工具条命令因 `isHasMoreData()` 为假而**置灰**，
+        // 不是整颗消失（`ResultSetViewer.fetchNextSegment` + `plugin.xml` 的 `fetch.page`）。
+        // 此前是 `has_more` 为假就直接不注入，于是取完之后按钮凭空消失，看起来像功能坏了。
+        // 图标照 DBeaver 的形状（`resultset_fetch_page.svg` 是单枚向下箭头，`fetch.all` 是
+        // 双枚）：取 `ChevronDown` / `ChevronsDown`，与翻页四钮的 `ChevronLeft/Right` 同族。
+        let has_more = self.status.as_ref().is_some_and(|status| status.has_more);
+        // 【取数在途】这份结果正有一轮取数在跑（宿主推过来的一位）：两钮同时置灰。
+        // 置灰是**闸门**不是装饰——不灰就能连点，连点是多次并发全量重查，
+        // 那正是「点了像卡死」的机械原因之一。
+        let fetching_more = self.fetching_more;
+        let more = Some({
+            let queue = self.queue.clone();
+            Button::new("editor-result-more")
+                .ghost()
+                .small()
+                .debug_selector(|| "editor-result-more".to_string())
+                .icon(IconName::ChevronDown)
+                .tooltip(tr("获取下一段数据"))
+                .disabled(!has_more || fetching_more)
+                .on_click(move |_, _window, app| {
+                    queue.request(ResultRequest::FetchMore, app);
+                })
+                .into_any_element()
+        });
+        // 【DBeaver 对齐】获取全部数据（`fetch.all`）：同样常驻 + 无下一段时置灰（一次性抓全量）。
         // 【第 72 批】按钮发 `AskFetchAll` 而不是 `FetchAll`：DBeaver 点下去第一件事是
         // `CONFIRM_RS_FETCH_ALL` 确认（`ResultSetViewer.readAllData:4433-4440`），
         // 确认过才真取。与 `CTRL+SHIFT+=` 走同一条入口。
-        let fetch_all = self
-            .status
-            .as_ref()
-            .is_some_and(|status| status.has_more)
-            .then(|| {
-                let queue = self.queue.clone();
-                Button::new("editor-result-fetch-all")
-                    .ghost()
-                    .small()
-                    .debug_selector(|| "editor-result-fetch-all".to_string())
-                    .label(tr("获取全部数据"))
-                    .tooltip(tr("一次性抓取全部行"))
-                    .on_click(move |_, _window, app| {
-                        queue.request(ResultRequest::AskFetchAll, app);
-                    })
-                    .into_any_element()
-            });
+        let fetch_all = Some({
+            let queue = self.queue.clone();
+            Button::new("editor-result-fetch-all")
+                .ghost()
+                .small()
+                .debug_selector(|| "editor-result-fetch-all".to_string())
+                .icon(IconName::ChevronsDown)
+                .tooltip(tr("一次性抓取全部行"))
+                .disabled(!has_more || fetching_more)
+                .on_click(move |_, _window, app| {
+                    queue.request(ResultRequest::AskFetchAll, app);
+                })
+                .into_any_element()
+        });
+        // 【取数在途】忙碌指示：转圈 + 「取数中…」，紧贴上面两颗钮。
+        // 没有它时「点下去 → 库往返 → 回执落地」这一段界面上毫无变化，与真卡死无法区分
+        // （旧行为：确认框一关就什么都没了）。组件用 `Spinner`，不自绘转圈。
+        let busy = fetching_more.then(|| {
+            // 与全仓同一写法（`div().h_flex()`），不依赖 `h_flex()` 自由函数的重导出
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .flex_none()
+                .debug_selector(|| "editor-result-fetching".to_string())
+                .child(Spinner::new().small())
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().colors.muted_foreground)
+                        .child(tr("取数中…")),
+                )
+                .into_any_element()
+        });
 
         // 【分页】状态栏翻页四钮（首页 / 上页 / 下页 / 末页）：**纯视图滚动**——不重查源库，
         // 因此不需要精确总数（「末页」= 已抓到的最后一行，语义是"到底了"而不是
@@ -1266,6 +1291,8 @@ impl ResultPanel {
             redo: Some(redo),
             // 「计算行数」只由状态行消费（工具栏不放）；这里先挂上，随后解构进状态行
             count_rows,
+            // 【取数在途】忙碌指示（只由状态行消费；工具栏不摆）
+            busy,
         };
         // 【DBeaver 对齐】工具栏横跨整个顶部（从主 pane 里抽出来）
         // 解构 controls，取出工具栏需要的字段；状态栏（面板级第四行）与主 pane
@@ -1294,6 +1321,8 @@ impl ResultPanel {
             redo,
             // 状态行要的那颗钮（弹到上面的 status_controls 里）
             count_rows: count_rows_el,
+            // 【取数在途】忙碌指示（解构出来，下面整体移进状态行）
+            busy,
         } = controls;
         // 【四行布局】状态栏动作控件 = 解构出的移动字段重组（more / fetch_all / 翻页 /
         // 行级 / 撤销重做 / 导出 / 刷新；`..Default` 兜底其余槽位）。导出 / 刷新 2026-10-28
@@ -1314,6 +1343,8 @@ impl ResultPanel {
             export,
             refresh,
             count_rows: count_rows_el,
+            // 【取数在途】忙碌指示（转圈 + 取数中…），只挂状态行
+            busy,
             ..Default::default()
         };
         // 工具栏：右栏开关已移状态栏右端，这里不再摆（None）；导出/刷新已移状态栏

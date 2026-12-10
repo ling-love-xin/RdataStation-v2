@@ -341,6 +341,13 @@ pub enum ResultRequest {
     /// 【第 72 批】关掉「获取全部数据」确认浮层（取消 / Esc / ✕）：什么都不做，
     /// 只把 `fetch_all_confirm_open` 收回，**不动**已生效的结果集。
     CloseFetchAllConfirm,
+    /// 【取全部确认】把「以后还问不问」写进设置（`result_panel.confirm_fetch_all`）。
+    ///
+    /// 面板不认识 settings crate（依赖只能向下），所以浮层里的「不再询问」只在本帧态里
+    /// 翻转，**点「继续」时才**经这条请求交给宿主落盘；中途取消 = 不写。
+    /// 对齐 DBeaver `ConfirmationDialog.buttonPressed` 把 `NEVER` / `ALWAYS` 写进
+    /// `confirm.CONFIRM_RS_FETCH_ALL` 的时机（`:336-352`）。
+    SetFetchAllConfirm { ask: bool },
     /// 【第 75 批】`CTRL+SHIFT+G` 跳列（DBeaver `CMD_GO_TO_COLUMN` →
     /// `askForColumnToGo`，`plugin.xml:1090`；`ResultSetHandlerMain:526-534`）。
     ///

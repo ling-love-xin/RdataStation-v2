@@ -361,6 +361,8 @@ impl ResultPanel {
             sql_popup_open: false,
             // 【第 72 批】「获取全部数据」确认浮层出厂关（只在用户点了才开）
             fetch_all_confirm_open: false,
+            // 【取全部确认】浮层里的「不再询问」出生未勾（每次开都重置）
+            fetch_all_confirm_dont_ask: false,
             // 【自动刷新】「自定义...」对话框出厂关；「错误时停止」出厂勾选（真值
             // `RefreshSettings.java:27`）；间隔输入框常驻（打开时回填当时间隔）
             auto_refresh_dialog_open: false,

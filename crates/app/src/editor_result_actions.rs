@@ -447,6 +447,17 @@ impl EditorResultHost {
                     .update(cx, |p, cx| p.close_fetch_all_confirm(window, cx));
                 None
             }
+            // 【取全部确认】浮层勾「不再询问」并点「继续」→ 落一次设置（`ask: false`）。
+            //
+            // 顺序有意排在 `FetchAll` 之前（浮层里先发这条再发取数），对齐 DBeaver
+            // `ConfirmationDialog.buttonPressed` 的「先记 `NEVER` 再回 `YES`」。
+            // 缺 `Settings` 全局（headless）时静默跳过，取数照发——问不问只是打扰与否。
+            ResultRequest::SetFetchAllConfirm { ask } => {
+                self.with_settings(cx, |cx| {
+                    settings::SettingsService::set_result_panel_confirm_fetch_all(ask, cx)
+                });
+                None
+            }
 
             // ---------- 取全部的第一跳（刀 1b）：先问一声，用户点「继续」才真发 ----------
             //
@@ -459,15 +470,28 @@ impl EditorResultHost {
                     let store = self.store.borrow();
                     store.active(&document).is_some_and(|entry| entry.can_fetch_more())
                 };
-                if more {
-                    self.panel
-                        .update(cx, |p, cx| p.open_fetch_all_confirm(window, cx));
-                } else {
+                if !more {
                     self.panel.update(cx, |p, cx| {
                         p.set_notice(Some("已经取完了：这份结果没有更多行".into()), cx)
                     });
+                    return None;
                 }
-                None
+                // 【取全部确认】问不问是设置（`result_panel.confirm_fetch_all`，默认问）：
+                // 关掉就等于用户勾过「不再询问」，这里直接把它转成 `FetchAll` 交回执行层，
+                // 不再弹框——对齐 DBeaver 记住 `NEVER` 之后 `confirmAction` 直接返回 `YES`
+                // （`ConfirmationDialog:290-334`）。
+                // 缺 `Settings` 全局（headless / 用例）时按「问」处理：确认框最保守。
+                let ask = cx
+                    .try_global::<settings::model::Settings>()
+                    .map(|settings| settings.result_panel.confirm_fetch_all)
+                    .unwrap_or(true);
+                if ask {
+                    self.panel
+                        .update(cx, |p, cx| p.open_fetch_all_confirm(window, cx));
+                    None
+                } else {
+                    Some(ResultRequest::FetchAll)
+                }
             }
 
             // ---------- 标签重命名态（要 window 建/回填输入框）----------

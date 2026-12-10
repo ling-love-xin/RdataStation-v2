@@ -130,6 +130,19 @@ pub struct ResultPanel {
     /// 拿它冒充「全部」就是失真）。作用域 = 全局一份（与 `segment_rows` 同口径）。
     #[serde(default)]
     pub fetch_all: bool,
+    /// 【取全部确认，对齐 DBeaver `ResultSetPreferences.CONFIRM_RS_FETCH_ALL`】
+    /// 点「获取全部数据」时是否先弹确认框。
+    ///
+    /// 默认 **true**（= DBeaver 出厂行为：先问一句「读取所有行会花费大量时间和内存」，
+    /// `bundle_zh.properties:161-162`）。用户在确认浮层里勾「不再询问」并点「继续」后
+    /// 写这里为 false，此后点按钮/按 `CTRL+SHIFT+=` 直接开取。
+    ///
+    /// DBeaver 那份是**三态**里的两档（`ALWAYS` / `NEVER`，见
+    /// `ConfirmationDialog.confirmAction` 与 `buttonPressed` 写
+    /// `confirm.CONFIRM_RS_FETCH_ALL`）；本仓只保留「问 / 不问」一档布尔——
+    /// 「总是问」就是出生值，不需要再单独记一次。作用域 = 全局一份（与 `fetch_all` 同口径）。
+    #[serde(default = "default_confirm_fetch_all")]
+    pub confirm_fetch_all: bool,
     /// 【DBeaver 对齐】状态栏被隐藏的命令 id（逗号分隔，如 `undo,redo`）。
     ///
     /// 对应 DBeaver 的「工具条配置」：`plugin.xml` 里每条结果集底部命令都挂了
@@ -255,6 +268,8 @@ impl Default for ResultPanel {
             segment_rows: default_result_segment_rows(),
             // 取全部出厂关（默认首屏 500、滚动每次 500）
             fetch_all: false,
+            // 取全部确认出厂开（= DBeaver `CONFIRM_RS_FETCH_ALL` 的出生行为：先问一声）
+            confirm_fetch_all: default_confirm_fetch_all(),
             hidden_status_commands: default_hidden_status_commands(),
             stats_items: default_result_stats_items(),
             group_sort: default_result_group_sort(),
@@ -392,6 +407,12 @@ fn default_result_height_rem() -> f32 {
 /// 与 engine 取数口径同档——默认 500、滚动一次 500）。
 fn default_result_segment_rows() -> i64 {
     500
+}
+
+/// 取全部确认的出厂值：**true**（= DBeaver 出厂行为，`CONFIRM_RS_FETCH_ALL` 未写过时
+/// `confirmAction` 照问不误）。用户勾「不再询问」后才翻成 false。
+fn default_confirm_fetch_all() -> bool {
+    true
 }
 
 /// 状态栏隐藏命令的出厂值：撤销 / 重做（DBeaver `plugin.xml:1381-1397` 里仅这两项
