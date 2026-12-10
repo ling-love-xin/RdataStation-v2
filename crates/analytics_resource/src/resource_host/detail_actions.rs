@@ -9,11 +9,19 @@ use shared::i18n::tr;
 /// `payload_path` 就静默返回，用户看到的是"点了没反应"。现在按登记表名直接取样：
 /// `SELECT * FROM "<表名>"` 交给洞察侧当只读源表读出来（`on_duckdb` 绑定到当前
 /// 项目分析库，表就在那里）。
+///
+/// Parquet 化之后本体有两种形态（判据 `table_snapshots.storage`）：`cas:<sha256>`
+/// 的**快照 blob** 与老版本的物理表。前者库里没有表，只能按本机 blob 取样。
 fn open_analytics_table(host: &ResourceHost, detail: &ArchiveDetail, cx: &mut App) {
     let Some(table) = detail.analytics_table.as_deref() else {
         host.notice(tr("资产库：这条表型资产没有登记表名，无法取样"), cx);
         return;
     };
+    // parquet 快照：源是 blob 里的那一版内容，不是库里的表。
+    if let Some(sha256) = crate::table_asset::analytics_table_ref_sha256(table) {
+        open_blob_sample(host, sha256, &detail.name, cx);
+        return;
+    }
     // 表资产的本体是不可变快照，位于 `rds_archive`；已限定名不再补。
     let table_ref = if table.contains('.') {
         table.to_string()
@@ -38,6 +46,34 @@ fn open_analytics_table(host: &ResourceHost, detail: &ArchiveDetail, cx: &mut Ap
         .open_insight_source_table(source, detail.name.clone(), cx);
 }
 
+/// 按 parquet 快照取样：把 `cas:<sha256>` 解析成本机 blob 再读。
+///
+/// 缺 blob（换机器打开 / 已被回收）必须明说"不在本机"，不能让 DuckDB 抛
+/// `No files found`（方案 §3.6）。
+fn open_blob_sample(host: &ResourceHost, sha256: &str, label: &str, cx: &mut App) {
+    let short = &sha256[..sha256.len().min(12)];
+    let path = match crate::table_asset::parquet::system_table_cas()
+        .and_then(|cas| cas.blob_path(sha256))
+    {
+        Ok(path) => path,
+        Err(error) => {
+            host.notice(format!("资产库：解析快照路径失败（{short}…）：{error}"), cx);
+            return;
+        }
+    };
+    if !path.is_file() {
+        host.notice(
+            format!("资产库：「{label}」的快照不在本机（{short}…）：{}", path.display()),
+            cx,
+        );
+        return;
+    }
+    match insight::SampleSource::duckdb_file(&path, label.to_string()) {
+        Ok(source) => host.backend.open_insight_source_table(source, label.to_string(), cx),
+        Err(error) => host.notice(format!("资产库：取样失败：{error}"), cx),
+    }
+}
+
 /// 全局引用：按引用行登记的全局实际表名，短命只读挂载取样（与全局行同一路径）。
 fn open_global_ref(host: &ResourceHost, detail: &ArchiveDetail, cx: &mut App) {
     let Some(table) = detail.source_table.as_deref() else {
@@ -45,6 +81,11 @@ fn open_global_ref(host: &ResourceHost, detail: &ArchiveDetail, cx: &mut App) {
         return;
     };
     let label = detail.alias.clone().unwrap_or_else(|| detail.name.clone());
+    // 全局表资产同样可能是 parquet 快照（登记值是 `cas:<sha256>`）：按 blob 取样。
+    if let Some(sha256) = crate::table_asset::analytics_table_ref_sha256(table) {
+        open_blob_sample(host, sha256, &label, cx);
+        return;
+    }
     let table_ref = if table.contains('.') {
         table.to_string()
     } else {
@@ -300,11 +341,17 @@ pub(super) fn request_promote_to_global(
                     paths::ProjectPaths::new(&root).analytics_db(),
                     None,
                     PromoteKind::DataFile,
-                    Some(if table.contains('.') {
-                        table.to_string()
-                    } else {
-                        format!("rds_archive.{table}")
-                    }),
+                    // `cas:<sha256>` 已经是 `promote_table_from_project` 认的源形态
+                    // （Parquet 化之后表资产的常态），原样传；物理表名才补 `rds_archive`。
+                    Some(
+                        if crate::table_asset::analytics_table_ref_sha256(table).is_some()
+                            || table.contains('.')
+                        {
+                            table.to_string()
+                        } else {
+                            format!("rds_archive.{table}")
+                        },
+                    ),
                 )
             }
         };
