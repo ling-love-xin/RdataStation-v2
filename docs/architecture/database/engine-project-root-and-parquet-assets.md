@@ -1,7 +1,8 @@
 # 分析引擎以项目为根 + 资产 Parquet 化 + 凭证/扩展分层
 
-> 状态：执行中（2026-12-10）。四项决定的方案合并在本文；**§2、§3 与 §4.3 已在 `main` 落地**
-> （刀 0 → 3c-6，落点见 §9.2），§4.2 引擎侧与 §5 扩展 policy 生效待刀 4（引擎根换项目库）。
+> 状态：执行中（2026-12-10）。四项决定的方案合并在本文；**§2、§3、§4.3 与 §2.3 的换根闸口
+> 已在 `main` 落地**（刀 0 → 3c-6，以及刀 4，落点见 §9.2 / §9.3），§4.2 引擎侧
+> 与 §5 扩展 policy 生效待刀 5 / 刀 6（都依赖刀 4 的实例生命周期，现已具备）。
 > 前置阅读：`analysis-instance-sessions.md`（单实例 + 每编辑器一条会话）、
 > `../analytics_resource/duckdb-ownership-m6-slimming.md`（所有权收口与全局写守卫）。
 
@@ -52,11 +53,15 @@
 
 ### 2.3 生命周期
 
-- 打开项目 → `Connection::open(<项目>/analytics.duckdb)` → 配置 → 跑 `project_analysis` 迁移 → 建 `memory.rds_tmp` → 挂源。
-- 关闭项目 → 关全部会话 → 释放根连接（WAL 落盘）。
-- 切项目 = 关闭 + 打开，**不再有** `DETACH/ATTACH analytics` 这条路径。
+- 打开项目 → `analysis_bases::sync(root)` 只**发布路径**（不造文件）→ `drop_instance()` + `duckdb_root::reset()` 拆掉上一个项目的引擎 →
+  下一次真正要用分析引擎时才 `Connection::open(<项目>/analytics.duckdb)` → 配置 → 建 `memory.rds_tmp` → 挂源。
+- 关闭项目 → 同一个闸口：先拆实例（会话全关、连接克隆全 drop），再放根连接（WAL 落盘、文件句柄还给系统）。
+- 切项目 = 关闭 + 打开，**不再有** `DETACH/ATTACH analytics` 这条路径（文件根的 `main` 不是挂上来的，`DETACH` 无从谈起）。
 - 同项目第二个实例：撞文件锁，明确报“该项目已在另一个窗口打开”（与今天 `ATTACH ... (READ_WRITE)` 的行为一致，不是新增限制）。
 - 崩溃恢复：DuckDB WAL 自动回放；不再有“根是内存、会话全丢但不影响磁盘”的形态。
+- **无项目 = 内存根**（`ensure(None)`）：`open_in_memory()` 的 catalog 名本来就叫 `memory`，
+  所以无项目路径**不需要**再 `ATTACH ':memory:' AS memory`（2026-12-10 实测会撞
+  `database with name "memory" already exists`）。`memory.main` / `memory.rds_tmp` 的限定名两种形态都成立。
 
 ### 2.4 连带删除
 
@@ -329,9 +334,9 @@ pub fn configure(conn: &Connection, scope: DuckDbScope<'_>) -> Result<(), CoreEr
 | 2b | §2.2 四条事实钉成用例 | 是 | 已提交（`engine_project_root_probe`） |
 | 3 | 摘 `rds_global` + 删全局守卫 / `global_db` duckdb 句柄 | 是 | **已提交，拆成 3a → 3c-6（见 §9.2）** |
 | 3b | 用户连接凭据目录按连接分（§4.3） | 是 | 已提交 |
-| 4 | 引擎根换项目库 + `ATTACH ':memory:' AS memory` | 是（回退到 memory 根） | 未开工，前置已验 |
-| 5 | Secret 分层（引擎项目级 + 用户连接按连接）+ 存量迁移 | 是 | 用户连接侧已落地；引擎侧待 4 |
-| 6 | 扩展双 policy 生效 + `autoload` 改造 + `LOAD/INSTALL` 守卫 | 是 | 待 4 |
+| 4 | 引擎根换项目库 + `ATTACH ':memory:' AS memory` + 关项目拆引擎放根 | 是（回退到 memory 根） | 已提交（见 §9.3） |
+| 5 | Secret 分层（引擎项目级 + 用户连接按连接）+ 存量迁移 | 是 | 用户连接侧已落地；引擎侧待 5 |
+| 6 | 扩展双 policy 生效 + `autoload` 改造 + `LOAD/INSTALL` 守卫 | 是 | 待 6（实例生命周期已具备） |
 | 7 | 文档回写（README / 架构文档 / 用户手册） | — | 本文档已随刀回写 |
 
 0–3 不依赖 4，可先做；4 是引擎内部改动，5/6 又依赖 4 的实例生命周期。
@@ -374,6 +379,29 @@ pub fn configure(conn: &Connection, scope: DuckDbScope<'_>) -> Result<(), CoreEr
   把名字占住可以让这类语句尽早报“别名不可用”，而不是被用户自己的源悄悄顶上。
 - 资产库的 `RowScope::Global` 仍然保留（登记层要区分来源），但它不再是“能读的库”，只是“存量标记”。
 - `crates/analytics_resource/src/global/` 目录名保留（指“全局资产登记”，不指“全局 DuckDB 库”）。
+
+### 9.3 刀 4 的实际落地（2026-12-10）
+
+| 面 | 改动 |
+| --- | --- |
+| `crates/shared/src/duckdb_root.rs` | 根从"内存库 + `ATTACH analytics`"改成**项目文件为根 + `ATTACH ':memory:' AS memory`**；`ensure` / `ensure_write`（`ensure` 别名）/ `isolated`（测试内存根）/ `reset` 语义重写；新增 `is_file_backed()` / `current_project()` / `same_project_path()` |
+| 无项目路径 | `open_memory()` **不再**挂 `memory`（它自带同名 catalog，再挂撞 `already exists`） |
+| `crates/engine/src/duckdb/instance.rs` | `refresh_bases()` 不再就地换根：目标项目与根不一致时**直接报错**（换项目必须拆实例重建），只保留同项目内的幂等确认 |
+| `crates/workbench/src/components/project_host.rs` | 新增 `rebuild_analysis_engine()`：`drop_instance()` → `duckdb_root::reset()`；`on_opened` / `on_closed` 都先过闸口，并同步 `analysis_bases::sync` |
+| `crates/workbench/src/services/analysis_bases.rs` | 注释回写：`sync` 只发布路径，建库发生在第一次用引擎时 |
+
+三条实测事实（已写进用例 / 注释）：
+
+1. **无项目的内存根自带 `memory`**：`open_in_memory()` 的 catalog 名 = `memory`，再 `ATTACH ':memory:' AS memory` 报
+   `database with name "memory" already exists`。所以"必须挂 memory"只对**文件根**成立。
+2. **换项目不能就地换根**：根连接是文件连接，实例的 `control` 是它的克隆；`ensure` 换根后克隆仍指着旧文件，
+   且旧文件被本进程占着 → 切回去撞 `File is already open ... same PID`。所以闸口在宿主：先拆实例再放根。
+3. **打开项目不建文件**：`analysis_bases::sync` 只发布路径，`.RSmeta/analytics.duckdb` 在第一次真正用分析引擎时创建
+   （仍是"打开项目的副作用为零"这一条口径）。
+
+验证（全绿）：`rds-shared --lib` 102、`rds-engine --lib` 439、`rds-workbench --lib` 326、
+`rds-workbench --tests` 全部通过；`engine` 四个集成探针（`engine_project_root_probe` / `analysis_db_exclusive_probe` /
+`federation_credentials_probe` / `duckdb_accel_probe`）通过。
 
 ## 10. 已定事项（2026-12-09）
 

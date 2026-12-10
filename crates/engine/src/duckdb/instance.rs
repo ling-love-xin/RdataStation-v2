@@ -374,7 +374,6 @@ pub fn current() -> Option<Arc<AnalysisInstance>> {
 
 /// 放掉全局实例（测试 / 切项目重建时用：会话全关、连接释放）。
 pub fn drop_instance() -> bool {
-    
     instance_slot()
         .lock()
         .map(|mut slot| slot.take().is_some())
@@ -382,7 +381,11 @@ pub fn drop_instance() -> bool {
 }
 
 impl AnalysisInstance {
-    /// 开实例（**只由 [`instance`] 与测试调用**）：内存库 + 产品纪律配置 + `rds_tmp`。
+    /// 开实例（**只由 [`instance`] 与测试调用**）：项目库文件为根 + 产品纪律配置 + `rds_tmp`。
+    ///
+    /// 根由 [`shared::duckdb_root::ensure`] 给：有项目就是该项目的 `analytics.duckdb`，
+    /// 无项目才是内存根。换项目不在这里换根——宿主先 `drop_instance` + `duckdb_root::reset`
+    /// （见 `workbench::components::project_host` 的重建闸口），下一次用引擎时按新底座懒建。
     pub fn open() -> Result<Arc<Self>, String> {
         Self::open_tagged(
             "analysis",
@@ -488,18 +491,26 @@ impl AnalysisInstance {
     /// 为什么必须摘：`analytics` 指向的是"当前项目"的分析库文件，切项目后旧的那份如果还挂着，
     /// 用户会对着上个项目的表查数据（比"重建慢一点"严重得多）。
     /// 本方法是**事件路径**（有 I/O）；纯内存读看 [`Self::sessions`] / [`Self::temps`]。
+    ///
+    /// **2026-12-10（刀 4）起本方法不再承担"换项目"**：根连接就是项目库文件本身，
+    /// 实例的 `control` 是根连接的克隆，换根会让它当场悬空（还指着旧文件，且旧文件被
+    /// 本进程占着）。换项目只能由宿主**拆实例 + 放根**（`project_host::rebuild_analysis_engine`）
+    /// 后懒建。因此这里只做"同一项目内底座清单的幂等确认"，跨项目直接报错。
     pub fn refresh_bases(&self) -> Vec<(String, Result<(), String>)> {
         let bases = super::federation::session::bases();
         let project = bases
             .iter()
             .find(|base| base.alias == super::federation::session::PROJECT_BASE_ALIAS)
             .map(|base| std::path::PathBuf::from(&base.path));
-        // 根连接是底座的唯一所有者：换项目必须先让它摘旧再挂新，实例自己不再
-        // 直接 `DETACH`（那会绕过根注册表，后面 Manager 再 ensure 会摘空）。
-        if let Err(error) = shared::duckdb_root::ensure(project.as_deref()) {
+        let swapped = match (shared::duckdb_root::current_project(), project.as_deref()) {
+            (Some(current), Some(target)) => !shared::duckdb_root::same_project_path(&current, target),
+            _ => false,
+        };
+        if swapped {
+            let reason = "分析引擎的根是项目库文件，换项目必须拆实例重建（refresh_bases 不再就地换根）";
             return bases
                 .into_iter()
-                .map(|base| (base.alias, Err(error.clone())))
+                .map(|base| (base.alias, Err(reason.to_string())))
                 .collect();
         }
 

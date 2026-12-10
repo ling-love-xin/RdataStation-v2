@@ -1,8 +1,12 @@
 //! 引擎根换项目库之前的事实探针（方案 §2.2）。
 //!
-//! 现在进程根是**内存库**：`memory`（根）＋ `ATTACH` 上来的 `analytics` / `rds_global`。
-//! 目标形态是**项目文件为根**：`<项目>/.RSmeta/analytics.duckdb` 当根，`memory` 退成一个
-//! 附加库（临时表仍落 `memory.rds_tmp`）。
+//! **2026-12-10 已按本探针落地（刀 4）**：进程根不再是内存库，而是
+//! `<项目>/.RSmeta/analytics.duckdb` + `ATTACH ':memory:' AS memory`；
+//! 本文件保留为**事实钉子**——探针只开裸连接，不依赖 `duckdb_root` 的实现，
+//! 所以 DuckDB 升级把哪条事实改掉，这里先红。
+//!
+//! 当时的事实（内存根：`memory` + `ATTACH` 上来的 `analytics` / `rds_global`）与目标形态
+//! （项目文件为根，`memory` 退成附加库）之间的差异，就是下面这四条。
 //!
 //! 2026-12-10 本机实测（DuckDB 2.0.1，1 passed）四条事实，全部成立：
 //!

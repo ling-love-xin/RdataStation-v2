@@ -129,6 +129,12 @@ pub fn build_host(
         Rc::new(move |cx: &mut App| {
             let root = shared.project.borrow().as_ref().map(|p| p.root.clone());
             tracing::info!(root = ?root, "【探针】on_opened：项目已打开/切换完成，宿主刷新连接与资源");
+            // 刀 4（2026-12-10）：分析引擎的根 = 项目库文件，**换项目就是换根**。
+            // 必须先把上一个项目的实例与根连接拆掉，再发布新底座——否则旧根连接还攥着
+            // 上个项目的 `analytics.duckdb`（Windows 单句柄：切回来会撞
+            // `File is already open ... same PID`），实例上的克隆也还指着旧库。
+            rebuild_analysis_engine();
+            crate::services::analysis_bases::sync(root.as_deref());
             // 刀 D2：示例项目的演示资产（`resources/` 文件档 + 分析库表档）必须**先于**下面的
             // 刷新落地，否则资产面板与草稿箱会先取到空清单、要用户手动刷新才看得见。
             // 只对内置示例项目生效（自建项目默认没有），幂等且失败只告警。
@@ -164,6 +170,11 @@ pub fn build_host(
             // 【探针】关项目这条路径以前完全没有日志，实机出问题是"看不见发生了什么"。
             // 与 `on_opened` 的那条对齐：真机验证时日志里能对上"关 → 中央 tab 落位"。
             tracing::info!("【探针】on_closed：项目已关闭，中央 tab 待落回项目列表");
+            // 刀 4：关项目 = 放掉分析引擎（实例 + 根连接），把项目 `analytics.duckdb`
+            // 的文件句柄还给系统（否则下次打开/换机器接管会撞"文件已被占用"）。
+            // 顺序不能反：实例先死（它持着根连接的克隆），根连接才关得掉。
+            rebuild_analysis_engine();
+            crate::services::analysis_bases::sync(None);
             refresh_after_open(&shared, cx);
             // 关项目 = 解锁：还开着的文档必须立刻恢复可编辑（否则"关了项目还是打不了字"）
             refresh_editor_locks(&shared, cx);
@@ -313,6 +324,18 @@ fn clear_file_views() {
         // 拿不到锁：视图与索引都留到下次（面板可能短暂摆着上一项目的行）
         None => tracing::info!("[project] 加源文件视图留待下次切项目清理（内存库锁被占）"),
     }
+}
+
+/// 拆掉分析引擎：实例（及其所有会话克隆）先死，进程根连接后关。
+///
+/// 为什么是"拆"而不是"重挂底座"：刀 4 之后根连接**本身就是**项目 `analytics.duckdb`
+/// 的文件连接（不再是"内存根 + ATTACH 项目库"），所以换项目没法就地换底座——
+/// 旧根不死，新根打不开同一个文件（DuckDB 2.0.1：同进程第二条连接必报
+/// `File is already open ... same PID`）。下次真正要用分析引擎时按新底座懒建。
+fn rebuild_analysis_engine() {
+    let had_instance = engine::duckdb::instance::drop_instance();
+    shared::duckdb_root::reset();
+    tracing::info!(had_instance, "分析引擎已随项目切换拆除（根 = 项目库文件，下次使用时重建）");
 }
 
 /// 打开项目后的宿主刷新：连接列表、选中项、导航缓存与结果归属都归零，
