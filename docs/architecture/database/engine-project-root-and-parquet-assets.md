@@ -1,6 +1,7 @@
 # 分析引擎以项目为根 + 资产 Parquet 化 + 凭证/扩展分层
 
-> 状态：草案（2026-12-09）。本文是四条决定的合并方案，不包含已落地代码。
+> 状态：执行中（2026-12-10）。四项决定的方案合并在本文；**§2、§3 与 §4.3 已在 `main` 落地**
+> （刀 0 → 3c-6，落点见 §9.2），§4.2 引擎侧与 §5 扩展 policy 生效待刀 4（引擎根换项目库）。
 > 前置阅读：`analysis-instance-sessions.md`（单实例 + 每编辑器一条会话）、
 > `../analytics_resource/duckdb-ownership-m6-slimming.md`（所有权收口与全局写守卫）。
 
@@ -113,6 +114,19 @@
 | `restore_global_table_version` | 新 head 指向旧 manifest，不复制字节 |
 | `prune_version_tables` | 删 blob，交给 CAS mark-sweep（24h grace） |
 | `rds_global.rds_archive.arc_*` 存档 | 同样落 parquet，schema 归 `arc`；项目侧 `rds_archive` 仍是物理表 |
+
+**表形态存量行的处置（2026-12-10 落地）**：`rds_global` 一旦不再挂载，历史上按表形态登记的
+全局行 / 全局引用在本机**没有任何连接能读到**。这一档不做兼容读取，也不改造成“读 CAS 目录”
+（那是另一套读取面），而是统一按“存量版本不可用”处理：
+
+| 入口 | 行为 |
+| --- | --- |
+| `GlobalTableVersionRow::present()` | 表形态恒 `false`（与项目侧同一口径：parquet 查 blob） |
+| `GlobalTableVersionRow::read_expr()` | 表形态返回错误，不再拼 `rds_global.<schema>.<table>` |
+| 资产库详情打开（`open_analytics_table` / `open_global_ref`） | `cas:` → 本机 blob 取样；表形态 → 提示“全局分析库已退役，请重新升级一次生成 parquet 快照” |
+| 分发到项目（`distribute`） | 同上：表形态直接报错，parquet 形态按本机 CAS 路径读 |
+| 升级 / 分叉的 `definition_sql` | 只写内容寻址说明（`-- … sha256=<hash>`），不写 catalog 名、不写绝对路径 |
+| 分叉的 `analytics_table` | 写 `cas:<sha256>`（与父行同一套编码）；`source_path` 置空 |
 
 ### 3.4 类型边界
 
@@ -297,8 +311,11 @@ pub fn configure(conn: &Connection, scope: DuckDbScope<'_>) -> Result<(), CoreEr
 3. 真机：打开项目 A → 根 `current_database() = analytics`；`memory.rds_tmp` 可见；联邦 MySQL + SQLite 同会话 join 通过。
 4. 打开项目 B 的第二个实例 → 明确报“已在本窗口打开”，不是 DuckDB 原文。
 5. 表型资产升级 → CAS 出现 parquet；`read_parquet` 行数与原表一致；版本恢复不复制字节。
+   升级 / 分叉写进 `definition_sql` 的只有 `-- … sha256=<hash>`，`analytics_table` 是 `cas:<sha256>`。
 6. Secret：项目 A 的 `secrets/engine` 里没有项目 B 的凭据文件；用户连接 A 看不到连接 B 的目录。
 7. 扩展：删掉 policy 里的一项 → 该项目立即失去该能力；往项目目录塞一个未登记 `.duckdb_extension` → 不加载且提示。
+8. 全局库退役后：资产库里表形态的存量行点开 → 提示“请重新升级一次生成 parquet 快照”（不是 Catalog Error）；
+   数据面板 / 洞察新建里**不存在**任何“全局分析表”入口。
 
 ## 9. 落地顺序（一刀一 commit）
 
@@ -310,7 +327,7 @@ pub fn configure(conn: &Connection, scope: DuckDbScope<'_>) -> Result<(), CoreEr
 | 1c | 读取面按形态分派（引用名 / 失效判定 / 导出 / 列结构 / 取样 / 升级源） | 是 | 已提交 |
 | 2 | 存量 `res_*` 导出 + 全局库停写 | 是 | 本机存量为零，无需脚本 |
 | 2b | §2.2 四条事实钉成用例 | 是 | 已提交（`engine_project_root_probe`） |
-| 3 | 摘 `rds_global` + 删全局守卫 / `global_db` duckdb 句柄 | 是 | **未开工**，障碍见 §9.1 |
+| 3 | 摘 `rds_global` + 删全局守卫 / `global_db` duckdb 句柄 | 是 | **已提交，拆成 3a → 3c-6（见 §9.2）** |
 | 3b | 用户连接凭据目录按连接分（§4.3） | 是 | 已提交 |
 | 4 | 引擎根换项目库 + `ATTACH ':memory:' AS memory` | 是（回退到 memory 根） | 未开工，前置已验 |
 | 5 | Secret 分层（引擎项目级 + 用户连接按连接）+ 存量迁移 | 是 | 用户连接侧已落地；引擎侧待 4 |
@@ -332,6 +349,31 @@ pub fn configure(conn: &Connection, scope: DuckDbScope<'_>) -> Result<(), CoreEr
 | 短命只读连接（每次导出开一条，用完即关） | 隔离干净，不受项目切换影响 | 每条导出多一次打开开销；跨库读 `analytics.*` 需要先 `ATTACH` 项目库 |
 
 倾向第一个：与“分析实例是唯一 SQL 执行面”的口径一致，也顺手把 `global` 侧从“另一个 DuckDB 库的主人”降回“元数据仓库”。定了再动手，避免改两遍。
+
+**结论（2026-12-10）**：按“谁的数据谁执行”拆分，没有引入新的执行面。
+表型升级 / 分发跑在**项目连接**上（源本来就在项目库里）；文件型升级只要一个
+`engine::duckdb::ephemeral_connection()` 短命执行器（源是 `read_csv_auto` 之类的表达式，不需要挂库）。
+`GlobalInstanceStore` 于是彻底不再持有 DuckDB 句柄。
+
+### 9.2 刀 3 的实际落地（2026-12-10，全部在 `main`）
+
+| 刀 | 内容 |
+| --- | --- |
+| 3a | 表型升级的 manifest 与导出改走项目连接（不再借全局句柄） |
+| 3b | 项目侧归档回表形态（确认 Parquet 只服务全局） |
+| 3c-1 | `shared::duckdb_root` 摘掉全局底座句柄 |
+| 3c-2 | `GlobalDatabaseManager` 只留 SQLite（删 `duckdb_conn` / `init_duckdb_tables`） |
+| 3c-3 / 3c-3b | 删 `global_write_guard` 用例；写闸门只保留归档判定（`sql::guard`） |
+| 3c-4 | 进程根连接与底座清单只剩项目分析库；`RootState` / `attach_bases` 去 `global` |
+| 3c-5 | 删「全局分析表」数据源：`SourceKind::AnalysisGlobal` / `Picked::AnalysisGlobal` / `ArchiveScope` / `Collected.global_tables` / `SampleSource::global` / `engine::analysis::global` 模块整条摘除 |
+| 3c-6 | 全局表快照的定义文本与登记列一律按 parquet 写（`analytics_table = cas:<sha>`）；`distribute` 的表形态分支改为明确报错 |
+
+连带口径变化：
+- `SessionRole` 不再有“全局库主人”那一档；底座清单（`duckdb_root::RootState` / `attach_bases`）里没有 `rds_global`。
+  `RESERVED_ALIASES` 里**仍保留** `rds_global`：它不再是底座，但老项目里可能还有 `rds_global.xxx` 的 SQL，
+  把名字占住可以让这类语句尽早报“别名不可用”，而不是被用户自己的源悄悄顶上。
+- 资产库的 `RowScope::Global` 仍然保留（登记层要区分来源），但它不再是“能读的库”，只是“存量标记”。
+- `crates/analytics_resource/src/global/` 目录名保留（指“全局资产登记”，不指“全局 DuckDB 库”）。
 
 ## 10. 已定事项（2026-12-09）
 

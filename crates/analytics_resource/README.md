@@ -122,8 +122,12 @@
 「订单明细 · 2026-11-15 10:30:00」——描述被抹成 `tmp` 的话，一屏几十张表全叫同一个名字。
 
 连带的口径变化：**升级冲突只剩登记层**（表名带时间戳，「全局表被同名对象占用」不再可能）；
-**覆盖式升级不再删旧表**（只软删旧登记），版本链按同名接续；全局行的双击 / 查看统计走
-`SampleSource::on_global`（短命会话挂 `rds_global`），因为它的本体在另一个库文件里。
+**覆盖式升级不再删旧表**（只软删旧登记），版本链按同名接续。
+
+> **2026-12-10 更新（全局 DuckDB 库退役）**：全局表资产的快照只剩一种可读形态——CAS 里的
+> parquet（登记列 `analytics_table = cas:<sha256>`）。历史上面向 `rds_global` 的读取路径已删：
+> 表形态存量行的 `present()` 恒 `false`、`read_expr()` 直接报错，打开 / 分发统一提示
+> “请重新升级一次生成 parquet 快照”。本节下文出现的 `on_global` / `rds_global.res_*` 属历史记录。
 
 代价要说清：一版一张表 = 每版一份全量副本，全局库随版本数线性增长；**裁剪交给 `KeepVersions`**
 那套策略（`prune_version_tables`，升级成功后按设置执行，见「能力状态」）：
@@ -148,14 +152,16 @@
 **全局引用（2026-11-27）**：项目侧不再只能“分发复制一份”，也可以只记一条
 `kind='table_ref'` + `origin_kind='global'` 的引用资产，按稳定 `global_asset_id + version`
 pin 全局版本（`global/refs.rs`、迁移 `global/038_analytics_global_refs.sql`）。引用行
-`source_table` 记 pin 的全局快照表名，打开 / 查看统计走 `SampleSource::on_global`；
+`source_table` 记 pin 的全局快照引用（现在统一是 `cas:<sha256>`；历史上是全局表名），
+打开 / 查看统计把 `cas:` 解析成本机 CAS 路径 `read_parquet` 取样；表形态的存量引用已不可读，
+按“请重新升级一次生成 parquet 快照”处理。
 全局 `name` 只作显示名，改名不影响 pin。版本对话框对引用资产提供「固化为本地表」：
 复制选中的全局版本为独立 `analytics_table` 资产，原引用保留，只释放该版 pin。全局删除 /
 裁剪遇到活跃 pin 会跳过或拒绝；引用资产被永久删除时释放其全部 pin。
 
 **表型存档的升级**（本体是项目分析库里的一张表，而不是文件）：入口给 `schema.table`
-（`PromoteRequest::source_table`），工作线程用项目写连接直接 CTAS 到
-`rds_global.rds_archive.arc_*` 并登记快照版本；不再经 parquet 中转，项目侧源表原样保留。
+（`PromoteRequest::source_table`），工作线程用项目写连接算出 manifest 并导出 parquet 到
+系统 CAS，登记 `cas:<sha256>`；项目侧源表原样保留、不经中转表。
 数据文件升级同样冻结成全局快照（`promote_file_as_table_asset`），旧的「一版一行」全局表
 与单行回退已删除。
 
@@ -242,7 +248,7 @@ pin 全局版本（`global/refs.rs`、迁移 `global/038_analytics_global_refs.s
 | **默认排序 + 分组折叠记忆**【P2.4】`resources.default_sort`（面板里点排序即写回；“默认排序” = 上次用的那个）与 `resources.collapsed_groups`（折叠态，按项目分桶）；两者都是构造期注入 + 用户动作写回（注入不写，避免回声） | —（默认分组已落地；设置架构 §14 Q7 的历史待确认项已关闭） |
 | 回收站语义（项目级一套 + `origin` 归属；软删登记行保归属，永久删除连关联一起清） | 回收站自动清理策略（按时间 / 容量，后续刀） |
 | 迁移 020 + 新列接入（写入 + 读取 + 按本体路径查重） | `kind` 过滤的**存储层**入口（面板已能按 kind 筛可见行，SQL 未接，后续刀） |
-| **全局一版一张表**【刀 4 + 2026-11-25】表名生成在 `global/promote.rs`：升级落 `res_<描述>_<时间戳>`、旧版表保留；`analytics_table` 记实际表名（迁移 `global/034` 给老行回填成资产名，读取面另有 `name` 回退）；升级冲突只剩登记层，覆盖只软删登记；全局表型行打开走 `SampleSource::on_global`；**全局实例删除已落**（`global/delete.rs` + 详情危险区 + 列表右键「从全局实例删除…」，见下） | — |
+| **全局一版一张表**【刀 4 + 2026-11-25；2026-12-10 改 parquet】原形态是每版建一张 `rds_global.res_<描述>_<时间戳>`；全局 DuckDB 库退役后，一版 = 一个 CAS parquet + 一条 manifest，`analytics_table` 记 `cas:<sha256>`；升级冲突只剩登记层，覆盖只软删登记；表形态存量行不能再打开（提示重新升级）；**全局实例删除已落**（`global/delete.rs` + 详情危险区 + 列表右键「从全局实例删除…」，见下） | — |
 | **表型 `KeepVersions`**【刀 6】`prune_version_tables`：升级成功后按设置里的保留策略裁掉更早版本的**表**；当前版本那张是「本体」永远留，`keep` 数历史份数（`MetadataOnly` 只留当前一张）；**登记行与版本快照一条不删**；内容被清的那版分发时报「已被保留策略清理」而不是 DuckDB Catalog Error；裁剪失败只记日志，不回滚升级 | — |
 | **表型动作判据 + 回收站闭环**【2026-11-25】`ActionContext` 增 `has_table`，「有本体」= 文件或分析库表：打开 / 升级 / 详情删除走 `has_body`，取回只认文件本体（表型置灰并给「去 SQL 里改数据」提示）；回收站 `tbl:` 条目只软删登记、分析库表保留，还原 / 永久删除按 `has_payload` 分派提示；**还原前只读挂载项目分析库预检表是否还在**，撞锁拿不到就不拦还原 | — |
 | **全局实例删除 → 回收站**【2026-11-26】`trash_global` 只软删当前活跃行、表与版本快照保留，manifest 落 `data/trash/global/`；`restore_global` 先校验表在再复活登记；`purge_global` 才逐张 `DROP` 同名各版表并清单 / 登记 / 分发回执；UI 动作改「移入全局回收站…」；**`delete_global` 旧硬删入口已撤**，全局删除只剩「移入 → 回收站永久删除」一条路 | 回收站 TTL；被 pin 跳过只在回执报数 |
