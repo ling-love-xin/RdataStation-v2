@@ -136,7 +136,7 @@ L1 / L2 scanner 与 L3 桥。**不做**。
 | 10 | ⚪ | **旧 `legacy.rs` 的退役** | 两套并存易误用 | `session.rs` 覆盖四类源与物化后一并退役（标“已被取代”不静默删） |
 | 11 | 🟡 | **扫描器不认 Secret**（D11 的实测）：凭据只能随 `ATTACH` 串进 DuckDB | 企业内网可能不接受“口令进内存”（虽然不落库、不进日志） | 界面与文档如实说明；若将来扫描器支持 Secret，再改成 Secret 优先（探针已留台账） |
 | 12 | 🟡 | **SSH / 代理后面的源**：DuckDB 自己发起到源库的连接，走不到应用内的隧道 | 这类连接当下只能走源库档（或将来 L3 桥接：应用侧拉数） | 门控/源清单里如实报“挂不上：连接超时”；L3 桥接是它真正的归宿 |
-| 13 | ⚪ | **项目作用域的标记源靠运行态补充**（D16）：连接记录的全局表里没有 `P_`，所以 `P_` 连接要先在应用里建连才进得了源清单 | 项目专属连接（项目本地 sqlite 等）多一步 | 要彻底解决得把「当前项目根」交给执行器；第一期先靠运行态兜住 |
+| 13 | ✅ | **项目作用域的标记源靠运行态补充**（D16）→ **已解决（2026-12-11）**：取源连接串改成**两级事实来源**——① 活连接（`ConnectionManager::get_connection_config` + `to_url()`，含凭据与隧道本地端口）；② 没有活连接就回读保存记录（`DataSourceService::effective_url`，`P_` 走项目库、口令解密后按字段拼回）。两级都落空才报「既没有连上、也没有保存记录」 | 以前 `P_` 连接、或是重启后没手动连过的连接，都会以「没连上」被排除；现在登记过就有 URL，挂载与执行同一条规则 | 挂载侧 `workbench::services::nav_runtime::resolve_source_target`、执行侧 `crates/app/src/editor_ports/analysis.rs::runtime_connection`，两处都按①②，别只改一处 |
 | 14 | ⚪ | **“未限定名只在主源解析”对 L1 的实际含义是「主源 catalog + 默认 schema」**：DuckDB 文件源（`main`）不写限定名能用，而 SQLite / MySQL 源的 schema 不是默认那个（真机：`SELECT … FROM blob` 报 `Table with name blob does not exist`，`sqlite_src.main.blob` 才行） | 用户可能以为“主源里所有表都能不写限定名” | 结果区那行小字与源清单底部提示都写“跨源请写 `别名.schema.表`”；L2 两段名的差异另见 §2.1 |
 
 ## 9. 实现位置映射（设计决策 → 代码）
