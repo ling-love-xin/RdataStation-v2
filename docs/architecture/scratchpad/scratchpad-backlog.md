@@ -19,7 +19,7 @@
 | 剪贴板 | 100% | 剪切 / 复制 / 粘贴三件套闭环，粘贴有 `ctrl-v` 与右键「粘贴」两个入口；**跨模块搬运仍无通道**（§4 W7） |
 | 导入 | 100% | 应用内 Dialog：路径输入 +「加入」+「浏览…」回填 + 清单 + 去重；与「添加外部引用」同形态 |
 | 搜索与替换 | **100%（刀45 补齐预览）** | 替换走「预览（零写盘、行级 diff）→ 确认（按指纹校验后写）」两阶段；预览后文件被外部改动则跳过并提示 |
-| 自动化测试 | 95% | **72 项** lib 测试全绿；「粘贴真落盘」整链（刀48）与「最窄侧栏容量天花板」（刀49）已入库；导入弹窗交互仍只有手工验收 |
+| 自动化测试 | **96%** | **73 项** lib 测试全绿；「粘贴真落盘」整链（刀48）、「最窄侧栏容量天花板」（刀49）、「导入校验 + 入队 + 落盘」（刀50）已入库；弹窗**可见性/点按**仍归 §8 手工验收（测试窗口无 `WindowState` 根实体，Dialog 渲染会 panic） |
 | 文档 | **95%（刀47 对账）** | 六件套齐；本文件、模块 README、crate README 的测试数 / 迁移条目 / 缺口状态已与代码对齐 |
 
 ## 2. 缺口清单
@@ -76,7 +76,7 @@
 | # | 事项 | 为什么现在不做 / 已做到哪 | 建议 |
 | --- | --- | --- | --- |
 | ~~W1~~ | ~~批量替换的 Diff 预览（P2-2）~~ | **✅ 已修（刀45，2026-12-10）**：`Job::ReplacePlan`（零写盘 + 行级 hunk + 内容指纹）→ 预览 Dialog → `Job::ReplaceAll { stamps }`（逐文件指纹校验，改动则跳过并统计） | 见 §7 建议 3 的「已落地形态」 |
-| ~~W2~~ | ~~粘贴真落盘 / 导入弹窗交互的**窗口级**测试~~ | **✅ 已补（刀48，2026-12-10）**：`tests.rs::paste_lands_on_disk_beside_selection_and_at_root` 走完整链路——剪贴板绝对路径 → `relative_path_of` 转相对 → 选中文件夹定落点 → `enqueue_paste` → 真实后台线程 → `drain_ops` → `apply_scratchpad_ops` → 断言磁盘上有 `dir/a.sql`、源文件未被改、通知「已粘贴」、选择清空且剪贴板保留；第二段验「无选中 → 模块根 + 同目录 `_copy` 改名」 | **余**：导入 Dialog 的交互（点「加入」→ 清单 → 导入）仍只有手工验收，需要能喂键盘事件再补 |
+| ~~W2~~ | ~~粘贴真落盘 / 导入弹窗交互的**窗口级**测试~~ | **✅ 已补（刀48 + 刀50，2026-12-10）**：`paste_lands_on_disk_beside_selection_and_at_root` 走完「剪贴板绝对路径 → 相对换算 → 落点 → 真后台线程 → `drain_ops` → 回填 → 磁盘断言」；`import_dialog_copies_into_module_root_and_rejects_missing_paths` 覆盖「路径不存在 → 返回 false + 提示」与「有效路径 → 复制进模块根 + 通知 + 关窗」 | **余**：弹窗的**可见性与点按**仍只能手工验收——Dialog 的 `render` 需要 `WindowState` 根实体，测试窗口没有（实测 panic 在 `gpui_component::root::WindowState::read`），补它要先给测试窗装 `Root` |
 | W3 | 引用目录跨根展开（P3-1） | 整块折叠已做；目录级展开是产品决定（只读引用要不要可展开） | 等拍板 |
 | ~~W4~~ | ~~工具栏「显示不全」（P4-2）~~ | **✅ 已澄清（刀49，2026-12-10 实测）**：受支持的最窄侧栏（`LEFT_DOCK_MIN` = 16rem = 256px）下，出厂 6+2 与「8 个全塞左槽」都恰好放得下，余量 **0px**；只有 200px（低于下限、拖不到）才叠压（左组 12..156 撞右组 112..160）。**结论**：不引入折叠，改为把「零余量天花板」钉成回归用例（`toolbar_fits_the_narrowest_dock_width_even_with_all_buttons_on_one_side`） | 若将来加第 9 枚按钮 / 往左槽塞文字或下拉：先抬 `LEFT_DOCK_MIN`，再跑该用例 |
 | W5 | 巨型文件拆分（P4-1） | 属结构性重构，不与功能收口混提交（当前 `store.rs` 2860 / `chrome.rs` 2688 / `actions.rs` 2224） | 见 §7 建议 4；单独分支 |
@@ -89,12 +89,12 @@
 命令（仓库根，2026-12-10 复核）：
 
 ```powershell
-cargo test  -p rds-scratchpad -j 2            # 72 passed; 0 failed; 0 warning
+cargo test  -p rds-scratchpad -j 2            # 73 passed; 0 failed; 0 warning
 cargo clippy -p rds-scratchpad --all-targets -j 2   # exit 0，warning/error 计数 0
 cargo check -p rds-workbench -p rds-app -j 2  # exit 0（刀45/46 改的是 crate 内契约，下游无破坏）
 ```
 
-规模（`Get-Content | Measure-Object -Line`，实测非估算；单测形态按属性实测 = 22 tokio + 13 gpui + 37 普通 = 72；此前写的「20 + 11 + 36」三处都少算，本条已改准）：
+规模（`Get-Content | Measure-Object -Line`，实测非估算；单测形态按属性实测 = 22 tokio + 14 gpui + 37 普通 = 73；此前写的「20 + 11 + 36」三处都少算，本条已改准）：
 
 | 文件 | 行数 |
 | --- | ---: |
@@ -102,7 +102,7 @@ cargo check -p rds-workbench -p rds-app -j 2  # exit 0（刀45/46 改的是 crat
 | `scratchpad_view/chrome.rs` | 2688 |
 | `scratchpad_view/actions.rs` | 2224 |
 | `jobs.rs` | 1290 |
-| `scratchpad_view/tests.rs` | 1347 |
+| `scratchpad_view/tests.rs` | 1431 |
 | `scratchpad_view/rows.rs` | 1021 |
 | `scratchpad_view/primitives.rs` | 825 |
 | `scratchpad_view.rs` | 526 |
@@ -114,10 +114,10 @@ cargo check -p rds-workbench -p rds-app -j 2  # exit 0（刀45/46 改的是 crat
 | `lib.rs` | 50 |
 | `scratchpad_view/dnd.rs` | 25 |
 | `commands.rs` | 21 |
-| **合计（16 个文件）** | **14158** |
+| **合计（16 个文件）** | **14242** |
 
-规模对比基线（2026-11-28）：合计 12769 行、56 项测试。增量来自刀42–刀49 的功能落地与用例
-（导入 Dialog / 剪贴板粘贴 / 替换两阶段 / 书签管理面 / 工具栏统一 / 粘贴整链 / 工具栏容量天花板），不是重构膨胀。
+规模对比基线（2026-11-28）：合计 12769 行、56 项测试。增量来自刀42–刀50 的功能落地与用例
+（导入 Dialog / 剪贴板粘贴 / 替换两阶段 / 书签管理面 / 工具栏统一 / 粘贴整链 / 容量天花板 / 导入链），不是重构膨胀。
 
 规范残留（2026-12-10 抽样）：裸 hex **0** 处；`rounded_full` **0** 处；`cursor_pointer` 6 处
 （折叠头 2 + 树行 4，属允许例外）。
@@ -290,7 +290,8 @@ cargo check -p rds-workbench -p rds-app -j 2  # exit 0（刀45/46 改的是 crat
 | 刀46 | 复制命名 | `4e8b7bf4` | `copy_entry` 按「同目录 / 跨目录」分流；跨目录先原名、撞名才 `_copy`；两条用例重写 |
 | 刀47 | 文档与注释对账 | 本文所在提交 | 本文 §1/§2/§4/§5/§7/§8/§9；`docs/.../README.md`；`crates/scratchpad/README.md`；`scratchpad-dev-plan.md`；`jobs.rs` 过期注释 |
 | 刀48 | 粘贴整链用例（W2） | `d58d2aab` | `tests.rs::paste_lands_on_disk_beside_selection_and_at_root`：剪贴板绝对路径 → 相对换算 → 选中目录落点 → 真后台线程 → `drain_ops` → `apply_scratchpad_ops` → 断言磁盘产物 / 源文件不动 / 通知 / 选择清空 / 剪贴板保留；第二段验「无选中 → 模块根 + 同目录 `_copy`」 |
-| 刀49 | 工具栏容量天花板（W4 澄清） | 本次提交 | `tests.rs::toolbar_fits_the_narrowest_dock_width_even_with_all_buttons_on_one_side`：256px 下两种布局都不得叠压/越界；实测得出「余量 0px、200px 才叠压」的复现口径，据此判定不需要折叠 |
+| 刀49 | 工具栏容量天花板（W4 澄清） | `c245b378` | `tests.rs::toolbar_fits_the_narrowest_dock_width_even_with_all_buttons_on_one_side`：256px 下两种布局都不得叠压/越界；实测得出「余量 0px、200px 才叠压」的复现口径，据此判定不需要折叠 |
+| 刀50 | 导入链用例（W2 余项） | 本次提交 | `tests.rs::import_dialog_copies_into_module_root_and_rejects_missing_paths`：不存在路径 → 返回 false + 提示「请先添加要导入的文件路径」；有效路径 → 关窗 + 后台复制 + 磁盘上有 `scratchpad/raw.csv` + 通知「已导入所选文件」。**限制**：测试窗无 `WindowState` 根实体，Dialog 渲染即 panic，故弹窗可见性不在此断言 |
 
 ### 9.2 复核结论（与 12-08 那次相比的变化）
 
@@ -303,7 +304,7 @@ cargo check -p rds-workbench -p rds-app -j 2  # exit 0（刀45/46 改的是 crat
   4. 深度限制已释放（`UNBOUNDED_DEPTH`），旧的 `MAX_DEPTH=4` 不再约束搜索/复制。
   5. 旧布局迁移整段删除（`f742418a`），`ProjectPaths` 成为路径唯一来源。
 - **仍是问题**（按优先级）：W7 剪贴板跨模块通道 → W5 巨型文件拆分。
-  （W2 已由刀48 补上视图级粘贴整链用例；W4 已由刀49 实测澄清为「零余量容量上限」而非缺口；导入 Dialog 的交互测试仍缺。）
+  （W2 已由刀48 + 刀50 补齐（余下的弹窗可见性受测试窗 `WindowState` 限制）；W4 已由刀49 实测澄清为「零余量容量上限」而非缺口。）
 - **仍需用户拍板**：
   1. ~~W4 的最小复现口径~~ **已闭环（刀49 实测）**：256px 下不叠压、余量 0px；不需要折叠，只需在加按钮前抬 `LEFT_DOCK_MIN`；
   2. W3 引用目录是否要目录级展开（当前整块折叠、行平铺）；

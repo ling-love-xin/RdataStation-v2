@@ -38,6 +38,16 @@
 **验证**：`cargo test -p rds-scratchpad -j 2` → **71 passed / 0 failed / 0 warning**；
 `cargo clippy -p rds-scratchpad --all-targets -j 2` → exit 0、warning/error 0。
 
+### 2026-12-10（刀49–刀50）— 工具栏容量天花板 + 导入链用例
+
+| 刀 | 改动 | 位置 |
+| --- | --- | --- |
+| 49 | **W4 澄清**：实测最窄侧栏（256px）下出厂 6+2 与「8 个全塞左槽」都恰好放得下（余量 0px），200px 才叠压而 200px 低于 `LEFT_DOCK_MIN` → 不引入折叠，改为钉容量天花板 | `tests.rs::toolbar_fits_the_narrowest_dock_width_even_with_all_buttons_on_one_side` |
+| 50 | **导入链用例**：路径不存在 → 返回 false + 提示；有效路径 → 关窗 + 后台复制 + `scratchpad/raw.csv` 落盘 + 「已导入所选文件」。口径限制：测试窗无 `WindowState` 根实体 → Dialog 渲染即 panic，弹窗可见性仍手工验收 | `tests.rs::import_dialog_copies_into_module_root_and_rejects_missing_paths` |
+
+**验证**：`cargo test -p rds-scratchpad -j 2` → **73 passed / 0 failed / 0 warning**；
+`cargo clippy -p rds-scratchpad --all-targets -j 2` → exit 0、warning/error 0。
+
 ### 11-29 ~ 12-09 补记（当时未入册）
 
 | 日期 | 内容 | 提交 / 位置 |

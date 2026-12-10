@@ -1177,7 +1177,7 @@ fn toolbar_action_row_keeps_natural_width(cx: &mut TestAppContext) {
 }
 
 /// 轮询等一次写操作结果（真实后台线程；与 `jobs` 的用例共用一把锁，见调用处）。
-fn wait_paste_ops() -> Vec<scratchpad_jobs::OpResult> {
+fn wait_ops() -> Vec<scratchpad_jobs::OpResult> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while std::time::Instant::now() < deadline {
         let ops = scratchpad_jobs::drain_ops();
@@ -1186,7 +1186,7 @@ fn wait_paste_ops() -> Vec<scratchpad_jobs::OpResult> {
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    panic!("等待粘贴结果超时（20 s）");
+    panic!("等待草稿箱写操作结果超时（20 s）");
 }
 
 /// K41：粘贴整链——视图动作（剪贴板绝对路径 → 相对路径 → 入队）→ 后台任务 → 结果回填，
@@ -1241,7 +1241,7 @@ fn paste_lands_on_disk_beside_selection_and_at_root(cx: &mut TestAppContext) {
             view.paste_scratchpad_clipboard(cx);
         });
     });
-    let ops = wait_paste_ops();
+    let ops = wait_ops();
     assert!(
         matches!(
             ops.as_slice(),
@@ -1283,7 +1283,7 @@ fn paste_lands_on_disk_beside_selection_and_at_root(cx: &mut TestAppContext) {
             view.paste_scratchpad_clipboard(cx);
         });
     });
-    let ops = wait_paste_ops();
+    let ops = wait_ops();
     cx.update(|_window, cx| {
         panel.update(cx, |view, cx| view.apply_scratchpad_ops(ops, cx));
     });
@@ -1298,6 +1298,97 @@ fn paste_lands_on_disk_beside_selection_and_at_root(cx: &mut TestAppContext) {
     );
 
     std::fs::remove_dir_all(&root).ok();
+}
+
+/// K42：导入整链——弹窗状态 → 路径校验 → 入队 → 后台复制 → 回填，最后看磁盘。
+///
+/// 钉两条：① 一个有效路径都没有时**不关窗**（静默关窗会让用户以为导入成功）；
+/// ② 有效路径确实复制进模块根、内容一致、给出「已导入所选文件」，且弹窗关闭。
+#[gpui_kit::test]
+fn import_dialog_copies_into_module_root_and_rejects_missing_paths(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let _guard = scratchpad_jobs::test_lock();
+
+    let root = panel_root("k42_import");
+    std::fs::create_dir_all(root.join("scratchpad")).expect("建模块目录");
+    let outside = panel_root("k42_import_src");
+    let source = outside.join("raw.csv");
+    std::fs::write(&source, "a,b").expect("写源文件");
+    let missing = outside.join("nope.bin");
+
+    let host = host_with(Some(root.clone()), false);
+    let (panel, cx) = {
+        let host = host.clone();
+        cx.add_window_view(move |_window, cx| ScratchpadView::new(host, cx))
+    };
+    let seq = scratchpad_jobs::enqueue_root_load(&root, vec![]);
+    cx.update(|_window, cx| {
+        panel.update(cx, |view, cx| {
+            view.apply_scratchpad_loads(vec![panel_load(seq, vec![])], cx);
+        });
+    });
+
+    // ① 路径不存在：提示 + 返回 false（不关窗，调用方据此保留弹窗）。
+    //    注意：测试窗口里**不能**把 `import_dialog_open` 置真——Dialog 的 render 要
+    //    `WindowState` 根实体（`Root::read`），测试窗没有，会 panic；弹窗本身的可见性
+    //    归 §8 手工验收，这里只钉「校验 + 入队 + 回填」这条链。
+    let closed = cx.update(|_window, cx| {
+        panel.update(cx, |view, cx| {
+            {
+                let mut state = view.scratchpad.borrow_mut();
+                state.import_paths = vec![missing.to_string_lossy().into_owned()];
+            }
+            view.confirm_scratchpad_imports(cx)
+        })
+    });
+    assert!(!closed, "没有可导入的路径时不得返回「已关闭」");
+    assert_eq!(
+        host.notices.borrow().last().cloned().unwrap_or_default(),
+        "请先添加要导入的文件路径"
+    );
+
+    // ② 有效路径：关窗 → 后台复制 → 回填 → 磁盘上有文件。
+    let closed = cx.update(|_window, cx| {
+        panel.update(cx, |view, cx| {
+            {
+                let mut state = view.scratchpad.borrow_mut();
+                state.import_paths = vec![source.to_string_lossy().into_owned()];
+            }
+            view.confirm_scratchpad_imports(cx)
+        })
+    });
+    assert!(closed, "有可导入路径时应关闭弹窗");
+    let dialog_open = cx.update(|_window, cx| {
+        panel.update(cx, |view, _cx| view.scratchpad.borrow().import_dialog_open)
+    });
+    assert!(!dialog_open, "导入出队后弹窗应关闭");
+
+    let ops = wait_ops();
+    assert!(
+        matches!(
+            ops.as_slice(),
+            [scratchpad_jobs::OpResult::Import { outcome: Ok(()) }]
+        ),
+        "导入应回传一条成功结果（实际 {} 条）",
+        ops.len()
+    );
+    cx.update(|_window, cx| {
+        panel.update(cx, |view, cx| view.apply_scratchpad_ops(ops, cx));
+    });
+    let imported = root.join("scratchpad/raw.csv");
+    assert!(imported.is_file(), "导入必须真的复制进模块根（{imported:?}）");
+    assert_eq!(
+        std::fs::read_to_string(&imported).unwrap(),
+        "a,b",
+        "内容要原样带过来"
+    );
+    assert_eq!(
+        host.notices.borrow().last().cloned().unwrap_or_default(),
+        "已导入所选文件"
+    );
+
+    std::fs::remove_dir_all(&root).ok();
+    std::fs::remove_dir_all(&outside).ok();
 }
 
 /// W4 的复现口径（2026-12-10 实测）：受支持的**最窄**侧栏宽（`LEFT_DOCK_MIN` = 16rem = 256px）下，
