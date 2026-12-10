@@ -796,14 +796,16 @@ async fn g031_global_table_trash_purge_keeps_then_drops_snapshots() {
         .gc_table_snapshots(std::time::Duration::ZERO)
         .await
         .expect("gc");
-    assert_eq!(gc.dropped, tables.len(), "无引用快照全被 GC 回收");
+    assert_eq!(gc.dropped, tables.len(), "无引用快照元数据全被 GC 结算");
     for table in &tables {
+        // 元数据清了，blob 不动：内容寻址的文件可能被别的版本/项目共用，
+        // 单条引用消失不足以判定可删（回收交刀 7 的 CAS mark-sweep）。
         assert!(
-            !env.store
+            env.store
                 .table_exists(table)
                 .await
                 .expect("exists after gc"),
-            "GC 应清掉快照：{table}"
+            "GC 只结算元数据，不清 blob：{table}"
         );
     }
     env.store
@@ -985,6 +987,25 @@ fn read_global_version_tables(env: &TestEnv, name: &str) -> Vec<(i32, Option<Str
         .expect("读版本表")
 }
 
+/// 把一条快照引用对应的**本体**删掉，模拟“内容被清掉 / 文件丢了”：
+/// `cas:<sha256>` 删 CAS blob，裸表名删全局库里的表。
+async fn drop_snapshot_ref(env: &TestEnv, table_ref: &str) {
+    match table_ref.strip_prefix("cas:") {
+        Some(sha256) => {
+            let path = crate::table_asset::parquet::system_table_cas()
+                .expect("cas root")
+                .blob_path(sha256)
+                .expect("blob path");
+            fs::remove_file(&path).expect("remove blob");
+        }
+        None => env
+            .store
+            .drop_global_archive_table("rds_archive", table_ref)
+            .await
+            .expect("drop table"),
+    }
+}
+
 /// 快照会随版本增长，`KeepVersions` 只裁**版本行**、不碰 manifest 与登记：
 /// **当前版本行 + 最近 N 份历史**留；物理快照由 GC 按引用计数回收。
 #[tokio::test]
@@ -1056,10 +1077,7 @@ async fn g016_version_table_pruning_keeps_current_and_says_why() {
 
     // 最新那版的内容也没了（手工删 / 裁剪边界）时，分发必须说是「策略清掉的」。
     let current = after[0].1.as_deref().expect("表名").to_string();
-    env.store
-        .drop_global_archive_table("rds_archive", &current)
-        .await
-        .expect("drop");
+    drop_snapshot_ref(&env, &current).await;
     let err = env
         .store
         .distribute(&project, &env.project_root, "pruned_orders", None)
@@ -1140,18 +1158,18 @@ async fn g017_delete_global_drops_tables_and_registry_only() {
     assert_eq!(gc.dropped, 2, "两版快照都已无引用，GC 全回收");
 
     assert!(
-        !env.store
+        env.store
             .table_exists(&first_table)
             .await
             .expect("probe v1"),
-        "v1 表应已由 GC 删除"
+        "GC 只结算元数据，blob 留待 CAS mark-sweep"
     );
     assert!(
-        !env.store
+        env.store
             .table_exists(&second_table)
             .await
             .expect("probe v2"),
-        "v2 表应已由 GC 删除"
+        "GC 只结算元数据，blob 留待 CAS mark-sweep"
     );
 
     let (rows, versions, dispatches) = env
@@ -1239,16 +1257,13 @@ async fn g023_trash_restore_keeps_table_until_purge() {
     );
     assert!(!trashed.trash_dir.exists(), "恢复成功后回收站条目要清掉");
 
-    // 第二次移入后手工 DROP 表：恢复必须拒绝，而不是复活一条指向空表的登记。
+    // 第二次移入后手工删掉本体：恢复必须拒绝，而不是复活一条指向空快照的登记。
     let trashed = env
         .store
         .trash_global("trash_orders")
         .await
         .expect("trash again");
-    env.store
-        .drop_global_archive_table("rds_archive", &table)
-        .await
-        .expect("drop table");
+    drop_snapshot_ref(&env, &table).await;
     let refused = env.store.restore_global("trash_orders").await;
     assert!(
         matches!(refused, Err(InstanceOpError::Core(_))),
@@ -1511,10 +1526,12 @@ async fn g018_prune_keeps_only_pinned_versions() {
         .gc_table_snapshots(std::time::Duration::ZERO)
         .await
         .expect("gc");
-    assert_eq!(gc.dropped, 1, "中间版本已无引用，GC 回收一张快照");
+    assert_eq!(gc.dropped, 1, "中间版本已无引用，GC 回收一条快照元数据");
+    // parquet blob 内容寻址、可被多版本/多项目共享：GC 只结算元数据，
+    // 字节交给 CAS mark-sweep（刀 7）。
     assert!(
-        !env.store.table_exists(&middle_table).await.expect("exists"),
-        "无引用的中间快照被 GC 回收"
+        env.store.table_exists(&middle_table).await.expect("exists"),
+        "无引用的中间快照：元数据清了，blob 仍在"
     );
     assert!(
         env.store.table_exists(&oldest_table).await.expect("exists"),
@@ -1540,8 +1557,8 @@ async fn g018_prune_keeps_only_pinned_versions() {
         .expect("gc after release");
     assert!(gc.dropped >= 1, "释放 pin 后历史快照可被 GC 回收");
     assert!(
-        !env.store.table_exists(&oldest_table).await.expect("exists"),
-        "释放 pin 后历史快照被 GC 回收"
+        env.store.table_exists(&oldest_table).await.expect("exists"),
+        "释放 pin 后历史快照的元数据被回收，blob 仍留待 CAS mark-sweep"
     );
 
     let _ = fs::remove_dir_all(&env.dir);
@@ -1598,9 +1615,10 @@ async fn g019_delete_global_blocked_by_active_ref() {
         .gc_table_snapshots(std::time::Duration::ZERO)
         .await
         .expect("gc");
+    // 同 G018：blob 不被 GC 删，只有元数据结算。
     assert!(
-        !env.store.table_exists(&table).await.expect("exists"),
-        "释放引用后 GC 才回收物理表"
+        env.store.table_exists(&table).await.expect("exists"),
+        "释放引用后 GC 只清元数据，blob 留待 CAS mark-sweep"
     );
 
     let _ = fs::remove_dir_all(&env.dir);

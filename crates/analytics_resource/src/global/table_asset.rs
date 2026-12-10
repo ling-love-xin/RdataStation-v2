@@ -538,7 +538,15 @@ impl GlobalInstanceStore {
                         target.physical_schema,
                         target.physical_table
                     ),
-                    &target.physical_table,
+                    // fork 复用父快照：登记列要跟父行同一套编码，parquet 形态带 `cas:`。
+                    match target.storage {
+                        SnapshotStorage::Parquet => format!(
+                            "{}{}",
+                            SnapshotStorage::CAS_REF_PREFIX,
+                            target.physical_table
+                        ),
+                        SnapshotStorage::Table => target.physical_table.clone(),
+                    },
                 ],
             )
             .map_err(sqlite_err("insert_global_table_fork"))?;

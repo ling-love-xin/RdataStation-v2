@@ -43,7 +43,11 @@ pub(crate) const PROJECT_MIGRATIONS_SQL: &str = concat!(
     "\n",
     include_str!("../../../store/migrations/project_meta/039_table_asset_snapshots.sql"),
     "\n",
-    include_str!("../../../store/migrations/project_meta/040_table_snapshot_gc.sql")
+    include_str!("../../../store/migrations/project_meta/040_table_snapshot_gc.sql"),
+    "\n",
+    // 044：快照存储形态（table | parquet）。缺这一列，所有手工拼表的项目库
+    // 在 `INSERT table_snapshots` 处直接报 "no column named storage"。
+    include_str!("../../../store/migrations/project_meta/044_table_snapshot_storage.sql")
 );
 
 /// 全局库：全局镜像表与版本表、分发回执、表型本体列、kind 归一。
