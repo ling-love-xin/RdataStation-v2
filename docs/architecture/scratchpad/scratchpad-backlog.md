@@ -454,8 +454,9 @@ Get-Clipboard -Format FileDropList                              # Shell 侧交�
   7. **`ScratchpadChrome` 不再收紧成显式字段快照**（判定不做）。理由：现在靠 `Deref` 已把
      「渲染里调 `&mut self` 动作方法」变成编译错误（`tests/boundary.rs` 三条守卫钉住），剩下的是
      `self.scratchpad.borrow_mut()` 这类运行时 panic——要消掉它得把入参改成 `&ScratchpadState + &dyn Host`，
-     改动面约等于重写一遍渲染层，收益是「把少量残留 panic 提前到编译期」。当前渲染层已无
-     `borrow_mut`（刀58 的 `retain`/节点写全在动作侧），继续加码属过度设计。
+     改动面约等于重写一遍渲染层，收益是「把少量残留 panic 提前到编译期」。当前 `render_body` 同步执行的那段
+     已不写状态，剩下的 `borrow_mut` 全在 `on_click` / `on_change` 回调体里（事件路径，已实测抽查
+     `chrome_search.rs` / `chrome_refs_trash.rs`），继续加码属过度设计。
 - **仍待用户拍板（真语义问题，非工程口径）**：
   1. P3-2 草稿是否该有自己的多文件 Tab（边界在编辑器侧，K7）；
   2. P3-3 冲突是否升级为真模态（现为「冲突条 + 中央 Diff 面板」，K8 相邻）；
