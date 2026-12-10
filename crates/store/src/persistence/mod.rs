@@ -63,9 +63,7 @@ pub use connection_org_store::{
     ConnectionGroup, ConnectionOrgStore, MEMBER_ORDER_UNSET, UNGROUPED_SCOPE,
 };
 pub use file_bookmark_store::{BookmarkRow, FileBookmarkStore, FileBookmarks};
-pub use global_db::{
-    GlobalDatabaseManager, GlobalDuckdbConnection, GlobalPooledConnection, GlobalSqlitePool,
-};
+pub use global_db::{GlobalDatabaseManager, GlobalPooledConnection, GlobalSqlitePool};
 // 全局数据库管理器注册表（单例）：自 engine `migration::global_init` 下沉，
 // 启动编排（依赖驱动声明同步）与日志落库两侧共用。
 pub use global_registry::{get_global_db_manager, install_global_db_manager};

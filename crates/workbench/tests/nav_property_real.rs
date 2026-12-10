@@ -135,7 +135,6 @@ async fn run_nav_property_chain(driver: &str) {
     let _ = std::fs::create_dir_all(&dir);
     let manager_meta = engine::persistence::global_db::GlobalDatabaseManager::new(
         dir.join("global.db"),
-        dir.join("analytics.duckdb"),
         2,
     )
     .await

@@ -20,10 +20,9 @@ async fn create_test_global_store(tag: &str) -> (GlobalDatabaseManager, PathBuf)
     ));
     fs::create_dir_all(&dir).expect("create temp dir");
     let sqlite_path = dir.join("global.db");
-    let duckdb_path = dir.join("analytics.duckdb");
 
-    // `new` 自己会跑 `init_sqlite_tables` / `init_duckdb_tables`（迁移 001 含 plugins 表）
-    let manager = GlobalDatabaseManager::new(sqlite_path, duckdb_path, 2)
+    // `new` 自己会跑 `init_sqlite_tables`（迁移 001 含 plugins 表）
+    let manager = GlobalDatabaseManager::new(sqlite_path, 2)
         .await
         .expect("create global manager");
     (manager, dir)

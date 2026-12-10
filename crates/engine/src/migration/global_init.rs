@@ -1,11 +1,11 @@
 use crate::migration::{MigrationManager, MigrationType};
-use crate::persistence::{GlobalDatabaseManager, get_global_db_path, get_global_duckdb_path};
+use crate::persistence::{GlobalDatabaseManager, get_global_db_path};
 /**
  * 全局系统初始化模块
  *
  * 负责应用启动时的全局初始化：
  * - 创建全局数据目录
- * - 初始化全局系统数据库（SQLite 连接池 + DuckDB 长连接）
+ * - 初始化全局系统库（SQLite 连接池）
  * - 执行全局系统库迁移
  * - 初始化全局配置
  */
@@ -14,12 +14,11 @@ use shared::error::CoreError;
 /// 初始化全局系统数据库管理器
 ///
 /// 必须在应用启动时调用，且只能调用一次。
-/// 创建 SQLite 连接池和 DuckDB 长连接。
+/// 只创建 SQLite 连接池——全局分析库（`analytics.duckdb` / `rds_global`）已退役。
 ///
-/// 并发安全：检查「已装好」→ 建管理器（**真的打开** sqlite / duckdb 文件）→
+/// 并发安全：检查「已装好」→ 建管理器（**真的打开** sqlite 文件）→
 /// `install_global_db_manager` 之间必须互斥。没有这道门时，同一进程里并发进入
-/// （多个 `#[tokio::test]`、或宿主并发初始化）会各自打开同一个 `analytics.duckdb`，
-/// 后到者拿不到文件句柄（`os error 32`，另一个程序正在使用此文件）。
+/// （多个 `#[tokio::test]`、或宿主并发初始化）会各自打开同一个 `global.db`。
 /// 生产只调一次，但测试里多个用例共用一个进程，必须按「只初始化一次」的语义走。
 pub async fn initialize_global_system() -> Result<(), CoreError> {
     /// 初始化互斥门（进程级）：持锁期间重查一次，晚到者直接复用已装好的管理器。
@@ -39,7 +38,6 @@ pub async fn initialize_global_system() -> Result<(), CoreError> {
     crate::driver::AutoDriverRegistrar::auto_register();
 
     let sqlite_path = get_global_db_path()?;
-    let duckdb_path = get_global_duckdb_path()?;
 
     // 执行 SQLite 迁移
     let migration_manager = MigrationManager::new();
@@ -54,10 +52,9 @@ pub async fn initialize_global_system() -> Result<(), CoreError> {
         tracing::debug!("Global system SQLite is up to date");
     }
 
-    // 创建全局数据库管理器（连接池）
+    // 创建全局数据库管理器（SQLite 连接池）
     let manager = GlobalDatabaseManager::new(
         sqlite_path,
-        duckdb_path,
         10, // SQLite 连接池大小（增加到 10 以支持更高并发）
     )
     .await?;
@@ -296,7 +293,7 @@ mod tests {
     async fn startup_migration_backfills_tags_for_global_and_project() {
         let base = temp_dir("tags");
         let manager =
-            GlobalDatabaseManager::new(base.join("global.db"), base.join("analytics.duckdb"), 2)
+            GlobalDatabaseManager::new(base.join("global.db"), 2)
                 .await
                 .expect("init manager");
 
@@ -338,7 +335,7 @@ mod tests {
         crate::driver::AutoDriverRegistrar::auto_register();
         let base = temp_dir("drivers");
         let manager =
-            GlobalDatabaseManager::new(base.join("global.db"), base.join("analytics.duckdb"), 2)
+            GlobalDatabaseManager::new(base.join("global.db"), 2)
                 .await
                 .expect("init manager");
 

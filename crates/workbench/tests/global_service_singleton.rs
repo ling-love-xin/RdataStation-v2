@@ -28,7 +28,6 @@ fn ensure_singleton() -> PathBuf {
             let manager = rt
                 .block_on(GlobalDatabaseManager::new(
                     dir.join("global.db"),
-                    dir.join("analytics.duckdb"),
                     2,
                 ))
                 .expect("init global db");
@@ -111,7 +110,6 @@ fn singleton_reinstall_is_rejected() {
     let another = rt
         .block_on(GlobalDatabaseManager::new(
             dir.join("global2.db"),
-            dir.join("analytics2.duckdb"),
             2,
         ))
         .expect("init second db");

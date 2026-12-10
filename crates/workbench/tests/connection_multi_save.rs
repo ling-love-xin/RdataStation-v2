@@ -46,7 +46,6 @@ fn base_dir() -> PathBuf {
             let manager = rt
                 .block_on(GlobalDatabaseManager::new(
                     dir.join("global.db"),
-                    dir.join("analytics.duckdb"),
                     2,
                 ))
                 .expect("init global db");

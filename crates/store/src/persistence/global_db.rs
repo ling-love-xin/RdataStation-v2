@@ -1,17 +1,16 @@
 /**
  * 全局系统数据库管理模块
  *
- * 管理全局系统级的 SQLite 和 DuckDB 数据库连接池。
- * 这两个数据库在应用启动时创建，应用关闭时销毁，全程保持连接。
+ * 管理全局系统级的 SQLite 元数据库（连接名册 / 项目名册 / SQL 模板等）。
+ * 全局分析库（`analytics.duckdb`，别名 `rds_global`）已退役：表型资产改由
+ * CAS 里的 parquet 承载，本模块不再持有任何 DuckDB 连接。
  *
  * 架构设计：
  * - SQLite: 使用连接池 + WAL 模式 + 共享缓存，支持并发访问
- * - DuckDB: 使用单例长连接，支持分析查询和联邦查询
  */
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use duckdb::Connection as DuckConnection;
 use rusqlite::{Connection as SqliteConnection, OptionalExtension};
 use tokio::sync::{Mutex, Semaphore};
 
@@ -344,70 +343,17 @@ impl GlobalSqlitePool {
         drop(conn);
     }
 
-    /// 获取数据库路径
-    pub fn path(&self) -> &PathBuf {
-        &self.db_path
-    }
-}
-
-/// 全局 DuckDB 会话句柄
-///
-/// 生产路径由 `shared::duckdb_root::handle(GLOBAL_ALIAS)` 装配；不再自己打开文件。
-pub struct GlobalDuckdbConnection {
-    /// DuckDB 连接
-    conn: Arc<Mutex<Option<DuckConnection>>>,
-    /// 数据库路径
-    db_path: PathBuf,
-}
-
-impl GlobalDuckdbConnection {
-    /// 从进程根连接复制出的会话句柄装配（生产路径）。
-    ///
-    /// 全局库由 `shared::duckdb_root` 以 `rds_global` 别名挂在根连接上；
-    /// 这里只持一条 `USE rds_global` 的克隆，不再对 `analytics.duckdb` 另开文件连接。
-    pub(crate) fn from_handle(
-        conn: Arc<Mutex<Option<DuckConnection>>>,
-        db_path: PathBuf,
-    ) -> Self {
-        Self { conn, db_path }
-    }
-
-    /// 创建新的 DuckDB 连接（测试 / 独立工具用；生产不要再走这里）。
-    ///
-    /// # 参数
-    /// * `db_path` - 数据库文件路径，如果为 ":memory:" 则使用内存数据库
-    pub async fn new(db_path: PathBuf) -> Result<Self, CoreError> {
-        let conn = shared::duckdb_open::open_file_with_retry(&db_path.to_string_lossy())?;
-
-        Ok(Self {
-            conn: Arc::new(Mutex::new(Some(conn))),
-            db_path,
-        })
-    }
-
-    /// 获取 DuckDB 连接
-    pub async fn acquire(&self) -> Result<Arc<Mutex<Option<DuckConnection>>>, CoreError> {
-        if self.conn.lock().await.is_none() {
-            return Err(CoreError::common(CommonError::General(
-                "DuckDB connection is closed".to_string(),
-            )));
-        }
-        Ok(self.conn.clone())
+    /// 关闭池内所有 SQLite 连接（管理器退出时调用；之后 `acquire` 会按需重建）。
+    pub async fn close(&self) {
+        let mut pool = self.pool.lock().await;
+        pool.clear();
     }
 
     /// 获取数据库路径
     pub fn path(&self) -> &PathBuf {
         &self.db_path
     }
-
-    /// 关闭 DuckDB 连接
-    pub async fn close(&self) -> Result<(), CoreError> {
-        let mut conn = self.conn.lock().await;
-        *conn = None;
-        Ok(())
-    }
 }
-
 /// 全局连接更新输入参数
 pub struct GlobalConnectionUpdateInput {
     pub conn_id: String,
@@ -467,13 +413,12 @@ pub struct GlobalConnectionSaveInput<'a> {
 
 /// 全局系统数据库管理器
 ///
-/// 统一管理全局 SQLite 池，并持有全局分析库的 **`USE rds_global` 会话句柄**。
-/// 文件级 DuckDB 根连接由 `shared::duckdb_root` 独占，见该模块头注释。
+/// 只管全局 **SQLite**（连接名册、项目名册、SQL 模板等元数据）。
+/// 全局分析库（`<RDS_HOME>/data/system/analytics.duckdb`，别名 `rds_global`）已退役：
+/// 表型资产改由 CAS 里的 parquet 承载，这里不再开任何 DuckDB 连接。
 pub struct GlobalDatabaseManager {
     /// SQLite 连接池
     sqlite_pool: Arc<GlobalSqlitePool>,
-    /// DuckDB 会话句柄（不是文件连接）
-    duckdb_conn: Arc<GlobalDuckdbConnection>,
 }
 
 impl GlobalDatabaseManager {
@@ -481,44 +426,19 @@ impl GlobalDatabaseManager {
     ///
     /// # 参数
     /// * `sqlite_path` - SQLite 数据库路径
-    /// * `duckdb_path` - DuckDB 数据库路径
     /// * `sqlite_pool_size` - SQLite 连接池大小
-    pub async fn new(
-        sqlite_path: PathBuf,
-        duckdb_path: PathBuf,
-        sqlite_pool_size: usize,
-    ) -> Result<Self, CoreError> {
+    pub async fn new(sqlite_path: PathBuf, sqlite_pool_size: usize) -> Result<Self, CoreError> {
         // 全局元数据目录（`<RDS_HOME>/data/system/metadata/conn`）由 `CacheDomain::global`
         // 在首次打开缓存时就地创建——这里不再预建旧位置 `system/global_metadata`。
 
         let sqlite_pool = GlobalSqlitePool::new(sqlite_path.clone(), sqlite_pool_size).await?;
-        // 全局库挂在进程根连接上（`rds_global` 别名）；这里只取一条会话克隆，
-        // 不再对 `analytics.duckdb` 另开文件连接（同进程第二连接必撞单句柄）。
-        let root = shared::duckdb_root::ensure_write(None, Some(&duckdb_path)).map_err(|error| {
-            CoreError::common(CommonError::General(format!(
-                "建立 DuckDB 根连接失败：{error}"
-            )))
-        })?;
-        let handle = root
-            .handle(shared::duckdb_root::GLOBAL_ALIAS)
-            .map_err(|error| {
-                CoreError::common(CommonError::General(format!(
-                    "取全局分析库会话失败：{error}"
-                )))
-            })?;
-        let duckdb_conn = GlobalDuckdbConnection::from_handle(
-            Arc::new(Mutex::new(Some(handle))),
-            duckdb_path.clone(),
-        );
 
         let manager = Self {
             sqlite_pool: Arc::new(sqlite_pool),
-            duckdb_conn: Arc::new(duckdb_conn),
         };
 
         // 使用迁移系统初始化数据库表结构
         manager.init_sqlite_tables().await?;
-        manager.init_duckdb_tables().await?;
 
         Ok(manager)
     }
@@ -593,50 +513,9 @@ impl GlobalDatabaseManager {
         Ok(())
     }
 
-    /// 初始化 DuckDB 表结构（复用根连接上的 `rds_global` 会话，不再二次 open）。
-    async fn init_duckdb_tables(&self) -> Result<(), CoreError> {
-        let duckdb_path = self.duckdb_conn.path().clone();
-
-        // 确保父目录存在
-        if let Some(parent) = duckdb_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                CoreError::common(CommonError::General(format!(
-                    "Failed to create directory {:?}: {}",
-                    parent, e
-                )))
-            })?;
-        }
-
-        // 迁移必须在 `rds_global` 会话上跑：同进程不允许再开第二条文件连接。
-        let conn_arc = self.duckdb_conn.acquire().await?;
-        let guard = conn_arc.lock().await;
-        let conn = guard.as_ref().ok_or_else(|| {
-            CoreError::common(CommonError::General(
-                "DuckDB connection is closed".to_string(),
-            ))
-        })?;
-        let applied = crate::migration::duckdb::apply_migrations(
-            conn,
-            crate::migration::MigrationType::ProjectAnalysis,
-        )?;
-
-        tracing::info!(
-            db_path = %duckdb_path.display(),
-            applied,
-            "Global DuckDB tables initialized via migrations"
-        );
-
-        Ok(())
-    }
-
     /// 获取 SQLite 连接池
     pub fn sqlite_pool(&self) -> Arc<GlobalSqlitePool> {
         self.sqlite_pool.clone()
-    }
-
-    /// 获取 DuckDB 连接
-    pub fn duckdb_conn(&self) -> Arc<GlobalDuckdbConnection> {
-        self.duckdb_conn.clone()
     }
 
     /// 保存全局连接信息到 SQLite
@@ -1735,9 +1614,9 @@ impl GlobalDatabaseManager {
         Ok(project)
     }
 
-    /// 关闭所有连接
+    /// 关闭所有连接（SQLite 池；DuckDB 句柄已随全局分析库退役）
     pub async fn close(&self) -> Result<(), CoreError> {
-        self.duckdb_conn.close().await?;
+        self.sqlite_pool.close().await;
         Ok(())
     }
 
@@ -2212,30 +2091,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_global_duckdb_connection() -> Result<(), CoreError> {
-        let db_path = test_temp_dir("duckdb_conn").join("test.duckdb");
-
-        let conn = GlobalDuckdbConnection::new(db_path.clone()).await?;
-        assert!(conn.acquire().await.is_ok());
-
-        conn.close().await?;
-        assert!(conn.acquire().await.is_err());
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn test_global_database_manager() {
         let base = test_temp_dir("manager");
         let sqlite_path = base.join("system.db");
-        let duckdb_path = base.join("analytics.duckdb");
 
-        let manager = GlobalDatabaseManager::new(sqlite_path, duckdb_path, 3)
-            .await
-            .unwrap();
+        let manager = GlobalDatabaseManager::new(sqlite_path, 3).await.unwrap();
         assert!(manager.sqlite_pool().acquire().await.is_ok());
-        assert!(manager.duckdb_conn().acquire().await.is_ok());
-
-        manager.close().await.unwrap();
     }
 
     #[tokio::test]
@@ -2244,13 +2105,9 @@ mod tests {
         // 否则名册里会出现「名字 A、显示名 B」两份真相。
         let base = test_temp_dir("display_name");
         let sqlite_path = base.join("system.db");
-        let duckdb_path = base.join("analytics.duckdb");
         let _ = std::fs::remove_file(&sqlite_path);
-        let _ = std::fs::remove_file(&duckdb_path);
 
-        let manager = GlobalDatabaseManager::new(sqlite_path, duckdb_path, 2)
-            .await
-            .unwrap();
+        let manager = GlobalDatabaseManager::new(sqlite_path, 2).await.unwrap();
 
         manager
             .save_project_info_smart(
@@ -2283,13 +2140,9 @@ mod tests {
     async fn test_project_roster_pin_and_removed() {
         let base = test_temp_dir("roster");
         let sqlite_path = base.join("system.db");
-        let duckdb_path = base.join("analytics.duckdb");
         let _ = std::fs::remove_file(&sqlite_path);
-        let _ = std::fs::remove_file(&duckdb_path);
 
-        let manager = GlobalDatabaseManager::new(sqlite_path, duckdb_path, 2)
-            .await
-            .unwrap();
+        let manager = GlobalDatabaseManager::new(sqlite_path, 2).await.unwrap();
 
         manager
             .save_project_info_smart(
@@ -2372,13 +2225,9 @@ mod tests {
     async fn test_global_save_password_switch() {
         let base = test_temp_dir("save_password");
         let sqlite_path = base.join("system.db");
-        let duckdb_path = base.join("analytics.duckdb");
         let _ = std::fs::remove_file(&sqlite_path);
-        let _ = std::fs::remove_file(&duckdb_path);
 
-        let manager = GlobalDatabaseManager::new(sqlite_path, duckdb_path, 2)
-            .await
-            .unwrap();
+        let manager = GlobalDatabaseManager::new(sqlite_path, 2).await.unwrap();
 
         // 开：密码加密落库（password_encrypted 非空）。
         manager

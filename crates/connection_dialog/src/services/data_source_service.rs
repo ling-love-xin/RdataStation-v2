@@ -1914,7 +1914,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).expect("mkdir temp");
         let manager: &'static GlobalDatabaseManager = Box::leak(Box::new(
-            GlobalDatabaseManager::new(dir.join("global.db"), dir.join("analytics.duckdb"), 2)
+            GlobalDatabaseManager::new(dir.join("global.db"), 2)
                 .await
                 .expect("init global db"),
         ));
@@ -2000,7 +2000,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("mkdir temp");
         let manager: &'static GlobalDatabaseManager =
             Box::leak(Box::new(
-                GlobalDatabaseManager::new(dir.join("global.db"), dir.join("analytics.duckdb"), 2)
+                GlobalDatabaseManager::new(dir.join("global.db"), 2)
                     .await
                     .expect("init global db"),
             ));

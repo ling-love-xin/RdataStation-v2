@@ -1,4 +1,4 @@
-﻿//! 工作台连接数据加载器（M3 数据源连接 → 视图模型）
+//! 工作台连接数据加载器（M3 数据源连接 → 视图模型）
 //!
 //! 生产入口与 `DataSourceService` 共用全局系统库单例
 //! （`<RDS_HOME>/data/system/global.db`，由 `initialize_global_system` 初始化），
@@ -55,10 +55,9 @@ pub fn load_persisted_connections_from(dir: &Path) -> (Vec<ConnectionItem>, Opti
     };
 
     let sqlite = dir.join("global.db");
-    let duckdb = dir.join("analytics.duckdb");
 
     match runtime.block_on(async {
-        let manager = GlobalDatabaseManager::new(sqlite, duckdb, 2).await?;
+        let manager = GlobalDatabaseManager::new(sqlite, 2).await?;
         let infos = manager.get_global_connections(None, None).await?;
         let envs = manager.list_environments().await.unwrap_or_default();
         Ok::<_, engine::CoreError>((infos, envs))

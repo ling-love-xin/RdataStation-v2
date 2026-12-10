@@ -376,8 +376,7 @@ fn secret_family_resolves_against_the_real_catalog() {
     let rt = runtime();
     let installed = rt.block_on(async {
         let sqlite_path = engine::migration::get_global_db_path().expect("全局库路径");
-        let duckdb_path = engine::migration::get_global_duckdb_path().expect("分析库路径");
-        let manager = GlobalDatabaseManager::new(sqlite_path, duckdb_path, 2)
+        let manager = GlobalDatabaseManager::new(sqlite_path, 2)
             .await
             .expect("建全局库（含迁移种子）");
         // 已在别处装过就忽略（同一测试二进制内只可能装一次）

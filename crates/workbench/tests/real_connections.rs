@@ -61,7 +61,7 @@ fn global_db_roundtrip_maps_to_connection_items() {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let infos = runtime.block_on(async {
         let manager =
-            GlobalDatabaseManager::new(dir.join("global.db"), dir.join("analytics.duckdb"), 2)
+            GlobalDatabaseManager::new(dir.join("global.db"), 2)
                 .await
                 .expect("init global db with migrations");
         manager
@@ -120,7 +120,7 @@ fn second_connection_persists_after_reopen() {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     runtime.block_on(async {
         let manager =
-            GlobalDatabaseManager::new(dir.join("global.db"), dir.join("analytics.duckdb"), 2)
+            GlobalDatabaseManager::new(dir.join("global.db"), 2)
                 .await
                 .expect("init global db");
         manager
@@ -145,7 +145,7 @@ fn second_connection_persists_after_reopen() {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let count = runtime.block_on(async {
         let manager =
-            GlobalDatabaseManager::new(dir.join("global.db"), dir.join("analytics.duckdb"), 2)
+            GlobalDatabaseManager::new(dir.join("global.db"), 2)
                 .await
                 .expect("reopen global db");
         let infos = manager
@@ -170,7 +170,7 @@ fn loader_reads_manager_written_connection() {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     runtime.block_on(async {
         let manager =
-            GlobalDatabaseManager::new(dir.join("global.db"), dir.join("analytics.duckdb"), 2)
+            GlobalDatabaseManager::new(dir.join("global.db"), 2)
                 .await
                 .expect("init global db");
         manager
@@ -205,7 +205,7 @@ fn loader_reflects_manager_delete() {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     runtime.block_on(async {
         let manager =
-            GlobalDatabaseManager::new(dir.join("global.db"), dir.join("analytics.duckdb"), 2)
+            GlobalDatabaseManager::new(dir.join("global.db"), 2)
                 .await
                 .expect("init global db");
         manager

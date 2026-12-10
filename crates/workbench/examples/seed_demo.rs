@@ -147,12 +147,9 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let global_duckdb = engine::migration::get_global_duckdb_path()
-        .unwrap_or_else(|_| system_dir.join("analytics.duckdb"));
-
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     rt.block_on(async {
-        let mgr = GlobalDatabaseManager::new(global_sqlite.clone(), global_duckdb.clone(), 2)
+        let mgr = GlobalDatabaseManager::new(global_sqlite.clone(), 2)
             .await
             .expect("init global db");
         for c in &conns {
