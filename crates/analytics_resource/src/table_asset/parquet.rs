@@ -324,7 +324,7 @@ fn validate_sha256(sha256: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
-fn asset_err(operation: &str, reason: impl Into<String>) -> CoreError {
+pub(crate) fn asset_err(operation: &str, reason: impl Into<String>) -> CoreError {
     CoreError::storage(StorageError::Persistence {
         store: "table_asset_parquet".to_string(),
         operation: operation.to_string(),

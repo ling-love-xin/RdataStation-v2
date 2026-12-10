@@ -8,6 +8,7 @@ pub mod diff;
 pub mod gc;
 pub mod manifest;
 pub mod parquet;
+pub mod sweep;
 
 pub use crate::service::table_asset::{
     ArchiveTableOutcome, ArchiveTableRequest, TableCheckoutOutcome, TableConsumeOutcome,
@@ -15,3 +16,4 @@ pub use crate::service::table_asset::{
     manifest_for_table, restore_table_asset_version,
 };
 pub use parquet::{TableBlob, TableCas, ensure_parquet_roundtrip_safe};
+pub use sweep::{SweepReport, reachable_shas};
