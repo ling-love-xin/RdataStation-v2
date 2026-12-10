@@ -25,14 +25,35 @@ pub struct ExportOutcome {
 
 static OUTCOMES: Mutex<Vec<ExportOutcome>> = Mutex::new(Vec::new());
 
+/// 导出的取数源头。
+///
+/// 分两种是因为 SQL 里它们的**转义规则相反**：表名要逐段加引号，表达式（表资产的
+/// parquet 快照 `read_parquet('…')`）原样进 `FROM`。让调用方当场说清是哪一种，
+/// 比在导出线程里靠字符串猜（有没有括号 / 引号）可靠。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExportSource {
+    /// 表名（可带 schema，如 `rds_archive.arc_1`）。
+    Table(String),
+    /// 原始 FROM 表达式（如 `read_parquet('…')`）。
+    Expr(String),
+}
+
 /// 入队一次导出（**立即返回**，写盘在后台线程）。
 ///
-/// `table` 是裸表名（引用名已剥掉库/引号），`path` 是带扩展名的目标文件。
+/// `source` 是取数源头（表名或 FROM 表达式），`path` 是带扩展名的目标文件。
 /// 目录由调用方先建好（建目录失败属于参数错误，该在关窗前挡住）。
-pub fn start(table: String, path: PathBuf, verb: String) {
+pub fn start(source: ExportSource, path: PathBuf, verb: String) {
     let path_text = path.display().to_string();
     std::thread::spawn(move || {
-        let outcome = match engine::duckdb::export::export_table_global(&table, &path_text) {
+        let outcome = match &source {
+            ExportSource::Table(table) => {
+                engine::duckdb::export::export_table_global(table, &path_text)
+            }
+            ExportSource::Expr(expr) => {
+                engine::duckdb::export::export_from_expr_global(expr, &path_text)
+            }
+        };
+        let outcome = match outcome {
             Ok(_) => ExportOutcome {
                 note: format!("{verb}：{path_text}"),
                 ok: true,

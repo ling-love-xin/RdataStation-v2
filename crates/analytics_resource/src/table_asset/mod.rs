@@ -16,4 +16,8 @@ pub use crate::service::table_asset::{
     manifest_for_table, restore_table_asset_version,
 };
 pub use parquet::{TableBlob, TableCas, ensure_parquet_roundtrip_safe};
+/// 登记值的形态判据（`cas:` 前缀 / parquet 形态）复用到界面侧，故从本模块转出。
+pub use crate::store::table_asset::{
+    SnapshotStorage, analytics_table_ref, analytics_table_ref_sha256,
+};
 pub use sweep::{SweepReport, reachable_shas};

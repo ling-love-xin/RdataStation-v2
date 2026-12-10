@@ -89,12 +89,52 @@ pub fn export_table(conn: &Connection, table: &str, path: &str) -> Result<Export
     Ok(format)
 }
 
+/// 按**原始 FROM 表达式**导出（表资产的 parquet 快照走这条）。
+///
+/// 与 [`export_table`] 的唯一区别是**不做标识符转义**：`read_parquet('…')` 是一个表达式，
+/// 逐段加引号会把它拆成两个不存在的标识符（路径里有点和引号）。
+pub fn export_from_expr(
+    conn: &Connection,
+    from_expr: &str,
+    path: &str,
+) -> Result<ExportFormat, CoreError> {
+    let format = ExportFormat::from_path(path).ok_or_else(|| {
+        CoreError::common(CommonError::General(
+            "导出只支持 .csv / .parquet / .json".to_string(),
+        ))
+    })?;
+    if from_expr.trim().is_empty() {
+        return Err(CoreError::common(CommonError::General(
+            "导出：取数表达式为空".to_string(),
+        )));
+    }
+    let quoted_path = path.replace('\'', "''");
+    let sql = format!(
+        "COPY (SELECT * FROM {}) TO '{}' ({})",
+        from_expr.trim(),
+        quoted_path,
+        format.options()
+    );
+    conn.execute_batch(&sql).map_err(|error| {
+        CoreError::common(CommonError::General(format!("导出失败：{error}")))
+    })?;
+    Ok(format)
+}
+
 /// 在**进程单例**上导出（事件路径调用）。锁被占时返回 `Err`，由调用方回执。
 pub fn export_table_global(table: &str, path: &str) -> Result<ExportFormat, CoreError> {
     let conn = crate::duckdb::manager::DuckDBManager::global()
         .lock()
         .map_err(|_| CoreError::common(CommonError::General("内存库连接锁被污染".to_string())))?;
     export_table(&conn, table, path)
+}
+
+/// 在**进程单例**上按 FROM 表达式导出（表资产的 parquet 快照走这条）。
+pub fn export_from_expr_global(from_expr: &str, path: &str) -> Result<ExportFormat, CoreError> {
+    let conn = crate::duckdb::manager::DuckDBManager::global()
+        .lock()
+        .map_err(|_| CoreError::common(CommonError::General("内存库连接锁被污染".to_string())))?;
+    export_from_expr(&conn, from_expr, path)
 }
 
 #[cfg(test)]

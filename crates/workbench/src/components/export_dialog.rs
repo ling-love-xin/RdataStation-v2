@@ -28,7 +28,7 @@ use gpui_kit::{App, AppContext as _, ParentElement as _, Styled as _, Window, di
 use engine::duckdb::export::ExportFormat;
 
 use crate::components::dialog_helpers::{standard_dialog_body, standard_dialog_footer};
-use crate::components::file_actions::{export_file_stem, export_table_to_path, bare_table_name};
+use crate::components::file_actions::{export_stem, export_table_to_path};
 use crate::panels::Shared;
 
 /// 落点（窗口里的三选一）。
@@ -82,8 +82,9 @@ pub fn open_export_dialog(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let table = bare_table_name(&sql_ref);
-    let stem = export_file_stem(&table);
+    // 文件名预填按引用名的形态走：表名清洗成安全字符，parquet 快照用 `parquet_<sha8>`
+    // （把本机路径塞进文件名既长又含非法字符）。
+    let stem = export_stem(&sql_ref);
     let file_input = cx.new(|cx| InputState::new(window, cx).placeholder("文件名（不含扩展名）"));
     if !stem.is_empty() {
         let value = stem.clone();

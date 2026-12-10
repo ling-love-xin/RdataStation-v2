@@ -1,4 +1,4 @@
-//! 数据对象清单：所有可参与分析的对象，归一成一份可排序、可分组的行模型。
+﻿//! 数据对象清单：所有可参与分析的对象，归一成一份可排序、可分组的行模型。
 //!
 //! 面板（右侧 Dock）与对话框（`source_picker`）读**同一份取数**，只是呈现不同：
 //! 面板常驻、行上带「通道 + 状态」，对话框是一次性的模态树。这里只做**归一**，
@@ -954,9 +954,11 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
         if asset.analytics_table.is_none() && !file_asset_is_analytic(asset) {
             continue;
         }
-        // 表型资产：存档登记还在，本体表却查不到了（表被删 / 换了项目）就是**真失效**。
-        // 判据只取项目分析库清单，且必须「项目开着」才算权威（没项目时清单必然空）。
+        // 表型资产：存档登记还在，本体却查不到了就是**真失效**。判据按形态分派：
+        // parquet 快照的“在不在”在本机 CAS 里（系统级资产，与项目开没开无关）；
+        // 物理表形态看在项目分析库的表清单里，且必须「项目开着」才算权威。
         let table_gone = match (asset.analytics_table.as_deref(), collected.project_open) {
+            (Some(table), _) if is_parquet_ref(table) => !asset_blob_present(table),
             (Some(table), true) => !collected.analysis_tables.iter().any(|name| name == table),
             _ => false,
         };
@@ -983,7 +985,14 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             channel: Channel::Asset,
             life: Life::Managed,
             state: if table_gone {
-                State::Stale("分析库里的表已不在（被删或换了项目）")
+                // 失效原因按形态说清：parquet 快照缺的是**本机 blob**（跨机器打开 / 被回收），
+                // 不是“表被删”；物理表形态才是表不在了。
+                match asset.analytics_table.as_deref() {
+                    Some(table) if is_parquet_ref(table) => {
+                        State::Stale("快照不在本机（换机器打开或已被回收）")
+                    }
+                    _ => State::Stale("分析库里的表已不在（被删或换了项目）"),
+                }
             } else {
                 State::Ready
             },
@@ -994,11 +1003,9 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             },
             pill: "资产",
             version: Some(asset.version),
-            // 表型资产只有归档 schema 里的只读快照，SQL 引用必须带 schema。
-            sql_ref: asset
-                .analytics_table
-                .as_deref()
-                .map(|table| sql_ident(&format!("rds_archive.{table}"))),
+            // 表型资产的引用名按形态给：物理表带 `rds_archive` schema，
+            // parquet 快照给 `read_parquet('<本机路径>')`（见 [`asset_sql_ref`]）。
+            sql_ref: asset.analytics_table.as_deref().and_then(asset_sql_ref),
             expand_via: None,
             source_action: None,
         });
@@ -1627,6 +1634,42 @@ pub fn sql_ident(name: &str) -> String {
         .join(".")
 }
 
+/// 表资产登记值 → 面板上的 SQL 引用名。
+///
+/// 登记值有两种形态（判据同 `table_snapshots.storage`）：
+/// - `cas:<sha256>`：**parquet 快照**。分析库里没有这张表，引用名只能是读它的表函数
+///   `read_parquet('<本机 CAS 路径>')`；blob 不在本机时返回 `None`（行会标成失效）。
+/// - 其它：物理表名，快照在 `rds_archive` 下，引用名带 schema。
+///
+/// 为什么不在这里建视图：视图要把绝对路径物化进 SQL，换机器即失效；按需读 blob 的
+/// 表函数没有这个问题（方案 §3.6：绝对路径不落 SQL，只在用它的那一刻解析）。
+pub fn asset_sql_ref(analytics_table: &str) -> Option<String> {
+    match analytics_resource::table_asset::analytics_table_ref_sha256(analytics_table) {
+        Some(sha256) => analytics_resource::table_asset::parquet::system_table_cas()
+            .ok()?
+            .read_expr(sha256)
+            .ok(),
+        None => Some(sql_ident(&format!("rds_archive.{analytics_table}"))),
+    }
+}
+
+/// 表资产的登记值是不是 parquet 快照（`cas:<sha256>`）。
+pub fn is_parquet_ref(analytics_table: &str) -> bool {
+    analytics_resource::table_asset::analytics_table_ref_sha256(analytics_table).is_some()
+}
+
+/// 表资产的 parquet 快照是否还在本机 CAS 里（不在 = 资产不可读）。
+///
+/// 物理表形态不走这里：它与表清单同源，判据在调用方（`analysis_tables`）。
+pub fn asset_blob_present(analytics_table: &str) -> bool {
+    match analytics_resource::table_asset::analytics_table_ref_sha256(analytics_table) {
+        Some(sha256) => analytics_resource::table_asset::parquet::system_table_cas()
+            .map(|cas| cas.has(sha256))
+            .unwrap_or(false),
+        None => false,
+    }
+}
+
 /// 这一行能不能「存到项目分析库」。
 ///
 /// 只有**结果集**（`tmp_q_`，进程单例里的表）可以：落库就是整表搬一份，不需要重建。
@@ -1849,9 +1892,32 @@ mod tests {
         can_archive_snapshot, fileview_alias, objects, AssetRow, Channel, Collected, ConnRow,
         Group, Life, MountState, Object, SessionSource, SourceSection, State, UNMOUNTED_HINT,
     };
+    use super::{asset_blob_present, asset_sql_ref, is_parquet_ref};
     use engine::persistence::analysis_sources::{
         AnalysisMountKind, AnalysisSourceKind, AnalysisSourceRow,
     };
+
+    /// 表资产的引用名按**登记形态**分派：物理表带 `rds_archive` schema；
+    /// parquet 快照（`cas:<sha>`）缺 blob 时不给引用名——面板据此把行标成失效，
+    /// 而不是给一个跑起来必报错的 `"rds_archive"."cas:…"`。
+    #[test]
+    fn asset_reference_follows_registration_form() {
+        assert_eq!(
+            asset_sql_ref("arc_1").as_deref(),
+            Some("\"rds_archive\".\"arc_1\"")
+        );
+        assert!(!is_parquet_ref("arc_1"));
+        assert!(!asset_blob_present("arc_1"), "物理表形态不走 CAS 判定");
+
+        let missing = format!("cas:{}", "f".repeat(64));
+        assert!(is_parquet_ref(&missing));
+        assert!(!asset_blob_present(&missing), "这个 sha 本机不存在");
+        assert_eq!(
+            asset_sql_ref(&missing),
+            None,
+            "缺 blob 不许给一个会报错的引用名"
+        );
+    }
 
     fn registered_row(id: &str, name: &str, conn: Option<&str>, alias: &str) -> AnalysisSourceRow {
         AnalysisSourceRow {
