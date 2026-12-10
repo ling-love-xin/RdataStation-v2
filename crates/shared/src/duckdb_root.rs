@@ -111,6 +111,22 @@ pub fn same_project_path(left: &Path, right: &Path) -> bool {
     same_path(left, right)
 }
 
+/// 从项目分析库路径反推项目根：`<root>/.RSmeta/analytics.duckdb` → `<root>`。
+///
+/// 布局不在本模块定义（权威在 `paths::ProjectPaths::analytics_db`），这里只做**形状校验**：
+/// 文件名必须是 `analytics.duckdb`、父目录必须是 `.RSmeta`，否则返回 `None`——
+/// 宁可让调用方走"没有项目"的退路，也不要按猜出来的目录去建凭据。
+pub fn project_root_of(db_path: &Path) -> Option<PathBuf> {
+    let rsmeta = db_path.parent()?;
+    if rsmeta.file_name()? != ".RSmeta" {
+        return None;
+    }
+    if db_path.file_name()? != paths::project::ANALYTICS_DB_FILE {
+        return None;
+    }
+    Some(rsmeta.parent()?.to_path_buf())
+}
+
 /// 建一条**不登记**的根连接（测试 / 独立实例用）。
 ///
 /// 生产只应有 [`ensure`] 那一条进程根连接；测试里多个 `AnalysisInstance::open_tagged`

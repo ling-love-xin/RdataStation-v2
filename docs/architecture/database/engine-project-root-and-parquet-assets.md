@@ -184,7 +184,15 @@
 
 ### 4.2 引擎
 
-- 实例打开时 `SET secret_directory = <项目>/.RSmeta/secrets/engine`。此时 SecretManager 未被使用，设置必成功；实例关闭即释放，“用过不能再改”不再是问题。
+- **已落地（2026-12-10，刀 5）**：实例打开时按 `DuckDbScope::Engine { project }` 配置，
+  `SET secret_directory = <项目>/.RSmeta/secrets/engine`（`instance.rs::open_tagged`）。
+  此时 SecretManager 未被使用，设置必成功；实例关闭即释放，“用过不能再改”不再是问题。
+- 凭据目录与引擎同源：`secret_integration::resolve_target` 从目标库路径
+  （`<root>/.RSmeta/analytics.duckdb`）反推项目根（`shared::duckdb_root::project_root_of`），
+  再取 `ProjectPaths::secrets_engine_dir()`；推不出项目才退回 `{system}/secrets`
+  （无项目时引擎自己也是 `DuckDbScope::System`，两边仍对齐）。
+- `analysis_db_for_scope`：有项目时 `G_` 与 `P_` **都落当前项目分析库**（因此两者凭据都进
+  该项目引擎目录）；无项目时 `P_` 明确 `None`、`G_` 退旧全局路径。
 - 联邦凭据：**PERSISTENT** 落该目录。G_（全局登记）连接被多个项目当源时，凭据会在每个项目各存一份。
   - 接受这个复制：文件约 400 B，磁盘成本可忽略。
   - 轮换代价：改一次 G_ 密码不会自动同步到各项目；认证失败时给明确提示——“该连接的凭据可能已在别处轮换，请在连接属性里更新后重试”，并附项目路径。
@@ -335,7 +343,7 @@ pub fn configure(conn: &Connection, scope: DuckDbScope<'_>) -> Result<(), CoreEr
 | 3 | 摘 `rds_global` + 删全局守卫 / `global_db` duckdb 句柄 | 是 | **已提交，拆成 3a → 3c-6（见 §9.2）** |
 | 3b | 用户连接凭据目录按连接分（§4.3） | 是 | 已提交 |
 | 4 | 引擎根换项目库 + `ATTACH ':memory:' AS memory` + 关项目拆引擎放根 | 是（回退到 memory 根） | 已提交（见 §9.3） |
-| 5 | Secret 分层（引擎项目级 + 用户连接按连接）+ 存量迁移 | 是 | 用户连接侧已落地；引擎侧待 5 |
+| 5 | Secret 分层（引擎项目级 + 用户连接按连接）+ 存量迁移 | 是 | 引擎侧已提交（见 §9.4）；存量迁移未做 |
 | 6 | 扩展双 policy 生效 + `autoload` 改造 + `LOAD/INSTALL` 守卫 | 是 | 待 6（实例生命周期已具备） |
 | 7 | 文档回写（README / 架构文档 / 用户手册） | — | 本文档已随刀回写 |
 
@@ -402,6 +410,20 @@ pub fn configure(conn: &Connection, scope: DuckDbScope<'_>) -> Result<(), CoreEr
 验证（全绿）：`rds-shared --lib` 102、`rds-engine --lib` 439、`rds-workbench --lib` 326、
 `rds-workbench --tests` 全部通过；`engine` 四个集成探针（`engine_project_root_probe` / `analysis_db_exclusive_probe` /
 `federation_credentials_probe` / `duckdb_accel_probe`）通过。
+
+### 9.4 刀 5 的实际落地（2026-12-10，引擎侧）
+
+| 面 | 改动 |
+| --- | --- |
+| `shared::duckdb_root::project_root_of` | 从 `<root>/.RSmeta/analytics.duckdb` 反推项目根（形状校验：父目录必须是 `.RSmeta`、文件名必须是 `analytics.duckdb`） |
+| `engine::instance::open_tagged` | 有项目 → `DuckDbScope::Engine { project }`（`secret_directory` = `<项目>/.RSmeta/secrets/engine`，扩展目录仍系统级）；无项目 → `System`（过渡） |
+| `connection_dialog::secret_integration::resolve_target` | 凭据目录跟着项目根走（与引擎同源）；推不出项目才退回 `{system}/secrets` |
+| `connection_dialog::secret_integration::analysis_db_for_scope` | 有项目时 `G_` / `P_` 都落当前项目分析库（`G_` 凭据因此"每项目一份"）；无项目时 `P_` → `None`、`G_` → 旧全局路径 |
+
+验证：`rds-connection-dialog --lib` 186、`rds-shared --lib` 102、`rds-engine --lib` 439 全绿。
+
+**未做**（明确留口）：§4.4 的存量迁移（`{system}/secrets` 里 `p_…` 前缀按项目分发）还没写脚本。
+用户口径是"本轮 Secret 改口径的副作用直接删除即可"，所以旧目录里的凭据不做迁移，首次使用按连接重新注册。
 
 ## 10. 已定事项（2026-12-09）
 

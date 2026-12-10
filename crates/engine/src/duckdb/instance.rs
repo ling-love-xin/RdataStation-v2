@@ -414,8 +414,18 @@ impl AnalysisInstance {
         let conn = root
             .control()
             .map_err(|error| format!("取 DuckDB 控制连接失败：{error}"))?;
-        DuckDBManager::configure_connection(&conn)
-            .map_err(|error| format!("配置分析实例失败：{error}"))?;
+        // 刀 5：分析引擎的 Secret 落**项目**目录（`<项目>/.RSmeta/secrets/engine`），
+        // 扩展目录仍是系统级（字节共用一份，能力由 `engine_extensions.policy` 管）。
+        // 无项目（内存根）没有项目目录可放，退回系统级默认。
+        match project.as_deref().and_then(shared::duckdb_root::project_root_of) {
+            Some(root_dir) => rds_store::duckdb_config::configure(
+                &conn,
+                rds_store::duckdb_config::DuckDbScope::Engine { project: &root_dir },
+            )
+            .map_err(|error| format!("配置分析实例失败：{error}"))?,
+            None => DuckDBManager::configure_connection(&conn)
+                .map_err(|error| format!("配置分析实例失败：{error}"))?,
+        }
         // 第 3b 项：控制连接也要认 `rds_tmp` 裸名（照看临时表、诊断、`drop_temp` 都走它）。
         // 落点与 `search_path` 都写**全限定**（`memory.rds_tmp`）：裸 schema 名会跟着会话的
         // `USE` 漂到只读源 catalog 上，2.0.1 当场报 "No catalog + schema named …"。

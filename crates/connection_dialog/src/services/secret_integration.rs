@@ -188,23 +188,29 @@ fn analysis_db_path() -> Option<std::path::PathBuf> {
 
 /// 解析 Secret 目标：`(数据库文件, Secret 落盘目录)`。
 ///
-/// **目录只有一个来源**：`{system}/secrets`（`engine::migration::get_secrets_dir`）。
-/// 消费方是**分析引擎**——一个进程一个实例，`secret_directory` 全进程一个值
-/// （`DuckDBManager::configure_connection` 设的就是这一处）。所以 `P_` 与 `G_`
-/// 必须写同一处；以前按 `Some(db)` 取 `db.parent()/secrets`，结果项目连接的凭据写进
-/// `{项目}/.RSmeta/secrets`、引擎却只读 `{system}/secrets`——「注册成功、挂载说找不到凭据」。
+/// **目录随分析引擎的根走**（2026-12-10 刀 5）：引擎的 `secret_directory` 由
+/// `DuckDbScope::Engine { project }` 设成 `<项目>/.RSmeta/secrets/engine`，所以引擎侧
+/// 注册的凭据也必须写这里，否则就是 2026-11 那次"注册成功、挂载说找不到凭据"的翻版。
 ///
-/// `target` 现在只决定**归属库**（语义 / 日志用）：`None` = 全局分析库，
-/// `Some(db)` = 调用方给的作用域库。项目级 `.RSmeta/secrets` 归**用户连接库**
-/// （用户自己连的 duckdb 文件，见 `ProjectPaths::secrets_dir`），不是这里。
+/// 项目根从 `target`（`<root>/.RSmeta/analytics.duckdb`）反推；推不出来（无项目 /
+/// 全局侧老路径）才退回 `{system}/secrets`——那是**过渡退路**，无项目时引擎自己也是
+/// 系统目录（`DuckDbScope::System`），两边仍然对齐。
+///
+/// `target` 仍决定**归属库**（语义 / 日志用）：`None` = 过渡期的全局路径。
+/// 项目级 `.RSmeta/secrets/connections/<id>` 归**用户连接库**，不是这里。
 fn resolve_target(
     target: Option<&std::path::Path>,
 ) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
-    let dir = engine::migration::get_secrets_dir().ok()?;
     let db = match target {
         Some(db) => db.to_path_buf(),
         None => analysis_db_path()?,
     };
+    // 项目根反推得出来 → 用该项目的引擎凭据目录（与引擎 `SET secret_directory` 同一处）。
+    if let Some(root) = shared::duckdb_root::project_root_of(&db) {
+        let dir = paths::ProjectPaths::new(&root).secrets_engine_dir();
+        return Some((db, dir));
+    }
+    let dir = engine::migration::get_secrets_dir().ok()?;
     Some((db, dir))
 }
 
@@ -228,15 +234,21 @@ pub fn analysis_db_for_scope(
     conn_id: &str,
     project_path: Option<&str>,
 ) -> Option<std::path::PathBuf> {
-    if engine::persistence::id_prefix::uses_project_storage(conn_id) {
-        project_path.map(|p| {
+    // 2026-12-10（刀 5）：引擎侧凭据目录是**项目级**的，所以有项目时 `G_` 与 `P_` 都落到
+    // 当前项目的分析库（用户已接受"`G_` 凭据在 N 个项目里各存一份、轮换不同步时给提示"）。
+    // 无项目时：`P_` 明确 `None`（不静默写错位置）；`G_` 退回旧全局路径——那条路上引擎
+    // 自己也是系统目录（`DuckDbScope::System`），两边一致。
+    if let Some(path) = project_path {
+        return Some(
             engine::persistence::project_db::ProjectDatabaseManager::analysis_db_path(
-                std::path::Path::new(p),
-            )
-        })
-    } else {
-        analysis_db_path()
+                std::path::Path::new(path),
+            ),
+        );
     }
+    if engine::persistence::id_prefix::uses_project_storage(conn_id) {
+        return None;
+    }
+    analysis_db_path()
 }
 
 /// 门控注册（**统一入口**）：有对应 DuckDB 扩展才注册，项目 / 全局同规则。
@@ -483,38 +495,41 @@ mod tests {
 
     #[test]
     fn test_analysis_db_for_scope_routes_by_domain() {
-        // 全局侧（G_）→ 全局分析库（真实路径由环境决定，只验证 Some）
+        // 无项目：G_ 退回旧全局路径，P_ 明确 None（不静默写错位置）
         assert!(analysis_db_for_scope("G_conn_prod", None).is_some());
-        // 项目侧（P_）→ 项目分析库 {项目}/.RSmeta/analytics.duckdb
-        let p = analysis_db_for_scope("P_conn_a1b2c3d4", Some("C:/proj/rds-demo"))
-            .expect("项目路径存在");
-        assert!(
-            p.ends_with(".RSmeta\\analytics.duckdb") || p.ends_with(".RSmeta/analytics.duckdb")
-        );
-        // 项目侧但项目路径缺失 → None（调用方跳过，不静默写错位置）
         assert!(analysis_db_for_scope("P_conn_x", None).is_none());
+        // 有项目：两侧都落该项目分析库 {项目}/.RSmeta/analytics.duckdb
+        for id in ["P_conn_a1b2c3d4", "G_conn_prod"] {
+            let p = analysis_db_for_scope(id, Some("C:/proj/rds-demo")).expect("项目路径存在");
+            assert!(
+                p.ends_with(".RSmeta\\analytics.duckdb") || p.ends_with(".RSmeta/analytics.duckdb"),
+                "{id} 应落项目分析库：{}",
+                p.display()
+            );
+        }
     }
 
-    /// 项目侧与全局侧必须落**同一个** Secret 目录：引擎只有一个实例、
-    /// `secret_directory` 全进程一个值（`DuckDBManager::configure_connection` 设的是
-    /// `{system}/secrets`）。按项目分目录会表现为「注册成功、挂载说找不到凭据」。
+    /// 引擎的 `secret_directory` 是项目级的（刀 5），所以凭据目录必须跟着项目根走；
+    /// 只有推不出项目时（无项目 / 全局侧老路径）才退回系统目录。
     #[test]
-    fn test_resolve_target_always_uses_system_secret_dir() {
-        let expected = engine::migration::get_secrets_dir().expect("系统 Secret 目录可定位");
-
+    fn test_resolve_target_follows_project_engine_secret_dir() {
         let project = resolve_target(Some(std::path::Path::new(
-            "C:/proj/.RSmeta/analytics.duckdb",
+            "C:/proj/rds-demo/.RSmeta/analytics.duckdb",
         )))
         .expect("项目侧目标应可解析");
-        assert_eq!(project.1, expected, "P_ 也必须写系统级 Secret 目录");
+        let expected =
+            paths::ProjectPaths::new(std::path::Path::new("C:/proj/rds-demo")).secrets_engine_dir();
+        assert_eq!(project.1, expected, "项目侧必须写项目引擎凭据目录");
         assert!(
             project.0.ends_with("analytics.duckdb"),
             "归属库不变：{}",
             project.0.display()
         );
 
-        if let Some(global) = resolve_target(None) {
-            assert_eq!(global.1, expected, "G_ 与 P_ 同目录");
-        }
+        // 形状不对（不是 <root>/.RSmeta/analytics.duckdb）→ 退回系统目录
+        let odd = resolve_target(Some(std::path::Path::new("C:/proj/shared.duckdb")))
+            .expect("目标仍可解析");
+        let system = engine::migration::get_secrets_dir().expect("系统 Secret 目录可定位");
+        assert_eq!(odd.1, system, "推不出项目时应退回系统目录");
     }
 }
