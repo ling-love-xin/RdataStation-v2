@@ -1,0 +1,13 @@
+-- 047: 表快照的存储形态（table | parquet）
+--
+-- 全局库和项目库同构：一版表资产 = 一份不可变快照。刀 3 之后项目侧写 parquet，
+-- 刀 4 起全局侧也写 parquet，两种形态必须并存，所以快照行要显式声明形态——
+-- 读取面不能靠“表名像不像”去猜，猜错的代价是拿空表凑数或对着 blob 执行 DDL。
+--
+-- 语义：
+--   storage = 'table'   → physical_schema / physical_table 是 DuckDB 里的物理表；
+--   storage = 'parquet' → physical_schema 固定 'cas'，physical_table 存 blob 的 sha256，
+--                         实际绝对路径由 CAS 根在打开时解析，不落库、不进视图。
+--
+-- 与 project_meta 的 044 同口径（复用 physical_* 两列，不做重建表）。
+ALTER TABLE table_snapshots ADD COLUMN storage TEXT NOT NULL DEFAULT 'table';

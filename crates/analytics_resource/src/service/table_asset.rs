@@ -699,8 +699,9 @@ pub fn manifest_for_source(
     conn: &duckdb::Connection,
     source: &str,
 ) -> Result<TableManifest, CoreError> {
+    // `DESCRIBE read_csv(...)` 是语法错误，表函数必须写成 `DESCRIBE SELECT * FROM ...`。
     let mut stmt = conn
-        .prepare(&format!("DESCRIBE {source}"))
+        .prepare(&format!("DESCRIBE SELECT * FROM {source}"))
         .map_err(|error| db_err("describe", error))?;
     let rows = stmt
         .query_map([], |row| {

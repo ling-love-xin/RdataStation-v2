@@ -67,5 +67,9 @@ pub(crate) const GLOBAL_MIGRATIONS_SQL: &str = concat!(
     "\n",
     include_str!("../../../store/migrations/global/043_table_asset_forks.sql"),
     "\n",
-    include_str!("../../../store/migrations/global/044_table_snapshot_gc.sql")
+    include_str!("../../../store/migrations/global/044_table_snapshot_gc.sql"),
+    "\n",
+    // 047：快照存储形态（table | parquet）。全局侧刀 4 起写 parquet，缺这一列
+    // 全局升级会在 `INSERT table_snapshots` 处报 "no column named storage"。
+    include_str!("../../../store/migrations/global/047_table_snapshot_storage.sql")
 );

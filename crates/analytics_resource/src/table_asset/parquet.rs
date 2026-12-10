@@ -131,7 +131,6 @@ impl TableCas {
             conn,
             &source,
             &format!("源表 {schema}.{table} 不存在或不可读"),
-            &format!("DESCRIBE {source}"),
         )
     }
 
@@ -144,12 +143,7 @@ impl TableCas {
         conn: &duckdb::Connection,
         source: &str,
     ) -> Result<TableBlob, CoreError> {
-        self.export_source(
-            conn,
-            source,
-            &format!("源查询不可读：{source}"),
-            &format!("DESCRIBE {source}"),
-        )
+        self.export_source(conn, source, &format!("源查询不可读：{source}"))
     }
 
     fn export_source(
@@ -157,12 +151,12 @@ impl TableCas {
         conn: &duckdb::Connection,
         source: &str,
         missing: &str,
-        describe: &str,
     ) -> Result<TableBlob, CoreError> {
         conn.prepare(&format!("SELECT * FROM {source} LIMIT 0"))
             .map_err(|error| asset_err("export", format!("{missing}：{error}")))?;
 
-        ensure_describe_roundtrip_safe(conn, describe)?;
+        // `DESCRIBE read_csv(...)` 是语法错误，表函数必须写成 `DESCRIBE SELECT * FROM ...`。
+        ensure_describe_roundtrip_safe(conn, &format!("DESCRIBE SELECT * FROM {source}"))?;
 
         let rows: i64 = conn
             .query_row(&format!("SELECT count(*) FROM {source}"), [], |row| {
