@@ -150,7 +150,18 @@ async fn open_federated(conn: &str, owner: &str) -> Result<SessionHandle, Contra
     let mounts: Vec<MountSpec> = plan
         .sources()
         .iter()
-        .map(|source| MountSpec::sql_connection_as(source.conn_id.clone(), source.alias.clone()))
+        .map(|source| {
+            if source.conn_id.starts_with(FILE_SOURCE_PREFIX) {
+                // 文件源：挂载键是文件本身 + 登记别名（`.duckdb` 内核原生，不需要扩展 / 凭据）。
+                // 路径已在 `FederatedSource::new` 里归一化成裸路径，这里用同一份，不重新拼。
+                MountSpec::duckdb_file_as(
+                    source.connection_string.as_str(),
+                    source.alias.clone(),
+                )
+            } else {
+                MountSpec::sql_connection_as(source.conn_id.clone(), source.alias.clone())
+            }
+        })
         .collect();
     let session_plan = plan_for(
         &AnalysisChannel::Federated {
@@ -206,29 +217,75 @@ async fn federated_records(doc_conn: &str) -> (Vec<FedSourceRecord>, Vec<String>
             Err(reason) => notes.push(format!("连接 {conn_id} 没参与：{reason}")),
         }
     }
-    // 文件型登记源（DuckDB 文件）首版不进编辑器联邦会话：它们不在「连接 id → 别名」快照里，
-    // 而把文件路径翻成源属于联邦入口那一刀（`MountSpec::duckdb_file` 引擎侧已有能力）。
-    // **说出来**而不是让用户自己发现"我登记的 DuckDB 文件没进查询"。
-    if let Some(count) = skipped_file_sources() {
-        notes.push(format!(
-            "项目里还有 {count} 个文件型分析源（DuckDB 文件）：编辑器联邦会话首版只挂连接源，本次没挂它们"
-        ));
+    // 文件型登记源（`.duckdb`）：它们没有连接 id，走不了 `registered_connections` 那份快照，
+    // 所以直接读项目登记表。挂载键是 `MountSpec::duckdb_file`（DuckDB 文件是内核原生能力，
+    // 不需要扩展、不需要凭据），别名沿用登记里的，与面板 / SQL 三处同名。
+    let (file_records, file_notes) = file_source_records();
+    records.extend(file_records);
+    notes.extend(file_notes);
+    (records, notes)
+}
+
+/// 文件源在源记录里的 conn_id 前缀。
+///
+/// 为什么要前缀：`conn_id` 在整条链路上是**身份**（面板对账、别名额、主源判定都按它去重），
+/// 而文件行的主键是 `analysis_sources.id`，和连接 id 是两套编号空间。加前缀既避免撞号，
+/// 也让执行侧（组装 `MountSpec` 时）一眼看出"这是文件，不是连接"。
+const FILE_SOURCE_PREFIX: &str = "file:";
+
+/// 项目登记里的**文件型**源 → 源记录（只收 `.duckdb`，其余点名说明为什么没参与）
+///
+/// 只收 `.duckdb` 不是偷懒：`.sqlite` 的挂载是 `ATTACH … (TYPE sqlite)`，要先过 sqlite 扩展的
+/// 策略门与能力层（`engine::duckdb::extensions::ensure`），和"内核自带的 duckdb 文件"不是一条路；
+/// 混在一刀里做，失败原因会含糊成一句"挂不上"。收进来的 `.duckdb` 不需要任何扩展。
+fn file_source_records() -> (Vec<FedSourceRecord>, Vec<String>) {
+    let Some(root) = analysis_sources::current_project_root() else {
+        return (Vec::new(), Vec::new());
+    };
+    let rows = match analysis_sources::list_in_project(&root) {
+        Ok(rows) => rows,
+        Err(error) => {
+            // 读不出来就说出来：静默跳过会让用户以为"文件源本来就不进联邦"
+            return (
+                Vec::new(),
+                vec![format!("文件型源登记表读不出来，本次没挂它们：{error}")],
+            );
+        }
+    };
+    let mut records: Vec<FedSourceRecord> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    for row in rows.iter().filter(|row| row.kind == AnalysisSourceKind::DbFile) {
+        let Some(path) = row.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) else {
+            notes.push(format!("文件源 {} 没参与：登记里没有路径", row.name));
+            continue;
+        };
+        if !is_duckdb_file(path) {
+            notes.push(format!(
+                "文件源 {} 没参与：编辑器联邦会话这一版只挂 .duckdb 文件（SQLite 文件要先过 sqlite 扩展）",
+                row.name
+            ));
+            continue;
+        }
+        records.push(
+            FedSourceRecord::new(
+                format!("{FILE_SOURCE_PREFIX}{}", row.id),
+                &row.name,
+                "duckdb",
+                path,
+            )
+            .with_alias(&row.alias),
+        );
     }
     (records, notes)
 }
 
-/// 项目里登记的**文件型**分析源条数（读项目库一次；没有项目 / 读不出来就是 `None`）
-///
-/// 之所以直接读项目库、不复用 `registered_connections`：那份快照只装「连接 id → 别名」，
-/// 文件行天生没有连接 id。这里只数条数（为了说清"为什么它没进会话"），不组装源。
-fn skipped_file_sources() -> Option<usize> {
-    let root = analysis_sources::current_project_root()?;
-    let rows = analysis_sources::list_in_project(&root).ok()?;
-    let count = rows
-        .iter()
-        .filter(|row| row.kind == AnalysisSourceKind::DbFile)
-        .count();
-    (count > 0).then_some(count)
+/// 这个路径是不是 DuckDB 数据库文件（按扩展名判，与 `file_view::load_database_as` 同一口径：
+/// `.sqlite` / `.sqlite3` / `.db` 归 SQLite，其余库文件按 `.duckdb` 认）
+fn is_duckdb_file(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("duckdb"))
 }
 
 /// 连接 id → （展示名, 驱动, 带凭据的运行时连接串）
