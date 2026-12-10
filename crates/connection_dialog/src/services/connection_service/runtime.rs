@@ -123,7 +123,16 @@ pub struct ConnectionService {
 ///
 /// 引擎自己那套（`<RDS_HOME>/third_party/duckdb` + `data/system/secrets`）是**引擎扩展**
 /// 与系统级凭据，别和这里混——这里只服务「用户连的那个 duckdb 文件」。
-fn duckdb_scope_dir_defaults(db_type: &str, scope_root: Option<&str>) -> Vec<(String, String)> {
+///
+/// **凭据目录按连接分**（`secrets/connections/<conn_id>`），不是项目共用一层：
+/// DuckDB 在 secret manager 初始化时会把 `secret_directory` 下**直接**存放的
+/// `.duckdb_secret` 全部载入，共用一层等于「A 连接的 PG 口令进了 B 连接的实例」，
+/// 且同名 secret 互相覆盖。扩展目录仍是项目共用一份（字节大，按连接复制没有收益）。
+fn duckdb_scope_dir_defaults(
+    db_type: &str,
+    scope_root: Option<&str>,
+    conn_id: &str,
+) -> Vec<(String, String)> {
     if !db_type.eq_ignore_ascii_case("duckdb") {
         return Vec::new();
     }
@@ -134,7 +143,10 @@ fn duckdb_scope_dir_defaults(db_type: &str, scope_root: Option<&str>) -> Vec<(St
     vec![
         (
             "secret_directory".to_string(),
-            project.secrets_dir().display().to_string(),
+            project
+                .secrets_connection_dir(conn_id)
+                .display()
+                .to_string(),
         ),
         (
             "extension_directory".to_string(),
@@ -476,6 +488,9 @@ impl ConnectionService {
                         .and_then(connection::secret_ref::credential_ref),
                     // 用户连接库按项目落目录：只有项目内连接才有根（全局连接为 None）
                     project_path.as_deref(),
+                    // 凭据目录再按连接分一层（一连接一目录）：同项目的两条 duckdb 连接
+                    // 不该看见彼此的 `.duckdb_secret`
+                    &conn_id,
                 ),
             )
             .await;
@@ -562,7 +577,7 @@ impl ConnectionService {
         }
         // 重连配置也要带项目目录：上面那次注入只在内存里、不写库（不污染用户属性），
         // 重连若只靠库里存的属性，会掉回 `configure_connection` 的系统级默认。
-        for (key, dir) in duckdb_scope_dir_defaults(&db_type, project_path.as_deref()) {
+        for (key, dir) in duckdb_scope_dir_defaults(&db_type, project_path.as_deref(), &conn_id) {
             driver_config.driver_properties.entry(key).or_insert(dir);
         }
 
@@ -1157,6 +1172,8 @@ impl ConnectionService {
         auth_ref: Option<String>,
         // 连接所属项目的根（`P_` 连接才有）：用户连接库的凭据 / 扩展默认落这里。
         scope_root: Option<&str>,
+        // 连接 id：凭据目录按连接分（`secrets/connections/<conn_id>`），一连接一目录。
+        conn_id: &str,
     ) -> Result<engine::RoutedDatabase, CoreError> {
         let mut config = DriverConnectionConfig::new(db_type)
             .with_url_override(url)
@@ -1175,7 +1192,7 @@ impl ConnectionService {
         // duckdb 文件不是引擎的库：跟系统级目录共用会跨项目串味（`CREATE OR REPLACE
         // SECRET` 互相覆盖、扩展全堆一份），写到 `~/.duckdb` 又会污染 C 盘。
         // 用户显式在驱动属性里写了的键不覆盖（属性赢，顺序见 `new_with_properties`）。
-        for (key, dir) in duckdb_scope_dir_defaults(db_type, scope_root) {
+        for (key, dir) in duckdb_scope_dir_defaults(db_type, scope_root, conn_id) {
             if config.driver_properties.contains_key(&key) {
                 continue;
             }
@@ -1658,12 +1675,18 @@ mod tests {
 
     #[test]
     fn duckdb_scope_dirs_follow_project_and_skip_other_drivers() {
-        let dirs = duckdb_scope_dir_defaults("duckdb", Some("D:/proj"));
+        let dirs = duckdb_scope_dir_defaults("duckdb", Some("D:/proj"), "P_001");
         assert_eq!(dirs.len(), 2, "两条默认：凭据目录 + 扩展目录");
         assert_eq!(dirs[0].0, "secret_directory");
+        let secret = dirs[0].1.replace('\\', "/");
         assert!(
-            dirs[0].1.starts_with("D:/proj") && dirs[0].1.contains("secrets"),
+            secret.starts_with("D:/proj") && secret.contains("secrets"),
             "凭据应落项目 .RSmeta/secrets：{}",
+            dirs[0].1
+        );
+        assert!(
+            secret.ends_with("secrets/connections/P_001"),
+            "凭据目录必须按连接再分一层（一连接一目录）：{}",
             dirs[0].1
         );
         assert_eq!(dirs[1].0, "extension_directory");
@@ -1673,12 +1696,23 @@ mod tests {
             dirs[1].1
         );
 
+        // 两条连接同一项目：凭据目录必须不同，扩展目录共用一份。
+        let other = duckdb_scope_dir_defaults("duckdb", Some("D:/proj"), "P_002");
+        assert_ne!(
+            dirs[0].1, other[0].1,
+            "同一项目的两条连接不能共用凭据目录（DuckDB 会把该目录下的 secret 全量载入）"
+        );
+        assert_eq!(
+            dirs[1].1, other[1].1,
+            "扩展字节按项目共用一份，不按连接复制"
+        );
+
         assert!(
-            duckdb_scope_dir_defaults("duckdb", None).is_empty(),
+            duckdb_scope_dir_defaults("duckdb", None, "P_001").is_empty(),
             "全局连接没有项目根，不注入"
         );
         assert!(
-            duckdb_scope_dir_defaults("postgres", Some("D:/proj")).is_empty(),
+            duckdb_scope_dir_defaults("postgres", Some("D:/proj"), "P_001").is_empty(),
             "非 duckdb 连接不注入"
         );
     }
