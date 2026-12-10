@@ -57,6 +57,15 @@ pub enum ExtensionAbility {
 }
 
 impl ExtensionAbility {
+    /// 全部能力（界面列「本项目允许哪些能力」时按这一份走，不另抄一张表）
+    pub const ALL: [ExtensionAbility; 5] = [
+        Self::Excel,
+        Self::FederationMysql,
+        Self::FederationPostgres,
+        Self::FederationSqlite,
+        Self::FederationOracle,
+    ];
+
     /// 该能力对应的 DuckDB 扩展名（`LOAD` / `INSTALL` 用的就是它）
     pub fn extension(self) -> &'static str {
         match self {
@@ -370,6 +379,82 @@ pub fn enable_project_ability(
         .map_err(|error| format!("写项目策略失败（{}）：{error}", policy_path.display()))
 }
 
+/// 项目级「停用能力」：与 [`enable_project_ability`] 对称
+///
+/// 写的是同一份 `engine_extensions.policy`（`allow` 是**完整白名单**）：停用 = 从名单里
+/// 摘掉那一项。没有这一半，界面上的开关就只能是单向的（打开容易、关回去要手改文件）。
+pub fn disable_project_ability(
+    project_root: Option<&Path>,
+    extension: &str,
+) -> Result<(), String> {
+    let Some(project) = project_root else {
+        return Err("还没有打开项目：能力的启用开关属于项目，不落在全局".to_string());
+    };
+    let policy_path = paths::ProjectPaths::new(project).engine_extensions_policy();
+    // 已经没启用 + 也没策略文件：什么都不用写（写空文件反而把「未表态」变成「全禁」）
+    let mut policy = match rds_store::duckdb_policy::load_engine(&policy_path) {
+        Ok(Some(policy)) => policy,
+        Ok(None) => rds_store::duckdb_policy::EngineExtensionsPolicy::default(),
+        Err(error) => {
+            return Err(format!("读项目策略失败（{}）：{error}", policy_path.display()));
+        }
+    };
+    if !policy.allows(extension) {
+        return Ok(());
+    }
+    policy.allow.retain(|item| item != extension);
+    if let Some(parent) = policy_path.parent()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        return Err(format!("建策略目录失败（{}）：{error}", parent.display()));
+    }
+    rds_store::duckdb_policy::save_engine(&policy_path, &policy)
+        .map_err(|error| format!("写项目策略失败（{}）：{error}", policy_path.display()))
+}
+
+/// 一个引擎能力在**当前项目**的启用状态（界面读这一份，不自己解析 policy 文件）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AbilityPolicyRow {
+    pub ability: ExtensionAbility,
+    /// 扩展名（写 policy 用的就是它）
+    pub extension: &'static str,
+    /// 界面文案（「MySQL 联邦扫描」这类，不是扩展名）
+    pub label: &'static str,
+    /// 本项目是否允许（没有策略文件 = 未表态 = 跟随随包默认白名单）
+    pub allowed: bool,
+}
+
+/// 列出全部引擎能力在本项目的启用状态（读盘；属事件路径，别在 render 里调）
+///
+/// 没有项目根时返回空：能力开关属于项目，不存在「全局状态」可展示。
+pub fn project_ability_rows(
+    project_root: Option<&Path>,
+) -> Result<Vec<AbilityPolicyRow>, String> {
+    let Some(project) = project_root else {
+        return Ok(Vec::new());
+    };
+    let policy_path = paths::ProjectPaths::new(project).engine_extensions_policy();
+    let policy = match rds_store::duckdb_policy::load_engine(&policy_path) {
+        Ok(Some(policy)) => policy,
+        Ok(None) => rds_store::duckdb_policy::EngineExtensionsPolicy::default(),
+        Err(error) => {
+            return Err(format!(
+                "读项目策略失败（{}）：{error}（修好之前按「全禁」显示）",
+                policy_path.display()
+            ));
+        }
+    };
+    Ok(ExtensionAbility::ALL
+        .iter()
+        .map(|ability| AbilityPolicyRow {
+            ability: *ability,
+            extension: ability.extension(),
+            label: ability.label(),
+            allowed: policy.allows(ability.extension()),
+        })
+        .collect())
+}
+
 /// 把一次准入结果 best-effort 落到 `duckdb_extensions` + `extension_operations`
 ///
 /// 留痕失败不能把已经成功的加载变成失败（用户要的是「能跑」），但必须告警——
@@ -493,8 +578,8 @@ async fn write_records(actor: &str, loaded: &LoadedExtension) -> Result<(), Stri
 mod tests {
     // 安全模式：不通配导入
     use super::{
-        ExtensionAbility, enable_project_ability, load_by_engine_policy, parse_layout,
-        project_gate_by_extension, sha256_of,
+        ExtensionAbility, disable_project_ability, enable_project_ability, load_by_engine_policy,
+        parse_layout, project_ability_rows, project_gate_by_extension, sha256_of,
     };
     use duckdb::Connection;
     use std::path::PathBuf;
@@ -676,6 +761,68 @@ mod tests {
             project_gate_by_extension(Some(&dir), "oracle_scanner", "Oracle").is_ok(),
             "启用之后同一个门必须放行"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 界面开关的两半必须咬合：读出来的状态、写回去之后的状态、门放不放行，三者一致。
+    #[test]
+    fn project_ability_rows_and_toggle_agree_with_the_gate() {
+        let dir = std::env::temp_dir().join(format!(
+            "rds-ext-rows-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("建临时项目");
+
+        // 没有项目根：没有可展示的「项目状态」，不是报错
+        assert!(project_ability_rows(None).expect("空清单").is_empty());
+
+        // 未表态 → 跟随随包默认白名单：三个官方扫描器开、excel 与社区 oracle 关
+        let rows = project_ability_rows(Some(&dir)).expect("读默认");
+        assert_eq!(rows.len(), ExtensionAbility::ALL.len());
+        let allowed_of = |name: &str| {
+            rows.iter()
+                .find(|row| row.extension == name)
+                .map(|row| row.allowed)
+                .unwrap_or_else(|| panic!("清单里该有 {name}"))
+        };
+        assert!(allowed_of("postgres") && allowed_of("mysql") && allowed_of("sqlite"));
+        assert!(!allowed_of("excel") && !allowed_of("oracle_scanner"));
+        assert!(
+            !paths::ProjectPaths::new(&dir).engine_extensions_policy().exists(),
+            "只读不该顺手落盘：未表态就是未表态"
+        );
+
+        // 打开 → 门立刻放行；关回去 → 门重新拦
+        enable_project_ability(Some(&dir), "excel").expect("启用 excel");
+        assert!(project_gate_by_extension(Some(&dir), "excel", "Excel").is_ok());
+        assert!(
+            project_ability_rows(Some(&dir))
+                .expect("读")
+                .iter()
+                .any(|row| row.extension == "excel" && row.allowed)
+        );
+
+        disable_project_ability(Some(&dir), "excel").expect("停用 excel");
+        assert!(
+            project_gate_by_extension(Some(&dir), "excel", "Excel").is_err(),
+            "停用之后门必须重新拦"
+        );
+        // 停用只摘那一项，别的照旧
+        assert!(
+            project_gate_by_extension(Some(&dir), "postgres", "PostgreSQL").is_ok(),
+            "停用一个能力不该连带关掉别的"
+        );
+
+        // 停用一个本来就没开的能力：幂等，且不因为「没写过文件」而报错
+        disable_project_ability(Some(&dir), "oracle_scanner").expect("幂等停用");
+
+        // 没有项目根时启用/停用都要报错，不留「落全局」的退路
+        assert!(disable_project_ability(None, "excel").is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
