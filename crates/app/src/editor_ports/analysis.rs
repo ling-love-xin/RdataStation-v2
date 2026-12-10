@@ -2,8 +2,10 @@
 //        把引擎结果翻成编辑器要的 `QueryOutcome`。
 //
 // 边界（与 `docs/architecture/federation/federation-kernel-design.md` §4.1/§4.6 同一口径）：
-//   - **凭据只在这里出现**：连接 id → 运行时连接串走 `ConnectionManager::get_connection_config`
-//     + `to_url()`；引擎不解密、不读连接库。拼好的源交给 `kernel::open`，本文件不 ATTACH。
+//   - **凭据只在这里出现**：连接 id → 运行时连接串走两级事实来源（活连接
+//     `ConnectionManager::get_connection_config` + `to_url()`；没有活连接就回读
+//     `DataSourceService` 保存记录并解密口令）；引擎不解密、不读连接库。拼好的源交给
+//     `kernel::open`，本文件不 ATTACH。
 //   - **不开第二套规则**：联邦源清单与别名全部复用 `editor_services::sql::federation`
 //     （登记过的 ∪ 本文档绑定、别名唯一化、主源是请求不是结论），加速档复用
 //     `editor_services::sql::analysis::accel_plan`。
@@ -231,18 +233,43 @@ fn skipped_file_sources() -> Option<usize> {
 
 /// 连接 id → （展示名, 驱动, 带凭据的运行时连接串）
 ///
-/// 只对**已连上**的连接作答（`get_connection_config` 读的是连接管理器的运行期配置）；
-/// 没连上就没有可用的会话配置，也没法 ATTACH。
+/// **两级事实来源**，两级都落空才报错：
+/// 1. 活连接：`get_connection_config` 读的是连接管理器的运行期配置（含凭据 / 隧道本地端口）；
+/// 2. 保存记录：没有活连接时回读 `datasource`、解密口令、按字段拼回可用地址。
+///
+/// 第 2 级是必须的：联邦执行**不该要求每个源都先手动点一次连接**。重启后直接跑一条
+/// 联邦 SQL，行为应该和分析引擎挂源一致（同一条两级规则，见
+/// `workbench::services::nav_runtime::resolve_source_target`）；否则用户看到的是
+/// 「源都登记着，但每条都提示没参与」，这是路线断在对的地方。
 async fn runtime_connection(conn_id: &str) -> Result<(String, String, String), String> {
     let id = conn_id.to_string();
-    let config = engine::connection_manager::get_connection_manager()
-        .get_connection_config(&id)
+    let manager = engine::connection_manager::get_connection_manager();
+    if let Some(config) = manager.get_connection_config(&id).await {
+        let url = config
+            .to_url()
+            .map_err(|error| format!("运行期连接串取不到：{error}"))?;
+        // 名字只用于联邦别名回退 / 提示（`Name` 缺失时退回连接 id，不编一个假名）
+        let name = config.name.clone().unwrap_or_else(|| id.clone());
+        return Ok((name, config.driver.clone(), url));
+    }
+
+    let project_root = analysis_sources::current_project_root();
+    let project = project_root.map(|path| path.to_string_lossy().into_owned());
+    let service = workbench::services::data_source_service::DataSourceService::global()
+        .map_err(|error| format!("连接记录服务起不来：{error}"))?;
+    let Some(record) = service
+        .get_with_project(&id, project.as_deref())
         .await
-        .ok_or_else(|| "不在当前连接表里（没连上 / 已删除）".to_string())?;
-    let url = config
-        .to_url()
-        .map_err(|error| format!("运行期连接串取不到：{error}"))?;
-    // 名字只用于联邦别名回退 / 提示（`Name` 缺失时退回连接 id，不编一个假名）
-    let name = config.name.clone().unwrap_or_else(|| id.clone());
-    Ok((name, config.driver.clone(), url))
+        .map_err(|error| format!("读连接记录失败：{error}"))?
+    else {
+        return Err("既没有连上、也没有保存记录：先在连接对话框里保存一次".to_string());
+    };
+    let (driver, url) = service
+        .effective_url(&id, project.as_deref())
+        .await
+        .map_err(|error| format!("读连接记录失败：{error}"))?
+        .ok_or_else(|| {
+            "保存记录里拼不出可用地址（缺主机 / 库名）：在连接对话框里补全后再跑".to_string()
+        })?;
+    Ok((record.name, driver, url))
 }
