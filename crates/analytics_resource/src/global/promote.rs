@@ -452,11 +452,11 @@ impl GlobalInstanceStore {
             })
             .await?;
 
+        // 快照本体是 CAS 里的 parquet：定义文本只能记内容寻址的 sha256，
+        // 不能拼 `CREATE TABLE rds_global.<schema>.<sha256>` 这种必错 SQL。
         let definition = Some(format!(
-            "CREATE TABLE {}.{}.{} AS SELECT * FROM {source_ref};",
-            quote_ident(super::LEGACY_TABLE_CATALOG),
-            quote_ident(&snapshot.physical_schema),
-            quote_ident(&snapshot.physical_table),
+            "-- 升级自 {source_ref_name}：parquet 快照 sha256={}（按本机 CAS 解析路径）",
+            snapshot.physical_table
         ));
 
         // 内容与 head 相同：复用现有版本，不再追加空版本。

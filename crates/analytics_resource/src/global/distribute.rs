@@ -316,26 +316,19 @@ impl GlobalInstanceStore {
             }
         } else {
             // 分析表 / 数据文件映射表 → 建项目表（`AnalyticsTable` 档）。
-            // 2026-11-26 所有权收口后全局库与项目库同处 `shared::duckdb_root` 一条根连接：
-            // 项目会话直接读 `rds_global.<源表>` 建 `analytics.<目标表>`，不再 COPY 中转。
-            let source_ref = if is_parquet {
-                // 全局快照已经是 CAS 里的 parquet：任何连接都能按本机绝对路径读。
-                crate::table_asset::parquet::system_table_cas()?.read_expr(&source_table)?
-            } else {
-                match source_schema.as_deref() {
-                    Some(schema) => format!(
-                        "{}.{}.{}",
-                        quote_ident(super::LEGACY_TABLE_CATALOG),
-                        quote_ident(schema),
-                        quote_ident(&source_table)
-                    ),
-                    None => format!(
-                        "{}.{}",
-                        quote_ident(super::LEGACY_TABLE_CATALOG),
-                        quote_ident(&source_table)
-                    ),
-                }
-            };
+            // 源只有一种可读形态：全局快照是 CAS 里的 parquet，任何连接都能按本机
+            // 绝对路径读。表形态是全局库当存储容器时代的存量行——那个 catalog 已
+            // 退役，读不到，只能让用户重新升级一次。
+            if !is_parquet {
+                return Err(InstanceOpError::Core(CoreError::common(
+                    CommonError::General(format!(
+                        "全局表「{name}」v{global_version} 是表形态的存量版本（全局分析库已退役），\
+                         请重新升级一次生成 parquet 快照后再分发"
+                    )),
+                )));
+            }
+            let source_ref =
+                crate::table_asset::parquet::system_table_cas()?.read_expr(&source_table)?;
             let create_sql = format!(
                 "CREATE TABLE {}.{} AS SELECT * FROM {source_ref};",
                 quote_ident(shared::duckdb_root::PROJECT_ALIAS),

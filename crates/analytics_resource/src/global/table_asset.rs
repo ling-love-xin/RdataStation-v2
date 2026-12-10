@@ -10,8 +10,7 @@ use shared::error::CoreError;
 use uuid::Uuid;
 
 use super::{
-    CommonError, GlobalInstanceStore, InstanceOpError, PromoteOutcome, PromoteRequest, quote_ident,
-    sqlite_err,
+    CommonError, GlobalInstanceStore, InstanceOpError, PromoteOutcome, PromoteRequest, sqlite_err,
 };
 use crate::store::table_asset::{
     NewTableSnapshot, SnapshotInstance, SnapshotStorage, TableAssetVersion, TableSnapshot,
@@ -42,20 +41,20 @@ pub(super) struct GlobalTableVersionRow {
 }
 
 impl GlobalTableVersionRow {
-    /// 这一版快照在 SQL 里怎么读：表形态给 `rds_global.<schema>.<table>`，
-    /// parquet 形态给 `read_parquet('<本机 CAS 路径>')`。
+    /// 这一版快照在 SQL 里怎么读：只有 parquet 形态能读成
+    /// `read_parquet('<本机 CAS 路径>')`。表形态是 `rds_global` 当存储容器时代的
+    /// 存量行，那个 catalog 已退役——调用方必须先过 `present()`（恒 `false`），
+    /// 这里直接报错，不留一条能拼出必错 SQL 的路。
     ///
     /// 路径在**打开时**由本机 CAS 根拼，绝不落进视图或定义 SQL——换机器后绝对路径就失效了。
     pub(super) fn read_expr(&self) -> Result<String, CoreError> {
         match self.storage {
             SnapshotStorage::Parquet => crate::table_asset::parquet::system_table_cas()?
                 .read_expr(&self.physical_table),
-            SnapshotStorage::Table => Ok(format!(
-                "{}.{}.{}",
-                quote_ident(super::LEGACY_TABLE_CATALOG),
-                quote_ident(&self.physical_schema),
-                quote_ident(&self.physical_table)
-            )),
+            SnapshotStorage::Table => Err(CoreError::common(CommonError::General(format!(
+                "全局快照 {} 是表形态的存量版本（全局分析库已退役），不可读取",
+                self.physical_table
+            )))),
         }
     }
 
@@ -482,14 +481,16 @@ impl GlobalInstanceStore {
         let id = format!("arg_{}", Uuid::new_v4().simple());
         let fork_id = format!("taf_{}", Uuid::new_v4().simple());
         let now = Utc::now().to_rfc3339();
+        // fork 只对"本机真有快照"的版本生效，也就是只有 parquet 形态能走到这里；
+        // 登记列沿用父行同一套编码（`cas:<sha256>`），定义文本只留内容寻址说明。
+        let cas_ref = format!(
+            "{}{}",
+            SnapshotStorage::CAS_REF_PREFIX,
+            target.physical_table
+        );
         let definition = Some(format!(
-            "CREATE TABLE {}.{}.{} AS SELECT * FROM {}.{}.{};",
-            quote_ident(super::LEGACY_TABLE_CATALOG),
-            quote_ident(&target.physical_schema),
-            quote_ident(&target.physical_table),
-            quote_ident(super::LEGACY_TABLE_CATALOG),
-            quote_ident(&target.physical_schema),
-            quote_ident(&target.physical_table),
+            "-- 分叉自 {} v{parent_version}：parquet 快照 sha256={}（按本机 CAS 解析路径）",
+            parent_name, target.physical_table,
         ));
         self.with_sqlite(|conn| {
             let tx = conn
@@ -529,21 +530,9 @@ impl GlobalInstanceStore {
                     &manifest.manifest_id,
                     parent_source_table.as_deref(),
                     definition.as_deref(),
-                    format!(
-                        "{}.{}.{}",
-                        super::LEGACY_TABLE_CATALOG,
-                        target.physical_schema,
-                        target.physical_table
-                    ),
-                    // fork 复用父快照：登记列要跟父行同一套编码，parquet 形态带 `cas:`。
-                    match target.storage {
-                        SnapshotStorage::Parquet => format!(
-                            "{}{}",
-                            SnapshotStorage::CAS_REF_PREFIX,
-                            target.physical_table
-                        ),
-                        SnapshotStorage::Table => target.physical_table.clone(),
-                    },
+                    // `source_path` 是文件资产专用的本体路径；表资产没有。
+                    None::<String>,
+                    cas_ref,
                 ],
             )
             .map_err(sqlite_err("insert_global_table_fork"))?;
