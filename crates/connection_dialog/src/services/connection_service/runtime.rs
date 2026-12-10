@@ -50,7 +50,28 @@ async fn load_project_extensions(db: &DynDatabase, db_type: &str, project_path: 
     if !policy.auto_load {
         return;
     }
-    for extension in extensions_to_load(&policy) {
+    let root = std::path::PathBuf::from(project);
+    let policy_for_plan = policy.clone();
+    // 算指纹要读整份文件，别占着 async 线程：扔到阻塞线程池，回来再逐条 LOAD
+    let plan = match tokio::task::spawn_blocking(move || {
+        engine::duckdb::extensions::plan_connection_extensions(&root, &policy_for_plan)
+    })
+    .await
+    {
+        Ok(plan) => plan,
+        Err(error) => {
+            tracing::warn!(error = %error, "扩展指纹校验任务失败，本次不自动加载任何扩展");
+            return;
+        }
+    };
+    for (extension, reason) in plan.skipped.iter() {
+        tracing::warn!(
+            extension = %extension,
+            reason = %reason,
+            "按项目策略跳过这个扩展"
+        );
+    }
+    for extension in plan.load {
         match db.query(&format!("LOAD {extension}")).await {
             Ok(_) => tracing::info!(extension = %extension, "按项目策略加载扩展"),
             Err(error) => tracing::warn!(
@@ -62,21 +83,11 @@ async fn load_project_extensions(db: &DynDatabase, db_type: &str, project_path: 
     }
 }
 
-/// 策略 → 真要 `LOAD` 的扩展名（**纯函数**：默认不加载，白名单 ∩ 指纹已登记）。
+/// 策略 → 真要 `LOAD` 的扩展名，**带指纹校验**：逻辑在 engine 侧
+/// （`plan_connection_extensions`），这里只负责「异步建连路径怎么用它」。
 ///
-/// 单独抽出来是为了能钉住"默认什么都不装"这条：它是整个策略的安全底线，
-/// 不该只能靠跑真连接才验证得了。
-fn extensions_to_load(policy: &rds_store::duckdb_policy::ConnectionExtensionsPolicy) -> Vec<String> {
-    if !policy.auto_load {
-        return Vec::new();
-    }
-    policy
-        .allow
-        .iter()
-        .filter(|extension| policy.permits(extension))
-        .cloned()
-        .collect()
-}
+/// 为什么不在这里留一份纯策略过滤：`permits` 只看「指纹登记过」，看不出字节被换过；
+/// 这个文件里再写一遍过滤，就会出现「界面说拦、代码不拦」的第二套口径。
 
 /// 保存全局连接输入参数
 pub struct SaveGlobalConnectionInput<'a> {
@@ -1495,50 +1506,12 @@ fn effective_connect_timeout_ms(advanced_options: Option<&str>, global_ms: u64) 
 mod tests {
     use super::super::network::parse_network_config_json;
     use super::*;
-    use rds_store::duckdb_policy::ConnectionExtensionsPolicy;
-    use std::collections::BTreeMap;
 
-    /// 用户连接侧的扩展加载名单：默认一条都不装，打开后才按「白名单 ∩ 指纹已登记」放行。
-    ///
-    /// 这条路径决定了"用户的 DuckDB 连接会不会自己往项目目录里装字节"，所以
-    /// 三个下限都要钉住：默认关、白名单外的不要、要求指纹但没登记的不装。
-    #[test]
-    fn connection_extensions_load_only_what_the_project_permits() {
-        // 默认（未表态）：一片空白，什么都不加载
-        assert!(extensions_to_load(&ConnectionExtensionsPolicy::default()).is_empty());
+    /// 用户连接侧的扩展加载名单已挪到 engine 的指纹校验门
+    /// （`engine::duckdb::extensions::plan_connection_extensions`），那组用例跟着走：
+    /// 默认关、白名单外的不要、未登记指纹的不装、**字节被换过的不装**。这里不再保留第二套。
 
-        // 打开了开关，但还没登记任何指纹 → 仍然不加载
-        let mut policy = ConnectionExtensionsPolicy {
-            auto_load: true,
-            allow: vec!["postgres".into()],
-            ..ConnectionExtensionsPolicy::default()
-        };
-        assert!(extensions_to_load(&policy).is_empty());
-
-        // 登记指纹后放行
-        policy
-            .files
-            .insert("postgres".into(), "deadbeef".into());
-        assert_eq!(extensions_to_load(&policy), vec!["postgres".to_string()]);
-
-        // 白名单外的扩展不进名单（哪怕指纹登记了）
-        policy.allow = vec!["mysql".into()];
-        assert!(extensions_to_load(&policy).is_empty());
-
-        // 显式关掉指纹校验：只要在白名单里就加载，且保持声明顺序
-        let loose = ConnectionExtensionsPolicy {
-            auto_load: true,
-            allow: vec!["mysql".into(), "sqlite".into()],
-            require_sha256: false,
-            files: BTreeMap::new(),
-        };
-        assert_eq!(
-            extensions_to_load(&loose),
-            vec!["mysql".to_string(), "sqlite".to_string()]
-        );
-    }
-
-    /// 建连超时的三个分支：继承 / 覆盖 / 0 与亚秒值的处理。
+/// 建连超时的三个分支：继承 / 覆盖 / 0 与亚秒值的处理。
     ///
     /// 这是「错误和超时」页那个输入框的实际消费点：存进去的毫秒值必须真的变成
     /// `tokio::time::timeout` 的 duration，而不是只落库不改行为。
