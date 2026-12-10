@@ -124,21 +124,48 @@ impl TableCas {
         schema: &str,
         table: &str,
     ) -> Result<TableBlob, CoreError> {
-        let qualified = qualified_name(schema, table);
+        let source = qualified_name(schema, table);
         // 表不存在时 `COPY` 的报错是 "Table with name ... does not exist"，先探一下给出
         // 带 schema 的明确错误。
-        conn.prepare(&format!("SELECT * FROM {qualified} LIMIT 0"))
-            .map_err(|error| {
-                asset_err(
-                    "export",
-                    format!("源表 {schema}.{table} 不存在或不可读：{error}"),
-                )
-            })?;
+        self.export_source(
+            conn,
+            &source,
+            &format!("源表 {schema}.{table} 不存在或不可读"),
+            &format!("DESCRIBE {source}"),
+        )
+    }
 
-        ensure_parquet_roundtrip_safe(conn, schema, table)?;
+    /// 导出任意“可 FROM 的源”到 CAS：`read_parquet('<sha路径>')`、`read_csv(...)` 等。
+    ///
+    /// 文件型升级（源本身不是表）走这条，避免为了算 manifest 或导出而在库里
+    /// 建一张中转表——那类表正是这轮要去掉的东西。
+    pub fn export_query(
+        &self,
+        conn: &duckdb::Connection,
+        source: &str,
+    ) -> Result<TableBlob, CoreError> {
+        self.export_source(
+            conn,
+            source,
+            &format!("源查询不可读：{source}"),
+            &format!("DESCRIBE {source}"),
+        )
+    }
+
+    fn export_source(
+        &self,
+        conn: &duckdb::Connection,
+        source: &str,
+        missing: &str,
+        describe: &str,
+    ) -> Result<TableBlob, CoreError> {
+        conn.prepare(&format!("SELECT * FROM {source} LIMIT 0"))
+            .map_err(|error| asset_err("export", format!("{missing}：{error}")))?;
+
+        ensure_describe_roundtrip_safe(conn, describe)?;
 
         let rows: i64 = conn
-            .query_row(&format!("SELECT count(*) FROM {qualified}"), [], |row| {
+            .query_row(&format!("SELECT count(*) FROM {source}"), [], |row| {
                 row.get(0)
             })
             .map_err(|error| asset_err("export_count", error.to_string()))?;
@@ -150,7 +177,7 @@ impl TableCas {
             .join(format!("{}.parquet", uuid::Uuid::new_v4().simple()));
 
         let copy = format!(
-            "COPY (SELECT * FROM {qualified}) TO {} (FORMAT parquet, COMPRESSION zstd)",
+            "COPY (SELECT * FROM {source}) TO {} (FORMAT parquet, COMPRESSION zstd)",
             quote_path(&staging)
         );
         if let Err(error) = conn.execute_batch(&copy) {
@@ -220,8 +247,15 @@ pub fn ensure_parquet_roundtrip_safe(
     schema: &str,
     table: &str,
 ) -> Result<(), CoreError> {
+    ensure_describe_roundtrip_safe(conn, &format!("DESCRIBE {}", qualified_name(schema, table)))
+}
+
+fn ensure_describe_roundtrip_safe(
+    conn: &duckdb::Connection,
+    describe: &str,
+) -> Result<(), CoreError> {
     let mut stmt = conn
-        .prepare(&format!("DESCRIBE {}", qualified_name(schema, table)))
+        .prepare(describe)
         .map_err(|error| asset_err("describe", error.to_string()))?;
     let rows = stmt
         .query_map([], |row| {

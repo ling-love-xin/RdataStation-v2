@@ -690,9 +690,17 @@ pub fn manifest_for_table(
     schema: &str,
     table: &str,
 ) -> Result<TableManifest, CoreError> {
-    let qualified = qualified_name(schema, table);
+    manifest_for_source(conn, &qualified_name(schema, table))
+}
+
+/// 对任意“可 FROM 的源”算 manifest：物理表、`read_parquet('<路径>')`、
+/// `read_csv(...)` 都算。文件型升级（源本身不是表）必须走这条。
+pub fn manifest_for_source(
+    conn: &duckdb::Connection,
+    source: &str,
+) -> Result<TableManifest, CoreError> {
     let mut stmt = conn
-        .prepare(&format!("DESCRIBE {qualified}"))
+        .prepare(&format!("DESCRIBE {source}"))
         .map_err(|error| db_err("describe", error))?;
     let rows = stmt
         .query_map([], |row| {
@@ -725,7 +733,7 @@ pub fn manifest_for_table(
          CAST(COALESCE(bit_xor(hash({hash_args})),0) AS VARCHAR) AS xor_hash, \
          CAST(min(hash({hash_args})) AS VARCHAR) AS min_hash, \
          CAST(max(hash({hash_args})) AS VARCHAR) AS max_hash \
-         FROM {qualified}"
+         FROM {source}"
     );
     let (row_count, sum_hash, xor_hash, min_hash, max_hash) = conn
         .query_row(&fingerprint_sql, [], |row| {

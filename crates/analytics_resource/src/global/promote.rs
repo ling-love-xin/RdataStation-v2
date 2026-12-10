@@ -5,9 +5,8 @@
 //! `table_asset_versions`。数据文件走 [`GlobalInstanceStore::promote_file_as_table_asset`]，
 //! 同样冻结成全局快照；文件资产走 `publish_file`。
 use super::*;
-use crate::service::table_asset::manifest_for_table;
+use crate::service::table_asset::manifest_for_source;
 use crate::store::table_asset::{NewTableSnapshot, SnapshotInstance, SnapshotStorage};
-use crate::table_asset::manifest::snapshot_table_name;
 
 /// 发布基准校验：返回 true 表示本次是「接在已有 head 后追加」。
 ///
@@ -136,12 +135,20 @@ impl GlobalInstanceStore {
                 target.physical_table.clone(),
             ),
         };
-        let definition = Some(format!(
-            "CREATE TABLE {}.{}.{} AS SELECT * FROM {read_expr};",
-            quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
-            quote_ident(&snapshot.physical_schema),
-            quote_ident(&snapshot.physical_table),
-        ));
+        let definition = Some(match snapshot.storage {
+            // parquet 快照没有“表名”可写；绝对路径又不能进持久化 SQL（换机器即失效），
+            // 只记内容寻址的 sha256。
+            SnapshotStorage::Parquet => format!(
+                "-- parquet 快照 sha256={}（按本机 CAS 解析路径）",
+                snapshot.physical_table
+            ),
+            SnapshotStorage::Table => format!(
+                "CREATE TABLE {}.{}.{} AS SELECT * FROM {read_expr};",
+                quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
+                quote_ident(&snapshot.physical_schema),
+                quote_ident(&snapshot.physical_table),
+            ),
+        });
         let req = PromoteRequest {
             name: name.to_string(),
             kind: PromoteKind::DataFile,
@@ -221,74 +228,61 @@ impl GlobalInstanceStore {
 
         let (manifest, snapshot, snapshot_created) = self
             .with_duckdb(|conn| {
-                conn.execute_batch(&format!(
-                    "CREATE SCHEMA IF NOT EXISTS {}.{};",
-                    quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
-                    quote_ident(super::table_asset::GLOBAL_ARCHIVE_SCHEMA)
-                ))
-                .map_err(|e| duckdb_err("ensure_global_archive_schema", &e.to_string()))?;
-                let snapshot_id = format!("tsnap_{}", uuid::Uuid::new_v4().simple());
-                let physical_table = snapshot_table_name(&snapshot_id);
-                conn.execute_batch(&format!(
-                    "CREATE TABLE {}.{}.{} AS SELECT * FROM {read_expr};",
-                    quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
-                    quote_ident(super::table_asset::GLOBAL_ARCHIVE_SCHEMA),
-                    quote_ident(&physical_table),
-                ))
-                .map_err(|e| duckdb_err("create_global_file_snapshot", &e.to_string()))?;
-                let manifest = manifest_for_table(
-                    conn,
-                    &format!(
-                        "{}.{}",
-                        shared::duckdb_root::GLOBAL_ALIAS,
-                        super::table_asset::GLOBAL_ARCHIVE_SCHEMA
-                    ),
-                    &physical_table,
-                )?;
+                // 文件型升级的源不是表：不再在 `rds_global.rds_archive` 里建中转表，
+                // 直接按源表达式算 manifest、导出 parquet。
+                let manifest = manifest_for_source(conn, &read_expr)?;
                 let reusable = self
                     .global_snapshot_for_manifest(&manifest.manifest_id)
                     .map_err(|error| CoreError::common(CommonError::General(error.to_string())))?
                     .filter(|snapshot| {
-                        table_exists_in(conn, &snapshot.physical_schema, &snapshot.physical_table)
+                        crate::service::table_asset::snapshot_present(conn, snapshot)
+                            .unwrap_or(false)
                     });
                 if let Some(snapshot) = reusable {
-                    conn.execute_batch(&format!(
-                        "DROP TABLE {}.{}.{};",
-                        quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
-                        quote_ident(super::table_asset::GLOBAL_ARCHIVE_SCHEMA),
-                        quote_ident(&physical_table),
-                    ))
-                    .map_err(|e| duckdb_err("drop_duplicate_file_snapshot", &e.to_string()))?;
-                    return Ok((
-                        manifest,
-                        NewTableSnapshot::physical(
-                            snapshot.snapshot_id,
+                    let reused = match snapshot.storage {
+                        SnapshotStorage::Parquet => NewTableSnapshot::parquet(
+                            snapshot.snapshot_id.clone(),
                             SnapshotInstance::Global,
-                            snapshot.physical_schema,
-                            snapshot.physical_table,
+                            snapshot.physical_table.clone(),
                         ),
-                        false,
-                    ));
+                        SnapshotStorage::Table => NewTableSnapshot::physical(
+                            snapshot.snapshot_id.clone(),
+                            SnapshotInstance::Global,
+                            snapshot.physical_schema.clone(),
+                            snapshot.physical_table.clone(),
+                        ),
+                    };
+                    return Ok((manifest, reused, false));
                 }
+                let blob = crate::table_asset::parquet::system_table_cas()?
+                    .export_query(conn, &read_expr)?;
+                let snapshot_id = format!("tsnap_{}", uuid::Uuid::new_v4().simple());
                 Ok((
                     manifest,
-                    NewTableSnapshot::physical(
+                    NewTableSnapshot::parquet(
                         snapshot_id,
                         SnapshotInstance::Global,
-                        super::table_asset::GLOBAL_ARCHIVE_SCHEMA,
-                        physical_table,
+                        blob.sha256,
                     ),
                     true,
                 ))
             })
             .await?;
 
-        let definition = Some(format!(
-            "CREATE TABLE {}.{}.{} AS SELECT * FROM {read_expr};",
-            quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
-            quote_ident(&snapshot.physical_schema),
-            quote_ident(&snapshot.physical_table),
-        ));
+        let definition = Some(match snapshot.storage {
+            // parquet 快照没有“表名”可写；绝对路径又不能进持久化 SQL（换机器即失效），
+            // 只记内容寻址的 sha256。
+            SnapshotStorage::Parquet => format!(
+                "-- parquet 快照 sha256={}（按本机 CAS 解析路径）",
+                snapshot.physical_table
+            ),
+            SnapshotStorage::Table => format!(
+                "CREATE TABLE {}.{}.{} AS SELECT * FROM {read_expr};",
+                quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
+                quote_ident(&snapshot.physical_schema),
+                quote_ident(&snapshot.physical_table),
+            ),
+        });
 
         if let (Some(head), Some(previous)) = (head.as_ref(), previous.as_ref())
             && previous.manifest_id == manifest.manifest_id {
@@ -372,27 +366,24 @@ impl GlobalInstanceStore {
                 CommonError::General("升级请求缺少源表名".to_string()),
             )));
         };
-        // 项目表资产本体在 `analytics.rds_archive.arc_*`；普通表在 `analytics.<name>`。
-        let (source_schema, source_table) = match source_ref_name.split_once('.') {
-            Some((schema, table)) => (Some(schema), table),
-            None => (None, source_ref_name),
-        };
-        let source_ref = match source_schema {
-            Some(schema) => format!(
-                "{}.{}.{}",
-                quote_ident(shared::duckdb_root::PROJECT_ALIAS),
-                quote_ident(schema),
-                quote_ident(source_table)
-            ),
-            None => format!(
-                "{}.{}",
-                quote_ident(shared::duckdb_root::PROJECT_ALIAS),
-                quote_ident(source_table)
-            ),
-        };
-        let manifest_schema = match source_schema {
-            Some(schema) => format!("{}.{schema}", shared::duckdb_root::PROJECT_ALIAS),
-            None => shared::duckdb_root::PROJECT_ALIAS.to_string(),
+        // 源的三种形态：
+        // - `cas:<sha256>`：项目表资产的 parquet 快照（刀 3 之后的常态）
+        // - `schema.table` / `table`：项目分析库里的普通表
+        let source_ref = match source_ref_name.strip_prefix("cas:") {
+            Some(sha256) => crate::table_asset::parquet::system_table_cas()?.read_expr(sha256)?,
+            None => match source_ref_name.split_once('.') {
+                Some((schema, table)) => format!(
+                    "{}.{}.{}",
+                    quote_ident(shared::duckdb_root::PROJECT_ALIAS),
+                    quote_ident(schema),
+                    quote_ident(table)
+                ),
+                None => format!(
+                    "{}.{}",
+                    quote_ident(shared::duckdb_root::PROJECT_ALIAS),
+                    quote_ident(source_ref_name)
+                ),
+            },
         };
 
         // ---- 冲突 / 覆盖：只认一条活跃表资产 ----
@@ -431,47 +422,39 @@ impl GlobalInstanceStore {
         // ---- 读 manifest + 需要时冻结快照 ----
         let (manifest, snapshot, snapshot_created) = self
             .with_duckdb(|conn| {
-                conn.execute_batch(&format!(
-                    "CREATE SCHEMA IF NOT EXISTS {}.{};",
-                    quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
-                    quote_ident(super::table_asset::GLOBAL_ARCHIVE_SCHEMA)
-                ))
-                .map_err(|e| duckdb_err("ensure_global_archive_schema", &e.to_string()))?;
-                let manifest = manifest_for_table(conn, &manifest_schema, source_table)?;
+                let manifest = manifest_for_source(conn, &source_ref)?;
                 let existing_snapshot = self
                     .global_snapshot_for_manifest(&manifest.manifest_id)
                     .map_err(|error| CoreError::common(CommonError::General(error.to_string())))?;
                 let reusable = existing_snapshot.filter(|snapshot| {
-                    table_exists_in(conn, &snapshot.physical_schema, &snapshot.physical_table)
+                    crate::service::table_asset::snapshot_present(conn, snapshot).unwrap_or(false)
                 });
                 let snapshot = match reusable {
                     Some(snapshot) => (
-                        NewTableSnapshot::physical(
-                            snapshot.snapshot_id,
-                            SnapshotInstance::Global,
-                            snapshot.physical_schema,
-                            snapshot.physical_table,
-                        ),
+                        match snapshot.storage {
+                            SnapshotStorage::Parquet => NewTableSnapshot::parquet(
+                                snapshot.snapshot_id.clone(),
+                                SnapshotInstance::Global,
+                                snapshot.physical_table.clone(),
+                            ),
+                            SnapshotStorage::Table => NewTableSnapshot::physical(
+                                snapshot.snapshot_id.clone(),
+                                SnapshotInstance::Global,
+                                snapshot.physical_schema.clone(),
+                                snapshot.physical_table.clone(),
+                            ),
+                        },
                         false,
                     ),
                     None => {
+                        let blob = crate::table_asset::parquet::system_table_cas()?
+                            .export_query(conn, &source_ref)?;
                         let snapshot_id = format!("tsnap_{}", uuid::Uuid::new_v4().simple());
-                        let physical_table = snapshot_table_name(&snapshot_id);
-                        let create_sql = format!(
-                            "CREATE TABLE {}.{}.{} AS SELECT * FROM {source_ref};",
-                            quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
-                            quote_ident(super::table_asset::GLOBAL_ARCHIVE_SCHEMA),
-                            quote_ident(&physical_table),
-                        );
-                        conn.execute_batch(&create_sql).map_err(|e| {
-                            duckdb_err("create_global_table_snapshot", &e.to_string())
-                        })?;
                         (
-                            NewTableSnapshot::physical(
+                            NewTableSnapshot::parquet(
                                 snapshot_id,
                                 SnapshotInstance::Global,
-                                super::table_asset::GLOBAL_ARCHIVE_SCHEMA,
-                                physical_table,
+                                blob.sha256,
                             ),
                             true,
                         )

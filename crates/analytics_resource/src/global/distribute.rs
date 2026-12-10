@@ -210,8 +210,13 @@ impl GlobalInstanceStore {
         // 不前置检查的话，后面的跨库 CTAS 会抛 DuckDB 的 Catalog Error，
         // 用户看不出这是「策略清掉的」而不是「数据坏了」。
         // 文件-first 的新行没有 analytics_table；只有旧脚本内容表 / 表型才查表。
+        // parquet 快照的 `physical_schema` 固定是 `cas`，`physical_table` 是 sha256。
+        let is_parquet = source_schema.as_deref()
+            == Some(crate::store::table_asset::SnapshotStorage::PARQUET_SCHEMA);
         if !(is_file && manifest_id.is_some()) {
-            let exists = if let Some(schema) = source_schema.as_deref() {
+            let exists = if is_parquet {
+                crate::table_asset::parquet::system_table_cas()?.has(&source_table)
+            } else if let Some(schema) = source_schema.as_deref() {
                 self.with_duckdb(|conn| Ok(table_exists_in(conn, schema, &source_table)))
                     .await?
             } else {
@@ -318,18 +323,23 @@ impl GlobalInstanceStore {
             // 分析表 / 数据文件映射表 → 建项目表（`AnalyticsTable` 档）。
             // 2026-11-26 所有权收口后全局库与项目库同处 `shared::duckdb_root` 一条根连接：
             // 项目会话直接读 `rds_global.<源表>` 建 `analytics.<目标表>`，不再 COPY 中转。
-            let source_ref = match source_schema.as_deref() {
-                Some(schema) => format!(
-                    "{}.{}.{}",
-                    quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
-                    quote_ident(schema),
-                    quote_ident(&source_table)
-                ),
-                None => format!(
-                    "{}.{}",
-                    quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
-                    quote_ident(&source_table)
-                ),
+            let source_ref = if is_parquet {
+                // 全局快照已经是 CAS 里的 parquet：任何连接都能按本机绝对路径读。
+                crate::table_asset::parquet::system_table_cas()?.read_expr(&source_table)?
+            } else {
+                match source_schema.as_deref() {
+                    Some(schema) => format!(
+                        "{}.{}.{}",
+                        quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
+                        quote_ident(schema),
+                        quote_ident(&source_table)
+                    ),
+                    None => format!(
+                        "{}.{}",
+                        quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
+                        quote_ident(&source_table)
+                    ),
+                }
             };
             let create_sql = format!(
                 "CREATE TABLE {}.{} AS SELECT * FROM {source_ref};",
