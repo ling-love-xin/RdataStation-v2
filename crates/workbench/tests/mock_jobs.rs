@@ -30,6 +30,8 @@ fn paths(db: &Path) -> mock_jobs::JobPaths {
 }
 
 fn temp_dir(tag: &str) -> PathBuf {
+    // 进程根连接是全局单例：上一个用例留在别的项目上会让本用例报「挂在别的项目」
+    shared::duckdb_root::reset();
     let d = std::env::temp_dir().join(format!("rds_mockjob_{tag}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).expect("create temp dir");
@@ -210,11 +212,11 @@ fn generate_and_take(draft: &MockTableConfig, db: &Path) -> mock::mock_view::Moc
     }
 }
 
-/// 表内行数（直连分析库读）。
+/// 表内行数（借项目分析库的根会话读：文件被进程根独占，不能再开连接）。
 fn count_rows(db: &Path, table: &str) -> i64 {
-    let conn = duckdb::Connection::open(db).expect("open analysis db");
-    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-        row.get(0)
+    engine::persistence::project_db::ProjectDatabaseManager::with_analysis_connection(db, |conn| {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
+            .map_err(|e| e.to_string())
     })
     .expect("count rows")
 }

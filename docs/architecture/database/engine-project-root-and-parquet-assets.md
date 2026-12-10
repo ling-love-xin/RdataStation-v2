@@ -315,7 +315,49 @@ pub fn configure(conn: &Connection, scope: DuckDbScope<'_>) -> Result<(), CoreEr
     ├── configure(UserConnection{project, conn_id})
     ├── 按 connection_extensions.policy 校验 + LOAD
     └── 用户属性最后覆盖
+
+进程内其他要写项目分析库的模块（mock 落库 / 洞察画像 / 工作台概览）
+└── ProjectDatabaseManager::with_analysis_connection(db_path, work)
+    ├── 根已是本项目 → 借一条 `USE analytics` 会话克隆
+    ├── 根是**无项目内存根** → 换成该项目的文件根（内存根不持文件锁，换根安全）
+    ├── 根是**别的项目**的文件根 → Err（换根必须先拆实例）
+    └── 绝不第二次 `Connection::open` 同一个 `.duckdb`
 ```
+
+**为什么这条通道是硬约束**：同进程对同一个 `.duckdb` 文件开第二条连接（`READ_ONLY` 也算）
+必报 `IO Error: Cannot open file ...: 另一个程序正在使用此文件`；从另一个 DuckDB 实例
+`ATTACH` 同一文件同样失败。2026-12-10 实测记录：
+
+```text
+第二连接打开分析库：失败 → IO Error: Cannot open file "...analytics.duckdb":
+  另一个程序正在使用此文件，进程无法访问。
+```
+
+连带后果（同一根因，本轮一起修）：
+
+| 位置 | 症状 | 修法 |
+| --- | --- | --- |
+| 数据对象面板表段 | 表清单恒空、项目表型资产被标「表已不在」 | 刀 A：`ProjectDatabaseManager::list_analysis_tables` |
+| mock 落库 / 追加 | 建表失败、表清单空 | 刀 B：见下 |
+| 工作台概览「表数」 | 打开项目就报「打开分析库失败」 | 刀 B：借 `with_analysis_connection` |
+
+### 6.1 mock 落库改 parquet 桥（刀 B）
+
+`MockEngine` 的临时表在**它自己的进程内存库**里，与项目分析库不是同一个实例，因此原来那条
+「`ATTACH` 项目库 → `INSERT SELECT` → `DETACH`」的跨库直写在根连接独占文件后**必然失败**。
+现在改成两段，写入方变成本来就持有文件的那条根会话：
+
+```text
+mock 内存实例：  COPY "temp_mock_x" TO '<tmp>/rds_mock_land_<pid>_<nano>.parquet' (FORMAT PARQUET)
+项目库根会话：   CREATE TABLE "目标" AS SELECT * FROM read_parquet('<tmp>/...')        ← 新建
+                INSERT INTO "目标" (列…) SELECT 列… FROM read_parquet('<tmp>/...')     ← 追加
+                （追加前：目标缺列直接报；`unique: true` 的列先做冲突预检，撞了整批拒绝）
+无论成败：删中转文件；只有落地成功才收临时表（失败留着给重试）
+```
+
+语义不变的部分：同名不覆盖（建表失败报「请改用追加」）、列清单取自结果自身、追加时目标表
+多出的列走默认值。变的部分：建表由显式 DDL 变成 `CREATE TABLE AS`，因此**不再带 NOT NULL /
+唯一约束**——v2 本来就不建主键 DDL，`unique` 一直靠追加前预检，口径未变。
 
 ## 7. 风险
 
@@ -448,6 +490,26 @@ pub fn configure(conn: &Connection, scope: DuckDbScope<'_>) -> Result<(), CoreEr
 | 验证 | `rds-engine --lib` 440（新增 `engine_policy_drives_what_gets_loaded`：默认白名单条数 / 空 `allow` 一条不加载 / 不存在的扩展报 Err 不 panic）、`rds-sql --lib` 328 |
 
 **未做**：`connection_extensions.policy` 的指纹校验与"未登记不加载"（用户连接侧）；`pin` 版本警告的呈现。
+
+### 9.6 刀 A / 刀 B 的实际落地（2026-12-10，独占锁连带面）
+
+根因只有一条：**同进程对同一项目库的第二次 `Connection::open` 必失败**（§6 实测）。刀 A、刀 B
+把「谁在开第二条连接」逐个清掉。
+
+| 刀 | 面 | 改动 |
+| --- | --- | --- |
+| A（`73c9bee6`） | 数据对象面板表段 | 新增 `ProjectDatabaseManager::list_analysis_tables`（文件不存在→空清单、根在别的项目→Err、借根会话读 `information_schema`），`source_picker::load::analysis_tables_of`（自开 `READ_ONLY` 连接）删除；面板 `Collected.tables_error` + 状态栏原因；新增集成用例 `data_objects_project_tables` |
+| B | store | 新增 `ProjectDatabaseManager::with_analysis_connection(db_path, work)`：根同项目→借会话克隆；根是**无项目内存根**→换成本项目文件根（内存根不持文件锁）；根是别的项目→Err |
+| B | `services::mock_generator` | 读路径（`existing_tables_at` / `table_append_status` / 追加生成期的自增接续）改走 `with_analysis_connection`；写路径改 parquet 桥（§6.1），`persist_table_at` 的同名预检放在导出之前（临时表落地即被收掉，二次点击要报「已存在」而不是「临时表不存在」） |
+| B | `crates/mock` | 新增 `export_temp_to_parquet` / `drop_temp_table`；`write_temp_table_to_database` 保留但注释收窄（目标库被根连接持有时不可用） |
+| B | `services::overview` | `analysis_counts` 不再自开连接（借 `with_analysis_connection` + `list_analysis_tables`） |
+| B | 测试 | `mock_generator` / `mock_jobs` 里的「自开连接读库」改成借根会话；用例串行化 + 每次 `duckdb_root::reset()`（根是全局单例）；删过期探针 `mock_persist_exclusive.rs` |
+
+验证：`rds-store --lib` 219、`rds-workbench --lib` 326、`rds-mock --lib` 243、`mock_generator` 12、
+`mock_jobs` 11、`data_objects_project_tables` 2 全绿；`clippy -p rds-workbench -p rds-store -p rds-mock -p rds-engine --lib` 干净。
+
+**仍未做**：`engine::analysis::persistent`（`list_persistent_tables` / `drop_persistent_table`）仍自开连接，
+目前只有引擎单测在用，生产入口已无调用方（模块头已标注）。
 
 ## 10. 已定事项（2026-12-09）
 

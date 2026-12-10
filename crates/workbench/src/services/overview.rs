@@ -18,6 +18,8 @@
 
 use std::path::Path;
 
+use engine::persistence::project_db::ProjectDatabaseManager;
+
 /// 概览卡片的一次取数结果。`None` = 这一项取不到（卡片显示「—」）。
 #[derive(Clone, Debug, Default)]
 pub struct OverviewCounts {
@@ -107,18 +109,22 @@ fn analysis_counts(root: &Path) -> Result<(usize, usize), String> {
     if !db.is_file() {
         return Err("分析库还不存在：本项目还没有跑过查询 / 洞察 / mock".to_string());
     }
-    let conn = duckdb::Connection::open(&db).map_err(|e| format!("打开分析库失败：{e}"))?;
-
+    // 不另开连接：分析库文件由进程根连接独占，第二条 `Connection::open` 必报「文件已被占用」
     let mut reports = 0usize;
-    for table in ["insight_table_reports", "insight_schema_reports"] {
-        let sql = format!("SELECT COUNT(*) FROM {table}");
-        // 表不存在 → err（本项目没跑过该类洞察），按 0 计，不打断另一张表的统计。
-        if let Ok(n) = conn.query_row(&sql, [], |row| row.get::<_, i64>(0)) {
-            reports += n.max(0) as usize;
+    ProjectDatabaseManager::with_analysis_connection(&db, |conn| {
+        for table in ["insight_table_reports", "insight_schema_reports"] {
+            let sql = format!("SELECT COUNT(*) FROM {table}");
+            // 表不存在 → err（本项目没跑过该类洞察），按 0 计，不打断另一张表的统计。
+            if let Ok(n) = conn.query_row(&sql, [], |row| row.get::<_, i64>(0)) {
+                reports += n.max(0) as usize;
+            }
         }
-    }
+        Ok(())
+    })?;
 
-    let tables = crate::services::mock_generator::existing_tables_at(&db).len();
+    let tables = ProjectDatabaseManager::list_analysis_tables(root)
+        .unwrap_or_default()
+        .len();
     Ok((reports, tables))
 }
 

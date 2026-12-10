@@ -12,6 +12,14 @@
 //!   要「可撤销」得先把表登记进资产库（`analytics_resources`）走它的 trash，
 //!   那是另一层语义（本体归谁、版本怎么算），不是这里该顺手决定的；
 //! - 库不存在 / 表不存在一律当「没有」，不报错：调用方（列表、清理）都是幂等语义。
+//!
+//! # ⚠ 与进程根连接的关系
+//!
+//! 这两个入口各自 `Connection::open` 一次。**生产运行时**项目分析库由
+//! `shared::duckdb_root` 的进程根连接独占，第二次 open 必报「另一个程序正在使用此文件」，
+//! 所以生产读清单 / 删表请走 `store::persistence::project_db::ProjectDatabaseManager`
+//! （`list_analysis_tables` / `with_analysis_connection`）。这里现在只剩引擎单测在用：
+//! 单测库里没有根连接，独占问题不存在。
 
 use std::path::{Path, PathBuf};
 

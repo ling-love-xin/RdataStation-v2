@@ -3,8 +3,9 @@
 //! 全部走显式路径入口（`*_at`）。出口（落库 / 追加 / 导出 / 草稿箱）的输入是**生成结果自己**
 //! （`MockGenInfo`：目标表名 + 列定义 + 临时表），不读表配置——场景模板产出的多张表因此能各自落地。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use engine::persistence::project_db::ProjectDatabaseManager;
 use mock::mock_view::{MockColumnSpec, MockRunOptions, MockTableConfig};
 use mock::models::{ColumnDataType, ColumnDef, GeneratorConfig, Locale, MockExportFormat};
 use mock::parse_data_type;
@@ -13,11 +14,42 @@ use rds_workbench::services::mock_generator::{
     save_scratchpad,
 };
 
+/// 每个用例独占一个项目目录：先把进程根连接归零，否则「分析实例还挂在别的项目上」。
 fn temp_dir(tag: &str) -> PathBuf {
+    shared::duckdb_root::reset();
     let d = std::env::temp_dir().join(format!("rds_mg_{tag}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).expect("create temp dir");
     d
+}
+
+/// 用例串行化 + 独立项目目录。
+///
+/// 进程根连接 `shared::duckdb_root` 是全局单例：两个用例并行时会把根抢到各自的项目上，
+/// 后到的那个就报「分析实例还挂在别的项目上」。锁 + 归零让每个用例都从干净根开始。
+fn setup(tag: &str) -> (PathBuf, std::sync::MutexGuard<'static, ()>) {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    let guard = LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    (temp_dir(tag), guard)
+}
+
+/// 在项目分析库上跑 SQL：**借根会话**，不另开连接（文件被进程根独占）。
+fn exec(db: &Path, sql: &str) {
+    ProjectDatabaseManager::with_analysis_connection(db, |conn| {
+        conn.execute_batch(sql).map_err(|e| e.to_string())
+    })
+    .expect("exec sql");
+}
+
+/// 读一行一个整数。
+fn scalar(db: &Path, sql: &str) -> i64 {
+    ProjectDatabaseManager::with_analysis_connection(db, |conn| {
+        conn.query_row(sql, [], |r| r.get(0)).map_err(|e| e.to_string())
+    })
+    .expect("scalar")
 }
 
 fn column(name: &str, generator: GeneratorConfig) -> MockColumnSpec {
@@ -67,17 +99,13 @@ fn draft(table: &str, rows: u32) -> MockTableConfig {
     }
 }
 
-fn count_rows(db: &PathBuf, table: &str) -> i64 {
-    let conn = duckdb::Connection::open(db).expect("open duckdb");
-    conn.query_row(&format!("SELECT COUNT(*) FROM \"{table}\""), [], |r| {
-        r.get(0)
-    })
-    .expect("count rows")
+fn count_rows(db: &Path, table: &str) -> i64 {
+    scalar(db, &format!("SELECT COUNT(*) FROM \"{table}\""))
 }
 
 #[test]
 fn generate_does_not_write_analysis_db() {
-    let dir = temp_dir("gen_only");
+    let (dir, _serial) = setup("gen_only");
     let db = dir.join("analytics.duckdb");
 
     let draft = draft("t_gen_only", 50);
@@ -99,7 +127,7 @@ fn generate_does_not_write_analysis_db() {
 
 #[test]
 fn persist_creates_table_and_rejects_second_run() {
-    let dir = temp_dir("persist");
+    let (dir, _serial) = setup("persist");
     let db = dir.join("analytics.duckdb");
     let draft = draft("t_persist", 50);
 
@@ -124,7 +152,7 @@ fn persist_creates_table_and_rejects_second_run() {
 
 #[test]
 fn append_continues_primary_key_sequence() {
-    let dir = temp_dir("append");
+    let (dir, _serial) = setup("append");
     let db = dir.join("analytics.duckdb");
     let draft = draft("t_append", 50);
 
@@ -137,16 +165,13 @@ fn append_continues_primary_key_sequence() {
     let total = append_table_at(&db, &second, "t_append").expect("append");
     assert_eq!(total, 100, "追加后表内应累计 100 行");
 
-    let conn = duckdb::Connection::open(&db).expect("open duckdb");
-    let distinct: i64 = conn
-        .query_row("SELECT COUNT(DISTINCT id) FROM t_append", [], |r| r.get(0))
-        .expect("count distinct ids");
-    let max_id: i64 = conn
-        .query_row("SELECT MAX(id) FROM t_append", [], |r| r.get(0))
-        .expect("max id");
+    let distinct = scalar(
+        &db,
+        "SELECT COUNT(DISTINCT id) FROM t_append",
+    );
+    let max_id = scalar(&db, "SELECT MAX(id) FROM t_append");
     assert_eq!(distinct, 100, "主键不应重复（自增起点接续表内行数）");
     assert_eq!(max_id, 100, "最大主键应为 100");
-    drop(conn);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -154,7 +179,7 @@ fn append_continues_primary_key_sequence() {
 /// 大行数一次落库（直写路径：数据不经 INSERT 文本中转）。
 #[test]
 fn persist_writes_many_rows_in_one_go() {
-    let dir = temp_dir("persist_many");
+    let (dir, _serial) = setup("persist_many");
     let db = dir.join("analytics.duckdb");
     let draft = draft("t_many", 20_000);
 
@@ -169,42 +194,30 @@ fn persist_writes_many_rows_in_one_go() {
 /// 目标表多出表配置里没有的列时：只写表配置的列，多出的列走默认值（旧文本路径同一语义）。
 #[test]
 fn append_leaves_extra_target_columns_at_default() {
-    let dir = temp_dir("append_extra");
+    let (dir, _serial) = setup("append_extra");
     let db = dir.join("analytics.duckdb");
     let draft = draft("t_extra", 20);
 
     // 先建一张「多一列」的目标表（note 不在表配置里）
-    {
-        let conn = duckdb::Connection::open(&db).expect("open duckdb");
-        conn.execute_batch(
-            "CREATE TABLE t_extra (id INTEGER, amount INTEGER, status VARCHAR, note VARCHAR);",
-        )
-        .expect("create target table");
-        conn.execute_batch(
-            "INSERT INTO t_extra (id, amount, status, note) VALUES (0, 0, 'seed', 'x');",
-        )
-        .expect("seed row");
-    }
+    exec(
+        &db,
+        "CREATE TABLE t_extra (id INTEGER, amount INTEGER, status VARCHAR, note VARCHAR);\
+         INSERT INTO t_extra (id, amount, status, note) VALUES (0, 0, 'seed', 'x');",
+    );
 
     let info = generate_at(Some(&db), &draft, Some("t_extra")).expect("regenerate for append");
     let total = append_table_at(&db, &info, "t_extra").expect("append");
     assert_eq!(total, 21, "种子行 1 + 追加 20");
 
-    let conn = duckdb::Connection::open(&db).expect("open duckdb");
-    let nulls: i64 = conn
-        .query_row("SELECT COUNT(*) FROM t_extra WHERE note IS NULL", [], |r| {
-            r.get(0)
-        })
-        .expect("count null notes");
+    let nulls = scalar(&db, "SELECT COUNT(*) FROM t_extra WHERE note IS NULL");
     assert_eq!(nulls, 20, "多出的列应走默认值（NULL）");
-    drop(conn);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn append_to_unknown_table_errors() {
-    let dir = temp_dir("append_missing");
+    let (dir, _serial) = setup("append_missing");
     let db = dir.join("analytics.duckdb");
     let draft = draft("t_append_missing", 10);
 
@@ -217,7 +230,7 @@ fn append_to_unknown_table_errors() {
 
 #[test]
 fn append_rejects_column_mismatch() {
-    let dir = temp_dir("append_mismatch");
+    let (dir, _serial) = setup("append_mismatch");
     let db = dir.join("analytics.duckdb");
     let draft = draft("t_mismatch", 10);
 
@@ -239,7 +252,7 @@ fn append_rejects_column_mismatch() {
 
 #[test]
 fn generate_without_columns_errors() {
-    let dir = temp_dir("empty");
+    let (dir, _serial) = setup("empty");
     let db = dir.join("analytics.duckdb");
 
     let empty = MockTableConfig {
@@ -255,7 +268,7 @@ fn generate_without_columns_errors() {
 
 #[test]
 fn export_writes_csv_with_header() {
-    let dir = temp_dir("export");
+    let (dir, _serial) = setup("export");
     let db = dir.join("analytics.duckdb");
     let draft = draft("t_export", 20);
     let info = generate_at(Some(&db), &draft, None).expect("generate");
@@ -278,7 +291,7 @@ fn export_writes_csv_with_header() {
 
 #[test]
 fn scratchpad_without_project_errors() {
-    let dir = temp_dir("scratch_none");
+    let (dir, _serial) = setup("scratch_none");
     let db = dir.join("analytics.duckdb");
     let draft = draft("t_scratch", 5);
     let info = generate_at(Some(&db), &draft, None).expect("generate");

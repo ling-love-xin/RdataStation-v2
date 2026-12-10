@@ -27,22 +27,25 @@
 //!
 //! # 已知取舍
 //!
-//! 落库走**跨库直写**（`MockEngine::write_temp_table_to_database`：`ATTACH` 分析库 →
-//! （建表）→ `INSERT ... SELECT` → `DETACH`）：数据全程在 DuckDB 内部流动，不经 Rust 字符串。
-//! 旧路径是「读全量 → 拼 INSERT 文本 → 目标库再解析」两跳，大行数下内存与耗时都不划算（架构 §9-I3）。
+//! 落库走 **parquet 中转**（[`land_temp_table`]：临时表 `COPY` 出 parquet → 项目分析库会话
+//! `CREATE TABLE AS read_parquet` / `INSERT … SELECT read_parquet` → 删中转）：
+//! 项目分析库由进程根连接独占，mock 自己的内存实例没法再 `ATTACH` 同一个文件
+//! （2026-12-10 实测「另一个程序正在使用此文件」）。数据仍全程在 DuckDB 内部流动，
+//! 只是多落一次盘；写入方也从「另一个实例」变成「本来就持有文件的那条根会话」。
 //! `insert_statements`（文本）保留给「导出 SQL 脚本」那个出口。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use engine::sql::{ColumnDefInfo, SqlEngine};
+use engine::persistence::project_db::ProjectDatabaseManager;
+use engine::sql::SqlEngine;
 use mock::mock_view::{
     MockColumnSpec, MockGenInfo, MockPreview, MockTableConfig, SchemaRequest, SchemaSource,
 };
 use mock::models::{ColumnDef, GeneratorConfig, MockConfig, MockExportFormat, ScenarioTemplate};
 use mock::{
-    MockEngine, TempTableWriteMode, new_cancel_token, parse_data_type, sanitize_identifier,
+    MockEngine, new_cancel_token, parse_data_type, sanitize_identifier,
 };
 
 use crate::services::nav_runtime;
@@ -60,12 +63,25 @@ use crate::services::nav_runtime;
 /// 未打开项目时返回 `None`：此时落库 / 追加不可用（面板与任务层都给可读原因），
 /// 但**生成仍然可用**（只写进程内内存临时表，与库无关）。
 pub fn analysis_db_path(project_root: Option<&Path>) -> Option<PathBuf> {
-    project_root.map(engine::persistence::project_db::ProjectDatabaseManager::analysis_db_path)
+    project_root.map(ProjectDatabaseManager::analysis_db_path)
 }
 
-/// 打开分析库连接（读写）。
-fn open_analysis_db(path: &Path) -> Result<duckdb::Connection, String> {
-    duckdb::Connection::open(path).map_err(|e| format!("打开分析库失败: {e}"))
+/// 借项目分析库的**会话句柄**跑一段工作（`USE analytics` 已切好）。
+///
+/// **不得**再 `Connection::open(db_path)`：`.RSmeta/analytics.duckdb` 由进程根连接独占，
+/// 同进程开第二条连接（`READ_ONLY` 也算）必报「另一个程序正在使用此文件」（2026-12-10 实测）。
+/// 句柄的解析规则（含「根挂在别的项目 → 报错」）统一在
+/// [`ProjectDatabaseManager::with_analysis_connection`](engine::persistence::project_db::ProjectDatabaseManager::with_analysis_connection)。
+fn with_project_db<T>(
+    db_path: &Path,
+    work: impl FnOnce(&duckdb::Connection) -> Result<T, String>,
+) -> Result<T, String> {
+    ProjectDatabaseManager::with_analysis_connection(db_path, work)
+}
+
+/// DuckDB 标识符加引号（表名 / 列名都走这一份：名字里带空格、连字符、中文都能用）。
+fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 /// 分析库 `main` schema 下的表名（排序）。
@@ -111,11 +127,13 @@ pub fn existing_tables(project_root: Option<&Path>) -> Vec<String> {
 }
 
 /// [`existing_tables`] 的显式路径版本。
+///
+/// 文件不存在 → 空清单（**不建库**：面板打开就建库是副作用，第一次真正落库才建）。
 pub fn existing_tables_at(path: &Path) -> Vec<String> {
-    match open_analysis_db(path) {
-        Ok(conn) => analysis_tables(&conn).unwrap_or_default(),
-        Err(_) => Vec::new(),
+    if !path.is_file() {
+        return Vec::new();
     }
+    with_project_db(path, analysis_tables).unwrap_or_default()
 }
 
 /// 目标表现有行数（表不存在时报错，由调用方转成提示）。
@@ -179,18 +197,20 @@ pub fn table_append_status(
     table: &str,
     pk_hint: Option<&str>,
 ) -> Result<TableAppendStatus, String> {
-    let conn = open_analysis_db(db_path)?;
-    let row_count = table_row_count(&conn, table)?;
-    let (pk_column, max_pk) = match pk_hint {
-        Some(pk) => {
-            let safe = sanitize_identifier(pk);
-            // `max_of_column` 已处理「列不存在 → Ok(None)」，目标表没有该列时回落 None
-            let max = max_of_column(&conn, table, &safe)?;
-            let present = table_columns(&conn, table)?.iter().any(|c| c == &safe);
-            (present.then_some(safe), max)
-        }
-        None => (None, None),
-    };
+    let (row_count, pk_column, max_pk) = with_project_db(db_path, |conn| {
+        let row_count = table_row_count(conn, table)?;
+        let (pk_column, max_pk) = match pk_hint {
+            Some(pk) => {
+                let safe = sanitize_identifier(pk);
+                // `max_of_column` 已处理「列不存在 → Ok(None)」，目标表没有该列时回落 None
+                let max = max_of_column(conn, table, &safe)?;
+                let present = table_columns(conn, table)?.iter().any(|c| c == &safe);
+                (present.then_some(safe), max)
+            }
+            None => (None, None),
+        };
+        Ok::<_, String>((row_count, pk_column, max_pk))
+    })?;
     Ok(TableAppendStatus {
         row_count,
         pk_column,
@@ -241,24 +261,27 @@ where
         let Some(db_path) = db_path else {
             return Err(NO_PROJECT_DB.to_string());
         };
-        let conn = open_analysis_db(db_path)?;
-        let existing = table_row_count(&conn, table)?;
-        for def in columns.iter_mut() {
-            if let GeneratorConfig::AutoIncrement { step, .. } = def.generator {
-                // S3：自增起点 = 目标表同名列的 MAX + 1（隐含主键；MAX 为空表时从 1 开始）。
-                // 不能按行数 + 1：目标表被删过行后行数会偏，撞主键。
-                let safe = sanitize_identifier(&def.name);
-                let start = match max_of_column(&conn, table, &safe)? {
-                    Some(max) => max + 1,
-                    None => 1,
-                };
-                def.generator = GeneratorConfig::AutoIncrement {
-                    start: start.clamp(1, i32::MAX as i64) as i32,
-                    step,
-                };
+        let starts = with_project_db(db_path, |conn| {
+            // 目标表不存在 → 这里就要报（不要生成完 10 万行才发现没表可追加）
+            table_row_count(conn, table)?;
+            for def in columns.iter_mut() {
+                if let GeneratorConfig::AutoIncrement { step, .. } = def.generator {
+                    // S3：自增起点 = 目标表同名列的 MAX + 1（隐含主键；MAX 为空表时从 1 开始）。
+                    // 不能按行数 + 1：目标表被删过行后行数会偏，撞主键。
+                    let safe = sanitize_identifier(&def.name);
+                    let start = match max_of_column(conn, table, &safe)? {
+                        Some(max) => max + 1,
+                        None => 1,
+                    };
+                    def.generator = GeneratorConfig::AutoIncrement {
+                        start: start.clamp(1, i32::MAX as i64) as i32,
+                        step,
+                    };
+                }
             }
-        }
-        let _ = existing;
+            Ok::<_, String>(())
+        });
+        starts?;
     }
 
     let config = MockConfig {
@@ -353,94 +376,188 @@ where
 
 // ==================== 出口：落库 ====================
 
-/// 目标表的列定义（列名走 `sanitize_identifier`：与临时表列名同一算法，否则 `INSERT` 列清单对不上）。
-fn column_def_infos(columns: &[ColumnDef]) -> Vec<ColumnDefInfo> {
-    columns
-        .iter()
-        .map(|def| ColumnDefInfo {
-            name: sanitize_identifier(&def.name),
-            data_type: def.data_type.to_duckdb_type(),
-            unique: def.unique,
-            nullable: def.nullable_ratio > 0.0,
+/// 落库方式（[`land_temp_table`] 的入参）。
+enum LandMode<'a> {
+    /// 新建：表已存在即报错（不覆盖别人的持久表）
+    Create,
+    /// 追加：`unique_columns` 先做冲突预检（S3：撞了就整批拒绝）
+    Append { unique_columns: &'a [String] },
+}
+
+/// 中转 parquet 的路径（进程临时目录；成败都由本模块删）。
+///
+/// 用进程 id + 纳秒后缀就够了：同一进程内并发落库的两次调用也不会撞名。
+fn landing_parquet_path() -> PathBuf {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    std::env::temp_dir().join(format!(
+        "rds_mock_land_{}_{}.parquet",
+        std::process::id(),
+        stamp
+    ))
+}
+
+/// 临时表落地：`COPY` 出 parquet → **项目分析库会话**里 `read_parquet` 建表 / 追加 → 删中转 → 收临时表。
+///
+/// 为什么不能再用 `MockEngine::write_temp_table_to_database`（原来的 ATTACH 直写）：
+/// 项目分析库由进程根连接独家持有，mock 自己的内存实例 `ATTACH` 同一个文件必报
+/// 「另一个程序正在使用此文件」（2026-12-10 实测）。改成 parquet 中转后，数据仍然全程在
+/// DuckDB 内部流动（只是多落一次盘），而写入方变成**本来就持有文件的那条根会话**。
+///
+/// 语义保持：
+/// - 建表失败（同名已存在）→ 报可读原因、不动既有表；
+/// - 追加的列清单取自**临时表自身**（目标表多出的列走默认值）；缺列在写入前就报；
+/// - 落地成功才收临时表；失败留着，重试还要它。
+fn land_temp_table(
+    db_path: &Path,
+    temp_table: &str,
+    target: &str,
+    columns: &[String],
+    mode: LandMode<'_>,
+) -> Result<i64, String> {
+    let parquet = landing_parquet_path();
+    let result = (|| -> Result<i64, String> {
+        MockEngine::export_temp_to_parquet(temp_table, &parquet)
+            .map_err(|e| format!("把临时表导出成中转文件失败: {e}"))?;
+        let literal = parquet
+            .to_string_lossy()
+            .replace('\\', "/")
+            .replace('\'', "''");
+        let source = format!("read_parquet('{literal}')");
+        let target_sql = quoted(target);
+
+        with_project_db(db_path, |conn| {
+            match mode {
+                LandMode::Create => {
+                    let sql = format!("CREATE TABLE {target_sql} AS SELECT * FROM {source}");
+                    if let Err(error) = conn.execute_batch(&sql) {
+                        let text = error.to_string();
+                        return Err(if text.contains("already exists") || text.contains("已存在") {
+                            format!("项目分析库已存在表 {target}：请改用「追加到既有表」")
+                        } else {
+                            format!("在项目分析库建表 {target} 失败: {text}")
+                        });
+                    }
+                }
+                LandMode::Append { unique_columns } => {
+                    let target_columns = table_columns(conn, target)?;
+                    let missing: Vec<String> = columns
+                        .iter()
+                        .filter(|name| !target_columns.iter().any(|t| t == *name))
+                        .cloned()
+                        .collect();
+                    if !missing.is_empty() {
+                        return Err(format!(
+                            "目标表 {target} 缺少列：{}（列结构需一致）",
+                            missing.join("、")
+                        ));
+                    }
+                    // S3：唯一列冲突预检——把「撞了哪个列」讲清楚，而不是把约束错误原样抛出去
+                    for column in unique_columns {
+                        let probe = format!(
+                            "SELECT 1 FROM {target_sql} WHERE {} IN \
+                             (SELECT {} FROM {source}) LIMIT 1",
+                            quoted(column),
+                            quoted(column)
+                        );
+                        let hit = conn
+                            .query_row(&probe, [], |row| row.get::<_, i32>(0))
+                            .map_err(|e| format!("追加冲突预检失败（{column}）：{e}"))?;
+                        if hit == 1 {
+                            return Err(format!(
+                                "追加被拒绝：目标表已有 {column} 与本次生成相同的值（唯一列不能重复）\
+                                 ——请调整列参数或删掉目标表里的冲突行"
+                            ));
+                        }
+                    }
+                    let col_list = columns
+                        .iter()
+                        .map(|name| quoted(name))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let sql = format!(
+                        "INSERT INTO {target_sql} ({col_list}) SELECT {col_list} FROM {source}"
+                    );
+                    conn.execute_batch(&sql)
+                        .map_err(|e| format!("追加到 {target} 失败: {e}"))?;
+                }
+            }
+            table_row_count(conn, target)
         })
-        .collect()
+    })();
+
+    // 中转文件无论成败都不留（同 `materialize` 的口径）
+    let _ = std::fs::remove_file(&parquet);
+    if result.is_ok() {
+        // 落地完成 = 这张临时表的用处在当下结束了（用户口径「落地完即关」）；
+        // 失败路径不删，重试还要它。
+        if let Err(error) = MockEngine::drop_temp_table(temp_table) {
+            tracing::warn!("mock 落地后收临时表 {temp_table} 失败：{error}");
+        }
+    }
+    result
 }
 
 /// 出口：在分析库**新建**表（已存在 → `Err`，面板据此引导改用「追加」）。
 ///
 /// 目标表名与列定义都取自**结果自己**（[`MockGenInfo`]）：`info.table_name` 建表，
-/// `info.columns` 出 DDL——场景模板的多张表因此能各自落到自己的表名下。
+/// `info.columns` 定列清单——场景模板的多张表因此能各自落到自己的表名下。
 ///
-/// 写入失败时不留下半成品空表：建表与写行都在**同一个 ATTACH 会话**里（引擎侧失败即回滚建表）。
+/// 写入失败时不留下半成品空表：`CREATE TABLE AS` 是单条语句，失败即无表。
 pub fn persist_table_at(db_path: &Path, info: &MockGenInfo) -> Result<i64, String> {
     let name = info.table_name.trim().to_string();
     if name.is_empty() {
         return Err("目标表名不能为空".to_string());
     }
-    // 同名表检查用一条短连接（读一眼就关）：报错要早、要好懂。
-    //
-    // **库文件还不存在时跳过这次预开**：没有表可撞，而「先创建文件 → 关掉 → 再 ATTACH」
-    // 会在 Windows 上留下一个瞬时窗口——刚创建的库文件可能被杀软 / 索引器抓在手里，
-    // 紧随其后的 ATTACH 就会以「另一个程序正在使用此文件」失败（全量测试里实测偶发一次）。
-    // 交给引擎一次 ATTACH 创建文件，就没有这个窗口了。
-    if db_path.exists() {
-        let conn = open_analysis_db(db_path)?;
-        if analysis_tables(&conn)?.iter().any(|t| t == &name) {
+    let columns: Vec<String> = info
+        .columns
+        .iter()
+        .map(|def| sanitize_identifier(&def.name))
+        .collect();
+    // 同名预检放在导出**之前**：临时表落地成功即被收掉，第二次点「落库」时它已经不存在了，
+    // 那时再报「临时表不存在」就完全盖住了真正的原因（表已存在，该改用「追加」）。
+    if db_path.is_file() {
+        let existing = with_project_db(db_path, analysis_tables)?;
+        if existing.iter().any(|t| t == &name) {
             return Err(format!("项目分析库已存在表 {name}：请改用「追加到既有表」"));
         }
     }
-
-    MockEngine::write_temp_table_to_database(
+    land_temp_table(
         db_path,
         &info.temp_table_name,
         &name,
-        TempTableWriteMode::Create(column_def_infos(&info.columns)),
+        &columns,
+        LandMode::Create,
     )
-    .map_err(|e| format!("写入项目分析库失败: {e}"))?;
-
-    let conn = open_analysis_db(db_path)?;
-    table_row_count(&conn, &name)
 }
 
 /// 出口：追加到分析库既有表（返回表内总行数）。
 ///
 /// 列结构必须一致：缺失列直接报错，不让 DuckDB 的原始错误冒到界面上。
 pub fn append_table_at(db_path: &Path, info: &MockGenInfo, table: &str) -> Result<i64, String> {
-    {
-        let conn = open_analysis_db(db_path)?;
-        let target_columns = table_columns(&conn, table)?;
-        let missing: Vec<String> = info
-            .columns
-            .iter()
-            .map(|def| sanitize_identifier(&def.name))
-            .filter(|name| !target_columns.iter().any(|t| t == name))
-            .collect();
-        if !missing.is_empty() {
-            return Err(format!(
-                "目标表 {table} 缺少列：{}（列结构需一致）",
-                missing.join("、")
-            ));
-        }
-    }
-
-    MockEngine::write_temp_table_to_database(
+    let columns: Vec<String> = info
+        .columns
+        .iter()
+        .map(|def| sanitize_identifier(&def.name))
+        .collect();
+    // S3：本批次要保全局唯一的列 = 临时表里 `unique: true` 的列
+    let unique_columns: Vec<String> = info
+        .columns
+        .iter()
+        .filter(|def| def.unique)
+        .map(|def| sanitize_identifier(&def.name))
+        .collect();
+    land_temp_table(
         db_path,
         &info.temp_table_name,
         table,
-        TempTableWriteMode::Append {
-            // S3：本批次要保全局唯一的列 = 临时表里 `unique: true` 的列
-            unique_columns: info
-                .columns
-                .iter()
-                .filter(|def| def.unique)
-                .map(|def| sanitize_identifier(&def.name))
-                .collect(),
+        &columns,
+        LandMode::Append {
+            unique_columns: &unique_columns,
         },
     )
-    .map_err(|e| format!("追加到 {table} 失败: {e}"))?;
-
-    let conn = open_analysis_db(db_path)?;
-    table_row_count(&conn, table)
 }
 
 // ==================== 出口：落盘 ====================

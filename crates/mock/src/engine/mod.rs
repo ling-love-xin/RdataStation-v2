@@ -517,7 +517,51 @@ impl MockEngine {
 
     // ==================== 跨库直写（落库新路径） ====================
 
+    /// 把内存临时表写成一份 **parquet 中转文件**（`COPY … TO … (FORMAT PARQUET)`）。
+    ///
+    /// 为什么需要它：项目分析库 `{项目}/.RSmeta/analytics.duckdb` 由进程根连接**独占**
+    /// （同进程对同一文件再开连接、或从另一个实例 `ATTACH`，都会撞「另一个程序正在使用此文件」），
+    /// 所以 mock 的内存实例**不能**跨库直写它。落地因此改走「本函数出 parquet →
+    /// 目标库侧 `CREATE TABLE AS SELECT * FROM read_parquet(...)`」，与
+    /// `engine::analysis::materialize` 的「会话 → 进程单例」搬运是同一条路线。
+    ///
+    /// 中转文件由调用方负责删（成败都不留）。
+    pub fn export_temp_to_parquet(temp_table_name: &str, path: &Path) -> MockResult<()> {
+        let literal = path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .replace('\'', "''");
+        let sql = format!("COPY \"{temp_table_name}\" TO '{literal}' (FORMAT PARQUET)");
+        let db = Self::get_db()?;
+        let conn = Self::get_conn(&db)?;
+        conn.execute_batch(&sql)?;
+        Ok(())
+    }
+
+    /// 收掉一张内存临时表（落地成功后由调用方调用；失败路径不删，重试还要它）。
+    ///
+    /// 表在进程内存库里，不删就一直占（用户口径「落地完即关」，2026-11-27）。
+    pub fn drop_temp_table(temp_table: &str) -> MockResult<()> {
+        match engine::duckdb::instance::current() {
+            Some(instance) => instance
+                .drop_temp(temp_table)
+                .map(|_| ())
+                .map_err(|error| MockError::Generation(error.to_string())),
+            None => {
+                // 没实例（headless 用例）：退回进程面内存库自己删
+                let db = Self::get_db()?;
+                let conn = Self::get_conn(&db)?;
+                conn.execute_batch(&SqlEngine::build_drop_table(temp_table, true))?;
+                DuckDBManager::temp_table_manager().unregister(temp_table);
+                Ok(())
+            }
+        }
+    }
+
     /// 把内存临时表**直写**到 DuckDB 文件库的表（`ATTACH` → [建表] → `INSERT SELECT` → `DETACH`）。
+    ///
+    /// **调用面已收窄**：只在目标库**没有**被本进程根连接持有时可用（项目分析库不在此列，
+    /// 那条路走 [`MockEngine::export_temp_to_parquet`] + 目标库侧 `read_parquet`）。
     ///
     /// 与 [`MockEngine::insert_statements`]（文本中转）的区别：数据全程在 DuckDB 内部流动，
     /// 不经过 Rust 字符串，省掉「读全量 → 拼 INSERT 文本 → 目标库再解析」两跳（架构 §9-I3）。
@@ -602,19 +646,8 @@ impl MockEngine {
         // 表在进程内存库里，不删就一直占（长会话逐张累积，架构 §9-I1/I2）。
         // **失败路径不删**（上面 `written?` 已提前返回）：重试还要它。
         drop(conn);
-        match engine::duckdb::instance::current() {
-            Some(instance) => {
-                if let Err(error) = instance.drop_temp(temp_table) {
-                    tracing::warn!("mock 落地后收临时表 {temp_table} 失败：{error}");
-                }
-            }
-            None => {
-                // 没实例（headless 用例）：退回进程面内存库自己删
-                let db = Self::get_db()?;
-                let conn = Self::get_conn(&db)?;
-                let _ = conn.execute_batch(&SqlEngine::build_drop_table(temp_table, true));
-                DuckDBManager::temp_table_manager().unregister(temp_table);
-            }
+        if let Err(error) = Self::drop_temp_table(temp_table) {
+            tracing::warn!("mock 落地后收临时表 {temp_table} 失败：{error}");
         }
         Ok(())
     }
