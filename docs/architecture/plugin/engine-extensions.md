@@ -306,6 +306,34 @@ K4 的后端改动最小形态：在 `ensure()` 的 `Err` 分支前，由**调�
 
 源行也带这条信息（`ConnRow::ability`，`collect` 期算、`objects()` 保持纯函数）：没挂上且缺能力 → 行状态写「能力不可用：<引擎原话>」；缺开关 → 「项目未启用「X」· 挂载时可一键启用」。两层都来自已有账本——能力层是内存里的 `accel::extension_state`（不联网、不 INSTALL），策略层是项目 policy 的一次文件读；render 期一律不查。
 
+### 7.5.1 用户连接侧是**另一份** policy，别混
+
+上面讲的是**分析引擎**那条线（`engine_extensions.policy`，管「项目能不能把某个源挂到分析库」）。
+用户自己的 DuckDB 连接是另一个身份——**一个连接一个独立实例**，它也有扩展概念，
+但开关和字节都不该跟分析引擎共用：
+
+| | 分析引擎 | 用户 DuckDB 连接 |
+|---|---|---|
+| 实例 | 进程内后台库，根＝`<项目>/.RSmeta/analytics.duckdb` + `ATTACH ':memory:' AS memory` | 一次连接一个实例，`duckdb://<file>` 或 `:memory:` |
+| 策略文件 | `.RSmeta/duckdb/engine_extensions.policy` | `.RSmeta/duckdb/connection_extensions.policy` |
+| 扩展字节 | `<RDS_HOME>/third_party/duckdb`（系统级共用） | 项目侧 `extension_directory`（建连时注入，不下 C 盘） |
+| 凭据 | `.RSmeta/secrets/engine` | `.RSmeta/secrets/connections/<conn_id>` |
+
+`connection_extensions.policy` 的**唯一生产读取点**在建连路径：
+`connection_dialog::services::connection_service::runtime::load_project_extensions`
+（Secret 注册之后、指纹登记之前）。三条边界写死在代码里：
+
+1. 只对 `db_type` 以 `duckdb` 开头的连接做，别的驱动没有扩展概念；
+2. 文件缺失 = **未表态** → 什么都不做；`auto_load = false`（默认值）→ 什么都不做。
+   默认不自动装的原因：项目目录里的扩展字节可能是他人带进来的；
+3. 放行条件是「白名单 ∩ 指纹已登记」（`ConnectionExtensionsPolicy::permits`），
+   名单计算是纯函数 `extensions_to_load`；`LOAD` 失败**只告警不阻断建连**——
+   策略表达的是「允许」，不是「必须装得上」。
+
+两份 policy 分开是有意的：分析引擎的开关是「项目能力」，用户连接的开关是
+「我这个连接要不要自动带扩展」，语义、生命周期、失败后果都不同，合在一张表里
+会让「关掉分析引擎的 postgres」顺手把用户的 pg 连接也改掉。
+
 ---
 
 ## §8 非目标
