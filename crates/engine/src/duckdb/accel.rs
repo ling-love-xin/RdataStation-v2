@@ -148,6 +148,16 @@ impl AccelKind {
             .unwrap_or(false)
     }
 
+    /// 驱动 → `(扩展名, 能力中文名)`，给**界面按连接查项目策略**用。
+    ///
+    /// `None` = 这类源不需要扩展（DuckDB 文件源是内核自带能力），也就没有"项目是否启用"
+    /// 可问。与 [`Self::has_federable_extension`] 判据同源，只是把答案摊开供文案与
+    /// 写 policy 使用（界面不该再自己维护一张「驱动 → 扩展名」表）。
+    pub fn federable_ability_of(db_type: &str) -> Option<(&'static str, &'static str)> {
+        let ability = Self::from_db_type(db_type).ok()?.ability()?;
+        Some((ability.extension(), ability.label()))
+    }
+
     /// **扫描器认的** URL scheme——**不是**应用的驱动 id
     ///
     /// 应用里 `db_type` 可能是原生驱动的 id（`mysql_native` / `postgres_native`），而 DuckDB
@@ -525,6 +535,21 @@ pub(crate) fn ensure_extension(conn: &Connection, kind: AccelKind) -> Result<(),
     let Some(ability) = kind.ability() else {
         return Ok(());
     };
+    // 两道门，**顺序不能反**：
+    // 1) 策略层——这个项目启用了吗？没启用就当场拒，绝不去联网 INSTALL
+    //    （否则「项目禁用 PG」会变成「只要挂一次源，全局就多装一个扩展」）；
+    // 2) 能力层——本机有没有？没有才 INSTALL（字节落系统目录，全局一份）。
+    if let Err(denied) = super::extensions::project_gate(
+        shared::duckdb_root::current_project().as_deref(),
+        ability,
+    ) {
+        let reason = denied.message();
+        if let Ok(mut failures) = EXTENSION_FAILURES.lock() {
+            failures.insert(kind, reason.clone());
+        }
+        tracing::warn!(kind = kind.label(), "项目未启用该能力：{reason}");
+        return Err(reason);
+    }
     match super::extensions::ensure(conn, ability) {
         Ok(loaded) => {
             // 登记是 best-effort：写不进去不影响已经能用的扩展

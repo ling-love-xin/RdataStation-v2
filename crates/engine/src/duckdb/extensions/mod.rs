@@ -251,6 +251,125 @@ pub fn load_by_engine_policy(
         .collect()
 }
 
+// ---------- 策略层：项目准不准 ----------
+
+/// 策略层拒绝：**这个项目没有启用该能力**（与「本机没装」是两回事）
+///
+/// 两个门的分工（2026-12-11 口径）：
+/// - **能力层**（[`ensure`]）回答「这台机器上有没有」，缺了它才去 `INSTALL`；
+/// - **策略层**（本类型 + [`project_gate`]）回答「这个项目准不准用」，只看
+///   `<项目>/.RSmeta/duckdb/engine_extensions.policy`，不碰字节也不碰连接。
+///
+/// 分开的理由：扩展字节全局一份（141 MB），但「哪些项目能用」是项目自己的事。
+/// 混成一个错误的话，用户既不知道是该去装扩展还是该去开开关。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectGateDenied {
+    /// 扩展名（`postgres` / `oracle_scanner` …）
+    pub extension: String,
+    /// 能力的中文说法（错误文案用）
+    pub label: String,
+    /// 该项目的策略文件（界面「启用」写的就是它）
+    pub policy_path: PathBuf,
+    /// `Some` = 策略文件读不出来 / 解析失败（此时不能当成"允许"）
+    pub detail: Option<String>,
+}
+
+impl ProjectGateDenied {
+    /// 面向用户的一句话：**明确区分**「没装」与「没启用」，并给出下一步
+    pub fn message(&self) -> String {
+        match &self.detail {
+            Some(detail) => format!(
+                "项目未启用能力「{}」（扩展 {}）：项目的引擎扩展策略读不出来——{detail}。\
+                 修好 {} 后重试",
+                self.label,
+                self.extension,
+                self.policy_path.display()
+            ),
+            None => format!(
+                "项目未启用能力「{}」（扩展 {}）：这是**项目级开关**，不是本机没装。\
+                 启用后会写进 {}；一处启用，这个项目里所有同能力的数据源都跟着可用",
+                self.label,
+                self.extension,
+                self.policy_path.display()
+            ),
+        }
+    }
+}
+
+/// **策略层**门：这个项目是否启用了该能力（按能力说话）
+///
+/// `project_root` 为 `None`（解析不出项目根）时不拦截——没有项目就没有策略可问，
+/// 但会在日志里留一条，便于排查"为什么这次没被拦"。
+pub fn project_gate(
+    project_root: Option<&Path>,
+    ability: ExtensionAbility,
+) -> Result<(), ProjectGateDenied> {
+    project_gate_by_extension(project_root, ability.extension(), ability.label())
+}
+
+/// [`project_gate`] 的扩展名版本（界面按驱动查能力时不必绕建 `ExtensionAbility`）
+///
+/// 文件缺失 = 未表态 → 跟随 [`rds_store::duckdb_policy::DEFAULT_ENGINE_ALLOW`]；
+/// 文件解析失败 → **拒绝**（宁可拦住，也不拿一份读不懂的策略放行）。
+pub fn project_gate_by_extension(
+    project_root: Option<&Path>,
+    extension: &str,
+    label: &str,
+) -> Result<(), ProjectGateDenied> {
+    let Some(project) = project_root else {
+        tracing::debug!(
+            extension,
+            "[extensions] 解析不到项目根，跳过项目扩展策略检查（能力层仍会校验）"
+        );
+        return Ok(());
+    };
+    let policy_path = paths::ProjectPaths::new(project).engine_extensions_policy();
+    let denied = |detail: Option<String>| ProjectGateDenied {
+        extension: extension.to_string(),
+        label: label.to_string(),
+        policy_path: policy_path.clone(),
+        detail,
+    };
+    match rds_store::duckdb_policy::load_engine(&policy_path) {
+        Ok(Some(policy)) if policy.allows(extension) => Ok(()),
+        Ok(Some(_)) => Err(denied(None)),
+        // 未表态：默认白名单里有的直接放行（mysql / postgres / sqlite 随包分发）
+        Ok(None) => {
+            if rds_store::duckdb_policy::EngineExtensionsPolicy::default().allows(extension) {
+                Ok(())
+            } else {
+                Err(denied(None))
+            }
+        }
+        Err(error) => Err(denied(Some(error.to_string()))),
+    }
+}
+
+/// 项目级「启用能力」：把扩展名写进项目 `engine_extensions.policy`。
+///
+/// 唯一写入口是 [`rds_store::duckdb_policy::enable_engine`]；这里只承担**路径推导**——
+/// 与 [`project_gate`] 用同一份 `ProjectPaths`，界面因此不必知道 policy 文件放在哪
+/// （它只知道"这个能力被拦了，要不要启用"）。
+///
+/// 没有项目根就报错：能力开关属于项目，不存在"落到全局"的退路。
+pub fn enable_project_ability(
+    project_root: Option<&Path>,
+    extension: &str,
+) -> Result<(), String> {
+    let Some(project) = project_root else {
+        return Err("还没有打开项目：能力的启用开关属于项目，不落在全局".to_string());
+    };
+    let policy_path = paths::ProjectPaths::new(project).engine_extensions_policy();
+    if let Some(parent) = policy_path.parent()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        return Err(format!("建策略目录失败（{}）：{error}", parent.display()));
+    }
+    rds_store::duckdb_policy::enable_engine(&policy_path, extension)
+        .map(|_| ())
+        .map_err(|error| format!("写项目策略失败（{}）：{error}", policy_path.display()))
+}
+
 /// 把一次准入结果 best-effort 落到 `duckdb_extensions` + `extension_operations`
 ///
 /// 留痕失败不能把已经成功的加载变成失败（用户要的是「能跑」），但必须告警——
@@ -373,7 +492,7 @@ async fn write_records(actor: &str, loaded: &LoadedExtension) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     // 安全模式：不通配导入
-    use super::{ExtensionAbility, load_by_engine_policy, parse_layout, sha256_of};
+    use super::{ExtensionAbility, load_by_engine_policy, parse_layout, project_gate_by_extension, sha256_of};
     use duckdb::Connection;
     use std::path::PathBuf;
 
@@ -451,6 +570,69 @@ mod tests {
         assert_eq!(outcome.len(), 1);
         assert_eq!(outcome[0].0, "no_such_extension");
         assert!(outcome[0].1.is_err(), "不存在的扩展必须报错而不是静默跳过");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn project_gate_separates_disabled_from_missing() {
+        let dir = std::env::temp_dir().join(format!(
+            "rds-ext-gate-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        ));
+        let rsmeta = dir.join(".RSmeta").join("duckdb");
+        std::fs::create_dir_all(&rsmeta).expect("建 .RSmeta/duckdb");
+        let policy = rsmeta.join("engine_extensions.policy");
+
+        // 没有项目根 → 不拦（没有策略可问）
+        assert!(
+            project_gate_by_extension(None, "oracle_scanner", "Oracle 联邦扫描").is_ok(),
+            "解析不出项目根时不该拦"
+        );
+
+        // 没有 policy 文件 = 未表态 → 跟随默认白名单
+        assert!(
+            project_gate_by_extension(Some(&dir), "postgres", "PostgreSQL 联邦扫描").is_ok(),
+            "默认白名单里的能力应放行"
+        );
+        let denied = project_gate_by_extension(Some(&dir), "oracle_scanner", "Oracle 联邦扫描")
+            .expect_err("社区扩展默认不放开");
+        assert_eq!(denied.extension, "oracle_scanner");
+        assert_eq!(
+            denied.policy_path,
+            paths::ProjectPaths::new(&dir).engine_extensions_policy(),
+            "拒绝要带出该项目的策略文件路径（界面「启用」写的就是它）"
+        );
+        let text = denied.message();
+        assert!(
+            text.contains("项目级开关") && text.contains("不是本机没装"),
+            "文案必须把「没启用」与「没装」分开：{text}"
+        );
+
+        // 显式 allow：放行写进去的那个，同时**不**顺带放开别的
+        std::fs::write(&policy, "allow = [\"oracle_scanner\"]\n").expect("写 policy");
+        assert!(
+            project_gate_by_extension(Some(&dir), "oracle_scanner", "Oracle 联邦扫描").is_ok()
+        );
+        assert!(
+            project_gate_by_extension(Some(&dir), "postgres", "PostgreSQL 联邦扫描").is_err(),
+            "policy 是完整白名单，不是黑名单"
+        );
+
+        // 坏文件 → 拒绝（不拿读不懂的策略放行），且原因里带路径
+        std::fs::write(&policy, "allow = [\"postgres\"").expect("写坏 policy");
+        let broken = project_gate_by_extension(Some(&dir), "postgres", "PostgreSQL 联邦扫描")
+            .expect_err("解析失败必须拦");
+        assert!(
+            broken.detail.is_some()
+                && broken.message().contains("engine_extensions.policy"),
+            "解析失败的原因要带文件路径：{}",
+            broken.message()
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
