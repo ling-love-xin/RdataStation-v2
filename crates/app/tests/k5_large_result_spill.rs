@@ -91,6 +91,41 @@ fn within_threshold_behaviour_is_unchanged() {    let mut ran = executed(10);
 }
 
 #[test]
+fn typed_estimate_over_threshold_spills_even_when_arrow_bytes_are_under() {
+    // 判据取两个口径的较大者（`editor_ports/sql.rs::spill_if_large`）：
+    // Arrow 实测（下界）没到阈值、面板侧 `行数 × 列数 × 32 B`（上界）过了阈值的那一档，
+    // 也必须在 tokio 线程上落表——否则留给 UI 线程的 `ResultEntry::try_spill` 同步灌 DuckDB，
+    // 就是「取全量落地时卡一下」的那一处。
+    let rows = 1_000i64;
+    let mut ran = executed(rows);
+    let QueryPayload::Batches(batches) = &ran.result.payload else {
+        panic!("用例前提：列式载荷");
+    };
+    let arrow_bytes: usize = batches
+        .iter()
+        .map(|batch| batch.get_array_memory_size())
+        .sum();
+    let typed_bytes = (rows as usize)
+        * ran.result.columns.len()
+        * result_panel::store::RowSource::CELL_ESTIMATE_BYTES;
+    assert!(
+        arrow_bytes < typed_bytes,
+        "用例前提：Arrow 实测（{arrow_bytes}）必须小于 typed 估算（{typed_bytes}）"
+    );
+    // 阈值卡在两者之间：只按 Arrow 判不会落表，按取大判必须落表
+    let limit = typed_bytes - 1;
+    assert!(
+        arrow_bytes <= limit,
+        "Arrow 实测（{arrow_bytes}）必须仍在阈内（{limit}），否则测不到新判据"
+    );
+
+    let spill = spill_if_large(&mut ran, "doc-k5", limit)
+        .expect("判定不该失败")
+        .expect("typed 估算超阈值就该落表");
+    assert_eq!(spill.rows, rows as usize, "回执要带表里的真实行数");
+}
+
+#[test]
 fn entry_of_adopts_the_spilled_table_instead_of_copying_rows() {
     use editor_model::result::{Column, Envelope, ExecMeta, Outcome, SpillRef, TableData};
     use rds_app::editor_result::entry_of;

@@ -11339,6 +11339,19 @@ render：v_resizable("editor-result-split").with_state(&self.split_state)
   trait object 的入参类型不参与 `collect` 的推断）。补
   `let pairs: Vec<(ResultRequest, PanelFacts)>` 后通过（`Finished dev profile … in 14.52s`）；
   刀 D 改动后同一命令再通过一次。
+- **编译验证（刀 D + 新用例）**：`cargo check -p rds-app --test k5_large_result_spill -j 1`
+  **通过**（`Finished dev profile … in 2m 03s`）。同批输出里 `rds-analytics-resource` 的
+  3 条 warning（`snapshot_table_name` 未用、`copy_table` 未被调用等）来自**另一条线**
+  （表资产快照，已单独提交为 `836886c5` 一批），不在本线。
+- **运行验证（刀 D 用例）**：内存回落后 `cargo test -p rds-app --test k5_large_result_spill -j 1`
+  **5 passed / 0 failed**（`finished in 0.18s`），含新增的
+  `typed_estimate_over_threshold_spills_even_when_arrow_bytes_are_under`。
+- **一次被环境阻断的过程（如实记，勿误判成代码问题）**：首轮 `cargo test` 跑不起来——
+  本机提交内存打满（`Committed Bytes` 31 GB / 上限 32.5 GB、可用物理 0 MB），先报
+  `failed to mmap … os error 1455（页面文件太小，无法完成操作）`，再报
+  `rustc-LLVM ERROR: out of memory` 与 `memory allocation of 8650768 bytes failed`；
+  同期 `target\debug\deps` 被清空过（另一会话清理编译产物），所以那是**从零重建**时的
+  资源失败。内存回落后同一条命令一次通过。
 - **一次错误归因的更正（勿再复现）**：本轮中途多次出现
   `memory allocation of 2096640 bytes failed` / `could not compile windows (lib)`（`0xc0000409`），
   一度误判为"内存压力下的环境问题"。实际成因是**命令里加了
@@ -11355,6 +11368,31 @@ render：v_resizable("editor-result-split").with_state(&self.split_state)
 - 既有用例面：`fetch_all_confirm_renders_only_while_open` 等断言的选择器与标志都未改名，
   新增的 `busy` 槽位不参与该用例；`ResultControls` 只有两处字面量构造（`panel/render.rs`），
   均已补 `busy` 字段。
+
+#### 9.78.7 刀 D 实做：落表判据对齐到「两个口径取大」
+
+§9.78.5 只收敛了 `null_bits()` 的 100 万次二分，**真正的 UI 线程成本在另一处**：
+面板侧与端口侧对「多大算大」用的不是同一把尺。
+
+| 环节 | 判据 | 口径 |
+| --- | --- | --- |
+| 端口 `spill_if_large`（tokio） | `get_array_memory_size()` 求和 | Arrow 实测：`i64` 8 B/格 + 有效位图 |
+| 面板 `RowSource::for_entry_with_limit`（UI 线程） | `行数 × 列数 × 32` | `CellValue` 32 B/格 |
+
+上界约是下界的 4 倍。落在两者之间的那一档（例：100 万行 × 10 列 → Arrow ≈ 80 MiB
+**未**过 96 MiB，typed 估算 320 MiB **已**过）以前会被判成「端口不落表」，于是整份结果
+进内存，再由 `entry_of` → `try_spill` 在 **UI 线程**上同步灌 DuckDB：`refine_decimal_types`
+逐行走一遍（有裸 decimal 列时）+ 每 1 万行一次 append + 逐行把 `Rows::window` 物化成
+`CellValue` 行。取全量落地时那一下卡顿就是它。
+
+改法（`crates/app/src/editor_ports/sql.rs::spill_if_large`）：判据改成
+`max(Arrow 实测, 行数 × 列数 × 32 B)`，任一过阈值就在 tokio 线程落表。**没有新增代码路径**
+——面板侧 `adopt_spill` 那条 K5 通道本来就在（`meta.spill` → 认领表名），只是触发得更早。
+面板侧 `try_spill` 保留，仍是非端口入口（本地二次分析、导入等）的兜底。
+
+已知残留（未做，如实记）：行式载荷（`QueryPayload::Rows`）在 `spill_if_large` 里直接
+`return Ok(None)`（行已经在内存里，再搬一遍是白搬），那种入口若超阈值仍会在 UI 线程上
+落表；当前驱动都交付列式载荷，这条路径没有热点证据，故不动。
 
 ## 20. 有意差异汇总
 

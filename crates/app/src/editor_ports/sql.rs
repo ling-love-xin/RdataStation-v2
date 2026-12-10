@@ -231,6 +231,9 @@ async fn run_engine(
 ///   就是泄漏，宁可不落；
 /// - 只对**列式载荷**（`QueryPayload::Batches`）判：那是驱动交付的原样，字节可以按 Arrow
 ///   内存实测算；行式载荷本来就已经在内存里了，再落一遍是白搬；
+/// - 判据取**两个口径的较大者**：Arrow 实测字节（下界）与面板侧 `行数 × 列数 × 32 B`
+///   （上界）。用下界单判会让「Arrow 没到阈值、typed 估算过了阈值」那一档漏到 UI 线程上
+///   同步灌表，见函数体内注释；
 /// - 落表成功就把载荷清空并带上真实行数（`TableData::reported_rows`），**不 materialize**。
 pub fn spill_if_large(
     executed: &mut SqlExecuteResult,
@@ -247,14 +250,23 @@ pub fn spill_if_large(
     if batches.is_empty() {
         return Ok(None);
     }
+    let rows: usize = batches.iter().map(|batch| batch.num_rows()).sum();
     let bytes: usize = batches
         .iter()
         .map(|batch| batch.get_array_memory_size())
         .sum();
-    if bytes <= limit {
+    // **两个口径取大再判**：Arrow 实测字节是下界（`i64` 8 B/格 + 有效位图），面板侧
+    // `行数 × 列数 × 32 B`（`RowSource::CELL_ESTIMATE_BYTES`）是上界（`CellValue` 32 B/格）。
+    // 只按 Arrow 判会漏掉「Arrow 40 MiB / typed 估算 160 MiB」这一档：那种结果不在这里落表，
+    // 就留给 UI 线程上的 `ResultEntry::try_spill` 同步灌 DuckDB（`refine_decimal_types`
+    // 逐行走一遍 + 每 1 万行一次 append）——取全量落地时的那一下卡顿正是它。
+    // 在这里落表只是换个线程做同一件事，面板侧从此只剩「认领表名」（`meta.spill`）。
+    let typed_bytes = rows
+        .saturating_mul(result.columns.len())
+        .saturating_mul(result_panel::store::RowSource::CELL_ESTIMATE_BYTES);
+    if bytes.max(typed_bytes) <= limit {
         return Ok(None);
     }
-    let rows: usize = batches.iter().map(|batch| batch.num_rows()).sum();
     let spill = engine::analysis::result_set::ResultSpill::create_from_batches(
         &result.columns,
         &result.column_types,
