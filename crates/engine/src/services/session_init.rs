@@ -21,8 +21,6 @@
 //! - `SET GLOBAL` / `SET PERSIST` / `SET PERSIST_ONLY` 拒绝：那改的是服务器全局或落盘配置，
 //!   超出"会话初始化"的语义，误点一下会影响同实例的其他使用者；
 //! - `PRAGMA writable_schema` 拒绝：它直接改库文件结构，不是会话参数；
-//! - 含 `rds_global` 的语句拒绝：与 `sql::guard` 同一口径（防本地 DuckDB 的默认目录
-//!   被连接配置改到内部目录）；
 //! - **白名单违规永远致命**：它不是运行时故障，是配置错误，勾了"忽略错误"也救不回来——
 //!   真忽略掉只会让用户以为配好了、实际一句没执行。
 //!
@@ -126,12 +124,6 @@ pub async fn apply_bootstrap(
 /// | Oracle | `ALTER SESSION SET x = y` | 放行 `ALTER SESSION`；其他 `ALTER` 拒绝 |
 /// | SQLite | `PRAGMA x = y` | 放行（`PRAGMA writable_schema` 除外：它能改库文件结构） |
 fn check_allowed(sql: &str) -> Result<(), String> {
-    if sql.to_ascii_lowercase().contains("rds_global") {
-        return Err(
-            "语句引用了内部目录 rds_global。连接配置不能改内部目录（与 SQL 写守卫同口径）"
-                .to_string(),
-        );
-    }
     let (keyword, rest) = first_word(sql);
     let (second, _) = first_word(rest);
     match keyword.as_str() {
@@ -293,10 +285,6 @@ mod tests {
                 "错误要指出第几条：{err}"
             );
         }
-        // 内部目录
-        let err = bootstrap_statements(Some(&raw("SET search_path TO rds_global")))
-            .expect_err("应当拒绝");
-        assert!(err.contains("rds_global"), "错误要点明内部目录：{err}");
     }
 
     #[test]

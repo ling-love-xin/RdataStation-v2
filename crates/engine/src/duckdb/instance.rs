@@ -87,18 +87,19 @@ pub struct RunningQuery {
 /// `RunningQuery::sql` 保留的最多字数（按字符计，不是字节）。
 pub const RUNNING_SQL_HEAD_CHARS: usize = 200;
 
-/// 会话角色：决定它能不能写全局分析库 `rds_global`。
+/// 会话角色：决定它能不能绕过「分类不了就拒」的写闸门。
 ///
-/// 口径见 `docs/architecture/analytics_resource/duckdb-ownership-m6-slimming.md` §6：
-/// 全局库在根连接上是 RW，但只有系统会话能写；用户编辑器 / 进程面只读。
-/// 角色不是权限系统，只是把「谁能写全局」收在一个可审计的枚举里。
+/// 口径：归档快照 `rds_archive` 对**所有**角色只读；用户编辑器 / 进程面还额外拒绝
+/// 分类不了的语句（`ATTACH` / `INSTALL` / `EXPORT` …），只有系统会话（引擎自己的
+/// 迁移与资产动作）走这些写法。角色不是权限系统，只是把「谁能逃过保守判定」收在
+/// 一个可审计的枚举里。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionRole {
-    /// 用户 SQL 编辑器 / 文档会话：可写项目库与临时表，全局只读。
+    /// 用户 SQL 编辑器 / 文档会话：可写项目库与临时表。
     User,
-    /// 进程面（导出 / 洞察取样）：可写临时表与项目库，全局只读。
+    /// 进程面（导出 / 洞察取样）：可写临时表与项目库。
     Process,
-    /// 系统会话：全局迁移 / 全局资产动作的唯一写入通道。
+    /// 系统会话：引擎迁移 / 资产动作的通道，写闸门放行分类不了的语句。
     System,
 }
 
@@ -208,11 +209,6 @@ impl std::fmt::Debug for AnalysisInstance {
 }
 
 impl SessionRole {
-    /// 只有系统会话能写全局分析库。
-    pub fn can_write_global(self) -> bool {
-        matches!(self, Self::System)
-    }
-
     /// 给错误文案用的角色名。
     pub fn label(self) -> &'static str {
         match self {
@@ -240,10 +236,8 @@ pub struct AnalysisSession {
     /// 为什么要存：`ATTACH` 出去以后，某条源为什么不可用只有挂载那一步知道；
     /// 面板 / 全局库核对想报原话时，不该再挂一遍去找原因。
     mounted: Mutex<Vec<super::federation::registry::MountedSource>>,
-    /// 会话角色：决定 `rds_global` 是否可写（见 [`SessionRole`]）。
+    /// 会话角色：系统会话可绕过「不可分类则拒」的写闸门（见 [`SessionRole`]）。
     role: SessionRole,
-    /// 当前默认 catalog（`USE` 跟踪）；裸名写表时用它判断目标是不是全局库。
-    default_catalog: Mutex<String>,
     /// 最近一次 `USE` 切过去的主源别名（纯展示：面板要在源行上区分「主源 / 已挂载」）。
     ///
     /// 存这里而不是每次现查 `current_database()`：面板是渲染路径，不能为一行小标跑 SQL。
@@ -269,14 +263,6 @@ impl std::fmt::Debug for AnalysisSession {
             .field("label", &self.label)
             .field("owner", &self.owner)
             .field("role", &self.role)
-            .field(
-                "catalog",
-                &self
-                    .default_catalog
-                    .lock()
-                    .map(|c| c.clone())
-                    .unwrap_or_default(),
-            )
             .field("open", &!self.closed.load(Ordering::SeqCst))
             .finish()
     }
@@ -674,7 +660,6 @@ impl AnalysisInstance {
             queries: AtomicU64::new(0),
             mounted: Mutex::new(Vec::new()),
             role,
-            default_catalog: Mutex::new("main".to_string()),
             primary: Mutex::new(None),
             primary_note: Mutex::new(None),
             running_sql: Mutex::new(None),
@@ -1314,22 +1299,6 @@ impl AnalysisSession {
         }
     }
 
-    /// 本会话的默认 catalog（`USE` 跟踪；裸名写表时判全局用）。
-    pub fn default_catalog(&self) -> String {
-        self.default_catalog
-            .lock()
-            .map(|catalog| catalog.clone())
-            .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
-    }
-
-    fn set_default_catalog(&self, catalog: &str) {
-        let mut current = self
-            .default_catalog
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *current = catalog.to_string();
-    }
-
     /// 归档写闸门：任何会话都不能写 `rds_archive`（冻结快照只读）。
     fn guard_archive_write(
         &self,
@@ -1350,37 +1319,22 @@ impl AnalysisSession {
         Ok(())
     }
 
-    /// 全局写闸门：user / process 会话不能写 `rds_global`，也不能改它的挂载。
+    /// 写闸门：归档快照全角色只读；分类不了的语句除系统会话外一律拒。
     ///
-    /// 返回 `Some(catalog)` = 这条 SQL 是 `USE <catalog>`，执行成功后要更新默认 catalog。
-    fn guard_writes(&self, sql: &str) -> Result<Option<String>, CoreError> {
-        let report =
-            rds_sql::guard::write_report(sql, rds_sql::SqlDialect::Duckdb, &self.default_catalog());
+    /// 全局分析库（`rds_global`）已退役，这里不再有「拒写全局」这一层——全局表资产
+    /// 走 CAS 里的 parquet，写入只发生在资产动作里，不经过分析会话。
+    fn guard_writes(&self, sql: &str) -> Result<(), CoreError> {
+        let report = rds_sql::guard::write_report(sql, rds_sql::SqlDialect::Duckdb);
         self.guard_archive_write(&report)?;
-        if self.role.can_write_global() {
-            return Ok(None);
-        }
-        if report.touches_global_catalog {
-            return Err(common_error(format!(
-                "全局分析库 rds_global 不能在{}会话里 ATTACH / DETACH / 切 catalog / 改 search_path；\
-                 全局写入请走系统会话或全局资产动作",
-                self.role.label()
-            )));
-        }
-        if report.writes_global {
-            return Err(common_error(format!(
-                "全局分析库 rds_global 对{}会话只读：这条语句会写全局库。\
-                 要改全局表请走「升级到全局 / 删除 / 版本恢复」这些资产动作，\
-                 或把它分发 / 固化到项目后再改，不要直接写 rds_global",
-                self.role.label()
-            )));
+        if self.role == SessionRole::System {
+            return Ok(());
         }
         if let Some(reason) = report.unclassifiable {
             return Err(common_error(format!(
-                "全局写守卫无法确认这条语句不会写全局库，已拒绝：{reason}"
+                "写闸门无法确认这条语句不会改动库文件，已拒绝：{reason}"
             )));
         }
-        Ok(report.use_catalog)
+        Ok(())
     }
 
     /// 在**本条会话**上执行一句：写语句走实例写车道，超时只中断本会话。
@@ -1405,7 +1359,7 @@ impl AnalysisSession {
             return Err(common_error("这条分析会话已经关了，重新开一条再执行"));
         }
         // 闸门放在 `is_write` 之前：被拒绝的语句不该再进写车道 / 起看门狗。
-        let next_catalog = self.guard_writes(sql)?;
+        self.guard_writes(sql)?;
         let is_write = !crate::driver::utils::returns_rows(sql);
         // `upgrade` 出来的 Arc 必须活在 guard 之前：guard 借着它（只在 Arc 存活期间有效）
         let instance = self.instance.upgrade();
@@ -1444,12 +1398,7 @@ impl AnalysisSession {
         self.last_used_ms.store(now_ms(), Ordering::SeqCst);
 
         match outcome {
-            Ok(result) => {
-                if let Some(catalog) = next_catalog {
-                    self.set_default_catalog(&catalog);
-                }
-                Ok(result)
-            }
+            Ok(result) => Ok(result),
             Err(error) => {
                 if timed_out.load(Ordering::SeqCst) {
                     return Err(common_error(format!(
@@ -1631,10 +1580,8 @@ impl AnalysisSession {
         });
         match outcome {
             Ok(()) => {
-                // 内部切库是引擎自己的动作（联邦主源切别名）；默认 catalog 供写闸门判
-                // 「裸名写的是不是全局库」，必须跟着切。
-                self.set_default_catalog(alias);
-                // 切成功才记：失败时主源没变，记下来会让面板把小标写错
+                // 内部切库是引擎自己的动作（联邦主源切别名）；切成功才记：
+                // 失败时主源没变，记下来会让面板把小标写错
                 if let Ok(mut primary) = self.primary.lock() {
                     *primary = Some(alias.to_string());
                 }
