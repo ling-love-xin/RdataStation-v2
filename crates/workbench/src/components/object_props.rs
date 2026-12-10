@@ -21,7 +21,7 @@ use gpui_kit::{App, ClipboardItem, ParentElement as _, Styled as _, Window, div,
 
 use crate::components::data_objects::{self, Object};
 use crate::components::dialog_helpers::{standard_dialog_body, standard_dialog_footer};
-use crate::components::file_actions::bare_table_name;
+use crate::components::file_actions::{bare_table_name, sql_ref_is_expression};
 use crate::panels::Shared;
 
 /// 打开属性窗口（内容在**打开这一次**算好，窗口内渲染纯静态）。
@@ -73,6 +73,10 @@ pub fn open_object_props(shared: Shared, object: Object, window: &mut Window, cx
         .as_ref()
         .filter(|_| in_project_analytics)
     {
+        // parquet 快照：分析库里没有这张表，列结构只在 blob 自己的元数据里（`DESCRIBE`）
+        Some(reference) if sql_ref_is_expression(reference) => {
+            crate::services::mock_generator::columns_of_from_expr(reference)
+        }
         Some(reference) => crate::services::mock_generator::table_columns_in_analytics(
             shared.project_root().as_deref(),
             &bare_table_name(reference),

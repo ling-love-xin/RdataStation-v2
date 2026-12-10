@@ -776,9 +776,37 @@ pub(crate) fn analytics_columns(
     Ok(columns)
 }
 
+/// 任意 **FROM 表达式**的列 `(列名, 类型, 可空)`，按 `DESCRIBE` 的原序。
+///
+/// 表资产的 parquet 快照走这条：分析库里没有这张表，`information_schema.columns`
+/// 查不到任何东西（报"表不在项目分析库里"会误导），列结构只在 blob 自己的元数据里。
+/// 单独开一条内存连接读元数据：不动项目分析库，也不占分析实例的锁。
+pub fn columns_of_from_expr(from_expr: &str) -> Result<Vec<(String, String, bool)>, String> {
+    let expr = from_expr.trim();
+    if expr.is_empty() {
+        return Err("取数表达式为空，读不到列结构".to_string());
+    }
+    let conn = duckdb::Connection::open_in_memory().map_err(|e| format!("打开 DuckDB 失败: {e}"))?;
+    // `DESCRIBE <表函数>` 是语法错误，必须写成 `DESCRIBE SELECT * FROM …`
+    let mut stmt = conn
+        .prepare(&format!("DESCRIBE SELECT * FROM {expr}"))
+        .map_err(|e| format!("读取列结构失败: {e}"))?;
+    let rows = stmt
+        .query_map([], |row| {
+            let nullable: String = row.get(2)?;
+            Ok((row.get(0)?, row.get(1)?, nullable.eq_ignore_ascii_case("YES")))
+        })
+        .map_err(|e| format!("读取列结构失败: {e}"))?;
+    let columns: Vec<_> = rows.filter_map(Result::ok).collect();
+    if columns.is_empty() {
+        return Err(format!("这个来源读不出列结构：{expr}"));
+    }
+    Ok(columns)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::analytics_columns;
+    use super::{analytics_columns, columns_of_from_expr};
 
     /// 读列结构这条新路必须与「库里那份」一致：列序（`ordinal_position`）、类型、可空。
     /// 表不在库里时要有可读原因——不能静默给空列表（面板会拿空草稿当成功）。
@@ -808,6 +836,35 @@ mod tests {
 
         drop(conn);
         let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// parquet 快照的列结构走 `DESCRIBE`：它不在 `information_schema` 里，
+    /// 用表名那套查只会得到"表不在项目分析库里"。
+    #[test]
+    fn parquet_expression_columns_come_from_the_blob() {
+        let dir = std::env::temp_dir().join(format!("rds-mock-parquet-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        let blob = dir.join("snap.parquet");
+        let _ = std::fs::remove_file(&blob);
+
+        let conn = duckdb::Connection::open_in_memory().expect("内存库");
+        let literal = blob.display().to_string().replace('\\', "/").replace('\'', "''");
+        conn.execute_batch(&format!(
+            "COPY (SELECT 1 AS id, 'x' AS name) TO '{literal}' (FORMAT parquet)"
+        ))
+        .expect("写 parquet");
+        drop(conn);
+
+        let expr = format!("read_parquet('{literal}')");
+        let columns = columns_of_from_expr(&expr).expect("读 blob 列结构");
+        let names: Vec<&str> = columns.iter().map(|c| c.0.as_str()).collect();
+        assert_eq!(names, vec!["id", "name"]);
+
+        // 空表达式与读不到的来源都要给原因，不能静默给空列表
+        assert!(columns_of_from_expr("  ").is_err());
+        assert!(columns_of_from_expr("read_parquet('/no/such/file.parquet')").is_err());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
