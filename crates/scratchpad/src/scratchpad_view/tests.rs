@@ -1300,6 +1300,97 @@ fn paste_lands_on_disk_beside_selection_and_at_root(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&root).ok();
 }
 
+/// W4 的复现口径（2026-12-10 实测）：受支持的**最窄**侧栏宽（`LEFT_DOCK_MIN` = 16rem = 256px）下，
+/// 出厂 6+2 与「8 个按钮全塞左槽」两种布局**都恰好放得下**，且都贴到 `⋯` 之前、余量 0px；
+/// 只有在 200px（低于下限、侧栏拖不到）时才出现左右叠压。
+///
+/// 结论：这不是「有 bug 待折叠」，而是**零余量的容量上限**——再加第 9 枚按钮、或往左槽塞
+/// 文字/下拉，必须先抬 `LEFT_DOCK_MIN`，否则立刻叠压。此用例把这个天花板钉住：
+/// 谁动了按钮尺寸/间距/数量，先在这里红。
+#[gpui_kit::test]
+fn toolbar_fits_the_narrowest_dock_width_even_with_all_buttons_on_one_side(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    // 256 = workbench_shell::ui::LEFT_DOCK_MIN（16rem）× 16px；12 = PANEL_TOOLBAR_PADDING；4 = gap_1。
+    const NARROWEST: f32 = 256.0;
+    const PADDING: f32 = 12.0;
+    const GAP: f32 = 4.0;
+
+    let measure = |cx: &mut TestAppContext, code: &str, tag: &str| {
+        let root = panel_root(tag);
+        let host = host_with(Some(root.clone()), false);
+        let (holder, cx2) = {
+            let host = host.clone();
+            cx.add_window_view(move |_window, cx| {
+                let panel = cx.new(|cx| ScratchpadView::new(host.clone(), cx));
+                WidthHarness {
+                    panel,
+                    width: NARROWEST,
+                }
+            })
+        };
+        let seq = scratchpad_jobs::enqueue_root_load(&root, vec![]);
+        let layout = scratchpad_toolbar::layout_from_code(code);
+        cx2.update(|_window, cx| {
+            holder.update(cx, |h, cx| {
+                h.panel.update(cx, |view, cx| {
+                    view.apply_scratchpad_loads(vec![panel_load(seq, vec![])], cx);
+                    view.scratchpad.borrow_mut().toolbar = layout.clone();
+                    cx.notify();
+                });
+            });
+        });
+        cx2.update(|window, cx| window.draw(cx).clear(cx));
+        let span = |b: gpui_kit::Bounds<gpui_kit::Pixels>| {
+            (
+                f32::from(b.origin.x),
+                f32::from(b.origin.x + b.size.width),
+            )
+        };
+        let left = cx2.debug_bounds("sp-toolbar-left").map(span);
+        let right = cx2.debug_bounds("sp-toolbar-right").map(span);
+        let more = cx2.debug_bounds("sp-more-trigger").map(span);
+        (left, right, more)
+    };
+
+    let cases = [
+        (
+            scratchpad_toolbar::code_of_layout(&scratchpad_toolbar::factory_layout()),
+            "w4_factory",
+        ),
+        (
+            "v2:{search,new_file,new_folder,reference,import,open,sort,refresh};{}".to_string(),
+            "w4_all_left",
+        ),
+    ];
+    for (code, tag) in cases {
+        let (left, right, more) = measure(cx, &code, tag);
+        let (left_start, left_end) = left.unwrap_or_else(|| panic!("{tag}: 左槽必须渲染"));
+        let (_, more_end) = more.unwrap_or_else(|| panic!("{tag}: ⋯ 入口必须渲染"));
+        assert!(
+            left_start >= PADDING,
+            "{tag}: 左槽起始不得越过内距（实测 {left_start}）"
+        );
+        assert!(
+            left_end + GAP <= more_end,
+            "{tag}: 左槽右缘 {left_end} 必须给 ⋯ 留出空档（最窄档余量为 0，超一点就叠）"
+        );
+        assert!(
+            more_end <= NARROWEST - PADDING,
+            "{tag}: ⋯ 右缘 {more_end} 必须落在面板内（上限 {}）",
+            NARROWEST - PADDING
+        );
+        if let Some((right_start, right_end)) = right
+            && right_end > right_start
+        {
+            assert!(
+                left_end <= right_start,
+                "{tag}: 左右两组叠压（左组右缘 {left_end} > 右组左缘 {right_start}）——\
+                 加按钮前先抬 LEFT_DOCK_MIN"
+            );
+        }
+    }
+}
+
 /// 工具栏按钮目录的契约（纯函数，无窗口）：新增的「打开文件」必须与「导入」共存且语义可分辨。
 ///
 /// 背景：`doc.open` / `doc.save` / `doc.save-as` 此前只有快捷键入口；打开侧补的是

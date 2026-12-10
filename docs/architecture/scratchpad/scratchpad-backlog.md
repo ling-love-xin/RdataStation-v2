@@ -19,7 +19,7 @@
 | 剪贴板 | 100% | 剪切 / 复制 / 粘贴三件套闭环，粘贴有 `ctrl-v` 与右键「粘贴」两个入口；**跨模块搬运仍无通道**（§4 W7） |
 | 导入 | 100% | 应用内 Dialog：路径输入 +「加入」+「浏览…」回填 + 清单 + 去重；与「添加外部引用」同形态 |
 | 搜索与替换 | **100%（刀45 补齐预览）** | 替换走「预览（零写盘、行级 diff）→ 确认（按指纹校验后写）」两阶段；预览后文件被外部改动则跳过并提示 |
-| 自动化测试 | 95% | **71 项** lib 测试全绿；「粘贴真落盘」的窗口级整链用例已补（`paste_lands_on_disk_beside_selection_and_at_root`，刀48）；导入弹窗交互仍只有手工验收 |
+| 自动化测试 | 95% | **72 项** lib 测试全绿；「粘贴真落盘」整链（刀48）与「最窄侧栏容量天花板」（刀49）已入库；导入弹窗交互仍只有手工验收 |
 | 文档 | **95%（刀47 对账）** | 六件套齐；本文件、模块 README、crate README 的测试数 / 迁移条目 / 缺口状态已与代码对齐 |
 
 ## 2. 缺口清单
@@ -34,7 +34,7 @@
 | P3-2 | 待拍板 | 多文件 Tab 与草稿箱的边界：Tab 体系属编辑器侧，脏点/冲突已接但「草稿是否该有自己的 Tab」未定 | `open_in_editor` 只保证「同路径激活」 | ❌ 待拍板（K7） |
 | P3-3 | 低 | 冲突改真模态（现为「冲突条 + 中央 Diff 面板」，内容等价、交互不是模态） | `render_scratchpad_diff_pane` | ❌ 待拍板（K8 相邻） |
 | P4-1 | 工程债 | 三个巨型文件：`store.rs` **2860 行** / `chrome.rs` **2688 行** / `actions.rs` **2224 行**；渲染分支与状态变更混在同一个 `impl` 里 | §5 实测（2026-12-10） | ❌ 未做（§7 建议 4） |
-| P4-2 | 工程债 | 工具栏「显示不全」缺最小复现（是宽度预算不足，还是按钮组换行被裁）；2026-12-04 起工具条已统一到 `toolbar-layout` / `toolbar-ui`，但两槽仍是平铺拼装、无宽度自适应折叠 | `chrome.rs` 左右两槽平铺；`toolbar_ui::project_rows` 的 folding 只作用于自定义面板行 | ⏳ 结构已并；窄窗折叠未做，**仍需复现口径**（§4 W4） |
+| P4-2 | 工程债 | 工具栏「显示不全」：**2026-12-10 实测后降级为「零余量容量上限」**，不是缺口 | `chrome.rs` 两槽平铺；实测最窄档（256px）出厂 6+2 与「8 个全塞左槽」都放得下（左槽 `12..156` / `12..204`，`⋯` `220..244`，右缘 ≤244 < 244 上限），200px 才叠压（左缘 156 > 右组左缘 112），而 200px 低于 `LEFT_DOCK_MIN`（16rem），侧栏拖不到 | **✅ 已澄清（刀49）**：不加折叠、只钉天花板——`toolbar_fits_the_narrowest_dock_width_even_with_all_buttons_on_one_side` 守住；再加第 9 枚按钮或往左槽加文字前必须先抬 `LEFT_DOCK_MIN` |
 | P4-3 | 文档滞后 | 测试基线三处不同步（`docs/.../README.md` §1「52 项」、§5「56 项」、实测 70）、`README.md` 仍列「旧布局一次性迁移」（代码 `f742418a` 已删）、`jobs.rs` 注释仍写「含旧布局迁移」 | 刀47 对账 | **✅ 已修（刀47，2026-12-10）** |
 
 ## 3. 本轮修复明细（P1 + P2-1）
@@ -78,7 +78,7 @@
 | ~~W1~~ | ~~批量替换的 Diff 预览（P2-2）~~ | **✅ 已修（刀45，2026-12-10）**：`Job::ReplacePlan`（零写盘 + 行级 hunk + 内容指纹）→ 预览 Dialog → `Job::ReplaceAll { stamps }`（逐文件指纹校验，改动则跳过并统计） | 见 §7 建议 3 的「已落地形态」 |
 | ~~W2~~ | ~~粘贴真落盘 / 导入弹窗交互的**窗口级**测试~~ | **✅ 已补（刀48，2026-12-10）**：`tests.rs::paste_lands_on_disk_beside_selection_and_at_root` 走完整链路——剪贴板绝对路径 → `relative_path_of` 转相对 → 选中文件夹定落点 → `enqueue_paste` → 真实后台线程 → `drain_ops` → `apply_scratchpad_ops` → 断言磁盘上有 `dir/a.sql`、源文件未被改、通知「已粘贴」、选择清空且剪贴板保留；第二段验「无选中 → 模块根 + 同目录 `_copy` 改名」 | **余**：导入 Dialog 的交互（点「加入」→ 清单 → 导入）仍只有手工验收，需要能喂键盘事件再补 |
 | W3 | 引用目录跨根展开（P3-1） | 整块折叠已做；目录级展开是产品决定（只读引用要不要可展开） | 等拍板 |
-| W4 | 工具栏「显示不全」（P4-2） | 结构已统一（`toolbar-layout` / `toolbar-ui`，2026-12-04），但两槽无宽度自适应 | 需要一张截图或明确步骤（窗口宽度 / 缩放 / 哪些按钮被裁） |
+| ~~W4~~ | ~~工具栏「显示不全」（P4-2）~~ | **✅ 已澄清（刀49，2026-12-10 实测）**：受支持的最窄侧栏（`LEFT_DOCK_MIN` = 16rem = 256px）下，出厂 6+2 与「8 个全塞左槽」都恰好放得下，余量 **0px**；只有 200px（低于下限、拖不到）才叠压（左组 12..156 撞右组 112..160）。**结论**：不引入折叠，改为把「零余量天花板」钉成回归用例（`toolbar_fits_the_narrowest_dock_width_even_with_all_buttons_on_one_side`） | 若将来加第 9 枚按钮 / 往左槽塞文字或下拉：先抬 `LEFT_DOCK_MIN`，再跑该用例 |
 | W5 | 巨型文件拆分（P4-1） | 属结构性重构，不与功能收口混提交（当前 `store.rs` 2860 / `chrome.rs` 2688 / `actions.rs` 2224） | 见 §7 建议 4；单独分支 |
 | ~~W6~~ | ~~复制固定加 `_copy` 后缀，跨目录也加~~ | **✅ 已修（刀46，2026-12-10）**：`copy_entry` 先判目标目录是否等于源所在目录；同目录 `name_copy` → `name_copy_1`，跨目录先按原名、撞名才 `_copy`。粘贴（`Paste` → `copy_entry`）语义随之修正 | 用例：跨目录保留原名 / 跨目录撞名加 `_copy` / 同目录必加 `_copy` 三条 |
 | W7 | **剪贴板状态锁在草稿箱模块内**（`ScratchpadClipboard` 是 `ScratchpadView` 的字段），跨模块搬运（归档 → 草稿、项目文件 → 草稿）没有通道，只能绕系统文件管理器 | 要动 workbench 层的跨模块接口，属于架构收敛 | 见 §7 建议 6 |
@@ -89,12 +89,12 @@
 命令（仓库根，2026-12-10 复核）：
 
 ```powershell
-cargo test  -p rds-scratchpad -j 2            # 71 passed; 0 failed; 0 warning
+cargo test  -p rds-scratchpad -j 2            # 72 passed; 0 failed; 0 warning
 cargo clippy -p rds-scratchpad --all-targets -j 2   # exit 0，warning/error 计数 0
 cargo check -p rds-workbench -p rds-app -j 2  # exit 0（刀45/46 改的是 crate 内契约，下游无破坏）
 ```
 
-规模（`Get-Content | Measure-Object -Line`，实测非估算；单测形态按属性实测 = 22 tokio + 12 gpui + 37 普通 = 71；此前写的「20 + 11 + 36」三处都少算，本条已改准）：
+规模（`Get-Content | Measure-Object -Line`，实测非估算；单测形态按属性实测 = 22 tokio + 13 gpui + 37 普通 = 72；此前写的「20 + 11 + 36」三处都少算，本条已改准）：
 
 | 文件 | 行数 |
 | --- | ---: |
@@ -102,7 +102,7 @@ cargo check -p rds-workbench -p rds-app -j 2  # exit 0（刀45/46 改的是 crat
 | `scratchpad_view/chrome.rs` | 2688 |
 | `scratchpad_view/actions.rs` | 2224 |
 | `jobs.rs` | 1290 |
-| `scratchpad_view/tests.rs` | 1259 |
+| `scratchpad_view/tests.rs` | 1347 |
 | `scratchpad_view/rows.rs` | 1021 |
 | `scratchpad_view/primitives.rs` | 825 |
 | `scratchpad_view.rs` | 526 |
@@ -114,10 +114,10 @@ cargo check -p rds-workbench -p rds-app -j 2  # exit 0（刀45/46 改的是 crat
 | `lib.rs` | 50 |
 | `scratchpad_view/dnd.rs` | 25 |
 | `commands.rs` | 21 |
-| **合计（16 个文件）** | **14070** |
+| **合计（16 个文件）** | **14158** |
 
-规模对比基线（2026-11-28）：合计 12769 行、56 项测试。增量来自刀42–刀48 的功能落地
-（导入 Dialog / 剪贴板粘贴 / 替换两阶段 / 书签管理面 / 工具栏统一 / 粘贴整链用例），不是重构膨胀。
+规模对比基线（2026-11-28）：合计 12769 行、56 项测试。增量来自刀42–刀49 的功能落地与用例
+（导入 Dialog / 剪贴板粘贴 / 替换两阶段 / 书签管理面 / 工具栏统一 / 粘贴整链 / 工具栏容量天花板），不是重构膨胀。
 
 规范残留（2026-12-10 抽样）：裸 hex **0** 处；`rounded_full` **0** 处；`cursor_pointer` 6 处
 （折叠头 2 + 树行 4，属允许例外）。
@@ -290,6 +290,7 @@ cargo check -p rds-workbench -p rds-app -j 2  # exit 0（刀45/46 改的是 crat
 | 刀46 | 复制命名 | `4e8b7bf4` | `copy_entry` 按「同目录 / 跨目录」分流；跨目录先原名、撞名才 `_copy`；两条用例重写 |
 | 刀47 | 文档与注释对账 | 本文所在提交 | 本文 §1/§2/§4/§5/§7/§8/§9；`docs/.../README.md`；`crates/scratchpad/README.md`；`scratchpad-dev-plan.md`；`jobs.rs` 过期注释 |
 | 刀48 | 粘贴整链用例（W2） | `d58d2aab` | `tests.rs::paste_lands_on_disk_beside_selection_and_at_root`：剪贴板绝对路径 → 相对换算 → 选中目录落点 → 真后台线程 → `drain_ops` → `apply_scratchpad_ops` → 断言磁盘产物 / 源文件不动 / 通知 / 选择清空 / 剪贴板保留；第二段验「无选中 → 模块根 + 同目录 `_copy`」 |
+| 刀49 | 工具栏容量天花板（W4 澄清） | 本次提交 | `tests.rs::toolbar_fits_the_narrowest_dock_width_even_with_all_buttons_on_one_side`：256px 下两种布局都不得叠压/越界；实测得出「余量 0px、200px 才叠压」的复现口径，据此判定不需要折叠 |
 
 ### 9.2 复核结论（与 12-08 那次相比的变化）
 
@@ -301,10 +302,10 @@ cargo check -p rds-workbench -p rds-app -j 2  # exit 0（刀45/46 改的是 crat
      只剩「目录 ↔ 布局 ↔ 编码串」换算，旧 `scratchpad.toolbar` BTreeMap 只服务一次性迁移。
   4. 深度限制已释放（`UNBOUNDED_DEPTH`），旧的 `MAX_DEPTH=4` 不再约束搜索/复制。
   5. 旧布局迁移整段删除（`f742418a`），`ProjectPaths` 成为路径唯一来源。
-- **仍是问题**（按优先级）：W4 工具栏窄窗折叠（需复现口径）→ W7 剪贴板跨模块通道 → W5 巨型文件拆分。
-  （W2 已于刀48 补上视图级粘贴整链用例；余下只有导入 Dialog 的交互测试。）
+- **仍是问题**（按优先级）：W7 剪贴板跨模块通道 → W5 巨型文件拆分。
+  （W2 已由刀48 补上视图级粘贴整链用例；W4 已由刀49 实测澄清为「零余量容量上限」而非缺口；导入 Dialog 的交互测试仍缺。）
 - **仍需用户拍板**：
-  1. W4 的最小复现口径（窗口宽度 / 缩放 / 哪几个按钮被裁）；
+  1. ~~W4 的最小复现口径~~ **已闭环（刀49 实测）**：256px 下不叠压、余量 0px；不需要折叠，只需在加按钮前抬 `LEFT_DOCK_MIN`；
   2. W3 引用目录是否要目录级展开（当前整块折叠、行平铺）；
   3. 粘贴落点「选中文件 → 粘到父目录」是否保留（VSCode 同级语义，仅在 `scratchpad_paste_target_of` 一处）；
   4. 跨目录撞名的后缀形态 `_copy` / `_copy_1` 是否接受，或改 ` copy` / ` - 副本`；
