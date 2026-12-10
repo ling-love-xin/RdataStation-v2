@@ -1,4 +1,4 @@
-﻿//! 分析内核 · 「源 → 挂载计划」的唯一翻译点。
+//! 分析内核 · 「源 → 挂载计划」的唯一翻译点。
 //!
 //! 目的：编辑器、洞察、结果集二次分析过去各自把「用户选的源」翻译成引擎能挂的东西
 //! （编辑器拼 `FederatedPlan` / 加速档拼 `AccelSource`、洞察翻 `SampleSource`），三份
@@ -31,12 +31,17 @@ pub enum MountSpec {
         /// `None` = 交给 `FederatedSource` 自己定（它要求显式别名，所以实际总会填）
         alias: Option<String>,
     },
-    /// 本地 DuckDB 文件（项目分析库 / 全局库 / 已归档的 duckdb / 项目登记的文件源）。
+    /// 本机数据库文件（`.duckdb` / `.sqlite` / `.sqlite3` / `.db`）。
+    ///
+    /// `db_type` 决定 `ATTACH` 怎么写：`duckdb` 是内核自带的裸挂载；`sqlite` 要
+    /// `TYPE sqlite`（先过 sqlite 扩展的策略门与能力层）。同一个文件不会被当成两种库挂，
+    /// 所以去重键里不放 `db_type`（放了会让"同一路径两个 db_type"挂两遍，而那本来就是错的）。
     ///
     /// `alias` 是挂载后会话里真实可见的 catalog 名。`None` = 由路径主干决定（DuckDB 的默认），
     /// 显式给的时候必须与 `FederatedSource.alias` 一致：项目登记的文件源别名常常不等于文件名
     /// （`订单库_v1` → `orders_v1`），主源校验与 `check_alias` 都是按会话里那个名字对账的。
-    DuckDbFile {
+    FileSource {
+        db_type: String,
         path: PathBuf,
         alias: Option<String>,
     },
@@ -61,15 +66,26 @@ impl MountSpec {
     }
 
     pub fn duckdb_file(path: impl Into<PathBuf>) -> Self {
-        Self::DuckDbFile {
+        Self::FileSource {
+            db_type: "duckdb".to_string(),
             path: path.into(),
             alias: None,
         }
     }
 
-    /// 带显式别名的文件源（项目登记的 `.duckdb` 文件走这条：别名是登记里那个）。
+    /// 带显式别名的 DuckDB 文件源（项目登记的 `.duckdb` 文件走这条：别名是登记里那个）。
     pub fn duckdb_file_as(path: impl Into<PathBuf>, alias: impl Into<String>) -> Self {
-        Self::DuckDbFile {
+        Self::FileSource {
+            db_type: "duckdb".to_string(),
+            path: path.into(),
+            alias: Some(alias.into()),
+        }
+    }
+
+    /// SQLite 文件源（项目登记的 `.sqlite` / `.sqlite3` / `.db`）：挂载要 `TYPE sqlite`。
+    pub fn sqlite_file_as(path: impl Into<PathBuf>, alias: impl Into<String>) -> Self {
+        Self::FileSource {
+            db_type: "sqlite".to_string(),
             path: path.into(),
             alias: Some(alias.into()),
         }
@@ -86,7 +102,7 @@ impl MountSpec {
     pub fn alias(&self) -> Option<&str> {
         match self {
             Self::SqlConnection { alias, .. } => alias.as_deref(),
-            Self::DuckDbFile { alias, .. } => alias.as_deref(),
+            Self::FileSource { alias, .. } => alias.as_deref(),
             _ => None,
         }
     }
@@ -95,7 +111,7 @@ impl MountSpec {
     fn dedup_key(&self) -> String {
         match self {
             Self::SqlConnection { conn_id, .. } => format!("conn:{conn_id}"),
-            Self::DuckDbFile { path, .. } => format!("file:{}", path.display()),
+            Self::FileSource { path, .. } => format!("file:{}", path.display()),
             Self::DuckDbTable { catalog, schema } => format!("table:{catalog}.{schema}"),
         }
     }
@@ -110,7 +126,7 @@ impl MountSpec {
                 alias.as_deref().filter(|a| !a.is_empty()).unwrap_or(conn_id)
             }
             Self::DuckDbTable { catalog, .. } => catalog,
-            Self::DuckDbFile { path, alias } => alias
+            Self::FileSource { path, alias, .. } => alias
                 .as_deref()
                 .filter(|a| !a.is_empty())
                 .or_else(|| path.file_stem().and_then(|s| s.to_str()))
@@ -120,7 +136,7 @@ impl MountSpec {
 
     /// 加速档能不能挂它（见模块文档第 2 条）。
     fn is_accel_mountable(&self) -> bool {
-        matches!(self, Self::SqlConnection { .. } | Self::DuckDbFile { .. })
+        matches!(self, Self::SqlConnection { .. } | Self::FileSource { .. })
     }
 }
 
@@ -408,6 +424,17 @@ mod tests {
         let plan = plan_for(&federated(), &mounts, Some("orders_v1"), "t").unwrap();
         assert_eq!(plan.mounts.len(), 2);
         assert_eq!(plan.primary.as_deref(), Some("orders_v1"));
+    }
+
+    #[test]
+    fn federated_accepts_sqlite_file_alias_as_primary() {
+        // SQLite 文件源与 duckdb 文件源同一套规则：catalog 名来自登记别名，同样能当主源。
+        // 差别只在挂载语句（`TYPE sqlite`），那一步在 `FederatedSource` / `ensure_extension`。
+        let path = format!("data{0}legacy.db", std::path::MAIN_SEPARATOR);
+        let mounts = vec![MountSpec::sqlite_file_as(path, "legacy_src")];
+        let plan = plan_for(&federated(), &mounts, Some("legacy_src"), "t").unwrap();
+        assert_eq!(plan.mounts.len(), 1);
+        assert_eq!(plan.primary.as_deref(), Some("legacy_src"));
     }
 
     #[test]
