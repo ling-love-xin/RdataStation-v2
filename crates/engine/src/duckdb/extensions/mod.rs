@@ -39,9 +39,9 @@ mod reconcile;
 mod verify;
 
 pub use connection::{
-    ConnectionExtensionFile, ConnectionPolicyView, allow_connection_extension,
-    connection_extension_files, load_connection_policy, revoke_connection_extension,
-    set_connection_auto_load,
+    ConnectionExtensionFile, ConnectionLoadPlan, ConnectionPolicyView, allow_connection_extension,
+    connection_extension_files, load_connection_policy, plan_connection_extensions,
+    revoke_connection_extension, set_connection_auto_load,
 };
 pub use inventory::{ExtensionDrift, ExtensionEntry, ExtensionInventory, inventory};
 pub use reconcile::{ReconcileAction, ReconcileOutcome, apply as reconcile_extension};

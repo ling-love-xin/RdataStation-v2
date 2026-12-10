@@ -232,6 +232,68 @@ fn ensure_policy_dir(policy_path: &Path) -> Result<(), String> {
         .map_err(|error| format!("建策略目录失败（{}）：{error}", parent.display()))
 }
 
+// ---------- 建连时的真门：指纹必须与磁盘对得上 ----------
+
+/// 建连时该 `LOAD` 什么、以及每条没进名单的原因
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConnectionLoadPlan {
+    /// 真的要 `LOAD` 的扩展名（保持策略里的声明顺序）
+    pub load: Vec<String>,
+    /// 没进名单的：`(扩展名, 原因原话)`
+    pub skipped: Vec<(String, String)>,
+}
+
+/// 把策略翻成「这一次建连到底加载什么」
+///
+/// `ConnectionExtensionsPolicy::permits` 只回答「允许 + 指纹**已登记**」，它看不到磁盘；
+/// 而这份策略的意义是「字节没变过」。所以这里补上真正的那一步：按项目扩展目录里
+/// 当下的字节算 sha256，与登记值逐条比。
+///
+/// 三种不进名单的情况都带原因（连不上不是错误，但用户得知道为什么没加载）：
+/// - 没登记指纹（`require_sha256 = true` 时）；
+/// - 文件不在扩展目录里（`LOAD` 一个不在目录里的名字只会失败）；
+/// - 指纹与登记不符（文件被替换过）。
+pub fn plan_connection_extensions(
+    project: &Path,
+    policy: &ConnectionExtensionsPolicy,
+) -> ConnectionLoadPlan {
+    let mut plan = ConnectionLoadPlan::default();
+    if !policy.auto_load {
+        return plan;
+    }
+    let dir = ProjectPaths::new(project).duckdb_extensions_dir();
+    for name in policy.allow.iter() {
+        if policy.require_sha256 && !policy.files.contains_key(name) {
+            plan.skipped
+                .push((name.clone(), "未登记指纹：先在插件管理页「允许」一次".into()));
+            continue;
+        }
+        let file = dir.join(format!("{name}.duckdb_extension"));
+        match super::sha256_of(&file) {
+            Ok((sha256, _)) => {
+                let expected = policy.files.get(name);
+                let matches = match expected {
+                    Some(expected) => &sha256 == expected,
+                    None => true,
+                };
+                if policy.require_sha256 && !matches {
+                    plan.skipped.push((
+                        name.clone(),
+                        "指纹与登记不符：文件被替换过，重新「允许」一次即可放行".into(),
+                    ));
+                } else {
+                    plan.load.push(name.clone());
+                }
+            }
+            Err(_) => plan.skipped.push((
+                name.clone(),
+                format!("文件不在扩展目录（{}）", file.display()),
+            )),
+        }
+    }
+    plan
+}
+
 /// `xxx.duckdb_extension` → `xxx`；别的文件一律不算扩展
 fn extension_name_of(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_str()?;
@@ -426,6 +488,115 @@ mod tests {
         );
         let policy_path = paths::ProjectPaths::new(&dir).connection_extensions_policy();
         assert!(!policy_path.exists(), "失败路径不落盘");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn policy_with(names: &[&str]) -> ConnectionExtensionsPolicy {
+        ConnectionExtensionsPolicy {
+            auto_load: true,
+            allow: names.iter().map(|name| name.to_string()).collect(),
+            ..ConnectionExtensionsPolicy::default()
+        }
+    }
+
+    /// 建连那份名单必须比对磁盘：`permits` 只看「登记过」，看不出字节变了
+    #[test]
+    fn load_plan_verifies_bytes_not_just_registration() {
+        let dir = temp_project("plan");
+        seed_extension(&dir, "postgres_scanner", b"pg-1");
+        seed_extension(&dir, "sqlite_scanner", b"sqlite-1");
+        super::allow_connection_extension(&dir, "postgres_scanner").expect("允许 pg");
+        super::allow_connection_extension(&dir, "sqlite_scanner").expect("允许 sqlite");
+        // 「允许」不管开关：这两个动作是分开的，这里显式打开
+        super::set_connection_auto_load(&dir, true).expect("打开自动加载");
+        let policy = rds_store::duckdb_policy::load_connection(
+            &paths::ProjectPaths::new(&dir).connection_extensions_policy(),
+        )
+        .expect("读策略")
+        .expect("已写");
+
+        let plan = super::plan_connection_extensions(&dir, &policy);
+        assert_eq!(
+            plan.load,
+            vec!["postgres_scanner".to_string(), "sqlite_scanner".to_string()],
+            "指纹一致的两条都放行"
+        );
+        assert!(plan.skipped.is_empty());
+
+        // 换掉其中一个的字节：仍在白名单、指纹也「登记过」，但必须被拦
+        seed_extension(&dir, "sqlite_scanner", b"sqlite-2");
+        let plan = super::plan_connection_extensions(&dir, &policy);
+        assert_eq!(plan.load, vec!["postgres_scanner".to_string()]);
+        assert_eq!(plan.skipped.len(), 1);
+        assert_eq!(plan.skipped[0].0, "sqlite_scanner");
+        assert!(
+            plan.skipped[0].1.contains("指纹与登记不符"),
+            "原因要写清是字节变了：{}",
+            plan.skipped[0].1
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_plan_skips_unregistered_and_missing() {
+        let dir = temp_project("plan-skip");
+        seed_extension(&dir, "json", b"json-1");
+        // 白名单里有两条：一条没登记指纹，一条文件根本不在
+        let mut policy = policy_with(&["json", "iceberg"]);
+        policy.files.insert("iceberg".into(), "deadbeef".into());
+
+        let plan = super::plan_connection_extensions(&dir, &policy);
+        assert!(plan.load.is_empty(), "没登记指纹 / 文件不在都不该加载");
+        assert_eq!(plan.skipped.len(), 2);
+        assert!(
+            plan.skipped.iter().any(|(name, why)| name == "json" && why.contains("未登记指纹")),
+            "{:?}",
+            plan.skipped
+        );
+        assert!(
+            plan.skipped
+                .iter()
+                .any(|(name, why)| name == "iceberg" && why.contains("文件不在")),
+            "{:?}",
+            plan.skipped
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_plan_respects_auto_load_and_loose_fingerprints() {
+        let dir = temp_project("plan-loose");
+        seed_extension(&dir, "json", b"json-1");
+
+        // 开关关着：白名单里有也不加载，且不算「跳过」（用户没要求）
+        let mut off = policy_with(&["json"]);
+        off.auto_load = false;
+        let plan = super::plan_connection_extensions(&dir, &off);
+        assert!(plan.load.is_empty() && plan.skipped.is_empty());
+
+        // 显式关掉指纹校验：只要文件在就加载（用户明确承担了这个风险）
+        let loose = ConnectionExtensionsPolicy {
+            auto_load: true,
+            allow: vec!["json".into()],
+            require_sha256: false,
+            files: Default::default(),
+        };
+        let plan = super::plan_connection_extensions(&dir, &loose);
+        assert_eq!(plan.load, vec!["json".to_string()]);
+
+        // 但关掉指纹校验不等于关掉「文件必须在」：LOAD 一个不存在的名字只会失败
+        let loose_missing = ConnectionExtensionsPolicy {
+            auto_load: true,
+            allow: vec!["iceberg".into()],
+            require_sha256: false,
+            files: Default::default(),
+        };
+        let plan = super::plan_connection_extensions(&dir, &loose_missing);
+        assert!(plan.load.is_empty());
+        assert_eq!(plan.skipped.len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
