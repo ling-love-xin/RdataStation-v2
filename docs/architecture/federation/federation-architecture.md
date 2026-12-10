@@ -120,13 +120,18 @@ L1 / L2 scanner 与 L3 桥。**不做**。
 | 结果被上限截断 | 标注截断 | “已拉 N 行 · 结果可能不完整” |
 | 取消 | DuckDB + 源库都停 | 状态栏“已中断”（若源库侧停不了，如实说） |
 
-**文件型源（`.duckdb`）也进联邦**（2026-12-11）：项目登记里 `kind = dbfile` 且扩展名为
-`.duckdb` 的行，执行侧直接读登记表进源清单（文件行没有连接 id，进不了「连接 id → 别名」
-那份快照）。挂载键是 `MountSpec::duckdb_file_as(path, alias)`——别名取登记里那个，
-所以它同样能当主源（未限定名落在它上面），而不是只能当陪衬。`.duckdb` 不需要扩展、
-不需要凭据；`.sqlite` / `.sqlite3` / `.db` 仍留在下一刀：它们的挂载要 `TYPE sqlite`，
-得先过 sqlite 扩展的策略门与能力层，混做会把失败原因含糊成一句“挂不上”，所以现在
-**点名说明**而不是静默跳过。
+**文件型源也进联邦**（2026-12-11）：项目登记里 `kind = dbfile` 的行，执行侧直接读登记表进
+源清单（文件行没有连接 id，进不了「连接 id → 别名」那份快照）。挂载键是
+`MountSpec::FileSource { db_type, path, alias }`——别名取登记里那个，所以文件源同样能当主源
+（未限定名落在它上面），而不是只能当陪衬。按扩展名分两种，挂法不同：
+
+| 扩展名 | `db_type` | 挂载 | 依赖 |
+| --- | --- | --- | --- |
+| `.duckdb` | `duckdb` | `ATTACH '<path>' AS <alias> (READ_ONLY)` | 无（内核自带） |
+| `.sqlite` / `.sqlite3` / `.db` | `sqlite` | `ATTACH '<path>' AS <alias> (TYPE sqlite, READ_ONLY)` | sqlite 扩展：先过项目策略门、再走能力层 `ensure` |
+
+其余扩展名**不猜**：点名写进 notes（「认不出库类型」），而不是硬塞给某个 scanner。判据与
+`file_view::load_database_as` 同一份，避免两处对「什么算 SQLite」给出不同答案。
 
 ## 8. 已知问题与后续项（**权威清单**）
 
