@@ -77,6 +77,13 @@ impl GlobalInstanceStore {
     /// `res_orders_20261116…`）。标识符按小写比对：DuckDB 对未加引号的标识符做规范化，
     /// 我们建表与读取一律加引号，而 `information_schema` 里存原样名。
     pub(super) async fn table_exists(&self, name: &str) -> Result<bool, CoreError> {
+        // `cas:<sha256>` 是 parquet 快照的登记形态：它的“在不在”在 CAS 里，
+        // 不在 DuckDB catalog 里。传进来的是快照引用时按 blob 判。
+        if let Some(sha256) = name.strip_prefix(
+            crate::store::table_asset::SnapshotStorage::CAS_REF_PREFIX,
+        ) {
+            return Ok(crate::table_asset::parquet::system_table_cas()?.has(sha256));
+        }
         self.with_duckdb(|conn| {
             let mut stmt = conn
                 .prepare("SELECT count(*) FROM information_schema.tables WHERE table_name = ?1")

@@ -139,9 +139,9 @@ async fn g001_promote_data_file_as_global_snapshot() {
     assert_eq!(outcome.row_count, Some(3), "CSV 3 行");
     assert_eq!(outcome.column_count, Some(3), "CSV 3 列");
 
-    // 数据文件也冻结成不可变快照，物理表在 `rds_archive.arc_*`。
+    // 数据文件也冻结成不可变快照，本体是 CAS 里的一份 parquet。
     let table = read_global_table(&env, "orders_v1").expect("新升级的行必须登记表名");
-    assert!(table.starts_with("arc_"), "全局快照命名：{table}");
+    assert!(table.starts_with("cas:"), "全局快照命名：{table}");
     let (rows, cols) = env
         .store
         .table_stats(&format!("rds_archive.{table}"))
@@ -170,9 +170,11 @@ async fn g001_promote_data_file_as_global_snapshot() {
     );
     assert!(
         row.definition_sql
-        .as_deref()
-        .unwrap_or("")
-            .contains("read_csv_auto")
+            .as_deref()
+            .unwrap_or("")
+            .contains("parquet 快照 sha256="),
+        "parquet 形态的定义只记内容寻址：{:?}",
+        row.definition_sql
     );
 
     // 版本快照落全局库。
@@ -960,7 +962,10 @@ fn read_global_version_tables(env: &TestEnv, name: &str) -> Vec<(i32, Option<Str
                 .prepare(
                     r#"
                     SELECT COALESCE(tav.version, ar.version),
-                           COALESCE(ts.physical_table, ar.analytics_table)
+                           CASE WHEN ts.storage = 'parquet'
+                                THEN 'cas:' || ts.physical_table
+                                ELSE COALESCE(ts.physical_table, ar.analytics_table)
+                           END
                     FROM analytics_resources ar
                     LEFT JOIN table_asset_versions tav ON tav.asset_id = ar.id
                     LEFT JOIN table_snapshots ts ON ts.snapshot_id = tav.snapshot_id

@@ -161,7 +161,7 @@ impl GlobalInstanceStore {
                     req.source_abs_path.to_string_lossy().replace('\\', "/"),
                     origin_kind,
                     origin_ref,
-                    &snapshot.physical_table,
+                    snapshot.analytics_table_ref(),
                 ],
             )
             .map_err(sqlite_err("insert_new_global_table"))?;
@@ -236,7 +236,7 @@ impl GlobalInstanceStore {
                     "#,
                     rusqlite::params![
                         version,
-                        &snapshot.physical_table,
+                        snapshot.analytics_table_ref(),
                         &manifest.manifest_id,
                         manifest.row_count,
                         manifest.column_count,
@@ -456,15 +456,7 @@ impl GlobalInstanceStore {
                     "全局「{parent_name}」v{parent_version} 的 manifest 缺失，无法 fork"
                 ))))
             })?;
-        let live = self
-            .with_duckdb(|conn| {
-                Ok(table_exists_in(
-                    conn,
-                    &target.physical_schema,
-                    &target.physical_table,
-                ))
-            })
-            .await?;
+        let live = self.with_duckdb(|conn| Ok(target.present(conn)?)).await?;
         if !live {
             return Err(InstanceOpError::Core(CoreError::common(
                 CommonError::General(format!(

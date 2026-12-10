@@ -385,7 +385,15 @@ impl GlobalInstanceStore {
             .as_deref()
             .filter(|table| !table.is_empty())
         {
-            if !self.table_exists(table).await? {
+            // 登记列对 parquet 形态给 `cas:<sha256>`，表形态给物理表名——两种“在不在”
+    // 查的地方完全不同，混用会把能还原的版本判成丢了。
+            let present = match table.strip_prefix(
+                crate::store::table_asset::SnapshotStorage::CAS_REF_PREFIX,
+            ) {
+                Some(sha256) => crate::table_asset::parquet::system_table_cas()?.has(sha256),
+                None => self.table_exists(table).await?,
+            };
+            if !present {
                 return Err(InstanceOpError::Core(CoreError::common(
                     CommonError::General(format!(
                         "全局「{name}」v{} 的表（{table}）已经不在了：请从回收站永久删除这条登记",
