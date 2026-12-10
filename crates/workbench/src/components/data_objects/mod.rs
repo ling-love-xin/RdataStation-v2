@@ -484,6 +484,14 @@ pub struct ConnRow {
     /// 要不要用它当源只看这里的登记行（2026-11-27 解耦后连接记录上没有开关字段）。
     /// 登记了但连接不在清单里的，走 `reg:<id>` 行。
     pub registered: bool,
+    /// 这条连接现在**还缺什么才能挂**（`None` = 不缺）。两层分开说：
+    ///
+    /// - 能力层（本机有没有）：来自 `accel::extension_state`（上次挂载失败的引擎原话）；
+    /// - 策略层（这个项目启没启用）：来自 `extensions::project_gate_by_extension`。
+    ///
+    /// 为什么在行上带：三层模型里「源层」要能回答"这条源为什么挂不上、该找谁"。
+    /// 只在点挂载时才报错的话，用户对着一排「未挂载」看不出哪条是缺插件、哪条是没开开关。
+    pub ability: Option<String>,
 }
 
 /// 资产清单里的一行（只读，只给最新版本）。
@@ -801,8 +809,12 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             State::Failed(reason.clone())
         } else if file_path.is_none() && !session_mounted && !accel_mounted {
             // 网络连接：联邦/分析会话、加速档都没有就是没挂。展开它只会得到一句「先挂上」——
-            // 那不该做成一个能点开才报错的行
-            State::Failed(UNMOUNTED_HINT.to_string())
+            // 那不该做成一个能点开才报错的行。
+            // 缺能力 / 没开开关时**先说这个**：通用提示帮不上忙，用户要知道去找谁。
+            match &conn.ability {
+                Some(why) => State::Failed(why.clone()),
+                None => State::Failed(UNMOUNTED_HINT.to_string()),
+            }
         } else {
             State::Ready
         };
@@ -1707,6 +1719,30 @@ pub fn default_archive_name(table: &str) -> String {
 /// 资产清单由调用方填：资产面板实体启动即构造并预载快照（`build_resources_panel` 尾部
 /// `refresh_resources`），项目切换与资产增删都会推新——面板 refresh 时从它的 `view_rows`
 /// 翻译即可，取数只有这一份（这里不另开连接查库，避免两套真相）。
+/// 这条连接要挂成源，**还缺什么**（`None` = 能力与开关都不缺）。
+///
+/// 两层分开说，因为要去找的地方不同：
+/// - **能力层**：`accel::extension_state` 是内存账本（上次挂载失败的引擎原话），
+///   没有就说明没试过或试通了——这里不去 `INSTALL`、不碰网络；
+/// - **策略层**：`project_gate_by_extension` 读项目 policy（一次文件读，`collect`
+///   本来就在做 I/O，render 不许调它）。
+///
+/// 只在 `collect` 里调用：`objects()` 是纯函数（单测靠这一点）。
+pub(crate) fn ability_block(project: Option<&std::path::Path>, driver: &str) -> Option<String> {
+    use engine::duckdb::accel::AccelKind;
+
+    let kind = AccelKind::from_db_type(driver).ok()?;
+    // DuckDB 文件源没有对应扩展（内核自带），就没有"能力/开关"可问
+    let (extension, label) = AccelKind::federable_ability_of(driver)?;
+    if let Err(reason) = engine::duckdb::accel::extension_state(kind) {
+        return Some(format!("能力不可用：{reason}"));
+    }
+    match engine::duckdb::extensions::project_gate_by_extension(project, extension, label) {
+        Ok(()) => None,
+        Err(_) => Some(format!("项目未启用「{label}」· 挂载时可一键启用")),
+    }
+}
+
 pub fn collect(shared: &Shared) -> Collected {
     let project = shared.project.borrow().clone();
     let project_open = project.is_some();
@@ -1767,6 +1803,7 @@ pub fn collect(shared: &Shared) -> Collected {
             attach_capable: engine::duckdb::accel::AccelKind::from_db_type(&item.driver).is_ok(),
             // 登记只认项目库那一行——这是「要不要拿它当源」的唯一持久判据
             registered: registered_conn_ids.iter().any(|id| *id == item.id),
+            ability: ability_block(project.as_ref().map(|p| p.root.as_path()), &item.driver),
         })
         .collect();
     // 项目分析库的表清单：走**项目库会话句柄**（`ProjectDatabaseManager`），
@@ -1942,6 +1979,7 @@ mod tests {
                 database: Some("orders".into()),
                 attach_capable: true,
                 registered: true,
+                ability: None,
             }],
             analysis_tables: vec!["res_订单明细_20261115103000".into(), "数据修复".into()],
             tables_error: None,
@@ -2983,6 +3021,7 @@ mod tests {
             database: Some("dw".into()),
             attach_capable: true,
             registered: true,
+            ability: None,
         });
         let rows = objects(&offline);
         let down = rows
@@ -3256,6 +3295,44 @@ mod temp_source_tests {
         assert_eq!(temp_source_for("res_orders_2026"), None);
     }
 
+    /// 源行的"为什么挂不上"要分两层说：能力（本机有没有）/ 开关（项目启没启用）。
+    ///
+    /// 纯文件读，不建库、不联网：`extension_state` 是内存账本（没试过 = 不拦），
+    /// 策略门读项目 `engine_extensions.policy`。DuckDB 文件源没有扩展，两层都不适用。
+    #[test]
+    fn ability_block_separates_project_switch_from_missing_capability() {
+        let dir = std::env::temp_dir().join(format!(
+            "rds-ability-block-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        ));
+        let policy_dir = dir.join(".RSmeta").join("duckdb");
+        std::fs::create_dir_all(&policy_dir).expect("建 .RSmeta/duckdb");
+        let policy = policy_dir.join("engine_extensions.policy");
+
+        // 默认白名单里的能力：不缺
+        assert_eq!(super::ability_block(Some(&dir), "postgres"), None);
+        // 社区扩展默认不放开：原因必须说清是**项目没启用**（不是本机没装）
+        let blocked = super::ability_block(Some(&dir), "oracle").expect("默认不放开要给原因");
+        assert!(
+            blocked.contains("项目未启用") && blocked.contains("一键启用"),
+            "文案要指向挂载时的一键启用：{blocked}"
+        );
+        // DuckDB 文件源是内核自带能力：不适用
+        assert_eq!(super::ability_block(Some(&dir), "duckdb"), None);
+        // 认不出的驱动本来也进不了源段：不硬给一个"缺能力"
+        assert_eq!(super::ability_block(Some(&dir), "redis"), None);
+
+        // 项目显式启用之后 → 不缺
+        std::fs::write(&policy, "allow = [\"oracle_scanner\"]\n").expect("写 policy");
+        assert_eq!(super::ability_block(Some(&dir), "oracle"), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 文件库源：本体路径进了 `loaded_files` 才算「挂上」；没挂的行不可用（面板据此不给展开），
     /// 判据看路径、不看连接状态——驱动连得上 ≠ 已经 ATTACH 进分析实例。
     #[test]
@@ -3270,6 +3347,7 @@ mod temp_source_tests {
             database: Some("D:/data/销售.duckdb".into()),
             attach_capable: true,
             registered: true,
+            ability: None,
         });
         let row = objects(&c)
             .into_iter()
