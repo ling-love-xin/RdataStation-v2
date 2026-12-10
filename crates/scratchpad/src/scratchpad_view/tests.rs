@@ -360,7 +360,9 @@ use gpui_kit::{
 use crate::ScratchpadView;
 use crate::host::ScratchpadHost;
 use crate::jobs::LoadResult;
-use crate::scratchpad_view::primitives::{ScratchpadEdit, scratchpad_type_icon};
+use crate::scratchpad_view::primitives::{
+    ScratchpadClipboard, ScratchpadClipboardMode, ScratchpadEdit, scratchpad_type_icon,
+};
 use crate::scratchpad_view::render_scratchpad_search_pane;
 use content_search::view::SearchHit as ScratchpadSearchHit;
 
@@ -1172,6 +1174,130 @@ fn toolbar_action_row_keeps_natural_width(cx: &mut TestAppContext) {
         "右组越界：默认宽右缘 {right_end_default:?}（限 {DEFAULT}）、最窄右缘 \
          {right_end_narrow:?}（限 {NARROWEST}）"
     );
+}
+
+/// 轮询等一次写操作结果（真实后台线程；与 `jobs` 的用例共用一把锁，见调用处）。
+fn wait_paste_ops() -> Vec<scratchpad_jobs::OpResult> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::time::Instant::now() < deadline {
+        let ops = scratchpad_jobs::drain_ops();
+        if !ops.is_empty() {
+            return ops;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("等待粘贴结果超时（20 s）");
+}
+
+/// K41：粘贴整链——视图动作（剪贴板绝对路径 → 相对路径 → 入队）→ 后台任务 → 结果回填，
+/// 最后只看磁盘。
+///
+/// 三层各自都有单测（`store::copy_entry` 域、`jobs::paste_job_moves_and_copies` 任务、
+/// `scratchpad_paste_target_of` 纯函数），但**接缝**从没被覆盖：剪贴板存绝对路径、入队要
+/// 相对路径，换算错一点就静默粘到模块根或什么都不发生，三处单测照样全绿。
+/// 这里钉住两段：「选中文件夹 → 粘进去」与「无选中 → 模块根 + 同目录 `_copy` 改名」。
+#[gpui_kit::test]
+fn paste_lands_on_disk_beside_selection_and_at_root(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    // 写操作结果队列是进程级单例：与 `jobs` 的用例互斥，否则会互抢 `drain_ops()`。
+    let _guard = scratchpad_jobs::test_lock();
+
+    let root = panel_root("k41_paste");
+    let scratch = root.join("scratchpad");
+    std::fs::create_dir_all(scratch.join("dir")).expect("建目录落点");
+    std::fs::write(scratch.join("a.sql"), "select 1").expect("写源文件");
+
+    let host = host_with(Some(root.clone()), false);
+    let (panel, cx) = {
+        let host = host.clone();
+        cx.add_window_view(move |_window, cx| ScratchpadView::new(host, cx))
+    };
+
+    let seq = scratchpad_jobs::enqueue_root_load(&root, vec![]);
+    let mut dir_entry = folder("dir", "2026-12-10", None);
+    dir_entry.path = scratch.join("dir");
+    let mut file_entry = file("a.sql", 8, "2026-12-10");
+    file_entry.path = scratch.join("a.sql");
+    let dir_key = dir_entry.path.to_string_lossy().into_owned();
+    let file_key = file_entry.path.to_string_lossy().into_owned();
+    cx.update(|_window, cx| {
+        panel.update(cx, |view, cx| {
+            view.apply_scratchpad_loads(vec![panel_load(seq, vec![dir_entry, file_entry])], cx);
+        });
+    });
+
+    // ① 选中文件夹 → 粘贴（复制）→ 落进该目录。
+    cx.update(|_window, cx| {
+        panel.update(cx, |view, cx| {
+            {
+                let mut state = view.scratchpad.borrow_mut();
+                state.selected.clear();
+                state.selected.insert(dir_key.clone());
+                state.clipboard = Some(ScratchpadClipboard {
+                    mode: ScratchpadClipboardMode::Copy,
+                    paths: vec![file_key.clone()],
+                });
+            }
+            view.paste_scratchpad_clipboard(cx);
+        });
+    });
+    let ops = wait_paste_ops();
+    assert!(
+        matches!(
+            ops.as_slice(),
+            [scratchpad_jobs::OpResult::Paste { cut: false, .. }]
+        ),
+        "复制粘贴应回传一条 `Paste {{ cut: false }}`（实际 {} 条）",
+        ops.len()
+    );
+    cx.update(|_window, cx| {
+        panel.update(cx, |view, cx| {
+            view.apply_scratchpad_ops(ops, cx);
+            assert!(
+                view.scratchpad.borrow().selected.is_empty(),
+                "粘贴成功后要清选择（与剪切/复制成对，否则下一次粘贴落点会漂）"
+            );
+            assert!(
+                view.scratchpad.borrow().clipboard.is_some(),
+                "复制不是一次性动作，剪贴板必须留着"
+            );
+        });
+    });
+    assert!(
+        scratch.join("dir/a.sql").is_file(),
+        "选中文件夹后粘贴，文件必须真的写进 {scratch:?}/dir"
+    );
+    assert!(scratch.join("a.sql").is_file(), "复制不应动源文件");
+    assert_eq!(
+        std::fs::read_to_string(scratch.join("dir/a.sql")).unwrap(),
+        "select 1",
+        "内容要跟着搬"
+    );
+    let notice = host.notices.borrow().last().cloned().unwrap_or_default();
+    assert_eq!(notice, "已粘贴", "回填要给出成功提示");
+
+    // ② 无选中 → 模块根；根下已有同名 → 同目录规则改名 `_copy`。
+    cx.update(|_window, cx| {
+        panel.update(cx, |view, cx| {
+            view.scratchpad.borrow_mut().selected.clear();
+            view.paste_scratchpad_clipboard(cx);
+        });
+    });
+    let ops = wait_paste_ops();
+    cx.update(|_window, cx| {
+        panel.update(cx, |view, cx| view.apply_scratchpad_ops(ops, cx));
+    });
+    assert!(
+        scratch.join("a_copy.sql").is_file(),
+        "无选中应落到模块根，且同目录撞名走 `_copy`（不是覆盖源文件）"
+    );
+    assert_eq!(
+        std::fs::read_to_string(scratch.join("a.sql")).unwrap(),
+        "select 1",
+        "撞名时源文件不得被覆盖"
+    );
+
+    std::fs::remove_dir_all(&root).ok();
 }
 
 /// 工具栏按钮目录的契约（纯函数，无窗口）：新增的「打开文件」必须与「导入」共存且语义可分辨。
