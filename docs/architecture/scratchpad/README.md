@@ -80,7 +80,7 @@
 | `crates/shared/src/drag.rs` | 跨 crate 拖放载荷（`InsertFileDrag`：只带路径 + 展示文案；拖起方与落点方分属不同特性 crate，所以住在最底层） |
 | `crates/scratchpad/src/scratchpad_view.rs` | **面板视图（A'4 下沉进 crate）**：`ScratchpadView`（工具栏 / 搜索行 / 树 / 引用 / 回收站 / 撤销栏 / 状态行）、`scratchpad_row`（含**拖起**与拖拽幽灵 `ScratchpadDragGhost`）、`render_scratchpad_edit_row`、`render_scratchpad_empty_state`、`request_scratchpad_load` / `ensure_scratchpad_pump`、`ensure_scratchpad_watch`（外部改动监控）、剪贴板与多选、键盘导航、**脏点回显**（`dirty_seen` 缓存 + `scratchpad_shows_dirty_dot`）、**冲突条**；纯函数辅助（排序 / 压平 / 模板后缀 / 搜索结果映射 / 脏点判据）带单测。行为方法（动作）2026-12-10 拆进 `scratchpad_view/actions*.rs` 八件（加载泵 / 编辑 / 搜索替换 / 弹窗 / 标签引用回收站 / 导航 / 冲突 / 剪贴板） |
 | `crates/scratchpad/src/host.rs` | `ScratchpadHost` 端口（**本 crate 定义、宿主实现**）：项目根 / 只读判定 / 状态栏提示 / 宿主重绘 / 搜索结果投递 / 在中央编辑器打开文件 / **脏文档集合**（`dirty_files`，默认空集） |
-| `crates/scratchpad/src/scratchpad_view/tests/`（**2026-12-10 刀55 由 `tests.rs` 1681 行拆成 8 个文件**） | 单测：`support.rs` 夹具（`file` / `folder`、`TestHost` + `ScratchpadHost` 假实现、`panel_root` / `panel_load` / `wait_ops`、`SizedDraftsHarness` / `WidthHarness`）、`pure.rs` 纯函数、`panel.rs` 装配与空态、`search.rs` 结果行、`toolbar.rs` 布局与最窄档容量、`tree.rs` 树行、`ops.rs` 粘贴/导入/复制/替换/冲突整链、**`boundary.rs`（刀57）渲染边界守卫**（`render_*` 不许带 `&mut self`、六个渲染文件必须挂 `ScratchpadChrome`、入口壳必须委派 `render_body`） |
+| `crates/scratchpad/src/scratchpad_view/tests/`（**2026-12-10 刀55 由 `tests.rs` 1681 行拆成 8 个文件**，刀57 增 `boundary.rs`、刀58 增 `refs.rs`） | 单测：`support.rs` 夹具（`file` / `folder`、`TestHost` + `ScratchpadHost` 假实现、`panel_root` / `panel_load` / `wait_ops`、`SizedDraftsHarness` / `WidthHarness`）、`pure.rs` 纯函数、`panel.rs` 装配与空态、`search.rs` 结果行、`toolbar.rs` 布局与最窄档容量、`tree.rs` 树行、`ops.rs` 粘贴/导入/复制/替换/冲突整链、**`boundary.rs`（刀57）渲染边界守卫**（`render_*` 不许带 `&mut self`、六个渲染文件必须挂 `ScratchpadChrome`、入口壳必须委派 `render_body`）、**`refs.rs`（刀58）引用目录浏览**（排序与截断、后台回填、失败只留节点、重载只修剪脱离引用的分支） |
 | `crates/scratchpad/src/commands.rs` | 面板键盘动作（`ScratchpadNewFile` / `ScratchpadRename` / `ScratchpadDelete` / `ScratchpadOpen` / ↑↓ / `ScratchpadSelectAll` / `ScratchpadCancelEdit`） |
 | `crates/workbench/src/components/scratchpad_host.rs` | 宿主端口实现（`WorkbenchScratchpadHost`）：**只做转接，不加戏**，全部落到 `Shared`；脏文档集合 / 缓冲区读写（`dirty_files` / `draft_content` / `reload_draft`）落在编辑器句柄上 |
 | `crates/workbench/src/panels/search_results.rs`（`SearchResultsHostPanel`） | 内容搜索结果面板宿主：`ScratchpadHost::show_search_results` → `Shared` → 本面板渲染 `scratchpad::scratchpad_view::render_scratchpad_search_pane`（`chrome_search.rs`）；替换入口在草稿箱侧栏搜索区（替换行 → `actions_search.rs::replace_scratchpad_all` → 预览 Dialog 在 `chrome_dialogs.rs`） |
@@ -112,10 +112,11 @@
 env RUSTC="<toolchain>/bin/rustc.exe" "<toolchain>/bin/cargo.exe" \
   check -p rds-scratchpad -p rds-workbench -p rds-app --all-targets -j 2
 
-# 单测（75 项，2026-12-10 实测：路径防护 / 回收站来源 / 跨模块还原拒绝 / 引用状态与重定位 /
+# 单测（82 项，2026-12-10 刀58 后实测：路径防护 / 回收站来源 / 跨模块还原拒绝 / 引用状态与重定位 /
 # 绑定与最近执行回读 / 绝对路径→模块内相对路径 / 搜索区间 / 正则大小写 / 递归复制（同目录·跨目录） /
 # 替换（计划零写盘·指纹跳过·hunk 截断）/ 标签关联读写 / Diff 行分类与两侧行号·行前级 /
 # 面板纯函数（排序·压平·模板后缀·搜索结果映射·脏点判据·粘贴落点）/
+# 引用目录浏览（排序截断·后台回填·失败只留节点·重载修剪）/
 # 后台任务（加载·粘贴·导入·搜索替换两阶段）/ 窗口级回归（树空白·面板尺寸·对齐断言·工具栏左右分组分离·最窄档容量天花板·粘贴整链落盘·导入校验与落盘·系统剪贴板双向））
 env RUSTC="<toolchain>/bin/rustc.exe" "<toolchain>/bin/cargo.exe" test -p rds-scratchpad -j 2 --lib
 
@@ -127,7 +128,7 @@ env RUSTC="<toolchain>/bin/rustc.exe" "<toolchain>/bin/cargo.exe" test -p rds-sh
 env RUSTC="<toolchain>/bin/rustc.exe" "<toolchain>/bin/cargo.exe" test -p rds-workbench --lib -j 2 scratchpad_meta
 ```
 
-- 单测文件位于 `scratchpad_view/tests/`（刀55 起按主题分 8 个文件，夹具集中在 `support.rs`；刀57 增 `boundary.rs` 守卫渲染边界）；覆盖**域逻辑 + 面板纯函数**（排序 / 压平 / 模板后缀 / 搜索结果映射 / 粘贴落点）与后台任务；窗口级交互（多选、剪贴板真落盘、虚拟列表、替换栏）仍靠人工验收，见 `scratchpad-user-guide.md` §9 与 `scratchpad-backlog.md` §8。
+- 单测文件位于 `scratchpad_view/tests/`（刀55 起按主题拆开，夹具集中在 `support.rs`；刀57 增 `boundary.rs` 守卫渲染边界，刀58 增 `refs.rs` 覆盖引用目录浏览，现共 10 个）；覆盖**域逻辑 + 面板纯函数**（排序 / 压平 / 模板后缀 / 搜索结果映射 / 粘贴落点）与后台任务；窗口级交互（多选、剪贴板真落盘、虚拟列表、替换栏、引用目录展开）仍靠人工验收，见 `scratchpad-user-guide.md` §9 与 `scratchpad-backlog.md` §8。
 - 已知环境限制：本机 `rustdoc` 执行报 Windows `os error 448`（doctest 阶段），与本模块无关。
 
 ## 6. 文档地图
@@ -163,4 +164,4 @@ env RUSTC="<toolchain>/bin/rustc.exe" "<toolchain>/bin/cargo.exe" test -p rds-wo
 | 属性面板组件形态 | 待拍板 | 数据已接 sidecar（2026-11-24）；当前 Dialog + DescriptionList，形态待用户确认 |
 | 工具栏按钮 hover 提示 | 对齐原型 | 原型 HTML 用 `title=`；gpui-kit 有 `.tooltip()` 可接（大部分入口已带） |
 | 冲突改真模态对话框（可选） | 待拍板 | 现为"冲突条 + 中央 Diff 面板"（内容等价、形式不同）；改模态需挂宿主 `open_dialog` 层 |
-| 引用目录可展开浏览（当前只作入口） | 待拍板 | 依赖「引用目录是否计入树」的产品决定（K6） |
+| ~~引用目录可展开浏览~~ ✅ **已落地（2026-12-10，刀58）** | 只读浏览 | 引用行首 chevron 展开一层目录树：懒加载、一次一层、≤200 项、目录在前、后台 `Job::LoadRefDir`；失败只留节点（行内「无法读取」+ 重试）。写通道不进（不可拖 / 改名 / 删除，也不进草稿树选中体系） |

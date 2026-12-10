@@ -8,7 +8,7 @@
 
 > **路径注（2026-12-10 刀55，刀57 补）**：单测文件 `crates/scratchpad/src/scratchpad_view/tests.rs` 已拆成 `tests/` 目录
 > 8 个文件（`support` / `pure` / `panel` / `search` / `toolbar` / `tree` / `ops` / `mod`），刀57 又加了 `boundary.rs`
-> （渲染边界守卫，共 9 个）。本文早期段落里出现的 `tests.rs::xxx` 指针是拆分前的历史写法，对应关系见「2026-12-10（刀55）」节的映射表。
+> （渲染边界守卫），刀58 再加 `refs.rs`（引用目录浏览），现共 10 个。本文早期段落里出现的 `tests.rs::xxx` 指针是拆分前的历史写法，对应关系见「2026-12-10（刀55）」节的映射表。
 >
 > **渲染边界注（刀57）**：本文早期段落提到的「`render_*` 都在 `impl ScratchpadView` 上」已过时 ——
 > 现在渲染在 `impl<'a> ScratchpadChrome<'a>`（只持 `&ScratchpadView`），视图侧只留 `render_scratchpad` 入口壳。
@@ -259,6 +259,49 @@ W7 原先是「剪贴板锁在模块内、跨模块无通道」，两条候选�
 **78 passed / 0 failed**（原 75 + 新 3 条守卫）；`cargo clippy -p rds-scratchpad --all-targets` 0/0；
 下游 `cargo check -p rds-workbench -p rds-app` exit 0。提交 `b1fbabe2`（10 files changed, +178 −36）。
 规模：45 文件 15608 行 → **46 文件 15740 行**（边界类型 + 入口壳 + 守卫用例）。
+
+### 2026-12-10（刀58）— 引用目录级展开（W3 收口）
+
+**问题**：引用区是扁平行——每条引用一行（颜色点 + 别名 + 路径 + 打开 / 重命名 / 重新链接 / 移除），
+目录引用也只能看到路径字符串。「这个目录里有什么」必须离开应用去资源管理器看，
+而引用存在的意义恰恰是「常驻的、我看得见的那个外部目录」。
+
+**语义（按只读浏览收口，写通道一律不进）**：
+
+| 维度 | 决定 | 为什么 |
+| --- | --- | --- |
+| 写能力 | 无：不可拖、不可改名、不可删除，也不进草稿树选中 / 多选体系 | 一旦可写，「引用树里的选中」与「草稿树的选中」会混成一套，粘贴 / 归档的目标就不唯一 |
+| 加载 | 点开才读，一次一层，**不递归预读** | 引用可能是盘符根；递归会把整棵树拖进内存 |
+| 上限 | 一层 200 项（`REF_DIR_LIMIT`），超出末尾提示「仅显示前 200 项」 | 大目录不能把面板拖死；截断后仍能从上层继续下钻 |
+| 排序 | 数据层定：目录在前、同类按名称小写再按原名 | 渲染层不排序、不读盘（render 零 I/O 纪律） |
+| 失败 | 只留该节点：行内「无法读取」+「重试」（tooltip 带原因） | 外部路径读不到是环境问题，不能把整块草稿面板打成错误态 |
+| 打开 | 文件用系统默认程序（`open_scratchpad_location`） | 只读浏览的最后一步是「看看内容」，不需要进编辑器 |
+
+**实现落点**：
+
+| 位置 | 改动 |
+| --- | --- |
+| `jobs.rs` | `Job::LoadRefDir { dir }`；`RefChild { name, path, is_dir }` / `RefDirPayload { children, truncated }` / `RefDirResult { dir, result }`；`REF_DIR_LIMIT = 200`；`pending_ref_dirs` + `ref_dir_results`（`Shared` 里与 `pending_dirs` 同构）、`enqueue_ref_dir_load` / `drain_ref_dirs`、`has_pending` 纳入；`list_ref_dir_one_level`（`read_dir` + `file_type()` 不 follow 符号链接，排序与截断都在这里） |
+| `scratchpad_view.rs` | `ScratchpadRefDirNode { children, loading, error }`（三态）；`ref_dirs_expanded: HashSet<PathBuf>` + `ref_dir_nodes: HashMap<PathBuf, ScratchpadRefDirNode>` |
+| `actions_tags_refs.rs` | `toggle_scratchpad_ref_dir`（切态 + 首次入队）/ `ensure_scratchpad_ref_dir`（缺缓存才入队，与其他 render 路径同款「只补任务」）/ `retry_scratchpad_ref_dir`；移除引用、重新链接成功 → 两份缓存全清 |
+| `actions.rs` | 泵循环 `drain_dirs` 之后 `drain_ref_dirs` → `apply_scratchpad_ref_dirs`（只写节点，不碰全局 `error`）；`apply_scratchpad_loads` 里 `retain` 掉不再挂在任何引用路径下的分支 |
+| `chrome_refs_trash.rs` | 引用行外包 `ref_block`，行首加展开槽（目录 = chevron，文件 = 同宽空槽，别名列因此对齐）；`render_scratchpad_ref_children(dir, depth, cx)` 递归一层（缩进 / 槽 / 图标 / 空目录 / 加载中 / 无法读取 + 重试 / 截断提示） |
+| `tests/refs.rs`（新，178 行） | 四条：排序与截断 / 后台结果回填 / 失败只留节点 / 重载只修剪脱离引用的分支 |
+
+**缓存生命周期（容易写错的地方）**：`ref_dir_nodes` 以绝对路径为键，每次文件操作都会触发 `LoadRoot`。
+两种做法都错——「重载全清」会把用户刚展开的分支反复折回去；「永不清」会让删掉的引用把整棵旧树留在内存。
+最终选「修剪」：`apply_scratchpad_loads` 里只保留仍挂在某条引用路径下的键（`starts_with`），
+另有两条硬清口——移除引用、重新链接成功。
+
+**踩到的坑（留档）**：① `gpui_kit::Div` 自身没有 `on_click`，得先 `.id(...)` 才有事件能力
+（展开槽与子项行都补了 id）；② `scratchpad_type_icon` 返回 `&str`，与 `"icons/folder.svg"` 拼
+`if/else` 时两侧必须同为 `&str`（`.to_string()` 会让分支类型不一致）；③ 在 `borrow()` 里取
+`external_refs.iter().map(|r| &r.path)` 再 `borrow_mut()` 会撞 E0502 —— 先 `clone` 成 `Vec<PathBuf>` 再 retain。
+
+**验证**：`cargo test -p rds-scratchpad` **82 passed / 0 failed / 0 warning**（原 78 + 新 4）；
+`cargo clippy -p rds-scratchpad --all-targets` 0/0；`cargo check -p rds-workbench -p rds-app` exit 0。
+提交 `2a6af6c0`（8 files changed）。规模：46 文件 15740 行 → **47 文件 16391 行**。
+**未做真机点击验收**：展开 / 下钻 / 重试三步仍要用户真点一次（并入 backlog §8 清单）。
 
 ### 11-29 ~ 12-09 补记（当时未入册）
 
