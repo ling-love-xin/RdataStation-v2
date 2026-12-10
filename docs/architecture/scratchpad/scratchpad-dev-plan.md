@@ -58,7 +58,7 @@ W7 原先是「剪贴板锁在模块内、跨模块无通道」，两条候选�
 | --- | --- | --- |
 | 系统文件剪贴板平台层 | `crates/shared/src/file_clipboard.rs`（新增 297 行） | `build_payload` / `parse_payload` 为纯函数（`DROPFILES` 头 20 字节 + `pFiles` 偏移 + `fWide` + UTF-16LE 双 NUL；ANSI 容错；截断返回空不 panic）；`write_paths` / `read_paths` 走 `windows-sys`（`OpenClipboard` / `EmptyClipboard` / `GlobalAlloc(MOVEABLE)` / `GlobalLock` / `SetClipboardData` / `GetClipboardData` / `GlobalSize`）；成功时内存所有权移交系统，失败才 `GlobalFree`（在 `Win32::Foundation`）；`CF_HDROP = 15` 因 windows-sys 0.61 不导出 `CF_*` 常量族而按 SDK 原值自定义 |
 | 端口 | `crates/scratchpad/src/host.rs` | 加 `copy_files_to_system_clipboard(&[PathBuf]) -> bool` 与 `system_clipboard_files() -> Vec<PathBuf>`，**都带默认实现** → 生产宿主与测试宿主零改动即可编译；平台细节不进草稿箱 |
-| 复制 → 系统剪贴板 | `actions.rs::set_scratchpad_clipboard` | 只有 `Copy` 投（绝对路径、排序后）；`Cut` 不投——应用内粘贴已真搬文件，move 语义交给系统会二次搬运 |
+| 复制 → 系统剪贴板 | `actions_clipboard.rs::set_scratchpad_clipboard` | 只有 `Copy` 投（绝对路径、排序后）；`Cut` 不投——应用内粘贴已真搬文件，move 语义交给系统会二次搬运 |
 | 系统剪贴板 → 草稿 | `actions.rs::{paste_scratchpad_clipboard, paste_from_system_clipboard}` | 内部剪贴板为空时才读系统；只**复制**不删源；落点沿用 `scratchpad_paste_target`（选中目录 → 该目录） |
 | 导入支持目录与落点 | `store.rs::import_external_entry(source, target)`、`jobs.rs::Job::Import { target }`、`actions.rs::import_scratchpad_files(paths, target)` | 目录：先 `create_entry` 占名（`unique_path` 防撞）再 `copy_dir_contents` 递归灌内容（隐藏项过滤沿用，不搬 `.git`）；`import_external_file` 保留为「导到模块根」的薄包装，调用点只 `jobs` 一处 |
 | 拖入不再拒绝文件夹 | `chrome.rs`（`on_drop::<ExternalPaths>`） | 既然导入链认目录，删掉「暂不支持拖入文件夹 / 已忽略 N 个文件夹」两条分支，统一走导入 |
@@ -99,7 +99,8 @@ W7 原先是「剪贴板锁在模块内、跨模块无通道」，两条候选�
 
 **没做的事**：§7 建议 4 提的 `ScratchpadChrome` 纯渲染类型（把 `&mut self` 的渲染方法变成
 `&ScratchpadState + 回调束`，用编译期保证 render 纯读）——那是签名级改造，会影响全部渲染函数与
-所有 `cx.listener` 闭包，代价明显高于切文件，等一次明确拍板；`store.rs` / `actions.rs` 的拆分同理。
+所有 `cx.listener` 闭包，代价明显高于切文件，等一次明确拍板；`store.rs` / `actions.rs` 的拆分已由刀53 / 刀54
+按「纯搬家」做完，签名未变，因此与建议 4 不冲突。
 
 ### 2026-12-10（刀53）— `store.rs` 拆成 `store/` 目录（W5 第二步）
 
@@ -136,7 +137,35 @@ W7 原先是「剪贴板锁在模块内、跨模块无通道」，两条候选�
 `cargo clippy -p rds-scratchpad --all-targets` 计数 0、`cargo check -p rds-workbench -p rds-app` exit 0。
 规模：21 文件 15427 行 → **31 文件 15524 行**（模块头 +97 行）。
 
-**没做的事**：`actions.rs`（2338）与 `scratchpad_view/tests.rs`（1681）仍是单文件；建议 4 的类型化抽离仍待拍板。
+**没做的事**：`scratchpad_view/tests.rs`（1681）仍是单文件；建议 4 的类型化抽离仍待拍板。
+
+### 2026-12-10（刀54）— `actions.rs` 拆成 8 个 `actions*.rs`（W5 第三步）
+
+`actions.rs` 2338 行 = 两个 `impl ScratchpadView` 块（60 + 9 个方法，共 69 个）。按**职责**切成 8 个文件：
+
+| 文件 | 行数 | 方法（数量） |
+| --- | ---: | --- |
+| `actions.rs` | 677 | 加载泵与状态同步（11）：`request_scratchpad_load` / `ensure_scratchpad_watch` / `refresh_dirty_cache` / `ensure_scratchpad_watch_poll` / `apply_scratchpad_loads` / `apply_scratchpad_dirs` / `apply_scratchpad_ops` / `scratchpad_store` / `apply_toolbar_op` / `ensure_scratchpad_inputs` |
+| `actions_edit.rs` | 309 | 内联编辑与删除（8）：`start/cancel/commit_scratchpad_edit`、`rename_scratchpad_selection`、`delete_scratchpad_selection`、`delete_scratchpad_entry`、`undo_scratchpad_delete`、`schedule_undo_expiry` |
+| `actions_search.rs` | 259 | 搜索与替换（6）：`run_scratchpad_content_search`、`replace_scratchpad_all` / `replace_scratchpad_file`、`confirm_replace_all` / `cancel_replace_all`、`toggle_search_file_expanded` |
+| `actions_dialogs.rs` | 240 | 弹窗（9）：导入五步（`pick/browse/add/remove/confirm/close`）、`pick_scratchpad_open_file`、`open_ref_dialog` / `confirm_ref_dialog` |
+| `actions_tags_refs.rs` | 236 | 标签 / 书签分区 / 引用 / 回收站（13）：`open_tag_dialog`、`toggle_bookmarks_section`、`ensure_bookmarks_loaded`、`toggle/create_entry_tag`、`set/clear_tag_filter`、`restore_scratchpad_trash` / `empty_scratchpad_trash`、`remove_scratchpad_reference` / `relink_scratchpad_reference` / `apply_scratchpad_relink` |
+| `actions_nav.rs` | 228 | 导航与多选（10）：`request_open_scratchpad_file` / `request_view_stats` / `request_archive_drafts` / `request_scratchpad_dir`、`open/reveal_scratchpad_location`、`scratchpad_visible_keys`、`scratchpad_move`、`scratchpad_open_selection`、`select_all_scratchpad` |
+| `actions_conflict.rs` | 222 | 冲突与文件信息（6）：`detect_scratchpad_conflicts`、`show_scratchpad_conflict_diff` / `reload` / `ignore`、`show_scratchpad_file_info`、`to_rfc3339` |
+| `actions_clipboard.rs` | 172 | 剪贴板与导入落点（6）：`set_scratchpad_clipboard`、`paste_scratchpad_clipboard`、`paste_from_system_clipboard`、`scratchpad_paste_target`、`scratchpad_selected_dir`、`import_scratchpad_files` |
+
+搬迁规则与刀52 相同：仍是同一 `impl ScratchpadView` 的方法搬家，非首组文件的方法加 `pub(super)`；
+`scratchpad_view.rs` 在 `mod actions;` 后补 7 条 `mod actions_*;`；`use` 用 `cargo fix --lib` 收敛到零告警。
+
+**踩到的坑（留档）**：脚本以 `impl ScratchpadView {$` 定位 impl 头，但源文件是 CRLF，`$` 前残留 `\r`
+导致匹配失败、整段方法被判成「impl 外代码」→ 读入时 `replace("\r\n","\n")`、写出时 `"\r\n".join` 还原。
+
+**零逻辑变化的证据**：同法逐行多重集比对 → 旧 **1734** 条逻辑行、新 **1734** 条，`only_old = 0`、`only_new = 0`。
+验证：`cargo check -p rds-scratchpad --lib` exit 0（0 告警）、`cargo test -p rds-scratchpad` **75 passed**、
+`cargo clippy -p rds-scratchpad --all-targets` 计数 0、`cargo check -p rds-workbench -p rds-app` exit 0。
+规模：31 文件 15524 行 → **38 文件 15536 行**（模块头 +12 行）。
+
+**没做的事**：`scratchpad_view/tests.rs`（1681）仍是 W5 最后一块；建议 4 的类型化抽离仍待拍板。
 
 ### 11-29 ~ 12-09 补记（当时未入册）
 

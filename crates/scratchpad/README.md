@@ -71,6 +71,14 @@
 | `src/scratchpad_view/chrome_tree.rs` | 草稿树装配（行高表、虚拟列表、空态） |
 | `src/scratchpad_view/chrome_refs_trash.rs` | 外部引用分区 + 回收站分区 |
 | `src/scratchpad_view/chrome_dialogs.rs` | 四个弹窗渲染（外部引用 / 导入 / 替换预览 / 标签） |
+| `src/scratchpad_view/actions.rs`（2026-12-10 由 2338 行拆分，本文件 677） | 加载泵与状态同步：`request_scratchpad_load` / watcher 定时轮询 / `refresh_dirty_cache` / `apply_scratchpad_{loads,dirs,ops}` / `scratchpad_store` / `apply_toolbar_op` / 输入框懒创建 |
+| `src/scratchpad_view/actions_edit.rs` | 内联编辑与删除：`start` / `commit` / `cancel`、重命名、删除（含撤销栏与过期） |
+| `src/scratchpad_view/actions_search.rs` | 搜索与替换：内容搜索入队、全部/单文件替换、预览确认与取消、结果树展开 |
+| `src/scratchpad_view/actions_dialogs.rs` | 弹窗动作：导入五步（打开 / 浏览 / 加入 / 移除 / 确认 / 关闭）、打开本地文件、外部引用新增 |
+| `src/scratchpad_view/actions_tags_refs.rs` | 标签 / 书签分区 / 外部引用重定位 / 回收站（还原、清空） |
+| `src/scratchpad_view/actions_nav.rs` | 导航与多选：打开 / 定位、视图统计与归档草稿请求、键盘移动、全选、可见键集 |
+| `src/scratchpad_view/actions_conflict.rs` | 冲突检测与 Diff 投递、文件信息、忽略冲突 |
+| `src/scratchpad_view/actions_clipboard.rs` | 剪贴板与导入落点：内部剪切/复制、粘贴（含系统剪贴板导入）、落点换算、导入入队 |
 | `src/scratchpad_view/rows.rs` | 草稿树的**行**：行高预算（虚拟列表硬契约）、单行渲染、内联编辑行、空态 |
 | `src/host.rs` | `ScratchpadHost` 端口（**本 crate 定义、宿主实现**）：项目根 / 只读判定 / 状态栏提示 / 宿主重绘 / 搜索结果投递 / 在编辑器打开文件 / 脏文档集合（`dirty_files`）/ 缓冲区读写（`draft_content` / `reload_draft`）/ 冲突 Diff 投递（`show_diff`）/ **系统文件剪贴板**（`copy_files_to_system_clipboard` / `system_clipboard_files`，均带默认实现；平台 FFI 在 `shared::file_clipboard`） |
 | `src/commands.rs` | 面板键盘动作（`Scratchpad*` 系列 Action） |

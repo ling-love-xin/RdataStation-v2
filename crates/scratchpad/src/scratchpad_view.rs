@@ -83,6 +83,13 @@ use crate::host::ScratchpadHost;
 // 脚本是一次性迁移工具（已执行，**勿重复运行**）。
 
 mod actions;
+mod actions_clipboard;
+mod actions_conflict;
+mod actions_dialogs;
+mod actions_edit;
+mod actions_nav;
+mod actions_search;
+mod actions_tags_refs;
 mod chrome;
 mod chrome_dialogs;
 mod chrome_header;
