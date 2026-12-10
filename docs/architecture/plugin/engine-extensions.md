@@ -110,7 +110,8 @@ test result: ok. 1 passed
 3. **失败必须留痕**：所有动作（含 UI 动作层捕获到的失败）都要落 `extension_operations`，`result=fail` 且**必须带 reason**（`ExtensionOperation::fail` 的构造器就强制这一点）。
 4. **代价不对称，所以要分开确认**：删文件影响下一个进程；DuckDB 没有 unload 接口，**已加载的扩展不会被卸载**。凡是这一类动作都走独立确认条，不复用「确认/取消」的轻确认。
 5. **联网语义要写在按钮上**：安装 / 重装 = 联网（社区源另标）；校验 / 认领 / 移出 / 打开目录 = 纯本地。
-6. **不进项目作用域**：扩展是全局资源（scope=`global`），项目只读（`read_only`）不影响管理；项目级引用（`project_resources(kind='engine_extension')`）是 P3-g，本稿不做。
+6. **不进项目作用域**：扩展**字节**是全局资源（scope=`global`），项目只读（`read_only`）不影响管理；项目级引用（`project_resources(kind='engine_extension')`）是 P3-g，本稿不做。
+   项目侧**只持有开关**（`engine_extensions.policy`），见 §7.5——开关不是引用，不复制字节。
 
 ---
 
@@ -283,11 +284,33 @@ K4 的后端改动最小形态：在 `ensure()` 的 `Err` 分支前，由**调�
 
 ---
 
+## §7.5 三层模型与策略门（2026-12-11 落地）
+
+用户口径（本轮拍板）：**扩展引擎 = 能力层 / policy = 项目级开关 / 数据对象 = 源层**。
+
+| 层 | 回答的问题 | 真值来源 | 落盘 |
+|---|---|---|---|
+| 能力层 | 本机有没有这个能力？ | 引擎 `duckdb_extensions()` + 扩展目录文件 | `<RDS_HOME>/third_party/duckdb`（编译测试期可直接指 `third_party/duckdb`） |
+| 策略层 | **这个项目**启没启用？ | 项目 `.RSmeta/duckdb/engine_extensions.policy` | 文本策略（`allow` / `pin`），不含字节 |
+| 源层 | 项目用能力挂了哪些源？ | 项目库 `analysis_sources` / 会话 catalog | 项目库 |
+
+策略门语义（`engine::duckdb::extensions`）：
+
+- `project_gate_by_extension(project_root, extension, label)`：解析不出项目根 → **不拦**（没有策略可问，debug 留痕）；policy 文件缺失 → 跟随 `DEFAULT_ENGINE_ALLOW`（mysql / postgres / sqlite，随包分发）；文件解析失败 → **拒绝**。
+- 拒绝返回 `ProjectGateDenied{extension,label,policy_path,detail}`，`message()` 把「项目未启用」与「本机没装」**分开说**，并指出该改哪个文件。
+- `accel::ensure_extension` 先过门再走能力层：被拒写 `EXTENSION_FAILURES` + `warn`，**不联网 INSTALL**。`INSTALL` 是能力层本职，不收。
+
+写入口只有一处：`store::duckdb_policy::enable_engine(path, extension)`（幂等、非法名不落盘、保留 `pin`），`engine::duckdb::extensions::enable_project_ability(root, extension)` 只负责路径推导。
+
+界面闭环（「拦一下但给一键启用」）：数据对象面板挂源 → 按 `db_type` 查 `AccelKind::federable_ability_of` → 过策略门 → 被拦时弹「项目未启用「X」」，主按钮**启用并继续**（写 policy 后立刻重走挂载），次按钮**先不启用**（什么都不写）。DuckDB 文件源无对应扩展能力，不进这道门。
+
+---
+
 ## §8 非目标
 
 - **不做扩展市场**：无搜索、无任意包名 / 任意 URL 安装、无「社区精选」。
 - **不做版本管理**：不并存多内核版本的同一扩展（主键里带 `kernel_version` 只是登记口径，不是界面能力）。
-- **不做项目级引用 / 分发**：`project_resources(kind='engine_extension')` 属 P3-g。
+- **不做项目级字节分发**：`project_resources(kind='engine_extension')` 属 P3-g；项目侧只有开关（§7.5），不复制扩展文件（否则 N 个项目各一份 141MB）。
 - **不做自动更新 / 自动巡检**：指纹校验只在用户点、或后续单独排期。
 - **不建镜像表**、不缓存引擎报告到 sqlite。
 - **不改连接侧安全策略**（`autoload_known_extensions` 等）。
@@ -319,7 +342,7 @@ K4 的后端改动最小形态：在 `ensure()` 的 `Err` 分支前，由**调�
 - **分析引擎 Sheet**（`docs/architecture/ui/status-bar-analysis-engine.md`）：只放一行只读状态 + 跳转；内存 / 会话 / 限制仍归它。两扇窗口共用同一套「引擎」语义，但一个看运行时，一个看磁盘与登记。
 - **插件管理页**（`plugin-manager`，workbench 常驻 tab）：物理分开、心智统一（§7.1）。插件是 RDS 自有 manifest / 权限 / 沙箱；引擎扩展是 DuckDB 的原生 `.duckdb_extension`。两者**互不注册**，但入口互相链一下（插件页「相关：引擎扩展」一行文字链）。
 - **联邦 / XLSX 导出**：`ensure()` 失败文案里已经有扩展目录路径；建议把那句文案补一个「查看引擎能力」的入口（后续小改）。
-- **项目**：扩展是全局资源，切换项目不改变清单；项目侧只有 P3-g 的「引用」。
+- **项目**：扩展**字节**是全局资源，切换项目不改变清单；项目侧只有两件事——`engine_extensions.policy` 里的启用开关（§7.5），以及 P3-g 的「引用」。
 
 ---
 
