@@ -31,8 +31,15 @@ pub enum MountSpec {
         /// `None` = 交给 `FederatedSource` 自己定（它要求显式别名，所以实际总会填）
         alias: Option<String>,
     },
-    /// 本地 DuckDB 文件（项目分析库 / 全局库 / 已归档的 duckdb）。
-    DuckDbFile { path: PathBuf },
+    /// 本地 DuckDB 文件（项目分析库 / 全局库 / 已归档的 duckdb / 项目登记的文件源）。
+    ///
+    /// `alias` 是挂载后会话里真实可见的 catalog 名。`None` = 由路径主干决定（DuckDB 的默认），
+    /// 显式给的时候必须与 `FederatedSource.alias` 一致：项目登记的文件源别名常常不等于文件名
+    /// （`订单库_v1` → `orders_v1`），主源校验与 `check_alias` 都是按会话里那个名字对账的。
+    DuckDbFile {
+        path: PathBuf,
+        alias: Option<String>,
+    },
     /// 已经在某个 DuckDB 实例里的表（结果集 / 先前物化的会话表）。
     DuckDbTable { catalog: String, schema: String },
 }
@@ -54,7 +61,18 @@ impl MountSpec {
     }
 
     pub fn duckdb_file(path: impl Into<PathBuf>) -> Self {
-        Self::DuckDbFile { path: path.into() }
+        Self::DuckDbFile {
+            path: path.into(),
+            alias: None,
+        }
+    }
+
+    /// 带显式别名的文件源（项目登记的 `.duckdb` 文件走这条：别名是登记里那个）。
+    pub fn duckdb_file_as(path: impl Into<PathBuf>, alias: impl Into<String>) -> Self {
+        Self::DuckDbFile {
+            path: path.into(),
+            alias: Some(alias.into()),
+        }
     }
 
     pub fn duckdb_table(catalog: impl Into<String>, schema: impl Into<String>) -> Self {
@@ -64,10 +82,11 @@ impl MountSpec {
         }
     }
 
-    /// 显式别名（只有连接源可能有；文件源用文件名、表源用 catalog）。
+    /// 显式别名（连接源与文件源都可能有；表源用 catalog）。
     pub fn alias(&self) -> Option<&str> {
         match self {
             Self::SqlConnection { alias, .. } => alias.as_deref(),
+            Self::DuckDbFile { alias, .. } => alias.as_deref(),
             _ => None,
         }
     }
@@ -76,24 +95,25 @@ impl MountSpec {
     fn dedup_key(&self) -> String {
         match self {
             Self::SqlConnection { conn_id, .. } => format!("conn:{conn_id}"),
-            Self::DuckDbFile { path } => format!("file:{}", path.display()),
+            Self::DuckDbFile { path, .. } => format!("file:{}", path.display()),
             Self::DuckDbTable { catalog, schema } => format!("table:{catalog}.{schema}"),
         }
     }
 
     /// 该源在会话里的名字（`primary` 校验用）。
     ///
-    /// 连接 = 显式别名优先、否则连接 id；文件 = 文件主干名（`ATTACH` 后 catalog 默认取
-    /// stem）；表 = 它所在的 catalog。
+    /// 连接 = 显式别名优先、否则连接 id；文件 = 显式别名优先、否则文件主干名（`ATTACH` 后
+    /// catalog 默认取 stem）；表 = 它所在的 catalog。
     fn owner_name(&self) -> &str {
         match self {
             Self::SqlConnection { conn_id, alias } => {
                 alias.as_deref().filter(|a| !a.is_empty()).unwrap_or(conn_id)
             }
             Self::DuckDbTable { catalog, .. } => catalog,
-            Self::DuckDbFile { path } => path
-                .file_stem()
-                .and_then(|s| s.to_str())
+            Self::DuckDbFile { path, alias } => alias
+                .as_deref()
+                .filter(|a| !a.is_empty())
+                .or_else(|| path.file_stem().and_then(|s| s.to_str()))
                 .unwrap_or_default(),
         }
     }
@@ -374,6 +394,32 @@ mod tests {
     fn empty_primary_is_rejected() {
         let err = plan_for(&federated(), &single_conn(), Some(""), "t").unwrap_err();
         assert!(format!("{err}").contains("primary 给了空串"));
+    }
+
+    #[test]
+    fn federated_accepts_file_source_with_registered_alias_as_primary() {
+        // 项目登记的 `.duckdb` 文件源：别名来自登记（常常不等于文件名），
+        // 主源要按**会话里那个 catalog 名**校验，否则文件源永远当不了主源
+        let path = format!("data{0}orders_2024.duckdb", std::path::MAIN_SEPARATOR);
+        let mounts = vec![
+            MountSpec::duckdb_file_as(path, "orders_v1"),
+            MountSpec::sql_connection_as("G_1", "pg_main"),
+        ];
+        let plan = plan_for(&federated(), &mounts, Some("orders_v1"), "t").unwrap();
+        assert_eq!(plan.mounts.len(), 2);
+        assert_eq!(plan.primary.as_deref(), Some("orders_v1"));
+    }
+
+    #[test]
+    fn federated_dedupes_same_file_even_with_different_alias() {
+        // 去重键是路径：同一份文件不会因为登记过两个别名就被挂两遍
+        let path = format!("data{0}orders.duckdb", std::path::MAIN_SEPARATOR);
+        let mounts = vec![
+            MountSpec::duckdb_file_as(path.clone(), "orders_a"),
+            MountSpec::duckdb_file_as(path, "orders_b"),
+        ];
+        let plan = plan_for(&federated(), &mounts, None, "t").unwrap();
+        assert_eq!(plan.mounts.len(), 1);
     }
 
     #[test]
