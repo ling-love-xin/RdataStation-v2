@@ -34,11 +34,20 @@
 - `ATTACH ':memory:' AS memory` 保留 `memory.rds_tmp` 的全部引用（仓内约 76 处），临时结果仍然不落盘。
 - `home_directory` 仍钉在 `<RDS_HOME>`；`temp_directory` 仍钉在 `<RDS_HOME>/tmp`。
 
-### 2.2 需要实测的一条
+### 2.2 已实测（2026-12-10，DuckDB 2.0.1）
 
-DuckDB 的根 catalog 名 = 文件名去扩展名，因此预期是 `analytics`，现有 `analytics.xxx` 限定名与 `USE analytics` 可原样保留。
-**这条必须在动根之前验一次**（`SELECT current_database()`、`duckdb_databases()`）。
-若不叫 `analytics`，只能改文件名——同一文件不允许二次 `ATTACH`，没有别名退路。
+起因是根 catalog 名必须等于文件名主干，否则全仓 `analytics.xxx` 与 `USE analytics` 全部失效，且同一文件不允许二次 `ATTACH`、没有别名退路。四条全部成立，已钉成用例 `crates/engine/tests/engine_project_root_probe.rs`：
+
+| 事实 | 实测值 |
+| --- | --- |
+| 文件根的 `current_database()` | `analytics`（= 文件名主干，`PROJECT_BASE_ALIAS` 不用改） |
+| 文件根下 `duckdb_databases()` | `["analytics","system","temp"]`——**不自带 `memory`** |
+| `ATTACH ':memory:' AS memory` | 成功；挂完清单变 `["analytics","memory","system","temp"]` |
+| `memory.rds_tmp` | 建 schema / 建表 / 读回都成立 |
+| `USE analytics` 后未限定名 | 落项目文件（`analytics.bare_probe` 可读） |
+| 关库再开 | 项目文件的表还在，`memory` 不会被持久化 |
+
+结论：§2.1 的形态**不需要**退路设计；`ATTACH ':memory:' AS memory` 是必须动作（文件根不自带内存库），不是冗余。
 
 ### 2.3 生命周期
 
@@ -113,10 +122,15 @@ DuckDB 的根 catalog 名 = 文件名去扩展名，因此预期是 `analytics`�
 **先解决一个设计前提：不在 SQL / 视图里持久化绝对路径。**
 
 - manifest 只存 `blob_sha256` 与相对键；登记行存逻辑引用 `cas:<sha256>`。
-- 物化发生在**打开时**：把 `cas:<sha>` 解析成本机 `<RDS_HOME>/data/system/cas/tables/<hh>/<sha>.parquet`，据此生成或刷新视图（`analytics.v_<asset>`）。
-- 项目被移动 / 换机器：视图在下次打开时按本机 CAS 根重建，不会留下失效的绝对路径。
 
-**缺 blob 时**：明确报“资产不在本机”（附资产名与 sha 前 12 位），不把 DuckDB 的 `No files found` 抛给用户。
+**读取面实际口径（2026-12-10 落地，与本节原方案不同）**：采用**读时解析**，不做物化视图。
+
+- 面板引用名 / 导出 / 取样 / 列结构一律在读取那一刻把 `cas:<sha>` 解析成本机绝对路径，拼成 `read_parquet('<本机 CAS 绝对路径>')`（`workbench::components::data_objects::{asset_sql_ref,asset_blob_present}`、`engine::duckdb::export::export_from_expr`、`mock_generator::columns_of_from_expr`、`analytics_resource::resource_host::detail_actions::open_blob_sample`）。
+- 绝对路径只出现在**运行时 SQL** 里，不进任何持久化字段——这一条与原方案一致，所以“项目被移动 / 换机器后留下失效绝对路径”的风险同等规避。
+- **为什么没走 `analytics.v_<asset>`**：视图会把绝对路径写进 DuckDB catalog，而它正好是我们明确不持久化的东西；另外视图名与用户自己的表同名时谁赢，属产品决策（改名 → 用户 SQL 失效；覆盖 → 用户的表被抢）。等这两条定了再谈视图化。
+- 现状代价：同一份 blob 在多个文档里被反复 `read_parquet` 解析（每次都是新扫描）。若后续测到明显开销，再考虑按需在内存库建视图（`memory.v_<asset>`，内存库不持久化，正好绕开上面两条）。
+
+**缺 blob 时**：明确报“资产不在本机（附资产名与 sha 前 12 位）”，不把 DuckDB 的 `No files found` 抛给用户。
 
 **预取**：
 
@@ -153,6 +167,9 @@ DuckDB 的根 catalog 名 = 文件名去扩展名，因此预期是 `analytics`�
 ### 4.3 用户连接
 
 - `secret_directory = <项目>/.RSmeta/secrets/connections/<conn_id>`；建连时 `create_dir_all`，删连接时删整个目录。
+  - **已落地**（`connection_dialog::services::connection_service::runtime::duckdb_scope_dir_defaults`）：建连与重连配置两个注入点都带上 `conn_id`，写成驱动属性 `secret_directory` / `extension_directory`（属性赢过 `configure_connection` 的系统级默认，顺序见 `native::duckdb::new_with_properties`）。
+  - 曾按 `<项目>/.RSmeta/secrets`（项目共用一层）注入过一版，与本节口径不符：那会让 DuckDB 把该目录下直接存放的 `.duckdb_secret` 全量载入，A 连接的口令进 B 连接的实例，同名 secret 互相覆盖。已改。
+- 扩展目录**按项目共用一份**（`.RSmeta/duckdb/extensions`），不按连接复制：字节大，且同项目内多条连接用同一份扩展没有隔离诉求。
 - 因为目录已按连接分，文件名不必再带前缀，直接用 secret 名。
 - 全局作用域连接（若仍允许在项目中打开）同样落当前项目的 `connections/<conn_id>`——“无项目状态”取消后，不存在没有项目归属的连接。
 
@@ -277,18 +294,36 @@ pub fn configure(conn: &Connection, scope: DuckDbScope<'_>) -> Result<(), CoreEr
 
 ## 9. 落地顺序（一刀一 commit）
 
-| 刀 | 内容 | 可独立回退 |
-| --- | --- | --- |
-| 0 | `DuckDbScope` + 两个 policy 文件的读写与默认值（行为不变） | 是 |
-| 1 | Parquet 表资产写入路径（新资产走新路，旧路径保留） | 是 |
-| 2 | 存量 `res_*` 导出 + 全局库停写 | 是 |
-| 3 | 摘 `rds_global` + 删全局守卫 / `global_db` duckdb 句柄 | 是 |
-| 4 | 引擎根换项目库 + `ATTACH ':memory:' AS memory` | 是（回退到 memory 根） |
-| 5 | Secret 分层（引擎项目级 + 用户连接按连接）+ 存量迁移 | 是 |
-| 6 | 扩展双 policy 生效 + `autoload` 改造 + `LOAD/INSTALL` 守卫 | 是 |
-| 7 | 文档回写（README / 架构文档 / 用户手册） | — |
+| 刀 | 内容 | 可独立回退 | 状态 |
+| --- | --- | --- | --- |
+| 0 | `DuckDbScope` + 两个 policy 文件的读写与默认值（行为不变） | 是 | 已提交 |
+| 1 | Parquet 表资产写入路径（新资产走新路，旧路径保留） | 是 | 已提交 |
+| 1b | CAS mark-sweep 回收（`TableCas::sweep` + `reachable_shas`） | 是 | 已提交 |
+| 1c | 读取面按形态分派（引用名 / 失效判定 / 导出 / 列结构 / 取样 / 升级源） | 是 | 已提交 |
+| 2 | 存量 `res_*` 导出 + 全局库停写 | 是 | 本机存量为零，无需脚本 |
+| 2b | §2.2 四条事实钉成用例 | 是 | 已提交（`engine_project_root_probe`） |
+| 3 | 摘 `rds_global` + 删全局守卫 / `global_db` duckdb 句柄 | 是 | **未开工**，障碍见 §9.1 |
+| 3b | 用户连接凭据目录按连接分（§4.3） | 是 | 已提交 |
+| 4 | 引擎根换项目库 + `ATTACH ':memory:' AS memory` | 是（回退到 memory 根） | 未开工，前置已验 |
+| 5 | Secret 分层（引擎项目级 + 用户连接按连接）+ 存量迁移 | 是 | 用户连接侧已落地；引擎侧待 4 |
+| 6 | 扩展双 policy 生效 + `autoload` 改造 + `LOAD/INSTALL` 守卫 | 是 | 待 4 |
+| 7 | 文档回写（README / 架构文档 / 用户手册） | — | 本文档已随刀回写 |
 
 0–3 不依赖 4，可先做；4 是引擎内部改动，5/6 又依赖 4 的实例生命周期。
+
+### 9.1 刀 3 的真实障碍（2026-12-10 实测）
+
+`GlobalInstanceStore::with_duckdb` 表面是“全局库句柄”，实际上被当成了**通用 SQL 执行器**：parquet 导出（`TableCas::export_query(conn, read_expr)`）、manifest 计算（`manifest_for_source(conn, …)`）、源表存在性判断都跑在它上面。生产连接由 `production()` 注入 `GlobalDatabaseManager::duckdb_conn()` —— 那是共享根连接的一个 `USE rds_global` 克隆，所以 `analytics.*` 的源它也看得见，一直是“能用但语义错”。
+
+因此摘 `rds_global` 前必须先定一件事：**这些 SQL 换谁执行**。三个候选：
+
+| 候选 | 优点 | 代价 |
+| --- | --- | --- |
+| 分析实例会话（`instance.process_session()` / `process()`） | 它就是应用里 SQL 的规范执行者，指标/闸门/取消都在它身上 | `with_duckdb` 收的是 `&mut duckdb::Connection`，与 session 接口不同 → 约 19 处闭包要改写 |
+| 项目写句柄（`ProjectDatabaseManager::duckdb_conn()`） | 接口最接近，改动最小 | 全局侧（无项目时）不可用；且会让全局 store 依赖项目生命周期 |
+| 短命只读连接（每次导出开一条，用完即关） | 隔离干净，不受项目切换影响 | 每条导出多一次打开开销；跨库读 `analytics.*` 需要先 `ATTACH` 项目库 |
+
+倾向第一个：与“分析实例是唯一 SQL 执行面”的口径一致，也顺手把 `global` 侧从“另一个 DuckDB 库的主人”降回“元数据仓库”。定了再动手，避免改两遍。
 
 ## 10. 已定事项（2026-12-09）
 
