@@ -14,6 +14,8 @@ project.workspace = true
 settings.workspace = true
 # 运行时数据路径唯一解析点（全局系统库目录）
 paths.workspace = true
+# 扩展策略文件（`connection_extensions.policy`）的读写格式归 store：这里只消费，不自己解 TOML
+rds-store.workspace = true
 
 # ===== GPUI-kit 视图层（connection_dialog 组件）=====
 gpui-kit.workspace = true

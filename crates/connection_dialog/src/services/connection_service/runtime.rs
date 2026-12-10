@@ -14,6 +14,70 @@ use shared::error::{ConnectionError, CoreError};
 
 use super::network::resolve_network_method_from_refs;
 
+/// 用户连接建立后按项目策略加载扩展（`connection_extensions.policy` 的唯一生产读取点）。
+///
+/// 三条边界，缺一条就会变成"DuckDB 又偷偷装东西"：
+/// - 只对 DuckDB 连接做（别的驱动没有扩展概念）；
+/// - 文件缺失 = 未表态 → 什么都不做（默认不自动装）；
+/// - `auto_load = false`（默认）→ 什么都不做。打开后才看白名单，并逐个过
+///   [`rds_store::duckdb_policy::ConnectionExtensionsPolicy::permits`]：
+///   不在白名单、或要求指纹但没登记，都不加载。
+///
+/// `LOAD` 用的扩展目录来自建连时注入的项目 `extension_directory`，所以加载的字节
+/// 不会落到 `~/.duckdb`。任何失败只写日志，不阻断连接。
+async fn load_project_extensions(db: &DynDatabase, db_type: &str, project_path: Option<&str>) {
+    if !db_type.to_ascii_lowercase().starts_with("duckdb") {
+        return;
+    }
+    let Some(project) = project_path.filter(|path| !path.trim().is_empty()) else {
+        return;
+    };
+    let policy_path =
+        paths::ProjectPaths::new(std::path::Path::new(project)).connection_extensions_policy();
+    let policy = match rds_store::duckdb_policy::load_connection(&policy_path) {
+        Ok(Some(policy)) => policy,
+        Ok(None) => return,
+        Err(error) => {
+            // 读不懂的策略不能当成"全放开"，但也不该让连接失败：说清楚并跳过
+            tracing::warn!(
+                policy = %policy_path.display(),
+                error = %error,
+                "用户连接扩展策略读取失败，本次不自动加载任何扩展"
+            );
+            return;
+        }
+    };
+    if !policy.auto_load {
+        return;
+    }
+    for extension in extensions_to_load(&policy) {
+        match db.query(&format!("LOAD {extension}")).await {
+            Ok(_) => tracing::info!(extension = %extension, "按项目策略加载扩展"),
+            Err(error) => tracing::warn!(
+                extension = %extension,
+                error = %error,
+                "按项目策略加载扩展失败（连接本身可用）"
+            ),
+        }
+    }
+}
+
+/// 策略 → 真要 `LOAD` 的扩展名（**纯函数**：默认不加载，白名单 ∩ 指纹已登记）。
+///
+/// 单独抽出来是为了能钉住"默认什么都不装"这条：它是整个策略的安全底线，
+/// 不该只能靠跑真连接才验证得了。
+fn extensions_to_load(policy: &rds_store::duckdb_policy::ConnectionExtensionsPolicy) -> Vec<String> {
+    if !policy.auto_load {
+        return Vec::new();
+    }
+    policy
+        .allow
+        .iter()
+        .filter(|extension| policy.permits(extension))
+        .cloned()
+        .collect()
+}
+
 /// 保存全局连接输入参数
 pub struct SaveGlobalConnectionInput<'a> {
     pub conn_id: &'a str,
@@ -647,6 +711,12 @@ impl ConnectionService {
             &db_type,
             &url,
         );
+
+        // 用户连接侧扩展策略（`connection_extensions.policy`）：默认 `auto_load = false`，
+        // 项目没显式打开就等于什么都没发生。打开后才逐个过 `permits`（白名单 + 指纹已登记）
+        // 再 `LOAD`；扩展目录是建连时注入的项目目录，不会下到 C 盘。
+        // 失败只告警——策略说的是"允许"，不是"必须装得上"。
+        load_project_extensions(&db, &db_type, project_path.as_deref()).await;
 
         // 指纹接线（2026-10-02）：登记 conn_id → 身份指纹，使指向同一物理库的多条连接
         // （改名 / 改密码 / 加参数）在**作用域域内**共享同一份 L2 元数据缓存（<fp>.sqlite）。
@@ -1425,6 +1495,48 @@ fn effective_connect_timeout_ms(advanced_options: Option<&str>, global_ms: u64) 
 mod tests {
     use super::super::network::parse_network_config_json;
     use super::*;
+    use rds_store::duckdb_policy::ConnectionExtensionsPolicy;
+    use std::collections::BTreeMap;
+
+    /// 用户连接侧的扩展加载名单：默认一条都不装，打开后才按「白名单 ∩ 指纹已登记」放行。
+    ///
+    /// 这条路径决定了"用户的 DuckDB 连接会不会自己往项目目录里装字节"，所以
+    /// 三个下限都要钉住：默认关、白名单外的不要、要求指纹但没登记的不装。
+    #[test]
+    fn connection_extensions_load_only_what_the_project_permits() {
+        // 默认（未表态）：一片空白，什么都不加载
+        assert!(extensions_to_load(&ConnectionExtensionsPolicy::default()).is_empty());
+
+        // 打开了开关，但还没登记任何指纹 → 仍然不加载
+        let mut policy = ConnectionExtensionsPolicy {
+            auto_load: true,
+            allow: vec!["postgres".into()],
+            ..ConnectionExtensionsPolicy::default()
+        };
+        assert!(extensions_to_load(&policy).is_empty());
+
+        // 登记指纹后放行
+        policy
+            .files
+            .insert("postgres".into(), "deadbeef".into());
+        assert_eq!(extensions_to_load(&policy), vec!["postgres".to_string()]);
+
+        // 白名单外的扩展不进名单（哪怕指纹登记了）
+        policy.allow = vec!["mysql".into()];
+        assert!(extensions_to_load(&policy).is_empty());
+
+        // 显式关掉指纹校验：只要在白名单里就加载，且保持声明顺序
+        let loose = ConnectionExtensionsPolicy {
+            auto_load: true,
+            allow: vec!["mysql".into(), "sqlite".into()],
+            require_sha256: false,
+            files: BTreeMap::new(),
+        };
+        assert_eq!(
+            extensions_to_load(&loose),
+            vec!["mysql".to_string(), "sqlite".to_string()]
+        );
+    }
 
     /// 建连超时的三个分支：继承 / 覆盖 / 0 与亚秒值的处理。
     ///
