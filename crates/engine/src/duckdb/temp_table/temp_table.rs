@@ -834,10 +834,24 @@ mod tests {
     }
 
     /// `ATTACH` 进来的文件库表**不是**临时表：即使名字带 `temp_mock_` 也不能被当清理对象。
+    ///
+    /// 两个 Windows 上的坑要在这里挡掉（2026-12-11 抓到一次并发跑全量时的红）：
+    /// 1. 目录名带 nanos —— 只带 pid 时，同机并发的另一次 `cargo test` 会落到同一个目录，
+    ///    前一个进程的文件句柄还没放干净，后一个就 `ATTACH` 失败；
+    /// 2. `ATTACH` 短暂重试 —— 建完文件立刻挂，Windows 上句柄释放与杀软扫描都可能让
+    ///    这一瞬返回「另一个程序正在使用此文件」。重试只吸收这几毫秒，不掩盖真错误
+    ///    （真错误重试完仍然是错，原话照样抛出来）。
     #[test]
     fn test_list_by_source_ignores_attached_databases() {
         let conn = Connection::open_in_memory().expect("内存库");
-        let dir = std::env::temp_dir().join(format!("rds_tt_attached_{}", std::process::id()));
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "rds_tt_attached_{}_{unique}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("临时目录");
         let file_db = dir.join("other.duckdb");
@@ -849,11 +863,28 @@ mod tests {
                 .execute_batch("CREATE TABLE temp_mock_x (id INTEGER);")
                 .expect("建表");
         }
-        conn.execute_batch(&SqlEngine::build_attach_database(
-            &file_db.to_string_lossy(),
-            "other_db",
-        ))
-        .expect("挂载");
+        let attach = SqlEngine::build_attach_database(&file_db.to_string_lossy(), "other_db");
+        let mut last_error = None;
+        let mut attached = false;
+        for attempt in 0..5 {
+            match conn.execute_batch(&attach) {
+                Ok(()) => {
+                    attached = true;
+                    break;
+                }
+                Err(error) => {
+                    last_error = Some(error);
+                    std::thread::sleep(std::time::Duration::from_millis(20 * (attempt + 1)));
+                }
+            }
+        }
+        assert!(
+            attached,
+            "挂载失败（已重试 5 次）：{}",
+            last_error
+                .map(|error| error.to_string())
+                .unwrap_or_else(|| "未知原因".to_string())
+        );
 
         let listed = TempTableManager::list_by_source(&conn, TempTableSource::Mock).expect("列出");
         assert!(
