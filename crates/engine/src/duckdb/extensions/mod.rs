@@ -32,11 +32,15 @@ use std::path::{Path, PathBuf};
 use duckdb::Connection;
 use sha2::{Digest, Sha256};
 
+mod connection;
 mod inventory;
 #[macro_use]
 mod reconcile;
 mod verify;
 
+pub use connection::{
+    ConnectionPolicyView, load_connection_policy, set_connection_auto_load,
+};
 pub use inventory::{ExtensionDrift, ExtensionEntry, ExtensionInventory, inventory};
 pub use reconcile::{ReconcileAction, ReconcileOutcome, apply as reconcile_extension};
 pub use verify::{VerifyOutcome, VerifyVerdict, verify};
