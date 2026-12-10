@@ -67,6 +67,41 @@ impl SnapshotState {
     }
 }
 
+/// 快照的存储形态。
+///
+/// 两种形态并存是刻意的：存量版本是项目库里的物理表，新版本要落 CAS 里的 parquet。
+/// 读取面必须先看这一列再决定“去查表还是去查 blob”，不允许凭命名猜。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapshotStorage {
+    /// 项目 DuckDB 里的物理表：`physical_schema` / `physical_table` 是真实表定位。
+    Table,
+    /// 全局 CAS 里的 parquet blob：`physical_table` 存 sha256，`physical_schema` 固定
+    /// [`SnapshotStorage::PARQUET_SCHEMA`]，真正的绝对路径在打开时按本机 CAS 根解析。
+    Parquet,
+}
+
+impl SnapshotStorage {
+    /// parquet 形态写进 `physical_schema` 的占位值（不是可查询的 schema）。
+    pub const PARQUET_SCHEMA: &'static str = "cas";
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Table => "table",
+            Self::Parquet => "parquet",
+        }
+    }
+
+    fn parse(text: &str) -> rusqlite::Result<Self> {
+        match text {
+            "table" => Ok(Self::Table),
+            "parquet" => Ok(Self::Parquet),
+            _ => Err(rusqlite::Error::InvalidParameterName(format!(
+                "未知表快照存储形态：{text}"
+            ))),
+        }
+    }
+}
+
 /// checkout 租约状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableLeaseState {
@@ -102,6 +137,7 @@ pub struct TableSnapshot {
     pub snapshot_id: String,
     pub manifest_id: String,
     pub instance: SnapshotInstance,
+    pub storage: SnapshotStorage,
     pub physical_schema: String,
     pub physical_table: String,
     pub state: SnapshotState,
@@ -109,13 +145,54 @@ pub struct TableSnapshot {
     pub verified_at: Option<DateTime<Utc>>,
 }
 
+impl TableSnapshot {
+    /// parquet 形态的 blob sha256；物理表形态返回 `None`。
+    pub fn parquet_sha256(&self) -> Option<&str> {
+        (self.storage == SnapshotStorage::Parquet).then_some(self.physical_table.as_str())
+    }
+}
+
 /// 新建快照时由调用方决定的部分；`manifest_id` 由 [`NewTableVersion`] 带入。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewTableSnapshot {
     pub snapshot_id: String,
     pub instance: SnapshotInstance,
+    pub storage: SnapshotStorage,
     pub physical_schema: String,
     pub physical_table: String,
+}
+
+impl NewTableSnapshot {
+    /// 物理表形态：`rds_archive.arc_*`。
+    pub fn physical(
+        snapshot_id: impl Into<String>,
+        instance: SnapshotInstance,
+        physical_schema: impl Into<String>,
+        physical_table: impl Into<String>,
+    ) -> Self {
+        Self {
+            snapshot_id: snapshot_id.into(),
+            instance,
+            storage: SnapshotStorage::Table,
+            physical_schema: physical_schema.into(),
+            physical_table: physical_table.into(),
+        }
+    }
+
+    /// parquet 形态：只带 blob 的 sha256，`physical_schema` 固定为占位值。
+    pub fn parquet(
+        snapshot_id: impl Into<String>,
+        instance: SnapshotInstance,
+        sha256: impl Into<String>,
+    ) -> Self {
+        Self {
+            snapshot_id: snapshot_id.into(),
+            instance,
+            storage: SnapshotStorage::Parquet,
+            physical_schema: SnapshotStorage::PARQUET_SCHEMA.to_string(),
+            physical_table: sha256.into(),
+        }
+    }
 }
 
 /// 提交一版表资产：manifest + snapshot + 版本索引，三者同一事务。
@@ -407,7 +484,7 @@ impl AnalyticsResourceStore {
             .query_row(
                 r#"
                 SELECT snapshot_id, manifest_id, instance, physical_schema, physical_table,
-                       state, created_at, verified_at
+                       state, created_at, verified_at, storage
                 FROM table_snapshots
                 WHERE snapshot_id = ?
                 "#,
@@ -697,7 +774,7 @@ impl AnalyticsResourceStore {
             .query_row(
                 r#"
                 SELECT snapshot_id, manifest_id, instance, physical_schema, physical_table,
-                       state, created_at, verified_at
+                       state, created_at, verified_at, storage
                 FROM table_snapshots
                 WHERE manifest_id = ? AND instance = ? AND state = 'live'
                   AND gc_candidate_at IS NULL
@@ -820,35 +897,45 @@ impl AnalyticsResourceStore {
         conn.execute(
             r#"
             INSERT OR IGNORE INTO table_snapshots (
-                snapshot_id, manifest_id, instance, physical_schema, physical_table,
-                state, created_at
-            ) VALUES (?, ?, ?, ?, ?, 'live', ?)
+                snapshot_id, manifest_id, instance, storage,
+                physical_schema, physical_table, state, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'live', ?)
             "#,
             rusqlite::params![
                 &snapshot.snapshot_id,
                 manifest_id,
                 snapshot.instance.as_str(),
+                snapshot.storage.as_str(),
                 &snapshot.physical_schema,
                 &snapshot.physical_table,
                 now,
             ],
         )
         .map_err(|error| tav_err("insert_snapshot", error))?;
-        let existing: (String, String, String, String) = conn
+        let existing: (String, String, String, String, String) = conn
             .query_row(
                 r#"
-                SELECT manifest_id, instance, physical_schema, physical_table
+                SELECT manifest_id, instance, storage, physical_schema, physical_table
                 FROM table_snapshots
                 WHERE snapshot_id = ?
                 "#,
                 rusqlite::params![&snapshot.snapshot_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
             )
             .map_err(|error| tav_err("verify_snapshot", error))?;
         if existing.0 != manifest_id
             || existing.1 != snapshot.instance.as_str()
-            || existing.2 != snapshot.physical_schema
-            || existing.3 != snapshot.physical_table
+            || existing.2 != snapshot.storage.as_str()
+            || existing.3 != snapshot.physical_schema
+            || existing.4 != snapshot.physical_table
         {
             return Err(tav_err(
                 "insert_snapshot",
@@ -872,6 +959,7 @@ fn map_snapshot(row: &rusqlite::Row<'_>) -> rusqlite::Result<TableSnapshot> {
         physical_schema: row.get(3)?,
         physical_table: row.get(4)?,
         state: SnapshotState::parse(row.get::<_, String>(5)?.as_str())?,
+        storage: SnapshotStorage::parse(row.get::<_, String>(8)?.as_str())?,
         created_at: AnalyticsResourceStore::parse_datetime_sqlite(created_at)?,
         verified_at: verified_at
             .and_then(|text| AnalyticsResourceStore::parse_datetime(text).ok()),
@@ -955,12 +1043,12 @@ mod tests {
             version,
             parent_version: (version > 1).then_some(version - 1),
             manifest,
-            snapshot: NewTableSnapshot {
-                snapshot_id: format!("snap_{snapshot_suffix}"),
-                instance: SnapshotInstance::Project,
-                physical_schema: "rds_archive".to_string(),
-                physical_table: format!("arc_{snapshot_suffix}"),
-            },
+            snapshot: NewTableSnapshot::physical(
+                format!("snap_{snapshot_suffix}"),
+                SnapshotInstance::Project,
+                "rds_archive",
+                format!("arc_{snapshot_suffix}"),
+            ),
         }
     }
 

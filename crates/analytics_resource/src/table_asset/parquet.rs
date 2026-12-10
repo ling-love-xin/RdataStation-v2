@@ -32,6 +32,15 @@ const HASH_CHUNK: usize = 64 * 1024;
 /// 不能可靠往返 Parquet 的类型前缀（方案 §3.4：拒绝升级并说明列名，不静默降精度）。
 const UNSUPPORTED_TYPE_PREFIXES: &[&str] = &["ENUM", "UNION", "HUGEINT", "UHUGEINT", "BIT"];
 
+/// 全局 CAS 根（`{system}/cas`）下的表型资产仓。
+///
+/// 表资产是**跨项目共享**的：同内容只存一份，靠 sha256 去重。所以它的落点是系统目录，
+/// 不是项目目录——这一点与引擎 Secret / 扩展（项目级）刻意不同。
+pub fn system_table_cas() -> Result<TableCas, CoreError> {
+    let system = engine::migration::get_system_dir()?;
+    Ok(TableCas::new(system.join("cas")))
+}
+
 /// 一份已入库的表快照 blob。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableBlob {

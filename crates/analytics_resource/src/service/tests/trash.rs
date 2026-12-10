@@ -41,12 +41,12 @@ async fn seed_table_asset(
         .expect("schema");
     let data = DataFingerprint::new(1, 1, "1", "1", Some("1".to_string()), Some("1".to_string()));
     let manifest = TableManifest::build(&schema, &data).expect("manifest");
-    let snapshot = NewTableSnapshot {
-        snapshot_id: format!("snap_{physical_table}"),
-        instance: SnapshotInstance::Project,
-        physical_schema: "rds_archive".to_string(),
-        physical_table: physical_table.to_string(),
-    };
+    let snapshot = NewTableSnapshot::physical(
+        format!("snap_{physical_table}"),
+        SnapshotInstance::Project,
+        "rds_archive",
+        physical_table,
+    );
     service
         .store()
         .insert_table_asset_with_version(input, physical_table, &manifest, &snapshot, None)

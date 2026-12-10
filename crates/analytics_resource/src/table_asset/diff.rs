@@ -395,6 +395,7 @@ mod tests {
             physical_schema: "main".to_string(),
             physical_table: table.to_string(),
             state: SnapshotState::Live,
+            storage: crate::store::table_asset::SnapshotStorage::Table,
             created_at: Utc::now(),
             verified_at: None,
         }

@@ -128,12 +128,12 @@ impl GlobalInstanceStore {
             )));
         }
 
-        let snapshot = NewTableSnapshot {
-            snapshot_id: target.snapshot_id,
-            instance: SnapshotInstance::Global,
-            physical_schema: target.physical_schema,
-            physical_table: target.physical_table.clone(),
-        };
+        let snapshot = NewTableSnapshot::physical(
+            target.snapshot_id,
+            SnapshotInstance::Global,
+            target.physical_schema,
+            target.physical_table.clone(),
+        );
         let definition = Some(format!(
             "CREATE TABLE {}.{}.{} AS SELECT * FROM {}.{}.{};",
             quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
@@ -262,23 +262,23 @@ impl GlobalInstanceStore {
                     .map_err(|e| duckdb_err("drop_duplicate_file_snapshot", &e.to_string()))?;
                     return Ok((
                         manifest,
-                        NewTableSnapshot {
-                            snapshot_id: snapshot.snapshot_id,
-                            instance: SnapshotInstance::Global,
-                            physical_schema: snapshot.physical_schema,
-                            physical_table: snapshot.physical_table,
-                        },
+                        NewTableSnapshot::physical(
+                            snapshot.snapshot_id,
+                            SnapshotInstance::Global,
+                            snapshot.physical_schema,
+                            snapshot.physical_table,
+                        ),
                         false,
                     ));
                 }
                 Ok((
                     manifest,
-                    NewTableSnapshot {
+                    NewTableSnapshot::physical(
                         snapshot_id,
-                        instance: SnapshotInstance::Global,
-                        physical_schema: super::table_asset::GLOBAL_ARCHIVE_SCHEMA.to_string(),
+                        SnapshotInstance::Global,
+                        super::table_asset::GLOBAL_ARCHIVE_SCHEMA,
                         physical_table,
-                    },
+                    ),
                     true,
                 ))
             })
@@ -447,12 +447,12 @@ impl GlobalInstanceStore {
                 });
                 let snapshot = match reusable {
                     Some(snapshot) => (
-                        NewTableSnapshot {
-                            snapshot_id: snapshot.snapshot_id,
-                            instance: SnapshotInstance::Global,
-                            physical_schema: snapshot.physical_schema,
-                            physical_table: snapshot.physical_table,
-                        },
+                        NewTableSnapshot::physical(
+                            snapshot.snapshot_id,
+                            SnapshotInstance::Global,
+                            snapshot.physical_schema,
+                            snapshot.physical_table,
+                        ),
                         false,
                     ),
                     None => {
@@ -468,13 +468,12 @@ impl GlobalInstanceStore {
                             duckdb_err("create_global_table_snapshot", &e.to_string())
                         })?;
                         (
-                            NewTableSnapshot {
+                            NewTableSnapshot::physical(
                                 snapshot_id,
-                                instance: SnapshotInstance::Global,
-                                physical_schema: super::table_asset::GLOBAL_ARCHIVE_SCHEMA
-                                    .to_string(),
+                                SnapshotInstance::Global,
+                                super::table_asset::GLOBAL_ARCHIVE_SCHEMA,
                                 physical_table,
-                            },
+                            ),
                             true,
                         )
                     }

@@ -348,7 +348,7 @@ impl GlobalInstanceStore {
             conn.query_row(
                 r#"
                 SELECT snapshot_id, manifest_id, instance, physical_schema, physical_table,
-                       state, created_at, verified_at
+                       state, created_at, verified_at, storage
                 FROM table_snapshots
                 WHERE snapshot_id = ?
                 "#,
@@ -365,6 +365,12 @@ impl GlobalInstanceStore {
                         },
                         physical_schema: row.get(3)?,
                         physical_table: row.get(4)?,
+                        // 形态只认列值：默认 'table' 兜老数据，'parquet' 表示 physical_table 是 blob sha256。
+                        storage: if row.get::<_, String>(8)? == "parquet" {
+                            crate::store::table_asset::SnapshotStorage::Parquet
+                        } else {
+                            crate::store::table_asset::SnapshotStorage::Table
+                        },
                         state: if row.get::<_, String>(5)? == "live" {
                             crate::store::table_asset::SnapshotState::Live
                         } else {
@@ -617,34 +623,44 @@ fn insert_snapshot_on(
     conn.execute(
         r#"
         INSERT OR IGNORE INTO table_snapshots (
-            snapshot_id, manifest_id, instance, physical_schema, physical_table,
-            state, created_at
-        ) VALUES (?, ?, ?, ?, ?, 'live', ?)
+            snapshot_id, manifest_id, instance, storage,
+            physical_schema, physical_table, state, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'live', ?)
         "#,
         rusqlite::params![
             &snapshot.snapshot_id,
             manifest_id,
             snapshot.instance.as_str(),
+            snapshot.storage.as_str(),
             &snapshot.physical_schema,
             &snapshot.physical_table,
             now,
         ],
     )
     .map_err(sqlite_err("global_insert_snapshot"))?;
-    let existing: (String, String, String, String) = conn
+    let existing: (String, String, String, String, String) = conn
         .query_row(
             r#"
-            SELECT manifest_id, instance, physical_schema, physical_table
+            SELECT manifest_id, instance, storage, physical_schema, physical_table
             FROM table_snapshots WHERE snapshot_id = ?
             "#,
             rusqlite::params![&snapshot.snapshot_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
         )
         .map_err(sqlite_err("global_verify_snapshot"))?;
     if existing.0 != manifest_id
         || existing.1 != snapshot.instance.as_str()
-        || existing.2 != snapshot.physical_schema
-        || existing.3 != snapshot.physical_table
+        || existing.2 != snapshot.storage.as_str()
+        || existing.3 != snapshot.physical_schema
+        || existing.4 != snapshot.physical_table
     {
         return Err(CoreError::common(CommonError::General(format!(
             "快照 {} 已存在但物理定位或 manifest 不一致",
