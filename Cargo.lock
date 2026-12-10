@@ -8348,6 +8348,7 @@ dependencies = [
  "rds-project",
  "rds-settings",
  "rds-shared",
+ "rds-store",
  "rds-workbench-shell",
  "rusqlite",
  "serde",
