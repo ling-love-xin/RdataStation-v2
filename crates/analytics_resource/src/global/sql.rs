@@ -222,21 +222,48 @@ impl GlobalInstanceStore {
     }
 
     /// 统计全局表行数 / 列数（仅测试断言用；生产路径走 `project_table_stats`）。
+    ///
+    /// 快照有两种形态，只有表形态能按“表名”数；parquet 形态得先解析 head →
+    /// 版本行拿到 sha256，再用 `read_parquet`。传字符串进来数表在这里行不通了。
     #[cfg(test)]
     pub(super) async fn table_stats(
         &self,
         name: &str,
     ) -> Result<(Option<i32>, Option<i32>), CoreError> {
-        let ref_sql = qualified_ident(name);
+        let raw = name.strip_prefix("rds_archive.").unwrap_or(name);
+        // 登记列对 parquet 形态给的是 `cas:<sha256>`；直接按它数，不用再查 head。
+        if let Some(sha256) = raw.strip_prefix(crate::store::table_asset::SnapshotStorage::CAS_REF_PREFIX)
+        {
+            let read_expr = crate::table_asset::parquet::system_table_cas()?.read_expr(sha256)?;
+            return self.stats_of(&read_expr).await;
+        }
+        let Some(head) = self.global_table_head(raw)? else {
+            return Ok((None, None));
+        };
+        let row = self
+            .global_table_version_row(&head.asset_id, head.version)
+            .map_err(|error| match error {
+                InstanceOpError::Core(core) => core,
+                other => CoreError::common(CommonError::General(other.to_string())),
+            })?;
+        if let Some(row) = row {
+            let read_expr = row.read_expr()?;
+            return self.stats_of(&read_expr).await;
+        }
+        // 老式登记（无版本链）只剩 `analytics_table` 一个表名。
+        self.stats_of(&qualified_ident(&head.analytics_table)).await
+    }
+
+    async fn stats_of(&self, source: &str) -> Result<(Option<i32>, Option<i32>), CoreError> {
         self.with_duckdb(|conn| {
             let mut stmt = conn
-                .prepare(&format!("SELECT count(*) FROM {ref_sql};"))
+                .prepare(&format!("SELECT count(*) FROM {source};"))
                 .map_err(|e| duckdb_err("prepare_count", &e.to_string()))?;
             let rows: i64 = stmt
                 .query_row([], |row| row.get(0))
                 .map_err(|e| duckdb_err("query_count", &e.to_string()))?;
             let mut stmt = conn
-                .prepare(&format!("DESCRIBE {ref_sql};"))
+                .prepare(&format!("DESCRIBE SELECT * FROM {source};"))
                 .map_err(|e| duckdb_err("prepare_describe", &e.to_string()))?;
             let columns = stmt
                 .query_map([], |_| Ok(()))
