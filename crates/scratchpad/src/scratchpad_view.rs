@@ -18,7 +18,7 @@
 //! | `scratchpad_view/chrome.rs` | 面板外壳（工具栏 / 搜索行 / 树装配 / 引用 / 回收站 / 撤销栏 / 状态行） |
 //! | `scratchpad_view/actions.rs` | 状态变更与后台接线（加载 / 监控 / 编辑 / 删除 / 剪贴板 / 引用） |
 //! | `scratchpad_view/dnd.rs` | 拖拽幽灵（拖入编辑器时跟着鼠标的胶囊） |
-//! | `scratchpad_view/tests.rs` | 单测（自本文件整体搬出） |
+//! | `scratchpad_view/tests/` | 单测（2026-12-10 刀55：由 1681 行单文件按主题拆成 `support` + `pure` + `panel` / `search` / `toolbar` / `tree` / `ops`） |
 //!
 //! 两条拆分规则（后续扩展请沿用）：
 //! 1. **文件名不变**：保留 `scratchpad_view.rs` 作模块根（Rust 2018 允许 `foo.rs` + `foo/` 并存），

@@ -5,7 +5,7 @@
 > **宣传页（一页看懂）**：[`scratchpad-showcase.html`](scratchpad-showcase.html)（视觉版，明暗双主题、离线可开、吸顶导航）· [`scratchpad-showcase.md`](scratchpad-showcase.md)（可贴版，适合贴进 PR / wiki）
 >
 > 本文只提炼**特点 / 边界 / 代码地图 / 硬约束**；细节指向本目录内文档，**不复制设计**。
-> 状态：**面板与存储闭环已落地**（2026-09-15）——Phase A/B 全部完成；**Phase C（编辑器联动）已接**（打开 / 连接预选与执行回写 / 脏点 / 冲突 Diff / 拖入编辑器插入，2026-09-16 ~ 09-17；**系统文件拖入树导入 · 命中跳行，2026-10-09**）；**Phase D（归档/取回/版本）已通**——本体在 `analytics_resource` 侧建成（**copy 语义**，2026-10-13 裁决），草稿箱侧右键「归档为存档…」入口 2026-11-06 接入；文件元数据已迁 per-file sidecar（2026-10-29）；2026-11-24 目视四项修复（工具栏 Toolbar 布局 / 搜索行底色 / 分组头底色 / 属性面板接 sidecar）；**2026-12-10 收口**：批量替换改「预览 → 确认」（刀45）、跨目录复制保留原名（刀46）、文档与测试基线对账（刀47）。
+> 状态：**面板与存储闭环已落地**（2026-09-15）——Phase A/B 全部完成；**Phase C（编辑器联动）已接**（打开 / 连接预选与执行回写 / 脏点 / 冲突 Diff / 拖入编辑器插入，2026-09-16 ~ 09-17；**系统文件拖入树导入 · 命中跳行，2026-10-09**）；**Phase D（归档/取回/版本）已通**——本体在 `analytics_resource` 侧建成（**copy 语义**，2026-10-13 裁决），草稿箱侧右键「归档为存档…」入口 2026-11-06 接入；文件元数据已迁 per-file sidecar（2026-10-29）；2026-11-24 目视四项修复（工具栏 Toolbar 布局 / 搜索行底色 / 分组头底色 / 属性面板接 sidecar）；**2026-12-10 收口**：批量替换改「预览 → 确认」（刀45）、跨目录复制保留原名（刀46）、文档与测试基线对账（刀47）、用例补齐（刀48–50）、系统文件剪贴板互通（刀51）、巨型文件拆分（刀52–55：`chrome.rs` / `store.rs` / `actions.rs` / `tests.rs`，`src` 已无 1000 行以上文件）。
 
 ## 1. 模块特点
 
@@ -80,6 +80,7 @@
 | `crates/shared/src/drag.rs` | 跨 crate 拖放载荷（`InsertFileDrag`：只带路径 + 展示文案；拖起方与落点方分属不同特性 crate，所以住在最底层） |
 | `crates/scratchpad/src/scratchpad_view.rs` | **面板视图（A'4 下沉进 crate）**：`ScratchpadView`（工具栏 / 搜索行 / 树 / 引用 / 回收站 / 撤销栏 / 状态行）、`scratchpad_row`（含**拖起**与拖拽幽灵 `ScratchpadDragGhost`）、`render_scratchpad_edit_row`、`render_scratchpad_empty_state`、`request_scratchpad_load` / `ensure_scratchpad_pump`、`ensure_scratchpad_watch`（外部改动监控）、剪贴板与多选、键盘导航、**脏点回显**（`dirty_seen` 缓存 + `scratchpad_shows_dirty_dot`）、**冲突条**；纯函数辅助（排序 / 压平 / 模板后缀 / 搜索结果映射 / 脏点判据）带单测。行为方法（动作）2026-12-10 拆进 `scratchpad_view/actions*.rs` 八件（加载泵 / 编辑 / 搜索替换 / 弹窗 / 标签引用回收站 / 导航 / 冲突 / 剪贴板） |
 | `crates/scratchpad/src/host.rs` | `ScratchpadHost` 端口（**本 crate 定义、宿主实现**）：项目根 / 只读判定 / 状态栏提示 / 宿主重绘 / 搜索结果投递 / 在中央编辑器打开文件 / **脏文档集合**（`dirty_files`，默认空集） |
+| `crates/scratchpad/src/scratchpad_view/tests/`（**2026-12-10 刀55 由 `tests.rs` 1681 行拆成 8 个文件**） | 单测：`support.rs` 夹具（`file` / `folder`、`TestHost` + `ScratchpadHost` 假实现、`panel_root` / `panel_load` / `wait_ops`、`SizedDraftsHarness` / `WidthHarness`）、`pure.rs` 纯函数、`panel.rs` 装配与空态、`search.rs` 结果行、`toolbar.rs` 布局与最窄档容量、`tree.rs` 树行、`ops.rs` 粘贴/导入/复制/替换/冲突整链 |
 | `crates/scratchpad/src/commands.rs` | 面板键盘动作（`ScratchpadNewFile` / `ScratchpadRename` / `ScratchpadDelete` / `ScratchpadOpen` / ↑↓ / `ScratchpadSelectAll` / `ScratchpadCancelEdit`） |
 | `crates/workbench/src/components/scratchpad_host.rs` | 宿主端口实现（`WorkbenchScratchpadHost`）：**只做转接，不加戏**，全部落到 `Shared`；脏文档集合 / 缓冲区读写（`dirty_files` / `draft_content` / `reload_draft`）落在编辑器句柄上 |
 | `crates/workbench/src/panels/search_results.rs`（`SearchResultsHostPanel`） | 内容搜索结果面板宿主：`ScratchpadHost::show_search_results` → `Shared` → 本面板渲染 `scratchpad::scratchpad_view::render_scratchpad_search_pane`（`chrome_search.rs`）；替换入口在草稿箱侧栏搜索区（替换行 → `actions_search.rs::replace_scratchpad_all` → 预览 Dialog 在 `chrome_dialogs.rs`） |
@@ -126,7 +127,7 @@ env RUSTC="<toolchain>/bin/rustc.exe" "<toolchain>/bin/cargo.exe" test -p rds-sh
 env RUSTC="<toolchain>/bin/rustc.exe" "<toolchain>/bin/cargo.exe" test -p rds-workbench --lib -j 2 scratchpad_meta
 ```
 
-- 单测覆盖**域逻辑 + 面板纯函数**（排序 / 压平 / 模板后缀 / 搜索结果映射 / 粘贴落点）与后台任务；窗口级交互（多选、剪贴板真落盘、虚拟列表、替换栏）仍靠人工验收，见 `scratchpad-user-guide.md` §9 与 `scratchpad-backlog.md` §8。
+- 单测文件位于 `scratchpad_view/tests/`（刀55 起按主题分 8 个文件，夹具集中在 `support.rs`）；覆盖**域逻辑 + 面板纯函数**（排序 / 压平 / 模板后缀 / 搜索结果映射 / 粘贴落点）与后台任务；窗口级交互（多选、剪贴板真落盘、虚拟列表、替换栏）仍靠人工验收，见 `scratchpad-user-guide.md` §9 与 `scratchpad-backlog.md` §8。
 - 已知环境限制：本机 `rustdoc` 执行报 Windows `os error 448`（doctest 阶段），与本模块无关。
 
 ## 6. 文档地图

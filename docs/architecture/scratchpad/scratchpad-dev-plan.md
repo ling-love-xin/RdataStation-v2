@@ -6,6 +6,10 @@
 > 本方案核心变更：草稿箱根 = **模块目录 `{project}/scratchpad/`**（可见），内部元数据 `.RSmeta/scratchpad/`，回收站为**项目级** `.RSmeta/trash/`（草稿 + 资源共用）
 > 复用 `connection-dev-plan.md` 的推进方式：Phase 划分 → 文件落点 → 验收 → 测试场景 → 风险
 
+> **路径注（2026-12-10 刀55）**：单测文件 `crates/scratchpad/src/scratchpad_view/tests.rs` 已拆成 `tests/` 目录 8 个文件
+> （`support` / `pure` / `panel` / `search` / `toolbar` / `tree` / `ops` / `mod`）。本文早期段落里出现的
+> `tests.rs::xxx` 指针是拆分前的历史写法，对应关系见「2026-12-10（刀55）」节的映射表。
+
 ### 2026-12-10（刀45–刀47）— 替换改两阶段 + 跨目录复制保留原名 + 文档对账
 
 用户第三次追问「草稿模块的遗留问题」，按当时给出的优先级动手：**W1 替换预览 → W6 复制命名 → 文档对账**，
@@ -28,7 +32,7 @@
 
 ### 2026-12-10（刀48）— 粘贴整链用例（W2）
 
-`tests.rs::paste_lands_on_disk_beside_selection_and_at_root`（`#[gpui_kit::test]`，持 `jobs::test_lock()`）：
+`tests/ops.rs::paste_lands_on_disk_beside_selection_and_at_root`（`#[gpui_kit::test]`，持 `jobs::test_lock()`）：
 剪贴板存绝对路径 → `relative_path_of` 转相对 → 选中文件夹定落点 → `enqueue_paste` → 真实后台线程 →
 轮询 `drain_ops` → `apply_scratchpad_ops` 回填 → 断言「`dir/a.sql` 真存在、源文件未动、内容一致、
 通知『已粘贴』、选择清空、复制后剪贴板保留」；第二段无选中 → 模块根 + 同目录 `_copy` 改名。
@@ -42,8 +46,8 @@
 
 | 刀 | 改动 | 位置 |
 | --- | --- | --- |
-| 49 | **W4 澄清**：实测最窄侧栏（256px）下出厂 6+2 与「8 个全塞左槽」都恰好放得下（余量 0px），200px 才叠压而 200px 低于 `LEFT_DOCK_MIN` → 不引入折叠，改为钉容量天花板 | `tests.rs::toolbar_fits_the_narrowest_dock_width_even_with_all_buttons_on_one_side` |
-| 50 | **导入链用例**：路径不存在 → 返回 false + 提示；有效路径 → 关窗 + 后台复制 + `scratchpad/raw.csv` 落盘 + 「已导入所选文件」。口径限制：测试窗无 `WindowState` 根实体 → Dialog 渲染即 panic，弹窗可见性仍手工验收 | `tests.rs::import_dialog_copies_into_module_root_and_rejects_missing_paths` |
+| 49 | **W4 澄清**：实测最窄侧栏（256px）下出厂 6+2 与「8 个全塞左槽」都恰好放得下（余量 0px），200px 才叠压而 200px 低于 `LEFT_DOCK_MIN` → 不引入折叠，改为钉容量天花板 | `tests/toolbar.rs::toolbar_fits_the_narrowest_dock_width_even_with_all_buttons_on_one_side` |
+| 50 | **导入链用例**：路径不存在 → 返回 false + 提示；有效路径 → 关窗 + 后台复制 + `scratchpad/raw.csv` 落盘 + 「已导入所选文件」。口径限制：测试窗无 `WindowState` 根实体 → Dialog 渲染即 panic，弹窗可见性仍手工验收 | `tests/ops.rs::import_dialog_copies_into_module_root_and_rejects_missing_paths` |
 
 **验证**：`cargo test -p rds-scratchpad -j 2` → **73 passed / 0 failed / 0 warning**；
 `cargo clippy -p rds-scratchpad --all-targets -j 2` → exit 0、warning/error 0。
@@ -99,8 +103,8 @@ W7 原先是「剪贴板锁在模块内、跨模块无通道」，两条候选�
 
 **没做的事**：§7 建议 4 提的 `ScratchpadChrome` 纯渲染类型（把 `&mut self` 的渲染方法变成
 `&ScratchpadState + 回调束`，用编译期保证 render 纯读）——那是签名级改造，会影响全部渲染函数与
-所有 `cx.listener` 闭包，代价明显高于切文件，等一次明确拍板；`store.rs` / `actions.rs` 的拆分已由刀53 / 刀54
-按「纯搬家」做完，签名未变，因此与建议 4 不冲突。
+所有 `cx.listener` 闭包，代价明显高于切文件，等一次明确拍板；`store.rs` / `actions.rs` / `tests.rs` 的拆分已由刀53 / 刀54 / 刀55
+按「纯搬家」做完（W5 四项全部收口），签名未变，因此与建议 4 不冲突。
 
 ### 2026-12-10（刀53）— `store.rs` 拆成 `store/` 目录（W5 第二步）
 
@@ -166,6 +170,38 @@ W7 原先是「剪贴板锁在模块内、跨模块无通道」，两条候选�
 规模：31 文件 15524 行 → **38 文件 15536 行**（模块头 +12 行）。
 
 **没做的事**：`scratchpad_view/tests.rs`（1681）仍是 W5 最后一块；建议 4 的类型化抽离仍待拍板。
+
+### 2026-12-10（刀55）— `tests.rs` 拆成 `tests/` 8 个文件（W5 第四步，收口）
+
+`scratchpad_view/tests.rs` 1681 行，按「夹具 / 纯函数 / 面板 / 搜索 / 工具栏 / 树 / 运维链」切成 8 个文件：
+
+| 文件 | 行数 | 内容 |
+| --- | ---: | --- |
+| `tests/mod.rs` | 16 | `mod ops / panel / pure / search / support / toolbar / tree;` |
+| `tests/support.rs` | 180 | `file` / `folder` 夹具、`TestHost` + `impl ScratchpadHost`、`panel_root` / `panel_load` / `host_with` / `host_with_asset_trash` / `wait_ops`、`SizedDraftsHarness` / `WidthHarness` 与两个 `impl Render` |
+| `tests/pure.rs` | 320 | 12 条纯函数用例（落点换算、命名去撞、排序键、编码判定等） |
+| `tests/panel.rs` | 133 | 面板装配与空态 |
+| `tests/search.rs` | 247 | 内容搜索结果行、命中对齐、展开 |
+| `tests/toolbar.rs` | 407 | 工具栏布局换算 + 最窄档容量天花板 |
+| `tests/tree.rs` | 100 | 树行选中 / 折叠 / 可见键 |
+| `tests/ops.rs` | 350 | 粘贴整链、导入链、复制命名、替换与冲突 |
+
+搬迁规则：仍是原样搬行（无逻辑改写），夹具与 helper 加 `pub(super)` 供同级测试模块引用；
+`scratchpad_view.rs` 的 `mod tests;` 不变（由 `tests/mod.rs` 承接子模块声明）。
+
+**踩到的坑（留档）**：① 夹具对同级模块不可见 → 需对顶层 `fn` / `struct` / 字段逐个 `pub(super)`；
+② 行号区间起点若落在 `///` 注释中间，`#[gpui_kit::test]` 与 doc 注释会被空行隔开 → clippy `empty line after outer attribute`；
+③ `toolbar.rs` 原函数体内的 `use super::ToolbarButtonKey;` 因层级下沉失效 → 改 `use crate::scratchpad_view::ToolbarButtonKey;`；
+④ `support.rs` 需自带 `use std::path::PathBuf;`。
+
+**零逻辑变化的证据**：同法逐行多重集比对 → 旧 **1376** 条逻辑行、新 **1376** 条，`only_old = 0`、`only_new = 0`。
+验证：`cargo check -p rds-scratchpad --all-targets` exit 0（0 告警）、`cargo test -p rds-scratchpad` **75 passed**
+（22 tokio + 16 gpui + 37 普通，与拆分前完全一致）、`cargo clippy -p rds-scratchpad --all-targets` 计数 0、
+`cargo check -p rds-workbench -p rds-app` exit 0。
+规模：38 文件 15536 行 → **45 文件 15608 行**（模块头与文件级文档 +72 行）。
+
+**W5 收口结论**：四刀（`chrome.rs` / `store.rs` / `actions.rs` / `tests.rs`）全部拆完，`src` 无 1000 行以上文件，
+最大为 `jobs.rs` 1369。**没做的事**：建议 4 的类型化抽离（`ScratchpadChrome` 纯渲染）仍待拍板 —— 四刀都只切文件，方法签名未变。
 
 ### 11-29 ~ 12-09 补记（当时未入册）
 
