@@ -15,12 +15,15 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{IconName, Sizable, Size, Theme};
 use gpui_kit::*;
 
 use engine::duckdb::extensions::{
-    ExtensionDrift, ExtensionEntry, ExtensionInventory, ReconcileAction, inventory,
+    AbilityPolicyRow, ExtensionDrift, ExtensionEntry, ExtensionInventory, ReconcileAction,
+    disable_project_ability, enable_project_ability, inventory, project_ability_rows,
     reconcile_extension,
 };
 
@@ -40,6 +43,14 @@ pub(crate) struct ExtensionBoard {
     pub busy: Option<String>,
     /// 最近一次处置结果（true = 成功）
     pub notice: Option<(bool, String)>,
+    /// 本项目的能力开关（策略层）：上面那份清单答「本机有没有」，这份答「本项目允不允许」
+    pub policy: Vec<AbilityPolicyRow>,
+    /// 策略读取失败的原话（修好之前按「全禁」显示）
+    pub policy_error: Option<String>,
+    /// 正在写策略的能力名（一次只放行一个，避免同一行被连点）
+    pub policy_busy: Option<&'static str>,
+    /// 策略写入结果（true = 成功）
+    pub policy_notice: Option<(bool, String)>,
 }
 
 /// 偏差的视觉等级（纯函数：具体颜色在 render 里取，这里只表达「多严重」）
@@ -126,9 +137,15 @@ impl super::PluginManagerPanel {
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let loaded = cx
+            let (loaded, policy) = cx
                 .background_executor()
-                .spawn(async move { inventory() })
+                .spawn(async move {
+                    let loaded = inventory();
+                    // 项目根取「进程当前项目」：与引擎侧策略门同一个来源，界面不另判一套
+                    let project = shared::duckdb_root::current_project();
+                    let policy = project_ability_rows(project.as_deref());
+                    (loaded, policy)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let mut state = this.extensions.borrow_mut();
@@ -144,6 +161,16 @@ impl super::PluginManagerPanel {
                         state.error = Some(error);
                     }
                 }
+                match policy {
+                    Ok(rows) => {
+                        state.policy = rows;
+                        state.policy_error = None;
+                    }
+                    Err(error) => {
+                        state.policy.clear();
+                        state.policy_error = Some(error);
+                    }
+                }
                 drop(state);
                 cx.notify();
             });
@@ -152,6 +179,55 @@ impl super::PluginManagerPanel {
 
     pub(crate) fn show_extensions(&self) -> bool {
         self.show_extensions
+    }
+
+    /// 切换本项目对某个引擎能力的许可（策略层唯一写入口就在这里）
+    ///
+    /// 写盘在后台、回主线程写状态、然后重读：开关的勾选值是**受控**的（`Switch` 只回报
+    /// 用户想要的值，由这里写进策略文件、读回来才成为新状态），所以不提前乐观改 UI——
+    /// 写失败时界面仍显示真实状态，不会出现「看着开了、其实没写进去」。
+    pub(crate) fn set_ability(&self, extension: &'static str, allowed: bool, cx: &mut Context<Self>) {
+        let board: Rc<RefCell<ExtensionBoard>> = self.extensions.clone();
+        {
+            let mut state = board.borrow_mut();
+            if state.policy_busy.is_some() {
+                return;
+            }
+            state.policy_busy = Some(extension);
+            state.policy_notice = None;
+        }
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let project = shared::duckdb_root::current_project();
+                    if allowed {
+                        enable_project_ability(project.as_deref(), extension)
+                    } else {
+                        disable_project_ability(project.as_deref(), extension)
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let mut state = this.extensions.borrow_mut();
+                state.policy_busy = None;
+                state.policy_notice = Some(match result {
+                    Ok(()) => (
+                        true,
+                        if allowed {
+                            format!("本项目已允许 {extension}")
+                        } else {
+                            format!("本项目已停用 {extension}")
+                        },
+                    ),
+                    Err(error) => (false, error),
+                });
+                drop(state);
+                this.load_extensions(cx);
+            });
+        }).detach();
     }
 
     /// 认领一个「没登记过」的扩展（登记进 `duckdb_extensions`，来源记本地文件）
@@ -347,10 +423,134 @@ pub(super) fn render_extensions(
                 ));
             }
         }
+        // 策略层（本项目允不允许）：与上面那份清单是**两个问题**，所以先分隔再说清
+        body = body.child(
+            div()
+                .mt_2()
+                .pt_2()
+                .border_t(ui::HAIRLINE)
+                .border_color(theme.colors.border)
+                .v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .text_color(theme.colors.foreground)
+                        .child(tr("本项目允许哪些能力")),
+                )
+                .child(
+                    div()
+                        .text_color(theme.colors.muted_foreground)
+                        .child(tr(
+                            "上面那份是「本机有没有」；这里是「本项目允不允许」。\
+                             关掉的项即使装着也不会被加载，重新打开即可恢复。",
+                        )),
+                ),
+        );
+
+        if let Some(error) = board.policy_error.clone() {
+            body = body.child(
+                div()
+                    .text_color(theme.colors.danger)
+                    .child(SharedString::from(error)),
+            );
+        }
+        if let Some((ok, text)) = board.policy_notice.clone() {
+            body = body.child(
+                div()
+                    .text_color(if ok {
+                        theme.colors.success
+                    } else {
+                        theme.colors.danger
+                    })
+                    .child(SharedString::from(text)),
+            );
+        }
+        if board.policy.is_empty() && board.policy_error.is_none() {
+            body = body.child(
+                div()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(tr("还没有打开项目：能力开关属于项目，不存在全局状态。")),
+            );
+        }
+        for row in board.policy.iter() {
+            let busy = board.policy_busy == Some(row.extension);
+            body = body.child(render_ability_row(row, theme, &manager, busy));
+        }
         body
     });
 
     div().v_flex().child(header).children(body)
+}
+
+/// 一行「本项目允许这个能力吗」：左侧能力文案 + 扩展名，右侧受控开关
+///
+/// 开关只回报用户想要的值（`Switch` 是受控组件），真正的写入由 `set_ability` 在事件路径
+/// 完成并重读；因此这里不做乐观勾选。
+fn render_ability_row(
+    row: &AbilityPolicyRow,
+    theme: &Theme,
+    manager: &Entity<super::PluginManagerPanel>,
+    busy: bool,
+) -> impl IntoElement {
+    let extension = row.extension;
+    let allowed = row.allowed;
+    let switch = Switch::new(SharedString::from(format!("engine-ability-{extension}")))
+        .checked(allowed)
+        .with_size(Size::XSmall)
+        .disabled(busy);
+    let switch = if busy {
+        switch
+    } else {
+        switch.on_click({
+            let manager = manager.clone();
+            move |on, _, app| {
+                let wanted = *on;
+                manager.update(app, |this, cx| {
+                    this.set_ability(extension, wanted, cx);
+                });
+            }
+        })
+    };
+
+    div()
+        .h_flex()
+        .items_center()
+        .gap_2()
+        .py_1()
+        .child(
+            div()
+                .w_48()
+                .flex_none()
+                .text_ellipsis()
+                .child(tr(row.label)),
+        )
+        .child(
+            div()
+                .w_40()
+                .flex_none()
+                .text_color(theme.colors.muted_foreground)
+                .text_ellipsis()
+                .child(SharedString::from(extension.to_string())),
+        )
+        .child(div().flex_1().min_w_0())
+        .child(switch)
+        .child(
+            div()
+                .w_16()
+                .flex_none()
+                .text_color(if allowed {
+                    theme.colors.success
+                } else {
+                    theme.colors.muted_foreground
+                })
+                .child(if busy {
+                    tr("写入中…")
+                } else if allowed {
+                    tr("已允许")
+                } else {
+                    tr("已停用")
+                }),
+        )
 }
 
 fn render_extension_row(
