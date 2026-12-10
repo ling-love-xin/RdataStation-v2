@@ -9,11 +9,14 @@
 use chrono::{DateTime, Utc};
 use rusqlite::Connection;
 
+use crate::store::table_asset::SnapshotStorage;
+
 /// 一份等待回收的快照（物理定位 + manifest 归属）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GcCandidate {
     pub snapshot_id: String,
     pub manifest_id: String,
+    pub storage: SnapshotStorage,
     pub physical_schema: String,
     pub physical_table: String,
 }
@@ -80,7 +83,7 @@ pub fn due_candidates(
 ) -> rusqlite::Result<Vec<GcCandidate>> {
     let mut stmt = conn.prepare(
         r#"
-            SELECT snapshot_id, manifest_id, physical_schema, physical_table
+            SELECT snapshot_id, manifest_id, physical_schema, physical_table, storage
             FROM table_snapshots
             WHERE instance = ?1
               AND gc_candidate_at IS NOT NULL
@@ -89,11 +92,13 @@ pub fn due_candidates(
             "#,
     )?;
     let rows = stmt.query_map(rusqlite::params![instance, cutoff.to_rfc3339()], |row| {
+        let storage: String = row.get(4)?;
         Ok(GcCandidate {
             snapshot_id: row.get(0)?,
             manifest_id: row.get(1)?,
             physical_schema: row.get(2)?,
             physical_table: row.get(3)?,
+            storage: SnapshotStorage::parse(&storage)?,
         })
     })?;
     rows.collect()

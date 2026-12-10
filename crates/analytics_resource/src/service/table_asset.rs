@@ -5,8 +5,9 @@
 //! - 元数据落库走 [`AnalyticsResourceStore`] 的 `table_asset` 方法；
 //! - 调用方必须传入**项目写连接**（`ProjectDuckdbConnection`），不在这里另开文件连接。
 //!
-//! 旧「活表指针」路径不参与本闭环：一版一张 `arc_<snapshot>` 只读快照，
-//! 编辑一律 checkout 到 `rds_work` 工作表。
+//! 旧「活表指针」路径不参与本闭环：一版一份 CAS 里的不可变 parquet
+//! （存量版本仍是项目库里的 `arc_<snapshot>` 只读快照，读取面按
+//! `table_snapshots.storage` 分派），编辑一律 checkout 到 `rds_work` 工作表。
 
 use std::sync::Arc;
 
@@ -21,7 +22,7 @@ use crate::store::table_asset::{
 };
 use crate::store::AnalyticsResourceStore;
 use crate::table_asset::manifest::{
-    snapshot_table_name, work_table_name, DataFingerprint, TableColumn, TableManifest, TableSchema,
+    work_table_name, DataFingerprint, TableColumn, TableManifest, TableSchema,
 };
 use crate::table_asset::parquet::system_table_cas;
 
@@ -156,25 +157,23 @@ pub async fn archive_table(
             Some(snapshot) => snapshot_draft(snapshot),
             None => {
                 let snapshot_id = new_snapshot_id();
-                let physical_table = snapshot_table_name(&snapshot_id);
-                copy_table(conn, &source_schema, &source_table, "rds_archive", &physical_table)?;
-                NewTableSnapshot::physical(
-                    snapshot_id,
-                    SnapshotInstance::Project,
-                    "rds_archive",
-                    physical_table,
-                )
+                // 冻结 = 把源表导成 CAS 里的不可变 parquet：不再在项目库里建
+                // `rds_archive.arc_*`，快照本体与项目库解耦（跨机器打开时路径按本机
+                // CAS 根解析）。
+                let blob = system_table_cas()?.export(conn, &source_schema, &source_table)?;
+                NewTableSnapshot::parquet(snapshot_id, SnapshotInstance::Project, blob.sha256)
             }
         };
-        // 只清“本次新建”的那张物理表：复用已有快照时，物理表不是本次写出来的，
-        // 元数据失败也不能删别人的数据。parquet 快照没有“本次新建的物理表”，
-        // 它的 blob 由 CAS 去重与 mark-sweep 管，不能按表名去 DROP。
+        // 表形态的快照才可能“本次新建了一张物理表”；parquet 形态写出去的是 CAS blob，
+        // 内容寻址天然去重，孤儿由 CAS mark-sweep 收，不能按表名 DROP。
         let created_physical = (created && snapshot.storage == SnapshotStorage::Table)
             .then(|| snapshot.physical_table.clone());
         (manifest, snapshot, created_physical)
     };
 
     // 2) 写元数据：首次建行 + v1，或追加新版本。
+    // 消费守卫要比的是“这次快照的落点”，parquet 形态下它是 sha256，永远不会等于源表名。
+    let snapshot_ref = snapshot.physical_table.clone();
     let outcome = async {
         match existing {
             Some(current) => {
@@ -184,16 +183,17 @@ pub async fn archive_table(
                     .map(|version| version.manifest_id == manifest.manifest_id)
                     .unwrap_or(false);
                 if same_as_head
-                    && current.analytics_table.as_deref() == Some(snapshot.physical_table.as_str())
+                    && current.analytics_table.as_deref() == Some(snapshot.analytics_table_ref().as_str())
                 {
                     // 这条路径提前返回，不会走到函数尾部的消费；源表的消费在这里就地做，
-                    // 守卫传**物理表名**（`arc_<snapshot>`），别把快照标识当成表名比。
+                    // 守卫传**快照落点**（表形态 `arc_<snapshot>`、parquet 形态 sha256），
+                    // 别把快照标识当成表名比。
                     let consumed = consume_source_if_needed(
                         duckdb,
                         request.consume_source,
                         &source_schema,
                         &source_table,
-                        &snapshot.physical_table,
+                        &snapshot_ref,
                     )
                     .await;
                     return Ok(ArchiveTableOutcome {
@@ -262,7 +262,7 @@ pub async fn archive_table(
                 let created = store
                     .insert_table_asset_with_version(
                         input,
-                        &snapshot.physical_table,
+                        &snapshot.analytics_table_ref(),
                         &manifest,
                         &snapshot,
                         Some(&detail),
@@ -284,8 +284,10 @@ pub async fn archive_table(
     let outcome = match outcome {
         Ok(outcome) => outcome,
         Err(error) => {
-            // 物理快照先于元数据落库：元数据事务失败时，这张表不会被 `table_snapshots`
-            // 引用，GC 也看不到它。只清本次新建的那张，复用快照不受影响。
+            // 表形态的物理快照先于元数据落库：元数据事务失败时，这张表不会被
+            // `table_snapshots` 引用，GC 也看不到它。只清本次新建的那张，复用快照不受影响。
+            // parquet 形态的 blob 是内容寻址的，天然去重、由 CAS mark-sweep 收孤儿，
+            // 这里没有可补偿的表名。
             if let Some(table) = created_physical {
                 drop_table_best_effort(duckdb, "rds_archive", &table).await;
             }
@@ -293,15 +295,16 @@ pub async fn archive_table(
         }
     };
 
-    // 源表是否要消费，靠 `source_table == snapshot_table` 守卫判断“别删自己”。
-    // 这里必须传**物理表名**（`arc_<snapshot>`），不能传 `tsnap_<uuid>` 这个快照标识：
-    // 传错会让守卫永远成立，把同一张表 DROP 两次，也让 `source_consumed` 失真。
+    // 源表是否要消费，靠“源表 == 快照落点”守卫判断“别删自己”。
+    // 这里传**快照落点**（表形态 `arc_<snapshot>`、parquet 形态 sha256），不能传
+    // `tsnap_<uuid>` 这个快照标识：传错会让守卫永远成立，把同一张表 DROP 两次，
+    // 也让 `source_consumed` 失真。
     let consumed = consume_source_if_needed(
         duckdb,
         request.consume_source,
         &source_schema,
         &source_table,
-        &snapshot_table_name(&outcome.snapshot_id),
+        &snapshot_ref,
     )
     .await;
     Ok(ArchiveTableOutcome {
@@ -591,20 +594,11 @@ pub async fn consume_table_checkout(
                 Some(snapshot) => snapshot_draft(snapshot),
                 None => {
                     let snapshot_id = new_snapshot_id();
-                    let physical_table = snapshot_table_name(&snapshot_id);
-                    copy_table(
-                        conn,
-                        &lease.work_schema,
-                        &lease.work_table,
-                        "rds_archive",
-                        &physical_table,
-                    )?;
-                    NewTableSnapshot::physical(
-                        snapshot_id,
-                        SnapshotInstance::Project,
-                        "rds_archive",
-                        physical_table,
-                    )
+                    // 与 `archive_table` 同一口径：冻结 = 导出 CAS parquet，
+                    // 不在项目库里建 `rds_archive.arc_*`。
+                    let blob =
+                        system_table_cas()?.export(conn, &lease.work_schema, &lease.work_table)?;
+                    NewTableSnapshot::parquet(snapshot_id, SnapshotInstance::Project, blob.sha256)
                 }
             };
             // 只清“本次新建”的那张物理表：复用已有快照时，这张表是别的版本/资产还在用的，
@@ -810,22 +804,6 @@ fn snapshot_label(snapshot: &TableSnapshot) -> String {
     }
 }
 
-fn copy_table(
-    conn: &duckdb::Connection,
-    source_schema: &str,
-    source_table: &str,
-    dest_schema: &str,
-    dest_table: &str,
-) -> Result<(), CoreError> {
-    conn.execute_batch(&format!(
-        "CREATE SCHEMA IF NOT EXISTS {};\nCREATE TABLE {} AS SELECT * FROM {};",
-        quote_ident(dest_schema),
-        qualified_name(dest_schema, dest_table),
-        qualified_name(source_schema, source_table),
-    ))
-    .map_err(|error| db_err("copy_table", error))
-}
-
 async fn drop_table(
     duckdb: &Arc<ProjectDuckdbConnection>,
     schema: &str,
@@ -986,6 +964,25 @@ mod tests {
         table_exists(guard.as_ref().expect("conn"), schema, table)
     }
 
+    /// 删掉某个快照对应的 CAS blob，模拟“快照被裁剪 / 本机没有这份字节”。
+    async fn delete_snapshot_blob(env: &Env, snapshot_id: &str) {
+        let snapshot = env
+            .store
+            .table_snapshot(snapshot_id)
+            .await
+            .expect("read snapshot")
+            .expect("snapshot row");
+        let sha = snapshot
+            .parquet_sha256()
+            .expect("只有 parquet 形态才有 blob")
+            .to_string();
+        let path = system_table_cas()
+            .expect("cas root")
+            .blob_path(&sha)
+            .expect("blob path");
+        std::fs::remove_file(&path).expect("remove blob");
+    }
+
     fn archive_request(name: &str, table: &str) -> ArchiveTableRequest {
         ArchiveTableRequest {
             name: name.to_string(),
@@ -1031,8 +1028,11 @@ mod tests {
         cleanup(env);
     }
 
+    /// 元数据事务失败时的补偿：parquet 形态不再有“本次新建的物理表”，项目库里不得
+    /// 留下任何 `rds_archive` 表；已写进 CAS 的 blob 允许留着（内容寻址 + 去重，
+    /// 孤儿由 CAS mark-sweep 收），但绝不能登记成版本。
     #[tokio::test]
-    async fn metadata_failure_drops_the_physical_snapshot_created_by_this_call() {
+    async fn metadata_failure_leaves_no_archive_table_behind() {
         let env = env("ta_physics_rollback").await;
         exec(
             &env.duckdb,
@@ -1075,6 +1075,7 @@ mod tests {
             "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'rds_archive'",
         )
         .await;
+        assert_eq!(before, 0, "首次归档后就不该有 rds_archive 表");
 
         let request = ArchiveTableRequest {
             name: "回滚表".to_string(),
@@ -1097,7 +1098,7 @@ mod tests {
             )
             .await,
             before,
-            "本次新建的物理快照必须被补偿删除"
+            "元数据失败后也不得留下 rds_archive 表"
         );
         cleanup(env);
     }
@@ -1206,7 +1207,7 @@ mod tests {
         cleanup(env);
     }
 
-    /// 边界（诚实记录）：`state` 仍为 live 但物理表已被删时，恢复会成功——
+    /// 边界（诚实记录）：`state` 仍为 live 但物理快照已被删时，恢复会成功——
     /// 它不搬数据、后台作业也拿不到写连接。真正的兜底在**下一次读**：检出会落
     /// missing 并拒绝，不会拿空表凑数。
     #[tokio::test]
@@ -1238,14 +1239,7 @@ mod tests {
         )
         .await
         .expect("archive v2");
-        exec(
-            &env.duckdb,
-            &format!(
-                "DROP TABLE rds_archive.{};",
-                quote_ident(&snapshot_table_name(&v1.snapshot_id))
-            ),
-        )
-        .await;
+        delete_snapshot_blob(&env, &v1.snapshot_id).await;
 
         let restored = restore_table_asset_version(&env.store, &v1.resource_id, 1)
             .await
@@ -1283,14 +1277,7 @@ mod tests {
         let archived = archive_table(&env.store, &env.duckdb, &archive_request("缺表检出", "orders"))
             .await
             .expect("archive");
-        exec(
-            &env.duckdb,
-            &format!(
-                "DROP TABLE rds_archive.{};",
-                quote_ident(&snapshot_table_name(&archived.snapshot_id))
-            ),
-        )
-        .await;
+        delete_snapshot_blob(&env, &archived.snapshot_id).await;
 
         let error = checkout_table_asset(&env.store, &env.duckdb, &archived.resource_id)
             .await
@@ -1334,22 +1321,45 @@ mod tests {
             ArchiveKind::resolve(&row.kind, row.analytics_table.as_deref()),
             ArchiveKind::AnalyticsTable
         );
-        let snapshot_table = snapshot_table_name(&outcome.snapshot_id);
-        assert_eq!(row.analytics_table.as_deref(), Some(snapshot_table.as_str()));
+        let snapshot = env
+            .store
+            .table_snapshot(&outcome.snapshot_id)
+            .await
+            .expect("read snapshot")
+            .expect("snapshot row");
+        assert_eq!(snapshot.storage, SnapshotStorage::Parquet);
+        let sha = snapshot.parquet_sha256().expect("parquet sha").to_string();
+        assert_eq!(
+            row.analytics_table.as_deref(),
+            Some(format!("{}{sha}", SnapshotStorage::CAS_REF_PREFIX).as_str()),
+            "登记列要写 cas:<sha256>，不是裸 sha 或物理表名"
+        );
         assert!(
             !exists(&env.duckdb, "main", "orders").await,
             "源表已被消费"
         );
+        assert!(
+            !exists(&env.duckdb, SnapshotStorage::PARQUET_SCHEMA, &sha).await,
+            "parquet 形态不许在 DuckDB 里落一张同名表"
+        );
         assert_eq!(
             query_count(
                 &env.duckdb,
-                &format!(
-                    "SELECT count(*) FROM {}",
-                    qualified_name("rds_archive", &snapshot_table)
-                )
+                "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'rds_archive'",
             )
             .await,
-            2
+            0,
+            "归档不再建 rds_archive.arc_*"
+        );
+        let cas = system_table_cas().expect("cas root");
+        assert_eq!(
+            query_count(
+                &env.duckdb,
+                &format!("SELECT count(*) FROM {}", cas.read_expr(&sha).expect("read expr"))
+            )
+            .await,
+            2,
+            "CAS blob 里必须是那两行"
         );
         let version = env
             .store
@@ -1441,8 +1451,14 @@ mod tests {
             .get_resource_by_id(&archived.resource_id)
             .await
             .expect("row");
-        let restored_table = snapshot_table_name(&archived.snapshot_id);
-        assert_eq!(row.analytics_table.as_deref(), Some(restored_table.as_str()));
+        let restored_ref = env
+            .store
+            .table_snapshot(&archived.snapshot_id)
+            .await
+            .expect("snapshot")
+            .expect("snapshot row")
+            .analytics_table_ref();
+        assert_eq!(row.analytics_table.as_deref(), Some(restored_ref.as_str()));
         let versions = env
             .store
             .table_asset_versions(&archived.resource_id)
@@ -1493,8 +1509,10 @@ mod tests {
         current.version + 1
     }
 
+    /// 归档产物本身就是 parquet：检出要能物化、库里不许有同名表；
+    /// 同内容再归档必须复用同一份 blob（内容寻址去重）。
     #[tokio::test]
-    async fn checkout_materializes_a_parquet_snapshot() {
+    async fn archive_and_checkout_round_trip_through_a_parquet_blob() {
         let env = env("ta_parquet_checkout").await;
         exec(
             &env.duckdb,
@@ -1506,47 +1524,32 @@ mod tests {
             .await
             .expect("archive");
 
-        // 把 v1 的冻结快照原样导出成 parquet，内容相同 → 复用同一份 manifest。
-        let cas = system_table_cas().expect("cas root");
-        let physical = snapshot_table_name(&archived.snapshot_id);
-        let blob = {
-            let handle = env.duckdb.acquire().await.expect("acquire");
-            let guard = handle.lock().await;
-            let conn = guard.as_ref().expect("conn");
-            cas.export(conn, "rds_archive", &physical).expect("export")
-        };
-        let version = commit_parquet_version(&env, &archived.resource_id, &blob.sha256).await;
-
-        let current = env
+        let v1 = env
             .store
-            .get_resource_by_id(&archived.resource_id)
-            .await
-            .expect("row");
-        let head = env
-            .store
-            .table_asset_version(&archived.resource_id, version)
+            .table_asset_version(&archived.resource_id, 1)
             .await
             .expect("version")
             .expect("version row");
         let snapshot = env
             .store
-            .table_snapshot(&head.snapshot_id)
+            .table_snapshot(&v1.snapshot_id)
             .await
             .expect("snapshot")
             .expect("snapshot row");
-        assert_eq!(current.version, version);
         assert_eq!(snapshot.storage, SnapshotStorage::Parquet);
-        assert_eq!(snapshot.parquet_sha256(), Some(blob.sha256.as_str()));
         assert_eq!(
             snapshot.physical_schema,
             SnapshotStorage::PARQUET_SCHEMA,
             "parquet 形态的 physical_schema 只是占位，不是可查询 schema"
         );
+        let sha = snapshot.parquet_sha256().expect("parquet sha").to_string();
+        let cas = system_table_cas().expect("cas root");
+        assert!(cas.has(&sha), "归档必须把快照 blob 落进 CAS");
 
         let checkout = checkout_table_asset(&env.store, &env.duckdb, &archived.resource_id)
             .await
             .expect("checkout parquet snapshot");
-        assert_eq!(checkout.base_version, version);
+        assert_eq!(checkout.base_version, 1);
         assert_eq!(
             query_count(
                 &env.duckdb,
@@ -1561,14 +1564,40 @@ mod tests {
             "parquet 快照必须被物化成工作表，行数与导出前一致"
         );
         assert!(
-            !exists(&env.duckdb, SnapshotStorage::PARQUET_SCHEMA, &blob.sha256).await,
+            !exists(&env.duckdb, SnapshotStorage::PARQUET_SCHEMA, &sha).await,
             "parquet 的快照不该在 DuckDB 里存在同名表"
         );
-
         abandon_table_checkout(&env.store, &env.duckdb, &archived.resource_id)
             .await
             .expect("abandon");
-        if let Ok(path) = cas.blob_path(&blob.sha256) {
+
+        // 同一份内容再归档：走 same_as_head 早退，sha 不变（去重，不写第二份字节）。
+        exec(
+            &env.duckdb,
+            "CREATE TABLE main.orders AS SELECT 1::BIGINT AS id, 'a'::VARCHAR AS side \
+             UNION ALL SELECT 2, 'b';",
+        )
+        .await;
+        let again = archive_table(
+            &env.store,
+            &env.duckdb,
+            &ArchiveTableRequest {
+                name: String::new(),
+                source_schema: "main".to_string(),
+                source_table: "orders".to_string(),
+                asset_id: Some(archived.resource_id.clone()),
+                consume_source: true,
+            },
+        )
+        .await
+        .expect("re-archive identical content");
+        assert!(!again.created_new_version, "同内容不应产生新版本");
+        assert_eq!(
+            again.snapshot_id, archived.snapshot_id,
+            "同内容必须复用同一份快照"
+        );
+
+        if let Ok(path) = cas.blob_path(&sha) {
             let _ = std::fs::remove_file(path);
         }
         cleanup(env);

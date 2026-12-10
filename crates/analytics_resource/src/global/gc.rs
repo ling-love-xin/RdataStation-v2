@@ -8,7 +8,7 @@ use std::time::Duration;
 use chrono::Utc;
 
 use super::{GlobalInstanceStore, quote_ident, sqlite_err};
-use crate::store::table_asset::SnapshotInstance;
+use crate::store::table_asset::{SnapshotInstance, SnapshotStorage};
 use crate::table_asset::gc::{self, GcReport};
 
 impl GlobalInstanceStore {
@@ -49,27 +49,31 @@ impl GlobalInstanceStore {
                 report.kept += 1;
                 continue;
             }
-            let dropped = self
-                .with_duckdb(|conn| {
-                    conn.execute_batch(&format!(
-                        "DROP TABLE IF EXISTS {}.{}.{};",
-                        quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
-                        quote_ident(&candidate.physical_schema),
-                        quote_ident(&candidate.physical_table),
-                    ))
-                    .map_err(|error| {
-                        super::duckdb_err("gc_drop_global_snapshot", &error.to_string())
+            // parquet 形态没有物理表，只结算元数据（blob 交 CAS mark-sweep，
+            // 它不是单项目独占的，不能按哈希删单个文件）。
+            if candidate.storage == SnapshotStorage::Table {
+                let dropped = self
+                    .with_duckdb(|conn| {
+                        conn.execute_batch(&format!(
+                            "DROP TABLE IF EXISTS {}.{}.{};",
+                            quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
+                            quote_ident(&candidate.physical_schema),
+                            quote_ident(&candidate.physical_table),
+                        ))
+                        .map_err(|error| {
+                            super::duckdb_err("gc_drop_global_snapshot", &error.to_string())
+                        })
                     })
-                })
-                .await;
-            if let Err(error) = dropped {
-                tracing::warn!(
-                    error = %error,
-                    snapshot = %candidate.snapshot_id,
-                    "全局快照 GC 删除物理表失败，保留候选下次重试"
-                );
-                report.failed += 1;
-                continue;
+                    .await;
+                if let Err(error) = dropped {
+                    tracing::warn!(
+                        error = %error,
+                        snapshot = %candidate.snapshot_id,
+                        "全局快照 GC 删除物理表失败，保留候选下次重试"
+                    );
+                    report.failed += 1;
+                    continue;
+                }
             }
             let finished = self.with_sqlite(|conn| {
                 gc::finish_snapshot(conn, &candidate)

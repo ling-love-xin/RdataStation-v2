@@ -183,8 +183,8 @@ fn persisting_a_table_does_not_register_an_asset() {
     assert!(
         row.analytics_table
             .as_deref()
-            .is_some_and(|name| name.starts_with("arc_")),
-        "登记行指向归档快照，不再是源表：{:?}",
+            .is_some_and(|reference| reference.starts_with("cas:")),
+        "登记行指向 CAS 里的 parquet 快照（cas:<sha256>），不再是源表或物理表名：{:?}",
         row.analytics_table
     );
 

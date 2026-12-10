@@ -555,6 +555,13 @@ impl ArchiveService {
     /// 拿不到时**不拦还原**：Windows 上 DuckDB 同文件单句柄，运行期再开连接必撞锁；
     /// 为了一个预检把正常还原卡死，比偶尔漏报一条 Missing 行更糟。撞锁只记 warn。
     async fn analysis_table_present(&self, table: &str) -> Result<Option<bool>, CoreError> {
+        // parquet 形态的表资产登记的是 `cas:<sha256>`：本体在系统 CAS，不在项目库里，
+        // 拿它去 `duckdb_tables()` 里找必然落空，会把能还原的资产误判成“表已不在”。
+        if let Some(sha) = crate::store::table_asset::analytics_table_ref_sha256(table) {
+            return Ok(Some(
+                crate::table_asset::parquet::system_table_cas()?.has(sha),
+            ));
+        }
         let path = engine::persistence::ProjectDatabaseManager::analysis_db_path(
             self.payload.project_root(),
         );

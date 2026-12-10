@@ -84,6 +84,14 @@ impl SnapshotStorage {
     /// parquet 形态写进 `physical_schema` 的占位值（不是可查询的 schema）。
     pub const PARQUET_SCHEMA: &'static str = "cas";
 
+    /// `analytics_resources.analytics_table` 里 parquet 形态的前缀。
+    ///
+    /// 这一列只承担“这是不是表资产”与“本体指向哪儿”的登记职责，读取面认档靠它非空
+    /// （[`crate::ArchiveKind::resolve`]），具体形态由 `table_snapshots.storage` 决定。
+    /// 前缀是必需的：64 位十六进制裸串会被当成表名去 `duckdb_tables()` 里找，
+    /// 回收站的还原预检就会把好好的资产判成“表已不在”。
+    pub const CAS_REF_PREFIX: &'static str = "cas:";
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Table => "table",
@@ -91,7 +99,7 @@ impl SnapshotStorage {
         }
     }
 
-    fn parse(text: &str) -> rusqlite::Result<Self> {
+    pub(crate) fn parse(text: &str) -> rusqlite::Result<Self> {
         match text {
             "table" => Ok(Self::Table),
             "parquet" => Ok(Self::Parquet),
@@ -150,6 +158,29 @@ impl TableSnapshot {
     pub fn parquet_sha256(&self) -> Option<&str> {
         (self.storage == SnapshotStorage::Parquet).then_some(self.physical_table.as_str())
     }
+
+    /// `analytics_resources.analytics_table` 该写什么：表形态给物理表名，parquet 给
+    /// `cas:<sha256>`。写入面与“是否与 head 同源”的比较都必须走这里，别各自拼串。
+    pub fn analytics_table_ref(&self) -> String {
+        analytics_table_ref(self.storage, &self.physical_table)
+    }
+}
+
+/// 形态 → 登记列值。见 [`SnapshotStorage::CAS_REF_PREFIX`]。
+pub fn analytics_table_ref(storage: SnapshotStorage, physical_table: &str) -> String {
+    match storage {
+        SnapshotStorage::Table => physical_table.to_string(),
+        SnapshotStorage::Parquet => {
+            format!("{}{}", SnapshotStorage::CAS_REF_PREFIX, physical_table)
+        }
+    }
+}
+
+/// 登记列值里 parquet 形态的 sha256；表形态返回 `None`。
+pub fn analytics_table_ref_sha256(reference: &str) -> Option<&str> {
+    reference
+        .strip_prefix(SnapshotStorage::CAS_REF_PREFIX)
+        .filter(|rest| !rest.is_empty())
 }
 
 /// 新建快照时由调用方决定的部分；`manifest_id` 由 [`NewTableVersion`] 带入。
@@ -192,6 +223,11 @@ impl NewTableSnapshot {
             physical_schema: SnapshotStorage::PARQUET_SCHEMA.to_string(),
             physical_table: sha256.into(),
         }
+    }
+
+    /// 见 [`TableSnapshot::analytics_table_ref`]。
+    pub fn analytics_table_ref(&self) -> String {
+        analytics_table_ref(self.storage, &self.physical_table)
     }
 }
 
@@ -386,7 +422,7 @@ impl AnalyticsResourceStore {
                     "#,
                     rusqlite::params![
                         input.version,
-                        &input.snapshot.physical_table,
+                        input.snapshot.analytics_table_ref(),
                         &input.manifest.manifest_id,
                         input.manifest.row_count,
                         input.manifest.column_count,
@@ -1216,5 +1252,31 @@ mod tests {
         );
 
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// 登记列值的两种形态：表形态给物理表名，parquet 形态给 `cas:<sha256>`。
+    ///
+    /// 裸 sha 会被下游当成表名去 `duckdb_tables()` 里找（回收站还原预检就这么做），
+    /// 前缀是“这不是表名”的唯一标记。
+    #[test]
+    fn analytics_table_ref_marks_parquet_by_prefix() {
+        let sha = "a".repeat(64);
+        let physical = NewTableSnapshot::physical(
+            "tsnap_1",
+            SnapshotInstance::Project,
+            "rds_archive",
+            "arc_1",
+        );
+        assert_eq!(physical.analytics_table_ref(), "arc_1");
+
+        let parquet =
+            NewTableSnapshot::parquet("tsnap_2", SnapshotInstance::Project, sha.as_str());
+        assert_eq!(parquet.analytics_table_ref(), format!("cas:{sha}"));
+        assert_eq!(
+            analytics_table_ref_sha256(&parquet.analytics_table_ref()),
+            Some(sha.as_str())
+        );
+        assert_eq!(analytics_table_ref_sha256("arc_1"), None);
+        assert_eq!(analytics_table_ref_sha256("cas:"), None);
     }
 }

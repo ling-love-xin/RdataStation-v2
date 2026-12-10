@@ -10,7 +10,7 @@ use std::time::Duration;
 use chrono::Utc;
 use engine::persistence::project_db::ProjectDatabaseManager;
 
-use crate::store::table_asset::SnapshotInstance;
+use crate::store::table_asset::{SnapshotInstance, SnapshotStorage};
 use crate::table_asset::gc::{self, GcReport};
 
 /// 首次发现无引用后再等多久才真正回收。给崩溃恢复、并发读留窗口。
@@ -97,30 +97,32 @@ async fn gc_project(root: &std::path::Path, grace: Duration) -> Result<GcReport,
             report.kept += 1;
             continue;
         }
-        {
-            let hold = duck_handle.acquire().await.map_err(|e| e.to_string())?;
-            let mut guard = hold.lock().await;
-            let Some(duck) = guard.as_mut() else {
-                tracing::warn!("项目 DuckDB 写连接已释放，快照 GC 本轮跳过");
-                report.failed += 1;
-                continue;
-            };
-            let sql = format!(
-                "DROP TABLE IF EXISTS {}.{}.{};",
-                crate::global::quote_ident(shared::duckdb_root::PROJECT_ALIAS),
-                crate::global::quote_ident(&candidate.physical_schema),
-                crate::global::quote_ident(&candidate.physical_table),
-            );
-            if let Err(error) = duck.execute_batch(&sql) {
-                tracing::warn!(
-                    error = %error,
-                    snapshot = %candidate.snapshot_id,
-                    "项目快照 GC 删除物理表失败，保留候选下次重试"
+        // parquet 形态没有物理表：blob 是内容寻址的，孤儿由 CAS mark-sweep 收
+            // （可能被其它项目 / 其它版本共享，不能按哈希去删单个文件），这里只结算元数据。
+            if candidate.storage == SnapshotStorage::Table {
+                let hold = duck_handle.acquire().await.map_err(|e| e.to_string())?;
+                let mut guard = hold.lock().await;
+                let Some(duck) = guard.as_mut() else {
+                    tracing::warn!("项目 DuckDB 写连接已释放，快照 GC 本轮跳过");
+                    report.failed += 1;
+                    continue;
+                };
+                let sql = format!(
+                    "DROP TABLE IF EXISTS {}.{}.{};",
+                    crate::global::quote_ident(shared::duckdb_root::PROJECT_ALIAS),
+                    crate::global::quote_ident(&candidate.physical_schema),
+                    crate::global::quote_ident(&candidate.physical_table),
                 );
-                report.failed += 1;
-                continue;
+                if let Err(error) = duck.execute_batch(&sql) {
+                    tracing::warn!(
+                        error = %error,
+                        snapshot = %candidate.snapshot_id,
+                        "项目快照 GC 删除物理表失败，保留候选下次重试"
+                    );
+                    report.failed += 1;
+                    continue;
+                }
             }
-        }
         let finished = {
             let conn = pool.acquire().await.map_err(|e| e.to_string())?;
             let inner = conn.inner().map_err(|e| e.to_string())?;
