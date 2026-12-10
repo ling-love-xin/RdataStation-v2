@@ -68,7 +68,14 @@
 | `engine/src/services/session_init.rs` | 删 `rds_global` 拒绝规则 |
 | `store/src/persistence/analysis_sources.rs` | `PROJECT_ROOT` / `current_project_root` 的全局分支删除 |
 
-## 3. 资产：表型改 Parquet
+## 3. 资产：**全局库**表型改 Parquet
+
+**适用范围（2026-12-10 定稿）**：本节只改全局库那一侧的能力。项目侧的资产形态不动——
+项目表资产仍是 `analytics.rds_archive.arc_<snapshot>` 物理表，项目文件资产仍是文件，
+两者跟着项目文件走、不搬 CAS。所以项目侧不需要预取，§3.6 的预取只服务全局资产。
+
+"表型资产换 Parquet"的理由是**换掉全局 duckdb 这个存储容器**，不是要统一两侧形态；
+项目侧本来就有自己的 duckdb 文件，没有要换的东西。
 
 ### 3.1 落点
 
@@ -80,7 +87,8 @@
     └── tables/<hh>/<sha256>.parquet            ← 表型资产 blob（新增）
 ```
 
-表型资产**不再有** `rds_global.res_*` 表；一个版本 = 一个不可变 parquet + 一条 manifest。
+全局库表型资产**不再有** `rds_global.res_*` 表；一个版本 = 一个不可变 parquet + 一条 manifest。
+项目侧 `analytics.rds_archive.arc_*` 不受影响，继续保持表形态。
 
 ### 3.2 manifest 扩展
 
@@ -104,7 +112,7 @@
 | `table_ref` 指向全局表名 | 指向 manifest（与文件型相同结构） |
 | `restore_global_table_version` | 新 head 指向旧 manifest，不复制字节 |
 | `prune_version_tables` | 删 blob，交给 CAS mark-sweep（24h grace） |
-| `rds_archive.arc_*` 存档 | 同样落 parquet，schema 归 `arc` |
+| `rds_global.rds_archive.arc_*` 存档 | 同样落 parquet，schema 归 `arc`；项目侧 `rds_archive` 仍是物理表 |
 
 ### 3.4 类型边界
 
