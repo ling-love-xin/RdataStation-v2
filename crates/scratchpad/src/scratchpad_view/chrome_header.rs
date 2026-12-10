@@ -569,7 +569,3 @@ impl ScratchpadView {
         toolbar
     }
 }
-
-impl ScratchpadView {
-
-}

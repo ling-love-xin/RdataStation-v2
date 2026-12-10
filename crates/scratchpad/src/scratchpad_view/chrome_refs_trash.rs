@@ -358,7 +358,3 @@ impl ScratchpadView {
         (refs_section, trash_section)
     }
 }
-
-impl ScratchpadView {
-
-}

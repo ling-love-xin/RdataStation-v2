@@ -547,7 +547,3 @@ impl ScratchpadView {
         search_block
     }
 }
-
-impl ScratchpadView {
-
-}

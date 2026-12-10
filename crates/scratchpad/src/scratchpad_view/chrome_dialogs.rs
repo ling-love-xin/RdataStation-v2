@@ -1,6 +1,8 @@
 //! 四个弹窗（外部引用 / 导入 / 替换预览 / 标签）的渲染。
 //
 //! 由 `chrome.rs` 拆分而来（W5）：纯搬迁，行为与职责边界未变。
+//! 2026-12-10（刀56）：四个入口由 `&mut self` 收成 `&self` —— 函数体只读状态、
+//! 变更一律经 `entity.update(...)` 回到事件路径，为 `ScratchpadChrome` 纯渲染边界铺路。
 
 use shared::i18n::tr;
 use super::*;
@@ -13,7 +15,7 @@ use gpui_kit::component::label::Label;
 impl ScratchpadView {
     /// 添加外部引用弹窗（2026-10-12 原型「弹窗输入路径+别名」对齐）：
     /// gpui-kit Dialog + 路径/别名两个 TextField，确认后创建引用（on_ok 返回 true 关闭）。
-    pub(super) fn render_ref_dialog(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_ref_dialog(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let entity = cx.entity();
         let path_input = self.scratchpad.borrow().ref_path_input.clone();
         let alias_input = self.scratchpad.borrow().ref_alias_input.clone();
@@ -68,7 +70,7 @@ impl ScratchpadView {
     ///
     /// 内容 = 路径输入 +「加入」/「浏览…」+ 待导入清单（每行 ✕ 移除）；
     /// 确认走 `confirm_scratchpad_imports`（过滤不存在的路径 → 入队复制 → 关窗）。
-    pub(super) fn render_import_dialog(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_import_dialog(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let entity = cx.entity();
         let input = self.scratchpad.borrow().import_path_input.clone();
         let paths = self.scratchpad.borrow().import_paths.clone();
@@ -206,7 +208,7 @@ impl ScratchpadView {
     /// 内容 = 汇总行（多少处 / 多少文件 / 跳过多少）+ 每个文件的命中数与行级对照
     /// （红=替换前、绿=替换后）。点「替换」走 `confirm_replace_all`（按预览里的指纹
     /// 执行，计划后被改过的文件会被跳过）；取消不改任何文件。
-    pub(super) fn render_replace_dialog(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_replace_dialog(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let entity = cx.entity();
         let review = self.scratchpad.borrow().replace_review.clone();
         let close = {
@@ -390,7 +392,7 @@ impl ScratchpadView {
     ///
     /// 内容每帧从 `scratchpad` 状态重读（勾选态随 toggle 更新）；勾选 / 新建走事件路径
     /// （`toggle_entry_tag` / `create_entry_tag`），本方法只装配。
-    pub(super) fn render_tag_dialog(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_tag_dialog(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let entity = cx.entity();
         let scratchpad = self.scratchpad.clone();
         let new_input = self.scratchpad.borrow().tag_new_input.clone();
