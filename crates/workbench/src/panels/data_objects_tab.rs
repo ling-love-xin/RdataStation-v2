@@ -147,6 +147,10 @@ pub struct DataObjectsTab {
     /// 只在三件事发生时重建：清单变了（[`Self::refresh`] 写缓存后 / [`Self::render`] 发现
     /// 外部版本号变了）、段筛变了、搜索词变了。
     rows_cache: Option<(Option<Group>, String, Vec<data_objects::Object>)>,
+    /// 项目分析库表清单上次读取的失败原因（`None` = 读到了，或没有项目）。
+    ///
+    /// 与「库里真没表」必须分开：空清单 + 一条原因，用户才知道该去修连接还是该去建表。
+    tables_error: Option<String>,
 }
 
 impl DataObjectsTab {
@@ -184,6 +188,7 @@ impl DataObjectsTab {
             // 不能让「首次 render 又发现 epoch 变了」再白重取一遍
             seen_epoch: shared_epoch,
             rows_cache: None,
+            tables_error: None,
         };
         tab.refresh(cx);
         tab
@@ -408,6 +413,8 @@ impl DataObjectsTab {
             .map(|conn| conn.id.clone())
             .collect();
         self.registrations = collected.registered_sources.clone();
+        // 表清单读不到就别装「空库」：原因留在状态栏（见 render 的 status_bar）
+        self.tables_error = collected.tables_error.clone();
         collected.assets = self.assets_from_panel(cx);
         // 资产行单独存一份：`Object` 只带名字与版本，构造来源还要本体路径
         *self.shared.data_object_assets.borrow_mut() = collected.assets.clone();
@@ -783,6 +790,12 @@ impl DataObjectsTab {
                 tables
             ),
             None => "进程 DuckDB · —".to_string(),
+        };
+        // 表清单读不到时，状态栏说**原因**而不是照旧报内存：否则用户看着「表 0」去翻空库，
+        // 真正的问题（项目库被别的实例占着 / 还没切过来）一句都不露。
+        let status_text = match &self.tables_error {
+            Some(error) => format!("{count_label} · 表清单取不到：{error}"),
+            None => format!("{count_label} · {memory_label}"),
         };
         let colors = cx.theme().colors;
         let entity = cx.entity();
@@ -2475,7 +2488,7 @@ impl DataObjectsTab {
                     .overflow_hidden()
                     .text_ellipsis()
                     .debug_selector(|| "data-objects-status-text".to_string())
-                    .child(format!("{count_label} · {memory_label}")),
+                    .child(status_text),
             )
             .child({
                 let entity = entity.clone();

@@ -175,40 +175,21 @@ fn collect_flattened(
 ///
 /// **无项目时返回空**：资产库只有本项目那一份，不存在可退回的全局库。
 ///
-/// 查法与 `mock_generator::analysis_tables` 一致（`information_schema` + 过滤 `main` schema），
-/// 但**连接必须只读**（`ProjectDatabaseManager::open_read_only` 同款策略）：
-/// - 分析库是 DuckDB 单写者模型，写连接该由 `ProjectDatabaseManager` 独持；
-///   只读连接不拿写锁，可与项目主写连接并发——picker 只是**列名字**，没有写理由；
-/// - 反过来说，用可写模式打开一个**尚不存在**的分析库会把它**创建出来**（DuckDB 建库语义）：
-///   打开一次来源选择器就在项目里平白多一个空的 `analytics.duckdb`，那是副作用，不是查询。
+/// 取数走 `ProjectDatabaseManager::list_analysis_tables`（项目库会话句柄），
+/// **不再自己 open 一条**：文件由 `shared::duckdb_root` 独占，第二条连接（哪怕只读）
+/// 必报「另一个程序正在使用此文件」。失败只降级为空清单并留 warn——这是选择器，
+/// 不值得为一个候选清单拦住整个对话框。
 pub(super) fn collect_analysis_tables(project: Option<&project::ui::OpenProject>) -> Vec<String> {
     let Some(root) = project.map(|p| p.root.clone()) else {
         return Vec::new();
     };
-    analysis_tables_of(&engine::persistence::project_db::ProjectDatabaseManager::analysis_db_path(&root))
-}
-
-/// 从一台分析库（DuckDB 文件）里读 `main` 与归档 `rds_archive` 的表名（只读，失败一律空）。
-///
-/// 归档后的表资产只存在于 `rds_archive`；漏掉这一段会让每个表型资产都被误判失效。
-pub(crate) fn analysis_tables_of(path: &std::path::Path) -> Vec<String> {
-    let Ok(config) = duckdb::Config::default().access_mode(duckdb::AccessMode::ReadOnly) else {
-        return Vec::new();
-    };
-    let Ok(conn) = duckdb::Connection::open_with_flags(path, config) else {
-        return Vec::new();
-    };
-    let mut stmt = match conn.prepare(
-        "SELECT table_name FROM information_schema.tables \
-         WHERE table_schema IN ('main', 'rds_archive') ORDER BY 1",
-    ) {
-        Ok(stmt) => stmt,
-        Err(_) => return Vec::new(),
-    };
-    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else {
-        return Vec::new();
-    };
-    rows.filter_map(Result::ok).collect()
+    match engine::persistence::project_db::ProjectDatabaseManager::list_analysis_tables(&root) {
+        Ok(tables) => tables,
+        Err(error) => {
+            tracing::warn!(%error, "来源选择器读项目分析库表清单失败");
+            Vec::new()
+        }
+    }
 }
 
 /// 展开某一层时的按需 introspect。
@@ -280,30 +261,27 @@ pub(super) fn load_db_layer(
 #[cfg(test)]
 mod tests {
     // 刻意不用 `use super::*`：会把 gpui 的 `test` 属性宏带进作用域。
-    use super::analysis_tables_of;
+    // 这里只钉一条口径：库里没文件 → 空清单、且**不建库**（不产生副作用）。
+    // 「表名字读得到」在真项目上下文里验，见
+    // `crates/workbench/tests/data_objects_project_tables.rs`。
+    use super::collect_analysis_tables;
 
-    /// 分析库里的表名要读得到；库不存在时**空**而不是「顺手建一个」——
-    /// 只读打开对不存在的文件是 Err，这条同时钉住「picker 不产生副作用」。
     #[test]
-    fn analysis_tables_are_read_only_and_never_create_the_db() {
-        let dir = std::env::temp_dir().join(format!("rds-picker-an-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("建临时目录");
-        let path = dir.join("analytics.duckdb");
-        let _ = std::fs::remove_file(&path);
-        let conn = duckdb::Connection::open(&path).expect("造分析库");
-        conn.execute_batch("create table res_结果集_探查(id integer);")
-            .expect("写持久表");
-        drop(conn);
+    fn missing_project_db_yields_empty_without_creating_it() {
+        let root = std::env::temp_dir().join(format!("rds-picker-an-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时目录");
+        let db = engine::persistence::project_db::ProjectDatabaseManager::analysis_db_path(&root);
+        let _ = std::fs::remove_file(&db);
 
-        assert_eq!(
-            analysis_tables_of(&path),
-            vec!["res_结果集_探查".to_string()]
+        assert!(
+            engine::persistence::project_db::ProjectDatabaseManager::list_analysis_tables(&root)
+                .expect("缺文件不算错误")
+                .is_empty(),
+            "没有分析库 = 没有表"
         );
+        assert!(!db.exists(), "读清单不该把库创建出来");
 
-        let missing = dir.join("nope.duckdb");
-        assert!(analysis_tables_of(&missing).is_empty(), "不存在的库不给表");
-        assert!(!missing.exists(), "只读打开不该把库创建出来");
-
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(collect_analysis_tables(None).is_empty(), "没有项目就没有清单");
     }
 }

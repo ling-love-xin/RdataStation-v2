@@ -58,8 +58,6 @@ mod state;
 pub use db::{CatalogLevel, ConnBrief, DbCache, catalog_level, db_rows, schema_rows, table_rows};
 pub use dialog::{open_source_picker, open_source_picker_for_connection};
 pub use group::{SourceGroup, group_of, grouped};
-/// 取数（面板与对话框共用同一份 I/O，见 `components::data_objects`）
-pub(crate) use load::analysis_tables_of;
 pub use node::{NodeId, NodeKind, PICKER_MAX_DEPTH, Row, TempScope};
 pub use render::{RowAction, render_rows};
 pub use rows::{

@@ -21,7 +21,7 @@ use std::collections::HashMap;
 
 use crate::panels::Shared;
 
-use super::source_picker::{analysis_tables_of, persistent_table_label, split_persistent_tables};
+use super::source_picker::{persistent_table_label, split_persistent_tables};
 
 /// 行宽预算（面板窄到多少该丢哪列）：纯函数 + 实测常量，见模块注释。
 pub mod layout;
@@ -512,6 +512,11 @@ pub struct Collected {
     /// ⚠️ 只有 [`Self::project_open`] 为真时这份清单才是**权威全集**：没开项目时它必然是
     /// 空的（没有库可查），此时不能拿它判「某张表不在了」——否则每个表型资产都会被误标失效。
     pub analysis_tables: Vec<String>,
+    /// 读表清单失败的原因（`None` = 读到了，或本来就没项目）。
+    ///
+    /// 单独留一份而不是把错误塞进空的 `analysis_tables`：空清单有两种含义
+    /// （库里真没表 / 没读到），拿同一个空 `Vec` 表达会让用户对着"空库"找半天。
+    pub tables_error: Option<String>,
     /// 有没有打开项目（决定 `analysis_tables` 能不能当「表在不在」的判据）
     pub project_open: bool,
     pub result_sets: Vec<String>,
@@ -544,6 +549,7 @@ impl Collected {
         Self {
             connections: Vec::new(),
             analysis_tables: Vec::new(),
+            tables_error: None,
             // 没开项目：`analysis_tables` 不是权威全集，别拿它判失效
             project_open: false,
             result_sets: Vec::new(),
@@ -1695,7 +1701,7 @@ pub fn collect(shared: &Shared) -> Collected {
         // 没有项目：把上一次项目的别名 / 主源 / 项目根一起清掉
         engine::persistence::analysis_sources::clear_project();
     }
-    // 底座也跟着清单同步一次：切项目不重启时，`analytics` / `rds_global` 的路径必须跟着换
+    // 底座也跟着清单同步一次：切项目不重启时，`analytics` 的路径必须跟着换
     // （会话指纹含底座，下一次开联邦会话就会重建）
     crate::services::analysis_bases::sync(project.as_ref().map(|p| p.root.as_path()));
     // C7c：面板每次按当前项目重算清单时，把插件隧道的项目路径同步上是同一时机
@@ -1740,14 +1746,20 @@ pub fn collect(shared: &Shared) -> Collected {
             registered: registered_conn_ids.iter().any(|id| *id == item.id),
         })
         .collect();
-    let analysis_tables = project
-        .as_ref()
-        .map(|p| {
-            analysis_tables_of(
-                &engine::persistence::project_db::ProjectDatabaseManager::analysis_db_path(&p.root),
-            )
-        })
-        .unwrap_or_default();
+    // 项目分析库的表清单：走**项目库会话句柄**（`ProjectDatabaseManager`），
+    // 不自己 open 一条——文件由进程根连接独占，第二条连接（哪怕只读）必报
+    // 「另一个程序正在使用此文件」，而失败会被当成「库里没表」，把表段和
+    // 每个表型资产一起判死（2026-12-10 实测）。读不到就把原因带上去，别装空库。
+    let (analysis_tables, tables_error) = match project.as_ref() {
+        Some(p) => {
+            match engine::persistence::project_db::ProjectDatabaseManager::list_analysis_tables(&p.root)
+            {
+                Ok(tables) => (tables, None),
+                Err(error) => (Vec::new(), Some(error)),
+            }
+        }
+        None => (Vec::new(), None),
+    };
     let result_sets = engine::analysis::result_set::list_result_sets().unwrap_or_default();
     let loaded_tables = engine::analysis::result_set::list_loaded_tables().unwrap_or_default();
     // 联邦源：直接读**分析实例上的会话**（2026-11-26 单实例收口）。
@@ -1832,6 +1844,7 @@ pub fn collect(shared: &Shared) -> Collected {
     Collected {
         connections,
         analysis_tables,
+        tables_error,
         project_open,
         result_sets,
         loaded_tables,
@@ -1908,6 +1921,7 @@ mod tests {
                 registered: true,
             }],
             analysis_tables: vec!["res_订单明细_20261115103000".into(), "数据修复".into()],
+            tables_error: None,
             // sample 代表「项目开着」的常态：`analysis_tables` 是权威全集
             project_open: true,
             result_sets: vec!["tmp_q_结果_3".into()],

@@ -434,6 +434,48 @@ impl ProjectDatabaseManager {
         project_root.join(".RSmeta").join("analytics.duckdb")
     }
 
+    /// 项目分析库里的表名（`main` + 归档 `rds_archive`），**只读展示用**（数据对象面板 / 来源选择器）。
+    ///
+    /// 四条硬约束，缺一条就会重新踩「文件已被占用」或凭空建库：
+    /// 1. **不再开第二条连接**：文件由 `shared::duckdb_root` 的进程根连接独占，第二次
+    ///    `Connection::open`（哪怕 `READ_ONLY`）必报「另一个程序正在使用此文件」；
+    /// 2. **文件不存在 → 空清单**：打开项目不建分析库，第一次真正用引擎才建，读方不做副作用；
+    /// 3. 根连接已挂本项目 → 借一条 `USE analytics` 的会话克隆读 `information_schema`；
+    /// 4. 根连接挂在**别的**项目 → 报错，不替宿主换根（换根必须先拆实例，见 `duckdb_root` 模块头）。
+    pub fn list_analysis_tables(project_root: &Path) -> Result<Vec<String>, String> {
+        let db_path = Self::analysis_db_path(project_root);
+        if !db_path.is_file() {
+            return Ok(Vec::new());
+        }
+        let root = match shared::duckdb_root::current() {
+            Some(root) => {
+                let same = root
+                    .project_path()
+                    .is_some_and(|open| shared::duckdb_root::same_project_path(&open, &db_path));
+                if !same {
+                    return Err("分析实例还挂在别的项目上（切项目要先关闭再打开）".to_string());
+                }
+                root
+            }
+            // 文件在、根还没建：借 `ensure` 建一条（文件已存在，不会新建库）。
+            None => shared::duckdb_root::ensure(Some(&db_path))?,
+        };
+        let conn = root.handle(shared::duckdb_root::PROJECT_ALIAS)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT table_name FROM information_schema.tables \
+                 WHERE table_catalog = ?1 AND table_schema IN ('main', 'rds_archive') ORDER BY 1",
+            )
+            .map_err(|error| format!("读项目分析库表清单失败：{error}"))?;
+        let rows = stmt
+            .query_map([shared::duckdb_root::PROJECT_ALIAS], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|error| format!("读项目分析库表清单失败：{error}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("读项目分析库表清单失败：{error}"))
+    }
+
     /// 创建或打开项目数据库
     ///
     /// # 参数
