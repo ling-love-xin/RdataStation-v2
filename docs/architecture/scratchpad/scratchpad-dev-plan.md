@@ -306,6 +306,43 @@ W7 原先是「剪贴板锁在模块内、跨模块无通道」，两条候选�
 draw 三帧后断言 `sp-ref-child-note.sql` 有可见高度。
 **未做真机点击验收**：展开 / 下钻 / 重试三步仍要用户真点一次（并入 backlog §8 清单）。
 
+### 2026-12-11（刀59）— 引用目录手动刷新（W3 余项收口）
+
+**问题**：引用目录不归本模块 watcher 管（watch 只盯草稿模块根）。在应用外往引用目录里新增 /
+删掉文件，面板不会变——用户只能「收起再展开」骗出一次重读。这是 W3 落地时明确留下的余项。
+
+**为什么不自动重扫**：引用可能是盘符根，轮询要么慢（用户等不到）要么密（外接盘 / 网络盘被高频
+`read_dir` 拖住），而这块 UI 的常态是「不看」。所以选**显式刷新**：动作由用户发起，一次只读一层。
+
+**语义（三条，写死在动作里）**：
+
+| 维度 | 决定 | 为什么 |
+| --- | --- | --- |
+| 清谁 | 该目录 + 所有下钻过的子孙（`prune_ref_dir_branch`，`Path::starts_with` 按分量匹配） | 只清自己会让子目录还是旧内容；`starts_with` 按分量比较，`…/ext2` 不会被 `…/ext` 误伤 |
+| 何时读 | 仍展开 → 立刻重读这一层；收起 → 只清缓存、不读盘 | 刷新是「我现在要看见新内容」，在看不见的地方做 I/O 是白花 |
+| 展开态 | 不动 `ref_dirs_expanded` | 刷新后用户还停在同一个位置，不该被折回去再点一次 |
+
+**实现落点**：
+
+| 位置 | 改动 |
+| --- | --- |
+| `scratchpad_view.rs` | `prune_ref_dir_branch(nodes, dir)` 自由函数（纯逻辑，可直测） |
+| `actions_tags_refs.rs` | `refresh_scratchpad_ref_dir(dir, cx)`：剪分支 → 展开态才 `ensure_scratchpad_ref_dir` → `notify` |
+| `chrome_refs_trash.rs` | 引用行「打开」之后加刷新按钮（`sp-ref-refresh-{alias}`，仅 `is_ref_dir` 可见，图标 `icons/refresh-cw.svg`） |
+| `tests/refs.rs` | +2：`refresh_prunes_only_the_target_branch`（剪除边界）、`refresh_reloads_expanded_dirs_and_skips_collapsed_ones`（展开重读 / 收起只清缓存 / 展开态保留） |
+
+**图标事实（此前查错过的点，留档）**：`Icon::path("icons/xxx.svg")` 的路径由宿主的 `AssetSource`
+解析（`vendor/gpui-component/src/icon.rs:175`），本仓库 `AppAssets`（`crates/app/src/assets.rs`）只额外
+接管 `icons/db/*` 品牌包，其余原样交给 `gpui_kit::assets::AllAssets`——它是 **`gpui-kit-assets-0.12.0`
+内嵌的 1830 个 lucide**，所以 `folder.svg` / `pencil.svg` / `rotate-ccw.svg` / `refresh-cw.svg`
+**在仓库里查不到实体文件是正常的**，不代表路径失效。查图标是否存在要去
+`…/registry/src/*/gpui-kit-assets-0.12.0/assets/icons/`。
+
+**验证**：`cargo test -p rds-scratchpad` **85 passed / 0 failed / 0 warning**（原 83 + 新 2）；
+`cargo clippy --all-targets` 0/0；`cargo check -p rds-workbench -p rds-app` exit 0。
+提交 `415fe5ca`（4 files changed, +167）。规模 47 文件 **16631** 行。
+**未做真机点击验收**：外部增删文件 → 点刷新 → 内容更新（并入 backlog §8 第 16 条）。
+
 ### 11-29 ~ 12-09 补记（当时未入册）
 
 | 日期 | 内容 | 提交 / 位置 |

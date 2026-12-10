@@ -75,7 +75,7 @@
 | `src/scratchpad_view/actions_edit.rs` | 内联编辑与删除：`start` / `commit` / `cancel`、重命名、删除（含撤销栏与过期） |
 | `src/scratchpad_view/actions_search.rs` | 搜索与替换：内容搜索入队、全部/单文件替换、预览确认与取消、结果树展开 |
 | `src/scratchpad_view/actions_dialogs.rs` | 弹窗动作：导入五步（打开 / 浏览 / 加入 / 移除 / 确认 / 关闭）、打开本地文件、外部引用新增 |
-| `src/scratchpad_view/actions_tags_refs.rs` | 标签 / 书签分区 / 外部引用重定位与**目录浏览（展开·懒加载入队·重试）** / 回收站（还原、清空） |
+| `src/scratchpad_view/actions_tags_refs.rs` | 标签 / 书签分区 / 外部引用重定位与**目录浏览（展开·懒加载入队·重试·刷新）** / 回收站（还原、清空） |
 | `src/scratchpad_view/actions_nav.rs` | 导航与多选：打开 / 定位、视图统计与归档草稿请求、键盘移动、全选、可见键集 |
 | `src/scratchpad_view/actions_conflict.rs` | 冲突检测与 Diff 投递、文件信息、忽略冲突 |
 | `src/scratchpad_view/actions_clipboard.rs` | 剪贴板与导入落点：内部剪切/复制、粘贴（含系统剪贴板导入）、落点换算、导入入队 |
@@ -98,7 +98,7 @@
 | **拖入编辑器插入**（拖草稿行落到编辑器文本区 → 内容插到光标处；载荷 `shared::InsertFileDrag`，落点现读）+ **命中跳转到具体行**（点命中标题 → 打开文件并选中命中文本；行号 1 基 + 行内字节区间） | — |
 | 懒加载、排序（名称/大小/时间）、文件名过滤、**虚拟列表**（只渲染可视区）、空态大图标 + 按钮 | 归档/取回/版本已由资产库侧建成（**copy 语义**，非 move）；草稿箱侧入口已接（右键「归档为存档…」经 `ScratchpadHost::archive_drafts` 递绝对路径）。余 K8：归档时外部引用与 `file_meta` 的处置待产品裁决 |
 | 内容搜索（正则/大小写）+ **命中高亮**（含 Unicode 宽度变化字符的正确回射）+ **全部替换**（2026-12-10 改两阶段：先出「替换预览」——零写盘、每文件行级 `- / +` 对照、hunk 与文件数上限；确认后按内容指纹逐文件校验再写，预览后被外部改动的文件跳过并提示）+ **点命中标题打开该草稿并跳行** | — |
-| 外部引用（添加文件或目录 / 自定义别名 / 改名 / 打开 / 移除 / 可用性探测 / **失效后重新引用** / **目录级只读展开**：行首 chevron 展开一层，懒加载、一次一层、≤200 项、目录在前、后台读盘、失败留节点可重试，点文件用系统默认程序打开）、文件元数据（数据源绑定：读 `file_meta` + 写 `bind_connections` / `update_file_meta`） | 引用目录内**写操作**（拖入 / 改名 / 删除）有意不做：那会让「引用树里的选中」与「草稿树的选中」混成一套 |
+| 外部引用（添加文件或目录 / 自定义别名 / 改名 / 打开 / 移除 / 可用性探测 / **失效后重新引用** / **目录级只读展开**：行首 chevron 展开一层，懒加载、一次一层、≤200 项、目录在前、后台读盘、失败留节点可重试，点文件用系统默认程序打开 / **目录刷新**：清该目录及下钻子孙的缓存后重读一层，展开态保留）、文件元数据（数据源绑定：读 `file_meta` + 写 `bind_connections` / `update_file_meta`） | 引用目录内**写操作**（拖入 / 改名 / 删除）有意不做：那会让「引用树里的选中」与「草稿树的选中」混成一套；外部改动不做自动轮询（引用可能是盘符根），按需点刷新 |
 | **文件监控**（`notify` 递归监听模块根 + 1.2 s 去抖重拉；启动失败降级为手动 `↻`）+ **外部改动后自动重搜**已打开的搜索结果 | — |
 | **书签管理面**（2026-11-25 用户拍板：跨文件书签归草稿箱）：第四分区（草稿→书签→引用→回收站，VSCode 资源管理器式——多区展开均分 / 唯一展开占满 / 收起塌成头行沉底）；行 = 文件 · 行号 · **便签**（`Bookmark.label`，与编辑器悬停备注同一数据源）；点击跳行（复用搜索命中端口）；扫描走 jobs 后台（空结果不重扫、外部改动重扫） | 归档侧只读引用查看（归档搬 sidecar，差距清单③批次）；树行书签角标（可选增强） |
 | 面板侧：多选（Ctrl/Shift/Ctrl+A）、剪切/复制/**粘贴**（`Ctrl+V` + 右键「粘贴」，落点：文件夹 → 目录内、文件 → 同级父目录、无选中/多选 → 模块根；剪切成功后剪贴板即清空，不做二次粘贴）、**系统文件剪贴板互通**（2026-12-10：复制写 `CF_HDROP` → 资源管理器可粘；内部剪贴板为空时 `Ctrl+V` 读系统剪贴板并复制导入，文件与目录都认，外部源不删）、撤销栏（5s 自动消失）、右键菜单、F2/Del/Esc/↑↓/Enter/Ctrl+N、导入、打开所在位置、**脏点**（编辑器未保存修改）、只读模式禁写 | Phase D 回收站与资源删除的合并展示；应用内跨模块总线（归档 ↔ 草稿，见 backlog §7 建议 6） |
@@ -110,5 +110,5 @@
 
 - 设计（权威）：`docs/architecture/scratchpad/` 五件套——`README.md`（模块入口）· `scratchpad-architecture.md`（设计理念与架构 + 已知问题）· `scratchpad-prototype-design.md` + `scratchpad-prototype.html`（原型）· `scratchpad-dev-plan.md`（进度）· `scratchpad-user-guide.md`（使用手册）。
 - 对外宣传 / 新人先读：`docs/architecture/scratchpad/scratchpad-showcase.html`（视觉版：吸顶导航 + 关键数字 + 卡片排版）· `scratchpad-showcase.md`（可贴版：纯文本 + 流程图，适合 PR / wiki）。
-- 验证：`cargo check -p rds-scratchpad -j 2`；单测 `cargo test -p rds-scratchpad -j 2 --lib`（**83 项**：域逻辑 + 面板纯函数 + 后台任务 + 窗口级回归 + 书签扫描 + 引用目录浏览 + 系统剪贴板双向）。平台层另有 `cargo test -p rds-shared --lib file_clipboard`（`CF_HDROP` 编解码 5 项；`-- --ignored` 跑真机探针，会覆盖当前剪贴板）。
+- 验证：`cargo check -p rds-scratchpad -j 2`；单测 `cargo test -p rds-scratchpad -j 2 --lib`（**85 项**：域逻辑 + 面板纯函数 + 后台任务 + 窗口级回归 + 书签扫描 + 引用目录浏览与刷新 + 系统剪贴板双向）。平台层另有 `cargo test -p rds-shared --lib file_clipboard`（`CF_HDROP` 编解码 5 项；`-- --ignored` 跑真机探针，会覆盖当前剪贴板）。
 - **命令约定**：全量编译/测试必须限制并发（`cargo check-all` / `cargo test-all` 别名，含 `-j 2` 与 `RUST_MIN_STACK`）——并发链接重型 crate 会耗尽内存（DuckDB 已改动态链接）。

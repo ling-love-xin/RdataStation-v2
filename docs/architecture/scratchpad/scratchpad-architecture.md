@@ -518,10 +518,11 @@ multi-root 会把三件事的复杂度抬高一个量级：项目会话（一个
 
 ## 11. 测试策略
 
-- **crate 层（已自动化）**：`#[tokio::test]` + 临时项目目录 + 面板纯函数，覆盖 **83 项**（2026-12-10 刀58 后实测；22 tokio / 20 gpui / 41 普通）：
+- **crate 层（已自动化）**：`#[tokio::test]` + 临时项目目录 + 面板纯函数，覆盖 **85 项**（2026-12-11 刀59 后实测；22 tokio / 21 gpui / 42 普通）：
   模块根与元数据隔离、内部路径拒绝、回收站来源与原路径、跨模块还原拒绝、引用状态与重命名校验、引用重定位、绑定往返、绑定与最近执行回读（含预选优先级）、绝对路径→模块内相对路径、回执→草稿映射（模块过滤 + 后到者胜）、搜索正则与大小写、命中区间（含 Unicode 变宽回退）、递归复制与重名避让（同目录 `_copy` / 跨目录保留原名）、字面量/正则替换与 `$` 语义、**替换计划（零写盘、hunk 截断、指纹跳过过期文件）**、Diff 行分类与两侧行号、面板纯函数（排序/压平/模板后缀/搜索结果映射/脏点判据/Diff 行前级）、后台任务（根加载/目录加载/导入与清空回收站/粘贴/搜索替换两阶段）。
 - **面板层（窗口级，K10 已自动化，2026-10-09）**：gpui 测试窗口 + 最小宿主 `TestHost`，覆盖面板渲染不 panic +「↓ 选中 → 打开」经宿主端口收到绝对路径、只读拒绝经宿主提示、命中面板构建 + 跳转回调不误触发、工具栏两槽不叠压/不被压缩、最窄侧栏（256px）下的容量天花板（刀49：6+2 与 8+0 都恰好放得下，余量 0px，200px 才叠压）、**粘贴整链真落盘**（2026-12-10，`paste_lands_on_disk_beside_selection_and_at_root`：剪贴板 → 落点 → 后台 `Job::Paste` → `OpResult` 回填 → 磁盘断言）、**系统剪贴板双向**（刀51：`copy_publishes_absolute_paths_to_system_clipboard_but_cut_does_not` 钉「复制投绝对路径 / 剪切不投」；`paste_imports_files_from_system_clipboard_into_selected_folder` 钉「内部剪贴板空 → 读系统 → 文件与目录都复制进选中目录、外部源不删」）。真点击与真轮询仍见 `scratchpad-user-guide.md` §9 验收清单。
 - **引用目录浏览（刀58，2026-12-10）**：`ref_dir_listing_puts_directories_first_and_reports_truncation`（数据层排序与截断，纯函数）、`ref_dir_result_fills_the_tree_cache`（真后台线程 → `drain_ref_dirs` → 回填 + `loading` 归位）、`ref_dir_failure_stays_on_its_own_node`（读不到只留节点、**不写全局 `error`**）、`root_reload_prunes_only_detached_ref_caches`（重载只修剪脱离引用的分支，保留展开态）。展开/收起与下钻的点击仍属真点击范围。
+- **引用目录刷新（刀59，2026-12-11）**：`refresh_prunes_only_the_target_branch`（纯函数：只剪该目录及其子孙，同前缀兄弟目录不误伤）、`refresh_reloads_expanded_dirs_and_skips_collapsed_ones`（展开 → 清旧子项并重新 loading；收起 → 只清缓存不读盘；`ref_dirs_expanded` 不被折回）。外部增删文件 → 点刷新 → 内容更新仍属真点击范围。
 - **平台 FFI（`shared` 层）**：`shared/src/file_clipboard.rs` 的载荷编解码 5 项纯函数单测 + 1 项 `#[ignore]` 真机探针（写 `CF_HDROP` → 读回 → 与写入一致），并用 `Get-Clipboard -Format FileDropList` 从 Shell 侧交叉复核，证明跨进程格式兼容。**为什么不进草稿箱单测**：写系统剪贴板会覆盖用户当前剪贴板，必须是显式手动动作。
 - **搜索态结果树对齐（2026-10-11，元素级像素断言）**：`search_result_hit_text_aligns_with_file_name` —— 注入 `search_view`（1 条命中）→ `window.draw` 一帧 → `VisualTestContext::debug_bounds` 断言**命中明细文本起点与文件节点名文本起点 `origin.x` 相等**。**关键机制**：gpui 的 `.id()` 不注册 debug_bounds，必须用 `.debug_selector()`（`div::debug_selector`，test-support 下编译）——文件行/命中行文本容器两者都挂（`rows.rs`）。此前基于截图/OCR 的对齐验证全部作废（豆包内嵌浏览器前台覆盖 rds-app 窗口，读数矛盾）。
 - **未自动化原因（剩余部分）**：多选（Ctrl/Shift/Ctrl+A）、虚拟列表滚动、替换栏、脏点生灭、冲突条与 Diff 面板仍需真点击/真轮询环境；**弹窗类**（导入 / 导出 / 替换预览）在测试窗里无法渲染——`Dialog::render` 需要 `WindowState` 根实体（`gpui_component::root::WindowState::read` 直接 `expect`，实测 panic），补测要先给测试窗装 `Root`；架构约定窗口测试走宿主入口，已在 `workbench` 侧接续（§13.4 已清 K10，属后续工作项）。
@@ -603,10 +604,12 @@ multi-root 会把三件事的复杂度抬高一个量级：项目会话（一个
 | K14 | **两个弹窗形态不一致**：导入走系统原生 `prompt_for_paths`，引用走应用内 `Dialog`（用户「弹出窗口没实现」体感的来源） | **✅ 已修（2026-11-28，用户拍板改应用内）**：导入改为应用内 `Dialog`（路径输入 +「加入」+「浏览…」回填 + 清单去重 + ✕ 移除），与「添加外部引用」同形态；系统文件选择器退为弹窗里的填表辅助，不再直接弹 |
 
 仍开放（不在本轮范围）：多文件 Tab 边界（K7）。引用目录跨根展开（K6）已由刀58 落地为**只读浏览**
-（行首 chevron、懒加载一层、≤200 项、后台 `Job::LoadRefDir`、失败只留节点）。
+（行首 chevron、懒加载一层、≤200 项、后台 `Job::LoadRefDir`、失败只留节点）；
+刀59（2026-12-11）补齐 W3 余项：引用行加「刷新」——`prune_ref_dir_branch` 丢掉该目录及下钻子孙的
+缓存，展开态下重读一层、收起态只清缓存，`ref_dirs_expanded` 不动（不改「外部目录只读、不自动轮询」的判定）。
 巨型文件拆分（W5）已收口：`chrome.rs` 刀52 → 六个文件（≤620）、`store.rs` 刀53 → `store/` 十一个文件（≤946）、
-`actions.rs` 刀54 → 八个 `actions*.rs`（≤677）、`scratchpad_view/tests.rs` 刀55 → `tests/` 八个文件（≤407）；
-草稿箱 `src` 已无 1000 行以上文件，最大 `jobs.rs` 1389（2026-12-10 刀58 后实测）。
+`actions.rs` 刀54 → 八个 `actions*.rs`（≤726）、`scratchpad_view/tests.rs` 刀55 → `tests/` 八个文件（≤407）；
+草稿箱 `src` 已无 1000 行以上文件，最大 `jobs.rs` 1469（2026-12-11 刀59 后实测）。
 <span style="color:gray">（2026-11-28 基线：`chrome.rs` 2668 / `store.rs` 2525 / `actions.rs` 2095 / `tests.rs` 1681）</span>
 
 **渲染/状态类型化分家已落地（刀56 + 刀57，2026-12-10）**：`render_*` 全部挂到
