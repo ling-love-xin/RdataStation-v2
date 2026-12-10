@@ -261,6 +261,118 @@ fn expanded_ref_dir_draws_its_children(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// 刷新只丢指定分支（含下钻子孙），不吃别的目录；同前缀的兄弟目录不受影响。
+#[test]
+fn refresh_prunes_only_the_target_branch() {
+    use crate::scratchpad_view::{ScratchpadRefDirNode, prune_ref_dir_branch};
+
+    let root = std::path::PathBuf::from("D:/ext");
+    let node = || ScratchpadRefDirNode::default();
+    let mut nodes: std::collections::HashMap<std::path::PathBuf, ScratchpadRefDirNode> =
+        Default::default();
+    for p in [
+        root.clone(),
+        root.join("nested"),
+        root.join("nested").join("deep"),
+        std::path::PathBuf::from("D:/ext2"),
+    ] {
+        nodes.insert(p, node());
+    }
+
+    prune_ref_dir_branch(&mut nodes, &root);
+
+    assert!(!nodes.contains_key(&root), "目标目录自己的缓存也要丢（否则内容不变）");
+    assert!(!nodes.contains_key(&root.join("nested")), "下钻过的子目录必须一起丢");
+    assert!(
+        !nodes.contains_key(&root.join("nested").join("deep")),
+        "再深一层也要丢，否则子目录展开后还是旧内容"
+    );
+    assert!(
+        nodes.contains_key(&std::path::PathBuf::from("D:/ext2")),
+        "按路径分量匹配：同前缀的兄弟目录不能被误伤"
+    );
+}
+
+/// 刷新语义：展开的目录清缓存后立刻重读（loading 起）；收起的只清缓存不白读盘。
+#[gpui_kit::test]
+fn refresh_reloads_expanded_dirs_and_skips_collapsed_ones(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let base = panel_root("ref_refresh");
+    let open = base.join("open");
+    let shut = base.join("shut");
+    std::fs::create_dir_all(open.join("nested")).expect("建目录");
+    std::fs::create_dir_all(&shut).expect("建目录");
+
+    let host = host_with(Some(base.clone()), false);
+    let (panel, cx) = {
+        let host = host.clone();
+        cx.add_window_view(move |_window, cx| ScratchpadView::new(host, cx))
+    };
+
+    // 先给两个目录都灌一份「旧内容」，模拟已经展开看过。
+    let payload = |dir: &std::path::Path| scratchpad_jobs::RefDirPayload {
+        children: vec![scratchpad_jobs::RefChild {
+            name: "stale.txt".to_string(),
+            path: dir.join("stale.txt"),
+            is_dir: false,
+        }],
+        truncated: false,
+    };
+    cx.update(|_window, cx| {
+        panel.update(cx, |view, cx| {
+            view.apply_scratchpad_ref_dirs(
+                vec![
+                    scratchpad_jobs::RefDirResult {
+                        dir: open.clone(),
+                        result: Ok(payload(&open)),
+                    },
+                    scratchpad_jobs::RefDirResult {
+                        dir: shut.clone(),
+                        result: Ok(payload(&shut)),
+                    },
+                ],
+                cx,
+            );
+            view.scratchpad.borrow_mut().ref_dirs_expanded.insert(open.clone());
+        });
+    });
+
+    cx.update(|_window, cx| {
+        panel.update(cx, |view, cx| {
+            view.refresh_scratchpad_ref_dir(open.clone(), cx);
+            view.refresh_scratchpad_ref_dir(shut.clone(), cx);
+        });
+    });
+
+    let (open_node, shut_node, still_expanded) = cx.update(|_window, cx| {
+        let view = panel.read(cx);
+        let state = view.scratchpad.borrow();
+        (
+            state
+                .ref_dir_nodes
+                .get(&open)
+                .map(|n| (n.children.is_some(), n.loading)),
+            state
+                .ref_dir_nodes
+                .get(&shut)
+                .map(|n| (n.children.is_some(), n.loading)),
+            state.ref_dirs_expanded.contains(&open),
+        )
+    });
+    let (open_children, open_loading) = open_node.expect("展开的目录刷新后必须重新入队（有节点）");
+    assert!(!open_children, "旧子项必须清掉，否则刷新后看到的还是旧内容");
+    assert!(open_loading, "展开的目录刷新后应处于加载中（而不是留一个空节点）");
+    assert!(
+        shut_node.is_none(),
+        "收起的目录只丢缓存、不读盘：刷新不该在看不见的地方做 I/O"
+    );
+    assert!(still_expanded, "刷新不能把用户展开的状态折回去");
+
+    // 收尾：丢掉落进队列的那次读取结果，别影响后续用例。
+    let _ = scratchpad_jobs::drain_ref_dirs();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// 轮询等一次引用目录浏览结果（真实后台线程）。
 fn wait_ref_dirs() -> Vec<scratchpad_jobs::RefDirResult> {
     let deadline = Instant::now() + Duration::from_secs(20);

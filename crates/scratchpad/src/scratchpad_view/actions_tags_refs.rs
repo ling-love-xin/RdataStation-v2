@@ -305,4 +305,26 @@ impl ScratchpadView {
         self.ensure_scratchpad_ref_dir(dir, cx);
         cx.notify();
     }
+
+    /// 刷新一个外部目录的内容（W3 余项，2026-12-11）。
+    ///
+    /// 外部目录不归本模块的 watcher 管（watch 只盯草稿模块根），所以在应用外新增 /
+    /// 删除文件不会自己冒出来——以前只能收起再展开。刷新 = 丢掉这棵分支的缓存
+    /// （含下钻过的子目录，否则子目录还是旧内容）→ 仍展开就重读这一层；
+    /// 收起状态只清缓存，等下次展开自然重读（不在看不见的地方白读一次盘）。
+    pub(super) fn refresh_scratchpad_ref_dir(
+        &mut self,
+        dir: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let expanded = {
+            let mut v = self.scratchpad.borrow_mut();
+            prune_ref_dir_branch(&mut v.ref_dir_nodes, &dir);
+            v.ref_dirs_expanded.contains(&dir)
+        };
+        if expanded {
+            self.ensure_scratchpad_ref_dir(dir, cx);
+        }
+        cx.notify();
+    }
 }

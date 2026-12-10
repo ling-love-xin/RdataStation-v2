@@ -153,6 +153,18 @@ struct ScratchpadRefDirNode {
     error: Option<String>,
 }
 
+/// 丢掉 `dir` 及其所有下钻子孙的浏览缓存（「刷新目录」与引用失效共用）。
+///
+/// 只动缓存、**不动** `ref_dirs_expanded`：刷新后用户看到的还是同一个展开位置，
+/// 只是内容重新读了一遍，而不是整棵树折回去要再点一次。
+/// `Path::starts_with` 按路径分量比较，`…/ext2` 不会被 `…/ext` 误伤。
+fn prune_ref_dir_branch(
+    nodes: &mut HashMap<PathBuf, ScratchpadRefDirNode>,
+    dir: &std::path::Path,
+) {
+    nodes.retain(|path, _| !path.starts_with(dir));
+}
+
 /// 工具栏自定义面板发出的操作（类型别名，省掉每个调用点的泛型实参）
 pub type ScratchpadToolbarOp = toolbar_ui::ToolbarOp<ScratchpadToolbarItem>;
 

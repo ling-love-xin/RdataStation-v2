@@ -118,6 +118,17 @@ impl<'a> ScratchpadChrome<'a> {
                     });
                 }
             };
+            // 刷新（只在目录引用的按钮组里出现）：丢掉这棵分支的缓存再读一层，
+            // 解决「外部新增/删除的文件只能收起再展开才看见」（W3 余项，2026-12-11）。
+            let refresh_dir = {
+                let entity = entity.clone();
+                let dir = r.path.clone();
+                move |_: &gpui_kit::ClickEvent, _: &mut gpui_kit::Window, app: &mut App| {
+                    entity.update(app, |this, cx| {
+                        this.refresh_scratchpad_ref_dir(dir.clone(), cx)
+                    });
+                }
+            };
             let mut ref_block = div().v_flex().w_full();
             ref_block = ref_block.child(
                 div()
@@ -165,6 +176,16 @@ impl<'a> ScratchpadChrome<'a> {
                             .tooltip(tr("打开引用目标"))
                             .on_click(open_ref),
                     )
+                    .when(is_ref_dir, |this| {
+                        this.child(
+                            Button::new(format!("sp-ref-refresh-{}", r.alias))
+                                .ghost()
+                                .small()
+                                .icon(Icon::empty().path("icons/refresh-cw.svg"))
+                                .tooltip(tr("刷新目录内容"))
+                                .on_click(refresh_dir),
+                        )
+                    })
                     .child(
                         Button::new(format!("sp-ref-ren-{}", r.alias))
                             .ghost()
