@@ -126,6 +126,28 @@ fn generate_does_not_write_analysis_db() {
 }
 
 #[test]
+fn persist_lands_into_the_project_rsmeta_layout() {
+    // 生产布局：`<项目>/.RSmeta/analytics.duckdb`。这里的重点是**根能反推出项目**
+    // （secret / 扩展目录都靠它），所以不能只在临时目录里放一个裸 `analytics.duckdb`。
+    let (dir, _serial) = setup("persist_layout");
+    let db = dir.join(".RSmeta").join("analytics.duckdb");
+    std::fs::create_dir_all(db.parent().expect("父目录")).expect("建 .RSmeta");
+    let draft = draft("t_layout", 10);
+
+    let info = generate_at(Some(&db), &draft, None).expect("generate");
+    assert_eq!(
+        shared::duckdb_root::project_root_of(&db).as_deref(),
+        Some(dir.as_path()),
+        "生产布局要能被根反推"
+    );
+    let rows = persist_table_at(&db, &info).expect("persist");
+    assert_eq!(rows, 10);
+    assert_eq!(count_rows(&db, "t_layout"), 10);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn persist_creates_table_and_rejects_second_run() {
     let (dir, _serial) = setup("persist");
     let db = dir.join("analytics.duckdb");
