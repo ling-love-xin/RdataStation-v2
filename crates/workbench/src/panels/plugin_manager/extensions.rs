@@ -22,9 +22,9 @@ use gpui_kit::component::{IconName, Sizable, Size, Theme};
 use gpui_kit::*;
 
 use engine::duckdb::extensions::{
-    AbilityPolicyRow, ExtensionDrift, ExtensionEntry, ExtensionInventory, ReconcileAction,
-    disable_project_ability, enable_project_ability, inventory, project_ability_rows,
-    reconcile_extension,
+    AbilityPolicyRow, ConnectionPolicyView, ExtensionDrift, ExtensionEntry, ExtensionInventory,
+    ReconcileAction, disable_project_ability, enable_project_ability, inventory,
+    load_connection_policy, project_ability_rows, reconcile_extension, set_connection_auto_load,
 };
 
 use crate::ui;
@@ -51,6 +51,15 @@ pub(crate) struct ExtensionBoard {
     pub policy_busy: Option<&'static str>,
     /// 策略写入结果（true = 成功）
     pub policy_notice: Option<(bool, String)>,
+    /// 用户连接侧的扩展策略（`connection_extensions.policy`）：不是引擎那份，
+    /// 管的是「用户自己的 DuckDB 连接建连时自动加载什么」。无项目时为 `None`
+    pub connection: Option<ConnectionPolicyView>,
+    /// 连接侧策略读取失败的原话（修好之前按「全关」显示）
+    pub connection_error: Option<String>,
+    /// 正在写连接侧策略（开关写入期间禁点）
+    pub connection_busy: bool,
+    /// 连接侧策略写入结果（true = 成功）
+    pub connection_notice: Option<(bool, String)>,
 }
 
 /// 偏差的视觉等级（纯函数：具体颜色在 render 里取，这里只表达「多严重」）
@@ -137,14 +146,19 @@ impl super::PluginManagerPanel {
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let (loaded, policy) = cx
+            let (loaded, policy, connection) = cx
                 .background_executor()
                 .spawn(async move {
                     let loaded = inventory();
                     // 项目根取「进程当前项目」：与引擎侧策略门同一个来源，界面不另判一套
                     let project = shared::duckdb_root::current_project();
                     let policy = project_ability_rows(project.as_deref());
-                    (loaded, policy)
+                    // 连接侧那份只在有项目时读：没有项目就没有策略文件可读
+                    let connection = match project.as_deref() {
+                        Some(root) => load_connection_policy(root).map(Some),
+                        None => Ok(None),
+                    };
+                    (loaded, policy, connection)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -169,6 +183,16 @@ impl super::PluginManagerPanel {
                     Err(error) => {
                         state.policy.clear();
                         state.policy_error = Some(error);
+                    }
+                }
+                match connection {
+                    Ok(view) => {
+                        state.connection = view;
+                        state.connection_error = None;
+                    }
+                    Err(error) => {
+                        state.connection = None;
+                        state.connection_error = Some(error);
                     }
                 }
                 drop(state);
@@ -220,6 +244,53 @@ impl super::PluginManagerPanel {
                             format!("本项目已允许 {extension}")
                         } else {
                             format!("本项目已停用 {extension}")
+                        },
+                    ),
+                    Err(error) => (false, error),
+                });
+                drop(state);
+                this.load_extensions(cx);
+            });
+        }).detach();
+    }
+
+    /// 开关「用户连接建连时自动加载本项目白名单里的扩展」
+    ///
+    /// 与 `set_ability` 同一个形状：写盘在后台、回主线程重读，开关是受控的。
+    /// 只动 `auto_load`——白名单与指纹登记不在这个开关里，所以打开它不等于放行任意扩展。
+    pub(crate) fn set_connection_auto_load(&self, enabled: bool, cx: &mut Context<Self>) {
+        let board: Rc<RefCell<ExtensionBoard>> = self.extensions.clone();
+        {
+            let mut state = board.borrow_mut();
+            if state.connection_busy {
+                return;
+            }
+            state.connection_busy = true;
+            state.connection_notice = None;
+        }
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let project = shared::duckdb_root::current_project();
+                    match project.as_deref() {
+                        Some(root) => set_connection_auto_load(root, enabled),
+                        None => Err("没有打开项目：连接侧策略属于项目".to_string()),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let mut state = this.extensions.borrow_mut();
+                state.connection_busy = false;
+                state.connection_notice = Some(match result {
+                    Ok(_) => (
+                        true,
+                        if enabled {
+                            "本项目已打开：建连时自动加载白名单内的扩展".to_string()
+                        } else {
+                            "本项目已关闭：建连时不再自动加载扩展".to_string()
                         },
                     ),
                     Err(error) => (false, error),
@@ -476,6 +547,17 @@ pub(super) fn render_extensions(
             let busy = board.policy_busy == Some(row.extension);
             body = body.child(render_ability_row(row, theme, &manager, busy));
         }
+
+        // 连接侧（用户自己的 DuckDB 连接）：另一份 policy，与上面两份问题都不同——
+        // 上面是「分析库能不能挂某个源」，这里是「用户连接建连时自动 LOAD 什么」。
+        body = body.child(render_connection_policy(
+            board.connection.as_ref(),
+            board.connection_error.as_deref(),
+            board.connection_notice.clone(),
+            board.connection_busy,
+            theme,
+            &manager,
+        ));
         body
     });
 
@@ -549,6 +631,153 @@ fn render_ability_row(
                     tr("已允许")
                 } else {
                     tr("已停用")
+                }),
+        )
+}
+
+/// 「用户连接（DuckDB 扩展）」一节：本项目允许用户自己的 DuckDB 连接自动加载什么
+///
+/// 和上面两节的关系：清单答「本机有没有这个能力」，能力开关答「本项目允不允许分析库用」，
+/// 这一节答「用户连接建连时自动 LOAD 什么」。三者互不替代——所以三节各自带说明，
+/// 不靠标题让人猜。
+fn render_connection_policy(
+    view: Option<&ConnectionPolicyView>,
+    error: Option<&str>,
+    notice: Option<(bool, String)>,
+    busy: bool,
+    theme: &Theme,
+    manager: &Entity<super::PluginManagerPanel>,
+) -> impl IntoElement {
+    let mut section = div()
+        .mt_2()
+        .pt_2()
+        .border_t(ui::HAIRLINE)
+        .border_color(theme.colors.border)
+        .v_flex()
+        .gap_1()
+        .child(
+            div()
+                .text_color(theme.colors.foreground)
+                .child(tr("用户连接（DuckDB 扩展）")),
+        )
+        .child(
+            div()
+                .text_color(theme.colors.muted_foreground)
+                .child(tr(
+                    "用户自己的 DuckDB 连接，扩展与凭据都落在本项目目录里。\
+                     这里只控制「建连时自动加载什么」；默认关闭，且要求指纹已登记。",
+                )),
+        );
+
+    if let Some(error) = error {
+        return section.child(
+            div()
+                .text_color(theme.colors.danger)
+                .child(SharedString::from(error.to_string())),
+        );
+    }
+    if let Some((ok, text)) = notice {
+        section = section.child(
+            div()
+                .text_color(if ok {
+                    theme.colors.success
+                } else {
+                    theme.colors.danger
+                })
+                .child(SharedString::from(text)),
+        );
+    }
+    let Some(view) = view else {
+        return section.child(
+            div()
+                .text_color(theme.colors.muted_foreground)
+                .child(tr("还没有打开项目：连接侧策略属于项目，不存在全局状态。")),
+        );
+    };
+
+    let switch = Switch::new(SharedString::from("connection-extensions-auto-load"))
+        .checked(view.auto_load)
+        .with_size(Size::XSmall)
+        .disabled(busy);
+    let switch = if busy {
+        switch
+    } else {
+        switch.on_click({
+            let manager = manager.clone();
+            move |on, _, app| {
+                let wanted = *on;
+                manager.update(app, |this, cx| {
+                    this.set_connection_auto_load(wanted, cx);
+                });
+            }
+        })
+    };
+
+    let allow_line = if view.allow.is_empty() {
+        "白名单为空：即使打开开关也不会加载任何扩展".to_string()
+    } else {
+        format!("白名单：{}", view.allow.join("、"))
+    };
+    let fingerprint_line = if view.require_sha256 {
+        format!(
+            "已登记指纹 {} 个，指纹不符的一律不加载",
+            view.registered
+        )
+    } else {
+        format!("已登记指纹 {} 个，但指纹校验被关掉了", view.registered)
+    };
+
+    section
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .py_1()
+                .child(
+                    div()
+                        .w_48()
+                        .flex_none()
+                        .text_ellipsis()
+                        .child(tr("建连时自动加载扩展")),
+                )
+                .child(div().flex_1().min_w_0())
+                .child(switch)
+                .child(
+                    div()
+                        .w_16()
+                        .flex_none()
+                        .text_color(if view.auto_load {
+                            theme.colors.success
+                        } else {
+                            theme.colors.muted_foreground
+                        })
+                        .child(if busy {
+                            tr("写入中…")
+                        } else if view.auto_load {
+                            tr("已开启")
+                        } else {
+                            tr("已关闭")
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .text_color(theme.colors.muted_foreground)
+                .child(SharedString::from(allow_line)),
+        )
+        .child(
+            div()
+                .text_color(theme.colors.muted_foreground)
+                .child(SharedString::from(fingerprint_line)),
+        )
+        .child(
+            div()
+                .text_color(theme.colors.muted_foreground)
+                .child(if view.declared {
+                    tr("策略已写入本项目（connection_extensions.policy）")
+                } else {
+                    tr("本项目还没有写过这份策略：显示的是默认值，动开关才落盘。")
                 }),
         )
 }
