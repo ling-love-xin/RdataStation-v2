@@ -167,6 +167,9 @@
 ## E. 与其他模块的交互（一律右键）
 
 20. **洞察**：与数据库导航栏同一套取样口径（`SampleSource`），不另起第二套。
+    表型资产（`cas:<sha256>`）的取样是 `SELECT * FROM read_parquet('<本机 CAS 路径>')`——
+    它不需要「库里有这张表」，所以**不依赖表段清单**；blob 不在本机时跳过理由是
+    「资产不在本机（CAS 缺 parquet 快照）」，不是笼统的「本体不可读」（2026-12-10 刀 C）。
 21. **mock**：只输出对象结构（schema），产物不进面板。
 22. **草稿 / 导出**：同一条导出通道，两个目的地——草稿 = `{项目}/scratchpad/`（项目内可见目录，
     `scratchpad::MODULE_DIR_NAME`），导出 = 系统文件对话框任选路径。两者都不登记资产。
@@ -368,6 +371,12 @@
 
 ## 变更记录
 
+- 2026-12-10（表型资产的取样通道，刀 C）：`analysis_sources` 的 `asset:` 分支原来只认
+  `payload_rel_path`（`resources/` 下的文件副本），表型资产（`cas:<sha256>`）一律落到
+  「资产本体不可读」——**归档/升级出来的表资产拿不进洞察取样**。现在补 parquet 分支：
+  `SELECT * FROM read_parquet('<本机 CAS 路径>')`（条件：登记值是 `cas:` 且 blob 在本机），
+  blob 缺失时跳过理由改成「资产不在本机（CAS 缺 parquet 快照）」。
+  单测：`table_assets_are_sampled_through_read_parquet`（含 blob 移走后的降级）。
 - 2026-12-10（表段数据源修正，刀 A）：面板拿「项目分析库表清单」原来自己 `Connection::open`
   一条只读连接（`source_picker::analysis_tables_of`）。文件由 `shared::duckdb_root` 的进程根连接
   独占，第二条连接必报「另一个程序正在使用此文件」，且失败被吞成空 `Vec` —— 于是

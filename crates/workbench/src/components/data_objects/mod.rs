@@ -1434,7 +1434,19 @@ pub fn analysis_sources(
                             }
                         }
                     }
-                    _ => None,
+                    // **表型资产**：本体是 CAS 里的 parquet 快照（没有 `resources/` 下的文件副本）。
+                    // 取样就是 `SELECT * FROM read_parquet('<本机 CAS 路径>')`——
+                    // 与分析库里的表不同，这条读法不需要表在库里存在（方案 §3.1）。
+                    _ => row
+                        .and_then(|r| r.analytics_table.as_deref())
+                        .filter(|table| is_parquet_ref(table) && asset_blob_present(table))
+                        .and_then(asset_sql_ref)
+                        .map(|expr| {
+                            SampleSource::on_duckdb(
+                                format!("SELECT * FROM {expr}"),
+                                object.name.clone(),
+                            )
+                        }),
                 }
             }
             _ => None,
@@ -1450,7 +1462,18 @@ pub fn analysis_sources(
                 // 跳过的原因要说**为什么取不了数**，不要拿行内小标凑数：
                 // 小标现在是挂载三态（`已挂载 · 会话级`），说不了「整库没有取样这回事」
                 let reason = if key.starts_with("asset:") {
-                    "资产本体不可读"
+                    // 表型资产取不到数的原因只有一种：parquet 快照不在本机 CAS 里
+                    // （跨机器打开项目时常见）。说清楚，别让人以为资产坏了。
+                    let missing_blob = assets
+                        .iter()
+                        .find(|a| format!("asset:{}", a.resource_id) == *key)
+                        .and_then(|a| a.analytics_table.as_deref())
+                        .is_some_and(is_parquet_ref);
+                    if missing_blob {
+                        "资产不在本机（CAS 缺 parquet 快照）"
+                    } else {
+                        "资产本体不可读"
+                    }
                 // 库文件挂的是 catalog，整库取样不成立：要在源段里按库表选
                 } else if matches!(key.split_once(':'), Some(("fileview", _))) {
                     "整库文件，按库表取样"
@@ -2603,6 +2626,43 @@ mod tests {
             None,
         );
         assert_eq!(dup.0.len(), 1, "{:?}", dup.0);
+    }
+
+    /// 表型资产的取样通道：快照在 `cas:<sha>` 里，取样就是 `read_parquet('<本机路径>')`；
+    /// blob 不在本机时说「资产不在本机」，而不是笼统的「本体不可读」。
+    #[test]
+    fn table_assets_are_sampled_through_read_parquet() {
+        let cas = analytics_resource::table_asset::parquet::system_table_cas().expect("CAS");
+        let sha = "ab".repeat(32);
+        let blob = cas.blob_path(&sha).expect("blob 路径");
+        std::fs::create_dir_all(blob.parent().expect("父目录")).expect("建 CAS 目录");
+        std::fs::write(&blob, b"PAR1").expect("写占位 blob");
+
+        let mut c = sample();
+        c.assets = vec![AssetRow {
+            name: "订单快照".into(),
+            version: 1,
+            detail: "cas · 1.2 MB".into(),
+            // 表型资产没有 `resources/` 下的文件副本：本体只在 CAS 里
+            payload_rel_path: None,
+            resource_id: "arp_cas".into(),
+            analytics_table: Some(format!("cas:{sha}")),
+        }];
+        let rows = objects(&c);
+        let picked = vec!["asset:arp_cas".to_string()];
+
+        let (sources, skipped) = super::analysis_sources(&rows, &picked, &c.assets, None);
+        assert_eq!(sources.len(), 1, "表型资产应能取样：{skipped:?}");
+        assert!(sources[0].sql.contains("read_parquet("), "{:?}", sources[0].sql);
+        assert!(sources[0].sql.contains(&sha), "引用里要带 sha：{:?}", sources[0].sql);
+        assert_eq!(sources[0].label, "订单快照");
+
+        // blob 被移走（跨机器打开）：不是「资产坏了」，是本机没有本体
+        std::fs::remove_file(&blob).expect("删占位 blob");
+        let (sources, skipped) = super::analysis_sources(&rows, &picked, &c.assets, None);
+        assert!(sources.is_empty(), "{sources:?}");
+        assert_eq!(skipped.len(), 1);
+        assert!(skipped[0].contains("不在本机"), "{skipped:?}");
     }
 
     /// 只有结果集（`result:`）能走落库通道；给人看的名字要去掉临时前缀。
