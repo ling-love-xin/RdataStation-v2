@@ -23,7 +23,6 @@ const INSIGHT_KINDS: &[SourceKind] = &[
     SourceKind::Connected,
     SourceKind::Scratchpad,
     SourceKind::Analysis,
-    SourceKind::AnalysisGlobal,
     SourceKind::External,
     SourceKind::InsightSample,
 ];
@@ -82,13 +81,6 @@ fn confirm(shared: &Shared, state: &Rc<RefCell<PickerState>>, window: &mut Windo
                 let label = format!("analytics.{table}");
                 let source =
                     SampleSource::on_duckdb(format!("SELECT * FROM \"{table}\""), label.clone());
-                sources.push((source, label));
-            }
-            Picked::AnalysisGlobal(table) => {
-                // 全局分析库是跨项目共用、只读；取样由持久层另开短命会话（`on_global`），
-                // 结果搬进进程单例的登记版 `tmp_i_`，下游读法与其它来源一致。
-                let label = format!("全局 · {table}");
-                let source = SampleSource::on_global(table, label.clone());
                 sources.push((source, label));
             }
             Picked::InsightSample(table) => {

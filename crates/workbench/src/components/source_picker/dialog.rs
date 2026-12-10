@@ -1,4 +1,4 @@
-﻿//! 对话框外壳：根 tab、三分法主体（一棵树）、搜索框、键盘、最近使用、底部栏。
+//! 对话框外壳：根 tab、三分法主体（一棵树）、搜索框、键盘、最近使用、底部栏。
 //!
 //! 为什么从 `mod.rs` 挪出来：这是「一个模态长什么样 + 怎么被操作」的全部代码，
 //! 与状态 / 行模型 / 数据访问无关。混在一起时 `mod.rs` 永远是全模块最胖的文件。
@@ -28,7 +28,7 @@ use crate::panels::Shared;
 use super::db::{db_rows, ConnBrief};
 use super::group::{grouped, SourceGroup};
 use super::load::{collect_analysis_tables, collect_drafts, load_db_layer};
-use super::node::{ArchiveScope, NodeId, NodeKind, Row, TempScope};
+use super::node::{NodeId, NodeKind, Row, TempScope};
 use super::render::{needs_virtual_list, render_rows, row_element, virtual_viewport_rem, RowAction};
 use super::rows::{
     analysis_table_rows, draft_rows, external_row, group_id_row, insight_sample_rows,
@@ -149,7 +149,7 @@ fn file_group_rows(s: &PickerState) -> Vec<Row> {
         // 项目分析库里有两类表：项目自建的分析表，与「结果集落库」出来的持久表。
         // 持久表一多（名字还都带时间戳）就会把真正的分析表挤到下面去，所以单列一段。
         let (plain, persisted) = split_persistent_tables(&s.analysis_tables);
-        out.extend(analysis_table_rows(2, &plain, ArchiveScope::Project));
+        out.extend(analysis_table_rows(2, &plain));
         if !persisted.is_empty() {
             out.push(
                 Row::new(
@@ -160,30 +160,8 @@ fn file_group_rows(s: &PickerState) -> Vec<Row> {
                 )
                 .with_meta(format!("{} 张", persisted.len())),
             );
-            out.extend(persistent_table_rows(3, &persisted, ArchiveScope::Project));
+            out.extend(persistent_table_rows(3, &persisted));
         }
-    }
-
-    // 全局分析表：与「本项目」并列成第二段，不混排——用户必须一眼看出自己动的是
-    // 跨项目共用的那一份（`{system}/analytics.duckdb`，只读；取样另开短命会话）。
-    if s.kinds.contains(&SourceKind::AnalysisGlobal) {
-        let mut folder = Row::new(
-            NodeId::Path("file:archive-global".to_string()),
-            1,
-            NodeKind::Folder,
-            "资产库 · 全局",
-        );
-        if s.global_tables.is_empty() {
-            folder = folder.with_meta("只读 · 暂无全局表");
-        } else {
-            folder = folder.with_meta(format!("只读 · {} 张表", s.global_tables.len()));
-        }
-        out.push(folder);
-        out.extend(analysis_table_rows(
-            2,
-            &s.global_tables,
-            ArchiveScope::Global,
-        ));
     }
 
     if s.kinds.contains(&SourceKind::External) {
@@ -278,12 +256,9 @@ fn render_body(
                     s.toggle(id.clone(), picked);
                     s.note = None;
                 }
-                NodeId::AnalysisTable { scope, table } => {
+                NodeId::AnalysisTable { table } => {
                     let mut s = state.borrow_mut();
-                    let picked = match scope {
-                        ArchiveScope::Project => Picked::Analysis(table.clone()),
-                        ArchiveScope::Global => Picked::AnalysisGlobal(table.clone()),
-                    };
+                    let picked = Picked::Analysis(table.clone());
                     s.toggle(id.clone(), picked);
                     s.note = None;
                 }
@@ -731,13 +706,6 @@ fn open_with_conns(
     let drafts = collect_drafts(shared);
     let project = shared.project.borrow().clone();
     let analysis = collect_analysis_tables(project.as_ref());
-    // ③-b 全局分析表：只在启用该叶子时去挂（短命会话只读挂
-    // `{system}/analytics.duckdb`；没初始化 / 撞锁都不该让整个对话框开不出来）
-    let global_tables = if config.kinds.contains(&SourceKind::AnalysisGlobal) {
-        engine::analysis::global::global_tables("C_source_picker").unwrap_or_default()
-    } else {
-        Vec::new()
-    };
     // ⑤ 结果集：只有启用该叶子时才查库（它是进程单例里的 `tmp_q_` 表，查不到也不报错）
     let result_sets = if config.kinds.contains(&SourceKind::ResultSet) {
         engine::analysis::result_set::list_result_sets().unwrap_or_default()
@@ -766,13 +734,7 @@ fn open_with_conns(
     if note.is_none() && config.kinds.contains(&SourceKind::Analysis) && analysis.is_empty() {
         note = Some("资产库为空或不可用（可先做一次分析）".to_string());
     }
-    // 全局段的空态单独说：它跟「项目里还没有分析」是两件事（一个不该被另一个掩盖）
-    if note.is_none() && config.kinds.contains(&SourceKind::AnalysisGlobal) && global_tables.is_empty()
-    {
-        note = Some(
-            "全局分析库为空或暂时不可用（它由系统库维护；被占用时也会读不到）".to_string(),
-        );
-    }
+    // 结果集的空态单独说：它跟「项目里还没有分析」是两件事（一个不该被另一个掩盖）
     if note.is_none() && config.kinds.contains(&SourceKind::ResultSet) && result_sets.is_empty() {
         note = Some("还没有结果集：先跑一次查询，结果集会作为临时表出现在这里".to_string());
     }
@@ -787,7 +749,6 @@ fn open_with_conns(
         conns,
         drafts,
         analysis,
-        global_tables,
         result_sets,
         insight_samples,
     )));

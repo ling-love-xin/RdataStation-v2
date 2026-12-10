@@ -60,7 +60,7 @@ pub use dialog::{open_source_picker, open_source_picker_for_connection};
 pub use group::{SourceGroup, group_of, grouped};
 /// 取数（面板与对话框共用同一份 I/O，见 `components::data_objects`）
 pub(crate) use load::analysis_tables_of;
-pub use node::{ArchiveScope, NodeId, NodeKind, PICKER_MAX_DEPTH, Row, TempScope};
+pub use node::{NodeId, NodeKind, PICKER_MAX_DEPTH, Row, TempScope};
 pub use render::{RowAction, render_rows};
 pub use rows::{
     analysis_table_rows, draft_rows, external_row, insight_sample_rows, is_persistent_table,
@@ -79,11 +79,6 @@ pub enum SourceKind {
     Scratchpad,
     /// ③ 资产库（原「资源分析」）——`{项目}/.RSmeta/analytics.duckdb` 的内部表
     Analysis,
-    /// ③-b 全局分析表——`{system}/analytics.duckdb` 里的表（只读；跨项目共用）
-    ///
-    /// 为什么不并入 `Analysis`：两段的**写入面**不同（全局是单写者、项目是本项目副本），
-    /// 树上必须分两行，用户得一眼看出自己动的是哪一份（`ArchiveScope`）。
-    AnalysisGlobal,
     /// ④ 外部文件（rfd 系统对话框）
     External,
     /// ⑤ 结果集临时表（仅结果集二次分析启用；洞察 / 联邦裁剪掉，当前未实装）
@@ -99,7 +94,6 @@ impl SourceKind {
             Self::Connected => "已连接数据库",
             Self::Scratchpad => "草稿箱",
             Self::Analysis => "资产库",
-            Self::AnalysisGlobal => "全局分析表",
             Self::External => "外部文件",
             Self::ResultSet => "结果集",
             Self::InsightSample => "洞察产物",
@@ -125,8 +119,6 @@ pub enum Picked {
     Draft(String, PathBuf),
     /// 资产库分析表（当前只接本项目副本）
     Analysis(String),
-    /// 全局分析表（`{system}/analytics.duckdb`，只读；取样走全局会话）
-    AnalysisGlobal(String),
     /// 外部文件绝对路径
     External(PathBuf),
     /// 结果集临时表（`tmp_q_`，本机单例）：二次分析的入口
@@ -142,7 +134,6 @@ impl Picked {
             Self::Db(..) => SourceKind::Connected,
             Self::Draft(..) => SourceKind::Scratchpad,
             Self::Analysis(..) => SourceKind::Analysis,
-            Self::AnalysisGlobal(..) => SourceKind::AnalysisGlobal,
             Self::External(..) => SourceKind::External,
             Self::ResultSet(..) => SourceKind::ResultSet,
             Self::InsightSample(..) => SourceKind::InsightSample,
@@ -156,8 +147,6 @@ impl Picked {
             Self::Db(_, t) => format!("{} · {}", t.schema, t.name),
             Self::Draft(rel, _) => rel.clone(),
             Self::Analysis(t) => t.clone(),
-            // 全局表加前缀：按钮上必须能看出「这是全局那份」
-            Self::AnalysisGlobal(t) => format!("全局 · {t}"),
             Self::ResultSet(t) => t.clone(),
             Self::InsightSample(t) => t.clone(),
             Self::External(p) => p
@@ -182,8 +171,6 @@ pub struct PickerState {
     drafts: Vec<(String, PathBuf)>, // (相对路径, 绝对路径)
     // ③ 资产库
     analysis_tables: Vec<String>,
-    /// ③-b 全局分析表（`{system}/analytics.duckdb`；只读，跨项目共用）
-    global_tables: Vec<String>,
     // ⑤ 结果集（进程单例里的 `tmp_q_` 表）
     result_sets: Vec<String>,
     /// ⑥ 洞察产物（进程单例里的 `tmp_i_` 表）
@@ -209,7 +196,6 @@ impl PickerState {
         conns: Vec<ConnectionItem>,
         drafts: Vec<(String, PathBuf)>,
         analysis: Vec<String>,
-        global_tables: Vec<String>,
         result_sets: Vec<String>,
         insight_samples: Vec<String>,
     ) -> Self {
@@ -225,7 +211,6 @@ impl PickerState {
             db_cache: DbCache::new(),
             drafts,
             analysis_tables: analysis,
-            global_tables,
             result_sets,
             insight_samples,
             picked: Vec::new(),
@@ -337,14 +322,6 @@ impl PickerState {
         })
     }
 
-    /// ③-b 全局分析表选中的表名（裸名，SQL 由 `SampleSource::on_global` 拼别名）。
-    pub fn picked_analysis_global(&self) -> Option<String> {
-        self.find_map(|p| match p {
-            Picked::AnalysisGlobal(t) => Some(t.clone()),
-            _ => None,
-        })
-    }
-
     /// ④ 外部文件选中的绝对路径。
     pub fn picked_external(&self) -> Option<PathBuf> {
         self.find_map(|p| match p {
@@ -389,7 +366,7 @@ pub type ConfirmStrategy = Rc<dyn Fn(&Shared, &Rc<RefCell<PickerState>>, &mut Wi
 mod tests {
     // 刻意不用 `use super::*`：会把 gpui 的 `test` 属性宏带进作用域，
     // `#[test]` 会解析到它自己（recursion limit reached，见 gpui-kit-dev「窗口测试」）
-    use super::node::{ArchiveScope, NodeId};
+    use super::node::NodeId;
     use super::{Picked, PickerState, SourceKind, TableCandidate};
     use std::path::PathBuf;
 
@@ -404,12 +381,6 @@ mod tests {
         assert_eq!(
             Picked::Analysis("orders".into()).kind(),
             SourceKind::Analysis
-        );
-        // 全局表必须自成一档：断言「不会被派发成项目资产库」，
-        // 否则会拿项目单例的出口去读全局表（读不到，还以为是数据没了）
-        assert_eq!(
-            Picked::AnalysisGlobal("g_orders".into()).kind(),
-            SourceKind::AnalysisGlobal
         );
         assert_eq!(
             Picked::External(PathBuf::from("C:/data/x.csv")).kind(),
@@ -435,10 +406,9 @@ mod tests {
     fn toggle_is_replace_in_single_mode_and_add_remove_in_multi_mode() {
         let kinds: &'static [SourceKind] = &[SourceKind::Analysis];
         let mut single =
-            PickerState::new(kinds, false, vec![], vec![], vec![], vec![], vec![], vec![]);
+            PickerState::new(kinds, false, vec![], vec![], vec![], vec![], vec![]);
         single.toggle(
             NodeId::AnalysisTable {
-                scope: ArchiveScope::Project,
                 table: "a".into(),
             },
             Picked::Analysis("a".into()),
@@ -448,7 +418,7 @@ mod tests {
         assert_eq!(single.selected_label().as_deref(), Some("b"));
 
         let mut multi =
-            PickerState::new(kinds, true, vec![], vec![], vec![], vec![], vec![], vec![]);
+            PickerState::new(kinds, true, vec![], vec![], vec![], vec![], vec![]);
         let a = NodeId::Path("a".into());
         let b = NodeId::Path("b".into());
         multi.toggle(a.clone(), Picked::Analysis("a".into()));
@@ -463,13 +433,8 @@ mod tests {
 
     /// 同一张表在两份分析库里时，按钮文案要让用户看出是哪一份。
     #[test]
-    fn global_label_is_distinguishable_from_the_project_copy() {
+    fn analysis_label_is_the_bare_table_name() {
         assert_eq!(Picked::Analysis("orders".into()).label(), "orders");
-        assert_eq!(
-            Picked::AnalysisGlobal("orders".into()).label(),
-            "全局 · orders"
-        );
-        assert_eq!(SourceKind::AnalysisGlobal.label(), "全局分析表");
     }
 
     /// 确认按钮文案：有 schema 时折进标签，与树上的表行标签一致

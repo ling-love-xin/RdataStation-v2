@@ -173,9 +173,7 @@ fn collect_flattened(
 
 /// 「资产库 · 本项目」的内部表清单（`{项目}/.RSmeta/analytics.duckdb`）。
 ///
-/// **无项目时返回空**，不再退回全局分析库：全局那份由独立的「资产库 · 全局」段
-/// （`SourceKind::AnalysisGlobal`）负责。退回会让同一张全局表在两个段里各出现一次，
-/// 用户无法判断自己选的是哪一份（两段并列的前提就是**不混排**）。
+/// **无项目时返回空**：资产库只有本项目那一份，不存在可退回的全局库。
 ///
 /// 查法与 `mock_generator::analysis_tables` 一致（`information_schema` + 过滤 `main` schema），
 /// 但**连接必须只读**（`ProjectDatabaseManager::open_read_only` 同款策略）：

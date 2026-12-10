@@ -28,20 +28,23 @@ fn open_analytics_table(host: &ResourceHost, detail: &ArchiveDetail, cx: &mut Ap
     } else {
         format!("rds_archive.{table}")
     };
-    // 全局行的本体在**全局**分析库（另一个文件）：只能经短命会话挂 `rds_global`
-    // 读；项目行的表就在当前项目库里，直取即可。
-    let source = match detail.scope {
-        crate::model::RowScope::Global => {
-            insight::SampleSource::on_global(table_ref, detail.name.clone())
-        }
-        _ => {
-            let sql = format!(
-                "SELECT * FROM {};",
-                crate::global::sql::qualified_ident(&table_ref)
-            );
-            insight::SampleSource::on_duckdb(sql, detail.name.clone())
-        }
-    };
+    // 表形态（全局库当存储容器时代）的存量行：那个 catalog 已退役，没有连接读得到它。
+    // 只能提示重新升级，不能拿一个必报 Catalog Error 的表名去查。
+    if detail.scope == crate::model::RowScope::Global {
+        host.notice(
+            format!(
+                "资产库：「{}」是表形态的存量版本（全局分析库已退役），请重新升级一次生成 parquet 快照",
+                detail.name
+            ),
+            cx,
+        );
+        return;
+    }
+    let sql = format!(
+        "SELECT * FROM {};",
+        crate::global::sql::qualified_ident(&table_ref)
+    );
+    let source = insight::SampleSource::on_duckdb(sql, detail.name.clone());
     host.backend
         .open_insight_source_table(source, detail.name.clone(), cx);
 }
@@ -74,28 +77,21 @@ fn open_blob_sample(host: &ResourceHost, sha256: &str, label: &str, cx: &mut App
     }
 }
 
-/// 全局引用：按引用行登记的全局实际表名，短命只读挂载取样（与全局行同一路径）。
+/// 全局引用：登记值是 `cas:<sha256>` 时按本机 blob 取样；其余是表形态存量行，
+/// 全局分析库已退役、读不到，只能提示重新升级。
 fn open_global_ref(host: &ResourceHost, detail: &ArchiveDetail, cx: &mut App) {
     let Some(table) = detail.source_table.as_deref() else {
         host.notice(tr("资产库：这条全局引用没有登记全局表名，无法取样"), cx);
         return;
     };
     let label = detail.alias.clone().unwrap_or_else(|| detail.name.clone());
-    // 全局表资产同样可能是 parquet 快照（登记值是 `cas:<sha256>`）：按 blob 取样。
     if let Some(sha256) = crate::table_asset::analytics_table_ref_sha256(table) {
         open_blob_sample(host, sha256, &label, cx);
         return;
     }
-    let table_ref = if table.contains('.') {
-        table.to_string()
-    } else {
-        format!("rds_archive.{table}")
-    };
-    let source = insight::SampleSource::on_global(table_ref, label.clone());
-    host.backend.open_insight_source_table(source, label, cx);
     host.notice(
         format!(
-            "资产库：已在洞察面板打开全局引用「{}」（取样）——全局表只读",
+            "资产库：「{}」是表形态的存量引用（全局分析库已退役），请重新升级一次生成 parquet 快照",
             detail.name
         ),
         cx,

@@ -36,24 +36,12 @@ pub enum NodeId {
     },
     /// 文件：草稿箱相对路径 / 外部文件绝对路径 / 资产库归档文件
     Path(String),
-    /// 资产库分析表：身份是「哪个库 + 表名」（§09 全局段与本项目段并列，
-    /// 表名本身带 `G_` 前缀，不另加符号）
-    AnalysisTable { scope: ArchiveScope, table: String },
+    /// 资产库分析表：身份是表名（资产库只有本项目那一份）
+    AnalysisTable { table: String },
     /// DuckDB 临时表：`scope` 决定「本机可见」还是「仅会话可见」
     Temp { scope: TempScope, table: String },
     /// 洞察产物（`tmp_i_`，进程单例）：二次分析的「再分析」入口
     InsightSample(String),
-}
-
-/// 资产库分析表所在的分析库。
-///
-/// `Project` = `{项目}/.RSmeta/analytics.duckdb`；`Global` = `{system}/analytics.duckdb`
-/// （单写者，登记在 `{system}/global.db`）。两段在树里并列不混排：用户必须一眼看出
-/// 自己改的是本项目副本还是全局原表。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ArchiveScope {
-    Project,
-    Global,
 }
 
 /// 临时表的可见范围——正是结果集条目必须用 pill 标注的那件事。
@@ -86,13 +74,7 @@ impl NodeId {
                 schema,
             } => format!("db-schema/{conn}/{catalog}/{schema}"),
             Self::Path(p) => format!("path/{p}"),
-            Self::AnalysisTable { scope, table } => {
-                let lib = match scope {
-                    ArchiveScope::Project => "project",
-                    ArchiveScope::Global => "global",
-                };
-                format!("analysis/{lib}/{table}")
-            }
+            Self::AnalysisTable { table } => format!("analysis/{table}"),
             Self::Temp { scope, table } => match scope {
                 TempScope::Local => format!("temp/local/{table}"),
                 TempScope::Session(owner) => format!("temp/{owner}/{table}"),
@@ -205,7 +187,7 @@ mod tests {
 
     #[test]
     fn disabled_row_keeps_kind_but_cannot_confirm() {
-        // §09：全局表 kind 是 Table，但通道未接通前不可选
+        // 通道没接通的表行：kind 是 Table，但不可确认（不是假装能选）
         let global = Row::new(
             NodeId::Temp {
                 scope: TempScope::Local,
@@ -215,7 +197,7 @@ mod tests {
             NodeKind::Table,
             "G_orders",
         )
-        .with_meta("全局 · 跨项目共享")
+        .with_meta("跨项目共享")
         .disabled();
         assert_eq!(global.kind, NodeKind::Table);
         assert!(!global.is_confirmable());
@@ -235,19 +217,11 @@ mod tests {
     }
 
     #[test]
-    fn analysis_table_identity_includes_scope() {
-        let project = NodeId::AnalysisTable {
-            scope: ArchiveScope::Project,
+    fn analysis_table_identity_is_the_table_name() {
+        let id = NodeId::AnalysisTable {
             table: "orders".into(),
         };
-        let global = NodeId::AnalysisTable {
-            scope: ArchiveScope::Global,
-            table: "orders".into(),
-        };
-        assert_ne!(
-            project, global,
-            "同名分析表分属「本项目副本」与「全局原表」，不能撞身份"
-        );
+        assert_eq!(id.key(), "analysis/orders");
     }
 
     #[test]

@@ -10,8 +10,6 @@
 //! `Accelerated`（单源加速会话）/ `Federated`（多源联邦会话）。
 
 pub mod channel;
-/// 全局库作为会话源（根连接已挂 `rds_global`，按 owner 取实例会话）
-pub mod global;
 pub mod kernel;
 pub mod materialize;
 pub mod mount;

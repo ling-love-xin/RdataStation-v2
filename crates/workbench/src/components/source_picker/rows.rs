@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use super::SourceKind;
 use super::group::{SourceGroup, grouped};
-use super::node::{ArchiveScope, NodeId, NodeKind, PICKER_MAX_DEPTH, Row, TempScope};
+use super::node::{NodeId, NodeKind, PICKER_MAX_DEPTH, Row, TempScope};
 
 /// 三个根的组行（depth 0）。顺序与 `grouped` 一致，空组不出现。
 pub fn root_rows(kinds: &[SourceKind]) -> Vec<Row> {
@@ -68,15 +68,14 @@ pub fn draft_rows(file_depth: u8, drafts: &[(String, PathBuf)]) -> Vec<Row> {
 
 /// 资产库「分析表」段（§05：读 `information_schema.tables`，限定 `main` schema）。
 ///
-/// `depth` 由调用方给：本项目段与全局段并列，深度相同、`scope` 不同。
-pub fn analysis_table_rows(depth: u8, tables: &[String], scope: ArchiveScope) -> Vec<Row> {
+/// `depth` 由调用方给：普通表段在持久表段之上，深度不同。
+pub fn analysis_table_rows(depth: u8, tables: &[String]) -> Vec<Row> {
     debug_assert!(depth <= PICKER_MAX_DEPTH);
     let mut rows: Vec<Row> = tables
         .iter()
         .map(|t| {
             Row::new(
                 NodeId::AnalysisTable {
-                    scope,
                     table: t.clone(),
                 },
                 depth,
@@ -117,14 +116,13 @@ pub fn persistent_table_label(name: &str) -> String {
 }
 
 /// 持久表行：身份是库里的原名，显示名走 [`persistent_table_label`]。
-pub fn persistent_table_rows(depth: u8, tables: &[String], scope: ArchiveScope) -> Vec<Row> {
+pub fn persistent_table_rows(depth: u8, tables: &[String]) -> Vec<Row> {
     debug_assert!(depth <= PICKER_MAX_DEPTH);
     let mut rows: Vec<Row> = tables
         .iter()
         .map(|t| {
             Row::new(
                 NodeId::AnalysisTable {
-                    scope,
                     table: t.clone(),
                 },
                 depth,
@@ -469,16 +467,11 @@ mod tests {
         assert_eq!(persistent_table_label("数据修复"), "数据修复");
 
         // 身份（NodeId）必须是库里原名，否则确认时反查不到表
-        let rows = persistent_table_rows(
-            3,
-            &["res_订单明细_20261115103000".to_string()],
-            ArchiveScope::Project,
-        );
+        let rows = persistent_table_rows(3, &["res_订单明细_20261115103000".to_string()]);
         assert_eq!(rows[0].label, "订单明细 · 2026-11-15 10:30:00");
         assert_eq!(
             rows[0].id,
             NodeId::AnalysisTable {
-                scope: ArchiveScope::Project,
                 table: "res_订单明细_20261115103000".to_string()
             }
         );
@@ -577,31 +570,24 @@ mod tests {
     }
 
     #[test]
-    fn analysis_tables_are_sorted_and_scoped() {
-        let project = analysis_table_rows(
-            3,
-            &["orders".to_string(), "customers".to_string()],
-            ArchiveScope::Project,
-        );
-        let labels: Vec<&str> = project.iter().map(|r| r.label.as_str()).collect();
+    fn analysis_tables_are_sorted() {
+        let rows = analysis_table_rows(3, &["orders".to_string(), "customers".to_string()]);
+        let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(labels, vec!["customers", "orders"]);
-        assert!(project.iter().all(|r| r.kind == NodeKind::Table));
-
-        // 同名表分属两个库：项目副本与全局原表必须能区分
-        let global = analysis_table_rows(3, &["orders".to_string()], ArchiveScope::Global);
-        assert_ne!(
-            global[0].id, project[1].id,
-            "同名分析表在两个库里不能撞身份"
+        assert!(rows.iter().all(|r| r.kind == NodeKind::Table));
+        assert_eq!(
+            rows[1].id,
+            NodeId::AnalysisTable {
+                table: "orders".into()
+            }
         );
     }
 
     #[test]
     fn global_table_keeps_g_prefix_verbatim() {
-        let global = analysis_table_rows(3, &["G_orders".to_string()], ArchiveScope::Global);
-        assert_eq!(
-            global[0].label, "G_orders",
-            "全局表直接显示 G_ 前缀，不另加符号"
-        );
+        // 存量资产里带 `G_` 前缀的表名原样显示，不另加符号
+        let rows = analysis_table_rows(3, &["G_orders".to_string()]);
+        assert_eq!(rows[0].label, "G_orders");
     }
 
     #[test]

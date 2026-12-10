@@ -1,4 +1,4 @@
-﻿//! 数据对象清单：所有可参与分析的对象，归一成一份可排序、可分组的行模型。
+//! 数据对象清单：所有可参与分析的对象，归一成一份可排序、可分组的行模型。
 //!
 //! 面板（右侧 Dock）与对话框（`source_picker`）读**同一份取数**，只是呈现不同：
 //! 面板常驻、行上带「通道 + 状态」，对话框是一次性的模态树。这里只做**归一**，
@@ -514,7 +514,6 @@ pub struct Collected {
     pub analysis_tables: Vec<String>,
     /// 有没有打开项目（决定 `analysis_tables` 能不能当「表在不在」的判据）
     pub project_open: bool,
-    pub global_tables: Vec<String>,
     pub result_sets: Vec<String>,
     /// 「载入内存」的源表副本（`tmp_l_*`，会话级；铁律第 12/35 条）
     pub loaded_tables: Vec<String>,
@@ -532,7 +531,7 @@ pub struct Collected {
     /// 只存**项目级**意图；会话级加源不写库（切项目即清，写进去只会留假记录）。
     /// 登记行是「要不要用它当源」的唯一持久状态（2026-11-27 起不再有连接开关兜底）。
     pub registered_sources: Vec<engine::persistence::analysis_sources::AnalysisSourceRow>,
-    /// 被用户"卸掉"的底座别名（`analytics` / `rds_global`；见 `AnalysisInstance::hidden_bases`）。
+    /// 被用户"卸掉"的底座别名（`analytics`；见 `AnalysisInstance::hidden_bases`）。
     ///
     /// 遮蔽只改**面板视图**：底座行仍列（带「挂回」动作），它里面的表不再列。`ATTACH` 没动，
     /// 显式限定名 `analytics.表` 仍可达——这一条要写进界面文案，不能假装它真被摘掉了。
@@ -547,7 +546,6 @@ impl Collected {
             analysis_tables: Vec::new(),
             // 没开项目：`analysis_tables` 不是权威全集，别拿它判失效
             project_open: false,
-            global_tables: Vec::new(),
             result_sets: Vec::new(),
             loaded_tables: Vec::new(),
             loaded_files: Vec::new(),
@@ -643,12 +641,11 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
         });
     }
 
-    // 分析底座（`analytics` / `rds_global`）：**默认挂、可人为卸**（2026-11-27 口径）。
+    // 分析底座（`analytics`）：**默认挂、可人为卸**（2026-11-27 口径）。
     // 卸 = 会话视角遮蔽（不 `DETACH`，见 `AnalysisInstance::hide_base`）：行还在，标「已卸载」，
     // 动作位给「挂回」；它里面的表在表段不再列。路径由宿主发布（`analysis_bases::sync`），
     // 面板不查盘。排在会话之后：会话是"这次挂上的"，底座是"一直踩着的地基"。
     for base in engine::duckdb::federation::session::bases() {
-        let global = base.alias == engine::duckdb::federation::session::GLOBAL_BASE_ALIAS;
         let hidden = collected
             .hidden_bases
             .iter()
@@ -659,8 +656,6 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             note: if hidden {
                 // 遮蔽的边界必须写在行上：显式限定名仍可达，不能装作它真被摘掉了
                 "已卸载 · 表段不再列它（显式限定名仍可达）".to_string()
-            } else if global {
-                "全局分析库 · 只读挂载".to_string()
             } else {
                 format!("项目分析库 · {}", base.path)
             },
@@ -876,20 +871,11 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
         .hidden_bases
         .iter()
         .any(|alias| alias == engine::duckdb::federation::session::PROJECT_BASE_ALIAS);
-    let global_hidden = collected
-        .hidden_bases
-        .iter()
-        .any(|alias| alias == engine::duckdb::federation::session::GLOBAL_BASE_ALIAS);
     let no_tables: Vec<String> = Vec::new();
     let analysis_tables: &[String] = if analytics_hidden {
         &no_tables
     } else {
         &collected.analysis_tables
-    };
-    let global_tables: &[String] = if global_hidden {
-        &no_tables
-    } else {
-        &collected.global_tables
     };
     let assets: &[AssetRow] = if analytics_hidden {
         &[]
@@ -1006,24 +992,6 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             // 表型资产的引用名按形态给：物理表带 `rds_archive` schema，
             // parquet 快照给 `read_parquet('<本机路径>')`（见 [`asset_sql_ref`]）。
             sql_ref: asset.analytics_table.as_deref().and_then(asset_sql_ref),
-            expand_via: None,
-            source_action: None,
-        });
-    }
-
-    for name in global_tables {
-        out.push(Object {
-            key: format!("global:{name}"),
-            name: name.clone(),
-            note: "跨项目 · 只读 · 全局资产".to_string(),
-            channel: Channel::Local,
-            life: Life::Project,
-            state: State::Ready,
-            group: Group::Table,
-            pill: "未登记 · 全局",
-            version: None,
-            // 全局分析库同样挂在分析实例上，裸名可见
-            sql_ref: Some(sql_ident(name)),
             expand_via: None,
             source_action: None,
         });
@@ -1411,7 +1379,7 @@ pub fn conn_schema_groups(children: &[Object]) -> Vec<(String, Vec<usize>)> {
 /// 返回 `(来源, 跳过原因)`：能给出**完整取数描述**的对象才转成来源，
 /// 转不了的老实说为什么——「点了没反应」比「说清楚不支持」糟得多。
 ///
-/// 目前能转的：项目分析库表 / 全局分析库表 / 结果集 / 已加载的数据文件视图 / 文件型资产。
+/// 目前能转的：项目分析库表 / 结果集 / 已加载的数据文件视图 / 文件型资产。
 /// 转不了的：库文件（整库取样不成立，要在源段里按库表选）、联邦源与加速源（表在各自的
 /// 专用连接上，进程单例取样够不着——等公共入口 Phase 3「洞察搬结果」）。
 /// 这几类都能在 02 对话框里选——那是它们的正路，面板不抢。
@@ -1433,9 +1401,6 @@ pub fn analysis_sources(
                 format!("SELECT * FROM \"{table}\""),
                 format!("analytics.{table}"),
             )),
-            Some(("global", table)) => {
-                Some(SampleSource::on_global(table, format!("全局 · {table}")))
-            }
             // 结果集 `tmp_q_` 在进程单例里：取样即「再取一份」。
             // （`tmp_i_` 洞察产物不进面板（第 12 条），所以这里没有 `insight:` 分支——
             // 旧工作集里残留的 `insight:` key 会在上面 `objects.iter().find` 落空后跳过。）
@@ -1783,8 +1748,6 @@ pub fn collect(shared: &Shared) -> Collected {
             )
         })
         .unwrap_or_default();
-    let global_tables =
-        engine::analysis::global::global_tables("C_data_objects").unwrap_or_default();
     let result_sets = engine::analysis::result_set::list_result_sets().unwrap_or_default();
     let loaded_tables = engine::analysis::result_set::list_loaded_tables().unwrap_or_default();
     // 联邦源：直接读**分析实例上的会话**（2026-11-26 单实例收口）。
@@ -1870,7 +1833,6 @@ pub fn collect(shared: &Shared) -> Collected {
         connections,
         analysis_tables,
         project_open,
-        global_tables,
         result_sets,
         loaded_tables,
         loaded_files: engine::duckdb::file_view::file_entries(),
@@ -1948,7 +1910,6 @@ mod tests {
             analysis_tables: vec!["res_订单明细_20261115103000".into(), "数据修复".into()],
             // sample 代表「项目开着」的常态：`analysis_tables` 是权威全集
             project_open: true,
-            global_tables: vec!["G_月度经营".into()],
             result_sets: vec!["tmp_q_结果_3".into()],
             loaded_tables: vec!["tmp_l_orders_shop_20261124120000_ab12cd34".into()],
             loaded_files: vec![
@@ -2012,10 +1973,6 @@ mod tests {
                 || row.key.starts_with("persistent:")),
             "项目底座卸了，它里面的表不该再列：{:?}",
             rows.iter().map(|row| row.key.as_str()).collect::<Vec<_>>()
-        );
-        assert!(
-            rows.iter().any(|row| row.key.starts_with("global:")),
-            "全局底座没卸，G_* 照列"
         );
         // 结果集/载入是实例资源，不随底座走
         assert!(
@@ -2199,7 +2156,7 @@ mod tests {
         }
     }
 
-    /// `res_` 表换可读名；落库 / 自建 / 全局同在「表」段，靠小标区分身份。
+    /// `res_` 表换可读名；落库 / 自建同在「表」段，靠小标区分身份。
     #[test]
     fn unregistered_tables_share_the_table_group_and_carry_tags() {
         let rows = objects(&sample());
@@ -2211,16 +2168,13 @@ mod tests {
         // 身份仍是原名：面板上改了显示，删除 / 分析仍按原名定位
         assert_eq!(persistent.key, "persistent:res_订单明细_20261115103000");
 
-        // 落库 / 自建 / 全局同段（都是库里现有的表），小标负责说清是哪一类
+        // 落库 / 自建同段（都是库里现有的表），小标负责说清是哪一类
         assert_eq!(persistent.group, Group::Table);
         let own = rows.iter().find(|o| o.key.starts_with("project:")).unwrap();
         assert_eq!(own.group, Group::Table);
-        let global = rows.iter().find(|o| o.key.starts_with("global:")).unwrap();
-        assert_eq!(global.group, Group::Table);
         assert_eq!(own.name, "数据修复");
         assert_eq!(own.pill, "未登记");
         assert_eq!(persistent.pill, "未登记");
-        assert_eq!(global.pill, "未登记 · 全局");
     }
 
     /// 资产·表型只从资产行进：`information_schema` 会把它与自建表一起列出，
@@ -2564,12 +2518,11 @@ mod tests {
         assert!(session_rows[0].note.contains("主源"));
     }
 
-    /// 同一张表在两份分析库里时必须能区分（身份带前缀），否则工作集里会互相顶掉。
+    /// 同名对象在不同来源里必须能区分（身份带前缀），否则工作集里会互相顶掉。
     #[test]
     fn identities_are_unique_across_sources() {
         let mut c = sample();
         c.analysis_tables = vec!["orders".into()];
-        c.global_tables = vec!["orders".into()];
         c.assets = vec![AssetRow {
             name: "orders".into(),
             version: 1,
@@ -2582,7 +2535,6 @@ mod tests {
         let rows = objects(&c);
         let keys: Vec<&str> = rows.iter().map(|o| o.key.as_str()).collect();
         assert!(keys.contains(&"project:orders"));
-        assert!(keys.contains(&"global:orders"));
         assert!(keys.contains(&"asset:arp_orders"));
         assert!(keys.contains(&"result:orders"));
         let unique: std::collections::BTreeSet<&str> = keys.iter().copied().collect();
@@ -2610,26 +2562,21 @@ mod tests {
     fn analysis_sources_convert_what_they_can_and_name_what_they_cannot() {
         let mut c = sample();
         c.analysis_tables = vec!["orders".into()];
-        c.global_tables = vec!["G_月度经营".into()];
         c.result_sets = vec!["tmp_q_结果_3".into()];
         let rows = objects(&c);
         let picked = vec![
             "project:orders".to_string(),
-            "global:G_月度经营".to_string(),
             "result:tmp_q_结果_3".to_string(),
             "asset:arp_demo".to_string(),
         ];
         let (sources, skipped) = super::analysis_sources(&rows, &picked, &c.assets, None);
 
-        assert_eq!(sources.len(), 3, "三类可转的来源都要在：{:?}", sources);
+        assert_eq!(sources.len(), 2, "两类可转的来源都要在：{:?}", sources);
         // 项目分析库表在 DuckDB 会话里直接读
         assert!(sources[0].sql.contains("\"orders\""));
         assert_eq!(sources[0].label, "analytics.orders");
-        // 全局库表走 `on_global`（别名由内核拼，入口不起名）
-        assert!(sources[1].sql.starts_with("SELECT * FROM rds_global."));
-        assert!(sources[1].global);
         // 结果集在进程单例里
-        assert!(sources[2].sql.contains("tmp_q_结果_3"));
+        assert!(sources[1].sql.contains("tmp_q_结果_3"));
 
         assert_eq!(skipped.len(), 1, "资产转不了要说出来：{skipped:?}");
         assert!(skipped[0].contains("资产"), "{skipped:?}");
@@ -3133,16 +3080,16 @@ mod tests {
     fn picking_toggles_and_accumulates_across_objects() {
         let mut picked: Vec<String> = Vec::new();
         super::toggle_in_place(&mut picked, "project:orders");
-        super::toggle_in_place(&mut picked, "global:orders");
+        super::toggle_in_place(&mut picked, "asset:arp_orders");
         super::toggle_in_place(&mut picked, "result:tmp_q_1");
         assert_eq!(
             picked,
-            vec!["project:orders", "global:orders", "result:tmp_q_1"],
+            vec!["project:orders", "asset:arp_orders", "result:tmp_q_1"],
             "按加入先后累积，不重排"
         );
 
         // 再点一次第二个 = 只移除它，其余保持原序
-        super::toggle_in_place(&mut picked, "global:orders");
+        super::toggle_in_place(&mut picked, "asset:arp_orders");
         assert_eq!(picked, vec!["project:orders", "result:tmp_q_1"]);
 
         // 攒到 9 个时提示必须真的出现（单选实现这里恒为 None）
