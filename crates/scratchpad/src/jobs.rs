@@ -73,6 +73,7 @@ pub struct RefDirResult {
 }
 
 /// 外部目录一层的载荷。
+#[derive(Debug, Clone)]
 pub struct RefDirPayload {
     pub children: Vec<RefChild>,
     /// 超出 [`REF_DIR_LIMIT`] 被截断（UI 要说「只列了前 N 项」）。

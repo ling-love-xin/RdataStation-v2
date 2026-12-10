@@ -194,6 +194,73 @@ fn root_reload_prunes_only_detached_ref_caches(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// 展开后真的画出来：一级子项拿到可见高度（同时把渲染路径的借用/ID 问题钉在测试里）。
+#[gpui_kit::test]
+fn expanded_ref_dir_draws_its_children(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let base = panel_root("ref_draw");
+    let ext = base.join("ext");
+    std::fs::create_dir_all(ext.join("nested")).expect("建子目录");
+    std::fs::write(ext.join("note.sql"), b"select 1").expect("写文件");
+
+    let host = host_with(Some(base.clone()), false);
+    let (panel, cx) = {
+        let host = host.clone();
+        cx.add_window_view(move |_window, cx| ScratchpadView::new(host, cx))
+    };
+
+    let seq = scratchpad_jobs::enqueue_root_load(&base, vec![]);
+    let mut load = panel_load(seq, vec![]);
+    load.refs = vec![crate::ExternalReferenceStatus {
+        alias: "ext".to_string(),
+        path: ext.clone(),
+        exists: true,
+        is_dir: true,
+    }];
+    let payload = scratchpad_jobs::RefDirPayload {
+        children: vec![
+            scratchpad_jobs::RefChild {
+                name: "nested".to_string(),
+                path: ext.join("nested"),
+                is_dir: true,
+            },
+            scratchpad_jobs::RefChild {
+                name: "note.sql".to_string(),
+                path: ext.join("note.sql"),
+                is_dir: false,
+            },
+        ],
+        truncated: false,
+    };
+    cx.update(|_window, cx| {
+        panel.update(cx, |view, cx| {
+            view.apply_scratchpad_loads(vec![load], cx);
+            view.apply_scratchpad_ref_dirs(
+                vec![scratchpad_jobs::RefDirResult {
+                    dir: ext.clone(),
+                    result: Ok(payload.clone()),
+                }],
+                cx,
+            );
+            view.scratchpad.borrow_mut().ref_dirs_expanded.insert(ext.clone());
+        });
+    });
+    for _ in 0..3 {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    let b = cx
+        .debug_bounds("sp-ref-child-note.sql")
+        .expect("展开的引用目录必须真的画出一级子项（渲染路径不得 panic / 不得空列表）");
+    assert!(
+        b.size.height > gpui_kit::Pixels::ZERO,
+        "子项文本必须分配可见高度，实测 {:#?}",
+        b.size
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// 轮询等一次引用目录浏览结果（真实后台线程）。
 fn wait_ref_dirs() -> Vec<scratchpad_jobs::RefDirResult> {
     let deadline = Instant::now() + Duration::from_secs(20);

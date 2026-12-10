@@ -531,6 +531,11 @@ impl<'a> ScratchpadChrome<'a> {
                             .truncate()
                             .text_xs()
                             .text_color(fg)
+                            // 元素断言锚点（`tests/refs.rs` 渲染用例用；`.id()` 不注册 debug_bounds）。
+                            .debug_selector({
+                                let n = name.clone();
+                                move || format!("sp-ref-child-{n}")
+                            })
                             .child(name),
                     )
                     .on_click(move |_, _window, app| {
