@@ -492,7 +492,10 @@ async fn write_records(actor: &str, loaded: &LoadedExtension) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     // 安全模式：不通配导入
-    use super::{ExtensionAbility, load_by_engine_policy, parse_layout, project_gate_by_extension, sha256_of};
+    use super::{
+        ExtensionAbility, enable_project_ability, load_by_engine_policy, parse_layout,
+        project_gate_by_extension, sha256_of,
+    };
     use duckdb::Connection;
     use std::path::PathBuf;
 
@@ -632,6 +635,46 @@ mod tests {
                 && broken.message().contains("engine_extensions.policy"),
             "解析失败的原因要带文件路径：{}",
             broken.message()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 「启用并继续」写的就是这一处：写完之后门必须立刻放行（界面依赖这个闭环）。
+    #[test]
+    fn enable_project_ability_opens_the_gate_it_denies() {
+        let dir = std::env::temp_dir().join(format!(
+            "rds-ext-enable-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("建临时项目");
+        let policy_path = paths::ProjectPaths::new(&dir).engine_extensions_policy();
+
+        // 没有项目根：能力开关属于项目，不存在落全局的退路
+        assert!(
+            enable_project_ability(None, "oracle_scanner").is_err(),
+            "没有项目时必须报错，而不是写进全局"
+        );
+        // 未表态 → 默认白名单里没有 → 先被拦
+        assert!(project_gate_by_extension(Some(&dir), "oracle_scanner", "Oracle").is_err());
+
+        // 启用（连策略目录一起创建）
+        enable_project_ability(Some(&dir), "oracle_scanner").expect("启用");
+        let policy = rds_store::duckdb_policy::load_engine(&policy_path)
+            .expect("读")
+            .expect("启用后应有 policy 文件");
+        assert!(policy.allows("oracle_scanner"));
+        assert!(
+            policy.allows("postgres"),
+            "启用单个能力不该把默认白名单冲掉"
+        );
+        assert!(
+            project_gate_by_extension(Some(&dir), "oracle_scanner", "Oracle").is_ok(),
+            "启用之后同一个门必须放行"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
