@@ -6,7 +6,7 @@
 //! 同样冻结成全局快照；文件资产走 `publish_file`。
 use super::*;
 use crate::service::table_asset::manifest_for_table;
-use crate::store::table_asset::{NewTableSnapshot, SnapshotInstance};
+use crate::store::table_asset::{NewTableSnapshot, SnapshotInstance, SnapshotStorage};
 use crate::table_asset::manifest::snapshot_table_name;
 
 /// 发布基准校验：返回 true 表示本次是「接在已有 head 后追加」。
@@ -111,34 +111,33 @@ impl GlobalInstanceStore {
                 ))))
             })?;
         let live = self
-            .with_duckdb(|conn| {
-                Ok(table_exists_in(
-                    conn,
-                    &target.physical_schema,
-                    &target.physical_table,
-                ))
-            })
+            .with_duckdb(|conn| Ok(target.present(conn)?))
             .await?;
         if !live {
             return Err(InstanceOpError::Core(CoreError::common(
                 CommonError::General(format!(
-                    "全局「{name}」v{version} 的快照 {} 已不存在，无法恢复",
+                    "全局「{name}」v{version} 的快照 {} 已不在本机，无法恢复",
                     target.physical_table
                 )),
             )));
         }
+        let read_expr = target.read_expr()?;
 
-        let snapshot = NewTableSnapshot::physical(
-            target.snapshot_id,
-            SnapshotInstance::Global,
-            target.physical_schema,
-            target.physical_table.clone(),
-        );
+        let snapshot = match target.storage {
+            SnapshotStorage::Parquet => NewTableSnapshot::parquet(
+                target.snapshot_id,
+                SnapshotInstance::Global,
+                target.physical_table.clone(),
+            ),
+            SnapshotStorage::Table => NewTableSnapshot::physical(
+                target.snapshot_id,
+                SnapshotInstance::Global,
+                target.physical_schema,
+                target.physical_table.clone(),
+            ),
+        };
         let definition = Some(format!(
-            "CREATE TABLE {}.{}.{} AS SELECT * FROM {}.{}.{};",
-            quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
-            quote_ident(&snapshot.physical_schema),
-            quote_ident(&snapshot.physical_table),
+            "CREATE TABLE {}.{}.{} AS SELECT * FROM {read_expr};",
             quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
             quote_ident(&snapshot.physical_schema),
             quote_ident(&snapshot.physical_table),

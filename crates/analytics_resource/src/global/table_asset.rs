@@ -14,7 +14,7 @@ use super::{
     sqlite_err, table_exists_in,
 };
 use crate::store::table_asset::{
-    NewTableSnapshot, SnapshotInstance, TableAssetVersion, TableSnapshot,
+    NewTableSnapshot, SnapshotInstance, SnapshotStorage, TableAssetVersion, TableSnapshot,
 };
 use crate::table_asset::manifest::TableManifest;
 
@@ -36,11 +36,44 @@ pub(super) struct GlobalTableVersionRow {
     pub version: i32,
     pub snapshot_id: String,
     pub manifest_id: String,
+    pub storage: SnapshotStorage,
     pub physical_schema: String,
     pub physical_table: String,
     pub row_count: i64,
     pub column_count: i64,
     pub content_hash: String,
+}
+
+impl GlobalTableVersionRow {
+    /// 这一版快照在 SQL 里怎么读：表形态给 `rds_global.<schema>.<table>`，
+    /// parquet 形态给 `read_parquet('<本机 CAS 路径>')`。
+    ///
+    /// 路径在**打开时**由本机 CAS 根拼，绝不落进视图或定义 SQL——换机器后绝对路径就失效了。
+    pub(super) fn read_expr(&self) -> Result<String, CoreError> {
+        match self.storage {
+            SnapshotStorage::Parquet => crate::table_asset::parquet::system_table_cas()?
+                .read_expr(&self.physical_table),
+            SnapshotStorage::Table => Ok(format!(
+                "{}.{}.{}",
+                quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
+                quote_ident(&self.physical_schema),
+                quote_ident(&self.physical_table)
+            )),
+        }
+    }
+
+    /// 快照在**本机**是否真有数据（与项目侧同一口径：表查 catalog、parquet 查 blob）。
+    pub(super) fn present(&self, conn: &duckdb::Connection) -> Result<bool, CoreError> {
+        match self.storage {
+            SnapshotStorage::Parquet => Ok(crate::table_asset::parquet::system_table_cas()?
+                .has(&self.physical_table)),
+            SnapshotStorage::Table => Ok(table_exists_in(
+                conn,
+                &self.physical_schema,
+                &self.physical_table,
+            )),
+        }
+    }
 }
 
 impl GlobalInstanceStore {
@@ -281,7 +314,8 @@ impl GlobalInstanceStore {
             conn.query_row(
                 r#"
                 SELECT ar.id, tav.version, tav.snapshot_id, tav.manifest_id,
-                       ts.physical_schema, ts.physical_table, tm.row_count, tm.column_count
+                       ts.storage, ts.physical_schema, ts.physical_table,
+                       tm.row_count, tm.column_count
                 FROM table_asset_versions tav
                 JOIN table_snapshots ts ON ts.snapshot_id = tav.snapshot_id
                 JOIN table_manifests tm ON tm.manifest_id = tav.manifest_id
@@ -290,15 +324,17 @@ impl GlobalInstanceStore {
                 "#,
                 rusqlite::params![asset_id, version],
                 |row| {
+                    let storage: String = row.get(4)?;
                     Ok(GlobalTableVersionRow {
                         asset_id: row.get(0)?,
                         version: row.get(1)?,
                         snapshot_id: row.get(2)?,
                         manifest_id: row.get(3)?,
-                        physical_schema: row.get(4)?,
-                        physical_table: row.get(5)?,
-                        row_count: row.get(6)?,
-                        column_count: row.get(7)?,
+                        storage: SnapshotStorage::parse(&storage)?,
+                        physical_schema: row.get(5)?,
+                        physical_table: row.get(6)?,
+                        row_count: row.get(7)?,
+                        column_count: row.get(8)?,
                         content_hash: row.get(3)?,
                     })
                 },
