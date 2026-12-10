@@ -341,6 +341,20 @@ K4 的后端改动最小形态：在 `ensure()` 的 `Err` 分支前，由**调�
 「我这个连接要不要自动带扩展」，语义、生命周期、失败后果都不同，合在一张表里
 会让「关掉分析引擎的 postgres」顺手把用户的 pg 连接也改掉。
 
+**写入口（2026-12-11 补齐）**：`engine::duckdb::extensions::{load_connection_policy,
+set_connection_auto_load}`（`duckdb/extensions/connection.rs`），界面在同一页「引擎扩展」区的
+第三节「用户连接（DuckDB 扩展）」。三个要点：
+
+- `ConnectionPolicyView.declared` 区分「文件不存在」与「文件写明全关」：两者显示同一组默认值，
+  但只有后者算表过态；没写过文件时说「显示的是默认值，动开关才落盘」。
+- 开关**只改 `auto_load`**，白名单与指纹登记原样保留——否则「打开开关」会被理解成
+  「放行任意扩展」；这条有单测盯着（`toggling_auto_load_keeps_allow_and_fingerprints`）。
+- 读不懂的策略文件**不覆盖**：`load` 报错、`set` 也报错，原文件不动
+  （`broken_file_is_not_overwritten`），免得把用户手写一半的内容冲成默认值。
+
+至此三节各答一个问题，不许合并成一句「可用 / 不可用」：
+清单 = 本机有没有；能力开关 = 本项目允不允许**分析库**用；连接开关 = 用户连接建连时自动 `LOAD` 什么。
+
 ---
 
 ## §8 非目标
