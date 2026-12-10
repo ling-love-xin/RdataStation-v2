@@ -70,12 +70,17 @@ impl GlobalInstanceStore {
             )));
         }
         let table = table.unwrap_or_else(|| global_name.to_string());
-        let exists = match source_schema.as_deref() {
-            Some(schema) => {
-                self.with_duckdb(|conn| Ok(table_exists_in(conn, schema, &table)))
-                    .await?
-            }
-            None => self.table_exists(&table).await?,
+        // 快照有两种形态：表在全局库里，parquet 在 CAS 里。按 `source_schema == "cas"`
+        // 分派，不能一律 `table_exists_in` ——那会把能引用的 parquet 版本判成“不存在”。
+        let is_parquet = source_schema.as_deref()
+            == Some(crate::store::table_asset::SnapshotStorage::PARQUET_SCHEMA);
+        let exists = if is_parquet {
+            crate::table_asset::parquet::system_table_cas()?.has(&table)
+        } else if let Some(schema) = source_schema.as_deref() {
+            self.with_duckdb(|conn| Ok(table_exists_in(conn, schema, &table)))
+                .await?
+        } else {
+            self.table_exists(&table).await?
         };
         if !exists {
             return Err(InstanceOpError::Core(CoreError::common(
