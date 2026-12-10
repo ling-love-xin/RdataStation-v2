@@ -30,6 +30,7 @@ use engine::analysis::kernel::{
     open_with_owner, PreparedMounts, SessionHandle,
 };
 use engine::analysis::mount::{plan_for, MountSpec};
+use engine::duckdb::accel::AccelKind;
 use engine::duckdb::federation::registry::FederatedSource;
 use engine::persistence::analysis_sources::{self, AnalysisSourceKind};
 
@@ -152,12 +153,19 @@ async fn open_federated(conn: &str, owner: &str) -> Result<SessionHandle, Contra
         .iter()
         .map(|source| {
             if source.conn_id.starts_with(FILE_SOURCE_PREFIX) {
-                // 文件源：挂载键是文件本身 + 登记别名（`.duckdb` 内核原生，不需要扩展 / 凭据）。
+                // 文件源：挂载键是文件本身 + 登记别名。`.duckdb` 内核原生；`.sqlite` 走
+                // `TYPE sqlite`（扩展的授权 / 安装由引擎侧 `ensure_extension` 负责）。
                 // 路径已在 `FederatedSource::new` 里归一化成裸路径，这里用同一份，不重新拼。
-                MountSpec::duckdb_file_as(
-                    source.connection_string.as_str(),
-                    source.alias.clone(),
-                )
+                match source.kind {
+                    AccelKind::Sqlite => MountSpec::sqlite_file_as(
+                        source.connection_string.as_str(),
+                        source.alias.clone(),
+                    ),
+                    _ => MountSpec::duckdb_file_as(
+                        source.connection_string.as_str(),
+                        source.alias.clone(),
+                    ),
+                }
             } else {
                 MountSpec::sql_connection_as(source.conn_id.clone(), source.alias.clone())
             }
@@ -233,11 +241,14 @@ async fn federated_records(doc_conn: &str) -> (Vec<FedSourceRecord>, Vec<String>
 /// 也让执行侧（组装 `MountSpec` 时）一眼看出"这是文件，不是连接"。
 const FILE_SOURCE_PREFIX: &str = "file:";
 
-/// 项目登记里的**文件型**源 → 源记录（只收 `.duckdb`，其余点名说明为什么没参与）
+/// 项目登记里的**文件型**源 → 源记录
 ///
-/// 只收 `.duckdb` 不是偷懒：`.sqlite` 的挂载是 `ATTACH … (TYPE sqlite)`，要先过 sqlite 扩展的
-/// 策略门与能力层（`engine::duckdb::extensions::ensure`），和"内核自带的 duckdb 文件"不是一条路；
-/// 混在一刀里做，失败原因会含糊成一句"挂不上"。收进来的 `.duckdb` 不需要任何扩展。
+/// 收两种，挂法不同：
+/// - `.duckdb`：内核自带能力，裸 `ATTACH … (READ_ONLY)`，不需要扩展、不需要凭据；
+/// - `.sqlite` / `.sqlite3` / `.db`：`ATTACH … (TYPE sqlite, READ_ONLY)`，**要过 sqlite 扩展**
+///   的策略门与能力层（引擎侧 `ensure_extension` 会处理，被拦时源状态写「项目未启用」）。
+///
+/// 其余扩展名不猜：既不 `.duckdb` 也不像 SQLite 的行点名跳过，而不是硬塞给某个 scanner。
 fn file_source_records() -> (Vec<FedSourceRecord>, Vec<String>) {
     let Some(root) = analysis_sources::current_project_root() else {
         return (Vec::new(), Vec::new());
@@ -259,18 +270,18 @@ fn file_source_records() -> (Vec<FedSourceRecord>, Vec<String>) {
             notes.push(format!("文件源 {} 没参与：登记里没有路径", row.name));
             continue;
         };
-        if !is_duckdb_file(path) {
+        let Some(db_type) = file_db_type(path) else {
             notes.push(format!(
-                "文件源 {} 没参与：编辑器联邦会话这一版只挂 .duckdb 文件（SQLite 文件要先过 sqlite 扩展）",
+                "文件源 {} 没参与：认不出库类型（按扩展名判，只认 .duckdb / .sqlite / .sqlite3 / .db）",
                 row.name
             ));
             continue;
-        }
+        };
         records.push(
             FedSourceRecord::new(
                 format!("{FILE_SOURCE_PREFIX}{}", row.id),
                 &row.name,
-                "duckdb",
+                db_type,
                 path,
             )
             .with_alias(&row.alias),
@@ -279,13 +290,22 @@ fn file_source_records() -> (Vec<FedSourceRecord>, Vec<String>) {
     (records, notes)
 }
 
-/// 这个路径是不是 DuckDB 数据库文件（按扩展名判，与 `file_view::load_database_as` 同一口径：
-/// `.sqlite` / `.sqlite3` / `.db` 归 SQLite，其余库文件按 `.duckdb` 认）
-fn is_duckdb_file(path: &str) -> bool {
-    std::path::Path::new(path)
+/// 按扩展名判库类型（与 `file_view::load_database_as` 同一口径：
+/// `.sqlite` / `.sqlite3` / `.db` 归 SQLite，`.duckdb` 归 DuckDB，其余不猜）
+fn file_db_type(path: &str) -> Option<&'static str> {
+    let ext = std::path::Path::new(path)
         .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("duckdb"))
+        .and_then(|ext| ext.to_str())?;
+    if ext.eq_ignore_ascii_case("duckdb") {
+        Some("duckdb")
+    } else if ext.eq_ignore_ascii_case("sqlite")
+        || ext.eq_ignore_ascii_case("sqlite3")
+        || ext.eq_ignore_ascii_case("db")
+    {
+        Some("sqlite")
+    } else {
+        None
+    }
 }
 
 /// 连接 id → （展示名, 驱动, 带凭据的运行时连接串）
