@@ -355,6 +355,27 @@ set_connection_auto_load}`（`duckdb/extensions/connection.rs`），界面在同
 至此三节各答一个问题，不许合并成一句「可用 / 不可用」：
 清单 = 本机有没有；能力开关 = 本项目允不允许**分析库**用；连接开关 = 用户连接建连时自动 `LOAD` 什么。
 
+**白名单与指纹的编辑**（2026-12-11，同一节下半）：
+
+| 动作 | 入口 | 写什么 |
+|---|---|---|
+| 列文件 | `connection_extension_files(project)` | 只读：扫 `.RSmeta/duckdb/extensions/*.duckdb_extension`，逐条对上 `allowed` / `registered_sha256` / `fingerprint_ok` |
+| 允许 | `allow_connection_extension(project, name)` | `allow` 追加名字 + `files[name] = 当下字节的 sha256` |
+| 撤销 | `revoke_connection_extension(project, name)` | 名字与指纹**一起**摘掉 |
+
+三条边界：
+
+1. **指纹由 engine 侧自己算**，不收界面传进来的值。界面那行显示的是上一次读取的结果，
+   若允许调用方传 sha，就会出现「用户看到的字节」与「被登记的字节」不是同一份（TOCTOU），
+   而这份策略的全部意义正是「字节没变过」。
+2. **文件不在就报错且不落盘**（`allow_on_missing_file_errors_and_writes_nothing`）：
+   绝不为一个不存在的文件登记指纹，否则那份策略永远「看起来放行了」。
+3. **换字节不动白名单、只让指纹对不上**（`allow_records_the_bytes_it_actually_read`）：
+   界面状态因此是三态——已允许（指纹一致）/ 已允许但指纹不符 / 未允许，不合并成「可用」。
+
+目录不存在（还没连过任何 DuckDB 连接）返回空表而不是错误：没有扩展是常态，不是故障。
+`duckdb_extensions()` 那份系统清单不参与这里——连接侧扩展目录归用户连接自己管。
+
 ---
 
 ## §8 非目标
