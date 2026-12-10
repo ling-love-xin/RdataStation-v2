@@ -1179,10 +1179,15 @@ mod tests {
             )
             .then_some(())
         });
-        assert!(project.join("scratchpad/dir/a_copy.sql").is_file());
+        // 复制到别的目录：保留原名（2026-12-10 修，之前固定 _copy）。
+        assert!(
+            project.join("scratchpad/dir/a.sql").is_file(),
+            "跨目录复制应保留原名"
+        );
 
-        // 剪切：原位置应消失。
-        enqueue_paste(&project, true, vec!["a.sql".to_string()], "dir");
+        // 剪切到另一个空目录（`dir` 里已有同名副本，`move_entry` 撞名会拒绝，不是本次要验的）。
+        rt.block_on(store.create_entry("dir2", None, true)).unwrap();
+        enqueue_paste(&project, true, vec!["a.sql".to_string()], "dir2");
         wait_for("剪切结果", || {
             matches!(
                 drain_ops().as_slice(),
@@ -1198,7 +1203,7 @@ mod tests {
             !project.join("scratchpad/a.sql").exists(),
             "剪切后原文件应已移走"
         );
-        assert!(project.join("scratchpad/dir/a.sql").is_file());
+        assert!(project.join("scratchpad/dir2/a.sql").is_file());
 
         std::fs::remove_dir_all(&project).ok();
     }

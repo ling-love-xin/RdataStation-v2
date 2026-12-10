@@ -1479,7 +1479,9 @@ impl ScratchpadStore {
 
     /// 复制条目（文件或文件夹，文件夹递归）到目标目录。
     ///
-    /// - 命名：`name_copy` / `name_copy_1` … 直到不重名（最多尝试 1000 次）；
+    /// - 命名：**同目录**复制用 `name_copy` / `name_copy_1` …（原名必然撞源文件）；
+    ///   **跨目录**复制先按原名落，撞名才退回 `name_copy` / `name_copy_1` …
+    ///   （2026-12-10 修：之前一律加 `_copy`，与资源管理器 / VSCode 语义不符）；
     /// - `target_parent` 为空串表示模块根；
     /// - 拒绝把文件夹复制到自身或其子树内（否则递归无界）。
     pub async fn copy_entry(
@@ -1514,27 +1516,42 @@ impl ScratchpadStore {
         } else {
             Some(target_parent)
         };
-        if is_dir {
-            let dest_parent = match parent {
-                Some(p) => self.resolve_path(p)?,
-                None => self.scratchpad_dir.clone(),
-            };
-            if dest_parent == source_path || dest_parent.starts_with(&source_path) {
-                return Err(CoreError::storage(StorageError::io(
-                    relative_path.to_string(),
-                    "copy",
-                    "cannot copy a folder into itself",
-                )));
-            }
+        // 目标目录的绝对路径：同目录 / 跨目录判定与目录自嵌套检查共用一次解析。
+        let dest_parent_path = match parent {
+            Some(p) => self.resolve_path(p)?,
+            None => self.scratchpad_dir.clone(),
+        };
+        // 「复制到别的目录」应当保留原名（资源管理器 / VSCode 语义）；只有**同目录**
+        // 复制才需要 `_copy` 后缀——同目录原名必然撞上源文件本身。
+        // 之前一律加 `_copy`，导致 `notes/1.sql` 复制到根目录变成 `1_copy.sql`。
+        let same_dir = source_path
+            .parent()
+            .map(|parent_dir| parent_dir == dest_parent_path.as_path())
+            .unwrap_or(false);
+        if is_dir && (dest_parent_path == source_path || dest_parent_path.starts_with(&source_path)) {
+            return Err(CoreError::storage(StorageError::io(
+                relative_path.to_string(),
+                "copy",
+                "cannot copy a folder into itself",
+            )));
         }
 
         let (stem, ext) = split_name_ext(&source_name);
         let mut last_error: Option<CoreError> = None;
         for i in 0..MAX_COPY_ATTEMPTS {
-            let candidate = if i == 0 {
+            // 同目录：`name_copy` → `name_copy_1` …；跨目录：原名 → `name_copy` → `name_copy_1` …
+            let candidate = if same_dir {
+                if i == 0 {
+                    format!("{stem}_copy{ext}")
+                } else {
+                    format!("{stem}_copy_{i}{ext}")
+                }
+            } else if i == 0 {
+                source_name.clone()
+            } else if i == 1 {
                 format!("{stem}_copy{ext}")
             } else {
-                format!("{stem}_copy_{i}{ext}")
+                format!("{stem}_copy_{}{ext}", i - 1)
             };
             match self.create_entry(&candidate, parent, is_dir).await {
                 Ok(entry) => {
@@ -2574,21 +2591,35 @@ mod tests {
         assert!(store.copy_entry("dir", "dir").await.is_err());
         assert!(store.copy_entry("dir", "dir/sub").await.is_err());
 
-        // 单文件复制到指定目录（目标目录内已存在同名时自动避让）。
+        // 单文件跨目录复制：目标目录没有同名 → **保留原名**（2026-12-10 修：
+        // 之前一律加 `_copy`，`root.sql` 复制进 `dir_copy` 会变成 `root_copy.sql`）。
         store.create_entry("root.sql", None, false).await.unwrap();
         store.save_file("root.sql", "select 2").await.unwrap();
         store.copy_entry("root.sql", "dir_copy").await.unwrap();
         assert_eq!(
-            std::fs::read_to_string(project.join(MODULE_DIR_NAME).join("dir_copy/root_copy.sql"))
-                .unwrap(),
-            "select 2"
+            std::fs::read_to_string(project.join(MODULE_DIR_NAME).join("dir_copy/root.sql")).unwrap(),
+            "select 2",
+            "跨目录复制应保留原名"
         );
+
+        // 再复制一次同一文件到同一目录：这次撞名 → 退回 `_copy` 避让。
+        store.copy_entry("root.sql", "dir_copy").await.unwrap();
+        assert!(
+            project
+                .join(MODULE_DIR_NAME)
+                .join("dir_copy/root_copy.sql")
+                .is_file(),
+            "跨目录撞名才加 `_copy`"
+        );
+
+        // 同目录复制（目标是源文件所在目录）→ 必须 `_copy`，否则会撞上源文件自己。
         store.copy_entry("root.sql", "").await.unwrap();
         assert!(
             project
                 .join(MODULE_DIR_NAME)
                 .join("root_copy.sql")
-                .is_file()
+                .is_file(),
+            "同目录复制用 `_copy`"
         );
 
         std::fs::remove_dir_all(&project).ok();
