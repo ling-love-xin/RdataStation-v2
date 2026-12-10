@@ -59,7 +59,7 @@
 | 文件 | 职责 |
 | --- | --- |
 | `src/models.rs` | 域模型：`ScratchpadEntry` / `FileMeta`（+ `preferred_connection()`：显式绑定优先、其次最近执行） / `ExternalReference` / `ExternalReferenceStatus` / 搜索 / Diff / 替换 |
-| `src/store.rs` | `ScratchpadStore`：列表（懒加载按目录）、CRUD、**递归复制**（同目录 `_copy` / 跨目录保留原名）、回收站入口（按来源过滤的列表 / 还原 / 清空）、内容搜索（子串/正则/大小写 + **命中区间**）、替换（正则/字面量 + 大小写；`plan_replace_in_file` 只算计划 + 内容指纹、`replace_in_file_if_unchanged` 指纹校验后写）、Diff、外部引用（含**重新定位**）、可分析文件、路径防护（含反向的 `relative_path_of`）、文件元数据读写（**per-file sidecar**：`file_meta` / `bind_connections` / `update_file_meta`；标签索引 `scratchpad_tags` 走项目库） |
+| `src/store/`（2026-12-10 由 `src/store.rs` 3188 行拆分） | `ScratchpadStore`：`mod.rs` 类型 / `new` / 目录 getter / `relative_path_of`；`config.rs` `ensure_dir` + `config.json`；`path_ops.rs` sidecar 落点 + 路径防护 + 命名去撞；`tree.rs` 懒加载列表 / 整树扫描 / 可分析文件 / 书签扫描；`entries.rs` CRUD + **递归复制**（同目录 `_copy` / 跨目录保留原名）+ 移动 + 读写 + 元信息 + 打开位置；`refs.rs` 导入 + 外部引用（含**重新定位**）+ 可用性探测；`meta.rs` **per-file sidecar**（`file_meta` / `bind_connections` / `update_file_meta`）；`replace.rs` 替换（`plan_replace_in_file` 只算计划 + 内容指纹、`replace_in_file_if_unchanged` 指纹校验后写）+ `diff_with_content`；`trash.rs` 回收站入口（按来源过滤的列表 / 还原 / 清空）；`tags.rs` 标签索引（`scratchpad_tags` 走项目库）；`tests.rs` 单测 |
 | ~~`src/trash.rs`~~ | 已上提到 `engine::persistence::trash`（`ProjectTrash` / `TrashManifest` / `TrashEntry` / `TrashKind` / `TrashRestoreOutcome`；P0.8）——`crate::lib.rs` 重导出保持旧路径可用 |
 | `src/watch.rs` | `ScratchpadWatcher` / `ChangeFlag`：模块目录文件监控（**外部改动 → 变更标记**，视图侧去抖重拉；只监听内容目录，`.RSmeta` 不在范围内） |
 | ~~`src/state.rs`~~ | ~~`ScratchpadState` 进程级状态壳~~ **已删（2026-10-09，K11）**：无使用方即删；store 按窗口构造、watcher 面板自持 |

@@ -101,6 +101,43 @@ W7 原先是「剪贴板锁在模块内、跨模块无通道」，两条候选�
 `&ScratchpadState + 回调束`，用编译期保证 render 纯读）——那是签名级改造，会影响全部渲染函数与
 所有 `cx.listener` 闭包，代价明显高于切文件，等一次明确拍板；`store.rs` / `actions.rs` 的拆分同理。
 
+### 2026-12-10（刀53）— `store.rs` 拆成 `store/` 目录（W5 第二步）
+
+`store.rs` 3188 行 = 两个 `impl ScratchpadStore` 块（58 + 8 个方法）+ 10 个自由函数 + 937 行内联 `mod tests`。
+按**职责**（不是按调用顺序）切成 11 个文件：
+
+| 文件 | 行数 | 内容 |
+| --- | ---: | --- |
+| `store/mod.rs` | 133 | 类型 + `new` + 目录 getter（`scratchpad_dir` / `meta_dir` / `project_root` / `trash`）+ `relative_path_of` + 私常量（`pub(super)`） |
+| `store/path_ops.rs` | 191 | `sidecar_path` / `resolve_path*`（路径防护：拒绝 `..`、点前缀、越界）/ `validate_name` / `split_name_ext` / `join_relative` / `io_err` / `unique_path` |
+| `store/tree.rs` | 340 | 读侧：`list_local_entries` / `list_directory_entries` / `scan_dir_tree` / `flatten_files` / `collect_files` / `draft_targets` / `scan_bookmarks` / `get_analyzable_files` / `get_full_response` |
+| `store/entries.rs` | 610 | 条目写操作：`create_entry` / `rename_entry` / `move_entry` / `copy_entry` / `copy_dir_contents` / `read_file` / `save_file` / `get_entry_metadata` / `open_in_system_explorer` / `reveal_in_file_manager` / `check_file_size` / `is_directory` / `duckdb_query_hint` |
+| `store/trash.rs` | 70 | `list_trash` / `restore_from_trash` / `empty_trash` |
+| `store/refs.rs` | 275 | 外部引用 CRUD + 状态 + `import_external_file` / `import_external_entry` |
+| `store/meta.rs` | 117 | per-file sidecar：`read_sidecar` / `update_sidecar` / `remove_sidecar` / `bind_connections` / `update_file_meta` / `file_meta` |
+| `store/replace.rs` | 390 | 替换与 Diff：`replace_in_file*` / `diff_with_content` / `compile_replace_regex` / `apply_replacement` / `content_fingerprint` / `plan_hunks` / `preserve_case_transform` |
+| `store/config.rs` | 86 | `ensure_dir` / `load_config` / `save_config` / `write_config_direct` |
+| `store/tags.rs` | 127 | 标签 8 个方法（走项目库 `scratchpad_tags`） |
+| `store/tests.rs` | 946 | 原内联 `mod tests` 整体搬出 |
+
+搬迁规则：仍是同一 `impl ScratchpadStore` 的方法搬家，跨文件方法加 `pub(super)`；**自由函数留在各文件
+模块层**（不塞进 `impl`），调用方靠子文件头的 `use super::{path_ops,entries,replace}::*;` 拿到；
+`mod.rs` 里的私常量提成 `pub(super) const`；`use` 用 `cargo fix --lib --tests` 收敛到零告警。
+
+**两处踩到的坑（留档）**：
+
+1. `store.rs` 里的 `paths::project::SCRATCHPAD_CONFIG_FILE` 指的是 `paths` **crate**；新模块若叫 `paths`
+   会把它遮住（`paths::` 变成 `store::paths::`）→ 文件名改 `path_ops.rs`。
+2. 源文件带 UTF-8 BOM，按行复制 import 块时首行会把 `\ufeff` 带进每份新文件（`unknown start of token`）→ 复制后 `lstrip("\ufeff")`。
+
+**零逻辑变化的证据**：逐行多重集比对（忽略空行 / 注释 / 多行 `use` 块 / `pub(super)` / `impl ScratchpadStore {` 与 `}` / `mod tests {`）
+→ 旧 **2410** 条逻辑行、新 **2410** 条，`only_old = 0`、`only_new = 0`。
+验证：`cargo check -p rds-scratchpad --lib` exit 0（0 告警）、`cargo test -p rds-scratchpad` **75 passed**、
+`cargo clippy -p rds-scratchpad --all-targets` 计数 0、`cargo check -p rds-workbench -p rds-app` exit 0。
+规模：21 文件 15427 行 → **31 文件 15524 行**（模块头 +97 行）。
+
+**没做的事**：`actions.rs`（2338）与 `scratchpad_view/tests.rs`（1681）仍是单文件；建议 4 的类型化抽离仍待拍板。
+
 ### 11-29 ~ 12-09 补记（当时未入册）
 
 | 日期 | 内容 | 提交 / 位置 |
@@ -840,14 +877,14 @@ Phase D 表格标注实际落地状态（见下）；两份 README 的能力表 
 
 | 设计决策 | 代码文件 |
 | --- | --- |
-| 模块根 = `{project}/scratchpad/`；内部元数据 `.RSmeta/scratchpad/` | `crates/scratchpad/src/store.rs`（`ScratchpadStore::new` / `ensure_dir` / `scan_dir_tree` / `resolve_path_impl`） |
+| 模块根 = `{project}/scratchpad/`；内部元数据 `.RSmeta/scratchpad/` | `crates/scratchpad/src/store/{mod,config,tree,path_ops}.rs`（`ScratchpadStore::new` / `ensure_dir` / `scan_dir_tree` / `resolve_path_impl`） |
 | 项目级回收站（含来源/原路径） | `crates/engine/src/persistence/trash.rs`（`ProjectTrash` / `TrashEntry` / `TrashManifest` / `TrashKind` / `TrashRestoreOutcome`；**P0.8 已从 `crates/scratchpad/src/trash.rs` 上提中性化**，草稿箱侧只重导出） |
-| 文件元数据 / 数据源绑定 / 外部引用可用性 | `crates/scratchpad/src/models.rs`（`FileMeta::bound_connections` / `FileMeta::preferred_connection` / `ExternalReferenceStatus`）、`store.rs`（`file_meta` / `bind_connections` / `update_file_meta` / `external_reference_status`） |
-| 旧 `.scratchpad/` 迁移（→ 模块根/元数据/项目回收站） | `crates/scratchpad/src/store.rs`（`migrate_legacy_layout` / `move_dir_contents` / `ingest_trash_dir`） |
-| 文件监控 | `crates/scratchpad/src/state.rs`（`notify`）+ 事件推送 |
-| 域模型 / 存储 API | `crates/scratchpad/src/{models,state,store}.rs` |
-| 递归复制 / 移动 / 替换 / 引用重定位 | `crates/scratchpad/src/store.rs`（`copy_entry` / `copy_dir_contents` / `move_entry` / `replace_in_file` / `update_external_reference_path`） |
-| 内容搜索（含命中区间） | `crates/scratchpad/src/store.rs`（`search_file_content` / `literal_match_spans`）+ `models.rs::SearchMatch::match_spans` |
+| 文件元数据 / 数据源绑定 / 外部引用可用性 | `crates/scratchpad/src/models.rs`（`FileMeta::bound_connections` / `FileMeta::preferred_connection` / `ExternalReferenceStatus`）、`store/{meta,refs}.rs`（`file_meta` / `bind_connections` / `update_file_meta` / `external_reference_status`） |
+| 旧 `.scratchpad/` 迁移（→ 模块根/元数据/项目回收站） | **已删除**（`f742418a`，`migrate_legacy_layout` 等整段移除） |
+| 文件监控 | `crates/scratchpad/src/watch.rs`（`notify`）+ 事件推送 |
+| 域模型 / 存储 API | `crates/scratchpad/src/models.rs` + `crates/scratchpad/src/store/`（11 个文件，见 `scratchpad-architecture.md` §12） |
+| 递归复制 / 移动 / 替换 / 引用重定位 | `crates/scratchpad/src/store/{entries,replace,refs}.rs`（`copy_entry` / `copy_dir_contents` / `move_entry` / `replace_in_file` / `update_external_reference_path`） |
+| 内容搜索（含命中区间） | `crates/content_search`（`search_file_content` / `literal_match_spans`）+ `models.rs::SearchMatch::match_spans` |
 | 面板视图（工具栏/树/虚拟列表/空态/引用/回收站/撤销栏） | `crates/scratchpad/src/scratchpad_view.rs`（`ScratchpadView`：`render_scratchpad` / `scratchpad_row` / `render_scratchpad_edit_row` / `render_scratchpad_empty_state` / `scratchpad_move`） |
 | 内容搜索结果 + 替换栏 | `crates/scratchpad/src/scratchpad_view.rs`（`render_scratchpad_search_pane` / `run_scratchpad_search`）+ `crates/workbench/src/panels/editor.rs::replace_scratchpad_all` |
 | 宿主端口 / 端口实现 | `crates/scratchpad/src/host.rs`（`ScratchpadHost`）+ `crates/workbench/src/components/scratchpad_host.rs` |
@@ -862,7 +899,7 @@ Phase D 表格标注实际落地状态（见下）；两份 README 的能力表 
 
 ## 6. 验证方式
 
-- 每阶段：`cargo check -p rds-scratchpad -p rds-workbench -p rds-app --all-targets -j 2` 零告警 + 对应测试（`crypto` 之外的单测均在 `store.rs` 内联模块）
+- 每阶段：`cargo check -p rds-scratchpad -p rds-workbench -p rds-app --all-targets -j 2` 零告警 + 对应测试（`crypto` 之外的单测集中在 `store/tests.rs` 与 `scratchpad_view/tests.rs`）
 - 后端单测基线：`cargo test -p rds-scratchpad -j 2 --lib`（**75 项**，2026-12-10 实测；含临时项目目录的端到端文件操作 + 面板纯函数 + 后台任务 + 窗口级回归 + 系统剪贴板双向）；平台层另跑 `cargo test -p rds-shared -j 2 --lib file_clipboard`（5 项编解码 + 1 项 `#[ignore]` 真机探针，探针会覆盖剪贴板）
 - UI：`cargo run -p rds-app` 手动走通 §3 场景清单与 `scratchpad-user-guide.md` §9 验收清单
 - 主题：明暗切换核对 token（`docs/architecture/theme/theme-preview.html` 为基准）

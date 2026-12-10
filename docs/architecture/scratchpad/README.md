@@ -73,7 +73,7 @@
 | 位置 | 职责（括号内为现状） |
 | --- | --- |
 | `crates/scratchpad/src/watch.rs` | 模块目录文件监控：`ScratchpadWatcher`（`notify` 递归监听）+ `ChangeFlag`（外部改动 → 变更标记） |
-| `crates/scratchpad/src/store.rs` | `ScratchpadStore`：根/元数据路径、`ensure_dir`（只建目录，无迁移）、列表（懒加载按目录）、CRUD、`move_entry`/`copy_entry`（递归；同目录 `_copy` / 跨目录保留原名）、内容搜索（子串/正则 + 大小写，带命中区间）、替换（`plan_replace_in_file` 只算计划 + 指纹 / `replace_in_file_if_unchanged` 校验后写）、`diff_with_content`、导入、外部引用 CRUD + 可用性探测 + 重定位、`file_meta` 绑定、路径防护 |
+| `crates/scratchpad/src/store/`（**2026-12-10 刀53 由 `store.rs` 3188 行拆成 11 个文件**） | `ScratchpadStore`：`mod.rs` 类型 + `new` + 目录 getter + `relative_path_of`；`config.rs` `ensure_dir` 与 `config.json` 读写；`path_ops.rs` sidecar 落点与路径防护；`tree.rs` 懒加载列表 / 整树扫描 / 可分析文件 / 书签扫描；`entries.rs` CRUD + `move_entry`/`copy_entry`（递归；同目录 `_copy` / 跨目录保留原名）；`refs.rs` 导入 + 外部引用 CRUD / 探测 / 重定位；`meta.rs` per-file sidecar 读写与绑定；`replace.rs` 替换（`plan_replace_in_file` 只算计划 + 指纹 / `replace_in_file_if_unchanged` 校验后写）与 `diff_with_content`；`trash.rs` 回收站入口；`tags.rs` 标签索引；`tests.rs` 原内联单测 |
 | `crates/scratchpad/src/trash.rs` | `ProjectTrash` / `TrashManifest` / `TrashEntry`：项目级回收站（来源 + 原相对路径 + 还原/清除） |
 | `crates/scratchpad/src/models.rs` | 域模型：`ScratchpadEntry` / `SearchMatch`（含 `match_spans`）/ `ExternalReference(Status)` / `FileMeta` / `AnalyzableFile` / `ReplaceResult` / `DiffResult` 等 |
 | `crates/scratchpad/src/jobs.rs` | 草稿箱后台任务（crate 内）：单工作线程 + tokio 运行时执行加载与重操作（导入/粘贴/清空回收站/搜索/替换/**冲突 Diff**），结果队列 + 请求序号防过期 |

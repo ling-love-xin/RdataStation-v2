@@ -112,7 +112,7 @@ M4 数据源管理/导航       M5 草稿箱（本文）          M6 资产库/�
   `migrate_file_meta_to_sidecar`）：`.RSmeta/scratchpad/meta/<相对路径>.json`，与
   `rds-file-meta::FileMeta` **共住一个 sidecar**——本模块的连接元信息只占其中
   `last_connection` 与 `extra` 里两个 key，书签/折叠等编辑器字段互不干扰（读取见
-  `models.rs::FileMeta::from_file_meta`，写入见 `store.rs::update_sidecar`）。启动时
+  `models.rs::FileMeta::from_file_meta`，写入见 `store/meta.rs::update_sidecar`）。启动时
   一次性把旧 `config.json::file_meta` 幂等搬进 sidecar 并清空旧键。
 - sidecar 的定位是**相对模块根的路径**：项目整体迁移（换盘符/换目录）后依然有效；
   文件移动/重命名时 sidecar 随文件走，**离开草稿箱即清理**（快照语义：回收站还原
@@ -525,19 +525,19 @@ multi-root 会把三件事的复杂度抬高一个量级：项目会话（一个
 
 | 设计点 | 代码落点 |
 | --- | --- |
-| 根 / 元数据 / 回收站路径 | `crates/scratchpad/src/store.rs::{new, ensure_dir, META_DIR_NAME, MODULE_DIR_NAME}`；回收站已上提到 `crates/engine/src/persistence/trash.rs`（`ProjectTrash::new`，P0.8；`scratchpad` 仅重导出） |
+| 根 / 元数据 / 回收站路径 | `crates/scratchpad/src/store/{mod,config}.rs::{new, scratchpad_dir, meta_dir, project_root, trash, ensure_dir, META_DIR_NAME, MODULE_DIR_NAME}`（2026-12-10 刀53：`store.rs` 拆成 `store/` 目录）；回收站已上提到 `crates/engine/src/persistence/trash.rs`（`ProjectTrash::new`，P0.8；`scratchpad` 仅重导出） |
 | ~~旧布局迁移~~ | **已删除**（`f742418a`）：`ensure_dir` 只建目录；路径唯一来源 `paths::ProjectPaths` |
-| 路径防护 | `store.rs::{resolve_path_impl, validate_name, relative_path_of}`（`relative_path_of` = 反向：绝对路径 → 模块内相对路径，供「这个路径是不是草稿」的判定） |
-| 列表 / 懒加载 | `store.rs::{list_local_entries, list_directory_entries, scan_dir_tree}` |
-| 递归复制 / 移动 | `store.rs::{copy_entry, copy_dir_contents, move_entry}` |
-| 搜索 / 替换 / Diff | `store.rs::{search_file_content, literal_match_spans, replace_in_file, diff_with_content}` |
-| 外部引用 | `store.rs::{add/remove/rename/update_external_reference_path, external_reference_status}` |
-| 文件元数据 | `store.rs::{file_meta, bind_connections, update_file_meta}` + `models.rs::{FileMeta, FileMeta::preferred_connection}`（读侧 → 打开预选；写侧 → 绑定与执行回存） |
-| 回收站 | `trash.rs`（manifest 与服务） + `store.rs::{delete_entry, list_trash, restore_from_trash, empty_trash}` |
+| 路径防护 | `store/{mod,path_ops}.rs::{resolve_path_impl, validate_name, relative_path_of}`（`relative_path_of` = 反向：绝对路径 → 模块内相对路径，供「这个路径是不是草稿」的判定） |
+| 列表 / 懒加载 | `store/tree.rs::{list_local_entries, list_directory_entries, scan_dir_tree}` |
+| 递归复制 / 移动 | `store/entries.rs::{copy_entry, copy_dir_contents, move_entry}` |
+| 搜索 / 替换 / Diff | 搜索在 `content_search` crate（`search_file_content` / `literal_match_spans`）；写入侧在 `store/replace.rs::{replace_in_file, diff_with_content}` |
+| 外部引用 | `store/refs.rs::{add/remove/rename/update_external_reference_path, external_reference_status}` |
+| 文件元数据 | `store/meta.rs::{file_meta, bind_connections, update_file_meta}` + `models.rs::{FileMeta, FileMeta::preferred_connection}`（读侧 → 打开预选；写侧 → 绑定与执行回存） |
+| 回收站 | `trash.rs`（manifest 与服务） + `store/{entries,trash}.rs::{delete_entry, list_trash, restore_from_trash, empty_trash}` |
 | 面板视图与编排 | `scratchpad/src/scratchpad_view.rs`（模块根：`ScratchpadView` 结构与协议 `new` / `render_scratchpad` / `ensure_scratchpad_pump`、状态类型 `ScratchpadViewState`、行输入模型 `ScratchpadRowCtx` / `ScratchpadRowColors`；**2026-09-16 由 workbench 下沉，宿主能力走 `ScratchpadHost`**）；**2026-09-20 拆分**（见 §8 D17）：`scratchpad_view/{primitives,search,rows,chrome,actions,dnd,tests}.rs`，拆分脚本 `tools/split_scratchpad_view.py`（一次性，已执行）；**2026-12-10（W5）`chrome.rs` 再按职责切成 6 个**：装配 `chrome.rs` / 头与书签 `chrome_header.rs` / 搜索 `chrome_search.rs` / 树 `chrome_tree.rs` / 引用回收站 `chrome_refs_trash.rs` / 弹窗 `chrome_dialogs.rs`（同一 `impl ScratchpadView`，跨文件方法 `pub(super)`，逐行多重集比对证明零逻辑变化） |
 | 行共用原语与行高预算 | `workbench_shell::tree::{active_bar, disclosure_slot, disclosure_icon, indent_spacer, indent_rem, RowHeight, row_sizes}`（2026-09-20 起导航 / 草稿箱 / 资产库 / Mock 共用）；行高预算在 `scratchpad_view/rows.rs::scratchpad_row_height`，尺寸常量在 `workbench_shell/src/ui.rs`；**行态口径的权威表**：`docs/architecture/theme/ui-constraints.md` §8.3（本表的 D14–D16 就是它的一部分，改口径改那一处） |
 | 宿主端口与装配 | `scratchpad/src/host.rs`（trait）+ `workbench/src/components/scratchpad_host.rs`（实现）+ `workbench/src/panels/mod.rs`（`SidebarPanel` 持 `Entity<ScratchpadView>`） |
-| 系统文件剪贴板（W7，2026-12-10） | `shared/src/file_clipboard.rs`（`build_payload` / `parse_payload` 纯函数 + `write_paths` / `read_paths` 走 `windows-sys` 的 `CF_HDROP`）+ `scratchpad/src/host.rs::{copy_files_to_system_clipboard, system_clipboard_files}`（**带默认实现**，测试宿主覆盖为假剪贴板）+ `actions.rs::{set_scratchpad_clipboard（复制才投）, paste_from_system_clipboard}` + `store.rs::import_external_entry(source, target)` / `jobs.rs::Job::Import { target }` |
+| 系统文件剪贴板（W7，2026-12-10） | `shared/src/file_clipboard.rs`（`build_payload` / `parse_payload` 纯函数 + `write_paths` / `read_paths` 走 `windows-sys` 的 `CF_HDROP`）+ `scratchpad/src/host.rs::{copy_files_to_system_clipboard, system_clipboard_files}`（**带默认实现**，测试宿主覆盖为假剪贴板）+ `actions.rs::{set_scratchpad_clipboard（复制才投）, paste_from_system_clipboard}` + `store/refs.rs::import_external_entry(source, target)` / `jobs.rs::Job::Import { target }` |
 | 搜索结果与替换 | `rds-search` crate（2026-10-10 抽离，命令面板可复用）+ `scratchpad_view/{chrome_search.rs::render_scratchpad_search_pane, chrome_dialogs.rs::render_replace_dialog, actions.rs::{run_scratchpad_content_search, replace_scratchpad_all, confirm_replace_all, cancel_replace_all, replace_scratchpad_file}, jobs.rs::{enqueue_search, enqueue_replace_plan, enqueue_replace_all, enqueue_replace_one}}` + `workbench/src/panels/search_results.rs`（结果面板宿主） |
 | 搜索结果树对齐（2026-10-11） | `scratchpad_view/rows.rs::render_search_results_tree`：目录行/文件行与草稿箱树同构（`tree::indent_spacer(TREE_INDENT, n)` + `tree::disclosure_slot` + 类型微标 `Icon::empty().path(scratchpad_type_icon)` 同取色）；命中明细行用**同款微标 Icon**（空 `div` 占位不占宽度导致命中文本左移 16 px，已修）；文件行/命中行文本容器挂 `.debug_selector()` 供像素断言 |
 | 快捷键与尺寸 | `scratchpad/src/commands.rs`、`workbench/src/commands.rs`、`workbench_shell/src/ui.rs`、`app/src/main.rs` |
@@ -547,7 +547,7 @@ multi-root 会把三件事的复杂度抬高一个量级：项目会话（一个
 | 重操作后台化（K1b） | 同上模块的 `enqueue_import` / `enqueue_paste` / `enqueue_empty_trash` / `enqueue_search` / `enqueue_replace_plan` / `enqueue_replace_all` / `drain_ops` + `scratchpad_view.rs::apply_scratchpad_ops`（侧栏；替换计划回填 `replace_review`） |
 | 拖入编辑器插入（C-5 前半） | `shared/src/drag.rs::InsertFileDrag`（载荷）+ `scratchpad_view.rs::{on_drag, ScratchpadDragGhost}` + `editor/src/view/host.rs::{on_drop, insert_file_contents}` |
 | 冲突 Diff（C-4） | `scratchpad_view.rs::{detect_scratchpad_conflicts, render_scratchpad_diff_pane, ScratchpadDiffView}` + `jobs.rs::enqueue_diff` + `host.rs::{draft_content, reload_draft, show_diff}` + `workbench/src/panels/editor.rs::set_scratchpad_diff` |
-| 执行后回写连接（C-2 后半） | `editor::shared::{ExecReceipt, drain_exec_receipts}`（编辑器的公告）+ `workbench/src/services/scratchpad_meta.rs`（1 s 一拍、`draft_targets` 过滤）+ `store.rs::update_file_meta` |
+| 执行后回写连接（C-2 后半） | `editor::shared::{ExecReceipt, drain_exec_receipts}`（编辑器的公告）+ `workbench/src/services/scratchpad_meta.rs`（1 s 一拍、`draft_targets` 过滤）+ `store/meta.rs::update_file_meta` |
 | 脏点（Phase C-3） | `host.rs::ScratchpadHost::dirty_files`（宿主取编辑器 `EditorService::dirty_ids`）+ `scratchpad_view.rs::{dirty_seen, refresh_dirty_cache, scratchpad_shows_dirty_dot}` |
 | 打开草稿（Phase C-1）/ 连接预选（C-2 前半） | `scratchpad_view.rs` 发请求 → `host.rs::open_in_editor` → `Shared::request_open_in_editor` → `view.rs::open_in_editor`（同路径只激活；草稿带 `file_meta` 绑定时 `EditorService::set_connection` 预选） |
 
@@ -597,5 +597,6 @@ multi-root 会把三件事的复杂度抬高一个量级：项目会话（一个
 | K13 | **剪贴板只做了一半**：剪切 / 复制能把条目放进内存剪贴板，但没有任何 UI / 快捷键能触发粘贴（`paste_scratchpad_clipboard` 曾带 `#[allow(dead_code)]` 且零调用方） | **✅ 已修（2026-11-28）**：新增 `ScratchpadPaste`（`app/main.rs` 绑 `ctrl-v`，context `scratchpad`）+ 树行右键「粘贴」（剪贴板为空时该项不出现）；落点判据抽为纯函数 `scratchpad_paste_target_of`（文件夹 → 自身；文件 → 父目录；根级 → 模块根）；剪切搬运成功后清空剪贴板；内联编辑态早退，不抢输入框的文本粘贴。`#[allow(dead_code)]` 同步移除 |
 | K14 | **两个弹窗形态不一致**：导入走系统原生 `prompt_for_paths`，引用走应用内 `Dialog`（用户「弹出窗口没实现」体感的来源） | **✅ 已修（2026-11-28，用户拍板改应用内）**：导入改为应用内 `Dialog`（路径输入 +「加入」+「浏览…」回填 + 清单去重 + ✕ 移除），与「添加外部引用」同形态；系统文件选择器退为弹窗里的填表辅助，不再直接弹 |
 
-仍开放（不在本轮范围）：批量替换的 Diff 预览（需两阶段 job 契约）、引用目录跨根展开（K6）、
-多文件 Tab 边界（K7）、巨型文件拆分（`chrome.rs` 2668 行 / `store.rs` 2525 行 / `actions.rs` 2095 行，2026-11-28 实测）。
+仍开放（不在本轮范围）：引用目录跨根展开（K6）、多文件 Tab 边界（K7）、巨型文件拆分余项
+（`actions.rs` 2338 / `scratchpad_view/tests.rs` 1681，2026-12-10 实测；`chrome.rs` 与 `store.rs` 已分别于刀52 / 刀53 拆分）。
+<span style="color:gray">（2026-11-28 基线：`chrome.rs` 2668 / `store.rs` 2525 / `actions.rs` 2095）</span>
