@@ -1361,21 +1361,53 @@ impl DataSourceService {
         conn_id: &str,
         project_path: Option<&str>,
     ) -> Result<TestResult, CoreError> {
-        let ds = self
-            .get_with_project(conn_id, project_path)
-            .await?
-            .ok_or_else(|| {
-                CoreError::common(shared::error::CommonError::General(format!(
-                    "连接不存在：{conn_id}"
-                )))
-            })?;
+        let Some(input) = self.saved_input(conn_id, project_path).await? else {
+            return Err(CoreError::common(shared::error::CommonError::General(
+                format!("连接不存在：{conn_id}"),
+            )));
+        };
+        Ok(self.test(&input, project_path).await)
+    }
+
+    /// 已保存连接的**有效 URL**（含凭据），给"不依赖活连接"的消费方用。
+    ///
+    /// 为什么要这一条：联邦挂源在冷启动后从 `ConnectionManager` 里读不到运行时配置，
+    /// 而持久化记录里的 URL 是**脱敏**的（`******`），拿去 ATTACH 必失败。这里回读记录、
+    /// 解出密文口令、按与真实连接同一套规则（`build_effective_url`）拼回可用地址。
+    ///
+    /// 返回 `(db_type, url)`；记录不存在返回 `Ok(None)`（调用方自己决定怎么说）。
+    pub async fn effective_url(
+        &self,
+        conn_id: &str,
+        project_path: Option<&str>,
+    ) -> Result<Option<(String, String)>, CoreError> {
+        let Some(input) = self.saved_input(conn_id, project_path).await? else {
+            return Ok(None);
+        };
+        let db_type = input.db_type.clone();
+        let url = build_effective_url(&input);
+        Ok(Some((db_type, url)))
+    }
+
+    /// 已保存连接 → 组装 `DataSourceSaveInput`（回读记录 + 解密码 + 拼 URL）。
+    ///
+    /// 凭据解密**只在这一处**：`test_saved` 与 `effective_url` 共用，别处（尤其界面）
+    /// 不许自己碰 `password_encrypted`。
+    async fn saved_input(
+        &self,
+        conn_id: &str,
+        project_path: Option<&str>,
+    ) -> Result<Option<DataSourceSaveInput>, CoreError> {
+        let Some(ds) = self.get_with_project(conn_id, project_path).await? else {
+            return Ok(None);
+        };
         let url = connection::url::build_connection_url(&ds)
             .map_err(|e| CoreError::common(shared::error::CommonError::General(e)))?;
         let password = match ds.password_encrypted.as_deref() {
             Some(enc) if !enc.is_empty() => Some(shared::crypto::decrypt_password(enc)?),
             _ => None,
         };
-        let input = DataSourceSaveInput {
+        Ok(Some(DataSourceSaveInput {
             name: ds.name.clone(),
             db_type: ds.db_type.clone(),
             url,
@@ -1396,8 +1428,7 @@ impl DataSourceService {
             schema_name: ds.schema_name.clone(),
             metadata_path: ds.metadata_path.clone(),
             save_password: None,
-        };
-        Ok(self.test(&input, project_path).await)
+        }))
     }
 
     // ==================== 私有校验 ====================
