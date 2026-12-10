@@ -7,14 +7,14 @@ use super::*;
 
 use gpui_kit::component::Sizable;
 
-impl ScratchpadView {
+impl<'a> ScratchpadChrome<'a> {
     /// 搜索行：文件名过滤 / 内容搜索的模式 chip + 输入框 + 内容模式下的 `.*` 与 `Aa`。
     ///
     /// 搜索状态在点击回调里改（`view.search_mode` 等），这里只做投影与渲染。
     /// 搜索态完整面板（2026-10-11 VSCode 对齐；由草稿图工具栏 ⌕ 进入，← 返回退出）。
     /// 顶部工具栏（返回 / 刷新 / 清除 / 新建编辑器查询 / 展开折叠明细）→ 垂直表单
     /// （搜索 / 替换 / 包含 / 排除）→ 统一搜索结果树。
-    pub(super) fn render_scratchpad_search_pane(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_scratchpad_search_pane(&self, window: &mut Window, cx: &mut Context<ScratchpadView>) -> Div {
         let theme = cx.theme();
         let _hover_bg = theme.colors.list_hover;
         let _selected_bg = theme.colors.list_active;

@@ -10,7 +10,7 @@ use gpui_kit::component::Sizable;
 use gpui_kit::component::collapsible::Collapsible;
 use workbench_shell::tree::GroupHeader;
 
-impl ScratchpadView {
+impl<'a> ScratchpadChrome<'a> {
     /// 「外部引用」+「回收站」两个分区。
     ///
     /// VSCode 资源管理器式（2026-11-25 用户拍板）：分区 = 常驻头行 + 展开内容，
@@ -25,7 +25,7 @@ impl ScratchpadView {
     pub(super) fn render_scratchpad_refs_and_trash(
         &self,
         _window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<ScratchpadView>,
     ) -> (Div, Div) {
         let theme = cx.theme();
         let fg = theme.colors.foreground;

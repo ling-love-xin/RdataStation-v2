@@ -1,10 +1,16 @@
 //! 面板外壳的**装配点**：`render_scratchpad` 把面板头 / 搜索行 / 草稿树 / 引用 / 回收站 /
 //! 撤销栏 / 状态行拼成唯一主视图（虚拟列表装配也在这里，行本身在 `rows.rs`）。
 //!
-//! 2026-12-10（W5）按职责拆出四个只读渲染片段（均为 `impl ScratchpadView`，`pub(super)` 互调）：
-//! `chrome_header.rs`（面板头 / 分组头 / 书签）、`chrome_search.rs`（搜索行与结果面板）、
-//! `chrome_tree.rs`（树装配与空态）、`chrome_refs_trash.rs`（引用 / 回收站）、
-//! `chrome_dialogs.rs`（四个弹窗）。本文件只留装配与工具栏配置持久化。
+//! 2026-12-10（W5）按职责拆出四个只读渲染片段：`chrome_header.rs`（面板头 / 分组头 / 书签）、
+//! `chrome_search.rs`（搜索行与结果面板）、`chrome_tree.rs`（树装配与空态）、
+//! `chrome_refs_trash.rs`（引用 / 回收站）、`chrome_dialogs.rs`（四个弹窗）。
+//! 同日（建议 4 / 刀57）这些片段与 `rows.rs` 的渲染一起挂到只读边界 [`ScratchpadChrome`]，
+//! 本文件只留边界类型、装配与工具栏配置持久化。
+//!
+//! 渲染分两层：
+//! - [`ScratchpadChrome`]（`&ScratchpadView`）—— 纯读，出元素、不碰 `&mut self`；
+//! - `impl ScratchpadView` 的 `render_scratchpad`（`&mut self`）—— 唯一入口壳，先做两件
+//!   render 期副作用（首帧触发加载、懒建输入框），再交给边界渲染。
 use shared::i18n::tr;
 use super::*;
 
@@ -14,20 +20,40 @@ use gpui_kit::component::menu::DropdownMenu;
 
 use crate::scratchpad_view::scratchpad_toolbar;
 
-impl ScratchpadView {
+/// 只读渲染边界（建议 4 / 2026-12-10 刀57）。
+///
+/// 只持 `&ScratchpadView`：`render_*` 里因此**调不到任何 `&mut self` 的动作方法**，
+/// 改状态必须走 `cx.listener(...)` 回到事件路径。这样「render 是纯读路径」由编译器
+/// 兜住一半（另一半是 `render` 里不 `borrow_mut`，靠评审与用例守）。
+///
+/// 通过 `Deref` 拿视图的只读字段与 `&self` 工具方法，渲染函数体保持原样。
+pub(crate) struct ScratchpadChrome<'a> {
+    view: &'a ScratchpadView,
+}
+
+impl<'a> ScratchpadChrome<'a> {
+    pub(super) fn new(view: &'a ScratchpadView) -> Self {
+        Self { view }
+    }
+}
+
+impl std::ops::Deref for ScratchpadChrome<'_> {
+    type Target = ScratchpadView;
+
+    fn deref(&self) -> &ScratchpadView {
+        self.view
+    }
+}
+
+impl<'a> ScratchpadChrome<'a> {
     /// 草稿箱面板（M5）：根 = `{project}/scratchpad/`。
     ///
     /// 闭环：新建（内联）/重命名/删除→回收站+撤销栏/回收站恢复与清空/文件名过滤/外部引用移除。
-    pub fn render_scratchpad(
-        &mut self,
+    pub(super) fn render_body(
+        &self,
         window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        if !self.scratchpad.borrow().loaded {
-            self.request_scratchpad_load(cx);
-        }
-        self.ensure_scratchpad_inputs(window, cx);
-
+        cx: &mut Context<ScratchpadView>,
+    ) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let hover_bg = theme.colors.list_hover;
         let fg = theme.colors.foreground;
@@ -575,5 +601,20 @@ impl ScratchpadView {
             );
         }
     }
+}
 
+/// 视图侧的渲染入口：只保留两处「render 期副作用」（首帧触发加载、懒建输入框），
+/// 之后把整棵树的渲染交给只读边界 [`ScratchpadChrome`]，位置见 `chrome.rs` 顶部说明。
+impl ScratchpadView {
+    pub fn render_scratchpad(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        if !self.scratchpad.borrow().loaded {
+            self.request_scratchpad_load(cx);
+        }
+        self.ensure_scratchpad_inputs(window, cx);
+        ScratchpadChrome::new(self).render_body(window, cx)
+    }
 }

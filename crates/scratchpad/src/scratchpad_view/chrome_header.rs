@@ -19,11 +19,11 @@ const SP_TOOLBAR_CUSTOMIZE_WIDTH: f32 = 22.0;
 /// 面板最大高（rem）：草稿箱两槽 + 二级行比编辑器更长，封顶后由列表自己滚
 const SP_TOOLBAR_CUSTOMIZE_MAX_HEIGHT: f32 = 24.0;
 
-impl ScratchpadView {
+impl<'a> ScratchpadChrome<'a> {
     /// 分组标题行（「草稿(N)」/「外部引用(N)」共用：紧凑高度 + 弱文字 + 计数）。
     /// 注：分组标题当前由行渲染内联实现，本方法暂无调用方 → 预留。
     #[allow(dead_code)]
-    pub(super) fn scratchpad_group_header(&self, label: &str, count: usize, cx: &mut Context<Self>) -> Div {
+    pub(super) fn scratchpad_group_header(&self, label: &str, count: usize, cx: &mut Context<ScratchpadView>) -> Div {
         let muted = cx.theme().colors.muted_foreground;
         div()
             .h_flex()
@@ -47,7 +47,7 @@ impl ScratchpadView {
     /// 行点击 = 打开该草稿并跳到书签行（复用搜索命中的跳行端口，span 置 `None`
     /// 只落光标不选区）。单文件书签操作在编辑器（`Ctrl+Shift+B` / `F8`）；归档侧
     /// 是只读引用查看，不走这条链路。
-    pub(super) fn render_scratchpad_bookmarks_section(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_scratchpad_bookmarks_section(&self, cx: &mut Context<ScratchpadView>) -> Div {
         let theme = cx.theme();
         let muted = theme.colors.muted_foreground;
         let hover_bg = theme.colors.list_hover;
@@ -184,7 +184,7 @@ impl ScratchpadView {
     ///
     /// 为什么单独成方法：`render_scratchpad` 是面板唯一主视图——把「一行按钮怎么摆」这类
     /// 局部细节搬出来，主视图只剩装配顺序（行为不变：同一元素树，只换了落点）。
-    pub(super) fn render_scratchpad_header(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_scratchpad_header(&self, cx: &mut Context<ScratchpadView>) -> Div {
         let theme = cx.theme();
         let warning = theme.colors.warning;
         let danger = theme.colors.danger;

@@ -9,7 +9,7 @@ use gpui_kit::component::Sizable;
 use gpui_kit::component::collapsible::Collapsible;
 use workbench_shell::tree::GroupHeader;
 
-impl ScratchpadView {
+impl<'a> ScratchpadChrome<'a> {
     /// 草稿树：内联新建行的落点、行高表、虚拟列表与空态（面板唯一滚动区）。
     ///
     /// 为什么单独成方法：这是面板的主体，`render_scratchpad` 里它最长的一段脚手架；
@@ -23,7 +23,7 @@ impl ScratchpadView {
         regex: bool,
         case_sensitive: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<ScratchpadView>,
     ) -> Div {
         let theme = cx.theme();
         let hover_bg = theme.colors.list_hover;
@@ -127,7 +127,7 @@ impl ScratchpadView {
                 sizes,
                 move |this, range: std::ops::Range<usize>, _window, cx| {
                     range
-                        .map(|i| this.scratchpad_row(i, &list_ctx, cx))
+                        .map(|i| ScratchpadChrome::new(this).scratchpad_row(i, &list_ctx, cx))
                         .collect::<Vec<AnyElement>>()
                 },
             )

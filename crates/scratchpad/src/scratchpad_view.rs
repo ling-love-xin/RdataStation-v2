@@ -106,6 +106,8 @@ use dnd::*;
 use primitives::*;
 pub use scratchpad_toolbar::ScratchpadToolbarItem;
 use search::*;
+// 只读渲染边界（定义在装配点 `chrome.rs`）：兄弟模块经 `use super::*` 拿到它。
+pub(crate) use chrome::ScratchpadChrome;
 
 // 跨 crate 公开面：路径保持 `scratchpad_view::{...}` 不变（`lib.rs` 与编辑器都在用）。
 // 内容搜索面板已迁 `content_search::view`（第二阶段）：旧名重导保持调用点不换路径；

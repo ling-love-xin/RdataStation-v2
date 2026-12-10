@@ -38,7 +38,7 @@ impl ScratchpadRowCtx {
     }
 }
 
-impl ScratchpadView {
+impl<'a> ScratchpadChrome<'a> {
     /// 渲染草稿树单行（选中态 / 行内操作 / 右键菜单 / 展开时触发懒加载）。
     ///
     /// 同时被普通渲染与虚拟列表闭包调用，行索引按 `ctx.rows` 全局序号。
@@ -46,7 +46,7 @@ impl ScratchpadView {
         &self,
         display: usize,
         ctx: &ScratchpadRowCtx,
-        cx: &mut Context<Self>,
+        cx: &mut Context<ScratchpadView>,
     ) -> AnyElement {
         // 内联新建行：插在目标文件夹首行位置（未选中文件夹时在模块根）。
         if ctx.is_edit_row(display) {
@@ -570,7 +570,7 @@ impl ScratchpadView {
     }
 
     /// 内联编辑行（新建 / 重命名通用；新建文件统一空白起步，无模板 chip 行）。
-    pub(super) fn render_scratchpad_edit_row(&self, depth: usize, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_scratchpad_edit_row(&self, depth: usize, cx: &mut Context<ScratchpadView>) -> Div {
         let theme = cx.theme();
         let _muted = theme.colors.muted_foreground;
         let _primary = theme.colors.primary;
@@ -632,7 +632,11 @@ impl ScratchpadView {
         // `set_scratchpad_template` / `commit_scratchpad_edit` 的模板应用逻辑不受影响。
         row
     }
+}
 
+impl ScratchpadView {
+    // 唯一留在视图侧的写入口：模板切换要改 `new_template` 与输入框，属动作而非渲染
+    // （2026-12-10 刀57 只读边界；模板 chip 行已移除，见下方 `render` 注释，暂 `allow(dead_code)`）。
     /// 切换新建文件模板（并把已输入名字的后缀跟着换）。
     /// 注：模板 chip 行已随「去模板」移除（用户点名），本方法与 `commit_scratchpad_edit`
     /// 的模板应用逻辑保留供未来「分析文件」类型引导复用（见上方 render 注释）。
@@ -655,15 +659,17 @@ impl ScratchpadView {
         }
         cx.notify();
     }
+}
 
+impl<'a> ScratchpadChrome<'a> {
     /// 草稿树空态（原型 §2.3）：大图标 + 标题 + 说明 + 「新建」「导入」双按钮。
     ///
     /// `filter` 非空表示是「搜索无结果」而不是「真的没有草稿」。
     pub(super) fn render_scratchpad_empty_state(
         &self,
-        entity: &Entity<Self>,
+        entity: &Entity<ScratchpadView>,
         filter: &str,
-        cx: &mut Context<Self>,
+        cx: &mut Context<ScratchpadView>,
     ) -> AnyElement {
         let theme = cx.theme();
         let muted = theme.colors.muted_foreground;
@@ -763,7 +769,7 @@ impl ScratchpadView {
     pub(super) fn render_search_results_tree(
         &self,
         search: &ScratchpadSearchView,
-        cx: &mut Context<Self>,
+        cx: &mut Context<ScratchpadView>,
     ) -> Div {
         let theme = cx.theme();
         let hover_bg = theme.colors.list_hover;

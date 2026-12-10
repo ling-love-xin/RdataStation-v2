@@ -7,6 +7,7 @@
 //! 拆分为纯搬家：每个子模块保留原用例与断言，共享夹具集中在 `support.rs`；
 //! 不使用 `use gpui_kit::*` 通配导入（会把 `test` 属性宏带入作用域，见 editor 同款注释）。
 
+mod boundary;
 mod ops;
 mod panel;
 mod pure;
