@@ -325,13 +325,13 @@ impl GlobalInstanceStore {
                 match source_schema.as_deref() {
                     Some(schema) => format!(
                         "{}.{}.{}",
-                        quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
+                        quote_ident(super::LEGACY_TABLE_CATALOG),
                         quote_ident(schema),
                         quote_ident(&source_table)
                     ),
                     None => format!(
                         "{}.{}",
-                        quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
+                        quote_ident(super::LEGACY_TABLE_CATALOG),
                         quote_ident(&source_table)
                     ),
                 }

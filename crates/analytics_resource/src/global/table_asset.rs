@@ -52,7 +52,7 @@ impl GlobalTableVersionRow {
                 .read_expr(&self.physical_table),
             SnapshotStorage::Table => Ok(format!(
                 "{}.{}.{}",
-                quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
+                quote_ident(super::LEGACY_TABLE_CATALOG),
                 quote_ident(&self.physical_schema),
                 quote_ident(&self.physical_table)
             )),
@@ -484,10 +484,10 @@ impl GlobalInstanceStore {
         let now = Utc::now().to_rfc3339();
         let definition = Some(format!(
             "CREATE TABLE {}.{}.{} AS SELECT * FROM {}.{}.{};",
-            quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
+            quote_ident(super::LEGACY_TABLE_CATALOG),
             quote_ident(&target.physical_schema),
             quote_ident(&target.physical_table),
-            quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
+            quote_ident(super::LEGACY_TABLE_CATALOG),
             quote_ident(&target.physical_schema),
             quote_ident(&target.physical_table),
         ));
@@ -531,7 +531,7 @@ impl GlobalInstanceStore {
                     definition.as_deref(),
                     format!(
                         "{}.{}.{}",
-                        shared::duckdb_root::GLOBAL_ALIAS,
+                        super::LEGACY_TABLE_CATALOG,
                         target.physical_schema,
                         target.physical_table
                     ),

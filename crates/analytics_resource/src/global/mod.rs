@@ -10,21 +10,26 @@ use tokio::sync::Mutex as AsyncMutex;
 // =====================================================================
 // M6 双实例（原型 §13）：项目 → 全局升级 / 全局 → 项目分发
 //
-// 拓扑（2026-10-22 用户锁定）：
-//   * 全局分析库 `{system}/analytics.duckdb`（连接前缀 G_）+ 全局登记
-//     `{system}/global.db`（engine 全局迁移 026 建表，scope = 'global'）；
+// 拓扑（2026-10-22 用户锁定，2026-12-10 修订）：
+//   * 全局资产 = CAS 里的 parquet 快照 + 全局登记 `{system}/global.db`
+//     （engine 全局迁移 026 建表，scope = 'global'）；
 //   * 项目分析库 `{项目}/.RSmeta/analytics.duckdb` + 项目登记
 //     （project_meta 020/023/024，scope = 'project'）；
-//   * 升级 = 表 + 版本信息进全局 DuckDB；跨项目唯一法定路径 = 项目 → 全局 → 项目，
+//   * 升级 = 项目表 → 全局 parquet 快照；跨项目唯一法定路径 = 项目 → 全局 → 项目，
 //     项目 ↔ 项目禁止直传。
 //
-// 连接纪律（重要，2026-11-26 所有权收口后）：
-//   * 全局 / 项目分析库共用进程级 DuckDB 根连接（`shared::duckdb_root`），
-//     `rds_global` / `analytics` 两个 ATTACH 别名同根；本模块不另开文件连接，
-//     只借全局会话句柄执行 SQL（DuckDB 单句柄限制）；
+// 连接纪律（重要，2026-12-10 全局库退役后）：
+//   * 进程根连接（`shared::duckdb_root`）上只剩项目底座 `analytics`；
 //   * 全局 SQLite 复用 `TagTable::open_global` 先例（直接打开文件；WAL 下低频写
 //     可并发）；测试注入独立临时路径，不碰产品数据根。
 // =====================================================================
+
+/// 表形态（全局库当存储容器时代）用的 catalog 名。
+///
+/// **只用于把历史登记行拼成可读的定义文本 / 存量列值**：那个 catalog 已不再挂载，
+/// 任何执行路径都不会拿它去查数据（`GlobalTableVersionRow::present()` 一律判“不在本机”）。
+/// 会跑 SQL 的地方一律走 parquet CAS。
+pub(super) const LEGACY_TABLE_CATALOG: &str = "rds_global";
 
 /// 全局实例存储（全局 SQLite 登记 + 全局文件 / 表资产）。
 ///

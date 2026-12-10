@@ -392,24 +392,20 @@ impl AnalysisInstance {
 
     /// 测试用：不登记全局，超时与 tag 可指定（避免用例之间互相踩 `rds_tmp`）。
     pub fn open_tagged(tag: &str, timeout: Duration) -> Result<Arc<Self>, String> {
-        // 底座走进程根连接：项目库 / 全局库都在同一根连接上 ATTACH，
+        // 底座走进程根连接：项目库在同一根连接上 ATTACH，
         // 不再各开一条文件连接（同进程第二连接必撞单句柄）。
         let bases = super::federation::session::bases();
         let project = bases
             .iter()
             .find(|base| base.alias == super::federation::session::PROJECT_BASE_ALIAS)
             .map(|base| std::path::PathBuf::from(&base.path));
-        let global = bases
-            .iter()
-            .find(|base| base.alias == super::federation::session::GLOBAL_BASE_ALIAS)
-            .map(|base| std::path::PathBuf::from(&base.path));
         let root = if tag == "analysis" {
-            shared::duckdb_root::ensure(project.as_deref(), global.as_deref())
+            shared::duckdb_root::ensure(project.as_deref())
                 .map_err(|error| format!("建立 DuckDB 根连接失败：{error}"))?
         } else {
             // 测试用 `open_tagged`：独立 `memory` 根，避免多个用例共享 `main` 的持久表
             // （2026-11-26 串行跑 engine 库时 4 个计数用例互相污染的根因）。
-            shared::duckdb_root::isolated(project.as_deref(), global.as_deref())
+            shared::duckdb_root::isolated(project.as_deref())
                 .map_err(|error| format!("建立独立 DuckDB 根连接失败：{error}"))?
         };
         let conn = root
@@ -498,13 +494,9 @@ impl AnalysisInstance {
             .iter()
             .find(|base| base.alias == super::federation::session::PROJECT_BASE_ALIAS)
             .map(|base| std::path::PathBuf::from(&base.path));
-        let global = bases
-            .iter()
-            .find(|base| base.alias == super::federation::session::GLOBAL_BASE_ALIAS)
-            .map(|base| std::path::PathBuf::from(&base.path));
         // 根连接是底座的唯一所有者：换项目必须先让它摘旧再挂新，实例自己不再
         // 直接 `DETACH`（那会绕过根注册表，后面 Manager 再 ensure 会摘空）。
-        if let Err(error) = shared::duckdb_root::ensure(project.as_deref(), global.as_deref()) {
+        if let Err(error) = shared::duckdb_root::ensure(project.as_deref()) {
             return bases
                 .into_iter()
                 .map(|base| (base.alias, Err(error.clone())))

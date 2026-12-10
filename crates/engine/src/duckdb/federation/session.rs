@@ -375,13 +375,14 @@ fn mentions_alias(sql: &str, alias: &str) -> bool {
     false
 }
 
-/// 执行面底座（联邦 / 分析共用）：一条固定的只读 catalog，不是"用户加的源"。
+/// 执行面底座（联邦 / 分析共用）：一条固定的 catalog，不是"用户加的源"。
 ///
-/// 为什么底座不是源：分析库和全局库是**执行面自带的**两个库（项目持久表 / `res_` 结果集
-/// 落在 `analytics`，全局表落在 `rds_global`）。用户口径（2026-11-25）：
-/// 「全局分析库 + 归档文件必须能进联邦，联邦和分析本质上没有差别」。
-/// 所以它们跟着会话走：每次 open 挂、缺文件就跳过（还没建库不是错误），
+/// 为什么底座不是源：`analytics` 是**执行面自带的**库（项目持久表 / `res_` 结果集落在
+/// 这里）。用户口径（2026-11-25）：「分析库 + 归档文件必须能进联邦，联邦和分析本质上
+/// 没有差别」。所以它跟着会话走：每次 open 挂、缺文件就跳过（还没建库不是错误），
 /// 不参与源段的登记/三态，也不给卸载入口。
+///
+/// 2026-12-10：全局分析库底座（`rds_global`）退役，底座只剩项目那一格。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BaseMount {
     /// SQL 里的 catalog 名（固定，不让入口自己起名）
@@ -392,10 +393,6 @@ pub struct BaseMount {
 
 /// 项目分析库在会话 SQL 里的固定别名（与引擎别处对 `analytics` 的叫法一致）
 pub const PROJECT_BASE_ALIAS: &str = "analytics";
-
-/// 全局分析库在会话 SQL 里的固定别名：与 [`crate::analysis::global::GLOBAL_ALIAS`] 同一常量
-/// （两处各起一个名，`rds_global` 与 `analytics` 就会在 SQL 里出现两套写法）
-pub const GLOBAL_BASE_ALIAS: &str = crate::analysis::global::GLOBAL_ALIAS;
 
 /// 进程级底座清单（由宿主在项目开关时设置；引擎不猜路径——那是宿主的事）
 static BASES: Lazy<Mutex<Vec<BaseMount>>> = Lazy::new(|| Mutex::new(Vec::new()));
@@ -911,7 +908,7 @@ fn snapshot_of(session: &AnalysisSession) -> SessionSnapshot {
 mod tests {
     // 安全模式：**不通配导入**
     use super::{
-        BaseMount, FederatedSession, GLOBAL_BASE_ALIAS, PROJECT_BASE_ALIAS, attach_failure_hint,
+        BaseMount, FederatedSession, PROJECT_BASE_ALIAS, attach_failure_hint,
         file_view_sql, read_only_write_hint, set_bases, write_refusal,
     };
     use crate::duckdb::federation::registry::{FederatedSource, MountState, MountedSource};
@@ -1053,10 +1050,10 @@ mod tests {
         dir
     }
 
-    /// 底座（项目 / 全局分析库）跟着会话走：一条源都没有时，SQL 里也能直接引用它们。
+    /// 底座（项目分析库）跟着会话走：一条源都没有时，SQL 里也能直接引用它。
     ///
-    /// 用户口径（2026-11-25）：联邦与分析本质相同，`analytics` / `rds_global` 是执行面
-    /// 自带的两个库，必须能被联邦 SQL 看见；底座清单变了（切项目）会话要重建。
+    /// 用户口径（2026-11-25）：联邦与分析本质相同，`analytics` 是执行面自带的库，
+    /// 必须能被联邦 SQL 看见；底座清单变了（切项目）会话要重建。
     #[test]
     fn bases_are_mounted_with_the_session_and_fingerprinted() {
         static BASE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1069,22 +1066,10 @@ mod tests {
             conn.execute_batch("CREATE TABLE res_demo AS SELECT 1 AS n")
                 .expect("建表");
         }
-        let global_db = dir.join("global_analytics.duckdb");
-        {
-            let conn = duckdb::Connection::open(&global_db).expect("建全局分析库");
-            conn.execute_batch("CREATE TABLE G_month AS SELECT 2 AS n")
-                .expect("建表");
-        }
-        let bases = vec![
-            BaseMount {
-                alias: PROJECT_BASE_ALIAS.to_string(),
-                path: project_db.to_str().expect("路径").to_string(),
-            },
-            BaseMount {
-                alias: GLOBAL_BASE_ALIAS.to_string(),
-                path: global_db.to_str().expect("路径").to_string(),
-            },
-        ];
+        let bases = vec![BaseMount {
+            alias: PROJECT_BASE_ALIAS.to_string(),
+            path: project_db.to_str().expect("路径").to_string(),
+        }];
         set_bases(bases.clone());
         // 指纹里必须有底座：否则切项目后旧会话还挂着上个项目的表
         let with_bases = super::bases_fingerprint();
@@ -1098,10 +1083,6 @@ mod tests {
             .run("SELECT count(*) AS n FROM analytics.main.res_demo")
             .expect("项目分析库应可查");
         assert_eq!(project.to_rows()[0][0].to_string(), "1");
-        let global = session
-            .run("SELECT count(*) AS n FROM rds_global.main.G_month")
-            .expect("全局分析库应可查");
-        assert_eq!(global.to_rows()[0][0].to_string(), "1");
 
         set_bases(Vec::new());
         let _ = std::fs::remove_dir_all(&dir);

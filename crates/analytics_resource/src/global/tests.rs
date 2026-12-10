@@ -25,18 +25,15 @@ async fn create_test_env() -> TestEnv {
     fs::create_dir_all(&project_dir).expect("create project dir");
     fs::create_dir_all(project_dir.join("resources")).expect("create resources dir");
 
-    // 同根改造：全局库与项目库必须先存在，再由一条 isolated 根连接同时挂上；
-    // 两边各开独立连接在 M6 直连 CTAS 下会互相看不见。
+    // 同根改造：项目库先存在，再由一条 isolated 根连接挂上（全局库已退役，
+    // 表资产本体在 CAS，根上只剩项目底座）。
     let global_duckdb_path = global_dir.join("analytics.duckdb");
     let project_duckdb_path = project_dir.join(".RSmeta/analytics.duckdb");
     fs::create_dir_all(project_duckdb_path.parent().unwrap()).expect("create rsmeta for duckdb");
     drop(duckdb::Connection::open(&global_duckdb_path).expect("create global duckdb"));
     drop(duckdb::Connection::open(&project_duckdb_path).expect("create project duckdb"));
-    let root = shared::duckdb_root::isolated(
-        Some(project_duckdb_path.as_path()),
-        Some(global_duckdb_path.as_path()),
-    )
-    .expect("isolated duckdb root");
+    let root = shared::duckdb_root::isolated(Some(project_duckdb_path.as_path()))
+        .expect("isolated duckdb root");
 
     // 全局登记库只需要 SQLite：表资产本体在 CAS，没有全局 DuckDB 句柄可接。
     let store = GlobalInstanceStore::open_at(global_dir.join("global.db"))

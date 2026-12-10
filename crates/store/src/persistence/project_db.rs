@@ -485,10 +485,9 @@ impl ProjectDatabaseManager {
             // 会与主写连接撞「文件被占用」。读路径只走 SQLite。
             None
         } else {
-            // 生产路径：项目库 / 全局库都挂在 `shared::duckdb_root` 的同一根连接上，
+            // 生产路径：项目库挂在 `shared::duckdb_root` 的进程根连接上，
             // 这里只拿一条 `USE analytics` 的会话克隆，不再对文件另开连接。
-            let global_path = crate::persistence::global_paths::get_global_duckdb_path().ok();
-            let root = shared::duckdb_root::ensure_write(Some(&duckdb_path), global_path.as_deref())
+            let root = shared::duckdb_root::ensure_write(Some(&duckdb_path))
                 .map_err(|error| {
                     CoreError::common(CommonError::General(format!(
                         "建立 DuckDB 根连接失败：{error}"

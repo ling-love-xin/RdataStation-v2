@@ -142,7 +142,7 @@ impl GlobalInstanceStore {
             ),
             SnapshotStorage::Table => format!(
                 "CREATE TABLE {}.{}.{} AS SELECT * FROM {read_expr};",
-                quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
+                quote_ident(super::LEGACY_TABLE_CATALOG),
                 quote_ident(&snapshot.physical_schema),
                 quote_ident(&snapshot.physical_table),
             ),
@@ -274,7 +274,7 @@ impl GlobalInstanceStore {
             ),
             SnapshotStorage::Table => format!(
                 "CREATE TABLE {}.{}.{} AS SELECT * FROM {read_expr};",
-                quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
+                quote_ident(super::LEGACY_TABLE_CATALOG),
                 quote_ident(&snapshot.physical_schema),
                 quote_ident(&snapshot.physical_table),
             ),
@@ -454,7 +454,7 @@ impl GlobalInstanceStore {
 
         let definition = Some(format!(
             "CREATE TABLE {}.{}.{} AS SELECT * FROM {source_ref};",
-            quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
+            quote_ident(super::LEGACY_TABLE_CATALOG),
             quote_ident(&snapshot.physical_schema),
             quote_ident(&snapshot.physical_table),
         ));
