@@ -241,6 +241,9 @@ pub struct ScratchpadViewState {
     import_dialog_open: bool,
     import_paths: Vec<String>,
     import_path_input: Option<Entity<InputState>>,
+    /// 批量替换的待确认预览（2026-12-10 W1：替换两阶段）。
+    /// `Some` = 弹窗开着；`plan: None` 表示「后台还在统计」。
+    replace_review: Option<crate::ReplaceReview>,
     /// 草稿树的滚动句柄（虚拟列表内部滚动；键盘导航可滚到选中项）。
     list_scroll: ScratchpadListScroll,
     /// 是否正有 OS 文件拖入面板上方（`on_drag_move::<ExternalPaths>` 置位，drop / exit 复位）。
@@ -386,6 +389,7 @@ impl Default for ScratchpadViewState {
             import_dialog_open: false,
             import_paths: Vec::new(),
             import_path_input: None,
+            replace_review: None,
             list_scroll: ScratchpadListScroll::default(),
             external_drag_over: false,
             external_drag_count: 0,

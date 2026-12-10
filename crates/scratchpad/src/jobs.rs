@@ -27,8 +27,9 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, OnceLock};
 
 use crate::{
-    DiffResult, ExternalReferenceStatus, FlatFile, ScratchpadBookmarkRow, ScratchpadEntry,
-    ScratchpadStore, SearchMatch, TrashEntry,
+    DiffResult, ExternalReferenceStatus, FlatFile, ReplacePlan, ReplaceRequest,
+    ScratchpadBookmarkRow, ScratchpadEntry, ScratchpadStore, SearchMatch, TrashEntry,
+    REPLACE_PLAN_MAX_FILES,
 };
 
 /// 模块根加载结果（回传主线程）。
@@ -74,6 +75,8 @@ pub struct SearchPayload {
     pub matches: Vec<SearchMatch>,
     /// 替换任务才有值：`(替换总处数, 受影响文件数)`。
     pub replaced: Option<(usize, usize)>,
+    /// 因「预览之后文件被改过」被跳过的文件数（只有执行替换才可能非 0）。
+    pub skipped: usize,
 }
 
 /// 写操作结果（回传主线程；前端按变体决定文案、刷新与通知）。
@@ -94,6 +97,11 @@ pub enum OpResult {
         case_sensitive: bool,
         replaced: Option<(usize, usize)>,
         outcome: Result<SearchPayload, String>,
+    },
+    /// 批量替换的预览计划（零写盘）；`request` 原样带回，确认时按它入队。
+    ReplacePlan {
+        request: ReplaceRequest,
+        outcome: Result<ReplacePlan, String>,
     },
     /// 冲突 Diff：磁盘内容 vs 编辑器缓冲（行级）。
     Diff {
@@ -153,17 +161,19 @@ enum Job {
         exclude: Option<String>,
     },
     /// 批量替换：匹配 → 逐文件写回 → 重新搜索（一次任务里完成，避免中间态）。
+    ///
+    /// 2026-12-10 起它只负责**执行**：写之前逐文件比对 `stamps` 里的内容指纹，
+    /// 对不上（预览后被人改过）就跳过并计入 `skipped`，不覆盖别人的改动。
     ReplaceAll {
         project_root: PathBuf,
-        query: String,
-        replacement: String,
-        case_sensitive: bool,
-        is_regex: bool,
-        whole_word: bool,
-        /// AB 保留大小写（2026-10-11 接线）：替换文本按命中文本大小写形态自适应。
-        preserve_case: bool,
-        include: Option<String>,
-        exclude: Option<String>,
+        request: ReplaceRequest,
+        /// 预览时刻的 `(相对路径, 内容指纹)`。
+        stamps: Vec<(String, u64)>,
+    },
+    /// 批量替换的预览：只算不写（`Job::ReplaceAll` 的前半段）。
+    ReplacePlan {
+        project_root: PathBuf,
+        request: ReplaceRequest,
     },
     /// 单文件替换（侧栏搜索结果树 hover 文件节点的 ⇄）：只对指定文件写回，
     /// 完成后全量重搜（`include`/`exclude` 保留原范围，重搜结果口径与 ReplaceAll 一致）。
@@ -321,17 +331,19 @@ fn worker(rx: mpsc::Receiver<Job>) {
                         });
                         shared().pending_ops.fetch_sub(1, Ordering::SeqCst);
                     }
-                    Job::ReplaceAll {
-                        query,
-                        case_sensitive,
-                        is_regex,
-                        ..
-                    } => {
+                    Job::ReplaceAll { request, .. } => {
                         lock(&shared().op_results).push(OpResult::Search {
-                            query,
-                            is_regex,
-                            case_sensitive,
+                            query: request.query,
+                            is_regex: request.is_regex,
+                            case_sensitive: request.case_sensitive,
                             replaced: None,
+                            outcome: Err(unavailable),
+                        });
+                        shared().pending_ops.fetch_sub(1, Ordering::SeqCst);
+                    }
+                    Job::ReplacePlan { request, .. } => {
+                        lock(&shared().op_results).push(OpResult::ReplacePlan {
+                            request,
                             outcome: Err(unavailable),
                         });
                         shared().pending_ops.fetch_sub(1, Ordering::SeqCst);
@@ -562,6 +574,7 @@ fn worker(rx: mpsc::Receiver<Job>) {
                             .map(search_match_to_payload)
                             .collect(),
                         replaced: None,
+                        skipped: 0,
                     })
                 });
                 lock(&shared().op_results).push(OpResult::Search {
@@ -575,54 +588,30 @@ fn worker(rx: mpsc::Receiver<Job>) {
             }
             Job::ReplaceAll {
                 project_root,
-                query,
-                replacement,
-                case_sensitive,
-                is_regex,
-                whole_word,
-                preserve_case,
-                include,
-                exclude,
+                request,
+                stamps,
             } => {
                 // store 持有 root 所有权（move）；搜索借用 clone，避免 E0382。
                 let store = ScratchpadStore::new(project_root.clone());
                 let root = project_root.join(crate::MODULE_DIR_NAME);
+                let query = request.query.clone();
+                let (is_regex, case_sensitive) = (request.is_regex, request.case_sensitive);
+                let include = request.include.clone();
+                let exclude = request.exclude.clone();
                 let outcome = rt.block_on(async {
-                    // 先搜（拿到去重文件列表），再逐文件写回，最后重搜返回新结果：
-                    // 一次任务里完成，避免“已替换但仍显示旧命中”的中间态。
-                    // 搜索走 search（独立 crate，与草稿箱搜索同一口径）。
-                    let before = content_search::search_directory(
-                        &root,
-                        &query,
-                        case_sensitive,
-                        is_regex,
-                        whole_word,
-                        SEARCH_CONTEXT_LINES,
-                        include.as_deref(),
-                        exclude.as_deref(),
-                    )
-                    .await
-                    .map_err(|e| e.to_string())?;
-                    let mut files: Vec<String> =
-                        before.matches.iter().map(|m| m.file.clone()).collect();
-                    files.sort();
-                    files.dedup();
+                    // 执行阶段只认**预览阶段给出的文件清单**（`stamps`）：重新搜一遍会把
+                    // 预览之后新增的命中一起改掉，那样用户确认的就不是他看到的那些。
                     let mut total = 0usize;
                     let mut changed = 0usize;
-                    for file in &files {
+                    let mut skipped = 0usize;
+                    for (file, fingerprint) in &stamps {
                         let r = store
-                            .replace_in_file(
-                                file,
-                                &query,
-                                &replacement,
-                                is_regex,
-                                case_sensitive,
-                                whole_word,
-                                preserve_case,
-                            )
+                            .replace_in_file_if_unchanged(file, &request, *fingerprint)
                             .await
                             .map_err(|e| format!("{file}: {e}"))?;
-                        if r.replaced > 0 {
+                        if r.stale {
+                            skipped += 1;
+                        } else if r.replaced > 0 {
                             changed += 1;
                             total += r.replaced;
                         }
@@ -632,7 +621,7 @@ fn worker(rx: mpsc::Receiver<Job>) {
                         &query,
                         case_sensitive,
                         is_regex,
-                        whole_word,
+                        request.whole_word,
                         SEARCH_CONTEXT_LINES,
                         include.as_deref(),
                         exclude.as_deref(),
@@ -648,6 +637,7 @@ fn worker(rx: mpsc::Receiver<Job>) {
                             .map(search_match_to_payload)
                             .collect(),
                         replaced: Some((total, changed)),
+                        skipped,
                     })
                 });
                 let replaced = match &outcome {
@@ -661,6 +651,57 @@ fn worker(rx: mpsc::Receiver<Job>) {
                     replaced,
                     outcome,
                 });
+                shared().pending_ops.fetch_sub(1, Ordering::SeqCst);
+            }
+            Job::ReplacePlan {
+                project_root,
+                request,
+            } => {
+                let store = ScratchpadStore::new(project_root.clone());
+                let root = project_root.join(crate::MODULE_DIR_NAME);
+                let outcome = rt.block_on(async {
+                    // 第一段：搜出候选文件（与执行阶段同一个搜索口径）。
+                    let found = content_search::search_directory(
+                        &root,
+                        &request.query,
+                        request.case_sensitive,
+                        request.is_regex,
+                        request.whole_word,
+                        SEARCH_CONTEXT_LINES,
+                        request.include.as_deref(),
+                        request.exclude.as_deref(),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    let mut files: Vec<String> = found.matches.iter().map(|m| m.file.clone()).collect();
+                    files.sort();
+                    files.dedup();
+
+                    // 第二段：逐文件「只算不写」，攒出预览 + 指纹。
+                    let mut plan = ReplacePlan::default();
+                    for file in &files {
+                        match store.plan_replace_in_file(file, &request).await {
+                            Ok(Some(entry)) => {
+                                plan.total_hits += entry.hits;
+                                plan.total_files += 1;
+                                if plan.files.len() < REPLACE_PLAN_MAX_FILES {
+                                    plan.files.push(entry);
+                                } else {
+                                    plan.truncated = true;
+                                }
+                            }
+                            // 无命中（搜到但替换口径不认）：不算文件、不算跳过。
+                            Ok(None) => {}
+                            // 读不了 / 非 UTF-8：计入跳过，不静默。
+                            Err(error) => {
+                                tracing::warn!(file = %file, %error, "scratchpad: 替换预览跳过文件");
+                                plan.skipped += 1;
+                            }
+                        }
+                    }
+                    Ok(plan)
+                });
+                lock(&shared().op_results).push(OpResult::ReplacePlan { request, outcome });
                 shared().pending_ops.fetch_sub(1, Ordering::SeqCst);
             }
             Job::ReplaceOne {
@@ -712,6 +753,7 @@ fn worker(rx: mpsc::Receiver<Job>) {
                             .map(search_match_to_payload)
                             .collect(),
                         replaced: Some((r.replaced, usize::from(r.replaced > 0))),
+                        skipped: 0,
                     })
                 });
                 let replaced = match &outcome {
@@ -865,30 +907,22 @@ pub fn enqueue_search(
     });
 }
 
-/// 提交批量替换（内含替换后的重新搜索）。
-#[allow(clippy::too_many_arguments)]
-pub fn enqueue_replace_all(
-    project_root: &Path,
-    query: &str,
-    replacement: &str,
-    case_sensitive: bool,
-    is_regex: bool,
-    whole_word: bool,
-    preserve_case: bool,
-    include: Option<String>,
-    exclude: Option<String>,
-) {
+/// 提交批量替换的**预览计划**（只算不写，2026-12-10 W1「替换两阶段」）。
+pub fn enqueue_replace_plan(project_root: &Path, request: ReplaceRequest) {
+    shared().pending_ops.fetch_add(1, Ordering::SeqCst);
+    let _ = shared().tx.send(Job::ReplacePlan {
+        project_root: project_root.to_path_buf(),
+        request,
+    });
+}
+
+/// 提交批量替换的**执行**（`stamps` = 预览时刻的内容指纹；对不上就跳过该文件）。
+pub fn enqueue_replace_all(project_root: &Path, request: ReplaceRequest, stamps: Vec<(String, u64)>) {
     shared().pending_ops.fetch_add(1, Ordering::SeqCst);
     let _ = shared().tx.send(Job::ReplaceAll {
         project_root: project_root.to_path_buf(),
-        query: query.to_string(),
-        replacement: replacement.to_string(),
-        case_sensitive,
-        is_regex,
-        whole_word,
-        preserve_case,
-        include,
-        exclude,
+        request,
+        stamps,
     });
 }
 
@@ -1235,10 +1269,46 @@ mod tests {
         assert_eq!(payload.matches.len(), 2);
         assert!(payload.replaced.is_none(), "搜索任务不带替换汇总");
 
-        // 替换：一次任务内完成写回 + 重搜（替换后不应再有命中）。
-        enqueue_replace_all(
-            &project, "id", "key", false, false, false, false, None, None,
+        // 替换（2026-12-10 起两阶段）：先出**预览**（零写盘）→ 再按预览里的指纹执行。
+        let request = ReplaceRequest {
+            query: "id".to_string(),
+            replacement: "key".to_string(),
+            case_sensitive: false,
+            is_regex: false,
+            whole_word: false,
+            preserve_case: false,
+            include: None,
+            exclude: None,
+        };
+        enqueue_replace_plan(&project, request.clone());
+        let plan = wait_for("替换预览", || {
+            drain_ops().into_iter().find_map(|r| match r {
+                OpResult::ReplacePlan {
+                    outcome: Ok(plan), ..
+                } => Some(plan),
+                _ => None,
+            })
+        });
+        assert_eq!(plan.total_hits, 2, "两行各一处命中");
+        assert_eq!(plan.total_files, 1);
+        assert_eq!(plan.skipped, 0);
+        assert_eq!(plan.files.len(), 1);
+        assert_eq!(plan.files[0].file, "a.sql");
+        assert_eq!(plan.files[0].hunks.len(), 2, "逐行对照：两行都会变");
+        assert_eq!(plan.files[0].hunks[0].before, "select ID from t");
+        assert_eq!(plan.files[0].hunks[0].after, "select key from t");
+        assert_eq!(
+            rt.block_on(store.read_file("a.sql")).unwrap(),
+            "select ID from t\nselect id from t\n",
+            "预览阶段不得写盘"
         );
+
+        let stamps: Vec<(String, u64)> = plan
+            .files
+            .iter()
+            .map(|f| (f.file.clone(), f.fingerprint))
+            .collect();
+        enqueue_replace_all(&project, request, stamps);
         let payload = wait_for("替换结果", || {
             drain_ops().into_iter().find_map(|r| match r {
                 OpResult::Search {
@@ -1250,6 +1320,7 @@ mod tests {
             })
         });
         assert_eq!(payload.replaced, Some((2, 1)), "2 处替换，1 个文件");
+        assert_eq!(payload.skipped, 0, "计划后未改动 → 没有跳过");
         assert!(payload.matches.is_empty(), "重搜结果应为空");
         assert_eq!(
             rt.block_on(store.read_file("a.sql")).unwrap(),

@@ -324,6 +324,7 @@ fn search_payload_maps_into_view() {
             match_spans: vec![(7, 9)],
         }],
         replaced: None,
+        skipped: 0,
     };
     let view: ScratchpadSearchView =
         search_view_from_payload("id".to_string(), true, false, payload);

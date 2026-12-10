@@ -198,6 +198,92 @@ pub struct ReplaceResult {
     pub file_path: String,
 }
 
+/// 一次批量替换的完整参数（查询 + 替换文本 + 三个开关 + 范围 glob）。
+///
+/// 为什么要打包成一个结构体：替换改成「先出预览、再执行」两段之后，参数必须在两次任务
+/// 之间**原样保持不变**——确认时若重新读输入框，用户中途改了查询就会出现「预览的是 A、
+/// 替换的是 B」。预览载荷把它带回来，确认动作直接用它入队。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplaceRequest {
+    pub query: String,
+    pub replacement: String,
+    pub case_sensitive: bool,
+    pub is_regex: bool,
+    pub whole_word: bool,
+    /// AB 保留大小写（按命中文本形态自适应）。
+    pub preserve_case: bool,
+    pub include: Option<String>,
+    pub exclude: Option<String>,
+}
+
+/// 预览里每个文件最多给几条行级对照（超出只给计数，避免一个文件几千行命中把弹窗撑爆）。
+pub const REPLACE_PLAN_HUNKS_PER_FILE: usize = 8;
+
+/// 预览里最多列多少个文件（其余只进计数）。
+pub const REPLACE_PLAN_MAX_FILES: usize = 200;
+
+/// 行级对照的一条：某一行替换前 / 替换后。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplacePlanHunk {
+    /// 替换前的行号（1 起）。纯新增行时为替换后行号。
+    pub line: usize,
+    pub before: String,
+    pub after: String,
+}
+
+/// 单个文件的预览（只算不写）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplacePlanFile {
+    /// 相对模块根的路径（与搜索命中的 `file` 同口径）。
+    pub file: String,
+    /// 该文件命中处数。
+    pub hits: usize,
+    /// 行级对照（最多 [`REPLACE_PLAN_HUNKS_PER_FILE`] 条）。
+    pub hunks: Vec<ReplacePlanHunk>,
+    /// 对照是否被截断（实际行数 > `hunks.len()`）。
+    pub truncated: bool,
+    /// 计划时刻文件内容指纹：确认执行时比对，不一致就跳过该文件（不覆盖别人的改动）。
+    pub fingerprint: u64,
+}
+
+/// 批量替换的预览计划（`Job::ReplacePlan` 的产物，零写盘）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReplacePlan {
+    pub files: Vec<ReplacePlanFile>,
+    /// 命中总处数（只统计真正能替换的）。
+    pub total_hits: usize,
+    /// 参与替换的文件数（可能大于 `files.len()`，见 `truncated`）。
+    pub total_files: usize,
+    /// 读不了 / 非 UTF-8 被跳过的文件数（不静默：弹窗里要说出来）。
+    pub skipped: usize,
+    /// 文件清单是否被 [`REPLACE_PLAN_MAX_FILES`] 截断（只影响展示，执行仍覆盖全部）。
+    pub truncated: bool,
+}
+
+impl ReplacePlan {
+    /// 是否有可执行的内容。
+    pub fn is_empty(&self) -> bool {
+        self.total_hits == 0
+    }
+}
+
+/// 待确认的替换：预览计划 + 产生它的那份参数（确认时原样入队）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplaceReview {
+    pub request: ReplaceRequest,
+    /// `None` = 计划还在算（弹窗先开、显示"正在统计"）。
+    pub plan: Option<ReplacePlan>,
+}
+
+/// 执行阶段单文件的替换结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ReplaceApplyOutcome {
+    /// 实际替换处数（被跳过时为 0）。
+    pub replaced: usize,
+    /// `true` = 计划之后文件被改过，本次**跳过**（不覆盖别人的改动）。
+    pub stale: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiffLineKind {

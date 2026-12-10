@@ -6,8 +6,9 @@ use tokio::sync::Mutex;
 
 use crate::models::{
     AnalyzableFile, BookmarkScope, DiffLine, DiffLineKind, DiffResult, ExternalReference,
-    ExternalReferenceStatus, FileMeta, FlatFile, ReplaceResult, ScratchpadBookmarkRow,
-    ScratchpadConfig, ScratchpadEntry, ScratchpadEntryKind, ScratchpadResponse,
+    ExternalReferenceStatus, FileMeta, FlatFile, ReplaceApplyOutcome, ReplacePlanFile,
+    ReplacePlanHunk, ReplaceRequest, ReplaceResult, ScratchpadBookmarkRow, ScratchpadConfig,
+    ScratchpadEntry, ScratchpadEntryKind, ScratchpadResponse, REPLACE_PLAN_HUNKS_PER_FILE,
 };
 use engine::persistence::trash::{ProjectTrash, TrashEntry, TrashKind};
 use shared::error::{CoreError, StorageError};
@@ -1617,58 +1618,125 @@ impl ScratchpadStore {
             ))
         })?;
 
-        // 全字匹配（VSCode `ab` 开关）：非正则模式转义后包 `\b(?:…)\b`，正则模式
-        // 直接在用户表达式外包 `\b(?:…)\b` —— 与 `content_search::search_directory` 同口径。
-        let expression = match (is_regex, whole_word) {
-            (true, true) => format!("\\b(?:{pattern})\\b"),
-            (false, true) => format!("\\b(?:{})\\b", regex::escape(pattern)),
-            (true, false) => pattern.to_string(),
-            (false, false) => regex::escape(pattern),
-        };
-        let re = regex::RegexBuilder::new(&expression)
-            .case_insensitive(!case_sensitive)
-            .build()
-            .map_err(|e| {
-                CoreError::storage(StorageError::io(
-                    file_path.display().to_string(),
-                    "regex_compile",
-                    e.to_string(),
-                ))
-            })?;
-        let replaced = re.find_iter(&original).count();
-        let new_content = if replaced == 0 {
-            original
-        } else if preserve_case {
-            // AB 保留大小写（2026-10-11 接线）：逐匹配替换，替换文本先按捕获组展开
-            // （正则 `$1` 等），再按**命中文本**的大小写形态转换（VSCode 语义：
-            // 全大写 → 全大写；首字母大写 → 首字母大写；混合/全小写 → 原样）。
-            let mut out = String::with_capacity(original.len() + replaced * replacement.len());
-            let mut last = 0;
-            for caps in re.captures_iter(&original) {
-                let m = caps.get(0).expect("捕获组 0 恒存在");
-                out.push_str(&original[last..m.start()]);
-                let hit = &original[m.start()..m.end()];
-                let mut expanded = String::new();
-                caps.expand(replacement, &mut expanded);
-                out.push_str(&preserve_case_transform(hit, &expanded));
-                last = m.end();
-            }
-            out.push_str(&original[last..]);
-            out
-        } else if is_regex {
-            re.replace_all(&original, replacement).to_string()
-        } else {
-            re.replace_all(&original, regex::NoExpand(replacement))
-                .to_string()
-        };
-
-        if replaced > 0 {
+        let re = compile_replace_regex(pattern, is_regex, case_sensitive, whole_word).map_err(|e| {
+            CoreError::storage(StorageError::io(
+                file_path.display().to_string(),
+                "regex_compile",
+                e.to_string(),
+            ))
+        })?;
+        let (replaced, new_content) =
+            apply_replacement(&re, &original, replacement, is_regex, preserve_case);
+        if let Some(new_content) = new_content {
             self.save_file(relative_path, &new_content).await?;
         }
 
         Ok(ReplaceResult {
             replaced,
             file_path: relative_path.to_string(),
+        })
+    }
+
+    /// 批量替换的**计划阶段**：只算不写（新增于 2026-12-10，W1「替换两阶段」）。
+    ///
+    /// 返回 `Ok(None)` = 该文件无命中；非 UTF-8 / 读失败的**文件级错误**由调用方计入
+    /// 「跳过」而不是中断整批（一个坏文件不该让用户点不了确认）。
+    pub async fn plan_replace_in_file(
+        &self,
+        relative_path: &str,
+        request: &ReplaceRequest,
+    ) -> Result<Option<ReplacePlanFile>, CoreError> {
+        let file_path = self.resolve_path(relative_path)?;
+        let original = fs::read_to_string(&file_path).await.map_err(|e| {
+            CoreError::storage(StorageError::io(
+                file_path.display().to_string(),
+                "read",
+                e.to_string(),
+            ))
+        })?;
+        let re = compile_replace_regex(
+            &request.query,
+            request.is_regex,
+            request.case_sensitive,
+            request.whole_word,
+        )
+        .map_err(|e| {
+            CoreError::storage(StorageError::io(
+                file_path.display().to_string(),
+                "regex_compile",
+                e.to_string(),
+            ))
+        })?;
+        let (hits, new_content) = apply_replacement(
+            &re,
+            &original,
+            &request.replacement,
+            request.is_regex,
+            request.preserve_case,
+        );
+        let Some(new_content) = new_content else {
+            return Ok(None);
+        };
+        let (hunks, truncated) = plan_hunks(&original, &new_content, REPLACE_PLAN_HUNKS_PER_FILE);
+        Ok(Some(ReplacePlanFile {
+            file: relative_path.to_string(),
+            hits,
+            hunks,
+            truncated,
+            fingerprint: content_fingerprint(&original),
+        }))
+    }
+
+    /// 批量替换的**执行阶段**：指纹对不上就跳过（计划之后被改过 → 不覆盖）。
+    ///
+    /// 为什么要比对指纹而不是直接写：预览与确认之间用户可能在编辑器里改了这份草稿，
+    /// 直接写会静默吞掉那次改动。跳过比覆盖安全，被跳过的文件数会回传给弹窗/通知。
+    pub async fn replace_in_file_if_unchanged(
+        &self,
+        relative_path: &str,
+        request: &ReplaceRequest,
+        expected_fingerprint: u64,
+    ) -> Result<ReplaceApplyOutcome, CoreError> {
+        let file_path = self.resolve_path(relative_path)?;
+        let original = fs::read_to_string(&file_path).await.map_err(|e| {
+            CoreError::storage(StorageError::io(
+                file_path.display().to_string(),
+                "read",
+                e.to_string(),
+            ))
+        })?;
+        if content_fingerprint(&original) != expected_fingerprint {
+            return Ok(ReplaceApplyOutcome {
+                replaced: 0,
+                stale: true,
+            });
+        }
+        let re = compile_replace_regex(
+            &request.query,
+            request.is_regex,
+            request.case_sensitive,
+            request.whole_word,
+        )
+        .map_err(|e| {
+            CoreError::storage(StorageError::io(
+                file_path.display().to_string(),
+                "regex_compile",
+                e.to_string(),
+            ))
+        })?;
+        let (replaced, new_content) = apply_replacement(
+            &re,
+            &original,
+            &request.replacement,
+            request.is_regex,
+            request.preserve_case,
+        );
+        if let Some(new_content) = new_content {
+            self.save_file(relative_path, &new_content).await?;
+        }
+        Ok(ReplaceApplyOutcome {
+            replaced,
+            stale: false,
         })
     }
 
@@ -1730,6 +1798,153 @@ fn split_name_ext(name: &str) -> (String, String) {
         Some(i) if i > 0 => (name[..i].to_string(), name[i..].to_string()),
         _ => (name.to_string(), String::new()),
     }
+}
+
+/// 替换用的正则：字面量模式转义；全字模式包 `\b(?:…)\b`（`ab` 开关）。
+///
+/// 与 `content_search::search_directory` 同口径——搜索和替换必须认同一批命中，
+/// 否则会出现「搜到 3 处、只替换 2 处」。
+fn compile_replace_regex(
+    pattern: &str,
+    is_regex: bool,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> Result<regex::Regex, regex::Error> {
+    let expression = match (is_regex, whole_word) {
+        (true, true) => format!("\\b(?:{pattern})\\b"),
+        (false, true) => format!("\\b(?:{})\\b", regex::escape(pattern)),
+        (true, false) => pattern.to_string(),
+        (false, false) => regex::escape(pattern),
+    };
+    regex::RegexBuilder::new(&expression)
+        .case_insensitive(!case_sensitive)
+        .build()
+}
+
+/// 纯计算替换：`(命中处数, 替换后内容)`；无命中时第二项为 `None`（调用方据此跳过写盘）。
+fn apply_replacement(
+    re: &regex::Regex,
+    original: &str,
+    replacement: &str,
+    is_regex: bool,
+    preserve_case: bool,
+) -> (usize, Option<String>) {
+    let replaced = re.find_iter(original).count();
+    if replaced == 0 {
+        return (0, None);
+    }
+    let new_content = if preserve_case {
+        // AB 保留大小写（2026-10-11 接线）：逐匹配替换，替换文本先按捕获组展开
+        // （正则 `$1` 等），再按**命中文本**的大小写形态转换（VSCode 语义：
+        // 全大写 → 全大写；首字母大写 → 首字母大写；混合/全小写 → 原样）。
+        let mut out = String::with_capacity(original.len() + replaced * replacement.len());
+        let mut last = 0;
+        for caps in re.captures_iter(original) {
+            let m = caps.get(0).expect("捕获组 0 恒存在");
+            out.push_str(&original[last..m.start()]);
+            let hit = &original[m.start()..m.end()];
+            let mut expanded = String::new();
+            caps.expand(replacement, &mut expanded);
+            out.push_str(&preserve_case_transform(hit, &expanded));
+            last = m.end();
+        }
+        out.push_str(&original[last..]);
+        out
+    } else if is_regex {
+        re.replace_all(original, replacement).to_string()
+    } else {
+        re.replace_all(original, regex::NoExpand(replacement)).to_string()
+    };
+    (replaced, Some(new_content))
+}
+
+/// 内容指纹（FNV-1a 64）：只用于「计划之后这份文件有没有被动过」的比对，
+/// 不做安全用途。选它是因为确定、无依赖、几 MB 文本也是微秒级。
+pub fn content_fingerprint(text: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// 行级对照：逐行 diff 出「替换前 → 替换后」，最多 `limit` 条。
+///
+/// 返回 `(对照, 是否截断)`。整行被删（替换成空串）会配成 before=旧行 / after=空串，
+/// 这样弹窗里「这条会把整行干掉」一眼可见。
+fn plan_hunks(before: &str, after: &str, limit: usize) -> (Vec<ReplacePlanHunk>, bool) {
+    let diff = similar::TextDiff::from_lines(before, after);
+    let mut hunks: Vec<ReplacePlanHunk> = Vec::new();
+    let mut total = 0usize;
+    // 待配对的删除行（old_index + 文本）。
+    let mut pending: Vec<(usize, String)> = Vec::new();
+    let push = |hunk: ReplacePlanHunk, total: &mut usize, hunks: &mut Vec<ReplacePlanHunk>| {
+        *total += 1;
+        if hunks.len() < limit {
+            hunks.push(hunk);
+        }
+    };
+    let clean = |value: &str| value.trim_end_matches('\n').to_string();
+
+    for change in diff.iter_all_changes() {
+        match change.tag() {
+            similar::ChangeTag::Equal => {
+                for (line, old) in pending.drain(..) {
+                    push(
+                        ReplacePlanHunk {
+                            line,
+                            before: old,
+                            after: String::new(),
+                        },
+                        &mut total,
+                        &mut hunks,
+                    );
+                }
+            }
+            similar::ChangeTag::Delete => pending.push((
+                change.old_index().map(|i| i + 1).unwrap_or(0),
+                clean(change.value()),
+            )),
+            similar::ChangeTag::Insert => {
+                let new_text = clean(change.value());
+                if pending.is_empty() {
+                    push(
+                        ReplacePlanHunk {
+                            line: change.new_index().map(|i| i + 1).unwrap_or(0),
+                            before: String::new(),
+                            after: new_text,
+                        },
+                        &mut total,
+                        &mut hunks,
+                    );
+                } else {
+                    let (line, old) = pending.remove(0);
+                    push(
+                        ReplacePlanHunk {
+                            line,
+                            before: old,
+                            after: new_text,
+                        },
+                        &mut total,
+                        &mut hunks,
+                    );
+                }
+            }
+        }
+    }
+    for (line, old) in pending.drain(..) {
+        push(
+            ReplacePlanHunk {
+                line,
+                before: old,
+                after: String::new(),
+            },
+            &mut total,
+            &mut hunks,
+        );
+    }
+    (hunks, total > limit)
 }
 
 /// VSCode 式保留大小写（AB 开关，2026-10-11 接线）：替换文本按**命中文本**的大小写
@@ -2468,6 +2683,103 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&project).ok();
+    }
+
+    #[tokio::test]
+    async fn replace_plan_is_read_only_and_execute_skips_stale_files() {
+        let project = temp_project("replace_plan");
+        let store = ScratchpadStore::new(project.clone());
+        store.ensure_dir().await.unwrap();
+        store.create_entry("a.sql", None, false).await.unwrap();
+        store
+            .save_file("a.sql", "select id from t\nselect id2 from t\n")
+            .await
+            .unwrap();
+        let request = ReplaceRequest {
+            query: "id".to_string(),
+            replacement: "key".to_string(),
+            case_sensitive: true,
+            is_regex: false,
+            whole_word: false,
+            preserve_case: false,
+            include: None,
+            exclude: None,
+        };
+
+        // 计划：算出 2 处，给出行级对照与指纹，但盘上内容一字不改。
+        let plan = store
+            .plan_replace_in_file("a.sql", &request)
+            .await
+            .unwrap()
+            .expect("有命中");
+        assert_eq!(plan.hits, 2);
+        assert_eq!(
+            store.read_file("a.sql").await.unwrap(),
+            "select id from t\nselect id2 from t\n",
+            "计划阶段必须零写盘"
+        );
+        assert_eq!(plan.hunks.len(), 2);
+        assert_eq!(plan.hunks[0].before, "select id from t");
+        assert_eq!(plan.hunks[0].after, "select key from t");
+        assert!(!plan.truncated);
+
+        // 计划之后文件被改（模拟编辑器里又存了一次）→ 执行必须跳过，不覆盖。
+        store
+            .save_file("a.sql", "select id from t -- edited\n")
+            .await
+            .unwrap();
+        let outcome = store
+            .replace_in_file_if_unchanged("a.sql", &request, plan.fingerprint)
+            .await
+            .unwrap();
+        assert!(outcome.stale, "指纹对不上要标 stale");
+        assert_eq!(outcome.replaced, 0);
+        assert_eq!(
+            store.read_file("a.sql").await.unwrap(),
+            "select id from t -- edited\n",
+            "被改过的文件不得被覆盖"
+        );
+
+        // 重新出计划再执行：正常写回。
+        let plan = store
+            .plan_replace_in_file("a.sql", &request)
+            .await
+            .unwrap()
+            .expect("有命中");
+        let outcome = store
+            .replace_in_file_if_unchanged("a.sql", &request, plan.fingerprint)
+            .await
+            .unwrap();
+        assert!(!outcome.stale);
+        assert_eq!(outcome.replaced, 1);
+        assert_eq!(
+            store.read_file("a.sql").await.unwrap(),
+            "select key from t -- edited\n"
+        );
+
+        std::fs::remove_dir_all(&project).ok();
+    }
+
+    #[tokio::test]
+    async fn replace_plan_hunks_are_capped() {
+        // 一个文件 20 行命中，预览只给前 `REPLACE_PLAN_HUNKS_PER_FILE` 条并标截断。
+        let before = (0..20)
+            .map(|i| format!("select id{i} from t\n"))
+            .collect::<String>();
+        let after = before.replace("id", "key");
+        let (hunks, truncated) = plan_hunks(&before, &after, REPLACE_PLAN_HUNKS_PER_FILE);
+        assert_eq!(hunks.len(), REPLACE_PLAN_HUNKS_PER_FILE);
+        assert!(truncated, "超过上限要标截断");
+        assert_eq!(hunks[0].line, 1);
+        assert_eq!(hunks[0].before, "select id0 from t");
+        assert_eq!(hunks[0].after, "select key0 from t");
+    }
+
+    #[test]
+    fn content_fingerprint_changes_with_content() {
+        assert_eq!(content_fingerprint("abc"), content_fingerprint("abc"));
+        assert_ne!(content_fingerprint("abc"), content_fingerprint("abd"));
+        assert_ne!(content_fingerprint(""), content_fingerprint(" "));
     }
 
     #[tokio::test]

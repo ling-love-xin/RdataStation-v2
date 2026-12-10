@@ -35,10 +35,13 @@ pub use scratchpad_view::{
 pub use jobs::{DirResult, FileListPayload, LoadResult, SearchPayload};
 pub use models::{
     AnalyzableFile, BookmarkScope, DiffLine, DiffLineKind, DiffResult, ExternalReference, ExternalReferenceStatus,
-    FileMeta, FlatFile, ReplaceResult, ScratchpadBookmarkRow, ScratchpadChangeEntry,
+    FileMeta, FlatFile, ReplacePlan, ReplacePlanFile, ReplacePlanHunk, ReplaceRequest, ReplaceResult,
+    ReplaceReview, ScratchpadBookmarkRow, ScratchpadChangeEntry,
     ScratchpadChangeEvent, ScratchpadConfig, ScratchpadEntry, ScratchpadEntryKind,
     ScratchpadResponse, SearchMatch, SearchResult,
 };
+pub use models::REPLACE_PLAN_HUNKS_PER_FILE;
+pub use models::REPLACE_PLAN_MAX_FILES;
 pub use store::{
     MODULE_DIR_NAME, ORIGIN_SCRATCHPAD, ScratchpadStore, UNBOUNDED_DEPTH, sidecar_path_for,
 };

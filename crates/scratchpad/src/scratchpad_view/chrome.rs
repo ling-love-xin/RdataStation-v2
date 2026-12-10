@@ -403,6 +403,13 @@ impl ScratchpadView {
             None
         };
 
+        // 文本替换预览弹窗（2026-12-10 W1「替换两阶段」）：Enter / 按钮先开这里。
+        let replace_dialog_el = if self.scratchpad.borrow().replace_review.is_some() {
+            Some(self.render_replace_dialog(window, cx))
+        } else {
+            None
+        };
+
         // 添加外部引用弹窗（2026-10-12 原型「弹窗输入路径+别名」对齐）：打开时渲染 Dialog。
         let ref_dialog_el = if self.scratchpad.borrow().ref_dialog_open {
             Some(self.render_ref_dialog(window, cx))
@@ -559,6 +566,7 @@ impl ScratchpadView {
                 }
             })
             .when_some(import_dialog_el, |this, el| this.child(el))
+            .when_some(replace_dialog_el, |this, el| this.child(el))
             .when_some(ref_dialog_el, |this, el| this.child(el))
             .when_some(tag_dialog_el, |this, el| this.child(el))
             .id("scratchpad-panel")
@@ -2429,6 +2437,192 @@ impl ScratchpadView {
             .into_any_element()
     }
 
+    /// 批量替换的预览弹窗（2026-12-10 W1「替换两阶段」）。
+    ///
+    /// 内容 = 汇总行（多少处 / 多少文件 / 跳过多少）+ 每个文件的命中数与行级对照
+    /// （红=替换前、绿=替换后）。点「替换」走 `confirm_replace_all`（按预览里的指纹
+    /// 执行，计划后被改过的文件会被跳过）；取消不改任何文件。
+    fn render_replace_dialog(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let entity = cx.entity();
+        let review = self.scratchpad.borrow().replace_review.clone();
+        let close = {
+            let entity = entity.clone();
+            move |_: &gpui_kit::ClickEvent, _: &mut gpui_kit::Window, app: &mut App| {
+                entity.update(app, |this, cx| this.cancel_replace_all(cx));
+            }
+        };
+        let confirm = {
+            let entity = entity.clone();
+            move |_: &gpui_kit::ClickEvent, _: &mut gpui_kit::Window, app: &mut App| -> bool {
+                entity.update(app, |this, cx| this.confirm_replace_all(cx))
+            }
+        };
+        Dialog::new(cx)
+            .title(div().child(tr("替换预览")))
+            .content(move |content: DialogContent, _window: &mut Window, cx: &mut App| {
+                let theme = cx.theme();
+                let muted = theme.colors.muted_foreground;
+                let border = theme.colors.border;
+                let danger = theme.colors.danger;
+                let success = theme.colors.success;
+                let foreground = theme.colors.foreground;
+                let mut body = div().v_flex().w_full().gap_2().px_3().py_1();
+                let Some(review) = review.clone() else {
+                    return content.child(body);
+                };
+                let Some(plan) = review.plan.clone() else {
+                    return content.child(body.child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(tr("正在统计命中…")),
+                    ));
+                };
+
+                // 汇总：替换多少处、涉及多少文件、跳过多少（跳过的原因必须在明面上）。
+                let mut summary = format!(
+                    "将替换 {} 处，涉及 {} 个文件",
+                    plan.total_hits, plan.total_files
+                );
+                if plan.skipped > 0 {
+                    summary.push_str(&format!("；{} 个文件无法读取，已跳过", plan.skipped));
+                }
+                body = body.child(
+                    div()
+                        .v_flex()
+                        .gap_1()
+                        .child(div().text_sm().text_color(foreground).child(summary))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .text_ellipsis()
+                                .child(format!(
+                                    "\"{}\" → \"{}\"",
+                                    review.request.query, review.request.replacement
+                                )),
+                        ),
+                );
+                if plan.truncated {
+                    body = body.child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(tr("文件较多：下面只列出前一部分，替换仍会覆盖全部命中")),
+                    );
+                }
+
+                let mut list = div().v_flex().w_full().gap_1();
+                for file in &plan.files {
+                    let mut card = div()
+                        .v_flex()
+                        .gap_0p5()
+                        .w_full()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(border);
+                    card = card.child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .w_full()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_ellipsis()
+                                    .text_color(foreground)
+                                    .child(file.file.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(format!("{} 处", file.hits)),
+                            ),
+                    );
+                    for hunk in &file.hunks {
+                        if !hunk.before.is_empty() {
+                            card = card.child(
+                                div()
+                                    .h_flex()
+                                    .gap_2()
+                                    .w_full()
+                                    .text_xs()
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .w(rems(3.2))
+                                            .text_color(muted)
+                                            .child(format!("{}", hunk.line)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_ellipsis()
+                                            .text_color(danger)
+                                            .child(format!("- {}", hunk.before)),
+                                    ),
+                            );
+                        }
+                        if !hunk.after.is_empty() {
+                            card = card.child(
+                                div()
+                                    .h_flex()
+                                    .gap_2()
+                                    .w_full()
+                                    .text_xs()
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .w(rems(3.2))
+                                            .text_color(muted)
+                                            .child(format!("{}", hunk.line)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_ellipsis()
+                                            .text_color(success)
+                                            .child(format!("+ {}", hunk.after)),
+                                    ),
+                            );
+                        }
+                    }
+                    if file.truncated {
+                        card = card.child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(tr("… 该文件还有更多行未列出")),
+                        );
+                    }
+                    list = list.child(card);
+                }
+                content.child(
+                    body.child(div().max_h(rems(26.)).overflow_y_scrollbar().child(list)),
+                )
+            })
+            .button_props(
+                DialogButtonProps::default()
+                    .show_cancel(true)
+                    .ok_text("替换")
+                    .on_ok(confirm),
+            )
+            .on_close(close)
+            .into_any_element()
+    }
+
+    /// 标签编辑弹窗（统一规格 §7.3）：右键「标签…」打开，勾选打标 / 新建标签。
     ///
     /// 内容每帧从 `scratchpad` 状态重读（勾选态随 toggle 更新）；勾选 / 新建走事件路径
     /// （`toggle_entry_tag` / `create_entry_tag`），本方法只装配。

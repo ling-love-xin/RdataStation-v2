@@ -610,7 +610,15 @@ impl ScratchpadView {
                 } => match outcome {
                     Ok(payload) => {
                         if let Some((total, files)) = replaced {
-                            notice = Some(format!("已替换 {total} 处（{files} 个文件）"));
+                            // 有文件因「预览后被改过」被跳过时必须说出来：静默少改等于骗人。
+                            if payload.skipped > 0 {
+                                notice = Some(format!(
+                                    "已替换 {total} 处（{files} 个文件），{} 个文件因预览后被改动而跳过",
+                                    payload.skipped
+                                ));
+                            } else {
+                                notice = Some(format!("已替换 {total} 处（{files} 个文件）"));
+                            }
                         }
                         search_view = Some(Some(search_view_from_payload(
                             query,
@@ -629,6 +637,33 @@ impl ScratchpadView {
                         }
                     },
                 },
+                // 替换预览回填：弹窗从「正在统计」切到清单；无命中直接关窗并说明。
+                scratchpad_jobs::OpResult::ReplacePlan { request, outcome } => {
+                    let mut view = self.scratchpad.borrow_mut();
+                    // 用户已取消 / 已改参数重开：这份结果作废，不能把旧计划塞回弹窗。
+                    let matches_current = view
+                        .replace_review
+                        .as_ref()
+                        .is_some_and(|review| review.request == request);
+                    if !matches_current {
+                        continue;
+                    }
+                    match outcome {
+                        Ok(plan) if plan.is_empty() => {
+                            view.replace_review = None;
+                            notice = Some(tr("没有可替换的命中").to_string());
+                        }
+                        Ok(plan) => {
+                            if let Some(review) = view.replace_review.as_mut() {
+                                review.plan = Some(plan);
+                            }
+                        }
+                        Err(e) => {
+                            view.replace_review = None;
+                            error = Some(format!("替换预览失败: {e}"));
+                        }
+                    }
+                }
                 scratchpad_jobs::OpResult::Diff {
                     relative_path,
                     outcome,
@@ -1806,9 +1841,10 @@ impl ScratchpadView {
 
     /// 侧栏「全部替换」（VSCode 搜索面板替换框右侧按钮 / 替换输入框 Enter）。
     ///
-    /// 与编辑器侧 `editor.rs::replace_scratchpad_all` 同语义：读替换输入 + 查询参数
-    /// + 包含/排除 glob → 入队 `ReplaceAll`（任务内：先搜 → 逐文件写回 → 重搜）。
-    ///   只读项目拒绝；替换内容为空拒绝。
+    /// 2026-12-10 起改成**两阶段**（W1）：这里只出「预览计划」（零写盘），弹窗里列出
+    /// 每个文件会改哪几行、共多少处，用户点「替换」才走 [`Self::confirm_replace_all`]。
+    /// 为什么要这样：替换是不可逆的批量写盘，之前 Enter 一按就直接改完，用户没有
+    /// 任何反悔窗口；预览还顺手拿到每个文件的内容指纹，执行时据此拒绝覆盖别人的改动。
     pub(super) fn replace_scratchpad_all(&mut self, cx: &mut Context<Self>) {
         if self.host.read_only() {
             self.host
@@ -1845,7 +1881,6 @@ impl ScratchpadView {
             (v.search_regex, v.search_case)
         };
         let whole_word = self.scratchpad.borrow().search_word;
-        // AB 保留大小写（2026-10-11 接线）：替换文本按命中文本大小写形态自适应。
         let preserve_case = self.scratchpad.borrow().search_replace_case;
         let (include, exclude) = {
             let v = self.scratchpad.borrow();
@@ -1864,18 +1899,56 @@ impl ScratchpadView {
             cx.notify();
             return;
         };
-        scratchpad_jobs::enqueue_replace_all(
-            &root,
-            &query,
-            &replacement,
+        let request = crate::ReplaceRequest {
+            query,
+            replacement,
             case_sensitive,
             is_regex,
             whole_word,
             preserve_case,
             include,
             exclude,
-        );
+        };
+        // 弹窗先开、显示「正在统计」：大目录全树扫一遍要时间，不能等结果回来才开窗。
+        self.scratchpad.borrow_mut().replace_review = Some(crate::ReplaceReview {
+            request: request.clone(),
+            plan: None,
+        });
+        scratchpad_jobs::enqueue_replace_plan(&root, request);
         self.ensure_scratchpad_pump(cx);
+        cx.notify();
+    }
+
+    /// 预览弹窗里点「替换」：按预览时的参数与指纹入队执行。
+    pub(super) fn confirm_replace_all(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(review) = self.scratchpad.borrow_mut().replace_review.take() else {
+            return false;
+        };
+        let Some(plan) = review.plan else {
+            // 还在统计：不关窗，避免"点了确定但什么都没发生"。
+            self.scratchpad.borrow_mut().replace_review = Some(review);
+            cx.notify();
+            return false;
+        };
+        let Some(root) = self.host.project_root() else {
+            self.scratchpad.borrow_mut().error = Some("未打开项目".to_string());
+            cx.notify();
+            return true;
+        };
+        let stamps: Vec<(String, u64)> = plan
+            .files
+            .iter()
+            .map(|f| (f.file.clone(), f.fingerprint))
+            .collect();
+        scratchpad_jobs::enqueue_replace_all(&root, review.request, stamps);
+        self.ensure_scratchpad_pump(cx);
+        cx.notify();
+        true
+    }
+
+    /// 预览弹窗取消（不改任何文件）。
+    pub(super) fn cancel_replace_all(&mut self, cx: &mut Context<Self>) {
+        self.scratchpad.borrow_mut().replace_review = None;
         cx.notify();
     }
 
