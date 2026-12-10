@@ -28,6 +28,25 @@ impl GlobalInstanceStore {
         f(guard.as_ref().expect("刚打开过，必为 Some"))
     }
 
+    /// 在**项目连接**上执行一段 SQL（与 [`Self::with_duckdb`] 同形，只是连接由调用方给）。
+    ///
+    /// 用途：源属于项目的操作（表型升级要读 `analytics.<schema>.<table>` 并导出 parquet）。
+    /// 这些操作过去借的是全局库句柄——它和项目库同根、`USE` 只改默认 catalog，所以“能用”，
+    /// 但源在项目、执行连接就该是项目的；借全局句柄等于让资产库替项目库干活。
+    pub(crate) async fn with_project<T>(
+        &self,
+        project: &ProjectDuckConn,
+        f: impl FnOnce(&mut duckdb::Connection) -> Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
+        let mut guard = project.0.lock().await;
+        let conn = guard.as_mut().ok_or_else(|| {
+            CoreError::common(CommonError::General(
+                "项目 DuckDB 连接已关闭".to_string(),
+            ))
+        })?;
+        f(conn)
+    }
+
     /// 全局 DuckDB 操作（懒加载仅测试路径；生产连接由 `production()` 注入）。
     pub(crate) async fn with_duckdb<T>(
         &self,

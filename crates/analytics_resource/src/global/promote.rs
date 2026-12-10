@@ -357,7 +357,7 @@ impl GlobalInstanceStore {
     /// - 源表只读不搬走，项目侧仍保留原表。
     pub async fn promote_table_from_project(
         &self,
-        _project: &ProjectDuckConn,
+        project: &ProjectDuckConn,
         req: &PromoteRequest,
         overwrite: bool,
     ) -> Result<PromoteOutcome, InstanceOpError> {
@@ -367,8 +367,9 @@ impl GlobalInstanceStore {
             )));
         };
         // 源的三种形态：
-        // - `cas:<sha256>`：项目表资产的 parquet 快照（刀 3 之后的常态）
-        // - `schema.table` / `table`：项目分析库里的普通表
+        // - `schema.table` / `table`：项目分析库里的普通表（项目侧表资产的常态：
+        //   归档写入的是 `rds_archive.arc_*` 物理快照，跟着项目文件走）
+        // - `cas:<sha256>`：parquet 形态的快照（全局库产生的那些，以及历史版本）
         let source_ref = match source_ref_name.strip_prefix("cas:") {
             Some(sha256) => crate::table_asset::parquet::system_table_cas()?.read_expr(sha256)?,
             None => match source_ref_name.split_once('.') {
@@ -420,8 +421,11 @@ impl GlobalInstanceStore {
         };
 
         // ---- 读 manifest + 需要时冻结快照 ----
+        // 跑在**项目连接**上：`source_ref` 要么是 `analytics.<schema>.<table>`（项目表），
+        // 要么是 `read_parquet('<本机 CAS 路径>')`。这条曾经借全局库句柄——同根所以能跑，
+        // 但源在项目；借全局句柄等于让资产库替项目库干活（parquet 之后全局库不再是存储容器）。
         let (manifest, snapshot, snapshot_created) = self
-            .with_duckdb(|conn| {
+            .with_project(project, |conn| {
                 let manifest = manifest_for_source(conn, &source_ref)?;
                 let existing_snapshot = self
                     .global_snapshot_for_manifest(&manifest.manifest_id)
