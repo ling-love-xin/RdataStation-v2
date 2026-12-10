@@ -22,9 +22,11 @@ use gpui_kit::component::{IconName, Sizable, Size, Theme};
 use gpui_kit::*;
 
 use engine::duckdb::extensions::{
-    AbilityPolicyRow, ConnectionPolicyView, ExtensionDrift, ExtensionEntry, ExtensionInventory,
-    ReconcileAction, disable_project_ability, enable_project_ability, inventory,
-    load_connection_policy, project_ability_rows, reconcile_extension, set_connection_auto_load,
+    AbilityPolicyRow, ConnectionExtensionFile, ConnectionPolicyView, ExtensionDrift,
+    ExtensionEntry, ExtensionInventory, ReconcileAction, allow_connection_extension,
+    connection_extension_files, disable_project_ability, enable_project_ability, inventory,
+    load_connection_policy, project_ability_rows, reconcile_extension, revoke_connection_extension,
+    set_connection_auto_load,
 };
 
 use crate::ui;
@@ -60,6 +62,10 @@ pub(crate) struct ExtensionBoard {
     pub connection_busy: bool,
     /// 连接侧策略写入结果（true = 成功）
     pub connection_notice: Option<(bool, String)>,
+    /// 项目扩展目录里的文件（`*.duckdb_extension`）与它们在策略里的地位
+    pub connection_files: Vec<ConnectionExtensionFile>,
+    /// 正在允许 / 撤销的扩展名（一次只放行一个）
+    pub connection_file_busy: Option<String>,
 }
 
 /// 偏差的视觉等级（纯函数：具体颜色在 render 里取，这里只表达「多严重」）
@@ -146,7 +152,7 @@ impl super::PluginManagerPanel {
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let (loaded, policy, connection) = cx
+            let (loaded, policy, connection, connection_files) = cx
                 .background_executor()
                 .spawn(async move {
                     let loaded = inventory();
@@ -158,7 +164,11 @@ impl super::PluginManagerPanel {
                         Some(root) => load_connection_policy(root).map(Some),
                         None => Ok(None),
                     };
-                    (loaded, policy, connection)
+                    let connection_files = match project.as_deref() {
+                        Some(root) => connection_extension_files(root),
+                        None => Ok(Vec::new()),
+                    };
+                    (loaded, policy, connection, connection_files)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -192,6 +202,15 @@ impl super::PluginManagerPanel {
                     }
                     Err(error) => {
                         state.connection = None;
+                        state.connection_error = Some(error);
+                    }
+                }
+                match connection_files {
+                    Ok(files) => {
+                        state.connection_files = files;
+                    }
+                    Err(error) => {
+                        state.connection_files.clear();
                         state.connection_error = Some(error);
                     }
                 }
@@ -291,6 +310,59 @@ impl super::PluginManagerPanel {
                             "本项目已打开：建连时自动加载白名单内的扩展".to_string()
                         } else {
                             "本项目已关闭：建连时不再自动加载扩展".to_string()
+                        },
+                    ),
+                    Err(error) => (false, error),
+                });
+                drop(state);
+                this.load_extensions(cx);
+            });
+        }).detach();
+    }
+
+    /// 允许 / 撤销一个连接侧扩展（白名单 + 指纹一起动）
+    ///
+    /// 指纹由 engine 侧按**当下**字节算，界面不传：列表里那行显示的可能已经旧了，
+    /// 而这份策略的全部意义就是「登记的就是现在这份字节」。
+    pub(crate) fn set_connection_extension(&self, name: String, allow: bool, cx: &mut Context<Self>) {
+        let board: Rc<RefCell<ExtensionBoard>> = self.extensions.clone();
+        {
+            let mut state = board.borrow_mut();
+            if state.connection_file_busy.is_some() {
+                return;
+            }
+            state.connection_file_busy = Some(name.clone());
+            state.connection_notice = None;
+        }
+        cx.notify();
+
+        // 结论文案要用名字，而名字要进后台闭包：留一份给回主线程那一侧
+        let label = name.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let project = shared::duckdb_root::current_project();
+                    let Some(root) = project.as_deref() else {
+                        return Err("没有打开项目：连接侧策略属于项目".to_string());
+                    };
+                    if allow {
+                        allow_connection_extension(root, &name)
+                    } else {
+                        revoke_connection_extension(root, &name)
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let mut state = this.extensions.borrow_mut();
+                state.connection_file_busy = None;
+                state.connection_notice = Some(match result {
+                    Ok(_) => (
+                        true,
+                        if allow {
+                            format!("已允许 {label}：指纹按当前文件登记")
+                        } else {
+                            format!("已撤销 {label}：名字与指纹都清掉了")
                         },
                     ),
                     Err(error) => (false, error),
@@ -552,9 +624,11 @@ pub(super) fn render_extensions(
         // 上面是「分析库能不能挂某个源」，这里是「用户连接建连时自动 LOAD 什么」。
         body = body.child(render_connection_policy(
             board.connection.as_ref(),
+            &board.connection_files,
             board.connection_error.as_deref(),
             board.connection_notice.clone(),
             board.connection_busy,
+            board.connection_file_busy.as_deref(),
             theme,
             &manager,
         ));
@@ -642,9 +716,11 @@ fn render_ability_row(
 /// 不靠标题让人猜。
 fn render_connection_policy(
     view: Option<&ConnectionPolicyView>,
+    files: &[ConnectionExtensionFile],
     error: Option<&str>,
     notice: Option<(bool, String)>,
     busy: bool,
+    file_busy: Option<&str>,
     theme: &Theme,
     manager: &Entity<super::PluginManagerPanel>,
 ) -> impl IntoElement {
@@ -780,6 +856,120 @@ fn render_connection_policy(
                     tr("本项目还没有写过这份策略：显示的是默认值，动开关才落盘。")
                 }),
         )
+        .child(
+            div()
+                .mt_1()
+                .text_color(theme.colors.muted_foreground)
+                .child(tr(
+                    "扩展目录里的文件（.RSmeta/duckdb/extensions）：允许 = 白名单 + 按当前字节登记指纹；\
+                     字节一变指纹就对不上，加载前会被拦下。",
+                )),
+        )
+        .children(if files.is_empty() {
+            vec![div()
+                .text_color(theme.colors.muted_foreground)
+                .child(tr("还没有文件。用户连接里 INSTALL 一个扩展后，它会落在这个目录。"))
+                .into_any_element()]
+        } else {
+            files
+                .iter()
+                .map(|file| {
+                    render_connection_file_row(
+                        file,
+                        theme,
+                        manager,
+                        file_busy == Some(file.name.as_str()),
+                    )
+                    .into_any_element()
+                })
+                .collect()
+        })
+}
+
+/// 一行连接侧扩展：名字 / 大小 / 指纹前缀 / 状态 / 允许或撤销
+fn render_connection_file_row(
+    file: &ConnectionExtensionFile,
+    theme: &Theme,
+    manager: &Entity<super::PluginManagerPanel>,
+    busy: bool,
+) -> impl IntoElement {
+    let name = file.name.clone();
+    let allow = !file.allowed;
+    let button = Button::new(SharedString::from(format!(
+        "connection-extension-{}",
+        file.name
+    )))
+    .ghost()
+    .label(SharedString::from(if allow { "允许" } else { "撤销" }))
+    .with_size(Size::XSmall)
+    .disabled(busy);
+    let button = if busy {
+        button
+    } else {
+        button.on_click({
+            let manager = manager.clone();
+            let name = name.clone();
+            move |_, _, app| {
+                let name = name.clone();
+                manager.update(app, |this, cx| {
+                    this.set_connection_extension(name.clone(), allow, cx);
+                });
+            }
+        })
+    };
+
+    let fingerprint = if file.sha256.len() >= 12 {
+        format!("{}…", &file.sha256[..12])
+    } else {
+        file.sha256.clone()
+    };
+    let (status, tone) = if busy {
+        ("写入中…".to_string(), theme.colors.muted_foreground)
+    } else if file.allowed && file.fingerprint_ok() {
+        ("已允许（指纹一致）".to_string(), theme.colors.success)
+    } else if file.allowed {
+        (
+            "已允许，但指纹不符".to_string(),
+            theme.colors.warning,
+        )
+    } else {
+        ("未允许".to_string(), theme.colors.muted_foreground)
+    };
+
+    div()
+        .h_flex()
+        .items_center()
+        .gap_2()
+        .py_1()
+        .child(
+            div()
+                .w_40()
+                .flex_none()
+                .text_ellipsis()
+                .child(SharedString::from(file.name.clone())),
+        )
+        .child(
+            div()
+                .w_20()
+                .flex_none()
+                .text_color(theme.colors.muted_foreground)
+                .child(SharedString::from(format_size(Some(file.size as i64)))),
+        )
+        .child(
+            div()
+                .w_40()
+                .flex_none()
+                .text_color(theme.colors.muted_foreground)
+                .text_ellipsis()
+                .child(SharedString::from(fingerprint)),
+        )
+        .child(div().flex_1().min_w_0())
+        .child(
+            div()
+                .text_color(tone)
+                .child(SharedString::from(status)),
+        )
+        .child(button)
 }
 
 fn render_extension_row(
