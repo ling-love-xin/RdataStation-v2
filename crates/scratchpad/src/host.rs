@@ -18,6 +18,7 @@
 //! | 状态栏提示、宿主重绘 | 端口 | 提示与模态层都在宿主 |
 //! | 内容搜索结果展示、在编辑器中打开文件 | 端口 | 结果与文件都在中央编辑区，属宿主 |
 //! | 洞察「查看统计」（可分析判定 + 落地面板） | 端口 | 读取器口径在 `engine`，草稿箱不依赖它 |
+//! | 复制草稿 → 系统文件剪贴板（`CF_HDROP`） | 端口 | 平台 FFI 在 `shared`，草稿箱只递绝对路径 |
 //!
 //! 注入方式：`ScratchpadView::new(host, cx)`。宿主实现见
 //! `crates/workbench/src/components/scratchpad_host.rs`。
@@ -129,6 +130,25 @@ pub trait ScratchpadHost: 'static {
     /// 树行 meta 只留大小（用户点名 2026-10-10），时间与连接信息挪进属性面板。
     fn show_file_info(&self, view: Option<ScratchpadFileInfoView>, cx: &mut App) {
         let _ = (view, cx);
+    }
+
+    /// 把草稿**绝对路径**投进系统文件剪贴板（`CF_HDROP`），让资源管理器能直接粘贴。
+    ///
+    /// 只有「复制」会调它：草稿箱的剪切在应用内粘贴时已经真搬文件，若再把旧路径
+    /// 以 move 语义交给系统，资源管理器粘贴会二次搬运/报路径不存在。
+    ///
+    /// 默认实现走 [`shared::file_clipboard::write_paths`]（平台细节在本 crate 之外的
+    /// `shared`，草稿箱不碰 FFI）；返回 `false` = 系统剪贴板被别的进程占用或写入失败，
+    /// 此时**内部剪贴板照旧可用**，调用点不提示、不阻断。
+    fn copy_files_to_system_clipboard(&self, paths: &[PathBuf]) -> bool {
+        shared::file_clipboard::write_paths(paths)
+    }
+
+    /// 系统剪贴板里的文件清单（从资源管理器 / 其他应用复制过来的）。
+    ///
+    /// 默认实现走 [`shared::file_clipboard::read_paths`]；没有文件格式时为空。
+    fn system_clipboard_files(&self) -> Vec<PathBuf> {
+        shared::file_clipboard::read_paths()
     }
 
     /// 这个宿主接过资产库（M6）没有？只影响右键菜单里摆不摆「归档为存档…」。

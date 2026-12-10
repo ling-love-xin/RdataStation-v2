@@ -376,6 +376,11 @@ struct TestHost {
     /// 接过资产库回收站没有（只影响回收站分区的「资产库归档…」入口）。
     asset_trash: bool,
     asset_trash_opened: RefCell<usize>,
+    /// 假系统剪贴板：`system_clipboard_files` 返回什么（真剪贴板由 `shared` 覆盖，
+    /// 测试宿主必须替身，否则用例会污染/依赖本机剪贴板）。
+    system_files: RefCell<Vec<std::path::PathBuf>>,
+    /// 「复制」投进系统文件剪贴板的路径（按调用顺序记）。
+    published: RefCell<Vec<Vec<std::path::PathBuf>>>,
 }
 
 impl ScratchpadHost for TestHost {
@@ -400,6 +405,13 @@ impl ScratchpadHost for TestHost {
     }
     fn open_asset_trash(&self, _window: &mut gpui_kit::Window, _cx: &mut App) {
         *self.asset_trash_opened.borrow_mut() += 1;
+    }
+    fn copy_files_to_system_clipboard(&self, paths: &[std::path::PathBuf]) -> bool {
+        self.published.borrow_mut().push(paths.to_vec());
+        true
+    }
+    fn system_clipboard_files(&self) -> Vec<std::path::PathBuf> {
+        self.system_files.borrow().clone()
     }
 }
 
@@ -481,6 +493,8 @@ fn host_with(root: Option<std::path::PathBuf>, read_only: bool) -> Rc<TestHost> 
         searches: RefCell::new(Vec::new()),
         asset_trash: false,
         asset_trash_opened: RefCell::new(0),
+        system_files: RefCell::new(Vec::new()),
+        published: RefCell::new(Vec::new()),
     })
 }
 
@@ -494,6 +508,8 @@ fn host_with_asset_trash(root: std::path::PathBuf) -> Rc<TestHost> {
         searches: RefCell::new(Vec::new()),
         asset_trash: true,
         asset_trash_opened: RefCell::new(0),
+        system_files: RefCell::new(Vec::new()),
+        published: RefCell::new(Vec::new()),
     })
 }
 
@@ -1482,7 +1498,142 @@ fn toolbar_fits_the_narrowest_dock_width_even_with_all_buttons_on_one_side(cx: &
     }
 }
 
-/// 工具栏按钮目录的契约（纯函数，无窗口）：新增的「打开文件」必须与「导入」共存且语义可分辨。
+/// W7：草稿箱 → 系统剪贴板（`CF_HDROP`）的接缝。
+///
+/// 钉两条规则：①「复制」把**绝对路径**（视图里存的就是绝对路径）原样交给宿主端口，
+/// 顺序按排序后的选择集（同一批两次复制得到同一串，资源管理器粘贴顺序才稳定）；
+/// ②「剪切」**不投**——应用内粘贴已经真搬文件，旧路径交给系统会让资源管理器二次搬运。
+#[gpui_kit::test]
+fn copy_publishes_absolute_paths_to_system_clipboard_but_cut_does_not(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let root = panel_root("w7_copy_publish");
+    std::fs::create_dir_all(root.join("scratchpad")).expect("建模块目录");
+    std::fs::write(root.join("scratchpad/b.sql"), "b").expect("写文件");
+    std::fs::write(root.join("scratchpad/a.sql"), "a").expect("写文件");
+
+    let host = host_with(Some(root.clone()), false);
+    let (panel, cx) = {
+        let host = host.clone();
+        cx.add_window_view(move |_window, cx| ScratchpadView::new(host, cx))
+    };
+    let seq = scratchpad_jobs::enqueue_root_load(&root, vec![]);
+    let abs_a = root.join("scratchpad/a.sql");
+    let abs_b = root.join("scratchpad/b.sql");
+    cx.update(|_window, cx| {
+        panel.update(cx, |view, cx| {
+            view.apply_scratchpad_loads(vec![panel_load(seq, vec![])], cx);
+            let mut state = view.scratchpad.borrow_mut();
+            state.selected.clear();
+            // 故意乱序插入：端口收到的必须是排序后的顺序。
+            state.selected.insert(abs_b.to_string_lossy().into_owned());
+            state.selected.insert(abs_a.to_string_lossy().into_owned());
+            drop(state);
+            view.set_scratchpad_clipboard(ScratchpadClipboardMode::Copy, cx);
+        });
+    });
+
+    let published = host.published.borrow().clone();
+    assert_eq!(
+        published,
+        vec![vec![abs_a.clone(), abs_b.clone()]],
+        "复制必须把绝对路径（排序后）投进系统文件剪贴板"
+    );
+    assert!(
+        panel.read_with(cx, |view, _| view
+            .scratchpad
+            .borrow()
+            .clipboard
+            .is_some()),
+        "内部剪贴板照旧要有（跨应用互通是附加能力，不是替代）"
+    );
+
+    cx.update(|_window, cx| {
+        panel.update(cx, |view, cx| view.set_scratchpad_clipboard(ScratchpadClipboardMode::Cut, cx));
+    });
+    assert_eq!(
+        host.published.borrow().len(),
+        1,
+        "剪切不得投系统剪贴板（否则资源管理器粘贴会二次搬运）"
+    );
+
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// W7 反方向：系统剪贴板里的外部文件（资源管理器 Ctrl+C）→ `ctrl-v` 复制进草稿箱。
+///
+/// 钉三条：① 内部剪贴板为空时才看系统剪贴板（草稿箱自己的粘贴优先级更高）；
+/// ② 落点沿用选中目录；目录本身也能导入（递归复制内容）；③ 回执与导入一致（同一条提示）。
+#[gpui_kit::test]
+fn paste_imports_files_from_system_clipboard_into_selected_folder(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let _guard = scratchpad_jobs::test_lock();
+
+    let root = panel_root("w7_paste_external");
+    let scratch = root.join("scratchpad");
+    std::fs::create_dir_all(scratch.join("dir")).expect("建落点目录");
+    let outside = panel_root("w7_paste_src");
+    let source = outside.join("ext.sql");
+    std::fs::write(&source, "select 42").expect("写外部文件");
+    // 外部目录：导入应递归带内容进来。
+    std::fs::create_dir_all(outside.join("tree/sub")).expect("建外部目录");
+    std::fs::write(outside.join("tree/sub/k.csv"), "k").expect("写外部目录内文件");
+
+    let host = host_with(Some(root.clone()), false);
+    *host.system_files.borrow_mut() = vec![source.clone(), outside.join("tree")];
+    let (panel, cx) = {
+        let host = host.clone();
+        cx.add_window_view(move |_window, cx| ScratchpadView::new(host, cx))
+    };
+
+    let seq = scratchpad_jobs::enqueue_root_load(&root, vec![]);
+    let mut dir_entry = folder("dir", "2026-12-10", None);
+    dir_entry.path = scratch.join("dir");
+    let dir_key = dir_entry.path.to_string_lossy().into_owned();
+    cx.update(|_window, cx| {
+        panel.update(cx, |view, cx| {
+            view.apply_scratchpad_loads(vec![panel_load(seq, vec![dir_entry])], cx);
+            {
+                let mut state = view.scratchpad.borrow_mut();
+                state.selected.clear();
+                state.selected.insert(dir_key.clone());
+                state.clipboard = None;
+            }
+            view.paste_scratchpad_clipboard(cx);
+        });
+    });
+
+    let ops = wait_ops();
+    assert!(
+        matches!(
+            ops.as_slice(),
+            [scratchpad_jobs::OpResult::Import { outcome: Ok(()) }]
+        ),
+        "外部粘贴应走导入通道（复制，不删外部源）"
+    );
+    cx.update(|_window, cx| {
+        panel.update(cx, |view, cx| view.apply_scratchpad_ops(ops, cx));
+    });
+
+    assert_eq!(
+        std::fs::read_to_string(scratch.join("dir/ext.sql")).unwrap(),
+        "select 42",
+        "外部文件要落到选中目录，内容原样"
+    );
+    assert_eq!(
+        std::fs::read_to_string(scratch.join("dir/tree/sub/k.csv")).unwrap(),
+        "k",
+        "外部目录要递归带内容进来（不搬空壳）"
+    );
+    assert!(source.is_file(), "外部源文件不得被删（只复制）");
+    assert_eq!(
+        host.notices.borrow().last().cloned().unwrap_or_default(),
+        "已导入所选文件",
+        "外部粘贴复用导入回执，不再另发一条会被覆盖的提示"
+    );
+
+    std::fs::remove_dir_all(&root).ok();
+    std::fs::remove_dir_all(&outside).ok();
+}
 ///
 /// 背景：`doc.open` / `doc.save` / `doc.save-as` 此前只有快捷键入口；打开侧补的是
 /// **草稿箱容器入口**（原地打开，不复制），因此落盘键、默认侧、默认顺序都要稳：

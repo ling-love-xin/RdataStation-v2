@@ -136,6 +136,8 @@ enum Job {
     Import {
         project_root: PathBuf,
         paths: Vec<PathBuf>,
+        /// 落点（模块内相对路径；空串 = 模块根）。系统剪贴板粘贴时用它尊重选中目录。
+        target: String,
     },
     /// 粘贴（`cut = true` 走 `move_entry`，否则走递归 `copy_entry`）。
     Paste {
@@ -465,13 +467,14 @@ fn worker(rx: mpsc::Receiver<Job>) {
             Job::Import {
                 project_root,
                 paths,
+                target,
             } => {
                 let store = ScratchpadStore::new(project_root);
                 let outcome = rt.block_on(async {
                     // 与同步版同口径：逐个导入，任一失败则报错（已成功的保留）。
                     for path in &paths {
                         store
-                            .import_external_file(path)
+                            .import_external_entry(path, &target)
                             .await
                             .map_err(|e| e.to_string())?;
                     }
@@ -856,12 +859,16 @@ pub fn drain_ops() -> Vec<OpResult> {
     std::mem::take(&mut *lock(&shared().op_results))
 }
 
-/// 提交导入（逐个复制外部文件进模块根）。
-pub fn enqueue_import(project_root: &Path, paths: Vec<PathBuf>) {
+/// 提交导入（逐个复制外部条目进草稿箱；文件与目录都认）。
+///
+/// `target` 是模块内相对落点（空串 = 模块根）：导入对话框给空串，
+/// 系统剪贴板粘贴把「选中目录」传进来。
+pub fn enqueue_import(project_root: &Path, paths: Vec<PathBuf>, target: &str) {
     shared().pending_ops.fetch_add(1, Ordering::SeqCst);
     let _ = shared().tx.send(Job::Import {
         project_root: project_root.to_path_buf(),
         paths,
+        target: target.to_string(),
     });
 }
 
@@ -1216,7 +1223,7 @@ mod tests {
         let source = outside.join("raw.csv");
         std::fs::write(&source, "a,b").unwrap();
 
-        enqueue_import(&project, vec![source.clone()]);
+        enqueue_import(&project, vec![source.clone()], "");
         wait_for("导入结果", || {
             matches!(
                 drain_ops().as_slice(),

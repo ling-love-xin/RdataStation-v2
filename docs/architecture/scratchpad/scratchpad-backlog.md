@@ -4,22 +4,23 @@
 > 与 [`scratchpad-architecture.md`](./scratchpad-architecture.md) §13 互指：§13 记「问题是什么、怎么修」，
 > 本文记「还差多少、修没修、值不值得换设计」。
 > **口径**：所有规模数字都是本机实测（命令见 §5），不引用旧文档的过时口径。
-> **最近一次复核：2026-12-10**（刀45 替换两阶段 / 刀46 复制命名 / 刀47 文档对账，见 §9）。
+> **最近一次复核：2026-12-10**（刀45 替换两阶段 / 刀46 复制命名 / 刀47 文档对账 / 刀48–50 用例补齐 / 刀51 剪贴板双向互通，见 §9）。
 
 ## 1. 完成度结论
 
-一句话（2026-12-10 复核）：**面板自身约 95%，跨模块闭环约 70%**；作为「可日常使用的草稿箱」已经成立，作为
-「VSCode 级文件树」还差 2 项（跨根展开、多文件 Tab 边界）——替换预览已于刀45 补齐。
+一句话（2026-12-10 复核）：**面板自身约 95%，跨模块闭环约 78%**；作为「可日常使用的草稿箱」已经成立，作为
+「VSCode 级文件树」还差 2 项（跨根展开、多文件 Tab 边界）——替换预览已于刀45 补齐，
+与资源管理器/其他应用的**文件剪贴板互通**已于刀51 补齐。
 
 | 维度 | 完成度 | 判据（均可在代码里指到） |
 | --- | --- | --- |
 | 域逻辑与存储 | 95% | 路径防护（`resolve_path` 拒绝 `..` / 隐藏目录 / 越界）、递归复制（同目录 `_copy` / 跨目录保留原名）、回收站跨模块还原拒绝、引用重定位、`diff_with_content`、标签关联表，均有实现 + 测试（旧布局迁移已于 `f742418a` 删除，见 §2 P4-3） |
 | 编辑器联动（Phase C） | 100%（模块侧） | 打开 / 脏点 / 冲突 Diff / 拖入插入 / 执行回执回填连接，全部经 `ScratchpadHost` 端口；本模块不认识编辑器类型 |
 | 面板 UI | 92% | 工具栏（已统一到 `toolbar-layout` + `toolbar-ui`）/ 空态 / 搜索面板 / 引用（整块可折叠）/ 回收站 / 撤销栏 / 状态行齐备；组件标准化：裸 hex **0**、`rounded_full` **0**、`cursor_pointer` 仅 6 处（折叠头 + 树行的允许例外） |
-| 剪贴板 | 100% | 剪切 / 复制 / 粘贴三件套闭环，粘贴有 `ctrl-v` 与右键「粘贴」两个入口；**跨模块搬运仍无通道**（§4 W7） |
-| 导入 | 100% | 应用内 Dialog：路径输入 +「加入」+「浏览…」回填 + 清单 + 去重；与「添加外部引用」同形态 |
+| 剪贴板 | **100%（刀51 双向互通）** | 剪切 / 复制 / 粘贴三件套闭环（`ctrl-v` + 右键「粘贴」两入口）；**跨应用**：复制把绝对路径写进系统 `CF_HDROP`（资源管理器可直接粘贴），`ctrl-v` 在内部剪贴板为空时读 `CF_HDROP` 并复制进草稿箱（文件与目录都认，落点沿用选中目录）。应用内跨模块总线仍未做（§7 建议 6 的完整形态） |
+| 导入 | 100% | 应用内 Dialog：路径输入 +「加入」+「浏览…」回填 + 清单 + 去重；与「添加外部引用」同形态；**目录也可导入**（递归复制内容，刀51 起拖入不再拒绝文件夹） |
 | 搜索与替换 | **100%（刀45 补齐预览）** | 替换走「预览（零写盘、行级 diff）→ 确认（按指纹校验后写）」两阶段；预览后文件被外部改动则跳过并提示 |
-| 自动化测试 | **96%** | **73 项** lib 测试全绿；「粘贴真落盘」整链（刀48）、「最窄侧栏容量天花板」（刀49）、「导入校验 + 入队 + 落盘」（刀50）已入库；弹窗**可见性/点按**仍归 §8 手工验收（测试窗口无 `WindowState` 根实体，Dialog 渲染会 panic） |
+| 自动化测试 | **97%** | **75 项** lib 测试全绿；「粘贴真落盘」整链（刀48）、「最窄侧栏容量天花板」（刀49）、「导入校验 + 入队 + 落盘」（刀50）、「复制投系统剪贴板 / 剪切不投 + 从系统剪贴板导入进选中目录」（刀51）已入库；系统剪贴板的 FFI 真机读写由 `shared` 的 `#[ignore]` 探针 + PowerShell `Get-Clipboard -Format FileDropList` 交叉复核。弹窗**可见性/点按**仍归 §8 手工验收（测试窗口无 `WindowState` 根实体，Dialog 渲染会 panic） |
 | 文档 | **95%（刀47 对账）** | 六件套齐；本文件、模块 README、crate README 的测试数 / 迁移条目 / 缺口状态已与代码对齐 |
 
 ## 2. 缺口清单
@@ -81,7 +82,7 @@
 | ~~W4~~ | ~~工具栏「显示不全」（P4-2）~~ | **✅ 已澄清（刀49，2026-12-10 实测）**：受支持的最窄侧栏（`LEFT_DOCK_MIN` = 16rem = 256px）下，出厂 6+2 与「8 个全塞左槽」都恰好放得下，余量 **0px**；只有 200px（低于下限、拖不到）才叠压（左组 12..156 撞右组 112..160）。**结论**：不引入折叠，改为把「零余量天花板」钉成回归用例（`toolbar_fits_the_narrowest_dock_width_even_with_all_buttons_on_one_side`） | 若将来加第 9 枚按钮 / 往左槽塞文字或下拉：先抬 `LEFT_DOCK_MIN`，再跑该用例 |
 | W5 | 巨型文件拆分（P4-1） | 属结构性重构，不与功能收口混提交（当前 `store.rs` 2860 / `chrome.rs` 2688 / `actions.rs` 2224） | 见 §7 建议 4；单独分支 |
 | ~~W6~~ | ~~复制固定加 `_copy` 后缀，跨目录也加~~ | **✅ 已修（刀46，2026-12-10）**：`copy_entry` 先判目标目录是否等于源所在目录；同目录 `name_copy` → `name_copy_1`，跨目录先按原名、撞名才 `_copy`。粘贴（`Paste` → `copy_entry`）语义随之修正 | 用例：跨目录保留原名 / 跨目录撞名加 `_copy` / 同目录必加 `_copy` 三条 |
-| W7 | **剪贴板状态锁在草稿箱模块内**（`ScratchpadClipboard` 是 `ScratchpadView` 的字段），跨模块搬运（归档 → 草稿、项目文件 → 草稿）没有通道，只能绕系统文件管理器 | 要动 workbench 层的跨模块接口，属于架构收敛 | 见 §7 建议 6 |
+| ~~W7~~ | ~~**剪贴板状态锁在草稿箱模块内**，跨模块搬运没有通道~~ | **✅ 已修（刀51，2026-12-10）**：新模块 `shared::file_clipboard`（Windows `CF_HDROP` 读写，`windows-sys` FFI）+ `ScratchpadHost::{copy_files_to_system_clipboard, system_clipboard_files}` 两个带默认实现的端口方法。**复制**把绝对路径写进系统剪贴板（资源管理器可粘贴），**剪切**不写（避免二次搬运）；内部剪贴板为空时 `ctrl-v` 读系统剪贴板并**复制**导入（文件 + 目录，落点沿用选中目录）。**余**：应用内跨模块总线（`FileOpsBus`，含归档 ↔ 草稿）仍是 §7 建议 6 的完整形态，未做 | 若之后做总线：把 `ProviderId::System` 作为其中一个源，这两个端口方法退化为总线的一个后端 |
 | ~~W8~~ | ~~文件元数据两套 sidecar 口径，书签不随归档往返~~ | **✅ 已修（2026-12-08 / 12-09）**：书签落点收敛到集中 sidecar（`82676885`）+ `MetaPort` 端口（`crates/app/src/editor_ports/meta.rs`，草稿文件便携层 = `.RSmeta/scratchpad/meta/`，本机层 = `.RSmeta/doc-meta/`），归档采集（`archive.rs::source_meta_path`）与取回读写同一路径。**余**：端到端用例仍只到 service 层（`t132`） | 补一条「书签 → 归档 → 取回 → 编辑器可见」全链用例 |
 
 ## 5. 实测与验证
@@ -89,35 +90,47 @@
 命令（仓库根，2026-12-10 复核）：
 
 ```powershell
-cargo test  -p rds-scratchpad -j 2            # 73 passed; 0 failed; 0 warning
-cargo clippy -p rds-scratchpad --all-targets -j 2   # exit 0，warning/error 计数 0
-cargo check -p rds-workbench -p rds-app -j 2  # exit 0（刀45/46 改的是 crate 内契约，下游无破坏）
+cargo test  -p rds-scratchpad -j 2                    # 75 passed; 0 failed; 0 warning
+cargo test  -p rds-shared -j 2                        # 100 passed + 8（另有 1 ignored = 真机剪贴板探针）
+cargo clippy -p rds-scratchpad -p rds-shared --all-targets -j 2   # exit 0，warning/error 计数 0
+cargo check -p rds-workbench -p rds-app -j 2          # exit 0（刀45–51 改的是 crate 内契约 + 端口默认实现，下游无破坏）
 ```
 
-规模（`Get-Content | Measure-Object -Line`，实测非估算；单测形态按属性实测 = 22 tokio + 14 gpui + 37 普通 = 73；此前写的「20 + 11 + 36」三处都少算，本条已改准）：
+真机剪贴板（刀51，会覆盖当前剪贴板，故为 `#[ignore]` 手动探针）：
+
+```powershell
+cargo test -p rds-shared --lib file_clipboard -- --ignored      # 写 → 读回，进程内一致
+Get-Clipboard -Format FileDropList                              # Shell 侧交叉复核：应看到同一批路径
+```
+
+规模（`[IO.File]::ReadAllLines().Count` 物理行数，含空行与注释，实测非估算；单测形态按属性实测 = 22 tokio + 16 gpui + 37 普通 = 75）：
 
 | 文件 | 行数 |
 | --- | ---: |
-| `store.rs` | 2860 |
-| `scratchpad_view/chrome.rs` | 2688 |
-| `scratchpad_view/actions.rs` | 2224 |
-| `jobs.rs` | 1290 |
-| `scratchpad_view/tests.rs` | 1431 |
-| `scratchpad_view/rows.rs` | 1021 |
-| `scratchpad_view/primitives.rs` | 825 |
-| `scratchpad_view.rs` | 526 |
-| `models.rs` | 413 |
-| `scratchpad_view/scratchpad_toolbar.rs` | 333 |
-| `scratchpad_view/search.rs` | 268 |
-| `host.rs` | 145 |
-| `watch.rs` | 122 |
-| `lib.rs` | 50 |
-| `scratchpad_view/dnd.rs` | 25 |
-| `commands.rs` | 21 |
-| **合计（16 个文件）** | **14242** |
+| `store.rs` | 3188 |
+| `scratchpad_view/chrome.rs` | 2743 |
+| `scratchpad_view/actions.rs` | 2338 |
+| `scratchpad_view/tests.rs` | 1681 |
+| `jobs.rs` | 1369 |
+| `scratchpad_view/rows.rs` | 1054 |
+| `scratchpad_view/primitives.rs` | 871 |
+| `scratchpad_view.rs` | 556 |
+| `models.rs` | 457 |
+| `scratchpad_view/scratchpad_toolbar.rs` | 382 |
+| `scratchpad_view/search.rs` | 282 |
+| `host.rs` | 187 |
+| `watch.rs` | 139 |
+| `lib.rs` | 53 |
+| `scratchpad_view/dnd.rs` | 28 |
+| `commands.rs` | 23 |
+| **合计（16 个文件）** | **15351** |
 
-规模对比基线（2026-11-28）：合计 12769 行、56 项测试。增量来自刀42–刀50 的功能落地与用例
-（导入 Dialog / 剪贴板粘贴 / 替换两阶段 / 书签管理面 / 工具栏统一 / 粘贴整链 / 容量天花板 / 导入链），不是重构膨胀。
+配套：`crates/shared/src/file_clipboard.rs` **297 行**（`CF_HDROP` 载荷编解码 + Windows FFI + 5 项单测 + 1 项真机探针），不计入草稿箱规模。
+
+规模对比基线（2026-11-28，**非空行**口径 `Measure-Object -Line`，与上表物理行数是两套口径，勿混用）：合计 12769 行、56 项测试；
+今日同口径为 14485 行、75 项测试（物理行数 15351，含空行与注释）。增量来自刀42–刀51 的功能落地与用例
+（导入 Dialog / 剪贴板粘贴 / 替换两阶段 / 书签管理面 / 工具栏统一 / 粘贴整链 / 容量天花板 / 导入链 /
+系统文件剪贴板互通），不是重构膨胀。
 
 规范残留（2026-12-10 抽样）：裸 hex **0** 处；`rounded_full` **0** 处；`cursor_pointer` 6 处
 （折叠头 2 + 树行 4，属允许例外）。
@@ -203,7 +216,7 @@ cargo check -p rds-workbench -p rds-app -j 2  # exit 0（刀45/46 改的是 crat
 可以在 `tools/` 放一个 10 行的脚本（`cargo test -- --list` + 行数统计）生成一张表，
 文档只引用「见 `docs/.../metrics.md`（由脚本生成）」。单人项目不必上 CI，手动跑一次即可。
 
-### 建议 6：剪贴板不该是模块字段，而应是应用级「文件操作总线」（收益高，代价高）
+### 建议 6：剪贴板不该是模块字段，而应是应用级「文件操作总线」（收益高，代价高）— **部分落地（刀51）**
 
 现状：`ScratchpadClipboard { paths: Vec<PathBuf>, cut: bool }` 是 `ScratchpadView` 的字段，
 复制 / 剪切 / 粘贴三个动作也都在 scratchpad 内部闭环。后果有两个：
@@ -227,6 +240,16 @@ cargo check -p rds-workbench -p rds-app -j 2  # exit 0（刀45/46 改的是 crat
 
 代价：接口收敛 + 三个提供方适配，约 300–400 行；建议先做**只含草稿箱 ↔ 项目文件**的最小总线
 （两个提供方、只支持 `Copy` / `Move`），验证语义后再接归档。
+
+**已落地形态（刀51，据实记录）**：没有上总线，而是把「跨出应用」这一段先接通，代价小一个数量级：
+
+| 设想 | 落地形态 | 原因 |
+| --- | --- | --- |
+| `FileOpsBus` + `FileOpsProvider` trait | 只加 `ScratchpadHost::{copy_files_to_system_clipboard, system_clipboard_files}` 两个**带默认实现**的端口方法 | 端口默认实现就能让「测试宿主零改动」，也不新增 crate；总线要三个提供方才有价值，现在只有一个 |
+| 应用内多提供方搬运 | **系统剪贴板**当中间层：复制 → `CF_HDROP`（资源管理器可粘）→ 回粘即导入 | 用户本来就用资源管理器搬文件；先把这条真实路径打通，比先造总线更快见效 |
+| 剪切靠 `generation` 失效 | 剪切仍只在应用内生效且粘贴成功后清空；系统剪贴板只写「复制」 | 外部 paste 若带 move 语义，会二次搬运/删源，属破坏性动作 |
+| 跨提供方移动 = 复制 + 删除 | 外部 → 草稿**只复制不删源**（导入语义），删源留给用户自己决定 | 一次 `ctrl-v` 顺手删掉外部文件不可接受 |
+| 目录支持 | 外部目录递归复制内容进来（复用 `copy_dir_contents` 的隐藏项过滤，不搬 `.git`） | 资源管理器复制目录是常态，只支持文件等于一半 |
 
 ### 建议 7：元数据落点应由「文件归属提供方」决定，而不是两套路径各写各的（收益高，代价中）
 
@@ -279,6 +302,12 @@ cargo check -p rds-workbench -p rds-app -j 2  # exit 0（刀45/46 改的是 crat
     再点一次并「替换」→ 文件真的改了，结果列表重搜。
 12. **替换的 TOCTOU**：走完第 11 步的预览后，先用外部编辑器改掉其中一个文件（加一行），
     再点「替换」→ 提示「… N 个文件因预览后被改动而跳过」，该文件保持外部改动后的内容。
+13. **草稿 → 资源管理器（刀51）**：右键某草稿「复制」→ 到桌面/资源管理器 `Ctrl+V` →
+    文件真的被复制出来（内容一致）。**预期**：能粘出文件；这一步同时证明 `CF_HDROP` 写入与 Shell 兼容。
+14. **资源管理器 → 草稿（刀51）**：在资源管理器选 1 个文件 + 1 个文件夹 `Ctrl+C` → 回草稿箱
+    （可先单击某个子目录）`Ctrl+V` → 文件与文件夹都出现在该目录下（目录带内容）、
+    状态栏显示「已导入所选文件」、**外部源文件仍在**（只复制）。
+    再验一次「剪切不写系统剪贴板」：草稿里「剪切」某文件 → 到资源管理器 `Ctrl+V` → 应粘不出东西。
 
 ## 9. 2026-12-10 复核与本次落地（刀45–刀47）
 
@@ -291,7 +320,8 @@ cargo check -p rds-workbench -p rds-app -j 2  # exit 0（刀45/46 改的是 crat
 | 刀47 | 文档与注释对账 | 本文所在提交 | 本文 §1/§2/§4/§5/§7/§8/§9；`docs/.../README.md`；`crates/scratchpad/README.md`；`scratchpad-dev-plan.md`；`jobs.rs` 过期注释 |
 | 刀48 | 粘贴整链用例（W2） | `d58d2aab` | `tests.rs::paste_lands_on_disk_beside_selection_and_at_root`：剪贴板绝对路径 → 相对换算 → 选中目录落点 → 真后台线程 → `drain_ops` → `apply_scratchpad_ops` → 断言磁盘产物 / 源文件不动 / 通知 / 选择清空 / 剪贴板保留；第二段验「无选中 → 模块根 + 同目录 `_copy`」 |
 | 刀49 | 工具栏容量天花板（W4 澄清） | `c245b378` | `tests.rs::toolbar_fits_the_narrowest_dock_width_even_with_all_buttons_on_one_side`：256px 下两种布局都不得叠压/越界；实测得出「余量 0px、200px 才叠压」的复现口径，据此判定不需要折叠 |
-| 刀50 | 导入链用例（W2 余项） | 本次提交 | `tests.rs::import_dialog_copies_into_module_root_and_rejects_missing_paths`：不存在路径 → 返回 false + 提示「请先添加要导入的文件路径」；有效路径 → 关窗 + 后台复制 + 磁盘上有 `scratchpad/raw.csv` + 通知「已导入所选文件」。**限制**：测试窗无 `WindowState` 根实体，Dialog 渲染即 panic，故弹窗可见性不在此断言 |
+| 刀50 | 导入链用例（W2 余项） | `1f59f9fa` | `tests.rs::import_dialog_copies_into_module_root_and_rejects_missing_paths`：不存在路径 → 返回 false + 提示「请先添加要导入的文件路径」；有效路径 → 关窗 + 后台复制 + 磁盘上有 `scratchpad/raw.csv` + 通知「已导入所选文件」。**限制**：测试窗无 `WindowState` 根实体，Dialog 渲染即 panic，故弹窗可见性不在此断言 |
+| 刀51 | 剪贴板跨应用互通（W7） | 本文所在提交 | `shared/src/file_clipboard.rs`：`build_payload` / `parse_payload` 纯函数（DROPFILES 头 + UTF-16LE 双 NUL + ANSI 容错 + 截断不 panic）、`write_paths` / `read_paths` 走 `windows-sys`（`OpenClipboard` / `GlobalAlloc` / `SetClipboardData` / `GlobalSize`；`CF_HDROP = 15` 因 0.61 未导出常量而自定义）；`host.rs` 加两个带默认实现的端口方法；`actions.rs` 复制投系统剪贴板、内部剪贴板为空时从系统剪贴板导入；`store::import_external_entry(source, target)` 支持目录与落点，`jobs::Job::Import` 加 `target`；拖入不再拒绝文件夹。用例：`copy_publishes_absolute_paths_to_system_clipboard_but_cut_does_not`、`paste_imports_files_from_system_clipboard_into_selected_folder`；真机探针 `probe_round_trip_through_the_real_clipboard`（`#[ignore]`）写后读回一致，PowerShell `Get-Clipboard -Format FileDropList` 交叉复核到同一批路径 |
 
 ### 9.2 复核结论（与 12-08 那次相比的变化）
 
@@ -303,8 +333,10 @@ cargo check -p rds-workbench -p rds-app -j 2  # exit 0（刀45/46 改的是 crat
      只剩「目录 ↔ 布局 ↔ 编码串」换算，旧 `scratchpad.toolbar` BTreeMap 只服务一次性迁移。
   4. 深度限制已释放（`UNBOUNDED_DEPTH`），旧的 `MAX_DEPTH=4` 不再约束搜索/复制。
   5. 旧布局迁移整段删除（`f742418a`），`ProjectPaths` 成为路径唯一来源。
-- **仍是问题**（按优先级）：W7 剪贴板跨模块通道 → W5 巨型文件拆分。
-  （W2 已由刀48 + 刀50 补齐（余下的弹窗可见性受测试窗 `WindowState` 限制）；W4 已由刀49 实测澄清为「零余量容量上限」而非缺口。）
+- **仍是问题**（按优先级）：**W5** 巨型文件拆分（`store.rs` 3188 / `chrome.rs` 2743 / `actions.rs` 2338，物理行）
+  → **W3** 引用目录级展开（等拍板）。
+  （W2 已由刀48 + 刀50 补齐（余下的弹窗可见性受测试窗 `WindowState` 限制）；W4 已由刀49 实测澄清为
+  「零余量容量上限」而非缺口；W7 已由刀51 打通「草稿 ↔ 系统剪贴板」，应用内总线仍留在 §7 建议 6。）
 - **仍需用户拍板**：
   1. ~~W4 的最小复现口径~~ **已闭环（刀49 实测）**：256px 下不叠压、余量 0px；不需要折叠，只需在加按钮前抬 `LEFT_DOCK_MIN`；
   2. W3 引用目录是否要目录级展开（当前整块折叠、行平铺）；
@@ -312,4 +344,7 @@ cargo check -p rds-workbench -p rds-app -j 2  # exit 0（刀45/46 改的是 crat
   4. 跨目录撞名的后缀形态 `_copy` / `_copy_1` 是否接受，或改 ` copy` / ` - 副本`；
   5. （新发现，低）**导入与复制的改名规则不一致**：导入走 `unique_path` → `x_1.csv`、`x_2.csv`；
      复制 / 粘贴走 `_copy`。两者各自合理（导入是「一批外来文件」，复制是「副本」），
-     但用户会看到两套后缀。要不要统一（或把导入也改成 `x (1).csv` 风格）需要一句话拍板。
+     但用户会看到两套后缀。要不要统一（或把导入也改成 `x (1).csv` 风格）需要一句话拍板；
+  6. （新，低）**系统剪贴板 → 草稿 的导入提示复用「已导入所选文件」**：不再区分来源。
+     若希望提示写清「来自系统剪贴板 N 项」，需要给 `OpResult::Import` 带来源标签（小改，涉及
+     `jobs` 与 `apply_scratchpad_ops` 两处文案）。

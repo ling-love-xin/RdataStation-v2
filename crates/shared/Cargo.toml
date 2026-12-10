@@ -27,10 +27,13 @@ rand.workspace = true
 argon2.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-# 密钥来源三档：系统凭据档（DPAPI / crypt32，仅 Windows 编译）
+# 密钥来源三档：系统凭据档（DPAPI / crypt32，仅 Windows 编译）；
+# 文件剪贴板（CF_HDROP）走 DataExchange + 全局内存（file_clipboard.rs）
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security_Cryptography",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
 ] }
 
 [dev-dependencies]

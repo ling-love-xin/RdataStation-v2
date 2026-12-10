@@ -817,6 +817,22 @@ impl ScratchpadStore {
     }
 
     pub async fn import_external_file(&self, source: &Path) -> Result<ScratchpadEntry, CoreError> {
+        self.import_external_entry(source, "").await
+    }
+
+    /// 把一个**外部**条目（文件或目录）复制进草稿箱的 `target_parent`（空串 = 模块根）。
+    ///
+    /// 与 `import_external_file` 的差别只有三点（2026-12-10 追加，W7 双向互通）：
+    /// 1. 目录也认：先建同名目录，再递归复制内容（复用 `copy_dir_contents` 的同一套
+    ///    `.RSmeta` / 点文件过滤，不会把外部仓库的 `.git` 带进来）；
+    /// 2. 落点可指定：从系统剪贴板粘贴时尊重「选中目录 → 粘进该目录」的既有落点口径；
+    /// 3. 撞名沿用导入链原本的 `unique_path`（`x_1.csv`），与「复制」的 `_copy` 后缀
+    ///    保持两条独立规则——统一改名规则仍在 backlog §9.2 待拍板。
+    pub async fn import_external_entry(
+        &self,
+        source: &Path,
+        target_parent: &str,
+    ) -> Result<ScratchpadEntry, CoreError> {
         self.ensure_dir().await?;
 
         if !source.exists() {
@@ -838,46 +854,83 @@ impl ScratchpadStore {
                 ))
             })?;
 
-        let dest = self.scratchpad_dir.join(&file_name);
-        let dest = unique_path(dest);
+        let base_dir = if target_parent.is_empty() {
+            self.scratchpad_dir.clone()
+        } else {
+            let parent = self.resolve_path(target_parent)?;
+            if !parent.is_dir() {
+                return Err(CoreError::storage(StorageError::io(
+                    parent.display().to_string(),
+                    "import",
+                    "target path is not a directory".to_string(),
+                )));
+            }
+            parent
+        };
 
-        fs::copy(source, &dest).await.map_err(|e| {
-            CoreError::storage(StorageError::io(
-                source.display().to_string(),
-                "copy",
-                e.to_string(),
-            ))
-        })?;
-
-        let size = fs::metadata(&dest)
-            .await
-            .map_err(|e| {
+        if !source.is_dir() {
+            let dest = unique_path(base_dir.join(&file_name));
+            fs::copy(source, &dest).await.map_err(|e| {
                 CoreError::storage(StorageError::io(
-                    dest.display().to_string(),
-                    "metadata",
+                    source.display().to_string(),
+                    "copy",
                     e.to_string(),
                 ))
-            })?
-            .len();
+            })?;
 
-        Ok(ScratchpadEntry {
-            name: dest
-                .file_name()
-                .ok_or_else(|| {
+            let size = fs::metadata(&dest)
+                .await
+                .map_err(|e| {
                     CoreError::storage(StorageError::io(
                         dest.display().to_string(),
-                        "import",
-                        "invalid dest path: no file name",
+                        "metadata",
+                        e.to_string(),
                     ))
                 })?
-                .to_string_lossy()
-                .to_string(),
-            path: dest,
-            kind: ScratchpadEntryKind::File,
-            size,
-            modified_at: Some(Utc::now().to_rfc3339()),
-            children: None,
-        })
+                .len();
+
+            return Ok(ScratchpadEntry {
+                name: dest
+                    .file_name()
+                    .ok_or_else(|| {
+                        CoreError::storage(StorageError::io(
+                            dest.display().to_string(),
+                            "import",
+                            "invalid dest path: no file name",
+                        ))
+                    })?
+                    .to_string_lossy()
+                    .to_string(),
+                path: dest,
+                kind: ScratchpadEntryKind::File,
+                size,
+                modified_at: Some(Utc::now().to_rfc3339()),
+                children: None,
+            });
+        }
+
+        // 目录：先占住（可能被 `unique_path` 改名后的）目录名，再递归灌内容。
+        let dest = unique_path(base_dir.join(&file_name));
+        let dest_name = dest
+            .file_name()
+            .ok_or_else(|| {
+                CoreError::storage(StorageError::io(
+                    dest.display().to_string(),
+                    "import",
+                    "invalid dest path: no file name",
+                ))
+            })?
+            .to_string_lossy()
+            .to_string();
+        let parent_arg = if target_parent.is_empty() {
+            None
+        } else {
+            Some(target_parent)
+        };
+        let entry = self.create_entry(&dest_name, parent_arg, true).await?;
+        let dest_relative = join_relative(target_parent, &dest_name);
+        self.copy_dir_contents(source, &dest_relative).await?;
+        Ok(entry)
     }
 
     pub async fn add_external_reference(

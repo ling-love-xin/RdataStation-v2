@@ -22,6 +22,7 @@ pub mod duckdb_rows;
 pub mod duckdb_value_text;
 pub mod error;
 pub mod fact;
+pub mod file_clipboard;
 pub mod i18n;
 pub mod memory;
 pub mod meta;

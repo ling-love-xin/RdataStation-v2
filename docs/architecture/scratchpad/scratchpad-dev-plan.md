@@ -48,6 +48,34 @@
 **验证**：`cargo test -p rds-scratchpad -j 2` → **73 passed / 0 failed / 0 warning**；
 `cargo clippy -p rds-scratchpad --all-targets -j 2` → exit 0、warning/error 0。
 
+### 2026-12-10（刀51）— 剪贴板跨应用互通（W7）
+
+用户第五次「请你继续处理」后动手，仍是 `main` 直提（用户本轮放行「可以在主分支」，但要求不留其他分支）。
+W7 原先是「剪贴板锁在模块内、跨模块无通道」，两条候选路径（A 系统 `CF_HDROP` / B 应用内端口）用户未拍板；
+按「先打通真实可见的价值」选 A，并把 B 留在 backlog §7 建议 6。
+
+| 改动 | 位置 | 要点 |
+| --- | --- | --- |
+| 系统文件剪贴板平台层 | `crates/shared/src/file_clipboard.rs`（新增 297 行） | `build_payload` / `parse_payload` 为纯函数（`DROPFILES` 头 20 字节 + `pFiles` 偏移 + `fWide` + UTF-16LE 双 NUL；ANSI 容错；截断返回空不 panic）；`write_paths` / `read_paths` 走 `windows-sys`（`OpenClipboard` / `EmptyClipboard` / `GlobalAlloc(MOVEABLE)` / `GlobalLock` / `SetClipboardData` / `GetClipboardData` / `GlobalSize`）；成功时内存所有权移交系统，失败才 `GlobalFree`（在 `Win32::Foundation`）；`CF_HDROP = 15` 因 windows-sys 0.61 不导出 `CF_*` 常量族而按 SDK 原值自定义 |
+| 端口 | `crates/scratchpad/src/host.rs` | 加 `copy_files_to_system_clipboard(&[PathBuf]) -> bool` 与 `system_clipboard_files() -> Vec<PathBuf>`，**都带默认实现** → 生产宿主与测试宿主零改动即可编译；平台细节不进草稿箱 |
+| 复制 → 系统剪贴板 | `actions.rs::set_scratchpad_clipboard` | 只有 `Copy` 投（绝对路径、排序后）；`Cut` 不投——应用内粘贴已真搬文件，move 语义交给系统会二次搬运 |
+| 系统剪贴板 → 草稿 | `actions.rs::{paste_scratchpad_clipboard, paste_from_system_clipboard}` | 内部剪贴板为空时才读系统；只**复制**不删源；落点沿用 `scratchpad_paste_target`（选中目录 → 该目录） |
+| 导入支持目录与落点 | `store.rs::import_external_entry(source, target)`、`jobs.rs::Job::Import { target }`、`actions.rs::import_scratchpad_files(paths, target)` | 目录：先 `create_entry` 占名（`unique_path` 防撞）再 `copy_dir_contents` 递归灌内容（隐藏项过滤沿用，不搬 `.git`）；`import_external_file` 保留为「导到模块根」的薄包装，调用点只 `jobs` 一处 |
+| 拖入不再拒绝文件夹 | `chrome.rs`（`on_drop::<ExternalPaths>`） | 既然导入链认目录，删掉「暂不支持拖入文件夹 / 已忽略 N 个文件夹」两条分支，统一走导入 |
+| 文档 | `scratchpad-backlog.md`（§1/§4/§5/§7 建议 6/§8/§9）、`scratchpad-architecture.md`（§11/§12）、`docs/.../README.md`、`crates/scratchpad/README.md`、本文 | 完成度、W7 状态、测试数与行数按实测改；§8 新增第 13/14 条手动验收 |
+
+**验证**：`cargo test -p rds-scratchpad -j 2` → **75 passed / 0 failed / 0 warning**（新增 2 项 gpui）；
+`cargo test -p rds-shared -j 2` → **100 passed + 8**（`file_clipboard` 5 项纯函数 + 1 项 `#[ignore]` 真机探针）；
+`cargo clippy -p rds-scratchpad -p rds-shared --all-targets -j 2` → exit 0、`^warning|^error` 计数 0；
+`cargo check -p rds-workbench -p rds-app -j 2` → exit 0（端口方法有默认实现，下游无需改动）。
+
+**真机证据（FFI 可用性，不是推理）**：`cargo test -p rds-shared --lib file_clipboard -- --ignored` 跑到
+`probe_round_trip_through_the_real_clipboard` → 写入 2 个临时文件路径后读回一致；紧接着
+`Get-Clipboard -Format FileDropList` 从 Shell 侧看到同样两条路径（`…\.rds\tmp\rds_file_clipboard_probe\a.sql` /
+`b.csv`），证明写出的格式能被资源管理器识别。探针会覆盖剪贴板，故保持 `#[ignore]`，且跑前先保存文本、跑后还原。
+
+**未做**：应用内跨模块总线（`FileOpsBus`，归档 ↔ 草稿）；外部剪贴板的「剪切」语义（有意不做，避免删外部源）。
+
 ### 11-29 ~ 12-09 补记（当时未入册）
 
 | 日期 | 内容 | 提交 / 位置 |
@@ -810,7 +838,7 @@ Phase D 表格标注实际落地状态（见下）；两份 README 的能力表 
 ## 6. 验证方式
 
 - 每阶段：`cargo check -p rds-scratchpad -p rds-workbench -p rds-app --all-targets -j 2` 零告警 + 对应测试（`crypto` 之外的单测均在 `store.rs` 内联模块）
-- 后端单测基线：`cargo test -p rds-scratchpad -j 2 --lib`（**56 项**，2026-11-28 实测；含临时项目目录的端到端文件操作 + 面板纯函数 + 后台任务 + 窗口级回归）
+- 后端单测基线：`cargo test -p rds-scratchpad -j 2 --lib`（**75 项**，2026-12-10 实测；含临时项目目录的端到端文件操作 + 面板纯函数 + 后台任务 + 窗口级回归 + 系统剪贴板双向）；平台层另跑 `cargo test -p rds-shared -j 2 --lib file_clipboard`（5 项编解码 + 1 项 `#[ignore]` 真机探针，探针会覆盖剪贴板）
 - UI：`cargo run -p rds-app` 手动走通 §3 场景清单与 `scratchpad-user-guide.md` §9 验收清单
 - 主题：明暗切换核对 token（`docs/architecture/theme/theme-preview.html` 为基准）
 - 阶段完成后回填本文件「进度记录」、`crates/scratchpad/README.md` 能力表与原型文档同步

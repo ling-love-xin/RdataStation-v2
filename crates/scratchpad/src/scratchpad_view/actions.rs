@@ -1322,6 +1322,10 @@ impl ScratchpadView {
     }
 
     /// 把当前选中项放入剪贴板（剪切 / 复制）。
+    ///
+    /// 「复制」同时把**绝对路径**投进系统文件剪贴板（`CF_HDROP`），于是同一批草稿可以在
+    /// 资源管理器里直接粘贴；「剪切」不投（应用内粘贴已真搬文件，旧路径交给系统会二次搬运）。
+    /// 系统剪贴板被占用时不提示：内部剪贴板照旧可用，草稿箱自己的粘贴不受影响。
     pub(super) fn set_scratchpad_clipboard(
         &mut self,
         mode: ScratchpadClipboardMode,
@@ -1332,6 +1336,11 @@ impl ScratchpadView {
             return;
         }
         paths.sort();
+        if mode == ScratchpadClipboardMode::Copy {
+            let absolute: Vec<std::path::PathBuf> =
+                paths.iter().map(std::path::PathBuf::from).collect();
+            self.host.copy_files_to_system_clipboard(&absolute);
+        }
         self.scratchpad.borrow_mut().clipboard = Some(ScratchpadClipboard { mode, paths });
         cx.notify();
     }
@@ -1352,6 +1361,8 @@ impl ScratchpadView {
             return;
         }
         let Some(clipboard) = self.scratchpad.borrow().clipboard.clone() else {
+            // 内部剪贴板空 → 看看系统剪贴板里有没有外部文件（资源管理器 Ctrl+C 过来的）。
+            self.paste_from_system_clipboard(cx);
             return;
         };
         let Some(root) = self.host.project_root() else {
@@ -1386,6 +1397,28 @@ impl ScratchpadView {
             }
         }
         self.ensure_scratchpad_pump(cx);
+        cx.notify();
+    }
+
+    /// 系统剪贴板 → 草稿箱：把资源管理器（或任何应用）复制过来的文件/目录**复制**进来。
+    ///
+    /// 只做复制，不跟随外部剪贴板的「剪切」语义：草稿箱不认识外部条目，删除外部源文件
+    /// 属于破坏性动作，不该由一次 `ctrl-v` 触发（Backlog W7 结论）。
+    /// 落点沿用 [`Self::scratchpad_paste_target`]：选中目录 → 该目录，否则模块根。
+    pub(super) fn paste_from_system_clipboard(&mut self, cx: &mut Context<Self>) {
+        let external: Vec<std::path::PathBuf> = self
+            .host
+            .system_clipboard_files()
+            .into_iter()
+            .filter(|p| p.exists())
+            .collect();
+        if external.is_empty() {
+            return;
+        }
+        let target = self.scratchpad_paste_target();
+        // 成功提示交给导入回执统一发（`apply_scratchpad_ops` 的「已导入所选文件」）——
+        // 这里再发一条会被随后到达的回执覆盖，等于同一次动作两条提示里只剩一条。
+        self.import_scratchpad_files(external, &target, cx);
         cx.notify();
     }
 
@@ -1591,10 +1624,14 @@ impl ScratchpadView {
         self.ensure_scratchpad_pump(cx);
     }
 
-    /// 导入外部文件到草稿箱（复制进来；可能拷 GB 级文件，故入队后台）。
+    /// 导入外部条目到草稿箱（复制进来；可能拷 GB 级文件，故入队后台）。
+    ///
+    /// `target` 是模块内相对落点（空串 = 模块根）：导入对话框与拖入给空串，
+    /// 「从系统剪贴板粘贴」给当前选中目录（与其他粘贴的落点口径一致）。
     pub(super) fn import_scratchpad_files(
         &mut self,
         paths: Vec<std::path::PathBuf>,
+        target: &str,
         cx: &mut Context<Self>,
     ) {
         if paths.is_empty() {
@@ -1605,7 +1642,7 @@ impl ScratchpadView {
             cx.notify();
             return;
         };
-        scratchpad_jobs::enqueue_import(&root, paths);
+        scratchpad_jobs::enqueue_import(&root, paths, target);
         self.ensure_scratchpad_pump(cx);
         cx.notify();
     }
@@ -2211,7 +2248,7 @@ impl ScratchpadView {
             self.host
                 .notice(format!("{missing} 个路径不存在，已跳过"), cx);
         }
-        self.import_scratchpad_files(accepted, cx);
+        self.import_scratchpad_files(accepted, "", cx);
         self.close_scratchpad_import_dialog(cx);
         true
     }

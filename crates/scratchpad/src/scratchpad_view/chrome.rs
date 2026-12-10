@@ -479,18 +479,9 @@ impl ScratchpadView {
                             state.external_drag_count = 0;
                             state.external_drag_since = None;
                         }
-                        let folders: Vec<_> =
-                            dropped.iter().filter(|p| !p.is_file()).cloned().collect();
-                        let files: Vec<_> = dropped.into_iter().filter(|p| p.is_file()).collect();
-                        if !folders.is_empty() && files.is_empty() {
-                            this.scratchpad.borrow_mut().error =
-                                Some("暂不支持拖入文件夹：请用工具栏的导入或粘贴导入".to_string());
-                        } else if !folders.is_empty() {
-                            this.scratchpad.borrow_mut().error =
-                                Some(format!("已忽略 {} 个文件夹，仅导入文件", folders.len()));
-                            this.import_scratchpad_files(files, cx);
-                        } else {
-                            this.import_scratchpad_files(files, cx);
+                        // 文件夹也认（2026-12-10：导入链支持目录后，拖入不再拒绝目录）。
+                        if !dropped.is_empty() {
+                            this.import_scratchpad_files(dropped, "", cx);
                         }
                         cx.notify();
                     });

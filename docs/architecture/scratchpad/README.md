@@ -54,7 +54,7 @@
 
 | 特点 | 含义 | 出处 |
 | --- | --- | --- |
-| **业务在 crate、视图也在 crate** | 递归复制（同目录 `_copy` / 跨目录保留原名）/ 搜索 / 替换（先预览后确认）/ 引用重定位等语义与**面板视图**都在 `crates/scratchpad`（**73 项单测**：域逻辑 + 面板纯函数 + 后台任务 + 窗口级回归，2026-12-10 实测）；workbench 只剩宿主端口实现与左 Dock 装配 | 架构 §7.1 |
+| **业务在 crate、视图也在 crate** | 递归复制（同目录 `_copy` / 跨目录保留原名）/ 搜索 / 替换（先预览后确认）/ 引用重定位等语义与**面板视图**都在 `crates/scratchpad`（**75 项单测**：域逻辑 + 面板纯函数 + 后台任务 + 窗口级回归 + 系统剪贴板双向，2026-12-10 实测）；workbench 只剩宿主端口实现与左 Dock 装配 | 架构 §7.1 |
 | **命令要限并发** | 并发链接重型 crate 会耗尽内存（DuckDB 已改动态链接）：`cargo check/test` 必须带 `-j 2` | 本文 §5 |
 | **设计先于实现** | 本轮补模块入口 + 架构 + 使用手册；原型/开发方案的进度记录逐轮追加 | 本文 §6 |
 
@@ -111,12 +111,16 @@
 env RUSTC="<toolchain>/bin/rustc.exe" "<toolchain>/bin/cargo.exe" \
   check -p rds-scratchpad -p rds-workbench -p rds-app --all-targets -j 2
 
-# 单测（73 项，2026-12-10 实测：路径防护 / 回收站来源 / 跨模块还原拒绝 / 引用状态与重定位 /
+# 单测（75 项，2026-12-10 实测：路径防护 / 回收站来源 / 跨模块还原拒绝 / 引用状态与重定位 /
 # 绑定与最近执行回读 / 绝对路径→模块内相对路径 / 搜索区间 / 正则大小写 / 递归复制（同目录·跨目录） /
 # 替换（计划零写盘·指纹跳过·hunk 截断）/ 标签关联读写 / Diff 行分类与两侧行号·行前级 /
 # 面板纯函数（排序·压平·模板后缀·搜索结果映射·脏点判据·粘贴落点）/
-# 后台任务（加载·粘贴·导入·搜索替换两阶段）/ 窗口级回归（树空白·面板尺寸·对齐断言·工具栏左右分组分离·最窄档容量天花板·粘贴整链落盘·导入校验与落盘））
+# 后台任务（加载·粘贴·导入·搜索替换两阶段）/ 窗口级回归（树空白·面板尺寸·对齐断言·工具栏左右分组分离·最窄档容量天花板·粘贴整链落盘·导入校验与落盘·系统剪贴板双向））
 env RUSTC="<toolchain>/bin/rustc.exe" "<toolchain>/bin/cargo.exe" test -p rds-scratchpad -j 2 --lib
+
+# 平台层：系统文件剪贴板（CF_HDROP）编解码 + 真机探针（探针会覆盖当前剪贴板，故默认 ignored）
+env RUSTC="<toolchain>/bin/rustc.exe" "<toolchain>/bin/cargo.exe" test -p rds-shared --lib file_clipboard -j 2
+env RUSTC="<toolchain>/bin/rustc.exe" "<toolchain>/bin/cargo.exe" test -p rds-shared --lib file_clipboard -- --ignored
 
 # 宿主侧（回执→相对路径的纯函数）
 env RUSTC="<toolchain>/bin/rustc.exe" "<toolchain>/bin/cargo.exe" test -p rds-workbench --lib -j 2 scratchpad_meta
@@ -143,7 +147,7 @@ env RUSTC="<toolchain>/bin/rustc.exe" "<toolchain>/bin/cargo.exe" test -p rds-wo
 
 | 项 | 归属 | 说明 |
 | --- | --- | --- |
-| ~~系统文件拖入树导入~~ ✅ **已实现（2026-10-09）** | Phase C 余项 | OS 文件拖放（`FileDropEvent` → 面板根 3 事件 + 拖入提示条；过滤文件夹；复用导入任务） |
+| ~~系统文件拖入树导入~~ ✅ **已实现（2026-10-09，目录支持 2026-12-10）** | Phase C 余项 | OS 文件拖放（`FileDropEvent` → 面板根 3 事件 + 拖入提示条；复用导入任务）。刀51 起**目录也认**（导入链支持递归复制内容），不再提示「暂不支持拖入文件夹」 |
 | ~~命中跳转到具体行~~ ✅ **已实现（2026-10-09）** | Phase C 余项 | `ScratchpadSearchHitTarget{file,line,span}` → 打开文件并选中命中文本（行号 1 基 + 行内字节区间） |
 | ~~归档 / 取回 / 版本~~ ✅ **已通（资产库侧，copy 语义）** | Phase D | 本体在 `analytics_resource`（2026-10-13 裁决 copy）；草稿箱右键「归档为存档…」2026-11-06 接入。**余 K8**：归档时外部引用与 `file_meta` 的处置待产品裁决 |
 | ~~书签管理面~~ ✅ **已实现（2026-11-25）** | 跨文件书签 | 第四分区（VSCode 资源管理器式分区：多开均分 / 单开占满 / 收起沉底）；含便签 `label`；点击跳行。单文件书签在编辑器（Ctrl+Shift+B / F8）。**余**：归档侧只读查看（归档搬 sidecar，与 K8 同批）；树行书签角标（可选） |
@@ -151,8 +155,9 @@ env RUSTC="<toolchain>/bin/rustc.exe" "<toolchain>/bin/cargo.exe" test -p rds-wo
 | ~~导入改应用内弹窗~~ ✅ **已实现（2026-11-28，用户拍板）** | 形态统一 | 与「添加外部引用」同形态 Dialog：路径输入 +「加入」+「浏览…」回填 + 清单去重；系统文件选择器退为填表辅助 |
 | ~~批量替换的 Diff 预览~~ ✅ **已实现（2026-12-10，刀45）** | 搜索替换 | 两阶段 job：`Job::ReplacePlan`（零写盘 + 行级 hunk + 内容指纹）→「替换预览」Dialog → `Job::ReplaceAll { stamps }`（只认预览清单，逐文件指纹校验，被外部改动的跳过并提示）。设计设想与落地差异见 `scratchpad-backlog.md` §7 建议 3 |
 | ~~复制固定加 `_copy`~~ ✅ **已实现（2026-12-10，刀46）** | 文件操作 | 同目录复制才改名（`name_copy` / `name_copy_1`）；跨目录先按原名，撞名才 `_copy`（资源管理器 / VSCode 语义）。粘贴走同一函数，语义一并修正 |
-| 工具栏窄窗折叠（宽度自适应） | 待复现 | 结构已统一到 `toolbar-layout` / `toolbar-ui`，但左右两槽仍是平铺；需要「显示不全」的最小复现口径 |
-| 视图级粘贴链路测试 | 测试债 | 现有域级 + job 级用例；缺「视图事件 → 落盘」整链（backlog §4 W2） |
+| ~~工具栏窄窗折叠（宽度自适应）~~ ✅ **已澄清（2026-12-10，刀49）** | 已闭环 | 实测最窄受支持侧栏（256px）下 6+2 与 8+0 都放得下、余量 0px，200px（拖不到）才叠压；判定不需要折叠，改为钉「容量天花板」回归用例。加第 9 枚按钮前先抬 `LEFT_DOCK_MIN` |
+| ~~视图级粘贴链路测试~~ ✅ **已补（2026-12-10，刀48 + 刀50 + 刀51）** | 测试债 | `paste_lands_on_disk_beside_selection_and_at_root`（内部粘贴整链）、`import_dialog_copies_into_module_root_and_rejects_missing_paths`（导入校验 + 落盘）、`copy_publishes_absolute_paths_to_system_clipboard_but_cut_does_not` / `paste_imports_files_from_system_clipboard_into_selected_folder`（系统剪贴板双向） |
+| ~~跨模块剪贴板通道（W7）~~ ✅ **已打通（2026-12-10，刀51）** | 跨应用互通 | 复制写系统 `CF_HDROP`（资源管理器可粘）；内部剪贴板为空时 `ctrl-v` 读系统剪贴板并复制导入（文件 + 目录）。应用内总线（归档 ↔ 草稿）仍是 backlog §7 建议 6 的完整形态 |
 | ~~未命名 SQL 看不到~~ ✅ **已闭环（2026-11-25）** | 编辑器联动 | 导航打开的 untitled 文档另存为**默认目录 = 草稿箱根**（`editor_files::attach` 端口加目录提供者），保存落 `scratchpad/` 后 watcher 自动上树 |
 | 属性面板组件形态 | 待拍板 | 数据已接 sidecar（2026-11-24）；当前 Dialog + DescriptionList，形态待用户确认 |
 | 工具栏按钮 hover 提示 | 对齐原型 | 原型 HTML 用 `title=`；gpui-kit 有 `.tooltip()` 可接（大部分入口已带） |
