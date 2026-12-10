@@ -26,6 +26,18 @@
 不需要失效表）；预览放弹窗而非中央 Diff 面板（一次性决策，省注意力）；指纹用内容 hash 而非 mtime+size
 （touch / 同步工具会误伤）；不一致时**逐文件跳过**而非整批拒绝。
 
+### 2026-12-10（刀48）— 粘贴整链用例（W2）
+
+`tests.rs::paste_lands_on_disk_beside_selection_and_at_root`（`#[gpui_kit::test]`，持 `jobs::test_lock()`）：
+剪贴板存绝对路径 → `relative_path_of` 转相对 → 选中文件夹定落点 → `enqueue_paste` → 真实后台线程 →
+轮询 `drain_ops` → `apply_scratchpad_ops` 回填 → 断言「`dir/a.sql` 真存在、源文件未动、内容一致、
+通知『已粘贴』、选择清空、复制后剪贴板保留」；第二段无选中 → 模块根 + 同目录 `_copy` 改名。
+补这条的原因：`store`（域）/ `jobs`（任务）/ 纯函数（落点）三层各自绿，但**剪贴板绝对路径 → 相对路径**
+这一步换算没有任何用例覆盖，错了就静默粘到模块根。
+
+**验证**：`cargo test -p rds-scratchpad -j 2` → **71 passed / 0 failed / 0 warning**；
+`cargo clippy -p rds-scratchpad --all-targets -j 2` → exit 0、warning/error 0。
+
 ### 11-29 ~ 12-09 补记（当时未入册）
 
 | 日期 | 内容 | 提交 / 位置 |
