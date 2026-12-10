@@ -214,14 +214,9 @@ impl GlobalInstanceStore {
         let is_parquet = source_schema.as_deref()
             == Some(crate::store::table_asset::SnapshotStorage::PARQUET_SCHEMA);
         if !(is_file && manifest_id.is_some()) {
-            let exists = if is_parquet {
-                crate::table_asset::parquet::system_table_cas()?.has(&source_table)
-            } else if let Some(schema) = source_schema.as_deref() {
-                self.with_duckdb(|conn| Ok(table_exists_in(conn, schema, &source_table)))
-                    .await?
-            } else {
-                self.table_exists(&source_table).await?
-            };
+            // 表形态属 `rds_global` 当存储容器的存量时代：catalog 已退役，判"已被清理"。
+            let exists = is_parquet
+                && crate::table_asset::parquet::system_table_cas()?.has(&source_table);
             if !exists {
                 return Err(InstanceOpError::Core(CoreError::common(
                     CommonError::General(format!(

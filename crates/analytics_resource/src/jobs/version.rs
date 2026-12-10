@@ -420,21 +420,23 @@ async fn load_global_version_diff(
             .global_table_snapshot(&new_row.snapshot_id)
             .map_err(|error| format!("读取 v{new_v} 全局快照失败：{error}"))?
             .ok_or_else(|| format!("v{new_v} 的全局物理快照已缺失，无法对比"))?;
-        let report = store
-            .with_duckdb(|conn| {
-                crate::table_asset::diff::table_version_diff(
-                    conn,
-                    &name,
-                    old_v,
-                    new_v,
-                    &old_manifest,
-                    &new_manifest,
-                    &old_snapshot,
-                    &new_snapshot,
-                )
-            })
-            .await
-            .map_err(|error| format!("生成全局表版本差异失败：{error}"))?;
+        let report = {
+            // 版本对比只需一个执行器（两边都是 `read_parquet` 或老的全局表名），
+            // 不必借一个常驻的全局库句柄。
+            let conn = engine::duckdb::ephemeral_connection()
+                .map_err(|error| format!("打开临时执行器失败：{error}"))?;
+            crate::table_asset::diff::table_version_diff(
+                &conn,
+                &name,
+                old_v,
+                new_v,
+                &old_manifest,
+                &new_manifest,
+                &old_snapshot,
+                &new_snapshot,
+            )
+            .map_err(|error| format!("生成全局表版本差异失败：{error}"))?
+        };
         return Ok(VersionDiffRows {
             resource_id: current.id,
             seed: VersionDiffSeed {

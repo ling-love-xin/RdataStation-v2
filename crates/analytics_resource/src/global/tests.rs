@@ -38,12 +38,10 @@ async fn create_test_env() -> TestEnv {
     )
     .expect("isolated duckdb root");
 
-    let store = GlobalInstanceStore::open_at_handle(
-        global_dir.join("global.db"),
-        root.handle(shared::duckdb_root::GLOBAL_ALIAS)
-            .expect("global handle"),
-    )
-    .expect("open global store");
+    // 全局登记库只需要 SQLite：表资产本体在 CAS，没有全局 DuckDB 句柄可接。
+    let store = GlobalInstanceStore::open_at(global_dir.join("global.db"))
+        .await
+        .expect("open global store");
 
     // 项目 SQLite（跑 020/023/024 迁移，与生产结构一致）。
     let db_path = project_dir.join(".RSmeta/project.db");
@@ -987,23 +985,20 @@ fn read_global_version_tables(env: &TestEnv, name: &str) -> Vec<(i32, Option<Str
         .expect("读版本表")
 }
 
-/// 把一条快照引用对应的**本体**删掉，模拟“内容被清掉 / 文件丢了”：
-/// `cas:<sha256>` 删 CAS blob，裸表名删全局库里的表。
+/// 把一条快照引用对应的**本体**删掉，模拟“内容被清掉 / 文件丢了”。
+///
+/// 全局快照现在只有 parquet 形态（`cas:<sha256>` → 删 CAS blob）。表形态属
+/// `rds_global` 当存储容器的存量时代，这里不再构造那种行。
 async fn drop_snapshot_ref(env: &TestEnv, table_ref: &str) {
-    match table_ref.strip_prefix("cas:") {
-        Some(sha256) => {
-            let path = crate::table_asset::parquet::system_table_cas()
-                .expect("cas root")
-                .blob_path(sha256)
-                .expect("blob path");
-            fs::remove_file(&path).expect("remove blob");
-        }
-        None => env
-            .store
-            .drop_global_archive_table("rds_archive", table_ref)
-            .await
-            .expect("drop table"),
-    }
+    let sha256 = table_ref
+        .strip_prefix("cas:")
+        .unwrap_or_else(|| panic!("全局快照引用只有 parquet 形态，收到：{table_ref}"));
+    let path = crate::table_asset::parquet::system_table_cas()
+        .expect("cas root")
+        .blob_path(sha256)
+        .expect("blob path");
+    fs::remove_file(&path).expect("remove blob");
+    let _ = env;
 }
 
 /// 快照会随版本增长，`KeepVersions` 只裁**版本行**、不碰 manifest 与登记：

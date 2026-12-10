@@ -1,7 +1,7 @@
 //! 全局表资产快照索引。
 //!
 //! 全局表资产和项目侧同构：一条活跃登记行一个稳定 `asset_id`，版本链在
-//! `table_asset_versions`，每版指向 `rds_archive` 里一份不可变快照。全局侧只读，
+//! `table_asset_versions`，每版指向 CAS 里一份不可变 parquet。全局侧只读，
 //! 不提供 checkout 工作表。
 
 use chrono::Utc;
@@ -11,15 +11,12 @@ use uuid::Uuid;
 
 use super::{
     CommonError, GlobalInstanceStore, InstanceOpError, PromoteOutcome, PromoteRequest, quote_ident,
-    sqlite_err, table_exists_in,
+    sqlite_err,
 };
 use crate::store::table_asset::{
     NewTableSnapshot, SnapshotInstance, SnapshotStorage, TableAssetVersion, TableSnapshot,
 };
 use crate::table_asset::manifest::TableManifest;
-
-/// 全局快照所在的 DuckDB schema。
-pub(super) const GLOBAL_ARCHIVE_SCHEMA: &str = "rds_archive";
 
 /// 全局表资产当前 head。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,16 +59,16 @@ impl GlobalTableVersionRow {
         }
     }
 
-    /// 快照在**本机**是否真有数据（与项目侧同一口径：表查 catalog、parquet 查 blob）。
-    pub(super) fn present(&self, conn: &duckdb::Connection) -> Result<bool, CoreError> {
+    /// 快照在**本机**是否真有数据（与项目侧同一口径：parquet 查 blob）。
+    ///
+    /// 表形态是 `rds_global` 作为存储容器时代的存量形态：那个 catalog 已经退役，
+    /// 不再有连接能读到它，所以一律判"不在本机"——由调用方提示重新升级 / 迁移，
+    /// 而不是拿一个必报 Catalog Error 的表名去查。
+    pub(super) fn present(&self) -> Result<bool, CoreError> {
         match self.storage {
             SnapshotStorage::Parquet => Ok(crate::table_asset::parquet::system_table_cas()?
                 .has(&self.physical_table)),
-            SnapshotStorage::Table => Ok(table_exists_in(
-                conn,
-                &self.physical_schema,
-                &self.physical_table,
-            )),
+            SnapshotStorage::Table => Ok(false),
         }
     }
 }
@@ -456,7 +453,7 @@ impl GlobalInstanceStore {
                     "全局「{parent_name}」v{parent_version} 的 manifest 缺失，无法 fork"
                 ))))
             })?;
-        let live = self.with_duckdb(|conn| Ok(target.present(conn)?)).await?;
+        let live = target.present()?;
         if !live {
             return Err(InstanceOpError::Core(CoreError::common(
                 CommonError::General(format!(

@@ -109,9 +109,7 @@ impl GlobalInstanceStore {
                     "全局「{name}」v{version} 的 manifest 缺失，无法恢复"
                 ))))
             })?;
-        let live = self
-            .with_duckdb(|conn| Ok(target.present(conn)?))
-            .await?;
+        let live = target.present()?;
         if !live {
             return Err(InstanceOpError::Core(CoreError::common(
                 CommonError::General(format!(
@@ -226,48 +224,46 @@ impl GlobalInstanceStore {
             None => None,
         };
 
-        let (manifest, snapshot, snapshot_created) = self
-            .with_duckdb(|conn| {
-                // 文件型升级的源不是表：不再在 `rds_global.rds_archive` 里建中转表，
-                // 直接按源表达式算 manifest、导出 parquet。
-                let manifest = manifest_for_source(conn, &read_expr)?;
-                let reusable = self
-                    .global_snapshot_for_manifest(&manifest.manifest_id)
-                    .map_err(|error| CoreError::common(CommonError::General(error.to_string())))?
-                    .filter(|snapshot| {
-                        crate::service::table_asset::snapshot_present(conn, snapshot)
-                            .unwrap_or(false)
-                    });
-                if let Some(snapshot) = reusable {
-                    let reused = match snapshot.storage {
-                        SnapshotStorage::Parquet => NewTableSnapshot::parquet(
-                            snapshot.snapshot_id.clone(),
-                            SnapshotInstance::Global,
-                            snapshot.physical_table.clone(),
-                        ),
-                        SnapshotStorage::Table => NewTableSnapshot::physical(
-                            snapshot.snapshot_id.clone(),
-                            SnapshotInstance::Global,
-                            snapshot.physical_schema.clone(),
-                            snapshot.physical_table.clone(),
-                        ),
-                    };
-                    return Ok((manifest, reused, false));
-                }
+        let (manifest, snapshot, snapshot_created) = {
+            // 文件型升级的源不是表：不需要任何“库”，只要一个执行器把源表达式
+            // （`read_csv_auto` / `read_xlsx` …）算成 manifest 并导出 parquet。
+            let mut conn = engine::duckdb::ephemeral_connection()?;
+            let conn = &mut conn;
+            // 文件型升级的源不是表：不再在 `rds_global.rds_archive` 里建中转表，
+            // 直接按源表达式算 manifest、导出 parquet。
+            let manifest = manifest_for_source(conn, &read_expr)?;
+            let reusable = self
+                .global_snapshot_for_manifest(&manifest.manifest_id)
+                .map_err(|error| CoreError::common(CommonError::General(error.to_string())))?
+                .filter(|snapshot| {
+                    crate::service::table_asset::snapshot_present(conn, snapshot).unwrap_or(false)
+                });
+            if let Some(snapshot) = reusable {
+                let reused = match snapshot.storage {
+                    SnapshotStorage::Parquet => NewTableSnapshot::parquet(
+                        snapshot.snapshot_id.clone(),
+                        SnapshotInstance::Global,
+                        snapshot.physical_table.clone(),
+                    ),
+                    SnapshotStorage::Table => NewTableSnapshot::physical(
+                        snapshot.snapshot_id.clone(),
+                        SnapshotInstance::Global,
+                        snapshot.physical_schema.clone(),
+                        snapshot.physical_table.clone(),
+                    ),
+                };
+                (manifest, reused, false)
+            } else {
                 let blob = crate::table_asset::parquet::system_table_cas()?
                     .export_query(conn, &read_expr)?;
                 let snapshot_id = format!("tsnap_{}", uuid::Uuid::new_v4().simple());
-                Ok((
+                (
                     manifest,
-                    NewTableSnapshot::parquet(
-                        snapshot_id,
-                        SnapshotInstance::Global,
-                        blob.sha256,
-                    ),
+                    NewTableSnapshot::parquet(snapshot_id, SnapshotInstance::Global, blob.sha256),
                     true,
-                ))
-            })
-            .await?;
+                )
+            }
+        };
 
         let definition = Some(match snapshot.storage {
             // parquet 快照没有“表名”可写；绝对路径又不能进持久化 SQL（换机器即失效），
@@ -319,26 +315,14 @@ impl GlobalInstanceStore {
         } {
             Ok(outcome) => outcome,
             Err(error) => {
-                if snapshot_created
-                    && let Err(cleanup) = self
-                        .with_duckdb(|conn| {
-                            conn.execute_batch(&format!(
-                                "DROP TABLE IF EXISTS {}.{}.{};",
-                                quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
-                                quote_ident(&snapshot.physical_schema),
-                                quote_ident(&snapshot.physical_table),
-                            ))
-                            .map(|_| ())
-                            .map_err(|e| duckdb_err("drop_orphan_global_snapshot", &e.to_string()))
-                        })
-                        .await
-                    {
-                        tracing::error!(
-                            error = %cleanup,
-                            table = %snapshot.physical_table,
-                            "全局文件表登记失败后回滚新建快照失败（GC 会按无引用回收）"
-                        );
-                    }
+                // 登记失败：快照是 CAS 里的内容寻址 blob，没有“表在、资产不在”的半成品；
+                // 孤儿 blob 由 `TableCas::sweep` 按引用回收，这里不做补偿删除。
+                if snapshot_created {
+                    tracing::warn!(
+                        table = %snapshot.physical_table,
+                        "全局文件表登记失败，本次导出的 blob 留给 CAS mark-sweep"
+                    );
+                }
                 return Err(error);
             }
         };
@@ -511,27 +495,14 @@ impl GlobalInstanceStore {
         } {
             Ok(outcome) => outcome,
             Err(error) => {
-                // 登记失败但物理快照是本次新建的：不留“表在、资产不在”的半成品。
-                if snapshot_created
-                    && let Err(cleanup) = self
-                        .with_duckdb(|conn| {
-                            conn.execute_batch(&format!(
-                                "DROP TABLE IF EXISTS {}.{}.{};",
-                                quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
-                                quote_ident(&snapshot.physical_schema),
-                                quote_ident(&snapshot.physical_table),
-                            ))
-                            .map(|_| ())
-                            .map_err(|e| duckdb_err("drop_orphan_global_snapshot", &e.to_string()))
-                        })
-                        .await
-                    {
-                        tracing::error!(
-                            error = %cleanup,
-                            table = %snapshot.physical_table,
-                            "全局表登记失败后回滚新建快照失败（GC 会按无引用回收）"
-                        );
-                    }
+                // 登记失败：快照是 CAS 里的内容寻址 blob，没有“表在、资产不在”的半成品；
+                // 孤儿 blob 由 `TableCas::sweep` 按引用回收，这里不做补偿删除。
+                if snapshot_created {
+                    tracing::warn!(
+                        table = %snapshot.physical_table,
+                        "全局表登记失败，本次导出的 blob 留给 CAS mark-sweep"
+                    );
+                }
                 return Err(error);
             }
         };

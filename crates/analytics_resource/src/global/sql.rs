@@ -47,33 +47,6 @@ impl GlobalInstanceStore {
         f(conn)
     }
 
-    /// 全局 DuckDB 操作（懒加载仅测试路径；生产连接由 `production()` 注入）。
-    pub(crate) async fn with_duckdb<T>(
-        &self,
-        f: impl FnOnce(&mut duckdb::Connection) -> Result<T, CoreError>,
-    ) -> Result<T, CoreError> {
-        let mut guard = self.duckdb.lock().await;
-        if guard.is_none() {
-            let path = engine::migration::get_global_duckdb_path()?;
-            // 格式守门（2026-11-01）：同上——先看魔数再看能不能连。
-            shared::duckdb_open::assert_native_format(&path).map_err(|e| {
-                CoreError::storage(StorageError::Persistence {
-                    store: "analytics_duckdb_global".to_string(),
-                    operation: "assert_native_format".to_string(),
-                    reason: e.to_string(),
-                })
-            })?;
-            *guard = Some(duckdb::Connection::open(&path).map_err(|e| {
-                CoreError::storage(StorageError::Persistence {
-                    store: "analytics_duckdb_global".to_string(),
-                    operation: "open".to_string(),
-                    reason: e.to_string(),
-                })
-            })?);
-        }
-        f(guard.as_mut().expect("刚打开过，必为 Some"))
-    }
-
     /// 全局「同名链」的下一版号。
     ///
     /// 不过滤 `deleted_at`：覆盖路径会先软删旧登记，只看未删行就让覆盖退化成
@@ -90,49 +63,16 @@ impl GlobalInstanceStore {
         })
     }
 
-    /// 全局 DuckDB 里是否存在这张表。
+    /// 全局快照的引用**在本机**是否还在。
     ///
-    /// **参数是实际表名，不是资产名**（G2 起两者分开：资产名 `orders`、表名
-    /// `res_orders_20261116…`）。标识符按小写比对：DuckDB 对未加引号的标识符做规范化，
-    /// 我们建表与读取一律加引号，而 `information_schema` 里存原样名。
+    /// `cas:<sha256>` 是 parquet 快照的登记形态：它的“在不在”在 CAS 里。
+    /// 裸表名属于 `rds_global` 当存储容器时的存量形态——那个 catalog 已退役，
+    /// 没有连接能读到它，一律判不在（调用方据此提示重新升级 / 迁移）。
     pub(super) async fn table_exists(&self, name: &str) -> Result<bool, CoreError> {
-        // `cas:<sha256>` 是 parquet 快照的登记形态：它的“在不在”在 CAS 里，
-        // 不在 DuckDB catalog 里。传进来的是快照引用时按 blob 判。
-        if let Some(sha256) = name.strip_prefix(
-            crate::store::table_asset::SnapshotStorage::CAS_REF_PREFIX,
-        ) {
-            return Ok(crate::table_asset::parquet::system_table_cas()?.has(sha256));
+        match name.strip_prefix(crate::store::table_asset::SnapshotStorage::CAS_REF_PREFIX) {
+            Some(sha256) => Ok(crate::table_asset::parquet::system_table_cas()?.has(sha256)),
+            None => Ok(false),
         }
-        self.with_duckdb(|conn| {
-            let mut stmt = conn
-                .prepare("SELECT count(*) FROM information_schema.tables WHERE table_name = ?1")
-                .map_err(|e| duckdb_err("prepare_table_exists", &e.to_string()))?;
-            let count: i64 = stmt
-                .query_row(duckdb::params![name.to_lowercase()], |row| row.get(0))
-                .map_err(|e| duckdb_err("query_table_exists", &e.to_string()))?;
-            Ok(count > 0)
-        })
-        .await
-    }
-
-    /// 删掉指定 schema 下的全局表（快照在 `rds_archive`）。
-    #[cfg(test)]
-    pub(super) async fn drop_global_archive_table(
-        &self,
-        schema: &str,
-        name: &str,
-    ) -> Result<(), CoreError> {
-        self.with_duckdb(|conn| {
-            conn.execute_batch(&format!(
-                "DROP TABLE IF EXISTS {}.{}.{};",
-                quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
-                quote_ident(schema),
-                quote_ident(name)
-            ))
-            .map_err(|e| duckdb_err("drop_global_archive_table", &e.to_string()))?;
-            Ok(())
-        })
-        .await
     }
 
     /// 同名链最新一版的登记 id（分发写完项目行后，用来记 `derived_from` 的上游）。
@@ -249,8 +189,8 @@ impl GlobalInstanceStore {
 
     /// 统计全局表行数 / 列数（仅测试断言用；生产路径走 `project_table_stats`）。
     ///
-    /// 快照有两种形态，只有表形态能按“表名”数；parquet 形态得先解析 head →
-    /// 版本行拿到 sha256，再用 `read_parquet`。传字符串进来数表在这里行不通了。
+    /// 全局快照现在是 parquet：用一次性内存连接读 `read_parquet('<本机 CAS 路径>')`，
+    /// 不借全局库句柄（那个 catalog 已退役）。老式表形态的登记只留表名，读不到 → 返回空。
     #[cfg(test)]
     pub(super) async fn table_stats(
         &self,
@@ -261,7 +201,7 @@ impl GlobalInstanceStore {
         if let Some(sha256) = raw.strip_prefix(crate::store::table_asset::SnapshotStorage::CAS_REF_PREFIX)
         {
             let read_expr = crate::table_asset::parquet::system_table_cas()?.read_expr(sha256)?;
-            return self.stats_of(&read_expr).await;
+            return stats_of_expr(&read_expr);
         }
         let Some(head) = self.global_table_head(raw)? else {
             return Ok((None, None));
@@ -272,49 +212,37 @@ impl GlobalInstanceStore {
                 InstanceOpError::Core(core) => core,
                 other => CoreError::common(CommonError::General(other.to_string())),
             })?;
-        if let Some(row) = row {
-            let read_expr = row.read_expr()?;
-            return self.stats_of(&read_expr).await;
+        match row {
+            Some(row) if row.storage == crate::store::table_asset::SnapshotStorage::Parquet => {
+                stats_of_expr(&row.read_expr()?)
+            }
+            // 表形态：`rds_global` 已不再挂载，无从统计。
+            _ => Ok((None, None)),
         }
-        // 老式登记（无版本链）只剩 `analytics_table` 一个表名。
-        self.stats_of(&qualified_ident(&head.analytics_table)).await
     }
+}
 
-    async fn stats_of(&self, source: &str) -> Result<(Option<i32>, Option<i32>), CoreError> {
-        self.with_duckdb(|conn| {
-            let mut stmt = conn
-                .prepare(&format!("SELECT count(*) FROM {source};"))
-                .map_err(|e| duckdb_err("prepare_count", &e.to_string()))?;
-            let rows: i64 = stmt
-                .query_row([], |row| row.get(0))
-                .map_err(|e| duckdb_err("query_count", &e.to_string()))?;
-            let mut stmt = conn
-                .prepare(&format!("DESCRIBE SELECT * FROM {source};"))
-                .map_err(|e| duckdb_err("prepare_describe", &e.to_string()))?;
-            let columns = stmt
-                .query_map([], |_| Ok(()))
-                .map_err(|e| duckdb_err("query_describe", &e.to_string()))?
-                .count();
-            Ok((
-                Some(rows.clamp(0, i32::MAX as i64) as i32),
-                Some(columns as i32),
-            ))
-        })
-        .await
-    }
+/// 在一个**一次性内存连接**上数行数 / 列数（`read_parquet` 只需要路径，不需要挂库）。
+#[cfg(test)]
+fn stats_of_expr(source: &str) -> Result<(Option<i32>, Option<i32>), CoreError> {
+    let conn = duckdb::Connection::open_in_memory()
+        .map_err(|e| duckdb_err("open_in_memory", &e.to_string()))?;
+    let rows: i64 = conn
+        .query_row(&format!("SELECT count(*) FROM {source};"), [], |row| row.get(0))
+        .map_err(|e| duckdb_err("query_count", &e.to_string()))?;
+    let columns = conn
+        .prepare(&format!("DESCRIBE SELECT * FROM {source};"))
+        .map_err(|e| duckdb_err("prepare_describe", &e.to_string()))?
+        .query_map([], |_| Ok(()))
+        .map_err(|e| duckdb_err("query_describe", &e.to_string()))?
+        .count();
+    Ok((
+        Some(rows.clamp(0, i32::MAX as i64) as i32),
+        Some(columns as i32),
+    ))
 }
 
 /// 指定 schema + 表名是否存在（快照在 `rds_archive`，不能用只认表名的旧检查）。
-pub(crate) fn table_exists_in(conn: &duckdb::Connection, schema: &str, table: &str) -> bool {
-    conn.prepare(
-        "SELECT count(*) FROM information_schema.tables \
-         WHERE table_schema = ?1 AND table_name = ?2",
-    )
-    .and_then(|mut stmt| stmt.query_row(duckdb::params![schema, table], |row| row.get::<_, i64>(0)))
-    .map(|count| count > 0)
-    .unwrap_or(false)
-}
-
 /// 按扩展名选 DuckDB read 表达式（白名单与 `engine/duckdb/file_reader.rs` 一致）。
 ///
 /// 返回可直接嵌进 SQL 的表达式（含路径字面量，`'` 转义为 `''`）。

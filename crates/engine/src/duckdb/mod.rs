@@ -77,6 +77,24 @@ pub use search::*;
 // 目录内保持 `pub(crate)`，这里同样以 `pub(crate)` 承接（不提升可见性）。
 pub(crate) use temp_table::quote_ident;
 
+/// 一次性内存连接：只跑一小段 SQL（读文件 / 读 parquet / 算 manifest）用完即弃。
+///
+/// 不挂在任何库文件上，但**配置与引擎一致**（`configure_connection`：扩展目录、
+/// `home_directory` 钉死、不静默联网、内存闸、临时目录）——所以 `read_xlsx` /
+/// `read_json` 这类需要扩展的读取不会因为“没挂库”而失败。
+///
+/// 用途：全局资产早已不是 `rds_global` 里的表，导出 / 统计 / 版本对比只需要一个
+/// 执行器，不需要一个常驻的全局句柄。
+pub fn ephemeral_connection() -> Result<duckdb::Connection, shared::error::CoreError> {
+    let conn = duckdb::Connection::open_in_memory().map_err(|e| {
+        shared::error::CoreError::common(shared::error::CommonError::General(format!(
+            "开临时内存连接失败：{e}"
+        )))
+    })?;
+    DuckDBManager::configure_connection(&conn)?;
+    Ok(conn)
+}
+
 /// 初始化一个新的 DuckDB 库文件（连接对话框「新建文件…」用）。
 ///
 /// - 路径不存在 → 直接 `Connection::open` 建库（DuckDB 对不存在的路径自动写文件头）；

@@ -1,14 +1,15 @@
 //! 全局表快照 GC：全局库侧执行器。
 //!
 //! 分两段：先标记 / 撤销候选（SQLite），再把过 grace 且仍无版本引用的快照
-//! `DROP` 并删元数据。DROP 用全局连接；失败只保留下次重试，绝不先删元数据。
+//! 结算成 `dropped` 并删元数据。全局快照本体是 CAS 里的 parquet blob，
+//! 字节回收交 `TableCas::sweep`，这里不 `DROP` 任何表、不碰任何文件库。
 
 use std::time::Duration;
 
 use chrono::Utc;
 
-use super::{GlobalInstanceStore, quote_ident, sqlite_err};
-use crate::store::table_asset::{SnapshotInstance, SnapshotStorage};
+use super::{GlobalInstanceStore, sqlite_err};
+use crate::store::table_asset::SnapshotInstance;
 use crate::table_asset::gc::{self, GcReport};
 
 impl GlobalInstanceStore {
@@ -49,32 +50,9 @@ impl GlobalInstanceStore {
                 report.kept += 1;
                 continue;
             }
-            // parquet 形态没有物理表，只结算元数据（blob 交 CAS mark-sweep，
-            // 它不是单项目独占的，不能按哈希删单个文件）。
-            if candidate.storage == SnapshotStorage::Table {
-                let dropped = self
-                    .with_duckdb(|conn| {
-                        conn.execute_batch(&format!(
-                            "DROP TABLE IF EXISTS {}.{}.{};",
-                            quote_ident(shared::duckdb_root::GLOBAL_ALIAS),
-                            quote_ident(&candidate.physical_schema),
-                            quote_ident(&candidate.physical_table),
-                        ))
-                        .map_err(|error| {
-                            super::duckdb_err("gc_drop_global_snapshot", &error.to_string())
-                        })
-                    })
-                    .await;
-                if let Err(error) = dropped {
-                    tracing::warn!(
-                        error = %error,
-                        snapshot = %candidate.snapshot_id,
-                        "全局快照 GC 删除物理表失败，保留候选下次重试"
-                    );
-                    report.failed += 1;
-                    continue;
-                }
-            }
+            // parquet 形态只结算元数据（blob 交 CAS mark-sweep，它不是单项目独占的，
+            // 不能按哈希删单个文件）。表形态是 `rds_global` 当存储容器的存量形态，
+            // 那个 catalog 已退役、没有连接能 DROP 它，所以同样只结算元数据。
             let finished = self.with_sqlite(|conn| {
                 gc::finish_snapshot(conn, &candidate)
                     .map_err(sqlite_err("finish_global_gc_snapshot"))

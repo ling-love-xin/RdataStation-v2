@@ -26,15 +26,14 @@ use tokio::sync::Mutex as AsyncMutex;
 //     可并发）；测试注入独立临时路径，不碰产品数据根。
 // =====================================================================
 
-/// 全局实例存储（全局 SQLite 登记 + 全局 DuckDB 表读写）。
+/// 全局实例存储（全局 SQLite 登记 + 全局文件 / 表资产）。
 ///
 /// 连接懒加载：`sqlite` 首次操作时按 `get_global_db_path()` 打开（或 `open_at`
-/// 注入的路径）；`duckdb` 由 `production()` 从 `GlobalDatabaseManager` 接管，
-/// 测试由 `open_at` 直开临时文件。
+/// 注入的路径）。**不再持有 DuckDB 句柄**：全局表资产已经是 CAS 里的 parquet，
+/// 需要跑 SQL 的地方一律开一次性执行器（`engine::duckdb::ephemeral_connection`）。
 #[derive(Clone)]
 pub struct GlobalInstanceStore {
     sqlite: Arc<Mutex<Option<rusqlite::Connection>>>,
-    duckdb: Arc<AsyncMutex<Option<duckdb::Connection>>>,
     /// 全局系统目录（`data/system`）：文件资产本体与历史副本都落在它下面。
     system_dir: PathBuf,
 }
@@ -366,67 +365,29 @@ async fn project_table_stats(
 }
 
 impl GlobalInstanceStore {
-    /// 生产入口：全局 DuckDB 复用 `GlobalDatabaseManager` 持有的写连接。
+    /// 生产入口：只拿登记库与系统目录，不再接管任何 DuckDB 连接。
     ///
     /// 调用前提：`engine::migration::initialize_global_system()` 已执行
     /// （workbench 启动即做，见 `app/main.rs`）；未初始化时返回明确错误，不静默降级。
     pub async fn production() -> Result<Self, CoreError> {
-        let manager = engine::migration::get_global_db_manager().ok_or_else(|| {
-            CoreError::common(CommonError::General(
+        if engine::migration::get_global_db_manager().is_none() {
+            return Err(CoreError::common(CommonError::General(
                 "全局系统库未初始化（initialize_global_system 未调用）".to_string(),
-            ))
-        })?;
-        let duckdb = manager.duckdb_conn().acquire().await?;
+            )));
+        }
         let system_dir = engine::migration::get_system_dir()?;
         Ok(Self {
             sqlite: Arc::new(Mutex::new(None)),
-            duckdb,
             system_dir,
         })
     }
 
-    /// 指定路径直开（测试注入 / 多环境）：不依赖全局单例，独立临时库。
+    /// 指定登记库路径直开（测试注入 / 多环境）：不依赖全局单例，独立临时库。
     ///
     /// 建表幂等：跑 026 迁移 SQL（与 engine 全局迁移同一份），保证测试库结构
-    /// 与生产一致（`map_resource_row` 引用的列全在）。
-    pub async fn open_at(sqlite_path: PathBuf, duckdb_path: PathBuf) -> Result<Self, CoreError> {
-        let sqlite = open_registry(&sqlite_path)?;
-        // 格式守门（2026-11-01）：DuckDB 能打开 SQLite 格式的同名文件（内置 SQLite 存储后端），
-        // 所以必须先断格式，不能只靠 open 成功与否判断。
-        shared::duckdb_open::assert_native_format(&duckdb_path).map_err(|e| {
-            CoreError::storage(StorageError::Persistence {
-                store: "analytics_duckdb_global".to_string(),
-                operation: "assert_native_format".to_string(),
-                reason: e.to_string(),
-            })
-        })?;
-        let duckdb = duckdb::Connection::open(&duckdb_path).map_err(|e| {
-            CoreError::storage(StorageError::Persistence {
-                store: "analytics_duckdb_global".to_string(),
-                operation: "open".to_string(),
-                reason: e.to_string(),
-            })
-        })?;
-        let system_dir = sqlite_path
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
-        Ok(Self {
-            sqlite: Arc::new(Mutex::new(Some(sqlite))),
-            duckdb: Arc::new(AsyncMutex::new(Some(duckdb))),
-            system_dir,
-        })
-    }
-
-    /// 测试专用：登记库走临时 SQLite，DuckDB 用调用方给的会话。
-    ///
-    /// 同根改造后 M6 测试必须让全局库与项目库挂在同一条根连接上；调用方用
-    /// `shared::duckdb_root::isolated` 建根，再把 `handle(GLOBAL_ALIAS)` 传进来。
-    #[cfg(test)]
-    pub(crate) fn open_at_handle(
-        sqlite_path: PathBuf,
-        duckdb: duckdb::Connection,
-    ) -> Result<Self, CoreError> {
+    /// 与生产一致（`map_resource_row` 引用的列全在）。表资产本体在 CAS，
+    /// 所以这里不再需要（也不再接受）一个 DuckDB 文件。
+    pub async fn open_at(sqlite_path: PathBuf) -> Result<Self, CoreError> {
         let sqlite = open_registry(&sqlite_path)?;
         let system_dir = sqlite_path
             .parent()
@@ -434,7 +395,6 @@ impl GlobalInstanceStore {
             .unwrap_or_else(|| PathBuf::from("."));
         Ok(Self {
             sqlite: Arc::new(Mutex::new(Some(sqlite))),
-            duckdb: Arc::new(AsyncMutex::new(Some(duckdb))),
             system_dir,
         })
     }
@@ -488,7 +448,7 @@ pub use self::delete::{
 };
 pub use self::list::{get_global_resource, list_global_resources, to_global_rows};
 pub use self::refs::{GlobalRefOutcome, GlobalRefPin};
-pub(crate) use self::sql::{duckdb_err, file_read_expr, quote_ident, sqlite_err, table_exists_in};
+pub(crate) use self::sql::{duckdb_err, file_read_expr, quote_ident, sqlite_err};
 
 #[cfg(test)]
 mod tests;
