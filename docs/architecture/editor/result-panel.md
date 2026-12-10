@@ -11368,6 +11368,13 @@ render：v_resizable("editor-result-split").with_state(&self.split_state)
 - 既有用例面：`fetch_all_confirm_renders_only_while_open` 等断言的选择器与标志都未改名，
   新增的 `busy` 槽位不参与该用例；`ResultControls` 只有两处字面量构造（`panel/render.rs`），
   均已补 `busy` 字段。
+- **四套用例实跑（内存回落之后，全 0 failed）**：
+  `cargo test -p rds-result-panel --lib` → **596 passed**（17.47s）；
+  `cargo test -p rds-settings --lib` → **62 passed**（0.65s，含 `every_registered_key_has_a_matching_slot`
+  等四条登记表不变式，新设置项 `result_panel.confirm_fetch_all` 一次过）；
+  `cargo test -p rds-app --test editor_result_view` → **30 passed**（1.91s，
+  含 `ask_fetch_all_is_intercepted_by_the_host_not_the_executor`）；
+  `cargo test -p rds-app --test k5_large_result_spill` → **5 passed**（0.18s）。
 
 #### 9.78.7 刀 D 实做：落表判据对齐到「两个口径取大」
 
