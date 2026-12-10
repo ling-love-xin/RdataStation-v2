@@ -380,7 +380,7 @@ pub fn analyze_asset_version(
 /// 连接管理器给 `db_type`，运行时连接串（`url_override`，带凭据）优先，
 /// 拿不到才退回 `ConnectionInfo.url`——DuckDB 1.5.5 的 mysql/pg 扫描器不认
 /// Secret，凭据只能随连接串进 ATTACH。
-pub fn mount_network_source(shared: &Shared, conn_id: &str, cx: &mut App) {
+pub fn mount_network_source(shared: &Shared, conn_id: &str, cx: &mut App, window: &mut Window) {
     let manager = engine::connection_manager::get_connection_manager();
     let rt = match crate::services::nav_runtime::bridge_runtime() {
         Ok(rt) => rt,
@@ -399,6 +399,21 @@ pub fn mount_network_source(shared: &Shared, conn_id: &str, cx: &mut App) {
             return;
         }
     };
+    // **策略层**：这个项目启用这类能力了吗？（字节有没有是另一件事，见引擎 `extensions`）
+    //
+    // 拦下不直接失败：给一个「启用并继续」——写的是项目的 `engine_extensions.policy`，
+    // 写成功后立刻重走一遍挂载（能力层那时才会去 LOAD / 缺文件才 INSTALL）。
+    if let Some((extension, label)) =
+        engine::duckdb::accel::AccelKind::federable_ability_of(&info.db_type)
+        && let Err(denied) = engine::duckdb::extensions::project_gate_by_extension(
+            shared::duckdb_root::current_project().as_deref(),
+            extension,
+            label,
+        )
+    {
+        offer_enable_ability(shared, conn_id, denied, window, cx);
+        return;
+    }
     let url = rt
         .block_on(manager.get_connection_config(&conn_id.to_string()))
         .and_then(|config| config.url_override)
@@ -424,6 +439,85 @@ pub fn mount_network_source(shared: &Shared, conn_id: &str, cx: &mut App) {
         }
         Err(reason) => shared.say_error(format!("挂载失败：{reason}"), cx),
     }
+}
+
+/// 策略层拒绝后的「拦一下 + 一键启用」对话框。
+///
+/// 为什么不硬拒：项目没启用 ≠ 本机没装。硬拒只会把用户推到扩展管理页去手动找文件、
+/// 手写 policy；而这里已经知道**要启用哪一个**，一次点击就能写对。
+///
+/// 两个按钮的分工：主按钮写 policy 然后**立刻重走挂载**（用户点的是"继续"，不是"改配置"）；
+/// 次按钮什么都不写，面板保持原样（那条源还是挂不上，但项目配置没被悄悄改）。
+fn offer_enable_ability(
+    shared: &Shared,
+    conn_id: &str,
+    denied: engine::duckdb::extensions::ProjectGateDenied,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    use gpui_kit::base::StyledExt as _;
+    use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+    use gpui_kit::component::dialog::DialogFooter;
+    use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
+    use gpui_kit::{ParentElement as _, Styled as _, div};
+
+    let shared = shared.clone();
+    let conn_id = conn_id.to_string();
+    let title = format!("项目未启用「{}」", denied.label);
+    let body = denied.message();
+    // 与拦截用的是同一个「当前项目」（`duckdb_root::current_project`）：用户在弹窗停留期间
+    // 切了项目也不会写到别的项目里——写的是开窗那一刻的项目策略。
+    let project_root = shared::duckdb_root::current_project();
+    let extension = denied.extension.clone();
+
+    window.open_dialog(cx, move |dialog, _window, cx| {
+        let muted = cx.theme().colors.muted_foreground;
+        let shared = shared.clone();
+        let conn_id = conn_id.clone();
+        let project_root = project_root.clone();
+        let extension = extension.clone();
+
+        let content = div()
+            .v_flex()
+            .w_full()
+            .gap_2()
+            .child(body.clone())
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child("启用只写当前项目的开关，不动扩展文件本身；下载仍由扩展管理面负责。"),
+            );
+
+        let cancel = Button::new("ability-gate-cancel")
+            .label("先不启用")
+            .on_click(|_, window, cx| window.close_dialog(cx));
+
+        let confirm = Button::new("ability-gate-enable")
+            .label("启用并继续")
+            .with_variant(ButtonVariant::Primary)
+            .on_click(move |_, window, cx| {
+                match engine::duckdb::extensions::enable_project_ability(
+                    project_root.as_deref(),
+                    &extension,
+                ) {
+                    Ok(()) => {
+                        window.close_dialog(cx);
+                        // 策略已放行 → 重走挂载（能力层这时才会 LOAD，缺文件才 INSTALL）
+                        mount_network_source(&shared, &conn_id, cx, window);
+                    }
+                    Err(error) => {
+                        window.close_dialog(cx);
+                        shared.say_error(format!("启用失败：{error}"), cx);
+                    }
+                }
+            });
+
+        dialog
+            .title(title.clone())
+            .child(super::dialog_helpers::standard_dialog_body(content))
+            .footer(DialogFooter::new().child(cancel).child(confirm))
+    });
 }
 
 /// 卸下一条网络连接在**分析实例**上的挂载（源段右键「卸载」）：只断挂载，不动连接本身。

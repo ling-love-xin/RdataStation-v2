@@ -1397,7 +1397,7 @@ impl DataObjectsTab {
                             }
                             (None, false) => {
                                 crate::components::data_objects_load::mount_network_source(
-                                    &shared, &conn_id, cx,
+                                    &shared, &conn_id, cx, window,
                                 );
                                 window.refresh();
                             }
@@ -2015,7 +2015,7 @@ impl DataObjectsTab {
                                     menu = menu.item(PopupMenuItem::new("挂载").on_click(
                                         move |_, window, cx| {
                                             crate::components::data_objects_load::mount_network_source(
-                                                &mount, &cid, cx,
+                                                &mount, &cid, cx, window,
                                             );
                                             window.refresh();
                                         },
@@ -2064,7 +2064,7 @@ impl DataObjectsTab {
                                         menu = menu.item(PopupMenuItem::new("挂载").on_click(
                                             move |_, window, cx| {
                                                 crate::components::data_objects_load::mount_network_source(
-                                                    &mount, &cid, cx,
+                                                    &mount, &cid, cx, window,
                                                 );
                                                 window.refresh();
                                             },
