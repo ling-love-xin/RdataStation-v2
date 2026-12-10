@@ -1617,7 +1617,8 @@ pub fn unmounted_registrations(
         .collect()
 }
 
-fn file_source_rows(collected: &Collected, want_mounted: bool) -> Vec<(String, String)> {    collected
+fn file_source_rows(collected: &Collected, want_mounted: bool) -> Vec<(String, String)> {
+    collected
         .connections
         .iter()
         .filter_map(|conn| {
