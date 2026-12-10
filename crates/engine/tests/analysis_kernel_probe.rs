@@ -144,6 +144,60 @@ fn federated_channel_joins_two_real_sources() {
 }
 
 #[test]
+fn federated_file_source_mounts_under_its_registered_alias() {
+    // 项目登记的 `.duckdb` 文件源：catalog 名是**登记别名**（≠ 文件名主干），
+    // 而且它能当主源——未限定名要落到它上面。这条是「文件源进联邦」的真跑验收。
+    let a = make_duckdb_file(
+        "aliased_a",
+        "orders",
+        "insert into orders values (1, 'x'); insert into orders values (2, 'y');",
+    );
+    let b = make_duckdb_file("aliased_b", "customers", "insert into customers values (1, 'x');");
+    let (alias_a, alias_b) = ("orders_v1", "crm_src");
+
+    let plan = plan_for(
+        &AnalysisChannel::Federated {
+            owner: "C_kernel_alias".into(),
+        },
+        &[
+            MountSpec::duckdb_file_as(&a, alias_a),
+            MountSpec::duckdb_file_as(&b, alias_b),
+        ],
+        Some(alias_a),
+        "登记别名的文件源",
+    )
+    .expect("联邦档计划（登记别名当主源）");
+
+    let prepared = PreparedMounts::federated(vec![
+        (
+            MountSpec::duckdb_file_as(&a, alias_a),
+            FederatedSource::new("file:1", alias_a, "duckdb", a.to_str().unwrap())
+                .expect("组装文件源 A"),
+        ),
+        (
+            MountSpec::duckdb_file_as(&b, alias_b),
+            FederatedSource::new("file:2", alias_b, "duckdb", b.to_str().unwrap())
+                .expect("组装文件源 B"),
+        ),
+    ]);
+    let handle = kernel::open(&plan, &prepared).expect("联邦档开盘");
+
+    // 限定名走登记别名
+    let qualified = handle
+        .run(&format!(
+            "select count(*) as n from {alias_a}.orders o join {alias_b}.customers c on o.v = c.v"
+        ))
+        .expect("按登记别名跨源 join");
+    assert!(!qualified.columns.is_empty());
+
+    // 主源已切到登记别名：未限定名落在它上面
+    let bare = handle
+        .run("select count(*) as n from orders")
+        .expect("未限定名落在主源（登记别名）上");
+    assert!(!bare.columns.is_empty(), "主源应能解析未限定表名");
+}
+
+#[test]
 fn sample_materialization_creates_a_queryable_table() {
     let _gate = clean_accel_slate();
     // 形态 I：洞察取样要的就是「源里拉一段 → 在会话里变成一张能查的表」
