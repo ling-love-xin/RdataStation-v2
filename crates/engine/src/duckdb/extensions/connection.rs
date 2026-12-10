@@ -70,11 +70,7 @@ pub fn set_connection_auto_load(
     auto_load: bool,
 ) -> Result<ConnectionPolicyView, String> {
     let path = ProjectPaths::new(project).connection_extensions_policy();
-    if let Some(parent) = path.parent()
-        && let Err(error) = std::fs::create_dir_all(parent)
-    {
-        return Err(format!("建策略目录失败（{}）：{error}", parent.display()));
-    }
+    ensure_policy_dir(&path)?;
     // 没有文件时从默认值起步再改开关：这样写出来的永远是完整策略，不是半个文件
     let mut policy = match rds_store::duckdb_policy::load_connection(&path) {
         Ok(Some(policy)) => policy,
@@ -94,6 +90,160 @@ pub fn set_connection_auto_load(
         )
     })?;
     Ok(ConnectionPolicyView::from_policy(&policy, true))
+}
+
+// ---------- 白名单与指纹：项目扩展目录里躺着哪些字节 ----------
+
+/// 项目扩展目录里的一个 `.duckdb_extension` 文件，以及它在策略里的地位
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionExtensionFile {
+    /// 扩展名（文件名去掉 `.duckdb_extension` 后缀）
+    pub name: String,
+    /// 绝对路径
+    pub file: std::path::PathBuf,
+    /// 当前字节的指纹
+    pub sha256: String,
+    /// 字节数
+    pub size: u64,
+    /// 是否在本项目白名单里
+    pub allowed: bool,
+    /// 策略里登记的指纹（没登记为 `None`）
+    pub registered_sha256: Option<String>,
+}
+
+impl ConnectionExtensionFile {
+    /// 指纹是否与登记一致（没登记、或字节变了都不一致）
+    pub fn fingerprint_ok(&self) -> bool {
+        self.registered_sha256.as_deref() == Some(self.sha256.as_str())
+    }
+}
+
+/// 列本项目扩展目录里的扩展文件，与策略逐条对上
+///
+/// 目录不存在返回空表（还没连过任何 DuckDB 连接是常态，不是错误）。
+/// 这里不碰 `duckdb_extensions()`：连接侧扩展目录归用户连接自己管，
+/// 引擎那边报的是系统级清单，两者不是一回事。
+pub fn connection_extension_files(
+    project: &Path,
+) -> Result<Vec<ConnectionExtensionFile>, String> {
+    let policy_path = ProjectPaths::new(project).connection_extensions_policy();
+    let policy = match rds_store::duckdb_policy::load_connection(&policy_path) {
+        Ok(policy) => policy.unwrap_or_default(),
+        Err(error) => {
+            return Err(format!(
+                "读用户连接扩展策略失败（{}）：{error}",
+                policy_path.display()
+            ));
+        }
+    };
+    let dir = ProjectPaths::new(project).duckdb_extensions_dir();
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("读扩展目录失败（{}）：{error}", dir.display())),
+    };
+
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = extension_name_of(&path) else {
+            continue;
+        };
+        match super::sha256_of(&path) {
+            Ok((sha256, size)) => files.push(ConnectionExtensionFile {
+                allowed: policy.allows(&name),
+                registered_sha256: policy.files.get(&name).cloned(),
+                name,
+                file: path,
+                sha256,
+                size,
+            }),
+            // 单个文件读不动不该让整张表消失：留一条「算不出指纹」的记录太宽，
+            // 但静默丢掉又会让用户以为文件不在——所以按名字保留、指纹留空串
+            Err(error) => files.push(ConnectionExtensionFile {
+                name,
+                allowed: policy.allows(&file_stem(&path)),
+                registered_sha256: None,
+                sha256: format!("读取失败：{error}"),
+                file: path,
+                size: 0,
+            }),
+        }
+    }
+    files.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(files)
+}
+
+/// 允许一个扩展：写进白名单，并把**当前字节的指纹**登记进去
+///
+/// 指纹由这里自己算，不收调用方传进来的值：否则界面上的指纹与真正被登记的
+/// 可以不是同一次读取的结果（TOCTOU），而这份策略的意义正是「字节没变过」。
+pub fn allow_connection_extension(
+    project: &Path,
+    name: &str,
+) -> Result<ConnectionPolicyView, String> {
+    let dir = ProjectPaths::new(project).duckdb_extensions_dir();
+    let file = dir.join(format!("{name}.duckdb_extension"));
+    let (sha256, _) = super::sha256_of(&file).map_err(|error| {
+        format!(
+            "算扩展指纹失败（{}）：{error}（文件可能已被移走，重新读一次清单）",
+            file.display()
+        )
+    })?;
+    let policy_path = ProjectPaths::new(project).connection_extensions_policy();
+    let mut policy = rds_store::duckdb_policy::load_connection(&policy_path)
+        .map_err(|error| format!("读用户连接扩展策略失败（{}）：{error}", policy_path.display()))?
+        .unwrap_or_default();
+    policy.files.insert(name.to_string(), sha256);
+    if !policy.allows(name) {
+        policy.allow.push(name.to_string());
+        policy.allow.sort();
+    }
+    ensure_policy_dir(&policy_path)?;
+    rds_store::duckdb_policy::save_connection(&policy_path, &policy)
+        .map_err(|error| format!("写用户连接扩展策略失败（{}）：{error}", policy_path.display()))?;
+    Ok(ConnectionPolicyView::from_policy(&policy, true))
+}
+
+/// 撤销允许：白名单与指纹一起摘掉（留着旧指纹只会在下次登记时误导）
+pub fn revoke_connection_extension(
+    project: &Path,
+    name: &str,
+) -> Result<ConnectionPolicyView, String> {
+    let policy_path = ProjectPaths::new(project).connection_extensions_policy();
+    let mut policy = rds_store::duckdb_policy::load_connection(&policy_path)
+        .map_err(|error| format!("读用户连接扩展策略失败（{}）：{error}", policy_path.display()))?
+        .unwrap_or_default();
+    policy.allow.retain(|item| item != name);
+    policy.files.remove(name);
+    ensure_policy_dir(&policy_path)?;
+    rds_store::duckdb_policy::save_connection(&policy_path, &policy)
+        .map_err(|error| format!("写用户连接扩展策略失败（{}）：{error}", policy_path.display()))?;
+    Ok(ConnectionPolicyView::from_policy(&policy, true))
+}
+
+fn ensure_policy_dir(policy_path: &Path) -> Result<(), String> {
+    let Some(parent) = policy_path.parent() else {
+        return Ok(());
+    };
+    std::fs::create_dir_all(parent)
+        .map_err(|error| format!("建策略目录失败（{}）：{error}", parent.display()))
+}
+
+/// `xxx.duckdb_extension` → `xxx`；别的文件一律不算扩展
+fn extension_name_of(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    let stem = name.strip_suffix(".duckdb_extension")?;
+    (!stem.is_empty()).then(|| stem.to_string())
+}
+
+fn file_stem(path: &Path) -> String {
+    extension_name_of(path).unwrap_or_else(|| {
+        path.file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or_default()
+            .to_string()
+    })
 }
 
 #[cfg(test)]
@@ -174,6 +324,115 @@ mod tests {
             "auto_load = ",
             "失败路径不该改动原文件"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn seed_extension(project: &std::path::Path, name: &str, bytes: &[u8]) {
+        let dir = paths::ProjectPaths::new(project).duckdb_extensions_dir();
+        std::fs::create_dir_all(&dir).expect("建扩展目录");
+        std::fs::write(dir.join(format!("{name}.duckdb_extension")), bytes).expect("写扩展");
+    }
+
+    #[test]
+    fn listing_shows_files_and_their_policy_state() {
+        let dir = temp_project("list");
+        seed_extension(&dir, "json", b"json-bytes");
+        seed_extension(&dir, "sqlite_scanner", b"sqlite-bytes");
+        // 非扩展文件不该入表
+        let ext_dir = paths::ProjectPaths::new(&dir).duckdb_extensions_dir();
+        std::fs::write(ext_dir.join("README.txt"), b"x").expect("写杂项");
+
+        let empty = load_connection_policy(&dir).expect("读默认");
+        assert_eq!(empty.registered, 0);
+
+        let files = super::connection_extension_files(&dir).expect("列文件");
+        assert_eq!(
+            files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(),
+            vec!["json", "sqlite_scanner"],
+            "按名字排序，杂项文件不入表"
+        );
+        assert!(files.iter().all(|file| !file.allowed && !file.fingerprint_ok()));
+        assert!(files.iter().all(|file| file.size > 0 && !file.sha256.is_empty()));
+
+        // 允许一个：白名单 + 指纹都写上，另一个不受影响
+        let view = super::allow_connection_extension(&dir, "json").expect("允许");
+        assert_eq!(view.allow, vec!["json".to_string()]);
+        assert_eq!(view.registered, 1);
+
+        let files = super::connection_extension_files(&dir).expect("再列");
+        let json = files.iter().find(|file| file.name == "json").expect("json");
+        assert!(json.allowed && json.fingerprint_ok(), "允许后指纹应已登记且一致");
+        let sqlite = files
+            .iter()
+            .find(|file| file.name == "sqlite_scanner")
+            .expect("sqlite");
+        assert!(!sqlite.allowed && !sqlite.fingerprint_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn allow_records_the_bytes_it_actually_read() {
+        let dir = temp_project("allow");
+        seed_extension(&dir, "json", b"first");
+        super::allow_connection_extension(&dir, "json").expect("允许");
+        let registered = load_connection_policy(&dir).expect("读回").registered;
+        assert_eq!(registered, 1);
+        let stored = rds_store::duckdb_policy::load_connection(
+            &paths::ProjectPaths::new(&dir).connection_extensions_policy(),
+        )
+        .expect("读策略")
+        .expect("已写")
+        .files;
+        let expected = super::super::sha256_of(
+            &paths::ProjectPaths::new(&dir)
+                .duckdb_extensions_dir()
+                .join("json.duckdb_extension"),
+        )
+        .expect("sha");
+        assert_eq!(
+            stored.get("json"),
+            Some(&expected.0),
+            "登记的指纹必须是这条文件当下的指纹"
+        );
+
+        // 字节被换掉后：仍在白名单，但指纹对不上，这是「会被拦下」的状态
+        seed_extension(&dir, "json", b"second");
+        let files = super::connection_extension_files(&dir).expect("列");
+        let json = files.iter().find(|file| file.name == "json").expect("json");
+        assert!(json.allowed, "换字节不该把白名单里的名字摘掉");
+        assert!(!json.fingerprint_ok(), "但指纹必须对不上，加载前会被拦");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn revoke_drops_name_and_fingerprint() {
+        let dir = temp_project("revoke");
+        seed_extension(&dir, "json", b"bytes");
+        super::allow_connection_extension(&dir, "json").expect("允许");
+        let view = super::revoke_connection_extension(&dir, "json").expect("撤销");
+        assert!(view.allow.is_empty(), "撤销要把名字摘掉");
+        assert_eq!(view.registered, 0, "旧指纹也要清掉，否则下次登记会误导");
+        assert!(view.declared, "撤销不删策略文件本身");
+
+        let files = super::connection_extension_files(&dir).expect("列");
+        let json = files.iter().find(|file| file.name == "json").expect("json");
+        assert!(!json.allowed && json.registered_sha256.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn allow_on_missing_file_errors_and_writes_nothing() {
+        let dir = temp_project("ghost");
+        assert!(
+            super::allow_connection_extension(&dir, "json").is_err(),
+            "文件不在就不该登记一个不存在的指纹"
+        );
+        let policy_path = paths::ProjectPaths::new(&dir).connection_extensions_policy();
+        assert!(!policy_path.exists(), "失败路径不落盘");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
