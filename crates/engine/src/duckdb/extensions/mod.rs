@@ -213,6 +213,44 @@ pub fn sha256_of(path: &Path) -> std::io::Result<(String, u64)> {
     Ok((hex::encode(hasher.finalize()), total))
 }
 
+/// 按项目的 `engine_extensions.policy` 把**已安装**的扩展显式 `LOAD` 进来。
+///
+/// 为什么只 `LOAD` 不 `INSTALL`：`INSTALL` 会联网（企业内网里表现为"莫名卡住"），
+/// 打开项目不该有网络副作用。缺字节只降级那一个能力，并把可读原因交回调用方
+/// （方案 §10.1：不阻塞打开）。实例的 `autoload_known_extensions` 已由作用域设成 `false`
+/// （`DuckDbScope::Engine`），所以这是引擎唯一的能力入口——用户 SQL 里的 `LOAD`
+/// 由 `sql::guard` 挡（见该模块 `load_install`）。
+///
+/// 策略文件不存在 = 未表态 → 用随包默认白名单（`mysql` / `postgres` / `sqlite`）。
+///
+/// # 返回
+/// 逐扩展的结果；`Err` 只代表"这一格没加载上"，不影响其它扩展与实例本身。
+pub fn load_by_engine_policy(
+    conn: &Connection,
+    project_root: &Path,
+) -> Vec<(String, Result<(), String>)> {
+    let path = paths::ProjectPaths::new(project_root).engine_extensions_policy();
+    let policy = match rds_store::duckdb_policy::load_engine(&path) {
+        Ok(Some(policy)) => policy,
+        Ok(None) => rds_store::duckdb_policy::EngineExtensionsPolicy::default(),
+        Err(error) => return vec![(String::from("<policy>"), Err(format!("{error}")))],
+    };
+    policy
+        .allow
+        .iter()
+        .map(|name| {
+            let outcome = conn.execute_batch(&format!("LOAD {name}")).map_err(|error| {
+                format!(
+                    "引擎扩展 {name} 没能加载：{error}（字节应在 {}；离线时把 \
+                     {name}.duckdb_extension 放进该目录的 <版本>/<平台>/ 下）",
+                    paths::extensions_dir().display()
+                )
+            });
+            (name.clone(), outcome)
+        })
+        .collect()
+}
+
 /// 把一次准入结果 best-effort 落到 `duckdb_extensions` + `extension_operations`
 ///
 /// 留痕失败不能把已经成功的加载变成失败（用户要的是「能跑」），但必须告警——
@@ -335,7 +373,8 @@ async fn write_records(actor: &str, loaded: &LoadedExtension) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     // 安全模式：不通配导入
-    use super::{ExtensionAbility, parse_layout, sha256_of};
+    use super::{ExtensionAbility, load_by_engine_policy, parse_layout, sha256_of};
+    use duckdb::Connection;
     use std::path::PathBuf;
 
     #[test]
@@ -367,6 +406,53 @@ mod tests {
             assert_eq!(ability.repository(), None, "{ability:?} 应走官方仓库");
             assert_eq!(ability.source(), "official");
         }
+    }
+
+    #[test]
+    fn engine_policy_drives_what_gets_loaded() {
+        let dir = std::env::temp_dir().join(format!(
+            "rds-ext-policy-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        ));
+        let rsmeta = dir.join(".RSmeta").join("duckdb");
+        std::fs::create_dir_all(&rsmeta).expect("建 .RSmeta/duckdb");
+        let conn = Connection::open_in_memory().expect("内存库");
+
+        // 没有 policy 文件 = 未表态 → 跟随包默认白名单（三个官方扩展各一次尝试）
+        let default_attempts = load_by_engine_policy(&conn, &dir);
+        assert_eq!(
+            default_attempts.len(),
+            rds_store::duckdb_policy::DEFAULT_ENGINE_ALLOW.len(),
+            "无 policy 时应按默认白名单逐个尝试：{default_attempts:?}"
+        );
+
+        // 空白名单 = 明确"什么都不给" → 一条都不 LOAD
+        std::fs::write(
+            rsmeta.join("engine_extensions.policy"),
+            "allow = []\n",
+        )
+        .expect("写 policy");
+        assert!(
+            load_by_engine_policy(&conn, &dir).is_empty(),
+            "空 allow 不该加载任何扩展"
+        );
+
+        // 白名单里写了不存在的能力 → 只留一条 Err，不影响别的（也不 panic）
+        std::fs::write(
+            rsmeta.join("engine_extensions.policy"),
+            "allow = [\"no_such_extension\"]\n",
+        )
+        .expect("写 policy");
+        let outcome = load_by_engine_policy(&conn, &dir);
+        assert_eq!(outcome.len(), 1);
+        assert_eq!(outcome[0].0, "no_such_extension");
+        assert!(outcome[0].1.is_err(), "不存在的扩展必须报错而不是静默跳过");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

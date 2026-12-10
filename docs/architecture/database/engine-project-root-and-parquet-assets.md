@@ -259,6 +259,19 @@ httpfs = "9f2c…"          # 安装时写入
 
 `LOAD` 等于执行原生代码。引擎扩展由我们分发、位于 `<RDS_HOME>`，按“可信代码”处理；项目目录里的 `.duckdb_extension` 随项目走、可能来自他人，按**不可信输入**处理，故有指纹校验与“未登记不加载”。
 
+**已落地（2026-12-10，刀 6）**：
+
+- 引擎能力入口只有一个：`engine::duckdb::extensions::load_by_engine_policy(conn, project_root)`
+  —— 读 `<项目>/.RSmeta/duckdb/engine_extensions.policy`，对 `allow` 里的每个扩展发一次
+  **显式 `LOAD`**（已装的秒过，缺字节只降级那一格并给出"字节该放哪"的可读原因）；
+  **不 `INSTALL`**（打开项目不该联网，方案 §10.1）。文件不存在 = 未表态 → 用随包默认白名单
+  （`mysql` / `postgres` / `sqlite`）。调用点在 `instance::open_tagged`，逐扩展 warn 不阻塞实例。
+- 用户 SQL 里的 `LOAD` / `INSTALL` 仍然被写闸门挡在"分类不了"一档（`sql::guard`，
+  用例 `unclassifiable_commands_are_denied` 已钉），只有系统会话能发——否则一条 `LOAD`
+  就绕过 policy。`autoload_known_extensions = false` 与这条是同一层防线。
+- `connection_extensions.policy`（`auto_load` / 指纹）**尚未接线**：用户连接侧只在建连时注入
+  三个目录属性，指纹校验与"未登记不加载"待后续刀。
+
 ### 5.4 配置项的形状也要改
 
 现状 `store/src/duckdb_config.rs::configure_connection(conn)` 隐式假设“系统级默认”，用户连接再靠属性反向覆盖。项目为根之后这个假设不成立，改成显式作用域：
@@ -344,7 +357,7 @@ pub fn configure(conn: &Connection, scope: DuckDbScope<'_>) -> Result<(), CoreEr
 | 3b | 用户连接凭据目录按连接分（§4.3） | 是 | 已提交 |
 | 4 | 引擎根换项目库 + `ATTACH ':memory:' AS memory` + 关项目拆引擎放根 | 是（回退到 memory 根） | 已提交（见 §9.3） |
 | 5 | Secret 分层（引擎项目级 + 用户连接按连接）+ 存量迁移 | 是 | 引擎侧已提交（见 §9.4）；存量迁移未做 |
-| 6 | 扩展双 policy 生效 + `autoload` 改造 + `LOAD/INSTALL` 守卫 | 是 | 待 6（实例生命周期已具备） |
+| 6 | 扩展双 policy 生效 + `autoload` 改造 + `LOAD/INSTALL` 守卫 | 是 | 引擎侧已提交（见 §5.3 / §9.5）；用户连接侧指纹未接 |
 | 7 | 文档回写（README / 架构文档 / 用户手册） | — | 本文档已随刀回写 |
 
 0–3 不依赖 4，可先做；4 是引擎内部改动，5/6 又依赖 4 的实例生命周期。
@@ -424,6 +437,17 @@ pub fn configure(conn: &Connection, scope: DuckDbScope<'_>) -> Result<(), CoreEr
 
 **未做**（明确留口）：§4.4 的存量迁移（`{system}/secrets` 里 `p_…` 前缀按项目分发）还没写脚本。
 用户口径是"本轮 Secret 改口径的副作用直接删除即可"，所以旧目录里的凭据不做迁移，首次使用按连接重新注册。
+
+### 9.5 刀 6 的实际落地（2026-12-10，引擎侧）
+
+| 面 | 改动 |
+| --- | --- |
+| `engine::duckdb::extensions::load_by_engine_policy` | 新函数：读项目 `engine_extensions.policy`，对 `allow` 逐个发**显式 `LOAD`**（不 `INSTALL`）；文件不存在 → 默认白名单；返回逐扩展结果 |
+| `engine::instance::open_tagged` | 实例打开时按项目 policy 加载（项目根由 `project_root_of` 反推），逐扩展 warn、不阻塞 |
+| `sql::guard` | `LOAD` / `INSTALL` 留在"分类不了"一档（用户 / 进程会话拒），用例钉住 |
+| 验证 | `rds-engine --lib` 440（新增 `engine_policy_drives_what_gets_loaded`：默认白名单条数 / 空 `allow` 一条不加载 / 不存在的扩展报 Err 不 panic）、`rds-sql --lib` 328 |
+
+**未做**：`connection_extensions.policy` 的指纹校验与"未登记不加载"（用户连接侧）；`pin` 版本警告的呈现。
 
 ## 10. 已定事项（2026-12-09）
 

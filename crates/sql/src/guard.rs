@@ -305,6 +305,16 @@ mod tests {
         assert!(report("EXPORT DATABASE '/tmp/out'").unclassifiable.is_some());
         assert!(report("ATTACH 'x.duckdb' AS other").unclassifiable.is_some());
         assert!(report("COPY t TO '/tmp/analytics.duckdb'").unclassifiable.is_some());
+        // 刀 6：`LOAD` / `INSTALL` 必须留在「分类不了」这一档——引擎的能力入口只有
+        // 项目 `engine_extensions.policy`（实例打开时显式 LOAD），用户 SQL 里出现
+        // 这两个词就是绕 policy，一律拒。
+        assert!(report("LOAD postgres").unclassifiable.is_some());
+        assert!(report("INSTALL postgres").unclassifiable.is_some());
+        assert!(
+            report("INSTALL oracle_scanner FROM community")
+                .unclassifiable
+                .is_some()
+        );
     }
 
     #[test]

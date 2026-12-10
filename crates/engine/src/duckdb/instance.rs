@@ -429,6 +429,20 @@ impl AnalysisInstance {
         // 第 3b 项：控制连接也要认 `rds_tmp` 裸名（照看临时表、诊断、`drop_temp` 都走它）。
         // 落点与 `search_path` 都写**全限定**（`memory.rds_tmp`）：裸 schema 名会跟着会话的
         // `USE` 漂到只读源 catalog 上，2.0.1 当场报 "No catalog + schema named …"。
+        // 刀 6：引擎扩展能力只认项目 `engine_extensions.policy`（字节在系统目录共一份）。
+        // 只 LOAD 已装的：打开项目不联网；缺字节的那一格报给日志、不阻塞实例可用。
+        let project_dir = project
+            .as_deref()
+            .and_then(shared::duckdb_root::project_root_of);
+        if let Some(dir) = project_dir.as_deref() {
+            for (extension, outcome) in
+                super::extensions::load_by_engine_policy(&conn, dir)
+            {
+                if let Err(reason) = outcome {
+                    tracing::warn!(extension = %extension, reason = %reason, "引擎扩展未加载（该能力本轮不可用）");
+                }
+            }
+        }
         ensure_shared_schema(&conn).map_err(|error| format!("配置分析实例失败：{error}"))?;
         // 底座在**实例**上挂（`analytics` 读写 / `rds_global` 只读）：`ATTACH` 是实例级事实，
         // 挂一次所有会话都看得见；挂不上只让那一格缺席，不把实例带下去
