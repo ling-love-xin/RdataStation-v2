@@ -90,7 +90,7 @@
 命令（仓库根，2026-12-10 复核）：
 
 ```powershell
-cargo test  -p rds-scratchpad -j 2                    # 82 passed; 0 failed; 0 warning（刀58 后）
+cargo test  -p rds-scratchpad -j 2                    # 83 passed; 0 failed; 0 warning（刀58 后）
 cargo test  -p rds-shared -j 2                        # 100 passed + 8（另有 1 ignored = 真机剪贴板探针）
 cargo clippy -p rds-scratchpad -p rds-shared --all-targets -j 2   # exit 0，warning/error 计数 0
 cargo check -p rds-workbench -p rds-app -j 2          # exit 0（刀45–51 改的是 crate 内契约 + 端口默认实现，下游无破坏）
@@ -165,12 +165,12 @@ Get-Clipboard -Format FileDropList                              # Shell 侧交�
 `mod.rs` 16 / `support.rs` 180 / `pure.rs` 320 / `panel.rs` 133 / `search.rs` 247 / `toolbar.rs` 407 / `tree.rs` 100 / `ops.rs` 350，
 最大文件降到 **407 行**，模块头与文件级文档开销 +72 行，逻辑行零变化（同法比对：1376 条逻辑行，两侧差额 0/0）。
 刀57 又在同目录加 `boundary.rs` 91 行（三条边界守卫），`tests/` 现为 **9 个文件**（`mod.rs` 17）；
-刀58 再加 `refs.rs` 178 行（引用目录浏览四条用例），`tests/` 现为 **10 个文件**。
+刀58 再加 `refs.rs` 275 行（引用目录浏览四条用例），`tests/` 现为 **10 个文件**。
 至此 W5 四项（`chrome.rs` / `store.rs` / `actions.rs` / `tests.rs`）全部拆完，草稿箱 src 无 1000 行以上文件（最大 `jobs.rs` 1389）。
 
 规模对比基线（2026-11-28，**非空行**口径 `Measure-Object -Line`，与上表物理行数是两套口径，勿混用）：合计 12769 行、56 项测试；
-今日同口径为 **15517 行、82 项测试**（物理行数 **16391**，`python` 逐文件计数、47 文件；刀53 后 15524；刀54 后 15536；刀55 后 15608；
-刀56 后 **15598**、刀57 后 **15740**、刀58 后 **16391**）。
+今日同口径为 **15585 行、83 项测试**（物理行数 **16464**，`python` 逐文件计数、47 文件；刀53 后 15524；刀54 后 15536；刀55 后 15608；
+刀56 后 **15598**、刀57 后 **15740**、刀58 后 **16464**）。
 增量来自刀42–刀54 的功能落地与用例
 （导入 Dialog / 剪贴板粘贴 / 替换两阶段 / 书签管理面 / 工具栏统一 / 粘贴整链 / 容量天花板 / 导入链 /
 系统文件剪贴板互通），不是重构膨胀。
@@ -392,7 +392,7 @@ Get-Clipboard -Format FileDropList                              # Shell 侧交�
 | 刀55 | 巨型文件拆分（W5 第四步，收口） | `ad3fcfd4` | `scratchpad_view/tests.rs` 1681 行切成 `tests/` 目录 8 个文件：`mod.rs` 16（模块声明）、`support.rs` 180（`file` / `folder` 夹具、`TestHost` + `ScratchpadHost` impl、`panel_root` / `panel_load` / `host_with` / `wait_ops`、`SizedDraftsHarness` / `WidthHarness`）、`pure.rs` 320（12 条纯函数用例）、`panel.rs` 133、`search.rs` 247、`toolbar.rs` 407、`tree.rs` 100、`ops.rs` 350。**零逻辑变化的证据**：同法「逐行多重集比对」→ 旧 1376 条逻辑行 / 新 1376 条，`only_old 0`、`only_new 0`；`cargo test -p rds-scratchpad` 75 passed（22 tokio + 16 gpui + 37 普通，与拆分前一致）、`cargo clippy --all-targets` 0 告警、`rds-workbench`+`rds-app` check exit 0 |
 | 刀56 | 弹窗渲染收成 `&self`（建议 4 铺垫） | `0d4d4e43` | `chrome_dialogs.rs` 四个 `render_*_dialog` 由 `&mut self` → `&self`（函数体内零 `self.method(` 调用、零字段写，变更全走 `entity.update(...)` 回事件路径，故零代价）；同时删掉刀52–55 拆分遗留的三个空 `impl ScratchpadView {}`（`chrome_header` / `chrome_search` / `chrome_refs_trash` 末尾）。check 0 告警、75 passed、clippy 0 告警 |
 | 刀57 | 只读渲染边界 `ScratchpadChrome`（建议 4 落地） | `b1fbabe2` | 新增 `pub(crate) struct ScratchpadChrome<'a> { view: &'a ScratchpadView }` + `new()` + `Deref<Target = ScratchpadView>`（`chrome.rs` 顶部）；`chrome_header` / `chrome_search` / `chrome_tree` / `chrome_refs_trash` / `chrome_dialogs` / `rows` 的渲染 impl 块整体转 `impl<'a> ScratchpadChrome<'a>`，块内 `Context<Self>` → `Context<ScratchpadView>`、`Entity<Self>` → `Entity<ScratchpadView>`；`chrome.rs` 的 `render_scratchpad` 拆成「视图侧入口壳（保留首帧 `request_scratchpad_load` + `ensure_scratchpad_inputs` 两件副作用）」+ `render_body(&self)`；`rows.rs` 的 `set_scratchpad_template(&mut self)` 单独留在视图侧（动作不是渲染）。新增 `tests/boundary.rs` 三条守卫：① `chrome*.rs` / `rows.rs` 内任何 `fn render_*` 不许带 `&mut self`（唯一豁免入口壳）；② 六个渲染文件必须挂着 `ScratchpadChrome`；③ 入口壳唯一且必须委派 `ScratchpadChrome::new(self).render_body(...)`。验证：check 0 告警（lib + all-targets）、78 passed（原 75 + 新 3）、clippy --all-targets 0 告警、下游 `rds-workbench`+`rds-app` check exit 0 |
-| 刀58 | 引用目录级展开（W3） | `2a6af6c0` | `jobs.rs` 新增 `Job::LoadRefDir { dir }` + `RefChild` / `RefDirPayload`（`children` + `truncated`）/ `RefDirResult` / `REF_DIR_LIMIT = 200`、`pending_ref_dirs` / `ref_dir_results` 计数与队列、`enqueue_ref_dir_load` / `drain_ref_dirs`、`list_ref_dir_one_level`（`read_dir` + `file_type()` 不 follow 符号链接；目录在前、同类按小写名再按原名；超限截断）；`has_pending` 纳入。视图侧加 `ref_dirs_expanded: HashSet<PathBuf>` + `ref_dir_nodes: HashMap<PathBuf, ScratchpadRefDirNode>`（`children` / `loading` / `error` 三态），动作 `toggle_scratchpad_ref_dir` / `ensure_scratchpad_ref_dir`（render 只入队）/ `retry_scratchpad_ref_dir`，泵里 `drain_ref_dirs` → `apply_scratchpad_ref_dirs`（只写节点，不写全局 `error`）；`chrome_refs_trash.rs` 引用行加展开槽 + `render_scratchpad_ref_children` 递归一层（缩进 / 槽 / 图标 / 空目录 / 加载中 / 无法读取 + 重试 / 截断提示）。缓存生命周期：移除引用与重新链接成功全清；根加载只 `retain` 仍挂在某条引用路径下的分支（文件操作频繁触发重载，整体清空会把用户展开的分支反复折回去）。用例 4 条：排序与截断 / 后台回填 / 失败只留节点 / 重载只修剪脱离引用的分支。验证：82 passed、clippy --all-targets 0 告警、`rds-workbench`+`rds-app` check exit 0 |
+| 刀58 | 引用目录级展开（W3） | `2a6af6c0` | `jobs.rs` 新增 `Job::LoadRefDir { dir }` + `RefChild` / `RefDirPayload`（`children` + `truncated`）/ `RefDirResult` / `REF_DIR_LIMIT = 200`、`pending_ref_dirs` / `ref_dir_results` 计数与队列、`enqueue_ref_dir_load` / `drain_ref_dirs`、`list_ref_dir_one_level`（`read_dir` + `file_type()` 不 follow 符号链接；目录在前、同类按小写名再按原名；超限截断）；`has_pending` 纳入。视图侧加 `ref_dirs_expanded: HashSet<PathBuf>` + `ref_dir_nodes: HashMap<PathBuf, ScratchpadRefDirNode>`（`children` / `loading` / `error` 三态），动作 `toggle_scratchpad_ref_dir` / `ensure_scratchpad_ref_dir`（render 只入队）/ `retry_scratchpad_ref_dir`，泵里 `drain_ref_dirs` → `apply_scratchpad_ref_dirs`（只写节点，不写全局 `error`）；`chrome_refs_trash.rs` 引用行加展开槽 + `render_scratchpad_ref_children` 递归一层（缩进 / 槽 / 图标 / 空目录 / 加载中 / 无法读取 + 重试 / 截断提示）。缓存生命周期：移除引用与重新链接成功全清；根加载只 `retain` 仍挂在某条引用路径下的分支（文件操作频繁触发重载，整体清空会把用户展开的分支反复折回去）。用例 5 条：排序与截断 / 后台回填 / 失败只留节点 / 重载只修剪脱离引用的分支 / **展开后真画出一级子项**（d955019 补，子项名挂 debug_selector 供 debug_bounds 断言）。验证：83 passed、clippy --all-targets 0 告警、`rds-workbench`+`rds-app` check exit 0 |
 
 > 刀53 的路径坑（留档）：`store.rs` 里 `paths::project::SCRATCHPAD_CONFIG_FILE` 指的是 `paths` **crate**，新模块若命名 `paths` 会把它遮住 → 文件改叫 `path_ops.rs`；源文件带 UTF-8 BOM，复制 import 块必须 `lstrip("\ufeff")`，否则每份文件首行都是非法 token。
 

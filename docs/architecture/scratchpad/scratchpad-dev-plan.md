@@ -298,9 +298,12 @@ W7 原先是「剪贴板锁在模块内、跨模块无通道」，两条候选�
 `if/else` 时两侧必须同为 `&str`（`.to_string()` 会让分支类型不一致）；③ 在 `borrow()` 里取
 `external_refs.iter().map(|r| &r.path)` 再 `borrow_mut()` 会撞 E0502 —— 先 `clone` 成 `Vec<PathBuf>` 再 retain。
 
-**验证**：`cargo test -p rds-scratchpad` **82 passed / 0 failed / 0 warning**（原 78 + 新 4）；
+**验证**：`cargo test -p rds-scratchpad` **83 passed / 0 failed / 0 warning**（原 78 + 新 5）；
 `cargo clippy -p rds-scratchpad --all-targets` 0/0；`cargo check -p rds-workbench -p rds-app` exit 0。
-提交 `2a6af6c0`（8 files changed）。规模：46 文件 15740 行 → **47 文件 16391 行**。
+提交 `2a6af6c0`（功能，8 files changed，规模 46 文件 15740 行 → 47 文件 **16391** 行）+
+`bd955019`（渲染用例 + 子项 `debug_selector` 锚点，规模 → **16464** 行）。
+补渲染用例的原因：只测数据回填挡不住「真展开时 panic / 画不出来」，`expanded_ref_dir_draws_its_children`
+draw 三帧后断言 `sp-ref-child-note.sql` 有可见高度。
 **未做真机点击验收**：展开 / 下钻 / 重试三步仍要用户真点一次（并入 backlog §8 清单）。
 
 ### 11-29 ~ 12-09 补记（当时未入册）

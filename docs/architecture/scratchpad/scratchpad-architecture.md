@@ -518,7 +518,7 @@ multi-root 会把三件事的复杂度抬高一个量级：项目会话（一个
 
 ## 11. 测试策略
 
-- **crate 层（已自动化）**：`#[tokio::test]` + 临时项目目录 + 面板纯函数，覆盖 **82 项**（2026-12-10 刀58 后实测；22 tokio / 19 gpui / 41 普通）：
+- **crate 层（已自动化）**：`#[tokio::test]` + 临时项目目录 + 面板纯函数，覆盖 **83 项**（2026-12-10 刀58 后实测；22 tokio / 20 gpui / 41 普通）：
   模块根与元数据隔离、内部路径拒绝、回收站来源与原路径、跨模块还原拒绝、引用状态与重命名校验、引用重定位、绑定往返、绑定与最近执行回读（含预选优先级）、绝对路径→模块内相对路径、回执→草稿映射（模块过滤 + 后到者胜）、搜索正则与大小写、命中区间（含 Unicode 变宽回退）、递归复制与重名避让（同目录 `_copy` / 跨目录保留原名）、字面量/正则替换与 `$` 语义、**替换计划（零写盘、hunk 截断、指纹跳过过期文件）**、Diff 行分类与两侧行号、面板纯函数（排序/压平/模板后缀/搜索结果映射/脏点判据/Diff 行前级）、后台任务（根加载/目录加载/导入与清空回收站/粘贴/搜索替换两阶段）。
 - **面板层（窗口级，K10 已自动化，2026-10-09）**：gpui 测试窗口 + 最小宿主 `TestHost`，覆盖面板渲染不 panic +「↓ 选中 → 打开」经宿主端口收到绝对路径、只读拒绝经宿主提示、命中面板构建 + 跳转回调不误触发、工具栏两槽不叠压/不被压缩、最窄侧栏（256px）下的容量天花板（刀49：6+2 与 8+0 都恰好放得下，余量 0px，200px 才叠压）、**粘贴整链真落盘**（2026-12-10，`paste_lands_on_disk_beside_selection_and_at_root`：剪贴板 → 落点 → 后台 `Job::Paste` → `OpResult` 回填 → 磁盘断言）、**系统剪贴板双向**（刀51：`copy_publishes_absolute_paths_to_system_clipboard_but_cut_does_not` 钉「复制投绝对路径 / 剪切不投」；`paste_imports_files_from_system_clipboard_into_selected_folder` 钉「内部剪贴板空 → 读系统 → 文件与目录都复制进选中目录、外部源不删」）。真点击与真轮询仍见 `scratchpad-user-guide.md` §9 验收清单。
 - **引用目录浏览（刀58，2026-12-10）**：`ref_dir_listing_puts_directories_first_and_reports_truncation`（数据层排序与截断，纯函数）、`ref_dir_result_fills_the_tree_cache`（真后台线程 → `drain_ref_dirs` → 回填 + `loading` 归位）、`ref_dir_failure_stays_on_its_own_node`（读不到只留节点、**不写全局 `error`**）、`root_reload_prunes_only_detached_ref_caches`（重载只修剪脱离引用的分支，保留展开态）。展开/收起与下钻的点击仍属真点击范围。
