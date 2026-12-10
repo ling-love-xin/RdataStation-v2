@@ -9,6 +9,7 @@
 //! 任务类型：
 //! - `LoadRoot`：模块根 + 外部引用可用性 + 回收站 + （已展开过的）子目录缓存刷新；
 //! - `LoadDir`：展开文件夹时的单目录懒加载；
+//! - `LoadRefDir`：展开**外部引用目录**时的单层浏览（路径在项目外，只读，独立队列）；
 //! - `FlattenFiles`：一次拿全的**扁平文件清单**（Quick Open 的文件源；与树形加载分开的理由见 `FlattenFiles` 变体）；
 //! - `Import` / `Paste`：复制字节（导入外部文件、复制粘贴）；
 //! - `EmptyTrash`：删除回收站内可能很大的 payload；
@@ -51,6 +52,38 @@ pub struct DirResult {
     pub parent: String,
     pub result: Result<Vec<ScratchpadEntry>, String>,
 }
+
+/// 外部引用目录的一个直接子项（只读浏览用，**不进入**草稿库模型）。
+///
+/// 为什么不复用 [`ScratchpadEntry`]：那个类型带草稿侧语义（相对路径 / 类型色 / 标签），
+/// 外部路径没有「相对模块根」这层，塞进去要一路塞空值，反而更容易用错。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefChild {
+    pub name: String,
+    /// 绝对路径（原样拼自父目录，不 canonicalize：符号链接按字面走）。
+    pub path: PathBuf,
+    pub is_dir: bool,
+}
+
+/// 外部引用目录单层浏览结果。
+pub struct RefDirResult {
+    /// 被展开的目录（绝对路径，同时是缓存键）。
+    pub dir: PathBuf,
+    pub result: Result<RefDirPayload, String>,
+}
+
+/// 外部目录一层的载荷。
+pub struct RefDirPayload {
+    pub children: Vec<RefChild>,
+    /// 超出 [`REF_DIR_LIMIT`] 被截断（UI 要说「只列了前 N 项」）。
+    pub truncated: bool,
+}
+
+/// 外部引用目录单层最多列多少项。
+///
+/// 与扁平清单的 [`FLAT_FILE_LIMIT`] 不同：这里只是「看一眼目录里有什么」，
+/// 200 项足够，超出的部分对只读浏览没有价值，反而拖慢渲染。
+pub const REF_DIR_LIMIT: usize = 200;
 
 /// 扁平文件清单的结果载荷（Quick Open 的文件源）。
 pub struct FileListPayload {
@@ -126,6 +159,8 @@ enum Job {
         project_root: PathBuf,
         parent: String,
     },
+    /// 懒加载外部引用目录的一层（只读浏览，路径在项目外）。
+    LoadRefDir { dir: PathBuf },
     /// 扁平文件清单（Quick Open 的文件源）。
     ///
     /// 为什么不复用 `LoadRoot`：树形加载是**按层**的（`depth` + 已展开子目录缓存），
@@ -206,6 +241,8 @@ struct Shared {
     pending_roots: AtomicUsize,
     /// 未完成的子目录加载。
     pending_dirs: AtomicUsize,
+    /// 未完成的外部引用目录浏览。
+    pending_ref_dirs: AtomicUsize,
     /// 未完成的扁平清单加载。
     pending_flats: AtomicUsize,
     /// 未完成的写操作 / 搜索替换任务。
@@ -218,6 +255,7 @@ struct Shared {
     bookmarks_dirty: AtomicBool,
     load_results: Mutex<Vec<LoadResult>>,
     dir_results: Mutex<Vec<DirResult>>,
+    ref_dir_results: Mutex<Vec<RefDirResult>>,
     flat_results: Mutex<Vec<FileListPayload>>,
     op_results: Mutex<Vec<OpResult>>,
 }
@@ -250,9 +288,11 @@ fn shared() -> &'static Shared {
             pending_dirs: AtomicUsize::new(0),
             pending_flats: AtomicUsize::new(0),
             pending_ops: AtomicUsize::new(0),
+            pending_ref_dirs: AtomicUsize::new(0),
             bookmarks_dirty: AtomicBool::new(false),
             load_results: Mutex::new(Vec::new()),
             dir_results: Mutex::new(Vec::new()),
+            ref_dir_results: Mutex::new(Vec::new()),
             flat_results: Mutex::new(Vec::new()),
             op_results: Mutex::new(Vec::new()),
         }
@@ -290,6 +330,13 @@ fn worker(rx: mpsc::Receiver<Job>) {
                             result: Err(unavailable),
                         });
                         shared().pending_dirs.fetch_sub(1, Ordering::SeqCst);
+                    }
+                    Job::LoadRefDir { dir } => {
+                        lock(&shared().ref_dir_results).push(RefDirResult {
+                            dir,
+                            result: Err(unavailable),
+                        });
+                        shared().pending_ref_dirs.fetch_sub(1, Ordering::SeqCst);
                     }
                     Job::FlattenFiles { project_root } => {
                         lock(&shared().flat_results).push(FileListPayload {
@@ -440,6 +487,12 @@ fn worker(rx: mpsc::Receiver<Job>) {
                     .map_err(|e| e.to_string());
                 lock(&shared().dir_results).push(DirResult { parent, result });
                 shared().pending_dirs.fetch_sub(1, Ordering::SeqCst);
+            }
+            Job::LoadRefDir { dir } => {
+                // 项目外的路径：走标准库同步读（工作线程上，本来就不许回调 UI 线程）。
+                let result = list_ref_dir_one_level(&dir, REF_DIR_LIMIT);
+                lock(&shared().ref_dir_results).push(RefDirResult { dir, result });
+                shared().pending_ref_dirs.fetch_sub(1, Ordering::SeqCst);
             }
             Job::FlattenFiles { project_root } => {
                 let store = ScratchpadStore::new(project_root.clone());
@@ -817,6 +870,46 @@ pub fn enqueue_dir_load(project_root: &Path, parent: &str) {
     });
 }
 
+/// 提交外部引用目录的单层浏览（只读；`dir` 为绝对路径）。
+pub fn enqueue_ref_dir_load(dir: &Path) {
+    shared().pending_ref_dirs.fetch_add(1, Ordering::SeqCst);
+    let _ = shared().tx.send(Job::LoadRefDir {
+        dir: dir.to_path_buf(),
+    });
+}
+
+/// 读一个外部目录的直接子项：**目录在前、同类按名称小写排序**，超 `limit` 截断。
+///
+/// 排序在这里定（而不是渲染里）：只读浏览的稳定顺序属于数据，不属于视图；
+/// 渲染层拿到什么就照什么画，排序规则因此可单测。
+pub(crate) fn list_ref_dir_one_level(dir: &Path, limit: usize) -> Result<RefDirPayload, String> {
+    let reader = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
+    let mut children = Vec::new();
+    for entry in reader.flatten() {
+        // `file_type()` 不 follow 符号链接（与 `scan_dir_tree` 同口径）：
+        // 链接按「非目录」显示，避免链接成环时无限下钻。
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        let name = entry.file_name().to_string_lossy().to_string();
+        children.push(RefChild {
+            path: entry.path(),
+            name,
+            is_dir,
+        });
+    }
+    children.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    let truncated = children.len() > limit;
+    children.truncate(limit);
+    Ok(RefDirPayload {
+        children,
+        truncated,
+    })
+}
+
 /// 提交扁平文件清单（Quick Open 的文件源）。
 pub fn enqueue_flatten_files(project_root: &Path) {
     shared().pending_flats.fetch_add(1, Ordering::SeqCst);
@@ -835,6 +928,7 @@ pub fn has_pending() -> bool {
     let s = shared();
     s.pending_roots.load(Ordering::SeqCst) > 0
         || s.pending_dirs.load(Ordering::SeqCst) > 0
+        || s.pending_ref_dirs.load(Ordering::SeqCst) > 0
         || s.pending_flats.load(Ordering::SeqCst) > 0
         || s.pending_ops.load(Ordering::SeqCst) > 0
 }
@@ -847,6 +941,11 @@ pub fn drain_loads() -> Vec<LoadResult> {
 /// 取走已完成的子目录加载结果。
 pub fn drain_dirs() -> Vec<DirResult> {
     std::mem::take(&mut *lock(&shared().dir_results))
+}
+
+/// 取走已完成的外部引用目录浏览结果。
+pub fn drain_ref_dirs() -> Vec<RefDirResult> {
+    std::mem::take(&mut *lock(&shared().ref_dir_results))
 }
 
 /// 取走已完成的扁平文件清单。

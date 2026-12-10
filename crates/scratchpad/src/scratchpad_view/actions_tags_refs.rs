@@ -174,7 +174,12 @@ impl ScratchpadView {
         };
         let mut view = self.scratchpad.borrow_mut();
         match result {
-            Ok(()) => view.loaded = false,
+            Ok(()) => {
+                view.loaded = false;
+                // 引用没了：它的目录浏览缓存与展开态一并作废（键是绝对路径，留着只会泄漏）。
+                view.ref_dirs_expanded.clear();
+                view.ref_dir_nodes.clear();
+            }
             Err(e) => view.error = Some(format!("移除引用失败: {e}")),
         }
         drop(view);
@@ -227,10 +232,77 @@ impl ScratchpadView {
         };
         let mut view = self.scratchpad.borrow_mut();
         match result {
-            Ok(()) => view.loaded = false,
+            Ok(()) => {
+                view.loaded = false;
+                // 目标换了：旧的目录浏览缓存与展开态一律作废（路径键已不成立）。
+                view.ref_dirs_expanded.clear();
+                view.ref_dir_nodes.clear();
+            }
             Err(e) => view.error = Some(format!("重新引用失败: {e}")),
         }
         drop(view);
+        cx.notify();
+    }
+
+    /// 引用目录树：展开 / 收起一个外部目录（W3，2026-12-10）。
+    ///
+    /// 只切展开态并（首次）入队一层读取；**不做递归预读**——引用可能是盘符根，
+    /// 递归会把整棵树拖进内存，而这里只是「看一眼目录里有什么」。
+    pub(super) fn toggle_scratchpad_ref_dir(&mut self, dir: std::path::PathBuf, cx: &mut Context<Self>) {
+        let collapsed = {
+            let mut v = self.scratchpad.borrow_mut();
+            if v.ref_dirs_expanded.remove(&dir) {
+                true
+            } else {
+                v.ref_dirs_expanded.insert(dir.clone());
+                false
+            }
+        };
+        if !collapsed {
+            self.ensure_scratchpad_ref_dir(dir, cx);
+        }
+        cx.notify();
+    }
+
+    /// 展开态目录缺缓存时入队读取（已加载 / 加载中 / 上次失败都不自动重入队，
+    /// 失败由行内「重试」显式触发 [`Self::retry_scratchpad_ref_dir`]）。
+    ///
+    /// 与 [`Self::ensure_bookmarks_loaded`] 同款「render 路径只入队」模式；缓存的
+    /// 生命周期由根加载收口（`apply_scratchpad_loads` 只保留仍被引用的分支），
+    /// 所以这里的「缺缓存就补」不会读到已经失效的引用路径。
+    pub(super) fn ensure_scratchpad_ref_dir(
+        &self,
+        dir: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let need = {
+            let v = self.scratchpad.borrow();
+            match v.ref_dir_nodes.get(&dir) {
+                Some(node) => node.children.is_none() && !node.loading && node.error.is_none(),
+                None => true,
+            }
+        };
+        if !need {
+            return;
+        }
+        {
+            let mut v = self.scratchpad.borrow_mut();
+            let node = v.ref_dir_nodes.entry(dir.clone()).or_default();
+            node.loading = true;
+            node.error = None;
+        }
+        scratchpad_jobs::enqueue_ref_dir_load(&dir);
+        self.ensure_scratchpad_pump(cx);
+    }
+
+    /// 重试一次读取失败的外部目录（丢掉失败节点再入队）。
+    pub(super) fn retry_scratchpad_ref_dir(
+        &mut self,
+        dir: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        self.scratchpad.borrow_mut().ref_dir_nodes.remove(&dir);
+        self.ensure_scratchpad_ref_dir(dir, cx);
         cx.notify();
     }
 }

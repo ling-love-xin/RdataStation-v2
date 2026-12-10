@@ -102,14 +102,42 @@ impl<'a> ScratchpadChrome<'a> {
                     });
                 }
             };
-            ref_rows = ref_rows.child(
+            // W3 目录级展开（2026-12-10）：只有「存在且是目录」的引用带 chevron；
+            // 展开内容缩进一级、只读浏览（点文件用系统默认程序打开）。
+            let is_ref_dir = r.exists && r.is_dir;
+            let ref_dir_expanded = {
+                let v = self.scratchpad.borrow();
+                is_ref_dir && v.ref_dirs_expanded.contains(&r.path)
+            };
+            let toggle_dir = {
+                let entity = entity.clone();
+                let dir = r.path.clone();
+                move |_: &gpui_kit::ClickEvent, _: &mut gpui_kit::Window, app: &mut App| {
+                    entity.update(app, |this, cx| {
+                        this.toggle_scratchpad_ref_dir(dir.clone(), cx)
+                    });
+                }
+            };
+            let mut ref_block = div().v_flex().w_full();
+            ref_block = ref_block.child(
                 div()
+                    .id(format!("sp-ref-row-{}", r.alias))
                     .h_flex()
                     .items_center()
                     .gap_2()
                     .w_full()
                     .h(rems(ui::ROW_HEIGHT_COMPACT))
                     .px_1p5()
+                    .child(
+                        // 展开槽：目录 = 可点 chevron，文件 = 同宽空槽（别名列因此对齐）。
+                        div()
+                            .id(format!("sp-ref-chev-{}", r.alias))
+                            .when(is_ref_dir, |d| d.cursor_pointer().on_click(toggle_dir))
+                            .children(
+                                is_ref_dir
+                                    .then(|| tree::disclosure_icon(ref_dir_expanded, muted)),
+                            ),
+                    )
                     .child(div().w_2().h_2().flex_none().rounded_sm().bg(ref_color))
                     .child(
                         div()
@@ -164,6 +192,10 @@ impl<'a> ScratchpadChrome<'a> {
                             .on_click(remove),
                     ),
             );
+            if ref_dir_expanded {
+                ref_block = ref_block.child(self.render_scratchpad_ref_children(&r.path, 1, cx));
+            }
+            ref_rows = ref_rows.child(ref_block);
         }
         // 引用区块 = Collapsible（2026-10-12 与草稿区统一：标题 chevron + badge + 点击折叠）
         let hdr_add_ref = {
@@ -356,5 +388,174 @@ impl<'a> ScratchpadChrome<'a> {
                 );
         }
         (refs_section, trash_section)
+    }
+
+    /// 引用目录树的一层（W3，2026-12-10）。
+    ///
+    /// 只读浏览：目录继续下钻、文件点开（系统默认程序）。**没有任何写操作**——
+    /// 不可拖、不可改名、不可删除，也不进草稿树的选中/多选体系。
+    ///
+    /// 展开态缺缓存时在这里补入队（与书签分区同款「render 只补任务、不读盘」）：
+    /// 缓存的生命周期交给根加载收口，展开的分支在重载后不会空着。
+    fn render_scratchpad_ref_children(
+        &self,
+        dir: &std::path::Path,
+        depth: usize,
+        cx: &mut Context<ScratchpadView>,
+    ) -> Div {
+        let theme = cx.theme();
+        let fg = theme.colors.foreground;
+        let muted = theme.colors.muted_foreground;
+        let hover_bg = theme.colors.list_hover;
+
+        self.ensure_scratchpad_ref_dir(dir.to_path_buf(), cx);
+
+        let (payload, loading, error) = {
+            let v = self.scratchpad.borrow();
+            match v.ref_dir_nodes.get(dir) {
+                Some(node) => (node.children.clone(), node.loading, node.error.clone()),
+                None => (None, true, None),
+            }
+        };
+
+        // 提示行（加载中 / 空目录 / 无法读取）共用同一缩进与槽宽，列表因此不跳行。
+        let hint = |text: String| {
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .w_full()
+                .h(rems(ui::ROW_HEIGHT_COMPACT))
+                .child(tree::indent_spacer(ui::TREE_INDENT, depth))
+                .child(tree::disclosure_slot())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(text),
+                )
+        };
+
+        let mut col = div().v_flex().w_full();
+
+        if let Some(err) = error {
+            // 读不到是本机环境问题：只在这一支报错，不写全局 `error`（别盖掉草稿树）。
+            let retry_dir = dir.to_path_buf();
+            let entity = cx.entity();
+            col = col.child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_1()
+                    .w_full()
+                    .h(rems(ui::ROW_HEIGHT_COMPACT))
+                    .child(tree::indent_spacer(ui::TREE_INDENT, depth))
+                    .child(tree::disclosure_slot())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(tr("无法读取"))
+                    )
+                    .child(
+                        Button::new(format!("sp-ref-retry-{}", dir.display()))
+                            .ghost()
+                            .small()
+                            .label(tr("重试"))
+                            .tooltip(err)
+                            .on_click(move |_, _window, app| {
+                                entity.update(app, |this, cx| {
+                                    this.retry_scratchpad_ref_dir(retry_dir.clone(), cx)
+                                })
+                            }),
+                    ),
+            );
+            return col;
+        }
+
+        let Some(payload) = payload else {
+            let _ = loading;
+            return col.child(hint(tr("加载中…").to_string()));
+        };
+
+        if payload.children.is_empty() {
+            col = col.child(hint(tr("（空目录）").to_string()));
+        }
+
+        for child in payload.children.iter() {
+            let is_dir = child.is_dir;
+            let expanded = is_dir && {
+                let v = self.scratchpad.borrow();
+                v.ref_dirs_expanded.contains(&child.path)
+            };
+            let entity = cx.entity();
+            let toggle_path = child.path.clone();
+            let open_path = child.path.to_string_lossy().to_string();
+            let name = child.name.clone();
+            let icon_path = if is_dir {
+                "icons/folder.svg"
+            } else {
+                scratchpad_type_icon(&name)
+            };
+            col = col.child(
+                div()
+                    .id(format!("sp-ref-c-{}", child.path.display()))
+                    .h_flex()
+                    .items_center()
+                    .gap_1()
+                    .w_full()
+                    .h(rems(ui::ROW_HEIGHT_COMPACT))
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .child(tree::indent_spacer(ui::TREE_INDENT, depth))
+                    .child(
+                        tree::disclosure_slot()
+                            .children(is_dir.then(|| tree::disclosure_icon(expanded, muted))),
+                    )
+                    .child(
+                        Icon::empty()
+                            .path(icon_path)
+                            .size(rems(ui::ICON_SIZE_MD))
+                            .flex_none()
+                            .text_color(muted),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(fg)
+                            .child(name),
+                    )
+                    .on_click(move |_, _window, app| {
+                        let dir_path = toggle_path.clone();
+                        let file_path = open_path.clone();
+                        entity.update(app, |this, cx| {
+                            if is_dir {
+                                this.toggle_scratchpad_ref_dir(dir_path, cx)
+                            } else {
+                                this.open_scratchpad_location(file_path, cx)
+                            }
+                        });
+                    }),
+            );
+            if expanded {
+                col = col.child(self.render_scratchpad_ref_children(&child.path, depth + 1, cx));
+            }
+        }
+
+        if payload.truncated {
+            col = col.child(hint(format!(
+                "仅显示前 {} 项",
+                crate::jobs::REF_DIR_LIMIT
+            )));
+        }
+        col
     }
 }

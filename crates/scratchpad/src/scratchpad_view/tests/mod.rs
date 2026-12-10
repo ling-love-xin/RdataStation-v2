@@ -11,6 +11,7 @@ mod boundary;
 mod ops;
 mod panel;
 mod pure;
+mod refs;
 mod search;
 mod support;
 mod toolbar;

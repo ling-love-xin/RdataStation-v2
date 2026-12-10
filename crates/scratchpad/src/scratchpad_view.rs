@@ -37,6 +37,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::base::Disableable as _;
@@ -138,6 +139,20 @@ struct ScratchpadConflict {
 /// 普通视图工具栏按钮（目录与布局口径在 `scratchpad_toolbar`，这里只留旧名以免改动全部调用点）
 pub type ToolbarButtonKey = ScratchpadToolbarItem;
 
+/// 外部引用目录树的节点（只读浏览；缓存键 = 绝对路径）。
+///
+/// 只读浏览的三态：「没加载」`children == None && !loading && error == None`、
+/// 「加载中」`loading`、「失败」`error.is_some()`（行内可重试）。
+#[derive(Default)]
+struct ScratchpadRefDirNode {
+    /// 已加载的一层子项；`None` = 还没加载。
+    children: Option<Rc<scratchpad_jobs::RefDirPayload>>,
+    /// 是否有任务在跑。
+    loading: bool,
+    /// 读取失败原因。
+    error: Option<String>,
+}
+
 /// 工具栏自定义面板发出的操作（类型别名，省掉每个调用点的泛型实参）
 pub type ScratchpadToolbarOp = toolbar_ui::ToolbarOp<ScratchpadToolbarItem>;
 
@@ -171,6 +186,10 @@ pub struct ScratchpadViewState {
     drafts_expanded: bool,
     /// 引用分组是否展开（Collapsible 承载，默认展开）。
     refs_expanded: bool,
+    /// 外部引用**目录**树：已展开的目录（绝对路径；W3 目录级展开，2026-12-10）。
+    ref_dirs_expanded: HashSet<PathBuf>,
+    /// 外部引用目录树：懒加载缓存（绝对路径 → 节点）。
+    ref_dir_nodes: HashMap<PathBuf, ScratchpadRefDirNode>,
     /// 书签分组是否展开（2026-11-25 用户拍板：跨文件书签管理面放草稿箱，与
     /// 草稿/引用/回收站同一分区模式；单文件书签操作仍在编辑器，归档侧只读查看）。
     bookmarks_expanded: bool,
@@ -359,6 +378,8 @@ impl Default for ScratchpadViewState {
             trash_expanded: false,
             drafts_expanded: true,
             refs_expanded: true,
+            ref_dirs_expanded: HashSet::new(),
+            ref_dir_nodes: HashMap::new(),
             bookmarks_expanded: false,
             bookmarks: Vec::new(),
             bookmarks_loading: false,

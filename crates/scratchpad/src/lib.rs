@@ -32,7 +32,7 @@ pub use scratchpad_view::{
     render_scratchpad_diff_pane, render_scratchpad_file_info_pane, render_scratchpad_search_pane,
 };
 
-pub use jobs::{DirResult, FileListPayload, LoadResult, SearchPayload};
+pub use jobs::{DirResult, FileListPayload, LoadResult, RefChild, RefDirPayload, SearchPayload};
 pub use models::{
     AnalyzableFile, BookmarkScope, DiffLine, DiffLineKind, DiffResult, ExternalReference, ExternalReferenceStatus,
     FileMeta, FlatFile, ReplacePlan, ReplacePlanFile, ReplacePlanHunk, ReplaceRequest, ReplaceResult,

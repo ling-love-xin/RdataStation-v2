@@ -240,6 +240,14 @@ impl ScratchpadView {
                 {
                     return;
                 }
+                let ref_dirs = scratchpad_jobs::drain_ref_dirs();
+                if !ref_dirs.is_empty()
+                    && weak
+                        .update(cx, |this, cx| this.apply_scratchpad_ref_dirs(ref_dirs, cx))
+                        .is_err()
+                {
+                    return;
+                }
                 let ops = scratchpad_jobs::drain_ops();
                 if !ops.is_empty()
                     && weak
@@ -281,6 +289,19 @@ impl ScratchpadView {
                         view.trash = r.trash;
                         view.children = r.children.into_iter().collect();
                         view.error = None;
+                        // 引用目录浏览缓存只保留「仍挂在某条引用下面」的分支：引用被移除、
+                        // 或改了个路径，它旧键下的节点与展开态在这里一并作废（不让缓存随
+                        // 增删引用无限长）。**不整体清空**——文件操作会频繁触发重载，
+                        // 清空等于把用户刚展开的分支反复折回去。
+                        let ref_roots: Vec<_> = view
+                            .external_refs
+                            .iter()
+                            .map(|r| r.path.clone())
+                            .collect();
+                        view.ref_dir_nodes
+                            .retain(|dir, _| ref_roots.iter().any(|root| dir.starts_with(root)));
+                        view.ref_dirs_expanded
+                            .retain(|dir| ref_roots.iter().any(|root| dir.starts_with(root)));
                         // 标签字典回填（统一规格 §7.3）：项目标签 + 条目关联一次读全；
                         // 失败降级为空（标签是索引，读不到不阻断树加载）。
                         if let Some(root) = self.host.project_root() {
@@ -322,6 +343,34 @@ impl ScratchpadView {
                         view.children.insert(r.parent, kids);
                     }
                     Err(e) => view.error = Some(format!("展开失败: {e}")),
+                }
+            }
+        }
+        cx.notify();
+    }
+    /// 回填外部引用目录的浏览结果（W3，主线程）：只写目录树缓存，不动草稿树状态。
+    ///
+    /// 失败留在节点上（行内「无法读取 + 重试」），不写全局 `error`——外部路径读不到
+    /// 是本机环境问题，把整块面板打成错误态会盖掉草稿树的正常内容。
+    pub(super) fn apply_scratchpad_ref_dirs(
+        &mut self,
+        results: Vec<scratchpad_jobs::RefDirResult>,
+        cx: &mut Context<Self>,
+    ) {
+        {
+            let mut view = self.scratchpad.borrow_mut();
+            for r in results {
+                let node = view.ref_dir_nodes.entry(r.dir).or_default();
+                node.loading = false;
+                match r.result {
+                    Ok(payload) => {
+                        node.children = Some(Rc::new(payload));
+                        node.error = None;
+                    }
+                    Err(e) => {
+                        node.children = None;
+                        node.error = Some(e);
+                    }
                 }
             }
         }
