@@ -149,20 +149,22 @@ pub fn connection_extension_files(
         let Some(name) = extension_name_of(&path) else {
             continue;
         };
+        // 允许与否只看名字：指纹算不出来不影响「这个扩展名在白名单里」这件事
+        let allowed = policy.allows(&name);
         match super::sha256_of(&path) {
             Ok((sha256, size)) => files.push(ConnectionExtensionFile {
-                allowed: policy.allows(&name),
+                allowed,
                 registered_sha256: policy.files.get(&name).cloned(),
                 name,
                 file: path,
                 sha256,
                 size,
             }),
-            // 单个文件读不动不该让整张表消失：留一条「算不出指纹」的记录太宽，
-            // 但静默丢掉又会让用户以为文件不在——所以按名字保留、指纹留空串
+            // 单个文件读不动不该让整张表消失，但静默丢掉又会让用户以为文件不在：
+            // 按名字保留一行，指纹位置写清原因，动作按钮照样可用（允许会失败并报原话）
             Err(error) => files.push(ConnectionExtensionFile {
                 name,
-                allowed: policy.allows(&file_stem(&path)),
+                allowed,
                 registered_sha256: None,
                 sha256: format!("读取失败：{error}"),
                 file: path,
@@ -235,15 +237,6 @@ fn extension_name_of(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_str()?;
     let stem = name.strip_suffix(".duckdb_extension")?;
     (!stem.is_empty()).then(|| stem.to_string())
-}
-
-fn file_stem(path: &Path) -> String {
-    extension_name_of(path).unwrap_or_else(|| {
-        path.file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or_default()
-            .to_string()
-    })
 }
 
 #[cfg(test)]
