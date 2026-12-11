@@ -623,6 +623,10 @@ impl ScratchpadView {
                     v.toolbar.split_group_after(group, item).is_some()
                 }
                 ToolbarOp::MergeWithNext { group } => v.toolbar.merge_with_next(group),
+                // 画法：草稿箱是分槽工具栏，三态同样适用（形态落库走同一份 cfg）
+                ToolbarOp::SetGroupRender { group, render } => {
+                    v.toolbar.set_group_render(group, render)
+                }
                 // 草稿箱没有"全局默认"：重置就是回出厂（左 6 右 2）
                 ToolbarOp::Reset => {
                     v.toolbar = scratchpad_toolbar::factory_layout();

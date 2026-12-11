@@ -15,7 +15,8 @@
 // 仍不参与本模型。
 
 pub use toolbar_layout::{
-    catalog_is_complete, Edge, Group, GroupId, Item, Layout, Node, NodeRef, Side, Step, ToolbarItem,
+    catalog_is_complete, Edge, Group, GroupId, GroupRender, Item, Layout, Node, NodeRef, Side,
+    Step, ToolbarItem,
 };
 
 /// 编辑器工具栏的布局（只用主槽；副槽留给草稿箱那类左右分槽的面板）
@@ -213,6 +214,12 @@ impl ToolbarItem for ToolbarItemId {
     /// 是否**不可隐藏**（执行主按钮永远在；其余全可藏）
     fn fixed_visible(self) -> bool {
         matches!(self, Self::ExecRun)
+    }
+
+    /// 「插入模板」是弹层入口（模板表由宿主注入，不是一条命令），必须独占一格：
+    /// 它摆不进 `DropdownButton` 的左半，含它的组出厂就是平铺组
+    fn needs_own_slot(self) -> bool {
+        matches!(self, Self::Template)
     }
 
     /// 出厂九组（保持本刀之前的**视觉顺序**，只是把原先不参与自定义的两簇收进布局）

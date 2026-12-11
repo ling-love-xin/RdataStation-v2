@@ -29,7 +29,9 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::*;
-use toolbar_layout::{Edge, Group, GroupId, Item, Layout, Node, NodeRef, Side, Step, ToolbarItem};
+use toolbar_layout::{
+    Edge, Group, GroupId, GroupRender, Item, Layout, Node, NodeRef, Side, Step, ToolbarItem,
+};
 
 /// 面板里的一项（组内成员，或不属于任何组的独立项）
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,8 +59,10 @@ pub enum Row<I> {
         group: GroupId,
         /// 组内第一项（组名与图标取它；组内项被移走也还是它打头）
         head: I,
-        /// 当前是否折叠
+        /// 当前是否折叠（只管面板里的成员行，不影响工具栏形态）
         collapsed: bool,
+        /// 工具栏上这一组怎么画（`render` 才是形态的唯一来源）
+        render: GroupRender,
         /// 能不能折叠（可见项 ≥2 才有意义，由调用方判）
         foldable: bool,
         /// 组所在区；`None` = 不摆换区控件
@@ -147,6 +151,13 @@ pub enum ToolbarOp<I> {
     MergeWithNext {
         /// 发起合并的组
         group: GroupId,
+    },
+    /// 改某组在工具栏上的画法（下拉组 / 平铺 / 只显首项）
+    SetGroupRender {
+        /// 组 id
+        group: GroupId,
+        /// 目标形态
+        render: GroupRender,
     },
     /// 回到默认布局
     Reset,
@@ -244,6 +255,7 @@ pub fn project_rows<I: ToolbarItem>(
                         group: group.id,
                         head,
                         collapsed: group.collapsed,
+                        render: group.render,
                         foldable: foldable(group, layout),
                         side: mark,
                         index,
@@ -440,6 +452,7 @@ where
             group,
             head,
             collapsed,
+            render,
             foldable,
             side,
             index,
@@ -461,8 +474,13 @@ where
                         .overflow_hidden()
                         .text_ellipsis()
                         .text_xs()
-                        // 组名 + 可见成员数：「执行 ▾ 2/6」一眼看出这组里有几件在显示
-                        .child(format!("{}  {visible}/{}", head.label(), items.len())),
+                        // 组名 + 形态 + 可见成员数：「执行 ·平铺 2/6」一眼看出这组怎么画、有几件在显示
+                        .child(format!(
+                            "{}  {}{visible}/{}",
+                            head.label(),
+                            render_hint(render),
+                            items.len()
+                        )),
                 );
             // 折叠只给"真能折出成员"的组：折了只剩一件、菜单空空的组不摆开关
             if foldable {
@@ -495,11 +513,11 @@ where
             header = header.child(more_button(
                 config,
                 format!("more-group-{group}"),
-                group_menu(config, group, side, index, count, on_op.clone()),
+                group_menu(config, group, render, side, index, count, on_op.clone()),
             ));
 
             let mut body = div().v_flex().w_full().gap_1().child(header);
-            // 折叠只是面板里的收拢，不影响工具栏：工具栏上折起来的组只露第一件
+            // `collapsed` 只是面板里的收拢；工具栏怎么画由 `render` 决定，两者正交
             if !collapsed {
                 for item in items {
                     body = body.child(item_row(
@@ -829,10 +847,11 @@ where
     }
 }
 
-/// 组的排布菜单：整组移动 / 与下一组合并 / 换区
+/// 组的排布菜单：整组移动 / 画法 / 与下一组合并 / 换区
 fn group_menu<I, O>(
     _config: CustomizeConfig,
     group: GroupId,
+    render: GroupRender,
     side: Option<Side>,
     index: usize,
     count: usize,
@@ -892,6 +911,16 @@ where
                     )),
             )
             .item(PopupMenuItem::Separator)
+            // 画法三项：当前形态打勾并禁用（再点一次没有意义）
+            .item(render_menu_item(render, GroupRender::Split, group, &on_op))
+            .item(render_menu_item(render, GroupRender::Flat, group, &on_op))
+            .item(render_menu_item(
+                render,
+                GroupRender::HeadOnly,
+                group,
+                &on_op,
+            ))
+            .item(PopupMenuItem::Separator)
             .item(
                 PopupMenuItem::new("与下一组合并")
                     .disabled(last)
@@ -904,6 +933,36 @@ where
             );
         }
         menu
+    }
+}
+
+/// 画法菜单的一项：当前形态打勾并禁用（再点一次没有意义）
+fn render_menu_item<I, O>(
+    current: GroupRender,
+    value: GroupRender,
+    group: GroupId,
+    on_op: &O,
+) -> PopupMenuItem
+where
+    I: ToolbarItem,
+    O: Fn(ToolbarOp<I>, &mut Window, &mut App) + Clone + 'static,
+{
+    let checked = current == value;
+    PopupMenuItem::new(value.label())
+        .checked(checked)
+        .disabled(checked)
+        .on_click(dispatch(
+            on_op,
+            ToolbarOp::SetGroupRender { group, render: value },
+        ))
+}
+
+/// 组头上标出非默认画法（下拉组是默认，不加噪声）
+fn render_hint(render: GroupRender) -> &'static str {
+    match render {
+        GroupRender::Split => "",
+        GroupRender::Flat => "·平铺 ",
+        GroupRender::HeadOnly => "·首项 ",
     }
 }
 
@@ -960,7 +1019,7 @@ where
 mod tests {
     // 安全模式：不通配导入（`use gpui_kit::*` 会把 gpui 的 `test` 宏带进作用域）。
     use super::{CustomizeConfig, Row, foldable_when_multiple, project_rows};
-    use toolbar_layout::{Layout, NodeRef, Side, Step, ToolbarItem};
+    use toolbar_layout::{GroupRender, Layout, NodeRef, Side, Step, ToolbarItem};
 
     /// 投影用的小目录：两组成员 + 一项独立，够覆盖「单槽 / 分槽 / 组内项不换区」三件事。
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1166,5 +1225,27 @@ mod tests {
         let order: Vec<Demo> = items.iter().map(|item| item.id).collect();
         assert_eq!(order, vec![Demo::B, Demo::A]);
         assert_eq!(items[0].index, 0, "组内下标是移动后的位置");
+    }
+
+    #[test]
+    fn a_group_exposes_how_it_is_drawn_on_the_toolbar() {
+        // 面板上排的"画法"必须就是工具栏上的画法：同一个 `render` 从布局投影到行
+        let mut layout = Layout::<Demo>::default_layout();
+        let rows = project_rows(&layout, false, foldable_when_multiple);
+        let Row::Group { render, .. } = &rows[0] else {
+            panic!("第一行必是组")
+        };
+        assert_eq!(*render, GroupRender::Split, "出厂是下拉组");
+
+        let group = match layout.nodes(Side::Primary)[0].node_ref() {
+            NodeRef::Group(id) => id,
+            NodeRef::Item(_) => panic!("首节点是组"),
+        };
+        assert!(layout.set_group_render(group, GroupRender::Flat));
+        let rows = project_rows(&layout, false, foldable_when_multiple);
+        let Row::Group { render, .. } = &rows[0] else {
+            panic!("第一行必是组")
+        };
+        assert_eq!(*render, GroupRender::Flat, "改完立刻反映到面板行");
     }
 }

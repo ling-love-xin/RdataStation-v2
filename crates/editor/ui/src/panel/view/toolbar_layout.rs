@@ -69,6 +69,10 @@ impl EditorView {
                 self.panel.split_toolbar_group(group, item).is_some()
             }
             ToolbarOp::MergeWithNext { group } => self.panel.merge_toolbar_group_with_next(group),
+            // 画法动的是工具栏本体（下拉 / 平铺 / 只显首项），不是面板收拢
+            ToolbarOp::SetGroupRender { group, render } => {
+                self.panel.set_toolbar_group_render(group, render)
+            }
             ToolbarOp::Reset => {
                 self.panel.reset_toolbar();
                 true

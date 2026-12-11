@@ -393,3 +393,35 @@ fn toolbar_sections_keep_the_group_id_when_a_segment_disappears(cx: &mut TestApp
     );
 }
 
+/// 模板入口要自己占一格：它所在组出厂就是**平铺组**（`ToolbarItemId::Template.needs_own_slot`）。
+///
+/// 反证方向：把 `needs_own_slot` 改回默认 `false`，这一组（执行计划 / 方言转换 / 模板 / 血缘 /
+/// 资源）退回 `Split`，五件里四件挤进 ▾，模板选择器从工具栏上消失——这条转红。
+#[gpui_kit::test]
+fn the_template_slot_is_flat_so_the_picker_stays_on_the_toolbar(cx: &mut TestAppContext) {
+    use editor_model::ids::CommandId;
+    use editor_model::toolbar::GroupRender;
+
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(bound_panel(None), &SQL_PROFILE, "select 1;", window, cx)
+    });
+    draw(cx);
+
+    cx.update(|_window, cx| {
+        let model = view.read(cx).toolbar(cx);
+        let section = model
+            .section_of(CommandId::new("editor.insert-template"))
+            .expect("模板入口必须在场（目录 24 项全接上）");
+        assert_eq!(
+            section.render,
+            GroupRender::Flat,
+            "含模板的组必须是平铺组（弹层入口摆不进 DropdownButton 左半）"
+        );
+        assert!(
+            section.entries.len() >= 2,
+            "这一组还有执行计划 / 方言转换等命令，平铺后它们也各占一格"
+        );
+    });
+}
+

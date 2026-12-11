@@ -17,7 +17,7 @@
 use editor_model::command::{SpecView, UiState};
 use editor_model::ids::CommandId;
 use editor_model::spec::mode::Mode;
-use editor_model::toolbar::{GroupId, Side, ToolbarItemId, ToolbarLayout};
+use editor_model::toolbar::{GroupId, GroupRender, Side, ToolbarItemId, ToolbarLayout};
 use gpui_kit::assets::IconName;
 
 /// 命令分组（右键菜单 / 命令面板的节标题用；工具栏段序改由布局决定，不再按它）
@@ -69,14 +69,16 @@ pub struct Entry {
 /// 工具栏的一段（= 布局里一个组）
 ///
 /// 渲染侧一段一个 `ToolbarGroup`：段边界即视觉分隔，不需要再插 `Separator`。
-/// 段内的形态由 `entries` 的长度决定（见 `toolbar_chrome`）：≥2 件摆成 `DropdownButton`
-/// （左半首项 + 右半其余），1 件就是普通按钮，0 件整段不出现。
+/// 段内怎么画由布局上的 `render` 决定（下拉 / 平铺 / 只显首项），不由 `entries` 长度猜：
+/// 用户可以在自定义面板里逐组切换形态，同一组 2 件也可能是两个平铺按钮。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolbarSection {
     /// 组 id（面板里折叠 / 整组移动的键；渲染层只用它出稳定的 ElementId）
     pub group: GroupId,
     /// 段标题（取**可见首项**的命令名，与渲染层左半按钮同一件；进 `DropdownButton` 的无障碍标签）
     pub title: &'static str,
+    /// 本段在工具栏上的画法（`GroupRender` 三态，来自布局）
+    pub render: GroupRender,
     /// 本段要摆的按钮（已过滤：隐藏项 / 无命令的目录项都不在里面）
     pub entries: Vec<Entry>,
 }
@@ -155,6 +157,7 @@ pub fn build(
         sections.push(ToolbarSection {
             group: group.id,
             title,
+            render: group.render,
             entries,
         });
     }

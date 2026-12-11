@@ -34,7 +34,9 @@ use editor_model::limits::FileTier;
 use editor_model::readonly::ReadOnly;
 use editor_model::session::{BackendKind, ExecTarget};
 use editor_model::spec::mode::Mode;
-use editor_model::toolbar::{Edge, GroupId, NodeRef, Step, ToolbarItemId, ToolbarLayout};
+use editor_model::toolbar::{
+    Edge, GroupId, GroupRender, NodeRef, Step, ToolbarItemId, ToolbarLayout,
+};
 
 use crate::chrome::executor_picker::Candidate as ExecCandidate;
 use crate::chrome::toolbar_right::ChannelOption;
@@ -646,6 +648,13 @@ impl EditorPanel {
     /// 与下一个节点合并；返回是否真的合并了（没有下一个节点 → `false`）
     pub fn merge_toolbar_group_with_next(&mut self, group: GroupId) -> bool {
         self.toolbar.merge_with_next(group)
+    }
+
+    /// 改某组的工具栏画法（下拉 / 平铺 / 只显首项）；返回是否真的变了
+    ///
+    /// 与 [`Self::toggle_toolbar_collapsed`] 正交：收拢只管面板里的成员行。
+    pub fn set_toolbar_group_render(&mut self, group: GroupId, render: GroupRender) -> bool {
+        self.toolbar.set_group_render(group, render)
     }
 
     /// 回到默认布局（有用户默认回默认、没默认回出厂；清折叠 / 可见性 / 新增分隔符）

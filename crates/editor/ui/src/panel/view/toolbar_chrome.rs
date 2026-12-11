@@ -18,6 +18,7 @@ use gpui_kit::*;
 use super::EditorView;
 use crate::chrome::{CHROME_BORDER, mode_picker, template_picker, toolbar, toolbar_right};
 use crate::dialogs;
+use editor_model::toolbar::GroupRender;
 
 impl EditorView {
     /// 一整条工具栏（不含状态栏）：前置固定区 + 可滚段区 + 右簇 + 定制入口
@@ -42,50 +43,52 @@ impl EditorView {
             let group = section.group;
             let mut row = ToolbarGroup::new(format!("editor-toolbar-section-{group}"));
             let entries = &section.entries;
-            // 组内第一件是模板选择器时不做 DropdownButton：那个格子不是 `Button`，
-            // 组首摆不进左半，整组退化成普通按钮排（宁可多占一格也不丢入口）
-            let head_is_picker = entries
-                .first()
-                .is_some_and(|entry| entry.id.as_str() == "editor.insert-template");
-            if entries.len() >= 2 && !head_is_picker {
-                // 组 = 左半第一件（自己的图标 / 提示 / 点击）+ 右半 ▾（其余件）
-                let head = Self::command_button(&entries[0], entity.clone());
-                let rest: Vec<toolbar::Entry> = entries[1..].to_vec();
-                let menu_entity = entity.clone();
-                row = row.child(
-                    DropdownButton::new(format!("editor-toolbar-group-{group}"))
-                        .small()
-                        .button(head)
-                        .menu_accessibility_label(section.title)
-                        .dropdown_menu(move |menu, _window, _cx| {
-                            let mut menu = menu;
-                            for entry in rest.iter() {
-                                let action = entry.action;
-                                let entry_entity = menu_entity.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new(entry.title)
-                                        .disabled(!entry.enabled)
-                                        .on_click(move |_, window, cx| {
-                                            entry_entity.update(cx, |this, this_cx| {
-                                                this.handle(action, window, this_cx);
-                                            });
-                                        }),
-                                );
-                            }
-                            menu
-                        }),
-                );
-            } else {
-                for entry in entries {
-                    // 「插入模板」这一格是弹层入口：模板表会随宿主注入变化，按钮本身
-                    // 带不了下拉（`Entry` 是单命令格），所以这一格换成选择器
-                    if entry.id.as_str() == "editor.insert-template" {
-                        // `child` 要 `Sizable`（用来把尺寸传给控件），弹层入口不是控件，
-                        // 走 `content` 这条"非尺寸内容"通道摆同一格里
-                        row = row.content(template_picker::render(self, entity.clone()));
-                        continue;
+            // 段怎么画由布局的 `render` 决定，不由"可见几件"猜（用户可在 `···` 面板逐组切换）：
+            // - `Split`：左半首项键 + 右半 ▾ 菜单（默认形态）
+            // - `Flat`：每件各自一格，全部露在工具栏上
+            // - `HeadOnly`：只画首项，其余不露（成员仍在布局里，可在面板里改回来）
+            match section.render {
+                GroupRender::Split if entries.len() >= 2 => {
+                    // 组 = 左半第一件（自己的图标 / 提示 / 点击）+ 右半 ▾（其余件）
+                    let head = Self::command_button(&entries[0], entity.clone());
+                    let rest: Vec<toolbar::Entry> = entries[1..].to_vec();
+                    let menu_entity = entity.clone();
+                    row = row.child(
+                        DropdownButton::new(format!("editor-toolbar-group-{group}"))
+                            .small()
+                            .button(head)
+                            .menu_accessibility_label(section.title)
+                            .dropdown_menu(move |menu, _window, _cx| {
+                                let mut menu = menu;
+                                for entry in rest.iter() {
+                                    let action = entry.action;
+                                    let entry_entity = menu_entity.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new(entry.title)
+                                            .disabled(!entry.enabled)
+                                            .on_click(move |_, window, cx| {
+                                                entry_entity.update(cx, |this, this_cx| {
+                                                    this.handle(action, window, this_cx);
+                                                });
+                                            }),
+                                    );
+                                }
+                                menu
+                            }),
+                    );
+                }
+                // 只有一件的组：▾ 里空了没意义，退化成单键（与形态无关）
+                _ if entries.len() == 1 => {
+                    row = row.content(entry_slot(self, &entries[0], entity.clone()));
+                }
+                GroupRender::HeadOnly => {
+                    row = row.content(entry_slot(self, &entries[0], entity.clone()));
+                }
+                // `Flat`（`Split` 多件已在上面的分支收口）
+                _ => {
+                    for entry in entries {
+                        row = row.content(entry_slot(self, entry, entity.clone()));
                     }
-                    row = row.child(Self::command_button(entry, entity.clone()));
                 }
             }
             toolbar = toolbar.child(row);
@@ -515,6 +518,18 @@ impl EditorView {
         // schema 候选：宿主按导航缓存推来（空 = 这一格只显示，不可切）
         .with_schema_options(session.schema_candidates())
     }
+}
+
+/// 工具栏上的一格：普通命令走 `command_button`，「插入模板」是弹层入口、换成选择器
+///
+/// 统一用 `ToolbarGroup::content` 摆：弹层入口不是 `Sizable` 控件，`child` 摆不进去；
+/// 两类内容都当"非尺寸内容"落格后，同一段里能不能混摆就不再取决于形态。
+fn entry_slot(view: &EditorView, entry: &toolbar::Entry, entity: Entity<EditorView>) -> AnyElement {
+    // 模板表随宿主注入变化，`Entry` 是单命令格带不了下拉，所以这一格换成选择器
+    if entry.id.as_str() == "editor.insert-template" {
+        return template_picker::render(view, entity);
+    }
+    EditorView::command_button(entry, entity).into_any_element()
 }
 
 /// 右簇一格的头：与最左模式控件**同一个形态**（ghost 静止透明、`small` 尺寸、整颗可点、

@@ -52,6 +52,14 @@ pub trait ToolbarItem: Copy + PartialEq + Eq + Debug + 'static {
     /// 是否**不可隐藏**（面板里开关置灰）
     fn fixed_visible(self) -> bool;
 
+    /// 是否需要在工具栏上占**自己的格子**
+    ///
+    /// 进 ▾ 菜单的项只会派发命令，承载不了弹层 / 输入这类控件（如「插入模板」）。
+    /// 出厂分组里含这类项的组默认平铺（[`GroupRender::Flat`]），否则入口会被塞进菜单里点不开。
+    fn needs_own_slot(self) -> bool {
+        false
+    }
+
     /// 出厂分组（组 × 成员）：默认布局按它生成；组与组之间由渲染层自动画竖线。
     ///
     /// 声明式而不是在 `default_layout` 里写死序列——各面板只描述"分几组、每组有谁"，
@@ -59,7 +67,42 @@ pub trait ToolbarItem: Copy + PartialEq + Eq + Debug + 'static {
     fn default_groups() -> &'static [&'static [Self]];
 }
 
-/// 组标识：布局内唯一、内存期稳定（移动与换区都不改它），不进编码串
+/// 组在工具栏上的**绘制方式**（面板里三态可切，v3 编码串里带）
+///
+/// 这是"这一组怎么画"的唯一权威：渲染层不再按"成员几件"或"首项是不是控件"猜形态
+/// （旧实现那两条隐式规则，正是模板入口被塞进 ▾ 菜单、点开开不出弹层的根因）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GroupRender {
+    /// 左半首项 + 右半 ▾ 装其余（默认；只剩 1 件时等价单按钮）
+    #[default]
+    Split,
+    /// 每件各占一格，全部平铺
+    Flat,
+    /// 只画首项，其余不显示
+    HeadOnly,
+}
+
+impl GroupRender {
+    /// 面板里的显示名
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Split => "下拉组",
+            Self::Flat => "平铺组",
+            Self::HeadOnly => "只显首项",
+        }
+    }
+
+    /// 编码串里的开 / 闭标记（组体外面那一对）
+    fn wire(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Split => ("{", "}"),
+            Self::Flat => ("[", "]"),
+            Self::HeadOnly => ("!{", "}"),
+        }
+    }
+}
+
+/// 组标识：布局内唯一、内存期稳定（移动与换区都不改它），v3 编码串仍不写它
 pub type GroupId = u32;
 
 /// 组内的一项：目录项 + 可见性
@@ -69,14 +112,16 @@ pub struct Item<I> {
     pub visible: bool,
 }
 
-/// 一个组：渲染成工具栏上的一个 `DropdownButton`（首个可见项做显示，其余进下拉）
+/// 一个组：工具栏上的一个视觉单元（形态由 [`Group::render`] 决定）
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group<I> {
     pub id: GroupId,
     /// 组内全部项（含隐藏，按布局顺序）
     pub items: Vec<Item<I>>,
-    /// 是否折叠（折叠 = 只显示首个可见项，不展开下拉）
+    /// 面板里是否把成员行收起来（**只管面板**：工具栏形态看 [`Self::render`]）
     pub collapsed: bool,
+    /// 工具栏上怎么画：下拉组 / 平铺 / 只显首项
+    pub render: GroupRender,
 }
 
 impl<I: ToolbarItem> Group<I> {
@@ -204,6 +249,9 @@ impl<I: ToolbarItem> Layout<I> {
                         })
                         .collect(),
                     collapsed: false,
+                    // 组里有"必须占自己格子"的项（如模板选择器）就整组平铺：进 ▾ 只派发命令，
+                    // 弹层入口在菜单里点不开（旧实现的 `head_is_picker` 特判就是为这个补的洞）
+                    render: default_render(*members),
                 })
             })
             .collect();
@@ -394,6 +442,19 @@ impl<I: ToolbarItem> Layout<I> {
         Some(found.collapsed)
     }
 
+    /// 改某组的绘制方式（下拉组 / 平铺 / 只显首项）；返回是否真的变了
+    ///
+    /// 与 `collapsed` 正交：收拢只动面板成员行，这里只动工具栏形态。
+    pub fn set_group_render(&mut self, group: GroupId, render: GroupRender) -> bool {
+        match self.group_mut(group) {
+            Some(found) if found.render != render => {
+                found.render = render;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// 组内移动一项（一格）；返回是否真的移动了
     pub fn move_item(&mut self, group: GroupId, id: I, step: Step) -> bool {
         let Some(found) = self.group_mut(group) else {
@@ -504,12 +565,19 @@ impl<I: ToolbarItem> Layout<I> {
             return None;
         }
         let tail = found.items.split_off(index + 1);
+        // 切出来的尾巴若含"必须占自己格子"的项，新组直接平铺，别让入口落进 ▾
+        let render = if tail.iter().any(|item| item.id.needs_own_slot()) {
+            GroupRender::Flat
+        } else {
+            GroupRender::Split
+        };
         nodes.insert(
             pos + 1,
             Node::Group(Group {
                 id: new_id,
                 items: tail,
                 collapsed: false,
+                render,
             }),
         );
         Some(new_id)
@@ -592,10 +660,12 @@ impl<I: ToolbarItem> Layout<I> {
             }
             None => {
                 let id = self.next_group_id();
+                let render = default_render(&missing);
                 self.primary.push(Node::Group(Group {
                     id,
                     items,
                     collapsed: false,
+                    render,
                 }));
             }
         }
@@ -603,30 +673,35 @@ impl<I: ToolbarItem> Layout<I> {
 
     /// 编码为稳定字符串（设置持久化用）
     ///
-    /// 格式 `v2:主槽;副槽`：槽内节点用 `|` 连接，组写 `{a,b}`（折叠写 `!{a,b}`），
+    /// 格式 `v3:主槽;副槽`：槽内节点用 `|` 连接；组按绘制方式写 ——
+    /// `{a,b}`（下拉组）/ `[a,b]`（平铺）/ `!{a,b}`（只显首项），面板收拢写 `^{a,b}`；
     /// 裸名是独立项，隐藏项写 `~name`；副槽为空**不写第二段**。
+    /// `v2:` 与无前缀的旧串仍能读（[`Self::decode`] 按前缀分派），旧 `!{}` 读作"面板收拢"。
     pub fn encode(&self) -> String {
         let primary = encode_nodes(&self.primary);
         let secondary = encode_nodes(&self.secondary);
         if secondary.is_empty() {
-            format!("v2:{primary}")
+            format!("v3:{primary}")
         } else {
-            format!("v2:{primary};{secondary}")
+            format!("v3:{primary};{secondary}")
         }
     }
 
     /// 从 [`Self::encode`] 的字符串解码；未知名字 / 重复项 / 全空一律回 `None`（调用方保持默认）
     ///
-    /// 兼容旧串（无 `v2:` 前缀）：旧格式 `主槽;折叠组头;副槽`，槽内每个 `|` 切点切出一个组。
-    /// 旧会话没这列 → 调用方传 `None`。
+    /// 兼容旧串：`v2:`（组写 `{a,b}` / `!{a,b}`，后者读作面板收拢）与无前缀的 v1
+    /// （`主槽;折叠组头;副槽`，槽内每个 `|` 切点切出一个组）。旧会话没这列 → 调用方传 `None`。
     pub fn decode(code: &str) -> Option<Self> {
-        match code.strip_prefix("v2:") {
-            Some(rest) => Self::decode_v2(rest),
-            None => Self::decode_v1(code),
+        if let Some(rest) = code.strip_prefix("v3:") {
+            Self::decode_wire(rest, Wire::V3)
+        } else if let Some(rest) = code.strip_prefix("v2:") {
+            Self::decode_wire(rest, Wire::V2)
+        } else {
+            Self::decode_v1(code)
         }
     }
 
-    fn decode_v2(body: &str) -> Option<Self> {
+    fn decode_wire(body: &str, wire: Wire) -> Option<Self> {
         let mut parts = body.splitn(2, ';');
         let primary_part = parts.next().unwrap_or("");
         let secondary_part = parts.next().unwrap_or("");
@@ -636,8 +711,8 @@ impl<I: ToolbarItem> Layout<I> {
         // `GroupId` 定位节点，两槽各自从 0 编号会让「副槽第 0 组」与「主槽第 0 组」撞号，
         // 换区就搬错组。
         let mut next_id: GroupId = 0;
-        let primary = decode_nodes(primary_part, &mut seen, &mut next_id)?;
-        let secondary = decode_nodes(secondary_part, &mut seen, &mut next_id)?;
+        let primary = decode_nodes(primary_part, &mut seen, &mut next_id, wire)?;
+        let secondary = decode_nodes(secondary_part, &mut seen, &mut next_id, wire)?;
         if primary.is_empty() && secondary.is_empty() {
             return None;
         }
@@ -705,24 +780,34 @@ pub fn catalog_is_complete<I: ToolbarItem>(layout: &Layout<I>) -> bool {
     I::all().iter().all(|id| layout.node_of_item(*id).is_some())
 }
 
+/// 出厂绘制方式：组里有"必须占自己格子"的项就平铺，否则下拉
+fn default_render<I: ToolbarItem>(members: &[I]) -> GroupRender {
+    if members.iter().any(|id| id.needs_own_slot()) {
+        GroupRender::Flat
+    } else {
+        GroupRender::Split
+    }
+}
+
 /// 节点序列 → 编码片段
 fn encode_nodes<I: ToolbarItem>(nodes: &[Node<I>]) -> String {
     nodes
         .iter()
         .map(|node| match node {
             Node::Item(item) => encode_item(item),
-            Node::Group(group) => {
-                let body: Vec<String> = group.items.iter().map(encode_item).collect();
-                let body = body.join(",");
-                if group.collapsed {
-                    format!("!{{{body}}}")
-                } else {
-                    format!("{{{body}}}")
-                }
-            }
+            Node::Group(group) => encode_group(group),
         })
         .collect::<Vec<_>>()
         .join("|")
+}
+
+/// 一个组 → 编码片段：`^` 表示面板收拢，形态标记照旧（两者正交）
+fn encode_group<I: ToolbarItem>(group: &Group<I>) -> String {
+    let body: Vec<String> = group.items.iter().map(encode_item).collect();
+    let body = body.join(",");
+    let caret = if group.collapsed { "^" } else { "" };
+    let (open, close) = group.render.wire();
+    format!("{caret}{open}{body}{close}")
 }
 
 fn encode_item<I: ToolbarItem>(item: &Item<I>) -> String {
@@ -733,25 +818,65 @@ fn encode_item<I: ToolbarItem>(item: &Item<I>) -> String {
     }
 }
 
-/// 编码片段（v2）→ 节点序列；组 id 按出现顺序重编（`next_id` 跨槽共享，保证全布局唯一）
+/// 编码串的代数：决定组标记怎么读（v2 的 `!{}` 是面板收拢，v3 是"只显首项"）
+#[derive(Clone, Copy)]
+enum Wire {
+    V2,
+    V3,
+}
+
+/// 组的标记 → (面板收拢, 绘制方式, 组体)；不是组 token 回 `None`（调用方按独立项处理）
+fn split_group_token(token: &str, wire: Wire) -> Option<(bool, GroupRender, &str)> {
+    // `^` 前缀只管"面板收拢"，与绘制方式正交，因此先摘掉再读形态标记
+    let (caret, rest) = match token.strip_prefix('^') {
+        Some(rest) => (true, rest),
+        None => (false, token),
+    };
+    match wire {
+        // v2 没有形态信息：`!{}` 与 `{}` 都是下拉组，`!{}` 表示面板收拢
+        Wire::V2 => {
+            if let Some(body) = rest
+                .strip_prefix("!{")
+                .and_then(|rest| rest.strip_suffix('}'))
+            {
+                return Some((true, GroupRender::Split, body));
+            }
+            let body = rest
+                .strip_prefix('{')
+                .and_then(|rest| rest.strip_suffix('}'))?;
+            Some((caret, GroupRender::Split, body))
+        }
+        Wire::V3 => {
+            if let Some(body) = rest
+                .strip_prefix("!{")
+                .and_then(|rest| rest.strip_suffix('}'))
+            {
+                Some((caret, GroupRender::HeadOnly, body))
+            } else if let Some(body) = rest
+                .strip_prefix('[')
+                .and_then(|rest| rest.strip_suffix(']'))
+            {
+                Some((caret, GroupRender::Flat, body))
+            } else {
+                let body = rest
+                    .strip_prefix('{')
+                    .and_then(|rest| rest.strip_suffix('}'))?;
+                Some((caret, GroupRender::Split, body))
+            }
+        }
+    }
+}
+
+/// 编码片段 → 节点序列；组 id 按出现顺序重编（`next_id` 跨槽共享，保证全布局唯一）
 fn decode_nodes<I: ToolbarItem>(
     part: &str,
     seen: &mut Vec<I>,
     next_id: &mut GroupId,
+    wire: Wire,
 ) -> Option<Vec<Node<I>>> {
     let mut nodes: Vec<Node<I>> = Vec::new();
     for token in part.split('|').filter(|token| !token.is_empty()) {
-        let (collapsed, body) = if let Some(body) = token
-            .strip_prefix("!{")
-            .and_then(|rest| rest.strip_suffix('}'))
-        {
-            (true, body)
-        } else if let Some(body) = token
-            .strip_prefix('{')
-            .and_then(|rest| rest.strip_suffix('}'))
-        {
-            (false, body)
-        } else {
+        let Some((collapsed, render, body)) = split_group_token(token, wire) else {
             nodes.push(Node::Item(decode_item(token, seen)?));
             continue;
         };
@@ -767,6 +892,7 @@ fn decode_nodes<I: ToolbarItem>(
             id: *next_id,
             items,
             collapsed,
+            render,
         }));
         *next_id += 1;
     }
@@ -801,10 +927,16 @@ fn decode_legacy_slots<I: ToolbarItem>(
     for token in part.split(',').filter(|token| !token.is_empty()) {
         if token == "|" {
             if !current.is_empty() {
+                let render = if current.iter().any(|item| item.id.needs_own_slot()) {
+                    GroupRender::Flat
+                } else {
+                    GroupRender::Split
+                };
                 nodes.push(Node::Group(Group {
                     id: *next_id,
                     items: std::mem::take(&mut current),
                     collapsed: false,
+                    render,
                 }));
                 *next_id += 1;
             }
@@ -813,10 +945,16 @@ fn decode_legacy_slots<I: ToolbarItem>(
         current.push(decode_item(token, seen)?);
     }
     if !current.is_empty() {
+        let render = if current.iter().any(|item| item.id.needs_own_slot()) {
+            GroupRender::Flat
+        } else {
+            GroupRender::Split
+        };
         nodes.push(Node::Group(Group {
             id: *next_id,
             items: current,
             collapsed: false,
+            render,
         }));
         *next_id += 1;
     }
@@ -826,7 +964,7 @@ fn decode_legacy_slots<I: ToolbarItem>(
 #[cfg(test)]
 mod tests {
     use super::{
-        catalog_is_complete, Edge, Layout, Node, NodeRef, Side, Step, ToolbarItem,
+        catalog_is_complete, Edge, GroupRender, Layout, Node, NodeRef, Side, Step, ToolbarItem,
     };
 
     // 不用 `use super::*`：测试模块只显式列举依赖，避免把宏带进作用域。
@@ -881,6 +1019,11 @@ mod tests {
             matches!(self, Self::A)
         }
 
+        /// F 当"必须占自己格子"的项（对应真实目录里的模板选择器）：它单独成组 → 出厂平铺
+        fn needs_own_slot(self) -> bool {
+            matches!(self, Self::F)
+        }
+
         fn default_groups() -> &'static [&'static [Self]] {
             &[&[Self::A, Self::B, Self::C], &[Self::D, Self::E], &[Self::F]]
         }
@@ -912,7 +1055,7 @@ mod tests {
     fn encode_decode_round_trip() {
         let layout = Layout::<TestItem>::default_layout();
         let code = layout.encode();
-        assert!(code.starts_with("v2:"));
+        assert!(code.starts_with("v3:"), "编码代数已到 v3: {code}");
         let decoded = Layout::<TestItem>::decode(&code).expect("应当能解回");
         assert_eq!(decoded.encode(), code);
         assert_eq!(decoded, layout);
@@ -926,10 +1069,62 @@ mod tests {
         layout.toggle_collapsed(first);
         let code = layout.encode();
         assert!(code.contains("~B"), "隐藏项要带 ~ 前缀: {code}");
-        assert!(code.contains("!{"), "折叠组要带 ! 前缀: {code}");
+        assert!(code.contains("^{"), "收拢组要带 ^ 前缀（形态与收拢正交）: {code}");
         let decoded = Layout::<TestItem>::decode(&code).expect("应当能解回");
         assert!(!decoded.is_visible(TestItem::B));
         assert!(decoded.is_collapsed(decoded.groups(Side::Primary)[0].id));
+    }
+
+    #[test]
+    fn group_render_survives_round_trip() {
+        let mut layout = Layout::<TestItem>::default_layout();
+        let ids = group_ids(&layout);
+        assert!(layout.set_group_render(ids[0], GroupRender::Flat));
+        assert!(layout.set_group_render(ids[1], GroupRender::HeadOnly));
+        assert!(
+            !layout.set_group_render(ids[1], GroupRender::HeadOnly),
+            "同值再设不算变"
+        );
+        let code = layout.encode();
+        assert!(code.contains('['), "平铺组要带 [ ]: {code}");
+        assert!(code.contains("!{"), "只显首项要带 !{{}}: {code}");
+        let decoded = Layout::<TestItem>::decode(&code).expect("应当能解回");
+        let groups = decoded.groups(Side::Primary);
+        assert_eq!(groups[0].render, GroupRender::Flat);
+        assert_eq!(groups[1].render, GroupRender::HeadOnly);
+        assert_eq!(decoded.encode(), code);
+
+        // 收拢与形态正交：`^[ … ]` 要能解回"平铺 + 面板收拢"
+        let mut both = Layout::<TestItem>::default_layout();
+        let id = group_ids(&both)[0];
+        both.set_group_render(id, GroupRender::Flat);
+        both.toggle_collapsed(id);
+        let code = both.encode();
+        assert!(code.contains("^["), "收拢 + 平铺要写 ^[: {code}");
+        let back = Layout::<TestItem>::decode(&code).expect("应当能解回");
+        assert_eq!(back.groups(Side::Primary)[0].render, GroupRender::Flat);
+        assert!(back.is_collapsed(group_ids(&back)[0]));
+    }
+
+    #[test]
+    fn v2_collapsed_marker_still_reads_as_panel_collapse() {
+        // v2 的 `!{}` 是"面板收拢"，没有形态信息 → 读成 collapsed + 下拉组
+        let decoded = Layout::<TestItem>::decode("v2:!{A,B}|{C,D}").expect("v2 旧串要能解");
+        let groups = decoded.groups(Side::Primary);
+        assert!(groups[0].collapsed, "v2 的 !{{}} 读作面板收拢");
+        assert_eq!(groups[0].render, GroupRender::Split, "v2 不带形态，恒下拉");
+    }
+
+    #[test]
+    fn needs_own_slot_makes_the_group_flat_by_default() {
+        // F 声明了"要自己的格子" → 出厂那一组直接平铺，入口不会落进 ▾
+        let layout = Layout::<TestItem>::default_layout();
+        let flat = layout
+            .groups(Side::Primary)
+            .into_iter()
+            .find(|group| group.render == GroupRender::Flat)
+            .expect("含 F 的组应当出厂就平铺");
+        assert!(flat.items.iter().any(|item| item.id == TestItem::F));
     }
 
     #[test]
@@ -950,7 +1145,7 @@ mod tests {
 #[test]
 fn group_ids_are_unique_across_both_slots() {
     let decoded =
-        Layout::<TestItem>::decode("v2:{A,B,E,F};{C,D}").expect("两槽各一组应当能解");
+        Layout::<TestItem>::decode("v3:{A,B,E,F};{C,D}").expect("两槽各一组应当能解");
     let primary = decoded.groups(Side::Primary)[0].id;
     let secondary = decoded.groups(Side::Secondary)[0].id;
     assert_ne!(primary, secondary, "跨槽不得重号");
@@ -970,7 +1165,7 @@ fn group_ids_are_unique_across_both_slots() {
         Some(2),
         "搬过去的组内容不变"
     );
-    assert_eq!(layout.encode(), "v2:{A,B,E,F}|{C,D}");
+    assert_eq!(layout.encode(), "v3:{A,B,E,F}|{C,D}");
 }
 
 #[test]
@@ -981,8 +1176,8 @@ fn legacy_code_migrates_each_pipe_segment_to_a_group() {
         let groups = decoded.groups(Side::Primary);
         assert_eq!(groups[0].items.len(), 2);
         assert!(!decoded.is_visible(TestItem::C));
-        // 编码回 v2
-        assert!(decoded.encode().starts_with("v2:"));
+        // 编码回 v3
+        assert!(decoded.encode().starts_with("v3:"));
     }
 
     #[test]
