@@ -361,7 +361,6 @@ impl NavView {
             .iter()
             .map(|c| (c.id.clone(), ranked.get(c.id.as_str()).copied()))
             .collect();
-        let recent = self.nav.borrow().recent.clone();
         let ungrouped: Vec<&ConnectionItem> = nav_order_members(
             &stored,
             |id| {
@@ -370,7 +369,6 @@ impl NavView {
                     .map(|c| c.name.clone())
                     .unwrap_or_else(|| id.to_string())
             },
-            &recent,
         )
         .iter()
         .filter_map(|id| by_id.get(id.as_str()).copied())
@@ -1974,14 +1972,15 @@ impl NavView {
                                 });
                             }))
                             .item(
-                                PopupMenuItem::new(tr("移动到分组…")).on_click(move |_, _, app| {
-                                    let cid = cid_org.clone();
-                                    e_org.update(app, |this, cx| {
-                                        this.nav.borrow_mut().group_picker_for =
-                                            Some(cid.clone());
-                                        cx.notify();
-                                    });
-                                }),
+                                // 移动分组 = 弹窗（2026-12-11）：点一下分组即改归属并关窗。
+                                PopupMenuItem::new(tr("移动到分组…")).on_click(
+                                    move |_, window, app| {
+                                        let cid = cid_org.clone();
+                                        e_org.update(app, |this, cx| {
+                                            this.open_group_picker_dialog(cid, window, cx);
+                                        });
+                                    },
+                                ),
                             );
                         // 「设为主组 ▸」：仅在该连接已归组时出现（单选 + 「自动」回退）。
                         if !menu_groups.is_empty() {
@@ -2159,14 +2158,10 @@ this.host.open_right_panel(RightPanel::Insight, cx);
             );
         }
 
-        // 行内编辑器：归组（右键「移动到分组…」）与复制模板（右键「复制连接（模板）…」）
-        // 各一，互不混用；标签不在行内（走右键「打标签…」Popover）。
-        // 块高在各自的渲染里钉成常量（见 `ui::NAV_EDITOR_*`）：虚拟列表按估算高度
-        // 定义行槽位，内容高过槽位会压到下一行，所以不能是「内容说多少就多少」。
-        let picker_open = self.nav.borrow().group_picker_for.as_deref() == Some(conn.id.as_str());
-        if picker_open {
-            block = block.child(self.render_group_editor(conn, &scope_key, cx));
-        }
+        // 行内编辑器：只剩「复制为模板」（右键「复制连接（模板）…」）一块；归组改为弹窗
+        // （2026-12-11），标签不在行内（走右键「打标签…」Popover）。
+        // 块高在渲染里钉成常量（见 `ui::NAV_EDITOR_COPY`）：虚拟列表按估算高度定义行槽位，
+        // 内容高过槽位会压到下一行，所以不能是「内容说多少就多少」。
         let copy_open = self.nav.borrow().copy_for.as_deref() == Some(conn.id.as_str());
         if copy_open {
             block = block.child(self.render_copy_editor(cx));

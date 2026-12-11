@@ -224,8 +224,6 @@ pub const NAV_ROW_TREE: f32 = 1.375;
 pub const NAV_SUBLINE: f32 = 1.125;
 /// 行内「复制为模板」编辑器块高（4.5rem = 72px）。
 pub const NAV_EDITOR_COPY: f32 = 4.5;
-/// 行内归组编辑器块高（5.5rem = 88px；分组多时内部滚动）。
-pub const NAV_EDITOR_GROUP: f32 = 5.5;
 /// 面板头部高度（2.25rem ≈ 36px）
 pub const PANEL_HEADER_HEIGHT: f32 = 2.25;
 /// 面板工具栏的**外层**左右内距（0.5rem ≈ 8px）。

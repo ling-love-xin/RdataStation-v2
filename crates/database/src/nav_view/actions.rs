@@ -517,10 +517,6 @@ impl NavView {
                     view.connected.insert(r.conn_id.clone());
                     view.prewarming.remove(&r.conn_id);
                     view.prefetched.clear();
-                    // 连接成功 = 「最近使用」：刷新会话内排序缓存（跨会话由最近记录
-                    // JSON 持久化恢复；`note_connection_used` 是事件路径 I/O，低频可接受）。
-                    view.recent.retain(|id| id != &r.conn_id);
-                    view.recent.insert(0, r.conn_id.clone());
                     // 连接成功 = 新的事实：清掉该连接**全部**节点的 attempted/errors/loading
                     // 痕迹（不止连接根）。此前连接未注册时，子层（schema 等）在渲染驱动的
                     // 渐进加载里吃到 CONN_NOT_FOUND / 排队超时，错误留在 attempted 里，
@@ -1640,7 +1636,6 @@ impl NavView {
             })
             .map(|c| (c.id.clone(), ranked.get(c.id.as_str()).copied()))
             .collect();
-        let recent = view.recent.clone();
         nav_order_members(
             &stored,
             |id| {
@@ -1650,7 +1645,6 @@ impl NavView {
                     .map(|c| c.name.clone())
                     .unwrap_or_else(|| id.to_string())
             },
-            &recent,
         )
     }
 
@@ -1832,14 +1826,12 @@ impl NavView {
             .iter()
             .map(|c| (c.id.clone(), c.name.clone()))
             .collect();
-        // 最近使用顺序（新→旧）：组内与未分组容器共用（手动排序优先原则不受影响）。
-        let recent = self.host.recent_connection_ids();
+        // 组内顺序与未分组容器同一规则：手动序号优先，其余按名称（不看最近使用）。
         for group in &groups {
             let stored = crate::nav_store::list_group_members_detailed(root.as_deref(), &group.id);
             let ids = nav_order_members(
                 &stored,
                 |id| names.get(id).cloned().unwrap_or_else(|| id.to_string()),
-                &recent,
             );
             for cid in &ids {
                 membership
@@ -1861,7 +1853,6 @@ impl NavView {
         view.ungrouped_order = ungrouped_order;
         view.primary_group = primary_group;
         view.tags = tags;
-        view.recent = recent;
         view.groups_loaded = true;
     }
 

@@ -389,16 +389,6 @@ impl NavHost for WorkbenchNavHost {
         nav_runtime::test_entry
     }
 
-    fn recent_connection_ids(&self) -> Vec<String> {
-        // 最近连接记录按「最后使用」维护（`add_connection` 提到列表头 + touch），
-        // 遍历顺序即新→旧；`None` conn_id（旧数据）跳过，未保存过的连接不在列。
-        connection_store::get_recent_connections()
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|r| r.conn_id)
-            .collect()
-    }
-
     fn note_connection_used(&self, conn_id: &str) {
         connection_store::touch_recent_connection(conn_id);
     }

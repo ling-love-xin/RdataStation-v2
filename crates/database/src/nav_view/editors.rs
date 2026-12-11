@@ -1,161 +1,263 @@
-//! 行内编辑器：归组 / 复制为模板 的渲染与提交路径。
+//! 行内编辑器（复制为模板）与「移动到分组…」弹窗的渲染与提交路径。
 //!
-//! 这些块**参与行高计算**（`NAV_EDITOR_COPY` / `_GROUP`，与 `rows.rs` 的行高
-//! 常量成对）：改块高必须同步改 `nav_row_height`，所以两者相邻放着更好找。
+//! 行内块**参与行高计算**（`NAV_EDITOR_COPY`，与 `rows.rs` / `nav_row_height` 成对）：改块高
+//! 必须同步改行高估算，所以两者相邻放着更好找。
 //!
-//! 标签编辑器不在行内：2026-11-08 撤掉连接行尾 `+` / `✎` 后，行内标签面板失去入口，
+//! 归组已不在行内（2026-12-11 用户要求）：右键「移动到分组…」开**弹窗**，点一个分组即
+//! 改归属并关窗，不再在连接行下面撑开一块面板（行高随之减一档，`NAV_EDITOR_GROUP` 退场）。
+//!
+//! 标签编辑器也不在行内：2026-11-08 撤掉连接行尾 `+` / `✎` 后，行内标签面板失去入口，
 //! 整条链路已删除；打标签走右键「打标签…」Popover（对象级勾选）。
 
+use gpui_kit::component::dialog::DialogFooter;
 use shared::i18n::tr;
 use super::*;
 
 impl NavView {
-    /// 连接行内联组织编辑器：分组多选（多对多）+「新建分组」。
-    /// 行内**归组**编辑器（右键「移动到分组…」打开）：多选切换 + 新建分组。
+    /// 右键「移动到分组…」弹窗：分组清单（当前归属打勾）+「未分组」+「新建分组…」。
     ///
-    /// 只处理分组；标签走右键菜单的「打标签…」Popover，不在行内编辑。
-    pub(super) fn render_group_editor(
+    /// 口径（用户裁决 2026-12-11）：**点一下即生效并关窗**——移动不是编辑态，
+    /// 不需要「完成」按钮；再要改就再点一次右键。
+    ///
+    /// 归属仍是多对多（成员关系表就这么存的）：点已在组内的分组 = 移出该组，
+    /// 点未在组内的 = 加入该组并顺手设为主组（主组决定它显示在哪个组头下）。
+    pub(super) fn open_group_picker_dialog(
         &self,
-        conn: &ConnectionItem,
-        scope_key: &str,
+        conn_id: String,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let fg = cx.theme().colors.foreground;
-        let muted = cx.theme().colors.muted_foreground;
-        let border = cx.theme().colors.border;
-        let accent = cx.theme().colors.primary;
-        let bg = cx.theme().colors.popover;
-
-        let (groups, membership) = {
-            let view = self.nav.borrow();
-            (
-                view.groups.clone(),
-                view.membership.get(&conn.id).cloned().unwrap_or_default(),
-            )
-        };
+    ) {
+        let entity = cx.entity();
+        let host = self.host.clone();
         let root = self.host.project_root();
+        let groups = self.nav.borrow().groups.clone();
+        let membership: Vec<String> = self
+            .nav
+            .borrow()
+            .membership
+            .get(&conn_id)
+            .cloned()
+            .unwrap_or_default();
+        let seed = GroupFormSeed::for_new(self.next_group_name());
 
-        let mut panel = div()
-            .id(SharedString::from(format!("nav-group-editor-{}", conn.id)))
-            .v_flex()
-            .w_full()
-            .h(rems(ui::NAV_EDITOR_GROUP))
-            .overflow_y_scroll()
-            .ml_6()
-            .mr_1()
-            .mb_1()
-            .p_2()
-            .gap_1()
-            .rounded_md()
-            .border_1()
-            .border_color(border)
-            .bg(bg)
-            .child(div().flex_none().text_xs().text_color(muted).child(tr("归组")));
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let theme = cx.theme();
+            let fg = theme.colors.foreground;
+            let muted = theme.colors.muted_foreground;
+            let accent = theme.colors.primary;
+            let hover = theme.colors.list_hover;
 
-        for group in &groups {
-            let checked = membership.iter().any(|g| g == &group.id);
-            let gid = group.id.clone();
-            let cid = conn.id.clone();
-            let root = root.clone();
-            panel = panel.child(
-                Button::new(format!(
-                    "nav-org-g-{}::{}::{}",
-                    scope_key, group.id, conn.id
-                ))
-                .ghost()
-                .xsmall()
-                .selected(checked)
-                .toggled(checked)
-                // B 方案（用户选定）：勾选行不用 Checkbox 方框，用「勾槽」——
-                // 选中 accent 勾，未选中透明占位（勾槽宽度恒等，文本不跳动）；
-                // 交互骨架白拿 Button 的 hover / 焦点 / 键盘 / aria。
-                .icon(
-                    Icon::empty()
-                        .path("icons/check.svg")
-                        .text_color(if checked { accent } else { transparent_black() }),
-                )
-                .label(group.name.clone())
-                .text_color(fg)
-                .on_click({
-                    let entity = cx.entity();
-                    move |_, _, app: &mut App| {
-                        let gid = gid.clone();
-                        let cid = cid.clone();
-                        let root = root.clone();
-                        entity.update(app, |this, cx| {
-                            let in_group = this
-                                .nav
-                                .borrow()
-                                .membership
-                                .get(&cid)
-                                .map(|gs| gs.iter().any(|g| g == &gid))
-                                .unwrap_or(false);
+            let mut body = div().v_flex().w_full().gap_1();
+            body = body.child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(tr("选择分组后立即移动并关闭。")),
+            );
+
+            if groups.is_empty() {
+                body = body.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .py_2()
+                        .child(tr("暂无分组。可新建一个。")),
+                );
+            }
+
+            for group in &groups {
+                let gid = group.id.clone();
+                let in_group = membership.iter().any(|g| g == &gid);
+                let cid = conn_id.clone();
+                let root_inner = root.clone();
+                let e = entity.clone();
+                body = body.child(
+                    div()
+                        .id(SharedString::from(format!("nav-group-pick-{}", gid)))
+                        .h_flex()
+                        .items_center()
+                        .w_full()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .hover(move |this| this.bg(hover))
+                        .child(
+                            // 勾槽：选中 accent 勾，未选中留同宽空位（列不跳）。
+                            div()
+                                .w_4()
+                                .flex_none()
+                                .text_xs()
+                                .text_color(if in_group { accent } else { muted })
+                                .child(if in_group { "✓" } else { "" }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(fg)
+                                .child(group.name.clone()),
+                        )
+                        .on_click(move |_, window, app| {
+                            let gid = gid.clone();
+                            let cid = cid.clone();
+                            let root = root_inner.clone();
+                            let in_group = in_group;
+                            // 先落库（成功才关窗）：失败时把原因留在提示里，弹窗不假装成功。
                             let result = if in_group {
                                 crate::nav_store::remove_from_group(root.as_deref(), &gid, &cid)
                             } else {
                                 crate::nav_store::add_to_group(root.as_deref(), &gid, &cid)
+                                    .and_then(|()| {
+                                        crate::nav_store::set_primary_group(
+                                            root.as_deref(),
+                                            &cid,
+                                            &gid,
+                                        )
+                                    })
                             };
                             match result {
-                                Ok(()) => this.reload_nav_org(),
-                                Err(e) => {
-                                    this.host.notice(format!("更新分组失败: {e}"), cx);
+                                Ok(()) => {
+                                    let e = e.clone();
+                                    e.update(app, |this, cx| {
+                                        this.reload_nav_org();
+                                        cx.notify();
+                                    });
+                                    window.close_dialog(app);
+                                }
+                                Err(err) => {
+                                    let e = e.clone();
+                                    e.update(app, |this, cx| {
+                                        this.host.notice(format!("更新分组失败: {err}"), cx);
+                                    });
                                 }
                             }
-                            cx.notify();
-                        });
-                    }
-                }),
-            );
-        }
+                        }),
+                );
+            }
 
-        // 新建分组并直接归入当前连接。
-        let cid_new = conn.id.clone();
-        panel = panel.child(
-            Button::new(format!("nav-org-new::{}::{}", scope_key, conn.id))
+            // 「未分组」= 移出全部分组（含清主组）。只在确有归属时出现。
+            if !membership.is_empty() {
+                let cid = conn_id.clone();
+                let root_inner = root.clone();
+                let e = entity.clone();
+                let groups_inner = groups.clone();
+                body = body.child(
+                    div()
+                        .id("nav-group-pick-none")
+                        .h_flex()
+                        .items_center()
+                        .w_full()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .hover(move |this| this.bg(hover))
+                        .child(div().w_4().flex_none())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(tr("未分组（移出所有分组）")),
+                        )
+                        .on_click(move |_, window, app| {
+                            let cid = cid.clone();
+                            let root = root_inner.clone();
+                            let mut err: Option<String> = None;
+                            for g in &groups_inner {
+                                if let Err(e) =
+                                    crate::nav_store::remove_from_group(root.as_deref(), &g.id, &cid)
+                                {
+                                    err = Some(e);
+                                }
+                            }
+                            if let Err(e) = crate::nav_store::clear_primary_group(root.as_deref(), &cid)
+                            {
+                                err = Some(e);
+                            }
+                            match err {
+                                None => {
+                                    let e = e.clone();
+                                    e.update(app, |this, cx| {
+                                        this.reload_nav_org();
+                                        cx.notify();
+                                    });
+                                    window.close_dialog(app);
+                                }
+                                Some(err) => {
+                                    let e = e.clone();
+                                    e.update(app, |this, cx| {
+                                        this.host.notice(format!("更新分组失败: {err}"), cx);
+                                    });
+                                }
+                            }
+                        }),
+                );
+            }
+
+            // 新建分组：先关掉本弹窗再开分组表单（两张模态不叠加），建完直接把连接归进去。
+            let cid_new = conn_id.clone();
+            let host_new = host.clone();
+            let e_new = entity.clone();
+            // builder 是 `Fn`（会重跑），`seed` 每次现 clone 一份再交给点击闭包。
+            let seed_new = seed.clone();
+            let new_group = Button::new("nav-group-pick-new")
                 .ghost()
                 .xsmall()
                 .icon(Icon::empty().path("icons/plus.svg").text_color(accent))
-                .label(tr("新建分组"))
+                .label(tr("新建分组…"))
                 .text_color(accent)
-                .on_click({
-                    let entity = cx.entity();
-                    let host = self.host.clone();
-                    let seed = GroupFormSeed::for_new(self.next_group_name());
-                    move |_, window, app: &mut App| {
-                        let e = entity.clone();
-                        let host = host.clone();
-                        let seed = seed.clone();
-                        let cid = cid_new.clone();
-                        host.open_group_form(
-                            seed,
-                            window,
-                            app,
-                            Rc::new(move |gid, name, desc, app| {
-                                // 组内联编辑器：新建后直接把当前连接归入该组。
-                                let cid = cid.clone();
-                                e.update(app, |this, cx| {
-                                    let Some(new_gid) = this.save_group_form(gid, name, desc, cx)
-                                    else {
-                                        return;
-                                    };
-                                    let root = this.host.project_root();
-                                    if let Err(err) = crate::nav_store::add_to_group(
-                                        root.as_deref(),
-                                        &new_gid,
-                                        &cid,
-                                    ) {
-                                        this.host.notice(format!("归组失败: {err}"), cx);
-                                    }
-                                    this.reload_nav_org();
-                                    cx.notify();
-                                });
-                            }),
-                        );
-                    }
-                }),
-        );
+                .on_click(move |_, window, app| {
+                    let seed = seed_new.clone();
+                    let host = host_new.clone();
+                    let e = e_new.clone();
+                    let cid = cid_new.clone();
+                    window.close_dialog(app);
+                    host.open_group_form(
+                        seed,
+                        window,
+                        app,
+                        Rc::new(move |gid, name, desc, app| {
+                            let cid = cid.clone();
+                            e.update(app, |this, cx| {
+                                let Some(new_gid) = this.save_group_form(gid, name, desc, cx) else {
+                                    return;
+                                };
+                                let root = this.host.project_root();
+                                if let Err(err) =
+                                    crate::nav_store::add_to_group(root.as_deref(), &new_gid, &cid)
+                                {
+                                    this.host.notice(format!("归组失败: {err}"), cx);
+                                }
+                                this.reload_nav_org();
+                                cx.notify();
+                            });
+                        }),
+                    );
+                });
 
-        panel
+            let cancel = Button::new("nav-group-pick-cancel")
+                .ghost()
+                .xsmall()
+                .label(tr("取消"))
+                .on_click(|_, window, cx| window.close_dialog(cx));
+
+            dialog
+                .title(tr("移动到分组"))
+                .w(px(300.))
+                .child(body)
+                .footer(
+                    DialogFooter::new()
+                        .child(new_group)
+                        .child(div().flex_1().child(""))
+                        .child(cancel),
+                )
+        });
     }
 
     /// 行内「复制为模板」编辑器（右键「复制连接（模板）…」打开）：输入新名，回车提交。

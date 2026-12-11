@@ -370,9 +370,6 @@ pub struct NavViewState {
     /// 只作用于该组；未点过 / 该组已被删除时按钮禁用（`None` 或 ID 失效），
     /// 杜绝「一键收全部分组」的越界语义。
     active_group: Option<String>,
-    /// 最近使用过的连接 ID（新→旧；来自宿主最近连接记录，`reload_nav_org` 缓存，
-    /// 连接成功时由 `note_connection_used` 更新）。「最近连接排序」的数据源。
-    recent: Vec<String>,
     /// 连接 ID → **显式主组** ID（仅用户显式指定过的连接；缺省回退到分组排序推导）。
     primary_group: HashMap<String, String>,
     /// 节点 key → 该路径下的对象总数（= 子节点条数，来自一次拉全的结果）。
@@ -433,8 +430,6 @@ pub struct NavViewState {
     groups_loaded: bool,
     /// 折叠的自定义分组 ID（缺省展开）。
     collapsed_groups: HashSet<String>,
-    /// 正在内联编辑分组（归组）的连接 ID（None = 未打开）。
-    group_picker_for: Option<String>,
     /// 正在内联「复制为模板」的连接 ID（None = 未打开）。
     copy_for: Option<String>,
     /// 正在内联重命名的分组 ID（None = 未打开）。
