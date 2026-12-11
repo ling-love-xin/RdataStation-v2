@@ -614,5 +614,10 @@ system.total_bytes_spilled = 0
 「管理」按钮 → 中央「插件管理」tab 里的**默认收起**区块（`show_extensions: false`）。
 
 即：用户"入口也没有了"的直接原因是**面板空白**（面板里的东西一个都看不到）；面板本身不承载扩展入口。
-若要在本面板挂一个直达入口（页脚「引擎扩展」按钮 → 打开插件管理页并展开该区块），需要新增
-`PluginManagerPanel` 的外部展开 API + `Shared` 回调，属新增接线，等用户确认后再做。
+
+**已落地（2026-12-11 下午，用户确认「请加一个入口吧」）**：页脚新增「引擎扩展」按钮
+（`engine-health-open-extensions`，与「打开设置 · 洞察」同排）→ 先 `popover.dismiss`，再
+`shared.show_engine_extensions` → `open_engine_extensions_sheet`（右侧 Sheet，宽 42 rem）。
+新增接线：`PluginManagerPanel::expand_extensions`（幂等展开）+ `Shared::open_engine_extensions`
+（与 `open_plugin_manager` 分开：一个呈 tab，一个弹 Sheet）。
+决策与落点见 `docs/architecture/plugin/engine-extensions.md` §12。

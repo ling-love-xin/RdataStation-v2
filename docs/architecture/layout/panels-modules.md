@@ -73,6 +73,9 @@
 > "宿主转发渲染 / 取面板选中项"（例：M6 的存档详情读左栏选中项；状态栏读 Mock 面板的运行中任务——“面板被切走时任务还在跑”）。
 > `sidebar_panel` 是 2026-11-24 新增的同类弱句柄：数据对象面板借它开资产版本历史（取数与轮询泵在侧栏，面板只转发请求）。
 > `open_property` / `open_plugin_manager` / `open_mock_detail` / `open_config_center` 同列：中央 tab「已建则聚焦、未建则新建」的创建/聚焦通道（`open_config_center` 为配置中心页，2026-11-20 补登记）。
+> `open_engine_extensions`（2026-12-11）与上列不同型：它**不开 tab**，直接弹右侧 Sheet（引擎扩展管理面），
+> 内容实体复用 `plugin_manager` 的数据面。与 `open_plugin_manager` 拆两路是因为「呈 tab」与「弹管理面」是两个用户意图，
+> 合成一条会让"只想看一眼扩展"必须先进 tab。
 > `open_dashboard_request`（2026-11-25）：看板单例的唤起请求标志——状态栏 chip 置位，宿主 render 检测后 `defer_in` 经 `ensure_dashboard_panel` 建 / 聚焦（弱句柄复用同例）；`welcome_forced`：标题栏回家入口在有项目时强制唤回欢迎 tab 的显隐标志。
 > 注意 `plugin_manager` 是**强持有**（关 tab 后再次点击复用同一实体，搜索/筛选状态不丢），
 > `property_panel` 是弱句柄（关闭即释放，下次重建）。

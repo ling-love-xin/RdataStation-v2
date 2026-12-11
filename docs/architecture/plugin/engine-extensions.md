@@ -454,3 +454,48 @@ set_connection_auto_load}`（`duckdb/extensions/connection.rs`），界面在同
 | 原型色值 | 与 `assets/themes/rds-theme.json` 对表 | 暗/明两套 token 逐项取自 RDS Dark / RDS Light（`primary` `#E8846F`/`#BC5340`、`border` `#3C3C3C`/`#D4D4D4`、`warning` `#E3B341`、`danger` `#F14C4C`、`success` `#89D185`…），青色取 `chart.2 #0891B2`，未自造颜色 |
 | 原型视觉 | —— | **未验证**：本机不允许擅自开窗口截图，需人工过一眼 |
 | 窗口实机 | —— | 未实现 |
+
+## §12 落点裁决更新（2026-12-11）：真窗口 → 右侧 Sheet
+
+### 12.1 改了什么
+
+§4.1 / §4.2 写的是「状态栏 `cap_chip` → `open_engine_extensions_window`（独立真窗口 900×560）」。
+2026-12-11 用户裁决改为：
+
+| 项 | 原口径（§4） | 现口径（本节） |
+|---|---|---|
+| 入口 | 状态栏 `cap_chip`（与 `engine_chip` 并列） | **分析引擎浮层页脚一行按钮「引擎扩展」**（`engine-health-open-extensions`），与「打开设置 · 洞察」同排 |
+| 承载 | 独立真窗口（`TitleBar` + `window_min_size(900×560)` + `Root::new`） | **右侧 Sheet**（`window.open_sheet`，默认 `Placement::Right`，宽 42 rem） |
+| 内容 | 自己的两栏页面（清单 / 偏差 / 动作 / 审计） | **复用插件管理页的扩展区那一份渲染**（`render_extensions_body`），同一份数据两种容器 |
+| 打开顺序 | —— | 先 `expand_extensions`（让插件页区块与 Sheet 状态一致），再 `open_sheet` |
+
+理由（按用户原话）：
+1. 「请加一个入口吧」——分析引擎浮层里只放「扩展 N/M + 跳转」，完整管理面不挤进浮层（§7 原本就这么建议）；
+2. 「他的弹出窗口也是 sheet」——管理面用 Sheet 承载，不另开真窗口。
+
+### 12.2 落点
+
+| 文件 | 职责 |
+|---|---|
+| `crates/workbench/src/components/engine_extensions.rs`（新） | `open_engine_extensions_sheet(window, cx, manager)` + `EngineExtensionsView`（订阅 `PluginManagerPanel`，面板 `cx.notify()` 后自动重绘，避免停在「读取中…」） |
+| `crates/workbench/src/components/engine_health/sections.rs` | 页脚加「引擎扩展」按钮（先 `popover.dismiss` 再开 Sheet，否则 Sheet 被浮层压住） |
+| `crates/workbench/src/panels/shared.rs` | `open_engine_extensions` 宿主命令（与 `open_plugin_manager` 分开：一个呈 tab，一个弹 Sheet） |
+| `crates/workbench/src/view/workspace.rs` | 绑定回调（在插件管理页同一 `if let Some(panel)` 块里，复用同一实体） |
+| `crates/workbench/src/panels/plugin_manager/extensions.rs` | `render_extensions` 拆出 `render_extensions_body`（`pub(crate)`），加 `expand_extensions`（幂等展开，区别于 `toggle_extensions` 的开关语义） |
+
+### 12.3 仍未做（原 §4 里被保住的部分）
+
+- §4.1 的状态栏 `cap_chip` 与四态摘要**没有实现**：摘要缓存需要 `Shared` 新字段 + 后台刷新三处回写，
+  本次只保证「从分析引擎浮层能一步进入管理面」。要做 chip 时按 §4.1 原方案补。
+- §5.2 危险动作清单的文字确认、§4.3 的「审计」块：插件管理页那一份已有动作与留痕，Sheet 复用后同样具备；
+  但独立的「审计」时间线视图仍未做。
+
+### 12.4 验证
+
+| 项 | 方式 | 结果 |
+|---|---|---|
+| 类型检查 | `cargo check -p rds-workbench -j 1` | 通过 |
+| 单测 | `cargo test -p rds-workbench --lib -j 1` | **329 passed / 0 failed** |
+| Shared 字段白名单 | `cargo test -p rds-workbench --test ui_contract` 的 `shared_fields_are_whitelisted` | 通过（白名单补 `open_engine_extensions`） |
+| 尺寸契约 | 同上 `view_layer_has_no_raw_size_literals` | 仍 **1 条历史红**：`database/nav_view/editors.rs:252 .w(px(300.))`（来自他人提交 `25bbac35`，本次未动） |
+| 真机点验 | —— | **未验证**：本机不允许擅自开窗口截图，需人工点一次「分析引擎 → 引擎扩展」 |
