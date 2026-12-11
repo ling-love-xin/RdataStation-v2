@@ -621,3 +621,9 @@ system.total_bytes_spilled = 0
 新增接线：`PluginManagerPanel::expand_extensions`（幂等展开）+ `Shared::open_engine_extensions`
 （与 `open_plugin_manager` 分开：一个呈 tab，一个弹 Sheet）。
 决策与落点见 `docs/architecture/plugin/engine-extensions.md` §12。
+
+**同日第二批**：状态栏 `cap_chip`（`扩展 ?` / `扩展 · N 处偏差` / `扩展 N/M`）也补上了，排在
+`engine_chip` 左侧（`.children(mock_chip).child(cap_chip).child(engine_chip)`）。数字走
+`Shared::engine_extensions` 缓存，render 不 I/O：`claim_engine_extensions_probe()` 领一次 →
+`cx.defer_in` → 后台 `summarize_engine_extensions()` → 写回 + `notify_host`；打开管理面时
+`invalidate_engine_extensions()` 让下一帧重取。取数失败显示 `扩展 ?`，不假装「0 处偏差」。

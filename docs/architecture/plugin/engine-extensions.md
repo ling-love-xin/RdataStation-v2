@@ -483,19 +483,29 @@ set_connection_auto_load}`（`duckdb/extensions/connection.rs`），界面在同
 | `crates/workbench/src/view/workspace.rs` | 绑定回调（在插件管理页同一 `if let Some(panel)` 块里，复用同一实体） |
 | `crates/workbench/src/panels/plugin_manager/extensions.rs` | `render_extensions` 拆出 `render_extensions_body`（`pub(crate)`），加 `expand_extensions`（幂等展开，区别于 `toggle_extensions` 的开关语义） |
 
-### 12.3 仍未做（原 §4 里被保住的部分）
+### 12.3 状态栏 chip（`cap_chip`）：同日第二批补齐
 
-- §4.1 的状态栏 `cap_chip` 与四态摘要**没有实现**：摘要缓存需要 `Shared` 新字段 + 后台刷新三处回写，
-  本次只保证「从分析引擎浮层能一步进入管理面」。要做 chip 时按 §4.1 原方案补。
-- §5.2 危险动作清单的文字确认、§4.3 的「审计」块：插件管理页那一份已有动作与留痕，Sheet 复用后同样具备；
-  但独立的「审计」时间线视图仍未做。
+§4.1 的四态 chip 按原方案落地：
+
+| 项 | 实现 |
+|---|---|
+| 位置 | `render_status_bar` 里 `.children(mock_chip).child(cap_chip).child(engine_chip)`——紧挨 `engine_chip` 左侧 |
+| 文案 | `engine_extensions::chip_text(summary)`，四态：`扩展 ?` / `扩展 · N 处偏差` / `扩展 N/M`；有偏差时偏差优先，不显示计数 |
+| 警示点 | 有偏差时前置 `size_1p5` 圆点，色取 `theme.colors.warning`（主题 token，不硬编码） |
+| 取数 | `summarize_engine_extensions()` 跑 `engine::duckdb::extensions::inventory()` 折四个数（`abilities` / `ready` / `drift` / `probed`）；**只在后台线程跑** |
+| 缓存 | `Shared.engine_extensions`（`EngineExtensionProbe`：`Cell<summary>` + `Cell<requested>`） |
+| 首帧触发 | `render_status_bar` 里 `claim_engine_extensions_probe()` 领一次 → `cx.defer_in` → `cx.spawn` + `cx.background_spawn` 取数 → `set_engine_extension_summary` + `notify_host` |
+| 再取时机 | 打开管理面时 `invalidate_engine_extensions()`（把 `requested` 置回，下一帧重取）。**不做动作级联动**：装 / 移除都发生在 Sheet 里，关掉之后状态栏那一帧总能拿到新数；正在看 Sheet 时 chip 落后一次是可接受的（它只是概览，权威读数在管理面） |
+| 取失败 | `probed: false` → 显示 `扩展 ?`，**不假装**「0 处偏差」 |
+
+仍未做：§4.3 的独立「审计」时间线视图（插件管理页那一份已有动作与留痕，Sheet 复用后同样具备，但没有单独时间线）。
 
 ### 12.4 验证
 
 | 项 | 方式 | 结果 |
 |---|---|---|
 | 类型检查 | `cargo check -p rds-workbench -j 1` | 通过 |
-| 单测 | `cargo test -p rds-workbench --lib -j 1` | **329 passed / 0 failed** |
-| Shared 字段白名单 | `cargo test -p rds-workbench --test ui_contract` 的 `shared_fields_are_whitelisted` | 通过（白名单补 `open_engine_extensions`） |
+| 单测 | `cargo test -p rds-workbench --lib -j 1` | **333 passed / 0 failed**（含 chip 四态 4 条） |
+| Shared 字段白名单 | `cargo test -p rds-workbench --test ui_contract` 的 `shared_fields_are_whitelisted` | 通过（白名单按字母序补 `engine_extensions`——**插错位置会红**，比较的是排序后的整表） |
 | 尺寸契约 | 同上 `view_layer_has_no_raw_size_literals` | 仍 **1 条历史红**：`database/nav_view/editors.rs:252 .w(px(300.))`（来自他人提交 `25bbac35`，本次未动） |
-| 真机点验 | —— | **未验证**：本机不允许擅自开窗口截图，需人工点一次「分析引擎 → 引擎扩展」 |
+| 真机点验 | —— | **未验证**：本机不允许擅自开窗口截图，需人工点一次「分析引擎 → 引擎扩展」与状态栏 `扩展 …` chip |
