@@ -335,6 +335,9 @@ impl<'a> ScratchpadChrome<'a> {
                     max_height_rems: SP_TOOLBAR_CUSTOMIZE_MAX_HEIGHT,
                     // 草稿箱没有"全局默认"这回事：重置 = 回出厂（左 6 右 2）
                     save_default_label: None,
+                    // 草稿箱工具栏把按钮平铺在左右两组里、不读 `render`：
+                    // 摆画法开关只会点了没反应
+                    group_render: false,
                 },
                 rows,
                 scratchpad_toolbar::icon_of_item,

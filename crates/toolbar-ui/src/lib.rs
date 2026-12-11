@@ -191,6 +191,12 @@ pub struct CustomizeConfig {
     pub max_height_rems: f32,
     /// 底部「设为默认」按钮的文案；`None` = 该工具栏不提供"存默认"（只回出厂重置）
     pub save_default_label: Option<&'static str>,
+    /// 面板是否提供「画法」菜单（下拉组 / 平铺 / 只显首项）
+    ///
+    /// 只有工具栏**真的按 `render` 分支渲染**时才置 `true`。草稿箱的工具栏把所有按钮平铺在
+    /// 左右两个 `ToolbarGroup` 里、不看 `render`，对它就别摆这组开关——摆了点了没反应，
+    /// 比不给更糟。
+    pub group_render: bool,
 }
 
 impl CustomizeConfig {
@@ -849,7 +855,7 @@ where
 
 /// 组的排布菜单：整组移动 / 画法 / 与下一组合并 / 换区
 fn group_menu<I, O>(
-    _config: CustomizeConfig,
+    config: CustomizeConfig,
     group: GroupId,
     render: GroupRender,
     side: Option<Side>,
@@ -910,22 +916,25 @@ where
                         },
                     )),
             )
-            .item(PopupMenuItem::Separator)
-            // 画法三项：当前形态打勾并禁用（再点一次没有意义）
-            .item(render_menu_item(render, GroupRender::Split, group, &on_op))
-            .item(render_menu_item(render, GroupRender::Flat, group, &on_op))
-            .item(render_menu_item(
-                render,
-                GroupRender::HeadOnly,
-                group,
-                &on_op,
-            ))
-            .item(PopupMenuItem::Separator)
-            .item(
-                PopupMenuItem::new("与下一组合并")
-                    .disabled(last)
-                    .on_click(dispatch(&on_op, ToolbarOp::MergeWithNext { group })),
-            );
+            .item(PopupMenuItem::Separator);
+        // 画法三项只在"工具栏真的读 render"时摆：当前形态打勾并禁用（再点一次没有意义）
+        if config.group_render {
+            menu = menu
+                .item(render_menu_item(render, GroupRender::Split, group, &on_op))
+                .item(render_menu_item(render, GroupRender::Flat, group, &on_op))
+                .item(render_menu_item(
+                    render,
+                    GroupRender::HeadOnly,
+                    group,
+                    &on_op,
+                ))
+                .item(PopupMenuItem::Separator);
+        }
+        menu = menu.item(
+            PopupMenuItem::new("与下一组合并")
+                .disabled(last)
+                .on_click(dispatch(&on_op, ToolbarOp::MergeWithNext { group })),
+        );
         if let Some(current) = side {
             menu = menu.item(PopupMenuItem::Separator).item(
                 PopupMenuItem::new(flip_label(current))
@@ -1080,6 +1089,7 @@ mod tests {
             width_rems: 22.0,
             max_height_rems: 24.0,
             save_default_label,
+            group_render: true,
         }
     }
 

@@ -87,6 +87,8 @@ pub fn render(entity: Entity<EditorView>) -> AnyElement {
             max_height_rems: crate::chrome::TOOLBAR_CUSTOMIZE_MAX_HEIGHT,
             // 编辑器工具栏是"全局默认布局"的持有者：其它文档「重置」都回到这份（刀 3）
             save_default_label: Some("设为默认"),
+            // 编辑器工具栏按 `render` 三态分支渲染（下拉 / 平铺 / 只显首项），所以摆画法开关
+            group_render: true,
         },
         rows,
         crate::chrome::toolbar::icon_of_item,
