@@ -588,7 +588,9 @@ v2:<主槽>;<副槽>
 
 ### 17.6 面板：Popover → Sheet
 
-**事实**：`Sheet::new(window, cx)` + `title / footer / size(DefiniteLength) / resizable / overlay / overlay_closable / on_close`（`vendor/gpui-component/src/sheet.rs:75-129`）；`WindowExt::open_sheet` 默认 `Placement::Right`（`window_ext.rs:146-151`）。项目已有 5 处用法（`group_manager_dialog` / `tag_manager_dialog` / `tag_assign_dialog` / `saved_view_dialog` / `engine_health`），模式成熟。
+**事实**：`Sheet::new(window, cx)` + `title / footer / size(DefiniteLength) / resizable / overlay / overlay_closable / on_close`（`vendor/gpui-component/src/sheet.rs:75-129`）；`WindowExt::open_sheet` 默认 `Placement::Right`（`window_ext.rs:146-151`）。项目现有 2 处用法（`saved_view_dialog` / `engine_extensions`）。
+
+> 2026-12-11 变更：`group_manager_dialog` / `tag_manager_dialog` / `tag_assign_dialog` 三处**已改回模态 Dialog**（用户裁决：这类面板是增删改查，标题 / 错误位 / 底部按钮须固定在框内，贴边抽屉不合适）。Sheet 只留给「边看主界面边改」的场景。
 
 **硬约束**：builder 是 `Fn`，层重建会再跑一遍（`window_ext.rs:26-29`）→ 布局状态必须留在 `EditorPanel` / `ScratchpadView` 实体里，闭包只读 + 回调用 weak entity，**不能**在 builder 里建实体或存状态。
 
