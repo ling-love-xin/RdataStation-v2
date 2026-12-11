@@ -128,7 +128,6 @@ pub struct LoadedExtension {
 }
 
 /// 装 / 加载一个扩展（幂等：已装的走 `LOAD`，缺文件才 `INSTALL`）
-///
 /// 顺序刻意是「先 `LOAD`、不行再 `INSTALL`」：`INSTALL` 会联网（企业内网里是「莫名卡住」），
 /// 而已经装好的机器上 `LOAD` 必定成功——日常路径不该付出一次网络往返。
 ///
@@ -156,6 +155,58 @@ pub fn ensure(conn: &Connection, ability: ExtensionAbility) -> Result<LoadedExte
         )
     })?;
     Ok(describe(conn, ability, true))
+}
+
+/// 界面上「安装」的唯一入口：临时内存连接 + 系统作用域 + `ensure`
+///
+/// 只在用户点的时候跑（会联网）。`ensure` 是幂等的「先 LOAD 后 INSTALL」，
+/// 已经装好的机器上不会重复下载。
+///
+/// 作用域取 [`DuckDbScope::System`]：引擎扩展字节是全项目共用的一份
+/// （`<RDS_HOME>/third_party/duckdb`），装进项目目录就成了 N 个项目 N 份。
+pub fn install_to_extensions_dir(ability: ExtensionAbility) -> Result<String, String> {
+    let conn = Connection::open_in_memory().map_err(|error| format!("开临时内存连接失败：{error}"))?;
+    rds_store::duckdb_config::configure(&conn, rds_store::duckdb_config::DuckDbScope::System)
+        .map_err(|error| format!("按系统作用域配置扩展目录失败：{error}"))?;
+    let loaded = ensure(&conn, ability)?;
+    record_best_effort("ui", &loaded);
+    Ok(if loaded.freshly_installed {
+        format!(
+            "已安装 {}（{}），当前进程已加载；项目引擎要等下一次 `ensure` 才会用上它",
+            loaded.name, loaded.kernel_version
+        )
+    } else {
+        format!(
+            "{} 本来就在扩展目录里，这次只做了加载；要换一份请点「重装」",
+            loaded.name
+        )
+    })
+}
+
+/// 界面上「重装」的唯一入口：显式 `INSTALL` 覆盖同名文件，再 `LOAD`
+///
+/// 与 [`ensure`] 的区别是**不先试 LOAD**：重装的意思就是要一份新字节，
+/// 旧文件在盘上也要覆盖掉。社区扩展（oracle）照样带 `FROM community`。
+pub fn reinstall_to_extensions_dir(ability: ExtensionAbility) -> Result<String, String> {
+    let conn = Connection::open_in_memory().map_err(|error| format!("开临时内存连接失败：{error}"))?;
+    rds_store::duckdb_config::configure(&conn, rds_store::duckdb_config::DuckDbScope::System)
+        .map_err(|error| format!("按系统作用域配置扩展目录失败：{error}"))?;
+    let name = ability.extension();
+    let install_sql = match ability.repository() {
+        Some(repository) => format!("INSTALL {name} FROM {repository}; LOAD {name}"),
+        None => format!("INSTALL {name}; LOAD {name}"),
+    };
+    conn.execute_batch(&install_sql).map_err(|error| {
+        format!(
+            "重装 {name} 失败（需要能访问 DuckDB 扩展源）：{error}；磁盘上的旧文件可能没被替换"
+        )
+    })?;
+    let loaded = describe(&conn, ability, true);
+    record_best_effort("ui", &loaded);
+    Ok(format!(
+        "已重装 {}（{}）；指纹变了，点「校验」确认一下",
+        loaded.name, loaded.kernel_version
+    ))
 }
 
 /// 查权威 install_path 并从路径解析内核版本 / 平台，组装结果
