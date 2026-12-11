@@ -109,12 +109,22 @@ pub struct ConnectionExtensionFile {
     pub allowed: bool,
     /// 策略里登记的指纹（没登记为 `None`）
     pub registered_sha256: Option<String>,
+    /// 盘上没有这份字节（白名单点名但文件不在，或文件读不动）
+    pub missing: bool,
 }
 
 impl ConnectionExtensionFile {
     /// 指纹是否与登记一致（没登记、或字节变了都不一致）
     pub fn fingerprint_ok(&self) -> bool {
         self.registered_sha256.as_deref() == Some(self.sha256.as_str())
+    }
+
+    /// 字节今天在不在盘上
+    ///
+    /// 白名单里点名、但文件已经被删掉的名字也要占一行——否则「撤销 / 补齐」都没有落点，
+    /// 用户只能去手改 TOML。
+    pub fn present(&self) -> bool {
+        !self.missing
     }
 }
 
@@ -137,40 +147,59 @@ pub fn connection_extension_files(
         }
     };
     let dir = ProjectPaths::new(project).duckdb_extensions_dir();
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(format!("读扩展目录失败（{}）：{error}", dir.display())),
-    };
-
     let mut files = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(name) = extension_name_of(&path) else {
-            continue;
-        };
-        // 允许与否只看名字：指纹算不出来不影响「这个扩展名在白名单里」这件事
-        let allowed = policy.allows(&name);
-        match super::sha256_of(&path) {
-            Ok((sha256, size)) => files.push(ConnectionExtensionFile {
-                allowed,
-                registered_sha256: policy.files.get(&name).cloned(),
-                name,
-                file: path,
-                sha256,
-                size,
-            }),
-            // 单个文件读不动不该让整张表消失，但静默丢掉又会让用户以为文件不在：
-            // 按名字保留一行，指纹位置写清原因，动作按钮照样可用（允许会失败并报原话）
-            Err(error) => files.push(ConnectionExtensionFile {
-                name,
-                allowed,
-                registered_sha256: None,
-                sha256: format!("读取失败：{error}"),
-                file: path,
-                size: 0,
-            }),
+    // 目录不存在不是错误（还没连过 duckdb 是常态），但白名单里的名字仍要占一行
+    match std::fs::read_dir(&dir) {
+        Ok(entries) => {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(name) = extension_name_of(&path) else {
+                    continue;
+                };
+                // 允许与否只看名字：指纹算不出来不影响「这个扩展名在白名单里」这件事
+                let allowed = policy.allows(&name);
+                match super::sha256_of(&path) {
+                    Ok((sha256, size)) => files.push(ConnectionExtensionFile {
+                        allowed,
+                        registered_sha256: policy.files.get(&name).cloned(),
+                        name,
+                        file: path,
+                        sha256,
+                        size,
+                        missing: false,
+                    }),
+                    // 单个文件读不动不该让整张表消失，但静默丢掉又会让用户以为文件在：
+                    // 按名字保留一行并标成 missing，指纹位置写清原因
+                    Err(error) => files.push(ConnectionExtensionFile {
+                        name,
+                        allowed,
+                        registered_sha256: None,
+                        sha256: format!("读取失败：{error}"),
+                        file: path,
+                        size: 0,
+                        missing: true,
+                    }),
+                }
+            }
         }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("读扩展目录失败（{}）：{error}", dir.display())),
+    }
+
+    // 白名单点名、但盘上没有的名字也列出来：撤销与补齐要有落点
+    for name in policy.allow.iter() {
+        if files.iter().any(|file| &file.name == name) {
+            continue;
+        }
+        files.push(ConnectionExtensionFile {
+            name: name.clone(),
+            file: dir.join(format!("{name}.duckdb_extension")),
+            sha256: String::new(),
+            size: 0,
+            allowed: true,
+            registered_sha256: policy.files.get(name).cloned(),
+            missing: true,
+        });
     }
     files.sort_by(|left, right| left.name.cmp(&right.name));
     Ok(files)
@@ -292,6 +321,60 @@ pub fn plan_connection_extensions(
         }
     }
     plan
+}
+
+// ---------- 安装 / 重装 ----------
+
+/// 装（或重装）一个扩展到**本项目**的连接扩展目录
+///
+/// 这不是扩展市场：调用方只能传已经出现在清单里的名字（磁盘上的文件、或白名单里点名过的），
+/// 界面也只对那几行给按钮。名字仍然按字母数字下划线校验——它会拼进 `INSTALL`，
+/// 是不可信输入。
+///
+/// 联网语义照实说：`INSTALL` 要访问 DuckDB 官方扩展仓库；离线时返回仓库原话，
+/// 界面直接展示。装完**不改策略**——新字节与旧登记指纹必然不一致，界面会变成
+/// 「已允许，但指纹不符」，用户点一次「允许」才真正放行。这一步故意不自动做：
+/// 静默把新字节纳入信任，等于把「指纹」这件事作废。
+pub fn install_connection_extension(project: &Path, name: &str) -> Result<String, String> {
+    if !valid_extension_name(name) {
+        return Err(format!(
+            "扩展名不合法：{name:?}（只允许小写字母、数字与下划线）"
+        ));
+    }
+    let dir = ProjectPaths::new(project).duckdb_extensions_dir();
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| format!("建扩展目录失败（{}）：{error}", dir.display()))?;
+
+    let conn = duckdb::Connection::open_in_memory()
+        .map_err(|error| format!("开临时内存连接失败：{error}"))?;
+    // 路径里可能有单引号（Windows 用户名），按 SQL 字面量规则转义
+    let escaped = dir.display().to_string().replace('\'', "''");
+    conn.execute_batch(&format!("SET extension_directory = '{escaped}';"))
+        .map_err(|error| format!("设置扩展目录失败（{}）：{error}", dir.display()))?;
+    conn.execute_batch(&format!("INSTALL {name};"))
+        .map_err(|error| format!("安装 {name} 失败（需要联网访问 DuckDB 扩展仓库）：{error}"))?;
+
+    let file = dir.join(format!("{name}.duckdb_extension"));
+    if !file.exists() {
+        return Err(format!(
+            "INSTALL 完成但扩展目录里没有 {name}（{}），请检查扩展目录设置",
+            file.display()
+        ));
+    }
+    Ok(format!(
+        "已安装 {name} 到项目扩展目录；新字节需要点一次「允许」才会被建连时加载"
+    ))
+}
+
+/// 扩展名白名单校验：小写字母、数字、下划线，非空
+///
+/// 这个串会进 `INSTALL {name}`，所以必须是白名单而不是黑名单。
+fn valid_extension_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
 }
 
 /// `xxx.duckdb_extension` → `xxx`；别的文件一律不算扩展
@@ -488,6 +571,55 @@ mod tests {
         );
         let policy_path = paths::ProjectPaths::new(&dir).connection_extensions_policy();
         assert!(!policy_path.exists(), "失败路径不落盘");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 白名单点名但盘上没有的名字也要占一行：否则「撤销 / 补齐」没有落点
+    #[test]
+    fn allow_listed_but_missing_file_still_gets_a_row() {
+        let dir = temp_project("missing-row");
+        let mut policy = ConnectionExtensionsPolicy::default();
+        policy.allow = vec!["iceberg".into()];
+        policy.files.insert("iceberg".into(), "deadbeef".into());
+        let policy_path = paths::ProjectPaths::new(&dir).connection_extensions_policy();
+        std::fs::create_dir_all(policy_path.parent().expect("父目录")).expect("建目录");
+        rds_store::duckdb_policy::save_connection(&policy_path, &policy).expect("写策略");
+
+        let files = super::connection_extension_files(&dir).expect("列");
+        let iceberg = files
+            .iter()
+            .find(|file| file.name == "iceberg")
+            .expect("白名单里的名字要出现");
+        assert!(iceberg.allowed && !iceberg.present(), "已允许但盘上没有");
+        assert!(!iceberg.fingerprint_ok(), "没有字节就谈不上指纹一致");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 扩展名会拼进 `INSTALL`：只收白名单字符，注入串必须在碰文件系统之前被拒
+    #[test]
+    fn install_rejects_names_that_could_inject_sql() {
+        let dir = temp_project("install-name");
+        for bad in [
+            "json; DROP TABLE x",
+            "json'--",
+            "JSON",
+            "../evil",
+            "",
+            "json extension",
+        ] {
+            let error = super::install_connection_extension(&dir, bad)
+                .expect_err(&format!("{bad:?} 必须被拒"));
+            assert!(
+                error.contains("扩展名不合法"),
+                "{bad:?} 的报错应点明名字问题：{error}"
+            );
+        }
+        assert!(
+            !paths::ProjectPaths::new(&dir).duckdb_extensions_dir().exists(),
+            "名字不合法时不该已经建出目录"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

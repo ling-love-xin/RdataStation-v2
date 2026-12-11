@@ -40,8 +40,8 @@ mod verify;
 
 pub use connection::{
     ConnectionExtensionFile, ConnectionLoadPlan, ConnectionPolicyView, allow_connection_extension,
-    connection_extension_files, load_connection_policy, plan_connection_extensions,
-    revoke_connection_extension, set_connection_auto_load,
+    connection_extension_files, install_connection_extension, load_connection_policy,
+    plan_connection_extensions, revoke_connection_extension, set_connection_auto_load,
 };
 pub use inventory::{ExtensionDrift, ExtensionEntry, ExtensionInventory, inventory};
 pub use reconcile::{ReconcileAction, ReconcileOutcome, apply as reconcile_extension};
