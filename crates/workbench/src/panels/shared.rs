@@ -498,6 +498,12 @@ pub struct Shared {
     /// 与 `open_property` 同形：面板创建 / `add_panel_view` 需要 `Window`，
     /// 因此走宿主回调；管理页实体由 `WorkbenchView` 持有，关 tab 后可再次挂回。
     pub open_plugin_manager: Rc<RefCell<Option<Rc<dyn Fn(&mut Window, &mut App)>>>>,
+    /// 打开 / 聚焦「插件管理」页**并展开其中的「引擎扩展」区**的宿主命令。
+    ///
+    /// 与 `open_plugin_manager` 分开而不是加参数：那个负责「把 tab 呈出来」，
+    /// 展开动作要落在面板实体上（`PluginManagerPanel::expand_extensions`），
+    /// 只有宿主知道两边怎么串（先 present，再 expand）。调用方是分析引擎浮层页脚。
+    pub open_engine_extensions: Rc<RefCell<Option<Rc<dyn Fn(&mut Window, &mut App)>>>>,
     /// 打开 / 聚焦「配置中心」中央 tab 并切到指定域的宿主命令（连接对话框三处「管理」调用）。
     ///
     /// 带域参数：页是单实例，已经在别的域时只需切域 + 聚焦，不能重建上下文。
@@ -611,6 +617,7 @@ impl Shared {
             property_panel: Rc::new(RefCell::new(None)),
             open_property: Rc::new(RefCell::new(None)),
             open_plugin_manager: Rc::new(RefCell::new(None)),
+            open_engine_extensions: Rc::new(RefCell::new(None)),
             open_config_center: Rc::new(RefCell::new(None)),
             open_config_center_at: Rc::new(RefCell::new(None)),
             scratchpad_search: Rc::new(RefCell::new(None)),
@@ -986,6 +993,17 @@ impl Shared {
         // 没有回调时返回 false：调用方得知道“这一下其实什么也没发生”，
         // 点了没反应是最难查的那种问题
         let Some(open) = self.open_plugin_manager.borrow().clone() else {
+            return false;
+        };
+        open(window, cx);
+        true
+    }
+
+    /// 打开 / 聚焦插件管理页，并展开其中的「引擎扩展」区（分析引擎浮层页脚入口）。
+    ///
+    /// 同样按「没挂上就返回 false」的口径：宿主没绑定时调用方要知道这一下没发生。
+    pub fn show_engine_extensions(&self, window: &mut Window, cx: &mut App) -> bool {
+        let Some(open) = self.open_engine_extensions.borrow().clone() else {
             return false;
         };
         open(window, cx);

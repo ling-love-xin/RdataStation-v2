@@ -993,6 +993,17 @@ impl WorkbenchView {
                         }
                         crate::panels::focus_plugin_manager_tab(&panel_for_open, window, cx);
                     }));
+                // 引擎扩展入口（分析引擎浮层页脚）：独立 Sheet —— 不挤进那层浮层，
+                // 也不占一个中央 tab。内容实体仍是插件管理页（数据面在它手上）。
+                let panel_for_ext = panel.clone();
+                *shared.open_engine_extensions.borrow_mut() =
+                    Some(Rc::new(move |window: &mut Window, cx: &mut App| {
+                        crate::components::engine_extensions::open_engine_extensions_sheet(
+                            window,
+                            cx,
+                            panel_for_ext.clone(),
+                        );
+                    }));
             }
         }
 

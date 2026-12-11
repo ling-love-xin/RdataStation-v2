@@ -136,6 +136,18 @@ impl super::PluginManagerPanel {
         cx.notify();
     }
 
+    /// 供外部入口调用（分析引擎浮层页脚）：把「引擎扩展」区展开，已在展开就只补一次加载。
+    ///
+    /// 与 [`Self::toggle_extensions`] 分开：那个是开关（展开 ⇄ 收起），这个是**幂等展开** ——
+    /// 从别处跳进来时区可能已经是展开态，再 toggle 一次会把它收掉。
+    pub(crate) fn expand_extensions(&mut self, cx: &mut Context<Self>) {
+        self.show_extensions = true;
+        if !self.extensions.borrow().loaded && !self.extensions.borrow().loading {
+            self.load_extensions(cx);
+        }
+        cx.notify();
+    }
+
     /// 重新读一遍清单（后台读，回主线程写状态）
     ///
     /// 读盘包含「开临时内存连接查 `duckdb_extensions()`」，必须在后台 executor 上做：
@@ -590,9 +602,25 @@ pub(super) fn render_extensions(
     }
     drop(board);
 
-    let body = shown.then(|| {
-        let board = this.extensions.borrow();
-        let mut body = div()
+    let body = shown.then(|| render_extensions_body(this, theme, manager.clone()));
+
+    div().v_flex().child(header).children(body)
+}
+
+/// 主体：清单（含偏差 / 处置结果）+ 未装能力 + 项目策略 + 连接策略。
+///
+/// 从 [`render_extensions`] 里抽出来，是为了让「引擎扩展」Sheet 复用同一份渲染，
+/// 不必为独立管理面再写第二套（同一份数据、两种容器）。
+///
+/// 只吃 `&Theme` + `Entity`、不碰 `Context`：Sheet 的 builder 是 `Fn`（可能多次运行），
+/// 这里必须便宜、无 I/O。
+pub(crate) fn render_extensions_body(
+    this: &super::PluginManagerPanel,
+    theme: &Theme,
+    manager: Entity<super::PluginManagerPanel>,
+) -> Div {
+    let board = this.extensions.borrow();
+    let mut body = div()
             .v_flex()
             .gap_1()
             .px_4()
@@ -784,9 +812,6 @@ pub(super) fn render_extensions(
             &manager,
         ));
         body
-    });
-
-    div().v_flex().child(header).children(body)
 }
 
 /// 一行「本项目允许这个能力吗」：左侧能力文案 + 扩展名，右侧受控开关

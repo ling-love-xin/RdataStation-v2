@@ -58,6 +58,8 @@ pub(super) fn footer(
     let theme = cx.theme().clone();
     let refresh = view.clone();
     let settings_view = view.clone();
+    let extensions_workbench = workbench.clone();
+    let extensions_popover = popover.clone();
     let last_refresh = view::clock_of(settings_view.read(cx));
     div()
         .h_flex()
@@ -80,16 +82,36 @@ pub(super) fn footer(
                 ),
         )
         .child(
-            view::panel_button("engine-health-open-settings", "打开设置 · 洞察").on_click(
-                move |_, window, app| {
-                    popover.update(app, |state, cx| state.dismiss(window, cx));
-                    if let Some(workbench) = workbench.clone().upgrade() {
-                        workbench.update(app, |this, cx| {
-                            this.open_settings_at(Some("insight"), window, cx);
-                        });
-                    }
-                },
-            ),
+            div()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                // 引擎扩展入口：DuckDB 扩展是「引擎能力」的扩容面，独立管理页（不塞进本浮层）。
+                // 打开后收起自己 —— 否则插件页会被这层浮层压在下面。
+                .child(
+                    view::panel_button("engine-health-open-extensions", "引擎扩展").on_click(
+                        move |_, window, app| {
+                            extensions_popover.update(app, |state, cx| state.dismiss(window, cx));
+                            if let Some(workbench) = extensions_workbench.clone().upgrade() {
+                                workbench.update(app, |this, cx| {
+                                    this.shared.show_engine_extensions(window, cx);
+                                });
+                            }
+                        },
+                    ),
+                )
+                .child(
+                    view::panel_button("engine-health-open-settings", "打开设置 · 洞察").on_click(
+                        move |_, window, app| {
+                            popover.update(app, |state, cx| state.dismiss(window, cx));
+                            if let Some(workbench) = workbench.clone().upgrade() {
+                                workbench.update(app, |this, cx| {
+                                    this.open_settings_at(Some("insight"), window, cx);
+                                });
+                            }
+                        },
+                    ),
+                ),
         )
 }
 

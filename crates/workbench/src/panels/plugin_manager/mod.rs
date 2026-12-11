@@ -30,7 +30,7 @@ use widgets::PluginFilter;
 
 mod cards;
 mod detail;
-mod extensions;
+pub(crate) mod extensions;
 mod render;
 #[cfg(test)]
 mod tests;

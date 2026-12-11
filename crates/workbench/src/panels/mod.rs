@@ -69,6 +69,9 @@ pub use editor::EditorPanel;
 pub use left_tabs::{DatabaseNavPanel, PluginPanel, ResourcePanelTab, ScratchPanel};
 pub use metadata_search::{MetadataSearchHostPanel, focus_metadata_search_tab};
 pub use plugin_manager::{PluginManagerPanel, focus_plugin_manager_tab};
+// 「引擎扩展」Sheet 复用插件管理页里的那一份主体渲染（同一份数据、两种容器）：
+// `mod plugin_manager` 本身是私有的，这里按 crate 内 re-export，不扩大对外可见性。
+pub(crate) use plugin_manager::extensions;
 pub use project_picker::ProjectPickerPanel;
 pub use property_panel::{PropertyHostPanel, focus_property_tab};
 pub use right::RightSidebarPanel;

@@ -1179,6 +1179,9 @@ fn shared_fields_are_whitelisted() {
         "open_config_center_at",
         // 统计看板唤起请求标志（2026-11-25）：状态栏 chip 置位，render defer 建 / 聚焦面板。
         "open_dashboard_request",
+        // 引擎扩展管理面（2026-12-11）：宿主命令，打开「引擎扩展」Sheet。
+        // 与 `open_plugin_manager` 拆两路——那个只呈 tab，本入口要直接弹管理面。
+        "open_engine_extensions",
         "open_mock_detail",
         "open_plugin_manager",
         "open_property",
