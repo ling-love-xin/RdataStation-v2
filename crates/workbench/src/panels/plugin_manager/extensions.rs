@@ -24,9 +24,9 @@ use gpui_kit::*;
 use engine::duckdb::extensions::{
     AbilityPolicyRow, ConnectionExtensionFile, ConnectionPolicyView, ExtensionDrift,
     ExtensionEntry, ExtensionInventory, ReconcileAction, allow_connection_extension,
-    connection_extension_files, disable_project_ability, enable_project_ability, inventory,
-    load_connection_policy, project_ability_rows, reconcile_extension, revoke_connection_extension,
-    set_connection_auto_load,
+    connection_extension_files, disable_project_ability, enable_project_ability,
+    install_connection_extension, inventory, load_connection_policy, project_ability_rows,
+    reconcile_extension, revoke_connection_extension, set_connection_auto_load,
 };
 
 use crate::ui;
@@ -366,6 +366,48 @@ impl super::PluginManagerPanel {
                         },
                     ),
                     Err(error) => (false, error),
+                });
+                drop(state);
+                this.load_extensions(cx);
+            });
+        }).detach();
+    }
+
+    /// 装（或重装）一个连接侧扩展
+    ///
+    /// 只对清单里已经出现过的名字给按钮——这不是扩展市场，不接受任意包名。
+    /// 装完不改策略：新字节与旧登记必然不一致，界面会变成「指纹不符」，
+    /// 用户再点一次「允许」才真正放行。
+    pub(crate) fn install_connection_file(&self, name: String, cx: &mut Context<Self>) {
+        let board: Rc<RefCell<ExtensionBoard>> = self.extensions.clone();
+        {
+            let mut state = board.borrow_mut();
+            if state.connection_file_busy.is_some() {
+                return;
+            }
+            state.connection_file_busy = Some(name.clone());
+            state.connection_notice = None;
+        }
+        cx.notify();
+
+        let label = name.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let project = shared::duckdb_root::current_project();
+                    let Some(root) = project.as_deref() else {
+                        return Err("没有打开项目：连接侧扩展落在项目目录里".to_string());
+                    };
+                    install_connection_extension(root, &name)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let mut state = this.extensions.borrow_mut();
+                state.connection_file_busy = None;
+                state.connection_notice = Some(match result {
+                    Ok(message) => (true, message),
+                    Err(error) => (false, format!("{label}：{error}")),
                 });
                 drop(state);
                 this.load_extensions(cx);
@@ -918,13 +960,20 @@ fn render_connection_file_row(
         })
     };
 
-    let fingerprint = if file.sha256.len() >= 12 {
+    let fingerprint = if !file.present() {
+        "—".to_string()
+    } else if file.sha256.len() >= 12 {
         format!("{}…", &file.sha256[..12])
     } else {
         file.sha256.clone()
     };
     let (status, tone) = if busy {
-        ("写入中…".to_string(), theme.colors.muted_foreground)
+        ("处理中…".to_string(), theme.colors.muted_foreground)
+    } else if !file.present() {
+        (
+            "文件不在扩展目录".to_string(),
+            theme.colors.warning,
+        )
     } else if file.allowed && file.fingerprint_ok() {
         ("已允许（指纹一致）".to_string(), theme.colors.success)
     } else if file.allowed {
@@ -934,6 +983,30 @@ fn render_connection_file_row(
         )
     } else {
         ("未允许".to_string(), theme.colors.muted_foreground)
+    };
+
+    // 安装 / 重装：只对清单里已有的名字，不接受任意包名（这不是扩展市场）
+    let install_name = file.name.clone();
+    let install_manager = manager.clone();
+    let install_label = if file.present() { "重装" } else { "安装" };
+    let install = Button::new(SharedString::from(format!(
+        "connection-extension-install-{}",
+        file.name
+    )))
+    .ghost()
+    .label(tr(install_label))
+    .with_size(Size::XSmall)
+    .tooltip(tr("从 DuckDB 扩展仓库下载到本项目扩展目录（需要联网）；装完要重新「允许」"))
+    .disabled(busy);
+    let install = if busy {
+        install
+    } else {
+        install.on_click(move |_, _, app| {
+            let name = install_name.clone();
+            install_manager.update(app, |this, cx| {
+                this.install_connection_file(name.clone(), cx);
+            });
+        })
     };
 
     div()
@@ -969,6 +1042,7 @@ fn render_connection_file_row(
                 .text_color(tone)
                 .child(SharedString::from(status)),
         )
+        .child(install)
         .child(button)
 }
 
