@@ -17,16 +17,20 @@ use std::rc::Rc;
 
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
-use gpui_kit::component::dialog::DialogButtonProps;
+use gpui_kit::component::dialog::{DialogButtonProps, DialogFooter};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme, Sizable as _, WindowExt as _};
 use gpui_kit::*;
 
 use database::nav_store;
 use database::nav_store::list_primary_groups;
 
+use workbench_shell::ui;
+
 use crate::panels::Shared;
 
+use super::dialog_helpers::standard_dialog_body;
 use super::group_form_dialog::{GroupFormSeed, open_group_form_dialog};
 
 /// 单行分组数据（覆盖层展示用）。
@@ -85,10 +89,14 @@ fn merge_group(
     Ok(())
 }
 
-/// 打开「管理分组」覆盖层对话框。
+/// 打开「管理分组」对话框。
+///
+/// 形态（2026-12-11 用户裁决）：**模态 Dialog**，不再用贴窗口边的 Sheet。理由是这层做的是
+/// 重命名 / 合并 / 删除这类写操作，需要标题、固定底部按钮与错误位，Sheet 的贴边抽屉不适合
+/// 承载 CRUD（同款做法见 `log_dialog.rs`、`editor/ui/src/dialogs/exec_target.rs`）。
 ///
 /// 行尾操作：
-/// - ✎ 重命名：复用分组表单（名称 + 描述），保存后落库并重算；
+/// - 重命名：复用分组表单（名称 + 描述），保存后落库并重算；
 /// - 合并到…：下拉选目标组（或未分组）→ 确认 → 合并；
 /// - 删除：确认（成员连接与缓存不受影响）→ 删组。
 pub fn open_group_manager_dialog(window: &mut Window, cx: &mut App, shared: &Shared) {
@@ -102,25 +110,29 @@ pub fn open_group_manager_dialog(window: &mut Window, cx: &mut App, shared: &Sha
     let error_build = error.clone();
     let shared_build = shared.clone();
 
-    window.open_sheet(cx, move |sheet, _window, cx| {
+    window.open_dialog(cx, move |dialog, _window, cx| {
         let theme = cx.theme();
         let list = rows_build.borrow();
         let err = error_build.borrow();
 
-        let mut body = div().v_flex().w_full().gap_2();
-        body = body.child(
-            div()
-                .h_flex()
-                .w_full()
-                .gap_2()
-                .text_xs()
-                .child(div().flex_1().child(tr("分组")))
-                .child(
-                    div()
-                        .text_color(theme.colors.muted_foreground)
-                        .child(format!("{} 个", list.len())),
-                ),
-        );
+        // 表头固定不随列表滚动：只有行区吃 `max_h` + 滚动条。
+        let head = div()
+            .h_flex()
+            .w_full()
+            .gap_2()
+            .text_xs()
+            .child(div().flex_1().child(tr("分组")))
+            .child(
+                div()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(format!("{} 个", list.len())),
+            );
+        let mut body = div()
+            .v_flex()
+            .w_full()
+            .gap_2()
+            .max_h(rems(ui::DIALOG_MANAGER_LIST_MAX_H))
+            .overflow_y_scrollbar();
         if let Some(msg) = err.as_ref() {
             body = body.child(
                 div()
@@ -355,17 +367,29 @@ pub fn open_group_manager_dialog(window: &mut Window, cx: &mut App, shared: &Sha
             }
         }
 
-        sheet
+        dialog
             .title(tr("管理分组"))
-            .size(px(420.))
-            .child(body)
+            .w(px(ui::DIALOG_MANAGER_WIDTH * ui::BASE_FONT_SIZE))
+            .child(head)
+            .child(standard_dialog_body(body))
             .child(
                 div()
                     .text_xs()
                     .text_color(theme.colors.muted_foreground)
                     .child(tr("合并会把源组全部成员并入目标组；删除只移除分组结构。")),
             )
+            .footer(
+                DialogFooter::new().child(
+                    Button::new("group-mgr-close")
+                        .label(tr("关闭"))
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                ),
+            )
     });
+
+    // 入口是导航面板头 ⋯ 菜单：面板不会因对话框打开而标脏，不主动刷窗口就是「点了没反应」
+    // （对话框层挂在宿主 render 的 `Root::render_dialog_layer`，同 `log_dialog.rs` 注释）。
+    cx.refresh_windows();
 }
 
 /// 合并确认对话框：确认后执行合并并重算。

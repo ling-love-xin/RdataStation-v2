@@ -435,6 +435,13 @@ pub const DIALOG_LABEL_COLUMN_WIDTH: f32 = 5.75;
 pub const DIALOG_HINT_PLACEHOLDER_HEIGHT: f32 = 1.125;
 /// 类型树小节头高（1.25rem = 20px；恒定高让 List 按同一高度测量，不随文字撑）
 pub const DIALOG_SECTION_HEADER_HEIGHT: f32 = 1.25;
+/// 导航「管理分组 / 管理标签 / 打标签」弹窗宽度（28.75rem = 460px）
+///
+/// 三个面板都是「名称 + 计数 + 行尾若干按钮」的行结构，420px 时行尾按钮会把名称挤成省略号。
+/// 与 `DIALOG_CLOSE_DOC_WIDTH` 同样只在 `Dialog::w` 处按 `* BASE_FONT_SIZE` 换算。
+pub const DIALOG_MANAGER_WIDTH: f32 = 28.75;
+/// 管理弹窗内列表最大高度（18.75rem = 300px；超过整体滚动，标题与底部按钮不跟着滚）
+pub const DIALOG_MANAGER_LIST_MAX_H: f32 = 18.75;
 /// 「选择档案」模态宽（33.75rem = 540px；原型 `#pickerModal` 定宽，见
 /// docs/architecture/connection/prototypes/credential-ref-pickers.html）
 ///

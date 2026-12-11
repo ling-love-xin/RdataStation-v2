@@ -24,6 +24,7 @@ use gpui_kit::base::{Disableable as _, StyledExt};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_kit::component::dialog::{DialogButtonProps, DialogFooter};
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -31,6 +32,9 @@ use shared::error::{CoreError, StorageError};
 use tag::TagDefinitions;
 
 use crate::panels::Shared;
+
+use super::dialog_helpers::standard_dialog_body;
+use workbench_shell::ui;
 
 /// 单行标签数据（覆盖层展示用）。
 #[derive(Clone)]
@@ -367,7 +371,11 @@ fn confirm_delete_tag(
 // 合并标签弹窗：选目标标签 → 把源标签所有引用转到目标 → 软删源标签。
 // TODO: 跨模块关联表 UPDATE，需协调导航/资源/草稿箱三域，暂不实现。
 
-/// 打开「管理标签」覆盖层对话框（Sheet 侧边抽屉，2026-10-28 从 Dialog 迁移）。
+/// 打开「管理标签」对话框。
+///
+/// 形态（2026-12-11 用户裁决）：**模态 Dialog**，不再用贴窗口边的 Sheet（2026-10-28 曾从
+/// Dialog 迁到 Sheet，现按「增删改查更适合弹窗」的结论迁回）。固定区 = 说明 + 新建行 +
+/// 空标签清理 + 关闭；只有标签列表吃 `max_h` 并整体滚动（同 `log_dialog.rs`）。
 pub fn open_tag_manager_dialog(window: &mut Window, cx: &mut App, shared: &Shared) {
     let root = shared.project_root();
     let (collected, _empty, err0) = collect_rows(root.as_deref());
@@ -380,14 +388,14 @@ pub fn open_tag_manager_dialog(window: &mut Window, cx: &mut App, shared: &Share
     let new_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("新标签名称")));
     let new_input_build = new_input.clone();
 
-    window.open_sheet(cx, move |sheet, _window, cx| {
+    window.open_dialog(cx, move |dialog, _window, cx| {
         let theme = cx.theme();
         let list = rows_build.borrow();
         let err = error_build.borrow();
         let empty_count = list.iter().filter(|r| r.count == 0).count();
 
-        let mut body = div().v_flex().w_full().gap_2();
-        body = body.child(
+        let mut head = div().v_flex().w_full().gap_2();
+        head = head.child(
             div()
                 .text_xs()
                 .text_color(theme.colors.muted_foreground)
@@ -397,7 +405,7 @@ pub fn open_tag_manager_dialog(window: &mut Window, cx: &mut App, shared: &Share
                 )),
         );
         if let Some(msg) = err.as_ref() {
-            body = body.child(
+            head = head.child(
                 div()
                     .text_xs()
                     .text_color(theme.colors.danger)
@@ -408,7 +416,7 @@ pub fn open_tag_manager_dialog(window: &mut Window, cx: &mut App, shared: &Share
         // 新建标签行
         let new_name = new_input_build.read(cx).value().trim().to_string();
         let new_empty = new_name.is_empty();
-        body = body.child(
+        head = head.child(
             div()
                 .h_flex()
                 .items_center()
@@ -448,6 +456,12 @@ pub fn open_tag_manager_dialog(window: &mut Window, cx: &mut App, shared: &Share
                         }),
                 ),
         );
+        let mut body = div()
+            .v_flex()
+            .w_full()
+            .gap_0p5()
+            .max_h(rems(ui::DIALOG_MANAGER_LIST_MAX_H))
+            .overflow_y_scrollbar();
         if list.is_empty() {
             body = body.child(
                 div()
@@ -550,9 +564,8 @@ pub fn open_tag_manager_dialog(window: &mut Window, cx: &mut App, shared: &Share
             }
         }
 
-        // 清理空标签（底部，引用数为 0 时禁用）
-        body = body.child(
-            div()
+        // 清理空标签（固定行，不随列表滚动；引用数为 0 时禁用）
+        let cleanup_row = div()
                 .h_flex()
                 .items_center()
                 .gap_2()
@@ -581,9 +594,24 @@ pub fn open_tag_manager_dialog(window: &mut Window, cx: &mut App, shared: &Share
                         .text_xs()
                         .text_color(theme.colors.muted_foreground)
                         .child(tr("空标签 = 没有被任何连接 / 资源 / 草稿引用的标签定义")),
-                ),
-        );
+                );
 
-        sheet.title(tr("管理标签")).size(px(420.)).child(body)
+        dialog
+            .title(tr("管理标签"))
+            .w(px(ui::DIALOG_MANAGER_WIDTH * ui::BASE_FONT_SIZE))
+            .child(head)
+            .child(standard_dialog_body(body))
+            .child(cleanup_row)
+            .footer(
+                DialogFooter::new().child(
+                    Button::new("tag-mgr-close")
+                        .label(tr("关闭"))
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                ),
+            )
     });
+
+    // 入口是导航面板头 ⋯ 菜单：面板不会因对话框打开而标脏，不主动刷窗口就是「点了没反应」
+    // （对话框层挂在宿主 render 的 `Root::render_dialog_layer`，同 `log_dialog.rs` 注释）。
+    cx.refresh_windows();
 }
