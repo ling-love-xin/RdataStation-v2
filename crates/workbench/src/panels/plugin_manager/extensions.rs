@@ -31,6 +31,41 @@ use engine::duckdb::extensions::{
 };
 
 use crate::ui;
+use crate::panels::shared::EngineExtensionSummary;
+
+/// 状态栏 chip 的摘要：跑一次 [`inventory`] 再折成四个数。
+///
+/// **只在后台线程调用**（`inventory()` 要开一条临时内存连接 + 扫扩展目录）。
+/// 失败不返回 `Err`：chip 只需要「取到没取到」，错误文案归管理面。
+pub(crate) fn summarize_engine_extensions() -> EngineExtensionSummary {
+    let abilities = ExtensionAbility::ALL.len();
+    match inventory() {
+        Ok(found) => {
+            let installed: Vec<&str> = found.entries.iter().map(|entry| entry.name.as_str()).collect();
+            EngineExtensionSummary {
+                abilities,
+                // 就绪 = 能力表里有对应扩展；偏差单列（有偏差的能力不算就绪）
+                ready: ExtensionAbility::ALL
+                    .iter()
+                    .filter(|ability| installed.contains(&ability.extension()))
+                    .count(),
+                drift: found
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.drift.is_some())
+                    .count(),
+                probed: true,
+            }
+        }
+        // 取失败也保持 `probed: false`：chip 显示 `扩展 ?`，不假装「0 处偏差」
+        Err(_) => EngineExtensionSummary {
+            abilities,
+            ready: 0,
+            drift: 0,
+            probed: false,
+        },
+    }
+}
 
 /// 区块状态（事件路径写，`render` 只读）
 #[derive(Default)]

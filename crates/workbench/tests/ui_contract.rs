@@ -1148,6 +1148,10 @@ fn shared_fields_are_whitelisted() {
         // 编辑器网关插口（M7 F-6c / B-2 系列）：`Rc<dyn EditorGateway>` 的宿主级插座，
         // 工作台经它读面板 / 发送信号，**不 import 任何编辑器 crate**（门禁 ②）。
         "editor_gateway",
+        // 引擎扩展摘要（2026-12-11）：状态栏 chip 的只读缓存 + 首帧取数标志。
+        // render 不 I/O（`inventory()` 要开内存连接 + 扫磁盘），取数走后台任务，
+        // 写完 `notify_host` 让状态栏重画。
+        "engine_extensions",
         // 结果区导出选目录口（K5d-3，2026-12-05）：分区 / 多文件导出写一整个目录，
         // 系统对话框是 `pick_folder`；同样只转发「问用户」。
         "export_dir_slot",

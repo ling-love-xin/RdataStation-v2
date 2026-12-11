@@ -294,6 +294,30 @@ pub struct WorkingSet {
     pub by_document: std::collections::BTreeMap<String, Vec<String>>,
 }
 
+/// 状态栏「引擎扩展」chip 的只读摘要。
+///
+/// `Copy` 且不含任何实体/路径：它只是给 render 看的一行数字。取数（`inventory()` 要开
+/// 内存连接 + 扫磁盘）一律在后台跑，render 里禁 I/O —— 这是状态栏 chip 的既有约束。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EngineExtensionSummary {
+    /// 能力总数（`ExtensionAbility::ALL`）。文案 `扩展 {ready}/{abilities}` 的分母用它，
+    /// 而不是"本机登记了几个扩展"——后者会因为手工塞文件而对不上能力表。
+    pub abilities: usize,
+    /// 已就绪：装着、文件在、内核对得上、已登记
+    pub ready: usize,
+    /// 有偏差的项数（文件缺失 / 内核不匹配 / 未登记）
+    pub drift: usize,
+    /// 是否取到过（`false` = 还没跑或跑失败 → chip 显示 `扩展 ?`）
+    pub probed: bool,
+}
+
+/// 摘要的取数状态：`summary` 是只读快照，`requested` 保证首帧只触发一次后台取数。
+#[derive(Default)]
+pub struct EngineExtensionProbe {
+    summary: Cell<EngineExtensionSummary>,
+    requested: Cell<bool>,
+}
+
 /// 面板与工作台共享的状态。
 #[derive(Clone)]
 pub struct Shared {
@@ -504,6 +528,8 @@ pub struct Shared {
     /// 展开动作要落在面板实体上（`PluginManagerPanel::expand_extensions`），
     /// 只有宿主知道两边怎么串（先 present，再 expand）。调用方是分析引擎浮层页脚。
     pub open_engine_extensions: Rc<RefCell<Option<Rc<dyn Fn(&mut Window, &mut App)>>>>,
+    /// 状态栏「引擎扩展」chip 的只读摘要 + 首帧取数标志（`engine_extensions` 由后台任务写）。
+    pub engine_extensions: Rc<EngineExtensionProbe>,
     /// 打开 / 聚焦「配置中心」中央 tab 并切到指定域的宿主命令（连接对话框三处「管理」调用）。
     ///
     /// 带域参数：页是单实例，已经在别的域时只需切域 + 聚焦，不能重建上下文。
@@ -618,6 +644,7 @@ impl Shared {
             open_property: Rc::new(RefCell::new(None)),
             open_plugin_manager: Rc::new(RefCell::new(None)),
             open_engine_extensions: Rc::new(RefCell::new(None)),
+            engine_extensions: Rc::new(EngineExtensionProbe::default()),
             open_config_center: Rc::new(RefCell::new(None)),
             open_config_center_at: Rc::new(RefCell::new(None)),
             scratchpad_search: Rc::new(RefCell::new(None)),
@@ -997,6 +1024,33 @@ impl Shared {
         };
         open(window, cx);
         true
+    }
+
+    /// 状态栏 chip 读摘要：render 里唯一允许的动作就是一个 `Cell::get`。
+    pub fn engine_extension_summary(&self) -> EngineExtensionSummary {
+        self.engine_extensions.summary.get()
+    }
+
+    /// 后台取数完成后写回（调用方负责 `notify_host`，否则 chip 不会重画）。
+    pub fn set_engine_extension_summary(&self, summary: EngineExtensionSummary) {
+        self.engine_extensions.summary.set(summary);
+    }
+
+    /// 领取一次后台取数请求：`true` = 这次该跑（首帧）；已在跑 / 跑过则 `false`。
+    ///
+    /// 用「领取」而不是「查询」：status bar 每帧都会 render，若只判断 `!probed`
+    /// 就会在后台跑完之前每帧排一个任务。
+    pub fn claim_engine_extensions_probe(&self) -> bool {
+        !self.engine_extensions.requested.replace(true)
+    }
+
+    /// 让状态栏在下一帧重新取一次摘要（打开管理面时调用）。
+    ///
+    /// 只在「打开」这一个时点失效，不做动作级联动：安装/移除都发生在 Sheet 里，
+    /// 关掉之后状态栏那一帧总能拿到新数；**正在看** Sheet 时 chip 落后一次是可接受的
+    /// （它本来就是个概览，权威读数在管理面里）。
+    pub fn invalidate_engine_extensions(&self) {
+        self.engine_extensions.requested.set(false);
     }
 
     /// 打开 / 聚焦插件管理页，并展开其中的「引擎扩展」区（分析引擎浮层页脚入口）。

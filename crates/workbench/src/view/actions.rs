@@ -417,11 +417,36 @@ impl WorkbenchView {
 
     // ===== 状态栏 =====
 
+    /// 后台取一次「引擎扩展」摘要，写回 `Shared` 后让状态栏重画。
+    ///
+    /// 取数（`inventory()`：临时内存连接 + 扫扩展目录）必须离开 UI 线程；
+    /// 结果落 `Cell`（`Copy`），render 侧只读——与 `engine_chip` 的快照同一口径。
+    fn spawn_engine_extensions_probe(&mut self, cx: &mut Context<Self>) {
+        let shared = self.shared.clone();
+        cx.spawn(async move |_this, cx| {
+            let summary = cx
+                .background_spawn(async { crate::panels::extensions::summarize_engine_extensions() })
+                .await;
+            shared.set_engine_extension_summary(summary);
+            cx.update(|cx| shared.notify_host(cx));
+        })
+        .detach();
+    }
+
     pub(super) fn render_status_bar(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        // 【引擎扩展】状态栏 chip 的数字要后台取（`inventory()` 开内存连接 + 扫磁盘），
+        // render 里不许 I/O：这里只「领取」一次请求并排到下一次 update。
+        // `claim` 当场置位，所以状态栏每帧 render 也只排一次；打开管理面时会被
+        // `invalidate_engine_extensions` 重新置回，于是下一帧再取一次。
+        if self.shared.claim_engine_extensions_probe() {
+            cx.defer_in(window, |this, _window, cx| {
+                this.spawn_engine_extensions_probe(cx);
+            });
+        }
         // 【通知】铃铛要拿 window 才能建视图实体（面板浮层需要它）——
         // 同样必须在 `cx.theme()` 之前算：那一步把 cx 借出去了（gpui-kit-dev 的借用约定）。
         let notification_bell = notification::bell(window, cx);
@@ -579,6 +604,41 @@ impl WorkbenchView {
             )
         };
 
+        // 引擎扩展入口（状态栏）：紧挨 `engine_chip` 左侧——两者都是「引擎」语义，相邻才读得懂。
+        // 数字全来自 `Shared` 里的缓存（render 不 I/O），四态文案见
+        // `docs/architecture/plugin/engine-extensions.md` §4.1。
+        let cap_chip = {
+            let summary = self.shared.engine_extension_summary();
+            let fg = theme.colors.primary_foreground;
+            let hover = theme.colors.primary_active;
+            // 有偏差才点一个警示点：全就绪时状态栏不许多一个色块
+            let dot = (summary.probed && summary.drift > 0)
+                .then(|| div().size_1p5().rounded_full().bg(theme.colors.warning));
+            let text: SharedString =
+                crate::components::engine_extensions::chip_text(summary).into();
+            let shared = self.shared.clone();
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .when_some(dot, |this, dot| this.child(dot))
+                .child(
+                    Button::new("engine-extensions-chip")
+                        .custom(
+                            ButtonCustomVariant::new(cx)
+                                .color(cx.theme().transparent)
+                                .foreground(fg)
+                                .hover(hover),
+                        )
+                        .xsmall()
+                        .label(text)
+                        .tooltip(tr("引擎扩展（分析引擎用的 DuckDB 扩展）"))
+                        .on_click(move |_, window, app| {
+                            shared.show_engine_extensions(window, app);
+                        }),
+                )
+        };
+
         // 状态栏背景品牌珊瑚色（theme.colors.primary 派生，见 theme-design §5.4），文字取配对前景色。
         StatusBar::new()
             .bg(theme.colors.primary)
@@ -602,6 +662,7 @@ impl WorkbenchView {
                     // 全局栏只留应用级信息——Mock 任务 / 分析引擎 / LSP / 右侧开关，
                     // 去掉静态的「DuckDB 就绪」「UTF-8」与重复的「连接：{name}」。
                     .children(mock_chip)
+                    .child(cap_chip)
                     .child(engine_chip)
                     .child(lsp_item)
                     .child(notification_bell)

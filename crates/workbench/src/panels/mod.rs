@@ -81,8 +81,8 @@ pub use scratchpad::ScratchpadSearchView;
 pub use search_results::{SearchResultsHostPanel, focus_search_tab};
 pub use shared::append_sql;
 pub use shared::{
-    EditorBridge, ProjectActionRequest, QueryRequest, ResourcesBridge, RevealTarget,
-    ScratchpadBridge, Shared,
+    EditorBridge, EngineExtensionSummary, ProjectActionRequest, QueryRequest, ResourcesBridge,
+    RevealTarget, ScratchpadBridge, Shared,
 };
 
 /// 侧边栏面板：按活动工具渲染内容。

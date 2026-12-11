@@ -996,8 +996,11 @@ impl WorkbenchView {
                 // 引擎扩展入口（分析引擎浮层页脚）：独立 Sheet —— 不挤进那层浮层，
                 // 也不占一个中央 tab。内容实体仍是插件管理页（数据面在它手上）。
                 let panel_for_ext = panel.clone();
+                let shared_for_ext = shared.clone();
                 *shared.open_engine_extensions.borrow_mut() =
                     Some(Rc::new(move |window: &mut Window, cx: &mut App| {
+                        // 让状态栏下一帧重取一次摘要：用户刚看过、也可能刚装过东西
+                        shared_for_ext.invalidate_engine_extensions();
                         crate::components::engine_extensions::open_engine_extensions_sheet(
                             window,
                             cx,
