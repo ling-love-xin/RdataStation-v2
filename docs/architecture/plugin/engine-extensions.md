@@ -96,7 +96,7 @@ test result: ok. 1 passed
 | G1 | **没有入口**：扩展是什么、装没装、为什么 xlsx 导出失败，全无界面 | 「导出按钮点了没反应」 |
 | G2 | **失败不留痕**（§1.5） | 装不上等于没发生过，也没法复盘 |
 | G3 | **4 种偏差无处置面**，`reconcile` 只处理 1 种，且无人调用 | 磁盘上那个来路不明的 `.duckdb_extension` 永远在那 |
-| G4 | **没有「安装」动作**：`ensure` 只被业务路径被动触发 | 想主动装 / 想在离线前预装，没有办法 |
+| G4 | ~~**没有「安装」动作**：`ensure` 只被业务路径被动触发~~ **已补**（2026-12-11，`1373820d` 后端 + `66cd35ad` 界面） | 想主动装 / 想在离线前预装，没有办法 → 现在有「安装 / 重装」与「还没装的能力」两处落点 |
 | G5 | **指纹无巡检**：`verify` 零调用 | 文件被替换、被截断，看不出来 |
 | G6 | **引擎没启动时看不到**：`inventory()` 用的是临时内存连接（就是为常驻页设计的），但 UI 没接 | —— |
 | G7 | **审计无 UI**：3 个索引白建 | 谁在什么时候动过扩展，查不到 |
@@ -220,10 +220,17 @@ mock_chip → cap_chip（新） → engine_chip（分析引擎） → lsp_item �
 | 校验指纹 | `verify(name)` → `Matched/Changed/Seeded` | 否 | 是（`verify`） | 有 |
 | 认领 | `reconcile_extension(Adopt, name)` → `import` | 否 | 是（`import`） | 有（后端已实现） |
 | 移出 | `reconcile_extension(Discard, name)` → `remove` | 否 | 是（`remove`） | 有（后端已实现） |
-| 安装 | `ensure(临时连接, ability)` + `record_best_effort("ui", …)` | **是** | 是（`install`） | 有（UI 层新接） |
-| 重装 | 移出 + 安装（两步，中间失败要留痕） | **是** | 是 | 有 |
+| 安装 | `install_to_extensions_dir(ability)`（内存连接 + `System` 作用域 + `ensure` + 留痕） | **是** | 是（`install`） | 有（已接 UI，见下） |
+| 重装 | `reinstall_to_extensions_dir(ability)`（不先 LOAD，直接 `INSTALL`（社区源带 `FROM community`）覆盖 + `LOAD`） | **是** | 是（`install`） | 有（已接 UI，见下） |
 
 > 安装口径要说清：`ensure()` 在**临时内存连接**上 `INSTALL … ; LOAD …`，它能证明「文件已落到 `extensions_dir` 并被当前进程加载」，**不等于**项目引擎已经拿到该扩展——项目引擎要等它下一次 `ensure` 才 `LOAD`。界面文案按这个说法写，不许写成「已启用」。
+
+> **安装 / 重装的界面口径（2026-12-11 落地，`66cd35ad`）**：
+> - 按钮出现在**两处**，都绑同一个方法：① 清单每一行按 drift 判动作——`RegisteredMissingOnDisk` 给「安装」，其余（就绪 / 内核不匹配 / 未登记）给「重装」；② 清单末尾的「还没装的能力」段——`ExtensionAbility::ALL` 减掉 `inventory` 已列名字，每行一个「安装」。后者是 §7 K3 首屏 5 行的替代落点：没装过的能力在 `duckdb_extensions()` 里根本不存在，只靠清单永远没有安装入口。
+> - 重装**不先移出**：`reinstall_to_extensions_dir` 直接 `INSTALL` 覆盖同一路径，少一步「删完没装上」的中间态。指纹会变，装完要点「校验」确认新指纹。
+> - 装 / 重装只刷新清单，**不改任何一种 policy**：能力有没有 ≠ 项目用不用；要不要用仍由引擎扩展 policy 的开关决定。
+> - 失败怎么办：`install_ability` 把 `Err` 原样放进 `notice`，红色显示在清单上方（离线就是这里的报错），不弹窗、不重试、不自动降级。
+> - 联网动作没有单测：这两条路径的真实行为只做过 `cargo check` 与 `cargo test -p rds-workbench --lib`（329 全绿），**没在真机点过按钮**；要验就得断网 / 联网各点一次，看 `extensions_dir` 落文件与 `audit` 里的 `install` 记录。
 >
 > **K3 的前置（已核过代码，别踩）**：
 > 1. 那条临时连接必须过 `DuckDBManager::configure_connection()`（`manager.rs:493` → `rds_store::duckdb_config`），它把 `extension_directory` 钉到 `paths::extensions_dir()`、`home_directory` 钉到 `paths::home()`；不过这一步，`INSTALL` 会落回 `~/.duckdb`——正是我们要避免的那个坑。`inventory::query_reported`（`inventory.rs:151-154`）就是这个写法，照抄即可；
@@ -277,7 +284,7 @@ mock_chip → cap_chip（新） → engine_chip（分析引擎） → lsp_item �
 |---|---|---|---|
 | **K1** | 入口 + 只读：状态栏 chip（四态 + 缓存摘要）+ 窗口骨架 + ① 清单 + ② 偏差 + 页脚 | `workbench/src/view/actions.rs`（插 chip）、`workbench/src/components/engine_extensions/{mod,view,format}.rs`、`workbench/src/panels/shared.rs`（摘要字段） | `inventory()` 现成 |
 | **K2** | ③ 动作（本地部分）+ 确认条：校验 / 打开目录 / 复制 / 认领 / 移出 | 同上；`reconcile_extension` / `verify` 现成 | 无网络 |
-| **K3** | 安装 / 重装（联网语义 + 临时连接 + UI 层失败留痕） | 同上；`extensions/mod.rs` **新增公开入口** `install_to_extensions_dir(ability)`（内存连接 + `configure_connection` + `ensure` + 留痕，见 §5.1 前置） | 需要 `paths::extensions_dir()` 可建；离线要能优雅报错 |
+| **K3** ✅ | 安装 / 重装（联网语义 + 临时连接 + UI 层失败留痕） | `extensions/mod.rs` 的 `install_to_extensions_dir` / `reinstall_to_extensions_dir`；UI 在 `workbench/src/panels/plugin_manager/extensions.rs`（不是早期设想的 `components/engine_extensions/`，管理面最终落在插件管理页） | 需要 `paths::extensions_dir()` 可建；离线要能优雅报错 |
 | **K4** | ④ 审计时间线 + **失败留痕打通** | 窗口 + `execution_service.rs:508-513` / `accel.rs:528-531`（`ensure` 失败补 fail 行） | 这两处会被并行会话碰，**单独一刀、单独提交** |
 
 K4 的后端改动最小形态：在 `ensure()` 的 `Err` 分支前，由**调用点**补 `record_operation(ExtensionOperation::fail(actor, "install", reason).extension(name).build(kernel, platform))`——不动 `ensure` 的签名，不引入新的错误类型。
@@ -392,8 +399,7 @@ set_connection_auto_load}`（`duckdb/extensions/connection.rs`），界面在同
 | 装完改策略吗 | **不改**。新字节与旧登记必然不一致，界面会变成「已允许，但指纹不符」，用户点一次「允许」才放行——静默纳入信任等于把指纹作废 |
 | 文件被删了 | 白名单点名的名字仍占一行（`missing = true`），状态写「文件不在扩展目录」，按钮是「安装」 |
 
-注意范围：这里做的是**用户连接侧**的安装。引擎扩展那 5 个能力的「安装 / 重装」（§7 K3）仍是缺口——
-那份口径要求 `ensure()` 临时连接 + `record_best_effort("ui", …)` 留痕，与连接侧的 INSTALL 不是一条路径。
+注意范围：这里做的是**用户连接侧**的安装，落点是项目扩展目录、名字只能从清单里选。引擎扩展那 5 个能力的「安装 / 重装」是另一条路径（`install_to_extensions_dir` / `reinstall_to_extensions_dir`，落全局扩展目录、按能力走、`ensure()` 临时连接 + `record_best_effort("ui", …)` 留痕），2026-12-11 已接进同一页的引擎扩展区（§5.1 界面口径、§7 K3）。
 
 ---
 
@@ -423,7 +429,7 @@ set_connection_auto_load}`（`duckdb/extensions/connection.rs`），界面在同
 |---|---|---|
 | 1 | chip 文案：`扩展 4/5` 还是 `引擎能力`？ | 建议 `扩展 4/5`（短、有信息量、和右侧「分析引擎」不重名）；hover 再给全称 |
 | 2 | 本轮是否只做 K1（只读）？ | 建议 **K1 + K2 一起**：没有动作的清单只是读数，用户第一次打开就会想「那我能干嘛」 |
-| 3 | 「重装」是否本轮给？ | 建议给，但只在内核不匹配 / 文件缺失两种状态下出现——它不是常规按钮 |
+| 3 | 「重装」是否本轮给？ | **已给**（2026-12-11，`66cd35ad`）：清单行按 drift 给「安装 / 重装」，另加「还没装的能力」段的「安装」；重装走 `reinstall_to_extensions_dir`（直接 INSTALL 覆盖 + LOAD），不先移出 |
 | 4 | 分析引擎 Sheet 是否加一行只读「扩展：4/5 就绪」并跳转本窗口？ | 建议加（一行 + 一个链接），Sheet 不做任何动作 |
 
 ---
