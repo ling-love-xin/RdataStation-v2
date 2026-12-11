@@ -22,11 +22,12 @@ use gpui_kit::component::{IconName, Sizable, Size, Theme};
 use gpui_kit::*;
 
 use engine::duckdb::extensions::{
-    AbilityPolicyRow, ConnectionExtensionFile, ConnectionPolicyView, ExtensionDrift,
-    ExtensionEntry, ExtensionInventory, ReconcileAction, allow_connection_extension,
-    connection_extension_files, disable_project_ability, enable_project_ability,
-    install_connection_extension, inventory, load_connection_policy, project_ability_rows,
-    reconcile_extension, revoke_connection_extension, set_connection_auto_load,
+    AbilityPolicyRow, ConnectionExtensionFile, ConnectionPolicyView, ExtensionAbility,
+    ExtensionDrift, ExtensionEntry, ExtensionInventory, ReconcileAction,
+    allow_connection_extension, connection_extension_files, disable_project_ability,
+    enable_project_ability, install_connection_extension, install_to_extensions_dir, inventory,
+    load_connection_policy, project_ability_rows, reconcile_extension,
+    reinstall_to_extensions_dir, revoke_connection_extension, set_connection_auto_load,
 };
 
 use crate::ui;
@@ -415,6 +416,56 @@ impl super::PluginManagerPanel {
         }).detach();
     }
 
+    /// 装 / 重装一个引擎扩展（联网动作，只在用户点的时候跑）
+    ///
+    /// 走 engine 的公开入口，不在这里自己开 DuckDB 连接：临时连接的配置（系统作用域、
+    /// 扩展目录、`autoinstall_known_extensions=false`）必须与引擎运行期一致。
+    pub(crate) fn install_ability(
+        &self,
+        extension: &'static str,
+        reinstall: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let board: Rc<RefCell<ExtensionBoard>> = self.extensions.clone();
+        {
+            let mut state = board.borrow_mut();
+            if state.busy.is_some() {
+                return;
+            }
+            state.busy = Some(extension.to_string());
+            state.notice = None;
+        }
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let ability = ExtensionAbility::ALL
+                        .iter()
+                        .copied()
+                        .find(|ability| ability.extension() == extension)
+                        .ok_or_else(|| format!("{extension} 不在能力清单里"))?;
+                    if reinstall {
+                        reinstall_to_extensions_dir(ability)
+                    } else {
+                        install_to_extensions_dir(ability)
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let mut state = this.extensions.borrow_mut();
+                state.busy = None;
+                state.notice = Some(match result {
+                    Ok(message) => (true, message),
+                    Err(error) => (false, error),
+                });
+                drop(state);
+                this.load_extensions(cx);
+            });
+        }).detach();
+    }
+
     /// 认领一个「没登记过」的扩展（登记进 `duckdb_extensions`，来源记本地文件）
     pub(crate) fn adopt_extension(&self, name: String, cx: &mut Context<Self>) {
         self.run_reconcile(ReconcileAction::Adopt, name, cx);
@@ -606,6 +657,64 @@ pub(super) fn render_extensions(
                     confirming,
                     busy,
                 ));
+            }
+        }
+
+        // 还完全没装的能力：清单里不会出现它们，但「安装」要有落点（§7 K3 的首屏 5 行）
+        let installed: Vec<&str> = board
+            .inventory
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        let missing: Vec<ExtensionAbility> = ExtensionAbility::ALL
+            .iter()
+            .copied()
+            .filter(|ability| !installed.contains(&ability.extension()))
+            .collect();
+        if !missing.is_empty() {
+            body = body.child(
+                div()
+                    .mt_1()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(tr("还没装的能力（用到时会自动装；也可以现在装好备用）")),
+            );
+            for ability in missing {
+                let busy = board.busy.as_deref() == Some(ability.extension());
+                body = body.child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .py_1()
+                        .child(
+                            div()
+                                .w_40()
+                                .flex_none()
+                                .text_ellipsis()
+                                .child(SharedString::from(ability.extension().to_string())),
+                        )
+                        .child(
+                            div()
+                                .w_40()
+                                .flex_none()
+                                .text_color(theme.colors.muted_foreground)
+                                .text_ellipsis()
+                                .child(tr(ability.label())),
+                        )
+                        .child(div().flex_1().min_w_0())
+                        .child(
+                            div()
+                                .text_color(theme.colors.muted_foreground)
+                                .child(tr("未安装")),
+                        )
+                        .child(render_install_button(
+                            ability.extension().to_string(),
+                            false,
+                            &manager,
+                            busy,
+                        )),
+                );
             }
         }
         // 策略层（本项目允不允许）：与上面那份清单是**两个问题**，所以先分隔再说清
@@ -1046,6 +1155,44 @@ fn render_connection_file_row(
         .child(button)
 }
 
+/// 「安装 / 重装」按钮（引擎扩展那一侧）：联网动作，tooltip 里直说
+fn render_install_button(
+    name: String,
+    reinstall: bool,
+    manager: &Entity<super::PluginManagerPanel>,
+    busy: bool,
+) -> impl IntoElement {
+    let extension: &'static str = ExtensionAbility::ALL
+        .iter()
+        .copied()
+        .find(|ability| ability.extension() == name)
+        .map(|ability| ability.extension())
+        .unwrap_or("");
+    let button = Button::new(SharedString::from(format!(
+        "ext-install-{name}"
+    )))
+    .ghost()
+    .label(tr(if reinstall { "重装" } else { "安装" }))
+    .with_size(Size::XSmall)
+    .tooltip(tr(if reinstall {
+        "重新从 DuckDB 扩展源下载这一份并覆盖旧文件（需要联网）"
+    } else {
+        "从 DuckDB 扩展源下载到扩展目录（需要联网）"
+    }))
+    .disabled(busy || extension.is_empty());
+    if busy || extension.is_empty() {
+        return button;
+    }
+    button.on_click({
+        let manager = manager.clone();
+        move |_, _, app| {
+            manager.update(app, |this, cx| {
+                this.install_ability(extension, reinstall, cx);
+            });
+        }
+    })
+}
+
 fn render_extension_row(
     entry: &ExtensionEntry,
     theme: &Theme,
@@ -1113,6 +1260,14 @@ fn render_extension_row(
                 .child(SharedString::from(error)),
         );
     }
+
+    let reinstall = entry.drift.as_ref() != Some(&ExtensionDrift::RegisteredMissingOnDisk);
+    row = row.child(render_install_button(
+        entry.name.clone(),
+        reinstall,
+        manager,
+        busy,
+    ));
 
     // 只给「没登记过」的行装动作：别的偏差要按各自的原因处置，不是一个按钮能解决的
     if entry.drift.as_ref() == Some(&ExtensionDrift::UnregisteredOnDisk) {
