@@ -993,19 +993,30 @@ impl WorkbenchView {
                         }
                         crate::panels::focus_plugin_manager_tab(&panel_for_open, window, cx);
                     }));
-                // 引擎扩展入口（分析引擎浮层页脚）：独立 Sheet —— 不挤进那层浮层，
-                // 也不占一个中央 tab。内容实体仍是插件管理页（数据面在它手上）。
+                // 引擎扩展的**弹出形态**：贴在状态栏 chip 上（`Popover`）。内容实体仍是插件管理页
+                // （数据面在它手上），这里只把「用哪个按钮触发」交给调用方。
+                let panel_for_ext_pop = panel.clone();
+                *shared.engine_extensions_popover.borrow_mut() = Some(Rc::new(
+                    move |trigger: Button, on_open: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App| {
+                        // 装配只构造元素：重取摘要的时机由浮层在 `on_open_change` 里触发。
+                        crate::components::engine_extensions::engine_extensions_popover(
+                            panel_for_ext_pop.clone(),
+                            trigger,
+                            on_open,
+                            window,
+                            cx,
+                        )
+                    },
+                ));
+                // 引擎扩展的**整页形态**（分析引擎浮层页脚）：去中央「插件管理」页并展开扩展区。
+                // 不弹内层浮层——`Popover` 的内层 trigger 会随外层关闭而卸载，嵌套点一下就连环消失。
                 let panel_for_ext = panel.clone();
                 let shared_for_ext = shared.clone();
                 *shared.open_engine_extensions.borrow_mut() =
                     Some(Rc::new(move |window: &mut Window, cx: &mut App| {
-                        // 让状态栏下一帧重取一次摘要：用户刚看过、也可能刚装过东西
                         shared_for_ext.invalidate_engine_extensions();
-                        crate::components::engine_extensions::open_engine_extensions_sheet(
-                            window,
-                            cx,
-                            panel_for_ext.clone(),
-                        );
+                        shared_for_ext.show_plugin_manager(window, cx);
+                        panel_for_ext.update(cx, |panel, cx| panel.expand_extensions(cx));
                     }));
             }
         }

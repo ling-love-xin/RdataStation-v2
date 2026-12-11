@@ -457,6 +457,9 @@ set_connection_auto_load}`（`duckdb/extensions/connection.rs`），界面在同
 
 ## §12 落点裁决更新（2026-12-11）：真窗口 → 右侧 Sheet
 
+> **本节已被 §13 取代（同日）**：用户要求「这两个 sheet 从按钮处弹出，不要为了铺满而铺满」，
+> 右侧整高 Sheet 改为贴状态栏 chip 的浮层。下文保留为改判过程记录，**现行形态只看 §13**。
+
 ### 12.1 改了什么
 
 §4.1 / §4.2 写的是「状态栏 `cap_chip` → `open_engine_extensions_window`（独立真窗口 900×560）」。
@@ -477,9 +480,9 @@ set_connection_auto_load}`（`duckdb/extensions/connection.rs`），界面在同
 
 | 文件 | 职责 |
 |---|---|
-| `crates/workbench/src/components/engine_extensions.rs`（新） | `open_engine_extensions_sheet(window, cx, manager)` + `EngineExtensionsView`（订阅 `PluginManagerPanel`，面板 `cx.notify()` 后自动重绘，避免停在「读取中…」） |
-| `crates/workbench/src/components/engine_health/sections.rs` | 页脚加「引擎扩展」按钮（先 `popover.dismiss` 再开 Sheet，否则 Sheet 被浮层压住） |
-| `crates/workbench/src/panels/shared.rs` | `open_engine_extensions` 宿主命令（与 `open_plugin_manager` 分开：一个呈 tab，一个弹 Sheet） |
+| `crates/workbench/src/components/engine_extensions.rs`（新） | 现行：`engine_extensions_popover(manager, trigger, on_open, window, cx)`（§13）；本节时期的 `open_engine_extensions_sheet` 已删。`EngineExtensionsView` 两份形态共用（订阅 `PluginManagerPanel`，面板 `cx.notify()` 后自动重绘，避免停在「读取中…」） |
+| `crates/workbench/src/components/engine_health/sections.rs` | 页脚「引擎扩展」按钮：本节先 `popover.dismiss` 再开 Sheet；§13 后改走 `shared.show_engine_extensions`（去中央插件页，不再弹层） |
+| `crates/workbench/src/panels/shared.rs` | `open_engine_extensions`：本节时期弹 Sheet；§13 后改为「打开插件管理页 + 展开扩展区」。另加 `engine_extensions_popover` 端口给状态栏 chip 挂浮层 |
 | `crates/workbench/src/view/workspace.rs` | 绑定回调（在插件管理页同一 `if let Some(panel)` 块里，复用同一实体） |
 | `crates/workbench/src/panels/plugin_manager/extensions.rs` | `render_extensions` 拆出 `render_extensions_body`（`pub(crate)`），加 `expand_extensions`（幂等展开，区别于 `toggle_extensions` 的开关语义） |
 
@@ -495,7 +498,7 @@ set_connection_auto_load}`（`duckdb/extensions/connection.rs`），界面在同
 | 取数 | `summarize_engine_extensions()` 跑 `engine::duckdb::extensions::inventory()` 折四个数（`abilities` / `ready` / `drift` / `probed`）；**只在后台线程跑** |
 | 缓存 | `Shared.engine_extensions`（`EngineExtensionProbe`：`Cell<summary>` + `Cell<requested>`） |
 | 首帧触发 | `render_status_bar` 里 `claim_engine_extensions_probe()` 领一次 → `cx.defer_in` → `cx.spawn` + `cx.background_spawn` 取数 → `set_engine_extension_summary` + `notify_host` |
-| 再取时机 | 打开管理面时 `invalidate_engine_extensions()`（把 `requested` 置回，下一帧重取）。**不做动作级联动**：装 / 移除都发生在 Sheet 里，关掉之后状态栏那一帧总能拿到新数；正在看 Sheet 时 chip 落后一次是可接受的（它只是概览，权威读数在管理面） |
+| 再取时机 | 打开管理面时 `invalidate_engine_extensions()`（把 `requested` 置回，下一帧重取）。**不做动作级联动**：装 / 移除都发生在管理面里，关掉之后状态栏那一帧总能拿到新数；正在看管理面时 chip 落后一次是可接受的（它只是概览，权威读数在管理面）。**调用点必须在事件路径**（浮层的 `on_open_change`），不能在装配函数里——装配跑在 `render`，置位会变成重绘→取数→notify→重绘的循环（§13.3） |
 | 取失败 | `probed: false` → 显示 `扩展 ?`，**不假装**「0 处偏差」 |
 
 仍未做：§4.3 的独立「审计」时间线视图（插件管理页那一份已有动作与留痕，Sheet 复用后同样具备，但没有单独时间线）。
@@ -507,5 +510,75 @@ set_connection_auto_load}`（`duckdb/extensions/connection.rs`），界面在同
 | 类型检查 | `cargo check -p rds-workbench -j 1` | 通过 |
 | 单测 | `cargo test -p rds-workbench --lib -j 1` | **333 passed / 0 failed**（含 chip 四态 4 条） |
 | Shared 字段白名单 | `cargo test -p rds-workbench --test ui_contract` 的 `shared_fields_are_whitelisted` | 通过（白名单按字母序补 `engine_extensions`——**插错位置会红**，比较的是排序后的整表） |
-| 尺寸契约 | 同上 `view_layer_has_no_raw_size_literals` | 仍 **1 条历史红**：`database/nav_view/editors.rs:252 .w(px(300.))`（来自他人提交 `25bbac35`，本次未动） |
+| 尺寸契约 | 同上 `view_layer_has_no_raw_size_literals` | 当时 **1 条历史红**：`database/nav_view/editors.rs:252 .w(px(300.))`（他人提交 `25bbac35`）。**§13 同批已修**：收成 `ui::NAV_GROUP_DIALOG_WIDTH`（`Pixels = px(300.)`），该测试现 10/10 全过 |
 | 真机点验 | —— | **未验证**：本机不允许擅自开窗口截图，需人工点一次「分析引擎 → 引擎扩展」与状态栏 `扩展 …` chip |
+
+## §13 再改判（2026-12-11 同日第三批）：右侧整高 Sheet → 贴 chip 浮层
+
+### 13.1 用户原话与范围
+
+> 「这两个 sheet，请你从按钮处弹出，另外样式请进行优化统一，不要为了铺满而铺满」
+
+用 `interaction_ask` 确认「这两个」= **引擎扩展 + 分析引擎**（`ext_and_engine`）。改判三条：
+
+1. **形态**：从"占满右缘 / 铺满整条底栏"的 Sheet，改成**贴在触发按钮上的浮层**（`Anchor::BottomLeft`：向上开、与按钮左沿对齐）；
+2. **尺寸**：取消"铺满感"，两个面板收进**同一组常量**；
+3. **外壳**：标题行（标题 + muted 副标题）+ `Separator::horizontal()` + 主体，两个面板长得一样。
+
+### 13.2 尺寸收口（一份常量，两处共用）
+
+`crates/workbench/src/components/engine_health/ui.rs`（`mod ui;` → `pub(crate) mod ui;`，供引擎扩展侧引用）：
+
+| 常量 | 旧值 | 现值 | 含义 |
+|---|---|---|---|
+| `PANEL_WIDTH` | 38.0 rem | **32.0 rem**（512px） | 浮层宽 |
+| `PANEL_MAX_HEIGHT` | 34.0 rem | **28.0 rem**（448px） | 浮层高上限 |
+| `PANEL_BODY_MAX_HEIGHT` | 29.0 rem | **23.0 rem**（368px） | 滚动主体高上限 |
+
+用 `max_h` 而不是 `h`：内容短时浮层跟着变矮，避免"空着一大片"。主体 `overflow_y_scrollbar` 兜住超长。
+
+### 13.3 关键工程约束：`Popover` 不能嵌套
+
+内层浮层的 trigger 位于外层浮层内容里。点内层 trigger 时，外层的 `overlay_closable` 判定"点了外部" → 关外层 → 内层 trigger 被卸载 → 内层浮层跟着消失，**一次点击连消两层**。
+
+所以「引擎扩展」的**两个入口分流**：
+
+| 入口 | 形态 | 落点 |
+|---|---|---|
+| 状态栏 `扩展 …` chip | 贴按钮浮层 | `engine_extensions_popover(...)` —— 唯一浮层形态 |
+| 分析引擎浮层页脚的「引擎扩展」按钮 | **不弹内层浮层** | `shared.show_engine_extensions` → 打开中央「插件管理」页 + `expand_extensions`（信息更全：策略层 / 连接侧 / 审计） |
+
+### 13.4 `render` 纯净：副作用只在 `on_open_change`
+
+两个坑都出在"装配函数跑在 render 路径上"：
+
+| 坑 | 症状 | 修法 |
+|---|---|---|
+| 装配时置 `EngineExtensionProbe::requested` | 重绘 → 置位 → 后台取数 → `notify_host` → 重绘，**自激循环** | 宿主端口签名带一个 `on_open: Rc<dyn Fn(&mut App)>`，由浮层在 `on_open_change(true)` 里调 |
+| 装配时 `expand_extensions()` | 同上（`cx.notify()` + 排队读盘） | 一并挪进 `on_open_change(true)` |
+| 实体存在闭包里 | `Popover::content` 是 `Fn`、每帧重跑 → 每帧新建实体 | `window.use_keyed_state("engine-extensions-slot")`（与分析引擎 `engine-health-slot` 同一写法） |
+
+### 13.5 落点
+
+| 文件 | 职责 |
+|---|---|
+| `crates/workbench/src/components/engine_extensions.rs` | `chip_text` 四态不变；新增 `engine_extensions_popover(manager, trigger, on_open, window, cx)` + `panel(entity, cx)` 外壳；`EngineExtensionsView` 保留；`open_engine_extensions_sheet` / `SHEET_WIDTH_REMS` **已删** |
+| `crates/workbench/src/components/engine_health/ui.rs` | 三个尺寸常量改值（13.2） |
+| `crates/workbench/src/components/engine_health/mod.rs` | `pub(crate) mod ui;` |
+| `crates/workbench/src/panels/shared.rs` | 端口 `engine_extensions_popover: Rc<RefCell<Option<Rc<dyn Fn(Button, Rc<dyn Fn(&mut App)>, &mut Window, &mut App) -> AnyElement>>>>` + `mount_engine_extensions_popover`（宿主未绑定则原样返回按钮，不静默吞掉）；`show_engine_extensions` 文档改写为"这条路径不再弹层" |
+| `crates/workbench/src/view/workspace.rs` | 绑定浮层端口（只装配，不置位）；`open_engine_extensions` 改为「打开插件管理页 + 展开扩展区」 |
+| `crates/workbench/src/view/actions.rs` | `cap_chip` 去掉 `on_click`，改 `.child(shared.mount_engine_extensions_popover(chip, window, cx))` |
+| `crates/workbench/tests/ui_contract.rs` | Shared 白名单按字母序加 `engine_extensions_popover` |
+| `crates/workbench_shell/src/ui.rs` | 新增 `NAV_GROUP_DIALOG_WIDTH: Pixels = px(300.)`（顺手清门禁红项，见 13.6） |
+| `crates/database/src/nav_view/editors.rs` | `.w(px(300.))` → `.w(ui::NAV_GROUP_DIALOG_WIDTH)` |
+
+### 13.6 验证
+
+| 项 | 方式 | 结果 |
+|---|---|---|
+| 类型检查 | `cargo check -p rds-workbench -j 2` | 通过，无 warning |
+| 单测 | `cargo test -p rds-workbench --lib -j 2` | **333 passed / 0 failed** |
+| UI 契约 | `cargo test -p rds-workbench --test ui_contract -j 2` | **10 passed / 0 failed**（历史红项 `editors.rs` 裸 `px(300.)` 同批修掉，门禁首次全绿） |
+| 真机点验 | —— | **未验证**：本机不允许擅自开窗口截图。需人工确认三件事：① 状态栏 `扩展 …` 点开是从 chip 上方长出、宽 512px、不再占满右缘；② 「分析引擎」浮层同样贴 chip、两块外壳视觉一致；③ 关掉再开，内容不是空白（keyed slot 复用） |
+
+仍未做：§4.3 的独立「审计」时间线视图（插件管理页那一份已有动作与留痕，浮层复用后同样具备，但没有单独时间线）。

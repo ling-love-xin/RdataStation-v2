@@ -264,6 +264,13 @@ pub const NAV_NAME_MAX_W: f32 = 24.0;
 /// 早先取 30rem 时行宽被顶到 480px，面板窄于 480px 就会让右对齐点落在视口外、
 /// 拖面板也不动——右对齐看起来「失效」，故下界收到起步宽这一档。
 pub const NAV_TREE_CANVAS_W: f32 = 18.0;
+/// 导航树「移动到分组…」弹窗宽（300px）。
+///
+/// 内容只有一列分组清单 + 底部「新建分组…/取消」，取 300px 是为了长分组名不被压成省略；
+/// 原先直接在调用处写 `px(300.)`，2026-12-11 收进常量以过 view 层裸尺寸门禁
+/// （`tests/ui_contract.rs` 的 `view_layer_has_no_raw_size_literals`）。
+/// 用 `Pixels` 而非 rem：`Dialog::w` 只吃 `Pixels`，`rems(...)` 需要 window 才能换算。
+pub const NAV_GROUP_DIALOG_WIDTH: Pixels = px(300.);
 
 // ===== 控件与图标（rem 基准） =====
 

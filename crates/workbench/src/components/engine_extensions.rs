@@ -1,25 +1,32 @@
-﻿//! 「引擎扩展」独立管理面（右侧 Sheet）。
+﻿//! 「引擎扩展」浮层：贴触发按钮向上开，与分析引擎浮层同一套尺寸与外框。
 //!
-//! 落点裁决见 `docs/architecture/plugin/engine-extensions.md` §4：**不**塞进分析引擎浮层，
-//! 那层只放「扩展 N/M + 跳转」。本文件只做承载（Sheet + 订阅），主体渲染直接复用
-//! 插件管理页里那一份 [`crate::panels::extensions::render_extensions_body`] —— 同一份数据、
-//! 两种容器，不复制第二套，避免两处口径各自漂移。
+//! 落点裁决见 `docs/architecture/plugin/engine-extensions.md` §4 / §13：**不**塞进分析引擎
+//! 浮层（那层只放「扩展 N/M + 跳转」），但也不再是右侧整高 `Sheet` —— 2026-12-11 用户明确
+//! 「从按钮处弹出、不要为了铺满而铺满」，改为贴状态栏 chip 的 `Popover`。
 //!
-//! 为什么内容挂成 Entity 而不是在宿主里直接建 `Div`：`open_sheet` 的 builder 是 `Fn`
-//! （window 层重建时会再跑），而扩展清单来自 `PluginManagerPanel`、由后台异步刷新 ——
-//! 只有挂成 View 才能 `observe` 面板实体，数据到了自动重绘，否则会停在「读取中…」。
+//! 主体渲染直接复用插件管理页里那一份 [`crate::panels::extensions::render_extensions_body`] ——
+//! 同一份数据、两种容器，不复制第二套，避免两处口径各自漂移。
+//!
+//! 为什么内容挂成 Entity 而不是在 `Popover::content` 里直接建 `Div`：`content` 是 `Fn`
+//! （每帧重跑），而扩展清单来自 `PluginManagerPanel`、由后台异步刷新 —— 只有挂成 View 才能
+//! `observe` 面板实体，数据到了自动重绘，否则会停在「读取中…」。
+
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::popover::{Popover, PopoverState};
+use gpui_kit::component::separator::Separator;
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 use shared::i18n::{tr, tr_fmt};
 
+use crate::components::engine_health::ui;
 use crate::panels::extensions;
 use crate::panels::EngineExtensionSummary;
 use crate::panels::PluginManagerPanel;
-
-/// Sheet 宽度（rem）：够放下「扩展名 / 能力 / 大小 / 来源 / 动作」五列，又不至于盖掉半个窗口。
-const SHEET_WIDTH_REMS: f32 = 42.0;
 
 /// 状态栏 chip 的四态文案（纯函数：只有它进单测，render 只负责摆放）。
 ///
@@ -37,7 +44,7 @@ pub fn chip_text(summary: EngineExtensionSummary) -> String {
     }
 }
 
-/// 引擎扩展管理面内容。
+/// 引擎扩展浮层的内容视图（订阅插件管理页实体，数据到了自动重绘）。
 pub struct EngineExtensionsView {
     /// 数据与动作都在插件管理页实体上：本视图只做订阅 + 排版。
     manager: Entity<PluginManagerPanel>,
@@ -69,24 +76,101 @@ impl Render for EngineExtensionsView {
     }
 }
 
-/// 打开「引擎扩展」Sheet（分析引擎浮层页脚入口调用）。
+/// 装配「引擎扩展」浮层：把触发按钮当锚点，**向上**开（它在状态栏 / 底栏）。
 ///
-/// 顺手把插件管理页里的同区块展开：从两个入口进来看到的状态应当一致，
-/// 不能出现「Sheet 里说装了 5 个、插件页区块还是收起的」。
-pub fn open_engine_extensions_sheet(
+/// `Popover` 的 `content` 每帧重跑，所以实体只在 `on_open_change(true)` 建一次、存进
+/// `window.use_keyed_state` 的槽位；关掉就清空，避免拿着已卸载的面板。
+/// 把「引擎扩展」浮层挂到 `trigger` 上，返回可直接塞进状态栏的 `AnyElement`。
+///
+/// `on_open` 是打开时的回调（宿主用它让状态栏 chip 下一帧重取摘要）。它必须由
+/// `on_open_change` 触发，不能在装配函数里直接调用：装配函数跑在 `render` 路径上，
+/// 若在那里改 Summary 的 `requested` 标志，会变成
+/// 「重绘 → 置位 → 后台取数 → notify → 重绘」的死循环。
+///
+/// `Popover::content` 是 `Fn`、每帧重跑，所以实体本身不放闭包里，存在
+/// `window.use_keyed_state` 的槽位上（与 `engine_health::view::engine_popover` 同一写法）。
+pub fn engine_extensions_popover(
+    manager: Entity<PluginManagerPanel>,
+    trigger: Button,
+    on_open: Rc<dyn Fn(&mut App)>,
     window: &mut Window,
     cx: &mut App,
-    manager: Entity<PluginManagerPanel>,
-) {
-    manager.update(cx, |panel, cx| panel.expand_extensions(cx));
-    let view = cx.new(|cx| EngineExtensionsView::new(manager, cx));
-    window.open_sheet(cx, move |sheet, _window, _cx| {
-        let view = view.clone();
-        sheet
-            .title(tr("引擎扩展"))
-            .size(rems(SHEET_WIDTH_REMS))
-            .child(view)
+) -> AnyElement {
+    let slot = window.use_keyed_state("engine-extensions-slot", cx, |_, _| {
+        Rc::new(RefCell::new(None::<Entity<EngineExtensionsView>>))
     });
+    let slot_open = slot.clone();
+    let slot_content = slot.clone();
+    Popover::new("engine-extensions-popover")
+        // 触发容器不参与压缩：状态栏右区条目多，flex 收缩会把 chip 挤到看不见。
+        .flex_none()
+        // 与 `engine_popover` 同一个锚：向上开、与按钮左沿对齐。
+        .anchor(Anchor::BottomLeft)
+        .overlay_closable(true)
+        .on_open_change(move |open, _window, cx| {
+            if *open {
+                // 先让 chip 的摘要下次重绘时重取，再展开插件页区块。
+                // 两者都是"打开"这个事件的一部分，绝不能挪进 `render` 路径。
+                on_open(cx);
+                manager.update(cx, |panel, cx| panel.expand_extensions(cx));
+                let view = cx.new(|cx| EngineExtensionsView::new(manager.clone(), cx));
+                *slot_open.read(cx).borrow_mut() = Some(view);
+            } else {
+                *slot_open.read(cx).borrow_mut() = None;
+            }
+        })
+        .trigger(trigger)
+        .content(move |_state, _window, cx| {
+            // 内容闭包每帧重跑：只读槽位，不在这里建实体。
+            let entity = slot_content.read(cx).borrow().clone();
+            let Some(entity) = entity else {
+                return div().into_any_element();
+            };
+            panel(&entity, cx)
+        })
+        .into_any_element()
+}
+
+/// 浮层本体：标题行（面板名 + 扩展目录口径）→ 分隔线 → 可滚动的主体。
+///
+/// 外壳与 [`super::engine_health::view`] 的 `panel` 逐项对齐（同宽、同高上限、同 `gap`、
+/// 标题行同一字号与 muted 副标题），差异只在没有页脚 —— 这里没有跨页跳转的动作。
+fn panel(
+    entity: &Entity<EngineExtensionsView>,
+    cx: &mut Context<PopoverState>,
+) -> AnyElement {
+    let muted = cx.theme().colors.muted_foreground;
+    div()
+        .id("engine-extensions-panel")
+        .v_flex()
+        .w(rems(ui::PANEL_WIDTH))
+        .max_h(rems(ui::PANEL_MAX_HEIGHT))
+        .gap_2()
+        .child(
+            div()
+                .h_flex()
+                .w_full()
+                .items_center()
+                .gap_2()
+                .child(tr("引擎扩展"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(tr("分析引擎的 DuckDB 扩展")),
+                ),
+        )
+        .child(Separator::horizontal())
+        .child(
+            div()
+                .id("engine-extensions-scroll")
+                // 高度 auto + 封顶：auto 高度容器里用 `flex_1` 会塌成 0 高
+                // （同 `ui::PANEL_BODY_MAX_HEIGHT` 的注释）。
+                .max_h(rems(ui::PANEL_BODY_MAX_HEIGHT))
+                .overflow_y_scrollbar()
+                .child(entity.clone()),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]

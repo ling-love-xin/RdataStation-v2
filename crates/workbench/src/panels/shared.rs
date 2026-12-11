@@ -528,6 +528,17 @@ pub struct Shared {
     /// 展开动作要落在面板实体上（`PluginManagerPanel::expand_extensions`），
     /// 只有宿主知道两边怎么串（先 present，再 expand）。调用方是分析引擎浮层页脚。
     pub open_engine_extensions: Rc<RefCell<Option<Rc<dyn Fn(&mut Window, &mut App)>>>>,
+    /// 把「引擎扩展」浮层装配到调用方给的按钮上（`engine_extensions` 的弹出形态）。
+    ///
+    /// 为什么是宿主命令而不是面板自己建：浮层内容要订阅 `PluginManagerPanel` 实体，
+    /// 而实体只有宿主持有；状态栏只知道自己按了哪个按钮，不该去摸面板。
+    /// 返回 `None` 时调用方把按钮原样渲染（可见但点不开），不静默吞掉按钮。
+    /// 宿主命令：把「引擎扩展」浮层挂到触发按钮上。
+    ///
+    /// 参数顺序 = (触发按钮, 打开时的回调, window, cx)。第二个参数由宿主透传给
+    /// 浮层的 `on_open_change`，用来做"打开后才允许"的事（重取 chip 摘要、展开插件页区块）。
+    pub engine_extensions_popover:
+        Rc<RefCell<Option<Rc<dyn Fn(Button, Rc<dyn Fn(&mut App)>, &mut Window, &mut App) -> AnyElement>>>>,
     /// 状态栏「引擎扩展」chip 的只读摘要 + 首帧取数标志（`engine_extensions` 由后台任务写）。
     pub engine_extensions: Rc<EngineExtensionProbe>,
     /// 打开 / 聚焦「配置中心」中央 tab 并切到指定域的宿主命令（连接对话框三处「管理」调用）。
@@ -644,6 +655,7 @@ impl Shared {
             open_property: Rc::new(RefCell::new(None)),
             open_plugin_manager: Rc::new(RefCell::new(None)),
             open_engine_extensions: Rc::new(RefCell::new(None)),
+            engine_extensions_popover: Rc::new(RefCell::new(None)),
             engine_extensions: Rc::new(EngineExtensionProbe::default()),
             open_config_center: Rc::new(RefCell::new(None)),
             open_config_center_at: Rc::new(RefCell::new(None)),
@@ -1047,7 +1059,7 @@ impl Shared {
     /// 让状态栏在下一帧重新取一次摘要（打开管理面时调用）。
     ///
     /// 只在「打开」这一个时点失效，不做动作级联动：安装/移除都发生在 Sheet 里，
-    /// 关掉之后状态栏那一帧总能拿到新数；**正在看** Sheet 时 chip 落后一次是可接受的
+    /// 关掉之后状态栏那一帧总能拿到新数；**正在看**浮层时 chip 落后一次是可接受的
     /// （它本来就是个概览，权威读数在管理面里）。
     pub fn invalidate_engine_extensions(&self) {
         self.engine_extensions.requested.set(false);
@@ -1055,13 +1067,38 @@ impl Shared {
 
     /// 打开 / 聚焦插件管理页，并展开其中的「引擎扩展」区（分析引擎浮层页脚入口）。
     ///
-    /// 同样按「没挂上就返回 false」的口径：宿主没绑定时调用方要知道这一下没发生。
+    /// 这条路径**不再弹层**：浮层形态只有状态栏 chip 一处（见
+    /// [`Self::mount_engine_extensions_popover`]）。页脚按钮放在另一个浮层里，
+    /// 而 `Popover` 的内层触发器会随外层关闭而卸载，嵌套弹层点一下就连环消失，
+    /// 所以这里改去中央页 —— 那里信息更全（策略层 / 连接侧 / 审计）。
     pub fn show_engine_extensions(&self, window: &mut Window, cx: &mut App) -> bool {
         let Some(open) = self.open_engine_extensions.borrow().clone() else {
             return false;
         };
         open(window, cx);
         true
+    }
+
+    /// 把「引擎扩展」浮层挂到 `trigger` 上；宿主没绑定则原样返回按钮。
+    ///
+    /// 「打开后重取 chip 摘要」这个回调在这里构造、由宿主在 `on_open_change` 里调用：
+    /// 装配函数本身跑在 `render` 路径上，直接置 `requested` 会变成
+    /// 重绘 → 取数 → notify → 重绘 的循环。
+    pub fn mount_engine_extensions_popover(
+        &self,
+        trigger: Button,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        match self.engine_extensions_popover.borrow().clone() {
+            Some(build) => {
+                let shared = self.clone();
+                let on_open: Rc<dyn Fn(&mut App)> =
+                    Rc::new(move |_cx| shared.invalidate_engine_extensions());
+                build(trigger, on_open, window, cx)
+            }
+            None => trigger.into_any_element(),
+        }
     }
 
     /// 打开 / 聚焦配置中心页并切到指定域（连接对话框「管理认证 / 网络 / 环境」调用）。

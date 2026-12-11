@@ -249,7 +249,7 @@ impl NavView {
 
             dialog
                 .title(tr("移动到分组"))
-                .w(px(300.))
+                .w(ui::NAV_GROUP_DIALOG_WIDTH)
                 .child(body)
                 .footer(
                     DialogFooter::new()

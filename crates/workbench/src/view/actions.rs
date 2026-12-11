@@ -607,6 +607,7 @@ impl WorkbenchView {
         // 引擎扩展入口（状态栏）：紧挨 `engine_chip` 左侧——两者都是「引擎」语义，相邻才读得懂。
         // 数字全来自 `Shared` 里的缓存（render 不 I/O），四态文案见
         // `docs/architecture/plugin/engine-extensions.md` §4.1。
+        // 面板贴这个按钮向上开（`engine_extensions_popover`），不再是右侧整高 Sheet。
         let cap_chip = {
             let summary = self.shared.engine_extension_summary();
             let fg = theme.colors.primary_foreground;
@@ -617,26 +618,22 @@ impl WorkbenchView {
             let text: SharedString =
                 crate::components::engine_extensions::chip_text(summary).into();
             let shared = self.shared.clone();
+            let chip = Button::new("engine-extensions-chip")
+                .custom(
+                    ButtonCustomVariant::new(cx)
+                        .color(cx.theme().transparent)
+                        .foreground(fg)
+                        .hover(hover),
+                )
+                .xsmall()
+                .label(text)
+                .tooltip(tr("引擎扩展（分析引擎用的 DuckDB 扩展）"));
             div()
                 .h_flex()
                 .items_center()
                 .gap_1()
                 .when_some(dot, |this, dot| this.child(dot))
-                .child(
-                    Button::new("engine-extensions-chip")
-                        .custom(
-                            ButtonCustomVariant::new(cx)
-                                .color(cx.theme().transparent)
-                                .foreground(fg)
-                                .hover(hover),
-                        )
-                        .xsmall()
-                        .label(text)
-                        .tooltip(tr("引擎扩展（分析引擎用的 DuckDB 扩展）"))
-                        .on_click(move |_, window, app| {
-                            shared.show_engine_extensions(window, app);
-                        }),
-                )
+                .child(shared.mount_engine_extensions_popover(chip, window, cx))
         };
 
         // 状态栏背景品牌珊瑚色（theme.colors.primary 派生，见 theme-design §5.4），文字取配对前景色。

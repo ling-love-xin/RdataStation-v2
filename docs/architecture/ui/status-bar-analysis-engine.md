@@ -617,13 +617,30 @@ system.total_bytes_spilled = 0
 
 **已落地（2026-12-11 下午，用户确认「请加一个入口吧」）**：页脚新增「引擎扩展」按钮
 （`engine-health-open-extensions`，与「打开设置 · 洞察」同排）→ 先 `popover.dismiss`，再
-`shared.show_engine_extensions` → `open_engine_extensions_sheet`（右侧 Sheet，宽 42 rem）。
+`shared.show_engine_extensions`。落点**两度改判**：先「右侧 Sheet（宽 42 rem）」，同日第三批
+（用户：「这两个 sheet 从按钮处弹出，不要为了铺满而铺满」）改为**打开中央「插件管理」页 +
+`expand_extensions`**——浮层形态只留状态栏 chip 一处，原因是 `Popover` 不能嵌套（内层 trigger
+会随外层关闭而卸载，点一下连消两层）。
 新增接线：`PluginManagerPanel::expand_extensions`（幂等展开）+ `Shared::open_engine_extensions`
-（与 `open_plugin_manager` 分开：一个呈 tab，一个弹 Sheet）。
-决策与落点见 `docs/architecture/plugin/engine-extensions.md` §12。
+（tab 落点）+ `Shared::engine_extensions_popover`（状态栏 chip 的浮层端口）。
+决策与落点见 `docs/architecture/plugin/engine-extensions.md` §12 / §13。
 
 **同日第二批**：状态栏 `cap_chip`（`扩展 ?` / `扩展 · N 处偏差` / `扩展 N/M`）也补上了，排在
 `engine_chip` 左侧（`.children(mock_chip).child(cap_chip).child(engine_chip)`）。数字走
 `Shared::engine_extensions` 缓存，render 不 I/O：`claim_engine_extensions_probe()` 领一次 →
 `cx.defer_in` → 后台 `summarize_engine_extensions()` → 写回 + `notify_host`；打开管理面时
-`invalidate_engine_extensions()` 让下一帧重取。取数失败显示 `扩展 ?`，不假装「0 处偏差」。
+`invalidate_engine_extensions()` 让下一帧重取（**调用点必须在 `on_open_change` 这类事件路径**，
+放装配函数里会自激循环）。取数失败显示 `扩展 ?`，不假装「0 处偏差」。
+
+**同日第三批（尺寸与形态）**：分析引擎浮层与「引擎扩展」浮层收进**同一组尺寸常量**，
+"铺满感"取消——
+
+| 常量（`engine_health/ui.rs`） | 旧 | 现 | 像素 |
+|---|---|---|---|
+| `PANEL_WIDTH` | 38.0 rem | **32.0 rem** | 512 |
+| `PANEL_MAX_HEIGHT` | 34.0 rem | **28.0 rem** | 448 |
+| `PANEL_BODY_MAX_HEIGHT` | 29.0 rem | **23.0 rem** | 368 |
+
+都是 `max_h`（内容短则跟着变矮）+ 主体 `overflow_y_scrollbar`，不再是固定整高。
+「引擎扩展」不再有 Sheet：改贴 chip 的 `Popover`（`Anchor::BottomLeft`）。详见
+`docs/architecture/plugin/engine-extensions.md` §13.2。

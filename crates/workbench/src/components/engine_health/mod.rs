@@ -9,7 +9,8 @@
 
 mod format;
 mod sections;
-mod ui;
+// `pub(crate)`：引擎扩展浮层（`components/engine_extensions.rs`）共用同一套宽度 / 高度上限。
+pub(crate) mod ui;
 mod view;
 
 pub use view::{engine_chip_text, engine_popover};
