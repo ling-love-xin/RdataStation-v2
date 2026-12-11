@@ -437,7 +437,9 @@ impl WorkbenchView {
             .clone()
             .and_then(|weak| weak.upgrade())
             .map(|panel| mock_status_chip(panel, cx));
-        let theme = cx.theme();
+        // clone 而不是借用：下面 `engine_popover` 要 `&mut App`（元素状态存取），
+        // 而主题色在这之后（`.bg(theme.colors.primary)`）还要用。
+        let theme = cx.theme().clone();
         let entity = cx.entity();
         let shared = self.shared.clone();
         // 底栏不再显示「数据连接」（编辑器状态栏已有连接信息）；这个位置改成
@@ -572,6 +574,8 @@ impl WorkbenchView {
                     .icon(KitIcon::new(CatalogIcon::Database).size_3p5())
                     .label(engine_text)
                     .tooltip(tr("分析引擎健康度")),
+                window,
+                cx,
             )
         };
 

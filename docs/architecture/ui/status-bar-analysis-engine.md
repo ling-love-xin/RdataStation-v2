@@ -569,3 +569,50 @@ system.total_bytes_spilled = 0
 
 
 
+
+
+## 15. 修复记录：打开即空白小方块（2026-12-11 真机反馈）
+
+真机现象：状态栏看不到分析引擎面板，点 chip 只弹出一个约 26×40px 的空白圆角方块，「引擎扩展」
+入口也随之不可见。截图对应 `p_3()`（12px 内距）撑出的空 `div` —— 内容确实为空。
+
+### 15.1 根因（两条，均已实证）
+
+| # | 问题 | 机制 | 位置 |
+|---|---|---|---|
+| 1 | 实体槽位每帧重建，面板永远读不到实体 | `engine_popover` 是**每次渲染都被调用**的装配函数，原来在函数体里 `Rc::new(RefCell::new(None))` 新建槽位。点击时 `on_open_change` 把实体写进**上一帧**那个 Rc，而本帧渲染的 content 闭包捕获的是刚新建的空 Rc → 走 `div().into_any_element()` 分支 | `crates/workbench/src/components/engine_health/view.rs` |
+| 2 | 主体高度塌成 0 | 浮层根节点用的是 `max_h`（高度 auto），主体却写 `flex_1()`（`flex_basis: 0`）—— auto 高度容器里的 flex 增长没有可分配的剩余空间，主体高度为 0，只剩标题与页脚 | 同上 |
+
+### 15.2 改法
+
+1. 槽位进元素状态：`window.use_keyed_state("engine-health-slot", cx, |_, _| Rc::new(RefCell::new(None)))`，
+   与 `Popover` 自己存 `PopoverState` 是同一套机制；读侧 `slot.read(cx).borrow().clone()`。
+   `engine_popover` 因此多一个 `&mut Window` 参数，调用点（`render_status_bar`）本来就有 window。
+2. 主体改 `max_h(ui::PANEL_BODY_MAX_HEIGHT)`（29rem，= `PANEL_MAX_HEIGHT` 34 减去标题行、页脚与两处
+   `gap_2`）+ `overflow_y_scrollbar`，不再用 `flex_1`。高度随内容长、超线自己滚。
+3. 触发容器补 `.flex_none()`：原来手搓 chip 带 `flex_none()`，换成 `Popover` 外壳后丢了，状态栏右区
+   条目多时会被 flex 收缩挤没。
+
+### 15.3 验证（headless 实证，非"应该没问题"）
+
+在 `rds-toolbar-ui`（依赖最少的 crate）写了两条**同构最小复现**测试，跑完即删：
+
+- 旧写法（每帧 `Rc::new` 槽位）→ 点击后 `debug_bounds("naive-panel")` **为 None**（复现空白）；
+- 新写法（`use_keyed_state` 槽位）→ 点击后 `debug_bounds("keyed-panel")` **存在且宽度 > 300px**
+  （20rem 内容宽度真的画出来了）。
+
+两条均 PASS，证明「槽位跨帧」是这条链路成立的必要条件，且面板宽度不会塌成几十像素。
+
+回归：`cargo check -p rds-workbench`（零 error 零 warning）、`cargo test -p rds-toolbar-ui`（6 passed）、
+`cargo test -p rds-workbench --test a11y_roles`（4 passed）。
+
+### 15.4 「引擎扩展」入口的现状（如实）
+
+`Grep -n "引擎扩展" crates/` + `git log -S"引擎扩展" -- crates/workbench/src/components/engine_health`
+的结论：**健康度面板从来没有过引擎扩展入口**（该路径历史零匹配）。引擎扩展管理面（清单 / 偏差 / 动作 /
+审计四块）落在 `crates/workbench/src/panels/plugin_manager/extensions.rs`，入口是左 Dock「插件」页的
+「管理」按钮 → 中央「插件管理」tab 里的**默认收起**区块（`show_extensions: false`）。
+
+即：用户"入口也没有了"的直接原因是**面板空白**（面板里的东西一个都看不到）；面板本身不承载扩展入口。
+若要在本面板挂一个直达入口（页脚「引擎扩展」按钮 → 打开插件管理页并展开该区块），需要新增
+`PluginManagerPanel` 的外部展开 API + `Shared` 回调，属新增接线，等用户确认后再做。

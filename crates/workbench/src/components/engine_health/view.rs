@@ -173,15 +173,28 @@ impl Render for EngineHealthView {
 ///
 /// 实体按需建：打开时 `cx.new`（`on_open_change(true)`），关闭即丢引用 —— 轮询持的是
 /// `Weak`（见 [`EngineHealthView::ensure_poll`]），升级失败自然退出，不常驻后台节拍。
+///
+/// 槽位必须**跨帧存活**：本函数每次渲染（状态栏一帧一次）都会被重新调用，若在这里
+/// `Rc::new` 一个新槽位，`on_open_change` 写进的是**上一帧**那个 Rc，而内容闭包读的
+/// 是本帧新建的空 Rc —— 面板就会渲染成 `p_3` 撑出来的一个 24px 空白方块（真机
+/// 2026-12-11 反馈的「弹出很小很小的页面」）。故走 `window.use_keyed_state`，与
+/// `Popover` 自己存 `PopoverState` 是同一套元素状态。
 pub fn engine_popover(
     read_only: bool,
     workbench: WeakEntity<WorkbenchView>,
     trigger: Button,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
-    let slot: Rc<RefCell<Option<Entity<EngineHealthView>>>> = Rc::new(RefCell::new(None));
+    let slot = window.use_keyed_state("engine-health-slot", cx, |_, _| {
+        Rc::new(RefCell::new(None::<Entity<EngineHealthView>>))
+    });
     let slot_open = slot.clone();
     let slot_content = slot.clone();
     Popover::new("engine-health-popover")
+        // 触发容器不参与压缩：状态栏右区条目多，flex 收缩会把 chip 挤到看不见
+        //（原来的手搓 chip 自带 `flex_none()`，换成 Popover 外壳后要补回来）。
+        .flex_none()
         // 锚在状态栏 chip 上：向上开、与按钮左沿对齐（`Anchor::TopLeft` 是向下开，别抄错）
         .anchor(Anchor::BottomLeft)
         .overlay_closable(true)
@@ -189,15 +202,16 @@ pub fn engine_popover(
             if *open {
                 let view = cx.new(|cx| EngineHealthView::new(window, cx, read_only));
                 view.update(cx, |view, cx| view.ensure_poll(cx));
-                *slot_open.borrow_mut() = Some(view);
+                *slot_open.read(cx).borrow_mut() = Some(view);
             } else {
-                *slot_open.borrow_mut() = None;
+                *slot_open.read(cx).borrow_mut() = None;
             }
         })
         .trigger(trigger)
         .content(move |_state, _window, cx| {
             // 内容闭包每帧重跑：只读槽位，不在这里建实体
-            let Some(entity) = slot_content.borrow().clone() else {
+            let entity = slot_content.read(cx).borrow().clone();
+            let Some(entity) = entity else {
                 return div().into_any_element();
             };
             panel(&entity, workbench.clone(), cx)
@@ -245,8 +259,10 @@ fn panel(
         )
         .child(
             div()
-                .flex_1()
-                .min_h_0()
+                .id("engine-health-body")
+                // 高度 auto + 封顶：不用 `flex_1`（auto 高度容器里会塌成 0 高，
+                // 见 `ui::PANEL_BODY_MAX_HEIGHT` 的注释）
+                .max_h(rems(ui::PANEL_BODY_MAX_HEIGHT))
                 .overflow_y_scrollbar()
                 .child(entity.clone()),
         )

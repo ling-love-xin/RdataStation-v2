@@ -13,6 +13,13 @@ pub(crate) const PANEL_WIDTH: f32 = 38.0;
 /// 用户 2026-12-09 明确「区域不应该完全填充」——这里给一个封顶值。
 pub(crate) const PANEL_MAX_HEIGHT: f32 = 34.0;
 
+/// 主体滚动区高度上限（464px）：`PANEL_MAX_HEIGHT` 减去标题行、页脚与两处 `gap_2`。
+///
+/// 为什么要给 `max_h` 而不是 `flex_1`：浮层根节点用的是 `max_h`（高度 auto），
+/// 而 auto 高度容器里的 `flex_1`（`flex_basis: 0`）会把主体压成 0 高 —— 面板就只剩
+/// 标题与页脚。高度随内容长，超过这条线由主体自己滚。
+pub(crate) const PANEL_BODY_MAX_HEIGHT: f32 = 29.0;
+
 /// 资源限制行的标签列（64px）：让「内存上限 / 溢写上限 / 线程」的左缘对齐。
 pub(crate) const LIMIT_LABEL_WIDTH: f32 = 4.0;
 

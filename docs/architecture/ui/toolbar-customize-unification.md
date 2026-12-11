@@ -798,3 +798,25 @@ Popover::new(config.id("popover"))
 **注**：`--all-targets` 一次并行编十几个 test binary 会在本机（空闲内存 ~5GB）触发
 `memory allocation of 1048576 bytes failed`，随后出现一连串「can't find crate」假错 ——
 判据是日志里的 `Finished`，不是退出码；重跑一律加 `-j 2`（或 `-j 1`）。
+
+## 20. 修复记录：面板高度塌陷与触发容器被压缩（2026-12-11）
+
+§19 把面板搬到 `Popover` 之后，列表区仍沿用 Sheet 时代的 `flex_1().min_h_0().overflow_y_scrollbar()`。
+这在 `Popover` 下是错的：
+
+| 问题 | 机制 |
+|---|---|
+| 列表高度塌成 0 | 面板根节点是 `max_h`（高度 auto）。auto 高度容器里 `flex_1`（`flex_basis: 0`）没有可分配的剩余空间，列表高度算成 0 —— 面板只剩动作栏。Sheet 时代没错，是因为 Sheet 自带满高。 |
+| 「⋯」可能被挤没 | 原来手搓的触发按钮带 `flex_none()`；换成 `Popover` 外壳后这层没了，工具栏右端条目多时外壳会参与 flex 收缩。 |
+
+**改法**
+
+1. 列表区改 `.max_h(rems((config.max_height_rems - 4.0).max(8.0)))` + `overflow_y_scrollbar()`：
+   扣掉动作栏、分隔线与两处 `gap_2`，高度随内容长、超线自己滚。
+2. `customize_popover` 的 `Popover` 补 `.flex_none()`。
+
+**同源改动**：状态栏「分析引擎」面板是同一个 bug 家族（主体 `flex_1` 塌陷 + 触发容器无 `flex_none`），
+见 `status-bar-analysis-engine.md` §15。那处另有一条更致命的：实体槽位每帧重建导致面板永远空白。
+
+**验证**：`cargo check -p rds-toolbar-ui -p rds-workbench`（零 error 零 warning）、
+`cargo test -p rds-toolbar-ui`（6 passed）。真机目视未做（按项目约定不擅自启动程序）。

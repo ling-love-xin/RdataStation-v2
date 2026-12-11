@@ -324,6 +324,8 @@ where
     O: Fn(ToolbarOp<I>, &mut Window, &mut App) + Clone + 'static,
 {
     Popover::new(config.id("popover"))
+        // 触发容器不参与压缩：工具栏右端条目多，flex 收缩会把「⋯」挤到看不见
+        .flex_none()
         .anchor(Anchor::TopLeft)
         .overlay_closable(true)
         .trigger(trigger)
@@ -402,8 +404,9 @@ where
         .child(Separator::horizontal())
         .child(
             div()
-                .flex_1()
-                .min_h_0()
+                // 高度 auto + 封顶（扣掉动作栏、分隔线与两处 gap_2）：根节点是高 auto，
+                // 这里用 `flex_1`（flex_basis: 0）会让列表塌成 0 高 —— 面板只剩动作栏。
+                .max_h(rems((config.max_height_rems - 4.0).max(8.0)))
                 .overflow_y_scrollbar()
                 .child(list),
         )
