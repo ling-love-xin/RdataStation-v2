@@ -308,7 +308,28 @@ mod tests {
             out.result_height, LEGACY_RESULT_PANE_HEIGHT,
             "高度落旧库的语义默认（20 = 没拖过），不是 0"
         );
-        assert_eq!(out.toolbar, "", "工具栏布局未迁入：留空让恢复用默认布局");
+        assert_eq!(
+            out.toolbar, "",
+            "夹具行没排过布局 → 回写空串（空串 = 恢复时用默认布局，不是「没迁入」）"
+        );
+    }
+
+    /// 排过的工具栏布局要原样往返：真值走 `EditorContext.toolbar` 这一列（空串才是"没排过"）。
+    ///
+    /// 反证方向：把 `saved_from_row` 里的 `(!row.toolbar.is_empty()).then(...)` 改成恒 `None`，
+    /// 这一条转红——自定义布局就再也离不开本会话。
+    #[test]
+    fn a_saved_toolbar_layout_survives_the_round_trip() {
+        let mut empty = row("sql");
+        empty.toolbar = "v3:{a,b}|{c,d}".into();
+        let doc = saved_from_row(empty);
+        assert_eq!(
+            doc.toolbar.as_deref(),
+            Some("v3:{a,b}|{c,d}"),
+            "排过的布局要原样带走"
+        );
+        let out = row_from_saved(&doc);
+        assert_eq!(out.toolbar, "v3:{a,b}|{c,d}", "回写不许被丢弃或改写");
     }
 
     /// 正文/光标/选区/模式/通道/连接/缩进 一个都不能在往返里变形
