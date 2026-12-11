@@ -17,7 +17,7 @@
 use editor_model::command::{SpecView, UiState};
 use editor_model::ids::CommandId;
 use editor_model::spec::mode::Mode;
-use editor_model::toolbar::{GroupId, Side, ToolbarItem as _, ToolbarItemId, ToolbarLayout};
+use editor_model::toolbar::{GroupId, Side, ToolbarItemId, ToolbarLayout};
 use gpui_kit::assets::IconName;
 
 /// 命令分组（右键菜单 / 命令面板的节标题用；工具栏段序改由布局决定，不再按它）
@@ -75,7 +75,7 @@ pub struct Entry {
 pub struct ToolbarSection {
     /// 组 id（面板里折叠 / 整组移动的键；渲染层只用它出稳定的 ElementId）
     pub group: GroupId,
-    /// 段标题（取组内第一项的目录名）
+    /// 段标题（取**可见首项**的命令名，与渲染层左半按钮同一件；进 `DropdownButton` 的无障碍标签）
     pub title: &'static str,
     /// 本段要摆的按钮（已过滤：隐藏项 / 无命令的目录项都不在里面）
     pub entries: Vec<Entry>,
@@ -148,10 +148,13 @@ pub fn build(
         if entries.is_empty() {
             continue;
         }
+        // 段标题取**可见首项的命令名**——它就是渲染层摆成左半按钮的那一项。
+        // 此前取 `group.items[0].id.label()`（含隐藏项）：组首被隐藏时标题与左半按钮
+        // 不是同一件，而这个标题会进 `DropdownButton` 的无障碍标签，读屏就会念错项名。
+        let title = entries[0].title;
         sections.push(ToolbarSection {
             group: group.id,
-            // 段标题取组内第一项：项被移走后标题跟着换，与工具栏左半显示一致
-            title: group.items[0].id.label(),
+            title,
             entries,
         });
     }

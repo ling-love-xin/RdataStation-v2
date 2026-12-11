@@ -339,3 +339,57 @@ fn the_connection_cell_left_half_opens_the_picker_dialog(cx: &mut TestAppContext
     cx.update(|window, cx| window.close_all_dialogs(cx));
 }
 
+/// 段的 `ElementId` 由**组 id**派生，不跟段序号：序号在"某段被藏 / 被移走"后会整体前移，
+/// 而菜单与 Popover 的开关态都按 ElementId 记账——id 一漂，状态就串到别的段上
+/// （§布局与滚动陷阱：重复元素的 id 用业务键，不用下标）。
+///
+/// 钉的是模型侧那句"段带着自己的组 id"：段数从 9 缩到 8 时，末段仍是组 8，而不是被重编成 7。
+/// 渲染层只做 `format!("editor-toolbar-section-{group}")`，所以这条一红就说明 ElementId 又要漂。
+/// （段元素在 headless 下取不到 `debug_bounds`：`ToolbarGroup` 只挂 ElementId，不登记调试选择器。）
+#[gpui_kit::test]
+fn toolbar_sections_keep_the_group_id_when_a_segment_disappears(cx: &mut TestAppContext) {
+    use editor_model::toolbar::ToolbarItemId;
+    use rds_editor_ui::chrome::toolbar_customize::ToolbarOp;
+
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(bound_panel(None), &SQL_PROFILE, "select 1;", window, cx)
+    });
+    draw(cx);
+
+    let groups = |cx: &mut gpui_kit::VisualTestContext| -> Vec<u32> {
+        cx.update(|_window, cx| {
+            view.read(cx)
+                .toolbar(cx)
+                .sections()
+                .iter()
+                .map(|section| section.group)
+                .collect()
+        })
+    };
+
+    assert_eq!(groups(cx), (0..9).collect::<Vec<u32>>(), "默认布局 9 段，段带组 id 0..8");
+
+    // 藏掉第 0 组（切换书签 + 函数手册）：组内无可见项 → 整段跳过
+    for id in [ToolbarItemId::ToggleBookmark, ToolbarItemId::FunctionManual] {
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.apply_toolbar_op(ToolbarOp::SetVisible { id, on: false }, window, cx);
+            });
+        });
+    }
+    draw(cx);
+
+    let after = groups(cx);
+    assert_eq!(
+        after,
+        (1..9).collect::<Vec<u32>>(),
+        "组 0 空段跳过，其余段仍带自己的组 id（不跟着序号重编）"
+    );
+    assert_eq!(
+        after.last().copied(),
+        Some(8),
+        "末段仍是组 8：ElementId 跟着它走，不跟段序号走"
+    );
+}
+

@@ -32,9 +32,15 @@ impl EditorView {
         scroll_handle: ScrollHandle,
     ) -> AnyElement {
         let mut toolbar = Toolbar::new("editor-toolbar");
-        for (index, section) in model.sections().iter().enumerate() {
+        for section in model.sections().iter() {
             // 段边界就是视觉分隔（布局的组界已折算成段）
-            let mut row = ToolbarGroup::new(format!("editor-toolbar-section-{index}"));
+            //
+            // ElementId 用**组 id**，不用段序号：序号会随移动 / 切组 / 合并变化，而菜单与
+            // Popover 的开关态都按 ElementId 记账——id 一漂，状态就串到别的段上（项目规范：
+            // 重复元素的 id 用业务键，不用下标）。组 id 只保证进程内稳定（`decode` 时重编），
+            // 对"同一次会话内重排"已经够用。
+            let group = section.group;
+            let mut row = ToolbarGroup::new(format!("editor-toolbar-section-{group}"));
             let entries = &section.entries;
             // 组内第一件是模板选择器时不做 DropdownButton：那个格子不是 `Button`，
             // 组首摆不进左半，整组退化成普通按钮排（宁可多占一格也不丢入口）
@@ -47,7 +53,7 @@ impl EditorView {
                 let rest: Vec<toolbar::Entry> = entries[1..].to_vec();
                 let menu_entity = entity.clone();
                 row = row.child(
-                    DropdownButton::new(format!("editor-toolbar-group-{index}"))
+                    DropdownButton::new(format!("editor-toolbar-group-{group}"))
                         .small()
                         .button(head)
                         .menu_accessibility_label(section.title)
