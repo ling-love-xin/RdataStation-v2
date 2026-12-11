@@ -12,7 +12,7 @@
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::*;
-use shared::i18n::tr;
+use shared::i18n::{tr, tr_fmt};
 
 use crate::panels::extensions;
 use crate::panels::EngineExtensionSummary;
@@ -28,11 +28,12 @@ const SHEET_WIDTH_REMS: f32 = 42.0;
 /// 否则 → `扩展 {ready}/{abilities}`。
 pub fn chip_text(summary: EngineExtensionSummary) -> String {
     if !summary.probed {
-        "扩展 ?".to_string()
+        tr("扩展 ?").to_string()
     } else if summary.drift > 0 {
-        format!("扩展 · {} 处偏差", summary.drift)
+        // 带插值的句子必须走 `tr_fmt`（模板进词表），`format!` 之后再翻译永远查不到表。
+        tr_fmt("扩展 · {} 处偏差", &[&summary.drift])
     } else {
-        format!("扩展 {}/{}", summary.ready, summary.abilities)
+        tr_fmt("扩展 {}/{}", &[&summary.ready, &summary.abilities])
     }
 }
 
@@ -94,6 +95,7 @@ mod tests {
     // 属性宏，glob 过来会把标准 `#[test]` 遮住（报「recursion limit reached」）。
     use super::chip_text;
     use crate::panels::EngineExtensionSummary;
+    use shared::i18n::{tr, tr_fmt};
 
     fn summary(abilities: usize, ready: usize, drift: usize, probed: bool) -> EngineExtensionSummary {
         EngineExtensionSummary {
@@ -106,23 +108,33 @@ mod tests {
 
     #[test]
     fn not_probed_shows_question_mark() {
-        // 取数失败 / 还没跑：不能显示 0/5，那是在假装「一个都没装」
-        assert_eq!(chip_text(summary(5, 0, 0, false)), "扩展 ?");
+        // 取数失败 / 还没跑：不能显示 0/5，那是在假装「一个都没装」。
+        // 期望值同样走 `tr`：`LOCALE` 是进程级全局，别的测试切到英文时字面量断言会偶发红。
+        assert_eq!(chip_text(summary(5, 0, 0, false)), tr("扩展 ?"));
     }
 
     #[test]
     fn drift_wins_over_ready_count() {
         // 有偏差时先看会坏的那几个：即使 5 个都装着，也不能只显示 5/5
-        assert_eq!(chip_text(summary(5, 5, 2, true)), "扩展 · 2 处偏差");
+        assert_eq!(
+            chip_text(summary(5, 5, 2, true)),
+            tr_fmt("扩展 · {} 处偏差", &[&2])
+        );
     }
 
     #[test]
     fn full_ready_shows_counts() {
-        assert_eq!(chip_text(summary(5, 5, 0, true)), "扩展 5/5");
+        assert_eq!(
+            chip_text(summary(5, 5, 0, true)),
+            tr_fmt("扩展 {}/{}", &[&5, &5])
+        );
     }
 
     #[test]
     fn partially_installed_shows_counts() {
-        assert_eq!(chip_text(summary(5, 4, 0, true)), "扩展 4/5");
+        assert_eq!(
+            chip_text(summary(5, 4, 0, true)),
+            tr_fmt("扩展 {}/{}", &[&4, &5])
+        );
     }
 }
