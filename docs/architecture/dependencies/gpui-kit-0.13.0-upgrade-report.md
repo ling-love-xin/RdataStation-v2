@@ -235,8 +235,29 @@ cx.spawn(async move |this, cx| match open.await {
 4. **`DisplayMap::offset_to_display_row` / `display_row_column_to_offset` 由 `pub(crate)` 变 `pub`**：结果集与编辑器的行列换算可以不再自己算。
 5. **`InputBaseState::selections()` / `set_selections()`** 公开：可能替代 `collapse_cursors` 补丁（待评估，本次未动）。
 6. **`SidebarMenuItem::id()`**：吸收我们的 `key` 补丁，且支持"改名保持展开态"。
-7. **inlay hints**（新增 `input/editor/lsp/inlay_hints.rs`，`pub trait InlayHintProvider` 挂在 `Lsp` 的公开字段 `pub inlay_hint_provider`）：**不确定项** —— 我们走 `LspPolicy::Builtin`，内置模式下是否调度 provider 只能接线后验证。
+7. **inlay hints**（新增 `input/editor/lsp/inlay_hints.rs`，`pub trait InlayHintProvider` 挂在 `Lsp` 的公开字段 `pub inlay_hint_provider`）：**链路已在核心里，不是只有 trait**。`Lsp::update`（`lsp/mod.rs:133`）每次文本变更依次调 `update_document_colors` / `update_semantic_tokens` / `update_inlay_hints`（`:141`），后者带 100ms debounce 拉取、转内部 `Inlay`，由 `input/base/element.rs:3439` 绘制并参与软换行（`sync_inlay_hint_widths`）、编辑时 `adjust` 跟随。缺口只剩 provider 注入：`inlay_hint_provider` 默认 `None`（`lsp/mod.rs:98`）且上游没给公开 setter（字段本身 `pub`）。逐条证据见 `editor-backlog.md` §19.5 表下注。
 8. 次级：`line_number_width()` 公开 getter；结果集 `multi_sort`/`perform_multi_sort`/`frozen_rows`/`TableDelegate::th_bg`；`DialogId` + `close_dialog_by_id`。
+
+### 7.1 本轮同步的文档与 skill（防文档债）
+
+按"当前事实"口径逐处核对后改的，历史记录类陈述（"0.7.1 实测""0.9.x 当时"）一律保留：
+
+| 文件 | 改动 |
+| --- | --- |
+| `.agents/skills/gpui-kit-dev/SKILL.md` | 版本勘误改 0.13.0；新增「开窗（0.13 起异步）」节（三种收尾形态 + `run_until_parked` 测试口径）；新增「0.12.0 → 0.13.0 差异」表（含 vendor 行号）；顶层模块 69 → 71；查 API 首选项与 crates.io 路径改 0.13.0；复核 `badge` 角标实现、`add_fonts` 行号（0.3.16 `text_system.rs:304`）、`Modifiers::secondary()` 仍需 `&App` |
+| `AGENTS.md` | 技能条目补三代版本差异报告链（0.8.0 / 0.12.0 / 0.13.0） |
+| `README.md` / `README.en.md` | 技术栈表 UI 行 → 0.13.0（`57a40a2c`） |
+| `Cargo.toml` | `[patch.crates-io]` 上方注释 0.8.0 → 0.13.0，改指本报告 §4 |
+| `docs/architecture/dependencies/dependency-strategy.md` | R4 例外表"当前版本" 0.10.0 → 0.13.0 |
+| `docs/architecture/audits/audit-program.md` | 废止"升级 gpui-kit 0.12 不做"；vendor 权威 0.10.0 → 0.13.0；升级可行性条目补推翻注记 |
+| `docs/architecture/editor/editor-backlog.md` | inlay 结论更正（0.13 内核已有完整链路，性质从"新功能"变"接线"） |
+| `docs/architecture/editor/result-panel.md` | 技术栈行 → 0.13.0，补表格能力放开三项 |
+| `docs/architecture/layout/layout-design.md` | 技术栈行 → 0.13.0，补 `PanelStyle → GroupChrome` |
+| `docs/architecture/ui/theme-spec.md` | 基线 → 0.13.0；复核 patch 键仍在 `theme/schema.rs:284/635`、资产侧仍 143 键 |
+| `docs/architecture/ui/gpui-kit-0.12-component-capability-matrix.md` | 加 0.13.0 版本注记（模块零增删 / 新增可达 API / `PanelStyle` 被取代 / 逐模块判定未重跑） |
+| `docs/architecture/ui/stability-and-capability-release-triage.md` | "Cargo.toml 注释过期"一项标为已修 |
+| `docs/architecture/README.md` | 登记本报告与 verification 为当前口径，0.10 评估降为历史 |
+| `docs/project-progress.md` | 分支表（`verify/gpui-kit-0.7` → `upgrade/gpui-kit-0.13.0`） |
 
 ## 8. 遗留与后续（不混入本次升级）
 
@@ -250,6 +271,17 @@ cx.spawn(async move |this, cx| match open.await {
 | `gpui-pre` 仍在 lock 中 | 双引擎痕迹 | 项目只启用 `gpui-fast`，`gpui-pre` 是传递依赖，是否收敛另议 |
 
 ## 9. 回滚
+
+**已合并到 main（2026-12-13，merge commit `cd6b311d`，推送 `2a85e103..cd6b311d`）之后的回滚**：
+
+```powershell
+# 在 main 上撤销整个合并（保留历史，不重写已推送的提交）
+git revert -m 1 cd6b311d
+```
+
+后续文档/skill 同步与主题口径修正另有两个提交（`04504bbd`、`85952138`），回滚时按需一并 revert。
+
+**回到未合并状态时**（历史口径，分支仍在本机）：
 
 ```powershell
 git checkout main
