@@ -1,20 +1,28 @@
 ---
 name: gpui-kit-dev
-description: GPUI-kit 视图开发规范：依赖只向下、主题取色零裸色值、render 权威同步点、事件/Action 模式、布局与滚动陷阱、组件选型（禁止手搓）、动效（禁止手搓 request_animation_frame）、API 查证路径与常用组件 API、简体中文注释约定。组件清单/尺寸档位按 0.7.1 实测，**API 与行为以当前 vendor 0.12.0 为准**（0.10.0 → 0.12.0 的升级与 patch 迁移见 `docs/architecture/dependencies/gpui-kit-0.12.0-upgrade-report.md`）。编写或修改任何 GPUI 视图、元素、组件代码时使用。
+description: GPUI-kit 视图开发规范：依赖只向下、主题取色零裸色值、render 权威同步点、事件/Action 模式、布局与滚动陷阱、组件选型（禁止手搓）、动效（禁止手搓 request_animation_frame）、API 查证路径与常用组件 API、简体中文注释约定。组件清单/尺寸档位按 0.7.1 实测，**API 与行为以当前 vendor 0.13.0 为准**（0.12.0 → 0.13.0 的升级与 patch 迁移见 `docs/architecture/dependencies/gpui-kit-0.13.0-upgrade-report.md`，升级前补丁吸收判定见 `gpui-kit-0.13.0-upgrade-verification.md`）。编写或修改任何 GPUI 视图、元素、组件代码时使用。
 ---
 
-# GPUI-kit 视图开发规范（组件清单按 0.7.1 实测；当前 vendor 0.12.0）
+# GPUI-kit 视图开发规范（组件清单按 0.7.1 实测；当前 vendor 0.13.0）
 
-> **版本勘误（2026-12-06 更新，覆盖下方 2026-11-22 那条）**：本仓库 vendor 锁定的
-> **gpui-kit / gpui-base / gpui-component 已升到 0.12.0**（`gpui-fast` 0.1.20、`gpui-pre` 0.3.15；
-> `Cargo.lock` 实测）。升级过程、私有 patch 迁移与验证矩阵见
-> `docs/architecture/dependencies/gpui-kit-0.12.0-upgrade-report.md`。
+> **版本勘误（2026-12-13 更新，覆盖下方 2026-12-06 那条）**：本仓库 vendor 锁定的
+> **gpui-kit / gpui-base / gpui-component 已升到 0.13.0**（`gpui-fast` 0.1.22、`gpui-pre` 0.3.16；
+> `Cargo.lock` 实测）。升级过程、27 个私有补丁文件的三方合并决策（合并后收敛为 23 个）与验证矩阵见
+> `docs/architecture/dependencies/gpui-kit-0.13.0-upgrade-report.md`；升级前的补丁吸收判定见
+> `gpui-kit-0.13.0-upgrade-verification.md`。
 >
-> 本 skill 的**组件清单、尺寸档位与 API 示例尚未逐条按 0.12.0 复核**（仍带 0.7.1 实测烙印，
+> **0.13.0 最重要的一条：`open_window` 变异步了。** `App::open_window` / `AsyncApp::open_window`
+> 现在返回 `Task<anyhow::Result<WindowHandle<V>>>`，且**没有公开的同步开窗 API**
+> （`open_window_sync` 是 `pub(crate)`，`add_window` 只在 test context；`Task` 也没有
+> `expect` / `is_err` / `now_or_never`）。原写法 `cx.open_window(...).expect(..)` 与
+> `let _ = cx.open_window(...)` 都会坏——后者在 0.13 里**等于丢弃任务、窗口根本不出现**。
+> 正确写法见下方「开窗（0.13 起异步）」一节。
+>
+> 本 skill 的**组件清单、尺寸档位与 API 示例尚未逐条按 0.13.0 复核**（仍带 0.7.1 实测烙印，
 > 下方各条勘误也停在当时版本）。因此：**引用任何具体签名、feature 名或行为前，先查 `vendor/gpui-base`、
 > `vendor/gpui-component` 源码或本地 MCP 索引**，不得凭本 skill 正文直接落笔；发现冲突以源码为准并回改本 skill。
 
-> **版本勘误（2026-11-22 更新｜历史记录，已被上方 2026-12-06 条覆盖）**：本仓库 vendor 锁定的 **gpui-kit / gpui-base / gpui-component 已升到 0.10.0**
+> **版本勘误（2026-11-22 更新｜历史记录，已被上方 2026-12-13 条覆盖）**：本仓库 vendor 锁定的 **gpui-kit / gpui-base / gpui-component 已升到 0.10.0**
 > （`gpui-fast` 0.1.17、`gpui-pre` 0.3.12；`Cargo.lock` 实测，隔离分支 `upgrade/core-2026-11-22`）。
 > 下文出现的 `0.6.1` / `0.7.0` / `0.7.1` / `0.8.x` / `0.9.x` 都是当时逐项实测的历史记录，**不是当前版本**；
 > 组件是否存在、签名与行为一律以 `vendor/` 下 0.10.0 源码为准，本 skill 与 vendor 冲突时改 skill。
@@ -68,6 +76,44 @@ use gpui_kit::prelude::FluentBuilder as _;
 - 全局命令用 `actions!(crate_name, [ActionA, ActionB])` 注册 GPUI Action；在 app 层 `cx.bind_keys` 绑定快捷键；视图用 `.on_action(...)` + `.key_context("...")` 处理
 - 点击回调模式：更新 Shared → `entity.update(app, |_, cx| cx.notify())`
 
+## 开窗（0.13 起异步，硬约束）
+
+`open_window` 返回 `Task<anyhow::Result<WindowHandle<V>>>`，必须显式收尾，三种形态（项目内已落地 13 处，见升级报告 §5）：
+
+```rust
+// A. 不持句柄（预览窗 / 辅助窗）：detach 让它跑完，失败记日志
+let opened = cx.open_window(options, move |window, cx| { /* ... */ });
+cx.spawn(async move |_cx| {
+    if let Err(err) = opened.await {
+        eprintln!("[preview] 预览窗口创建失败: {err}");
+    }
+})
+.detach();
+
+// B. 失败要给用户可见提示：先取 `window.window_handle()`（AnyWindowHandle），回来再 push_notification
+let owner = window.window_handle();
+cx.spawn(async move |_cx| {
+    if let Err(err) = opened.await {
+        let _ = owner.update(cx, |_, window, cx| {
+            window.push_notification(Notification::error("..."), cx);
+        });
+    }
+})
+.detach();
+
+// C. 需要窗口句柄（设置窗这类要回存 handle 的）：用 `this` 把结果写回实体
+cx.spawn(async move |this, cx| {
+    if let Ok(handle) = opened.await {
+        this.update(cx, |this, cx| { this.settings_window = Some(handle.into()); cx.notify(); });
+    }
+})
+.detach();
+```
+
+- `Context::spawn` 的闭包是 `AsyncFnOnce(WeakEntity<T>, &mut AsyncApp)`，不需要 `this` 时写 `async move |_cx|`。
+- 闭包要 `move` 且满足 `'static`：捕获局部量（`section` / `Rc<...>`）时漏写 `move` 会报 E0373。
+- **测试里断言窗口数（`open_window_count`）前必须 `cx.run_until_parked()`**，否则任务没跑完、窗口还没落进 `cx.windows`（`crates/app/tests/editor_gateway.rs` 四处已按此口径）。
+
 ## 组件选型（0.7.1 已有，禁止手搓）
 
 写控件前先查下表；表中每一项都在 0.7.1 存在（`gpui_kit::component::…`）。手搓 `div().on_click()` 会丢 hover / 键盘 / 焦点 / disabled / a11y，属于回归。
@@ -92,7 +138,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 | --- | --- | --- |
 | 面板头 / 工具条命令按钮行 | `toolbar::{Toolbar, ToolbarGroup}`（`Toolbar::new(id).children([...])`，自带 roving 方向键焦点 + toolbar a11y 语义 + 统一 size 托管；背景/边框/高度外层自己画；标题/徽标/弹簧走 `.content()` 槽） | `div().h_flex().gap_1().child(Button)` 手搓按钮行 |
 | 空态（无数据 / 无连接 / 空搜索结果） | `empty::Empty::new().header(EmptyHeader::new().media(EmptyMedia::new()).title("…").description("…"))`（自带居中布局 + 虚线框 + 图标变体；主按钮走 `.content()` 槽） | 手搓 `div().v_flex().items_center().justify_center().child(图标块).child(标题).child(说明).child(按钮)` |
-| 计数 / 状态点 / 图标徽标 | `badge::Badge::new().dot()` / `.count(n).max(n)` / `.icon(IconName::…).color(hsla)`。**注意它是角标覆盖层**（vendor 0.10.0 `badge.rs::render` = `div().relative()` + 绝对定位的徽标）：必须挂在宿主子元素（头像 / 图标 / 按钮）上，挂到零尺寸空 `div` 上只会得到一圈浮空角标，做「独立行内徽章 / 状态点」仍要自绘 | 手搓 `div().rounded_full().bg(color).child(计数)` |
+| 计数 / 状态点 / 图标徽标 | `badge::Badge::new().dot()` / `.count(n).max(n)` / `.icon(IconName::…).color(hsla)`。**注意它是角标覆盖层**（0.13.0 复核仍在：`badge.rs:116` `div().relative()` + `:122` `.absolute()` 的徽标）：必须挂在宿主子元素（头像 / 图标 / 按钮）上，挂到零尺寸空 `div` 上只会得到一圈浮空角标，做「独立行内徽章 / 状态点」仍要自绘 | 手搓 `div().rounded_full().bg(color).child(计数)` |
 | 工具栏 / 菜单分组间视觉分隔 | `separator::Separator`（菜单里 `.separator()` 已有先例；工具栏垂直分隔 `Separator::vertical()`） | 手搓 `div().w_px().bg(…)` 或 `gap_1` 无分隔 |
 | 悬停触发明细卡片 | `hover_card::HoverCard::new(id).open_delay(Duration).trigger(el).content(|_,_,cx| …)` | 用 `Popover` 做 hover 触发（Popover 是点击触发） |
 | 通知 / 反馈消息 | `notification::{Notification, NotificationList, NotificationType}`（`Notification::info/success/warning/error(msg)`） | 手搓 toast div |
@@ -135,7 +181,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 
 ### 0.8.1 组件总清单（vendor 实测，写控件前先在这里找）
 
-`gpui_kit::component::` 下 **69 个 `pub mod` + 若干 re-export**（下表按用途分组，源自 vendor `gpui-component/src/lib.rs` 实测，不是估计；版本演进：0.6.1 → 0.7.0 新增 `carousel` / `empty` / `questionnaire` / `toolbar`；0.7.0 → 0.7.1 新增 `speech`；0.8.x 新增 `diff`（0.7.1 无），全程无删除）：
+`gpui_kit::component::` 下 **71 个顶层 `pub mod` + 若干 re-export**（源自 vendor `gpui-component/src/lib.rs` 实测，不是估计；版本演进：0.6.1 → 0.7.0 新增 `carousel` / `empty` / `questionnaire` / `toolbar`；0.7.0 → 0.7.1 新增 `speech`；0.8.x 新增 `diff`（0.7.1 无）；0.10.0 新增 `grid_layout`；**0.12.0 → 0.13.0 顶层 71 → 71、零增删**——0.13 的能力增量都在既有模块内部，见下方「0.12 → 0.13 差异清单」）：
 
 | 用途 | 模块 |
 | --- | --- |
@@ -153,7 +199,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 >
 > 勘误（2026-10-28）：**`inspector` 是 gpui 内置的元素调试器**（Ctrl+Shift+I 的 `DivInspector` / `render_inspector`，供开发期检查元素树），**不是"属性检查器面板"容器**——做 DBeaver 风格属性面板用 `description_list::DescriptionList` 或自绘网格，不要误解 `inspector` 的用途。
 
-- **先查再写**：不确定某个控件库里有不有时，`grep -n "^pub mod" <vendor>/gpui-component/src/lib.rs`（vendor 即**当前 0.10.0**权威：54 → **55** 个顶层模块，0.9.0→0.10.0 只新增 `grid_layout`、0 删除），再读那个模块的 `pub fn`。本仓曾多次出现「库没有 X」的错误结论（Tabs / Switch / TabBar 已作废）。
+- **先查再写**：不确定某个控件库里有不有时，`grep -n "^pub mod" <vendor>/gpui-component/src/lib.rs`（vendor 即**当前 0.13.0**权威：**71** 个顶层模块；0.12.0→0.13.0 零增删，0.9.0→0.10.0 只新增 `grid_layout`），再读那个模块的 `pub fn`。本仓曾多次出现「库没有 X」的错误结论（Tabs / Switch / TabBar 已作废）。
 - **弹层 / 提示 / 进度 / 加载骨架 / 旋转指示器也都是现成的**：`popover` / `tooltip` / `hover_card` / `dialog` / `sheet` / `notification` / `progress` / `skeleton` / `shimmer` / `spinner`——它们自带**入场动效**（fade / slide / spring），不要自己再包一层。
 - **容器选型速查（2026-10-28 增补）**：看到"手搓容器"先对号——空态 → `empty::Empty`；label/值只读列表 → `description_list::DescriptionList`；表单（label + 控件 + 列网格 + footer）→ `form::{Form, Field}`（`horizontal()`/`vertical()`/`columns(n)`/`label_width(px)`）；带标题的分组框 → `group_box::GroupBox`；多折叠组 → `accordion::Accordion`（`multiple(true)` 可同时展开）；单折叠块 → `collapsible::Collapsible`；全局状态容器 → `global_state::GlobalState`；窗口边框 → `window_border::WindowBorder`；代码 diff 展示 → `diff::DiffState`（0.8.1）。
 
@@ -184,7 +230,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 
 - 等宽族一律 `theme.mono_font_family.clone()`，正文族用 `theme.font_family`。**禁止** `.font_family("monospace")` / `"Consolas"` 这类族名字面量：字面量绕过 `gpui-component` 的 `theme::mono_font::resolve_default_mono_font`（Windows 在默认等宽族缺失时按 `Cascadia Mono → Courier New → .SystemUIFont` 兜底），族名解析不到时 GPUI 在首帧布局直接 panic，`Font::fallbacks` 救不了。
 - 字体族与字号只由主题键决定：`font.size`（默认 16）/ `font.family` / `mono_font.size`（默认 13）/ `mono_font.family`，改 `assets/themes/*.json` 就全局生效。不要在代码里另写字号数值；结构尺寸用 `rems()`，它的基准就是 `font.size`。
-- `assets/fonts/` **不会**自动加载（gpui 不扫目录，项目当前零内置字体）。要内置字体必须显式 `cx.text_system().add_fonts(vec![bytes])`（`gpui-pre` 0.3.12 `src/text_system.rs:301`；会清字体缓存并 `font_generation += 1`）。
+- `assets/fonts/` **不会**自动加载（gpui 不扫目录，项目当前零内置字体）。要内置字体必须显式 `cx.text_system().add_fonts(vec![bytes])`（`gpui-pre` 0.3.16 `src/text_system.rs:304`；会清字体缓存并 `font_generation += 1`）。
 
 ## 本地化（两套 i18n，别混）
 
@@ -235,6 +281,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 - **`find` 比 `debug_bounds` 强在哪**：`visible()` 能区分「不在元素树里」（`try_find` → `None`）与「在树里但被裁 / 隐藏 / 透明」——`debug_bounds` 只回答后者之外的一半（隐藏元素也登记），所以“展开后才出现”这类断言以前其实是弱断言；`find` 取不到时 panic 信息里带**已登记路径**（id 拼错一眼可见）；`ElementSnapshot` 还带 a11y 事实（`role` / `label` / `selected` / `checked` / `disabled` / `value`，取决于组件有没有写 a11y info）。两个实测例外：① 组件 `Scrollable`（`overflow_y_scrollbar`）渲染时会把**内层元素的 id 换成 `(caller, "content")`**（`scrollable.rs` 的 `self.element.id(content_id)`），那个元素的 id 进不了观测（继续用 `debug_selector`）；② `dialog-layer` 是上游 gpui-component 的 debug_selector。
 - **首帧 ≠ 稳定帧**：对话框内容会在头几帧继续长高（实测第 5 帧才稳定），拿首帧当几何基线做前后对比会得到偏差；先空出几帧再量（推时钟的 spring 帮助函数同理）。
 - **改完状态要 `window.refresh()` 再 draw（0.10.0 / gpui-fast 0.1.17 起）**：未被失效的保留子树在 `window.draw` 时被**原样重放**，不重跑 `render`/`paint`。只改字段、只 `notify` delegate 之后直接 draw，读到的是**上一帧**，用例会假红/假绿。口径：`cx.update(|window, _| window.refresh());` 再 `window.draw(cx).clear(cx)`，并在注释里写明这是帧语义而非放宽断言。参考 `crates/result_panel/src/panel/tests.rs`、`connection_render_matrix::settle_reveal`、`crates/database/src/nav_view/tests.rs::redraw`。
+- **0.13 起开窗是异步任务**：`cx.open_window(...)` 返回的 `Task` 要在 poll 之后才把窗口落进 `cx.windows`，所以断言 `open_window_count(cx)` / 窗口内容的用例，必须先在触发动作后 `cx.run_until_parked()`（`gpui-fast-0.1.22/src/app/test_context.rs:630`）。
 - **headless 下鼠标点击到不了对话框层**：`Root::render_dialog_layer` 的内容走 deferred 子树，实测同样结构的行在**普通窗口**里一点就中、放进对话框就中不了（本仓已有两处同款注记：`analytics_resource/tests/dialog_window.rs`、`editor/src/view/tests.rs`）。所以对话框用例的口径是：**断言层真渲染 + 直接调提交函数**（与按钮回调同一函数）；想要“真点击”就把控件抽到**不带对话框**的窗口用例里钉（例：`connection_dialog/helpers.rs::tests::header_interaction`）。
 - **组件内 spring 在 headless 下不会自己走**：`spring` 取 `background_executor().now()`，要“推时钟 + 出帧”成对做（`cx.background_executor().advance_clock(Duration::from_millis(16))` + `window.draw(cx).clear(cx)`，循环到收敛）；只 `draw` 不推时钟，让步永远停在原处（断言高度永远等不到变化）。
 
@@ -295,12 +342,33 @@ element.with_animation(
 | 门面符号 | gpui-kit 20 → 21、gpui-base 1572 → 1584（均 0 删除） |
 | 已知风险 | vendor patch 升级后会被静默弃用（`patch … was not used in the crate graph`），0.7.1 下已重新生效；换版本时先看 `cargo tree -d` 确认 patch 命中 |
 
+### 0.12.0 → 0.13.0 差异（2026-12-13 对 vendor 实测）
+
+顶层 `pub mod` **71 → 71 零增删**，主题键 **141 不变**，所以这一版没有"新模块可用"，改动集中在**既有组件的签名放开与行为修正**，以及一处**必须改写的 breaking**。
+
+| 类别 | 0.12.0 → 0.13.0 |
+| --- | --- |
+| **breaking** | `App::open_window` / `AsyncApp::open_window` 返回 `Task<anyhow::Result<WindowHandle<V>>>`；`open_window_sync` 降为 `pub(crate)`，`Task` 无 `expect` / `is_err` / `now_or_never`。所有调用点必须改成 detach / spawn（见「开窗（0.13 起异步）」） |
+| `dock` | `PanelStyle` 被 `GroupChrome` 取代（`group.chrome() == GroupChrome::Auto` 顶替 `panel_style() == PanelStyle::Auto`，枚举在 `gpui-base/src/dock/tab_group.rs:68`）；`set_close_button_visible` 等其余签名不变 |
+| `sidebar` | `SidebarMenuItem::id(ElementId)`（`sidebar/menu.rs:330`）—— 上游正式支持显式 id，改名时用 id 保持展开态，**不要再打私有补丁**（本仓原 `key` / `element_id` 补丁已删） |
+| `menu` | `MenuItem::presentational()`（`menu_item.rs:74`）+ `.a11y_disabled()`（`:189`）；`PopupMenuItem::Separator` 走它，**分隔线自己不要再手写一行 div** |
+| `setting` | `render_sidebar(state, selected_index, filter, ..)` 新增 `selected_index` 形参（`setting/settings.rs:237`） |
+| `table`（能力放开） | `TableState::multi_sort(bool)`（`table/state.rs:638`，多列排序）、`TableState::frozen_rows(usize)`（`:712`，冻结顶部行）；`DisplayMap::offset_to_display_row` 转为 `pub`（`gpui-base/src/input/editor/display_map/display_map.rs:538`） |
+| `input` / 编辑器（能力放开） | `InputBaseState::selections() -> Vec<(Range<usize>, bool)>`（`gpui-base/src/input/base/state.rs:4083`，多光标选区只读视图，可替代本仓 `collapse_cursors` 补丁）；`line_number_width() -> Pixels`（`:917`，行号槽宽度不再自己算） |
+| `text`（TextView，能力放开） | `TextState::hit_testable(bool)`（`gpui-base/src/text/state.rs:321`）、`source_offset_for_point(Point<Pixels>) -> Option<SourceHit>`（`:839`）—— 命中测试与坐标→源码位置不再自建 |
+| `dialog` | `DialogId` + `WindowExt::close_dialog_by_id(DialogId, cx)`（`window_ext.rs:117`）；`Root` 侧同名额（`root.rs:578`），按 id 关对话框不必再扫栈 |
+| `lsp` | inlay **全链路已在核心里**：`InlayHintProvider` trait（`gpui-base/src/input/editor/lsp/inlay_hints.rs:31`）→ `Lsp::update` 每次文本变更调 `update_inlay_hints`（`lsp/mod.rs:141`，内部 100ms debounce）→ 转 `Inlay` → `input/base/element.rs:3439` 绘制 → `sync_inlay_hint_widths` 参与软换行。缺的只是 provider 注入：`inlay_hint_provider` 默认 `None`（`lsp/mod.rs:56/98`）且上游未给公开 setter |
+| 依赖 | `gpui-fast` 0.1.20 → **0.1.22**（新增 `gpui-fast-d3d11`）、`gpui-pre` 0.3.15 → **0.3.16**（移除 `gpui-pre-collections` / `gpui-pre-ztracing` / `gpui-pre-ztracing-macro`，新增 `gpui-pre-d3d11`）、`taffy` 0.15.0 → 0.16.1、`tree-sitter` 0.26.13 → **0.27.2**、新增 `jiff` 0.2.46 系列 |
+| 私有补丁面 | 27 处 → **23 处**（22 修改 + `table/hit.rs` 新增）：`lib.rs` 注释、`menu_item.rs` 整文件、`input/input.rs` 与 `popup_menu.rs` 的缩进、`sidebar/menu.rs` 的 `key`/`element_id` 共 5 处已由上游吸收，详见报告 §4 |
+
+> 迁移经验：0.13 的 breaking 只有 `open_window` 一条，但它在本仓命中 **13 个文件**（其中 **7 个是 example**：result_panel / editor lineage / connection_dialog 两处 / settings / mock / insight）。`cargo check` 一次报不完全部调用点，按「本 crate → examples → tests」顺序过一遍更省时。
+
 ## 查 API（版本对齐，必读）
 
-- **权威源（首选）是本地 vendor 源码**：`vendor/gpui-component/src/` 与 `vendor/gpui-base/src/`（与 `Cargo.lock` 解析一致；**当前 0.10.0**，含项目私有 patch：gpui-base `state.rs` 游标/列块 + gpui-component `dock/mod.rs` DockSkin tab_bar 配置 + `tab_panel.rs` 的 `title_suffix` 接线，重打过程见 `docs/architecture/dependencies/core-packages-2026-11-22-upgrade-assessment.md` §11.3）。不确定 API 时 `grep -rn "pub fn xxx" <vendor>/gpui-component/src/`，或直接读 `src/` 对应文件。
-- **0.8.1 起的 API 变化（gpui-pre 0.3.10+，当前 0.3.12）**：`Modifiers::secondary()` 需 `&App` 参数（原无参）；纯函数（无 cx）里用编译期平台等价判断（mac = `platform`，其余 = `control`），见 `crates/analytics_resource/src/resource_view.rs::classify_click`。
-- **次选 crates.io 0.8.0 解包源码**：`D:/Dev/Rust/.cargo/registry/src/mirrors.tuna.tsinghua.edu.cn-4dc01642fd091eda/gpui-kit-0.8.0/`、同目录下 `gpui-base-0.8.0/`、`gpui-component-0.8.0/`、`gpui-kit-assets-0.8.0/`。
-- **本 skill 的组件清单 / 尺寸档位 / 行为描述按 0.7.1 实测**（2026-10-11）；0.8.0 差异（TabBar `track_scroll`/`menu`/`max_width`、TabVariant Folder、ScrollableMask::vertical_wheel、TabReveal、Dock tab_panel 原生接线等）见 `docs/architecture/ui/gpui-kit-0.8.0-upgrade-report.md` §7；**0.10.0 差异见 `docs/architecture/dependencies/core-packages-2026-11-22-upgrade-assessment.md` §2 / §11**；若本 skill 与 vendor 冲突，以 vendor 为准并回写本 skill。
+- **权威源（首选）是本地 vendor 源码**：`vendor/gpui-component/src/` 与 `vendor/gpui-base/src/`（与 `Cargo.lock` 解析一致；**当前 0.13.0**，含项目私有 patch **23 个文件**=22 处修改 + `gpui-component/src/table/hit.rs` 新增，逐文件清单与三方合并决策见 `docs/architecture/dependencies/gpui-kit-0.13.0-upgrade-report.md` §3 / §4）。不确定 API 时 `grep -rn "pub fn xxx" <vendor>/gpui-component/src/`，或直接读 `src/` 对应文件。
+- **0.8.1 起的 API 变化（gpui-pre 0.3.10+，当前 0.3.16）**：`Modifiers::secondary()` 需 `&App` 参数（原无参；0.3.16 实测仍在 `keystroke.rs:527`）；纯函数（无 cx）里用编译期平台等价判断（mac = `platform`，其余 = `control`），见 `crates/analytics_resource/src/resource_view.rs::classify_click`。
+- **次选 crates.io 解包源码**：`D:/Dev/Rust/.cargo/registry/src/mirrors.tuna.tsinghua.edu.cn-4dc01642fd091eda/` 下的 `gpui-kit-0.13.0/`、`gpui-base-0.13.0/`、`gpui-component-0.13.0/`、`gpui-fast-0.1.22/`（每次升级后目录名要跟着改，别指着旧版本目录查新 API）。
+- **本 skill 的组件清单 / 尺寸档位 / 行为描述按 0.7.1 实测**（2026-10-11）；0.8.0 差异（TabBar `track_scroll`/`menu`/`max_width`、TabVariant Folder、ScrollableMask::vertical_wheel、TabReveal、Dock tab_panel 原生接线等）见 `docs/architecture/ui/gpui-kit-0.8.0-upgrade-report.md` §7；0.10.0 差异见 `docs/architecture/dependencies/core-packages-2026-11-22-upgrade-assessment.md` §2 / §11；**0.13.0 差异见 `docs/architecture/dependencies/gpui-kit-0.13.0-upgrade-report.md` §5 / §7**；若本 skill 与 vendor 冲突，以 vendor 为准并回写本 skill。
 - 本地 `D:\ABDM\Compressed\gpui-kit-main\gpui-kit-main` 是 main 分支快照，不是锁定版本：与 vendor 仍有文件差异。它只用于读 `skills/`（coding-guides / design-guides）与 `docs/` 等**规范类内容**；**禁止**拿它的函数签名 / 组件清单当锁定版本的 API 依据。
 - 上游设计规范（选组件、版式、文案、动效）看本地包的 `skills/gpui-kit-design-guides/references/design-guides.md` 与 `skills/gpui-kit/references/coding-guides.md`（规范性文件，优先于任何示例代码）。
 - 找不到 API 时：宁可在该组件源码里找等价能力，也不要凭 React / CSS / 旧版 GPUI 经验“推断”一个方法名。
