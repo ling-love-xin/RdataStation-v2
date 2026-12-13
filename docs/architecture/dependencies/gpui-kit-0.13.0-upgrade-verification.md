@@ -246,12 +246,12 @@
 | --- | --- | --- |
 | P0 | 补丁清点：`vendor/` vs 官方 0.12.0 文件级 diff | **完成**（§3） |
 | P1 | 吸收判定：每个补丁符号在 0.13.0 全树计数 + 定义处可见性人工确认 | **完成**（§4、§5） |
-| P2 | 基线对齐：`vendor/` 替换为 0.13.0 官方源码，逐文件重打补丁 | 未开始 |
-| P3 | 编译：`cargo check --workspace` → 修 32 处 `open_window` + 156 处 dialog 返回 | 未开始 |
-| P4 | 测试：全量 `cargo test --workspace -j 1`，对齐基线 **312 块 / 6268 passed / 0 failed / 42 ignored** | 未开始 |
-| P5 | clippy：`cargo clippy --workspace --all-targets -j 2`，0 warning / 0 error | 未开始 |
-| P6 | 目视：启动、UI 巡视、高 DPI、任务栏图标（用户负责） | 未开始 |
-| P7 | 记录：升级报告 `gpui-kit-0.13.0-upgrade-report.md`（替换、冲突、编译期必修项） | 未开始 |
+| P2 | 基线对齐：`vendor/` 替换为 0.13.0 官方源码，逐文件重打补丁 | **完成**：27 文件三方合并，4 文件 8 处冲突手工解决；补丁面收敛到 23 个文件（详见升级报告 §3、§4） |
+| P3 | 编译：`cargo check --workspace` → 修 `open_window` / dialog 返回 | **完成**：实测 `open_window` 受影响 **13 个文件**（非预估 32 处），dialog 返回零报错；`check --workspace` 与 `check --workspace --all-targets` 均 0 warning / 0 error |
+| P4 | 测试：全量 `cargo test --workspace -j 1`，对齐基线 **312 块 / 6268 passed / 0 failed / 42 ignored** | **通过**：**324 块 / 6528 passed / 0 failed / 44 ignored**（exit 0）；块与用例增量来自 main 上 0.2.19 之后新增的测试。测试期另修了两处存量失败（toolbar `v2:`→`v3:`、ui_guard 注释误命中），见升级报告 §6.2 |
+| P5 | clippy：`cargo clippy --workspace --all-targets -j 2`，0 warning / 0 error | **完成（带存量债）**：exit 0；7 处存量 warning 位于 3 个未改动文件（升级报告 §6.1） |
+| P6 | 目视：启动、UI 巡视、高 DPI、任务栏图标；重点看分隔线（`menu_item` 补丁已还原官方 `presentational()`） | 待用户 |
+| P7 | 记录：升级报告 `gpui-kit-0.13.0-upgrade-report.md`（替换、冲突、编译期必修项） | **完成** |
 
 编译期已知风险（来自 0.12 升级的经验，0.13 需重新确认）：
 
@@ -267,4 +267,6 @@
 1. **补丁不需要为"0.13 吸收了"而删**——除 §4 那 5 处。上游这轮没有回补我们的任何功能补丁。
 2. **真正该做的是把 §5 的三处重复实现收回来**（gutter 书签列、语法着色适配器、SQL grammar），但**单独排期**，不要混进升级验证。混做的代价是出问题时分不清是升级引入的还是重构引入的。
 3. **升级的主要收益按确定性排序**：高亮内核重写（确定，自动继承）> 菜单越界（确定，自动继承）> TextView 命中测试（确定，需一行 `hit_testable`）> inlay（不确定，依赖 `Lsp` 在内置模式下是否被调度）> 结果集多列排序/冻结行（确定有 API，但迁移是独立工作量）。
-4. **`open_window` 32 处与 dialog 156 处是本轮唯一的机械工作量**，可以脚本化改写 + 编译驱动收尾。
+4. **`open_window` 是唯一成规模的机械工作量**：实测受影响 13 个文件（不是预估的 32 处），dialog 返回类型变化在本项目零报错。详见升级报告 §5。
+
+> 实施结果（2026-12-13）：P2 合并实测共 4 文件 8 处冲突；`sidebar/menu.rs` 的 `key` 补丁确认为上游 `id()` 等价吸收并删除；`menu_item.rs` 整文件还原官方版（`separator` 字段全树零调用点）。补丁面 27 → 23 文件。详见 [`gpui-kit-0.13.0-upgrade-report.md`](./gpui-kit-0.13.0-upgrade-report.md)。
