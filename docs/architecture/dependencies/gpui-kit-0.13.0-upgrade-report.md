@@ -25,7 +25,7 @@
 | `tree-sitter` | 0.26.13 | 0.27.2 | 仅 `tree-sitter` feature 之下 |
 | `jiff` 系列 | 无 | 0.2.46 | 新增（`jiff-core` / `jiff-static` / `jiff-tzdb` / `jiff-tzdb-platform`） |
 
-`Cargo.lock` 变更：**175 insertions / 118 deletions**（291 行受影响），依赖总数 271 → 271（净增删相抵）。
+`Cargo.lock` 变更：**175 insertions / 118 deletions**（291 行受影响）。`[[package]]` 记录 **1202 → 1206（+4）**：新增 `gpui-fast-d3d11`、`gpui-pre-d3d11` 与 `jiff` 系列 5 个包（`jiff` / `jiff-core` / `jiff-static` / `jiff-tzdb` / `jiff-tzdb-platform`），移除 `gpui-pre-collections` / `gpui-pre-ztracing` / `gpui-pre-ztracing-macro` 3 个包。
 
 注意：本轮**只**执行 `cargo update -p gpui-kit --precise 0.13.0`。全量 `cargo update` 已实测会额外引入 `windows-sys 0.101.0`、`aws-lc-rs 1.19.0`/`aws-lc-sys`/`cmake`、`extism-convert-macros 1.42.0`（247 行变更），属另一件事，不做。
 
