@@ -14,7 +14,7 @@
    - `gpuikit_list_projects` / `gpuikit_index_status`：确认索引在线与覆盖
    - `gpuikit_get_graph_schema`：图结构说明
    - 如会话中工具以 `mcp:GPUIKIT:*` 命名空间暴露，则使用对应 `mcp:GPUIKIT:*` 形式。
-3. 写/改 GPUI 视图代码前，**必须**先读 `.agents/skills/gpui-kit-dev/SKILL.md`（GPUI-kit 视图开发规范：依赖只向下、主题取色、组件选型禁手搓、动效、API 查证路径；0.7.1 实测细节见 skill 内标注，0.8.0 升级差异见 `docs/architecture/ui/gpui-kit-0.8.0-upgrade-report.md`）。该 skill 的查证路径即本地索引/本地源码，与第 1 条一致。
+3. 写/改 GPUI 视图代码前，**必须**先读 `.agents/skills/gpui-kit-dev/SKILL.md`（GPUI-kit 视图开发规范：依赖只向下、主题取色、组件选型禁手搓、动效、API 查证路径；0.7.1 实测细节见 skill 内标注；版本差异报告按代累积：0.8.0 见 `docs/architecture/ui/gpui-kit-0.8.0-upgrade-report.md`、0.12.0 见 `docs/architecture/dependencies/gpui-kit-0.12.0-upgrade-report.md`、**0.13.0 见 `docs/architecture/dependencies/gpui-kit-0.13.0-upgrade-report.md`**）。该 skill 的查证路径即本地索引/本地源码，与第 1 条一致。
 4. 遇到 API 不确定时：先在索引里确认存在与签名（`get_code_snippet` 读源码），**再**决定写法；不得凭记忆或在线资料猜测。
 
 ## 第一铁律：能用原生能力就直接用原生能力

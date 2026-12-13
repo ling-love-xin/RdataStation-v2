@@ -10,7 +10,13 @@
 > 实证例：`input` 的 `CompletionMenu` / `DiagnosticPopover` / `HoverPopover` / `CodeActionMenu`
 > 全部定义在 `input/popovers/`（`pub(crate) mod popovers`），**对外不可达**（见 §6 C 档）。
 
-- 数据源：`vendor/gpui-component` **0.12.0**（与 `Cargo.lock` 一致，含项目私有 patch）
+> **版本注记（2026-12-13）**：项目 vendor 已升到 **0.13.0**（见 `docs/architecture/dependencies/gpui-kit-0.13.0-upgrade-report.md`）。
+> 本文的逐模块判定是在 **0.12.0** 基线上跑出来的，**尚未按 0.13.0 重跑**，所以引用具体行数 / `pub fn` 数量前要回查 `vendor/` 源码。已知范围：
+> ① 顶层 `pub mod` **71 → 71 零增删**（0.13.0 实测），模块集合没变；
+> ② 0.13.0 把若干能力从"不可达 / 不存在"变为可达：`TableState::multi_sort` / `frozen_rows`、`SidebarMenuItem::id`、`DialogId` + `close_dialog_by_id`、`DisplayMap::offset_to_display_row`、`InputBaseState::selections` / `line_number_width`、`TextState::hit_testable` / `source_offset_for_point`、`InlayHintProvider`（inlay 全链路）；
+> ③ 已知的**减少**：`dock::PanelStyle` 被 `GroupChrome` 取代。逐条行号见报告 §5。
+
+- 数据源：`vendor/gpui-component` **0.12.0**（扫描时基线；现行 vendor 已为 0.13.0，见上方版本注记，与 `Cargo.lock` 一致，含项目私有 patch）
 - 对照源：`.rds/tmp/vendor_gpui-component_0.10/`（0.10.0 备份，同脚本同口径）
 - 扫描范围：`crates/` 下 **1,483** 个 `.rs`
 

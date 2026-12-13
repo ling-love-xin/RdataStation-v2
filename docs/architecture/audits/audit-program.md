@@ -11,7 +11,7 @@
 
 | 审计 | 文档 | 关键结论 |
 |---|---|---|
-| 依赖版本与升级可行性（gpui-kit 0.10→0.12） | `docs/architecture/dependencies/core-packages-2026-12-01-upgrade-assessment.md` | `gpui-fast` 被 `gpui-pre =0.3.12` 锁死，只能整代升；升级收益小、代价是 16 个源文件私有 patch 重打 |
+| 依赖版本与升级可行性（gpui-kit 0.10→0.12） | `docs/architecture/dependencies/core-packages-2026-12-01-upgrade-assessment.md` | **结论已被后续事实推翻（2026-12-13 注记）**：当时判"`gpui-fast` 被 `gpui-pre =0.3.12` 锁死，只能整代升；收益小、代价是 16 个源文件私有 patch 重打"。实际 0.12.0（2026-12-06）与 0.13.0（2026-12-13）两次升级均已落地，patch 面反而从 27 处收敛到 23 处；现行结论看 `gpui-kit-0.13.0-upgrade-report.md` §7 |
 | 组件能力释放度（逐组件） | `docs/architecture/ui/gpui-kit-0.10-component-capability-matrix.md` | 70 模块四类性质；✅8 / 🟡18 / ⚪18 / 🔵1 / 🧱1 / ⛔24 |
 | 稳定性归因（闪退 + 卡顿） | `docs/architecture/ui/stability-and-capability-release-triage.md` | 45 条 panic 归 7 类；卡顿=UI 线程 `block_on` + 每操作新建 runtime（notify 过宽一项已作废） |
 | **A2 运行时生命周期** | `docs/architecture/audits/a2-a3-blocking-and-runtime-audit.md` §2 | 非测试/非 examples 实测 **28 处**；2 处进程单例、1 处书面论证的短命 runtime、1 处内核线程 1:1（合理），其余 24 处按操作新建；仓库已有 3 个正确样板但未共用 |
@@ -66,10 +66,10 @@
 | 事项 | 理由 |
 |---|---|
 | 逐行清 `unwrap` / `expect`（3592 处 panic 能力调用） | 收益低、回归风险高；A1 已核实：其中 57% 在异步作业层，panic 后果是作业终止而非进程退出；只修 A1 定性的 P0 三处 + 加门禁 |
-| vendor 内部实现审计（`vendor/gpui-base`、`vendor/gpui-component` 本体） | 以 0.10.0 发布包为权威；只审**我们的私有 patch**（已在 §8.2 清单登记） |
+| vendor 内部实现审计（`vendor/gpui-base`、`vendor/gpui-component` 本体） | 以 **0.13.0** 发布包为权威；只审**我们的私有 patch**（现行清单见 `gpui-kit-0.13.0-upgrade-report.md` §4.1，23 个文件） |
 | 与 DBeaver 的**视觉**对齐审计 | 已定口径（用户 2026-12-01 再次确认）：**视觉皮肤走 RdataStation 自研方案，永久退出审计范围**；功能覆盖与交互语义的对齐仍属审计范围（见 D2/E 类） |
 | 微性能优化（如 px 计算、字符串分配） | 没有 A4 基线之前做微优化等于猜 |
-| 升级到 gpui-kit 0.12 | 评估文档已结论：收益小、代价大（16 个 patch 重打），不做 |
+| ~~升级到 gpui-kit 0.12（原判"不做"）~~ | **已被推翻并废止**：0.12.0（2026-12-06）、0.13.0（2026-12-13）两次升级均已落地、全量测试绿（324 块 / 6528 passed / 0 failed）；后续版本按同一流程逐代评估，不再预设"不做"。现行结论见 `docs/architecture/dependencies/gpui-kit-0.13.0-upgrade-report.md` §7 |
 
 ## 4. 执行纪律（沿用既有约定）
 

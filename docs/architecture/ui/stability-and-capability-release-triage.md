@@ -143,4 +143,4 @@
 
 - 根 `Cargo.toml` **没有 `[profile.release]` 段**：release 走默认（`panic=unwind`、无 lto）。当前没出问题，
   但如果后续出现"release 也闪退"，第一件事是确认 panic 是否被 `catch_unwind` 吞掉而没有日志。
-- `Cargo.toml:294` 附近的注释仍写 "vendor 一份 gpui-component **0.8.0**"，与当前 vendor 0.10.0 不符（注释过期，不影响编译）。
+- ~~`Cargo.toml:294` 附近的注释仍写 "vendor 一份 gpui-component **0.8.0**"（注释过期）~~ —— **2026-12-13 已修**：该段注释随 0.13.0 升级改为 0.13.0 口径（`[patch.crates-io]` 上方，行号已移到 ~398），并改指 `gpui-kit-0.13.0-upgrade-report.md` §4 的 23 文件补丁清单。
