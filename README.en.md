@@ -409,7 +409,7 @@ Two things are **deliberately not copied**: keeping the cache in memory only (th
 | Area | Choice | Purpose |
 | --- | --- | --- |
 | Language | Rust · edition 2024 | The whole stack — including the UI; there is no JS runtime |
-| UI | **GPUI-kit 0.12.0** (`gpui-fast` 0.1.20 / `gpui-pre` 0.3.15) | View layer; version-locked to `gpui-base` / `gpui-component` and upgraded as one set |
+| UI | **GPUI-kit 0.13.0** (`gpui-fast` 0.1.22 / `gpui-pre` 0.3.16) | View layer; version-locked to `gpui-base` / `gpui-component` and upgraded as one set |
 | Analysis engine | **DuckDB 2.0.1** (dynamically linked; crate `1.20001.0`) | Secondary analysis / federation / profiling / mock data / snapshots |
 | Metadata store | **rusqlite 0.40** (bundled) | Transactional metadata + the L2 tier of the metadata cache |
 | Drivers | `mysql_async` 0.37 · `tokio-postgres` 0.7 · rusqlite · duckdb-rs | Four official drivers in the kernel; the sqlx implementations (second path for MySQL / PostgreSQL) were extracted into a sidecar plugin (`tools/plugin-drivers/sqlx-rust`, which pins its own versions and lockfile) |
