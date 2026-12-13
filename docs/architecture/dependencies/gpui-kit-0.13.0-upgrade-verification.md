@@ -50,6 +50,9 @@
 
 ## 3. 补丁清单（实测）
 
+> 「净增」为相对官方 0.12.0 的**净行差**（已归一化 CRLF，不计增删合计）。
+> 「补丁内容」列：dock / tab / theme / menu / setting 各组由本次新增行逐条提取；`input/base/element.rs`、`input/base/state.rs` 两处体量过大（+510 / +413），按补丁符号扫描加既有台账（`gpui-kit-0.10.0-private-patch-support-audit.md`、`gpui-kit-0.12.0-upgrade-report.md`）归纳，**未逐行审计**，P2 重打补丁时以三方合并结果为准。
+
 ### 3.1 gpui-base：9 文件，净 +1109 行
 
 | 文件 | 净增 | 补丁内容 | 0.13.0 状态 |
