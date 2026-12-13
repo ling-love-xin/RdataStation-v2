@@ -74,7 +74,9 @@ pub fn open_lineage(
         titlebar.title = Some("血缘".into());
     }
     options.window_min_size = Some(Size::new(px(720.0), px(480.0)));
-    cx.open_window(options, move |window, cx| {
+    // 0.13：`open_window` 返回 `Task<Result<WindowHandle>>`，血缘窗不持句柄，detach 即可；
+    // 失败只记日志（原先的 `expect` 会 panic）。
+    let opened = cx.open_window(options, move |window, cx| {
         // 界面字号与窗口材质跟着应用设置走（与其他窗口一致；设置没装时跳过，见该函数注释）
         crate::apply_window_settings(window, cx);
         let view: AnyView = cx
@@ -91,8 +93,13 @@ pub fn open_lineage(
             .into();
         // 窗口第一层必须是 Root（对话框层 / 焦点层的宿主）
         cx.new(|cx| Root::new(view, window, cx))
+    });
+    cx.spawn(async move |_cx| {
+        if let Err(err) = opened.await {
+            eprintln!("[lineage] 打开血缘窗口失败: {err}");
+        }
     })
-    .expect("打开血缘窗口");
+    .detach();
 }
 
 /// 链条栏的默认宽度（rem）：用户口径 20rem

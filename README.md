@@ -527,7 +527,7 @@ RdataStation-v2/
 | 领域 | 选型 | 用途 |
 | --- | --- | --- |
 | 语言 | Rust · edition 2024 | 全栈（前端也是 Rust，无 JS 运行时） |
-| UI | **GPUI-kit 0.12.0**（`gpui-fast` 0.1.20 / `gpui-pre` 0.3.15） | 视图层；与 `gpui-base` / `gpui-component` 版本强绑定，整体升降 |
+| UI | **GPUI-kit 0.13.0**（`gpui-fast` 0.1.22 / `gpui-pre` 0.3.16） | 视图层；与 `gpui-base` / `gpui-component` 版本强绑定，整体升降 |
 | 分析引擎 | **DuckDB 2.0.1**（动态链接，crate `1.20001.0`） | 二次分析 / 联邦 / 画像 / 造数 / 快照 |
 | 元数据库 | **rusqlite 0.40**（bundled） | 事务元数据 + 三层缓存的 L2 |
 | 驱动 | `mysql_async` 0.37 · `tokio-postgres` 0.7 · rusqlite · duckdb-rs | 内核 4 条官方驱动；sqlx 版（MySQL / PostgreSQL 的第二实现）已剥离成 sidecar 插件（`tools/plugin-drivers/sqlx-rust`，版本与 lock 由插件自钉） |

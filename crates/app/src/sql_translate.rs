@@ -80,6 +80,8 @@ pub fn open_translate(
     }
     // 版式固定四段（对比 / 回执 / tabs / tab 正文），窗口再矮就只剩滚动
     options.window_min_size = Some(Size::new(px(760.0), px(560.0)));
+    // 0.13：`open_window` 改为异步，失败提示改在任务结束后推回原窗口。
+    let owner = window.window_handle();
     let opened = cx.open_window(options, move |window, cx| {
         crate::apply_window_settings(window, cx);
         let view: AnyView = cx
@@ -99,13 +101,21 @@ pub fn open_translate(
         // 窗口第一层必须是 Root（对话框层 / 焦点层的宿主）
         cx.new(|cx| Root::new(view, window, cx))
     });
-    if opened.is_err() {
-        // 开窗失败不该静默：用户点了一次按钮，至少要知道为什么没东西出来
-        window.push_notification(
-            gpui_kit::component::notification::Notification::error("无法打开方言转换窗口"),
-            cx,
-        );
-    }
+    cx.spawn(async move |cx| {
+        if let Err(err) = opened.await {
+            // 开窗失败不该静默：用户点了一次按钮，至少要知道为什么没东西出来
+            eprintln!("[translate] 打开方言转换窗口失败: {err}");
+            let _ = owner.update(cx, |_, window, cx| {
+                window.push_notification(
+                    gpui_kit::component::notification::Notification::error(
+                        "无法打开方言转换窗口",
+                    ),
+                    cx,
+                );
+            });
+        }
+    })
+    .detach();
 }
 
 /// 作用域：有选区就取这一段（字节区间夹进文本、两端退回字符边界），否则整篇

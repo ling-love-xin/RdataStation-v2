@@ -165,7 +165,11 @@ const BASELINE: &[(&str, usize, usize)] = &[
     // 缩放会让口令框一屏放不下），且只有这一处来源；它不是视图内距/字号档位，
     // 提去 `ui.rs` 反而把「窗口多大」与「控件留白」两件事混在一张表里。
     ("crates/workbench/src/unlock.rs", 0, 1),
-    ("crates/workbench_shell/src/ui.rs", 0, 7),
+    // 8 = `ui.rs` 里的几何常量：`NAV_GROUP_DIALOG_WIDTH`(300) / `HAIRLINE`(1) /
+    // `ACTIVITY_ACCENT_BAR`(2) / `TREE_ACTIVE_BAR`(2) / `TREE_ACTIVE_BAR_INSET`(3) /
+    // `NAV_GROUP_BAR_WIDTH`(2) / `ER_EDGE_WIDTH`(1.5) / `STATUS_LSP_OFFSET`(4)。
+    // 这些都是"发丝线 / 状态条"的物理像素，本来就是常量表里的值（原先写 7 是漏了一次新增）。
+    ("crates/workbench_shell/src/ui.rs", 0, 8),
 ];
 
 /// 颜色构造（与既有 `ui_contract.rs` 同口径：视图层不得自己造颜色，只能用 token + `.opacity()`）
@@ -297,6 +301,11 @@ fn scan_hits(path: &Path) -> Hits {
         // 文件内的 `#[cfg(test)]` 之后是测试代码，裸色值在那里是合法的。
         if line.trim_start().starts_with("#[cfg(test)]") {
             break;
+        }
+        // 注释里写 `px(300.)` 是在讲"这个值当初是裸的"，不是代码；扫进来会让基线
+        // 随着一句说明文字漂移（`ui.rs` 就踩过：一条收进常量的历史注释把 8 变成 9）。
+        if line.trim_start().starts_with("//") {
+            continue;
         }
         if COLOR_PATTERNS.iter().any(|p| line.contains(p)) {
             hits.color += 1;

@@ -310,7 +310,9 @@ mod tests {
     fn default_layout_round_trips_through_its_code() {
         let layout = ToolbarLayout::default_layout();
         let code = layout.encode();
-        assert!(code.starts_with("v2:"), "新格式带版本前缀: {code}");
+        // `rds-toolbar-layout` 的 `encode()` 已升到 `v3:`（`lib.rs:684/686`：`^` 表示面板收拢、
+        // 形态标记照旧），这里原本钉的是 `v2:`，在升 v3 时漏改，属存量失败（main 上同样红）。
+        assert!(code.starts_with("v3:"), "新格式带版本前缀: {code}");
         assert_eq!(
             ToolbarLayout::decode(&code).as_ref(),
             Some(&layout),

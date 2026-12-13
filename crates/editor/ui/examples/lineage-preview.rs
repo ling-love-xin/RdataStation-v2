@@ -127,10 +127,17 @@ fn run_preview() {
             if let Some(titlebar) = options.titlebar.as_mut() {
                 titlebar.title = Some("RdataStation · 列血缘预览".into());
             }
-            cx.open_window(options, |window, cx| {
+            // 0.13：`open_window` 返回 `Task<Result<WindowHandle>>`，预览窗不持句柄，
+            // detach 即可；失败记日志（原先 `expect` 会 panic）。
+            let opened = cx.open_window(options, |window, cx| {
                 let view: gpui_kit::AnyView = cx.new(|_| Preview).into();
                 cx.new(|cx| Root::new(view, window, cx))
+            });
+            cx.spawn(async move |_cx| {
+                if let Err(err) = opened.await {
+                    eprintln!("[preview] 预览窗口创建失败: {err}");
+                }
             })
-            .expect("预览窗口创建失败");
+            .detach();
         });
 }

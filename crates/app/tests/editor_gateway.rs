@@ -2633,6 +2633,9 @@ fn static_analysis_commands_open_a_dialog_and_never_reach_the_exec_channel(cx: &
     );
     let before = open_window_count(cx);
     press(&gateway, &key, "sql.lineage", cx);
+    // 0.13 起 `open_window` 是异步的（`Task<Result<WindowHandle>>`），窗口在任务被
+    // 调度后才落进 `cx.windows`；断言前要把执行器跑到静止。
+    cx.run_until_parked();
     // 血缘是**独立窗口**（2026-12-04 起），headless 的 `debug_bounds` 只看测试自己那扇窗
     assert_eq!(
         open_window_count(cx),
@@ -2676,6 +2679,7 @@ fn static_analysis_commands_need_no_connection(cx: &mut TestAppContext) {
     // 所以这里钉「多了一扇窗」这个事实，而不是某个选择器。
     let before = open_window_count(cx);
     press(&gateway, &key, "sql.lineage", cx);
+    cx.run_until_parked();
     assert_eq!(
         open_window_count(cx),
         before + 1,
@@ -2683,6 +2687,7 @@ fn static_analysis_commands_need_no_connection(cx: &mut TestAppContext) {
     );
     let before = open_window_count(cx);
     press(&gateway, &key, "sql.translate", cx);
+    cx.run_until_parked();
     assert_eq!(
         open_window_count(cx),
         before + 1,
@@ -2711,6 +2716,7 @@ fn translate_opens_a_preview_and_never_reaches_the_exec_channel(cx: &mut TestApp
 
     let before = open_window_count(cx);
     press(&gateway, &key, "sql.translate", cx);
+    cx.run_until_parked();
     assert_eq!(
         open_window_count(cx),
         before + 1,
@@ -2748,6 +2754,8 @@ fn picking_a_dialect_in_the_status_bar_opens_the_translate_preview(cx: &mut Test
             view.request_dialect(target, window, view_cx);
         });
     });
+    // 异步开窗：把执行器跑到静止，窗口才落进 `cx.windows`。
+    cx.run_until_parked();
 
     assert_eq!(
         open_window_count(cx),

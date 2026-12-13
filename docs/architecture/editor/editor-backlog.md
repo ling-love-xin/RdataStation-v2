@@ -1845,11 +1845,16 @@ SQL 里 `FOR UPDATE` 这类写法**可能**与后文的 `END` 误配。这是设
 
 | 能力 | 零件 | 生产调用 | 结论 |
 | --- | --- | --- | --- |
-| inlay（类型/参数提示） | `body/inlay.rs`（`normalize` / `apply` / `visible_in` 全有测试） | `body/mod.rs:703 set_inlay` 计数 1（仅定义） | 渲染能力全哑 |
+| inlay（类型/参数提示） | `body/inlay.rs`（`normalize` / `apply` / `visible_in` 全有测试） | `body/mod.rs:703 set_inlay` 计数 1（仅定义） | 渲染能力全哑。**2026-12-13 补：0.13.0 内核已有完整 inlay 链路**（见 §19.5 表下注），自建这份是否还留用需重新裁决 |
 | 列级血缘 | `services/sql/lineage.rs:168 / 180` | 只在同文件 `#[cfg(test)]` 与 `tests/` | 生产只走 `sql_lineage_cards` 那条 |
 | 外部改动检测 | `services/fs/mod.rs:126 external_modified` | 0 | 保存前无三态提示 |
 | 折叠态持久化 | `file-meta/src/lib.rs:65 folded_ranges` | 只在 file-meta 自身测试读写；`meta/types.rs:187 folds` 仅 `editor_meta_view.rs:164` 读来计数 | 折叠态不落盘（C7 仍在） |
 | 行号开关 | 内核 `set_line_number`（`vendor/gpui-base/src/input/base/state.rs:14787`） | `crates` 内 0 | `editor.show_line_numbers` 无效 |
+
+> **inlay 结论更正（2026-12-13，0.13.0 升级后复核）**：旧结论"`vendor/` 整目录 grep `inlay` 零命中、内核无此能力"**只对 0.10/0.12 成立，0.13.0 已不成立**。0.13.0 内核有完整链路：
+> `InlayHintProvider` trait（`vendor/gpui-base/src/input/editor/lsp/inlay_hints.rs:31`）→ `Lsp::update_inlay_hints` 带 100ms debounce 拉取（`:138`）→ 转内部 `Inlay`（`inlays_from_response`）→ 绘制于 `input/base/element.rs:3439-3550` → `sync_inlay_hint_widths` 参与软换行 → 文本编辑时 `adjust` 保持位置。
+> 缺口只剩两处：`Lsp::inlay_hint_provider` 默认 `None` 且**上游没给 setter**（字段本身 `pub`，见 `lsp/mod.rs:56/98`），以及本仓还没有 provider 实现。
+> 因此 inlay 的性质从"新功能、要自叠 overlay"变成"**接线 + 一个 provider**"；`crates/editor/ui/src/body/inlay.rs` 这套自建渲染应先评估能否下线。
 
 ### 19.6 复核后仍成立，以及两条必须更正的旧结论
 
@@ -1954,7 +1959,7 @@ SQL 里 `FOR UPDATE` 这类写法**可能**与后文的 `END` 误配。这是设
 | --- | --- |
 | 行号开关 | 已闭合（`4af2ae98`） |
 | 折叠态落盘 | 已闭合（`0d471b2a`） |
-| inlay | 仍零调用。`vendor/`（0.10 与 0.12）整目录 grep `inlay` 零命中——内核无此能力，要画得自叠 overlay，属新功能非接线，等裁决 |
+| inlay | **0.13.0 内核已具备完整链路（2026-12-13 复核，见本节表下注）**：provider trait → 100ms debounce → `Inlay` → 绘制 → 软换行宽度 → 编辑 adjust。缺口只剩"`inlay_hint_provider` 默认 `None` 且无 setter"与"本仓无 provider 实现"，属接线 + 一个 provider，不再需要自叠 overlay |
 | 列级血缘面板 | 仍零调用。`lineage_column_panel(_with)` 只在 `#[cfg(test)]` 里被调，生产走 `sql_lineage_cards`；去留待裁决 |
 | 外部改动三态 | 仍零调用。`external_modified()` 是现成纯函数，只有测试在调；保存前三态提示属 §18.4 N3 产品决定 |
 

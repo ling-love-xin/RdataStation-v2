@@ -56,8 +56,8 @@
 
 | 分支 | 用途 |
 | --- | --- |
-| `main` | 主干；发布快照在此打标签 |
-| `verify/gpui-kit-0.7` | gpui-kit 0.7 升级验证（用户指定） |
+| `main` | 主干；发布快照在此打标签；**唯一推送目标**（不推其他分支） |
+| `upgrade/gpui-kit-0.13.0` | gpui-kit 0.13.0 升级验证分支（2026-12-13，合入 main 后即可删除） |
 | `docs/project-progress` | 本文件的维护分支（PR → main） |
 
 约定：**改动走 PR 合入 main**（Pull Requests 页可追溯）；打标签前由 CI（`ci.yml`）做编译门禁，Release（`release.yml`）负责构建与打包。
