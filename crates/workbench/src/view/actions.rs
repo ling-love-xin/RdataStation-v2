@@ -278,26 +278,32 @@ impl WorkbenchView {
             gpui::Pixels::from(workbench_shell::ui::SETTINGS_WINDOW_MIN_WIDTH),
             gpui::Pixels::from(workbench_shell::ui::SETTINGS_WINDOW_MIN_HEIGHT),
         ));
-        let handle = cx
-            .open_window(options, |window, cx| {
-                let view = cx.new(|cx| SettingsPage::new_at(window, host, section, cx));
-                // 材质跟着用户当前的窗口设置走（设置窗同样是应用窗口，不给它单独开后门）。
-                settings::SettingsService::apply_window_material(window, cx);
-                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-            })
-            .expect("打开设置窗口");
+        // 0.13：`open_window` 改为异步（返回 `Task<Result<WindowHandle>>`），句柄要等任务
+        // 完成才有；页面实体仍在根视图闭包里同步建好，先落槽，再由任务把两者一起存起来。
+        let page_slot: Rc<RefCell<Option<Entity<SettingsPage>>>> = Rc::new(RefCell::new(None));
+        let slot = page_slot.clone();
+        let open = cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| SettingsPage::new_at(window, host, section, cx));
+            // 材质跟着用户当前的窗口设置走（设置窗同样是应用窗口，不给它单独开后门）。
+            settings::SettingsService::apply_window_material(window, cx);
+            *slot.borrow_mut() = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        });
         // 页面实体与窗口句柄一起存（`open_window` 的根视图即上一步包的 `Root`）：
         // 运行期切节的入口是页面实体，不是窗口句柄。
-        let page = handle
-            .update(cx, |root, _window, _cx| {
-                root.view()
-                    .clone()
-                    .downcast::<SettingsPage>()
-                    .expect("设置窗口根视图必须是 SettingsPage")
-                    .downgrade()
-            })
-            .expect("刚打开的设置窗口必须可更新");
-        self.settings_window = Some((handle.into(), page));
+        cx.spawn(async move |this, cx| match open.await {
+            Ok(handle) => {
+                let page = page_slot.borrow_mut().take();
+                if let Some(page) = page {
+                    let _ = this.update(cx, |this, cx| {
+                        this.settings_window = Some((handle.into(), page.downgrade()));
+                        cx.notify();
+                    });
+                }
+            }
+            Err(err) => eprintln!("[settings] 打开设置窗口失败: {err}"),
+        })
+        .detach();
     }
 
     // ===== Quick Open（统一检索 / 命令面板）宿主装配 =====

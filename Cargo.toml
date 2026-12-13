@@ -187,7 +187,7 @@ file_meta = { path = "crates/file-meta", package = "rds-file-meta" }
 # 不关默认会让两个引擎同时编译：`gpui-fast-windows` 与 `gpui-pre-windows`
 # 各带一套 Windows 平台层，accesskit 0.24 / 0.25 两代并存（见
 # `docs/architecture/dependencies/windows-sys-convergence-2026-12-06.md` §6）。
-gpui-kit = { version = "0.12.0", default-features = false, features = [
+gpui-kit = { version = "0.13.0", default-features = false, features = [
     "gpui-fast",
     "component",
     "assets",

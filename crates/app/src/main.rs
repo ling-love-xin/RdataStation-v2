@@ -591,7 +591,7 @@ fn open_main_window(cx: &mut App) {
     if let Some(titlebar) = options.titlebar.as_mut() {
         titlebar.title = Some("RdataStation".into());
     }
-    cx.open_window(options, |window, cx| {
+    let opened = cx.open_window(options, move |window, cx| {
         // 同步界面字号：窗口创建默认 rem_size = 16px，按设置覆盖
         // （rems / Tailwind 档位 / 布局全缩放；主题字号已在启动 4b 应用）。
         window.set_rem_size(px(SettingsService::font_size(cx)));
@@ -635,8 +635,16 @@ fn open_main_window(cx: &mut App) {
         .detach();
         // 窗口第一层必须是 Root
         cx.new(|cx| Root::new(workspace, window, cx))
+    });
+    // 0.13：`open_window` 改为异步（窗口在任务被 poll 时创建）。主窗开不出来等于应用
+    // 无法继续，原先的 `expect` 语义保留为「记日志 + 退出进程」，不静默空转。
+    cx.spawn(async move |_cx| {
+        if let Err(err) = opened.await {
+            eprintln!("[app] 打开主窗口失败: {err}");
+            std::process::exit(1);
+        }
     })
-    .expect("failed to open window");
+    .detach();
 }
 
 /// Windows 控制台输出代码页切到 UTF-8（cp65001）。

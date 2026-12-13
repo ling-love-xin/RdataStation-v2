@@ -1700,7 +1700,9 @@ fn run_preview() {
             if let Some(titlebar) = options.titlebar.as_mut() {
                 titlebar.title = Some("RdataStation · 网络 Tab 节点编排（原型 v3 · 弹窗）".into());
             }
-            cx.open_window(options, |window, cx| {
+            // 0.13：`open_window` 返回 `Task<Result<WindowHandle>>`，原型窗不持句柄，
+            // detach 即可；失败记日志（原先 `expect` 会 panic）。
+            let opened = cx.open_window(options, |window, cx| {
                 let view = cx.new(|cx| NetNodesPrototype::new(window, cx));
                 // 截图辅助：无鼠标注入时也能把弹窗摆出来评审（不影响正常交互路径）。
                 match std::env::var("RDS_PROTO_DIALOG").unwrap_or_default().as_str() {
@@ -1727,8 +1729,13 @@ fn run_preview() {
                 }
                 let host = cx.new(|_cx| RootHost { view });
                 cx.new(|cx| Root::new(host, window, cx))
+            });
+            cx.spawn(async move |_cx| {
+                if let Err(err) = opened.await {
+                    eprintln!("[preview] 原型窗口创建失败: {err}");
+                }
             })
-            .expect("原型窗口创建失败");
+            .detach();
         });
 }
 

@@ -14,7 +14,6 @@ extern crate gpui_fast as gpui;
 extern crate gpui_fast_platform as gpui_platform;
 
 mod a11y_disabled;
-// 项目私有 patch（0.12 已由上游正式导出，见下方 `pub use a11y_disabled::A11yDisabledExt`）
 mod accordion;
 pub mod actions;
 mod alert_dialog;
@@ -23,6 +22,7 @@ pub mod animation;
 pub mod async_util;
 mod auto_scroll;
 mod avatar;
+mod beyond_window;
 mod button;
 mod calendar;
 mod checkbox;
@@ -204,10 +204,10 @@ pub use switch::{
 pub use table::{Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow};
 pub use tabs::{Tab, TabStyles, Tabs};
 pub use text::{
-    InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext,
-    MarkdownPlugin, RangeHighlight, RangeHighlightError, RenderedText, SelectionFormat, TableData,
-    TaskToggleEvent, Text, TextView, TextViewDefaults, TextViewMotion, TextViewPlugin,
-    TextViewState, TextViewStyle, html, markdown, markdown_ast,
+    CaretAffinity, InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode,
+    MarkdownParseContext, MarkdownPlugin, RangeHighlight, RangeHighlightError, RenderedText,
+    SelectionFormat, SourceHit, TableData, TaskToggleEvent, Text, TextView, TextViewDefaults,
+    TextViewMotion, TextViewPlugin, TextViewState, TextViewStyle, html, markdown, markdown_ast,
 };
 pub use text_selection::{
     TextSelection, TextSelectionContentKey, TextSelectionCoverage, TextSelectionEndpoint,

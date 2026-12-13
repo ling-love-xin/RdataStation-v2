@@ -70,7 +70,9 @@ fn run_preview() {
             if let Some(titlebar) = options.titlebar.as_mut() {
                 titlebar.title = Some("RdataStation · 设置（预览）".into());
             }
-            cx.open_window(options, |window, cx| {
+            // 0.13：`open_window` 返回 `Task<Result<WindowHandle>>`，预览窗不持句柄，
+            // detach 即可；失败记日志（原先 `expect` 会 panic）。
+            let opened = cx.open_window(options, move |window, cx| {
                 // 页面实体：`initial_section` 决定落哪一节（未知 id 落回首页）。
                 let view = cx.new(|cx| SettingsPage::new_at(window, preview_host(), section, cx));
                 // 材质跟着用户当前的窗口设置走（设置窗同样是应用窗口，不给它单独开后门）。
@@ -84,8 +86,13 @@ fn run_preview() {
                     );
                 });
                 root
+            });
+            cx.spawn(async move |_cx| {
+                if let Err(err) = opened.await {
+                    eprintln!("[preview] 预览窗口创建失败: {err}");
+                }
             })
-            .expect("预览窗口创建失败");
+            .detach();
         });
 }
 

@@ -111,7 +111,9 @@ fn run_preview() {
             // 不看真主题，颜色类问题会全部失真。
             load_product_themes(cx);
 
-            let _ = cx.open_window(WindowOptions::default(), |window, cx| {
+            // 0.13：`open_window` 返回 `Task<Result<WindowHandle>>`，丢弃任务等于取消开窗，
+            // 必须 detach 让任务跑完。
+            let opened = cx.open_window(WindowOptions::default(), |window, cx| {
                 window.set_rem_size(px(16.));
                 let panel = cx.new(InsightWorkspacePanel::new);
                 // 首帧就落在最有代表性的形态上：表画像（右栏五卡 + 中央 EDA 都在）
@@ -125,6 +127,12 @@ fn run_preview() {
                 // 对话框 / 弹层 / 主题都挂在它上面。
                 cx.new(|cx| Root::new(harness, window, cx))
             });
+            cx.spawn(async move |_cx| {
+                if let Err(err) = opened.await {
+                    eprintln!("[preview] 预览窗口创建失败: {err}");
+                }
+            })
+            .detach();
         });
 }
 

@@ -43,13 +43,20 @@ pub fn open_unlock_window(cx: &mut App, on_unlocked: Rc<dyn Fn(&mut App)>) {
         }),
         ..Default::default()
     };
-    cx.open_window(options, |window, cx| {
+    // 0.13：`open_window` 返回 `Task<Result<WindowHandle>>`，窗口在任务被 poll 时创建；
+    // 解锁窗不持有句柄，直接 detach，失败只记日志。
+    let open = cx.open_window(options, move |window, cx| {
         // 解锁窗也是应用窗口：材质按当前设置来，避免「解锁窗不透明 → 主窗透明」的跳变。
         settings::SettingsService::apply_window_material(window, cx);
         let view = cx.new(|cx| VaultUnlockView::new(window, cx, on_unlocked.clone()));
         cx.new(|cx| Root::new(view, window, cx))
+    });
+    cx.spawn(async move |_cx| {
+        if let Err(err) = open.await {
+            eprintln!("[vault] 打开解锁窗口失败: {err}");
+        }
     })
-    .expect("failed to open unlock window");
+    .detach();
 }
 
 struct VaultUnlockView {

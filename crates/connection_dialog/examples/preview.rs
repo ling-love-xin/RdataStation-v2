@@ -164,7 +164,9 @@ fn run_preview() {
             if let Some(titlebar) = options.titlebar.as_mut() {
                 titlebar.title = Some("RdataStation · 新增数据源（预览）".into());
             }
-            cx.open_window(options, |window, cx| {
+            // 0.13：`open_window` 返回 `Task<Result<WindowHandle>>`，预览窗不持句柄，
+            // detach 即可；失败记日志（原先 `expect` 会 panic）。
+            let opened = cx.open_window(options, |window, cx| {
                 // 面板状态：泛型宿主用 `PreviewHost`（只有类型约束，不需要宿主已存在）。
                 let state = Rc::new(ConnectionDialogState::<PreviewHost>::new(window, cx));
                 let shared = Rc::new(PreviewShared::new());
@@ -186,8 +188,13 @@ fn run_preview() {
                     );
                 });
                 root
+            });
+            cx.spawn(async move |_cx| {
+                if let Err(err) = opened.await {
+                    eprintln!("[preview] 预览窗口创建失败: {err}");
+                }
             })
-            .expect("预览窗口创建失败");
+            .detach();
         });
 }
 

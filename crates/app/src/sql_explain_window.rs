@@ -75,6 +75,9 @@ pub fn open_explain_window(
         px(EXPLAIN_MIN_WIDTH),
         px(EXPLAIN_MIN_HEIGHT),
     ));
+    // 0.13：`open_window` 返回 `Task<Result<WindowHandle>>`，窗口在任务被 poll 时创建，
+    // 失败提示要等任务结束才发得出；宿主窗口句柄先取好，通知推回原窗口。
+    let owner = window.window_handle();
     let opened = cx.open_window(options, move |window, cx| {
         crate::apply_window_settings(window, cx);
         let view: AnyView = cx
@@ -82,9 +85,15 @@ pub fn open_explain_window(
             .into();
         cx.new(|cx| Root::new(view, window, cx))
     });
-    if opened.is_err() {
-        window.push_notification(Notification::error("无法打开解释查询窗口"), cx);
-    }
+    cx.spawn(async move |cx| {
+        if let Err(err) = opened.await {
+            eprintln!("[explain] 打开解释查询窗口失败: {err}");
+            let _ = owner.update(cx, |_, window, cx| {
+                window.push_notification(Notification::error("无法打开解释查询窗口"), cx);
+            });
+        }
+    })
+    .detach();
 }
 
 /// 主体三段视图（用户口径：计划 / 优化后 / 剖析）
