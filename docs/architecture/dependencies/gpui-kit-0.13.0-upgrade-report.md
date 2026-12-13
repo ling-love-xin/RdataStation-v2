@@ -265,7 +265,7 @@ cx.spawn(async move |this, cx| match open.await {
 | --- | --- | --- |
 | gutter 书签列改接 `LineDecorationProvider::has_gutter_icons` / `LineDecoration::with_gutter_icon` / `GutterColumn` / `InputHitArea::Gutter` | 能力未释放，重复实现 | 单独排期；上游 0.12 就有全套，书签补丁的"字形 + 常显列 + 列命中"三块可收回。上游确实没有的四块（行级点击、悬停淡出、折叠说明、悬停说明 300ms + 跳转 pin）必须保留 |
 | SQL 切 `tree-sitter-sql` | 能力未释放 | `tree-sitter-sql` feature 0.12 就有，项目刻意摘除；自研 `crates/editor/ui/src/body/highlight.rs`（24KB 词法器）存在的原因是上游 `TreeSitterInputHighlighter` / `input_highlighter_factory()` 仍 `pub(crate)`，拿不到"≤256KB 同步 parse + 后台重解析"两级路径与 0.13 新增的 `FIRST_PARSE_TIMEOUT = 16ms` 首帧预算。需先推动上游公开 factory，或接受自研适配器的维护成本 |
-| 仍必须保留的补丁（0.13 未提供） | 上游缺口 | `mode.rs` 的 `is_folding`/`is_auto_close`/`is_smart_indent` 只有 crate 级可见性；`update_fold_candidates` 无条件 `set_fold_candidates`（缺空守卫）；`ManagedTooltipExt` 仍 `pub(crate)` 且 `tab/tab.rs` 无 tooltip 字段；`Notification` timeout 仍硬编码 5s；`render_sidebar` 仍是私有 `fn`；`sidebar/menu.rs` 的 `key`（已被 `id()` 取代）、`setting/page.rs` 的 `nav_group`、`theme` 的 `border_variant`/`toolbar_background` 均无 |
+| 仍必须保留的补丁（0.13 未提供） | 上游缺口 | `mode.rs` 的 `is_folding`/`is_auto_close`/`is_smart_indent` 只有 crate 级可见性；`update_fold_candidates` 无条件 `set_fold_candidates`（缺空守卫）；`ManagedTooltipExt` 仍 `pub(crate)` 且 `tab/tab.rs` 无 tooltip 字段；`Notification` timeout 仍硬编码 5s；`render_sidebar` 仍是私有 `fn`；`setting/page.rs` 的 `nav_group`、`theme` 的 `border_variant`/`toolbar_background` 均无。（原 `sidebar/menu.rs` 的 `key` 补丁已删——上游 `SidebarMenuItem::id()` 已吸收，见 §4） |
 | clippy 存量 warning（§6.1） | 技术债 | 单独一批 |
 | `sqlglot-rust 0.11.4 → 0.12.0` | 依赖升级 | 上游已发（仅两条日期修复），待拍板 |
 | `gpui-pre` 仍在 lock 中 | 双引擎痕迹 | 项目只启用 `gpui-fast`，`gpui-pre` 是传递依赖，是否收敛另议 |
