@@ -60,8 +60,9 @@ pub fn placeholder_range(content: &str) -> Option<(usize, usize)> {
 /// 选择器入口 + 弹出面板（`插入模板` 按钮 → 模板列表）
 ///
 /// 受控 `Popover`（`open` + `on_open_change` 回写 `EditorView::template_picker_open`）：
-/// 菜单项与键位也会把 `edit.insert-template` 送进 `handle`，那条路径打不开组件内部状态，
-/// 只能靠视图字段驱动。
+/// 菜单项 / 键位那条路径（`handle("edit.insert-template")` → `Route::View(InsertTemplate)`）
+/// 只把字段置 true，要看到面板**前提是这个控件在树上**——所以布局层不允许把模板项塞进
+/// 下拉组的 ▾（`Group::holds_own_slot` 那条不变量），含它的组只能是平铺 / 只显首项。
 pub fn render(view: &EditorView, entity: Entity<EditorView>) -> AnyElement {
     let width = rems(crate::chrome::TEMPLATE_PICKER_WIDTH);
     let max_height = rems(crate::chrome::TEMPLATE_PICKER_MAX_HEIGHT);

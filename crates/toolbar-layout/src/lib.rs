@@ -148,6 +148,13 @@ impl<I: ToolbarItem> Group<I> {
     pub fn index_of(&self, id: I) -> Option<usize> {
         self.items.iter().position(|item| item.id == id)
     }
+
+    /// 组里是否有"必须自己占格"的项（弹层入口这类控件）
+    ///
+    /// 判据只看成员，不看可见性：形态不随某一项临时隐藏而抖动，恢复显示时也不会突然非法。
+    pub fn holds_own_slot(&self) -> bool {
+        self.items.iter().any(|item| item.id.needs_own_slot())
+    }
 }
 
 /// 槽里的一个节点：独立项 或 组（两者平级，一起排左右顺序）
@@ -445,13 +452,36 @@ impl<I: ToolbarItem> Layout<I> {
     /// 改某组的绘制方式（下拉组 / 平铺 / 只显首项）；返回是否真的变了
     ///
     /// 与 `collapsed` 正交：收拢只动面板成员行，这里只动工具栏形态。
+    /// **含必须自己占格的项的组拒绝 `Split`**：▾ 菜单项只能派发一次命令，
+    /// 装不下模板选择器这类控件，切过去就等于把入口变成点不开的死项。
     pub fn set_group_render(&mut self, group: GroupId, render: GroupRender) -> bool {
         match self.group_mut(group) {
-            Some(found) if found.render != render => {
+            Some(found)
+                if found.render != render
+                    && !(render == GroupRender::Split && found.holds_own_slot()) =>
+            {
                 found.render = render;
                 true
             }
             _ => false,
+        }
+    }
+
+    /// 把"下拉组装不下的组"纠正为平铺
+    ///
+    /// 不变量：含 [`ToolbarItem::needs_own_slot`] 项的组不能是 `Split`。切组 / 合并 / 补缺项
+    /// 这三条路径都会在事后造出这种组合（例：Split 组吞并了含模板的组），所以每次结构改完
+    /// 都过一遍；`set_group_render` 已在前门挡掉手动设置。
+    fn normalize_render(&mut self) {
+        for nodes in [&mut self.primary, &mut self.secondary] {
+            for node in nodes.iter_mut() {
+                if let Node::Group(group) = node
+                    && group.render == GroupRender::Split
+                    && group.holds_own_slot()
+                {
+                    group.render = GroupRender::Flat;
+                }
+            }
         }
     }
 
@@ -580,6 +610,7 @@ impl<I: ToolbarItem> Layout<I> {
                 render,
             }),
         );
+        self.normalize_render();
         Some(new_id)
     }
 
@@ -597,13 +628,18 @@ impl<I: ToolbarItem> Layout<I> {
             Node::Group(found) => found.items,
             Node::Item(item) => vec![item],
         };
-        match &mut nodes[pos] {
+        let merged = match &mut nodes[pos] {
             Node::Group(found) => {
                 found.items.extend(extra);
                 true
             }
             Node::Item(_) => false,
+        };
+        if merged {
+            // 合并可能把"必须占自己格子"的项吞进一个下拉组：合并完立刻纠正形态
+            self.normalize_render();
         }
+        merged
     }
 
     /// 重置为出厂布局：清折叠、可见性回默认、清副槽
@@ -721,6 +757,8 @@ impl<I: ToolbarItem> Layout<I> {
             secondary,
         };
         layout.fill_missing(&mut seen);
+        // 手改串 / 旧串里的 `{…}` 若含必须占格的项，按平铺读 —— 不留点不开的菜单项
+        layout.normalize_render();
         Some(layout)
     }
 
@@ -768,6 +806,8 @@ impl<I: ToolbarItem> Layout<I> {
         }
 
         layout.fill_missing(&mut seen);
+        // 同 `decode_wire`：旧格式没有形态信息，补完缺项后按不变量纠正
+        layout.normalize_render();
         if layout.primary.is_empty() && layout.secondary.is_empty() {
             return None;
         }
@@ -1128,6 +1168,59 @@ mod tests {
     }
 
     #[test]
+    fn split_is_refused_when_the_group_holds_a_control() {
+        // 含 F（必须自己占格）的组不能选下拉组：▾ 装不下控件，切过去就是点不开的死项
+        let mut layout = Layout::<TestItem>::default_layout();
+        let flat = layout
+            .groups(Side::Primary)
+            .into_iter()
+            .find(|group| group.render == GroupRender::Flat)
+            .expect("含 F 的组出厂平铺")
+            .id;
+        assert!(
+            !layout.set_group_render(flat, GroupRender::Split),
+            "含控件的组必须拒绝下拉"
+        );
+        assert_eq!(
+            layout.group_by_id(flat).map(|group| group.render),
+            Some(GroupRender::Flat)
+        );
+        // 反向：不含控件的组照旧能切
+        assert!(layout.set_group_render(group_ids(&layout)[0], GroupRender::Flat));
+    }
+
+    #[test]
+    fn merging_a_control_into_a_split_group_falls_back_to_flat() {
+        let mut layout = Layout::<TestItem>::default_layout();
+        let ids = group_ids(&layout);
+        assert_eq!(
+            layout.group_by_id(ids[1]).map(|group| group.render),
+            Some(GroupRender::Split),
+            "第二组（D,E）出厂是下拉"
+        );
+        // 第二组吞并第三组（F）：合并后含控件，形态必须落到平铺
+        assert!(layout.merge_with_next(ids[1]));
+        assert_eq!(
+            layout.group_by_id(ids[1]).map(|group| group.render),
+            Some(GroupRender::Flat),
+            "并进控件后不能还是下拉组"
+        );
+    }
+
+    #[test]
+    fn a_v3_split_token_that_holds_a_control_decodes_as_flat() {
+        // 手改串 / 上游写坏的串：`{…,F}` 按平铺读，菜单里不留点不开的项
+        let decoded = Layout::<TestItem>::decode("v3:{A,B,F}|{D,E}").expect("要能解");
+        assert_eq!(
+            decoded.groups(Side::Primary)[0].render,
+            GroupRender::Flat,
+            "含控件的下拉组按平铺解码"
+        );
+        let code = decoded.encode();
+        assert!(code.contains("[A,B,F]"), "重编码也要落到平铺: {code}");
+    }
+
+    #[test]
     fn secondary_slot_round_trip() {
         let mut layout = Layout::<TestItem>::default_layout();
         let ids = group_ids(&layout);
@@ -1144,8 +1237,9 @@ mod tests {
 /// 编号会让「副槽第 0 组」与「主槽第 0 组」撞号，换区搬错组（草稿箱左 6 右 2 的实战翻车点）。
 #[test]
 fn group_ids_are_unique_across_both_slots() {
+    // 主槽那组含 F（必须自占一格），所以写平铺：本用例只查跨槽编号，别让形态纠正掺进来
     let decoded =
-        Layout::<TestItem>::decode("v3:{A,B,E,F};{C,D}").expect("两槽各一组应当能解");
+        Layout::<TestItem>::decode("v3:[A,B,E,F];{C,D}").expect("两槽各一组应当能解");
     let primary = decoded.groups(Side::Primary)[0].id;
     let secondary = decoded.groups(Side::Secondary)[0].id;
     assert_ne!(primary, secondary, "跨槽不得重号");
@@ -1165,7 +1259,7 @@ fn group_ids_are_unique_across_both_slots() {
         Some(2),
         "搬过去的组内容不变"
     );
-    assert_eq!(layout.encode(), "v3:{A,B,E,F}|{C,D}");
+    assert_eq!(layout.encode(), "v3:[A,B,E,F]|{C,D}");
 }
 
 #[test]

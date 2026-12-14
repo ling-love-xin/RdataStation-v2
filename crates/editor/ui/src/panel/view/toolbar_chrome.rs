@@ -18,7 +18,7 @@ use gpui_kit::*;
 use super::EditorView;
 use crate::chrome::{CHROME_BORDER, mode_picker, template_picker, toolbar, toolbar_right};
 use crate::dialogs;
-use editor_model::toolbar::GroupRender;
+use editor_model::toolbar::{GroupRender, ToolbarItemId};
 
 impl EditorView {
     /// 一整条工具栏（不含状态栏）：前置固定区 + 可滚段区 + 右簇 + 定制入口
@@ -525,8 +525,9 @@ impl EditorView {
 /// 统一用 `ToolbarGroup::content` 摆：弹层入口不是 `Sizable` 控件，`child` 摆不进去；
 /// 两类内容都当"非尺寸内容"落格后，同一段里能不能混摆就不再取决于形态。
 fn entry_slot(view: &EditorView, entry: &toolbar::Entry, entity: Entity<EditorView>) -> AnyElement {
-    // 模板表随宿主注入变化，`Entry` 是单命令格带不了下拉，所以这一格换成选择器
-    if entry.id.as_str() == "editor.insert-template" {
+    // 模板表随宿主注入变化，`Entry` 是单命令格带不了下拉，所以这一格换成选择器。
+    // 用目录反查（`item_of`）而不是比命令串：命令改名时这里跟着 `command_of` 一起走。
+    if toolbar::item_of(entry.id) == Some(ToolbarItemId::Template) {
         return template_picker::render(view, entity);
     }
     EditorView::command_button(entry, entity).into_any_element()

@@ -425,3 +425,57 @@ fn the_template_slot_is_flat_so_the_picker_stays_on_the_toolbar(cx: &mut TestApp
     });
 }
 
+/// 面板把含模板的组切成「下拉组」必须被拒（P1 的守卫）。
+///
+/// 下拉组的 ▾ 里只摆 `PopupMenuItem`，模板入口在里面点不开：`Route::View(InsertTemplate)`
+/// 只把 `template_picker_open` 置 true，Popover 得**在树上**才看得见。所以这条不变量落在
+/// 布局模型（`Group::holds_own_slot` + `set_group_render` 前门），本用例走面板真实的 op 通道，
+/// 断言"回 false、形态仍是平铺"——光在模型层挡还不够，视图侧不许绕过去。
+#[gpui_kit::test]
+fn asking_for_a_split_group_with_the_template_entry_is_refused(cx: &mut TestAppContext) {
+    use editor_model::ids::CommandId;
+    use editor_model::toolbar::GroupRender;
+    use rds_editor_ui::chrome::toolbar_customize;
+
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(bound_panel(None), &SQL_PROFILE, "select 1;", window, cx)
+    });
+    draw(cx);
+
+    let group = cx.update(|_window, cx| {
+        view.read(cx)
+            .toolbar(cx)
+            .section_of(CommandId::new("editor.insert-template"))
+            .expect("模板入口必须在场")
+            .group
+    });
+
+    let changed = cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.apply_toolbar_op(
+                toolbar_customize::ToolbarOp::SetGroupRender {
+                    group,
+                    render: GroupRender::Split,
+                },
+                window,
+                cx,
+            )
+        })
+    });
+    assert!(!changed, "含模板的组切下拉要回 false（状态没变）");
+
+    let render = cx.update(|_window, cx| {
+        view.read(cx)
+            .toolbar(cx)
+            .section_of(CommandId::new("editor.insert-template"))
+            .expect("模板入口还在")
+            .render
+    });
+    assert_eq!(
+        render,
+        GroupRender::Flat,
+        "形态必须留在平铺，模板选择器才在树上"
+    );
+}
+

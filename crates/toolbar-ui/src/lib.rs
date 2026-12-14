@@ -247,8 +247,13 @@ pub fn project_rows<I: ToolbarItem>(
                     count,
                 }),
                 Node::Group(group) => {
-                    // 组恒非空（切组不会产生空组），空组只是坏数据：跳过比画一行空白强
-                    let Some(head) = group.items.first().map(|item| item.id) else {
+                    // 组恒非空（切组不会产生空组），空组只是坏数据：跳过比画一行空白强。
+                    // 组名取**可见首项**：它就是工具栏左半画的那一格；取 `items.first()`
+                    // （含隐藏项）会让组首被藏时面板写着 A、工具栏上却是 B。
+                    let Some(head) = group
+                        .first_visible()
+                        .or_else(|| group.items.first().map(|item| item.id))
+                    else {
                         continue;
                     };
                     let items: Vec<RowItem<I>> = group
@@ -466,6 +471,8 @@ where
             items,
         } => {
             let visible = items.iter().filter(|item| item.visible).count();
+            // 含弹层入口的组不能选下拉：菜单里那三项按这个开关置灰
+            let can_split = !items.iter().any(|item| item.id.needs_own_slot());
             let mut header = div()
                 .id(config.id(&format!("group-{group}")))
                 .test_support()
@@ -519,17 +526,30 @@ where
             header = header.child(more_button(
                 config,
                 format!("more-group-{group}"),
-                group_menu(config, group, render, side, index, count, on_op.clone()),
+                group_menu(
+                    config,
+                    group,
+                    render,
+                    can_split,
+                    side,
+                    index,
+                    count,
+                    on_op.clone(),
+                ),
             ));
 
             let mut body = div().v_flex().w_full().gap_1().child(header);
             // `collapsed` 只是面板里的收拢；工具栏怎么画由 `render` 决定，两者正交
             if !collapsed {
-                for item in items {
+                // 「只显首项」组里除首项外的行，工具栏上不画：行还在（能改可见性 / 排序），
+                // 但文字弱化并注明原因，别让那只"可见"的眼睛看起来像坏了
+                let head_only = render == GroupRender::HeadOnly;
+                for (index, item) in items.into_iter().enumerate() {
                     body = body.child(item_row(
                         config,
                         group,
                         item,
+                        head_only && index > 0,
                         icon,
                         on_op.clone(),
                         muted,
@@ -546,10 +566,13 @@ where
 }
 
 /// 组内的一行（缩进一级；只能组内移动，不能换区）
+///
+/// `dimmed` = 这一行所在组是「只显首项」且它不是首项：工具栏上不画它，行仍可操作。
 fn item_row<I, C, O>(
     config: CustomizeConfig,
     group: GroupId,
     item: RowItem<I>,
+    dimmed: bool,
     icon: &C,
     on_op: O,
     muted: Hsla,
@@ -559,6 +582,20 @@ where
     C: Fn(I) -> Option<IconName>,
     O: Fn(ToolbarOp<I>, &mut Window, &mut App) + Clone + 'static,
 {
+    // 单行 + ellipsis：提示拼进同一句，横排子元素会撑破行高
+    let label = if dimmed {
+        format!("{}（本组只显示首项）", item.id.label())
+    } else {
+        item.id.label().to_string()
+    };
+    let text = div()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .text_ellipsis()
+        .text_xs()
+        .child(label);
+    let text = if dimmed { text.text_color(muted) } else { text };
     let el = div()
         .id(config.id(&format!("item-{:?}", item.id)))
         .test_support()
@@ -567,15 +604,7 @@ where
         .gap_1()
         .pl_3()
         .child(icon_cell(icon(item.id), muted))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .text_xs()
-                .child(item.id.label()),
-        )
+        .child(text)
         .child(eye_toggle(config, item.id, item.visible, item.fixed, on_op.clone()));
     el.child(more_button(
         config,
@@ -854,10 +883,12 @@ where
 }
 
 /// 组的排布菜单：整组移动 / 画法 / 与下一组合并 / 换区
+#[allow(clippy::too_many_arguments)]
 fn group_menu<I, O>(
     config: CustomizeConfig,
     group: GroupId,
     render: GroupRender,
+    can_split: bool,
     side: Option<Side>,
     index: usize,
     count: usize,
@@ -917,16 +948,30 @@ where
                     )),
             )
             .item(PopupMenuItem::Separator);
-        // 画法三项只在"工具栏真的读 render"时摆：当前形态打勾并禁用（再点一次没有意义）
+        // 画法三项只在"工具栏真的读 render"时摆：当前形态打勾并禁用（再点一次没有意义）；
+        // 组里含弹层入口时"下拉组"不可选（▾ 装不下控件，切过去就是死项）
         if config.group_render {
             menu = menu
-                .item(render_menu_item(render, GroupRender::Split, group, &on_op))
-                .item(render_menu_item(render, GroupRender::Flat, group, &on_op))
+                .item(render_menu_item(
+                    render,
+                    GroupRender::Split,
+                    group,
+                    &on_op,
+                    !can_split,
+                ))
+                .item(render_menu_item(
+                    render,
+                    GroupRender::Flat,
+                    group,
+                    &on_op,
+                    false,
+                ))
                 .item(render_menu_item(
                     render,
                     GroupRender::HeadOnly,
                     group,
                     &on_op,
+                    false,
                 ))
                 .item(PopupMenuItem::Separator);
         }
@@ -945,21 +990,29 @@ where
     }
 }
 
-/// 画法菜单的一项：当前形态打勾并禁用（再点一次没有意义）
+/// 画法菜单的一项：当前形态打勾并禁用（再点一次没有意义）；`blocked` = 这一组选不了该形态
+///
+/// `PopupMenuItem` 没有 tooltip 槽位，所以"为什么点不了"只能写进文案。
 fn render_menu_item<I, O>(
     current: GroupRender,
     value: GroupRender,
     group: GroupId,
     on_op: &O,
+    blocked: bool,
 ) -> PopupMenuItem
 where
     I: ToolbarItem,
     O: Fn(ToolbarOp<I>, &mut Window, &mut App) + Clone + 'static,
 {
     let checked = current == value;
-    PopupMenuItem::new(value.label())
+    let label = if blocked {
+        format!("{}（含弹层入口，只能平铺）", value.label())
+    } else {
+        value.label().to_string()
+    };
+    PopupMenuItem::new(label)
         .checked(checked)
-        .disabled(checked)
+        .disabled(checked || blocked)
         .on_click(dispatch(
             on_op,
             ToolbarOp::SetGroupRender { group, render: value },
