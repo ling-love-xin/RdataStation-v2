@@ -5,6 +5,10 @@
 // `chrome::toolbar_right::RightCluster`；命令点击仍回 `EditorView::command_button` 的同一条
 // `handle`（工具栏与键位层不各走一条路径）。
 // 拆出本文件只为给 `panel::view` 的 `render()` 让出规模上限（门禁 ⑦：>1200 行硬拦），职责不变。
+// 不拆理由: 段区 / 右簇 / 定制入口读的是同一帧的同一份 `EditorPanel`（布局 + 会话 + 只读态），
+// 再拆成三四个文件只会把 `view` 在主文件与子文件之间借来借去；块级可复用的两处已经出去了
+// （模板选择器在 `chrome/template_picker.rs`，右簇内容在 `chrome/toolbar_right.rs`），
+// 这里留的是"把它们摆成一条"的装配代码，拆开就没有独立语义了。
 
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
