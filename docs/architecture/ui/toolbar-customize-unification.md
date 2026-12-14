@@ -1,6 +1,8 @@
 # 工具栏自定义统一方案
 
-> 状态：**刀 1、刀 2、刀 3 已落地并验证**（2026-12-08：`rds-toolbar-layout` 纯模型、`rds-toolbar-ui` 通用面板、编辑器「设为默认」；实测见 §12 / §13 / §14）；刀 4–5 未开始。
+> 状态：**刀 1–5 全部落地**（模型 / 通用面板 / 编辑器「设为默认」/ 草稿箱迁移 / 收口，见 §12–§18）；
+> 后续三次形态变更与口径修正见 §19（Sheet → Popover）、§20（面板高度与触发容器）、§21（「画法」三态）。
+> 与早期章节冲突时，以编号最大的章节为准。
 > 目标：把「编辑器工具栏」与「草稿箱工具栏」两套各自生长的自定义能力收成一套机制，并给出后续面板接入的次序。
 > 依据：全部结论取自仓库内代码，标注 `file:line`；无推测项。
 
@@ -822,3 +824,77 @@ Popover::new(config.id("popover"))
 
 **验证**：`cargo check -p rds-toolbar-ui -p rds-workbench`（零 error 零 warning）、
 `cargo test -p rds-toolbar-ui`（6 passed）。真机目视未做（按项目约定不擅自启动程序）。
+
+## 21. 「画法」三态与一条硬不变量（2026-12-14）
+
+### 21.1 三态是什么
+
+组除了"成员 / 可见性 / 折叠"之外多一个属性 `Group.render: GroupRender`，决定**这一组在工具栏本体上怎么画**：
+
+| 形态 | 编码记号 | 本体渲染 |
+| --- | --- | --- |
+| `Split`（下拉组） | `{…}` | `DropdownButton`：左半 = 可见首项，右半 ▾ = 组内其余项 |
+| `Flat`（平铺组） | `[…]` | 每个可见项各占一格 |
+| `HeadOnly`（只显首项） | `!{…}` | 只画第一个可见项，其余不画 |
+
+折叠（`collapsed`）与形态正交：前者只管面板里收不收拢，后者只管本体画法（§18.3 的口径不变）。
+编码仍用 §17.4 的 `v3:` 前缀；`^`（折叠）挂在形态记号之前，互不干扰
+（`crates/toolbar-layout/src/lib.rs` 的 `encode` / `decode_wire`）。
+
+### 21.2 硬不变量：含"弹层入口"的组不能是下拉组
+
+**症状**：把含「插入模板」的组在面板里切成「下拉组」后，点它**没有任何反应**。
+
+**机制**：`editor.insert-template` 不是普通命令——它要打开一个 `Popover`（模板列表）。
+唯一渲染该 `Popover` 的地方是 `panel/view/toolbar_chrome.rs::entry_slot`，而它只被
+"单件 / 平铺 / 只显首项"三条分支调用；`Split` 分支只把项塞进 ▾ 的 `PopupMenuItem`。
+点菜单项走到 `handle("edit.insert-template")` → `Route::View(InsertTemplate)` →
+`set_template_picker_open(true, cx)`，但**本帧没有 Popover 消费这个字段**，于是点了没反应。
+出厂第 3 组恰好是平铺，所以默认看不到；一旦切成下拉组即复现。
+
+**修法（模型层，不在渲染层猜）**：
+
+- `ToolbarItem::needs_own_slot()`（`crates/editor/model/src/toolbar.rs`，只认 `Template`）；
+- `Group::holds_own_slot()`（`crates/toolbar-layout/src/lib.rs`）；
+- `set_group_render` 前门拒绝：组含 must-own-slot 项时 `Split` 返回 `false`（状态不变）；
+- `Layout::normalize_render()` 兜底：`split_group_after` / `merge_with_next` / `decode_wire` /
+  `decode_v1` 之后各调一次，把"含控件项却是 Split"的组纠正为 `Flat`；
+- 面板菜单相应把「下拉组」置灰，文案后缀「（含弹层入口，只能平铺）」——
+  `PopupMenuItem` 没有 tooltip 槽位（vendor `menu/popup_menu.rs`），原因只能写进文案。
+
+**为什么不改成"下拉组里也挂 Popover"**：`PopupMenuItem` 只带 `on_click`，没有"自定义子面板"的位置；
+强行在菜单项上叠 `Popover` 等于自己实现一套菜单。三态本来就是用户要的"简单枚举"，加例外会让
+"组形态"从属性退化成特判。
+
+### 21.3 本轮顺带修的三处口径
+
+| 项 | 原状 | 现状 |
+| --- | --- | --- |
+| 面板组名取自哪一项 | `group.items.first()`（**含隐藏项**） | `first_visible()`，回退组首。组首被藏时面板写 A、工具栏画 B 的口径分裂就此消除；与 `chrome/toolbar.rs::build` 的段标题（`entries[0].title`）对齐 |
+| 「只显首项」组里被抑制的行 | 眼睛显示"可见"，工具栏却不画 | 文案后缀「（本组只显示首项）」+ 弱化色（`muted`），行仍可操作（改可见性 / 排序） |
+| 模板格的判定 | `entry.id.as_str() == "editor.insert-template"`（裸命令串） | `toolbar::item_of(entry.id) == Some(ToolbarItemId::Template)`，命令改名时跟着 `command_of` 一起走 |
+
+### 21.4 兼容取舍（必须知道的降级行为）
+
+`v2:` 旧串（没有形态记号）解码时**按 `needs_own_slot` 重算形态**：含模板项的组一律读成 `Flat`。
+于是"升级前显式把该组切成过 `Split`"的布局，在读入时会被**静默改回平铺**。
+这是有意的：旧版本里那个组的下拉组本来就是死按钮，保留它没有收益。用户下一次改形态即写成 `v3:`。
+
+### 21.5 未改的两条（既有设计，另行决策）
+
+1. **布局不是即时落库**：工具栏布局在退出 / 切项目时由 `editor_gateway.rs::save_sessions` 统一写，
+   改完形态马上崩溃会丢这次调整（非本次引入）。
+2. **真机手点复验未做**：画法切换与 `HeadOnly` 抑制行只在 headless 模型层与窗口级用例里验证过，
+   按项目约定不擅自启动程序。
+
+### 21.6 验证
+
+| 命令 | 结果 |
+| --- | --- |
+| `cargo test -p rds-toolbar-layout -p rds-toolbar-ui -j 1` | **31 / 7 passed**（本轮 +3：拒绝切下拉 / 并组回落平铺 / 坏串按平铺解码） |
+| `cargo test -p rds-editor-ui -j 1 --test chrome --test panel_toolbar_chrome --test toolbar_panel --test host_events --test panel_toolbar_default` | **27 / 9 / 3 / 2 / 3 passed**（`panel_toolbar_chrome` +1：走 `apply_toolbar_op` 真实通道，断言回 `false` 且形态留平铺） |
+| `cargo test -p rds-scratchpad -j 1` | **85 passed** |
+| `cargo test -p rds-app -j 1 --lib` | **111 passed** |
+
+零 warning。另：`group_ids_are_unique_across_both_slots` 的输入串由 `{A,B,E,F}` 改为 `[A,B,E,F]`
+——该用例只查跨槽编号，不该让形态纠正掺进来。
