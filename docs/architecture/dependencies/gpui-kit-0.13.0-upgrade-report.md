@@ -279,13 +279,12 @@ cx.spawn(async move |this, cx| match open.await {
 git revert -m 1 cd6b311d
 ```
 
-后续文档/skill 同步与主题口径修正另有两个提交（`04504bbd`、`85952138`），回滚时按需一并 revert。
+后续文档/skill 同步与主题口径修正另有四个提交（`04504bbd`、`85952138`、`d18eed7e`、`abf06376`），回滚时按需一并 revert。
 
-**回到未合并状态时**（历史口径，分支仍在本机）：
+**验证分支状态**：`upgrade/gpui-kit-0.13.0` 已于 2026-12-14 合入 main 后**删除**（删前 tip = `04504bbd`）。要重新拉开分支继续改，用 merge commit 的父提交重建：
 
 ```powershell
-git checkout main
-git branch -D upgrade/gpui-kit-0.13.0
+git branch upgrade/gpui-kit-0.13.0 04504bbd
 ```
 
 `vendor/` 的 27 个原始补丁文件备份在 `.rds/tmp/vold/`（未入库），`table/hit.rs` 备份在 `.rds/tmp/hit.rs.bak`。若只需回退 vendor 而不弃分支：
