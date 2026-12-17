@@ -4,6 +4,85 @@
 > 逐项取证、设计理由与有意差异在 `docs/architecture/`；对外发布正文在 `docs/release/notes/<标签名>.md`。
 > 更早版本只留标签，正文见 GitHub Release 页。
 
+## 0.2.20 · 2026-12-17
+
+> 相对 `RDS-beta-0.2.19` 的 141 个提交（40 feat / 18 fix / 19 refactor / 41 文档 / 17 test / 2 style / 2 chore / 1 perf / 1 merge）。主线三条：**渲染内核升到 gpui-kit 0.13.0**（27 个私有补丁三方合并后缩到 23 个，`open_window` 异步化，高亮内核换成上游重写版）；**分析引擎以项目为根、全局分析库退役**（根库换成 `<项目>/.RSmeta/analytics.duckdb` + `ATTACH ':memory:' AS memory`，表型资产改 Parquet + 内容寻址）；**扩展体系收成三层**（能力层 / 项目策略层 / 源层，界面上把「本机有没有」与「本项目允不允许」分开说）。
+
+### 渲染内核与主题
+
+- `gpui-kit` 0.12.0 → **0.13.0**：`vendor/` 两个包换成官方源码，27 个私有补丁逐个三方合并；5 个确认是上游等价能力或合并残留后删掉/还原，补丁面 **27 → 23**（22 修改 + 1 新增 `table/hit.rs`）。
+- 唯一机械 breaking 是 **`App::open_window` 异步化**（返回 `Task<Result<WindowHandle>>`），实测受影响 13 个文件；`open_dialog` 返回 `DialogId`、`open_alert_dialog` 改签名，本项目调用处零报错。
+- 换来一个**真正的高亮内核**（`highlighter.rs` +953/−186）：`SyntaxHighlighter` 的 9 个公开方法 0.12↔0.13 逐一对应、零 breaking，自研 `ts_highlight.rs` 不改签名即可用。
+- 传递升级：`gpui-fast` 0.1.22（新增 `gpui-fast-d3d11`）、`gpui-pre` 0.3.16（新增 `gpui-pre-d3d11`，移除 `collections` / `ztracing` 三包）、`taffy` 0.16.1、`tree-sitter` 0.27.2，新增 `jiff` 系列；`Cargo.lock` 锁包 1202 → 1206。
+- 主题说明、技术栈表、`gpui-kit-dev` skill 与 README 口径同步到 0.13.0；升级报告与补丁吸收判定各一份落在 `docs/architecture/dependencies/`。
+
+### 分析引擎以项目为根
+
+- 引擎根从「内存库 + `ATTACH analytics` + `ATTACH rds_global`」换成**项目文件根** `<项目>/.RSmeta/analytics.duckdb`，另 `ATTACH ':memory:' AS memory` 承接临时结果（`memory.rds_tmp` 仍不落盘）——空项目状态不再存在，实例只在项目打开时创建。
+- **全局分析库整层退役**：全局管理器只剩 SQLite 池（不再持 DuckDB 句柄，执行改一次性连接）；「全局分析表」数据源删除；`sql` 的全局写守卫随库移除，写闸门只保留归档判定。
+- 引擎 Secret 落**项目目录** `.RSmeta/secrets/engine`；用户连接 Secret 改成**一连接一目录** `secrets/connections/<conn_id>`。
+- 新增 `DuckDbScope` 统一扩展 policy 的读写与默认值。
+
+### 表资产：Parquet + 内容寻址
+
+- 表快照支持 **Parquet 存储形态**，全局版本行带 `storage` 列，「在线」判定与读取表达式按形态统一；登记列写 `cas:` 前缀。
+- 归档写入切 **CAS Parquet**（内容寻址去重 + 类型守卫），新增 **mark-sweep 回收**；fork、回收站、引用全局版本一律按存储形态判存在性。
+- Parquet 表资产的列结构改读 blob 元数据，不再解析文件头。
+- Mock 落库改走 parquet 桥，读路径复用项目库会话句柄（不再开第二条连接）。
+
+### 扩展体系（三层）
+
+- **三层模型落地**：能力层（本机有没有）/ 项目策略层（本项目启没启用）/ 源层（项目挂了哪些源）。清单答前者、开关答后者，同一页分开陈述，不许合并成一句「可用 / 不可用」。
+- 扩展准入加**项目策略门**：拒绝时把「项目未启用」与「本机没装」分开说，并指出该改哪个 policy 文件；策略文件解析失败按拒绝处理。
+- 数据对象面板挂源被拦时弹「**启用并继续**」：写 policy 后立刻重走挂载；选「先不启用」则什么都不写。源行同时标出「能力不可用」与「项目未启用」两类原因。
+- 用户连接侧是**另一份** policy（`connection_extensions.policy`）：逐条允许 / 撤销（名字与指纹一起摘），开关只改 `auto_load`、不动白名单与指纹登记。
+- 建连加载扩展改成**真比对指纹**（`plan_connection_extensions`）：未登记 / 文件不在扩展目录 / 指纹被换过都不加载——补上「界面写着拦、代码照样 LOAD」的旧漏洞。
+- 引擎扩展与连接扩展都补上「**安装 / 重装**」入口；「白名单点名但文件不在」也占一行，撤销与补齐有落点。
+- 状态栏新增「**引擎扩展**」摘要 chip，打开管理面时重取一次；管理面形态两次改判（真窗口 → 右侧 Sheet → 最终贴 chip 的浮层），与分析引擎外壳统一。
+
+### 联邦与文件源
+
+- 项目登记的 **`.duckdb` 文件源进编辑器联邦会话**，`MountSpec` 泛化成带 `db_type` 的 `FileSource`，文件源可带**显式别名**（这才当得了主源）。
+- **SQLite 文件源**同样进联邦，并有真机探针钉住「文件源按登记别名挂载 + 能当主源」。
+- 挂源取值改**两级事实来源**（项目登记 + 保存记录），冷启动也能挂上。
+
+### 工具栏与弹窗
+
+- 工具栏组新增「**画法**」三态（下拉 / 平铺 / 只显首项），按调用方能力提供——草稿箱不摆。
+- **含弹层入口的组不许选下拉**：旧实现里靠 `head_is_picker` 特判补的洞，改由布局模型的不变量堵死。
+- 段的 `ElementId` 改用组 id，段标题取可见首项，标题与元素对得上。
+- 管理分组 / 管理标签 / 打标签三处由右侧 **Sheet 改为模态 Dialog**。
+- 修分析引擎浮层「打开即空白」与工具栏面板高度塌陷。
+
+### 导航
+
+- 导航树类别文件夹**一次拉全**，删掉「加载更多」与跳页定位。
+- 去掉「最近使用」段，移动分组改弹窗。
+
+### 草稿箱
+
+- **批量替换改两阶段**：先预览命中再确认执行。
+- 跨目录复制**保留原名**，只有同目录复制才加 `_copy` 后缀。
+- 剪贴板**跨应用互通**（`CF_HDROP` 双向）。
+- 引用支持**目录级展开**，引用目录可手动刷新。
+- 渲染搬进只读边界 `ScratchpadChrome`（render 期改状态直接编不过）。
+- 按职责拆分：`chrome.rs` → 6 个文件、`actions.rs` → 8 个、`store.rs` → 目录、`tests.rs` → 8 个。
+
+### 结果面板
+
+- 取数按钮改图标；「取全部」确认条可关；新增取数**在途闸门**（不重复发）。
+- 大结果落表判据对齐两口径，不再两处各判一次。
+
+### 工程与门禁
+
+- 修掉 Linux CI 的**长期红灯**：6 处跨平台断言（`rds-engine` 4 / `rds-kernel` 1 / `rds-paths` 1）改用平台分隔符与平台可执行名；顺带删掉从未接线的读连接池（`create_read_pool` 与两个常量）。
+- clippy 收掉 4 处新告警（多余解引用 / 悬空文档注释 / `Default` 后逐字段赋值），全为等价改写。
+
+### 本版验证
+
+- `cargo clippy --workspace --all-targets -j 2 -- -D warnings`：`Finished dev profile in 7m 31s`，**0 error / 0 warning**。
+- 全量测试 `cargo test --workspace -j 2 --no-fail-fast`（`RUST_TEST_THREADS=1`）：**324 个 test result 块 / 6532 passed / 0 failed / 44 ignored**，54 分钟跑完。
+
 ## 0.2.19 · 2026-12-09
 
 > 相对 `RDS-beta-0.2.18` 的 136 个提交（截至 `1f831c98`；35 feat / 29 fix / 29 文档 / 17 refactor / 9 test / 2 merge）。主线：连接对话框改成**左树 + 就地校验**（编辑态四页三子节点、会话初始化、保存前缺口定位、全量 i18n）；项目目录与元数据收敛到 `ProjectPaths` 单一事实源（`project.json` schema 2、目录自检）；执行通道的失败路径**全部给出真因**（挂源失败 / 执行期表不存在 / 写源库只读各有归因）。
