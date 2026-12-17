@@ -422,8 +422,10 @@ mod tests {
         let policy_path = paths::ProjectPaths::new(&dir).connection_extensions_policy();
         std::fs::create_dir_all(policy_path.parent().expect("父目录")).expect("建目录");
         // 已经登记过一个扩展：开关切换不能把它冲掉
-        let mut seeded = ConnectionExtensionsPolicy::default();
-        seeded.allow = vec!["json".to_string()];
+        let mut seeded = ConnectionExtensionsPolicy {
+            allow: vec!["json".to_string()],
+            ..Default::default()
+        };
         seeded.files.insert("json".to_string(), "deadbeef".to_string());
         rds_store::duckdb_policy::save_connection(&policy_path, &seeded).expect("写种子");
 
@@ -579,8 +581,10 @@ mod tests {
     #[test]
     fn allow_listed_but_missing_file_still_gets_a_row() {
         let dir = temp_project("missing-row");
-        let mut policy = ConnectionExtensionsPolicy::default();
-        policy.allow = vec!["iceberg".into()];
+        let mut policy = ConnectionExtensionsPolicy {
+            allow: vec!["iceberg".into()],
+            ..Default::default()
+        };
         policy.files.insert("iceberg".into(), "deadbeef".into());
         let policy_path = paths::ProjectPaths::new(&dir).connection_extensions_policy();
         std::fs::create_dir_all(policy_path.parent().expect("父目录")).expect("建目录");

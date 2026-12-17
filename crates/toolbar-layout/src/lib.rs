@@ -258,7 +258,7 @@ impl<I: ToolbarItem> Layout<I> {
                     collapsed: false,
                     // 组里有"必须占自己格子"的项（如模板选择器）就整组平铺：进 ▾ 只派发命令，
                     // 弹层入口在菜单里点不开（旧实现的 `head_is_picker` 特判就是为这个补的洞）
-                    render: default_render(*members),
+                    render: default_render(members),
                 })
             })
             .collect();

@@ -83,11 +83,11 @@ async fn load_project_extensions(db: &DynDatabase, db_type: &str, project_path: 
     }
 }
 
-/// 策略 → 真要 `LOAD` 的扩展名，**带指纹校验**：逻辑在 engine 侧
-/// （`plan_connection_extensions`），这里只负责「异步建连路径怎么用它」。
-///
-/// 为什么不在这里留一份纯策略过滤：`permits` 只看「指纹登记过」，看不出字节被换过；
-/// 这个文件里再写一遍过滤，就会出现「界面说拦、代码不拦」的第二套口径。
+// 策略 → 真要 `LOAD` 的扩展名，**带指纹校验**：逻辑在 engine 侧
+// （`plan_connection_extensions`），这里只负责「异步建连路径怎么用它」。
+//
+// 为什么不在这里留一份纯策略过滤：`permits` 只看「指纹登记过」，看不出字节被换过；
+// 这个文件里再写一遍过滤，就会出现「界面说拦、代码不拦」的第二套口径。
 
 /// 保存全局连接输入参数
 pub struct SaveGlobalConnectionInput<'a> {
@@ -1507,11 +1507,11 @@ mod tests {
     use super::super::network::parse_network_config_json;
     use super::*;
 
-    /// 用户连接侧的扩展加载名单已挪到 engine 的指纹校验门
-    /// （`engine::duckdb::extensions::plan_connection_extensions`），那组用例跟着走：
-    /// 默认关、白名单外的不要、未登记指纹的不装、**字节被换过的不装**。这里不再保留第二套。
+    // 用户连接侧的扩展加载名单已挪到 engine 的指纹校验门
+    // （`engine::duckdb::extensions::plan_connection_extensions`），那组用例跟着走：
+    // 默认关、白名单外的不要、未登记指纹的不装、**字节被换过的不装**。这里不再保留第二套。
 
-/// 建连超时的三个分支：继承 / 覆盖 / 0 与亚秒值的处理。
+    /// 建连超时的三个分支：继承 / 覆盖 / 0 与亚秒值的处理。
     ///
     /// 这是「错误和超时」页那个输入框的实际消费点：存进去的毫秒值必须真的变成
     /// `tokio::time::timeout` 的 duration，而不是只落库不改行为。
