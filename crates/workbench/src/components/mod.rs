@@ -1,6 +1,8 @@
 //! 工作台 GPUI 组件（Phase A：数据源连接对话框；M1：项目视图宿主桥；
 //! M4：数据库导航宿主桥；M7：Mock 面板宿主桥；M2：日志查看对话框）。
 
+/// 加源向导（数据库源 / 文件源，四步；口径 `docs/architecture/layout/add-source-spec.md`）
+pub mod add_source;
 /// 数据对象「归档到分析库」确认窗口（表名可改；写库在后台，铁律 H 组第 35 条）
 pub mod archive_dialog;
 pub mod cache_dialog;

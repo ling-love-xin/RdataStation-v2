@@ -933,8 +933,27 @@ impl DataObjectsTab {
             )
             .right(
                 div()
+                    .h_flex()
+                    .items_center()
                     .flex_none()
+                    .gap_1()
                     .debug_selector(|| "data-objects-scope-hint-slot".to_string())
+                    .child({
+                        // 「加源」：唯一新建入口（规格 §7）。动作只开向导，不在这里做挂载 / 建 schema
+                        let shared = self.shared.clone();
+                        Button::new("data-objects-add-source")
+                            .ghost()
+                            .small()
+                            .icon(gpui_kit::assets::IconName::Plus)
+                            .label(tr("加源"))
+                            .on_click(move |_, window, cx| {
+                                crate::components::add_source::open_add_source(
+                                    shared.clone(),
+                                    window,
+                                    cx,
+                                );
+                            })
+                    })
                     .child(
                         // 三条口径从常驻说明行收进这里：看一次就够的信息，不该常年占掉两行列表高度
                         Button::new("data-objects-scope-hint")
