@@ -633,6 +633,14 @@ impl super::PluginManagerPanel {
         cx.notify();
     }
 
+    /// 注销一条「登记在册、文件已经不在磁盘」的登记
+    ///
+    /// 走同一个 `run_reconcile` 壳：engine 侧会先重读清单确认偏差种类，再删那一行登记。
+    /// 与「移出」的区别是它**不碰磁盘**——文件早就不在了，没有东西可删。
+    pub(crate) fn forget_extension(&self, name: String, cx: &mut Context<Self>) {
+        self.run_reconcile(ReconcileAction::Forget, name, cx);
+    }
+
     /// 展开 / 收起「官方目录」那一段（纯界面状态，不重读清单）
     pub(crate) fn toggle_catalog(&self, cx: &mut Context<Self>) {
         let mut state = self.extensions.borrow_mut();

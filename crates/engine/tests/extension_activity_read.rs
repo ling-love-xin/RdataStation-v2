@@ -22,7 +22,23 @@
 //! 测试构建的数据根由 `paths/test-support` 隔离到进程专属临时目录，不碰产品数据。
 
 use rds_engine::duckdb::extensions::{record_policy_change, recent_activity};
-use rds_engine::persistence::extension_store::{ExtensionOperation, record_operation};
+use rds_engine::persistence::extension_store::{
+    DuckdbExtensionRow, ExtensionOperation, list_extensions, record_operation, upsert_extension,
+};
+
+/// 在全局库上跑一段同步闭包
+///
+/// 用宏而不是函数：engine 不直接依赖 rusqlite（连接类型只经 `rds-store` 流转），
+/// 函数签名写不出那个参数类型。短命 runtime 已在测试开头初始化，这里是上下文之外。
+macro_rules! with_global {
+    (|$conn:ident| $body:block) => {{
+        let manager = rds_engine::migration::get_global_db_manager().expect("全局库管理器");
+        let pool = manager.sqlite_pool();
+        let conn = pool.acquire_sync().expect("同步连接");
+        let $conn = conn.inner().expect("rusqlite 连接");
+        $body
+    }};
+}
 
 #[test]
 fn recent_activity_reads_back_policy_change_and_alias_rows() {
@@ -125,5 +141,62 @@ fn recent_activity_reads_back_policy_change_and_alias_rows() {
             .iter()
             .any(|row| row.action == "verify" && row.result == "fail"),
         "失败的校验必须留下 verify+fail 行：{verify_rows:?}"
+    );
+
+    // ⑦ 注销登记：登记在册、文件已不在磁盘的条目必须能删掉那一行，并留下 forget 行——
+    //    这是「非能力项 + 文件被删」那一行的唯一出口（不能装 / 不能校验 / 不能移出 / 不能认领）
+    with_global!(|conn| {
+        upsert_extension(
+            conn,
+            &DuckdbExtensionRow::installed("ghost_probe", "v2.0.1", "windows_amd64", "official")
+                .with_path("C:/definitely/not/here/ghost_probe.duckdb_extension"),
+        )
+        .expect("造一条指向已删文件的登记");
+        // 陪跑行：注销 ghost 不能把它带走
+        upsert_extension(
+            conn,
+            &DuckdbExtensionRow::installed("bystander_probe", "v2.0.1", "windows_amd64", "official"),
+        )
+        .expect("造一条陪跑登记");
+    });
+    let outcome = rds_engine::duckdb::extensions::reconcile_extension(
+        rds_engine::duckdb::extensions::ReconcileAction::Forget,
+        "ghost_probe",
+    )
+    .expect("注销一条「文件已经不在」的登记");
+    assert!(
+        outcome.message.contains("已注销"),
+        "结果文案要说明注销了什么：{}",
+        outcome.message
+    );
+
+    let names: Vec<String> = with_global!(|conn| {
+        list_extensions(conn)
+            .expect("列登记")
+            .into_iter()
+            .map(|row| row.extension_name)
+            .collect()
+    });
+    assert!(
+        !names.iter().any(|name| name == "ghost_probe"),
+        "注销后不应再有登记行：{names:?}"
+    );
+    assert!(
+        names.iter().any(|name| name == "bystander_probe"),
+        "注销一个名字不能带走别的登记：{names:?}"
+    );
+
+    let forget_rows = recent_activity("ghost_probe", 5).expect("读注销留痕");
+    assert!(
+        forget_rows
+            .iter()
+            .any(|row| row.action == "forget" && row.result == "ok"),
+        "注销登记本身必须留一行 forget：{forget_rows:?}"
+    );
+    assert!(
+        forget_rows
+            .iter()
+            .any(|row| row.reason.as_deref().unwrap_or_default().contains("磁盘未改动")),
+        "reason 要写清「只删登记、没碰磁盘」：{forget_rows:?}"
     );
 }

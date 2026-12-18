@@ -1940,5 +1940,7 @@
   "认领": "Adopt",
   "文件缺失": "File missing",
   "项目启用": "Enabled for project",
-  "项目停用": "Disabled for project"
+  "项目停用": "Disabled for project",
+  "注销登记": "Deregister",
+  "这条登记指向的文件已不在磁盘：只删这条登记，不动磁盘上的任何文件；下次安装或建连加载会重新登记": "The file this record points to is no longer on disk: this only removes the record, nothing on disk is touched, and installing or loading it again will re-register it"
 }

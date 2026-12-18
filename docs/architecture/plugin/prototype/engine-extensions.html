@@ -680,7 +680,9 @@ function actions(e){
   if (!e.registered && e.on_disk)
     return [{ k:"adopt", label:"认领它", cls:"btn warn" }, { k:"discard", label:"移出目录", cls:"btn warn" }];
   if (e.registered && !e.on_disk)
-    return [{ k:"install", label:"安装（联网）", cls:"btn" }, { k:"verify", label:"校验指纹", disabled:true }];
+    return [{ k:"install", label:"安装（联网）", cls:"btn" }, { k:"verify", label:"校验指纹", disabled:true },
+            // 这一行的唯一出口：只删登记行，磁盘一点都不动（文件本来就不在）
+            { k:"forget", label:"注销登记", cls:"btn ghost" }];
   if (!e.registered && !e.on_disk)
     return [{ k:"install", label:"安装（联网）", cls:"btn" }, { k:"verify", label:"校验指纹", disabled:true }];
   return [{ k:"verify", label:"校验指纹", cls:"btn" }, { k:"reinstall", label:"重装", cls:"btn warn" }];
@@ -850,6 +852,15 @@ function applyAction(kind, id){
     state.flash = "已认领 " + e.ext;
     return;
   }
+  if (kind === "forget"){
+    // 只删登记行：磁盘一个字节都不动（文件本来就不在），所以不动 on_disk / size / sha
+    e.registered = false; e.drift = null;
+    e.note = "已注销登记：只删了登记行，磁盘未改动；重装或建连会重新登记";
+    e.audit.unshift({ t:nowLabel(), action:"forget", result:"ok", actor:"ui",
+      reason:"原登记路径已不在磁盘，注销这条登记（磁盘未改动）" });
+    state.flash = "已注销 " + e.ext + " 的登记";
+    return;
+  }
   if (kind === "install" || kind === "reinstall"){
     e.registered = true; e.on_disk = true; e.drift = null;
     e.kernel = KERNEL; e.platform = "windows_amd64";
@@ -950,6 +961,8 @@ document.addEventListener("click", (ev) => {
     const e = state.entries.find((x) => x.id === id);
     if (!e) return;
     if (act === "verify"){ applyAction("verify", id); state.confirm = null; renderAll(); return; }
+    // 注销登记不删文件、可逆，所以不走确认条（移出才要四要素）
+    if (act === "forget"){ applyAction("forget", id); state.confirm = null; renderAll(); return; }
     state.confirm = confirmFor(act, e);
     renderConfirm();
   }

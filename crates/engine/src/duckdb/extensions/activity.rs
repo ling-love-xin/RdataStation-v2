@@ -29,7 +29,9 @@ use crate::persistence::extension_store::{
 pub struct ExtensionActivity {
     /// 落库时间（`CURRENT_TIMESTAMP`，UTC，`YYYY-MM-DD HH:MM:SS`）
     pub at: String,
-    /// `install` / `load` / `verify` / `import` / `remove` / `missing` / `policy_on` / `policy_off`
+    /// `install` / `load` / `verify` / `import` / `remove` / `forget` / `missing` / `policy_on` / `policy_off`
+    ///
+    /// `missing` 只是取值表预留（全仓没有写入点）；`forget` 是「只删登记行、不动磁盘」的注销。
     pub action: String,
     /// `ui` / `runtime` / `migration` / `cli`
     pub actor: String,

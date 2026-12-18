@@ -36,7 +36,7 @@
 表在 `crates/store/migrations/global/031_duckdb_extensions.sql`（2026-11-14 引入，提交 `65e439d3`）：
 
 - `duckdb_extensions`：主键 `(extension_name, kernel_version, platform)`，列 `source / file_path / sha256 / size_bytes / state / last_error / installed_at / verified_at`；
-- `extension_operations`：`scope / actor / action / result / reason / before_json / after_json`，action ∈ `install|load|verify|import|remove|missing`，actor ∈ `ui|runtime|migration|cli`，3 个索引（`idx_ext_ops_time` / `idx_ext_ops_extension` / `idx_ext_ops_action`）。其中 `missing` 只是取值表预留，**全仓没有写入点**（§16.12.4）。
+- `extension_operations`：`scope / actor / action / result / reason / before_json / after_json`，action ∈ `install|load|verify|import|remove|forget|missing`，actor ∈ `ui|runtime|migration|cli`，3 个索引（`idx_ext_ops_time` / `idx_ext_ops_extension` / `idx_ext_ops_action`）。其中 `missing` 只是取值表预留，**全仓没有写入点**（§16.12.4）；`forget` 是 2026-12-19 新增的「注销登记」（§16.12.4）。
 
 口径是 plugin-architecture §7.2 定的：**不建引擎扩展的镜像表**，真值永远取 `duckdb_extensions()`；登记表只回答「我们记得装过什么、指纹是多少、上次为什么失败」。
 
@@ -1060,13 +1060,22 @@ reconcile 只处置 `UnregisteredOnDisk`，登记有而文件不在的那条偏�
 装上之后详情里的「文件校验和」要等下一次 LOAD / 校验才出现（降级路径只写动作行，不写终态指纹，
 理由见 §16.12.2.1）。
 
-**已证实的一个死胡同（未处理，待决定）**：某扩展登记在册、文件已从磁盘消失
-（`RegisteredMissingOnDisk`），且它**不在 5 项能力内**时，界面上没有任何可点的出口——
-不能装（策略门不放行）、不能校验（无文件，按钮置灰）、不能移出（`on_disk = false`）、
-不能认领（偏差不是 `UnregisteredOnDisk`）。用户只能看着这一行一直挂着，或去改库。
-出口有两条，都需要产品判断：① 放开策略门让它能重装；② 加一个「注销登记」动作
-（只删 `duckdb_extensions` 那一行，不动磁盘——磁盘上本来就没有，且下次 LOAD 会重新登记）。
-当前真实库里两张表都是 0 行，所以这条暂时撞不到。
+**死胡同已关闭：「注销登记」（`forget`，2026-12-19）**。某扩展登记在册、文件已从磁盘消失
+（`RegisteredMissingOnDisk`）时，此前界面上没有任何可点的出口——不能装（非能力项过不了策略门）、
+不能校验（无文件）、不能移出（`on_disk = false`）、不能认领（偏差种类不符）。现在给第三种处置动作：
+
+| 项 | 口径 |
+|---|---|
+| 什么时候出现 | `drift == RegisteredMissingOnDisk` 且 `!on_disk`；条件写在 `ReconcileAction::requires()` 里（一个动作一个偏差，错配由编译器兜着） |
+| 做什么 | 只 `DELETE FROM duckdb_extensions WHERE extension_name = ?`（**跨内核版本全部**），磁盘一个字节都不动 |
+| 留什么痕 | `action = forget`，`reason` 记「原登记路径 X 已不在磁盘，注销这条登记（磁盘未改动）」 |
+| 怎么回来 | 下次安装或建连 `LOAD` 会重新登记；历史（`extension_operations`）一行不删 |
+| 为什么不用「移出」的名字 | 移出删文件、注销删记录。同一栏里两个名字混用，会让用户以为文件被删了 |
+| 为什么不二次确认 | 删的是一行已经描述不了任何真实文件的记录，且可逆（重装即回到登记态）；破坏性动作（移出）才要四要素确认条 |
+
+实现落在 `reconcile.rs`（`ReconcileAction::Forget` + `forget()`），store 层新增
+`extension_store::delete_extension`（返回删掉的行数，0 表示本来就没有）；窗口按钮是 ghost
+「注销登记」，与「校验」「登记为已装」同一条动作行。
 
 ### 16.13 「校验」此前是死代码：现在接上了
 

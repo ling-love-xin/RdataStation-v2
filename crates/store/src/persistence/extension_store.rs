@@ -82,7 +82,9 @@ pub struct ExtensionOperation {
     pub scope: String,
     /// `ui` / `runtime` / `migration` / `cli`
     pub actor: String,
-    /// `install` / `load` / `verify` / `import` / `remove` / `missing`
+    /// `install` / `load` / `verify` / `import` / `remove` / `forget` / `missing`
+    ///
+    /// `forget` = 只删登记行（文件已经不在磁盘）；`missing` 是预留取值，当前没有写入点。
     pub action: String,
     pub extension_name: Option<String>,
     pub kernel_version: Option<String>,
@@ -281,6 +283,23 @@ pub fn mark_state(
     Ok(())
 }
 
+/// 注销某个扩展名的**全部**登记行（跨内核版本）
+///
+/// 只给「登记指向的文件已经不在磁盘」这一种情形用：这条登记已经描述不了任何真实文件，
+/// 留着只会让清单永远挂一行没有任何出口的缺失。
+///
+/// 三点边界：
+/// - **不动磁盘**：文件本来就不在，这个函数不碰任何路径；
+/// - **不动历史**：`extension_operations` 一行不删——注销这件事自己也要留一行（action = `forget`）；
+/// - 返回删掉的行数：0 表示本来就没有登记（调用方据此报「请刷新」，而不是假装成功）。
+pub fn delete_extension(conn: &Connection, extension_name: &str) -> Result<usize, CoreError> {
+    conn.execute(
+        "DELETE FROM duckdb_extensions WHERE extension_name = ?1",
+        params![extension_name],
+    )
+    .map_err(|e| storage_err("delete_extension", e.to_string()))
+}
+
 /// 写一行操作留痕
 pub fn record_operation(conn: &Connection, op: &ExtensionOperation) -> Result<i64, CoreError> {
     if op.scope.trim().is_empty() || op.actor.trim().is_empty() || op.action.trim().is_empty() {
@@ -397,4 +416,59 @@ pub fn table_exists(conn: &Connection) -> Result<bool, CoreError> {
     .optional()
     .map(|v| v.is_some())
     .map_err(|e| storage_err("table_exists", e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 建表**直接读迁移文件**：手抄一份 DDL 迟早与真表漂移，
+    /// 而这条测试要断言的正是「真实表结构下删除行为如何」。
+    fn memory_db() -> Connection {
+        let conn = Connection::open_in_memory().expect("开内存库");
+        conn.execute_batch(include_str!("../../migrations/global/031_duckdb_extensions.sql"))
+            .expect("按迁移 031 建表");
+        conn
+    }
+
+    fn seed(conn: &Connection, name: &str, kernel: &str) {
+        upsert_extension(
+            conn,
+            &DuckdbExtensionRow::installed(name, kernel, "windows_amd64", "official"),
+        )
+        .expect("登记");
+    }
+
+    /// 注销一个名字要跨内核版本一起删，且不带走别的扩展、不动历史
+    #[test]
+    fn delete_extension_removes_every_kernel_row_and_keeps_history() {
+        let conn = memory_db();
+        seed(&conn, "excel", "v1.1.5");
+        seed(&conn, "excel", "v1.2.0");
+        seed(&conn, "json", "v1.2.0");
+        record_operation(
+            &conn,
+            &ExtensionOperation::ok("ui", "install").extension("excel"),
+        )
+        .expect("留痕");
+
+        assert_eq!(
+            delete_extension(&conn, "excel").expect("注销"),
+            2,
+            "主键含 kernel_version：两个版本的行要一起删"
+        );
+        let left = list_extensions(&conn).expect("列登记");
+        assert_eq!(left.len(), 1, "别的扩展不能被带走");
+        assert_eq!(left[0].extension_name, "json");
+
+        let history = list_operations(&conn, &ExtensionOperationFilter::default()).expect("读留痕");
+        assert_eq!(history.len(), 1, "注销登记不删历史行");
+        assert_eq!(history[0].operation.action, "install");
+
+        assert_eq!(
+            delete_extension(&conn, "excel").expect("再删一次"),
+            0,
+            "没有行时返回 0，不报错"
+        );
+    }
 }

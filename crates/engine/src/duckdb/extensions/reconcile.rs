@@ -1,22 +1,27 @@
-//! 处置「磁盘上有、从没登记过」的扩展
+//! 处置扩展清单里的两种偏差
 //!
-//! ## 为什么只做这一种偏差
+//! ## 只给两种偏差出口，各一条
 //!
-//! `inventory` 报四种偏差，其余三种都得先知道「用户本来想干什么」才谈得上动作：
+//! `inventory` 报四种偏差，只有两种**不需要先知道「用户本来想干什么」**就能给出口：
 //!
-//! - 登记有、磁盘没 → 要重装，但得先确认是不是被杀毒软件删了；
-//! - 内核版本不一致 → 要按当前内核重装，得先确认用户是否要留旧版本；
-//! - DuckDB 没认出 → 多半是目录或版本放错，得先看它到底认不认。
+//! - `UnregisteredOnDisk`（文件在、从没登记）：明确的来路不明。文件已经在扩展目录里，
+//!   而 `autoload_known_extensions = true` 意味着它一旦被用到就拿到了执行权。
+//!   两条出口：**认领**（登记出处为 `local_file`，让它变得可查）和**移出**（删文件）。
+//! - `RegisteredMissingOnDisk`（登记在、文件没了）：登记已经描述不了任何真实文件。
+//!   一条出口：**注销登记**（只删那行登记，不动磁盘——磁盘上本来就没有）。
+//!   为什么不给「重装」：非能力项装不了（策略门只放行 5 项能力），能重装的走安装按钮。
 //!
-//! 只有 `UnregisteredOnDisk` 是**明确的来路不明**：文件已经在扩展目录里，而
-//! `autoload_known_extensions = true` 意味着它一旦被用到就拿到了执行权。
-//! 这种状态不该只停在「看得见」，得给两条出口。
+//! 另外两种仍然不处置，因为动作选择取决于用户的意图：
+//! 内核版本不一致 → 要按当前内核重装，得先确认是否留旧版本；DuckDB 没认出 →
+//! 多半是目录或版本放错，得先看它到底认不认。
 //!
-//! ## 两个动作各自闭合什么
+//! ## 三个动作各自闭合什么
 //!
 //! - **认领（adopt）**：承认它就是我要的那个文件。登记出处为 `local_file`（人工认领），
 //!   从此「有名、有记录、有指纹」。登记不会让它变得可信——只是让它变得可查。
 //! - **移出（discard）**：删掉这个文件，扩展目录回到「只有登记过的文件」。
+//! - **注销登记（forget）**：只删登记行，给「文件已经没了」的条目一个了结；
+//!   历史表不动，下次装或建连加载会重新登记。
 //!
 //! ## 不做的事
 //!
@@ -29,7 +34,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::persistence::extension_store::{
-    DuckdbExtensionRow, ExtensionOperation, record_operation, upsert_extension,
+    DuckdbExtensionRow, ExtensionOperation, delete_extension, record_operation, upsert_extension,
 };
 
 use super::inventory::{ExtensionDrift, ExtensionEntry, inventory};
@@ -70,6 +75,8 @@ pub enum ReconcileAction {
     Adopt,
     /// 删除文件
     Discard,
+    /// 注销登记（文件已经不在，只删那条登记）
+    Forget,
 }
 
 impl ReconcileAction {
@@ -78,6 +85,18 @@ impl ReconcileAction {
         match self {
             Self::Adopt => "import",
             Self::Discard => "remove",
+            Self::Forget => "forget",
+        }
+    }
+
+    /// 这个动作只对哪一种偏差开放
+    ///
+    /// 写成数据而不是散落的 `if`：加动作时编译器会提醒这里要表态，
+    /// 而「误把注销当移出用」这类错配，代价不对称（一个删记录、一个删文件）。
+    fn requires(self) -> ExtensionDrift {
+        match self {
+            Self::Adopt | Self::Discard => ExtensionDrift::UnregisteredOnDisk,
+            Self::Forget => ExtensionDrift::RegisteredMissingOnDisk,
         }
     }
 }
@@ -125,20 +144,32 @@ fn apply_impl(action: ReconcileAction, name: &str) -> Result<ReconcileOutcome, S
             format!("清单里已经没有 {name} 了，请刷新后重试（可能刚被外部改动）")
         })?;
 
-    // 只放行这一种偏差：别的状态各有各的处置方式，误操作代价不对称
-    if entry.drift.as_ref() != Some(&ExtensionDrift::UnregisteredOnDisk) {
-        return Err(format!(
-            "{name} 当前不是「没登记」状态，不能用这个动作处理，请先刷新看它的实际偏差"
-        ));
+    // 只处置被点名的这两种偏差：别的状态各有各的处置方式，误操作代价不对称
+    let required = action.requires();
+    if entry.drift.as_ref() != Some(&required) {
+        let (state, advice) = match action {
+            ReconcileAction::Forget => ("文件还在，或本来就没登记过".to_string(), "能重装的话请先重装；文件在的请用移出"),
+            _ => (
+                format!("{} 当前不是「没登记」状态", entry.name),
+                "请先刷新看它的实际偏差",
+            ),
+        };
+        return Err(format!("{state}，不能用这个动作处理：{advice}"));
+    }
+    // 注销登记不碰磁盘：文件已经不在，拿路径没有意义
+    if action == ReconcileAction::Forget {
+        return forget(entry);
     }
     let path = entry
         .install_path
         .as_deref()
-        .ok_or_else(|| format!("拿不到 {name} 的文件路径，无法处置"))?;
+        .ok_or_else(|| format!("拿不到 {} 的文件路径，无法处置", entry.name))?;
 
     match action {
         ReconcileAction::Adopt => adopt(entry, path),
         ReconcileAction::Discard => discard(entry, path),
+        // 上面已经提前返回
+        ReconcileAction::Forget => unreachable!("Forget 不读文件路径"),
     }
 }
 
@@ -208,6 +239,47 @@ fn discard(entry: &ExtensionEntry, path: &str) -> Result<ReconcileOutcome, Strin
     })
 }
 
+/// 注销一条「登记在册、文件已不在磁盘」的登记
+///
+/// 这个动作**不碰磁盘**：文件已经不在，磁盘上没有任何东西可删。它删的是那一行描述，
+/// 让清单不再挂一个「有问题但没有出口」的条目。
+///
+/// 主事实是「登记已经没了」，留痕是记录它——所以留痕写失败只 `warn!`，不把注销说成失败
+/// （与 `discard` 相反：那里主事实是删文件，写不进留痕要报出来）。
+fn forget(entry: &ExtensionEntry) -> Result<ReconcileOutcome, String> {
+    let removed = with_global_conn!(|conn| delete_extension(conn, &entry.name)
+        .map_err(|error| error.to_string()))?;
+    if removed == 0 {
+        return Err(format!(
+            "{} 已经没有登记行（可能刚被别的路径注销），请刷新",
+            entry.name
+        ));
+    }
+
+    let mut op = ExtensionOperation::ok("ui", ReconcileAction::Forget.operation())
+        .extension(&entry.name)
+        .build(&entry.kernel_version, &entry.platform);
+    op.reason = Some(match entry.install_path.as_deref() {
+        Some(path) => format!("原登记路径 {path} 已不在磁盘，注销这条登记（磁盘未改动）"),
+        None => "登记指向的文件已不在磁盘，注销这条登记（磁盘未改动）".to_string(),
+    });
+    if let Err(error) = with_global_conn!(|conn| record_operation(conn, &op)
+        .map(|_| ())
+        .map_err(|error| error.to_string()))
+    {
+        tracing::warn!(%error, extension = %entry.name, "注销登记的留痕写入失败（登记已注销）");
+    }
+
+    Ok(ReconcileOutcome {
+        name: entry.name.clone(),
+        action: ReconcileAction::Forget,
+        message: format!(
+            "已注销 {} 的登记（磁盘未改动）。下次安装或建连加载会重新登记",
+            entry.name
+        ),
+    })
+}
+
 /// 删除前的边界校验：必须是扩展目录下、后缀正确的真实文件
 ///
 /// 两条都必要：路径来自数据库，可能被改过；不校验就等于「按数据库里的字符串删任意文件」。
@@ -234,8 +306,28 @@ fn ensure_within_extensions_dir(path: &Path) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     // 安全模式：不通配导入
-    use super::ensure_within_extensions_dir;
+    use super::{ExtensionDrift, ReconcileAction, ensure_within_extensions_dir};
     use std::path::Path;
+
+    /// 每个动作只对自己的偏差开放：错配代价不对称（一个删记录、一个删文件）
+    #[test]
+    fn each_action_opens_only_on_its_own_drift() {
+        assert_eq!(
+            ReconcileAction::Forget.requires(),
+            ExtensionDrift::RegisteredMissingOnDisk,
+            "注销登记只处理「文件已经不在」"
+        );
+        for action in [ReconcileAction::Adopt, ReconcileAction::Discard] {
+            assert_eq!(
+                action.requires(),
+                ExtensionDrift::UnregisteredOnDisk,
+                "认领 / 移出只处理「来路不明」"
+            );
+        }
+        assert_eq!(ReconcileAction::Forget.operation(), "forget");
+        assert_eq!(ReconcileAction::Adopt.operation(), "import");
+        assert_eq!(ReconcileAction::Discard.operation(), "remove");
+    }
 
     /// 目录外的东西一律拒绝——这条错了就是「按数据库字符串删任意文件」
     #[test]

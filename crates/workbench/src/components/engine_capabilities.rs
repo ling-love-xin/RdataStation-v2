@@ -233,6 +233,8 @@ fn activity_action_label(action: &str) -> &str {
         "verify" => tr("校验"),
         "import" => tr("认领"),
         "remove" => tr("移出"),
+        // 只删登记行、不动磁盘：与「移出」必须分开叫，否则用户会以为删了文件
+        "forget" => tr("注销登记"),
         "missing" => tr("文件缺失"),
         "policy_on" => tr("项目启用"),
         "policy_off" => tr("项目停用"),
@@ -1061,6 +1063,29 @@ impl EngineCapabilitiesWindow {
                     .on_click(move |_, _, app| {
                         verify_manager.update(app, |panel, cx| {
                             panel.verify_extension(verify_name.clone(), cx)
+                        });
+                    }),
+            );
+        }
+        // 注销登记：只对「登记在册、文件已经不在磁盘」开放。它是这一行的唯一出口——
+        // 不能装（非能力项过不了策略门）、不能校验（没文件）、不能移出（on_disk = false）、
+        // 不能认领（偏差种类不符）。删的是那行登记，磁盘一点都不动。
+        if matches!(entry.drift, Some(ExtensionDrift::RegisteredMissingOnDisk)) {
+            has_actions = true;
+            let forget_manager = self.manager.clone();
+            let forget_name = entry.name.clone();
+            actions = actions.child(
+                Button::new("capabilities-forget")
+                    .ghost()
+                    .label(SharedString::from(tr("注销登记")))
+                    .with_size(Size::XSmall)
+                    .disabled(busy)
+                    .tooltip(tr(
+                        "这条登记指向的文件已不在磁盘：只删这条登记，不动磁盘上的任何文件；下次安装或建连加载会重新登记",
+                    ))
+                    .on_click(move |_, _, app| {
+                        forget_manager.update(app, |panel, cx| {
+                            panel.forget_extension(forget_name.clone(), cx)
                         });
                     }),
             );
