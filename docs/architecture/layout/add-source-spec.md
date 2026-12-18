@@ -126,3 +126,26 @@ CREATE TABLE IF NOT EXISTS analysis_file_sources (
   文件源一律 `src_*` schema，不再往 `f_*` 建视图。
 - 扩展能力（excel / sqlite）由项目 `engine_extensions.policy` 决定；缺能力时向导给「一键启用」，
   不静默跳过。
+
+---
+
+## 11. 向导第 2 步（文件源）实现口径
+
+2026-12-19 落地（`components/add_source/{state,dialog}.rs`），与原型的两处差异在此定稿：
+
+- **来源用选择器，不做可编辑路径框**：`选目录…` / `选文件…（可多选）` 往列表里加根，
+  每个根一行 + `×` 移除；路径原样显示（不截断，长路径换行）。全路径手打容易打错且要额外做
+  存在性校验，这一期先不给。
+- **扫描是后台任务**（`cx.background_executor()`，回执回 foreground 再写状态）：
+  选完来源立刻扫；`重新扫描` 随时可再跑；扫描中「下一步」置灰，避免拿旧结论提交。
+- **每组两个开关**：数据形态（视图 · 实时 / 物化表 · 快照）、组形态（按 reader 限定：
+  csv/parquet/json 可合并，excel 固定每文件一表，文本 按行 / 整文件，非数据固定整文件）。
+  改形态只动 `draft.groups`，不改扫描结果；目标张数每帧按 `GroupDraft::object_count` 重算。
+- **`自定义编排…` 这一期置灰**：二级弹窗（单元 / 其他池 / 每文件一表 / 全部一表）是刀 9。
+- **非数据组**单独一行、灰显，勾「按原文读」才进 `effective_groups()`；`合计` 行照原型给
+  「N 文件 · 预计 M 张 · 物化 K 张 · 非数据 X 个不读」。
+- **源名 / schema**：源名是唯一输入（`InputState`），schema 每帧由
+  `file_source::schema_for(name, taken_schemas)` 派生并只读显示；`taken_schemas` 取自
+  `analysis_file_sources::list_in_project`，避免和已有文件源撞名。
+- 第 2 步的「下一步」放行条件：源名非空 + 至少一个根 + 扫描完成且无 `Error` 级问题 +
+  至少一个有效组。
