@@ -43,7 +43,9 @@ pub use connection::{
     connection_extension_files, install_connection_extension, load_connection_policy,
     plan_connection_extensions, revoke_connection_extension, set_connection_auto_load,
 };
-pub use inventory::{ExtensionDrift, ExtensionEntry, ExtensionInventory, inventory};
+pub use inventory::{
+    ExtensionDrift, ExtensionEntry, ExtensionInventory, ExtensionState, inventory,
+};
 pub use reconcile::{ReconcileAction, ReconcileOutcome, apply as reconcile_extension};
 pub use verify::{VerifyOutcome, VerifyVerdict, verify};
 
@@ -72,13 +74,19 @@ impl ExtensionAbility {
         Self::FederationOracle,
     ];
 
-    /// 该能力对应的 DuckDB 扩展名（`LOAD` / `INSTALL` 用的就是它）
+    /// 该能力对应的 DuckDB 扩展**真名**（`INSTALL` / `LOAD` / 清单一律用它）
+    ///
+    /// 为什么是真名而不是 `mysql` 这类别名：`duckdb_extensions()` 的 `extension_name`、
+    /// 磁盘文件名（`INSTALL` 时内核自己就把别名换掉了）、`.info` 文件名，三处都是真名。
+    /// 用别名写登记表，就会出现「登记 `mysql`、磁盘 `mysql_scanner`」→ 被判成
+    /// 「登记有、磁盘上没有文件」的假报警（2026-12-19 修）。真名在 SQL 里同样可用，
+    /// 所以一条路走到黑即可，见 `rds_store::duckdb_names`。
     pub fn extension(self) -> &'static str {
         match self {
             Self::Excel => "excel",
-            Self::FederationMysql => "mysql",
-            Self::FederationPostgres => "postgres",
-            Self::FederationSqlite => "sqlite",
+            Self::FederationMysql => "mysql_scanner",
+            Self::FederationPostgres => "postgres_scanner",
+            Self::FederationSqlite => "sqlite_scanner",
             Self::FederationOracle => "oracle_scanner",
         }
     }
@@ -287,7 +295,8 @@ pub fn sha256_of(path: &Path) -> std::io::Result<(String, u64)> {
 /// （`DuckDbScope::Engine`），所以这是引擎唯一的能力入口——用户 SQL 里的 `LOAD`
 /// 由 `sql::guard` 挡（见该模块 `load_install`）。
 ///
-/// 策略文件不存在 = 未表态 → 用随包默认白名单（`mysql` / `postgres` / `sqlite`）。
+/// 策略文件不存在 = 未表态 → 用随包默认白名单
+/// （`mysql_scanner` / `postgres_scanner` / `sqlite_scanner`，都是真名）。
 ///
 /// # 返回
 /// 逐扩展的结果；`Err` 只代表"这一格没加载上"，不影响其它扩展与实例本身。
@@ -399,7 +408,7 @@ pub fn project_gate_by_extension(
     match rds_store::duckdb_policy::load_engine(&policy_path) {
         Ok(Some(policy)) if policy.allows(extension) => Ok(()),
         Ok(Some(_)) => Err(denied(None)),
-        // 未表态：默认白名单里有的直接放行（mysql / postgres / sqlite 随包分发）
+        // 未表态：默认白名单里有的直接放行（mysql_scanner / postgres_scanner / sqlite_scanner 随包分发）
         Ok(None) => {
             if rds_store::duckdb_policy::EngineExtensionsPolicy::default().allows(extension) {
                 Ok(())
@@ -644,14 +653,38 @@ mod tests {
     #[test]
     fn abilities_map_to_the_expected_extensions() {
         assert_eq!(ExtensionAbility::Excel.extension(), "excel");
-        assert_eq!(ExtensionAbility::FederationMysql.extension(), "mysql");
-        assert_eq!(ExtensionAbility::FederationPostgres.extension(), "postgres");
-        assert_eq!(ExtensionAbility::FederationSqlite.extension(), "sqlite");
+        assert_eq!(
+            ExtensionAbility::FederationMysql.extension(),
+            "mysql_scanner",
+            "必须给真名：别名 mysql 在 duckdb_extensions()/磁盘上都查不到"
+        );
+        assert_eq!(
+            ExtensionAbility::FederationPostgres.extension(),
+            "postgres_scanner"
+        );
+        assert_eq!(
+            ExtensionAbility::FederationSqlite.extension(),
+            "sqlite_scanner"
+        );
         assert_eq!(
             ExtensionAbility::FederationOracle.extension(),
             "oracle_scanner",
             "Oracle 走社区扩展，名字与库类型不同"
         );
+    }
+
+    /// 能力名与内核真名必须一一对上（防回归：改回别名会在这里红）
+    #[test]
+    fn ability_names_are_canonical() {
+        for ability in ExtensionAbility::ALL {
+            let name = ability.extension();
+            assert_eq!(
+                rds_store::duckdb_names::canonical(name),
+                name,
+                "{} 的扩展名必须是真名（不是别名）",
+                ability.label()
+            );
+        }
     }
 
     #[test]
@@ -847,7 +880,10 @@ mod tests {
                 .map(|row| row.allowed)
                 .unwrap_or_else(|| panic!("清单里该有 {name}"))
         };
-        assert!(allowed_of("postgres") && allowed_of("mysql") && allowed_of("sqlite"));
+        assert!(
+            allowed_of("postgres_scanner") && allowed_of("mysql_scanner") && allowed_of("sqlite_scanner"),
+            "清单里用的是真名（内核的叫法），不是别名"
+        );
         assert!(!allowed_of("excel") && !allowed_of("oracle_scanner"));
         assert!(
             !paths::ProjectPaths::new(&dir).engine_extensions_policy().exists(),
@@ -871,7 +907,7 @@ mod tests {
         );
         // 停用只摘那一项，别的照旧
         assert!(
-            project_gate_by_extension(Some(&dir), "postgres", "PostgreSQL").is_ok(),
+            project_gate_by_extension(Some(&dir), "postgres_scanner", "PostgreSQL").is_ok(),
             "停用一个能力不该连带关掉别的"
         );
 

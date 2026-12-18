@@ -86,10 +86,10 @@ pub(super) fn footer(
                 .h_flex()
                 .items_center()
                 .gap_2()
-                // 引擎扩展入口：DuckDB 扩展是「引擎能力」的扩容面，独立管理页（不塞进本浮层）。
+                // 能力扩展入口：DuckDB 扩展是「引擎能力」的扩容面，独立管理页（不塞进本浮层）。
                 // 打开后收起自己 —— 否则插件页会被这层浮层压在下面。
                 .child(
-                    view::panel_button("engine-health-open-extensions", "引擎扩展").on_click(
+                    view::panel_button("engine-health-open-extensions", "能力扩展").on_click(
                         move |_, window, app| {
                             extensions_popover.update(app, |state, cx| state.dismiss(window, cx));
                             if let Some(workbench) = extensions_workbench.clone().upgrade() {

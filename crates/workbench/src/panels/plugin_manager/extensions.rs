@@ -10,20 +10,21 @@
 //! 先知道「用户本来想怎么办」，自动处理代价不对称。扩展目录里躺着一个没登记的文件
 //! 才是真正要当场决断的那个——`autoload_known_extensions = true` 下它已经有执行权。
 
-use shared::i18n::tr;
+use shared::i18n::{tr, tr_fmt};
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::link::Link;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{IconName, Sizable, Size, Theme};
 use gpui_kit::*;
 
 use engine::duckdb::extensions::{
     AbilityPolicyRow, ConnectionExtensionFile, ConnectionPolicyView, ExtensionAbility,
-    ExtensionDrift, ExtensionEntry, ExtensionInventory, ReconcileAction,
+    ExtensionDrift, ExtensionEntry, ExtensionInventory, ExtensionState, ReconcileAction,
     allow_connection_extension, connection_extension_files, disable_project_ability,
     enable_project_ability, install_connection_extension, install_to_extensions_dir, inventory,
     load_connection_policy, project_ability_rows, reconcile_extension,
@@ -41,14 +42,22 @@ pub(crate) fn summarize_engine_extensions() -> EngineExtensionSummary {
     let abilities = ExtensionAbility::ALL.len();
     match inventory() {
         Ok(found) => {
-            let installed: Vec<&str> = found.entries.iter().map(|entry| entry.name.as_str()).collect();
+            // 就绪 = 内核认了（`installed = true`）且没有偏差。
+            // 不能拿「名字出现在清单里」判断：`duckdb_extensions()` 会把 32 个官方扩展
+            // **没装的也列出来**，那样 5 个能力永远是「全就绪」。
+            let ready = ExtensionAbility::ALL
+                .iter()
+                .filter(|ability| {
+                    found.entries.iter().any(|entry| {
+                        entry.name == ability.extension()
+                            && entry.is_installed()
+                            && entry.drift.is_none()
+                    })
+                })
+                .count();
             EngineExtensionSummary {
                 abilities,
-                // 就绪 = 能力表里有对应扩展；偏差单列（有偏差的能力不算就绪）
-                ready: ExtensionAbility::ALL
-                    .iter()
-                    .filter(|ability| installed.contains(&ability.extension()))
-                    .count(),
+                ready,
                 drift: found
                     .entries
                     .iter()
@@ -102,6 +111,8 @@ pub(crate) struct ExtensionBoard {
     pub connection_files: Vec<ConnectionExtensionFile>,
     /// 正在允许 / 撤销的扩展名（一次只放行一个）
     pub connection_file_busy: Option<String>,
+    /// 官方目录那一段是否展开（默认收起：32 项会把策略层挤到屏幕外）
+    pub show_catalog: bool,
 }
 
 /// 偏差的视觉等级（纯函数：具体颜色在 render 里取，这里只表达「多严重」）
@@ -120,20 +131,75 @@ pub(crate) fn drift_tone(drift: &ExtensionDrift) -> DriftTone {
     }
 }
 
+/// 扩展名 → 能力（`None` = 只是官方目录里的、RDS 不会调用）
+///
+/// 名字都已是真名（清单层归一过），所以直接比即可。
+pub(crate) fn ability_of(name: &str) -> Option<ExtensionAbility> {
+    ExtensionAbility::ALL
+        .iter()
+        .copied()
+        .find(|ability| ability.extension() == name)
+}
+
+/// 清单分区（纯函数）：能力行 / 其它已装行 / 官方目录未装行
+///
+/// 前两组按偏差严重度排序（先看会坏的），目录组按名字排（当说明书读）。
+/// 未安装的**能力**留在第一组——它要有「安装」按钮，掉进目录区就没法装了。
+pub(crate) fn partition_entries(
+    entries: &[ExtensionEntry],
+) -> (
+    Vec<&ExtensionEntry>,
+    Vec<&ExtensionEntry>,
+    Vec<&ExtensionEntry>,
+) {
+    let mut abilities = Vec::new();
+    let mut live = Vec::new();
+    let mut catalog = Vec::new();
+    for entry in entries {
+        if ability_of(&entry.name).is_some() {
+            abilities.push(entry);
+        } else if entry.state() == ExtensionState::NotInstalled {
+            catalog.push(entry);
+        } else {
+            live.push(entry);
+        }
+    }
+    let severity = |entry: &&ExtensionEntry| {
+        entry
+            .drift
+            .as_ref()
+            .map(|drift| drift.severity())
+            .unwrap_or(u8::MAX)
+    };
+    abilities.sort_by_key(severity);
+    live.sort_by_key(severity);
+    catalog.sort_by(|a, b| a.name.cmp(&b.name));
+    (abilities, live, catalog)
+}
+
 /// 标题行文案（纯函数）
+///
+/// 「清单里有 N 行」不再是句人话：`duckdb_extensions()` 把官方目录全列出来了，
+/// 所以这里分开说「本机装了什么」和「目录里还有多少没装」。
 pub(crate) fn summary_line(inventory: &ExtensionInventory) -> String {
     if inventory.entries.is_empty() {
         return "还没有任何 DuckDB 扩展".to_string();
     }
+    let installed = inventory
+        .entries
+        .iter()
+        .filter(|entry| entry.is_installed())
+        .count();
+    let catalog_only = inventory.entries.len() - installed;
     let drift = inventory.drift_count();
-    if drift == 0 {
-        format!("{} 个扩展，三份来源都对得上", inventory.entries.len())
-    } else {
-        format!(
-            "{} 个扩展，其中 {drift} 项对不上",
-            inventory.entries.len()
-        )
+    let mut text = format!("本机已装 {installed} 个扩展");
+    if catalog_only > 0 {
+        text.push_str(&format!("；官方目录另有 {catalog_only} 项未装"));
     }
+    if drift > 0 {
+        text.push_str(&format!("，其中 {drift} 项对不上"));
+    }
+    text
 }
 
 /// 字节数的人类可读形式（纯函数；不四舍五入到「0 MB」那种骗人的精度）
@@ -525,6 +591,14 @@ impl super::PluginManagerPanel {
         cx.notify();
     }
 
+    /// 展开 / 收起「官方目录」那一段（纯界面状态，不重读清单）
+    pub(crate) fn toggle_catalog(&self, cx: &mut Context<Self>) {
+        let mut state = self.extensions.borrow_mut();
+        state.show_catalog = !state.show_catalog;
+        drop(state);
+        cx.notify();
+    }
+
     /// 第二次点「确认移出」：删掉磁盘上那个文件
     pub(crate) fn confirm_discard(&self, name: String, cx: &mut Context<Self>) {
         self.extensions.borrow_mut().pending_discard = None;
@@ -593,11 +667,11 @@ pub(super) fn render_extensions(
             Button::new("plugin-manager-engine-extensions")
                 .ghost()
                 .label(SharedString::from(if shown {
-                    "收起引擎扩展".to_string()
+                    tr("收起能力扩展").to_string()
                 } else if count == 0 {
-                    "引擎扩展".to_string()
+                    tr("能力扩展").to_string()
                 } else {
-                    format!("引擎扩展（{count}）")
+                    tr_fmt("能力扩展（{}）", &[&count])
                 }))
                 .with_size(Size::XSmall)
                 .tooltip(tr("分析引擎用的 DuckDB 扩展（不是连接里的 DuckDB 数据库）"))
@@ -701,85 +775,100 @@ pub(crate) fn render_extensions_body(
                     ),
             );
         } else {
-            // 有偏差的排前面：用户先要看见「会坏的那几个」
-            let mut rows: Vec<&ExtensionEntry> = board.inventory.entries.iter().collect();
-            rows.sort_by_key(|entry| {
-                entry
-                    .drift
-                    .as_ref()
-                    .map(|drift| drift.severity())
-                    .unwrap_or(u8::MAX)
-            });
-            for entry in rows {
-                let confirming = board.pending_discard.as_deref() == Some(entry.name.as_str());
-                let busy = board.busy.as_deref() == Some(entry.name.as_str());
-                body = body.child(render_extension_row(
-                    entry,
-                    theme,
-                    &manager,
-                    confirming,
-                    busy,
-                ));
+            let (abilities, live, catalog) = partition_entries(&board.inventory.entries);
+
+            // ① 能力行：RDS 真会调用的那 5 个，三态都在这（内置 / 已装 / 未安装）
+            if !abilities.is_empty() {
+                body = body.child(section_label(theme, tr("能力扩展（RDS 直接调用）")));
+                for entry in abilities {
+                    let confirming = board.pending_discard.as_deref() == Some(entry.name.as_str());
+                    let busy = board.busy.as_deref() == Some(entry.name.as_str());
+                    body = body.child(render_extension_row(
+                        entry,
+                        theme,
+                        &manager,
+                        confirming,
+                        busy,
+                    ));
+                }
+            }
+
+            // ② 其它已装的（含需要处理的偏差）：装了就摆出来，别藏在「目录」里
+            if !live.is_empty() {
+                body = body.child(section_label(theme, tr("其它已装扩展")));
+                for entry in live {
+                    let confirming = board.pending_discard.as_deref() == Some(entry.name.as_str());
+                    let busy = board.busy.as_deref() == Some(entry.name.as_str());
+                    body = body.child(render_extension_row(
+                        entry,
+                        theme,
+                        &manager,
+                        confirming,
+                        busy,
+                    ));
+                }
+            }
+
+            // ③ 官方目录里还没装的：只是「引擎能做什么」的说明书，默认折叠
+            //    （32 项全摊开会把策略层挤到屏幕外）
+            if !catalog.is_empty() {
+                let count = catalog.len();
+                if board.show_catalog {
+                    body = body.child(section_label(
+                        theme,
+                        tr_fmt("官方目录（未装 {} 项）", &[&count]),
+                    ));
+                    body = body.child(
+                        div()
+                            .text_color(theme.colors.muted_foreground)
+                            .child(tr(
+                                "这一区只是 DuckDB 自带的官方目录：RDS 只装配上面的 5 项能力，\
+                                 其余装了也不会被加载（策略门只放行能力表）。",
+                            )),
+                    );
+                    for entry in catalog {
+                        body = body.child(render_catalog_row(entry, theme));
+                    }
+                } else {
+                    let toggle_manager = manager.clone();
+                    body = body.child(
+                        Button::new("ext-catalog-toggle")
+                            .ghost()
+                            .label(SharedString::from(tr_fmt(
+                                "展开官方目录（另有 {} 项未装）",
+                                &[&count],
+                            )))
+                            .with_size(Size::XSmall)
+                            .tooltip(tr("DuckDB 2.0.1 官方扩展清单；RDS 不接管这一批的装配"))
+                            .on_click(move |_, _, app| {
+                                toggle_manager.update(app, |this, cx| {
+                                    this.toggle_catalog(cx);
+                                });
+                            }),
+                    );
+                }
             }
         }
 
-        // 还完全没装的能力：清单里不会出现它们，但「安装」要有落点（§7 K3 的首屏 5 行）
-        let installed: Vec<&str> = board
-            .inventory
-            .entries
-            .iter()
-            .map(|entry| entry.name.as_str())
-            .collect();
-        let missing: Vec<ExtensionAbility> = ExtensionAbility::ALL
-            .iter()
-            .copied()
-            .filter(|ability| !installed.contains(&ability.extension()))
-            .collect();
-        if !missing.is_empty() {
-            body = body.child(
-                div()
-                    .mt_1()
-                    .text_color(theme.colors.muted_foreground)
-                    .child(tr("还没装的能力（用到时会自动装；也可以现在装好备用）")),
-            );
-            for ability in missing {
-                let busy = board.busy.as_deref() == Some(ability.extension());
-                body = body.child(
-                    div()
-                        .h_flex()
-                        .items_center()
-                        .gap_2()
-                        .py_1()
-                        .child(
-                            div()
-                                .w_40()
-                                .flex_none()
-                                .text_ellipsis()
-                                .child(SharedString::from(ability.extension().to_string())),
-                        )
-                        .child(
-                            div()
-                                .w_40()
-                                .flex_none()
-                                .text_color(theme.colors.muted_foreground)
-                                .text_ellipsis()
-                                .child(tr(ability.label())),
-                        )
-                        .child(div().flex_1().min_w_0())
-                        .child(
-                            div()
-                                .text_color(theme.colors.muted_foreground)
-                                .child(tr("未安装")),
-                        )
-                        .child(render_install_button(
-                            ability.extension().to_string(),
-                            false,
-                            &manager,
-                            busy,
-                        )),
-                );
-            }
-        }
+        // 社区扩展：不抓目录、不逐项列出（476 个、无 JSON 索引），只把人送到官方社区页。
+        // 能力表里的社区项（oracle_scanner）照样能装——安装按钮走 `INSTALL … FROM community`。
+        body = body.child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .mt_1()
+                .flex_wrap()
+                .text_color(theme.colors.muted_foreground)
+                .child(tr(
+                    "社区目录（476 个）不在这里全列；RDS 只放行能力表里的扩展。全部见",
+                ))
+                .child(
+                    Link::new("ext-community-link")
+                        .href("https://duckdb.org/community_extensions/")
+                        .child(tr("duckdb.org/community_extensions")),
+                ),
+        );
         // 策略层（本项目允不允许）：与上面那份清单是**两个问题**，所以先分隔再说清
         body = body.child(
             div()
@@ -1253,6 +1342,50 @@ fn render_install_button(
     })
 }
 
+/// 分区小标题（三块之间唯一的分隔手段：不加粗、不染彩，只靠留白和字色）
+fn section_label(theme: &Theme, text: impl Into<SharedString>) -> impl IntoElement {
+    div()
+        .mt_2()
+        .pt_1()
+        .text_color(theme.colors.muted_foreground)
+        .child(text.into())
+}
+
+/// 官方目录里的「未装」行：只是说明书，没有任何动作
+///
+/// 描述来自 `duckdb_extensions().description`（英文，DuckDB 原文）；
+/// 不做中文替换——它不是我们的文案，改了就成了二手信息。
+fn render_catalog_row(entry: &ExtensionEntry, theme: &Theme) -> impl IntoElement {
+    div()
+        .h_flex()
+        .items_center()
+        .gap_2()
+        .py_1()
+        .child(
+            div()
+                .w_40()
+                .flex_none()
+                .text_ellipsis()
+                .child(SharedString::from(entry.name.clone())),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_ellipsis()
+                .text_color(theme.colors.muted_foreground)
+                .child(SharedString::from(
+                    entry.description.clone().unwrap_or_else(|| "—".to_string()),
+                )),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_color(theme.colors.muted_foreground)
+                .child(tr("未安装")),
+        )
+}
+
 fn render_extension_row(
     entry: &ExtensionEntry,
     theme: &Theme,
@@ -1260,16 +1393,27 @@ fn render_extension_row(
     confirming: bool,
     busy: bool,
 ) -> impl IntoElement {
-    let (status_text, status_color) = match &entry.drift {
-        Some(drift) => {
+    let (status_text, status_color) = match (&entry.drift, entry.state()) {
+        (Some(drift), _) => {
             let color = match drift_tone(drift) {
                 DriftTone::Danger => theme.colors.danger,
                 DriftTone::Warning => theme.colors.warning,
             };
             (drift.label(), color)
         }
-        None if !entry.registered => ("能用，但没登记".to_string(), theme.colors.muted_foreground),
-        None => ("已登记，可用".to_string(), theme.colors.success),
+        // 内置：DuckDB 编进内核的，没有文件可删、也没有东西可重装
+        (None, ExtensionState::BuiltIn) => (
+            tr("内置（静态链接，不可移出）").to_string(),
+            theme.colors.muted_foreground,
+        ),
+        (None, ExtensionState::Installed) if entry.registered => {
+            ("已登记，可用".to_string(), theme.colors.success)
+        }
+        (None, ExtensionState::Installed) => {
+            ("能用，但没登记".to_string(), theme.colors.muted_foreground)
+        }
+        // 官方目录里有、本机没装：能力行才有安装按钮，其余只说明
+        (None, _) => ("未安装".to_string(), theme.colors.muted_foreground),
     };
 
     let mut row = div()
@@ -1321,13 +1465,17 @@ fn render_extension_row(
         );
     }
 
-    let reinstall = entry.drift.as_ref() != Some(&ExtensionDrift::RegisteredMissingOnDisk);
-    row = row.child(render_install_button(
-        entry.name.clone(),
-        reinstall,
-        manager,
-        busy,
-    ));
+    // 只有能力行的「安装」通道存在（`install_ability` 依赖 `&'static str` 的能力表）：
+    // 内置项没有文件可覆盖；非能力项（icu / json 这类）装了也不归 RDS 管，不给按钮。
+    if !entry.built_in && ability_of(&entry.name).is_some() {
+        let reinstall = entry.on_disk || entry.is_installed();
+        row = row.child(render_install_button(
+            entry.name.clone(),
+            reinstall,
+            manager,
+            busy,
+        ));
+    }
 
     // 只给「没登记过」的行装动作：别的偏差要按各自的原因处置，不是一个按钮能解决的
     if entry.drift.as_ref() == Some(&ExtensionDrift::UnregisteredOnDisk) {
@@ -1390,14 +1538,18 @@ fn render_extension_row(
 
 #[cfg(test)]
 mod tests {
-    use super::{DriftTone, drift_tone, format_size, source_label, summary_line};
+    use super::{
+        DriftTone, ability_of, drift_tone, format_size, partition_entries, source_label,
+        summary_line,
+    };
     use engine::duckdb::extensions::{
-        ExtensionDrift, ExtensionEntry, ExtensionInventory,
+        ExtensionDrift, ExtensionEntry, ExtensionInventory, ExtensionState,
     };
 
     fn entry(name: &str, drift: Option<ExtensionDrift>) -> ExtensionEntry {
         ExtensionEntry {
             name: name.to_string(),
+            description: None,
             kernel_version: "v1.1.5".to_string(),
             platform: "windows_amd64".to_string(),
             source: "official".to_string(),
@@ -1407,8 +1559,25 @@ mod tests {
             registered: drift != Some(ExtensionDrift::UnregisteredOnDisk),
             reported: true,
             on_disk: drift != Some(ExtensionDrift::RegisteredMissingOnDisk),
+            built_in: false,
+            install_mode: Some("REPOSITORY".to_string()),
+            installed_from: None,
+            extension_version: None,
+            signature_key_fingerprint: None,
             drift,
             last_error: None,
+        }
+    }
+
+    /// 官方目录里列着、本机没装的一行
+    fn catalog_entry(name: &str) -> ExtensionEntry {
+        ExtensionEntry {
+            reported: false,
+            on_disk: false,
+            registered: false,
+            install_mode: Some("NOT_INSTALLED".to_string()),
+            description: Some("Geospatial extension".to_string()),
+            ..entry(name, None)
         }
     }
 
@@ -1442,13 +1611,58 @@ mod tests {
             entries: vec![
                 entry("excel", None),
                 entry(
-                    "mysql",
+                    "mysql_scanner",
                     Some(ExtensionDrift::RegisteredMissingOnDisk),
                 ),
             ],
             notes: Vec::new(),
         };
-        assert_eq!(summary_line(&inventory), "2 个扩展，其中 1 项对不上");
+        assert_eq!(
+            summary_line(&inventory),
+            "本机已装 2 个扩展，其中 1 项对不上"
+        );
+    }
+
+    /// 目录行不能算进「已装」——这正是 2026-12-19 之前的错：chip 永远 5/5
+    #[test]
+    fn catalog_only_rows_are_not_counted_as_installed() {
+        let inventory = ExtensionInventory {
+            entries: vec![entry("excel", None), catalog_entry("spatial")],
+            notes: Vec::new(),
+        };
+        assert_eq!(
+            summary_line(&inventory),
+            "本机已装 1 个扩展；官方目录另有 1 项未装"
+        );
+    }
+
+    #[test]
+    fn partition_keeps_uninstalled_abilities_in_the_actionable_group() {
+        let entries = vec![
+            catalog_entry("excel"),   // 能力，但没装 → 要留在能力区（否则没有安装按钮）
+            catalog_entry("spatial"), // 非能力、没装 → 目录区
+            entry("httpfs", None),    // 非能力、已装 → 其它已装区
+            entry("mysql_scanner", Some(ExtensionDrift::UnregisteredOnDisk)),
+        ];
+        let (abilities, live, catalog) = partition_entries(&entries);
+        let names = |rows: &[&ExtensionEntry]| {
+            rows.iter().map(|e| e.name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(names(&abilities), vec!["mysql_scanner", "excel"]);
+        assert_eq!(names(&live), vec!["httpfs"]);
+        assert_eq!(names(&catalog), vec!["spatial"]);
+        assert_eq!(
+            catalog[0].state(),
+            ExtensionState::NotInstalled,
+            "目录区只收「没装」的行"
+        );
+    }
+
+    #[test]
+    fn ability_lookup_only_knows_the_five() {
+        assert!(ability_of("mysql_scanner").is_some(), "能力表用的是真名");
+        assert!(ability_of("mysql").is_none(), "别名不该再出现在清单里");
+        assert!(ability_of("spatial").is_none(), "官方目录里的其它项不是我们的能力");
     }
 
     #[test]

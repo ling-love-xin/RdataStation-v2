@@ -24,12 +24,18 @@ use serde::{Deserialize, Serialize};
 
 use shared::error::{CoreError, common_err};
 
+use crate::duckdb_names;
+
 /// 引擎侧默认白名单：与本仓随包分发的三个官方扩展一致
-/// （`<RDS_HOME>/third_party/duckdb` 里只有 `mysql` / `postgres` / `sqlite`）。
+/// （`<RDS_HOME>/third_party/duckdb` 里只有 `mysql_scanner` / `postgres_scanner` / `sqlite_scanner`）。
+///
+/// **写的是真名**（`*_scanner`），不是 `mysql` 这类别名：真名才是 `duckdb_extensions()`、
+/// 磁盘文件名与登记表共用的那一个名字（见 `duckdb_names`）。旧的 policy 文件里写别名也能读，
+/// [`load_engine`] 会归一。
 ///
 /// 社区扩展（`oracle_scanner` / `mssql`）不默认放开——它们要显式写进 policy，
 /// 因为社区扩展的信任级别低于随包分发的字节。
-pub const DEFAULT_ENGINE_ALLOW: &[&str] = &["mysql", "postgres", "sqlite"];
+pub const DEFAULT_ENGINE_ALLOW: &[&str] = &["mysql_scanner", "postgres_scanner", "sqlite_scanner"];
 
 /// 引擎扩展策略：**允许哪些扩展**（能力），不涉及字节在哪。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,8 +60,13 @@ impl Default for EngineExtensionsPolicy {
 
 impl EngineExtensionsPolicy {
     /// 该扩展是否被本项目的引擎允许。
+    ///
+    /// 两边都归一到真名再比：老 policy 文件里写的 `mysql` 与新的 `mysql_scanner` 指同一个扩展。
     pub fn allows(&self, extension: &str) -> bool {
-        self.allow.iter().any(|item| item == extension)
+        let wanted = duckdb_names::canonical(extension);
+        self.allow
+            .iter()
+            .any(|item| duckdb_names::canonical(item) == wanted)
     }
 }
 
@@ -89,15 +100,31 @@ impl Default for ConnectionExtensionsPolicy {
 
 impl ConnectionExtensionsPolicy {
     /// 该扩展是否被本项目允许。
+    ///
+    /// 与引擎侧同一套归一：policy 里可能留着用户手写的别名（`postgres`），
+    /// 而挂载时拿到的名字来自 `duckdb_extensions()`（真名 `postgres_scanner`），
+    /// 直接比字符串会让「用户明明写了」变成「没允许」。
     pub fn allows(&self, extension: &str) -> bool {
-        self.allow.iter().any(|item| item == extension)
+        let wanted = duckdb_names::canonical(extension);
+        self.allow
+            .iter()
+            .any(|item| duckdb_names::canonical(item) == wanted)
     }
 
     /// 该扩展是否**可以加载**：在白名单内，且（若要求指纹）已登记。
     ///
     /// 只回答"策略是否放行"，指纹是否与磁盘一致由调用方在加载前比对。
     pub fn permits(&self, extension: &str) -> bool {
-        self.allows(extension) && (!self.require_sha256 || self.files.contains_key(extension))
+        if !self.allows(extension) {
+            return false;
+        }
+        if !self.require_sha256 {
+            return true;
+        }
+        let wanted = duckdb_names::canonical(extension);
+        self.files
+            .keys()
+            .any(|name| duckdb_names::canonical(name) == wanted)
     }
 }
 
@@ -116,8 +143,13 @@ pub fn load_engine(path: &Path) -> Result<Option<EngineExtensionsPolicy>, CoreEr
 }
 
 /// 写引擎策略（原子替换：同目录临时文件 + rename）。
+///
+/// 落盘前把 `allow` 归一到真名再校验：这样 policy 文件里永远只有一种写法，
+/// 用户手写的别名也会被改成真名，不必等下次读的时候才解释。
 pub fn save_engine(path: &Path, policy: &EngineExtensionsPolicy) -> Result<(), CoreError> {
-    let text = toml::to_string_pretty(policy)
+    let mut normalized = policy.clone();
+    normalized.allow = normalize_names(policy.allow.clone(), path)?;
+    let text = toml::to_string_pretty(&normalized)
         .map_err(|error| common_err(format!("序列化引擎扩展策略失败：{error}")))?;
     write_atomic(path, &text)
 }
@@ -177,9 +209,22 @@ pub fn load_connection(path: &Path) -> Result<Option<ConnectionExtensionsPolicy>
     Ok(Some(policy))
 }
 
-/// 写用户连接策略（原子替换）。
+/// 写用户连接策略（原子替换：同目录临时文件 + rename）。
+///
+/// 与 [`save_engine`] 同样的约定：落盘前把 `allow` 与 `files` 的键都归一到真名，
+/// 于是 policy 文件里只有一种写法，读的时候也不必再猜。
 pub fn save_connection(path: &Path, policy: &ConnectionExtensionsPolicy) -> Result<(), CoreError> {
-    let text = toml::to_string_pretty(policy)
+    let mut normalized = policy.clone();
+    normalized.allow = normalize_names(policy.allow.clone(), path)?;
+    normalized.files = policy
+        .files
+        .iter()
+        .fold(BTreeMap::new(), |mut out, (name, sha)| {
+            // 后写的覆盖先写的：同一扩展的两个写法只留最后一枚指纹
+            out.insert(duckdb_names::canonical(name), sha.clone());
+            out
+        });
+    let text = toml::to_string_pretty(&normalized)
         .map_err(|error| common_err(format!("序列化用户连接扩展策略失败：{error}")))?;
     write_atomic(path, &text)
 }
@@ -231,10 +276,13 @@ fn tmp_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
-/// 去空白、去空项、去重（保序），并拒绝非法扩展名。
+/// 去空白、去空项、去重（保序）、校验合法性，最后**归一到真名**。
 ///
 /// 扩展名会进 `LOAD` 与会话设置，是**不可信输入**：只放行 `[a-z0-9_]`，
 /// 其余整份文件报错而不是静默丢弃——用户改错一个字符应当看得见。
+///
+/// 归一在**校验之后**：先按用户写的原文验字符集（大小写混写、带分号的注入都要能报出来），
+/// 再把别名换成真名（`mysql` → `mysql_scanner`），去重也按真名算。
 fn normalize_names(raw: Vec<String>, path: &Path) -> Result<Vec<String>, CoreError> {
     let mut out: Vec<String> = Vec::with_capacity(raw.len());
     for item in raw {
@@ -251,8 +299,9 @@ fn normalize_names(raw: Vec<String>, path: &Path) -> Result<Vec<String>, CoreErr
                 path.display()
             )));
         }
-        if !out.iter().any(|existing| existing == name) {
-            out.push(name.to_string());
+        let canonical = duckdb_names::canonical(name);
+        if !out.iter().any(|existing| existing == &canonical) {
+            out.push(canonical);
         }
     }
     Ok(out)
@@ -278,7 +327,11 @@ mod tests {
         assert_eq!(load_engine(&path).expect("读缺失文件"), None);
 
         let policy = ensure_engine(&path).expect("写默认值");
-        assert_eq!(policy.allow, vec!["mysql", "postgres", "sqlite"]);
+        assert_eq!(
+            policy.allow,
+            vec!["mysql_scanner", "postgres_scanner", "sqlite_scanner"],
+            "默认白名单落盘的是真名，不是 mysql/postgres/sqlite 别名"
+        );
         assert_eq!(policy.pin, None);
         assert!(path.is_file(), "ensure 必须把默认 policy 落盘");
         assert!(
@@ -295,7 +348,7 @@ mod tests {
         let path = dir.join("engine_extensions.policy");
 
         let written = EngineExtensionsPolicy {
-            allow: vec!["httpfs".into(), "postgres".into()],
+            allow: vec!["httpfs".into(), "postgres_scanner".into()],
             pin: Some("v2.0.1".into()),
         };
         save_engine(&path, &written).expect("写");
@@ -319,6 +372,27 @@ mod tests {
             text.contains("engine_extensions.policy"),
             "错误要带文件路径：{text}"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 老 policy 文件写的是别名（`mysql` / `postgres` / `sqlite`）：读进来必须是真名，
+    /// 且「允许 mysql」必须对 `mysql_scanner` 也成立（否则老项目升级后突然被拦）。
+    #[test]
+    fn legacy_alias_policy_reads_as_canonical() {
+        let dir = temp_dir("legacy-alias");
+        let path = dir.join("engine_extensions.policy");
+        std::fs::write(&path, "allow = [\"mysql\", \"postgres\", \"sqlite\", \"excel\"]\n")
+            .expect("写老格式");
+
+        let policy = load_engine(&path).expect("读").expect("有内容");
+        assert_eq!(
+            policy.allow,
+            vec!["mysql_scanner", "postgres_scanner", "sqlite_scanner", "excel"]
+        );
+        assert!(policy.allows("mysql_scanner"), "真名必须被允许");
+        assert!(policy.allows("mysql"), "别名也必须被允许（同一扩展）");
+        assert!(!policy.allows("oracle_scanner"), "没写的不能被放行");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -353,6 +427,31 @@ mod tests {
 
         save_connection(&path, &policy).expect("写");
         assert_eq!(load_connection(&path).expect("读"), Some(policy));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn connection_policy_matches_aliases_and_writes_real_names() {
+        let dir = temp_dir("conn-alias");
+        let path = dir.join("connection_extensions.policy");
+        // 用户手写别名；指纹键也写成别名
+        std::fs::write(
+            &path,
+            "allow = [\"postgres\"]\nfiles = { postgres = \"aa\" }\n",
+        )
+        .expect("写");
+
+        let policy = load_connection(&path).expect("读").expect("有内容");
+        assert!(policy.allows("postgres_scanner"), "真名必须命中别名白名单");
+        assert!(policy.permits("postgres_scanner"), "指纹键同样按真名命中");
+        assert!(!policy.permits("mysql"), "没登记的不能放行");
+
+        // 写回后文件里只剩真名
+        save_connection(&path, &policy).expect("写");
+        let text = std::fs::read_to_string(&path).expect("再读");
+        assert!(text.contains("postgres_scanner"), "落盘要归一：{text}");
+        assert!(!text.contains("\"postgres\""), "别名不该再出现：{text}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -419,17 +518,19 @@ mod tests {
     }
 
     #[test]
-    fn policy_dedupes_and_trims_allow_list() {
+    fn policy_dedupes_trims_and_canonicalizes_allow_list() {
         let dir = temp_dir("dedupe");
         let path = dir.join("engine_extensions.policy");
         std::fs::write(
             &path,
-            "allow = [\"  mysql  \", \"mysql\", \"\", \"sqlite\"]\n",
+            "allow = [\"  mysql  \", \"mysql\", \"mysql_scanner\", \"\", \"sqlite\"]\n",
         )
         .expect("写");
 
         let policy = load_engine(&path).expect("读").expect("有内容");
-        assert_eq!(policy.allow, vec!["mysql", "sqlite"]);
+        // 别名与真名归一到同一个真名后再去重：mysql / mysql_scanner 只能留一行
+        assert_eq!(policy.allow, vec!["mysql_scanner", "sqlite_scanner"]);
+        assert!(policy.allows("mysql"), "用户写别名也要命中");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

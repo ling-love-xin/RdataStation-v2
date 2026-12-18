@@ -1,4 +1,4 @@
-﻿//! 「引擎扩展」浮层：贴触发按钮向上开，与分析引擎浮层同一套尺寸与外框。
+//! 「引擎扩展」浮层：贴触发按钮向上开，与分析引擎浮层同一套尺寸与外框。
 //!
 //! 落点裁决见 `docs/architecture/plugin/engine-extensions.md` §4 / §13：**不**塞进分析引擎
 //! 浮层（那层只放「扩展 N/M + 跳转」），但也不再是右侧整高 `Sheet` —— 2026-12-11 用户明确
@@ -30,17 +30,20 @@ use crate::panels::PluginManagerPanel;
 
 /// 状态栏 chip 的四态文案（纯函数：只有它进单测，render 只负责摆放）。
 ///
-/// 四态见 `docs/architecture/plugin/engine-extensions.md` §4.1：
-/// 没取到 → `扩展 ?`；有偏差 → `扩展 · N 处偏差`（偏差优先，先看会坏的那几个）；
-/// 否则 → `扩展 {ready}/{abilities}`。
+/// 四态见 `docs/architecture/plugin/engine-extensions.md` §14：
+/// 没取到 → `能力 ?`；有偏差 → `能力 · N 处偏差`（偏差优先，先看会坏的那几个）；
+/// 否则 → `能力 {ready}/{abilities}`。
+///
+/// 为什么叫「能力」不是「扩展」：`duckdb_extensions()` 会把官方目录 32 项全列出来，
+/// 「扩展 5/5」会被误读成「32 个里只装了 5 个」；RDS 真正在乎的是 5 项能力能不能用。
 pub fn chip_text(summary: EngineExtensionSummary) -> String {
     if !summary.probed {
-        tr("扩展 ?").to_string()
+        tr("能力 ?").to_string()
     } else if summary.drift > 0 {
         // 带插值的句子必须走 `tr_fmt`（模板进词表），`format!` 之后再翻译永远查不到表。
-        tr_fmt("扩展 · {} 处偏差", &[&summary.drift])
+        tr_fmt("能力 · {} 处偏差", &[&summary.drift])
     } else {
-        tr_fmt("扩展 {}/{}", &[&summary.ready, &summary.abilities])
+        tr_fmt("能力 {}/{}", &[&summary.ready, &summary.abilities])
     }
 }
 
@@ -152,12 +155,12 @@ fn panel(
                 .w_full()
                 .items_center()
                 .gap_2()
-                .child(tr("引擎扩展"))
+                .child(tr("能力扩展"))
                 .child(
                     div()
                         .text_xs()
                         .text_color(muted)
-                        .child(tr("分析引擎的 DuckDB 扩展")),
+                        .child(tr("分析引擎的 DuckDB 能力扩展")),
                 ),
         )
         .child(Separator::horizontal())
@@ -194,7 +197,7 @@ mod tests {
     fn not_probed_shows_question_mark() {
         // 取数失败 / 还没跑：不能显示 0/5，那是在假装「一个都没装」。
         // 期望值同样走 `tr`：`LOCALE` 是进程级全局，别的测试切到英文时字面量断言会偶发红。
-        assert_eq!(chip_text(summary(5, 0, 0, false)), tr("扩展 ?"));
+        assert_eq!(chip_text(summary(5, 0, 0, false)), tr("能力 ?"));
     }
 
     #[test]
@@ -202,7 +205,7 @@ mod tests {
         // 有偏差时先看会坏的那几个：即使 5 个都装着，也不能只显示 5/5
         assert_eq!(
             chip_text(summary(5, 5, 2, true)),
-            tr_fmt("扩展 · {} 处偏差", &[&2])
+            tr_fmt("能力 · {} 处偏差", &[&2])
         );
     }
 
@@ -210,7 +213,7 @@ mod tests {
     fn full_ready_shows_counts() {
         assert_eq!(
             chip_text(summary(5, 5, 0, true)),
-            tr_fmt("扩展 {}/{}", &[&5, &5])
+            tr_fmt("能力 {}/{}", &[&5, &5])
         );
     }
 
@@ -218,7 +221,7 @@ mod tests {
     fn partially_installed_shows_counts() {
         assert_eq!(
             chip_text(summary(5, 4, 0, true)),
-            tr_fmt("扩展 {}/{}", &[&4, &5])
+            tr_fmt("能力 {}/{}", &[&4, &5])
         );
     }
 }

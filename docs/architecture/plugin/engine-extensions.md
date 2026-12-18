@@ -450,7 +450,7 @@ set_connection_auto_load}`（`duckdb/extensions/connection.rs`），界面在同
 | 写链路真的会写行 | `crates/engine/tests/extension_registry_probe.rs`（`#[tokio::test]`，隔离数据根） | **通过**：登记行 + `install ok` 留痕各 1 行 |
 | 两张表真机 0 行 | 只读 sqlite 查两个数据根 | 确认（§1.4） |
 | 扩展目录不存在 | `Test-Path` 两个数据根 | 确认 |
-| 原型语法 / 加载 / 交互 | `node docs/architecture/plugin/prototype/check-prototypes.mjs` | `✓ engine-extensions.html`（探针：5 行清单、未登记项动作切换、筛选 3 条、移出确认条与 `remove` 落痕、社区安装标注）。同目录 `plugin-manager-preview.html` 报「没有探针」——HEAD 版脚本里本就没有它的探针，属既有状态，本次未动 |
+| 原型语法 / 加载 / 交互 | `node docs/architecture/plugin/prototype/check-prototypes.mjs` | `✓ engine-extensions.html`（**2026-12-18 v2 探针，见 §14.6**：分组计数、搜索、筛选、确认条、策略联动、连接开关、拖动宽）。同目录 `plugin-manager-preview.html` 报「没有探针」——HEAD 版脚本里本就没有它的探针，属既有状态，本次未动 |
 | 原型色值 | 与 `assets/themes/rds-theme.json` 对表 | 暗/明两套 token 逐项取自 RDS Dark / RDS Light（`primary` `#E8846F`/`#BC5340`、`border` `#3C3C3C`/`#D4D4D4`、`warning` `#E3B341`、`danger` `#F14C4C`、`success` `#89D185`…），青色取 `chart.2 #0891B2`，未自造颜色 |
 | 原型视觉 | —— | **未验证**：本机不允许擅自开窗口截图，需人工过一眼 |
 | 窗口实机 | —— | 未实现 |
@@ -514,6 +514,9 @@ set_connection_auto_load}`（`duckdb/extensions/connection.rs`），界面在同
 | 真机点验 | —— | **未验证**：本机不允许擅自开窗口截图，需人工点一次「分析引擎 → 引擎扩展」与状态栏 `扩展 …` chip |
 
 ## §13 再改判（2026-12-11 同日第三批）：右侧整高 Sheet → 贴 chip 浮层
+
+> **本节 = 2026-12-18 之前的现行代码形态，仍是"现状"。§14 已把目标形态改判为独立窗口，代码尚未跟进。**
+> 落地前请这样读：**现状看 §13，目标看 §14**。
 
 ### 13.1 用户原话与范围
 
@@ -582,3 +585,206 @@ set_connection_auto_load}`（`duckdb/extensions/connection.rs`），界面在同
 | 真机点验 | —— | **未验证**：本机不允许擅自开窗口截图。需人工确认三件事：① 状态栏 `扩展 …` 点开是从 chip 上方长出、宽 512px、不再占满右缘；② 「分析引擎」浮层同样贴 chip、两块外壳视觉一致；③ 关掉再开，内容不是空白（keyed slot 复用） |
 
 仍未做：§4.3 的独立「审计」时间线视图（插件管理页那一份已有动作与留痕，浮层复用后同样具备，但没有单独时间线）。
+
+---
+
+## §14 三改判（2026-12-18）：浮层 → **独立窗口**，与插件系统解耦，四行版式
+
+> 本节取代 §13 的**目标形态**。§13 描述的浮层仍是当前代码现状（见本节 §14.7）；§14 描述的是待落地的窗口形态。
+> 原型：`docs/architecture/plugin/prototype/engine-extensions.html`（v2，已重写）；探针：同目录 `check-prototypes.mjs`。
+
+### 14.1 用户原话与三条裁定
+
+> 「1、要是宽度的话，默认五分之三把，可以左右拖动
+> 2、对应对二行我我想做的是 将 官方扩展和社区扩展都放进去，方便大家理解它有哪些能力
+> 3、承载形态改为独立窗口，并且不要和插件系统连接，我们的分析引擎弹出的引擎扩展改为能力扩展，跳转该」
+
+| 项 | 旧口径（§13） | 现口径（本节） |
+|---|---|---|
+| 承载 | 贴状态栏 chip 的 `Popover`；另一条入口跳插件管理页 | **独立窗口**（真窗口，不是 Sheet、不是 Popover） |
+| 与插件系统的关系 | 内容复用插件管理页 `render_extensions_body`，同一实体两份容器 | **解耦**：不读 `PluginManagerPanel`、不展开插件页区块、不复用它的渲染 |
+| 左栏宽度 | 整宽浮层 32 rem | **3/5（默认 60%）**，`40%~78%` 夹紧，**可左右拖动** |
+| 清单范围 | 5 项能力（白名单） | 同 5 项，但**按来源分组**：官方 4 / 社区 1 |
+| 状态栏 chip 文案 | `扩展 N/M` | **`能力 N/M`** |
+| 分析引擎浮层入口 | 「引擎扩展」→ 打开插件管理页 | **「能力扩展」→ 打开本窗口** |
+
+命名口径：界面上一律叫**「能力」**（这个功能给人看的是"这个引擎能干什么"），代码与文档里的 `engine_extensions` / `.duckdb_extension` 是**实现名**，不改。
+
+### 14.2 四行版式
+
+```
+┌ 标题栏 36px ───────────────────────── 能力 · 引擎扩展（DuckDB）   × ┐
+├ 工具行 44px ─  全部 / 已安装 / 有偏差 N / 未安装 ──────  刷新 ────────┤
+├ 搜索行 42px ─  [ 搜索能力 / 扩展名 / 用途 ] ──────────────────────────┤
+│                                                                       │
+│  清单（左，60%，可拖）        ║   详情（右，flex:1）                  │
+│  ┌ 官方扩展 4 ─────────────┐ ║   文件（绝对路径） / 内核 / 平台 /     │
+│  │ excel  mysql  postgres  │ ║   体积 / 指纹 / 上次校验 / 项目策略 /  │
+│  │ sqlite                  │ ║   偏差 / 上次错误                      │
+│  ├ 社区扩展 1 ─────────────┤ ║   ────────────────────────────────     │
+│  │ oracle_scanner          │ ║   动作：安装 / 重装 / 校验 / 认领 /    │
+│  └─────────────────────────┘ ║        移出 / 打开目录                 │
+│                              ║   最近留痕（4 条）                     │
+├ 策略行 ─ allow: … / pin: — / 来源：项目 .RSmeta ──────────────────────┤
+├ 连接行 ─ 建连时自动加载扩展 [开关]   白名单 0 / 指纹 0 / 默认值 / 路径  │
+├ 确认条（仅危险动作时出现，占位常驻不跳动）────────────────────────────┤
+└ 状态栏 26px ─────────────────────────────────────────────────────────┘
+```
+
+- **第一行搜索**：一个输入框，匹配"能力名 / 扩展名 / 用途"，实时过滤两个分组，组头计数跟着变（`官方扩展 N`）；无命中时只换脚注文案"没有匹配的能力"，**不插占位行**（会破坏分组计数的语义）。
+- **第二行 = 清单**（用户口径里的"第二行"，实际是主体左栏）：官方 / 社区**两个分组容器**，行内四列信息 + 两个控件：`安装`（按钮）与`应用与项目`（小开关）。
+- **第三行 = 项目策略层**：`allow:`（本项目允许哪些能力）/ `pin:`（钉住的版本）/ 来源文件。这一层**只读展示 + 可撤销**，写入靠行内"应用"开关。
+- **第四行 = 用户连接**：只剩一个开关「建连时自动加载扩展」。**说明文字全部收进 `title` 提示**，正文只留四个短语（白名单 / 已登记指纹 / 默认值或已落盘 / 策略目录）——这是对 §13 时期"五段文字铺满"的直接修正。
+
+### 14.3 为什么与插件系统解耦（而不是复用那一份渲染）
+
+三条硬理由，都来自代码现状：
+
+1. **数据源不同**：插件是 RDS 自有 manifest / 权限 / 沙箱；引擎扩展是 DuckDB 原生 `.duckdb_extension` 文件。真值来自 `duckdb_extensions()`（§1.2），插件页那份渲染只是为了省一次实现而复用，并非同一模型。
+2. **容器约束不同**：插件页是常驻 tab，区块默认折叠、靠 `expand_extensions` 幂等展开；独立窗口不需要折叠语义，也不该被插件页的折叠状态影响。
+3. **入口语义不同**：`能力 N/M` 是"引擎能力概览"，点它要看到完整管理面；跳一趟插件页会把"能力"重新混进"插件"这个词里，和 §7.1"物理分开、心智统一"的边界正好相反。
+
+代价（要认）：`render_extensions_body` 这一份渲染不能再给两处用，独立窗口需要自己的一套视图代码；`PluginManagerPanel` 里那块扩展区**保留**（它是插件页的一部分，用户可能从那里进），但两份视图**共用一个数据层**（`engine::duckdb::extensions` 的 `inventory` / `verify` / 动作函数），不允许各自读盘。
+
+### 14.4 危险动作：确认条必须有绝对路径 + 后果
+
+移出（D1）的确认条原型文案：
+
+> 会删除 `D:\…\third_party\duckdb\<平台>\<扩展>.duckdb_extension`。DuckDB 没有 unload 接口：已加载的扩展不会被卸载，下一个进程才失效；要装回来得联网重新下载。
+
+四要素固定：**绝对路径** / **不可逆说明** / **失效时机**（下个进程）/ **恢复代价**（联网重下）。社区源安装（D3）额外标注**来源**（社区源 vs 官方源），这是 §5.2 的要求，原型里已按此给确认条。
+
+### 14.5 原型实现要点（给做真窗口的人省一遍坑）
+
+| 点 | 做法 |
+|---|---|
+| 左栏宽度 | `.pane-list{width:60%}` + 6px 分隔条 + `.detail{flex:1}`；拖动时按窗口内容宽换算百分比，`40%~78%` 夹紧 |
+| 行网格 | `grid-template-columns: 1.5fr .82fr 1fr .86fr auto auto`（名称 / 扩展名 / 用途 / 状态 / 安装 / 应用） |
+| 开关 | 一个 `.sw` 组件，`应用与项目` 与 `建连自动加载` 共用，避免两套视觉 |
+| 分组显隐 | 分组容器 `display:none` 而不是删 DOM，保证计数与顺序稳定 |
+| 确认条 | 常驻占位（`min-height`），出现时不把主体顶跳 |
+| 留痕 | 详情栏"最近留痕"保留 4 条，够看出"谁在什么时候干的"，不做成时间线（§4.3 的独立审计视图仍未做） |
+
+### 14.6 验证
+
+| 项 | 方式 | 结果 |
+|---|---|---|
+| 原型语法 / 加载 / 交互 | `node docs/architecture/plugin/prototype/check-prototypes.mjs` | **`✓ engine-extensions.html`**。探针覆盖：官方 4 / 社区 1 分组计数、详情含绝对路径 `third_party`、策略行含 `allow:`、连接默认"已关闭"、搜索 `oracle` → 官方 0 / 社区 1 且清空复原、`有偏差` 3 条 / `全部` 5 条、未登记项给"认领 / 移出"、移出确认条含路径与 unload 后果、确认后留痕多一条 `remove` 且确认条收起、`应用 excel` 后策略行变化、社区安装确认条标"社区源"且装完内核版本变 `v1.5.5`、连接开关可切换、拖动后左栏 `62.5%` |
+| 同目录其余原型 | 同上 | 6 个 `✓`；`plugin-manager-preview.html` 报"没有探针"——**HEAD 版脚本里本就没有它的探针，属既有状态**，本次未动 |
+| 编码 | `git show HEAD:…check-prototypes.mjs \| Select-String` | 已确认 HEAD 无 `plugin-manager-preview` 探针，排除"是我改红的" |
+| 原型视觉 | —— | **未验证**：本机不允许擅自开窗口截图，需用户自己开浏览器看 |
+| 窗口实机 | —— | **未实现**（本节只到原型 + 文档） |
+
+### 14.7 代码侧尚未跟进（本批 0 行 `.rs` 改动）
+
+| 项 | 现状 | 目标 |
+|---|---|---|
+| 承载 | `engine_extensions_popover`（贴 chip 浮层） | 独立窗口；`Popover` 形态退场或只保留"概览"极简版 |
+| 入口文案 | `chip_text` → `扩展 N/M` | `能力 N/M`（四态不变：`能力 ?` / `能力 · N 处偏差` / `能力 N/M`） |
+| 分析引擎浮层页脚 | 「引擎扩展」→ `show_engine_extensions`（跳插件管理页） | 「能力扩展」→ 开本窗口 |
+| 数据耦合 | `EngineExtensionsView` 订阅 `PluginManagerPanel` | 独立 `Entity`，只订阅数据层 |
+| 视图 | 复用 `plugin_manager/extensions.rs::render_extensions_body` | 窗口自有视图；插件页那块保留、共用数据层 |
+
+### 14.8 未决
+
+1. **窗口尺寸档**：原型是 1360×900 的演示画幅；真窗口建议 `1000×620`（`min` `860×520`），需与 `rds-layout` 的窗口档对齐后定。
+2. **要不要列"磁盘上有但不在白名单里的扩展文件"**：原型当前只列 5 个能力，脚注写"清单只列能力，不列任意扩展名"。若用户希望"看见 icu / json 这类历史残留"，得给一个独立的"其它文件"分组，而不是混进能力清单。
+3. **详情栏的"最近留痕"是否越界**：用户四行口径没提审计；原型保留了 4 条留痕（成本低、排障值高）。若嫌杂，可收进折叠。
+4. **"应用与项目"开关的默认值**：新项目 policy 为空时，是"全不应用"还是"已装即应用"，需要在 §7.5 的策略层语义里定死。
+
+## §15 四改判（2026-12-19）：清单只列**官方**，社区只给**链接**；名字一律归一真名
+
+> 本节取代 §14.2 的"官方 4 / 社区 1 两分组"，并把"清单从哪来"写死。
+> §15 的代码已落地（`crates/store` + `crates/engine` + `crates/workbench`），原型升到 v3。
+
+### 15.1 用户原话与裁定
+
+> 「duckdb的官方扩展可以在 duckdb_extensions() 这个结果集中查询，那么我们只看官方的，对于其他的社区，给一个连接按钮即可，你认为呢？」
+> 「我完全认可你说的这个方向」
+
+三条落定：
+
+| 项 | 口径 |
+|---|---|
+| 官方目录 | **`duckdb_extensions()` 全量**（DuckDB 2.0.1 是 32 项，内核里硬编码，装没装都列） |
+| 社区目录 | **不抓取、不列清单**；给一个 `https://duckdb.org/community_extensions/` 的链接按钮 |
+| 社区扩展的安装 | 界面**只放行能力表里的**（当前仅 `oracle_scanner` 走 `INSTALL … FROM community`）；其余社区扩展要接代码白名单 |
+
+为什么社区不能列：DuckDB **没有**"列出社区仓库内容"的 SQL（`duckdb_extension_repositories()` 只列仓库本身）；社区目录在 GitHub `duckdb/community-extensions/extensions/` 下是 **476 个目录**，站点没有 JSON 索引（`extensions.json` 实测 404）。抓它等于自己维护一份会漂的镜像，还得逐条读 `description.yml` 才知道真名——不值。
+
+### 15.2 先修的真 bug：别名 ≠ 真名
+
+内核里 `mysql` / `postgres` / `sqlite` 是**别名**（`src/main/extension/extension_alias.cpp:5-15`），真名是 `mysql_scanner` / `postgres_scanner` / `sqlite_scanner`；`INSTALL` 时内核自己就换成真名（`extension_install_dynamic.cpp:412`），所以磁盘文件名、`duckdb_extensions()` 行名、`.info` 名**全是真名**。
+
+旧代码用别名登记 → 后果三条：
+
+1. 清单里出现**两行**（`mysql` 一行登记、`mysql_scanner` 一行磁盘），登记那行被判 `RegisteredMissingOnDisk` —— **假报警"这个能力现在不可用"**；
+2. `install_path_of()`（`WHERE extension_name = ?`）永远查空 → 登记行没路径没指纹，`校验` 无从谈起；
+3. chip 的 `ready` 跟着受影响。
+
+修法（已落地）：
+
+| 落点 | 内容 |
+|---|---|
+| `crates/store/src/duckdb_names.rs`（新） | `ALIASES` 10 条（逐项对应 `extension_alias.cpp`）+ `canonical()` / `same()`；单测覆盖"真名不得同时是别名"（防链式） |
+| `crates/store/src/duckdb_policy.rs` | `DEFAULT_ENGINE_ALLOW` 改真名；引擎侧 `allows()` 两边 canonical 比较；`save_engine` 落盘前归一；**用户连接侧同一套**：`ConnectionExtensionsPolicy::allows/permits` 按真名比较（含 `files` 指纹键的查找）、`save_connection` 把 `allow` 与 `files` 键一起归一；新增 `legacy_alias_policy_reads_as_canonical` / `connection_policy_matches_aliases_and_writes_real_names` / `policy_dedupes_trims_and_canonicalizes_allow_list`（原「按别名去重」的旧断言随语义更新） |
+| `crates/engine/.../extensions/mod.rs` | `ExtensionAbility::extension()` 全返回真名；新增 `ability_names_are_canonical` |
+| `crates/engine/.../extensions/inventory.rs` | 三份来源（内核自报 / 磁盘 / 登记表）**合并键统一 canonical**；`read_registered` 读出来先归一，老行也能合到同一行 |
+
+### 15.3 第二个 bug：`ready` 用"名字在不在清单里"判断
+
+`duckdb_extensions()` 会把 **32 项官方扩展连没装的都列出来**（`installed=false`）。旧 `summarize_engine_extensions` 拿"能力名出现在 `entries` 里"当作已装 → **`ready` 恒为 5**，面板也会把未装的官方项显示成"能用，但没登记"。
+
+修法：`ExtensionEntry` 新增 `reported` / `built_in` / `install_mode` / `installed_from` / `extension_version` / `signature_key_fingerprint` / `description`，并给 `is_installed()`（`reported || built_in`）与 `state()`（`BuiltIn` / `Installed` / `Drift` / `NotInstalled` 四态）。`ready` 改为"名字对得上 **且** `is_installed()` **且** 无偏差"。
+
+`aliases` 这一列**没取**：它是 `LIST(VARCHAR)`，而 `duckdb` crate 只给 `Vec<u8>` 实现了 `FromSql`（`duckdb-1.20001.0/src/types/from_sql.rs:278`），读不出 `Vec<String>`；别名表我们自己有，不为它把 SQL 改成 `CAST(... AS VARCHAR)` 再手写解析。所以是 **8 列而不是 9 列**。
+
+### 15.4 界面的三段分区（插件管理页「能力扩展」区）
+
+```
+能力扩展（RDS 直接调用）      ← 永远 5 行；内置 / 已装 / 未装 / 偏差都在这一区
+  excel / mysql_scanner / postgres_scanner / sqlite_scanner / oracle_scanner
+其它已装扩展                  ← 非能力、但本机有的（含"内置"）；不参与筛选口径
+官方目录（未装 N 项）          ← 默认折叠；只是说明书，没有任何动作按钮
+  [展开官方目录（另有 N 项未装）]
+社区目录（476 个）不在这里全列；RDS 只放行能力表里的扩展。全部见 duckdb.org/community_extensions
+```
+
+规则：
+
+- **未安装的能力留在第一区**（不能掉进目录区），否则"安装"按钮就没地方放了；
+- 内置项（`install_mode = STATICALLY_LINKED`，`install_path = (BUILT-IN)`）**不给任何按钮**：没有文件可删、也没有东西可重装；
+- 目录行的描述直接透传 `duckdb_extensions().description`（英文原文），不做中译——它不是我们的文案；
+- 目录默认折叠：32 项全摊开会把策略层挤出屏幕；折叠状态是纯界面状态（`ExtensionBoard::show_catalog`），不重读清单；
+- 社区那行是 `Link`（`gpui_kit::component::link::Link`，内部 `cx.open_url`），不是自己搓的点击。
+
+### 15.5 文案与命名
+
+| 位置 | 旧 | 新 |
+|---|---|---|
+| 状态栏 chip | `扩展 ?` / `扩展 · N 处偏差` / `扩展 N/M` | `能力 ?` / `能力 · N 处偏差` / `能力 N/M` |
+| 浮层标题 | 引擎扩展 / 分析引擎的 DuckDB 扩展 | 能力扩展 / 分析引擎的 DuckDB 能力扩展 |
+| 分析引擎浮层页脚 | 「引擎扩展」 | 「能力扩展」 |
+| 插件页区块 | 「引擎扩展（N）」 | 「能力扩展（N）」 |
+
+代码里的 `engine_extensions` / `.duckdb_extension` 是实现名，不改。
+
+### 15.6 验证
+
+| 项 | 方式 | 结果 |
+|---|---|---|
+| 编译 | `cargo check -p rds-store -p rds-engine` / `-p rds-workbench` / `-p rds-connection-dialog` / `-p rds-app` | 通过（仅 `vendor/gpui-component` 4 条既有 warning） |
+| 全量单测 | `cargo test -p rds-store -p rds-engine -p rds-workbench -p rds-shared --lib` | **1129 项全绿**：引擎 463 / shared 102 / store 228 / workbench 336；第一轮唯一红是 `policy_dedupes_and_trims_allow_list` 仍按旧语义断言别名（已按真名改写并补断言） |
+| 扩展相关单测 | `cargo test -p rds-engine -p rds-workbench --lib -- extensions` | 引擎 40 项、工作台 11 项全通过 |
+| 新增用例 | `alias_registration_merges_into_the_real_name_row` / `catalog_only_row_is_not_installed` / `built_in_row_is_built_in_and_needs_no_actions` / `source_falls_back_to_installed_from` / `catalog_only_rows_are_not_counted_as_installed` / `partition_keeps_uninstalled_abilities_in_the_actionable_group` / `ability_lookup_only_knows_the_five` | 通过 |
+| 原型 | `node docs/architecture/plugin/prototype/check-prototypes.mjs` | **`✓ engine-extensions.html`**（v3 探针：能力 5 / 其它已装 5 / 目录 0→23 且无动作按钮 / 搜 `oracle` 只筛能力组 / 偏差 3 / 移出确认条四要素 / 应用写策略 / 社区源标注 / 连接开关 / 拖动 62.5%） |
+| 同目录其余原型 | 同上 | 7 个 `✓`；`plugin-manager-preview.html` 仍报"没有探针"，**已用 `git show HEAD:` 核实为既有红**，本次未动 |
+| 真机点验 | —— | **未做**（需用户自己开界面看；本机不允许擅自截图） |
+
+### 15.7 仍未做
+
+1. **独立窗口还没落地**：§14 的窗口形态仍只是原型；现在改的是插件管理页里那一块 + chip 文案 + 入口文案。
+2. **"其它已装扩展"里的非能力项没有动作**：`install_ability` 只认能力表（`&'static str`），所以那里**不给安装/重装按钮**（按名字安装要先放宽策略门，未定）；这类项只显示状态。
+3. **§14.8 的 1/3/4 仍未决**（窗口尺寸档 / 留痕是否折叠 / 新项目开关默认值）。
+4. **文件级校验没接 UI**：`verify` 的入口在原型有，真界面的"校验指纹"仍未接（`signature_key_fingerprint` 是签名公钥指纹，不是文件校验和，两者别混）。
+

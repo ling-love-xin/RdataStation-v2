@@ -633,7 +633,7 @@ impl WorkbenchView {
                 )
                 .xsmall()
                 .label(text)
-                .tooltip(tr("引擎扩展（分析引擎用的 DuckDB 扩展）"));
+                .tooltip(tr("能力扩展（分析引擎用的 DuckDB 扩展）"));
             div()
                 .h_flex()
                 .items_center()

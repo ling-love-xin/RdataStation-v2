@@ -258,42 +258,92 @@ const PROBES = {
     assert(msg.textContent.includes("已取消"), `取消后进度文案应为「已取消」，实为「${msg.textContent}」`);
   },
 
+  // v3（2026-12-19）：只看官方 —— 能力 5 / 其它已装 5 / 官方目录 23 折叠 / 社区只给链接
   "engine-extensions.html": (dom) => {
-    const rows = () => dom.byId.get("cap-rows");
+    const abl = () => dom.byId.get("rows-official");
+    const live = () => dom.byId.get("rows-live");
+    const cat = () => dom.byId.get("rows-catalog");
     const detail = () => dom.byId.get("detail");
     const confirmBar = () => dom.byId.get("confirm");
+    const policy = () => dom.byId.get("policy");
+    const conn = () => dom.byId.get("conn");
 
-    assert(rows().children.length === 5, `启动应列出 5 个能力，实为 ${rows().children.length}`);
+    // 启动：能力 5（唯一可操作的组）+ 其它已装 5 + 官方目录收起
+    assert(abl().children.length === 5, `能力组应 5 项，实为 ${abl().children.length}`);
+    assert(live().children.length === 5, `其它已装组应 5 项，实为 ${live().children.length}`);
+    assert(cat().children.length === 0, `官方目录默认应收起，实为 ${cat().children.length} 行`);
     assert(detail().innerHTML.includes("MySQL 联邦扫描"), "启动未渲染默认详情");
-    assert(detail().innerHTML.includes("④ 审计"), "详情里没有审计块");
-    assert(detail().innerHTML.includes("危险动作清单"), "详情里没有危险动作清单");
+    assert(detail().innerHTML.includes("third_party"), "详情没写出扩展文件的绝对路径");
+    assert(policy().innerHTML.includes("allow:"), "策略层没渲染 allow");
+    assert(conn().innerHTML.includes("已关闭"), "连接开关默认应为已关闭");
 
-    // 未登记项：动作区必须给「认领 / 移出」，不能给「校验指纹」
-    dom.fire("click", probeTarget({ select: "sqlite" }));
-    assert(detail().innerHTML.includes("认领"), "选中未登记项后动作区没有「认领」");
-    assert(detail().innerHTML.includes("移出"), "选中未登记项后动作区没有「移出」");
+    // ③ 官方目录：展开后 23 行，且只有「未安装」说明、没有动作按钮
+    dom.fire("click", probeTarget({ catToggle: "1" }));
+    assert(cat().children.length === 23, `展开官方目录应 23 项，实为 ${cat().children.length}`);
+    assert(
+      !cat().children.some((row) => row.innerHTML.includes("data-act")),
+      "官方目录行不该有任何动作按钮（RDS 不接管这一批的装配）",
+    );
+    assert(
+      live().children.some((row) => row.innerHTML.includes("内置")),
+      "其它已装组里应能看出「内置」那一类",
+    );
 
-    // 筛选「有偏差」→ 内核不匹配 / 未登记 / 文件缺失 共 3 条
+    // ① 搜索只作用在能力组：搜 oracle 剩 1，其它两组不受影响
+    const search = dom.byId.get("search");
+    search.value = "oracle";
+    search.dispatch("input");
+    assert(abl().children.length === 1, `搜 oracle 能力组应 1，实为 ${abl().children.length}`);
+    assert(live().children.length === 5, "搜索不该动「其它已装」组");
+    search.value = "";
+    search.dispatch("input");
+    assert(abl().children.length === 5, "清空搜索后能力组应回到 5 项");
+
+    // ① 筛选「有偏差」→ 3 条（只算能力）
     dom.fire("click", probeTarget({ filter: "drift" }));
-    assert(rows().children.length === 3, `「有偏差」应为 3 条，实为 ${rows().children.length}`);
+    assert(abl().children.length === 3, `「有偏差」应 3 条，实为 ${abl().children.length}`);
     dom.fire("click", probeTarget({ filter: "all" }));
-    assert(rows().children.length === 5, `切回「全部」应为 5 条，实为 ${rows().children.length}`);
+    assert(abl().children.length === 5, `切回「全部」应 5 条，实为 ${abl().children.length}`);
+    dom.fire("click", probeTarget({ catToggle: "1" })); // 收起，后面的断言只看能力区
 
-    // 移出：确认条先出，确认后审计多一条 remove、确认条收起
+    // ② 未登记项：详情给「认领 / 移出」
     dom.fire("click", probeTarget({ select: "sqlite" }));
-    dom.fire("click", probeTarget({ act: "discard", id: "sqlite" }));
-    assert(confirmBar().innerHTML.includes("移出目录"), "移出没有确认条");
-    assert(confirmBar().innerHTML.includes("不 unload"), "移出确认条没写「已加载的不 unload」这条后果");
-    dom.fire("click", probeTarget({ confirm: "discard" }));
-    assert(detail().innerHTML.includes("remove"), "确认移出后审计里没有 remove 行");
-    assert(!confirmBar().innerHTML.includes("移出目录"), "确认后确认条没有收起");
+    assert(detail().innerHTML.includes("认领"), "未登记项没有「认领」");
+    assert(detail().innerHTML.includes("移出"), "未登记项没有「移出」");
 
-    // 社区扩展安装：确认条必须标注来源 + 写入目录
+    // 移出 → 专用确认条（绝对路径 + 不 unload）→ 确认后留痕多一条 remove
+    dom.fire("click", probeTarget({ act: "discard", id: "sqlite" }));
+    assert(confirmBar().innerHTML.includes("third_party"), "移出确认条没写绝对路径");
+    assert(confirmBar().innerHTML.includes("unload"), "移出确认条没写「已加载的不会被卸载」这条后果");
+    assert(confirmBar().innerHTML.includes("下一个进程"), "移出确认条没写「下个进程才失效」");
+    dom.fire("click", probeTarget({ confirm: "discard" }));
+    assert(detail().innerHTML.includes("remove"), "确认移出后留痕里没有 remove");
+    assert(!confirmBar().innerHTML.includes("third_party"), "确认后确认条没有收起");
+
+    // ② 行内「应用」= 写项目策略，策略层必须跟着变
+    const before = policy().innerHTML;
+    dom.fire("click", probeTarget({ apply: "excel" }));
+    assert(policy().innerHTML !== before, "点「应用」后策略层没有变化");
+    assert(policy().innerHTML.includes("excel"), "应用 excel 后 allow 里没有它");
+
+    // ② 社区能力（oracle_scanner）：安装确认条必须标出社区源
     dom.fire("click", probeTarget({ select: "oracle" }));
     dom.fire("click", probeTarget({ act: "install", id: "oracle" }));
-    assert(confirmBar().innerHTML.includes("社区源"), "社区扩展安装没有标注来源");
+    assert(confirmBar().innerHTML.includes("社区源"), "社区安装没有标注来源");
     dom.fire("click", probeTarget({ confirm: "install" }));
     assert(detail().innerHTML.includes("v1.5.5"), "安装后内核版本没有更新");
+
+    // ④ 连接开关
+    const c0 = conn().innerHTML;
+    dom.fire("click", probeTarget({ conn: "1" }));
+    assert(conn().innerHTML !== c0, "连接开关点了没反应");
+
+    // ② 左右拖动：默认 60%，拖到 62.5%
+    // 注意 DOM 桩：byId 只在页面真的 getElementById 过之后才有值，所以先拖再取。
+    dom.fire("mousedown", probeTarget({ split: "1" }), { clientX: 100 });
+    dom.fire("mousemove", probeTarget({}), { clientX: 400 });
+    const pane = dom.byId.get("pane-list");
+    assert(pane && pane.style.width === "62.5%", `拖动后左栏应为 62.5%，实为「${pane ? pane.style.width : "（无 pane-list）"}」`);
   },
 };
 

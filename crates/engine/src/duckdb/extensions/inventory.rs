@@ -66,9 +66,13 @@ impl ExtensionDrift {
 }
 
 /// 清单里的一行
+///
+/// `name` 一律是**真名**（`mysql_scanner` 而不是 `mysql`）：见 `rds_store::duckdb_names`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtensionEntry {
     pub name: String,
+    /// `duckdb_extensions().description`（内置目录自带的一句话用途；磁盘捡到的不一定有）
+    pub description: Option<String>,
     /// 登记的内核版本；没有登记时取磁盘 / DuckDB 自报的
     pub kernel_version: String,
     pub platform: String,
@@ -82,8 +86,55 @@ pub struct ExtensionEntry {
     /// `duckdb_extensions()` 报 `installed = true`
     pub reported: bool,
     pub on_disk: bool,
+    /// 静态链接在内核里（`install_path = (BUILT-IN)`）：不可移出、不可重装
+    pub built_in: bool,
+    /// `duckdb_extensions().install_mode`（`NOT_INSTALLED` / `REPOSITORY` / `STATICALLY_LINKED` …）
+    pub install_mode: Option<String>,
+    /// `duckdb_extensions().installed_from`（仓库名或自定义路径）：**来源**的权威说法
+    pub installed_from: Option<String>,
+    /// `duckdb_extensions().extension_version`（`.info` 文件里的版本）
+    pub extension_version: Option<String>,
+    /// `duckdb_extensions().signature_key_fingerprint`（签名公钥指纹，不是文件校验和）
+    pub signature_key_fingerprint: Option<String>,
     pub drift: Option<ExtensionDrift>,
     pub last_error: Option<String>,
+}
+
+impl ExtensionEntry {
+    /// 能不能算「装上了」：内核认（`installed=true`）或本身就是内置
+    ///
+    /// 只看 `entries` 里有没有这个名字是不够的——`duckdb_extensions()` 会把**没装的**
+    /// 官方扩展也列出来（`installed=false`），拿名字判断会把它们全算成已装。
+    pub fn is_installed(&self) -> bool {
+        self.reported || self.built_in
+    }
+
+    /// 界面/摘要用的四态（**不是**偏差的替代品：有偏差时先看偏差）
+    pub fn state(&self) -> ExtensionState {
+        if self.drift.is_some() {
+            return ExtensionState::Drift;
+        }
+        if self.built_in {
+            return ExtensionState::BuiltIn;
+        }
+        if self.is_installed() {
+            return ExtensionState::Installed;
+        }
+        ExtensionState::NotInstalled
+    }
+}
+
+/// 清单一行的状态（四态）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtensionState {
+    /// 静态链接在内核里（`(BUILT-IN)`）：没有文件可删、也没有东西可重装
+    BuiltIn,
+    /// 内核认了、文件在
+    Installed,
+    /// 三份来源有一处对不上（具体哪一种看 [`ExtensionDrift`]）
+    Drift,
+    /// 官方目录里有、但这台机器上没装
+    NotInstalled,
 }
 
 /// 一次清单读取的结果
@@ -101,11 +152,16 @@ impl ExtensionInventory {
     }
 }
 
-/// DuckDB 自报的一行
+/// DuckDB 自报的一行（`duckdb_extensions()` 的 8 列；`aliases` 是 LIST，crate 读不出来，见下）
 struct ReportedExtension {
     name: String,
     installed: bool,
     install_path: Option<String>,
+    description: Option<String>,
+    extension_version: Option<String>,
+    install_mode: Option<String>,
+    installed_from: Option<String>,
+    signature_key_fingerprint: Option<String>,
 }
 
 /// 磁盘上捡到的一个文件
@@ -148,20 +204,38 @@ pub fn inventory() -> Result<ExtensionInventory, String> {
 
 /// 查 `duckdb_extensions()`：**需要一条活连接**，而插件管理页是常驻 tab、项目引擎可能没启动，
 /// 所以用一条临时内存连接（`configure_connection` 已经把扩展目录指到同一处）。
+///
+/// 取的是**完整目录**，不只是已装的：这张表会把内核认得的官方扩展全列一遍
+/// （`installed=false` 的那些也在），这正是「官方 32 项离线可得」的来源。
+///
+/// 少取一列：`aliases` 是 `LIST(VARCHAR)`，`duckdb` crate 只给 `Vec<u8>` 实现了
+/// `FromSql`，读不出 `Vec<String>`；别名映射我们自己有（`rds_store::duckdb_names`），
+/// 不为它把 SQL 改成 `CAST(... AS VARCHAR)` 再手写解析。
 fn query_reported() -> Result<Vec<ReportedExtension>, String> {
     let conn = Connection::open_in_memory().map_err(|error| format!("开临时内存连接失败：{error}"))?;
     crate::duckdb::DuckDBManager::configure_connection(&conn)
         .map_err(|error| format!("配置临时连接失败：{error}"))?;
 
     let mut stmt = conn
-        .prepare("SELECT extension_name, installed, install_path FROM duckdb_extensions()")
+        .prepare(
+            "SELECT extension_name, installed, install_path, description, \
+                    extension_version, install_mode, installed_from, signature_key_fingerprint \
+             FROM duckdb_extensions()",
+        )
         .map_err(|error| format!("查扩展清单失败：{error}"))?;
     let rows = stmt
         .query_map([], |row| {
+            let name: String = row.get(0)?;
             Ok(ReportedExtension {
-                name: row.get(0)?,
+                // 归一在这里做一次：后面所有按名字合并的地方都只认真名
+                name: rds_store::duckdb_names::canonical(&name),
                 installed: row.get(1)?,
                 install_path: row.get(2)?,
+                description: row.get(3)?,
+                extension_version: row.get(4)?,
+                install_mode: row.get(5)?,
+                installed_from: row.get(6)?,
+                signature_key_fingerprint: row.get(7)?,
             })
         })
         .map_err(|error| format!("读扩展清单失败：{error}"))?;
@@ -215,6 +289,9 @@ fn walk(dir: &std::path::Path, depth: usize, out: &mut Vec<DiskExtension>) {
 }
 
 /// 读登记表（同步；`acquire_sync` 自建短命 runtime，后台线程里也能用）
+///
+/// 名字在这里归一到真名：2026-12-19 之前的登记行写的是别名（`mysql`），
+/// 不归一就会与磁盘上的 `mysql_scanner.duckdb_extension` 分成两行、并误判成「文件丢了」。
 fn read_registered() -> Result<Vec<DuckdbExtensionRow>, String> {
     let Some(db) = crate::migration::get_global_db_manager() else {
         return Err("global.db 未初始化（宿主启动流程未完成）".to_string());
@@ -225,24 +302,33 @@ fn read_registered() -> Result<Vec<DuckdbExtensionRow>, String> {
     if !crate::persistence::extension_store::table_exists(conn_ref).map_err(|e| e.to_string())? {
         return Err("duckdb_extensions 表不存在（迁移 031 未跑）".to_string());
     }
-    list_extensions(conn_ref).map_err(|error| error.to_string())
+    let mut rows = list_extensions(conn_ref).map_err(|error| error.to_string())?;
+    for row in &mut rows {
+        row.extension_name = rds_store::duckdb_names::canonical(&row.extension_name);
+    }
+    Ok(rows)
 }
 
 /// 三份来源按扩展名合并（**纯函数**，全部偏差判定都在这里，便于单测）
+///
+/// 合并键一律是**真名**：三份来源各自可能写着别名（老登记行、手放的文件名），
+/// 这里统一归一再比，否则一个扩展会裂成两行（2026-12-19 的假报警就出在这）。
 fn assemble(
     reported: Vec<ReportedExtension>,
     disk: &[DiskExtension],
     registered: &[DuckdbExtensionRow],
 ) -> Vec<ExtensionEntry> {
+    let canonical = rds_store::duckdb_names::canonical;
     let mut names: Vec<String> = Vec::new();
-    for name in reported
+    for raw in reported
         .iter()
         .map(|row| row.name.as_str())
         .chain(disk.iter().map(|row| row.name.as_str()))
         .chain(registered.iter().map(|row| row.extension_name.as_str()))
     {
-        if !names.iter().any(|known| known == name) {
-            names.push(name.to_string());
+        let name = canonical(raw);
+        if !names.contains(&name) {
+            names.push(name);
         }
     }
     names.sort();
@@ -253,10 +339,10 @@ fn assemble(
             // 同一扩展可能有多版本登记：取最近登记的一行
             let reg = registered
                 .iter()
-                .filter(|row| row.extension_name == name)
+                .filter(|row| canonical(&row.extension_name) == name)
                 .max_by(|a, b| a.installed_at.cmp(&b.installed_at));
             let rep = reported.iter().find(|row| row.name == name);
-            let file = disk.iter().find(|row| row.name == name);
+            let file = disk.iter().find(|row| canonical(&row.name) == name);
 
             let reported_kernel = rep
                 .and_then(|row| row.install_path.as_deref())
@@ -280,16 +366,25 @@ fn assemble(
 
             let on_disk = file.is_some();
             let is_reported = rep.is_some_and(|row| row.installed);
+            let built_in = rep.is_some_and(|row| {
+                row.install_mode.as_deref() == Some("STATICALLY_LINKED")
+                    || row.install_path.as_deref() == Some("(BUILT-IN)")
+            });
 
-            let drift = judge(reg.is_some(), on_disk, is_reported, reg, reported_kernel.as_deref());
+            let drift = judge(reg.is_some(), on_disk, is_reported || built_in, reg, reported_kernel.as_deref());
+
+            // 来源优先级：登记表（我们亲手装的，记的是当时的事实）> 内核自报的 installed_from
+            let source = reg
+                .map(|row| row.source.clone())
+                .or_else(|| rep.and_then(|row| row.installed_from.as_deref()).map(source_of))
+                .unwrap_or_else(|| "unknown".to_string());
 
             ExtensionEntry {
                 name: name.clone(),
+                description: rep.and_then(|row| row.description.clone()),
                 kernel_version,
                 platform,
-                source: reg
-                    .map(|row| row.source.clone())
-                    .unwrap_or_else(|| "unknown".to_string()),
+                source,
                 install_path: rep
                     .and_then(|row| row.install_path.clone())
                     .or_else(|| file.map(|row| row.path.clone())),
@@ -300,11 +395,29 @@ fn assemble(
                 registered: reg.is_some(),
                 reported: is_reported,
                 on_disk,
+                built_in,
+                install_mode: rep.and_then(|row| row.install_mode.clone()),
+                installed_from: rep.and_then(|row| row.installed_from.clone()),
+                extension_version: rep.and_then(|row| row.extension_version.clone()),
+                signature_key_fingerprint: rep
+                    .and_then(|row| row.signature_key_fingerprint.clone()),
                 drift,
                 last_error: reg.and_then(|row| row.last_error.clone()),
             }
         })
         .collect()
+}
+
+/// `duckdb_extensions().installed_from` → 我们的三态来源
+///
+/// 内核给的可能是仓库名（`community` / `core`）、也可能是自定义路径。
+/// 认不出的就是 `unknown`——**不猜**成 official。
+fn source_of(installed_from: &str) -> String {
+    match installed_from.trim().to_ascii_lowercase().as_str() {
+        "community" => "community".to_string(),
+        "core" | "official" => "official".to_string(),
+        _ => "unknown".to_string(),
+    }
 }
 
 /// 偏差判定（纯函数；一条只标最要紧的那个）
@@ -340,7 +453,9 @@ fn judge(
 
 #[cfg(test)]
 mod tests {
-    use super::{DiskExtension, ExtensionDrift, ReportedExtension, assemble, judge};
+    use super::{
+        DiskExtension, ExtensionDrift, ExtensionState, ReportedExtension, assemble, judge,
+    };
     use crate::persistence::extension_store::DuckdbExtensionRow;
 
     /// 扩展目录 `<root>/<kernel>/<platform>/<name>.duckdb_extension` 的平台无关拼法。
@@ -370,9 +485,42 @@ mod tests {
 
     fn reported(name: &str, kernel: &str) -> ReportedExtension {
         ReportedExtension {
-            name: name.to_string(),
+            name: rds_store::duckdb_names::canonical(name),
             installed: true,
             install_path: Some(ext_path(kernel, name)),
+            description: None,
+            extension_version: None,
+            install_mode: Some("REPOSITORY".to_string()),
+            installed_from: Some("core".to_string()),
+            signature_key_fingerprint: None,
+        }
+    }
+
+    /// 官方目录里列着、但这台机器没装的一行（`installed=false`、无路径）
+    fn catalog_only(name: &str, description: &str) -> ReportedExtension {
+        ReportedExtension {
+            name: rds_store::duckdb_names::canonical(name),
+            installed: false,
+            install_path: None,
+            description: Some(description.to_string()),
+            extension_version: None,
+            install_mode: Some("NOT_INSTALLED".to_string()),
+            installed_from: None,
+            signature_key_fingerprint: None,
+        }
+    }
+
+    /// 静态链接在内核里的一行（`install_path` 是占位串 `(BUILT-IN)`）
+    fn built_in(name: &str) -> ReportedExtension {
+        ReportedExtension {
+            name: rds_store::duckdb_names::canonical(name),
+            installed: true,
+            install_path: Some("(BUILT-IN)".to_string()),
+            description: Some("Core function library".to_string()),
+            extension_version: None,
+            install_mode: Some("STATICALLY_LINKED".to_string()),
+            installed_from: None,
+            signature_key_fingerprint: None,
         }
     }
 
@@ -429,16 +577,71 @@ mod tests {
 
     #[test]
     fn file_that_works_but_was_never_registered() {
-        let entries = assemble(
-            vec![reported("mysql", "v1.1.5")],
-            &[disk("mysql", "v1.1.5")],
-            &[],
-        );
+        let mut rep = reported("mysql", "v1.1.5");
+        rep.installed_from = None; // 内核也不知道它从哪来
+        let entries = assemble(vec![rep], &[disk("mysql", "v1.1.5")], &[]);
         assert_eq!(
             entries[0].drift,
             Some(ExtensionDrift::UnregisteredOnDisk)
         );
+        assert_eq!(
+            entries[0].name, "mysql_scanner",
+            "别名必须归一到真名，否则与磁盘文件名对不上"
+        );
         assert_eq!(entries[0].source, "unknown", "没登记就不知道来源，不能默认 official");
+    }
+
+    /// 2026-12-19 的假报警：登记写别名、磁盘/内核写真名 → 曾裂成两行并误判「文件丢了」
+    #[test]
+    fn alias_registration_merges_into_the_real_name_row() {
+        let entries = assemble(
+            vec![reported("mysql_scanner", "v2.0.1")],
+            &[disk("mysql_scanner", "v2.0.1")],
+            &[registered("mysql", "v2.0.1", "official")],
+        );
+        assert_eq!(entries.len(), 1, "别名与真名必须合并成一行：{entries:?}");
+        assert_eq!(entries[0].name, "mysql_scanner");
+        assert_eq!(entries[0].drift, None, "合并后不该有任何偏差");
+        assert!(entries[0].registered && entries[0].reported && entries[0].on_disk);
+    }
+
+    /// 官方目录里列着、但没装：不能算「能用」，也不能算偏差
+    #[test]
+    fn catalog_only_row_is_not_installed() {
+        let entries = assemble(vec![catalog_only("spatial", "Geospatial extension")], &[], &[]);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].state(), ExtensionState::NotInstalled);
+        assert!(!entries[0].is_installed());
+        assert_eq!(entries[0].drift, None, "没装不是故障，不该报偏差");
+        assert_eq!(
+            entries[0].description.as_deref(),
+            Some("Geospatial extension"),
+            "官方目录自带的一句话用途要透传（清单里要显示它）"
+        );
+    }
+
+    /// 静态链接：内核认、没有文件、没有东西可删 → 只能是「内置」
+    #[test]
+    fn built_in_row_is_built_in_and_needs_no_actions() {
+        let entries = assemble(vec![built_in("core_functions")], &[], &[]);
+        assert_eq!(entries[0].state(), ExtensionState::BuiltIn);
+        assert!(entries[0].is_installed(), "内置当然算能用");
+        assert!(!entries[0].on_disk, "内置没有磁盘文件");
+        assert_eq!(entries[0].drift, None);
+    }
+
+    /// 没有登记行时，来源只能信内核的 `installed_from`
+    #[test]
+    fn source_falls_back_to_installed_from() {
+        let mut community = reported("oracle_scanner", "v2.0.1");
+        community.installed_from = Some("community".to_string());
+        let entries = assemble(vec![community], &[], &[]);
+        assert_eq!(entries[0].source, "community");
+
+        let mut unknown = reported("mystery_ext", "v2.0.1");
+        unknown.installed_from = Some("D:\\some\\custom\\path".to_string());
+        let entries = assemble(vec![unknown], &[], &[]);
+        assert_eq!(entries[0].source, "unknown", "认不出的来源不猜成 official");
     }
 
     #[test]

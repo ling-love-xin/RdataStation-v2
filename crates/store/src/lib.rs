@@ -12,4 +12,5 @@ pub mod migration;
 pub mod persistence;
 
 pub mod duckdb_config;
+pub mod duckdb_names;
 pub mod duckdb_policy;
