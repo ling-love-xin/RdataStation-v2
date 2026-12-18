@@ -41,6 +41,14 @@
 | 非数据 | 其余（`.md` `.py` `.sql` …） | `read_text` | 默认不读；勾选后每文件一表，整文件一行 |
 
 - `.txt` 归 csv（与 `probe::file_reader_function` 现有归类一致），避免同一扩展名两套行为。
+
+**自定义编排的落点（`Shape::Units`）**：
+
+- 单元（`Unit{name, files}`）是权威清单：一个单元一张表，表名 = 单元名折 slug（中文折不出 → `unit`，
+  重名自动加后缀）。
+- 「其他」池 = 组里没被任何单元收走的文件，靠 `GroupDraft::pool_mode` 落地：
+  `per_file`（默认，每文件一表）或 `union`（全部合成一张，表名 `<池里第一个文件的父目录>_rest`）。
+  **池里的文件一个都不许丢**——两种处置都必须把它们变成对象（`object_count` 与 `plan()` 同口径）。
 - 合并档：`read_x([...], union_by_name=true, filename=true)`，显式文件列表（不用 glob，保证可复现）。
 - 预检发现列不一致：合并档提示「按列名合并，缺列补 NULL」；类型冲突 → 阻断该组。
 - 非数据默认忽略；单文件 > 16 MiB 跳过并列出原因。
@@ -139,9 +147,9 @@ CREATE TABLE IF NOT EXISTS analysis_file_sources (
 - **扫描是后台任务**（`cx.background_executor()`，回执回 foreground 再写状态）：
   选完来源立刻扫；`重新扫描` 随时可再跑；扫描中「下一步」置灰，避免拿旧结论提交。
 - **每组两个开关**：数据形态（视图 · 实时 / 物化表 · 快照）、组形态（按 reader 限定：
-  csv/parquet/json 可合并，excel 固定每文件一表，文本 按行 / 整文件，非数据固定整文件）。
+  csv/parquet 可合并 / 每文件一表 / 自定义编排，json 可合并 / 每文件一表，excel 固定每文件一表，
+  文本 按行 / 整文件，非数据固定整文件）。
   改形态只动 `draft.groups`，不改扫描结果；目标张数每帧按 `GroupDraft::object_count` 重算。
-- **`自定义编排…` 这一期置灰**：二级弹窗（单元 / 其他池 / 每文件一表 / 全部一表）是刀 9。
 - **非数据组**单独一行、灰显，勾「按原文读」才进 `effective_groups()`；`合计` 行照原型给
   「N 文件 · 预计 M 张 · 物化 K 张 · 非数据 X 个不读」。
 - **源名 / schema**：源名是唯一输入（`InputState`），schema 每帧由
@@ -149,3 +157,29 @@ CREATE TABLE IF NOT EXISTS analysis_file_sources (
   `analysis_file_sources::list_in_project`，避免和已有文件源撞名。
 - 第 2 步的「下一步」放行条件：源名非空 + 至少一个根 + 扫描完成且无 `Error` 级问题 +
   至少一个有效组。
+
+---
+
+## 12. 自定义编排（二级弹窗）实现口径
+
+2026-12-19 落地（`components/add_source/{state,dialog}.rs` + `file_source::{model,sql}.rs`）：
+
+- **入口**：第 2 步组形态列里 csv / parquet 多一个「自定义编排…」按钮（已成编排时显示
+  「编辑编排…」+ `N 单元 · 其他 M`）。它不是 Radio：点它是"开门"（`begin_compose`），
+  不参与三选一的选中态。
+- **打开即建首单元**（照原型）：单元为空时把前 3 个文件收进一个单元（名字 = 首文件 stem 折
+  slug），其余进「其他」。`取消` 时若一个单元都没有 → 形态退回「每文件一表」，不留 0 张的
+  units。
+- **数据只有一处**：`GroupDraft.units`（权威清单）+ `GroupDraft.pool_mode`；弹窗状态
+  `Wizard.compose` 只放页签 / 池里勾了谁 / 新表名输入 / 提示行。
+- **单元名**是按钮级输入框：值在动作发生时统一回收（切页 / 移文件 / 删单元 / 合成 / 完成），
+  空名、折不出 ascii、与别的单元重名都由 state 拒绝（界面保持原值，不静默改写）。
+- **「其他」两种处置**（`PoolMode`）：`每文件一表`（默认）/ `全部合成一表`（预览名
+  `<池首文件父目录>_rest`）。勾选若干文件 + 「新表名」→「合成一张」把它们搬进一个新单元；
+  `×`（单元页）把文件放回池；单元被移空即删。
+- **验收口径**：`plan()` 生成的对象数必须等于 `GroupDraft::object_count()`，
+  池里文件"一个都不许丢"（`sql.rs` 的 `units_leave_no_file_behind` / `empty_pool_contributes_nothing`
+  两条测试钉住）；汇总行照原型给
+  `N 个文件 → M 张（K 个单元 + 其他 X）`。
+- 与原型的差异：单元名用输入框 + 动作时提交（原型是 `change` 事件即改）；池页提示行放在
+  池列表上方（原型用 toast）。

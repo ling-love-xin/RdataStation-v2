@@ -9,10 +9,11 @@
 //! 口径：`docs/architecture/layout/add-source-spec.md` §1–§4。
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use engine::duckdb::file_source::{
-    DataForm, GroupDraft, GroupKind, Issue, IssueLevel, ScanReport, Shape,
+    DataForm, GroupDraft, GroupKind, Issue, IssueLevel, PoolMode, ScanReport, Shape,
 };
 use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::ActiveTheme as _;
@@ -23,11 +24,12 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::radio::Radio;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::{App, AppContext as _, Entity, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px, rems};
 use shared::i18n::tr;
 
-use super::state::{SourceKind, Step, Wizard, root_tail};
+use super::state::{Compose, ComposeTab, SourceKind, Step, Wizard, root_tail};
 use crate::panels::Shared;
 
 /// 打开「加源」向导（唯一入口：数据对象面板工具栏）。
@@ -101,7 +103,7 @@ pub fn open_add_source(shared: Shared, window: &mut Window, cx: &mut App) {
 
         dialog
             .title(tr("加源"))
-            .w(px(820.0))
+            .w(px(900.0))
             .child(body)
             .footer(footer)
             .on_cancel(|_, _, _| true)
@@ -487,9 +489,9 @@ fn group_table(
             .text_color(theme.colors.muted_foreground)
             .child(cell("类型组", 168.0))
             .child(cell("文件", 44.0))
-            .child(cell("读取方式", 104.0))
+            .child(cell("读取方式", 96.0))
             .child(cell("数据形态", 150.0))
-            .child(cell("形态", 240.0))
+            .child(cell("形态", 300.0))
             .child(cell("结果", 96.0)),
     );
     for group in report.groups.iter().filter(|group| !group.files.is_empty()) {
@@ -542,7 +544,7 @@ fn group_row(
     }
     row = row.child(name_cell);
     row = row.child(cell(&group.files.len().to_string(), 44.0));
-    row = row.child(cell(kind.reader(), 104.0));
+    row = row.child(cell(kind.reader(), 96.0));
 
     // 数据形态：视图 / 物化（非数据固定视图）
     if non_data {
@@ -581,7 +583,7 @@ fn group_row(
     }
 
     // 形态
-    let mut shapes = div().h_flex().w(px(240.0)).flex_none().items_center().gap_2();
+    let mut shapes = div().h_flex().w(px(300.0)).flex_none().items_center().gap_2();
     if non_data {
         let shared_flag = shared.clone();
         let state_flag = state.clone();
@@ -619,6 +621,39 @@ fn group_row(
                 }),
             );
         }
+        // 自定义编排不是"选中"而是"开门"：点它直接开二级弹窗（已成编排时是"编辑"）
+        if matches!(kind, GroupKind::Csv | GroupKind::Parquet) {
+            let arranged = group.shape == Shape::Units;
+            let shared_open = shared.clone();
+            let state_open = state.clone();
+            shapes = shapes.child(
+                Button::new(SharedString::from(format!(
+                    "add-source-compose-{}",
+                    kind.key()
+                )))
+                .ghost()
+                .small()
+                .label(tr(if arranged { "编辑编排…" } else { "自定义编排…" }))
+                .on_click(move |_, window, cx| {
+                    if state_open.borrow_mut().begin_compose(kind) {
+                        shared_open.notify_host(cx);
+                        open_compose_dialog(shared_open.clone(), state_open.clone(), window, cx);
+                    }
+                }),
+            );
+            if arranged {
+                shapes = shapes.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.colors.muted_foreground)
+                        .child(SharedString::from(format!(
+                            "{} 单元 · 其他 {}",
+                            group.units_with_files().count(),
+                            group.pool().len()
+                        ))),
+                );
+            }
+        }
     }
     row = row.child(shapes);
 
@@ -642,15 +677,14 @@ fn group_row(
     row
 }
 
-/// 组形态候选：`(形态, 文案, 可选)`。`自定义编排` 要开二级弹窗（下一刀），先置灰。
+/// 组形态候选：`(形态, 文案, 可选)`。`自定义编排` 不在这个表里——它开二级弹窗。
 fn shape_options(kind: GroupKind) -> Vec<(Shape, &'static str, bool)> {
     match kind {
-        GroupKind::Csv => vec![
+        GroupKind::Csv | GroupKind::Parquet => vec![
             (Shape::Union, "合并成一表", true),
             (Shape::PerFile, "每文件一表", true),
-            (Shape::Units, "自定义编排…", false),
         ],
-        GroupKind::Parquet | GroupKind::Json => vec![
+        GroupKind::Json => vec![
             (Shape::Union, "合并成一表", true),
             (Shape::PerFile, "每文件一表", true),
         ],
@@ -845,4 +879,517 @@ fn start_scan(state: Rc<RefCell<Wizard>>, shared: Shared, name: String, cx: &mut
         });
     })
     .detach();
+}
+
+// ---------------- 自定义编排（二级弹窗） ----------------
+//
+// 数据全在 `GroupDraft.units` / `pool_mode`；本弹窗只决定"看到哪一页"。
+// 单元名是输入框：值在动作发生时统一回收（切页 / 移文件 / 删单元 / 合成 / 完成），
+// 不做逐键回写——输入框实体是每帧复用的，程序化 set_value 不会引发重绘抖动。
+
+/// 每个单元一个名字输入框（按单元下标缓存；结构变化时清空重建）。
+type UnitInputs = Rc<RefCell<HashMap<usize, Entity<InputState>>>>;
+
+/// 打开「自定义编排」（入口：第 2 步组形态那一列的「自定义编排…」/「编辑编排…」）。
+pub fn open_compose_dialog(
+    shared: Shared,
+    state: Rc<RefCell<Wizard>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let unit_inputs: UnitInputs = Rc::new(RefCell::new(HashMap::new()));
+    let new_name_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("如 sales_q2")));
+
+    window.open_dialog(cx, move |dialog, window, cx| {
+        // 先备当前单元页的输入框（建实体要 `&mut App`），再取主题（`theme()` 借用 cx）
+        let current_unit = {
+            let wizard = state.borrow();
+            wizard.compose().and_then(|compose| match compose.tab {
+                ComposeTab::Unit(index) => wizard
+                    .compose_group()
+                    .and_then(|group| group.units.get(index))
+                    .map(|unit| (index, unit.name.clone())),
+                ComposeTab::Pool => None,
+            })
+        };
+        let unit_input = current_unit.map(|(index, name)| {
+            unit_input(&unit_inputs, index, &name, window, cx)
+        });
+
+        let theme = cx.theme();
+        let wizard = state.borrow();
+        let (Some(compose), Some(group)) = (wizard.compose(), wizard.compose_group()) else {
+            return dialog.title(tr("自定义编排")).child(div());
+        };
+
+        let mut body = div().v_flex().w_full().gap_3();
+        body = body.child(
+            div()
+                .text_xs()
+                .text_color(theme.colors.muted_foreground)
+                .child(SharedString::from(format!(
+                    "{} · {} 个文件",
+                    group.kind.label(),
+                    group.files.len()
+                ))),
+        );
+        body = body.child(compose_tab_bar(
+            group,
+            compose,
+            theme,
+            shared.clone(),
+            state.clone(),
+            unit_inputs.clone(),
+        ));
+        body = body.child(match (compose.tab, unit_input) {
+            (ComposeTab::Unit(index), Some(input)) => compose_unit_page(
+                group,
+                index,
+                theme,
+                shared.clone(),
+                state.clone(),
+                unit_inputs.clone(),
+                input,
+            )
+            .into_any_element(),
+            _ => compose_pool_page(
+                group,
+                compose,
+                theme,
+                shared.clone(),
+                state.clone(),
+                new_name_input.clone(),
+            )
+            .into_any_element(),
+        });
+        body = body.child(
+            div()
+                .text_xs()
+                .text_color(theme.colors.muted_foreground)
+                .child(SharedString::from(compose_summary(group))),
+        );
+
+        let shared_cancel = shared.clone();
+        let state_cancel = state.clone();
+        let footer = DialogFooter::new()
+            .child(
+                Button::new("compose-cancel")
+                    .secondary()
+                    .label(tr("取消"))
+                    .on_click(move |_, window, cx| {
+                        state_cancel.borrow_mut().compose_cancel();
+                        shared_cancel.notify_host(cx);
+                        window.close_dialog(cx);
+                    }),
+            )
+            .child({
+                let shared_ok = shared.clone();
+                let state_ok = state.clone();
+                let inputs_ok = unit_inputs.clone();
+                Button::new("compose-done")
+                    .primary()
+                    .label(tr("完成"))
+                    .on_click(move |_, window, cx| {
+                        commit_unit_names(&state_ok, &inputs_ok, cx);
+                        state_ok.borrow_mut().compose_finish();
+                        shared_ok.notify_host(cx);
+                        window.close_dialog(cx);
+                    })
+            });
+
+        dialog
+            .title(tr("自定义编排"))
+            .w(px(760.0))
+            .child(body)
+            .footer(footer)
+            .on_cancel({
+                let shared_esc = shared.clone();
+                let state_esc = state.clone();
+                move |_, _window, cx| {
+                    state_esc.borrow_mut().compose_cancel();
+                    shared_esc.notify_host(cx);
+                    true
+                }
+            })
+    });
+}
+
+/// 页签条：每个单元一个（名字 + 文件数），最后一个「其他」（池大小）。
+fn compose_tab_bar(
+    group: &GroupDraft,
+    compose: &Compose,
+    theme: &Theme,
+    shared: Shared,
+    state: Rc<RefCell<Wizard>>,
+    inputs: UnitInputs,
+) -> impl IntoElement {
+    let mut row = div().h_flex().w_full().items_center().gap_2().flex_wrap();
+    for (index, unit) in group.units.iter().enumerate() {
+        if unit.files.is_empty() {
+            continue;
+        }
+        let picked = compose.tab == ComposeTab::Unit(index);
+        let shared_click = shared.clone();
+        let state_click = state.clone();
+        let inputs_click = inputs.clone();
+        let button = Button::new(SharedString::from(format!("compose-tab-{index}"))).small();
+        let button = if picked { button.secondary() } else { button.ghost() };
+        row = row.child(
+            button
+                .label(SharedString::from(format!(
+                    "{} · {}",
+                    unit.name,
+                    unit.files.len()
+                )))
+                .on_click(move |_, _window, cx| {
+                    commit_unit_names(&state_click, &inputs_click, cx);
+                    state_click.borrow_mut().compose_set_tab(ComposeTab::Unit(index));
+                    shared_click.notify_host(cx);
+                }),
+        );
+    }
+    let pool_picked = compose.tab == ComposeTab::Pool;
+    let pool_button = Button::new("compose-tab-pool").small();
+    let pool_button = if pool_picked {
+        pool_button.secondary()
+    } else {
+        pool_button.ghost()
+    };
+    row = row.child(
+        pool_button
+            .label(SharedString::from(format!("其他 · {}", group.pool().len())))
+            .on_click({
+                let shared_click = shared.clone();
+                let state_click = state.clone();
+                let inputs_click = inputs.clone();
+                move |_, _window, cx| {
+                    commit_unit_names(&state_click, &inputs_click, cx);
+                    state_click.borrow_mut().compose_set_tab(ComposeTab::Pool);
+                    shared_click.notify_host(cx);
+                }
+            }),
+    );
+    row = row.child(
+        div()
+            .flex_1()
+            .text_xs()
+            .text_color(theme.colors.muted_foreground)
+            .child(tr("一个单元 = 一张表；没编进来的文件进「其他」")),
+    );
+    row
+}
+
+/// 单元页：表名 + 文件清单（每个 `×` 把文件放回「其他」）+ 删除单元。
+fn compose_unit_page(
+    group: &GroupDraft,
+    index: usize,
+    theme: &Theme,
+    shared: Shared,
+    state: Rc<RefCell<Wizard>>,
+    inputs: UnitInputs,
+    name_input: Entity<InputState>,
+) -> impl IntoElement {
+    let Some(unit) = group.units.get(index) else {
+        return div().v_flex().w_full();
+    };
+    let mut column = div().v_flex().w_full().gap_2();
+
+    column = column.child(
+        div()
+            .h_flex()
+            .w_full()
+            .items_center()
+            .gap_2()
+            .child(field_label(theme, "表名"))
+            .child(div().w(px(180.0)).child(Input::new(&name_input)))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(SharedString::from(format!(
+                        "{} 个文件 → 1 张表",
+                        unit.files.len()
+                    ))),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("compose-unit-delete")
+                    .danger()
+                    .small()
+                    .label(tr("删除单元"))
+                    .on_click({
+                        let shared_del = shared.clone();
+                        let state_del = state.clone();
+                        let inputs_del = inputs.clone();
+                        move |_, _window, cx| {
+                            commit_unit_names(&state_del, &inputs_del, cx);
+                            state_del.borrow_mut().compose_delete_unit(index);
+                            // 下标会顺移：输入框整批重建，免得把名字串到别的单元上
+                            inputs_del.borrow_mut().clear();
+                            shared_del.notify_host(cx);
+                        }
+                    }),
+            ),
+    );
+
+    let mut files = div().v_flex().w_full().gap_1();
+    for path in &unit.files {
+        let shared_move = shared.clone();
+        let state_move = state.clone();
+        let inputs_move = inputs.clone();
+        let moved = path.clone();
+        files = files.child(
+            div()
+                .h_flex()
+                .w_full()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.colors.border)
+                .child(
+                    div()
+                        .flex_1()
+                        .text_xs()
+                        .child(SharedString::from(moved.clone())),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("compose-move-out-{moved}")))
+                        .ghost()
+                        .small()
+                        .icon(gpui_kit::assets::IconName::X)
+                        .on_click(move |_, _window, cx| {
+                            commit_unit_names(&state_move, &inputs_move, cx);
+                            state_move
+                                .borrow_mut()
+                                .compose_move_to_pool(index, &moved);
+                            shared_move.notify_host(cx);
+                        }),
+                ),
+        );
+    }
+    column = column.child(files);
+    column = column.child(
+        div()
+            .text_xs()
+            .text_color(theme.colors.muted_foreground)
+            .child(tr("点 × 把文件移回「其他」；一个单元至少留 1 个文件，全移走等于删掉这个单元。")),
+    );
+    column
+}
+
+/// 「其他」页：每文件一表 / 全部合成一表；勾选若干文件合成新单元。
+fn compose_pool_page(
+    group: &GroupDraft,
+    compose: &Compose,
+    theme: &Theme,
+    shared: Shared,
+    state: Rc<RefCell<Wizard>>,
+    new_name_input: Entity<InputState>,
+) -> impl IntoElement {
+    let pool = group.pool();
+    let mut column = div().v_flex().w_full().gap_2();
+
+    let union_label = {
+        let preview = engine::duckdb::file_source::pool_union_name(
+            group.kind,
+            pool.first().map(|file| file.path.as_str()),
+            &[],
+        );
+        format!("全部合成一表 {preview}")
+    };
+    let mut modes = div().h_flex().w_full().items_center().gap_3();
+    for (mode, label) in [
+        (PoolMode::PerFile, "每文件一表".to_string()),
+        (PoolMode::Union, union_label),
+    ] {
+        let picked = group.pool_mode == mode;
+        let shared_pick = shared.clone();
+        let state_pick = state.clone();
+        modes = modes.child(
+            Radio::new(SharedString::from(format!(
+                "compose-pool-mode-{}",
+                mode.key()
+            )))
+            .small()
+            .checked(picked)
+            .disabled(pool.is_empty())
+            .label(SharedString::from(label))
+            .on_click(move |_checked, _window, cx| {
+                state_pick.borrow_mut().compose_set_pool_mode(mode);
+                shared_pick.notify_host(cx);
+            }),
+        );
+    }
+    modes = modes.child(
+        div()
+            .flex_1()
+            .text_xs()
+            .text_color(theme.colors.muted_foreground)
+            .child(SharedString::from(format!("其他 {} 个", pool.len()))),
+    );
+    column = column.child(modes);
+
+    let shared_add = shared.clone();
+    let state_add = state.clone();
+    let input_add = new_name_input.clone();
+    column = column.child(
+        div()
+            .h_flex()
+            .w_full()
+            .items_center()
+            .gap_2()
+            .child(field_label(theme, "新表名"))
+            .child(div().w(px(180.0)).child(Input::new(&new_name_input)))
+            .child(
+                Button::new("compose-pool-add")
+                    .outline()
+                    .small()
+                    .icon(gpui_kit::assets::IconName::Plus)
+                    .label(tr("合成一张"))
+                    .disabled(pool.is_empty())
+                    .on_click(move |_, window, cx| {
+                        let value = input_add.read(cx).value().to_string();
+                        let result = {
+                            let mut wizard = state_add.borrow_mut();
+                            wizard.compose_set_new_name(&value);
+                            wizard.compose_add_unit()
+                        };
+                        match result {
+                            Ok(()) => {
+                                state_add.borrow_mut().compose_set_note("");
+                                input_add.update(cx, |state, cx| {
+                                    state.set_value("", window, cx);
+                                });
+                            }
+                            Err(message) => {
+                                state_add.borrow_mut().compose_set_note(message);
+                            }
+                        }
+                        shared_add.notify_host(cx);
+                    }),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(tr("勾选的合成一张，它们从「其他」里拿走")),
+            ),
+    );
+
+    if !compose.note.is_empty() {
+        column = column.child(
+            div()
+                .text_xs()
+                .text_color(theme.colors.danger)
+                .child(SharedString::from(compose.note.clone())),
+        );
+    }
+
+    if pool.is_empty() {
+        column = column.child(
+            div()
+                .text_xs()
+                .text_color(theme.colors.muted_foreground)
+                .child(tr("所有文件都已编排；在单元里点 × 会把文件放回这里")),
+        );
+        return column;
+    }
+
+    let mut list = div()
+        .v_flex()
+        .w_full()
+        .gap_1()
+        .max_h(px(240.0))
+        .overflow_y_scrollbar();
+    for file in &pool {
+        let picked = compose.picked.iter().any(|known| known == &file.path);
+        let shared_toggle = shared.clone();
+        let state_toggle = state.clone();
+        let path = file.path.clone();
+        let path_click = path.clone();
+        list = list.child(
+            div()
+                .h_flex()
+                .w_full()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .border_b_1()
+                .border_color(theme.colors.border)
+                .child(
+                    Checkbox::new(SharedString::from(format!("compose-pick-{path}")))
+                        .small()
+                        .checked(picked)
+                        .label(SharedString::from(root_tail(&path)))
+                        .on_click(move |checked, _window, cx| {
+                            state_toggle
+                                .borrow_mut()
+                                .compose_toggle_pick(&path_click, *checked);
+                            shared_toggle.notify_host(cx);
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_xs()
+                        .text_color(theme.colors.muted_foreground)
+                        .child(SharedString::from(path.clone())),
+                ),
+        );
+    }
+    column = column.child(list);
+    column
+}
+
+/// 底部汇总：`N 个文件 → M 张（K 个单元 + 其他 X）`。
+fn compose_summary(group: &GroupDraft) -> String {
+    let units = group.units_with_files().count();
+    let pool = group.pool().len();
+    let pool_text = match (pool, group.pool_mode) {
+        (0, _) => "0 张".to_string(),
+        (count, PoolMode::PerFile) => format!("{count} 张"),
+        (_, PoolMode::Union) => "1 张合并".to_string(),
+    };
+    format!(
+        "{} 个文件 → {} 张（{} 个单元 + 其他 {}）",
+        group.files.len(),
+        group.object_count(),
+        units,
+        pool_text
+    )
+}
+
+/// 取/建某个单元的名字输入框（已存在就复用，别每帧新建——那会丢焦点与输入）。
+fn unit_input(
+    cache: &UnitInputs,
+    index: usize,
+    name: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<InputState> {
+    if let Some(input) = cache.borrow().get(&index).cloned() {
+        return input;
+    }
+    let input = cx.new(|cx| {
+        InputState::new(window, cx).default_value(name.to_string())
+    });
+    cache.borrow_mut().insert(index, input.clone());
+    input
+}
+
+/// 把输入框里的单元名统一回收进状态（空名 / 重名由 state 拒绝，界面保持原值）。
+fn commit_unit_names(state: &Rc<RefCell<Wizard>>, inputs: &UnitInputs, cx: &App) {
+    let names: Vec<(usize, String)> = inputs
+        .borrow()
+        .iter()
+        .map(|(index, input)| (*index, input.read(cx).value().trim().to_string()))
+        .collect();
+    let mut wizard = state.borrow_mut();
+    for (index, name) in names {
+        let _ = wizard.compose_rename(index, &name);
+    }
 }

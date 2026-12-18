@@ -9,7 +9,9 @@
 //! 校验是"防呆"而不是沙箱——真正的兜底是"只连项目分析库 + 事务"，但把明显越界的语句挡在
 //! 执行之前，用户能当场看到原因。
 
-use super::model::{DataForm, Draft, GroupDraft, GroupKind, Issue, PlannedObject, Shape};
+use super::model::{
+    DataForm, Draft, GroupDraft, GroupKind, Issue, PlannedObject, PoolMode, Shape,
+};
 
 /// schema 统一前缀：`src_*`。面板按这个前缀认"文件源"。
 pub const SCHEMA_PREFIX: &str = "src_";
@@ -106,6 +108,21 @@ pub fn union_table_name(group: &GroupDraft, taken: &[String]) -> String {
     unique_name(&base, taken)
 }
 
+/// 「其他」池合并成一张时的表名：`<池里第一个文件的父目录>_rest`（折不出东西时 `<组>_rest`）。
+pub fn pool_union_name(kind: GroupKind, first: Option<&str>, taken: &[String]) -> String {
+    let parent = first
+        .and_then(|path| std::path::Path::new(path).parent())
+        .and_then(|parent| parent.file_name())
+        .map(|name| slug(&name.to_string_lossy()))
+        .unwrap_or_default();
+    let base = if parent.is_empty() {
+        format!("{}_rest", kind.key())
+    } else {
+        format!("{parent}_rest")
+    };
+    unique_name(&base, taken)
+}
+
 struct ObjectPlan {
     name: String,
     sql: String,
@@ -148,7 +165,7 @@ fn layout_group(group: &GroupDraft, schema: &str, taken: &mut Vec<String>) -> Ve
             }
         }
         Shape::Units => {
-            for unit in group.units.iter().filter(|unit| !unit.files.is_empty()) {
+            for unit in group.units_with_files() {
                 let base = slug(&unit.name);
                 let base = if base.is_empty() { "unit".to_string() } else { base };
                 let name = unique_name(&base, taken);
@@ -159,6 +176,24 @@ fn layout_group(group: &GroupDraft, schema: &str, taken: &mut Vec<String>) -> Ve
                     name,
                     union_files(group.kind, &unit.files),
                 ));
+            }
+            // 「其他」池：一个文件都不许丢——每文件一张，或全并一张
+            let pool: Vec<String> = group.pool().iter().map(|file| file.path.clone()).collect();
+            match group.pool_mode {
+                PoolMode::PerFile => {
+                    for path in &pool {
+                        let name = table_name_for(path, taken);
+                        taken.push(name.clone());
+                        out.push(make_object(schema, form, name, single_select(group.kind, path)));
+                    }
+                }
+                PoolMode::Union => {
+                    if !pool.is_empty() {
+                        let name = pool_union_name(group.kind, pool.first().map(String::as_str), taken);
+                        taken.push(name.clone());
+                        out.push(make_object(schema, form, name, union_files(group.kind, &pool)));
+                    }
+                }
             }
         }
         Shape::Lines => {
@@ -681,6 +716,46 @@ mod tests {
         assert!(sql.contains(r#""src_2024"."sales_q1""#), "{sql}");
         assert!(sql.contains(r#""src_2024"."sales_rest""#), "{sql}");
         assert_eq!(planned_objects(&draft).len(), 2);
+    }
+
+    #[test]
+    fn units_leave_no_file_behind() {
+        // 只把 q1 编进单元，q2 留在「其他」池：默认每文件一表 → 1 单元 + 1 池表
+        let mut draft = csv_draft(Shape::Units);
+        draft.groups[0].units = vec![Unit {
+            name: "sales_q1".to_string(),
+            files: vec![r"D:\data\sales\2024\q1.csv".to_string()],
+        }];
+        let planned = planned_objects(&draft);
+        assert_eq!(planned.len(), 2, "池里的文件不许丢");
+        assert_eq!(planned[0].name, "sales_q1");
+        assert_eq!(planned[1].name, "q2");
+        assert_eq!(draft.groups[0].object_count(), planned.len());
+
+        // 池改成「全并一张」→ 1 单元 + 1 张 `<父目录>_rest`
+        draft.groups[0].pool_mode = PoolMode::Union;
+        let sql = plan(&draft);
+        assert!(sql.contains(r#"CREATE OR REPLACE VIEW "src_2024"."2024_rest" AS"#), "{sql}");
+        assert!(sql.contains("union_by_name = true, filename = true"), "{sql}");
+        assert_eq!(planned_objects(&draft).len(), 2);
+        assert_eq!(draft.groups[0].object_count(), 2);
+    }
+
+    #[test]
+    fn empty_pool_contributes_nothing() {
+        let mut draft = csv_draft(Shape::Units);
+        draft.groups[0].units = vec![Unit {
+            name: "all".to_string(),
+            files: vec![
+                r"D:\data\sales\2024\q1.csv".to_string(),
+                r"D:\data\sales\2024\q2.csv".to_string(),
+            ],
+        }];
+        draft.groups[0].pool_mode = PoolMode::Union;
+        assert!(draft.groups[0].pool().is_empty());
+        assert_eq!(planned_objects(&draft).len(), 1);
+        assert_eq!(draft.groups[0].object_count(), 1);
+        assert!(!plan(&draft).contains("_rest"), "池空时不该多造一张表");
     }
 
     #[test]

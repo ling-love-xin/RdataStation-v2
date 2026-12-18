@@ -20,6 +20,6 @@ pub use install::{
 pub use model::*;
 pub use scan::{MAX_NON_DATA_BYTES, classify, is_excluded, scan, unmapped_files};
 pub use sql::{
-    SCHEMA_PREFIX, check, is_source_schema, plan, planned_objects, quote_ident, quote_path,
-    schema_for, slug, table_name_for, unique_name,
+    SCHEMA_PREFIX, check, is_source_schema, plan, planned_objects, pool_union_name, quote_ident,
+    quote_path, schema_for, slug, table_name_for, unique_name,
 };

@@ -121,7 +121,35 @@ impl Shape {
                 if group.files.is_empty() { 0 } else { 1 }
             }
             Self::PerFile | Self::Lines | Self::Whole => group.files.len(),
-            Self::Units => group.units.iter().filter(|unit| !unit.files.is_empty()).count(),
+            // 编排 = 单元（一单元一张）+ 「其他」池（每文件一张，或全并一张）
+            Self::Units => group.units_with_files().count() + group.pool_count(),
+        }
+    }
+}
+
+/// 「其他」池（没被编进任何单元的文件）怎么处置，只对 `Shape::Units` 有意义。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PoolMode {
+    /// 每文件一表（保持"选中即全读"的默认，不加隐藏损失）
+    #[default]
+    PerFile,
+    /// 全部合成一表（`union_by_name` + `filename`）
+    Union,
+}
+
+impl PoolMode {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::PerFile => "per_file",
+            Self::Union => "union",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PerFile => "每文件一表",
+            Self::Union => "全部合成一表",
         }
     }
 }
@@ -182,8 +210,12 @@ pub struct GroupDraft {
     pub form: DataForm,
     pub shape: Shape,
     pub files: Vec<SourceFile>,
-    /// 仅 `Shape::Units` 有意义，且是**权威清单**（"其他"池的处置在 UI 侧就折进这里）。
+    /// 仅 `Shape::Units` 有意义，且是**权威清单**：单元里出现的文件按单元建表，
+    /// 其余文件进「其他」池，按 `pool_mode` 落地（一张都不许丢）。
     pub units: Vec<Unit>,
+    /// 仅 `Shape::Units` 有意义：「其他」池的处置（默认每文件一表）。
+    #[serde(default)]
+    pub pool_mode: PoolMode,
 }
 
 impl GroupDraft {
@@ -201,6 +233,37 @@ impl GroupDraft {
             shape,
             files,
             units: Vec::new(),
+            pool_mode: PoolMode::default(),
+        }
+    }
+
+    /// 编进单元的文件（非空单元才算）。
+    pub fn units_with_files(&self) -> impl Iterator<Item = &Unit> {
+        self.units.iter().filter(|unit| !unit.files.is_empty())
+    }
+
+    /// 「其他」池：组里没被任何单元收走的文件（保持扫描顺序）。
+    pub fn pool(&self) -> Vec<&SourceFile> {
+        if !matches!(self.shape, Shape::Units) {
+            return Vec::new();
+        }
+        self.files
+            .iter()
+            .filter(|file| {
+                !self
+                    .units
+                    .iter()
+                    .any(|unit| unit.files.iter().any(|path| path == &file.path))
+            })
+            .collect()
+    }
+
+    /// 「其他」池会产出几张对象。
+    pub fn pool_count(&self) -> usize {
+        let pool = self.pool().len();
+        match self.pool_mode {
+            PoolMode::PerFile => pool,
+            PoolMode::Union => usize::from(pool > 0),
         }
     }
 

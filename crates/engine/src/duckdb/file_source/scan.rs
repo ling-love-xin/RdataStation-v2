@@ -16,9 +16,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
-use super::model::{
-    Draft, GroupDraft, GroupKind, Issue, ScanReport, SkippedFile, SourceFile, Unit,
-};
+use super::model::{Draft, GroupDraft, GroupKind, Issue, ScanReport, SkippedFile, SourceFile};
 
 /// 非数据文件单文件上限（勾选读取时）。
 pub const MAX_NON_DATA_BYTES: u64 = 16 * 1024 * 1024;
@@ -498,21 +496,9 @@ fn count_columns(line: &str, path: &Path) -> usize {
     if best == 0 { 1 } else { best + 1 }
 }
 
-/// 一个组里"其他池"之外没被编排到的文件（UI 用来提示"还有 N 个没编进去"）。
+/// 一个组里"其他池"之外没被编排到的文件（等同 `GroupDraft::pool`，留作扫描侧的读法）。
 pub fn unmapped_files(group: &GroupDraft) -> Vec<&SourceFile> {
-    if !matches!(group.shape, super::model::Shape::Units) {
-        return Vec::new();
-    }
-    let mapped: BTreeSet<&str> = group
-        .units
-        .iter()
-        .flat_map(|unit: &Unit| unit.files.iter().map(String::as_str))
-        .collect();
-    group
-        .files
-        .iter()
-        .filter(|file| !mapped.contains(file.path.as_str()))
-        .collect()
+    group.pool()
 }
 
 #[cfg(test)]
