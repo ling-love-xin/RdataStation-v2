@@ -85,6 +85,18 @@ impl PanelNote {
 /// 展开后的叶子清单由 [`crate::services::source_kids_jobs`] 在 worker 线程取回
 use crate::services::source_kids_jobs::{self, Kids};
 
+/// 连接行展开的结果：**数据库层名字** + 这一层下面的叶子。
+///
+/// `catalog` 是这条连接在分析实例里的 catalog 名（= 挂载别名 = 登记表的 `alias`），
+/// 面板把它当四层树的第二层显出来——它也是用户今后 SQL 里真正要写的那一段，
+/// 重命名改的就是它。叶子仍是 `srctable:` 身份，键里的 catalog 段走源库方言，
+/// 与这里的挂载别名不是一回事（见 `source_kids_jobs::connection_leaves`）。
+#[derive(Clone)]
+struct ConnKids {
+    catalog: String,
+    leaves: Vec<data_objects::Object>,
+}
+
 pub struct DataObjectsTab {
     shared: Shared,
     focus_handle: FocusHandle,
@@ -108,14 +120,16 @@ pub struct DataObjectsTab {
     source_children: HashMap<String, Arc<Vec<engine::duckdb::accel::MountedTable>>>,
     /// **源库连接**展开出的表（键 = `conn:{conn_id}`）。与上一条分开存：
     /// 那一条是「已挂进 DuckDB 的源」的目录行（`MountedTable` 带限定名规则），
-    /// 这一条是连接层的 `TableCandidate` 翻成的 Object（可选用、可取样，形状不同）
-    conn_children: HashMap<String, Arc<Vec<data_objects::Object>>>,
+    /// 这一条是连接层的 `TableCandidate` 翻成的 Object（可选用、可取样，形状不同）。
+    /// 值里还带**数据库层名字**（挂载别名）：四层树的第二层就是它。
+    conn_children: HashMap<String, Arc<ConnKids>>,
     /// 正在后台列举的源（键 = 源行 key）：同一源不重复提交，展开时画「正在列举」
     loading_sources: HashSet<String>,
     /// 每个源已经翻过几页叶子（键 = 源行 key）：`None` / 没记录 = 第一页。
     /// 见 [`LEAF_PAGE_SIZE`] 与 [`leaf_shown`]——叶子多了只画一页，点「显示更多」才加。
     leaf_pages: HashMap<String, usize>,
-    /// 收起的 schema 分组（键 = `{源行 key}|{层名}`）：三级树的第二层，点击切换。
+    /// 收起的树分组层（键 = 整条路径 `{源行 key}|{数据库}|{schema}`，缺哪层就少哪段）：
+    /// 数据库层与 schema 层共用这一份，点击层行切换。
     /// 默认全展开——`rds_src` / `f_*` 这种库往往只有一个 schema，收起来反而多点一次。
     collapsed_schemas: HashSet<String>,
     /// 导出格式不在这里：它是「这一次导出」的属性，活在导出窗口里（见 `components/export_dialog.rs`）
@@ -592,8 +606,9 @@ impl DataObjectsTab {
             Ok(Kids::Mounted(tables)) => {
                 self.source_children.insert(outcome.key, Arc::new(tables));
             }
-            Ok(Kids::Connection(objects)) => {
-                self.conn_children.insert(outcome.key, Arc::new(objects));
+            Ok(Kids::Connection { catalog, leaves }) => {
+                self.conn_children
+                    .insert(outcome.key, Arc::new(ConnKids { catalog, leaves }));
             }
             Err(reason) => {
                 if outcome.announce {
@@ -988,7 +1003,7 @@ impl DataObjectsTab {
                 .or_else(|| {
                     self.conn_children
                         .values()
-                        .flat_map(|leaves| leaves.iter())
+                        .flat_map(|kids| kids.leaves.iter())
                         .find(|leaf| &leaf.key == key)
                         .map(|leaf| leaf.name.clone())
                 })
@@ -2203,52 +2218,70 @@ impl DataObjectsTab {
                     data_objects::source_ref(&object.key),
                     Some(data_objects::SourceRef::Connection { .. })
                 ) {
-                    // 源库表：叶子是**可选用**的对象（取样走连接下推，不搬数据）
+                    // 连接行叶子 = 四层树的后三层：数据库（catalog = 挂载别名）→ schema →
+                    // 表 / 视图。叶子本身是**可选用**的对象（取样走连接下推，不搬数据）。
                     match self.conn_children.get(&object.key) {
-                        Some(children) if !children.is_empty() => {
+                        Some(kids) if !kids.leaves.is_empty() => {
                             // 一次只画一页（见 `LEAF_PAGE_SIZE`）：上千张表的连接全量铺开，
                             // 每帧要建上千个元素，滚动掉帧
                             let shown = leaf_shown(
-                                children.len(),
+                                kids.leaves.len(),
                                 self.leaf_pages.get(&object.key).copied(),
                             );
-                            // 三级树第二层 = catalog + schema：只画一级会把 `orders.main`
-                            // 与 `bi.main` 的同名表挤成两行一样的东西（第 37 条）
-                            for (layer, indices) in
-                                data_objects::conn_schema_groups(&children[..shown])
-                            {
-                                let schema_key = format!("{}|{layer}", object.key);
-                                let open = !self.collapsed_schemas.contains(&schema_key);
-                                list = list.child(source_schema_row(
-                                    &schema_key,
-                                    &layer,
-                                    indices.len(),
-                                    open,
-                                    &entity,
-                                    cx,
-                                ));
-                                if !open {
-                                    continue;
-                                }
-                                for index in indices {
-                                    let leaf = &children[index];
-                                    let leaf_picked = picked_set.contains(leaf.key.as_str());
-                                    list = list.child(source_table_leaf_row(
-                                        leaf,
-                                        leaf_picked,
+                            // 第二层 = 数据库：一条连接只挂一个 catalog，但它正是用户今后
+                            // SQL 里要写的那一段（别名可改），必须显出来，不能塞进连接行副标题
+                            let db_key = format!("{}|{}", object.key, kids.catalog);
+                            let db_open = !self.collapsed_schemas.contains(&db_key);
+                            list = list.child(source_layer_row(
+                                &db_key,
+                                &kids.catalog,
+                                kids.leaves.len(),
+                                db_open,
+                                1,
+                                gpui_kit::assets::IconName::Database,
+                                &entity,
+                                cx,
+                            ));
+                            if db_open {
+                                // 第三层 = schema：同一 catalog 里的表按源库 schema 切段
+                                for (schema, indices) in
+                                    data_objects::conn_schema_groups(&kids.leaves[..shown])
+                                {
+                                    let schema_key = format!("{db_key}|{schema}");
+                                    let open = !self.collapsed_schemas.contains(&schema_key);
+                                    list = list.child(source_layer_row(
+                                        &schema_key,
+                                        &schema,
+                                        indices.len(),
+                                        open,
+                                        2,
+                                        gpui_kit::assets::IconName::Folder,
                                         &entity,
-                                        &self.shared,
+                                        cx,
+                                    ));
+                                    if !open {
+                                        continue;
+                                    }
+                                    for index in indices {
+                                        let leaf = &kids.leaves[index];
+                                        let leaf_picked = picked_set.contains(leaf.key.as_str());
+                                        list = list.child(source_table_leaf_row(
+                                            leaf,
+                                            leaf_picked,
+                                            &entity,
+                                            &self.shared,
+                                            cx,
+                                        ));
+                                    }
+                                }
+                                if shown < kids.leaves.len() {
+                                    list = list.child(leaf_more_row(
+                                        &object.key,
+                                        kids.leaves.len() - shown,
+                                        &entity,
                                         cx,
                                     ));
                                 }
-                            }
-                            if shown < children.len() {
-                                list = list.child(leaf_more_row(
-                                    &object.key,
-                                    children.len() - shown,
-                                    &entity,
-                                    cx,
-                                ));
                             }
                         }
                         Some(_) => {
@@ -2296,16 +2329,19 @@ impl DataObjectsTab {
                             );
                             // 「载入内存…」只对挂在分析实例上的源开（见 `source_leaf_row`）
                             let leaf_source = data_objects::source_ref(&object.key);
-                            // 第二层 = schema：叶子按 schema 切段，点击组头收起
+                            // 第二层 = schema：源行本身就是 catalog（行名即别名），
+                            // 所以这里从 schema 起分，没有单独的数据库层
                             for (layer, indices) in data_objects::schema_groups(&children[..shown])
                             {
                                 let schema_key = format!("{}|{layer}", object.key);
                                 let open = !self.collapsed_schemas.contains(&schema_key);
-                                list = list.child(source_schema_row(
+                                list = list.child(source_layer_row(
                                     &schema_key,
                                     &layer,
                                     indices.len(),
                                     open,
+                                    1,
+                                    gpui_kit::assets::IconName::Folder,
                                     &entity,
                                     cx,
                                 ));
@@ -2609,30 +2645,35 @@ fn leaf_notice_row(row_id: &str, text: &str, color: Hsla) -> AnyElement {
         .into_any_element()
 }
 
-/// 三级树的**第二层**：schema 分组行（缩进 1、可点收起、无行尾按钮）。
+/// 源段树里的**分组层**（数据库层 / schema 层）：整行点击收起、无行尾按钮。
 ///
-/// 为什么要有这一层：源段叶子现在是「别名（catalog）→ schema → 表 / 视图」，
-/// 只画两层时 `orders.main` 与 `bi.main` 的同名表会挤成两行看起来一样的东西
-/// （铁律第 37 条）。整行点击切换收起，与草稿箱分区头同一交互（`chrome.rs:2318`）、
-/// 与导航分组头同一形态（`nav_view/rows.rs:711`）：行本身就是命中区。
+/// 四层树的两层分组共用这一个画法，只有三处不同：层名、图标、缩进档位。
+/// - 连接行下面：数据库（`IconName::Database`，缩进 1）→ schema（`Folder`，缩进 2）；
+/// - 联邦 / 加速 / 文件库源行下面：它自己就是 catalog，从 schema 起（`Folder`，缩进 1）。
+///
+/// 为什么必须分层：只画一层会把不同 catalog / schema 下的同名表挤成两行看起来
+/// 一样的东西（铁律第 37 条）。整行点击切换收起，与草稿箱分区头同一交互
+/// （`chrome.rs:2318`）、与导航分组头同一形态（`nav_view/rows.rs:711`）：行本身就是命中区。
 ///
 /// 行尾**不摆任何按钮**（铁律第 42 条）：计数徽章是信息不是控件。
-fn source_schema_row(
-    schema_key: &str,
+fn source_layer_row(
+    layer_key: &str,
     layer: &str,
     count: usize,
     open: bool,
+    depth: usize,
+    icon: gpui_kit::assets::IconName,
     entity: &Entity<DataObjectsTab>,
     cx: &App,
 ) -> AnyElement {
     let colors = cx.theme().colors;
     let muted = colors.muted_foreground;
-    let row_id = format!("data-object-schema-{schema_key}");
-    let toggle_key = schema_key.to_string();
+    let row_id = format!("data-object-layer-{layer_key}");
+    let toggle_key = layer_key.to_string();
     let entity = entity.clone();
     div()
         .id(SharedString::from(row_id.clone()))
-        .debug_selector(|| "data-object-schema-row".to_string())
+        .debug_selector(|| "data-object-layer-row".to_string())
         .h_flex()
         .items_center()
         .gap_2()
@@ -2653,13 +2694,9 @@ fn source_schema_row(
                 cx.notify();
             });
         })
-        .child(tree::indent_spacer(ui::TREE_INDENT, 1))
+        .child(tree::indent_spacer(ui::TREE_INDENT, depth))
         .child(tree::disclosure_slot().child(tree::disclosure_icon(open, muted)))
-        .child(
-            Icon::new(gpui_kit::assets::IconName::Folder)
-                .xsmall()
-                .text_color(muted),
-        )
+        .child(Icon::new(icon).xsmall().text_color(muted))
         .child(
             div()
                 // 名称按内容宽、**不再吃满一行**：计数紧跟名称（2026-11-25 用户口径：
@@ -2862,7 +2899,9 @@ fn source_table_leaf_row(
         .border_b_1()
         .border_color(colors.border)
         .hover(|s| s.bg(colors.list_hover))
-        .child(tree::indent_spacer(ui::TREE_INDENT, 2))
+        // 缩进 = `TREE_INDENT × 3`：源库表在「连接 → 数据库 → schema」之下，
+        // 比联邦源（别名 → schema → 表，缩进 2）多一层
+        .child(tree::indent_spacer(ui::TREE_INDENT, 3))
         .child(tree::disclosure_slot())
         .child(
             Icon::new(gpui_kit::assets::IconName::Table)
@@ -2879,7 +2918,7 @@ fn source_table_leaf_row(
                 .text_ellipsis()
                 .child(leaf.name.clone()),
         )
-        // 三级树下 schema 已进第二层分组行，这里不再重复印 `catalog.schema`
+        // 四层树里 catalog / schema 已进上面的数据库行与 schema 行，这里不再重复印
         // 铁律 G 第 30 条 + 第 42 条：源段这条是**源库里的表**（数据还在源库），
         // 小标说清它属于哪一段；行尾不摆「选用」按钮，动作走右键。
         .child(Tag::secondary().rounded_full().flex_none().child(pill))

@@ -22,7 +22,10 @@ use crate::components::data_objects::{self, Object, SourceRef};
 #[derive(Debug, Clone)]
 pub enum Kids {
     Mounted(Vec<engine::duckdb::accel::MountedTable>),
-    Connection(Vec<Object>),
+    /// 连接行：`catalog` 是这一行在分析实例里的 catalog 名（= 挂载别名 = 登记表的
+    /// `alias`），面板拿它当「数据库」层的显示名（四层树的第二层）；`leaves` 是这层
+    /// catalog 下的表 / 视图。
+    Connection { catalog: String, leaves: Vec<Object> },
 }
 
 /// 一次列举的回执（成功 / 失败都带 key，UI 侧据此写回该行缓存）
@@ -165,16 +168,22 @@ fn connection_kids(
     display: &str,
 ) -> Result<Kids, String> {
     if let Some(instance) = engine::duckdb::instance::current()
-        && instance.alias_for_conn(conn_id).is_some() {
+        && let Some(catalog) = instance.alias_for_conn(conn_id) {
             return instance
                 .list_mounted_tables_for_conn(conn_id)
-                .map(|tables| Kids::Connection(connection_leaves(conn_id, &tables)));
+                .map(|tables| Kids::Connection {
+                    leaves: connection_leaves(conn_id, &tables),
+                    catalog,
+                });
         }
     if let Some(path) = mounted_file.filter(|path| engine::duckdb::file_view::is_database_file(path))
     {
         let alias = engine::duckdb::file_view::alias_for(path);
         return engine::duckdb::file_view::list_tables_global(&alias)
-            .map(|tables| Kids::Connection(connection_leaves(conn_id, &tables)));
+            .map(|tables| Kids::Connection {
+                leaves: connection_leaves(conn_id, &tables),
+                catalog: alias,
+            });
     }
     Err(format!(
         "「{display}」这一刻没挂进分析实例，没有表可列：先在这条连接上开「本地加速」；\
@@ -187,6 +196,9 @@ fn connection_kids(
 /// catalog 一律留空：`MountedTable` 的 schema 已经是**源库自己的**一层（MySQL 是库名、
 /// PG 是 schema、本机库文件是 `main`），拼 `schema.表` 就是这条连接上的合法取样名；
 /// 硬塞 DuckDB 侧别名反而会让洞察取样 SQL 在源连接上跑不通。
+///
+/// 面板要的「数据库」层名字（ATTACH 后的 catalog 名）由父级 [`Kids::Connection::catalog`]
+/// 单独带，不写进 `srctable:` 键——键里那一段是**源库方言**的限定名，两件事不能混。
 fn connection_leaves(
     conn_id: &str,
     tables: &[engine::duckdb::accel::MountedTable],
@@ -223,7 +235,7 @@ mod tests {
                 );
                 assert!(reason.contains("演示连接"), "报错要用行上的名字：{reason}");
             }
-            Ok(Kids::Mounted(_)) | Ok(Kids::Connection(_)) => unreachable!(),
+            Ok(Kids::Mounted(_)) | Ok(Kids::Connection { .. }) => unreachable!(),
         }
     }
 }

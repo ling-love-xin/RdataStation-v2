@@ -1359,7 +1359,10 @@ fn bucket_by_label<T, F: Fn(&T) -> String>(items: &[T], label_of: F) -> Vec<(Str
         .collect()
 }
 
-/// 已挂载源的叶子按 schema 分组（三级树第二层）。
+/// 已挂载源的叶子按 schema 分组（联邦 / 加速 / 文件库源行下面的那一层）。
+///
+/// 这些源行**本身就是 catalog**（行名 = 别名），所以它们从 schema 起分；
+/// 连接行多一层「数据库」，见 [`conn_schema_groups`] 与面板的四层树。
 ///
 /// 按**首见顺序**切段（引擎列举时已按 schema、名字排好，这里不再重排——再排一次
 /// 就可能与「复制限定名」抄走的顺序对不上）。
@@ -1372,21 +1375,21 @@ pub fn schema_groups(tables: &[engine::duckdb::accel::MountedTable]) -> Vec<(Str
     })
 }
 
-/// 源库连接（`srctable:` 行）按 catalog + schema 分组：同一棵三级树的第二层。
+/// 源库连接（`srctable:` 行）按 **schema** 分组：四层树里「数据库」下面那一层的分桶。
 ///
-/// 层名在 catalog 与 schema 都有时写 `catalog.schema`（源库的 catalog 就是库名，
-/// 少了它分不清 `orders.main` 与 `bi.main`）。反解不出身份的行走 `main`——
-/// 与其丢一行，不如把它挂在一个说明得通的分组下。
+/// catalog 段**不参与分桶**：catalog 是这条连接在分析实例里的别名，整个连接只有
+/// 一个，已经提成独立一层（`Kids::Connection::catalog` → 面板的数据库行）。
+/// 把 catalog 拼进层名会让同一棵树上出现两层名字互相包含的行（`rds_src.public`），
+/// 用户既数不清层数，也没法照着这个层名写 SQL。
+///
+/// 反解不出身份的行走 `main`——与其丢一行，不如把它挂在一个说明得通的分组下
+/// （`main` 也是 DuckDB 文件源的空 schema 归并口，与 [`schema_groups`] 同一口径）。
 pub fn conn_schema_groups(children: &[Object]) -> Vec<(String, Vec<usize>)> {
     bucket_by_label(children, |child| {
         source_table_parts(&child.key)
-            .map(|(_, catalog, schema, _)| {
-                match (catalog.is_empty(), schema.is_empty()) {
-                    (false, false) => format!("{catalog}.{schema}"),
-                    (false, true) => catalog.to_string(),
-                    (true, false) => schema.to_string(),
-                    (true, true) => "main".to_string(),
-                }
+            .map(|(_, _, schema, _)| match schema.is_empty() {
+                true => "main".to_string(),
+                false => schema.to_string(),
             })
             .unwrap_or_else(|| "main".to_string())
     })
@@ -1878,7 +1881,7 @@ pub fn collect(shared: &Shared) -> Collected {
 
     // 挂在分析实例上的源连接：树根写**实际别名**（冲突已被拒绝，不会再有 `_2` 后缀），
     // 连接名进 note。用户要认「这是哪条连接」，但树根必须与 `duckdb_databases()`
-    // 里那个 catalog 名一致，否则三级树的第一层就跟事实对不上。
+    // 里那个 catalog 名一致，否则展开出来的「数据库」层就跟事实对不上。
     let accel_sources = {
         let connections = shared.connections.borrow();
         engine::duckdb::instance::current()
@@ -2798,7 +2801,7 @@ mod tests {
         );
     }
 
-    /// 三级树的第二层：叶子按 schema 切段，同一 schema 的连续下标归一组。
+    /// 源行下面的 schema 层：叶子按 schema 切段，同一 schema 的连续下标归一组。
     /// 乱序输入也按**首见顺序**分组，不按名字重排。
     #[test]
     fn schema_groups_split_leaves_by_schema_in_first_seen_order() {
@@ -2827,10 +2830,10 @@ mod tests {
         assert_eq!(super::schema_groups(&reversed)[0].0, "sales");
     }
 
-    /// 源库连接的表行（`srctable:`）按 catalog + schema 分组：`orders.main` 与
-    /// `bi.main` 必须是两组，不能合成一个 `main`。
+    /// 源库连接的表行（`srctable:`）只按 schema 分组：catalog 段已提成独立一层
+    /// （数据库行），不能再拼进层名，否则树上会出现 `orders.main` 这种「两层并一层」。
     #[test]
-    fn conn_schema_groups_keep_catalog_in_the_label() {
+    fn conn_schema_groups_drop_the_catalog_part() {
         use super::source_table_object;
         let rows = vec![
             source_table_object("C_1", "orders", "main", "t1"),
@@ -2838,11 +2841,11 @@ mod tests {
             source_table_object("C_1", "bi", "main", "t3"),
         ];
         let groups = super::conn_schema_groups(&rows);
-        assert_eq!(groups.len(), 2);
-        assert_eq!(groups[0].0, "orders.main");
-        assert_eq!(groups[0].1, vec![0, 1]);
-        assert_eq!(groups[1].0, "bi.main");
-        assert_eq!(groups[1].1, vec![2]);
+        // 同一 catalog 的两张表并进一组；不同 catalog 但同 schema 也并进同一组
+        // （catalog 层在上面的数据库行，那里才是区分点）
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].0, "main");
+        assert_eq!(groups[0].1, vec![0, 1, 2]);
     }
 
     /// 三态 = 登记 × 挂载（规格 §3）。四种组合只有三种会被摆到界面上；

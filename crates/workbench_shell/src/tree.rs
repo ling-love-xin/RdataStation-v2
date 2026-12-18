@@ -153,7 +153,7 @@ pub fn row_sizes(
 ///
 /// 没有底色、没有圆角、没有最小宽——只要一行 `text_xs` 的弱色数字，跟在组名后
 /// `GROUP_COUNT_GAP + 行 gap_1`（≈ 两个字宽）的位置。有样式反而突兀。
-/// 位置间隔由 [`GroupHeader::count`] 统一套；`source_schema_row` 这类「名左数右」的行
+/// 位置间隔由 [`GroupHeader::count`] 统一套；`source_layer_row` 这类「名左数右」的行
 /// 直接用它做尾部即可（同一套字色 / 字号，不另造胶囊）。
 pub fn group_count(count: usize, color: Hsla) -> Div {
     div()
