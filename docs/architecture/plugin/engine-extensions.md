@@ -1047,3 +1047,36 @@ node docs/architecture/plugin/prototype/check-prototypes.mjs  engine-extensions.
 **仍未做**：窗口里没有跨扩展的「全量时间线」（单扩展可展开到 200 条，全局时间线属于 §4.3 的独立审计视图）；
 `missing` 动作目前由 reconcile 判定，未必每次都有对应行；装上之后详情里的「文件校验和」要等下一次
 LOAD / 校验才出现（降级路径只写动作行，不写终态指纹，理由见 §16.12.2.1）。
+
+### 16.13 「校验」此前是死代码：现在接上了
+
+**证据（不是猜）**：`rg "extensions::verify" crates/workbench/src` → 0 命中。也就是说 engine 有
+`verify()`、原型有 `data-act="verify"`、留痕里有 `verify` 的动作文案，但**界面上没有任何一个入口能发起它**。
+用户能在「最近活动」里看到历史上的 `verify` 行，却不能对当下这份文件再校验一次——这是本轮
+「失败留痕」做完之后露出来的同一个洞。
+
+接线（最小改动，不加新面）：
+
+| 层 | 改动 |
+| --- | --- |
+| window `engine_capabilities.rs` | 详情动作区加 `校验`（ghost、`XSmall`），条件：`entry.registered`；`!entry.on_disk` 时置灰并换 tooltip 说明「没有可校验的内容」 |
+| panel `plugin_manager/extensions.rs` | 新增 `verify_extension(name)`：后台 `verify()` → 回主线程写 `notice` → `load_extensions`（校验会把指纹按现状写回，详情里的「文件校验和」必须跟着变） |
+| engine `verify.rs` | `verify` 拆成「壳 + `verify_impl`」，失败记 `verify` + `fail`（与 install / reconcile 同一口径） |
+
+两个刻意的选择：
+
+1. **指纹变了不算失败**：`VerifyVerdict::Changed` 时 notice 仍是成功色调——「同名重新编译」也会这样，
+   该说的话在 message 里（登记值 → 现值），不把它渲染成错误。真正的 fail 只给「校验不了」。
+2. **插件管理页那一行不加入口**：那一行是摘要（名字/偏差/状态 + 安装）。每行都挂一个「校验」
+   会把表变成按钮墙，而用户要校验时本来就会进详情。「最小设计」在这里就是「只放一处」。
+
+新增词条 2 条（zh/en）：校验的 tooltip、文件不在盘上的 tooltip。真库探针补第 ⑥ 段：
+`verify("不存在")` 必须失败且留下 `verify` + `fail` 行。
+
+```text
+cargo check -p rds-app                        exit 0，0 warning
+cargo test -p rds-engine --lib extensions                   ok. 42 passed
+cargo test -p rds-engine --test extension_activity_read     ok. 1 passed（6 段断言）
+cargo test -p rds-workbench -p rds-shared --lib             ok. 344 / 102
+cargo test -p rds-workbench --test ui_contract              ok. 10 passed
+```

@@ -54,7 +54,26 @@ pub struct VerifyOutcome {
 ///
 /// 只接受「已登记且文件在磁盘上」的扩展：没登记的东西该走认领或移出，
 /// 文件不在的没什么可算的。
+///
+/// 失败也留痕（同 [`super::reconcile_extension`] / [`super::install_to_extensions_dir`] 的口径）：
+/// 「为什么校验不了」和「校验结果是什么」是同一个问题的两面，缺一面用户就得猜。
 pub fn verify(name: &str) -> Result<VerifyOutcome, String> {
+    let result = verify_impl(name);
+    if let Err(error) = result.as_ref() {
+        super::activity::record_action_best_effort(
+            "ui",
+            "verify",
+            name,
+            "unknown",
+            "unknown",
+            Some(error),
+        );
+    }
+    result
+}
+
+/// [`verify`] 的本体
+fn verify_impl(name: &str) -> Result<VerifyOutcome, String> {
     let snapshot = inventory()?;
     let entry = snapshot
         .entries

@@ -1931,6 +1931,8 @@
   "只允许会话设置类语句（SET / USE / RESET / ALTER SESSION / PRAGMA）；SET GLOBAL、SET PERSIST 与其他语句会被拒绝": "Only session-setting statements are allowed (SET / USE / RESET / ALTER SESSION / PRAGMA); SET GLOBAL, SET PERSIST and other statements are rejected",
   "最近活动": "Recent activity",
   "查看全部（最近 {} 条）": "Show all (latest {})",
+  "文件不在磁盘上，没有可校验的内容": "The file is not on disk; nothing to verify",
+  "重算文件指纹并与登记值比对（不联网）；变更会记进留痕": "Recompute the file fingerprint and compare it with the registered value (offline); a change is recorded in the history",
   "读取留痕…": "Reading the trail…",
   "还没有留痕（安装 / 建连加载 / 校验 / 认领 / 移出 / 项目开关都会记一行）": "No trail yet (install / load on connect / verify / adopt / remove / project toggle each leave one row)",
   "加载": "Load",

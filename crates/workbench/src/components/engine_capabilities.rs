@@ -1024,6 +1024,29 @@ impl EngineCapabilitiesWindow {
                     }),
             );
         }
+        // 校验：重算这份文件的指纹并与登记值比对（不联网）。只对「已登记且在盘上」开放——
+        // 没登记的该走认领，文件不在的没东西可算（engine 侧会拒，这里先把不可点的先灰掉）。
+        if entry.registered {
+            has_actions = true;
+            let verify_name = entry.name.clone();
+            let verify_manager = self.manager.clone();
+            actions = actions.child(
+                Button::new("capabilities-verify")
+                    .label(SharedString::from(tr("校验")))
+                    .with_size(Size::XSmall)
+                    .disabled(busy || !entry.on_disk)
+                    .tooltip(if entry.on_disk {
+                        tr("重算文件指纹并与登记值比对（不联网）；变更会记进留痕")
+                    } else {
+                        tr("文件不在磁盘上，没有可校验的内容")
+                    })
+                    .on_click(move |_, _, app| {
+                        verify_manager.update(app, |panel, cx| {
+                            panel.verify_extension(verify_name.clone(), cx)
+                        });
+                    }),
+            );
+        }
         if matches!(entry.drift, Some(ExtensionDrift::UnregisteredOnDisk)) {
             has_actions = true;
             let adopt_manager = self.manager.clone();

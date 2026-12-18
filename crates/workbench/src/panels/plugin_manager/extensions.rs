@@ -28,7 +28,7 @@ use engine::duckdb::extensions::{
     allow_connection_extension, connection_extension_files, disable_project_ability,
     enable_project_ability, install_connection_extension, install_to_extensions_dir, inventory,
     load_connection_policy, project_ability_rows, reconcile_extension,
-    reinstall_to_extensions_dir, revoke_connection_extension, set_connection_auto_load,
+    reinstall_to_extensions_dir, revoke_connection_extension, set_connection_auto_load, verify,
 };
 
 use crate::ui;
@@ -586,6 +586,44 @@ impl super::PluginManagerPanel {
     /// 认领一个「没登记过」的扩展（登记进 `duckdb_extensions`，来源记本地文件）
     pub(crate) fn adopt_extension(&self, name: String, cx: &mut Context<Self>) {
         self.run_reconcile(ReconcileAction::Adopt, name, cx);
+    }
+
+    /// 校验一个已登记扩展：重算文件指纹，并与登记表里的值比对（不联网）
+    ///
+    /// 与装 / 移同一个壳：后台算（读整个文件、算 sha256），回主线程落 notice 再重读清单——
+    /// 校验会把指纹按现状写回，所以清单里的「文件校验和」这一行必须跟着变。
+    pub(crate) fn verify_extension(&self, name: String, cx: &mut Context<Self>) {
+        let board: Rc<RefCell<ExtensionBoard>> = self.extensions.clone();
+        {
+            let mut state = board.borrow_mut();
+            if state.busy.is_some() {
+                return;
+            }
+            state.busy = Some(name.clone());
+            state.notice = None;
+            state.pending_discard = None;
+        }
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let read_name = name.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { verify(&read_name) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let mut state = this.extensions.borrow_mut();
+                state.busy = None;
+                state.notice = Some(match result {
+                    // 指纹变了不是错误，是一句要看清的话：用 `true` 只表示「动作做完了」
+                    Ok(outcome) => (true, outcome.message),
+                    Err(error) => (false, error),
+                });
+                drop(state);
+                this.load_extensions(cx);
+            });
+        })
+        .detach();
     }
 
     /// 第一次点「移出」：只置一个待确认标记，不动文件

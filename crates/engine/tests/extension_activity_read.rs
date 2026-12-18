@@ -113,4 +113,17 @@ fn recent_activity_reads_back_policy_change_and_alias_rows() {
             .any(|row| row.action == "remove" && row.result == "fail"),
         "失败的处置必须留下 fail 行：{failed:?}"
     );
+
+    // ⑥ 校验失败同样要留一行（窗口的「校验」按钮就走这条：清单里没有 → 直接拒）
+    assert!(
+        rds_engine::duckdb::extensions::verify("definitely_not_installed_ext").is_err(),
+        "校验一个不存在的东西必须失败"
+    );
+    let verify_rows = recent_activity("definitely_not_installed_ext", 10).expect("读校验留痕");
+    assert!(
+        verify_rows
+            .iter()
+            .any(|row| row.action == "verify" && row.result == "fail"),
+        "失败的校验必须留下 verify+fail 行：{verify_rows:?}"
+    );
 }
