@@ -615,15 +615,14 @@ system.total_bytes_spilled = 0
 
 即：用户"入口也没有了"的直接原因是**面板空白**（面板里的东西一个都看不到）；面板本身不承载扩展入口。
 
-**已落地（2026-12-11 下午，用户确认「请加一个入口吧」）**：页脚新增「引擎扩展」按钮
+**已落地（2026-12-11 下午，用户确认「请加一个入口吧」）**：页脚新增「能力扩展」按钮
 （`engine-health-open-extensions`，与「打开设置 · 洞察」同排）→ 先 `popover.dismiss`，再
-`shared.show_engine_extensions`。落点**两度改判**：先「右侧 Sheet（宽 42 rem）」，同日第三批
-（用户：「这两个 sheet 从按钮处弹出，不要为了铺满而铺满」）改为**打开中央「插件管理」页 +
-`expand_extensions`**——浮层形态只留状态栏 chip 一处，原因是 `Popover` 不能嵌套（内层 trigger
-会随外层关闭而卸载，点一下连消两层）。
-新增接线：`PluginManagerPanel::expand_extensions`（幂等展开）+ `Shared::open_engine_extensions`
-（tab 落点）+ `Shared::engine_extensions_popover`（状态栏 chip 的浮层端口）。
-决策与落点见 `docs/architecture/plugin/engine-extensions.md` §12 / §13。
+`shared.show_engine_extensions`。落点**三度改判**：先「右侧 Sheet（宽 42 rem）」，同日第三批
+（用户：「这两个 sheet 从按钮处弹出，不要为了铺满而铺满」）改为「打开中央「插件管理」页 +
+`expand_extensions`」，2026-12-18 定回**独立窗口**（`components/engine_capabilities.rs`）。
+`expand_extensions` 已随旧浮层模块一起删除；现在这条路径和状态栏 chip 共用同一个窗口端口。
+新增接线：`Shared::open_engine_extensions`（开窗 / 前置）+ `Shared::engine_extensions`（chip 摘要缓存）。
+决策与落点见 `docs/architecture/plugin/engine-extensions.md` §16。
 
 **同日第二批**：状态栏 `cap_chip`（`扩展 ?` / `扩展 · N 处偏差` / `扩展 N/M`）也补上了，排在
 `engine_chip` 左侧（`.children(mock_chip).child(cap_chip).child(engine_chip)`）。数字走

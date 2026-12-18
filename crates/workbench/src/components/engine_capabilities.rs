@@ -19,6 +19,7 @@
 //! 单实例：窗口句柄 + 视图弱引用存 `Shared` 的槽位里（调用方持有），再次点入口只激活已有窗口。
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use engine::duckdb::extensions::{
@@ -306,6 +307,10 @@ struct Snapshot {
     policy: Vec<AbilityPolicyRow>,
     policy_error: Option<String>,
     policy_busy: Option<&'static str>,
+    /// 本项目策略文件路径（`<项目>/.RSmeta/duckdb/engine_extensions.policy`；没打开项目为 `None`）
+    policy_path: Option<PathBuf>,
+    /// 策略写入结果（`true` = 成功）；失败原文要显示，不能吞
+    policy_notice: Option<(bool, String)>,
     connection: Option<ConnectionPolicyView>,
     connection_busy: bool,
     connection_error: Option<String>,
@@ -324,6 +329,10 @@ impl Snapshot {
             policy: board.policy.clone(),
             policy_error: board.policy_error.clone(),
             policy_busy: board.policy_busy,
+            // 策略文件路径按「当前项目」现算：板子只记解析结果，不记路径。
+            policy_path: shared::duckdb_root::current_project()
+                .map(|root| paths::ProjectPaths::new(&root).engine_extensions_policy()),
+            policy_notice: board.policy_notice.clone(),
             connection: board.connection.clone(),
             connection_busy: board.connection_busy,
             connection_error: board.connection_error.clone(),
@@ -484,8 +493,11 @@ impl Render for EngineCapabilitiesWindow {
                 .child(resizable_panel().child(detail)),
         );
 
-        // 状态栏：清单摘要（左） / 本项目策略 + 用户连接开关（右）
-        let (allowed, abilities) = snapshot.allowed_abilities();
+        // ③ 项目策略层（用户点名的第三行）：只解释这份策略从哪来、解析成什么，
+        // 逐项开关留在 ② 的详情里，这里不重复放一排开关（§16.2）。
+        let policy_band = self.render_policy_band(&snapshot, &theme);
+
+        // 状态栏：清单摘要（左） / 用户连接开关（右）
         let mut status = StatusBar::new()
             .left(
                 div()
@@ -507,14 +519,7 @@ impl Render for EngineCapabilitiesWindow {
                         )
                     }),
             )
-            .right(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(tr_fmt("本项目允许 {}/{}", &[&allowed, &abilities]))
-                    .child(self.render_connection_switch(&snapshot, &theme, cx)),
-            );
+            .right(self.render_connection_switch(&snapshot, &theme, cx));
         if snapshot.error.is_some() || snapshot.connection_error.is_some() {
             status = status.right(
                 div()
@@ -563,6 +568,7 @@ impl Render for EngineCapabilitiesWindow {
                     .text_color(theme.colors.warning)
                     .child(SharedString::from(note.clone()))
             }))
+            .child(policy_band)
             .child(status)
     }
 }
@@ -943,6 +949,72 @@ impl EngineCapabilitiesWindow {
                 )
             })
             .into_any_element()
+    }
+
+    /// ③ 项目策略层：解释这份策略从哪来、解析成什么。
+    ///
+    /// 只读——逐项开关在 ② 的详情里（同一件事只留一个操作面）。这里回答三个问题：
+    /// 允许了几项、文件在哪、最近一次写入是成了还是失败了。
+    fn render_policy_band(&self, snapshot: &Snapshot, theme: &Theme) -> AnyElement {
+        let (allowed, abilities) = snapshot.allowed_abilities();
+        let mut band = div()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .border_t(ui::HAIRLINE)
+            .border_color(theme.colors.border)
+            .child(div().text_xs().child(tr("项目策略")))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(tr_fmt("本项目允许 {}/{}", &[&allowed, &abilities])),
+            );
+        band = match snapshot.policy_path.as_ref() {
+            Some(path) => band.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_ellipsis()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(tr_fmt("策略文件：{}", &[&path.display().to_string()])),
+            ),
+            None => band.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_ellipsis()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(tr("没有打开项目：项目策略跟着项目走")),
+            ),
+        };
+        // 读取失败与写入失败都要露出来：读失败时清单按「全禁」显示，不说清会像功能坏了。
+        if let Some(error) = snapshot.policy_error.clone() {
+            band = band.child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(theme.colors.danger)
+                    .child(SharedString::from(error)),
+            );
+        } else if let Some((ok, text)) = snapshot.policy_notice.clone() {
+            band = band.child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(if ok {
+                        theme.colors.success
+                    } else {
+                        theme.colors.danger
+                    })
+                    .child(SharedString::from(text)),
+            );
+        }
+        band.into_any_element()
     }
 
     /// 状态栏右端：用户连接「建连时自动加载扩展」开关（说明收进 tooltip，不占版面）

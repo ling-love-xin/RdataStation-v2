@@ -856,7 +856,7 @@ set_connection_auto_load}`（`duckdb/extensions/connection.rs`），界面在同
 |---|---|---|
 | 编译 | `cargo check -p rds-app`（连带 workbench） | 见 §16.9（实测记录） |
 | 单测 | `cargo test -p rds-workbench --lib -- engine_capabilities` | 见 §16.9 |
-| 契约测试 | `crates/workbench/tests/ui_contract.rs`：`engine_extensions_popover` 断言改为 `open_engine_extensions` | 已改 |
+| 契约测试 | `crates/workbench/tests/ui_contract.rs`：白名单 2026-12-11 起就有 `open_engine_extensions`，本轮只改语义注释（首次编辑误插了一条重复项，契约报错后已删） | 已改，10 项全绿 |
 | 真机点验 | —— | **未做**（需用户自己开窗口看；本机不擅自启动 GUI / 截图） |
 
 ### 16.8 仍未做（承接 §14.8）
@@ -891,3 +891,31 @@ cargo test -p rds-workbench -p rds-shared --lib
 | E0502：借板子 `Ref` 时又 `cx.listener` | `Ref` 借自 `cx` | `Snapshot::read` 先克隆，再在 render 里用 |
 
 **未提交**：本轮改动仍在工作区，`data_objects*` 三个文件的改动属于并行会话，不随本轮提交。
+### 16.10 补回用户点名的第三行（2026-12-18 二次补做）
+
+用户当时给的版式是四行：① 搜索定位 ② 清单（3/5 可拖）+ 详情 ③ **项目策略层** ④ 连接开关。
+第一版实现把 ③ 折成了「详情里逐项开关 + 状态栏一句 `本项目允许 x/5`」——功能没丢，但**那一行没了**，
+用户也看不到策略文件在哪。原型 `prototype/engine-extensions.html` 里 `#policy` 那一块本来就是只读解释条
+（"从哪来、解析成什么"），与实现不一致。
+
+补回的形状（`render_policy_band`，夹在主体与状态栏之间一条）：
+
+```text
+项目策略   本项目允许 3/5   策略文件：<项目>\.RSmeta\duckdb\engine_extensions.policy   ……   读取/写入失败原文
+```
+
+- 只读：逐项开关仍在 ② 的详情里改，这一条不重复放一排开关（与原型 §③ 的口径一致）；
+- 状态栏右端因此只留「用户连接」开关，不再重复 `本项目允许 x/5`；
+- 读失败与写失败都露在这里：`policy_error`（修好前清单按全禁显示，不说清会像功能坏了）、
+  以及 `policy_notice`（写盘回执，成功绿 / 失败红）——第一版窗口把 `policy_notice` 整个略过了，
+  开关写失败时界面只会"没反应"；
+- 路径按当前项目现算（`duckdb_root::current_project()` + `ProjectPaths::engine_extensions_policy()`），
+  不从板子另存一份，避免切项目后指向旧目录；路径过长走 ellipsis，不换行撑高这一条。
+
+### 16.11 §16 期间的返工记录（同一轮内）
+
+| 现象 | 成因 | 处理 |
+|---|---|---|
+| 详情栏只有一条 144px 的缝能看信息 | 事实清单 + 动作 + 确认条被整体塞进 `max_h 9rem` 的滚动条 | 拆两段：事实区 `flex_1` 自己滚，动作区钉底并单独限高 |
+| 契约测试 `shared_fields_are_whitelisted` 红 | 白名单里 2026-12-11 就有 `open_engine_extensions`，本轮又在字母序位置插了一条重复项 | 删重复项、只留原有那条并更新语义注释 |
+| `（清单里没有记路径）` 显示成键名 | 该 `tr()` 键只在代码里出现，词表没加 | zh/en 补键；用脚本把文件里 57 个 `tr/tr_fmt` 键与两份 JSON 交叉核对，缺失归零 |
