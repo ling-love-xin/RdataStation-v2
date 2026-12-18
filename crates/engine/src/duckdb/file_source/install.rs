@@ -1,0 +1,368 @@
+//! 文件源安装 / 卸载 / 清点（碰 DuckDB，但只在项目分析库上）。
+//!
+//! 口径见 `docs/architecture/layout/add-source-spec.md` §5 / §8：
+//! - 一个文件源 = 项目分析库里一个 `src_*` schema，**整建整删**；
+//! - 执行走事务：任一语句失败整源回滚，不留半个 schema；
+//! - 产物清单以 `information_schema` 为真相源（不靠解析 SQL 猜）；
+//! - 不新开文件连接：借 `ProjectDatabaseManager::with_analysis_connection` 的会话克隆。
+//!
+//! 分两层：`install_with` / `uninstall_with` 只认一条 `&Connection`（可单测、可复用），
+//! `install` / `uninstall` 才是"项目分析库"入口（负责借句柄 + 拿挂载锁）。
+
+use std::path::Path;
+
+use duckdb::Connection;
+
+use super::model::{Draft, InstalledObject, IssueLevel, PlannedObject};
+use super::sql::{check, is_source_schema, plan, planned_objects, quote_ident};
+
+/// 在项目分析库上装一个文件源。
+///
+/// `replace = false`：schema 必须不存在（新建源）；
+/// `replace = true`：同 schema 里 `CREATE OR REPLACE`（重建源，不删用户手加的对象）。
+///
+/// 注意：重建只覆盖**本次计划里出现的名字**；上一版有、这一版没有的对象会留在 schema 里
+/// （这是 spec §8 的取舍：宁可留残留，也不整 schema 删掉用户手加的东西）。
+pub fn install(
+    db_path: &Path,
+    draft: &Draft,
+    replace: bool,
+) -> Result<Vec<InstalledObject>, String> {
+    // 装扩展 / ATTACH / DDL 都动同一批进程级资源，串起来（见 `accel::mount_lock`）
+    let _mount = crate::duckdb::accel::mount_lock();
+    rds_store::persistence::project_db::ProjectDatabaseManager::with_analysis_connection(
+        db_path,
+        |conn| install_with(conn, draft, replace),
+    )
+}
+
+/// 移除一个文件源（`DROP SCHEMA … CASCADE`；schema 不存在则视为已移除）。
+pub fn uninstall(db_path: &Path, schema: &str) -> Result<(), String> {
+    if !db_path.is_file() {
+        // 分析库还没建 = 没有这个源；不要为了删空去建一个库
+        return Ok(());
+    }
+    let _mount = crate::duckdb::accel::mount_lock();
+    rds_store::persistence::project_db::ProjectDatabaseManager::with_analysis_connection(
+        db_path,
+        |conn| uninstall_with(conn, schema),
+    )
+}
+
+/// 清点某个 schema 里的产物（schema 不存在 → 空清单，不报错）。
+pub fn list_objects(db_path: &Path, schema: &str) -> Result<Vec<InstalledObject>, String> {
+    if !db_path.is_file() {
+        return Ok(Vec::new());
+    }
+    rds_store::persistence::project_db::ProjectDatabaseManager::with_analysis_connection(
+        db_path,
+        |conn| list_objects_with(conn, schema),
+    )
+}
+
+/// schema 是否已存在（新建源前的占用检查）。
+pub fn schema_exists(db_path: &Path, schema: &str) -> Result<bool, String> {
+    if !db_path.is_file() {
+        return Ok(false);
+    }
+    rds_store::persistence::project_db::ProjectDatabaseManager::with_analysis_connection(
+        db_path,
+        |conn| schema_exists_with(conn, schema),
+    )
+}
+
+// ===== 只认连接的一层（可单测） =============================================
+
+/// 在给定连接上装源：校验 → 事务执行 → 清点对账 → 提交。
+pub(super) fn install_with(
+    conn: &Connection,
+    draft: &Draft,
+    replace: bool,
+) -> Result<Vec<InstalledObject>, String> {
+    if !is_source_schema(&draft.schema) {
+        return Err(format!(
+            "schema 名必须是 `src` / `src_*`（全小写 ascii），收到 `{}`",
+            draft.schema
+        ));
+    }
+    let expected = planned_objects(draft);
+    if expected.is_empty() {
+        return Err("没有可建的产物（没有生效的组，或组内没有文件）".to_string());
+    }
+    ensure_files_exist(draft)?;
+
+    let ddl = plan(draft);
+    let issues = check(&ddl, &draft.schema);
+    let errors: Vec<&str> = issues
+        .iter()
+        .filter(|issue| issue.level == IssueLevel::Error)
+        .map(|issue| issue.message.as_str())
+        .collect();
+    if !errors.is_empty() {
+        return Err(format!("SQL 校验未通过：{}", errors.join("；")));
+    }
+
+    if !replace && schema_exists_with(conn, &draft.schema)? {
+        return Err(format!(
+            "schema `{}` 已被占用；换个源名，或按「重建」覆盖",
+            draft.schema
+        ));
+    }
+
+    conn.execute_batch("BEGIN TRANSACTION")
+        .map_err(|error| format!("开启事务失败：{error}"))?;
+
+    let outcome = run_and_verify(conn, &ddl, &expected, &draft.schema);
+    match outcome {
+        Ok(objects) => {
+            conn.execute_batch("COMMIT")
+                .map_err(|error| format!("提交事务失败：{error}"))?;
+            Ok(objects)
+        }
+        Err(error) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(error)
+        }
+    }
+}
+
+fn run_and_verify(
+    conn: &Connection,
+    ddl: &str,
+    expected: &[PlannedObject],
+    schema: &str,
+) -> Result<Vec<InstalledObject>, String> {
+    conn.execute_batch(ddl)
+        .map_err(|error| format!("建对象失败（已回滚）：{error}"))?;
+    let objects = list_objects_with(conn, schema)?;
+    let missing: Vec<&PlannedObject> = expected
+        .iter()
+        .filter(|planned| {
+            !objects
+                .iter()
+                .any(|object| object.name.eq_ignore_ascii_case(&planned.name))
+        })
+        .collect();
+    if !missing.is_empty() {
+        let names = missing
+            .iter()
+            .map(|object| object.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" / ");
+        return Err(format!("计划里有对象没建出来：{names}（已回滚）"));
+    }
+    Ok(objects)
+}
+
+pub(super) fn uninstall_with(conn: &Connection, schema: &str) -> Result<(), String> {
+    if !is_source_schema(schema) {
+        return Err(format!("拒绝删除非文件源 schema：`{schema}`"));
+    }
+    conn.execute_batch(&format!(
+        "DROP SCHEMA IF EXISTS {} CASCADE;",
+        quote_ident(schema)
+    ))
+    .map_err(|error| format!("删除 schema `{schema}` 失败：{error}"))
+}
+
+pub(super) fn list_objects_with(
+    conn: &Connection,
+    schema: &str,
+) -> Result<Vec<InstalledObject>, String> {
+    let mut statement = conn
+        .prepare(
+            "SELECT table_schema, table_name, table_type \
+             FROM information_schema.tables \
+             WHERE table_catalog = current_database() AND table_schema = ?1 \
+             ORDER BY table_name",
+        )
+        .map_err(|error| format!("准备清点语句失败：{error}"))?;
+    let rows = statement
+        .query_map([schema], |row| {
+            Ok(InstalledObject {
+                schema: row.get(0)?,
+                name: row.get(1)?,
+                table_type: row.get(2)?,
+            })
+        })
+        .map_err(|error| format!("清点 schema `{schema}` 失败：{error}"))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("读取清点结果失败：{error}"))
+}
+
+pub(super) fn schema_exists_with(conn: &Connection, schema: &str) -> Result<bool, String> {
+    let mut statement = conn
+        .prepare(
+            "SELECT count(*) FROM information_schema.schemata \
+             WHERE catalog_name = current_database() AND schema_name = ?1",
+        )
+        .map_err(|error| format!("准备 schema 检查失败：{error}"))?;
+    let count: i64 = statement
+        .query_row([schema], |row| row.get(0))
+        .map_err(|error| format!("检查 schema `{schema}` 失败：{error}"))?;
+    Ok(count > 0)
+}
+
+/// 视图是惰性的（建视图不读文件），所以"文件还在不在"必须在装之前自己查。
+fn ensure_files_exist(draft: &Draft) -> Result<(), String> {
+    let mut missing: Vec<&str> = Vec::new();
+    for group in draft.effective_groups() {
+        for file in &group.files {
+            if !Path::new(&file.path).is_file() {
+                missing.push(&file.path);
+            }
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let detail = missing
+        .iter()
+        .take(5)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let more = if missing.len() > 5 {
+        format!("（另有 {} 个）", missing.len() - 5)
+    } else {
+        String::new()
+    };
+    Err(format!("源文件不在了：{detail}{more}；重新扫描再装"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::duckdb::file_source::model::{DataForm, GroupDraft, GroupKind, SourceFile};
+    use std::fs;
+    use std::io::Write;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("rds-install-{tag}-{nanos}"));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn csv(dir: &Path, name: &str) -> std::path::PathBuf {
+        let path = dir.join(name);
+        let mut file = fs::File::create(&path).expect("create csv");
+        file.write_all(b"id,name\n1,x\n2,y\n").expect("write csv");
+        path
+    }
+
+    fn draft_with(schema: &str, files: Vec<std::path::PathBuf>, form: DataForm) -> Draft {
+        let mut draft = Draft::empty();
+        draft.name = "测试源".to_string();
+        draft.schema = schema.to_string();
+        draft.roots = files
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect();
+        let mut group = GroupDraft::new(
+            GroupKind::Csv,
+            files
+                .iter()
+                .map(|path| SourceFile {
+                    path: path.display().to_string(),
+                    size: fs::metadata(path).map(|meta| meta.len()).unwrap_or(0),
+                })
+                .collect(),
+        );
+        group.form = form;
+        draft.groups = vec![group];
+        draft
+    }
+
+    fn memory() -> Connection {
+        Connection::open_in_memory().expect("open memory duckdb")
+    }
+
+    #[test]
+    fn view_and_materialized_are_built_then_uninstalled() {
+        let dir = temp_dir("build");
+        let a = csv(&dir, "a.csv");
+        let b = csv(&dir, "b.csv");
+        let conn = memory();
+
+        let draft = draft_with("src_demo", vec![a.clone(), b.clone()], DataForm::View);
+        let objects = install_with(&conn, &draft, false).expect("install view");
+        assert_eq!(objects.len(), 1, "合并档应是一张对象");
+        assert!(objects[0].is_view());
+        assert!(
+            objects[0].name.ends_with("_csv"),
+            "合并档名字按 `<父目录>_csv` 派生，实际 {}",
+            objects[0].name
+        );
+
+        // 同名再装一次（非 replace）必须拒绝
+        let error = install_with(&conn, &draft, false).expect_err("schema 已占用");
+        assert!(error.contains("已被占用"), "{error}");
+
+        // 重建：CREATE OR REPLACE 成功
+        install_with(&conn, &draft, true).expect("replace view");
+
+        uninstall_with(&conn, "src_demo").expect("uninstall");
+        assert_eq!(list_objects_with(&conn, "src_demo").expect("list"), vec![]);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn per_file_materialized_creates_tables() {
+        let dir = temp_dir("perfile");
+        let a = csv(&dir, "a.csv");
+        let b = csv(&dir, "b.csv");
+        let conn = memory();
+
+        let mut draft = draft_with("src_mat", vec![a.clone(), b.clone()], DataForm::Materialized);
+        draft.groups[0].shape = crate::duckdb::file_source::model::Shape::PerFile;
+        let objects = install_with(&conn, &draft, false).expect("install tables");
+        assert_eq!(objects.len(), 2);
+        assert!(objects.iter().all(|object| !object.is_view()));
+        assert_eq!(
+            objects
+                .iter()
+                .map(|object| object.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a", "b"]
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn missing_files_block_install_and_bad_schema_is_rejected() {
+        let dir = temp_dir("missing");
+        let a = csv(&dir, "a.csv");
+        let conn = memory();
+        let draft = draft_with("src_gone", vec![a.clone()], DataForm::View);
+        fs::remove_file(&a).expect("remove csv");
+        let error = install_with(&conn, &draft, false).expect_err("file gone");
+        assert!(error.contains("源文件不在了"), "{error}");
+
+        let mut bad = draft.clone();
+        bad.schema = "main".to_string();
+        let error = install_with(&conn, &bad, false).expect_err("bad schema");
+        assert!(error.contains("src"), "{error}");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn uninstall_refuses_foreign_schema_and_is_idempotent() {
+        let conn = memory();
+        let error = uninstall_with(&conn, "main").expect_err("must refuse");
+        assert!(error.contains("拒绝删除"), "{error}");
+        // 不存在也算成功
+        uninstall_with(&conn, "src_absent").expect("idempotent");
+    }
+
+    #[test]
+    fn list_objects_is_empty_for_unknown_schema() {
+        let conn = memory();
+        assert_eq!(list_objects_with(&conn, "src_none").expect("list"), vec![]);
+        assert!(!schema_exists_with(&conn, "src_none").expect("exists"));
+    }
+}

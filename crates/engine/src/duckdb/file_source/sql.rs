@@ -14,6 +14,16 @@ use super::model::{DataForm, Draft, GroupDraft, GroupKind, Issue, PlannedObject,
 /// schema 统一前缀：`src_*`。面板按这个前缀认"文件源"。
 pub const SCHEMA_PREFIX: &str = "src_";
 
+/// 是不是文件源的 schema 名（`src` 或 `src_*`，全小写 ascii + 下划线）。
+///
+/// 两条用途：面板认出"哪些 schema 属于文件源"；卸载前挡掉 `DROP SCHEMA main`。
+pub fn is_source_schema(name: &str) -> bool {
+    if name.is_empty() || !name.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_') {
+        return false;
+    }
+    name == "src" || name.starts_with(SCHEMA_PREFIX)
+}
+
 /// 标识符引用（双引号，内部双写）。
 pub fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
@@ -615,6 +625,18 @@ mod tests {
         assert_eq!(slug("2024 销售月报"), "2024");
         assert_eq!(slug("销售月报"), "");
         assert_eq!(slug("a__b"), "a_b");
+    }
+
+    #[test]
+    fn source_schema_guard_accepts_only_src_names() {
+        assert!(is_source_schema("src"));
+        assert!(is_source_schema("src_sales_2024"));
+        assert!(!is_source_schema(""));
+        assert!(!is_source_schema("main"));
+        assert!(!is_source_schema("rds_archive"));
+        assert!(!is_source_schema("src-x"));
+        assert!(!is_source_schema("SRC_x"));
+        assert!(!is_source_schema("src_x; DROP SCHEMA main"));
     }
 
     #[test]
