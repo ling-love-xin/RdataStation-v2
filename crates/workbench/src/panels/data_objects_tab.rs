@@ -38,7 +38,7 @@ use std::sync::Arc;
 use workbench_shell::panel_toolbar::PanelToolbar;
 use workbench_shell::{tree, ui};
 
-use crate::components::data_objects::{self, ExpandVia, Group};
+use crate::components::data_objects::{self, Channel, ExpandVia, Group};
 use crate::view::RightPanel;
 
 use super::Shared;
@@ -180,6 +180,13 @@ pub struct DataObjectsTab {
     /// 在 `refresh` 里算一次、渲染纯读：这一层是**本地数据**（项目分析库的清单 + 资产清单
     /// 都已经在手里），不像远端连接那样要过 worker——所以它不进 `source_children`。
     analytics_children: Vec<(String, data_objects::Object)>,
+    /// 这次刷新时有没有打开项目。
+    ///
+    /// 空的分析库清单有三种来源（没项目 / 读失败 / 真没表），展开说明行必须分得开：
+    /// 没项目时说「打开项目才有表」才不误导，见 [`Self::analytics_empty_notice`]。
+    project_open: bool,
+    /// `analytics` 底座被用户从视图卸下了吗（`hidden_bases`，见 [`data_objects::is_analytics_hidden`]）。
+    analytics_hidden: bool,
 }
 
 impl DataObjectsTab {
@@ -219,6 +226,8 @@ impl DataObjectsTab {
             rows_cache: None,
             tables_error: None,
             analytics_children: Vec::new(),
+            project_open: false,
+            analytics_hidden: false,
         };
         tab.refresh(cx);
         tab
@@ -443,8 +452,11 @@ impl DataObjectsTab {
             .map(|conn| conn.id.clone())
             .collect();
         self.registrations = collected.registered_sources.clone();
-        // 表清单读不到就别装「空库」：原因留在状态栏（见 render 的 status_bar）
+        // 表清单读不到就别装「空库」：原因留在状态栏（见 render 的 status_bar），
+        // 展开说明行也用它区分「读失败」与「真没表」
         self.tables_error = collected.tables_error.clone();
+        self.project_open = collected.project_open;
+        self.analytics_hidden = data_objects::is_analytics_hidden(&collected);
         collected.assets = self.assets_from_panel(cx);
         // 资产行单独存一份：`Object` 只带名字与版本，构造来源还要本体路径
         *self.shared.data_object_assets.borrow_mut() = collected.assets.clone();
@@ -1749,12 +1761,19 @@ impl DataObjectsTab {
                         )
                     })
                     .when(tier.shows_channel(), |el| {
+                        // 「?」只挂联邦档：这一档的措辞最容易让人以为软件在做分布式执行，
+                        // 实际只是同一会话里 ATTACH 多个源之后的多源查询。
+                        let federated = matches!(object.channel, Channel::Federated);
+                        let hint_key = object.key.clone();
                         el.child(
                             div()
                                 .debug_selector({
                                     let key = object.key.clone();
                                     move || format!("data-object-channel-{key}")
                                 })
+                                .h_flex()
+                                .items_center()
+                                .gap_1()
                                 .text_xs()
                                 .flex_none()
                                 // 固定一档最小宽：`→ 联邦` 与 `→ 进程 DuckDB` 差太多，
@@ -1763,7 +1782,18 @@ impl DataObjectsTab {
                                 // 会画出「→ → 联邦」（修掉的旧缺陷）
                                 .min_w_16()
                                 .text_color(colors.muted_foreground)
-                                .child(object.channel.label()),
+                                .child(object.channel.label())
+                                .when(federated, |el| {
+                                    el.child(
+                                        Button::new(SharedString::from(format!(
+                                            "data-object-channel-hint-{hint_key}"
+                                        )))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(gpui_kit::assets::IconName::Info)
+                                        .tooltip(tr("这一档写「联邦」，本质是多源查询：一个查询里拼多个源，由会话内的 DuckDB 把各源 ATTACH 成 catalog 去读，不是分布式执行。能下推的过滤交源端，剩下的拉到本机算，大表跨源 JOIN 会吃本机内存。")),
+                                    )
+                                }),
                         )
                     })
                     .child(
@@ -2182,10 +2212,21 @@ impl DataObjectsTab {
                     // 这一层不走向 worker（清单在本地），所以「没回执」这种情况不存在
                     let children = &self.analytics_children;
                     if children.is_empty() {
+                        // 空清单有四种来源，说错一种用户就会去修错的地方：
+                        // 已卸下（视图遮蔽，`ATTACH` 没动）/ 没开项目 / 读失败 / 真没表
+                        let (text, is_error) = analytics_empty_notice(
+                            self.analytics_hidden,
+                            self.project_open,
+                            self.tables_error.as_deref(),
+                        );
                         list = list.child(leaf_notice_row(
                             &format!("data-object-leaf-empty-{}", object.key),
-                            "项目分析库里还没有表（归档的结果集、项目自建表会出现在这里）",
-                            colors.muted_foreground,
+                            &text,
+                            if is_error {
+                                colors.danger
+                            } else {
+                                colors.muted_foreground
+                            },
                         ));
                     } else {
                         for (schema, indices) in data_objects::analytics_schema_groups(children)
@@ -2661,6 +2702,39 @@ fn leaf_notice_row(row_id: &str, text: &str, color: Hsla) -> AnyElement {
         .child(tree::disclosure_slot())
         .child(div().text_xs().text_color(color).child(text.to_string()))
         .into_any_element()
+}
+
+/// `analytics` 节点展开后没有表时，那行说明该说什么（纯函数，便于钉住四种口径）。
+///
+/// 返回 `(文案, 是不是错误)`：错误走 `danger` 色，其余走 muted——口径写错的话用户会去修
+/// 不该修的东西（比如把「没开项目」当成「库坏了」）。
+fn analytics_empty_notice(
+    hidden: bool,
+    project_open: bool,
+    tables_error: Option<&str>,
+) -> (String, bool) {
+    if hidden {
+        // 遮蔽只改视图：`ATTACH` 没动，显式限定名仍可达（第 25 条口径）。
+        // 先判它：卸下时清单本来就该是空的，此时报「没读到」是假故障
+        return (
+            "已从视图卸下（只影响这个列表，库还挂着：SQL 里写 analytics.表名 仍可查）"
+                .to_string(),
+            false,
+        );
+    }
+    if let Some(error) = tables_error {
+        return (format!("项目分析库的表清单没读到：{error}"), true);
+    }
+    if !project_open {
+        return (
+            "还没打开项目：分析库随项目一起打开，项目打开后这里才列得出表".to_string(),
+            false,
+        );
+    }
+    (
+        "项目分析库里还没有表（归档的结果集、项目自建表会出现在这里）".to_string(),
+        false,
+    )
 }
 
 /// 「在编辑器打开 / 洞察（看数据） / 作为 Mock 结构来源 / 导出… / 存到草稿…」。
@@ -3338,7 +3412,6 @@ fn text_width(window: &Window, text: &str, font_size: Pixels) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{LEAF_PAGE_SIZE, leaf_shown};
-
     #[test]
     fn leaves_start_with_one_page_and_grow_by_a_page() {
         // 没点过「显示更多」：恰好一页
@@ -3354,6 +3427,35 @@ mod tests {
         assert_eq!(leaf_shown(3, Some(9)), 3);
         // 页数为 0 是异常值：按一页算，绝不能画 0 行（否则展开像没反应）
         assert_eq!(leaf_shown(10, Some(0)), LEAF_PAGE_SIZE.min(10));
+    }
+
+    #[test]
+    fn analytics_empty_notice_tells_the_four_causes_apart() {
+        use super::analytics_empty_notice;
+
+        // 已卸下：说清「只影响列表、库还挂着」，且不当故障报
+        let (text, is_error) = analytics_empty_notice(true, true, None);
+        assert!(text.contains("卸下") && text.contains("analytics"), "{text}");
+        assert!(!is_error);
+
+        // 卸下 + 读失败：仍先讲卸下（卸下时清单本来就该空，报「没读到」是假故障）
+        let (text, _) = analytics_empty_notice(true, true, Some("disk I/O error"));
+        assert!(text.contains("卸下"), "{text}");
+
+        // 读失败：带上原因，走错误色
+        let (text, is_error) = analytics_empty_notice(false, true, Some("disk I/O error"));
+        assert!(text.contains("没读到") && text.contains("disk I/O error"), "{text}");
+        assert!(is_error);
+
+        // 没开项目：不能说「库里没表」
+        let (text, is_error) = analytics_empty_notice(false, false, None);
+        assert!(text.contains("还没打开项目"), "{text}");
+        assert!(!is_error);
+
+        // 真没表：与前三态都不撞
+        let (text, is_error) = analytics_empty_notice(false, true, None);
+        assert!(text.contains("还没有表"), "{text}");
+        assert!(!is_error);
     }
 
     // ── 真实布局测量见 `layout_probe.rs`（headless 窗口 + gpui 排版引擎）────────

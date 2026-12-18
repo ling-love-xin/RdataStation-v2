@@ -69,7 +69,7 @@
 | 1 | 源段四层 + 未挂载不出节点 | `components/data_objects/mod.rs`、`services/source_kids_jobs.rs`、`panels/data_objects_tab.rs` | 已提交（`bf58d070`）：连接行展开是「数据库（别名）→ schema → 表」 |
 | 2 | 资产行与库表行合并、表段收窄 | `components/data_objects/mod.rs`、`panels/data_objects_tab.rs` | 同一张表只出一行；表段只剩 `tmp_q_`/`tmp_l_`；`analytics` 的表只在源段 `analytics` 节点下（含表型资产，全局 `cas:` 快照在文件段） |
 | 3 | catalog 重命名 | `engine`（改 alias + 重挂）、`panels/data_objects_tab.rs` | 数据库层右键「重命名…」：写 `analysis_sources.alias`，已挂载则 DETACH + 以新名 ATTACH 当场生效；保留名 / 冲突 / 别的会话持有旧名 → 拒；失败回滚登记 |
-| 4 | `analytics` 原因行 + 通道「?」+ 死代码清理 | `panels/data_objects_tab.rs`、`components/data_objects/mod.rs` | 读不到底座时有说明行；通道列头有「?」；本轮产生的死分支/过期注释清空 |
+| 4 | `analytics` 原因行 + 通道「?」+ 死代码清理 | `panels/data_objects_tab.rs`、`components/data_objects/mod.rs` | 已提交（刀 4，§3.3）：空清单四态分明；联邦档通道格带「?」；本轮过期注释清空 |
 
 ### 3.1 刀 2 落地记实（2026-12-18）
 
@@ -104,6 +104,39 @@
 判据：`cargo test -p rds-engine --lib` **459 passed**（新增
 `renaming_a_mounted_source_swaps_the_catalog_in_place`：换名后旧 catalog 不可达、
 新名可查、主源跟着走、保留名与被占名都拒且状态不变）、`-p rds-workbench --lib` 334 passed。
+
+### 3.3 刀 4 落地记实（2026-12-18）
+
+**① 通道格的「?」**：只挂在 `Channel::Federated` 那一档。这一档写「联邦」，但软件并没有
+分布式执行——把「?」点开就说清：本质是多源查询，会话内 DuckDB 把各源 `ATTACH` 成 catalog
+去读，能下推的交源端、剩下的拉本机算，大表跨源 JOIN 吃本机内存。做法是行内复用工具栏
+那粒 `Button::ghost().xsmall().icon(IconName::Info).tooltip(...)`（`Div` 没有 `.tooltip()`，
+0.13 的 `tooltip` 只在 `Button` / `Toggle` / `Checkbox` / `Switch` / `Radio` / `Clipboard` /
+`InputGroup` 上）。
+
+**② `analytics` 展开为空时的说明行**：空清单有四种来源，说错一种用户就会去修错地方——
+新增纯函数 `analytics_empty_notice(hidden, project_open, tables_error)`：
+
+| 条件 | 文案 | 颜色 |
+| --- | --- | --- |
+| `hidden_bases` 含 `analytics` | 已从视图卸下（只影响这个列表，库还挂着：SQL 里写 `analytics.表名` 仍可查） | muted |
+| `tables_error` 有值 | 项目分析库的表清单没读到：{原因} | danger |
+| 没开项目 | 还没打开项目：分析库随项目一起打开，项目打开后这里才列得出表 | muted |
+| 其余 | 项目分析库里还没有表（归档的结果集、项目自建表会出现在这里） | muted |
+
+判「卸下」在前：「卸下」时清单本来就该是空的，此时报「没读到」是假故障。
+不用真去查库——`refresh` 早把 `project_open` / `tables_error` / `is_analytics_hidden`
+算好了，渲染仍是纯读。
+
+**③ 本轮死代码 / 过期注释**：`Channel::Process` 改为「表段只留 `tmp_q_`/`tmp_l_`，
+`tmp_i_` 不进面板（第 12 条）」，`Channel::Local` 去掉「含全局那份」（`rds_global`
+已于 2026-12-10 退役为 CAS parquet），`Group::Table` / `pill` / `pill_text` 三处
+`未登记 · 全局`、`「全局」` 的措辞一并去掉。
+
+判据：`cargo test -p rds-workbench --lib` **335 passed**（新增
+`analytics_empty_notice_tells_the_four_causes_apart`：四态文案互不撞、只有读失败算错误）、
+`cargo check -p rds-workbench --all-targets` 与 `cargo check --workspace --all-targets` 均
+exit 0。
 
 ## 4. 影响面（改之前实测）
 
