@@ -790,3 +790,103 @@ set_connection_auto_load}`（`duckdb/extensions/connection.rs`），界面在同
 3. **§14.8 的 1/3/4 仍未决**（窗口尺寸档 / 留痕是否折叠 / 新项目开关默认值）。
 4. **文件级校验没接 UI**：`verify` 的入口在原型有，真界面的"校验指纹"仍未接（`signature_key_fingerprint` 是签名公钥指纹，不是文件校验和，两者别混）。
 
+
+## §16 改判：能力扩展升级为独立窗口（2026-12-18 实施）
+
+§14 / §15 讨论的都是"在一个小容器里塞多少"和"文案叫什么"。用户第三次反馈（"弹窗很小很小 / 引擎扩展入口没了"）之后，结论变成：**这个面本来就不该是小容器**。32 项清单 + 详情 + 项目策略 + 连接策略是「一个管理面」，把它挤进贴按钮的浮层，任何排布都只能顾一头。
+
+### 16.1 形态：独立窗口，不是 Sheet / 不是 Popover
+
+| | 旧 | 新 |
+|---|---|---|
+| 状态栏 chip | → 贴按钮 `Popover`（`engine_extensions_popover`） | → **「能力扩展」独立窗口** |
+| 分析引擎浮层页脚 | → 中央「插件管理」页 + 展开扩展区 | → **同一个窗口**（先收起浮层，再开窗） |
+| 插件管理页区块 | 保留 | 保留（治理视角仍在，见 16.6） |
+
+窗口实现：`crates/workbench/src/components/engine_capabilities.rs`
+- `TitleBar::window_options()` + `cx.open_window`，窗口根 `gpui_kit::base::Root`；
+- 材质走 `settings::SettingsService::apply_window_material`（与设置窗、解锁窗同一口径）；
+- **单实例**：`(AnyWindowHandle, WeakEntity<...>)` 存在宿主闭包里，再点入口只 `activate_window()`，不重开——两份窗口会互相看不见对方的策略写入；
+- 开窗失败 `eprintln!`（此刻没有可承载通知的窗口），与设置窗 / 解锁窗同口径。
+
+### 16.2 版式（四行，用户口径）
+
+```text
+标题栏   能力扩展 · DuckDB 引擎扩展 · 官方目录
+工具行   [全部 n][已安装 n][有偏差 n][未安装 n]   ……   搜索框   刷新
+主体     左：清单（默认 60%，可拖 40%~78%）    右：详情（事实 / 偏差 / 动作 / 确认条）
+状态栏   本机已装 x / 目录 y 项   ……   本项目允许 x/5   用户连接：已开/已关 [开关]
+```
+
+- 左 60% 是**用户点名的默认值**，不是 px 常量：`list_width()` 取 `viewport * 0.60`，范围 `0.40..0.78`（`h_resizable` + `resizable_panel().size()/size_range()`，原生组件，无自绘分隔条）；
+- 详情用 `DescriptionList`（`label_width = 7.5rem`）：状态 / 用途 / 来源 / 内核版本 / 平台 / 扩展版本 / 安装方式 / 安装来源 / 大小 / 路径 / 文件校验和 / 签名公钥指纹；
+- 连接的说明文字**不进版面**：收进开关的 tooltip（沿用 §13 的决定），状态栏只留「已开 / 已关」；
+- 搜索是 `InputState` + `Input`（插件页没有搜索框，这里是新加的一处，走原生输入控件）。
+
+### 16.3 选区与过滤（纯函数，进单测）
+
+- 四档过滤 = 四态：`全部` / `已安装`（`Installed`，**不含内置**）/ `有偏差`（`drift.is_some()`）/ `未安装`；
+- 搜索词与过滤档是「与」关系，命中名字 / 官方描述 / 能力文案，大小写不敏感；
+- 选中项被过滤掉时自动落到可见清单第一项，不出现「右边还挂着左边看不见的项」。
+
+### 16.4 详情里的动作
+
+| 动作 | 条件 | 落到 |
+|---|---|---|
+| 安装 / 重新安装 | 是 5 项能力之一，且不是内置 | `PluginManagerPanel::install_ability(ext, reinstall)` |
+| 登记为已装 | 偏差是 `UnregisteredOnDisk` | `adopt_extension(name)` |
+| 移出 | 文件在盘上且不是内置 | 先在窗口里亮确认条，二次确认才 `confirm_discard(name)` |
+| 应用与项目 | 是 5 项能力且有策略行 | `set_ability(ext, bool)`（受控开关，写盘后重读） |
+
+**「移出」的二次确认**放在窗口里（`EngineCapabilitiesWindow::pending_discard`），不借用插件页那块 `ExtensionBoard::pending_discard`：两个界面同时开着时，一边点「移出」不该让另一边的行变成确认态。确认条按 §14.4 四要素写全：绝对路径 / 不进回收站 / 下一次 LOAD 或建连才失效 / 要重新下载并登记指纹。
+
+### 16.5 数据来源与"只读"
+
+窗口**不持第二份状态**：`Snapshot::read(&PluginManagerPanel)` 把 `ExtensionBoard` 里渲染要用的字段克隆一份（清单 / 策略 / 连接 / notice），动作一律回 `PluginManagerPanel` 的方法。为什么克隆：`render` 里要调 `cx.listener(...)`（`&mut Context`），而板子的 `Ref` 借自 `cx`，两者不能同时活（E0502）。
+
+### 16.6 为什么插件页那块不删、也不共用行渲染
+
+- **不删**：插件页是"治理视角"——一次摊开所有能力、策略、连接、目录，适合从头核对；窗口是"选择视角"——先选一项，再看它。两者入口不同、阅读顺序不同。
+- **不共用行渲染**：插件页的行是四列网格 + 行内安装按钮 + 行内策略开关；塞进 600px 的左清单会挤成两行字。窗口的左清单只保留「名字 / 非官方来源 / 状态」三格，动作全部收进右详情。共用的是**数据模型和动作方法**，不是元素树。
+
+### 16.7 验证
+
+| 项 | 方式 | 结果 |
+|---|---|---|
+| 编译 | `cargo check -p rds-app`（连带 workbench） | 见 §16.9（实测记录） |
+| 单测 | `cargo test -p rds-workbench --lib -- engine_capabilities` | 见 §16.9 |
+| 契约测试 | `crates/workbench/tests/ui_contract.rs`：`engine_extensions_popover` 断言改为 `open_engine_extensions` | 已改 |
+| 真机点验 | —— | **未做**（需用户自己开窗口看；本机不擅自启动 GUI / 截图） |
+
+### 16.8 仍未做（承接 §14.8）
+
+1. **留痕（最近 4 条）没有数据模型**：`ExtensionBoard` 里没有审计字段，仓库也没有扩展安装/移出的历史表。窗口这一版**不做假留痕**；要做先建数据（装/移/认领/策略写入四个动作各落一条）。
+2. **文件级校验入口仍未接**：`signature_key_fingerprint` 是签名公钥指纹，不等于这份字节的校验和（后者是 `sha256`）；真要做"校验这份文件"，得先有官方仓库的期望值来源。
+3. **非能力项（icu / json 这类）按名字安装仍不开放**：策略门只放行能力表 5 项。
+4. **新项目策略为空的默认值**（"全不应用"vs"已装即应用"）仍未定：窗口在 `policy` 为空时只是不给「应用与项目」开关，不替用户表态。
+### 16.9 实测记录（2026-12-18）
+
+```text
+cargo check -p rds-app                      exit 0，0 warning
+cargo test -p rds-workbench -p rds-shared --lib
+  rds-shared    : ok. 102 passed; 0 failed; 1 ignored
+  rds-workbench : ok. 341 passed; 0 failed; 0 ignored
+其中 engine_capabilities::tests 7 项全过：
+  filters_follow_the_four_states
+  search_hits_name_and_ignores_case
+  list_starts_at_sixty_percent_and_drags_within_bounds
+  state_labels_are_translated
+  chip_shows_counts_when_clean / chip_puts_drift_before_ready_count / chip_shows_question_mark_when_not_probed
+```
+
+编译期踩过并已修的点（留档，避免后来者重踩）：
+
+| 症状 | 原因 | 处理 |
+|---|---|---|
+| `Theme` 不在作用域 | 只引了 `gpui_kit::prelude::*` | 从 `gpui_kit::component::Theme` 引 |
+| `.when` / `.when_some` 不存在 | `FluentBuilder` 不是默认 prelude | `use gpui_kit::prelude::FluentBuilder as _;` |
+| `Div` 没有 `.tooltip()` | tooltip 在控件上，不在容器上 | 挂 `Switch::tooltip(SharedString)` |
+| `Notification::error` 参数不匹配、无 `.push` | 单参 `into`，且必须挂在窗口上 | 开窗失败改 `eprintln!`（同设置窗 / 解锁窗） |
+| E0502：借板子 `Ref` 时又 `cx.listener` | `Ref` 借自 `cx` | `Snapshot::read` 先克隆，再在 render 里用 |
+
+**未提交**：本轮改动仍在工作区，`data_objects*` 三个文件的改动属于并行会话，不随本轮提交。

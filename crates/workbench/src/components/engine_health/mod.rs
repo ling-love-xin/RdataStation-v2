@@ -9,7 +9,8 @@
 
 mod format;
 mod sections;
-// `pub(crate)`：引擎扩展浮层（`components/engine_extensions.rs`）共用同一套宽度 / 高度上限。
+// `pub(crate)`：分析引擎浮层与「能力扩展」窗口（`components/engine_capabilities.rs`）
+// 共用同一套宽度 / 高度上限。
 pub(crate) mod ui;
 mod view;
 

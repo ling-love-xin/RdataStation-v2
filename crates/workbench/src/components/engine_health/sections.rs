@@ -86,8 +86,8 @@ pub(super) fn footer(
                 .h_flex()
                 .items_center()
                 .gap_2()
-                // 能力扩展入口：DuckDB 扩展是「引擎能力」的扩容面，独立管理页（不塞进本浮层）。
-                // 打开后收起自己 —— 否则插件页会被这层浮层压在下面。
+                // 能力扩展入口：DuckDB 扩展是「引擎能力」的扩容面，开在独立窗口里（不塞进本浮层）。
+                // 打开后先收起自己 —— 浮层贴着状态栏，留一层压在窗口下面没有意义。
                 .child(
                     view::panel_button("engine-health-open-extensions", "能力扩展").on_click(
                         move |_, window, app| {

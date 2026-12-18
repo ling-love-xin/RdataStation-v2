@@ -1152,8 +1152,9 @@ fn shared_fields_are_whitelisted() {
         // render 不 I/O（`inventory()` 要开内存连接 + 扫磁盘），取数走后台任务，
         // 写完 `notify_host` 让状态栏重画。
         "engine_extensions",
-        // 「引擎扩展」浮层的装配端口（宿主注入：内容要订阅插件管理页实体）。
-        "engine_extensions_popover",
+        // 「能力扩展」窗口的宿主端口（2026-12-18：原 `engine_extensions_popover` 退场，
+        // 改开独立窗口；状态栏 chip 与分析引擎浮层页脚共用）。
+        "open_engine_extensions",
         // 结果区导出选目录口（K5d-3，2026-12-05）：分区 / 多文件导出写一整个目录，
         // 系统对话框是 `pick_folder`；同样只转发「问用户」。
         "export_dir_slot",

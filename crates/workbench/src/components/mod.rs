@@ -11,8 +11,8 @@ pub mod data_objects_load;
 // `crate::components::connection_dialog::*` 路径不变（editor.rs 等引用点零改动）。
 pub use connection_dialog::components::connection_dialog;
 pub mod dialog_helpers;
-/// 「引擎扩展」独立管理面（右侧 Sheet；复用插件管理页扩展区的同一份渲染）
-pub mod engine_extensions;
+/// 「能力扩展」独立窗口（清单 + 详情 + 策略 + 用户连接；DuckDB 引擎扩展的唯一管理面）
+pub mod engine_capabilities;
 /// 分析引擎健康度面板（底栏「分析引擎」入口 → 底部 Sheet；只读快照 + 资源限制 + 会话处置）
 pub mod engine_health;
 /// 数据对象文件段的动作宿主（外部文件 → 归档成快照，铁律 D 组）

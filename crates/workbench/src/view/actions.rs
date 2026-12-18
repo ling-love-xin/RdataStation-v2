@@ -612,8 +612,9 @@ impl WorkbenchView {
 
         // 引擎扩展入口（状态栏）：紧挨 `engine_chip` 左侧——两者都是「引擎」语义，相邻才读得懂。
         // 数字全来自 `Shared` 里的缓存（render 不 I/O），四态文案见
-        // `docs/architecture/plugin/engine-extensions.md` §4.1。
-        // 面板贴这个按钮向上开（`engine_extensions_popover`），不再是右侧整高 Sheet。
+        // `docs/architecture/plugin/engine-extensions.md` §4.1 / §16。
+        // 点开的是**独立窗口**（「能力扩展」）：32 项清单 + 详情 + 策略 + 连接策略，
+        // 贴按钮的小浮层放不下（用户 2026-12-18 的明确反馈）。
         let cap_chip = {
             let summary = self.shared.engine_extension_summary();
             let fg = theme.colors.primary_foreground;
@@ -622,7 +623,7 @@ impl WorkbenchView {
             let dot = (summary.probed && summary.drift > 0)
                 .then(|| div().size_1p5().rounded_full().bg(theme.colors.warning));
             let text: SharedString =
-                crate::components::engine_extensions::chip_text(summary).into();
+                crate::components::engine_capabilities::chip_text(summary).into();
             let shared = self.shared.clone();
             let chip = Button::new("engine-extensions-chip")
                 .custom(
@@ -633,13 +634,16 @@ impl WorkbenchView {
                 )
                 .xsmall()
                 .label(text)
-                .tooltip(tr("能力扩展（分析引擎用的 DuckDB 扩展）"));
+                .tooltip(tr("能力扩展（分析引擎用的 DuckDB 扩展）"))
+                .on_click(move |_, window, cx| {
+                    shared.show_engine_extensions(window, cx);
+                });
             div()
                 .h_flex()
                 .items_center()
                 .gap_1()
                 .when_some(dot, |this, dot| this.child(dot))
-                .child(shared.mount_engine_extensions_popover(chip, window, cx))
+                .child(chip)
         };
 
         // 状态栏背景品牌珊瑚色（theme.colors.primary 派生，见 theme-design §5.4），文字取配对前景色。

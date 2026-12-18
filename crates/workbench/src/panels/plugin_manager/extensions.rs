@@ -237,18 +237,6 @@ impl super::PluginManagerPanel {
         cx.notify();
     }
 
-    /// 供外部入口调用（分析引擎浮层页脚）：把「引擎扩展」区展开，已在展开就只补一次加载。
-    ///
-    /// 与 [`Self::toggle_extensions`] 分开：那个是开关（展开 ⇄ 收起），这个是**幂等展开** ——
-    /// 从别处跳进来时区可能已经是展开态，再 toggle 一次会把它收掉。
-    pub(crate) fn expand_extensions(&mut self, cx: &mut Context<Self>) {
-        self.show_extensions = true;
-        if !self.extensions.borrow().loaded && !self.extensions.borrow().loading {
-            self.load_extensions(cx);
-        }
-        cx.notify();
-    }
-
     /// 重新读一遍清单（后台读，回主线程写状态）
     ///
     /// 读盘包含「开临时内存连接查 `duckdb_extensions()`」，必须在后台 executor 上做：
@@ -336,6 +324,14 @@ impl super::PluginManagerPanel {
 
     pub(crate) fn show_extensions(&self) -> bool {
         self.show_extensions
+    }
+
+    /// 只读借出扩展板状态（「能力扩展」窗口取数用）。
+    ///
+    /// 不复制第二份状态：窗口只读，动作仍回调本模块的方法。调用方**不要**在持着这个
+    /// `Ref` 的时候再去 `cx.listener(...)` —— 那是 `&mut Context`，会和这里的 `&self` 打架。
+    pub(crate) fn extension_board(&self) -> std::cell::Ref<'_, ExtensionBoard> {
+        self.extensions.borrow()
     }
 
     /// 切换本项目对某个引擎能力的许可（策略层唯一写入口就在这里）
