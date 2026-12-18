@@ -299,6 +299,8 @@ pub(crate) struct EngineCapabilitiesWindow {
     manager: Entity<PluginManagerPanel>,
     /// 面板 `cx.notify()` → 本窗口重绘（持有即生效，drop 即退订）
     _observe: Subscription,
+    /// 窗口重新激活 → 留痕重读（同上，持有即生效）
+    _activation: Subscription,
     query: Entity<InputState>,
     _query_sub: Subscription,
     filter: CapFilter,
@@ -347,11 +349,22 @@ impl EngineCapabilitiesWindow {
             this.sync_activity(cx);
             cx.notify();
         });
+        // 窗口重新获得焦点就把清单与留痕一起重读：`duckdb_extensions` / `extension_operations`
+        // 都会被别的路径改（引擎运行期建连 LOAD、另一次会话装/校验）。只刷留痕不刷清单会出现
+        // 「留痕说刚装上、左栏还写未安装」的自相矛盾——两个面要一起回到同一个瞬间。
+        // 重读清单会 +1 `ops_version`，留痕由下面那个 observer 自动跟上。
+        let _activation = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                let manager = this.manager.clone();
+                manager.update(cx, |panel, cx| panel.load_extensions(cx));
+            }
+        });
         // 打开即取数：窗口是管理面，进来不该先看到「没有扩展」。
         manager.update(cx, |panel, cx| panel.load_extensions(cx));
         Self {
             manager,
             _observe,
+            _activation,
             query,
             _query_sub,
             filter: CapFilter::All,

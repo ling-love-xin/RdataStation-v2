@@ -988,7 +988,10 @@ pub fn record_policy_change(project_root: &Path, extension: &str, allowed: bool)
 #### 16.12.3 窗口侧：谁触发读、怎么不串项
 
 - **render 不碰 I/O**（老规矩）：`sync_activity` 在三个事件里被调用——选中行点击、过滤档切换、
-  搜索词变化；外加 `cx.observe(&manager)` 每次面板 notify。
+  搜索词变化；外加 `cx.observe(&manager)` 每次面板 notify；外加**窗口重新激活**
+  （`cx.observe_window_activation`，只认 `is_window_active()`）。
+  激活时刷的是**清单**而不是留痕：两个表是同一个瞬间的两个面，只刷留痕会出现
+  「留痕说刚装上、左栏还写未安装」的自相矛盾；重读清单会 +1 `ops_version`，留痕自动跟上。
 - 去重靠两个键：`activity_for`（当前留痕属于哪个扩展）+ `activity_ops`（读的是清单第几次重读）。
   `ExtensionBoard` 新增 `ops_version: u64`，`load_extensions` 完成时 +1——**每个动作结尾都会
   `load_extensions`**，所以装 / 移 / 认领 / 校验 / 策略开关做完留痕自动跟上，不用在四个动作里各挂一次。
@@ -1044,7 +1047,9 @@ node docs/architecture/plugin/prototype/check-prototypes.mjs  engine-extensions.
 `policy_operation_names_the_project_and_the_file`（`policy_on/off` 两动作 + reason 指向策略文件）、
 `activity_more_only_when_the_page_is_full`（6 条恰好是全部时不摆按钮）。
 
-**仍未做**：窗口里没有跨扩展的「全量时间线」（单扩展可展开到 200 条，全局时间线属于 §4.3 的独立审计视图）；
+**仍未做**：窗口里没有跨扩展的「全量时间线」——这一条**有意不做**，理由写在这里免得下次又捡起来：
+RDS 只放行 5 项能力，同一时间内出事的扩展点五行就找得到；另开一栏 / 另开一窗是没被要求的版面，
+而「跨扩展时间线」真正的位置是 §4.3 的独立审计视图（`panels::audit_view`），该在那里做，不在这个窗口做。
 `missing` 动作目前由 reconcile 判定，未必每次都有对应行；装上之后详情里的「文件校验和」要等下一次
 LOAD / 校验才出现（降级路径只写动作行，不写终态指纹，理由见 §16.12.2.1）。
 
