@@ -717,10 +717,12 @@ impl EngineCapabilitiesWindow {
             );
         }
 
-        // 动作行
-        let mut actions = div().h_flex().flex_wrap().items_center().gap_2().pt_2();
+        // 动作行（钉在详情底部，和上面的事实区各滚各的）
+        let mut actions = div().h_flex().flex_wrap().items_center().gap_2();
+        let mut has_actions = false;
         let busy = snapshot.loading || snapshot.busy.as_deref() == Some(name);
         if let Some(ability) = ability {
+            has_actions = true;
             let ext = ability.extension();
             let label = if entry.is_installed() {
                 tr("重新安装")
@@ -744,6 +746,7 @@ impl EngineCapabilitiesWindow {
             );
         }
         if matches!(entry.drift, Some(ExtensionDrift::UnregisteredOnDisk)) {
+            has_actions = true;
             let adopt_manager = self.manager.clone();
             let adopt_name = entry.name.clone();
             actions = actions.child(
@@ -760,6 +763,7 @@ impl EngineCapabilitiesWindow {
             );
         }
         if entry.on_disk && !entry.built_in {
+            has_actions = true;
             let discard_name = entry.name.clone();
             actions = actions.child(
                 Button::new("capabilities-discard")
@@ -776,6 +780,7 @@ impl EngineCapabilitiesWindow {
             );
         }
         if let Some(policy) = policy {
+            has_actions = true;
             let ext = policy.extension;
             let allowed = policy.allowed;
             let policy_busy = snapshot.policy_busy == Some(ext);
@@ -806,16 +811,15 @@ impl EngineCapabilitiesWindow {
                     .child(switch),
             );
         }
-        info = info.child(actions);
-
         // 移出确认条：四要素（路径 / 不可逆 / 失效时机 / 恢复代价）一次说清（§14.4）
+        let mut confirm: Option<AnyElement> = None;
         if self.pending_discard.as_deref() == Some(name) {
             let path = entry
                 .install_path
                 .clone()
                 .unwrap_or_else(|| tr("（清单里没有记路径）").to_string());
             let confirm_name = entry.name.clone();
-            info = info.child(
+            confirm = Some(
                 div()
                     .v_flex()
                     .gap_1()
@@ -882,14 +886,24 @@ impl EngineCapabilitiesWindow {
                                         cx.notify();
                                     })),
                             ),
-                    ),
+                    )
+                    .into_any_element(),
             );
         }
+
+        // 底部动作区：动作行 + 确认条。钉在详情底部，超过 9rem 自己滚——
+        // 不能把整块信息一起塞进这条 144px 的滚动条里（否则 620px 高的窗口里
+        // 事实清单只剩一条缝可见）。
+        let has_footer = has_actions || confirm.is_some();
+        let footer = div()
+            .v_flex()
+            .gap_2()
+            .when_some(confirm, |this, confirm| this.child(confirm))
+            .when(has_actions, |this| this.child(actions));
 
         div()
             .id("capabilities-detail")
             .size_full()
-            .overflow_y_scrollbar()
             .v_flex()
             .gap_2()
             .p_3()
@@ -909,13 +923,25 @@ impl EngineCapabilitiesWindow {
                     }),
             )
             .child(Separator::horizontal())
+            // 事实区：占满剩余高度，自己滚（12 行信息放不进一条缝）
             .child(
                 div()
-                    .id("capabilities-detail-actions")
-                    .max_h(rems(ACTION_AREA_MAX_HEIGHT))
+                    .id("capabilities-detail-facts")
+                    .flex_1()
+                    .min_h_0()
                     .overflow_y_scrollbar()
                     .child(info),
             )
+            .when(has_footer, |this| {
+                this.child(
+                    div()
+                        .id("capabilities-detail-actions")
+                        .flex_none()
+                        .max_h(rems(ACTION_AREA_MAX_HEIGHT))
+                        .overflow_y_scrollbar()
+                        .child(footer),
+                )
+            })
             .into_any_element()
     }
 
