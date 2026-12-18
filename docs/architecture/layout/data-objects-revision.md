@@ -65,11 +65,23 @@
 | 刀 | 范围 | 主要文件 | 完成判据 |
 | --- | --- | --- | --- |
 | 0 | 铁律与归段表改写 | `data-objects-invariants.md`、`analysis-sources-spec.md` | 已提交（`40a928de`） |
-| 0b | 本文档 | `data-objects-revision.md` | 与刀 0 口径一致、能当施工单 |
-| 1 | 源段四层 + 未挂载不出节点 | `components/data_objects/mod.rs`、`services/source_kids_jobs.rs`、`panels/data_objects_tab.rs` | 连接行展开后能看到「数据库 → schema → 表」；未挂载连接无子节点 |
-| 2 | 资产行与库表行合并、表段收窄 | `components/data_objects/mod.rs`、`panels/data_objects_tab.rs` | 同一张表只出一行；表段只剩 `tmp_q_`/`tmp_l_`；`analytics` 的表只在源段出现 |
+| 0b | 本文档 | `data-objects-revision.md` | 已提交（`d68b7903`） |
+| 1 | 源段四层 + 未挂载不出节点 | `components/data_objects/mod.rs`、`services/source_kids_jobs.rs`、`panels/data_objects_tab.rs` | 已提交（`bf58d070`）：连接行展开是「数据库（别名）→ schema → 表」 |
+| 2 | 资产行与库表行合并、表段收窄 | `components/data_objects/mod.rs`、`panels/data_objects_tab.rs` | 同一张表只出一行；表段只剩 `tmp_q_`/`tmp_l_`；`analytics` 的表只在源段 `analytics` 节点下（含表型资产，全局 `cas:` 快照在文件段） |
 | 3 | catalog 重命名 | `engine`（改 alias + 重挂）、`panels/data_objects_tab.rs` | 右键改名当场生效；冲突 / 保留名被拒；失败回滚 |
 | 4 | `analytics` 原因行 + 通道「?」+ 死代码清理 | `panels/data_objects_tab.rs`、`components/data_objects/mod.rs` | 读不到底座时有说明行；通道列头有「?」；本轮产生的死分支/过期注释清空 |
+
+### 3.1 刀 2 落地记实（2026-12-18）
+
+- `objects()` 不再产出 `project:` / `persistent:`，表型资产**只出 `cas:<sha>`**（归文件段）；
+- 新增纯函数 `analytics_children()`（返回 `(schema, 行)`）与 `analytics_schema_groups()`：
+  schema 归属按形态推（项目侧表 → `main`、表型资产本体 → `rds_archive`），
+  因为 `list_analysis_tables` 只返回裸表名、读不到 schema；
+- 面板：`analytics` 节点可展开（本地清单，不走向 worker），下面是 schema 层 + 表行；
+  表行共用 `source_table_leaf_row`（多一个 `depth` 参数），右键动作与平铺行同一套
+  （`with_reference_actions` 抽出「在编辑器打开 / 洞察 / Mock / 导出 / 存草稿」）。
+- 判据：`cargo test -p rds-workbench --lib` **334 passed**（新增
+  `analytics_node_lists_its_tables_with_merged_identity`）。
 
 ## 4. 影响面（改之前实测）
 

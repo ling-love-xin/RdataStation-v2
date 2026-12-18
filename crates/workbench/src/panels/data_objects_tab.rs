@@ -165,6 +165,11 @@ pub struct DataObjectsTab {
     ///
     /// 与「库里真没表」必须分开：空清单 + 一条原因，用户才知道该去修连接还是该去建表。
     tables_error: Option<String>,
+    /// `analytics` 节点下要画的表（`(schema, 行)`，见 [`data_objects::analytics_children`]）。
+    ///
+    /// 在 `refresh` 里算一次、渲染纯读：这一层是**本地数据**（项目分析库的清单 + 资产清单
+    /// 都已经在手里），不像远端连接那样要过 worker——所以它不进 `source_children`。
+    analytics_children: Vec<(String, data_objects::Object)>,
 }
 
 impl DataObjectsTab {
@@ -203,6 +208,7 @@ impl DataObjectsTab {
             seen_epoch: shared_epoch,
             rows_cache: None,
             tables_error: None,
+            analytics_children: Vec::new(),
         };
         tab.refresh(cx);
         tab
@@ -433,6 +439,9 @@ impl DataObjectsTab {
         // 资产行单独存一份：`Object` 只带名字与版本，构造来源还要本体路径
         *self.shared.data_object_assets.borrow_mut() = collected.assets.clone();
         *self.shared.data_objects.borrow_mut() = data_objects::objects(&collected);
+        // `analytics` 节点下那张表清单：与平铺清单同一份来源（分析库 + 资产），
+        // 在这里算一次，渲染只读（切项目 / 产出新表都会走到这里）
+        self.analytics_children = data_objects::analytics_children(&collected);
         // 清单换了：可见行缓存跟着作废（否则面板会一直画上一次的那份行）
         self.rows_cache = None;
         // 项目 / 活动文档可能一起变了（切项目的动作也会 bump 清单版本号）：
@@ -499,6 +508,11 @@ impl DataObjectsTab {
     /// 每次都排队只会把 worker 压满、回执更晚。
     fn request_source_children(&mut self, key: &str, announce: bool) {
         if self.loading_sources.contains(key) {
+            return;
+        }
+        // `analytics` 节点不走向后台列举：它底下的表就在本地清单里
+        // （[`data_objects::analytics_children`]，`refresh` 时算好），没有远端往返可等
+        if key == data_objects::analytics_key() {
             return;
         }
         let Some(source) = data_objects::source_ref(key) else {
@@ -1531,8 +1545,12 @@ impl DataObjectsTab {
             // 例外：登记过、挂不上、连接还活着的行（`expand_via`）——展开不是"列自家
             // 挂载的表"，而是去那条活连接上选表，所以它没有 can_analyze() 也照样给指示。
             let in_source_group = object.group == Group::Source;
+            // 分析库节点是**常驻的库节点**（铁律 B 组第 4 条）：它没有连接可挂，
+            // 但能展开——它底下的表在本地清单里，不走后台列举
+            let is_analytics_node = object.key == data_objects::analytics_key();
             let source_expandable = in_source_group
                 && (object.expand_via.is_some()
+                    || (is_analytics_node && object.can_analyze())
                     || (object.can_analyze()
                         && data_objects::source_ref(&object.key).is_some()));
             let expanded_now = self.expanded_sources.contains(&object.key);
@@ -1764,9 +1782,7 @@ impl DataObjectsTab {
                     // 铁律 E 组第 20 条：与其他模块的交互一律走右键。
                     // `context_menu` 会换掉元素类型（不再有样式方法），所以必须挂在链尾。
                     .context_menu({
-                        use crate::components::file_actions::{
-                            archive_file_as_snapshot, table_ref_name,
-                        };
+                        use crate::components::file_actions::archive_file_as_snapshot;
                         let shared = self.shared.clone();
                         let sql_ref = object.sql_ref.clone();
                         // 只有「项目分析库里的表」能当 Mock 的结构来源：临时结果集只活在内存，
@@ -1824,76 +1840,13 @@ impl DataObjectsTab {
                         move |menu, _window, _cx| {
                             let mut menu = menu;
                             if let Some(reference) = sql_ref.clone().filter(|_| usable) {
-                                let table = table_ref_name(&reference);
-                                let open = shared.clone();
-                                let open_ref = reference.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new(tr("在编辑器打开")).on_click(move |_, _, cx| {
-                                        open.request_query(workbench_shell::model::QueryRequest {
-                                            conn_id: None,
-                                            sql: format!("SELECT * FROM {open_ref}"),
-                                            run: false,
-                                        });
-                                        open.notify_host(cx);
-                                    }),
+                                menu = with_reference_actions(
+                                    menu,
+                                    &shared,
+                                    &label,
+                                    &reference,
+                                    in_project_analytics,
                                 );
-                                // 洞察：看**数据**（取样 → 表探查），与结果集右键同一出口
-                                let insight = shared.clone();
-                                let insight_table = table.clone();
-                                let insight_label = label.clone();
-                                menu = menu.item(PopupMenuItem::new(tr("洞察（看数据）")).on_click(
-                                    move |_, _, cx| {
-                                        crate::components::result_set_actions::open_insight_table(
-                                            &insight,
-                                            &insight_table,
-                                            &insight_label,
-                                            cx,
-                                        );
-                                    },
-                                ));
-                                // Mock：只出**结构**（铁律 E 组），不预览、不抽行
-                                if in_project_analytics {
-                                    let mock = shared.clone();
-                                    let mock_table = table;
-                                    menu = menu.item(PopupMenuItem::new(tr("作为 Mock 结构来源")).on_click(
-                                        move |_, _, cx| {
-                                            crate::components::result_set_actions::open_mock_from_analytics(
-                                                &mock, &mock_table, cx,
-                                            );
-                                        },
-                                    ));
-                                }
-                                // 导出 / 存草稿：同一张窗口，两个入口各带一档目的地
-                                let export = shared.clone();
-                                let export_ref = reference.clone();
-                                let export_label = label.clone();
-                                menu = menu.item(PopupMenuItem::new("导出…").on_click(
-                                    move |_, window, cx| {
-                                        crate::components::export_dialog::open_export_dialog(
-                                            export.clone(),
-                                            export_label.clone(),
-                                            export_ref.clone(),
-                                            crate::components::export_dialog::ExportKind::Global,
-                                            window,
-                                            cx,
-                                        );
-                                    },
-                                ));
-                                let draft = shared.clone();
-                                let draft_ref = reference;
-                                let draft_label = label.clone();
-                                menu = menu.item(PopupMenuItem::new("存到草稿…").on_click(
-                                    move |_, window, cx| {
-                                        crate::components::export_dialog::open_export_dialog(
-                                            draft.clone(),
-                                            draft_label.clone(),
-                                            draft_ref.clone(),
-                                            crate::components::export_dialog::ExportKind::Scratchpad,
-                                            window,
-                                            cx,
-                                        );
-                                    },
-                                ));
                             }
                             // 未归档段的普通表：显式归档成冻结快照并消费源表
                             if let Some(table) = register_target.clone() {
@@ -2214,7 +2167,49 @@ impl DataObjectsTab {
             // 展开着的源行：把叶子（表 / 视图）画在它下面。清单没到（刷新竞态 /
             // 列举失败）就不画——下一次事件会补上，宁可少一拍也不画猜的
             if expanded_now {
-                if matches!(
+                if is_analytics_node {
+                    // 分析库节点下面就是这张库的内容：schema 一层 + 表（第 8 条）。
+                    // 这一层不走向 worker（清单在本地），所以「没回执」这种情况不存在
+                    let children = &self.analytics_children;
+                    if children.is_empty() {
+                        list = list.child(leaf_notice_row(
+                            &format!("data-object-leaf-empty-{}", object.key),
+                            "项目分析库里还没有表（归档的结果集、项目自建表会出现在这里）",
+                            colors.muted_foreground,
+                        ));
+                    } else {
+                        for (schema, indices) in data_objects::analytics_schema_groups(children)
+                        {
+                            let schema_key = format!("{}|{}", object.key, schema);
+                            let open = !self.collapsed_schemas.contains(&schema_key);
+                            list = list.child(source_layer_row(
+                                &schema_key,
+                                &schema,
+                                indices.len(),
+                                open,
+                                1,
+                                gpui_kit::assets::IconName::Folder,
+                                &entity,
+                                cx,
+                            ));
+                            if !open {
+                                continue;
+                            }
+                            for index in indices {
+                                let leaf = &children[index].1;
+                                let leaf_picked = picked_set.contains(leaf.key.as_str());
+                                list = list.child(source_table_leaf_row(
+                                    leaf,
+                                    leaf_picked,
+                                    2,
+                                    &entity,
+                                    &self.shared,
+                                    cx,
+                                ));
+                            }
+                        }
+                    }
+                } else if matches!(
                     data_objects::source_ref(&object.key),
                     Some(data_objects::SourceRef::Connection { .. })
                 ) {
@@ -2268,6 +2263,7 @@ impl DataObjectsTab {
                                         list = list.child(source_table_leaf_row(
                                             leaf,
                                             leaf_picked,
+                                            3,
                                             &entity,
                                             &self.shared,
                                             cx,
@@ -2645,6 +2641,101 @@ fn leaf_notice_row(row_id: &str, text: &str, color: Hsla) -> AnyElement {
         .into_any_element()
 }
 
+/// 「在编辑器打开 / 洞察（看数据） / 作为 Mock 结构来源 / 导出… / 存到草稿…」。
+///
+/// 这五个动作只依赖**引用名**（`sql_ref`）：平铺行（结果集 / 文件 / 全局快照）与
+/// `analytics` 节点下的表行是**同一批对象的不同位置**，动作不该有两套——写一次、
+/// 两处都调；以后要加动作也只改这里。
+///
+/// `in_project_analytics`：只有项目分析库里的表能当 Mock 的结构来源
+/// （临时结果集只活在内存，全局快照是另一个文件，都不在这条读列的路上）。
+fn with_reference_actions(
+    mut menu: PopupMenu,
+    shared: &Shared,
+    label: &str,
+    reference: &str,
+    in_project_analytics: bool,
+) -> PopupMenu {
+    use crate::components::file_actions::table_ref_name;
+    let table = table_ref_name(reference);
+    {
+        let open = shared.clone();
+        let open_ref = reference.to_string();
+        menu = menu.item(
+            PopupMenuItem::new(tr("在编辑器打开")).on_click(move |_, _, cx| {
+                open.request_query(workbench_shell::model::QueryRequest {
+                    conn_id: None,
+                    sql: format!("SELECT * FROM {open_ref}"),
+                    run: false,
+                });
+                open.notify_host(cx);
+            }),
+        );
+    }
+    // 洞察：看**数据**（取样 → 表探查），与结果集右键同一出口
+    {
+        let insight = shared.clone();
+        let insight_table = table.clone();
+        let insight_label = label.to_string();
+        menu = menu.item(
+            PopupMenuItem::new(tr("洞察（看数据）")).on_click(move |_, _, cx| {
+                crate::components::result_set_actions::open_insight_table(
+                    &insight,
+                    &insight_table,
+                    &insight_label,
+                    cx,
+                );
+            }),
+        );
+    }
+    // Mock：只出**结构**（铁律 E 组），不预览、不抽行
+    if in_project_analytics {
+        let mock = shared.clone();
+        let mock_table = table;
+        menu = menu.item(
+            PopupMenuItem::new(tr("作为 Mock 结构来源")).on_click(move |_, _, cx| {
+                crate::components::result_set_actions::open_mock_from_analytics(
+                    &mock, &mock_table, cx,
+                );
+            }),
+        );
+    }
+    // 导出 / 存草稿：同一张窗口，两个入口各带一档目的地
+    {
+        let export = shared.clone();
+        let export_ref = reference.to_string();
+        let export_label = label.to_string();
+        menu = menu.item(PopupMenuItem::new("导出…").on_click(move |_, window, cx| {
+            crate::components::export_dialog::open_export_dialog(
+                export.clone(),
+                export_label.clone(),
+                export_ref.clone(),
+                crate::components::export_dialog::ExportKind::Global,
+                window,
+                cx,
+            );
+        }));
+    }
+    {
+        let draft = shared.clone();
+        let draft_ref = reference.to_string();
+        let draft_label = label.to_string();
+        menu = menu.item(PopupMenuItem::new("存到草稿…").on_click(
+            move |_, window, cx| {
+                crate::components::export_dialog::open_export_dialog(
+                    draft.clone(),
+                    draft_label.clone(),
+                    draft_ref.clone(),
+                    crate::components::export_dialog::ExportKind::Scratchpad,
+                    window,
+                    cx,
+                );
+            },
+        ));
+    }
+    menu
+}
+
 /// 源段树里的**分组层**（数据库层 / schema 层）：整行点击收起、无行尾按钮。
 ///
 /// 四层树的两层分组共用这一个画法，只有三处不同：层名、图标、缩进档位。
@@ -2864,14 +2955,19 @@ fn source_leaf_row(
     .into_any_element()
 }
 
-/// 源库表的叶子行：缩进 + 图标 + 表名 + 所在 catalog / schema + 「选用」。
+/// 表叶子行：缩进 + 图标 + 表名 + 小标 + 右键动作。
+///
+/// 两种位置共用这一个画法，只有缩进深度不同：
+/// - 源库连接下的表（`srctable:`，`depth = 3`）：在「连接 → 数据库 → schema」之下；
+/// - `analytics` 节点下的表（`project:` / `persistent:` / `asset:`，`depth = 2`）：
+///   节点本身是数据库层，它下面是 schema。
 ///
 /// 与 [`source_leaf_row`]（已挂载源的叶子）的区别就是**能选用**：已挂载源的表在各自的
-/// 专用连接上，取样要等公共入口；而源库表本来就有连接 id，取样直接连接下推
-/// （SQL 由 `Shared::insight_sample_sql` 按驱动方言拼），所以这一档能用。
+/// 专用连接上，取样要等公共入口；而这两档本来就有引用名 / 连接 id，能直接取样。
 fn source_table_leaf_row(
     leaf: &data_objects::Object,
     picked: bool,
+    depth: usize,
     entity: &Entity<DataObjectsTab>,
     shared: &Shared,
     cx: &App,
@@ -2883,6 +2979,11 @@ fn source_table_leaf_row(
     let entity_for_menu = entity.clone();
     let props_object = leaf.clone();
     let shared_for_menu = shared.clone();
+    let is_asset = leaf.key.starts_with("asset:");
+    let is_unregistered = leaf.key.starts_with("persistent:") || leaf.key.starts_with("project:");
+    let sql_ref_for_menu = leaf.sql_ref.clone();
+    let name_for_menu = leaf.name.clone();
+    let usable_for_menu = leaf.can_analyze();
     // 小标写「已选」：选中状态仍要看得见（铁律 G 第 30 条），但**不做成行尾按钮**
     let pill = if picked {
         format!("{} · 已选", leaf.pill_text())
@@ -2899,9 +3000,9 @@ fn source_table_leaf_row(
         .border_b_1()
         .border_color(colors.border)
         .hover(|s| s.bg(colors.list_hover))
-        // 缩进 = `TREE_INDENT × 3`：源库表在「连接 → 数据库 → schema」之下，
-        // 比联邦源（别名 → schema → 表，缩进 2）多一层
-        .child(tree::indent_spacer(ui::TREE_INDENT, 3))
+        // 缩进按层数给：源库表在「连接 → 数据库 → schema」之下（3），
+        // 分析库表在「analytics → schema」之下（2）
+        .child(tree::indent_spacer(ui::TREE_INDENT, depth))
         .child(tree::disclosure_slot())
         .child(
             Icon::new(gpui_kit::assets::IconName::Table)
@@ -2919,8 +3020,7 @@ fn source_table_leaf_row(
                 .child(leaf.name.clone()),
         )
         // 四层树里 catalog / schema 已进上面的数据库行与 schema 行，这里不再重复印
-        // 铁律 G 第 30 条 + 第 42 条：源段这条是**源库里的表**（数据还在源库），
-        // 小标说清它属于哪一段；行尾不摆「选用」按钮，动作走右键。
+        // 铁律 G 第 30 条 + 第 42 条：小标说清身份，行尾不摆「选用」按钮，动作走右键。
         .child(Tag::secondary().rounded_full().flex_none().child(pill))
         .context_menu(move |menu, _window, _cx| {
             let mut menu = menu;
@@ -2934,6 +3034,59 @@ fn source_table_leaf_row(
             menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
                 entity.update(cx, |tab, cx| tab.toggle_picked(&key, cx));
             }));
+            // 有引用名的行（分析库表 / 全局快照）与平铺行给同一套动作
+            if let Some(reference) = sql_ref_for_menu.clone().filter(|_| usable_for_menu) {
+                menu = with_reference_actions(
+                    menu,
+                    &shared_for_menu,
+                    &name_for_menu,
+                    &reference,
+                    // 这两档都在项目分析库里（`analytics` 的表 / 它的资产本体）
+                    true,
+                );
+            }
+            // 未登记的库表可就地补身份（第 9/10 条）：只写登记行，不搬数据、不涨版本
+            if is_unregistered {
+                let register = shared_for_menu.clone();
+                let table = props_object.name.clone();
+                let table_label = props_object.name.clone();
+                menu = menu.item(PopupMenuItem::new(tr("归档为表资产")).on_click(
+                    move |_, _, cx| {
+                        crate::components::result_set_actions::archive_table_asset(
+                            &register,
+                            &table,
+                            &table_label,
+                            cx,
+                        );
+                    },
+                ));
+            }
+            // 资产行的版本历史（还原 / 取回 / 「用 vN 分析」都在那个对话框里）
+            if is_asset
+                && let Some(resource_id) = props_object.key.strip_prefix("asset:").map(str::to_string)
+            {
+                let versions = shared_for_menu.clone();
+                menu = menu.item(PopupMenuItem::new("版本…").on_click(move |_, _, cx| {
+                    let panel = versions
+                        .sidebar_panel
+                        .borrow()
+                        .as_ref()
+                        .and_then(|weak| weak.upgrade());
+                    let Some(panel) = panel else {
+                        versions.say_error("资产库面板还没建好，稍后再试".to_string(), cx);
+                        return;
+                    };
+                    let id = resource_id.clone();
+                    panel.update(cx, |panel, cx| {
+                        panel.request_repair_action(
+                            analytics_resource::dialogs::index_repair::RepairAction::OpenVersions {
+                                resource_id: id,
+                            },
+                            cx,
+                        );
+                    });
+                }));
+            }
             let props = shared_for_menu.clone();
             let object = props_object.clone();
             menu = menu.item(PopupMenuItem::new("属性…").on_click(move |_, window, cx| {
