@@ -257,7 +257,9 @@ fn short_time(at: &str) -> &str {
 /// 单独抽出来是为了能断言：`rows.len() == limit` 时按钮必须出现，
 /// 否则 6 条恰好是全部也会显示「查看全部」，点下去什么都没变。
 fn clip_activity(rows: &mut Vec<ExtensionActivity>, limit: usize) -> bool {
-    let more = rows.len() >= limit && limit < ACTIVITY_ALL;
+    // 严格大于：调用方多取一条只为回答「还有没有更早的」。用 `>=` 会把「恰好只有 6 条」
+    // 也判成「还有」，用户点下去页面一点不变——空按钮比没有按钮更糟。
+    let more = rows.len() > limit && limit < ACTIVITY_ALL;
     rows.truncate(limit);
     more
 }
@@ -425,11 +427,14 @@ impl EngineCapabilitiesWindow {
         };
         self.activity_busy = true;
         let limit = self.activity_limit;
+        // 多要一条只为判断「还有更早的」：`recent_activity` 自己会按 ask 截断，
+        // 只要 6 条的话从条数上分不清「刚好 6 条」和「还有第 7 条」。
+        let ask = (limit + 1).min(ACTIVITY_ALL);
         cx.spawn(async move |this, cx| {
             let read_name = name.clone();
             let loaded = cx
                 .background_executor()
-                .spawn(async move { recent_activity(&read_name, limit) })
+                .spawn(async move { recent_activity(&read_name, ask) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 // 期间又换了选中项（或换了条数）：这份结果已经过期，丢掉（否则会串到别项上）
@@ -1558,12 +1563,17 @@ mod tests {
 
     /// 「查看全部」只在「取满」时出现：恰好 6 条是全部时不该摆一个点下去没变化的按钮
     #[test]
-    fn activity_more_only_when_the_page_is_full() {
-        let mut full = (0..ACTIVITY_ROWS)
+    fn activity_more_only_when_there_is_one_more_row() {
+        // 恰好一页：**不提示**。多取的那一条才是「还有更早的」的证据，
+        // 用条数等于上限来判断会造出一个点下去没变化的按钮。
+        let mut exact = (0..ACTIVITY_ROWS)
             .map(|index| activity_row(&format!("{index:02}")))
             .collect::<Vec<_>>();
-        assert!(clip_activity(&mut full, ACTIVITY_ROWS));
-        assert_eq!(full.len(), ACTIVITY_ROWS);
+        assert!(
+            !clip_activity(&mut exact, ACTIVITY_ROWS),
+            "正好取满一页不等于还有更早的"
+        );
+        assert_eq!(exact.len(), ACTIVITY_ROWS);
 
         let mut short = vec![activity_row("00"), activity_row("01")];
         assert!(!clip_activity(&mut short, ACTIVITY_ROWS), "没取满就是全部");
@@ -1572,7 +1582,7 @@ mod tests {
         let mut extra = (0..ACTIVITY_ROWS + 1)
             .map(|index| activity_row(&format!("{index:02}")))
             .collect::<Vec<_>>();
-        assert!(clip_activity(&mut extra, ACTIVITY_ROWS));
+        assert!(clip_activity(&mut extra, ACTIVITY_ROWS), "多出一条才提示");
         assert_eq!(extra.len(), ACTIVITY_ROWS, "多取的要多截掉");
 
         // 已经全量了就不再提示（`clip_activity` 只在 limit < ACTIVITY_ALL 时认「还有」）

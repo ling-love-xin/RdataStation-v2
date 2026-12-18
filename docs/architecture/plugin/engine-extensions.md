@@ -36,20 +36,21 @@
 表在 `crates/store/migrations/global/031_duckdb_extensions.sql`（2026-11-14 引入，提交 `65e439d3`）：
 
 - `duckdb_extensions`：主键 `(extension_name, kernel_version, platform)`，列 `source / file_path / sha256 / size_bytes / state / last_error / installed_at / verified_at`；
-- `extension_operations`：`scope / actor / action / result / reason / before_json / after_json`，action ∈ `install|load|verify|import|remove|missing`，actor ∈ `ui|runtime|migration|cli`，3 个索引（`idx_ext_ops_time` / `idx_ext_ops_extension` / `idx_ext_ops_action`）。
+- `extension_operations`：`scope / actor / action / result / reason / before_json / after_json`，action ∈ `install|load|verify|import|remove|missing`，actor ∈ `ui|runtime|migration|cli`，3 个索引（`idx_ext_ops_time` / `idx_ext_ops_extension` / `idx_ext_ops_action`）。其中 `missing` 只是取值表预留，**全仓没有写入点**（§16.12.4）。
 
 口径是 plugin-architecture §7.2 定的：**不建引擎扩展的镜像表**，真值永远取 `duckdb_extensions()`；登记表只回答「我们记得装过什么、指纹是多少、上次为什么失败」。
 
 ### 1.3 后端已有的四段
 
-| 模块 | 能力 | 是否被调用 |
+| 模块 | 能力 | 是否被调用（2026-12-19 复核） |
 |---|---|---|
 | `mod.rs` | `ensure(conn, ability)` 先 `LOAD` 后 `INSTALL`；`record_best_effort` 写两张表；sha256 | 业务路径有调用（2 处） |
-| `inventory.rs` | 三方对照（登记 ↔ 磁盘 ↔ 引擎报告）+ 4 种偏差 + `notes` | **零调用** |
-| `verify.rs` | 重算指纹比对，`Matched / Changed / Seeded` | **零调用** |
-| `reconcile.rs` | 只处置 `UnregisteredOnDisk`：`Adopt(import)` / `Discard(remove)` | **零调用** |
+| `inventory.rs` | 三方对照（登记 ↔ 磁盘 ↔ 引擎报告）+ 4 种偏差 + `notes` | 已接线：`ExtensionBoard::load_extensions`（后台线程）、状态栏 chip 计数、`verify` / `reconcile` 内部 |
+| `verify.rs` | 重算指纹比对，`Matched / Changed / Seeded` | 已接线：能力扩展窗口的「校验」（§16.13；此前确为死代码） |
+| `reconcile.rs` | 只处置 `UnregisteredOnDisk`：`Adopt(import)` / `Discard(remove)` | 已接线：窗口的「登记为已装」/「移出」 |
 
-`inventory()` / `verify()` / `reconcile_extension()` 在全仓 grep 只出现在 engine 自身与 store —— 这就是本设计稿要接的那一段。
+> 下表原是设计稿写下的**历史快照**（当时三块都还没人调）：`inventory` / `verify` / `reconcile`
+> 现在的调用点见上表；`inventory()` 仍只允许在后台线程调用（临时内存连接 + 扫目录），`render` 里不许碰。
 
 ### 1.4 前置验证：两张表在真机上是 0 行，为什么
 
@@ -663,7 +664,7 @@ set_connection_auto_load}`（`duckdb/extensions/connection.rs`），界面在同
 | 开关 | 一个 `.sw` 组件，`应用与项目` 与 `建连自动加载` 共用，避免两套视觉 |
 | 分组显隐 | 分组容器 `display:none` 而不是删 DOM，保证计数与顺序稳定 |
 | 确认条 | 常驻占位（`min-height`），出现时不把主体顶跳 |
-| 留痕 | 详情栏"最近活动"默认 6 条，取满才给"查看全部（最近 200 条）"（同栏展开，不新开窗）；不做成跨扩展时间线（§4.3 的独立审计视图仍未做）。窗口实现见 §16.12 |
+| 留痕 | 详情栏"最近活动"默认 6 条，**真有第 7 条**才给"查看全部（最近 200 条）"（同栏展开，不新开窗）；不做成跨扩展时间线（§4.3 的独立审计视图仍未做）。窗口实现见 §16.12 |
 
 ### 14.6 验证
 
@@ -1000,11 +1001,13 @@ pub fn record_policy_change(project_root: &Path, extension: &str, allowed: bool)
 - 迟到结果丢弃：回主线程时若 `activity_for` 已不是这一项，直接 return（不覆盖新选中项的留痕）。
 - 版式：留痕在**事实区**里（跟着一起滚），不占底部动作区——动作区只放动作与四要素确认条。
   一行四列：`MM-DD HH:MM`（`short_time`，19 字符会把原因挤没）· 动作 · 成功/失败 · 原因（缺省回落 actor）。
-- 默认 6 条（`ACTIVITY_ROWS`）；取满 6 条才在末尾给一个 ghost 按钮「查看全部（最近 200 条）」，
+- 默认 6 条（`ACTIVITY_ROWS`）；**真的还有第 7 条**才在末尾给一个 ghost 按钮「查看全部（最近 200 条）」，
   同一栏展开到 `ACTIVITY_ALL = 200`，**不新开窗口、不做分页**：留痕要回答的是「刚刚那次成没成」，
   翻页会把这个回答变成一次操作。换选中项自动收回（`activity_limit` 归位 `ACTIVITY_ROWS`）；
   去重键因此是三个：`activity_for` + `activity_ops` + `activity_asked`（这批行是按几条读回来的）。
-  「取满才算可能还有」的判定抽成纯函数 `clip_activity`，可断言（`activity_more_only_when_the_page_is_full`）。
+  判定抽成纯函数 `clip_activity`，可断言（`activity_more_only_when_there_is_one_more_row`）。
+  注意读的时候要**多要一条**：`recent_activity` 自己按 ask 截断，只用条数等于上限判断「还有」，
+  会让「恰好 6 条」也摆出一个点下去毫无变化的按钮——空按钮比没有按钮更糟（2026-12-19 修）。
 
 #### 16.12.3.1 失败也留痕：只记成功的审计等于没有审计
 
@@ -1050,8 +1053,20 @@ node docs/architecture/plugin/prototype/check-prototypes.mjs  engine-extensions.
 **仍未做**：窗口里没有跨扩展的「全量时间线」——这一条**有意不做**，理由写在这里免得下次又捡起来：
 RDS 只放行 5 项能力，同一时间内出事的扩展点五行就找得到；另开一栏 / 另开一窗是没被要求的版面，
 而「跨扩展时间线」真正的位置是 §4.3 的独立审计视图（`panels::audit_view`），该在那里做，不在这个窗口做。
-`missing` 动作目前由 reconcile 判定，未必每次都有对应行；装上之后详情里的「文件校验和」要等下一次
-LOAD / 校验才出现（降级路径只写动作行，不写终态指纹，理由见 §16.12.2.1）。
+`missing` 动作名保留在取值表里，但**全仓没有写入点**（2026-12-19 用 `rg '"missing"' crates/` 核实过）：
+reconcile 只处置 `UnregisteredOnDisk`，登记有而文件不在的那条偏差（`RegisteredMissingOnDisk`）目前
+只体现在清单里，不进留痕。它保留是为了将来若做「偏差检测写留痕」时不用再动词表；读回未知动作时
+界面按原文露出（`activity_action_label` 的兜底），不会因为缺文案而消失。
+装上之后详情里的「文件校验和」要等下一次 LOAD / 校验才出现（降级路径只写动作行，不写终态指纹，
+理由见 §16.12.2.1）。
+
+**已证实的一个死胡同（未处理，待决定）**：某扩展登记在册、文件已从磁盘消失
+（`RegisteredMissingOnDisk`），且它**不在 5 项能力内**时，界面上没有任何可点的出口——
+不能装（策略门不放行）、不能校验（无文件，按钮置灰）、不能移出（`on_disk = false`）、
+不能认领（偏差不是 `UnregisteredOnDisk`）。用户只能看着这一行一直挂着，或去改库。
+出口有两条，都需要产品判断：① 放开策略门让它能重装；② 加一个「注销登记」动作
+（只删 `duckdb_extensions` 那一行，不动磁盘——磁盘上本来就没有，且下次 LOAD 会重新登记）。
+当前真实库里两张表都是 0 行，所以这条暂时撞不到。
 
 ### 16.13 「校验」此前是死代码：现在接上了
 
