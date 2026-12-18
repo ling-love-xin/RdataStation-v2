@@ -85,9 +85,13 @@ const DETAIL_LABEL_WIDTH: f32 = 7.5;
 const SEARCH_WIDTH: f32 = 15.0;
 /// 详情栏的下方动作区高度上限（rem）：确认条出现时不把信息挤没。
 const ACTION_AREA_MAX_HEIGHT: f32 = 9.0;
-/// 详情里「最近活动」展示几条：够看出「刚装的 / 上次校验失败」就停，
-/// 全量历史属于 `extension_operations` 表，不靠这个详情栏翻页。
+/// 详情里「最近活动」默认展示几条：够看出「刚装的 / 上次校验失败」就停。
 const ACTIVITY_ROWS: usize = 6;
+/// 「查看全部」一次取多少条（与 `recent_activity` 的上限一致）。
+///
+/// 刻意用「同一栏展开」而不是分页 / 新窗口：留痕要回答的是「刚刚那次成没成」，
+/// 翻页会把这个问题变成一次操作。200 条封顶，再多也不该塞进一条详情栏。
+const ACTIVITY_ALL: usize = 200;
 
 /// 窗口槽位：`(窗口句柄, 视图弱引用)`；`None` = 没开过或已关。
 pub(crate) type CapabilitiesWindowSlot =
@@ -248,6 +252,16 @@ fn short_time(at: &str) -> &str {
     }
 }
 
+/// 截到 `limit` 条，并回答「是否还可能更早的」（取满即可能还有）
+///
+/// 单独抽出来是为了能断言：`rows.len() == limit` 时按钮必须出现，
+/// 否则 6 条恰好是全部也会显示「查看全部」，点下去什么都没变。
+fn clip_activity(rows: &mut Vec<ExtensionActivity>, limit: usize) -> bool {
+    let more = rows.len() >= limit && limit < ACTIVITY_ALL;
+    rows.truncate(limit);
+    more
+}
+
 /// 是否命中搜索词（名字 + 官方描述 + 能力文案，大小写不敏感）
 fn passes(entry: &ExtensionEntry, filter: CapFilter, needle: &str) -> bool {
     if !filter.matches(entry) {
@@ -300,6 +314,12 @@ pub(crate) struct EngineCapabilitiesWindow {
     activity_for: Option<String>,
     /// 读到的是清单第几次重读的留痕（`ExtensionBoard::ops_version`）
     activity_ops: u64,
+    /// 这一项要读几条（点过「查看全部」后变成 [`ACTIVITY_ALL`]，换选中项就回到默认）
+    activity_limit: usize,
+    /// `activity` 是按几条读回来的（与 `activity_ops`、`activity_for` 一起做去重键）
+    activity_asked: usize,
+    /// 取的条数已取满 = 可能还有更早的（决定「查看全部」出不出现）
+    activity_more: bool,
 }
 
 impl EngineCapabilitiesWindow {
@@ -342,6 +362,9 @@ impl EngineCapabilitiesWindow {
             activity_busy: false,
             activity_for: None,
             activity_ops: u64::MAX,
+            activity_limit: ACTIVITY_ROWS,
+            activity_asked: 0,
+            activity_more: false,
         }
     }
 
@@ -366,32 +389,46 @@ impl EngineCapabilitiesWindow {
                 .or_else(|| visible.first().map(|entry| entry.name.clone()));
             (name, ops)
         };
-        if name == self.activity_for && ops == self.activity_ops {
+        if name != self.activity_for {
+            // 换了一项：「查看全部」是那一项的临时展开，不带走
+            self.activity_limit = ACTIVITY_ROWS;
+            self.activity_more = false;
+        }
+        if name == self.activity_for
+            && ops == self.activity_ops
+            && self.activity_limit == self.activity_asked
+        {
             return;
         }
         self.activity_for = name.clone();
         self.activity_ops = ops;
+        self.activity_asked = self.activity_limit;
         self.activity.clear();
         self.activity_error = None;
+        self.activity_more = false;
         let Some(name) = name else {
             self.activity_busy = false;
             return;
         };
         self.activity_busy = true;
+        let limit = self.activity_limit;
         cx.spawn(async move |this, cx| {
             let read_name = name.clone();
             let loaded = cx
                 .background_executor()
-                .spawn(async move { recent_activity(&read_name, ACTIVITY_ROWS) })
+                .spawn(async move { recent_activity(&read_name, limit) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                // 期间又换了选中项：这份结果已经过期，丢掉（否则会串到别项上）
-                if this.activity_for.as_deref() != Some(name.as_str()) {
+                // 期间又换了选中项（或换了条数）：这份结果已经过期，丢掉（否则会串到别项上）
+                if this.activity_for.as_deref() != Some(name.as_str())
+                    || this.activity_asked != limit
+                {
                     return;
                 }
                 this.activity_busy = false;
                 match loaded {
-                    Ok(rows) => {
+                    Ok(mut rows) => {
+                        this.activity_more = clip_activity(&mut rows, limit);
                         this.activity = rows;
                         this.activity_error = None;
                     }
@@ -404,6 +441,16 @@ impl EngineCapabilitiesWindow {
             });
         })
         .detach();
+    }
+
+    /// 「查看全部」：把这一项的留痕一次放宽到 [`ACTIVITY_ALL`] 条（同一栏展开，不开新窗）
+    fn show_all_activity(&mut self, cx: &mut Context<Self>) {
+        if self.activity_limit >= ACTIVITY_ALL {
+            return;
+        }
+        self.activity_limit = ACTIVITY_ALL;
+        self.sync_activity(cx);
+        cx.notify();
     }
 }
 
@@ -933,6 +980,19 @@ impl EngineCapabilitiesWindow {
                             ),
                     );
                 }
+                // 取满 6 条才提示「还有更早的」：恰好 6 条时不摆一个点下去没变化的按钮
+                if self.activity_more {
+                    info = info.child(
+                        Button::new("capabilities-activity-all")
+                            .ghost()
+                            .label(SharedString::from(tr_fmt(
+                                "查看全部（最近 {} 条）",
+                                &[&ACTIVITY_ALL.to_string()],
+                            )))
+                            .with_size(Size::XSmall)
+                            .on_click(cx.listener(|this, _, _, cx| this.show_all_activity(cx))),
+                    );
+                }
             }
         }
 
@@ -1310,11 +1370,11 @@ mod tests {
     // 不用 `use super::*`：外层把 `gpui_kit::*` 引进来了，其中也有一个 `test`
     // 属性宏，glob 过来会把标准 `#[test]` 遮住。
     use super::{
-        activity_action_label, chip_text, list_range, list_width, passes, short_time, state_label,
-        CapFilter,
+        ACTIVITY_ALL, ACTIVITY_ROWS, CapFilter, activity_action_label, chip_text, clip_activity,
+        list_range, list_width, passes, short_time, state_label,
     };
     use crate::panels::EngineExtensionSummary;
-    use engine::duckdb::extensions::{ExtensionEntry, ExtensionState};
+    use engine::duckdb::extensions::{ExtensionActivity, ExtensionEntry, ExtensionState};
     use gpui_kit::px;
     use shared::i18n::{tr, tr_fmt};
 
@@ -1448,5 +1508,42 @@ mod tests {
         assert_eq!(short_time("2026-12-19T03:04:05Z"), "2026-12-19T03:04:05Z");
         assert_eq!(short_time(""), "");
         assert_eq!(short_time("12-19"), "12-19");
+    }
+
+    fn activity_row(at: &str) -> ExtensionActivity {
+        ExtensionActivity {
+            at: at.to_string(),
+            action: "install".to_string(),
+            actor: "ui".to_string(),
+            result: "ok".to_string(),
+            reason: None,
+        }
+    }
+
+    /// 「查看全部」只在「取满」时出现：恰好 6 条是全部时不该摆一个点下去没变化的按钮
+    #[test]
+    fn activity_more_only_when_the_page_is_full() {
+        let mut full = (0..ACTIVITY_ROWS)
+            .map(|index| activity_row(&format!("{index:02}")))
+            .collect::<Vec<_>>();
+        assert!(clip_activity(&mut full, ACTIVITY_ROWS));
+        assert_eq!(full.len(), ACTIVITY_ROWS);
+
+        let mut short = vec![activity_row("00"), activity_row("01")];
+        assert!(!clip_activity(&mut short, ACTIVITY_ROWS), "没取满就是全部");
+        assert_eq!(short.len(), 2);
+
+        let mut extra = (0..ACTIVITY_ROWS + 1)
+            .map(|index| activity_row(&format!("{index:02}")))
+            .collect::<Vec<_>>();
+        assert!(clip_activity(&mut extra, ACTIVITY_ROWS));
+        assert_eq!(extra.len(), ACTIVITY_ROWS, "多取的要多截掉");
+
+        // 已经全量了就不再提示（`clip_activity` 只在 limit < ACTIVITY_ALL 时认「还有」）
+        let mut all = (0..ACTIVITY_ALL)
+            .map(|index| activity_row(&format!("{index:03}")))
+            .collect::<Vec<_>>();
+        assert!(!clip_activity(&mut all, ACTIVITY_ALL));
+        assert_eq!(all.len(), ACTIVITY_ALL);
     }
 }

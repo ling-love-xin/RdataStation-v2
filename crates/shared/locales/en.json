@@ -1930,6 +1930,7 @@
   "不勾时任何一条失败都会让建连失败并报出是第几条；白名单违规不受此开关影响": "When unchecked, any failure aborts connecting and reports which statement failed; whitelist violations are never affected by this switch",
   "只允许会话设置类语句（SET / USE / RESET / ALTER SESSION / PRAGMA）；SET GLOBAL、SET PERSIST 与其他语句会被拒绝": "Only session-setting statements are allowed (SET / USE / RESET / ALTER SESSION / PRAGMA); SET GLOBAL, SET PERSIST and other statements are rejected",
   "最近活动": "Recent activity",
+  "查看全部（最近 {} 条）": "Show all (latest {})",
   "读取留痕…": "Reading the trail…",
   "还没有留痕（安装 / 建连加载 / 校验 / 认领 / 移出 / 项目开关都会记一行）": "No trail yet (install / load on connect / verify / adopt / remove / project toggle each leave one row)",
   "加载": "Load",

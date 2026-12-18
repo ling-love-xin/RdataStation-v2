@@ -175,6 +175,24 @@ pub fn ensure(conn: &Connection, ability: ExtensionAbility) -> Result<LoadedExte
 /// 作用域取 [`DuckDbScope::System`]：引擎扩展字节是全项目共用的一份
 /// （`<RDS_HOME>/third_party/duckdb`），装进项目目录就成了 N 个项目 N 份。
 pub fn install_to_extensions_dir(ability: ExtensionAbility) -> Result<String, String> {
+    let result = install_impl(ability);
+    if let Err(error) = result.as_ref() {
+        // 「装不上」也要留痕：否则一次失败在这里是零痕迹，只剩一条会被下一次操作盖掉的 notice，
+        // 而用户回头查的正是「上次为什么没装上」。此时没有可信的内核/平台，如实写 unknown。
+        activity::record_action_best_effort(
+            "ui",
+            "install",
+            ability.extension(),
+            "unknown",
+            "unknown",
+            Some(error),
+        );
+    }
+    result
+}
+
+/// [`install_to_extensions_dir`] 的本体（留痕由外层记，成功路径由 `record_best_effort` 记）
+fn install_impl(ability: ExtensionAbility) -> Result<String, String> {
     let conn = Connection::open_in_memory().map_err(|error| format!("开临时内存连接失败：{error}"))?;
     rds_store::duckdb_config::configure(&conn, rds_store::duckdb_config::DuckDbScope::System)
         .map_err(|error| format!("按系统作用域配置扩展目录失败：{error}"))?;
@@ -198,6 +216,23 @@ pub fn install_to_extensions_dir(ability: ExtensionAbility) -> Result<String, St
 /// 与 [`ensure`] 的区别是**不先试 LOAD**：重装的意思就是要一份新字节，
 /// 旧文件在盘上也要覆盖掉。社区扩展（oracle）照样带 `FROM community`。
 pub fn reinstall_to_extensions_dir(ability: ExtensionAbility) -> Result<String, String> {
+    let result = reinstall_impl(ability);
+    if let Err(error) = result.as_ref() {
+        // 重装失败与安装失败是同一个问题（「点了没装成」），只是动作文案不同
+        activity::record_action_best_effort(
+            "ui",
+            "install",
+            ability.extension(),
+            "unknown",
+            "unknown",
+            Some(error),
+        );
+    }
+    result
+}
+
+/// [`reinstall_to_extensions_dir`] 的本体
+fn reinstall_impl(ability: ExtensionAbility) -> Result<String, String> {
     let conn = Connection::open_in_memory().map_err(|error| format!("开临时内存连接失败：{error}"))?;
     rds_store::duckdb_config::configure(&conn, rds_store::duckdb_config::DuckDbScope::System)
         .map_err(|error| format!("按系统作用域配置扩展目录失败：{error}"))?;

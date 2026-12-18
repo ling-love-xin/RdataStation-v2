@@ -93,9 +93,29 @@ pub struct ReconcileOutcome {
 
 /// 处置一个「没登记过」的扩展
 ///
+/// 失败也要留痕：**拒绝**（比如「拒绝删除非扩展文件」）和**做不成**（文件刚被别人删了）
+/// 都是用户回头会问的事；只记成功会让留痕看起来永远顺利。结果由外层记，成功路径
+/// 已经在 `adopt` / `discard` 里写了自己的行（含指纹与来源）。
+pub fn apply(action: ReconcileAction, name: &str) -> Result<ReconcileOutcome, String> {
+    let result = apply_impl(action, name);
+    if let Err(error) = result.as_ref() {
+        super::activity::record_action_best_effort(
+            "ui",
+            action.operation(),
+            name,
+            "unknown",
+            "unknown",
+            Some(error),
+        );
+    }
+    result
+}
+
+/// [`apply`] 的本体
+///
 /// 每次都重新读一遍清单再判断，不信任界面上那份快照——从点击到执行之间，
 /// 文件可能已经被别人删掉或替换了。
-pub fn apply(action: ReconcileAction, name: &str) -> Result<ReconcileOutcome, String> {
+fn apply_impl(action: ReconcileAction, name: &str) -> Result<ReconcileOutcome, String> {
     let snapshot = inventory()?;
     let entry = snapshot
         .entries

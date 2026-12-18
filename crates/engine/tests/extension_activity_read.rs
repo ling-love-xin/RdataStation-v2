@@ -98,4 +98,19 @@ fn recent_activity_reads_back_policy_change_and_alias_rows() {
             .any(|row| row.action == "install" && row.result == "ok"),
         "无 tokio 上下文的安装必须留下 install 行：{installed:?}"
     );
+
+    // ⑤ 处置**失败**也要留一行：拒绝（「拒绝删除非扩展文件」）与做不成（清单里没有了）
+    //    都是用户回头会问的事；只记成功会让留痕看起来永远顺利
+    let refused = rds_engine::duckdb::extensions::reconcile_extension(
+        rds_engine::duckdb::extensions::ReconcileAction::Discard,
+        "definitely_not_installed_ext",
+    );
+    assert!(refused.is_err(), "处置一个不存在的东西必须失败");
+    let failed = recent_activity("definitely_not_installed_ext", 5).expect("读失败留痕");
+    assert!(
+        failed
+            .iter()
+            .any(|row| row.action == "remove" && row.result == "fail"),
+        "失败的处置必须留下 fail 行：{failed:?}"
+    );
 }

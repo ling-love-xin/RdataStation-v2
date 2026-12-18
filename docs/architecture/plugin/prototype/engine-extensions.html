@@ -536,7 +536,9 @@ const DRIFT_LABEL = {
 
 const state = {
   q:"", filter:"all", selected:"mysql", entries:ENTRIES,
-  confirm:null, conn:false, flash:"", dragging:false, catalogOpen:false
+  confirm:null, conn:false, flash:"", dragging:false, catalogOpen:false,
+  // 「查看全部」：对当前选中项临时放宽到 200 条，换选中项就收回（与窗口 activity_limit 同语义）
+  auditAll:false
 };
 
 /* ---------------------------------------------------------------- 渲染 ---- */
@@ -698,15 +700,20 @@ function renderDetail(){
     return '<button class="' + (a.cls || "btn") + '" data-act="' + a.k + '" data-id="' + e.id + '">' + esc(a.label) + "</button>";
   }).join("") + '<button class="btn ghost" data-act="open-dir">打开目录</button>';
 
-  const events = (e.audit || []).slice(0, 4);
-  const auditHtml = events.length
-    ? events.map((v) =>
+  // 最近活动：默认 6 条（与窗口 `ACTIVITY_ROWS` 一致），取满才给「查看全部」（200 条）
+  const all = e.audit || [];
+  const shown = all.slice(0, state.auditAll ? 200 : 6);
+  const auditHtml = shown.length
+    ? shown.map((v) =>
         '<div class="ev"><time>' + esc(v.t) + '</time><div class="ev-b">' +
         '<div class="ev-h"><b>' + esc(v.action) + '</b><span class="res ' + (v.result === "ok" ? "ok" : "fail") + '">' +
         esc(v.result) + '</span><span class="actor">' + esc(v.actor) + "</span></div>" +
         (v.reason ? '<div class="reason">' + esc(v.reason) + "</div>" : "") +
-        "</div></div>").join("")
-    : '<div class="empty" style="padding:10px 0">这个能力还没有操作记录</div>';
+        "</div></div>").join("") +
+      (all.length > shown.length
+        ? '<button class="btn ghost mini" data-act="show-all-activity">查看全部（最近 200 条）</button>'
+        : "")
+    : '<div class="empty" style="padding:10px 0">还没有留痕（安装 / 建连加载 / 校验 / 认领 / 移出 / 项目开关都会记一行）</div>';
 
   $("detail").innerHTML =
     '<div class="d-head"><h2>' + esc(e.name) + '</h2>' +
@@ -729,9 +736,9 @@ function renderDetail(){
     '<div class="act-grid">' + btnHtml + "</div>" +
     '<p class="act-note' + (e.drift === "kernel_mismatch" ? " warn" : "") + '">' + esc(e.note) + "</p>" +
 
-    '<div class="audit-h"><h4>最近留痕</h4><span class="hint" style="color:var(--dim);font-size:10.5px">extension_operations</span></div>' +
+    '<div class="audit-h"><h4>最近活动</h4><span class="hint" style="color:var(--dim);font-size:10.5px">extension_operations</span></div>' +
     auditHtml +
-    '<p class="gap">K4 待补：ensure() 失败当前不写行——「装不上 / 导出失败」在留痕里是零痕迹。</p>';
+    '<p class="gap">K4 已补（2026-12-19）：装 / 重装失败、认领与移出被拒都会落一行 fail；无 tokio 上下文的安装也记动作行，终态与指纹留给下一次 LOAD / 校验。</p>';
 }
 
 function renderPolicy(){
@@ -883,6 +890,8 @@ document.addEventListener("click", (ev) => {
   if (t.dataset.select){
     state.selected = t.dataset.select;
     state.confirm = null;
+    // 「查看全部」是那一项的临时展开，换一项就收回
+    state.auditAll = false;
     renderAll();
     return;
   }
@@ -929,6 +938,7 @@ document.addEventListener("click", (ev) => {
     if (act === "refresh"){ state.flash = "已刷新（re-inventory）"; renderAll(); return; }
     if (act === "open-dir"){ state.flash = "已请求打开 " + EXT_DIR; renderSummary(); return; }
     if (act === "open-policy"){ state.flash = "已请求打开 " + POLICY; renderSummary(); return; }
+    if (act === "show-all-activity"){ state.auditAll = true; renderDetail(); return; }
     if (act === "theme"){
       const root = document.documentElement;
       const next = root.getAttribute && root.getAttribute("data-theme") === "light" ? "dark" : "light";

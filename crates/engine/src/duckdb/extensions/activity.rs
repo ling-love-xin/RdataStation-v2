@@ -53,7 +53,9 @@ impl ExtensionActivity {
 /// 同步实现（`acquire_sync` 自建短命 runtime）：调用方在后台 executor 上跑，
 /// 与 `inventory()` 同一口径——`render` 里不许碰它。
 pub fn recent_activity(extension: &str, limit: usize) -> Result<Vec<ExtensionActivity>, String> {
-    let limit = limit.clamp(1, 100);
+    // 上限与 `list_operations` 的 clamp 同量级（它 1..2000），这里收在 200：
+    // 界面上的「查看全部」就取 200，再多也不该塞进一条详情栏。
+    let limit = limit.clamp(1, 200);
     let fetch = (limit * 8).clamp(8, 2000);
     let Some(db) = crate::migration::get_global_db_manager() else {
         return Err("global.db 未初始化（宿主启动流程未完成）".to_string());

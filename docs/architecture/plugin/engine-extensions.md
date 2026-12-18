@@ -663,7 +663,7 @@ set_connection_auto_load}`（`duckdb/extensions/connection.rs`），界面在同
 | 开关 | 一个 `.sw` 组件，`应用与项目` 与 `建连自动加载` 共用，避免两套视觉 |
 | 分组显隐 | 分组容器 `display:none` 而不是删 DOM，保证计数与顺序稳定 |
 | 确认条 | 常驻占位（`min-height`），出现时不把主体顶跳 |
-| 留痕 | 详情栏"最近留痕"保留 4 条，够看出"谁在什么时候干的"，不做成时间线（§4.3 的独立审计视图仍未做） |
+| 留痕 | 详情栏"最近活动"默认 6 条，取满才给"查看全部（最近 200 条）"（同栏展开，不新开窗）；不做成跨扩展时间线（§4.3 的独立审计视图仍未做）。窗口实现见 §16.12 |
 
 ### 14.6 验证
 
@@ -997,6 +997,28 @@ pub fn record_policy_change(project_root: &Path, extension: &str, allowed: bool)
 - 迟到结果丢弃：回主线程时若 `activity_for` 已不是这一项，直接 return（不覆盖新选中项的留痕）。
 - 版式：留痕在**事实区**里（跟着一起滚），不占底部动作区——动作区只放动作与四要素确认条。
   一行四列：`MM-DD HH:MM`（`short_time`，19 字符会把原因挤没）· 动作 · 成功/失败 · 原因（缺省回落 actor）。
+- 默认 6 条（`ACTIVITY_ROWS`）；取满 6 条才在末尾给一个 ghost 按钮「查看全部（最近 200 条）」，
+  同一栏展开到 `ACTIVITY_ALL = 200`，**不新开窗口、不做分页**：留痕要回答的是「刚刚那次成没成」，
+  翻页会把这个回答变成一次操作。换选中项自动收回（`activity_limit` 归位 `ACTIVITY_ROWS`）；
+  去重键因此是三个：`activity_for` + `activity_ops` + `activity_asked`（这批行是按几条读回来的）。
+  「取满才算可能还有」的判定抽成纯函数 `clip_activity`，可断言（`activity_more_only_when_the_page_is_full`）。
+
+#### 16.12.3.1 失败也留痕：只记成功的审计等于没有审计
+
+原型 §K4 那句「`ensure()` 失败当前不写行——装不上在留痕里是零痕迹」在实现时**仍然成立**，
+只是原来只有一条会消失的 `notice`。本轮补在三个 choke point（都在 engine 侧，不依赖界面）：
+
+| 入口 | 失败时记的行 |
+| --- | --- |
+| `install_to_extensions_dir` / `reinstall_to_extensions_dir` | `install` + `fail` + 错误原文（`reason`） |
+| `reconcile::apply`（认领 / 移出） | `import` / `remove` + `fail` + 原因（含「拒绝删除非扩展文件」这种**拒绝**） |
+
+两处都**只包外壳**：成功路径原本就在 `adopt` / `discard` / `record_best_effort` 里写自己的行
+（含指纹、来源、`freshly_installed` 判定），外壳不重复记账。失败时拿不到可信内核/平台，如实写
+`unknown`——不猜。
+
+为什么这算必修而不是「再加一个功能」：审计块的全部价值是回答「为什么没成」。缺了失败行，
+它会在最需要它的时候给出一个空列表，比没有这块更误导。
 
 #### 16.12.4 验证
 
@@ -1004,20 +1026,24 @@ pub fn record_policy_change(project_root: &Path, extension: &str, allowed: bool)
 cargo check -p rds-app                        exit 0，0 warning
 cargo test -p rds-engine --lib extensions::activity         ok. 2 passed
 cargo test -p rds-engine --lib extensions                   ok. 42 passed
-cargo test -p rds-workbench --lib engine_capabilities       ok. 9 passed   （新增 2）
+cargo test -p rds-workbench --lib engine_capabilities       ok. 10 passed  （新增 3）
 cargo test -p rds-workbench --test ui_contract              ok. 10 passed
-cargo test -p rds-workbench -p rds-shared --lib             rds-workbench 343 / rds-shared 102 全绿
-cargo test -p rds-engine --test extension_activity_read     ok. 1 passed   （真库端到端）
+cargo test -p rds-workbench -p rds-shared --lib             rds-workbench 344 / rds-shared 102 全绿
+cargo test -p rds-engine --test extension_activity_read     ok. 1 passed   （真库端到端，5 段断言）
+node docs/architecture/plugin/prototype/check-prototypes.mjs  engine-extensions.html ✓
 ```
 
-`extension_activity_read` 是**真库**探针（不走内存 mock），验三件单测答不了的事：连的是 `global.db`、
-别名行（`mysql`）在查真名（`mysql_scanner`）时能读回、无 tokio 时 `record_best_effort` 仍留下 `install` 行。
+`extension_activity_read` 是**真库**探针（不走内存 mock），验五件单测答不了的事：连的是 `global.db`、
+别名行（`mysql`）在查真名（`mysql_scanner`）时能读回、无 tokio 时 `record_best_effort` 仍留下 `install` 行、
+`reconcile` 失败留下 `remove`+`fail` 行、不存在的扩展读回空而不是报错。
 注意它必须是 `#[test]` 而不是 `#[tokio::test]`：库层有守卫「同步存储调用不许出现在 tokio 上下文」，
 在 `#[tokio::test]` 里跑 `acquire_sync` 会直接报 `sync storage call inside a tokio runtime`。
 
 新增单测：`activity_actions_have_readable_labels`（含未知动作原样露出）、
 `activity_time_drops_year_and_seconds_but_stays_readable`（非落库形状原样返回）、
-`policy_operation_names_the_project_and_the_file`（`policy_on/off` 两动作 + reason 指向策略文件）。
+`policy_operation_names_the_project_and_the_file`（`policy_on/off` 两动作 + reason 指向策略文件）、
+`activity_more_only_when_the_page_is_full`（6 条恰好是全部时不摆按钮）。
 
-**仍未做**：窗口里没有「全量留痕」分页（详情只给最近 6 条）；`missing` 动作目前由 reconcile 判定，
-未必每次都有对应行——这两条都写在这里，不当成已完成。
+**仍未做**：窗口里没有跨扩展的「全量时间线」（单扩展可展开到 200 条，全局时间线属于 §4.3 的独立审计视图）；
+`missing` 动作目前由 reconcile 判定，未必每次都有对应行；装上之后详情里的「文件校验和」要等下一次
+LOAD / 校验才出现（降级路径只写动作行，不写终态指纹，理由见 §16.12.2.1）。
