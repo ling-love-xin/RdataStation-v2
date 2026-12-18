@@ -523,6 +523,18 @@ pub struct Collected {
     /// 只存**项目级**意图；会话级加源不写库（切项目即清，写进去只会留假记录）。
     /// 登记行是「要不要用它当源」的唯一持久状态（2026-11-27 起不再有连接开关兜底）。
     pub registered_sources: Vec<engine::persistence::analysis_sources::AnalysisSourceRow>,
+    /// 项目库 `analysis_file_sources` 的登记行（文件源，一源一个 `src_*` schema）。
+    ///
+    /// 与 [`Self::registered_sources`] 分开两份：数据库源挂的是连接（`analysis_sources`），
+    /// 文件源挂的是项目分析库里的 schema（`analysis_file_sources`），生命周期与动作不同。
+    pub file_sources: Vec<engine::persistence::analysis_file_sources::FileSourceRow>,
+    /// 项目分析库里 `src` / `src_*` schema 的**实际产物**（`information_schema` 真相源）。
+    ///
+    /// 登记行说「应该有什么」，这份说「现在真有什么」：按 `schema` 分组后与登记对账，
+    /// 差一个就是「登记还在、schema 没了」（重建 / 移除两条路）。
+    pub file_source_objects: Vec<engine::duckdb::file_source::InstalledObject>,
+    /// 清点文件源失败的原因（`None` = 读到了，或本来就没项目）。
+    pub file_source_error: Option<String>,
     /// 被用户"卸掉"的底座别名（`analytics`；见 `AnalysisInstance::hidden_bases`）。
     ///
     /// 遮蔽只改**面板视图**：底座行仍列（带「挂回」动作），它里面的表不再列。`ATTACH` 没动，
@@ -546,6 +558,9 @@ impl Collected {
             session_sources: Vec::new(),
             accel_sources: Vec::new(),
             registered_sources: Vec::new(),
+            file_sources: Vec::new(),
+            file_source_objects: Vec::new(),
+            file_source_error: None,
             hidden_bases: Vec::new(),
         }
     }
@@ -667,6 +682,58 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
                 alias: base.alias.clone(),
                 hidden,
             }),
+        });
+    }
+
+    // 文件源（`analysis_file_sources` 登记行 → 项目分析库里的 `src_*` schema）。
+    //
+    // 与连接行同级、同在源段：它也是一个「可以展开出表的位置」，只是表不在源库、
+    // 而在项目分析库里（读文件建出来的视图 / 物化表）。判「能不能展开」不看连接，
+    // 看 schema 这一刻在不在：登记还在、schema 没了 → 行留着说原因（重建 / 移除两条路）。
+    for row in &collected.file_sources {
+        let objects: Vec<&engine::duckdb::file_source::InstalledObject> = collected
+            .file_source_objects
+            .iter()
+            .filter(|object| object.schema == row.schema_name)
+            .collect();
+        let installed = !objects.is_empty();
+        let reason: Option<String> = match (&collected.file_source_error, installed) {
+            // 清点失败 ≠ 源没了：说清是"没读到"，别让用户去删一个其实还在的源
+            (Some(error), _) => Some(format!("分析库读不到：{error}")),
+            (None, false) => Some(format!(
+                "分析库里没有 schema `{}` · 重建或移除这个源",
+                row.schema_name
+            )),
+            (None, true) => None,
+        };
+        let views = objects.iter().filter(|object| object.is_view()).count();
+        let note = match &reason {
+            Some(reason) => reason.clone(),
+            None => format!(
+                "文件源 · {} 个根 · {} 表（{} 视图 / {} 物化）· {}",
+                row.roots.len(),
+                objects.len(),
+                views,
+                objects.len() - views,
+                row.schema_name
+            ),
+        };
+        out.push(Object {
+            key: file_source_key(&row.schema_name),
+            name: row.display_name.clone(),
+            note,
+            channel: Channel::Local,
+            life: Life::Project,
+            state: match reason {
+                Some(reason) => State::Failed(reason),
+                None => State::Ready,
+            },
+            group: Group::Source,
+            pill: "文件源",
+            version: None,
+            // 行本身是 schema（一个源一棵子树），引用名留给叶子
+            sql_ref: None,
+            source_action: None,
         });
     }
 
@@ -1306,6 +1373,66 @@ pub fn source_ref(key: &str) -> Option<SourceRef> {
     })
 }
 
+/// 文件源行（`filesrc:{schema}`）的身份键。
+///
+/// 用 schema 而不是登记行 id 作身份：schema 就是产物所在的位置，判断「这个源还在不在」
+/// 只需要它；登记行 id 留给删除路径按 schema 反查（一个 schema 只能登记一次）。
+pub fn file_source_key(schema: &str) -> String {
+    format!("filesrc:{schema}")
+}
+
+/// 反解 [`file_source_key`]：`None` = 不是文件源行。
+pub fn file_source_schema(key: &str) -> Option<&str> {
+    key.strip_prefix("filesrc:")
+        .filter(|schema| !schema.is_empty())
+}
+
+/// 文件源行的下一层：**直接是表 / 视图**（规格 §7：一源一 schema，不再垫 schema 层）。
+///
+/// 纯函数（只读 [`Collected`]）：命中的产物来自 `information_schema`，没有远端往返，
+/// 所以不进面板的后台列举，与 `analytics` 节点同一做法。
+pub fn file_source_children(collected: &Collected) -> HashMap<String, Vec<Object>> {
+    let mut out: HashMap<String, Vec<Object>> = HashMap::new();
+    for row in &collected.file_sources {
+        let mut leaves: Vec<Object> = collected
+            .file_source_objects
+            .iter()
+            .filter(|object| object.schema == row.schema_name)
+            .map(|object| {
+                let view = object.is_view();
+                Object {
+                    // 身份带 schema：两个源里可能各有一张同名表
+                    key: format!("filesrctable:{}|{}", object.schema, object.name),
+                    name: object.name.clone(),
+                    // 视图 / 物化表的差别写在行上：一个是实时读、一个是快照（规格 §7）
+                    note: if view {
+                        "视图 · 实时读文件".to_string()
+                    } else {
+                        "物化表 · 建源时的快照".to_string()
+                    },
+                    channel: Channel::Local,
+                    life: Life::Project,
+                    state: State::Ready,
+                    group: Group::Source,
+                    pill: if view { "视图" } else { "物化表" },
+                    version: None,
+                    // 叶子才是能写进 SQL 的对象：`"src_x"."t"`
+                    sql_ref: Some(format!(
+                        "{}.{}",
+                        engine::duckdb::file_source::quote_ident(&object.schema),
+                        engine::duckdb::file_source::quote_ident(&object.name)
+                    )),
+                    source_action: None,
+                }
+            })
+            .collect();
+        // 名字稳定排序：`information_schema` 的 ORDER BY 已经排过，这里只防调用方换来源
+        leaves.sort_by(|left, right| left.name.cmp(&right.name));
+        out.insert(file_source_key(&row.schema_name), leaves);
+    }
+    out
+}
+
 /// 源库表（连接里的表）的身份：`srctable:{conn}|{catalog}|{schema}|{table}`。
 ///
 /// 为什么分隔符用 `|` 不用 `:`：`key.split_once(':')` 只有一处（前缀）、余下四段里
@@ -1846,6 +1973,30 @@ pub fn collect(shared: &Shared) -> Collected {
         }
         None => (Vec::new(), None),
     };
+    // 文件源：登记行（意图）× `information_schema`（事实），两侧都读、不做取舍。
+    //
+    // 登记表在项目库（`project.db`），产物清单在分析库（`analytics.duckdb`）：
+    // 后者走项目库会话句柄清点（与 `list_analysis_tables` 同一条路，不开第二条文件连接），
+    // 读失败把原话带上去——"读不到"不能装成"源没了"。
+    let file_sources = project
+        .as_ref()
+        .and_then(|p| {
+            engine::persistence::analysis_file_sources::list_in_project(&p.root)
+                .map_err(|error| error.to_string())
+                .ok()
+        })
+        .unwrap_or_default();
+    let (file_source_objects, file_source_error) = match project.as_ref() {
+        Some(p) => {
+            let db =
+                engine::persistence::project_db::ProjectDatabaseManager::analysis_db_path(&p.root);
+            match engine::duckdb::file_source::list_source_objects(&db) {
+                Ok(objects) => (objects, None),
+                Err(error) => (Vec::new(), Some(error)),
+            }
+        }
+        None => (Vec::new(), None),
+    };
     let result_sets = engine::analysis::result_set::list_result_sets().unwrap_or_default();
     let loaded_tables = engine::analysis::result_set::list_loaded_tables().unwrap_or_default();
     // 联邦源：直接读**分析实例上的会话**（2026-11-26 单实例收口）。
@@ -1939,6 +2090,9 @@ pub fn collect(shared: &Shared) -> Collected {
         session_sources,
         accel_sources,
         registered_sources,
+        file_sources,
+        file_source_objects,
+        file_source_error,
         // 底座遮蔽名单直读实例（"卸底座"是实例级记录，不是面板本地状态）
         hidden_bases: engine::duckdb::instance::current()
             .map(|instance| instance.hidden_bases())
@@ -1950,9 +2104,9 @@ pub fn collect(shared: &Shared) -> Collected {
 mod tests {
     // 刻意不用 `use super::*`：会把 gpui 的 `test` 属性宏带进作用域。
     use super::{
-        analytics_children, analytics_schema_groups, can_archive_snapshot, fileview_alias,
-        objects, AssetRow, Channel, Collected, ConnRow, Group, Life, MountState, Object,
-        SessionSource, SourceSection, State, UNMOUNTED_HINT,
+        analytics_children, analytics_schema_groups, can_archive_snapshot, file_source_children,
+        file_source_schema, fileview_alias, objects, AssetRow, Channel, Collected, ConnRow, Group,
+        Life, MountState, Object, SessionSource, SourceSection, State, UNMOUNTED_HINT,
     };
     use super::{asset_blob_present, asset_sql_ref, is_parquet_ref};
     use engine::persistence::analysis_sources::{
@@ -1979,6 +2133,73 @@ mod tests {
             None,
             "缺 blob 不许给一个会报错的引用名"
         );
+    }
+
+    /// 文件源行：一个源一棵子树，叶子是表 / 视图（不再垫 schema 层）；
+    /// 视图与物化表的差别写在行上，叶子带可直接抄的限定名。
+    #[test]
+    fn file_source_rows_expand_straight_to_tables() {
+        let collected = sample();
+        let rows = objects(&collected);
+        let row = rows
+            .iter()
+            .find(|row| row.key == "filesrc:src_sales")
+            .expect("文件源行");
+        assert_eq!(row.name, "销售文件");
+        assert_eq!(row.group, Group::Source);
+        assert_eq!(row.pill_text(), "文件源");
+        assert!(row.note.contains("2 表"), "{}", row.note);
+        assert_eq!(row.state, State::Ready);
+
+        let kids = file_source_children(&collected);
+        let leaves = kids.get("filesrc:src_sales").expect("src_sales 的产物");
+        assert_eq!(leaves.len(), 2);
+        let view = leaves
+            .iter()
+            .find(|leaf| leaf.name == "orders_2026")
+            .expect("视图行");
+        assert_eq!(view.pill_text(), "视图");
+        assert!(view.note.contains("实时"), "{}", view.note);
+        assert_eq!(view.sql_ref.as_deref(), Some("\"src_sales\".\"orders_2026\""));
+        let table = leaves
+            .iter()
+            .find(|leaf| leaf.name == "customers")
+            .expect("物化表行");
+        assert_eq!(table.pill_text(), "物化表");
+        assert!(table.note.contains("快照"), "{}", table.note);
+    }
+
+    /// 登记还在、schema 没了：行留在源段说原因（重建 / 移除），不冒充可用。
+    #[test]
+    fn file_source_without_its_schema_stays_as_a_reason_row() {
+        let mut collected = sample();
+        collected.file_source_objects.clear();
+        let rows = objects(&collected);
+        let row = rows
+            .iter()
+            .find(|row| row.key == "filesrc:src_sales")
+            .expect("文件源行");
+        assert!(
+            matches!(&row.state, State::Failed(why) if why.contains("没有 schema")),
+            "{:?}",
+            row.state
+        );
+        assert_eq!(row.source_section(), Some(SourceSection::Pending));
+        // 清点失败也不许说成"源没了"：原因原样带出来
+        let mut broken = sample();
+        broken.file_source_error = Some("另一个程序正在使用此文件".to_string());
+        let rows = objects(&broken);
+        let row = rows
+            .iter()
+            .find(|row| row.key == "filesrc:src_sales")
+            .expect("文件源行");
+        assert!(
+            matches!(&row.state, State::Failed(why) if why.contains("读不到")),
+            "{:?}",
+            row.state
+        );
+        assert_eq!(file_source_schema("filesrc:src_sales"), Some("src_sales"));
+        assert_eq!(file_source_schema("conn:C_1"), None);
     }
 
     fn registered_row(id: &str, name: &str, conn: Option<&str>, alias: &str) -> AnalysisSourceRow {
@@ -2058,6 +2279,30 @@ mod tests {
                 Some("C_mysql_9"),
                 "mysql_src",
             )],
+            // 一个文件源：登记行 + 分析库里真建出来的两件产物（一视图一物化）
+            file_sources: vec![engine::persistence::analysis_file_sources::FileSourceRow {
+                id: "fsrc_demo".into(),
+                display_name: "销售文件".into(),
+                schema_name: "src_sales".into(),
+                roots: vec!["D:/数据/销售".into()],
+                options_json: "{}".into(),
+                table_count: 2,
+                created_at: String::new(),
+                updated_at: String::new(),
+            }],
+            file_source_objects: vec![
+                engine::duckdb::file_source::InstalledObject {
+                    schema: "src_sales".into(),
+                    name: "orders_2026".into(),
+                    table_type: "VIEW".into(),
+                },
+                engine::duckdb::file_source::InstalledObject {
+                    schema: "src_sales".into(),
+                    name: "customers".into(),
+                    table_type: "BASE TABLE".into(),
+                },
+            ],
+            file_source_error: None,
             // 常态：底座都还挂着（面板底座行与表段都列）
             hidden_bases: Vec::new(),
         }

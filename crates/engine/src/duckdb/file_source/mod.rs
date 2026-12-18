@@ -14,7 +14,9 @@ pub mod model;
 pub mod scan;
 pub mod sql;
 
-pub use install::{install, list_objects, schema_exists, uninstall};
+pub use install::{
+    install, list_objects, list_source_objects, schema_exists, uninstall,
+};
 pub use model::*;
 pub use scan::{MAX_NON_DATA_BYTES, classify, is_excluded, scan, unmapped_files};
 pub use sql::{

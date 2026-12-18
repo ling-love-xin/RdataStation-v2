@@ -60,6 +60,53 @@ pub fn list_objects(db_path: &Path, schema: &str) -> Result<Vec<InstalledObject>
     )
 }
 
+/// 一次清点项目分析库里**所有**文件源 schema 的产物（面板一屏要用）。
+///
+/// 面板每刷新一次就要知道"每个源现在还剩哪些表"，逐源调 [`list_objects`] 会为 N 个源
+/// 各开一次会话查询（N 次往返）；这里一条语句取全量，按 `table_schema` 分组交给调用方。
+/// 只认 `is_source_schema` 认得出的 schema（`src` / `src_*`），用户手建的 schema 不混进来。
+pub fn list_source_objects(db_path: &Path) -> Result<Vec<InstalledObject>, String> {
+    if !db_path.is_file() {
+        // 分析库还没建 = 一个源都没有；不要为了清点去建一个库
+        return Ok(Vec::new());
+    }
+    rds_store::persistence::project_db::ProjectDatabaseManager::with_analysis_connection(
+        db_path,
+        list_source_objects_with,
+    )
+}
+
+/// 只认连接的一层（[`list_source_objects`] 的主体，可单测）。
+pub(super) fn list_source_objects_with(conn: &Connection) -> Result<Vec<InstalledObject>, String> {
+    let mut statement = conn
+        .prepare(
+            "SELECT table_schema, table_name, table_type \
+             FROM information_schema.tables \
+             WHERE table_catalog = current_database() AND starts_with(table_schema, 'src') \
+             ORDER BY table_schema, table_name",
+        )
+        .map_err(|error| format!("准备清点语句失败：{error}"))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok(InstalledObject {
+                schema: row.get(0)?,
+                name: row.get(1)?,
+                table_type: row.get(2)?,
+            })
+        })
+        .map_err(|error| format!("清点文件源失败：{error}"))?;
+    let mut objects = Vec::new();
+    for row in rows {
+        let object = row.map_err(|error| format!("读取清点结果失败：{error}"))?;
+        // SQL 侧只按前缀粗筛（`src` / `src_*` 之外还可能有 `srccache` 这种），
+        // 收口判据仍以 `is_source_schema` 为准
+        if is_source_schema(&object.schema) {
+            objects.push(object);
+        }
+    }
+    Ok(objects)
+}
+
 /// schema 是否已存在（新建源前的占用检查）。
 pub fn schema_exists(db_path: &Path, schema: &str) -> Result<bool, String> {
     if !db_path.is_file() {
@@ -364,5 +411,27 @@ mod tests {
         let conn = memory();
         assert_eq!(list_objects_with(&conn, "src_none").expect("list"), vec![]);
         assert!(!schema_exists_with(&conn, "src_none").expect("exists"));
+    }
+
+    /// 一把清点只收文件源 schema：`src_*` 与 `src` 进来，`srccache` / 用户手建的不混进来。
+    #[test]
+    fn bulk_list_counts_only_source_schemas() {
+        let conn = memory();
+        conn.execute_batch(
+            "CREATE SCHEMA src_a; CREATE TABLE src_a.t1 (x INTEGER);
+             CREATE VIEW src_a.v1 AS SELECT 1 AS x;
+             CREATE SCHEMA src; CREATE TABLE src.t2 (x INTEGER);
+             CREATE SCHEMA srccache; CREATE TABLE srccache.keep (x INTEGER);
+             CREATE SCHEMA hand_made; CREATE TABLE hand_made.keep (x INTEGER);",
+        )
+        .expect("seed schemas");
+        let objects = list_source_objects_with(&conn).expect("list");
+        let schemas: Vec<&str> = objects.iter().map(|object| object.schema.as_str()).collect();
+        // `src_a` 一表一视图 + `src` 一张表；`srccache` / `hand_made` 不算文件源
+        assert_eq!(objects.len(), 3, "{schemas:?}");
+        assert!(!schemas.contains(&"srccache"), "{schemas:?}");
+        assert!(!schemas.contains(&"hand_made"), "{schemas:?}");
+        let views = objects.iter().filter(|object| object.is_view()).count();
+        assert_eq!(views, 1);
     }
 }

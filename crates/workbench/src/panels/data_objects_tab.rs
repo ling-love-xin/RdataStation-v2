@@ -171,6 +171,11 @@ pub struct DataObjectsTab {
     /// 在 `refresh` 里算一次、渲染纯读：这一层是**本地数据**（项目分析库的清单 + 资产清单
     /// 都已经在手里），不像远端连接那样要过 worker——所以它不进 `source_children`。
     analytics_children: Vec<(String, data_objects::Object)>,
+    /// 文件源行展开出的表 / 视图（键 = `filesrc:{schema}`）。
+    ///
+    /// 与 `analytics_children` 同一性质：产物来自项目分析库的 `information_schema`，
+    /// `refresh` 时算一次、渲染纯读；**不走 `source_children`**（那是远端列举的回执队列）。
+    file_source_children: HashMap<String, Vec<data_objects::Object>>,
     /// 这次刷新时有没有打开项目。
     ///
     /// 空的分析库清单有三种来源（没项目 / 读失败 / 真没表），展开说明行必须分得开：
@@ -213,6 +218,7 @@ impl DataObjectsTab {
             rows_cache: None,
             tables_error: None,
             analytics_children: Vec::new(),
+            file_source_children: HashMap::new(),
             project_open: false,
             analytics_hidden: false,
         };
@@ -433,6 +439,8 @@ impl DataObjectsTab {
         // `analytics` 节点下那张表清单：与平铺清单同一份来源（分析库 + 资产），
         // 在这里算一次，渲染只读（切项目 / 产出新表都会走到这里）
         self.analytics_children = data_objects::analytics_children(&collected);
+        // 文件源的产物：与上面同一时机算好（清点已在 `collect` 里做完，这里只归行）
+        self.file_source_children = data_objects::file_source_children(&collected);
         // 清单换了：可见行缓存跟着作废（否则面板会一直画上一次的那份行）
         self.rows_cache = None;
         // 项目 / 活动文档可能一起变了（切项目的动作也会 bump 清单版本号）：
@@ -486,6 +494,11 @@ impl DataObjectsTab {
         // `analytics` 节点不走向后台列举：它底下的表就在本地清单里
         // （[`data_objects::analytics_children`]，`refresh` 时算好），没有远端往返可等
         if key == data_objects::analytics_key() {
+            return;
+        }
+        // 文件源同理：产物在项目分析库的 `information_schema` 里，`refresh` 已算好
+        // （[`data_objects::file_source_children`]），没有远端往返
+        if data_objects::file_source_schema(key).is_some() {
             return;
         }
         let Some(source) = data_objects::source_ref(key) else {
@@ -552,6 +565,69 @@ impl DataObjectsTab {
             }
         })
         .detach();
+    }
+
+    /// 「移除文件源」回执的一次性小泵。
+    ///
+    /// 移除是两件事：`DROP SCHEMA`（分析库）+ 删登记行（项目库）。成功时两处清单都过期
+    /// （源段少一行、导航的项目分析库也少一棵子树），所以除了标脏还要让导航缓存失效。
+    pub(crate) fn watch_file_source(&mut self, job: u64, cx: &mut Context<Self>) {
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                executor.timer(std::time::Duration::from_millis(200)).await;
+                let Some((note, ok)) = crate::services::file_source_jobs::take_for(job) else {
+                    continue;
+                };
+                let _ = this.update(cx, |tab, cx| {
+                    if ok {
+                        tab.shared.say(note, cx);
+                        tab.shared.invalidate_nav_cache();
+                        tab.shared.mark_data_objects_dirty(cx);
+                    } else {
+                        tab.shared.say_error(note, cx);
+                    }
+                });
+                return;
+            }
+        })
+        .detach();
+    }
+
+    /// 确认并提交一次「移除文件源」。
+    ///
+    /// 破坏性动作（删 schema 里的全部产物 + 登记行），调用方负责先过确认框。
+    /// id 按 schema 现场反查：行 key 只带 schema，登记行 id 不该抄进 UI 身份里。
+    pub(crate) fn remove_file_source(
+        &mut self,
+        schema: String,
+        display: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.shared.project.borrow().clone() else {
+            self.note = Some(PanelNote::error("没有打开项目：文件源只在项目里"));
+            cx.notify();
+            return;
+        };
+        let id = engine::persistence::analysis_file_sources::list_in_project(&project.root)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|row| row.schema_name == schema)
+            .map(|row| row.id);
+        let Some(id) = id else {
+            // 登记行已经不在（别的会话删过）：按幂等处理，让面板重新对齐现实
+            self.shared
+                .say_error(format!("登记里已经找不到 `{schema}`，正在重取清单"), cx);
+            self.shared.mark_data_objects_dirty(cx);
+            return;
+        };
+        let job = crate::services::file_source_jobs::submit_remove(
+            project.root.clone(),
+            id,
+            schema,
+            display,
+        );
+        self.watch_file_source(job, cx);
     }
 
     /// 载入 / 归档共用的一次性回执泵：按任务号认领，说完 + 标脏就结束，不常驻。
@@ -1415,10 +1491,16 @@ impl DataObjectsTab {
             // 分析库节点是**常驻的库节点**（铁律 B 组第 4 条）：它没有连接可挂，
             // 但能展开——它底下的表在本地清单里，不走后台列举
             let is_analytics_node = object.key == data_objects::analytics_key();
+            // 文件源行：其子节点（表 / 视图）也在本地清单里，与底座同样不走后台列举
+            let is_file_source_node = data_objects::file_source_schema(&object.key).is_some();
             let source_expandable = in_source_group
-                && ((is_analytics_node && object.can_analyze())
-                    || (object.can_analyze()
-                        && data_objects::source_ref(&object.key).is_some()));
+                && if is_analytics_node || is_file_source_node {
+                    // 本地清单（底座 / 文件源）：可用就列，不可用也留 chevron——点开说原因，
+                    // 不像远端源那样给了 chevron 只能空等一次网络往返
+                    true
+                } else {
+                    object.can_analyze() && data_objects::source_ref(&object.key).is_some()
+                };
             let expanded_now = self.expanded_sources.contains(&object.key);
             let disclosure = if in_source_group {
                 Some(if source_expandable {
@@ -1775,6 +1857,47 @@ impl DataObjectsTab {
                             // 属性：这一行到底是哪个东西（身份键 / 通道 / 寿命 / 列结构）
                             // 与「复制引用名」一起放在菜单尾部：都是"看/抄"，不是"动数据"
                             let props_row = props_object.clone();
+                            // 文件源行：移除（删 schema + 登记行）。破坏性动作，先确认；
+                            // 「移除」不是「卸载」——它真的把产物从分析库删掉（spec §8）
+                            if let Some(schema) = data_objects::file_source_schema(&props_object.key)
+                                .map(str::to_string)
+                            {
+                                let entity_remove = entity_menu.clone();
+                                let display = props_object.name.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(tr("移除这个源…")).on_click(
+                                        move |_, window, cx| {
+                                            let entity = entity_remove.clone();
+                                            let schema = schema.clone();
+                                            let display = display.clone();
+                                            window.open_alert_dialog(
+                                                cx,
+                                                move |alert, _window, _cx| {
+                                                    let entity = entity.clone();
+                                                    let schema = schema.clone();
+                                                    let display = display.clone();
+                                                    alert
+                                                        .confirm()
+                                                        .title(tr("移除文件源"))
+                                                        .description(format!(
+                                                            "将删除分析库里的 schema `{schema}`（含里面的全部视图 / 物化表）以及 `{display}` 的登记行。源文件本身不动。确定继续？"
+                                                        ))
+                                                        .on_ok(move |_window, _cx, cx| {
+                                                            let schema = schema.clone();
+                                                            let display = display.clone();
+                                                            entity.update(cx, |tab, cx| {
+                                                                tab.remove_file_source(
+                                                                    schema, display, cx,
+                                                                );
+                                                            });
+                                                            true
+                                                        })
+                                                },
+                                            );
+                                        },
+                                    ),
+                                );
+                            }
                             // 资产行：版本历史（还原 / 取回 / 「用 vN 分析」都在那个对话框里；
                             // 历史版本本身**不进清单平铺**——铁律 D17 的二级入口就是这个门）
                             if let Some(resource_id) = props_object
@@ -1929,6 +2052,52 @@ impl DataObjectsTab {
                                     cx,
                                 ));
                             }
+                        }
+                    }
+                } else if is_file_source_node {
+                    // 文件源节点：下一层**直接是表 / 视图**（一源一 schema，不再垫 schema 层）。
+                    // 空清单只剩两种来源：schema 没了（原因已写在行上）或清点失败——
+                    // 两种情况都按行上的原话说，不另编一句
+                    match self.file_source_children.get(&object.key) {
+                        Some(children) if !children.is_empty() => {
+                            let shown = leaf_shown(
+                                children.len(),
+                                self.leaf_pages.get(&object.key).copied(),
+                            );
+                            for leaf in &children[..shown] {
+                                let leaf_picked = picked_set.contains(leaf.key.as_str());
+                                list = list.child(source_table_leaf_row(
+                                    leaf,
+                                    leaf_picked,
+                                    1,
+                                    &entity,
+                                    &self.shared,
+                                    cx,
+                                ));
+                            }
+                            if shown < children.len() {
+                                list = list.child(leaf_more_row(
+                                    &object.key,
+                                    children.len() - shown,
+                                    &entity,
+                                    cx,
+                                ));
+                            }
+                        }
+                        _ => {
+                            let (text, is_error) = match &object.state {
+                                data_objects::State::Failed(reason) => (reason.clone(), true),
+                                _ => ("这个源里没有可列的表 / 视图".to_string(), false),
+                            };
+                            list = list.child(leaf_notice_row(
+                                &format!("data-object-leaf-empty-{}", object.key),
+                                &text,
+                                if is_error {
+                                    colors.danger
+                                } else {
+                                    colors.muted_foreground
+                                },
+                            ));
                         }
                     }
                 } else if matches!(
