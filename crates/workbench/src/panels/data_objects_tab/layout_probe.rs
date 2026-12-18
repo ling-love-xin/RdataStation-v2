@@ -39,9 +39,8 @@ fn row(key: &str, name: &str, note: &str, state: State, pill: &'static str) -> O
         pill,
         version: None,
         sql_ref: Some(format!("\"{name}\"")),
-        // 探针造的都是表段行：没有行尾动作位，也没有"去选表"的展开出口
+        // 探针造的都是表段行：没有行尾动作位
         source_action: None,
-        expand_via: None,
     }
 }
 
@@ -499,19 +498,18 @@ fn toolbar_and_status_bar_sit_where_the_sibling_panels_put_them(cx: &mut TestApp
         "状态栏下缘 {status_bottom:.1}px，面板底是 600px —— 状态栏必须贴在面板底部"
     );
 
-    // 行内控件同高：36 的行里四个控件上下各留 6px，框线才在一条线上
+    // 行内控件同高：36 的行里上下各留 6px，框线才在一条线上
+    // （加源 / 存快照两粒按钮已下线，右槽只剩口径提示；搜索框仍是同一条线）
     let control_target = workbench_shell::ui::ROW_HEIGHT * rem;
     for (selector, name) in [
         ("data-objects-search-slot", "搜索框"),
-        ("data-objects-add-source-slot", "加源"),
-        ("data-objects-add-source-snapshot-slot", "存快照"),
         ("data-objects-scope-hint-slot", "ⓘ 说明"),
     ] {
         let h = hgt(vcx, selector)
             .unwrap_or_else(|| panic!("{name} 笼子应有坐标（{selector}）——测量锚点被删了？"));
         assert!(
             (h - control_target).abs() <= 1.0,
-            "{name} 高 {h:.1}px，工具栏里四个控件必须同高 {control_target:.1}px"
+            "{name} 高 {h:.1}px，工具栏里同一行的控件必须同高 {control_target:.1}px"
         );
     }
 

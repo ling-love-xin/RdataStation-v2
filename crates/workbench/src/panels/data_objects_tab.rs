@@ -38,7 +38,7 @@ use std::sync::Arc;
 use workbench_shell::panel_toolbar::PanelToolbar;
 use workbench_shell::{tree, ui};
 
-use crate::components::data_objects::{self, Channel, ExpandVia, Group};
+use crate::components::data_objects::{self, Channel, Group};
 use crate::view::RightPanel;
 
 use super::Shared;
@@ -143,17 +143,8 @@ pub struct DataObjectsTab {
     /// 默认全展开——`rds_src` / `f_*` 这种库往往只有一个 schema，收起来反而多点一次。
     collapsed_schemas: HashSet<String>,
     /// 导出格式不在这里：它是「这一次导出」的属性，活在导出窗口里（见 `components/export_dialog.rs`）
-    /// 源段里「文件库还没挂」的行（行 key → 本体路径）：右键「挂载」用这一份
-    unmounted_sources: Vec<(String, String)>,
-    /// 源段里「文件库已经挂上」的行（行 key → 本体路径）：右键「卸载 / 重新挂载」用这一份
+    /// 源段里「文件库已经挂上」的行（行 key → 本体路径）：展开列举要算 ATTACH 别名用这一份
     mounted_sources: Vec<(String, String)>,
-    /// 网络连接里「连上了、但没挂进实例」的行（连接 id）：右键「挂载」用这一份。
-    /// 与文件库那条线分开：网络连接判的是加速会话，不是文件索引里的路径。
-    unmounted_network: Vec<String>,
-    /// 网络连接里「加速会话在」的行（连接 id）：右键「卸载」用这一份
-    mounted_network: Vec<String>,
-    /// 项目登记表这份快照：`conn:` 行据此给「登记 / 移除登记」，`reg:` 行据此认本体
-    registrations: Vec<engine::persistence::analysis_sources::AnalysisSourceRow>,
     /// 上次同步到的活动文档 key（`None` = 还没对上 / 没有文档）。
     /// 与 `Shared::working_set.current` 比对：不同就说明用户切了文档，工作集要换那一份
     active_doc_key: Option<String>,
@@ -211,11 +202,7 @@ impl DataObjectsTab {
             loading_sources: HashSet::new(),
             leaf_pages: HashMap::new(),
             collapsed_schemas: HashSet::new(),
-            unmounted_sources: Vec::new(),
             mounted_sources: Vec::new(),
-            unmounted_network: Vec::new(),
-            mounted_network: Vec::new(),
-            registrations: Vec::new(),
             active_doc_key,
             seen_document_epoch,
             // `None` = 还没读过盘：构造那次 `refresh` 会按当前项目根读一遍
@@ -430,28 +417,10 @@ impl DataObjectsTab {
             .filter(|source| source.failed.is_none())
             .count();
         self.session = Some((mounted, collected.session_sources.len()));
-        // 文件库源里「注册了但还没挂」的那几行：面板据此把 chevron 换空位、右键给「挂载」
-        self.unmounted_sources = data_objects::unmounted_file_sources(&collected);
-        // 已挂的那几行：右键给「卸载 / 重新挂载」（同一份判据，反过来取）
+        // 已挂的那些文件库行：展开列举要按本体路径算 ATTACH 别名（同一份判据）
         self.mounted_sources = data_objects::mounted_file_sources(&collected);
-        // 网络连接那条线：判据是加速会话（与文件库的文件索引互不相干）
-        self.mounted_network = collected
-            .accel_sources
-            .iter()
-            .map(|source| source.owner.clone())
-            .collect();
-        self.unmounted_network = collected
-            .connections
-            .iter()
-            .filter(|conn| {
-                conn.connected
-                    // 文件库走上面那条线（路径判），这里只管网络库
-                    && data_objects::file_source_path(conn).is_none()
-                    && !self.mounted_network.iter().any(|id| id == &conn.id)
-            })
-            .map(|conn| conn.id.clone())
-            .collect();
-        self.registrations = collected.registered_sources.clone();
+        // 加源下线后（2026-12-19）不再需要「未挂的文件库 / 未挂的网络连接 / 登记行」
+        // 这三份派生态：右键里的挂载 / 卸载 / 登记入口都摘掉了，留字段只会烂在刷新里
         // 表清单读不到就别装「空库」：原因留在状态栏（见 render 的 status_bar），
         // 展开说明行也用它区分「读失败」与「真没表」
         self.tables_error = collected.tables_error.clone();
@@ -481,27 +450,9 @@ impl DataObjectsTab {
 
     /// 展开 / 收起一个源行（联邦源与本地加速源可展开，其余行没有下一层）。
     ///
-    /// `expand_via` 有值 = 这一行**没有自家挂载的表可列**：它是登记过、但驱动挂不进联邦的
-    /// 连接（`attach_capable == false`，比如 ClickHouse 这类还没接入的驱动）。展开改成在这条活连接上
-    /// 开「加源」选源器，用户在那里选表 → 载入临时表（`LoadScope::Session`），
-    /// 走的是和导航栏同一份内省（`NavigatorService`），不是第二套取数。
-    fn toggle_source_expand(
-        &mut self,
-        key: &str,
-        expand_via: Option<ExpandVia>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(ExpandVia::Picker { conn_id }) = expand_via {
-            crate::components::data_objects_load::open_load_dialog_for_connection(
-                &self.shared,
-                &conn_id,
-                crate::components::data_objects_load::LoadScope::Session,
-                window,
-                cx,
-            );
-            return;
-        }
+    /// 2026-12-19：「加源」整套入口下线（等重设计），原来那条"登记过但挂不进联邦的
+    /// 连接 → 展开改成开选源器"的旁路一并摘掉：展开只剩会话内省一条路。
+    fn toggle_source_expand(&mut self, key: &str, cx: &mut Context<Self>) {
         if self.expanded_sources.contains(key) {
             self.expanded_sources.remove(key);
             // 收起不清缓存：再展开立即可见，refresh 会让它跟上现实
@@ -858,10 +809,8 @@ impl DataObjectsTab {
             window.use_keyed_state("data-objects-row-width", cx, |_, _| RowWidth::default());
         let panel_width = row_width.read(cx).get();
         let tier = data_objects::layout::RowTier::for_width(panel_width);
-        // 工具栏按钮在最窄一档退成纯图标：两个中文字的按钮一出现，搜索框就被压成半截。
-        // 判据直接复用行布局的 `tier`（同一份实测边界），不另起一个阈值。
-        // 首帧 `panel_width == 0` 按 `Full` 画，按钮带字（宁可比真实的宽一帧，不闪）。
-        let icon_only = matches!(tier, data_objects::layout::RowTier::DropChannelAndPill);
+        // 加源 / 存快照两粒按钮已下线（2026-12-19，等重设计）：工具栏右槽只剩口径提示，
+        // 不再需要按 `tier` 退化成纯图标的分支。
 
         // 走马灯的两个前提：名字格实际多宽（prepaint 写入，下一帧读）、鼠标停在哪一行。
         // 名字格宽度**逐行**量（行尾按钮数随行的可点性变化，同宽面板里各行名字格不等宽）。
@@ -905,63 +854,6 @@ impl DataObjectsTab {
                             .bordered(false)
                             .focus_bordered(true),
                     ),
-            )
-            .right(
-                // 外层包一格只为测量（`layout_probe` 量行内控件是否真的同高）；
-                // `flex_none` + 一个子，不改变原来的排布
-                div()
-                    .flex_none()
-                    .debug_selector(|| "data-objects-add-source-slot".to_string())
-                    .child({
-                        let shared = self.shared.clone();
-                        let button = Button::new("data-objects-add-source")
-                            .ghost()
-                            .small()
-                            .icon(gpui_kit::assets::IconName::FilePlus)
-                            .tooltip(tr("按需加源：挂成视图读原文件，切项目即清"));
-                        // 最窄一档只留图标（tooltip 仍给全文案），把宽度让回搜索框
-                        let button = if icon_only {
-                            button
-                        } else {
-                            button.label(tr("加源"))
-                        };
-                        button.on_click(move |_, window, cx| {
-                            crate::components::data_objects_load::open_load_files_dialog(
-                                &shared,
-                                crate::components::data_objects_load::LoadScope::Session,
-                                window,
-                                cx,
-                            );
-                        })
-                    }),
-            )
-            .right(
-                div()
-                    .flex_none()
-                    .debug_selector(|| "data-objects-add-source-snapshot-slot".to_string())
-                    .child({
-                        let shared = self.shared.clone();
-                        let button = Button::new("data-objects-add-source-snapshot")
-                            .ghost()
-                            .small()
-                            .icon(gpui_kit::assets::IconName::BookMarked)
-                            .tooltip(tr(
-                                "把选中的文件在资源库里存一份只读副本，跟着项目走、带版本",
-                            ));
-                        let button = if icon_only {
-                            button
-                        } else {
-                            button.label(tr("存快照"))
-                        };
-                        button.on_click(move |_, window, cx| {
-                            crate::components::data_objects_load::open_load_files_dialog(
-                                &shared,
-                                crate::components::data_objects_load::LoadScope::Snapshot,
-                                window,
-                                cx,
-                            );
-                        })
-                    }),
             )
             .right(
                 div()
@@ -1406,55 +1298,10 @@ impl DataObjectsTab {
             } else {
                 None
             };
-            // 源行行尾的**唯一**动作位（铁律第 42 条）：每个能用 DuckDB 连的连接都给这一颗
-            // 按钮，文案随挂载状态在「挂载 / 卸载」之间切（一个按钮，不是两个），等于启用 /
-            // 关闭它在联邦库里的 catalog。驱动挂不上的行（`source_action == None`）行尾为空，
-            // 叶子更是零按钮——属性 / 改名 / 登记 / 移除登记全部走右键，这里不另摆按钮
+            // 源行行尾只剩底座那一格的动作位（铁律第 42 条）：挂载 / 卸载已在 2026-12-19
+            // 随「加源」整套入口下线（等重设计），`ToggleMount` 一提不再出现，行尾为空。
+            // 底座「卸载 / 挂回」是会话视角的遮蔽，不是加源，留在原位。
             let mount_button = match &object.source_action {
-                Some(data_objects::SourceAction::ToggleMount {
-                    conn_id,
-                    path,
-                    mounted,
-                }) => {
-                    let shared = self.shared.clone();
-                    let conn_id = conn_id.clone();
-                    let path = path.clone();
-                    let mounted = *mounted;
-                    Some(
-                        Button::new(SharedString::from(format!(
-                            "data-object-mount-{}",
-                            object.key
-                        )))
-                        .ghost()
-                        .label(if mounted { tr("卸载") } else { tr("挂载") })
-                        .on_click(move |_, window, cx| match (&path, mounted) {
-                            (Some(path), true) => {
-                                crate::components::data_objects_load::unmount_file_database(
-                                    &shared, path, cx,
-                                );
-                                window.refresh();
-                            }
-                            (Some(path), false) => {
-                                crate::components::data_objects_load::mount_file_database(
-                                    &shared, path, cx,
-                                );
-                                window.refresh();
-                            }
-                            (None, true) => {
-                                crate::components::data_objects_load::unmount_network_source(
-                                    &shared, &conn_id, cx,
-                                );
-                                window.refresh();
-                            }
-                            (None, false) => {
-                                crate::components::data_objects_load::mount_network_source(
-                                    &shared, &conn_id, cx, window,
-                                );
-                                window.refresh();
-                            }
-                        }),
-                    )
-                }
                 Some(data_objects::SourceAction::ToggleBase { alias, hidden }) => {
                     let entity = entity.clone();
                     let alias = alias.clone();
@@ -1564,15 +1411,12 @@ impl DataObjectsTab {
             // 行首给展开指示，
             // 与段头 chevron 同一习惯。**没挂载的源不给展开**（铁律 B 组第 4 条）：
             // 没有表可列，给了 chevron 只会点出一个空列表。失败的联邦源同理。
-            // 例外：登记过、挂不上、连接还活着的行（`expand_via`）——展开不是"列自家
-            // 挂载的表"，而是去那条活连接上选表，所以它没有 can_analyze() 也照样给指示。
             let in_source_group = object.group == Group::Source;
             // 分析库节点是**常驻的库节点**（铁律 B 组第 4 条）：它没有连接可挂，
             // 但能展开——它底下的表在本地清单里，不走后台列举
             let is_analytics_node = object.key == data_objects::analytics_key();
             let source_expandable = in_source_group
-                && (object.expand_via.is_some()
-                    || (is_analytics_node && object.can_analyze())
+                && ((is_analytics_node && object.can_analyze())
                     || (object.can_analyze()
                         && data_objects::source_ref(&object.key).is_some()));
             let expanded_now = self.expanded_sources.contains(&object.key);
@@ -1580,7 +1424,6 @@ impl DataObjectsTab {
                 Some(if source_expandable {
                     let key = object.key.clone();
                     let entity = entity.clone();
-                    let expand_via = object.expand_via.clone();
                     Button::new(SharedString::from(format!(
                         "data-object-expand-{}",
                         object.key
@@ -1592,12 +1435,9 @@ impl DataObjectsTab {
                     } else {
                         gpui_kit::assets::IconName::ChevronRight
                     })
-                    .on_click(move |_, window, cx| {
+                    .on_click(move |_, _window, cx| {
                         let key = key.clone();
-                        let expand_via = expand_via.clone();
-                        entity.update(cx, |tab, cx| {
-                            tab.toggle_source_expand(&key, expand_via, window, cx)
-                        });
+                        entity.update(cx, |tab, cx| tab.toggle_source_expand(&key, cx));
                     })
                     .into_any_element()
                 } else {
@@ -1842,41 +1682,9 @@ impl DataObjectsTab {
                         // 属性窗口要整行快照：必须先克隆到闭包外。`object` 是借来的引用，
                         // 在菜单闭包里 `object.clone()` 只会克隆那个引用，闭包就不满足 'static
                         let props_object = (*object).clone();
-                        // 文件库源「挂载」：路径也先取出来（顺手带上它，菜单才知道挂哪个文件）
-                        let unmounted_path = self
-                            .unmounted_sources
-                            .iter()
-                            .find(|(key, _)| key == &object.key)
-                            .map(|(_, path)| path.clone());
-                        // 已挂上的那几行：卸载 / 重挂用同一条路径（判据与「未挂」互斥）
-                        let mounted_path = self
-                            .mounted_sources
-                            .iter()
-                            .find(|(key, _)| key == &object.key)
-                            .map(|(_, path)| path.clone());
-                        // 网络连接那条线：挂载三态的两半（登记 = 意图，加速会话 = 事实）。
-                        // 连接行与「只剩登记」的 reg 行都要能在右键里补齐另一半
-                        let conn_id = object.key.strip_prefix("conn:").map(str::to_string);
-                        let conn_mounted = conn_id
-                            .as_ref()
-                            .map(|id| self.mounted_network.contains(id))
-                            .unwrap_or(false);
-                        let registered = conn_id.as_ref().and_then(|id| {
-                            self.registrations
-                                .iter()
-                                .find(|row| row.connection_id.as_deref() == Some(id.as_str()))
-                                .map(|row| row.id.clone())
-                        });
-                        let reg_row = object
-                            .key
-                            .strip_prefix("reg:")
-                            .and_then(|id| {
-                                self.registrations
-                                    .iter()
-                                    .find(|row| row.id == id)
-                                    .cloned()
-                            });
-                        let conn_name = object.name.clone();
+                        // 加源相关的右键项（挂载 / 卸载 / 重新挂载 / 登记 / 移除登记）
+                        // 2026-12-19 全部下线（等重设计）：连同它们要先取的路径 / 连接 /
+                        // 登记行一起摘掉，右键只剩"看 / 抄 / 改身份"这类不改变挂载事实的动作
                         move |menu, _window, _cx| {
                             let mut menu = menu;
                             if let Some(reference) = sql_ref.clone().filter(|_| usable) {
@@ -1961,144 +1769,6 @@ impl DataObjectsTab {
                                                 cx,
                                             ),
                                         }
-                                    },
-                                ));
-                            }
-                            // 文件库源还没挂：挂载是这一行唯一的出口（铁律 B 组第 4 条）
-                            if let Some(path) = unmounted_path.clone() {
-                                let mount = shared.clone();
-                                menu = menu.item(PopupMenuItem::new("挂载").on_click(
-                                    move |_, window, cx| {
-                                        crate::components::data_objects_load::mount_file_database(
-                                            &mount, &path, cx,
-                                        );
-                                        // 挂完清单会重排（conn 行的失效态消失、源段多出文件库行）：
-                                        // 请宿主重绘，别等下一次事件
-                                        window.refresh();
-                                    },
-                                ));
-                            }
-                            // 已挂上的文件库：卸载 / 重挂（重挂 = 同一份描述再挂一次，表清单可能变）
-                            if let Some(path) = mounted_path.clone() {
-                                let unmount = shared.clone();
-                                let unmount_path = path.clone();
-                                menu = menu.item(PopupMenuItem::new("卸载").on_click(
-                                    move |_, window, cx| {
-                                        crate::components::data_objects_load::unmount_file_database(
-                                            &unmount,
-                                            &unmount_path,
-                                            cx,
-                                        );
-                                        window.refresh();
-                                    },
-                                ));
-                                let remount = shared.clone();
-                                menu = menu.item(PopupMenuItem::new("重新挂载").on_click(
-                                    move |_, window, cx| {
-                                        crate::components::data_objects_load::mount_file_database(
-                                            &remount, &path, cx,
-                                        );
-                                        window.refresh();
-                                    },
-                                ));
-                            }
-
-                            // 网络连接线（规格 §8 补的缺口）：挂载 / 卸载问的是**事实**，
-                            // 登记 / 移除登记问的是**意图**，两件事分两条菜单项，别合成一步
-                            if let Some(id) = conn_id.clone() {
-                                if conn_mounted {
-                                    let unmount = shared.clone();
-                                    let cid = id.clone();
-                                    menu = menu.item(PopupMenuItem::new("卸载").on_click(
-                                        move |_, window, cx| {
-                                            crate::components::data_objects_load::unmount_network_source(
-                                                &unmount, &cid, cx,
-                                            );
-                                            window.refresh();
-                                        },
-                                    ));
-                                } else {
-                                    let mount = shared.clone();
-                                    let cid = id.clone();
-                                    menu = menu.item(PopupMenuItem::new("挂载").on_click(
-                                        move |_, window, cx| {
-                                            crate::components::data_objects_load::mount_network_source(
-                                                &mount, &cid, cx, window,
-                                            );
-                                            window.refresh();
-                                        },
-                                    ));
-                                }
-                                match registered.clone() {
-                                    // 没登记：把「会话级」的那半补成项目级
-                                    None => {
-                                        let reg = shared.clone();
-                                        let cid = id.clone();
-                                        let name = conn_name.clone();
-                                        menu = menu.item(
-                                            PopupMenuItem::new(tr("登记为项目源")).on_click(
-                                                move |_, window, cx| {
-                                                    crate::components::data_objects_load::register_connection_source(
-                                                        &reg, &cid, &name, cx,
-                                                    );
-                                                    window.refresh();
-                                                },
-                                            ),
-                                        );
-                                    }
-                                    // 已登记：移除意图（挂着的会话不动）
-                                    Some(rid) => {
-                                        let del = shared.clone();
-                                        menu = menu.item(
-                                            PopupMenuItem::new(tr("移除登记")).on_click(
-                                                move |_, window, cx| {
-                                                    crate::components::data_objects_load::unregister_source(
-                                                        &del, &rid, cx,
-                                                    );
-                                                    window.refresh();
-                                                },
-                                            ),
-                                        );
-                                    }
-                                }
-                            }
-
-                            // 「只剩登记」的行（`reg:`）：连接/文件都不在清单里，
-                            // 右键只给能救回来的两件——按登记的本体挂回去，或直接删登记
-                            if let Some(row) = reg_row.clone() {
-                                match (row.connection_id.clone(), row.path.clone()) {
-                                    (Some(cid), _) => {
-                                        let mount = shared.clone();
-                                        menu = menu.item(PopupMenuItem::new("挂载").on_click(
-                                            move |_, window, cx| {
-                                                crate::components::data_objects_load::mount_network_source(
-                                                    &mount, &cid, cx, window,
-                                                );
-                                                window.refresh();
-                                            },
-                                        ));
-                                    }
-                                    (None, Some(path)) => {
-                                        let mount = shared.clone();
-                                        menu = menu.item(PopupMenuItem::new("挂载").on_click(
-                                            move |_, window, cx| {
-                                                crate::components::data_objects_load::mount_file_database(
-                                                    &mount, &path, cx,
-                                                );
-                                                window.refresh();
-                                            },
-                                        ));
-                                    }
-                                    (None, None) => {}
-                                }
-                                let del = shared.clone();
-                                let rid = row.id.clone();
-                                menu = menu.item(PopupMenuItem::new(tr("移除登记")).on_click(
-                                    move |_, window, cx| {
-                                        crate::components::data_objects_load::unregister_source(
-                                            &del, &rid, cx,
-                                        );
-                                        window.refresh();
                                     },
                                 ));
                             }
@@ -2486,24 +2156,9 @@ impl DataObjectsTab {
                         .media(EmptyMedia::new())
                         .title(EmptyTitle::new().child(tr("还没有可用的数据对象")))
                         .description(EmptyDescription::new().child(
-                            "先连一个数据源，或跑一次查询；能被 DuckDB 加载的文件也可以直接放进来。",
+                            "先连一个数据源，或跑一次查询；产出与载入的表都会落在这里。",
                         )),
                 )
-                // 空态给一条能直接走的路：说了“可以放文件”，就得有个按钮去放
-                .content(EmptyContent::new().child({
-                    let shared = self.shared.clone();
-                    Button::new("data-objects-empty-load")
-                        .label(tr("加载文件到分析"))
-                        .tooltip(tr("按需加载：挂成视图读原文件，切项目即清"))
-                        .on_click(move |_, window, cx| {
-                            crate::components::data_objects_load::open_load_files_dialog(
-                                &shared,
-                                crate::components::data_objects_load::LoadScope::Session,
-                                window,
-                                cx,
-                            );
-                        })
-                }))
             } else {
                 Empty::new()
                     .header(

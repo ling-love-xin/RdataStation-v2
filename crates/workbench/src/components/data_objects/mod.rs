@@ -223,37 +223,15 @@ pub struct Object {
     /// 抄下去就跑不通的引用名。
     pub sql_ref: Option<String>,
     /// 源行行尾**唯一**的动作位（铁律第 42 条：叶子零按钮；源行只留这一个位）。
-    pub source_action: Option<SourceAction>,
-    /// 这一行点开是「去选表」而不是「列自家挂载的表」（登记注册入口）。
     ///
-    /// 无 ATTACH 能力的已登记连接：登记已在项目源表里，但联邦里没有它的 catalog——
-    /// 展开若走会话内省，只会得到一句「没挂载」。改为在这条**活连接**上开选源器，
-    /// 由用户选表后载入临时表 / 落项目归档（`data_objects_load` 同一套确认动作）。
-    pub expand_via: Option<ExpandVia>,
+    /// 2026-12-19：「加源」整套入口下线待重设计，源行不再有挂载 / 卸载位——
+    /// 只剩底座那一格的遮蔽开关（`ToggleBase`）。
+    pub source_action: Option<SourceAction>,
 }
 
-/// 源行展开的**另一条路**：不列自家挂载的表，而是去那条活连接上选表。
-///
-/// 只有「登记过、但没有 ATTACH 能力、当前连着」的连接才给——其余源行的展开
-/// 仍走会话内省（`load_source_children`），两条路不重叠。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ExpandVia {
-    /// 在这条连接上开选源器（连接必须活着，否则选不出表）
-    Picker { conn_id: String },
-}
-
-/// 源行行尾那一个动作位的形态（目前只有一种：挂载 / 卸载开关）。
+/// 源行行尾那一个动作位的形态（目前只有一种：底座遮蔽 / 挂回）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceAction {
-    /// 有 ATTACH 能力的连接：一个位，挂上 ⇄ 卸下（= 启用 / 关闭它的联邦 catalog）。
-    ///
-    /// `path` 有值 = 文件库（本体是一个文件，挂的是路径）；`None` = 网络连接。
-    /// 两种都走同一个位，动作在渲染侧分派（`mount_file_database` / `mount_network_source`）。
-    ToggleMount {
-        conn_id: String,
-        path: Option<String>,
-        mounted: bool,
-    },
     /// 底座那一格的「卸载 / 挂回」：**只记遮蔽，不 `DETACH`**。
     ///
     /// `ATTACH` 是实例级事实，摘掉会让别的会话当场报 catalog 不存在；所以"卸载"落成
@@ -651,7 +629,6 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             version: None,
             // 联邦源的表引用是 `<别名>.<schema>.<表>`，只给别名不算引用名
             sql_ref: None,
-            expand_via: None,
             source_action: None,
         });
     }
@@ -686,7 +663,6 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             pill: "底座",
             version: None,
             sql_ref: None,
-            expand_via: None,
             source_action: Some(SourceAction::ToggleBase {
                 alias: base.alias.clone(),
                 hidden,
@@ -831,17 +807,9 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             version: None,
             // 连接本身不是数据对象：它下面展开的表才拼得出引用名
             sql_ref: None,
-            // 行尾只有这一个位（第 42 条）：**每个能用 DuckDB 连的连接**都给这一颗
-            // 「挂载 / 卸载」（同一个按钮，文案随 `mounted` 切）；驱动挂不上的
-            // （`attach_capable == false`）永远挂不上，不给
-            // 挂不上（没有 ATTACH 能力）但已登记、且这条连接活着：展开 = 去它身上选表
-            expand_via: (!conn.attach_capable && conn.registered && conn.connected)
-                .then(|| ExpandVia::Picker { conn_id: conn.id.clone() }),
-            source_action: conn.attach_capable.then(|| SourceAction::ToggleMount {
-                conn_id: conn.id.clone(),
-                path: file_path.clone(),
-                mounted,
-            }),
+            // 加源入口已整体下线（等重设计）：连接行不再给挂载位，行尾只留
+            // 底座遮蔽（`ToggleBase`）那一种动作
+            source_action: None,
         });
     }
 
@@ -872,7 +840,6 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             pill: MountState::Unmounted.label(),
             version: None,
             sql_ref: None,
-            expand_via: None,
             source_action: None,
         });
     }
@@ -938,7 +905,6 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             version: Some(asset.version),
             // parquet 快照给 `read_parquet('<本机路径>')`（见 [`asset_sql_ref`]）
             sql_ref: asset.analytics_table.as_deref().and_then(asset_sql_ref),
-            expand_via: None,
             source_action: None,
         });
     }
@@ -955,7 +921,6 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             pill: "结果集",
             version: None,
             sql_ref: Some(sql_ident(name)),
-            expand_via: None,
             source_action: None,
         });
     }
@@ -975,7 +940,6 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             pill: "载入",
             version: None,
             sql_ref: Some(sql_ident(name)),
-            expand_via: None,
             source_action: None,
         });
     }
@@ -1039,14 +1003,8 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             version: None,
             // 文件视图是 `f_*` 裸名；库文件是 catalog，引用要 `别名.schema.表`，不在这里编
             sql_ref: (!is_database).then(|| sql_ident(alias)),
-            expand_via: None,
-            // 库文件行也要那颗「挂载 / 卸载」（第 42 条「文件库：同挂载 / 卸载」）：
-            // 它没有连接身份，卸按**本体路径**走（按钮的 `path` 分支 → `unmount_file_database`）
-            source_action: is_database.then(|| SourceAction::ToggleMount {
-                conn_id: String::new(),
-                path: Some(path.clone()),
-                mounted: true,
-            }),
+            // 加源入口已整体下线（等重设计）：库文件行也不再给挂载 / 卸载
+            source_action: None,
         });
     }
 
@@ -1118,7 +1076,6 @@ pub fn analytics_children(collected: &Collected) -> Vec<(String, Object)> {
                 version: None,
                 // 项目分析库挂在分析实例上，表名裸名可见（与表资产归档同一口径）
                 sql_ref: Some(sql_ident(&name)),
-                expand_via: None,
                 source_action: None,
             },
         ));
@@ -1142,7 +1099,6 @@ pub fn analytics_children(collected: &Collected) -> Vec<(String, Object)> {
                 pill: "未登记",
                 version: None,
                 sql_ref,
-                expand_via: None,
                 source_action: None,
             },
         ));
@@ -1174,7 +1130,6 @@ pub fn analytics_children(collected: &Collected) -> Vec<(String, Object)> {
                 pill: "资产",
                 version: Some(asset.version),
                 sql_ref: asset_sql_ref(table),
-                expand_via: None,
                 source_action: None,
             },
         ));
@@ -1398,7 +1353,6 @@ pub fn source_table_object(conn: &str, catalog: &str, schema: &str, table: &str)
         // 源库表要在这条连接上查（`SELECT … FROM <catalog>.<schema>.<表>`），
         // 引用名必须带连接上下文，不是这里能给的一句话
         sql_ref: None,
-        expand_via: None,
         source_action: None,
     }
 }
@@ -2220,7 +2174,6 @@ mod tests {
             pill: "底座",
             version: None,
             sql_ref: None,
-            expand_via: None,
             source_action: None,
         };
         assert_eq!(hidden_base.source_section(), Some(SourceSection::Pending));
@@ -3073,12 +3026,12 @@ mod tests {
         assert!(conn.source_action.is_none(), "挂不上的连接不能给挂载按钮");
     }
 
-    /// 「驱动能挂、但还没登记」：挂载入口照样要有——那颗按钮正是去登记的路。
+    /// 「驱动能挂、但还没登记」：加源入口下线后也不再给挂载位。
     ///
-    /// 判据只有能力（`attach_capable`）：登记是意图，不是入场券；把按钮绑到登记上，
-    /// 这一行就既没有入口、也没有补救的路（2026-11-27 解耦后没有连接开关可兜底）。
+    /// 2026-12-19 起「加源」整套 UI 入口移除（等重设计）：源段只呈现**已挂载的事实**，
+    /// 挂 / 卸都暂时没有面板入口。这条测试钉住"下线是统一的"，别只摘了一半。
     #[test]
-    fn an_attachable_connection_keeps_the_mount_button_without_registration() {
+    fn an_attachable_connection_has_no_mount_button_after_offline() {
         let mut c = sample();
         c.registered_sources.clear();
         assert!(c.connections[0].attach_capable, "sample 的驱动能挂");
@@ -3087,8 +3040,8 @@ mod tests {
             .find(|o| o.key == "conn:C_mysql_9")
             .expect("连接行要在");
         assert!(
-            matches!(conn.source_action, Some(super::SourceAction::ToggleMount { .. })),
-            "能挂就能给入口：登记缺一行不该把入口一起摘掉"
+            conn.source_action.is_none(),
+            "加源入口已下线：能挂的连接也不再给挂载按钮"
         );
     }
 
