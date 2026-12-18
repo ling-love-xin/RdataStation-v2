@@ -696,6 +696,7 @@ set_connection_auto_load}`（`duckdb/extensions/connection.rs`），界面在同
 
 > 本节取代 §14.2 的"官方 4 / 社区 1 两分组"，并把"清单从哪来"写死。
 > §15 的代码已落地（`crates/store` + `crates/engine` + `crates/workbench`），原型升到 v3。
+> 提交位置：`main` 分支 `b8c6ed2d`（先在 `upgrade/gpui-kit-1.0.0` 预演分支上写并验证，随后迁到 main 复核；预演分支已回退到 `68028441`）。
 
 ### 15.1 用户原话与裁定
 
@@ -773,8 +774,9 @@ set_connection_auto_load}`（`duckdb/extensions/connection.rs`），界面在同
 
 | 项 | 方式 | 结果 |
 |---|---|---|
-| 编译 | `cargo check -p rds-store -p rds-engine` / `-p rds-workbench` / `-p rds-connection-dialog` / `-p rds-app` | 通过（仅 `vendor/gpui-component` 4 条既有 warning） |
-| 全量单测 | `cargo test -p rds-store -p rds-engine -p rds-workbench -p rds-shared --lib` | **1129 项全绿**：引擎 463 / shared 102 / store 228 / workbench 336；第一轮唯一红是 `policy_dedupes_and_trims_allow_list` 仍按旧语义断言别名（已按真名改写并补断言） |
+| 编译（main，gpui-kit 0.13.0） | `cargo check -p rds-app`（连带 store / engine / workbench / connection-dialog） | 通过，**0 warning**；`gpui-component v0.13.0` 参与编译，`Link` 等组件可用性在真实 vendor 下确认 |
+| 全量单测（main） | `cargo test -p rds-store -p rds-engine -p rds-workbench -p rds-shared --lib` | **1132 项全绿**：引擎 464 / shared 102 / store 228 / workbench 338 |
+| 全量单测（gpui-kit 1.0.0 预演分支，迁走前） | 同上 | 1129 项全绿（引擎 463 / workbench 336）；两分支差异来自 main 上 `data-objects` 的新用例 |
 | 扩展相关单测 | `cargo test -p rds-engine -p rds-workbench --lib -- extensions` | 引擎 40 项、工作台 11 项全通过 |
 | 新增用例 | `alias_registration_merges_into_the_real_name_row` / `catalog_only_row_is_not_installed` / `built_in_row_is_built_in_and_needs_no_actions` / `source_falls_back_to_installed_from` / `catalog_only_rows_are_not_counted_as_installed` / `partition_keeps_uninstalled_abilities_in_the_actionable_group` / `ability_lookup_only_knows_the_five` | 通过 |
 | 原型 | `node docs/architecture/plugin/prototype/check-prototypes.mjs` | **`✓ engine-extensions.html`**（v3 探针：能力 5 / 其它已装 5 / 目录 0→23 且无动作按钮 / 搜 `oracle` 只筛能力组 / 偏差 3 / 移出确认条四要素 / 应用写策略 / 社区源标注 / 连接开关 / 拖动 62.5%） |
