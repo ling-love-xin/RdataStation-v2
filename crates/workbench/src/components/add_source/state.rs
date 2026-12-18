@@ -827,7 +827,7 @@ fn db_attach_preview(db: &DbPick) -> String {
 mod tests {
     use super::{ComposeTab, SourceKind, Step, Wizard};
     use engine::duckdb::file_source::{
-        DataForm, GroupDraft, GroupKind, IssueLevel, PoolMode, ScanReport, Shape, SourceFile, plan,
+        DataForm, GroupDraft, GroupKind, PoolMode, ScanReport, Shape, SourceFile, plan,
     };
 
     fn file(path: &str, size: u64) -> SourceFile {

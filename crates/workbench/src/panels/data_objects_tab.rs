@@ -3156,10 +3156,10 @@ impl ComponentPanel for DataObjectsTab {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Vec<Button>> {
-        // 模块内部已有工具栏（`render_body` 的第一行：搜索框 + 加源 / 存快照），
+        // 模块内部已有工具栏（`render_body` 的第一行：搜索框 + 加源 + 口径提示），
         // Dock 标题栏只做容器管理——与资产库 / 数据库导航面板同一口径。
-        // 「加源」是面板唯一往外接数据的入口：两档 scope（铁律 B 组第 6 条）按需（视图）/
-        // 快照（存副本）；导出格式不在这两处，问在导出窗口里（2026-11-24 拍板）。
+        // 「加源」是面板唯一往外接数据的入口：四步向导（铁律 B 组第 5 / 6 条，
+        // 规格 `add-source-spec.md`），这里只开向导，不在这里挂载 / 建 schema。
         None
     }
 
