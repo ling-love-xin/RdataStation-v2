@@ -1152,9 +1152,6 @@ fn shared_fields_are_whitelisted() {
         // render 不 I/O（`inventory()` 要开内存连接 + 扫磁盘），取数走后台任务，
         // 写完 `notify_host` 让状态栏重画。
         "engine_extensions",
-        // 「能力扩展」窗口的宿主端口（2026-12-18：原 `engine_extensions_popover` 退场，
-        // 改开独立窗口；状态栏 chip 与分析引擎浮层页脚共用）。
-        "open_engine_extensions",
         // 结果区导出选目录口（K5d-3，2026-12-05）：分区 / 多文件导出写一整个目录，
         // 系统对话框是 `pick_folder`；同样只转发「问用户」。
         "export_dir_slot",
@@ -1186,8 +1183,9 @@ fn shared_fields_are_whitelisted() {
         "open_config_center_at",
         // 统计看板唤起请求标志（2026-11-25）：状态栏 chip 置位，render defer 建 / 聚焦面板。
         "open_dashboard_request",
-        // 引擎扩展管理面（2026-12-11）：宿主命令，打开「引擎扩展」Sheet。
-        // 与 `open_plugin_manager` 拆两路——那个只呈 tab，本入口要直接弹管理面。
+        // 引擎扩展管理面（2026-12-11）：宿主命令，打开「能力扩展」独立窗口
+        // （2026-12-18 由贴按钮 Popover 改判为独立窗口）。
+        // 与 `open_plugin_manager` 拆两路——那个只呈 tab，本入口要直接给管理面。
         "open_engine_extensions",
         "open_mock_detail",
         "open_plugin_manager",
