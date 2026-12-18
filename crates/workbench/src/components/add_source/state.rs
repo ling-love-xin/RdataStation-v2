@@ -5,7 +5,8 @@
 //! 扫描由调用方在后台线程跑（`scan`），落库在 `services::file_source_jobs`。
 
 use engine::duckdb::file_source::{
-    self, DataForm, Draft, GroupDraft, GroupKind, PoolMode, ScanReport, Shape, Unit,
+    self, DataForm, Draft, GroupDraft, GroupKind, InstalledObject, Issue, IssueLevel, PoolMode,
+    ScanReport, Shape, Unit,
 };
 
 /// 「自定义编排」二级弹窗停在哪个页签。
@@ -41,6 +42,8 @@ pub struct DbPick {
     /// 显示名（`连接名 · 驱动`），给第 3/4 步的说明与登记用
     pub conn_label: String,
     pub driver: String,
+    /// `host:port/db`（文件型是裸路径）：只给第 3 步的 ATTACH 预览用，**不含凭据**
+    pub endpoint: String,
     /// 挂载后的 catalog 名（SQL 里写的名字，`alias.schema.table`）
     pub alias: String,
     /// schema 白名单（逗号 / 空白分隔；空 = 不裁剪，全部可见）
@@ -48,11 +51,18 @@ pub struct DbPick {
 }
 
 impl DbPick {
-    pub fn new(conn_id: &str, conn_label: String, driver: String, default_alias: String) -> Self {
+    pub fn new(
+        conn_id: &str,
+        conn_label: String,
+        driver: String,
+        endpoint: String,
+        default_alias: String,
+    ) -> Self {
         Self {
             conn_id: conn_id.to_string(),
             conn_label,
             driver,
+            endpoint,
             alias: default_alias,
             schemas: String::new(),
         }
@@ -142,6 +152,18 @@ impl Step {
     }
 }
 
+/// 一次执行的结果（第 4 步的落点；`objects` 是 `information_schema` 的真实枚举）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunOutcome {
+    pub ok: bool,
+    /// 给人看的一句话（成功 = 已写入/已挂载；失败 = 原因）
+    pub note: String,
+    /// 文件源建出来的对象（库源为空：挂载不建对象）
+    pub objects: Vec<InstalledObject>,
+    /// 库源挂上后的实际 catalog 名（文件源为 `None`）
+    pub alias: Option<String>,
+}
+
 /// 一次加源的选择（对话框一开一份，关掉即丢）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wizard {
@@ -159,6 +181,14 @@ pub struct Wizard {
     pub compose: Option<Compose>,
     /// 数据库源第 2 步的选择（`None` = 还没选连接）
     pub db: Option<DbPick>,
+    /// 第 3 步编辑器里的 SQL（文件源 = `plan()` 的产物；库源 = 只读 ATTACH 预览）
+    pub sql: Option<String>,
+    /// SQL 被手改过：此后配置变化不覆盖它，执行也以编辑器里这段为准
+    pub sql_edited: bool,
+    /// 执行中（文件源 = 后台线程在装）
+    pub running: bool,
+    /// 最近一次执行结果（`None` = 还没执行过）
+    pub run: Option<RunOutcome>,
 }
 
 impl Wizard {
@@ -172,6 +202,10 @@ impl Wizard {
             taken_schemas,
             compose: None,
             db: None,
+            sql: None,
+            sql_edited: false,
+            running: false,
+            run: None,
         }
     }
 
@@ -342,9 +376,26 @@ impl Wizard {
                 }
                 None => false,
             },
-            // 预检 / 执行两步的必填项随后续刀接入
-            Step::Scan | Step::Run => true,
+            // 预检步：文件源要求 SQL 备好且没有 error（手改的也过同一套白名单）
+            Step::Scan => match self.kind {
+                Some(SourceKind::File) => self.sql.is_some() && !self.has_sql_error(),
+                Some(SourceKind::Database) => self.db.is_some(),
+                None => false,
+            },
+            // 执行步的必填项就是「能点执行」
+            Step::Run => true,
         }
+    }
+
+    /// 预检步专用：用**编辑器里当前这段 SQL**判能不能走（编辑器是每帧现读的，
+    /// 不进 `self.sql` 直到用户点「下一步」/「执行」——这样打字不会污染状态）。
+    pub fn can_advance_with_sql(&self, name: &str, alias: &str, sql: &str) -> bool {
+        if self.step == Step::Scan && self.kind == Some(SourceKind::File) {
+            return !file_source::check(sql, &self.draft.schema)
+                .iter()
+                .any(|issue| issue.level == IssueLevel::Error);
+        }
+        self.can_advance(name, alias)
     }
 
     /// 前进一步（不满足条件返回 `false`，由调用方决定提示）。
@@ -367,6 +418,10 @@ impl Wizard {
         match self.step.next() {
             Some(next) => {
                 self.step = next;
+                // 进第 3 步就把 SQL 备好（手改过的不覆盖）
+                if self.step == Step::Scan {
+                    self.prepare_check();
+                }
                 true
             }
             // 最后一步没有"下一步"：执行由执行步自己的按钮发起
@@ -382,6 +437,7 @@ impl Wizard {
         conn_id: &str,
         conn_label: String,
         driver: String,
+        endpoint: String,
         default_alias: String,
     ) -> bool {
         let same = self
@@ -391,7 +447,13 @@ impl Wizard {
         if same {
             return false;
         }
-        self.db = Some(DbPick::new(conn_id, conn_label, driver, default_alias));
+        self.db = Some(DbPick::new(
+            conn_id,
+            conn_label,
+            driver,
+            endpoint,
+            default_alias,
+        ));
         true
     }
 
@@ -403,6 +465,108 @@ impl Wizard {
 
     pub fn db(&self) -> Option<&DbPick> {
         self.db.as_ref()
+    }
+
+    // ---------- 第 3 步：SQL 映射与预检 ----------
+
+    /// 进第 3 步前把 SQL 备好（文件源按配置生成；库源只生成只读预览）。
+    ///
+    /// 手改过的 SQL（`sql_edited`）不重新生成：配置变了也不覆盖用户那一段——
+    /// 要不要按新配置重来由「从配置重新生成」决定。
+    pub fn prepare_check(&mut self) {
+        match self.kind {
+            Some(SourceKind::File) => {
+                if !self.sql_edited {
+                    self.sql = Some(file_source::plan(&self.draft));
+                }
+            }
+            Some(SourceKind::Database) => {
+                self.sql = self.db.as_ref().map(db_attach_preview);
+                // 库源的手改不生效（挂载走连接通道），预览恒按最新别名生成
+                self.sql_edited = false;
+            }
+            None => {}
+        }
+    }
+
+    /// 编辑器里那段 SQL（没备好 → 空串）。
+    pub fn sql_text(&self) -> &str {
+        self.sql.as_deref().unwrap_or("")
+    }
+
+    pub fn set_sql(&mut self, text: String) {
+        self.sql = Some(text);
+        self.sql_edited = true;
+    }
+
+    /// 「从配置重新生成」：丢掉手改，回到 `plan()`。
+    pub fn regenerate_sql(&mut self) {
+        self.sql_edited = false;
+        self.prepare_check();
+    }
+
+    /// 第 3 步的校验结论（文件源过 `check`；库源没有 DDL，空 = 没有要拦的）。
+    pub fn issues(&self) -> Vec<Issue> {
+        match self.kind {
+            Some(SourceKind::File) => file_source::check(self.sql_text(), &self.draft.schema),
+            Some(SourceKind::Database) | None => Vec::new(),
+        }
+    }
+
+    pub fn has_sql_error(&self) -> bool {
+        self.issues()
+            .iter()
+            .any(|issue| issue.level == IssueLevel::Error)
+    }
+
+    // ---------- 第 4 步：执行 ----------
+
+    pub fn mark_running(&mut self) {
+        self.running = true;
+        self.run = None;
+    }
+
+    pub fn finish_run(
+        &mut self,
+        ok: bool,
+        note: String,
+        objects: Vec<InstalledObject>,
+        alias: Option<String>,
+    ) {
+        self.running = false;
+        self.run = Some(RunOutcome {
+            ok,
+            note,
+            objects,
+            alias,
+        });
+    }
+
+    /// 能不能点「执行」（执行中 / 校验有错 / 还没选连接都不行）。
+    pub fn can_run(&self) -> bool {
+        if self.running || self.step != Step::Run {
+            return false;
+        }
+        match self.kind {
+            Some(SourceKind::File) => self.sql.is_some() && !self.has_sql_error(),
+            Some(SourceKind::Database) => self.db.as_ref().is_some_and(|db| !db.alias.is_empty()),
+            None => false,
+        }
+    }
+
+    /// 「再建一个」：回到第 1 步，清掉上一次的 SQL 与执行结果（已占用的 schema 名单保留）。
+    pub fn restart(&mut self) {
+        self.step = Step::Kind;
+        self.kind = None;
+        self.draft = Draft::empty();
+        self.scan = None;
+        self.scanning = false;
+        self.compose = None;
+        self.db = None;
+        self.sql = None;
+        self.sql_edited = false;
+        self.running = false;
+        self.run = None;
     }
 
     pub fn back(&mut self) -> bool {
@@ -638,11 +802,32 @@ pub fn root_tail(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
+/// 库源第 3 步的 ATTACH 预览：**只读、不含凭据**。
+///
+/// 真正挂载走连接通道（`mount_network_source` → `ensure_on_instance`），凭据从连接取；
+/// 这段文本只是把"要挂成什么"给用户看一眼，所以不拼口令、不拼真实 Secret。
+fn db_attach_preview(db: &DbPick) -> String {
+    let scheme = match db.driver.as_str() {
+        "postgresql" => "postgres",
+        other => other,
+    };
+    format!(
+        "-- 库源：{label} → catalog {alias}（直连，不落数据）\n\
+         -- 凭据沿用连接（会话级），不写进项目目录\n\
+         -- 示意：真正挂载走挂载通道，手改这段不生效\n\
+         ATTACH '{scheme}://{endpoint}' AS {alias} (TYPE {scheme}, READ_ONLY);",
+        label = db.conn_label,
+        alias = db.alias,
+        scheme = scheme,
+        endpoint = db.endpoint,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ComposeTab, SourceKind, Step, Wizard};
     use engine::duckdb::file_source::{
-        DataForm, GroupDraft, GroupKind, PoolMode, ScanReport, Shape, SourceFile,
+        DataForm, GroupDraft, GroupKind, IssueLevel, PoolMode, ScanReport, Shape, SourceFile, plan,
     };
 
     fn file(path: &str, size: u64) -> SourceFile {
@@ -695,7 +880,7 @@ mod tests {
         wizard.pick(SourceKind::Database);
         assert!(wizard.advance("", ""));
         assert!(!wizard.can_advance("", ""), "没选连接不放行");
-        assert!(wizard.pick_db("G_shop", "店铺库 · mysql".to_string(), "mysql".to_string(), "shop".to_string()));
+        assert!(wizard.pick_db("G_shop", "店铺库 · mysql".to_string(), "mysql".to_string(), "10.0.0.5:3306/shop".to_string(), "shop".to_string()));
         assert!(wizard.can_advance("", "shop"), "选了连接 + 别名可当标识符 → 放行");
         assert!(!wizard.can_advance("", ""), "别名空不放行");
         assert!(!wizard.can_advance("", "店铺"), "中文别名折不出 ascii，不能当 catalog 名");
@@ -713,15 +898,96 @@ mod tests {
     #[test]
     fn picking_the_same_connection_keeps_the_edits() {
         let mut wizard = Wizard::new(Vec::new());
-        assert!(wizard.pick_db("G_shop", "店铺库".to_string(), "mysql".to_string(), "shop".to_string()));
+        assert!(wizard.pick_db("G_shop", "店铺库".to_string(), "mysql".to_string(), "10.0.0.5:3306/shop".to_string(), "shop".to_string()));
         wizard.set_db_schemas("ods");
         assert!(
-            !wizard.pick_db("G_shop", "店铺库".to_string(), "mysql".to_string(), "shop_2".to_string()),
+            !wizard.pick_db("G_shop", "店铺库".to_string(), "mysql".to_string(), "10.0.0.5:3306/shop".to_string(), "shop_2".to_string()),
             "同一条连接 = 没变"
         );
         let db = wizard.db().unwrap();
         assert_eq!(db.alias, "shop", "同一条连接重复点不改已敲的别名");
         assert_eq!(db.schemas, "ods");
+    }
+
+    /// 进预检步就把配置映射成 SQL；手改后校验以编辑器为准，重新生成能回到配置版。
+    #[test]
+    fn check_step_generates_sql_and_respects_hand_edits() {
+        let mut wizard = Wizard::new(Vec::new());
+        wizard.pick(SourceKind::File);
+        wizard.draft.name = "销售".to_string();
+        wizard.draft.schema = "src_sales".to_string();
+        wizard.draft.groups = vec![GroupDraft::new(
+            GroupKind::Csv,
+            vec![file(r"D:\d\a.csv", 1), file(r"D:\d\b.csv", 2)],
+        )];
+        wizard.prepare_check();
+        assert_eq!(wizard.sql_text(), plan(&wizard.draft), "配置没改前 = plan()");
+        assert!(!wizard.has_sql_error(), "{:?}", wizard.issues());
+
+        wizard.step = Step::Scan;
+        wizard.set_sql("DROP SCHEMA src_sales CASCADE;".to_string());
+        assert!(wizard.has_sql_error(), "手改的 SQL 也过白名单");
+        assert!(!wizard.can_advance("", ""), "有 error 不许离开预检步");
+
+        wizard.regenerate_sql();
+        assert!(!wizard.has_sql_error());
+        assert_eq!(wizard.sql_text(), plan(&wizard.draft));
+        assert!(!wizard.sql_edited);
+
+        // 预检步的放行判据看编辑器里那段（不是 state 里旧的）
+        wizard.step = Step::Scan;
+        let good = wizard.sql_text().to_string();
+        assert!(wizard.can_advance_with_sql("", "", &good));
+        assert!(!wizard.can_advance_with_sql("", "", "DROP SCHEMA src_sales CASCADE;"));
+    }
+
+    /// 库源没有 DDL：第 3 步给的是**只读** ATTACH 预览，别名在、凭据不在。
+    #[test]
+    fn db_preview_shows_the_alias_without_credentials() {
+        let mut wizard = Wizard::new(Vec::new());
+        wizard.pick(SourceKind::Database);
+        wizard.pick_db(
+            "G_shop",
+            "店铺库 · mysql".to_string(),
+            "mysql".to_string(),
+            "10.0.0.5:3306/shop".to_string(),
+            "shop".to_string(),
+        );
+        wizard.advance("", "");
+        wizard.advance("", "shop");
+        assert_eq!(wizard.step, Step::Scan);
+        let sql = wizard.sql_text();
+        assert!(sql.contains("AS shop"), "{sql}");
+        assert!(sql.contains("mysql://10.0.0.5:3306/shop"), "{sql}");
+        assert!(!sql.to_lowercase().contains("password"), "{sql}");
+        assert!(!wizard.has_sql_error(), "库源不该有 DDL 校验错误");
+    }
+
+    /// 执行状态：跑起来就不能重复点；结果落地；「再建一个」回到第 1 步。
+    #[test]
+    fn run_state_blocks_double_click_and_restarts_clean() {
+        let mut wizard = Wizard::new(vec!["src_used".to_string()]);
+        wizard.pick(SourceKind::File);
+        wizard.draft.schema = "src_sales".to_string();
+        wizard.draft.groups = vec![GroupDraft::new(GroupKind::Csv, vec![file(r"D:\d\a.csv", 1)])];
+        wizard.step = Step::Run;
+        wizard.prepare_check();
+        assert!(wizard.can_run());
+
+        wizard.mark_running();
+        assert!(!wizard.can_run(), "执行中不许再点");
+
+        wizard.finish_run(true, "已写入分析库".to_string(), Vec::new(), None);
+        let run = wizard.run.clone().expect("结果");
+        assert!(run.ok);
+        assert_eq!(run.note, "已写入分析库");
+
+        wizard.restart();
+        assert_eq!(wizard.step, Step::Kind);
+        assert!(wizard.kind.is_none());
+        assert!(wizard.sql.is_none());
+        assert!(wizard.run.is_none());
+        assert_eq!(wizard.taken_schemas, vec!["src_used".to_string()], "占用名单要留着");
     }
 
     #[test]

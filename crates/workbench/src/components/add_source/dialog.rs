@@ -22,7 +22,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::radio::Radio;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::Sizable as _;
@@ -40,6 +40,8 @@ pub fn open_add_source(shared: Shared, window: &mut Window, cx: &mut App) {
     let alias_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("catalog 名（ascii）")));
     let schemas_input =
         cx.new(|cx| InputState::new(window, cx).placeholder(tr("默认全部（逗号分隔）")));
+    // 第 3 步的 SQL 编辑器（多行）。值以编辑器为准，动作发生时再收进 `Wizard.sql`
+    let sql_editor = cx.new(|cx| TextareaState::new(window, cx).rows(14));
 
     window.open_dialog(cx, move |dialog, _window, cx| {
         let theme = cx.theme();
@@ -70,10 +72,26 @@ pub fn open_add_source(shared: Shared, window: &mut Window, cx: &mut App) {
                 alias_input.clone(),
                 schemas_input.clone(),
             )),
-            // 第 3 步（SQL 映射 + 解析）、执行步随后续刀接入；
-            // 现在只把"走到哪了"说清楚，不假装能配
+            (Step::Scan, _) => body.child(check_step(
+                &wizard,
+                theme,
+                &sql_editor,
+                shared.clone(),
+                state.clone(),
+                cx,
+            )),
+            (Step::Run, _) => body.child(run_step(
+                &wizard,
+                theme,
+                &sql_editor,
+                shared.clone(),
+                state.clone(),
+            )),
+            // 类型还没选时不该走到后面几步；真到了也只说清"还没选类型"
             (step, _) => body.child(placeholder_step(step, theme)),
         };
+
+        let sql_now = sql_editor.read(cx).value().to_string();
 
         let mut footer = DialogFooter::new();
         if wizard.step.prev().is_some() {
@@ -96,29 +114,52 @@ pub fn open_add_source(shared: Shared, window: &mut Window, cx: &mut App) {
                 .on_click(|_, window, cx| window.close_dialog(cx)),
         );
         if wizard.step != Step::Run {
-            let can = wizard.can_advance(&name, &alias);
+            let can = wizard.can_advance_with_sql(&name, &alias, &sql_now);
             let shared_next = shared.clone();
             let input_next = name_input.clone();
             let alias_next = alias_input.clone();
             let schemas_next = schemas_input.clone();
+            let editor_next = sql_editor.clone();
             footer = footer.child(
                 Button::new("add-source-next")
                     .primary()
                     .label(tr("下一步"))
                     .disabled(!can)
-                    .on_click(move |_, _window, cx| {
+                    .on_click(move |_, window, cx| {
                         let name = name_of(&input_next, cx);
                         let alias = name_of(&alias_next, cx);
                         let schemas = name_of(&schemas_next, cx);
+                        let sql = editor_next.read(cx).value().to_string();
                         let moved = {
                             let mut wizard = state_next.borrow_mut();
                             wizard.set_db_schemas(&schemas);
+                            // 预检步：把编辑器里这段收进状态，执行时用的就是它
+                            if wizard.step == Step::Scan {
+                                wizard.set_sql(sql);
+                            }
                             wizard.advance(&name, &alias)
                         };
                         if moved {
+                            // 进预检步时把 SQL 灌进编辑器（刚才那一步还没生成过）
+                            let seeded = {
+                                let wizard = state_next.borrow();
+                                (wizard.step == Step::Scan).then(|| wizard.sql_text().to_string())
+                            };
+                            if let Some(sql) = seeded {
+                                editor_next.update(cx, |editor, cx| {
+                                    editor.set_value(sql, window, cx);
+                                });
+                            }
                             shared_next.notify_host(cx);
                         }
                     }),
+            );
+        } else if wizard.run.as_ref().is_some_and(|run| run.ok) {
+            footer = footer.child(
+                Button::new("add-source-finish")
+                    .primary()
+                    .label(tr("完成"))
+                    .on_click(|_, window, cx| window.close_dialog(cx)),
             );
         }
 
@@ -900,6 +941,7 @@ fn db_step(
         let conn_id = item.id.clone();
         let conn_label = format!("{} · {}", item.name, item.driver);
         let driver = item.driver.clone();
+        let endpoint_pick = endpoint.clone();
         let default_alias = {
             let slug = engine::duckdb::file_source::slug(&item.name);
             if slug.is_empty() { "src_db".to_string() } else { slug }
@@ -931,6 +973,7 @@ fn db_step(
                             &conn_id,
                             conn_label.clone(),
                             driver.clone(),
+                            endpoint_pick.clone(),
                             default_alias.clone(),
                         );
                         if changed {
@@ -1011,6 +1054,380 @@ fn db_step(
             .child(tr("白名单只影响面板可见性：DuckDB 的 ATTACH 按整库挂载，不能按 schema 裁剪；留空 = 全看。")),
     );
     column
+}
+
+/// 第 3 步：SQL 映射（文件源可改；库源只读预览）+ 校验结论。
+///
+/// 编辑器是每帧现读的：打字不写状态，只有「下一步 / 执行」才把这段收进 `Wizard.sql`
+/// （见 `Wizard::can_advance_with_sql` 的注释）。
+fn check_step(
+    wizard: &Wizard,
+    theme: &Theme,
+    editor: &Entity<TextareaState>,
+    shared: Shared,
+    state: Rc<RefCell<Wizard>>,
+    cx: &App,
+) -> impl IntoElement {
+    let sql = editor.read(cx).value().to_string();
+    let db_mode = wizard.kind == Some(SourceKind::Database);
+    let issues = if db_mode {
+        Vec::new()
+    } else {
+        engine::duckdb::file_source::check(&sql, &wizard.draft.schema)
+    };
+    let errors = issues
+        .iter()
+        .filter(|issue| issue.level == IssueLevel::Error)
+        .count();
+
+    let mut column = div().v_flex().w_full().gap_3();
+    column = column.child(section_title(
+        theme,
+        "SQL 映射",
+        if db_mode {
+            "库源按连接挂载：这段只读，改了不生效"
+        } else {
+            "语句由上面的配置生成；手改之后执行的就是你改的这段"
+        },
+    ));
+
+    let summary = if db_mode {
+        wizard
+            .db()
+            .map(|db| format!("catalog `{}` · {}", db.alias, db.conn_label))
+            .unwrap_or_default()
+    } else {
+        format!(
+            "{} 张对象 · {} 个文件 · schema `{}`",
+            wizard.planned_objects(),
+            wizard
+                .draft
+                .effective_groups()
+                .map(|group| group.files.len())
+                .sum::<usize>(),
+            wizard.draft.schema
+        )
+    };
+    let mut toolbar = div().h_flex().w_full().items_center().gap_2().child(
+        div()
+            .text_xs()
+            .text_color(theme.colors.muted_foreground)
+            .child(SharedString::from(summary)),
+    );
+    toolbar = toolbar.child(div().flex_1());
+    if errors > 0 {
+        toolbar = toolbar.child(
+            div()
+                .text_xs()
+                .text_color(theme.colors.danger)
+                .child(SharedString::from(format!("{errors} 处错误，先改掉再走"))),
+        );
+    }
+    if !db_mode {
+        let shared_regen = shared.clone();
+        let state_regen = state.clone();
+        let editor_regen = editor.clone();
+        toolbar = toolbar.child(
+            Button::new("add-source-regen")
+                .secondary()
+                .small()
+                .label(tr("从配置重新生成"))
+                .disabled(!wizard.sql_edited)
+                .on_click(move |_, window, cx| {
+                    let sql = {
+                        let mut wizard = state_regen.borrow_mut();
+                        wizard.regenerate_sql();
+                        wizard.sql_text().to_string()
+                    };
+                    editor_regen.update(cx, |editor, cx| editor.set_value(sql, window, cx));
+                    shared_regen.notify_host(cx);
+                }),
+        );
+    }
+    column = column.child(toolbar);
+
+    let mut area = Textarea::new(editor).h(rems(14.0));
+    if db_mode {
+        area = area.readonly(true);
+    }
+    column = column.child(area);
+
+    let mut list = div().v_flex().w_full().gap_1();
+    for issue in &issues {
+        list = list.child(issue_line(issue, theme));
+    }
+    column = column.child(list);
+    column
+}
+
+/// 第 4 步：执行（文件源走后台装、库源走挂载）+ 按库里的真实对象给结果。
+fn run_step(
+    wizard: &Wizard,
+    theme: &Theme,
+    editor: &Entity<TextareaState>,
+    shared: Shared,
+    state: Rc<RefCell<Wizard>>,
+) -> impl IntoElement {
+    let db_mode = wizard.kind == Some(SourceKind::Database);
+    let mut column = div().v_flex().w_full().gap_3();
+    column = column.child(section_title(
+        theme,
+        "执行",
+        if db_mode {
+            "把这条连接挂成 catalog；数据留在源库，查询下推"
+        } else {
+            "在项目分析库里整建这个 schema；任一条失败整源回滚"
+        },
+    ));
+
+    let plan_line = if db_mode {
+        wizard
+            .db()
+            .map(|db| {
+                format!(
+                    "挂载 {} → catalog `{}`；面板只看 {}",
+                    db.conn_label,
+                    db.alias,
+                    if db.schema_list().is_empty() {
+                        "全部 schema".to_string()
+                    } else {
+                        db.schema_list().join(" / ")
+                    }
+                )
+            })
+            .unwrap_or_default()
+    } else {
+        format!(
+            "建 `{}`：{} 张对象（其中物化快照 {} 张）",
+            wizard.draft.schema,
+            wizard.planned_objects(),
+            wizard.materialized_objects()
+        )
+    };
+    column = column.child(div().text_sm().child(SharedString::from(plan_line)));
+
+    if wizard.running {
+        column = column.child(
+            div()
+                .text_sm()
+                .text_color(theme.colors.info)
+                .child(tr("正在执行…（物化档的大文件会久一点）")),
+        );
+    }
+    if let Some(run) = wizard.run.clone() {
+        let color = if run.ok {
+            theme.colors.success
+        } else {
+            theme.colors.danger
+        };
+        column = column.child(
+            div()
+                .text_sm()
+                .text_color(color)
+                .child(SharedString::from(run.note.clone())),
+        );
+        if !run.objects.is_empty() {
+            let mut objects = div()
+                .v_flex()
+                .w_full()
+                .gap_1()
+                .max_h(px(180.0))
+                .overflow_y_scrollbar();
+            for object in &run.objects {
+                objects = objects.child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .text_xs()
+                        .child(
+                            div()
+                                .text_color(theme.colors.muted_foreground)
+                                .child(tr(if object.is_view() { "视图" } else { "表" })),
+                        )
+                        .child(div().child(SharedString::from(format!(
+                            "{}.{}",
+                            object.schema, object.name
+                        )))),
+                );
+            }
+            column = column.child(objects);
+        }
+    } else if !wizard.running {
+        column = column.child(
+            div()
+                .text_xs()
+                .text_color(theme.colors.muted_foreground)
+                .child(tr("执行完按库里真实存在的对象收口；数据对象面板会立刻刷出这一行。")),
+        );
+    }
+
+    let mut buttons = div().h_flex().gap_2();
+    if wizard.run.as_ref().map_or(true, |run| !run.ok) {
+        let shared_run = shared.clone();
+        let state_run = state.clone();
+        let editor_run = editor.clone();
+        buttons = buttons.child(
+            Button::new("add-source-run")
+                .primary()
+                .label(tr(if wizard.run.is_some() { "重试" } else { "执行" }))
+                .disabled(!wizard.can_run())
+                .on_click(move |_, window, cx| {
+                    run_now(&shared_run, &state_run, &editor_run, window, cx);
+                }),
+        );
+    } else {
+        let shared_again = shared.clone();
+        let state_again = state.clone();
+        buttons = buttons.child(
+            Button::new("add-source-again")
+                .secondary()
+                .label(tr("再建一个"))
+                .on_click(move |_, _window, cx| {
+                    state_again.borrow_mut().restart();
+                    shared_again.notify_host(cx);
+                }),
+        );
+    }
+    column = column.child(buttons);
+    column
+}
+
+/// 点「执行」：文件源把编辑器这段 SQL 交给后台通道（先装库、后登记）；
+/// 库源把连接按用户起的 catalog 名挂进分析实例。
+fn run_now(
+    shared: &Shared,
+    state: &Rc<RefCell<Wizard>>,
+    editor: &Entity<TextareaState>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if !state.borrow().can_run() {
+        return;
+    }
+    let sql = editor.read(cx).value().to_string();
+    let (kind, draft, db) = {
+        let mut wizard = state.borrow_mut();
+        if wizard.kind == Some(SourceKind::File) {
+            // 以编辑器为准：手改过的 SQL 就是这次要执行的
+            wizard.set_sql(sql.clone());
+        }
+        wizard.mark_running();
+        (wizard.kind, wizard.draft.clone(), wizard.db().cloned())
+    };
+    shared.notify_host(cx);
+
+    match (kind, db) {
+        (Some(SourceKind::Database), Some(db)) => {
+            match crate::components::data_objects_load::mount_network_source_as(
+                shared,
+                &db.conn_id,
+                Some(&db.alias),
+                cx,
+                window,
+            ) {
+                Ok(alias) => {
+                    shared.mark_data_objects_dirty(cx);
+                    shared.say(format!("已挂载 {}（catalog `{alias}`）", db.conn_label), cx);
+                    state.borrow_mut().finish_run(
+                        true,
+                        format!("已挂载 {}（catalog `{alias}`）", db.conn_label),
+                        Vec::new(),
+                        Some(alias),
+                    );
+                }
+                Err(reason) => {
+                    state.borrow_mut().finish_run(false, reason, Vec::new(), None);
+                }
+            }
+            shared.notify_host(cx);
+        }
+        (Some(SourceKind::File), _) => {
+            let Some(project) = shared.project.borrow().clone() else {
+                state.borrow_mut().finish_run(
+                    false,
+                    tr("没有打开项目：文件源只在项目里").to_string(),
+                    Vec::new(),
+                    None,
+                );
+                shared.notify_host(cx);
+                return;
+            };
+            let job = crate::services::file_source_jobs::submit_install_sql(
+                project.root.clone(),
+                draft,
+                sql,
+                false,
+                None,
+            );
+            watch_run(job, state.clone(), shared.clone(), cx);
+        }
+        _ => {
+            state
+                .borrow_mut()
+                .finish_run(false, tr("还没选完：回到第 1 步").to_string(), Vec::new(), None);
+            shared.notify_host(cx);
+        }
+    }
+}
+
+/// 文件源安装回执的一次性小泵：取到回执 → 后台清点真实对象 → 写回第 4 步。
+fn watch_run(job: u64, state: Rc<RefCell<Wizard>>, shared: Shared, cx: &mut App) {
+    let executor = cx.background_executor().clone();
+    cx.spawn(async move |cx| {
+        loop {
+            executor.timer(std::time::Duration::from_millis(200)).await;
+            let Some((note, ok)) = crate::services::file_source_jobs::take_for(job) else {
+                continue;
+            };
+            // 清单按 `information_schema` 真实枚举（后台做，不在 UI 线程开库）
+            let objects = if ok {
+                let found = shared.project.borrow().clone().map(|project| {
+                    (
+                        engine::persistence::project_db::ProjectDatabaseManager::analysis_db_path(
+                            &project.root,
+                        ),
+                        state.borrow().draft.schema.clone(),
+                    )
+                });
+                match found {
+                    Some((db_path, schema)) if !schema.is_empty() => {
+                        cx.background_executor()
+                            .spawn(async move {
+                                engine::duckdb::file_source::list_objects(&db_path, &schema)
+                                    .unwrap_or_default()
+                            })
+                            .await
+                    }
+                    _ => Vec::new(),
+                }
+            } else {
+                Vec::new()
+            };
+            cx.update(move |cx| {
+                let mut wizard = state.borrow_mut();
+                if ok {
+                    // 新 schema 记进占用名单：紧接着「再建一个」不会再撞名
+                    let schema = wizard.draft.schema.clone();
+                    if !schema.is_empty() && !wizard.taken_schemas.contains(&schema) {
+                        wizard.taken_schemas.push(schema);
+                    }
+                }
+                wizard.finish_run(ok, note.clone(), objects, None);
+                drop(wizard);
+                if ok {
+                    shared.invalidate_nav_cache();
+                    shared.mark_data_objects_dirty(cx);
+                    shared.say(note, cx);
+                } else {
+                    shared.say_error(note, cx);
+                }
+                shared.notify_host(cx);
+            });
+            return;
+        }
+    })
+    .detach();
 }
 
 /// 第 3 / 4 步的占位（这两步随后续刀接入）。

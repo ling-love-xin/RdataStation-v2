@@ -54,6 +54,35 @@ pub fn submit_install(
     job
 }
 
+/// 提交一次「按编辑器里的 SQL 装文件源」（第 3 步手改过之后走这条）。
+///
+/// 与 [`submit_install`] 的区别只在引擎侧：执行的是用户眼前那段 SQL，
+/// 产物清单以执行后 `information_schema` 的真实枚举为准。
+pub fn submit_install_sql(
+    project_root: PathBuf,
+    draft: Draft,
+    sql: String,
+    replace: bool,
+    existing_id: Option<String>,
+) -> u64 {
+    let job = NEXT_JOB.fetch_add(1, Ordering::Relaxed);
+    let job_for_worker = job;
+    let label = display_label(&draft);
+    std::thread::Builder::new()
+        .name("rds-file-source-install-sql".to_string())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            let outcome = install_sql(&project_root, &draft, &sql, replace, existing_id.as_deref());
+            let (note, ok) = match outcome {
+                Ok(note) => (note, true),
+                Err(reason) => (format!("加源失败（{label}）：{reason}"), false),
+            };
+            push(job_for_worker, note, ok);
+        })
+        .ok();
+    job
+}
+
 /// 提交一次「移除文件源」。
 pub fn submit_remove(
     project_root: PathBuf,
@@ -113,6 +142,31 @@ pub fn install(
 ) -> Result<String, String> {
     let db_path = analysis_db(project_root);
     let objects = engine::duckdb::file_source::install(&db_path, draft, replace)?;
+    finish(project_root, draft, &db_path, objects, replace, existing_id)
+}
+
+/// 真活儿（手改 SQL 版）：按编辑器里的 SQL 装 → 写登记。
+pub fn install_sql(
+    project_root: &Path,
+    draft: &Draft,
+    sql: &str,
+    replace: bool,
+    existing_id: Option<&str>,
+) -> Result<String, String> {
+    let db_path = analysis_db(project_root);
+    let objects = engine::duckdb::file_source::run_sql(&db_path, &draft.schema, sql, replace)?;
+    finish(project_root, draft, &db_path, objects, replace, existing_id)
+}
+
+/// 两条装入口共用的收尾：登记 → 回执；登记失败时按新建 / 重建分别处置。
+fn finish(
+    project_root: &Path,
+    draft: &Draft,
+    db_path: &Path,
+    objects: Vec<engine::duckdb::file_source::InstalledObject>,
+    replace: bool,
+    existing_id: Option<&str>,
+) -> Result<String, String> {
     let options_json = serde_json::to_string(draft)
         .map_err(|error| format!("选项序列化失败：{error}"))?;
     let table_count = objects.len() as i64;
@@ -131,7 +185,7 @@ pub fn install(
         Err(reason) => {
             // 新建源：登记失败就把刚建的 schema 删掉，别留"库里有、面板没有"的半截
             if !replace {
-                let _ = engine::duckdb::file_source::uninstall(&db_path, &draft.schema);
+                let _ = engine::duckdb::file_source::uninstall(db_path, &draft.schema);
                 return Err(format!("{reason}；已回滚 schema `{}`", draft.schema));
             }
             return Err(format!(

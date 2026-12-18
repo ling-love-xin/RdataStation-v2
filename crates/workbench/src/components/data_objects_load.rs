@@ -381,20 +381,36 @@ pub fn analyze_asset_version(
 /// 拿它 ATTACH 必失败，这是 2026-12-11 之前"冷启动挂不上"的根因。
 /// DuckDB 2.x 的 mysql/pg 扫描器不认 Secret，凭据只能随连接串进 ATTACH。
 pub fn mount_network_source(shared: &Shared, conn_id: &str, cx: &mut App, window: &mut Window) {
+    match mount_network_source_as(shared, conn_id, None, cx, window) {
+        Ok(alias) => shared.say(
+            format!("已挂载 {conn_id}（本地加速档，catalog 名 {alias}）"),
+            cx,
+        ),
+        Err(reason) => shared.say_error(reason, cx),
+    }
+}
+
+/// 同上，但**别名由调用方给**（加源向导第 2 步里用户起的 catalog 名）。
+///
+/// 返回实际挂上的别名——`wanted` 被占用时实例会加序号（`shop` → `shop_2`），
+/// 所以调用方不能拿自己传的那个当结论。失败一律把原因交回去（不在这里 `say`），
+/// 让向导把失败写在自己的第 4 步里。
+pub fn mount_network_source_as(
+    shared: &Shared,
+    conn_id: &str,
+    wanted: Option<&str>,
+    cx: &mut App,
+    window: &mut Window,
+) -> Result<String, String> {
     let project_root = shared::duckdb_root::current_project();
     let project_text = project_root
         .as_ref()
         .map(|path| path.to_string_lossy().into_owned());
-    let (db_type, url) = match crate::services::nav_runtime::resolve_source_target(
+    let (db_type, url) = crate::services::nav_runtime::resolve_source_target(
         conn_id,
         project_text.as_deref(),
-    ) {
-        Ok(target) => target,
-        Err(reason) => {
-            shared.say_error(format!("挂载失败：{reason}"), cx);
-            return;
-        }
-    };
+    )
+    .map_err(|reason| format!("挂载失败：{reason}"))?;
     // **策略层**：这个项目启用这类能力了吗？（字节有没有是另一件事，见引擎 `extensions`）
     //
     // 拦下不直接失败：给一个「启用并继续」——写的是项目的 `engine_extensions.policy`，
@@ -408,27 +424,25 @@ pub fn mount_network_source(shared: &Shared, conn_id: &str, cx: &mut App, window
         )
     {
         offer_enable_ability(shared, conn_id, denied, window, cx);
-        return;
+        return Err("本项目还没启用这个能力：已弹出「启用并继续」，启用后再点一次执行".to_string());
     }
-    let source = match engine::duckdb::accel::AccelSource::new(conn_id, &db_type, &url) {
-        Ok(source) => source,
-        Err(reason) => {
-            shared.say_error(format!("挂载失败：{reason}"), cx);
-            return;
-        }
-    };
+    let source = engine::duckdb::accel::AccelSource::new(conn_id, &db_type, &url)
+        .map_err(|reason| format!("挂载失败：{reason}"))?;
     // 会话 owner：面板**自己的一条会话**（口径 11 第②条"每个 SQL 编辑器 + 数据面板 = 一条会话"），
     // 固定 `data_objects`。它不去追当前聚焦文档的 id——编辑器与面板之间的临时表共享靠
     // 实例资源（`memory.rds_tmp`），不靠共用一条会话（见 `resource-session-model.md` §5.2）。
-    match engine::duckdb::accel::ensure_on_instance(&source, "data_objects") {
+    let mounted = match wanted {
+        Some(name) => {
+            engine::duckdb::accel::ensure_on_instance_as(&source, "data_objects", name)
+        }
+        None => engine::duckdb::accel::ensure_on_instance(&source, "data_objects"),
+    };
+    match mounted {
         Ok((_session, alias)) => {
             refresh(shared, cx);
-            shared.say(
-                format!("已挂载 {conn_id}（本地加速档，catalog 名 {alias}）"),
-                cx,
-            );
+            Ok(alias)
         }
-        Err(reason) => shared.say_error(format!("挂载失败：{reason}"), cx),
+        Err(reason) => Err(format!("挂载失败：{reason}")),
     }
 }
 

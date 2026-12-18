@@ -471,10 +471,22 @@ pub fn ensure_on_instance(
     source: &AccelSource,
     owner: &str,
 ) -> Result<(Arc<super::instance::AnalysisSession>, String), String> {
+    ensure_on_instance_as(source, owner, SOURCE_ALIAS)
+}
+
+/// 同 [`ensure_on_instance`]，但别名由调用方给（加源向导里用户自己起的 catalog 名）。
+///
+/// `wanted` 被别的源占用时，实例会在它后面加序号（`shop` → `shop_2`）；
+/// **实际挂上的名字以返回值为准**，调用方别拿 `wanted` 当结论。
+pub fn ensure_on_instance_as(
+    source: &AccelSource,
+    owner: &str,
+    wanted: &str,
+) -> Result<(Arc<super::instance::AnalysisSession>, String), String> {
     use super::federation::registry::MountState;
 
     let instance = super::instance::instance()?;
-    let alias = instance.reserve_alias(SOURCE_ALIAS, &source.conn_id, source.kind)?;
+    let alias = instance.reserve_alias(wanted, &source.conn_id, source.kind)?;
     let session = instance.ensure_session(owner, "本地加速")?;
     let mounted = session.mount_sources(&[federated_source(source, &alias)])?;
     // 挂不上就是这条源不能用：当场说清，而不是等查询报"表不存在"

@@ -36,6 +36,24 @@ pub fn install(
     )
 }
 
+/// 按**编辑器里那段 SQL**装一个文件源（第 3 步手改过的 SQL 走这里）。
+///
+/// 与 [`install`] 只差一处对账口径：对象清单不再拿 `plan()` 比，而是执行完按
+/// `information_schema` 的真实枚举收口——**手改后建了什么，登记的就是什么**。
+/// 三道闸与 [`install`] 相同：schema 必须是 `src_*`、[`check`] 不放行就不执行、整源一个事务。
+pub fn run_sql(
+    db_path: &Path,
+    schema: &str,
+    sql: &str,
+    replace: bool,
+) -> Result<Vec<InstalledObject>, String> {
+    let _mount = crate::duckdb::accel::mount_lock();
+    rds_store::persistence::project_db::ProjectDatabaseManager::with_analysis_connection(
+        db_path,
+        |conn| run_sql_with(conn, schema, sql, replace),
+    )
+}
+
 /// 移除一个文件源（`DROP SCHEMA … CASCADE`；schema 不存在则视为已移除）。
 pub fn uninstall(db_path: &Path, schema: &str) -> Result<(), String> {
     if !db_path.is_file() {
@@ -171,6 +189,70 @@ pub(super) fn install_with(
             Err(error)
         }
     }
+}
+
+/// 在给定连接上按 SQL 装源：校验 → 事务执行 → `information_schema` 收口 → 提交。
+///
+/// 「一条对象都没建出来」算失败：登记行说 0 张对象没有任何意义，回滚比留个空 schema 好。
+pub(super) fn run_sql_with(
+    conn: &Connection,
+    schema: &str,
+    sql: &str,
+    replace: bool,
+) -> Result<Vec<InstalledObject>, String> {
+    if !is_source_schema(schema) {
+        return Err(format!(
+            "schema 名必须是 `src` / `src_*`（全小写 ascii），收到 `{}`",
+            schema
+        ));
+    }
+    let issues = check(sql, schema);
+    let errors: Vec<&str> = issues
+        .iter()
+        .filter(|issue| issue.level == IssueLevel::Error)
+        .map(|issue| issue.message.as_str())
+        .collect();
+    if !errors.is_empty() {
+        return Err(format!("SQL 校验未通过：{}", errors.join("；")));
+    }
+    if !replace && schema_exists_with(conn, schema)? {
+        return Err(format!(
+            "schema `{}` 已被占用；换个源名，或按「重建」覆盖",
+            schema
+        ));
+    }
+
+    conn.execute_batch("BEGIN TRANSACTION")
+        .map_err(|error| format!("开启事务失败：{error}"))?;
+
+    let outcome = run_sql_uncommitted(conn, sql, schema);
+    match outcome {
+        Ok(objects) => {
+            conn.execute_batch("COMMIT")
+                .map_err(|error| format!("提交事务失败：{error}"))?;
+            Ok(objects)
+        }
+        Err(error) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(error)
+        }
+    }
+}
+
+fn run_sql_uncommitted(
+    conn: &Connection,
+    sql: &str,
+    schema: &str,
+) -> Result<Vec<InstalledObject>, String> {
+    conn.execute_batch(sql)
+        .map_err(|error| format!("执行失败（已回滚）：{error}"))?;
+    let objects = list_objects_with(conn, schema)?;
+    if objects.is_empty() {
+        return Err(format!(
+            "SQL 执行完了，但 `{schema}` 里没建出任何对象（已回滚）"
+        ));
+    }
+    Ok(objects)
 }
 
 fn run_and_verify(
@@ -327,6 +409,69 @@ mod tests {
 
     fn memory() -> Connection {
         Connection::open_in_memory().expect("open memory duckdb")
+    }
+
+    /// 手改后的 SQL 按"建出来的"收口：视图 + 表都算，清单以 `information_schema` 为准。
+    #[test]
+    fn edited_sql_is_installed_by_what_it_actually_creates() {
+        let conn = memory();
+        let sql = "CREATE SCHEMA IF NOT EXISTS src_hand;\
+                   CREATE OR REPLACE VIEW src_hand.only_v AS SELECT 1 AS x;\
+                   CREATE OR REPLACE TABLE src_hand.only_t AS SELECT 2 AS y;";
+        let objects = run_sql_with(&conn, "src_hand", sql, false).expect("run edited sql");
+        assert_eq!(
+            objects
+                .iter()
+                .map(|object| (object.name.as_str(), object.is_view()))
+                .collect::<Vec<_>>(),
+            vec![("only_t", false), ("only_v", true)]
+        );
+        // 同 schema 再跑（非 replace）必须拒绝
+        let error = run_sql_with(&conn, "src_hand", sql, false).expect_err("占用");
+        assert!(error.contains("已被占用"), "{error}");
+        // replace 允许覆盖
+        run_sql_with(&conn, "src_hand", sql, true).expect("replace");
+    }
+
+    /// 执行失败整源回滚：schema 都不该留下（新建源不能有"空壳"）。
+    #[test]
+    fn broken_sql_leaves_no_schema_behind() {
+        let conn = memory();
+        let sql = "CREATE SCHEMA IF NOT EXISTS src_broken;\
+                   CREATE VIEW src_broken.v AS SELECT * FROM nowhere.at_all;";
+        let error = run_sql_with(&conn, "src_broken", sql, false).expect_err("坏 SQL");
+        assert!(error.contains("已回滚"), "{error}");
+        assert!(!schema_exists_with(&conn, "src_broken").expect("exists"));
+    }
+
+    /// 一段合法但什么都不建的 SQL 也算失败（别留 0 张对象的登记行）。
+    #[test]
+    fn sql_that_creates_nothing_is_refused() {
+        let conn = memory();
+        let sql = "CREATE SCHEMA IF NOT EXISTS src_empty;";
+        let error = run_sql_with(&conn, "src_empty", sql, false).expect_err("空源");
+        assert!(error.contains("没建出任何对象"), "{error}");
+        assert!(!schema_exists_with(&conn, "src_empty").expect("exists"));
+    }
+
+    /// 手改 SQL 也过同一套白名单：非 `src_*`、`DROP`、跨 schema 都拦在执行之前。
+    #[test]
+    fn edited_sql_still_passes_the_allowlist() {
+        let conn = memory();
+        let cases = [
+            ("main", "CREATE TABLE main.t (x INTEGER);"),
+            ("src_guard", "DROP SCHEMA src_guard CASCADE;"),
+            ("src_guard", "CREATE TABLE other.t (x INTEGER);"),
+            ("src_guard", "CREATE TEMP TABLE t (x INTEGER);"),
+        ];
+        for (schema, sql) in cases {
+            let error = run_sql_with(&conn, schema, sql, false).expect_err(sql);
+            assert!(
+                error.contains("校验未通过") || error.contains("必须是 `src`"),
+                "{sql} → {error}"
+            );
+        }
+        assert!(!schema_exists_with(&conn, "src_guard").expect("exists"));
     }
 
     #[test]

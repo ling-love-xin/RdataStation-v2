@@ -68,7 +68,11 @@
 ## 5. SQL 映射面板
 
 - 内容 = 由当前配置（类型、路径、分组、形态、编排）生成的**完整** DDL。
-- 手改后 `sql_edited = true`：解析、计数、执行一律按编辑器内容；「从配置重新生成」需二次确认覆盖。
+- 文件源：编辑器可改，手改后 `sql_edited = true`：校验、执行一律按编辑器内容；
+  「从配置重新生成」直接覆盖（手改内容丢弃，按钮只在 `sql_edited` 时可点，
+  与原型一致，不再加二次确认——点它本身就是"我要回到配置版"的表态）。
+- 库源：面板是**只读预览**（`ATTACH '<scheme>://<host:port/db>' AS <alias> (... READ_ONLY)`），
+  不含凭据；真正挂载走连接通道，手改不生效（口径见 §13）。
 - 校验（纯函数，执行前后都跑）：
   - 只允许多条语句中的 `CREATE SCHEMA [IF NOT EXISTS]` 与 `CREATE [OR REPLACE] VIEW|TABLE`；
   - `CREATE VIEW/TABLE` 的目标必须是 `"src_*"` schema 下的单段名；
@@ -183,3 +187,32 @@ CREATE TABLE IF NOT EXISTS analysis_file_sources (
   `N 个文件 → M 张（K 个单元 + 其他 X）`。
 - 与原型的差异：单元名用输入框 + 动作时提交（原型是 `change` 事件即改）；池页提示行放在
   池列表上方（原型用 toast）。
+
+---
+
+## 13. 预检 / 执行两步的实现口径
+
+2026-12-19 落地（`components/add_source/{state,dialog}.rs` + `file_source::run_sql` +
+`services/file_source_jobs::submit_install_sql` + `accel::ensure_on_instance_as`）：
+
+- **编辑器是每帧现读的**：打字只改 `TextareaState`，不写 `Wizard`；只有「下一步 / 执行」
+  才把那段收进 `Wizard.sql`。放行判据因此走 `Wizard::can_advance_with_sql(name, alias, sql)`，
+  预检步的 `can_advance` 看的是状态里最后收口的那份。
+- **进第 3 步时灌一次**：`advance` 进 `Scan` 调 `prepare_check()`（文件源 = 未手改才刷 `plan()`；
+  库源 = 按最新别名重生预览），footer 再把 `Wizard.sql` `set_value` 进编辑器。
+- **库源的第 3 步是只读预览**：`db_attach_preview` 只拼 `scheme://host:port/db`（`DbPick.endpoint`），
+  不拼口令、不拼 Secret；第 4 步执行走 `mount_network_source_as`（见下），**编辑器内容不参与**。
+- **catalog 别名按用户给的名字挂**：`ensure_on_instance_as(source, owner, wanted)` 把 `wanted`
+  直接交给实例的 `reserve_alias`——用户起的 `shop` 就挂成 `shop`；被占用时实例会加序号
+  （`shop_2`），**第 4 步显示的是返回值**，不拿输入框当结论。
+- **策略闸不硬拒**：本项目未启用该扩展时，挂载入口弹「启用并继续」，第 4 步当场给失败原因
+  「已弹出启用入口，启用后再点一次执行」，不假装挂上。
+- **文件源执行 = 用编辑器里那段 SQL 装**：`file_source::run_sql(db_path, schema, sql, replace)`，
+  与 `install()` 同一套三道闸（schema 必须 `src_*`、`check()` 不放行不执行、整源一个事务），
+  差别只在收口——对象清单按执行后的 `information_schema` 取，**建了什么就登记什么**；
+  「一条对象都没建出来」算失败并回滚，不留 0 张的登记行。
+- **后台 + 一次性泵**：`submit_install_sql` 在 worker 线程装库、写登记；向导用
+  `watch_run` 每 200ms 取回执，成功后在**后台**再 `list_objects` 枚举（不在 UI 线程开分析库），
+  把对象清单写进第 4 步；同时把新 schema 记进 `taken_schemas`，紧接着「再建一个」不会撞名。
+- **收尾**：成功后 footer 出现「完成」（关窗）、正文出现「再建一个」（`restart()` 回第 1 步，
+  清 SQL / 结果、保留占用名单）；失败留「重试」，第 4 步正文给原因。
