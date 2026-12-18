@@ -861,7 +861,8 @@ set_connection_auto_load}`（`duckdb/extensions/connection.rs`），界面在同
 
 ### 16.8 仍未做（承接 §14.8）
 
-1. **留痕（最近 4 条）没有数据模型**：`ExtensionBoard` 里没有审计字段，仓库也没有扩展安装/移出的历史表。窗口这一版**不做假留痕**；要做先建数据（装/移/认领/策略写入四个动作各落一条）。
+1. ~~**留痕（最近 4 条）没有数据模型**~~ —— **该判断有误**：`extension_operations`（迁移 031）一直在写
+   `install` / `load` / `verify` / `import` / `remove`，缺的是**读取端**。已于 2026-12-19 接上，见 §16.12。
 2. **文件级校验入口仍未接**：`signature_key_fingerprint` 是签名公钥指纹，不等于这份字节的校验和（后者是 `sha256`）；真要做"校验这份文件"，得先有官方仓库的期望值来源。
 3. **非能力项（icu / json 这类）按名字安装仍不开放**：策略门只放行能力表 5 项。
 4. **新项目策略为空的默认值**（"全不应用"vs"已装即应用"）仍未定：窗口在 `policy` 为空时只是不给「应用与项目」开关，不替用户表态。
@@ -919,3 +920,104 @@ cargo test -p rds-workbench -p rds-shared --lib
 | 详情栏只有一条 144px 的缝能看信息 | 事实清单 + 动作 + 确认条被整体塞进 `max_h 9rem` 的滚动条 | 拆两段：事实区 `flex_1` 自己滚，动作区钉底并单独限高 |
 | 契约测试 `shared_fields_are_whitelisted` 红 | 白名单里 2026-12-11 就有 `open_engine_extensions`，本轮又在字母序位置插了一条重复项 | 删重复项、只留原有那条并更新语义注释 |
 | `（清单里没有记路径）` 显示成键名 | 该 `tr()` 键只在代码里出现，词表没加 | zh/en 补键；用脚本把文件里 57 个 `tr/tr_fmt` 键与两份 JSON 交叉核对，缺失归零 |
+
+### 16.12 留痕接上读取端（2026-12-19）
+
+用户最初认可的「清单 / 偏差 / 动作 / 审计」四块，第四块一直是空的。本轮把它补上，**没有新建数据模型**——
+§16.8.1 当时判断「仓库没有扩展安装/移出的历史表」，这条是错的：
+
+```text
+crates/store/migrations/global/031_duckdb_extensions.sql
+  duckdb_extensions      —— 终态（现在磁盘上是什么）
+  extension_operations   —— 历史（什么时候、被谁、改成了什么）
+```
+
+写入早就分散在三条路径上，只是从来没人读（`list_operations` 只出现在测试里）：
+
+| 动作 | 写入点 | action |
+|---|---|---|
+| 装 / 重装 / 建连 LOAD | `record_best_effort` → `write_records`（`install` 靠 `freshly_installed` 区分） | `install` / `load` |
+| 文件校验 | `verify.rs`（指纹不符记 `fail` + 前后 sha256） | `verify` |
+| 认领磁盘上的无名文件 | `reconcile.rs`（`ReconcileAction::Adopt`） | `import` |
+| 移出 | `reconcile.rs`（`ReconcileAction::Discard`） | `remove` |
+| **项目开关** | **此前没有**：`enable/disable_project_ability` 改了 policy 文件，表里一行都没有 | `policy_on` / `policy_off`（本轮补） |
+
+#### 16.12.1 为什么用 `extension_operations` 而不是 `app_logs` 审计通道
+
+`app_logs`（`audit.conn` / `audit.sql`，读侧 `audit_read.rs`）记的是**运行期事件流**：fire-and-forget、
+每 100 条或 1 秒批量提交、按保留期滚动、还会受日志级别影响。扩展的装 / 移 / 校验是**状态变更**，
+必须与 `duckdb_extensions` 同库同事务口径、且要能答「这个文件现在是什么指纹」。两种问题两种表，不混。
+
+另一个决定性原因：装 / 移 / 改策略都跑在 `background_executor` 上，**没有 tokio 上下文**；
+`app_logs` 的直写通道要求 `Handle::try_current()`，在这里会静默丢事件（`policy_guard::audit_sql`
+就是这个形状）。`acquire_sync` 自建短命 runtime，后台线程里可用——`inventory()` 已经这么干了。
+
+#### 16.12.2 读侧：`engine::duckdb::extensions::activity`
+
+```rust
+pub struct ExtensionActivity { at, action, actor, result, reason }
+pub fn recent_activity(extension: &str, limit: usize) -> Result<Vec<ExtensionActivity>, String>
+pub fn record_policy_change(project_root: &Path, extension: &str, allowed: bool)  // best-effort
+```
+
+- **名字过滤在 Rust 侧**做：老登记行写过别名（`mysql`），SQL 里按真名精确等会漏掉同一扩展的历史；
+  所以 `limit * 8` 多取、按 `duckdb_names::canonical` 归一后再筛再截断。
+- 未知 `action` **不折成「其它」**：界面 `activity_action_label` 对未知动作原样露出动作本名
+  （将来加动作时至少看得见差异，而不是一排「其它」）。
+- `before_json` / `after_json` **不进界面**：当前版式里两个 JSON 串只会挤掉「动作 + 结果 + 原因」；
+  它们是留给将来差异视图的。
+- `record_policy_change` 是 best-effort：策略文件此时已经写成功，留痕失败只 `warn!`，
+  不把成功说成失败（与 `record_best_effort` 同一条口径）。成功路径才记（`enable` 用 `?` 提前返回）。
+
+#### 16.12.2.1 顺手修掉的静默点：无 tokio 时「安装」不放留痕
+
+`record_best_effort` 原本是 `tokio::spawn` 写库，无 tokio 上下文只 `debug!` 一句就返回。
+而窗口的「安装 / 重装」跑的正是 gpui 的 `background_executor`（**没有** tokio 上下文）——
+也就是说：**用户点了安装，`extension_operations` 里一行都不会有**。之前没被发现，是因为没人读这张表。
+
+处理（`activity::record_action_best_effort`）：
+
+- 无 tokio → **同步**落一条**动作行**（`install` / `load` / 失败带 reason），走 `acquire_sync`；
+- **不**顺手写 `duckdb_extensions`：终态那半张表要算 sha256、还要沿用「长度没变就不重算」的判定，
+  同步复制一份必然与异步那份漂移。终态由下一次 LOAD / 校验补齐；
+- 有 tokio（引擎运行期路径）保持原样，不双重记账。
+
+代价写在明处：窗口里刚点完「安装」，详情里的「文件校验和」可能还是空的，等下一次 LOAD 或校验才出现；
+但「我点了安装、成功了没有」这一刻就有答案——这正是留痕要回答的问题。
+
+#### 16.12.3 窗口侧：谁触发读、怎么不串项
+
+- **render 不碰 I/O**（老规矩）：`sync_activity` 在三个事件里被调用——选中行点击、过滤档切换、
+  搜索词变化；外加 `cx.observe(&manager)` 每次面板 notify。
+- 去重靠两个键：`activity_for`（当前留痕属于哪个扩展）+ `activity_ops`（读的是清单第几次重读）。
+  `ExtensionBoard` 新增 `ops_version: u64`，`load_extensions` 完成时 +1——**每个动作结尾都会
+  `load_extensions`**，所以装 / 移 / 认领 / 校验 / 策略开关做完留痕自动跟上，不用在四个动作里各挂一次。
+- **选中判定与 render 一字不差**：`sync_activity` 也走 `Snapshot::visible(filter, needle)` 再落第一项；
+  否则「搜索把选中项筛掉」时会出现详情显示 A、留痕读 B。
+- 迟到结果丢弃：回主线程时若 `activity_for` 已不是这一项，直接 return（不覆盖新选中项的留痕）。
+- 版式：留痕在**事实区**里（跟着一起滚），不占底部动作区——动作区只放动作与四要素确认条。
+  一行四列：`MM-DD HH:MM`（`short_time`，19 字符会把原因挤没）· 动作 · 成功/失败 · 原因（缺省回落 actor）。
+
+#### 16.12.4 验证
+
+```text
+cargo check -p rds-app                        exit 0，0 warning
+cargo test -p rds-engine --lib extensions::activity         ok. 2 passed
+cargo test -p rds-engine --lib extensions                   ok. 42 passed
+cargo test -p rds-workbench --lib engine_capabilities       ok. 9 passed   （新增 2）
+cargo test -p rds-workbench --test ui_contract              ok. 10 passed
+cargo test -p rds-workbench -p rds-shared --lib             rds-workbench 343 / rds-shared 102 全绿
+cargo test -p rds-engine --test extension_activity_read     ok. 1 passed   （真库端到端）
+```
+
+`extension_activity_read` 是**真库**探针（不走内存 mock），验三件单测答不了的事：连的是 `global.db`、
+别名行（`mysql`）在查真名（`mysql_scanner`）时能读回、无 tokio 时 `record_best_effort` 仍留下 `install` 行。
+注意它必须是 `#[test]` 而不是 `#[tokio::test]`：库层有守卫「同步存储调用不许出现在 tokio 上下文」，
+在 `#[tokio::test]` 里跑 `acquire_sync` 会直接报 `sync storage call inside a tokio runtime`。
+
+新增单测：`activity_actions_have_readable_labels`（含未知动作原样露出）、
+`activity_time_drops_year_and_seconds_but_stays_readable`（非落库形状原样返回）、
+`policy_operation_names_the_project_and_the_file`（`policy_on/off` 两动作 + reason 指向策略文件）。
+
+**仍未做**：窗口里没有「全量留痕」分页（详情只给最近 6 条）；`missing` 动作目前由 reconcile 判定，
+未必每次都有对应行——这两条都写在这里，不当成已完成。

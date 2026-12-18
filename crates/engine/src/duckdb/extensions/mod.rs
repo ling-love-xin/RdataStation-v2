@@ -32,12 +32,14 @@ use std::path::{Path, PathBuf};
 use duckdb::Connection;
 use sha2::{Digest, Sha256};
 
+mod activity;
 mod connection;
 mod inventory;
 #[macro_use]
 mod reconcile;
 mod verify;
 
+pub use activity::{ExtensionActivity, record_policy_change, recent_activity};
 pub use connection::{
     ConnectionExtensionFile, ConnectionLoadPlan, ConnectionPolicyView, allow_connection_extension,
     connection_extension_files, install_connection_extension, load_connection_policy,
@@ -442,7 +444,10 @@ pub fn enable_project_ability(
     }
     rds_store::duckdb_policy::enable_engine(&policy_path, extension)
         .map(|_| ())
-        .map_err(|error| format!("写项目策略失败（{}）：{error}", policy_path.display()))
+        .map_err(|error| format!("写项目策略失败（{}）：{error}", policy_path.display()))?;
+    // 策略真的写进去了才留痕：写失败由上面的 `?` 提前返回，不会产生一条假的「已启用」
+    activity::record_policy_change(project, extension, true);
+    Ok(())
 }
 
 /// 项目级「停用能力」：与 [`enable_project_ability`] 对称
@@ -475,7 +480,9 @@ pub fn disable_project_ability(
         return Err(format!("建策略目录失败（{}）：{error}", parent.display()));
     }
     rds_store::duckdb_policy::save_engine(&policy_path, &policy)
-        .map_err(|error| format!("写项目策略失败（{}）：{error}", policy_path.display()))
+        .map_err(|error| format!("写项目策略失败（{}）：{error}", policy_path.display()))?;
+    activity::record_policy_change(project, extension, false);
+    Ok(())
 }
 
 /// 一个引擎能力在**当前项目**的启用状态（界面读这一份，不自己解析 policy 文件）
@@ -527,9 +534,25 @@ pub fn project_ability_rows(
 /// 静默是这个项目明确不接受的做法。
 pub fn record_best_effort(actor: &str, loaded: &LoadedExtension) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
-        tracing::debug!(
-            extension = %loaded.name,
-            "无 tokio runtime，扩展登记跳过（本次加载不受影响）"
+        // 没有 tokio（gpui 后台线程点「安装」就是这条）不能静默跳过：动作行同步落库，
+        // 终态 + 指纹留给下一次 LOAD / 校验（见 `activity::record_action_best_effort`）。
+        let (action, reason) = if loaded.install_path.is_none() {
+            (
+                "load",
+                Some("拿不到 install_path，登记不完整（duckdb_extensions 未报该扩展）"),
+            )
+        } else if loaded.freshly_installed {
+            ("install", None)
+        } else {
+            ("load", None)
+        };
+        activity::record_action_best_effort(
+            actor,
+            action,
+            &loaded.name,
+            &loaded.kernel_version,
+            &loaded.platform,
+            reason,
         );
         return;
     };

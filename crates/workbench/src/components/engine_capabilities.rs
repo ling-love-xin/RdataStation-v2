@@ -23,7 +23,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use engine::duckdb::extensions::{
-    AbilityPolicyRow, ConnectionPolicyView, ExtensionDrift, ExtensionEntry, ExtensionState,
+    AbilityPolicyRow, ConnectionPolicyView, ExtensionActivity, ExtensionDrift, ExtensionEntry,
+    ExtensionState, recent_activity,
 };
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
@@ -84,6 +85,9 @@ const DETAIL_LABEL_WIDTH: f32 = 7.5;
 const SEARCH_WIDTH: f32 = 15.0;
 /// 详情栏的下方动作区高度上限（rem）：确认条出现时不把信息挤没。
 const ACTION_AREA_MAX_HEIGHT: f32 = 9.0;
+/// 详情里「最近活动」展示几条：够看出「刚装的 / 上次校验失败」就停，
+/// 全量历史属于 `extension_operations` 表，不靠这个详情栏翻页。
+const ACTIVITY_ROWS: usize = 6;
 
 /// 窗口槽位：`(窗口句柄, 视图弱引用)`；`None` = 没开过或已关。
 pub(crate) type CapabilitiesWindowSlot =
@@ -214,6 +218,36 @@ fn state_label(state: ExtensionState) -> &'static str {
     }
 }
 
+/// 留痕动作的中文说法（纯函数）
+///
+/// 未知动作**原样返回**而不是折成「其它」：这张表将来加动作时，界面至少能看见
+/// 动作本名，而不是一排「其它」把差异抹平。
+fn activity_action_label(action: &str) -> &str {
+    match action {
+        "install" => tr("安装"),
+        "load" => tr("加载"),
+        "verify" => tr("校验"),
+        "import" => tr("认领"),
+        "remove" => tr("移出"),
+        "missing" => tr("文件缺失"),
+        "policy_on" => tr("项目启用"),
+        "policy_off" => tr("项目停用"),
+        other => other,
+    }
+}
+
+/// 留痕时间戳压到 `MM-DD HH:MM`（`YYYY-MM-DD HH:MM:SS` → 去掉年份与秒）
+///
+/// 详情栏一行只有一条命：19 个字符的时间会把「原因」挤没。跨年场景靠「排序 + 顺序
+/// 倒序」仍能判断先后，且完整时间在 `extension_operations` 表里。
+fn short_time(at: &str) -> &str {
+    if at.len() >= 16 && at.is_char_boundary(16) && at.as_bytes().get(10) == Some(&b' ') {
+        &at[5..16]
+    } else {
+        at
+    }
+}
+
 /// 是否命中搜索词（名字 + 官方描述 + 能力文案，大小写不敏感）
 fn passes(entry: &ExtensionEntry, filter: CapFilter, needle: &str) -> bool {
     if !filter.matches(entry) {
@@ -258,6 +292,14 @@ pub(crate) struct EngineCapabilitiesWindow {
     selected: Option<String>,
     /// 等第二次确认的「移出」目标（窗口自己的确认态，不与插件页的 `pending_discard` 串）
     pending_discard: Option<String>,
+    /// 选中扩展的最近活动（`extension_operations` 的投影；和选中项一起换）
+    activity: Vec<ExtensionActivity>,
+    activity_error: Option<String>,
+    activity_busy: bool,
+    /// `activity` 属于哪个扩展（`None` = 还没选中，或刚换选中项还没读回来）
+    activity_for: Option<String>,
+    /// 读到的是清单第几次重读的留痕（`ExtensionBoard::ops_version`）
+    activity_ops: u64,
 }
 
 impl EngineCapabilitiesWindow {
@@ -272,13 +314,19 @@ impl EngineCapabilitiesWindow {
         let _query_sub = cx.subscribe_in(
             &query,
             window,
-            |_, _, event: &InputEvent, _window, cx| {
+            |this, _, event: &InputEvent, _window, cx| {
                 if matches!(event, InputEvent::Change) {
+                    // 搜索会把当前选中项过滤掉 → 详情落到第一项，留痕要跟上
+                    this.sync_activity(cx);
                     cx.notify();
                 }
             },
         );
-        let _observe = cx.observe(&manager, |_, _, cx| cx.notify());
+        // 面板每次 `cx.notify()` 都看一眼：清单重读过了就同步留痕（换选中项也走这条路）。
+        let _observe = cx.observe(&manager, |this, _, cx| {
+            this.sync_activity(cx);
+            cx.notify();
+        });
         // 打开即取数：窗口是管理面，进来不该先看到「没有扩展」。
         manager.update(cx, |panel, cx| panel.load_extensions(cx));
         Self {
@@ -289,7 +337,73 @@ impl EngineCapabilitiesWindow {
             filter: CapFilter::All,
             selected: None,
             pending_discard: None,
+            activity: Vec::new(),
+            activity_error: None,
+            activity_busy: false,
+            activity_for: None,
+            activity_ops: u64::MAX,
         }
+    }
+
+    /// 把「当前选中项」的留痕读进来（后台读库、回主线程写状态）
+    ///
+    /// 触发源只有两个，都是事件而不是 render：选中项变了、清单重读过（`ops_version` 变了）。
+    /// 每个动作结尾都会 `load_extensions`，所以装 / 移 / 认领 / 策略开关做完这里自动跟上。
+    fn sync_activity(&mut self, cx: &mut Context<Self>) {
+        // 与 render 的选中判定一字不差：选中的那项被过滤掉了就落到第一项（否则详情和留痕
+        // 会一个显示 A、一个读 B）
+        let (name, ops) = {
+            let panel = self.manager.read(cx);
+            let snapshot = Snapshot::read(&panel);
+            let ops = panel.extension_board().ops_version;
+            let needle = self.query.read(cx).value().to_string();
+            let visible = snapshot.visible(self.filter, &needle);
+            let name = self
+                .selected
+                .as_ref()
+                .filter(|name| visible.iter().any(|entry| &entry.name == *name))
+                .cloned()
+                .or_else(|| visible.first().map(|entry| entry.name.clone()));
+            (name, ops)
+        };
+        if name == self.activity_for && ops == self.activity_ops {
+            return;
+        }
+        self.activity_for = name.clone();
+        self.activity_ops = ops;
+        self.activity.clear();
+        self.activity_error = None;
+        let Some(name) = name else {
+            self.activity_busy = false;
+            return;
+        };
+        self.activity_busy = true;
+        cx.spawn(async move |this, cx| {
+            let read_name = name.clone();
+            let loaded = cx
+                .background_executor()
+                .spawn(async move { recent_activity(&read_name, ACTIVITY_ROWS) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // 期间又换了选中项：这份结果已经过期，丢掉（否则会串到别项上）
+                if this.activity_for.as_deref() != Some(name.as_str()) {
+                    return;
+                }
+                this.activity_busy = false;
+                match loaded {
+                    Ok(rows) => {
+                        this.activity = rows;
+                        this.activity_error = None;
+                    }
+                    Err(error) => {
+                        this.activity.clear();
+                        this.activity_error = Some(error);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
@@ -350,6 +464,14 @@ impl Snapshot {
             .find(|row| row.extension == extension)
     }
 
+    /// 当前过滤条件下能看见的清单（render 与留痕取数共用一套判定，两处不许各写一份）
+    fn visible(&self, filter: CapFilter, needle: &str) -> Vec<&ExtensionEntry> {
+        self.entries
+            .iter()
+            .filter(|entry| passes(entry, filter, needle))
+            .collect()
+    }
+
     /// 本项目允许了几项能力（状态栏左半句）
     fn allowed_abilities(&self) -> (usize, usize) {
         (
@@ -366,11 +488,7 @@ impl Render for EngineCapabilitiesWindow {
         let needle = self.query.read(cx).value().to_string();
 
         // 选中项：用户点过就用它，没有（或那一项被过滤掉了）就落到可见清单第一项。
-        let visible: Vec<&ExtensionEntry> = snapshot
-            .entries
-            .iter()
-            .filter(|entry| passes(entry, self.filter, &needle))
-            .collect();
+        let visible: Vec<&ExtensionEntry> = snapshot.visible(self.filter, &needle);
         let selected_name = self
             .selected
             .as_ref()
@@ -399,6 +517,8 @@ impl Render for EngineCapabilitiesWindow {
             .selected_index(self.filter.index())
             .on_click(cx.listener(|this, index: &usize, _window, cx| {
                 this.filter = CapFilter::from_index(*index);
+                // 过滤会把选中项筛出去 → 详情落到第一项，留痕要跟上
+                this.sync_activity(cx);
                 cx.notify();
             }));
         for filter in CapFilter::ALL {
@@ -628,6 +748,8 @@ impl EngineCapabilitiesWindow {
                 this.selected = Some(name.clone());
                 // 换选中项要把上一项的确认态丢掉：确认条只对当前这一项有意义。
                 this.pending_discard = None;
+                // 留痕跟着选中项走（首次点开也在这里取，不等清单重读）
+                this.sync_activity(cx);
                 cx.notify();
             }));
         // 偏差一句话只在选中的那一行提示（每行都挂 tooltip 会把列表变成噪声）
@@ -721,6 +843,97 @@ impl EngineCapabilitiesWindow {
                     .text_color(theme.colors.danger)
                     .child(SharedString::from(error)),
             );
+        }
+
+        // ④ 留痕：这张表（`extension_operations`）一直有数据，但此前没有任何界面读它。
+        // 只读最近几条——回答说「刚刚这次装/移/校验成了没、为什么失败」。
+        if self.activity_for.as_deref() == Some(name) {
+            info = info
+                .child(Separator::horizontal())
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.colors.muted_foreground)
+                        .child(tr("最近活动")),
+                );
+            if self.activity_busy {
+                info = info.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.colors.muted_foreground)
+                        .child(tr("读取留痕…")),
+                );
+            } else if let Some(error) = self.activity_error.clone() {
+                info = info.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.colors.danger)
+                        .child(SharedString::from(error)),
+                );
+            } else if self.activity.is_empty() {
+                info = info.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.colors.muted_foreground)
+                        .child(tr("还没有留痕（安装 / 建连加载 / 校验 / 认领 / 移出 / 项目开关都会记一行）")),
+                );
+            } else {
+                for row in &self.activity {
+                    let result_tone = if row.is_failure() {
+                        theme.colors.danger
+                    } else {
+                        theme.colors.muted_foreground
+                    };
+                    info = info.child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(rems(5.5))
+                                    .text_xs()
+                                    .text_color(theme.colors.muted_foreground)
+                                    .child(SharedString::from(short_time(&row.at).to_string())),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(rems(3.5))
+                                    .text_xs()
+                                    .child(SharedString::from(
+                                        activity_action_label(&row.action).to_string(),
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(rems(2.0))
+                                    .text_xs()
+                                    .text_color(result_tone)
+                                    .child(if row.is_failure() {
+                                        tr("失败")
+                                    } else {
+                                        tr("成功")
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_ellipsis()
+                                    .text_xs()
+                                    .text_color(result_tone)
+                                    .child(SharedString::from(
+                                        row.reason
+                                            .clone()
+                                            .unwrap_or_else(|| row.actor.clone()),
+                                    )),
+                            ),
+                    );
+                }
+            }
         }
 
         // 动作行（钉在详情底部，和上面的事实区各滚各的）
@@ -1096,7 +1309,10 @@ impl EngineCapabilitiesWindow {
 mod tests {
     // 不用 `use super::*`：外层把 `gpui_kit::*` 引进来了，其中也有一个 `test`
     // 属性宏，glob 过来会把标准 `#[test]` 遮住。
-    use super::{chip_text, list_range, list_width, passes, state_label, CapFilter};
+    use super::{
+        activity_action_label, chip_text, list_range, list_width, passes, short_time, state_label,
+        CapFilter,
+    };
     use crate::panels::EngineExtensionSummary;
     use engine::duckdb::extensions::{ExtensionEntry, ExtensionState};
     use gpui_kit::px;
@@ -1209,5 +1425,28 @@ mod tests {
         assert_eq!(state_label(ExtensionState::Installed), tr("已安装"));
         assert_eq!(state_label(ExtensionState::Drift), tr("有偏差"));
         assert_eq!(state_label(ExtensionState::NotInstalled), tr("未安装"));
+    }
+
+    #[test]
+    fn activity_actions_have_readable_labels() {
+        // 期望值走 `tr`：切英文时字面量会偶发红（同 state_label）
+        assert_eq!(activity_action_label("install"), tr("安装"));
+        assert_eq!(activity_action_label("load"), tr("加载"));
+        assert_eq!(activity_action_label("verify"), tr("校验"));
+        assert_eq!(activity_action_label("import"), tr("认领"));
+        assert_eq!(activity_action_label("remove"), tr("移出"));
+        assert_eq!(activity_action_label("policy_on"), tr("项目启用"));
+        assert_eq!(activity_action_label("policy_off"), tr("项目停用"));
+        // 未知动作原样露出：折成「其它」会把将来新增的动作抹平
+        assert_eq!(activity_action_label("compact"), "compact");
+    }
+
+    #[test]
+    fn activity_time_drops_year_and_seconds_but_stays_readable() {
+        assert_eq!(short_time("2026-12-19 03:04:05"), "12-19 03:04");
+        // 不是落库形状（手写 / 测试夹具）就原样返回，不截出半个字符
+        assert_eq!(short_time("2026-12-19T03:04:05Z"), "2026-12-19T03:04:05Z");
+        assert_eq!(short_time(""), "");
+        assert_eq!(short_time("12-19"), "12-19");
     }
 }

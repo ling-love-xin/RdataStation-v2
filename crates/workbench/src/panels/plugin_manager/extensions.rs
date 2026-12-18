@@ -113,6 +113,12 @@ pub(crate) struct ExtensionBoard {
     pub connection_file_busy: Option<String>,
     /// 官方目录那一段是否展开（默认收起：32 项会把策略层挤到屏幕外）
     pub show_catalog: bool,
+    /// 清单重读成功了几次（每次重读 +1）
+    ///
+    /// 「能力扩展」窗口靠它判断留痕要不要重读：每个动作结尾都会 `load_extensions`，
+    /// 所以这个数变了就意味着动作可能刚落库。用计数器而不是比对清单内容——清单没变
+    /// （比如校验失败但文件没动）时，留痕照样是新的。
+    pub ops_version: u64,
 }
 
 /// 偏差的视觉等级（纯函数：具体颜色在 render 里取，这里只表达「多严重」）
@@ -277,6 +283,8 @@ impl super::PluginManagerPanel {
                 let mut state = this.extensions.borrow_mut();
                 state.loading = false;
                 state.loaded = true;
+                // 重读完成即计数：窗口拿它判断「留痕可能刚变过」
+                state.ops_version = state.ops_version.wrapping_add(1);
                 match loaded {
                     Ok(inventory) => {
                         state.inventory = inventory;
