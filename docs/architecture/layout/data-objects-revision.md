@@ -68,7 +68,7 @@
 | 0b | 本文档 | `data-objects-revision.md` | 已提交（`d68b7903`） |
 | 1 | 源段四层 + 未挂载不出节点 | `components/data_objects/mod.rs`、`services/source_kids_jobs.rs`、`panels/data_objects_tab.rs` | 已提交（`bf58d070`）：连接行展开是「数据库（别名）→ schema → 表」 |
 | 2 | 资产行与库表行合并、表段收窄 | `components/data_objects/mod.rs`、`panels/data_objects_tab.rs` | 同一张表只出一行；表段只剩 `tmp_q_`/`tmp_l_`；`analytics` 的表只在源段 `analytics` 节点下（含表型资产，全局 `cas:` 快照在文件段） |
-| 3 | catalog 重命名 | `engine`（改 alias + 重挂）、`panels/data_objects_tab.rs` | 右键改名当场生效；冲突 / 保留名被拒；失败回滚 |
+| 3 | catalog 重命名 | `engine`（改 alias + 重挂）、`panels/data_objects_tab.rs` | 数据库层右键「重命名…」：写 `analysis_sources.alias`，已挂载则 DETACH + 以新名 ATTACH 当场生效；保留名 / 冲突 / 别的会话持有旧名 → 拒；失败回滚登记 |
 | 4 | `analytics` 原因行 + 通道「?」+ 死代码清理 | `panels/data_objects_tab.rs`、`components/data_objects/mod.rs` | 读不到底座时有说明行；通道列头有「?」；本轮产生的死分支/过期注释清空 |
 
 ### 3.1 刀 2 落地记实（2026-12-18）
@@ -82,6 +82,28 @@
   （`with_reference_actions` 抽出「在编辑器打开 / 洞察 / Mock / 导出 / 存草稿」）。
 - 判据：`cargo test -p rds-workbench --lib` **334 passed**（新增
   `analytics_node_lists_its_tables_with_merged_identity`）。
+
+### 3.2 刀 3 落地记实（2026-12-18）
+
+改名对象是「数据库」层那个名字，也就是 `analysis_sources.alias`——用户今后 SQL 里
+真正写的那一段。DuckDB 没有 `RENAME CATALOG`，所以改名只有一条路：
+
+1. `store::analysis_sources::update_alias` 先写登记（唯一索引在库那层挡重名）；
+2. `AnalysisInstance::rename_conn_alias(source)`：没挂就返回 `Ok(None)`（只改登记）；
+   挂了就 `USE memory; DETACH <旧名>` + 以新名 `mount_into`，再换实例里的别名登记
+   （`conn_alias` / `MountRegistry`），并把挂过旧名的会话记录换到新名、主源是它的
+   跟着 `use_catalog(新名)`；
+3. 任一步失败：实例尽力挂回旧名、登记回滚旧值，对话框里给原话（不静默）。
+
+拒绝口径（都在动 SQL 之前）：空名 / 非标识符、底座保留名（`analytics` / `memory` /
+`rds_tmp` …）、被别的源占用的名字、**别的文档会话还挂着旧名**（点名是谁，先关或先卸）。
+本条源自己的会话（`accel:<conn_id>`）与面板会话（`data_objects`）不算持有者。
+只有「数据库」层有这粒菜单：schema 是源库自己的分段，改不了；`analytics` / 联邦 /
+文件库源行没有登记行可写。
+
+判据：`cargo test -p rds-engine --lib` **459 passed**（新增
+`renaming_a_mounted_source_swaps_the_catalog_in_place`：换名后旧 catalog 不可达、
+新名可查、主源跟着走、保留名与被占名都拒且状态不变）、`-p rds-workbench --lib` 334 passed。
 
 ## 4. 影响面（改之前实测）
 

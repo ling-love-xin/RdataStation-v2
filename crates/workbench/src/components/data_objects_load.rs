@@ -592,6 +592,165 @@ fn refresh(shared: &Shared, cx: &mut App) {
     shared.mark_data_objects_dirty(cx);
 }
 
+/// 「数据库」层行右键「重命名」：打开改名对话框（预填当前别名）。
+///
+/// 改的是 `analysis_sources.alias`——**它就是用户今后 SQL 里写的那一段**，所以：
+/// - 已登记才让改（没有登记行就没有可写的名字，先「登记为项目源」）；
+/// - 已挂载时当场 `DETACH` + 以新名 `ATTACH`（DuckDB 没有 `RENAME CATALOG`），
+///   失败的登记回滚、实例挂回旧名（两处都在 [`rename_catalog`] 里闭环）；
+/// - 会话级源（没进登记表）不在这条路上——它的名字随会话来去，改名没有意义。
+pub fn open_rename_catalog_dialog(
+    shared: &Shared,
+    conn_id: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    use gpui_kit::base::StyledExt as _;
+    use gpui_kit::component::button::Button;
+    use gpui_kit::component::dialog::DialogFooter;
+    use gpui_kit::component::input::{Input, InputState};
+    use gpui_kit::component::ActiveTheme as _;
+    use gpui_kit::prelude::FluentBuilder as _;
+    use gpui_kit::{AppContext as _, ParentElement as _, Styled as _, div};
+
+    let current = engine::persistence::analysis_sources::alias_for_connection(conn_id);
+    let Some(current) = current else {
+        shared.say_error(
+            "这条连接还没登记成项目源，没有可改的别名：先右键「登记为项目源」".to_string(),
+            cx,
+        );
+        return;
+    };
+    let name_input =
+        cx.new(|cx| InputState::new(window, cx).placeholder("新的 catalog 名（字母 / 数字 / 下划线）"));
+    name_input.update(cx, |state, cx| state.set_value(current.clone(), window, cx));
+
+    let shared_owned = shared.clone();
+    let conn = conn_id.to_string();
+    let error_slot: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let submit = {
+        let input = name_input.clone();
+        let shared = shared_owned.clone();
+        let conn = conn.clone();
+        let error_slot = error_slot.clone();
+        move |cx: &mut App| -> bool {
+            let wanted = input.read(cx).value().trim().to_string();
+            match rename_catalog(&shared, &conn, &wanted) {
+                Ok(alias) => {
+                    *error_slot.borrow_mut() = None;
+                    shared.say(format!("已改名为 {alias}（登记已更新，实例上当场生效）"), cx);
+                    refresh(&shared, cx);
+                    true
+                }
+                Err(reason) => {
+                    *error_slot.borrow_mut() = Some(reason);
+                    false
+                }
+            }
+        }
+    };
+    let submit_for_frame = submit.clone();
+    let submit_key = submit.clone();
+
+    window.open_dialog(cx, move |dialog, _window, cx| {
+        let muted = cx.theme().colors.muted_foreground;
+        let error = error_slot.borrow().clone();
+        let ok = submit_for_frame.clone();
+        let enter = submit_key.clone();
+        dialog
+            .title("重命名数据库（catalog）")
+            .child(
+                div()
+                    .v_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("这个名字就是 SQL 里写的 catalog 段（`<别名>.schema.表`）。\
+                                   已挂载的源会当场换名重挂，正在使用它的文档会话会被拒——先把它们卸掉。"),
+                    )
+                    .child(Input::new(&name_input))
+                    .when_some(error, |el, reason| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().colors.danger)
+                                .child(reason),
+                        )
+                    }),
+            )
+            .footer(
+                DialogFooter::new()
+                    .child(
+                        Button::new("rename-catalog-cancel")
+                            .label("取消")
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(Button::new("rename-catalog-ok").label("保存").on_click(
+                        move |_, window, cx| {
+                            if ok(cx) {
+                                window.close_dialog(cx);
+                            }
+                        },
+                    )),
+            )
+            .on_ok(move |_, _window, cx| enter(cx))
+            .on_cancel(|_, _, _| true)
+    });
+}
+
+/// 改登记表里的别名，并把运行态跟上去（**一处闭环**：谁写库、谁重挂、失败怎么回滚）。
+///
+/// 顺序是刻意的：**先写登记**（唯一索引在库那一层挡住重名），再让实例换名；
+/// 换名失败就把登记改回旧值——否则会出现「登记叫新名、实例叫旧名」这种
+/// 下次执行才炸的半截状态。
+fn rename_catalog(shared: &Shared, conn_id: &str, new_alias: &str) -> Result<String, String> {
+    use engine::persistence::analysis_sources;
+
+    let root = shared
+        .project_root()
+        .ok_or_else(|| "还没有打开项目，改名不在任何项目里".to_string())?;
+    let db = analysis_sources::open_in_project(&root).map_err(|e| e.to_string())?;
+    let rows = analysis_sources::list(&db).map_err(|e| e.to_string())?;
+    let row = rows
+        .iter()
+        .find(|row| row.connection_id.as_deref() == Some(conn_id))
+        .ok_or_else(|| "这条连接没有登记行，先「登记为项目源」再改名".to_string())?;
+    let old = row.alias.clone();
+    let wanted = new_alias.trim();
+    if wanted.is_empty() {
+        return Err("别名不能为空".to_string());
+    }
+    if wanted == old {
+        return Ok(old);
+    }
+    analysis_sources::update_alias(&db, &row.id, wanted).map_err(|e| e.to_string())?;
+
+    // 实例换名：没挂就只改登记（`Ok(None)`），挂了就当场 DETACH + 以新名 ATTACH
+    let project_text = root.to_string_lossy().into_owned();
+    let renamed = (|| -> Result<(), String> {
+        let Some(instance) = engine::duckdb::instance::current() else {
+            return Ok(()); // 实例没起 = 这条源不可能挂着
+        };
+        let (db_type, url) =
+            crate::services::nav_runtime::resolve_source_target(conn_id, Some(&project_text))?;
+        let source = engine::duckdb::federation::registry::FederatedSource::new(
+            conn_id, wanted, &db_type, &url,
+        )?;
+        instance.rename_conn_alias(&source).map(|_| ())
+    })();
+    if let Err(reason) = renamed {
+        // 登记回滚（唯一索引刚才是写成功的，改回旧名不会再撞）
+        let _ = analysis_sources::update_alias(&db, &row.id, &old);
+        return Err(format!("改名失败，登记已回滚为 {old}：{reason}"));
+    }
+    // 执行侧（工作线程）只认快照：不重发布就会出现「面板新名、联邦计划旧名」
+    let _ = analysis_sources::publish_project(&root);
+    Ok(wanted.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::LoadScope;

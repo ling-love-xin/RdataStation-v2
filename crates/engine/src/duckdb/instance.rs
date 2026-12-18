@@ -1031,6 +1031,164 @@ impl AnalysisInstance {
         Ok(true)
     }
 
+    /// 把一条**已挂载**的源连接改成新 catalog 名（面板「数据库」层右键「重命名」）。
+    ///
+    /// 为什么只能 `DETACH` + 重挂：catalog 名是 `ATTACH … AS <别名>` 那一刻定的，DuckDB 没有
+    /// `RENAME CATALOG`。改名因此是「换名重挂」，**当场生效**；登记表里的 `alias` 由宿主先写，
+    /// 这里失败时宿主负责回滚那一列（本函数只保证实例层面回到原名或给出原话）。
+    ///
+    /// 三道前置闸都在动 SQL 之前：新名必须是标识符、不是底座保留名、没被别的源占；
+    /// 另有文档会话正挂着旧名 → **拒绝并点名**（改名会让它们的 `USE` / `search_path` 当场失效）。
+    /// 本条源自己的会话（`accel:<conn_id>`）与面板会话（`data_objects`）不算持有者：
+    /// 换名成功后它们跟着把主源指到新名。
+    ///
+    /// 返回 `Ok(None)` = 这条连接**本来就没挂**（宿主只改登记即可，实例上无事可做）。
+    pub fn rename_conn_alias(
+        &self,
+        source: &super::federation::registry::FederatedSource,
+    ) -> Result<Option<String>, String> {
+        let conn_id = source.conn_id.as_str();
+        let new_alias = source.alias.as_str();
+        let Some(old) = self.alias_for_conn(conn_id) else {
+            return Ok(None);
+        };
+        if old == new_alias {
+            return Ok(Some(old));
+        }
+        if !valid_alias(new_alias) {
+            return Err(format!(
+                "别名 {new_alias:?} 只能用字母、数字与下划线（它要拼进 SQL）"
+            ));
+        }
+        if RESERVED_ALIASES.contains(&new_alias) {
+            return Err(format!(
+                "别名 {new_alias} 是底座 / 系统 catalog 的名字，换一个"
+            ));
+        }
+        if let Some(held) = self.alias_owner(new_alias)
+            && held != conn_id
+        {
+            return Err(format!(
+                "别名 {new_alias} 已被连接 {held} 占用；换一个，或先卸掉那条源"
+            ));
+        }
+        let accel = Self::accel_owner(conn_id);
+        let except = [accel.as_str(), "data_objects"];
+        if let Some(refusal) = detach_refusal(&old, &self.catalog_holders(&old, &except)) {
+            return Err(refusal);
+        }
+
+        // 借「正挂着旧名的那条会话」换名：L2（Oracle）的 Secret 是**会话级**的，
+        // 换到别的连接上 `ATTACH` 会找不到 Secret。挑不到会话就用控制连接（L1 都行）。
+        let sessions: Vec<(String, std::sync::Arc<AnalysisSession>)> = self
+            .sessions()
+            .into_iter()
+            .filter_map(|info| self.session(&info.id).map(|session| (info.owner, session)))
+            .collect();
+        let holder = sessions
+            .iter()
+            .find(|(owner, _)| owner == &accel)
+            .or_else(|| sessions.iter().find(|(owner, _)| owner == "data_objects"))
+            .or_else(|| {
+                sessions.iter().find(|(_, session)| {
+                    session
+                        .mounted_sources()
+                        .iter()
+                        .any(|entry| entry.is_ready() && entry.alias() == old)
+                })
+            });
+
+        let attempt = |conn: &Connection| -> Result<(), String> {
+            // 先回 memory：默认 catalog 停在它上面时 DuckDB 会拒 `DETACH`
+            let _ = conn.execute_batch("USE memory");
+            conn.execute_batch(&format!("DETACH {old}"))
+                .map_err(|error| format!("卸下旧名 {old} 失败：{error}"))?;
+            let mounted = super::federation::session::mount_into(conn, std::slice::from_ref(source))?;
+            match mounted.first().map(|entry| &entry.state) {
+                Some(super::federation::registry::MountState::Ready { .. }) => Ok(()),
+                Some(super::federation::registry::MountState::Failed(reason)) => Err(reason.clone()),
+                None => Err("换名重挂没有回执".to_string()),
+            }
+        };
+        // 重挂失败时把旧名尽力挂回（登记由宿主回滚；这里至少让实例回到改名前的样子）
+        let attempt_with_rollback = |conn: &Connection| -> Result<(), String> {
+            match attempt(conn) {
+                Ok(()) => Ok(()),
+                Err(reason) => {
+                    let mut fallback = source.clone();
+                    fallback.alias = old.clone();
+                    let restored = super::federation::session::mount_into(
+                        conn,
+                        std::slice::from_ref(&fallback),
+                    )
+                    .ok()
+                    .and_then(|entries| entries.first().map(|entry| entry.is_ready()))
+                    .unwrap_or(false);
+                    Err(if restored {
+                        reason
+                    } else {
+                        format!("{reason}；旧名 {old} 也没能挂回，先「卸载」再「挂载」这条源")
+                    })
+                }
+            }
+        };
+
+        match holder {
+            Some((_, session)) => session.with_connection(attempt_with_rollback)?,
+            None => {
+                let conn = self
+                    .control
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                attempt_with_rollback(&conn)?
+            }
+        }
+
+        // 实例上的 catalog 已经叫新名了：登记表跟过来（同一个锁里换，面板下一次读就是新名）
+        {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| "实例状态锁被污染".to_string())?;
+            state.mounts.release(&old);
+            state
+                .mounts
+                .reserve(new_alias, conn_id)
+                .map_err(|conflict| format!("实例别名登记没换成新名：{conflict}"))?;
+            if let Some(slot) = state.conn_alias.get_mut(conn_id) {
+                slot.0 = new_alias.to_string();
+            }
+        }
+
+        // 挂过旧名的会话：记录换到新名；主源是它的，跟着指过去（否则裸表名解析到 memory）
+        for (owner, session) in &sessions {
+            let had = session
+                .mounted_sources()
+                .iter()
+                .any(|entry| entry.alias() == old);
+            if !had {
+                continue;
+            }
+            session.forget_mounted(&old);
+            // 实例上已经挂着（`attach_source` 认已挂 = 幂等），这一步只为把记录补回来
+            if let Err(error) = session.mount_sources(std::slice::from_ref(source)) {
+                tracing::warn!(
+                    owner = %owner, old = %old, new = %new_alias, reason = %error,
+                    "换名后会话挂载记录没能重建（实例上的 catalog 已经是新名）"
+                );
+            }
+            if session.primary_alias().as_deref() == Some(old.as_str())
+                && let Err(error) = session.use_catalog(new_alias)
+            {
+                tracing::warn!(
+                    owner = %owner, old = %old, new = %new_alias, reason = %error,
+                    "换名后会话主源没能跟着切（该会话的裸表名可能落到 memory）"
+                );
+            }
+        }
+        Ok(Some(new_alias.to_string()))
+    }
+
     /// 此刻正持有某别名的会话 owner 列表（**引用计数的读口**，不变量 §6）。
     ///
     /// `except` 排除不算持有者的会话（加速档自己的 `accel:<conn_id>`、以及发起卸载的那个文档会话）。
@@ -2092,7 +2250,74 @@ mod tests {
         instance.close_all_sessions();
     }
 
-    /// 手动清理要认**两种落点**：`rds_tmp.<名>`（新口径）与 `memory.main.<名>`（历史口径）。
+    /// 换名重挂：catalog 当场从旧名换到新名，主源跟着走，旧名不可达、新名可查。
+    ///
+    /// DuckDB 没有 `RENAME CATALOG`，所以「重命名」只能是 `DETACH` + 以新名 `ATTACH`；
+    /// 这条用例守的就是那一步别把会话状态落下（主源还指着旧名 = 裸表名全落到 memory）。
+    #[test]
+    fn renaming_a_mounted_source_swaps_the_catalog_in_place() {
+        use super::super::federation::registry::FederatedSource;
+
+        let dir = std::env::temp_dir().join(format!("rds_rename_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("建目录");
+        let path = dir.join("src.duckdb");
+        Connection::open(&path)
+            .expect("建源")
+            .execute_batch("CREATE TABLE t AS SELECT i AS n FROM range(3) AS r(i)")
+            .expect("建表");
+        let path_text = path.to_str().expect("路径").to_string();
+
+        let instance = instance("t_rename");
+        // 加速档自己的会话（`accel:<conn_id>`）：它是这条源真正的持有者，不算"别的文档在用"
+        let session = instance.open_session("accel:conn-a", "本地加速").expect("开会话");
+        let source = FederatedSource::new("conn-a", "old_src", "duckdb", &path_text).expect("造源");
+        assert!(session.mount_sources(&[source]).expect("挂源")[0].is_ready());
+        session.use_catalog("old_src").expect("设主源");
+
+        let renamed = FederatedSource::new("conn-a", "new_src", "duckdb", &path_text).expect("造新源");
+        assert_eq!(
+            instance.rename_conn_alias(&renamed).expect("换名"),
+            Some("new_src".to_string())
+        );
+        assert_eq!(
+            instance.alias_for_conn("conn-a").as_deref(),
+            Some("new_src"),
+            "实例别名登记要跟着换"
+        );
+        assert_eq!(
+            session.primary_alias().as_deref(),
+            Some("new_src"),
+            "主源还指着旧名的话，裸表名会静默落到 memory"
+        );
+        assert!(
+            session
+                .run_with_timeout("SELECT * FROM old_src.main.t", Duration::from_secs(3))
+                .is_err(),
+            "旧 catalog 该没了"
+        );
+        let rows = session
+            .run_with_timeout("SELECT * FROM new_src.main.t", Duration::from_secs(3))
+            .expect("新名可查");
+        assert_eq!(rows.total_rows(), 3);
+
+        // 保留名 / 被别的源占着的名字：都在动 SQL 之前拒，实例保持原样
+        let reserved = FederatedSource::new("conn-a", "analytics", "duckdb", &path_text).expect("造源");
+        let refusal = instance.rename_conn_alias(&reserved).expect_err("底座名要拒");
+        assert!(refusal.contains("底座"), "{refusal}");
+        let other = FederatedSource::new("conn-b", "taken", "duckdb", &path_text).expect("造源");
+        assert!(session.mount_sources(&[other]).expect("挂 conn-b")[0].is_ready());
+        let conflict = FederatedSource::new("conn-a", "taken", "duckdb", &path_text).expect("造源");
+        let refusal = instance.rename_conn_alias(&conflict).expect_err("被占用的名字要拒");
+        assert!(refusal.contains("conn-b"), "要点名占用者：{refusal}");
+        assert_eq!(
+            instance.alias_for_conn("conn-a").as_deref(),
+            Some("new_src"),
+            "被拒之后状态不许变"
+        );
+        instance.close_all_sessions();
+    }
+
     ///
     /// 为什么容两处：结果集 / 洞察样本的名字（含 `tmp_q_` 前缀）已经被洞察的引用模板按
     /// 裸标识符吃进 SQL，整体搬 schema 会连带改一片模板；这一版先做到「登记 + 手工清得掉」。

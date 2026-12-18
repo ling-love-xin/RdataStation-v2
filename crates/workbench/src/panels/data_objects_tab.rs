@@ -97,6 +97,16 @@ struct ConnKids {
     leaves: Vec<data_objects::Object>,
 }
 
+/// 「数据库」层行右键「重命名」的目标：改的是这条连接在登记表里的 `alias`。
+///
+/// 只在连接行下面出现（`analytics` / 联邦 / 文件库源行自己没有登记行可写）；
+/// schema 层是源库自己的分段名，改不了，所以那边 `rename == None`。
+#[derive(Clone)]
+struct RenameTarget {
+    shared: Shared,
+    conn_id: String,
+}
+
 pub struct DataObjectsTab {
     shared: Shared,
     focus_handle: FocusHandle,
@@ -2189,6 +2199,7 @@ impl DataObjectsTab {
                                 open,
                                 1,
                                 gpui_kit::assets::IconName::Folder,
+                                None,
                                 &entity,
                                 cx,
                             ));
@@ -2227,6 +2238,14 @@ impl DataObjectsTab {
                             // SQL 里要写的那一段（别名可改），必须显出来，不能塞进连接行副标题
                             let db_key = format!("{}|{}", object.key, kids.catalog);
                             let db_open = !self.collapsed_schemas.contains(&db_key);
+                            // 数据库层是唯一能改名的层：改的是登记表 `alias`（用户 SQL 里那一段）
+                            let rename = object
+                                .key
+                                .strip_prefix("conn:")
+                                .map(|conn_id| RenameTarget {
+                                    shared: self.shared.clone(),
+                                    conn_id: conn_id.to_string(),
+                                });
                             list = list.child(source_layer_row(
                                 &db_key,
                                 &kids.catalog,
@@ -2234,6 +2253,7 @@ impl DataObjectsTab {
                                 db_open,
                                 1,
                                 gpui_kit::assets::IconName::Database,
+                                rename,
                                 &entity,
                                 cx,
                             ));
@@ -2251,6 +2271,7 @@ impl DataObjectsTab {
                                         open,
                                         2,
                                         gpui_kit::assets::IconName::Folder,
+                                        None,
                                         &entity,
                                         cx,
                                     ));
@@ -2338,6 +2359,7 @@ impl DataObjectsTab {
                                     open,
                                     1,
                                     gpui_kit::assets::IconName::Folder,
+                                    None,
                                     &entity,
                                     cx,
                                 ));
@@ -2754,6 +2776,7 @@ fn source_layer_row(
     open: bool,
     depth: usize,
     icon: gpui_kit::assets::IconName,
+    rename: Option<RenameTarget>,
     entity: &Entity<DataObjectsTab>,
     cx: &App,
 ) -> AnyElement {
@@ -2762,7 +2785,7 @@ fn source_layer_row(
     let row_id = format!("data-object-layer-{layer_key}");
     let toggle_key = layer_key.to_string();
     let entity = entity.clone();
-    div()
+    let row = div()
         .id(SharedString::from(row_id.clone()))
         .debug_selector(|| "data-object-layer-row".to_string())
         .h_flex()
@@ -2800,8 +2823,24 @@ fn source_layer_row(
                 .child(layer.to_string()),
         )
         .child(tree::group_count(count, muted))
-        .child(div().flex_1())
-        .into_any_element()
+        .child(div().flex_1());
+    // 只有「数据库」层可改名（它才是 `analysis_sources.alias`）；schema 层是源库自己的
+    // 分段，改不了，所以 `rename == None` 的行干脆不挂右键菜单。
+    let row = match rename {
+        Some(target) => row
+            .context_menu(move |menu, _window, _cx| {
+                let shared = target.shared.clone();
+                let conn_id = target.conn_id.clone();
+                menu.item(PopupMenuItem::new(tr("重命名…")).on_click(move |_, window, cx| {
+                    crate::components::data_objects_load::open_rename_catalog_dialog(
+                        &shared, &conn_id, window, cx,
+                    );
+                }))
+            })
+            .into_any_element(),
+        None => row.into_any_element(),
+    };
+    row
 }
 
 /// 源行展开出的表 / 视图叶子行：缩进 + 图标 + 名字（**行尾没有按钮**，铁律第 42 条）。
