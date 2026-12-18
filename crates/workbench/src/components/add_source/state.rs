@@ -31,6 +31,44 @@ pub struct Compose {
     pub note: String,
 }
 
+/// 数据库源第 2 步的选择：挂哪条连接、挂成什么名字、面板只看哪些 schema。
+///
+/// 口径 §8 / P8：挂载复用 `mount_network_source`（本地加速档），schema 勾选**只作面板
+/// 可见性白名单**——DuckDB `ATTACH` 无法按 schema 裁剪。
+#[derive(Debug, Clone, PartialEq)]
+pub struct DbPick {
+    pub conn_id: String,
+    /// 显示名（`连接名 · 驱动`），给第 3/4 步的说明与登记用
+    pub conn_label: String,
+    pub driver: String,
+    /// 挂载后的 catalog 名（SQL 里写的名字，`alias.schema.table`）
+    pub alias: String,
+    /// schema 白名单（逗号 / 空白分隔；空 = 不裁剪，全部可见）
+    pub schemas: String,
+}
+
+impl DbPick {
+    pub fn new(conn_id: &str, conn_label: String, driver: String, default_alias: String) -> Self {
+        Self {
+            conn_id: conn_id.to_string(),
+            conn_label,
+            driver,
+            alias: default_alias,
+            schemas: String::new(),
+        }
+    }
+
+    /// 白名单解析成列表（空 → 空表 = 不裁剪）。
+    pub fn schema_list(&self) -> Vec<String> {
+        self.schemas
+            .split([',', '，', ' ', '\t', '\n'])
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+}
+
 /// 加哪种源（规格 §2）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceKind {
@@ -119,6 +157,8 @@ pub struct Wizard {
     pub taken_schemas: Vec<String>,
     /// 「自定义编排」弹窗是否开着 / 停在哪页（`None` = 没开）
     pub compose: Option<Compose>,
+    /// 数据库源第 2 步的选择（`None` = 还没选连接）
+    pub db: Option<DbPick>,
 }
 
 impl Wizard {
@@ -131,6 +171,7 @@ impl Wizard {
             scanning: false,
             taken_schemas,
             compose: None,
+            db: None,
         }
     }
 
@@ -276,8 +317,8 @@ impl Wizard {
 
     /// 能不能离开当前步。
     ///
-    /// `name` 是源名输入框的当前值（名字不落 `draft`，所以由调用方传进来比对）。
-    pub fn can_advance(&self, name: &str) -> bool {
+    /// `name` / `alias` 是输入框的当前值（这两个值不每帧写回 `draft`，由调用方传进来比对）。
+    pub fn can_advance(&self, name: &str, alias: &str) -> bool {
         match self.step {
             Step::Kind => self.kind.is_some(),
             Step::Configure => match self.kind {
@@ -292,8 +333,14 @@ impl Wizard {
                         None => false,
                     }
                 }
-                // 数据库源的第 2 步在刀 10 接入；现在不放行，避免走进空壳
-                Some(SourceKind::Database) | None => false,
+                Some(SourceKind::Database) => {
+                    let Some(db) = self.db.as_ref() else {
+                        return false;
+                    };
+                    // 别名要能当 SQL 标识符用（折不出 ascii 的名字允许显示，但不能当 catalog 名）
+                    !db.conn_id.is_empty() && !file_source::slug(alias).is_empty()
+                }
+                None => false,
             },
             // 预检 / 执行两步的必填项随后续刀接入
             Step::Scan | Step::Run => true,
@@ -301,12 +348,22 @@ impl Wizard {
     }
 
     /// 前进一步（不满足条件返回 `false`，由调用方决定提示）。
-    pub fn advance(&mut self, name: &str) -> bool {
-        if !self.can_advance(name) {
+    pub fn advance(&mut self, name: &str, alias: &str) -> bool {
+        if !self.can_advance(name, alias) {
             return false;
         }
         // 名字与 schema 在这一步收口：面板登记用的就是 `draft.name` / `draft.schema`
-        self.apply_name(name);
+        match self.kind {
+            Some(SourceKind::File) => {
+                self.apply_name(name);
+            }
+            Some(SourceKind::Database) => {
+                if let Some(db) = self.db.as_mut() {
+                    db.alias = alias.trim().to_string();
+                }
+            }
+            None => {}
+        }
         match self.step.next() {
             Some(next) => {
                 self.step = next;
@@ -315,6 +372,37 @@ impl Wizard {
             // 最后一步没有"下一步"：执行由执行步自己的按钮发起
             None => false,
         }
+    }
+
+    // ---------- 数据库源第 2 步 ----------
+
+    /// 选连接（同一条重复点不改已敲的别名 / 白名单）。返回 `true` = 选择真的变了。
+    pub fn pick_db(
+        &mut self,
+        conn_id: &str,
+        conn_label: String,
+        driver: String,
+        default_alias: String,
+    ) -> bool {
+        let same = self
+            .db
+            .as_ref()
+            .is_some_and(|db| db.conn_id == conn_id);
+        if same {
+            return false;
+        }
+        self.db = Some(DbPick::new(conn_id, conn_label, driver, default_alias));
+        true
+    }
+
+    pub fn set_db_schemas(&mut self, schemas: &str) {
+        if let Some(db) = self.db.as_mut() {
+            db.schemas = schemas.to_string();
+        }
+    }
+
+    pub fn db(&self) -> Option<&DbPick> {
+        self.db.as_ref()
     }
 
     pub fn back(&mut self) -> bool {
@@ -579,9 +667,9 @@ mod tests {
     fn kind_must_be_picked_before_leaving_the_first_step() {
         let mut wizard = Wizard::new(Vec::new());
         assert_eq!(wizard.step, Step::Kind);
-        assert!(!wizard.advance(""), "没选类型不许下一步");
+        assert!(!wizard.advance("", ""), "没选类型不许下一步");
         wizard.pick(SourceKind::File);
-        assert!(wizard.advance(""));
+        assert!(wizard.advance("", ""));
         assert_eq!(wizard.step, Step::Configure);
     }
 
@@ -589,24 +677,51 @@ mod tests {
     fn file_step_needs_a_name_a_root_and_a_clean_scan() {
         let mut wizard = Wizard::new(Vec::new());
         wizard.pick(SourceKind::File);
-        assert!(wizard.advance(""));
-        assert!(!wizard.can_advance(""), "名字空不放行");
-        assert!(!wizard.can_advance("销售"), "没选来源不放行");
+        assert!(wizard.advance("", ""));
+        assert!(!wizard.can_advance("", ""), "名字空不放行");
+        assert!(!wizard.can_advance("销售", ""), "没选来源不放行");
         wizard.add_roots(vec!["D:/data".to_string()]);
-        assert!(!wizard.can_advance("销售"), "还没扫不放行");
+        assert!(!wizard.can_advance("销售", ""), "还没扫不放行");
         wizard.apply_scan(scanned(3, 2));
-        assert!(wizard.can_advance("销售"));
-        assert!(wizard.advance("销售"));
+        assert!(wizard.can_advance("销售", ""));
+        assert!(wizard.advance("销售", ""));
         assert_eq!(wizard.step, Step::Scan);
         assert_eq!(wizard.draft.schema, "src", "中文名不硬翻，落 src_ 的基名兜底");
     }
 
     #[test]
-    fn database_step_two_stays_closed_until_it_exists() {
+    fn database_step_needs_a_connection_and_an_ascii_alias() {
         let mut wizard = Wizard::new(Vec::new());
         wizard.pick(SourceKind::Database);
-        assert!(wizard.advance(""));
-        assert!(!wizard.can_advance(""), "数据库源第 2 步还没接，不许假装能过");
+        assert!(wizard.advance("", ""));
+        assert!(!wizard.can_advance("", ""), "没选连接不放行");
+        assert!(wizard.pick_db("G_shop", "店铺库 · mysql".to_string(), "mysql".to_string(), "shop".to_string()));
+        assert!(wizard.can_advance("", "shop"), "选了连接 + 别名可当标识符 → 放行");
+        assert!(!wizard.can_advance("", ""), "别名空不放行");
+        assert!(!wizard.can_advance("", "店铺"), "中文别名折不出 ascii，不能当 catalog 名");
+        wizard.set_db_schemas("ods, dwd  dws");
+        wizard.advance("", " shop ");
+        assert_eq!(wizard.db().unwrap().alias, "shop", "别名在这一步收口（去空白）");
+        assert_eq!(
+            wizard.db().unwrap().schema_list(),
+            vec!["ods".to_string(), "dwd".to_string(), "dws".to_string()],
+            "白名单按逗号 / 空白切"
+        );
+        assert_eq!(wizard.step, Step::Scan);
+    }
+
+    #[test]
+    fn picking_the_same_connection_keeps_the_edits() {
+        let mut wizard = Wizard::new(Vec::new());
+        assert!(wizard.pick_db("G_shop", "店铺库".to_string(), "mysql".to_string(), "shop".to_string()));
+        wizard.set_db_schemas("ods");
+        assert!(
+            !wizard.pick_db("G_shop", "店铺库".to_string(), "mysql".to_string(), "shop_2".to_string()),
+            "同一条连接 = 没变"
+        );
+        let db = wizard.db().unwrap();
+        assert_eq!(db.alias, "shop", "同一条连接重复点不改已敲的别名");
+        assert_eq!(db.schemas, "ods");
     }
 
     #[test]
@@ -770,11 +885,11 @@ mod tests {
         let mut wizard = Wizard::new(Vec::new());
         assert!(!wizard.back(), "第一步没有前一步");
         wizard.pick(SourceKind::File);
-        wizard.advance("");
+        wizard.advance("", "");
         wizard.add_roots(vec!["D:/data".into()]);
         wizard.apply_scan(scanned(1, 0));
         let mut walked = vec![wizard.step.index()];
-        while wizard.advance("销售") {
+        while wizard.advance("销售", "") {
             walked.push(wizard.step.index());
         }
         assert_eq!(walked, vec![2, 3, 4]);

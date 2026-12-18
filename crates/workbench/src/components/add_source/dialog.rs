@@ -37,11 +37,15 @@ pub fn open_add_source(shared: Shared, window: &mut Window, cx: &mut App) {
     let taken = taken_schemas(&shared);
     let state = Rc::new(RefCell::new(Wizard::new(taken)));
     let name_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("源名（可中文）")));
+    let alias_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("catalog 名（ascii）")));
+    let schemas_input =
+        cx.new(|cx| InputState::new(window, cx).placeholder(tr("默认全部（逗号分隔）")));
 
     window.open_dialog(cx, move |dialog, _window, cx| {
         let theme = cx.theme();
         let wizard = state.borrow();
         let name = name_of(&name_input, cx);
+        let alias = name_of(&alias_input, cx);
         let shared_frame = shared.clone();
         let state_pick = state.clone();
         let state_next = state.clone();
@@ -58,7 +62,15 @@ pub fn open_add_source(shared: Shared, window: &mut Window, cx: &mut App) {
                 name_input.clone(),
                 &name,
             )),
-            // 第 3 步（SQL 映射 + 解析）、执行步与数据库源第 2 步随后续刀接入；
+            (Step::Configure, Some(SourceKind::Database)) => body.child(db_step(
+                &wizard,
+                theme,
+                shared.clone(),
+                state.clone(),
+                alias_input.clone(),
+                schemas_input.clone(),
+            )),
+            // 第 3 步（SQL 映射 + 解析）、执行步随后续刀接入；
             // 现在只把"走到哪了"说清楚，不假装能配
             (step, _) => body.child(placeholder_step(step, theme)),
         };
@@ -84,9 +96,11 @@ pub fn open_add_source(shared: Shared, window: &mut Window, cx: &mut App) {
                 .on_click(|_, window, cx| window.close_dialog(cx)),
         );
         if wizard.step != Step::Run {
-            let can = wizard.can_advance(&name);
+            let can = wizard.can_advance(&name, &alias);
             let shared_next = shared.clone();
             let input_next = name_input.clone();
+            let alias_next = alias_input.clone();
+            let schemas_next = schemas_input.clone();
             footer = footer.child(
                 Button::new("add-source-next")
                     .primary()
@@ -94,7 +108,14 @@ pub fn open_add_source(shared: Shared, window: &mut Window, cx: &mut App) {
                     .disabled(!can)
                     .on_click(move |_, _window, cx| {
                         let name = name_of(&input_next, cx);
-                        if state_next.borrow_mut().advance(&name) {
+                        let alias = name_of(&alias_next, cx);
+                        let schemas = name_of(&schemas_next, cx);
+                        let moved = {
+                            let mut wizard = state_next.borrow_mut();
+                            wizard.set_db_schemas(&schemas);
+                            wizard.advance(&name, &alias)
+                        };
+                        if moved {
                             shared_next.notify_host(cx);
                         }
                     }),
@@ -807,7 +828,192 @@ fn cell(text: &str, width: f32) -> impl IntoElement {
         .child(SharedString::from(text.to_string()))
 }
 
-/// 第 3 / 4 步的占位（这两步与数据库源第 2 步随后续刀接入）。
+/// 数据库源第 2 步：连接（带能力闸）→ catalog 别名 → schema 白名单。
+///
+/// 能力闸问两件事，分开说：**本机/扩展有没有**（`federable_ability_of`）与
+/// **本项目启不启用**（`project_gate_by_extension`，写在项目的 `extensions.policy`）。
+/// 没扩展的连接只能"查"（走原生驱动），不能挂成 catalog。
+fn db_step(
+    wizard: &Wizard,
+    theme: &Theme,
+    shared: Shared,
+    state: Rc<RefCell<Wizard>>,
+    alias_input: Entity<InputState>,
+    schemas_input: Entity<InputState>,
+) -> impl IntoElement {
+    let mut column = div().v_flex().w_full().gap_3();
+    column = column.child(section_title(
+        theme,
+        "连接",
+        "一条连接挂成一个 catalog；数据留在源库，查询下推，不复制",
+    ));
+
+    let project_root = shared::duckdb_root::current_project();
+    let connections = shared.connections.borrow().clone();
+    if connections.is_empty() {
+        column = column.child(
+            div()
+                .text_xs()
+                .text_color(theme.colors.muted_foreground)
+                .child(tr("还没有连接：先在左侧连接对话框里建一条（或连一次让它被记住）。")),
+        );
+    }
+
+    let mut list = div().v_flex().w_full().gap_1();
+    for item in &connections {
+        let ability = engine::duckdb::accel::AccelKind::federable_ability_of(&item.driver);
+        let gate = ability.as_ref().map(|(extension, label)| {
+            engine::duckdb::extensions::project_gate_by_extension(
+                project_root.as_deref(),
+                extension,
+                label,
+            )
+            .is_ok()
+        });
+        let selectable = ability.is_some();
+        let picked = wizard.db().is_some_and(|db| db.conn_id == item.id);
+
+        let status = match (ability.as_ref(), gate) {
+            (None, _) => ("只能查 · 不能挂（这类源没有对应的 DuckDB 扩展）", theme.colors.muted_foreground),
+            (Some((_, _)), Some(true)) => ("可挂 · 本项目已启用", theme.colors.success),
+            (Some((_, _)), Some(false)) | (Some(_), None) => (
+                "可挂，但本项目未启用该能力：挂载时会拦一下，可一键启用",
+                theme.colors.warning,
+            ),
+        };
+        let endpoint = {
+            let host = item.host.clone().unwrap_or_default();
+            let port = item.port.map(|port| format!(":{port}")).unwrap_or_default();
+            let database = item.database.clone().unwrap_or_default();
+            match (host.is_empty(), database.is_empty()) {
+                (true, true) => String::new(),
+                (true, false) => database,
+                (false, true) => format!("{host}{port}"),
+                (false, false) => format!("{host}{port}/{database}"),
+            }
+        };
+
+        let shared_pick = shared.clone();
+        let state_pick = state.clone();
+        let alias_pick = alias_input.clone();
+        let schemas_pick = schemas_input.clone();
+        let conn_id = item.id.clone();
+        let conn_label = format!("{} · {}", item.name, item.driver);
+        let driver = item.driver.clone();
+        let default_alias = {
+            let slug = engine::duckdb::file_source::slug(&item.name);
+            if slug.is_empty() { "src_db".to_string() } else { slug }
+        };
+        let mut row = div()
+            .v_flex()
+            .w_full()
+            .gap_1()
+            .p_2()
+            .rounded_md()
+            .border_1()
+            .border_color(if picked {
+                theme.colors.primary
+            } else {
+                theme.colors.border
+            })
+            .bg(if picked {
+                theme.colors.list_active
+            } else {
+                theme.colors.background
+            })
+            .child(
+                Radio::new(SharedString::from(format!("add-source-db-{conn_id}")))
+                    .checked(picked)
+                    .disabled(!selectable)
+                    .label(SharedString::from(conn_label.clone()))
+                    .on_click(move |_checked, window, cx| {
+                        let changed = state_pick.borrow_mut().pick_db(
+                            &conn_id,
+                            conn_label.clone(),
+                            driver.clone(),
+                            default_alias.clone(),
+                        );
+                        if changed {
+                            alias_pick.update(cx, |input, cx| {
+                                input.set_value(default_alias.clone(), window, cx);
+                            });
+                            schemas_pick.update(cx, |input, cx| {
+                                input.set_value("", window, cx);
+                            });
+                        }
+                        shared_pick.notify_host(cx);
+                    }),
+            );
+        let mut meta = div()
+            .h_flex()
+            .w_full()
+            .items_center()
+            .gap_2()
+            .pl(rems(1.5))
+            .text_xs()
+            .child(
+                div()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(SharedString::from(endpoint)),
+            )
+            .child(
+                div()
+                    .text_color(if item.connected {
+                        theme.colors.success
+                    } else {
+                        theme.colors.muted_foreground
+                    })
+                    .child(tr(if item.connected { "已连接" } else { "未连接（挂载时用已保存凭据）" })),
+            )
+            .child(
+                div()
+                    .text_color(status.1)
+                    .child(tr(status.0)),
+            );
+        meta = meta.child(div().flex_1());
+        row = row.child(meta);
+        list = list.child(row);
+    }
+    column = column.child(list);
+
+    column = column.child(section_title(
+        theme,
+        "挂成什么",
+        "别名是 SQL 里写的 catalog 名；白名单只管面板显示",
+    ));
+    column = column.child(
+        div()
+            .h_flex()
+            .w_full()
+            .items_end()
+            .gap_3()
+            .child(
+                div()
+                    .v_flex()
+                    .w(px(220.0))
+                    .gap_1()
+                    .child(field_label(theme, "catalog 别名"))
+                    .child(Input::new(&alias_input)),
+            )
+            .child(
+                div()
+                    .v_flex()
+                    .flex_1()
+                    .gap_1()
+                    .child(field_label(theme, "schema 白名单"))
+                    .child(Input::new(&schemas_input)),
+            ),
+    );
+    column = column.child(
+        div()
+            .text_xs()
+            .text_color(theme.colors.muted_foreground)
+            .child(tr("白名单只影响面板可见性：DuckDB 的 ATTACH 按整库挂载，不能按 schema 裁剪；留空 = 全看。")),
+    );
+    column
+}
+
+/// 第 3 / 4 步的占位（这两步随后续刀接入）。
 fn placeholder_step(step: Step, theme: &Theme) -> impl IntoElement {
     div()
         .v_flex()
