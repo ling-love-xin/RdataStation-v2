@@ -325,6 +325,27 @@ pub struct ScanReport {
     pub issues: Vec<Issue>,
 }
 
+impl ScanReport {
+    /// 会进组的文件数（"N 文件"用这个；被跳过的不算）。
+    pub fn file_count(&self) -> usize {
+        self.groups.iter().map(|group| group.files.len()).sum()
+    }
+
+    /// 会进组的文件总字节（物化体积估算的下界）。
+    pub fn total_bytes(&self) -> u64 {
+        self.groups
+            .iter()
+            .flat_map(|group| group.files.iter())
+            .map(|file| file.size)
+            .sum()
+    }
+
+    /// 有没有阻断级问题（"下一步"按钮据此置灰）。
+    pub fn has_error(&self) -> bool {
+        self.issues.iter().any(|issue| issue.level == IssueLevel::Error)
+    }
+}
+
 /// 被跳过的文件及原因。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkippedFile {

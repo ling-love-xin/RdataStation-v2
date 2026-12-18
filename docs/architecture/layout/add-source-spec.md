@@ -35,7 +35,7 @@
 |---|---|---|---|
 | csv | `.csv` `.tsv` `.txt` | `read_csv_auto` | 合并 / 每文件一表 / 自定义编排 |
 | parquet | `.parquet` | `read_parquet` | 合并 / 每文件一表 / 自定义编排 |
-| excel | `.xlsx` `.xls` | `read_excel_auto`（需 `excel` 扩展） | 每文件一表 |
+| excel | `.xlsx` `.xls` | `read_excel`（需 `excel` 扩展） | 每文件一表 |
 | json | `.json` `.ndjson` | `read_json_auto` | 合并 / 每文件一表 |
 | 文本 / 日志 | `.log` | `read_text` + `string_split` | 按行展开 / 整文件一行 |
 | 非数据 | 其余（`.md` `.py` `.sql` …） | `read_text` | 默认不读；勾选后每文件一表，整文件一行 |

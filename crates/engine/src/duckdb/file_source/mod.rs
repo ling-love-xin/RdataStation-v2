@@ -3,16 +3,18 @@
 //! 分工（口径见 `docs/architecture/layout/add-source-spec.md`）：
 //! - [`model`]：用户选了什么（纯数据）；
 //! - [`sql`]：怎么落成 DDL、怎么校验（纯文本，可单测）；
-//! - `scan`（刀 3）：目录 → 分组 + 预检；
+//! - [`scan`]：目录 → 分组 + 预检（只读文件系统）；
 //! - `install`（刀 4）：在项目分析库的事务里建 / 删。
 //!
 //! 本模块**不碰全局实例锁**：DDL / CTAS 走 `ProjectDatabaseManager::with_analysis_connection`
 //! 的克隆连接（见 `install`），避免把用户查询堵在 `DuckDBManager::global()` 后面。
 
 pub mod model;
+pub mod scan;
 pub mod sql;
 
 pub use model::*;
+pub use scan::{MAX_NON_DATA_BYTES, classify, is_excluded, scan, unmapped_files};
 pub use sql::{
     SCHEMA_PREFIX, check, plan, planned_objects, quote_ident, quote_path, schema_for, slug,
     table_name_for, unique_name,
