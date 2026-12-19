@@ -804,7 +804,7 @@ pub fn root_tail(path: &str) -> String {
 
 /// 库源第 3 步的 ATTACH 预览：**只读、不含凭据**。
 ///
-/// 真正挂载走连接通道（`mount_network_source` → `ensure_on_instance`），凭据从连接取；
+/// 真正挂载走连接通道（`mount_network_source` → `ensure_on_instance`），凭据从连接取；`r`n/// 挂载成功后**恒写登记**（v4 铁律 #2：源定义持久、只有凭据分落不落盘）；
 /// 这段文本只是把"要挂成什么"给用户看一眼，所以不拼口令、不拼真实 Secret。
 fn db_attach_preview(db: &DbPick) -> String {
     let scheme = match db.driver.as_str() {
@@ -813,7 +813,7 @@ fn db_attach_preview(db: &DbPick) -> String {
     };
     format!(
         "-- 库源：{label} → catalog {alias}（直连，不落数据）\n\
-         -- 凭据沿用连接（会话级），不写进项目目录\n\
+         -- 源定义会写进项目登记（`analysis_sources`），重开项目仍在\n\
          -- 示意：真正挂载走挂载通道，手改这段不生效\n\
          ATTACH '{scheme}://{endpoint}' AS {alias} (TYPE {scheme}, READ_ONLY);",
         label = db.conn_label,

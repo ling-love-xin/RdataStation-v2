@@ -306,7 +306,7 @@ pub fn unmount_network_source(shared: &Shared, conn_id: &str, cx: &mut App) {
 /// 免得两个入口各写一套、别名分配各挤一次。
 ///
 /// 只登记**意图**，不顺手挂载：挂载是会话事实（见 [`mount_network_source`]）。
-fn ensure_registration(shared: &Shared, conn_id: &str, name: &str) -> Result<Option<String>, String> {
+pub(crate) fn ensure_registration(shared: &Shared, conn_id: &str, name: &str) -> Result<Option<String>, String> {
     let root = shared
         .project_root()
         .ok_or_else(|| "还没有打开项目，登记不落在任何项目里".to_string())?;

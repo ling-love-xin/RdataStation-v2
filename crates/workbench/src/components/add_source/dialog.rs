@@ -1327,6 +1327,16 @@ fn run_now(
                 window,
             ) {
                 Ok(alias) => {
+                    // 铁律 #2（v4）：库源**源定义恒持久**——挂上了就一定有登记行，
+                    // 「会话级」只指凭据不落盘，不表示这条源只活到退出。
+                    // 幂等写；写失败不推翻挂载（挂载已是既成事实，登记下次能补）。
+                    if let Err(reason) = crate::components::data_objects_load::ensure_registration(
+                        shared,
+                        &db.conn_id,
+                        &db.conn_label,
+                    ) {
+                        shared.say_error(format!("已挂载，但登记没写成：{reason}"), cx);
+                    }
                     shared.mark_data_objects_dirty(cx);
                     shared.say(format!("已挂载 {}（catalog `{alias}`）", db.conn_label), cx);
                     state.borrow_mut().finish_run(

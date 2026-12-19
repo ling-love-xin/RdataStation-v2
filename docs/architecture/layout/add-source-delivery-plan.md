@@ -216,7 +216,7 @@ csv/parquet/json 用 `read_csv_auto([...])` / `read_parquet([...], union_by_name
 | v2-4 | 内置源 `project` / `global`：`P_` / `G_` 命名、最新版 / 全部版本 / 合并一张；面板行 + 挂载/卸载 | ✅ `7c9b73ac` |
 | v2-3 | 资产变化去抖刷新（300–500ms）+ 失败原因枚举化（凭据/扩展/路径/CAS/权限/语法/别名/未知） | ⏳ 未做 |
 | v2-5 | 文件层只留文件源；删 `f_*` 老路（数据文件行 + `load_file_global`） | ✅ 已落（见 8.4.2） |
-| v2-6 | 库源「持久化凭据」勾选（`PERSISTENT SECRET`）+ 第 3 步可编辑执行 + 库源恒写登记 | ⏳ 未做 |
+| v2-6 | 库源恒写 `analysis_sources` 登记 | ✅ 已落（凭据勾选 / 自写 SQL 未做，见 8.4.3） |
 
 ### 8.4.1 v2-4 落地事实（与 8.5 的差异点）
 
@@ -244,3 +244,17 @@ csv/parquet/json 用 `read_csv_auto([...])` / `read_parquet([...], union_by_name
 - **`load_file_global` 删除**：生产路径已无人调用；历史版本分析用 `load_file_as_global`（显式别名）保留。
   项目切换清场口的单测改用它建视图，断言语义不变。
 - **没删的**：`file_entries()`（面板/属性面板回查路径仍在用）、`load_database_as_global`（库文件 ATTACH 仍走它）。
+### 8.4.3 v2-6 已落一半：库源恒写登记
+
+- 挂载成功后调 `ensure_registration`（幂等，与「登记为项目源」同一处实现），失败只报不推翻挂载。
+  效果：库源「源定义恒持久」成立——关项目再开，源段仍有这一行（未挂载态）。
+- 第 3 步预览文案改口径：「源定义会写进项目登记（`analysis_sources`），重开项目仍在」。
+
+**没做的两件，为什么停在这里**：
+1. **「持久化凭据」勾选（`PERSISTENT SECRET`）**：`SourceSecret` 目前只有 Oracle 一条路走 Secret，
+   MySQL / PostgreSQL 在 DuckDB 2.x 扫描器里**不吃 Secret、口令随 ATTACH 串走**。要让勾选产生真效果，
+   得先跑 `crates/connection/tests/duckdb_secret_probe.rs` 那条既有探针，确认这两类 driver 在
+   2.0.1 上「PERSISTENT SECRET + 无口令 ATTACH」到底成不成立——不成立的话勾选框就是摆设。
+2. **第 3 步库源自写 SQL 并执行**：这条要一条「在分析实例上跑用户 SQL」的通道（现在只有文件源有
+   `run_sql`，库源走 `ensure_on_instance`）。它是铁律 #2「自定义 SQL 支持数据导航栏里没有的连接」的落点，
+   但会引入「用户 SQL 能 ATTACH 任意串」的新面，得单独一刀做（含护栏与失败原因）。
