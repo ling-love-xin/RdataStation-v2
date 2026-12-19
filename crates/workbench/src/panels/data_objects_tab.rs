@@ -1,4 +1,4 @@
-//! 「数据对象」右 dock tab：所有可参与分析的对象一处分览。
+﻿//! 「数据对象」右 dock tab：所有可参与分析的对象一处分览。
 //!
 //! 取数在**事件路径**（构造 / 刷新）跑一次并写进 `Shared::data_objects`，渲染只读缓存——
 //! `collect` 内含读盘与查库，放进 render 就是每帧 I/O（gpui-kit-dev 禁止）。
@@ -15,6 +15,7 @@
 
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::ActiveTheme;
+use gpui_kit::base::Disableable as _;
 use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::WindowExt as _;
@@ -1470,13 +1471,23 @@ impl DataObjectsTab {
                     let entity = entity.clone();
                     let schema = schema.clone();
                     let mounted = *mounted;
+                    // 正在挂 / 正在卸：按钮置灰并改文案（点不动比点了没反应更像“在用功”）。
+                    // `claim_source` 仍是提交点的最后一道闸（这条只防手快，不代替它）。
+                    let busy = self.busy_sources.contains(&schema);
                     Some(
                         Button::new(SharedString::from(format!(
                             "data-object-builtin-{}",
                             object.key
                         )))
                         .ghost()
-                        .label(if mounted { tr("卸载") } else { tr("挂载") })
+                        .disabled(busy)
+                        .label(if busy {
+                            tr("处理中…")
+                        } else if mounted {
+                            tr("卸载")
+                        } else {
+                            tr("挂载")
+                        })
                         .on_click(move |_, window, cx| {
                             // 内置源卸载 = `DROP SCHEMA … CASCADE`：会连带删掉用户在这个 schema 里
                             // 手建的对象。挂载是纯重建、没有损失，所以只有卸载要确认。
@@ -1508,6 +1519,8 @@ impl DataObjectsTab {
                                             let job = crate::services::builtin_sources::submit_unmount(
                                                 schema.clone(),
                                             );
+                                            // 置灰要立刻上屏，不然「处理中…」要等下一拍才可见
+                                            entity.update(cx, |_, cx| cx.notify());
                                             entity.update(cx, |tab, cx| {
                                                 tab.watch_source_job(
                                                     job,
