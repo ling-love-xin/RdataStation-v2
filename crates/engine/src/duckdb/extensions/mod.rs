@@ -51,6 +51,20 @@ pub use inventory::{
 pub use reconcile::{ReconcileAction, ReconcileOutcome, apply as reconcile_extension};
 pub use verify::{VerifyOutcome, VerifyVerdict, verify};
 
+/// 这台机器上某个能力**现在能不能直接用**（内核认已装，或本来就内置）。
+///
+/// 只读清单：不联网、不 `INSTALL`。加源向导用它决定 excel 组能不能选形态
+/// （原型第 2B 节：没扩展时形态置灰，给「启用 excel 扩展」）。
+pub fn ability_available(ability: ExtensionAbility) -> bool {
+    inventory()
+        .map(|inventory| {
+            inventory
+                .entries
+                .iter()
+                .any(|entry| entry.name == ability.extension() && entry.is_installed())
+        })
+        .unwrap_or(false)
+}
 /// 「我需要某个能力」——调用点只需要说这个，不用记扩展叫什么
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ExtensionAbility {

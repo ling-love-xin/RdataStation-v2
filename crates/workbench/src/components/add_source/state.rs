@@ -845,7 +845,7 @@ mod tests {
                 (0..parquet).map(|i| file(&format!("D:/data/{i}.parquet"), 20)).collect(),
             ));
         }
-        ScanReport { groups, skipped: Vec::new(), issues: Vec::new() }
+        ScanReport { groups, skipped: Vec::new(), issues: Vec::new(), excel_ready: true }
     }
 
     #[test]
@@ -1022,14 +1022,18 @@ mod tests {
     fn materialized_count_follows_each_group_form() {
         let mut wizard = Wizard::new(Vec::new());
         wizard.apply_scan(scanned(3, 2));
-        // csv / parquet 的默认形态都是「合并成一表」：两组各 1 张
-        assert_eq!(wizard.planned_objects(), 2);
+        // 原型默认：csv 合并成一表（1 张），parquet 每文件一表（2 张）
+        assert_eq!(wizard.planned_objects(), 3);
         assert_eq!(wizard.materialized_objects(), 0);
         wizard.set_group_shape(GroupKind::Csv, Shape::PerFile);
-        assert_eq!(wizard.planned_objects(), 4, "csv 每文件一表 + parquet 合并 1 张");
+        assert_eq!(
+            wizard.planned_objects(),
+            5,
+            "csv 每文件一表 3 张 + parquet 每文件一表 2 张"
+        );
         wizard.set_group_form(GroupKind::Parquet, DataForm::Materialized);
-        assert_eq!(wizard.materialized_objects(), 1);
-        assert_eq!(wizard.planned_objects(), 4, "形态不影响张数");
+        assert_eq!(wizard.materialized_objects(), 2);
+        assert_eq!(wizard.planned_objects(), 5, "形态不影响张数");
     }
 
     #[test]
@@ -1137,6 +1141,7 @@ mod tests {
             ],
             skipped: Vec::new(),
             issues: Vec::new(),
+            excel_ready: true,
         });
         assert!(!wizard.begin_compose(GroupKind::Text), "文本组没有编排");
         assert!(!wizard.begin_compose(GroupKind::Excel), "excel 组没有编排");

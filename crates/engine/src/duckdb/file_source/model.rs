@@ -384,6 +384,10 @@ impl Issue {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ScanReport {
     pub groups: Vec<GroupDraft>,
+    /// excel 扩展现在能不能用：excel 组的形态据此门控（原型第 2B 节）。
+    /// default 是给老登记 / 测试构造用的——缺这个键就当没装，宁可置灰也不让建了才炸。
+    #[serde(default)]
+    pub excel_ready: bool,
     /// 被跳过的文件（非 UTF-8、超过上限、读不了……）。
     pub skipped: Vec<SkippedFile>,
     pub issues: Vec<Issue>,

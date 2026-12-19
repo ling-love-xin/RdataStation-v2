@@ -503,6 +503,16 @@ fn scan_section(
         (false, Some(report)) => {
             block = block.child(group_table(report, theme, shared.clone(), state.clone()));
             block = block.child(estimate_line(wizard, report, theme));
+            // 原型第 2B 节表尾的两条说明：把「视图=实时 / 物化=快照」讲透，
+            // 否则用户只知道两个词，不知道代价（一个占空间、一个会断）。
+            block = block.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(tr(
+                        "视图 · 实时：每次查询都读源文件，源改了结果跟着变；不占空间，源删了 / 挪了就断。物化表 · 快照：建的那一刻定格成表，源再变不影响；占空间（≈源体积）。",
+                    )),
+            );
             if !report.skipped.is_empty() {
                 let mut line = format!(
                     "跳过 {} 个：",
@@ -557,13 +567,14 @@ fn group_table(
             .child(cell("结果", 96.0)),
     );
     for group in report.groups.iter().filter(|group| !group.files.is_empty()) {
-        table = table.child(group_row(group, theme, shared.clone(), state.clone()));
+        table = table.child(group_row(group, report.excel_ready, theme, shared.clone(), state.clone()));
     }
     table
 }
 
 fn group_row(
     group: &GroupDraft,
+    excel_ready: bool,
     theme: &Theme,
     shared: Shared,
     state: Rc<RefCell<Wizard>>,
@@ -683,7 +694,20 @@ fn group_row(
                 }),
             );
         }
-        // 自定义编排不是"选中"而是"开门"：点它直接开二级弹窗（已成编排时是"编辑"）
+        // excel 组没扩展就置灰形态，旁边留一个装的口子（原型第 2B 节）。
+        // 装完不自动改形态：清单要等下一次扫描才刷新，提示用户点「重新扫描」。
+        if kind == GroupKind::Excel && !excel_ready {
+            let shared_enable = shared.clone();
+            shapes = shapes.child(
+                Button::new("add-source-enable-excel")
+                    .ghost()
+                    .small()
+                    .label(tr("启用 excel 扩展"))
+                    .on_click(move |_, _window, cx| {
+                        enable_excel_extension(shared_enable.clone(), cx);
+                    }),
+            );
+        }        // 自定义编排不是"选中"而是"开门"：点它直接开二级弹窗（已成编排时是"编辑"）
         // 原型第 2B 节：只有 csv 这一组给「自定义编排…」（parquet 只有两档）。
         if kind == GroupKind::Csv {
             let arranged = group.shape == Shape::Units;
@@ -1478,6 +1502,35 @@ fn name_of(input: &Entity<InputState>, cx: &App) -> String {
     input.read(cx).value().trim().to_string()
 }
 
+/// 装 excel 扩展（后台线程：`INSTALL` 写扩展目录，不能占渲染线程）。
+///
+/// 只负责"装上"：形态仍置灰，等用户点「重新扫描」——清单刷新后 `excel_ready`
+/// 才会变 true（原型第 2B 节那张表也是"装完重扫"才出结果列）。
+fn enable_excel_extension(shared: Shared, cx: &mut App) {
+    shared.say("正在安装 excel 扩展（首次要联网下载）…", cx);
+    let task = cx.background_executor().spawn(async {
+        engine::duckdb::extensions::install_to_extensions_dir(
+            engine::duckdb::extensions::ExtensionAbility::Excel,
+        )
+    });
+    cx.spawn(async move |cx| {
+        let outcome = task.await;
+        cx.update(move |cx| match outcome {
+            Ok(note) => {
+                shared.say(format!("{note}；点「重新扫描」让 excel 组可用"), cx);
+                shared.notify_host(cx);
+            }
+            Err(reason) => {
+                shared.say_error(
+                    crate::services::source_errors::explain("装 excel 扩展失败", &reason),
+                    cx,
+                );
+                shared.notify_host(cx);
+            }
+        });
+    })
+    .detach();
+}
 /// 起一次后台扫描：先把草稿收口（名字 + schema + 根），再交给后台线程。
 ///
 /// 名字空 / 没选来源时不扫，并把旧结果清掉——否则"下一步"会拿上一次的结论放行。
