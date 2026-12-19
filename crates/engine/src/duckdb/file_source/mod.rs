@@ -11,6 +11,7 @@
 
 pub mod builtin;
 pub mod install;
+pub mod lock;
 pub mod model;
 pub mod scan;
 pub mod sql;
@@ -22,6 +23,7 @@ pub use builtin::{
 pub use install::{
     install, list_objects, list_source_objects, run_sql, schema_exists, uninstall,
 };
+pub use lock::with_schema;
 pub use model::*;
 pub use scan::{MAX_NON_DATA_BYTES, classify, is_excluded, scan, unmapped_files};
 pub use sql::{

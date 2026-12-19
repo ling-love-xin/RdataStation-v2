@@ -289,3 +289,13 @@ csv/parquet/json 用 `read_csv_auto([...])` / `read_parquet([...], union_by_name
   这也是 `DROP SCHEMA … CASCADE`，用户手建的对象同样会被带走。
 - **没做的**：区分「本源产物」与「用户手建」——登记表没记对象清单，现在做不到按来源分类；
   要做得先扩 `options_json` 记产物名单，属于新一篇（且会把"手改 SQL"那条未定规则一起牵出来）。
+### 8.4.7 按 schema 的源级锁
+
+- 新模块 `engine/src/duckdb/file_source/lock.rs`：`with_schema(schema, f)`，
+  同一 schema 串行、不同 schema 并行（`Arc<Mutex<()>>` 登记在 `HashMap` 里）。
+- 接线：`install` / `run_sql` / `uninstall` 三个**公共入口**各包一层；
+  `accel::mount_lock` 保留，顺序固定「先 schema 锁、后全局锁」，两条路径一致、不成环。
+- 为什么需要：`mount_lock` 只护「装扩展 + ATTACH」这段进程级资源，挡不住
+  「同一 schema 两次操作互相覆盖」——A 在建、B 的 `DROP SCHEMA` 插进来，A 提交就看到别人的 schema。
+- **未做**：UI 的「操作中按钮禁用」（避免连点排两次队）——引擎层现在只会排队不会互相破坏，
+  界面层禁用是体验问题，不是正确性问题。

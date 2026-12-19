@@ -27,7 +27,10 @@ use super::sql::{is_managed_schema, plan, planned_objects, quote_ident};
 pub fn install(draft: &Draft, replace: bool) -> Result<Vec<InstalledObject>, String> {
     // 装扩展 / ATTACH / DDL 都动同一批进程级资源，串起来（见 `accel::mount_lock`）
     let _mount = crate::duckdb::accel::mount_lock();
-    with_memory_connection(|conn| install_with(conn, draft, replace))
+    // 源级锁（v4 第 5 条）：同一个 schema 的挂载 / 重建 / 移除串行，不同源并行。
+    crate::duckdb::file_source::lock::with_schema(&draft.schema, || {
+        with_memory_connection(|conn| install_with(conn, draft, replace))
+    })
 }
 
 /// 按**编辑器里那段 SQL**装一个文件源（第 3 步手改过的 SQL 走这里）。
@@ -40,14 +43,18 @@ pub fn run_sql(
     sql: &str,
     replace: bool,
 ) -> Result<Vec<InstalledObject>, String> {
-    let _mount = crate::duckdb::accel::mount_lock();
-    with_memory_connection(|conn| run_sql_with(conn, schema, sql, replace))
+    crate::duckdb::file_source::lock::with_schema(schema, || {
+        let _mount = crate::duckdb::accel::mount_lock();
+        with_memory_connection(|conn| run_sql_with(conn, schema, sql, replace))
+    })
 }
 
 /// 移除一个文件源（`DROP SCHEMA … CASCADE`；schema 不存在则视为已移除）。
 pub fn uninstall(schema: &str) -> Result<(), String> {
-    let _mount = crate::duckdb::accel::mount_lock();
-    with_memory_connection(|conn| uninstall_with(conn, schema))
+    crate::duckdb::file_source::lock::with_schema(schema, || {
+        let _mount = crate::duckdb::accel::mount_lock();
+        with_memory_connection(|conn| uninstall_with(conn, schema))
+    })
 }
 
 /// 清点某个 schema 里的产物（schema 不存在 → 空清单，不报错）。
