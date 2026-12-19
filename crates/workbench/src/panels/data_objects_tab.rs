@@ -135,7 +135,10 @@ pub struct DataObjectsTab {
     conn_children: HashMap<String, Arc<ConnKids>>,
     /// 正在后台列举的源（键 = 源行 key）：同一源不重复提交，展开时画「正在列举」
     loading_sources: HashSet<String>,
-    /// 每个源已经翻过几页叶子（键 = 源行 key）：`None` / 没记录 = 第一页。
+    /// 正在挂载 / 卸载中的文件源（schema 名）。同一源同一时刻只放一次操作进去：
+    /// 引擎层按 schema 串行不会互相破坏，但连点两下会排两次队——第二刀把第一刀刚建好的
+    /// 东西再拆一遍，界面看起来就是"点了没反应"。在提交前挡住，回执到达时释放。
+    busy_sources: HashSet<String>,    /// 每个源已经翻过几页叶子（键 = 源行 key）：`None` / 没记录 = 第一页。
     /// 见 [`LEAF_PAGE_SIZE`] 与 [`leaf_shown`]——叶子多了只画一页，点「显示更多」才加。
     leaf_pages: HashMap<String, usize>,
     /// 收起的树分组层（键 = 整条路径 `{源行 key}|{数据库}|{schema}`，缺哪层就少哪段）：
@@ -205,6 +208,7 @@ impl DataObjectsTab {
             source_children: HashMap::new(),
             conn_children: HashMap::new(),
             loading_sources: HashSet::new(),
+            busy_sources: HashSet::new(),
             leaf_pages: HashMap::new(),
             collapsed_schemas: HashSet::new(),
             mounted_sources: Vec::new(),
@@ -658,6 +662,42 @@ impl DataObjectsTab {
         .detach();
     }
 
+    /// 文件源挂载 / 卸载专用：提交前先 `claim_source` 占位，回执到达时释放。
+    /// 其余行为与 [`Self::watch_job`] 相同。
+    fn watch_source_job(
+        &mut self,
+        job: u64,
+        take: fn(u64) -> Option<(String, bool)>,
+        schema: String,
+        cx: &mut Context<Self>,
+    ) {
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                executor.timer(std::time::Duration::from_millis(200)).await;
+                let Some((note, ok)) = take(job) else {
+                    continue;
+                };
+                let _ = this.update(cx, |tab, cx| {
+                    tab.busy_sources.remove(&schema);
+                    if ok {
+                        tab.shared.say(note, cx);
+                        tab.shared.mark_data_objects_dirty(cx);
+                    } else {
+                        tab.shared.say_error(note, cx);
+                    }
+                    cx.notify();
+                });
+                return;
+            }
+        })
+        .detach();
+    }
+
+    /// 占住一个源的「正在操作」位；已经占着返回 `false`（连点，或上一刀还没回来）。
+    fn claim_source(&mut self, schema: &str) -> bool {
+        self.busy_sources.insert(schema.to_owned())
+    }
     /// 回执写回缓存（宿主泵调用）。`key` 仍然展开着才写——用户可能已经收起了。
     pub(crate) fn apply_kids(
         &mut self,
@@ -1453,13 +1493,26 @@ impl DataObjectsTab {
                                             "将删掉会话库里的 schema `{schema}` 及全部视图 / 物化表（也包括你在这个 schema 里手建的对象）。资产本身不动，随时可以再挂载。确定继续？"
                                         ))
                                         .on_ok(move |_window, _cx, cx| {
+                                            // 这个源上一刀还没回来就不放第二刀进去
+                                            if !entity
+                                                .update(cx, |tab, _| tab.claim_source(&schema))
+                                            {
+                                                entity.update(cx, |tab, cx| {
+                                                    tab.shared.say(
+                                                        "这个源上一次操作还没结束，稍等",
+                                                        cx,
+                                                    )
+                                                });
+                                                return true;
+                                            }
                                             let job = crate::services::builtin_sources::submit_unmount(
                                                 schema.clone(),
                                             );
                                             entity.update(cx, |tab, cx| {
-                                                tab.watch_job(
+                                                tab.watch_source_job(
                                                     job,
                                                     crate::services::builtin_sources::take_for,
+                                                    schema.clone(),
                                                     cx,
                                                 )
                                             });
@@ -1468,25 +1521,35 @@ impl DataObjectsTab {
                                 });
                                 return;
                             }
-                            // 内置源的资产来自登记册，界面不选文件：挂载 = 按默认范围重建视图
-                            let job = if mounted {
-                                crate::services::builtin_sources::submit_unmount(schema.clone())
-                            } else {
-                                let root = entity
-                                    .read(cx)
-                                    .shared
-                                    .project
-                                    .borrow()
-                                    .as_ref()
-                                    .map(|project| project.root.clone());
-                                crate::services::builtin_sources::submit_mount(
-                                    schema.clone(),
-                                    root,
-                                    engine::duckdb::file_source::BuiltinScope::default(),
-                                )
-                            };
+                            // 内置源的资产来自登记册，界面不选文件：挂载 = 按默认范围重建视图。
+                            // 卸载那一支在上面已经 `return` 了（要确认），这里只剩挂载。
+                            if !entity.update(cx, |tab, _| tab.claim_source(&schema)) {
+                                entity.update(cx, |tab, cx| {
+                                    tab.shared
+                                        .say("这个源上一次操作还没结束，稍等", cx)
+                                });
+                                window.refresh();
+                                return;
+                            }
+                            let root = entity
+                                .read(cx)
+                                .shared
+                                .project
+                                .borrow()
+                                .as_ref()
+                                .map(|project| project.root.clone());
+                            let job = crate::services::builtin_sources::submit_mount(
+                                schema.clone(),
+                                root,
+                                engine::duckdb::file_source::BuiltinScope::default(),
+                            );
                             entity.update(cx, |tab, cx| {
-                                tab.watch_job(job, crate::services::builtin_sources::take_for, cx)
+                                tab.watch_source_job(
+                                    job,
+                                    crate::services::builtin_sources::take_for,
+                                    schema.clone(),
+                                    cx,
+                                )
                             });
                             window.refresh();
                         }),
@@ -1876,6 +1939,18 @@ impl DataObjectsTab {
                                     menu = menu.item(
                                         PopupMenuItem::new(format!("按「{label}」重新挂载")).on_click(
                                             move |_, window, cx| {
+                                                if !entity.update(cx, |tab, _| {
+                                                    tab.claim_source(&schema)
+                                                }) {
+                                                    entity.update(cx, |tab, cx| {
+                                                        tab.shared.say(
+                                                            "这个源上一次操作还没结束，稍等",
+                                                            cx,
+                                                        )
+                                                    });
+                                                    window.refresh();
+                                                    return;
+                                                }
                                                 let root = entity
                                                     .read(cx)
                                                     .shared
@@ -1889,9 +1964,10 @@ impl DataObjectsTab {
                                                     scope,
                                                 );
                                                 entity.update(cx, |tab, cx| {
-                                                    tab.watch_job(
+                                                    tab.watch_source_job(
                                                         job,
                                                         crate::services::builtin_sources::take_for,
+                                                        schema.clone(),
                                                         cx,
                                                     )
                                                 });

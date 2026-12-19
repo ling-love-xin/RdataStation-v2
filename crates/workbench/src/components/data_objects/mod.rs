@@ -721,6 +721,12 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
         let reason: Option<String> = match (&collected.file_source_error, installed) {
             // 清点失败 ≠ 源没了：说清是"没读到"，别让用户去删一个其实还在的源
             (Some(error), _) => Some(format!("会话库读不到：{error}")),
+            // 未挂载：登记行里有**上次挂成几张**（`table_count`，挂载成功后写的），
+            // 比只说"没有 schema"有用——用户能分清"从未挂过"和"挂过但对象没了"。
+            (None, false) if row.table_count > 0 => Some(format!(
+                "未挂载 · 上次挂成 {} 张 · 需重新挂载",
+                row.table_count
+            )),
             (None, false) => Some(format!(
                 "会话库里没有 schema `{}` · 重新挂载这个源",
                 row.schema_name
@@ -2239,6 +2245,23 @@ mod tests {
         let mut collected = sample();
         collected.file_source_objects.clear();
         let rows = objects(&collected);
+        let row = rows
+            .iter()
+            .find(|row| row.key == "filesrc:src_sales")
+            .expect("文件源行");
+        // 登记行里记着上次挂成几张（`table_count`）：行上说这个数，比只说"没有 schema"有用
+        assert!(
+            matches!(&row.state, State::Failed(why) if why.contains("上次挂成 2 张") && why.contains("需重新挂载")),
+            "{:?}",
+            row.state
+        );
+        // 从来没挂成过（`table_count == 0`）：只能老实说会话库里没有这个 schema
+        let mut never = sample();
+        never.file_source_objects.clear();
+        for row in &mut never.file_sources {
+            row.table_count = 0;
+        }
+        let rows = objects(&never);
         let row = rows
             .iter()
             .find(|row| row.key == "filesrc:src_sales")
