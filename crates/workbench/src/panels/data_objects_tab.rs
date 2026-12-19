@@ -1541,7 +1541,8 @@ impl DataObjectsTab {
                             let job = crate::services::builtin_sources::submit_mount(
                                 schema.clone(),
                                 root,
-                                engine::duckdb::file_source::BuiltinScope::default(),
+                                None, // 按上次挂载用的范围（没登记过 = 只取最新版）
+                                None,
                             );
                             entity.update(cx, |tab, cx| {
                                 tab.watch_source_job(
@@ -1986,7 +1987,8 @@ impl DataObjectsTab {
                                                 let job = crate::services::builtin_sources::submit_mount(
                                                     schema.clone(),
                                                     root,
-                                                    scope,
+                                                    Some(scope),
+                                                    None,
                                                 );
                                                 entity.update(cx, |tab, cx| {
                                                     tab.watch_source_job(

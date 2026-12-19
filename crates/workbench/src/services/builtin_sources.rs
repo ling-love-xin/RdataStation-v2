@@ -34,14 +34,31 @@ static NEXT_JOB: AtomicU64 = AtomicU64::new(1);
 static OUTCOMES: Mutex<Vec<(u64, String, bool)>> = Mutex::new(Vec::new());
 
 /// 提交一次「挂载内置源」。
-pub fn submit_mount(schema: String, project_root: Option<PathBuf>, scope: BuiltinScope) -> u64 {
+///
+/// scope = None 表示「按上次挂载用的范围」：读登记行里的 scope 偏好，
+/// 没登记过就回默认（只取最新版）。右键菜单选档时传 Some(..)，那是显式覆盖。
+pub fn submit_mount(
+    schema: String,
+    project_root: Option<PathBuf>,
+    scope: Option<BuiltinScope>,
+    display: Option<String>,
+) -> u64 {
+    let scope = scope.unwrap_or_else(|| match project_root.as_deref() {
+        Some(root) => saved_scope(root, &schema),
+        None => BuiltinScope::default(),
+    });
     let job = NEXT_JOB.fetch_add(1, Ordering::Relaxed);
     let schema_for_worker = schema.clone();
     std::thread::Builder::new()
         .name(format!("rds-builtin-source-{schema}"))
         .stack_size(16 * 1024 * 1024)
         .spawn(move || {
-            let outcome = mount(&schema_for_worker, project_root.as_deref(), scope);
+            let outcome = mount(
+                &schema_for_worker,
+                project_root.as_deref(),
+                scope,
+                display.as_deref(),
+            );
             let (note, ok) = match outcome {
                 Ok(note) => (note, true),
                 Err(reason) => (
@@ -95,15 +112,82 @@ fn push(job: u64, note: String, ok: bool) {
     outcomes.push((job, note, ok));
 }
 
+/// 内置源上次挂载用的范围（存在登记行 `options_json` 的 `scope` 键里）。
+///
+/// 没登记 / 没这个键 / JSON 坏了 → 默认（只取最新版）。范围是偏好不是真相：
+/// 读不懂就回默认，不让挂载因为偏好坏了而失败。
+pub fn saved_scope(project_root: &Path, schema: &str) -> BuiltinScope {
+    use engine::persistence::analysis_file_sources as registry;
+    let Some(row) = registry::open_in_project(project_root)
+        .ok()
+        .and_then(|db| registry::find_by_schema(&db, schema).ok().flatten())
+    else {
+        return BuiltinScope::default();
+    };
+    serde_json::from_str::<serde_json::Value>(&row.options_json)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("scope")
+                .and_then(|scope| scope.as_str())
+                .map(BuiltinScope::from_str)
+        })
+        .unwrap_or_default()
+}
+
+/// 记住这次挂载用的范围；内置源不写登记的规矩**只让位给"偏好"**这一件事。
+///
+/// `display` 是面板此刻显示的名字：首次落行时用它，避免写死另一份默认名口径。
+pub fn remember_scope(
+    project_root: &Path,
+    schema: &str,
+    scope: BuiltinScope,
+    display: Option<&str>,
+) -> Result<(), String> {
+    use engine::persistence::analysis_file_sources as registry;
+    let db = registry::open_in_project(project_root).map_err(|error| error.to_string())?;
+    let options = format!("{{\"scope\":\"{}\"}}", scope.as_str());
+    match registry::find_by_schema(&db, schema).map_err(|error| error.to_string())? {
+        Some(row) => {
+            registry::update(&db, &row.id, None, Some(&options), None)
+                .map_err(|error| error.to_string())?;
+        }
+        None => {
+            let name = display
+                .map(str::to_string)
+                .unwrap_or_else(|| default_display(schema));
+            let mut row = registry::FileSourceRow::new(&name, schema, Vec::new(), &options);
+            row.table_count = 0;
+            registry::insert(&db, &row).map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// 没有面板名可借时的兜底显示名（内置源首落行且调用方没给名字）。
+fn default_display(schema: &str) -> String {
+    match schema {
+        PROJECT_SCHEMA => "项目文件".to_string(),
+        _ => "全局资产".to_string(),
+    }
+}
 /// 挂载：清单 → 计划 → 执行（`replace = true`：内置源按定义重建）。
 pub fn mount(
     schema: &str,
     project_root: Option<&Path>,
     scope: BuiltinScope,
+    display: Option<&str>,
 ) -> Result<String, String> {
     let (sql, items) = plan(schema, project_root, scope)?;
     let objects = engine::duckdb::file_source::run_sql(schema, &sql, true)?;
     let views = objects.iter().filter(|object| object.is_view()).count();
+    // 记住这次用的范围（与用户文件源「源定义持久」一致：下次挂载按上次的来）。
+    // 写登记失败不算挂载失败——视图已经建好了，这里只记一条 warn。
+    if let Some(root) = project_root
+        && let Err(reason) = remember_scope(root, schema, scope, display)
+    {
+        tracing::warn!("记住内置源范围失败（挂载本身已成功）：{reason}");
+    }
     Ok(format!(
         "已挂载到会话库 `memory`：`{schema}` 下 {} 张视图（{} 个资产，退出即失）：{}",
         views,
@@ -349,6 +433,24 @@ mod tests {
     fn project_source_needs_a_project_root() {
         let error = plan(PROJECT_SCHEMA, None, BuiltinScope::Latest).expect_err("缺项目根");
         assert!(error.contains("没有打开项目"), "{error}");
+    }
+
+    #[test]
+    fn scope_preference_round_trips_through_registry() {
+        let root = std::env::temp_dir().join(format!(
+            "rds-builtin-scope-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        // 没登记过 = 默认（只取最新版）
+        assert_eq!(saved_scope(&root, PROJECT_SCHEMA), BuiltinScope::default());
+        remember_scope(&root, PROJECT_SCHEMA, BuiltinScope::AllVersions, Some("项目文件"))
+            .expect("首次落行应成功");
+        assert_eq!(saved_scope(&root, PROJECT_SCHEMA), BuiltinScope::AllVersions);
+        // 第二次只更新偏好，不新落一行
+        remember_scope(&root, PROJECT_SCHEMA, BuiltinScope::MergeAll, None).expect("更新应成功");
+        assert_eq!(saved_scope(&root, PROJECT_SCHEMA), BuiltinScope::MergeAll);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
