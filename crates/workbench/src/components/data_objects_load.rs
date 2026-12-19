@@ -471,6 +471,107 @@ pub fn open_rename_catalog_dialog(
     });
 }
 
+/// 内置文件源（`project` / `global`）改显示名。
+///
+/// 只改面板上叫它什么：schema 不动（`project.P_x` 这类限定名照旧），绑定 / 卸载状态也不动。
+/// 第一次改名会写一条登记行（见 `builtin_sources::rename`），所以重开项目名字还在。
+pub fn open_rename_file_source_dialog(
+    shared: &Shared,
+    schema: &str,
+    current: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    use gpui_kit::base::StyledExt as _;
+    use gpui_kit::component::button::Button;
+    use gpui_kit::component::dialog::DialogFooter;
+    use gpui_kit::component::input::{Input, InputState};
+    use gpui_kit::component::ActiveTheme as _;
+    use gpui_kit::prelude::FluentBuilder as _;
+    use gpui_kit::{AppContext as _, ParentElement as _, Styled as _, div};
+
+    let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("新的显示名"));
+    name_input.update(cx, |state, cx| state.set_value(current.to_string(), window, cx));
+
+    let shared_owned = shared.clone();
+    let schema_owned = schema.to_string();
+    let error_slot: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let submit = {
+        let input = name_input.clone();
+        let shared = shared_owned.clone();
+        let schema = schema_owned.clone();
+        let error_slot = error_slot.clone();
+        move |cx: &mut App| -> bool {
+            let wanted = input.read(cx).value().trim().to_string();
+            let Some(root) = shared.project_root() else {
+                *error_slot.borrow_mut() = Some("还没有打开项目：内置源的名字存在项目里".to_string());
+                return false;
+            };
+            match crate::services::builtin_sources::rename(&root, &schema, &wanted) {
+                Ok(name) => {
+                    *error_slot.borrow_mut() = None;
+                    shared.say(format!("已把 `{schema}` 显示名改成 {name}"), cx);
+                    refresh(&shared, cx);
+                    true
+                }
+                Err(reason) => {
+                    *error_slot.borrow_mut() = Some(reason);
+                    false
+                }
+            }
+        }
+    };
+    let submit_for_frame = submit.clone();
+    let submit_key = submit.clone();
+
+    window.open_dialog(cx, move |dialog, _window, cx| {
+        let muted = cx.theme().colors.muted_foreground;
+        let error = error_slot.borrow().clone();
+        let ok = submit_for_frame.clone();
+        let enter = submit_key.clone();
+        dialog
+            .title("重命名内置文件源")
+            .child(
+                div()
+                    .v_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("只改面板上叫它什么：schema（`project` / `global`）与 \
+                                   已经挂出来的视图都不变，SQL 里写的限定名照旧。"),
+                    )
+                    .child(Input::new(&name_input))
+                    .when_some(error, |el, reason| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().colors.danger)
+                                .child(reason),
+                        )
+                    }),
+            )
+            .footer(
+                DialogFooter::new()
+                    .child(
+                        Button::new("rename-file-source-cancel")
+                            .label("取消")
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(Button::new("rename-file-source-ok").label("保存").on_click(
+                        move |_, window, cx| {
+                            if ok(cx) {
+                                window.close_dialog(cx);
+                            }
+                        },
+                    )),
+            )
+            .on_ok(move |_, _window, cx| enter(cx))
+            .on_cancel(|_, _, _| true)
+    });
+}
 /// 改登记表里的别名，并把运行态跟上去（**一处闭环**：谁写库、谁重挂、失败怎么回滚）。
 ///
 /// 顺序是刻意的：**先写登记**（唯一索引在库那一层挡住重名），再让实例换名；

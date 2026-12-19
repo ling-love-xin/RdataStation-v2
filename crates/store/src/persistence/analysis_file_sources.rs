@@ -375,6 +375,38 @@ mod tests {
         )
     }
 
+
+    /// 内置源的显示名也住这张表（第一次改名时现建一条）：`project` / `global`
+    /// 不是特殊行，照常插入、照常改名，重名一样被唯一索引挡住。
+    #[test]
+    fn builtin_schema_can_be_registered_and_renamed() {
+        let c = conn();
+        let mut builtin =
+            FileSourceRow::new("我的项目 · 文件", "project", Vec::new(), r#"{"scope":"latest"}"#);
+        builtin.table_count = 0;
+        insert(&c, &builtin).expect("insert builtin");
+        assert!(is_builtin_schema("project"));
+        assert_eq!(
+            find_by_schema(&c, "project")
+                .expect("find")
+                .map(|row| row.display_name),
+            Some("我的项目 · 文件".to_string())
+        );
+        update(&c, &builtin.id, Some("销售项目文件"), None, None).expect("rename");
+        assert_eq!(
+            find_by_schema(&c, "project")
+                .expect("find")
+                .map(|row| row.display_name),
+            Some("销售项目文件".to_string())
+        );
+        // 改名不动 schema（SQL 里的 `project.P_x` 照旧）
+        assert_eq!(
+            find_by_schema(&c, "project")
+                .expect("find")
+                .map(|row| row.schema_name),
+            Some("project".to_string())
+        );
+    }
     #[test]
     fn insert_list_and_find() {
         let c = conn();

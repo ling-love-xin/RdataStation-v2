@@ -1927,6 +1927,21 @@ impl DataObjectsTab {
                             // 内置文件源：范围三档。挂载即按所选范围重建（`submit_mount` 先 DROP 再建），
                             // 所以点了就是"换成这个范围"，不必先卸载。
                             if let Some(schema) = builtin_schema.clone() {
+                                // 改名只改显示名：schema 与已挂出来的视图都不动
+                                let rename_schema = schema.clone();
+                                let rename_current = label.clone();
+                                let rename_shared = shared.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(tr("重命名…")).on_click(move |_, window, cx| {
+                                        crate::components::data_objects_load::open_rename_file_source_dialog(
+                                            &rename_shared,
+                                            &rename_schema,
+                                            &rename_current,
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                                );
                                 use engine::duckdb::file_source::BuiltinScope;
                                 let scopes = [
                                     (BuiltinScope::Latest, tr("只取最新版（一个资产一张）")),

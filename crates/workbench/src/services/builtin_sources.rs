@@ -125,6 +125,47 @@ pub fn unmount(schema: &str) -> Result<String, String> {
     ))
 }
 
+
+/// 改内置源的**显示名**（`project` / `global`）。
+///
+/// 内置源平常不写登记（schema 是保留字，资产来自登记册 / 全局库），但"改名字"需要一个
+/// 落脚处，所以第一次改名时**现建一条登记行**（`roots` 空、`sql_text` 空——它不代表
+/// "能加源"，只是名字的家）；之后面板 `collect` 有登记就用登记的名字。
+///
+/// 只改显示名，不动 `schema_name`：schema 是 SQL 引用名（`project.P_x`），改名要连带
+/// `ALTER`/重建视图，不在这件事的范围内。
+pub fn rename(project_root: &Path, schema: &str, display: &str) -> Result<String, String> {
+    use engine::persistence::analysis_file_sources as registry;
+
+    let wanted = display.trim();
+    if wanted.is_empty() {
+        return Err("名字不能为空".to_string());
+    }
+    if !matches!(schema, PROJECT_SCHEMA | GLOBAL_SCHEMA) {
+        return Err(format!("内置源只有 `project` / `global`，收到 `{schema}`"));
+    }
+    let db = registry::open_in_project(project_root).map_err(|error| error.to_string())?;
+    match registry::find_by_schema(&db, schema).map_err(|error| error.to_string())? {
+        Some(row) => {
+            if row.display_name == wanted {
+                return Ok(wanted.to_string());
+            }
+            registry::update(&db, &row.id, Some(wanted), None, None)
+                .map_err(|error| error.to_string())?;
+        }
+        None => {
+            let mut row = registry::FileSourceRow::new(
+                wanted,
+                schema,
+                Vec::new(),
+                &format!("{{\"scope\":\"{}\"}}", BuiltinScope::default().as_str()),
+            );
+            row.table_count = 0;
+            registry::insert(&db, &row).map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(wanted.to_string())
+}
 /// 清单 + 计划（纯计算 + 只读登记册，可单测）。
 pub fn plan(
     schema: &str,

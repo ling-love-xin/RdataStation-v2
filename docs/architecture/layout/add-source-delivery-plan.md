@@ -316,3 +316,17 @@ csv/parquet/json 用 `read_csv_auto([...])` / `read_parquet([...], union_by_name
   挡在提交点是唯一可靠的。按钮视觉置灰留作后续（需要 `Button::disabled` 的确认）。
 - **未覆盖**：「移除这个源…」（走 `watch_file_source`，没有 schema 参数可释放）；
   它前面有确认框、且登记行删除是幂等的，风险低于连点挂载。
+
+### 8.4.9 内置源改显示名
+
+- `services/builtin_sources.rs` 加 `rename(root, schema, display)`：只允许 `project` / `global`，
+  空名拒绝；**首次改名现建一条登记行**（`roots` 空、`sql_text` 空、`table_count = 0`），
+  已有行就 `update(display_name)`。面板 `collect` 本来就有「有登记用登记名、没有用默认名」的分支，
+  所以不需要第二套取名字的逻辑；`FileSourceRow` 合成逻辑也会因为「schema 已登记」自动跳过，不会出重行。
+- 只改显示名，**不动 `schema_name`**：`project.P_x` 这类限定名是 SQL 契约，改名要连带
+  `ALTER SCHEMA` / 重建视图，且正在用它的文档会话会被拒——不在"起个名"的范围里。
+- 入口：文件层 `project` / `global` 行右键「重命名…」→ `open_rename_file_source_dialog`
+  （输入框 + 行内错误提示，模板抄 catalog 改名那个弹窗），保存后 `refresh`。
+- 单测：`analysis_file_sources::builtin_schema_can_be_registered_and_renamed`
+  （内置 schema 能插、能改名、schema_name 不变）。
+- **未做**：改「视图范围」持久化。范围仍然是「点了就换、下次挂载回默认 latest」。
