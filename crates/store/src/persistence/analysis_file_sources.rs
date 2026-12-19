@@ -2,12 +2,14 @@
 //!
 //! 口径见 `docs/architecture/layout/add-source-spec.md`：
 //!
-//! - 一个文件源 = 项目分析库里的**一个 schema** `src_<slug>`，整建整删。
-//! - 本模块只存"这个源是怎么来的"（显示名 / schema / 根路径 / 选项）；**不存表清单**——
+//! - 一个文件源 = 会话实例 `memory` 里的**一个 schema**（用户源 `src_<slug>`，内置 `project` /
+//!   `global`），整建整删；对象本体不落库，退出即失。
+//! - 本模块存**源定义**（显示名 / schema / 根路径 / 选项 / `sql_text`）；**不存表清单**——
 //!   产物以 `information_schema` 为唯一真相源，存一份必然与实例漂移。
 //! - 数据库源（`kind='conn'`）仍走 [`super::analysis_sources`]，不在这里重复登记。
 //!
-//! 迁移：`crates/store/migrations/project_meta/045_analysis_file_sources.sql`；
+//! 迁移：`crates/store/migrations/project_meta/045_analysis_file_sources.sql`（表）、
+//! `046_analysis_file_sources_sql.sql`（`sql_text`，v4）；
 //! [`ensure_tables`] 作回退修复（迁移没跑也能读写，与 `analysis_sources` 同一做法）。
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -32,6 +34,9 @@ pub struct FileSourceRow {
     /// 扫描与编排选项的原始 JSON。本模块不解读它——写入方（向导）自己序列化，
     /// 重建源时原样取回；这样加字段不需要动登记表。
     pub options_json: String,
+    /// 源定义的 DDL 原文（CREATE SCHEMA/VIEW/TABLE …；手改后就是手改的那段）。
+    /// 挂载 = 执行这段；资产变化**不自动覆盖**它。
+    pub sql_text: String,
     /// 最近一次登记时的产物数（只作展示，不是真相源）。
     pub table_count: i64,
     pub created_at: String,
@@ -47,6 +52,7 @@ impl FileSourceRow {
             schema_name: schema_name.to_string(),
             roots,
             options_json: options_json.to_string(),
+            sql_text: String::new(),
             table_count: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -63,6 +69,7 @@ pub fn ensure_tables(conn: &Connection) -> Result<(), CoreError> {
             schema_name   TEXT NOT NULL,
             roots_json    TEXT NOT NULL,
             options_json  TEXT NOT NULL DEFAULT '{}',
+            sql_text      TEXT NOT NULL DEFAULT '',
             table_count   INTEGER NOT NULL DEFAULT 0,
             created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -72,7 +79,31 @@ pub fn ensure_tables(conn: &Connection) -> Result<(), CoreError> {
         CREATE UNIQUE INDEX IF NOT EXISTS idx_analysis_file_sources_name
             ON analysis_file_sources(display_name);",
     )
-    .map_err(|e| storage_err("ensure_tables", e.to_string()))
+    .map_err(|e| storage_err("ensure_tables", e.to_string()))?;
+    // 老库（只跑过 045）补列：SQLite 没有 ADD COLUMN IF NOT EXISTS，按 `PRAGMA` 先看再补。
+    if !has_sql_text_column(conn)? {
+        conn.execute(
+            "ALTER TABLE analysis_file_sources ADD COLUMN sql_text TEXT NOT NULL DEFAULT ''",
+            [],
+        )
+        .map_err(|e| storage_err("ensure_tables", e.to_string()))?;
+    }
+    Ok(())
+}
+
+fn has_sql_text_column(conn: &Connection) -> Result<bool, CoreError> {
+    let mut statement = conn
+        .prepare("PRAGMA table_info(analysis_file_sources)")
+        .map_err(|e| storage_err("table_info", e.to_string()))?;
+    let names = statement
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| storage_err("table_info", e.to_string()))?;
+    for name in names {
+        if name.map_err(|e| storage_err("table_info", e.to_string()))? == "sql_text" {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// 读**某个项目**的文件源登记：`{project_root}/.RSmeta/project.db`，同步、一次性连接。
@@ -103,7 +134,7 @@ pub fn list(conn: &Connection) -> Result<Vec<FileSourceRow>, CoreError> {
     ensure_tables(conn)?;
     let mut stmt = conn
         .prepare(
-            "SELECT id, display_name, schema_name, roots_json, options_json, table_count,
+            "SELECT id, display_name, schema_name, roots_json, options_json, sql_text, table_count,
                     created_at, updated_at
              FROM analysis_file_sources ORDER BY display_name",
         )
@@ -123,7 +154,7 @@ pub fn list(conn: &Connection) -> Result<Vec<FileSourceRow>, CoreError> {
 pub fn find(conn: &Connection, id: &str) -> Result<Option<FileSourceRow>, CoreError> {
     ensure_tables(conn)?;
     conn.query_row(
-        "SELECT id, display_name, schema_name, roots_json, options_json, table_count,
+        "SELECT id, display_name, schema_name, roots_json, options_json, sql_text, table_count,
                 created_at, updated_at
          FROM analysis_file_sources WHERE id = ?1",
         params![id],
@@ -137,7 +168,7 @@ pub fn find(conn: &Connection, id: &str) -> Result<Option<FileSourceRow>, CoreEr
 pub fn find_by_schema(conn: &Connection, schema: &str) -> Result<Option<FileSourceRow>, CoreError> {
     ensure_tables(conn)?;
     conn.query_row(
-        "SELECT id, display_name, schema_name, roots_json, options_json, table_count,
+        "SELECT id, display_name, schema_name, roots_json, options_json, sql_text, table_count,
                 created_at, updated_at
          FROM analysis_file_sources WHERE schema_name = ?1",
         params![schema],
@@ -160,14 +191,15 @@ pub fn insert(conn: &Connection, row: &FileSourceRow) -> Result<(), CoreError> {
         .map_err(|e| storage_err("insert", format!("根路径序列化失败：{e}")))?;
     conn.execute(
         "INSERT INTO analysis_file_sources
-            (id, display_name, schema_name, roots_json, options_json, table_count)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            (id, display_name, schema_name, roots_json, options_json, sql_text, table_count)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             row.id,
             row.display_name,
             row.schema_name,
             roots_json,
             row.options_json,
+            row.sql_text,
             row.table_count,
         ],
     )
@@ -215,6 +247,28 @@ pub fn update(
             storage_err("update", e.to_string())
         }
     })
+}
+
+/// 只改「源定义 SQL」（手改 / 按资产重建之后调用）。返回是否命中一行。
+///
+/// 与 [`update`] 分开：改 SQL 不该顺带改显示名或产物数，调用点也完全不同。
+pub fn set_sql(conn: &Connection, id: &str, sql: &str) -> Result<bool, CoreError> {
+    ensure_tables(conn)?;
+    conn.execute(
+        "UPDATE analysis_file_sources SET sql_text = ?2, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?1",
+        params![id, sql],
+    )
+    .map(|n| n > 0)
+    .map_err(|e| storage_err("set_sql", e.to_string()))
+}
+
+/// 内置源（项目文件 / 全局资产）的 schema 名是保留字，不可移除、不与用户源抢名。
+pub const BUILTIN_SCHEMAS: [&str; 2] = ["project", "global"];
+
+/// 是不是内置源的 schema 名。
+pub fn is_builtin_schema(name: &str) -> bool {
+    BUILTIN_SCHEMAS.iter().any(|builtin| builtin.eq_ignore_ascii_case(name))
 }
 
 /// 删登记（**不碰实例**：`DROP SCHEMA` 是运行态动作，由上层先删对象再删行）。
@@ -270,9 +324,10 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FileSourceRow> {
         schema_name: row.get(2)?,
         roots,
         options_json: row.get(4)?,
-        table_count: row.get(5)?,
-        created_at: row.get(6)?,
-        updated_at: row.get(7)?,
+        sql_text: row.get(5)?,
+        table_count: row.get(6)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
     })
 }
 
@@ -394,6 +449,38 @@ mod tests {
         assert_eq!(schemas, vec!["src_b".to_string()]);
         let names = taken_names(&c, None).expect("names");
         assert_eq!(names.len(), 2);
+    }
+
+    #[test]
+    fn sql_text_round_trips_and_is_independent_of_update() {
+        let c = conn();
+        let mut a = row("有 SQL", "src_sql");
+        a.sql_text = "CREATE SCHEMA IF NOT EXISTS \"src_sql\";".to_string();
+        insert(&c, &a).expect("insert");
+        assert_eq!(
+            find(&c, &a.id).expect("find").expect("row").sql_text,
+            "CREATE SCHEMA IF NOT EXISTS \"src_sql\";"
+        );
+        // 改名不动 SQL
+        assert!(update(&c, &a.id, Some("新名"), None, None).expect("update"));
+        assert_eq!(
+            find(&c, &a.id).expect("find").expect("row").sql_text,
+            "CREATE SCHEMA IF NOT EXISTS \"src_sql\";"
+        );
+        // 手改只动 SQL
+        assert!(set_sql(&c, &a.id, "CREATE VIEW \"src_sql\".\"v\" AS SELECT 1;").expect("set"));
+        let got = find(&c, &a.id).expect("find").expect("row");
+        assert_eq!(got.sql_text, "CREATE VIEW \"src_sql\".\"v\" AS SELECT 1;");
+        assert_eq!(got.display_name, "新名", "set_sql 不该碰显示名");
+        assert!(!set_sql(&c, "nope", "SELECT 1").expect("miss"), "不存在的 id 返回 false");
+    }
+
+    #[test]
+    fn builtin_schemas_are_reserved() {
+        assert!(is_builtin_schema("project"));
+        assert!(is_builtin_schema("GLOBAL"));
+        assert!(!is_builtin_schema("src_x"));
+        assert!(!is_builtin_schema("analytics"));
     }
 
     #[test]
