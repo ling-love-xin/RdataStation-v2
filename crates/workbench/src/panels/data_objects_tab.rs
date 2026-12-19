@@ -1438,6 +1438,36 @@ impl DataObjectsTab {
                         .ghost()
                         .label(if mounted { tr("卸载") } else { tr("挂载") })
                         .on_click(move |_, window, cx| {
+                            // 内置源卸载 = `DROP SCHEMA … CASCADE`：会连带删掉用户在这个 schema 里
+                            // 手建的对象。挂载是纯重建、没有损失，所以只有卸载要确认。
+                            if mounted {
+                                let entity_confirm = entity.clone();
+                                let schema_confirm = schema.clone();
+                                window.open_alert_dialog(cx, move |alert, _window, _cx| {
+                                    let entity = entity_confirm.clone();
+                                    let schema = schema_confirm.clone();
+                                    alert
+                                        .confirm()
+                                        .title(tr("卸载内置文件源"))
+                                        .description(format!(
+                                            "将删掉会话库里的 schema `{schema}` 及全部视图 / 物化表（也包括你在这个 schema 里手建的对象）。资产本身不动，随时可以再挂载。确定继续？"
+                                        ))
+                                        .on_ok(move |_window, _cx, cx| {
+                                            let job = crate::services::builtin_sources::submit_unmount(
+                                                schema.clone(),
+                                            );
+                                            entity.update(cx, |tab, cx| {
+                                                tab.watch_job(
+                                                    job,
+                                                    crate::services::builtin_sources::take_for,
+                                                    cx,
+                                                )
+                                            });
+                                            true
+                                        })
+                                });
+                                return;
+                            }
                             // 内置源的资产来自登记册，界面不选文件：挂载 = 按默认范围重建视图
                             let job = if mounted {
                                 crate::services::builtin_sources::submit_unmount(schema.clone())
@@ -1982,7 +2012,7 @@ impl DataObjectsTab {
                                                         .confirm()
                                                         .title(tr("移除文件源"))
                                                         .description(format!(
-                                                            "将删除分析库里的 schema `{schema}`（含里面的全部视图 / 物化表）以及 `{display}` 的登记行。源文件本身不动。确定继续？"
+                                                            "将删除会话库里的 schema `{schema}`（含里面的全部视图 / 物化表，**包括你在这个 schema 里手建的对象**）以及 `{display}` 的登记行。源文件本身不动；会话退出后这些对象本来也会消失，但手建的视图不会再有。确定继续？"
                                                         ))
                                                         .on_ok(move |_window, _cx, cx| {
                                                             let schema = schema.clone();

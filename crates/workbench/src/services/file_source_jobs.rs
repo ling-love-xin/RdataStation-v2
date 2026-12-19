@@ -263,13 +263,22 @@ fn register(
 
 /// 真活儿：先删 schema，成功再删登记（失败不删行）。
 pub fn remove(project_root: &Path, id: &str, schema: &str) -> Result<String, String> {
+    // 先清点：`uninstall` 是 `DROP SCHEMA … CASCADE`，里面可能还有用户手建的视图 / 表。
+    // 删之前把数量取出来，回执里写清"删了几个"（拿不到清单不算失败，照删）。
+    let doomed = engine::duckdb::file_source::list_objects(schema)
+        .map(|objects| objects.len())
+        .unwrap_or(0);
     engine::duckdb::file_source::uninstall(schema)?;
     let conn = analysis_file_sources::open_in_project(project_root)
         .map_err(|error| format!("分析库已删，但打开项目库失败：{error}"))?;
     match analysis_file_sources::delete(&conn, id) {
-        Ok(true) => Ok(format!("已移除文件源 `{schema}`（源文件没动）")),
+        Ok(true) => Ok(format!(
+            "已移除文件源 `{schema}`：删掉 {doomed} 个对象（源文件没动）"
+        )),
         // 行已经不在：schema 也删干净了，按成功算（幂等）
-        Ok(false) => Ok(format!("schema `{schema}` 已删（登记行此前已不在）")),
+        Ok(false) => Ok(format!(
+            "schema `{schema}` 已删（{doomed} 个对象；登记行此前已不在）"
+        )),
         Err(error) => Err(format!("schema 已删，但登记行删除失败：{error}")),
     }
 }
