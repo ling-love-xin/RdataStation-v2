@@ -516,7 +516,10 @@ mod tests {
         std::fs::write(&csv, "id,name\n1,a\n").expect("写 csv");
         let path = csv.to_str().expect("路径").to_string();
 
-        let alias = engine::duckdb::file_view::load_file_global(&path).expect("加载");
+        // `load_file_global` 已随数据文件的 `f_*` 老路删除（v2-5）：这里用显式别名建视图，
+        // 测的仍是「切项目把文件视图清干净」这个清场口
+        let alias = engine::duckdb::file_view::alias_for(&path);
+        engine::duckdb::file_view::load_file_as_global(&path, &alias).expect("加载");
         assert!(file_view_alive(&alias), "前置条件：视图应当已建好");
 
         let mut cleared = false;

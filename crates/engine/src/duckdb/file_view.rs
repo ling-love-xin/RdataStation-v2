@@ -191,16 +191,6 @@ pub fn try_clear_file_views_global() -> Option<usize> {
     }
 }
 
-/// 在进程单例上加载（事件路径调用：首次读文件会有 I/O）
-pub fn load_file_global(path: &str) -> Result<String, CoreError> {
-    let conn = crate::duckdb::manager::DuckDBManager::global()
-        .lock()
-        .map_err(|_| CoreError::common(CommonError::General("内存库连接锁被污染".to_string())))?;
-    let alias = load_file(&conn, path)?;
-    note_file_entry(&alias, path, false);
-    Ok(alias)
-}
-
 /// 用**指定别名**把文件挂成视图（历史版本「用 vN 分析」用）。
 ///
 /// 为什么要单独一个入口：历史副本与原文件同名，`alias_for` 会算出同一个视图名，

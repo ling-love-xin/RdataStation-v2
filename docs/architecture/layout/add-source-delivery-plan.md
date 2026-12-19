@@ -215,7 +215,7 @@ csv/parquet/json 用 `read_csv_auto([...])` / `read_parquet([...], union_by_name
 | v2-2 | `memory` 执行面：`install / run_sql / list_objects / uninstall` 全部改会话实例；撤语句白名单 | ✅ `d04c30ec` |
 | v2-4 | 内置源 `project` / `global`：`P_` / `G_` 命名、最新版 / 全部版本 / 合并一张；面板行 + 挂载/卸载 | ✅ `7c9b73ac` |
 | v2-3 | 资产变化去抖刷新（300–500ms）+ 失败原因枚举化（凭据/扩展/路径/CAS/权限/语法/别名/未知） | ⏳ 未做 |
-| v2-5 | 文件层只留文件源；删 `f_*` 老路（编辑器入口 + `load_file_global` 全链） | ⏳ 未做 |
+| v2-5 | 文件层只留文件源；删 `f_*` 老路（数据文件行 + `load_file_global`） | ✅ 已落（见 8.4.2） |
 | v2-6 | 库源「持久化凭据」勾选（`PERSISTENT SECRET`）+ 第 3 步可编辑执行 + 库源恒写登记 | ⏳ 未做 |
 
 ### 8.4.1 v2-4 落地事实（与 8.5 的差异点）
@@ -235,3 +235,12 @@ csv/parquet/json 用 `read_csv_auto([...])` / `read_parquet([...], union_by_name
   落点已备好（`options_json` + `sql_text`），缺的是第 2 步对话框的内置源分支。
 - **全部版本（`all_versions`）目前只接了项目侧**：历史版本经 `analytics_resource::version_file`
   按需物化；全局侧历史版本要经 manifest 取回，留给版本对话框那条路，暂按最新版出视图。
+### 8.4.2 v2-5 落地事实（文件层只剩文件源）
+
+- **数据文件不再出行**：`objects()` 遍历 `loaded_files` 时对非库文件直接跳过——数据文件的入口只有
+  「加源 → 文件源」。`fileview:f_*` 行、它上面的「已加载」小标与「归档为快照」动作一并消失
+  （文件源自己的视图/物化在映射表行上区分，见 8.3）。
+- **库文件保留**：`.duckdb` / `.sqlite` 的 ATTACH 行仍在源段（它是 catalog，不是文件源能替的东西）。
+- **`load_file_global` 删除**：生产路径已无人调用；历史版本分析用 `load_file_as_global`（显式别名）保留。
+  项目切换清场口的单测改用它建视图，断言语义不变。
+- **没删的**：`file_entries()`（面板/属性面板回查路径仍在用）、`load_database_as_global`（库文件 ATTACH 仍走它）。

@@ -1061,6 +1061,12 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
     //   按路径扩展判定——加载那一刻是什么形态，这里就是什么形态
     for (alias, path) in &collected.loaded_files {
         let is_database = engine::duckdb::file_view::is_database_file(path);
+        // v4/v2-5：**数据文件不再进文件层**。文件层的身份只有文件源（`filesrc:`），
+        // 数据文件的入口是「加源 → 文件源」（会话对象，可选视图 / 物化）。
+        // 库文件（ATTACH 成 catalog）仍在这里，它进的是源段。
+        if !is_database {
+            continue;
+        }
         // 文件库既是连接又是 catalog：注册成分析源的连接已经占了源段那一行（挂载后
         // conn 行就能展开选表），这里不要再给同一路径单出一行「文件库」——
         // 两行同名同源，用户分不清该点哪个。没有对应连接的（加源直接挑的文件库）照出。
@@ -2815,19 +2821,20 @@ mod tests {
         );
     }
 
-    /// 只有文件段里的 `f_*` 视图给「归档为快照」；库文件在源段（catalog），不给。
+    /// v2-5：数据文件不再出 `f_*` 行（文件层只剩文件源），所以也不再有「归档为快照」入口；
+    /// 库文件在源段（catalog），同样不给。
     #[test]
-    fn only_file_views_offer_a_snapshot() {
+    fn data_files_leave_no_row_and_no_snapshot_entry() {
         let mut c = sample();
         c.loaded_files = vec![
             ("f_orders".into(), "D:/data/orders.csv".into()),
             ("f_warehouse".into(), "D:/data/warehouse.duckdb".into()),
         ];
         let rows = objects(&c);
-        let file = rows.iter().find(|o| o.key == "fileview:f_orders").unwrap();
-        assert_eq!(file.group, Group::File);
-        assert!(can_archive_snapshot(file));
-        assert_eq!(fileview_alias(&file.key), Some("f_orders"));
+        assert!(
+            rows.iter().all(|o| o.key != "fileview:f_orders"),
+            "数据文件已改走加源 → 文件源，不再单独出行"
+        );
         let database = rows
             .iter()
             .find(|o| o.key == "fileview:f_warehouse")
@@ -2899,7 +2906,10 @@ mod tests {
                 .find(|o| o.key == key)
                 .unwrap()
         };
-        assert!(by("fileview:f_orders").sql_ref.is_some(), "f_orders 应当有引用名");
+        assert!(
+            !rows.iter().any(|o| o.key == "fileview:f_orders"),
+            "数据文件不出行（v2-5）"
+        );
         // 文件型资产没有 SQL 引用（本体是 `resources/` 下的副本）
         assert_eq!(by("asset:arp_demo").sql_ref, None, "asset:arp_demo");
         // 表型资产在 `analytics` 节点下：本体是库里的物理表，引用名带 `rds_archive`
@@ -3184,9 +3194,9 @@ mod tests {
     }
 
     /// 已加载文件按形态分派：库文件（ATTACH 成 catalog）进「已挂载的源」段、
-    /// 可展开（source_ref 认它）；数据文件视图进「文件」段、能转洞察取样来源。
+    /// 可展开（source_ref 认它）；数据文件（`f_sales` 这类 `f_*` 视图）v2-5 起不再出行。
     #[test]
-    fn loaded_files_split_by_form_database_vs_view() {
+    fn only_database_files_get_a_row() {
         let rows = objects(&sample());
         let db_file = rows
             .iter()
@@ -3198,21 +3208,15 @@ mod tests {
             super::source_ref(&db_file.key).is_some(),
             "库文件行可展开列表"
         );
-        let view = rows
-            .iter()
-            .find(|o| o.key == "fileview:f_sales")
-            .expect("数据文件视图要有行");
-        assert_eq!(view.group, Group::File);
-        assert_eq!(view.pill, "已加载");
+        assert!(
+            rows.iter().all(|o| o.key != "fileview:f_sales"),
+            "数据文件不再进文件层（入口是加源 → 文件源）"
+        );
 
         // 视图能转取样来源（它在单例上）；库文件 catalog 转不了，老实进跳过清单
-        let picked = vec![
-            "fileview:f_sales".to_string(),
-            "fileview:f_warehouse".to_string(),
-        ];
+        let picked = vec!["fileview:f_warehouse".to_string()];
         let (sources, skipped) = super::analysis_sources(&rows, &picked, &sample().assets, None);
-        assert_eq!(sources.len(), 1, "{sources:?}");
-        assert!(sources[0].sql.contains("f_sales"), "{sources:?}");
+        assert!(sources.is_empty(), "{sources:?}");
         assert_eq!(skipped.len(), 1, "库文件整库取样不成立：{skipped:?}");
         assert!(
             skipped[0].contains("整库"),
