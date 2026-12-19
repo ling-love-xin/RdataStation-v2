@@ -9,11 +9,16 @@
 //! 本模块**不碰全局实例锁**：DDL / CTAS 借用 `file_source` 会话的原始连接（见 `install`），
 //! 与结果集 / 载入那条 `process` 会话分开，避免互相挪 `search_path`。
 
+pub mod builtin;
 pub mod install;
 pub mod model;
 pub mod scan;
 pub mod sql;
 
+pub use builtin::{
+    BuiltinAsset, BuiltinFile, BuiltinPlanItem, BuiltinScope, merge_same_name, merged_table,
+    plan_builtin, prefix_for,
+};
 pub use install::{
     install, list_objects, list_source_objects, run_sql, schema_exists, uninstall,
 };

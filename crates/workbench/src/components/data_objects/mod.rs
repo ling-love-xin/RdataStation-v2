@@ -242,6 +242,14 @@ pub enum SourceAction {
         alias: String,
         hidden: bool,
     },
+    /// 内置文件源（`project` / `global`）那一行：挂载 / 卸载。
+    ///
+    /// 与用户文件源分开：用户源在「加源 → 文件源」里挂，内置源的资产是登记册给的
+    /// （没得选），所以行尾只留这一个按钮（spec §4.1 v4，默认卸载）。
+    ToggleBuiltin {
+        schema: String,
+        mounted: bool,
+    },
 }
 
 impl Group {
@@ -290,7 +298,10 @@ impl Object {
     /// 加速 / 已登记）不参与——那是小标的事。底座被会话遮蔽是 `State::Failed`，所以
     /// 「已卸载」自然落进第二段，不需要特判。
     pub fn source_section(&self) -> Option<SourceSection> {
-        (self.group == Group::Source).then_some(match self.state {
+        // v4 起文件源归文件层：它仍按「已生效 / 待重挂」分两截，判据与源段同一条
+        let in_section = self.group == Group::Source
+            || (self.group == Group::File && is_file_source_row(&self.key));
+        in_section.then_some(match self.state {
             State::Ready => SourceSection::Ready,
             // 挂载失败 / 未连接 / 未挂载 / 已失效 / 只剩登记：都还没生效
             _ => SourceSection::Pending,
@@ -323,7 +334,17 @@ impl Object {
                 // 结果集（`result:`）：寿命最短，排最后
                 _ => 2,
             },
-            Group::File => 0,
+            // 文件层：文件源（挂上的在上）→ 其余文件行
+            Group::File => {
+                if is_file_source_row(&self.key) {
+                    match self.source_section() {
+                        Some(SourceSection::Ready) => 0,
+                        _ => 1,
+                    }
+                } else {
+                    2
+                }
+            }
         }
     }
 
@@ -718,6 +739,7 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
                 row.schema_name
             ),
         };
+        let builtin = engine::duckdb::file_source::is_builtin_schema(&row.schema_name);
         out.push(Object {
             key: file_source_key(&row.schema_name),
             name: row.display_name.clone(),
@@ -728,12 +750,17 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
                 Some(reason) => State::Failed(reason),
                 None => State::Ready,
             },
-            group: Group::Source,
-            pill: "文件源",
+            // v4：文件源全部归文件层（源段只剩连接 / 底座 / 会话源）
+            group: Group::File,
+            pill: if builtin { "内置文件源" } else { "文件源" },
             version: None,
             // 行本身是 schema（一个源一棵子树），引用名留给叶子
             sql_ref: None,
-            source_action: None,
+            // 内置源只有「挂 / 不挂」（资产由登记册给，没得选）；用户源走「加源」入口
+            source_action: builtin.then(|| SourceAction::ToggleBuiltin {
+                schema: row.schema_name.clone(),
+                mounted: installed,
+            }),
         });
     }
 
@@ -1387,6 +1414,12 @@ pub fn file_source_schema(key: &str) -> Option<&str> {
         .filter(|schema| !schema.is_empty())
 }
 
+/// 是不是文件源那一行（`filesrc:<schema>`）。文件层与源段都按它分段。
+pub fn is_file_source_row(key: &str) -> bool {
+    file_source_schema(key).is_some()
+}
+
+
 /// 文件源行的下一层：**直接是表 / 视图**（规格 §7：一源一 schema，不再垫 schema 层）。
 ///
 /// 纯函数（只读 [`Collected`]）：命中的产物来自 `information_schema`，没有远端往返，
@@ -1977,7 +2010,7 @@ pub fn collect(shared: &Shared) -> Collected {
     //
     // 登记表在项目库（`project.db`），产物在**会话实例 `memory`**（v4：不落盘、退出即失）；
     // 读失败把原话带上去——"读不到"不能装成"源没了"。
-    let file_sources = project
+    let mut file_sources = project
         .as_ref()
         .and_then(|p| {
             engine::persistence::analysis_file_sources::list_in_project(&p.root)
@@ -1985,6 +2018,37 @@ pub fn collect(shared: &Shared) -> Collected {
                 .ok()
         })
         .unwrap_or_default();
+    // 内置文件源（`project` / `global`）：schema 是保留字，**没登记也要出现在文件层**
+    // （v4：内置源默认卸载，行上给「挂载」）。用户改过的显示名 / 视图范围落在
+    // `analysis_file_sources` 里，有登记就用登记的名字，没有就用默认名。
+    if let Some(p) = project.as_ref() {
+        let defaults = [
+            (
+                crate::services::builtin_sources::PROJECT_SCHEMA,
+                format!("{} · 文件", p.name),
+            ),
+            (
+                crate::services::builtin_sources::GLOBAL_SCHEMA,
+                "全局资产".to_string(),
+            ),
+        ];
+        for (schema, default_name) in defaults {
+            if file_sources.iter().any(|row| row.schema_name == schema) {
+                continue;
+            }
+            let mut row = engine::persistence::analysis_file_sources::FileSourceRow::new(
+                &default_name,
+                schema,
+                Vec::new(),
+                &format!(
+                    "{{\"scope\":\"{}\"}}",
+                    engine::duckdb::file_source::BuiltinScope::default().as_str()
+                ),
+            );
+            row.table_count = 0;
+            file_sources.push(row);
+        }
+    }
     let (file_source_objects, file_source_error) =
         match engine::duckdb::file_source::list_source_objects() {
             Ok(objects) => (objects, None),
@@ -2139,7 +2203,8 @@ mod tests {
             .find(|row| row.key == "filesrc:src_sales")
             .expect("文件源行");
         assert_eq!(row.name, "销售文件");
-        assert_eq!(row.group, Group::Source);
+        // v4：文件源归文件层（源段只剩连接 / 底座 / 会话源）
+        assert_eq!(row.group, Group::File);
         assert_eq!(row.pill_text(), "文件源");
         assert!(row.note.contains("2 表"), "{}", row.note);
         assert_eq!(row.state, State::Ready);
@@ -2177,6 +2242,7 @@ mod tests {
             "{:?}",
             row.state
         );
+        // v4：文件源在文件层，「待重挂」这一格也归文件层
         assert_eq!(row.source_section(), Some(SourceSection::Pending));
         // 清点失败也不许说成"源没了"：原因原样带出来
         let mut broken = sample();
@@ -3298,6 +3364,7 @@ mod tests {
             .into_iter()
             .find(|o| o.key == "reg:src_1")
             .expect("登记行要在");
+        // 登记行（`reg:`）不是文件源：仍在源段
         assert_eq!(row.group, Group::Source);
         assert_eq!(row.pill, "未挂载 · 项目级");
         assert!(matches!(row.state, State::Failed(_)), "{:?}", row.state);

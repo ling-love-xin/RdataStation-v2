@@ -1426,6 +1426,42 @@ impl DataObjectsTab {
                         }),
                     )
                 }
+                Some(data_objects::SourceAction::ToggleBuiltin { schema, mounted }) => {
+                    let entity = entity.clone();
+                    let schema = schema.clone();
+                    let mounted = *mounted;
+                    Some(
+                        Button::new(SharedString::from(format!(
+                            "data-object-builtin-{}",
+                            object.key
+                        )))
+                        .ghost()
+                        .label(if mounted { tr("卸载") } else { tr("挂载") })
+                        .on_click(move |_, window, cx| {
+                            // 内置源的资产来自登记册，界面不选文件：挂载 = 按默认范围重建视图
+                            let job = if mounted {
+                                crate::services::builtin_sources::submit_unmount(schema.clone())
+                            } else {
+                                let root = entity
+                                    .read(cx)
+                                    .shared
+                                    .project
+                                    .borrow()
+                                    .as_ref()
+                                    .map(|project| project.root.clone());
+                                crate::services::builtin_sources::submit_mount(
+                                    schema.clone(),
+                                    root,
+                                    engine::duckdb::file_source::BuiltinScope::default(),
+                                )
+                            };
+                            entity.update(cx, |tab, cx| {
+                                tab.watch_job(job, crate::services::builtin_sources::take_for, cx)
+                            });
+                            window.refresh();
+                        }),
+                    )
+                }
                 None => None,
             };
             // 会话行的动作（重挂 / 设主源 / 关会话）后端已有，界面不发明。
