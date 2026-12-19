@@ -177,7 +177,7 @@ csv/parquet/json 用 `read_csv_auto([...])` / `read_parquet([...], union_by_name
 | 文件源登记 | schema + roots + options + `table_count` | 再加 `sql_text`（挂载时执行的那段） |
 | 生命周期 | 建好就在，移除才没 | 重开项目 **默认卸载**，点挂载执行 `sql_text` 重建 |
 | 物化表 | 进项目库，持久 | 进 `memory`，退出即失；挂载时问「是否重建」 |
-| 库源凭据 | 登记行 + 项目目录凭据 | 持久化 = `PERSISTENT SECRET` + 登记行；会话级 = 内存 secret、不登记 |
+| 库源凭据 | 登记行 + 项目目录凭据 | 登记行恒写；「记住凭据」= 加密写 `analysis_sources.secret_enc`（存整条地址，不再用 `SECRET`） |
 | 库源 SQL | 第 3 步只读预览 | 可编辑并直接执行（支持挂导航里没有的连接） |
 | 语句校验 | 白名单（只放行 CREATE SCHEMA/VIEW/TABLE） | 撤掉；只保留「按本 schema 对账 + 整源事务回滚」 |
 | 面板归层 | 文件源在源段 | 文件源在**文件层**；数据库源在源段 |
@@ -214,9 +214,9 @@ csv/parquet/json 用 `read_csv_auto([...])` / `read_parquet([...], union_by_name
 | v2-1 | `046` migration 加 `sql_text`；`set_sql()` / `BUILTIN_SCHEMAS` / `is_builtin_schema()` | ✅ `046` + `analysis_file_sources`（9 单测） |
 | v2-2 | `memory` 执行面：`install / run_sql / list_objects / uninstall` 全部改会话实例；撤语句白名单 | ✅ `d04c30ec` |
 | v2-4 | 内置源 `project` / `global`：`P_` / `G_` 命名、最新版 / 全部版本 / 合并一张；面板行 + 挂载/卸载 | ✅ `7c9b73ac` |
-| v2-3 | 失败原因分类（凭据/扩展/路径/资产/权限/语法/别名/未知） | ✅ 已落（见 8.4.4）· 去抖刷新未做 |
+| v2-3 | 失败原因分类（凭据/扩展/路径/资产/权限/语法/别名/未知） | ✅ 已落（见 8.4.4）；去抖刷新已补（v6，0.4 s×2 拍） |
 | v2-5 | 文件层只留文件源；删 `f_*` 老路（数据文件行 + `load_file_global`） | ✅ 已落（见 8.4.2） |
-| v2-6 | 库源恒写 `analysis_sources` 登记 | ✅ 已落（凭据勾选 / 自写 SQL 未做，见 8.4.3） |
+| v2-6 | 库源恒写 `analysis_sources` 登记 | ✅ 登记 + 凭据勾选（`secret_enc`）已落；自写 SQL 执行未做（见 8.4.3） |
 
 ### 8.4.1 v2-4 落地事实（与 8.5 的差异点）
 
@@ -251,10 +251,10 @@ csv/parquet/json 用 `read_csv_auto([...])` / `read_parquet([...], union_by_name
 - 第 3 步预览文案改口径：「源定义会写进项目登记（`analysis_sources`），重开项目仍在」。
 
 **没做的两件，为什么停在这里**：
-1. **「持久化凭据」勾选（`PERSISTENT SECRET`）**：`SourceSecret` 目前只有 Oracle 一条路走 Secret，
-   MySQL / PostgreSQL 在 DuckDB 2.x 扫描器里**不吃 Secret、口令随 ATTACH 串走**。要让勾选产生真效果，
-   得先跑 `crates/connection/tests/duckdb_secret_probe.rs` 那条既有探针，确认这两类 driver 在
-   2.0.1 上「PERSISTENT SECRET + 无口令 ATTACH」到底成不成立——不成立的话勾选框就是摆设。
+1. ~~**「持久化凭据」勾选（`PERSISTENT SECRET`）**~~ → **已换口径落地（2026-12-19）**：
+   `duckdb_secret_probe` 实测 1.5.5 的 mysql / postgres scanner **不认 Secret**（口令只能随 ATTACH 串走），
+   所以勾选不再写 Secret，而是把「整条地址 JSON `{driver,url}`」用 `shared::crypto` 加密写进
+   `analysis_sources.secret_enc`；挂载先走连接记录，解析失败再解密回落。见 spec §6.2 / §13。
 2. **第 3 步库源自写 SQL 并执行**：这条要一条「在分析实例上跑用户 SQL」的通道（现在只有文件源有
    `run_sql`，库源走 `ensure_on_instance`）。它是铁律 #2「自定义 SQL 支持数据导航栏里没有的连接」的落点，
    但会引入「用户 SQL 能 ATTACH 任意串」的新面，得单独一刀做（含护栏与失败原因）。
@@ -269,7 +269,8 @@ csv/parquet/json 用 `read_csv_auto([...])` / `read_parquet([...], union_by_name
 - 判据是关键字不是错误码：DuckDB 没稳定错误码、跨 driver 也不统一；归错只会让提示不准，不会丢数据，
   所以宁可粗。`Catalog Error` 归「别名」而不是「语法」（它在 `already attached` / `already exists` 场景最常见），
   顺序上别名先于语法判。
-- **未做**：资产变化 300–500ms 去抖刷新（要动面板刷新链路，单独一刀）。
+- **已做（2026-12-19，v6）**：资产变化 300–500ms 去抖已落——指纹泵改 0.4 s 一拍，
+  且**连两拍算出同一个新指纹才认账**（`data_objects_pending_sig`）；一拍即回的中间态作废。
 ### 8.4.5 内置源范围入口（右键三档）
 
 - 面板内置源行（`filesrc:project` / `filesrc:global`）右键新增三项：
@@ -297,10 +298,9 @@ csv/parquet/json 用 `read_csv_auto([...])` / `read_parquet([...], union_by_name
   `accel::mount_lock` 保留，顺序固定「先 schema 锁、后全局锁」，两条路径一致、不成环。
 - 为什么需要：`mount_lock` 只护「装扩展 + ATTACH」这段进程级资源，挡不住
   「同一 schema 两次操作互相覆盖」——A 在建、B 的 `DROP SCHEMA` 插进来，A 提交就看到别人的 schema。
-- **未做**：UI 的「操作中按钮禁用」（避免连点排两次队）——引擎层现在只会排队不会互相破坏，
-  界面层禁用是体验问题，不是正确性问题。
-- **未做**：UI 的「操作中按钮禁用」——引擎层现在只会排队不会互相破坏，
-  界面层禁用是体验问题，不是正确性问题。（→ 见 §8.4.8，已补）
+- **已做（2026-12-19，v6）**：UI 的「操作中按钮禁用」——行尾按钮读 `busy_sources`，
+  命中即 `.disabled(true)` 且文案改「处理中…」；提交点仍由 `claim_source` 兜底。
+- **已落（同日）**：同一源不放第二刀，见 §8.4.8。
 
 ### 8.4.8 未挂载行报上次张数 + 同一源不放第二刀
 
