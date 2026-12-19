@@ -25,6 +25,7 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::radio::Radio;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tag::Tag;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::{App, AppContext as _, Entity, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px, rems};
 use shared::i18n::tr;
@@ -42,6 +43,8 @@ pub fn open_add_source(shared: Shared, window: &mut Window, cx: &mut App) {
         cx.new(|cx| InputState::new(window, cx).placeholder(tr("默认全部（逗号分隔）")));
     // 第 3 步的 SQL 编辑器（多行）。值以编辑器为准，动作发生时再收进 `Wizard.sql`
     let sql_editor = cx.new(|cx| TextareaState::new(window, cx).rows(14));
+    // 排除规则的追加框（原型第 2B 节的 chips）
+    let exclude_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("排除名")));
 
     window.open_dialog(cx, move |dialog, _window, cx| {
         let theme = cx.theme();
@@ -62,6 +65,7 @@ pub fn open_add_source(shared: Shared, window: &mut Window, cx: &mut App) {
                 shared.clone(),
                 state.clone(),
                 name_input.clone(),
+                exclude_input.clone(),
                 &name,
             )),
             (Step::Configure, Some(SourceKind::Database)) => body.child(db_step(
@@ -94,6 +98,38 @@ pub fn open_add_source(shared: Shared, window: &mut Window, cx: &mut App) {
         let sql_now = sql_editor.read(cx).value().to_string();
 
         let mut footer = DialogFooter::new();
+        // 配置步底栏最左的「自定义 SQL」：它就是第 3 步那段映射 SQL，
+        // 点它等于「下一步」，只是明说"可以去手写 / 改这段 SQL"（原型 2A / 2B 底栏）。
+        if wizard.step == Step::Configure {
+            let can = wizard.can_advance_with_sql(&name, &alias, &sql_now);
+            let shared_sql = shared.clone();
+            let state_sql = state.clone();
+            let input_sql = name_input.clone();
+            let alias_sql = alias_input.clone();
+            let schemas_sql = schemas_input.clone();
+            let editor_sql = sql_editor.clone();
+            footer = footer.child(
+                div().flex_1().h_flex().child(
+                    Button::new("add-source-custom-sql")
+                        .ghost()
+                        .small()
+                        .label(tr("自定义 SQL"))
+                        .disabled(!can)
+                        .on_click(move |_, window, cx| {
+                            advance_wizard(
+                                &state_sql,
+                                &shared_sql,
+                                &input_sql,
+                                &alias_sql,
+                                &schemas_sql,
+                                &editor_sql,
+                                window,
+                                cx,
+                            );
+                        }),
+                ),
+            );
+        }
         if wizard.step.prev().is_some() {
             let shared_back = shared.clone();
             footer = footer.child(
@@ -126,32 +162,16 @@ pub fn open_add_source(shared: Shared, window: &mut Window, cx: &mut App) {
                     .label(tr("下一步"))
                     .disabled(!can)
                     .on_click(move |_, window, cx| {
-                        let name = name_of(&input_next, cx);
-                        let alias = name_of(&alias_next, cx);
-                        let schemas = name_of(&schemas_next, cx);
-                        let sql = editor_next.read(cx).value().to_string();
-                        let moved = {
-                            let mut wizard = state_next.borrow_mut();
-                            wizard.set_db_schemas(&schemas);
-                            // 预检步：把编辑器里这段收进状态，执行时用的就是它
-                            if wizard.step == Step::Scan {
-                                wizard.set_sql(sql);
-                            }
-                            wizard.advance(&name, &alias)
-                        };
-                        if moved {
-                            // 进预检步时把 SQL 灌进编辑器（刚才那一步还没生成过）
-                            let seeded = {
-                                let wizard = state_next.borrow();
-                                (wizard.step == Step::Scan).then(|| wizard.sql_text().to_string())
-                            };
-                            if let Some(sql) = seeded {
-                                editor_next.update(cx, |editor, cx| {
-                                    editor.set_value(sql, window, cx);
-                                });
-                            }
-                            shared_next.notify_host(cx);
-                        }
+                        advance_wizard(
+                            &state_next,
+                            &shared_next,
+                            &input_next,
+                            &alias_next,
+                            &schemas_next,
+                            &editor_next,
+                            window,
+                            cx,
+                        );
                     }),
             );
         } else if wizard.run.as_ref().is_some_and(|run| run.ok) {
@@ -261,6 +281,7 @@ fn file_step(
     shared: Shared,
     state: Rc<RefCell<Wizard>>,
     name_input: Entity<InputState>,
+    exclude_input: Entity<InputState>,
     name: &str,
 ) -> impl IntoElement {
     let mut column = div().v_flex().w_full().gap_3();
@@ -356,11 +377,68 @@ fn file_step(
                 .child(recurse),
         ),
     );
+    // 排除规则 chips（原型第 2B 节）：点「×」删一条，右边输入框追加。规则写进源登记，
+    // 重建沿用；改动后必须重扫——清单是扫描那一刻定下的。
+    let mut excludes = div().h_flex().w_full().items_center().gap_2().flex_wrap();
+    for pattern in wizard.draft.excludes.clone() {
+        let state_remove = state.clone();
+        let shared_remove = shared.clone();
+        let input_rescan = name_input.clone();
+        let pattern_remove = pattern.clone();
+        excludes = excludes.child(
+            Tag::secondary()
+                .small()
+                .rounded_full()
+                .child(tr("排除"))
+                .child(SharedString::from(pattern.clone()))
+                .child(
+                    Button::new(SharedString::from(format!(
+                        "add-source-exclude-remove-{pattern}"
+                    )))
+                    .ghost()
+                    .small()
+                    .label("×")
+                    .on_click(move |_, _window, cx| {
+                        state_remove.borrow_mut().remove_exclude(&pattern_remove);
+                        start_scan(
+                            state_remove.clone(),
+                            shared_remove.clone(),
+                            name_of(&input_rescan, cx),
+                            cx,
+                        );
+                        shared_remove.notify_host(cx);
+                    }),
+                ),
+        );
+    }
+    let add_exclude = {
+        let state_add = state.clone();
+        let shared_add = shared.clone();
+        let input_add = exclude_input.clone();
+        let input_rescan = name_input.clone();
+        Button::new("add-source-exclude-add")
+            .outline()
+            .small()
+            .label(tr("添加"))
+            .on_click(move |_, window, cx| {
+                let pattern = name_of(&input_add, cx);
+                if !state_add.borrow_mut().add_exclude(&pattern) {
+                    return;
+                }
+                input_add.update(cx, |input, cx| input.set_value("", window, cx));
+                start_scan(
+                    state_add.clone(),
+                    shared_add.clone(),
+                    name_of(&input_rescan, cx),
+                    cx,
+                );
+                shared_add.notify_host(cx);
+            })
+    };
     column = column.child(
-        div()
-            .text_xs()
-            .text_color(theme.colors.muted_foreground)
-            .child(tr("默认排除 .git / node_modules / target（写进源登记，重建沿用）")),
+        excludes
+            .child(div().w(px(180.0)).child(Input::new(&exclude_input).small()))
+            .child(add_exclude),
     );
 
     // ---------- 扫描结果 ----------
@@ -629,10 +707,10 @@ fn group_row(
                 .child(tr("视图 · 实时")),
         );
     } else {
-        let mut forms = div().h_flex().w(px(150.0)).flex_none().items_center().gap_2();
+        let mut forms = div().h_flex().w(px(210.0)).flex_none().items_center().gap_2();
         for (form, label) in [
-            (DataForm::View, "视图"),
-            (DataForm::Materialized, "物化"),
+            (DataForm::View, "视图 · 实时"),
+            (DataForm::Materialized, "物化表 · 快照"),
         ] {
             let picked = group.form == form;
             let shared_pick = shared.clone();
@@ -707,7 +785,8 @@ fn group_row(
                         enable_excel_extension(shared_enable.clone(), cx);
                     }),
             );
-        }        // 自定义编排不是"选中"而是"开门"：点它直接开二级弹窗（已成编排时是"编辑"）
+        }
+        // 自定义编排不是"选中"而是"开门"：点它直接开二级弹窗（已成编排时是"编辑"）
         // 原型第 2B 节：只有 csv 这一组给「自定义编排…」（parquet 只有两档）。
         if kind == GroupKind::Csv {
             let arranged = group.shape == Shape::Units;
@@ -1502,6 +1581,46 @@ fn name_of(input: &Entity<InputState>, cx: &App) -> String {
     input.read(cx).value().trim().to_string()
 }
 
+/// 前进一步，并在这之前把输入框里的值收进状态（「下一步」与「自定义 SQL」共用）。
+///
+/// 编辑器是每帧现读的：只有真要点走时才把这段 SQL 收进 `Wizard.sql`。
+fn advance_wizard(
+    state: &Rc<RefCell<Wizard>>,
+    shared: &Shared,
+    name_input: &Entity<InputState>,
+    alias_input: &Entity<InputState>,
+    schemas_input: &Entity<InputState>,
+    editor: &Entity<TextareaState>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let name = name_of(name_input, cx);
+    let alias = name_of(alias_input, cx);
+    let schemas = name_of(schemas_input, cx);
+    let sql = editor.read(cx).value().to_string();
+    let moved = {
+        let mut wizard = state.borrow_mut();
+        wizard.set_db_schemas(&schemas);
+        // 预检步：把编辑器里这段收进状态，执行时用的就是它
+        if wizard.step == Step::Scan {
+            wizard.set_sql(sql);
+        }
+        wizard.advance(&name, &alias)
+    };
+    if !moved {
+        return;
+    }
+    // 进预检步时把 SQL 灌进编辑器（刚才那一步还没生成过）
+    let seeded = {
+        let wizard = state.borrow();
+        (wizard.step == Step::Scan).then(|| wizard.sql_text().to_string())
+    };
+    if let Some(sql) = seeded {
+        editor.update(cx, |editor, cx| editor.set_value(sql, window, cx));
+    }
+    shared.notify_host(cx);
+}
+
 /// 装 excel 扩展（后台线程：`INSTALL` 写扩展目录，不能占渲染线程）。
 ///
 /// 只负责"装上"：形态仍置灰，等用户点「重新扫描」——清单刷新后 `excel_ready`
@@ -1531,6 +1650,7 @@ fn enable_excel_extension(shared: Shared, cx: &mut App) {
     })
     .detach();
 }
+
 /// 起一次后台扫描：先把草稿收口（名字 + schema + 根），再交给后台线程。
 ///
 /// 名字空 / 没选来源时不扫，并把旧结果清掉——否则"下一步"会拿上一次的结论放行。

@@ -242,6 +242,33 @@ impl Wizard {
         self.draft.recurse = recurse;
     }
 
+    /// 追加一条排除规则（目录名"包含即跳过"）。空 / 重复返回 `false`。
+    ///
+    /// 规则写进源登记，重建沿用（原型第 2B 节 chips）。
+    pub fn add_exclude(&mut self, pattern: &str) -> bool {
+        let pattern = pattern.trim();
+        if pattern.is_empty() {
+            return false;
+        }
+        if self
+            .draft
+            .excludes
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(pattern))
+        {
+            return false;
+        }
+        self.draft.excludes.push(pattern.to_string());
+        true
+    }
+
+    /// 去掉一条排除规则（不存在忽略）。
+    pub fn remove_exclude(&mut self, pattern: &str) {
+        self.draft
+            .excludes
+            .retain(|known| !known.eq_ignore_ascii_case(pattern));
+    }
+
     pub fn set_read_non_data(&mut self, read: bool) {
         self.draft.read_non_data = read;
     }
