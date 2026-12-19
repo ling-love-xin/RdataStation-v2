@@ -239,3 +239,34 @@ CREATE OR REPLACE PERSISTENT SECRET <name> (... PASSWORD '<明文>' ...)
 | **D4** 方案 B 落地（扩展目录 + `NEW_LAYOUT_DIRS`） | ✅ 已实施（`crates/paths/src/lib.rs`、`crates/engine/src/duckdb/manager.rs` 断言、三份文档口径） |
 | 旧 `<RDS_HOME>/extensions` 孤儿目录 | ⬜ 未搬迁（有意为之，见 §7.5 遗留） |
 | **D5** 旧布局残留整树清理 | ✅ 已执行（2026-12-05）：删除 `%APPDATA%\RdataStation`（17 文件 / 3.4 MB）与 `%LOCALAPPDATA%\RdataStation`（`encryption-salt`、`machine-id`）。前置核对：`.migrated-from-legacy` 标记在位且逐项列出搬运记录（`migrate.rs` 规则即「复制不移动，确认无误后用户自行删除」）；密钥两份在 `.rds/data/` 仍在，旧库密文可解。**备份** `.rds/tmp/legacy-appdata-2026-12-05.zip`（0.12 MB）+ 连接清单 `.rds/tmp/legacy-appdata-connections-2026-12-05.md`。注意：旧库的 4 条真实连接（`G_real_mysql`/`G_real_pg`/`G_real_sqlite`/`G_real_duckdb`）从未并入当前 `global.db`，只存在于该备份里 |
+
+---
+
+## 附录：2026-12-19 复测（加源 v4 决策用）
+
+复现：`cargo test -p rds-connection --test duckdb_secret_probe -- --nocapture --test-threads=1`
+（6 例全过，45.8s，离线假服务端）
+
+这次只为回答一个问题：**「库源凭据持久化 = 写 `PERSISTENT SECRET` + 无口令 ATTACH」这个方案成不成立？**
+
+**不成立。** 证据：
+
+| 场景 | 观察 |
+|---|---|
+| MySQL：无 Secret、URL 无口令 | `stub-rejected`，认证响应 0 B（客户端根本不发口令） |
+| MySQL：有 Secret、URL 无口令 | 同上——**与"有 Secret"没有差别** |
+| MySQL：无 Secret、URL 带口令（对照） | 假服务端截获到 `Zr7Qx-probe-2026`，响应非 0 B |
+| MySQL：显式 `SECRET` 选项 | 仍是 `stub-rejected`（本机这套扩展不吃） |
+| MySQL：`IN connection` 作用域 + 显式 `SECRET` | 同上 |
+| PostgreSQL：Secret 有无 | 两种都 `截获口令 None` / `Some` 只在 URL 带口令时出现 |
+
+即：**两个扫描器都不会在 `ATTACH` 时从 Secret 取口令**，口令必须出现在 URL / conninfo 里。
+`PERSISTENT SECRET` 另外还有一条已记录的事实：落盘是**明文**（§ 一）。
+
+**对加源 v4 的影响**：`docs/architecture/layout/add-source-spec.md` 里「凭据单独勾 `PERSISTENT`
+或不勾，不勾就重开提示重填」这一句，前半截在当前 DuckDB 上做不到。可选出路只有三条，
+都需要产品口径，不擅自定：
+
+1. **只做"不落盘"**：口令只活在本次会话的 `ATTACH` 串里，重开项目探测失败 → 提示重填（现状口径）；
+2. **落登记表**：口令进 `analysis_sources`（项目库），用现有库加密能力，风险面从 DuckDB 转到我们自己；
+3. **OS 钥匙串**：Windows Credential Manager 存口令，`ATTACH` 时取出拼串；跨平台要各写一套。
