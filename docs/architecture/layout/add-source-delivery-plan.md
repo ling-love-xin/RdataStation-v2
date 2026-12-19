@@ -160,3 +160,42 @@ csv/parquet/json 用 `read_csv_auto([...])` / `read_parquet([...], union_by_name
   `mark_connections`）退役；`data-objects-invariants.md` 第 5 / 6 / 7 / 41 / 42 条按新口径定稿。
 - 2026-12-19：本文件与交互原型 `add-source-prototype.html` 从 `docs/analysis/`（gitignore 过程资料）
   移入 `docs/architecture/layout/` 入库，作为交付记录长期保留。
+
+---
+
+## 8. v2 重做（2026-12-19 二次口径，进行中）
+
+> v1（§1–§7 与刀 0–12）在**落点**上被推翻：文件源不再写项目分析库，一切对象回 `memory`。
+> 校验 / 扫描 / 编排 / 面板骨架这些可复用；变的是「建在哪、何时存在、怎么回来」。
+> 口径见 `add-source-spec.md` v2。
+
+### 8.1 v1 → v2 差异
+
+| 维度 | v1（已落地） | v2（待落地） |
+|---|---|---|
+| 文件源落点 | 项目 `analytics.duckdb` 的 `src_<slug>`（持久） | `memory` 的 `src_<slug>`（会话对象，退出即失） |
+| 文件源登记 | schema + roots + options + `table_count` | 再加 `sql_text`（挂载时执行的那段） |
+| 生命周期 | 建好就在，移除才没 | 重开项目 **默认卸载**，点挂载执行 `sql_text` 重建 |
+| 物化表 | 进项目库，持久 | 进 `memory`，退出即失；挂载时问「是否重建」 |
+| 库源凭据 | 登记行 + 项目目录凭据 | 持久化 = `PERSISTENT SECRET` + 登记行；会话级 = 内存 secret、不登记 |
+| 库源 SQL | 第 3 步只读预览 | 可编辑并直接执行（支持挂导航里没有的连接） |
+| 语句校验 | 白名单（只放行 CREATE SCHEMA/VIEW/TABLE） | 撤掉；只保留「按本 schema 对账 + 整源事务回滚」 |
+| 面板归层 | 文件源在源段 | 文件源在**文件层**；数据库源在源段 |
+
+### 8.2 刀序（草案，待确认后执行）
+
+| 刀 | 范围 | 验收 |
+|---|---|---|
+| v2-0 | 文档：spec v2 + 铁律第 3/5/6/7/17/42 条 | 文档自洽，无代码改动 |
+| v2-1 | 登记表 `sql_text` 列（`046` migration）+ store API `update_sql` | `rds-store` 测试绿 |
+| v2-2 | `file_source` 执行面改 `memory`：`install / run_sql / list_objects / uninstall` 的目标连接与 schema 归属 | 引擎真机：`memory` 建 `src_x` → 查询通 → `DROP SCHEMA` 无残留 |
+| v2-3 | 撤 SQL 白名单（`check` 降级为对账提示），执行收口改为「本 schema 枚举」 | 手改 SQL 落 schema 外 → 不登记、给提示 |
+| v2-4 | 文件源挂载 / 卸载通道（`file_source_jobs` 加 mount/unmount）+ 物化询问 | 重开项目 → 行在、卸载态 → 挂载 → 子节点出现 |
+| v2-5 | 面板：文件源行移到文件层、行尾挂载/卸载、默认卸载态、`table_count` 展示 | `cargo test -p rds-workbench --lib` 绿 |
+| v2-6 | 数据库源：第 2 步「持久化凭据」勾选 + 第 3 步可编辑执行 + 会话级不登记 | 持久化源重开在、默认卸载；会话级关掉消失 |
+| v2-7 | 收尾：旧口径清理（项目库残留 `src_*` 的一次性清理提示、文档定稿） | `cargo check --all-targets` 0 warning |
+
+### 8.3 v2 待确认项
+
+- 文件段的存量三类（`f_*` 按需视图 / 文件型资产 / 全局表资产）：按「只显最新版、不显版本子节点」保留，
+  还是本期直接从文件段撤掉、只留文件源？（用户口径「其他的都不要的」两解，取前者的保守读法）
