@@ -24,6 +24,20 @@ pub(crate) struct DataObjectsSignature {
     project: Option<String>,
 }
 
+/// 资产数变了要不要提示「`project` 里的视图是旧的」。
+///
+/// 两个条件缺一不可：`project` 已挂载（没挂就没有"旧视图"可言）、资产数真的变了
+/// （其它维度变化与内置源视图无关）。提示只**告知**，不代用户重挂——v4 定的是
+/// 「资产变化只通知」。
+pub(crate) fn stale_assets_notice(
+    previous: usize,
+    current: usize,
+    project_mounted: bool,
+) -> Option<&'static str> {
+    (project_mounted && previous != current).then_some(
+        "资产登记变了：`project` 源里的视图还是旧的，右键「只取最新版（一个资产一张）」重挂即可",
+    )
+}
 impl WorkbenchView {
     /// 清单一共能在哪些地方过期：把**当前现实**拍成一个指纹（主线程，纯读内存）。
     fn data_objects_signature(&self, result_sets: usize) -> DataObjectsSignature {
@@ -68,17 +82,26 @@ impl WorkbenchView {
                 let result_sets = engine::analysis::result_set::list_result_sets()
                     .map(|sets| sets.len())
                     .unwrap_or_default();
+                // 内置 `project` 源挂没挂：挂着的视图是「上次资产清单」的快照，不会自己更新
+                let project_mounted =
+                    engine::duckdb::file_source::schema_exists("project").unwrap_or(false);
                 let alive = weak
                     .update(cx, |this, cx| {
                         let signature = this.data_objects_signature(result_sets);
-                        if this.data_objects_sig.as_ref() == Some(&signature) {
+                        let previous = this.data_objects_sig.replace(signature.clone());
+                        if previous.as_ref() == Some(&signature) {
                             return;
                         }
                         // 首次只记基线：面板构造时已经取过一次，不该再白刷一遍
-                        let baseline_missing = this.data_objects_sig.is_none();
-                        this.data_objects_sig = Some(signature);
-                        if !baseline_missing {
-                            this.shared.mark_data_objects_dirty(cx);
+                        let Some(previous) = previous else {
+                            return;
+                        };
+                        this.shared.mark_data_objects_dirty(cx);
+                        // 资产变了只**告知**，不代用户重挂（v4：内置源不自动覆盖视图）。
+                        if let Some(notice) =
+                            stale_assets_notice(previous.assets, signature.assets, project_mounted)
+                        {
+                            this.shared.say(notice, cx);
                         }
                     })
                     .is_ok();
@@ -1262,4 +1285,15 @@ fn wire_project_home(
             tracing::warn!("项目动作投回主窗口失败（主窗口可能已关闭）: {e}");
         }
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    /// 只挂载 + 资产数变化才提示；两者缺一个都不打扰用户。
+    #[test]
+    fn stale_assets_notice_needs_change_and_mount() {
+        assert!(super::stale_assets_notice(3, 3, true).is_none());
+        assert!(super::stale_assets_notice(3, 4, false).is_none());
+        assert!(super::stale_assets_notice(3, 4, true).is_some());
+    }
 }

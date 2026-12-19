@@ -337,3 +337,17 @@ csv/parquet/json 用 `read_csv_auto([...])` / `read_parquet([...], union_by_name
   「并上全部版本」——点了与「只取最新版」没有差别，是**假入口**。
 - 现在 `global` 行只给两档：只取最新版 / 所有资产并成一张；`project` 行保持三档。
 - 这不是"补上功能"，是把说不到的话先收回来：全局历史版本接 manifest 时再把这一档放回去。
+
+### 8.4.11 资产变化只提示不重挂（在指纹泵上接，不另埋点）
+
+- 原计划写的是「资产变化 300–500ms 去抖 + 后台刷新」。落地时发现**骨架已经在**：
+  `view/workspace.rs` 有一个 1s 的清单指纹泵，指纹里就有 `assets`（资产行数）这一维，
+  变了就发 `mark_data_objects_dirty`；泵本身在后台 executor 上按拍比较，天然带批处理，
+  不需要再叠一层去抖，也不用在五个以上的生产点逐个埋事件。
+- 新增的只有**告知**：指纹里 `assets` 变了、且内置 `project` 已挂载时，提示
+  「资产登记变了：`project` 源里的视图还是旧的，右键「只取最新版（一个资产一张）」重挂即可」。
+  **不自动重挂**——v4 定的是只通知；也不做资产指纹去猜"用户手改过 SQL"。
+- `project_mounted` 由后台线程 `file_source::schema_exists("project")` 取（`memory` 上
+  一次 information_schema 查询，毫秒级），不在 UI 线程做。
+- 判定抽成纯函数 `stale_assets_notice(previous, current, mounted)`，单测钉住：
+  数量没变不提示、没挂载不提示、两者都成立才提示。
