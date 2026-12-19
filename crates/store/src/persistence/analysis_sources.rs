@@ -78,6 +78,19 @@ pub fn mount_kind_for_connection(conn_id: &str) -> Option<AnalysisMountKind> {
         .map(|(_, kind)| *kind)
 }
 
+/// 这条连接在项目登记里**加密保存的凭据**（`None` = 没存 / 没开项目 / 读不到）。
+///
+/// 存的是 `shared::crypto` 产出的密文，明文只有 workbench 那一侧解（store 不认识口令结构）。
+/// 用途：加源第 2 步勾了「记住凭据」后，重开项目不必再去连接记录里找口令。
+pub fn secret_for_connection(conn_id: &str) -> Option<String> {
+    let root = current_project_root()?;
+    if !paths::ProjectPaths::new(&root).project_db().exists() {
+        return None;
+    }
+    let conn = open_in_project(&root).ok()?;
+    secret_of(&conn, conn_id).ok().flatten()
+}
+
 /// 这条连接在**当前项目**里有没有登记（= 快照里有别名）。
 ///
 /// 只对「登记行」作答（`DbFile` 那种没有 `connection_id` 的源天然不在快照里）；
@@ -260,6 +273,7 @@ pub fn ensure_tables(conn: &Connection) -> Result<(), CoreError> {
             path          TEXT,
             alias         TEXT NOT NULL,
             mount_kind    TEXT NOT NULL,
+            secret_enc    TEXT,
             created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
@@ -276,7 +290,57 @@ pub fn ensure_tables(conn: &Connection) -> Result<(), CoreError> {
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );",
     )
-    .map_err(|e| storage_err("ensure_tables", e.to_string()))
+    .map_err(|e| storage_err("ensure_tables", e.to_string()))?;
+    // 老项目库没有 `secret_enc`：SQLite 没有 `ADD COLUMN IF NOT EXISTS`，按 pragma 判断后补。
+    // 迁移脚本（034/036）不保证跑过，这里与 `CREATE TABLE IF NOT EXISTS` 同一兜底口径。
+    if !has_column(conn, "analysis_sources", "secret_enc") {
+        conn.execute("ALTER TABLE analysis_sources ADD COLUMN secret_enc TEXT", [])
+            .map_err(|e| storage_err("ensure_tables::add_secret_enc", e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// 表里有没有这一列（`ensure_tables` 的补列前置判断）。
+fn has_column(conn: &Connection, table: &str, column: &str) -> bool {
+    let Ok(mut stmt) = conn.prepare(&format!("PRAGMA table_info({table})")) else {
+        return false;
+    };
+    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1)) else {
+        return false;
+    };
+    rows.flatten().any(|name| name == column)
+}
+
+/// 写 / 清某条连接的凭据密文（按 `connection_id` 找行；返回是否有行被改到）。
+pub fn set_secret(
+    conn: &Connection,
+    conn_id: &str,
+    secret_enc: Option<&str>,
+) -> Result<bool, CoreError> {
+    ensure_tables(conn)?;
+    conn.execute(
+        "UPDATE analysis_sources
+            SET secret_enc = ?2, updated_at = CURRENT_TIMESTAMP
+          WHERE connection_id = ?1",
+        params![conn_id, secret_enc],
+    )
+    .map(|rows| rows > 0)
+    .map_err(|e| storage_err("set_secret", e.to_string()))
+}
+
+/// 读某条连接的凭据密文。
+pub fn secret_of(conn: &Connection, conn_id: &str) -> Result<Option<String>, CoreError> {
+    ensure_tables(conn)?;
+    conn.query_row(
+        "SELECT secret_enc FROM analysis_sources
+          WHERE connection_id = ?1
+          ORDER BY id LIMIT 1",
+        params![conn_id],
+        |row| row.get::<_, Option<String>>(0),
+    )
+    .optional()
+    .map(|found| found.flatten())
+    .map_err(|e| storage_err("secret_of", e.to_string()))
 }
 
 /// 读**某个项目**的登记表：`{project_root}/.RSmeta/project.db`，同步、一次性连接。

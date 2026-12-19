@@ -181,6 +181,9 @@ pub struct Wizard {
     pub compose: Option<Compose>,
     /// 数据库源第 2 步的选择（`None` = 还没选连接）
     pub db: Option<DbPick>,
+    /// 第 2 步「记住凭据」：勾了就把它加密写进项目登记（`analysis_sources.secret_enc`），
+    /// 重开项目不必再去连接记录里找口令。明文只在执行那一刻出现，落库即密文。
+    pub remember_secret: bool,
     /// 第 3 步编辑器里的 SQL（文件源 = `plan()` 的产物；库源 = 只读 ATTACH 预览）
     pub sql: Option<String>,
     /// SQL 被手改过：此后配置变化不覆盖它，执行也以编辑器里这段为准
@@ -202,6 +205,7 @@ impl Wizard {
             taken_schemas,
             compose: None,
             db: None,
+            remember_secret: false,
             sql: None,
             sql_edited: false,
             running: false,

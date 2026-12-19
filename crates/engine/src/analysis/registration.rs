@@ -54,3 +54,18 @@ pub fn ensure_conn_registered(
         .map_err(|error| format!("登记失败：{error}"))?;
     Ok(Some(alias))
 }
+
+/// 把**已加密**的凭据写进这条连接的登记行 / 清掉。
+///
+/// 明文只到 workbench 那一层为止（它用 `shared::crypto` 加解密）；engine 只当它是一串
+/// 密文落库，不去理解它是什么。返回 `false` = 这条连接还没登记（先挂载 / 登记再存）。
+pub fn set_conn_secret(
+    project_root: &Path,
+    conn_id: &str,
+    secret_enc: Option<&str>,
+) -> Result<bool, String> {
+    let conn = crate::persistence::analysis_sources::open_in_project(project_root)
+        .map_err(|error| format!("打开项目库失败：{error}"))?;
+    crate::persistence::analysis_sources::set_secret(&conn, conn_id, secret_enc)
+        .map_err(|error| format!("写凭据失败：{error}"))
+}

@@ -1155,6 +1155,34 @@ fn db_step(
             .text_color(theme.colors.muted_foreground)
             .child(tr("白名单只影响面板可见性：DuckDB 的 ATTACH 按整库挂载，不能按 schema 裁剪；留空 = 全看。")),
     );
+
+    // 凭据勾选（用户口径 2026-12）：口令不在 DuckDB 里寄存，而是加密进**本项目的**登记行。
+    // 风险从 DuckDB 转到我们自己身上，换来「重开项目即用」——连接记录里没保存口令时也能挂。
+    let remember = wizard.remember_secret;
+    let shared_toggle = shared.clone();
+    let state_toggle = state.clone();
+    column = column.child(
+        div()
+            .v_flex()
+            .w_full()
+            .gap_1()
+            .child(
+                Checkbox::new("add-source-remember-secret")
+                    .small()
+                    .checked(remember)
+                    .label(tr("记住凭据（用项目库的加密存储，重开项目不用再连一次）"))
+                    .on_click(move |checked, _window, cx| {
+                        state_toggle.borrow_mut().remember_secret = *checked;
+                        shared_toggle.notify_host(cx);
+                    }),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(tr("勾了就把这条连接当前可用的地址（含口令）加密写进本项目的源登记；不勾 = 只靠连接记录，重开时缺口令就会提示重新填写。")),
+            ),
+    );
     column
 }
 
@@ -1408,14 +1436,19 @@ fn run_now(
         return;
     }
     let sql = editor.read(cx).value().to_string();
-    let (kind, draft, db) = {
+    let (kind, draft, db, remember_secret) = {
         let mut wizard = state.borrow_mut();
         if wizard.kind == Some(SourceKind::File) {
             // 以编辑器为准：手改过的 SQL 就是这次要执行的
             wizard.set_sql(sql.clone());
         }
         wizard.mark_running();
-        (wizard.kind, wizard.draft.clone(), wizard.db().cloned())
+        (
+            wizard.kind,
+            wizard.draft.clone(),
+            wizard.db().cloned(),
+            wizard.remember_secret,
+        )
     };
     shared.notify_host(cx);
 
@@ -1438,6 +1471,14 @@ fn run_now(
                         &db.conn_label,
                     ) {
                         shared.say_error(format!("已挂载，但登记没写成：{reason}"), cx);
+                    }
+                    // 凭据勾选：登记行在上一句才保证存在，所以写在这里、且失败不推翻挂载。
+                    if let Err(reason) = crate::components::data_objects_load::remember_source_secret(
+                        shared,
+                        &db.conn_id,
+                        remember_secret,
+                    ) {
+                        shared.say_error(format!("已挂载，但凭据没记住：{reason}"), cx);
                     }
                     shared.mark_data_objects_dirty(cx);
                     shared.say(format!("已挂载 {}（catalog `{alias}`）", db.conn_label), cx);

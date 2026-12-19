@@ -1,4 +1,4 @@
-//! 数据对象面板的**挂载 / 卸载 / 改名 / 登记**动作（不含「加源」）。
+﻿//! 数据对象面板的**挂载 / 卸载 / 改名 / 登记**动作（不含「加源」）。
 //!
 //! 「加源」的新入口是向导：`components/add_source`（两种源、四步、SQL 预检 + 执行，
 //! 口径见 `docs/architecture/layout/add-source-spec.md`）。旧的「加源对话框」
@@ -162,11 +162,18 @@ pub fn mount_network_source_as(
     let project_text = project_root
         .as_ref()
         .map(|path| path.to_string_lossy().into_owned());
-    let (db_type, url) = crate::services::nav_runtime::resolve_source_target(
+    let (db_type, url) = match crate::services::nav_runtime::resolve_source_target(
         conn_id,
         project_text.as_deref(),
-    )
-    .map_err(|reason| reason.to_string())?;
+    ) {
+        Ok(found) => found,
+        // 连接记录里已经没有可用口令（用户建连时没勾「保存凭据」/ 记录被改过）：
+        // 回落到加源时勾了「记住凭据」写进登记行的那一份。
+        Err(reason) => match stored_target(conn_id) {
+            Some(found) => found,
+            None => return Err(reason.to_string()),
+        },
+    };
     // **策略层**：这个项目启用这类能力了吗？（字节有没有是另一件事，见引擎 `extensions`）
     //
     // 拦下不直接失败：给一个「启用并继续」——写的是项目的 `engine_extensions.policy`，
@@ -312,6 +319,46 @@ pub(crate) fn ensure_registration(shared: &Shared, conn_id: &str, name: &str) ->
         .ok_or_else(|| "还没有打开项目，登记不落在任何项目里".to_string())?;
     // 幂等 + 别名分配都在 engine 那一处（连接对话框保存也走它，两个入口不许各写一套）
     engine::analysis::registration::ensure_conn_registered(&root, conn_id, name)
+}
+
+/// 加源第 2 步勾了「记住凭据」：把这条连接**当前可用的整条地址**加密写进登记行。
+///
+/// 为什么存整条 URL 而不是只存口令：登记行里没有 host / user / 端口，重开项目时也只靠它
+/// 重建 ATTACH；整条地址才自足。明文只到这一层，落库的是 `shared::crypto` 的密文。
+///
+/// 没勾 = 不写（保留行里已有的那份，不因为这次没勾就把它删掉——那等于替用户撤销上一条决定）。
+pub(crate) fn remember_source_secret(
+    shared: &Shared,
+    conn_id: &str,
+    remember: bool,
+) -> Result<(), String> {
+    if !remember {
+        return Ok(());
+    }
+    let root = shared
+        .project_root()
+        .ok_or_else(|| "还没有打开项目，凭据不落在任何项目里".to_string())?;
+    let project_text = root.to_string_lossy().into_owned();
+    let (driver, url) =
+        crate::services::nav_runtime::resolve_source_target(conn_id, Some(&project_text))?;
+    let payload = serde_json::json!({ "driver": driver, "url": url }).to_string();
+    let cipher = shared::crypto::encrypt_password(&payload)
+        .map_err(|error| format!("加密凭据失败：{error}"))?;
+    engine::analysis::registration::set_conn_secret(&root, conn_id, Some(&cipher))?;
+    Ok(())
+}
+
+/// 登记行里那份加密地址（没存 / 解不开 → `None`）。
+///
+/// 解不开不报错：密钥换了（换机器 / 换了数据目录）本来就只能回到「重新填凭据」，
+/// 让调用方拿着 `resolve_source_target` 的原错误去提示，比抛一句解密失败更有用。
+fn stored_target(conn_id: &str) -> Option<(String, String)> {
+    let cipher = engine::persistence::analysis_sources::secret_for_connection(conn_id)?;
+    let plain = shared::crypto::decrypt_password(&cipher).ok()?;
+    let parsed: serde_json::Value = serde_json::from_str(&plain).ok()?;
+    let driver = parsed.get("driver")?.as_str()?.to_string();
+    let url = parsed.get("url")?.as_str()?.to_string();
+    Some((driver, url))
 }
 
 /// 把一条连接**登记成项目源**（写 `analysis_sources`，别名按规格 §6 取第一个）。
