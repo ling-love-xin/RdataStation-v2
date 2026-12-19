@@ -166,7 +166,7 @@ pub fn mount_network_source_as(
         conn_id,
         project_text.as_deref(),
     )
-    .map_err(|reason| format!("挂载失败：{reason}"))?;
+    .map_err(|reason| reason.to_string())?;
     // **策略层**：这个项目启用这类能力了吗？（字节有没有是另一件事，见引擎 `extensions`）
     //
     // 拦下不直接失败：给一个「启用并继续」——写的是项目的 `engine_extensions.policy`，
@@ -183,7 +183,7 @@ pub fn mount_network_source_as(
         return Err("本项目还没启用这个能力：已弹出「启用并继续」，启用后再点一次执行".to_string());
     }
     let source = engine::duckdb::accel::AccelSource::new(conn_id, &db_type, &url)
-        .map_err(|reason| format!("挂载失败：{reason}"))?;
+        .map_err(|reason| reason.to_string())?;
     // 会话 owner：面板**自己的一条会话**（口径 11 第②条"每个 SQL 编辑器 + 数据面板 = 一条会话"），
     // 固定 `data_objects`。它不去追当前聚焦文档的 id——编辑器与面板之间的临时表共享靠
     // 实例资源（`memory.rds_tmp`），不靠共用一条会话（见 `resource-session-model.md` §5.2）。
@@ -198,7 +198,7 @@ pub fn mount_network_source_as(
             refresh(shared, cx);
             Ok(alias)
         }
-        Err(reason) => Err(format!("挂载失败：{reason}")),
+        Err(reason) => Err(crate::services::source_errors::explain("挂载失败", &reason)),
     }
 }
 

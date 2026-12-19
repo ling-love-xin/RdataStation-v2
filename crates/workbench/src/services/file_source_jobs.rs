@@ -46,7 +46,10 @@ pub fn submit_install(
             let outcome = install(&project_root, &draft, replace, existing_id.as_deref());
             let (note, ok) = match outcome {
                 Ok(note) => (note, true),
-                Err(reason) => (format!("加源失败（{label}）：{reason}"), false),
+                Err(reason) => (
+                    crate::services::source_errors::explain(&format!("加源失败（{label}）"), &reason),
+                    false,
+                ),
             };
             push(job_for_worker, note, ok);
         })
@@ -75,7 +78,10 @@ pub fn submit_install_sql(
             let outcome = install_sql(&project_root, &draft, &sql, replace, existing_id.as_deref());
             let (note, ok) = match outcome {
                 Ok(note) => (note, true),
-                Err(reason) => (format!("加源失败（{label}）：{reason}"), false),
+                Err(reason) => (
+                    crate::services::source_errors::explain(&format!("加源失败（{label}）"), &reason),
+                    false,
+                ),
             };
             push(job_for_worker, note, ok);
         })
@@ -100,7 +106,13 @@ pub fn submit_remove(
             let outcome = remove(&project_root, &id, &schema);
             let (note, ok) = match outcome {
                 Ok(note) => (note, true),
-                Err(reason) => (format!("移除文件源「{label}」失败：{reason}"), false),
+                Err(reason) => (
+                    crate::services::source_errors::explain(
+                        &format!("移除文件源「{label}」失败"),
+                        &reason,
+                    ),
+                    false,
+                ),
             };
             push(job_for_worker, note, ok);
         })

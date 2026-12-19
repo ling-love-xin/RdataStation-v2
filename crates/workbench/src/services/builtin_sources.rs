@@ -44,7 +44,13 @@ pub fn submit_mount(schema: String, project_root: Option<PathBuf>, scope: Builti
             let outcome = mount(&schema_for_worker, project_root.as_deref(), scope);
             let (note, ok) = match outcome {
                 Ok(note) => (note, true),
-                Err(reason) => (format!("挂载 `{schema_for_worker}` 失败：{reason}"), false),
+                Err(reason) => (
+                    crate::services::source_errors::explain(
+                        &format!("挂载 `{schema_for_worker}` 失败"),
+                        &reason,
+                    ),
+                    false,
+                ),
             };
             push(job, note, ok);
         })
@@ -62,7 +68,13 @@ pub fn submit_unmount(schema: String) -> u64 {
         .spawn(move || {
             let (note, ok) = match unmount(&schema_for_worker) {
                 Ok(note) => (note, true),
-                Err(reason) => (format!("卸载 `{schema_for_worker}` 失败：{reason}"), false),
+                Err(reason) => (
+                    crate::services::source_errors::explain(
+                        &format!("卸载 `{schema_for_worker}` 失败"),
+                        &reason,
+                    ),
+                    false,
+                ),
             };
             push(job, note, ok);
         })

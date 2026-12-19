@@ -214,7 +214,7 @@ csv/parquet/json 用 `read_csv_auto([...])` / `read_parquet([...], union_by_name
 | v2-1 | `046` migration 加 `sql_text`；`set_sql()` / `BUILTIN_SCHEMAS` / `is_builtin_schema()` | ✅ `046` + `analysis_file_sources`（9 单测） |
 | v2-2 | `memory` 执行面：`install / run_sql / list_objects / uninstall` 全部改会话实例；撤语句白名单 | ✅ `d04c30ec` |
 | v2-4 | 内置源 `project` / `global`：`P_` / `G_` 命名、最新版 / 全部版本 / 合并一张；面板行 + 挂载/卸载 | ✅ `7c9b73ac` |
-| v2-3 | 资产变化去抖刷新（300–500ms）+ 失败原因枚举化（凭据/扩展/路径/CAS/权限/语法/别名/未知） | ⏳ 未做 |
+| v2-3 | 失败原因分类（凭据/扩展/路径/资产/权限/语法/别名/未知） | ✅ 已落（见 8.4.4）· 去抖刷新未做 |
 | v2-5 | 文件层只留文件源；删 `f_*` 老路（数据文件行 + `load_file_global`） | ✅ 已落（见 8.4.2） |
 | v2-6 | 库源恒写 `analysis_sources` 登记 | ✅ 已落（凭据勾选 / 自写 SQL 未做，见 8.4.3） |
 
@@ -258,3 +258,15 @@ csv/parquet/json 用 `read_csv_auto([...])` / `read_parquet([...], union_by_name
 2. **第 3 步库源自写 SQL 并执行**：这条要一条「在分析实例上跑用户 SQL」的通道（现在只有文件源有
    `run_sql`，库源走 `ensure_on_instance`）。它是铁律 #2「自定义 SQL 支持数据导航栏里没有的连接」的落点，
    但会引入「用户 SQL 能 ATTACH 任意串」的新面，得单独一刀做（含护栏与失败原因）。
+### 8.4.4 v2-3 已落一半：失败原因分类
+
+- 新模块 `crates/workbench/src/services/source_errors.rs`：`SourceFailure` 八类
+  （凭据 / 扩展 / 路径 / 资产 / 权限 / 语法 / 别名 / 未知）+ 每类一句「怎么办」。
+- 只做**分类与拼接**：`explain(head, reason)` 产出 `加源失败（文件 CSV） · 路径（确认文件还在原位置…）：<原文>`，
+  原文一字不改地留在最后——排查靠它，归类只影响那句提示。
+- 接线三处：`file_source_jobs`（装 / 移除）、`builtin_sources`（内置源挂载 / 卸载）、
+  `mount_network_source_as`（库源挂载，原 `.map_err("挂载失败：…")` 收口到一处）。
+- 判据是关键字不是错误码：DuckDB 没稳定错误码、跨 driver 也不统一；归错只会让提示不准，不会丢数据，
+  所以宁可粗。`Catalog Error` 归「别名」而不是「语法」（它在 `already attached` / `already exists` 场景最常见），
+  顺序上别名先于语法判。
+- **未做**：资产变化 300–500ms 去抖刷新（要动面板刷新链路，单独一刀）。

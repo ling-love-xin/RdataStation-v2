@@ -2168,7 +2168,7 @@ mod tests {
     // 刻意不用 `use super::*`：会把 gpui 的 `test` 属性宏带进作用域。
     use super::{
         analytics_children, analytics_schema_groups, can_archive_snapshot, file_source_children,
-        file_source_schema, fileview_alias, objects, AssetRow, Channel, Collected, ConnRow, Group,
+        file_source_schema, objects, AssetRow, Channel, Collected, ConnRow, Group,
         Life, MountState, Object, SessionSource, SourceSection, State, UNMOUNTED_HINT,
     };
     use super::{asset_blob_present, asset_sql_ref, is_parquet_ref};
