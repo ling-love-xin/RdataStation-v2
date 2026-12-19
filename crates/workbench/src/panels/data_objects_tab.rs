@@ -1819,11 +1819,58 @@ impl DataObjectsTab {
                         // 属性窗口要整行快照：必须先克隆到闭包外。`object` 是借来的引用，
                         // 在菜单闭包里 `object.clone()` 只会克隆那个引用，闭包就不满足 'static
                         let props_object = (*object).clone();
+                        // 内置源（`filesrc:project` / `filesrc:global`）：右键给「按范围重新挂载」三档。
+                        // 内置源不写登记，所以范围是**每次挂载时的选择**，不是持久配置（v4 §6.2）。
+                        let builtin_schema = object
+                            .key
+                            .strip_prefix("filesrc:")
+                            .filter(|schema| matches!(*schema, "project" | "global"))
+                            .map(str::to_string);
                         // 加源相关的右键项（挂载 / 卸载 / 重新挂载 / 登记 / 移除登记）
                         // 2026-12-19 全部下线（等重设计）：连同它们要先取的路径 / 连接 /
                         // 登记行一起摘掉，右键只剩"看 / 抄 / 改身份"这类不改变挂载事实的动作
                         move |menu, _window, _cx| {
                             let mut menu = menu;
+                            // 内置文件源：范围三档。挂载即按所选范围重建（`submit_mount` 先 DROP 再建），
+                            // 所以点了就是"换成这个范围"，不必先卸载。
+                            if let Some(schema) = builtin_schema.clone() {
+                                use engine::duckdb::file_source::BuiltinScope;
+                                let scopes = [
+                                    (BuiltinScope::Latest, tr("只取最新版（一个资产一张）")),
+                                    (BuiltinScope::AllVersions, tr("并上全部版本（同资产多份一表）")),
+                                    (BuiltinScope::MergeAll, tr("所有资产并成一张")),
+                                ];
+                                for (scope, label) in scopes {
+                                    let schema = schema.clone();
+                                    let entity = entity_menu.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new(format!("按「{label}」重新挂载")).on_click(
+                                            move |_, window, cx| {
+                                                let root = entity
+                                                    .read(cx)
+                                                    .shared
+                                                    .project
+                                                    .borrow()
+                                                    .as_ref()
+                                                    .map(|project| project.root.clone());
+                                                let job = crate::services::builtin_sources::submit_mount(
+                                                    schema.clone(),
+                                                    root,
+                                                    scope,
+                                                );
+                                                entity.update(cx, |tab, cx| {
+                                                    tab.watch_job(
+                                                        job,
+                                                        crate::services::builtin_sources::take_for,
+                                                        cx,
+                                                    )
+                                                });
+                                                window.refresh();
+                                            },
+                                        ),
+                                    );
+                                }
+                            }
                             if let Some(reference) = sql_ref.clone().filter(|_| usable) {
                                 menu = with_reference_actions(
                                     menu,
