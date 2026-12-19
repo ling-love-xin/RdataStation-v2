@@ -351,3 +351,17 @@ csv/parquet/json 用 `read_csv_auto([...])` / `read_parquet([...], union_by_name
   一次 information_schema 查询，毫秒级），不在 UI 线程做。
 - 判定抽成纯函数 `stale_assets_notice(previous, current, mounted)`，单测钉住：
   数量没变不提示、没挂载不提示、两者都成立才提示。
+### 8.4.12 文件源对齐原型（2026-12-19，用户指出"文件源瞎写、没对齐原型"）
+
+逐行比对原型 `add-source-prototype.html` 2B 节（组表 / legend / 编排 / excel 门）后收敛成三刀：
+
+| 刀 | 提交 | 内容 |
+|---|---|---|
+| A | `cbdc8033` | `.txt` 移到文本组（`read_text`），`GroupDraft::new` 默认形态对齐原型（csv 合并 / parquet 每文件 / json 一表 / excel 每文件）；json 形态收成一档；「自定义编排…」只给 csv |
+| B | `92055c13` | 引擎新增 `extensions::ability_available`（只读 inventory，不联网）；`ScanReport.excel_ready`；excel 未就绪 → 形态置灰 + 「启用 excel 扩展」（后台 INSTALL，装完提示重扫）；表尾补「视图 · 实时 / 物化表 · 快照」legend |
+| C | `b381db59` | 排除规则从一行灰字升级为 chips（`×` 删 / 输入框追加，写进 `draft.excludes`，改动即重扫）；底栏最左「自定义 SQL」（等同下一步，进第 3 步改映射 SQL）；数据形态文案改「视图 · 实时 / 物化表 · 快照」 |
+
+- 验证：`cargo check -p rds-workbench --all-targets` 0 error；`cargo test -p rds-workbench --lib add_source` 17 passed；
+  `cargo test -p rds-engine file_source --lib` 43 passed。
+- **保留的偏离**：来源是多根列表（原型单路径 + 更换…）、路径不截断换行——这是有意加强，不是漏改。
+- 口径回写：`add-source-spec.md` §3 组表 / §11 第 2 步口径 + v5 变更记录。
