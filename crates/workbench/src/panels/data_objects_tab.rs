@@ -1943,11 +1943,21 @@ impl DataObjectsTab {
                                     }),
                                 );
                                 use engine::duckdb::file_source::BuiltinScope;
-                                let scopes = [
+                                // 全局侧的历史版本要经 manifest 物化才取得到（`global_assets`
+                                // 现在只给最新版）。与其摆一个点了没差别的入口，不如不给。
+                                let mut scopes: Vec<(BuiltinScope, &'static str)> = vec![
                                     (BuiltinScope::Latest, tr("只取最新版（一个资产一张）")),
-                                    (BuiltinScope::AllVersions, tr("并上全部版本（同资产多份一表）")),
                                     (BuiltinScope::MergeAll, tr("所有资产并成一张")),
                                 ];
+                                if schema != crate::services::builtin_sources::GLOBAL_SCHEMA {
+                                    scopes.insert(
+                                        1,
+                                        (
+                                            BuiltinScope::AllVersions,
+                                            tr("并上全部版本（同资产多份一表）"),
+                                        ),
+                                    );
+                                }
                                 for (scope, label) in scopes {
                                     let schema = schema.clone();
                                     let entity = entity_menu.clone();

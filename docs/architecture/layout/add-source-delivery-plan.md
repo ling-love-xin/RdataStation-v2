@@ -330,3 +330,10 @@ csv/parquet/json 用 `read_csv_auto([...])` / `read_parquet([...], union_by_name
 - 单测：`analysis_file_sources::builtin_schema_can_be_registered_and_renamed`
   （内置 schema 能插、能改名、schema_name 不变）。
 - **未做**：改「视图范围」持久化。范围仍然是「点了就换、下次挂载回默认 latest」。
+
+### 8.4.10 全局源不摆「并上全部版本」
+
+- `global_assets` 本来就只有最新版（历史版本要经 manifest 物化），右键菜单却给了
+  「并上全部版本」——点了与「只取最新版」没有差别，是**假入口**。
+- 现在 `global` 行只给两档：只取最新版 / 所有资产并成一张；`project` 行保持三档。
+- 这不是"补上功能"，是把说不到的话先收回来：全局历史版本接 manifest 时再把这一档放回去。
