@@ -220,10 +220,11 @@ pub struct GroupDraft {
 
 impl GroupDraft {
     pub fn new(kind: GroupKind, files: Vec<SourceFile>) -> Self {
+        // 默认形态对齐原型（第 2B 节表格）：csv / json 一表；parquet / excel 每文件一表；
+        // 文本按行展开；非数据整文件一行。
         let shape = match kind {
-            GroupKind::Csv | GroupKind::Parquet => Shape::Union,
-            GroupKind::Excel => Shape::PerFile,
-            GroupKind::Json => Shape::PerFile,
+            GroupKind::Csv | GroupKind::Json => Shape::Union,
+            GroupKind::Parquet | GroupKind::Excel => Shape::PerFile,
             GroupKind::Text => Shape::Lines,
             GroupKind::NonData => Shape::Whole,
         };

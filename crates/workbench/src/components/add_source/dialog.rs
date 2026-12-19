@@ -684,7 +684,8 @@ fn group_row(
             );
         }
         // 自定义编排不是"选中"而是"开门"：点它直接开二级弹窗（已成编排时是"编辑"）
-        if matches!(kind, GroupKind::Csv | GroupKind::Parquet) {
+        // 原型第 2B 节：只有 csv 这一组给「自定义编排…」（parquet 只有两档）。
+        if kind == GroupKind::Csv {
             let arranged = group.shape == Shape::Units;
             let shared_open = shared.clone();
             let state_open = state.clone();
@@ -746,10 +747,8 @@ fn shape_options(kind: GroupKind) -> Vec<(Shape, &'static str, bool)> {
             (Shape::Union, "合并成一表", true),
             (Shape::PerFile, "每文件一表", true),
         ],
-        GroupKind::Json => vec![
-            (Shape::Union, "合并成一表", true),
-            (Shape::PerFile, "每文件一表", true),
-        ],
+        // 原型：json 只有「一表」，不给选（多个 json 按 union_by_name 并成一张）。
+        GroupKind::Json => vec![(Shape::Union, "一表", true)],
         GroupKind::Excel | GroupKind::NonData => vec![(Shape::PerFile, "每文件一表", true)],
         GroupKind::Text => vec![
             (Shape::Lines, "按行展开", true),

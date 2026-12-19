@@ -295,18 +295,18 @@ pub fn is_excluded(name: &str, excludes: &[String]) -> bool {
         .any(|exclude| lower.contains(&exclude))
 }
 
-/// 按扩展名归组。`.txt` 归 csv（与 `probe::file_reader_function` 一致）。
+/// 按扩展名归组。`.txt` 与 `.log` 一起归文本组（原型：文本/日志 → `read_text` 按行展开）。
 pub fn classify(path: &Path) -> GroupKind {
     let ext = path
         .extension()
         .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
     match ext.as_str() {
-        "csv" | "tsv" | "txt" => GroupKind::Csv,
+        "csv" | "tsv" => GroupKind::Csv,
         "parquet" => GroupKind::Parquet,
         "xlsx" | "xls" => GroupKind::Excel,
         "json" | "ndjson" | "jsonl" => GroupKind::Json,
-        "log" => GroupKind::Text,
+        "log" | "txt" => GroupKind::Text,
         _ => GroupKind::NonData,
     }
 }
@@ -543,6 +543,8 @@ mod tests {
         assert_eq!(classify(Path::new("a.xlsx")), GroupKind::Excel);
         assert_eq!(classify(Path::new("a.ndjson")), GroupKind::Json);
         assert_eq!(classify(Path::new("a.log")), GroupKind::Text);
+        // 原型：.txt 属于「文本 / 日志」，走 read_text，不是 read_csv_auto
+        assert_eq!(classify(Path::new("a.TXT")), GroupKind::Text);
         assert_eq!(classify(Path::new("a.md")), GroupKind::NonData);
         assert_eq!(classify(Path::new("Makefile")), GroupKind::NonData);
     }
