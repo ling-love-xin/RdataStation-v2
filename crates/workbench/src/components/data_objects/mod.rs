@@ -706,10 +706,10 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
         });
     }
 
-    // 文件源（`analysis_file_sources` 登记行 → 项目分析库里的 `src_*` schema）。
+    // 文件源（`analysis_file_sources` 登记行 + 内置 `project` / `global` → 会话库 `memory` 里的 schema）。
     //
-    // 与连接行同级、同在源段：它也是一个「可以展开出表的位置」，只是表不在源库、
-    // 而在项目分析库里（读文件建出来的视图 / 物化表）。判「能不能展开」不看连接，
+    // v4 起归文件层：它也是一个「可以展开出表的位置」，只是表不在源库、
+    // 而在会话库 memory 里（读文件建出来的视图 / 物化表，退出即失）。判「能不能展开」不看连接，
     // 看 schema 这一刻在不在：登记还在、schema 没了 → 行留着说原因（重建 / 移除两条路）。
     for row in &collected.file_sources {
         let objects: Vec<&engine::duckdb::file_source::InstalledObject> = collected
@@ -720,9 +720,9 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
         let installed = !objects.is_empty();
         let reason: Option<String> = match (&collected.file_source_error, installed) {
             // 清点失败 ≠ 源没了：说清是"没读到"，别让用户去删一个其实还在的源
-            (Some(error), _) => Some(format!("分析库读不到：{error}")),
+            (Some(error), _) => Some(format!("会话库读不到：{error}")),
             (None, false) => Some(format!(
-                "分析库里没有 schema `{}` · 重建或移除这个源",
+                "会话库里没有 schema `{}` · 重新挂载这个源",
                 row.schema_name
             )),
             (None, true) => None,
