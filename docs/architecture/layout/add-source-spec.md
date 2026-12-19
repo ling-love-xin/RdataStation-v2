@@ -1,7 +1,8 @@
 # 「加源」规格（数据库源 / 文件源）
 
-**状态**：2026-12-19 定稿（用户逐轮拍板），随实现推进更新。
-**交互基准**：`docs/analysis/add-source-prototype/加源原型.html`（原型只定交互，实现口径以本文为准）。
+**状态**：2026-12-19 定稿（用户逐轮拍板）；同日刀 0–12 已全部落地并逐刀提交
+（执行记录与手工回归清单见 `add-source-delivery-plan.md`）。
+**交互基准**：`docs/architecture/layout/add-source-prototype.html`（原型只定交互，实现口径以本文为准）。
 **取代**：`analysis-sources-spec.md` 里「加源」部分（该文保留为旧口径记录）。
 **上游约束**：`data-objects-invariants.md` 第 4 / 8 / 17 条（源段四层、表段收窄、文件段只最新版）；
 `docs/architecture/database/engine-project-root-and-parquet-assets.md` §2（项目为根）。

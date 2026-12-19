@@ -1,0 +1,162 @@
+# 「加源」重设计交付计划与执行记录（数据库源 / 文件源）
+
+**状态：已交付（2026-12-19，`main` 上 13 刀逐刀提交，未 push）。**
+交互基准：`docs/architecture/layout/add-source-prototype.html`（原型只定交互）。
+口径唯一出处：`docs/architecture/layout/add-source-spec.md`（实现与本文件冲突时以 spec 为准）。
+面板铁律：`docs/architecture/layout/data-objects-invariants.md`。
+
+---
+
+## 0. 交付定义（做完是什么样）
+
+1. 数据对象面板工具栏有**「加源」**，打开四步向导：选类型 → 配置 → 预检 SQL → 执行 / 发现。
+2. **数据库源**：选一条连接的一个库 → 挂成 catalog（`别名.schema.表` 可查），登记为项目分析源；
+   未装对应扩展的连接按能力闸显示「只能查 · 不能挂」，策略闸拒绝时给「启用并继续」。
+3. **文件源**：选目录 / 一批文件 / 单个文件 → 按 reader 分组扫描 → 每组选「视图·实时 / 物化表·快照」
+   与组形态（合并 / 每文件一表 / 自定义编排）→ 一个源落成**一个 schema** `src_<slug>`，
+   里面是 N 张视图或物化表；重开项目仍在；整源移除 = `DROP SCHEMA … CASCADE`。
+4. 第三步 SQL 面板显示由当前配置生成的 SQL（全部组都生成），可手改；手改后以编辑器内容为准，
+   校验与执行都按编辑内容走。
+5. 执行完按 `information_schema` 真实枚举产物并登记，面板源段立刻出现该源节点、可展开到表。
+6. 全链路不阻塞 UI（扫描 / 建表在后台线程），失败有可读原因，不静默半成品。
+
+---
+
+## 1. 设计基线（已定，不再讨论）
+
+| # | 决策 | 内容 |
+|---|---|---|
+| P1 | 文件源落点 | 项目分析库 `<项目>/.RSmeta/analytics.duckdb`，一个源一个 schema `src_<slug>`；**持久**、整建整删；**不引入会话级文件源** |
+| P2 | 数据形态 | 视图（默认，零拷贝，源改跟着变）/ 物化表（CTAS 进项目库，体积≈源）；**组粒度**选择 |
+| P3 | 类型组 | 按 reader 分：`csv/tsv`、`parquet`、`excel`、`json`、`文本/日志`、`非数据`；**跨组不合并** |
+| P4 | 组形态 | `合并成一表`（`union_by_name=true` + `filename`）/ `每文件一表` / `自定义编排`（仅表格组；文本组为「按行展开 / 整文件一行」） |
+| P5 | SQL 语义 | 面板内容 = 当前配置的映射 SQL，可手改；校验器只放行 `CREATE SCHEMA` 与 `CREATE [OR REPLACE] VIEW|TABLE`，且目标必须落在 `"src_*"` |
+| P6 | 命名 | 显示名自由（可中文）；schema＝`src_<ascii slug>`，表名＝文件 stem 的 ascii slug，冲突加 `_2`；所有标识符双引号、路径单引号转义 |
+| P7 | 面板形态 | 文件源＝源段一行（副标「文件源 · N 文件 · M 表」）→ 子节点直接是表/视图（**不再垫 schema 层**）；右键「移除源」「属性」 |
+| P8 | 数据库源 | 复用 `mount_network_source` / `ensure_registration` / `rename_catalog`，不新造挂载路径；schema 勾选**只作面板可见性白名单**（DuckDB `ATTACH` 无法按 schema 裁剪） |
+| P9 | 明确不做 | 会话级源、跨机路径自动重映射、物化自动刷新、Excel sheet 选择、目录增量追文件 |
+
+**默认动作**：源名默认取目录名 / 文件名（可改），schema 由其派生；物化完成后源文件再变**不主动告警**，
+属性里显示「快照时间 / 源文件 mtime」。
+
+---
+
+## 2. 目标架构（已落地）
+
+### 2.1 持久层
+
+`crates/store/migrations/project_meta/045_analysis_file_sources.sql` + `crates/store/src/persistence/analysis_file_sources.rs`：
+`FileSourceRow{id, display_name, schema_name, roots_json, options_json, table_count, created_at, updated_at}`，
+`ensure_tables / list_in_project / open_in_project / list / find / find_by_schema / insert / update / delete /
+taken_schemas / taken_names`；`display_name` 与 `schema_name` 各一条唯一索引。
+
+### 2.2 引擎层 `crates/engine/src/duckdb/file_source/`
+
+| 文件 | 内容 |
+|---|---|
+| `model.rs` | `GroupKind / Shape / PoolMode / DataForm / SourceFile / Unit / GroupDraft / Draft / PlannedObject / InstalledObject / Issue / IssueLevel / ScanReport / SkippedFile` |
+| `scan.rs` | `classify / scan / is_excluded / unmapped_files`，`MAX_NON_DATA_BYTES = 16 MiB` |
+| `sql.rs` | `slug / schema_for / table_name_for / quote_ident / quote_path / plan / planned_objects / check / is_source_schema / SCHEMA_PREFIX / pool_union_name` |
+| `install.rs` | `install / uninstall / list_objects / list_source_objects / schema_exists / run_sql`（`run_sql` = 手改 SQL 的整源事务执行，空产物算失败并回滚） |
+
+要点：DDL / CTAS 一律走 `with_analysis_connection` 的克隆连接（不抢全局锁，不阻塞用户查询）；
+`BEGIN … COMMIT` 整源事务；`CREATE OR REPLACE` 幂等；物化前按 `sum(size)` 估算，超 2 GiB 需显式放行；
+`uninstall` = `DROP SCHEMA IF EXISTS "src_x" CASCADE`（`mount_lock` 内）。
+
+### 2.3 SQL 生成口径
+
+csv/parquet/json 用 `read_csv_auto([...])` / `read_parquet([...], union_by_name=true)` / `read_json_auto([...])`，
+合并档加 `filename=true`，**显式文件列表不用 glob**（保证可复现）；excel 用 `read_excel_auto('…')`，每文件第一张表，
+未装扩展整组阻断；文本用 `read_text([...], columns={filename:'VARCHAR', content:'VARCHAR'})`，
+`Lines` 形态 `unnest(string_split(content, chr(10)))`，`Whole` 形态整文件一行；视图与物化同一条 `SELECT`。
+
+### 2.4 服务层与 UI
+
+- `crates/workbench/src/services/file_source_jobs.rs`：`submit_install / submit_install_sql / submit_remove`，
+  静态 `OUTCOMES` 回执表 + `take_for(job)` 由前台泵取回。
+- `crates/workbench/src/components/add_source/{mod,state,dialog}.rs`：单 Dialog 四步向导，
+  builder 每帧重建 → 可变状态放 `Rc<RefCell<Wizard>>`，改完 `Shared::notify_host(cx)`；
+  第 2 步文件源 = 根路径选择器 + 递归 + 非数据开关 + 扫描结果表（类型组 × 形态 × 读取方式）+ 二级「自定义编排」Dialog；
+  数据库源 = 连接单选（能力闸两段提示）+ catalog 别名 + schema 白名单；
+  第 3 步 `TextareaState` 编辑器（文件源可改 / 库源只读 ATTACH 预览）；
+  第 4 步后台执行 + 每 200ms 泵回执 + 后台 `list_objects` 真实枚举。
+- 面板：`components/data_objects/mod.rs` 事实源 + `panels/data_objects_tab.rs` 文件源行 / 子树 / 右键移除 / 回执泵 / 工具栏「加源」。
+
+---
+
+## 3. 刀序与执行结果（一刀一 commit）
+
+| 刀 | 范围 | 提交 | 结果 |
+|---|---|---|---|
+| 刀0 | 规格定稿 `add-source-spec.md` | `76f0381b` | 完成 |
+| 刀1 | 登记表 + store API（`045`） | `2667a5e2` | 完成，`rds-store` 测试绿 |
+| 刀2 | 引擎模型 / SQL 计划与校验 | `ce63d8c8` | 完成 |
+| 刀3 | 扫描与预检 | `21e78200` | 完成 |
+| 刀4 | 安装 / 卸载 / 清点 | `7eed505f` | 完成（含事务回滚用例） |
+| 刀5 | 服务层后台通道 | `59da53be` | 完成 |
+| 刀6 | 面板接线（源行 + 子表 + 移除） | `ef367e14` | 完成 |
+| 刀7 | 向导外壳 + 第 1 步 | `ca4b80c1` | 完成 |
+| 刀8 | 文件源第 2 步（来源 / 扫描 / 形态 / 估算） | `0bbc649c` | 完成 |
+| 刀9 | 自定义编排二级弹窗 | `8ffbbb08` | 完成（7 files / +1094 / −41） |
+| 刀10 | 数据库源第 2 步 | `702f7321` | 完成（2 files / +345 / −24） |
+| 刀11 | SQL 面板 + 执行 + 发现登记 | `55a14203` | 完成（8 files / +981 / −40） |
+| 刀12 | 退役旧链路 + 文档定稿 | `e067b414` | 完成（4 files / +45 / −301） |
+
+### 与最初计划的偏差（已按实际落法收敛）
+
+1. **分支**：计划写「开发走 `feat/add-source`，验完合 main」；执行期按用户口径**直接在 `main` 逐刀提交**，未开分支、未 push。
+2. **文件拆分**：计划里的 `file_step.rs / compose.rs / db_step.rs / sql_step.rs` 未拆成独立文件，
+   全部落在 `add_source/dialog.rs` + `state.rs`（同一状态机、同一 Dialog 栈，拆文件会切碎每帧重建的 builder）。
+3. **自定义编排**：计划写「优先同 Dialog 二级页面」；实际验证 `open_dialog` 叠层可用，按原型做成**真二级 Dialog**。
+4. **策略闸**：数据库源不硬拒，改为「拒绝 → 弹『启用并继续』→ 用户确认后再挂」。
+5. **手改 SQL**：「从配置重新生成」**直接覆盖**，不做二次确认（spec §5 已按实现改写）。
+
+---
+
+## 4. 验证
+
+- `cargo check -p rds-workbench --all-targets -j 4` → 0 error / 0 warning。
+- `cargo test -p rds-workbench --lib` → 365 passed / 0 failed；`add_source` 17 条、`file_source_jobs` 7 条全过。
+- `cargo test -p rds-engine --lib` → 34 passed（`file_source` 纯函数与安装用例）。
+- 引擎真机（DuckDB 2.0.1）：多路径 `read_csv_auto + union_by_name + filename`、`read_text(... columns=)`、
+  `CREATE SCHEMA` / CTAS 事务回滚、`DROP SCHEMA ... CASCADE`、`ATTACH` 别名冲突。
+
+### 手工回归清单（发版前逐条走）
+
+1. 加源 → 文件源 → 选测试目录 → 扫描分组对。
+2. csv 组合并 → 执行 → 源段出现源节点，展开有 1 张表，`SELECT count(*)` 通。
+3. 同源改「每文件一表」重建 → 表数变化，旧对象不残留。
+4. 物化一组 → 查体积变化；改源文件 → 视图组跟着变、物化组不变。
+5. 移除源 → 节点消失、`duckdb_schemas()` 无 `src_*`。
+6. 重开项目 → 源还在、可查。
+7. 数据库源挂一条 mysql/pg → 别名可查；Oracle 显示「只能查」。
+8. 断链：把源目录改名 → 面板标「源路径不可达」，不崩。
+
+---
+
+## 5. 风险与对策（留存）
+
+| 风险 | 对策 |
+|---|---|
+| `ATTACH` 不能按 schema 裁剪（P8） | 勾选只作面板白名单；需要物理隔离时二期做「按 schema 建代理视图」 |
+| 物化把项目库撑大 | 建前估算 + 阈值二次确认；属性里显示每表体积 |
+| 扫描大目录慢 | 默认快速档（`DESCRIBE` + 文件大小），行数超阈值显示「未统计」，全程后台 |
+| 绝对路径跨机器 | 视图里就是绝对路径；面板做断链标记，不做自动重映射 |
+| 与用户查询抢锁 | DDL / CTAS 走 `with_analysis_connection` 克隆连接；`INSTALL` 才进 `mount_lock` |
+| 误删 | 移除源二次确认（写明「将删除 N 张表/视图，源文件不动」） |
+
+---
+
+## 6. 本期不做
+
+会话级文件源、物化自动刷新 / 定时快照、Excel 多 sheet 选择、CSV 编码 / 分隔符手调、
+目录增量追文件、数据库源按 schema 物理裁剪。
+
+---
+
+## 7. 变更记录
+
+- 2026-12-19：刀 0–12 全部落地并逐刀提交；旧加源链路（`LoadScope` / `open_load_*` / `confirm` /
+  `mark_connections`）退役；`data-objects-invariants.md` 第 5 / 6 / 7 / 41 / 42 条按新口径定稿。
+- 2026-12-19：本文件与交互原型 `add-source-prototype.html` 从 `docs/analysis/`（gitignore 过程资料）
+  移入 `docs/architecture/layout/` 入库，作为交付记录长期保留。

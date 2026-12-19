@@ -1,0 +1,1609 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>加源 · 数据库 / 文件 / SQL</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2 21 7v10L12 22 3 17V7z' fill='%23141A1E' stroke='%23C2563A' stroke-width='1.4'/%3E%3Cpath d='M7 12h10M9 8.5h6M9 15.5h4' stroke='%23E1A392' stroke-width='1.2'/%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#141414;--chrome:#181818;--panel:#1E1E1E;--popover:#202020;--sunken:#191919;
+  --border:#2A2A2A;--border-soft:#232323;--line:#333;
+  --text:#CFCFCF;--muted:#8A8A8A;--dim:#6E6E6E;--white:#F2F2F2;
+  --coral:#A84A38;--coral-line:#5A322A;--coral-soft:#3A2521;--coral-text:#E1A392;
+  --ok:#4A9B6B;--ok-soft:#1E2E24;--warn:#C9A23A;--warn-soft:#2E2818;--bad:#D0534A;--bad-soft:#33201E;--info:#4A8BC9;--info-soft:#1C2732;
+  --mono:"Cascadia Mono","Consolas",monospace;
+  --sans:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+}
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{height:100%}
+body{font-family:var(--sans);font-size:13px;color:var(--text);background:#0E1012;padding:18px 18px 22px;display:flex;flex-direction:column;gap:10px;min-height:100%}
+button{font-family:inherit;font-size:12px;color:var(--text);background:none;border:none;cursor:pointer}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:1px solid var(--coral-text);outline-offset:1px}
+input,select,textarea{font-family:inherit}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+svg.ic{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+
+/* ===== 窗口 ===== */
+.app{flex:1;min-height:620px;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--chrome);box-shadow:0 20px 60px rgba(0,0,0,.55);max-width:1560px;width:100%;margin:0 auto;position:relative}
+.titlebar{height:38px;display:flex;align-items:center;gap:10px;padding:0 10px 0 12px;background:#161616;border-bottom:1px solid var(--border);flex:none}
+.brand{display:flex;align-items:center;gap:8px;min-width:0}
+.brand .mark{width:20px;height:20px;flex:none;display:flex;align-items:center;justify-content:center;border-radius:5px;background:var(--coral-soft);color:var(--coral-text)}
+.brand b{font-size:12px;color:var(--white);font-weight:600;white-space:nowrap}
+.crumb{font-size:11px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.crumb code{font-family:var(--mono);color:#9AA6A2;font-size:10.5px}
+.tb-right{margin-left:auto;display:flex;align-items:center;gap:6px}
+.wbtn{width:34px;height:26px;display:flex;align-items:center;justify-content:center;border-radius:4px;color:var(--muted)}
+.wbtn:hover{background:#242424;color:var(--text)}
+.wbtn.close:hover{background:#5C2A26;color:#F0C9C4}
+
+/* ===== 主体 ===== */
+.shell{flex:1;display:flex;min-height:0}
+.nav{width:238px;flex:none;background:#1A1A1A;border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
+.nav-h{height:30px;display:flex;align-items:center;gap:6px;padding:0 12px;font-size:10.5px;letter-spacing:.04em;color:var(--dim);border-bottom:1px solid var(--border-soft)}
+.nav-body{flex:1;overflow:auto;padding:6px 0}
+.nsec{padding:6px 12px 3px;font-size:10px;color:#5E5E5E;display:flex;align-items:center;gap:6px}
+.nrow{display:grid;grid-template-columns:12px 14px 1fr auto;gap:7px;align-items:center;padding:5px 12px;font-size:12px;color:var(--text);cursor:pointer;border-left:2px solid transparent}
+.nrow:hover{background:#202020}
+.nrow.on{background:#241A17;border-left-color:var(--coral)}
+.nrow.child{padding-left:26px}
+.nrow .nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.nrow .dot{width:5px;height:5px;border-radius:50%;background:var(--ok)}
+.nrow .dot.off{background:#4A4A4A}
+.nrow .cnt{font-family:var(--mono);font-size:10px;color:#5C5C5C}
+.chev{color:#5C5C5C;font-size:9px}
+.nav-f{border-top:1px solid var(--border);padding:7px 12px;font-size:10px;color:var(--dim);display:flex;align-items:center;gap:6px}
+
+.main{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--panel)}
+.tabbar{height:32px;display:flex;align-items:stretch;background:#1A1A1A;border-bottom:1px solid var(--border);flex:none;overflow:hidden}
+.tab{display:flex;align-items:center;gap:7px;padding:0 12px;font-size:11.5px;color:var(--text);border-right:1px solid var(--border);background:var(--panel);border-top:2px solid var(--coral)}
+.tab .x{color:var(--dim);font-size:12px;padding:0 2px;border-radius:3px}
+.tab .x:hover{background:#2E2E2E;color:var(--text)}
+.tab-ghost{display:flex;align-items:center;padding:0 10px;font-size:11.5px;color:#5E5E5E}
+.toolbar{height:34px;display:flex;align-items:center;gap:8px;padding:0 10px;border-bottom:1px solid var(--border);background:#1C1C1C;flex:none}
+.searchline{flex:1;min-width:0;display:flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:5px;background:var(--sunken);padding:4px 8px;color:var(--dim)}
+.searchline input{flex:1;min-width:0;background:none;border:none;color:var(--text);font-size:11.5px}
+.searchline input::placeholder{color:var(--dim)}
+.tbtn{font-size:11px;color:var(--text);border:1px solid var(--border);border-radius:4px;padding:4px 9px;background:#232323;display:flex;align-items:center;gap:5px}
+.tbtn:hover{background:#2A2A2A}
+.tbtn.dim{color:var(--dim)}
+
+.tree{flex:1;overflow:auto;padding:4px 0;min-height:0}
+.grp{padding:7px 12px 4px;display:flex;align-items:center;gap:6px;font-size:11px;color:var(--text);position:sticky;top:0;background:var(--panel);z-index:2}
+.grp .cnt{font-family:var(--mono);font-size:10px;color:#5C5C5C}
+.grp .hint{font-size:9.5px;color:var(--dim)}
+.grp .sp{flex:1}
+.row{display:grid;grid-template-columns:14px 14px 1fr auto;gap:8px;align-items:center;padding:6px 10px 6px 12px;border-bottom:1px solid var(--border-soft);cursor:default}
+.row:hover{background:var(--popover)}
+.row.l1{padding-left:12px}
+.row.l2{padding-left:30px}
+.row.l3{padding-left:48px}
+.row.l4{padding-left:66px}
+.row .ic{color:var(--dim);display:flex;align-items:center}
+.row .nm{min-width:0;display:flex;flex-direction:column;gap:2px}
+.row .nm b{font-size:12px;color:var(--text);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .nm i{font-style:normal;font-size:10px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .nm i code{font-family:var(--mono);font-size:9.5px;color:#8FA08C}
+.row .tail{display:flex;align-items:center;gap:5px;flex:none}
+.pill{font-size:9.5px;padding:1px 5px;border-radius:3px;border:1px solid var(--border);color:var(--muted);background:#202020;white-space:nowrap}
+.pill.coral{border-color:var(--coral-line);background:var(--coral-soft);color:var(--coral-text)}
+.pill.ok{border-color:#2C4A38;background:var(--ok-soft);color:#86C9A3}
+.pill.warn{border-color:#4A3D22;background:var(--warn-soft);color:#DCC183}
+.pill.bad{border-color:#4A2A26;background:var(--bad-soft);color:#E0A29B}
+.pill.mono{font-family:var(--mono);font-size:9px}
+.pill.copy{border-color:#2E4453;background:var(--info-soft);color:#8FB9DE}
+.new{animation:pop .5s ease-out}
+@keyframes pop{from{background:#2C2018}to{background:transparent}}
+.statusbar{height:26px;flex:none;display:flex;align-items:center;gap:14px;padding:0 12px;border-top:1px solid var(--border);background:var(--chrome);font-size:10px;color:var(--dim)}
+.statusbar .sp{flex:1}
+.statusbar .st{color:var(--ok);display:flex;align-items:center;gap:5px}
+.statusbar code{font-family:var(--mono);color:#8A9490}
+
+/* ===== 对话框 ===== */
+.backdrop{position:absolute;inset:0;background:rgba(8,9,10,.62);display:flex;align-items:center;justify-content:center;padding:24px;z-index:40;animation:fade .14s ease-out}
+.backdrop[hidden]{display:none}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+.dlg{width:min(920px,100%);max-height:100%;display:flex;flex-direction:column;background:#1C1C1C;border:1px solid #333;border-radius:8px;box-shadow:0 24px 70px rgba(0,0,0,.6);overflow:hidden}
+.dlg-h{flex:none;padding:13px 16px 0;border-bottom:1px solid var(--border);background:#1A1A1A}
+.dlg-title{display:flex;align-items:center;gap:9px}
+.dlg-title b{font-size:13.5px;color:var(--white);font-weight:600}
+.dlg-title .sub{font-size:11px;color:var(--dim)}
+.dlg-title .sp{flex:1}
+.iconbtn{width:26px;height:26px;display:flex;align-items:center;justify-content:center;border-radius:4px;color:var(--muted)}
+.iconbtn:hover{background:#2A2A2A;color:var(--text)}
+.steps{display:flex;align-items:center;gap:0;margin:11px 0 0;padding-bottom:10px;flex-wrap:wrap}
+.step{display:flex;align-items:center;gap:7px;font-size:11px;color:var(--dim)}
+.step .n{width:18px;height:18px;border-radius:50%;border:1px solid #3A3A3A;display:flex;align-items:center;justify-content:center;font-family:var(--mono);font-size:9.5px;color:var(--dim);flex:none}
+.step.on{color:var(--coral-text)}
+.step.on .n{border-color:var(--coral);background:var(--coral-soft);color:var(--coral-text)}
+.step.done{color:var(--muted)}
+.step.done .n{border-color:#2C4A38;background:var(--ok-soft);color:#86C9A3}
+.step-sep{flex:1;min-width:14px;height:1px;background:#303030;margin:0 10px}
+.dlg-b{flex:1;overflow:auto;padding:16px;min-height:0}
+.dlg-f{flex:none;display:flex;align-items:center;gap:8px;padding:10px 16px;border-top:1px solid var(--border);background:#191919}
+.dlg-f .sp{flex:1}
+.dlg-f .note{font-size:10.5px;color:var(--dim)}
+.btn{font-size:12px;padding:6px 14px;border-radius:5px;border:1px solid var(--border);background:#262626;color:var(--text)}
+.btn:hover{background:#2E2E2E}
+.btn.primary{background:var(--coral);border-color:#8E3D2D;color:#FBF1EC;font-weight:500}
+.btn.primary:hover{background:#B55440}
+.btn.ghost{background:none;border-color:transparent;color:var(--muted)}
+.btn.ghost:hover{background:#262626;color:var(--text)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+h3.sec{font-size:11px;color:var(--muted);font-weight:500;margin:16px 0 8px;display:flex;align-items:center;gap:7px}
+h3.sec:first-child{margin-top:0}
+h3.sec .sp{flex:1}
+h3.sec .hint{font-weight:400;font-size:10px;color:var(--dim)}
+
+/* 类型卡 */
+.types{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+.type{border:1px solid var(--border);border-radius:7px;background:#191919;padding:13px 14px;text-align:left;display:flex;flex-direction:column;gap:7px;min-height:150px;position:relative}
+.type:hover{border-color:#4A4A4A;background:#1D1D1D}
+.type.on{border-color:var(--coral);background:#221917;box-shadow:inset 0 0 0 1px rgba(168,74,56,.4)}
+.type .th{display:flex;align-items:center;gap:8px;color:var(--white);font-size:12.5px;font-weight:600}
+.type .th .ic{color:var(--coral-text)}
+.type p{font-size:11px;color:var(--muted);line-height:1.7}
+.type .foot{margin-top:auto;font-size:10px;color:var(--dim);line-height:1.6;border-top:1px solid var(--border-soft);padding-top:7px}
+.type .foot code{font-family:var(--mono);color:#8FA08C;font-size:9.5px}
+.type .ck{position:absolute;top:10px;right:10px;color:var(--coral-text);opacity:0}
+.type.on .ck{opacity:1}
+
+/* 表单块 */
+.field{display:flex;flex-direction:column;gap:5px}
+.field label{font-size:10.5px;color:var(--dim)}
+.field .help{font-size:10px;color:var(--dim);line-height:1.6}
+.inp{display:flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:5px;background:var(--sunken);padding:6px 9px}
+.inp input{flex:1;min-width:0;background:none;border:none;color:var(--text);font-size:12px;font-family:var(--mono)}
+.inp .unit{font-size:10px;color:var(--dim)}
+select.sel{background:var(--sunken);border:1px solid var(--border);border-radius:4px;color:var(--text);font-size:11px;padding:4px 6px;min-width:0}
+select.sel:disabled{color:var(--dim)}
+.chips{display:flex;flex-wrap:wrap;gap:5px}
+.chip{font-size:10.5px;color:var(--muted);border:1px solid var(--border);border-radius:999px;padding:2px 9px;background:#1F1F1F}
+.chip.on{color:var(--coral-text);border-color:var(--coral-line);background:var(--coral-soft)}
+.chip button{color:inherit;font-size:11px;padding:0 0 0 4px}
+.pathrow{display:flex;gap:8px;align-items:stretch}
+.pathrow .inp{flex:1;min-width:0}
+.switch{display:flex;align-items:center;gap:7px;font-size:11px;color:var(--muted);border:1px solid var(--border);border-radius:5px;padding:5px 10px;background:#1F1F1F;cursor:pointer;white-space:nowrap}
+.switch .track{width:26px;height:14px;border-radius:999px;background:#3A3A3A;position:relative;flex:none;transition:background .15s}
+.switch .track::after{content:"";position:absolute;top:2px;left:2px;width:10px;height:10px;border-radius:50%;background:#B9B9B9;transition:left .15s}
+.switch.on .track{background:#6B3527}
+.switch.on .track::after{left:14px;background:var(--coral-text)}
+
+/* 分组表 */
+.tbl-wrap{border:1px solid var(--border);border-radius:6px;overflow:auto;background:#191919}
+table.gt{width:100%;min-width:620px;border-collapse:collapse;table-layout:fixed;font-size:11.5px}
+.gt th{font-size:10px;color:var(--dim);font-weight:400;text-align:left;padding:7px 10px;border-bottom:1px solid var(--border);background:#1C1C1C;white-space:nowrap}
+.gt td{padding:8px 10px;border-bottom:1px solid #1F1F1F;vertical-align:middle;color:var(--text)}
+.gt tr:last-child td{border-bottom:none}
+.gt tr.off td{opacity:.5}
+.gt .grpname{display:flex;align-items:center;gap:7px}
+.gt .grpname .ic{color:var(--dim)}
+.gt .grpname b{font-size:11.5px;font-weight:500}
+.gt .grpname span{font-size:10px;color:var(--dim)}
+.gt .mono{font-family:var(--mono);font-size:10.5px;color:#9AA6A2}
+.gt .out{font-family:var(--mono);font-size:10.5px;color:var(--coral-text);white-space:nowrap}
+.gt .acts{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.mini{font-size:10px;padding:2px 7px;border:1px solid #4A3D22;background:var(--warn-soft);color:#DCC183;border-radius:3px;white-space:nowrap}
+.mini:hover{background:#3A311B}
+.cbx{width:13px;height:13px;accent-color:#A84A38;cursor:pointer}
+
+/* 自定义编排（独立弹窗） */
+.dlg.cd{width:min(660px,100%)}
+.ctabs{display:flex;gap:4px;margin-top:10px;flex-wrap:wrap}
+.ctab{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);background:#191919;border:1px solid var(--border);border-bottom-color:transparent;padding:5px 10px;border-radius:4px 4px 0 0;max-width:190px}
+.ctab b{font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ctab .n{font-family:var(--mono);font-size:9.5px;color:var(--dim)}
+.ctab:hover{color:var(--text)}
+.ctab.on{color:var(--text);background:var(--panel);border-color:#3A3A3A;border-bottom-color:var(--panel)}
+.ctop{display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+.ctop label{font-size:10.5px;color:var(--dim)}
+.ctop label.rd{display:flex;align-items:center;gap:5px;color:var(--text);cursor:pointer;font-size:10.5px}
+.ctop label.rd code{font-family:var(--mono);font-size:9.5px;color:#9AA6A2}
+.ctop .hint{font-size:10px;color:var(--dim)}
+.cfiles{display:flex;flex-wrap:wrap;gap:5px}
+.cf{display:flex;align-items:center;gap:4px;border:1px solid #2E4453;background:#182430;border-radius:4px;padding:3px 4px 3px 7px;font-family:var(--mono);font-size:10px;color:#A9C9E4}
+.cf button{color:#7A96AD;font-size:11px;padding:0 2px}
+.cf button:hover{color:var(--bad)}
+.cpool{display:grid;grid-template-columns:1fr 1fr;gap:4px 12px}
+.cpool label{display:flex;align-items:center;gap:6px;font-family:var(--mono);font-size:10.5px;color:var(--text);padding:3px 0;cursor:pointer}
+.cempty{font-size:11px;color:var(--dim);padding:12px 0;text-align:center;border:1px dashed #303030;border-radius:5px}
+
+/* 类型组展开：编排结果 */
+.gsum{background:#161616;border-top:1px solid var(--border);padding:9px 11px 10px}
+.gsum-h{display:flex;align-items:center;gap:8px;font-size:10.5px;color:var(--muted);margin-bottom:8px}
+.gsum-h .hint{font-size:10px;color:var(--dim)}
+.gsum-h .sp{flex:1}
+.units-row{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:9px}
+.uchip{display:flex;align-items:center;gap:5px;border:1px solid #2E4453;background:#182430;border-radius:4px;padding:3px 7px;font-family:var(--mono);font-size:10px;color:#A9C9E4}
+.uchip span{font-family:var(--sans);color:var(--dim);font-size:9.5px}
+.pool-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:10.5px;color:var(--dim)}
+.pool-row b{font-family:var(--mono);color:var(--text);font-weight:400}
+.pool-row label{display:flex;align-items:center;gap:5px;color:var(--text);cursor:pointer}
+.pool-row label code{font-size:9.5px;color:#9AA6A2}
+.ds-legend{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;font-size:10px;color:var(--dim);line-height:1.65}
+.ds-legend span{border-left:2px solid #2E4453;padding-left:8px}
+.ds-legend span:last-child{border-left-color:#4A3D22}
+.ds-legend b{color:var(--text);font-weight:500;display:block;font-size:10.5px;margin-bottom:1px}
+@media (max-width:980px){.ds-legend{grid-template-columns:1fr}}
+
+/* 指标条 */
+.metrics{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:14px}
+.m{border:1px solid var(--border-soft);border-radius:6px;padding:9px 11px;background:#191919}
+.m .k{font-size:10px;color:var(--dim)}
+.m .v{font-family:var(--mono);font-size:15px;color:var(--text);margin-top:3px;white-space:nowrap}
+.m .v small{font-family:var(--sans);font-size:10px;color:var(--dim);margin-left:3px}
+.m.warn{border-color:#4A3D22}.m.warn .v{color:#DCC183}
+.m.ok .v{color:#86C9A3}
+
+/* 问题行 */
+.issues{display:flex;flex-direction:column;border:1px solid var(--border);border-radius:6px;overflow:hidden;background:#191919}
+.issue{display:grid;grid-template-columns:16px 1fr auto;gap:9px;padding:9px 11px;border-bottom:1px solid #202020;align-items:start}
+.issue:last-child{border-bottom:none}
+.issue .ic{margin-top:1px}
+.issue .t{font-size:11.5px;color:var(--text);line-height:1.55}
+.issue .t em{font-style:normal;color:var(--coral-text)}
+.issue .t code{font-family:var(--mono);font-size:10px;color:#9AA6A2}
+.issue .t span{display:block;font-size:10px;color:var(--dim);margin-top:2px;line-height:1.6}
+.issue.warn .ic{color:var(--warn)}
+.issue.bad .ic{color:var(--bad)}
+.issue.ok .ic{color:var(--ok)}
+.issue.info .ic{color:var(--info)}
+.issue .act{font-size:10px;color:var(--coral-text);border:1px solid var(--coral-line);background:var(--coral-soft);border-radius:3px;padding:2px 7px;white-space:nowrap}
+
+/* 命名预览 + 参数 */
+.names{max-height:168px}
+.names td{padding:5px 10px}
+.names input{width:100%;background:#1D1D1D;border:1px solid #2C2C2C;border-radius:3px;color:var(--text);font-family:var(--mono);font-size:10.5px;padding:3px 6px}
+.names input:focus{border-color:var(--coral-line)}
+.gt input.alias{background:#1D1D1D;border:1px solid #2C2C2C;border-radius:3px;color:var(--text);font-family:var(--mono);font-size:10.5px;padding:3px 6px;width:132px;min-width:0}
+.gt input.alias:focus{border-color:var(--coral-line)}
+button.chip{cursor:pointer}
+details.params{border:1px solid var(--border);border-radius:6px;background:#191919;overflow:hidden}
+details.params>summary{padding:8px 11px;font-size:11px;color:var(--muted);cursor:pointer;display:flex;align-items:center;gap:7px;list-style:none}
+details.params>summary::-webkit-details-marker{display:none}
+details.params[open]>summary{border-bottom:1px solid var(--border);color:var(--text)}
+.params-body{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:11px}
+.params-body .field label{font-size:10px}
+
+/* 完成页 */
+.done-panel{display:flex;flex-direction:column;align-items:center;gap:12px;padding:16px 8px 6px;text-align:center}
+.done-mark{width:46px;height:46px;border-radius:50%;background:var(--ok-soft);border:1px solid #2C4A38;display:flex;align-items:center;justify-content:center;color:#86C9A3}
+.done-panel h4{font-size:14px;color:var(--white);font-weight:600}
+.done-panel p{font-size:11.5px;color:var(--muted);line-height:1.75;max-width:520px}
+.done-panel p code{font-family:var(--mono);font-size:10.5px;color:#8FA08C}
+.recap{width:100%;border:1px solid var(--border);border-radius:6px;background:#191919;overflow:hidden;margin-top:2px}
+.recap .rr{display:grid;grid-template-columns:1fr auto;gap:10px;padding:7px 12px;border-bottom:1px solid #202020;font-size:11px;text-align:left}
+.recap .rr:last-child{border-bottom:none}
+.recap .rr span{color:var(--muted)}
+.recap .rr b{font-family:var(--mono);font-size:10.5px;color:var(--text);font-weight:400}
+
+/* SQL 源 */
+.sqlbox{font-family:var(--mono);font-size:11.5px;line-height:1.9;width:100%;min-height:130px;resize:vertical;background:#171717;border:1px solid var(--border);border-radius:6px;color:#B9B9B9;padding:10px 12px;tab-size:2}
+.sqlmeta{display:flex;align-items:center;gap:10px;margin-top:6px;font-size:10px;color:var(--dim);flex-wrap:wrap}
+.sqlmeta #sqlDirty{color:var(--warn);display:inline-flex;align-items:center;gap:5px}
+.sqlmeta #sqlDirty::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--warn)}
+.checkout{border:1px solid #2C4A38;background:#182320;border-radius:6px;padding:9px 11px;font-size:11px;color:#A9C9B8;display:none;gap:8px;align-items:flex-start;line-height:1.7}
+.checkout.show{display:flex}
+.checkout .ic{color:#86C9A3;margin-top:2px}
+.checkout code{font-family:var(--mono);font-size:10px;color:#B6D6C4}
+
+/* 扫描动画 */
+.scanning{display:none;align-items:center;gap:9px;font-size:11px;color:var(--muted);padding:2px 0}
+.scanning.show{display:flex}
+.bar{flex:1;height:3px;background:#2A2A2A;border-radius:2px;overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--coral);transition:width .18s linear}
+
+/* toast */
+.toast{position:absolute;left:50%;bottom:44px;transform:translateX(-50%) translateY(8px);background:#242424;border:1px solid #383838;border-radius:6px;padding:7px 13px;font-size:11px;color:var(--text);opacity:0;pointer-events:none;transition:opacity .16s,transform .16s;z-index:80;box-shadow:0 8px 24px rgba(0,0,0,.4)}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.caption{font-size:10.5px;color:#5E6663;text-align:center}
+
+/* 窄屏 */
+@media (max-width:1180px){
+  .params-body{grid-template-columns:repeat(2,1fr)}
+}
+@media (max-width:980px){
+  body{padding:10px 10px 14px;font-size:14px}
+  .nav{display:none}
+  .metrics{grid-template-columns:repeat(2,1fr)}
+  .types{grid-template-columns:1fr}
+  .type{min-height:0}
+  .dlg{max-height:100%;border-radius:8px}
+  .backdrop{padding:0}
+  .dlg-b{padding:13px}
+  .steps{gap:2px}
+  .step .lbl{display:none}
+  .step.on .lbl{display:inline}
+  .params-body{grid-template-columns:1fr}
+  .dlg-f{flex-wrap:wrap}
+  .dlg-f .note{order:3;flex-basis:100%}
+}
+@media (prefers-reduced-motion:reduce){
+  *{animation:none!important;transition:none!important}
+}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-hex" viewBox="0 0 24 24"><path d="M12 2 21 7v10L12 22 3 17V7z"/><path d="M7 12h10M9 8.5h6M9 15.5h4"/></symbol>
+  <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></symbol>
+  <symbol id="i-sql" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M4 12.5 9 18 20 6"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 3 2.5 20h19z"/><path d="M12 9v5M12 17.2v.3"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.8v.3"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2 2 2 0 1 1-4 0 1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 4.6 15a2 2 0 1 1 0-4 1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 11.5 4a2 2 0 1 1 4 0 1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 22 11c0 .6-.2 1.1-.5 1.5"/></symbol>
+  <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v6M15 3v6M6 9h12v3a6 6 0 0 1-12 0z"/><path d="M12 18v3"/></symbol>
+  <symbol id="i-rows" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></symbol>
+  <symbol id="i-doc" viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M9 12h6M9 16h6"/></symbol>
+</svg>
+
+<div class="app">
+  <!-- ===== 标题栏 ===== -->
+  <div class="titlebar">
+    <div class="brand">
+      <span class="mark"><svg class="ic" aria-hidden="true"><use href="#i-hex" xlink:href="#i-hex"/></svg></span>
+      <b>RdataStation</b>
+    </div>
+    <div class="crumb">项目 <code>sales-analytics</code> · 数据对象</div>
+    <div class="tb-right">
+      <span class="pill ok">3 个连接在线</span>
+      <button class="wbtn" title="引擎扩展" data-toast="引擎扩展：系统级，装一次全局可用"><svg class="ic" aria-hidden="true"><use href="#i-gear" xlink:href="#i-gear"/></svg></button>
+      <button class="wbtn" title="最小化" data-toast="原型：窗口控制未实现"><svg class="ic" aria-hidden="true"><path d="M5 12h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg></button>
+      <button class="wbtn close" title="关闭" id="btnWinClose"><svg class="ic" aria-hidden="true"><use href="#i-x" xlink:href="#i-x"/></svg></button>
+    </div>
+  </div>
+
+  <div class="shell">
+    <!-- ===== 左：数据导航 ===== -->
+    <aside class="nav" aria-label="数据导航">
+      <div class="nav-h">数据导航</div>
+      <div class="nav-body">
+        <div class="nsec">连接 <span style="flex:1"></span><span>4</span></div>
+        <div class="nrow"><span class="chev"><svg class="ic" style="width:10px;height:10px"><use href="#i-chev" xlink:href="#i-chev"/></svg></span><svg class="ic"><use href="#i-db" xlink:href="#i-db"/></svg><span class="nm">mysql-prod</span><span class="dot"></span></div>
+        <div class="nrow child"><span></span><svg class="ic"><use href="#i-db" xlink:href="#i-db"/></svg><span class="nm">mysql_prod_shop</span><span class="cnt">14</span></div>
+        <div class="nrow"><span class="chev"><svg class="ic" style="width:10px;height:10px"><use href="#i-chev" xlink:href="#i-chev"/></svg></span><svg class="ic"><use href="#i-db" xlink:href="#i-db"/></svg><span class="nm">pg-warehouse</span><span class="dot"></span></div>
+        <div class="nrow"><span class="chev"><svg class="ic" style="width:10px;height:10px"><use href="#i-chev" xlink:href="#i-chev"/></svg></span><svg class="ic"><use href="#i-db" xlink:href="#i-db"/></svg><span class="nm">oracle-legacy</span><span class="dot off"></span></div>
+        <div class="nrow"><span class="chev"><svg class="ic" style="width:10px;height:10px"><use href="#i-chev" xlink:href="#i-chev"/></svg></span><svg class="ic"><use href="#i-db" xlink:href="#i-db"/></svg><span class="nm">sqlite-local</span><span class="dot"></span></div>
+        <div class="nsec">项目</div>
+        <div class="nrow child"><span></span><svg class="ic"><use href="#i-db" xlink:href="#i-db"/></svg><span class="nm">分析库 analytics</span><span class="cnt">8</span></div>
+        <div class="nrow child on"><span></span><svg class="ic"><use href="#i-rows" xlink:href="#i-rows"/></svg><span class="nm">数据对象</span><span class="cnt">53</span></div>
+        <div class="nrow child"><span></span><svg class="ic"><use href="#i-folder" xlink:href="#i-folder"/></svg><span class="nm">资产库</span><span class="cnt">21</span></div>
+      </div>
+      <div class="nav-f"><svg class="ic" style="width:12px;height:12px"><use href="#i-info" xlink:href="#i-info"/></svg>项目根 <code style="font-family:var(--mono)">.RSmeta</code></div>
+    </aside>
+
+    <!-- ===== 右：数据对象面板 ===== -->
+    <div class="main">
+      <div class="tabbar">
+        <div class="tab"><svg class="ic" style="width:12px;height:12px"><use href="#i-rows" xlink:href="#i-rows"/></svg>数据对象<span class="x" id="tabX">×</span></div>
+        <div class="tab-ghost">+</div>
+      </div>
+
+      <div class="toolbar">
+        <div class="searchline">
+          <svg class="ic" style="width:12px;height:12px"><use href="#i-info" xlink:href="#i-info"/></svg>
+          <input id="q" type="text" placeholder="在 53 个对象里筛：表名、文件、别名" aria-label="筛选对象">
+        </div>
+        <button class="tbtn" id="btnAdd" title="加源：数据库 / 文件 / SQL"><svg class="ic" style="width:12px;height:12px"><use href="#i-plug" xlink:href="#i-plug"/></svg>加源</button>
+        <button class="tbtn dim" title="源段的挂载 / 卸载入口已下线，等重设计">挂载 <span style="color:#5C5C5C">·</span> 待设计</button>
+      </div>
+
+      <div class="tree" id="tree">
+        <div class="grp">源 <span class="cnt" id="srcCount">3</span><span class="hint">视图＝实时读源 · 物化表＝建时快照；物化只走右键</span><span class="sp"></span><span class="hint">SQL 里可直接引用</span></div>
+
+        <div class="row l1">
+          <span class="ic" style="color:#5C5C5C"><svg class="ic" style="width:10px;height:10px"><use href="#i-chev" xlink:href="#i-chev"/></svg></span>
+          <span class="ic"><svg class="ic"><use href="#i-db" xlink:href="#i-db"/></svg></span>
+          <span class="nm"><b>analytics</b><i>项目分析库 · 常驻</i></span>
+          <span class="tail"><span class="pill">底座</span></span>
+        </div>
+        <div class="row l2"><span></span><span class="ic"><svg class="ic" style="width:12px;height:12px"><use href="#i-file" xlink:href="#i-file"/></svg></span><span class="nm"><b>orders</b><i><code>"analytics"."orders"</code></i></span><span class="tail"><span class="pill coral">资产 v3</span></span></div>
+        <div class="row l2"><span></span><span class="ic"><svg class="ic" style="width:12px;height:12px"><use href="#i-file" xlink:href="#i-file"/></svg></span><span class="nm"><b>dim_region</b><i><code>"analytics"."dim_region"</code></i></span><span class="tail"><span class="pill">未登记</span></span></div>
+
+        <div class="row l1">
+          <span class="ic" style="color:#5C5C5C"><svg class="ic" style="width:10px;height:10px"><use href="#i-chev" xlink:href="#i-chev"/></svg></span>
+          <span class="ic"><svg class="ic"><use href="#i-plug" xlink:href="#i-plug"/></svg></span>
+          <span class="nm"><b>mysql-prod</b><i>连接 · 已挂载 1 个库</i></span>
+          <span class="tail"><span class="pill ok">已挂载</span></span>
+        </div>
+        <div class="row l2"><span></span><span class="ic"><svg class="ic"><use href="#i-db" xlink:href="#i-db"/></svg></span><span class="nm"><b>mysql_prod_shop</b><i>catalog · 别名可改</i></span><span class="tail"><span class="pill mono">14 表</span></span></div>
+
+        <div id="fsrcSlot"></div>
+
+        <div class="row l1">
+          <span class="ic" style="color:#5C5C5C"><svg class="ic" style="width:10px;height:10px"><use href="#i-chev" xlink:href="#i-chev"/></svg></span>
+          <span class="ic"><svg class="ic"><use href="#i-folder" xlink:href="#i-folder"/></svg></span>
+          <span class="nm"><b>2023 归档</b><i>文件源 · 6 文件 · 物化快照（原文件已不在）</i></span>
+          <span class="tail"><span class="pill copy">物化表 v2</span></span>
+        </div>
+        <div class="row l2"><span></span><span class="ic"><svg class="ic" style="width:12px;height:12px"><use href="#i-file" xlink:href="#i-file"/></svg></span><span class="nm"><b>m01</b><i><code>"src_2023"."m01"</code> · 实体表 · 41,002 行</i></span><span class="tail"><span class="pill">已落地</span></span></div>
+        <div class="row l2"><span></span><span class="ic"><svg class="ic" style="width:12px;height:12px"><use href="#i-file" xlink:href="#i-file"/></svg></span><span class="nm"><b>m02</b><i><code>"src_2023"."m02"</code> · 实体表 · 38,760 行</i></span><span class="tail"><span class="pill">已落地</span></span></div>
+
+        <div class="grp">表 <span class="cnt">2</span><span class="hint">只列 memory.rds_tmp 的结果集 / 载入副本</span><span class="sp"></span></div>
+        <div class="row l1"><span></span><span class="ic"><svg class="ic" style="width:12px;height:12px"><use href="#i-rows" xlink:href="#i-rows"/></svg></span><span class="nm"><b>tmp_q_20241219_01</b><i><code>"tmp_q_20241219_01"</code> · 12,480 行</i></span><span class="tail"><span class="pill">结果集</span></span></div>
+        <div class="row l1"><span></span><span class="ic"><svg class="ic" style="width:12px;height:12px"><use href="#i-rows" xlink:href="#i-rows"/></svg></span><span class="nm"><b>tmp_l_customers</b><i><code>"tmp_l_customers"</code> · 8,102 行</i></span><span class="tail"><span class="pill">载入</span></span></div>
+
+        <div class="grp">文件 <span class="cnt">3</span><span class="hint">read_parquet / read_csv 的产物与文件型资产</span><span class="sp"></span></div>
+        <div class="row l1"><span></span><span class="ic"><svg class="ic" style="width:12px;height:12px"><use href="#i-doc" xlink:href="#i-doc"/></svg></span><span class="nm"><b>region_snapshot</b><i>CAS parquet · 只读</i></span><span class="tail"><span class="pill coral">资产 v1</span></span></div>
+      </div>
+
+      <div class="statusbar">
+        <span class="st"><svg class="ic" style="width:11px;height:11px"><use href="#i-check" xlink:href="#i-check"/></svg>分析实例在线</span>
+        <span><code>duckdb 2.0.1</code></span>
+        <span id="stSrc">源 3 · 表 2 · 文件 1</span>
+        <span class="sp"></span>
+        <span>内存 <code>—</code></span>
+        <span>引擎扩展 <code>pg · mysql_scanner · excel</code></span>
+      </div>
+
+      <!-- ===== 加源对话框 ===== -->
+      <div class="backdrop" id="backdrop">
+        <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlgTitle">
+          <div class="dlg-h">
+            <div class="dlg-title">
+              <svg class="ic" style="color:var(--coral-text)"><use href="#i-plug" xlink:href="#i-plug"/></svg>
+              <b id="dlgTitle">加源</b>
+              <span class="sub" id="dlgSub">把外部数据挂进这个项目的分析实例</span>
+              <span class="sp"></span>
+              <button class="iconbtn" id="btnClose" title="关闭（Esc）"><svg class="ic"><use href="#i-x" xlink:href="#i-x"/></svg></button>
+            </div>
+            <div class="steps" id="steps">
+              <div class="step on" data-step="1"><span class="n">1</span><span class="lbl">选类型</span></div>
+              <div class="step-sep"></div>
+              <div class="step" data-step="2"><span class="n">2</span><span class="lbl">配置</span></div>
+              <div class="step-sep"></div>
+              <div class="step" data-step="3"><span class="n">3</span><span class="lbl">预检</span></div>
+              <div class="step-sep"></div>
+              <div class="step" data-step="4"><span class="n">4</span><span class="lbl">完成</span></div>
+            </div>
+          </div>
+
+          <div class="dlg-b">
+            <!-- ---------- 1 选类型 ---------- -->
+            <section id="step1">
+              <h3 class="sec">这次要加什么 <span class="sp"></span><span class="hint">两种产物：catalog / 视图；两种都不够用时，用底部的「自定义 SQL」</span></h3>
+              <div class="types" role="radiogroup" aria-label="源类型">
+                <button class="type" data-type="db" role="radio" aria-checked="false">
+                  <span class="ck"><svg class="ic" style="width:12px;height:12px"><use href="#i-check" xlink:href="#i-check"/></svg></span>
+                  <span class="th"><svg class="ic"><use href="#i-db" xlink:href="#i-db"/></svg>数据库源</span>
+                  <p>把连接里的一个库挂成 catalog，`别名.schema.表` 直接可查。</p>
+                  <span class="foot">能不能挂看引擎扩展：<code>pg</code> / <code>mysql_scanner</code> / <code>sqlite</code> / <code>duckdb</code> 可直接挂；oracle 只能查、不能挂。</span>
+                </button>
+                <button class="type on" data-type="file" role="radio" aria-checked="true">
+                  <span class="ck"><svg class="ic" style="width:12px;height:12px"><use href="#i-check" xlink:href="#i-check"/></svg></span>
+                  <span class="th"><svg class="ic"><use href="#i-folder" xlink:href="#i-folder"/></svg>文件源</span>
+                  <p>单个文件、一批文件或整个目录，建成视图读原文件，不动数据。</p>
+                  <span class="foot">一个源一个 schema，整建整删；目录里混多种类型也能进同一个源。</span>
+                </button>
+              </div>
+            </section>
+
+            <!-- ---------- 2A 数据库 ---------- -->
+            <section id="step2db" hidden>
+              <h3 class="sec">选连接 <span class="sp"></span><span class="hint">一条连接挂一个库，别名就是 SQL 里的 catalog</span></h3>
+              <div class="issues">
+                <label class="issue ok" style="grid-template-columns:16px 1fr auto;cursor:pointer">
+                  <span class="ic"><svg class="ic"><use href="#i-db" xlink:href="#i-db"/></svg></span>
+                  <span class="t"><input type="radio" name="conn" class="cbx" checked> mysql-prod <em>mysql_prod_shop</em>
+                    <span>mysql_scanner 已启用 · 14 张表 · 上次连接 2 分钟前</span></span>
+                  <span class="pill ok">可直接挂</span>
+                </label>
+                <label class="issue ok" style="grid-template-columns:16px 1fr auto;cursor:pointer">
+                  <span class="ic"><svg class="ic"><use href="#i-db" xlink:href="#i-db"/></svg></span>
+                  <span class="t"><input type="radio" name="conn" class="cbx"> pg-warehouse <em>sales</em>
+                    <span>pg 已启用 · 6 个 schema · 81 张表</span></span>
+                  <span class="pill ok">可直接挂</span>
+                </label>
+                <div class="issue warn" style="grid-template-columns:16px 1fr auto">
+                  <span class="ic"><svg class="ic"><use href="#i-warn" xlink:href="#i-warn"/></svg></span>
+                  <span class="t">oracle-legacy <em>LEGACY</em>
+                    <span>本地加速不支持 Oracle：凭据走会话级 Secret，只能作为查询目标，不能挂成 catalog。</span></span>
+                  <span class="pill warn">只能查 · 不能挂</span>
+                </div>
+              </div>
+
+              <h3 class="sec">挂哪些 schema <span class="sp"></span><span class="hint">默认整库；只勾部分时仍建一个 catalog</span></h3>
+              <div class="tbl-wrap">
+                <table class="gt">
+                  <colgroup><col style="width:44px"><col style="width:34%"><col style="width:22%"><col></colgroup>
+                  <thead><tr><th></th><th>schema</th><th>表 / 视图</th><th>备注</th></tr></thead>
+                  <tbody>
+                    <tr><td><input type="checkbox" class="cbx" checked></td><td class="mono">public</td><td class="mono">11 / 2</td><td style="color:var(--dim);font-size:10.5px">orders、customers、payments…</td></tr>
+                    <tr><td><input type="checkbox" class="cbx" checked></td><td class="mono">reporting</td><td class="mono">3 / 0</td><td style="color:var(--dim);font-size:10.5px">只读报表视图</td></tr>
+                    <tr class="off"><td><input type="checkbox" class="cbx"></td><td class="mono">staging</td><td class="mono">9 / 0</td><td style="color:var(--dim);font-size:10.5px">临时区，默认不挂</td></tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <h3 class="sec">catalog 别名</h3>
+              <div class="field">
+                <div class="inp"><input id="aliasDb" value="mysql_prod_shop" aria-label="catalog 别名"><span class="unit">唯一 · 可改</span></div>
+                <span class="help">SQL 里写 <code style="font-family:var(--mono)">"mysql_prod_shop"."public"."orders"</code>。改别名会 DETACH 旧名、以新名重挂，当场生效。</span>
+              </div>
+            </section>
+
+            <!-- ---------- 2B 文件 ---------- -->
+            <section id="step2file">
+              <h3 class="sec">来源 <span class="sp"></span><span class="hint">文件、多个文件，或一个目录</span></h3>
+              <div class="pathrow">
+                <div class="inp">
+                  <svg class="ic" style="width:13px;height:13px;color:var(--dim)"><use href="#i-folder" xlink:href="#i-folder"/></svg>
+                  <input id="fpath" value="D:\data\sales-2024" aria-label="路径">
+                  <button class="mini" id="btnPick" style="background:#232323;border-color:#343434;color:var(--muted)">更换…</button>
+                </div>
+                <button class="switch on" id="swRecurse" aria-pressed="true"><span class="track"></span>递归子目录</button>
+              </div>
+              <div class="chips" style="margin-top:7px">
+                <span class="chip">排除 <button data-toast="排除规则写在源登记里，重建时沿用">.git</button></span>
+                <span class="chip">排除 <button data-toast="排除规则写在源登记里，重建时沿用">node_modules</button></span>
+                <span class="chip">排除 <button data-toast="排除规则写在源登记里，重建时沿用">target</button></span>
+                <span class="chip on">非数据文件默认不读</span>
+              </div>
+
+              <h3 class="sec">扫描到 6 组 <span class="sp"></span><span class="hint">每组可单独定数据形态与建表方式；跨组不合并（reader 不同）</span></h3>
+              <div class="tbl-wrap">
+                <table class="gt">
+                  <colgroup><col style="width:21%"><col style="width:7%"><col style="width:14%"><col style="width:13%"><col style="width:26%"><col style="width:19%"></colgroup>
+                  <thead><tr><th>类型组</th><th>文件</th><th>读取方式</th><th>数据形态</th><th>形态</th><th>结果</th></tr></thead>
+                  <tbody id="groupRows">
+                    <tr data-g="csv">
+                      <td><span class="grpname"><svg class="ic"><use href="#i-file" xlink:href="#i-file"/></svg><b>csv / tsv</b><span>.csv .tsv</span></span></td>
+                      <td class="mono">12</td><td class="mono">read_csv_auto</td>
+                      <td><select class="sel" data-ds="csv" aria-label="csv 数据形态">
+                        <option value="origin" selected>视图 · 实时</option>
+                        <option value="copy">物化表 · 快照</option>
+                      </select></td>
+                      <td><select class="sel" data-g="csv" aria-label="csv 组形态">
+                        <option value="union" selected>合并成一表</option>
+                        <option value="per_file">每文件一表</option>
+                        <option value="units">自定义编排…</option>
+                      </select></td>
+                      <td class="out" data-out="csv">1 张 · 视图</td>
+                    </tr>
+                    <tr id="csvGroups" hidden>
+                      <td colspan="6">
+                        <div class="gsum">
+                          <div class="gsum-h">编排结果<span class="hint">一个单元 = 一张表；点「编辑…」开弹窗挑文件</span><span class="sp"></span>
+                            <button class="mini" id="btnEditUnits" style="background:#232323;border-color:#343434;color:var(--muted)">编辑…</button></div>
+                          <div class="units-row" id="csvUnitChips"></div>
+                          <div class="pool-row">
+                            <span>其他 <b id="csvPoolN">12</b> 个</span>
+                            <label><input type="radio" name="poolMode" value="per_file" class="cbx" checked>每文件一表</label>
+                            <label><input type="radio" name="poolMode" value="union" class="cbx">全部合成一表（<code style="font-family:var(--mono)">sales_rest</code>）</label>
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
+                    <tr data-g="parquet">
+                      <td><span class="grpname"><svg class="ic"><use href="#i-file" xlink:href="#i-file"/></svg><b>parquet</b><span>.parquet</span></span></td>
+                      <td class="mono">40</td><td class="mono">read_parquet</td>
+                      <td><select class="sel" data-ds="parquet" aria-label="parquet 数据形态">
+                        <option value="origin" selected>视图 · 实时</option>
+                        <option value="copy">物化表 · 快照</option>
+                      </select></td>
+                      <td><select class="sel" data-g="parquet" aria-label="parquet 组形态">
+                        <option value="per_file" selected>每文件一表</option>
+                        <option value="union">合并成一表</option>
+                      </select></td>
+                      <td class="out" data-out="parquet">40 张 · 视图</td>
+                    </tr>
+                    <tr data-g="xlsx">
+                      <td><span class="grpname"><svg class="ic"><use href="#i-doc" xlink:href="#i-doc"/></svg><b>excel</b><span>.xlsx</span></span></td>
+                      <td class="mono">3</td><td class="mono">read_excel</td>
+                      <td><select class="sel" data-ds="xlsx" aria-label="excel 数据形态">
+                        <option value="origin" selected>视图 · 实时</option>
+                        <option value="copy">物化表 · 快照</option>
+                      </select></td>
+                      <td><span class="acts"><select class="sel" disabled aria-label="excel 组形态"><option>每文件一表</option></select>
+                        <button class="mini" id="btnExcel">启用 excel 扩展</button></span></td>
+                      <td class="out" data-out="xlsx">3 张 · 视图</td>
+                    </tr>
+                    <tr data-g="json">
+                      <td><span class="grpname"><svg class="ic"><use href="#i-file" xlink:href="#i-file"/></svg><b>json</b><span>.json</span></span></td>
+                      <td class="mono">1</td><td class="mono">read_json_auto</td>
+                      <td><select class="sel" data-ds="json" aria-label="json 数据形态">
+                        <option value="origin" selected>视图 · 实时</option>
+                        <option value="copy">物化表 · 快照</option>
+                      </select></td>
+                      <td><select class="sel" disabled aria-label="json 组形态"><option>一表</option></select></td>
+                      <td class="out" data-out="json">1 张 · 视图</td>
+                    </tr>
+                    <tr data-g="text">
+                      <td><span class="grpname"><svg class="ic"><use href="#i-rows" xlink:href="#i-rows"/></svg><b>文本 / 日志</b><span>.log .txt</span></span></td>
+                      <td class="mono">8</td><td class="mono">read_text</td>
+                      <td><select class="sel" data-ds="text" aria-label="文本数据形态">
+                        <option value="origin" selected>视图 · 实时</option>
+                        <option value="copy">物化表 · 快照</option>
+                      </select></td>
+                      <td><select class="sel" data-g="text" aria-label="文本组形态">
+                        <option value="lines" selected>按行展开</option>
+                        <option value="whole">整文件一行</option>
+                      </select></td>
+                      <td class="out" data-out="text">8 张 · 视图</td>
+                    </tr>
+                    <tr data-g="nondata" class="off" id="rowNonData">
+                      <td><span class="grpname"><svg class="ic"><use href="#i-doc" xlink:href="#i-doc"/></svg><b>非数据</b><span>.md .py .sql</span></span></td>
+                      <td class="mono">5</td><td class="mono">read_text</td>
+                      <td><span style="font-size:10px;color:var(--dim)">视图 · 实时</span></td>
+                      <td><span class="acts"><input type="checkbox" class="cbx" id="cbNonData" aria-label="读取非数据文件"><span style="font-size:10px;color:var(--dim)">默认不读</span></span></td>
+                      <td class="out" data-out="nondata">忽略</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="ds-legend">
+                <span><b>视图 · 实时</b>每次查询都读源文件，源改了结果就跟着变；不占空间，源删了/挪了就断。</span>
+                <span><b>物化表 · 快照</b>建的那一刻定格成表，源再变不影响；占空间（≈源体积），可另存版本。</span>
+              </div>
+
+              <div style="display:flex;align-items:center;gap:10px;margin-top:9px;flex-wrap:wrap">
+                <span style="font-size:10.5px;color:var(--dim)">合计 <b style="color:var(--text);font-family:var(--mono)">69</b> 个文件 · 预计 <b id="estTables" style="color:var(--coral-text);font-family:var(--mono)">53</b> 张 · 物化 <b id="copyCount" style="color:#8FB9DE;font-family:var(--mono)">0</b> 张 · 非数据 <b style="font-family:var(--mono)">5</b> 个不读</span>
+                <span class="sp" style="flex:1"></span>
+                <span class="scanning" id="scanning"><span id="scanLabel">扫描中…</span><span class="bar"><i id="scanBar"></i></span></span>
+              </div>
+            </section>
+
+            <!-- ---------- 2C SQL：配置的映射 ---------- -->
+            <section id="step2sql" hidden>
+              <h3 class="sec">SQL <span class="hint" id="sqlKicker">按当前配置生成，可直接改写</span><span class="sp"></span>
+                <button class="btn ghost" id="btnRegen">从配置重新生成</button>
+                <button class="btn ghost" id="btnBackWizard">← 返回向导</button></h3>
+              <div class="ds-legend" style="margin:0 0 9px">
+                <span><b>这段是配置的映射</b>向导选的形态、编排、视图/物化，都落成下面的语句；改语句等于改配置。</span>
+                <span><b>改了不回流</b>手改后以编辑器为准，向导里的形态不再生效；想回配置点「从配置重新生成」。</span>
+              </div>
+              <textarea class="sqlbox" id="sqlText" spellcheck="false" style="min-height:172px"></textarea>
+              <div class="sqlmeta">
+                <span id="sqlDirty" hidden>已手改 · 执行以这段为准</span>
+                <span id="sqlStmt">0 条语句</span>
+                <span style="flex:1"></span>
+                <span>Ctrl+Enter 解析</span>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;margin-top:9px;flex-wrap:wrap">
+                <button class="btn" id="btnCheck">解析（不执行）</button>
+                <button class="btn" id="btnRun" disabled>执行并发现产物</button>
+                <span style="font-size:10px;color:var(--dim)">解析只读语法、扩展与对象清单；执行才真的落东西</span>
+              </div>
+
+              <div id="parseOut" hidden>
+                <h3 class="sec">解析结果 <span class="sp"></span><span class="hint" id="parseHint">按顺序执行</span></h3>
+                <div class="issues" id="parseBody"></div>
+              </div>
+
+              <div id="discOut" hidden>
+                <h3 class="sec">发现 <span class="hint" id="discCount">0</span> 个对象 <span class="sp"></span><span class="hint">执行前后对比 catalog 快照得出，不靠语句文本猜</span></h3>
+                <div class="tbl-wrap">
+                  <table class="gt">
+                    <colgroup><col style="width:32%"><col style="width:26%"><col></colgroup>
+                    <thead><tr><th>对象</th><th>类型</th><th>登记为源（别名可改）</th></tr></thead>
+                    <tbody id="discBody"></tbody>
+                  </table>
+                </div>
+                <p id="discNote" style="font-size:10px;color:var(--dim);margin-top:8px;line-height:1.75"></p>
+              </div>
+            </section>
+
+            <!-- ---------- 3 预检 ---------- -->
+            <section id="step3" hidden>
+              <div class="metrics">
+                <div class="m"><div class="k">文件</div><div class="v" id="mFiles">69</div></div>
+                <div class="m"><div class="k">将建视图</div><div class="v" id="mTables">53<small>张</small></div></div>
+                <div class="m"><div class="k">总体积</div><div class="v">4.2<small>GB</small></div></div>
+                <div class="m warn"><div class="k">需处理</div><div class="v" id="mIssues">3<small>项</small></div></div>
+                <div class="m"><div class="k">忽略</div><div class="v">5<small>个非数据</small></div></div>
+              </div>
+
+              <h3 class="sec">扫描结论 <span class="sp"></span><span class="hint">先看清楚，再决定建不建</span></h3>
+              <div class="issues">
+                <div class="issue warn">
+                  <span class="ic"><svg class="ic"><use href="#i-warn" xlink:href="#i-warn"/></svg></span>
+                  <span class="t">csv 组合并后 <code>amount</code> 列类型不一致：9 个文件是 <code>DECIMAL(12,2)</code>，3 个是 <code>VARCHAR</code>
+                    <span>合并按 <code>union_by_name</code> 统一成 DECIMAL；预计 2 行（金额写成 “1,280”）会变 NULL。改成「每文件一表」可避免。</span></span>
+                  <button class="act" data-toast="已定位：2024-04.csv / 2024-08.csv / 2024-11.csv 的第 3 列含千分位">查看</button>
+                </div>
+                <div class="issue warn">
+                  <span class="ic"><svg class="ic"><use href="#i-warn" xlink:href="#i-warn"/></svg></span>
+                  <span class="t"><code>2024-03.csv</code> 的日期列被推断成 <code>VARCHAR</code>
+                    <span>前 500 行没有日期样本。已按 <code>dateformat='%Y-%m-%d'</code> 重扫，改为 <code>DATE</code>；若实际是别的格式，改参数后重扫。</span></span>
+                  <button class="act" data-toast="参数里改 dateformat 后，点「重新扫描」即可">改参数</button>
+                </div>
+                <div class="issue bad">
+                  <span class="ic"><svg class="ic"><use href="#i-warn" xlink:href="#i-warn"/></svg></span>
+                  <span class="t"><code>2024-07.csv</code> 不是 UTF-8（检测为 GBK）
+                    <span>直接读会得到乱码列。要么先转码，要么在参数里指定 <code>encoding</code>；不指定时这张表不建。</span></span>
+                  <button class="act" data-toast="参数 → 编码：gb18030（需实测 2.0.1 支持范围）">指定编码</button>
+                </div>
+                <div class="issue info">
+                  <span class="ic"><svg class="ic"><use href="#i-info" xlink:href="#i-info"/></svg></span>
+                  <span class="t">同名主名 2 处、parquet 组 1 个非 parquet 文件
+                    <span><code>a.csv</code> 与 <code>a.parquet</code> → 已分为 <code>a_csv</code> / <code>a_parquet</code>；<code>region/README.md</code> 已跳过。</span></span>
+                  <button class="act" data-toast="命名可在下方逐个改">看命名</button>
+                </div>
+              </div>
+
+              <h3 class="sec">命名预览 <span class="sp"></span><span class="hint">冲突已在预检阶段解开；建视图时不再临时改名</span></h3>
+              <div class="tbl-wrap names">
+                <table class="gt">
+                  <colgroup><col style="width:31%"><col style="width:34%"><col></colgroup>
+                  <thead><tr><th>视图名</th><th>来源</th><th>类型</th></tr></thead>
+                  <tbody>
+                    <tr><td><input value="sales_2024" aria-label="视图名"></td><td class="mono">sales-2024/*.csv（12 个合并）</td><td class="mono" style="color:#86C9A3">DECIMAL / DATE</td></tr>
+                    <tr><td><input value="orders_2024_01" aria-label="视图名"></td><td class="mono">parquet/orders-2024-01.parquet</td><td class="mono" style="color:#86C9A3">DATE / INT64</td></tr>
+                    <tr><td><input value="orders_2024_02" aria-label="视图名"></td><td class="mono">parquet/orders-2024-02.parquet</td><td class="mono" style="color:#86C9A3">DATE / INT64</td></tr>
+                    <tr><td><input value="a_csv" aria-label="视图名"></td><td class="mono">misc/a.csv</td><td class="mono">—</td></tr>
+                    <tr><td><input value="a_parquet" aria-label="视图名"></td><td class="mono">misc/a.parquet</td><td class="mono">—</td></tr>
+                    <tr><td><input value="app_2024" aria-label="视图名"></td><td class="mono">logs/app-2024.log（按行）</td><td class="mono">line_no / line</td></tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <h3 class="sec">读参数 <span class="sp"></span><span class="hint">自动推断之外，只改需要改的</span></h3>
+              <details class="params">
+                <summary><svg class="ic" style="width:11px;height:11px"><use href="#i-chev" xlink:href="#i-chev"/></svg>csv / 文本组 · 6 项可覆盖</summary>
+                <div class="params-body">
+                  <div class="field"><label for="pHeader">表头</label><select class="sel" id="pHeader"><option selected>自动识别（有表头）</option><option>无表头</option></select></div>
+                  <div class="field"><label for="pDelim">分隔符</label><div class="inp"><input id="pDelim" value="," style="font-family:var(--mono)"></div></div>
+                  <div class="field"><label for="pEnc">编码</label><select class="sel" id="pEnc"><option selected>UTF-8</option><option>gb18030（需实测）</option><option>latin-1</option></select></div>
+                  <div class="field"><label for="pSample">采样行数</label><div class="inp"><input id="pSample" value="20480" style="font-family:var(--mono)"><span class="unit">行</span></div></div>
+                  <div class="field"><label for="pUnion">合并方式</label><select class="sel" id="pUnion"><option selected>union_by_name（按列名对齐）</option><option>按位置对齐</option></select></div>
+                  <div class="field"><label for="pFilename">来源文件列</label><select class="sel" id="pFilename"><option selected>合并时加 filename 列</option><option>不加</option></select></div>
+                </div>
+              </details>
+
+              <h3 class="sec">建在哪 <span class="sp"></span><span class="hint">一个源一个 schema，整建整删</span></h3>
+              <div class="params-body" style="padding:0;grid-template-columns:1fr 1fr">
+                <div class="field"><label for="srcName">源名</label><div class="inp"><input id="srcName" value="2024 销售月报"></div></div>
+                <div class="field"><label for="srcSchema">schema</label><div class="inp"><input id="srcSchema" value="src_sales_2024" readonly><span class="unit">落项目分析库</span></div></div>
+              </div>
+              <p style="font-size:10px;color:var(--dim);margin-top:8px;line-height:1.75">引用名 <code style="font-family:var(--mono)">"src_sales_2024"."sales_2024"</code>。合并视图按 glob 落库：目录里新增的 csv 下次查询自动带上；「每文件一表」不会自动加，要重建。<br>向导默认产<b style="color:var(--text)">视图（实时）</b>；某组改成物化表就是建时快照。事后要补快照，仍然走源行右键「存为快照」。</p>
+            </section>
+
+            <!-- ---------- 4 完成 ---------- -->
+            <section id="step4" hidden>
+              <div class="done-panel">
+                <span class="done-mark"><svg class="ic" style="width:22px;height:22px"><use href="#i-check" xlink:href="#i-check"/></svg></span>
+                <h4 id="doneTitle">已建 53 张视图</h4>
+                <p>落进 <code>src_sales_2024</code>，源名 <b style="color:var(--text)">2024 销售月报</b>。视图在项目分析库里，<b style="color:var(--text)">重开项目仍在</b>；读的还是原文件，没有复制数据。</p>
+                <div class="recap" id="recap">
+                  <div class="rr"><span>csv 合并</span><b>sales_2024 · 1 张</b></div>
+                  <div class="rr"><span>parquet 每文件一表</span><b>orders_2024_01 … · 40 张</b></div>
+                  <div class="rr"><span>excel</span><b>3 张（用 excel 扩展）</b></div>
+                  <div class="rr"><span>json</span><b>1 张</b></div>
+                  <div class="rr"><span>日志按行展开</span><b>8 张 · line_no / line</b></div>
+                  <div class="rr"><span>非数据</span><b>5 个未读</b></div>
+                  <div class="rr"><span>耗时</span><b>1.8 s</b></div>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <div class="dlg-f">
+            <button class="btn ghost" id="btnCustom" hidden>改 SQL（配置映射）</button>
+            <span class="note" id="footNote">选类型 · 下一步才是配置</span>
+            <span class="sp"></span>
+            <button class="btn ghost" id="btnBack" hidden>上一步</button>
+            <button class="btn" id="btnCancel">取消</button>
+            <button class="btn primary" id="btnNext">下一步</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+      <!-- ===== 自定义编排（弹窗） ===== -->
+      <div class="backdrop" id="composeBd" hidden>
+        <div class="dlg cd" role="dialog" aria-modal="true" aria-label="自定义编排">
+          <div class="dlg-h">
+            <div class="dlg-title">
+              <svg class="ic" style="color:var(--coral-text)"><use href="#i-rows" xlink:href="#i-rows"/></svg>
+              <b>自定义编排</b>
+              <span class="sub" id="cdSub">csv / tsv · 12 个文件</span>
+              <span class="sp"></span>
+              <button class="iconbtn" id="cdX" title="关闭"><svg class="ic"><use href="#i-x" xlink:href="#i-x"/></svg></button>
+            </div>
+            <div class="ctabs" id="cTabs"></div>
+          </div>
+          <div class="dlg-b" id="cBody"></div>
+          <div class="dlg-f">
+            <span class="note" id="cdSum">12 个文件 → 3 张表</span>
+            <span class="sp"></span>
+            <button class="btn" id="cdCancel">取消</button>
+            <button class="btn primary" id="cdOk">完成</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="caption">原型 · 目录、文件与数字均为示例；按钮都接了动作，仅「更换路径 / 扩展安装」用提示代替真实系统对话框</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var state = {
+    step: 1,
+    type: "file",
+    excel: false,
+    nonData: false,
+    customSql: false,
+    sqlParsed: false,
+    sqlRan: false,
+    sqlEdited: false,
+    csvFiles: ["2024-01.csv", "2024-02.csv", "2024-03.csv", "2024-04.csv", "2024-05.csv", "2024-06.csv",
+      "2024-07.csv", "2024-08.csv", "2024-09.csv", "2024-10.csv", "2024-11.csv", "2024-12.csv"],
+    csvUnits: [],
+    cTab: 0,
+    poolMode: "per_file",
+    built: false,
+    scanning: false
+  };
+
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+
+  var toast = $("#toast"), toastTimer = null;
+  function say(msg) {
+    toast.textContent = msg;
+    toast.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toast.classList.remove("show"); }, 2000);
+  }
+
+  /* ---------- 估算 ---------- */
+  function dsOf(g) {
+    var s = $('select[data-ds="' + g + '"]');
+    return s ? s.value : "origin";
+  }
+  function shape(g) { return dsOf(g) === "copy" ? "物化表" : "视图"; }
+
+  function poolFiles() {
+    var used = {};
+    state.csvUnits.forEach(function (u) {
+      u.files.forEach(function (f) { used[f] = 1; });
+    });
+    return state.csvFiles.filter(function (f) { return !used[f]; });
+  }
+
+  function csvCount() {
+    var sel = $('select[data-g="csv"]').value;
+    if (sel === "union") return 1;
+    if (sel === "units") {
+      var rest = poolFiles().length;
+      return state.csvUnits.length + (rest ? (state.poolMode === "union" ? 1 : rest) : 0);
+    }
+    return 12;
+  }
+
+  function estimates() {
+    var csv = csvCount();
+    var part = $('select[data-g="parquet"]').value === "union" ? 1 : 40;
+    var xlsx = state.excel ? 3 : 0;
+    var json = 1;
+    var text = 8;
+    var nd = state.nonData ? 5 : 0;
+    return { csv: csv, part: part, xlsx: xlsx, json: json, text: text, nd: nd, total: csv + part + xlsx + json + text + nd };
+  }
+
+  function copies() {
+    var e = estimates(), n = 0;
+    if (dsOf("csv") === "copy") n += e.csv;
+    if (dsOf("parquet") === "copy") n += e.part;
+    if (dsOf("xlsx") === "copy") n += e.xlsx;
+    if (dsOf("json") === "copy") n += e.json;
+    if (dsOf("text") === "copy") n += e.text;
+    return n;
+  }
+
+  function paintEstimates() {
+    var e = estimates();
+    $('[data-out="csv"]').textContent = e.csv + " 张 · " + shape("csv");
+    $('[data-out="parquet"]').textContent = e.part + " 张 · " + shape("parquet");
+    $('[data-out="xlsx"]').textContent = state.excel ? e.xlsx + " 张 · " + shape("xlsx") : "待启用";
+    $('[data-out="json"]').textContent = e.json + " 张 · " + shape("json");
+    $('[data-out="text"]').textContent = e.text + " 张 · " + shape("text");
+    $('[data-out="nondata"]').textContent = state.nonData ? e.nd + " 张 · 视图" : "忽略";
+    $("#estTables").textContent = e.total;
+    $("#mTables").innerHTML = e.total + "<small>张</small>";
+    $("#mFiles").textContent = 69;
+    $("#mIssues").innerHTML = (state.excel ? 3 : 4) + "<small>项</small>";
+    var cc = copies();
+    if ($("#copyCount")) $("#copyCount").textContent = cc;
+    if ($("#copyNote")) $("#copyNote").hidden = cc === 0;
+    syncCsvGroups();
+  }
+
+  function syncCsvGroups() {
+    var on = $('select[data-g="csv"]').value === "units";
+    $("#csvGroups").hidden = !on;
+    if (!on) return;
+    var pool = poolFiles();
+    var chips = state.csvUnits.map(function (u) {
+      return '<span class="uchip">' + u.name + '<span>' + u.files.length + " 个</span></span>";
+    });
+    if (pool.length && state.poolMode === "union") {
+      chips.push('<span class="uchip">sales_rest<span>' + pool.length + " 个合并</span></span>");
+    }
+    $("#csvUnitChips").innerHTML = chips.length ? chips.join("")
+      : '<span style="font-size:10px;color:var(--dim)">还没有单元；全部按「其他」的方式建</span>';
+    $("#csvPoolN").textContent = pool.length;
+    $$('input[name="poolMode"]').forEach(function (r) { r.checked = r.value === state.poolMode; });
+  }
+
+  /* ---------- 步骤 ---------- */
+  function showStep(n) {
+    state.step = n;
+    var sql = state.customSql && n === 2;
+    $("#step1").hidden = n !== 1;
+    $("#step2file").hidden = !(n === 2 && !sql && state.type === "file");
+    $("#step2db").hidden = !(n === 2 && !sql && state.type === "db");
+    $("#step2sql").hidden = !sql;
+    $("#step3").hidden = n !== 3;
+    $("#step4").hidden = n !== 4;
+
+    $$("#steps .step").forEach(function (el) {
+      var s = Number(el.dataset.step);
+      el.classList.toggle("on", s === n);
+      el.classList.toggle("done", s < n);
+    });
+
+    var back = $("#btnBack"), next = $("#btnNext"), cancel = $("#btnCancel"),
+        note = $("#footNote"), custom = $("#btnCustom");
+    back.hidden = n === 1;
+    cancel.hidden = false;
+    custom.hidden = !(n === 2 && !sql);
+
+    if (n === 1) {
+      next.textContent = "下一步";
+      next.disabled = !state.type;
+      note.textContent = "只有两种源；配置表达不了的，点左下角改 SQL";
+    } else if (sql) {
+      next.textContent = state.sqlRan ? "登记并完成" : state.sqlParsed ? "执行并发现产物" : "解析";
+      next.disabled = false;
+      note.textContent = state.sqlRan ? "执行完了 · 勾选要登记的产物" : "这段是配置的映射，可直接改 · 改了以编辑器为准";
+    } else if (n === 2 && state.type === "file") {
+      next.textContent = "扫描并预检";
+      next.disabled = state.scanning;
+      note.textContent = "预检不建任何对象；要写 SQL 就点左下角";
+    } else if (n === 2 && state.type === "db") {
+      next.textContent = "挂载并继续";
+      next.disabled = false;
+      note.textContent = "先过引擎扩展能力闸，再 ATTACH；要写 SQL 就点左下角";
+    } else if (n === 3) {
+      next.textContent = "建 " + estimates().total + " 张";
+      next.disabled = false;
+      note.textContent = "3 项会按默认处理 · 1 项需指定编码";
+    } else {
+      next.textContent = "在面板中查看";
+      next.disabled = false;
+      cancel.hidden = true;
+      note.textContent = "源已登记到项目";
+    }
+  }
+
+  function selectType(t) {
+    state.type = t;
+    $$(".type").forEach(function (el) {
+      var on = el.dataset.type === t;
+      el.classList.toggle("on", on);
+      el.setAttribute("aria-checked", on ? "true" : "false");
+    });
+    var sub = { db: "连接里的一个库，挂成 catalog", file: "文件或目录，建成视图读原文件" };
+    $("#dlgSub").textContent = sub[t];
+    showStep(1);
+  }
+
+  /* ---------- 扫描 ---------- */
+  function scan() {
+    if (state.scanning) return;
+    state.scanning = true;
+    $("#scanning").classList.add("show");
+    $("#btnNext").disabled = true;
+    var bar = $("#scanBar"), label = $("#scanLabel"), p = 0;
+    var timer = setInterval(function () {
+      p = Math.min(100, p + 9 + Math.random() * 12);
+      bar.style.width = p.toFixed(0) + "%";
+      label.textContent = p < 35 ? "列举文件…" : p < 70 ? "读 schema 与采样…" : "对齐列与命名…";
+      if (p >= 100) {
+        clearInterval(timer);
+        setTimeout(function () {
+          state.scanning = false;
+          $("#scanning").classList.remove("show");
+          bar.style.width = "0";
+          $("#btnNext").disabled = false;
+          paintEstimates();
+          showStep(3);
+        }, 220);
+      }
+    }, 90);
+  }
+
+  /* ---------- SQL：解析 / 执行 ---------- */
+  function doParse() {
+    state.sqlParsed = true;
+    renderParse();
+    $("#parseOut").hidden = false;
+    $("#btnRun").disabled = false;
+    $("#parseOut").scrollIntoView({ block: "nearest", behavior: "smooth" });
+    showStep(2);
+    say("解析完成：" + stmtCount() + " 条语句");
+  }
+
+  function doRun() {
+    if (!state.sqlParsed) { doParse(); return; }
+    if (state.sqlRan) return;
+    var btn = $("#btnRun");
+    btn.disabled = true;
+    btn.textContent = "执行中…";
+    setTimeout(function () {
+      state.sqlRan = true;
+      btn.textContent = "执行完成";
+      renderDisc();
+      $("#discOut").hidden = false;
+      $("#discOut").scrollIntoView({ block: "nearest", behavior: "smooth" });
+      showStep(2);
+      say("执行完成：产物已列出，勾选要登记的");
+    }, 700);
+  }
+
+  function build() {
+    state.built = true;
+    var title = $("#doneTitle"), p = $("#step4 p"), recap = $("#recap");
+    if (state.type === "db") {
+      title.textContent = "已挂载 mysql_prod_shop";
+      p.innerHTML = '别名 <code>mysql_prod_shop</code>，挂了 <b style="color:var(--text)">public / reporting</b> 两个 schema。SQL 里写 <code>"mysql_prod_shop"."public"."orders"</code>；卸载时整库一起摘。';
+      recap.innerHTML =
+        '<div class="rr"><span>数据形态</span><b>源本 · catalog 直连</b></div>' +
+        '<div class="rr"><span>catalog</span><b>mysql_prod_shop</b></div>' +
+        '<div class="rr"><span>schema</span><b>public · reporting</b></div>' +
+        '<div class="rr"><span>表 / 视图</span><b>17 张</b></div>' +
+        '<div class="rr"><span>引擎扩展</span><b>mysql_scanner（已启用）</b></div>' +
+        '<div class="rr"><span>耗时</span><b>0.4 s</b></div>';
+      showStep(4);
+      return;
+    }
+    if (state.customSql) {
+      if (state.type === "db") {
+        title.textContent = "已挂载 mysql_prod_shop";
+        p.innerHTML = '按编辑器里的 <code>ATTACH</code> 挂成 catalog，进了源段（直连，不复制数据）。凭据用的是连接里的会话级密码，没写项目 secret 目录。';
+        recap.innerHTML =
+          '<div class="rr"><span>来源</span><b>SQL（配置映射，已执行）</b></div>' +
+          '<div class="rr"><span>catalog</span><b>mysql_prod_shop · READ_ONLY</b></div>' +
+          '<div class="rr"><span>数据形态</span><b>源本 · 直连</b></div>' +
+          '<div class="rr"><span>引擎扩展</span><b>mysql_scanner（已具备）</b></div>' +
+          '<div class="rr"><span>语句</span><b>' + stmtCount() + " 条" + (state.sqlEdited ? "（已手改）" : "") + "</b></div>" +
+          '<div class="rr"><span>耗时</span><b>0.4 s</b></div>';
+      } else {
+        var cnt = csvCount(), rest = estimates().total - cnt;
+        title.textContent = "已建 " + cnt + " 张 csv + " + rest + " 张其它组";
+        p.innerHTML = '按编辑器里的语句落进 <code>src_sales_2024</code>，单元已登记成文件源。' +
+          (state.sqlEdited ? '这段 SQL 是<b style="color:var(--text)">手改过的</b>，向导里的形态不再生效。' : "这段 SQL 就是向导里那些选择的映射。");
+        recap.innerHTML =
+          '<div class="rr"><span>来源</span><b>SQL（配置映射，已执行）</b></div>' +
+          '<div class="rr"><span>schema</span><b>src_sales_2024</b></div>' +
+          '<div class="rr"><span>csv</span><b>' + (state.csvUnits.length ? state.csvUnits.map(function (u) { return u.name; }).join(" / ") : "sales_2024") + "</b></div>" +
+          '<div class="rr"><span>数据形态</span><b>' + (dsOf("csv") === "copy" ? "物化表 · 快照" : "视图 · 实时") + "</b></div>" +
+          '<div class="rr"><span>其它组</span><b>' + rest + " 张（随源整体登记）</b></div>" +
+          '<div class="rr"><span>语句</span><b>' + stmtCount() + " 条" + (state.sqlEdited ? "（已手改）" : "") + "</b></div>" +
+          '<div class="rr"><span>耗时</span><b>1.1 s</b></div>';
+      }
+      showStep(4);
+      return;
+    }
+    var e = estimates(), cc = copies();
+    var csvSel = $('select[data-g="csv"]').value;
+    var csvLabel = csvSel === "union" ? "sales_2024 · 1 张"
+      : csvSel === "units"
+        ? (state.csvUnits.length ? state.csvUnits.map(function (u) { return u.name; }).join(" / ") : "未建单元") +
+          (poolFiles().length ? (state.poolMode === "union" ? " + sales_rest 1 张" : " + 每文件 " + poolFiles().length + " 张") : "")
+        : "每文件 12 张";
+    title.textContent = cc ? "已建 " + (e.total - cc) + " 张视图 + " + cc + " 张物化表" : "已建 " + e.total + " 张视图";
+    p.innerHTML = '落进 <code>src_sales_2024</code>，源名 <b style="color:var(--text)">2024 销售月报</b>。' +
+      (cc ? '其中 <b style="color:#8FB9DE">' + cc + ' 张是物化表</b>（建时快照，数据已复制进项目分析库，源改了不跟着变）；' : "") +
+      '其余是视图（实时，每次查询读原文件）。重开项目仍在；物化表可右键刷新或另存新版本。';
+    recap.innerHTML =
+      '<div class="rr"><span>数据形态</span><b>' + (cc ? "视图 + 物化表 " + cc + " 张" : "全部视图 · 实时") + "</b></div>" +
+      '<div class="rr"><span>csv（' + csvSel + '）</span><b>' + csvLabel + "</b></div>" +
+      '<div class="rr"><span>parquet</span><b>orders_2024_01 … · ' + e.part + " 张</b></div>" +
+      '<div class="rr"><span>excel</span><b>' + e.xlsx + " 张" + (state.excel ? "（用 excel 扩展）" : "（扩展未启用，跳过）") + "</b></div>" +
+      '<div class="rr"><span>json</span><b>' + e.json + " 张</b></div>" +
+      '<div class="rr"><span>日志按行展开</span><b>' + e.text + " 张 · line_no / line</b></div>" +
+      '<div class="rr"><span>非数据</span><b>' + (state.nonData ? e.nd + " 个按原文读" : "5 个未读") + "</b></div>" +
+      '<div class="rr"><span>耗时</span><b>1.8 s</b></div>';
+    showStep(4);
+  }
+
+  /* ---------- 完成后种节点 ---------- */
+  function plantNode() {
+    var e = estimates();
+    var rows = [
+      { n: "sales_2024", s: '"src_sales_2024"."sales_2024"', p: "12 个 csv 合并", pill: "1,248 行" },
+      { n: "orders_2024_01", s: '"src_sales_2024"."orders_2024_01"', p: "parquet", pill: "86,201 行" },
+      { n: "orders_2024_02", s: '"src_sales_2024"."orders_2024_02"', p: "parquet", pill: "91,004 行" },
+      { n: "app_2024", s: '"src_sales_2024"."app_2024"', p: "按行展开 · line_no / line", pill: "12.8 万行" }
+    ];
+    var html = '<div class="row l1 new">' +
+      '<span class="ic" style="color:#5C5C5C"><svg class="ic" style="width:10px;height:10px"><use href="#i-chev" xlink:href="#i-chev"/></svg></span>' +
+      '<span class="ic"><svg class="ic"><use href="#i-folder" xlink:href="#i-folder"/></svg></span>' +
+      '<span class="nm"><b>2024 销售月报</b><i>文件源 · 目录 · 69 文件 · ' + e.total + ' 表</i></span>' +
+      '<span class="tail">' + (copies() ? '<span class="pill copy">视图 ／ 物化 ' + copies() + "</span>" : '<span class="pill">视图</span>') + "</span></div>";
+    rows.forEach(function (r) {
+      html += '<div class="row l2">' +
+        '<span></span><span class="ic"><svg class="ic" style="width:12px;height:12px"><use href="#i-file" xlink:href="#i-file"/></svg></span>' +
+        '<span class="nm"><b>' + r.n + "</b><i><code>" + r.s + "</code> · " + r.p + "</i></span>" +
+        '<span class="tail"><span class="pill">' + r.pill + "</span></span></div>";
+    });
+    html += '<div class="row l2" style="cursor:default"><span></span><span class="ic"></span>' +
+      '<span class="nm"><i>还有 ' + (e.total - 4) + ' 张视图（展开分页）</i></span><span class="tail"></span></div>';
+    $("#fsrcSlot").innerHTML = html;
+    $("#srcCount").textContent = "4";
+    $("#stSrc").textContent = "源 4 · 表 2 · 文件 1";
+  }
+
+  /* ---------- 开关对话框 ---------- */
+  function openDialog() {
+    if (!state.built) {
+      state.customSql = false;
+      state.sqlParsed = false;
+      state.sqlRan = false;
+      state.sqlEdited = false;
+      $("#parseOut").hidden = true;
+      $("#discOut").hidden = true;
+      $("#btnRun").disabled = true;
+      $("#btnRun").textContent = "执行并发现产物";
+    }
+    $("#backdrop").hidden = false;
+    showStep(state.built ? 4 : 1);
+    var first = $(".type.on") || $(".type");
+    first && first.focus();
+  }
+  function closeDialog() {
+    if (state.built && state.type === "file") plantNode();
+    $("#backdrop").hidden = true;
+    if (state.built) {
+      say(state.type === "file" ? "已加源：2024 销售月报" : "已挂载 mysql_prod_shop");
+    } else {
+      say("已取消，没有建任何东西");
+    }
+    state.customSql = false;
+  }
+
+  /* ---------- 事件 ---------- */
+  $$(".type").forEach(function (el) {
+    el.addEventListener("click", function () { selectType(el.dataset.type); });
+  });
+
+  $("#btnNext").addEventListener("click", function () {
+    if (state.step === 1) { showStep(2); return; }
+    if (state.step === 2) {
+      if (state.customSql) {
+        if (!state.sqlParsed) { doParse(); return; }
+        if (!state.sqlRan) { doRun(); return; }
+        build();
+        return;
+      }
+      if (state.type === "file") { scan(); return; }
+      build();
+      return;
+    }
+    if (state.step === 3) { build(); return; }
+    closeDialog();
+  });
+
+  $("#btnBack").addEventListener("click", function () {
+    if (state.step === 4) return;
+    showStep(state.step === 3 ? 2 : 1);
+  });
+  $("#btnCancel").addEventListener("click", closeDialog);
+  $("#btnClose").addEventListener("click", closeDialog);
+  $("#backdrop").addEventListener("mousedown", function (ev) {
+    if (ev.target === $("#backdrop")) closeDialog();
+  });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key !== "Escape") return;
+    if (!$("#composeBd").hidden) return;
+    if (!$("#backdrop").hidden) closeDialog();
+  });
+
+  $("#btnAdd").addEventListener("click", openDialog);
+  $("#tabX").addEventListener("click", function () { say("原型：面板页签不可关"); });
+  $("#btnWinClose").addEventListener("click", function () {
+    if (!$("#backdrop").hidden) { closeDialog(); return; }
+    say("原型：不真的关窗口");
+  });
+  $$("[data-toast]").forEach(function (el) {
+    el.addEventListener("click", function () { say(el.dataset.toast); });
+  });
+
+  $("#btnPick").addEventListener("click", function () { say("原型：这里会打开系统目录选择器"); });
+  $("#swRecurse").addEventListener("click", function () {
+    var on = this.classList.toggle("on");
+    this.setAttribute("aria-pressed", on ? "true" : "false");
+    say(on ? "递归子目录：开" : "递归子目录：关");
+  });
+  $("#cbNonData").addEventListener("change", function () {
+    state.nonData = this.checked;
+    $("#rowNonData").classList.toggle("off", !this.checked);
+    paintEstimates();
+    say(this.checked ? "非数据文件将按原文读入（每文件一表，不可合并）" : "非数据文件已排除");
+  });
+  $$('select[data-g]').forEach(function (sel) {
+    sel.addEventListener("change", function () {
+      paintEstimates();
+      if (sel.dataset.g === "csv") {
+        say(sel.value === "union" ? "csv 合并：目录里新增文件会随 glob 自动带上" : "csv 每文件一表：新增文件要重建才进来");
+      }
+    });
+  });
+  $("#btnExcel").addEventListener("click", function () {
+    state.excel = true;
+    var btn = this;
+    btn.textContent = "excel 已启用";
+    btn.className = "pill ok";
+    btn.disabled = true;
+    say("已启用引擎扩展 excel（系统级，装一次全局可用）");
+  });
+  /* ---------- SQL：把当前配置映射成语句 ---------- */
+  function genSql() {
+    var schema = "src_sales_2024";
+    if (state.type === "db") {
+      return [
+        "-- 库源：mysql-prod → catalog mysql_prod_shop（直连，不落数据）",
+        "-- 凭据沿用连接（会话级），不写进项目目录",
+        "ATTACH 'host=10.20.3.5 port=3306 user=rds_ro database=mysql_prod_shop' AS mysql_prod_shop",
+        "    (TYPE mysql, READ_ONLY);"
+      ].join("\n");
+    }
+    var L = [];
+    var kw = dsOf("csv") === "copy" ? "CREATE OR REPLACE TABLE" : "CREATE OR REPLACE VIEW";
+    var form = $('select[data-g="csv"]').value;
+    function csvExpr(files) {
+      return "read_csv([" + files.map(function (f) {
+        return "'D:\\data\\sales-2024\\" + f + "'";
+      }).join(", ") + "], header = true, union_by_name = true)";
+    }
+    L.push("-- 文件源：2024 销售月报 · 目录 D:\\data\\sales-2024");
+    L.push("CREATE SCHEMA IF NOT EXISTS " + schema + ";");
+    L.push("");
+    if (form === "union") {
+      L.push("-- csv 合并（glob：目录里新增的 csv 自动带上）");
+      L.push(kw + ' "' + schema + '"."sales_2024" AS');
+      L.push("SELECT * FROM read_csv('D:\\data\\sales-2024\\*.csv', header = true, union_by_name = true);");
+      L.push("");
+    } else if (form === "units") {
+      state.csvUnits.forEach(function (u) {
+        L.push("-- 单元 " + u.name + "：" + u.files.length + " 个文件合并");
+        L.push(kw + ' "' + schema + '"."' + u.name + '" AS');
+        L.push("SELECT * FROM " + csvExpr(u.files) + ";");
+        L.push("");
+      });
+      var pool = poolFiles();
+      if (pool.length && state.poolMode === "union") {
+        L.push("-- 其他 " + pool.length + " 个合并");
+        L.push(kw + ' "' + schema + '"."sales_rest" AS');
+        L.push("SELECT * FROM " + csvExpr(pool) + ";");
+        L.push("");
+      } else if (pool.length) {
+        L.push("-- 其他 " + pool.length + " 个：每文件一表");
+        pool.slice(0, 3).forEach(function (f) {
+          L.push(kw + ' "' + schema + '"."' + f.replace(/\.csv$/, "") + '" AS SELECT * FROM ' + csvExpr([f]) + ";");
+        });
+        if (pool.length > 3) L.push("-- … 其余 " + (pool.length - 3) + " 条同形，略");
+        L.push("");
+      }
+    } else {
+      L.push("-- csv 每文件一表");
+      state.csvFiles.slice(0, 3).forEach(function (f) {
+        L.push(kw + ' "' + schema + '"."' + f.replace(/\.csv$/, "") + '" AS SELECT * FROM ' + csvExpr([f]) + ";");
+      });
+      L.push("-- … 其余 " + (state.csvFiles.length - 3) + " 条同形，略");
+      L.push("");
+    }
+    L.push("-- 其它组按各自形态展开（示例只把 csv 写全）");
+    L.push("-- parquet ×" + ($('select[data-g="parquet"]').value === "union" ? 1 : 40) + " · read_parquet(...)");
+    L.push("-- excel ×" + (state.excel ? 3 : 0) + " · read_excel(...)");
+    L.push("-- json ×1 · read_json_auto(...)");
+    L.push("-- 日志 ×8 · read_text(...) + string_split 按行");
+    return L.join("\n");
+  }
+
+  function stmtCount() {
+    var t = $("#sqlText").value.replace(/--[^\n]*/g, "");
+    return t.split(";").filter(function (s) { return s.trim().length; }).length;
+  }
+
+  function refreshSqlMeta() {
+    $("#sqlStmt").textContent = stmtCount() + " 条语句";
+    $("#sqlDirty").hidden = !state.sqlEdited;
+  }
+
+  function loadGenSql() {
+    $("#sqlText").value = genSql();
+    state.sqlEdited = false;
+    refreshSqlMeta();
+  }
+
+  function sqlRow(kind, icon, title, sub, pill) {
+    return '<div class="issue ' + kind + '"><span class="ic"><svg class="ic"><use href="#i-' + icon + '" xlink:href="#i-' + icon + '"/></svg></span>' +
+      '<span class="t">' + title + (sub ? "<span>" + sub + "</span>" : "") + "</span>" +
+      (pill ? '<span class="pill ok">' + pill + "</span>" : "") + "</div>";
+  }
+
+  function renderParse() {
+    var n = stmtCount();
+    var rows = [];
+    if (state.type === "db") {
+      rows.push(sqlRow("ok", "check", "将创建 <em>1 个 catalog</em>（<code>mysql_prod_shop</code>），只读挂载",
+        "语句在允许清单内（ATTACH）；没有 DROP、没有写项目外路径。", "可执行"));
+      rows.push(sqlRow("info", "info", "需要引擎扩展 <code>mysql_scanner</code>",
+        "已启用；没装时这里变「缺扩展」并给一键启用，不会先执行再失败。", "已具备"));
+      rows.push(sqlRow("warn", "warn", "凭据是会话级",
+        "用的是连接里的密码，只在本次连接有效；要项目级持久，才写 <code>CREATE SECRET</code>（PERSISTENT）。"));
+    } else {
+      rows.push(sqlRow("ok", "check", "将创建 <em>1 个 schema</em>（<code>src_sales_2024</code>）+ <em>" + csvCount() + " 张 csv 产物</em>",
+        "合并 / 编排 / 其他都按配置落成语句；没有 DROP、没有写项目外路径。", "可执行"));
+      rows.push(sqlRow("info", "info", "csv 组当前是 <em>" + (dsOf("csv") === "copy" ? "物化表 · 建时快照" : "视图 · 实时") + "</em>",
+        dsOf("csv") === "copy"
+          ? "物化把数据复制进项目分析库，体积≈源文件；把语句里的 TABLE 改成 VIEW 即可切回实时。"
+          : "视图只存定义，每次查询读源文件；源改了结果跟着变，源挪了就断。"));
+      rows.push(sqlRow("warn", "warn", "非数据文件 " + (state.nonData ? "5 个会按原文读" : "5 个不读"),
+        "要读就把语句改成 <code>read_text</code>，注意体量与编码。"));
+    }
+    if (state.sqlEdited) {
+      rows.push(sqlRow("info", "info", "这段 SQL 已被手改",
+        "解析按编辑器内容算；向导里的形态与编排此刻不生效。"));
+    }
+    $("#parseHint").textContent = n + " 条语句，按顺序执行";
+    $("#parseBody").innerHTML = rows.join("");
+  }
+
+  function discRow(obj, type, alias) {
+    return '<tr><td class="mono">' + obj + '</td><td>' + type + '</td><td><span class="acts">' +
+      '<input type="checkbox" class="cbx" checked aria-label="登记 ' + obj + '">' +
+      '<input class="alias" value="' + alias + '" aria-label="别名"></span></td></tr>';
+  }
+
+  function renderDisc() {
+    var rows = [];
+    if (state.type === "db") {
+      rows.push(discRow("mysql_prod_shop", "catalog · ATTACH 产物", "mysql_prod_shop"));
+      $("#discCount").textContent = "1";
+    } else {
+      var st = dsOf("csv") === "copy" ? "物化表" : "视图";
+      var form = $('select[data-g="csv"]').value, n = 0;
+      if (form === "union") {
+        rows.push(discRow("sales_2024", st + " · 12 个合并", "sales_2024"));
+        n = 1;
+      } else {
+        state.csvUnits.forEach(function (u) { rows.push(discRow(u.name, st + " · src_sales_2024", u.name)); });
+        n += state.csvUnits.length;
+        var pool = poolFiles();
+        if (pool.length && state.poolMode === "union") {
+          rows.push(discRow("sales_rest", st + " · 合并 " + pool.length + " 个", "sales_rest"));
+          n += 1;
+        } else if (pool.length) {
+          rows.push('<tr><td class="mono">' + pool.length + ' 个文件</td><td>' + st + " · 每文件一表</td>" +
+            '<td><span style="font-size:10px;color:var(--dim)">名字取文件名，可逐个改</span></td></tr>');
+          n += pool.length;
+        }
+      }
+      rows.push('<tr class="off"><td class="mono">parquet / excel / json / 日志</td><td>随源整体登记</td>' +
+        '<td><span style="font-size:10px;color:var(--dim)">共 ' + (estimates().total - csvCount()) + ' 张</span></td></tr>');
+      $("#discCount").textContent = String(n);
+    }
+    $("#discBody").innerHTML = rows.join("");
+    $("#discNote").innerHTML = state.type === "db"
+      ? '登记后：catalog 与库源同形态进源段，可展开 schema；不登记也能查，但组件、快照、体检看不见它。'
+      : '登记后：单元进「文件源」节点，引用名 <code style="font-family:var(--mono)">"src_sales_2024"."sales_q1"</code>；不登记也能查，但组件、快照、体检都看不见它，会成孤儿对象。';
+  }
+
+  $("#btnCheck").addEventListener("click", doParse);
+  $("#btnRun").addEventListener("click", doRun);
+
+  $("#sqlText").addEventListener("input", function () {
+    state.sqlEdited = true;
+    state.sqlParsed = false;
+    state.sqlRan = false;
+    $("#btnRun").disabled = true;
+    $("#parseOut").hidden = true;
+    $("#discOut").hidden = true;
+    refreshSqlMeta();
+  });
+  $("#sqlText").addEventListener("keydown", function (ev) {
+    if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); doParse(); }
+  });
+
+  var regenArmed = false;
+  $("#btnRegen").addEventListener("click", function () {
+    if (state.sqlEdited && !regenArmed) {
+      regenArmed = true;
+      say("再点一次：用当前配置覆盖手改内容");
+      return;
+    }
+    regenArmed = false;
+    loadGenSql();
+    state.sqlParsed = false;
+    state.sqlRan = false;
+    $("#parseOut").hidden = true;
+    $("#discOut").hidden = true;
+    $("#btnRun").disabled = true;
+    say("已按配置重新生成");
+  });
+
+  $("#btnCustom").addEventListener("click", function () {
+    state.customSql = true;
+    state.sqlParsed = false;
+    state.sqlRan = false;
+    state.sqlEdited = false;
+    $("#parseOut").hidden = true;
+    $("#discOut").hidden = true;
+    $("#btnRun").disabled = true;
+    $("#btnRun").textContent = "执行并发现产物";
+    loadGenSql();
+    showStep(2);
+    say("下面是当前配置的映射 SQL，可直接改");
+  });
+  $("#btnBackWizard").addEventListener("click", function () {
+    state.customSql = false;
+    showStep(2);
+  });
+
+  /* 数据形态：视图（实时）/ 物化表（快照） */
+  $$("select[data-ds]").forEach(function (sel) {
+    sel.addEventListener("change", function () {
+      paintEstimates();
+      say(sel.value === "copy"
+        ? "物化表：把现在这一刻定格成表，占空间≈源文件，源再变也不影响"
+        : "视图：每次查询都读源文件，实时、不占空间，源挪了就断");
+    });
+  });
+
+  /* ---------- 自定义编排：独立弹窗 ---------- */
+  var csvForm = $('select[data-g="csv"]');
+  csvForm.addEventListener("change", function () {
+    if (this.value === "units") { openCompose(); return; }
+    paintEstimates();
+    say(this.value === "union" ? "合并成一表：目录里新增的 csv 会随 glob 自动带上" : "每文件一表：新增文件要重建才进来");
+  });
+
+  $$('input[name="poolMode"]').forEach(function (r) {
+    r.addEventListener("change", function () {
+      state.poolMode = r.value;
+      paintEstimates();
+      say(r.value === "union" ? "其他合成一张 sales_rest（实时视图或物化表，跟随组设置）" : "其他按每文件一表");
+    });
+  });
+  $("#btnEditUnits").addEventListener("click", openCompose);
+
+  function openCompose() {
+    if (!state.csvUnits.length) {
+      state.csvUnits = [{ name: "sales_q1", files: state.csvFiles.slice(0, 3) }];
+    }
+    state.cTab = 0;
+    renderCompose();
+    $("#composeBd").hidden = false;
+  }
+
+  function closeCompose(ok) {
+    $("#composeBd").hidden = true;
+    if (ok) {
+      csvForm.value = "units";
+      paintEstimates();
+      say("编排完成：" + state.csvFiles.length + " 个文件 → " + csvCount() + " 张表");
+    } else {
+      if (!state.csvUnits.length) csvForm.value = "per_file";
+      paintEstimates();
+      say("已取消编排");
+    }
+  }
+
+  function renderCompose() {
+    var pool = poolFiles();
+    var tabs = state.csvUnits.map(function (u, i) {
+      return '<button class="ctab ' + (state.cTab === i ? "on" : "") + '" data-t="' + i + '"><b>' + u.name + "</b><span class=\"n\">" + u.files.length + "</span></button>";
+    }).join("");
+    tabs += '<button class="ctab ' + (state.cTab === "pool" ? "on" : "") + '" data-t="pool"><b>其他</b><span class="n">' + pool.length + "</span></button>";
+    $("#cTabs").innerHTML = tabs;
+    $$("#cTabs .ctab").forEach(function (b) {
+      b.addEventListener("click", function () {
+        state.cTab = b.dataset.t === "pool" ? "pool" : Number(b.dataset.t);
+        renderCompose();
+      });
+    });
+
+    var body = $("#cBody");
+    if (state.cTab === "pool") {
+      body.innerHTML =
+        '<div class="ctop"><label>其他 ' + pool.length + ' 个</label>' +
+        '<label class="rd"><input type="radio" name="poolMode2" value="per_file" class="cbx"' + (state.poolMode === "per_file" ? " checked" : "") + ">每文件一表</label>" +
+        '<label class="rd"><input type="radio" name="poolMode2" value="union" class="cbx"' + (state.poolMode === "union" ? " checked" : "") + ">全部合成一表 <code>sales_rest</code></label></div>" +
+        '<div class="ctop" style="margin-top:2px"><label>新表名</label><input class="alias" id="cNewName" placeholder="如 sales_q2" style="width:140px">' +
+        '<button class="btn" id="cNew">合成一张</button><span class="hint">勾选的合成一张；它们从「其他」里拿走</span></div>' +
+        (pool.length
+          ? '<div class="cpool">' + pool.map(function (f) {
+              return '<label><input type="checkbox" class="cbx pf" data-f="' + f + '">' + f + "</label>";
+            }).join("") + "</div>"
+          : '<div class="cempty">所有文件都已编排；在单元里点 × 会把文件放回这里</div>');
+      $$('input[name="poolMode2"]').forEach(function (r) {
+        r.addEventListener("change", function () {
+          state.poolMode = r.value;
+          renderCompose();
+          paintEstimates();
+        });
+      });
+      $("#cNew").addEventListener("click", function () {
+        var picked = $$(".pf").filter(function (x) { return x.checked; }).map(function (x) { return x.dataset.f; });
+        var name = ($("#cNewName").value || "").trim();
+        if (!picked.length) { say("先勾至少一个文件"); return; }
+        if (!name) { say("给这张表起个名"); return; }
+        if (state.csvUnits.some(function (u) { return u.name === name; })) { say("名字重复了，换一个"); return; }
+        state.csvUnits.push({ name: name, files: picked });
+        state.cTab = state.csvUnits.length - 1;
+        renderCompose();
+        say("已新建单元 " + name + " · " + picked.length + " 个文件");
+      });
+    } else {
+      var u = state.csvUnits[state.cTab];
+      if (!u) { state.cTab = "pool"; renderCompose(); return; }
+      body.innerHTML =
+        '<div class="ctop"><label>表名</label><input class="alias" id="cName" value="' + u.name + '" style="width:150px">' +
+        '<span class="hint">' + u.files.length + " 个文件 → 1 张表</span><span style=\"flex:1\"></span>" +
+        '<button class="mini" id="cDel" style="background:#2A2020;border-color:#4A2A26;color:#E0A29B">删除单元</button></div>' +
+        '<div class="cfiles">' + u.files.map(function (f) {
+          return '<span class="cf">' + f + '<button data-f="' + f + '" title="移回其他">×</button></span>';
+        }).join("") + "</div>" +
+        '<p style="font-size:10px;color:var(--dim);margin-top:10px;line-height:1.7">点 × 把文件移回「其他」，它就按每文件一表；一个单元至少留 1 个文件，文件全移走等于删掉这个单元。</p>';
+      $("#cName").addEventListener("change", function () {
+        var v = this.value.trim();
+        if (!v) { this.value = u.name; say("表名不能空"); return; }
+        if (state.csvUnits.some(function (x) { return x.name === v && x !== u; })) { this.value = u.name; say("名字重复了"); return; }
+        u.name = v;
+        renderCompose();
+      });
+      $("#cDel").addEventListener("click", function () {
+        state.csvUnits.splice(state.cTab, 1);
+        state.cTab = state.csvUnits.length ? 0 : "pool";
+        renderCompose();
+      });
+      $$(".cf button").forEach(function (b) {
+        b.addEventListener("click", function () {
+          u.files = u.files.filter(function (x) { return x !== b.dataset.f; });
+          if (!u.files.length) state.csvUnits.splice(state.cTab, 1);
+          state.cTab = state.csvUnits.length ? Math.min(state.cTab, state.csvUnits.length - 1) : "pool";
+          renderCompose();
+        });
+      });
+    }
+
+    $("#cdSub").textContent = "csv / tsv · " + state.csvFiles.length + " 个文件";
+    var total = state.csvUnits.length + (pool.length ? (state.poolMode === "union" ? 1 : pool.length) : 0);
+    $("#cdSum").textContent = state.csvFiles.length + " 个文件 → " + total + " 张（" + state.csvUnits.length +
+      " 个单元 + 其他 " + (pool.length ? (state.poolMode === "union" ? "1 张合并" : pool.length + " 张") : "0") + "）";
+  }
+
+  $("#cdX").addEventListener("click", function () { closeCompose(false); });
+  $("#cdCancel").addEventListener("click", function () { closeCompose(false); });
+  $("#cdOk").addEventListener("click", function () { closeCompose(true); });
+  $("#composeBd").addEventListener("mousedown", function (ev) {
+    if (ev.target === $("#composeBd")) closeCompose(false);
+  });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape" && !$("#composeBd").hidden) { ev.stopPropagation(); closeCompose(false); }
+  });
+
+  /* 首屏：预置 state 与数字 */
+  paintEstimates();
+  showStep(1);
+  openDialog();
+})();
+</script>
+</body>
+</html>
