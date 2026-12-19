@@ -265,6 +265,67 @@ details.params[open]>summary{border-bottom:1px solid var(--border);color:var(--t
 .params-body{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:11px}
 .params-body .field label{font-size:10px}
 
+/* ===== 映射设计器（第 3 步） ===== */
+.dlg.wide{width:min(1180px,100%)}
+.maphint{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.lay{border:1px solid var(--border);border-radius:6px;background:#191919;padding:8px 10px;font-size:10.5px;color:var(--dim);line-height:1.65}
+.lay b{display:block;font-size:11px;color:var(--text);font-weight:500;margin-bottom:2px}
+.lay code{font-family:var(--mono);font-size:9.5px;color:#8FA08C}
+.probe{display:flex;align-items:center;gap:10px;font-size:10.5px;color:var(--dim);flex-wrap:wrap;margin:9px 0}
+.probe label{display:flex;align-items:center;gap:5px;color:var(--text);cursor:pointer}
+.mapgrid{display:grid;grid-template-columns:190px minmax(0,1fr) 264px;gap:10px;align-items:start}
+.mapnav,.mapopts{border:1px solid var(--border);border-radius:6px;background:#191919;overflow:hidden}
+.maph{padding:7px 10px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:6px;font-size:10.5px;color:var(--muted);background:#1C1C1C}
+.maph .sp{flex:1}
+.tgt{display:flex;flex-direction:column;gap:3px;padding:7px 10px;border-bottom:1px solid #202020;text-align:left;width:100%}
+.tgt:last-child{border-bottom:none}
+.tgt:hover{background:#202020}
+.tgt.on{background:#241A17;box-shadow:inset 2px 0 0 var(--coral)}
+.tgt b{font-family:var(--mono);font-size:10.5px;color:var(--text);font-weight:400;overflow:hidden;text-overflow:ellipsis}
+.tgt span{font-size:9.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tgt .tags{display:flex;gap:4px;flex-wrap:wrap;margin-top:1px}
+.mapmain{display:flex;flex-direction:column;gap:8px;min-width:0}
+.mapbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:10.5px;color:var(--dim)}
+.mapbar b{font-family:var(--mono);color:var(--text);font-weight:400;font-size:11px}
+.mapissues{display:flex;flex-direction:column;gap:5px}
+.mi{display:flex;gap:7px;align-items:flex-start;border:1px solid #4A3D22;background:var(--warn-soft);border-radius:5px;padding:6px 8px;font-size:10.5px;color:#DCC183;line-height:1.55}
+.mi .ic{color:var(--warn);margin-top:1px;flex:none}
+.mi code{font-family:var(--mono);font-size:9.5px;color:#EBD9A8}
+.mi b{color:#F0DFAF;font-weight:500}
+table.mapcols{min-width:0}
+table.mapcols td{padding:5px 8px}
+table.mapcols tr.drop td{opacity:.42}
+table.mapcols td.keep{text-align:center}
+table.mapcols .src{font-family:var(--mono);font-size:10.5px;color:#B9C7C1;display:flex;flex-direction:column;gap:1px}
+table.mapcols .src i{font-style:normal;font-size:9px;color:var(--dim)}
+table.mapcols .cov{font-size:9.5px;color:var(--dim);white-space:nowrap}
+table.mapcols .cov.warn{color:#DCC183}
+table.mapcols select.sel{width:100%;font-size:10.5px;padding:3px 4px}
+table.mapcols input.mname{width:100%;background:#1D1D1D;border:1px solid #2C2C2C;border-radius:3px;color:var(--text);font-family:var(--mono);font-size:10.5px;padding:3px 6px}
+table.mapcols input.mname:focus{border-color:var(--coral-line)}
+.mapopts .opt{display:flex;flex-direction:column;gap:3px;padding:7px 10px;border-bottom:1px solid #202020}
+.mapopts .opt:last-child{border-bottom:none}
+.mapopts .opt label{font-size:10px;color:var(--dim);display:flex;align-items:center;gap:5px}
+.mapopts .opt .inp{padding:4px 7px}
+.mapopts .opt .inp input{font-size:11px}
+.mapopts .opt select.sel{width:100%}
+.capnote{font-size:9.5px;color:var(--dim);padding:8px 10px;line-height:1.65;border-top:1px solid var(--border);background:#171717}
+.capnote code{font-family:var(--mono);font-size:9px;color:#8FA08C}
+.mapsql{border:1px solid var(--border);border-radius:6px;background:#171717;overflow:hidden;margin-top:10px}
+.mapsql .maph{background:#1B1B1B}
+.mapsql pre{margin:0;padding:9px 11px;font-family:var(--mono);font-size:10.5px;line-height:1.75;color:#B9B9B9;white-space:pre-wrap;word-break:break-word;max-height:178px;overflow:auto}
+.mapsql .acts{display:flex;align-items:center;gap:8px;padding:7px 11px;border-top:1px solid #242424;background:#191919;flex-wrap:wrap}
+.tryout{border-top:1px solid #242424;padding:8px 11px}
+.tryout .tbl-wrap{border-color:#242424}
+.tryout table.gt{min-width:0;font-size:10px}
+.tryout table.gt td{padding:4px 8px}
+.tryout .note{font-size:9.5px;color:var(--dim);margin-top:5px;line-height:1.6}
+@media (max-width:1080px){
+  .mapgrid{grid-template-columns:1fr}
+  .maphint{grid-template-columns:1fr}
+  .dlg.wide{width:min(920px,100%)}
+}
+
 /* 完成页 */
 .done-panel{display:flex;flex-direction:column;align-items:center;gap:12px;padding:16px 8px 6px;text-align:center}
 .done-mark{width:46px;height:46px;border-radius:50%;background:var(--ok-soft);border:1px solid #2C4A38;display:flex;align-items:center;justify-content:center;color:#86C9A3}
@@ -458,9 +519,11 @@ details.params[open]>summary{border-bottom:1px solid var(--border);color:var(--t
               <div class="step-sep"></div>
               <div class="step" data-step="2"><span class="n">2</span><span class="lbl">配置</span></div>
               <div class="step-sep"></div>
-              <div class="step" data-step="3"><span class="n">3</span><span class="lbl">预检</span></div>
+              <div class="step" data-step="3"><span class="n">3</span><span class="lbl">映射</span></div>
               <div class="step-sep"></div>
-              <div class="step" data-step="4"><span class="n">4</span><span class="lbl">完成</span></div>
+              <div class="step" data-step="4"><span class="n">4</span><span class="lbl">预检</span></div>
+              <div class="step-sep"></div>
+              <div class="step" data-step="5"><span class="n">5</span><span class="lbl">完成</span></div>
             </div>
           </div>
 
@@ -546,7 +609,7 @@ details.params[open]>summary{border-bottom:1px solid var(--border);color:var(--t
                 <span class="chip on">非数据文件默认不读</span>
               </div>
 
-              <h3 class="sec">扫描到 6 组 <span class="sp"></span><span class="hint">每组可单独定数据形态与建表方式；跨组不合并（reader 不同）</span></h3>
+              <h3 class="sec">扫描到 6 组 <span class="sp"></span><span class="hint">每组可单独定数据形态与建表方式；下一步逐表做列映射</span></h3>
               <div class="tbl-wrap">
                 <table class="gt">
                   <colgroup><col style="width:21%"><col style="width:7%"><col style="width:14%"><col style="width:13%"><col style="width:26%"><col style="width:19%"></colgroup>
@@ -595,12 +658,12 @@ details.params[open]>summary{border-bottom:1px solid var(--border);color:var(--t
                     </tr>
                     <tr data-g="xlsx">
                       <td><span class="grpname"><svg class="ic"><use href="#i-doc" xlink:href="#i-doc"/></svg><b>excel</b><span>.xlsx</span></span></td>
-                      <td class="mono">3</td><td class="mono">read_excel</td>
+                      <td class="mono">3</td><td class="mono">read_xlsx</td>
                       <td><select class="sel" data-ds="xlsx" aria-label="excel 数据形态">
                         <option value="origin" selected>视图 · 实时</option>
                         <option value="copy">物化表 · 快照</option>
                       </select></td>
-                      <td><span class="acts"><select class="sel" disabled aria-label="excel 组形态"><option>每文件一表</option></select>
+                      <td><span class="acts"><select class="sel" disabled aria-label="excel 组形态" title="read_xlsx 不接受文件列表，也没有 union_by_name"><option>每文件一表</option></select>
                         <button class="mini" id="btnExcel">启用 excel 扩展</button></span></td>
                       <td class="out" data-out="xlsx">3 张 · 视图</td>
                     </tr>
@@ -690,7 +753,70 @@ details.params[open]>summary{border-bottom:1px solid var(--border);color:var(--t
               </div>
             </section>
 
-            <!-- ---------- 3 预检 ---------- -->
+            <!-- ---------- 3 映射：扫描 + 列映射设计器 ---------- -->
+            <section id="stepMap" hidden>
+              <div class="maphint">
+                <div class="lay"><b>L0 文件系统</b>扩展名分组、体积、行数上界、首行编码。不碰 DuckDB，先把「根本读不了」的挑出来。</div>
+                <div class="lay"><b>L1 DuckDB 试读</b><code>DESCRIBE SELECT * FROM read_xx(样本)</code> 拿列名、类型、可读性；合并档逐文件抽查，缺失列与类型冲突在这里暴露。</div>
+              </div>
+
+              <div class="probe">
+                <span>探针范围</span>
+                <label><input type="radio" name="probe" value="k" class="cbx" checked>抽查 8 个</label>
+                <label><input type="radio" name="probe" value="all" class="cbx">全量 69 个</label>
+                <span class="sp" style="flex:1"></span>
+                <span id="probeMsg">已试读 4 张候选表 · 12 个文件 · 0.6 s</span>
+                <button class="mini" id="btnRescan" style="background:#232323;border-color:#343434;color:var(--muted)">重新扫描</button>
+              </div>
+
+              <div class="mapgrid">
+                <aside class="mapnav">
+                  <div class="maph">要设计的表<span class="sp"></span><span id="tgtN">4</span></div>
+                  <div id="tgtList"></div>
+                </aside>
+
+                <div class="mapmain">
+                  <div class="mapbar">
+                    <b id="mapName">sales_2024</b>
+                    <span id="mapReader">read_csv</span>
+                    <span id="mapSrc">12 个文件 · 合并</span>
+                    <span class="pill" id="mapForm">视图 · 实时</span>
+                  </div>
+                  <div class="mapissues" id="mapIssues"></div>
+                  <div class="tbl-wrap">
+                    <table class="gt mapcols">
+                      <colgroup><col style="width:46px"><col style="width:29%"><col style="width:26%"><col style="width:21%"><col></colgroup>
+                      <thead><tr><th>留</th><th>来源列</th><th>目标列名</th><th>类型</th><th>覆盖</th></tr></thead>
+                      <tbody id="mapRows"></tbody>
+                    </table>
+                  </div>
+                  <div class="mapbar" style="margin-top:2px">
+                    <label style="display:flex;align-items:center;gap:5px;color:var(--text)"><input type="checkbox" class="cbx" id="cbOnlyConflict">只看冲突</label>
+                    <span>这里只做投影 / 改名 / 类型；要写表达式就点下面「在编辑器里改」</span>
+                  </div>
+                </div>
+
+                <aside class="mapopts">
+                  <div class="maph">读入参数<span class="sp"></span><span class="pill ok">内核实测</span></div>
+                  <div id="optList"></div>
+                  <div class="capnote" id="capNote"></div>
+                </aside>
+              </div>
+
+              <div class="mapsql">
+                <div class="maph">这段映射生成的 SQL<span class="sp"></span><span style="font-weight:400;color:var(--dim)">与配置同源 · 手改后以编辑器为准</span></div>
+                <pre id="mapSql"></pre>
+                <div class="acts">
+                  <button class="btn" id="btnTry">试查 100 行</button>
+                  <button class="btn ghost" id="btnEditSql">在编辑器里改</button>
+                  <span class="sp" style="flex:1"></span>
+                  <span style="font-size:10px;color:var(--dim)" id="mapFoot">映射不改数据 · 视图只存定义</span>
+                </div>
+                <div class="tryout" id="tryOut" hidden></div>
+              </div>
+            </section>
+
+            <!-- ---------- 4 预检 ---------- -->
             <section id="step3" hidden>
               <div class="metrics">
                 <div class="m"><div class="k">文件</div><div class="v" id="mFiles">69</div></div>
@@ -765,7 +891,7 @@ details.params[open]>summary{border-bottom:1px solid var(--border);color:var(--t
               <p style="font-size:10px;color:var(--dim);margin-top:8px;line-height:1.75">引用名 <code style="font-family:var(--mono)">"src_sales_2024"."sales_2024"</code>。合并视图按 glob 落库：目录里新增的 csv 下次查询自动带上；「每文件一表」不会自动加，要重建。<br>向导默认产<b style="color:var(--text)">视图（实时）</b>；某组改成物化表就是建时快照。事后要补快照，仍然走源行右键「存为快照」。</p>
             </section>
 
-            <!-- ---------- 4 完成 ---------- -->
+            <!-- ---------- 5 完成 ---------- -->
             <section id="step4" hidden>
               <div class="done-panel">
                 <span class="done-mark"><svg class="ic" style="width:22px;height:22px"><use href="#i-check" xlink:href="#i-check"/></svg></span>
@@ -823,7 +949,7 @@ details.params[open]>summary{border-bottom:1px solid var(--border);color:var(--t
   </div>
 </div>
 
-<div class="caption">原型 · 目录、文件与数字均为示例；按钮都接了动作，仅「更换路径 / 扩展安装」用提示代替真实系统对话框</div>
+<div class="caption">原型 · 目录、文件与数字均为示例；按钮都接了动作，仅「更换路径 / 扩展安装」用提示代替真实系统对话框。第 3 步的 reader 参数面按 DuckDB 2.0.1 内核实测写死（<code style="font-family:var(--mono)">read_xlsx</code> 只有 7 个参数、<code style="font-family:var(--mono)">read_text</code> 只有 <code style="font-family:var(--mono)">allow_empty</code>），不是猜的。</div>
 
 <script>
 (function () {
@@ -843,6 +969,7 @@ details.params[open]>summary{border-bottom:1px solid var(--border);color:var(--t
     csvUnits: [],
     cTab: 0,
     poolMode: "per_file",
+    probe: "k",
     built: false,
     scanning: false
   };
@@ -946,8 +1073,11 @@ details.params[open]>summary{border-bottom:1px solid var(--border);color:var(--t
     $("#step2file").hidden = !(n === 2 && !sql && state.type === "file");
     $("#step2db").hidden = !(n === 2 && !sql && state.type === "db");
     $("#step2sql").hidden = !sql;
-    $("#step3").hidden = n !== 3;
-    $("#step4").hidden = n !== 4;
+    $("#stepMap").hidden = n !== 3;
+    $("#step3").hidden = n !== 4;
+    $("#step4").hidden = n !== 5;
+    $(".dlg").classList.toggle("wide", n === 3);
+    if (n === 3) renderMap();
 
     $$("#steps .step").forEach(function (el) {
       var s = Number(el.dataset.step);
@@ -970,14 +1100,18 @@ details.params[open]>summary{border-bottom:1px solid var(--border);color:var(--t
       next.disabled = false;
       note.textContent = state.sqlRan ? "执行完了 · 勾选要登记的产物" : "这段是配置的映射，可直接改 · 改了以编辑器为准";
     } else if (n === 2 && state.type === "file") {
-      next.textContent = "扫描并预检";
+      next.textContent = "扫描并映射";
       next.disabled = state.scanning;
-      note.textContent = "预检不建任何对象；要写 SQL 就点左下角";
+      note.textContent = "扫描不建任何对象；先看清单，再决定列怎么落";
     } else if (n === 2 && state.type === "db") {
       next.textContent = "挂载并继续";
       next.disabled = false;
       note.textContent = "先过引擎扩展能力闸，再 ATTACH；要写 SQL 就点左下角";
     } else if (n === 3) {
+      next.textContent = "确认映射，去预检";
+      next.disabled = false;
+      note.textContent = "映射只决定 SELECT 的形状，不改数据";
+    } else if (n === 4) {
       next.textContent = "建 " + estimates().total + " 张";
       next.disabled = false;
       note.textContent = "3 项会按默认处理 · 1 项需指定编码";
@@ -1011,7 +1145,7 @@ details.params[open]>summary{border-bottom:1px solid var(--border);color:var(--t
     var timer = setInterval(function () {
       p = Math.min(100, p + 9 + Math.random() * 12);
       bar.style.width = p.toFixed(0) + "%";
-      label.textContent = p < 35 ? "列举文件…" : p < 70 ? "读 schema 与采样…" : "对齐列与命名…";
+      label.textContent = p < 30 ? "列举文件（L0）…" : p < 58 ? "扩展名 / 体积 / 编码预检…" : p < 86 ? "DuckDB 试读（DESCRIBE）…" : "汇总列与冲突…";
       if (p >= 100) {
         clearInterval(timer);
         setTimeout(function () {
@@ -1067,7 +1201,7 @@ details.params[open]>summary{border-bottom:1px solid var(--border);color:var(--t
         '<div class="rr"><span>表 / 视图</span><b>17 张</b></div>' +
         '<div class="rr"><span>引擎扩展</span><b>mysql_scanner（已启用）</b></div>' +
         '<div class="rr"><span>耗时</span><b>0.4 s</b></div>';
-      showStep(4);
+      showStep(5);
       return;
     }
     if (state.customSql) {
@@ -1095,7 +1229,7 @@ details.params[open]>summary{border-bottom:1px solid var(--border);color:var(--t
           '<div class="rr"><span>语句</span><b>' + stmtCount() + " 条" + (state.sqlEdited ? "（已手改）" : "") + "</b></div>" +
           '<div class="rr"><span>耗时</span><b>1.1 s</b></div>';
       }
-      showStep(4);
+      showStep(5);
       return;
     }
     var e = estimates(), cc = copies();
@@ -1116,10 +1250,332 @@ details.params[open]>summary{border-bottom:1px solid var(--border);color:var(--t
       '<div class="rr"><span>excel</span><b>' + e.xlsx + " 张" + (state.excel ? "（用 excel 扩展）" : "（扩展未启用，跳过）") + "</b></div>" +
       '<div class="rr"><span>json</span><b>' + e.json + " 张</b></div>" +
       '<div class="rr"><span>日志按行展开</span><b>' + e.text + " 张 · line_no / line</b></div>" +
+      '<div class="rr"><span>列映射</span><b>4 张表逐个过 · 丢弃 3 列（note / size / last_modified）</b></div>' +
       '<div class="rr"><span>非数据</span><b>' + (state.nonData ? e.nd + " 个按原文读" : "5 个未读") + "</b></div>" +
       '<div class="rr"><span>耗时</span><b>1.8 s</b></div>';
-    showStep(4);
+    showStep(5);
   }
+
+  /* ---------- 映射设计器：扫描结果 + 列映射 ---------- */
+  var MAP = {
+    sel: 0,
+    targets: [
+      {
+        id: "sales_2024", reader: "read_csv", form: "视图 · 实时",
+        src: "12 个文件 · 合并成一表", folder: "D:\\data\\sales-2024",
+        issues: [
+          { text: "<code>amount</code> 9 个文件推成 <b>DECIMAL(12,2)</b>、3 个是 <b>VARCHAR</b>（写了千分位）。合并后预计 2 行变 NULL，已按 DECIMAL 统一。" },
+          { text: "<code>order_date</code> 在 2024-03.csv 前 500 行没样本，被推成 VARCHAR；已按 <code>dateformat</code> 重扫成 DATE。" }
+        ],
+        cols: [
+          { src: "order_id", stype: "BIGINT", to: "order_id", ttype: "BIGINT", cov: "12/12 一致" },
+          { src: "order_date", stype: "VARCHAR → DATE", to: "order_date", ttype: "DATE", cov: "9/12 一致", cast: true, warn: true },
+          { src: "amount", stype: "DECIMAL(12,2) ／ VARCHAR", to: "amount", ttype: "DECIMAL(12,2)", cov: "9/12 一致", cast: true, warn: true },
+          { src: "region", stype: "VARCHAR", to: "region", ttype: "VARCHAR", cov: "12/12 一致" },
+          { src: "channel", stype: "VARCHAR", to: "channel", ttype: "VARCHAR", cov: "12/12 一致" },
+          { src: "note", stype: "VARCHAR", to: "note", ttype: "VARCHAR", cov: "8/12 有值", keep: false },
+          { src: "filename", stype: "VARCHAR · reader 补的列", to: "_source_file", ttype: "VARCHAR", cov: "12/12", derived: true }
+        ],
+        opts: [
+          { k: "header", label: "表头", type: "sel", v: "true · 自动识别", opts: ["true · 自动识别", "false · 无表头"] },
+          { k: "sep", label: "分隔符", type: "inp", v: "," },
+          { k: "sample_size", label: "采样行数", type: "inp", v: "20480" },
+          { k: "union_by_name", label: "合并对齐", type: "sel", v: "true · 按列名", opts: ["true · 按列名", "false · 按位置"] },
+          { k: "filename", label: "来源文件列", type: "inp", v: "_source_file" },
+          { k: "encoding", label: "编码", type: "sel", v: "utf-8", opts: ["utf-8", "gb18030", "latin-1"] }
+        ],
+        cap: "参数面来自内核实测：<code>read_csv</code> 支持 49 项 named parameter，面板只列常用的 6 项；其余手写进编辑器里不拦。"
+      },
+      {
+        id: "orders_2024_01", reader: "read_parquet", form: "视图 · 实时",
+        src: "单文件 · 每文件一表", folder: "D:\\data\\sales-2024\\parquet",
+        issues: [],
+        cols: [
+          { src: "order_id", stype: "BIGINT", to: "order_id", ttype: "BIGINT", cov: "1/1 一致" },
+          { src: "order_date", stype: "DATE", to: "order_date", ttype: "DATE", cov: "1/1 一致" },
+          { src: "amount", stype: "DECIMAL(12,2)", to: "amount", ttype: "DECIMAL(12,2)", cov: "1/1 一致" },
+          { src: "region", stype: "VARCHAR", to: "region", ttype: "VARCHAR", cov: "1/1 一致" }
+        ],
+        opts: [
+          { k: "union_by_name", label: "合并对齐", type: "sel", v: "false · 单文件不生效", opts: ["false · 单文件不生效", "true · 按列名"] },
+          { k: "filename", label: "来源文件列", type: "sel", v: "不加", opts: ["不加", "加"] },
+          { k: "binary_as_string", label: "BLOB 当字符串", type: "sel", v: "false", opts: ["false", "true"] },
+          { k: "hive_partitioning", label: "hive 分区列", type: "sel", v: "false", opts: ["false", "true"] }
+        ],
+        cap: "<code>read_parquet</code> 支持 <code>union_by_name</code> / <code>filename</code> / <code>hive_partitioning</code>；只读 footer，不把数据读进内存。"
+      },
+      {
+        id: "budget_2024", reader: "read_xlsx", form: "视图 · 实时",
+        src: "3 个文件 · 每文件一表", folder: "D:\\data\\sales-2024\\budget",
+        issues: [
+          { text: "excel 只能<b>每文件一表</b>：<code>read_xlsx</code> 不接受文件列表，也没有 <code>union_by_name</code> / <code>filename</code>，没有列能标记行来自哪个文件。" }
+        ],
+        cols: [
+          { src: "dept", stype: "VARCHAR · 第 1 行作表头", to: "dept", ttype: "VARCHAR", cov: "1/1 一致" },
+          { src: "subject", stype: "VARCHAR", to: "subject", ttype: "VARCHAR", cov: "1/1 一致" },
+          { src: "amount", stype: "DOUBLE", to: "amount", ttype: "DOUBLE", cov: "1/1 一致" }
+        ],
+        opts: [
+          { k: "sheet", label: "工作表", type: "inp", v: "Sheet1" },
+          { k: "range", label: "区域", type: "inp", v: "A1:F200" },
+          { k: "header", label: "表头", type: "sel", v: "true", opts: ["true", "false"] },
+          { k: "all_varchar", label: "全部按文本", type: "sel", v: "false", opts: ["false", "true"] },
+          { k: "stop_at_empty", label: "空行截止", type: "sel", v: "true", opts: ["true", "false"] },
+          { k: "empty_as_varchar", label: "空单元格当文本", type: "sel", v: "false", opts: ["false", "true"] },
+          { k: "ignore_errors", label: "跳过坏单元格", type: "sel", v: "false", opts: ["false", "true"] }
+        ],
+        cap: "<code>read_xlsx</code> 的参数就 7 个：<code>sheet / header / all_varchar / range / stop_at_empty / empty_as_varchar / ignore_errors</code>。2.0.1 里没有 <code>read_excel</code>，向导这一版已改名。"
+      },
+      {
+        id: "app_2024", reader: "read_text", form: "视图 · 实时",
+        src: "8 个文件 · 按行展开", folder: "D:\\data\\sales-2024\\logs",
+        issues: [
+          { text: "<code>read_text</code> 只认 <code>allow_empty</code>；写 <code>columns=</code> 会直接 <code>Binder Error: Invalid named parameter</code>。列固定 4 个，按行展开只能在 SELECT 层做。" }
+        ],
+        cols: [
+          { src: "filename", stype: "VARCHAR · 固定列", to: "filename", ttype: "VARCHAR", cov: "8/8" },
+          { src: "content", stype: "VARCHAR · 固定列，按 \\r?\\n 拆行", to: "line", ttype: "VARCHAR", cov: "8/8", split: true },
+          { src: "size", stype: "BIGINT · 固定列", to: "size", ttype: "BIGINT", cov: "8/8", keep: false },
+          { src: "last_modified", stype: "TIMESTAMP · 固定列", to: "last_modified", ttype: "TIMESTAMP", cov: "8/8", keep: false }
+        ],
+        opts: [
+          { k: "allow_empty", label: "允许空文件", type: "sel", v: "true", opts: ["true", "false"] },
+          { k: "lines", label: "展开方式", type: "sel", v: "按行（\\r?\\n）", opts: ["按行（\\r?\\n）", "整文件一行"] }
+        ],
+        cap: "<code>read_text</code> 的固定列是 <code>filename / content / size / last_modified</code>；按行展开靠 <code>string_split_regex</code>，不是 reader 参数。"
+      }
+    ]
+  };
+
+  function mapTarget() { return MAP.targets[MAP.sel]; }
+
+  function renderTargets() {
+    $("#tgtList").innerHTML = MAP.targets.map(function (t, i) {
+      var badge = t.issues.length
+        ? '<span class="pill warn">' + t.issues.length + " 处冲突</span>"
+        : '<span class="pill ok">无冲突</span>';
+      return '<button class="tgt ' + (i === MAP.sel ? "on" : "") + '" data-i="' + i + '">' +
+        "<b>" + t.id + "</b><span>" + t.reader + " · " + t.src + "</span>" +
+        '<span class="tags">' + badge + "</span></button>";
+    }).join("");
+    $$("#tgtList .tgt").forEach(function (b) {
+      b.addEventListener("click", function () {
+        MAP.sel = Number(b.dataset.i);
+        $("#tryOut").hidden = true;
+        renderMap();
+      });
+    });
+    $("#tgtN").textContent = MAP.targets.length;
+  }
+
+  function renderIssues(t) {
+    $("#mapIssues").innerHTML = t.issues.map(function (it) {
+      return '<div class="mi"><span class="ic"><svg class="ic" style="width:12px;height:12px"><use href="#i-warn" xlink:href="#i-warn"/></svg></span>' +
+        "<div>" + it.text + "</div></div>";
+    }).join("");
+    $("#mapIssues").hidden = !t.issues.length;
+  }
+
+  function renderRows(t) {
+    var only = $("#cbOnlyConflict").checked;
+    var types = ["BIGINT", "VARCHAR", "DECIMAL(12,2)", "DOUBLE", "DATE", "TIMESTAMP"];
+    var rows = t.cols.map(function (c, i) {
+      if (only && !c.warn) return "";
+      var list = types.slice();
+      if (list.indexOf(c.ttype) < 0) list.unshift(c.ttype);
+      return '<tr class="' + (c.keep === false ? "drop" : "") + '" data-c="' + i + '">' +
+        '<td class="keep"><input type="checkbox" class="cbx mkeep" ' + (c.keep === false ? "" : "checked") + ' aria-label="保留 ' + c.src + '"></td>' +
+        '<td><span class="src">' + c.src + "<i>" + c.stype + "</i></span></td>" +
+        '<td><input class="mname mto" value="' + c.to + '" aria-label="目标列名"></td>' +
+        '<td><select class="sel mtype" aria-label="类型">' +
+        list.map(function (ty) { return "<option" + (ty === c.ttype ? " selected" : "") + ">" + ty + "</option>"; }).join("") +
+        "</select></td>" +
+        '<td><span class="cov ' + (c.warn ? "warn" : "") + '">' + c.cov + "</span></td></tr>";
+    }).join("");
+    $("#mapRows").innerHTML = rows || '<tr><td colspan="5" style="color:var(--dim);font-size:10.5px;padding:10px">没有冲突行</td></tr>';
+
+    $$("#mapRows tr[data-c]").forEach(function (tr) {
+      var c = t.cols[Number(tr.dataset.c)];
+      $(".mkeep", tr).addEventListener("change", function () {
+        c.keep = this.checked;
+        tr.classList.toggle("drop", !this.checked);
+        renderMapSql(t);
+        say(this.checked ? "保留 " + c.src : "丢弃 " + c.src + "（只影响 SELECT，不删源数据）");
+      });
+      $(".mto", tr).addEventListener("change", function () {
+        var v = this.value.trim();
+        if (!v) { this.value = c.to; say("目标列名不能空"); return; }
+        c.to = v;
+        renderMapSql(t);
+      });
+      $(".mtype", tr).addEventListener("change", function () {
+        c.ttype = this.value;
+        c.cast = true;
+        renderMapSql(t);
+        say("类型改成 " + c.ttype + " · 生成 CAST，不改源文件");
+      });
+    });
+  }
+
+  function renderOpts(t) {
+    $("#optList").innerHTML = t.opts.map(function (o, i) {
+      var control = o.type === "sel"
+        ? '<select class="sel mopt" data-o="' + i + '">' + o.opts.map(function (v) {
+            return "<option" + (v === o.v ? " selected" : "") + ">" + v + "</option>";
+          }).join("") + "</select>"
+        : '<div class="inp"><input class="mopt" data-o="' + i + '" value="' + o.v + '"></div>';
+      return '<div class="opt"><label>' + o.label + " · <code style=\"font-family:var(--mono);font-size:9px;color:#7E8B86\">" + o.k + "</code></label>" + control + "</div>";
+    }).join("");
+    $$(".mopt").forEach(function (el) {
+      el.addEventListener("change", function () {
+        var o = t.opts[Number(el.dataset.o)];
+        o.v = el.value;
+        renderMapSql(t);
+        say("参数 " + o.k + " = " + o.v + " · SQL 已重算，试查要再点一次");
+      });
+    });
+    $("#capNote").innerHTML = t.cap;
+  }
+
+  function readerExpr(t) {
+    if (t.id === "sales_2024") {
+      return "read_csv(['D:\\data\\sales-2024\\2024-01.csv', 'D:\\data\\sales-2024\\2024-02.csv', /* … 共 12 个 */],\n" +
+        "         header = true, union_by_name = true, filename = '_source_file')";
+    }
+    if (t.id === "orders_2024_01") {
+      return "read_parquet('D:\\data\\sales-2024\\parquet\\orders-2024-01.parquet')";
+    }
+    if (t.id === "budget_2024") {
+      return "read_xlsx('D:\\data\\sales-2024\\budget\\budget-2024.xlsx',\n" +
+        "          sheet = 'Sheet1', header = true, range = 'A1:F200')";
+    }
+    return "read_text(['D:\\data\\sales-2024\\logs\\app-2024.log' /* … 共 8 个 */], allow_empty = true)";
+  }
+
+  function keptCols(t) { return t.cols.filter(function (c) { return c.keep !== false; }); }
+
+  function renderMapSql(t) {
+    var kept = keptCols(t);
+    var lines = [];
+    lines.push("-- 映射：" + t.id + " · " + t.reader + " · " + t.src);
+    lines.push('CREATE OR REPLACE VIEW "src_sales_2024"."' + t.id + '" AS');
+
+    if (t.id === "app_2024") {
+      var split = t.opts[1].v.indexOf("按行") === 0;
+      lines.push("SELECT filename," + (split ? " line" : " content"));
+      lines.push("FROM (");
+      lines.push("  SELECT filename,");
+      lines.push("         " + (split ? "unnest(string_split_regex(content, '\\r?\\n'))" : "content") + " AS " + (split ? "line" : "content"));
+      lines.push("  FROM " + readerExpr(t));
+      lines.push(");");
+      $("#mapSql").textContent = lines.join("\n");
+      return;
+    }
+
+    var sel = kept.map(function (c) {
+      var expr = c.split ? "content" : c.src;
+      if (c.cast) expr = "CAST(" + expr + " AS " + c.ttype + ")";
+      if (c.cast || c.to !== c.src) expr += " AS " + c.to;
+      var note = "";
+      if (c.src === "amount" && t.id === "sales_2024") note = "         -- 9 个 DECIMAL、3 个 VARCHAR";
+      else if (c.src === "order_date" && t.id === "sales_2024") note = "         -- 3 个文件原是 VARCHAR";
+      else if (c.derived) note = "         -- reader 补的来源文件";
+      return "  " + expr + (note ? ",\n" + note : "");
+    });
+    lines.push("SELECT");
+    lines.push(sel.join(",\n"));
+    lines.push("FROM " + readerExpr(t) + ";");
+    $("#mapSql").textContent = lines.join("\n");
+  }
+
+  function renderMap() {
+    var t = mapTarget();
+    renderTargets();
+    $("#mapName").textContent = t.id;
+    $("#mapReader").textContent = t.reader;
+    $("#mapSrc").textContent = t.src;
+    $("#mapForm").textContent = t.form;
+    renderIssues(t);
+    renderRows(t);
+    renderOpts(t);
+    renderMapSql(t);
+    $("#mapFoot").textContent = t.form.indexOf("视图") === 0
+      ? "视图只存定义 · 每次查询读原文件"
+      : "物化表 · 建时快照，数据复制进分析库";
+  }
+
+  function renderTry(t) {
+    var kept = keptCols(t);
+    var heads = kept.map(function (c) { return c.to; });
+    var sample = t.id === "sales_2024"
+      ? [["1001", "2024-01-03", "1280.50", "华东", "线上", "2024-01.csv"],
+         ["1002", "2024-01-03", "NULL", "华南", "门店", "2024-01.csv"],
+         ["1003", "2024-02-11", "640.00", "华北", "线上", "2024-02.csv"]]
+      : t.id === "app_2024"
+        ? [["app-2024.log", "2024-01-03 08:12:04 INFO  service started"],
+           ["app-2024.log", "2024-01-03 08:12:07 WARN  pool size 8 < 16"],
+           ["app-2024-02.log", "2024-02-01 00:00:01 ERROR upload failed: timeout"]]
+        : [["1", "2024-01-03", "1280.5", "华东"], ["2", "2024-01-04", "990.0", "华南"]];
+    var body = sample.map(function (r) {
+      return "<tr>" + r.slice(0, heads.length).map(function (v) {
+        return '<td style="font-family:var(--mono);font-size:9.5px;white-space:nowrap">' + v + "</td>";
+      }).join("") + "</tr>";
+    }).join("");
+    var note = t.id === "sales_2024"
+      ? "100 行 · 0 错误 · 2 行 amount 为 NULL（源里写的是 1,280）· 耗时 0.21 s"
+      : t.id === "app_2024"
+        ? "100 行 · 0 错误 · 行尾 \\r 已由 \\r?\\n 吃掉 · 耗时 0.05 s"
+        : "100 行 · 0 错误 · 耗时 0.08 s";
+    $("#tryOut").innerHTML =
+      '<div class="tbl-wrap"><table class="gt"><colgroup>' + heads.map(function () { return "<col>"; }).join("") + "</colgroup>" +
+      "<thead><tr>" + heads.map(function (h) { return "<th>" + h + "</th>"; }).join("") + "</tr></thead>" +
+      "<tbody>" + body + "</tbody></table></div>" +
+      '<div class="note">SELECT * FROM "src_sales_2024"."' + t.id + '" LIMIT 100 · ' + note + "</div>";
+    $("#tryOut").hidden = false;
+  }
+
+  $$('input[name="probe"]').forEach(function (r) {
+    r.addEventListener("change", function () {
+      state.probe = r.value;
+      $("#probeMsg").textContent = r.value === "all"
+        ? "全量试读 69 个文件 · 预计 11.4 s（parquet 只读 footer）"
+        : "已试读 4 张候选表 · 12 个文件 · 0.6 s";
+      say(r.value === "all" ? "全量探针：每个文件都 DESCRIBE 一遍，冲突不漏" : "抽查：合并档每组件抽 8 个，快但可能漏尾部冲突");
+    });
+  });
+  $("#btnRescan").addEventListener("click", function () {
+    var msg = $("#probeMsg"), btn = this;
+    btn.disabled = true;
+    msg.textContent = "重新试读…";
+    setTimeout(function () {
+      btn.disabled = false;
+      msg.textContent = state.probe === "all"
+        ? "全量试读 69 个文件 · 11.4 s"
+        : "已试读 4 张候选表 · 12 个文件 · 0.6 s";
+      renderMap();
+      say("重扫完成：列、类型与冲突都已刷新");
+    }, 620);
+  });
+  $("#cbOnlyConflict").addEventListener("change", function () { renderRows(mapTarget()); });
+  $("#btnTry").addEventListener("click", function () {
+    renderTry(mapTarget());
+    say("试查通过：视图定义能跑，结果就是上面的前 3 行");
+  });
+  $("#btnEditSql").addEventListener("click", function () {
+    var t = mapTarget();
+    state.customSql = true;
+    state.sqlParsed = false;
+    state.sqlRan = false;
+    state.sqlEdited = true;
+    $("#parseOut").hidden = true;
+    $("#discOut").hidden = true;
+    $("#btnRun").disabled = true;
+    $("#btnRun").textContent = "执行并发现产物";
+    $("#sqlText").value = "-- 由映射设计器带过来的这一段；其余组同形\n" + $("#mapSql").textContent;
+    refreshSqlMeta();
+    showStep(2);
+    say("已带进编辑器：" + t.id + " 的映射 SQL，可自由改写");
+  });
 
   /* ---------- 完成后种节点 ---------- */
   function plantNode() {
@@ -1161,7 +1617,7 @@ details.params[open]>summary{border-bottom:1px solid var(--border);color:var(--t
       $("#btnRun").textContent = "执行并发现产物";
     }
     $("#backdrop").hidden = false;
-    showStep(state.built ? 4 : 1);
+    showStep(state.built ? 5 : 1);
     var first = $(".type.on") || $(".type");
     first && first.focus();
   }
@@ -1194,13 +1650,14 @@ details.params[open]>summary{border-bottom:1px solid var(--border);color:var(--t
       build();
       return;
     }
-    if (state.step === 3) { build(); return; }
+    if (state.step === 3) { showStep(4); return; }
+    if (state.step === 4) { build(); return; }
     closeDialog();
   });
 
   $("#btnBack").addEventListener("click", function () {
-    if (state.step === 4) return;
-    showStep(state.step === 3 ? 2 : 1);
+    if (state.step === 5) return;
+    showStep(state.step > 2 ? state.step - 1 : 1);
   });
   $("#btnCancel").addEventListener("click", closeDialog);
   $("#btnClose").addEventListener("click", closeDialog);
@@ -1309,9 +1766,9 @@ details.params[open]>summary{border-bottom:1px solid var(--border);color:var(--t
     }
     L.push("-- 其它组按各自形态展开（示例只把 csv 写全）");
     L.push("-- parquet ×" + ($('select[data-g="parquet"]').value === "union" ? 1 : 40) + " · read_parquet(...)");
-    L.push("-- excel ×" + (state.excel ? 3 : 0) + " · read_excel(...)");
+    L.push("-- excel ×" + (state.excel ? 3 : 0) + " · read_xlsx(...) · 每文件一表（不支持 union_by_name）");
     L.push("-- json ×1 · read_json_auto(...)");
-    L.push("-- 日志 ×8 · read_text(...) + string_split 按行");
+    L.push("-- 日志 ×8 · read_text(...) + unnest(string_split_regex(content, '\\r?\\n'))");
     return L.join("\n");
   }
 
