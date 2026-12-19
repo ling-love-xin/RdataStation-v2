@@ -1,13 +1,13 @@
 //! 文件源（数据对象面板「加源」→ 文件源）。
 //!
-//! 分工（口径见 `docs/architecture/layout/add-source-spec.md`）：
+//! 分工（口径见 `docs/architecture/layout/add-source-spec.md`，v4）：
 //! - [`model`]：用户选了什么（纯数据）；
-//! - [`sql`]：怎么落成 DDL、怎么校验（纯文本，可单测）；
+//! - [`sql`]：怎么落成 DDL、怎么命名（纯文本，可单测）；
 //! - [`scan`]：目录 → 分组 + 预检（只读文件系统）；
-//! - [`install`]：在项目分析库的事务里建 / 删。
+//! - [`install`]：在会话实例 `memory` 的事务里建 / 删（对象不落盘，退出即失）。
 //!
-//! 本模块**不碰全局实例锁**：DDL / CTAS 走 `ProjectDatabaseManager::with_analysis_connection`
-//! 的克隆连接（见 `install`），避免把用户查询堵在 `DuckDBManager::global()` 后面。
+//! 本模块**不碰全局实例锁**：DDL / CTAS 借用 `file_source` 会话的原始连接（见 `install`），
+//! 与结果集 / 载入那条 `process` 会话分开，避免互相挪 `search_path`。
 
 pub mod install;
 pub mod model;
@@ -20,6 +20,7 @@ pub use install::{
 pub use model::*;
 pub use scan::{MAX_NON_DATA_BYTES, classify, is_excluded, scan, unmapped_files};
 pub use sql::{
-    SCHEMA_PREFIX, check, is_source_schema, plan, planned_objects, pool_union_name, quote_ident,
-    quote_path, schema_for, slug, table_name_for, unique_name,
+    BUILTIN_SCHEMAS, SCHEMA_PREFIX, check, is_builtin_schema, is_managed_schema,
+    is_source_schema, plan, planned_objects, pool_union_name, quote_ident, quote_path, schema_for,
+    slug, table_name_for, unique_name,
 };

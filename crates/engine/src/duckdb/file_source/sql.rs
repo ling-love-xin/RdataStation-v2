@@ -13,17 +13,30 @@ use super::model::{
     DataForm, Draft, GroupDraft, GroupKind, Issue, PlannedObject, PoolMode, Shape,
 };
 
-/// schema 统一前缀：`src_*`。面板按这个前缀认"文件源"。
+/// schema 统一前缀：`src_*`。面板按这个前缀认"用户文件源"。
 pub const SCHEMA_PREFIX: &str = "src_";
 
-/// 是不是文件源的 schema 名（`src` 或 `src_*`，全小写 ascii + 下划线）。
-///
-/// 两条用途：面板认出"哪些 schema 属于文件源"；卸载前挡掉 `DROP SCHEMA main`。
+/// 内置文件源的 schema 名（保留字）：项目文件资源 / 全局资产。
+pub const BUILTIN_SCHEMAS: [&str; 2] = ["project", "global"];
+
+/// 是不是用户文件源的 schema 名（`src` 或 `src_*`，全小写 ascii + 下划线）。
 pub fn is_source_schema(name: &str) -> bool {
     if name.is_empty() || !name.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_') {
         return false;
     }
     name == "src" || name.starts_with(SCHEMA_PREFIX)
+}
+
+/// 是不是文件源模块管的 schema：用户源或内置源（`project` / `global`）。
+///
+/// 判据只给"能不能建 / 删 / 列"用；改名与移除资格由上层按内置/用户分开。
+pub fn is_managed_schema(name: &str) -> bool {
+    is_source_schema(name) || BUILTIN_SCHEMAS.iter().any(|builtin| builtin.eq_ignore_ascii_case(name))
+}
+
+/// 是不是内置源的 schema（不可移除、不可被用户源抢名）。
+pub fn is_builtin_schema(name: &str) -> bool {
+    BUILTIN_SCHEMAS.iter().any(|builtin| builtin.eq_ignore_ascii_case(name))
 }
 
 /// 标识符引用（双引号，内部双写）。

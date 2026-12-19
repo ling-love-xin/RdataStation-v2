@@ -1380,26 +1380,17 @@ fn watch_run(job: u64, state: Rc<RefCell<Wizard>>, shared: Shared, cx: &mut App)
             let Some((note, ok)) = crate::services::file_source_jobs::take_for(job) else {
                 continue;
             };
-            // 清单按 `information_schema` 真实枚举（后台做，不在 UI 线程开库）
+            // 清单按会话实例的真实枚举（后台做，不在 UI 线程开库）
             let objects = if ok {
-                let found = shared.project.borrow().clone().map(|project| {
-                    (
-                        engine::persistence::project_db::ProjectDatabaseManager::analysis_db_path(
-                            &project.root,
-                        ),
-                        state.borrow().draft.schema.clone(),
-                    )
-                });
-                match found {
-                    Some((db_path, schema)) if !schema.is_empty() => {
-                        cx.background_executor()
-                            .spawn(async move {
-                                engine::duckdb::file_source::list_objects(&db_path, &schema)
-                                    .unwrap_or_default()
-                            })
-                            .await
-                    }
-                    _ => Vec::new(),
+                let schema = state.borrow().draft.schema.clone();
+                if schema.is_empty() {
+                    Vec::new()
+                } else {
+                    cx.background_executor()
+                        .spawn(async move {
+                            engine::duckdb::file_source::list_objects(&schema).unwrap_or_default()
+                        })
+                        .await
                 }
             } else {
                 Vec::new()

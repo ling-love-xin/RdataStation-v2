@@ -1973,10 +1973,9 @@ pub fn collect(shared: &Shared) -> Collected {
         }
         None => (Vec::new(), None),
     };
-    // 文件源：登记行（意图）× `information_schema`（事实），两侧都读、不做取舍。
+    // 文件源：登记行（意图）× 会话实例 `information_schema`（事实），两侧都读、不做取舍。
     //
-    // 登记表在项目库（`project.db`），产物清单在分析库（`analytics.duckdb`）：
-    // 后者走项目库会话句柄清点（与 `list_analysis_tables` 同一条路，不开第二条文件连接），
+    // 登记表在项目库（`project.db`），产物在**会话实例 `memory`**（v4：不落盘、退出即失）；
     // 读失败把原话带上去——"读不到"不能装成"源没了"。
     let file_sources = project
         .as_ref()
@@ -1986,17 +1985,11 @@ pub fn collect(shared: &Shared) -> Collected {
                 .ok()
         })
         .unwrap_or_default();
-    let (file_source_objects, file_source_error) = match project.as_ref() {
-        Some(p) => {
-            let db =
-                engine::persistence::project_db::ProjectDatabaseManager::analysis_db_path(&p.root);
-            match engine::duckdb::file_source::list_source_objects(&db) {
-                Ok(objects) => (objects, None),
-                Err(error) => (Vec::new(), Some(error)),
-            }
-        }
-        None => (Vec::new(), None),
-    };
+    let (file_source_objects, file_source_error) =
+        match engine::duckdb::file_source::list_source_objects() {
+            Ok(objects) => (objects, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
     let result_sets = engine::analysis::result_set::list_result_sets().unwrap_or_default();
     let loaded_tables = engine::analysis::result_set::list_loaded_tables().unwrap_or_default();
     // 联邦源：直接读**分析实例上的会话**（2026-11-26 单实例收口）。
@@ -2286,6 +2279,7 @@ mod tests {
                 schema_name: "src_sales".into(),
                 roots: vec!["D:/数据/销售".into()],
                 options_json: "{}".into(),
+                sql_text: String::new(),
                 table_count: 2,
                 created_at: String::new(),
                 updated_at: String::new(),

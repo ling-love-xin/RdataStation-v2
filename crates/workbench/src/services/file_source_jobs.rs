@@ -1,12 +1,12 @@
 //! 文件源「加源 → 文件源」的后台通道（worker 线程 + 按任务号认领的回执）。
 //!
-//! 为什么不在 UI 线程做：一步里有两件重活——项目分析库上的 DDL（物化档是 CTAS，
+//! 为什么不在 UI 线程做：一步里有两件重活——会话实例上的 DDL（物化档是 CTAS，
 //! 大文件会深递归进 DuckDB 算子栈）+ 项目 SQLite 的登记写入；摆在点击回调里会卡窗。
 //!
 //! 形态与 [`super::load_jobs`] / [`super::archive_jobs`] 同一套路：worker 线程干活，
 //! 结果进静态队列，面板一侧自己开一枚一次性小泵把回执取回来（说完 / 标脏就结束）。
 //!
-//! 顺序固定「先 DuckDB 后登记」：
+//! 对象建在会话实例 memory（退出即失），登记只存「源定义 + sql_text」。顺序固定「先 DuckDB 后登记」：
 //! 1. 装 schema（事务内，失败整源回滚）→ 2. 写 `analysis_file_sources`。
 //!    第 2 步失败时，**新建**的源会把 schema 删掉（不留"库里有、登记没有"的半截）；
 //!    重建的源保留 schema（旧登记还在，下次重建覆盖即可），只把原因交回面板。
@@ -129,9 +129,6 @@ fn display_label(draft: &Draft) -> String {
     }
 }
 
-fn analysis_db(project_root: &Path) -> PathBuf {
-    engine::persistence::project_db::ProjectDatabaseManager::analysis_db_path(project_root)
-}
 
 /// 真活儿：装 schema → 写登记。返回给人看的回执。
 pub fn install(
@@ -140,9 +137,9 @@ pub fn install(
     replace: bool,
     existing_id: Option<&str>,
 ) -> Result<String, String> {
-    let db_path = analysis_db(project_root);
-    let objects = engine::duckdb::file_source::install(&db_path, draft, replace)?;
-    finish(project_root, draft, &db_path, objects, replace, existing_id)
+    let objects = engine::duckdb::file_source::install(draft, replace)?;
+    let sql = engine::duckdb::file_source::plan(draft);
+    finish(project_root, draft, &sql, objects, replace, existing_id)
 }
 
 /// 真活儿（手改 SQL 版）：按编辑器里的 SQL 装 → 写登记。
@@ -153,16 +150,15 @@ pub fn install_sql(
     replace: bool,
     existing_id: Option<&str>,
 ) -> Result<String, String> {
-    let db_path = analysis_db(project_root);
-    let objects = engine::duckdb::file_source::run_sql(&db_path, &draft.schema, sql, replace)?;
-    finish(project_root, draft, &db_path, objects, replace, existing_id)
+    let objects = engine::duckdb::file_source::run_sql(&draft.schema, sql, replace)?;
+    finish(project_root, draft, sql, objects, replace, existing_id)
 }
 
 /// 两条装入口共用的收尾：登记 → 回执；登记失败时按新建 / 重建分别处置。
 fn finish(
     project_root: &Path,
     draft: &Draft,
-    db_path: &Path,
+    sql: &str,
     objects: Vec<engine::duckdb::file_source::InstalledObject>,
     replace: bool,
     existing_id: Option<&str>,
@@ -172,10 +168,10 @@ fn finish(
     let table_count = objects.len() as i64;
     let label = display_label(draft);
 
-    let registered = register(project_root, draft, &options_json, table_count, existing_id);
+    let registered = register(project_root, draft, &options_json, sql, table_count, existing_id);
     let note = match registered {
         Ok(()) => format!(
-            "已写入分析库 `{}`：{table_count} 张对象（{} 个文件）",
+            "已挂载到会话库 `{}`：{table_count} 张对象（{} 个文件，退出即失）",
             draft.schema,
             draft
                 .effective_groups()
@@ -185,7 +181,7 @@ fn finish(
         Err(reason) => {
             // 新建源：登记失败就把刚建的 schema 删掉，别留"库里有、面板没有"的半截
             if !replace {
-                let _ = engine::duckdb::file_source::uninstall(db_path, &draft.schema);
+                let _ = engine::duckdb::file_source::uninstall(&draft.schema);
                 return Err(format!("{reason}；已回滚 schema `{}`", draft.schema));
             }
             return Err(format!(
@@ -201,6 +197,7 @@ fn register(
     project_root: &Path,
     draft: &Draft,
     options_json: &str,
+    sql: &str,
     table_count: i64,
     existing_id: Option<&str>,
 ) -> Result<(), String> {
@@ -218,21 +215,26 @@ fn register(
         });
 
     match row {
-        Some(existing) => analysis_file_sources::update(
-            &conn,
-            &existing.id,
-            Some(draft.name.as_str()),
-            Some(options_json),
-            Some(table_count),
-        )
-        .map_err(|error| error.to_string())
-        .and_then(|hit| {
-            if hit {
-                Ok(())
-            } else {
-                Err("登记行在更新前被删掉了".to_string())
-            }
-        }),
+        Some(existing) => {
+            analysis_file_sources::update(
+                &conn,
+                &existing.id,
+                Some(draft.name.as_str()),
+                Some(options_json),
+                Some(table_count),
+            )
+            .map_err(|error| error.to_string())
+            .and_then(|hit| {
+                if hit {
+                    Ok(())
+                } else {
+                    Err("登记行在更新前被删掉了".to_string())
+                }
+            })?;
+            analysis_file_sources::set_sql(&conn, &existing.id, sql)
+                .map_err(|error| error.to_string())?;
+            Ok(())
+        }
         None => {
             let mut new_row = FileSourceRow::new(
                 &draft.name,
@@ -241,6 +243,7 @@ fn register(
                 options_json,
             );
             new_row.table_count = table_count;
+            new_row.sql_text = sql.to_string();
             analysis_file_sources::insert(&conn, &new_row).map_err(|error| error.to_string())
         }
     }
@@ -248,8 +251,7 @@ fn register(
 
 /// 真活儿：先删 schema，成功再删登记（失败不删行）。
 pub fn remove(project_root: &Path, id: &str, schema: &str) -> Result<String, String> {
-    let db_path = analysis_db(project_root);
-    engine::duckdb::file_source::uninstall(&db_path, schema)?;
+    engine::duckdb::file_source::uninstall(schema)?;
     let conn = analysis_file_sources::open_in_project(project_root)
         .map_err(|error| format!("分析库已删，但打开项目库失败：{error}"))?;
     match analysis_file_sources::delete(&conn, id) {

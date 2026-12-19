@@ -1,106 +1,94 @@
-//! 文件源安装 / 卸载 / 清点（碰 DuckDB，但只在项目分析库上）。
+//! 文件源安装 / 卸载 / 清点（只碰会话实例的 `memory`）。
 //!
-//! 口径见 `docs/architecture/layout/add-source-spec.md` §5 / §8：
-//! - 一个文件源 = 项目分析库里一个 `src_*` schema，**整建整删**；
+//! 口径见 `docs/architecture/layout/add-source-spec.md`（v4）§5 / §8：
+//! - 一个文件源 = 会话实例 `memory` 里的一个 schema（用户 `src_*`，内置 `project` / `global`），
+//!   **整建整删**；对象**不落盘**，退出即失；
 //! - 执行走事务：任一语句失败整源回滚，不留半个 schema；
 //! - 产物清单以 `information_schema` 为真相源（不靠解析 SQL 猜）；
-//! - 不新开文件连接：借 `ProjectDatabaseManager::with_analysis_connection` 的会话克隆。
+//! - 没有语句白名单（v2 起撤）：真正的边界是"整源一个事务 + 只登记本 schema 的产物"。
 //!
 //! 分两层：`install_with` / `uninstall_with` 只认一条 `&Connection`（可单测、可复用），
-//! `install` / `uninstall` 才是"项目分析库"入口（负责借句柄 + 拿挂载锁）。
+//! `install` / `uninstall` 才是"会话实例"入口（负责借连接 + 拿挂载锁）。
 
 use std::path::Path;
 
 use duckdb::Connection;
 
-use super::model::{Draft, InstalledObject, IssueLevel, PlannedObject};
-use super::sql::{check, is_source_schema, plan, planned_objects, quote_ident};
+use super::model::{Draft, InstalledObject, PlannedObject};
+use super::sql::{is_managed_schema, plan, planned_objects, quote_ident};
 
-/// 在项目分析库上装一个文件源。
+/// 在会话实例（`memory`）上装一个文件源。
 ///
 /// `replace = false`：schema 必须不存在（新建源）；
 /// `replace = true`：同 schema 里 `CREATE OR REPLACE`（重建源，不删用户手加的对象）。
 ///
 /// 注意：重建只覆盖**本次计划里出现的名字**；上一版有、这一版没有的对象会留在 schema 里
 /// （这是 spec §8 的取舍：宁可留残留，也不整 schema 删掉用户手加的东西）。
-pub fn install(
-    db_path: &Path,
-    draft: &Draft,
-    replace: bool,
-) -> Result<Vec<InstalledObject>, String> {
+pub fn install(draft: &Draft, replace: bool) -> Result<Vec<InstalledObject>, String> {
     // 装扩展 / ATTACH / DDL 都动同一批进程级资源，串起来（见 `accel::mount_lock`）
     let _mount = crate::duckdb::accel::mount_lock();
-    rds_store::persistence::project_db::ProjectDatabaseManager::with_analysis_connection(
-        db_path,
-        |conn| install_with(conn, draft, replace),
-    )
+    with_memory_connection(|conn| install_with(conn, draft, replace))
 }
 
 /// 按**编辑器里那段 SQL**装一个文件源（第 3 步手改过的 SQL 走这里）。
 ///
 /// 与 [`install`] 只差一处对账口径：对象清单不再拿 `plan()` 比，而是执行完按
 /// `information_schema` 的真实枚举收口——**手改后建了什么，登记的就是什么**。
-/// 三道闸与 [`install`] 相同：schema 必须是 `src_*`、[`check`] 不放行就不执行、整源一个事务。
+/// 事务边界与 [`install`] 相同：整源一个事务，失败整源回滚。
 pub fn run_sql(
-    db_path: &Path,
     schema: &str,
     sql: &str,
     replace: bool,
 ) -> Result<Vec<InstalledObject>, String> {
     let _mount = crate::duckdb::accel::mount_lock();
-    rds_store::persistence::project_db::ProjectDatabaseManager::with_analysis_connection(
-        db_path,
-        |conn| run_sql_with(conn, schema, sql, replace),
-    )
+    with_memory_connection(|conn| run_sql_with(conn, schema, sql, replace))
 }
 
 /// 移除一个文件源（`DROP SCHEMA … CASCADE`；schema 不存在则视为已移除）。
-pub fn uninstall(db_path: &Path, schema: &str) -> Result<(), String> {
-    if !db_path.is_file() {
-        // 分析库还没建 = 没有这个源；不要为了删空去建一个库
-        return Ok(());
-    }
+pub fn uninstall(schema: &str) -> Result<(), String> {
     let _mount = crate::duckdb::accel::mount_lock();
-    rds_store::persistence::project_db::ProjectDatabaseManager::with_analysis_connection(
-        db_path,
-        |conn| uninstall_with(conn, schema),
-    )
+    with_memory_connection(|conn| uninstall_with(conn, schema))
 }
 
 /// 清点某个 schema 里的产物（schema 不存在 → 空清单，不报错）。
-pub fn list_objects(db_path: &Path, schema: &str) -> Result<Vec<InstalledObject>, String> {
-    if !db_path.is_file() {
-        return Ok(Vec::new());
-    }
-    rds_store::persistence::project_db::ProjectDatabaseManager::with_analysis_connection(
-        db_path,
-        |conn| list_objects_with(conn, schema),
-    )
+pub fn list_objects(schema: &str) -> Result<Vec<InstalledObject>, String> {
+    with_memory_connection(|conn| list_objects_with(conn, schema))
 }
 
-/// 一次清点项目分析库里**所有**文件源 schema 的产物（面板一屏要用）。
+/// 一次清点会话实例里**所有**受管 schema 的产物（面板一屏要用）。
 ///
 /// 面板每刷新一次就要知道"每个源现在还剩哪些表"，逐源调 [`list_objects`] 会为 N 个源
 /// 各开一次会话查询（N 次往返）；这里一条语句取全量，按 `table_schema` 分组交给调用方。
-/// 只认 `is_source_schema` 认得出的 schema（`src` / `src_*`），用户手建的 schema 不混进来。
-pub fn list_source_objects(db_path: &Path) -> Result<Vec<InstalledObject>, String> {
-    if !db_path.is_file() {
-        // 分析库还没建 = 一个源都没有；不要为了清点去建一个库
-        return Ok(Vec::new());
-    }
-    rds_store::persistence::project_db::ProjectDatabaseManager::with_analysis_connection(
-        db_path,
-        list_source_objects_with,
-    )
+/// 只认 [`is_managed_schema`] 认得出的 schema（`src` / `src_*` / 内置 `project` / `global`）。
+pub fn list_source_objects() -> Result<Vec<InstalledObject>, String> {
+    with_memory_connection(list_source_objects_with)
 }
 
-/// 只认连接的一层（[`list_source_objects`] 的主体，可单测）。
+/// schema 是否已存在（新建源前的占用检查）。
+pub fn schema_exists(schema: &str) -> Result<bool, String> {
+    with_memory_connection(|conn| schema_exists_with(conn, schema))
+}
+
+/// 会话实例（`memory`）上跑一小段：文件源的对象**不落盘**，退出即失。
+///
+/// 为什么单开一条 owner = `file_source` 的会话：`USE` / `search_path` 是会话状态，
+/// 借用 `process` 会话会把结果集临时表的解析路径一起挪走；catalog 本身是实例级共享的，
+/// 单开一条不影响别的会话看见这些 schema。
+fn with_memory_connection<T>(
+    f: impl FnOnce(&Connection) -> Result<T, String>,
+) -> Result<T, String> {
+    let instance = crate::duckdb::instance::instance()?;
+    let session = instance.ensure_session("file_source", "文件源")?;
+    session.with_connection(f)
+}
+
+/// [`list_source_objects`] 的主体：一条语句取全量，按 schema 粗筛后用 `is_managed_schema` 收口。
 pub(super) fn list_source_objects_with(conn: &Connection) -> Result<Vec<InstalledObject>, String> {
     let mut statement = conn
         .prepare(
             "SELECT table_schema, table_name, table_type \
              FROM information_schema.tables \
-             WHERE table_catalog = current_database() AND starts_with(table_schema, 'src') \
+             WHERE table_catalog = 'memory' \
              ORDER BY table_schema, table_name",
         )
         .map_err(|error| format!("准备清点语句失败：{error}"))?;
@@ -116,26 +104,12 @@ pub(super) fn list_source_objects_with(conn: &Connection) -> Result<Vec<Installe
     let mut objects = Vec::new();
     for row in rows {
         let object = row.map_err(|error| format!("读取清点结果失败：{error}"))?;
-        // SQL 侧只按前缀粗筛（`src` / `src_*` 之外还可能有 `srccache` 这种），
-        // 收口判据仍以 `is_source_schema` 为准
-        if is_source_schema(&object.schema) {
+        if is_managed_schema(&object.schema) {
             objects.push(object);
         }
     }
     Ok(objects)
 }
-
-/// schema 是否已存在（新建源前的占用检查）。
-pub fn schema_exists(db_path: &Path, schema: &str) -> Result<bool, String> {
-    if !db_path.is_file() {
-        return Ok(false);
-    }
-    rds_store::persistence::project_db::ProjectDatabaseManager::with_analysis_connection(
-        db_path,
-        |conn| schema_exists_with(conn, schema),
-    )
-}
-
 // ===== 只认连接的一层（可单测） =============================================
 
 /// 在给定连接上装源：校验 → 事务执行 → 清点对账 → 提交。
@@ -144,9 +118,9 @@ pub(super) fn install_with(
     draft: &Draft,
     replace: bool,
 ) -> Result<Vec<InstalledObject>, String> {
-    if !is_source_schema(&draft.schema) {
+    if !is_managed_schema(&draft.schema) {
         return Err(format!(
-            "schema 名必须是 `src` / `src_*`（全小写 ascii），收到 `{}`",
+            "schema 名必须是 `src_*` 或内置 `project` / `global`，收到 `{}`",
             draft.schema
         ));
     }
@@ -157,15 +131,6 @@ pub(super) fn install_with(
     ensure_files_exist(draft)?;
 
     let ddl = plan(draft);
-    let issues = check(&ddl, &draft.schema);
-    let errors: Vec<&str> = issues
-        .iter()
-        .filter(|issue| issue.level == IssueLevel::Error)
-        .map(|issue| issue.message.as_str())
-        .collect();
-    if !errors.is_empty() {
-        return Err(format!("SQL 校验未通过：{}", errors.join("；")));
-    }
 
     if !replace && schema_exists_with(conn, &draft.schema)? {
         return Err(format!(
@@ -200,20 +165,11 @@ pub(super) fn run_sql_with(
     sql: &str,
     replace: bool,
 ) -> Result<Vec<InstalledObject>, String> {
-    if !is_source_schema(schema) {
+    if !is_managed_schema(schema) {
         return Err(format!(
-            "schema 名必须是 `src` / `src_*`（全小写 ascii），收到 `{}`",
+            "schema 名必须是 `src_*` 或内置 `project` / `global`，收到 `{}`",
             schema
         ));
-    }
-    let issues = check(sql, schema);
-    let errors: Vec<&str> = issues
-        .iter()
-        .filter(|issue| issue.level == IssueLevel::Error)
-        .map(|issue| issue.message.as_str())
-        .collect();
-    if !errors.is_empty() {
-        return Err(format!("SQL 校验未通过：{}", errors.join("；")));
     }
     if !replace && schema_exists_with(conn, schema)? {
         return Err(format!(
@@ -284,8 +240,8 @@ fn run_and_verify(
 }
 
 pub(super) fn uninstall_with(conn: &Connection, schema: &str) -> Result<(), String> {
-    if !is_source_schema(schema) {
-        return Err(format!("拒绝删除非文件源 schema：`{schema}`"));
+    if !is_managed_schema(schema) {
+        return Err(format!("拒绝删除非受管 schema：`{schema}`"));
     }
     conn.execute_batch(&format!(
         "DROP SCHEMA IF EXISTS {} CASCADE;",
@@ -302,7 +258,7 @@ pub(super) fn list_objects_with(
         .prepare(
             "SELECT table_schema, table_name, table_type \
              FROM information_schema.tables \
-             WHERE table_catalog = current_database() AND table_schema = ?1 \
+             WHERE table_catalog = 'memory' AND table_schema = ?1 \
              ORDER BY table_name",
         )
         .map_err(|error| format!("准备清点语句失败：{error}"))?;
@@ -323,7 +279,7 @@ pub(super) fn schema_exists_with(conn: &Connection, schema: &str) -> Result<bool
     let mut statement = conn
         .prepare(
             "SELECT count(*) FROM information_schema.schemata \
-             WHERE catalog_name = current_database() AND schema_name = ?1",
+             WHERE catalog_name = 'memory' AND schema_name = ?1",
         )
         .map_err(|error| format!("准备 schema 检查失败：{error}"))?;
     let count: i64 = statement
@@ -454,26 +410,37 @@ mod tests {
         assert!(!schema_exists_with(&conn, "src_empty").expect("exists"));
     }
 
-    /// 手改 SQL 也过同一套白名单：非 `src_*`、`DROP`、跨 schema 都拦在执行之前。
+    /// v2 起**没有语句白名单**：只剩「schema 必须是受管名」这一道闸 + 整源事务。
+    ///
+    /// 手写 SQL 是用户自己的活（自定义 ATTACH / 自定义视图 / 把几个文件合成一张表），
+    /// 拦截它等于把能力砍掉；对象清单照样按 `information_schema` 收口。
     #[test]
-    fn edited_sql_still_passes_the_allowlist() {
+    fn edited_sql_has_no_statement_allowlist() {
         let conn = memory();
-        let cases = [
-            ("main", "CREATE TABLE main.t (x INTEGER);"),
-            ("src_guard", "DROP SCHEMA src_guard CASCADE;"),
-            ("src_guard", "CREATE TABLE other.t (x INTEGER);"),
-            ("src_guard", "CREATE TEMP TABLE t (x INTEGER);"),
-        ];
-        for (schema, sql) in cases {
-            let error = run_sql_with(&conn, schema, sql, false).expect_err(sql);
-            assert!(
-                error.contains("校验未通过") || error.contains("必须是 `src`"),
-                "{sql} → {error}"
-            );
-        }
-        assert!(!schema_exists_with(&conn, "src_guard").expect("exists"));
-    }
+        let error = run_sql_with(&conn, "main", "CREATE TABLE main.t (x INTEGER);", false)
+            .expect_err("main 不是受管 schema");
+        assert!(error.contains("必须是"), "{error}");
 
+        // 受管 schema 里：DROP / INSERT / 跨 schema 读，都不再被拦
+        let sql = "CREATE SCHEMA IF NOT EXISTS src_guard;
+                   CREATE TABLE src_guard.t (x INTEGER);
+                   INSERT INTO src_guard.t VALUES (1);
+                   CREATE VIEW src_guard.v AS SELECT x FROM src_guard.t;";
+        let objects = run_sql_with(&conn, "src_guard", sql, false).expect("不再白名单拦截");
+        assert_eq!(
+            objects
+                .iter()
+                .map(|object| (object.name.as_str(), object.is_view()))
+                .collect::<Vec<_>>(),
+            vec![("t", false), ("v", true)]
+        );
+
+        // 内置 schema 也走同一条路（project / global 是本模块的邻居，不是外人）
+        let sql = "CREATE SCHEMA IF NOT EXISTS project;
+                   CREATE OR REPLACE VIEW project.P_demo AS SELECT 1 AS x;";
+        run_sql_with(&conn, "project", sql, false).expect("内置 schema 可建");
+        assert!(schema_exists_with(&conn, "project").expect("exists"));
+    }
     #[test]
     fn view_and_materialized_are_built_then_uninstalled() {
         let dir = temp_dir("build");
