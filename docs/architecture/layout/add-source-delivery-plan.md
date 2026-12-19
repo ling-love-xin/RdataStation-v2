@@ -329,7 +329,9 @@ csv/parquet/json 用 `read_csv_auto([...])` / `read_parquet([...], union_by_name
   （输入框 + 行内错误提示，模板抄 catalog 改名那个弹窗），保存后 `refresh`。
 - 单测：`analysis_file_sources::builtin_schema_can_be_registered_and_renamed`
   （内置 schema 能插、能改名、schema_name 不变）。
-- **未做**：改「视图范围」持久化。范围仍然是「点了就换、下次挂载回默认 latest」。
+- **已做（6777bd4）**：范围写进登记行 options_json.scope（挂载成功后 emember_scope，失败只 warn）；
+  面板普通「挂载」传 scope = None → 按上次用的范围重挂（没登记回默认 latest），右键选档仍显式覆盖。
+  口径：范围是**偏好**不是真相——读不懂 / 没登记就回默认，不让挂载因偏好损坏而失败。
 
 ### 8.4.10 全局源不摆「并上全部版本」
 
