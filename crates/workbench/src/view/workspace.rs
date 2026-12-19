@@ -77,7 +77,10 @@ impl WorkbenchView {
         let executor = cx.background_executor().clone();
         let task = cx.spawn(async move |_this, cx| {
             loop {
-                executor.timer(std::time::Duration::from_millis(1000)).await;
+                // 0.4 s 一拍 + 「同一新指纹连着两拍才认账」= 300–500 ms 去抖：
+                // 一次写入常常连闪好几个中间态（文件先落、视图后建），逐拍刷新会让面板抖。
+                // 代价是变化最迟 ~0.8 s 上屏，比原来的 1 s 定拍还略快。
+                executor.timer(std::time::Duration::from_millis(400)).await;
                 // 后台线程：两次 information_schema 查询（内存库，毫秒级）
                 let result_sets = engine::analysis::result_set::list_result_sets()
                     .map(|sets| sets.len())
@@ -88,18 +91,27 @@ impl WorkbenchView {
                 let alive = weak
                     .update(cx, |this, cx| {
                         let signature = this.data_objects_signature(result_sets);
-                        let previous = this.data_objects_sig.replace(signature.clone());
-                        if previous.as_ref() == Some(&signature) {
-                            return;
-                        }
-                        // 首次只记基线：面板构造时已经取过一次，不该再白刷一遍
-                        let Some(previous) = previous else {
+                        // 基线：首次只记，不刷新也不通知（面板构造时已经取过一次）
+                        let Some(published) = this.data_objects_sig.clone() else {
+                            this.data_objects_sig = Some(signature);
                             return;
                         };
+                        if published == signature {
+                            // 回到稳定态：中间态作废
+                            this.data_objects_pending_sig = None;
+                            return;
+                        }
+                        if this.data_objects_pending_sig.as_ref() != Some(&signature) {
+                            // 第一拍看见新指纹：先记下，等下一拍确认
+                            this.data_objects_pending_sig = Some(signature);
+                            return;
+                        }
+                        this.data_objects_pending_sig = None;
+                        this.data_objects_sig = Some(signature.clone());
                         this.shared.mark_data_objects_dirty(cx);
                         // 资产变了只**告知**，不代用户重挂（v4：内置源不自动覆盖视图）。
                         if let Some(notice) =
-                            stale_assets_notice(previous.assets, signature.assets, project_mounted)
+                            stale_assets_notice(published.assets, signature.assets, project_mounted)
                         {
                             this.shared.say(notice, cx);
                         }
@@ -775,7 +787,7 @@ impl WorkbenchView {
         self.ensure_catalog_pump(cx);
         // 结果集落库回执（0.5 s 一拍；worker 槽 → 状态栏）。
         self.ensure_persist_pump(cx);
-        // 数据对象清单的指纹（1 s 一拍；变了才请面板重取，见 `ensure_data_objects_pump`）。
+        // 数据对象清单的指纹（0.4 s 一拍、两拍确认；变了才请面板重取，见 `ensure_data_objects_pump`）。
         self.ensure_data_objects_pump(cx);
         // 源行展开列举的回执（0.3 s 一拍；worker 线程的结果写回面板缓存）。
         self.ensure_source_kids_pump(cx);

@@ -156,11 +156,14 @@ pub struct WorkbenchView {
     scratchpad_meta_pump: Option<Task<()>>,
     /// 结果集落库回执泵（0.5 s 一拍；取走 worker 的落库结果并回状态栏。句柄必须被持有）。
     persist_pump: Option<Task<()>>,
-    /// 数据对象清单的指纹泵（1 s 一拍；只比廉价特征，变了才请面板重取）。
-    /// 句柄必须被持有，drop 即停。
+    /// 数据对象清单的指纹泵（0.4 s 一拍、连两拍同指纹才认账 = 300–500 ms 去抖；
+    /// 只比廉价特征，变了才请面板重取）。句柄必须被持有，drop 即停。
     data_objects_pump: Option<Task<()>>,
     /// 上一次算出的清单指纹：`None` = 还没建立基线（首次不比、不通知）。
     data_objects_sig: Option<DataObjectsSignature>,
+    /// 去抖中的清单指纹：**连着两拍**都算出同一个新指纹才认账（300–500 ms 内的一次写入
+    /// 常常会闪现好几个中间态，逐拍刷新会让面板抖成幻灯片）。
+    data_objects_pending_sig: Option<DataObjectsSignature>,
     /// 源行展开列举的回执泵（0.3 s 一拍；把 worker 的结果写回面板缓存）。
     /// 句柄必须被持有，drop 即停。
     source_kids_pump: Option<Task<()>>,

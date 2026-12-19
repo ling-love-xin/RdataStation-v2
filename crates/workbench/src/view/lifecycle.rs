@@ -190,6 +190,7 @@ impl WorkbenchView {
             persist_pump: None,
             data_objects_pump: None,
             data_objects_sig: None,
+            data_objects_pending_sig: None,
             source_kids_pump: None,
             document_pump: None,
             catalog_pump: None,
