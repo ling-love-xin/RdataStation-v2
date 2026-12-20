@@ -1,15 +1,14 @@
-﻿//! 数据对象面板的**挂载 / 卸载 / 改名 / 登记**动作（不含「加源」）。
+//! 数据对象面板的**挂载 / 卸载 / 改名**动作（不含「加源」）。
 //!
 //! 「加源」的新入口是向导：`components/add_source`（两种源、四步、SQL 预检 + 执行，
 //! 口径见 `docs/architecture/layout/add-source-spec.md`）。旧的「加源对话框」
 //! （`LoadScope` / `open_load_*` / `confirm` / `mark_connections`）2026-12-19 已退役，
 //! 本文件只剩面板行上的动作：
 //!
-//! - **文件库**挂载 / 卸载（`mount_file_database` / `unmount_file_database`）；
 //! - **网络连接**挂载 / 卸载（`mount_network_source_as` / `unmount_network_source`），
-//!   挂载前过项目策略闸，拒绝时给「启用并继续」；
-//! - **catalog 改名**（`open_rename_catalog_dialog`，已挂载要 DETACH + 新名重挂）；
-//! - **登记 / 注销**（`register_connection_source` / `unregister_source`）。
+//!   挂载前过项目策略闸，拒绝时给「启用并继续」；挂载对齐引擎 `ensure_on_instance(As)`
+//!   （实例级 ATTACH），卸载对齐 `unmount_conn`（内部 `USE memory; DETACH`），不另造链路；
+//! - **catalog 改名**（`open_rename_catalog_dialog`，已挂载要 DETACH + 新名重挂）。
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -19,44 +18,6 @@ use gpui_kit::{App, Window};
 
 use super::data_objects;
 use crate::panels::Shared;
-
-/// 把**一个**文件库（`.duckdb` / `.sqlite`）挂进分析实例（源段右键「挂载」）。
-///
-/// 与「加源」的文件线同一条路径（`load_database_global` → ATTACH 成 catalog → 记进
-/// 文件索引 → 重取清单），区别只在入口：加源要开对话框选文件，挂载是源行上
-/// 已经知道路径（注册成分析源的那条连接登记的本体文件）。
-///
-/// 挂上之后源段会多出一行「文件库」，原 conn 行不再是失效态——两边都指向**同一个**
-/// 分析实例里的 catalog，不另存副本。
-pub fn mount_file_database(shared: &Shared, path_text: &str, cx: &mut App) {
-    match engine::duckdb::file_view::load_database_global(path_text) {
-        Ok(alias) => {
-            let collected = data_objects::collect(shared);
-            *shared.data_objects.borrow_mut() = data_objects::objects(&collected);
-            // 与加源同一步：递增清单版本号，面板/工作集据此重取（不各自猜）
-            shared.mark_data_objects_dirty(cx);
-            shared.say(format!("已挂载 {alias} ← {path_text}"), cx);
-        }
-        Err(error) => shared.say_error(format!("挂载失败：{error}"), cx),
-    }
-}
-
-/// 把一个**已挂载**的文件库卸下来（源段右键「卸载」）。
-///
-/// 与 [`mount_file_database`] 对称：只动挂载关系，不碰磁盘上的库文件；卸完把路径
-/// 从已加载清单里去掉，重取清单后 conn 行回到「未挂载」（不可展开、只给挂载）。
-pub fn unmount_file_database(shared: &Shared, path_text: &str, cx: &mut App) {
-    let alias = engine::duckdb::file_view::alias_for(path_text);
-    match engine::duckdb::file_view::detach_database_global(&alias) {
-        Ok(()) => {
-            let collected = data_objects::collect(shared);
-            *shared.data_objects.borrow_mut() = data_objects::objects(&collected);
-            shared.mark_data_objects_dirty(cx);
-            shared.say(format!("已卸载 {alias}（磁盘上的文件没动）"), cx);
-        }
-        Err(error) => shared.say_error(format!("卸载失败：{error}"), cx),
-    }
-}
 
 /// 用资产某一历史版本的内容做一次分析（版本对话框「用 vN 分析…」）。
 ///
@@ -171,7 +132,7 @@ pub fn mount_network_source_as(
         // 回落到加源时勾了「记住凭据」写进登记行的那一份。
         Err(reason) => match stored_target(conn_id) {
             Some(found) => found,
-            None => return Err(reason.to_string()),
+            None => return Err(reason),
         },
     };
     // **策略层**：这个项目启用这类能力了吗？（字节有没有是另一件事，见引擎 `extensions`）
@@ -359,47 +320,6 @@ fn stored_target(conn_id: &str) -> Option<(String, String)> {
     let driver = parsed.get("driver")?.as_str()?.to_string();
     let url = parsed.get("url")?.as_str()?.to_string();
     Some((driver, url))
-}
-
-/// 把一条连接**登记成项目源**（写 `analysis_sources`，别名按规格 §6 取第一个）。
-///
-/// 只登记意图，不顺手挂载：挂载是会话事实（见 [`mount_network_source`]），
-/// 两件事分开，用户才能看懂「未挂载 · 项目级」这一格。
-pub fn register_connection_source(shared: &Shared, conn_id: &str, name: &str, cx: &mut App) {
-    match ensure_registration(shared, conn_id, name) {
-        Ok(Some(alias)) => {
-            refresh(shared, cx);
-            shared.say(format!("已登记为项目源：{name} → 别名 {alias}"), cx);
-        }
-        Ok(None) => {
-            refresh(shared, cx);
-            shared.say(format!("这条连接已经登记过（幂等，未重复写）：{name}"), cx);
-        }
-        Err(error) => shared.say_error(error, cx),
-    }
-}
-
-/// 删掉一条登记（源段右键「移除登记」）：只删意图，实例里挂着的会话不动。
-pub fn unregister_source(shared: &Shared, id: &str, cx: &mut App) {
-    let Some(root) = shared.project_root() else {
-        shared.say_error("还没有打开项目，登记不在任何项目里".to_string(), cx);
-        return;
-    };
-    let conn = match engine::persistence::analysis_sources::open_in_project(&root) {
-        Ok(conn) => conn,
-        Err(error) => {
-            shared.say_error(format!("打开项目库失败：{error}"), cx);
-            return;
-        }
-    };
-    match engine::persistence::analysis_sources::delete(&conn, id) {
-        Ok(true) => {
-            refresh(shared, cx);
-            shared.say("已移除登记（挂着的会话没动）".to_string(), cx);
-        }
-        Ok(false) => shared.say_error("这条登记已经不在了".to_string(), cx),
-        Err(error) => shared.say_error(format!("移除登记失败：{error}"), cx),
-    }
 }
 
 /// 挂载 / 卸载 / 登记之后统一重取清单：面板与本视图都跟着新事实重排。
@@ -631,12 +551,15 @@ fn rename_catalog(shared: &Shared, conn_id: &str, new_alias: &str) -> Result<Str
         .project_root()
         .ok_or_else(|| "还没有打开项目，改名不在任何项目里".to_string())?;
     let db = analysis_sources::open_in_project(&root).map_err(|e| e.to_string())?;
-    let rows = analysis_sources::list(&db).map_err(|e| e.to_string())?;
-    let row = rows
+    let legacy_rows = analysis_sources::list(&db).map_err(|e| e.to_string())?;
+    let legacy = legacy_rows
         .iter()
         .find(|row| row.connection_id.as_deref() == Some(conn_id))
+        .cloned();
+    // 别名以连接表那列为准（迁移 051），旧行只作回落
+    let old = analysis_sources::analysis_alias_of(&db, conn_id)
+        .or_else(|| legacy.as_ref().map(|row| row.alias.clone()))
         .ok_or_else(|| "这条连接没有登记行，先「登记为项目源」再改名".to_string())?;
-    let old = row.alias.clone();
     let wanted = new_alias.trim();
     if wanted.is_empty() {
         return Err("别名不能为空".to_string());
@@ -644,7 +567,27 @@ fn rename_catalog(shared: &Shared, conn_id: &str, new_alias: &str) -> Result<Str
     if wanted == old {
         return Ok(old);
     }
-    analysis_sources::update_alias(&db, &row.id, wanted).map_err(|e| e.to_string())?;
+    // 登记表里的那一行（别名唯一索引在库那层挡重名）；找不到就只改连接标识
+    let attached = engine::persistence::attach_sources::list(&db).map_err(|e| e.to_string())?;
+    let attached_row = attached
+        .into_iter()
+        .find(|row| row.alias == old)
+        .map(|mut row| {
+            row.alias = wanted.to_string();
+            row
+        });
+    if let Some(row) = attached_row.as_ref() {
+        let written = engine::persistence::attach_sources::update(&db, row)
+            .map_err(|e| e.to_string())?;
+        if !written {
+            return Err(format!("登记行不存在，改名失败：{old}"));
+        }
+    }
+    analysis_sources::set_analysis_alias(&db, conn_id, Some(wanted))
+        .map_err(|e| format!("写连接的分析源标识失败：{e}"))?;
+    if let Some(row) = legacy.as_ref() {
+        let _ = analysis_sources::update_alias(&db, &row.id, wanted);
+    }
 
     // 实例换名：没挂就只改登记（`Ok(None)`），挂了就当场 DETACH + 以新名 ATTACH
     let project_text = root.to_string_lossy().into_owned();
@@ -660,8 +603,16 @@ fn rename_catalog(shared: &Shared, conn_id: &str, new_alias: &str) -> Result<Str
         instance.rename_conn_alias(&source).map(|_| ())
     })();
     if let Err(reason) = renamed {
-        // 登记回滚（唯一索引刚才是写成功的，改回旧名不会再撞）
-        let _ = analysis_sources::update_alias(&db, &row.id, &old);
+        // 登记回滚：登记表 + 连接标识 + 旧行一起改回旧名（唯一索引刚才是写成功的，改回不会再撞）
+        if let Some(row) = attached_row.as_ref() {
+            let mut back = row.clone();
+            back.alias = old.clone();
+            let _ = engine::persistence::attach_sources::update(&db, &back);
+        }
+        let _ = analysis_sources::set_analysis_alias(&db, conn_id, Some(&old));
+        if let Some(row) = legacy.as_ref() {
+            let _ = analysis_sources::update_alias(&db, &row.id, &old);
+        }
         return Err(format!("改名失败，登记已回滚为 {old}：{reason}"));
     }
     // 执行侧（工作线程）只认快照：不重发布就会出现「面板新名、联邦计划旧名」
