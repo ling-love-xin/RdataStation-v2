@@ -83,6 +83,32 @@ pub fn set_analysis_alias(
     Ok(())
 }
 
+/// 从**连接信息表**重建快照（迁移 051 起「已写入分析源」= `connections.analysis_alias` 非空）。
+///
+/// 这是 051 之后快照的唯一来源：登记行的别名唯一性由 `analysis_attach_sources` 保证，
+/// 连接侧只回答「写没写 + 用哪个名字」。档位在新模型里不存在，快照里的 kind 一律记
+/// `Federation`（仅为兼容尚未摘掉的旧读者，第 3 刀随枚举一起删）。
+pub fn publish_from_connections(conn: &Connection) {
+    let mut map = ALIASES_BY_CONN
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    map.clear();
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT id, analysis_alias FROM connections
+         WHERE analysis_alias IS NOT NULL AND analysis_alias <> ''",
+    ) else {
+        return;
+    };
+    let Ok(rows) = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    }) else {
+        return;
+    };
+    for (conn_id, alias) in rows.flatten() {
+        map.insert(conn_id, (alias, AnalysisMountKind::Federation));
+    }
+}
+
 /// 发布「连接 id → (别名, 档)」快照（清空后重填：切项目必须整体换掉，不能留上个项目的键）。
 pub fn publish_aliases(rows: &[AnalysisSourceRow]) {
     let mut map = ALIASES_BY_CONN
@@ -425,7 +451,7 @@ pub fn publish_project(
     let conn = Connection::open(&path).map_err(|e| storage_err("open_project_db", e.to_string()))?;
     let rows = list(&conn)?;
     let primary = primary(&conn)?;
-    publish_aliases(&rows);
+    publish_from_connections(&conn);
     publish_primary(primary);
     Ok(rows)
 }
