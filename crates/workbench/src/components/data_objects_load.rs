@@ -500,6 +500,11 @@ pub(crate) fn remember_source_secret(
         .into_iter()
         .find(|row| row.alias == alias)
         .ok_or_else(|| format!("登记表里找不到 {alias} 这行"))?;
+    // 库文件源不持有凭据：连接表里的 sqlite / duckdb「连接」登记出来就是 dbfile 行
+    // （路径在 AS 前），勾了「记住凭据」也什么都不该写——写了会被校验拒掉。
+    if row.conn_kind == "dbfile" {
+        return Ok(());
+    }
 
     let fields = keys_from_url(&url)
         .ok_or_else(|| format!("这条连接的地址拆不出主机/账号，不能存凭据：{url}"))?;
