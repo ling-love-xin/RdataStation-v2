@@ -428,9 +428,19 @@ mod tests {
         c.execute_batch("DELETE FROM schema_version WHERE version >= 47")
             .unwrap();
         let _ = c.execute("ALTER TABLE analysis_file_sources DROP COLUMN enabled", []);
+        // 051 加的那一列同理：带索引的列要先删索引再删列（SQLite 不允许删被索引的列）。
+        let _ = c.execute("DROP INDEX IF EXISTS idx_connections_analysis_alias", []);
+        let _ = c.execute("ALTER TABLE connections DROP COLUMN analysis_alias", []);
         crate::migration::MigrationManager::new()
             .migrate(&dir.join("project.db"), MigrationType::ProjectMeta)
             .expect("重放迁移应成功");
+
+        // 051：同一连接多行时优先取加速档那行的别名（「已写入分析源」的本义）。
+        assert_eq!(
+            super::super::analysis_sources::analysis_alias_of(&c, "C_1").as_deref(),
+            Some("rds_src"),
+            "连接信息表上的分析源标识应由加速档行回填"
+        );
 
         let rows = list(&c).expect("回填后应能读");
         assert_eq!(rows.len(), 2, "加速档不该被搬进 ATTACH 登记表");

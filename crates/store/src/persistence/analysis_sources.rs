@@ -37,6 +37,52 @@ use shared::error::{CoreError, StorageError};
 static ALIASES_BY_CONN: std::sync::LazyLock<RwLock<HashMap<String, (String, AnalysisMountKind)>>> =
     std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
 
+/// 这条连接在**连接信息表**上的「已写入分析源」标识（迁移 051）。
+///
+/// 非空 = 已写入分析源，值 = 它在分析源里的 catalog 别名；`None` = 没写。
+/// 这是「加速档」在新模型里的唯一去处：不再是登记行上的档位，而是连接自己的一列。
+pub fn analysis_alias_of(conn: &Connection, conn_id: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT analysis_alias FROM connections WHERE id = ?1",
+        params![conn_id],
+        |row| row.get::<_, Option<String>>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .flatten()
+}
+
+/// 写/清这条连接的「已写入分析源」标识（`None` = 撤登记）。
+///
+/// 只动连接表那一列；登记行本身仍由 `analysis_attach_sources` 持有，两处由写入点一起改。
+pub fn set_analysis_alias(
+    conn: &Connection,
+    conn_id: &str,
+    alias: Option<&str>,
+) -> Result<(), CoreError> {
+    let changed = conn
+        .execute(
+            "UPDATE connections SET analysis_alias = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+            params![alias, conn_id],
+        )
+        .map_err(|e| {
+            CoreError::Storage(StorageError::Persistence {
+                store: "sqlite".to_string(),
+                operation: "set_analysis_alias".to_string(),
+                reason: e.to_string(),
+            })
+        })?;
+    if changed == 0 {
+        return Err(CoreError::Storage(StorageError::Persistence {
+            store: "sqlite".to_string(),
+            operation: "set_analysis_alias".to_string(),
+            reason: format!("连接不存在：{conn_id}"),
+        }));
+    }
+    Ok(())
+}
+
 /// 发布「连接 id → (别名, 档)」快照（清空后重填：切项目必须整体换掉，不能留上个项目的键）。
 pub fn publish_aliases(rows: &[AnalysisSourceRow]) {
     let mut map = ALIASES_BY_CONN
