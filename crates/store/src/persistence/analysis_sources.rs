@@ -137,12 +137,23 @@ pub fn set_analysis_alias(
     conn_id: &str,
     alias: Option<&str>,
 ) -> Result<(), CoreError> {
-    let changed = conn
-        .execute(
+    // 裸项目（还没跑过迁移）没有连接表：与"全局连接没有列可写"同一种情形。
+    let has_table: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'connections')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(false);
+    let changed = if has_table {
+        conn.execute(
             "UPDATE connections SET analysis_alias = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
             params![alias, conn_id],
         )
-        .map_err(|e| storage_err("set_analysis_alias", e.to_string()))?;
+        .map_err(|e| storage_err("set_analysis_alias", e.to_string()))?
+    } else {
+        0
+    };
     if changed == 0 {
         // 全局连接：登记行在（或刚被删）就是它该有的状态，没有列可写。
         let has_own_row =
