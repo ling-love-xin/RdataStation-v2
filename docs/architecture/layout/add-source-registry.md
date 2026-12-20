@@ -376,6 +376,10 @@ Rust 导入（`crates/store/src/persistence/legacy_import.rs`），进项目时�
 3. 凭据"每次挂载现填、不落库"这一档要不要保留（现在只有"记住"和"现填一次性"两种）。
 4. 切码档重加密：`keys_enc` 批量改写要与现有连接密码的重加密流程合并批次，避免只改一半。
 5. 两条云凭据 scope 重叠（同一桶两套密钥）时按 DuckDB 自身选取规则生效；我们只在保存时提示重叠，不做仲裁。
+6. **加源窗口的尺寸令牌化**：`add_source/{dialog,registry_host,window}.rs` 现有 144 处裸 `px(<数字>)`（颜色 0），
+   按原型像素稿直写并在 `ui_guard` 基线登记（理由写在 `workspace_ui_contract.rs` 那三条注释里）。
+   全仓 `text_xs/text_sm` 按 base 16px 折成 12/14px，与稿子的 9.5–12.5px 档不一致，一提就是观感变化，
+   所以等真机看过一眼再收进本区域自己的 `ui.rs`，然后把这三条基线归零。
 
 ## 11. 实施状态（2026-12-20）
 

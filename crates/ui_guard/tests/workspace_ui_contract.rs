@@ -159,8 +159,20 @@ const BASELINE: &[(&str, usize, usize)] = &[
     // `w(px(560.0))`（窗口宽度）、`h(px(1.0))`（基本信息与列结构之间的发丝分隔线）。
     // 三者都是「这一张窗口的形态」，不是可复用的字号 / 内距档位，故就地写并登记。
     ("crates/workbench/src/components/object_props.rs", 0, 3),
+    // 「加源」窗口三件（0.2.21 新增，登记现状而非豁免）：
+    // 127 / 8 / 9 处裸 `px(<数字>)` 全部是**原型像素稿的格子几何与字号档**
+    // （`docs/architecture/layout/add-source-prototype.html`：三栏等高、行高、9.5–12.5px 字号档、
+    // 弹性零下限），颜色命中为 0。
+    // 没有当场提成 `ui.rs` 常量，是因为全仓文本令牌 `text_xs/text_sm` 按 base 16px 折算成 12/14px，
+    // 与原型 9.5–12.5px 的档位不一致——一提就是观感变化，得先真机看一眼再定档。
+    // 因此本版按「原型 1:1 还原」直写并登记；令牌化排在加源窗口真机验收之后，
+    // 届时按 `engine_health` 那一档收进本区域自己的 `ui.rs`，再把这三条基线归零。
+    ("crates/workbench/src/components/add_source/dialog.rs", 0, 127),
+    ("crates/workbench/src/components/add_source/registry_host.rs", 0, 8),
+    ("crates/workbench/src/components/add_source/window.rs", 0, 9),
     // 「关于」弹窗（`version_dialog.rs`）的 1 处裸 px 已随版本弹窗改 `DescriptionList` 收进
     // `ui.rs` 常量，本版把该文件从基线里删掉（再出现就算新增）。
+
     // 1 = 解锁窗尺寸 `size(px(440.), px(250.))`：窗口尺寸是**物理像素**（不随字号缩放，
     // 缩放会让口令框一屏放不下），且只有这一处来源；它不是视图内距/字号档位，
     // 提去 `ui.rs` 反而把「窗口多大」与「控件留白」两件事混在一张表里。
