@@ -449,7 +449,11 @@ mod tests {
         assert_eq!(accel.display_name, "商城库");
         assert_eq!(accel.data_type, "postgres");
         assert_eq!(accel.conn_kind, "conn");
-        assert_eq!(accel.attach_before, "");
+        assert!(
+            accel.attach_before.starts_with("host=") && accel.attach_before.contains("dbname="),
+            "AS 前得是拼得出来的连接串，实际：{}",
+            accel.attach_before
+        );
         let file = rows.iter().find(|r| r.alias == "wh").expect("库文件行");
         assert_eq!(file.data_type, "duckdb");
         assert_eq!(file.conn_kind, "dbfile");

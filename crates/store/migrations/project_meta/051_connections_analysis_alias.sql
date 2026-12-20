@@ -61,7 +61,28 @@ SELECT
         WHEN lower(COALESCE(c.driver, '')) LIKE 'sqlite%' THEN 'sqlite'
     END,
     'conn',
-    '',
+    -- 与「加数据源」同一套规则：AS 前就是这条源的连接串，host/port/user/库名都要在，
+    -- 否则拼不出 ATTACH；口令不在串里（只进 keys_enc，由 SECRET 供）。
+    CASE
+        WHEN lower(COALESCE(c.driver, '')) LIKE 'postgres%'
+          OR lower(COALESCE(c.driver, '')) LIKE 'pg%' THEN
+            'host=' || COALESCE(c.host, '')
+            || ' port=' || COALESCE(CAST(c.port AS TEXT), '')
+            || ' user=' || COALESCE(c.username, '')
+            || ' dbname=' || COALESCE(c.database, '')
+        WHEN lower(COALESCE(c.driver, '')) LIKE 'mysql%' THEN
+            'host=' || COALESCE(c.host, '')
+            || ' port=' || COALESCE(CAST(c.port AS TEXT), '')
+            || ' user=' || COALESCE(c.username, '')
+            || ' database=' || COALESCE(c.database, '')
+        WHEN lower(COALESCE(c.driver, '')) LIKE 'oracle%'
+          OR lower(COALESCE(c.driver, '')) LIKE 'ora%' THEN
+            'host=' || COALESCE(c.host, '')
+            || ' port=' || COALESCE(CAST(c.port AS TEXT), '')
+            || ' user=' || COALESCE(c.username, '')
+            || ' service_name=' || COALESCE(c.database, '')
+        ELSE COALESCE(c.database, '')
+    END,
     '{}',
     NULL,
     1,
