@@ -443,7 +443,13 @@ mod tests {
         );
 
         let rows = list(&c).expect("回填后应能读");
-        assert_eq!(rows.len(), 2, "加速档不该被搬进 ATTACH 登记表");
+        assert_eq!(rows.len(), 3, "加速档行也要补进登记表（连接表有值 ⇒ 登记表有行）");
+        // 051：加速档行补进登记表，显示名取连接名，类型按驱动对齐，AS 前留空
+        let accel = rows.iter().find(|r| r.alias == "rds_src").expect("加速档补入行");
+        assert_eq!(accel.display_name, "商城库");
+        assert_eq!(accel.data_type, "postgres");
+        assert_eq!(accel.conn_kind, "conn");
+        assert_eq!(accel.attach_before, "");
         let file = rows.iter().find(|r| r.alias == "wh").expect("库文件行");
         assert_eq!(file.data_type, "duckdb");
         assert_eq!(file.conn_kind, "dbfile");

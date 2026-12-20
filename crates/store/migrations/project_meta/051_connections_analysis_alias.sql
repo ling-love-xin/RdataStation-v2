@@ -38,3 +38,49 @@ WHERE EXISTS (
 
 CREATE INDEX IF NOT EXISTS idx_connections_analysis_alias
     ON connections(analysis_alias);
+
+-- 不变式（用户 2026-12-20）：「连接表有值 ⇒ 登记表必须有这一行」。
+-- 047 刻意跳过了 accel 行（当时它不算 ATTACH 源），但它恰恰就是"已写入分析源"的本义；
+-- 这里把它们补进登记表：别名沿用旧别名，显示名取连接名，类型按驱动对齐五类，AS 前留空
+-- （只记基本信息，不搬 SSH / 网络配置；能不能挂由挂载当场验，不做预判）。
+INSERT INTO analysis_attach_sources (
+    id, alias, display_name, data_type, conn_kind,
+    attach_before, attach_after, cred_id, enabled, created_at, updated_at
+)
+SELECT
+    s.id,
+    s.alias,
+    COALESCE(c.name, s.name, s.alias),
+    CASE
+        WHEN lower(COALESCE(c.driver, '')) LIKE 'mysql%' THEN 'mysql'
+        WHEN lower(COALESCE(c.driver, '')) LIKE 'postgres%'
+          OR lower(COALESCE(c.driver, '')) LIKE 'pg%' THEN 'postgres'
+        WHEN lower(COALESCE(c.driver, '')) LIKE 'oracle%'
+          OR lower(COALESCE(c.driver, '')) LIKE 'ora%' THEN 'oracle'
+        WHEN lower(COALESCE(c.driver, '')) LIKE 'duckdb%' THEN 'duckdb'
+        WHEN lower(COALESCE(c.driver, '')) LIKE 'sqlite%' THEN 'sqlite'
+    END,
+    'conn',
+    '',
+    '{}',
+    NULL,
+    1,
+    s.created_at,
+    s.updated_at
+FROM analysis_sources s
+JOIN connections c ON c.id = s.connection_id
+WHERE COALESCE(s.mount_kind, '') = 'accel'
+  AND COALESCE(s.alias, '') <> ''
+  AND NOT EXISTS (
+      SELECT 1 FROM analysis_attach_sources a WHERE a.alias = s.alias
+  )
+  AND (
+        lower(COALESCE(c.driver, '')) LIKE 'mysql%'
+     OR lower(COALESCE(c.driver, '')) LIKE 'postgres%'
+     OR lower(COALESCE(c.driver, '')) LIKE 'pg%'
+     OR lower(COALESCE(c.driver, '')) LIKE 'oracle%'
+     OR lower(COALESCE(c.driver, '')) LIKE 'ora%'
+     OR lower(COALESCE(c.driver, '')) LIKE 'duckdb%'
+     OR lower(COALESCE(c.driver, '')) LIKE 'sqlite%'
+  );
+
