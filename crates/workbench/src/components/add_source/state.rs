@@ -1371,7 +1371,9 @@ mod tests {
         assert_eq!(wizard.step, Step::Mapping, "文件源先去映射设计器");
         assert_eq!(wizard.draft.schema, "src", "中文名不硬翻，落 src_ 的基名兜底");
         assert!(!wizard.can_advance("销售", ""), "还没探测过不放行");
-        wizard.probe = Some(Vec::new());
+        // 探测是"按组分批"的：先开探（给分母）再收口，才算探完
+        wizard.mark_probing(1);
+        wizard.apply_probe(Vec::new());
         assert!(wizard.can_advance("销售", ""));
         assert!(wizard.advance("销售", ""));
         assert_eq!(wizard.step, Step::Scan);
@@ -1668,7 +1670,9 @@ mod tests {
         while wizard.advance("销售", "") {
             walked.push(wizard.step.index());
             if wizard.step == Step::Mapping {
-                wizard.probe = Some(Vec::new());
+                // 探测走"开探 → 收口"：只塞 `probe` 不再等于探完
+                wizard.mark_probing(1);
+                wizard.apply_probe(Vec::new());
             }
         }
         assert_eq!(walked, vec![2, 3, 4, 5]);
