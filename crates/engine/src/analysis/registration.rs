@@ -116,9 +116,15 @@ fn connection_row(
         alias,
     );
     row.display_name = name.to_string();
+    // 连接表里的 `sqlite` / `duckdb` 连接本身就是**库文件**（`database` 字段是路径）：
+    // 登记成 `dbfile` 行，路径进 AS 前，与「加源 → 库文件」同一形状；其它类型才是 `conn`。
+    row.conn_kind = if matches!(info.data_type.as_str(), "duckdb" | "sqlite") {
+        "dbfile".to_string()
+    } else {
+        "conn".to_string()
+    };
     row.data_type = info.data_type;
-    row.conn_kind = "conn".to_string();
-    // 053：行自己记住来自哪条连接（全局 `G_*` 在项目库没有别的落点）。
+    // 053：行自己记住来自哪条连接（全局 `G_*` 在项目库没有别的落点；库文件形态的连接同样保留来源）。
     row.conn_id = Some(conn_id.to_string());
     row.attach_before = info.attach_before;
     Ok(row)
@@ -258,6 +264,29 @@ type ConnFields = (
     Option<String>,
 );
 
+/// `port` 在两张表里都可能是 TEXT（真实机上全局连接就是空串 / 字符串存端口）：
+/// 按值取再转，别让一条坏类型把整条源挡掉。
+fn port_value(value: rusqlite::types::Value) -> Option<i64> {
+    use rusqlite::types::Value;
+    match value {
+        Value::Integer(number) => Some(number),
+        Value::Real(number) => Some(number as i64),
+        Value::Text(text) => text.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// 从一行里取 (driver, host, port, username, database)——两张表列名一致、顺序一致。
+fn conn_fields_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConnFields> {
+    Ok((
+        row.get::<_, String>(0)?,
+        row.get::<_, Option<String>>(1)?,
+        port_value(row.get::<_, rusqlite::types::Value>(2)?),
+        row.get::<_, Option<String>>(3)?,
+        row.get::<_, Option<String>>(4)?,
+    ))
+}
+
 /// 从连接信息表读基本字段并按驱动拼 AS 前（口令不在串里：只进 `keys_enc`，由 SECRET 供）。
 ///
 /// **作用域按连接 id 走，不按"哪张表好查"走**（2026-12-21 用户指出只处理了项目级连接）：
@@ -337,15 +366,7 @@ fn project_conn_fields(
     conn.query_row(
         "SELECT driver, host, port, username, database FROM connections WHERE id = ?1",
         [conn_id],
-        |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, Option<String>>(1)?,
-                row.get::<_, Option<i64>>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, Option<String>>(4)?,
-            ))
-        },
+        conn_fields_of,
     )
     .optional()
     .map_err(|error| format!("读连接失败：{error}"))
@@ -377,15 +398,7 @@ fn global_conn_fields(conn_id: &str) -> Result<Option<ConnFields>, String> {
         .query_row(
             "SELECT driver, host, port, username, database FROM global_connections WHERE id = ?1",
             [conn_id],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, Option<i64>>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                ))
-            },
+            conn_fields_of,
         )
         .optional()
         .map_err(|error| format!("读全局连接失败：{error}"))
@@ -595,6 +608,49 @@ mod tests {
         // 撤登记：行删掉、不因项目库没有这条连接而报错
         deregister_conn(&root, "G_conn_geo").expect("撤登记");
         assert!(rows(&root).is_empty());
+    }
+
+    #[test]
+    fn a_global_file_connection_is_registered_as_a_dbfile_row() {
+        // 真实机上全局连接里就有 sqlite / duckdb 两种"连接"（`database` 字段是库文件路径）：
+        // 它们要登记成 dbfile 行（路径进 AS 前），而不是 conn 行。
+        let global_path = crate::persistence::get_global_db_path().expect("全局库路径");
+        {
+            let global = rusqlite::Connection::open(&global_path).expect("打开全局库");
+            global
+                .execute_batch(
+                    "CREATE TABLE IF NOT EXISTS global_connections (
+                        id TEXT PRIMARY KEY, name TEXT, driver TEXT NOT NULL,
+                        host TEXT, port INTEGER, database TEXT, schema_name TEXT,
+                        username TEXT, password_encrypted TEXT, options TEXT, tags TEXT,
+                        metadata_path TEXT, is_active BOOLEAN DEFAULT 1,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    );",
+                )
+                .expect("造全局连接表");
+            global
+                .execute(
+                    "INSERT OR REPLACE INTO global_connections
+                        (id, name, driver, host, port, database, username)
+                     VALUES ('G_conn_sample_sqlite', '示例 SQLite', 'sqlite', '', '', 'D:/samples/sample.sqlite', '')",
+                    [],
+                )
+                .expect("插全局 sqlite 连接");
+        }
+
+        let root = temp_root("global_file");
+        assert_eq!(
+            ensure_conn_registered(&root, "G_conn_sample_sqlite", "示例 SQLite").expect("登记"),
+            Some("G_conn_sample_sqlite".to_string())
+        );
+        let saved = rows(&root);
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].data_type, "sqlite");
+        assert_eq!(saved[0].conn_kind, "dbfile", "sqlite 连接就是库文件源");
+        assert_eq!(saved[0].attach_before, "D:/samples/sample.sqlite");
+        assert_eq!(saved[0].cred_id, None, "库文件源不持有凭据");
+        assert_eq!(saved[0].conn_id.as_deref(), Some("G_conn_sample_sqlite"));
     }
 
     #[test]

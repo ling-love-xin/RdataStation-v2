@@ -283,9 +283,6 @@ pub fn validate(row: &AttachSourceRow, taken: &[String]) -> Result<(), String> {
         if row.cred_id.is_some() {
             return Err("库文件源不需要凭据".to_string());
         }
-        if row.conn_id.is_some() {
-            return Err("库文件源不来自数据库连接".to_string());
-        }
     } else if matches!(row.data_type.as_str(), "duckdb" | "sqlite") {
         return Err("duckdb / sqlite 只能登记成库文件源".to_string());
     }
