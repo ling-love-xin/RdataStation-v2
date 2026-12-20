@@ -1,12 +1,13 @@
 //! 加源向导的**选择状态**（纯数据：不读盘、不查库）。
 //!
 //! 口径见 `docs/architecture/layout/add-source-spec.md`：两种源（数据库源 / 文件源），
-//! 四步（类型 → 配置 → 预检 → 执行）。这里只放"用户选了哪一项、走到第几步、每组什么形态"，
-//! 扫描由调用方在后台线程跑（`scan`），落库在 `services::file_source_jobs`。
+//! 文件源五步（类型 → 配置 → 映射 → 预检 → 完成）、数据库源三步（类型 → 配置 → 完成）。
+//! 这里只放"用户选了哪一项、走到第几步、每组什么形态、列怎么映射"；
+//! 扫描 / 探测由调用方在后台线程跑（`scan` / `probe`），落库在 `services::file_source_jobs`。
 
 use engine::duckdb::file_source::{
-    self, DataForm, Draft, GroupDraft, GroupKind, InstalledObject, Issue, IssueLevel, PoolMode,
-    ScanReport, Shape, Unit,
+    self, ColumnMap, DataForm, Draft, GroupDraft, GroupKind, InstalledObject, Issue, IssueLevel,
+    ParamSpec, PoolMode, ProbeTarget, ScanReport, Shape, TryReport, Unit,
 };
 
 /// 「自定义编排」二级弹窗停在哪个页签。
@@ -109,20 +110,32 @@ impl SourceKind {
 }
 
 /// 向导的第几步（序号从 1 起，给步骤条用）。
+///
+/// 与原型对齐的五步：类型 → 配置 → 映射 → 预检 → 完成。
+/// **数据库源没有"映射"这一步**（它不落对象，只有 ATTACH）：配置完直接跳到完成，
+/// 见 [`Wizard::advance`]。映射步只对文件源存在，列映射 / 读入参数都在那里定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     /// 选类型：数据库源 / 文件源
     Kind,
     /// 配置：来源（路径 / 递归 / 排除）+ 扫描结果 + 每组形态 + 建在哪
     Configure,
+    /// 映射：列保留 / 改名 / 类型 + reader 参数 + SQL 预览（文件源专属）
+    Mapping,
     /// 预检：配置映射出的 SQL + 解析（执行前后都跑的那套校验）
     Scan,
-    /// 执行：落 schema + 写登记
+    /// 执行：落 schema + 写登记 / 挂载 catalog，并给出结果
     Run,
 }
 
 impl Step {
-    pub const ALL: [Self; 4] = [Self::Kind, Self::Configure, Self::Scan, Self::Run];
+    pub const ALL: [Self; 5] = [
+        Self::Kind,
+        Self::Configure,
+        Self::Mapping,
+        Self::Scan,
+        Self::Run,
+    ];
 
     pub fn index(self) -> usize {
         Self::ALL
@@ -136,8 +149,9 @@ impl Step {
         match self {
             Self::Kind => "类型",
             Self::Configure => "配置",
+            Self::Mapping => "映射",
             Self::Scan => "预检",
-            Self::Run => "执行",
+            Self::Run => "完成",
         }
     }
 
@@ -177,6 +191,8 @@ pub struct Wizard {
     pub scanning: bool,
     /// 已经在用的 schema（`src_*`），派生 schema 名时避让。
     pub taken_schemas: Vec<String>,
+    /// schema 被用户钉住了（选了已有 schema = 追加到那个源）：名字变化不再重新派生
+    pub schema_pinned: bool,
     /// 「自定义编排」弹窗是否开着 / 停在哪页（`None` = 没开）
     pub compose: Option<Compose>,
     /// 数据库源第 2 步的选择（`None` = 还没选连接）
@@ -188,10 +204,28 @@ pub struct Wizard {
     pub sql: Option<String>,
     /// SQL 被手改过：此后配置变化不覆盖它，执行也以编辑器里这段为准
     pub sql_edited: bool,
+    /// 映射步的探测结果（`None` = 还没探 / 探失败）
+    pub probe: Option<Vec<ProbeTarget>>,
+    /// 探测中（后台线程在跑 `DESCRIBE`）：这时不能离开映射步
+    pub probing: bool,
+    /// 映射步左栏选中的目标（`probe` 的下标）
+    pub map_sel: usize,
+    /// 最近一次试查的结论（成功 = 行数/列数；失败 = 内核原话）
+    pub try_note: Option<(bool, String)>,
+    /// 最近一次试查搬回来的前 N 行（原型 `#tryOut` 那张小表）；失败 / 没试 → `None`
+    pub try_report: Option<TryReport>,
+    /// 探针进度：已经探完的组数 / 一共要探的组数（映射页 L1 进度条就吃这两个数，
+    /// 「全部探完才许离开映射页」也按它们判）
+    pub probe_done: usize,
+    pub probe_plan: usize,
+    /// 列映射表「只看冲突」：只留类型/覆盖有问题的那几行
+    pub only_conflict: bool,
     /// 执行中（文件源 = 后台线程在装）
     pub running: bool,
     /// 最近一次执行结果（`None` = 还没执行过）
     pub run: Option<RunOutcome>,
+    /// 「挑文件」弹窗的筛选词（点「筛选」才生效：输入框变化不会让整个对话框重绘）
+    pub pick_query: Option<String>,
 }
 
 impl Wizard {
@@ -203,13 +237,23 @@ impl Wizard {
             scan: None,
             scanning: false,
             taken_schemas,
+            schema_pinned: false,
             compose: None,
             db: None,
             remember_secret: false,
             sql: None,
             sql_edited: false,
+            probe: None,
+            probing: false,
+            map_sel: 0,
+            try_note: None,
+            try_report: None,
+            probe_done: 0,
+            probe_plan: 0,
+            only_conflict: false,
             running: false,
             run: None,
+            pick_query: None,
         }
     }
 
@@ -286,15 +330,40 @@ impl Wizard {
             return false;
         }
         self.draft.name = name.to_string();
-        self.draft.schema = self.schema_for(name);
+        // 用户钉过 schema（选已有 = 追加）就不再按名字派生
+        if !self.schema_pinned {
+            self.draft.schema = self.schema_for(name);
+        }
         true
     }
 
+    /// 钉住 schema：非空 = 追加到这个已有源；空 = 回到「按源名派生」。
+    ///
+    /// 追加只属于文件源（数据库源一个连接就是一个源，复用 SECRET 而已）。
+    pub fn pin_schema(&mut self, schema: &str) {
+        let schema = schema.trim();
+        if schema.is_empty() {
+            self.schema_pinned = false;
+            let name = self.draft.name.clone();
+            if !name.is_empty() {
+                self.draft.schema = self.schema_for(&name);
+            }
+            return;
+        }
+        self.schema_pinned = true;
+        self.draft.schema = schema.to_string();
+    }
+
     /// 进扫描前的一步：把草稿收口成"只用来扫"的副本（不含组，组的形态由上一次扫描给）。
+    ///
+    /// **名字不参与放行**：扫描只认路径，源名是"建在哪"那一段的事。原先这里要求
+    /// 名字非空，用户先选目录再填名字时永远扫不出来（表里全是 0），现在名字空也照扫。
     pub fn scan_request(&mut self, name: &str) -> Option<Draft> {
-        if !self.apply_name(name) || self.draft.roots.is_empty() {
+        if self.draft.roots.is_empty() {
             return None;
         }
+        // 名字有就收下（schema 跟着派生）；没有也不拦扫描
+        self.apply_name(name);
         let mut draft = self.draft.clone();
         draft.groups.clear();
         Some(draft)
@@ -305,10 +374,44 @@ impl Wizard {
     }
 
     /// 收下扫描结果：组一律重建（形态回到该组默认），避免拿旧骨架配新文件。
-    pub fn apply_scan(&mut self, report: ScanReport) {
+    ///
+    /// 探测结果一起作废：文件清单变了，上一轮的列与覆盖度就不是这份数据的事实了。
+    pub fn apply_scan(&mut self, mut report: ScanReport) {
         self.scanning = false;
+        // 重扫保留用户的选择：排除项按路径留存（新扫到的文件默认纳入），
+        // 刚才是"已选"、这次扫不到的文件要报一条（不能装作没发生过）
+        let mut gone = 0usize;
+        for group in &mut report.groups {
+            if let Some(old) = self.draft.groups.iter().find(|old| old.kind == group.kind) {
+                // 「刚才还选着、这次扫不到」——只有这些值得报一条
+                gone += old
+                    .files
+                    .iter()
+                    .filter(|file| {
+                        old.is_selected(&file.path)
+                            && !group.files.iter().any(|new| new.path == file.path)
+                    })
+                    .count();
+                group.excluded = old.excluded.clone();
+                // 排除集里只留仍存在的路径（消失的排除项自己作废）
+                let scanned_files = group.files.clone();
+                group.replace_files(scanned_files);
+            }
+        }
+        if gone > 0 {
+            report.issues.push(Issue::warn(format!(
+                "{gone} 个已选文件这次没扫到（可能被移走或删了）；确认后再装"
+            )));
+        }
         self.draft.groups = report.groups.clone();
         self.scan = Some(report);
+        self.probe = None;
+        self.probing = false;
+        self.probe_done = 0;
+        self.probe_plan = 0;
+        self.map_sel = 0;
+        self.pick_query = None;
+        self.clear_try();
     }
 
     /// 扫描失败（后台线程 panic / 路径读不了）：清空结果，让"下一步"保持置灰。
@@ -316,12 +419,26 @@ impl Wizard {
         self.scanning = false;
         self.scan = None;
         self.draft.groups.clear();
+        self.probe = None;
+        self.probing = false;
+        self.probe_done = 0;
+        self.probe_plan = 0;
     }
 
     pub fn set_group_form(&mut self, kind: GroupKind, form: DataForm) {
         if let Some(group) = self.draft.group_mut(kind) {
             group.form = form;
         }
+    }
+
+    /// 「其他」池怎么落地（原型第 2B 节 csv 编排摘要里的两个单选）。
+    ///
+    /// 只对自定义编排生效：单元内的文件不受影响，池里剩下的才按这个走。
+    pub fn set_pool_mode(&mut self, kind: GroupKind, mode: PoolMode) {
+        if let Some(group) = self.draft.group_mut(kind) {
+            group.pool_mode = mode;
+        }
+        self.sql_stale();
     }
 
     /// 改组形态。不可用的形态（如 excel 合并）静默忽略：UI 不该给出那个按钮。
@@ -350,6 +467,308 @@ impl Wizard {
         self.draft.group(kind)
     }
 
+    // ---------- 挑文件：组只是分类，导入粒度在文件 ----------
+
+    /// 勾选 / 取消勾选一个文件。
+    ///
+    /// 取消勾选同时把文件从单元里移出（见 `GroupDraft::set_selected`）：留着"单元里有、
+    /// 但不读"的文件等于两套事实，重建时必然打架。
+    pub fn set_file_selected(&mut self, kind: GroupKind, path: &str, on: bool) {
+        let Some(group) = self.draft.group_mut(kind) else {
+            return;
+        };
+        group.set_selected(path, on);
+        // 一个都不读了就别再挂着「自定义编排」：形态退回每文件一表、单元清空
+        if group.selected_count() == 0 && group.shape == Shape::Units {
+            group.shape = Shape::PerFile;
+            group.units.clear();
+        }
+        self.selection_changed();
+    }
+
+    /// 全选 / 全不选一组。
+    pub fn select_all_files(&mut self, kind: GroupKind, all: bool) {
+        let Some(group) = self.draft.group_mut(kind) else {
+            return;
+        };
+        if all {
+            group.select_all();
+        } else {
+            group.select_none();
+            if group.shape == Shape::Units {
+                group.shape = Shape::PerFile;
+            }
+        }
+        self.selection_changed();
+    }
+
+    /// 只勾搜索命中的那些（原型「仅选匹配」）。
+    pub fn keep_only_files(&mut self, kind: GroupKind, keep: &[String]) {
+        let Some(group) = self.draft.group_mut(kind) else {
+            return;
+        };
+        let files: Vec<String> = group.files.iter().map(|file| file.path.clone()).collect();
+        group.excluded = files
+            .into_iter()
+            .filter(|path| !keep.iter().any(|kept| kept == path))
+            .collect();
+        group.units.retain_mut(|unit| {
+            unit.files.retain(|path| keep.iter().any(|kept| kept == path));
+            !unit.files.is_empty()
+        });
+        if group.selected_count() == 0 && group.shape == Shape::Units {
+            group.shape = Shape::PerFile;
+            group.units.clear();
+        }
+        self.selection_changed();
+    }
+
+    /// 「挑文件」弹窗的筛选词（`None` / 空 = 不过滤）。
+    pub fn set_pick_query(&mut self, query: Option<String>) {
+        self.pick_query = query.filter(|text| !text.trim().is_empty());
+    }
+
+    /// 清单变了：探测结论与生成的 SQL 都作废（枚举 / 覆盖度都是按旧清单算的）。
+    fn selection_changed(&mut self) {
+        self.probe = None;
+        self.clear_try();
+        if !self.sql_edited {
+            self.sql = None;
+        }
+    }
+
+    // ---------- 映射步：探测 + 列映射 + 读入参数 ----------
+
+    /// 开探：`plan` = 一共要探几组（L1 进度条的分母）。
+    ///
+    /// 映射页没有"抽查"这个选项了：探针一律全量，代价由这条进度条承载。
+    pub fn mark_probing(&mut self, plan: usize) {
+        self.probing = true;
+        self.probe_done = 0;
+        self.probe_plan = plan;
+        self.probe = None;
+        self.clear_try();
+    }
+
+    /// 收下一组探测结果（逐组回来，进度条跟着走一截）。
+    ///
+    /// **保留用户已经改过的行**（按源列名对齐），新列按默认补进来。
+    /// 这样"重扫 / 重探"不会把改名、丢列、改类型的手工活抹掉。
+    pub fn push_probe(&mut self, targets: Vec<ProbeTarget>) {
+        for target in &targets {
+            let Some(group) = self.draft.group_mut(target.kind) else {
+                continue;
+            };
+            let mut next = Vec::with_capacity(target.columns.len());
+            for column in &target.columns {
+                match group
+                    .mapping
+                    .iter()
+                    .find(|map| map.src.eq_ignore_ascii_case(&column.name))
+                {
+                    Some(existing) => next.push(existing.clone()),
+                    None => next.push(ColumnMap::from_probe(column)),
+                }
+            }
+            group.mapping = next;
+        }
+        let mut all = self.probe.take().unwrap_or_default();
+        all.extend(targets);
+        self.map_sel = self.map_sel.min(all.len().saturating_sub(1));
+        self.probe = Some(all);
+        self.probe_done = (self.probe_done + 1).min(self.probe_plan);
+    }
+
+    /// 探完收口：取消失败分支之外唯一把 `probing` 落下去的地方。
+    pub fn finish_probe(&mut self) {
+        self.probing = false;
+        self.probe_done = self.probe_plan;
+    }
+
+    /// 收下整批探测结果（一次性返回的路径用；逐组的走 [`Self::push_probe`]）。
+    pub fn apply_probe(&mut self, targets: Vec<ProbeTarget>) {
+        self.probe_plan = self.probe_plan.max(1);
+        self.push_probe(targets);
+        self.finish_probe();
+    }
+
+    pub fn fail_probe(&mut self, note: &str) {
+        self.probing = false;
+        self.probe = None;
+        self.try_note = Some((false, note.to_string()));
+    }
+
+    pub fn select_target(&mut self, index: usize) {
+        if index < self.targets().len() {
+            self.map_sel = index;
+            self.clear_try();
+        }
+    }
+
+    /// 探测到的目标（左栏一列）；没探过 → 空。
+    pub fn targets(&self) -> &[ProbeTarget] {
+        self.probe.as_deref().unwrap_or(&[])
+    }
+
+    pub fn target(&self) -> Option<&ProbeTarget> {
+        self.targets().get(self.map_sel)
+    }
+
+    pub fn set_map_keep(&mut self, kind: GroupKind, src: &str, keep: bool) {
+        if let Some(map) = self.map_row_mut(kind, src) {
+            map.keep = keep;
+        }
+        self.sql_stale();
+    }
+
+    pub fn set_map_to(&mut self, kind: GroupKind, src: &str, to: &str) {
+        if let Some(map) = self.map_row_mut(kind, src) {
+            map.to = to.trim().to_string();
+        }
+        self.sql_stale();
+    }
+
+    /// `None` / 空串 = 不 CAST（按 reader 推出来的类型原样出）。
+    pub fn set_map_type(&mut self, kind: GroupKind, src: &str, ty: Option<&str>) {
+        let ty = ty.map(str::trim).filter(|ty| !ty.is_empty());
+        if let Some(map) = self.map_row_mut(kind, src) {
+            map.ty = ty.map(str::to_string);
+        }
+        self.sql_stale();
+    }
+
+    pub fn set_group_param(&mut self, kind: GroupKind, key: &str, value: &str) {
+        if let Some(group) = self.draft.group_mut(kind) {
+            group.set_param(key, value);
+        }
+        self.sql_stale();
+    }
+
+    /// 一组该渲染哪些读入参数（白名单来自内核实测，见 `GroupKind::param_specs`）。
+    pub fn param_specs(&self, kind: GroupKind) -> &'static [ParamSpec] {
+        kind.param_specs()
+    }
+
+    /// 映射本身的问题（空名 / 重名 / 含引号 / 一列都不留）。
+    ///
+    /// 这些在执行前必须挡住：目标列名是拼进 `SELECT … AS "x"` 的标识符。
+    pub fn mapping_issues(&self) -> Vec<Issue> {
+        let mut issues = Vec::new();
+        for target in self.targets() {
+            let Some(group) = self.draft.group(target.kind) else {
+                continue;
+            };
+            let mut seen: Vec<String> = Vec::new();
+            let mut kept = 0usize;
+            for map in group.mapping.iter().filter(|map| map.keep) {
+                kept += 1;
+                let name = map.to.trim();
+                if name.is_empty() {
+                    issues.push(Issue::error(format!(
+                        "{} · {}：目标列名为空",
+                        target.label, map.src
+                    )));
+                    continue;
+                }
+                if name.contains('"') {
+                    issues.push(Issue::error(format!(
+                        "{} · {}：目标列名不能含双引号",
+                        target.label, map.src
+                    )));
+                }
+                if seen.iter().any(|known| known.eq_ignore_ascii_case(name)) {
+                    issues.push(Issue::error(format!(
+                        "{}：目标列名 `{name}` 重复",
+                        target.label
+                    )));
+                } else {
+                    seen.push(name.to_string());
+                }
+            }
+            if kept == 0 {
+                issues.push(Issue::error(format!("{}：至少要保留一列", target.label)));
+            }
+        }
+        issues
+    }
+
+    pub fn try_note(&self) -> Option<(bool, String)> {
+        self.try_note.clone()
+    }
+
+    pub fn set_try_note(&mut self, ok: bool, note: String) {
+        self.try_note = Some((ok, note));
+        if !ok {
+            self.try_report = None;
+        }
+    }
+
+    /// 试查开始：清掉上一次的行，只留一句"正在试查…"。
+    pub fn mark_trying(&mut self, note: &str) {
+        self.try_report = None;
+        self.try_note = Some((true, note.to_string()));
+    }
+
+    /// 试查成功：结论文案 + 前 N 行一起收下（面板照原型摆成小表）。
+    pub fn set_try_report(&mut self, report: TryReport) {
+        self.try_note = Some((true, report.note.clone()));
+        self.try_report = Some(report);
+    }
+
+    pub fn try_report(&self) -> Option<&TryReport> {
+        self.try_report.as_ref()
+    }
+
+    /// L1 进度条：已经探完的组数 / 一共要探的组数。
+    pub fn probe_progress(&self) -> (usize, usize) {
+        (self.probe_done, self.probe_plan)
+    }
+
+    /// 映射页的冲突总数（探针汇总行上的「冲突 N 处」）。
+    pub fn conflict_count(&self) -> usize {
+        self.targets()
+            .iter()
+            .map(|target| target.issues.len())
+            .sum()
+    }
+
+    /// 全部目标都探完了吗——映射页「确认映射」的闸门。
+    pub fn probe_complete(&self) -> bool {
+        !self.probing
+            && self.probe.is_some()
+            && self.probe_plan > 0
+            && self.probe_done >= self.probe_plan
+    }
+
+    pub fn only_conflict(&self) -> bool {
+        self.only_conflict
+    }
+
+    pub fn set_only_conflict(&mut self, only: bool) {
+        self.only_conflict = only;
+    }
+
+    fn clear_try(&mut self) {
+        self.try_note = None;
+        self.try_report = None;
+    }
+
+    fn map_row_mut(&mut self, kind: GroupKind, src: &str) -> Option<&mut ColumnMap> {
+        self.draft
+            .group_mut(kind)?
+            .mapping
+            .iter_mut()
+            .find(|map| map.src == src)
+    }
+
+    /// 映射 / 参数改了：配置生成的 SQL 就该重算（手改过的保持手改，不覆盖）。
+    fn sql_stale(&mut self) {
+        self.clear_try();
+        if !self.sql_edited {
+            self.sql = None;
+        }
+    }
+
     /// 扫描到、且真有文件的组（非数据组也列出来：读不读由开关决定，行要给用户看见）。
     pub fn visible_groups(&self) -> impl Iterator<Item = &GroupDraft> {
         self.draft.groups.iter().filter(|group| !group.files.is_empty())
@@ -376,8 +795,27 @@ impl Wizard {
         }
         self.draft
             .group(GroupKind::NonData)
-            .map(|group| group.files.len())
+            .map(|group| group.files.len().saturating_sub(group.selected_count()))
             .unwrap_or(0)
+    }
+
+    /// 扫到的文件总数（"合计 69 个文件"）。
+    pub fn scanned_files(&self) -> usize {
+        self.draft.groups.iter().map(|group| group.files.len()).sum()
+    }
+
+    /// 真会读的文件数（"已选 61"）。
+    pub fn selected_files(&self) -> usize {
+        self.draft
+            .groups
+            .iter()
+            .map(|group| group.selected_count())
+            .sum()
+    }
+
+    /// 扫到但没勾的文件数（"不读 8 个"）。
+    pub fn unselected_files(&self) -> usize {
+        self.scanned_files().saturating_sub(self.selected_files())
     }
 
     /// 能不能离开当前步。
@@ -406,6 +844,17 @@ impl Wizard {
                     !db.conn_id.is_empty() && !file_source::slug(alias).is_empty()
                 }
                 None => false,
+            },
+            // 映射步：探测到场（且是**全量**探完的）才能走（库源不经过这一步）
+            Step::Mapping => match self.kind {
+                Some(SourceKind::File) => {
+                    self.probe_complete()
+                        && !self
+                            .mapping_issues()
+                            .iter()
+                            .any(|issue| issue.level == IssueLevel::Error)
+                }
+                _ => false,
             },
             // 预检步：文件源要求 SQL 备好且没有 error（手改的也过同一套白名单）
             Step::Scan => match self.kind {
@@ -446,11 +895,19 @@ impl Wizard {
             }
             None => {}
         }
-        match self.step.next() {
+        // 数据库源不落对象、没有列映射：配置完直接到完成步（对齐原型：2 → 5）
+        let next = match (self.step, self.kind) {
+            (Step::Configure, Some(SourceKind::Database)) => Some(Step::Run),
+            _ => self.step.next(),
+        };
+        match next {
             Some(next) => {
                 self.step = next;
-                // 进第 3 步就把 SQL 备好（手改过的不覆盖）
-                if self.step == Step::Scan {
+                // 进预检步就把 SQL 备好（手改过的不覆盖）；库源直奔完成步，
+                // ATTACH 预览也要在这时备好——执行步要显示它。
+                if self.step == Step::Scan
+                    || (self.step == Step::Run && self.kind == Some(SourceKind::Database))
+                {
                     self.prepare_check();
                 }
                 true
@@ -585,7 +1042,7 @@ impl Wizard {
         }
     }
 
-    /// 「再建一个」：回到第 1 步，清掉上一次的 SQL 与执行结果（已占用的 schema 名单保留）。
+    /// 「再建一个」：回到第 1 步，清掉上一次的 SQL / 探测与执行结果（已占用的 schema 名单保留）。
     pub fn restart(&mut self) {
         self.step = Step::Kind;
         self.kind = None;
@@ -596,12 +1053,21 @@ impl Wizard {
         self.db = None;
         self.sql = None;
         self.sql_edited = false;
+        self.probe = None;
+        self.probing = false;
+        self.map_sel = 0;
+        self.clear_try();
         self.running = false;
         self.run = None;
     }
 
+    /// 退一步。数据库源的完成步背后是「配置」（中间两步根本不存在）。
     pub fn back(&mut self) -> bool {
-        match self.step.prev() {
+        let prev = match (self.step, self.kind) {
+            (Step::Run, Some(SourceKind::Database)) => Some(Step::Configure),
+            _ => self.step.prev(),
+        };
+        match prev {
             Some(prev) => {
                 self.step = prev;
                 true
@@ -628,11 +1094,12 @@ impl Wizard {
             return false;
         };
         if group.units.is_empty() {
-            if let Some(first) = group.files.first() {
+            // 默认单元只收「已勾选」的前 3 个：没勾的文件不读，别先塞进单元再打脸
+            let first = group.selected().next().cloned();
+            if let Some(first) = first {
                 let name = file_source::table_name_for(&first.path, &[]);
                 let files = group
-                    .files
-                    .iter()
+                    .selected()
                     .take(3)
                     .map(|file| file.path.clone())
                     .collect();
@@ -901,8 +1368,13 @@ mod tests {
         wizard.apply_scan(scanned(3, 2));
         assert!(wizard.can_advance("销售", ""));
         assert!(wizard.advance("销售", ""));
-        assert_eq!(wizard.step, Step::Scan);
+        assert_eq!(wizard.step, Step::Mapping, "文件源先去映射设计器");
         assert_eq!(wizard.draft.schema, "src", "中文名不硬翻，落 src_ 的基名兜底");
+        assert!(!wizard.can_advance("销售", ""), "还没探测过不放行");
+        wizard.probe = Some(Vec::new());
+        assert!(wizard.can_advance("销售", ""));
+        assert!(wizard.advance("销售", ""));
+        assert_eq!(wizard.step, Step::Scan);
     }
 
     #[test]
@@ -923,7 +1395,8 @@ mod tests {
             vec!["ods".to_string(), "dwd".to_string(), "dws".to_string()],
             "白名单按逗号 / 空白切"
         );
-        assert_eq!(wizard.step, Step::Scan);
+        // 库源没有列映射 / 预检：配置完直接到完成步（对齐原型 2 → 5）
+        assert_eq!(wizard.step, Step::Run);
     }
 
     #[test]
@@ -986,7 +1459,7 @@ mod tests {
         );
         wizard.advance("", "");
         wizard.advance("", "shop");
-        assert_eq!(wizard.step, Step::Scan);
+        assert_eq!(wizard.step, Step::Run);
         let sql = wizard.sql_text();
         assert!(sql.contains("AS shop"), "{sql}");
         assert!(sql.contains("mysql://10.0.0.5:3306/shop"), "{sql}");
@@ -1191,10 +1664,14 @@ mod tests {
         wizard.add_roots(vec!["D:/data".into()]);
         wizard.apply_scan(scanned(1, 0));
         let mut walked = vec![wizard.step.index()];
+        // 走到映射步之后先"探完"，否则「确认映射」不放行
         while wizard.advance("销售", "") {
             walked.push(wizard.step.index());
+            if wizard.step == Step::Mapping {
+                wizard.probe = Some(Vec::new());
+            }
         }
-        assert_eq!(walked, vec![2, 3, 4]);
+        assert_eq!(walked, vec![2, 3, 4, 5]);
         assert!(wizard.back());
         assert_eq!(wizard.step, Step::Scan);
     }
