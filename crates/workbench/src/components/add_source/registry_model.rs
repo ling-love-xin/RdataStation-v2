@@ -16,15 +16,23 @@ use std::collections::{BTreeMap, HashMap};
 
 use engine::duckdb::federation::replay::{judge, RowState};
 use engine::duckdb::federation::registry::validate_alias;
+use engine::persistence::analysis_file_sources::FileSourceRow;
 use engine::persistence::attach_sources::{AttachSourceRow, CONN_KINDS, DATA_TYPES};
 use engine::persistence::credentials::CredentialRow;
 use engine::persistence::mount_state::MountStateRow;
 use engine::persistence::secret_profile;
 
-/// 两个 tab。
+/// 登记页的四个 tab（用户 2026-12-21 拍板）。
+///
+/// - 源 → `analysis_attach_sources`（一行 = 一条 ATTACH）
+/// - 文件 → `analysis_file_sources`（一行 = 一个 `src_<slug>` schema 的来源）
+/// - 云 → 暂无表（会话里存在的云凭据按 scope 自动命中），占位
+/// - 秘密 → `analysis_credentials`（`keys_enc` 是唯一密文处）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegTab {
     Sources,
+    Files,
+    Cloud,
     Creds,
 }
 
@@ -32,12 +40,19 @@ impl RegTab {
     pub fn index(self) -> usize {
         match self {
             Self::Sources => 0,
-            Self::Creds => 1,
+            Self::Files => 1,
+            Self::Cloud => 2,
+            Self::Creds => 3,
         }
     }
 
     pub fn from_index(index: usize) -> Self {
-        if index == 1 { Self::Creds } else { Self::Sources }
+        match index {
+            1 => Self::Files,
+            2 => Self::Cloud,
+            3 => Self::Creds,
+            _ => Self::Sources,
+        }
     }
 }
 
@@ -66,6 +81,7 @@ pub struct CredRowView {
 pub struct RegistryModel {
     pub tab: RegTab,
     rows: Vec<AttachSourceRow>,
+    files: Vec<FileSourceRow>,
     creds: Vec<CredentialRow>,
     states: HashMap<String, MountStateRow>,
     /// 消息区（下面的"消息显示区"不是一条小横条：保留最近 200 条，倒序显示）。
@@ -85,6 +101,7 @@ impl RegistryModel {
         Self {
             tab: RegTab::Sources,
             rows: Vec::new(),
+            files: Vec::new(),
             creds: Vec::new(),
             states: HashMap::new(),
             messages: Vec::new(),
@@ -95,10 +112,12 @@ impl RegistryModel {
     pub fn load(
         &mut self,
         rows: Vec<AttachSourceRow>,
+        files: Vec<FileSourceRow>,
         creds: Vec<CredentialRow>,
         states: Vec<MountStateRow>,
     ) {
         self.rows = rows;
+        self.files = files;
         self.creds = creds;
         self.states = states
             .into_iter()
@@ -223,6 +242,65 @@ impl RegistryModel {
     pub fn delete_source(&mut self, id: &str) {
         self.rows.retain(|row| row.id != id);
         self.states.remove(id);
+    }
+
+    // ───────────────────────── 文件源（`analysis_file_sources`） ─────────────────────────
+
+    pub fn files(&self) -> &[FileSourceRow] {
+        &self.files
+    }
+
+    pub fn file(&self, id: &str) -> Option<&FileSourceRow> {
+        self.files.iter().find(|row| row.id == id)
+    }
+
+    /// 新增 / 修改一条文件源登记。`row.id` 已存在 = 改（改的是同一行，schema 不允许换）。
+    pub fn put_file(&mut self, row: FileSourceRow) -> Result<&'static str, String> {
+        let name = row.display_name.trim().to_string();
+        if name.is_empty() {
+            return Err("源名不能为空".to_string());
+        }
+        let schema = row.schema_name.trim().to_ascii_lowercase();
+        if schema.is_empty() {
+            return Err("schema 不能为空".to_string());
+        }
+        // schema 是 SQL 标识符：与 ATTACH 别名同一套规则（ASCII + 下划线，非保留字）
+        validate_alias(&schema)?;
+        if engine::persistence::analysis_file_sources::is_builtin_schema(&schema) {
+            // 内置源（project / global）不走这里：它们由会话自带，不能新建
+            return Err(format!("{schema} 是内置 schema，不能新建文件源"));
+        }
+        if self
+            .files
+            .iter()
+            .any(|other| other.id != row.id && other.display_name == name)
+        {
+            return Err(format!("源名 {name} 已被别的文件源占用"));
+        }
+        if self
+            .files
+            .iter()
+            .any(|other| other.id != row.id && other.schema_name.eq_ignore_ascii_case(&schema))
+        {
+            return Err(format!("schema {schema} 已被占用"));
+        }
+        let mut row = row;
+        row.display_name = name;
+        row.schema_name = schema;
+        match self.files.iter_mut().find(|other| other.id == row.id) {
+            Some(existing) => {
+                *existing = row;
+                Ok("文件源已更新（改动要重挂/重建才生效）")
+            }
+            None => {
+                self.files.push(row);
+                Ok("文件源已登记")
+            }
+        }
+    }
+
+    pub fn delete_file(&mut self, id: &str) {
+        self.files.retain(|row| row.id != id);
     }
 
     pub fn set_enabled(&mut self, id: &str, enabled: bool) {
@@ -377,13 +455,20 @@ mod tests {
     #[test]
     fn two_tabs_hold_their_own_rows() {
         let mut model = RegistryModel::new();
-        model.load(vec![source("src_1", "shop")], vec![cred("cred_1", "商城", "postgres", None)], vec![]);
+        model.load(
+            vec![source("src_1", "shop")],
+            Vec::new(),
+            vec![cred("cred_1", "商城", "postgres", None)],
+            vec![],
+        );
         assert_eq!(model.tab, RegTab::Sources);
         assert_eq!(model.source_views().len(), 1);
         assert_eq!(model.cred_views().len(), 1);
         model.set_tab(RegTab::Creds);
-        assert_eq!(model.tab.index(), 1);
-        assert_eq!(RegTab::from_index(1), RegTab::Creds);
+        assert_eq!(model.tab.index(), 3);
+        assert_eq!(RegTab::from_index(1), RegTab::Files);
+        assert_eq!(RegTab::from_index(2), RegTab::Cloud);
+        assert_eq!(RegTab::from_index(3), RegTab::Creds);
     }
 
     #[test]
@@ -417,7 +502,7 @@ mod tests {
         let mut state = MountStateRow::empty(OwnerKind::Attach, "src_1");
         state.mounted = true;
         state.fingerprint = Some("old".to_string());
-        model.load(model.rows().to_vec(), model.creds().to_vec(), vec![state]);
+        model.load(model.rows().to_vec(), Vec::new(), model.creds().to_vec(), vec![state]);
         let view = &model.source_views()[0];
         assert_eq!(view.state, RowState::NeedRemark, "指纹对不上 = 需重挂");
 
@@ -435,6 +520,41 @@ mod tests {
         model.set_enabled("src_1", false);
         assert_eq!(model.source_views()[0].state, RowState::Disabled);
         assert_eq!(model.rows().len(), 1, "停用不等于删除");
+    }
+
+    /// 文件源 tab：一行 = `analysis_file_sources` 一行；schema 是 SQL 标识符，
+    /// 内置 `project` / `global` 不许新建，重名按各自唯一键拦。
+    #[test]
+    fn file_rows_validate_schema_and_name() {
+        let mut model = RegistryModel::new();
+        let mut row = FileSourceRow::new("销售 2024", "src_sales", vec![r"D:\data".into()], "{}");
+        assert!(model.put_file(row.clone()).is_ok());
+        assert_eq!(model.files().len(), 1);
+
+        // 重名 / 重 schema
+        let mut dup_name = FileSourceRow::new("销售 2024", "src_other", Vec::new(), "{}");
+        dup_name.id = "f2".to_string();
+        assert!(model.put_file(dup_name).is_err());
+        let mut dup_schema = FileSourceRow::new("别的名字", "src_sales", Vec::new(), "{}");
+        dup_schema.id = "f3".to_string();
+        assert!(model.put_file(dup_schema).is_err());
+
+        // 内置 schema 不走这张表的新建
+        let builtin = FileSourceRow::new("项目文件", "project", Vec::new(), "{}");
+        assert!(model.put_file(builtin).is_err());
+
+        // 非法标识符
+        let bad = FileSourceRow::new("坏 schema", "src sales", Vec::new(), "{}");
+        assert!(model.put_file(bad).is_err());
+
+        // 改的是同一行
+        row.display_name = "销售 2024（新）".to_string();
+        model.put_file(row).unwrap();
+        assert_eq!(model.files().len(), 1);
+        assert_eq!(model.files()[0].display_name, "销售 2024（新）");
+
+        model.delete_file(&model.files()[0].id.clone());
+        assert!(model.files().is_empty());
     }
 
     #[test]

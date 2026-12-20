@@ -122,6 +122,15 @@ impl DataObjectsTab {
         cx.notify();
     }
 
+    /// 直接指定「哪几段收起」（键盘 / 测试用；与点段头同一份状态）。
+    ///
+    /// 只设收起集、不动数据；传空数组 = 全展开。`tests/data_objects_sections.rs`
+    /// 靠它把「源段收起 + 其余段收起」摆出来量高度。
+    pub fn set_collapsed(&mut self, groups: Vec<Group>, cx: &mut Context<Self>) {
+        self.collapsed = groups;
+        cx.notify();
+    }
+
     /// 重新取一次清单（事件路径）。
     ///
     /// 资产那段不走库查询：资产面板实体已经把存活行载在内存里（`view_rows`），
@@ -999,13 +1008,15 @@ impl DataObjectsTab {
                     .gap_1()
                     .debug_selector(|| "data-objects-scope-hint-slot".to_string())
                     .child({
-                        // 「加源」：唯一新建入口（规格 §7）。动作只开向导，不在这里做挂载 / 建 schema
+                        // 「加源」：唯一新建入口（规格 §7）。动作只开向导，不在这里做挂载 / 建 schema。
+                        // 纯图标（2026-12-21 拍板：工具栏三颗按钮都不带文字，靠 tooltip 说明）——
+                        // 文字一长，窄面板里搜索框就被挤没。
                         let shared = self.shared.clone();
                         Button::new("data-objects-add-source")
                             .ghost()
                             .small()
                             .icon(gpui_kit::assets::IconName::Plus)
-                            .label(tr("加源"))
+                            .tooltip(tr("加源：开加源向导（库文件 / 连接）"))
                             .on_click(move |_, window, cx| {
                                 crate::components::add_source::open_add_source(
                                     shared.clone(),
@@ -1021,7 +1032,8 @@ impl DataObjectsTab {
                         Button::new("data-objects-credentials")
                             .ghost()
                             .small()
-                            .label(tr("密钥"))
+                            .icon(gpui_kit::assets::IconName::KeyRound)
+                            .tooltip(tr("密钥：凭据表（口令只存密文，登记行只记引用）"))
                             .on_click(move |_, window, cx| {
                                 crate::components::cred_manager::open_cred_manager(
                                     shared.clone(),
@@ -1030,14 +1042,24 @@ impl DataObjectsTab {
                                 );
                             })
                     })
-                    .child(
-                        // 三条口径从常驻说明行收进这里：看一次就够的信息，不该常年占掉两行列表高度
-                        Button::new("data-objects-scope-hint")
+                    .child({
+                        // 「设置」：源 / 文件 / 云 / 秘密 四 tab 的登记行增删改查，真实窗口。
+                        // 源层 / 文件层段头的「管理」也落到这里（带上是哪个 tab）。
+                        let shared = self.shared.clone();
+                        Button::new("data-objects-settings")
                             .ghost()
                             .small()
-                            .icon(gpui_kit::assets::IconName::Info)
-                            .tooltip(tr("只有三段（源 / 表 / 文件）；资产只给最新版本；洞察产物 tmp_i_ 不进本清单；源要展开连接才列表，没挂载的源展不开")),
-                    ),
+                            .icon(gpui_kit::assets::IconName::Settings)
+                            .tooltip(tr("设置：源 / 文件 / 云 / 秘密 四张表"))
+                            .on_click(move |_, window, cx| {
+                                crate::components::registry_settings::open_registry_settings(
+                                    shared.clone(),
+                                    crate::components::add_source::RegTab::Sources,
+                                    window,
+                                    cx,
+                                );
+                            })
+                    }),
             );
 
         // 三段 = 三个「草稿箱式」分组容器（2026-12-20 拍板，与 `scratchpad_view::chrome` 同一模型）：
@@ -1052,14 +1074,14 @@ impl DataObjectsTab {
             .debug_selector(|| "data-objects-list".to_string())
             .id("data-objects-list");
 
-        let any_expanded = self
+        // 源段**永不沉底**（2026-12-21 拍板）：它钉在工具栏下面第一段，
+        // 只有在"源段之后的段全都收起"时，才在源段**后面**放弹性占位，
+        // 让表 / 文件 / 云一起沉到底部。上一版把占位放在所有段之前，
+        // 源段跟着被推到底，收起态一屏里就剩几条线贴着下缘。
+        let others_expanded = self
             .tree
             .iter()
-            .any(|section| !self.collapsed.contains(&section.group));
-        if !any_expanded {
-            // 全收起：上方留弹性空间，三个段头沉到面板底部（与草稿箱一致）
-            list = list.child(div().flex_1().min_h_0());
-        }
+            .any(|section| section.group != Group::Source && !self.collapsed.contains(&section.group));
 
         for section in &self.tree {
             let group = section.group;
@@ -1076,23 +1098,91 @@ impl DataObjectsTab {
             };
 
             let sec_entity = entity.clone();
+            let mut header = tree::GroupHeader::new(
+                SharedString::from(format!("data-objects-group-{}", group.title())),
+                group.title(),
+            )
+            .debug_selector("data-objects-group-head")
+            .expanded(!collapsed)
+            .count(count, colors.muted_foreground)
+            .hover_background(colors.list_hover)
+            .on_click(move |_, _, cx| {
+                sec_entity.update(cx, |tab, cx| tab.toggle_group(group, cx));
+            });
+
+            // 源层 / 文件层段头：hover 出「+」与「管理」（2026-12-21 拍板）。
+            // `+` 开这一行登记表单（一行 = 一条登记）；「管理」跳设置窗口的对应 tab。
+            if matches!(group, Group::Source | Group::File) {
+                let add_shared = self.shared.clone();
+                let add_leaf = match group {
+                    Group::Source => "data-objects-group-add-source",
+                    _ => "data-objects-group-add-file",
+                };
+                header = header.hover_action(
+                    Button::new(add_leaf)
+                        .ghost()
+                        .xsmall()
+                        .icon(gpui_kit::assets::IconName::Plus)
+                        .tooltip(if group == Group::Source {
+                            tr("新增一条源登记（一行 = 一条 ATTACH）")
+                        } else {
+                            tr("新增一条文件源登记（一个 src_<slug> schema）")
+                        })
+                        .on_click(move |_, window, cx| match group {
+                            Group::Source => {
+                                crate::components::add_source::source_form_window::open_source_form(
+                                    add_shared.clone(),
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            }
+                            _ => {
+                                crate::components::add_source::file_form_window::open_file_form_detached(
+                                    add_shared.clone(),
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }),
+                );
+                let manage_shared = self.shared.clone();
+                let tab = if group == Group::Source {
+                    crate::components::add_source::RegTab::Sources
+                } else {
+                    crate::components::add_source::RegTab::Files
+                };
+                header = header.hover_action(
+                    Button::new(if group == Group::Source {
+                        "data-objects-group-manage-source"
+                    } else {
+                        "data-objects-group-manage-file"
+                    })
+                    .ghost()
+                    .xsmall()
+                    .icon(gpui_kit::assets::IconName::Settings2)
+                    .tooltip(if group == Group::Source {
+                        tr("管理：数据源设置 · 源")
+                    } else {
+                        tr("管理：数据源设置 · 文件")
+                    })
+                    .on_click(move |_, window, cx| {
+                        crate::components::registry_settings::open_registry_settings(
+                            manage_shared.clone(),
+                            tab,
+                            window,
+                            cx,
+                        );
+                    }),
+                );
+            }
+
             let header = div()
                 .flex_none()
                 .pl_1p5()
                 .bg(colors.group_box)
-                .child(
-                    tree::GroupHeader::new(
-                        SharedString::from(format!("data-objects-group-{}", group.title())),
-                        group.title(),
-                    )
-                    .debug_selector("data-objects-group-head")
-                    .expanded(!collapsed)
-                    .count(count, colors.muted_foreground)
-                    .hover_background(colors.list_hover)
-                    .on_click(move |_, _, cx| {
-                        sec_entity.update(cx, |tab, cx| tab.toggle_group(group, cx));
-                    }),
-                );
+                .child(header);
 
             // 段内自己滚动：一段很长时不把另外两段挤出视野（用户已接受"三段各自滚动"）
             let mut body = div()
@@ -1158,6 +1248,17 @@ impl DataObjectsTab {
                         ),
                 );
             list = list.child(container);
+            // 源段之后的段全收起、且源段自己也收起：在源段后面撑起弹性空隙，
+            // 让其余段沉底（源段自己钉顶）。源段展开时它自己 `flex_1` 吃满，
+            // 其余段自然被压到底，不需要这枚空隙。
+            if group == Group::Source && collapsed && !others_expanded {
+                list = list.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .debug_selector(|| "data-objects-sink-spacer".to_string()),
+                );
+            }
         }
 
         // 空态按**行**判，不按叶子判：源没展开时叶子数是 0，但段里明明有一行

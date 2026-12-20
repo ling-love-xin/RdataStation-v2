@@ -274,6 +274,9 @@ impl WorkbenchView {
         // 定位交给平台默认（`window_bounds: None` → `display.default_bounds()`，通常居中）：
         // 显式 `Windowed(origin 0,0)` 会被级联偏移钉在屏幕左上角。仅给最小尺寸防过度挤压。
         let mut options = TitleBar::window_options();
+        if let Some(titlebar) = options.titlebar.as_mut() {
+            titlebar.title = Some(gpui_kit::SharedString::from(shared::i18n::tr("设置")));
+        }
         options.window_min_size = Some(gpui::Size::new(
             gpui::Pixels::from(workbench_shell::ui::SETTINGS_WINDOW_MIN_WIDTH),
             gpui::Pixels::from(workbench_shell::ui::SETTINGS_WINDOW_MIN_HEIGHT),

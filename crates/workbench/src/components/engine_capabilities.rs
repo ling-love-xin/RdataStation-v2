@@ -131,6 +131,9 @@ pub(crate) fn open(
         cx,
     )));
     options.window_min_size = Some(size(px(WINDOW_MIN_WIDTH), px(WINDOW_MIN_HEIGHT)));
+    if let Some(titlebar) = options.titlebar.as_mut() {
+        titlebar.title = Some(gpui_kit::SharedString::from(shared::i18n::tr("引擎能力")));
+    }
 
     let view_slot: Rc<RefCell<Option<Entity<EngineCapabilitiesWindow>>>> =
         Rc::new(RefCell::new(None));

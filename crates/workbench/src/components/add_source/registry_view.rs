@@ -47,9 +47,11 @@ const MSG_H: f32 = 112.0;
 #[derive(Clone)]
 pub struct RegistryActions {
     pub on_tab: Rc<dyn Fn(RegTab, &mut Window, &mut App)>,
-    /// 「增加源」：宿主开表单弹窗（选接入形态 → 类型 → 参数）
+    /// 「增加源」：宿主开登记行表单窗口（一行 = 一条 ATTACH）
     pub on_add_source: Rc<dyn Fn(&mut Window, &mut App)>,
-    /// 「增加秘密」：宿主开凭据表单弹窗
+    /// 「增加文件源」：宿主开文件登记行表单窗口
+    pub on_add_file: Rc<dyn Fn(&mut Window, &mut App)>,
+    /// 「增加秘密」：宿主开凭据表单窗口
     pub on_add_cred: Rc<dyn Fn(&mut Window, &mut App)>,
     pub on_edit_source: Rc<dyn Fn(&str, &mut Window, &mut App)>,
     pub on_toggle_source: Rc<dyn Fn(&str, bool, &mut Window, &mut App)>,
@@ -57,6 +59,8 @@ pub struct RegistryActions {
     /// 手挂 / 手卸：登记表不用等重新进项目，当场 ATTACH / DETACH
     pub on_mount_source: Rc<dyn Fn(&str, &mut Window, &mut App)>,
     pub on_unmount_source: Rc<dyn Fn(&str, &mut Window, &mut App)>,
+    pub on_edit_file: Rc<dyn Fn(&str, &mut Window, &mut App)>,
+    pub on_delete_file: Rc<dyn Fn(&str, &mut Window, &mut App)>,
     pub on_edit_cred: Rc<dyn Fn(&str, &mut Window, &mut App)>,
     pub on_delete_cred: Rc<dyn Fn(&str, &mut Window, &mut App)>,
 }
@@ -117,43 +121,38 @@ pub fn registry_page(
 ) -> impl IntoElement {
     let tab = model.tab;
     let add_source = actions.clone();
+    let add_file = actions.clone();
     let add_cred = actions.clone();
     let tab_click = actions.clone();
 
-    // 工具条：当前 tab 的主按钮放前面；另一个 tab 的按钮降成 ghost
-    let primary = match tab {
-        RegTab::Sources => Button::new("reg-add-source")
-            .small()
-            .label(tr("增加源"))
-            .on_click(move |_event, window, cx| (add_source.on_add_source)(window, cx)),
-        RegTab::Creds => Button::new("reg-add-cred")
-            .small()
-            .label(tr("增加秘密"))
-            .on_click(move |_event, window, cx| (add_cred.on_add_cred)(window, cx)),
+    // 工具条：当前 tab 的主按钮（`ToolbarGroup` 要求 `Sizable`，所以每个 tab 各建一条）
+    let tools = match tab {
+        RegTab::Sources => Toolbar::new("add-source-registry-tools").child(
+            ToolbarGroup::new("add-source-registry-tools-group").child(
+                Button::new("reg-add-source")
+                    .small()
+                    .label(tr("增加源"))
+                    .on_click(move |_event, window, cx| (add_source.on_add_source)(window, cx)),
+            ),
+        ),
+        RegTab::Files => Toolbar::new("add-source-registry-tools").child(
+            ToolbarGroup::new("add-source-registry-tools-group").child(
+                Button::new("reg-add-file")
+                    .small()
+                    .label(tr("增加文件源"))
+                    .on_click(move |_event, window, cx| (add_file.on_add_file)(window, cx)),
+            ),
+        ),
+        RegTab::Creds => Toolbar::new("add-source-registry-tools").child(
+            ToolbarGroup::new("add-source-registry-tools-group").child(
+                Button::new("reg-add-cred")
+                    .small()
+                    .label(tr("增加秘密"))
+                    .on_click(move |_event, window, cx| (add_cred.on_add_cred)(window, cx)),
+            ),
+        ),
+        RegTab::Cloud => Toolbar::new("add-source-registry-tools"),
     };
-    let secondary = match tab {
-        RegTab::Sources => Button::new("reg-add-cred-ghost")
-            .small()
-            .ghost()
-            .label(tr("增加秘密"))
-            .on_click({
-                let actions = actions.clone();
-                move |_event, window, cx| (actions.on_add_cred)(window, cx)
-            }),
-        RegTab::Creds => Button::new("reg-add-source-ghost")
-            .small()
-            .ghost()
-            .label(tr("增加源"))
-            .on_click({
-                let actions = actions.clone();
-                move |_event, window, cx| (actions.on_add_source)(window, cx)
-            }),
-    };
-    let tools = Toolbar::new("add-source-registry-tools").child(
-        ToolbarGroup::new("add-source-registry-tools-group")
-            .child(primary)
-            .child(secondary),
-    );
 
     let tabs = TabBar::new("add-source-registry-tabs")
         .underline()
@@ -161,11 +160,15 @@ pub fn registry_page(
         .on_click(move |&index, window, cx| {
             (tab_click.on_tab)(RegTab::from_index(index), window, cx);
         })
-        .child(Tab::new().label(format!("源登记（{}）", model.rows().len())))
-        .child(Tab::new().label(format!("凭据（{}）", model.creds().len())));
+        .child(Tab::new().label(format!("源（{}）", model.rows().len())))
+        .child(Tab::new().label(format!("文件（{}）", model.files().len())))
+        .child(Tab::new().label(tr("云")))
+        .child(Tab::new().label(format!("秘密（{}）", model.creds().len())));
 
     let body = match tab {
         RegTab::Sources => sources_table(model, theme, actions).into_any_element(),
+        RegTab::Files => files_table(model, theme, actions).into_any_element(),
+        RegTab::Cloud => cloud_placeholder(theme).into_any_element(),
         RegTab::Creds => creds_table(model, theme, actions).into_any_element(),
     };
 
@@ -395,6 +398,127 @@ fn sources_table(model: &RegistryModel, theme: &Theme, actions: RegistryActions)
         .child(
             div()
                 .id("add-source-registry-sources")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scrollbar()
+                .child(rows),
+        )
+}
+
+/// 云 tab：暂无表（会话里存在的云凭据按 scope 自动命中，不挂任何源）。
+fn cloud_placeholder(theme: &Theme) -> impl IntoElement {
+    div()
+        .v_flex()
+        .w_full()
+        .flex_1()
+        .min_h_0()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.colors.border)
+        .bg(theme.colors.list)
+        .child(
+            div().flex_1().min_h_0().p_4().child(empty_block(
+                "云：等待后期实现",
+                "云凭据按 scope 在会话里自动命中，本面板暂不登记云源；云凭据本身在「秘密」tab 维护。",
+            )),
+        )
+}
+
+/// 文件源表：一行 = `analysis_file_sources` 一行（一个 `src_<slug>` schema 的来源）。
+fn files_table(model: &RegistryModel, theme: &Theme, actions: RegistryActions) -> impl IntoElement {
+    let files = model.files();
+    let head = div()
+        .h_flex()
+        .w_full()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .py_1()
+        .border_b_1()
+        .border_color(theme.colors.border)
+        .child(head_text("显示名", theme, Some(COL_ALIAS)))
+        .child(head_text("schema", theme, Some(COL_ALIAS)))
+        .child(head_text("根路径", theme, None))
+        .child(head_text("产物数", theme, Some(COL_TYPE)))
+        .child(head_text("操作", theme, Some(COL_ACTIONS)));
+
+    let mut rows = div().v_flex().w_full().gap_1().p_1();
+    if files.is_empty() {
+        rows = rows.child(empty_block(
+            "还没有文件源",
+            "点上面的「增加文件源」登记一行：选根路径 → 一个 src_<slug> schema",
+        ));
+    }
+    for file in files {
+        let id = file.id.clone();
+        let (id_e, id_d) = (id.clone(), id.clone());
+        let actions_edit = actions.clone();
+        let actions_delete = actions.clone();
+        let roots = if file.roots.is_empty() {
+            tr("（空：没有根路径）").to_string()
+        } else {
+            file.roots.join(" · ")
+        };
+        let ops = div()
+            .h_flex()
+            .w(rems(COL_ACTIONS))
+            .flex_none()
+            .gap_1()
+            .items_center()
+            .child(
+                Button::new(SharedString::from(format!("reg-file-edit-{id}")))
+                    .xsmall()
+                    .ghost()
+                    .label(tr("修改"))
+                    .on_click(move |_event, window, cx| {
+                        (actions_edit.on_edit_file)(&id_e, window, cx)
+                    }),
+            )
+            .child(
+                Button::new(SharedString::from(format!("reg-file-del-{id}")))
+                    .xsmall()
+                    .ghost()
+                    .label(tr("删除"))
+                    .on_click(move |_event, window, cx| {
+                        (actions_delete.on_delete_file)(&id_d, window, cx)
+                    }),
+            );
+
+        rows = rows.child(
+            div()
+                .h_flex()
+                .w_full()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .bg(theme.colors.background)
+                .child(cell_text(file.display_name.clone(), theme, Some(COL_ALIAS)))
+                .child(cell_text(file.schema_name.clone(), theme, Some(COL_ALIAS)))
+                .child(div().flex_1().min_w_0().child(cell_text(roots, theme, None)))
+                .child(cell_text(
+                    file.table_count.to_string(),
+                    theme,
+                    Some(COL_TYPE),
+                ))
+                .child(ops),
+        );
+    }
+
+    div()
+        .v_flex()
+        .w_full()
+        .flex_1()
+        .min_h_0()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.colors.border)
+        .bg(theme.colors.list)
+        .child(head)
+        .child(
+            div()
+                .id("add-source-registry-files")
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scrollbar()

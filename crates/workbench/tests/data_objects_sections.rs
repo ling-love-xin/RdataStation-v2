@@ -145,6 +145,51 @@ fn expanded_section_takes_the_rest_and_collapsed_ones_sink_to_bottom(_cx: &mut T
 
 /// 记录一次实测数字：失败信息里能直接看到四段矩形（排查用，不做断言）
 #[gpui_kit::test]
+fn collapsed_source_stays_on_top_while_the_rest_sink(_cx: &mut TestAppContext) {
+    let (cx, harness) = open(_cx);
+
+    // 源段收起，其余三段也收起：源段钉在列表区顶部，表 / 文件 / 云沉到底
+    harness.update(cx, |harness, cx| {
+        harness.tab.update(cx, |tab, cx| {
+            tab.set_collapsed(
+                vec![Group::Source, Group::Table, Group::File, Group::Cloud],
+                cx,
+            )
+        });
+    });
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+
+    let (frame_top, frame_bottom) =
+        bounds(cx, "data-objects-list-frame").expect("列表区有高度");
+    let (source_top, source_bottom) = section(cx, Group::Source);
+    let (table_top, _table_bottom) = section(cx, Group::Table);
+    let (cloud_top, cloud_bottom) = section(cx, Group::Cloud);
+
+    assert!(
+        (source_top - frame_top).abs() <= 2.0,
+        "源段收起时应钉在列表区顶({frame_top})，实得 {source_top}"
+    );
+    assert!(
+        table_top > source_bottom,
+        "表段应在源段之后（源底 {source_bottom}，表顶 {table_top}）"
+    );
+    assert!(
+        (frame_bottom - cloud_bottom).abs() <= 2.0,
+        "其余段应沉底：云底 {cloud_bottom}，列表区底 {frame_bottom}"
+    );
+    assert!(
+        cloud_top > source_bottom + 40.0,
+        "沉底后云段不该紧贴源段（源底 {source_bottom}，云顶 {cloud_top}）"
+    );
+}
+
+/// 记录一次实测数字：失败信息里能直接看到四段矩形（排查用，不做断言）
+#[gpui_kit::test]
 fn dump_section_rects(_cx: &mut TestAppContext) {
     let (cx, _harness) = open(_cx);
     for id in [

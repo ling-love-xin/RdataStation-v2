@@ -34,6 +34,8 @@ pub mod nav_host;
 pub mod object_props;
 pub mod object_mask_dialog;
 pub mod project_host;
+/// 数据源设置窗口（源 / 文件 / 云 / 秘密 四 tab 的登记行 CRUD）
+pub mod registry_settings;
 pub mod resource_host;
 pub mod result_set_actions;
 pub mod saved_view_dialog;

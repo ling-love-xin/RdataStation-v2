@@ -13,12 +13,9 @@ use std::rc::Rc;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _};
 use gpui_kit::{
-    div, px, rems, App, AppContext as _, IntoElement, ParentElement as _, SharedString,
-    Styled as _, Window,
+    div, px, rems, App, IntoElement, ParentElement as _, SharedString, Styled as _, Window,
 };
 use shared::i18n::tr;
 
@@ -38,21 +35,157 @@ fn project_db(shared: &Shared) -> Result<rusqlite::Connection, String> {
         .map_err(|error| format!("打开项目库失败：{error}"))
 }
 
-/// 从项目库整体重读三个面（源 / 凭据 / 现状）。
+/// 从项目库整体重读四个面（源 / 文件源 / 凭据 / 现状）。
 pub fn load(shared: &Shared, model: &Rc<RefCell<RegistryModel>>) {
     let result = (|| -> Result<(), String> {
         let conn = project_db(shared)?;
         let rows = engine::persistence::attach_sources::list(&conn)
             .map_err(|error| format!("读登记失败：{error}"))?;
+        let files = engine::persistence::analysis_file_sources::list(&conn)
+            .map_err(|error| format!("读文件源失败：{error}"))?;
         let creds = engine::persistence::credentials::list(&conn)
             .map_err(|error| format!("读凭据失败：{error}"))?;
         let states = engine::persistence::mount_state::list(&conn)
             .map_err(|error| format!("读挂载现状失败：{error}"))?;
-        model.borrow_mut().load(rows, creds, states);
+        model.borrow_mut().load(rows, files, creds, states);
         Ok(())
     })();
     if let Err(reason) = result {
         model.borrow_mut().note(reason);
+    }
+}
+
+/// 登记页 / 设置页 / 密钥窗共用的动作表：这里只接线，规则都在下面各个 `fn`。
+pub fn actions(
+    shared: Shared,
+    model: Rc<RefCell<RegistryModel>>,
+) -> super::registry_view::RegistryActions {
+    use super::registry_view::RegistryActions;
+
+    RegistryActions {
+        on_tab: {
+            let model = model.clone();
+            let shared = shared.clone();
+            Rc::new(move |tab, _window, cx| {
+                model.borrow_mut().set_tab(tab);
+                shared.notify_host(cx);
+            })
+        },
+        on_add_source: {
+            let shared = shared.clone();
+            let model = model.clone();
+            Rc::new(move |window, cx| open_source_form(window, cx, shared.clone(), model.clone()))
+        },
+        on_add_file: {
+            let shared = shared.clone();
+            let model = model.clone();
+            Rc::new(move |window, cx| {
+                super::file_form_window::open_file_form(shared.clone(), model.clone(), None, window, cx)
+            })
+        },
+        on_add_cred: {
+            let shared = shared.clone();
+            let model = model.clone();
+            Rc::new(move |window, cx| {
+                open_cred_picker(window, cx, shared.clone(), model.clone())
+            })
+        },
+        on_edit_source: {
+            let shared = shared.clone();
+            let model = model.clone();
+            Rc::new(move |id, window, cx| {
+                open_source_edit(window, cx, shared.clone(), model.clone(), id)
+            })
+        },
+        on_toggle_source: {
+            let shared = shared.clone();
+            let model = model.clone();
+            Rc::new(move |id, enabled, _window, cx| {
+                set_enabled(&shared, &model, id, enabled);
+                shared.notify_host(cx);
+            })
+        },
+        on_delete_source: {
+            let shared = shared.clone();
+            let model = model.clone();
+            Rc::new(move |id, _window, cx| {
+                delete_source(&shared, &model, id);
+                shared.notify_host(cx);
+            })
+        },
+        on_mount_source: {
+            let shared = shared.clone();
+            let model = model.clone();
+            Rc::new(move |id, _window, cx| {
+                match mount(&shared, &model, id) {
+                    Ok(message) => model.borrow_mut().note(message),
+                    Err(reason) => model.borrow_mut().note(reason),
+                }
+                shared.notify_host(cx);
+            })
+        },
+        on_unmount_source: {
+            let shared = shared.clone();
+            let model = model.clone();
+            Rc::new(move |id, _window, cx| {
+                unmount(&shared, &model, id);
+                shared.notify_host(cx);
+            })
+        },
+        on_edit_file: {
+            let shared = shared.clone();
+            let model = model.clone();
+            Rc::new(move |id, window, cx| {
+                super::file_form_window::open_file_form(
+                    shared.clone(),
+                    model.clone(),
+                    Some(id.to_string()),
+                    window,
+                    cx,
+                )
+            })
+        },
+        on_delete_file: {
+            let shared = shared.clone();
+            let model = model.clone();
+            Rc::new(move |id, _window, cx| {
+                if let Err(reason) = delete_file(&shared, &model, id) {
+                    model.borrow_mut().note(reason);
+                }
+                shared.notify_host(cx);
+            })
+        },
+        on_edit_cred: {
+            let shared = shared.clone();
+            let model = model.clone();
+            Rc::new(move |id, window, cx| {
+                // 类型的键集不一样：先在库里认出行，再把整行交给凭据表单（留空 = 不改密文）
+                let Some(cred) = project_db(&shared)
+                    .ok()
+                    .and_then(|conn| engine::persistence::credentials::find(&conn, id).ok().flatten())
+                else {
+                    model.borrow_mut().note("这条凭据已经不在了");
+                    return;
+                };
+                let kind = cred.secret_type.clone();
+                crate::components::cred_manager::open_cred_form_window(
+                    shared.clone(),
+                    model.clone(),
+                    &kind,
+                    Some(cred),
+                    window,
+                    cx,
+                );
+            })
+        },
+        on_delete_cred: {
+            let shared = shared.clone();
+            let model = model.clone();
+            Rc::new(move |id, _window, cx| {
+                delete_cred(&shared, &model, id);
+                shared.notify_host(cx);
+            })
+        },
     }
 }
 
@@ -159,6 +292,29 @@ pub fn unmount(shared: &Shared, model: &Rc<RefCell<RegistryModel>>, id: &str) {
     model.borrow_mut().note(match result {
         Ok(message) | Err(message) => message,
     });
+}
+
+/// 删一条文件源登记：只删这一行；会话里已经建出来的 `src_<slug>` schema 要等重建/重进项目才消失。
+pub fn delete_file(
+    shared: &Shared,
+    model: &Rc<RefCell<RegistryModel>>,
+    id: &str,
+) -> Result<String, String> {
+    let name = model
+        .borrow()
+        .file(id)
+        .map(|row| row.display_name.clone())
+        .unwrap_or_else(|| id.to_string());
+    let conn = project_db(shared)?;
+    let hit = engine::persistence::analysis_file_sources::delete(&conn, id)
+        .map_err(|error| format!("删文件源失败：{error}"))?;
+    if !hit {
+        return Err("这一行已经不在了".to_string());
+    }
+    model.borrow_mut().delete_file(id);
+    let message = format!("已删除文件源「{name}」：会话里已建出的 schema 要重建才消失");
+    model.borrow_mut().note(message.clone());
+    Ok(message)
 }
 
 /// 删除凭据：被引用则拒（给引用数），云凭据直接删并留一句提示。
@@ -321,463 +477,34 @@ pub(crate) fn save_cred(
     Ok(format!("{message}：{}", cred.display_name))
 }
 
-/// 「增加源」：一张表单直接落一行登记（用户口径：这块就是表单，不做长向导）。
+/// 「增加源」：开一张**真实小窗**表单（一行 = 一条登记，下方带 ATTACH 预览）。
 ///
-/// 五个格子：别名 / 类型 / 接入形态 / ATTACH 前原文 / AS 后选项，外加"挂哪条凭据"。
-/// 保存 = `analysis_attach_sources` 一行；要真挂上，再用行内「挂载」。
+/// 表单与落库都在 `source_form_window`（insert / update 直写 `analysis_attach_sources`）；
+/// 这里保留旧签名好让登记页 / 面板两处调用点先不动，`model` 不再需要——
+/// 保存后靠 `Shared::notify_host` 让登记页重新读库。
 pub fn open_source_form(
     window: &mut Window,
     cx: &mut App,
     shared: Shared,
-    model: Rc<RefCell<RegistryModel>>,
+    _model: Rc<RefCell<RegistryModel>>,
 ) {
-    use engine::persistence::attach_sources::{CONN_KINDS, DATA_TYPES};
-
-    let creds: Vec<(String, String)> = model
-        .borrow()
-        .creds()
-        .iter()
-        .map(|cred| (cred.id.clone(), cred.display_name.clone()))
-        .collect();
-
-    let alias_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("别名（ASCII，ATTACH 后的名字）")));
-    let type_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("类型")));
-    type_input.update(cx, |state, cx| state.set_value("duckdb", window, cx));
-    let kind_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("接入形态")));
-    kind_input.update(cx, |state, cx| state.set_value("dbfile", window, cx));
-    let before_input = cx.new(|cx| {
-        InputState::new(window, cx).placeholder(tr("ATTACH 前的原文：路径 / DSN / ''（空则用 secret）"))
-    });
-    let after_input = cx.new(|cx| {
-        InputState::new(window, cx).placeholder(tr(r#"AS 后选项 JSON，如 {"read_only":true}"#))
-    });
-    after_input.update(cx, |state, cx| state.set_value("{}", window, cx));
-    let cred_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("凭据")));
-    cred_input.update(cx, |state, cx| state.set_value(tr("不挂凭据").to_string(), window, cx));
-
-    let selection: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
-
-    window.open_dialog(cx, move |dialog, _window, cx| {
-        let theme = cx.theme().clone();
-
-        let type_pick = {
-            let input_pick = type_input.clone();
-            Button::new("src-new-type-pick")
-                .ghost()
-                .small()
-                .dropdown_caret(true)
-                .label(tr("选类型"))
-                .dropdown_menu(move |menu, _, _| {
-                    let mut menu = menu;
-                    for data_type in DATA_TYPES {
-                        let input_use = input_pick.clone();
-                        menu = menu.item(PopupMenuItem::new(data_type).on_click(
-                            move |_, window, cx| {
-                                input_use.update(cx, |input, cx| {
-                                    input.set_value(data_type, window, cx)
-                                });
-                            },
-                        ));
-                    }
-                    menu
-                })
-        };
-        let kind_pick = {
-            let input_pick = kind_input.clone();
-            Button::new("src-new-kind-pick")
-                .ghost()
-                .small()
-                .dropdown_caret(true)
-                .label(tr("选接入形态"))
-                .dropdown_menu(move |menu, _, _| {
-                    let mut menu = menu;
-                    for conn_kind in CONN_KINDS {
-                        let input_use = input_pick.clone();
-                        let label = if conn_kind == "dbfile" {
-                            "库文件（sqlite / duckdb 文件）"
-                        } else {
-                            "连接（postgres / mysql / oracle …）"
-                        };
-                        menu = menu.item(PopupMenuItem::new(label).on_click(
-                            move |_, window, cx| {
-                                input_use.update(cx, |input, cx| {
-                                    input.set_value(conn_kind, window, cx)
-                                });
-                            },
-                        ));
-                    }
-                    menu
-                })
-        };
-        let cred_pick = {
-            let input_pick = cred_input.clone();
-            let selection_pick = selection.clone();
-            let creds_pick = creds.clone();
-            Button::new("src-new-cred-pick")
-                .ghost()
-                .small()
-                .dropdown_caret(true)
-                .label(tr("选择凭据"))
-                .dropdown_menu(move |menu, _, _| {
-                    let mut menu = {
-                        let input_new = input_pick.clone();
-                        let selection_new = selection_pick.clone();
-                        menu.item(
-                            PopupMenuItem::new(tr("不挂凭据")).on_click(move |_, window, cx| {
-                                *selection_new.borrow_mut() = None;
-                                input_new.update(cx, |input, cx| {
-                                    input.set_value(tr("不挂凭据").to_string(), window, cx)
-                                });
-                            }),
-                        )
-                    };
-                    for (cred_id, label) in &creds_pick {
-                        let input_use = input_pick.clone();
-                        let selection_use = selection_pick.clone();
-                        let cred_id = cred_id.clone();
-                        let label = label.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(SharedString::from(label.clone())).on_click(
-                                move |_, window, cx| {
-                                    *selection_use.borrow_mut() = Some(cred_id.clone());
-                                    let label = label.clone();
-                                    input_use.update(cx, |input, cx| {
-                                        input.set_value(label.clone(), window, cx)
-                                    });
-                                },
-                            ),
-                        );
-                    }
-                    menu
-                })
-        };
-
-        let row_of = |label: &'static str| {
-            div()
-                .v_flex()
-                .w_full()
-                .gap_1()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.colors.muted_foreground)
-                        .child(tr(label)),
-                )
-        };
-
-        let body = div()
-            .v_flex()
-            .w_full()
-            .gap_2()
-            .child(
-                row_of("别名")
-                    .child(Input::new(&alias_input))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.colors.muted_foreground)
-                            .child(tr("ATTACH … AS <别名>；面板节点名；不能用保留字")),
-                    ),
-            )
-            .child(
-                row_of("类型")
-                    .child(
-                        div()
-                            .h_flex()
-                            .w_full()
-                            .gap_1()
-                            .child(div().flex_1().min_w(px(0.0)).child(Input::new(&type_input)))
-                            .child(type_pick),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.colors.muted_foreground)
-                            .child(tr("duckdb / sqlite / postgres / mysql / oracle")),
-                    ),
-            )
-            .child(
-                row_of("接入形态")
-                    .child(
-                        div()
-                            .h_flex()
-                            .w_full()
-                            .gap_1()
-                            .child(div().flex_1().min_w(px(0.0)).child(Input::new(&kind_input)))
-                            .child(kind_pick),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.colors.muted_foreground)
-                            .child(tr("库文件必填路径、禁凭据；连接可挂凭据")),
-                    ),
-            )
-            .child(row_of("ATTACH 前（原文）").child(Input::new(&before_input)))
-            .child(row_of("AS 后（选项 JSON）").child(Input::new(&after_input)))
-            .child(
-                row_of("凭据")
-                    .child(
-                        div()
-                            .h_flex()
-                            .w_full()
-                            .items_center()
-                            .gap_1()
-                            .child(div().flex_1().min_w(px(0.0)).child(Input::new(&cred_input)))
-                            .child(cred_pick),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.colors.muted_foreground)
-                            .child(tr("凭据里的口令只以 pwd 存在 keys_enc；不挂凭据 = 原文自带参数")),
-                    ),
-            );
-
-        let alias_save = alias_input.clone();
-        let type_save = type_input.clone();
-        let kind_save = kind_input.clone();
-        let before_save = before_input.clone();
-        let after_save = after_input.clone();
-        let selection_save = selection.clone();
-        let model_save = model.clone();
-        let shared_save = shared.clone();
-        let footer = DialogFooter::new()
-            .child(
-                Button::new("src-new-cancel")
-                    .ghost()
-                    .small()
-                    .label(tr("取消"))
-                    .on_click(|_, window, cx| window.close_dialog(cx)),
-            )
-            .child(
-                Button::new("src-new-save")
-                    .primary()
-                    .small()
-                    .label(tr("登记"))
-                    .on_click(move |_, window, cx| {
-                        let alias = alias_save.read(cx).value().to_string();
-                        let mut row = engine::persistence::attach_sources::AttachSourceRow::draft(
-                            engine::persistence::id_prefix::generate_pid("src"),
-                            alias,
-                        );
-                        row.data_type = type_save.read(cx).value().trim().to_string();
-                        row.conn_kind = kind_save.read(cx).value().trim().to_string();
-                        row.attach_before = before_save.read(cx).value().trim().to_string();
-                        let after = after_save.read(cx).value().trim().to_string();
-                        row.attach_after = if after.is_empty() {
-                            "{}".to_string()
-                        } else {
-                            after
-                        };
-                        row.cred_id = selection_save.borrow().clone();
-                        match save_source(&shared_save, &model_save, row) {
-                            Ok(message) => {
-                                model_save.borrow_mut().note(message);
-                                window.close_dialog(cx);
-                            }
-                            Err(reason) => model_save.borrow_mut().note(reason),
-                        }
-                        shared_save.notify_host(cx);
-                    }),
-            );
-
-        dialog
-            .title(tr("增加源 · 一条登记"))
-            .w(px(640.0))
-            .child(body)
-            .footer(footer)
-            .overlay_closable(false)
-    });
+    crate::components::add_source::source_form_window::open_source_form(shared, None, window, cx);
 }
 
-/// 行内「修改」一条源：别名 / ATTACH 前原文 / AS 后选项 / 挂哪条凭据。
-///
-/// **类型不在这里改**：换类型等于换一条源（原类型决定 secret 的键与扩展），
-/// 要换就删了重登——这里只改"同一类型下的参数"。
+/// 行内「修改」一条源：还是同一张表单，只是带上这一行的 id（别名 / 参数 / 凭据 / 启用位）。
 pub fn open_source_edit(
     window: &mut Window,
     cx: &mut App,
     shared: Shared,
-    model: Rc<RefCell<RegistryModel>>,
+    _model: Rc<RefCell<RegistryModel>>,
     id: &str,
 ) {
-    let Some(row) = model
-        .borrow()
-        .rows()
-        .iter()
-        .find(|row| row.id == id)
-        .cloned()
-    else {
-        model.borrow_mut().note("这一行已经不在了");
-        return;
-    };
-    let creds: Vec<(String, String)> = model
-        .borrow()
-        .creds()
-        .iter()
-        .map(|cred| (cred.id.clone(), cred.display_name.clone()))
-        .collect();
-
-    let alias_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("别名（ASCII）")));
-    alias_input.update(cx, |state, cx| {
-        state.set_value(row.alias.clone(), window, cx)
-    });
-    let before_input =
-        cx.new(|cx| InputState::new(window, cx).placeholder(tr("ATTACH 前的原文（可空）")));
-    before_input.update(cx, |state, cx| {
-        state.set_value(row.attach_before.clone(), window, cx)
-    });
-    let after_input = cx.new(|cx| {
-        InputState::new(window, cx).placeholder(tr(r#"AS 后选项 JSON，如 {"read_only":true}"#))
-    });
-    after_input.update(cx, |state, cx| {
-        state.set_value(row.attach_after.clone(), window, cx)
-    });
-    // 挂哪条凭据：一个只读输入框显示当前值 + 一枚下拉挑选。
-    // 不用"一排高亮按钮"：Dialog 是独立实体，选中的高亮没法从那边的 App 里刷出来。
-    let initial_label = row
-        .cred_id
-        .as_deref()
-        .and_then(|id| creds.iter().find(|(cid, _)| cid == id))
-        .map(|(_, label)| label.clone())
-        .unwrap_or_else(|| tr("不挂凭据").to_string());
-    let cred_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("凭据")));
-    cred_input.update(cx, |state, cx| state.set_value(initial_label, window, cx));
-    let selection: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(row.cred_id.clone()));
-    let base = row.clone();
-    let cred_input_pick = cred_input.clone();
-    let selection_pick = selection.clone();
-    let creds_pick = creds.clone();
-
-    window.open_dialog(cx, move |dialog, _window, cx| {
-        let theme = cx.theme().clone();
-        // Dialog 的渲染闭包是 `Fn`：弹层控件每次现建（它内部只存句柄，不贵）
-        let cred_pick = {
-            let input_pick = cred_input_pick.clone();
-            let selection_pick = selection_pick.clone();
-            let creds_pick = creds_pick.clone();
-            Button::new("src-edit-cred-pick")
-                .ghost()
-                .small()
-                .dropdown_caret(true)
-                .label(tr("选择凭据"))
-                .dropdown_menu(move |menu, _, _| {
-                    let mut menu = {
-                        let input_new = input_pick.clone();
-                        let selection_new = selection_pick.clone();
-                        menu.item(
-                            PopupMenuItem::new(tr("不挂凭据")).on_click(move |_, window, cx| {
-                                *selection_new.borrow_mut() = None;
-                                input_new.update(cx, |input, cx| {
-                                    input.set_value(tr("不挂凭据").to_string(), window, cx)
-                                });
-                            }),
-                        )
-                    };
-                    for (cred_id, label) in &creds_pick {
-                        let input_use = input_pick.clone();
-                        let selection_use = selection_pick.clone();
-                        let cred_id = cred_id.clone();
-                        let label = label.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(SharedString::from(label.clone())).on_click(
-                                move |_, window, cx| {
-                                    *selection_use.borrow_mut() = Some(cred_id.clone());
-                                    let label = label.clone();
-                                    input_use.update(cx, |input, cx| {
-                                        input.set_value(label.clone(), window, cx)
-                                    });
-                                },
-                            ),
-                        );
-                    }
-                    menu
-                })
-        };
-        let body = div()
-            .v_flex()
-            .w_full()
-            .gap_2()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.colors.muted_foreground)
-                    .child(SharedString::from(format!(
-                        "{} · {}（换类型请删了重登）",
-                        base.data_type,
-                        if base.conn_kind == "dbfile" { "库文件" } else { "连接" }
-                    ))),
-            )
-            .child(Input::new(&alias_input))
-            .child(Input::new(&before_input))
-            .child(Input::new(&after_input))
-            .child(
-                div()
-                    .v_flex()
-                    .w_full()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.colors.muted_foreground)
-                            .child(tr("凭据")),
-                    )
-                    .child(
-                        div()
-                            .h_flex()
-                            .w_full()
-                            .items_center()
-                            .gap_1()
-                            .child(div().flex_1().min_w(px(0.0)).child(Input::new(&cred_input)))
-                            .child(cred_pick),
-                    ),
-            );
-
-        let alias_for_save = alias_input.clone();
-        let before_for_save = before_input.clone();
-        let after_for_save = after_input.clone();
-        let base_save = base.clone();
-        let selection_save = selection.clone();
-        let model_save = model.clone();
-        let shared_save = shared.clone();
-        let footer = DialogFooter::new()
-            .child(
-                Button::new("src-edit-cancel")
-                    .ghost()
-                    .small()
-                    .label(tr("取消"))
-                    .on_click(|_, window, cx| window.close_dialog(cx)),
-            )
-            .child(
-                Button::new("src-edit-save")
-                    .primary()
-                    .small()
-                    .label(tr("保存"))
-                    .on_click(move |_, window, cx| {
-                        let mut row = base_save.clone();
-                        row.alias = alias_for_save.read(cx).value().to_string();
-                        row.attach_before = before_for_save.read(cx).value().to_string();
-                        row.attach_after = after_for_save.read(cx).value().to_string();
-                        row.cred_id = selection_save.borrow().clone();
-                        match save_source(&shared_save, &model_save, row) {
-                            Ok(message) => {
-                                model_save.borrow_mut().note(message);
-                                window.close_dialog(cx);
-                            }
-                            Err(reason) => model_save.borrow_mut().note(reason),
-                        }
-                        shared_save.notify_host(cx);
-                    }),
-            );
-
-        dialog
-            .title(SharedString::from(format!("修改源 · {}", base.alias)))
-            .w(px(620.0))
-            .child(body)
-            .footer(footer)
-            .overlay_closable(false)
-    });
+    crate::components::add_source::source_form_window::open_source_form(
+        shared,
+        Some(id.to_string()),
+        window,
+        cx,
+    );
 }
 
 /// 落库一条源（新增 / 改共用）：先过模型校验，再整行写回。

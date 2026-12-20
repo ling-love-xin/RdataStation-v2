@@ -90,6 +90,11 @@ pub fn open_add_source(shared: Shared, _window: &mut Window, cx: &mut App) {
         cx,
     )));
     options.window_min_size = Some(size(px(MIN_WIDTH), px(MIN_HEIGHT)));
+    // 自绘标题栏时 `TitleBar::window_options()` 不带 OS 标题：任务栏 / Alt+Tab 是空白。
+    // 每个真实窗口都得自己写一个（2026-12-21 用户实机指出「用了那么多真实窗口为什么没名字」）。
+    if let Some(titlebar) = options.titlebar.as_mut() {
+        titlebar.title = Some(gpui_kit::SharedString::from(tr("添加数据源")));
+    }
 
     let view_slot: Rc<RefCell<Option<Entity<AddSourceWindow>>>> = Rc::new(RefCell::new(None));
     let view_slot_in = view_slot.clone();
@@ -279,6 +284,47 @@ impl AddSourceWindow {
                 rebind(cx);
             })
         };
+        let on_add_file = {
+            let shared = shared.clone();
+            let model = model.clone();
+            let rebind = rebind.clone();
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                super::file_form_window::open_file_form(
+                    shared.clone(),
+                    model.clone(),
+                    None,
+                    window,
+                    cx,
+                );
+                rebind(cx);
+            })
+        };
+        let on_edit_file = {
+            let shared = shared.clone();
+            let model = model.clone();
+            let rebind = rebind.clone();
+            Rc::new(move |id: &str, window: &mut Window, cx: &mut App| {
+                super::file_form_window::open_file_form(
+                    shared.clone(),
+                    model.clone(),
+                    Some(id.to_string()),
+                    window,
+                    cx,
+                );
+                rebind(cx);
+            })
+        };
+        let on_delete_file = {
+            let shared = shared.clone();
+            let model = model.clone();
+            let rebind = rebind.clone();
+            Rc::new(move |id: &str, _window: &mut Window, cx: &mut App| {
+                if let Err(reason) = registry_host::delete_file(&shared, &model, id) {
+                    model.borrow_mut().note(reason);
+                }
+                rebind(cx);
+            })
+        };
         let on_edit_cred = {
             let shared = shared.clone();
             let model = model.clone();
@@ -316,12 +362,15 @@ impl AddSourceWindow {
         RegistryActions {
             on_tab,
             on_add_source,
+            on_add_file,
             on_add_cred,
             on_edit_source,
             on_toggle_source,
             on_delete_source,
             on_mount_source,
             on_unmount_source,
+            on_edit_file,
+            on_delete_file,
             on_edit_cred,
             on_delete_cred,
         }

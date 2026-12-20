@@ -7,9 +7,11 @@
 //! 加源是设计器（三栏 + 列映射 + SQL 预览），要能拖边框改大小；`dialog.rs` 只剩各步内容。
 
 pub mod dialog;
+pub mod file_form_window;
 pub mod registry_host;
 pub mod registry_model;
 pub mod registry_view;
+pub mod source_form_window;
 pub mod state;
 pub mod window;
 

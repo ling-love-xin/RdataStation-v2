@@ -50,6 +50,9 @@ pub fn open_cred_manager(shared: Shared, _window: &mut Window, cx: &mut App) {  
     }
 
     let mut options = TitleBar::window_options();
+    if let Some(titlebar) = options.titlebar.as_mut() {
+        titlebar.title = Some(gpui_kit::SharedString::from(shared::i18n::tr("密钥")));
+    }
     options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
         None,
         size(px(DEFAULT_WIDTH), px(DEFAULT_HEIGHT)),
@@ -93,6 +96,13 @@ pub fn open_cred_form_window(
     cx: &mut App,
 ) {
     let mut options = TitleBar::window_options();
+    if let Some(titlebar) = options.titlebar.as_mut() {
+        titlebar.title = Some(gpui_kit::SharedString::from(format!(
+            "{} · {}",
+            shared::i18n::tr("凭据"),
+            kind
+        )));
+    }
     options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
         None,
         size(px(560.0), px(560.0)),
@@ -479,12 +489,15 @@ impl CredManagerWindow {
         RegistryActions {
             on_tab: noop_tab,
             on_add_source: noop_add.clone(),
+            on_add_file: noop_add,
             on_add_cred,
             on_edit_source: noop_id.clone(),
             on_toggle_source: noop_toggle,
             on_delete_source: noop_id.clone(),
             on_mount_source: noop_id.clone(),
             on_unmount_source: noop_id.clone(),
+            on_edit_file: noop_id.clone(),
+            on_delete_file: noop_id.clone(),
             on_edit_cred,
             on_delete_cred,
         }
