@@ -523,7 +523,7 @@ impl AddSourceWindow {
         let view = self.view.clone();
         move |window, cx| {
             if let Some(view) = view.upgrade() {
-                let _ = view.update(cx, |this, cx| this.close(window, cx));
+                view.update(cx, |this, cx| this.close(window, cx));
             }
         }
     }

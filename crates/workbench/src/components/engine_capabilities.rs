@@ -278,10 +278,10 @@ fn passes(entry: &ExtensionEntry, filter: CapFilter, needle: &str) -> bool {
     if entry.name.to_lowercase().contains(&needle) {
         return true;
     }
-    if let Some(description) = entry.description.as_ref() {
-        if description.to_lowercase().contains(&needle) {
-            return true;
-        }
+    if let Some(description) = entry.description.as_ref()
+        && description.to_lowercase().contains(&needle)
+    {
+        return true;
     }
     ability_of(&entry.name)
         .map(|ability| ability.label().to_lowercase().contains(&needle))
@@ -394,7 +394,7 @@ impl EngineCapabilitiesWindow {
         // 会一个显示 A、一个读 B）
         let (name, ops) = {
             let panel = self.manager.read(cx);
-            let snapshot = Snapshot::read(&panel);
+            let snapshot = Snapshot::read(panel);
             let ops = panel.extension_board().ops_version;
             let needle = self.query.read(cx).value().to_string();
             let visible = snapshot.visible(self.filter, &needle);
@@ -820,16 +820,16 @@ impl EngineCapabilitiesWindow {
                 cx.notify();
             }));
         // 偏差一句话只在选中的那一行提示（每行都挂 tooltip 会把列表变成噪声）
-        if selected {
-            if let Some(drift) = entry.drift.as_ref() {
-                row = row.child(
-                    div()
-                        .flex_none()
-                        .text_xs()
-                        .text_color(tone)
-                        .child(SharedString::from(drift.label())),
-                );
-            }
+        if selected
+            && let Some(drift) = entry.drift.as_ref()
+        {
+            row = row.child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(tone)
+                    .child(SharedString::from(drift.label())),
+            );
         }
         row.into_any_element()
     }

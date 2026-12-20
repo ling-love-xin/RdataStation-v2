@@ -380,7 +380,7 @@ mod tests {
         let cred_id = attach.cred_id.expect("cred_id 回填");
         let cred = credentials::find(&c, &cred_id).expect("find").expect("cred");
         assert_eq!(cred.secret_type, "postgres");
-        assert!(cred.is_cloud() == false, "数据库凭据不是云类");
+        assert!(!cred.is_cloud(), "数据库凭据不是云类");
         let keys = credentials::decode_keys(&cred.keys_enc).expect("decode");
         assert_eq!(keys.fields.get("host").map(String::as_str), Some("db.local"));
         assert_eq!(keys.fields.get("port").map(String::as_str), Some("5432"));
@@ -405,7 +405,7 @@ mod tests {
             .expect("cred");
         let keys = credentials::decode_keys(&cred.keys_enc).expect("decode");
         assert_eq!(keys.fields.get("service_name").map(String::as_str), Some("ORCLPDB1"));
-        assert!(keys.fields.get("database").is_none());
+        assert!(!keys.fields.contains_key("database"));
     }
 
     #[test]

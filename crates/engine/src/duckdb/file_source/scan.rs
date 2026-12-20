@@ -32,11 +32,13 @@ const MAX_SKIPPED_ROWS: usize = 200;
 /// `draft` 只用到 `roots` / `recurse` / `excludes` / `read_non_data`；
 /// 产出的组一律按 `GroupDraft::new` 的默认形态，组内形态由 UI 再改。
 pub fn scan(draft: &Draft) -> ScanReport {
-    let mut report = ScanReport::default();
-    // 只读清单、不联网：excel 组能不能选形态由它决定
-    report.excel_ready = crate::duckdb::extensions::ability_available(
-        crate::duckdb::extensions::ExtensionAbility::Excel,
-    );
+    let mut report = ScanReport {
+        // 只读清单、不联网：excel 组能不能选形态由它决定
+        excel_ready: crate::duckdb::extensions::ability_available(
+            crate::duckdb::extensions::ExtensionAbility::Excel,
+        ),
+        ..ScanReport::default()
+    };
     let roots = dedupe_roots(&draft.roots, &mut report.issues);
     if roots.is_empty() {
         report

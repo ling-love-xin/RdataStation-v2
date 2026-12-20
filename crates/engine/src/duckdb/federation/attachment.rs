@@ -185,10 +185,10 @@ pub fn build(spec: &AttachSpec) -> Result<String, String> {
     if let Some(kind) = attach_type(&spec.data_type) {
         opts.push(format!("TYPE {kind}"));
     }
-    if let Some(secret) = spec.secret_name.as_deref().map(str::trim) {
-        if !secret.is_empty() {
-            opts.push(format!("SECRET {secret}"));
-        }
+    if let Some(secret) = spec.secret_name.as_deref().map(str::trim)
+        && !secret.is_empty()
+    {
+        opts.push(format!("SECRET {secret}"));
     }
     // AS 后的自定义选项（TYPE / SECRET 由上面两行唯一决定，READ_ONLY 单独判）
     for (key, value) in &spec.attach_after {

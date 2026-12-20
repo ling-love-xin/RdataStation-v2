@@ -107,8 +107,8 @@ pub fn table_name_for(path: &str, taken: &[String]) -> String {
 /// 合并档的表名：`<父目录名>_<组>`（父目录折不出东西时 `<组>_all`）。
 pub fn union_table_name(group: &GroupDraft, taken: &[String]) -> String {
     let parent = group
-        .files
-        .first()
+        .selected()
+        .next()
         .and_then(|file| std::path::Path::new(&file.path).parent())
         .and_then(|parent| parent.file_name())
         .map(|name| slug(&name.to_string_lossy()))
@@ -166,14 +166,14 @@ fn layout_group(group: &GroupDraft, schema: &str, taken: &mut Vec<String>) -> Ve
             out.push(make_object(schema, form, name, union_select(group)));
         }
         Shape::PerFile => {
-            for file in &group.files {
+            for file in group.selected() {
                 let name = table_name_for(&file.path, taken);
                 taken.push(name.clone());
                 out.push(make_object(
                     schema,
                     form,
                     name,
-                    single_select(group.kind, &file.path),
+                    single_select(group, &file.path),
                 ));
             }
         }
@@ -187,7 +187,7 @@ fn layout_group(group: &GroupDraft, schema: &str, taken: &mut Vec<String>) -> Ve
                     schema,
                     form,
                     name,
-                    union_files(group.kind, &unit.files),
+                    union_files(group, &group.unit_files(unit)),
                 ));
             }
             // 「其他」池：一个文件都不许丢——每文件一张，或全并一张
@@ -197,30 +197,42 @@ fn layout_group(group: &GroupDraft, schema: &str, taken: &mut Vec<String>) -> Ve
                     for path in &pool {
                         let name = table_name_for(path, taken);
                         taken.push(name.clone());
-                        out.push(make_object(schema, form, name, single_select(group.kind, path)));
+                        out.push(make_object(schema, form, name, single_select(group, path)));
                     }
                 }
                 PoolMode::Union => {
                     if !pool.is_empty() {
                         let name = pool_union_name(group.kind, pool.first().map(String::as_str), taken);
                         taken.push(name.clone());
-                        out.push(make_object(schema, form, name, union_files(group.kind, &pool)));
+                        out.push(make_object(schema, form, name, union_files(group, &pool)));
                     }
                 }
             }
         }
         Shape::Lines => {
-            for file in &group.files {
+            let params = params_sql(GroupKind::Text, &group.params);
+            for file in group.selected() {
                 let name = table_name_for(&file.path, taken);
                 taken.push(name.clone());
-                out.push(make_object(schema, form, name, lines_select(&file.path)));
+                out.push(make_object(
+                    schema,
+                    form,
+                    name,
+                    lines_select(&quote_path(&file.path), &params),
+                ));
             }
         }
         Shape::Whole => {
-            for file in &group.files {
+            let params = params_sql(group.kind, &group.params);
+            for file in group.selected() {
                 let name = table_name_for(&file.path, taken);
                 taken.push(name.clone());
-                out.push(make_object(schema, form, name, whole_text_select(&file.path)));
+                out.push(make_object(
+                    schema,
+                    form,
+                    name,
+                    whole_text_select(&quote_path(&file.path), &params),
+                ));
             }
         }
     }
@@ -412,52 +424,187 @@ fn path_list(files: &[String]) -> String {
     }
 }
 
-fn union_select(group: &GroupDraft) -> String {
-    let files: Vec<String> = group.files.iter().map(|file| file.path.clone()).collect();
-    union_files(group.kind, &files)
+/// 读入参数拼进 reader 调用：**只放行该组 allowlist 里的键**，且等于默认值不写。
+fn params_sql(kind: GroupKind, params: &[(String, String)]) -> String {
+    let mut out = String::new();
+    for (key, value) in params {
+        let Some(spec) = kind
+            .param_specs()
+            .iter()
+            .find(|spec| spec.key == key.as_str())
+        else {
+            continue;
+        };
+        let value = value.trim();
+        if value.is_empty() || value == spec.default {
+            continue;
+        }
+        let literal = if spec.is_select() {
+            // 下拉项是我们自己列的固定枚举，直接当标识符写（false / true / auto …）
+            if !spec.options.contains(&value) {
+                continue;
+            }
+            value.to_string()
+        } else if value.chars().all(|ch| ch.is_ascii_digit()) {
+            value.to_string()
+        } else {
+            // 其余自由文本（分隔符 / 编码 / 工作表 / 区域）一律当字符串字面量
+            quote_path(value)
+        };
+        out.push_str(&format!(", {key} = {literal}"));
+    }
+    out
 }
 
-fn union_files(kind: GroupKind, files: &[String]) -> String {
+/// 一组的 reader 调用。`union` 只对能合并的组有意义（`union_by_name + filename`）。
+fn call_for(group: &GroupDraft, files: &[String], union: bool) -> String {
     let list = path_list(files);
-    match kind {
-        GroupKind::Csv => format!(
-            "SELECT * FROM read_csv_auto({list}, union_by_name = true, filename = true)"
-        ),
-        GroupKind::Parquet => {
-            format!("SELECT * FROM read_parquet({list}, union_by_name = true, filename = true)")
-        }
-        GroupKind::Json => {
-            format!("SELECT * FROM read_json_auto({list}, union_by_name = true, filename = true)")
-        }
-        // 编排只对表格组开放；其它组落到这里说明上层放行了不该放的东西，按单文件读兜底。
-        _ => single_select(kind, files.first().map(String::as_str).unwrap_or("")),
+    let extra = if union {
+        ", union_by_name = true, filename = true"
+    } else {
+        ""
+    };
+    let params = params_sql(group.kind, &group.params);
+    match group.kind {
+        GroupKind::Csv => format!("read_csv_auto({list}{extra}{params})"),
+        GroupKind::Parquet => format!("read_parquet({list}{extra}{params})"),
+        GroupKind::Json => format!("read_json_auto({list}{extra}{params})"),
+        // excel 只能一个文件一个调用（`read_xlsx` 不收列表）
+        GroupKind::Excel => format!("read_xlsx({list}{params})"),
+        // read_text 收文件列表，但只有 allow_empty 一个参数
+        GroupKind::Text | GroupKind::NonData => format!("read_text({list}{params})"),
     }
 }
 
-fn single_select(kind: GroupKind, path: &str) -> String {
+/// 表格组按映射投影：保留 / 改名 / `TRY_CAST`。映射为空（或全丢）→ `SELECT *`。
+fn project(group: &GroupDraft, call: &str) -> String {
+    if !group.mapping_active() {
+        return format!("SELECT * FROM {call}");
+    }
+    let mut items: Vec<String> = Vec::new();
+    for map in group.mapping.iter().filter(|map| map.keep) {
+        let target = map.to.trim();
+        if target.is_empty() {
+            continue;
+        }
+        let mut expr = quote_ident(&map.src);
+        if let Some(ty) = map.ty.as_deref().map(str::trim).filter(|ty| !ty.is_empty())
+            && is_safe_type(ty)
+        {
+            expr = format!("TRY_CAST({expr} AS {ty})");
+        }
+        if !target.eq_ignore_ascii_case(&map.src) {
+            expr = format!("{expr} AS {}", quote_ident(target));
+        }
+        items.push(expr);
+    }
+    if items.is_empty() {
+        return format!("SELECT * FROM {call}");
+    }
+    format!("SELECT {} FROM {call}", items.join(", "))
+}
+
+/// 类型文本是拼进 SQL 的：只放过类型名里会出现的字符，`;` / 引号 / `--` 一律视为非法
+/// （非法就退回原类型，不 CAST，也不报错打断整源）。
+pub fn is_safe_type(ty: &str) -> bool {
+    !ty.is_empty()
+        && ty.len() <= 64
+        && ty.chars().all(|ch| {
+            ch.is_ascii_alphanumeric()
+                || matches!(ch, ' ' | ',' | '(' | ')' | '.' | '[' | ']' | '_')
+        })
+}
+
+fn union_select(group: &GroupDraft) -> String {
+    union_files(group, &group.selected_paths())
+}
+
+/// 合并成一表。
+///
+/// 表格组走 `union_by_name + filename`；**非表格组（excel / 文本）reader 不支持合并**，
+/// 兜底是逐文件 `UNION ALL`——宁可让列不一致当场报错，也绝不静默只读第一个文件
+/// （旧实现就是掉进 `single_select` 把其余文件吞掉的）。
+fn union_files(group: &GroupDraft, files: &[String]) -> String {
+    if group.kind.can_union() {
+        return project(group, &call_for(group, files, true));
+    }
+    let parts: Vec<String> = files
+        .iter()
+        .map(|path| single_select(group, path))
+        .collect();
+    if parts.is_empty() {
+        return "SELECT NULL WHERE false".to_string();
+    }
+    parts.join("\nUNION ALL\n")
+}
+
+fn single_select(group: &GroupDraft, path: &str) -> String {
     let quoted = quote_path(path);
+    let kind = group.kind;
     match kind {
-        GroupKind::Csv => format!("SELECT * FROM read_csv_auto({quoted})"),
-        GroupKind::Parquet => format!("SELECT * FROM read_parquet({quoted})"),
-        GroupKind::Excel => format!("SELECT * FROM read_excel({quoted})"),
-        GroupKind::Json => format!("SELECT * FROM read_json_auto({quoted})"),
-        GroupKind::Text | GroupKind::NonData => whole_text_select(path),
+        GroupKind::Text => {
+            let params = params_sql(GroupKind::Text, &group.params);
+            match group.shape {
+                Shape::Whole => whole_text_select(&quoted, &params),
+                _ => lines_select(&quoted, &params),
+            }
+        }
+        GroupKind::NonData => {
+            let params = params_sql(GroupKind::NonData, &group.params);
+            whole_text_select(&quoted, &params)
+        }
+        _ => project(group, &call_for(group, &[path.to_string()], false)),
     }
 }
 
-fn lines_select(path: &str) -> String {
-    let quoted = quote_path(path);
+/// 文本按行展开。
+///
+/// `read_text` **只认 `allow_empty`**：旧写法 `read_text(p, columns = {...})` 在 2.0.1 上
+/// 必报 `Binder Error: Invalid named parameter "columns"`。它自带的固定列就是
+/// `filename / content / size / last_modified`，投影只能在 SELECT 层做。
+/// 拆行用 `string_split_regex('\r?\n')`：Windows 的 CRLF 用 `chr(10)` 拆会留一个 `\r`。
+fn lines_select(quoted: &str, params: &str) -> String {
     format!(
-        "SELECT filename, unnest(string_split(content, chr(10))) AS line\n\
-         FROM read_text({quoted}, columns = {{'filename': 'VARCHAR', 'content': 'VARCHAR'}})"
+        "SELECT filename, unnest(string_split_regex(content, '\\r?\\n')) AS line\n\
+         FROM read_text({quoted}{params})"
     )
 }
 
-fn whole_text_select(path: &str) -> String {
-    let quoted = quote_path(path);
-    format!(
-        "SELECT * FROM read_text({quoted}, columns = {{'filename': 'VARCHAR', 'content': 'VARCHAR'}})"
-    )
+fn whole_text_select(quoted: &str, params: &str) -> String {
+    format!("SELECT * FROM read_text({quoted}{params})")
+}
+
+/// **源形状**（不含映射 / 不含 CAST）：探测（`DESCRIBE`）只看这个，
+/// 列映射要能选到源里的原始列，不能被上一轮映射反过来影响。
+pub fn source_select(group: &GroupDraft, files: &[String]) -> String {
+    let list = path_list(files);
+    match group.kind {
+        GroupKind::Text => {
+            let params = params_sql(GroupKind::Text, &group.params);
+            match group.shape {
+                Shape::Whole => whole_text_select(&list, &params),
+                _ => lines_select(&list, &params),
+            }
+        }
+        GroupKind::NonData => {
+            whole_text_select(&list, &params_sql(GroupKind::NonData, &group.params))
+        }
+        _ => {
+            let union = group.kind.can_union() && files.len() > 1;
+            format!("SELECT * FROM {}", call_for(group, files, union))
+        }
+    }
+}
+
+/// **产物形状**（映射已生效）：试查 / 预览用，与 `layout_group` 产出的 SELECT 同形。
+pub fn target_select(group: &GroupDraft, files: &[String]) -> String {
+    match group.kind {
+        GroupKind::Text | GroupKind::NonData => source_select(group, files),
+        _ => {
+            let union = group.kind.can_union() && files.len() > 1;
+            project(group, &call_for(group, files, union))
+        }
+    }
 }
 
 // ---------------------------------------------------------------- 语句切分
@@ -780,7 +927,11 @@ mod tests {
         draft.groups = vec![group];
         let sql = plan(&draft);
         assert!(sql.contains("read_text("), "{sql}");
-        assert!(sql.contains("unnest(string_split(content, chr(10))) AS line"), "{sql}");
+        // CRLF：按 `\r?\n` 切，Windows 换行不会给每行尾巴留一个 `\r`
+        assert!(
+            sql.contains(r"unnest(string_split_regex(content, '\r?\n')) AS line"),
+            "{sql}"
+        );
     }
 
     #[test]
@@ -838,6 +989,72 @@ mod tests {
                 "{sql} → {issues:?}"
             );
         }
+    }
+
+    #[test]
+    fn excluded_files_leave_the_plan() {
+        // 组只是分类：扫到 2 个 csv，只勾 1 个 —— 计划里就只能有 1 张，且不出现被排除的路径
+        let mut draft = csv_draft(Shape::PerFile);
+        draft.groups[0].set_selected(r"D:\data\sales\2024\q2.csv", false);
+        assert_eq!(draft.groups[0].selected_count(), 1);
+        let sql = plan(&draft);
+        assert!(!sql.contains("q2.csv"), "{sql}");
+        assert_eq!(planned_objects(&draft).len(), 1);
+
+        // 合并档同理：被排除的文件不进 read_csv([...]) 的列表
+        let mut union = csv_draft(Shape::Union);
+        union.groups[0].set_selected(r"D:\data\sales\2024\q2.csv", false);
+        let sql = plan(&union);
+        assert!(sql.contains("q1.csv"), "{sql}");
+        assert!(!sql.contains("q2.csv"), "{sql}");
+    }
+
+    #[test]
+    fn excluding_a_unit_file_drops_it_from_the_unit() {
+        let mut draft = csv_draft(Shape::Units);
+        draft.groups[0].units = vec![Unit {
+            name: "sales_q1".to_string(),
+            files: vec![
+                r"D:\data\sales\2024\q1.csv".to_string(),
+                r"D:\data\sales\2024\q2.csv".to_string(),
+            ],
+        }];
+        draft.groups[0].set_selected(r"D:\data\sales\2024\q2.csv", false);
+        // 取消勾选 = 不读 + 从单元移出；单元剩 1 个文件仍然建表
+        assert_eq!(draft.groups[0].unit_files(&draft.groups[0].units[0]).len(), 1);
+        let sql = plan(&draft);
+        assert!(!sql.contains("q2.csv"), "{sql}");
+        assert_eq!(planned_objects(&draft).len(), 1);
+    }
+
+    #[test]
+    fn excluded_everything_means_no_object() {
+        let mut draft = csv_draft(Shape::Union);
+        draft.groups[0].select_none();
+        assert_eq!(draft.groups[0].object_count(), 0);
+        assert!(planned_objects(&draft).is_empty());
+    }
+
+    #[test]
+    fn reselect_keeps_exclusions_and_counts_vanished() {
+        let mut group = GroupDraft::new(
+            GroupKind::Csv,
+            vec![file(r"D:\a\q1.csv"), file(r"D:\a\q2.csv")],
+        );
+        group.set_selected(r"D:\a\q2.csv", false);
+        // 重扫：q2 还在（仍然不读）→ 排除项保留；q3 是新文件 → 默认纳入
+        let gone = group.replace_files(vec![
+            file(r"D:\a\q1.csv"),
+            file(r"D:\a\q2.csv"),
+            file(r"D:\a\q3.csv"),
+        ]);
+        assert_eq!(gone, 0);
+        assert!(!group.is_selected(r"D:\a\q2.csv"), "用户排除过的文件不该被重扫复活");
+        assert!(group.is_selected(r"D:\a\q3.csv"), "新扫到的文件默认纳入");
+        // 再把 q1 也扫丢：它是"已选"文件，必须报一条
+        let gone = group.replace_files(vec![file(r"D:\a\q2.csv"), file(r"D:\a\q3.csv")]);
+        assert_eq!(gone, 1);
+        assert_eq!(group.selected_count(), 1);
     }
 
     #[test]

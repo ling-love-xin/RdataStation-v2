@@ -2955,7 +2955,7 @@ mod tests {
     #[test]
     fn mounted_tables_convert_to_objects_and_attach_by_schema() {
         use engine::duckdb::accel::MountedTable;
-        let mounted = vec![
+        let mounted = [
             MountedTable {
                 schema: "main".into(),
                 name: "orders".into(),

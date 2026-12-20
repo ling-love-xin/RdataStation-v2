@@ -312,10 +312,10 @@ impl FederatedSource {
             }
         };
         // Oracle 已把 secret 名当 ATTACH 目标，不再追加 `SECRET` 选项
-        if let Some(secret) = &self.secret {
-            if !matches!(self.kind, AccelKind::Oracle) {
-                spec = spec.with_secret(secret.name.clone());
-            }
+        if let Some(secret) = &self.secret
+            && !matches!(self.kind, AccelKind::Oracle)
+        {
+            spec = spec.with_secret(secret.name.clone());
         }
         match super::attachment::build(&spec) {
             Ok(sql) => sql,

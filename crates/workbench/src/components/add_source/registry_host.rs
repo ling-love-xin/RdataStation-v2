@@ -175,7 +175,7 @@ pub fn delete_cred(shared: &Shared, model: &Rc<RefCell<RegistryModel>>, id: &str
     let outcome = {
         let mut model = model.borrow_mut();
         match result {
-            Ok(()) => model.delete_cred(id).map(|()| ()),
+            Ok(()) => model.delete_cred(id),
             Err(reason) => Err(reason),
         }
     };

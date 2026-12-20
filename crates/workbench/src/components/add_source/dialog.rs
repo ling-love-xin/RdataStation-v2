@@ -1746,10 +1746,10 @@ pub(super) fn db_step(
     column
 }
 
-/// 第 3 步：SQL 映射（文件源可改；库源只读预览）+ 校验结论。
-///
-/// 编辑器是每帧现读的：打字不写状态，只有「下一步 / 执行」才把这段收进 `Wizard.sql`
-/// （见 `Wizard::can_advance_with_sql` 的注释）。
+// 第 3 步：SQL 映射（文件源可改；库源只读预览）+ 校验结论。
+//
+// 编辑器是每帧现读的：打字不写状态，只有「下一步 / 执行」才把这段收进 `Wizard.sql`
+// （见 `Wizard::can_advance_with_sql` 的注释）。
 // ---------- 第 3 步：映射（探测 → 列映射 / 读入参数 / SQL 预览） ----------------
 //
 // 对应原型 `#stepMap`。设计取舍写在这段注释里，面板上只放数据：
@@ -2415,7 +2415,7 @@ fn map_columns(
         }
         shown += 1;
         let row = group.mapping.iter().find(|map| map.src == column.name);
-        let keep = row.map_or(true, |map| map.keep);
+        let keep = row.is_none_or(|map| map.keep);
         let mut line = div()
             .h_flex()
             .w_full()
@@ -2628,10 +2628,10 @@ fn map_type_pick(
     if !types.contains(&source_ty) {
         types.insert(0, source_ty);
     }
-    if let Some(current) = &picked {
-        if !types.contains(current) {
-            types.insert(0, current.clone());
-        }
+    if let Some(current) = &picked
+        && !types.contains(current)
+    {
+        types.insert(0, current.clone());
     }
 
     let label = picked
@@ -3508,7 +3508,7 @@ pub(super) fn run_step(
     }
 
     let mut buttons = div().h_flex().gap_2();
-    if wizard.run.as_ref().map_or(true, |run| !run.ok) {
+    if wizard.run.as_ref().is_none_or(|run| !run.ok) {
         let shared_run = shared.clone();
         let state_run = state.clone();
         let editor_run = editor.clone();
@@ -3895,7 +3895,7 @@ fn start_probe(state: Rc<RefCell<Wizard>>, shared: Shared, cx: &mut App) {
             });
             if let Some(reason) = failed {
                 state.borrow_mut().fail_probe(&reason);
-                let _ = cx.update(|cx| shared.notify_host(cx));
+                cx.update(|cx| shared.notify_host(cx));
                 return;
             }
         }

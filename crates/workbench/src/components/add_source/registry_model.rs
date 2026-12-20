@@ -253,10 +253,8 @@ impl RegistryModel {
         }
         let is_cloud = secret_profile::is_cloud(&cred.secret_type);
         let scope = cred.scope.as_deref().unwrap_or("").trim().to_string();
-        if is_cloud {
-            if scope.is_empty() {
-                return Err("云凭据必须写生效范围（scope，例如 s3://lake/）".to_string());
-            }
+        if is_cloud && scope.is_empty() {
+            return Err("云凭据必须写生效范围（scope，例如 s3://lake/）".to_string());
         }
         if fields.values().all(|value| value.trim().is_empty()) {
             return Err("凭据内容不能全空".to_string());

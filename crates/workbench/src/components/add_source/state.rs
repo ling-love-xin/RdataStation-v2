@@ -1182,10 +1182,10 @@ impl Wizard {
     }
 
     pub fn compose_delete_unit(&mut self, index: usize) {
-        if let Some(group) = self.compose_group_mut() {
-            if index < group.units.len() {
-                group.units.remove(index);
-            }
+        if let Some(group) = self.compose_group_mut()
+            && index < group.units.len()
+        {
+            group.units.remove(index);
         }
         self.compose_fix_tab();
     }

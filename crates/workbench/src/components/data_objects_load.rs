@@ -477,7 +477,7 @@ fn stored_target(conn_id: &str) -> Option<(String, String)> {
     let database = fields.get("database").or_else(|| fields.get("service_name"));
 
     let authority = if port.is_empty() {
-        format!("{host}")
+        host.to_string()
     } else {
         format!("{host}:{port}")
     };
