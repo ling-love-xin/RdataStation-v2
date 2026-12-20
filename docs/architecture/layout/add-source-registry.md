@@ -186,6 +186,20 @@ CREATE OR REPLACE TEMPORARY SECRET rds_ab12cd34 (
 
 ## 4. 运行时模型（单实例）
 
+### 4.0 两条不变式（2026-12-21 补齐读取侧）
+
+「连接表的加速档」(`connections.analysis_alias`) 是**标识**，不是源本身；源的事实在
+`analysis_attach_sources`。两者是一对不变式，写入侧与读取侧各管一半：
+
+| 方向 | 谁保证 |
+|---|---|
+| 登记表有这行 ⇒ 连接表那列有值 | 写点：`ensure_conn_registered`（登记行 + 写标识，一次落完） |
+| 标识有值 ⇒ 登记表必须有这行 | 写点：`ensure_conn_registered` 按标识**对齐**（行不在就用标识值补一行，不重分配别名）<br>读点：进项目时 `reconcile_project_sources(root)` 补一遍（只补不删） |
+
+对账的两个方向：缺行的连接按标识补齐（补完紧接着被 `bootstrap::replay_project` 挂）；
+`conn_kind = conn` 但没有任何连接指向的行只**报**不删——手写连接串的行本来就没有连接记录，
+删掉等于替用户撤销决定。
+
 ```rust
 enum Holder { Ref(u32) }                    // 只有数据库凭据有引用计数
 struct RuntimeSecret { name: String, refs: u32, fingerprint: String }
@@ -250,6 +264,8 @@ ATTACH 'D:/data/a.sqlite' AS legacy (TYPE sqlite, READ_ONLY);
   └─ 不预建任何"持久" secret
 
 打开项目 / 会话建立
+  publish_project(root)                       # 快照：连接 → 别名、主源
+  reconcile_project_sources(root)             # 标识有值而缺行 → 按标识补行（只补不删）
   for cred in credentials where 云类 且 scope 非空:
       ensure_session(cred.id)                  # 建临时 secret，不计数
   for row in attach_sources where enabled:

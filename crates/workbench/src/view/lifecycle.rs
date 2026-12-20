@@ -69,6 +69,22 @@ impl WorkbenchView {
                 if let Err(error) = engine::persistence::analysis_sources::publish_project(root) {
                     tracing::warn!("发布分析源登记快照失败：{error}");
                 }
+                // 「加速档有值 ⇒ 登记表有行」在读取侧也补一遍（只补、不删）：手工改库 / 上次
+                // 写一半留下的缺口，进项目就自愈；补出来的行紧接着会被下面的重放挂上。
+                match engine::analysis::registration::reconcile_project_sources(root) {
+                    Ok(report) if !report.added.is_empty() => tracing::info!(
+                        "登记对账：按连接标识补了 {} 行（{}）",
+                        report.added.len(),
+                        report.added.join(", ")
+                    ),
+                    Ok(report) if !report.unlinked.is_empty() => tracing::info!(
+                        "登记对账：{} 行 conn 没有连接指向（{}）——只报不删",
+                        report.unlinked.len(),
+                        report.unlinked.join(", ")
+                    ),
+                    Ok(_) => {}
+                    Err(error) => tracing::warn!("登记对账失败（不挡进项目）：{error}"),
+                }
                 // 旧登记 → 新两表的一次性导入（幂等）：047 只搬得动明文列，端口/账号/口令在
                 // `secret_enc` 密文里，必须由 Rust 解密后补成 `analysis_credentials` 行。
                 // 失败不挡进项目：旧通路还在，下次进项目会再试。
