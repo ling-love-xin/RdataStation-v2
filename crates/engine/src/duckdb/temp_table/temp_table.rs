@@ -76,16 +76,19 @@ impl TempTableSource {
 
     /// 该来源的临时表**命名前缀**（清理时按这些前缀识别）。
     ///
-    /// 两套命名共存：v2 规范名 `tmp_{缩写}_…`（[`TempTableManager::generate_name`] 产出），
-    /// 以及 v1 沿用至今的 `temp_mock_…`（mock 保持 v1 表名是明确决策，见 mock 架构 D2）。
+    /// 仅洞察 / Mock / 插件三档保留前缀：它们不进面板，按前缀在登记表与库里识别。
+    /// Query（结果集）/ Load（载入副本）去前缀——表名直接用描述名，表层展示与 SQL 引用一致；
+    /// 这两档身份改由登记表 owner（[`Self::default_owner`]）与面板行 `key` 段识别，不再靠前缀。
+    ///
+    /// Mock 两套命名共存：v2 规范名 `tmp_m_…` 与 v1 沿用的 `temp_mock_…`（mock 保持 v1 表名是明确决策，见 mock 架构 D2），
     /// 所以清理必须按**多前缀**匹配，只认一套会漏掉另一套。
     pub fn prefixes(&self) -> &'static [&'static str] {
         match self {
-            TempTableSource::Query => &["tmp_q_"],
+            TempTableSource::Query => &[],
             TempTableSource::Insight => &["tmp_i_"],
             TempTableSource::Mock => &["tmp_m_", "temp_mock_"],
             TempTableSource::Plugin => &["tmp_p_"],
-            TempTableSource::Load => &["tmp_l_"],
+            TempTableSource::Load => &[],
         }
     }
 }
@@ -101,46 +104,14 @@ pub struct TempTableConfig {
 }
 
 impl TempTableConfig {
-    /// 获取洞察中间表配置
+    /// 洞察中间表配置：TTL 30 分钟、上限 100。
+    ///
+    /// 其余档位（Query / Load / Mock / Plugin）不设 TTL、不设上限，清场由项目切换 / 进程退出 /
+    /// 模块自有回收节奏决定，故不再保留空配置构造器。
     pub fn insight() -> Self {
         TempTableConfig {
             ttl_secs: Some(1800), // 30分钟
             max_count: Some(100),
-        }
-    }
-
-    /// 获取查询结果表配置
-    pub fn query() -> Self {
-        TempTableConfig {
-            ttl_secs: None,
-            max_count: None,
-        }
-    }
-
-    /// 获取 Mock 临时表配置
-    pub fn mock() -> Self {
-        TempTableConfig {
-            ttl_secs: None,
-            max_count: None,
-        }
-    }
-
-    /// 获取插件临时表配置
-    pub fn plugin() -> Self {
-        TempTableConfig {
-            ttl_secs: None,
-            max_count: None,
-        }
-    }
-
-    /// 获取载入档配置：与结果集同口径——**不设 TTL、不设上限**。
-    ///
-    /// 载入是用户显式要的一份副本，被 TTL 悄悄删掉只会让他以为"点了没反应"；
-    /// 清场责任在项目切换 / 进程退出（与 `tmp_q_` 同一条纪律）。
-    pub fn load() -> Self {
-        TempTableConfig {
-            ttl_secs: None,
-            max_count: None,
         }
     }
 }
@@ -164,19 +135,21 @@ impl TempTableStats {
     }
 }
 
-/// 生成一个**唯一**的临时表名：`tmp_{缩写}_{描述}_{紧凑时间戳}_{8 位随机}`。
+/// 生成一个**唯一**的临时表名：`[前缀]_{描述}_{紧凑时间戳}_{8 位随机}`。
 ///
 /// 为什么需要随机尾巴：表名要内联进 SQL，而[`TempTableManager::generate_name`] 只到**秒**——
-/// 同一秒建两张同描述的表会撞名（`CREATE TABLE` 直接失败）。查询结果表与洞察中间表都走这里。
+/// 同一秒建两张同描述的表会撞名（`CREATE TABLE` 直接失败）。
 ///
-/// 前缀由 [`TempTableSource::prefixes`] 决定：TTL / 上限 / 按来源清理全靠它识别，
-/// 自己拼一个别的名字（历史上的 `rs_<uuid>`）等于把那些机制全关掉。
+/// 前缀只给洞察 / Mock / 插件（[`TempTableSource::prefixes`]）；Query / Load 去前缀，
+/// 表名直接用清洗后的描述名，表层展示与 SQL 引用一致。
 pub fn generate_unique_name(source: TempTableSource, description: &str) -> String {
-    let prefix = source.prefixes().first().copied().unwrap_or("tmp_x_");
     let desc = sanitize_description(description);
     let stamp = chrono::Local::now().format("%Y%m%d%H%M%S");
     let uniq = uuid::Uuid::new_v4().simple().to_string();
-    format!("{prefix}{desc}_{stamp}_{}", &uniq[..8])
+    match source.prefixes().first() {
+        Some(prefix) => format!("{prefix}{desc}_{stamp}_{}", &uniq[..8]),
+        None => format!("{desc}_{stamp}_{}", &uniq[..8]),
+    }
 }
 
 /// 描述里只留 **ASCII** 字母 / 数字 / 下划线：这是**临时表名**的尺子。
@@ -240,23 +213,32 @@ pub(crate) fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-/// 删除一张**属于指定来源**的临时表（前缀守卫），并同步登记表。
+/// 删除一张**属于指定来源**的临时表，并同步登记表。
 ///
 /// 与 [`TempTableManager::drop_by_source`] 的分工：本函数删**一张**（结果集被丢弃 /
 /// 替换时只丢它自己那一张），那个删**一批**（项目切换 / 关闭时的清场）。
 ///
-/// 幂等：表不存在也算成功；但名字**必须**落在该来源的前缀下——放开前缀就等于给了一把
-/// 「传什么名字就删什么表」的刀。
+/// 幂等：表不存在也算成功。守卫分两种：
+/// - 带前缀的档位（洞察 / Mock / 插件）：名字必须落在该来源前缀下；
+/// - 去前缀的档位（Query / Load）：名字必须登记在该来源的 owner 名下（[`TempTableSource::default_owner`]），
+///   未登记的表不允许走这条定向删除——放开就等于给了一把「传什么名字就删什么表」的刀。
 pub fn drop_temp_table(
     conn: &Connection,
     source: TempTableSource,
     name: &str,
 ) -> Result<(), CoreError> {
-    if !source.prefixes().iter().any(|p| name.starts_with(p)) {
+    let guarded = if source.prefixes().is_empty() {
+        crate::duckdb::DuckDBManager::temp_table_manager()
+            .owner_of(name)
+            .as_deref()
+            == Some(source.default_owner())
+    } else {
+        source.prefixes().iter().any(|p| name.starts_with(p))
+    };
+    if !guarded {
         return Err(CoreError::common(CommonError::General(format!(
-            "拒绝删除非本来源的临时表：{name}（{:?} 只允许这些前缀：{}）",
-            source,
-            source.prefixes().join(" / ")
+            "拒绝删除非本来源的临时表：{name}（{:?} 不在其名下）",
+            source
         ))));
     }
 
@@ -415,22 +397,18 @@ impl TempTableManager {
     /// - `description`: 描述标识
     ///
     /// # 返回
-    /// 符合命名规则的临时表名
+    /// 符合命名规则的临时表名。
     ///
-    /// # 示例
-    /// ```rust,ignore
-    /// let name = manager.generate_name(TempTableSource::Query, "orders");
-    /// // 返回: tmp_q_orders_20260512143025
-    /// ```
+    /// 前缀档（洞察 / Mock / 插件）拼 `tmp_<abbr>_…`；去前缀档（Query / Load）直接用描述名。
+    /// 与 [`generate_unique_name`] 同口径，只是这里只到秒、不带随机尾巴（测试 / 诊断用）。
     pub fn generate_name(&self, source: TempTableSource, description: &str) -> String {
         let now = chrono::Local::now();
         let timestamp = now.format("%Y%m%d%H%M%S");
-        format!(
-            "tmp_{}_{}_{:04}",
-            source.abbreviation(),
-            description,
-            timestamp
-        )
+        let desc = sanitize_description(description);
+        match source.prefixes().first() {
+            Some(prefix) => format!("{prefix}{desc}_{timestamp}"),
+            None => format!("{desc}_{timestamp}"),
+        }
     }
 
     /// 注册临时表。
@@ -517,14 +495,20 @@ impl TempTableManager {
 
     /// 按来源统计登记表数量（日志 / 诊断；见 [`TempTableStats`]）。
     ///
-    /// 多前缀的来源（mock 同时有 `tmp_m_` 与 `temp_mock_`）按前缀**去重**计数，
-    /// 不会因为命中两套前缀而被算两次（前缀之间互不包含，故“去重”就是一次匹配）。
+    /// 带前缀档位按前缀匹配；去前缀档位（Query / Load）按登记表 owner 匹配。多前缀的来源（mock
+    /// 同时有 `tmp_m_` 与 `temp_mock_`）按前缀**去重**计数，不会命中两套前缀算两次。
     pub fn stats(&self) -> TempTableStats {
         let registry = self.registry.read().unwrap_or_else(|e| e.into_inner());
         let count = |source: TempTableSource| {
             registry
-                .keys()
-                .filter(|name| source.prefixes().iter().any(|p| name.starts_with(p)))
+                .iter()
+                .filter(|(name, entry)| {
+                    if source.prefixes().is_empty() {
+                        entry.owner == source.default_owner()
+                    } else {
+                        source.prefixes().iter().any(|p| name.starts_with(p))
+                    }
+                })
                 .count()
         };
         TempTableStats {
@@ -651,12 +635,15 @@ impl TempTableManager {
         self.cleanup_by_prefix(&prefix)
     }
 
-    /// 列出连接上属于某来源的临时表（**以库里的实际表为准**，不只看注册表）。
+    /// 列出属于某来源的临时表（**以库里的实际表为准**，不只看注册表）。
     ///
     /// 为什么不能只看注册表：注册表只在「新建时」写，进程里可能有没登记的表
     /// （旧版本建的、或上一次清理漏掉的），按前缀查库才是权威。
     /// 限定 `catalog = memory` 且 schema 只认 `main` / `rds_tmp`（第 3b 项之后新表都在
     /// `rds_tmp`，历史表留在 `main`）：`ATTACH` 进来的文件库表不是临时表，绝不能当成待清理对象。
+    ///
+    /// 去前缀档位（Query / Load）库里已无前缀可扫：按登记表 owner 取该档名单，再与库里实际表
+    /// 求交（库里不存在的登记表死名不列）；未登记的历史表不在本档名单内，随整层清场兜底。
     pub fn list_by_source(
         conn: &Connection,
         source: TempTableSource,
@@ -667,6 +654,7 @@ impl TempTableManager {
             &["table_name", "table_schema", "table_catalog"],
             None,
         );
+        let registry = crate::duckdb::manager::DuckDBManager::temp_table_manager();
         let mut stmt = conn.prepare(&sql).map_err(db_error)?;
         let mut names = Vec::new();
         let mut rows = stmt.query([]).map_err(db_error)?;
@@ -679,7 +667,15 @@ impl TempTableManager {
             {
                 continue;
             }
-            if prefixes.iter().any(|prefix| name.starts_with(prefix)) {
+            let matches = if prefixes.is_empty() {
+                registry
+                    .owner_of(&name)
+                    .as_deref()
+                    == Some(source.default_owner())
+            } else {
+                prefixes.iter().any(|prefix| name.starts_with(prefix))
+            };
+            if matches {
                 names.push(name);
             }
         }
@@ -690,8 +686,8 @@ impl TempTableManager {
 
     /// 删除连接上属于某来源的全部临时表（返回被删表名），并同步注册表。
     ///
-    /// 表名取自库（见 [`Self::list_by_source`]）；注册表里同前缀的名字一并摘掉，
-    /// 否则会留下指向已删表的死名（`count_by_prefix` 会一直报高）。
+    /// 表名取自库（见 [`Self::list_by_source`]）；注册表里同档的名字一并摘掉，
+    /// 否则会留下指向已删表的死名（计数会一直报高）。带前缀档位按前缀匹配，去前缀档位按 owner 匹配。
     pub fn drop_by_source(
         &self,
         conn: &Connection,
@@ -701,9 +697,13 @@ impl TempTableManager {
         let mut targets = Self::list_by_source(conn, source)?;
         {
             let registry = self.registry.read().unwrap_or_else(|e| e.into_inner());
-            for name in registry.keys() {
-                if prefixes.iter().any(|prefix| name.starts_with(prefix)) && !targets.contains(name)
-                {
+            for (name, entry) in registry.iter() {
+                let matches = if prefixes.is_empty() {
+                    entry.owner == source.default_owner()
+                } else {
+                    prefixes.iter().any(|prefix| name.starts_with(prefix))
+                };
+                if matches && !targets.contains(name) {
                     targets.push(name.clone());
                 }
             }
@@ -762,10 +762,15 @@ mod tests {
     #[test]
     fn test_generate_table_name_format() {
         let manager = TempTableManager::new(50);
+        // Query 去前缀：表名直接以描述开头（身份靠登记表 owner，不靠前缀）
         let name = manager.generate_name(TempTableSource::Query, "orders");
 
-        assert!(name.starts_with("tmp_q_orders_"));
-        assert_eq!(name.len(), "tmp_q_orders_".len() + 14); // prefix + timestamp (YYYYMMDDHHMMSS)
+        assert!(name.starts_with("orders_"));
+        assert!(!name.starts_with("tmp_"));
+        assert_eq!(name.len(), "orders_".len() + 14); // description + timestamp (YYYYMMDDHHMMSS)
+        // 对照：Insight 仍带前缀
+        let insight = manager.generate_name(TempTableSource::Insight, "orders");
+        assert!(insight.starts_with("tmp_i_orders_"));
     }
 
     #[test]
@@ -773,10 +778,10 @@ mod tests {
         let manager = TempTableManager::new(50);
         assert_eq!(manager.count(), 0);
 
-        manager.register("tmp_q_test_20260512143025", "test");
+        manager.register("test_20260512143025", "test");
         assert_eq!(manager.count(), 1);
 
-        manager.unregister("tmp_q_test_20260512143025");
+        manager.unregister("test_20260512143025");
         assert_eq!(manager.count(), 0);
     }
 
@@ -900,10 +905,11 @@ mod tests {
 
         manager.register("tmp_i_col_amount_20260512143030", "test");
         manager.register("tmp_i_col_price_20260512143031", "test");
-        manager.register("tmp_q_orders_20260512143025", "test");
+        // Query 去前缀，不再有 tmp_q_ 名；这里只验证前缀原语对带前缀档的匹配
+        manager.register("orders_20260512143025", TempTableSource::Query.default_owner());
 
         assert_eq!(manager.count_by_prefix("tmp_i_"), 2);
-        assert_eq!(manager.count_by_prefix("tmp_q_"), 1);
+        assert_eq!(manager.count_by_prefix("tmp_q_"), 0);
         assert_eq!(manager.count_by_prefix("tmp_m_"), 0);
     }
 
@@ -912,13 +918,14 @@ mod tests {
     fn test_stats_counts_by_source() {
         let manager = TempTableManager::new(50);
 
-        manager.register("tmp_q_orders_20260512143025", "test");
+        // Query 去前缀：身份按登记表 owner（`process`），不靠前缀
+        manager.register("orders_20260512143025", TempTableSource::Query.default_owner());
         manager.register("tmp_i_col_amount_20260512143030", "test");
         manager.register("tmp_i_col_price_20260512143031", "test");
         manager.register("tmp_m_users_20260512143030", "test");
         manager.register("temp_mock_users", "test");
         manager.register("tmp_p_plugin_20260512143035", "test");
-        // 不带任何来源前缀的表：既不属于任何一档，也不该被硬塞进某一档
+        // 既不靠前缀、owner 也不属于任何一档的表：不该被硬塞进某一档
         manager.register("unrelated_table", "test");
 
         let stats = manager.stats();
@@ -935,7 +942,7 @@ mod tests {
 
         manager.register("tmp_i_table1_20260512143030", "test");
         manager.register("tmp_i_table2_20260512143031", "test");
-        manager.register("tmp_q_table3_20260512143025", "test");
+        manager.register("table3_20260512143025", TempTableSource::Query.default_owner());
 
         let cleaned = manager.cleanup_by_prefix("tmp_i_");
         assert_eq!(cleaned.len(), 2);
@@ -946,7 +953,7 @@ mod tests {
     fn test_cleanup_all() {
         let manager = TempTableManager::new(50);
 
-        manager.register("tmp_q_test1_20260512143025", "test");
+        manager.register("test1_20260512143025", TempTableSource::Query.default_owner());
         manager.register("tmp_m_test2_20260512143030", "test");
         manager.register("tmp_p_test3_20260512143035", "test");
 
@@ -1136,11 +1143,11 @@ mod tests {
         assert_eq!(remaining, vec!["tmp_i_p1".to_string()]);
     }
 
-    /// K16：统一的命名口——前缀跟来源走，同秒同描述不撞名（结果集表与洞察表共用）。
+    /// K16：统一的命名口——带前缀档（洞察 / Mock / 插件）前缀跟来源走；Query / Load 去前缀。
+    /// 同秒同描述不撞名（随机尾巴兜底）。
     #[test]
     fn test_generate_unique_name_prefixes_and_stays_unique() {
         for (source, prefix) in [
-            (TempTableSource::Query, "tmp_q_"),
             (TempTableSource::Insight, "tmp_i_"),
             (TempTableSource::Mock, "tmp_m_"),
             (TempTableSource::Plugin, "tmp_p_"),
@@ -1150,6 +1157,12 @@ mod tests {
                 name.starts_with(prefix),
                 "{source:?} 的表名应落 {prefix} 前缀下（回收机制以此识别）: {name}"
             );
+        }
+        // Query / Load 去前缀：名字直接以描述开头，不带 tmp_ 前缀
+        for source in [TempTableSource::Query, TempTableSource::Load] {
+            let name = generate_unique_name(source, "result");
+            assert!(name.starts_with("result_"), "{source:?} 去前缀: {name}");
+            assert!(!name.starts_with("tmp_"), "{source:?} 不应带前缀: {name}");
         }
 
         let a = generate_unique_name(TempTableSource::Query, "result");
@@ -1161,10 +1174,10 @@ mod tests {
     #[test]
     fn test_drop_temp_table_refuses_other_sources() {
         let conn = Connection::open_in_memory().expect("内存连接");
+        // 洞察表（tmp_i_ 前缀）不属于 Query 档；Query 去前缀后按 owner 守卫，跨档一律拒
         let err = drop_temp_table(&conn, TempTableSource::Query, "tmp_i_someone_else")
             .expect_err("跨来源的表名应被拒");
-        let text = err.to_string();
-        assert!(text.contains("tmp_q_"), "报错要列出允许的前缀：{text}");
+        assert!(err.to_string().contains("拒绝删除"), "错误口径: {err}");
     }
 
     /// 定向删除的正路：表真的没、登记也同步摘掉（否则「登记数」与库里张数会对不上）。
@@ -1174,8 +1187,9 @@ mod tests {
         let name = generate_unique_name(TempTableSource::Query, "drop_check");
         conn.execute_batch(&format!("CREATE TABLE {} (id INTEGER)", quote_ident(&name)))
             .expect("建表");
-        DuckDBManager::register_temp_table(&name, "test");
-        // 用**全名**当前缀断言：并行跑的用例可能也登记了 tmp_q_ 表，不能用前缀计数
+        // Query 档守卫按 owner（`process`）匹配，登记 owner 必须一致
+        DuckDBManager::register_temp_table(&name, TempTableSource::Query.default_owner());
+        // 用**全名**当前缀断言：并行跑的用例可能也登记了同名表，不能用前缀计数
         assert_eq!(
             DuckDBManager::temp_table_manager().count_by_prefix(&name),
             1,

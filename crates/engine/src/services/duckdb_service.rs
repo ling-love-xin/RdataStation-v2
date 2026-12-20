@@ -87,13 +87,12 @@ impl DuckDbService {
         Self::create_temp_table_internal(&mut conn, columns, rows, description, owner)
     }
 
-    /// 建一张**查询结果**临时表（表名带 `tmp_q_` 前缀、建完即登记）并回填数据。
+    /// 建一张**查询结果**临时表（去前缀命名、建完即登记到进程面 `process`）并回填数据。
     ///
-    /// 命名走 [`crate::duckdb::generate_unique_name`]：前缀不是装饰——
-    /// TTL / 上限 / 按来源清理 / 关项目清场全靠它识别；历史上的 `rs_<uuid>` 不属于任何前缀，
-    /// 于是那些机制对它全部失效（K16）。
+    /// 命名走 [`crate::duckdb::generate_unique_name`]：Query 档去前缀，身份靠登记表 owner
+    /// （`process`）识别；TTL / 上限 / 按来源清理 / 关项目清场据此归并。
     ///
-    /// 回收责任在**建表方**：结果集被丢弃 / 替换 / 关文档时调
+    /// 回收责任在**建表方**：结果集被丢弃 / 替换时调
     /// [`crate::duckdb::drop_temp_table`]（定向），项目切换 / 关闭时调
     /// [`crate::duckdb::DuckDBManager::drop_in_memory_temp_tables`]（清场）。
     pub fn create_temp_table_internal(
@@ -119,7 +118,7 @@ impl DuckDbService {
         Ok(table_name)
     }
 
-    /// 建一张**空**的查询结果临时表（`tmp_q_*` + 登记），列类型由调用方给。
+    /// 建一张**空**的查询结果临时表（去前缀 + 登记到进程面 `process`），列类型由调用方给。
     ///
     /// 为什么要把建表与灌数拆开：整份导出的第二条路（Parquet / XLSX）不该为了“知道列类型”
     /// 先把全量行转成 JSON 值留在内存里。调用方扫一遍 typed 行算出类型（不分配），
@@ -129,7 +128,7 @@ impl DuckDbService {
         columns: &[String],
         types: &[String],
         description: &str,
-        owner: &str,
+        _owner: &str,
     ) -> Result<String, CoreError> {
         let table_name = crate::duckdb::generate_unique_name(
             crate::duckdb::TempTableSource::Query,
@@ -166,7 +165,12 @@ impl DuckDbService {
             )))
         })?;
 
-        DuckDBManager::register_temp_table(&table_name, owner);
+        // 结果集（Query）归进程面回收：登记 owner 固定为 `process`，不透传文档 id。
+        // 去前缀后身份靠登记表 owner 识别（方案 A）。
+        DuckDBManager::register_temp_table(
+            &table_name,
+            crate::duckdb::TempTableSource::Query.default_owner(),
+        );
         Ok(table_name)
     }
 
@@ -250,7 +254,7 @@ impl DuckDbService {
         batches: &[ArrowBatch],
         columns: &[String],
         types: &[String],
-        owner: &str,
+        _owner: &str,
     ) -> Result<String, CoreError> {
         let raw_schema = batches
             .first()
@@ -363,7 +367,11 @@ impl DuckDbService {
                 .map_err(|e| general_error(format!("直灌收尾失败: {e}")))?;
         }
 
-        DuckDBManager::register_temp_table(&table_name, owner);
+        // 结果集（Query）归进程面回收：登记 owner 固定为 `process`（方案 A），不透传文档 id。
+        DuckDBManager::register_temp_table(
+            &table_name,
+            crate::duckdb::TempTableSource::Query.default_owner(),
+        );
         Ok(table_name)
     }
 
@@ -1000,13 +1008,13 @@ mod tests {
             DuckDbService::create_temp_table_from_batches(&mut conn, &[batch], "test").expect("直灌建表");
 
         assert!(
-            table.starts_with("tmp_q_"),
-            "结果集临时表名要在 tmp_q_ 前缀下: {table}"
+            !table.starts_with("tmp_"),
+            "结果集去前缀命名: {table}"
         );
         assert_eq!(
             DuckDBManager::temp_table_manager().count_by_prefix(&table),
             1,
-            "建完应当被登记（回收机制全靠这个前缀）"
+            "建完应当被登记（按 owner 归并回收）"
         );
 
         // 类型保真：这几条正是「逐行 INSERT + 猜类型」那条路做不到的
@@ -1245,22 +1253,22 @@ mod tests {
         drop_temp_table(&conn, TempTableSource::Query, &table).expect("删表");
     }
 
-    /// K16：结果集临时表必须带 `tmp_q_` 前缀并登记——前缀是 TTL / 上限 /
-    /// 按来源清理 / 关项目清场唯一的识别依据（历史上的 `rs_<uuid>` 什么机制都识别不了）。
+    /// K16：结果集去前缀命名并登记到进程面（owner `process`）——身份靠登记表 owner，
+    /// 不再靠前缀；TTL / 上限 / 按来源清理 / 关项目清场据此归并。
     #[test]
-    fn test_create_temp_table_uses_query_prefix_and_registers() {
+    fn test_create_temp_table_registers_to_process_owner() {
         let columns = vec!["id".to_string(), "name".to_string()];
         let rows = vec![vec![json!(1), json!("a")]];
 
         let table = DuckDbService::create_duckdb_temp_table(&columns, &rows, "test").expect("建表");
         assert!(
-            table.starts_with("tmp_q_"),
-            "结果集临时表名要在 tmp_q_ 前缀下: {table}"
+            !table.starts_with("tmp_"),
+            "结果集去前缀命名: {table}"
         );
         assert_eq!(
-            DuckDBManager::temp_table_manager().count_by_prefix(&table),
-            1,
-            "建完应当被登记（按来源清理才看得见它）"
+            DuckDBManager::temp_table_manager().owner_of(&table),
+            Some(TempTableSource::Query.default_owner().to_string()),
+            "建完登记到进程面 owner"
         );
 
         // 定向回收口能用（建表方在结果集丢弃 / 替换时调它）
