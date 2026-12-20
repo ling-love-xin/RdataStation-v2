@@ -282,10 +282,11 @@ pub(crate) fn ensure_registration(shared: &Shared, conn_id: &str, name: &str) ->
     engine::analysis::registration::ensure_conn_registered(&root, conn_id, name)
 }
 
-/// 加源第 2 步勾了「记住凭据」：把这条连接**当前可用的整条地址**加密写进登记行。
+/// 加源第 2 步勾了「记住凭据」：把这条连接的凭据写进 `analysis_credentials`（051 之后唯一落点）。
 ///
-/// 为什么存整条 URL 而不是只存口令：登记行里没有 host / user / 端口，重开项目时也只靠它
-/// 重建 ATTACH；整条地址才自足。明文只到这一层，落库的是 `shared::crypto` 的密文。
+/// 与「增加秘密」同一套规则，只是键值默认从连接记录拆出来：host / port / user / password /
+/// 库名（oracle 用 service_name）。口令只进 `keys_enc`，登记行的 `attach_before` 里只放
+/// 不含口令的连接串；挂载时 `AS 前 > SECRET`，谁有值谁生效。
 ///
 /// 没勾 = 不写（保留行里已有的那份，不因为这次没勾就把它删掉——那等于替用户撤销上一条决定）。
 pub(crate) fn remember_source_secret(
@@ -293,6 +294,8 @@ pub(crate) fn remember_source_secret(
     conn_id: &str,
     remember: bool,
 ) -> Result<(), String> {
+    use engine::persistence::{attach_sources, credentials, id_prefix};
+
     if !remember {
         return Ok(());
     }
@@ -300,26 +303,151 @@ pub(crate) fn remember_source_secret(
         .project_root()
         .ok_or_else(|| "还没有打开项目，凭据不落在任何项目里".to_string())?;
     let project_text = root.to_string_lossy().into_owned();
-    let (driver, url) =
+    let (_driver, url) =
         crate::services::nav_runtime::resolve_source_target(conn_id, Some(&project_text))?;
-    let payload = serde_json::json!({ "driver": driver, "url": url }).to_string();
-    let cipher = shared::crypto::encrypt_password(&payload)
+
+    let db = engine::persistence::analysis_sources::open_in_project(&root)
+        .map_err(|error| format!("打开项目库失败：{error}"))?;
+    let alias = engine::persistence::analysis_sources::analysis_alias_of(&db, conn_id)
+        .ok_or_else(|| "这条连接还没写入分析源：先登记再记住凭据".to_string())?;
+    let mut row = attach_sources::list(&db)
+        .map_err(|error| format!("读登记表失败：{error}"))?
+        .into_iter()
+        .find(|row| row.alias == alias)
+        .ok_or_else(|| format!("登记表里找不到 {alias} 这行"))?;
+
+    let fields = keys_from_url(&url)
+        .ok_or_else(|| format!("这条连接的地址拆不出主机/账号，不能存凭据：{url}"))?;
+    let keys = credentials::SecretKeys::new(row.data_type.clone(), fields);
+    let keys_enc = credentials::encode_keys(&keys)
         .map_err(|error| format!("加密凭据失败：{error}"))?;
-    engine::analysis::registration::set_conn_secret(&root, conn_id, Some(&cipher))?;
+
+    match row.cred_id.clone() {
+        Some(id) => {
+            let mut cred = credentials::find(&db, &id)
+                .map_err(|error| format!("读凭据失败：{error}"))?
+                .ok_or_else(|| format!("登记行指向的凭据 {id} 不见了：重新选一次凭据"))?;
+            cred.keys_enc = keys_enc;
+            cred.updated_at = chrono::Utc::now().to_rfc3339();
+            credentials::update(&db, &cred).map_err(|error| format!("改凭据失败：{error}"))?;
+        }
+        None => {
+            let id = id_prefix::generate_pid("cred");
+            let now = chrono::Utc::now().to_rfc3339();
+            let cred = credentials::CredentialRow {
+                id: id.clone(),
+                display_name: format!("{alias}（连接凭据）"),
+                secret_type: row.data_type.clone(),
+                scope: None,
+                keys_enc,
+                note: "来自连接信息，勾了「记住凭据」".to_string(),
+                created_at: now.clone(),
+                updated_at: now,
+                last_used_at: None,
+            };
+            credentials::insert(&db, &cred).map_err(|error| format!("写凭据失败：{error}"))?;
+            row.cred_id = Some(id);
+            attach_sources::update(&db, &row)
+                .map_err(|error| format!("回填登记行凭据失败：{error}"))?;
+        }
+    }
     Ok(())
 }
 
-/// 登记行里那份加密地址（没存 / 解不开 → `None`）。
+/// 连接地址 → 凭据键值（与 `SecretProfile` 的必填项对齐；空值不写）。
+///
+/// 输入形如 `postgres://user:pwd@host:5432/shop`；只拆结构，不做百分号解码——
+/// 连接记录里存的是编码后的 userinfo，DuckDB 收 SECRET 时按字面收。
+fn keys_from_url(url: &str) -> Option<std::collections::BTreeMap<String, String>> {
+    let (scheme, rest) = url.split_once("://")?;
+    let (authority, tail) = match rest.split_once('/') {
+        Some((head, tail)) => (head, tail),
+        None => (rest, ""),
+    };
+    let (userinfo, hostport) = match authority.rsplit_once('@') {
+        Some((userinfo, hostport)) => (Some(userinfo), hostport),
+        None => (None, authority),
+    };
+    let (user, password) = match userinfo.and_then(|info| info.split_once(':')) {
+        Some((user, password)) => (user.to_string(), password.to_string()),
+        None => (userinfo.unwrap_or("").to_string(), String::new()),
+    };
+    let (host, port) = match hostport.rsplit_once(':') {
+        Some((host, port)) => (host.to_string(), port.to_string()),
+        None => (hostport.to_string(), String::new()),
+    };
+    let database = tail.split(['?', ';']).next().unwrap_or("").to_string();
+
+    let database_key = if scheme.to_ascii_lowercase().starts_with("oracle") {
+        "service_name"
+    } else {
+        "database"
+    };
+    let mut fields = std::collections::BTreeMap::new();
+    for (key, value) in [
+        ("host", host),
+        ("port", port),
+        ("user", user),
+        ("password", password),
+        (database_key, database),
+    ] {
+        if !value.is_empty() {
+            fields.insert(key.to_string(), value);
+        }
+    }
+    (!fields.is_empty()).then_some(fields)
+}
+
+/// 登记行指向的凭据 → `(驱动类型, 带口令的连接地址)`（没存 / 解不开 → `None`）。
 ///
 /// 解不开不报错：密钥换了（换机器 / 换了数据目录）本来就只能回到「重新填凭据」，
 /// 让调用方拿着 `resolve_source_target` 的原错误去提示，比抛一句解密失败更有用。
 fn stored_target(conn_id: &str) -> Option<(String, String)> {
-    let cipher = engine::persistence::analysis_sources::secret_for_connection(conn_id)?;
-    let plain = shared::crypto::decrypt_password(&cipher).ok()?;
-    let parsed: serde_json::Value = serde_json::from_str(&plain).ok()?;
-    let driver = parsed.get("driver")?.as_str()?.to_string();
-    let url = parsed.get("url")?.as_str()?.to_string();
-    Some((driver, url))
+    use engine::persistence::{attach_sources, credentials};
+
+    let root = engine::persistence::analysis_sources::current_project_root()?;
+    let db = engine::persistence::analysis_sources::open_in_project(&root).ok()?;
+    let alias = engine::persistence::analysis_sources::analysis_alias_of(&db, conn_id)
+        .or_else(|| {
+            engine::persistence::analysis_sources::list(&db)
+                .ok()?
+                .iter()
+                .find(|row| row.connection_id.as_deref() == Some(conn_id))
+                .map(|row| row.alias.clone())
+        })?;
+    let row = attach_sources::list(&db)
+        .ok()?
+        .into_iter()
+        .find(|row| row.alias == alias)?;
+    let cred_id = row.cred_id.clone()?;
+    let cred = credentials::find(&db, &cred_id).ok()??;
+    let keys = credentials::decode_keys(&cred.keys_enc).ok()?;
+    let fields = &keys.fields;
+    let host = fields.get("host")?;
+    let user = fields.get("user")?;
+    let password = fields.get("password")?;
+    let port = fields.get("port").cloned().unwrap_or_default();
+    let database = fields.get("database").or_else(|| fields.get("service_name"));
+
+    let authority = if port.is_empty() {
+        format!("{host}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let scheme = match row.data_type.as_str() {
+        "postgres" => "postgres",
+        "mysql" => "mysql",
+        "oracle" => "oracle",
+        other => other,
+    }
+    .to_string();
+    let tail = database
+        .map(|database| format!("/{database}"))
+        .unwrap_or_default();
+    Some((
+        row.data_type,
+        format!("{scheme}://{user}:{password}@{authority}{tail}"),
+    ))
 }
 
 /// 挂载 / 卸载 / 登记之后统一重取清单：面板与本视图都跟着新事实重排。
