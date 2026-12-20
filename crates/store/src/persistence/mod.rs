@@ -16,11 +16,13 @@
 
 pub mod analysis_file_sources;
 pub mod analysis_sources;
+pub mod attach_sources;
 pub mod auth_store;
 pub mod cache_version_migration;
 pub mod connection_draft_store;
 pub mod connection_org_store;
 pub mod connection_store;
+pub mod credentials;
 pub mod driver_catalog;
 pub mod driver_operation_store;
 pub mod driver_store;
@@ -38,6 +40,7 @@ pub mod metadata_cache_index;
 pub mod metadata_cache_pool;
 pub mod metadata_identity;
 pub mod metadata_identity_registry;
+pub mod mount_state;
 pub mod navigator_state;
 pub mod network_store;
 pub mod network_two_layer;
