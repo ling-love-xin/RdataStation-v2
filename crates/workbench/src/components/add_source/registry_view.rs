@@ -402,7 +402,11 @@ fn sources_table(model: &RegistryModel, theme: &Theme, actions: RegistryActions)
         )
 }
 
-fn creds_table(model: &RegistryModel, theme: &Theme, actions: RegistryActions) -> impl IntoElement {
+/// 凭据表：**单独给「密钥」窗口复用**（数据对象面板工具栏那颗按钮）。
+///
+/// 表格形态只有这一份：登记页的「凭据」tab 与独立窗口画的是同一张表，
+/// 改了一处两处都变（别在窗口里再手搓一张"长得差不多"的表）。
+pub fn creds_table(model: &RegistryModel, theme: &Theme, actions: RegistryActions) -> impl IntoElement {
     let views = model.cred_views();
     let head = div()
         .h_flex()

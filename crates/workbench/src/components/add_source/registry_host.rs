@@ -229,7 +229,15 @@ pub fn open_cred_picker(
                     }))
                     .on_click(move |_, window, cx| {
                         window.close_dialog(cx);
-                        open_cred_form(window, cx, shared.clone(), model.clone(), kind, None);
+                        // 表单是**独立小窗**（字段数随类型变，且要能对着登记行填）
+                        crate::components::cred_manager::open_cred_form_window(
+                            shared.clone(),
+                            model.clone(),
+                            kind,
+                            None,
+                            window,
+                            cx,
+                        );
                     }),
             );
         }
@@ -263,200 +271,11 @@ pub fn open_cred_picker(
     });
 }
 
-/// 「增加秘密」第二步：按选中类型的必填 / 可选键渲染表单。
-///
-/// `existing` 有值 = 改一条已有的（名称 / scope / 非空字段预填；口令留空 = 不动旧的）。
-pub fn open_cred_form(
-    window: &mut Window,
-    cx: &mut App,
-    shared: Shared,
-    model: Rc<RefCell<RegistryModel>>,
-    kind: &str,
-    existing: Option<engine::persistence::credentials::CredentialRow>,
-) {
-    let profile = engine::persistence::secret_profile::profile(kind);
-    let keys: Vec<String> = profile
-        .map(|profile| {
-            profile
-                .required
-                .iter()
-                .chain(profile.optional.iter())
-                .map(|key| (*key).to_string())
-                .collect()
-        })
-        .unwrap_or_default();
-    let cloud = engine::persistence::secret_profile::is_cloud(kind);
-
-    let name_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("凭据名（可中文）")));
-    let scope_input = cx.new(|cx| {
-        InputState::new(window, cx).placeholder(SharedString::from(
-            profile
-                .map(|profile| profile.scope_hint.to_string())
-                .unwrap_or_else(|| "s3://bucket/".to_string()),
-        ))
-    });
-    let mut fields: Vec<(String, bool, gpui_kit::Entity<InputState>)> = Vec::new();
-    // 改一条已有的：名称 / scope / 非掩码字段预填（口令类一律不回显，留空 = 不动）
-    let prefilled = existing.as_ref().and_then(|cred| {
-        engine::persistence::credentials::decode_keys(&cred.keys_enc).ok()
-    });
-    for key in keys {
-        let mask = engine::persistence::secret_profile::mask_key(&key);
-        let placeholder = SharedString::from(if mask {
-            format!("{key}（密文保存）")
-        } else {
-            key.clone()
-        });
-        let seed = if mask {
-            String::new()
-        } else {
-            prefilled
-                .as_ref()
-                .and_then(|keys| keys.fields.get(&key).cloned())
-                .unwrap_or_default()
-        };
-        let state = cx.new(|cx| {
-            let mut state = InputState::new(window, cx).placeholder(placeholder);
-            if !seed.is_empty() {
-                state = state.default_value(seed.clone());
-            }
-            state
-        });
-        fields.push((key, mask, state));
-    }
-    let kind = kind.to_string();
-    if let Some(cred) = existing.as_ref() {
-        let name = cred.display_name.clone();
-        name_input.update(cx, |state, cx| state.set_value(name, window, cx));
-        if let Some(scope) = cred.scope.clone() {
-            scope_input.update(cx, |state, cx| state.set_value(scope, window, cx));
-        }
-    }
-    let edit_id = existing.as_ref().map(|cred| cred.id.clone());
-    let edit_keys_enc = existing.as_ref().map(|cred| cred.keys_enc.clone());
-
-    window.open_dialog(cx, move |dialog, _window, cx| {
-        let theme = cx.theme().clone();
-        let name_for_save = name_input.clone();
-        let scope_for_save = scope_input.clone();
-        let fields_for_save = fields.clone();
-        let kind_save = kind.clone();
-        let shared_save = shared.clone();
-        let model_save = model.clone();
-        let id_save = edit_id.clone();
-        let keys_save = edit_keys_enc.clone();
-
-        let mut body = div().v_flex().w_full().gap_2().child(
-            div()
-                .v_flex()
-                .w_full()
-                .gap_1()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.colors.muted_foreground)
-                        .child(SharedString::from(format!("{kind} · 名称"))),
-                )
-                .child(Input::new(&name_input)),
-        );
-        if cloud {
-            body = body.child(
-                div()
-                    .v_flex()
-                    .w_full()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.colors.muted_foreground)
-                            .child(tr("生效范围（scope，必填）")),
-                    )
-                    .child(Input::new(&scope_input))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.colors.muted_foreground)
-                            .child(tr("这个前缀下的路径会自动用这条凭据")),
-                    ),
-            );
-        }
-        for (key, mask, state) in &fields {
-            body = body.child(
-                div()
-                    .v_flex()
-                    .w_full()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.colors.muted_foreground)
-                            .child(SharedString::from(if *mask {
-                                format!("{key}（密文保存）")
-                            } else {
-                                key.clone()
-                            })),
-                    )
-                    .child(Input::new(state)),
-            );
-        }
-
-        let footer = DialogFooter::new()
-            .child(
-                Button::new("cred-form-cancel")
-                    .ghost()
-                    .small()
-                    .label(tr("取消"))
-                    .on_click(|_, window, cx| window.close_dialog(cx)),
-            )
-            .child(
-                Button::new("cred-form-save")
-                    .primary()
-                    .small()
-                    .label(tr("保存"))
-                    .on_click(move |_, window, cx| {
-                        let name = name_for_save.read(cx).value().to_string();
-                        let scope = scope_for_save.read(cx).value().to_string();
-                        let mut values: BTreeMap<String, String> = BTreeMap::new();
-                        for (key, _mask, state) in &fields_for_save {
-                            let value = state.read(cx).value().to_string();
-                            if !value.trim().is_empty() {
-                                values.insert(key.clone(), value);
-                            }
-                        }
-                        match save_cred(
-                            &shared_save,
-                            &model_save,
-                            &kind_save,
-                            &name,
-                            &scope,
-                            values,
-                            id_save.as_deref(),
-                            keys_save.as_deref(),
-                        ) {
-                            Ok(message) => {
-                                model_save.borrow_mut().note(message);
-                                window.close_dialog(cx);
-                            }
-                            Err(reason) => model_save.borrow_mut().note(reason),
-                        }
-                        shared_save.notify_host(cx);
-                    }),
-            );
-
-        dialog
-            .title(SharedString::from(format!("增加秘密 · {kind}")))
-            .w(px(560.0))
-            .child(body)
-            .footer(footer)
-            .overlay_closable(false)
-    });
-}
-
 /// 表单落库：校验 → 加密 → 写 `analysis_credentials` → 回灌模型。
 ///
 /// `edit_id` 有值 = 改一条：**从旧字段起底再叠新值**，口令留空不会把旧口令抹掉。
 #[allow(clippy::too_many_arguments)]
-fn save_cred(
+pub(crate) fn save_cred(
     shared: &Shared,
     model: &Rc<RefCell<RegistryModel>>,
     kind: &str,

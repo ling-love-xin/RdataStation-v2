@@ -287,13 +287,14 @@ impl AddSourceWindow {
                 match hit {
                     Some(cred) => {
                         let kind = cred.secret_type.clone();
-                        registry_host::open_cred_form(
-                            window,
-                            cx,
+                        // 表单是**独立小窗**（与「密钥」窗口同一入口）
+                        crate::components::cred_manager::open_cred_form_window(
                             shared.clone(),
                             model.clone(),
                             &kind,
                             Some(cred),
+                            window,
+                            cx,
                         );
                     }
                     None => model.borrow_mut().note("这条凭据已经不在了"),

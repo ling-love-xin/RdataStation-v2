@@ -1010,6 +1010,22 @@ impl DataObjectsTab {
                                 );
                             })
                     })
+                    .child({
+                        // 「密钥」：`analysis_credentials` 的增 / 删 / 概查，**独立窗口**
+                        // （弹窗一关就没了，凭据表是要反复看、对着改的）
+                        let shared = self.shared.clone();
+                        Button::new("data-objects-credentials")
+                            .ghost()
+                            .small()
+                            .label(tr("密钥"))
+                            .on_click(move |_, window, cx| {
+                                crate::components::cred_manager::open_cred_manager(
+                                    shared.clone(),
+                                    window,
+                                    cx,
+                                );
+                            })
+                    })
                     .child(
                         // 三条口径从常驻说明行收进这里：看一次就够的信息，不该常年占掉两行列表高度
                         Button::new("data-objects-scope-hint")

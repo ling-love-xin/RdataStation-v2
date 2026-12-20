@@ -6,6 +6,8 @@ pub mod add_source;
 /// 数据对象「归档到分析库」确认窗口（表名可改；写库在后台，铁律 H 组第 35 条）
 pub mod archive_dialog;
 pub mod cache_dialog;
+/// 「密钥」独立窗口（`analysis_credentials` 的增 / 删 / 概查；数据对象面板工具栏入口）
+pub mod cred_manager;
 /// 数据对象清单（面板与来源选择器共用的一层取数与身份规则）
 pub mod data_objects;
 pub mod data_objects_load;
