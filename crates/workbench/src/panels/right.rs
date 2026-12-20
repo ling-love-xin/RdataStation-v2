@@ -268,7 +268,7 @@ impl RightSidebarPanel {
 
         let mut list = div().v_flex().flex_1().min_h_0().overflow_y_scrollbar();
         for object in &objects {
-            let state_color = if object.can_analyze() { muted } else { danger };
+            let state_color = if object.mounted { muted } else { danger };
             list = list.child(
                 div()
                     .h_flex()
@@ -278,7 +278,7 @@ impl RightSidebarPanel {
                     .py_2()
                     .border_b_1()
                     .border_color(border)
-                    .opacity(if object.can_analyze() { 1.0 } else { 0.55 })
+                    .opacity(if object.mounted { 1.0 } else { 0.55 })
                     .child(
                         div()
                             .text_sm()
@@ -291,15 +291,8 @@ impl RightSidebarPanel {
                         div()
                             .text_xs()
                             .flex_none()
-                            .text_color(muted)
-                            .child(object.channel.label()),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .flex_none()
                             .text_color(state_color)
-                            .child(object.state.label()),
+                            .child(if object.mounted { "已挂载" } else { "未挂载" }),
                     ),
             );
         }

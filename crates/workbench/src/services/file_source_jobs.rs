@@ -187,7 +187,7 @@ fn finish(
             draft.schema,
             draft
                 .effective_groups()
-                .map(|group| group.files.len())
+                .map(|group| group.selected_count())
                 .sum::<usize>()
         ),
         Err(reason) => {

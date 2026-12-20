@@ -167,10 +167,6 @@ pub struct WorkbenchView {
     /// 源行展开列举的回执泵（0.3 s 一拍；把 worker 的结果写回面板缓存）。
     /// 句柄必须被持有，drop 即停。
     source_kids_pump: Option<Task<()>>,
-    /// 活动文档跟踪泵（0.3 s 一拍；只读 `active_id` 比对，不查库不读盘）。
-    /// 变了就写 `Shared::working_set.current` 并 bump 版本号——数据对象面板据此换工作集。
-    /// 句柄必须被持有，drop 即停。
-    document_pump: Option<Task<()>>,
     /// 【#54 B】SQL 打字期诊断泵（1 s 一拍；句柄必须被持有，drop 即停）。
     /// 泵每拍只喊一声接缝的 `refresh_diagnostics`——判据 / 目录 / 上屏都在 app 侧，
     /// 本层不持任何编辑器侧缓存（M7 F-6c，矩阵 §7.5 #13）。

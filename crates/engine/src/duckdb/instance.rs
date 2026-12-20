@@ -172,12 +172,6 @@ struct InstanceState {
     conn_alias: HashMap<String, (String, crate::duckdb::accel::AccelKind)>,
     mounts: MountRegistry,
     temps: Vec<TempEntry>,
-    /// 被用户"卸掉"的底座别名（**只是遮蔽，不 DETACH**）。
-    ///
-    /// `ATTACH` 是实例级事实，摘掉会让别的会话当场报 catalog 不存在；所以"卸载底座"
-    /// 落成这张名单：面板不再列它、以及它里面的表。边界要说清——**显式限定名
-    /// `analytics.x` 仍可达**（会话级遮蔽挡不住裸限定名，DuckDB 侧也没有这个开关）。
-    hidden_bases: Vec<String>,
     next_session: u64,
 }
 
@@ -460,7 +454,6 @@ impl AnalysisInstance {
                 conn_alias: HashMap::new(),
                 mounts: MountRegistry::default(),
                 temps: Vec::new(),
-                hidden_bases: Vec::new(),
                 next_session: 0,
             }),
             timeout_ms: AtomicU64::new(timeout.as_millis() as u64),
@@ -543,56 +536,6 @@ impl AnalysisInstance {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         super::federation::session::attach_bases(&conn)
-    }
-
-    /// 会话视角下"卸掉"一个底座：**只记遮蔽，不 DETACH**。
-    ///
-    /// 为什么不 DETACH：`ATTACH` 是实例级事实，摘掉会让别的会话当场报 catalog 不存在
-    /// （底座是"一直踩着的地基"）。遮蔽挡住的是**面板视图**：底座行与它里面的表不再列出。
-    /// 边界（必须说清，不装完整）：显式限定名 `analytics.表` **仍然可达**——会话级遮蔽
-    /// 挡不住裸限定名，DuckDB 侧也没有这个开关。
-    ///
-    /// 只认 [`federation::session::bases`] 里的别名；其余别名（尤其源）一律拒：
-    /// 源的卸载有它自己那条链（`unmount_conn` / `DETACH`），两条不能混。
-    pub fn hide_base(&self, alias: &str) -> Result<(), String> {
-        if !super::federation::session::bases()
-            .iter()
-            .any(|base| base.alias == alias)
-        {
-            return Err(format!("{alias} 不是执行面底座，不能按底座卸载"));
-        }
-        let Ok(mut state) = self.state.lock() else {
-            return Err("分析实例状态锁不可用".to_string());
-        };
-        if !state.hidden_bases.iter().any(|hidden| hidden == alias) {
-            state.hidden_bases.push(alias.to_string());
-        }
-        Ok(())
-    }
-
-    /// 把"卸掉"的底座挂回（只清遮蔽；`ATTACH` 本来就没动过）。
-    pub fn show_base(&self, alias: &str) -> Result<(), String> {
-        let Ok(mut state) = self.state.lock() else {
-            return Err("分析实例状态锁不可用".to_string());
-        };
-        state.hidden_bases.retain(|hidden| hidden != alias);
-        Ok(())
-    }
-
-    /// 当前被遮蔽的底座别名（面板据此不列底座行、也不列它里面的表）。
-    pub fn hidden_bases(&self) -> Vec<String> {
-        self.state
-            .lock()
-            .map(|state| state.hidden_bases.clone())
-            .unwrap_or_default()
-    }
-
-    /// 这个底座此刻在面板/会话视角里可见吗（`false` = 用户卸掉了）。
-    pub fn base_visible(&self, alias: &str) -> bool {
-        !self
-            .hidden_bases()
-            .iter()
-            .any(|hidden| hidden == alias)
     }
 
     /// 确保一台库以**底座**身份挂在实例上（`ATTACH ... READ_ONLY`）。
@@ -1371,6 +1314,24 @@ impl AnalysisInstance {
         Ok(removed)
     }
 
+    /// 清空一件临时结果（`rds_tmp` 表只留结构、删掉全部行）。
+    ///
+    /// 与 [`Self::drop_temp`] 的分工：**不删表、不销登记**，表名与来源身份保持不变，
+    /// 因此不会影响面板按前缀列出的行。落点钉死 `memory.rds_tmp`，与删除同一条控制通道。
+    pub fn truncate_temp(&self, name: &str) -> Result<(), String> {
+        if name.trim().is_empty() {
+            return Err("临时结果名不能为空".to_string());
+        }
+        let bare = name
+            .strip_prefix(&format!("{SHARED_TEMP_PATH}."))
+            .or_else(|| name.strip_prefix(&format!("{SHARED_TEMP_SCHEMA}.")))
+            .unwrap_or(name);
+        let quoted = bare.replace('"', "\"\"");
+        self.run_control(&format!(
+            "TRUNCATE TABLE {SHARED_TEMP_PATH}.\"{quoted}\""
+        ))
+    }
+
     /// 收掉某个 owner 名下的临时结果（关文档 / 关模块时调）。
     ///
     /// 名单是**两处并集**：实例登记册（用户看得见、点得掉的那一份）与临时表管理器
@@ -2098,6 +2059,30 @@ mod tests {
                 .is_err(),
             "清理后两个会话都读不到"
         );
+    }
+
+    /// 清空只删行、不删表、不销登记：表名与来源身份保持，面板按前缀仍列得到。
+    #[test]
+    fn truncate_temp_keeps_table_and_registration() {
+        let instance = instance("t_trunc");
+        let left = instance.open_session("doc-a", "编辑器 A").expect("开 A");
+        left.run_with_timeout(
+            "CREATE TABLE rds_tmp.truncated_1 AS SELECT * FROM range(3)",
+            Duration::from_secs(3),
+        )
+        .expect("写共享临时");
+        instance.register_temp("truncated_1", left.id(), "结果集 1 · 3 行");
+
+        instance.truncate_temp("truncated_1").expect("清空");
+
+        let seen = left
+            .run_with_timeout(
+                "SELECT * FROM rds_tmp.truncated_1",
+                Duration::from_secs(3),
+            )
+            .expect("清空后仍可读");
+        assert_eq!(seen.total_rows(), 0, "清空后表留结构、无行");
+        assert_eq!(instance.temps().len(), 1, "清空不销登记");
     }
 
     /// 切主源（本地加速 / 联邦都要 `USE <源>`）之后，共享临时表仍按裸名可见。

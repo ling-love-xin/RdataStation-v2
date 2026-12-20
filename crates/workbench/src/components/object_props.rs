@@ -38,13 +38,11 @@ pub fn open_object_props(shared: Shared, object: Object, window: &mut Window, cx
                 object.pill_text()
             },
         ),
-        ("通道".to_string(), object.channel.label().to_string()),
-        ("寿命".to_string(), object.life.label().to_string()),
-        ("可用性".to_string(), object.state.label()),
+        (
+            "挂载状态".to_string(),
+            if object.mounted { "已挂载".to_string() } else { "未挂载".to_string() },
+        ),
     ];
-    if let Some(version) = object.version {
-        rows.push(("关联版本".to_string(), format!("v{version}（只取最新版）")));
-    }
     if let Some(reference) = object.sql_ref.as_ref().filter(|r| !r.trim().is_empty()) {
         rows.push(("SQL 引用名".to_string(), reference.clone()));
     }

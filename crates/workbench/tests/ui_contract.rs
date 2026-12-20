@@ -353,12 +353,6 @@ fn view_layer_has_no_raw_size_literals() {
             "panels/data_objects_tab.rs",
             include_str!("../src/panels/data_objects_tab.rs"),
         ),
-        // 面板行布局探针（2026-11-24）：只在 debug 构建里登记坐标，但它是视图源码，
-        // 尺寸 / 颜色两份契约照样管（漏登 = 契约对它静默失效）
-        (
-            "panels/data_objects_tab/layout_probe.rs",
-            include_str!("../src/panels/data_objects_tab/layout_probe.rs"),
-        ),
         // 工作台概览卡片（2026-11-08）：尺寸与颜色同受这两份契约约束
         (
             "panels/overview.rs",
@@ -794,12 +788,6 @@ fn ui_sources_have_no_raw_color_literals() {
             "panels/data_objects_tab.rs",
             include_str!("../src/panels/data_objects_tab.rs"),
         ),
-        // 面板行布局探针（2026-11-24）：只在 debug 构建里登记坐标，但它是视图源码，
-        // 尺寸 / 颜色两份契约照样管（漏登 = 契约对它静默失效）
-        (
-            "panels/data_objects_tab/layout_probe.rs",
-            include_str!("../src/panels/data_objects_tab/layout_probe.rs"),
-        ),
         // 工作台概览卡片（2026-11-08）：尺寸与颜色同受这两份契约约束
         (
             "panels/overview.rs",
@@ -1129,10 +1117,9 @@ fn shared_fields_are_whitelisted() {
         "connections",
         // 统计看板（2026-11-25）：中央 Dock 单例面板弱句柄。
         "dashboard_panel",
-        // 数据对象面板（2026-11-16）：清单缓存 + 工作集身份，属面板 ↔ 宿主的命名槽位，
+        // 数据对象面板（2026-11-16）：清单缓存 + 资产行，属面板 ↔ 宿主的命名槽位，
         // 不跨特性 crate（宿主只把它们转成 `SampleSource` 交给洞察）。
         "data_object_assets",
-        "data_object_picked",
         "data_objects",
         // 数据对象清单过期信号（2026-11-22）：面板自己持缓存，宿主只发「脏了」的版本号。
         "data_objects_epoch",
@@ -1234,9 +1221,6 @@ fn shared_fields_are_whitelisted() {
         "version_diff_dialog",
         // 欢迎页「回家」强制显隐（2026-11-25）：标题栏 Home 入口在有项目时强制唤回欢迎 tab。
         "welcome_forced",
-        // 数据对象工作集的「按文档」账本（2026-11-23）：宿主泵写 current / epoch，
-        // 面板据此换那一份并落盘到 `{项目}/.RSmeta/workbench/working_set.json`。
-        "working_set",
     ];
     assert_eq!(
         found, expected,
