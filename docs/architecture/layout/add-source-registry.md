@@ -391,7 +391,7 @@ Rust 导入（`crates/store/src/persistence/legacy_import.rs`），进项目时�
 | S7 | 文件层 `enabled` + 云根指名协议 | 已提交 |
 | S8a | 旧密文导入新两表 | 已提交 |
 | S8b | 物理退役旧表 + 调用点收口 | **已提交**：迁移 052 删表；`analysis_sources.rs` 重写成**登记表投影**（`analysis_attach_sources ⟕ connections`，`AnalysisMountKind` 已撤）；`ensure_conn_registered` 直写登记行 + 回写 `connections.analysis_alias`；面板 / 编辑器通道 / 重启探针全部改判 `is_registered` |
-| S9 | 合 main / 0.2.21 / 删分支 | 待 8 条手工验收（需真机跑起来点） |
+| S9 | 合 main / 0.2.21 / 删分支 | **已合入 main（0.2.21 起板）**；clippy 全目标 0 warning、store+engine 858 / workbench --lib 354 / app --lib 111 全绿。**8 条真机验收仍未做**（见 `docs/release/notes/RDS-beta-0.2.21.md`），验完再删 `feat/attach-registry` |
 
 接线后的三条闭环（2026-12-20）：
 
