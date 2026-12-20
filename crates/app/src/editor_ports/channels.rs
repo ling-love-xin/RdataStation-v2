@@ -11,15 +11,15 @@
 
 use editor_services::sql::channel::{ChannelAvailability, ChannelAvailabilitySet};
 use engine::duckdb::accel::AccelKind;
-use engine::persistence::analysis_sources::{self, AnalysisMountKind};
+use engine::persistence::analysis_sources;
 
 /// 攒一次判定需要的全部事实（读快照的那一步与纯判定分开，便于逐条断言）
 #[derive(Debug, Clone, Default)]
 struct Facts {
     /// 本文档绑定的连接（`None` / 空串 = 没绑定）
     bound: Option<String>,
-    /// 它登记成的档（`None` = 没登记）
-    bound_kind: Option<AnalysisMountKind>,
+    /// 它有没有写入分析源（迁移 051 起只答"写没写"，不再分档）
+    registered: bool,
     /// 它的驱动类型（`None` = 读不到）
     driver: Option<String>,
     /// 联邦源清单的条数（登记过的 ∪ 本文档绑定，去重后）
@@ -39,9 +39,9 @@ impl Facts {
                 federated_sources += 1;
             }
         Self {
-            bound_kind: binding
+            registered: binding
                 .as_deref()
-                .and_then(analysis_sources::mount_kind_for_connection),
+                .is_some_and(analysis_sources::is_registered),
             driver: driver.map(str::to_string),
             federated_sources,
             bound: binding,
@@ -68,9 +68,9 @@ fn accelerated_of(facts: &Facts) -> ChannelAvailability {
             "先给这份文档绑定一条连接：本地加速要把它的数据挂进 DuckDB",
         );
     };
-    if facts.bound_kind != Some(AnalysisMountKind::Accel) {
+    if !facts.registered {
         return ChannelAvailability::blocked(format!(
-            "连接 {conn} 没在项目里登记成「本地加速」源：先在分析源里登记这一档"
+            "连接 {conn} 还没写入分析源：先在数据源里登记这一条"
         ));
     }
     let Some(driver) = facts.driver.as_deref() else {
@@ -98,12 +98,11 @@ fn federated_of(facts: &Facts) -> ChannelAvailability {
 #[cfg(test)]
 mod tests {
     use super::{accelerated_of, decide, federated_of, Facts};
-    use engine::persistence::analysis_sources::AnalysisMountKind;
 
-    fn bound_to(kind: Option<AnalysisMountKind>, driver: &str) -> Facts {
+    fn bound_to(registered: bool, driver: &str) -> Facts {
         Facts {
             bound: Some("conn-1".to_string()),
-            bound_kind: kind,
+            registered,
             driver: Some(driver.to_string()),
             federated_sources: 1,
         }
@@ -120,29 +119,28 @@ mod tests {
     }
 
     #[test]
-    fn accel_needs_the_accel_mount_kind() {
-        for kind in [None, Some(AnalysisMountKind::Federation), Some(AnalysisMountKind::AttachFile)] {
-            let availability = accelerated_of(&bound_to(kind, "mysql_native"));
-            assert!(!availability.available, "{kind:?} 不该放进加速档");
-            assert!(
-                availability.reason.as_deref().is_some_and(|r| r.contains("本地加速")),
-                "{kind:?}"
-            );
-        }
-        assert!(accelerated_of(&bound_to(Some(AnalysisMountKind::Accel), "mysql_native")).available);
+    fn accel_needs_the_source_registered() {
+        // 新模型没有档位：写进分析源（连接表那列有值）就能走加速，能不能真的加速由驱动能力答
+        let availability = accelerated_of(&bound_to(false, "mysql_native"));
+        assert!(!availability.available);
+        assert!(
+            availability.reason.as_deref().is_some_and(|r| r.contains("分析源")),
+            "{availability:?}"
+        );
+        assert!(accelerated_of(&bound_to(true, "mysql_native")).available);
     }
 
     #[test]
     fn accel_refuses_oracle_like_the_engine_does() {
         // 引擎的 `local_accel_support` 才是唯一判据：这里只转述它的拒绝，不自己列黑名单
-        let availability = accelerated_of(&bound_to(Some(AnalysisMountKind::Accel), "oracle_19c"));
+        let availability = accelerated_of(&bound_to(true, "oracle_19c"));
         assert!(!availability.available);
         assert!(availability.reason.as_deref().is_some_and(|r| r.contains("Secret")));
     }
 
     #[test]
     fn accel_refuses_unknown_driver() {
-        let availability = accelerated_of(&bound_to(Some(AnalysisMountKind::Accel), "weird_db"));
+        let availability = accelerated_of(&bound_to(true, "weird_db"));
         assert!(!availability.available);
         assert!(availability.reason.as_deref().is_some_and(|r| r.contains("weird_db")));
     }
