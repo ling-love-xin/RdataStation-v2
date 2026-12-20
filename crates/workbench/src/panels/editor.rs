@@ -215,11 +215,8 @@ impl Render for EditorPanel {
         // Round 25：分析库元数据树按需后台加载（同样必须在 `let theme = cx.theme()` 之前：
         // theme 借了 `cx`，之后再要 `&mut Context` 会 E0502）。
         if let Some(item) = self.shared.selected_connection() {
-            // 只有**登记成本地加速**的连接才有分析库副本可看（2026-11-27 起看登记，不看连接开关）
-            let accel_registered = matches!(
-                engine::persistence::analysis_sources::mount_kind_for_connection(&item.id),
-                Some(engine::persistence::analysis_sources::AnalysisMountKind::Accel)
-            );
+            // 已写入分析源（连接表那列有值）才有分析库副本可看（051 起不再分档）
+            let accel_registered = engine::persistence::analysis_sources::is_registered(&item.id);
             if accel_registered && self.nav_for.borrow().as_deref() != Some(item.id.as_str()) {
                 self.ensure_analysis_tree(item.id.clone(), cx);
             }
@@ -292,10 +289,8 @@ impl Render for EditorPanel {
                 ),
                 (
                     "分析源",
-                    match engine::persistence::analysis_sources::mount_kind_for_connection(
-                        &item.id,
-                    ) {
-                        Some(kind) => format!("已登记：{}", kind.label()),
+                    match engine::persistence::analysis_sources::alias_for_connection(&item.id) {
+                        Some(alias) => format!("已写入分析源：{alias}"),
                         None => {
                             if engine::duckdb::accel::AccelKind::from_db_type(&item.driver).is_ok() {
                                 "未登记（在数据面板里挂上即可）".to_string()
@@ -402,11 +397,8 @@ impl Render for EditorPanel {
 
         // Round 25：数据库导航区——分析库元数据树由上文按需后台加载，这里只读缓存。
         if let Some(item) = self.shared.selected_connection() {
-            // 分析库导航只在**登记成本地加速**时才有内容（与上面的预取同一判据）
-            if matches!(
-                engine::persistence::analysis_sources::mount_kind_for_connection(&item.id),
-                Some(engine::persistence::analysis_sources::AnalysisMountKind::Accel)
-            ) {
+            // 分析库导航只在**已写入分析源**时才有内容（与上面的预取同一判据）
+            if engine::persistence::analysis_sources::is_registered(&item.id) {
                 let nav = self.nav_tables.borrow();
                 let mut nav_content = div().v_flex().gap_1().mt_1p5();
                 if nav.is_empty() {
