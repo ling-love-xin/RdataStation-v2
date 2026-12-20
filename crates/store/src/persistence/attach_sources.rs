@@ -422,10 +422,12 @@ mod tests {
         )
         .unwrap();
 
-        // 重放 047：清空新表与账本里 >=47 的记录后再跑一次迁移（就为了跑一遍回填语句）
+        // 重放 047：清空新表与账本里 >=47 的记录后再跑一次迁移（就为了跑一遍回填语句）。
+        // 文件层那张表要先退回"050 之前的形状"——否则 050 的 ADD COLUMN 会撞上已有列。
         c.execute("DELETE FROM analysis_attach_sources", []).unwrap();
         c.execute_batch("DELETE FROM schema_version WHERE version >= 47")
             .unwrap();
+        let _ = c.execute("ALTER TABLE analysis_file_sources DROP COLUMN enabled", []);
         crate::migration::MigrationManager::new()
             .migrate(&dir.join("project.db"), MigrationType::ProjectMeta)
             .expect("重放迁移应成功");

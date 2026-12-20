@@ -89,14 +89,8 @@ pub fn ensure_tables(conn: &Connection) -> Result<(), CoreError> {
         )
         .map_err(|e| storage_err("ensure_tables", e.to_string()))?;
     }
-    // 迁移 050 补的停用位（老库与新建库都要有）
-    if !has_column(conn, "enabled")? {
-        conn.execute(
-            "ALTER TABLE analysis_file_sources ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1",
-            [],
-        )
-        .map_err(|e| storage_err("ensure_tables", e.to_string()))?;
-    }
+    // `enabled` **不在这里补**：它由迁移 050 唯一负责。这里补了会让 050 在"表已带该列"的库上
+    // 争列报错（SQLite 的 ALTER 不能只补缺失列），把一个可回退的迁移变成硬失败。
     Ok(())
 }
 
