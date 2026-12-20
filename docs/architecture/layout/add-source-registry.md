@@ -47,15 +47,18 @@ analysis_primary（主源别名，仅 attach 行）
 | `display_name` | TEXT | NOT NULL DEFAULT '' | 显示名（原 `name`） |
 | `data_type` | TEXT | NOT NULL, CHECK IN (`duckdb`,`sqlite`,`postgres`,`mysql`,`oracle`) | 决定括号里的 `TYPE`；`oracle` 落 `oracle_scanner` |
 | `conn_kind` | TEXT | NOT NULL, CHECK IN (`conn`,`dbfile`) | `duckdb`/`sqlite` → `dbfile`，其余 `conn` |
+| `conn_id` | TEXT | NULL | **来源连接 id**（053）：项目级 `P_*` 与全局 `G_*` 一视同仁；空 = 手写行（连接串直接写在 `attach_before` 里，合法） |
 | `attach_before` | TEXT | NOT NULL DEFAULT '' | **AS 前原文**：`''` / DSN / URI / 库文件路径；可含 `password=:pwd` |
 | `attach_after` | TEXT | NOT NULL DEFAULT `'{}'` | **AS 后括号**的 JSON 键值（`READ_ONLY` 等）；`TYPE`、`SECRET` 不重复存 |
 | `cred_id` | TEXT | NULL, FK → `analysis_credentials.id` ON DELETE RESTRICT | 空 = 连接串自带全部参数，不建 secret |
 | `enabled` | INTEGER | NOT NULL DEFAULT 1 | 启动是否重放 |
 | `created_at` / `updated_at` | TEXT | NOT NULL | ISO8601 |
 
-索引：`UNIQUE(alias)`；`INDEX(cred_id)`；`INDEX(conn_kind)`。
+索引：`UNIQUE(alias)`；`INDEX(cred_id)`；`INDEX(conn_kind)`；`INDEX(conn_id)`。
 
 > `mount_kind`、`connection_id`、`path`、`secret_enc`、`name` 全部退出（迁移见 §8）。
+> `conn_id` 是 053 新加的一列，与上面退出的旧 `connection_id` **不是一回事**：旧列在旧表
+> `analysis_sources` 上、与 `mount_kind` 同代；这一列只记"这行来自哪条连接"，不记挂载形态。
 
 ### 2.2 `analysis_credentials`（凭据，唯一密文处）
 
@@ -196,9 +199,31 @@ CREATE OR REPLACE TEMPORARY SECRET rds_ab12cd34 (
 | 登记表有这行 ⇒ 连接表那列有值 | 写点：`ensure_conn_registered`（登记行 + 写标识，一次落完） |
 | 标识有值 ⇒ 登记表必须有这行 | 写点：`ensure_conn_registered` 按标识**对齐**（行不在就用标识值补一行，不重分配别名）<br>读点：进项目时 `reconcile_project_sources(root)` 补一遍（只补不删） |
 
-对账的两个方向：缺行的连接按标识补齐（补完紧接着被 `bootstrap::replay_project` 挂）；
-`conn_kind = conn` 但没有任何连接指向的行只**报**不删——手写连接串的行本来就没有连接记录，
-删掉等于替用户撤销决定。
+对账的方向：缺行的连接按标识补齐（补完紧接着被 `bootstrap::replay_project` 挂）；
+来源连接查不到的行报 `broken`、`conn_kind = conn` 但没有任何连接指向的行报 `unlinked`，
+两者都只**报**不删——手写连接串的行本来就没有连接记录，删掉等于替用户撤销决定。
+
+#### 4.0.1 作用域：项目级 `P_*` 与全局 `G_*`（053）
+
+连接记录有两个库、两套表，同一套规则对待：
+
+| 连接 | 记录在哪 | 「已写入本项目分析源」的标识 |
+|---|---|---|
+| 项目级 `P_*` | 项目库 `.RSmeta/project.db` 的 `connections` | `connections.analysis_alias` 非空（051），值 = 别名 |
+| 全局 `G_*` | 全局库 `global.db` 的 `global_connections` | **登记行本身**（`analysis_attach_sources.conn_id = 'G_...'`） |
+
+为什么不给全局连接也加一列标识：别名是**项目级**的（同一个全局连接在两个项目里可以叫不同名字、
+也可以一个登记一个不登记），写进 `global.db` 就变成跨项目共用，等于把项目决定记到全局账上。
+
+因此：
+
+- `connection_attach_info` 读连接信息**按 id 分派**：先项目库、再全局库（`G_` 前缀，只读打开）；
+  `attach_before` 的拼法完全一样（host / port / user / 库名，口令不进串）；
+- `ensure_conn_registered` / `deregister_conn` 以 `find_by_conn` 为第一判据（行在 = 已登记），
+  051 标识只用于「标识有值、行丢了」的补行；
+- `set_analysis_alias` 写不到项目库连接行时按"没有列可写"收尾（全局连接 / 裸项目），不报失败——
+  否则加源向导会出现「挂上了、行也写了，却报标识写失败」；
+- 执行侧快照（`publish_from_connections`）两处都读：登记行的 `conn_id`（含全局）+ 051 标识。
 
 ```rust
 enum Holder { Ref(u32) }                    // 只有数据库凭据有引用计数
@@ -264,14 +289,20 @@ ATTACH 'D:/data/a.sqlite' AS legacy (TYPE sqlite, READ_ONLY);
   └─ 不预建任何"持久" secret
 
 打开项目 / 会话建立
-  publish_project(root)                       # 快照：连接 → 别名、主源
+  publish_project(root)                       # 快照：连接 → 别名（登记行 conn_id + 051 标识）、主源
   reconcile_project_sources(root)             # 标识有值而缺行 → 按标识补行（只补不删）
+                                              # 来源连接查不到 → broken；无连接指向 → unlinked（都只报）
   for cred in credentials where 云类 且 scope 非空:
       ensure_session(cred.id)                  # 建临时 secret，不计数
   for row in attach_sources where enabled:
       name = acquire(row.cred_id)              # 数据库凭据：此时才解密建
       ATTACH row.attach_before AS row.alias (TYPE …, SECRET name, …)
       mount_state.fingerprint = hash(row, cred.updated_at)
+
+加源 / 登记一条连接（项目级 P_* 或全局 G_* 同一套）
+  connection_attach_info(conn_id)             # 先项目库 connections，再全局库 global_connections（G_ 前缀）
+  insert attach_sources(conn_id = conn_id, attach_before = host/port/user/库名, …)
+  set_analysis_alias(conn_id, alias)          # 项目级写 051 那列；全局连接行即标识（无列可写→收尾成功）
 
 新增 / 改云凭据
   立即 ensure_session / rebuild（会话里随即生效，路径读取马上能命中）
@@ -359,6 +390,15 @@ DROP INDEX IF EXISTS idx_analysis_sources_alias;
 DROP INDEX IF EXISTS idx_analysis_sources_alias_accel;
 DROP INDEX IF EXISTS idx_analysis_sources_kind;
 DROP TABLE IF EXISTS analysis_sources;
+
+-- 053 登记行自持来源连接（已实施：全局连接 G_* 在项目库没有 051 那列可写）
+ALTER TABLE analysis_attach_sources ADD COLUMN conn_id TEXT;
+CREATE INDEX IF NOT EXISTS idx_analysis_attach_sources_conn ON analysis_attach_sources(conn_id);
+-- 回填：051 标记过的连接，把它那一行（alias = analysis_alias）的 conn_id 补上。
+UPDATE analysis_attach_sources SET conn_id = (
+  SELECT c.id FROM connections c WHERE c.analysis_alias = analysis_attach_sources.alias
+) WHERE conn_id IS NULL AND conn_kind = 'conn'
+  AND EXISTS (SELECT 1 FROM connections c WHERE c.analysis_alias = analysis_attach_sources.alias);
 ```
 
 ### 8.1 Rust 侧数据导入（`legacy_import`）
@@ -414,7 +454,7 @@ Rust 导入（`crates/store/src/persistence/legacy_import.rs`），进项目时�
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | S0 | 原型与口径 | 原型已改；现行口径以本文为准（`add-source-spec.md` 的数据库源段落已标注废弃，只留文件源口径） |
-| S1 | 迁移 047–049 | 已提交 |
+| S1 | 迁移 047–049、051–053 | 已提交（053 = 登记行 `conn_id`，见 §4.0.1） |
 | S2 | 三张表的 DAO | 已提交 |
 | S3 | `keys_enc` 编解码 + 13 类 `SecretProfile` | 已提交 |
 | S4 | `SecretRuntime`（临时 secret 生命周期） | 已提交，**已接会话**（`attach_mount` 先 `harden` 再 `acquire`） |
@@ -428,6 +468,7 @@ Rust 导入（`crates/store/src/persistence/legacy_import.rs`），进项目时�
 | P2 | 三段分组容器 | 已提交（`0b9bbf5a`）：源 / 表 / 文件各自成段（头行常驻、展开吃 `flex_1`、收起沉底、各自滚动），首层行左缘 12px |
 | P3 | 「密钥」入口 | 已提交（`425d2a07`）：面板工具栏「密钥」→ 独立窗口；凭据表单 Dialog → 独立小窗；`creds_table` 单一实现；删掉旧 Dialog 表单 189 行 |
 | P4 | 加源直达向导 | 已提交：`AddSourceWindow` 默认落向导首屏（选类型），登记表走首屏「返回登记」；登记页页头入口更名「加源向导」 |
+| P5 | 全局连接（`G_*`）纳入登记 | 已提交（`ea8cb245` / `5edde78b` / `4b0bcf45`）：迁移 053 加 `conn_id`；`connection_attach_info` 按 id 分派项目库 / 全局库；对账改按 `conn_id` 判定并新增 `broken`；执行侧快照两处都读 |
 
 接线后的三条闭环（2026-12-20）：
 
