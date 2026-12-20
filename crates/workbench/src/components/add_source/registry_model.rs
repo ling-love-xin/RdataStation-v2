@@ -46,6 +46,8 @@ impl RegTab {
 pub struct SourceRowView {
     pub row: AttachSourceRow,
     pub state: RowState,
+    /// 现状表里这一行当前是不是挂着（`false` = 没挂 / 从没挂过）。
+    pub mounted: bool,
     /// 引用的凭据显示名（`None` = 不挂凭据）。
     pub cred_label: Option<String>,
 }
@@ -145,6 +147,11 @@ impl RegistryModel {
                 SourceRowView {
                     row: row.clone(),
                     state: judge(row, cred, self.states.get(&row.id), &taken),
+                    mounted: self
+                        .states
+                        .get(&row.id)
+                        .map(|state| state.mounted)
+                        .unwrap_or(false),
                     cred_label: cred.map(|cred| cred.display_name.clone()),
                 }
             })

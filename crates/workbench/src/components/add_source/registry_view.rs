@@ -13,7 +13,7 @@
 
 use std::rc::Rc;
 
-use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::empty::{
     Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle,
@@ -54,6 +54,9 @@ pub struct RegistryActions {
     pub on_edit_source: Rc<dyn Fn(&str, &mut Window, &mut App)>,
     pub on_toggle_source: Rc<dyn Fn(&str, bool, &mut Window, &mut App)>,
     pub on_delete_source: Rc<dyn Fn(&str, &mut Window, &mut App)>,
+    /// 手挂 / 手卸：登记表不用等重新进项目，当场 ATTACH / DETACH
+    pub on_mount_source: Rc<dyn Fn(&str, &mut Window, &mut App)>,
+    pub on_unmount_source: Rc<dyn Fn(&str, &mut Window, &mut App)>,
     pub on_edit_cred: Rc<dyn Fn(&str, &mut Window, &mut App)>,
     pub on_delete_cred: Rc<dyn Fn(&str, &mut Window, &mut App)>,
 }
@@ -274,6 +277,27 @@ fn sources_table(model: &RegistryModel, theme: &Theme, actions: RegistryActions)
         let actions_delete = actions.clone();
         let actions_toggle = actions.clone();
         let (id_e, id_d, id_t) = (id.clone(), id.clone(), id.clone());
+        let mounted = view.mounted;
+        let can_mount = view.state == RowState::Ready || view.state == RowState::NeedRemark;
+
+        let mount_button = if mounted {
+            let actions = actions.clone();
+            let id = id.clone();
+            Button::new(SharedString::from(format!("reg-unmount-{id}")))
+                .xsmall()
+                .label(tr("卸载"))
+                .on_click(move |_event, window, cx| {
+                    (actions.on_unmount_source)(&id, window, cx)
+                })
+        } else {
+            let actions = actions.clone();
+            let id = id.clone();
+            Button::new(SharedString::from(format!("reg-mount-{id}")))
+                .xsmall()
+                .label(tr("挂载"))
+                .disabled(!can_mount)
+                .on_click(move |_event, window, cx| (actions.on_mount_source)(&id, window, cx))
+        };
 
         let mut ops = div()
             .h_flex()
@@ -281,6 +305,7 @@ fn sources_table(model: &RegistryModel, theme: &Theme, actions: RegistryActions)
             .flex_none()
             .gap_1()
             .items_center()
+            .child(mount_button)
             .child(
                 Button::new(SharedString::from(format!("reg-edit-{id}")))
                     .xsmall()
