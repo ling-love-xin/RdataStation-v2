@@ -253,7 +253,8 @@ pub(crate) fn file_read_expr(abs_path: &Path) -> Option<String> {
     let expr = match ext.as_str() {
         "csv" | "tsv" | "txt" => format!("read_csv_auto('{quoted}')"),
         "parquet" => format!("read_parquet('{quoted}')"),
-        "xlsx" | "xls" => format!("read_excel_auto('{quoted}')"),
+        // DuckDB 2.0.1 的 excel 扩展只注册 `read_xlsx`（没有 read_excel / read_excel_auto）
+        "xlsx" | "xls" => format!("read_xlsx('{quoted}')"),
         "json" | "ndjson" => format!("read_json_auto('{quoted}')"),
         _ => return None,
     };

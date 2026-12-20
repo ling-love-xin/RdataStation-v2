@@ -19,8 +19,10 @@ pub fn file_reader_function(path: &str) -> Option<&'static str> {
     } else if lower.ends_with(".parquet") {
         Some("read_parquet")
     } else if lower.ends_with(".xlsx") || lower.ends_with(".xls") {
-        // 需要 excel 扩展（`INSTALL excel; LOAD excel;`）；没装时由 DuckDB 报错
-        Some("read_excel_auto")
+        // 2.0.1 的 excel 扩展只注册 `read_xlsx`：`read_excel` / `read_excel_auto` 都
+        // 不存在（真机 `Catalog Error`）。老式 `.xls`（BIFF）扩展本身不支持，
+        // 这里同样返回 `read_xlsx`，让内核在绑定期报"读不了这个文件"，而不是我们编一句。
+        Some("read_xlsx")
     } else if lower.ends_with(".json") || lower.ends_with(".ndjson") {
         Some("read_json_auto")
     } else {
@@ -41,7 +43,7 @@ mod tests {
             "扩展名匹配不看大小写"
         );
         assert_eq!(file_reader_function("a.parquet"), Some("read_parquet"));
-        assert_eq!(file_reader_function("a.xlsx"), Some("read_excel_auto"));
+        assert_eq!(file_reader_function("a.xlsx"), Some("read_xlsx"));
         assert_eq!(file_reader_function("a.json"), Some("read_json_auto"));
     }
 

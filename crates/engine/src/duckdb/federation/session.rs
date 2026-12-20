@@ -742,7 +742,7 @@ pub fn file_view_sql(path: &str, alias: &str) -> Result<String, String> {
         "csv" | "tsv" | "txt" => "read_csv_auto",
         "parquet" => "read_parquet",
         "json" | "jsonl" | "ndjson" => "read_json_auto",
-        "xlsx" | "xls" => "read_excel",
+        "xlsx" | "xls" => "read_xlsx",
         other => {
             // 铁律 G 第 31 条：脚本 / 文档类文件要写「这类文件不是数据」，
             // 不能表述成「能力缺失 / 读不了」——那不是引擎的短板，是它本来就不是数据
@@ -1016,7 +1016,7 @@ mod tests {
         assert!(file_view_sql("/tmp/a.csv", "f").expect("csv").contains("read_csv_auto"));
         assert!(file_view_sql("/tmp/a.parquet", "f").expect("parquet").contains("read_parquet"));
         assert!(file_view_sql("/tmp/a.json", "f").expect("json").contains("read_json_auto"));
-        assert!(file_view_sql("/tmp/a.xlsx", "f").expect("excel").contains("read_excel"));
+        assert!(file_view_sql("/tmp/a.xlsx", "f").expect("excel").contains("read_xlsx"));
     }
 
     #[test]

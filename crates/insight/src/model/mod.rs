@@ -195,9 +195,8 @@ mod tests {
         assert_eq!(xlsx.conn_id(), None, "文件不需要源库连接");
         assert_eq!(xlsx.label(), "预算表");
         assert!(
-            xlsx.sql
-                .contains("read_excel_auto('C:/data/2026 预算.xlsx')"),
-            "Excel 靠 excel 扩展读: {}",
+            xlsx.sql.contains("read_xlsx('C:/data/2026 预算.xlsx')"),
+            "Excel 靠 excel 扩展读（2.0.1 的函数名是 read_xlsx）: {}",
             xlsx.sql
         );
 
