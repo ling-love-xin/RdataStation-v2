@@ -69,6 +69,24 @@ impl WorkbenchView {
                 if let Err(error) = engine::persistence::analysis_sources::publish_project(root) {
                     tracing::warn!("发布分析源登记快照失败：{error}");
                 }
+                // 旧登记 → 新两表的一次性导入（幂等）：047 只搬得动明文列，端口/账号/口令在
+                // `secret_enc` 密文里，必须由 Rust 解密后补成 `analysis_credentials` 行。
+                // 失败不挡进项目：旧通路还在，下次进项目会再试。
+                match engine::persistence::legacy_import::run_in_project(root) {
+                    Ok(report) if report.has_gaps() => tracing::warn!(
+                        "旧登记导入：扫描 {}，导入 {}，留待人工 {}",
+                        report.scanned,
+                        report.imported,
+                        report.skipped.len()
+                    ),
+                    Ok(report) if report.imported > 0 => tracing::info!(
+                        "旧登记导入：扫描 {}，导入 {}",
+                        report.scanned,
+                        report.imported
+                    ),
+                    Ok(_) => {}
+                    Err(error) => tracing::warn!("旧登记导入失败（不挡进项目）：{error}"),
+                }
             }
             // 没有项目（欢迎页）：清掉上一次项目的别名 / 主源 / 项目根
             None => engine::persistence::analysis_sources::clear_project(),
@@ -192,7 +210,6 @@ impl WorkbenchView {
             data_objects_sig: None,
             data_objects_pending_sig: None,
             source_kids_pump: None,
-            document_pump: None,
             catalog_pump: None,
             dock_skin: None,
             applied_layout_locked: None,

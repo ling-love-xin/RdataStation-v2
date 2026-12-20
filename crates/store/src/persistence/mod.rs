@@ -34,6 +34,7 @@ pub mod global_paths;
 pub mod global_registry;
 pub mod history_store;
 pub mod id_prefix;
+pub mod legacy_import;
 pub mod log_store;
 pub mod metadata_cache;
 pub mod metadata_cache_index;
