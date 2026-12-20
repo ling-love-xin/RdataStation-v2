@@ -257,18 +257,19 @@ pub fn drop_analysis_temp_table(conn: &Connection, table: &str) -> Result<(), Co
     super::temp_table::drop_temp_table(conn, TempTableSource::Insight, table)
 }
 
-/// 删掉一张「载入内存」的表（`tmp_l_`）并同步登记表。幂等：表不在也返回成功。
+/// 删掉一张结果集（Query 档）临时表并同步登记表。幂等：表不在也返回成功。
 ///
-/// 与 [`drop_analysis_temp_table`] 分开，是因为前缀守卫就是**来源识别**：
-/// 一份守卫认两个前缀，等于把「洞察取样」与「载入副本」的清场口径混在一起
-/// （铁律第 12/35 条：两者寿命不同，清理时机也不同）。
+/// 结果集去前缀，守卫按登记表 owner（`process`）判定；与洞察 / 载入分开，避免清场口径混档。
+pub fn drop_query_temp_table(conn: &Connection, table: &str) -> Result<(), CoreError> {
+    super::temp_table::drop_temp_table(conn, TempTableSource::Query, table)
+}
+
+/// 删掉一张「载入内存」的副本表并同步登记表。幂等：表不在也返回成功。
+///
+/// 与 [`drop_analysis_temp_table`] 分开，是因为**来源识别**不能共用：一份守卫认两档，
+/// 等于把「洞察取样」与「载入副本」的清场口径混在一起（铁律第 12/35 条：两者寿命不同，
+/// 清理时机也不同）。载入档去前缀，守卫按登记表 owner（`data_objects`）判定。
 pub fn drop_loaded_temp_table(conn: &Connection, table: &str) -> Result<(), CoreError> {
-    const LOADED_PREFIX: &str = "tmp_l_";
-    if !table.starts_with(LOADED_PREFIX) {
-        return Err(CoreError::common(CommonError::General(format!(
-            "拒绝删除非载入表：{table}（只允许 {LOADED_PREFIX} 开头的表）"
-        ))));
-    }
     super::temp_table::drop_temp_table(conn, TempTableSource::Load, table)
 }
 

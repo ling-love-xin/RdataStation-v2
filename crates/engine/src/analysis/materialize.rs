@@ -347,20 +347,27 @@ pub fn archive_select_into(
 
 /// 丢掉一张物化表（幂等）。`qualified` 接受 `memory.x` 或裸名 `x`。
 ///
-/// 前缀守卫与 `temp_table::drop_temp_table` 同口径：只允许删 `tmp_i_` / `tmp_q_` / `tmp_l_`
-/// （洞察取样 / 查询结果 / 载入），放开就等于给了一把「传什么名字删什么表」的刀。
+/// 守卫与 `temp_table::drop_temp_table` 同口径：只允许删洞察取样 / 查询结果 / 载入副本这三档
+/// （洞察按 `tmp_i_` 前缀，结果集 / 载入按登记表 owner），放开就等于给了一把「传什么名字删什么表」的刀。
 pub fn drop_materialized(handle: &SessionHandle, qualified: &str) -> Result<(), CoreError> {
     let name = qualified
         .strip_prefix(&format!("{MATERIALIZE_CATALOG}."))
         .unwrap_or(qualified);
-    let allowed = ["tmp_i_", "tmp_q_", "tmp_l_"];
-    if !allowed.iter().any(|prefix| name.starts_with(prefix)) {
-        return Err(invalid(format!(
-            "拒绝删除非临时表：{name}（只允许 {} 前缀）",
-            allowed.join(" / ")
-        )));
+    let owner = crate::duckdb::DuckDBManager::temp_table_manager().owner_of(&name);
+    let allowed_owner = [
+        crate::duckdb::TempTableSource::Insight.default_owner(),
+        crate::duckdb::TempTableSource::Query.default_owner(),
+        crate::duckdb::TempTableSource::Load.default_owner(),
+    ];
+    let guarded = name.starts_with("tmp_i_")
+        || owner
+            .as_deref()
+            .map(|o| allowed_owner.contains(&o))
+            .unwrap_or(false);
+    if !guarded {
+        return Err(invalid(format!("拒绝删除非临时表：{name}")));
     }
-    // 源库档没有会话：前缀校验照做（守卫不能被「没有会话」这条捷径跳过），之后才是空操作
+    // 源库档没有会话：守卫口径照做（不能被「没有会话」这条捷径跳过），之后才是空操作
     if !handle.has_session() {
         return Ok(());
     }
@@ -368,9 +375,12 @@ pub fn drop_materialized(handle: &SessionHandle, qualified: &str) -> Result<(), 
     if let SessionHandle::Instance { session, label } = handle
         && *label == "process" {
             return session
-                .with_connection(|conn| match name.starts_with("tmp_l_") {
-                    true => crate::duckdb::temp_table::drop_loaded_temp_table(conn, name),
-                    false => crate::duckdb::temp_table::drop_analysis_temp_table(conn, name),
+                .with_connection(|conn| match owner.as_deref() {
+                    Some(o) if o == TempTableSource::Load.default_owner() =>
+                        crate::duckdb::temp_table::drop_loaded_temp_table(conn, &name),
+                    Some(o) if o == TempTableSource::Query.default_owner() =>
+                        crate::duckdb::temp_table::drop_query_temp_table(conn, &name),
+                    _ => crate::duckdb::temp_table::drop_analysis_temp_table(conn, &name),
                 }
                 .map_err(|error| error.to_string()))
                 .map_err(invalid);
@@ -388,6 +398,7 @@ fn invalid(message: String) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::{drop_materialized, materialize_in_session, materialize_sample, sample_table_name};
+    use super::TempTableSource;
     use crate::analysis::kernel::SessionHandle;
 
     #[test]
@@ -449,11 +460,16 @@ mod tests {
     }
 
     #[test]
-    fn loading_lands_a_tmp_l_table_on_the_process_singleton() {
-        // 铁律第 35 条：载入 = `tmp_l_`，落进程单例、不登记资产
+    fn loading_lands_a_load_table_on_the_process_singleton() {
+        // 铁律第 35 条：载入落进程单例、不登记资产；去前缀，身份按 owner `data_objects`
         let landing = super::load_select_into_process_db("select 1 as a", "orders_shop")
             .expect("载入应当成功");
-        assert!(landing.starts_with("tmp_l_"), "载入档命名：{landing}");
+        assert!(!landing.starts_with("tmp_"), "载入档去前缀命名：{landing}");
+        assert_eq!(
+            crate::duckdb::DuckDBManager::temp_table_manager().owner_of(&landing),
+            Some(TempTableSource::Load.default_owner().to_string()),
+            "载入表登记到 data_objects owner"
+        );
         assert!(
             crate::analysis::result_set::list_loaded_tables()
                 .expect("列载入表")

@@ -564,6 +564,8 @@ mod tests {
     use super::{
         list_insight_samples, list_result_sets, materialize_rows, open_for_result_set, ResultSpill,
     };
+    use crate::duckdb::temp_table::TempTableSource;
+    use crate::duckdb::DuckDBManager;
 
     /// 落表原语：增量追加、`rowid` 窗口读、NULL 保真、定向回收。
     #[test]
@@ -577,7 +579,7 @@ mod tests {
             .map(|ty| (*ty).to_string())
             .collect();
         let spill = ResultSpill::create(&columns, &types, "spill", "test").expect("建落表");
-        assert!(spill.table().starts_with("tmp_q_"), "实际 {}", spill.table());
+        assert!(!spill.table().starts_with("tmp_"), "结果集去前缀: {}", spill.table());
         assert_eq!(spill.row_count().expect("空表计数"), 0);
 
         spill
@@ -603,7 +605,7 @@ mod tests {
 
         spill.drop_table().expect("回收");
         assert!(
-            !list_result_sets().expect("列表").iter().any(|name| name.starts_with("tmp_q_spill")),
+            !list_result_sets().expect("列表").iter().any(|name| name.contains("spill")),
             "回收后不该还在结果集列表里"
         );
     }
@@ -740,14 +742,19 @@ mod tests {
     }
 
     #[test]
-    fn materialized_result_set_is_a_registered_tmp_q_table() {
+    fn materialized_result_set_is_a_registered_process_table() {
         let columns = vec!["a".to_string(), "b".to_string()];
         let rows = vec![
             vec![serde_json::json!(1), serde_json::json!("x")],
             vec![serde_json::json!(2), serde_json::json!("y")],
         ];
         let table = materialize_rows(&columns, &rows, "test").expect("默认物化为临时表");
-        assert!(table.starts_with("tmp_q_"), "实际 {table}");
+        assert!(!table.starts_with("tmp_"), "结果集去前缀: {table}");
+        assert_eq!(
+            DuckDBManager::temp_table_manager().owner_of(&table),
+            Some(TempTableSource::Query.default_owner().to_string()),
+            "登记到进程面 owner"
+        );
         // 物化完就在列表里可见（选择器的数据来源就是这张表清单）
         assert!(list_result_sets().expect("列表").contains(&table));
         // 真读：行数对得上
@@ -783,6 +790,11 @@ mod tests {
         handle
             .run(&format!("CREATE TABLE {table} AS SELECT 1 AS a"))
             .expect("建结果集表");
+        // 去前缀档按登记表 owner 归并：测试直建的表要先登记到进程面
+        DuckDBManager::register_temp_table(
+            &table,
+            TempTableSource::Query.default_owner(),
+        );
         let listed = list_result_sets().expect("列表");
         assert!(listed.contains(&table), "列表应含 {table}，实际 {listed:?}");
         // 收尾：别把表留给别的用例（单例是进程级的）
@@ -805,6 +817,10 @@ mod tests {
         handle
             .run(&format!("CREATE TABLE {query} AS SELECT 2 AS b"))
             .expect("建结果集表");
+        DuckDBManager::register_temp_table(
+            &query,
+            TempTableSource::Query.default_owner(),
+        );
 
         let samples = list_insight_samples().expect("样本列表");
         assert!(samples.contains(&sample), "样本列表应含 {sample}");
