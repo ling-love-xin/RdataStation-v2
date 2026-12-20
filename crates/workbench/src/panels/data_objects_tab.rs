@@ -19,6 +19,7 @@ use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::dock::PanelEvent as BasePanelEvent;
 use gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel, PanelControl};
 use gpui_kit::component::empty::{
@@ -95,7 +96,10 @@ impl DataObjectsTab {
             focus_handle: cx.focus_handle(),
             note: None,
             memory: None,
-            collapsed: Vec::new(),
+            // 默认形态与草稿箱一致：**只有主段（源）展开**，其余三段收起沉底。
+            // 四段全展开时各吃 1/4 高度，空段也占四分之一（实机反馈 2026-12-21：
+            // 「表 0」占着一大块空白，源只露出一截）——展开谁由用户点。
+            collapsed: vec![Group::Table, Group::File, Group::Cloud],
             expanded: HashSet::new(),
             tree: Vec::new(),
             loading_sources: HashSet::new(),
@@ -1061,7 +1065,14 @@ impl DataObjectsTab {
             let collapsed = self.collapsed.contains(&group);
             let mut section_leaves: Vec<data_objects::Object> = Vec::new();
             section.collect_objects(&mut section_leaves);
-            let count = section_leaves.len();
+            // 段头计数是「这段里有几个**行**」：源段 = 登记行 + 底座行（数叶子会把
+            // 展开出来的 schema / 表也算进去——"源 7" 而实际只有一个源，实机反馈 2026-12-21）；
+            // 表 / 文件段的行本体就是对象，叶子数才是用户心里那个数。
+            let count = if group == Group::Source {
+                section.children.len()
+            } else {
+                section_leaves.len()
+            };
 
             let sec_entity = entity.clone();
             let header = div()
@@ -1094,23 +1105,27 @@ impl DataObjectsTab {
                 body = self.render_tree_nodes(&section.children, 1, body, &entity, cx, &query);
             }
 
-            let container = if collapsed {
-                div().v_flex().w_full().flex_none().child(header)
-            } else {
-                div()
-                    .v_flex()
-                    .w_full()
-                    .min_h_0()
-                    .flex_1()
-                    .child(header)
-                    .child(
+            // 高度链照抄草稿箱分区（`scratchpad_view::chrome_header`）：
+            // 容器 `flex_1`（收起 `flex_none`）→ `Collapsible h_full` → content
+            // `flex_1 min_h_0 overflow_y_scrollbar`。上一版用裸 div 拼同一条链，实机
+            // 段头不固定、行把整段顶高（2026-12-21 反馈）——这里不再自己发明一遍。
+            let container = div()
+                .v_flex()
+                .w_full()
+                .min_h_0()
+                .when(!collapsed, |s| s.flex_1())
+                .when(collapsed, |s| s.flex_none())
+                .child(header)
+                .child(
+                    Collapsible::new().open(!collapsed).h_full().content(
                         div()
+                            .w_full()
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scrollbar()
                             .child(body),
-                    )
-            };
+                    ),
+                );
             list = list.child(container);
         }
 

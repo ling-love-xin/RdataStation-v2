@@ -485,11 +485,14 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
         let is_project = base.alias == engine::duckdb::federation::session::PROJECT_BASE_ALIAS;
         out.push(Object {
             key: format!("base:{}", base.alias),
+            // 行面与登记行同一条规则：主文本 = catalog 别名，副文本 = 人话名。
+            // 库文件路径不进行面（一长串路径会把别名挤成 0 宽，实机反馈 2026-12-21），
+            // 要看路径走右键 / 洞察——行上只留「这是什么」。
             name: base.alias.clone(),
             note: if is_project {
-                format!("项目分析库 · {}", base.path)
+                "项目分析库".to_string()
             } else {
-                format!("全局分析库 · {}", base.path)
+                "全局分析库".to_string()
             },
             group: Group::Source,
             pill: "",
