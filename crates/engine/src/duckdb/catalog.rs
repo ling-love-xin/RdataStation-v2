@@ -200,6 +200,78 @@ fn merge(
     }
 }
 
+/// 此刻实例上**真挂着**的 catalog 别名（`duckdb_databases()` 事实，登记表不做第二份）。
+///
+/// 面板据此把源层的图标点亮：亮 = 这个别名此刻在 DuckDB 里能查，不亮 = 登记了但没挂。
+/// 判据必须取 DuckDB 自己——`analysis_mount_state` 记的是"上次尝试的结果"，实例重启、
+/// 手工 `DETACH`、别的会话挂/卸都会让它与事实脱节。
+///
+/// 没有实例 / 没有会话 = 空表（不伪造可用）；读失败也返回空——调用方拿到空只表示
+/// "一个都没挂上"，不会因此把登记行当作已挂载。
+pub fn attached_aliases() -> Vec<String> {
+    with_instance_connection(|conn| {
+        let mut statement = conn
+            .prepare("SELECT database_name FROM duckdb_databases() ORDER BY database_name")
+            .map_err(|error| format!("列不出实例上的 catalog：{error}"))?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| format!("列不出实例上的 catalog：{error}"))?;
+        Ok(rows.filter_map(Result::ok).collect())
+    })
+    .unwrap_or_default()
+}
+
+/// 每个 catalog 的 `schema → 表 / 视图`（一次全量读）。
+///
+/// 源层的子树直接用它内联：一条登记行 = 一个 catalog，表清单本来就在实例里，
+/// 不需要再为每一行走一次后台列举（那是给"源库直连"留的路，ATTACH 之后的表全在 DuckDB 这边）。
+pub fn tables_by_schema() -> BTreeMap<String, Vec<(String, String)>> {
+    with_instance_connection(|conn| {
+        let mut statement = conn
+            .prepare(
+                "SELECT database_name, schema_name, table_name FROM duckdb_tables() \
+                 UNION ALL SELECT database_name, schema_name, view_name FROM duckdb_views() \
+                 ORDER BY database_name, schema_name, 3",
+            )
+            .map_err(|error| format!("列不出实例上的表：{error}"))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|error| format!("列不出实例上的表：{error}"))?;
+        let mut out: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        for row in rows.filter_map(Result::ok) {
+            let (alias, schema, name) = row;
+            out.entry(alias).or_default().push((schema, name));
+        }
+        Ok(out)
+    })
+    .unwrap_or_default()
+}
+
+/// 借一条会话连接读元数据（**只读**：不建会话、不拿写车道）。
+///
+/// 优先 `data_objects` 会话——登记表挂出来的 catalog 就在它上面；这条会话还没建过时
+/// 退到任意一条分析会话（`ATTACH` 是实例级事实，哪条连接查都是一样的结果）。
+fn with_instance_connection<T>(
+    f: impl FnOnce(&duckdb::Connection) -> Result<T, String>,
+) -> Option<T> {
+    let instance = super::instance::current()?;
+    let session = instance
+        .session_for_owner(super::federation::attach_mount::DATA_OBJECTS_OWNER)
+        .or_else(|| {
+            instance
+                .sessions()
+                .into_iter()
+                .find_map(|info| instance.session(&info.id))
+        })?;
+    session.with_connection(f).ok()
+}
+
 #[cfg(test)]
 mod tests {
     // 安全模式：精确导入，不通配

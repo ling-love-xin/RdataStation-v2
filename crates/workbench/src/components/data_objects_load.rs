@@ -282,6 +282,144 @@ pub fn deregister_source(shared: &Shared, conn_id: &str, cx: &mut App) {
     }
 }
 
+/// 源层右键「挂载」：按**登记行别名**挂一条。
+///
+/// 一条登记行就是一次 `ATTACH` 的完整参数（`AS 前` 的键值对 + `AS 后` 的 type/选项 +
+/// 可选凭据），挂载就是把它拼出来执行——与加源窗口登记页里那个「挂载」按钮走
+/// **同一条** `attach_mount::mount_row`，不另立一套。
+pub fn mount_attach_source(shared: &Shared, alias: &str, cx: &mut App) {
+    match mount_attach_row(shared, alias) {
+        Ok(message) => {
+            refresh(shared, cx);
+            shared.say(message, cx);
+        }
+        Err(reason) => {
+            // 失败也要刷新：图标要立刻变红（`analysis_mount_state` 刚写进失败原话）
+            refresh(shared, cx);
+            shared.say_error(reason, cx);
+        }
+    }
+}
+
+fn mount_attach_row(shared: &Shared, alias: &str) -> Result<String, String> {
+    use engine::persistence::{attach_sources, credentials, mount_state};
+    let root = shared
+        .project_root()
+        .ok_or_else(|| "还没有打开项目：登记不落在任何项目里".to_string())?;
+    let conn = engine::persistence::analysis_sources::open_in_project(&root)
+        .map_err(|error| format!("打开项目库失败：{error}"))?;
+    let row = attach_sources::list(&conn)
+        .map_err(|error| format!("读登记失败：{error}"))?
+        .into_iter()
+        .find(|row| row.alias == alias)
+        .ok_or_else(|| format!("登记表里没有别名「{alias}」（可能刚被删）"))?;
+    if !row.enabled {
+        return Err(format!("「{alias}」是停用状态：先右键「启用登记」再挂"));
+    }
+    let pair = match row.cred_id.as_deref() {
+        Some(id) => {
+            let cred = credentials::find(&conn, id)
+                .map_err(|error| format!("读凭据失败：{error}"))?
+                .ok_or_else(|| "这一行挂的凭据已经不在了（先修好凭据再挂）".to_string())?;
+            let keys = credentials::decode_keys(&cred.keys_enc)
+                .map_err(|_| "凭据解不开（换过机器 / 换过数据目录的密钥），需要重填".to_string())?;
+            Some((cred, keys))
+        }
+        None => None,
+    };
+    let mounted = engine::duckdb::federation::attach_mount::mount_row(
+        engine::duckdb::federation::attach_mount::DATA_OBJECTS_OWNER,
+        "数据面板",
+        &row,
+        pair.as_ref().map(|(cred, keys)| (cred, keys)),
+    )
+    .inspect_err(|reason| {
+        // 失败原话落库：源层图标第三态（红）读的就是它，面板重启后也还看得见
+        let _ = mount_state::mark_failed(
+            &conn,
+            mount_state::OwnerKind::Attach,
+            &row.id,
+            reason,
+        );
+    })?;
+    let fingerprint =
+        engine::duckdb::federation::replay::fingerprint(&row, pair.as_ref().map(|(cred, _)| cred));
+    mount_state::mark_mounted(&conn, mount_state::OwnerKind::Attach, &row.id, &fingerprint)
+        .map_err(|error| format!("刷新挂载现状失败：{error}"))?;
+    Ok(format!("「{mounted}」已挂上"))
+}
+
+/// 源层右键「卸载」：`DETACH` + 归还临时 secret，登记行不动。
+pub fn unmount_attach_source(shared: &Shared, alias: &str, cx: &mut App) {
+    use engine::persistence::{attach_sources, credentials, mount_state};
+    let result = (|| -> Result<String, String> {
+        let root = shared
+            .project_root()
+            .ok_or_else(|| "还没有打开项目：登记不落在任何项目里".to_string())?;
+        let conn = engine::persistence::analysis_sources::open_in_project(&root)
+            .map_err(|error| format!("打开项目库失败：{error}"))?;
+        let row = attach_sources::list(&conn)
+            .map_err(|error| format!("读登记失败：{error}"))?
+            .into_iter()
+            .find(|row| row.alias == alias)
+            .ok_or_else(|| format!("登记表里没有别名「{alias}」"))?;
+        let cred = match row.cred_id.as_deref() {
+            Some(id) => credentials::find(&conn, id)
+                .map_err(|error| format!("读凭据失败：{error}"))?,
+            None => None,
+        };
+        engine::duckdb::federation::attach_mount::unmount_row(
+            engine::duckdb::federation::attach_mount::DATA_OBJECTS_OWNER,
+            &row.alias,
+            cred.as_ref(),
+        )?;
+        mount_state::mark_unmounted(&conn, mount_state::OwnerKind::Attach, &row.id)
+            .map_err(|error| format!("刷新挂载现状失败：{error}"))?;
+        Ok(format!("「{alias}」已卸下（登记还在）"))
+    })();
+    refresh(shared, cx);
+    match result {
+        Ok(message) => shared.say(message, cx),
+        Err(reason) => shared.say_error(reason, cx),
+    }
+}
+
+/// 源层右键「删除登记」：**先卸运行态再删行**（卸不掉就留着行，别制造"看得见摸不着"）。
+pub fn deregister_attach_source(shared: &Shared, alias: &str, cx: &mut App) {
+    use engine::persistence::{attach_sources, credentials, mount_state};
+    let result = (|| -> Result<String, String> {
+        let root = shared
+            .project_root()
+            .ok_or_else(|| "还没有打开项目：登记不落在任何项目里".to_string())?;
+        let conn = engine::persistence::analysis_sources::open_in_project(&root)
+            .map_err(|error| format!("打开项目库失败：{error}"))?;
+        let row = attach_sources::list(&conn)
+            .map_err(|error| format!("读登记失败：{error}"))?
+            .into_iter()
+            .find(|row| row.alias == alias)
+            .ok_or_else(|| format!("登记表里没有别名「{alias}」"))?;
+        let cred = match row.cred_id.as_deref() {
+            Some(id) => credentials::find(&conn, id)
+                .map_err(|error| format!("读凭据失败：{error}"))?,
+            None => None,
+        };
+        engine::duckdb::federation::attach_mount::unmount_row(
+            engine::duckdb::federation::attach_mount::DATA_OBJECTS_OWNER,
+            &row.alias,
+            cred.as_ref(),
+        )?;
+        attach_sources::delete(&conn, &row.id)
+            .map_err(|error| format!("删登记失败：{error}"))?;
+        let _ = mount_state::forget(&conn, mount_state::OwnerKind::Attach, &row.id);
+        Ok(format!("已删除登记「{alias}」"))
+    })();
+    refresh(shared, cx);
+    match result {
+        Ok(message) => shared.say(message, cx),
+        Err(reason) => shared.say_error(reason, cx),
+    }
+}
+
 /// 删掉一张表层临时表（结果集 `result:` / 载入副本 `load:`）：DROP `rds_tmp` + 销登记。
 ///
 /// 只覆盖进程级临时表；项目分析库里的持久表（`persistent:` / `project:` / `asset:`）

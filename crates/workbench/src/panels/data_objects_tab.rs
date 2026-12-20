@@ -409,8 +409,18 @@ impl DataObjectsTab {
         let open = self.expanded.contains(&node.key);
         let selected = self.selected_key.as_deref() == Some(node.key.as_str());
         let muted = colors.muted_foreground;
-        // 图标颜色只承载失败态（正常中性色，类别靠形状），与导航 `nav_kind_icon` 同口径。
-        let icon_color = if node.error.is_some() { colors.danger } else { muted };
+        // 图标颜色 = 源行三态（2026-12-20 拍板）：亮 = 已挂载、暗 = 未挂载、红 = 上次挂载失败。
+        // 「挂没挂」只认 DuckDB 事实（`collected.attached_aliases` → `node.object.mounted`），
+        // 失败原话在 `node.error` 上（只有未挂载的行才带）。非源行维持"中性色，类别靠形状"。
+        let source_row = matches!(node.kind, data_objects::NodeKind::Source);
+        let mounted = object.as_ref().is_some_and(|obj| obj.mounted);
+        let icon_color = if node.error.is_some() {
+            colors.danger
+        } else if source_row && mounted {
+            colors.primary
+        } else {
+            muted
+        };
 
         // 类别形状与导航一致：源/库=database，schema=folder-tree，文件源=folder，文件=file-spreadsheet，
         // 表=table，视图=eye；资产路径取自 gpui-kit-assets 全量 Lucide（与 `nav_icon` 同法）。
@@ -735,6 +745,59 @@ impl DataObjectsTab {
                                     let schema = schema.clone();
                                     let display = display.clone();
                                     ent.update(cx, |tab, cx| tab.remove_file_source(schema, display, cx));
+                                    true
+                                })
+                        });
+                    },
+                ));
+            }
+
+            // 登记行（`reg:<别名>`）：一条登记行 = 一次 ATTACH 的完整参数，
+            // 所以行上只有「按这行挂 / 卸」和「改这行 / 删这行」，没有第二套语义。
+            // 挂/卸只给与此刻相反的那个动作（图标已经是三态，不再用置灰表达状态）。
+            if let Some(alias) = data_objects::reg_alias(&obj.key).map(str::to_string) {
+                let s = shared.clone();
+                let a = alias.clone();
+                if obj.mounted {
+                    menu = menu.item(PopupMenuItem::new(tr("卸载")).on_click(move |_, _, cx| {
+                        crate::components::data_objects_load::unmount_attach_source(&s, &a, cx);
+                    }));
+                } else {
+                    menu = menu.item(PopupMenuItem::new(tr("挂载")).on_click(move |_, _, cx| {
+                        crate::components::data_objects_load::mount_attach_source(&s, &a, cx);
+                    }));
+                }
+
+                // 改登记：开「加源」窗口的登记表页（行内可改，别名/参数/凭据都在那一页）
+                let s = shared.clone();
+                menu = menu.item(PopupMenuItem::new(tr("编辑登记…")).on_click(
+                    move |_, window, cx| {
+                        crate::components::add_source::open_add_source(s.clone(), window, cx);
+                    },
+                ));
+
+                // 删登记：先卸再删（卸载失败就不删，避免"看得见摸不着"），破坏性先确认
+                let s = shared.clone();
+                let a = alias.clone();
+                let display = name.clone();
+                menu = menu.item(PopupMenuItem::new(tr("删除登记…")).on_click(
+                    move |_, window, cx| {
+                        let s = s.clone();
+                        let a = a.clone();
+                        let display = display.clone();
+                        window.open_alert_dialog(cx, move |alert, _w, _cx| {
+                            let s = s.clone();
+                            let a = a.clone();
+                            alert
+                                .confirm()
+                                .title(tr("删除登记"))
+                                .description(format!(
+                                    "将先卸下 `{display}`（若挂着），再从登记表删掉这一行。凭据与源库本身都不动。确定继续？"
+                                ))
+                                .on_ok(move |_w, _cx, cx| {
+                                    crate::components::data_objects_load::deregister_attach_source(
+                                        &s, &a, cx,
+                                    );
                                     true
                                 })
                         });

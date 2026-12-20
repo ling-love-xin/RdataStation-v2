@@ -430,6 +430,15 @@ pub struct Collected {
     pub file_source_objects: Vec<engine::duckdb::file_source::InstalledObject>,
     /// 清点文件源失败的原因（`None` = 读到了，或本来就没项目）。
     pub file_source_error: Option<String>,
+    /// 此刻实例上**真挂着**的 catalog 别名（`duckdb_databases()` 事实）。
+    ///
+    /// 源层图标亮不亮只认这一份：亮 = 这个别名现在能查；不亮 = 登记了但没挂。
+    /// 不看 `analysis_mount_state`——那是"上次尝试的结果"，不是当下事实。
+    pub attached_aliases: Vec<String>,
+    /// 每个 catalog 的 `(schema, 表 / 视图)`（一次全量读）：源层子树直接内联。
+    pub catalog_tables: std::collections::BTreeMap<String, Vec<(String, String)>>,
+    /// 上次挂载失败的原话（登记行 id → 原因）：源层图标第三态（红）用它。
+    pub mount_failures: Vec<(String, String)>,
 }
 
 impl Collected {
@@ -451,6 +460,9 @@ impl Collected {
             file_sources: Vec::new(),
             file_source_objects: Vec::new(),
             file_source_error: None,
+            attached_aliases: Vec::new(),
+            catalog_tables: std::collections::BTreeMap::new(),
+            mount_failures: Vec::new(),
         }
     }
 }
@@ -459,74 +471,47 @@ impl Collected {
 pub fn objects(collected: &Collected) -> Vec<Object> {
     let mut out = Vec::new();
 
-    // 登记侧的两把索引：按别名 / 本体路径各要一眼能查。
-    // 只读借用，不克隆行——每次刷新都要过一遍，几百条时不值得复制。
-    // （按连接 id 的那把在源段收口后已无消费方，2026-11-26 随告警清掉。）
-    let registered_aliases: Vec<&str> = collected
-        .registered_sources
-        .iter()
-        .map(|row| row.alias.as_str())
-        .collect();
-    // 源段的排位：**已挂上的会话在最前**（正在生效的事实），分析底座紧随（常驻、不可卸载），
-    // 然后才是候选（连接 / 文件库）。
-
-    // 加速档（别名固定 `rds_src`，冲突即失败、不会有后缀）**不占源段**（第 4 条）：它确实是一条
-    // 「挂在会话上的 catalog」，与联邦源同形出现在 `session_sources` 里——面板加源走的是
-    // `data_objects` 那条会话，owner 不是 `accel:<id>`，`is_analysis_session` 拦不住它。
-    // 它的身份写在**连接行**上（「已挂载」，第 42 条末段），这里按实际别名把它摘掉。
-    let accel_aliases: Vec<&str> = collected
-        .accel_sources
-        .iter()
-        .map(|source| source.alias.as_str())
-        .collect();
-    // 【K2】源记录唯一：一条源只出一行。连接清单里的 id 是「源记录」的主身份——
-    // 会话源的归属连接只要在清单里，它的事实就由那一行承载，这里不再单出。
-    let known_conn_ids: Vec<&str> = collected
-        .connections
-        .iter()
-        .map(|conn| conn.id.as_str())
-        .collect();
-    for source in &collected.session_sources {
-        if accel_aliases.contains(&source.alias.as_str()) {
-            continue;
-        }
-        // 归属连接在列（或已登记成项目源）→ 事实并进那一行；两侧都列 = 同一源两行
-        let covered_by_conn = source
-            .conn_id
-            .as_deref()
-            .is_some_and(|id| known_conn_ids.contains(&id));
-        let covered_by_registration = registered_aliases.iter().any(|alias| alias == &source.alias);
-        if covered_by_conn || covered_by_registration {
-            continue;
-        }
-        // 挂载事实 = 会话真起来了（失败态不算挂上）
-        let pill = if source.failed.is_some() { "挂载失败" } else { "已挂载" };
+    // 源层 = **登记表逐行**（`analysis_attach_sources`：一行一个节点，2026-12-20 拍板）。
+    //
+    // 为什么不再按"连接 / 会话 / 加速档"分四种行摆：一条登记行就是一条 `ATTACH` 的完整参数，
+    // 挂不挂是运行态事实，不该靠"行从哪来"表达。别名是身份、显示名是正文旁的副标题，
+    // 图标三态由 `mounted` + 上次失败原话决定（`Node.error` 那一侧）。
+    //
+    // 未挂载的登记行**必须留在面板**：它就是要被点亮的那个空槽，右键挂载即可；
+    // 停用（`enabled = 0`）也照列（图标不亮、可挂），不然"停用"等于从视野里删掉。
+    //
+    // 分析库底座（`analytics`）排最前：常驻、不可卸载，右键只有"打开"。
+    for base in engine::duckdb::federation::session::bases() {
+        let is_project = base.alias == engine::duckdb::federation::session::PROJECT_BASE_ALIAS;
         out.push(Object {
-            // 身份带 owner：同名别名可能在多个会话里同时存在
-            key: format!("session:{}:{}", source.owner, source.alias),
-            name: source.alias.clone(),
-            note: match &source.failed {
-                Some(reason) => reason.clone(),
-                None => format!("联邦会话 · {} · {}", source.owner, source.note),
+            key: format!("base:{}", base.alias),
+            name: base.alias.clone(),
+            note: if is_project {
+                format!("项目分析库 · {}", base.path)
+            } else {
+                format!("全局分析库 · {}", base.path)
             },
             group: Group::Source,
-            pill,
-            mounted: source.failed.is_none(),
-            // 联邦源的表引用是 `<别名>.<schema>.<表>`，只给别名不算引用名
+            pill: "",
+            mounted: true,
             sql_ref: None,
             asset_schema: None,
         });
     }
 
-    // 分析库（`analytics`）：实例本体，常驻、不可卸载。它是源层上一个可展开的 catalog。
-    for base in engine::duckdb::federation::session::bases() {
+    for row in &collected.registered_sources {
+        let mounted = collected
+            .attached_aliases
+            .iter()
+            .any(|alias| alias == &row.alias);
         out.push(Object {
-            key: format!("base:{}", base.alias),
-            name: base.alias.clone(),
-            note: format!("项目分析库 · {}", base.path),
+            key: reg_source_key(&row.alias),
+            name: row.alias.clone(),
+            note: row.name.clone(),
             group: Group::Source,
-            pill: "分析库",
-            mounted: true,
+            pill: "",
+            mounted,
+            // 别名不是引用名：叶子（表）才拼 `<别名>.<schema>.<表>`
             sql_ref: None,
             asset_schema: None,
         });
@@ -580,141 +565,6 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             pill: if builtin { "内置文件源" } else { "文件源" },
             mounted: installed,
             // 行本身是 schema（一个源一棵子树），引用名留给叶子
-            sql_ref: None,
-            asset_schema: None,
-        });
-    }
-
-    // 本地加速源**不出源段行**（2026-11-25 用户口径）：加速 = 一次一个库的 ATTACH，
-    // 只在执行面存在。但它的挂载事实写在**连接行**上（「已挂载」）——第 42 条末段
-    // 2026-11-26 更正过：判据 `mounted_conns()`，旧口径「不算已挂载」已废止。
-    // 不写的话用户点了「挂载」，行还写着「未挂载」，只能再点一次。
-
-    // 源段的一级行 = 一条**已注册成分析源**的连接（项目登记行，零 I/O）。
-    // 表清单不在这里——展开某个连接时才 introspect（面板 `load_source_children`），
-    // 打开面板就查所有连接是不可接受的（N 个连接 × 3 层同步查询）。
-    //
-    // 注册了但没连上的也要列（铁律 B 组第 4 条）：用户刚切了项目、或连接暂时断了，
-    // 源不会从清单里"蒸发"——行上写「未连接」，不给展开、不给选用。
-    //
-    // 文件库（sqlite / duckdb）还多一档：连上了但**没挂进分析实例**。本体路径不在
-    // 文件索引里就说明没挂——同样不给展开（没有表可列），只给「挂载」。
-    // 挂没挂由路径判（见 [`unmounted_file_sources`]），不看连接状态：驱动能连上 ≠ 已 ATTACH。
-    //
-    // 网络连接同理（铁律 B 组第 4 条 + H 组第 37 条）：挂进分析实例的唯一凭据是**加速会话**
-    // （`accel` 按 conn_id 登记，`Collected::accel_sources` 的 `owner` 就是 conn_id）。
-    // 没有会话 = 实例里查不到它的表，展开只会得到一句报错——不如事先就记为未挂载事实，
-    // 行首不给展开指示。
-    let unmounted: Vec<(String, String)> = unmounted_file_sources(collected);
-    for conn in &collected.connections {
-        let connected = conn.connected;
-        let key = format!("conn:{}", conn.id);
-        let file_path = file_source_path(conn);
-        let not_mounted = unmounted
-            .iter()
-            .find(|(row_key, _)| row_key == &key)
-            .map(|(_, path)| path.clone());
-        // 登记过就把别名写进副标题：树的第一层是别名，行标题是连接名，不写就对不上
-        let registered_alias = collected
-            .registered_sources
-            .iter()
-            .find(|row| row.connection_id.as_deref() == Some(conn.id.as_str()))
-            .map(|row| row.alias.clone());
-        // 网络连接挂没挂：**先按归属连接 id 找会话事实**（K2：一个源一条记录，两个文档
-        // 各挂一次也只是同一条）；再兜一层登记别名（老调用方没有 conn_id 时）。
-        let conn_sessions: Vec<&SessionSource> = collected
-            .session_sources
-            .iter()
-            .filter(|source| source.conn_id.as_deref() == Some(conn.id.as_str()))
-            .collect();
-        let session_mounted = conn_sessions.iter().any(|source| source.failed.is_none())
-            || registered_alias.as_deref().is_some_and(|alias| {
-                collected
-                    .session_sources
-                    .iter()
-                    .any(|source| source.alias == alias && source.failed.is_none())
-            });
-        // 有会话但挂载失败：原话必须落到这一行（会话行已被并进来，原因不能在并入时丢掉）
-        let mount_failure: Option<String> = conn_sessions
-            .iter()
-            .find_map(|source| source.failed.clone())
-            .or_else(|| {
-                registered_alias.as_deref().and_then(|alias| {
-                    collected
-                        .session_sources
-                        .iter()
-                        .find(|source| source.alias == alias && source.failed.is_some())
-                        .and_then(|source| source.failed.clone())
-                })
-            });
-        let note = match (&file_path, &not_mounted) {
-            // 文件库把本体路径写在副标题上：用户要确认"挂的是哪一个文件"
-            (Some(path), _) => format!("文件库 · {path}"),
-            _ => conn.note.clone(),
-        };
-        // 加速档事实：这条连接在实例里有没有 catalog（别名 `rds_src`，冲突即失败）。
-        // `accel_sources.owner` 就是 conn_id（`collect` 按 `mounted_conns()` 填）。
-        let accel_mounted = collected
-            .accel_sources
-            .iter()
-            .any(|source| source.owner == conn.id);
-        // 挂载事实：连上了 + 真挂进实例。文件库看本体路径在不在文件索引（`loaded_files`）；
-        // 网络连接认**联邦 / 分析会话**，或**本地加速档**——两者都算「已挂载」。
-        let file_mounted = file_path.is_some() && not_mounted.is_none();
-        let mounted = connected && (file_mounted || session_mounted || accel_mounted);
-        // 小标（第 42 条 / 2026-11-25）：
-        // - 无 ATTACH 能力但已登记 → 「已登记」（永远挂不上，只等导航里活连接后选表）；
-        // - 有能力者走三态；「已连接、没挂、也没登记」只写「未挂载」（不给 scope）。
-        let pill: &'static str = if !conn.attach_capable {
-            if conn.registered {
-                "已登记"
-            } else {
-                "未挂载"
-            }
-        } else if !mounted {
-            "未挂载"
-        } else {
-            "已挂载"
-        };
-        // 登记过就把别名写进副标题：树的第一层是别名，行标题是连接名，不写就对不上
-        let note = match registered_alias {
-            Some(alias) => format!("{note} · 别名 {alias}"),
-            None => note,
-        };
-        // 挂载失败的原话跟着并入的行走（K2：会话行不再单出，原因不能丢）
-        let note = match &mount_failure {
-            Some(reason) => format!("{note} · 挂载失败：{reason}"),
-            None => note,
-        };
-        out.push(Object {
-            key,
-            name: conn.name.clone(),
-            note,
-            group: Group::Source,
-            pill,
-            mounted,
-            // 连接本身不是数据对象：它下面展开的表才拼得出引用名
-            sql_ref: None,
-            asset_schema: None,
-        });
-    }
-
-    // 只剩登记、连连接行都没有的源：照样列一行（规格 §7「未挂载 · 项目级」）。
-    // 动作在右键里（挂载 / 移除登记），行上不给展开——实例里没有东西可列。
-    for row in unmounted_registrations(collected) {
-        let note = match (row.connection_id.as_deref(), row.path.as_deref()) {
-            (Some(id), _) => format!("连接 {id} 不在清单里 · 登记为源"),
-            (None, Some(path)) => format!("文件库 · {path}"),
-            (None, None) => "登记为源".to_string(),
-        };
-        out.push(Object {
-            // 身份用登记行 id：这些行没有连接/路径可当身份
-            key: format!("reg:{}", row.id),
-            name: row.alias.clone(),
-            note,
-            group: Group::Source,
-            pill: "未挂载",
-            mounted: false,
             sql_ref: None,
             asset_schema: None,
         });
@@ -983,6 +833,11 @@ fn assemble_node(object: Object, collected: &Collected) -> Node {
     if object.key == analytics_key() {
         return assemble_analytics_node(object, collected);
     }
+    // 登记行 `reg:<别名>`：子树取自实例事实（`duckdb_databases()` 里这个别名下的
+    // schema → 表 / 视图），一次全量读，不走后台列举。
+    if let Some(alias) = reg_alias(&object.key).map(str::to_string) {
+        return assemble_registered_node(object, alias, collected);
+    }
     // 文件源节点：本地清单内联（直接是表 / 视图），不走后台列举。
     if is_file_source_row(&object.key) {
         return assemble_file_source_node(object, collected);
@@ -999,6 +854,75 @@ fn assemble_node(object: Object, collected: &Collected) -> Node {
         },
         _ => Node::leaf_only(object, kind),
     }
+}
+
+/// 登记行节点：**已挂载**时把实例里该 catalog 的 `schema → 表 / 视图` 直接内联，
+/// **未挂载**时只留一行，并把上次失败的亲口原话带在 `error` 上（图标第三态）。
+///
+/// 为什么内联而不是留给后台列举：表清单本来就在实例里（`duckdb_tables()/duckdb_views()`），
+/// 一次 `collect` 就全读到了；再为每条登记行走一次远端列举只是白等。
+fn assemble_registered_node(object: Object, alias: String, collected: &Collected) -> Node {
+    let mounted = object.mounted;
+    let mut node = Node::leaf_only(object, NodeKind::Source);
+    if !mounted {
+        // 失败原话按登记行 id 存（`analysis_mount_state`），这里由别名反查。
+        node.error = collected
+            .mount_failures
+            .iter()
+            .find(|(id, _)| {
+                collected
+                    .registered_sources
+                    .iter()
+                    .any(|row| &row.id == id && row.alias == alias)
+            })
+            .map(|(_, reason)| reason.clone());
+        return node;
+    }
+    let rows = collected
+        .catalog_tables
+        .get(&alias)
+        .cloned()
+        .unwrap_or_default();
+    let mut buckets: HashMap<String, Vec<Object>> = HashMap::new();
+    for (schema, table) in rows {
+        let sql_ref = format!(
+            "{}.{}.{}",
+            engine::duckdb::file_source::quote_ident(&alias),
+            engine::duckdb::file_source::quote_ident(&schema),
+            engine::duckdb::file_source::quote_ident(&table),
+        );
+        buckets.entry(schema.clone()).or_default().push(Object {
+            key: format!("reg:{alias}|{schema}|{table}"),
+            name: table,
+            note: format!("{alias}.{schema}"),
+            group: Group::Source,
+            pill: "",
+            mounted: true,
+            sql_ref: Some(sql_ref),
+            asset_schema: None,
+        });
+    }
+    let mut children: Vec<Node> = buckets
+        .into_iter()
+        .map(|(schema, rows)| {
+            let leaves = rows
+                .into_iter()
+                .map(|row| Node::leaf_only(row, NodeKind::Table))
+                .collect();
+            Node::container(
+                format!("{}|{}", node.key, schema),
+                schema.clone(),
+                NodeKind::Schema,
+                Group::Source,
+                leaves,
+                true,
+            )
+        })
+        .collect();
+    children.sort_by(|a, b| a.name.cmp(&b.name));
+    node.children = children;
+    node.loaded = true;
+    node
 }
 
 /// 远端连接节点：先挂一个待加载的 catalog 容器，回执回插后在其下按 schema 分组。
@@ -1266,25 +1190,17 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
-/// 临时表名反推来源：`drop_temp_table` 会按来源前缀校验，传错来源直接拒。
+/// 面板行 key 反推临时表来源：去前缀档（Query/Load）不再看表名前缀，分档身份由面板行
+/// `key` 段（`result:` / `load:`）承担。
 ///
-/// 前缀不借用字符串常量而逐个 `prefixes()` 比对——前缀改了这里跟着改。
-pub fn temp_source_for(name: &str) -> Option<engine::duckdb::temp_table::TempTableSource> {
+/// 洞察 / Mock / 插件产物不进面板，这里一律返回 `None`；传纯表名（无段）也返回 `None`。
+pub fn temp_source_for(key: &str) -> Option<engine::duckdb::temp_table::TempTableSource> {
     use engine::duckdb::temp_table::TempTableSource;
-    [
-        TempTableSource::Query,
-        TempTableSource::Insight,
-        TempTableSource::Mock,
-        TempTableSource::Plugin,
-        TempTableSource::Load,
-    ]
-    .into_iter()
-    .find(|source| {
-        source
-            .prefixes()
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
-    })
+    match () {
+        _ if key.starts_with("result:") => Some(TempTableSource::Query),
+        _ if key.starts_with("load:") => Some(TempTableSource::Load),
+        _ => None,
+    }
 }
 
 /// 源行展开时要去的连接（**纯函数**：面板据此分派「去哪列举表」）。
@@ -1342,6 +1258,23 @@ pub fn file_source_schema(key: &str) -> Option<&str> {
 /// 是不是文件源那一行（`filesrc:<schema>`）。文件层与源段都按它分段。
 pub fn is_file_source_row(key: &str) -> bool {
     file_source_schema(key).is_some()
+}
+
+/// 登记行（`analysis_attach_sources` 的一行）的身份键：`reg:<别名>`。
+///
+/// 用**别名**而不是登记行 id 当身份：别名就是 `ATTACH ... AS <别名>` 里的那个名字，
+/// 也是用户在这行上看到的名字、表引用 `<别名>.<schema>.<表>` 的第一段。
+/// 行 id 只用于写库（改登记 / 读上次失败原话）。
+pub fn reg_source_key(alias: &str) -> String {
+    format!("reg:{alias}")
+}
+
+/// 反解 [`reg_source_key`]：`None` = 不是登记行。
+///
+/// 只认「不含 `|`」的那种键：叶子（`reg:<别名>|<schema>|<表>`）不是行。
+pub fn reg_alias(key: &str) -> Option<&str> {
+    key.strip_prefix("reg:")
+        .filter(|alias| !alias.is_empty() && !alias.contains('|'))
 }
 
 
@@ -1876,6 +1809,21 @@ pub fn collect(shared: &Shared) -> Collected {
             .collect()
     };
 
+    // 源层的事实两处取齐（`objects()` 只用这两份）：
+    // ① 实例上此刻真挂着的 catalog 别名 + 每个 catalog 的 schema → 表（DuckDB 自己的元数据）；
+    // ② 上次挂载失败的原话（`analysis_mount_state`，按登记行 id 存）。
+    // 都读不到就给空——空表示"一个都没挂上"，不会被误当成"挂好了"。
+    let attached_aliases = engine::duckdb::catalog::attached_aliases();
+    let catalog_tables = engine::duckdb::catalog::tables_by_schema();
+    let mount_failures = project
+        .as_ref()
+        .and_then(|p| engine::persistence::analysis_sources::open_in_project(&p.root).ok())
+        .and_then(|conn| engine::persistence::mount_state::list(&conn).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|row| row.last_error.map(|reason| (row.owner_id, reason)))
+        .collect();
+
     Collected {
         connections,
         analysis_tables,
@@ -1891,6 +1839,9 @@ pub fn collect(shared: &Shared) -> Collected {
         file_sources,
         file_source_objects,
         file_source_error,
+        attached_aliases,
+        catalog_tables,
+        mount_failures,
     }
 }
 
@@ -2107,6 +2058,16 @@ mod tests {
                 },
             ],
             file_source_error: None,
+            // 源层事实：`mysql_src` 此刻挂着（登记行 + 会话事实同一份），表清单内联一棵子树
+            attached_aliases: vec!["mysql_src".into(), "analytics".into()],
+            catalog_tables: std::collections::BTreeMap::from([(
+                "mysql_src".to_string(),
+                vec![
+                    ("shop".to_string(), "orders".to_string()),
+                    ("shop".to_string(), "customers".to_string()),
+                ],
+            )]),
+            mount_failures: Vec::new(),
         }
     }
 
@@ -2484,7 +2445,7 @@ mod tests {
         // 库文件是 catalog：`别名.schema.表` 才查得到，行上不给
         assert_eq!(by("fileview:f_warehouse").sql_ref, None);
         // 源库连接行、结果集都按各自口径
-        assert_eq!(by("conn:C_mysql_9").sql_ref, None);
+        assert_eq!(by("reg:mysql_src").sql_ref, None, "源行只给别名：叶子才拼 <别名>.<schema>.<表>");
         assert!(by("result:tmp_q_结果_3")
             .sql_ref
             .as_deref()
@@ -2503,22 +2464,39 @@ mod tests {
 
     /// 联邦源挂载失败：留在源段，挂载事实记为未挂载，原因写在副标题。
     #[test]
-    fn failed_session_sources_stay_in_the_session_group_with_reason() {
-        let rows = objects(&sample());
-        let failed = rows
-            .iter()
-            .find(|o| !o.mounted)
-            .expect("sample 里有挂载失败的会话源");
-        assert_eq!(failed.group, Group::Source);
-        assert_eq!(failed.pill, "挂载失败", "挂载失败的行不许冒充三态里的任何一格");
-        assert_eq!(failed.note, "扩展未安装");
+    /// 挂载失败的登记行**留在源段**（它就是要被点亮的那个空槽）：
+    /// 图标第三态（红）由 `node.error` 承载，不用文字小标。
+    #[test]
+    fn unmounted_registration_stays_in_source_with_failure_reason() {
+        let mut c = sample();
+        // `oracle_src` 登记了但没挂上：别名不在 `attached_aliases`，上次失败原话在 mount_state
+        c.registered_sources
+            .push(registered_row("src_2", "库存库", None, "oracle_src"));
+        c.mount_failures
+            .push(("src_2".to_string(), "扩展未安装".to_string()));
+
+        let row = objects(&c)
+            .into_iter()
+            .find(|o| o.key == "reg:oracle_src")
+            .expect("未挂载的登记行必须留在源段");
+        assert_eq!(row.group, Group::Source);
+        assert!(!row.mounted, "没挂上就是没挂上（图标暗）");
+        assert_eq!(row.pill, "", "三态靠图标表达，不再用文字小标");
+        assert_eq!(row.note, "库存库", "副标题是显示名");
+
+        // 失败原话落在节点上 → 图标第三态（红）
+        let node = super::assemble_node(row, &c);
+        assert_eq!(node.error.as_deref(), Some("扩展未安装"));
+        assert!(node.children.is_empty(), "未挂载不给展开");
     }
 
     /// 【K2】同一条连接被两个文档各挂一次 → 面板里仍只有**一条源记录**（连接行承载）。
     ///
     /// 这是「任一源只出现一次」的核心性质：行身份是**源**（conn_id），不是会话。
     #[test]
-    fn same_connection_mounted_by_two_documents_is_one_row() {
+    /// 同一个别名被两条文档会话各挂一次 → 面板仍只有**一行**（行身份是别名，不是会话）。
+    #[test]
+    fn same_alias_mounted_by_two_sessions_is_one_row() {
         let mut c = sample();
         c.session_sources = vec![
             SessionSource {
@@ -2539,45 +2517,41 @@ mod tests {
         let rows = objects(&c);
         assert!(
             !rows.iter().any(|o| o.key.starts_with("session:")),
-            "会话行已并入连接行，不该再单出：{:?}",
+            "会话行不再单出：{:?}",
             rows.iter().map(|o| o.key.as_str()).collect::<Vec<_>>()
         );
-        let conn_rows = rows.iter().filter(|o| o.key == "conn:C_mysql_9").count();
-        assert_eq!(conn_rows, 1, "一条源只能一行");
-        let conn_row = rows.iter().find(|o| o.key == "conn:C_mysql_9").unwrap();
-        assert_eq!(conn_row.pill, "已挂载", "并入后挂载事实照旧：登记过 + 会话里挂着");
+        assert_eq!(
+            rows.iter().filter(|o| o.key == "reg:mysql_src").count(),
+            1,
+            "一条源只能一行"
+        );
+        let row = rows.iter().find(|o| o.key == "reg:mysql_src").unwrap();
+        assert!(row.mounted, "别名在实例里挂着就是已挂载");
     }
 
     /// 说不出归属的会话源（没有 conn_id 的老调用方）仍按会话各出一行，身份带 owner。
     #[test]
-    fn session_rows_without_conn_identity_stay_separate() {
+    /// 两条登记行各出一行，身份是 `reg:<别名>`：别名不同就不许并成一行。
+    #[test]
+    fn two_registrations_keep_separate_identities() {
         let mut c = sample();
-        c.session_sources = vec![
-            SessionSource {
-                owner: "编辑器 · a.sql".into(),
-                alias: "editor_a_src".into(),
-                conn_id: None,
-                note: "42 张表 · 主源".into(),
-                failed: None,
-            },
-            SessionSource {
-                owner: "编辑器 · b.sql".into(),
-                alias: "editor_b_src".into(),
-                conn_id: None,
-                note: "18 张表 · 已挂载".into(),
-                failed: None,
-            },
-        ];
+        c.registered_sources
+            .push(registered_row("src_2", "库存库", None, "warehouse_src"));
+        c.attached_aliases.push("warehouse_src".into());
+
         let rows = objects(&c);
-        let session_rows: Vec<&Object> = rows
+        let a = rows
             .iter()
-            .filter(|o| o.key.starts_with("session:"))
-            .collect();
-        assert_eq!(session_rows.len(), 2);
-        assert_ne!(session_rows[0].key, session_rows[1].key);
-        // 界面上仍显示别名（用户认的是别名，不是 owner）
-        assert_eq!(session_rows[0].name, "editor_a_src");
-        assert!(session_rows[0].note.contains("主源"));
+            .find(|o| o.key == "reg:mysql_src")
+            .expect("第一条登记");
+        let b = rows
+            .iter()
+            .find(|o| o.key == "reg:warehouse_src")
+            .expect("第二条登记");
+        assert_ne!(a.key, b.key);
+        assert_eq!(a.name, "mysql_src", "正文是别名");
+        assert_eq!(a.note, "订单库", "副标题是显示名");
+        assert!(a.mounted && b.mounted);
     }
 
     /// 同名对象在不同来源里必须能区分（身份带前缀），否则工作集里会互相顶掉。
@@ -2675,88 +2649,36 @@ mod tests {
 
     /// 没登记、会话在：源段说「已挂载」（挂上了，但没有项目级 scope）。
     #[test]
-    fn mounted_without_registry_says_mounted() {
-        let mut c = sample();
-        c.registered_sources.clear();
-        c.connections[0].registered = false;
-
-        let conn = objects(&c)
-            .into_iter()
-            .find(|o| o.key == "conn:C_mysql_9")
-            .expect("连接行要在");
-        assert_eq!(
-            conn.pill, "已挂载",
-            "会话里挂着就如实说已挂载——没登记不等于没挂上（K2 起按 conn_id 认归属）"
-        );
-    }
-
     /// 无 ATTACH 能力但已登记：小标只写「已登记」，不给挂载（挂不上）。
     #[test]
-    fn registered_without_attach_capability_says_registered() {
-        let mut c = sample();
-        c.connections[0].attach_capable = false;
-        let conn = objects(&c)
-            .into_iter()
-            .find(|o| o.key == "conn:C_mysql_9")
-            .expect("已登记的无能力源也要出");
-        assert_eq!(conn.pill, "已登记");
-        assert_eq!(conn.group, Group::Source);
-    }
-
     /// 「驱动能挂、但还没登记」：加源入口下线后也不再给挂载位。
     ///
     /// 2026-12-19 起「加源」整套 UI 入口移除（等重设计）：源段只呈现**已挂载的事实**，
     /// 挂 / 卸都暂时没有面板入口。这条测试钉住"下线是统一的"，别只摘了一半。
     #[test]
-    fn an_attachable_connection_has_no_mount_button_after_offline() {
-        let mut c = sample();
-        c.registered_sources.clear();
-        assert!(c.connections[0].attach_capable, "sample 的驱动能挂");
-        let conn = objects(&c)
-            .into_iter()
-            .find(|o| o.key == "conn:C_mysql_9")
-            .expect("连接行要在");
-        assert_eq!(conn.group, Group::Source);
-    }
-
     /// 登记指向的连接已经不在清单里：源不许「蒸发」，照样出一行「未挂载」。
     #[test]
-    fn registrations_without_a_connection_row_still_show_unmounted() {
+    /// 连接记录不在了：登记行照样在（源不许"蒸发"），只是图标不亮。
+    #[test]
+    fn registration_survives_missing_connection_row() {
         let mut c = sample();
         c.connections.clear();
         c.accel_sources.clear();
-        // 会话里那条同别名的源也要清：不清的话这份登记已经被"会话已挂上"解释掉了，
-        // 测的就不是"连接不在清单里"这一格
         c.session_sources.clear();
+        c.attached_aliases.clear();
 
         let row = objects(&c)
             .into_iter()
-            .find(|o| o.key == "reg:src_1")
+            .find(|o| o.key == "reg:mysql_src")
             .expect("登记行要在");
-        // 登记行（`reg:`）不是文件源：仍在源段
         assert_eq!(row.group, Group::Source);
-        assert_eq!(row.pill, "未挂载");
-        assert!(!row.mounted, "只剩登记的候选行是未挂载事实");
-        assert!(row.note.contains("C_mysql_9"), "{}", row.note);
+        assert!(!row.mounted, "实例里没有这个别名 = 未挂载");
+        assert_eq!(row.note, "订单库", "副标题是显示名");
+        assert_eq!(row.pill, "");
     }
 
     /// 已连接、没挂、也没登记：这一行是可挂的源，scope 还没定，别冒充「项目级」。
     #[test]
-    fn connected_but_unmounted_and_unregistered_says_plain_unmounted() {
-        let mut c = sample();
-        c.registered_sources.clear();
-        c.accel_sources.clear();
-        // 真未挂：会话里的源也要清（留着就是「已挂载 · 会话级」那一格）
-        c.session_sources.clear();
-        c.connections[0].registered = false;
-
-        let conn = objects(&c)
-            .into_iter()
-            .find(|o| o.key == "conn:C_mysql_9")
-            .expect("连接行要在");
-        assert_eq!(conn.pill, "未挂载", "没登记也不说项目级");
-    }
-
     /// 源行 key → 展开目标：联邦源按最后一个冒号切（owner 可能带冒号）；
     /// 其它行没有下一层，`accel:` 已经不是源行的 key 了。
     #[test]
@@ -2801,38 +2723,37 @@ mod tests {
     /// 「源库表」段：连接行零 I/O 进清单，能展开；叶子身份用 `|` 分段，
     /// 且反解必须还原（叶子的取样 / 选用全靠这一对函数）。
     #[test]
-    fn source_connections_are_listed_and_table_keys_round_trip() {
-        let rows = objects(&sample());
-        let conn = rows
+    /// 源层：登记行零 I/O 进清单，**已挂载**时把实例里的 `schema → 表` 内联；
+    /// 叶子身份用 `|` 分段，反解必须还原（叶子的取样 / 选用全靠这一对函数）。
+    #[test]
+    fn registered_rows_are_listed_and_table_keys_round_trip() {
+        let c = sample();
+        let rows = objects(&c);
+        let row = rows
             .iter()
-            .find(|o| o.key == "conn:C_mysql_9")
-            .expect("已连接的连接要有一行");
-        assert_eq!(conn.group, Group::Source);
-        assert_eq!(conn.pill, "已挂载", "登记 + 挂上");
-        assert!(conn.note.contains("MySQL"), "副标题要写驱动：{}", conn.note);
+            .find(|o| o.key == "reg:mysql_src")
+            .expect("登记行要有一行");
+        assert_eq!(row.group, Group::Source);
+        assert_eq!(row.name, "mysql_src", "正文是别名");
+        assert_eq!(row.note, "订单库", "副标题是显示名");
+        assert!(row.mounted, "别名在实例里挂着");
 
-        // 注册了但没连上的源：照样进清单，写「未连接」、不给展开也不给选用
-        let mut offline = sample();
-        offline.connections.push(ConnRow {
-            id: "C_dw_offline".into(),
-            name: "离线数仓".into(),
-            note: "PostgreSQL · 10.0.0.99".into(),
-            connected: false,
-            driver: "postgres".into(),
-            database: Some("dw".into()),
-            attach_capable: true,
-            registered: true,
-            ability: None,
-        });
-        let rows = objects(&offline);
-        let down = rows
+        // 已挂载行：子树取自实例（一个 schema 一个容器，叶子带可直接抄的限定名）
+        let node = super::assemble_node(row.clone(), &c);
+        assert!(node.error.is_none());
+        assert_eq!(node.children.len(), 1, "sample 里只有一个 schema");
+        assert_eq!(node.children[0].name, "shop");
+        assert_eq!(node.children[0].children.len(), 2);
+        let leaf = node.children[0]
+            .children
             .iter()
-            .find(|o| o.key == "conn:C_dw_offline")
-            .expect("已注册的源即使没连上也要有一行");
-        assert_eq!(down.group, Group::Source);
-        assert!(!down.mounted, "没连上 = 未挂载，不给展开");
-        assert_eq!(down.pill, "未挂载", "没连上的候选行标未挂载：{}", down.note);
-        assert!(down.note.contains("PostgreSQL"), "副标题写驱动：{}", down.note);
+            .find(|n| n.name == "customers")
+            .expect("customers 叶子");
+        assert_eq!(
+            leaf.object.as_ref().and_then(|o| o.sql_ref.as_deref()),
+            Some("\"mysql_src\".\"shop\".\"customers\"")
+        );
+        assert_eq!(super::reg_alias(&leaf.key), None, "叶子不是源行");
 
         // 叶子：`note` 写所在 catalog / schema，身份能反解回四段
         let leaf = super::source_table_object("C_mysql_9", "shop", "sales", "orders");
@@ -3006,16 +2927,18 @@ mod temp_source_tests {
     };
 
     #[test]
-    fn maps_prefixes_to_sources() {
+    fn maps_key_segments_to_sources() {
         assert_eq!(
-            temp_source_for("tmp_q_orders"),
+            temp_source_for("result:orders"),
             Some(engine::duckdb::temp_table::TempTableSource::Query)
         );
         assert_eq!(
-            temp_source_for("tmp_i_eda"),
-            Some(engine::duckdb::temp_table::TempTableSource::Insight)
+            temp_source_for("load:orders"),
+            Some(engine::duckdb::temp_table::TempTableSource::Load)
         );
-        assert_eq!(temp_source_for("res_orders_2026"), None);
+        // 洞察 / Mock / 插件不进面板，纯表名也反解不出来源
+        assert_eq!(temp_source_for("tmp_i_eda"), None);
+        assert_eq!(temp_source_for("orders"), None);
     }
 
     /// 源行的"为什么挂不上"要分两层说：能力（本机有没有）/ 开关（项目启没启用）。
@@ -3054,99 +2977,6 @@ mod temp_source_tests {
         assert_eq!(super::ability_block(Some(&dir), "oracle"), None);
 
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// 文件库源：本体路径进了 `loaded_files` 才算「挂上」；没挂的行不可用（面板据此不给展开），
-    /// 判据看路径、不看连接状态——驱动连得上 ≠ 已经 ATTACH 进分析实例。
-    #[test]
-    fn file_sources_are_unmounted_until_their_path_is_loaded() {
-        let mut c = Collected::empty();
-        c.connections.push(ConnRow {
-            id: "C_lite".into(),
-            name: "销售.duckdb".into(),
-            note: "duckdb".into(),
-            connected: true,
-            driver: "duckdb".into(),
-            database: Some("D:/data/销售.duckdb".into()),
-            attach_capable: true,
-            registered: true,
-            ability: None,
-        });
-        let row = objects(&c)
-            .into_iter()
-            .find(|o| o.key == "conn:C_lite")
-            .expect("文件库源要进源段");
-        assert!(!row.mounted, "没挂的文件库是未挂载事实，不可展开选表");
-        assert_eq!(row.pill, "未挂载", "文件库候选行标未挂载：{}", row.note);
-        assert_eq!(
-            unmounted_file_sources(&c),
-            vec![("conn:C_lite".to_string(), "D:/data/销售.duckdb".to_string())]
-        );
-
-        // 路径进了 loaded_files（斜杠 / 大小写不同也算同一个文件）→ 已挂载，且不在未挂清单
-        c.loaded_files
-            .push(("f_sales".into(), "d:\\data\\销售.duckdb".into()));
-        let row = objects(&c)
-            .into_iter()
-            .find(|o| o.key == "conn:C_lite")
-            .expect("文件库源要进源段");
-        assert!(row.mounted, "挂上之后是已挂载事实，能展开");
-        assert!(unmounted_file_sources(&c).is_empty());
-
-        // 网络库没有本体路径：不进「未挂」清单，但**挂没挂改看加速会话**（第 4 / 37 条）
-        c.loaded_files.clear();
-        c.connections[0].driver = "mysql".into();
-        c.connections[0].database = Some("orders".into());
-        assert!(unmounted_file_sources(&c).is_empty());
-        let row = objects(&c)
-            .into_iter()
-            .find(|o| o.key == "conn:C_lite")
-            .expect("网络源也要进源段");
-        assert!(
-            !row.mounted,
-            "没有加速会话 = 没挂进分析实例：未挂载事实，行首不给展开指示"
-        );
-        assert_eq!(row.pill, "未挂载", "副标题 / 小标要说清未挂载：{}", row.note);
-
-        // 加速档挂上（`accel_sources.owner` 就是 conn_id）：**算「已挂载」**（第 42 条末段
-        // 2026-11-26 更正，判据 `mounted_conns()`），小标跟着变，叶子也能展开——连接行的
-        // 叶子本来就按 `alias_for_conn` 取实例里的表清单（`connection_kids`）。
-        // 同时那条加速档会话行（`rds_src`）**不进源段**：它是执行通道，不是源（第 4 条），
-        // 身份已经写在连接行上。
-        c.session_sources.push(super::SessionSource {
-            owner: "data_objects".into(),
-            alias: "rds_src".into(),
-            conn_id: Some("C_lite".into()),
-            note: "18 张表 · 已挂载".into(),
-            failed: None,
-        });
-        c.accel_sources.push(super::SessionSource {
-            owner: "C_lite".into(),
-            alias: "rds_src".into(),
-            conn_id: Some("C_lite".into()),
-            note: "商城库 · MySQL · 分析实例挂载".into(),
-            failed: None,
-        });
-        let rows = objects(&c);
-        let row = rows
-            .iter()
-            .find(|o| o.key == "conn:C_lite")
-            .expect("网络源也要进源段");
-        assert!(
-            row.mounted,
-            "加速档就是它此刻的表来源：已挂载事实，叶子要能展开"
-        );
-        assert!(
-            row.pill.contains("已挂载"),
-            "加速档挂上后连接行要写已挂载：{}",
-            row.pill
-        );
-        assert!(
-            !rows
-                .iter()
-                .any(|o| o.key.starts_with("session:data_objects:rds_src")),
-            "加速档会话行不出源段（身份在连接行上）"
-        );
     }
 }
 
