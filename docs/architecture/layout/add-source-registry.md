@@ -359,9 +359,21 @@ Rust 导入（`crates/store/src/persistence/legacy_import.rs`），进项目时�
 
 ## 9. UI 映射
 
+**入口有两个，各管一件事**（都在数据对象面板工具栏，2026-12-20 定）：
+
+- 「加源」→ 直接进**向导首屏（选类型）**，不再先落一张登记表；登记表从首屏
+  左下「返回登记」进（那里能直接改行）。
+- 「密钥」→ `analysis_credentials` 的增 / 删 / 概查，**独立窗口**（860×560，单实例）；
+  新增 / 修改的表单再各开一个 560 宽小窗（字段随密钥类型变，弹窗一关就得重填）。
+  表格只有一份（`registry_view::creds_table`），登记页的「凭据」页签与窗口画的是同一张表。
+
 **登记表页签**（`analysis_attach_sources`）：`别名 / 显示名 / 类型 / 目标（AS 前）/ 选项（AS 后）/ 凭据 / 状态 / 删`；凭据列下挂「覆盖 N 项」徽标。
 
 **凭据页签**（`analysis_credentials`）：`名称 / 类型 / scope / 掩码后的主键 / 被 ATTACH 引用数 / 删`；表单由 `SecretProfile` 渲染，`mask` 键为密码框。云凭据那一行额外标注「会话内已生效」，删的时候提示"删掉后按该 scope 的路径读取会失败"。
+
+**面板源层**（`data_objects`，2026-12-20 定）：`analysis_attach_sources` **逐行**一棵，
+外加一条 `analytics` 底座行；行主文本 = `alias`，副文本 = `display_name`；图标三态
+（亮 = 已挂载，暗 = 未挂载，红 = 上次挂载失败，失败原话挂在该节点 `note`）。
 
 **文件源配置页**：不出现任何凭据字段。云根的提示落在**扫描**这一步（`file_source::cloud`）：
 认出 `s3://` / `gs://` / `az://` / `r2://` / `http(s)://` 后直接说"属于 X 协议，需要在「增加秘密」里
@@ -396,6 +408,10 @@ Rust 导入（`crates/store/src/persistence/legacy_import.rs`），进项目时�
 | S8a | 旧密文导入新两表 | 已提交 |
 | S8b | 物理退役旧表 + 调用点收口 | **已提交**：迁移 052 删表；`analysis_sources.rs` 重写成**登记表投影**（`analysis_attach_sources ⟕ connections`，`AnalysisMountKind` 已撤）；`ensure_conn_registered` 直写登记行 + 回写 `connections.analysis_alias`；面板 / 编辑器通道 / 重启探针全部改判 `is_registered` |
 | S9 | 合 main / 0.2.21 / 删分支 | **已合入 main（0.2.21 起板）**；clippy 全目标 0 warning、store+engine 858 / workbench --lib 354 / app --lib 111 全绿。**8 条真机验收仍未做**（见 `docs/release/notes/RDS-beta-0.2.21.md`），验完再删 `feat/attach-registry` |
+| P1 | 面板源层改登记表逐行 | 已提交（`a4f88dcd`）：`duckdb::catalog::{attached_aliases,tables_by_schema}` + 面板 `reg:<alias>` 节点族 + 图标三态 + `reg:` 右键（挂载/卸载/编辑/删除登记） |
+| P2 | 三段分组容器 | 已提交（`0b9bbf5a`）：源 / 表 / 文件各自成段（头行常驻、展开吃 `flex_1`、收起沉底、各自滚动），首层行左缘 12px |
+| P3 | 「密钥」入口 | 已提交（`425d2a07`）：面板工具栏「密钥」→ 独立窗口；凭据表单 Dialog → 独立小窗；`creds_table` 单一实现；删掉旧 Dialog 表单 189 行 |
+| P4 | 加源直达向导 | 已提交：`AddSourceWindow` 默认落向导首屏（选类型），登记表走首屏「返回登记」；登记页页头入口更名「加源向导」 |
 
 接线后的三条闭环（2026-12-20）：
 

@@ -43,7 +43,8 @@ use super::registry_view::{RegistryActions, registry_page};
 use super::state::{SourceKind, Step, Wizard};
 use crate::panels::Shared;
 
-/// 窗口的两态：默认落在**登记页**（用户口径：第一步是登记页，不是长表单）。
+/// 窗口的两态：默认落在**向导首屏（选类型）**——点「加源」就是加源，
+/// 不是先看一张登记表；登记表仍从首屏的「返回登记」进（那里能直接改行）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Screen {
     Registry,
@@ -172,7 +173,7 @@ impl AddSourceWindow {
             map_inputs: Rc::new(RefCell::new(std::collections::HashMap::new())),
             shared,
             origin,
-            screen: Rc::new(Cell::new(Screen::Registry)),
+            screen: Rc::new(Cell::new(Screen::Wizard)),
             registry: Rc::new(RefCell::new(RegistryModel::new())),
         }
     }
@@ -561,7 +562,7 @@ impl Render for AddSourceWindow {
                     )
                     .child(div().flex_1())
                     .child({
-                        // 文件源那套扫描/映射设计器还在：从这里进，不抢登记页的位置
+                        // 向导（数据库 / 文件都从这里进）：首屏选类型，与面板「加源」同一个落点
                         let screen = self.screen.clone();
                         let view = self.view.clone();
                         let wizard_ref = self.wizard.clone();
@@ -569,7 +570,7 @@ impl Render for AddSourceWindow {
                         Button::new("reg-goto-wizard")
                             .ghost()
                             .small()
-                            .label(tr("文件源向导"))
+                            .label(tr("加源向导"))
                             .on_click(move |_, _window, cx| {
                                 let taken = taken_schemas(&origin);
                                 *wizard_ref.borrow_mut() = Wizard::new(taken);
