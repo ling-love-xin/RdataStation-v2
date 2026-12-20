@@ -1049,6 +1049,7 @@ impl DataObjectsTab {
             .v_flex()
             .flex_1()
             .min_h_0()
+            .debug_selector(|| "data-objects-list".to_string())
             .id("data-objects-list");
 
         let any_expanded = self
@@ -1076,6 +1077,7 @@ impl DataObjectsTab {
 
             let sec_entity = entity.clone();
             let header = div()
+                .flex_none()
                 .pl_1p5()
                 .bg(colors.group_box)
                 .child(
@@ -1106,30 +1108,63 @@ impl DataObjectsTab {
             }
 
             // 高度链照抄草稿箱分区（`scratchpad_view::chrome_header`）：
-            // 容器 `flex_1`（收起 `flex_none`）→ `Collapsible h_full` → content
-            // `flex_1 min_h_0 overflow_y_scrollbar`。上一版用裸 div 拼同一条链，实机
-            // 段头不固定、行把整段顶高（2026-12-21 反馈）——这里不再自己发明一遍。
+            // 容器 `flex_1`（收起 `flex_none`）→ `Collapsible` → content
+            // `flex_1 min_h_0 overflow_y_scrollbar`。
+            //
+            // **垂直链每一环都必须显式 `.v_flex()`**：`div()` / `Collapsible` 的 base
+            // 默认是**行**方向容器，里面的 `flex_1` 只长横向，纵向退化为内容高——
+            // 段容器就"贴顶堆叠、收起不沉底"（2026-12-21 实机第二次打回）。
+            // 无头布局测试 `tests/data_objects_sections.rs` 已把这条写成断言。
             let container = div()
                 .v_flex()
                 .w_full()
                 .min_h_0()
                 .when(!collapsed, |s| s.flex_1())
                 .when(collapsed, |s| s.flex_none())
+                // 每段一个唯一锚点：高度分配（谁吃满、谁沉底）是布局事实，
+                // 只有能按段取值才测得出来（`tests/data_objects_sections.rs`）。
+                .debug_selector({
+                    let title = group.title();
+                    move || format!("data-objects-section-box-{title}")
+                })
                 .child(header)
                 .child(
-                    Collapsible::new().open(!collapsed).h_full().content(
-                        div()
-                            .w_full()
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scrollbar()
-                            .child(body),
-                    ),
+                    div()
+                        .v_flex()
+                        .w_full()
+                        .min_h_0()
+                        .when(!collapsed, |s| s.flex_1())
+                        .when(collapsed, |s| s.flex_none())
+                        .debug_selector({
+                            let title = group.title();
+                            move || format!("data-objects-section-collapsible-{title}")
+                        })
+                        .child(
+                            Collapsible::new().open(!collapsed).v_flex().w_full().min_h_0().when(
+                                !collapsed,
+                                |s| s.flex_1(),
+                            ).when(collapsed, |s| s.flex_none()).content(
+                                div()
+                                    .w_full()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .debug_selector({
+                                        let title = group.title();
+                                        move || format!("data-objects-section-scroll-{title}")
+                                    })
+                                    .overflow_y_scrollbar()
+                                    .child(body),
+                            ),
+                        ),
                 );
             list = list.child(container);
         }
 
-        if total == 0 {
+        // 空态按**行**判，不按叶子判：源没展开时叶子数是 0，但段里明明有一行
+        // （2026-12-21 实机：四段贴在顶部、下面一大片空白——就是这个空态块挂在段后面
+        // 把剩余高度全吃了）。`total` 只用来做状态栏的"几个对象"。
+        let has_rows = self.tree.iter().any(|section| !section.children.is_empty());
+        if !has_rows {
             list = list.child(
                 Empty::new().header(
                     EmptyHeader::new()
@@ -1142,8 +1177,16 @@ impl DataObjectsTab {
             );
         }
 
-        // 外层不再滚动：滚动权已在各段 body 上（两层滚动会让滚轮"卡"在错误的那一层）
-        let list_frame = div().flex_1().min_h_0().child(list);
+        // 外层不再滚动：滚动权已在各段 body 上（两层滚动会让滚轮"卡"在错误的那一层）。
+        // 这里是垂直链的一环，必须 `.v_flex()`：裸 `div()` 是行容器，子级 `flex_1`
+        // 纵向不生效（`list` 会塌成内容高，四段就全贴顶）。
+        let list_frame = div()
+            .v_flex()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .debug_selector(|| "data-objects-list-frame".to_string())
+            .child(list);
         // 状态栏（24px，与资产库面板同一档）：左边是状态口径，右边是「刷新」。
         //
         // 「几个对象 / 已选几个 / 占多少内存」是**状态**，不是工具栏内容：它挤在面板头部
