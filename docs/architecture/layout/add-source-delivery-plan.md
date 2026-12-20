@@ -329,7 +329,8 @@ csv/parquet/json 用 `read_csv_auto([...])` / `read_parquet([...], union_by_name
   （输入框 + 行内错误提示，模板抄 catalog 改名那个弹窗），保存后 `refresh`。
 - 单测：`analysis_file_sources::builtin_schema_can_be_registered_and_renamed`
   （内置 schema 能插、能改名、schema_name 不变）。
-- **已做（6777bd4）**：范围写进登记行 options_json.scope（挂载成功后 emember_scope，失败只 warn）；
+- **已做（6777bd4）**：范围写进登记行 options_json.scope（挂载成功后 
+emember_scope，失败只 warn）；
   面板普通「挂载」传 scope = None → 按上次用的范围重挂（没登记回默认 latest），右键选档仍显式覆盖。
   口径：范围是**偏好**不是真相——读不懂 / 没登记就回默认，不让挂载因偏好损坏而失败。
 
@@ -367,3 +368,210 @@ csv/parquet/json 用 `read_csv_auto([...])` / `read_parquet([...], union_by_name
   `cargo test -p rds-engine file_source --lib` 43 passed。
 - **保留的偏离**：来源是多根列表（原型单路径 + 更换…）、路径不截断换行——这是有意加强，不是漏改。
 - 口径回写：`add-source-spec.md` §3 组表 / §11 第 2 步口径 + v5 变更记录。
+
+### 8.4.13 映射设计器落地（第 3 步，2026-12-19）
+
+原型 `#stepMap` 那一屏接进真实代码，同时修掉三处 reader bug。刀序：
+
+| 刀 | 内容 | 验收 |
+|---|---|---|
+| M0 | 原型：第 3 步映射设计器 + `read_xlsx` 口径（提交 `0169dfe6`） | 浏览器里能走完五步 |
+| M1 | 引擎 reader 修正：excel → `read_xlsx`（probe / federation / analytics_resource / insight 同步）；`read_text` 去掉 `columns`；文本组兜底改逐文件 `UNION ALL`；按行展开用 `string_split_regex` 吃掉 `\r` | `cargo test -p rds-engine --lib file_source` 绿 |
+| M2 | 模型：`ParamSpec`（白名单 + `is_toggle` / `is_select`）、`ColumnMap`、`ProbeColumn` / `ProbeTarget`；`GroupDraft.mapping / params`；`sql::params_sql / project / is_safe_type / target_select` | 单测钉住"参数等于默认不写""非法类型字面量退回原类型" |
+| M3 | `file_source::probe`：`DESCRIBE` 拿列与类型 + 合并档抽样覆盖度；`try_read` 只报行数 / 列数 | 真机读 csv / parquet / 文本三档 |
+| M4 | 向导：`Step` 加 `Mapping`（5 步）；`can_advance` 要求探测完成且映射无 Error；db 源配置完直接跳完成步并把 ATTACH 预览备好 | `cargo test -p rds-workbench --lib add_source` 17 passed |
+| M5 | 面板：三栏（目标组 rail / 列映射表 / 读入参数）+ SQL 预览 + 试查 / 带进编辑器 / 重算；输入框按 `col:/ty:/par:` 懒建缓存 | 目测 + 功能测试 |
+| M6 | 启动 `rds-app` 做一次端到端（选目录 → 扫 → 映射 → 试查 → 执行） | 用户验收 |
+
+- 面板上不写说明性长文案：为什么按组映射、SQL 怎么拼、参数白名单从哪来，全部写在
+  `dialog.rs` 映射段与 `model.rs::param_specs` 的注释里。
+- 已知取舍：映射是**组级**的（同组多文件共一套投影），组内单表差异走预检编辑器手改 SQL；
+  `read_xlsx` 不支持老 `.xls`（BIFF），面板暂时不单独禁用扩展名。
+
+### 8.4.14 逐文件挑选（v13，2026-12-20）
+
+组只是分类，导入粒度下沉到文件；口径见 `add-source-spec.md` §15.10。刀序：
+
+| 刀 | 内容 | 验收 |
+|---|---|---|
+| F1 | 引擎 `GroupDraft.excluded`（存排除集）+ `is_selected / selected / selected_paths / selected_count / set_selected / select_all / select_none / replace_files / unit_files`；`object_count` / `pool` / `effective_groups` / `ScanReport::total_bytes` / `sql.rs` / `probe.rs` / `install.rs` 全部改读「已选」 | `cargo test -p rds-engine --lib file_source` 47 passed（含 4 个排除集用例） |
+| F2 | 向导状态：`set_file_selected / select_all_files / keep_only_files / set_pick_query`；`apply_scan` 合并式重扫（排除项按路径留存、消失的已选文件报 issue）；`begin_compose` 默认单元取已选前 3 | `cargo check -p rds-workbench` 0 error |
+| F3 | 面板：组行「文件」列 `已选 / 扫到`（ghost 按钮）→ 打开 `PickFilesShell`（`Render` 实体，订阅 `InputEvent::Change` 即时筛选；勾选框 + 相对路径 + 体积 + 所在单元；最多 400 行）；合计行「合计 N 个文件 · 已选 K · 预计 M 张 · 物化 P 张 · 不读 X 个」 | 目测 + 功能测试 |
+
+- **验证通道说明**：`crates/workbench/src/panels/data_objects_tab.rs` 正处于他人未完成的子清单重构
+  （13 个编译错，`analytics_children` 等字段已迁到 `tree`），阻塞主工作区 `cargo check -p rds-workbench`。
+  本次用 `git worktree`（HEAD `0169dfe6`）+ 覆盖加源相关 9 个文件 + 独立 `CARGO_TARGET_DIR` 完成编译与启动，
+  未改动他人文件。
+- 不写说明性长文案：为什么存排除集、为什么单元内取消勾选要移出，全部写在 `model.rs` / `state.rs` 注释里。
+
+### 8.4.15 文件源第 2 步（2B 配置）逐项对齐原型（2026-12-20）
+
+用户指定本轮只对齐 **2B 文件配置屏**（2A 来源、2C SQL 不在本轮范围）。逐项差异与处置：
+
+| 项 | 原型 | 改前 | 处置 |
+|---|---|---|---|
+| 扫描标题 | 「扫描到 6 组」（组数恒定） | 「扫描到 N 组」（按有文件的组数） | 改 `GroupKind::ALL.len()`，空组也计 |
+| 扫描提示 | 「组只是分类；点文件数挑要导入的文件，下一步逐表做列映射」 | 「每组可单独定数据形态与建表方式…」 | 换原型文案 |
+| 类型组名 | `<b>组名</b>` + 10px 扩展名 | 11.5px 常规字重 | 加 `FontWeight::SEMIBOLD` |
+| 「文件」列 | `<b>9</b> / 12`（已选加粗、扫到暗一档） | ghost `Button` + 一整串 `9 / 12` | 换成可点 `div`（`id` + `cursor_pointer` + `on_click`），已选加粗、扫到 `muted_foreground`；`0` 个文件时压到 0.55 且不可点 |
+| 列宽 | colgroup 21 / 7 / 14 / 13 / 26 / 19（%） | 48 + 108 + 120 + 236 + 118（定宽，类型组列被挤到 <150） | 收到 52 / 96 / 104 / 168 / 112，类型组列 `flex_1 min_w 150` 有了余量 |
+| 结果列 | `1 张 · 视图` / `忽略` / `—` | 同 | 无需改（已一致） |
+
+- 保留的三处有意差异（非漏对齐）：来源行给「选目录…」「选文件…」两个按钮（用户要求二者都可多选，原型只有一个「更换…」）；
+  扫描块右上角「重新扫描」按钮（原型没有，重扫是实际必需）；「全部合成一表」标签未拼表名
+  （原型 `sales_rest` 需引擎侧给出单元/池表名，留到 2C SQL 屏一并做）。
+- 验证：`cargo check -p rds-workbench` 0 error（仍走 worktree，`data_objects_tab.rs` 他人重构未收口），
+  构建 exe 后重启给用户目测。
+
+### 8.4.16 第 3 步（映射设计器）对齐原型（2026-12-20）
+
+用户指定在对齐 2B 之后接着对齐映射屏（原型 `#stepMap`）。逐项差异与处置：
+
+| 项 | 原型 | 改前 | 处置 |
+|---|---|---|---|
+| 顶部两层说明 | `.maphint` 两卡（L0 文件系统 / L1 DuckDB 试读） | 没有 | 新增 `map_hint()`：两枚描边卡，标题 11px 半粗、正文 10.5px 暗色 |
+| 探针范围 | `.probe` 两个 radio + mini「重新扫描」 | 两个 `Button`（primary/secondary）+ secondary 重扫 | 换 `radio::Radio`；重扫改 `ghost().small()` |
+| 左栏 | `.mapnav` 190px 描边卡 + `.maph` 表头条 + 行间分隔 | 平面列表、220px、无卡 | 190px 卡片（`rounded_md` + `border` + `bg(list)`）、表头贴底、每行一条分隔线；行名改 10.5 等宽、副行 9.5 |
+| 中栏顶条 | `.mapbar`：名 11px 等宽、reader / 来源 10.5 暗色、形态 pill | 名 `text_sm`（非等宽）、reader 等宽 | 按原型收口字号与等宽 |
+| 冲突清单 | `.mi` 描边告警卡（warning 边） | 裸文字 + `!` | 每条一张描边卡（`border_color(warning)`） |
+| 列映射表 | `.tbl-wrap + table.mapcols`：表头贴底、留 46px 居中、来源列等宽+9px 原类型、目标名输入、类型 select、覆盖 9.5px、丢列 `tr.drop` 整行 0.42 | 无容器、留 20px、两列 150px 输入（类型是自由输入）、丢列只改文字色 | 加容器；列宽 46 / flex / 108 / 96 / 72；来源列等宽双行；丢列整行 `opacity(0.42)`；**类型改下拉** |
+| 页脚 | 只看冲突 + 「这里只做投影 / 改名 / 类型；要写表达式就点下面「在编辑器里改」」 | 只在 prompt 短语 | 换原型长文案，右对齐 |
+| 右栏 | `.mapopts` 250–264px 描边卡 + `.maph` 头（含 `pill.ok` 内核实测）+ 每参数一条 `.opt` | 平面列、无卡、参数挤在 `gap_2` | 250px 卡片 + 表头 + 每个参数一条带分隔线的行；`内核实测` 改 `Tag::success()` |
+| SQL 块 | `.mapsql` 单卡：卡头（标题 + 「与配置同源 · 手改后以编辑器为准」）→ `pre` → `.acts` 按钮条 → 试查结果条 | 标题行内混按钮、代码块自带描边、试查区无分隔 | 单卡三段式：卡头 / 代码 / 动作条（`border_t_1`，按钮在左、口径在右）；试查结果挂在 `border_t_1` 下，无结果时不渲染空条 |
+
+- 类型列改下拉的连带影响（已一并处理）：`MapInputs` 不再创建 `ty:` 输入框（`map_key_ty` 删除），
+  `commit_map_inputs` 不再写 `ty`，否则下拉选完会被旧输入框的值覆写。下拉项 = 常用 6 类 + 源类型
+  + 当前值 + 「原样（不 CAST）」；自定义类型（如 `DECIMAL(18,4)`）走「在编辑器里改」。
+- 未搬的两处（有意）：原型 `.capnote` 能力说明段（长说明按用户口径只留注释，不上面板）；
+  左栏选中态用 `ListItem` 自带高亮，没照搬原型「左侧珊瑚色内阴影」。
+- 验证：`cargo check -p rds-workbench` 0 error + 0 warning（worktree 通道同上），构建后重启目测。
+
+#### 第二轮（版式尺寸与「宽屏」）
+
+第一轮把骨架搬过来后，仍有一批「看着像但一量就不对」的尺寸问题，逐项收口：
+
+| 项 | 原型 | 处置 |
+|---|---|---|
+| 对话框宽度 | `.dlg.wide` 只在第 3 步生效，`min(1180px,100%)`；其余步 920 | 进入映射步时 dialog 宽 1180、其余步 900（`dialog_width`）。900 下主栏只剩 ~390px，列映射根本摆不开 |
+| 列映射列宽 | colgroup 46px / 29% / 26% / 21% / 剩余 | 按 1180 预算换算成 46 / flex / 178 / 144 / 120，主栏约 690px 时与原型比例一致 |
+| 左栏徽标位置 | `.tgt .tags`：徽标单独一行、在「reader · 来源」下面 | 从 `ListItem` 的 `suffix`（右对齐一列）改到列内第三行；表名再长也挤不掉徽标 |
+| 右栏枚举参数 | `select.sel{width:100%}` 整行下拉 | 从「一排 primary/secondary 按钮」改为整宽 dropdown（与类型列同一种控件） |
+| SQL 代码区高度 | `.mapsql pre{max-height:178px}` | `max_h(px(178.0))`（原 `rems(7.0)`≈112px 太矮） |
+| 动作条右侧口径 | 按形态两句话：视图「只存定义 · 每次查询读原文件」/ 物化「建时快照，数据复制进分析库」 | 原来写死一句；现在跟当前组的 `form` 走——这句是用户分清实时 / 快照的唯一落点 |
+| L1 说明卡 | 正文里 `DESCRIBE SELECT * FROM read_xx(样本)` 是 `.lay code`（等宽 9.5px），后半句另起 | 拆成「等宽调用行 + 正文行」，并补全原型后半句「缺失列与类型冲突在这里暴露」 |
+
+- 另删掉一处死代码：类型下拉接管后 `map_key_ty` 与 `MapInputs` 里的 `ty:` 输入框全部移除
+  （否则提交输入框时会把下拉选中的类型覆写回旧值）。
+- 验证：`cargo check -p rds-workbench` 0 error；`cargo build -p rds-app` 只有 DUCKDB_LIB_DIR 的环境告警，
+  代码侧 0 warning（`let mut badge` 已改 `let badge`）。
+
+#### 第三轮（整屏定高 + 内部滚动 + 底栏 SQL 入口）
+
+用户口径：桌面端弹窗**高度不随内容拉伸**，装不下就滚动；「要设计的表」要能看到全部；底栏左端要有
+一个「映射 SQL 预览与编辑」的入口。
+
+| 项 | 处置 |
+|---|---|
+| 整屏高度 | 映射步的根容器 `h(body_h)`，`body_h = 视口高度 × 0.70`（调用方在 dialog builder 里算，不写死像素）。内容再多也不把弹窗撑高，底栏不会被顶出屏幕 |
+| 三栏高度 | 三栏 `flex_1 + min_h(0)`，各自 `h_full()`；左栏表头固定、行列表 `overflow_y_scrollbar`（目标多时只滚行）；右栏表头固定、参数区滚动；中栏表头固定、列行区滚动，页脚「只看冲突」常驻 |
+| SQL 块 | 保持 `max_h(178px)` 自滚，不参与 `flex_1` 争夺 |
+| 底栏新入口 | 映射步底栏左端加「映射 SQL 预览与编辑」ghost 小按钮，走和「在编辑器里改」同一条 `advance_wizard` 路径（进第 4 步预检屏，那里才是整段 SQL 的编辑器） |
+
+- 未做：**弹窗外框拖拽缩放**。gpui-kit 的 `Dialog` 只暴露 `w / max_w / margin_top / centered`，
+  没有 `resizable`/`h`，框架级缩放要自绘模态层（遮罩 + 焦点 + 入场动画都得自己扛），不在本次范围。
+- 验证：`cargo check` 0 error；构建后重启目测（pid 见交付说明）。
+
+
+
+#### 第四轮（从 Dialog 迁到独立窗口 + 追加语义定调）
+
+用户口径：加源这块**应该用真实的窗口**——这样能正常拖拽调整大小；配置页要有「追加」概念，
+不是每加一次源就多一个节点。随后确认：**追加只属于文件源/内置资产侧，数据库源没有追加**
+（一个连接就是一个源、一个节点，只是用不同参数复用已有 SECRET）。
+
+| 项 | 处置 |
+|---|---|
+| 载体 | 新增 crates/workbench/src/components/add_source/window.rs：AddSourceWindow 实现 Render，向导本体整体搬进系统窗口；mod.rs 的 pub use 改指 window::open_add_source |
+| 旧入口 | dialog.rs 里的 open_add_source 与整段 window.open_dialog 闭包删除（约 250 行），文件只留各步渲染与动作；被复用的十三个项（step_bar / kind_step / file_step / db_step / mapping_step / check_step / run_step / placeholder_step / ensure_map_inputs / name_of / taken_schemas / advance_wizard / MapInputs）改 pub(super) |
+| 窗口尺寸 | 默认 1180×840，最小 960×620（TitleBar::window_options() + WindowBounds::Windowed(Bounds::centered(None, ...)) + window_min_size）；拖边框改大小是原生行为，内容 size_full() 填满 |
+| 高度策略 | 去掉 ody_h = 视口 × 0.70 与 dialog 宽度切换：映射步根容器改 h_full()，由窗口的 lex_1 + min_h(0) 给高度，三栏各自内部滚动；其余步整页 overflow_y_scrollbar，底栏常驻 |
+| 重绘桥 | Shared::host_redraw 是 pub 的 Rc<RefCell<Option<Rc<dyn Fn(&mut App)>>>>：窗口内深拷贝一份 Shared，把该槽换成「通知本视图 cx.notify()」。各步动作仍调 shared.notify_host(cx)，一行没改就跟着窗口刷新 |
+| 关窗 | 「取消 / 完成」走 origin.notify_host(cx) → window.remove_window()：先让主窗口重画（数据面板的源段、文件层要跟着变），再移除窗口 |
+| 单实例 | 	hread_local! 槽位存 (AnyWindowHandle, WeakEntity<AddSourceWindow>)：重复点「加源」只把已有窗口提到前面（一份草稿开两个窗口会互相看不见对方扫出来的结果） |
+| 底栏 | 步进按钮（上一步 / 取消 / 主按钮）与「改 SQL（配置映射）」「映射 SQL 预览与编辑」入口都落在窗口底栏；主按钮文案随步变（挂载 / 扫描并映射 / 确认映射 / 去执行） |
+| 未做 | 「追加到已有源」开关（第 2 步）与同名冲突策略（默认「跳过并计数」）——口径已定：只给文件源，数据库源不参与 |
+
+- 验证：worktree 内 cargo check -p rds-workbench 0 error / 0 warning；cargo build -p rds-app 通过；
+  重启后目测窗口可拖拽、映射步三栏随窗口伸缩。
+
+#### 第五轮（窗口化之后的口径收敛：编排结果入面板 / schema 追加 / 预检页成形）
+
+用户口径：
+1. 6 个类型组恒显已满足，但**自定义编排的结果要落到面板上**（Tab1 多文件 / Tab2 多文件 / other）；
+2. 视图与物化表的解释**不单独占一行**，放合适位置做提示；
+3. 源名加「?」说明（= 数据面板上节点显示名），schema 同样加说明，且输入框改成**可输入的下拉**——
+   选已有 schema 就是「追加到那个源」；
+4. 映射页的「L0 文件系统 / L1 DuckDB 试读」保留骨架，但**说明性文字不上界面**；
+5. 映射页原来那一行「SQL 预览」改成**消息行**，预览与编辑走底栏按钮；
+6. 预检页要说明白「放什么」。
+
+| 项 | 处置 |
+|---|---|
+| 编排结果 | `units_summary` 由 chips 改成逐行清单：每行 `Tab{n}` + 单元名 + `多文件一表` + `N 个文件`；「其他」行保留两种落地（每文件一表 / 全部合成一表）+ 「编辑…」 |
+| 视图/物化说明 | 删除表尾两栏图例与「引用名形如 …」整行；改成表头「形态」旁的「?」悬停提示，以及预检页「代价」块 |
+| 源名 / schema | 新增 `field_label_hint`（字段名 + 「?」+ `Button::tooltip`）；schema 由只读展示改为 `Input` + 「选已有」下拉（第一项「新建（按源名）」，其余为 `Wizard::taken_schemas`） |
+| schema 追加语义 | `Wizard` 新增 `schema_pinned`；`apply_name` 在钉住时不再按名字派生；`pin_schema("")` 回到自动派生。`advance_wizard` 对文件源先 `pin_schema(&schemas)` |
+| 映射页 L0/L1 | 两张说明卡缩成两枚阶段标：「L0 文件系统」「L1 DuckDB 试读」，正文全部删除（进注释） |
+| 映射页消息行 | `map_sql_preview` 重写为一条消息条：`映射已生成 · N 条语句 · 视图 a / 物化 b`（手改过则提示「执行以编辑器为准」），右侧只留「试查 100 行」「重算」；整段 SQL 的预览与编辑走底栏按钮 |
+| 预检页 | 重写为五块：① 将要执行（语句逐条：序号 + SCHEMA/VIEW/TABLE/ATTACH 标签 + 首行，220px 内滚动）② 校验（无问题给「通过」牌，有问题逐条列出）③ 代价（视图 = 0 行落库 / 物化 = 复制进分析库；库源 = 不复制、查询下推）④ 回滚（整源一个事务 / 库源 DETACH 即撤）⑤ SQL（手改入口，库源只读） |
+
+- 验证：worktree `cargo check -p rds-workbench` 0 error / 0 warning；`cargo build -p rds-app` 通过；重启目测。
+
+### 8.4.20 映射页收口（探针全量 / 进度条 / 三栏拖拽 / SQL 弹窗）
+
+| 项 | 处置 |
+|---|---|
+| 探针范围 | 删掉「抽查 8 个 / 全量 N 个」单选：**一律全量探**，`Wizard::probe_all` 状态与 `set_probe_all` 一并退役，换成 `probe_done / probe_plan` |
+| 探针执行 | `start_probe` 改成**逐组探**（每组单独 `probe_all`，一次一组），每组回来即 `push_probe` 写进状态并刷新界面；组间失败整源停下（`fail_probe`），可「重新扫描」重来 |
+| 离开闸门 | `can_advance(Step::Mapping)` 改判 `probe_complete()`：`!probing && probe.is_some() && probe_plan > 0 && probe_done >= probe_plan`——没全部探完，底栏「确认映射」保持灰 |
+| 阶段进度 | `map_hint` → `map_stages`：两行长条进度 `L0 文件系统`（已扫 N 个文件 / 扫描中）、`L1 DuckDB 试读`（已探 a/b 组）；说明文案只进「?」的 `Button::tooltip`；L1 行右侧挂「重新扫描」 |
+| 三栏 | 表 / 列映射 / 参数改为 `h_resizable("add-source-map-split")` + 三个 `resizable_panel`（左右两栏给 `size + size_range`，中间吃剩余宽），左右可拖；两栏卡片去掉固定宽，改 `size_full()` 吃满分栏高度，三栏等高 |
+| 映射页高度 | 窗口里映射步外层容器补 `h_full()`（此前内容高度不受窗口约束，三栏高度靠内容撑） |
+| 消息行 | `map_sql_preview` → `map_probe_msg`：`已探 N 表 · M 列 · 冲突 K 处`（探完圆点转绿；进行中显示 `正在试读 a/b 组…`）；冲突数可点 → 冲突明细弹窗（按表列逐条，只读）；右侧保留「试查 100 行」「重算」 |
+| SQL 预览与编辑 | 不再跳预检步：映射步底栏按钮改为弹窗编辑器（`Dialog` + `Textarea`，`overlay_closable(false)`）。「应用」= `set_sql`（`sql_edited = true`）；「取消」不改状态；弹窗内「从配置重新生成」= `regenerate_sql` |
+
+- 验证：worktree `cargo check -p rds-workbench` 0 error / 0 warning；`cargo build -p rds-app` 通过；已启动供目测。
+
+### 8.4.21 配置页 6 组恒显 / 映射页阶段条一行 / 三栏等高（2026-12-20）
+
+| 项 | 处置 |
+|---|---|
+| 配置页只剩一个分组 | 根因在 `group_table`：按「扫描结果里有哪些组」画行，缺组直接 `continue`。改为按 `GroupKind::ALL` 恒定 6 行，缺的组 `GroupDraft::new(kind, Vec::new())` 补空行（文件 0/0、控件灰、结果「—」），空组不再退化成整行消失 |
+| 扫描中撤表 | `scan_section` 不再用一条进度线**替换**整张表：改成表上方追加一条扫描状态行，6 组表原地留着，扫完原地刷新 |
+| 源名 / schema | 两块收进同一张描边卡：左「源名」、右「schema」（竖线分隔），各带一行 9.5px 注脚；「选已有」仍贴在 schema 输入框右侧 |
+| 映射页 L0/L1 | `map_stages` 由两行压成一行：`L0 文件系统 ▬ 已扫 N 个 · L1 DuckDB 试读 ▬ 已探 a/b 组`，说明挂到阶段名自身的 `Button::tooltip` |
+| 三栏等高 | 窗口内容容器原为 auto 高，`h_full` 传不下去，三栏 `size_full` 全退化。`content` 按 `wizard.step == Step::Mapping` 加 `h_full()` |
+| 左栏徽标拉成整行 | `Tag` 放在 `v_flex` 里被 stretch，改为包一层 `h_flex` 按内容宽显示 |
+| 参数占位 | 默认值为空串（不限 / 自动）时占位也空，看不出是默认；占位改「空 = 内核默认」 |
+
+- 验证：worktree `cargo check -p rds-workbench` 0 error / 0 warning；`cargo build -p rds-app` 通过；重启目测。
+
+### 8.4.22 视觉统一：面板卡片语言 + 两处语义收敛（2026-12-20）
+
+统一口径：**一屏就是几张卡从上往下排**，卡内分「头 / 身 / 脚」，不再有裸摆在背景上的行；说明性文案继续只进 tooltip 与注释。
+
+| 项 | 处置 |
+|---|---|
+| 卡片壳 | 新增 `panel_card!` 宏（描边 + 圆角 + `theme.colors.list` 底 + `overflow_hidden`）。写成宏而非函数，是因为要继续 `.child(...)` 链，`impl IntoElement` 签名的返回值链不上 |
+| 区块标题 | `section_title` 改成「2.5px 主色竖标 + 11.5px 半粗标题 + 右侧 10px 暗色提示」，三步的块首节奏一致 |
+| 配置页 · 来源 | 路径行 + 多根行 + 排除 chips 整块进一张卡（`px_3 py_2`），与下面两块同级 |
+| 配置页 · 扫描结果 | 头（标题 + 重新扫描）、身（6 组表）、脚（估算 / 跳过 / 问题）合成**一张卡**；`group_table` 不再自己描边，消掉卡里套卡 |
+| 映射页 · 阶段条 | 进卡；阶段号做成等宽 9px 小徽标（描边），阶段名半粗，进度条 96px，结论 10px 暗色——一行里三层视觉层级 |
+| 映射页 · 产物头 | `map_bar` 改成两行卡：第一行产物名（等宽 12.5 半粗）+ 右侧「视图 · 实时」pill；第二行 `read_csv · N 个文件 · 合并成一表`（10px 暗色，reader 等宽） |
+| 映射页 · 左栏 | 头条改半粗 + 计数 pill；选中行在左缘挂 2px 主色竖标；最后一行不画底边，不贴卡片底 |
+| 映射页 · 列映射 | 表头 `bg(background)` 贴底、`px_3 py_1p5`；行同步 `px_3` 保证列对齐；空态补内边距；页脚文案收短为「投影 / 改名 / 类型；表达式走底栏「映射 SQL」」 |
+| 映射页 · 消息行 | 进卡（`px_3 py_2`）：7px 状态圆点 + 11px 正文 + 冲突数可点 + 分隔线 + 右侧「试查 100 行」 |
+| 收敛一：「重算」 | 从消息行删除。按当前映射重生成 SQL 的入口只在 SQL 弹窗的「从配置重新生成」，面板上不再放语义相近的第二颗按钮，避免与「重新扫描」混淆 |
+| 收敛二：「内核实测」 | 删除常显绿色 Tag，换成右端「N 项」参数计数（参数名后已带 `· key`，不必再自证"是内核真名"） |
+
+- 验证：worktree `cargo check -p rds-workbench` 0 error / 0 warning；`cargo build -p rds-app` 通过；已重启供目测。

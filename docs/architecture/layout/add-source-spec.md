@@ -345,3 +345,206 @@ CREATE TABLE IF NOT EXISTS analysis_file_sources (
      一次写入的中间态不再让面板连抖。
   ③ 源操作中按钮禁用：`busy_sources` 命中 → 行尾按钮置灰、文案「处理中…」；
      `claim_source` 仍是提交点的最后一道闸。
+
+---
+
+## 15. 映射设计器（第 3 步）与 reader 口径修正（v7）
+
+2026-12-19 落地（`file_source/{model,sql,probe}.rs` + `components/add_source/{state,dialog}.rs`）。
+
+### 15.1 五步流程
+
+`类型 → 配置 → 映射 → 预检 → 完成`（`Step::{Kind,Configure,Mapping,Scan,Run}`）：
+
+- **文件源**走满五步。第 2 步（配置）的「下一步」只负责收口名字 / schema / 根，并触发探测；
+- **数据库源**在第 2 步直接跳「完成」（`2 → 5`）：`ATTACH` 没有列可映射，也没有 DDL 可预检；
+  此时顺手把 `ATTACH` 预览备进 `Wizard.sql`（执行步要显示它，编辑器同步灌入）。
+- 底栏主按钮文案随步变：配置（文件）「扫描并映射」/（库）「挂载」、映射「确认映射」、预检「去执行」。
+
+### 15.2 探测（只读，不建对象）
+
+`file_source::probe(draft)` 在 `file_source` 会话上对每组：
+
+1. `DESCRIBE <该组的源形状>` 拿列名 / 类型；
+2. 合并档再逐文件抽样（最多 8 份）算**覆盖度**：`有这列的文件数 / 抽样数`，类型不一致标 warn
+   ——`union_by_name` 会补 NULL，用户得先看见"这列只有 3/8 的文件有"；
+3. 出错就落在 `ProbeTarget.error`（扩展没装、文件读不了），**不挡返回**，只让「确认映射」保持灰。
+
+结果进 `Wizard.probe`；`apply_probe` **按源列名对齐保留用户已改的行**（改名 / 丢列 / 改类型），
+新列才补默认——"重新探测"不会把手上的活抹掉。每文件一表档只探首文件（`首个表名 + …`）。
+
+### 15.3 列映射与参数
+
+- **映射按类型组做、不按表**：同组多文件共用一套投影（`SELECT keep… AS "目标名"` + `TRY_CAST`）。
+  组内单表差异只能到预检编辑器手改 SQL——这是本版取舍，原型也是这个粒度。
+- 映射行：勾保留 / 目标列名 / 目标类型（自由输入，留空 = 不 CAST）/ 覆盖度。
+  类型用自由输入而非下拉：探测出来的可能是 `DECIMAL(18,4)` 这类任意文本，固定清单反而挡人。
+- 映射问题（空名 / 含双引号 / 重名 / 一列都不留）由 `mapping_issues()` 报 Error，
+  `can_advance(Mapping)` 直接拦——目标列名是拼进标识符的。
+- **读入参数白名单**按组写死在 `GroupKind::param_specs()`（2.0.1 内核逐个实测，不是猜的）：
+  csv = `sample_size/delim/encoding/all_varchar/ignore_errors`；
+  parquet = `binary_as_string`；excel = `sheet/range/header/all_varchar/stop_at_empty/empty_as_varchar/ignore_errors`；
+  json = `format/records/maximum_depth/ignore_errors`；文本 / 非数据 = 只有 `allow_empty`。
+  生成 SQL 时 `params_sql` 只放行白名单里的键，**等于默认值就不写**（少一处和内核版本绑死）。
+- 类型字面量过 `is_safe_type`（只允许字母数字与 ` ,().[]_`），非法就退回原类型，不拼进 SQL。
+- 「试查 100 行」= `SELECT * FROM (<产物形状>) LIMIT 100`，只报「读到 N 行 · M 列」或内核原话。
+- SQL 预览：未手改时直接调 `plan()`（和真正执行的是同一个函数）；「带进编辑器」把当前映射刷进
+  `Wizard.sql` 后，预检编辑器就是它；「重算」丢掉手改回到 `plan()`。
+
+### 15.4 reader 口径修正（三处 bug）
+
+- **excel**：2.0.1 的 excel 扩展只注册 `read_xlsx`；`read_excel` / `read_excel_auto` 会 `Catalog Error`。
+  `GroupKind::reader()`、probe、federation、`analytics_resource`、insight 断言全部改 `read_xlsx`。
+- **read_text**：只认 `allow_empty`，写 `columns = {...}` 必 `Binder Error: Invalid named parameter`。
+  固定列为 `filename / content / size / last_modified`；`whole_text_select` 改为 `SELECT * FROM read_text(...)`。
+- **文本组不丢文件 + CRLF**：`union_files` 的兜底分支从"只读第一个文件"改成逐文件 `UNION ALL`；
+  按行展开改用 `string_split_regex(content, '\r?\n')`，Windows 换行不再留 `\r`。
+- excel 组装扩展的时机提前到 `install_with`（`ensure_files_exist` 之后），
+  失败给「excel 扩展不可用，先到扩展页启用」，不再等 `CREATE VIEW` 才炸。
+
+### 15.5 第 3 步版式与原型逐项对齐（v8）
+
+原型 `docs/architecture/layout/add-source-prototype.html#stepMap` 的**结构**照搬，说明性长文案不进面板（留在代码注释）：
+
+| 原型块 | 实现 |
+| --- | --- |
+| `.probe` 探针范围 + 结论 + 重新扫描 | `map_probe_bar`：`抽查 8 个` / `全量 N 个`（`Wizard::probe_all`）+ 「已试读 N 张候选表 · M 个文件」+「重新扫描」 |
+| `.mapnav` 要设计的表（计数 + 两行 + 徽标） | `map_target_rail`：`ListItem` 两行（产物名 / `reader · N 个文件 · 形态`）+ `无冲突 / N 处冲突 / 读不了` 徽标 + 计数 |
+| `.mapbar` 名称 / reader / 来源 / 形态 | `map_bar`（形态用 `Tag` 圆角 pill：`视图 · 实时` / `物化表 · 快照`） |
+| `.mapissues` | `map_issues`：探测期攒的「缺列」「类型不一致」逐条列在表上方（`ProbeTarget.issues`） |
+| `.mapcols` 留 / 来源列 / 目标列名 / 类型 / 覆盖 | `map_columns`；丢掉的列整行压暗；覆盖列显示 `12/12 一致` / `9/12 冲突` |
+| `#cbOnlyConflict` 只看冲突 | `Wizard::only_conflict` + 无冲突时「没有冲突行」 |
+| `.mapopts` 读入参数 + `内核实测` | `map_params`：标签写 `label · key`，勾选 / 单选 / 输入三型不变 |
+| `.mapsql` 标题 + pre + 三个动作 | `map_sql_preview`：`试查 100 行` / `在编辑器里改`（走 `advance_wizard` 进预检并灌 SQL）/ `重算` |
+| `.tryout` 试查小表 | `map_try_output`：`TryReport{columns,rows,note}`，面板摆前 20 行 + 一句「读到 N 行 · M 列」 |
+
+探测口径随之扩到两档：`file_source::probe`（抽样 8 份）与 `probe_all`（逐文件 `DESCRIBE`）；
+试查 `try_read` 返回 `TryReport`（全列 `::VARCHAR` 后取前 100 行），不再只回一句话。
+
+### 15.6 第 2 步（配置）与原型对齐（v9）
+
+**2B 文件源**
+
+- 来源改成一条「路径行」：`[文件夹图标] 路径 … [选目录…] [选文件…] [递归子目录]`；第一条根在行里，
+  多根时余下的根各自一行（可删）。排除规则仍是 chips + 追加框。
+- 扫描块标题：`扫描到 N 组` + 「每组可单独定数据形态与建表方式；下一步逐表做列映射」；
+  扫描中给「扫描中… + 进度条占位 + 正在列出目录并读表头」。
+- 分组表类型组列补扩展名小字（`.csv .tsv` 等）；`json` 形态置灰（只有一表）；
+  非数据行改成「读取非数据文件 + 默认不读」；表尾说明拆成「视图 · 实时 / 物化表 · 快照」两条。
+- 自定义编排的组在表下展开摘要块：单元 chips +「编辑…」+「其他 N 个」两个池模式单选
+  （`Wizard::set_pool_mode` → `GroupDraft.pool_mode`）。
+
+**2A 数据库源**
+
+- 标题「选连接」；每条连接是「单选 + 名称 + 状态说明 + 右侧结论 pill（可直接挂 / 可挂 · 未启用 / 只能查 · 不能挂）」。
+- 顺序对齐原型：先「挂哪些 schema」（输入，留空 = 全看），再「catalog 别名」（唯一 · 可改 + 改名即 DETACH/重挂说明）。
+  schema 仍是文本框而非勾选表：真表格要连上源库读 schema 清单，属于下一刀的 `probe_schemas`。
+
+**仍未对齐**：原型 2C（独立 SQL 页：解析 / 执行并发现产物）与第 4 步预检的 metrics 卡片、命名预览，
+目前仍合并在 `check_step` 的编辑器 + issues 里。
+
+### 15.7 类型组固定显示 + 目录 / 文件都可多选（v10）
+
+- **6 个类型组恒定出现**：`group_table` 按 `GroupKind::ALL` 遍历，空组不隐藏，文件数列直接写 `0`；
+  还没扫描时也照排 6 行（`ScanReport{groups: ALL×空}` 占位），「固定显示」不依赖扫描结果。
+- **空组控件置灰**：数据形态 / 形态 Radio、非数据勾选、启用 excel、「自定义编排…」在 `files.is_empty()`
+  时 `.disabled(true)`，组名用 muted 色；结果列空组写 `—`。
+- **目录可多选**：`选目录…` 改 `pick_folders()`，一次挑多个目录一起进同一个源（各自成一个根，扫描时统一归组）。
+- **文件也可多选**（既有行为，口径固定下来）：`选文件…` 是 `pick_files()`，选中的文件按扩展名归到对应组；
+  目录与文件**可以混选同一个源**——目录按递归规则展开后，与手选文件并进同一次扫描，重复路径去重
+  （`add_roots` 去重），不区分"这条是目录来的 / 那条是手选的"。
+- 扩展名对不上任何组的文件进「非数据」组，只有勾「读取非数据文件」才进 `effective_groups()`。
+
+### 15.8 版式二次对齐 + encodings 能力 + 扫描不再要源名（v11）
+
+用户按截图逐处点差的七处，一次改完（`components/add_source/dialog.rs`、`state.rs`、
+`engine/duckdb/extensions/mod.rs`、`engine/duckdb/file_source/{model,install,probe}.rs`）：
+
+1. **步骤条**（原型 `.steps`）：每步 = `18px` 圆圈（编号 mono 9.5px）+ 11px 标题 + 弹性分隔线；
+   当前步 `primary`、已走过 `success`、未到 `muted`。原先是「1 类型 · 2 配置…」纯文本。
+2. **小节标题**（`h3.sec`）：标题 11px、副文案 10px 紧随其后（`flex_1` 右推控件），不再各占一行。
+3. **来源路径行**（`.pathrow`）：高 34px、圆角描边、`background` 底，路径用 mono 12px；
+   `选目录…` / `选文件…` 是行内 ghost 按钮；递归用**原生 `Switch`**（`Size::XSmall` + 标签），
+   不再用 `Checkbox`。
+4. **排除 chips**（`.chip`）：一枚 chip 内「排除 / mono 规则 / ×」，圆角全包；
+   旁边一枚 `primary` 描边的**状态灯**「非数据文件默认不读」——它是说明，不是开关
+   （真开关在分组表的非数据行）。
+5. **分组表**（`.tbl-wrap`）：6 行外面包一层 `rounded_md + border_1 + overflow_hidden`，
+   表头 10px `px_2 py_1`；组名单元 = 文件图标 + 11.5px 组名 + 10px 扩展名（同一行）；
+   文件数 / reader 走 `cell_mono`（mono 10.5px，宽 44 / 108）；结果列 mono 10.5px，
+   有产物用 `primary`、非数据未勾选写「忽略」、空组写 `—`。
+6. **两个下拉**（原型 `select.sel`）：数据形态与组形态各是
+   `Button::outline().small().dropdown_caret(true)` + `DropdownMenu/PopupMenuItem`。
+   不用 `SelectState`：一屏 6 组 × 2 个下拉 = 12 个 Entity，而 `open_add_source` 里只有 `&mut App`，
+   拿不到可用于 `subscribe_in` 的 View context；`Button` 自带 `checked` 项与文案，
+   观感与原生 select 一致，交互走菜单。csv 多一项「自定义编排…」（进门，不是切形态）；
+   json 单选项置灰；excel 未装扩展仍给「启用 excel 扩展」。
+7. **表尾**（`.ds-legend` / 合计 / 底栏）：图例拆两栏（左 `primary`「视图 · 实时」、
+   右 `info`「物化表 · 快照」，中缝 `border_l_2`）；合计行 mono 数字（预计 `primary`、物化 `info`）；
+   底栏左起「改 SQL（配置映射）」+ 一句 10.5px 灰文案「扫描不建任何对象；先看清单，再决定列怎么落」；
+   返回键文案改「上一步」。
+
+**扫描不再要求源名**（`state.rs::scan_request`）：原先 `!apply_name(name) || roots.is_empty()` 直接返回
+`None`，源名留空时一律不扫、界面停在「还没扫描 · 6 行 0」——这就是「选了目录也扫不出结果」的根因。
+现在只判 `roots.is_empty()`；源名 / schema 的派生留给「下一步」的放行条件去挡。
+`scan` 只 walk 目录读文件名与表头，不读文件内容，所以编码问题**不会**导致扫不出来。
+
+**encodings 能力**（读非 UTF-8 码表要用）：
+
+- `ExtensionAbility::Encodings` 进 `ALL`（共 6 项），`extension() = "encodings"`、
+  标签「CSV 文本编码（encodings）」，扩展页可见可切换；
+- `Draft::uses_encoding()`：任一分组参数里 `encoding` 非空即真；
+- `install_with`（建对象前）与 `probe::ensure_excel`（探测前）按需 `ensure(Encodings)`，
+  失败文案「encodings 扩展不可用（读非 UTF-8 码表要用它）：…」；
+- 本地已 `INSTALL` 到 `third_party/duckdb/v2.0.1/windows_amd64/encodings.duckdb_extension`，
+  与 excel 同一条落盘路径。
+
+**仍未对齐**（照旧挂账）：「建在哪（源名 / schema）」原型在第 4 步、实现仍在第 2 步（第 3 步映射 SQL
+要 schema，挪走会动放行条件）；2A「挂哪些 schema」仍是文本框（要 `probe_schemas` 连源库读清单）；
+2C 独立 SQL 页与第 4 步 metrics 卡片未做；映射粒度仍按类型组而非按表。
+
+### 15.9 第 1 步类型卡 / 路径行 / 表宽 / 底栏（v12）
+
+第二轮逐屏比对后的六处（只动版式，口径未变）：
+
+1. **第 1 步改双栏卡**（原型 `.types`）：两卡各占一半、`min_h 150`，内容 = 图标 + `Radio` 标题 +
+   11px 一段说明 + `flex_1` 留白 + 上分隔线的 10px 脚注（写扩展能力 / 一源一 schema）；
+   选中态 = `primary` 描边 + `list_active` 底 + 标题右侧 `Check` 角标。整卡不再上下堆叠。
+   小节标题补「这次要加什么」+ hint「两种产物：catalog / 视图；两种都不够用时，用底部的「自定义 SQL」」。
+2. **路径行拆成「盒内 + 盒外」**（原型 `.pathrow`）：左边是仿输入框的一整条
+   （文件夹图标 + mono 12px 路径 + 行内 ghost「选目录…」「选文件…」），右边是独立描边的开关块
+   （原生 `Switch` + 「递归子目录」）。原先两个按钮和开关都挤在同一个盒子里。
+3. **列宽按原型百分比重排**：类型组列改 `flex_1`（min 150）吃剩余宽度，
+   文件 44 / 读取方式 108 / 数据形态 120 / 形态 236 / 结果 118；表头同步。
+4. **非数据行整行压暗**（原型 `tr.off`）：未勾「读取非数据文件」时整行 `opacity 0.55`，
+   不只是组名变灰。
+5. **excel 未装扩展时形态下拉置灰**（原型 `select disabled`），旁边「启用 excel 扩展」用 `warning` 字色。
+6. **底栏**（原型 `.dlg-f`）：左端 = 「改 SQL（配置映射）」（仅配置步）+ 一句随步变化的 10.5px 灰字
+   （类型步 / 配置步（库·文件两种文案）/ 映射步 / 预检步）；「上一步」改 ghost，按钮组仍靠右。
+7. **编排摘要是通栏**（原型 `.gsum`）：去掉自成一张卡片的圆角描边，改成表下一条
+   （上分隔线 + 与表同缩进 + `list` 底），标题行带 hint「一个单元 = 一张表；点「编辑…」开弹窗挑文件」。
+
+### 15.10 组只分类，导入粒度在文件（v13）
+
+扫描出来的文件不必然都要导入。**六组恒显示**（空组写 0），**组只是分类，不是导入开关**；
+真正的导入选择下沉到文件，原型里落到组行的「文件」列：`9 / 12`（已选 / 扫到），点开二级
+「挑文件」弹窗（与「自定义编排」同一套弹窗壳，宽 660）：搜索框 + 全选 / 全不选 / 仅选匹配 +
+每行「勾选框 + mono 相对路径 + 大小 +（所在单元）」，底部「已选 9 / 12 · 没勾的不读、不建表」。
+
+口径：
+
+1. **模型存排除集**（`GroupDraft.excluded`），对外只暴露 `selected_files()`；`object_count` /
+   `probe` / `sql::plan` / `install` / `units` 一律读它。重扫时按路径为键保留排除项，
+   新文件默认勾上；消失的排除项自动清掉，消失的**已选**文件报一条 issue。
+2. **勾到 0**：该组计数 0、形态与 reader 控件置灰、结果列显示「—」，**行仍在**（不因为 0 就少一行）。
+3. **单元内文件取消勾选** = 不读且从单元移出，不回池（避免「单元里」与「已选」两套事实）。
+4. **合计行**改「合计 69 个文件 · 已选 61 · 预计 53 张 · 物化 0 张 · 不读 8 个」。
+5. **选择器不做类型过滤**：`选目录…` / `选文件…` 走系统对话框，文件类型就是 `*`；扩展名只用于归组，
+   认不出的进「非数据」组（默认不读），不因此把文件挡在扫描之外。
+6. SQL 预览随勾选变化：整目录全勾时用 glob（新增文件自动带上），只勾一部分时逐条列出文件名。
+7. **搜索即时生效**：弹窗抬成 `Render` 实体（`PickFilesShell`），订阅搜索框 `InputEvent::Change`
+   写 `Wizard.pick_query` 后 `cx.notify()`；列表只画前 400 行，超出显示「还有 N 个没列出来」，
+   每行是「勾选框 + 相对路径 + 体积 +（所在单元）」；每次打开都把筛选词清空。
+   `仅选匹配` 按当前筛选词一次性落成排除集，无词时置灰。
+8. 「挑文件」弹窗**不落库、不重扫**：只改 `excluded`，关掉弹窗即由合计行与 SQL 预览体现。
+

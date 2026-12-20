@@ -187,6 +187,25 @@ table.gt{width:100%;min-width:620px;border-collapse:collapse;table-layout:fixed;
 .mini:hover{background:#3A311B}
 .cbx{width:13px;height:13px;accent-color:#A84A38;cursor:pointer}
 
+/* 文件数 = 挑文件的入口（组只是分类，导入粒度在文件） */
+.fcount{font-family:var(--mono);font-size:10.5px;color:#9AA6A2;padding:0;border-bottom:1px dashed #3A3A3A;line-height:1.5}
+.fcount b{font-weight:400;color:var(--text)}
+.fcount:hover{color:var(--text);border-bottom-color:var(--coral-line)}
+.fcount.zero b{color:var(--dim)}
+.fcount.zero{border-bottom-style:dotted;opacity:.7}
+
+/* 挑文件弹窗 */
+.flist{max-height:302px;overflow:auto;border:1px solid var(--border);border-radius:6px;background:#191919}
+.frow{display:grid;grid-template-columns:16px minmax(0,1fr) 60px 64px;align-items:center;gap:9px;padding:5px 10px;border-bottom:1px solid #1F1F1F;cursor:pointer;font-family:var(--mono);font-size:10.5px;color:#A9B5B1}
+.frow:last-child{border-bottom:none}
+.frow:hover{background:#1F1F1F}
+.frow.off{opacity:.42}
+.frow .fp{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.frow .fz{text-align:right;font-size:9.5px;color:var(--dim)}
+.frow .ftag{font-family:var(--sans);font-size:9.5px;color:var(--coral-text);text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fsearch{flex:1;min-width:0}
+.fempty{font-size:10.5px;color:var(--dim);padding:16px 0;text-align:center}
+
 /* 自定义编排（独立弹窗） */
 .dlg.cd{width:min(660px,100%)}
 .ctabs{display:flex;gap:4px;margin-top:10px;flex-wrap:wrap}
@@ -264,6 +283,163 @@ details.params>summary::-webkit-details-marker{display:none}
 details.params[open]>summary{border-bottom:1px solid var(--border);color:var(--text)}
 .params-body{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:11px}
 .params-body .field label{font-size:10px}
+
+/* ===== 数据库源：连接 / 挂载 / 预检 ===== */
+.connfoot{display:flex;align-items:center;gap:10px;margin-top:8px;flex-wrap:wrap}
+.connfoot span{font-size:10px;color:var(--dim);line-height:1.6;min-width:0}
+.extgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.ext{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto;gap:3px 8px;align-items:center;border:1px solid var(--border);border-radius:6px;background:#191919;padding:8px 10px}
+.ext b{grid-column:1;grid-row:1;font-family:var(--mono);font-size:11px;color:var(--text);font-weight:400;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.ext .pill{grid-column:2;grid-row:1}
+.ext i{grid-column:1/3;grid-row:2;font-style:normal;font-size:10px;color:var(--dim)}
+.ext .act{grid-column:2;grid-row:2;justify-self:end}
+.dbform{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.modes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.mode{display:block;text-align:left;border:1px solid var(--border);border-radius:6px;background:#191919;padding:10px 11px;cursor:pointer;color:var(--text)}
+.mode:hover{border-color:#4A4A4A;background:#1D1D1D}
+.mode.on{border-color:var(--coral);background:#221917;box-shadow:inset 0 0 0 1px rgba(168,74,56,.4)}
+.mode .mh{display:flex;align-items:center;gap:7px}
+.mode .mh .ic{width:13px;height:13px;color:var(--dim)}
+.mode.on .mh .ic{color:var(--coral-text)}
+.mode .mh b{font-size:11.5px;font-weight:600;color:var(--white)}
+.mode .mt{display:block;margin-top:5px;font-size:10px;color:var(--dim);line-height:1.65}
+.mode .mt code{font-family:var(--mono);color:#8FA08C}
+.pathnote{margin-top:6px;font-size:10px;color:var(--dim);line-height:1.7}
+.pathnote code{font-family:var(--mono)}
+
+/* ===== 数据库源：登记表 / duckdb_secrets ===== */
+.dbtabs{display:flex;align-items:center;gap:2px;border-bottom:1px solid var(--border);margin-bottom:10px}
+.dbtab{background:none;border:0;border-bottom:2px solid transparent;padding:7px 10px;font-size:11.5px;color:var(--dim);cursor:pointer;display:flex;align-items:center;gap:6px}
+.dbtab:hover{color:var(--muted)}
+.dbtab.on{color:var(--text);border-bottom-color:var(--coral)}
+.dbtab .cnt{font-family:var(--mono);font-size:9.5px;color:var(--dim);border:1px solid var(--border);border-radius:8px;padding:0 5px}
+.dbtab.on .cnt{color:var(--coral-text);border-color:var(--coral-line)}
+.tabhint{font-size:10px;color:var(--dim)}
+.dbtbl td{padding:4px 6px;vertical-align:middle}
+.dbtbl th{padding:6px 6px}
+.cell{width:100%;min-width:0;background:#1D1D1D;border:1px solid #2C2C2C;border-radius:3px;color:var(--text);font-size:10.5px;padding:3px 6px}
+.cell:focus{border-color:var(--coral-line);outline:none}
+.cell.mono{font-family:var(--mono);font-size:10px}
+select.cell{font-family:var(--mono)}
+.cell[disabled]{opacity:.4}
+.kvb{width:100%;background:#1B1B1B;border:1px solid var(--border);border-radius:3px;color:var(--muted);font-size:10px;padding:3px 5px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}
+.kvb:hover{border-color:var(--coral-line);color:var(--text)}
+.kvb.mono{font-family:var(--mono)}
+.dbfoot{display:flex;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap}
+.dbfoot>span{font-size:10px;color:var(--dim);line-height:1.65;min-width:0}
+.dbfoot code{font-family:var(--mono)}
+/* ===== 生成的 SQL：表格的投影，可改回填 ===== */
+.sqlpane{margin-top:9px;border:1px solid var(--border);border-radius:6px;background:#171717;overflow:hidden}
+.sql-h{display:flex;align-items:center;gap:8px;padding:6px 9px;background:#1C1C1C;border-bottom:1px solid var(--border-soft)}
+.sql-h b{font-size:11px;color:var(--text);font-weight:500}
+.sql-h .hint{font-size:10px;color:var(--dim)}
+.sql-h .sp{flex:1}
+.sqlbody{margin:0;padding:8px 11px;max-height:148px;overflow:auto;font-family:var(--mono);font-size:10.5px;line-height:1.85;color:#9AA6A2;white-space:pre}
+.sqlbody .c{color:var(--dim)}
+.sqlbody .k{color:var(--coral-text)}
+.sqlbody .w{color:#C9A24A}
+.sqlta{display:block;width:100%;height:148px;background:transparent;border:0;outline:none;resize:none;padding:8px 11px;font-family:var(--mono);font-size:10.5px;line-height:1.85;color:#9AA6A2}
+.sqlprobe{border-top:1px solid var(--border-soft);padding:8px 10px;font-size:10px;color:var(--dim)}
+.sqlprobe[hidden]{display:none}
+.sqlprobe .ph{font-family:var(--mono);color:var(--muted);margin-bottom:5px}
+.sqlprobe .sum{margin-bottom:6px}
+.sqlprobe table{width:100%;border-collapse:collapse}
+.sqlprobe th,.sqlprobe td{padding:3px 6px;text-align:left;border-bottom:1px solid var(--border-soft);font-size:10px;white-space:nowrap}
+.sqlprobe th{color:var(--dim);font-weight:400}
+.sqlprobe .mono{font-family:var(--mono)}
+.sqlprobe .ok{color:#7E9C74}
+.sqlprobe .bad{color:#C9A24A}
+/* ===== 单源表单（数据库源创建） ===== */
+.nform{border:1px solid var(--border);border-radius:6px;background:#191919;padding:10px 12px}
+.nfrow{display:flex;align-items:flex-start;gap:10px;padding:6px 0;border-bottom:1px solid var(--border-soft)}
+.nfrow:last-of-type{border-bottom:0}
+.nfrow[hidden]{display:none}
+.nfk{width:74px;flex:0 0 auto;font-size:11px;color:var(--muted);padding-top:4px}
+.nfv{flex:1;min-width:0;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.nfv.two>.cell:first-child{width:120px;flex:0 0 auto}
+.nfv.two>.cell:nth-child(2){flex:1;min-width:0}
+.nfnote{font-size:10px;color:var(--dim);line-height:1.6}
+.nfnote code{font-family:var(--mono)}
+.nfadv{margin-top:8px;background:none;border:0;color:var(--dim);font-size:10.5px;cursor:pointer;padding:0}
+.nfadv:hover{color:var(--coral-text)}
+.nfadvbox{margin-top:6px;padding:2px 0 0}
+.nfadvbox[hidden]{display:none}
+.nfadvbox .nfrow{border-bottom:0;padding:4px 0}
+.nfadvbox .kvb{width:auto;min-width:150px;max-width:100%}
+.onestmt{margin-top:10px;border:1px solid var(--border);border-radius:6px;background:#171717;overflow:hidden}
+.onestmt .sql-h{background:#1C1C1C}
+.nfmt{margin-top:9px;border:1px solid var(--coral-line);background:var(--coral-soft);border-radius:5px;padding:8px 10px;font-size:10.5px;color:var(--coral-text);line-height:1.65}
+.nfmt[hidden]{display:none}
+.nfmt b{font-weight:500}
+/* ===== 别名联想 ===== */
+.nfAliasWrap{position:relative;flex:1;min-width:0}
+.sug{position:absolute;z-index:8;top:100%;left:0;right:0;margin-top:3px;background:#1E1E1E;border:1px solid var(--border);border-radius:4px;box-shadow:0 10px 24px rgba(0,0,0,.5);max-height:176px;overflow:auto}
+.sug[hidden]{display:none}
+.sug button{display:flex;align-items:center;gap:6px;width:100%;padding:5px 7px;background:none;border:0;border-bottom:1px solid var(--border-soft);cursor:pointer;text-align:left;font-size:10px;color:var(--muted)}
+.sug button:last-child{border-bottom:0}
+.sug button:hover{background:#242424;color:var(--text)}
+.sug b{font-family:var(--mono);font-size:10px;color:var(--text);font-weight:500;flex:none}
+.sug i{font-style:normal;color:var(--dim);font-size:9.5px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
+.cell.bad{border-color:#7E3A2C;background:#281A17}
+/* 覆盖徽标：AS 前 / AS 后写了的键，命中了 secret 里的同名键 */
+.ovr{display:block;margin-top:2px;font-size:9px;color:#C9A24A;cursor:help;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#kvBody .kvrow .fixv{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#kvBody .kvnote{padding:2px 0 0}
+/* ===== 管理页：按状态分组 ===== */
+#mgmtBd{position:fixed;z-index:50}
+.gtsec tr[data-sec]{cursor:pointer}
+.gtsec tr[data-sec]:hover td{background:#202020}
+.gtsec tr[data-sec].on td{background:#242424}
+.mgtable{width:100%;border-collapse:collapse;font-size:10.5px;table-layout:fixed}
+.mgtable th{position:sticky;top:0;z-index:1;background:#1C1C1C;color:var(--dim);font-weight:500;text-align:left;padding:5px 6px;border-bottom:1px solid var(--border);font-size:9.5px;white-space:nowrap}
+.mgtable td{padding:3px 5px;border-bottom:1px solid var(--border-soft);vertical-align:middle;overflow:hidden}
+.mgtable tr:hover td{background:#1D1D1D}
+.mgtable .c{text-align:center}
+.mgtable .cell{width:100%;padding:3px 5px;font-size:10.5px;height:24px}
+.mgtable .stt{font-size:9.5px;color:var(--muted);margin-left:4px}
+.mgtable .dim{color:var(--dim)}
+.mgtable .dim2{color:var(--dim);font-size:9.5px}
+
+/* 登记表：第 2 步与管理页同一张表 */
+.gt td .cell{width:100%;min-width:0}
+.gt td .switch{padding:0;border:0;background:none}
+.stt{font-size:9.5px;color:var(--muted);margin-left:5px;white-space:nowrap}
+.dim2{color:var(--dim);font-size:9.5px}
+.gt .dotk{display:inline-block;vertical-align:middle}
+
+/* ===== 状态点：别名联想 / 管理页分组共用 ===== */
+.dotk{width:5px;height:5px;border-radius:50%;background:var(--dim);flex:none}
+.dotk.ok{background:#7E9C74}
+.dotk.warn{background:#C9A24A}
+.dotk.bad{background:#B4544A}
+
+
+
+
+td .switch{padding:0;margin:0 auto}
+.kvbd{position:fixed;inset:0;background:rgba(8,8,8,.62);display:flex;align-items:center;justify-content:center;z-index:60}
+.kvbd[hidden]{display:none}
+.kv{width:min(520px,92vw);max-height:76vh;background:#1A1A1A;border:1px solid var(--border);border-radius:8px;box-shadow:0 20px 60px rgba(0,0,0,.6);display:flex;flex-direction:column;overflow:hidden}
+.kv-h{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--border)}
+.kv-h b{font-size:12px;color:var(--white)}
+.kv-h .hint{font-size:10px;color:var(--dim);line-height:1.5}
+.kv-b{padding:10px 12px;overflow:auto;display:flex;flex-direction:column;gap:7px}
+.kv-f{display:flex;align-items:center;gap:8px;padding:9px 12px;border-top:1px solid var(--border)}
+.kvrow{display:flex;align-items:center;gap:7px}
+.kvrow>input.k{width:124px;flex:0 0 auto;font-size:10px}
+.kvrow>input.v{flex:1}
+.kvrow>span.k{width:96px;flex:0 0 auto;font-family:var(--mono);font-size:10.5px;color:var(--muted)}
+.kvrow .fixv{font-family:var(--mono);font-size:10.5px;color:var(--text)}
+.kvnote{font-size:9.5px;color:var(--dim);flex:1;min-width:0;line-height:1.5}
+.inp.ro{background:#1B1B1B}
+.inp .fixed{flex:1;min-width:0;font-family:var(--mono);font-size:12px;color:var(--text)}
+.q{display:inline-flex;align-items:center;justify-content:center;width:12px;height:12px;border-radius:50%;border:1px solid #3E3E3E;color:var(--dim);font-size:9px;cursor:help;vertical-align:1px}
+.credline{display:flex;align-items:center;gap:10px;margin-top:9px;flex-wrap:wrap}
+.credline>span{font-size:10px;color:var(--dim);line-height:1.6;min-width:0}
+.note-line{font-size:10px;color:var(--dim);line-height:1.75;margin-top:8px}
+.note-line code{font-family:var(--mono)}
+.stmtbox{margin-top:2px;border:1px solid var(--border);border-radius:6px;background:#151515;padding:10px 12px;font-family:var(--mono);font-size:10.5px;color:#9AA6A2;line-height:1.8;white-space:pre-wrap;overflow:auto;max-height:132px}
+@media (max-width:760px){.extgrid,.dbform,.modes{grid-template-columns:1fr}}
 
 /* ===== 映射设计器（第 3 步） ===== */
 .dlg.wide{width:min(1180px,100%)}
@@ -452,6 +628,7 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
           <input id="q" type="text" placeholder="在 53 个对象里筛：表名、文件、别名" aria-label="筛选对象">
         </div>
         <button class="tbtn" id="btnAdd" title="加源：数据库 / 文件 / SQL"><svg class="ic" style="width:12px;height:12px"><use href="#i-plug" xlink:href="#i-plug"/></svg>加源</button>
+        <button class="tbtn" id="btnMgmt" title="已登记的数据源：改名 / 试挂 / 卸载"><svg class="ic" style="width:12px;height:12px"><use href="#i-db" xlink:href="#i-db"/></svg>数据源</button>
         <button class="tbtn dim" title="源段的挂载 / 卸载入口已下线，等重设计">挂载 <span style="color:#5C5C5C">·</span> 待设计</button>
       </div>
 
@@ -510,21 +687,12 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
             <div class="dlg-title">
               <svg class="ic" style="color:var(--coral-text)"><use href="#i-plug" xlink:href="#i-plug"/></svg>
               <b id="dlgTitle">加源</b>
-              <span class="sub" id="dlgSub">把外部数据挂进这个项目的分析实例</span>
+              <span class="sub" id="dlgSub">登记表：加一行就是加一个源</span>
               <span class="sp"></span>
               <button class="iconbtn" id="btnClose" title="关闭（Esc）"><svg class="ic"><use href="#i-x" xlink:href="#i-x"/></svg></button>
             </div>
-            <div class="steps" id="steps">
-              <div class="step on" data-step="1"><span class="n">1</span><span class="lbl">选类型</span></div>
-              <div class="step-sep"></div>
-              <div class="step" data-step="2"><span class="n">2</span><span class="lbl">配置</span></div>
-              <div class="step-sep"></div>
-              <div class="step" data-step="3"><span class="n">3</span><span class="lbl">映射</span></div>
-              <div class="step-sep"></div>
-              <div class="step" data-step="4"><span class="n">4</span><span class="lbl">预检</span></div>
-              <div class="step-sep"></div>
-              <div class="step" data-step="5"><span class="n">5</span><span class="lbl">完成</span></div>
-            </div>
+            <!-- 步骤条按类型渲染：文件源 5 步 / 数据库源 2 步（登记表就是终点） -->
+            <div class="steps" id="steps"></div>
           </div>
 
           <div class="dlg-b">
@@ -532,13 +700,13 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
             <section id="step1">
               <h3 class="sec">这次要加什么 <span class="sp"></span><span class="hint">两种产物：catalog / 视图；两种都不够用时，用底部的「自定义 SQL」</span></h3>
               <div class="types" role="radiogroup" aria-label="源类型">
-                <button class="type" data-type="db" role="radio" aria-checked="false">
+                <button class="type on" data-type="db" role="radio" aria-checked="true">
                   <span class="ck"><svg class="ic" style="width:12px;height:12px"><use href="#i-check" xlink:href="#i-check"/></svg></span>
                   <span class="th"><svg class="ic"><use href="#i-db" xlink:href="#i-db"/></svg>数据库源</span>
-                  <p>把连接里的一个库挂成 catalog，`别名.schema.表` 直接可查。</p>
-                  <span class="foot">能不能挂看引擎扩展：<code>pg</code> / <code>mysql_scanner</code> / <code>sqlite</code> / <code>duckdb</code> 可直接挂；oracle 只能查、不能挂。</span>
+                  <p>两种身份：库文件看路径，网络库看账号；都只读挂成 catalog，<code>源名.schema.表</code> 直接可查，能和文件源一起 join。</p>
+                  <span class="foot">库文件走文件源同一条 ATTACH 通道；网络库复用已有连接，不新建。<code>pg</code> / <code>mysql</code> / <code>sqlite</code> / <code>.duckdb</code> 可挂并只读；<code>oracle</code> 社区扩展可挂但无只读；SQL Server 没有扫描器。</span>
                 </button>
-                <button class="type on" data-type="file" role="radio" aria-checked="true">
+                <button class="type" data-type="file" role="radio" aria-checked="false">
                   <span class="ck"><svg class="ic" style="width:12px;height:12px"><use href="#i-check" xlink:href="#i-check"/></svg></span>
                   <span class="th"><svg class="ic"><use href="#i-folder" xlink:href="#i-folder"/></svg>文件源</span>
                   <p>单个文件、一批文件或整个目录，建成视图读原文件，不动数据。</p>
@@ -547,51 +715,68 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
               </div>
             </section>
 
-            <!-- ---------- 2A 数据库 ---------- -->
+                                    <!-- ---------- 2A 数据库：登记表（两 tab，无表单） ---------- -->
             <section id="step2db" hidden>
-              <h3 class="sec">选连接 <span class="sp"></span><span class="hint">一条连接挂一个库，别名就是 SQL 里的 catalog</span></h3>
-              <div class="issues">
-                <label class="issue ok" style="grid-template-columns:16px 1fr auto;cursor:pointer">
-                  <span class="ic"><svg class="ic"><use href="#i-db" xlink:href="#i-db"/></svg></span>
-                  <span class="t"><input type="radio" name="conn" class="cbx" checked> mysql-prod <em>mysql_prod_shop</em>
-                    <span>mysql_scanner 已启用 · 14 张表 · 上次连接 2 分钟前</span></span>
-                  <span class="pill ok">可直接挂</span>
-                </label>
-                <label class="issue ok" style="grid-template-columns:16px 1fr auto;cursor:pointer">
-                  <span class="ic"><svg class="ic"><use href="#i-db" xlink:href="#i-db"/></svg></span>
-                  <span class="t"><input type="radio" name="conn" class="cbx"> pg-warehouse <em>sales</em>
-                    <span>pg 已启用 · 6 个 schema · 81 张表</span></span>
-                  <span class="pill ok">可直接挂</span>
-                </label>
-                <div class="issue warn" style="grid-template-columns:16px 1fr auto">
-                  <span class="ic"><svg class="ic"><use href="#i-warn" xlink:href="#i-warn"/></svg></span>
-                  <span class="t">oracle-legacy <em>LEGACY</em>
-                    <span>本地加速不支持 Oracle：凭据走会话级 Secret，只能作为查询目标，不能挂成 catalog。</span></span>
-                  <span class="pill warn">只能查 · 不能挂</span>
+              <h3 class="sec">数据源 <span class="sp"></span><span class="hint">登记表 = analysis_attach_sources；一格一格改</span></h3>
+
+              <div class="dbtabs" role="tablist">
+                <button class="dbtab on" data-dtab="reg" role="tab" aria-selected="true">登记表 <span class="cnt" id="dbRegCnt">3</span></button>
+                <button class="dbtab" data-dtab="sec" role="tab" aria-selected="false">secret <span class="cnt" id="dbSecCnt">2</span></button>
+                <span class="sp"></span>
+                <span class="tabhint" id="dbTabHint">一行 = 一条 ATTACH；别名就是 catalog 名</span>
+              </div>
+
+              <div id="dbTabReg">
+                <div class="tbl-wrap" style="max-height:216px">
+                  <table class="gt">
+                    <colgroup><col style="width:11%"><col style="width:11%"><col style="width:8%"><col style="width:26%"><col style="width:14%"><col style="width:11%"><col style="width:5%"><col style="width:9%"><col style="width:5%"></colgroup>
+                    <thead><tr><th>别名 alias</th><th>显示名 display_name</th><th>类型 data_type</th><th title="AS 前：空串 = 全走 secret；DSN / 路径写这里，可单项覆盖 secret">目标（AS 前）</th><th title="AS 后括号：TYPE 由类型带入、SECRET 由凭据带入，其余自填">选项（AS 后）</th><th title="引用 analysis_credentials 里的名字">凭据 secret</th><th class="c" title="口令只有一处密文（analysis_credentials.keys_enc）；登记行只允许 password=:pwd 占位">口令</th><th>状态</th><th class="c"></th></tr></thead>
+                    <tbody id="dbRows"></tbody>
+                  </table>
+                </div>
+                <div class="dbfoot">
+                  <button class="btn" id="dbAdd">＋ 加一行</button>
+                  <button class="btn" id="dbProbe">试挂</button>
+                  <span>一行 = 一条 ATTACH；AS 前留空 = 全走 secret，写了就单项覆盖；口令只写 <code>password=:pwd</code>，密文进 <code>pwd_enc</code></span>
+                </div>
+
+                <div class="sqlpane">
+                  <div class="sql-h">
+                    <b>会执行的 SQL</b>
+                    <span class="hint" id="dbSqlHint"></span>
+                    <span class="sp"></span>
+                    <button class="mini" id="dbSqlEdit">编辑</button>
+                  </div>
+                  <div id="dbSqlView"><pre class="sqlbody mono" id="dbSqlBody"></pre></div>
+                  <div id="dbSqlEditBox" hidden>
+                    <textarea class="sqlta mono" id="dbSqlTa" spellcheck="false" aria-label="ATTACH 语句"></textarea>
+                    <div class="dbfoot" style="margin:0;padding:6px 10px;border-top:1px solid var(--border-soft)">
+                      <span>别名是锚点：AS 前目标、AS 后的 TYPE / SECRET / 选项都能从 SQL 改回表格</span>
+                      <span class="sp" style="flex:1"></span>
+                      <button class="btn" id="dbSqlCancel">取消</button>
+                      <button class="btn coral" id="dbSqlApply">应用</button>
+                    </div>
+                  </div>
+                  <div class="sqlprobe" id="dbProbeBox" hidden></div>
                 </div>
               </div>
 
-              <h3 class="sec">挂哪些 schema <span class="sp"></span><span class="hint">默认整库；只勾部分时仍建一个 catalog</span></h3>
-              <div class="tbl-wrap">
-                <table class="gt">
-                  <colgroup><col style="width:44px"><col style="width:34%"><col style="width:22%"><col></colgroup>
-                  <thead><tr><th></th><th>schema</th><th>表 / 视图</th><th>备注</th></tr></thead>
-                  <tbody>
-                    <tr><td><input type="checkbox" class="cbx" checked></td><td class="mono">public</td><td class="mono">11 / 2</td><td style="color:var(--dim);font-size:10.5px">orders、customers、payments…</td></tr>
-                    <tr><td><input type="checkbox" class="cbx" checked></td><td class="mono">reporting</td><td class="mono">3 / 0</td><td style="color:var(--dim);font-size:10.5px">只读报表视图</td></tr>
-                    <tr class="off"><td><input type="checkbox" class="cbx"></td><td class="mono">staging</td><td class="mono">9 / 0</td><td style="color:var(--dim);font-size:10.5px">临时区，默认不挂</td></tr>
-                  </tbody>
-                </table>
-              </div>
-
-              <h3 class="sec">catalog 别名</h3>
-              <div class="field">
-                <div class="inp"><input id="aliasDb" value="mysql_prod_shop" aria-label="catalog 别名"><span class="unit">唯一 · 可改</span></div>
-                <span class="help">SQL 里写 <code style="font-family:var(--mono)">"mysql_prod_shop"."public"."orders"</code>。改别名会 DETACH 旧名、以新名重挂，当场生效。</span>
+              <div id="dbTabSec" hidden>
+                <div class="tbl-wrap" style="max-height:216px">
+                  <table class="gt">
+                    <colgroup><col style="width:24%"><col style="width:12%"><col style="width:10%"><col style="width:32%"><col style="width:22%"></colgroup>
+                    <thead><tr><th>name</th><th>TYPE</th><th class="c">生效</th><th>身份键值对（scope）</th><th>被几个源引用</th></tr></thead>
+                    <tbody id="nfSecRows"></tbody>
+                  </table>
+                </div>
+                <div class="dbfoot">
+                  <button class="btn" id="nfSecNew">＋ 新建秘密</button>
+                  <span>secret 只存身份；定义原文以密文进 <code>analysis_credentials</code>，启动时重放成 <code>CREATE OR REPLACE SECRET</code>；口令永远不进这里</span>
+                </div>
               </div>
             </section>
 
-            <!-- ---------- 2B 文件 ---------- -->
+<!-- ---------- 2B 文件 ---------- -->
             <section id="step2file">
               <h3 class="sec">来源 <span class="sp"></span><span class="hint">文件、多个文件，或一个目录</span></h3>
               <div class="pathrow">
@@ -609,7 +794,7 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
                 <span class="chip on">非数据文件默认不读</span>
               </div>
 
-              <h3 class="sec">扫描到 6 组 <span class="sp"></span><span class="hint">每组可单独定数据形态与建表方式；下一步逐表做列映射</span></h3>
+              <h3 class="sec">扫描到 6 组 <span class="sp"></span><span class="hint">组只是分类；点文件数挑要导入的文件，下一步逐表做列映射</span></h3>
               <div class="tbl-wrap">
                 <table class="gt">
                   <colgroup><col style="width:21%"><col style="width:7%"><col style="width:14%"><col style="width:13%"><col style="width:26%"><col style="width:19%"></colgroup>
@@ -617,7 +802,7 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
                   <tbody id="groupRows">
                     <tr data-g="csv">
                       <td><span class="grpname"><svg class="ic"><use href="#i-file" xlink:href="#i-file"/></svg><b>csv / tsv</b><span>.csv .tsv</span></span></td>
-                      <td class="mono">12</td><td class="mono">read_csv_auto</td>
+                      <td><button class="fcount" data-files="csv" title="挑要导入的文件"><b>9</b> / 12</button></td><td class="mono">read_csv_auto</td>
                       <td><select class="sel" data-ds="csv" aria-label="csv 数据形态">
                         <option value="origin" selected>视图 · 实时</option>
                         <option value="copy">物化表 · 快照</option>
@@ -645,7 +830,7 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
                     </tr>
                     <tr data-g="parquet">
                       <td><span class="grpname"><svg class="ic"><use href="#i-file" xlink:href="#i-file"/></svg><b>parquet</b><span>.parquet</span></span></td>
-                      <td class="mono">40</td><td class="mono">read_parquet</td>
+                      <td><button class="fcount" data-files="parquet" title="挑要导入的文件"><b>40</b> / 40</button></td><td class="mono">read_parquet</td>
                       <td><select class="sel" data-ds="parquet" aria-label="parquet 数据形态">
                         <option value="origin" selected>视图 · 实时</option>
                         <option value="copy">物化表 · 快照</option>
@@ -658,7 +843,7 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
                     </tr>
                     <tr data-g="xlsx">
                       <td><span class="grpname"><svg class="ic"><use href="#i-doc" xlink:href="#i-doc"/></svg><b>excel</b><span>.xlsx</span></span></td>
-                      <td class="mono">3</td><td class="mono">read_xlsx</td>
+                      <td><button class="fcount" data-files="xlsx" title="挑要导入的文件"><b>3</b> / 3</button></td><td class="mono">read_xlsx</td>
                       <td><select class="sel" data-ds="xlsx" aria-label="excel 数据形态">
                         <option value="origin" selected>视图 · 实时</option>
                         <option value="copy">物化表 · 快照</option>
@@ -669,7 +854,7 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
                     </tr>
                     <tr data-g="json">
                       <td><span class="grpname"><svg class="ic"><use href="#i-file" xlink:href="#i-file"/></svg><b>json</b><span>.json</span></span></td>
-                      <td class="mono">1</td><td class="mono">read_json_auto</td>
+                      <td><button class="fcount" data-files="json" title="挑要导入的文件"><b>1</b> / 1</button></td><td class="mono">read_json_auto</td>
                       <td><select class="sel" data-ds="json" aria-label="json 数据形态">
                         <option value="origin" selected>视图 · 实时</option>
                         <option value="copy">物化表 · 快照</option>
@@ -679,7 +864,7 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
                     </tr>
                     <tr data-g="text">
                       <td><span class="grpname"><svg class="ic"><use href="#i-rows" xlink:href="#i-rows"/></svg><b>文本 / 日志</b><span>.log .txt</span></span></td>
-                      <td class="mono">8</td><td class="mono">read_text</td>
+                      <td><button class="fcount" data-files="text" title="挑要导入的文件"><b>8</b> / 8</button></td><td class="mono">read_text</td>
                       <td><select class="sel" data-ds="text" aria-label="文本数据形态">
                         <option value="origin" selected>视图 · 实时</option>
                         <option value="copy">物化表 · 快照</option>
@@ -692,7 +877,7 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
                     </tr>
                     <tr data-g="nondata" class="off" id="rowNonData">
                       <td><span class="grpname"><svg class="ic"><use href="#i-doc" xlink:href="#i-doc"/></svg><b>非数据</b><span>.md .py .sql</span></span></td>
-                      <td class="mono">5</td><td class="mono">read_text</td>
+                      <td><button class="fcount zero" data-files="nondata" title="挑要导入的文件"><b>0</b> / 5</button></td><td class="mono">read_text</td>
                       <td><span style="font-size:10px;color:var(--dim)">视图 · 实时</span></td>
                       <td><span class="acts"><input type="checkbox" class="cbx" id="cbNonData" aria-label="读取非数据文件"><span style="font-size:10px;color:var(--dim)">默认不读</span></span></td>
                       <td class="out" data-out="nondata">忽略</td>
@@ -707,7 +892,7 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
               </div>
 
               <div style="display:flex;align-items:center;gap:10px;margin-top:9px;flex-wrap:wrap">
-                <span style="font-size:10.5px;color:var(--dim)">合计 <b style="color:var(--text);font-family:var(--mono)">69</b> 个文件 · 预计 <b id="estTables" style="color:var(--coral-text);font-family:var(--mono)">53</b> 张 · 物化 <b id="copyCount" style="color:#8FB9DE;font-family:var(--mono)">0</b> 张 · 非数据 <b style="font-family:var(--mono)">5</b> 个不读</span>
+                <span style="font-size:10.5px;color:var(--dim)">合计 <b style="color:var(--text);font-family:var(--mono)">69</b> 个文件 · 已选 <b id="pickTotal" style="color:var(--text);font-family:var(--mono)">61</b> · 预计 <b id="estTables" style="color:var(--coral-text);font-family:var(--mono)">53</b> 张 · 物化 <b id="copyCount" style="color:#8FB9DE;font-family:var(--mono)">0</b> 张 · 不读 <b id="skipTotal" style="font-family:var(--mono)">8</b> 个</span>
                 <span class="sp" style="flex:1"></span>
                 <span class="scanning" id="scanning"><span id="scanLabel">扫描中…</span><span class="bar"><i id="scanBar"></i></span></span>
               </div>
@@ -816,7 +1001,7 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
               </div>
             </section>
 
-            <!-- ---------- 4 预检 ---------- -->
+<!-- ---------- 4 预检 ---------- -->
             <section id="step3" hidden>
               <div class="metrics">
                 <div class="m"><div class="k">文件</div><div class="v" id="mFiles">69</div></div>
@@ -923,6 +1108,36 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
 
       <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+      <!-- ===== 挑文件（弹窗，导入粒度下沉到文件） ===== -->
+      <div class="backdrop" id="fpickBd" hidden>
+        <div class="dlg cd" role="dialog" aria-modal="true" aria-label="挑文件">
+          <div class="dlg-h">
+            <div class="dlg-title">
+              <svg class="ic" style="color:var(--coral-text)"><use href="#i-file" xlink:href="#i-file"/></svg>
+              <b>挑文件</b>
+              <span class="sub" id="fpSub">csv / tsv · 12 个文件</span>
+              <span class="sp"></span>
+              <button class="iconbtn" id="fpX" title="关闭"><svg class="ic"><use href="#i-x" xlink:href="#i-x"/></svg></button>
+            </div>
+          </div>
+          <div class="dlg-b">
+            <div class="ctop">
+              <input class="inp fsearch" id="fpSearch" placeholder="搜文件名或子目录…" aria-label="搜文件">
+              <button class="btn" id="fpAll">全选</button>
+              <button class="btn" id="fpNone">全不选</button>
+              <button class="btn" id="fpOnly">仅选匹配</button>
+            </div>
+            <div class="flist" id="fpList"></div>
+          </div>
+          <div class="dlg-f">
+            <span class="note" id="fpSum">已选 9 / 12 · 没勾的不读、不建表</span>
+            <span class="sp"></span>
+            <button class="btn" id="fpCancel">取消</button>
+            <button class="btn primary" id="fpOk">完成</button>
+          </div>
+        </div>
+      </div>
+
       <!-- ===== 自定义编排（弹窗） ===== -->
       <div class="backdrop" id="composeBd" hidden>
         <div class="dlg cd" role="dialog" aria-modal="true" aria-label="自定义编排">
@@ -951,13 +1166,153 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
 
 <div class="caption">原型 · 目录、文件与数字均为示例；按钮都接了动作，仅「更换路径 / 扩展安装」用提示代替真实系统对话框。第 3 步的 reader 参数面按 DuckDB 2.0.1 内核实测写死（<code style="font-family:var(--mono)">read_xlsx</code> 只有 7 个参数、<code style="font-family:var(--mono)">read_text</code> 只有 <code style="font-family:var(--mono)">allow_empty</code>），不是猜的。</div>
 
+  <!-- ===== 数据源：两个 tab 在上，增加源 / 增加秘密 各开表单，格子可直接改 ===== -->
+  <div class="backdrop" id="mgmtBd" hidden>
+    <div class="dlg wide" role="dialog" aria-modal="true" aria-labelledby="mgTitle">
+      <div class="dlg-h">
+        <div class="dlg-title">
+          <svg class="ic" style="color:var(--coral-text)"><use href="#i-db" xlink:href="#i-db"/></svg>
+          <b id="mgTitle">数据源</b>
+          <span class="sub">登记表 = analysis_attach_sources · 挂不挂看状态列</span>
+          <span class="sp"></span>
+          <button class="iconbtn" id="mgClose" title="关闭（Esc）"><svg class="ic"><use href="#i-x" xlink:href="#i-x"/></svg></button>
+        </div>
+      </div>
+      <div class="dlg-b">
+        <div class="dbtabs" role="tablist">
+          <button class="dbtab on" data-tab="reg" role="tab" aria-selected="true">登记表 <span class="cnt" id="mgRegCount">4</span></button>
+          <button class="dbtab" data-tab="sec" role="tab" aria-selected="false">duckdb_secrets <span class="cnt" id="mgSecCount">2</span></button>
+          <span class="sp"></span>
+          <span class="tabhint" id="mgTabHint">格子直接改；一行 = 一条 ATTACH，别名要唯一</span>
+        </div>
+
+        <div id="mgReg">
+          <div class="tbl-wrap" style="max-height:40vh">
+            <table class="gt">
+              <colgroup><col style="width:11%"><col style="width:11%"><col style="width:8%"><col style="width:26%"><col style="width:14%"><col style="width:11%"><col style="width:5%"><col style="width:9%"><col style="width:5%"></colgroup>
+              <thead><tr><th>别名 alias</th><th>显示名 display_name</th><th>类型 data_type</th><th title="AS 前：空串 = 全走 secret；DSN / 路径写这里，可单项覆盖 secret">目标（AS 前）</th><th title="AS 后括号：TYPE 由类型带入、SECRET 由凭据带入，其余自填">选项（AS 后）</th><th title="引用 analysis_credentials 里的名字">凭据 secret</th><th class="c" title="口令只有一处密文（analysis_credentials.keys_enc）；登记行只允许 password=:pwd 占位">口令</th><th>状态</th><th class="c"></th></tr></thead>
+              <tbody id="mgRows"></tbody>
+            </table>
+          </div>
+          <div class="dbfoot">
+            <button class="btn" id="mgAdd">＋ 加一行</button>
+            <span>一条登记 = 一条 ATTACH；优先级：AS 后选项 &gt; AS 前连接串 &gt; secret &gt; 内置默认</span>
+          </div>
+
+          <div class="sqlpane">
+            <div class="sql-h">
+              <b>会执行的 SQL</b>
+              <span class="hint" id="mgSqlHint"></span>
+              <span class="sp"></span>
+              <button class="mini" id="mgSqlEdit">编辑</button>
+              <button class="mini" id="mgSqlMount">全部试挂</button>
+            </div>
+            <div id="mgSqlView"><pre class="sqlbody mono" id="mgSqlBody"></pre></div>
+            <div id="mgSqlEditBox" hidden>
+              <textarea class="sqlta mono" id="mgSqlTa" spellcheck="false" aria-label="ATTACH 语句"></textarea>
+              <div class="dbfoot" style="margin:0;padding:6px 10px;border-top:1px solid var(--border-soft)">
+                <span>别名是锚点：AS 前目标、AS 后的 TYPE / SECRET / 选项都能从 SQL 改回表格</span>
+                <span class="sp" style="flex:1"></span>
+                <button class="btn" id="mgSqlCancel">取消</button>
+                <button class="btn coral" id="mgSqlApply">应用</button>
+              </div>
+            </div>
+            <div class="sqlprobe" id="mgProbe" hidden></div>
+          </div>
+        </div>
+
+        <div id="mgSec" hidden>
+          <div class="tbl-wrap" style="max-height:52vh">
+            <table class="gt">
+              <colgroup><col style="width:22%"><col style="width:13%"><col style="width:9%"><col style="width:38%"><col style="width:13%"><col style="width:5%"></colgroup>
+              <thead><tr><th>name</th><th>TYPE</th><th class="c">生效</th><th>身份键值对（scope）</th><th>被引用</th><th class="c"></th></tr></thead>
+              <tbody id="secRows"></tbody>
+            </table>
+          </div>
+          <div class="dbfoot">
+            <button class="btn" id="btnNewSecret">＋ 新建秘密</button>
+            <span>类型原样透传（postgres / s3 / azure / iceberg … 加新类型不改表）；<b style="color:var(--text);font-weight:500">永远不带 password</b>，口令挂载那一刻注入。</span>
+          </div>
+        </div>
+      </div>
+      <div class="dlg-f">
+        <span class="note" id="mgMsg">改动即时生效；删 secret 会把引用它的行打成「秘密不存在」</span>
+        <span class="sp"></span>
+        <button class="btn primary" id="mgDone">关闭</button>
+      </div>
+    </div>
+  </div>
+
+                <div class="kvbd" id="kvBd" hidden>
+                <div class="kv" role="dialog" aria-modal="true" aria-labelledby="kvTitle">
+                  <div class="kv-h">
+                    <b id="kvTitle">AS 前</b>
+                    <span class="hint" id="kvHint"></span>
+                  </div>
+                  <div class="kv-b" id="kvBody"></div>
+                  <div class="kv-f">
+                    <button class="mini" id="kvAdd">加一行</button>
+                    <span class="sp"></span>
+                    <button class="btn" id="kvCancel">取消</button>
+                    <button class="btn coral" id="kvOk">应用</button>
+                  </div>
+                </div>
+              </div>
+
+  <!-- ===== 新建秘密：只有身份键值对，没有 password ===== -->
+  <div class="kvbd" id="secBd" hidden>
+    <div class="kv" role="dialog" aria-modal="true" aria-labelledby="secTitle">
+      <div class="kv-h">
+        <b id="secTitle">新建秘密</b>
+        <span class="hint">CREATE SECRET 只有身份键值对；原文以密文落库，口令挂载那一刻注入</span>
+      </div>
+      <div class="kv-b">
+        <div class="kvrow">
+          <span class="k">名称</span>
+          <input class="cell mono" id="secName" placeholder="rds_pg_analytics" autocomplete="off">
+          <span class="kvnote">括号里 SECRET &lt;name&gt; 用的名字，也是 analysis_credentials 的主键</span>
+        </div>
+        <div class="kvrow">
+          <span class="k">类型</span>
+          <select class="cell" id="secType">
+            <option value="postgres">postgres</option>
+            <option value="mysql">mysql</option>
+            <option value="oracle">oracle</option>
+            <option value="sqlite">sqlite</option>
+            <option value="s3">s3</option>
+            <option value="r2">r2</option>
+            <option value="gcs">gcs</option>
+            <option value="azure">azure</option>
+            <option value="http">http</option>
+            <option value="huggingface">huggingface</option>
+            <option value="iceberg">iceberg</option>
+            <option value="ducklake">ducklake</option>
+            <option value="quack">quack</option>
+          </select>
+          <span class="kvnote">TYPE 原样透传，不做白名单</span>
+        </div>
+        <div class="kvrow">
+          <span class="k">生效范围</span>
+          <span class="mono" style="font-size:11px">临时 secret（不落盘）：数据库类随挂载存在，云类会话内常驻</span>
+        </div>
+      </div>
+      <div class="kv-b" id="secBody"></div>
+      <div class="kv-f">
+        <button class="mini" id="secAdd">加一行</button>
+        <span class="sp"></span>
+        <button class="btn" id="secCancel">取消</button>
+        <button class="btn coral" id="secOk">创建</button>
+      </div>
+    </div>
+  </div>
+
 <script>
 (function () {
   "use strict";
 
   var state = {
     step: 1,
-    type: "file",
+    type: "db",
     excel: false,
     nonData: false,
     customSql: false,
@@ -976,6 +1331,52 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
 
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+
+  /* ---------- 文件清单与「已选」 ----------
+     组只是分类；导入粒度在文件：picked[g] 是勾选的文件名数组。
+     原型里除了 csv 故意漏掉 3 个月，其余组默认全选。 */
+  var FILE_META = {
+    csv: { label: "csv / tsv", names: state.csvFiles, size: "1.2 MB", unit: "sales_q1" },
+    parquet: { label: "parquet", gen: { n: 40, ext: "parquet", pad: 4, prefix: "part-" }, size: "24 MB", unit: "" },
+    xlsx: { label: "excel", names: ["sales-2024.xlsx", "hr-2024.xlsx", "stock.xlsx"], size: "3.4 MB", unit: "" },
+    json: { label: "json", names: ["orders.json"], size: "9.1 MB", unit: "" },
+    text: { label: "文本 / 日志", names: ["app-2024-01.log", "app-2024-02.log", "app-2024-03.log", "app-2024-04.log",
+      "app-2024-05.log", "app-2024-06.log", "etl-01.log", "etl-02.log"], size: "680 KB", unit: "" },
+    nondata: { label: "非数据", names: ["README.md", "notes.md", "etl.py", "schema.sql", "draft.md"], size: "12 KB", unit: "" }
+  };
+
+  function groupFiles(g) {
+    var m = FILE_META[g];
+    if (m.names) return m.names.slice();
+    var out = [], i, s;
+    for (i = 1; i <= m.gen.n; i++) {
+      s = String(i);
+      while (s.length < m.gen.pad) s = "0" + s;
+      out.push(m.gen.prefix + s + "." + m.gen.ext);
+    }
+    return out;
+  }
+
+  state.picked = {};
+  Object.keys(FILE_META).forEach(function (g) {
+    var all = groupFiles(g);
+    state.picked[g] = g === "nondata" ? [] : (g === "csv" ? all.slice(0, 9) : all);
+  });
+
+  function pickedCount(g) { return state.picked[g] ? state.picked[g].length : 0; }
+  function isPicked(g, f) { return state.picked[g].indexOf(f) >= 0; }
+  function pickedFiles(g) {
+    return groupFiles(g).filter(function (f) { return isPicked(g, f); });
+  }
+  function setPicked(g, list) {
+    state.picked[g] = list;
+    if (g === "csv") {
+      // 取消勾选的文件同时从单元里移出，避免两套事实
+      state.csvUnits.forEach(function (u) {
+        u.files = u.files.filter(function (f) { return list.indexOf(f) >= 0; });
+      });
+    }
+  }
 
   var toast = $("#toast"), toastTimer = null;
   function say(msg) {
@@ -997,27 +1398,35 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
     state.csvUnits.forEach(function (u) {
       u.files.forEach(function (f) { used[f] = 1; });
     });
-    return state.csvFiles.filter(function (f) { return !used[f]; });
+    return pickedFiles("csv").filter(function (f) { return !used[f]; });
   }
 
   function csvCount() {
+    var n = pickedCount("csv");
+    if (!n) return 0;
     var sel = $('select[data-g="csv"]').value;
     if (sel === "union") return 1;
     if (sel === "units") {
+      var units = state.csvUnits.filter(function (u) { return u.files.length; });
       var rest = poolFiles().length;
-      return state.csvUnits.length + (rest ? (state.poolMode === "union" ? 1 : rest) : 0);
+      return units.length + (rest ? (state.poolMode === "union" ? 1 : rest) : 0);
     }
-    return 12;
+    return n;
   }
 
   function estimates() {
     var csv = csvCount();
-    var part = $('select[data-g="parquet"]').value === "union" ? 1 : 40;
-    var xlsx = state.excel ? 3 : 0;
-    var json = 1;
-    var text = 8;
-    var nd = state.nonData ? 5 : 0;
-    return { csv: csv, part: part, xlsx: xlsx, json: json, text: text, nd: nd, total: csv + part + xlsx + json + text + nd };
+    var partN = pickedCount("parquet");
+    var part = $('select[data-g="parquet"]').value === "union" && partN ? 1 : partN;
+    var xlsxN = pickedCount("xlsx");
+    var xlsx = state.excel ? xlsxN : 0;
+    var jsonN = pickedCount("json");
+    var json = jsonN ? 1 : 0;
+    var textN = pickedCount("text");
+    var text = textN;
+    var nd = state.nonData ? pickedCount("nondata") : 0;
+    return { csv: csv, part: part, xlsx: xlsx, json: json, text: text, nd: nd,
+      total: csv + part + xlsx + json + text + nd };
   }
 
   function copies() {
@@ -1030,14 +1439,22 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
     return n;
   }
 
+  function outText(g, n) {
+    if (!n) return "—";
+    if (g === "nondata") return state.nonData ? n + " 张 · 视图" : "忽略";
+    if (g === "xlsx" && !state.excel) return "待启用";
+    return n + " 张 · " + shape(g);
+  }
+
   function paintEstimates() {
     var e = estimates();
-    $('[data-out="csv"]').textContent = e.csv + " 张 · " + shape("csv");
-    $('[data-out="parquet"]').textContent = e.part + " 张 · " + shape("parquet");
-    $('[data-out="xlsx"]').textContent = state.excel ? e.xlsx + " 张 · " + shape("xlsx") : "待启用";
-    $('[data-out="json"]').textContent = e.json + " 张 · " + shape("json");
-    $('[data-out="text"]').textContent = e.text + " 张 · " + shape("text");
-    $('[data-out="nondata"]').textContent = state.nonData ? e.nd + " 张 · 视图" : "忽略";
+    $('[data-out="csv"]').textContent = outText("csv", e.csv);
+    $('[data-out="parquet"]').textContent = outText("parquet", e.part);
+    $('[data-out="xlsx"]').textContent = outText("xlsx", e.xlsx);
+    $('[data-out="json"]').textContent = outText("json", e.json);
+    $('[data-out="text"]').textContent = outText("text", e.text);
+    $('[data-out="nondata"]').textContent = outText("nondata", e.nd);
+    paintFileCounts();
     $("#estTables").textContent = e.total;
     $("#mTables").innerHTML = e.total + "<small>张</small>";
     $("#mFiles").textContent = 69;
@@ -1046,6 +1463,24 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
     if ($("#copyCount")) $("#copyCount").textContent = cc;
     if ($("#copyNote")) $("#copyNote").hidden = cc === 0;
     syncCsvGroups();
+  }
+
+  /* 每组的「已选 / 扫到」，以及合计的已选与不读 */
+  function paintFileCounts() {
+    var selected = 0, skipped = 0;
+    Object.keys(FILE_META).forEach(function (g) {
+      selected += pickedCount(g);
+      skipped += groupFiles(g).length - pickedCount(g);
+    });
+    $$(".fcount").forEach(function (b) {
+      var g = b.dataset.files, n = pickedCount(g), all = groupFiles(g).length;
+      b.innerHTML = "<b>" + n + "</b> / " + all;
+      b.classList.toggle("zero", n === 0);
+      var tr = b.closest("tr");
+      if (tr && g !== "nondata") tr.classList.toggle("off", n === 0);
+    });
+    if ($("#pickTotal")) $("#pickTotal").textContent = selected;
+    if ($("#skipTotal")) $("#skipTotal").textContent = skipped;
   }
 
   function syncCsvGroups() {
@@ -1065,31 +1500,49 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
     $$('input[name="poolMode"]').forEach(function (r) { r.checked = r.value === state.poolMode; });
   }
 
-  /* ---------- 步骤 ---------- */
-  function showStep(n) {
-    state.step = n;
-    var sql = state.customSql && n === 2;
-    $("#step1").hidden = n !== 1;
-    $("#step2file").hidden = !(n === 2 && !sql && state.type === "file");
-    $("#step2db").hidden = !(n === 2 && !sql && state.type === "db");
-    $("#step2sql").hidden = !sql;
-    $("#stepMap").hidden = n !== 3;
-    $("#step3").hidden = n !== 4;
-    $("#step4").hidden = n !== 5;
-    $(".dlg").classList.toggle("wide", n === 3);
-    if (n === 3) renderMap();
+  /* ---------- 步骤 ----------
+     文件源 5 步：选类型 / 配置 / 映射 / 预检 / 完成
+     数据库源 2 步：选类型 / 登记（加源就是给登记表加一行，没有映射、没有独立预检页） */
+  var STEPS_FILE = ["选类型", "配置", "映射", "预检", "完成"];
+  var STEPS_DB = ["选类型", "登记"];
 
+  function renderSteps(n) {
+    var defs = state.type === "db" ? STEPS_DB : STEPS_FILE;
+    var html = "";
+    defs.forEach(function (lbl, i) {
+      if (i) html += '<div class="step-sep" aria-hidden="true"></div>';
+      html += '<div class="step" data-step="' + (i + 1) + '"><span class="n">' + (i + 1) +
+        '</span><span class="lbl">' + lbl + "</span></div>";
+    });
+    $("#steps").innerHTML = html;
     $$("#steps .step").forEach(function (el) {
       var s = Number(el.dataset.step);
       el.classList.toggle("on", s === n);
       el.classList.toggle("done", s < n);
     });
+  }
+
+  function showStep(n) {
+    state.step = n;
+    var sql = state.customSql && n === 2;
+    var db = state.type === "db";
+    $("#step1").hidden = n !== 1;
+    $("#step2file").hidden = !(n === 2 && !sql && !db);
+    $("#step2db").hidden = !(n === 2 && !sql && db);
+    $("#step2sql").hidden = !sql;
+    $("#stepMap").hidden = !(n === 3 && !db);
+    $("#step3").hidden = !(n === 4 && !db);
+    $("#step4").hidden = !(n === 5 && !db);
+    $(".dlg").classList.toggle("wide", (n === 3 && !db) || (n === 2 && db));
+    renderSteps(n);
+    if (n === 3 && !db) renderMap();
+    if (db) renderDbTables();
 
     var back = $("#btnBack"), next = $("#btnNext"), cancel = $("#btnCancel"),
         note = $("#footNote"), custom = $("#btnCustom");
     back.hidden = n === 1;
     cancel.hidden = false;
-    custom.hidden = !(n === 2 && !sql);
+    custom.hidden = !(n === 2 && !sql && !db);
 
     if (n === 1) {
       next.textContent = "下一步";
@@ -1099,14 +1552,14 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
       next.textContent = state.sqlRan ? "登记并完成" : state.sqlParsed ? "执行并发现产物" : "解析";
       next.disabled = false;
       note.textContent = state.sqlRan ? "执行完了 · 勾选要登记的产物" : "这段是配置的映射，可直接改 · 改了以编辑器为准";
-    } else if (n === 2 && state.type === "file") {
+    } else if (n === 2 && !db) {
       next.textContent = "扫描并映射";
       next.disabled = state.scanning;
       note.textContent = "扫描不建任何对象；先看清单，再决定列怎么落";
-    } else if (n === 2 && state.type === "db") {
-      next.textContent = "挂载并继续";
+    } else if (n === 2 && db) {
+      next.textContent = "保存并试挂";
       next.disabled = false;
-      note.textContent = "先过引擎扩展能力闸，再 ATTACH；要写 SQL 就点左下角";
+      note.textContent = "保存 = 真的按表里每行 ATTACH 一次；挂不上的行留在表里标红";
     } else if (n === 3) {
       next.textContent = "确认映射，去预检";
       next.disabled = false;
@@ -1123,6 +1576,640 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
     }
   }
 
+  /* ---------- 数据库源：登记表（analysis_attach_sources）/ analysis_credentials ----------
+     一条登记 = 一条 ATTACH 的原文参数，一格一格改：
+       alias          catalog 名（唯一）
+       data_type      duckdb / sqlite / postgres / mysql / oracle，决定括号里的 TYPE
+       target         AS 前：空串 = 全走 secret；DSN / 路径写这里，可单项覆盖 secret
+       opts           AS 后括号：TYPE 由 data_type 带入、SECRET 由凭据带入，其余自填
+       secret         引用 analysis_credentials 的名字（基础凭据层）
+       pwd            记住口令：密文进 pwd_enc，连接串里只写 password=:pwd
+     优先级：AS 后选项 > AS 前连接串 > secret > 内置默认。 */
+  var DB_TYPES = [["duckdb", "duckdb"], ["sqlite", "sqlite"], ["postgres", "postgres"],
+    ["mysql", "mysql"], ["oracle", "oracle"]];
+  /* 会话级 secret：挂载时 CREATE OR REPLACE SECRET 重放；定义原文以密文存 analysis_credentials */
+  var SECRETS = [
+    { name: "rds_sales", kind: "postgres", scope: "host=10.0.3.7 port=5432 user=rds_reader dbname=shop" },
+    { name: "legacy__cred", kind: "oracle", scope: "host=10.0.9.4 service_name=ORCL user=ro" },
+    { name: "lake_s3", kind: "s3", scope: "s3://rds-lake/ region cn-north-1 key_id AKIA****" }
+  ];
+  /* 登记表的行：上面写的是落库列，mounted / planted 是运行态（不在登记表里） */
+  var DB_ROWS = [
+    { id: "s1", alias: "warehouse", name: "本地分析库", data_type: "duckdb",
+      target: "D:/data/warehouse.duckdb", opts: [], secret: "", pwd: false, mounted: true, planted: true },
+    { id: "s2", alias: "shop", name: "商城库", data_type: "postgres",
+      target: "", opts: [{ k: "READ_ONLY", v: "" }], secret: "rds_sales", pwd: false, mounted: true, planted: true },
+    { id: "s3", alias: "legacy", name: "Oracle 旧库", data_type: "oracle",
+      target: "dbname=ORCL", opts: [{ k: "READ_ONLY", v: "" }], secret: "legacy__cred", pwd: false, mounted: false, planted: false },
+    { id: "s4", alias: "ops", name: "运维库", data_type: "mysql",
+      target: "host=10.0.3.9 port=3306 dbname=ops user=rds password=:pwd",
+      opts: [{ k: "READ_ONLY", v: "" }], secret: "", pwd: true, mounted: true, planted: true }
+  ];
+  var dbSeq = 10;
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+  }
+
+  function connKindOf(r) { return (r.data_type === "duckdb" || r.data_type === "sqlite") ? "dbfile" : "conn"; }
+  function attachTypeOf(r) {
+    if (r.data_type === "duckdb") return "";
+    return r.data_type === "oracle" ? "oracle_scanner" : (r.data_type || "");
+  }
+  function secretByName(nm) {
+    return SECRETS.filter(function (s) { return s.name === nm; })[0] || null;
+  }
+  /* secret 的键名：从 scope 的 k= 形式里抽 */
+  function secretKeys(nm) {
+    var s = secretByName(nm), out = {};
+    if (!s) return out;
+    (String(s.scope).match(/([A-Za-z_][A-Za-z0-9_]*)\s*=/g) || []).forEach(function (m) {
+      out[m.replace(/\s*=$/, "").toLowerCase()] = 1;
+    });
+    return out;
+  }
+  /* AS 前 / AS 后里写了、同时也在 secret 里的键 = 被覆盖的项（口令不算覆盖） */
+  function overridesOf(r) {
+    if (!r.secret) return [];
+    var have = secretKeys(r.secret), hit = [], m;
+    var re = /([A-Za-z_][A-Za-z0-9_]*)\s*=/g;
+    while ((m = re.exec(r.target || ""))) {
+      var k1 = m[1].toLowerCase();
+      if (k1 !== "password" && have[k1] && hit.indexOf(k1) < 0) hit.push(k1);
+    }
+    (r.opts || []).forEach(function (o) {
+      var k2 = String(o.k || "").trim().toLowerCase();
+      if (k2 && k2 !== "type" && k2 !== "secret" && k2 !== "read_only" && have[k2] && hit.indexOf(k2) < 0) hit.push(k2);
+    });
+    return hit;
+  }
+  /* 括号内的键值：开关（无值）原样、数字裸写、其余加引号 */
+  function fmtOpt(k, v) {
+    var key = String(k || "").trim(), val = String(v == null ? "" : v).trim();
+    if (!key) return "";
+    if (!val) return key;
+    if (/^-?\d+(\.\d+)?$/.test(val)) return key + " " + val;
+    if (/^[A-Za-z_][A-Za-z0-9_.:\/-]*$/.test(val)) return key + " " + val;
+    return key + " '" + val.replace(/'/g, "''") + "'";
+  }
+
+  /* 语句照 federation/registry.rs::attach_sql 的形状，但参数全部来自登记行：
+     ATTACH '<AS 前>' AS alias (TYPE x, SECRET y, READ_ONLY, ...) */
+  function attachSql(r) {
+    var alias = r.alias || "<alias>";
+    var isFile = connKindOf(r) === "dbfile";
+    var t = attachTypeOf(r), parts = [];
+    if (t) parts.push("TYPE " + t);
+    if (r.secret) parts.push("SECRET " + r.secret);
+    (r.opts || []).forEach(function (o) { var s = fmtOpt(o.k, o.v); if (s) parts.push(s); });
+    var ro = (r.opts || []).some(function (o) { return /^read_only$/i.test(String(o.k || "").trim()); });
+    if (!ro && (isFile || (t && t !== "oracle_scanner"))) parts.push("READ_ONLY");
+    var target = r.target || (isFile ? "<库文件>" : "");
+    return "ATTACH '" + String(target).replace(/'/g, "''") + "' AS " + alias +
+      (parts.length ? " (" + parts.join(", ") + ")" : "") + ";";
+  }
+
+  function dbStatus(r) {
+    if (!r.alias) return { k: "bad", t: "缺别名", w: "alias 是唯一键，也是 ATTACH 之后的 catalog 名" };
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(r.alias)) return { k: "bad", t: "别名不合法", w: "只认字母数字下划线，不能以数字开头" };
+    if (RESERVED_ALIAS[r.alias.toLowerCase()]) return { k: "bad", t: "保留名", w: "DuckDB catalog / SQL 关键字不能当别名" };
+    if (DB_ROWS.some(function (x) { return x !== r && x.alias === r.alias; })) {
+      return { k: "bad", t: "名字撞了", w: "alias 唯一：idx_analysis_attach_sources_alias" };
+    }
+    if (!r.data_type) return { k: "bad", t: "缺类型", w: "data_type 决定括号里的 TYPE" };
+    if (connKindOf(r) === "dbfile") {
+      if (!r.target) return { k: "bad", t: "缺库文件", w: "文件档必须给路径（AS 前）" };
+      if (!/\.(duckdb|db|sqlite3?)$/i.test(r.target)) {
+        return { k: "warn", t: "后缀存疑", w: "路径不像 .duckdb / .sqlite：试挂会给出真结果" };
+      }
+      return { k: "ok", t: r.mounted ? "已挂载" : "就绪", w: "ATTACH 路径 + READ_ONLY，不带 TYPE" };
+    }
+    if (!r.target && !r.secret) return { k: "bad", t: "没目标也没凭据", w: "AS 前留空时必须引用 secret，否则连不上" };
+    if (/=:pwd\b/.test(r.target || "") && !r.pwd) return { k: "bad", t: "缺口令", w: "连接串里有 password=:pwd，但没记住口令（pwd_enc 为空）" };
+    if ((r.opts || []).some(function (o) { return /:pwd/.test(String(o.v || "")); })) {
+      return { k: "bad", t: "口令位置不对", w: ":pwd 只能写在 AS 前连接串里，AS 后不支持" };
+    }
+    if (r.secret && !secretByName(r.secret)) return { k: "bad", t: "秘密不存在", w: "引用的 secret 已被删：重放会直接失败" };
+    var ov = overridesOf(r);
+    if (ov.length) {
+      return { k: "ok", t: r.mounted ? "已挂载" : "就绪",
+        w: "connection string 覆盖 secret " + ov.length + " 项：" + ov.join(" / ") };
+    }
+    return { k: "ok", t: r.mounted ? "已挂载" : "就绪", w: "挂载语句见下方" };
+  }
+
+
+  function dbRowHtml(r, i) {
+    var st = dbStatus(r), file = connKindOf(r) === "dbfile";
+    var typeOpts = DB_TYPES.map(function (p) {
+      return '<option value="' + p[0] + '"' + (r.data_type === p[0] ? " selected" : "") + ">" + p[1] + "</option>";
+    }).join("");
+    var secOpts = '<option value="">—</option>' + SECRETS.map(function (s) {
+      return '<option value="' + esc(s.name) + '"' + (r.secret === s.name ? " selected" : "") + ">" +
+        esc(s.name) + " · " + esc(s.kind) + "</option>";
+    }).join("");
+    var chips = [], t = attachTypeOf(r);
+    chips.push(t ? "TYPE " + t : "TYPE —");
+    if (r.secret) chips.push("SECRET " + r.secret);
+    (r.opts || []).forEach(function (o) { var s = fmtOpt(o.k, o.v); if (s && !/^(type|secret)\b/i.test(s)) chips.push(s); });
+    var ov = overridesOf(r);
+    return '<tr data-i="' + i + '">' +
+      '<td><input class="cell mono" data-i="' + i + '" data-f="alias" value="' + esc(r.alias) + '" aria-label="别名"></td>' +
+      '<td><input class="cell" data-i="' + i + '" data-f="name" value="' + esc(r.name) + '" aria-label="显示名"></td>' +
+      '<td><select class="cell mono" data-i="' + i + '" data-f="type" aria-label="类型">' + typeOpts + "</select></td>" +
+      '<td><input class="cell mono" data-i="' + i + '" data-f="target" value="' + esc(r.target) + '" aria-label="AS 前" placeholder="' +
+        (file ? "D:/data/x.duckdb" : "留空 = 全走 secret") + '" title="' + esc(r.target || "（空串：凭据全来自 secret）") + '"></td>' +
+      '<td><button class="kvb mono" data-i="' + i + '" data-f="opts" title="AS 后括号内的键值对：TYPE / SECRET 自动带入，其余自填">' +
+        esc(chips.join(" · ")) + "</button></td>" +
+      '<td><select class="cell mono" data-i="' + i + '" data-f="secret" aria-label="凭据"' + (file ? " disabled" : "") + ">" + secOpts + "</select>" +
+        (ov.length ? '<i class="ovr" title="' + esc("连接串 / 选项里与 secret 同名的键会覆盖它：" + ov.join(" / ")) + '">覆盖 ' + ov.length + " 项</i>" : "") +
+      "</td>" +
+      '<td class="c"><button class="switch' + (r.pwd ? " on" : "") + '" data-i="' + i + '" data-f="pwd" aria-pressed="' + (r.pwd ? "true" : "false") +
+        '" title="记住口令：密文进 pwd_enc；连接串里写 password=:pwd，重放时替换"' + (file ? " disabled" : "") + '><span class="track"></span></button></td>' +
+      '<td><span class="dotk ' + st.k + '"></span><span class="stt" title="' + esc(st.w) + '">' + esc(st.t) + "</span></td>" +
+      '<td class="c"><button class="mini" data-i="' + i + '" data-act="del" title="删掉这一行登记">删</button></td></tr>';
+  }
+
+  function renderDbTables() {
+    var html = DB_ROWS.map(dbRowHtml).join("");
+    ["#dbRows", "#mgRows"].forEach(function (sel) { var b = $(sel); if (b) b.innerHTML = html; });
+    ["#dbRegCnt", "#mgRegCount"].forEach(function (sel) {
+      var e = $(sel);
+      if (e) e.textContent = DB_ROWS.length;
+    });
+    renderSecrets();
+    renderNfSec();
+    renderSqlInto("#dbSqlBody", "#dbSqlHint");
+    renderSqlInto("#mgSqlBody", "#mgSqlHint");
+  }
+
+  function sqlLines() {
+    var out = [];
+    DB_ROWS.forEach(function (r) {
+      var st = dbStatus(r), ov = overridesOf(r);
+      out.push({ c: "-- " + (r.alias || "?") + " · " + (r.data_type || "?") + " · " + connKindOf(r) +
+        " · " + st.t + (ov.length ? " · 覆盖 " + ov.join("/") : ""), w: st.k !== "ok" });
+      out.push({ s: attachSql(r) });
+    });
+    return out;
+  }
+
+  function renderSqlInto(preSel, hintSel) {
+    var pre = $(preSel);
+    if (!pre) return;
+    pre.innerHTML = sqlLines().map(function (l) {
+      if (l.c != null) return '<span class="' + (l.w ? "w" : "c") + '">' + esc(l.c) + "</span>";
+      return '<span class="k">ATTACH</span>' + esc(l.s.slice(6));
+    }).join("\n");
+    var hint = $(hintSel);
+    if (hint) {
+      var ok = DB_ROWS.filter(function (r) { return dbStatus(r).k === "ok"; }).length;
+      hint.textContent = DB_ROWS.length + " 行 · 就绪 " + ok;
+    }
+  }
+
+  /* --- 表格编辑（第 2 步与管理页共用同一张表） --- */
+  function dbEdit(el) {
+    var i = Number(el.dataset.i), f = el.dataset.f, r = DB_ROWS[i];
+    if (!r) return;
+    if (f === "alias") {
+      var v = el.value.trim();
+      if (v && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(v)) { mgSay("别名只认字母数字下划线：" + v); el.value = r.alias; return; }
+      r.alias = v;
+    } else if (f === "name") {
+      r.name = el.value.trim();
+    } else if (f === "type") {
+      r.data_type = el.value;
+      if (connKindOf(r) === "dbfile") { r.secret = ""; r.pwd = false; }
+    } else if (f === "target") {
+      r.target = el.value;
+    } else if (f === "secret") {
+      r.secret = el.value;
+      if (r.secret) r.pwd = false;
+    }
+    renderDbTables();
+  }
+
+  function dbToggle(el) {
+    var i = Number(el.dataset.i), r = DB_ROWS[i];
+    if (!r) return;
+    if (el.dataset.f === "pwd") {
+      r.pwd = !r.pwd;
+      mgSay(r.pwd ? "记住口令：密文进 pwd_enc；连接串里写 password=:pwd" : "不记住口令：重开要重填，:pwd 无处替换");
+      renderDbTables();
+    }
+  }
+
+  function addRow() {
+    var next = ++dbSeq;
+    DB_ROWS.unshift({ id: "s" + next, alias: "", name: "", data_type: "postgres", target: "",
+      opts: [{ k: "READ_ONLY", v: "" }], secret: "", pwd: false, mounted: false, planted: false });
+    renderDbTables();
+    var inp = $('#dbRows tr[data-i="0"] input[data-f="alias"]');
+    if (inp) inp.focus();
+    mgSay("加了一行空登记：填别名 + 目标（或引用 secret）就能挂");
+  }
+
+  function delRow(i) {
+    var r = DB_ROWS[i];
+    if (!r) return;
+    DB_ROWS.splice(i, 1);
+    mgSay("删了登记行 " + (r.alias || "（空别名）") + "：先 DETACH 再删行");
+    renderDbTables();
+  }
+
+  /* SQL 编辑：别名是锚点；dbfile 行可改 path，连接行的目标来自连接体系 */
+  /* SQL 编辑：别名是锚点；AS 前目标、AS 后的 TYPE / SECRET / 选项都从这里回填 */
+  function applySqlText(text) {
+    var applied = [], unknown = [], skipped = 0;
+    String(text).split(/\r?\n/).forEach(function (line) {
+      var s = line.trim();
+      if (!s || s.indexOf("--") === 0) return;
+      var m = /^ATTACH\s+'([^']*)'\s+AS\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(([^)]*)\))?/i.exec(s);
+      if (!m) { skipped++; return; }
+      var r = DB_ROWS.filter(function (x) { return x.alias === m[2]; })[0];
+      if (!r) { unknown.push(m[2]); return; }
+      r.target = m[1].replace(/''/g, "'");
+      r.opts = [];
+      r.secret = "";
+      (m[3] || "").split(",").forEach(function (tok) {
+        var seg = tok.trim();
+        if (!seg) return;
+        var sm = /^SECRET\s+([A-Za-z_][A-Za-z0-9_]*)$/i.exec(seg);
+        var tm = /^TYPE\s+([A-Za-z_][A-Za-z0-9_]*)$/i.exec(seg);
+        if (sm) { r.secret = sm[1]; return; }
+        if (tm) {
+          var ty = tm[1].toLowerCase();
+          r.data_type = ty === "oracle_scanner" ? "oracle" : ty;
+          return;
+        }
+        var kv = /^([A-Za-z_][A-Za-z0-9_]*)\s*(.*)$/.exec(seg);
+        if (kv) r.opts.push({ k: kv[1], v: String(kv[2] || "").replace(/^'|'$/g, "") });
+      });
+      if (!r.data_type) r.data_type = /\.duckdb$/i.test(r.target) ? "duckdb" : "sqlite";
+      applied.push(r.alias);
+    });
+    renderDbTables();
+    say("应用 " + applied.length + " 条" + (skipped ? " · 跳过 " + skipped + " 行" : "") +
+      (unknown.length ? " · 表里没有：" + unknown.join(" / ") : ""));
+  }
+
+  function tryMount(boxSel) {
+    var box = $(boxSel);
+    var rows = DB_ROWS.map(function (r) {
+      var st = dbStatus(r), ok = st.k === "ok";
+      var t = r.data_type, n = t === "duckdb" ? 42 : t === "sqlite" ? 12 : 86;
+      return { alias: r.alias, type: t, ok: ok, n: n, why: ok ? "" : st.t + "：" + st.w };
+    });
+    DB_ROWS.forEach(function (r, i) { r.mounted = rows[i].ok; });
+    var okn = rows.filter(function (x) { return x.ok; }).length;
+    if (box) {
+      box.hidden = false;
+      box.innerHTML = '<div class="ph">SELECT database_name, path FROM duckdb_databases();</div>' +
+        '<div class="sum">打通 ' + okn + " / " + rows.length +
+          (okn < rows.length ? " · " + (rows.length - okn) + " 条没进 duckdb_databases()" : " · 全部进了") +
+        "</div><table><thead><tr><th>catalog</th><th>类型</th><th>表</th><th>结果</th></tr></thead><tbody>" +
+        rows.map(function (r) {
+          return '<tr><td class="mono">' + esc(r.alias) + '</td><td class="mono">' + esc(r.type || "?") + "</td><td>" +
+            (r.ok ? r.n : 0) + '</td><td class="' + (r.ok ? "ok" : "bad") + '">' + (r.ok ? "已挂载" : esc(r.why)) + "</td></tr>";
+        }).join("") + "</tbody></table>";
+    }
+    renderDbTables();
+    say(okn + "/" + rows.length + " 打通 · 试挂只读，不写登记表");
+  }
+
+  /* --- 两个 tab --- */
+  function showDbTab(tab) {
+    $$("#step2db .dbtab").forEach(function (b) {
+      var on = b.dataset.dtab === tab;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    $("#dbTabReg").hidden = tab !== "reg";
+    $("#dbTabSec").hidden = tab !== "sec";
+    $("#dbTabHint").textContent = tab === "reg"
+      ? "一行 = 一条 ATTACH；别名就是 catalog 名"
+      : "secret 只有身份、没有口令；原文以密文进 analysis_credentials";
+    if (tab === "sec") renderNfSec();
+  }
+
+  /* --- 管理面板 --- */
+  function mgSay(msg) {
+    var el = $("#mgMsg");
+    if (el) el.textContent = msg;
+    else say(msg);
+  }
+
+  function secRefs(name) {
+    return DB_ROWS.filter(function (r) { return r.secret === name; }).length;
+  }
+
+  /* 密钥类型不设白名单：DuckDB 加新类型不用改表，原样透传 */
+  var SECRET_KINDS = ["postgres", "mysql", "oracle", "sqlite", "s3", "r2", "gcs", "azure",
+    "http", "huggingface", "iceberg", "ducklake", "quack"];
+
+  /* 生命周期只有两种，没有「持久化」开关：
+     数据库类随挂载存在（ATTACH 前建、DETACH 后拆）；云类会话内常驻（存在即被 scope 命中）。
+     两类都是 TEMPORARY，不落 secret 目录。 */
+  var DB_SECRET_KINDS = ["postgres", "mysql", "oracle", "sqlite", "duckdb"];
+  function isCloudSecret(s) { return DB_SECRET_KINDS.indexOf(s.kind) < 0; }
+  function lifeTag(s) {
+    return '<span class="dim2" style="font-size:10px">' +
+      (isCloudSecret(s) ? "会话内" : "按挂载") + "</span>";
+  }
+
+  function secRowHtml(s, i) {
+    var cnt = secRefs(s.name);
+    var kinds = SECRET_KINDS.indexOf(s.kind) < 0 ? [s.kind].concat(SECRET_KINDS) : SECRET_KINDS;
+    return '<tr data-si="' + i + '">' +
+      '<td class="mono">' + esc(s.name) + "</td>" +
+      '<td><select class="cell mono" data-si="' + i + '" data-sf="kind" aria-label="secret 类型">' +
+        kinds.map(function (x) { return '<option value="' + x + '"' + (s.kind === x ? " selected" : "") + ">" + x + "</option>"; }).join("") +
+      "</select></td>" +
+      '<td class="c">' + lifeTag(s) + "</td>" +
+      '<td><input class="cell mono" data-si="' + i + '" data-sf="scope" value="' + esc(s.scope) + '" aria-label="身份键值对"></td>' +
+      "<td>" + (cnt ? cnt + " 个源" : '<span class="dim2">未引用</span>') + "</td>" +
+      '<td class="c"><button class="mini" data-si="' + i + '" data-sact="del">删</button></td></tr>';
+  }
+
+  function renderSecrets() {
+    var body = $("#secRows");
+    if (body) body.innerHTML = SECRETS.map(secRowHtml).join("");
+    var cnt = $("#mgSecCount");
+    if (cnt) cnt.textContent = SECRETS.length;
+  }
+
+  /* 第 2 步的 secret tab：只读清单（编辑在管理页做） */
+  function renderNfSec() {
+    var body = $("#nfSecRows");
+    if (!body) return;
+    body.innerHTML = SECRETS.map(function (s) {
+      var cnt = secRefs(s.name);
+      return "<tr><td class=\"mono\">" + esc(s.name) + "</td>" +
+        '<td class="mono">' + esc(s.kind) + "</td>" +
+        '<td class="c">' + lifeTag(s) + "</td>" +
+        '<td class="mono" style="font-size:10px">' + esc(s.scope) + "</td>" +
+        "<td>" + (cnt ? cnt + " 个源" : '<span class="dim2">未引用</span>') + "</td></tr>";
+    }).join("");
+    var c = $("#dbSecCnt");
+    if (c) c.textContent = SECRETS.length;
+  }
+
+  function secEdit(el) {
+    var i = Number(el.dataset.si), f = el.dataset.sf, s = SECRETS[i];
+    if (!s) return;
+    if (f === "kind") s.kind = el.value;
+    else if (f === "scope") s.scope = el.value.trim();
+    renderDbTables();
+  }
+
+  function secDel(i) {
+    var s = SECRETS[i];
+    if (!s) return;
+    var n = secRefs(s.name);
+    SECRETS.splice(i, 1);
+    renderDbTables();
+    mgSay(n ? "已删 secret " + s.name + "：被 " + n + " 个源引用，那几行现在挂不上" : "已删 secret " + s.name);
+  }
+
+  function openMgmt() {
+    renderDbTables();
+    $("#mgmtBd").hidden = false;
+  }
+  function closeMgmt() { $("#mgmtBd").hidden = true; }
+
+  function showMgTab(tab) {
+    $$("#mgmtBd .dbtab").forEach(function (b) {
+      var on = b.dataset.tab === tab;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    $("#mgReg").hidden = tab !== "reg";
+    $("#mgSec").hidden = tab !== "sec";
+    $("#mgTabHint").textContent = tab === "reg"
+      ? "格子直接改；一行 = 一条 ATTACH，别名要唯一"
+      : "secret 只有身份、没有口令；引用数按登记表实时算";
+  }
+
+  /* 从管理页「增加源」进第 2 步：加一行空登记并聚焦 */
+  function newDbSource() {
+    closeMgmt();
+    mgReturn = true;
+    state.type = "db";
+    state.step = 2;
+    $("#backdrop").hidden = false;
+    showStep(2);
+    addRow();
+  }
+  function renderMgSql() { renderSqlInto("#mgSqlBody", "#mgSqlHint"); }
+  function renderMgmt() { renderDbTables(); }
+
+  /* --- 表格事件（第 2 步与管理页各一张表，事件同一套） --- */
+  function bindDbTable(sel) {
+    var body = $(sel);
+    if (!body) return;
+    body.addEventListener("change", function (ev) {
+      var el = ev.target;
+      if (el.dataset && el.dataset.f) dbEdit(el);
+    });
+    body.addEventListener("click", function (ev) {
+      var b = ev.target.closest ? ev.target.closest("button") : null;
+      if (!b) return;
+      if (b.dataset.act === "del") delRow(Number(b.dataset.i));
+      else if (b.dataset.f === "opts") openOpts(Number(b.dataset.i));
+      else if (b.dataset.f === "pwd") dbToggle(b);
+    });
+  }
+  bindDbTable("#dbRows");
+  bindDbTable("#mgRows");
+
+  $$("#step2db .dbtab").forEach(function (b) {
+    b.addEventListener("click", function () { showDbTab(b.dataset.dbtab); });
+  });
+  $("#dbAdd").addEventListener("click", addRow);
+  $("#dbProbe").addEventListener("click", function () { tryMount("#dbProbeBox"); });
+  $("#nfSecNew").addEventListener("click", openSecModal);
+
+  function bindSqlEdit(editSel, taSel, viewSel, boxSel, applySel, cancelSel) {
+    var edit = $(editSel), ta = $(taSel), view = $(viewSel), box = $(boxSel);
+    if (edit) edit.addEventListener("click", function () {
+      ta.value = sqlLines().map(function (l) { return l.c != null ? l.c : l.s; }).join("\n");
+      view.hidden = true;
+      box.hidden = false;
+      ta.focus();
+    });
+    if (applySel) $(applySel).addEventListener("click", function () {
+      applySqlText(ta.value);
+      box.hidden = true;
+      view.hidden = false;
+    });
+    if (cancelSel) $(cancelSel).addEventListener("click", function () {
+      box.hidden = true;
+      view.hidden = false;
+    });
+  }
+  bindSqlEdit("#dbSqlEdit", "#dbSqlTa", "#dbSqlView", "#dbSqlEditBox", "#dbSqlApply", "#dbSqlCancel");
+  bindSqlEdit("#mgSqlEdit", "#mgSqlTa", "#mgSqlView", "#mgSqlEditBox", "#mgSqlApply", "#mgSqlCancel");
+  $("#mgSqlMount").addEventListener("click", function () { tryMount("#mgProbe"); });
+
+  /* --- 管理面板事件 --- */
+  $("#btnMgmt").addEventListener("click", openMgmt);
+  $("#mgClose").addEventListener("click", closeMgmt);
+  $("#mgDone").addEventListener("click", closeMgmt);
+
+  $("#mgAdd").addEventListener("click", addRow);
+  $("#btnNewSecret").addEventListener("click", openSecModal);
+  $("#mgmtBd").addEventListener("mousedown", function (ev) {
+    if (ev.target === $("#mgmtBd")) closeMgmt();
+  });
+  $$("#mgmtBd .dbtab").forEach(function (b2) {
+    b2.addEventListener("click", function () { showMgTab(b2.dataset.tab); });
+  });
+
+  /* 秘密表：类型 / scope 可改；生效范围由类型决定，不是开关；删了引用行会挂不上 */
+  $("#secRows").addEventListener("change", function (ev) {
+    var el = ev.target;
+    if (el.dataset && el.dataset.sf) secEdit(el);
+  });
+  $("#secRows").addEventListener("click", function (ev) {
+    var btn = ev.target.closest ? ev.target.closest("button") : null;
+    if (!btn) return;
+    if (btn.dataset.sact === "del") { secDel(Number(btn.dataset.si)); return; }
+  });
+
+  /* --- 新建秘密弹窗 --- */
+  var secState = {};
+  var SEC_KEYS = ["host", "port", "dbname", "user"];
+
+  function openSecModal() {
+    $("#secName").value = "";
+    $("#secType").value = "postgres";
+    $("#secBody").innerHTML = SEC_KEYS.map(function (k, j) {
+      return '<div class="kvrow" data-j="' + j + '">' +
+        '<input class="cell" data-k="key" value="' + k + '" aria-label="键">' +
+        '<input class="cell" data-k="val" value="" placeholder="值" aria-label="值">' +
+        '<button class="mini" data-k="del">删</button></div>';
+    }).join("");
+    $("#secBd").hidden = false;
+    $("#secName").focus();
+  }
+
+  function secPairs() {
+    var out = [];
+    $$("#secBody .kvrow").forEach(function (row) {
+      var k = $('[data-k="key"]', row).value.trim(), v = $('[data-k="val"]', row).value.trim();
+      if (k && k.toLowerCase() !== "password") out.push({ k: k, v: v });
+    });
+    return out;
+  }
+
+  function applySec() {
+    var name = $("#secName").value.trim(), kind = $("#secType").value;
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) { say("秘密名只能字母数字下划线：" + (name || "（空）")); return; }
+    if (SECRETS.some(function (s) { return s.name === name; })) { say(name + " 已在册：同名秘密会被 CREATE OR REPLACE 覆盖"); return; }
+    var pairs = secPairs();
+    if (!pairs.length) { say("至少给一行身份键值对（host / port / dbname / user，或云上的 scope / region）"); return; }
+    SECRETS.push({
+      name: name, kind: kind,
+      scope: pairs.map(function (p) { return p.k + "=" + p.v; }).join(" ")
+    });
+    $("#secBd").hidden = true;
+    renderDbTables();
+    say("已建秘密 " + name + "（" + kind + "）：临时 secret，不落 secret 目录；" +
+      (isCloudSecret({ kind: kind }) ? "会话内常驻，按 scope 命中" : "随挂载存在，DETACH 后拆") +
+      "；原文以密文进 analysis_credentials");
+  }
+
+  $("#secAdd").addEventListener("click", function () {
+    var j = $$("#secBody .kvrow").length;
+    $("#secBody").insertAdjacentHTML("beforeend",
+      '<div class="kvrow" data-j="' + j + '"><input class="cell" data-k="key" value="" placeholder="键" aria-label="键">' +
+      '<input class="cell" data-k="val" value="" placeholder="值" aria-label="值">' +
+      '<button class="mini" data-k="del">删</button></div>');
+  });
+  $("#secBody").addEventListener("click", function (ev) {
+    var b = ev.target.closest ? ev.target.closest('[data-k="del"]') : null;
+    if (!b) return;
+    var row = b.closest(".kvrow");
+    if ($$("#secBody .kvrow").length > 1) row.remove();
+  });
+  $("#secOk").addEventListener("click", applySec);
+  $("#secCancel").addEventListener("click", function () { $("#secBd").hidden = true; });
+
+  /* --- AS 后选项弹窗：TYPE / SECRET 只读带入，其余键值可改 --- */
+  var kvCtx = null;
+
+  function kvRowHtml(o) {
+    return '<div class="kvrow edit"><input class="cell k" value="' + esc(o.k) + '" placeholder="键" aria-label="键">' +
+      '<input class="cell v" value="' + esc(o.v) + '" placeholder="值（留空 = 开关）" aria-label="值">' +
+      '<button class="mini" data-kvdel>删</button></div>';
+  }
+
+  function openOpts(i) {
+    var r = DB_ROWS[i];
+    if (!r) return;
+    kvCtx = i;
+    $("#kvTitle").textContent = "AS 后选项 · " + (r.alias || "未命名");
+    $("#kvHint").textContent = "TYPE / SECRET 由左两列带入，这里只放括号内其余键";
+    $("#kvBody").innerHTML =
+      '<div class="kvrow"><span class="k">TYPE</span><span class="fixv">' + esc(attachTypeOf(r) || "（duckdb 文件不带）") + "</span></div>" +
+      '<div class="kvrow"><span class="k">SECRET</span><span class="fixv">' + esc(r.secret || "（无）") + "</span></div>" +
+      (r.opts || []).map(kvRowHtml).join("") +
+      '<div class="kvnote">口令不要写这里：AS 前连接串里写 password=:pwd，密文走 pwd_enc</div>';
+    $("#kvBd").hidden = false;
+  }
+
+  function kvSave() {
+    if (kvCtx == null) return;
+    var r = DB_ROWS[kvCtx];
+    if (r) {
+      r.opts = $$("#kvBody .kvrow.edit").map(function (row) {
+        return { k: $("input.k", row).value.trim(), v: $("input.v", row).value.trim() };
+      }).filter(function (o) { return o.k; });
+    }
+    $("#kvBd").hidden = true;
+    kvCtx = null;
+    renderDbTables();
+    mgSay(r ? "选项已更新：" + (r.alias || "（未命名）") : "");
+  }
+
+  $("#kvAdd").addEventListener("click", function () {
+    $("#kvBody").insertAdjacentHTML("beforeend", kvRowHtml({ k: "", v: "" }));
+    var rows = $$("#kvBody .kvrow.edit");
+    if (rows.length) $("input.k", rows[rows.length - 1]).focus();
+  });
+  $("#kvBody").addEventListener("click", function (ev) {
+    var b = ev.target.closest ? ev.target.closest("[data-kvdel]") : null;
+    if (!b) return;
+    var row = b.closest(".kvrow");
+    if (row) row.remove();
+  });
+  $("#kvOk").addEventListener("click", kvSave);
+  $("#kvCancel").addEventListener("click", function () { $("#kvBd").hidden = true; kvCtx = null; });
+  $("#kvBd").addEventListener("mousedown", function (ev) {
+    if (ev.target === $("#kvBd")) { $("#kvBd").hidden = true; kvCtx = null; }
+  });
+
+  renderDbTables();
+
+  function plantDbRow(r) {
+    var t2 = r.data_type || "?", file = connKindOf(r) === "dbfile";
+    var sub = t2 + " · " + (file ? "库文件" : "连接") +
+      (r.mounted ? " · 已挂载 · " + (t2 === "duckdb" ? 42 : t2 === "sqlite" ? 12 : 86) + " 表" : "");
+    $("#fsrcSlot").innerHTML +=
+      '<div class="row l1 new">' +
+      '<span class="ic" style="color:#5C5C5C"><svg class="ic" style="width:10px;height:10px"><use href="#i-chev" xlink:href="#i-chev"/></svg></span>' +
+      '<span class="ic"><svg class="ic"><use href="' + (file ? "#i-file" : "#i-plug") + '" xlink:href="' + (file ? "#i-file" : "#i-plug") + '"/></svg></span>' +
+      '<span class="nm"><b>' + esc(r.alias) + "</b><i>" + esc(sub) + (r.mounted ? " · 已挂载" : " · 未挂载") + "</i></span>" +
+      '<span class="tail"><span class="pill' + (r.mounted ? " ok" : "") + '">' + (r.mounted ? "已挂载" : "未挂载") + "</span></span></div>" +
+      '<div class="row l2" style="opacity:.6"><span></span><span class="ic"><svg class="ic" style="width:12px;height:12px"><use href="#i-db" xlink:href="#i-db"/></svg></span>' +
+      '<span class="nm"><i>' + (r.mounted ? "已进 duckdb_databases() · 表按需展开" : "点开表时才 ATTACH · 现在不占实例") + "</i></span>" +
+      '<span class="tail"><span class="pill mono">' + esc(connKindOf(r) === "conn" ? "conn" : "dbfile") + "</span></span></div>";
+    var c = Number($("#srcCount").textContent) + 1;
+    $("#srcCount").textContent = String(c);
+    $("#stSrc").textContent = "源 " + c + " · 表 2 · 文件 1";
+  }
+
   function selectType(t) {
     state.type = t;
     $$(".type").forEach(function (el) {
@@ -1130,7 +2217,7 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
       el.classList.toggle("on", on);
       el.setAttribute("aria-checked", on ? "true" : "false");
     });
-    var sub = { db: "连接里的一个库，挂成 catalog", file: "文件或目录，建成视图读原文件" };
+    var sub = { db: "一次一个源：填表单，保存即试挂", file: "文件或目录，建成视图读原文件" };
     $("#dlgSub").textContent = sub[t];
     showStep(1);
   }
@@ -1158,6 +2245,18 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
         }, 220);
       }
     }, 90);
+  }
+
+  /* 数据库源第 2 步的「保存并试挂」：整表试挂，全绿才落登记 */
+  function saveDbStep() {
+    tryMount("#dbProbeBox");
+    var bad = DB_ROWS.filter(function (r) { return dbStatus(r).k !== "ok"; });
+    if (bad.length) {
+      say(bad.length + " 行挂不上：修好状态列标红的那几行再试");
+      return;
+    }
+    state.built = true;
+    closeDialog();
   }
 
   /* ---------- SQL：解析 / 执行 ---------- */
@@ -1190,45 +2289,21 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
 
   function build() {
     state.built = true;
+    if (state.type === "db") { state.built = true; closeDialog(); return; }
     var title = $("#doneTitle"), p = $("#step4 p"), recap = $("#recap");
-    if (state.type === "db") {
-      title.textContent = "已挂载 mysql_prod_shop";
-      p.innerHTML = '别名 <code>mysql_prod_shop</code>，挂了 <b style="color:var(--text)">public / reporting</b> 两个 schema。SQL 里写 <code>"mysql_prod_shop"."public"."orders"</code>；卸载时整库一起摘。';
-      recap.innerHTML =
-        '<div class="rr"><span>数据形态</span><b>源本 · catalog 直连</b></div>' +
-        '<div class="rr"><span>catalog</span><b>mysql_prod_shop</b></div>' +
-        '<div class="rr"><span>schema</span><b>public · reporting</b></div>' +
-        '<div class="rr"><span>表 / 视图</span><b>17 张</b></div>' +
-        '<div class="rr"><span>引擎扩展</span><b>mysql_scanner（已启用）</b></div>' +
-        '<div class="rr"><span>耗时</span><b>0.4 s</b></div>';
-      showStep(5);
-      return;
-    }
     if (state.customSql) {
-      if (state.type === "db") {
-        title.textContent = "已挂载 mysql_prod_shop";
-        p.innerHTML = '按编辑器里的 <code>ATTACH</code> 挂成 catalog，进了源段（直连，不复制数据）。凭据用的是连接里的会话级密码，没写项目 secret 目录。';
-        recap.innerHTML =
-          '<div class="rr"><span>来源</span><b>SQL（配置映射，已执行）</b></div>' +
-          '<div class="rr"><span>catalog</span><b>mysql_prod_shop · READ_ONLY</b></div>' +
-          '<div class="rr"><span>数据形态</span><b>源本 · 直连</b></div>' +
-          '<div class="rr"><span>引擎扩展</span><b>mysql_scanner（已具备）</b></div>' +
-          '<div class="rr"><span>语句</span><b>' + stmtCount() + " 条" + (state.sqlEdited ? "（已手改）" : "") + "</b></div>" +
-          '<div class="rr"><span>耗时</span><b>0.4 s</b></div>';
-      } else {
-        var cnt = csvCount(), rest = estimates().total - cnt;
-        title.textContent = "已建 " + cnt + " 张 csv + " + rest + " 张其它组";
-        p.innerHTML = '按编辑器里的语句落进 <code>src_sales_2024</code>，单元已登记成文件源。' +
-          (state.sqlEdited ? '这段 SQL 是<b style="color:var(--text)">手改过的</b>，向导里的形态不再生效。' : "这段 SQL 就是向导里那些选择的映射。");
-        recap.innerHTML =
-          '<div class="rr"><span>来源</span><b>SQL（配置映射，已执行）</b></div>' +
-          '<div class="rr"><span>schema</span><b>src_sales_2024</b></div>' +
-          '<div class="rr"><span>csv</span><b>' + (state.csvUnits.length ? state.csvUnits.map(function (u) { return u.name; }).join(" / ") : "sales_2024") + "</b></div>" +
-          '<div class="rr"><span>数据形态</span><b>' + (dsOf("csv") === "copy" ? "物化表 · 快照" : "视图 · 实时") + "</b></div>" +
-          '<div class="rr"><span>其它组</span><b>' + rest + " 张（随源整体登记）</b></div>" +
-          '<div class="rr"><span>语句</span><b>' + stmtCount() + " 条" + (state.sqlEdited ? "（已手改）" : "") + "</b></div>" +
-          '<div class="rr"><span>耗时</span><b>1.1 s</b></div>';
-      }
+      var cnt = csvCount(), rest = estimates().total - cnt;
+      title.textContent = "已建 " + cnt + " 张 csv + " + rest + " 张其它组";
+      p.innerHTML = '按编辑器里的语句落进 <code>src_sales_2024</code>，单元已登记成文件源。' +
+        (state.sqlEdited ? '这段 SQL 是<b style="color:var(--text)">手改过的</b>，向导里的形态不再生效。' : "这段 SQL 就是向导里那些选择的映射。");
+      recap.innerHTML =
+        '<div class="rr"><span>来源</span><b>SQL（配置映射，已执行）</b></div>' +
+        '<div class="rr"><span>schema</span><b>src_sales_2024</b></div>' +
+        '<div class="rr"><span>csv</span><b>' + (state.csvUnits.length ? state.csvUnits.map(function (u) { return u.name; }).join(" / ") : "sales_2024") + "</b></div>" +
+        '<div class="rr"><span>数据形态</span><b>' + (dsOf("csv") === "copy" ? "物化表 · 快照" : "视图 · 实时") + "</b></div>" +
+        '<div class="rr"><span>其它组</span><b>' + rest + " 张（随源整体登记）</b></div>" +
+        '<div class="rr"><span>语句</span><b>' + stmtCount() + " 条" + (state.sqlEdited ? "（已手改）" : "") + "</b></div>" +
+        '<div class="rr"><span>耗时</span><b>1.1 s</b></div>';
       showStep(5);
       return;
     }
@@ -1617,7 +2692,9 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
       $("#btnRun").textContent = "执行并发现产物";
     }
     $("#backdrop").hidden = false;
-    showStep(state.built ? 5 : 1);
+    // 已经挂过源再点「加源」：回到登记表，想要新源就点「加一行」
+    if (state.built && state.type === "db") renderDbTables();
+    showStep(state.built ? (state.type === "db" ? 2 : 5) : 1);
     var first = $(".type.on") || $(".type");
     first && first.focus();
   }
@@ -1625,7 +2702,16 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
     if (state.built && state.type === "file") plantNode();
     $("#backdrop").hidden = true;
     if (state.built) {
-      say(state.type === "file" ? "已加源：2024 销售月报" : "已挂载 mysql_prod_shop");
+      if (state.type === "db") {
+        var added = DB_ROWS.filter(function (r) { return r.mounted && !r.planted; });
+        added.forEach(plantDbRow);
+        added.forEach(function (r) { r.planted = true; });
+        say(added.length
+          ? "已在面板种出：" + added.map(function (r) { return r.alias; }).join("、") + "（密文已落项目库）"
+          : "登记已保存；没挂上的行不进面板");
+      } else {
+        say("已加源：2024 销售月报");
+      }
     } else {
       say("已取消，没有建任何东西");
     }
@@ -1646,8 +2732,9 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
         build();
         return;
       }
-      if (state.type === "file") { scan(); return; }
-      build();
+      // 数据库源两步：表单保存 = 试挂一次，挂了才落登记
+      if (state.type === "db") { saveDbStep(); return; }
+      scan();
       return;
     }
     if (state.step === 3) { showStep(4); return; }
@@ -1667,6 +2754,8 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
   document.addEventListener("keydown", function (ev) {
     if (ev.key !== "Escape") return;
     if (!$("#composeBd").hidden) return;
+    if (!$("#kvBd").hidden) { $("#kvBd").hidden = true; return; }
+    if (!$("#mgmtBd").hidden) { closeMgmt(); return; }
     if (!$("#backdrop").hidden) closeDialog();
   });
 
@@ -1731,9 +2820,15 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
     L.push("CREATE SCHEMA IF NOT EXISTS " + schema + ";");
     L.push("");
     if (form === "union") {
-      L.push("-- csv 合并（glob：目录里新增的 csv 自动带上）");
+      var pickedCsv = pickedFiles("csv"), allCsv = groupFiles("csv");
+      var wholeDir = pickedCsv.length === allCsv.length;
+      L.push(wholeDir
+        ? "-- csv 合并（glob：目录里新增的 csv 自动带上）"
+        : "-- csv 合并（只读勾选的 " + pickedCsv.length + "/" + allCsv.length + " 个，逐条列出）");
       L.push(kw + ' "' + schema + '"."sales_2024" AS');
-      L.push("SELECT * FROM read_csv('D:\\data\\sales-2024\\*.csv', header = true, union_by_name = true);");
+      L.push(wholeDir
+        ? "SELECT * FROM read_csv('D:\\data\\sales-2024\\*.csv', header = true, union_by_name = true);"
+        : "SELECT * FROM " + csvExpr(pickedCsv) + ";");
       L.push("");
     } else if (form === "units") {
       state.csvUnits.forEach(function (u) {
@@ -1757,18 +2852,19 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
         L.push("");
       }
     } else {
-      L.push("-- csv 每文件一表");
-      state.csvFiles.slice(0, 3).forEach(function (f) {
+      var pickedPer = pickedFiles("csv");
+      L.push("-- csv 每文件一表（勾选 " + pickedPer.length + "/" + groupFiles("csv").length + " 个）");
+      pickedPer.slice(0, 3).forEach(function (f) {
         L.push(kw + ' "' + schema + '"."' + f.replace(/\.csv$/, "") + '" AS SELECT * FROM ' + csvExpr([f]) + ";");
       });
-      L.push("-- … 其余 " + (state.csvFiles.length - 3) + " 条同形，略");
+      if (pickedPer.length > 3) L.push("-- … 其余 " + (pickedPer.length - 3) + " 条同形，略");
       L.push("");
     }
     L.push("-- 其它组按各自形态展开（示例只把 csv 写全）");
-    L.push("-- parquet ×" + ($('select[data-g="parquet"]').value === "union" ? 1 : 40) + " · read_parquet(...)");
-    L.push("-- excel ×" + (state.excel ? 3 : 0) + " · read_xlsx(...) · 每文件一表（不支持 union_by_name）");
-    L.push("-- json ×1 · read_json_auto(...)");
-    L.push("-- 日志 ×8 · read_text(...) + unnest(string_split_regex(content, '\\r?\\n'))");
+    L.push("-- parquet ×" + ($('select[data-g="parquet"]').value === "union" ? Math.min(1, pickedCount("parquet")) : pickedCount("parquet")) + " · read_parquet(...)");
+    L.push("-- excel ×" + (state.excel ? pickedCount("xlsx") : 0) + " · read_xlsx(...) · 每文件一表（不支持 union_by_name）");
+    L.push("-- json ×" + (pickedCount("json") ? 1 : 0) + " · read_json_auto(...)");
+    L.push("-- 日志 ×" + pickedCount("text") + " · read_text(...) + unnest(string_split_regex(content, '\\r?\\n'))");
     return L.join("\n");
   }
 
@@ -1802,8 +2898,8 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
         "语句在允许清单内（ATTACH）；没有 DROP、没有写项目外路径。", "可执行"));
       rows.push(sqlRow("info", "info", "需要引擎扩展 <code>mysql_scanner</code>",
         "已启用；没装时这里变「缺扩展」并给一键启用，不会先执行再失败。", "已具备"));
-      rows.push(sqlRow("warn", "warn", "凭据是会话级",
-        "用的是连接里的密码，只在本次连接有效；要项目级持久，才写 <code>CREATE SECRET</code>（PERSISTENT）。"));
+      rows.push(sqlRow("warn", "warn", "凭据是临时 secret",
+        "挂载前用密文现拼 <code>CREATE OR REPLACE TEMPORARY SECRET</code>，<code>DETACH</code> 后立刻 <code>DROP</code>；不写 secret 目录，重启由密文重建。"));
     } else {
       rows.push(sqlRow("ok", "check", "将创建 <em>1 个 schema</em>（<code>src_sales_2024</code>）+ <em>" + csvCount() + " 张 csv 产物</em>",
         "合并 / 编排 / 其他都按配置落成语句；没有 DROP、没有写项目外路径。", "可执行"));
@@ -1923,6 +3019,98 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
     });
   });
 
+  /* ---------- 挑文件：组只是分类，导入粒度在文件 ---------- */
+  var fpGroup = "csv";
+
+  function unitOf(f) {
+    var hit = state.csvUnits.filter(function (u) { return u.files.indexOf(f) >= 0; })[0];
+    return hit ? hit.name : "";
+  }
+
+  function fpFiltered() {
+    var q = $("#fpSearch").value.trim().toLowerCase();
+    return groupFiles(fpGroup).filter(function (f) { return !q || f.toLowerCase().indexOf(q) >= 0; });
+  }
+
+  function openPicker(g) {
+    fpGroup = g;
+    $("#fpSearch").value = "";
+    renderPicker();
+    $("#fpickBd").hidden = false;
+    $("#fpSearch").focus();
+  }
+
+  function closePicker(ok) {
+    $("#fpickBd").hidden = true;
+    paintEstimates();
+    if (ok) {
+      say(pickedCount(fpGroup) + " / " + groupFiles(fpGroup).length + " 个文件会被读");
+    }
+  }
+
+  function renderPicker() {
+    var m = FILE_META[fpGroup], all = groupFiles(fpGroup), list = fpFiltered();
+    $("#fpSub").textContent = m.label + " · " + all.length + " 个文件" + (fpGroup === "nondata" ? " · 默认不读" : "");
+    $("#fpList").innerHTML = list.length ? list.map(function (f) {
+      var on = isPicked(fpGroup, f), tag = fpGroup === "csv" ? unitOf(f) : "";
+      return '<label class="frow' + (on ? "" : " off") + '"><input type="checkbox" class="cbx" data-f="' + f + '"' + (on ? " checked" : "") + '>' +
+        '<span class="fp">' + f + '</span><span class="fz">' + m.size + '</span>' +
+        '<span class="ftag">' + tag + '</span></label>';
+    }).join("") : '<div class="fempty">没有匹配的文件</div>';
+
+    $$("#fpList input[data-f]").forEach(function (c) {
+      c.addEventListener("change", function () {
+        var f = c.dataset.f, cur = state.picked[fpGroup].slice(), i = cur.indexOf(f);
+        if (c.checked && i < 0) cur.push(f);
+        if (!c.checked && i >= 0) cur.splice(i, 1);
+        // 按扫描顺序存，读的顺序不随点击顺序变
+        setPicked(fpGroup, groupFiles(fpGroup).filter(function (x) { return cur.indexOf(x) >= 0; }));
+        c.closest(".frow").classList.toggle("off", !c.checked);
+        paintPickerSum();
+        paintEstimates();
+      });
+    });
+    paintPickerSum();
+  }
+
+  function paintPickerSum() {
+    $("#fpSum").textContent = "已选 " + pickedCount(fpGroup) + " / " + groupFiles(fpGroup).length + " · 没勾的不读、不建表";
+  }
+
+  $$(".fcount").forEach(function (b) {
+    b.addEventListener("click", function () { openPicker(b.dataset.files); });
+  });
+  $("#fpSearch").addEventListener("input", renderPicker);
+  $("#fpAll").addEventListener("click", function () {
+    setPicked(fpGroup, groupFiles(fpGroup));
+    renderPicker();
+    paintEstimates();
+    say("全选 " + groupFiles(fpGroup).length + " 个");
+  });
+  $("#fpNone").addEventListener("click", function () {
+    setPicked(fpGroup, []);
+    renderPicker();
+    paintEstimates();
+    say("一个都不读（这一组会变成 0）");
+  });
+  $("#fpOnly").addEventListener("click", function () {
+    var keep = fpFiltered();
+    if (keep.length === groupFiles(fpGroup).length) { say("先在上面搜一下，再点「仅选匹配」"); return; }
+    setPicked(fpGroup, keep);
+    renderPicker();
+    paintEstimates();
+    say("只读匹配的 " + keep.length + " 个");
+  });
+  $("#fpX").addEventListener("click", function () { closePicker(false); });
+  $("#fpCancel").addEventListener("click", function () { closePicker(false); });
+  $("#fpOk").addEventListener("click", function () { closePicker(true); });
+  $("#fpickBd").addEventListener("mousedown", function (ev) {
+    if (ev.target === $("#fpickBd")) closePicker(false);
+  });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape" && !$("#fpickBd").hidden) { ev.stopPropagation(); closePicker(false); }
+  }, true);
+
   /* ---------- 自定义编排：独立弹窗 ---------- */
   var csvForm = $('select[data-g="csv"]');
   csvForm.addEventListener("change", function () {
@@ -1942,7 +3130,7 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
 
   function openCompose() {
     if (!state.csvUnits.length) {
-      state.csvUnits = [{ name: "sales_q1", files: state.csvFiles.slice(0, 3) }];
+      state.csvUnits = [{ name: "sales_q1", files: pickedFiles("csv").slice(0, 3) }];
     }
     state.cTab = 0;
     renderCompose();
@@ -1954,7 +3142,7 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
     if (ok) {
       csvForm.value = "units";
       paintEstimates();
-      say("编排完成：" + state.csvFiles.length + " 个文件 → " + csvCount() + " 张表");
+      say("编排完成：" + pickedFiles("csv").length + " 个文件 → " + csvCount() + " 张表");
     } else {
       if (!state.csvUnits.length) csvForm.value = "per_file";
       paintEstimates();
@@ -2040,9 +3228,9 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
       });
     }
 
-    $("#cdSub").textContent = "csv / tsv · " + state.csvFiles.length + " 个文件";
+    $("#cdSub").textContent = "csv / tsv · " + pickedFiles("csv").length + " 个文件";
     var total = state.csvUnits.length + (pool.length ? (state.poolMode === "union" ? 1 : pool.length) : 0);
-    $("#cdSum").textContent = state.csvFiles.length + " 个文件 → " + total + " 张（" + state.csvUnits.length +
+    $("#cdSum").textContent = pickedFiles("csv").length + " 个文件 → " + total + " 张（" + state.csvUnits.length +
       " 个单元 + 其他 " + (pool.length ? (state.poolMode === "union" ? "1 张合并" : pool.length + " 张") : "0") + "）";
   }
 
@@ -2061,6 +3249,5 @@ table.mapcols input.mname:focus{border-color:var(--coral-line)}
   showStep(1);
   openDialog();
 })();
-</script>
-</body>
+</script></body>
 </html>
