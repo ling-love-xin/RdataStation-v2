@@ -376,13 +376,22 @@ Rust 导入（`crates/store/src/persistence/legacy_import.rs`），进项目时�
 | S1 | 迁移 047–049 | 已提交 |
 | S2 | 三张表的 DAO | 已提交 |
 | S3 | `keys_enc` 编解码 + 13 类 `SecretProfile` | 已提交 |
-| S4 | `SecretRuntime`（临时 secret 生命周期） | 已提交（**未接会话**） |
-| S5 | ATTACH 生成 + 重放计划 | 已提交（plan 层，**未接会话**） |
-| S6 | 两 tab 登记页模型 + 只读视图 | 已提交（**未接 `AddSourceWindow`**） |
+| S4 | `SecretRuntime`（临时 secret 生命周期） | 已提交，**已接会话**（`attach_mount` 先 `harden` 再 `acquire`） |
+| S5 | ATTACH 生成 + 重放计划 | 已提交，**已接会话**（`bootstrap::replay_project` 进项目即重放） |
+| S6 | 两 tab 登记页模型 + 只读视图 | 已提交，**已接 `AddSourceWindow`**（登记页为默认页，行内 挂载/卸载/修改/停用/删除，凭据增改删） |
 | S7 | 文件层 `enabled` + 云根指名协议 | 已提交 |
 | S8a | 旧密文导入新两表 | 已提交 |
-| S8b | 物理退役旧表 + 63 处调用点 | **阻塞**：`components/data_objects*` 属他人 WIP |
-| S9 | 合 main / 0.2.21 / 删分支 | 待 S6 接线与 8 条手工验收之后 |
+| S8b | 物理退役旧表 + 63 处调用点 | **未开始**：`analysis_sources` 与 `AnalysisMountKind` 仍在用（面板 / 编辑器通道 / 重启探针） |
+| S9 | 合 main / 0.2.21 / 删分支 | 待 8 条手工验收（需真机跑起来点） |
 
-S4/S5/S6 都停在"零件齐、没插电"：真实调用点是 `data_objects_load::mount_network_source_as`
-与 `AddSourceWindow::render`，两处都在别人正在改的 WIP 里。WIP 一落地，接线是一刀的事（< 200 行）。
+接线后的三条闭环（2026-12-20）：
+
+1. **进项目** → `lifecycle` 先 `publish_project` → `legacy_import` → `bootstrap::replay_project`
+   （只挑 `enabled`，逐行独立成败，失败写 `analysis_mount_state.last_error`，不挡进项目）；
+2. **窗口手挂** → 行内「挂载」→ `attach_mount::mount_row`（`DETACH` → 临时 secret → `ATTACH`
+   → `mark_mounted(fingerprint)`），失败把**生成的 SQL** 一起写进消息区；
+3. **窗口手卸** → 行内「卸载」→ `DETACH` + `release(secret)` + `mark_unmounted`。
+
+仍未接的一处：向导「增加源」最后一步走的是**旧**连接/文件源通道，登记行要等向导收口改造
+（= S8b 的一部分）才由"加源"写入 `analysis_attach_sources`；当前登记行来自 047 回填与
+`legacy_import`，以及窗口里对已有行的增删改。
