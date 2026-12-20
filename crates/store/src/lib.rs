@@ -10,6 +10,7 @@
 pub mod logging;
 pub mod migration;
 pub mod persistence;
+pub mod secret_profile;
 
 pub mod duckdb_config;
 pub mod duckdb_names;
