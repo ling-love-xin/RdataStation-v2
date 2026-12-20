@@ -252,6 +252,20 @@ pub fn update(
     })
 }
 
+/// 只改「根路径」：登记行改了根，产物要重建才有意义，SQL 不动（与 [`set_sql`] 分开）。
+pub fn set_roots(conn: &Connection, id: &str, roots: &[String]) -> Result<bool, CoreError> {
+    ensure_tables(conn)?;
+    let roots_json = serde_json::to_string(roots)
+        .map_err(|error| storage_err("set_roots", format!("根路径存成 JSON 失败：{error}")))?;
+    conn.execute(
+        "UPDATE analysis_file_sources SET roots_json = ?2, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?1",
+        params![id, roots_json],
+    )
+    .map(|n| n > 0)
+    .map_err(|e| storage_err("set_roots", e.to_string()))
+}
+
 /// 只改「源定义 SQL」（手改 / 按资产重建之后调用）。返回是否命中一行。
 ///
 /// 与 [`update`] 分开：改 SQL 不该顺带改显示名或产物数，调用点也完全不同。
@@ -494,6 +508,29 @@ mod tests {
                 .map(|r| r.id),
             Some(a.id.clone())
         );
+    }
+
+    /// `set_roots` 只改根路径：显示名 / 选项 / schema / SQL 都不许被顺带改掉
+    /// （登记行表单里"改根路径"与"改名字"是两次独立写）。
+    #[test]
+    fn set_roots_touches_only_roots() {
+        let c = conn();
+        let mut a = row("根路径测试", "src_roots");
+        a.sql_text = "SELECT 1".to_string();
+        insert(&c, &a).expect("insert");
+
+        let new_roots = vec![r"D:\data\b".to_string(), r"D:\data\c".to_string()];
+        assert!(set_roots(&c, &a.id, &new_roots).expect("set_roots"));
+
+        let got = find(&c, &a.id).expect("find").expect("row");
+        assert_eq!(got.roots, new_roots);
+        assert_eq!(got.display_name, "根路径测试");
+        assert_eq!(got.schema_name, "src_roots");
+        assert_eq!(got.options_json, r#"{"recurse":true}"#);
+        assert_eq!(got.sql_text, "SELECT 1");
+
+        assert!(!set_roots(&c, "src_missing", &new_roots).expect("missing"),
+            "不存在的行要回 false，不能当成功");
     }
 
     #[test]
