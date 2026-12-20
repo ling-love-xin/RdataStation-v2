@@ -82,6 +82,12 @@ impl WorkbenchView {
                         report.unlinked.len(),
                         report.unlinked.join(", ")
                     ),
+                    // 来源连接查不到（连接可能已删）：行里还留着 ATTACH 原文，删不删由用户决定。
+                    Ok(report) if !report.broken.is_empty() => tracing::info!(
+                        "登记对账：{} 行的来源连接查不到（{}）——只报不删",
+                        report.broken.len(),
+                        report.broken.join(", ")
+                    ),
                     Ok(_) => {}
                     Err(error) => tracing::warn!("登记对账失败（不挡进项目）：{error}"),
                 }
