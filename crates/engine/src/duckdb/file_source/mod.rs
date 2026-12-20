@@ -10,6 +10,7 @@
 //! 与结果集 / 载入那条 `process` 会话分开，避免互相挪 `search_path`。
 
 pub mod builtin;
+pub mod cloud;
 pub mod install;
 pub mod lock;
 pub mod model;
@@ -20,6 +21,7 @@ pub use builtin::{
     BuiltinAsset, BuiltinFile, BuiltinPlanItem, BuiltinScope, merge_same_name, merged_table,
     plan_builtin, prefix_for,
 };
+pub use cloud::{CloudRoot, classify_root, is_cloud, missing_credential_message};
 pub use install::{
     install, list_objects, list_source_objects, run_sql, schema_exists, uninstall,
 };

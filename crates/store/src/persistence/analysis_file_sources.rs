@@ -71,6 +71,7 @@ pub fn ensure_tables(conn: &Connection) -> Result<(), CoreError> {
             options_json  TEXT NOT NULL DEFAULT '{}',
             sql_text      TEXT NOT NULL DEFAULT '',
             table_count   INTEGER NOT NULL DEFAULT 0,
+            enabled       INTEGER NOT NULL DEFAULT 1,
             created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
@@ -80,10 +81,18 @@ pub fn ensure_tables(conn: &Connection) -> Result<(), CoreError> {
             ON analysis_file_sources(display_name);",
     )
     .map_err(|e| storage_err("ensure_tables", e.to_string()))?;
-    // 老库（只跑过 045）补列：SQLite 没有 ADD COLUMN IF NOT EXISTS，按 `PRAGMA` 先看再补。
-    if !has_sql_text_column(conn)? {
+    // 老库补列：SQLite 没有 ADD COLUMN IF NOT EXISTS，按 `PRAGMA` 先看再补。
+    if !has_column(conn, "sql_text")? {
         conn.execute(
             "ALTER TABLE analysis_file_sources ADD COLUMN sql_text TEXT NOT NULL DEFAULT ''",
+            [],
+        )
+        .map_err(|e| storage_err("ensure_tables", e.to_string()))?;
+    }
+    // 迁移 050 补的停用位（老库与新建库都要有）
+    if !has_column(conn, "enabled")? {
+        conn.execute(
+            "ALTER TABLE analysis_file_sources ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1",
             [],
         )
         .map_err(|e| storage_err("ensure_tables", e.to_string()))?;
@@ -91,7 +100,7 @@ pub fn ensure_tables(conn: &Connection) -> Result<(), CoreError> {
     Ok(())
 }
 
-fn has_sql_text_column(conn: &Connection) -> Result<bool, CoreError> {
+fn has_column(conn: &Connection, wanted: &str) -> Result<bool, CoreError> {
     let mut statement = conn
         .prepare("PRAGMA table_info(analysis_file_sources)")
         .map_err(|e| storage_err("table_info", e.to_string()))?;
@@ -99,7 +108,7 @@ fn has_sql_text_column(conn: &Connection) -> Result<bool, CoreError> {
         .query_map([], |row| row.get::<_, String>(1))
         .map_err(|e| storage_err("table_info", e.to_string()))?;
     for name in names {
-        if name.map_err(|e| storage_err("table_info", e.to_string()))? == "sql_text" {
+        if name.map_err(|e| storage_err("table_info", e.to_string()))? == wanted {
             return Ok(true);
         }
     }
@@ -261,6 +270,69 @@ pub fn set_sql(conn: &Connection, id: &str, sql: &str) -> Result<bool, CoreError
     )
     .map(|n| n > 0)
     .map_err(|e| storage_err("set_sql", e.to_string()))
+}
+
+/// 读一行的停用位（`None` = 行不存在）。
+///
+/// **不进 `FileSourceRow`**：那会把 `enabled` 塞进面板 mock 造行的结构体字面量里，
+/// 让"停用"这一个布尔值牵连一整片构造点。停用位只在需要它的两处读：
+/// 启动重放（要先筛 `enabled`）与登记页（要画状态）。
+pub fn enabled_of(conn: &Connection, id: &str) -> Result<Option<bool>, CoreError> {
+    ensure_tables(conn)?;
+    conn.query_row(
+        "SELECT enabled FROM analysis_file_sources WHERE id = ?1",
+        params![id],
+        |row| row.get::<_, i64>(0),
+    )
+    .optional()
+    .map(|found| found.map(|flag| flag != 0))
+    .map_err(|e| storage_err("enabled_of", e.to_string()))
+}
+
+/// 全部「启用」的 id（启动重放只挑这些）。顺序不定，调用方自己排序。
+pub fn enabled_ids(conn: &Connection) -> Result<Vec<String>, CoreError> {
+    ensure_tables(conn)?;
+    let mut stmt = conn
+        .prepare("SELECT id FROM analysis_file_sources WHERE enabled <> 0 ORDER BY display_name")
+        .map_err(|e| storage_err("enabled_ids_prepare", e.to_string()))?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|e| storage_err("enabled_ids_query", e.to_string()))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| storage_err("enabled_ids_row", e.to_string()))
+}
+
+/// 整表的 id → 停用位（登记页一次读全，省得逐行查）。
+pub fn enabled_map(conn: &Connection) -> Result<std::collections::BTreeMap<String, bool>, CoreError> {
+    ensure_tables(conn)?;
+    let mut stmt = conn
+        .prepare("SELECT id, enabled FROM analysis_file_sources")
+        .map_err(|e| storage_err("enabled_map_prepare", e.to_string()))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0))
+        })
+        .map_err(|e| storage_err("enabled_map_query", e.to_string()))?;
+    let mut out = std::collections::BTreeMap::new();
+    for row in rows {
+        let (id, enabled) = row.map_err(|e| storage_err("enabled_map_row", e.to_string()))?;
+        out.insert(id, enabled);
+    }
+    Ok(out)
+}
+
+/// 停用 / 启用（停用只影响启动重放，不删行、不删产物）。返回是否命中一行。
+///
+/// 与源层登记 `analysis_attach_sources.enabled` 同一语义，面板把两处的"停用"画成同一种状态。
+pub fn set_enabled(conn: &Connection, id: &str, enabled: bool) -> Result<bool, CoreError> {
+    ensure_tables(conn)?;
+    conn.execute(
+        "UPDATE analysis_file_sources SET enabled = ?2, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?1",
+        params![id, i64::from(enabled)],
+    )
+    .map(|n| n > 0)
+    .map_err(|e| storage_err("set_enabled", e.to_string()))
 }
 
 /// 内置源（项目文件 / 全局资产）的 schema 名是保留字，不可移除、不与用户源抢名。
@@ -428,6 +500,29 @@ mod tests {
                 .map(|r| r.id),
             Some(a.id.clone())
         );
+    }
+
+    #[test]
+    fn enabled_defaults_true_and_toggles() {
+        let c = conn();
+        let a = row("停用测试", "src_off");
+        insert(&c, &a).expect("insert");
+        assert_eq!(enabled_of(&c, &a.id).expect("read"), Some(true), "默认启用");
+        assert_eq!(enabled_ids(&c).expect("ids"), vec![a.id.clone()]);
+        assert!(set_enabled(&c, &a.id, false).expect("disable"));
+        assert_eq!(enabled_of(&c, &a.id).expect("read"), Some(false), "停用要落库");
+        assert!(enabled_ids(&c).expect("ids").is_empty(), "停用不进重放清单");
+        assert_eq!(
+            enabled_map(&c).expect("map").get(&a.id).copied(),
+            Some(false),
+            "登记页按 id 取停用位"
+        );
+        // 停用不删行：列表里还在（面板据此画"已停用"）
+        assert_eq!(list(&c).expect("list").len(), 1);
+        assert!(set_enabled(&c, &a.id, true).expect("enable"));
+        assert_eq!(enabled_of(&c, &a.id).expect("read"), Some(true));
+        assert!(!set_enabled(&c, "fsrc_missing", true).expect("miss"), "未命中返回 false");
+        assert_eq!(enabled_of(&c, "fsrc_missing").expect("read"), None);
     }
 
     #[test]

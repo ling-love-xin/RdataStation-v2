@@ -50,6 +50,15 @@ pub fn scan(draft: &Draft) -> ScanReport {
     let mut excluded_dirs = 0usize;
 
     for root in &roots {
+        // 云根（s3:// / gs:// / az:// / https:// …）：文件源不持凭据，会话里有没有匹配的
+        // 云秘密由上层负责；这里只把"该建哪一类秘密"说清楚，别让用户看到"换机了"的误导。
+        if let Some(cloud) = super::cloud::classify_root(root) {
+            report.issues.push(Issue::error(format!(
+                "云根不能本地扫描：{root} 属于 {} 协议，需要在「增加秘密」里建一条 {} 类型的秘密（scope 形如 {}）后按 SQL 读取",
+                cloud.scheme, cloud.secret_type, cloud.scope_hint
+            )));
+            continue;
+        }
         let path = Path::new(root);
         let metadata = match fs::symlink_metadata(path) {
             Ok(metadata) => metadata,
@@ -673,6 +682,23 @@ mod tests {
             .issues
             .iter()
             .any(|issue| issue.level == IssueLevel::Error));
+    }
+
+    #[test]
+    fn cloud_root_names_the_protocol_instead_of_machine_move() {
+        let mut draft = Draft::empty();
+        draft.roots = vec!["s3://lake/2024/".to_string()];
+        let report = scan(&draft);
+        assert!(report.groups.is_empty());
+        let text = report
+            .issues
+            .iter()
+            .map(|issue| issue.message.clone())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(text.contains("s3 协议"), "要指名协议：{text}");
+        assert!(text.contains("s3 类型的秘密"), "要指名该建哪类秘密：{text}");
+        assert!(!text.contains("换机"), "别再让用户以为是自己搬了目录：{text}");
     }
 
     #[test]
