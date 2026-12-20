@@ -195,7 +195,7 @@ mod tests {
 
         let outcome = super::run(&request).expect("分析真跑通");
         assert_eq!(outcome.bridged_rows, 3);
-        assert!(outcome.table_name.starts_with("tmp_q_"), "实际 {}", outcome.table_name);
+        assert!(!outcome.table_name.starts_with("tmp_"), "结果集去前缀: {}", outcome.table_name);
         assert_eq!(outcome.table.row_count(), 1);
         assert_eq!(outcome.table.rows()[0][0].as_text(), "3");
 

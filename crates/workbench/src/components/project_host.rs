@@ -472,7 +472,11 @@ mod tests {
             "test",
         )
         .expect("建表");
-        assert!(table.starts_with("tmp_q_"), "命名口径（D54）：{table}");
+        // Query 档去前缀命名：`result_<时间戳>_<随机>`，身份靠登记表 owner（process）识别。
+        assert!(
+            table.starts_with("result_"),
+            "命名口径（D54）：{table}"
+        );
         assert!(
             live_query_temp_tables().contains(&table),
             "前置条件：临时表应当已建好"
