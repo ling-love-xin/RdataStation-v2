@@ -46,6 +46,8 @@ mod manager;
 mod metrics;
 mod probe;
 mod search;
+/// 临时 secret 运行时（凭据 → `CREATE OR REPLACE TEMPORARY SECRET`，见 add-source-registry.md §4）
+pub mod secret_runtime;
 pub mod temp_table;
 pub mod transfer;
 
