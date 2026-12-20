@@ -1,9 +1,14 @@
 //! 分析源登记（**只读投影**，052 起）
 //!
-//! 052 删掉了旧表 `analysis_sources`。登记的唯一真相是两张表：
+//! 052 删掉了旧表 `analysis_sources`。登记的真相是两张表：
 //!
-//! - `analysis_attach_sources`：一行 = 一条 ATTACH 原文（别名唯一索引在这张表上）；
-//! - `connections.analysis_alias`：连接侧的「已写入分析源」标识（非空 = 已写入，值 = 别名）。
+//! - `analysis_attach_sources`：一行 = 一条 ATTACH 原文（别名唯一索引在这张表上），
+//!   053 起自带 `conn_id`（这行来自哪条连接；空 = 手写行）；
+//! - `connections.analysis_alias`：**项目级**连接侧的「已写入分析源」标识（非空 = 已写入，值 = 别名）。
+//!
+//! 为什么要两处：项目级连接（`P_*`）的标识能存在项目库的连接表上；全局连接（`G_*`，记录在
+//! `global.db`）在项目库里没有那一列可写——它的「已写入**本项目**的分析源」事实就是登记行本身
+//! （跨项目不该共用一个别名，所以不往 global.db 写标识）。
 //!
 //! 本模块只剩三件事：
 //!
@@ -27,12 +32,29 @@ use shared::error::{CoreError, StorageError};
 static ALIASES_BY_CONN: std::sync::LazyLock<RwLock<HashMap<String, String>>> =
     std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
 
-/// 从**连接信息表**重建快照（052 起「已写入分析源」= `connections.analysis_alias` 非空）。
+/// 从两张表重建快照：登记行的 `conn_id`（含全局连接）+ 项目级连接的 051 标识。
+///
+/// 登记行是「已写入分析源」的本义；051 那一列是项目级连接的便捷视图（行丢了对账会补，
+/// 补之前快照也不该装作没登记，所以两处都读）。
 pub fn publish_from_connections(conn: &Connection) {
     let mut map = ALIASES_BY_CONN
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     map.clear();
+
+    // 1. 登记行自带的来源连接（G_ / P_ 一视同仁）
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT conn_id, alias FROM analysis_attach_sources
+          WHERE conn_id IS NOT NULL AND conn_id <> ''",
+    ) && let Ok(rows) = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    }) {
+        for (conn_id, alias) in rows.flatten() {
+            map.insert(conn_id, alias);
+        }
+    }
+
+    // 2. 项目级连接的标识（行可能还没补回来，这里仍算已登记）
     let Ok(mut stmt) = conn.prepare(
         "SELECT id, analysis_alias FROM connections
          WHERE analysis_alias IS NOT NULL AND analysis_alias <> ''",
@@ -45,7 +67,7 @@ pub fn publish_from_connections(conn: &Connection) {
         return;
     };
     for (conn_id, alias) in rows.flatten() {
-        map.insert(conn_id, alias);
+        map.entry(conn_id).or_insert(alias);
     }
 }
 
@@ -86,8 +108,14 @@ pub fn registered_connections() -> Vec<(String, String)> {
     rows
 }
 
-/// 这条连接在**连接信息表**上的「已写入分析源」标识（非空 = 已写入，值 = 别名）。
+/// 这条连接在**本项目**里的别名（登记行 → 051 标识，两级）。
+///
+/// 先认登记行的 `conn_id`（053）：全局连接（`G_*`）在项目库里没有连接表那一列，
+/// 它的别名只存在于登记行；项目级连接两处应当一致，行在就以行为准。
 pub fn analysis_alias_of(conn: &Connection, conn_id: &str) -> Option<String> {
+    if let Ok(Some(row)) = crate::persistence::attach_sources::find_by_conn(conn, conn_id) {
+        return Some(row.alias);
+    }
     conn.query_row(
         "SELECT analysis_alias FROM connections WHERE id = ?1",
         params![conn_id],
@@ -101,7 +129,9 @@ pub fn analysis_alias_of(conn: &Connection, conn_id: &str) -> Option<String> {
 
 /// 写/清这条连接的「已写入分析源」标识（`None` = 撤登记）。
 ///
-/// 只动连接表那一列；登记行本身在 `analysis_attach_sources`，两处由写入点一起改。
+/// 只动**项目库连接表**那一列。全局连接（`G_*`）在项目库里没有这一行：它的标识就是登记行
+/// 本身（行已由调用方写好 / 删好），这里按"没有列可写"收尾，不当作失败——
+/// 否则加源向导会出现「挂上了、行也写了，却报标识写失败」。
 pub fn set_analysis_alias(
     conn: &Connection,
     conn_id: &str,
@@ -114,6 +144,12 @@ pub fn set_analysis_alias(
         )
         .map_err(|e| storage_err("set_analysis_alias", e.to_string()))?;
     if changed == 0 {
+        // 全局连接：登记行在（或刚被删）就是它该有的状态，没有列可写。
+        let has_own_row =
+            crate::persistence::attach_sources::find_by_conn(conn, conn_id).unwrap_or(None).is_some();
+        if has_own_row || alias.is_none() {
+            return Ok(());
+        }
         return Err(storage_err(
             "set_analysis_alias",
             format!("连接不存在：{conn_id}"),
@@ -198,7 +234,7 @@ pub struct AnalysisSourceRow {
     /// 展示名（连接名 / 文件名）。
     pub name: String,
     pub kind: AnalysisSourceKind,
-    /// `kind = Conn` 时由 `connections.analysis_alias` 反查出来的连接 id。
+    /// `kind = Conn` 时的来源连接 id（登记行的 `conn_id`；旧行回落到 051 标识）。
     pub connection_id: Option<String>,
     /// `kind = DbFile` 时的本体绝对路径（取自 `attach_before`）。
     pub path: Option<String>,
@@ -233,6 +269,8 @@ fn ensure_primary(conn: &Connection) -> Result<(), CoreError> {
 ///
 /// 读不懂的 `conn_kind` 跳过并 warn：让面板少一行，而不是把一条读不懂的行硬塞进树里。
 pub fn list(conn: &Connection) -> Result<Vec<AnalysisSourceRow>, CoreError> {
+    // 053 的 `conn_id` 列没跑过迁移时也要能读：先让登记表补齐（幂等建表 + 补列）。
+    crate::persistence::attach_sources::ensure_tables(conn)?;
     // 项目库还没跑过迁移时 `connections` 可能不存在：那样就只读登记表本身
     // （连接 id 是投影出来的补充信息，不该因它缺表让整棵树读不出来）。
     let has_connections: bool = conn
@@ -243,14 +281,15 @@ pub fn list(conn: &Connection) -> Result<Vec<AnalysisSourceRow>, CoreError> {
         )
         .unwrap_or(false);
     let sql = if has_connections {
-        "SELECT a.id, a.display_name, a.conn_kind, c.id,
+        "SELECT a.id, a.display_name, a.conn_kind,
+                CASE WHEN a.conn_kind = 'conn' THEN COALESCE(a.conn_id, c.id) END,
                 CASE WHEN a.conn_kind = 'dbfile' THEN a.attach_before END,
                 a.alias, a.created_at, a.updated_at
            FROM analysis_attach_sources a
            LEFT JOIN connections c ON c.analysis_alias = a.alias
           ORDER BY a.alias"
     } else {
-        "SELECT a.id, a.display_name, a.conn_kind, NULL,
+        "SELECT a.id, a.display_name, a.conn_kind, a.conn_id,
                 CASE WHEN a.conn_kind = 'dbfile' THEN a.attach_before END,
                 a.alias, a.created_at, a.updated_at
            FROM analysis_attach_sources a
@@ -370,4 +409,92 @@ pub fn set_primary(conn: &Connection, alias: Option<&str>) -> Result<(), CoreErr
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    //! 全局连接（`G_*`）在项目库里的投影：没有 051 那一列可写，事实就是登记行本身。
+
+    use super::*;
+    use crate::migration::{MigrationManager, MigrationType};
+
+    fn migrated() -> (Connection, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "rds_analysis_sources_{}_{}",
+            std::process::id(),
+            uuid_like()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_path = dir.join("project.db");
+        MigrationManager::new()
+            .migrate(&db_path, MigrationType::ProjectMeta)
+            .expect("项目库迁移应能跑");
+        (Connection::open(&db_path).expect("open"), dir)
+    }
+
+    fn uuid_like() -> u128 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    }
+
+    fn conn_row(conn_id: &str, alias: &str) -> crate::persistence::attach_sources::AttachSourceRow {
+        let mut row = crate::persistence::attach_sources::AttachSourceRow::draft(
+            format!("src_{alias}"),
+            alias,
+        );
+        row.data_type = "postgres".to_string();
+        row.conn_kind = "conn".to_string();
+        row.display_name = "全局库".to_string();
+        row.attach_before = "host=10.0.0.9 port=5432 user=rds dbname=shop".to_string();
+        row.conn_id = Some(conn_id.to_string());
+        row
+    }
+
+    #[test]
+    fn global_connection_row_projects_its_connection_id_and_counts_as_registered() {
+        let (c, dir) = migrated();
+        crate::persistence::attach_sources::insert(&c, &conn_row("G_conn_shop", "g_shop"))
+            .expect("写登记行");
+
+        // 项目库 connections 里没有 G_conn_shop —— 走登记行的 conn_id
+        let rows = list(&c).expect("list");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].connection_id.as_deref(), Some("G_conn_shop"));
+
+        assert_eq!(analysis_alias_of(&c, "G_conn_shop").as_deref(), Some("g_shop"));
+
+        // 没有列可写，但行在 = 标识成立，不应当报失败
+        set_analysis_alias(&c, "G_conn_shop", Some("g_shop")).expect("全局连接标识不该报错");
+        set_analysis_alias(&c, "G_conn_shop", None).expect("清标识按幂等收尾");
+
+        publish_from_connections(&c);
+        assert_eq!(alias_for_connection("G_conn_shop").as_deref(), Some("g_shop"));
+        assert!(is_registered("G_conn_shop"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dbfile_row_never_projects_a_connection_id() {
+        let (c, dir) = migrated();
+        // 一条项目级连接，标识是 `wh`；同时有一行库文件恰好也叫 `wh`（别名相撞的历史脏数据）
+        c.execute(
+            "INSERT INTO connections (id, name, driver, analysis_alias) VALUES ('P_conn_1', '仓库', 'duckdb', 'wh')",
+            [],
+        )
+        .expect("插连接");
+        let mut file = crate::persistence::attach_sources::AttachSourceRow::draft("src_wh", "wh");
+        file.attach_before = "D:/data/wh.duckdb".to_string();
+        crate::persistence::attach_sources::insert(&c, &file).expect("写库文件行");
+
+        let rows = list(&c).expect("list");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].kind, AnalysisSourceKind::DbFile);
+        assert_eq!(
+            rows[0].connection_id, None,
+            "库文件行不来自连接：别名撞上也不许投影出 connection_id"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

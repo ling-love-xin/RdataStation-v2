@@ -10,8 +10,9 @@
 //! 旧表 `analysis_sources`（`connection_id` + `path` + `mount_kind` + `secret_enc`）本阶段
 //! 不删不改：新版读写走本模块，旧通路在 050 收尾时退役（迁移 047 已把可判定的旧行回填过来）。
 //!
-//! 迁移：`crates/store/migrations/project_meta/047_analysis_attach_sources.sql`；
-//! 本模块另留 [`ensure_tables`] 作回退修复（与 `analysis_sources` 同一种做法）。
+//! 迁移：`crates/store/migrations/project_meta/047_analysis_attach_sources.sql`
+//! （`conn_id` 由 053 补上）；本模块另留 [`ensure_tables`] 作回退修复
+//! （与 `analysis_sources` 同一种做法）。
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -38,6 +39,11 @@ pub struct AttachSourceRow {
     pub data_type: String,
     /// `conn` / `dbfile`。[`CONN_KINDS`]
     pub conn_kind: String,
+    /// 这行来自哪条连接（项目级 `P_*` / 全局 `G_*` 一视同仁）。
+    ///
+    /// `None` = 手写行（连接串直接写在 `attach_before` 里，没有连接记录），合法。
+    /// 全局连接在项目库没有 `analysis_alias` 列可写，它的「已写入分析源」事实就是本行。
+    pub conn_id: Option<String>,
     /// `AS` 之前原文。
     pub attach_before: String,
     /// `AS` 之后括号的 JSON 键值（`{}` = 空）。
@@ -59,6 +65,7 @@ impl AttachSourceRow {
             display_name: String::new(),
             data_type: "duckdb".to_string(),
             conn_kind: "dbfile".to_string(),
+            conn_id: None,
             attach_before: String::new(),
             attach_after: "{}".to_string(),
             cred_id: None,
@@ -86,6 +93,7 @@ pub fn ensure_tables(conn: &Connection) -> Result<(), CoreError> {
             display_name  TEXT NOT NULL DEFAULT '',
             data_type     TEXT NOT NULL,
             conn_kind     TEXT NOT NULL,
+            conn_id       TEXT,
             attach_before TEXT NOT NULL DEFAULT '',
             attach_after  TEXT NOT NULL DEFAULT '{}',
             cred_id       TEXT,
@@ -98,13 +106,31 @@ pub fn ensure_tables(conn: &Connection) -> Result<(), CoreError> {
         CREATE INDEX IF NOT EXISTS idx_analysis_attach_sources_cred
             ON analysis_attach_sources(cred_id);
         CREATE INDEX IF NOT EXISTS idx_analysis_attach_sources_kind
-            ON analysis_attach_sources(conn_kind);",
+            ON analysis_attach_sources(conn_kind);
+        CREATE INDEX IF NOT EXISTS idx_analysis_attach_sources_conn
+            ON analysis_attach_sources(conn_id);",
     )
-    .map_err(|e| storage_err("ensure_tables", e.to_string()))
+    .map_err(|e| storage_err("ensure_tables", e.to_string()))?;
+
+    // 053 之前的库没有 `conn_id`（ADD COLUMN 在 SQLite 里没有 IF NOT EXISTS）：
+    // 补一列，让「这条源来自哪条连接」在旧库里也能读出来。
+    let has_conn_id: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('analysis_attach_sources')
+                            WHERE name = 'conn_id')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(false);
+    if !has_conn_id {
+        conn.execute("ALTER TABLE analysis_attach_sources ADD COLUMN conn_id TEXT", [])
+            .map_err(|e| storage_err("add_conn_id", e.to_string()))?;
+    }
+    Ok(())
 }
 
 const COLUMNS: &str = "id, alias, display_name, data_type, conn_kind, attach_before, \
-                       attach_after, cred_id, enabled, created_at, updated_at";
+                       attach_after, cred_id, enabled, created_at, updated_at, conn_id";
 
 fn parse_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AttachSourceRow> {
     Ok(AttachSourceRow {
@@ -119,6 +145,7 @@ fn parse_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AttachSourceRow> {
         enabled: row.get::<_, i64>(8)? != 0,
         created_at: row.get(9)?,
         updated_at: row.get(10)?,
+        conn_id: row.get(11)?,
     })
 }
 
@@ -167,6 +194,34 @@ pub fn find(conn: &Connection, id: &str) -> Result<Option<AttachSourceRow>, Core
     conn.query_row(&sql, params![id], parse_row)
         .optional()
         .map_err(|e| storage_err("find", e.to_string()))
+}
+
+/// 这条连接在登记表里对应的那一行（全局 `G_*` 与项目 `P_*` 走同一条查询）。
+///
+/// 一个连接在一个项目里只该有一行（别名唯一索引才是"一条 ATTACH"的守卫），
+/// 历史脏数据有多行时按别名排序取第一条，并在日志里说出来——不替用户删。
+pub fn find_by_conn(
+    conn: &Connection,
+    conn_id: &str,
+) -> Result<Option<AttachSourceRow>, CoreError> {
+    ensure_tables(conn)?;
+    let sql = format!(
+        "SELECT {COLUMNS} FROM analysis_attach_sources WHERE conn_id = ?1 ORDER BY alias"
+    );
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| storage_err("find_by_conn_prepare", e.to_string()))?;
+    let mut rows = stmt
+        .query_map(params![conn_id], parse_row)
+        .map_err(|e| storage_err("find_by_conn_query", e.to_string()))?;
+    let first = rows
+        .next()
+        .transpose()
+        .map_err(|e| storage_err("find_by_conn_row", e.to_string()))?;
+    if first.is_some() && rows.next().transpose().ok().flatten().is_some() {
+        tracing::warn!(conn_id = %conn_id, "同一连接在登记表里有多行，只认别名排序第一行");
+    }
+    Ok(first)
 }
 
 /// 已占用的别名（`except_id` = 正在改名的那一行，排除自己）。
@@ -228,6 +283,9 @@ pub fn validate(row: &AttachSourceRow, taken: &[String]) -> Result<(), String> {
         if row.cred_id.is_some() {
             return Err("库文件源不需要凭据".to_string());
         }
+        if row.conn_id.is_some() {
+            return Err("库文件源不来自数据库连接".to_string());
+        }
     } else if matches!(row.data_type.as_str(), "duckdb" | "sqlite") {
         return Err("duckdb / sqlite 只能登记成库文件源".to_string());
     }
@@ -265,9 +323,9 @@ pub fn insert(conn: &Connection, row: &AttachSourceRow) -> Result<(), CoreError>
     }
     conn.execute(
         "INSERT INTO analysis_attach_sources
-            (id, alias, display_name, data_type, conn_kind, attach_before, attach_after,
+            (id, alias, display_name, data_type, conn_kind, conn_id, attach_before, attach_after,
              cred_id, enabled, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
                  CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
         params![
             row.id,
@@ -275,6 +333,7 @@ pub fn insert(conn: &Connection, row: &AttachSourceRow) -> Result<(), CoreError>
             row.display_name,
             row.data_type,
             row.conn_kind,
+            row.conn_id,
             row.attach_before,
             row.attach_after.trim(),
             row.cred_id,
@@ -296,6 +355,7 @@ pub fn update(conn: &Connection, row: &AttachSourceRow) -> Result<bool, CoreErro
         "UPDATE analysis_attach_sources SET
             alias = ?2, display_name = ?3, data_type = ?4, conn_kind = ?5,
             attach_before = ?6, attach_after = ?7, cred_id = ?8, enabled = ?9,
+            conn_id = ?10,
             updated_at = CURRENT_TIMESTAMP
          WHERE id = ?1",
         params![
@@ -308,6 +368,7 @@ pub fn update(conn: &Connection, row: &AttachSourceRow) -> Result<bool, CoreErro
             row.attach_after.trim(),
             row.cred_id,
             row.enabled as i64,
+            row.conn_id,
         ],
     )
     .map(|n| n > 0)
@@ -449,6 +510,9 @@ mod tests {
         // 051 加的那一列同理：带索引的列要先删索引再删列（SQLite 不允许删被索引的列）。
         let _ = c.execute("DROP INDEX IF EXISTS idx_connections_analysis_alias", []);
         let _ = c.execute("ALTER TABLE connections DROP COLUMN analysis_alias", []);
+        // 053 加的 `conn_id` 也一样，否则重放 053 会撞"列已存在"。
+        let _ = c.execute("DROP INDEX IF EXISTS idx_analysis_attach_sources_conn", []);
+        let _ = c.execute("ALTER TABLE analysis_attach_sources DROP COLUMN conn_id", []);
         crate::migration::MigrationManager::new()
             .migrate(&dir.join("project.db"), MigrationType::ProjectMeta)
             .expect("重放迁移应成功");
@@ -467,6 +531,11 @@ mod tests {
         assert_eq!(accel.display_name, "商城库");
         assert_eq!(accel.data_type, "postgres");
         assert_eq!(accel.conn_kind, "conn");
+        assert_eq!(
+            accel.conn_id.as_deref(),
+            Some("C_1"),
+            "053：回填后这一行要自己记住来自哪条连接（全局连接没有 051 那列可写）"
+        );
         assert!(
             accel.attach_before.starts_with("host=") && accel.attach_before.contains("dbname="),
             "AS 前得是拼得出来的连接串，实际：{}",
@@ -515,6 +584,7 @@ mod tests {
             r.conn_kind = "conn".to_string();
             r.display_name = "商城库".to_string();
             r.cred_id = Some("cred_1".to_string());
+            r.conn_id = Some("G_conn_shop".to_string());
             r
         };
         insert(&c, &conn_row).expect("连接行应能写");
@@ -524,7 +594,13 @@ mod tests {
         // 按别名排序：shop < warehouse
         assert_eq!(all[0].alias, "shop");
         assert!(all[0].enabled);
+        assert_eq!(all[0].conn_id.as_deref(), Some("G_conn_shop"));
         assert_eq!(all[1].attach_before, "D:/data/wh.duckdb");
+        assert_eq!(all[1].conn_id, None, "库文件行不来自连接");
+        // 来源连接 → 那一行（全局 / 项目连接同一入口）
+        let found = find_by_conn(&c, "G_conn_shop").expect("按连接找行").expect("应有行");
+        assert_eq!(found.alias, "shop");
+        assert!(find_by_conn(&c, "G_conn_missing").expect("查空").is_none());
 
         assert!(set_enabled(&c, "s_1", false).unwrap());
         assert!(list_enabled(&c).unwrap().iter().all(|r| r.id != "s_1"));

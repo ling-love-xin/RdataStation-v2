@@ -359,6 +359,7 @@ mod tests {
             }
             .to_string(),
             conn_kind: "conn".to_string(),
+            conn_id: Some(format!("conn_{id}")),
             attach_before: String::new(),
             attach_after: "{}".to_string(),
             cred_id: None,
@@ -423,6 +424,7 @@ mod tests {
             display_name: "bad".to_string(),
             data_type: "postgres".to_string(),
             conn_kind: "conn".to_string(),
+            conn_id: Some("conn_bad".to_string()),
             attach_before: String::new(),
             attach_after: "{}".to_string(),
             cred_id: None,
