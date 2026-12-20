@@ -4,6 +4,29 @@
 > 逐项取证、设计理由与有意差异在 `docs/architecture/`；对外发布正文在 `docs/release/notes/<标签名>.md`。
 > 更早版本只留标签，正文见 GitHub Release 页。
 
+## 0.2.21 · 2026-12-20
+
+> 相对 `RDS-beta-0.2.20` 的 28 个提交。一件事：**「加源」从三档拼装收成「一行 = 一条 ATTACH 原文、一份凭据 = 一条临时 secret」**——登记表答「挂什么」，凭据表答「拿什么挂」，旧 `analysis_sources` 整条通路退役。
+
+### 加源与凭据
+
+- 「加源」窗口默认页换成 **「登记表 / 凭据」两页签**：行内直接改别名、接入类型、AS 前原文、AS 后选项、归属凭据，并可直接挂载 / 卸载 / 停用 / 删除；原来的 6 步向导降为文件源入口。
+- 新增**凭据页**：13 类密钥按类型只出必填键（postgres / mysql / oracle、s3 / r2 / gcs / azure / http / huggingface 等），口令一类以 `***` 回显，云类必须先写 `SCOPE` 才能保存。
+- 口令**只有一处密文**（`analysis_credentials.keys_enc`），不再往 DuckDB 写持久 secret：进程启动即 `SET allow_persistent_secrets = false`，用时拼 `CREATE OR REPLACE TEMPORARY SECRET`，卸载时 `DETACH` + `DROP SECRET`，关掉引擎随内存消失。
+- 云凭据**不进登记表、不被任何行引用**：会话里存在即按 `SCOPE` 命中——加一条 S3 凭据，文件源直接读 `s3://` 路径，不必重挂任何行。
+- ATTACH 参数权重定死：**AS 后选项 > AS 前连接串 > SECRET > 内置默认**；`TYPE` / `SECRET` 由接入类型与凭据派生，不在 AS 后重复出现。
+- 改了某条凭据 → 引用它的行自动标「需重挂」；删被引用的数据库凭据被拒并说明被几个源引用；别名撞保留字（`order` / `temp` 等）或撞内置名，保存前拦下。
+
+### 连接与分析源打通
+
+- 连接信息表加「加速档」标识（`connections.analysis_alias`）：连接一旦写入分析源就有值，面板与编辑器通道据此认「已写入」；内置连接与手工加源走**同一套规则**——AS 前就是连接串（host / port / 用户 / 库名），alias 默认取连接 id。
+- 进项目按登记表逐行重放挂载，每行独立成败：失败只写自己那行的 `last_error`，不挡进项目；重开项目不再出现重复 secret、重复 ATTACH。
+
+### 退役与收尾
+
+- `analysis_sources` 旧表**物理退役**（迁移 052 改名为 `analysis_legacy_sources`，旧密文搬空即删），`mount_kind` 与 `AnalysisMountKind` 整条通路删除；老项目升级时旧凭据一次性导入新表，不丢口令。
+- 文件源补 `enabled`；云根缺凭据时错误文案点名缺哪个协议，不再静默失败。
+
 ## 0.2.20 · 2026-12-17
 
 > 相对 `RDS-beta-0.2.19` 的 141 个提交（40 feat / 18 fix / 19 refactor / 41 文档 / 17 test / 2 style / 2 chore / 1 perf / 1 merge）。主线三条：**渲染内核升到 gpui-kit 0.13.0**（27 个私有补丁三方合并后缩到 23 个，`open_window` 异步化，高亮内核换成上游重写版）；**分析引擎以项目为根、全局分析库退役**（根库换成 `<项目>/.RSmeta/analytics.duckdb` + `ATTACH ':memory:' AS memory`，表型资产改 Parquet + 内容寻址）；**扩展体系收成三层**（能力层 / 项目策略层 / 源层，界面上把「本机有没有」与「本项目允不允许」分开说）。

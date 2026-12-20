@@ -1,7 +1,10 @@
 # 「加源」规格（数据库源 / 文件源）
 
 **状态**：2026-12-19 **v2 定稿**（用户二次拍板，取代同日 v1 的落点口径）。
-**交互基准**：`docs/architecture/layout/add-source-prototype.html`（原型只定交互，实现口径以本文为准）。
+**数据库源口径已被取代（2026-12-20）**：数据库源不再有 `mount_kind` / `secret_enc`，登记与凭据拆两表
+（`analysis_attach_sources` + `analysis_credentials`），旧表已由迁移 047–052 退役；本文 §6.2、§7 中
+涉及 `analysis_sources.secret_enc` 的段落是旧口径，现行口径见 `add-source-registry.md`。**文件源部分仍以本文为准。**
+**交互基准**：`docs/architecture/layout/add-source-prototype.html`（原型只定交互，文件源实现口径以本文为准）。
 **取代**：`analysis-sources-spec.md` 里「加源」部分（该文保留为旧口径记录）；
 v1 的「文件源写进项目分析库」已作废，见 §14 变更记录。
 **上游约束**：`data-objects-invariants.md` 第 4 / 8 / 17 条（源段四层、表段收窄、文件段只最新版）。

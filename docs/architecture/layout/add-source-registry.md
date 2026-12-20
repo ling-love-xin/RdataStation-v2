@@ -381,7 +381,7 @@ Rust 导入（`crates/store/src/persistence/legacy_import.rs`），进项目时�
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| S0 | 原型与口径 | 原型已改，spec / delivery-plan 待补章 |
+| S0 | 原型与口径 | 原型已改；现行口径以本文为准（`add-source-spec.md` 的数据库源段落已标注废弃，只留文件源口径） |
 | S1 | 迁移 047–049 | 已提交 |
 | S2 | 三张表的 DAO | 已提交 |
 | S3 | `keys_enc` 编解码 + 13 类 `SecretProfile` | 已提交 |
