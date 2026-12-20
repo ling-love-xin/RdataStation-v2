@@ -193,8 +193,6 @@ impl AddSourceWindow {
         };
         let shared = self.origin.clone();
         let model = self.registry.clone();
-        let screen = self.screen.clone();
-        let wizard_ref = self.wizard.clone();
         let shared_open = shared.clone();
         let rebind = Rc::new(move |cx: &mut App| {
             let _ = view.update(cx, |this, cx| {
@@ -213,14 +211,11 @@ impl AddSourceWindow {
         };
         let on_add_source = {
             let shared = shared_open.clone();
-            let screen = screen.clone();
+            let model = model.clone();
             let rebind = rebind.clone();
-            let wizard_ref = wizard_ref.clone();
-            Rc::new(move |_window: &mut Window, cx: &mut App| {
-                // 「增加源」= 进向导：先把向导重置成一份干净草稿（别名占用表现读）
-                let taken = taken_schemas(&shared);
-                *wizard_ref.borrow_mut() = Wizard::new(taken);
-                screen.set(Screen::Wizard);
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                // 「增加源」= 一张登记表单（用户口径：这块就是表单，不是长向导）
+                registry_host::open_source_form(window, cx, shared.clone(), model.clone());
                 rebind(cx);
             })
         };
@@ -562,7 +557,25 @@ impl Render for AddSourceWindow {
                             .text_size(px(11.0))
                             .text_color(theme.colors.muted_foreground)
                             .child(tr("一行 = 一条 ATTACH：先登记，下次开会话自动挂上")),
-                    ),
+                    )
+                    .child(div().flex_1())
+                    .child({
+                        // 文件源那套扫描/映射设计器还在：从这里进，不抢登记页的位置
+                        let screen = self.screen.clone();
+                        let view = self.view.clone();
+                        let wizard_ref = self.wizard.clone();
+                        let origin = self.origin.clone();
+                        Button::new("reg-goto-wizard")
+                            .ghost()
+                            .small()
+                            .label(tr("文件源向导"))
+                            .on_click(move |_, _window, cx| {
+                                let taken = taken_schemas(&origin);
+                                *wizard_ref.borrow_mut() = Wizard::new(taken);
+                                screen.set(Screen::Wizard);
+                                let _ = view.update(cx, |_, cx| cx.notify());
+                            })
+                    }),
             );
             return div()
                 .size_full()

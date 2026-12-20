@@ -502,6 +502,276 @@ fn save_cred(
     Ok(format!("{message}：{}", cred.display_name))
 }
 
+/// 「增加源」：一张表单直接落一行登记（用户口径：这块就是表单，不做长向导）。
+///
+/// 五个格子：别名 / 类型 / 接入形态 / ATTACH 前原文 / AS 后选项，外加"挂哪条凭据"。
+/// 保存 = `analysis_attach_sources` 一行；要真挂上，再用行内「挂载」。
+pub fn open_source_form(
+    window: &mut Window,
+    cx: &mut App,
+    shared: Shared,
+    model: Rc<RefCell<RegistryModel>>,
+) {
+    use engine::persistence::attach_sources::{CONN_KINDS, DATA_TYPES};
+
+    let creds: Vec<(String, String)> = model
+        .borrow()
+        .creds()
+        .iter()
+        .map(|cred| (cred.id.clone(), cred.display_name.clone()))
+        .collect();
+
+    let alias_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("别名（ASCII，ATTACH 后的名字）")));
+    let type_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("类型")));
+    type_input.update(cx, |state, cx| state.set_value("duckdb", window, cx));
+    let kind_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("接入形态")));
+    kind_input.update(cx, |state, cx| state.set_value("dbfile", window, cx));
+    let before_input = cx.new(|cx| {
+        InputState::new(window, cx).placeholder(tr("ATTACH 前的原文：路径 / DSN / ''（空则用 secret）"))
+    });
+    let after_input = cx.new(|cx| {
+        InputState::new(window, cx).placeholder(tr(r#"AS 后选项 JSON，如 {"read_only":true}"#))
+    });
+    after_input.update(cx, |state, cx| state.set_value("{}", window, cx));
+    let cred_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("凭据")));
+    cred_input.update(cx, |state, cx| state.set_value(tr("不挂凭据").to_string(), window, cx));
+
+    let selection: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+
+    window.open_dialog(cx, move |dialog, _window, cx| {
+        let theme = cx.theme().clone();
+
+        let type_pick = {
+            let input_pick = type_input.clone();
+            Button::new("src-new-type-pick")
+                .ghost()
+                .small()
+                .dropdown_caret(true)
+                .label(tr("选类型"))
+                .dropdown_menu(move |menu, _, _| {
+                    let mut menu = menu;
+                    for data_type in DATA_TYPES {
+                        let input_use = input_pick.clone();
+                        menu = menu.item(PopupMenuItem::new(data_type).on_click(
+                            move |_, window, cx| {
+                                input_use.update(cx, |input, cx| {
+                                    input.set_value(data_type, window, cx)
+                                });
+                            },
+                        ));
+                    }
+                    menu
+                })
+        };
+        let kind_pick = {
+            let input_pick = kind_input.clone();
+            Button::new("src-new-kind-pick")
+                .ghost()
+                .small()
+                .dropdown_caret(true)
+                .label(tr("选接入形态"))
+                .dropdown_menu(move |menu, _, _| {
+                    let mut menu = menu;
+                    for conn_kind in CONN_KINDS {
+                        let input_use = input_pick.clone();
+                        let label = if conn_kind == "dbfile" {
+                            "库文件（sqlite / duckdb 文件）"
+                        } else {
+                            "连接（postgres / mysql / oracle …）"
+                        };
+                        menu = menu.item(PopupMenuItem::new(label).on_click(
+                            move |_, window, cx| {
+                                input_use.update(cx, |input, cx| {
+                                    input.set_value(conn_kind, window, cx)
+                                });
+                            },
+                        ));
+                    }
+                    menu
+                })
+        };
+        let cred_pick = {
+            let input_pick = cred_input.clone();
+            let selection_pick = selection.clone();
+            let creds_pick = creds.clone();
+            Button::new("src-new-cred-pick")
+                .ghost()
+                .small()
+                .dropdown_caret(true)
+                .label(tr("选择凭据"))
+                .dropdown_menu(move |menu, _, _| {
+                    let mut menu = {
+                        let input_new = input_pick.clone();
+                        let selection_new = selection_pick.clone();
+                        menu.item(
+                            PopupMenuItem::new(tr("不挂凭据")).on_click(move |_, window, cx| {
+                                *selection_new.borrow_mut() = None;
+                                input_new.update(cx, |input, cx| {
+                                    input.set_value(tr("不挂凭据").to_string(), window, cx)
+                                });
+                            }),
+                        )
+                    };
+                    for (cred_id, label) in &creds_pick {
+                        let input_use = input_pick.clone();
+                        let selection_use = selection_pick.clone();
+                        let cred_id = cred_id.clone();
+                        let label = label.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(SharedString::from(label.clone())).on_click(
+                                move |_, window, cx| {
+                                    *selection_use.borrow_mut() = Some(cred_id.clone());
+                                    let label = label.clone();
+                                    input_use.update(cx, |input, cx| {
+                                        input.set_value(label.clone(), window, cx)
+                                    });
+                                },
+                            ),
+                        );
+                    }
+                    menu
+                })
+        };
+
+        let row_of = |label: &'static str| {
+            div()
+                .v_flex()
+                .w_full()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.colors.muted_foreground)
+                        .child(tr(label)),
+                )
+        };
+
+        let body = div()
+            .v_flex()
+            .w_full()
+            .gap_2()
+            .child(
+                row_of("别名")
+                    .child(Input::new(&alias_input))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.colors.muted_foreground)
+                            .child(tr("ATTACH … AS <别名>；面板节点名；不能用保留字")),
+                    ),
+            )
+            .child(
+                row_of("类型")
+                    .child(
+                        div()
+                            .h_flex()
+                            .w_full()
+                            .gap_1()
+                            .child(div().flex_1().min_w(px(0.0)).child(Input::new(&type_input)))
+                            .child(type_pick),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.colors.muted_foreground)
+                            .child(tr("duckdb / sqlite / postgres / mysql / oracle")),
+                    ),
+            )
+            .child(
+                row_of("接入形态")
+                    .child(
+                        div()
+                            .h_flex()
+                            .w_full()
+                            .gap_1()
+                            .child(div().flex_1().min_w(px(0.0)).child(Input::new(&kind_input)))
+                            .child(kind_pick),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.colors.muted_foreground)
+                            .child(tr("库文件必填路径、禁凭据；连接可挂凭据")),
+                    ),
+            )
+            .child(row_of("ATTACH 前（原文）").child(Input::new(&before_input)))
+            .child(row_of("AS 后（选项 JSON）").child(Input::new(&after_input)))
+            .child(
+                row_of("凭据")
+                    .child(
+                        div()
+                            .h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_1()
+                            .child(div().flex_1().min_w(px(0.0)).child(Input::new(&cred_input)))
+                            .child(cred_pick),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.colors.muted_foreground)
+                            .child(tr("凭据里的口令只以 pwd 存在 keys_enc；不挂凭据 = 原文自带参数")),
+                    ),
+            );
+
+        let alias_save = alias_input.clone();
+        let type_save = type_input.clone();
+        let kind_save = kind_input.clone();
+        let before_save = before_input.clone();
+        let after_save = after_input.clone();
+        let selection_save = selection.clone();
+        let model_save = model.clone();
+        let shared_save = shared.clone();
+        let footer = DialogFooter::new()
+            .child(
+                Button::new("src-new-cancel")
+                    .ghost()
+                    .small()
+                    .label(tr("取消"))
+                    .on_click(|_, window, cx| window.close_dialog(cx)),
+            )
+            .child(
+                Button::new("src-new-save")
+                    .primary()
+                    .small()
+                    .label(tr("登记"))
+                    .on_click(move |_, window, cx| {
+                        let alias = alias_save.read(cx).value().to_string();
+                        let mut row = engine::persistence::attach_sources::AttachSourceRow::draft(
+                            engine::persistence::id_prefix::generate_pid("src"),
+                            alias,
+                        );
+                        row.data_type = type_save.read(cx).value().trim().to_string();
+                        row.conn_kind = kind_save.read(cx).value().trim().to_string();
+                        row.attach_before = before_save.read(cx).value().trim().to_string();
+                        let after = after_save.read(cx).value().trim().to_string();
+                        row.attach_after = if after.is_empty() {
+                            "{}".to_string()
+                        } else {
+                            after
+                        };
+                        row.cred_id = selection_save.borrow().clone();
+                        match save_source(&shared_save, &model_save, row) {
+                            Ok(message) => {
+                                model_save.borrow_mut().note(message);
+                                window.close_dialog(cx);
+                            }
+                            Err(reason) => model_save.borrow_mut().note(reason),
+                        }
+                        shared_save.notify_host(cx);
+                    }),
+            );
+
+        dialog
+            .title(tr("增加源 · 一条登记"))
+            .w(px(640.0))
+            .child(body)
+            .footer(footer)
+            .overlay_closable(false)
+    });
+}
+
 /// 行内「修改」一条源：别名 / ATTACH 前原文 / AS 后选项 / 挂哪条凭据。
 ///
 /// **类型不在这里改**：换类型等于换一条源（原类型决定 secret 的键与扩展），
