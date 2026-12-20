@@ -14,6 +14,9 @@ use rds_store::persistence::credentials::{CredentialRow, SecretKeys};
 use super::attachment::{self, AttachSpec};
 use crate::duckdb::secret_runtime::SecretRuntime;
 
+/// 数据面板那条会话的 owner：登记表挂的 catalog 必须和面板看到的是同一份。
+pub const DATA_OBJECTS_OWNER: &str = "data_objects";
+
 /// 在 `owner` 会话里挂上一条登记行，返回实际挂上的别名。
 ///
 /// - `cred`：数据库凭据（`None` = 不用 secret，直接用原文 / 内置默认）；
@@ -36,6 +39,8 @@ pub fn mount_row(
     let spec = AttachSpec::from_row(row, spec_input)?;
     let alias = spec.alias.clone();
     session.with_connection(|conn| {
+        // 会话一建出来就先上护栏：这条连接不允许落持久 secret
+        let _ = SecretRuntime::harden(conn);
         if let Some((cred, keys)) = cred {
             SecretRuntime::shared()
                 .acquire(conn, cred, keys)

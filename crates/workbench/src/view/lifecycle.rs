@@ -87,6 +87,27 @@ impl WorkbenchView {
                     Ok(_) => {}
                     Err(error) => tracing::warn!("旧登记导入失败（不挡进项目）：{error}"),
                 }
+                // 登记重放：`enabled` 的行在面板会话里挂一遍（失败只记现状，不挡进项目）
+                match engine::duckdb::federation::bootstrap::replay_project(root) {
+                    Ok(report) if !report.is_clean() => tracing::warn!(
+                        "登记重放：挂上 {}，失败 {}，停用跳过 {}；首个失败：{}",
+                        report.mounted.len(),
+                        report.failed.len(),
+                        report.skipped,
+                        report
+                            .failed
+                            .first()
+                            .map(|(alias, reason)| format!("{alias} — {reason}"))
+                            .unwrap_or_default()
+                    ),
+                    Ok(report) if !report.mounted.is_empty() => tracing::info!(
+                        "登记重放：挂上 {} 个源（停用跳过 {}）",
+                        report.mounted.len(),
+                        report.skipped
+                    ),
+                    Ok(_) => {}
+                    Err(error) => tracing::warn!("登记重放失败（不挡进项目）：{error}"),
+                }
             }
             // 没有项目（欢迎页）：清掉上一次项目的别名 / 主源 / 项目根
             None => engine::persistence::analysis_sources::clear_project(),

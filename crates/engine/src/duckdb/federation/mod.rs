@@ -46,6 +46,7 @@
 
 pub mod attach_mount;
 pub mod attachment;
+pub mod bootstrap;
 pub mod bridge;
 pub mod registry;
 pub mod replay;
