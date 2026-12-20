@@ -290,7 +290,7 @@ ATTACH 'D:/data/a.sqlite' AS legacy (TYPE sqlite, READ_ONLY);
 | 别名是保留字 | 保存前拦（`RESERVED_ALIASES`） |
 | 挂载失败 | 只写 `mount_state.last_error`，不影响其它行 |
 
-## 8. 迁移实录（047–051）
+## 8. 迁移实录（047–052）
 
 > 与草案的差别：**没有 RENAME 旧表**。047 是"新建 + 回填"，旧表 `analysis_sources` 原样留着，
 > 让新旧并存可分阶段回退（草案里的 `RENAME` / `DROP COLUMN` 一步到位，回退不了）。
@@ -332,8 +332,17 @@ CREATE TABLE IF NOT EXISTS analysis_mount_state (
 -- 050 文件层补停用位（已实施）
 ALTER TABLE analysis_file_sources ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;
 
--- 051 退役旧通路（**未实施**，等 `components/data_objects*` 那批 WIP 落地）
--- DROP TABLE analysis_sources;  连同 63 处调用点、publish_aliases 的 connection_id 快照一起收
+-- 051 连接侧视图 + 补 accel 行（已实施）
+ALTER TABLE connections ADD COLUMN analysis_alias TEXT;
+-- 从旧表回填：同一连接多行时优先 mount_kind='accel'，其次按 alias 排序取第一条；
+-- 并把被 047 跳过的 accel 行补进 analysis_attach_sources（AS 前按驱动拼连接串，cred_id 留空）。
+CREATE INDEX IF NOT EXISTS idx_connections_analysis_alias ON connections(analysis_alias);
+
+-- 052 物理退役旧表（已实施：登记行与凭据都搬完、读者全部切到新表/新列之后）
+DROP INDEX IF EXISTS idx_analysis_sources_alias;
+DROP INDEX IF EXISTS idx_analysis_sources_alias_accel;
+DROP INDEX IF EXISTS idx_analysis_sources_kind;
+DROP TABLE IF EXISTS analysis_sources;
 ```
 
 ### 8.1 Rust 侧数据导入（`legacy_import`）
@@ -381,7 +390,7 @@ Rust 导入（`crates/store/src/persistence/legacy_import.rs`），进项目时�
 | S6 | 两 tab 登记页模型 + 只读视图 | 已提交，**已接 `AddSourceWindow`**（登记页为默认页，行内 挂载/卸载/修改/停用/删除，凭据增改删） |
 | S7 | 文件层 `enabled` + 云根指名协议 | 已提交 |
 | S8a | 旧密文导入新两表 | 已提交 |
-| S8b | 物理退役旧表 + 63 处调用点 | **未开始**：`analysis_sources` 与 `AnalysisMountKind` 仍在用（面板 / 编辑器通道 / 重启探针） |
+| S8b | 物理退役旧表 + 调用点收口 | **已提交**：迁移 052 删表；`analysis_sources.rs` 重写成**登记表投影**（`analysis_attach_sources ⟕ connections`，`AnalysisMountKind` 已撤）；`ensure_conn_registered` 直写登记行 + 回写 `connections.analysis_alias`；面板 / 编辑器通道 / 重启探针全部改判 `is_registered` |
 | S9 | 合 main / 0.2.21 / 删分支 | 待 8 条手工验收（需真机跑起来点） |
 
 接线后的三条闭环（2026-12-20）：
@@ -392,6 +401,6 @@ Rust 导入（`crates/store/src/persistence/legacy_import.rs`），进项目时�
    → `mark_mounted(fingerprint)`），失败把**生成的 SQL** 一起写进消息区；
 3. **窗口手卸** → 行内「卸载」→ `DETACH` + `release(secret)` + `mark_unmounted`。
 
-仍未接的一处：向导「增加源」最后一步走的是**旧**连接/文件源通道，登记行要等向导收口改造
-（= S8b 的一部分）才由"加源"写入 `analysis_attach_sources`；当前登记行来自 047 回填与
-`legacy_import`，以及窗口里对已有行的增删改。
+「加源」窗口保存连接时（`add_source/dialog` → `ensure_registration`）就写这一条登记行，与右键
+「登记为项目源」同一处；登记只写意图（别名 + 类型 + AS 前原文），挂载仍由会话当场做、当场验。
+登记行也可在窗口里直接增删改（两个页签），或由 047 回填 / `legacy_import` 搬运得到。

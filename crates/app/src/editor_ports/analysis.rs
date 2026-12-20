@@ -200,7 +200,7 @@ async fn open_federated(conn: &str, owner: &str) -> Result<SessionHandle, Contra
 async fn federated_records(doc_conn: &str) -> (Vec<FedSourceRecord>, Vec<String>) {
     let mut order: Vec<String> = analysis_sources::registered_connections()
         .into_iter()
-        .map(|(conn_id, _, _)| conn_id)
+        .map(|(conn_id, _)| conn_id)
         .collect();
     if !doc_conn.is_empty() {
         order.push(doc_conn.to_string());

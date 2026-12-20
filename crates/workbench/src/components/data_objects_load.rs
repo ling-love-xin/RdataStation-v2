@@ -267,11 +267,58 @@ pub fn unmount_network_source(shared: &Shared, conn_id: &str, cx: &mut App) {
     }
 }
 
-/// 把一条连接登记进项目库 `analysis_sources`（**幂等**：已登记就不再插第二行）。
+/// 源根「删除」：卸载并摘除登记行（拍板 B）。连接记录本身保留，凭据不动。
+pub fn deregister_source(shared: &Shared, conn_id: &str, cx: &mut App) {
+    let Some(root) = shared.project_root() else {
+        shared.say_error("还没有打开项目，撤登记不落在任何项目里", cx);
+        return;
+    };
+    match engine::analysis::registration::deregister_conn(&root, conn_id) {
+        Ok(()) => {
+            refresh(shared, cx);
+            shared.say(format!("已删除源 {conn_id}（连接记录保留）"), cx);
+        }
+        Err(reason) => shared.say_error(format!("删除失败：{reason}"), cx),
+    }
+}
+
+/// 删掉一张表层临时表（结果集 `result:` / 载入副本 `load:`）：DROP `rds_tmp` + 销登记。
+///
+/// 只覆盖进程级临时表；项目分析库里的持久表（`persistent:` / `project:` / `asset:`）
+/// 不在这条路径上，后端包装未接前不开放删除。
+pub fn drop_temp_source(shared: &Shared, name: &str, cx: &mut App) {
+    let outcome = engine::duckdb::instance::current()
+        .map(|instance| instance.drop_temp(name))
+        .unwrap_or(Ok(false));
+    match outcome {
+        Ok(true) => {
+            refresh(shared, cx);
+            shared.say(format!("已删除临时表 {name}"), cx);
+        }
+        Ok(false) => shared.say_error(format!("{name} 已不存在"), cx),
+        Err(reason) => shared.say_error(format!("删除失败：{reason}"), cx),
+    }
+}
+
+/// 清空一张表层临时表：只删行、保留表与登记（不清空持久表）。
+pub fn truncate_temp_source(shared: &Shared, name: &str, cx: &mut App) {
+    let outcome = engine::duckdb::instance::current()
+        .map(|instance| instance.truncate_temp(name))
+        .unwrap_or(Err("分析实例还没建立".to_string()));
+    match outcome {
+        Ok(()) => {
+            refresh(shared, cx);
+            shared.say(format!("已清空临时表 {name}"), cx);
+        }
+        Err(reason) => shared.say_error(format!("清空失败：{reason}"), cx),
+    }
+}
+
+/// 把一条连接登记进项目库 `analysis_attach_sources`（**幂等**：已写入就不再插第二行）。
 ///
 /// 「有值即登记」的落点（用户口径 2026-11-26）：连接开关有值 = 它能被 DuckDB 直连，
-/// 项目登记表里就必须有它；调用方（面板「加源」/ 右键「登记为项目源」）共用这一处，
-/// 免得两个入口各写一套、别名分配各挤一次。
+/// 项目登记表里就必须有它（同期把别名写回 `connections.analysis_alias`，两侧同一笔事务）；
+/// 调用方（面板「加源」/ 右键「登记为项目源」）共用这一处，免得两个入口各写一套、别名分配各挤一次。
 ///
 /// 只登记**意图**，不顺手挂载：挂载是会话事实（见 [`mount_network_source`]）。
 pub(crate) fn ensure_registration(shared: &Shared, conn_id: &str, name: &str) -> Result<Option<String>, String> {
@@ -679,14 +726,8 @@ fn rename_catalog(shared: &Shared, conn_id: &str, new_alias: &str) -> Result<Str
         .project_root()
         .ok_or_else(|| "还没有打开项目，改名不在任何项目里".to_string())?;
     let db = analysis_sources::open_in_project(&root).map_err(|e| e.to_string())?;
-    let legacy_rows = analysis_sources::list(&db).map_err(|e| e.to_string())?;
-    let legacy = legacy_rows
-        .iter()
-        .find(|row| row.connection_id.as_deref() == Some(conn_id))
-        .cloned();
-    // 别名以连接表那列为准（迁移 051），旧行只作回落
+    // 别名以连接表那列为准（052 起这是唯一来源）
     let old = analysis_sources::analysis_alias_of(&db, conn_id)
-        .or_else(|| legacy.as_ref().map(|row| row.alias.clone()))
         .ok_or_else(|| "这条连接没有登记行，先「登记为项目源」再改名".to_string())?;
     let wanted = new_alias.trim();
     if wanted.is_empty() {
@@ -713,9 +754,6 @@ fn rename_catalog(shared: &Shared, conn_id: &str, new_alias: &str) -> Result<Str
     }
     analysis_sources::set_analysis_alias(&db, conn_id, Some(wanted))
         .map_err(|e| format!("写连接的分析源标识失败：{e}"))?;
-    if let Some(row) = legacy.as_ref() {
-        let _ = analysis_sources::update_alias(&db, &row.id, wanted);
-    }
 
     // 实例换名：没挂就只改登记（`Ok(None)`），挂了就当场 DETACH + 以新名 ATTACH
     let project_text = root.to_string_lossy().into_owned();
@@ -738,9 +776,6 @@ fn rename_catalog(shared: &Shared, conn_id: &str, new_alias: &str) -> Result<Str
             let _ = engine::persistence::attach_sources::update(&db, &back);
         }
         let _ = analysis_sources::set_analysis_alias(&db, conn_id, Some(&old));
-        if let Some(row) = legacy.as_ref() {
-            let _ = analysis_sources::update_alias(&db, &row.id, &old);
-        }
         return Err(format!("改名失败，登记已回滚为 {old}：{reason}"));
     }
     // 执行侧（工作线程）只认快照：不重发布就会出现「面板新名、联邦计划旧名」

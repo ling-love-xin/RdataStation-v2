@@ -18,9 +18,8 @@ use std::time::Duration;
 use duckdb::Connection;
 use rds_engine::duckdb::federation::registry::FederatedSource;
 use rds_engine::duckdb::instance::AnalysisInstance;
-use rds_engine::persistence::analysis_sources::{
-    self, AnalysisMountKind, AnalysisSourceKind, AnalysisSourceRow,
-};
+use rds_engine::persistence::analysis_sources;
+use rds_engine::persistence::attach_sources;
 
 const ALIAS: &str = "shop";
 
@@ -42,22 +41,14 @@ fn a_registered_source_and_its_primary_survive_a_restart() {
 
     // ── 进程 1：登记 + 设主源 + 发布 ────────────────────────────────
     let conn = analysis_sources::open_in_project(&root).expect("项目库");
-    analysis_sources::insert(
-        &conn,
-        &AnalysisSourceRow {
-            id: "f1".into(),
-            name: "shop.duckdb".into(),
-            kind: AnalysisSourceKind::DbFile,
-            connection_id: None,
-            path: Some(source_path.to_string_lossy().into_owned()),
-            alias: ALIAS.into(),
-            mount_kind: AnalysisMountKind::Federation,
-            created_at: String::new(),
-            updated_at: String::new(),
-        },
-    )
-    .expect("登记");
-    analysis_sources::set_primary(&conn, ALIAS).expect("设主源");
+    // 052 起登记的唯一真相是 ATTACH 登记表：一行 = 一条 ATTACH 原文
+    let mut row = attach_sources::AttachSourceRow::draft("f1", ALIAS);
+    row.display_name = "shop.duckdb".into();
+    row.data_type = "duckdb".into();
+    row.conn_kind = "dbfile".into();
+    row.attach_before = source_path.to_string_lossy().into_owned();
+    attach_sources::insert(&conn, &row).expect("登记");
+    analysis_sources::set_primary(&conn, Some(ALIAS)).expect("设主源");
     let rows = analysis_sources::publish_project(&root).expect("发布");
     assert_eq!(rows.len(), 1);
     assert_eq!(

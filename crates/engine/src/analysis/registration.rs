@@ -52,23 +52,46 @@ pub fn ensure_conn_registered(
     // 不变式：登记表有这行 ⇒ 连接信息表那一列必须有值。
     crate::persistence::analysis_sources::set_analysis_alias(&conn, conn_id, Some(&alias))
         .map_err(|error| format!("写连接的分析源标识失败：{error}"))?;
-
-    // 旧表这行只服务尚未切换的旧读者；第 3 刀随表一起删。
-    let now = chrono::Utc::now().to_rfc3339();
-    let legacy = crate::persistence::analysis_sources::AnalysisSourceRow {
-        id: format!("src_{}", uuid::Uuid::new_v4().simple()),
-        name: name.to_string(),
-        kind: crate::persistence::analysis_sources::AnalysisSourceKind::Conn,
-        connection_id: Some(conn_id.to_string()),
-        path: None,
-        alias: alias.clone(),
-        mount_kind: crate::persistence::analysis_sources::AnalysisMountKind::Federation,
-        created_at: now.clone(),
-        updated_at: now,
-    };
-    crate::persistence::analysis_sources::insert(&conn, &legacy)
-        .map_err(|error| format!("登记失败：{error}"))?;
     Ok(Some(alias))
+}
+
+/// 撤登记一条连接（源根「删除」= 卸载并摘除登记行，拍板 B）。
+///
+/// 与 [`ensure_conn_registered`] 反向，三步：
+/// 1. 先从分析实例 DETACH（未挂载算幂等成功；有人还在用则拒绝并回原话，不静默打断）；
+/// 2. 删 `analysis_attach_sources` 对应行（连接标识 → 别名 → 行）；
+/// 3. 清 `connections.analysis_alias` 标识。
+///
+/// 不删连接记录本身、不动凭据密文（凭据留给其它入口判断）。登记行已不在时按幂等成功收尾。
+pub fn deregister_conn(project_root: &Path, conn_id: &str) -> Result<(), String> {
+    // 1. 卸载引擎挂载；实例不存在 / 未挂载都不算失败。
+    if let Some(instance) = crate::duckdb::instance::current() {
+        instance
+            .unmount_conn(conn_id, None)
+            .map_err(|error| format!("卸载失败：{error}"))?;
+    }
+
+    let conn = crate::persistence::analysis_sources::open_in_project(project_root)
+        .map_err(|error| format!("打开项目库失败：{error}"))?;
+
+    // 2. 连接标识 → 别名 → 登记行；标识已空说明早已撤过登记，幂等收尾。
+    let Some(alias) = crate::persistence::analysis_sources::analysis_alias_of(&conn, conn_id)
+    else {
+        return Ok(());
+    };
+    let row = crate::persistence::attach_sources::list(&conn)
+        .map_err(|error| format!("读登记表失败：{error}"))?
+        .into_iter()
+        .find(|candidate| candidate.alias == alias);
+    if let Some(row) = row {
+        crate::persistence::attach_sources::delete(&conn, &row.id)
+            .map_err(|error| format!("摘除登记行失败：{error}"))?;
+    }
+
+    // 3. 清连接上的分析源标识。
+    crate::persistence::analysis_sources::set_analysis_alias(&conn, conn_id, None)
+        .map_err(|error| format!("清除分析源标识失败：{error}"))?;
+    Ok(())
 }
 
 /// 一条连接在登记行里要落的「类型 + AS 前连接串」。
@@ -138,19 +161,4 @@ fn connection_attach_info(
         data_type,
         attach_before,
     })
-}
-
-/// 把**已加密**的凭据写进这条连接的登记行 / 清掉。
-///
-/// 明文只到 workbench 那一层为止（它用 `shared::crypto` 加解密）；engine 只当它是一串
-/// 密文落库，不去理解它是什么。返回 `false` = 这条连接还没登记（先挂载 / 登记再存）。
-pub fn set_conn_secret(
-    project_root: &Path,
-    conn_id: &str,
-    secret_enc: Option<&str>,
-) -> Result<bool, String> {
-    let conn = crate::persistence::analysis_sources::open_in_project(project_root)
-        .map_err(|error| format!("打开项目库失败：{error}"))?;
-    crate::persistence::analysis_sources::set_secret(&conn, conn_id, secret_enc)
-        .map_err(|error| format!("写凭据失败：{error}"))
 }

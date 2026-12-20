@@ -35,7 +35,7 @@ impl Facts {
             .map(str::to_string);
         let mut federated_sources = registered.len();
         if let Some(conn) = binding.as_deref()
-            && !registered.iter().any(|(id, _, _)| id == conn) {
+            && !registered.iter().any(|(id, _)| id == conn) {
                 federated_sources += 1;
             }
         Self {

@@ -9,7 +9,8 @@
 //! - **尽力而为，不猜**：解不开 / 认不出协议 / 没有端口和账号 → 记进 `skipped` 并留旧行，
 //!   绝不硬造一条凭据让用户以为它能用；
 //! - **幂等**：`cred_id` 已经有值就跳过（重复进项目不重复建凭据）；
-//! - **只读旧表**：旧行不删、不改，物理退役留给迁移 051。
+//! - **旧数据只读**：行不删、不改；迁移 052 把旧表改名成 `analysis_legacy_sources`，
+//!   本模块搬完一行就划掉一行，全搬完把改名表一起删掉（旧通路到此退场）。
 //!
 //! 旧密文的明文形状是 `{"driver": "...", "url": "postgres://u:p@h:5432/db"}`（由
 //! `data_objects_load::remember_source_secret` 写入），这里按同一形状解。
@@ -40,27 +41,96 @@ impl ImportReport {
     }
 }
 
-/// 跑一次导入（幂等；没有旧表就直接返回空报告）。
+/// 跑一次导入（幂等；没有旧数据就直接返回空报告）。
+///
+/// 旧数据有两个来源，按顺序认：
+/// - `analysis_legacy_sources`：迁移 052 把旧表**改名**留下的那份（新路径，搬完本模块自己删）；
+/// - `analysis_sources`：052 之前的旧库（迁移还没跑到 052 时）。
 pub fn run(conn: &Connection) -> Result<ImportReport, CoreError> {
     let mut report = ImportReport::default();
-    if !table_exists(conn, "analysis_sources")? {
+    let source = if table_exists(conn, RENAMED)? {
+        RENAMED
+    } else if table_exists(conn, "analysis_sources")? {
+        "analysis_sources"
+    } else {
+        return Ok(report);
+    };
+    let renamed = source == RENAMED;
+    // `secret_enc` 是历史由 Rust 补建的列：哪个版本都没存过密文的库不该被这条拦住。
+    if !has_column(conn, source, "secret_enc")? {
+        if renamed {
+            drop_renamed(conn)?;
+        }
         return Ok(report);
     }
     attach_sources::ensure_tables(conn)?;
     credentials::ensure_tables(conn)?;
 
-    let rows = legacy_rows(conn)?;
+    let rows = legacy_rows(conn, renamed)?;
     report.scanned = rows.len();
+    let mut done: Vec<String> = Vec::new();
     for row in rows {
         match import_one(conn, &row) {
-            Ok(Some(())) => report.imported += 1,
-            Ok(None) => {}
+            Ok(Some(())) => {
+                report.imported += 1;
+                done.push(row.id.clone());
+            }
+            Ok(None) => done.push(row.id.clone()),
             Err(reason) => report
                 .skipped
                 .push((format!("{}（{}）", row.alias, row.id), reason)),
         }
     }
+    if renamed {
+        retire(conn, &done)?;
+    }
     Ok(report)
+}
+
+/// 052 改名后的旧表名（迁移里同名）。
+const RENAMED: &str = "analysis_legacy_sources";
+
+fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, CoreError> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(|e| storage_err("legacy_pragma", e.to_string()))?;
+    let names = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| storage_err("legacy_pragma_query", e.to_string()))?;
+    for name in names {
+        if name.map_err(|e| storage_err("legacy_pragma_row", e.to_string()))? == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn drop_renamed(conn: &Connection) -> Result<(), CoreError> {
+    conn.execute("DROP TABLE IF EXISTS analysis_legacy_sources", [])
+        .map(|_| ())
+        .map_err(|e| storage_err("legacy_drop", e.to_string()))
+}
+
+/// 已搬完的行从改名表里划掉；全搬完就把表删掉（旧通路到此彻底退场）。
+///
+/// 还剩没搬动的（密文解不开 / 地址认不出）就留着：下次进项目再试，也留证据给人看。
+fn retire(conn: &Connection, done: &[String]) -> Result<(), CoreError> {
+    for id in done {
+        conn.execute(
+            "DELETE FROM analysis_legacy_sources WHERE id = ?1",
+            params![id],
+        )
+        .map_err(|e| storage_err("legacy_delete_done", e.to_string()))?;
+    }
+    let left: i64 = conn
+        .query_row("SELECT count(*) FROM analysis_legacy_sources", [], |row| {
+            row.get(0)
+        })
+        .map_err(|e| storage_err("legacy_count", e.to_string()))?;
+    if left == 0 {
+        drop_renamed(conn)?;
+    }
+    Ok(())
 }
 
 /// 在一个项目上跑：读不到项目库就返回空报告（欢迎页 / 新项目）。
@@ -81,16 +151,19 @@ struct LegacyRow {
     driver: String,
 }
 
-fn legacy_rows(conn: &Connection) -> Result<Vec<LegacyRow>, CoreError> {
+fn legacy_rows(conn: &Connection, renamed: bool) -> Result<Vec<LegacyRow>, CoreError> {
+    // 两张旧表列相同，只差名字（052 之后只有改名表）。
+    let table = if renamed { RENAMED } else { "analysis_sources" };
+    let sql = format!(
+        "SELECT s.id, s.alias, s.secret_enc, COALESCE(c.driver, '')
+           FROM {table} s
+           LEFT JOIN connections c ON c.id = s.connection_id
+          WHERE COALESCE(s.secret_enc, '') <> ''
+            AND COALESCE(s.mount_kind, '') <> 'accel'
+          ORDER BY s.alias"
+    );
     let mut stmt = conn
-        .prepare(
-            "SELECT s.id, s.alias, s.secret_enc, COALESCE(c.driver, '')
-             FROM analysis_sources s
-             LEFT JOIN connections c ON c.id = s.connection_id
-             WHERE COALESCE(s.secret_enc, '') <> ''
-               AND COALESCE(s.mount_kind, '') <> 'accel'
-             ORDER BY s.alias",
-        )
+        .prepare(&sql)
         .map_err(|e| storage_err("legacy_prepare", e.to_string()))?;
     let rows = stmt
         .query_map([], |row| {
@@ -137,7 +210,7 @@ fn import_one(conn: &Connection, row: &LegacyRow) -> Result<Option<()>, String> 
         secret_type,
         scope: None,
         keys_enc: credentials::encode_keys(&keys).map_err(|e| format!("{e:?}"))?,
-        note: "由 analysis_sources.secret_enc 导入".to_string(),
+        note: "由旧登记密文导入".to_string(),
         created_at: String::new(),
         updated_at: String::new(),
         last_used_at: None,

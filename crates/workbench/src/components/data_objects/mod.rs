@@ -16,169 +16,31 @@
 //! **最新版本**；要用旧版本数据得先在资产管理里回退。所以资产行**不给版本选择**
 //! 控件，只在行上标 `v{n}`，让用户知道自己读的是哪一版。
 
-use insight::SampleSource;
 use std::collections::HashMap;
 
 use crate::panels::Shared;
+use crate::services::builtin_sources::{GLOBAL_SCHEMA, PROJECT_SCHEMA};
 
 use super::source_picker::{persistent_table_label, split_persistent_tables};
 
-/// 行宽预算（面板窄到多少该丢哪列）：纯函数 + 实测常量，见模块注释。
-pub mod layout;
-
-/// 这份数据「怎么读」——决定执行路径，也决定物化与错误类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Channel {
-    /// 连接里的表，SQL 下推
-    Source,
-    /// 进程单例里的临时表：表段只留 `tmp_q_`（查询结果）与 `tmp_l_`（载入内存），
-    /// 洞察产物 `tmp_i_` 不进面板（第 12 条）。
-    Process,
-    /// 本机项目分析库（会话里的 `analytics` 底座，物理上是项目的 duckdb 文件）
-    Local,
-    /// reader 函数读文件（草稿箱 / 外部文件）
-    File,
-    /// 受管资产（只读，只取最新版本）
-    Asset,
-    /// 联邦会话里挂上的源
-    Federated,
-    /// 本地加速会话挂上的源（一源一条专用 DuckDB 连接）
-    Accel,
-}
-
-impl Channel {
-    /// 行上显示的一小串（面板窄，不能写整句）。
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Source => "→ 源库",
-            Self::Process => "→ 进程 DuckDB",
-            Self::Local => "→ 本地分析库",
-            Self::File => "→ 文件",
-            Self::Asset => "→ 资产",
-            Self::Federated => "→ 联邦",
-            Self::Accel => "→ 本地加速",
-        }
-    }
-
-    /// 悬浮 / 详情里的一句话解释。
-    pub fn hint(self) -> &'static str {
-        match self {
-            Self::Source => "按连接的驱动下推查询，数据留在源库",
-            Self::Process => "进程内的临时表，会话重建即消失",
-            Self::Local => "本机 DuckDB 分析库里的表，长期存在",
-            Self::File => "用 reader 函数直接读文件，不复制",
-            Self::Asset => "受管资产，只读且只取最新版本",
-            Self::Federated => "挂进联邦会话，跨源查询共享一次会话",
-            Self::Accel => "挂进本地加速专用连接，未限定名在该连接的加速档里解析",
-        }
-    }
-}
-
-/// 这份数据能活多久——决定「失效」怎么表达。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Life {
-    /// 不受我们控制（源库表 / 外部文件）
-    External,
-    /// 随会话或进程消失
-    Session,
-    /// 项目持久（分析库里的表）
-    Project,
-    /// 资产模块管（版本 / 回收站）
-    Managed,
-}
-
-impl Life {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::External => "外部",
-            Self::Session => "会话级",
-            Self::Project => "项目持久",
-            Self::Managed => "受管",
-        }
-    }
-}
-
-/// 可用性。失效不是删掉，而是**留着并说清为什么**——用户才知道能不能救。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum State {
-    Ready,
-    /// 表还在清单里，但底层对象已不在（会话重建 / 表被删）
-    Stale(&'static str),
-    /// 从没挂上去过（联邦源挂载失败、扩展缺失）
-    Failed(String),
-}
-
-impl State {
-    pub fn label(&self) -> String {
-        match self {
-            Self::Ready => "可用".to_string(),
-            Self::Stale(why) => format!("已失效 · {why}"),
-            Self::Failed(why) => why.clone(),
-        }
-    }
-
-    pub fn is_usable(&self) -> bool {
-        matches!(self, Self::Ready)
-    }
-}
-
-/// 源段一行的**挂载三态**（规格 §3）：登记（项目库意图）× 挂载（运行态事实）。
-///
-/// 为什么不是一个布尔：两半会各自独立地变——切项目登记没了、重开会话挂载没了。
-/// 只留「已挂载 / 未挂载」一列就分不出「从没挂过」和「挂过、会话被清掉了」，
-/// 而这两种在动作上完全不同（前者要挂，后者要重开）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MountState {
-    /// 登记了，且这一刻在实例里
-    MountedProject,
-    /// 没登记，但这一刻在实例里（会话级加源：切项目即清）
-    MountedSession,
-    /// 登记了，但这一刻不在实例里（意图还在，会话得重开）
-    Unmounted,
-}
-
-impl MountState {
-    /// 两半对账（**纯函数**）。判据只有一个：别名在不在 `duckdb_databases()`；
-    /// 登记侧来自项目库 `analysis_sources`。
-    pub fn from_facts(registered: bool, mounted: bool) -> Self {
-        match (registered, mounted) {
-            (true, true) => Self::MountedProject,
-            (true, false) => Self::Unmounted,
-            (false, true) => Self::MountedSession,
-            // 既没登记也没挂上：面板里本不该有这种行（它既没意图也没事实）。
-            // 真出现了（登记被删、会话也没了）就按「未挂载 · 项目级」说——允许重新挂；
-            // 冒充「已挂载 · 会话级」等于把一个不在实例里的东西说成在。
-            (false, false) => Self::Unmounted,
-        }
-    }
-
-    /// 行内小标原文（用户口径，别缩写：三种状态的差别就是这几个字）。
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::MountedProject => "已挂载 · 项目级",
-            Self::MountedSession => "已挂载 · 会话级",
-            Self::Unmounted => "未挂载 · 项目级",
-        }
-    }
-}
-
-/// 分组按**对象形态**排（2026-11-24 由六段并为**三段**：源 / 表 / 文件）：
-/// 段回答「这是什么形态的东西、怎么读」，业务身份（资产 / 未登记 / 结果集 / 全局 /
-/// 自建 / 落库 / 联邦 / 加速 / 文件库）全是行内小标。
+/// 分组按**对象形态**排（三段：源 / 表 / 文件）：段是目录树的固定锚点，
+/// 段内递归展开 catalog → schema → 表。业务身份（资产 / 未登记 / 结果集…）只写进行内小标，
+/// 不再叠可用性判定、选用态或「参与分析 / 可加入」子段。
 ///
 /// 合并路径（取代 2026-11-18 的六段口径）：
 /// 已挂载的源 + 源库表 → 源；未登记 + 表（资产）+ 临时表 → 表；文件 → 文件。
-/// 段内次序不靠名字排序碰运气，由 [`Object::rank`] 定（正在用的在上）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// 段内次序按名字 + 身份键稳定排序（`sort_key`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Group {
-    /// 源：连接（树根，可展开列表）、挂进 DuckDB 的库（联邦 / 加速 / 文件库）。
-    /// **未挂载的源不给展开**——没有表可列，行上只给「挂载」（铁律 B 组第 4 条）。
+    /// 源：实例本体 `analytics` 与外部 ATTACH catalog（网络库 / 库文件），
+    /// 含已挂载节点与未挂载候选（登记连接 / 登记库文件）。层级 catalog → schema → 表。
     Source,
-    /// 表：库里现有的表，三种身份同段靠小标区分：资产当前版本（`资产 vN`）、
-    /// 未登记（`未登记`）、载入（`载入`）。
+    /// 表：`memory.rds_tmp` 下的临时表（结果集 / 载入副本）。层级 schema → 表。
     Table,
-    /// 文件：结构化文件（`f_*` 视图与资产·文件型）。未加载的草稿不在这里。
+    /// 文件：文件源 schema 下的视图 / 物化表，以及无 catalog 的文件型资产（快照）。
     File,
+    /// 云：远端 / 云上数据源接入位；当前仅占位，后期支持。
+    Cloud,
 }
 
 impl Group {
@@ -188,18 +50,22 @@ impl Group {
     /// chips 数组——加一段时只要漏改一处，排序与筛选就会各说各话。现在只留这一份：
     /// 排序直接用派生 `Ord`（声明顺序 = 段顺序），chips 遍历本常量，
     /// `groups_list_all_in_ord_order` 用例保证「常量顺序 = `Ord` 顺序」不被写歪。
-    pub const ALL: [Self; 3] = [Self::Source, Self::Table, Self::File];
+    pub const ALL: [Self; 4] = [Self::Source, Self::Table, Self::File, Self::Cloud];
 
     pub fn title(self) -> &'static str {
         match self {
             Self::Source => "源",
             Self::Table => "表",
             Self::File => "文件",
+            Self::Cloud => "云",
         }
     }
 }
 
-/// 面板里的一行（也用于搜索与工作集，故带稳定身份）。
+/// 面板目录树里的一个节点（也用于搜索与工作集，故带稳定身份）。
+///
+/// 这是实例目录事实的分离投影：不再携带可用性判定、选用态或状态文案；
+/// 挂载与否只作为节点事实（`mounted`）供树画法与动作位使用。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Object {
     /// 稳定身份（业务键）：同名不同来源必须能区分
@@ -207,230 +73,238 @@ pub struct Object {
     pub name: String,
     /// 副标题（驱动 / 表数 / 路径 / 版本说明）
     pub note: String,
-    pub channel: Channel,
-    pub life: Life,
-    pub state: State,
     pub group: Group,
-    /// 业务身份（「资产」「项目自建」「结果集」「草稿」「库表」「底座」）：只作行内标签，
+    /// 身份小标（「资产」「结果集」「载入」「库表」「文件源」…）：只作行内标签，
     /// 不参与分组——分组按 DuckDB 容器（见 [`Group`]）。
     pub pill: &'static str,
-    /// 资产的最新版本（其它类型为 None）
-    pub version: Option<u32>,
+    /// 这个源 catalog 是否已挂进分析实例（未挂载候选为 `false`）。
+    /// 表 / 文件叶子恒为 `true`。
+    pub mounted: bool,
     /// 这一行在 SQL 里怎么引用（**带双引号的实际标识符**，铁律 G 第 30 条）。
     ///
     /// 只给"已经在分析实例里可见"的对象（`tmp_q_` / `analytics.main` 表 / `f_*`）；
     /// 源库表、联邦源要带连接上下文才拼得出，这里给 `None`——宁可空着，也不给一个
     /// 抄下去就跑不通的引用名。
     pub sql_ref: Option<String>,
-    /// 源行行尾**唯一**的动作位（铁律第 42 条：叶子零按钮；源行只留这一个位）。
-    ///
-    /// 2026-12-19：「加源」整套入口下线待重设计，源行不再有挂载 / 卸载位——
-    /// 只剩底座那一格的遮蔽开关（`ToggleBase`）。
-    pub source_action: Option<SourceAction>,
+    /// 资产叶子归属的内置文件源 schema（仅文件段资产行有值）：
+    /// `project` = 文件型资产，`global` = 全局表快照；其余行 `None`。
+    pub asset_schema: Option<&'static str>,
 }
 
-/// 源行行尾那一个动作位的形态（目前只有一种：底座遮蔽 / 挂回）。
+/// 目录树节点的形态：与导航栏 `NavNodeKind` 同构，描述「这一层在树里是什么」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeKind {
+    /// 三段段标题（源 / 表 / 文件）：固定锚点，段内递归展开。
+    Section,
+    /// 源 catalog（实例本体 `analytics`、外部 ATTACH catalog、网络 / 文件库连接）。
+    Source,
+    /// Catalog（数据库名，连接行下面那一层）。
+    Catalog,
+    /// Schema（源库 / 分析库的 schema 分段）。
+    Schema,
+    /// 表 / 视图叶子。
+    Table,
+    /// 文件源节点（`memory` 里的 `src_*` / 内置 `project` / `global` schema）。
+    FileSource,
+    /// 文件 / 资产叶子。
+    File,
+    /// 云段占位叶子（后期支持，非真实目录对象）。
+    Cloud,
+}
+
+/// 目录树节点（递归 `children`，对齐导航栏 `NavNode` 的懒加载口径）。
+///
+/// - 本地三层（`analytics` / 文件源 / 表段临时表）在 `collect` 时内联进 `children`，
+///   `loaded = true`；
+/// - 远端连接 / 联邦源的表清单走后台 worker 列举：节点先以 `loaded = false`、
+///   `children = []` 进入树，展开时请求列举，回执回填 `children`（`loaded = true`）；
+/// - `error` 承载可读失败原因（不静默吞噬），`expand_path` 记录展开时要加载谁。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SourceAction {
-    /// 底座那一格的「卸载 / 挂回」：**只记遮蔽，不 `DETACH`**。
-    ///
-    /// `ATTACH` 是实例级事实，摘掉会让别的会话当场报 catalog 不存在；所以"卸载"落成
-    /// 会话视角的遮蔽（`AnalysisInstance::hide_base`）：面板不再列底座里面的表，
-    /// 但底座行还留着（文案「已卸载」，动作位给「挂回」）。
-    /// `hidden = true` = 当前被遮蔽。
-    ToggleBase {
-        alias: String,
-        hidden: bool,
-    },
-    /// 内置文件源（`project` / `global`）那一行：挂载 / 卸载。
-    ///
-    /// 与用户文件源分开：用户源在「加源 → 文件源」里挂，内置源的资产是登记册给的
-    /// （没得选），所以行尾只留这一个按钮（spec §4.1 v4，默认卸载）。
-    ToggleBuiltin {
-        schema: String,
-        mounted: bool,
-    },
+pub struct Node {
+    /// 稳定身份（与 [`Object::key`] 同一套业务键）。
+    pub key: String,
+    /// 节点展示名。
+    pub name: String,
+    /// 形态。
+    pub kind: NodeKind,
+    /// 段归属（源 / 表 / 文件）。
+    pub group: Group,
+    /// 节点挂载事实（源 catalog 是否已挂进实例；表 / 文件叶子恒真）。
+    pub mounted: bool,
+    /// 节点行数据；`Section` / `Catalog` / `Schema` 这类纯容器为 `None`。
+    pub object: Option<Object>,
+    /// 子节点（递归）。
+    pub children: Vec<Node>,
+    /// 子节点是否已加载（`false` = 远端待列举 / 尚未展开）。
+    pub loaded: bool,
+    /// 加载失败原因（有值时展示错误占位 + 重试）。
+    pub error: Option<String>,
+    /// 展开该节点时要加载的身份描述（远端列举用；本地内联节点为 `None`）。
+    pub source_ref: Option<SourceRef>,
+    /// 连接行节点在分析实例里的 catalog 名（= 挂载别名）。回执带回来才填，
+    /// 展开时作为「数据库」层显出来；其余节点为 `None`。
+    pub catalog: Option<String>,
 }
 
-impl Group {
-    /// 行首图标：**段决定形状**——扫一眼就知道这是源表、持久表还是临时表，
-    /// 不用去读通道文案（原型 07 的 14px 图标列）
-    pub fn icon(self) -> gpui_kit::assets::IconName {
-        use gpui_kit::assets::IconName;
-        match self {
-            // 源是一个"库"（连接 / 挂载的库）：扫一眼与表、文件分开
-            Self::Source => IconName::Database,
-            Self::Table => IconName::Table,
-            Self::File => IconName::FileSpreadsheet,
+impl Node {
+    /// 构造本地内联节点（`loaded = true`，无子节点）。
+    pub fn leaf(
+        object: Object,
+        kind: NodeKind,
+        children: Vec<Node>,
+    ) -> Self {
+        let mounted = object.mounted;
+        let group = object.group;
+        let key = object.key.clone();
+        let name = object.name.clone();
+        Self {
+            key,
+            name,
+            kind,
+            group,
+            mounted,
+            object: Some(object),
+            children,
+            loaded: true,
+            error: None,
+            source_ref: None,
+            catalog: None,
+        }
+    }
+
+    /// 容器节点（段标题 / catalog / schema），不带行数据。
+    pub fn container(
+        key: String,
+        name: String,
+        kind: NodeKind,
+        group: Group,
+        children: Vec<Node>,
+        mounted: bool,
+    ) -> Self {
+        Self {
+            key,
+            name,
+            kind,
+            group,
+            mounted,
+            object: None,
+            children,
+            loaded: true,
+            error: None,
+            source_ref: None,
+            catalog: None,
+        }
+    }
+
+    /// 远端待加载节点（已挂载但表清单未列举的源）：`loaded = false`、`children = []`，
+    /// 展开时按 `source_ref` 走后台 worker 回执回填。
+    pub fn remote(
+        object: Object,
+        kind: NodeKind,
+        source_ref: SourceRef,
+    ) -> Self {
+        let mounted = object.mounted;
+        let group = object.group;
+        let key = object.key.clone();
+        let name = object.name.clone();
+        Self {
+            key,
+            name,
+            kind,
+            group,
+            mounted,
+            object: Some(object),
+            children: Vec::new(),
+            loaded: false,
+            error: None,
+            source_ref: Some(source_ref),
+            catalog: None,
+        }
+    }
+
+    /// 纯叶子（无子节点）。
+    pub fn leaf_only(object: Object, kind: NodeKind) -> Self {
+        Self::leaf(object, kind, Vec::new())
+    }
+
+    /// 节点上是否有可展开的子节点（含待加载的远端源）。
+    pub fn has_children(&self) -> bool {
+        !self.children.is_empty() || !self.loaded
+    }
+
+    /// 按 key 递归找子节点（含自身），返回可变引用。
+    pub fn find_mut(&mut self, key: &str) -> Option<&mut Node> {
+        if self.key == key {
+            return Some(self);
+        }
+        self.children.iter_mut().find_map(|child| child.find_mut(key))
+    }
+
+    /// 远端列举回执回插：填子节点、标记已加载、写 catalog 名（连接行），清错误。
+    pub fn attach_children(&mut self, children: Vec<Node>, catalog: Option<String>, error: Option<String>) {
+        self.children = children;
+        self.loaded = error.is_none();
+        self.catalog = catalog;
+        self.error = error;
+    }
+
+    /// 递归清点整棵树里的叶子行（含自身；容器不计）。供计数 / 取样回查复用。
+    pub fn collect_objects(&self, out: &mut Vec<Object>) {
+        if let Some(object) = &self.object {
+            out.push(object.clone());
+        }
+        for child in &self.children {
+            child.collect_objects(out);
         }
     }
 }
 
-/// 源段内的**两段**（`catalog-context-model.md` §7）：维度是可用性，不是业务身份。
-///
-/// - 第一段「参与分析」：catalog 此刻在实例里、SQL 能解析到表（会话源 / 底座 / 已挂载的连接）；
-/// - 第二段「可加入」：只剩意图（未挂 / 挂失败 / 已卸 / 未连接 / 只剩登记行）。
-///
-/// 为什么不在顶层加两个 `Group`：`Group` 是「对象形态」（源 / 表 / 文件），运营上是
-/// chips 筛选与折叠的键；两段只是源段内部的次序与子标题，塞进 `Group` 会让 chips
-/// 变成四格、所有 `Group::Source` 断言都要跟着改。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum SourceSection {
-    /// 参与分析（可解析）：catalog 已在实例里
-    Ready,
-    /// 可加入（尚未生效）：有意向、还没挂上
-    Pending,
+/// 在整棵树（数组根）里按 key 递归找可变节点，含根层。
+pub fn find_mut_node<'a>(nodes: &'a mut [Node], key: &str) -> Option<&'a mut Node> {
+    nodes.iter_mut().find_map(|node| node.find_mut(key))
 }
 
-impl SourceSection {
-    pub fn title(self) -> &'static str {
+impl Group {
+    /// 行首图标：**段决定形状**——扫一眼就知道这是库、表还是文件，
+    /// 不用去读通道文案（原型 07 的 14px 图标列）
+    pub fn icon(self) -> gpui_kit::assets::IconName {
+        use gpui_kit::assets::IconName;
         match self {
-            Self::Ready => "参与分析",
-            Self::Pending => "可加入",
+            Self::Source => IconName::Database,
+            Self::Table => IconName::Table,
+            Self::File => IconName::FileSpreadsheet,
+            Self::Cloud => IconName::Cloud,
         }
     }
 }
 
 impl Object {
-    /// 这条源行落在源段的哪一段（非源段返回 `None`）。
-    ///
-    /// 判据只有一个：**此刻能不能解析到表**（[`State::Ready`]）。业务身份（底座 / 联邦 /
-    /// 加速 / 已登记）不参与——那是小标的事。底座被会话遮蔽是 `State::Failed`，所以
-    /// 「已卸载」自然落进第二段，不需要特判。
-    pub fn source_section(&self) -> Option<SourceSection> {
-        // v4 起文件源归文件层：它仍按「已生效 / 待重挂」分两截，判据与源段同一条
-        let in_section = self.group == Group::Source
-            || (self.group == Group::File && is_file_source_row(&self.key));
-        in_section.then_some(match self.state {
-            State::Ready => SourceSection::Ready,
-            // 挂载失败 / 未连接 / 未挂载 / 已失效 / 只剩登记：都还没生效
-            _ => SourceSection::Pending,
-        })
-    }
-
-    /// 段内次序：同一段里「正在用的在上」。
-    ///
-    /// 三段之后同段混了多种身份（会话挂载 / 连接 / 资产 / 未登记 / 结果集），
-    /// 只按名字排会把会话挂的源和连接打散，用户就找不到"刚刚挂上的那个"。
-    /// 所以把段内次序写死在这里，`sort_key` 直接用；名字只在同档内比较。
-    pub fn rank(&self) -> u8 {
-        match self.group {
-            // 源段按**可用性**先分两段（K2 后半，`catalog-context-model.md` §7）：
-            // 可解析（0–2）→ 尚未生效（3）。段内小档只表达"离生效有多近"：
-            // 正在生效的会话源 → 底座（常驻地基）→ 已挂载的连接；
-            // 只剩意图的一律 3，段内按名字排（它们之间没有"谁更近"可言）。
-            Group::Source => match self.source_section() {
-                Some(SourceSection::Ready) => match self.key.split(':').next() {
-                    Some("session") => 0,
-                    Some("base") => 1,
-                    _ => 2,
-                },
-                // 覆盖 `Pending` 与"非源段"的意外情形（后者不可能：group 已是 Source）
-                _ => 3,
-            },
-            Group::Table => match self.key.split(':').next() {
-                Some("asset") => 0,
-                Some("persistent" | "project" | "global") => 1,
-                // 结果集（`result:`）：寿命最短，排最后
-                _ => 2,
-            },
-            // 文件层：文件源（挂上的在上）→ 其余文件行
-            Group::File => {
-                if is_file_source_row(&self.key) {
-                    match self.source_section() {
-                        Some(SourceSection::Ready) => 0,
-                        _ => 1,
-                    }
-                } else {
-                    2
-                }
-            }
-        }
-    }
-
-    /// 升序排序键：先分组、再段内档、再名字（同名按身份兜底，保证稳定）。
+    /// 升序排序键：先分组、再名字（同名按身份兜底，保证稳定）。
     ///
     /// 分组维度直接用 [`Group`] 的派生 `Ord`（= 声明顺序）：不再经 `order() -> u8`
     /// 转一道，免得「枚举加在哪」与「数字写几」各自为政。
-    pub fn sort_key(&self) -> (Group, u8, String, String) {
-        (self.group, self.rank(), self.name.clone(), self.key.clone())
+    pub fn sort_key(&self) -> (Group, String, String) {
+        (self.group, self.name.clone(), self.key.clone())
     }
 
-    /// 行首图标（失效行改警告形状：不靠删除线也能看出它不能点）
+    /// 行首图标：段决定形状（库 / 表 / 文件）。
     pub fn icon(&self) -> gpui_kit::assets::IconName {
-        use gpui_kit::assets::IconName;
-        if self.can_analyze() {
-            self.group.icon()
-        } else {
-            IconName::CircleAlert
-        }
-    }
-
-    /// 能不能直接「分析」——失效与失败的行不给动作，只给「为什么」。
-    pub fn can_analyze(&self) -> bool {
-        self.state.is_usable()
-    }
-
-    /// 能不能进工作集（= 能不能作为「一个来源」递给洞察）。
-    ///
-    /// 与 [`Self::can_analyze`] 的差别在**一级行**：源库连接（`conn:`）本身不是数据对象，
-    /// 它是「表的位置」——选一个连接进工作集只会得到一条转不了的来源。
-    /// 能选的是它下面展开出来的表（`srctable:`）。
-    pub fn can_pick(&self) -> bool {
-        self.can_analyze() && !self.key.starts_with("conn:")
+        self.group.icon()
     }
 
     /// 行内小标（铁律 G 第 30 条）。
-    ///
-    /// 三段之后同段混着多种身份，小标就是**唯一不靠名字猜**的依据：
-    /// 源段的叶子写 `库表`（数据还在源库），表段的表型资产把版本写进小标
-    /// （`资产 vN`，它读的是资产的最新版本），其余沿用 [`Object::pill`] 的业务身份
-    /// （`未登记` / `结果集` / `载入` / `资产` / `底座` / 挂载三态 / `已加载`）。
+    /// 源段的**叶子**（`srctable:`）才是「源库里的表」；源段的一级行是连接 /
+    /// 挂载的库，它们本身不是数据对象，保持自己的身份。
     pub fn pill_text(&self) -> String {
-        match (self.group, self.version) {
-            // 源段的**叶子**（`srctable:`）才是「源库里的表」；源段的一级行是连接 /
-            // 挂载的库，它们本身不是数据对象，保持自己的身份
-            (Group::Source, _) if self.key.starts_with("srctable:") => "库表".to_string(),
-            (Group::Table, Some(version)) => format!("资产 v{version}"),
+        match self.group {
+            Group::Source if self.key.starts_with("srctable:") => "库表".to_string(),
             _ => self.pill.to_string(),
         }
     }
 
-    /// 状态列写什么：**能用时写寿命，不能用时写原因**。
-    ///
-    /// 正常行一律显示「可用」等于白占一列（每行都一样的信息量）；用户真正要判断的是
-    /// 「它会不会自己消失」（[`Life`]：外部 / 会话级 / 项目持久 / 受管）与
-    /// 「它现在为什么用不了」（[`State`] 的原因）。所以两件事共用同一格：
-    /// 可用 → 寿命；失效 / 失败 → 原话原因（那才是要动手解决的东西）。
-    pub fn availability_text(&self) -> String {
-        match self.state {
-            State::Ready => self.life.label().to_string(),
-            _ => self.state.label(),
-        }
-    }
-
-    /// 状态列的**行上短码**（[`Self::availability_text`] 是全文，去属性窗口 / 右键菜单看）。
-    ///
-    /// 只放判据：能用 → 寿命；不能用 → **原因的第一段**（超过 6 字退化成「失败」）。
-    /// 整句必须留在线下：30 字 209px 的实测数与「顶到行外」的证据见第 38 条与 `layout_probe`，
-    /// 不在窄面板里撑行。
-    pub fn availability_chip(&self) -> String {
-        match &self.state {
-            State::Ready => self.life.label().to_string(),
-            State::Stale(_) => "已失效".to_string(),
-            State::Failed(why) => {
-                let head = why
-                    .split(['·', '，', ',', '：', ':'])
-                    .next()
-                    .unwrap_or(why)
-                    .trim();
-                if !head.is_empty() && head.chars().count() <= 6 {
-                    head.to_string()
-                } else {
-                    "失败".to_string()
-                }
-            }
-        }
+    /// 这一行是不是视图（`VIEW`）：仅按身份小标区分，物化表 / 基表返回 `false`。
+    pub fn is_view(&self) -> bool {
+        matches!(self.pill, "视图")
     }
 }
 
@@ -556,11 +430,6 @@ pub struct Collected {
     pub file_source_objects: Vec<engine::duckdb::file_source::InstalledObject>,
     /// 清点文件源失败的原因（`None` = 读到了，或本来就没项目）。
     pub file_source_error: Option<String>,
-    /// 被用户"卸掉"的底座别名（`analytics`；见 `AnalysisInstance::hidden_bases`）。
-    ///
-    /// 遮蔽只改**面板视图**：底座行仍列（带「挂回」动作），它里面的表不再列。`ATTACH` 没动，
-    /// 显式限定名 `analytics.表` 仍可达——这一条要写进界面文案，不能假装它真被摘掉了。
-    pub hidden_bases: Vec<String>,
 }
 
 impl Collected {
@@ -582,7 +451,6 @@ impl Collected {
             file_sources: Vec::new(),
             file_source_objects: Vec::new(),
             file_source_error: None,
-            hidden_bases: Vec::new(),
         }
     }
 }
@@ -599,12 +467,6 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
         .iter()
         .map(|row| row.alias.as_str())
         .collect();
-    let registered_paths: Vec<&str> = collected
-        .registered_sources
-        .iter()
-        .filter_map(|row| row.path.as_deref())
-        .collect();
-
     // 源段的排位：**已挂上的会话在最前**（正在生效的事实），分析底座紧随（常驻、不可卸载），
     // 然后才是候选（连接 / 文件库）。
 
@@ -637,72 +499,36 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
         if covered_by_conn || covered_by_registration {
             continue;
         }
-        // 挂载事实 = 会话真起来了（失败态不算挂上）；登记侧按别名查
-        let registered = registered_aliases.iter().any(|alias| alias == &source.alias);
-        let pill = match source.failed.is_some() {
-            // 挂载失败既不是「已挂载」也不该冒充三态里的任何一格：它就是失败
-            true => "挂载失败",
-            false => MountState::from_facts(registered, true).label(),
-        };
+        // 挂载事实 = 会话真起来了（失败态不算挂上）
+        let pill = if source.failed.is_some() { "挂载失败" } else { "已挂载" };
         out.push(Object {
             // 身份带 owner：同名别名可能在多个会话里同时存在
             key: format!("session:{}:{}", source.owner, source.alias),
             name: source.alias.clone(),
             note: match &source.failed {
                 Some(reason) => reason.clone(),
-                // 小标现在是三态（规格 §3），挂载方式挪进副标题——不然用户分不清
-                // 这个“别名”是联邦挂的、还是加源加出来的
                 None => format!("联邦会话 · {} · {}", source.owner, source.note),
-            },
-            channel: Channel::Federated,
-            life: Life::Session,
-            state: match &source.failed {
-                Some(reason) => State::Failed(reason.clone()),
-                None => State::Ready,
             },
             group: Group::Source,
             pill,
-            version: None,
+            mounted: source.failed.is_none(),
             // 联邦源的表引用是 `<别名>.<schema>.<表>`，只给别名不算引用名
             sql_ref: None,
-            source_action: None,
+            asset_schema: None,
         });
     }
 
-    // 分析底座（`analytics`）：**默认挂、可人为卸**（2026-11-27 口径）。
-    // 卸 = 会话视角遮蔽（不 `DETACH`，见 `AnalysisInstance::hide_base`）：行还在，标「已卸载」，
-    // 动作位给「挂回」；它里面的表在表段不再列。路径由宿主发布（`analysis_bases::sync`），
-    // 面板不查盘。排在会话之后：会话是"这次挂上的"，底座是"一直踩着的地基"。
+    // 分析库（`analytics`）：实例本体，常驻、不可卸载。它是源层上一个可展开的 catalog。
     for base in engine::duckdb::federation::session::bases() {
-        let hidden = collected
-            .hidden_bases
-            .iter()
-            .any(|alias| alias == &base.alias);
         out.push(Object {
             key: format!("base:{}", base.alias),
             name: base.alias.clone(),
-            note: if hidden {
-                // 遮蔽的边界必须写在行上：显式限定名仍可达，不能装作它真被摘掉了
-                "已卸载 · 表段不再列它（显式限定名仍可达）".to_string()
-            } else {
-                format!("项目分析库 · {}", base.path)
-            },
-            channel: Channel::Federated,
-            life: Life::Project,
-            state: if hidden {
-                State::Failed("已卸载 · 会话视角遮蔽（ATTACH 未动）".to_string())
-            } else {
-                State::Ready
-            },
+            note: format!("项目分析库 · {}", base.path),
             group: Group::Source,
-            // 静态串（`Object.pill` 是 `&'static str`）：不临时拼
-            pill: "底座",
-            version: None,
+            pill: "分析库",
+            mounted: true,
             sql_ref: None,
-            source_action: Some(SourceAction::ToggleBase {
-                alias: base.alias.clone(),
-                hidden,
-            }),
+            asset_schema: None,
         });
     }
 
@@ -750,23 +576,12 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             key: file_source_key(&row.schema_name),
             name: row.display_name.clone(),
             note,
-            channel: Channel::Local,
-            life: Life::Project,
-            state: match reason {
-                Some(reason) => State::Failed(reason),
-                None => State::Ready,
-            },
-            // v4：文件源全部归文件层（源段只剩连接 / 底座 / 会话源）
             group: Group::File,
             pill: if builtin { "内置文件源" } else { "文件源" },
-            version: None,
+            mounted: installed,
             // 行本身是 schema（一个源一棵子树），引用名留给叶子
             sql_ref: None,
-            // 内置源只有「挂 / 不挂」（资产由登记册给，没得选）；用户源走「加源」入口
-            source_action: builtin.then(|| SourceAction::ToggleBuiltin {
-                schema: row.schema_name.clone(),
-                mounted: installed,
-            }),
+            asset_schema: None,
         });
     }
 
@@ -788,8 +603,8 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
     //
     // 网络连接同理（铁律 B 组第 4 条 + H 组第 37 条）：挂进分析实例的唯一凭据是**加速会话**
     // （`accel` 按 conn_id 登记，`Collected::accel_sources` 的 `owner` 就是 conn_id）。
-    // 没有会话 = 实例里查不到它的表，展开只会得到一句报错——不如事先就说「未挂载」，
-    // 行首不给展开指示（`State::Failed` 让 `can_analyze` 变假，chevron 换空位）。
+    // 没有会话 = 实例里查不到它的表，展开只会得到一句报错——不如事先就记为未挂载事实，
+    // 行首不给展开指示。
     let unmounted: Vec<(String, String)> = unmounted_file_sources(collected);
     for conn in &collected.connections {
         let connected = conn.connected;
@@ -843,11 +658,10 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             .accel_sources
             .iter()
             .any(|source| source.owner == conn.id);
-        // 挂载事实：连上了 + 真挂进实例（文件库看文件索引里有没有这个路径；
-        // 网络连接认**联邦 / 分析会话**，或**本地加速档**——两者都算「已挂载」）。
-        let mounted = connected
-            && not_mounted.is_none()
-            && (file_path.is_some() || session_mounted || accel_mounted);
+        // 挂载事实：连上了 + 真挂进实例。文件库看本体路径在不在文件索引（`loaded_files`）；
+        // 网络连接认**联邦 / 分析会话**，或**本地加速档**——两者都算「已挂载」。
+        let file_mounted = file_path.is_some() && not_mounted.is_none();
+        let mounted = connected && (file_mounted || session_mounted || accel_mounted);
         // 小标（第 42 条 / 2026-11-25）：
         // - 无 ATTACH 能力但已登记 → 「已登记」（永远挂不上，只等导航里活连接后选表）；
         // - 有能力者走三态；「已连接、没挂、也没登记」只写「未挂载」（不给 scope）。
@@ -855,13 +669,12 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             if conn.registered {
                 "已登记"
             } else {
-                // 无能力且没登记不该进源段（`collect` 的过滤挡掉了），兜底也说清楚
                 "未挂载"
             }
-        } else if !conn.registered && !mounted {
+        } else if !mounted {
             "未挂载"
         } else {
-            MountState::from_facts(conn.registered, mounted).label()
+            "已挂载"
         };
         // 登记过就把别名写进副标题：树的第一层是别名，行标题是连接名，不写就对不上
         let note = match registered_alias {
@@ -873,43 +686,16 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             Some(reason) => format!("{note} · 挂载失败：{reason}"),
             None => note,
         };
-        let state = if !connected {
-            State::Failed("未连接 · 连上后可展开选表".to_string())
-        } else if !conn.attach_capable {
-            // 无 ATTACH 能力、已登记：活连接就能展开选表（选中的表走右键「载入临时表 /
-            // 项目归档」进 DuckDB，产物是表段行，不是 catalog）
-            State::Ready
-        } else if not_mounted.is_some() {
-            State::Failed(UNMOUNTED_HINT.to_string())
-        } else if let Some(reason) = &mount_failure {
-            // 会话挂过但失败了：行进不去表段，原因就是引擎原话（已写进 note）
-            State::Failed(reason.clone())
-        } else if file_path.is_none() && !session_mounted && !accel_mounted {
-            // 网络连接：联邦/分析会话、加速档都没有就是没挂。展开它只会得到一句「先挂上」——
-            // 那不该做成一个能点开才报错的行。
-            // 缺能力 / 没开开关时**先说这个**：通用提示帮不上忙，用户要知道去找谁。
-            match &conn.ability {
-                Some(why) => State::Failed(why.clone()),
-                None => State::Failed(UNMOUNTED_HINT.to_string()),
-            }
-        } else {
-            State::Ready
-        };
         out.push(Object {
             key,
             name: conn.name.clone(),
             note,
-            channel: Channel::Source,
-            life: Life::External,
-            state,
             group: Group::Source,
             pill,
-            version: None,
+            mounted,
             // 连接本身不是数据对象：它下面展开的表才拼得出引用名
             sql_ref: None,
-            // 加源入口已整体下线（等重设计）：连接行不再给挂载位，行尾只留
-            // 底座遮蔽（`ToggleBase`）那一种动作
-            source_action: None,
+            asset_schema: None,
         });
     }
 
@@ -921,26 +707,16 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             (None, Some(path)) => format!("文件库 · {path}"),
             (None, None) => "登记为源".to_string(),
         };
-        let channel = match row.mount_kind {
-            engine::persistence::analysis_sources::AnalysisMountKind::Accel => Channel::Accel,
-            engine::persistence::analysis_sources::AnalysisMountKind::Federation => {
-                Channel::Federated
-            }
-            _ => Channel::Source,
-        };
         out.push(Object {
             // 身份用登记行 id：这些行没有连接/路径可当身份
             key: format!("reg:{}", row.id),
             name: row.alias.clone(),
             note,
-            channel,
-            life: Life::External,
-            state: State::Failed(UNMOUNTED_HINT.to_string()),
             group: Group::Source,
-            pill: MountState::Unmounted.label(),
-            version: None,
+            pill: "未挂载",
+            mounted: false,
             sql_ref: None,
-            source_action: None,
+            asset_schema: None,
         });
     }
 
@@ -990,22 +766,17 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
                     false => format!("只读 · 最新 v{} · {}{mode}", asset.version, asset.detail),
                 }
             },
-            channel: Channel::Asset,
-            life: Life::Managed,
-            state: if table_gone {
-                // 缺的是**本机 blob**（跨机器打开 / 被回收），不是“表被删”：
-                // 全局快照没有 catalog，谈不上表在不在
-                State::Stale("快照不在本机（换机器打开或已被回收）")
-            } else {
-                State::Ready
-            },
             // 走到这里的表型资产只剩 `cas:<sha>`：没有 catalog，按本体形态归文件段（第 17 条③）
             group: Group::File,
             pill: "资产",
-            version: Some(asset.version),
+            mounted: !table_gone,
             // parquet 快照给 `read_parquet('<本机路径>')`（见 [`asset_sql_ref`]）
             sql_ref: asset.analytics_table.as_deref().and_then(asset_sql_ref),
-            source_action: None,
+            // 文件型归 project、全局快照归 global（物理表资产已在 analytics 节点下，不进这里）
+            asset_schema: Some(match asset.analytics_table.as_deref() {
+                Some(table) if is_parquet_ref(table) => GLOBAL_SCHEMA,
+                _ => PROJECT_SCHEMA,
+            }),
         });
     }
 
@@ -1014,14 +785,11 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             key: format!("result:{name}"),
             name: name.clone(),
             note: "结果集临时表".to_string(),
-            channel: Channel::Process,
-            life: Life::Session,
-            state: State::Ready,
             group: Group::Table,
             pill: "结果集",
-            version: None,
+            mounted: true,
             sql_ref: Some(sql_ident(name)),
-            source_action: None,
+            asset_schema: None,
         });
     }
 
@@ -1033,14 +801,11 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             key: format!("load:{name}"),
             name: name.clone(),
             note: "源表副本 · 载入内存".to_string(),
-            channel: Channel::Process,
-            life: Life::Session,
-            state: State::Ready,
             group: Group::Table,
             pill: "载入",
-            version: None,
+            mounted: true,
             sql_ref: Some(sql_ident(name)),
-            source_action: None,
+            asset_schema: None,
         });
     }
 
@@ -1089,33 +854,301 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             // 加源进来的文件是 `f_*` 视图、**不物化**：文件改了下次查询跟着变，
             // 所以标「按需」（铁律 D 组第 16 条）。想固定就归档成快照。
             note: format!("按需 · {path}"),
-            channel: Channel::File,
-            life: Life::External,
-            state: State::Ready,
             group: if is_database {
                 Group::Source
             } else {
                 Group::File
             },
-            pill: if is_database {
-                // 库文件挂成 catalog：三态小标（登记过 = 项目级；加源随手挂的 = 会话级）
-                let registered = registered_paths
-                    .iter()
-                    .any(|known| same_file(known, path));
-                MountState::from_facts(registered, true).label()
-            } else {
-                "已加载"
-            },
-            version: None,
+            pill: if is_database { "已挂载" } else { "已加载" },
+            mounted: true,
             // 文件视图是 `f_*` 裸名；库文件是 catalog，引用要 `别名.schema.表`，不在这里编
             sql_ref: (!is_database).then(|| sql_ident(alias)),
-            // 加源入口已整体下线（等重设计）：库文件行也不再给挂载 / 卸载
-            source_action: None,
+            asset_schema: None,
         });
     }
 
     out.sort_by_key(|o| o.sort_key());
     out
+}
+
+/// 把归集后的扁平行装配成三段递归目录树。
+///
+/// 与导航栏 `NavNode` 同一口径：本地三层（`analytics` 本体、文件源、表段临时表）
+/// 在 `collect` 时内联进 `children`（`loaded = true`）；远端已挂载源（联邦 / 连接 /
+/// 文件库）表清单要后台列举，节点先以 `loaded = false`、`children = []` 挂
+/// `source_ref`，展开时由 worker 回执回填。未挂载候选 / 表 / 文件都是叶子。
+///
+/// 段标题（`NodeKind::Section`）是固定锚点，段内按上面的递归结构展开。
+pub fn tree(collected: &Collected) -> Vec<Node> {
+    let rows = objects(collected);
+
+    // 按段归集：段内仍按 `objects()` 已排好的稳定顺序。
+    let mut by_group: HashMap<Group, Vec<Object>> = HashMap::new();
+    for row in rows {
+        by_group.entry(row.group).or_default().push(row);
+    }
+
+    let mut sections: Vec<Node> = Vec::new();
+    for group in Group::ALL {
+        let rows = by_group.remove(&group).unwrap_or_default();
+        let children = match group {
+            Group::File => assemble_file_children(rows, collected),
+            // 云段暂无真实对象：只挂一条「后期支持」占位，不接菜单 / 不可展开。
+            Group::Cloud => vec![Node::container(
+                "cloud:coming-soon".to_string(),
+                "后期支持".to_string(),
+                NodeKind::Cloud,
+                Group::Cloud,
+                Vec::new(),
+                false,
+            )],
+            _ => rows.into_iter().map(|row| assemble_node(row, collected)).collect(),
+        };
+        sections.push(Node::container(
+            format!("section:{:?}", group),
+            group.title().to_string(),
+            NodeKind::Section,
+            group,
+            children,
+            true,
+        ));
+    }
+    sections
+}
+
+/// 文件段装配：内置文件源节点（`project` / `global` / 用户 `src_*`）作容器，
+/// 文件型资产挂 `project`、全局快照挂 `global`，都作叶子；未挂载只出节点、叶子不展开。
+fn assemble_file_children(rows: Vec<Object>, collected: &Collected) -> Vec<Node> {
+    // 内置源节点行：登记行（改过名 / 范围）在 `file_sources` 里，没登记的保留字源也要出。
+    let builtin_schemas = [PROJECT_SCHEMA, GLOBAL_SCHEMA];
+    let mut nodes: Vec<Node> = builtin_schemas
+        .iter()
+        .map(|schema| {
+            let row = collected
+                .file_sources
+                .iter()
+                .find(|row| row.schema_name == *schema);
+            let name = row
+                .map(|row| row.display_name.clone())
+                .unwrap_or_else(|| match *schema {
+                    PROJECT_SCHEMA => "项目文件".to_string(),
+                    _ => "全局资产".to_string(),
+                });
+            let mounted = row.is_some()
+                && collected
+                    .file_source_objects
+                    .iter()
+                    .any(|object| object.schema == *schema);
+            Node::container(
+                file_source_key(schema),
+                name,
+                NodeKind::FileSource,
+                Group::File,
+                Vec::new(),
+                mounted,
+            )
+        })
+        .collect();
+
+    // 非内置的用户文件源（`src_*`）直接作为文件段子节点。
+    for row in rows.iter() {
+        if is_file_source_row(&row.key)
+            && !builtin_schemas.contains(&file_source_schema(&row.key).unwrap_or_default())
+        {
+            nodes.push(assemble_node(row.clone(), collected));
+        }
+    }
+
+    // 资产叶子按归属挂到内置源节点下：
+    // - 文件型（`analytics_table = None`）→ `project`；
+    // - 全局快照（`cas:<sha>`）→ `global`；
+    // - 项目侧物理表资产（`arc_*`）已在 `analytics` 节点下，不出现在文件段。
+    for row in rows.iter() {
+        let Some(schema) = row.asset_schema else {
+            continue;
+        };
+        let Some(node) = nodes.iter_mut().find(|node| node.key == file_source_key(schema))
+        else {
+            continue;
+        };
+        node.children.push(Node::leaf_only(row.clone(), NodeKind::File));
+    }
+
+    nodes
+}
+
+/// 单行 → 节点：本地已知子树内联，远端源挂待加载标记，其余作叶子。
+fn assemble_node(object: Object, collected: &Collected) -> Node {
+    // 实例本体 `analytics`：本地清单内联（schema → 表），不走后台列举。
+    if object.key == analytics_key() {
+        return assemble_analytics_node(object, collected);
+    }
+    // 文件源节点：本地清单内联（直接是表 / 视图），不走后台列举。
+    if is_file_source_row(&object.key) {
+        return assemble_file_source_node(object, collected);
+    }
+    // 远端已挂载源：表清单待后台列举；未挂载 / 登记候选 / 表 / 文件均为叶子。
+    let kind = leaf_kind(&object);
+    match source_ref(&object.key) {
+        Some(source_ref) if object.mounted => match source_ref {
+            // 连接行：远端叶子按「数据库（catalog 别名）→ schema → 表」分三层，
+            // catalog 名由回执带回来填进节点（`Node::catalog`）。
+            SourceRef::Connection { .. } => assemble_remote_conn_node(object, source_ref),
+            // 联邦 / 文件库：源行本身就是 catalog，回执叶子按 schema 直挂一层。
+            _ => Node::remote(object, kind, source_ref),
+        },
+        _ => Node::leaf_only(object, kind),
+    }
+}
+
+/// 远端连接节点：先挂一个待加载的 catalog 容器，回执回插后在其下按 schema 分组。
+fn assemble_remote_conn_node(object: Object, source_ref: SourceRef) -> Node {
+    let key = object.key.clone();
+    let name = object.name.clone();
+    let group = object.group;
+    let mounted = object.mounted;
+    Node {
+        key,
+        name,
+        kind: NodeKind::Source,
+        group,
+        mounted,
+        object: Some(object),
+        children: Vec::new(),
+        loaded: false,
+        error: None,
+        source_ref: Some(source_ref),
+        catalog: None,
+    }
+}
+
+/// 回执回插：连接行先挂一个 catalog 容器（名字取回执 `catalog`），其下按 schema 分桶；
+/// 联邦 / 文件库的叶子直接按 schema 挂到源行下。
+pub fn attach_remote_leaves(
+    node: &mut Node,
+    leaves: Vec<Object>,
+    catalog: Option<String>,
+    error: Option<String>,
+) {
+    let nodes = schema_container_nodes(&node.key, &leaves, leaf_schema);
+    let children = match catalog.clone() {
+        Some(catalog) if node.source_ref.as_ref().is_some_and(|r| {
+            matches!(r, SourceRef::Connection { .. })
+        }) => {
+            let catalog_node = Node::container(
+                format!("{}/{}", node.key, catalog),
+                catalog,
+                NodeKind::Catalog,
+                Group::Source,
+                nodes,
+                node.mounted,
+            );
+            vec![catalog_node]
+        }
+        _ => nodes,
+    };
+    node.attach_children(children, catalog, error);
+}
+
+/// 叶子行所在 schema：连接叶子 note 为 `catalog.schema` 或 `schema`；联邦 / 文件库叶子
+/// 自带 `schema`。反解不出归 `main`。
+fn leaf_schema(leaf: &Object) -> String {
+    // 连接行叶子：`srctable:{conn}|{catalog}|{schema}|{table}`，按第 3 段反解。
+    if let Some((_, _, schema, _)) = source_table_parts(&leaf.key) {
+        return if schema.is_empty() { "main".to_string() } else { schema.to_string() };
+    }
+    // 联邦 / 文件库叶子：`{parent_key}|{schema}|{table}`，倒数第 2 段是 schema。
+    let mut parts = leaf.key.rsplitn(3, '|');
+    parts.next();
+    parts
+        .next()
+        .filter(|schema| !schema.is_empty())
+        .map(|schema| schema.to_string())
+        .unwrap_or_else(|| "main".to_string())
+}
+
+/// 把远端回执叶子按 schema 收成容器节点（连接行挂在 catalog 容器下；联邦 / 文件库直挂源行下）。
+fn schema_container_nodes(
+    parent_key: &str,
+    leaves: &[Object],
+    schema_of: impl Fn(&Object) -> String,
+) -> Vec<Node> {
+    let mut buckets: HashMap<String, Vec<Object>> = HashMap::new();
+    for leaf in leaves {
+        buckets.entry(schema_of(leaf)).or_default().push(leaf.clone());
+    }
+    let mut nodes: Vec<Node> = buckets
+        .into_iter()
+        .map(|(schema, rows)| {
+            let leaves = rows
+                .into_iter()
+                .map(|row| Node::leaf_only(row, NodeKind::Table))
+                .collect();
+            Node::container(
+                format!("{parent_key}|{schema}"),
+                schema.clone(),
+                NodeKind::Schema,
+                Group::Source,
+                leaves,
+                true,
+            )
+        })
+        .collect();
+    nodes.sort_by(|a, b| a.name.cmp(&b.name));
+    nodes
+}
+
+/// 按段与 key 前缀判定节点形态（叶子 / 容器用）。
+fn leaf_kind(object: &Object) -> NodeKind {
+    match object.group {
+        Group::Source => NodeKind::Source,
+        Group::Table => NodeKind::Table,
+        Group::File => NodeKind::File,
+        Group::Cloud => NodeKind::Cloud,
+    }
+}
+
+/// `analytics` 本体节点：下一层 schema，再下一层表（复用 `analytics_children`）。
+fn assemble_analytics_node(object: Object, collected: &Collected) -> Node {
+    let kids = analytics_children(collected);
+    let mut schemas: HashMap<String, Vec<Object>> = HashMap::new();
+    for (schema, row) in kids {
+        schemas.entry(schema).or_default().push(row);
+    }
+    let mut children: Vec<Node> = schemas
+        .into_iter()
+        .map(|(schema, rows)| {
+            let leaves = rows
+                .into_iter()
+                .map(|row| Node::leaf_only(row, NodeKind::Table))
+                .collect();
+            Node::container(
+                format!("{}/{}", object.key, schema),
+                schema.clone(),
+                NodeKind::Schema,
+                Group::Source,
+                leaves,
+                true,
+            )
+        })
+        .collect();
+    children.sort_by(|a, b| a.name.cmp(&b.name));
+    Node::leaf(object, NodeKind::Source, children)
+}
+
+/// 文件源节点：下一层直接是表 / 视图（复用 `file_source_children`，不垫 schema 层）。
+fn assemble_file_source_node(object: Object, collected: &Collected) -> Node {
+    let kids = file_source_children(collected);
+    let leaves = kids
+        .get(&object.key)
+        .map(|rows| {
+            rows.iter()
+                .cloned()
+                .map(|row| Node::leaf_only(row, NodeKind::Table))
+                .collect()
+        })
+        .unwrap_or_default();
+    Node::leaf(object, NodeKind::FileSource, leaves)
 }
 
 /// 项目分析库的 catalog 别名（源段那个常驻节点的行身份：`base:analytics`）。
@@ -1124,16 +1157,6 @@ pub fn analytics_key() -> String {
         "base:{}",
         engine::duckdb::federation::session::PROJECT_BASE_ALIAS
     )
-}
-
-/// 用户把分析库节点卸掉了吗（`hidden_bases`）。
-///
-/// 与面板 / [`analytics_children`] 共用同一条判据：遮蔽只改视图，`ATTACH` 没动。
-pub fn is_analytics_hidden(collected: &Collected) -> bool {
-    collected
-        .hidden_bases
-        .iter()
-        .any(|alias| alias == engine::duckdb::federation::session::PROJECT_BASE_ALIAS)
 }
 
 /// `analytics` 节点下的表（铁律 C 组第 8/9 条，2026-12-18 合并身份）。
@@ -1150,9 +1173,6 @@ pub fn is_analytics_hidden(collected: &Collected) -> bool {
 /// 项目侧表型资产的本体一律在 `rds_archive`（与 [`asset_sql_ref`] 的引用名同一口径），
 /// 其余（`res_` 落库、自建表）在 `main`。
 pub fn analytics_children(collected: &Collected) -> Vec<(String, Object)> {
-    if is_analytics_hidden(collected) {
-        return Vec::new();
-    }
     let mut rows: Vec<(String, Object)> = Vec::new();
     // 资产·表型的本体也在这个库里：先按表名索引，下面的库表清单据此合并身份
     let mut asset_of_table: HashMap<&str, &AssetRow> = HashMap::new();
@@ -1174,15 +1194,12 @@ pub fn analytics_children(collected: &Collected) -> Vec<(String, Object)> {
                 key: format!("persistent:{name}"),
                 name: persistent_table_label(&name),
                 note: "结果集落库 · 可删除释放空间".to_string(),
-                channel: Channel::Local,
-                life: Life::Project,
-                state: State::Ready,
-                group: Group::Table,
+                group: Group::Source,
                 pill: "未登记",
-                version: None,
+                mounted: true,
                 // 项目分析库挂在分析实例上，表名裸名可见（与表资产归档同一口径）
                 sql_ref: Some(sql_ident(&name)),
-                source_action: None,
+                asset_schema: None,
             },
         ));
     }
@@ -1198,14 +1215,11 @@ pub fn analytics_children(collected: &Collected) -> Vec<(String, Object)> {
                 key: format!("project:{name}"),
                 name,
                 note: "项目自建 · 未登记".to_string(),
-                channel: Channel::Local,
-                life: Life::Project,
-                state: State::Ready,
-                group: Group::Table,
+                group: Group::Source,
                 pill: "未登记",
-                version: None,
+                mounted: true,
                 sql_ref,
-                source_action: None,
+                asset_schema: None,
             },
         ));
     }
@@ -1225,71 +1239,16 @@ pub fn analytics_children(collected: &Collected) -> Vec<(String, Object)> {
                     true => format!("只读 · 最新 v{}", asset.version),
                     false => format!("只读 · 最新 v{} · {}", asset.version, asset.detail),
                 },
-                channel: Channel::Asset,
-                life: Life::Managed,
-                state: if gone {
-                    State::Stale("分析库里的表已不在（被删或换了项目）")
-                } else {
-                    State::Ready
-                },
-                group: Group::Table,
+                mounted: !gone,
+                group: Group::Source,
                 pill: "资产",
-                version: Some(asset.version),
                 sql_ref: asset_sql_ref(table),
-                source_action: None,
+                asset_schema: None,
             },
         ));
     }
     rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
     rows
-}
-
-/// `analytics` 节点下按 schema 分桶（返回 `(schema, 下标)`，下标指向入参本身）。
-///
-/// 与 [`schema_groups`] 同一套分桶、不同的入参形态：那边是引擎的 `MountedTable`，
-/// 这边是已经定好身份的 [`Object`] 加一份 schema（见 [`analytics_children`]）。
-pub fn analytics_schema_groups(children: &[(String, Object)]) -> Vec<(String, Vec<usize>)> {
-    bucket_by_label(children, |(schema, _)| match schema.is_empty() {
-        true => "main".to_string(),
-        false => schema.clone(),
-    })
-}
-
-/// 「未挂载」源行的统一提示：属性窗口看全文，行上只取首段「未挂载」（第 38 条）。
-///
-/// 三处说的是同一件事——文件库没挂、网络连接没挂、只剩登记的行——文案必须一字不差。
-/// 各写一份的结果是上一版出现过「右键挂载后…」与「右键「挂载」后…」两种说法。
-pub const UNMOUNTED_HINT: &str = "未挂载 · 右键「挂载」后才能展开选表";
-
-/// 工作集软上限（**软**：超过只提示代价，不硬拦）。
-///
-/// 多源洞察一次全取各源样本，源越多首次取样越慢；8 是「一次还说清」的量级。
-/// 用户仍可继续加——拦下来等于替他决定要不要等。
-pub const PICKED_SOFT_LIMIT: usize = 8;
-
-/// 工作集增删（**纯函数**）：再点一次同一个对象 = 移除，否则追加。
-///
-/// 抽出来是因为它是「多选」的唯一判据：面板回调只负责借用与通知，序列语义在这里
-/// 用测试钉住（软上限提示按 `len()` 生效，判据写错会让提示链整体变成死代码）。
-///
-/// 顺序按**加入先后**保留：tray 与洞察来源顺序都读它，重排会让用户认不出自己刚加的那个。
-pub fn toggle_in_place(picked: &mut Vec<String>, key: &str) {
-    match picked.iter().position(|item| item == key) {
-        Some(index) => {
-            picked.remove(index);
-        }
-        None => picked.push(key.to_string()),
-    }
-}
-
-/// 超过软上限时的提示（`None` = 没超，不提示）
-pub fn picked_limit_note(count: usize) -> Option<String> {
-    (count > PICKED_SOFT_LIMIT).then(|| {
-        format!(
-            "工作集已有 {count} 个对象（超过 {PICKED_SOFT_LIMIT} 个后首次取样会明显变慢）；\
-             仍可继续加，觉得慢再收窄"
-        )
-    })
 }
 
 /// 字节数转人读串：面板头部显示 DuckDB 内存占用用，一位小数够说明量级。
@@ -1328,51 +1287,6 @@ pub fn temp_source_for(name: &str) -> Option<engine::duckdb::temp_table::TempTab
     })
 }
 
-/// 会话行上能做的动作（后端已齐，`engine::duckdb::federation::session`）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SessionAction {
-    /// 按同一份描述重挂这个源（表清单可能变了）
-    RefreshSource { owner: String, alias: String },
-    /// 换主源：未限定名只在主源里解析
-    SetPrimary { owner: String, alias: String },
-    /// 关掉整个会话（后端没有「断单个源」，别在界面上发明一个）
-    DropSession { owner: String },
-}
-
-impl SessionAction {
-    pub fn label(&self) -> String {
-        match self {
-            Self::RefreshSource { alias, .. } => format!("重挂源：{alias}"),
-            Self::SetPrimary { alias, .. } => format!("设为主源：{alias}"),
-            Self::DropSession { .. } => "关闭这个会话".to_string(),
-        }
-    }
-}
-
-/// 某个会话行可用的动作（**纯函数**）：设为主源只给**可用的**行——
-/// 不可用的源设不成主源（引擎也会拒），与其点一下拿一句报错，不如不给入口。
-pub fn session_actions(key: &str, state: &State) -> Vec<SessionAction> {
-    let Some((owner, alias)) = key
-        .strip_prefix("session:")
-        .and_then(|rest| rest.rsplit_once(':'))
-    else {
-        return Vec::new();
-    };
-    let (owner, alias) = (owner.to_string(), alias.to_string());
-    let mut actions = vec![SessionAction::RefreshSource {
-        owner: owner.clone(),
-        alias: alias.clone(),
-    }];
-    if matches!(state, State::Ready) {
-        actions.push(SessionAction::SetPrimary {
-            owner: owner.clone(),
-            alias,
-        });
-    }
-    actions.push(SessionAction::DropSession { owner });
-    actions
-}
-
 /// 源行展开时要去的连接（**纯函数**：面板据此分派「去哪列举表」）。
 ///
 /// 可展开的源行只有三类：联邦源（`session:{owner}:{alias}`）、数据库文件（`fileview:{alias}`）、
@@ -1390,8 +1304,7 @@ pub enum SourceRef {
     Connection { conn_id: String },
 }
 
-/// 从行 key 解出 [`SourceRef`]（与 `session_actions` 同一套 `rsplit_once` 口径：
-/// owner 里可能带冒号——文档名，按**最后一个**冒号切）。
+/// 从行 key 解出 [`SourceRef`]（owner 里可能带冒号——文档名，按**最后一个**冒号切）。
 pub fn source_ref(key: &str) -> Option<SourceRef> {
     if let Some(conn_id) = key.strip_prefix("conn:") {
         return (!conn_id.is_empty()).then(|| SourceRef::Connection {
@@ -1455,19 +1368,16 @@ pub fn file_source_children(collected: &Collected) -> HashMap<String, Vec<Object
                     } else {
                         "物化表 · 建源时的快照".to_string()
                     },
-                    channel: Channel::Local,
-                    life: Life::Project,
-                    state: State::Ready,
-                    group: Group::Source,
+                    group: Group::File,
                     pill: if view { "视图" } else { "物化表" },
-                    version: None,
+                    mounted: true,
                     // 叶子才是能写进 SQL 的对象：`"src_x"."t"`
                     sql_ref: Some(format!(
                         "{}.{}",
                         engine::duckdb::file_source::quote_ident(&object.schema),
                         engine::duckdb::file_source::quote_ident(&object.name)
                     )),
-                    source_action: None,
+                    asset_schema: None,
                 }
             })
             .collect();
@@ -1516,187 +1426,46 @@ pub fn source_table_object(conn: &str, catalog: &str, schema: &str, table: &str)
         } else {
             scope
         },
-        channel: Channel::Source,
-        life: Life::External,
-        state: State::Ready,
         group: Group::Source,
         pill: "库表",
-        version: None,
+        mounted: true,
         // 源库表要在这条连接上查（`SELECT … FROM <catalog>.<schema>.<表>`），
         // 引用名必须带连接上下文，不是这里能给的一句话
         sql_ref: None,
-        source_action: None,
+        asset_schema: None,
     }
 }
 
-/// 按 `label` 的**首见顺序**分桶：返回 `(组名, 元素下标)`。
+/// 联邦 / 文件库挂载源的回执叶子（[`engine::duckdb::accel::MountedTable`]）翻成面板行。
 ///
-/// 两个调用点只差「组名怎么算」（源库表看 `schema`、连接叶子看 `catalog.schema`），
-/// 分桶逻辑一模一样——各写一份，改了一处忘另一处就会让两棵树的分组顺序对不上。
-/// `indices` 指向入参本身，调用方按它取元素，不为了一屏几百张表每帧克隆一遍清单。
-fn bucket_by_label<T, F: Fn(&T) -> String>(items: &[T], label_of: F) -> Vec<(String, Vec<usize>)> {
-    let mut order: Vec<String> = Vec::new();
-    let mut buckets: HashMap<String, Vec<usize>> = HashMap::new();
-    for (index, item) in items.iter().enumerate() {
-        let label = label_of(item);
-        if !buckets.contains_key(&label) {
-            order.push(label.clone());
-        }
-        buckets.entry(label).or_default().push(index);
+/// 与连接行回执（[`source_table_object`]）同属源段叶子，但这两类源行本身就是
+/// catalog（行名 = 别名），没有 `conn` 段：身份键沿用挂载源前缀，叶子身份里带
+/// 源别名 + schema + 表，`source_ref` 由父行持有、不写进叶子。
+///
+/// `qualified` 是引擎按源种类给好的可直接粘进 SQL 的限定名（三段 / 两段），
+/// 右键「复制限定名」直接用它；这里不另拼引用名。
+pub fn mounted_table_object(
+    parent_key: &str,
+    table: &engine::duckdb::accel::MountedTable,
+) -> Object {
+    let schema = if table.schema.is_empty() {
+        "main".to_string()
+    } else {
+        table.schema.clone()
+    };
+    let scope = [schema.as_str(), table.name.as_str()]
+        .join(".");
+    Object {
+        key: format!("{parent_key}|{schema}|{}", table.name),
+        name: table.name.clone(),
+        note: scope,
+        group: Group::Source,
+        pill: if table.is_view { "视图" } else { "库表" },
+        mounted: true,
+        // 联邦 / 文件库的表在各自专用连接上，进程单例取样够不着，不给引用名
+        sql_ref: None,
+        asset_schema: None,
     }
-    order
-        .into_iter()
-        .map(|label| {
-            let indices = buckets.remove(&label).unwrap_or_default();
-            (label, indices)
-        })
-        .collect()
-}
-
-/// 已挂载源的叶子按 schema 分组（联邦 / 加速 / 文件库源行下面的那一层）。
-///
-/// 这些源行**本身就是 catalog**（行名 = 别名），所以它们从 schema 起分；
-/// 连接行多一层「数据库」，见 [`conn_schema_groups`] 与面板的四层树。
-///
-/// 按**首见顺序**切段（引擎列举时已按 schema、名字排好，这里不再重排——再排一次
-/// 就可能与「复制限定名」抄走的顺序对不上）。
-pub fn schema_groups(tables: &[engine::duckdb::accel::MountedTable]) -> Vec<(String, Vec<usize>)> {
-    bucket_by_label(tables, |table| match table.schema.is_empty() {
-        // 空 schema 归到 `main`：DuckDB 的外源目录里 schema 可能为空串（sqlite 等），
-        // 画一条空名分组行等于让用户点一个没有名字的东西
-        true => "main".to_string(),
-        false => table.schema.clone(),
-    })
-}
-
-/// 源库连接（`srctable:` 行）按 **schema** 分组：四层树里「数据库」下面那一层的分桶。
-///
-/// catalog 段**不参与分桶**：catalog 是这条连接在分析实例里的别名，整个连接只有
-/// 一个，已经提成独立一层（`Kids::Connection::catalog` → 面板的数据库行）。
-/// 把 catalog 拼进层名会让同一棵树上出现两层名字互相包含的行（`rds_src.public`），
-/// 用户既数不清层数，也没法照着这个层名写 SQL。
-///
-/// 反解不出身份的行走 `main`——与其丢一行，不如把它挂在一个说明得通的分组下
-/// （`main` 也是 DuckDB 文件源的空 schema 归并口，与 [`schema_groups`] 同一口径）。
-pub fn conn_schema_groups(children: &[Object]) -> Vec<(String, Vec<usize>)> {
-    bucket_by_label(children, |child| {
-        source_table_parts(&child.key)
-            .map(|(_, _, schema, _)| match schema.is_empty() {
-                true => "main".to_string(),
-                false => schema.to_string(),
-            })
-            .unwrap_or_else(|| "main".to_string())
-    })
-}
-
-/// 已选对象 → 洞察取样来源（面板「分析已选」的取数口径，**纯函数**）。
-///
-/// 返回 `(来源, 跳过原因)`：能给出**完整取数描述**的对象才转成来源，
-/// 转不了的老实说为什么——「点了没反应」比「说清楚不支持」糟得多。
-///
-/// 目前能转的：项目分析库表 / 结果集 / 已加载的数据文件视图 / 文件型资产。
-/// 转不了的：库文件（整库取样不成立，要在源段里按库表选）、联邦源与加速源（表在各自的
-/// 专用连接上，进程单例取样够不着——等公共入口 Phase 3「洞察搬结果」）。
-/// 这几类都能在 02 对话框里选——那是它们的正路，面板不抢。
-pub fn analysis_sources(
-    objects: &[Object],
-    picked: &[String],
-    assets: &[AssetRow],
-    resources_dir: Option<&std::path::Path>,
-) -> (Vec<SampleSource>, Vec<String>) {
-    let mut sources: Vec<SampleSource> = Vec::new();
-    let mut skipped: Vec<String> = Vec::new();
-
-    for key in picked {
-        let Some(object) = objects.iter().find(|o| &o.key == key) else {
-            continue;
-        };
-        let source = match key.split_once(':') {
-            Some(("project", table)) => Some(SampleSource::on_duckdb(
-                format!("SELECT * FROM \"{table}\""),
-                format!("analytics.{table}"),
-            )),
-            // 结果集 `tmp_q_` 在进程单例里：取样即「再取一份」。
-            // （`tmp_i_` 洞察产物不进面板（第 12 条），所以这里没有 `insight:` 分支——
-            // 旧工作集里残留的 `insight:` key 会在上面 `objects.iter().find` 落空后跳过。）
-            Some(("result", table)) => Some(SampleSource::on_duckdb(
-                format!("SELECT * FROM \"{table}\""),
-                object.name.clone(),
-            )),
-            // 已加载的**数据文件视图**也在单例上,同样能取样;库文件挂的是 catalog
-            // (在 MountedSources 段),没有"整库取样"这回事,落到兜底分支老实说
-            Some(("fileview", alias)) if object.group == Group::File => Some(
-                SampleSource::on_duckdb(format!("SELECT * FROM \"{alias}\""), object.name.clone()),
-            ),
-            // 资产：本体是 `resources/` 下的受管文件，读它 = 按扩展名交给 DuckDB 读。
-            // 身份段是 `resource_id`（见 `objects()` 里资产行的 key），按 id 找本体：
-            // 按名字找会在重名时拿错那一份
-            Some(("asset", id)) => {
-                let row = assets.iter().find(|a| a.resource_id == *id);
-                match (row.and_then(|r| r.payload_rel_path.as_ref()), resources_dir) {
-                    (Some(rel), Some(dir)) => {
-                        match SampleSource::duckdb_file(dir.join(rel), object.name.clone()) {
-                            Ok(source) => Some(source),
-                            Err(e) => {
-                                skipped.push(format!("{}（{}）", object.name, e));
-                                continue;
-                            }
-                        }
-                    }
-                    // **表型资产**：本体是 CAS 里的 parquet 快照（没有 `resources/` 下的文件副本）。
-                    // 取样就是 `SELECT * FROM read_parquet('<本机 CAS 路径>')`——
-                    // 与分析库里的表不同，这条读法不需要表在库里存在（方案 §3.1）。
-                    _ => row
-                        .and_then(|r| r.analytics_table.as_deref())
-                        .filter(|table| is_parquet_ref(table) && asset_blob_present(table))
-                        .and_then(asset_sql_ref)
-                        .map(|expr| {
-                            SampleSource::on_duckdb(
-                                format!("SELECT * FROM {expr}"),
-                                object.name.clone(),
-                            )
-                        }),
-                }
-            }
-            _ => None,
-        };
-        match source {
-            Some(source) => {
-                // 去重按整条来源（同一张表被两种身份指到时合成一条）
-                if !sources.contains(&source) {
-                    sources.push(source);
-                }
-            }
-            None => {
-                // 跳过的原因要说**为什么取不了数**，不要拿行内小标凑数：
-                // 小标现在是挂载三态（`已挂载 · 会话级`），说不了「整库没有取样这回事」
-                let reason = if key.starts_with("asset:") {
-                    // 表型资产取不到数的原因只有一种：parquet 快照不在本机 CAS 里
-                    // （跨机器打开项目时常见）。说清楚，别让人以为资产坏了。
-                    let missing_blob = assets
-                        .iter()
-                        .find(|a| format!("asset:{}", a.resource_id) == *key)
-                        .and_then(|a| a.analytics_table.as_deref())
-                        .is_some_and(is_parquet_ref);
-                    if missing_blob {
-                        "资产不在本机（CAS 缺 parquet 快照）"
-                    } else {
-                        "资产本体不可读"
-                    }
-                // 库文件挂的是 catalog，整库取样不成立：要在源段里按库表选
-                } else if matches!(key.split_once(':'), Some(("fileview", _))) {
-                    "整库文件，按库表取样"
-                } else if object.group == Group::Source {
-                    "源上还没有可读的表"
-                } else {
-                    "这类行不能直接取样"
-                };
-                skipped.push(format!("{}（{}）", object.name, reason))
-            }
-        }
-    }
-
-    (sources, skipped)
 }
 
 /// 文件型资产能不能当文件参与分析（铁律 D 组第 14 条）。
@@ -1710,15 +1479,6 @@ pub fn file_asset_is_analytic(asset: &AssetRow) -> bool {
         Some(rel) => engine::duckdb::file_reader_function(rel).is_some(),
         None => true,
     }
-}
-
-/// 这一行是不是「加源进来的外部文件」（`f_*` 视图，按需读原文件）。
-///
-/// 只认 `fileview:` 前缀且落在文件段：库文件（`.duckdb/.sqlite`）虽然也叫 `f_*`，
-/// 但它在源段（catalog，不是视图），不该给「归档为快照」——那是把库文件当数据文件折一份，
-/// 语义不对。
-pub fn can_archive_snapshot(object: &Object) -> bool {
-    object.key.starts_with("fileview:") && object.group == Group::File
 }
 
 /// `fileview:` 行背后的视图别名（用来回查它的绝对路径）。
@@ -1757,15 +1517,6 @@ pub fn unmounted_file_sources(collected: &Collected) -> Vec<(String, String)> {
     file_source_rows(collected, false)
 }
 
-/// 已经挂进分析实例的文件库行：`(行 key, 本体路径)`（面板据此给「卸载 / 重新挂载」）。
-pub fn mounted_file_sources(collected: &Collected) -> Vec<(String, String)> {
-    file_source_rows(collected, true)
-}
-
-/// 文件库连接按挂载状态分组（`want_mounted` 选要哪一边）。
-///
-/// 两个对外函数共用这一份判据：卸载 / 挂载是同一件事的两种状态，若各写一套比较逻辑，
-/// 早晚出现「挂载里有、卸载里没有」的行——那行就永远卸不掉。
 /// 登记在项目库、但这一刻**连行都没能出**的源（规格 §7 的 `I \ F` 那一格）。
 ///
 /// 为什么不跟 `ConnRow` 一起出：这些登记指向的连接可能已经不在清单里
@@ -1829,6 +1580,22 @@ fn file_source_rows(collected: &Collected, want_mounted: bool) -> Vec<(String, S
         .collect()
 }
 
+/// 连接行 key（`conn:{id}`）反查本体文件路径：文件库 ATTACH 分支算别名用。
+/// 非文件驱动（网络库）返回 `None`。
+pub fn conn_file_path(collected: &Collected, key: &str) -> Option<String> {
+    let conn_id = key.strip_prefix("conn:")?;
+    collected
+        .connections
+        .iter()
+        .find(|conn| conn.id == conn_id)
+        .and_then(file_source_path)
+}
+
+/// 连接行 key（`conn:{id}`）解出 conn_id：连接行右键重命名用。
+pub fn conn_id_of(key: &str) -> Option<&str> {
+    key.strip_prefix("conn:").filter(|id| !id.is_empty())
+}
+
 /// SQL 标识符的转义口径（与 `result_set_actions::select_sql_for_table` 同一规则：
 /// 表名可能带引号，`tmp_i_` 的描述段来自用户；`schema.table` 逐段加引号）。
 pub fn sql_ident(name: &str) -> String {
@@ -1872,44 +1639,6 @@ pub fn asset_blob_present(analytics_table: &str) -> bool {
             .unwrap_or(false),
         None => false,
     }
-}
-
-/// 这一行能不能「存到项目分析库」。
-///
-/// 只有**结果集**（`tmp_q_`，进程单例里的表）可以：落库就是整表搬一份，不需要重建。
-/// 源库表 / 文件 / 资产各有各的路（连接下推 / reader 函数 / 只读受管），别把它们塞进
-/// 这条通道——那会给「只读资产」写出一份副本，用户再也分不清哪份是本体。
-/// 判据收在 **key 前缀**而不是整段：段里将来再进新对象（Mock / 插件曾被误放过又撤出，
-/// 2026-11-18）也不会误放开这条通道。
-pub fn can_persist(object: &Object) -> bool {
-    object.key.starts_with("result:") && object.can_analyze()
-}
-
-/// 这一行能不能被「清理临时对象」删掉。
-///
-/// 口径 = **本面板可弃的会话级对象**：结果集（`result:` → `tmp_q_`）与载入
-/// （`load:` → `tmp_l_`）。两者都是「删了要重跑 / 重新载入才有」的占用，没有留存价值；
-/// 洞察取样（`tmp_i_`）与 mock 产物归各自模块管，从这里删会让它们的登记指向空表。
-///
-/// 与 [`can_persist`] 的关系（2026-11-24 调整）：载入档**只能删、不能升级**
-/// （第 11 条只给 `tmp_q_`），所以「进 / 出对称」不再是两者的等式；仍然守住的是
-/// **不得多删**——清理集合之外的 key 一律不给这颗按钮。
-pub fn can_clear(object: &Object) -> bool {
-    object.key.starts_with("result:") || object.key.starts_with("load:")
-}
-
-/// 「归档到分析库…」对话框的**默认表名**：去掉临时前缀（`tmp_q_` / `tmp_i_`），
-/// 别让落库后的表名里再出现一层 `tmp_`。
-///
-/// 与 `source_picker::persistent_table_label` **不是一件事**：那个是**显示名**
-/// （把 `res_<源>_<14 位时间戳>` 反解成「源 · 时间」给人读），这个只给新表起名、
-/// 不改任何已有名字。两个都叫 `*_label` 曾让调用方拿错过，2026-11-27 改名分开。
-pub fn default_archive_name(table: &str) -> String {
-    table
-        .strip_prefix("tmp_q_")
-        .or_else(|| table.strip_prefix("tmp_i_"))
-        .unwrap_or(table)
-        .to_string()
 }
 
 /// 现取一次（面板打开 / 刷新时调）。
@@ -2162,10 +1891,6 @@ pub fn collect(shared: &Shared) -> Collected {
         file_sources,
         file_source_objects,
         file_source_error,
-        // 底座遮蔽名单直读实例（"卸底座"是实例级记录，不是面板本地状态）
-        hidden_bases: engine::duckdb::instance::current()
-            .map(|instance| instance.hidden_bases())
-            .unwrap_or_default(),
     }
 }
 
@@ -2173,14 +1898,12 @@ pub fn collect(shared: &Shared) -> Collected {
 mod tests {
     // 刻意不用 `use super::*`：会把 gpui 的 `test` 属性宏带进作用域。
     use super::{
-        analytics_children, analytics_schema_groups, can_archive_snapshot, file_source_children,
-        file_source_schema, objects, AssetRow, Channel, Collected, ConnRow, Group,
-        Life, MountState, Object, SessionSource, SourceSection, State, UNMOUNTED_HINT,
+        analytics_children, file_source_children,
+        file_source_schema, objects, AssetRow, Collected, ConnRow, Group,
+        Object, SessionSource,
     };
     use super::{asset_blob_present, asset_sql_ref, is_parquet_ref};
-    use engine::persistence::analysis_sources::{
-        AnalysisMountKind, AnalysisSourceKind, AnalysisSourceRow,
-    };
+    use engine::persistence::analysis_sources::{AnalysisSourceKind, AnalysisSourceRow};
 
     /// 表资产的引用名按**登记形态**分派：物理表带 `rds_archive` schema；
     /// parquet 快照（`cas:<sha>`）缺 blob 时不给引用名——面板据此把行标成失效，
@@ -2219,7 +1942,7 @@ mod tests {
         assert_eq!(row.group, Group::File);
         assert_eq!(row.pill_text(), "文件源");
         assert!(row.note.contains("2 表"), "{}", row.note);
-        assert_eq!(row.state, State::Ready);
+        assert!(row.mounted, "登记行的产物在，即为已挂载");
 
         let kids = file_source_children(&collected);
         let leaves = kids.get("filesrc:src_sales").expect("src_sales 的产物");
@@ -2239,7 +1962,7 @@ mod tests {
         assert!(table.note.contains("快照"), "{}", table.note);
     }
 
-    /// 登记还在、schema 没了：行留在源段说原因（重建 / 移除），不冒充可用。
+    /// 登记还在、schema 没了：行留在文件层说原因（重建 / 移除），挂载事实记为未挂载。
     #[test]
     fn file_source_without_its_schema_stays_as_a_reason_row() {
         let mut collected = sample();
@@ -2249,11 +1972,12 @@ mod tests {
             .iter()
             .find(|row| row.key == "filesrc:src_sales")
             .expect("文件源行");
+        assert!(!row.mounted, "产物没了 = 未挂载");
         // 登记行里记着上次挂成几张（`table_count`）：行上说这个数，比只说"没有 schema"有用
         assert!(
-            matches!(&row.state, State::Failed(why) if why.contains("上次挂成 2 张") && why.contains("需重新挂载")),
-            "{:?}",
-            row.state
+            row.note.contains("上次挂成 2 张") && row.note.contains("需重新挂载"),
+            "{}",
+            row.note
         );
         // 从来没挂成过（`table_count == 0`）：只能老实说会话库里没有这个 schema
         let mut never = sample();
@@ -2266,13 +1990,8 @@ mod tests {
             .iter()
             .find(|row| row.key == "filesrc:src_sales")
             .expect("文件源行");
-        assert!(
-            matches!(&row.state, State::Failed(why) if why.contains("没有 schema")),
-            "{:?}",
-            row.state
-        );
-        // v4：文件源在文件层，「待重挂」这一格也归文件层
-        assert_eq!(row.source_section(), Some(SourceSection::Pending));
+        assert!(!row.mounted, "从未挂成过 = 未挂载");
+        assert!(row.note.contains("没有 schema"), "{}", row.note);
         // 清点失败也不许说成"源没了"：原因原样带出来
         let mut broken = sample();
         broken.file_source_error = Some("另一个程序正在使用此文件".to_string());
@@ -2281,11 +2000,8 @@ mod tests {
             .iter()
             .find(|row| row.key == "filesrc:src_sales")
             .expect("文件源行");
-        assert!(
-            matches!(&row.state, State::Failed(why) if why.contains("读不到")),
-            "{:?}",
-            row.state
-        );
+        // 清点失败 ≠ 源没了：错误原话原样落副标题；产物仍在则挂载事实照旧
+        assert!(row.note.contains("另一个程序正在使用此文件"), "{}", row.note);
         assert_eq!(file_source_schema("filesrc:src_sales"), Some("src_sales"));
         assert_eq!(file_source_schema("conn:C_1"), None);
     }
@@ -2298,7 +2014,6 @@ mod tests {
             connection_id: conn.map(str::to_string),
             path: None,
             alias: alias.to_string(),
-            mount_kind: AnalysisMountKind::Accel,
             created_at: String::new(),
             updated_at: String::new(),
         }
@@ -2392,29 +2107,7 @@ mod tests {
                 },
             ],
             file_source_error: None,
-            // 常态：底座都还挂着（面板底座行与表段都列）
-            hidden_bases: Vec::new(),
         }
-    }
-
-    /// 卸掉项目底座 = 它里面的表在面板里就空（用户口径"卸了就空"）；
-    /// 全局那格没卸，`G_*` 照列——两格各自独立，不能一刀切。
-    #[test]
-    fn hiding_a_base_empties_its_table_rows() {
-        let mut collected = sample();
-        collected.hidden_bases = vec!["analytics".to_string()];
-        let rows = objects(&collected);
-        assert!(
-            !rows.iter().any(|row| row.key.starts_with("project:")
-                || row.key.starts_with("persistent:")),
-            "项目底座卸了，它里面的表不该再列：{:?}",
-            rows.iter().map(|row| row.key.as_str()).collect::<Vec<_>>()
-        );
-        // 结果集/载入是实例资源，不随底座走
-        assert!(
-            rows.iter().any(|row| row.key.starts_with("result:")),
-            "结果集不受底座遮蔽影响"
-        );
     }
 
     /// 分组顺序是「越靠上越正在用」：源在最前，文件在最后。
@@ -2429,149 +2122,17 @@ mod tests {
         assert_eq!(rows.first().map(|o| o.group), Some(Group::Source));
         // 文件段在最后
         assert_eq!(rows.last().map(|o| o.group), Some(Group::File));
-        // 三段都要真出现过（并成三段后不许某段永远是空的）
+        // 三个真实段都要真出现过（云段是占位，只在树里、不进平铺行清单）
         for group in Group::ALL {
+            if group == Group::Cloud {
+                continue;
+            }
             assert!(
                 rows.iter().any(|o| o.group == group),
                 "{} 段没有行，这条断言失去意义",
                 group.title()
             );
         }
-    }
-
-    /// K2 后半：源段按**可用性**分两段——可解析全在「尚未生效」之前。
-    /// 分段不看业务身份：未挂的连接 / 只剩登记 / 挂失败的会话都进第二段。
-    #[test]
-    fn source_rows_split_into_ready_and_pending_sections() {
-        let mut c = sample();
-        // 一条挂成功的会话源（没有归属连接 → 单出一行，State::Ready）
-        c.session_sources.push(SessionSource {
-            owner: "编辑器 · 另一个.sql".into(),
-            alias: "pg_src".into(),
-            conn_id: None,
-            note: String::new(),
-            failed: None,
-        });
-        let rows = objects(&c);
-        let sources: Vec<&Object> = rows.iter().filter(|row| row.group == Group::Source).collect();
-
-        let ready: Vec<&str> = sources
-            .iter()
-            .filter(|row| row.source_section() == Some(SourceSection::Ready))
-            .map(|row| row.key.as_str())
-            .collect();
-        let pending: Vec<&str> = sources
-            .iter()
-            .filter(|row| row.source_section() == Some(SourceSection::Pending))
-            .map(|row| row.key.as_str())
-            .collect();
-        assert!(
-            ready.iter().any(|key| key.contains("pg_src")),
-            "挂成功的会话源属于「参与分析」：{ready:?}"
-        );
-        assert!(
-            pending.iter().any(|key| key.contains("oracle_src")),
-            "挂失败的会话源属于「尚未生效」：{pending:?}"
-        );
-        assert!(
-            ready.contains(&"conn:C_mysql_9"),
-            "已挂载的连接也在「参与分析」（它此刻能解析到表）：{ready:?}"
-        );
-
-        // 段序：先 Ready、后 Pending，中间不许插回来
-        let mut switched = false;
-        for row in &sources {
-            match row.source_section() {
-                Some(SourceSection::Ready) => {
-                    assert!(!switched, "可解析的行不许排在第二段后面：{}", row.key)
-                }
-                Some(SourceSection::Pending) => switched = true,
-                None => unreachable!("group == Source 必有段"),
-            }
-        }
-    }
-
-    /// 底座被会话遮蔽 = 已卸载 → 落进「尚未生效」，由 `State::Failed` 自然推出，不需要特判。
-    ///
-    /// 手工构造行（不依赖 `session::bases()`：测试进程里底座可能是空的，
-    /// 那样断言会变成"找不到行"而不是"分错段"）。
-    #[test]
-    fn a_hidden_base_drops_into_the_pending_section() {
-        let hidden_base = Object {
-            key: "base:analytics".to_string(),
-            name: "analytics".to_string(),
-            note: "已卸载 · 表段不再列它（显式限定名仍可达）".to_string(),
-            channel: Channel::Federated,
-            life: Life::Project,
-            state: State::Failed("已卸载 · 会话视角遮蔽（ATTACH 未动）".to_string()),
-            group: Group::Source,
-            pill: "底座",
-            version: None,
-            sql_ref: None,
-            source_action: None,
-        };
-        assert_eq!(hidden_base.source_section(), Some(SourceSection::Pending));
-        assert_eq!(hidden_base.rank(), 3, "已卸载的底座不能再排进可解析段");
-    }
-
-    /// 段内次序：源段会话挂载在最上、连接在最下；表段资产在未登记之前、结果集最后。
-    #[test]
-    fn rank_puts_the_objects_in_use_first_within_a_group() {
-        // 表型资产要真出现在 sample 里，才能验「表段从资产开始」——sample 默认只有
-        // 文件型资产（它在文件段），拿它当表段第一行会让断言变成假的
-        let mut c = sample();
-        c.analysis_tables.push("arp_客户画像_v2".into());
-        c.assets.push(AssetRow {
-            name: "客户画像".into(),
-            version: 2,
-            detail: String::new(),
-            payload_rel_path: None,
-            resource_id: "arp_2".into(),
-            analytics_table: Some("arp_客户画像_v2".into()),
-        });
-        let rows = objects(&c);
-        let ranks_of = |group: Group| {
-            rows.iter()
-                .filter(|o| o.group == group)
-                .map(|o| o.rank())
-                .collect::<Vec<_>>()
-        };
-        let mut source = ranks_of(Group::Source);
-        let sorted = source.clone();
-        source.sort();
-        assert_eq!(source, sorted, "源段内次序要被 rank 排好：{:?}", source);
-        // 两段：可解析（0–2）必须全部排在尚未生效（3）之前
-        if let Some(position) = source.iter().position(|rank| *rank == 3) {
-            assert!(
-                source[position..].iter().all(|rank| *rank == 3),
-                "第二段之后不许再出现可解析的行：{source:?}"
-            );
-        }
-        assert!(
-            source.contains(&3),
-            "sample 里有未生效的源（挂失败的会话 / 只剩意图）：{source:?}"
-        );
-
-        let mut table = ranks_of(Group::Table);
-        // 2026-12-18 起表段只剩临时表（第 8/12 条）：资产与库表已归 `analytics` 节点
-        assert!(
-            !rows
-                .iter()
-                .any(|o| o.group == Group::Table && o.key.starts_with("asset:")),
-            "表段不该再有资产行：{:?}",
-            rows.iter()
-                .filter(|o| o.group == Group::Table)
-                .map(|o| o.key.as_str())
-                .collect::<Vec<_>>()
-        );
-        table.sort();
-        assert_eq!(ranks_of(Group::Table), table, "表段内次序要被 rank 排好");
-        assert!(
-            rows.iter()
-                .find(|o| o.key.starts_with("result:"))
-                .is_some_and(|o| o.rank() == 2),
-            "结果集寿命最短，排表段最后"
-        );
     }
 
     /// 段顺序的唯一权威 = `Group::ALL`，它必须与派生 `Ord`（声明顺序）完全一致。
@@ -2601,10 +2162,11 @@ mod tests {
         }
     }
 
-    /// `res_` 表换可读名；落库 / 自建 / 资产同为 `analytics` 节点下的表，靠小标区分身份。
+    /// `res_` 表换可读名；落库 / 自建 / 资产同为 `analytics` 节点下的表，随底座归源层，靠小标区分身份。
     #[test]
-    fn unregistered_tables_share_the_table_group_and_carry_tags() {
-        // 2026-12-18：分析库的表不再进平铺清单（第 8 条），它们在 `analytics` 节点下
+    fn analytics_children_follow_the_base_source_group_and_carry_tags() {
+        // 2026-12-18：分析库的表不再进平铺清单（第 8 条），它们在 `analytics` 节点下；
+        // 归层口径：底座 catalog 的内容随源段，平铺表段只剩 `memory.rds_tmp` 临时表。
         let rows = analytics_children(&sample());
         let persistent = rows
             .iter()
@@ -2615,14 +2177,14 @@ mod tests {
         // 身份仍是原名：面板上改了显示，删除 / 分析仍按原名定位
         assert_eq!(persistent.key, "persistent:res_订单明细_20261115103000");
 
-        // 落库 / 自建同段（都是库里现有的表），小标负责说清是哪一类
-        assert_eq!(persistent.group, Group::Table);
+        // 落库 / 自建同为底座 catalog 的内容，归源段，小标负责说清是哪一类
+        assert_eq!(persistent.group, Group::Source);
         let own = rows
             .iter()
             .map(|(_, row)| row)
             .find(|o| o.key.starts_with("project:"))
             .unwrap();
-        assert_eq!(own.group, Group::Table);
+        assert_eq!(own.group, Group::Source);
         assert_eq!(own.name, "数据修复");
         assert_eq!(own.pill, "未登记");
         assert_eq!(persistent.pill, "未登记");
@@ -2686,9 +2248,10 @@ mod tests {
             analytics_table: Some("arp_客户画像_v2".into()),
         });
         let children = analytics_children(&c);
-        // schema 两层：项目侧表在 `main`，资产本体在 `rds_archive`
-        let groups = analytics_schema_groups(&children);
-        let schemas: Vec<&str> = groups.iter().map(|(schema, _)| schema.as_str()).collect();
+        // schema 两层：项目侧表（自建 + 落库结果集）在 `main`，资产本体在 `rds_archive`
+        let mut schemas: Vec<&str> = children.iter().map(|(schema, _)| schema.as_str()).collect();
+        schemas.sort();
+        schemas.dedup();
         assert_eq!(schemas, vec!["main", "rds_archive"], "{children:?}");
         // 一行一身份：资产本体不再单出一行「未登记」
         assert!(
@@ -2702,7 +2265,7 @@ mod tests {
             .map(|(_, row)| row)
             .find(|row| row.key == "asset:arp_2")
             .expect("资产行要在 analytics 节点下");
-        assert_eq!(asset.pill_text(), "资产 v2", "版本进小标");
+        assert_eq!(asset.pill_text(), "资产", "身份小标");
         assert!(asset.note.contains("只读"), "只读写在副标题：{}", asset.note);
         // 表段只剩会话级临时表：分析库的表一张都不在平铺清单里
         let flat = objects(&c);
@@ -2712,10 +2275,6 @@ mod tests {
                 .all(|o| o.key.starts_with("result:") || o.key.starts_with("load:")),
             "表段只该有结果集 / 载入：{flat:?}"
         );
-        // 卸掉分析库节点 = 它下面的表为空（与平铺清单同一条判据）
-        c.hidden_bases
-            .push(engine::duckdb::federation::session::PROJECT_BASE_ALIAS.to_string());
-        assert!(analytics_children(&c).is_empty());
     }
 
     /// 资产身份用 `resource_id`，不用名字。
@@ -2749,18 +2308,6 @@ mod tests {
         assert_eq!(assets[0].key, "asset:arp_a");
         assert_eq!(assets[1].key, "asset:arp_b");
         assert_ne!(assets[0].key, assets[1].key);
-
-        // 取样按身份找本体：选 arp_b 就得读 b 那份，不能按名字读成 a
-        let dir = std::env::temp_dir();
-        let picked = vec!["asset:arp_b".to_string()];
-        let (sources, skipped) =
-            super::analysis_sources(&rows, &picked, &c.assets, Some(dir.as_path()));
-        assert_eq!(sources.len(), 1, "{skipped:?}");
-        assert!(
-            sources[0].sql.contains("b.parquet"),
-            "按身份取本体：{}",
-            sources[0].sql
-        );
     }
 
     /// 资产行必须标出「最新版本」且只读，并且不给版本选择（模型层没有这个字段）。
@@ -2791,8 +2338,7 @@ mod tests {
             .map(|(_, row)| row)
             .find(|o| o.key == "asset:arp_2")
             .unwrap();
-        assert_eq!(table_asset.group, Group::Table, "表型资产仍是表");
-        assert_eq!(asset.version, Some(3));
+        assert_eq!(table_asset.group, Group::Source, "表型资产随底座 catalog 归源层");
         assert!(asset.note.contains("只读"));
         // 有副本（`payload_rel_path` 有值）= 快照；表型没有文件模式这一说
         assert!(
@@ -2805,10 +2351,8 @@ mod tests {
             "表型资产不该带文件模式：{}",
             table_asset.note
         );
-        assert_eq!(asset.channel, Channel::Asset);
-        assert_eq!(asset.life, Life::Managed);
-        // 资产可以参与分析
-        assert!(asset.can_analyze());
+        // 文件型资产在本机 CAS 有副本，挂载事实为真
+        assert!(asset.mounted);
     }
 
     /// 铁律 D 组第 14 条：非结构化文件不是数据，不进文件段；引用型不猜、标「按需」。
@@ -2863,10 +2407,6 @@ mod tests {
             .find(|o| o.key == "fileview:f_warehouse")
             .unwrap();
         assert_eq!(database.group, Group::Source);
-        assert!(!can_archive_snapshot(database), "库文件是源，不该折成快照");
-        // 资产行不在这条动作里：它们已经是快照/按需的既成事实，没有再折一次的道理
-        let asset = rows.iter().find(|o| o.key == "asset:arp_demo").unwrap();
-        assert!(!can_archive_snapshot(asset));
     }
 
     /// 小标（铁律 G 第 30 条）：源段叶子写 `库表`，表段表型资产写 `资产 vN`，
@@ -2889,14 +2429,12 @@ mod tests {
             name: "orders".into(),
             group: Group::Table,
             pill: "资产",
-            version: Some(4),
             ..leaf.clone()
         };
-        assert_eq!(asset.pill_text(), "资产 v4");
-        // 非表型资产（文件段）没有版本语义，沿用业务身份
+        assert_eq!(asset.pill_text(), "资产");
+        // 文件段沿用业务身份
         let file_asset = Object {
             group: Group::File,
-            version: Some(1),
             ..asset.clone()
         };
         assert_eq!(file_asset.pill_text(), "资产");
@@ -2953,35 +2491,27 @@ mod tests {
             .is_some_and(|s| s.starts_with('"')));
     }
 
-    /// 临时对象是会话级：失效时仍留在清单里，但不再给「分析」动作。
+    /// 临时结果集是会话级对象：落在表段，挂载事实为真。
     #[test]
-    fn session_objects_are_session_lived_and_stale_rows_are_not_analyzable() {
+    fn session_objects_are_session_lived_and_rows_carry_mounted_fact() {
         let rows = objects(&sample());
         let result = rows.iter().find(|o| o.key.starts_with("result:")).unwrap();
         assert_eq!(result.group, Group::Table, "临时表落在表段，不单独成段");
         assert_eq!(result.pill_text(), "结果集");
-        assert_eq!(result.life, Life::Session);
-
-        let stale = Object {
-            state: State::Stale("会话已重建"),
-            ..result.clone()
-        };
-        assert!(!stale.can_analyze(), "失效行不该还能点分析");
-        assert!(stale.state.label().contains("会话已重建"));
+        assert!(result.mounted, "进程单例里的表是已挂载事实");
     }
 
-    /// 联邦源挂载失败：留在源段，并把原因写在副标题。
+    /// 联邦源挂载失败：留在源段，挂载事实记为未挂载，原因写在副标题。
     #[test]
     fn failed_session_sources_stay_in_the_session_group_with_reason() {
         let rows = objects(&sample());
         let failed = rows
             .iter()
-            .find(|o| matches!(o.state, State::Failed(_)))
-            .unwrap();
+            .find(|o| !o.mounted)
+            .expect("sample 里有挂载失败的会话源");
         assert_eq!(failed.group, Group::Source);
         assert_eq!(failed.pill, "挂载失败", "挂载失败的行不许冒充三态里的任何一格");
         assert_eq!(failed.note, "扩展未安装");
-        assert!(!failed.can_analyze());
     }
 
     /// 【K2】同一条连接被两个文档各挂一次 → 面板里仍只有**一条源记录**（连接行承载）。
@@ -3015,11 +2545,7 @@ mod tests {
         let conn_rows = rows.iter().filter(|o| o.key == "conn:C_mysql_9").count();
         assert_eq!(conn_rows, 1, "一条源只能一行");
         let conn_row = rows.iter().find(|o| o.key == "conn:C_mysql_9").unwrap();
-        assert_eq!(
-            conn_row.pill,
-            MountState::from_facts(true, true).label(),
-            "并入后挂载事实照旧：登记过 + 会话里挂着"
-        );
+        assert_eq!(conn_row.pill, "已挂载", "并入后挂载事实照旧：登记过 + 会话里挂着");
     }
 
     /// 说不出归属的会话源（没有 conn_id 的老调用方）仍按会话各出一行，身份带 owner。
@@ -3091,129 +2617,29 @@ mod tests {
             .expect("载入表要进表段");
         assert_eq!(loaded.pill_text(), "载入");
         assert_eq!(loaded.group, Group::Table);
-        assert_eq!(loaded.life, Life::Session);
-        assert!(!super::can_persist(loaded), "第 11 条只给 tmp_q_ 升级");
         assert!(loaded.sql_ref.is_some(), "进程单例里的表裸名可见");
     }
 
-    /// 「分析已选」：能转的转成来源，转不了的说清原因，不许静默丢。
+    /// 表型资产的 parquet 快照引用：`cas:<sha>` 给出 `read_parquet('<本机路径>')`；
+    /// blob 在本机时可引用，blob 被移走（跨机器打开）时判为本机失效。
     #[test]
-    fn analysis_sources_convert_what_they_can_and_name_what_they_cannot() {
-        let mut c = sample();
-        c.analysis_tables = vec!["orders".into()];
-        c.result_sets = vec!["tmp_q_结果_3".into()];
-        // 分析库表在 `analytics` 节点下：取样按身份找本体，两份清单都要给
-        let mut rows = objects(&c);
-        rows.extend(analytics_children(&c).into_iter().map(|(_, row)| row));
-        let picked = vec![
-            "project:orders".to_string(),
-            "result:tmp_q_结果_3".to_string(),
-            "asset:arp_demo".to_string(),
-        ];
-        let (sources, skipped) = super::analysis_sources(&rows, &picked, &c.assets, None);
-
-        assert_eq!(sources.len(), 2, "两类可转的来源都要在：{:?}", sources);
-        // 项目分析库表在 DuckDB 会话里直接读
-        assert!(sources[0].sql.contains("\"orders\""));
-        assert_eq!(sources[0].label, "analytics.orders");
-        // 结果集在进程单例里
-        assert!(sources[1].sql.contains("tmp_q_结果_3"));
-
-        assert_eq!(skipped.len(), 1, "资产转不了要说出来：{skipped:?}");
-        assert!(skipped[0].contains("资产"), "{skipped:?}");
-
-        // 同一张表被两种身份指到：只留一条，别开两个一样的标签页
-        let dup = super::analysis_sources(
-            &rows,
-            &["result:tmp_q_结果_3".into(), "result:tmp_q_结果_3".into()],
-            &c.assets,
-            None,
-        );
-        assert_eq!(dup.0.len(), 1, "{:?}", dup.0);
-    }
-
-    /// 表型资产的取样通道：快照在 `cas:<sha>` 里，取样就是 `read_parquet('<本机路径>')`；
-    /// blob 不在本机时说「资产不在本机」，而不是笼统的「本体不可读」。
-    #[test]
-    fn table_assets_are_sampled_through_read_parquet() {
+    fn table_assets_reference_parquet_cas_blob() {
         let cas = analytics_resource::table_asset::parquet::system_table_cas().expect("CAS");
         let sha = "ab".repeat(32);
         let blob = cas.blob_path(&sha).expect("blob 路径");
         std::fs::create_dir_all(blob.parent().expect("父目录")).expect("建 CAS 目录");
         std::fs::write(&blob, b"PAR1").expect("写占位 blob");
 
-        let mut c = sample();
-        c.assets = vec![AssetRow {
-            name: "订单快照".into(),
-            version: 1,
-            detail: "cas · 1.2 MB".into(),
-            // 表型资产没有 `resources/` 下的文件副本：本体只在 CAS 里
-            payload_rel_path: None,
-            resource_id: "arp_cas".into(),
-            analytics_table: Some(format!("cas:{sha}")),
-        }];
-        let rows = objects(&c);
-        let picked = vec!["asset:arp_cas".to_string()];
+        let table = format!("cas:{sha}");
+        assert!(super::is_parquet_ref(&table));
+        assert!(super::asset_blob_present(&table));
+        let expr = super::asset_sql_ref(&table).expect("blob 在本机应给引用名");
+        assert!(expr.contains("read_parquet("), "{expr}");
+        assert!(expr.contains(&sha), "引用里要带 sha：{expr}");
 
-        let (sources, skipped) = super::analysis_sources(&rows, &picked, &c.assets, None);
-        assert_eq!(sources.len(), 1, "表型资产应能取样：{skipped:?}");
-        assert!(sources[0].sql.contains("read_parquet("), "{:?}", sources[0].sql);
-        assert!(sources[0].sql.contains(&sha), "引用里要带 sha：{:?}", sources[0].sql);
-        assert_eq!(sources[0].label, "订单快照");
-
-        // blob 被移走（跨机器打开）：不是「资产坏了」，是本机没有本体
+        // blob 被移走（跨机器打开）：本机判失效
         std::fs::remove_file(&blob).expect("删占位 blob");
-        let (sources, skipped) = super::analysis_sources(&rows, &picked, &c.assets, None);
-        assert!(sources.is_empty(), "{sources:?}");
-        assert_eq!(skipped.len(), 1);
-        assert!(skipped[0].contains("不在本机"), "{skipped:?}");
-    }
-
-    /// 只有结果集（`result:`）能走落库通道；给人看的名字要去掉临时前缀。
-    /// 判据用 key 前缀而不是整段：段里将来再进新对象（Mock / 插件曾被误放过，
-    /// 2026-11-18 撤出）也不会误放开这条通道。
-    #[test]
-    fn only_result_sets_can_be_persisted_and_labels_drop_the_temp_prefix() {
-        let rows = objects(&sample());
-        assert!(
-            rows.iter().any(|o| o.key == "result:tmp_q_结果_3"),
-            "sample 要有结果集行：{rows:?}"
-        );
-        for object in &rows {
-            let expected = object.key.starts_with("result:");
-            assert_eq!(
-                super::can_persist(object),
-                expected,
-                "{} 该不该能落库判错了",
-                object.key
-            );
-        }
-        assert_eq!(super::default_archive_name("tmp_q_结果_3"), "结果_3");
-        assert_eq!(
-            super::default_archive_name("tmp_i_orders_sample"),
-            "orders_sample"
-        );
-        assert_eq!(super::default_archive_name("orders"), "orders");
-    }
-
-    /// 「升级为资产」与「清理」必须对称：都只认 `result:`——进 / 出两个动作同一口径，
-    /// 谁单独放宽都会留下"能进不能出"或"能删不该删"的对象。
-    #[test]
-    fn clear_covers_results_and_loads_but_persist_only_covers_results() {
-        let rows = objects(&sample());
-        // 能升级的必然也能清理（不能出现「能进不能出」）
-        for object in &rows {
-            if super::can_persist(object) {
-                assert!(super::can_clear(object), "{} 能升级就要能清理", object.key);
-            }
-        }
-        // 载入档反过来：只能清理、不能升级（第 11 条只给 `tmp_q_`）
-        let loaded = rows
-            .iter()
-            .find(|o| o.key.starts_with("load:"))
-            .expect("样本里要有载入表");
-        assert!(super::can_clear(loaded));
-        assert!(!super::can_persist(loaded));
+        assert!(!super::asset_blob_present(&table));
     }
 
     /// 已加载文件按形态分派：库文件（ATTACH 成 catalog）进「已挂载的源」段、
@@ -3226,7 +2652,7 @@ mod tests {
             .find(|o| o.key == "fileview:f_warehouse")
             .expect("库文件要有行");
         assert_eq!(db_file.group, Group::Source, "ATTACH 的库是源");
-        assert_eq!(db_file.pill, "已挂载 · 会话级", "加源随手挂的库文件没登记：会话级");
+        assert_eq!(db_file.pill, "已挂载", "加源随手挂的库文件：已挂载");
         assert!(
             super::source_ref(&db_file.key).is_some(),
             "库文件行可展开列表"
@@ -3234,16 +2660,6 @@ mod tests {
         assert!(
             rows.iter().all(|o| o.key != "fileview:f_sales"),
             "数据文件不再进文件层（入口是加源 → 文件源）"
-        );
-
-        // 视图能转取样来源（它在单例上）；库文件 catalog 转不了，老实进跳过清单
-        let picked = vec!["fileview:f_warehouse".to_string()];
-        let (sources, skipped) = super::analysis_sources(&rows, &picked, &sample().assets, None);
-        assert!(sources.is_empty(), "{sources:?}");
-        assert_eq!(skipped.len(), 1, "库文件整库取样不成立：{skipped:?}");
-        assert!(
-            skipped[0].contains("整库"),
-            "跳过原因要说清是整库（不是把挂载三态当原因）：{skipped:?}"
         );
     }
 
@@ -3257,79 +2673,9 @@ mod tests {
         );
     }
 
-    /// 源行下面的 schema 层：叶子按 schema 切段，同一 schema 的连续下标归一组。
-    /// 乱序输入也按**首见顺序**分组，不按名字重排。
+    /// 没登记、会话在：源段说「已挂载」（挂上了，但没有项目级 scope）。
     #[test]
-    fn schema_groups_split_leaves_by_schema_in_first_seen_order() {
-        use engine::duckdb::accel::MountedTable;
-        let table = |schema: &str, name: &str| MountedTable {
-            schema: schema.into(),
-            name: name.into(),
-            is_view: false,
-            qualified: name.into(),
-        };
-        let leaves = vec![
-            table("main", "orders"),
-            table("main", "users"),
-            table("sales", "deals"),
-            // 空 schema 归到 main（sqlite 等外源可能没有 schema 名）
-            table("", "notes"),
-        ];
-        let groups = super::schema_groups(&leaves);
-        assert_eq!(groups[0].0, "main");
-        assert_eq!(groups[0].1, vec![0, 1, 3], "main 组要含空 schema 那张");
-        assert_eq!(groups[1].0, "sales");
-        assert_eq!(groups[1].1, vec![2]);
-
-        // 首见顺序：先出现 sales 就把 sales 排第一
-        let reversed = vec![table("sales", "a"), table("main", "b")];
-        assert_eq!(super::schema_groups(&reversed)[0].0, "sales");
-    }
-
-    /// 源库连接的表行（`srctable:`）只按 schema 分组：catalog 段已提成独立一层
-    /// （数据库行），不能再拼进层名，否则树上会出现 `orders.main` 这种「两层并一层」。
-    #[test]
-    fn conn_schema_groups_drop_the_catalog_part() {
-        use super::source_table_object;
-        let rows = vec![
-            source_table_object("C_1", "orders", "main", "t1"),
-            source_table_object("C_1", "orders", "main", "t2"),
-            source_table_object("C_1", "bi", "main", "t3"),
-        ];
-        let groups = super::conn_schema_groups(&rows);
-        // 同一 catalog 的两张表并进一组；不同 catalog 但同 schema 也并进同一组
-        // （catalog 层在上面的数据库行，那里才是区分点）
-        assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].0, "main");
-        assert_eq!(groups[0].1, vec![0, 1, 2]);
-    }
-
-    /// 三态 = 登记 × 挂载（规格 §3）。四种组合只有三种会被摆到界面上；
-    /// 「既没登记也没挂上」要按「未挂载 · 项目级」说，不许冒充「已挂载 · 会话级」。
-    #[test]
-    fn mount_state_joins_registry_and_facts() {
-        assert_eq!(
-            MountState::from_facts(true, true).label(),
-            "已挂载 · 项目级"
-        );
-        assert_eq!(
-            MountState::from_facts(false, true).label(),
-            "已挂载 · 会话级"
-        );
-        assert_eq!(
-            MountState::from_facts(true, false).label(),
-            "未挂载 · 项目级"
-        );
-        assert_eq!(
-            MountState::from_facts(false, false).label(),
-            "未挂载 · 项目级",
-            "两半都没有时不冒充「已挂载 · 会话级」"
-        );
-    }
-
-    /// 没登记、会话在：源段说「已挂载 · 会话级」（挂上了，但没有项目级 scope）。
-    #[test]
-    fn mounted_without_registry_is_session_level() {
+    fn mounted_without_registry_says_mounted() {
         let mut c = sample();
         c.registered_sources.clear();
         c.connections[0].registered = false;
@@ -3339,8 +2685,8 @@ mod tests {
             .find(|o| o.key == "conn:C_mysql_9")
             .expect("连接行要在");
         assert_eq!(
-            conn.pill, "已挂载 · 会话级",
-            "会话里挂着就如实说会话级——没登记不等于没挂上（K2 起按 conn_id 认归属）"
+            conn.pill, "已挂载",
+            "会话里挂着就如实说已挂载——没登记不等于没挂上（K2 起按 conn_id 认归属）"
         );
     }
 
@@ -3355,7 +2701,6 @@ mod tests {
             .expect("已登记的无能力源也要出");
         assert_eq!(conn.pill, "已登记");
         assert_eq!(conn.group, Group::Source);
-        assert!(conn.source_action.is_none(), "挂不上的连接不能给挂载按钮");
     }
 
     /// 「驱动能挂、但还没登记」：加源入口下线后也不再给挂载位。
@@ -3371,13 +2716,10 @@ mod tests {
             .into_iter()
             .find(|o| o.key == "conn:C_mysql_9")
             .expect("连接行要在");
-        assert!(
-            conn.source_action.is_none(),
-            "加源入口已下线：能挂的连接也不再给挂载按钮"
-        );
+        assert_eq!(conn.group, Group::Source);
     }
 
-    /// 登记指向的连接已经不在清单里：源不许「蒸发」，照样出一行「未挂载 · 项目级」。
+    /// 登记指向的连接已经不在清单里：源不许「蒸发」，照样出一行「未挂载」。
     #[test]
     fn registrations_without_a_connection_row_still_show_unmounted() {
         let mut c = sample();
@@ -3393,8 +2735,8 @@ mod tests {
             .expect("登记行要在");
         // 登记行（`reg:`）不是文件源：仍在源段
         assert_eq!(row.group, Group::Source);
-        assert_eq!(row.pill, "未挂载 · 项目级");
-        assert!(matches!(row.state, State::Failed(_)), "{:?}", row.state);
+        assert_eq!(row.pill, "未挂载");
+        assert!(!row.mounted, "只剩登记的候选行是未挂载事实");
         assert!(row.note.contains("C_mysql_9"), "{}", row.note);
     }
 
@@ -3466,9 +2808,7 @@ mod tests {
             .find(|o| o.key == "conn:C_mysql_9")
             .expect("已连接的连接要有一行");
         assert_eq!(conn.group, Group::Source);
-        assert_eq!(conn.pill, "已挂载 · 项目级", "登记 + 挂上 = 项目级");
-        assert_eq!(conn.channel, Channel::Source, "读法是连接下推");
-        assert_eq!(conn.life, Life::External, "表在源库上，不在我们管的库里");
+        assert_eq!(conn.pill, "已挂载", "登记 + 挂上");
         assert!(conn.note.contains("MySQL"), "副标题要写驱动：{}", conn.note);
 
         // 注册了但没连上的源：照样进清单，写「未连接」、不给展开也不给选用
@@ -3490,13 +2830,9 @@ mod tests {
             .find(|o| o.key == "conn:C_dw_offline")
             .expect("已注册的源即使没连上也要有一行");
         assert_eq!(down.group, Group::Source);
-        assert!(!down.can_analyze(), "没连上不给动作");
-        assert!(!down.can_pick(), "没连上的连接不进工作集");
-        assert!(
-            down.availability_text().contains("未连接"),
-            "状态列要写清为什么：{}",
-            down.availability_text()
-        );
+        assert!(!down.mounted, "没连上 = 未挂载，不给展开");
+        assert_eq!(down.pill, "未挂载", "没连上的候选行标未挂载：{}", down.note);
+        assert!(down.note.contains("PostgreSQL"), "副标题写驱动：{}", down.note);
 
         // 叶子：`note` 写所在 catalog / schema，身份能反解回四段
         let leaf = super::source_table_object("C_mysql_9", "shop", "sales", "orders");
@@ -3522,84 +2858,10 @@ mod tests {
         assert_eq!(super::source_table_parts("project:orders"), None);
     }
 
-    /// 状态列：**可用时写寿命**（`Life` 不是死字段），不可用时写原因。
+    /// 表型资产的本体表从分析库里消失 = `mounted = false`；没开项目时清单不是权威全集，
+    /// 不能拿它判「表不在」。
     #[test]
-    fn availability_column_shows_life_then_reason() {
-        // 「项目持久」那两档（分析库表 / 表型资产）在 `analytics` 节点下，一起收进来
-        let mut rows = objects(&sample());
-        rows.extend(analytics_children(&sample()).into_iter().map(|(_, row)| row));
-        for object in &rows {
-            let text = object.availability_text();
-            if object.can_analyze() {
-                assert_eq!(text, object.life.label(), "{} 可用时该写寿命", object.key);
-            } else {
-                assert_eq!(
-                    text,
-                    object.state.label(),
-                    "{} 不可用时该写原因",
-                    object.key
-                );
-            }
-        }
-        // 四种寿命都要真出现过：文案里有，才算「参与渲染」
-        for expected in [
-            "外部",     // 源库连接 / 已加载文件
-            "会话级",   // 临时表 / 联邦源 / 加速源
-            "项目持久", // 分析库表
-            "受管",     // 资产
-        ] {
-            assert!(
-                rows.iter()
-                    .any(|o| o.can_analyze() && o.life.label() == expected),
-                "sample 里没有「{expected}」的行，这条断言失去意义"
-            );
-        }
-    }
-
-    /// 行上状态**短码**：再窄也不撑行；全文仍留在属性窗口。
-    ///
-    /// 这条用例钉的是「行上不放整句」这个决定本身——整句实测 209px（12px / 30 字），
-    /// 面板 380px 宽时状态格只有 40px 下限位，整句会把状态块顶到行外 25px
-    /// （`panels/data_objects_tab/layout_probe.rs` 的实测）。
-    #[test]
-    fn availability_chip_stays_short_on_the_row() {
-        for object in &objects(&sample()) {
-            let chip = object.availability_chip();
-            assert!(
-                chip.chars().count() <= 6,
-                "{} 的短码超过 6 字：{chip}",
-                object.key
-            );
-            if object.can_analyze() {
-                assert_eq!(
-                    chip,
-                    object.availability_text(),
-                    "{} 可用行的短码就是寿命，不需要退化",
-                    object.key
-                );
-            }
-        }
-
-        // 实测那条最宽的整句：短码只取第一段
-        let mut down = objects(&sample())
-            .into_iter()
-            .find(|o| !o.can_analyze())
-            .expect("sample 里应有不可用行");
-        down.state = State::Failed(UNMOUNTED_HINT.to_string());
-        assert_eq!(down.availability_chip(), "未挂载");
-        assert!(
-            down.availability_text().len() > down.availability_chip().len() * 4,
-            "全文才是长的那份（属性窗口读它）"
-        );
-
-        // 没有分隔符的长原因：不猜哪一段是重点，直接退化成「失败」
-        down.state = State::Failed("这一行背后到底怎么了暂时说不清".to_string());
-        assert_eq!(down.availability_chip(), "失败");
-    }
-
-    /// 表型资产的本体表从分析库里消失 = 真失效（`State::Stale` 的生产路径）。
-    #[test]
-    fn table_assets_go_stale_when_their_backing_table_disappears() {
+    fn table_assets_go_unmounted_when_their_backing_table_disappears() {
         let mut c = sample();
         c.analysis_tables.push("arp_客户画像_v2".into());
         c.assets.push(AssetRow {
@@ -3610,7 +2872,7 @@ mod tests {
             resource_id: "arp_2".into(),
             analytics_table: Some("arp_客户画像_v2".into()),
         });
-        // 表型资产在 `analytics` 节点下（第 8 条），判失效也在那一份清单里
+        // 表型资产在 `analytics` 节点下（第 8 条），挂载事实也在那一份清单里
         let analytics_asset = |c: &Collected| {
             analytics_children(c)
                 .into_iter()
@@ -3619,135 +2881,128 @@ mod tests {
                 .unwrap()
         };
         let asset = analytics_asset(&c);
-        assert!(asset.can_analyze(), "本体表在，资产就可用");
+        assert!(asset.mounted, "本体表在，挂载事实为真");
 
-        // 表没了（被删 / 换了项目）：行留着、标失效、不给动作
+        // 表没了（被删 / 换了项目）：行留着、挂载事实记为未挂载
         c.analysis_tables.retain(|name| name != "arp_客户画像_v2");
         let stale = analytics_asset(&c);
-        assert!(
-            matches!(stale.state, State::Stale(_)),
-            "本体表不在了要标失效：{:?}",
-            stale.state
-        );
-        assert!(!stale.can_analyze());
-        assert!(!stale.can_pick(), "失效行不能进工作集");
-        assert!(
-            stale.availability_text().contains("已失效"),
-            "状态列要写出原因：{}",
-            stale.availability_text()
-        );
+        assert!(!stale.mounted, "本体表不在了 = 未挂载");
 
         // 没开项目时分析库清单必然为空、不是权威全集：不能拿它判「表不在」
         c.project_open = false;
         let asset = analytics_asset(&c);
-        assert!(asset.can_analyze(), "没项目就无从判断，不该误标失效");
+        assert!(asset.mounted, "没项目就无从判断，不该误标未挂载");
     }
 
-    /// 软上限：8 个不提示，第 9 个才提示；提示里不出现「不能」。
+    /// `tree()` 装配：固定四段标题（源 / 表 / 文件 / 云）；本地子树内联进 children，远端源待加载；
+    /// 资产叶子按归属挂内置文件源节点下。
     #[test]
-    fn soft_limit_warns_without_refusing() {
-        assert!(super::picked_limit_note(8).is_none(), "8 个还算清");
-        let note = super::picked_limit_note(9).expect("第 9 个要提示");
-        assert!(note.contains('9'), "{note}");
-        assert!(note.contains("8"), "要说清分界在哪：{note}");
-        assert!(note.contains("仍可继续加"), "软上限不是硬拦：{note}");
-    }
+    fn tree_assembles_sections_and_nested_children() {
+        // 本体行来自进程全局底座清单（宿主开项目时 `set_bases`）；测试内注入一条保证确定性。
+        engine::duckdb::federation::session::set_bases(vec![
+            engine::duckdb::federation::session::BaseMount {
+                alias: super::analytics_key().trim_start_matches("base:").to_string(),
+                path: "D:/data/project.duckdb".into(),
+            },
+        ]);
+        let collected = sample();
+        let sections = super::tree(&collected);
 
-    /// 工作集是**多选**：再点同一个对象 = 移除；反复点不能重复计入。
-    ///
-    /// 单选实现（先 `clear()` 再 push）会让 `picked_limit_note` 永远拿不到 >8 的计数，
-    /// 提示链整体变成死代码——这条测试就是钉住「计数真的会长」。
-    #[test]
-    fn picking_toggles_and_accumulates_across_objects() {
-        let mut picked: Vec<String> = Vec::new();
-        super::toggle_in_place(&mut picked, "project:orders");
-        super::toggle_in_place(&mut picked, "asset:arp_orders");
-        super::toggle_in_place(&mut picked, "result:tmp_q_1");
-        assert_eq!(
-            picked,
-            vec!["project:orders", "asset:arp_orders", "result:tmp_q_1"],
-            "按加入先后累积，不重排"
-        );
+        // 四段齐全，顺序 = Group::ALL
+        assert_eq!(sections.len(), 4);
+        let kinds: Vec<Group> = sections.iter().map(|n| n.group).collect();
+        assert_eq!(kinds, Group::ALL.to_vec());
+        assert!(sections.iter().all(|n| n.kind == super::NodeKind::Section));
 
-        // 再点一次第二个 = 只移除它，其余保持原序
-        super::toggle_in_place(&mut picked, "asset:arp_orders");
-        assert_eq!(picked, vec!["project:orders", "result:tmp_q_1"]);
-
-        // 攒到 9 个时提示必须真的出现（单选实现这里恒为 None）
-        for index in 0..9 {
-            super::toggle_in_place(&mut picked, &format!("project:t{index}"));
-        }
+        // 源段：analytics 本体内联 schema→表；连接 / 联邦 / 文件库远端源待加载。
+        let source = &sections[0];
+        let analytics = source
+            .children
+            .iter()
+            .find(|n| n.key == super::analytics_key())
+            .expect("analytics 本体节点要在源段");
+        assert!(analytics.loaded, "本地产物内联即视为已加载");
         assert!(
-            super::picked_limit_note(picked.len()).is_some(),
-            "多选攒到 9 个要触发软上限提示：{}",
-            picked.len()
-        );
-    }
-
-    /// 会话行动作：可用的行给三个，失败的行不给「设为主源」。
-    #[test]
-    fn session_actions_offer_set_primary_only_for_ready_rows() {
-        let ready = super::session_actions("session:编辑器 · a.sql:mysql_src", &State::Ready);
-        assert_eq!(ready.len(), 3, "{ready:?}");
-        assert!(matches!(ready[1], super::SessionAction::SetPrimary { .. }));
-        // owner 里带冒号（文档名）时也要切得对：按最后一个冒号切
-        match &ready[0] {
-            super::SessionAction::RefreshSource { owner, alias } => {
-                assert_eq!(owner, "编辑器 · a.sql");
-                assert_eq!(alias, "mysql_src");
-            }
-            other => panic!("{other:?}"),
-        }
-
-        let failed =
-            super::session_actions("session:doc:oracle_src", &State::Failed("ORA-12541".into()));
-        assert_eq!(failed.len(), 2, "失败行不给设主源：{failed:?}");
-        assert!(
-            !failed
+            analytics
+                .children
                 .iter()
-                .any(|a| matches!(a, super::SessionAction::SetPrimary { .. })),
-            "{failed:?}"
+                .all(|n| n.kind == super::NodeKind::Schema),
+            "analytics 下一层是 schema 容器"
         );
+        // 待加载的远端源：loaded = false、children 空。
+        let remote = source
+            .children
+            .iter()
+            .find(|n| n.source_ref.is_some())
+            .expect("至少一条远端源");
+        assert!(!remote.loaded, "远端清单尚未列举");
+        assert!(remote.children.is_empty());
 
-        // 非会话行的 key 不该产出动作（防止误把普通表当会话）
-        assert!(super::session_actions("project:orders", &State::Ready).is_empty());
+        // 文件段：内置 project / global 源节点在，文件型资产挂 project 下。
+        let file = &sections[2];
+        let project = file
+            .children
+            .iter()
+            .find(|n| n.key == super::file_source_key(super::PROJECT_SCHEMA))
+            .expect("内置 project 源节点要在文件段");
+        assert!(project
+            .children
+            .iter()
+            .any(|n| n.object.as_ref().is_some_and(|o| o.asset_schema == Some(super::PROJECT_SCHEMA))));
     }
 
-    /// 资产带本体路径 + 给了资源目录时能直接读；缺路径时如实说转不了。
+    /// 回执回插：联邦 / 文件库 `MountedTable` 翻成叶子后按 schema 分桶挂回源行。
     #[test]
-    fn assets_become_file_sources_only_when_their_payload_is_known() {
-        let mut c = sample();
-        let rows = objects(&c);
+    fn mounted_tables_convert_to_objects_and_attach_by_schema() {
+        use engine::duckdb::accel::MountedTable;
+        let mounted = vec![
+            MountedTable {
+                schema: "main".into(),
+                name: "orders".into(),
+                is_view: false,
+                qualified: "\"orders\"".into(),
+            },
+            MountedTable {
+                schema: "main".into(),
+                name: "users".into(),
+                is_view: true,
+                qualified: "\"users\"".into(),
+            },
+            MountedTable {
+                schema: "sales".into(),
+                name: "deals".into(),
+                is_view: false,
+                qualified: "\"sales\".\"deals\"".into(),
+            },
+        ];
+        let parent_key = "fileview:f_warehouse";
+        let leaves: Vec<Object> = mounted
+            .iter()
+            .map(|table| super::mounted_table_object(parent_key, table))
+            .collect();
+        assert_eq!(leaves.len(), 3);
+        assert_eq!(super::leaf_schema(&leaves[0]), "main");
+        assert_eq!(super::leaf_schema(&leaves[2]), "sales");
 
-        // 有本体路径：交给 DuckDB 按扩展名选读取器（这里只断言它被收下了）
-        let dir = std::env::temp_dir();
-        let (sources, skipped) = super::analysis_sources(
-            &rows,
-            &["asset:arp_demo".into()],
-            &c.assets,
-            Some(dir.as_path()),
+        let mut node = super::Node::remote(
+            leaves[0].clone(),
+            super::NodeKind::Source,
+            super::SourceRef::FileView { alias: "f_warehouse".into() },
         );
-        assert_eq!(sources.len(), 1, "有本体的资产要能分析：{skipped:?}");
-        assert!(sources[0].conn_id.is_none(), "资产读在 DuckDB 上");
-
-        // 没路径（引用型 / 旧行）：不猜，如实跳过
-        c.assets[0].payload_rel_path = None;
-        let (sources, skipped) = super::analysis_sources(
-            &rows,
-            &["asset:arp_demo".into()],
-            &c.assets,
-            Some(dir.as_path()),
-        );
-        assert!(sources.is_empty(), "{sources:?}");
-        assert_eq!(skipped.len(), 1);
-        assert!(skipped[0].contains("资产"), "{skipped:?}");
+        super::attach_remote_leaves(&mut node, leaves, None, None);
+        assert!(node.loaded, "回执成功并标记已加载");
+        let schemas: Vec<&str> = node.children.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(schemas, vec!["main", "sales"], "{schemas:?}");
+        let main = &node.children[0];
+        let leaf_names: Vec<&str> = main.children.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(leaf_names, vec!["orders", "users"]);
     }
 }
 
 #[cfg(test)]
 mod temp_source_tests {
     use super::{
-        mounted_file_sources, objects, temp_source_for, unmounted_file_sources, Collected, ConnRow,
+        objects, temp_source_for, unmounted_file_sources, Collected, ConnRow,
     };
 
     #[test]
@@ -3821,32 +3076,22 @@ mod temp_source_tests {
             .into_iter()
             .find(|o| o.key == "conn:C_lite")
             .expect("文件库源要进源段");
-        assert!(!row.can_analyze(), "没挂的文件库不可展开选表");
-        assert!(
-            row.state.label().contains("未挂载"),
-            "{}",
-            row.state.label()
-        );
+        assert!(!row.mounted, "没挂的文件库是未挂载事实，不可展开选表");
+        assert_eq!(row.pill, "未挂载", "文件库候选行标未挂载：{}", row.note);
         assert_eq!(
             unmounted_file_sources(&c),
             vec![("conn:C_lite".to_string(), "D:/data/销售.duckdb".to_string())]
         );
 
-        // 路径进了 loaded_files（斜杠 / 大小写不同也算同一个文件）→ 可用，且不在未挂清单
+        // 路径进了 loaded_files（斜杠 / 大小写不同也算同一个文件）→ 已挂载，且不在未挂清单
         c.loaded_files
             .push(("f_sales".into(), "d:\\data\\销售.duckdb".into()));
         let row = objects(&c)
             .into_iter()
             .find(|o| o.key == "conn:C_lite")
             .expect("文件库源要进源段");
-        assert!(row.can_analyze(), "挂上之后要能展开");
+        assert!(row.mounted, "挂上之后是已挂载事实，能展开");
         assert!(unmounted_file_sources(&c).is_empty());
-        // 反过来取：已挂清单里正好是这一行——卸载/重挂的菜单靠它出现，
-        // 两边判据互斥（同一行不该既算「未挂」又算「已挂」）
-        assert_eq!(
-            mounted_file_sources(&c),
-            vec![("conn:C_lite".to_string(), "D:/data/销售.duckdb".to_string())]
-        );
 
         // 网络库没有本体路径：不进「未挂」清单，但**挂没挂改看加速会话**（第 4 / 37 条）
         c.loaded_files.clear();
@@ -3858,19 +3103,10 @@ mod temp_source_tests {
             .find(|o| o.key == "conn:C_lite")
             .expect("网络源也要进源段");
         assert!(
-            !row.can_analyze(),
-            "没有加速会话 = 没挂进分析实例：行首不给展开指示"
+            !row.mounted,
+            "没有加速会话 = 没挂进分析实例：未挂载事实，行首不给展开指示"
         );
-        assert!(
-            row.state.label().contains("未挂载"),
-            "{}",
-            row.state.label()
-        );
-        assert!(
-            row.state.label().contains("挂载"),
-            "状态字要指出去哪挂（右键「挂载」，加速已不进面板）：{}",
-            row.state.label()
-        );
+        assert_eq!(row.pill, "未挂载", "副标题 / 小标要说清未挂载：{}", row.note);
 
         // 加速档挂上（`accel_sources.owner` 就是 conn_id）：**算「已挂载」**（第 42 条末段
         // 2026-11-26 更正，判据 `mounted_conns()`），小标跟着变，叶子也能展开——连接行的
@@ -3897,8 +3133,8 @@ mod temp_source_tests {
             .find(|o| o.key == "conn:C_lite")
             .expect("网络源也要进源段");
         assert!(
-            row.can_analyze(),
-            "加速档就是它此刻的表来源：叶子要能展开"
+            row.mounted,
+            "加速档就是它此刻的表来源：已挂载事实，叶子要能展开"
         );
         assert!(
             row.pill.contains("已挂载"),

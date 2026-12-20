@@ -398,6 +398,24 @@ mod tests {
         assert_eq!(n, 0);
 
         // 旧行：网络连接（postgres 驱动）、库文件、加速档（应被跳过）
+        // 052 已经把旧表改名了（`analysis_legacy_sources`）；这里先清掉它，再按 051 之前的
+        // 形状临时造一张 `analysis_sources`，才能重放 047/051/052 的搬运与改名语句。
+        c.execute_batch(
+            "DROP TABLE IF EXISTS analysis_legacy_sources;
+             CREATE TABLE IF NOT EXISTS analysis_sources (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL DEFAULT '',
+                 kind TEXT NOT NULL DEFAULT 'conn',
+                 connection_id TEXT,
+                 path TEXT,
+                 alias TEXT NOT NULL DEFAULT '',
+                 mount_kind TEXT,
+                 secret_enc TEXT,
+                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+             );",
+        )
+        .expect("造旧表形状");
         c.execute(
             "INSERT INTO connections (id, name, driver) VALUES ('C_1', '商城库', 'postgres')",
             [],
@@ -463,6 +481,24 @@ mod tests {
         assert_eq!(conn_row.conn_kind, "conn");
         assert_eq!(conn_row.attach_before, "", "网络型 AS 前由凭据补，不猜 DSN");
         assert_eq!(conn_row.cred_id, None, "凭据由 legacy_import 生成后回填");
+
+        // 052：重放跑到底，旧名不再存在，只剩改名留下的一次性导入表
+        let legacy_left: i64 = c
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'analysis_sources'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("查 sqlite_master");
+        assert_eq!(legacy_left, 0, "052 之后旧表名应消失");
+        let renamed: i64 = c
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'analysis_legacy_sources'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("查 sqlite_master");
+        assert_eq!(renamed, 1, "旧表应改名退成一次性导入表，等 legacy_import 搬完再删");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
