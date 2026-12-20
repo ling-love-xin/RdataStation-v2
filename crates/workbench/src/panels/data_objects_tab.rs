@@ -484,10 +484,12 @@ impl DataObjectsTab {
             .w_full()
             .h(rems(ui::NAV_ROW_TREE))
             .pr_1()
+            // 首层行与段头同一条左缘（12px = 0.75rem）：上一版首层是 22px（0.5 + 0.875×1），
+            // 挂在 12px 的段头下面像被"缩进入口"了一档；第二层起每层 +14px（0.875rem）。
             .pl(rems(tree::indent_rem(
-                ui::TREE_BASE_PADDING,
+                0.75,
                 ui::TREE_INDENT,
-                depth,
+                depth.saturating_sub(1),
             )))
             .gap_1()
             .relative()
@@ -913,9 +915,9 @@ impl DataObjectsTab {
             .h(rems(ui::NAV_SUBLINE))
             .pr_1()
             .pl(rems(tree::indent_rem(
-                ui::TREE_BASE_PADDING,
+                0.75,
                 ui::TREE_INDENT,
-                depth,
+                depth.saturating_sub(1),
             )))
             .child(tree::disclosure_slot())
             .child(div().text_xs().text_color(color).child(text.to_string()))
@@ -1018,14 +1020,26 @@ impl DataObjectsTab {
                     ),
             );
 
+        // 三段 = 三个「草稿箱式」分组容器（2026-12-20 拍板，与 `scratchpad_view::chrome` 同一模型）：
+        // 头行常驻；**展开的那段吃 `flex_1`**（多段展开按比例均分高度）并自己滚动；
+        // **收起的那段 `flex_none` 沉底**；三段全收起时整体贴底，中间不留空洞。
+        //
+        // 上一版是单滚动区里平铺段头：收起一段，下面两段跟着往上挪，"段头会跑"是本轮实机反馈。
         let mut list = div()
             .v_flex()
             .flex_1()
             .min_h_0()
             .id("data-objects-list");
 
-        // 三段段头常驻（空段也占位）；段内按递归树铺开，折叠态分别落在
-        // `collapsed`（段）与 `expanded`（容器节点）。
+        let any_expanded = self
+            .tree
+            .iter()
+            .any(|section| !self.collapsed.contains(&section.group));
+        if !any_expanded {
+            // 全收起：上方留弹性空间，三个段头沉到面板底部（与草稿箱一致）
+            list = list.child(div().flex_1().min_h_0());
+        }
+
         for section in &self.tree {
             let group = section.group;
             let collapsed = self.collapsed.contains(&group);
@@ -1034,36 +1048,54 @@ impl DataObjectsTab {
             let count = section_leaves.len();
 
             let sec_entity = entity.clone();
-            list = list.child(
-                div()
-                    .pl_1p5()
-                    .bg(colors.group_box)
-                    .child(
-                        tree::GroupHeader::new(
-                            SharedString::from(format!("data-objects-group-{}", group.title())),
-                            group.title(),
-                        )
-                        .debug_selector("data-objects-group-head")
-                        .expanded(!collapsed)
-                        .count(count, colors.muted_foreground)
-                        .hover_background(colors.list_hover)
-                        .on_click(move |_, _, cx| {
-                            sec_entity.update(cx, |tab, cx| tab.toggle_group(group, cx));
-                        }),
+            let header = div()
+                .pl_1p5()
+                .bg(colors.group_box)
+                .child(
+                    tree::GroupHeader::new(
+                        SharedString::from(format!("data-objects-group-{}", group.title())),
+                        group.title(),
                     )
-                    .into_any_element(),
-            );
-            if collapsed {
-                continue;
+                    .debug_selector("data-objects-group-head")
+                    .expanded(!collapsed)
+                    .count(count, colors.muted_foreground)
+                    .hover_background(colors.list_hover)
+                    .on_click(move |_, _, cx| {
+                        sec_entity.update(cx, |tab, cx| tab.toggle_group(group, cx));
+                    }),
+                );
+
+            // 段内自己滚动：一段很长时不把另外两段挤出视野（用户已接受"三段各自滚动"）
+            let mut body = div()
+                .v_flex()
+                .w_full()
+                .min_h_0()
+                .id(SharedString::from(format!(
+                    "data-objects-section-{}",
+                    group.title()
+                )));
+            if !collapsed {
+                body = self.render_tree_nodes(&section.children, 1, body, &entity, cx, &query);
             }
-            list = self.render_tree_nodes(
-                &section.children,
-                1,
-                list,
-                &entity,
-                cx,
-                &query,
-            );
+
+            let container = if collapsed {
+                div().v_flex().w_full().flex_none().child(header)
+            } else {
+                div()
+                    .v_flex()
+                    .w_full()
+                    .min_h_0()
+                    .flex_1()
+                    .child(header)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scrollbar()
+                            .child(body),
+                    )
+            };
+            list = list.child(container);
         }
 
         if total == 0 {
@@ -1079,11 +1111,8 @@ impl DataObjectsTab {
             );
         }
 
-        let list_frame = div()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scrollbar()
-            .child(list);
+        // 外层不再滚动：滚动权已在各段 body 上（两层滚动会让滚轮"卡"在错误的那一层）
+        let list_frame = div().flex_1().min_h_0().child(list);
         // 状态栏（24px，与资产库面板同一档）：左边是状态口径，右边是「刷新」。
         //
         // 「几个对象 / 已选几个 / 占多少内存」是**状态**，不是工具栏内容：它挤在面板头部
