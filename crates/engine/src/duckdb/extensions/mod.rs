@@ -70,6 +70,8 @@ pub fn ability_available(ability: ExtensionAbility) -> bool {
 pub enum ExtensionAbility {
     /// XLSX 导出 / 文件探测
     Excel,
+    /// CSV / 文本的 `encoding` 参数（GBK、Big5 等非 UTF-8 码表）
+    Encodings,
     /// MySQL 联邦扫描
     FederationMysql,
     /// PostgreSQL 联邦扫描
@@ -82,8 +84,9 @@ pub enum ExtensionAbility {
 
 impl ExtensionAbility {
     /// 全部能力（界面列「本项目允许哪些能力」时按这一份走，不另抄一张表）
-    pub const ALL: [ExtensionAbility; 5] = [
+    pub const ALL: [ExtensionAbility; 6] = [
         Self::Excel,
+        Self::Encodings,
         Self::FederationMysql,
         Self::FederationPostgres,
         Self::FederationSqlite,
@@ -100,6 +103,7 @@ impl ExtensionAbility {
     pub fn extension(self) -> &'static str {
         match self {
             Self::Excel => "excel",
+            Self::Encodings => "encodings",
             Self::FederationMysql => "mysql_scanner",
             Self::FederationPostgres => "postgres_scanner",
             Self::FederationSqlite => "sqlite_scanner",
@@ -128,6 +132,7 @@ impl ExtensionAbility {
     pub fn label(self) -> &'static str {
         match self {
             Self::Excel => "Excel 读写",
+            Self::Encodings => "CSV 文本编码（encodings）",
             Self::FederationMysql => "MySQL 联邦扫描",
             Self::FederationPostgres => "PostgreSQL 联邦扫描",
             Self::FederationSqlite => "SQLite 联邦扫描",

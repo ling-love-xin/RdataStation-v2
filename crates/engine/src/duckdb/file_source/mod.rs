@@ -14,6 +14,7 @@ pub mod cloud;
 pub mod install;
 pub mod lock;
 pub mod model;
+pub mod probe;
 pub mod scan;
 pub mod sql;
 
@@ -27,9 +28,10 @@ pub use install::{
 };
 pub use lock::with_schema;
 pub use model::*;
+pub use probe::{TRY_LIMIT, probe, probe_all, try_read};
 pub use scan::{MAX_NON_DATA_BYTES, classify, is_excluded, scan, unmapped_files};
 pub use sql::{
     BUILTIN_SCHEMAS, SCHEMA_PREFIX, check, is_builtin_schema, is_managed_schema,
     is_source_schema, plan, planned_objects, pool_union_name, quote_ident, quote_path, schema_for,
-    slug, table_name_for, unique_name,
+    slug, source_select, table_name_for, target_select, unique_name,
 };

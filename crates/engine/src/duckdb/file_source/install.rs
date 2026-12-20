@@ -81,7 +81,9 @@ pub fn schema_exists(schema: &str) -> Result<bool, String> {
 /// 为什么单开一条 owner = `file_source` 的会话：`USE` / `search_path` 是会话状态，
 /// 借用 `process` 会话会把结果集临时表的解析路径一起挪走；catalog 本身是实例级共享的，
 /// 单开一条不影响别的会话看见这些 schema。
-fn with_memory_connection<T>(
+///
+/// `pub(super)`：探测（`probe`）要用同一把连接，别另开一条会话。
+pub(super) fn with_memory_connection<T>(
     f: impl FnOnce(&Connection) -> Result<T, String>,
 ) -> Result<T, String> {
     let instance = crate::duckdb::instance::instance()?;
@@ -136,6 +138,23 @@ pub(super) fn install_with(
         return Err("没有可建的产物（没有生效的组，或组内没有文件）".to_string());
     }
     ensure_files_exist(draft)?;
+    // excel 组要扩展在位：`LOAD` 失败就当场说清，别等 `CREATE VIEW` 落到
+    // `read_xlsx` 才抛一个用户看不懂的 Catalog Error。
+    if draft.group(crate::duckdb::file_source::model::GroupKind::Excel).is_some() {
+        crate::duckdb::extensions::ensure(
+            conn,
+            crate::duckdb::extensions::ExtensionAbility::Excel,
+        )
+        .map_err(|error| format!("excel 扩展不可用，先到扩展页启用：{error}"))?;
+    }
+    // 写了 `encoding` 就必须要 encodings：码表在扩展里，内核没有内置清单。
+    if draft.uses_encoding() {
+        crate::duckdb::extensions::ensure(
+            conn,
+            crate::duckdb::extensions::ExtensionAbility::Encodings,
+        )
+        .map_err(|error| format!("encodings 扩展不可用（读非 UTF-8 码表要用它）：{error}"))?;
+    }
 
     let ddl = plan(draft);
 
@@ -299,7 +318,7 @@ pub(super) fn schema_exists_with(conn: &Connection, schema: &str) -> Result<bool
 fn ensure_files_exist(draft: &Draft) -> Result<(), String> {
     let mut missing: Vec<&str> = Vec::new();
     for group in draft.effective_groups() {
-        for file in &group.files {
+        for file in group.selected() {
             if !Path::new(&file.path).is_file() {
                 missing.push(&file.path);
             }

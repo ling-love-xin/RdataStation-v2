@@ -59,15 +59,64 @@ impl GroupKind {
     }
 
     /// 该组的读取函数（只作展示；具体语句由 `sql` 生成）。
+    ///
+    /// excel 的口径是**真机实测**的：DuckDB 2.0.1 的 excel 扩展只注册了 `read_xlsx`，
+    /// `read_excel` / `read_excel_auto` 都不存在（调它会 `Catalog Error`）。
     pub fn reader(self) -> &'static str {
         match self {
             Self::Csv => "read_csv_auto",
             Self::Parquet => "read_parquet",
-            // 与 `federation::session::file_view_sql` 一致：excel 扩展暴露的是 `read_excel`
-            // （`probe::file_reader` 里那个 `read_excel_auto` 是旧口径，另行清理，不在这里跟随）。
-            Self::Excel => "read_excel",
+            Self::Excel => "read_xlsx",
             Self::Json => "read_json_auto",
             Self::Text | Self::NonData => "read_text",
+        }
+    }
+
+    /// 该组读入参数的**白名单**（映射设计器右栏就按这张表渲染）。
+    ///
+    /// 依据是 2.0.1 内核逐个参数实测的结果，不是猜的：`duckdb_functions()` 对表函数不回
+    /// 参数名，所以能力面只能写死在这里；生成 SQL 时也只放行这张表里的键（见 `sql`）。
+    /// `read_text` / `read_blob` 只有 `allow_empty`，多写一个键就 `Binder Error`。
+    pub fn param_specs(self) -> &'static [ParamSpec] {
+        // 常量提升要写成具名 `const`：直接 `match` 返回 `&[...]` 会因临时值生命周期报 E0515。
+        const CSV: &[ParamSpec] = &[
+            ParamSpec::free("sample_size", "采样行数"),
+            ParamSpec::free("delim", "分隔符"),
+            ParamSpec::free("encoding", "编码"),
+            ParamSpec::toggle("all_varchar", "全部按文本"),
+            ParamSpec::toggle("ignore_errors", "跳过坏行"),
+        ];
+        const PARQUET: &[ParamSpec] = &[ParamSpec::toggle("binary_as_string", "二进制按文本")];
+        const EXCEL: &[ParamSpec] = &[
+            ParamSpec::free("sheet", "工作表"),
+            ParamSpec::free("range", "区域"),
+            ParamSpec::toggle("header", "表头"),
+            ParamSpec::toggle("all_varchar", "全部按文本"),
+            ParamSpec::toggle("stop_at_empty", "空行截止"),
+            ParamSpec::toggle("empty_as_varchar", "空单元格当文本"),
+            ParamSpec::toggle("ignore_errors", "跳过坏单元格"),
+        ];
+        const JSON: &[ParamSpec] = &[
+            ParamSpec::choice(
+                "format",
+                "格式",
+                "auto",
+                &["auto", "array", "unstructured", "newline_delimited"],
+            ),
+            ParamSpec::toggle("records", "按行记录"),
+            ParamSpec::free("maximum_depth", "最大深度"),
+            ParamSpec::toggle("ignore_errors", "跳过坏行"),
+        ];
+        // read_text 只认 allow_empty：其它键（columns / filename / sample_size…）
+        // 一律 `Invalid named parameter`，别在这里加。
+        const TEXT: &[ParamSpec] = &[ParamSpec::toggle("allow_empty", "允许空文件")];
+
+        match self {
+            Self::Csv => CSV,
+            Self::Parquet => PARQUET,
+            Self::Excel => EXCEL,
+            Self::Json => JSON,
+            Self::Text | Self::NonData => TEXT,
         }
     }
 
@@ -75,6 +124,121 @@ impl GroupKind {
     pub fn can_union(self) -> bool {
         matches!(self, Self::Csv | Self::Parquet | Self::Json)
     }
+}
+
+/// 一个读入参数的样子（映射设计器右栏按它渲染，生成 SQL 时按它放行）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParamSpec {
+    pub key: &'static str,
+    pub label: &'static str,
+    /// 默认值（等于默认值时不写进 SQL：少写一个键就少一处和内核版本绑死的地方）。
+    pub default: &'static str,
+    /// 非空 = 只允许这几个值（下拉）；空 = 自由文本。
+    pub options: &'static [&'static str],
+}
+
+impl ParamSpec {
+    const fn free(key: &'static str, label: &'static str) -> Self {
+        Self { key, label, default: "", options: &[] }
+    }
+
+    const fn toggle(key: &'static str, label: &'static str) -> Self {
+        Self { key, label, default: "false", options: &["false", "true"] }
+    }
+
+    const fn choice(
+        key: &'static str,
+        label: &'static str,
+        default: &'static str,
+        options: &'static [&'static str],
+    ) -> Self {
+        Self { key, label, default, options }
+    }
+
+    pub fn is_select(&self) -> bool {
+        !self.options.is_empty()
+    }
+
+    /// 只有 `false / true` 两个值 → 面板用勾选框（比下拉省一次点击）。
+    pub fn is_toggle(&self) -> bool {
+        self.options == ["false", "true"]
+    }
+}
+
+/// 一列的映射（**组级**：同组的所有对象共用同一套投影）。
+///
+/// 为什么是组级而不是"每张表一套"：同组文件来自同一次扫描、同一 reader，列通常一致；
+/// 按组存一份既能把"改名 / 丢列 / 改类型"表达完整，又不会随每文件一表膨胀成几十份配置。
+/// 真要逐表不同，走「带进编辑器改 SQL」那条路（自写 SQL 以编辑器为准）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnMap {
+    /// 源列名（探测结果里的原名）
+    pub src: String,
+    /// 目标列名（空 = 丢弃；执行前会过 `slug` 之外的合法性检查，见 `sql::check_mapping`）
+    #[serde(default)]
+    pub to: String,
+    /// 目标类型（`None` = 原样；有值 = `TRY_CAST`，坏值变 NULL 而不是整源失败）
+    #[serde(default)]
+    pub ty: Option<String>,
+    /// 保留（`false` = 不进 SELECT；源文件一个字节都不动）
+    #[serde(default = "default_true")]
+    pub keep: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl ColumnMap {
+    /// 探测出来的一列 → 默认映射（保留、原名、原类型）。
+    pub fn from_probe(column: &ProbeColumn) -> Self {
+        Self {
+            src: column.name.clone(),
+            to: column.name.clone(),
+            ty: None,
+            keep: true,
+        }
+    }
+}
+
+/// 探测到的一列。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbeColumn {
+    pub name: String,
+    /// DuckDB 推出来的类型（`DESCRIBE` 的 `column_type` 原样）
+    pub ty: String,
+    /// 覆盖度：合并档是"抽样文件里几份有这一列"，单文件档是 `1/1`
+    pub coverage: String,
+    /// 抽样里类型不一致（合并后可能变 NULL 或被强转）
+    pub warn: bool,
+}
+
+/// 一个映射目标（= 一个类型组）的探测结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbeTarget {
+    pub kind: GroupKind,
+    /// 左栏标题：合并档是派生表名，每文件档是"首个表名 + …"
+    pub label: String,
+    /// 该组会产出几张对象
+    pub object_count: usize,
+    pub form: DataForm,
+    pub columns: Vec<ProbeColumn>,
+    /// 探测出来的冲突（类型不一致 / 缺列），映射步逐条列在表上方（原型 `.mapissues`）
+    #[serde(default)]
+    pub issues: Vec<String>,
+    /// 探测失败的原因（扩展没装 / 文件读不了）；`None` = 探成了
+    pub error: Option<String>,
+}
+
+/// 试查结果：前 N 行原样搬回面板（原型 `#tryOut` 那张小表）。
+///
+/// 只用于"看一眼映射落在真数据上对不对"，不做翻页、不进结果集面板。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TryReport {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+    /// 「读到 N 行 · M 列（上限 K）」
+    pub note: String,
 }
 
 /// 组形态（一个组内怎么摊成表）。
@@ -118,9 +282,9 @@ impl Shape {
     pub fn object_count(self, group: &GroupDraft) -> usize {
         match self {
             Self::Union => {
-                if group.files.is_empty() { 0 } else { 1 }
+                if group.selected_count() == 0 { 0 } else { 1 }
             }
-            Self::PerFile | Self::Lines | Self::Whole => group.files.len(),
+            Self::PerFile | Self::Lines | Self::Whole => group.selected_count(),
             // 编排 = 单元（一单元一张）+ 「其他」池（每文件一张，或全并一张）
             Self::Units => group.units_with_files().count() + group.pool_count(),
         }
@@ -210,12 +374,25 @@ pub struct GroupDraft {
     pub form: DataForm,
     pub shape: Shape,
     pub files: Vec<SourceFile>,
+    /// 用户从这一组里**排除**掉的文件（绝对路径）。
+    ///
+    /// 组只是分类，导入粒度在文件：扫描到的文件不必然都要读。存排除集而不是选中集，
+    /// 重扫时新增的文件因此默认纳入（用户没表态过的新东西不该被静默丢掉）。
+    #[serde(default)]
+    pub excluded: Vec<String>,
     /// 仅 `Shape::Units` 有意义，且是**权威清单**：单元里出现的文件按单元建表，
     /// 其余文件进「其他」池，按 `pool_mode` 落地（一张都不许丢）。
     pub units: Vec<Unit>,
     /// 仅 `Shape::Units` 有意义：「其他」池的处置（默认每文件一表）。
     #[serde(default)]
     pub pool_mode: PoolMode,
+    /// 列映射（空 = `SELECT *`，即原样）。只对表格组（csv / parquet / excel / json）生效；
+    /// 文本组的投影由形态（按行 / 整文件）决定，见 `sql`。
+    #[serde(default)]
+    pub mapping: Vec<ColumnMap>,
+    /// 读入参数（`key = value`，只放行 [`GroupKind::param_specs`] 里的键）。
+    #[serde(default)]
+    pub params: Vec<(String, String)>,
 }
 
 impl GroupDraft {
@@ -233,23 +410,140 @@ impl GroupDraft {
             form: DataForm::View,
             shape,
             files,
+            excluded: Vec::new(),
             units: Vec::new(),
             pool_mode: PoolMode::default(),
+            mapping: Vec::new(),
+            params: Vec::new(),
         }
     }
 
-    /// 编进单元的文件（非空单元才算）。
-    pub fn units_with_files(&self) -> impl Iterator<Item = &Unit> {
-        self.units.iter().filter(|unit| !unit.files.is_empty())
+    /// 这个文件会不会被读（扫描清单 − 排除集）。
+    pub fn is_selected(&self, path: &str) -> bool {
+        !self.excluded.iter().any(|excluded| excluded == path)
     }
 
-    /// 「其他」池：组里没被任何单元收走的文件（保持扫描顺序）。
+    /// 真正要读的文件（保持扫描顺序）。`files` 只表示"扫到了什么"。
+    pub fn selected(&self) -> impl Iterator<Item = &SourceFile> {
+        self.files
+            .iter()
+            .filter(|file| self.is_selected(&file.path))
+    }
+
+    /// 真正要读的文件路径（SQL / probe / 安装都读这份）。
+    pub fn selected_paths(&self) -> Vec<String> {
+        self.selected().map(|file| file.path.clone()).collect()
+    }
+
+    /// 真正要读的文件数（组行"已选 / 扫到"的分子）。
+    pub fn selected_count(&self) -> usize {
+        self.selected().count()
+    }
+
+    /// 勾选 / 取消勾选一个文件。取消勾选同时把它从单元里移出——
+    /// 单元里留着"不读的文件"等于两套事实，重建时必然打架。
+    pub fn set_selected(&mut self, path: &str, on: bool) {
+        if on {
+            self.excluded.retain(|excluded| excluded != path);
+            return;
+        }
+        if !self.excluded.iter().any(|excluded| excluded == path) {
+            self.excluded.push(path.to_string());
+        }
+        for unit in &mut self.units {
+            unit.files.retain(|file| file != path);
+        }
+    }
+
+    /// 全选 / 全不选。
+    pub fn select_all(&mut self) {
+        self.excluded.clear();
+    }
+    pub fn select_none(&mut self) {
+        self.excluded = self.files.iter().map(|file| file.path.clone()).collect();
+        for unit in &mut self.units {
+            unit.files.clear();
+        }
+    }
+
+    /// 换一份扫描清单（重扫）：排除集里只留仍然存在的路径，新文件默认纳入。
+    ///
+    /// 返回**消失掉的已选文件数**（调用方据此报一条 issue：不能装作没发生过）。
+    pub fn replace_files(&mut self, files: Vec<SourceFile>) -> usize {
+        // 「刚才还选着、这次扫不到了」——只有这些值得报一条
+        let gone = self
+            .files
+            .iter()
+            .filter(|old| {
+                self.is_selected(&old.path) && !files.iter().any(|file| file.path == old.path)
+            })
+            .count();
+        self.excluded
+            .retain(|path| files.iter().any(|file| &file.path == path));
+        self.files = files;
+        // 单元里指向已消失文件的条目一并清掉（否则单元名字还在、文件却没了）
+        for unit in &mut self.units {
+            unit.files
+                .retain(|path| self.files.iter().any(|file| &file.path == path));
+        }
+        gone
+    }
+
+    /// 单元里真正要读的文件（排除集之外）。
+    pub fn unit_files(&self, unit: &Unit) -> Vec<String> {
+        unit.files
+            .iter()
+            .filter(|path| self.is_selected(path))
+            .cloned()
+            .collect()
+    }
+
+    /// 一个读入参数的生效值（没设过 → 该 spec 的默认值）。
+    pub fn param(&self, spec: &ParamSpec) -> String {
+        self.params
+            .iter()
+            .find(|(key, _)| key == spec.key)
+            .map(|(_, value)| value.clone())
+            .unwrap_or_else(|| spec.default.to_string())
+    }
+
+    /// 写一个读入参数。等于默认值就**删掉**这条（SQL 里不出现 = 跟内核默认走）。
+    pub fn set_param(&mut self, key: &str, value: &str) {
+        let default = self
+            .kind
+            .param_specs()
+            .iter()
+            .find(|spec| spec.key == key)
+            .map(|spec| spec.default)
+            .unwrap_or("");
+        self.params.retain(|(known, _)| known != key);
+        if value.trim() != default {
+            self.params
+                .push((key.to_string(), value.trim().to_string()));
+        }
+    }
+
+    /// 这张组的产物在 SQL 里怎么投影（映射为空 → `SELECT *`）。
+    pub fn mapping_active(&self) -> bool {
+        self.mapping.iter().any(|map| map.keep)
+            && matches!(
+                self.kind,
+                GroupKind::Csv | GroupKind::Parquet | GroupKind::Excel | GroupKind::Json
+            )
+    }
+    /// 编进单元的文件（非空单元、且单元里还有被勾选的文件，才算）。
+    pub fn units_with_files(&self) -> impl Iterator<Item = &Unit> {
+        self.units
+            .iter()
+            .filter(|unit| unit.files.iter().any(|path| self.is_selected(path)))
+    }
+
+    /// 「其他」池：组里没被任何单元收走、且没被排除的文件（保持扫描顺序）。
     pub fn pool(&self) -> Vec<&SourceFile> {
         if !matches!(self.shape, Shape::Units) {
             return Vec::new();
         }
-        self.files
-            .iter()
+        self.selected()
             .filter(|file| {
                 !self
                     .units
@@ -313,16 +607,29 @@ impl Draft {
         self.groups.iter_mut().find(|group| group.kind == kind)
     }
 
-    /// 生效的组（有文件、且非"非数据未勾选"）。
+    /// 生效的组（**有被勾选的文件**、且非"非数据未勾选"）。
     pub fn effective_groups(&self) -> impl Iterator<Item = &GroupDraft> {
         self.groups.iter().filter(move |group| {
-            !group.files.is_empty() && (group.kind != GroupKind::NonData || self.read_non_data)
+            group.selected_count() > 0 && (group.kind != GroupKind::NonData || self.read_non_data)
         })
     }
 
     /// 全部产物数（"预计 53 张"）。
     pub fn object_count(&self) -> usize {
         self.effective_groups().map(GroupDraft::object_count).sum()
+    }
+
+    /// 有没有哪一组显式写了 `encoding`。
+    ///
+    /// 内核只认 `encoding = 'xxx'` 这个参数名，真正的码表清单在 `encodings` 扩展里；
+    /// 没装扩展时读 GBK 会报 `Unsupported encoding`。调用方据此决定要不要先 `ensure`。
+    pub fn uses_encoding(&self) -> bool {
+        self.groups.iter().any(|group| {
+            group
+                .params
+                .iter()
+                .any(|(key, value)| key == "encoding" && !value.trim().is_empty())
+        })
     }
 }
 
@@ -399,12 +706,20 @@ impl ScanReport {
         self.groups.iter().map(|group| group.files.len()).sum()
     }
 
-    /// 会进组的文件总字节（物化体积估算的下界）。
+    /// 真正要读的文件总字节（物化体积估算的下界；排除掉的不算）。
     pub fn total_bytes(&self) -> u64 {
         self.groups
             .iter()
-            .flat_map(|group| group.files.iter())
+            .flat_map(|group| group.selected())
             .map(|file| file.size)
+            .sum()
+    }
+
+    /// 真正要读的文件数（"已选 N"用这个）。
+    pub fn selected_file_count(&self) -> usize {
+        self.groups
+            .iter()
+            .map(|group| group.selected_count())
             .sum()
     }
 
