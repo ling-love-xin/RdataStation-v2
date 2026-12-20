@@ -271,22 +271,69 @@ impl FederatedSource {
     }
 
     /// 挂载语句：L1 **一律只读**；L2 走 Secret（**它不支持 `READ_ONLY`**，写保护靠会话层 + 账号）
+    ///
+    /// 拼法唯一实现在 [`super::attachment::build`]：这里只把"一条源"翻译成
+    /// `AttachSpec`，不再自己拼字符串（否则 `:pwd` / `READ_ONLY` / AS 后选项会各写一遍）。
     pub fn attach_sql(&self) -> String {
-        match &self.secret {
-            Some(secret) => format!(
-                "ATTACH {} AS {} (TYPE {})",
-                quote_literal(&secret.name),
-                self.alias,
-                self.kind.attach_type().unwrap_or("oracle_scanner")
-            ),
-            None => {
-                let literal = quote_literal(&self.connection_string);
-                match self.kind.attach_type() {
-                    Some(kind) => format!(
-                        "ATTACH {literal} AS {} (TYPE {kind}, READ_ONLY)",
-                        self.alias
+        let data_type = match self.kind {
+            AccelKind::MySql => "mysql",
+            AccelKind::PostgreSql => "postgres",
+            AccelKind::Sqlite => "sqlite",
+            AccelKind::DuckDb => "duckdb",
+            AccelKind::Oracle => "oracle",
+        };
+        let (conn_kind, before) = match self.kind {
+            AccelKind::DuckDb | AccelKind::Sqlite => ("dbfile", self.connection_string.clone()),
+            // Oracle 的社区扩展只认 `ATTACH '<secret 名>'`：目标就是 secret，不是连接串
+            AccelKind::Oracle => match &self.secret {
+                Some(secret) => ("conn", secret.name.clone()),
+                None => ("conn", self.connection_string.clone()),
+            },
+            _ => ("conn", self.connection_string.clone()),
+        };
+        let mut spec = match super::attachment::AttachSpec::new(
+            self.alias.clone(),
+            data_type,
+            conn_kind,
+            before,
+            "{}",
+        ) {
+            Ok(spec) => spec,
+            // 旧入口签名是 `-> String`，拿不到可读错误：退回最保守写法，
+            // 让 DuckDB 那边失败并带出真实原因，而不是在这里 panic。
+            Err(reason) => {
+                tracing::warn!(alias = %self.alias, reason = %reason, "ATTACH 规格拼不出，退回保守写法");
+                return format!(
+                    "ATTACH {} AS {} ({})",
+                    quote_literal(&self.connection_string),
+                    self.alias,
+                    self.kind.attach_type().unwrap_or("oracle_scanner")
+                );
+            }
+        };
+        // Oracle 已把 secret 名当 ATTACH 目标，不再追加 `SECRET` 选项
+        if let Some(secret) = &self.secret {
+            if !matches!(self.kind, AccelKind::Oracle) {
+                spec = spec.with_secret(secret.name.clone());
+            }
+        }
+        match super::attachment::build(&spec) {
+            Ok(sql) => sql,
+            Err(reason) => {
+                tracing::warn!(alias = %self.alias, reason = %reason, "ATTACH 生成失败，退回保守写法");
+                match &self.secret {
+                    Some(secret) => format!(
+                        "ATTACH {} AS {} (TYPE {})",
+                        quote_literal(&secret.name),
+                        self.alias,
+                        self.kind.attach_type().unwrap_or("oracle_scanner")
                     ),
-                    None => format!("ATTACH {literal} AS {} (READ_ONLY)", self.alias),
+                    None => format!(
+                        "ATTACH {} AS {} (TYPE {}, READ_ONLY)",
+                        quote_literal(&self.connection_string),
+                        self.alias,
+                        self.kind.attach_type().unwrap_or("oracle_scanner")
+                    ),
                 }
             }
         }

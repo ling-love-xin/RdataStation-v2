@@ -44,6 +44,8 @@
 //! 进程内会话缓存）已落地，执行路径在 `workbench/services/editor_exec.rs` 的联邦分支上；
 //! `bridge`（L3 桥接）仍只有接口草案，见 `docs/architecture/federation/federation-dev-plan.md`。
 
+pub mod attachment;
 pub mod bridge;
 pub mod registry;
+pub mod replay;
 pub mod session;
