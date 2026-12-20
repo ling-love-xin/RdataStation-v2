@@ -1,0 +1,388 @@
+# 数据源与凭据结构设计
+
+> 状态：设计稿 · 2026-12-20 · 取代 `add-source-registry.md` 的早期版本
+> 原型：`docs/architecture/layout/add-source-prototype.html`
+> 现有实现：`crates/store/src/persistence/analysis_sources.rs`、`analysis_file_sources.rs`、`crates/engine/src/duckdb/federation/registry.rs`、`crates/connection/src/secret.rs`、`crates/shared/src/crypto.rs`
+
+## 0. 硬口径
+
+| 编号 | 口径 | 依据 |
+|---|---|---|
+| H1 | **项目分析引擎只有一个 DuckDB 实例**，凭据表与登记表都只服务它 | 用户确认 |
+| H2 | 凭据**不落 DuckDB 持久 secret**，不进 `secret_directory`；进程启动即 `SET allow_persistent_secrets = false` | `secret_manager.cpp:648` 会在首次用 secret 时扫 `secret_path` 自动加载 |
+| H3 | 凭据只在**用时**由应用层解密，拼 `CREATE OR REPLACE TEMPORARY SECRET` 后 `ATTACH`；卸载走 `DETACH` + `DROP SECRET` | `secret_manager.cpp:654`：TEMPORARY 落 `TemporarySecretStorage`（内存、实例级、不持久） |
+| H4 | **数据库凭据**显式写 `SECRET <name>`（ATTACH 必须指名）；**云凭据**不做引用关系，会话内常驻、按 `SCOPE` 自动命中——这是既定行为，不视为"不可控的自动匹配" | 用户口径 |
+| H5 | 登记表只登记"ATTACH 得起来的 catalog"；云凭据不进登记表、不被任何行引用，只在会话里存在 | 用户确认 |
+| H6 | 凭据表**一张**，数据库与云存储共用 | 存储、加密、生命周期同构；数据库凭据常被多行复用 |
+| H7 | 云凭据的寿命 = 会话：引擎启动（或凭据新增）即建临时 secret，编辑即重建，删除即 `DROP`，引擎关闭随内存消失 | 无引用计数，因为无引用者 |
+
+## 1. 结构总览
+
+```
+analysis_attach_sources ──cred_id(可空)──▶ analysis_credentials
+        │                                   （数据库凭据：被行显式引用）
+        │ alias / data_type / attach_before   （云凭据：会话内常驻，无人引用）
+        │ attach_after / enabled
+        ▼
+analysis_mount_state            analysis_file_sources
+（mounted / last_error /          （schema_name / roots_json / sql_text；
+  fingerprint）                    云根只要求"会话里有对应凭据"）
+
+analysis_primary（主源别名，仅 attach 行）
+```
+
+- **谁描述形状**：`analysis_attach_sources`（ATTACH 参数）、`analysis_file_sources`（DDL）。
+- **谁描述身份**：`analysis_credentials`（唯一一处密文）。
+- **谁描述现状**：`analysis_mount_state`（挂没挂、上次为什么失败）。
+- **文件源不持有凭据**：云根是否需要凭据，由"会话里有没有 scope 覆盖它的临时 secret"决定。
+
+## 2. 表结构
+
+### 2.1 `analysis_attach_sources`（源层，原 `analysis_sources`）
+
+| 列 | 类型 | 约束 | 说明 |
+|---|---|---|---|
+| `id` | TEXT | PK | 行 id（`src_` 前缀） |
+| `alias` | TEXT | NOT NULL, UNIQUE | ATTACH 后的 catalog 名；面板节点名；受保留字限制 |
+| `display_name` | TEXT | NOT NULL DEFAULT '' | 显示名（原 `name`） |
+| `data_type` | TEXT | NOT NULL, CHECK IN (`duckdb`,`sqlite`,`postgres`,`mysql`,`oracle`) | 决定括号里的 `TYPE`；`oracle` 落 `oracle_scanner` |
+| `conn_kind` | TEXT | NOT NULL, CHECK IN (`conn`,`dbfile`) | `duckdb`/`sqlite` → `dbfile`，其余 `conn` |
+| `attach_before` | TEXT | NOT NULL DEFAULT '' | **AS 前原文**：`''` / DSN / URI / 库文件路径；可含 `password=:pwd` |
+| `attach_after` | TEXT | NOT NULL DEFAULT `'{}'` | **AS 后括号**的 JSON 键值（`READ_ONLY` 等）；`TYPE`、`SECRET` 不重复存 |
+| `cred_id` | TEXT | NULL, FK → `analysis_credentials.id` ON DELETE RESTRICT | 空 = 连接串自带全部参数，不建 secret |
+| `enabled` | INTEGER | NOT NULL DEFAULT 1 | 启动是否重放 |
+| `created_at` / `updated_at` | TEXT | NOT NULL | ISO8601 |
+
+索引：`UNIQUE(alias)`；`INDEX(cred_id)`；`INDEX(conn_kind)`。
+
+> `mount_kind`、`connection_id`、`path`、`secret_enc`、`name` 全部退出（迁移见 §8）。
+
+### 2.2 `analysis_credentials`（凭据，唯一密文处）
+
+| 列 | 类型 | 约束 | 说明 |
+|---|---|---|---|
+| `id` | TEXT | PK | `cred_` 前缀；运行时 secret 名 = `rds_` + 前 8 位 |
+| `display_name` | TEXT | NOT NULL | 展示名，如「商城库只读」「数据分析 S3」 |
+| `secret_type` | TEXT | NOT NULL | `postgres` / `mysql` / `oracle` / `s3` / `r2` / `gcs` / `azure` / `http` / `huggingface` / `iceberg` / `ducklake` / `quack`…**不设白名单** |
+| `scope` | TEXT | NULL | 云类必填（如 `s3://rds-lake/`）；数据库类可空 |
+| `keys_enc` | TEXT | NOT NULL | 键值 JSON 的密文（见 §3） |
+| `note` | TEXT | NOT NULL DEFAULT '' | 备注（不进 SQL） |
+| `created_at` / `updated_at` / `last_used_at` | TEXT | NOT NULL / NULL | `last_used_at` 供 UI 排序 |
+
+索引：`UNIQUE(display_name)`；`INDEX(secret_type)`。
+
+### 2.3 `analysis_mount_state`（现状）
+
+| 列 | 说明 |
+|---|---|
+| `owner_kind` + `owner_id` | PK（`attach` / `file`） |
+| `mounted` | 0/1 |
+| `mounted_at` / `last_attempt_at` | 时间 |
+| `last_error` / `last_error_at` | 上次失败原因（原文，最长 500 字） |
+| `fingerprint` | 挂载时用到的 `alias + attach_before + attach_after + cred_id + cred.updated_at` 哈希；不一致 = 需要重挂 |
+
+### 2.4 `analysis_file_sources`（文件层，沿用 045/046）
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| `id` | TEXT PK | 行 id |
+| `display_name` | TEXT UNIQUE | 显示名 |
+| `schema_name` | TEXT UNIQUE | `src_<slug>` / `project` / `global`，即文件源的 schema |
+| `roots_json` | TEXT | 根路径数组（本地目录或 `s3://` / `az://` 前缀） |
+| `options_json` | TEXT | reader 参数等 |
+| `sql_text` | TEXT | 整建整删的 DDL 原文 |
+| `table_count` | INTEGER | 生成的表数（展示用） |
+| `enabled` | INTEGER | 启动是否重放 |
+| `created_at` / `updated_at` | TEXT | — |
+
+`schema_name`（`src_<slug>`）是身份；表清单不落库，`information_schema` 为唯一真相。
+**文件源不存凭据引用**：云根能不能读，只看会话里有没有 scope 覆盖它的临时 secret；没有时挂载报「缺云凭据」，并指名该补哪一类（s3 / azure / gcs）。
+
+`enabled` **不进 `FileSourceRow`**：它会把一个布尔值牵连到所有行构造点（含面板 mock）。DAO 只提供
+`enabled_of` / `enabled_ids` / `enabled_map` / `set_enabled` 四个读法，重放时按 `enabled_ids` 筛。
+
+### 2.5 `analysis_primary`
+
+`singleton INTEGER CHECK = 1` PK / `alias` / `updated_at`；只接受 `attach` 行。
+
+## 3. 密钥设计（重点）
+
+### 3.1 存储形态
+
+`keys_enc = base64( nonce12 || AES-256-GCM( JSON ) )`，直接复用 `shared::crypto::encrypt_password / decrypt_password`（`crates/shared/src/crypto.rs`）。密钥来自 `vault_source::active_key()`（主密码档 / 机器档 / 兼容档三档），切档时按现有"重加密"流程逐条改写。
+
+明文 JSON 结构：
+
+```json
+{
+  "v": 1,
+  "type": "postgres",
+  "fields": { "host": "10.0.3.7", "port": "5432", "user": "rds_reader", "password": "…", "database": "shop" },
+  "scope": ""
+}
+```
+
+- `v` 供以后改结构；`type` 冗余一次（便于解不开类型时排错）。
+- `fields` 的键**不做白名单**：DuckDB 加新类型、扩展加私有键都不改表。
+- `scope` 以列为准（冗余存一份进 JSON 只为整体导出时自洽）。
+
+### 3.2 `SecretProfile`：代码里的静态档案（不进库）
+
+每个 `secret_type` 一个 profile，只驱动**校验与表单**，不改变存储形态：
+
+```rust
+struct SecretProfile {
+    kind: &'static str,              // postgres
+    required: &'static [&'static str],   // ["host","port","user","password","database"]
+    optional: &'static [&'static str],   // ["ssl_mode","connect_timeout"]
+    mask: &'static [&'static str],       // ["password"]  —— UI 与日志一律掩码
+    scope_required: bool,            // 云类 true
+    scope_hint: &'static str,        // "s3://bucket/prefix/"
+}
+```
+
+| type | required（默认） | optional（示例） | scope |
+|---|---|---|---|
+| `postgres` | host, port, user, password, database | sslmode, connect_timeout | 可空 |
+| `mysql` | host, port, user, password, database | ssl_mode | 可空 |
+| `oracle` | host, port, user, password, service_name | — | 可空 |
+| `s3` | key_id, secret, region | session_token, endpoint, url_style, use_ssl | **必填** |
+| `r2` | key_id, secret, account_id | endpoint, region | **必填** |
+| `gcs` | key_id, secret | region, endpoint | **必填** |
+| `azure` | account_name, account_key | endpoint | **必填** |
+| `http` | （bearer_token 或 basic user/password 二选一） | extra_http_headers | **必填** |
+| `huggingface` | token | — | 可空 |
+| `iceberg` / `ducklake` / `quack` | 按扩展文档，profile 先留空（只校验非空） | — | 按需 |
+
+> 表里是**默认值**，不是白名单：profile 缺项时表单退化成自由键值对，保存仍走同一 JSON。
+
+### 3.3 运行时命名与作用域
+
+- secret 名：`rds_<cred_id 前 8 位>`（稳定、幂等、可读；同名 `CREATE OR REPLACE` 直接顶掉旧值）。
+- 建语句：
+
+```sql
+CREATE OR REPLACE TEMPORARY SECRET rds_ab12cd34 (
+  TYPE postgres, HOST '10.0.3.7', PORT 5432, USERNAME 'rds_reader', PASSWORD '…', DATABASE 'shop'
+) SCOPE 'happy_cattle';
+```
+
+- `SCOPE`：数据库类不写（ATTACH 已用名字显式指定）；云类**强制**写，值来自 `analysis_credentials.scope`。
+- **云凭据的建时机**：引擎会话建立时，把 `secret_type` 属于云类且 `scope` 非空的凭据全部建成临时 secret（数量通常个位数，一次性代价可忽略）。这样任何 `read_parquet('s3://…')` 在第一次执行前就已经有候选，不存在"先读后建"的竞态。
+- 备选更严格档：`IN connection_storage`（连接关闭即消失，`secret_manager.cpp:658`）。默认仍用 `TEMPORARY`，因为要支撑"引擎内多会话共用 + 显式 DROP"。
+
+### 3.4 口令的三个来源（互斥，按优先级）
+
+| 来源 | 用在 | 说明 |
+|---|---|---|
+| `keys.fields.password` | 建 secret | 常规路径；`ATTACH` 只写 `SECRET <name>` |
+| 登记行 `attach_before` 里的 `password=:pwd` | 不建 secret、连接串自给 | `:pwd` 在重放时由 `keys.fields.password` 替换（**同一份密文，不再有第二列**） |
+| 挂载时现填（不落库） | 用户不勾"记住口令" | 只在本次会话可用 |
+
+### 3.5 掩码与导出
+
+- 日志/错误里 `mask` 键一律 `***`；`duckdb_secrets()` 只用来展示 `name/type/storage`，不展示值。
+- 导出项目时：`keys_enc` 原样导出（解不开就没意义），但导出清单里只列 `display_name / secret_type / scope`。
+
+## 4. 运行时模型（单实例）
+
+```rust
+enum Holder { Ref(u32) }                    // 只有数据库凭据有引用计数
+struct RuntimeSecret { name: String, refs: u32, fingerprint: String }
+struct SecretRuntime { by_cred: HashMap<String, RuntimeSecret> }   // 进程内唯一
+```
+
+API：
+
+| 方法 | 语义 |
+|---|---|
+| `acquire(cred_id) -> name` | 数据库凭据：未建则解密建 secret，`refs += 1`，返回名字 |
+| `release(cred_id)` | `refs -= 1`；归零即 `DROP SECRET` |
+| `ensure_session(cred_id)` | 云凭据：只建不计数，幂等；引擎会话建立时批量调用 |
+| `drop(cred_id)` | 删除凭据时调用，无论 refs |
+| `rebuild(cred_id)` | 凭据被改：`DROP` + `CREATE`；数据库凭据把引用行 `fingerprint` 置脏（提示需重挂），云凭据无副作用 |
+| `drop_all()` | 引擎关闭前清空（临时 secret 随实例消失，这步只是显式） |
+
+持有者：
+
+| 凭据类别 | 何时建 | 何时拆 |
+|---|---|---|
+| 数据库（postgres / mysql / oracle） | 每一行 `ATTACH` 前 `acquire` | `DETACH` / 禁用 / 删行，计数归零 |
+| 云存储（s3 / r2 / gcs / azure / http / iceberg / ducklake…） | 引擎会话建立时 `ensure_session` | 删凭据 / 改凭据（rebuild）/ 引擎关闭 |
+
+> 云凭据不设引用关系：它存在即被会话里所有路径读取按 `scope` 命中，这是既定行为（用户口径）。若两条云凭据 scope 重叠，按 DuckDB 自己的选取规则生效，我们只在保存时提示"scope 重叠"。
+
+## 5. SQL 生成
+
+### 5.1 ATTACH 的权重
+
+```
+AS 后选项（attach_after）  >  AS 前连接串（attach_before）  >  SECRET（凭据）  >  内置默认
+```
+
+### 5.2 四种组合
+
+```sql
+-- 全走凭据
+ATTACH ''  AS shop (TYPE postgres, SECRET rds_ab12cd34, READ_ONLY);
+-- 连接串单项覆盖（仅换库名，凭据仍来自 secret）
+ATTACH 'dbname=shop_ro' AS shop_ro (TYPE postgres, SECRET rds_ab12cd34, READ_ONLY);
+-- 不建 secret，参数全在连接串（口令用 :pwd）
+ATTACH 'host=10.0.3.9 port=3306 dbname=ops user=rds password=:pwd' AS ops (TYPE mysql, READ_ONLY);
+-- 库文件
+ATTACH 'D:/data/warehouse.duckdb' AS warehouse (READ_ONLY);
+ATTACH 'D:/data/a.sqlite' AS legacy (TYPE sqlite, READ_ONLY);
+```
+
+### 5.3 生成规则
+
+1. `TYPE`：`duckdb` 不带；`oracle` → `oracle_scanner`；其余原值。
+2. `SECRET`：`cred_id` 非空才写，名字取 `rds_<id8>`（不写进库）。
+3. `READ_ONLY`：`attach_after` 里没有时自动补；`oracle_scanner` 不补（与 `registry.rs::attach_sql` 一致）。
+4. `conn_kind = dbfile` → `attach_before` 必须是路径；`cred_id` 必须为空。
+5. `:pwd` 只允许出现在 `attach_before`；出现在 `attach_after` 直接判非法。
+
+## 6. 生命周期时序
+
+```
+引擎启动
+  SET allow_persistent_secrets = false
+  └─ 不预建任何"持久" secret
+
+打开项目 / 会话建立
+  for cred in credentials where 云类 且 scope 非空:
+      ensure_session(cred.id)                  # 建临时 secret，不计数
+  for row in attach_sources where enabled:
+      name = acquire(row.cred_id)              # 数据库凭据：此时才解密建
+      ATTACH row.attach_before AS row.alias (TYPE …, SECRET name, …)
+      mount_state.fingerprint = hash(row, cred.updated_at)
+
+新增 / 改云凭据
+  立即 ensure_session / rebuild（会话里随即生效，路径读取马上能命中）
+  不需要重挂任何 ATTACH
+
+卸载一行
+  DETACH alias
+  release(cred_id)                             # 归零即 DROP SECRET
+
+改数据库凭据
+  rebuild(cred_id)                             # DROP + CREATE，refs 不变
+  引用行 fingerprint 置脏 → UI 标「凭据已变，需重挂」
+
+删凭据
+  数据库：有引用则拒；云凭据：drop(cred_id)，之后的路径读取报缺凭据
+
+引擎关闭
+  drop_all()（临时 secret 本就不落盘）
+```
+
+> **改数据库凭据不会自动改已挂载的 catalog**：DuckDB 在 `ATTACH` 那一刻就把参数读走，必须 `DETACH` + 重挂。云凭据没有这个问题——它不参与 ATTACH。
+
+## 7. 护栏与错误
+
+| 场景 | 行为 |
+|---|---|
+| `allow_persistent_secrets=false` 下写了 `PERSISTENT` | DuckDB 直接报错，作为"不许落持久 secret"的硬护栏 |
+| 云凭据 `scope` 为空 | 保存即拒（`scope_required`） |
+| `cred_id` 被引用时删凭据 | `ON DELETE RESTRICT` + 界面提示"被 N 个源引用" |
+| 解密失败 | 明确文案：密文与数据根绑定，换机需整套搬（沿用 `crypto.rs::salt_missing_error`） |
+| 同名 secret | `CREATE OR REPLACE` 覆盖，不报错 |
+| 别名是保留字 | 保存前拦（`RESERVED_ALIASES`） |
+| 挂载失败 | 只写 `mount_state.last_error`，不影响其它行 |
+
+## 8. 迁移实录（047–051）
+
+> 与草案的差别：**没有 RENAME 旧表**。047 是"新建 + 回填"，旧表 `analysis_sources` 原样留着，
+> 让新旧并存可分阶段回退（草案里的 `RENAME` / `DROP COLUMN` 一步到位，回退不了）。
+
+```sql
+-- 047 analysis_attach_sources：新建 + 从 analysis_sources 回填（已实施）
+CREATE TABLE IF NOT EXISTS analysis_attach_sources (
+    id TEXT PRIMARY KEY, alias TEXT NOT NULL, display_name TEXT NOT NULL DEFAULT '',
+    data_type TEXT NOT NULL, conn_kind TEXT NOT NULL,
+    attach_before TEXT NOT NULL DEFAULT '', attach_after TEXT NOT NULL DEFAULT '{}',
+    cred_id TEXT, enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_analysis_attach_sources_alias ON analysis_attach_sources(alias);
+CREATE INDEX IF NOT EXISTS idx_analysis_attach_sources_cred ON analysis_attach_sources(cred_id);
+CREATE INDEX IF NOT EXISTS idx_analysis_attach_sources_kind ON analysis_attach_sources(conn_kind);
+-- 回填：跳过 accel；driver 归不到五类的旧行留在旧表（绝不硬猜类型）；
+--       dbfile 行 attach_before=path；网络型 attach_before=''、cred_id=NULL（口令由 Rust 导入补）
+
+-- 048 analysis_credentials（已实施）
+CREATE TABLE IF NOT EXISTS analysis_credentials (
+  id TEXT PRIMARY KEY, display_name TEXT NOT NULL, secret_type TEXT NOT NULL, scope TEXT,
+  keys_enc TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  last_used_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_analysis_credentials_name ON analysis_credentials(display_name);
+CREATE INDEX IF NOT EXISTS idx_analysis_credentials_type ON analysis_credentials(secret_type);
+
+-- 049 analysis_mount_state（已实施）
+CREATE TABLE IF NOT EXISTS analysis_mount_state (
+  owner_kind TEXT NOT NULL, owner_id TEXT NOT NULL,
+  mounted INTEGER NOT NULL DEFAULT 0, mounted_at TEXT,
+  last_attempt_at TEXT, last_error TEXT, last_error_at TEXT, fingerprint TEXT,
+  PRIMARY KEY (owner_kind, owner_id)
+);
+
+-- 050 文件层补停用位（已实施）
+ALTER TABLE analysis_file_sources ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;
+
+-- 051 退役旧通路（**未实施**，等 `components/data_objects*` 那批 WIP 落地）
+-- DROP TABLE analysis_sources;  连同 63 处调用点、publish_aliases 的 connection_id 快照一起收
+```
+
+### 8.1 Rust 侧数据导入（`legacy_import`）
+
+047 只搬得动明文列——端口 / 账号 / 口令都在 `secret_enc` 的密文里，SQL 解不开。所以补一段
+Rust 导入（`crates/store/src/persistence/legacy_import.rs`），进项目时幂等跑一次：
+
+- 解 `secret_enc`（明文形状 `{"driver","url"}`）→ 按 `scheme://u:p@h:port/db` 拆
+  `host / port / user / password / (database|service_name)`；
+- 建一条 `analysis_credentials`（`display_name = "<别名>（旧登记导入）"`）→ 回填 `cred_id`；
+- `attach_before` 保持 `''`：端口账号由 secret 提供，不把口令再抄一份进原文；
+- **解不开 / 认不出协议 / 缺端口或用户 → 跳过并留旧行**，报告里记原因，绝不硬造一条"看起来能用"的凭据。
+
+
+## 9. UI 映射
+
+**登记表页签**（`analysis_attach_sources`）：`别名 / 显示名 / 类型 / 目标（AS 前）/ 选项（AS 后）/ 凭据 / 状态 / 删`；凭据列下挂「覆盖 N 项」徽标。
+
+**凭据页签**（`analysis_credentials`）：`名称 / 类型 / scope / 掩码后的主键 / 被 ATTACH 引用数 / 删`；表单由 `SecretProfile` 渲染，`mask` 键为密码框。云凭据那一行额外标注「会话内已生效」，删的时候提示"删掉后按该 scope 的路径读取会失败"。
+
+**文件源配置页**：不出现任何凭据字段。云根的提示落在**扫描**这一步（`file_source::cloud`）：
+认出 `s3://` / `gs://` / `az://` / `r2://` / `http(s)://` 后直接说"属于 X 协议，需要在「增加秘密」里
+建一条 X 类型的秘密（scope 形如 …），之后按 SQL 读取"，不再落到 fs 报错那句"换机或移动目录后需要重新选路径"。
+
+**状态**：`就绪 / 已挂载 / 需重挂（fingerprint 脏）/ 秘密不存在 / 后缀存疑`。
+
+## 10. 待定
+
+1. ~~文件源引用凭据~~ → **已按最终口径删除**：文件源不持有、不校验 `cred_id`；云凭据存在即被会话引用（§0 H4/H5、§4）。
+2. `iceberg` / `ducklake` / `quack` 的 profile 必填项待查各自扩展文档后再填。
+3. 凭据"每次挂载现填、不落库"这一档要不要保留（现在只有"记住"和"现填一次性"两种）。
+4. 切码档重加密：`keys_enc` 批量改写要与现有连接密码的重加密流程合并批次，避免只改一半。
+5. 两条云凭据 scope 重叠（同一桶两套密钥）时按 DuckDB 自身选取规则生效；我们只在保存时提示重叠，不做仲裁。
+
+## 11. 实施状态（2026-12-20）
+
+| 阶段 | 内容 | 状态 |
+|---|---|---|
+| S0 | 原型与口径 | 原型已改，spec / delivery-plan 待补章 |
+| S1 | 迁移 047–049 | 已提交 |
+| S2 | 三张表的 DAO | 已提交 |
+| S3 | `keys_enc` 编解码 + 13 类 `SecretProfile` | 已提交 |
+| S4 | `SecretRuntime`（临时 secret 生命周期） | 已提交（**未接会话**） |
+| S5 | ATTACH 生成 + 重放计划 | 已提交（plan 层，**未接会话**） |
+| S6 | 两 tab 登记页模型 + 只读视图 | 已提交（**未接 `AddSourceWindow`**） |
+| S7 | 文件层 `enabled` + 云根指名协议 | 已提交 |
+| S8a | 旧密文导入新两表 | 已提交 |
+| S8b | 物理退役旧表 + 63 处调用点 | **阻塞**：`components/data_objects*` 属他人 WIP |
+| S9 | 合 main / 0.2.21 / 删分支 | 待 S6 接线与 8 条手工验收之后 |
+
+S4/S5/S6 都停在"零件齐、没插电"：真实调用点是 `data_objects_load::mount_network_source_as`
+与 `AddSourceWindow::render`，两处都在别人正在改的 WIP 里。WIP 一落地，接线是一刀的事（< 200 行）。
