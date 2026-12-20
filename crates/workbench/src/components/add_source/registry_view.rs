@@ -1,0 +1,500 @@
+//! 加源窗口「登记」页的渲染（两个 tab：源登记 / 凭据）
+//!
+//! 版式口径（用户 2026-12-20 的两条硬要求）：
+//!
+//! 1. **表 / 列 / 参数三栏等高**，装不下就滚动 —— 所以整页是
+//!    `列头（固定高）+ 行区（flex_1 + min_h_0 + overflow_y_scrollbar）`，
+//!    列宽一律用 `COL_*` 常量，表头与行共用同一组宽度，不会各长各的；
+//! 2. **下面是消息显示区，不是一条小横条** —— `MSG_H` 高的独立区块，
+//!    倒序显示最近的消息，自己滚动。
+//!
+//! 渲染是纯读：只读 [`RegistryModel`]，动作全部通过 [`RegistryActions`] 交回宿主
+//! （宿主负责落库 / 开表单弹窗 / 触发重挂）。
+
+use std::rc::Rc;
+
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::empty::{
+    Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle,
+};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::tag::Tag;
+use gpui_kit::component::toolbar::{Toolbar, ToolbarGroup};
+use gpui_kit::component::{Sizable as _, Theme};
+use gpui_kit::{
+    div, px, rems, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    Styled as _, Window,
+};
+use shared::i18n::tr;
+
+use super::registry_model::{RegTab, RegistryModel};
+use engine::duckdb::federation::replay::RowState;
+
+// 列宽（表头与行共用；单位 rem，基准是主题字号）。改一处两边一起变，不允许各写各的。
+const COL_ALIAS: f32 = 11.0;
+const COL_TYPE: f32 = 6.5;
+const COL_KIND: f32 = 5.5;
+const COL_CRED: f32 = 9.5;
+const COL_STATE: f32 = 7.0;
+const COL_ACTIONS: f32 = 11.0;
+
+/// 消息区高度：用户口径"不要一条小横条"，固定给到能看四五行。
+const MSG_H: f32 = 112.0;
+
+/// 宿主回调集合（渲染层不做事，只把动作转出去）。
+#[derive(Clone)]
+pub struct RegistryActions {
+    pub on_tab: Rc<dyn Fn(RegTab, &mut Window, &mut App)>,
+    /// 「增加源」：宿主开表单弹窗（选接入形态 → 类型 → 参数）
+    pub on_add_source: Rc<dyn Fn(&mut Window, &mut App)>,
+    /// 「增加秘密」：宿主开凭据表单弹窗
+    pub on_add_cred: Rc<dyn Fn(&mut Window, &mut App)>,
+    pub on_edit_source: Rc<dyn Fn(&str, &mut Window, &mut App)>,
+    pub on_toggle_source: Rc<dyn Fn(&str, bool, &mut Window, &mut App)>,
+    pub on_delete_source: Rc<dyn Fn(&str, &mut Window, &mut App)>,
+    pub on_edit_cred: Rc<dyn Fn(&str, &mut Window, &mut App)>,
+    pub on_delete_cred: Rc<dyn Fn(&str, &mut Window, &mut App)>,
+}
+
+fn cell_text(text: impl Into<SharedString>, theme: &Theme, width: Option<f32>) -> impl IntoElement {
+    let mut el = div()
+        .text_xs()
+        .text_color(theme.colors.foreground)
+        .overflow_hidden()
+        .text_ellipsis()
+        .child(text.into());
+    if let Some(width) = width {
+        el = el.w(rems(width)).flex_none();
+    }
+    el
+}
+
+fn head_text(text: &'static str, theme: &Theme, width: Option<f32>) -> impl IntoElement {
+    let mut el = div()
+        .text_xs()
+        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+        .text_color(theme.colors.muted_foreground)
+        .child(tr(text));
+    if let Some(width) = width {
+        el = el.w(rems(width)).flex_none();
+    }
+    el
+}
+
+/// 状态标签：就绪不画（空串），其余按语义取色。
+fn state_tag(state: &RowState) -> Option<Tag> {
+    let label = state.label();
+    if label.is_empty() {
+        return None;
+    }
+    let tag = match state {
+        RowState::Ready => return None,
+        RowState::Disabled => Tag::secondary(),
+        RowState::NeedRemark | RowState::NoParams => Tag::warning(),
+        RowState::MissingAlias
+        | RowState::MissingType
+        | RowState::MissingFile
+        | RowState::MissingCred => Tag::danger(),
+        RowState::BadAlias(_) | RowState::DuplicateAlias => Tag::danger(),
+    };
+    Some(
+        tag.small()
+            .rounded_full()
+            .child(SharedString::from(label.to_string())),
+    )
+}
+
+/// 一页：工具条（增加源 / 增加秘密）+ 两个 tab + 表 + 消息区。
+pub fn registry_page(
+    model: &RegistryModel,
+    theme: &Theme,
+    actions: RegistryActions,
+) -> impl IntoElement {
+    let tab = model.tab;
+    let add_source = actions.clone();
+    let add_cred = actions.clone();
+    let tab_click = actions.clone();
+
+    // 工具条：当前 tab 的主按钮放前面；另一个 tab 的按钮降成 ghost
+    let primary = match tab {
+        RegTab::Sources => Button::new("reg-add-source")
+            .small()
+            .label(tr("增加源"))
+            .on_click(move |_event, window, cx| (add_source.on_add_source)(window, cx)),
+        RegTab::Creds => Button::new("reg-add-cred")
+            .small()
+            .label(tr("增加秘密"))
+            .on_click(move |_event, window, cx| (add_cred.on_add_cred)(window, cx)),
+    };
+    let secondary = match tab {
+        RegTab::Sources => Button::new("reg-add-cred-ghost")
+            .small()
+            .ghost()
+            .label(tr("增加秘密"))
+            .on_click({
+                let actions = actions.clone();
+                move |_event, window, cx| (actions.on_add_cred)(window, cx)
+            }),
+        RegTab::Creds => Button::new("reg-add-source-ghost")
+            .small()
+            .ghost()
+            .label(tr("增加源"))
+            .on_click({
+                let actions = actions.clone();
+                move |_event, window, cx| (actions.on_add_source)(window, cx)
+            }),
+    };
+    let tools = Toolbar::new("add-source-registry-tools").child(
+        ToolbarGroup::new("add-source-registry-tools-group")
+            .child(primary)
+            .child(secondary),
+    );
+
+    let tabs = TabBar::new("add-source-registry-tabs")
+        .underline()
+        .selected_index(tab.index())
+        .on_click(move |&index, window, cx| {
+            (tab_click.on_tab)(RegTab::from_index(index), window, cx);
+        })
+        .child(Tab::new().label(format!("源登记（{}）", model.rows().len())))
+        .child(Tab::new().label(format!("凭据（{}）", model.creds().len())));
+
+    let body = match tab {
+        RegTab::Sources => sources_table(model, theme, actions).into_any_element(),
+        RegTab::Creds => creds_table(model, theme, actions).into_any_element(),
+    };
+
+    div()
+        .v_flex()
+        .w_full()
+        .h_full()
+        .min_h_0()
+        .gap_2()
+        .child(tools)
+        .child(tabs)
+        // 行区自己拥有滚动（表头固定在它上面，跟着一起横向走）
+        .child(body)
+        .child(message_area(model, theme))
+}
+
+fn message_area(model: &RegistryModel, theme: &Theme) -> impl IntoElement {
+    let mut list = div().v_flex().w_full().gap_0p5();
+    if model.messages.is_empty() {
+        list = list.child(
+            div()
+                .text_xs()
+                .text_color(theme.colors.muted_foreground)
+                .child(tr("挂载、保存、拒绝的原因都会写在这里。")),
+        );
+    } else {
+        // 最新在上：消息区不是小横条，能翻历史
+        for message in model.messages.iter().rev().take(60) {
+            list = list.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.foreground)
+                    .child(SharedString::from(message.clone())),
+            );
+        }
+    }
+    div()
+        .v_flex()
+        .w_full()
+        .h(px(MSG_H))
+        .flex_none()
+        .gap_1()
+        .p_2()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.colors.border)
+        .bg(theme.colors.list)
+        .child(
+            div()
+                .text_xs()
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_color(theme.colors.muted_foreground)
+                .child(tr("消息")),
+        )
+        .child(
+            div()
+                .id("add-source-registry-messages")
+                .v_flex()
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .gap_0p5()
+                .overflow_y_scrollbar()
+                .child(list),
+        )
+}
+
+fn empty_block(title: &'static str, hint: &'static str) -> impl IntoElement {
+    Empty::new().header(
+        EmptyHeader::new()
+            .media(EmptyMedia::new())
+            .title(EmptyTitle::new().child(tr(title)))
+            .description(EmptyDescription::new().child(tr(hint))),
+    )
+}
+
+fn sources_table(model: &RegistryModel, theme: &Theme, actions: RegistryActions) -> impl IntoElement {
+    let views = model.source_views();
+    let head = div()
+        .h_flex()
+        .w_full()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .py_1()
+        .border_b_1()
+        .border_color(theme.colors.border)
+        .child(head_text("别名", theme, Some(COL_ALIAS)))
+        .child(head_text("类型", theme, Some(COL_TYPE)))
+        .child(head_text("接入", theme, Some(COL_KIND)))
+        .child(head_text("ATTACH 前（原文）", theme, None))
+        .child(head_text("凭据", theme, Some(COL_CRED)))
+        .child(head_text("状态", theme, Some(COL_STATE)))
+        .child(head_text("操作", theme, Some(COL_ACTIONS)));
+
+    let mut rows = div().v_flex().w_full().gap_1().p_1();
+    if views.is_empty() {
+        rows = rows.child(empty_block(
+            "还没有登记任何源",
+            "点上面的「增加源」登记一行：一行 = 一条 ATTACH 原文",
+        ));
+    }
+    for view in views {
+        let id = view.row.id.clone();
+        let alias = view.row.alias.clone();
+        let enabled = view.row.enabled;
+
+        let actions_edit = actions.clone();
+        let actions_delete = actions.clone();
+        let actions_toggle = actions.clone();
+        let (id_e, id_d, id_t) = (id.clone(), id.clone(), id.clone());
+
+        let mut ops = div()
+            .h_flex()
+            .w(rems(COL_ACTIONS))
+            .flex_none()
+            .gap_1()
+            .items_center()
+            .child(
+                Button::new(SharedString::from(format!("reg-edit-{id}")))
+                    .xsmall()
+                    .ghost()
+                    .label(tr("修改"))
+                    .on_click(move |_event, window, cx| {
+                        (actions_edit.on_edit_source)(&id_e, window, cx)
+                    }),
+            );
+        ops = ops.child(
+            Button::new(SharedString::from(format!("reg-toggle-{id}")))
+                .xsmall()
+                .ghost()
+                .label(if enabled { tr("停用") } else { tr("启用") })
+                .on_click(move |_event, window, cx| {
+                    (actions_toggle.on_toggle_source)(&id_t, !enabled, window, cx)
+                }),
+        );
+        ops = ops.child(
+            Button::new(SharedString::from(format!("reg-del-{id}")))
+                .xsmall()
+                .ghost()
+                .label(tr("删除"))
+                .on_click(move |_event, window, cx| {
+                    (actions_delete.on_delete_source)(&id_d, window, cx)
+                }),
+        );
+
+        let mut row = div()
+            .h_flex()
+            .w_full()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(if enabled {
+                theme.colors.background
+            } else {
+                theme.colors.list
+            })
+            .child(cell_text(alias, theme, Some(COL_ALIAS)))
+            .child(cell_text(view.row.data_type.clone(), theme, Some(COL_TYPE)))
+            .child(cell_text(
+                if view.row.conn_kind == "dbfile" {
+                    tr("库文件")
+                } else {
+                    tr("连接")
+                },
+                theme,
+                Some(COL_KIND),
+            ))
+            .child(div().flex_1().min_w_0().child(cell_text(
+                view.row.attach_before.clone(),
+                theme,
+                None,
+            )));
+        row = row.child(cell_text(
+            view.cred_label.clone().unwrap_or_else(|| tr("不挂凭据").to_string()),
+            theme,
+            Some(COL_CRED),
+        ));
+        row = row.child(match state_tag(&view.state) {
+            Some(tag) => div().w(rems(COL_STATE)).flex_none().child(tag).into_any_element(),
+            None => div()
+                .w(rems(COL_STATE))
+                .flex_none()
+                .text_xs()
+                .text_color(theme.colors.success)
+                .child(tr("就绪"))
+                .into_any_element(),
+        });
+        row = row.child(ops);
+        rows = rows.child(row);
+    }
+
+    div()
+        .v_flex()
+        .w_full()
+        .flex_1()
+        .min_h_0()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.colors.border)
+        .bg(theme.colors.list)
+        .child(head)
+        .child(
+            div()
+                .id("add-source-registry-sources")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scrollbar()
+                .child(rows),
+        )
+}
+
+fn creds_table(model: &RegistryModel, theme: &Theme, actions: RegistryActions) -> impl IntoElement {
+    let views = model.cred_views();
+    let head = div()
+        .h_flex()
+        .w_full()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .py_1()
+        .border_b_1()
+        .border_color(theme.colors.border)
+        .child(head_text("名称", theme, Some(COL_ALIAS)))
+        .child(head_text("类型", theme, Some(COL_TYPE)))
+        .child(head_text("生效范围（scope）", theme, None))
+        .child(head_text("被引用", theme, Some(COL_KIND)))
+        .child(head_text("操作", theme, Some(COL_ACTIONS)));
+
+    let mut rows = div().v_flex().w_full().gap_1().p_1();
+    if views.is_empty() {
+        rows = rows.child(empty_block(
+            "还没有凭据",
+            "数据库凭据给 ATTACH 用；云凭据按 scope 自动命中，不挂在任何源上",
+        ));
+    }
+    for view in views {
+        let id = view.cred.id.clone();
+        let is_cloud = view.cred.is_cloud();
+        let actions_edit = actions.clone();
+        let actions_delete = actions.clone();
+        let (id_e, id_d) = (id.clone(), id.clone());
+
+        let ops = div()
+            .h_flex()
+            .w(rems(COL_ACTIONS))
+            .flex_none()
+            .gap_1()
+            .items_center()
+            .child(
+                Button::new(SharedString::from(format!("reg-cred-edit-{id}")))
+                    .xsmall()
+                    .ghost()
+                    .label(tr("修改"))
+                    .on_click(move |_event, window, cx| {
+                        (actions_edit.on_edit_cred)(&id_e, window, cx)
+                    }),
+            )
+            .child(
+                Button::new(SharedString::from(format!("reg-cred-del-{id}")))
+                    .xsmall()
+                    .ghost()
+                    .label(tr("删除"))
+                    .on_click(move |_event, window, cx| {
+                        (actions_delete.on_delete_cred)(&id_d, window, cx)
+                    }),
+            );
+
+        let refs = if is_cloud {
+            div()
+                .text_xs()
+                .text_color(theme.colors.muted_foreground)
+                .child(tr("自动生效"))
+        } else {
+            div()
+                .text_xs()
+                .text_color(if view.refs > 0 {
+                    theme.colors.foreground
+                } else {
+                    theme.colors.muted_foreground
+                })
+                .child(SharedString::from(format!("{} 个源", view.refs)))
+        };
+
+        let scope = view
+            .cred
+            .scope
+            .clone()
+            .filter(|scope| !scope.trim().is_empty())
+            .unwrap_or_else(|| {
+                if is_cloud {
+                    tr("（必填）").to_string()
+                } else {
+                    tr("（按凭据名命中）").to_string()
+                }
+            });
+
+        let row = div()
+            .h_flex()
+            .w_full()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(theme.colors.background)
+            .child(cell_text(view.cred.display_name.clone(), theme, Some(COL_ALIAS)))
+            .child(cell_text(view.cred.secret_type.clone(), theme, Some(COL_TYPE)))
+            .child(div().flex_1().min_w_0().child(cell_text(scope, theme, None)))
+            .child(div().w(rems(COL_KIND)).flex_none().child(refs))
+            .child(ops);
+        rows = rows.child(row);
+    }
+
+    div()
+        .v_flex()
+        .w_full()
+        .flex_1()
+        .min_h_0()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.colors.border)
+        .bg(theme.colors.list)
+        .child(head)
+        .child(
+            div()
+                .id("add-source-registry-creds")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scrollbar()
+                .child(rows),
+        )
+}
