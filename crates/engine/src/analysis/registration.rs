@@ -24,35 +24,120 @@ pub fn ensure_conn_registered(
 ) -> Result<Option<String>, String> {
     let conn = crate::persistence::analysis_sources::open_in_project(project_root)
         .map_err(|error| format!("打开项目库失败：{error}"))?;
-    let rows = crate::persistence::analysis_sources::list(&conn)
-        .map_err(|error| format!("读已有登记失败：{error}"))?;
-    // 同一份登记表可能被多个入口各登记一次（面板「加源」/ 对话框保存 / 右键「登记为项目源」），
-    // 写的都是同一个 connection_id —— 不该出现第二行（面板会出两条同名源、别名被挤成 `shop_2`）
-    if rows
-        .iter()
-        .any(|row| row.connection_id.as_deref() == Some(conn_id))
-    {
+    // 判据换成连接信息表那一列（迁移 051）：非空 = 这条连接已写入分析源。
+    if crate::persistence::analysis_sources::analysis_alias_of(&conn, conn_id).is_some() {
         return Ok(None);
     }
-    let taken: Vec<String> = rows.iter().map(|row| row.alias.clone()).collect();
-    let alias = crate::duckdb::federation::registry::default_alias(name, &taken);
+    let taken = crate::persistence::attach_sources::taken_aliases(&conn, None)
+        .map_err(|error| format!("读已有别名失败：{error}"))?;
+    // 别名缺省就是连接 id（唯一且稳定）；只有被手工登记行占了才退回按名字派生的旧规则。
+    let alias = if taken.iter().any(|existing| existing == conn_id) {
+        crate::duckdb::federation::registry::default_alias(name, &taken)
+    } else {
+        conn_id.to_string()
+    };
+
+    // 与「加数据源」同一套规则，只是字段默认有值：AS 前就是这条连接的连接串。
+    let info = connection_attach_info(&conn, conn_id)?;
+    let mut row = crate::persistence::attach_sources::AttachSourceRow::draft(
+        format!("src_{}", uuid::Uuid::new_v4().simple()),
+        alias.clone(),
+    );
+    row.display_name = name.to_string();
+    row.data_type = info.data_type;
+    row.conn_kind = "conn".to_string();
+    row.attach_before = info.attach_before;
+    crate::persistence::attach_sources::insert(&conn, &row)
+        .map_err(|error| format!("登记失败：{error}"))?;
+    // 不变式：登记表有这行 ⇒ 连接信息表那一列必须有值。
+    crate::persistence::analysis_sources::set_analysis_alias(&conn, conn_id, Some(&alias))
+        .map_err(|error| format!("写连接的分析源标识失败：{error}"))?;
+
+    // 旧表这行只服务尚未切换的旧读者；第 3 刀随表一起删。
     let now = chrono::Utc::now().to_rfc3339();
-    let row = crate::persistence::analysis_sources::AnalysisSourceRow {
+    let legacy = crate::persistence::analysis_sources::AnalysisSourceRow {
         id: format!("src_{}", uuid::Uuid::new_v4().simple()),
         name: name.to_string(),
         kind: crate::persistence::analysis_sources::AnalysisSourceKind::Conn,
         connection_id: Some(conn_id.to_string()),
         path: None,
         alias: alias.clone(),
-        // 登记只是「这条连接可以当分析源」的意图；挂成联邦还是加速由执行时定。
-        // 老代码写 `Accel` 是错的：加速档不占源段、且别名对它是展示名。
         mount_kind: crate::persistence::analysis_sources::AnalysisMountKind::Federation,
         created_at: now.clone(),
         updated_at: now,
     };
-    crate::persistence::analysis_sources::insert(&conn, &row)
+    crate::persistence::analysis_sources::insert(&conn, &legacy)
         .map_err(|error| format!("登记失败：{error}"))?;
     Ok(Some(alias))
+}
+
+/// 一条连接在登记行里要落的「类型 + AS 前连接串」。
+struct AttachInfo {
+    data_type: String,
+    attach_before: String,
+}
+
+/// 从连接信息表读基本字段并按驱动拼 AS 前（口令不在串里：只进 `keys_enc`，由 SECRET 供）。
+fn connection_attach_info(
+    conn: &rusqlite::Connection,
+    conn_id: &str,
+) -> Result<AttachInfo, String> {
+    use rusqlite::OptionalExtension;
+
+    let (driver, host, port, username, database) = conn
+        .query_row(
+            "SELECT driver, host, port, username, database FROM connections WHERE id = ?1",
+            [conn_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|error| format!("读连接失败：{error}"))?
+        .ok_or_else(|| format!("连接不存在：{conn_id}"))?;
+
+    let driver_lc = driver.to_lowercase();
+    let data_type = if driver_lc.starts_with("mysql") {
+        "mysql"
+    } else if driver_lc.starts_with("postgres") || driver_lc.starts_with("pg") {
+        "postgres"
+    } else if driver_lc.starts_with("oracle") || driver_lc.starts_with("ora") {
+        "oracle"
+    } else if driver_lc.starts_with("duckdb") {
+        "duckdb"
+    } else if driver_lc.starts_with("sqlite") {
+        "sqlite"
+    } else {
+        return Err(format!("这个驱动挂不进 DuckDB，不能登记为分析源：{driver}"));
+    }
+    .to_string();
+
+    let host = host.unwrap_or_default();
+    let port = port.map(|value| value.to_string()).unwrap_or_default();
+    let username = username.unwrap_or_default();
+    let database = database.unwrap_or_default();
+    let attach_before = match data_type.as_str() {
+        "postgres" => format!(
+            "host={host} port={port} user={username} dbname={database}"
+        ),
+        "mysql" => format!(
+            "host={host} port={port} user={username} database={database}"
+        ),
+        "oracle" => format!(
+            "host={host} port={port} user={username} service_name={database}"
+        ),
+        _ => database,
+    };
+    Ok(AttachInfo {
+        data_type,
+        attach_before,
+    })
 }
 
 /// 把**已加密**的凭据写进这条连接的登记行 / 清掉。
