@@ -1231,7 +1231,7 @@ impl EditorResultHost {
                 self.panel.update(cx, |panel, cx| {
                     panel.set_notice(
                         Some(format!(
-                            "分析完成：{rows} 行 · {} ms（桥接 {} 行，按显示文本建表）",
+                            "分析完成：{rows} 行 · {} ms（桥接 {} 行，按列族落 Arrow 类型）",
                             outcome.elapsed_ms, outcome.bridged_rows
                         )),
                         cx,

@@ -94,6 +94,153 @@ fn invalid(message: String) -> CoreError {
     CoreError::common(CommonError::General(message))
 }
 
+/// **结果集 → `tmp_q_` 临时表（Arrow 直灌，类型保真）**
+///
+/// 与 [`materialize_rows`] 的分工：那条把每格转成文本（列类型由 `infer_type` 猜，数值列常落
+/// `VARCHAR`，二次分析里的 `sum()` / 比较直接失效）；这条按 `CellValue` 的族推 **Arrow 列类型**
+/// 再走 [`DuckDbService::create_temp_table_from_batches_typed`]：
+///
+/// - 整列 `Int` → `BIGINT`；`Int` + `Float` 混 → `DOUBLE`；整列 `Bool` → `BOOLEAN`；
+/// - 其余（`Text` / `Bytes` / 数值与文本混排）→ `VARCHAR`，值取 `CellValue::as_text`；
+/// - 全空列 → `VARCHAR`（没有信息可推，不猜数值）。
+///
+/// 生命周期与逐行那条**完全一致**：`Query` 档无 TTL / 无上限，表层（数据对象面板）可删，
+/// 切项目由 `project_host::clear_result_temp_tables` 清场。名字仍按 `Query` 档的"去前缀"口径。
+pub fn materialize_cells(
+    columns: &[String],
+    rows: &[Vec<cell::CellValue>],
+    owner: &str,
+) -> Result<String, CoreError> {
+    use std::sync::Arc;
+
+    use arrow::array::{ArrayRef, BooleanArray, Float64Array, Int64Array, StringArray};
+    use arrow::datatypes::{DataType, Field, Schema};
+    use cell::CellValue;
+    use shared::models::ArrowBatch;
+
+    /// 一次建批的行数：够大省协调开销，够小让峰值停在「批 + 表」两份
+    const ROWS_PER_BATCH: usize = 8192;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Family {
+        Int,
+        Float,
+        Bool,
+        Text,
+    }
+
+    fn family_of(rows: &[Vec<CellValue>], column: usize) -> Family {
+        let (mut int, mut float, mut boolean, mut other) = (false, false, false, false);
+        for cell in rows.iter().filter_map(|row| row.get(column)) {
+            match cell {
+                CellValue::Null => {}
+                CellValue::Int(_) => int = true,
+                CellValue::Float(_) => float = true,
+                CellValue::Bool(_) => boolean = true,
+                CellValue::Text(_) | CellValue::Bytes(_) => other = true,
+            }
+        }
+        // 数值与文本混排、或整型与布尔混排都退回文本：宁可宽一点，也不让一次 cast 失败
+        // 把整份结果集挡在分析引擎外面。
+        if other || (int && boolean) || (float && boolean) {
+            Family::Text
+        } else if float {
+            Family::Float
+        } else if int {
+            Family::Int
+        } else if boolean {
+            Family::Bool
+        } else {
+            Family::Text
+        }
+    }
+
+    fn array_of(rows: &[Vec<CellValue>], column: usize, family: Family) -> ArrayRef {
+        match family {
+            Family::Int => Arc::new(Int64Array::from(
+                rows.iter()
+                    .map(|row| match row.get(column) {
+                        Some(CellValue::Int(value)) => Some(*value),
+                        _ => None,
+                    })
+                    .collect::<Vec<Option<i64>>>(),
+            )) as ArrayRef,
+            Family::Float => Arc::new(Float64Array::from(
+                rows.iter()
+                    .map(|row| match row.get(column) {
+                        Some(CellValue::Int(value)) => Some(*value as f64),
+                        Some(CellValue::Float(value)) => Some(*value),
+                        _ => None,
+                    })
+                    .collect::<Vec<Option<f64>>>(),
+            )) as ArrayRef,
+            Family::Bool => Arc::new(BooleanArray::from(
+                rows.iter()
+                    .map(|row| match row.get(column) {
+                        Some(CellValue::Bool(value)) => Some(*value),
+                        _ => None,
+                    })
+                    .collect::<Vec<Option<bool>>>(),
+            )) as ArrayRef,
+            Family::Text => Arc::new(StringArray::from(
+                rows.iter()
+                    .map(|row| match row.get(column) {
+                        Some(CellValue::Null) | None => None,
+                        Some(value) => Some(value.as_text()),
+                    })
+                    .collect::<Vec<Option<String>>>(),
+            )) as ArrayRef,
+        }
+    }
+
+    // 列宽以列名清单为准；行比列宽时（模型层已校验，这里只防切片 panic）按最宽那行补齐
+    let width = columns.len().max(rows.iter().map(Vec::len).max().unwrap_or(0));
+    let families: Vec<Family> = (0..width).map(|column| family_of(rows, column)).collect();
+    let fields: Vec<Field> = (0..width)
+        .map(|column| {
+            let name = columns
+                .get(column)
+                .map(|name| name.trim())
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("c{}", column + 1));
+            let data_type = match families[column] {
+                Family::Int => DataType::Int64,
+                Family::Float => DataType::Float64,
+                Family::Bool => DataType::Boolean,
+                Family::Text => DataType::Utf8,
+            };
+            Field::new(name, data_type, true)
+        })
+        .collect();
+    let schema = Arc::new(Schema::new(fields));
+    let build = |chunk: &[Vec<CellValue>]| -> Result<ArrowBatch, CoreError> {
+        let arrays: Vec<ArrayRef> = families
+            .iter()
+            .enumerate()
+            .map(|(column, family)| array_of(chunk, column, *family))
+            .collect();
+        ArrowBatch::try_new(schema.clone(), arrays)
+            .map_err(|error| invalid(format!("结果集转 Arrow 失败：{error}")))
+    };
+
+    // 空结果也要建表（列定义就是全部信息）：一批 0 行的批让声明类型落地
+    let batches: Vec<ArrowBatch> = if rows.is_empty() {
+        vec![build(&[])?]
+    } else {
+        rows.chunks(ROWS_PER_BATCH)
+            .map(build)
+            .collect::<Result<Vec<_>, CoreError>>()?
+    };
+
+    let duckdb = DuckDbService::get_or_create_duckdb()?;
+    let mut conn = duckdb
+        .lock()
+        .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+    // 列名 / 类型走批里的 schema（我们刚按族推的），不让调用方再报一份
+    DuckDbService::create_temp_table_from_batches_typed(&mut conn, &batches, &[], &[], owner)
+}
+
 /// 单条 `rowid IN (…)` 的批量上限：500 个 id 已覆盖一页可见窗口，SQL 文本也短
 const ROWS_AT_BATCH: usize = 500;
 

@@ -3,21 +3,22 @@
 //
 // 口径（与 `result_panel::analysis` 的模型层对齐）：
 // - 数据来源是**当前结果已抓到的行**，不重跑源库：先物化成进程内 DuckDB 的 `tmp_q_`
-//   临时表（`analysis::result_set::materialize_rows`，建表即登记、归 `owner` 回收）；
+//   临时表（`analysis::result_set::materialize_cells`，**Arrow 直灌**、建表即登记）；
 // - `{table}` 是分析 SQL 里唯一占位符，由这里替换成实际表名——模型层给的是带占位符的
 //   模板，替换只发生在引擎侧（不在界面拼字符串）；
 // - 执行跑在进程单例（`analysis::result_set::open_for_result_set`），与源库连接无关；
 // - 失败交给调用方一句可读原因；成功交 `TableData` + 耗时 + 桥接行数。
 //
-// **已知边界（本刀如实登记）**：桥接走的是**显示矩阵档**（值按网格里的展示文本进 DuckDB，
-// 列类型由 `infer_type` 按 JSON 值类型推断，整列可能落 `VARCHAR`）。事实档（Arrow 直灌、
-// 类型保真）这条路径的结果集原语还不存在——`create_analysis_temp_table_arrow` 建的是
-// `tmp_i_`（洞察样本前缀，混进洞察列表就是错的口径）。所以宿主在结果提示里必须写明
-// 「按显示文本建表」，不假装类型保真。
+// 类型口径（2026-12-21 起）：桥接按 `CellValue` 的族推 Arrow 列类型（整列 Int → BIGINT、
+// Int/Float 混 → DOUBLE、整列 Bool → BOOLEAN、其余 → VARCHAR），二次分析里的 `sum()` /
+// 比较是真语义。旧「按显示文本建表」那条（整列 VARCHAR）只服务提示文案的历史口径，
+// 已不再使用。
+//
+// 生命周期：`tmp_q_` 档**没有 TTL / 上限**，归属表层（数据对象面板）——用户在那儿删；
+// 切项目由 `project_host::clear_result_temp_tables` 整档清场。
 
 use editor_model::result::TableData;
 use result_panel::analysis::AnalysisRequest;
-use serde_json::Value;
 
 /// 一次分析执行的结果（落位与 `analysis` 标记由宿主加，见 `editor_result::placement_of`）
 #[derive(Debug)]
@@ -60,17 +61,20 @@ pub fn run(request: &AnalysisRequest) -> Result<AnalysisOutcome, String> {
 
 /// 把请求里的行物化成 `tmp_q_` 临时表，返回实际表名。
 fn materialize(request: &AnalysisRequest) -> Result<String, String> {
-    let rows = json_rows(request);
-    engine::analysis::result_set::materialize_rows(&request.columns, &rows, "editor-analysis")
+    let rows = typed_rows(request);
+    engine::analysis::result_set::materialize_cells(&request.columns, &rows, "editor-analysis")
         .map_err(message)
 }
 
-/// 桥接行 → `serde_json::Value`：NULL 真值只看位图，不拿字符串 `"NULL"` 猜。
+/// 桥接行 → typed `CellValue`（**Arrow 直灌的输入**，类型保真）。
 ///
-/// 位图缺这一格（`Unknown` / 形状不齐）时由 `NullBits::is_null` 自己退回**文本判据**
-/// （文本 `== "NULL"` 才算空）——那是 `NullBits` 的既有口径，与结果面板
-/// `entry.is_null(row, col)` 同一条判断，不另写一套。
-fn json_rows(request: &AnalysisRequest) -> Vec<Vec<Value>> {
+/// 只做一件事：把「位图说空」的格换成 `CellValue::Null`。位图缺格（`Unknown` / 形状不齐）时由
+/// `NullBits::is_null` 自己退回**文本判据**（文本 `== "NULL"` 才算空）——那是 `NullBits` 的既有
+/// 口径，与结果面板 `entry.is_null(row, col)` 同一条判断，不另写一套。
+///
+/// 不转字符串：数值 / 布尔按族进 Arrow（`BIGINT` / `DOUBLE` / `BOOLEAN`），二次分析里
+/// `sum()`、比较、排序才是真语义；转文本那条（`materialize_rows`）会让整列落 `VARCHAR`。
+fn typed_rows(request: &AnalysisRequest) -> Vec<Vec<cell::CellValue>> {
     request
         .rows
         .iter()
@@ -80,14 +84,11 @@ fn json_rows(request: &AnalysisRequest) -> Vec<Vec<Value>> {
                 .iter()
                 .enumerate()
                 .map(|(col, cell)| {
-                    // 桥接已改持 typed `Rows`（`CellValue`）：NULL 先看类型真值，
-                    // 再看 C8e 的位图（位图缺格时 `NullBits` 自己退回文本判据）。
-                    // 文本口径取网格口径（NULL 落字面 `NULL`），与旧字符串契约一致。
                     let text = cell.grid_text_cow();
                     if cell.is_null() || request.nulls.is_null(row, col, text.as_ref()) {
-                        Value::Null
+                        cell::CellValue::Null
                     } else {
-                        Value::String(cell.as_text())
+                        cell.clone()
                     }
                 })
                 .collect()
@@ -112,10 +113,10 @@ fn message(error: impl std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     // 安全模式：不通配导入
-    use super::{json_rows, sql_for};
-    use serde_json::{Value, json};
-    use shared::StoragePref;
+    use super::{sql_for, typed_rows};
+    use cell::CellValue;
     use shared::NullBits;
+    use shared::StoragePref;
     use result_panel::analysis::AnalysisRequest;
 
     fn request(rows: Vec<Vec<&str>>, nulls: NullBits) -> AnalysisRequest {
@@ -130,6 +131,20 @@ mod tests {
                     .collect();
                 cells.into()
             },
+            nulls,
+            dropped_rows: 0,
+            fact: None,
+            pref: StoragePref::Auto,
+            source_set: 0,
+        }
+    }
+
+    /// typed 行的夹具（真库端到端用：数值 / 布尔要按族进 Arrow，就走这里）
+    fn typed_request(rows: Vec<Vec<CellValue>>, columns: Vec<&str>, nulls: NullBits) -> AnalysisRequest {
+        AnalysisRequest {
+            sql: "SELECT count(*) FROM {table}".to_string(),
+            columns: columns.into_iter().map(|v| v.to_string()).collect(),
+            rows: result_panel::store::Rows::from_matrix(rows),
             nulls,
             dropped_rows: 0,
             fact: None,
@@ -156,22 +171,22 @@ mod tests {
             cols: 1,
             bits: std::sync::Arc::from(vec![false, true]),
         };
-        let rows = json_rows(&request(vec![vec!["NULL"], vec!["x"]], nulls));
-        assert_eq!(rows[0][0], json!("NULL"), "第 1 行是字符串 'NULL'，不是空值");
-        assert_eq!(rows[1][0], Value::Null, "第 2 行才是真 NULL");
+        let rows = typed_rows(&request(vec![vec!["NULL"], vec!["x"]], nulls));
+        assert_eq!(rows[0][0], CellValue::Text("NULL".to_string()), "第 1 行是字符串 'NULL'，不是空值");
+        assert_eq!(rows[1][0], CellValue::Null, "第 2 行才是真 NULL");
     }
 
     /// 位图 `Unknown` 时退回文本判据：文本 `"NULL"` 算空（历史行为，`NullBits` 常量口径）
     #[test]
     fn unknown_bits_judge_by_the_text() {
-        let rows = json_rows(&request(vec![vec!["NULL"]], NullBits::Unknown));
-        assert_eq!(rows[0][0], Value::Null);
+        let rows = typed_rows(&request(vec![vec!["NULL"]], NullBits::Unknown));
+        assert_eq!(rows[0][0], CellValue::Null);
     }
 
     /// 行宽与列宽一致（模型层已校验过；这里只钉「不做意外截断」）
     #[test]
     fn every_row_is_bridged_whole() {
-        let rows = json_rows(&request(
+        let rows = typed_rows(&request(
             vec![vec!["1"], vec!["2"], vec!["3"]],
             NullBits::Unknown,
         ));
@@ -181,23 +196,34 @@ mod tests {
 
     /// 真库端到端：物化 → 替换占位符 → 在进程单例上执行 → 转 `TableData`。
     ///
-    /// 这是「用可能失败的动作验证」那条：纯函数断言证明不了 `tmp_q_` 建表 / 句柄 / 查询
-    /// 三段真的能串起来。收尾要 DROP，别把表留给同进程的其它用例。
+    /// 这里同时钉**类型保真**：`id` 列是 typed `CellValue::Int`，Arrow 直灌进 `BIGINT`，
+    /// 所以 `sum(id)` 能算；旧「按显示文本建表」（整列 VARCHAR）会在这里报 cast 错。
+    ///
+    /// 收尾要 DROP，别把表留给同进程的其它用例。
     #[test]
     fn the_count_analysis_runs_on_the_bridge_table() {
+        // 位图（row-major、cols=2）：只有第 2 行的 `tag`（下标 3）是 NULL，`id` 三行都在
         let nulls = NullBits::Exact {
             cols: 2,
-            bits: std::sync::Arc::from(vec![false, false, true, false, false, false]),
+            bits: std::sync::Arc::from(vec![false, false, false, true, false, false]),
         };
-        let mut request = request(vec![vec!["1", "a"], vec!["2", "NULL"], vec!["3", "c"]], nulls);
-        request.columns = vec!["id".to_string(), "tag".to_string()];
-        request.sql = "SELECT count(*) AS \"行数\" FROM {table}".to_string();
+        let mut request = typed_request(
+            vec![
+                vec![CellValue::Int(1), CellValue::Text("a".to_string())],
+                vec![CellValue::Int(2), CellValue::Null],
+                vec![CellValue::Int(3), CellValue::Text("c".to_string())],
+            ],
+            vec!["id", "tag"],
+            nulls,
+        );
+        request.sql = "SELECT count(*) AS \"行数\", sum(id) AS \"合计\" FROM {table}".to_string();
 
         let outcome = super::run(&request).expect("分析真跑通");
         assert_eq!(outcome.bridged_rows, 3);
         assert!(!outcome.table_name.starts_with("tmp_"), "结果集去前缀: {}", outcome.table_name);
         assert_eq!(outcome.table.row_count(), 1);
         assert_eq!(outcome.table.rows()[0][0].as_text(), "3");
+        assert_eq!(outcome.table.rows()[0][1].as_text(), "6", "sum(id) 能算 = 数值列没被转成文本");
 
         // 收尾：进程单例是共享的
         let handle = engine::analysis::result_set::open_for_result_set("test-cleanup")
