@@ -3,16 +3,12 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>RdataStation Mock 数据生成（M7）· 原型</title>
+<title>RdataStation Mock · 原型（右栏三区 / 中央四段）</title>
 <!--
-  本文件是 v2 原生交互稿（RDS Light/Dark 双主题 + 18 场景可切），**不是** v1 文件的搬运：
-  设计参考 v1 `prototype/mock-data-generator.html`（表名输入 / 行数·种子·语言 / 可增删列 / 生成器选择 /
-  ⚙ 高级抽屉 / 预览表 / 四个导出 / 保存草稿 / 持久化），按 v2 口径重画：
-  右 Dock（280px 起步，左边缘可拖拽调宽）管表：**工具栏**（＋ 新增表 / ⇄ 引用结构 / ▦ 新增场景 / ⟳ 刷新，纯图标）+ 表清单（唯一入口：表名 · 行数 · 状态点）+ 出口组
-  + 折叠的历史 / 模板；中央**一张表一个 tab**，放这张表的设计与生成状态（表名 / 行数 / 种子 / 语言、
-  生成、进度与取消、列、预览、跨表后果）。
-  状态单点：进度条 / 取消 / 失败原因只画在中央，清单行只给状态点与百分比（`◐ orders 40%`）。
-  语义与状态矩阵见 mock-prototype-design.md，尺寸与取色见 theme / ui 规范。
+  布局骨架（2026-12-22 重画）：
+  右 Dock 三区：① 工具栏（图标动作） ② 工具集（工作集 + 表清单 + 关系 + 生成 + 出口） ③ 历史（运行日志）
+  中央四段：① 表名 ② 表级参数 ③ 列构造 ④ 数据预览
+  分区是显式的：每区有标签行与分隔线，不靠留白暗示。
 -->
 <style>
 :root{
@@ -24,9 +20,8 @@
   --success:#16A34A; --warning:#B45309; --info:#2563EB; --danger:#DC2626;
   --track:#E7E7E7; --overlay:rgba(20,20,30,.28); --popover:#FFFFFF;
   --shadow:0 18px 50px rgba(20,20,30,.16), 0 2px 8px rgba(20,20,30,.08);
-  /* 美化用（观感 token，不参与语义角色） */
   --scroll-thumb:#C9C9C9; --scroll-thumb-hover:#AFAFAF; --focus-ring:rgba(194,91,70,.16);
-  --btn-shadow:rgba(20,20,30,.08); --warn-bg:#FBF1E1;
+  --btn-shadow:rgba(20,20,30,.08); --warn-bg:#FBF1E1; --secband:#FAFAFA;
 }
 [data-theme="dark"]{
   --pagebg:#141414; --bg:#1E1E1E; --fg:#CCCCCC; --border:#3C3C3C; --input-border:#4A4A4A;
@@ -38,30 +33,28 @@
   --track:#3C3C3C; --overlay:rgba(0,0,0,.5); --popover:#252526;
   --shadow:0 20px 56px rgba(0,0,0,.55), 0 2px 10px rgba(0,0,0,.35);
   --scroll-thumb:#4A4A4A; --scroll-thumb-hover:#5C5C5C; --focus-ring:rgba(232,132,111,.20);
-  --btn-shadow:rgba(0,0,0,.35); --warn-bg:#3A2E12;
+  --btn-shadow:rgba(0,0,0,.35); --warn-bg:#3A2E12; --secband:#232323;
 }
 *{box-sizing:border-box;margin:0;padding:0;}
-body{font-family:system-ui,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif;background:var(--pagebg);color:var(--fg);padding:28px 20px 24px;font-size:13px;-webkit-font-smoothing:antialiased;}
+body{font-family:system-ui,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif;background:var(--pagebg);color:var(--fg);padding:26px 20px 24px;font-size:13px;-webkit-font-smoothing:antialiased;}
 button{font-family:inherit;cursor:pointer;}
 .mono{font-family:Consolas,'SFMono-Regular',monospace;}
 
-.page-head{display:flex;align-items:center;justify-content:space-between;max-width:1180px;margin:0 auto 14px;padding:0 4px;gap:16px;flex-wrap:wrap;}
+/* 页头 */
+.page-head{display:flex;align-items:center;justify-content:space-between;max-width:1240px;margin:0 auto 12px;padding:0 4px;gap:16px;flex-wrap:wrap;}
 .brand{display:flex;align-items:center;gap:10px;}
 .logo{width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,#F5A188,#C25B46);display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(194,91,70,.35);color:#fff;font-weight:700;font-size:12px;}
-.page-head h1{font-size:16px;font-weight:700;letter-spacing:.2px;}
+.page-head h1{font-size:16px;font-weight:700;}
 .page-head .sub{color:var(--muted);font-size:12px;margin-top:2px;}
-.head-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
 .theme-toggle,.scn{border:1px solid var(--border);background:var(--bg);color:var(--fg);border-radius:8px;padding:6px 12px;font-size:12px;transition:all .15s;}
 .scn.on{background:var(--primary);border-color:var(--primary);color:var(--primary-fg);}
 .theme-toggle:hover,.scn:hover{border-color:var(--active-border);}
+.scn-bar{max-width:1240px;margin:0 auto 10px;display:flex;gap:6px;flex-wrap:wrap;padding:0 4px;}
+.scn-hint{color:var(--muted);font-size:11px;margin:0 auto 14px;max-width:1240px;padding:0 4px;}
 
-/* ── 场景切换条 ── */
-.scn-bar{max-width:1180px;margin:0 auto 12px;display:flex;gap:6px;flex-wrap:wrap;padding:0 4px;}
-.scn-hint{color:var(--muted);font-size:11px;margin:0 auto 14px;max-width:1180px;padding:0 4px;}
-
-/* ── 窗口壳 ── */
-.wrap{max-width:1180px;margin:0 auto;overflow-x:auto;padding-bottom:6px;}
-.app{min-width:1060px;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--bg);box-shadow:var(--shadow);position:relative;}
+/* 窗口壳 */
+.wrap{max-width:1240px;margin:0 auto;overflow-x:auto;padding-bottom:6px;}
+.app{min-width:1120px;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--bg);box-shadow:var(--shadow);position:relative;}
 .titlebar{display:flex;align-items:center;height:36px;background:var(--titlebar);border-bottom:1px solid var(--border);}
 .tb-left{display:flex;align-items:center;flex:0 0 auto;padding-left:10px;gap:8px;}
 .app-logo{width:20px;height:20px;border-radius:5px;background:linear-gradient(135deg,#F5A188,#C25B46);}
@@ -75,353 +68,291 @@ button{font-family:inherit;cursor:pointer;}
 .wc{width:44px;display:flex;align-items:center;justify-content:center;font-size:12px;}
 .wc:hover{background:var(--hover);}
 .wc.close:hover{background:#e81123;color:#fff;}
-
-.main{display:flex;align-items:stretch;height:620px;}
-.activity{width:48px;flex:none;background:var(--activity-bar);display:flex;flex-direction:column;align-items:center;padding:4px 0;}
-.activity.l{border-right:1px solid var(--border);}
-.activity.r{border-left:1px solid var(--border);}
+.main{display:flex;align-items:stretch;height:690px;}
+.activity{width:48px;flex:none;background:var(--activity-bar);display:flex;flex-direction:column;align-items:center;padding:4px 0;border-right:1px solid var(--border);}
 .a-icon{width:44px;height:40px;display:flex;align-items:center;justify-content:center;color:var(--activity-fg);font-size:16px;border-left:2px solid transparent;}
-.activity.r .a-icon{border-left:none;border-right:2px solid transparent;cursor:pointer;}
-.a-icon.active{color:var(--activity-active);border-left-color:var(--activity-active);}
-.activity.r .a-icon.active{border-right-color:var(--activity-active);}
+.activity .a-icon.active{color:var(--activity-active);border-left-color:var(--activity-active);}
 .a-spacer{flex:1;}
 
-/* ── 左右边栏 ── */
-.sidebar-l{width:240px;flex:none;background:var(--sidebar);border-right:1px solid var(--sidebar-border);display:flex;flex-direction:column;}
-.sidebar-r{width:280px;flex:none;background:var(--sidebar);border-left:1px solid var(--sidebar-border);display:flex;flex-direction:column;}
+/* 左 Dock：数据库导航 */
+.sidebar-l{width:216px;flex:none;background:var(--sidebar);border-right:1px solid var(--sidebar-border);display:flex;flex-direction:column;}
 .panel-head{display:flex;align-items:center;height:36px;padding:0 8px 0 12px;background:var(--tabbar);border-bottom:1px solid var(--sidebar-border);}
 .panel-head .ttl{font-size:12px;font-weight:600;}
 .panel-head .actions{margin-left:auto;display:flex;gap:2px;color:var(--muted);font-size:13px;}
-.panel-head .actions span{width:22px;height:22px;display:flex;align-items:center;justify-content:center;border-radius:4px;}
-.panel-head .actions span:hover{background:var(--hover);color:var(--fg);}
-/* ── Mock 面板工具栏：标题栏下方一排纯图标操作（hover 提示走 title），形态对齐数据导航的筛选行 ── */
-.mock-toolbar{display:flex;align-items:center;gap:2px;height:30px;padding:0 8px;background:var(--sidebar);border-bottom:1px solid var(--sidebar-border);}
-.mock-toolbar .btn{width:26px;height:26px;padding:0;justify-content:center;font-size:13px;flex:none;}
-.mock-toolbar .spacer{flex:1;}
-.mock-toolbar .hint{flex:none;font-size:10.5px;}
-/* 连接来源浮层（工具栏「⇄ 引用数据库结构」）：面板内小菜单，选中一个导入 */
-.conn-pop{position:absolute;top:66px;right:8px;width:248px;z-index:5;background:var(--popover);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow);padding:6px;display:flex;flex-direction:column;gap:2px;}
-.conn-pop .menu-item{display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:5px;font-size:12px;cursor:pointer;}
-.conn-pop .menu-item:hover{background:var(--hover);}
-.conn-pop .hint{font-size:10.5px;padding:4px 8px 2px;}
 .panel-body{flex:1;overflow:auto;padding:6px;font-size:12px;}
 .row{display:flex;align-items:center;gap:6px;height:26px;padding:0 6px;border-radius:5px;white-space:nowrap;}
 .row:hover{background:var(--hover);}
-.row.sel{background:var(--accent);position:relative;}
-.row.sel::before{content:"";position:absolute;left:0;top:3px;bottom:3px;width:2px;border-radius:2px;background:var(--active-border);}
+.row.sel{background:var(--accent);}
 .row .chev{width:10px;color:var(--muted);font-size:9px;flex:none;text-align:center;}
 .row .ind{color:var(--muted);}
 
-/* ── 中央区：编辑区 tab 组 ── */
-.center{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--bg);}
-.tabs{display:flex;align-items:stretch;height:36px;background:var(--tabbar);border-bottom:1px solid var(--sidebar-border);}
-.tab{display:flex;align-items:center;gap:8px;padding:0 12px;font-size:12px;color:var(--muted);border-right:1px solid var(--sidebar-border);}
-.tab.on{background:var(--tabactive-bg);color:var(--tabactive-fg);font-weight:600;}
-.tab .x{color:var(--muted);font-size:11px;}
-.center-body{flex:1;overflow:hidden;padding:12px 14px;display:flex;flex-direction:column;gap:10px;}
-.center h2{font-size:13px;font-weight:600;}
-.mut{color:var(--muted);}
-.xs{font-size:11px;}
-.card{border:1px solid var(--border);border-radius:8px;padding:10px 12px;background:var(--sidebar);}
-.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;font-size:12px}
-.kv .k{color:var(--muted);}
+/* ── 右 Dock：三个区（边界显式） ── */
+.sidebar-r{width:300px;flex:none;background:var(--sidebar);border-left:1px solid var(--sidebar-border);display:flex;flex-direction:column;position:relative;min-height:0;}
+.dock-grip{position:absolute;left:0;top:0;bottom:0;width:5px;cursor:col-resize;z-index:6;}
+.dock-grip::after{content:"";position:absolute;left:2px;top:0;bottom:0;width:1px;background:var(--sidebar-border);transition:background .15s ease,width .15s ease,left .15s ease;}
+.dock-grip:hover::after,.dock-grip.on::after{left:1px;width:3px;border-radius:2px;background:var(--active-border);}
+/* 区：标题行 + 内容；区与区之间一条 1px 分隔 */
+.dock-sec{display:flex;flex-direction:column;min-height:0;border-bottom:1px solid var(--sidebar-border);}
+.dock-sec:last-child{border-bottom:none;}
+.sec-hd{display:flex;align-items:center;gap:6px;height:32px;padding:0 10px;font-size:11px;color:var(--muted);background:var(--secband);border-bottom:1px solid var(--sidebar-border);flex:none;}
+.sec-hd .tag{font-size:10px;border:1px solid var(--border);border-radius:4px;padding:0 4px;color:var(--muted);}
+.sec-hd .grow{flex:1;}
+/* 区 1：工具栏 */
+.sec-toolbar .sec-hd{height:34px;font-size:12px;font-weight:600;color:var(--fg);}
+.sec-workset .sec-hd{height:34px;font-size:12px;font-weight:600;color:var(--fg);}
+.ws-chip{font-size:10.5px;font-weight:400;border:1px solid var(--active-border);color:var(--active-border);border-radius:9px;padding:1px 8px;margin-left:auto;}
+.tool-icons{display:flex;align-items:center;gap:2px;padding:5px 8px;flex:none;}
+.tool-icons .btn{width:28px;height:28px;padding:0;justify-content:center;font-size:14px;flex:none;}
+.tool-icons .spacer{flex:1;}
+.tool-icons .hint{font-size:10.5px;}
+/* 区 2：工具集（弹性） */
+.sec-tools{flex:1;min-height:0;position:relative;}
+.tools-body{flex:1;min-height:0;overflow:auto;padding:8px;display:flex;flex-direction:column;gap:8px;}
+/* 区 3：历史（定高，可滚） */
+.sec-history{flex:none;height:186px;}
+.hist-body{flex:1;min-height:0;overflow:auto;padding:6px 8px;display:flex;flex-direction:column;gap:5px;}
 
-/* ── Mock 面板（右 Dock，280px） ── */
-.mock{display:flex;flex-direction:column;gap:8px;padding:8px;}
-.mock .title{font-size:13px;font-weight:600;}
-.btn{border:1px solid var(--border);background:var(--bg);color:var(--fg);border-radius:6px;padding:5px 10px;font-size:12px;display:inline-flex;align-items:center;gap:6px;transition:all .12s;}
+/* 通用控件 */
+.btn{border:1px solid var(--border);background:var(--bg);color:var(--fg);border-radius:6px;padding:5px 10px;font-size:12px;display:inline-flex;align-items:center;gap:6px;transition:background .12s ease,border-color .12s ease,transform .06s ease;}
 .btn:hover{background:var(--hover);}
-.btn.primary{background:var(--primary);border-color:var(--primary);color:var(--primary-fg);}
+.btn.primary{background:var(--primary);border-color:var(--primary);color:var(--primary-fg);box-shadow:0 1px 2px var(--btn-shadow);}
 .btn.primary:hover{background:var(--primary-hover);}
 .btn.ghost{background:transparent;border-color:transparent;}
 .btn.ghost:hover{background:var(--hover);}
 .btn.wide{width:100%;justify-content:center;}
 .btn.sm{padding:3px 8px;font-size:11px;}
-.btn.toggled{background:var(--accent);border-color:var(--active-border);}
-.btn[disabled]{opacity:.5;cursor:not-allowed;}
+.btn[disabled]{opacity:.45;cursor:not-allowed;}
+.btn:active{transform:translateY(.5px);}
+.btn[disabled]:active{transform:none;}
 .inp{background:var(--bg);border:1px solid var(--input-border);border-radius:5px;color:var(--fg);padding:4px 8px;font-size:12px;font-family:inherit;outline:none;height:26px;}
-.inp:focus{border-color:var(--active-border);}
-.inp.num{width:80px;}
+.inp:focus{border-color:var(--active-border);box-shadow:0 0 0 3px var(--focus-ring);}
+.inp.num{width:76px;}
 .inp.search{width:100%;}
 .line{display:flex;align-items:center;gap:6px;width:100%;}
-.line.sel{background:var(--accent);border-radius:5px;} /* 结果表清单：当前 tab 那一行 */
 .line .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.hint{font-size:11px;color:var(--muted);}
-.ok{font-size:11px;color:var(--success);}
-.err{font-size:11px;color:var(--danger);}
-.warn{font-size:11px;color:var(--warning);}
-.inf{font-size:11px;color:var(--info);}
-.mono-line{font-family:Consolas,'SFMono-Regular',monospace;font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.stack{display:flex;flex-direction:column;gap:6px;width:100%;}
-/* 生成历史（D4/D5）：最近若干次运行——每行两条 + 重放 / 删除 */
-.hist{display:flex;flex-direction:column;gap:6px;width:100%;}
-.hist-row{display:flex;flex-direction:column;gap:4px;width:100%;padding:6px 8px;border:1px solid var(--border);border-radius:6px;}
-.hist-row .name{font-family:Consolas,'SFMono-Regular',monospace;font-size:11.5px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-/* ── 右 Dock：表清单（管理入口；表名 · 行数 · 状态点，点一行切 / 开它的 tab） ── */
-.lst{display:flex;flex-direction:column;gap:2px;width:100%;}
+.hint{font-size:11px;color:var(--muted);line-height:1.5;}
+.ok{font-size:11px;color:var(--success);line-height:1.5;}
+.err{font-size:11px;color:var(--danger);line-height:1.5;}
+.warn{font-size:11px;color:var(--warning);line-height:1.5;}
+.inf{font-size:11px;color:var(--info);line-height:1.5;}
+.xs{font-size:11px;}
+
+/* 工作集行 */
+.ws-row{display:flex;align-items:center;gap:6px;padding:5px 7px;border:1px solid var(--border);border-radius:6px;background:var(--bg);font-size:11.5px;}
+.ws-row .nm{font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+
+/* 场景 chip 行：分组 + 落库 schema */
+.scn-row{display:flex;align-items:center;gap:4px;flex-wrap:wrap;}
+.chip{font-size:11px;padding:3px 7px;border:1px solid var(--border);border-radius:999px;background:var(--bg);color:var(--muted);cursor:pointer;white-space:nowrap;}
+.chip:hover{border-color:var(--accent);color:var(--text);}
+.chip.on{background:var(--accent-weak,#E8F0FE);border-color:var(--accent);color:var(--accent);font-weight:600;}
+.chip .n{opacity:.7;margin-left:3px;}
+.chip.plus{padding:3px 6px;}
+
+/* 工具栏行 */
+.tool-row{display:flex;align-items:center;gap:5px;padding:6px 8px;flex:none;}
+.tool-row .btn{padding:2px 8px;font-size:11px;flex:none;}
+.tool-row .search{flex:1;min-width:0;height:24px;font-size:11.5px;}
+
+/* 场景集：每个场景一行，行尾一个入口 */
+.sec-workset{flex:1;min-height:0;position:relative;display:flex;flex-direction:column;}
+.ws-body{flex:1;min-height:0;overflow:auto;padding:0 6px 6px;display:flex;flex-direction:column;}
+/* 多选出口条 */
+.bulk{flex:none;display:flex;align-items:center;gap:5px;padding:5px 8px;
+  border-top:1px solid var(--sidebar-border);background:var(--secband,#FAFAFA);}
+.bulk .cap{font-size:10.5px;color:var(--muted);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.bulk .btn{padding:2px 7px;font-size:10.5px;flex:none;}
+.sec-scenes{flex:none;position:relative;display:flex;flex-direction:column;max-height:170px;}
+.scn-list{overflow:auto;min-height:0;}
+.srow{display:flex;align-items:center;gap:6px;padding:4px 7px;border-radius:5px;font-size:11.5px;cursor:pointer;border:1px solid transparent;}
+.srow:hover{background:var(--hover,rgba(0,0,0,.05));}
+.srow.on{background:var(--sel,#E8F0FE);border-color:var(--accent);}
+.srow .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;}
+.srow .n{font-size:10.5px;color:var(--muted);flex:none;}
+.srow .sops{display:flex;gap:1px;flex:none;opacity:0;transition:opacity .12s;}
+.srow:hover .sops,.srow.on .sops{opacity:1;}
+.srow .sops .xbtn{font-size:11px;padding:0 3px;line-height:1;}
+/* 删除确认区 */
+.del-zone{display:none;padding:7px 8px;border:1px solid var(--err,#D93025);border-radius:6px;background:rgba(217,48,37,.07);}
+.del-zone.show{display:flex;flex-direction:column;gap:5px;}
+.del-zone .lab-line{display:flex;align-items:center;gap:6px;font-size:11px;}
+.btn.danger{color:#fff;background:#D93025;border-color:#D93025;}
+.btn.danger:hover{background:#B3261E;border-color:#B3261E;}
+/* 场景内的表：增删 */
+.tbl-edit{border:1px solid var(--border);border-radius:6px;overflow:hidden;}
+.te-hd{display:flex;align-items:center;gap:6px;padding:5px 8px;background:var(--secband,#FAFAFA);
+  border-bottom:1px solid var(--border);font-size:11px;color:var(--muted);}
+.te-hd .btn{padding:1px 6px;font-size:10.5px;}
+.te-list{padding:4px 4px 2px;}
+.te-row{display:flex;align-items:center;gap:6px;padding:3px 5px;font-size:11.5px;border-radius:4px;}
+.te-row:hover{background:var(--hover,rgba(0,0,0,.05));}
+.te-row .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.te-row .n{font-size:10.5px;color:var(--muted);flex:none;}
+.te-warn{padding:1px 8px 3px;font-size:10.5px;color:#B26A00;}
+.te-pick{display:none;padding:5px 8px 6px;border-top:1px dashed var(--border);}
+.te-pick.show{display:block;}
+.pick-row{display:flex;align-items:center;gap:6px;font-size:11.5px;padding:2px 0;cursor:pointer;}
+.pick-row .n{font-size:10.5px;color:var(--muted);}
+.srow .out{opacity:.5;padding:1px 4px;line-height:1;}
+.srow:hover .out,.srow.on .out{opacity:1;}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:5px;overflow:hidden;flex:none;}
+.seg button{font-size:10.5px;padding:2px 7px;background:var(--bg);border:0;color:var(--muted);cursor:pointer;}
+.seg button.on{background:var(--accent,#1A73E8);color:#fff;}
+[data-scn="scn-menu"] .popover.scn{display:block;}
+[data-scn="out-menu"] .popover.out{display:block;}
+/* 表清单 */
+.lst{display:flex;flex-direction:column;gap:2px;border:1px solid var(--border);border-radius:8px;padding:3px;background:var(--bg);}
 .lrow{display:flex;align-items:center;gap:6px;padding:4px 6px;border-radius:5px;font-size:12px;}
 .lrow:hover{background:var(--hover);}
 .lrow.sel{background:var(--accent);position:relative;}
 .lrow.sel::before{content:"";position:absolute;left:0;top:3px;bottom:3px;width:2px;border-radius:2px;background:var(--active-border);}
 .lrow .name{font-family:Consolas,'SFMono-Regular',monospace;font-size:11.5px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.lrow .hint{flex:none;}
-/* 关系行：挂在**子表**那一行下面（行尾是取值域 = 父列自增参数 × 父表行数） */
-.lsub{display:flex;align-items:center;gap:6px;padding:2px 6px 2px 16px;color:var(--muted);font-size:11px;}
+.lrow .num{flex:none;font-size:11px;color:var(--muted);}
+.pick{flex:none;width:12px;text-align:center;color:var(--muted);font-size:12px;user-select:none;}
+.pick.on{color:var(--primary);}
+.sd{flex:none;font-size:11px;}
+.sd::before{display:inline-block;width:11px;text-align:center;margin-right:4px;}
+.sd.new::before{content:"○";} .sd.run::before{content:"◐";}
+.sd.done::before{content:"●";} .sd.land::before{content:"✓";} .sd.bad::before{content:"⚠";}
+.sd.new{color:var(--muted);} .sd.run{color:var(--primary);}
+.sd.done,.sd.land{color:var(--success);}
+.sd.bad{color:var(--warning);background:var(--warn-bg);border-radius:9px;padding:1px 7px 1px 3px;}
+.lsub{display:flex;align-items:center;gap:6px;padding:2px 6px 2px 10px;margin-left:9px;border-left:1px solid var(--border);color:var(--muted);font-size:11px;}
 .lsub .rel{flex:1;min-width:0;font-family:Consolas,'SFMono-Regular',monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.lsub.bad{color:var(--warning);}
 .xbtn{border:none;background:transparent;color:var(--muted);font-size:11px;line-height:1;padding:0 2px;cursor:pointer;}
 .xbtn:hover{color:var(--danger);}
-/* 行状态：一态一个 span，由场景决定显示哪个（点 = 状态点，字 = 一句话） */
-.st{display:none;font-size:11px;flex:none;}
-.st::before{margin-right:4px;}
-.st-new::before{content:"○";color:var(--muted);}
-.st-run::before{content:"◐";color:var(--primary);}
-.st-ok::before{content:"●";color:var(--success);}
-.st-fail::before{content:"⚠";color:var(--warning);}
-[data-scn="empty"] .st-new,[data-scn="imported"] .st-new,[data-scn="readonly"] .st-new,
-[data-scn="menu"] .st-new,[data-scn="column"] .st-new,[data-scn="generator"] .st-new,
-[data-scn="constraint"] .st-new,[data-scn="scenario"] .st-new,
-[data-scn="generated"] .st-ok,[data-scn="writing"] .st-ok,[data-scn="persist"] .st-ok,
-[data-scn="running"] .st-run,[data-scn="failed"] .st-fail{display:inline-flex;}
-/* 静态状态（多表清单里写死的那种）：● 已生成 / ✓ 已落库 / ⚠ 引用的表未落库 */
-.sd{font-size:11px;flex:none;}
-.sd::before{margin-right:4px;}
-.sd.o::before{content:"○";}
-.sd.d::before{content:"●";}
-.sd.k::before{content:"✓";}
-.sd.w::before{content:"⚠";}
-.sd.o{color:var(--muted);}
-.sd.d{color:var(--success);}
-.sd.k{color:var(--success);}
-.sd.w{color:var(--warning);}
-/* 生成中那一场是 10 万行（10 批）的任务：输入框与清单行数跟着切 */
-.sz-100k{display:none;}
-[data-scn="running"] .sz-1k{display:none;}
-[data-scn="running"] input.sz-100k{display:inline-block;}
-[data-scn="running"] span.sz-100k{display:inline;}
-/* 折叠段（历史 / 模板）：面板的天天用部分是上面那份清单，落盘记录收在底下 */
-.fold{border:1px solid var(--border);border-radius:6px;}
-.fold>summary{list-style:none;cursor:pointer;padding:5px 8px;font-size:11px;color:var(--muted);display:flex;align-items:center;gap:6px;}
-.fold>summary::-webkit-details-marker{display:none;}
-.fold>summary::before{content:"▸";font-size:9px;}
-.fold[open]>summary::before{content:"▾";}
-.fold>summary:hover{color:var(--fg);}
-.fold-body{padding:6px 8px;display:flex;flex-direction:column;gap:6px;}
-/* 右 Dock 可拖拽调宽：左边缘的抓手（宽 5px） */
-.sidebar-r{position:relative;}
-.dock-grip{position:absolute;left:0;top:0;bottom:0;width:5px;cursor:col-resize;z-index:4;}
-.dock-grip:hover,.dock-grip.on{background:var(--active-border);}
-/* 进度条（Progress 组件示意）：填充色用品牌色，轨道用浅色 */
-.bar{height:6px;border-radius:3px;background:var(--track);overflow:hidden;width:100%;}
+/* 生成 / 进度 */
+.run-bar{display:flex;gap:6px;width:100%;}
+.run-bar .btn.primary{flex:1;justify-content:center;}
+.run-running{display:none;flex-direction:column;gap:5px;width:100%;}
+.bar{height:6px;border-radius:3px;background:var(--track);overflow:hidden;width:100%;box-shadow:inset 0 1px 1px var(--btn-shadow);}
 .bar>i{display:block;height:100%;background:var(--primary);border-radius:3px;}
-/* 不定量进度（Progress::loading）：写入 / 导出 / 导出拿到不到中间进度，条带往复滑动 */
 .bar.loading>i{width:38%;animation:bar-slide 1.15s ease-in-out infinite;}
 @keyframes bar-slide{0%{transform:translateX(-105%);}50%{transform:translateX(165%);}100%{transform:translateX(-105%);}}
-[data-scn="running"] .hint.only-generated,
-[data-scn="running"] .prev-wrap{display:none;}
-/* 出口：有结果才可用；生成 / 写入进行中一律禁用（一次只跑一个任务） */
-.exit-enabled{display:none;}
-[data-scn="generated"] .exit-enabled,
-[data-scn="persist"] .exit-enabled,
-[data-scn="scenario-result"] .exit-enabled{display:flex;}
-[data-scn="generated"] .exit-disabled,
-[data-scn="persist"] .exit-disabled,
-[data-scn="scenario-result"] .exit-disabled{display:none;}
+/* 出口 */
+.exit-group{display:flex;flex-direction:column;gap:5px;width:100%;}
+.exit-group .cap{font-size:10.5px;color:var(--muted);}
+.exit-off,.exit-on{display:flex;flex-direction:column;gap:5px;width:100%;}
+.exit-on{display:none;}
+[data-scn="done"] .exit-on,[data-scn="persist"] .exit-on{display:flex;}
+[data-scn="done"] .exit-off,[data-scn="persist"] .exit-off{display:none;}
 
-/* ── 中央区：这张表的设计与生成状态（表头 → 列 → 预览）；一张表一个 tab ── */
-.camp-head{display:flex;flex-direction:column;gap:6px;width:100%;padding-bottom:8px;border-bottom:1px solid var(--border);}
-.head-row{display:flex;align-items:center;gap:6px;width:100%;}
-.head-row .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-/* 进度 / 阶段 / 失败：状态只在中央这一处画（清单行只给状态点与百分比） */
-.camp-progress,.camp-writing,.camp-failed,.staging-hint{display:none;}
-[data-scn="running"] .camp-progress{display:flex;}
-[data-scn="writing"] .camp-writing{display:flex;}
-[data-scn="failed"] .camp-failed{display:flex;}
-[data-scn="scenario-copy"] .staging-hint,
-[data-scn="scenario-running"] .staging-hint,
-[data-scn="relation"] .staging-hint,
-[data-scn="edit-table"] .staging-hint{display:flex;}
-/* 场景（集合级）任务：进度与取消在右 Dock 的场景清单下——它属于这一批，不属于单张表；
-   单表任务反之（在中央表头）。两者互斥，同一时刻只有一处进度 */
-.scn-job,.scn-job-running,.scn-job-actions{display:none;}
-[data-scn="scenario-copy"] .scn-job-actions,
-[data-scn="relation"] .scn-job-actions,
-[data-scn="edit-table"] .scn-job-actions{display:flex;}
-[data-scn="scenario-running"] .scn-job,
-[data-scn="scenario-running"] .scn-job-running{display:flex;}
-/* 生成行：单表生成 + 场景模板只在「单表设计」态出现——多表生成是集合级动作，在右 Dock */
-.gen-block{display:none;}
-[data-scn="empty"] .gen-block,[data-scn="imported"] .gen-block,[data-scn="generated"] .gen-block,
-[data-scn="running"] .gen-block,[data-scn="writing"] .gen-block,[data-scn="persist"] .gen-block,
-[data-scn="readonly"] .gen-block,[data-scn="menu"] .gen-block,[data-scn="column"] .gen-block,
-[data-scn="generator"] .gen-block,[data-scn="constraint"] .gen-block,[data-scn="failed"] .gen-block,
-[data-scn="scenario"] .gen-block{display:flex;}
-/* 同一动作三态：生成（无结果）/ 重新生成（有结果，收成小按钮）/ 生成中（禁用） */
-.gen-primary,.gen-again,.gen-running{display:none;}
-[data-scn="imported"] .gen-primary,[data-scn="readonly"] .gen-primary,[data-scn="menu"] .gen-primary,
-[data-scn="column"] .gen-primary,[data-scn="generator"] .gen-primary,[data-scn="constraint"] .gen-primary,
-[data-scn="failed"] .gen-primary,[data-scn="scenario"] .gen-primary{display:inline-flex;}
-[data-scn="generated"] .gen-again,[data-scn="writing"] .gen-again,[data-scn="persist"] .gen-again{display:inline-flex;}
-[data-scn="running"] .gen-running{display:inline-flex;}
-/* 结果表 tab 上不画草稿那一套（草稿表头 / 列编辑 / 草稿预览） */
-[data-scn="scenario-result"] .hide-in-result{display:none;}
-/* 单表态才画的那一块（单表清单 + 状态图例）：进了场景就换成场景清单 */
-.no-scenario{display:flex;}
-[data-scn="scenario-copy"] .no-scenario,
-[data-scn="scenario-running"] .no-scenario,
-[data-scn="scenario-result"] .no-scenario,
-[data-scn="relation"] .no-scenario,
-[data-scn="edit-table"] .no-scenario{display:none;}
-/* 空白场景（工具栏「▦ 新增场景」进入）：0 张表的工作副本，从「＋ 加表」开始；
-   单表态与场景工作副本态都让位给空白块，生成 N 张表动作复用场景清单那组按钮 */
-.only-scene-blank{display:none;}
-[data-scn="scene-blank"] .no-scenario{display:none;}
-[data-scn="scene-blank"] .only-scenario-copy{display:none;}
-[data-scn="scene-blank"] .only-scene-blank{display:flex;}
-[data-scn="scene-blank"] .scn-job-actions{display:flex;}
-[data-scn="scene-blank"] .staging-hint{display:flex;}
-/* 结果表 tab 的列：只读清单（来自这次生成） */
-.ro-grid{display:flex;flex-direction:column;gap:2px;width:100%;border:1px solid var(--border);border-radius:8px;padding:6px 8px;}
-.ro-row{display:flex;align-items:center;gap:8px;font-size:11.5px;padding:2px 0;}
-.ro-row .mono{flex:none;min-width:110px;}
+/* 历史行 */
+.hrow{display:flex;flex-direction:column;gap:3px;padding:5px 7px;border:1px solid var(--border);border-radius:6px;background:var(--bg);font-size:11px;}
+.hrow .l1{display:flex;align-items:center;gap:6px;}
+.hrow .nm{font-family:Consolas,'SFMono-Regular',monospace;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.scope{flex:none;font-size:9.5px;border:1px solid var(--border);border-radius:4px;padding:0 4px;color:var(--muted);}
+.hrow .l2{display:flex;align-items:center;gap:6px;color:var(--muted);}
 
-/* ── 中央字段卡片 + 预览表 ── */
-.field-grid{display:flex;flex-direction:column;gap:8px;max-height:236px;overflow:auto;padding-right:2px;}
-.fcard{border:1px solid var(--border);border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:6px;}
-.fcard .head{display:flex;align-items:center;gap:8px;font-size:12px;}
-.fcard .name{font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.fcard .type{color:var(--muted);flex:none;font-size:11px;}
-.badge{flex:none;font-size:11px;}
-.badge.high{color:var(--success);}
-.badge.low{color:var(--muted);}
-.badge.manual{color:var(--info);}
-.fcard .ops{display:flex;align-items:center;gap:6px;}
-.fcard .summary{flex:1;min-width:0;font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.prev-wrap{flex:1;min-height:0;border:1px solid var(--border);border-radius:8px;overflow:auto;}
+/* ── 中央：四段 ── */
+.center{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--bg);}
+.tabs{display:flex;align-items:stretch;height:36px;background:var(--tabbar);border-bottom:1px solid var(--sidebar-border);}
+.tab{display:flex;align-items:center;gap:8px;padding:0 12px;font-size:12px;color:var(--muted);border-right:1px solid var(--sidebar-border);white-space:nowrap;}
+.tab.on{background:var(--tabactive-bg);color:var(--tabactive-fg);font-weight:600;}
+.tab .x{color:var(--muted);font-size:11px;}
+.center-body{flex:1;min-height:0;display:flex;flex-direction:column;padding:10px 12px 12px;gap:9px;}
+/* 段：左侧色条 + 段标签 */
+.c-sec{display:flex;flex-direction:column;gap:6px;min-height:0;}
+.c-hd{display:flex;align-items:center;gap:8px;flex:none;}
+.c-hd .lab{font-size:10.5px;font-weight:600;color:var(--muted);letter-spacing:.4px;text-transform:uppercase;border-left:2px solid var(--active-border);padding-left:6px;line-height:1.2;}
+.c-hd .grow{flex:1;}
+.sec-name{flex:none;}
+.sec-params{flex:none;padding-bottom:9px;border-bottom:1px solid var(--border);}
+.sec-cols{flex:none;position:relative;}
+.sec-prev{flex:1;min-height:0;padding-top:2px;}
+
+/* 中央出口栏：单表出口，三件等权 */
+.exit-bar{flex:none;display:flex;align-items:center;gap:8px;padding:7px 12px;
+  border-top:1px solid var(--border);background:var(--secband,#FAFAFA);}
+.exit-bar .cap{font-size:11px;color:var(--muted);}
+.exit-bar .btn{font-size:11.5px;padding:4px 10px;}
+[data-scn="empty"] .bulk{display:none;}
+[data-scn="empty"] .exit-bar{display:none;}
+[data-scn="design"] .exit-bar .btn,
+[data-scn="running"] .exit-bar .btn,
+[data-scn="failed"] .exit-bar .btn{opacity:.4;pointer-events:none;}
+/* 场景归属行 */
+.scn-of{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);}
+.scn-of .chip{cursor:default;}
+
+/* ① 表名 */
+.name-row{display:flex;align-items:center;gap:8px;}
+.name-row .inp{flex:0 0 200px;height:30px;font-size:13px;font-weight:600;font-family:Consolas,'SFMono-Regular',monospace;}
+.name-row .temp{font-family:Consolas,'SFMono-Regular',monospace;font-size:11px;color:var(--muted);}
+/* ② 表级参数 */
+.param-row{display:flex;align-items:center;gap:14px;flex-wrap:wrap;}
+.pfield{display:flex;align-items:center;gap:5px;font-size:11.5px;color:var(--muted);}
+.pfield .inp{height:26px;}
+/* 状态条：设计 / 生成中 / 完成 / 失败 —— 只这一处 */
+.state{display:none;align-items:center;gap:6px;}
+.state-design{display:flex;}
+[data-scn="running"] .state-design,[data-scn="done"] .state-design,[data-scn="persist"] .state-design,[data-scn="failed"] .state-design{display:none;}
+[data-scn="running"] .state-run{display:flex;}
+[data-scn="done"] .state-done,[data-scn="persist"] .state-done{display:flex;}
+[data-scn="failed"] .state-failed{display:flex;}
+
+/* ③ 列构造 */
+.col-head{display:flex;align-items:center;gap:6px;}
+.crow{display:grid;grid-template-columns:22px 158px 96px 152px minmax(0,1fr) auto;align-items:center;gap:8px;padding:5px 7px;border:1px solid var(--border);border-radius:7px;font-size:12px;}
+.crow:hover{border-color:var(--active-border);}
+.crow .idx{color:var(--muted);font-size:10px;text-align:center;}
+.crow .cname{font-family:Consolas,'SFMono-Regular',monospace;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:flex;align-items:center;gap:5px;}
+.crow .ctype{color:var(--muted);font-size:11px;font-family:Consolas,'SFMono-Regular',monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.crow .gen{justify-self:start;font-size:11px;padding:2px 7px;}
+.crow .csum{color:var(--muted);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.crow .cops{display:flex;gap:2px;}
+.fk{font-size:10px;color:var(--info);font-family:Consolas,'SFMono-Regular',monospace;}
+.fk.bad{color:var(--warning);}
+.col-list{display:flex;flex-direction:column;gap:5px;max-height:184px;overflow:auto;padding-right:2px;}
+/* ④ 预览 */
+.prev-cap{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--muted);}
+.prev-wrap{flex:1;min-height:0;border:1px solid var(--border);border-radius:8px;overflow:auto;display:flex;flex-direction:column;}
 .prev-table{border-collapse:collapse;font-size:11.5px;font-family:Consolas,'SFMono-Regular',monospace;}
-.prev-table th,.prev-table td{border-bottom:1px solid var(--border);border-right:1px solid var(--border);padding:5px 12px;white-space:nowrap;text-align:left;min-width:112px;}
-.prev-table th{color:var(--muted);font-weight:600;background:var(--sidebar);}
-.prev-table td.idx{color:var(--muted);min-width:40px;}
+.prev-table th,.prev-table td{border-bottom:1px solid var(--border);border-right:1px solid var(--border);padding:5px 12px;white-space:nowrap;text-align:left;min-width:110px;}
+.prev-table th{color:var(--muted);font-weight:600;background:var(--sidebar);position:sticky;top:0;z-index:1;}
+.prev-table td.idx{color:var(--muted);min-width:38px;}
+.prev-table tr:hover td{background:var(--hover);}
+.prev-hide{display:flex;flex-direction:column;flex:1;min-height:0;}
+[data-scn="done"] .prev-hide,[data-scn="persist"] .prev-hide{display:none;}
+.prev-show{display:none;flex-direction:column;flex:1;min-height:0;gap:6px;}
+[data-scn="done"] .prev-show,[data-scn="persist"] .prev-show{display:flex;}
 
-/* ── 生成器分类子菜单（附在字段行的按钮下方；该场景下字段区不滚动，菜单不会被裁掉） ── */
-[data-scn="menu"] .field-grid{overflow:visible;max-height:none;}
-.popover{position:absolute;z-index:6;background:var(--popover);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow);padding:4px;display:none;min-width:150px;}
-[data-scn="menu"] .popover.gen{display:flex;gap:4px;}
-.menu{display:flex;flex-direction:column;gap:2px;min-width:136px;max-height:260px;overflow:auto;}
-.menu-item{display:flex;align-items:center;gap:8px;padding:4px 8px;border-radius:5px;font-size:12px;white-space:nowrap;}
+/* 空态 */
+.only-empty{display:none;flex-direction:column;gap:8px;}
+[data-scn="empty"] .only-empty{display:flex;}
+[data-scn="empty"] .sec-params,[data-scn="empty"] .sec-cols,[data-scn="empty"] .sec-prev{display:none;}
+[data-scn="empty"] .sec-name .name-row{opacity:.45;}
+
+/* 菜单 / 浮层 */
+.rel{position:relative;}
+.popover{position:absolute;z-index:7;background:var(--popover);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow);padding:4px;display:none;min-width:160px;}
+.menu{display:flex;flex-direction:column;gap:2px;}
+.menu-item{display:flex;align-items:center;gap:8px;padding:4px 8px;border-radius:5px;font-size:12px;white-space:nowrap;cursor:pointer;}
 .menu-item:hover{background:var(--hover);}
 .menu-item.on{background:var(--accent);}
-.menu-item .arrow{margin-left:auto;color:var(--muted);font-size:10px;}
 .menu-item .tag{margin-left:auto;color:var(--muted);font-size:10.5px;}
 .menu-sep{height:1px;background:var(--border);margin:3px 4px;}
-
-/* ── 场景模板（C1）：菜单挂在中央「场景模板 ▾」下方；本次生成清单在右 Dock ── */
-.rel{position:relative;}
-.popover.scn{min-width:232px;}
-[data-scn="scenario"] .popover.scn{display:flex;}
-/* 加关系 / 编辑表对话框：背后都是场景工作副本态（表清单 + 关系 + 生成 N 张表） */
-
-/* ── 对话框（应用内叠加层） ── */
+[data-scn="gen-menu"] .popover.gen{display:flex;}
+[data-scn="scn-menu"] .popover.scn{display:block;}
+/* 对话框 */
 .overlay{position:absolute;inset:0;background:var(--overlay);display:none;align-items:center;justify-content:center;padding:24px;z-index:9;}
 .overlay.show{display:flex;}
-.dialog{width:520px;max-width:92%;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);display:flex;flex-direction:column;overflow:hidden;}
+.dialog{width:500px;max-width:92%;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);display:flex;flex-direction:column;overflow:hidden;}
 .dialog .dh{height:42px;display:flex;align-items:center;padding:0 14px;font-weight:600;border-bottom:1px solid var(--border);}
-.dialog .db{padding:12px 14px;display:flex;flex-direction:column;gap:8px;max-height:420px;overflow:auto;}
+.dialog .db{padding:12px 14px;display:flex;flex-direction:column;gap:8px;max-height:430px;overflow:auto;}
 .dialog .df{height:52px;display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:0 14px;border-top:1px solid var(--border);}
-/* ── 生成器搜索结果（List + ListItem 示意：搜索框 / 虚拟化 / 打勾 / 空态均由组件提供） ── */
-.slist{display:flex;flex-direction:column;gap:2px;max-height:196px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:4px;}
-.srow{display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:5px;font-size:12px;}
-.srow:hover{background:var(--hover);}
-.srow.on{background:var(--accent);}
-.srow .label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.srow .gname,.srow .gcat{flex:none;font-size:11px;color:var(--muted);}
-.srow .check{flex:none;width:12px;color:var(--success);font-size:11px;}
-.cat{font-size:11px;color:var(--muted);margin-top:4px;}
 .form-line{display:flex;align-items:center;gap:10px;}
 .form-line .lab{flex:1;min-width:0;color:var(--muted);font-size:12px;}
 .form-line .inp{width:150px;}
-/* 集合类参数的多行输入（Textarea 示意） */
-.inp.area{width:100%;height:84px;resize:none;padding:6px 8px;line-height:1.55;font-family:Consolas,'SFMono-Regular',monospace;}
 
-/* ── 场景可见性（其余可见性规则贴在各自段落里） ── */
-/* 列已就绪：除空态外都是它（空态给的是大卡片） */
-.only-imported{display:flex;}
-[data-scn="empty"] .only-imported{display:none;}
-.only-empty,.only-generated,.only-persist,.only-readonly,.only-scenario-result,.only-scenario-copy{display:none;}
-[data-scn="empty"] .only-empty{display:flex;}
-/* 有结果：结果摘要 + 草稿预览（写入 / 导出中临时表未动，照旧显示） */
-[data-scn="generated"] .only-generated,
-[data-scn="writing"] .only-generated,
-[data-scn="persist"] .only-generated{display:flex;}
-[data-scn="persist"] .only-persist{display:flex;}
-[data-scn="readonly"] .only-readonly{display:flex;}
-[data-scn="scenario-result"] .only-scenario-result{display:flex;}
-[data-scn="scenario-copy"] .only-scenario-copy,
-[data-scn="scenario-running"] .only-scenario-copy,
-[data-scn="relation"] .only-scenario-copy,
-[data-scn="edit-table"] .only-scenario-copy{display:flex;}
-/* 预览空态：草稿还没有结果时（结果表那份由 only-scenario-result 管） */
-.preview-empty{display:none;}
-[data-scn="imported"] .preview-empty,[data-scn="running"] .preview-empty,[data-scn="failed"] .preview-empty,
-[data-scn="readonly"] .preview-empty,[data-scn="menu"] .preview-empty,[data-scn="column"] .preview-empty,
-[data-scn="generator"] .preview-empty,[data-scn="constraint"] .preview-empty,[data-scn="scenario"] .preview-empty,
-[data-scn="scenario-copy"] .preview-empty,[data-scn="scenario-running"] .preview-empty,
-[data-scn="relation"] .preview-empty,
-[data-scn="edit-table"] .preview-empty{display:flex;}
-.inline{display:inline;}
-[data-scn="empty"] .count-zero{display:inline;}
-.count-zero{display:none;}
-[data-scn="empty"] .count-five{display:none;}
-.count-five{display:inline;}
-.note{max-width:1180px;margin:14px auto 0;padding:0 4px;color:var(--muted);font-size:11.5px;line-height:1.7;}
+.note{max-width:1240px;margin:14px auto 0;padding:0 4px;color:var(--muted);font-size:11.5px;line-height:1.7;}
 .note b{color:var(--fg);}
 .note code{background:var(--sidebar);border:1px solid var(--border);border-radius:4px;padding:0 4px;}
 
-/* ─────────────────────────────────────────────────────────
-   视觉打磨：只改观感（颜色 / 圆角 / 阴影 / 滚动条 / 微动效），
-   **不动布局结构、不写 display / visibility**（场景可见性不归这里管）。
-   ───────────────────────────────────────────────────────── */
-/* 细滚动条：面板与滚动区不被粗滚动条抢镜 */
-.panel-body::-webkit-scrollbar,.prev-wrap::-webkit-scrollbar,.field-grid::-webkit-scrollbar,.menu::-webkit-scrollbar,.dialog .db::-webkit-scrollbar{width:9px;height:9px;}
-.panel-body::-webkit-scrollbar-thumb,.prev-wrap::-webkit-scrollbar-thumb,.field-grid::-webkit-scrollbar-thumb,.menu::-webkit-scrollbar-thumb,.dialog .db::-webkit-scrollbar-thumb{background:var(--scroll-thumb);border-radius:6px;border:2px solid transparent;background-clip:content-box;}
-.panel-body::-webkit-scrollbar-thumb:hover,.prev-wrap::-webkit-scrollbar-thumb:hover,.field-grid::-webkit-scrollbar-thumb:hover{background:var(--scroll-thumb-hover);background-clip:content-box;}
-.panel-body::-webkit-scrollbar-track,.prev-wrap::-webkit-scrollbar-track,.field-grid::-webkit-scrollbar-track{background:transparent;}
-/* 表清单：一块轻卡片；行与状态点给到可扫读的层次 */
-.lst{border:1px solid var(--border);border-radius:8px;padding:3px;background:var(--bg);}
-.lrow{transition:background .12s ease;}
-.st::before,.sd::before{display:inline-block;width:11px;text-align:center;}
-.sd{padding:1px 0;}
-.sd.w{background:var(--warn-bg);border-radius:9px;padding:1px 7px 1px 3px;}
-/* 关系子行的竖向引线（纯装饰，不占布局语义） */
-.lsub{margin-left:9px;border-left:1px solid var(--border);padding:2px 6px 2px 10px;}
-/* 输入聚焦环 / 主按钮投影 / 按下的微位移 */
-.inp:focus{border-color:var(--active-border);box-shadow:0 0 0 3px var(--focus-ring);}
-.btn{transition:background .12s ease,border-color .12s ease,transform .06s ease;}
-.btn.primary{box-shadow:0 1px 2px var(--btn-shadow);}
-.btn:active{transform:translateY(.5px);}
-.btn[disabled]:active{transform:none;}
-/* 字段卡片与只读列：悬停才提示可交互 / 隔行底温 */
-.fcard{transition:border-color .15s ease,box-shadow .15s ease;}
-.fcard:hover{border-color:var(--active-border);box-shadow:0 1px 3px var(--btn-shadow);}
-.ro-row{padding:3px 6px;border-radius:5px;}
-.ro-row:nth-child(odd){background:var(--sidebar);}
-/* 进度条与预览表 */
-.bar{box-shadow:inset 0 1px 1px var(--btn-shadow);}
-.prev-table th{position:sticky;top:0;z-index:1;}
-.prev-table tr:hover td{background:var(--hover);}
-/* 折叠段：像一张可点的卡片 */
-.fold{background:var(--bg);}
-.fold>summary{padding:6px 9px;transition:color .12s ease;}
-.fold>summary::before{transition:transform .15s ease;}
-.fold[open]>summary{border-bottom:1px solid var(--border);}
-/* 空态卡片：虚线框说「从这里开始」（只命中卡片，不命中同名的禁用按钮） */
-.card{border-radius:10px;}
-.only-empty.card{border-style:dashed;border-color:var(--active-border);background:transparent;}
-/* 右 Dock 抓手：平时一条细线，拖 / 悬停才亮 */
-.dock-grip:hover,.dock-grip.on{background:transparent;}
-.dock-grip::after{content:"";position:absolute;left:2px;top:0;bottom:0;width:1px;background:var(--sidebar-border);transition:background .15s ease,width .15s ease,left .15s ease;}
-.dock-grip:hover::after,.dock-grip.on::after{left:1px;width:3px;border-radius:2px;background:var(--active-border);}
-/* 文案行高：小字成段时更好读 */
-.hint,.ok,.err,.warn,.inf,.mono-line,.sd,.st{line-height:1.5;}
+/* 滚动条 */
+.panel-body::-webkit-scrollbar,.tools-body::-webkit-scrollbar,.hist-body::-webkit-scrollbar,.col-list::-webkit-scrollbar,.prev-wrap::-webkit-scrollbar,.menu::-webkit-scrollbar{width:9px;height:9px;}
+.panel-body::-webkit-scrollbar-thumb,.tools-body::-webkit-scrollbar-thumb,.hist-body::-webkit-scrollbar-thumb,.col-list::-webkit-scrollbar-thumb,.prev-wrap::-webkit-scrollbar-thumb,.menu::-webkit-scrollbar-thumb{background:var(--scroll-thumb);border-radius:6px;border:2px solid transparent;background-clip:content-box;}
 </style>
 </head>
 <body>
@@ -429,57 +360,42 @@ button{font-family:inherit;cursor:pointer;}
   <div class="brand">
     <div class="logo">R</div>
     <div>
-      <h1>Mock 数据生成（M7）· 原型</h1>
-      <div class="sub">右 Dock（可拖拽调宽）管表：本次 Mock 表清单 + 出口｜中央一张表一个 tab：这张表的设计（列 / 预览）与生成状态</div>
+      <h1>Mock 数据 · 原型（右栏三区 / 中央四段）</h1>
+      <div class="sub">右栏：工具栏 · 工具集 · 历史｜中央：表名 · 表级参数 · 列构造 · 数据预览</div>
     </div>
   </div>
-  <div class="head-actions">
-    <button class="theme-toggle" onclick="toggleTheme()">切换明暗</button>
-  </div>
+  <div class="head-actions"><button class="theme-toggle" onclick="toggleTheme()">切换明暗</button></div>
 </div>
 
 <div class="scn-bar">
-  <button class="scn on" data-go="empty" onclick="setScene('empty')">空态（未加列）</button>
-  <button class="scn" data-go="imported" onclick="setScene('imported')">导入源库结构</button>
-  <button class="scn" data-go="generated" onclick="setScene('generated')">已生成 · 出口就绪</button>
+  <button class="scn on" data-go="design" onclick="setScene('design')">设计态（有列未生成）</button>
+  <button class="scn" data-go="done" onclick="setScene('done')">已生成（预览有数）</button>
   <button class="scn" data-go="running" onclick="setScene('running')">生成中（进度 + 取消）</button>
-  <button class="scn" data-go="writing" onclick="setScene('writing')">写入 / 导出中（不定量）</button>
-  <button class="scn" data-go="persist" onclick="setScene('persist')">落库反馈（同名已存在）</button>
-  <button class="scn" data-go="failed" onclick="setScene('failed')">生成失败（参数护栏）</button>
-  <button class="scn" data-go="readonly" onclick="setScene('readonly')">只读项目</button>
-  <button class="scn" data-go="menu" onclick="setScene('menu')">生成器分类子菜单</button>
-  <button class="scn" data-go="generator" onclick="setScene('generator')">生成器搜索</button>
-  <button class="scn" data-go="column" onclick="setScene('column')">列编辑对话框</button>
-  <button class="scn" data-go="constraint" onclick="setScene('constraint')">约束类参数（多行编辑）</button>
-  <button class="scn" data-go="scenario" onclick="setScene('scenario')">场景模板（6 套内置）</button>
-  <button class="scn" data-go="scenario-copy" onclick="setScene('scenario-copy')">场景工作副本（调关系）</button>
-  <button class="scn" data-go="scenario-running" onclick="setScene('scenario-running')">场景生成中（张表进度）</button>
-  <button class="scn" data-go="relation" onclick="setScene('relation')">加关系对话框</button>
-  <button class="scn" data-go="edit-table" onclick="setScene('edit-table')">编辑表对话框</button>
-  <button class="scn" data-go="scenario-result" onclick="setScene('scenario-result')">场景结果（多表 → 多 tab）</button>
+  <button class="scn" data-go="failed" onclick="setScene('failed')">生成失败</button>
+  <button class="scn" data-go="empty" onclick="setScene('empty')">空场景（刚新建，默认兜底）</button>
+  <button class="scn" data-go="gen-menu" onclick="setScene('gen-menu')">生成器菜单</button>
+  <button class="scn" data-go="scn-menu" onclick="setScene('scn-menu')">新建场景菜单</button>
+  <button class="scn" data-go="scene-edit" onclick="setScene('scene-edit')">场景编辑 / 删除</button>
+  <button class="scn" data-go="out-menu" onclick="setScene('out-menu')">多选场景出口菜单</button>
+  <button class="scn" data-go="column" onclick="setScene('column')">列编辑</button>
+  <button class="scn" data-go="relation" onclick="setScene('relation')">加关系</button>
 </div>
-<div class="scn-hint">场景切换只改变 Mock 面板 / 中央 tab / 对话框的呈现；窗口壳（标题栏 / 活动栏 / 左右边栏）为 v2 五段布局的简化示意。右 Dock 左边缘可拖拽调宽（与 v2 的 Dock 一致）。</div>
+<div class="scn-hint">切换只改变面板与中央段的状态；场景 chip 行、中央出口栏、落库 schema 是本版新增。窗口壳为五段布局的简化示意，右栏左边缘可拖拽调宽。</div>
 
 <div class="wrap">
-<div class="app" id="app" data-scn="empty">
+<div class="app" id="app" data-scn="design">
 
-  <!-- 标题栏 -->
   <div class="titlebar">
     <div class="tb-left">
       <div class="app-logo"></div>
       <div class="cutout"><span class="cutout-label">项目</span><span class="cutout-name">演示项目</span></div>
     </div>
-    <div class="tb-center">
-      <div class="quick-open"><span>搜索…</span><kbd>Ctrl+P</kbd></div>
-    </div>
-    <div class="tb-right">
-      <div class="wc">–</div><div class="wc">▢</div><div class="wc close">✕</div>
-    </div>
+    <div class="tb-center"><div class="quick-open"><span>搜索…</span><kbd>Ctrl+P</kbd></div></div>
+    <div class="tb-right"><div class="wc">–</div><div class="wc">▢</div><div class="wc close">✕</div></div>
   </div>
 
   <div class="main">
-    <!-- 左活动栏 -->
-    <div class="activity l">
+    <div class="activity">
       <div class="a-icon active">🗄</div>
       <div class="a-icon">📝</div>
       <div class="a-icon">📦</div>
@@ -487,494 +403,441 @@ button{font-family:inherit;cursor:pointer;}
       <div class="a-icon">⚙</div>
     </div>
 
-    <!-- 左 Dock：数据库导航（简化） -->
+    <!-- 左 Dock：结构来源 -->
     <div class="sidebar-l">
-      <div class="panel-head"><span class="ttl">数据库导航</span><span class="actions"><span>⟳</span><span>▾</span></span></div>
+      <div class="panel-head"><span class="ttl">数据库导航</span><span class="actions"><span>⟳</span></span></div>
       <div class="panel-body">
-        <div class="row sel"><span class="chev">▾</span><span>演示项目</span><span class="ind">项目 (P)</span></div>
-        <div class="row"><span class="chev">▾</span><span>生产库（PostgreSQL）</span></div>
+        <div class="row sel"><span class="chev">▾</span><span>演示项目</span><span class="ind">P</span></div>
+        <div class="row"><span class="chev">▾</span><span>生产库（PG）</span></div>
         <div class="row"><span class="chev">▾</span><span>public</span></div>
         <div class="row"><span class="chev"></span><span>orders</span><span class="ind">表</span></div>
-        <div class="row"><span class="chev"></span><span>customers</span><span class="ind">表</span></div>
+        <div class="row"><span class="chev"></span><span>order_items</span><span class="ind">表</span></div>
+        <div class="row"><span class="chev"></span><span>products</span><span class="ind">表</span></div>
+        <div class="row"><span class="chev"></span><span>users</span><span class="ind">表</span></div>
       </div>
     </div>
 
-    <!-- 中央区：编辑区 tab 组（工作台 | Mock 数据）——一张表一个 tab -->
+    <!-- ══ 中央：四段 ══ -->
     <div class="center">
       <div class="tabs">
         <div class="tab">工作台</div>
-        <!-- 草稿 tab：这张表的设计（列定义可编辑）；结果表态下换成结果表 tab -->
-        <div class="tab on hide-in-result">Mock · mock_orders <span class="x">✕</span></div>
-        <!-- 场景结果：**一张结果表一个 tab**（标题就是表名 + 行数）；右 Dock 的「结果表」清单负责切/管 -->
-        <div class="tab on only-scenario-result">Mock · orders（5,000 行） <span class="x">✕</span></div>
-        <div class="tab only-scenario-result">Mock · order_items（15,000 行） <span class="x">✕</span></div>
-        <div class="tab only-scenario-result">Mock · users（1,000 行） <span class="x">✕</span></div>
-        <div class="tab only-scenario-result">Mock · products（500 行） <span class="x">✕</span></div>
+        <div class="tab on">orders <span class="x">✕</span></div>
+        <div class="tab">users <span class="x">✕</span></div>
+        <div class="tab">order_items <span class="x">✕</span></div>
       </div>
+
       <div class="center-body">
-        <!-- ── 表头：这张表的设计（表名 / 行数 / 种子 / 语言都在这儿改）+ 生成动作 ── -->
-        <div class="camp-head hide-in-result">
-          <div class="head-row">
-            <input class="inp" style="width:152px;" value="mock_orders" aria-label="目标表名">
-            <input class="inp num sz-1k" value="1000" aria-label="行数">
-            <input class="inp num sz-100k" value="100000" aria-label="行数" style="width:78px;">
-            <input class="inp num" placeholder="随机种子" aria-label="种子">
-            <button class="btn sm">简体中文 ▾</button>
+        <!-- ① 表名 -->
+        <div class="c-sec sec-name">
+          <div class="c-hd"><span class="lab">表名</span><span class="grow"></span>
+            <span class="hint mono" style="font-size:11px;">临时表 temp_mock_orders</span></div>
+          <div class="name-row">
+            <input class="inp" value="orders" aria-label="表名">
+            <span class="state state-design"><span class="sd new">设计态</span><span class="hint">· 尚未生成</span></span>
+            <span class="state state-run"><span class="sd run">生成中</span></span>
+            <span class="state state-done"><span class="sd done">已生成</span><span class="hint">5,000 行 · 18 ms</span></span>
+            <span class="state state-failed"><span class="sd bad">生成失败</span></span>
+          </div>
+          <div class="scn-of">所属场景
+            <span class="chip on">订单域</span>
+            <span class="chip">风控域</span>
+            <span class="hint">· 一张表可被多个场景引用，定义只有一份</span>
+          </div>
+          <div class="only-empty" style="gap:6px;">
+            <div class="hint">这个场景里还没有表。用右栏「＋」新建一张（同时加入本场景），或「⇄」引用库结构。</div>
+          </div>
+        </div>
+
+        <!-- ② 表级参数 -->
+        <div class="c-sec sec-params">
+          <div class="c-hd"><span class="lab">表级参数</span><span class="grow"></span>
+            <span class="hint">关系 2 条 · 定义在表上，作用域是本工作集</span></div>
+          <div class="param-row">
+            <label class="pfield">行数 <input class="inp num" value="5000" aria-label="行数"></label>
+            <label class="pfield">种子 <input class="inp num" value="42" style="width:64px" aria-label="种子"></label>
+            <label class="pfield">语言 <button class="btn sm">简体中文 ▾</button></label>
             <span class="grow"></span>
+            <label class="pfield" style="gap:6px;">
+              <input type="checkbox" checked> 唯一主键自增
+            </label>
           </div>
-          <!-- 生成行：单表生成 + 场景模板（多表生成是集合级动作，在右 Dock） -->
-          <div class="head-row gen-block">
-            <button class="btn primary only-empty" disabled>生成</button>
-            <button class="btn primary gen-primary">生成</button>
-            <button class="btn sm gen-again">重新生成</button>
-            <button class="btn sm gen-running" disabled>生成中…</button>
-            <span class="rel">
-              <button class="btn sm">场景模板 ▾</button>
-              <!-- 菜单：模板名 + 规模（张表 · 行数）；一选就拿回模板建工作副本（不立即生成） -->
-              <div class="popover scn" style="left:0;top:calc(100% + 4px);">
-                <div class="menu">
-                  <div class="menu-item on">电商系统<span class="tag">4 张表 · 21,500 行</span></div>
-                  <div class="menu-item">人力资源系统<span class="tag">3 张表 · 1,020 行</span></div>
-                  <div class="menu-item">博客 / 内容平台<span class="tag">4 张表 · 6,300 行</span></div>
-                  <div class="menu-item">金融 / 交易系统<span class="tag">3 张表 · 100,600 行</span></div>
-                  <div class="menu-item">社交平台<span class="tag">4 张表 · 161,000 行</span></div>
-                  <div class="menu-item">企业组织架构<span class="tag">5 张表 · 3,750 行</span></div>
-                </div>
-              </div>
-            </span>
-            <span class="mono-line grow only-generated">临时表 temp_mock_mock_orders · 1000 行 · 12 ms</span>
-          </div>
-          <!-- 生成中：进度条 + 批次 + 取消（进度与取消只在中央这一处画） -->
-          <div class="head-row camp-progress">
+          <!-- 状态单点：只在参数段下方给一次进度 / 失败 -->
+          <div class="state state-run line" style="gap:8px;">
             <div class="bar" style="flex:1;"><i style="width:40%"></i></div>
-            <span class="hint" style="flex:none;">4 / 10 批（≈40000 / 100000 行）</span>
+            <span class="hint" style="flex:none;">2 / 5 批（≈2000 / 5000 行）</span>
             <button class="btn sm" style="flex:none;">取消</button>
           </div>
-          <!-- 写入 / 导出：没有批次回调 → 不定量进度，也不给取消 -->
-          <div class="head-row camp-writing">
-            <div class="bar loading" style="flex:1;"><i></i></div>
-            <span class="hint" style="flex:none;">写入分析库中…（100000 行）</span>
-          </div>
-          <!-- 失败：参数护栏在事件路径上拦下（草稿原样保留），原因就地给 + 重试 -->
-          <div class="head-row camp-failed">
+          <div class="state state-failed line">
             <span class="err grow">生成失败：行数需为 1..1,000,000 的整数</span>
             <button class="btn sm" style="flex:none;">重试</button>
           </div>
-          <div class="hint staging-hint">这是草稿：把表名 / 行数 / 列调好，再去右侧「＋ 加表」把它加进本次生成</div>
         </div>
 
-        <!-- ── 结果表 tab 的表头：这张表是「这次生成」的产物 → 只读，只讲事实与关系 ── -->
-        <div class="camp-head only-scenario-result">
-          <div class="head-row">
-            <span class="grow"><b>orders</b> · 5,000 行 · 已生成（临时表 <span class="mono">temp_mock_orders</span> · 18 ms）</span>
-          </div>
-          <div class="head-row">
-            <span class="warn grow">引用了 users.id：只落这张表，被引用的表不会跟着落库；被 order_items.order_id 引用：只落这张表，引用它的一方会落空</span>
-          </div>
-        </div>
-
-        <!-- 空态：给出下一步（设计在这张 tab 里起手，右 Dock 只管表与出口） -->
-        <div class="only-empty card" style="flex-direction:column;gap:8px;">
-          <div style="font-size:12.5px;font-weight:600;">还没有列：先把这张表造起来</div>
-          <div class="line" style="flex-wrap:wrap;">
-            <button class="btn sm" onclick="setScene('scenario')">选场景模板（6 套）</button>
-            <button class="btn sm" onclick="setScene('imported')">导入源库结构</button>
-            <button class="btn sm">＋ 手工加列</button>
-          </div>
-          <div class="hint">列定义、表名 / 行数、预览都在这张 tab 里改；右侧面板负责管理表（清单 / 出口 / 历史）。</div>
-        </div>
-        <!-- ── 列 + 预览：草稿 tab 可编辑，结果表 tab 只读 ── -->
-        <div class="only-imported detail-fields" style="flex-direction:column;gap:10px;">
-          <!-- 草稿 tab：列来源（导入源库结构 / 手工加列） -->
-          <div class="line hide-in-result">
-            <span class="hint grow">列（<span class="count-zero">0</span><span class="count-five">5</span>）</span>
-            <button class="btn sm">导入结构</button>
+        <!-- ③ 列构造 -->
+        <div class="c-sec sec-cols">
+          <div class="c-hd">
+            <span class="lab">列构造</span>
+            <span class="hint">5 列</span>
+            <span class="grow"></span>
+            <button class="btn sm">⇄ 导入结构</button>
             <button class="btn sm">＋ 加列</button>
+            <button class="btn sm" onclick="setScene('relation')">＋ 加关系</button>
           </div>
-          <!-- 结果表 tab：列来自这次生成 → 只读（要改列回草稿 tab 改，再重新生成） -->
-          <div class="line only-scenario-result">
-            <span class="hint grow">列（6）· 来自这次生成（只读）</span>
-          </div>
-          <div class="field-grid hide-in-result">
-            <div class="fcard">
-              <div class="head"><span class="name">id</span><span class="type">INTEGER</span><span class="badge high">high</span></div>
-              <div class="ops">
-                <button class="btn ghost sm">自增序列 ▾</button>
-                <button class="btn ghost sm">编辑</button>
-                <button class="btn ghost sm">智能</button>
-                <button class="btn ghost sm">删除</button>
-                <span class="summary">空值 0% · 起始值 1 · 步长 1</span>
-              </div>
+          <div class="col-list">
+            <div class="crow">
+              <span class="idx">1</span>
+              <span class="cname">id</span>
+              <span class="ctype">INTEGER</span>
+              <button class="btn ghost gen">自增序列 ▾</button>
+              <span class="csum">空值 0% · 1..5,000 · 唯一</span>
+              <span class="cops"><button class="btn ghost sm" onclick="setScene('column')">编辑</button><button class="xbtn">✕</button></span>
             </div>
-            <div class="fcard">
-              <div class="head"><span class="name">customer_email</span><span class="type">VARCHAR</span><span class="badge high">high</span></div>
-              <div class="ops">
-                <span class="rel">
-                  <button class="btn ghost sm" onclick="setScene('menu')">安全邮箱 ▾</button>
-                  <!-- 生成器菜单：15 类 × 均值 9 项；分类子菜单知道「属于哪类」时最快，首项「搜索生成器…」开搜索对话框 -->
-                  <div class="popover gen" style="left:0;top:calc(100% + 4px);">
-                    <div class="menu">
-                      <!-- 最近使用（B7）：本会话点过的，最近在前；常用的不必再翻分类 -->
-                      <div class="hint" style="padding:2px 8px;">最近使用</div>
-                      <div class="menu-item">随机定点数<span class="tag">random_decimal</span></div>
-                      <div class="menu-item">自增序列<span class="tag">auto_increment</span></div>
-                      <div class="menu-sep"></div>
-                      <div class="menu-item">数值<span class="arrow">›</span></div>
-                      <div class="menu-item">文本<span class="arrow">›</span></div>
-                      <div class="menu-item">个人信息<span class="arrow">›</span></div>
-                      <div class="menu-item">地址与网络标识<span class="arrow">›</span></div>
-                      <div class="menu-item">日期时间<span class="arrow">›</span></div>
-                      <div class="menu-item">商业<span class="arrow">›</span></div>
-                      <div class="menu-item">金融<span class="arrow">›</span></div>
-                      <div class="menu-item">网络与技术<span class="arrow">›</span></div>
-                      <div class="menu-item">图片<span class="arrow">›</span></div>
-                      <div class="menu-item">颜色<span class="arrow">›</span></div>
-                      <div class="menu-item">标准编码<span class="arrow">›</span></div>
-                      <div class="menu-item">汽车与行政<span class="arrow">›</span></div>
-                      <div class="menu-item">约束<span class="arrow">›</span></div>
-                    </div>
-                    <div class="menu">
-                      <!-- 智能映射推荐的那项标「推荐」（只标记，不写回；写回仍靠点击） -->
-                      <div class="menu-item on">安全邮箱（推荐）<span class="tag">safe_email</span></div>
-                      <div class="menu-item">邮箱地址<span class="tag">email</span></div>
-                      <div class="menu-item">免费邮箱<span class="tag">free_email</span></div>
-                      <div class="menu-item">用户名<span class="tag">username</span></div>
-                      <div class="menu-item">姓名<span class="tag">name</span></div>
-                      <div class="menu-item">手机号<span class="tag">phone</span></div>
-                    </div>
-                  </div>
-                </span>
-                <button class="btn ghost sm" onclick="setScene('column')">编辑</button>
-                <button class="btn ghost sm">智能</button>
-                <button class="btn ghost sm">删除</button>
-                <span class="summary">空值 0% · zhangsan@example.com</span>
-              </div>
+            <div class="crow">
+              <span class="idx">2</span>
+              <span class="cname">user_id <span class="fk">→ users.id</span></span>
+              <span class="ctype">INTEGER</span>
+              <button class="btn ghost gen" onclick="setScene('gen-menu')">引用 users.id ▾</button>
+              <span class="csum">空值 0% · 取值域 1..1,000（父表算出）</span>
+              <span class="cops"><button class="btn ghost sm" onclick="setScene('column')">编辑</button><button class="xbtn">✕</button></span>
             </div>
-            <div class="fcard">
-              <div class="head"><span class="name">amount</span><span class="type">DECIMAL(12, 2)</span><span class="badge high">high</span></div>
-              <div class="ops">
-                <button class="btn ghost sm">随机定点数 ▾</button>
-                <button class="btn ghost sm">编辑</button>
-                <button class="btn ghost sm">智能</button>
-                <button class="btn ghost sm">删除</button>
-                <span class="summary">空值 0% · 最小值 0.01 · 最大值 99999.99 · 小数位 2</span>
-              </div>
+            <div class="crow">
+              <span class="idx">3</span>
+              <span class="cname">amount</span>
+              <span class="ctype">DECIMAL(12,2)</span>
+              <button class="btn ghost gen">随机定点数 ▾</button>
+              <span class="csum">空值 0% · 0.01..99999.99 · 小数 2</span>
+              <span class="cops"><button class="btn ghost sm" onclick="setScene('column')">编辑</button><button class="xbtn">✕</button></span>
             </div>
-            <div class="fcard">
-              <div class="head"><span class="name">status</span><span class="type">VARCHAR</span><span class="badge manual">manual</span></div>
-              <div class="ops">
-                <button class="btn ghost sm">加权取值 ▾</button>
-                <button class="btn ghost sm">编辑</button>
-                <button class="btn ghost sm">智能</button>
-                <button class="btn ghost sm">删除</button>
-                <span class="summary">空值 5% · 加权选项（复杂参数暂不内联编辑）</span>
-              </div>
+            <div class="crow">
+              <span class="idx">4</span>
+              <span class="cname">status</span>
+              <span class="ctype">VARCHAR</span>
+              <button class="btn ghost gen">加权取值 ▾</button>
+              <span class="csum">空值 5% · paid / pending / shipped</span>
+              <span class="cops"><button class="btn ghost sm" onclick="setScene('column')">编辑</button><button class="xbtn">✕</button></span>
             </div>
-            <div class="fcard">
-              <div class="head"><span class="name">created_at</span><span class="type">TIMESTAMP</span><span class="badge high">high</span></div>
-              <div class="ops">
-                <button class="btn ghost sm">日期时间（区间） ▾</button>
-                <button class="btn ghost sm">编辑</button>
-                <button class="btn ghost sm">智能</button>
-                <button class="btn ghost sm">删除</button>
-                <span class="summary">空值 0% · 最小值 2020-01-01 · 最大值 2025-12-31</span>
-              </div>
+            <div class="crow">
+              <span class="idx">5</span>
+              <span class="cname">created_at</span>
+              <span class="ctype">TIMESTAMP</span>
+              <button class="btn ghost gen">日期时间（区间） ▾</button>
+              <span class="csum">空值 0% · 2024-01-01..2024-12-31</span>
+              <span class="cops"><button class="btn ghost sm" onclick="setScene('column')">编辑</button><button class="xbtn">✕</button></span>
             </div>
-          </div>
-          <!-- 结果表 tab 的列：一行一列（名称 / 类型 / 生成器或取值域），没有编辑入口 -->
-          <div class="ro-grid only-scenario-result">
-            <div class="ro-row"><span class="mono">id</span><span class="hint">INTEGER</span><span class="hint grow">自增序列 · 1..5,000</span></div>
-            <div class="ro-row"><span class="mono">order_number</span><span class="hint">VARCHAR</span><span class="hint grow">订单号 · ORD-2024-######</span></div>
-            <div class="ro-row"><span class="mono">user_id</span><span class="hint">INTEGER</span><span class="hint grow">取自 users.id · 1..1,000</span></div>
-            <div class="ro-row"><span class="mono">status</span><span class="hint">VARCHAR</span><span class="hint grow">加权取值 · paid / pending / shipped</span></div>
-            <div class="ro-row"><span class="mono">total_amount</span><span class="hint">DECIMAL(12, 2)</span><span class="hint grow">随机定点数 · 0.01..99999.99</span></div>
-            <div class="ro-row"><span class="mono">created_at</span><span class="hint">TIMESTAMP</span><span class="hint grow">日期时间（区间）· 2024-01-01..2024-12-31</span></div>
           </div>
 
-          <!-- 预览表（生成后就绪） -->
-          <div class="hint only-generated hide-in-result">预览（前 3 行）· 临时表 <span class="mono">temp_mock_mock_orders</span> · 本次 1000 行 · 12 ms</div>
-          <div class="hint only-scenario-result">预览（前 3 行）· 临时表 <span class="mono">temp_mock_orders</span> · 本次 5,000 行 · 18 ms</div>
-          <div class="hint preview-empty hide-in-result">预览（前 10 行）· 尚无结果——点表头「生成」</div>
-          <div class="prev-wrap only-generated hide-in-result" style="flex-direction:column;">
-            <table class="prev-table">
-              <tr>
-                <th class="idx">#</th><th>id</th><th>customer_email</th><th>amount</th><th>status</th><th>created_at</th>
-              </tr>
-              <tr><td class="idx">1</td><td>1</td><td>zhangsan@example.com</td><td>1234.56</td><td>paid</td><td>2024-01-15 08:30:00</td></tr>
-              <tr><td class="idx">2</td><td>2</td><td>li.si@example.org</td><td>88.00</td><td>pending</td><td>2023-11-02 19:04:11</td></tr>
-              <tr><td class="idx">3</td><td>3</td><td>wang@example.net</td><td>10500.75</td><td>paid</td><td>2022-06-30 07:12:45</td></tr>
-            </table>
+          <!-- 生成器菜单（点列构造区某个生成器按钮出现） -->
+          <div class="popover gen" style="left:250px;top:74px;">
+            <div class="menu">
+              <div class="hint" style="padding:2px 8px;">最近使用</div>
+              <div class="menu-item">随机定点数<span class="tag">random_decimal</span></div>
+              <div class="menu-item">自增序列<span class="tag">auto_increment</span></div>
+              <div class="menu-sep"></div>
+              <div class="menu-item">数值<span class="tag">›</span></div>
+              <div class="menu-item">文本<span class="tag">›</span></div>
+              <div class="menu-item">个人信息<span class="tag">›</span></div>
+              <div class="menu-item">日期时间<span class="tag">›</span></div>
+              <div class="menu-item">标准编码<span class="tag">›</span></div>
+              <div class="menu-item">约束<span class="tag">›</span></div>
+              <div class="menu-sep"></div>
+              <div class="menu-item">搜索生成器…<span class="tag">143 项</span></div>
+            </div>
+            <div class="menu">
+              <div class="hint" style="padding:2px 8px;">引用（本工作集）</div>
+              <div class="menu-item on">users.id<span class="tag">1..1,000</span></div>
+              <div class="menu-item">orders.id<span class="tag">1..5,000</span></div>
+              <div class="menu-sep"></div>
+              <div class="menu-item">＋ 加关系…</div>
+            </div>
           </div>
-          <!-- 场景结果：这个 tab 就是 orders（模板里的列）——草稿列不参与场景生成 -->
-          <div class="prev-wrap only-scenario-result" style="flex-direction:column;">
-            <table class="prev-table">
-              <tr>
-                <th class="idx">#</th><th>id</th><th>order_number</th><th>user_id</th><th>status</th><th>total_amount</th><th>payment_method</th><th>created_at</th>
-              </tr>
-              <tr><td class="idx">1</td><td>1</td><td>ORD-2024-000001</td><td>137</td><td>paid</td><td>1299.00</td><td>alipay</td><td>2024-03-11 09:12:04</td></tr>
-              <tr><td class="idx">2</td><td>2</td><td>ORD-2024-000002</td><td>42</td><td>pending</td><td>88.50</td><td>wechat</td><td>2024-03-11 10:07:33</td></tr>
-              <tr><td class="idx">3</td><td>3</td><td>ORD-2024-000003</td><td>912</td><td>shipped</td><td>5600.00</td><td>card</td><td>2024-03-12 14:45:19</td></tr>
-            </table>
+        </div>
+
+        <!-- ④ 数据预览 -->
+        <div class="c-sec sec-prev">
+          <div class="c-hd"><span class="lab">数据预览</span><span class="grow"></span>
+            <span class="hint">前 3 行</span></div>
+          <div class="prev-hide">
+            <div class="prev-wrap" style="align-items:center;justify-content:center;">
+              <span class="hint">尚无结果——在右栏点「生成」</span>
+            </div>
+          </div>
+          <div class="prev-show">
+            <div class="prev-cap">前 3 行 · <span class="mono">temp_mock_orders</span> · 5,000 行 · 18 ms · seed 42</div>
+            <div class="prev-wrap">
+              <table class="prev-table">
+                <tr><th class="idx">#</th><th>id</th><th>user_id</th><th>amount</th><th>status</th><th>created_at</th></tr>
+                <tr><td class="idx">1</td><td>1</td><td>137</td><td>1299.00</td><td>paid</td><td>2024-03-11 09:12:04</td></tr>
+                <tr><td class="idx">2</td><td>2</td><td>42</td><td>88.50</td><td>pending</td><td>2024-03-11 10:07:33</td></tr>
+                <tr><td class="idx">3</td><td>3</td><td>912</td><td>5600.00</td><td>shipped</td><td>2024-03-12 14:45:19</td></tr>
+              </table>
+            </div>
           </div>
         </div>
       </div>
+
+      <!-- 出口栏：单表出口，三件等权 -->
+      <div class="exit-bar">
+        <span class="sd done">已生成</span>
+        <span class="cap">orders · 5,000 行 · 落库落点 <span class="mono">"订单域".orders</span></span>
+        <span class="grow"></span>
+        <button class="btn">存草稿箱</button>
+        <button class="btn">导出文件…</button>
+        <button class="btn">写到库 ▾</button>
+      </div>
     </div>
 
-    <!-- 右 Dock：Mock 生成面板（管理表：清单 + 出口 + 折叠的历史 / 模板；左边缘可拖拽调宽） -->
+    <!-- ══ 右 Dock：三区 ══ -->
     <div class="sidebar-r" id="dockRight">
       <div class="dock-grip" id="dockGrip" title="拖拽调宽"></div>
-      <!-- 标题栏只留标题：⟳（刷新）与 ▾ 已并入下方工具栏（刷新）／不复用；工具栏接管全部动作 -->
-      <div class="panel-head"><span class="ttl">Mock 生成</span></div>
-      <!-- 工具栏：标题栏下方一排纯图标操作（hover 提示走 title）；＋ 每次点击清单加一条并开中央 tab -->
-      <div class="mock-toolbar">
-        <button class="btn ghost" title="新增 Mock 表（清单加一条 + 中央开 tab 配字段）" onclick="newMockTable()">＋</button>
-        <button class="btn ghost" title="引用数据库结构（选连接读表结构）" onclick="toggleConnPop()">⇄</button>
-        <button class="btn ghost" title="新增场景（从 0 张表开始的工作副本）" onclick="newScene()">▦</button>
-        <button class="btn ghost" title="刷新（重读清单与生成状态）" onclick="refreshMock()">⟳</button>
-        <span class="spacer"></span>
-        <span class="hint" id="mockToolHint">1 张草稿</span>
+
+      <!-- ① 工具栏：加表 / 加场景 / 搜索 -->
+      <div class="dock-sec sec-toolbar">
+        <div class="sec-hd">Mock 数据<span class="grow"></span>
+          <span class="hint" id="hdHint">4 张 · 3 场景</span>
+        </div>
+        <div class="tool-row">
+          <button class="btn sm" title="新建表（同时进默认场景）" onclick="setScene('empty')">＋ 表</button>
+          <button class="btn sm" title="新建场景 / 从模板加载" onclick="setScene('scn-menu')">＋ 场景</button>
+          <input class="inp search" placeholder="搜索表…" aria-label="搜索表">
+        </div>
       </div>
-      <!-- 引用结构：面板内弹连接列表（选一个读它的库表结构，只读结构不读数据） -->
-      <div class="conn-pop" id="connPop" style="display:none;">
-        <div class="menu-item" onclick="importConn('SQLite Example')">SQLite Example<span class="tag">sqlite</span></div>
-        <div class="menu-item" onclick="importConn('DuckDB EN')">DuckDB EN<span class="tag">duckdb</span></div>
-        <div class="menu-item" onclick="importConn('AD1')">AD1<span class="tag">duckdb</span></div>
-        <div class="menu-item" onclick="importConn('PostgreSQL 192.168.3.138')">PostgreSQL 192.168.3.138<span class="tag">postgres</span></div>
-        <div class="hint">选一个连接，读它的库表结构（只读结构，不读数据）</div>
+
+      <!-- ② 工作集：全部设计的表。勾选场景后只显示该场景的表 -->
+      <div class="dock-sec sec-workset">
+        <div class="sec-hd">工作集
+          <span class="hint" id="wsScope">全部设计的表</span>
+          <span class="grow"></span>
+          <span class="hint" id="toolHint">勾选 2 / 4</span>
+        </div>
+        <div class="ws-body">
+          <div class="lst">
+            <div class="lrow sel" data-t="orders">
+              <span class="pick on">☑</span>
+              <span class="name">orders</span>
+              <span class="num">5,000</span>
+              <span class="sd done">已生成</span>
+            </div>
+            <div class="lsub"><span>↳</span><span class="rel">user_id → users.id · 1..1,000</span><button class="xbtn">✕</button></div>
+
+            <div class="lrow" data-t="users">
+              <span class="pick on">☑</span>
+              <span class="name">users</span>
+              <span class="num">1,000</span>
+              <span class="sd land">已落库</span>
+            </div>
+
+            <div class="lrow" data-t="order_items">
+              <span class="pick on">☑</span>
+              <span class="name">order_items</span>
+              <span class="num">15,000</span>
+              <span class="sd done">已生成</span>
+            </div>
+            <div class="lsub"><span>↳</span><span class="rel">order_id → orders.id · 1..5,000</span><button class="xbtn">✕</button></div>
+            <div class="lsub bad"><span>↳</span><span class="rel">product_id → products.id —— 父表不在本工作集</span><button class="xbtn">✕</button></div>
+
+            <div class="lrow" data-t="risk_events">
+              <span class="pick">☐</span>
+              <span class="name">risk_events</span>
+              <span class="num">800</span>
+              <span class="sd"></span>
+            </div>
+          </div>
+
+          <div class="run-bar">
+            <button class="btn primary" id="runBtn">生成 2 张</button>
+          </div>
+          <div class="run-running">
+            <div class="bar"><i style="width:50%"></i></div>
+            <div class="line">
+              <span class="hint grow">1 / 2 张 · orders 生成中</span>
+              <button class="btn sm">取消</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 多选表的出口：选中 ≥2 张出现 -->
+        <div class="bulk">
+          <span class="cap">已选 2 张</span>
+          <span class="grow"></span>
+          <button class="btn sm">写到库</button>
+          <button class="btn sm">草稿箱</button>
+          <button class="btn sm">导出…</button>
+        </div>
       </div>
-      <div class="panel-body">
-        <div class="mock">
-          <!-- 搜索：按表名过滤清单（原型演示；实现侧走 list 委托过滤） -->
-          <div class="line">
-            <input class="inp search" id="mockSearch" placeholder="搜索表名…" aria-label="搜索 Mock 表">
-          </div>
-          <!-- ── ① 表清单：唯一管理入口（表名 · 行数 · 状态点）；点一行 = 切 / 开它的 tab ── -->
-          <div class="line no-scenario">
-            <span class="hint grow">本次 Mock 表（1）</span>
-          </div>
-          <div class="line only-scenario-copy">
-            <span class="hint grow">本次 Mock 表（4）· 电商系统</span>
-          </div>
-          <div class="line only-scenario-result">
-            <span class="hint grow">结果表（4）· 点一行切到它的 tab</span>
-          </div>
 
-          <!-- 单表：草稿与它的结果都是这一行（sel = 当前 tab） -->
-          <div class="lst no-scenario">
-            <div class="lrow sel">
-              <span class="name grow">mock_orders</span>
-              <span class="hint sz-1k">1000 行</span>
-              <span class="hint sz-100k">100000 行</span>
-              <span class="st st-new">未生成</span>
-              <span class="st st-run">生成中 40%</span>
-              <span class="st st-ok">已生成</span>
-              <span class="st st-fail">生成失败</span>
-            </div>
-            <div class="hint">状态：○ 未生成 ◐ 生成中 ● 已生成 ✓ 已落库 ⚠ 引用的表没落库（多表时才有）</div>
+      <!-- ③ 场景集：所有场景 + 多选 + 多选出口 -->
+      <div class="dock-sec sec-scenes">
+        <div class="sec-hd">场景集<span class="grow"></span>
+          <span class="tag">= 落库 schema</span>
+        </div>
+        <div class="scn-list">
+          <div class="srow">
+            <span class="pick">☐</span><span class="nm">默认</span><span class="n">0</span><span class="sd"></span>
+            <span class="sops">
+              <button class="xbtn" title="编辑场景（改名 / schema / 备注）" onclick="setScene('scene-edit')">✎</button>
+              <button class="xbtn" title="删除场景" onclick="setScene('scene-edit')">✕</button>
+            </span>
           </div>
+          <div class="srow on">
+            <span class="pick on">☑</span><span class="nm">订单域</span><span class="n">3</span><span class="sd done">已生成</span>
+            <span class="sops">
+              <button class="xbtn" title="编辑场景（改名 / schema / 备注）" onclick="setScene('scene-edit')">✎</button>
+              <button class="xbtn" title="删除场景" onclick="setScene('scene-edit')">✕</button>
+            </span>
+          </div>
+          <div class="srow">
+            <span class="pick">☐</span><span class="nm">风控域</span><span class="n">1</span><span class="sd land">已落库</span>
+            <span class="sops">
+              <button class="xbtn" title="编辑场景（改名 / schema / 备注）" onclick="setScene('scene-edit')">✎</button>
+              <button class="xbtn" title="删除场景" onclick="setScene('scene-edit')">✕</button>
+            </span>
+          </div>
+        </div>
+        <div class="bulk">
+          <span class="cap">已选 1 个 · 落库到 <span class="mono">"订单域"</span></span>
+          <span class="grow"></span>
+          <button class="btn sm" onclick="setScene('out-menu')">写到库</button>
+          <button class="btn sm">草稿箱</button>
+          <button class="btn sm">导出…</button>
+        </div>
 
-          <!-- 场景工作副本（C1）：待生成的表 + 关系（关系挂在**子表**那一行下，行尾 ✕ 删关系） -->
-          <div class="lst only-scenario-copy">
-            <div class="lrow"><span class="name grow">users</span><span class="hint">1,000 行</span><span class="sd o">待生成</span><button class="btn ghost sm" onclick="setScene('edit-table')">编辑</button><button class="xbtn">✕</button></div>
-            <div class="lrow"><span class="name grow">products</span><span class="hint">500 行</span><span class="sd o">待生成</span><button class="btn ghost sm" onclick="setScene('edit-table')">编辑</button><button class="xbtn">✕</button></div>
-            <div class="lrow"><span class="name grow">orders</span><span class="hint">5,000 行</span><span class="sd o">待生成</span><button class="btn ghost sm" onclick="setScene('edit-table')">编辑</button><button class="xbtn">✕</button></div>
-            <div class="lsub"><span>↳</span><span class="rel grow">user_id → users.id · 1..1,000</span><button class="xbtn">✕</button></div>
-            <div class="lrow"><span class="name grow">order_items</span><span class="hint">15,000 行</span><span class="sd o">待生成</span><button class="btn ghost sm" onclick="setScene('edit-table')">编辑</button><button class="xbtn">✕</button></div>
-            <div class="lsub"><span>↳</span><span class="rel grow">order_id → orders.id · 1..5,000</span><button class="xbtn">✕</button></div>
-            <div class="lsub"><span>↳</span><span class="rel grow">product_id → products.id · 1..500</span><button class="xbtn">✕</button></div>
+        <!-- 新建场景菜单 -->
+        <div class="popover scn" style="left:8px;right:8px;top:34px;min-width:0;">
+          <div class="menu">
+            <div class="hint" style="padding:2px 8px;">现有场景（= 落库 schema）</div>
+            <div class="menu-item">默认<span class="tag">0 张</span></div>
+            <div class="menu-item on">订单域<span class="tag">3 张</span></div>
+            <div class="menu-item">风控域<span class="tag">1 张</span></div>
+            <div class="menu-sep"></div>
+            <div class="menu-item">＋ 新建空场景…</div>
+            <div class="menu-item">从「全部表」里选表建场景…</div>
+            <div class="menu-item">从内置模板加载成场景…<span class="tag">6 套</span></div>
           </div>
-          <div class="line only-scenario-copy">
-            <button class="btn sm">＋ 加表（当前草稿）</button>
-            <button class="btn sm" onclick="setScene('relation')">＋ 加关系</button>
-            <span class="grow"></span>
-          </div>
-          <!-- 空白场景（工具栏 ▦ 新增场景）：0 张表，从「＋ 加表」开始 -->
-          <div class="lst only-scene-blank">
-            <div class="line"><span class="hint grow">空白场景 · 0 张表——从「＋ 加表」开始</span></div>
-          </div>
-          <div class="line only-scene-blank">
-            <button class="btn sm">＋ 加表（当前草稿）</button>
-            <button class="btn sm" onclick="setScene('relation')">＋ 加关系</button>
-            <span class="grow"></span>
-          </div>
-          <div class="hint only-scenario-copy">关系行尾是取值域（父列自增参数 × 父表行数算出来）：改父表行数它跟着变，不需要谁去同步。</div>
-          <div class="hint only-scenario-copy">加进来的表取草稿的表名 / 行数 / 列：先在中央那张草稿 tab 里调好，再加进本次生成。</div>
-          <!-- 集合级动作与它的进度留在管理侧（它属于这一批，不属于单张表；单表任务反之在中央） -->
-          <div class="line scn-job-actions">
-            <button class="btn primary" style="flex:1;">生成 4 张表</button>
-            <button class="btn" style="flex:none;">退出场景</button>
-          </div>
-          <div class="line scn-job-running">
-            <button class="btn primary" style="flex:1;" disabled>生成中…</button>
-            <button class="btn" style="flex:none;" disabled>退出场景</button>
-          </div>
-          <div class="head-row scn-job">
-            <div class="bar" style="flex:1;"><i style="width:50%"></i></div>
-            <span class="hint" style="flex:none;">2 / 4 张表</span>
-            <button class="btn sm" style="flex:none;">取消</button>
-          </div>
+        </div>
 
-          <!-- ── ② 结果表清单：每张结果表一个中央 tab；⚠ = 它引用的表还没落库 ── -->
-          <div class="lst only-scenario-result">
-            <div class="lrow"><span class="name grow">users</span><span class="hint">1,000 行</span><span class="sd k">已落库</span></div>
-            <div class="lrow"><span class="name grow">products</span><span class="hint">500 行</span><span class="sd d">已生成</span></div>
-            <div class="lrow sel"><span class="name grow">orders</span><span class="hint">5,000 行</span><span class="sd d">已生成</span></div>
-            <div class="lsub"><span>↳</span><span class="rel grow">user_id → users.id · 1..1,000</span></div>
-            <div class="lrow"><span class="name grow">order_items</span><span class="hint">15,000 行</span><span class="sd w">引用的表未落库</span></div>
-            <div class="lsub"><span>↳</span><span class="rel grow">order_id → orders.id · 1..5,000</span></div>
-            <div class="lsub"><span>↳</span><span class="rel grow">product_id → products.id · 1..500</span></div>
+        <!-- 多选场景出口菜单（点多选出口条上的「写到库」） -->
+        <div class="popover out" style="left:8px;right:8px;top:34px;min-width:0;">
+          <div class="menu">
+            <div class="hint" style="padding:2px 8px;">订单域 · 3 张 · 落库到 <span class="mono">"订单域"</span></div>
+            <div class="menu-sep"></div>
+            <div class="menu-item">写到库 ▾<span class="tag">3 张</span></div>
+            <div class="menu-item">存草稿箱<span class="tag">3 张</span></div>
+            <div class="menu-item">导出文件…<span class="tag">3 张</span></div>
+            <div class="menu-sep"></div>
+            <div class="hint" style="padding:2px 8px;">三个等权，落库不是必须；同名表覆盖，文件撞名加 (2)。</div>
           </div>
-          <!-- 关系闭包里还差哪几张（沿当前表双向走）：一次落完，悬空引用就没了 -->
-          <div class="line only-scenario-result">
-            <span class="warn grow">还有 3 张没落库：products、orders、order_items</span>
-            <button class="btn sm" style="flex:none;">落库这 3 张</button>
-          </div>
-          <div class="hint only-scenario-result">出口按钮作用于当前 tab 那张表；「落库这 3 张」把关系闭包里缺的一次补齐（补完 ⚠ 自己就没了）。</div>
+        </div>
+      </div>
 
-          <!-- ── ③ 出口：作用于当前 tab 那张表；有结果才可用 ── -->
-          <div class="hint">出口（作用于当前 tab 那张表；生成后可用）</div>
-          <div class="stack exit-disabled">
-            <button class="btn wide" disabled>持久化到项目分析库</button>
-            <button class="btn wide" disabled>追加到既有表 ▾</button>
-            <button class="btn wide" disabled>保存到草稿箱 ▾</button>
-            <button class="btn wide" disabled>另存为 ▾</button>
+      <!-- ④ 历史 -->
+      <div class="dock-sec sec-history">
+        <div class="sec-hd">历史
+          <span class="grow"></span>
+          <button class="btn ghost sm">全部</button>
+        </div>
+        <div class="hist-body">
+          <div class="hrow">
+            <div class="l1"><span class="scope">场景</span><span class="nm">订单域 · orders、order_items</span></div>
+            <div class="l2"><span>12-22 15:02</span><span class="ok">成功</span><span>35,000 行</span></div>
           </div>
-          <div class="stack exit-enabled">
-            <button class="btn wide">持久化到项目分析库</button>
-            <button class="btn wide">追加到既有表 ▾</button>
-            <button class="btn wide">保存到草稿箱 ▾</button>
-            <button class="btn wide">另存为 ▾</button>
+          <div class="hrow">
+            <div class="l1"><span class="scope">表</span><span class="nm">users</span></div>
+            <div class="l2"><span>12-22 14:58</span><span class="ok">成功</span><span>已落库</span></div>
           </div>
-          <!-- 出口反馈就地给（失败给可读原因） -->
-          <div class="ok only-persist">已在项目分析库新建表 mock_orders（1000 行）</div>
-          <div class="err only-persist">分析库已存在表 mock_orders：请改用「追加到既有表」</div>
-          <div class="inf only-readonly">只读模式：不允许落库与写文件（仍可生成预览）</div>
-          <div class="hint">数据只写入项目分析库与文件，不回传源库（M7）；要进全局走资产库存档 / 草稿箱升级</div>
-
-          <!-- ── ④ 折叠：生成历史（D4/D5）+ 用户模板（C4）——面板的天天用部分是上面那份清单 ── -->
-          <details class="fold">
-            <summary>生成历史（20）· 用户模板（1）</summary>
-            <div class="fold-body">
-              <div class="line"><span class="hint grow">生成历史（最近 20 次）</span><button class="btn sm">刷新</button></div>
-              <div class="hist-row">
-                <div class="line"><span class="name">mock_orders</span><span class="hint">1000 行</span></div>
-                <div class="line"><span class="hint grow">09-16 15:02 · 成功 · 1000 行</span><button class="btn sm">重放</button><button class="btn sm">删除</button></div>
-              </div>
-              <div class="hist-row">
-                <div class="line"><span class="name">mock_customers</span><span class="hint">500 行</span></div>
-                <div class="line"><span class="err grow">09-16 14:58 · 分析库已存在表 mock_customers</span><button class="btn sm">重放</button><button class="btn sm">删除</button></div>
-              </div>
-              <div class="hint">生成一次自动落一条（失败也落，带原因）；重放把当时的表名 / 行数 / 种子 / 列写回草稿，删除只删记录。本项目还没有记录时这里是空态。</div>
-              <div class="line"><span class="hint grow">用户模板（1）</span><button class="btn sm">保存为模板…</button></div>
-              <div class="hist-row">
-                <div class="line"><span class="name">电商主数据</span><button class="btn sm">应用</button><button class="btn sm">删除</button></div>
-                <div class="line"><span class="hint grow">1000 行 · 4 列</span></div>
-              </div>
-              <div class="hint">模板只存「怎么造数据」（行数 / 种子 / 语言 / 列），不存目标表名；场景运行记入历史（标注 scene + seed，重放按模板重取 + 套用 seed）。</div>
-            </div>
-          </details>
+          <div class="hrow">
+            <div class="l1"><span class="scope">表</span><span class="nm">orders</span></div>
+            <div class="l2"><span>12-21 09:12</span><span class="err">失败 · 行数越界</span><span>5,000 行</span></div>
+          </div>
+          <div class="hrow">
+            <div class="l1"><span class="scope">场景</span><span class="nm">风控域 · 1 张</span></div>
+            <div class="l2"><span>12-20 18:40</span><span class="ok">成功</span><span>1,000 行</span></div>
+          </div>
         </div>
       </div>
     </div>
 
   </div>
 
-  <!-- 生成器搜索对话框（字段行菜单首项「搜索生成器…」开它） -->
-  <div class="overlay" id="ov-generator">
+  <!-- 列编辑 -->
+  <div class="overlay" id="ov-column">
     <div class="dialog">
-      <div class="dh">搜索生成器</div>
+      <div class="dh">列编辑 · user_id</div>
       <div class="db">
-        <input class="inp search" value="邮箱" placeholder="按名称 / 中文标签 / 分类搜索（143 项）">
-        <div class="hint">命中 4 / 143 · 标签前缀命中排在前面（多词之间是「都要命中」）</div>
-        <div class="slist">
-          <div class="srow on"><span class="check">✓</span><span class="label">邮箱地址</span><span class="gname">email</span><span class="gcat">Person</span></div>
-          <div class="srow"><span class="check"></span><span class="label">安全邮箱</span><span class="gname">safe_email</span><span class="gcat">Person</span></div>
-          <div class="srow"><span class="check"></span><span class="label">免费邮箱服务商</span><span class="gname">free_email_provider</span><span class="gcat">Person</span></div>
-          <div class="srow"><span class="check"></span><span class="label">免费邮箱</span><span class="gname">free_email</span><span class="gcat">Person</span></div>
-        </div>
-      </div>
-      <div class="df"><button class="btn" onclick="setScene('imported')">关闭</button></div>
-    </div>
-  </div>
-
-  <!-- 约束类生成器的列编辑（集合类参数：多行文本，一行一项） -->
-  <div class="overlay" id="ov-constraint">
-    <div class="dialog">
-      <div class="dh">列编辑</div>
-      <div class="db">
-        <div class="form-line"><span class="lab">列名</span><input class="inp" value="order_status"></div>
-        <div class="form-line"><span class="lab">类型</span><button class="btn sm">VARCHAR ▾</button></div>
-        <div class="form-line"><span class="lab">生成器</span><span class="xs">加权取值（在字段行的菜单里切换）</span></div>
-        <div class="form-line" style="align-items:flex-start;"><span class="lab">加权选项</span><span></span></div>
-        <textarea class="inp area">北京, 3
-上海, 1
-广州, 1</textarea>
-        <div class="hint">每行「值, 权重」，如「北京, 3」；权重越大越容易被选中</div>
-        <div class="hint">非法输入不写回生成器，只在下方显示带行号的提示（如：第 2 行「x」：权重需为数字）</div>
+        <div class="form-line"><span class="lab">列名</span><input class="inp" value="user_id"></div>
+        <div class="form-line"><span class="lab">类型</span><button class="btn sm">INTEGER ▾</button></div>
+        <div class="form-line"><span class="lab">生成器</span><span class="xs">引用 users.id（只读，随父表）</span></div>
         <div class="form-line"><span class="lab">空值率（%）</span><input class="inp" value="0"></div>
         <div class="form-line"><span class="lab">唯一值</span><button class="btn sm">允许重复</button></div>
+        <div class="hint">引用列的值域由父表算出：改 users 行数它跟着变，不需要同步。</div>
       </div>
       <div class="df">
-        <button class="btn" onclick="setScene('imported')">取消</button>
-        <button class="btn primary" onclick="setScene('imported')">应用</button>
+        <button class="btn" onclick="setScene('design')">取消</button>
+        <button class="btn primary" onclick="setScene('design')">应用</button>
       </div>
     </div>
   </div>
 
-  <!-- 加表间关系对话框（C1）：四个下拉；父列只列自增列 -->
+  <!-- 加关系 -->
   <div class="overlay" id="ov-relation">
     <div class="dialog" style="width:470px;">
       <div class="dh">加表间关系</div>
       <div class="db">
-        <div class="hint">引用只在**本次多表生成**内成立：值取自父表主键的取值域（由自增参数与行数算出）。</div>
-        <div class="hint">不读已落地的数据，也不修改已生成的表 / 文件。</div>
+        <div class="hint">关系只在<b>本工作集</b>内成立：值取自父表主键的取值域（父列自增参数 × 父表行数算出）。</div>
+        <div class="hint">它是<b>逻辑关系</b>——只影响生成时的取值，落库不建外键、也不读已落地的数据。</div>
+        <div class="hint">生成时以<b>当前场景</b>为范围：引用的父表不在此场景里，会先提示「一并加入 / 用独立取值」，不静默降级。</div>
         <div class="form-line"><span class="lab">子表</span><button class="btn sm">order_items ▾</button></div>
         <div class="form-line"><span class="lab">子列</span><button class="btn sm">product_id ▾</button></div>
         <div class="form-line"><span class="lab">父表</span><button class="btn sm">products ▾</button></div>
         <div class="form-line"><span class="lab">父列</span><button class="btn sm">id ▾</button></div>
-        <div class="hint">父列只列自增列——只有算得出取值域的才能作引用目标（uuid / 随机主键选不到）</div>
-        <div class="hint">添加时自动把子列的生成器对齐到父域：单表生成时产出的值也不会跑到父域之外</div>
+        <div class="hint">父表下拉只列本工作集里的表；父列只列自增列（uuid / 随机主键算不出域）。</div>
       </div>
       <div class="df">
-        <button class="btn" onclick="setScene('scenario-copy')">取消</button>
-        <button class="btn primary" onclick="setScene('scenario-copy')">添加</button>
+        <button class="btn" onclick="setScene('design')">取消</button>
+        <button class="btn primary" onclick="setScene('design')">添加</button>
       </div>
     </div>
   </div>
 
-  <!-- 编辑表对话框（D32）：只改工作副本的这张表（表名 / 行数），不碰已生成与已落地的 -->
-  <div class="overlay" id="ov-table-edit">
-    <div class="dialog" style="width:440px;">
-      <div class="dh">编辑表</div>
-      <div class="db">
-        <div class="hint">只改这张表在本次生成里的配置；已生成的预览与已落地的表都不动。</div>
-        <div class="form-line"><span class="lab">表名</span><input class="inp" value="orders"></div>
-        <div class="form-line"><span class="lab">行数</span><input class="inp" value="5000"></div>
-        <div class="hint">引用它的表会自动跟着变：取值域由父表行数算出（改完下次生成生效）</div>
-      </div>
-      <div class="df">
-        <button class="btn" onclick="setScene('scenario-copy')">取消</button>
-        <button class="btn primary" onclick="setScene('scenario-copy')">应用</button>
-      </div>
-    </div>
-  </div>
+  <!-- 场景编辑 / 删除（点场景行右侧 ✎ 或 ✕） -->
+  <div class="overlay" id="ov-scene">
+    <div class="dialog" style="width:480px;">
+      <div class="dh">编辑场景</div>
+      <div class="db" style="max-height:62vh;overflow:auto;">
+        <div class="form-line"><span class="lab">名称</span><input class="inp" value="订单域"></div>
+        <div class="form-line"><span class="lab">落库 schema</span><input class="inp mono" value="订单域"></div>
+        <div class="form-line"><span class="lab">备注</span><input class="inp" placeholder="可选"></div>
+        <div class="hint">schema 名由名称清洗得到（非法字符换 <span class="mono">_</span>），可单独改；落库时用双引号包裹。</div>
 
-  <!-- 列编辑对话框 -->
-  <div class="overlay" id="ov-column">
-    <div class="dialog">
-      <div class="dh">列编辑</div>
-      <div class="db">
-        <div class="form-line"><span class="lab">列名</span><input class="inp" value="customer_email"></div>
-        <div class="form-line"><span class="lab">类型</span><button class="btn sm">VARCHAR ▾</button></div>
-        <div class="form-line"><span class="lab">生成器</span><span class="xs">安全邮箱（在字段行的菜单里切换）</span></div>
-        <div class="form-line"><span class="lab"></span><span class="hint">该生成器没有可调参数</span></div>
-        <div class="form-line"><span class="lab">空值率（%）</span><input class="inp" value="0"></div>
-        <div class="form-line"><span class="lab">唯一值</span><button class="btn sm">允许重复</button></div>
-        <div class="line"><button class="btn sm">恢复智能默认</button></div>
+        <!-- 场景内的表：增删 -->
+        <div class="tbl-edit">
+          <div class="te-hd">场景内的表<span class="tag">3</span>
+            <span class="grow"></span>
+            <button class="btn" onclick="togglePick()">＋ 添加表</button>
+          </div>
+          <div class="te-list">
+            <div class="te-row"><span class="nm">orders</span><span class="n">5,000 行</span><button class="xbtn" title="移出本场景">✕</button></div>
+            <div class="te-row"><span class="nm">users</span><span class="n">1,000 行</span><button class="xbtn" title="移出本场景">✕</button></div>
+            <div class="te-warn">orders.user_id 引用 users.id —— 移出 users 后该关系失效</div>
+            <div class="te-row"><span class="nm">order_items</span><span class="n">15,000 行</span><button class="xbtn" title="移出本场景">✕</button></div>
+          </div>
+          <div class="te-pick" id="tblPick">
+            <div class="hint" style="padding-bottom:3px;">工作集里未加入本场景的表</div>
+            <label class="pick-row"><input type="checkbox"> risk_events<span class="n">800 行</span></label>
+            <div class="hint" style="padding-top:4px;">移除/添加只改本场景的引用，表本身仍在工作集里，别的场景不受影响。</div>
+          </div>
+        </div>
+
+        <div class="del-zone" id="delZone">
+          <div class="lab-line"><b>删除这个场景？</b></div>
+          <label class="lab-line"><input type="checkbox"> 同时删除分析库中 schema「订单域」（3 张，约 12 万行）</label>
+          <div class="hint">默认不勾。删场景只删引用，表本身还在工作集里。</div>
+        </div>
       </div>
       <div class="df">
-        <button class="btn" onclick="setScene('imported')">取消</button>
-        <button class="btn primary" onclick="setScene('imported')">应用</button>
+        <button class="btn" id="delBtn" onclick="toggleDel()">删除场景…</button>
+        <span class="grow"></span>
+        <button class="btn" onclick="setScene('design')">取消</button>
+        <button class="btn primary" onclick="setScene('design')">保存</button>
       </div>
     </div>
   </div>
@@ -983,17 +846,23 @@ button{font-family:inherit;cursor:pointer;}
 </div>
 
 <div class="note">
-  <div><b>与 v1 原型的对应关系</b>（v1 文件：<code>v1/prototype/mock-data-generator.html</code>，本稿为参考重画而非搬运）：</div>
-  <div>· v1 右面板「配置区（表名输入 / 行数 / 种子 / 语言 / 重置）」→ 本稿同样以<b>目标表名输入框</b>为起点（造新表），保留行数 / 种子 / 语言三项，但这四项是「这张表的设计」，故落在<b>中央 tab 的表头</b>；v1 的「重置」并入字段行的「智能」与列编辑的「恢复智能默认」。</div>
-  <div>· v1 的字段表（可增删列、列名与类型可改、生成器下拉、空值率、唯一、⚙ 高级抽屉）→ 本稿落在<b>中央 tab</b>（这张表那张 tab）：字段卡片两行（名称 / 类型 / 置信度 + 生成器 ▾ / 编辑 / 智能 / 删除 + 参数摘要），列来源（导入结构 / ＋ 加列）也在这个 tab 的「列」段。</div>
-  <div>· v1 的「生成器下拉（143 项平铺）」→ 本稿按<b>分类子菜单</b>收口；v1 的「⚙ 高级抽屉」→ <b>列编辑对话框</b>（列名 / 类型 / 生成器只读 / 参数 / 空值率 / 唯一 / 恢复智能默认）。</div>
-  <div>· v1 的「生成 → 预览表 → 导出 CSV·XLSX·Parquet·SQL / 保存草稿 / 持久化」→ 本稿：生成仍只产<b>内存临时表 + 预览</b>（不写库）；<b>生成在中央表头</b>（这张表的动作，带进度条 / 批次 / 取消 / 失败重试），<b>四个出口在右 Dock</b>（作用于当前 tab 那张表，生成前禁用），预览表在中央 tab。</div>
-  <div>· v1 的「导入结构弹窗」→ 本稿「导入结构」对话框（连接 / 库 / schema / 表名，读源库结构）；v1 <b>没有</b>的「追加到既有表」是 v2 的<b>显式</b>出口（选表后主键自增接续表内行数），不与「持久化」混为一路。</div>
-  <div>· v1 的「历史段」→ 本稿**已画**：右 Dock 底部<b>折叠</b>的「生成历史（20）· 用户模板（1）」（默认收起，点标题展开），历史最近 20 条、时间倒序 + 重放 / 删除 / 刷新，生成一次自动落一条，失败行显示原因；v1 的「保存模板」→ 同一个折叠段里的「用户模板」（「保存为模板…」对话框只问名字 + 每行「应用 / 删除」）。默认收起是因为面板的天天用部分是上面那份表清单。</div>
-  <div>· v1 的「场景模板」→ 本稿**已画**（三个场景：「场景模板」= 中央表头下拉选 6 套内置模板；「场景工作副本」= 选完先看清单、调关系，再生成；「场景结果」= 一次产多张表，<b>一张表一个中央 tab</b>，右 Dock 的「结果表」清单是管理入口）。<b>与 v1 的形态差异是有意的</b>：v1 的模板对话框是「选一个模板 → 把列定义填进草稿」，一次只服务一张表；v2 是「选一套模板 → 拿回工作副本 → 后台一次生成模板里的**全部表**（不写库）」，结果表是一组（`results`），每张结果表对应一个 tab、标题就是表名 + 行数。场景任务与批量落库的进度量纲是**张表**（`2 / 4 张表` / `1 / 3 张表`），不是批次 / 行——面板按任务种类切文案。</div>
-  <div>· <b>本轮改版（分权与状态单点）</b>：右 Dock 收回「管理表」——表清单（唯一入口：表名 · 行数 · 状态点，点一行切 / 开它的 tab）+ 出口组 + 折叠的历史 / 模板；中央 tab 拿回「这张表的设计与生成状态」——表名 / 行数 / 种子 / 语言、生成、进度条与取消、失败原因与重试、列、预览、跨表后果。状态单点：<b>进度条 / 批次文案 / 取消 / 失败原因只画一处</b>——单表任务在中央表头，集合任务（场景）在右 Dock 场景清单下（量纲是「张表」），两者互斥；清单行只给状态点与百分比（`◐ orders 40%`）。单表生成在中央、多表生成（「生成 N 张表 / 退出场景」）在右 Dock——同一时刻只出现一个「生成」，不会分不清生单表还是生一批。出口反馈（落库 / 导出成功或失败）就地给在出口按钮下面。</div>
-  <div>· 场景表之间的**引用关系**已从「手写约定」升级为**模型化引用**（§9-I11 已落实）：关系声明在子表的列上（`ColumnDependency::referenced`，S1 由 `foreign_key` 改名），取值域由父列自增参数 + 父表行数**算出**（不读已落地数据）；内置 6 套模板的 24 处引用都改成声明，blog 顺带补上原本缺失的父表 `users`。面板上就是<b>清单行下的 `↳` 子行</b>（挂在子表那行，行尾 `✕` 删关系）+「＋ 加关系」对话框，子行尾的 `1..1,000` 就是算出来的域；结果表清单里的 `⚠ 引用的表未落库` 也来自同一份关系数据。</div>
-  <div>· <b>工具栏（本轮新增）</b>：Mock 生成标题栏下方一排<b>纯图标</b>操作（hover 提示走 title）——「＋ 新增 Mock 表」每次点击清单底部加一条选中记录并开一个中央 tab（表名 / 行数 / 列在 tab 里配）；「⇄ 引用数据库结构」面板内弹连接列表选来源（只读结构不读数据）；「▦ 新增场景」从 0 张表开始建工作副本；「⟳ 刷新」重读清单与生成状态。工具栏只管「建 / 引 / 生 / 刷」四件事，<b>生成</b>动作仍只在中央表头（单表）与场景清单（多表）出现，不与工具栏重叠（保持「同一时刻只出现一个生成」）。</div>
+  <div><b>这一版的模型口径（v5：工作集 / 场景 / 表 三层）</b></div>
+  <div>· <b>表是唯一设计单元</b>：行数 / 种子 / 语言 / 列 / 关系全在表上。<b>场景是表的分组</b>，只持有「引用哪些表」，不持有表定义——所以一张表能被多个场景用，定义只有一份（中央①表名下那行「所属场景」就是这件事）。<b>工作集只有一套</b>，就是全部设计的表，没有“切换 / 多套”这回事；所有表都设计在里面，场景只是对它分组。</div>
+  <div>· <b>场景 = 落库 schema</b>：写到库时 `CREATE SCHEMA IF NOT EXISTS "订单域"` 再 `CREATE OR REPLACE TABLE "订单域"."orders"`。同名表覆盖不加序号（数据库有更新语义）；文件名才加 <code>(2)</code>（文件系统没有更新语义）。</div>
+  <div>· <b>默认场景兜底</b>：不存在「没有场景的表」。新表未指定时进默认场景，所以空场景本质也是一种场景——见顶部「空场景」按钮。</div>
+  <div>· <b>三层落点</b>：定义在 <code>project.db</code>（十几行，只是描述）；生成结果在 <code>memory.main.temp_mock_*</code>（真数据、进程级、落库成功即清）；落库后才在 <code>analytics.duckdb</code> 里成为持久数据。</div>
+  <div>· <b>右栏四块，自上而下</b>：① <b>工具栏</b>（＋ 表 / ＋ 场景 / 搜索框，就一行）② <b>工作集</b>（<b>全部设计的表</b>；勾选场景后只显示该场景的表；可多选表，选中 ≥2 张出现「多选出口条」：写到库 / 草稿箱 / 导出）③ <b>场景集</b>（所有场景名，可多选场景，选中后出现「多选出口条」，同时反向过滤工作集；<b>每行 hover 出 ✎ 编辑 / ✕ 删除</b>）④ <b>历史</b>（定高）。</div>
+  <div>· <b>场景行的四个热区</b>：☑ 管过滤与批量出口，✎ 打开编辑框（改名 / schema 名 / 备注），✕ 打开同一个框并展开删除确认（含「同时删除分析库 schema」非默认勾选）。图标 hover 才显形，避免按钮墙；删场景只删引用，表仍在工作集里。</div>
+  <div>· <b>没有“工具集”这一层</b>：上一版把表清单单独放一个“工具集”区，等于工作集和工具集各画一遍表。现在表清单就是工作集的正文，工具栏只放三个控件。</div>
+  <div>· <b>场景的勾选一物两用</b>：既决定工作集区显示哪些表（0 个 = 全部；1 个 = 该场景；多个 = 并集），也决定多选出口条作用于哪些场景。</div>
+  <div>· <b>出口三个粒度，按对象分落点</b>：单表 → 中央底部出口栏；多选表 → 工作集区底部；多选场景 → 场景集区底部。三处同一套 sink、同样三件（写到库 / 草稿箱 / 导出），落库都按场景建 schema。</div>
+  <div>· <b>场景集每行只放一个出口入口，不是三个按钮</b>：300px 宽度摆三个按钮会变成按钮墙，且未生成时全是禁用噪音。一个 ⤓ 点开就是「写到库 / 存草稿箱 / 导出文件」，标题写明作用范围与 schema 落点。</div>
+  <div>· <b>「全部表」不是场景，是视图</b>：所以它做成工具集标题行的分段开关（本场景 / 全部表），不混进场景集。选「全部表」时表清单显示整池，此时出口逐表走中央底部。</div>
+  <div>· <b>勾选子集的出口走「选中 ▾」</b>，挂在生成按钮旁，不单列区块——否则出口会有四处（中央、场景行、勾选、选中菜单），口径就散了。</div>
+  <div>· <b>中央四段 + 出口栏</b>：① 表名（含临时表名、状态、所属场景）② 表级参数（行数 / 种子 / 语言 / 唯一主键 + 进度 / 失败）③ 列构造（一行一列）④ 数据预览（撑满剩余）。底部固定<b>单表出口栏</b>：存草稿箱 / 导出文件 / 写到库。</div>
+  <div>· <b>出口按对象分落点</b>：单表 → 中央底部三件；多表 → 右栏「批量出口（作用于勾选的表）」。<b>三个出口等权，落库不是必须</b>——生成完只导出 CSV 是正常路径，不做「未落库」这种待办提示。</div>
+  <div>· <b>关系口径</b>：定义写在子列上，<b>作用域是本工作集</b>；<b>生成的作用域是场景</b>。引用的父表不在当前场景时，生成前提示「一并加入 / 用独立取值」，不静默降级（这是旧版 P2 缺陷的正解）。关系是逻辑关系，落库不建外键。</div>
+  <div>· <b>与上一版的差别</b>：上一版把工作集当 catalog（多套、可切换），场景并进工作集（两层）；这版纠正为<b>工作集唯一 + 场景多套</b>（三层：池子 / 分组 / 表），表可复用、落库有 schema 命名空间。右栏四区顺序按「工作集 → 场景集 → 工具集 → 历史」，出口收敛到两个对象级落点（单表→中央，场景→行尾）。</div>
 </div>
 
 <script>
@@ -1001,79 +870,60 @@ function toggleTheme(){
   const html = document.documentElement;
   html.dataset.theme = html.dataset.theme === 'dark' ? 'light' : 'dark';
 }
+const DIALOGS = { 'column':'ov-column', 'relation':'ov-relation', 'scene-edit':'ov-scene' };
+const SD_TEXT = { new:'设计', run:'生成中', done:'已生成', land:'已落库' };
+function sdMap(scn){
+  if (scn === 'empty') return {};
+  if (scn === 'running') return { orders:'run', users:'land', order_items:'new' };
+  if (scn === 'design' || scn === 'gen-menu' || scn === 'column' || scn === 'relation' || scn === 'scn-menu' || scn === 'scene-edit')
+    return { orders:'new', users:'land', order_items:'new' };
+  return { orders:'done', users:'land', order_items:'done' };
+}
+function paint(scn){
+  const empty = scn === 'empty';
+  const picked = empty ? [] : (scn === 'design' ? ['orders'] : ['orders','order_items']);
+  const state = sdMap(scn);
+  let n = 0;
+  document.querySelectorAll('#app .lrow[data-t]').forEach(r => {
+    const t = r.dataset.t;
+    const on = picked.includes(t);
+    if (on) n++;
+    const p = r.querySelector('.pick');
+    if (p) { p.textContent = on ? '☑' : '☐'; p.classList.toggle('on', on); }
+    const sd = r.querySelector('.sd');
+    const st = state[t];
+    if (sd) {
+      if (st) { sd.className = 'sd ' + st; sd.textContent = SD_TEXT[st]; }
+      else { sd.className = 'sd'; sd.textContent = ''; }
+    }
+  });
+  const total = empty ? 0 : 4;
+  document.getElementById('toolHint').textContent = '勾选 ' + n + ' / ' + total;
+  const scope = document.getElementById('wsScope');
+  if (scope) scope.textContent = empty ? '默认场景（空）' : (scn === 'design' ? '全部设计的表' : '订单域 · 3 张');
+  const btn = document.getElementById('runBtn');
+  if (btn) btn.textContent = n === 0 ? '生成' : (n === 1 ? '生成 orders' : '生成 ' + n + ' 张');
+}
+function togglePick(){
+  document.getElementById('tblPick').classList.toggle('show');
+}
+function toggleDel(){
+  const z = document.getElementById('delZone');
+  const b = document.getElementById('delBtn');
+  const on = z.classList.toggle('show');
+  b.textContent = on ? '确认删除' : '删除场景…';
+  b.classList.toggle('danger', on);
+}
 function setScene(name){
   const app = document.getElementById('app');
   app.dataset.scn = name;
   document.querySelectorAll('.scn').forEach(b => b.classList.toggle('on', b.dataset.go === name));
-  document.getElementById('ov-column').classList.toggle('show', name === 'column');
-  document.getElementById('ov-generator').classList.toggle('show', name === 'generator');
-  document.getElementById('ov-constraint').classList.toggle('show', name === 'constraint');
-  document.getElementById('ov-relation').classList.toggle('show', name === 'relation');
-  document.getElementById('ov-table-edit').classList.toggle('show', name === 'edit-table');
+  Object.entries(DIALOGS).forEach(([s, id]) => document.getElementById(id).classList.toggle('show', name === s));
+  paint(name);
 }
-setScene('empty');
+setScene('design');
 
-// ── Mock 面板工具栏（纯图标 + hover 提示；title 属性即提示）──
-// ＋ 新增 Mock 表：清单底部加一条选中记录 + 中央开「Mock · 新表」tab（表名 / 行数 / 列可配）
-let mockSeq = 0;
-function newMockTable(){
-  mockSeq++;
-  const name = 'mock_table_' + mockSeq;
-  // 清单加记录（单表态的那份 .lst.no-scenario）
-  const lst = document.querySelector('#dockRight .lst.no-scenario');
-  if (!lst) return;
-  const row = document.createElement('div');
-  row.className = 'lrow sel';
-  row.innerHTML = '<span class="name grow">' + name + '</span><span class="hint">1000 行</span><span class="st st-new">未生成</span>';
-  lst.appendChild(row);
-  // 中央开 tab：旧激活 tab 让位，新 tab 插到现有 Mock tab 之后（一张表一个 tab）
-  const tabs = document.querySelector('.tabs');
-  const prev = tabs.querySelector('.tab.on');
-  if (prev) prev.classList.remove('on');
-  const ref = Array.from(tabs.children).find(c => c.textContent.includes('Mock'));
-  const tab = document.createElement('div');
-  tab.className = 'tab on hide-in-result';
-  tab.innerHTML = 'Mock · ' + name + ' <span class="x">✕</span>';
-  if (ref && ref.nextSibling) tabs.insertBefore(tab, ref.nextSibling);
-  else tabs.appendChild(tab);
-  // 表头同步新表名，切回单表态
-  const nameInp = document.querySelector('.camp-head input[aria-label="目标表名"]');
-  if (nameInp) nameInp.value = name;
-  setScene('empty');
-  document.getElementById('mockToolHint').textContent = (mockSeq + 1) + ' 张草稿';
-}
-// ⇄ 引用数据库结构：面板内弹连接列表（选一个读它的库表结构 → 进导入态）
-function toggleConnPop(){
-  const pop = document.getElementById('connPop');
-  pop.style.display = pop.style.display === 'none' ? 'flex' : 'none';
-}
-function importConn(conn){
-  document.getElementById('connPop').style.display = 'none';
-  const nameInp = document.querySelector('.camp-head input[aria-label="目标表名"]');
-  if (nameInp) nameInp.value = 'orders';
-  setScene('imported');  // 导入态：结构已读进草稿（列来源「导入结构」）
-}
-// ▦ 新增场景：从 0 张表开始的工作副本（scene-blank 态）
-function newScene(){ setScene('scene-blank'); }
-// ⟳ 刷新：原型占位（真实实现重读清单与生成状态）
-function refreshMock(){
-  const hint = document.getElementById('mockToolHint');
-  hint.textContent = '已刷新';
-  setTimeout(() => { hint.textContent = (mockSeq + 1) + ' 张草稿'; }, 800);
-}
-// 搜索：按表名过滤清单行（原型演示；实现侧走 list 委托过滤）
-const mockSearch = document.getElementById('mockSearch');
-if (mockSearch) mockSearch.addEventListener('input', () => {
-  const q = mockSearch.value.trim().toLowerCase();
-  document.querySelectorAll('#dockRight .lrow').forEach(r => {
-    const name = r.querySelector('.name');
-    const hit = !q || (name && name.textContent.toLowerCase().includes(q));
-    r.style.display = hit ? '' : 'none';
-  });
-});
-
-// 右 Dock 可拖拽调宽（左边缘抓手）：宽度落在 220..620px，中央区跟着让位。
-// v2 里这段由 gpui-component 的 DockSkin 提供（resize-handle-right + 拖拽改 Dock 尺寸）。
+// 右栏拖宽
 const dockRight = document.getElementById('dockRight');
 const dockGrip = document.getElementById('dockGrip');
 let dragging = false, dragX = 0, dragW = 0;
@@ -1083,7 +933,7 @@ dockGrip.addEventListener('mousedown', e => {
 });
 window.addEventListener('mousemove', e => {
   if (!dragging) return;
-  const w = Math.min(620, Math.max(220, dragW - (e.clientX - dragX)));
+  const w = Math.min(600, Math.max(260, dragW - (e.clientX - dragX)));
   dockRight.style.width = w + 'px';
 });
 window.addEventListener('mouseup', () => { dragging = false; dockGrip.classList.remove('on'); });

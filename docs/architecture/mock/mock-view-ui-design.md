@@ -3,6 +3,11 @@
 > 状态：**设计稿（待验收）**——本方案只审查与设计，未改任何代码。
 > 审查基线：本地 `main`（`521b3069`，mock_view 拆分合入后）`crates/mock/src/mock_view/` 9 文件。
 > 规范依据：`.agents/skills/gpui-kit-dev/SKILL.md`（组件选型禁手搓 / 主题取色零裸色 / 键盘可达 / 容器层组件标准件 / 0.8.1 组件清单）。
+>
+> **路径与行号口径（2026-12-22 注）**：本文是**按轮追加的改造记录**，正文里的
+> `detail.rs` / `generator_library.rs` / `panel/render.rs` 是各轮当时的单文件，现已全部是目录
+> （`detail/`、`generator_library/`、`panel/render/`，`detail.rs:1262` 这类**行号证据一律失效**）。
+> 查符号现在的位置：在 `crates/mock/src/mock_view/` 内按符号名 Grep，不要按本文行号跳转。
 
 ## 一、审查范围与基线
 

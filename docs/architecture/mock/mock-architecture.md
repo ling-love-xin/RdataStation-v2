@@ -13,7 +13,7 @@
 | --- | --- | --- |
 | I1 只进分析引擎 | 全 crate 无任何写源库路径；目标只有内存临时表与项目分析库 | 代码扫描 + `README` 硬约束 #2 |
 | I2 可复现 | 同 `seed` + 同配置 → 逐值相同的序列 | 集成测试 `generate_is_reproducible_with_same_seed` |
-| I3 SQL 经构造器 | DDL/DML/DQL 由 `SqlEngine` 生成，消除字符串拼接注入面 | `engine.rs` 模块头注释 + 代码评审点 |
+| I3 SQL 经构造器 | DDL/DML/DQL 由 `SqlEngine` 生成，消除字符串拼接注入面 | `engine/` 模块头注释 + 代码评审点 |
 | I4 临时表可识别 | 生成产物一律 `temp_mock_*` 前缀并注册到 engine 的临时表管理器 | `TEMP_MOCK_PREFIX` 常量 + `register_temp_table` |
 | I5 生成不写库 | 「生成」只产内存临时表 + 预览；落库只能由显式出口触发 | 视图测试 `generate_produces_preview_without_touching_sinks` + 装配测试 `generate_does_not_write_analysis_db` |
 | I6 出口不覆盖 | 「持久化」遇同名表报错；「追加」只追加；两者都不 DROP / 不重写既有数据 | 装配测试 `persist_creates_table_and_rejects_second_run`（断言既有 50 行未变） |
@@ -209,13 +209,18 @@ ImportSchemaInput{ conn_id, database, schema, tables, connection_type }
 
 | 出口 | 目标 | 语义 | 生命周期 |
 | --- | --- | --- | --- |
-| `export(Csv/Parquet/Xlsx)` | 调用方指定路径 | DuckDB `COPY`（Xlsx 经 JSON 中转） | 文件 |
+| `export(Csv/Parquet/Xlsx)` | 调用方指定路径 | DuckDB `COPY ... (FORMAT CSV / PARQUET / XLSX, HEADER)`（Xlsx 由 DuckDB 原生写出，**不经 JSON 中转**） | 文件 |
 | `export(SqlInsert)` | 调用方指定路径 | 逐行 `INSERT INTO "<目标表>" ...` 文本（`insert_statements`） | 文件（供外部执行） |
 | `export(Table)` | 内存库 | `CREATE TABLE AS SELECT`，并 DROP 临时表（**仅限内存库**，不用于分析库） | 表 |
-| `save_to_scratchpad` | `{目录}/mock_{base}_{时间戳}.{ext}` | 目录由调用方给（v2 = `{项目}/mock/`）；返回落盘路径 | 项目文件 |
-| `persist_as_asset` | 内存库 | CTAS + DROP 临时表，返回 `(表名, 行数, 列数)`（**建表在内存库内**；写项目分析库的是装配层的 `write_temp_table_to_database`） | 表（内存库；供不需要落文件的调用方） |
-| `insert_statements`（仅导出脚本用） | 返回 INSERT 文本 | **落库已不再用它**（见 `write_temp_table_to_database`）；保留给「导出 SQL 脚本」那个出口 | 内存字符串 |
-| `write_temp_table_to_database`（落库路径） | 目标 DuckDB 文件库 | `ATTACH` 目标库 → （建表）→ `INSERT ... SELECT` → `DETACH`；数据全程在 DuckDB 内部流动 | 表 |
+| `save_to_scratchpad` | `{目录}/{表名}.{ext}` | 文件名与用户写的表名**逐字一致**（不加 `mock_` 前缀、不掺时间戳；仅 Windows 非法字符换 `_`）；同名已存在则 `{表名} (2).{ext}`、`(3)`… 递增，绝不覆盖；目录由调用方给（v2 = `{项目}/scratchpad/mock/`）；返回落盘路径 | 项目文件 |
+| `insert_statements`（仅导出脚本用） | 返回 INSERT 文本 | **落库已不再用它**（见下）；保留给「导出 SQL 脚本」那个出口 | 内存字符串 |
+| `write_temp_table_to_database`（引擎内保留） | 目标 DuckDB 文件库 | `ATTACH` 目标库 → （建表）→ `INSERT ... SELECT` → `DETACH`；**装配层落库已不走它**，见下 | 表 |
+
+> **落库实际路径（2026-12-10 起，`mock_generator::land_temp_table`）**：不再 `ATTACH` 直写——项目分析库由
+> 进程根连接独家持有，mock 自己的内存实例 `ATTACH` 同一文件必报「另一个程序正在使用此文件」（实测）。
+> 现为：`COPY` 出中转 parquet（进程临时目录）→ 在**分析库根会话**里 `CREATE TABLE "<目标>" AS SELECT * FROM
+> read_parquet('…')`（追加则 `INSERT INTO "<目标>" (列…) SELECT 列… FROM read_parquet('…')`）→ 删中转 →
+> 删临时表。成败都删中转文件，失败不删临时表（重试还要它）。
 
 > `insert_statements` 要求**调用方不持有内存库连接锁**：内存库是 `Mutex<Connection>`，同线程重入加锁会死锁
 > （本轮真实撞到过一次：`export(SqlInsert)` 先取 `conn` 再调它）。因此 `export` 的 SqlInsert 分支提前返回、不取锁。
@@ -243,9 +248,9 @@ ImportSchemaInput{ conn_id, database, schema, tables, connection_type }
 
 | 出口 | 步骤（均在工作线程上执行） |
 | --- | --- |
-| 持久化为项目分析库表 | 任务 `Persist(info)`：查既有表（同名 → `Err` 含「已存在」，引导追加）→ 直写建表 + 写行（`ATTACH` → `CREATE TABLE`（列名走 `sanitize_identifier`，与临时表列名同一算法）→ `INSERT ... SELECT` → `DETACH`；插入失败只回滚**本次刚建的表**）→ 返回表内行数 |
-| 追加到既有表 | 任务 `AppendTo(表)`：生成 + 校验列 + 直写追加在同一次任务里完成（阶段先 `Generating` 后 `Writing`） |
-| 保存到草稿箱 | 任务 `Scratchpad(info)`：项目根由宿主在**提交前**解析（工作线程碰不了 `Shared`）→ `save_to_scratchpad`（时间戳命名）→ 返回文件路径 |
+| 持久化为项目分析库表 | 任务 `Persist(info)`：查既有表（同名 → `Err` 含「已存在」，引导追加）→ `land_temp_table`：`COPY` 出中转 parquet → 分析库根会话 `CREATE TABLE "<目标>" AS SELECT * FROM read_parquet(…)`（列名走 `sanitize_identifier`，与临时表列名同一算法；表名取 `info.table_name` 原样加引号）→ 删中转 → 删临时表 → 返回表内行数 |
+| 追加到既有表 | 任务 `AppendTo(表)`：生成 + 校验列 + 直写追加在同一次任务里完成（阶段先 `Generating` 后 `Writing`）；写前对 `unique: true` 的列做撞值预检（撞了整批拒绝） |
+| 保存到草稿箱 | 任务 `Scratchpad(info)`：项目根由宿主在**提交前**解析（工作线程碰不了 `Shared`）→ `save_to_scratchpad`（文件名 = 表名，撞名加序号）→ 返回文件路径 |
 | 另存为 | 系统保存对话框（`prompt_for_new_path`，异步回传；默认文件名取**当前结果表**）→ 任务 `Export{info}`：`MockEngine::export` |
 | 落库关系里的表（批量） | 任务 `PersistAll(Vec<MockGenInfo>)`：**依次**走「新建」语义（同名跳过并报出），成功的保留（不回滚别人的表）；进度按「张表」 |
 
@@ -459,8 +464,8 @@ SchemaRequest{conn_id, catalog, schema, table}
 | 集成（引擎） | `crates/mock/tests/mock_engine_tests.rs` | 41 | 公开 API 端到端：生成 / 预览 / **按列重排取样（全局前 N 行 + 内存库忙时非阻塞回落 `None`）** / 映射 / **取消令牌**（预置位令牌报已取消；新建令牌不受影响） / 类型串（含带修饰的形状 + DECIMAL 两参解析） / 五种导出 / 持久化 / 草稿目录 / 模板 / 场景；**取值覆盖**：时间 / 日期 / 十进制列在预览与 SQL 导出里都有值（不是 NULL）、非法参数在生成前被拦且拦完内存库仍可用；**跨库直写**：建表（含中文列名）/ 追加 / 同名建表不删既有数据 / 失败回滚 + 解挂；**集合类参数**：空集合与全零权重生成前拦住 / 填了就能生成且取值来自集合；**S5 场景可复现**：同 seed 两次生成逐表逐列一致 / 不同 seed 数据不同 |
 | 单元（engine 侧共用渲染） | `crates/engine/src/duckdb/value_text.rs` + `row_to_arrow.rs` | 3 + 3 | `value_text`：时间戳 / 日期 / 时间 / 区间 / 二进制 / 容器 / NULL 的文本渲染；`row_to_arrow`：时间与十进制不再变 NULL、容器给文本、真 NULL 仍是 NULL |
 | 集成（临时表清理） | `crates/mock/tests/temp_table_cleanup.rs` | 2 | 清掉本进程全部 mock 临时表（幂等）；同名重复生成只留一张。**独立进程**：清理是进程级动作，与并行用例互相踩 |
-| 集成（装配） | `crates/workbench/tests/mock_generator.rs` | 12 | 生成不写分析库；新建 → 同名拒绝（不覆盖）；追加接续主键（`MAX(id)=100` 且无重复）；追加目标不存在 / 缺列的中文错误；**大行数一次落库（20k）**；**目标表多出的列走默认值**；CSV 导出表头；草稿箱无项目拒绝 + 有项目落 `{项目}/mock/`；连接默认库 / schema 预填；类型串映射 |
-| 集成（后台任务） | `crates/workbench/tests/mock_jobs.rs` + `mock_job_cancel.rs` | 11 + 1 | 提交即返回 + 进度可读 + 结果一次性取回 + 生成不写库；并发提交被拒且结束后可恢复；追加任务回表内总行数；**出口**：`Persist` 建表回行数 / 同名表回可读错误不覆盖 / `Export` 写出 CSV（表头 + 行数）/ `Scratchpad` 无项目报错 + 有项目落 `{项目}/mock/`；**场景模板**：一键生成多张临时表（逐表带预览与列定义）/ 逐表进度 / 不写库（连 `db_path` 都不需要）/ 结果能各自落库（表名取自结果而非草稿）；**切项目清理**（宿主入口）；**取消**在批次边界中断并回可读错误（每任务一个令牌，任务间不串） |
+| 集成（装配） | `crates/workbench/tests/mock_generator.rs` | 12 | 生成不写分析库；新建 → 同名拒绝（不覆盖）；追加接续主键（`MAX(id)=100` 且无重复）；追加目标不存在 / 缺列的中文错误；**大行数一次落库（20k）**；**目标表多出的列走默认值**；CSV 导出表头；草稿箱无项目拒绝 + 有项目落 `{项目}/scratchpad/mock/`；连接默认库 / schema 预填；类型串映射 |
+| 集成（后台任务） | `crates/workbench/tests/mock_jobs.rs` + `mock_job_cancel.rs` | 11 + 1 | 提交即返回 + 进度可读 + 结果一次性取回 + 生成不写库；并发提交被拒且结束后可恢复；追加任务回表内总行数；**出口**：`Persist` 建表回行数 / 同名表回可读错误不覆盖 / `Export` 写出 CSV（表头 + 行数）/ `Scratchpad` 无项目报错 + 有项目落 `{项目}/scratchpad/mock/`；**场景模板**：一键生成多张临时表（逐表带预览与列定义）/ 逐表进度 / 不写库（连 `db_path` 都不需要）/ 结果能各自落库（表名取自结果而非草稿）；**切项目清理**（宿主入口）；**取消**在批次边界中断并回可读错误（每任务一个令牌，任务间不串） |
 | 集成（持久化往返） | `crates/mock/tests/persistence_roundtrip.rs` | 5 | store 读写守恒：列序 / 可空列（`None` 不写成空串）/ 历史排序与 `limit` 截尾 / 级联删除 / 模板四方法；走 `ProjectDatabaseManager` 的真迁移链 |
 | 集成（历史 / 模板） | `crates/mock/tests/history_roundtrip.rs` | 4 | 记录 → 列表 → 详情 → 重放；模板存 ↔ 取 ↔ 应用 ↔ 删；失败原因与 `limit` 截尾；项目根不是目录时的可读错误 |
 
@@ -477,47 +482,47 @@ SchemaRequest{conn_id, catalog, schema, table}
 
 | 设计决策 / 概念 | 代码位置 |
 | --- | --- |
-| I3 SQL 构造器纪律 | `crates/mock/src/engine.rs`（模块头注释 + 全部 DDL/DML/DQL 调用点） |
-| D25/D26 跨库直写与回滚 | `crates/mock/src/engine.rs`（`write_temp_table_to_database` / `TempTableWriteMode`）+ `crates/engine/src/sql/builder.rs`（`build_attach_database` / `build_detach_database` / `build_create_table_in` / `build_drop_table_in` / `build_insert_select`） |
-| D28 集合类参数编辑与前置校验 | `mock_view.rs`（`parse_complex_param` / `complex_param_text` / `split_choice` / `ParamWidget` / `commit_complex_param`）+ `crates/mock/src/engine.rs`（`generator_param_problem`，**生成前的唯一闸门**：集合 / 区间 / 时间区间 / 权重） |
-| D35 一表一 tab | `mock_view.rs`（`DetailTarget` / `MockDetailView::target`·`tab_label` / `BasePanel::set_active` → `MockPanel::focus_table` / `open_detail_for`·`open_table_detail` / 结果表清单点行 / 结果表 tab 的只读列 `render_result_columns`）+ `crates/workbench/src/view/workspace.rs`（`Shared.mock_details` 按 key 去重开 tab）+ `panels/shared.rs`（句柄表与宿主命令签名） |
-| D33 参数护栏与 panic 围栏 | `crates/mock/src/engine.rs`（`generator_param_problem` / `datetime_range_problem` / `date_range_problem`；`get_conn` 遇锁毒化复用连接并 `warn`）+ `crates/mock/src/schema_map.rs`（文本兜底 `Sentence{1,3}`）+ `crates/workbench/src/services/mock_jobs.rs`（`run_job_catching` = `catch_unwind` 兜住 panic → 一次任务失败） |
-| D41 分布族与时序实现 | `crates/mock/src/generators.rs`（`standard_normal` / `gamma_sample` + `Poisson` / `Exponential` / `Pareto` / `Beta` / `Binomial` / `TimeSeries` 分支）+ `crates/mock/src/engine.rs`（分布参数的生成前护栏）+ `tools/gen_mock_generator_catalog.py`（标签 / 参数 / 默认值） |
-| D42 列级工作日历 | `crates/mock/src/models.rs`（七个日期生成器上的日历字段 + 构造器 `date_time` / `date` / `date_time_between`）+ `crates/mock/src/generators.rs`（`WorkCalendar`：`is_work_day` / `snap_forward` / `work_days_between` / `nth_work_day`、`WorkHours`（含跨零点采样）、`CalendarArgs`、`advance_work_days`、`datetime_with_calendar` / `datetime_between_with_calendar`、`iso_key` / `key_to_date` / `parse_hour_minutes`）+ `crates/mock/src/engine.rs`（`work_calendar_problem` / `work_hours_problem` / `work_days_step_problem` / `MAX_CALENDAR_DATES`）+ `crates/mock/src/mock_view.rs`（`work_week_text`、日历参数提示与摘要过滤）+ `crates/mock/src/schema_map.rs`·`templates.rs`（构造器接默认）+ `tools/gen_mock_generator_catalog.py`（标签 / 默认值） |
-| D34 值 → 文本唯一实现 | `crates/engine/src/duckdb/value_text.rs`（`display_text` / `timestamp_text` / `date_text` / `time_text` / `interval_text` / `blob_hex`）+ `row_to_arrow.rs`（非原生类型走 `display_text`）+ `crates/mock/src/engine.rs`（`value_to_sql_literal` 补时间 / 十进制 / 二进制 / 大整数） |
-| 列名净化一致性 | `crates/mock/src/engine.rs`（`sanitize_identifier` + `build_create_table_ddl` 与 `safe_col_names` 同算法）+ `crates/workbench/src/services/mock_generator.rs`（`column_def_infos`，落地侧同口径） |
-| I26 预览重查取样（排序 / 行数档） | `crates/engine/src/sql/builder.rs`（`build_select_ordered`：列名当标识符加引号）+ `sql/engine.rs`（`SqlEngine::build_select_ordered`）+ `crates/mock/src/engine.rs`（`read_select` 抽取 / `read_sample_preview` / `try_preview_sample`）+ `crates/mock/src/mock_view.rs`（`PreviewSort` · `PreviewCache` + `MockPanel::{preview_for,preview_limit,set_preview_limit,sort_preview,refresh_preview_sample*}` / `PREVIEW_LIMIT_CHOICES` / `render_preview_limit_menu` / `PreviewSnapshot` / `PreviewTableDelegate::{new,map_sort,set_preview,perform_sort,render_th,context_column}` / `preview_sort_menu_item`·`preview_cell_tooltip` / `ui::PREVIEW_TOOLTIP_MAX_WIDTH`）+ `crates/workbench/src/services/mock_generator.rs`（`preview_sample`）+ `crates/workbench/src/components/mock_host.rs`（`MockHost::preview_sample`） |
-| 字段区列搜索 | `crates/mock/src/mock_view.rs`（纯函数 `column_matches`（四个靶子 + 多词 AND） + `MockPanel::column_filter_input`·`column_filter_query`·`render_column_filter`（懒创建 + `cx.subscribe` 搜索词变化重画）+ `MockDetailView::visible_columns`（渲染与断言同一处，筛选计数也从它来）+ `render_fields` 的筛选空态 / `render` 表头行的计数与输入框 + `ui::COLUMN_FILTER_WIDTH`） |
-| D36/D37 取消重发与不等锁清理 | `mock_view.rs`（`poll_job` 的 Running 分支重发 `cancel_job`；`job_project` 记提交时的项目并在 `finish_job` 里做归属告知与历史抉择）+ `mock_view.rs::MockPanel` / `crates/workbench/src/panels/shared.rs`（`pending_temp_cleanup`）+ `crates/mock/src/engine.rs`（`try_clear_temp_tables`）+ `crates/engine/src/duckdb/manager.rs`（`try_drop_in_memory_temp_tables`）+ `crates/workbench/src/components/{project_host,mock_host}.rs`（切项目不等锁 / 收尾重试）+ `crates/workbench/src/view/`（启动取锁 → `read_only`）。**S4 起取消令牌在引擎侧**：`engine.rs::new_cancel_token` + `mock_jobs` 槽与 `Job` 各持一个 `Arc<AtomicBool>` |
-| D27 临时表清理 | `crates/engine/src/duckdb/temp_table.rs`（`TempTableSource::prefixes` / `list_by_source` / `drop_by_source`）+ `manager.rs`（`in_memory_temp_tables` / `drop_in_memory_temp_tables`）+ `crates/mock/src/engine.rs`（`clear_temp_tables` / `temp_tables`）+ `crates/workbench/src/components/project_host.rs`（切项目时清理 + 面板作废 + **重读候选清单**）+ `mock_view.rs`（`forget_generated` 清结果与项目级清单） |
-| D1/D2 内存临时表与命名 | `crates/mock/src/engine.rs`（`TEMP_MOCK_PREFIX` / `get_db` / `sanitize_table_name`） |
-| 生成批次与取消 | `crates/mock/src/engine.rs`（`BATCH_SIZE` / `new_cancel_token` / `generate_with_progress`——取消是**任务级令牌**，S4） |
-| 生成器实现（143 变体） | `crates/mock/src/generators.rs`（`generate_cell`；分布类另有三个助手：`standard_normal`（Box-Muller）/ `gamma_sample`（Marsaglia-Tsang）/ 逆变换内联在各分支） |
+| I3 SQL 构造器纪律 | `crates/mock/src/engine/`（模块头注释 + 全部 DDL/DML/DQL 调用点） |
+| D25/D26 跨库直写与回滚 | `crates/mock/src/engine/`（`write_temp_table_to_database` / `TempTableWriteMode`）+ `crates/engine/src/sql/builder.rs`（`build_attach_database` / `build_detach_database` / `build_create_table_in` / `build_drop_table_in` / `build_insert_select`） |
+| D28 集合类参数编辑与前置校验 | `mock_view/`（`parse_complex_param` / `complex_param_text` / `split_choice` / `ParamWidget` / `commit_complex_param`）+ `crates/mock/src/engine/`（`generator_param_problem`，**生成前的唯一闸门**：集合 / 区间 / 时间区间 / 权重） |
+| D35 一表一 tab | `mock_view/`（`DetailTarget` / `MockDetailView::target`·`tab_label` / `BasePanel::set_active` → `MockPanel::focus_table` / `open_detail_for`·`open_table_detail` / 结果表清单点行 / 结果表 tab 的只读列 `render_result_columns`）+ `crates/workbench/src/view/workspace.rs`（`Shared.mock_details` 按 key 去重开 tab）+ `panels/shared.rs`（句柄表与宿主命令签名） |
+| D33 参数护栏与 panic 围栏 | `crates/mock/src/engine/`（`generator_param_problem` / `datetime_range_problem` / `date_range_problem`；`get_conn` 遇锁毒化复用连接并 `warn`）+ `crates/mock/src/schema_map.rs`（文本兜底 `Sentence{1,3}`）+ `crates/workbench/src/services/mock_jobs.rs`（`run_job_catching` = `catch_unwind` 兜住 panic → 一次任务失败） |
+| D41 分布族与时序实现 | `crates/mock/src/generators/`（`standard_normal` / `gamma_sample` + `Poisson` / `Exponential` / `Pareto` / `Beta` / `Binomial` / `TimeSeries` 分支）+ `crates/mock/src/engine/`（分布参数的生成前护栏）+ `tools/gen_mock_generator_catalog.py`（标签 / 参数 / 默认值） |
+| D42 列级工作日历 | `crates/mock/src/models.rs`（七个日期生成器上的日历字段 + 构造器 `date_time` / `date` / `date_time_between`）+ `crates/mock/src/generators/`（`WorkCalendar`：`is_work_day` / `snap_forward` / `work_days_between` / `nth_work_day`、`WorkHours`（含跨零点采样）、`CalendarArgs`、`advance_work_days`、`datetime_with_calendar` / `datetime_between_with_calendar`、`iso_key` / `key_to_date` / `parse_hour_minutes`）+ `crates/mock/src/engine/`（`work_calendar_problem` / `work_hours_problem` / `work_days_step_problem` / `MAX_CALENDAR_DATES`）+ `crates/mock/src/mock_view/`（`work_week_text`、日历参数提示与摘要过滤）+ `crates/mock/src/schema_map.rs`·`templates/`（构造器接默认）+ `tools/gen_mock_generator_catalog.py`（标签 / 默认值） |
+| D34 值 → 文本唯一实现 | `crates/engine/src/duckdb/value_text.rs`（`display_text` / `timestamp_text` / `date_text` / `time_text` / `interval_text` / `blob_hex`）+ `row_to_arrow.rs`（非原生类型走 `display_text`）+ `crates/mock/src/engine/`（`value_to_sql_literal` 补时间 / 十进制 / 二进制 / 大整数） |
+| 列名净化一致性 | `crates/mock/src/engine/`（`sanitize_identifier` + `build_create_table_ddl` 与 `safe_col_names` 同算法）+ `crates/workbench/src/services/mock_generator.rs`（`column_def_infos`，落地侧同口径） |
+| I26 预览重查取样（排序 / 行数档） | `crates/engine/src/sql/builder.rs`（`build_select_ordered`：列名当标识符加引号）+ `sql/engine.rs`（`SqlEngine::build_select_ordered`）+ `crates/mock/src/engine/`（`read_select` 抽取 / `read_sample_preview` / `try_preview_sample`）+ `crates/mock/src/mock_view/`（`PreviewSort` · `PreviewCache` + `MockPanel::{preview_for,preview_limit,set_preview_limit,sort_preview,refresh_preview_sample*}` / `PREVIEW_LIMIT_CHOICES` / `render_preview_limit_menu` / `PreviewSnapshot` / `PreviewTableDelegate::{new,map_sort,set_preview,perform_sort,render_th,context_column}` / `preview_sort_menu_item`·`preview_cell_tooltip` / `ui::PREVIEW_TOOLTIP_MAX_WIDTH`）+ `crates/workbench/src/services/mock_generator.rs`（`preview_sample`）+ `crates/workbench/src/components/mock_host.rs`（`MockHost::preview_sample`） |
+| 字段区列搜索 | `crates/mock/src/mock_view/`（纯函数 `column_matches`（四个靶子 + 多词 AND） + `MockPanel::column_filter_input`·`column_filter_query`·`render_column_filter`（懒创建 + `cx.subscribe` 搜索词变化重画）+ `MockDetailView::visible_columns`（渲染与断言同一处，筛选计数也从它来）+ `render_fields` 的筛选空态 / `render` 表头行的计数与输入框 + `ui::COLUMN_FILTER_WIDTH`） |
+| D36/D37 取消重发与不等锁清理 | `mock_view/`（`poll_job` 的 Running 分支重发 `cancel_job`；`job_project` 记提交时的项目并在 `finish_job` 里做归属告知与历史抉择）+ `mock_view::MockPanel` / `crates/workbench/src/panels/shared.rs`（`pending_temp_cleanup`）+ `crates/mock/src/engine/`（`try_clear_temp_tables`）+ `crates/engine/src/duckdb/manager.rs`（`try_drop_in_memory_temp_tables`）+ `crates/workbench/src/components/{project_host,mock_host}.rs`（切项目不等锁 / 收尾重试）+ `crates/workbench/src/view/`（启动取锁 → `read_only`）。**S4 起取消令牌在引擎侧**：`engine::new_cancel_token` + `mock_jobs` 槽与 `Job` 各持一个 `Arc<AtomicBool>` |
+| D27 临时表清理 | `crates/engine/src/duckdb/temp_table.rs`（`TempTableSource::prefixes` / `list_by_source` / `drop_by_source`）+ `manager.rs`（`in_memory_temp_tables` / `drop_in_memory_temp_tables`）+ `crates/mock/src/engine/`（`clear_temp_tables` / `temp_tables`）+ `crates/workbench/src/components/project_host.rs`（切项目时清理 + 面板作废 + **重读候选清单**）+ `mock_view/`（`forget_generated` 清结果与项目级清单） |
+| D1/D2 内存临时表与命名 | `crates/mock/src/engine/`（`TEMP_MOCK_PREFIX` / `get_db` / `sanitize_table_name`） |
+| 生成批次与取消 | `crates/mock/src/engine/`（`BATCH_SIZE` / `new_cancel_token` / `generate_with_progress`——取消是**任务级令牌**，S4） |
+| 生成器实现（143 变体） | `crates/mock/src/generators/`（`generate_cell`；分布类另有三个助手：`standard_normal`（Box-Muller）/ `gamma_sample`（Marsaglia-Tsang）/ 逆变换内联在各分支） |
 | D7 类型串唯一入口 | `crates/mock/src/schema_map.rs`（`parse_data_type`）+ `lib.rs` re-export |
 | 列名规则与置信度 | `crates/mock/src/schema_map.rs`（`ColumnMapper::exact_rules/suffix/fuzzy/fallback_by_type`） |
-| 模板与场景生成 | `crates/mock/src/templates.rs` + `engine.rs::generate_scenario` + **装配层 `mock_generator::generate_scenario_at`**（逐表补预览；装配层入口） |
+| 模板与场景生成 | `crates/mock/src/templates/` + `engine::generate_scenario` + **装配层 `mock_generator::generate_scenario_at`**（逐表补预览；装配层入口） |
 | 任务/模板持久化 | `crates/mock/src/persistence.rs` + `crates/engine/migrations/project_meta/009_mock_generation.sql` |
 | 生成历史（读 / 重放 / 删除） | `crates/mock/src/history.rs`（后台线程 + 自备 tokio 运行时；宿主经 `MockHost::project_root` 只给项目根）。**S5**：场景运行记**标注**（`RunRecord::scene: SceneRunMark` = scene_id + seed + 场景名 + 模板语言 + 计划行数，不落单表列行）；重放按 scene_id 重取模板 + 套用 seed（`apply_replay` 分支） |
 | 用户模板（存 / 应用 / 删） | 同上（`template_of_draft` / `draft_of_template`；与历史共用两份「列」表公共映射） |
 | D4/D5/D6/D17 装配与追加语义 | `crates/workbench/src/services/mock_generator.rs`（`generate_at_with_progress` / `generate_scenario_at` / `persist_table_at` / `append_table_at` / `export_file` / `save_scratchpad` / `import_columns`；**出口的输入是 `MockGenInfo`，不收草稿**） |
-| D20/D21/D22/D23 后台任务 | `crates/workbench/src/services/mock_jobs.rs`（工作线程 + 槽 + `JobPaths` + `start`/`state`/`take_done`/`cancel`）+ `mock_view.rs`（`MockJobKind` / `MockJobPhase` / `MockJobWatch` + 定时泵 + `poll_job`） |
-| D11/D18/D38 视图归属与两处排版 | `crates/mock/src/mock_view.rs`（`MockPanel` 右 Dock / `MockDetailView` 中央 tab / `MockDraft` / `MockHost`） |
-| 预览表（2026-09-20 改走组件表） | `mock_view.rs`（`PreviewTableDelegate` + `TableDelegate`；`ensure_preview_table` 懒创建 / `sync_preview_table` 在面板通知那一拍推取样）+ `crates/mock/src/ui.rs`（`PREVIEW_ROW_NUMBER_WIDTH`，与结果集同档）+ 组件库 `gpui_kit::component::table`（与 `editor/view/results/grid.rs` 同一套） |
-| D12/D14/D19/D24 对话框与工作副本 | `mock_view.rs`（`open_import_dialog` / `open_column_dialog` / `open_generator_search` / `ColumnDraft` / `generator_menu` / `search_generators` / `GeneratorSearchDelegate`） |
-| D28 集合类参数编辑与前置校验 | `mock_view.rs`（`parse_complex_param` / `complex_param_text` / `split_choice` / `ParamWidget` / `commit_complex_param`）+ `crates/mock/src/engine.rs`（`generator_param_problem`，生成前校验） |
-| D29 表间引用 | `crates/mock/src/models.rs`（`ColumnDependency::referenced` = 唯一构造点；`ReferenceDomain` 域与文案）+ `crates/mock/src/engine.rs`（`resolve_reference_domains` 校验＋算域；`generate_table` 按域采样）+ `crates/mock/src/templates.rs`（`col_ref!` + 24 处声明 + 4 项关系自检）+ `mock_view.rs`（`load_scenario` / `add_relation` / `remove_relation` / `scenario_relations` / `open_relation_dialog`） |
-| D30 批量落库 | `mock_view.rs`（`pending_relation_tables` / `persist_related` / `MockJobKind::PersistAll`）+ `crates/workbench/src/services/mock_jobs.rs`（逐张落 + 按「张表」报进度） |
-| D31 自定义多表 | `mock_view.rs`（`add_draft_to_scenario` / `remove_scenario_table`；工作副本表清单的「删除」与「＋ 加表（当前草稿）」） |
-| D32 编辑表 | `mock_view.rs`（`open_table_dialog` / `apply_table_edit` 改工作副本并重定向入边；`relation_range` 由父列自增参数 + 父表行数算域文案） |
-| D13 生成器目录 | `tools/gen_mock_generator_catalog.py` → `crates/mock/src/generator_catalog.rs` |
+| D20/D21/D22/D23 后台任务 | `crates/workbench/src/services/mock_jobs.rs`（工作线程 + 槽 + `JobPaths` + `start`/`state`/`take_done`/`cancel`）+ `mock_view/`（`MockJobKind` / `MockJobPhase` / `MockJobWatch` + 定时泵 + `poll_job`） |
+| D11/D18/D38 视图归属与两处排版 | `crates/mock/src/mock_view/`（`MockPanel` 右 Dock / `MockDetailView` 中央 tab / `MockDraft` / `MockHost`） |
+| 预览表（2026-09-20 改走组件表） | `mock_view/`（`PreviewTableDelegate` + `TableDelegate`；`ensure_preview_table` 懒创建 / `sync_preview_table` 在面板通知那一拍推取样）+ `crates/mock/src/ui.rs`（`PREVIEW_ROW_NUMBER_WIDTH`，与结果集同档）+ 组件库 `gpui_kit::component::table`（与 `editor/view/results/grid.rs` 同一套） |
+| D12/D14/D19/D24 对话框与工作副本 | `mock_view/`（`open_import_dialog` / `open_column_dialog` / `open_generator_search` / `ColumnDraft` / `generator_menu` / `search_generators` / `GeneratorSearchDelegate`） |
+| D28 集合类参数编辑与前置校验 | `mock_view/`（`parse_complex_param` / `complex_param_text` / `split_choice` / `ParamWidget` / `commit_complex_param`）+ `crates/mock/src/engine/`（`generator_param_problem`，生成前校验） |
+| D29 表间引用 | `crates/mock/src/models.rs`（`ColumnDependency::referenced` = 唯一构造点；`ReferenceDomain` 域与文案）+ `crates/mock/src/engine/`（`resolve_reference_domains` 校验＋算域；`generate_table` 按域采样）+ `crates/mock/src/templates/`（`col_ref!` + 24 处声明 + 4 项关系自检）+ `mock_view/`（`load_scenario` / `add_relation` / `remove_relation` / `scenario_relations` / `open_relation_dialog`） |
+| D30 批量落库 | `mock_view/`（`pending_relation_tables` / `persist_related` / `MockJobKind::PersistAll`）+ `crates/workbench/src/services/mock_jobs.rs`（逐张落 + 按「张表」报进度） |
+| D31 自定义多表 | `mock_view/`（`add_draft_to_scenario` / `remove_scenario_table`；工作副本表清单的「删除」与「＋ 加表（当前草稿）」） |
+| D32 编辑表 | `mock_view/`（`open_table_dialog` / `apply_table_edit` 改工作副本并重定向入边；`relation_range` 由父列自增参数 + 父表行数算域文案） |
+| D13 生成器目录 | `tools/gen_mock_generator_catalog.py` → `crates/mock/src/generator_catalog/` |
 | 宿主桥 | `crates/workbench/src/components/mock_host.rs`（`MockHost` 实现）+ `crates/workbench/src/panels/`（面板构造期创建与句柄登记）+ `crates/workbench/src/view/workspace.rs`（详情 tab 宿主命令：按目标 key 建 tab / 已存在则聚焦） |
-| 四个入口的候选刷新（2026-09-20 补齐） | `crates/workbench/src/panels/shared.rs`（`open_right_panel` 展开 Mock 时自带 `refresh_mock_panel`；`refresh_mock_connections` 给连接变化用）+ `crates/workbench/src/view/`（活动栏 / 命令面板改走 `open_right_panel`）+ `components/nav_host.rs`（`reload_connections`）+ `components/connection_dialog/render.rs`（保存连接后）+ `components/project_host.rs`（连接清册换掉后）+ `crates/mock/src/mock_view.rs`（`refresh_connection_sources` 只刷连接候选，不碰要开分析库的既有表清单） |
-| 视图尺寸与 UI 契约（2026-09-20） | `crates/mock/src/ui.rs`（结构尺寸单一来源；`ROW_HEIGHT` 重导自外壳）+ `workbench_shell::tree::active_bar`（选中标识条）+ `crates/workbench/tests/ui_contract.rs`（两份清单 + 2c 点名表纳入 `mock/mock_view.rs`） |
-| 出口可用性与快捷键（2026-09-20） | `mock_view.rs`（`sinks_ready` = 有结果 + 非只读 + 已打开项目，三个项目级出口的唯一判据与禁用理由；`render_actions` 的两行状态提示 + 底部一句边界）+ `crates/mock/src/commands.rs`（`GenerateMock`）+ `mock_view.rs`（`MockDetailView::on_generate_key` + `key_context("mock-detail")` / `track_focus`）+ `crates/app/src/main.rs`（`Ctrl+Enter` 键位）+ `crates/workbench/src/commands.rs`（重导） |
-| 语言偏好（A2） | `crates/mock/src/generators.rs`（`locale_faker!` 宏，按 `Locale` match 14 个 fake locale 模块）+ `mock_view.rs`（`is_locale_sensitive` 8 类清单 / `generator_menu_label`「· 随语言偏好」后缀） |
+| 四个入口的候选刷新（2026-09-20 补齐） | `crates/workbench/src/panels/shared.rs`（`open_right_panel` 展开 Mock 时自带 `refresh_mock_panel`；`refresh_mock_connections` 给连接变化用）+ `crates/workbench/src/view/`（活动栏 / 命令面板改走 `open_right_panel`）+ `components/nav_host.rs`（`reload_connections`）+ `components/connection_dialog/render.rs`（保存连接后）+ `components/project_host.rs`（连接清册换掉后）+ `crates/mock/src/mock_view/`（`refresh_connection_sources` 只刷连接候选，不碰要开分析库的既有表清单） |
+| 视图尺寸与 UI 契约（2026-09-20） | `crates/mock/src/ui.rs`（结构尺寸单一来源；`ROW_HEIGHT` 重导自外壳）+ `workbench_shell::tree::active_bar`（选中标识条）+ `crates/workbench/tests/ui_contract.rs`（两份清单 + 2c 点名表按目录逐个文件纳入 `mock/mock_view/`） |
+| 出口可用性与快捷键（2026-09-20） | `mock_view/`（`sinks_ready` = 有结果 + 非只读 + 已打开项目，三个项目级出口的唯一判据与禁用理由；`render_actions` 的两行状态提示 + 底部一句边界）+ `crates/mock/src/commands.rs`（`GenerateMock`）+ `mock_view/`（`MockDetailView::on_generate_key` + `key_context("mock-detail")` / `track_focus`）+ `crates/app/src/main.rs`（`Ctrl+Enter` 键位）+ `crates/workbench/src/commands.rs`（重导） |
+| 语言偏好（A2） | `crates/mock/src/generators/`（`locale_faker!` 宏，按 `Locale` match 14 个 fake locale 模块）+ `mock_view/`（`is_locale_sensitive` 8 类清单 / `generator_menu_label`「· 随语言偏好」后缀） |
 | DECIMAL 解析（S2） | `crates/mock/src/schema_map.rs`（`parse_data_type` 返回 `MockResult`；`parse_decimal`：两参解析 / `s>p`、`p==0` 报错 / `p>38` 降级 DOUBLE + warn / 单参或残缺回默认 18,2） |
-| 追加撞主键（S3） | `engine.rs`（`TempTableWriteMode::Append { unique_columns }`；`write_temp_table_to_database` 写前对每个 unique 列做冲突预检，撞唯一约束整批拒绝）+ `mock_view.rs`（`AppendTargetStatus` / `open_append_dialog` 目标表现状与接续预告）+ `crates/workbench/src/services/mock_generator.rs`（`table_append_status` / 自增起点 MAX+1） |
-| 场景可复现（S5） | `models.rs`（`ScenarioTemplate::seed` / `MockScenarioResult::seed`）+ `engine.rs`（`generate_scenario` 每表派生 `seed + 表下标`）+ `mock_view.rs`（场景 seed 输入 `scenario_seed_input` / `run_scenario` 同步）+ `history.rs`（场景标注与重放） |
-| 遗留项收口（2026-09-20 续） | 预览右键复制：`mock_view.rs`（`PreviewTableDelegate::{context_menu, context_text, row_text}` + `render_td` 里的右键位置记录）+ `gpui_kit::ClipboardItem`；旧 tab 的「为什么没结果」：`mock_view.rs`（`project_switched` / `results_dropped_by_project_switch` + `render` 的两处文案）；状态栏指示：`mock_view.rs`（`status_chip_text`）+ `crates/workbench/src/view/status.rs`（`mock_status_chip` 读 `Shared::mock_panel` 的 `job_progress` / `job_kind` / `cancel_requested`，不新增 `Shared` 字段） |
-| 复制文本的 TSV 转义（2026-09-20 续） | **唯一实现**：`crates/shared/src/utils/string.rs`（`tsv_cell` / `tsv_row`——含制表符 / 换行 / 双引号才包裹并双写，其余原样给）+ `crates/mock/src/mock_view.rs`（`row_text` 改走 `tsv_row`：原先是 `row.join("\t")`，取值带制表符会把一行**错成两列**；`column_text` 逐格 `tsv_cell` 后按换行拼）+ `crates/editor/src/{store.rs,view/results/grid.rs}`（`ResultEntry::to_tsv` 与右键复制同样调它） |
-| 预览表与结果集网格同口径（2026-09-20 续） | `crates/mock/src/ui.rs`（`PREVIEW_TABLE_SIZE` = 组件 `XSmall` 26px，与 `crates/editor/src/ui.rs` 的 `RESULT_TABLE_SIZE` 同档）+ `mock_view.rs`（`DataTable::{stripe,with_size}`、单元格 `px_2` / `NULL` 灰斜体 / 行号槽 `h_full` + `mock-preview-rowno-{row}` 行距哨兵） |
+| 追加撞主键（S3） | `engine/`（`TempTableWriteMode::Append { unique_columns }`；`write_temp_table_to_database` 写前对每个 unique 列做冲突预检，撞唯一约束整批拒绝）+ `mock_view/`（`AppendTargetStatus` / `open_append_dialog` 目标表现状与接续预告）+ `crates/workbench/src/services/mock_generator.rs`（`table_append_status` / 自增起点 MAX+1） |
+| 场景可复现（S5） | `models.rs`（`ScenarioTemplate::seed` / `MockScenarioResult::seed`）+ `engine/`（`generate_scenario` 每表派生 `seed + 表下标`）+ `mock_view/`（场景 seed 输入 `scenario_seed_input` / `run_scenario` 同步）+ `history.rs`（场景标注与重放） |
+| 遗留项收口（2026-09-20 续） | 预览右键复制：`mock_view/`（`PreviewTableDelegate::{context_menu, context_text, row_text}` + `render_td` 里的右键位置记录）+ `gpui_kit::ClipboardItem`；旧 tab 的「为什么没结果」：`mock_view/`（`project_switched` / `results_dropped_by_project_switch` + `render` 的两处文案）；状态栏指示：`mock_view/`（`status_chip_text`）+ `crates/workbench/src/view/status.rs`（`mock_status_chip` 读 `Shared::mock_panel` 的 `job_progress` / `job_kind` / `cancel_requested`，不新增 `Shared` 字段） |
+| 复制文本的 TSV 转义（2026-09-20 续） | **唯一实现**：`crates/shared/src/utils/string.rs`（`tsv_cell` / `tsv_row`——含制表符 / 换行 / 双引号才包裹并双写，其余原样给）+ `crates/mock/src/mock_view/`（`row_text` 改走 `tsv_row`：原先是 `row.join("\t")`，取值带制表符会把一行**错成两列**；`column_text` 逐格 `tsv_cell` 后按换行拼）+ `crates/editor/src/{store.rs,view/results/grid.rs}`（`ResultEntry::to_tsv` 与右键复制同样调它） |
+| 预览表与结果集网格同口径（2026-09-20 续） | `crates/mock/src/ui.rs`（`PREVIEW_TABLE_SIZE` = 组件 `XSmall` 26px，与 `crates/editor/src/ui.rs` 的 `RESULT_TABLE_SIZE` 同档）+ `mock_view/`（`DataTable::{stripe,with_size}`、单元格 `px_2` / `NULL` 灰斜体 / 行号槽 `h_full` + `mock-preview-rowno-{row}` 行距哨兵） |

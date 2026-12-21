@@ -2,6 +2,12 @@
 
 > 做什么、做到哪：现状盘点 / 阶段任务与落点 / 验收与测试场景 / 风险 / 验证命令 / 进度记录。
 > 设计与硬约束见 `README.md` 与 `mock-architecture.md`；视觉口径见 `mock-prototype-design.md`。
+>
+> **路径口径（2026-12-22 注）**：本文是**按轮追加的历史记录**，各轮里的
+> `mock_view.rs` / `engine.rs` / `generators.rs` / `templates.rs` / `generator_catalog.rs`
+> 是当时真实的单文件；2026-11 拆分后它们已是同名目录（`mock_view/`、`engine/`、
+> `generators/`、`templates/`、`generator_catalog/`）。历史行按原样保留，不再逐行改写；
+> 当前文件归属以 `mock-architecture.md` 的代码索引表为准。
 
 ## 1. 现状盘点（本轮开始前）
 
@@ -31,7 +37,7 @@
 | A10 | **生成器目录穷尽派生**（143 变体分类 / 中文标签 / 参数规格 / 默认构造） | `tools/gen_mock_generator_catalog.py` → `crates/mock/src/generator_catalog.rs` | 目录自检 3 项：143 覆盖、标签与默认构造齐备、变体↔分类往返 |
 | A11 | 参数编辑用 **JSON 补丁**（`patch_param`），避开 143 份「表单 → 变体」构造 | `crates/mock/src/mock_view.rs` | 单元测试：整数 / 浮点 / 文本 / 字符串 / `Option` 字段与非法输入保留原值 |
 | A12 | **语义回归**：目标表是用户命名的**新表**（表名输入），不再「从分析库既有表里挑着灌数」；**生成不写库**（只产内存临时表 + 预览） | `mock_view.rs`（`MockDraft.table_name` + `run_generate`）、`services/mock_generator.rs`（`generate` vs `persist_table` 拆分） | 视图测试 `generate_produces_preview_without_touching_sinks`（三出口调用计数为零）；装配测试 `generate_does_not_write_analysis_db` |
-| A13 | **四个显式出口**：新建分析库表（同名报错 + 回滚）/ 追加到既有表（显式选表、主键自增接续、缺列报错）/ 草稿箱 `{项目}/mock/` / 另存为（系统保存对话框） | `services/mock_generator.rs`（`persist_table` / `append_table` / `export_file` / `save_scratchpad`）、`mock_view.rs`（出口按钮组） | 装配测试 10 项（含 `append_continues_primary_key_sequence`：`MAX(id)=100` 且无重复） |
+| A13 | **四个显式出口**：新建分析库表（同名报错 + 回滚）/ 追加到既有表（显式选表、主键自增接续、缺列报错）/ 草稿箱 `{项目}/scratchpad/mock/` / 另存为（系统保存对话框） | `services/mock_generator.rs`（`persist_table` / `append_table` / `export_file` / `save_scratchpad`）、`mock_view.rs`（出口按钮组） | 装配测试 10 项（含 `append_continues_primary_key_sequence`：`MAX(id)=100` 且无重复） |
 | A14 | **方案①排版**：右 Dock = 配置 + 出口；**中央「Mock 数据」tab** = 字段卡片 + 预览表（详情持面板实体，状态单一权威） | `mock_view.rs`（`MockDetailView` + `Panel` 协议实现）、`view.rs`（`Shared::open_mock_detail` 宿主命令 + `DockArea::add_panel(Center)`）、`panels/`（构造期创建面板实体 + 句柄） | 视图测试：详情渲染字段与预览、`focus_tab` 幂等（未加入 Dock 时静默返回） |
 | A15 | **列模型解放**：增删列 / 改列名与类型 / 13 类型下拉 / 唯一值改 `Switch` / 生成器改**分类子菜单**（143 项仍在，形态从对话框改为子菜单） | `mock_view.rs`（`add_column` / `remove_column` / `ColumnDraft` / `generator_menu` / `rebuild_params`） | 视图测试：列增删、改列后旧结果作废、智能默认恢复、列编辑对话框可开 |
 | A16 | **导入源库结构**（连接 / 库 / schema / 表）+ 导航右键定向：`NavCache` → `MetadataService` 的 cache-aside 取列，带置信度与示例值 | `services/mock_generator.rs`（`import_columns` / `schema_sources`）、`mock_view.rs`（`preset_from_source` / `open_import_dialog` / `SchemaRequest`）、`panels/`（右键菜单传 `SchemaRequest`） | 视图测试 `preset_from_source_imports_columns_and_table_name`；装配测试 `schema_sources_carry_connection_defaults` |
@@ -71,7 +77,7 @@
 | # | 任务 | 落点 | 验收 |
 | --- | --- | --- | --- |
 | D1 | 导出（CSV / Parquet / Xlsx / SQL INSERT）到用户选择路径 | ✅ 已完成（「另存为 ▾」+ 系统保存对话框） | 四种格式落盘且内容自检（CSV 表头 + 行数） |
-| D2 | 保存到草稿箱 `{项目}/mock/` | ✅ 已完成（「保存到草稿箱 ▾」，时间戳命名；无项目报错） | 文件名 `mock_{表}_{时间戳}.{ext}`；只读项目禁写 |
+| D2 | 保存到草稿箱 `{项目}/scratchpad/mock/` | ✅ 已完成（「保存到草稿箱 ▾」；无项目报错）；**2026-12-22 改口径**：文件名与表名逐字一致（去掉 `mock_` 前缀与时间戳），撞名加序号 | 文件名 `{表}.{ext}`，第二次为 `{表} (2).{ext}`；只读项目禁写 |
 | D3 | 持久化为分析资源表 | ✅ 已完成（「持久化为分析库表」：新建 + 同名报错 + 写失败回滚） | 分析库出现新表且行数正确；既有数据不被覆盖 |
 | D3b | 追加到既有表（v2 新增出口） | ✅ 已完成（显式选表 + 主键自增接续 + 缺列报错） | 二次追加累计行数翻倍、主键无重复 |
 | D4 | 生成历史面板（`mock_generation_tasks` / `_columns`） | ✅ 已完成（Mock 面板底部「生成历史」段：最近 20 条 + 重放 / 删除 + 刷新；读写全在 `crates/mock/src/history.rs` 的后台线程） | 列表按时间倒序、可删除、可重放配置 |
@@ -127,7 +133,7 @@
 | T8 | 应用电商模板 | 4 张临时表生成成功；总行数 = 模板行数之和 | ✅ 引擎测试 |
 | T9 | 从源库导入结构（含 `DECIMAL(12,2)` / `TINYINT`） | 类型与生成器映射正确；无回退为文本 | ✅ 类型映射测试 + 导入路径 |
 | T10 | 导出 CSV / SQL INSERT | CSV 首行列头、行数 = 生成行数；INSERT 条数 = 行数 | ✅ 集成 + 装配测试 |
-| T11 | 保存到草稿箱 | `{项目}/mock/mock_{表}_{时间戳}.csv` 出现 | ✅ 装配测试 |
+| T11 | 保存到草稿箱 | `{项目}/scratchpad/mock/{表}.csv` 出现（撞名则 `{表} (2).csv`） | ✅ 装配测试 |
 | T12 | 持久化为分析库表 | 表出现且行数正确；同名再点报「已存在」且不覆盖 | ✅ 装配测试 |
 | T13 | 生成后查历史并重放配置 | 历史条目字段完整；重放后参数一致 | ✅ `tests/history_roundtrip.rs`（记录 → 列表 → 详情 → 重放草稿；含失败原因与 `limit` 截尾） |
 | T13b | 存模板 → 读模板 → 应用模板 | 行数 / 种子 / 语言 / 列与生成器参数原样回来；**目标表名不被换掉** | ✅ 同上（`a_template_is_saved_listed_replayed_and_deleted`）+ 视图测试（应用不动表名 / 空配置与空名被拦） |
