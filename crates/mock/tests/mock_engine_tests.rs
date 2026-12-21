@@ -805,7 +805,7 @@ async fn save_to_scratchpad_writes_file_into_dir() {
         .await
         .expect("生成应当成功");
 
-    MockEngine::save_to_scratchpad(
+    let path = MockEngine::save_to_scratchpad(
         &result.temp_table_name,
         "t_scratchpad",
         &MockExportFormat::Csv,
@@ -819,12 +819,76 @@ async fn save_to_scratchpad_writes_file_into_dir() {
         .map(|e| e.file_name().to_string_lossy().to_string())
         .collect();
     assert_eq!(saved.len(), 1, "应写入 1 个文件: {:?}", saved);
+    // 文件名与表名逐字一致：不加 `mock_` 前缀、不掺时间戳
+    assert_eq!(saved[0], "t_scratchpad.csv", "文件名: {}", saved[0]);
+    assert_eq!(path, format!("{}/t_scratchpad.csv", dir.display()));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn save_to_scratchpad_appends_sequence_on_name_collision() {
+    let dir = temp_dir("scratchpad_dedup");
+    let dir_text = dir.to_str().expect("路径应为 UTF-8");
+    let result = MockEngine::generate(basic_config("t_dedup"))
+        .await
+        .expect("生成应当成功");
+
+    let first = MockEngine::save_to_scratchpad(
+        &result.temp_table_name,
+        "t_dedup",
+        &MockExportFormat::Csv,
+        dir_text,
+    )
+    .expect("第一次保存应当成功");
+    let second = MockEngine::save_to_scratchpad(
+        &result.temp_table_name,
+        "t_dedup",
+        &MockExportFormat::Csv,
+        dir_text,
+    )
+    .expect("第二次保存应当成功");
+    let third = MockEngine::save_to_scratchpad(
+        &result.temp_table_name,
+        "t_dedup",
+        &MockExportFormat::Csv,
+        dir_text,
+    )
+    .expect("第三次保存应当成功");
+
+    assert!(first.ends_with("t_dedup.csv"), "第一次: {first}");
+    assert!(second.ends_with("t_dedup (2).csv"), "第二次: {second}");
+    assert!(third.ends_with("t_dedup (3).csv"), "第三次: {third}");
+
+    let count = std::fs::read_dir(&dir)
+        .expect("目录应当可读")
+        .filter_map(|e| e.ok())
+        .count();
+    assert_eq!(count, 3, "三次保存应共存 3 个文件，不能互相覆盖");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn save_to_scratchpad_scrubs_windows_illegal_chars_only() {
+    let dir = temp_dir("scratchpad_scrub");
+    let dir_text = dir.to_str().expect("路径应为 UTF-8");
+    let result = MockEngine::generate(basic_config("t_scrub"))
+        .await
+        .expect("生成应当成功");
+
+    let path = MockEngine::save_to_scratchpad(
+        &result.temp_table_name,
+        "订 单:明细/表 ",
+        &MockExportFormat::Csv,
+        dir_text,
+    )
+    .expect("含非法字符的表名也应能落盘");
+
     assert!(
-        saved[0].starts_with("mock_t_scratchpad_"),
-        "文件名: {}",
-        saved[0]
+        path.ends_with("订 单_明细_表.csv"),
+        "非法字符换成下划线、首尾空格去掉、其余逐字保留：{path}"
     );
-    assert!(saved[0].ends_with(".csv"), "文件名: {}", saved[0]);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

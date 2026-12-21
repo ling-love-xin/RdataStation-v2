@@ -321,7 +321,8 @@ fn scratchpad_without_project_errors() {
     let err = save_scratchpad(&info, &MockExportFormat::Csv, None).expect_err("应报错");
     assert!(err.contains("未打开项目"), "err: {err}");
 
-    // 有项目根：写入 {项目}/scratchpad/mock/mock_<表>_<时间戳>.csv（必须落在草稿箱扫描的 scratchpad 树下）
+    // 有项目根：写入 {项目}/scratchpad/mock/{表}.csv（必须落在草稿箱扫描的 scratchpad 树下；
+    // 文件名与表名逐字一致，不加前缀与时间戳）
     let message =
         save_scratchpad(&info, &MockExportFormat::Csv, Some(&dir)).expect("save to scratchpad");
     assert!(message.contains("已保存到草稿箱"), "{message}");
@@ -332,7 +333,7 @@ fn scratchpad_without_project_errors() {
         .map(|e| e.file_name().to_string_lossy().to_string())
         .collect();
     assert_eq!(saved.len(), 1, "{saved:?}");
-    assert!(saved[0].starts_with("mock_t_scratch_"), "{saved:?}");
+    assert_eq!(saved[0], "t_scratch.csv", "{saved:?}");
     assert!(saved[0].ends_with(".csv"), "{saved:?}");
 
     let _ = std::fs::remove_dir_all(&dir);

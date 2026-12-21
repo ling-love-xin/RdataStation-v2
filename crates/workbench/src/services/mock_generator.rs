@@ -45,7 +45,7 @@ use mock::mock_view::{
 };
 use mock::models::{ColumnDef, GeneratorConfig, MockConfig, MockExportFormat, ScenarioTemplate};
 use mock::{
-    MockEngine, new_cancel_token, parse_data_type, sanitize_identifier,
+    MockEngine, SCENARIO_PREVIEW_ROWS, new_cancel_token, parse_data_type, sanitize_identifier,
 };
 
 use crate::services::nav_runtime;
@@ -312,9 +312,6 @@ where
     })
 }
 
-/// 预览行数上限：面板详情只展示前若干行（与「生成后立刻看几眼」的用途对齐）。
-const PREVIEW_ROWS: usize = 20;
-
 /// 场景模板：一次生成模板里的**全部表**（同样**不写库**，逐表产出内存临时表）。
 ///
 /// 与 [`generate_at`] 的两点不同：
@@ -352,7 +349,7 @@ where
 
     let mut tables = Vec::with_capacity(scenario.tables.len());
     for table in &scenario.tables {
-        let preview = MockEngine::preview(&table.temp_table_name, PREVIEW_ROWS)
+        let preview = MockEngine::preview(&table.temp_table_name, SCENARIO_PREVIEW_ROWS)
             .map_err(|e| format!("读取 {} 的预览失败: {e}", table.table_name))?;
         // 列定义取模板里那张表的（与引擎拿去建临时表的是同一份）：出口据此建同名同列的表
         let columns = template
@@ -564,7 +561,8 @@ pub fn append_table_at(db_path: &Path, info: &MockGenInfo, table: &str) -> Resul
 
 /// 出口：导出文件（CSV / Parquet / Xlsx / SQL INSERT）。
 ///
-/// 写进文件里的表名取自结果（SQL INSERT 的表名、Xlsx 的表头用），不是表配置。
+/// 表名取自结果自己（`info.table_name`），不是表配置。它**只在 SQL INSERT 里出现**
+/// （`INSERT INTO "<表名>"`）；CSV / Parquet / Xlsx 是表格数据，只有列头、没有表名。
 pub fn export_file(
     info: &MockGenInfo,
     format: &MockExportFormat,
