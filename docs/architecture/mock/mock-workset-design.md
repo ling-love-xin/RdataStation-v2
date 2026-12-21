@@ -252,7 +252,7 @@ CREATE INDEX IF NOT EXISTS idx_mock_runs_time ON mock_runs(created_at DESC);
 | `draft: MockTableConfig`（`:48`） | `current_table: Option<String>` | 表统一存进工作集，不再有「活动草稿 + 其余配置」两套 |
 | `configs: HashMap<u64, MockTableConfig>`（`:54`） | `tables: Vec<TableSpec>`（全部设计的表，有序） | 顺序即列表顺序，与 `sort_order` 一致 |
 | `config_id: u64` / `next_id: u64`（`:50`、`:56`） | —— | 表的身份 = 表名（项目内唯一），不再需要代理 id |
-| `scenario: Option<ScenarioTemplate>`（`:92`） | `scenes: Vec<SceneRef>` + `current_scene: Option<String>` + `scene_filter: bool` | 场景下沉为分组；`scene_filter` 控制工具集是「全部表」还是「当前场景的表」 |
+| `scenario: Option<ScenarioTemplate>`（`:92`） | `scenes: Vec<SceneRef>` + `current_scene: Option<String>` + `scene_filter: bool` | 场景下沉为分组；`scene_filter` 控制工作集显示「全部设计的表」还是「当前场景的表」 |
 | `results: Vec<MockGenInfo>`（`:58`） | 保留 | 单表 1 条、多表 N 条已统一 |
 | `current: usize`（`:74`） | 按表名定位 | 结果列表会重建，下标做身份不稳（D35 已踩过） |
 | `scenario_source: Option<String>`（`:76`） | 删除 | 来源信息由 `current_workset` / `current_scene` 与 `mock_runs.scope` 表达 |
@@ -450,20 +450,23 @@ M1 / M2 可立刻做，M3 是分水岭，M4–M6 依赖 M3。M6 的 schema 落�
 | A14 | **删场景 = 删容器**：只删 `mock_scenes` 行与 `mock_scene_tables` 引用；表定义（`mock_tables` / `mock_table_columns`）与它们的临时表都不动 |
 | A15 | **多选表落库但未选场景时，写进默认场景**（不置灰、不弹窗追问） |
 | A16 | **删一张被场景引用的表**：先列出引用它的场景与依赖它的列，确认后一并移出引用再删表（不静默级联、不阻断） |
-
-**仍待定**
-
-| # | 问题 | 选项 | 我的建议 |
-|---|---|---|---|
-| Q2 | 内置模板加载成场景时，表名冲突怎么办 | (a) 复用同名的既有表；(b) 建成新表并加序号；(c) 每次问 | **(a)**：模板描述的是同一张表，复用才符合「定义只有一份」 |
-| Q3 | 运行日志保留多少 | (a) 全部；(b) 最近 N 条 | **(b) 最近 200 条**（展示仍取最近 20） |
-| Q4 | 场景数量上限 | 不设 / 设提示阈值 | **不设硬上限**，超过 12 个时在「＋」旁提示一句 |
+| A17 | **表名项目内唯一**（`mock_tables.table_name` 唯一索引）。要两个规模就建 `orders_debug` / `orders_stress`，不靠同名多张区分——`ref_table`、落库表名、导出文件名三处都以名字为准，同名会歧义（**默认采纳，待确认**） |
+| A18 | **中央只编辑一张表**：删掉 `MockPanel.configs: HashMap<u64, MockTableConfig>`、`config_id`、`next_id` 与多 tab 机制，选中哪张表就编辑哪张（**默认采纳，待确认**） |
+| A19 | **历史存场景名快照**：`mock_runs` 存 `scene_name` 快照 + 可空 `scene_id`；场景删了，历史仍显示「（已删除）订单域」，表名列表照旧可读（**默认采纳，待确认**） |
+| A20 | **模板加载撞名 → 复用同名表**：模板只是同一张表的另一种写法，加载即覆盖列定义，不新建 `xxx (2)`（**默认采纳，待确认**） |
+| A21 | **运行日志最近 200 条**（UI 展示仍取最近 20） | 
+| A22 | **场景数量不设硬上限**，超过 12 个时在「＋」旁提示一句 |
 
 **已关闭**
 
 | # | 问题 | 结论 |
 |---|---|---|
 | Q1 | 删场景时它的临时表要不要一起清 | **不清**。删场景只删容器（A14），临时表留着，下次生成同名表本就会先 `DROP IF EXISTS` |
+| Q2 | 模板加载成场景时表名冲突怎么办 | 复用同名表（A20） |
+| Q3 | 运行日志保留多少 | 最近 200 条（A21） |
+| Q4 | 场景数量上限 | 不设硬上限、超 12 个提示一句（A22） |
+
+> A17–A22 是 2026-12-22 我在用户离线时按推荐值写入的默认口径，**标注「待确认」**；用户回来点头即转正，改主意直接改这一张表即可。
 
 ---
 
