@@ -151,6 +151,13 @@ pub struct ConnectionManager {
     /// 与 `transactions` 分工：事务是连接上的活动句柄（驱动持有物理连接），会话是纯内存记账。
     /// 关 tab 时先问这里"还有别人在用吗 / 还欠着事务吗"，再由调用方决定弹确认还是直接关。
     sessions: crate::session::SessionRegistry,
+    /// 会话独占连接的「建连闸门」（K11b-1）
+    ///
+    /// 开一条物理连接是低频但不可并发重入的动作：同一会话的两条执行若同时看到"还没连接"
+    /// 各建一条，先挂上的留下、后挂上的成孤儿（白开一条连接，还漏掉一条没人关）。
+    /// 这把全局异步锁把「判空 → 建连 → 会话初始化 → 挂上」整段串行化——临界区内只有
+    /// 握手与初始化，不在查询热路径上，全局串行换的是简单与确定。
+    session_conn_gate: tokio::sync::Mutex<()>,
 }
 
 /// 一个活动事务（事务对象 + 开始时刻）
@@ -194,6 +201,7 @@ impl ConnectionManager {
             scoped: tokio::sync::RwLock::new(HashMap::new()),
             current_catalog: tokio::sync::RwLock::new(HashMap::new()),
             sessions: crate::session::SessionRegistry::new(),
+            session_conn_gate: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -896,6 +904,124 @@ impl ConnectionManager {
         self.sessions.forget_conn(conn_id)
     }
 
+    /// **取会话独占的物理连接**（K11b-1），没有就惰性建一条。
+    ///
+    /// 对齐 DBeaver：默认每个 SQL 编辑器独占一条物理连接
+    /// （`SQLEditorUtils.isOpenSeparateConnection` 的 `DEFAULT` = `!forceUseSingleConnection
+    /// && !driver.isEmbedded()`；上下文与连接一对一 `JDBCExecutionContext:114`）。
+    /// 独占的收益是**会话级状态可信**：`SET` / `USE` / 临时表 / 未提交事务都只属于这个 tab，
+    /// 别的 tab 看不到、也不会互相把连接上的状态改掉。
+    ///
+    /// 返回：
+    /// - `Ok(Some(db))` — 这条执行该用的会话连接；
+    /// - `Ok(None)` — **会话挂的不是这条连接**（典型：同一条 SQL 走分析通道时传的是 DuckDB
+    ///   连接的 `conn_id`，而会话属于源库连接）。调用方按传入的 `conn_id` 走共享连接，
+    ///   不在这里替它换连接——换了就等于在源库上跑分析语句；
+    /// - `Err(NoActiveConnection)` — 会话没登记（tab 已关 / 键传错）。如实报错，
+    ///   **不**静默回退共享连接：静默回退等于"以为独占、其实共享"，那是最难查的一类错。
+    ///
+    /// 另两条口径：
+    /// - **嵌入式驱动（SQLite / DuckDB）不独占**，直接给数据源那条共享连接——DBeaver 同策；
+    ///   同一个库文件再开一条连接只会让写锁互撞，不会多出任何隔离。
+    /// - **惰性 + 只有一条**：第一次真执行才建；并发两条执行由 `session_conn_gate` 串行化，
+    ///   后到的看到已挂上就复用。
+    pub async fn ensure_session_connection(
+        &self,
+        conn_id: &str,
+        session_id: &str,
+    ) -> Result<Option<DynDatabase>, CoreError> {
+        let Some(session) = self.sessions.get(session_id) else {
+            return Err(CoreError::connection(ConnectionError::NoActiveConnection));
+        };
+        if session.conn_id() != conn_id {
+            return Ok(None);
+        }
+        if let Some(conn) = session.conn() {
+            return Ok(Some(conn.clone()));
+        }
+        let conn_id = session.conn_id().to_string();
+        if self.is_embedded_connection(&conn_id).await {
+            // 嵌入式：共享数据源那条连接。不缓存到会话上——它是共享句柄，
+            // 缓存了会让"会话独占"这件事在记账上看起来成立、实际仍是共享。
+            return self.get_or_reconnect(&conn_id).await.map(Some);
+        }
+
+        let _gate = self.session_conn_gate.lock().await;
+        // 双检：等锁期间可能已有另一条执行把连接挂上了
+        if let Some(conn) = self.sessions.conn_of(session_id) {
+            return Ok(Some(conn));
+        }
+        let config = self
+            .get_connection_config(&conn_id)
+            .await
+            .ok_or_else(|| CoreError::connection(ConnectionError::NotFound(conn_id.clone())))?;
+        let driver_id = config.driver.clone();
+        let (resolution, factory) = match DriverRegistry::resolve_with_report(&driver_id) {
+            Some(pair) => pair,
+            None => {
+                crate::services::driver_audit::record_missing_driver(
+                    &driver_id,
+                    missing_driver_reason(&driver_id),
+                )
+                .await;
+                return Err(CoreError::connection(ConnectionError::DriverNotFound {
+                    driver: driver_id,
+                }));
+            }
+        };
+        if resolution.is_fallback() {
+            crate::services::driver_audit::record_driver_fallback(
+                &resolution.requested,
+                &resolution.resolved,
+            )
+            .await;
+        }
+
+        // `create_dedicated` 而不是 `create`：池化驱动（MySQL）要在这里把池钉成一条物理连接、
+        // 且归还时不 reset 会话状态，否则"独占"只独占了一个池对象，会话状态照样一句话就丢。
+        let db = factory.create_dedicated(config).await?;
+        // 新连接是白纸：Bootstrap SQL + 默认 schema 必须补一次，否则"换了条连接"就等于
+        // "换了个会话"（用户配的前置语句、默认 schema 全丢）。口径同重连路径。
+        if let Err(reason) = self.apply_session_init(&conn_id, &db).await {
+            warn!(
+                session_id = %session_id,
+                conn_id = %conn_id,
+                reason = %reason,
+                "会话独占连接的 Bootstrap SQL 失败，本次建连作废"
+            );
+            return Err(CoreError::common(shared::error::CommonError::General(
+                reason,
+            )));
+        }
+        if !self.sessions.attach_conn(session_id, db.clone()) {
+            // 会话在等锁期间被关掉了：这条连接没人认领，如实报错（不返回一条来路不明的连接）
+            return Err(CoreError::connection(ConnectionError::NoActiveConnection));
+        }
+        info!(
+            session_id = %session_id,
+            conn_id = %conn_id,
+            driver = %driver_id,
+            "会话独占连接已建立"
+        );
+        Ok(Some(db))
+    }
+
+    /// 这条连接是不是嵌入式驱动（SQLite / DuckDB）
+    ///
+    /// 判据取**运行时事实** `actual_driver_id`（族回退后真正在跑的实现），缺了再退到
+    /// `db_type`。DBeaver 用的是 `driver.isEmbedded()`，这里没有那个方法，就只能认驱动 id。
+    async fn is_embedded_connection(&self, conn_id: &ConnId) -> bool {
+        let Some(info) = self.get_connection_info(conn_id).await else {
+            return false;
+        };
+        let probe = info
+            .actual_driver_id
+            .clone()
+            .unwrap_or_else(|| info.db_type.clone())
+            .to_ascii_lowercase();
+        probe.starts_with("sqlite") || probe.starts_with("duckdb")
+    }
+
     /// **事务内**执行一条语句
     ///
     /// 返回 `None` = 这个连接上没有活动事务（调用方自己回退到普通执行路径）。
@@ -917,8 +1043,12 @@ impl ConnectionManager {
     /// 连接断开时丢掉它的事务（重连后原来的事务已经不在了，留着只会骗界面）
     pub async fn drop_transaction(&self, conn_id: &str) {
         self.transactions.lock().await.remove(conn_id);
-        // 事务没了就不该再拦关 tab：会话一并摘掉（否则下次连上会继承一份幽灵引用）
-        self.sessions.forget(conn_id);
+        // 事务没了就不该再拦关 tab。**K11b-1 起这里只摘会话独占的连接句柄、不摘会话**：
+        // 会话键已经是编辑器文档 id（K11a），而且连接断了不等于编辑器关了——留着会话，
+        // 下一次执行会在重连后的连接上惰性重建（摘句柄见 `SessionRegistry::drop_conns_on`）。
+        // （K11a 之前这里写的是 `sessions.forget(conn_id)`：那时键是连接 id 才碰巧对，
+        //  换键后它只会按连接 id 去会话表里找一条同名会话，永远找不到。）
+        self.sessions.drop_conns_on(conn_id);
     }
 
     /// 获取连接配置（用于重连）"

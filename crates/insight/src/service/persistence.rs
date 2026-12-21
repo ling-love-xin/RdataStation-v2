@@ -360,6 +360,8 @@ pub async fn probe_source_columns(source: &SampleSource) -> Result<Vec<String>, 
                 fetch_all: false,
                 // 只要列名（`LIMIT 0`），没有「续取」可言
                 after_row: None,
+                // 洞察内部查列名：无编辑器归属，走共享连接
+                session_id: None,
             };
             let sql = format!("SELECT * FROM ({inner}) AS rds_cols LIMIT 0");
             let result = service
@@ -418,6 +420,8 @@ async fn count_source_rows(conn_id: &str, source: &SampleSource) -> Result<u64, 
         fetch_all: false,
         // 只取一个计数，不翻页
         after_row: None,
+        // 洞察内部执行：无编辑器归属，走共享连接
+        session_id: None,
     };
     let inner = source.sql.trim().trim_end_matches(';');
     let count_sql = format!("SELECT COUNT(*) FROM ({inner}) AS rds_count");
@@ -460,6 +464,8 @@ async fn sample_from_connection(
         fetch_all: false,
         // 取样一次取完，不分段
         after_row: None,
+        // 洞察取样：无编辑器归属，走共享连接
+        session_id: None,
     };
     let result = service
         .execute(Some(conn_id.to_string()), sample_sql, opts)

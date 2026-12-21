@@ -40,6 +40,10 @@ pub async fn re_execute_with_filter(
         fetch_all: false,
         // 这条路径自己已经把窗口写进 SQL（`rewrite_with_where` 等），不让引擎再跳行
         after_row: None,
+        // 下发筛选/排序跑在**分析引擎连接**上，不属于任何编辑器会话的源库连接：
+        // 不填会话归属（填了也会因会话不挂这条连接而回落到本条共享连接，见
+        // `ensure_session_connection` 的 `Ok(None)` 分支）
+        session_id: None,
     };
 
     let result = service

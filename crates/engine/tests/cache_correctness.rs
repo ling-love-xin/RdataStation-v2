@@ -35,6 +35,8 @@ fn opts(use_cache: bool) -> SqlExecuteOptions {
         dml_confirmed: false,
         fetch_all: false,
         after_row: None,
+        // 探针无编辑器归属：走共享连接（缓存键仍按连接 + schema）
+        session_id: None,
     }
 }
 
