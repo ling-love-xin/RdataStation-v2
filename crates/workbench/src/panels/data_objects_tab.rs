@@ -641,13 +641,22 @@ impl DataObjectsTab {
             }
 
             // 表层临时表（结果集 `result:` / 载入副本 `load:`）：删除走 `instance.drop_temp`，
-            // 清空走 `instance.truncate_temp`；重命名后端包装未接，本期不挂（不做置灰假按钮）。
+            // 清空走 `instance.truncate_temp`，重命名走 `instance.rename_temp`（登记册同步换名）。
             if let Some(table) = obj
                 .key
                 .strip_prefix("result:")
                 .or_else(|| obj.key.strip_prefix("load:"))
                 .map(str::to_string)
             {
+                let s = shared.clone();
+                let tname = table.clone();
+                menu = menu.item(PopupMenuItem::new(tr("重命名…")).on_click(
+                    move |_, window, cx| {
+                        crate::components::data_objects_load::open_rename_temp_dialog(
+                            &s, &tname, window, cx,
+                        );
+                    },
+                ));
                 let s = shared.clone();
                 let tname = table.clone();
                 let display = name.clone();

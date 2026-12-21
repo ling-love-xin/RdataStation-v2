@@ -452,7 +452,106 @@ pub fn truncate_temp_source(shared: &Shared, name: &str, cx: &mut App) {
     }
 }
 
-/// 把一条连接登记进项目库 `analysis_attach_sources`（**幂等**：已写入就不再插第二行）。
+/// 重命名一张表层临时表（结果集 / 载入副本）。
+///
+/// 表名是表层展示与 SQL 引用一致的裸名：改名后登记表与实例册同步换名，面板按新名列出。
+/// 保留名 / 占用名由引擎拒绝并回原话；`current` 缺实例时给错误回执。
+pub fn open_rename_temp_dialog(
+    shared: &Shared,
+    current: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    use gpui_kit::base::StyledExt as _;
+    use gpui_kit::component::button::Button;
+    use gpui_kit::component::dialog::DialogFooter;
+    use gpui_kit::component::input::{Input, InputState};
+    use gpui_kit::component::ActiveTheme as _;
+    use gpui_kit::prelude::FluentBuilder as _;
+    use gpui_kit::{AppContext as _, ParentElement as _, Styled as _, div};
+
+    let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("新表名"));
+    name_input.update(cx, |state, cx| state.set_value(current.to_string(), window, cx));
+
+    let shared_owned = shared.clone();
+    let current_owned = current.to_string();
+    let error_slot: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let submit = {
+        let input = name_input.clone();
+        let shared = shared_owned.clone();
+        let current = current_owned.clone();
+        let error_slot = error_slot.clone();
+        move |cx: &mut App| -> bool {
+            let wanted = input.read(cx).value().trim().to_string();
+            let outcome = engine::duckdb::instance::current()
+                .map(|instance| instance.rename_temp(&current, &wanted))
+                .unwrap_or(Err("分析实例还没建立".to_string()));
+            match outcome {
+                Ok(new_name) => {
+                    *error_slot.borrow_mut() = None;
+                    shared.say(format!("已把临时表改成 {new_name}"), cx);
+                    refresh(&shared, cx);
+                    true
+                }
+                Err(reason) => {
+                    *error_slot.borrow_mut() = Some(reason);
+                    false
+                }
+            }
+        }
+    };
+    let submit_for_frame = submit.clone();
+    let submit_key = submit.clone();
+
+    window.open_dialog(cx, move |dialog, _window, cx| {
+        let muted = cx.theme().colors.muted_foreground;
+        let error = error_slot.borrow().clone();
+        let ok = submit_for_frame.clone();
+        let enter = submit_key.clone();
+        dialog
+            .title("重命名临时表")
+            .child(
+                div()
+                    .v_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("只改表名；表结构、数据与归属不变。名字会折成 ASCII 标识符，底座 / 系统 catalog 名不可用。"),
+                    )
+                    .child(Input::new(&name_input))
+                    .when_some(error, |el, reason| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().colors.danger)
+                                .child(reason),
+                        )
+                    }),
+            )
+            .footer(
+                DialogFooter::new()
+                    .child(
+                        Button::new("rename-temp-cancel")
+                            .label("取消")
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(Button::new("rename-temp-ok").label("保存").on_click(
+                        move |_, window, cx| {
+                            if ok(cx) {
+                                window.close_dialog(cx);
+                            }
+                        },
+                    )),
+            )
+            .on_ok(move |_, _window, cx| enter(cx))
+            .on_cancel(|_, _, _| true)
+    });
+}
+
+
 ///
 /// 「有值即登记」的落点（用户口径 2026-11-26）：连接开关有值 = 它能被 DuckDB 直连，
 /// 项目登记表里就必须有它（同期把别名写回 `connections.analysis_alias`，两侧同一笔事务）；

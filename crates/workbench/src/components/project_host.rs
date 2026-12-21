@@ -306,6 +306,15 @@ fn clear_result_temp_tables() {
         Ok(_) => {}
         Err(error) => tracing::warn!("[project] 清理载入表失败: {error}"),
     }
+    // 整层兜底：登记表之外、仍带旧 `tmp_q_` / `tmp_l_` 前缀的孤儿旧表（历史版本建 / 漏网），
+    // 按库扫 `memory` 的 `main` / `rds_tmp` 一并 DROP；在册表不动。
+    match engine::duckdb::DuckDBManager::try_drop_legacy_prefix_orphans() {
+        Ok(Some(cleared)) if !cleared.is_empty() => {
+            tracing::info!("[project] 兜底清掉 {} 张旧前缀孤儿临时表", cleared.len());
+        }
+        Ok(_) => {}
+        Err(error) => tracing::warn!("[project] 兜底清理旧前缀孤儿表失败: {error}"),
+    }
 }
 
 /// 项目切换时的**加源文件视图**清理（铁律 F 组：`f_*` 也得走清场口）。
