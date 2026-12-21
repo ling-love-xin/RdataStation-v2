@@ -120,6 +120,16 @@ pub(crate) fn apply_slot(
             }
             SettingsService::set_max_temp_size_gb(gb.round() as i64, cx);
         }
+        Slot::InsightFetchBudgetMb => {
+            let Some(mb) = value.as_number() else {
+                return false;
+            };
+            // 只认 1–4096 MB（页面只给预设档；设置文件被手改坏时拒绝，不猜）。
+            if !(1.0..=4096.0).contains(&mb) {
+                return false;
+            }
+            SettingsService::set_fetch_budget_mb(mb.round() as i64, cx);
+        }
         _ => return false,
     }
     true
@@ -211,5 +221,17 @@ impl SettingsService {
         let settings = cx.global::<Settings>().clone();
         persist(&settings);
         notify_insight_max_temp_size(gb);
+    }
+    /// 洞察取数传输预算（MB，默认 50）。
+    pub fn fetch_budget_mb(cx: &App) -> i64 {
+        cx.global::<Settings>().insight.fetch_budget_mb
+    }
+    /// 设置并持久化取数预算（下一次取数生效：取数页打开时读它作默认值）。
+    pub fn set_fetch_budget_mb(mb: i64, cx: &mut App) {
+        {
+            let settings = cx.global_mut::<Settings>();
+            settings.insight.fetch_budget_mb = mb;
+        }
+        persist(&cx.global::<Settings>().clone());
     }
 }

@@ -141,5 +141,30 @@ pub fn entries() -> Vec<SettingSpec> {
             composite: false,
             disabled: false,
         },
+        SettingSpec {
+            key: "insight.fetch_budget_mb",
+            section: "insight",
+            section_label: "洞察",
+            group: "insight",
+            group_label: None,
+            label: "取数传输预算",
+            hint: "洞察取数时源库扫描边拉边累计的内存占用，超过它在取数任务里停下问（继续拉完 / 就到这里 / 取消）；这是「值不值得等」的体验阈值，不是能力上限——选「继续拉完」仍可取全；取数页可单次覆盖",
+            hint_inline: true,
+            kind: SettingKind::Number,
+            presets: &[
+                (20, "20 MB"),
+                (50, "50 MB（默认）"),
+                (100, "100 MB"),
+                (200, "200 MB"),
+                (500, "500 MB"),
+            ],
+            default_json: "50",
+            effect: SettingEffect::NextUse,
+            entry: SettingEntry::Page,
+            consumer: "crates/insight/src/workspace/probe_dialog.rs（取数页默认值 + 单次覆盖）\
+                      → crates/insight/src/service/persistence.rs::sample_from_connection（分段累计与阈值判定）",
+            composite: false,
+            disabled: false,
+        },
     ]
 }

@@ -18,6 +18,11 @@ pub struct Insight {
     /// 临时目录溢写上限（GB；`0` = 跟随磁盘「可用空间 90%」）。
     #[serde(default = "default_insight_max_temp_size_gb")]
     pub max_temp_size_gb: i64,
+    /// 洞察取数传输预算（MB；默认 50）：源库扫描边拉边累计，超过它在取数任务里
+    /// 停下问用户（继续拉完 / 就到这里 / 取消）。是**体验阈值**，不是能力上限
+    /// （DuckDB 会溢写）；取数页可单次覆盖。
+    #[serde(default = "default_insight_fetch_budget_mb")]
+    pub fetch_budget_mb: i64,
 }
 
 impl Default for Insight {
@@ -29,6 +34,7 @@ impl Default for Insight {
             status_usage: default_insight_status_usage(),
             statement_timeout_ms: default_insight_statement_timeout_ms(),
             max_temp_size_gb: default_insight_max_temp_size_gb(),
+            fetch_budget_mb: default_insight_fetch_budget_mb(),
         }
     }
 }
@@ -61,4 +67,22 @@ fn default_insight_statement_timeout_ms() -> i64 {
 /// 临时目录溢写上限：默认 0 = 跟随磁盘（DuckDB 自身的「可用空间 90%」口径）。
 fn default_insight_max_temp_size_gb() -> i64 {
     0
+}
+
+/// 洞察取数传输预算：默认 50 MB（用户拍板；超阈值停下问，不硬拒）。
+fn default_insight_fetch_budget_mb() -> i64 {
+    50
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// D3：取数预算默认 50 MB；旧配置没有这个键时回退默认，不报错。
+    #[test]
+    fn fetch_budget_defaults_to_50_mb() {
+        assert_eq!(Insight::default().fetch_budget_mb, 50);
+        let legacy: Insight = serde_json::from_str("{}").expect("旧配置应可解析");
+        assert_eq!(legacy.fetch_budget_mb, 50);
+    }
 }

@@ -208,6 +208,9 @@ pub enum Slot {
     InsightStatementTimeoutMs,
     /// 临时目录溢写上限（GB；0 = 跟随磁盘「可用空间 90%」）。
     InsightMaxTempSizeGb,
+    /// 洞察取数传输预算（MB；默认 50）：源库扫描累计超过它就停一下问用户
+    /// （继续拉完 / 就到这里 / 取消），不是能力上限。
+    InsightFetchBudgetMb,
     /// 打字期语义诊断（未知表 / 未知列；关掉只留词法层诊断）。
     SqlAnalysisSemanticDiagnostics,
     /// 补全候选按当前语句作用域排序。
@@ -403,6 +406,7 @@ pub fn slot_for(key: &str) -> Option<Slot> {
         "insight.status_usage" => Slot::InsightStatusUsage,
         "insight.statement_timeout_ms" => Slot::InsightStatementTimeoutMs,
         "insight.max_temp_size_gb" => Slot::InsightMaxTempSizeGb,
+        "insight.fetch_budget_mb" => Slot::InsightFetchBudgetMb,
         "sql_analysis.semantic_diagnostics" => Slot::SqlAnalysisSemanticDiagnostics,
         "sql_analysis.predicate_pushdown" => Slot::SqlAnalysisPredicatePushdown,
         "sql_analysis.hover_scope" => Slot::SqlAnalysisHoverScope,
@@ -548,7 +552,8 @@ pub fn slot_kind(slot: Slot) -> KindTag {
         Slot::InsightMemoryLimitMb
         | Slot::InsightWorkSetLimit
         | Slot::InsightStatementTimeoutMs
-        | Slot::InsightMaxTempSizeGb => KindTag::Number,
+        | Slot::InsightMaxTempSizeGb
+        | Slot::InsightFetchBudgetMb => KindTag::Number,
         Slot::InsightFullScanConfirm | Slot::InsightStatusUsage => KindTag::Bool,
         Slot::SqlAnalysisSemanticDiagnostics
         | Slot::SqlAnalysisPredicatePushdown
