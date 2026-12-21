@@ -1332,6 +1332,66 @@ impl AnalysisInstance {
         ))
     }
 
+    /// 把一件表层临时结果改名为 `new_name`，并同步全局登记表与实例登记册。
+    ///
+    /// 校验顺序：空名 → 底座 / 系统 catalog 保留名 → 新名已被占用（实例册 + 全局登记表）。
+    /// 落点钉死 `memory.rds_tmp`；旧口径 `memory.main` 的同名历史表不在重命名范围。
+    /// 成功后表名与两份登记册一致，面板按新名列出。
+    pub fn rename_temp(&self, old_name: &str, new_name: &str) -> Result<String, String> {
+        let bare_old = old_name
+            .strip_prefix(&format!("{SHARED_TEMP_PATH}."))
+            .or_else(|| old_name.strip_prefix(&format!("{SHARED_TEMP_SCHEMA}.")))
+            .unwrap_or(old_name)
+            .trim()
+            .to_string();
+        if bare_old.is_empty() {
+            return Err("临时结果名不能为空".to_string());
+        }
+        let cleaned = super::temp_table::temp_table::sanitize_description(new_name);
+        if cleaned.is_empty() {
+            return Err("新表名不能为空".to_string());
+        }
+        if RESERVED_ALIASES.contains(&cleaned.as_str()) {
+            return Err(format!("名字 `{cleaned}` 是底座 / 系统 catalog 的名字，换一个"));
+        }
+        if cleaned == bare_old {
+            return Ok(cleaned);
+        }
+        // 占用校验：实例登记册在册、或全局登记表已被占用，都不让位
+        let taken_by_instance = self
+            .temps()
+            .iter()
+            .any(|entry| entry.name == cleaned);
+        let taken_by_registry = DuckDBManager::temp_table_manager()
+            .owner_of(&cleaned)
+            .is_some();
+        if taken_by_instance || taken_by_registry {
+            return Err(format!("名字 `{cleaned}` 已被占用，换一个"));
+        }
+
+        let old_quoted = bare_old.replace('"', "\"\"");
+        let new_quoted = cleaned.replace('"', "\"\"");
+        self.run_control(&format!(
+            "ALTER TABLE {SHARED_TEMP_PATH}.\"{old_quoted}\" RENAME TO \"{new_quoted}\""
+        ))?;
+
+        // 两份登记册同步换名（保留 owner / 备注）
+        DuckDBManager::temp_table_manager().rename(&bare_old, &cleaned);
+        self.rename_temp_registration(&bare_old, &cleaned);
+        Ok(cleaned)
+    }
+
+    /// 实例登记册（`state.temps`）里的表换名：保留 `created_by` / `note` / 时间戳。
+    ///
+    /// 旧名不在册时静默返回（登记表那一份才是按档收批的凭据，实例册只是展示投影）。
+    pub fn rename_temp_registration(&self, old_name: &str, new_name: &str) {
+        if let Ok(mut state) = self.state.lock() {
+            if let Some(entry) = state.temps.iter_mut().find(|entry| entry.name == old_name) {
+                entry.name = new_name.to_string();
+            }
+        }
+    }
+
     /// 收掉某个 owner 名下的临时结果（关文档 / 关模块时调）。
     ///
     /// 名单是**两处并集**：实例登记册（用户看得见、点得掉的那一份）与临时表管理器
@@ -2083,6 +2143,65 @@ mod tests {
             .expect("清空后仍可读");
         assert_eq!(seen.total_rows(), 0, "清空后表留结构、无行");
         assert_eq!(instance.temps().len(), 1, "清空不销登记");
+    }
+
+    /// 重命名：表改到新名，实例登记册与全局登记表同步换名、保留 owner；占用名 / 保留名拒绝。
+    #[test]
+    fn rename_temp_swaps_table_and_registration() {
+        let instance = instance("t_rename_temp");
+        let session = instance.open_session("doc-a", "编辑器").expect("开会话");
+        session
+            .run_with_timeout(
+                "CREATE TABLE rds_tmp.old_name AS SELECT 3 AS n",
+                Duration::from_secs(3),
+            )
+            .expect("建共享临时");
+        // 全局登记表 + 实例登记册两处都登记（与 register_temp_table 同一口径）
+        DuckDBManager::register_temp_table("old_name", "process");
+        // 测试实例走 open_tagged、不进全局 slot：实例册这里直接补登记，对齐生产 register_temp_table
+        instance.register_temp("old_name", "process", "结果集 1 · 3 行");
+
+        let new = instance.rename_temp("old_name", "new_name").expect("改名");
+        assert_eq!(new, "new_name");
+
+        // 旧名没了、新名可读，数据保留
+        let seen = session
+            .run_with_timeout("SELECT n FROM rds_tmp.new_name", Duration::from_secs(3))
+            .expect("新名可读");
+        assert_eq!(seen.to_rows()[0][0].to_string(), "3");
+        let old_gone = session
+            .run_with_timeout("SELECT 1 FROM rds_tmp.old_name", Duration::from_secs(3))
+            .is_err();
+        assert!(old_gone, "旧名应当已不存在");
+
+        // 实例登记册换名、owner 保留
+        let entry = instance
+            .temps()
+            .into_iter()
+            .find(|entry| entry.name == "new_name")
+            .expect("新名在册");
+        assert_eq!(entry.created_by, "process");
+        assert!(instance.temps().iter().all(|e| e.name != "old_name"));
+
+        // 全局登记表 owner 跟着保留
+        assert_eq!(
+            DuckDBManager::temp_table_manager().owner_of("new_name").as_deref(),
+            Some("process")
+        );
+        assert!(DuckDBManager::temp_table_manager().owner_of("old_name").is_none());
+
+        // 保留名拒绝
+        let reserved = instance.rename_temp("new_name", "analytics");
+        assert!(reserved.is_err(), "底座名不能用作临时表名");
+        // 占用名拒绝：再建一张占住 second，改名指向 second 应失败
+        session
+            .run_with_timeout(
+                "CREATE TABLE rds_tmp.second AS SELECT 1 AS n",
+                Duration::from_secs(3),
+            )
+            .expect("占住 second");
+        let conflict = instance.rename_temp("new_name", "second");
+        assert!(conflict.is_err(), "已占用的名字不让位");
     }
 
     /// 切主源（本地加速 / 联邦都要 `USE <源>`）之后，共享临时表仍按裸名可见。

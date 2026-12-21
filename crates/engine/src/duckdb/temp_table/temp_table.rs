@@ -471,6 +471,29 @@ impl TempTableManager {
         }
     }
 
+    /// 把一张已登记临时表改名为新名，**保留原 owner**（关文档 / 按档收批的凭据不变）。
+    ///
+    /// 旧名不在登记表时返回 `false`（调用方据此判定"这张表没走本登记册"）；新名已被
+    /// 占用时不覆盖，返回 `false`。
+    pub fn rename(&self, old_name: &str, new_name: &str) -> bool {
+        let Ok(mut registry) = self.registry.write() else {
+            return false;
+        };
+        if old_name == new_name {
+            return true;
+        }
+        let Some(entry) = registry.remove(old_name) else {
+            return false;
+        };
+        if registry.contains_key(new_name) {
+            // 新名被占：把旧名放回去，不把表挪走
+            registry.insert(old_name.to_string(), entry);
+            return false;
+        }
+        registry.insert(new_name.to_string(), entry);
+        true
+    }
+
     /// 获取临时表数量。
     ///
     /// # 返回
@@ -726,9 +749,58 @@ impl TempTableManager {
         Ok(dropped)
     }
 
-    /// 获取全局 DuckDB 临时表上限。
+    /// 整层兜底：清掉**登记表之外**、仍带旧 Query/Load 前缀（`tmp_q_` / `tmp_l_`）的孤儿旧表。
     ///
-    /// # 返回
+    /// 去前缀档（Query/Load）的按档列举只认在册名单；旧版本建的、没登记进册的历史表，
+    /// 以及上一次清理漏掉的表，单档清场看不见它们。这条按库扫全层：前缀命中旧 Query/Load、
+    /// 且不在登记表（任何 owner）内，才 DROP；在册表（哪怕带旧前缀）一律不动。
+    ///
+    /// 落点限定 `memory` 的 `main` / `rds_tmp`：ATTACH 进来的文件库表不是临时表，绝不误伤。
+    pub fn drop_legacy_prefix_orphans(
+        &self,
+        conn: &Connection,
+    ) -> Result<Vec<String>, CoreError> {
+        const LEGACY_PREFIXES: &[&str] = &["tmp_q_", "tmp_l_"];
+        let sql = SqlEngine::build_select(
+            "information_schema.tables",
+            &["table_name", "table_schema", "table_catalog"],
+            None,
+        );
+        let mut stmt = conn.prepare(&sql).map_err(db_error)?;
+        let mut rows = stmt.query([]).map_err(db_error)?;
+        let mut candidates: Vec<String> = Vec::new();
+        while let Some(row) = rows.next().map_err(db_error)? {
+            let name: String = row.get(0).unwrap_or_default();
+            let schema: String = row.get(1).unwrap_or_default();
+            let catalog: String = row.get(2).unwrap_or_default();
+            if catalog != IN_MEMORY_CATALOG
+                || (schema != "main" && schema != super::temp_schema::SHARED_TEMP_SCHEMA)
+            {
+                continue;
+            }
+            if !LEGACY_PREFIXES.iter().any(|p| name.starts_with(p)) {
+                continue;
+            }
+            // 在册（任何 owner）的表保留：只兜底没登记的孤儿
+            if self.owner_of(&name).is_some() {
+                continue;
+            }
+            candidates.push(name);
+        }
+
+        let mut dropped = Vec::new();
+        for name in &candidates {
+            let sql = SqlEngine::build_drop_table(name, true);
+            match conn.execute(&sql, []) {
+                Ok(_) => dropped.push(name.clone()),
+                Err(e) => tracing::warn!("[TempTableManager] 兜底清理孤儿旧表 {name} 失败: {e}"),
+            }
+        }
+        dropped.sort();
+        Ok(dropped)
+    }
+
+
     /// 全局临时表上限数量
     #[allow(dead_code)]
     pub fn global_max_tables(&self) -> usize {
@@ -836,6 +908,47 @@ mod tests {
             "别的来源不受影响"
         );
         assert_eq!(manager.count(), 1, "注册表只摘被删的那两个");
+    }
+
+    /// 整层兜底：清掉在册之外、带旧 `tmp_q_` / `tmp_l_` 前缀的孤儿表；在册表与其它前缀表不动。
+    #[test]
+    fn drop_legacy_prefix_orphans_keeps_registered_and_other_prefixes() {
+        let conn = Connection::open_in_memory().expect("内存库");
+        let cols = vec![ColumnDefInfo {
+            name: "id".to_string(),
+            data_type: "INTEGER".to_string(),
+            unique: false,
+            nullable: true,
+        }];
+        // 孤儿旧前缀（未登记）→ 应被兜底清掉；在册旧前缀 → 保留；其它前缀 / 无关表 → 保留
+        for name in ["tmp_q_orphan", "tmp_l_orphan", "tmp_q_kept", "tmp_i_keep", "plain"] {
+            conn.execute_batch(&SqlEngine::build_create_table(name, &cols, false))
+                .expect("建表");
+        }
+        let manager = TempTableManager::new(50);
+        manager.register("tmp_q_kept", "process");
+
+        let dropped = manager
+            .drop_legacy_prefix_orphans(&conn)
+            .expect("兜底清理");
+        assert_eq!(
+            dropped,
+            ["tmp_l_orphan".to_string(), "tmp_q_orphan".to_string()],
+            "只兜底未登记的旧 Query/Load 孤儿表: {dropped:?}"
+        );
+
+        // 在册表保留，其它前缀与无关表保留
+        for kept in ["tmp_q_kept", "tmp_i_keep", "plain"] {
+            let exists = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = ?",
+                    duckdb::params![kept],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap_or(0);
+            assert_eq!(exists, 1, "{kept} 不应被兜底清掉");
+        }
+        assert_eq!(manager.count(), 1, "在册表登记不被摘掉");
     }
 
     /// `ATTACH` 进来的文件库表**不是**临时表：即使名字带 `temp_mock_` 也不能被当清理对象。

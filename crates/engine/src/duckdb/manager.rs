@@ -309,6 +309,19 @@ impl DuckDBManager {
         }
     }
 
+    /// 把一张已登记临时表改名：全局登记表改 key（保留 owner），实例登记册同步换名。
+    ///
+    /// 返回 `false` 表示旧名未登记或新名已被占用——调用方不应再执行 DDL。
+    pub fn rename_temp_table(old_name: &str, new_name: &str) -> bool {
+        let renamed = Self::global_temp_table_manager().rename(old_name, new_name);
+        if renamed {
+            if let Some(instance) = crate::duckdb::instance::current() {
+                instance.rename_temp_registration(old_name, new_name);
+            }
+        }
+        renamed
+    }
+
     /// 列出**内存库**里某来源的临时表（权威来源是库本身，不是注册表）。
     ///
     /// # 注意
@@ -350,6 +363,29 @@ impl DuckDBManager {
         };
         Self::global_temp_table_manager()
             .drop_by_source(&guard, source)
+            .map(Some)
+    }
+
+    /// 整层兜底清理：登记表之外、仍带旧 `tmp_q_` / `tmp_l_` 前缀的孤儿旧表（阻塞取锁）。
+    ///
+    /// 与按档清场配套：在册表不动，只收历史遗留 / 漏网的孤儿。内部取内存库连接锁，调用方
+    /// 不得持锁。
+    pub fn drop_legacy_prefix_orphans() -> Result<Vec<String>, CoreError> {
+        let conn = Self::get_or_create_in_memory()?;
+        let guard = conn.lock().map_err(|e| {
+            CoreError::common(CommonError::General(format!("DuckDB lock error: {e}")))
+        })?;
+        Self::global_temp_table_manager().drop_legacy_prefix_orphans(&guard)
+    }
+
+    /// [`Self::drop_legacy_prefix_orphans`] 的非阻塞版：锁被占用时返回 `Ok(None)`，留给下次重试。
+    pub fn try_drop_legacy_prefix_orphans() -> Result<Option<Vec<String>>, CoreError> {
+        let conn = Self::get_or_create_in_memory()?;
+        let Ok(guard) = conn.try_lock() else {
+            return Ok(None);
+        };
+        Self::global_temp_table_manager()
+            .drop_legacy_prefix_orphans(&guard)
             .map(Some)
     }
 
