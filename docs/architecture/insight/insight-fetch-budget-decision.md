@@ -1,0 +1,299 @@
+# 洞察取数与分析引擎预算（决策记录）
+
+> 状态：**ADOPTED v5（2026-12-22，八轮对齐；语义全部定稿，实现项未开工）**
+> 关联：`insight-probe-config-decision.md`（探查配置 v4，本文件是它的**作用域与预算补充**）、`insight-architecture.md` §六数据流、`insight-dev-plan.md` §10
+> 本文件回答四个问题：**数据怎么进分析引擎、进多少、采样在哪一层做、取数作为任务的形态是什么**。不改画像 / 规则 / 快照的既有语义。
+
+## 1. 背景
+
+`insight-probe-config-decision.md` 已定：探查范围由用户定（全量 / 行数 / 百分比 + 列子集 + WHERE + seed），取样 = 取数 = 建表（C2）。但**"取样"发生在源库还是分析引擎**、**"全量"与预算阈值是什么关系**、**取数作为任务如何被观测与暂停**，在本轮才被澄清。v1–v3 的相应结论已被修订，本版为准。
+
+### 讨论演进（保留过程，避免后人重复走这条路）
+
+| 轮次 | 我方表述 | 用户纠正 |
+| --- | --- | --- |
+| 1 | 把"联邦档"列为独立于三条路线之外的第四条落点 | **联邦档本质也在分析引擎里**——同一实例的另一条会话 + 多挂载源 |
+| 2 | 把"分析引擎"理解为"项目分析库 + 内存库"两个东西 | **分析引擎 = 项目分析库 + 内存 + ATTACH 的各源**，一个 DuckDB 实例 |
+| 3 | 认为"驱动直连"是洞察的例外，建议新增执行面 | **没有例外**：驱动直连的表要洞察，也是先进分析引擎 |
+| 4 | 建议加"同源指纹复用"以支持"反复洞察" | **每次点击就是一个洞察**；"反复"指同一洞察内在右栏面板 / EDA 上多次分析 |
+| 5 | 把"百分比 / 随机采样"当成发给源库的参数，报"源库采样退化" | **取数页里只有列名针对源库**；行数、百分比、采样方式、seed 全作用于引擎 |
+| 6 | 追问 WHERE 归属与"全量"语义 | **`SELECT` 与 `WHERE` 都针对源库；先组成 SQL，再判断数据量 / 阈值；之后的参数全属引擎** |
+| 7 | 提议给工作集独立命名 `tmp_w_` + 独立释放规则 | **不要分开管理**：是洞察就直接进去，从集合移除后受 TTL；另外**结果集落 `rds_tmp` 与洞察取数都有任务流**，将来进任务窗口 |
+| 8 | 追问任务层粒度与兜底阈值 | **认可边拉边算**；**任务进度先归拢三处**（结果集落表 / 洞察取数 / EDA 过程）；D10 与 D2 同批；小表兜底按 100 行**但必须有提示** |
+
+## 2. 已确认的前提（A）
+
+| # | 前提 |
+| --- | --- |
+| A1 | **洞察永远面向分析引擎里的一张表**，不存在"直接在源库上分析"的形态 |
+| A2 | **分析引擎 = 一个 DuckDB 实例**：`memory` catalog（含 `rds_tmp` schema 承接临时结果）+ `analytics` catalog（项目分析库，实例级 ATTACH）+ 各源 catalog（`ATTACH … READ_ONLY`）+ 多条会话 |
+| A3 | **不支持下推源库聚合**。未来接入多种数据库，下推 SQL 必然遇到方言差异与报错；"所有数据进引擎"可保证单一代码路径、零方言依赖 |
+| A4 | **每次点击 = 一个新洞察 = 一份新数据**，不做跨次复用 |
+| A5 | **"反复洞察" = 同一洞察内**在右栏面板 / EDA 上反复分析，共享同一份数据 |
+| A6 | `rds_global` 已退役，全局表资产改 CAS parquet |
+| A7 | **取数页的每个选择有明确作用域**（见下表） |
+| A8 | **取数动作有固定四段顺序**（见下文） |
+| A9 | **取数是任务流**，将来要能被统一的任务窗口观测与管理；临时表**只有一套管理**（登记 + 保护名单 + TTL），不为工作集另立体系 |
+
+### A7 作用域划分
+
+| 界面选择 | 作用域 | 落点 |
+| --- | --- | --- |
+| **列**（探查哪些字段） | **源库** | 源库 SQL 的 `SELECT` 投影 |
+| **WHERE 过滤** | **源库** | 源库 SQL 的 `WHERE`（先过滤再拉，减传输） |
+| **数据量：全量 / 行数 N / 百分比 P%** | **分析引擎** | 引擎内 `LIMIT N` / `USING SAMPLE reservoir(P PERCENT)` |
+| **采样方式：Head / Reservoir** | **分析引擎** | 同上 |
+| **seed** | **分析引擎** | `USING SAMPLE reservoir(...) (SEED n)` |
+
+### A8 取数动作顺序
+
+```
+① 源库作用域
+   SELECT <列投影> FROM (<源 SQL>) WHERE <过滤>      ← 不含 LIMIT，不含任何采样语法
+        │
+② 传输闸门（方言无关，任务态可暂停）
+   按该 SQL 拉取，流式累计字节 → 判断数据量 → 与阈值（默认 50 MB）比较
+        ├─ 未超 → 拉完
+        └─ 超阈 → 任务进入等待确认：继续拉完 / 就到这里 / 取消
+        │
+③ 落引擎（就是洞察表，不另立体系）
+   拉到的数据落成临时表（源投影副本），登记进洞察表集合
+        │
+④ 引擎作用域
+   全量 / 行数 N / 百分比 P% + 采样方式 + seed → 在③的表上执行
+   → 产出洞察表（登记 + 保护）
+```
+
+三个直接推论：
+
+1. **源库 SQL 里没有 `LIMIT`**。"取多少行"是 ④ 的事，④ 在引擎里。
+2. **"全量" = 对③的表不采样**，不等于"对源表不截断"。边界由 ② 决定；只有用户点过"继续拉完"，全量才等于源表全部。
+3. **阈值与口径是两个独立旋钮**：50 MB 管传输 / 内存，全量 / 行数 / 百分比管分析口径。改 ④ 不重跑 ①②。
+
+### A9 任务流约束（现状与目标）
+
+**现状**：两条任务流各自实现，形态不同，都没有任务 ID 与统一注册表。
+
+| | 结果集 → `rds_tmp` | 洞察取数 |
+| --- | --- | --- |
+| 实现 | 单线程 worker + `mpsc` 通道（`workbench/src/services/persist_jobs.rs:66-112`） | `cx.spawn(...).detach()`（`insight/src/jobs/mod.rs:223-232` 即此形态） |
+| 结果回收 | 单槽 `Mutex<Option<PersistOutcome>>` + `pending` 计数（`:58-64`），一次只放一条 | `view.update()` 直接回填 |
+| 进度 | 无 | 有（`TableEvalProgress` / note「取样中 → 画像中」） |
+| 取消 | 无 | 无真取消，只有"中断列留灰态可补算"（C5） |
+
+**目标**：统一任务窗口（全仓 `task_window` / `job_center` / `TaskListView` **0 命中**，尚未建设）。
+
+**对 A8 的硬约束**：② 的"超阈值暂停"不能用一次性 async 闭包表达（没有"停下等人回答再继续"的位置），任务需具备状态机：
+
+```
+Queued → Running(已拉 X 行 / X MB) → AwaitingBudgetConfirm → Running → Done
+                                   ↘ Cancelled（清理已拉部分）
+                                   ↘ Failed（清理已拉部分）
+```
+
+含义：
+- 暂停是**任务态**，不是模态框挂线程，也不是阻塞 UI；
+- 回答入口可以有多处（取数页、以后的任务窗口），任务本身不关心谁回答；
+- 取消与失败必须能清理已落的半成品表，否则会绕开保护名单留下孤儿；
+- 因此取数实现需要**任务句柄 + 取消令牌**，不能继续 `detach` 一把梭。
+
+**临时表管理只有一套**（A9）：③ 的表与 ④ 的表都进同一套登记 + 保护名单 + TTL。在洞察集合里 → `protect`（含 TTL 豁免）；移出集合 → `unprotect` → 30 分钟 TTL 回收。不引入 `tmp_w_` 之类独立命名，也不搞独立释放规则。
+
+> 客观事实：`reservoir` 采样必须先有数据在库里，所以"拉进来"与"采完"是两次建表。但这是同一套管理下的两张表，不是两套体系。
+
+## 3. 现状盘点（已具备，confirmed）
+
+| 能力 | 位置 | 说明 |
+| --- | --- | --- |
+| 统一落点 `memory.rds_tmp` | `engine/src/duckdb/temp_table/temp_schema.rs:21/28` | 物理落点钉死，`search_path = 'main,rds_tmp'` 让调用方用裸名 |
+| 建表即登记 + 惰性清理 | `temp_table/analysis.rs:199-226` | 建表前先跑 TTL / 上限清理 |
+| 洞察表 TTL / 上限 | `temp_table/temp_table.rs:111-114` | `ttl_secs = 1800`（30 分钟）、`max_count = 100` |
+| **保护名单**（会话工作集） | `temp_table/temp_table.rs:314-338`、`:578-579`、`:596`；`insight_view/state.rs:54-76` | 集合内的表**不参与 TTL、不被上限淘汰**；随洞察表集合同步 `protect` / `unprotect` |
+| DuckDB 溢写 | `instance.rs:489-491`、`manager.rs:210-213` | `temp_directory` + `max_temp_directory_size` 已设置，内存到顶自动 spill —— **"进引擎"不等于"全占内存"** |
+| 取数口径五字段 | `insight/src/model/probe.rs:49-60` | `amount / sample_mode / columns / filter / seed` 都已在模型里，**不存在字段缺失**——问题在消费方用不用（见 P1） |
+| 随机采样（引擎侧） | `insight/src/service/persistence.rs:328`、`:331` | `USING SAMPLE reservoir(P PERCENT) (SEED n)`；带 / 不带 seed 两条 |
+| 会话内样本复用 | `insight/src/insight_view/tests.rs:1793` | 多源标签页切回已取过样的页不重取 |
+| 结果集落表通道 | `workbench/src/services/persist_jobs.rs:161` | `persist_result_table`；`tmp_q_` → `analytics.<res_…>`，同源直接 CTAS |
+
+## 4. 发现的问题（P）
+
+> 分级：**confirmed** = 有代码 / 实跑证据；**inferred** = 由代码结构推断，未实测；**unknown** = 未核实。
+
+### P1 源库 SQL 里出现了 `LIMIT`，把引擎作用域的参数下推到了源库 — confirmed（本记录首要问题）
+
+- `sample_source_to_analysis_table` 按 `conn_id` 分流（`persistence.rs:52`）。`Some` 分支先算 `Percent → RowCount(n)`（`:58-67`），再拼进源库 SQL（`build_source_sample_sql`，`:285-287` 的 `LIMIT n`）。
+- 该分支**完全不读 `sample_mode` 与 `seed`**：只使用 `config.amount` / `filter` / `column_subset`（`:57-84`）。
+- 注释把偏离写成了既定语义：`probe.rs:13-15`「源库连接没有 `TABLESAMPLE reservoir`：百分比在那里退化为 `COUNT(*)` 估算行数 → `LIMIT N'`」；`persistence.rs:288`「源库路径的 Percent 在调用方已折算成 RowCount（此处不出现）」。
+- **按 A7 / A8 这是错的方向**：源库不该出现 `LIMIT`，也不需要 `COUNT(*)` 预判（那是方言）。后果是用户选「百分比 · 随机采样」，MySQL/PG 上拿到的是前 N 行，UI 不告知；对按时间追加的表会系统性偏差。
+- 额外代价：`Percent` 在源库路径上多打一次 `COUNT(*)`（`:59`），大表上等于白跑一遍扫描。
+
+### P2 全量护栏只看行数、硬编码、硬拒 — confirmed
+
+- `SOURCE_FULL_GUARD_ROWS = 1_000_000`（`persistence.rs:19`），超限直接返回 `Err`（`:22-30`）。
+- 三点问题：① 判据是**行数**，宽表（100 万行 × 300 列文本）可达数 GB；② 阈值硬编码，不可配、不可见；③ 超限是**拒绝**，不是 A8 ② 要求的"暂停 + 让用户决定"。
+
+### P3 没有 Auto 档，默认 500 行 — confirmed
+
+- `ProbeAmount` 只有 `Full / RowCount(u32) / Percent(f64)`（`probe.rs:26-32`），`sample_default()` = `RowCount(500)`（`:70-78`）。
+- 后果：3000 行的小表也要用户手动改成"全量"才能看全；大表则每次手动改采样。
+
+### P4 小表百分比会只取到 1 行 — confirmed
+
+- `Percent` 折算 `n = ceil(count × pct / 100)` 后 `.max(1)`（`persistence.rs:58-67`）。采样移入引擎后退化为"100 行表上 `reservoir(1 PERCENT)` 取 1 行"，问题仍在，需单独兜底（见 D6）。
+
+### P5 两条取数实现，同一目标两份代码 — confirmed
+
+- `None` 分支（DuckDB / 文件 / 分析库表）→ `mount::plan_for` → `kernel::open` → `materialize::materialize_sample`（`persistence.rs:92-107`）。
+- `Some` 分支（源库）→ 直接 `SqlService.execute` + `create_analysis_temp_table_arrow` / `_table`（`:440-500`），**绕开 plan / kernel**。
+- `:88-91` 注释写"将来开联邦取样时，只要这里换 `from_toggle` 的通道即可"——只对 `None` 分支成立。
+- **修 P1 后这条更突出**：A8 的四段顺序必须由同一条流水线保证，两份代码迟早走偏（P1 就是走偏的结果）。
+
+### P6 快照不记采样身份 — confirmed（缺失）
+
+- 全仓 grep `sampled_rows` / `based_on_rows` / `rows_analyzed` 无命中；仅有加载进度 note（`insight_view/tests.rs:470-499`）。
+- 后果：历史快照对比时，"上次全量、这次 2 万行采样"无法分辨；用户也看不到"这份画像基于几行"，更看不到 ② 是否截断过。
+
+### P7 保护名单没有上限，可绕过 `max_count` — confirmed
+
+- `max_count = 100` 只对**非保护**表生效（`temp_table.rs:593-609`，在 `:596` 处跳过保护表）；`protect()` 不计数（`:314-338`）。
+- 后果：开 200 个洞察 → 200 张表全部驻留。`warn_if_near_capacity` 只发日志（`analysis.rs:233-244`），不拦。
+
+### P8 洞察表寿命是"会话内" — confirmed（机制清楚，需产品明示）
+
+- 表在 `memory` catalog，保护名单是内存登记；进程结束两者同时消失。关掉应用再打开，右栏集合为空，需重取。不是缺陷，但**必须让用户知道**。
+
+### P9 文档数据链路落后 — inferred
+
+- `README.md` 数据链路一段仍写「`insight → engine::DuckDbService（临时表）或 engine::SqlService（源库采样）→ 目标库`」，其中"源库采样"在 A7 / A8 下已经不成立。
+
+### P10 取数没有任务态，无法暂停也无法取消 — confirmed
+
+- 洞察取数是 `cx.spawn` + `detach`（`insight/src/jobs/mod.rs:223-232` 的 `request_overlap` 即代表形态），没有句柄、没有取消令牌；落库通道是单槽无进度（`persist_jobs.rs:58-64`）。
+- 后果：A8 ② 的"超阈值暂停"无处安放；用户中途放弃无法回收已拉部分；将来接任务窗口需要重写。
+
+### P11 结果集落表与洞察取数是两套形态，统一窗口无法复用 — inferred
+
+- 一个走 `mpsc` + worker 线程、单槽结果；一个走 gpui 异步闭包 + 事件回填。
+- 后果：任务窗口要接两个适配层；沉淀不出公共的"进度 / 取消 / 等待确认"抽象。
+
+## 5. 决策（D）
+
+| # | 决策 | 理由 | 落地位置 |
+| --- | --- | --- | --- |
+| **D1** | **所有数据先进分析引擎**；统一落 `memory.rds_tmp`；**不做源库聚合下推** | 零方言依赖；单一代码路径；数据在引擎内可反复分析（A5） | 取数入口唯一分流点 `service/persistence.rs:52` |
+| **D2** | **采样只在引擎内做**：`LIMIT` / `USING SAMPLE reservoir` / `SEED` 全部出现在引擎侧 SQL；**源库 SQL 只有投影 + 过滤** | A7 / A8；引擎只有 DuckDB 一种方言，`reservoir` 永远可用 | `build_source_sample_sql` → 改为只做投影/过滤（建议更名 `build_source_scan_sql`）；`build_duckdb_sample_sql` 承接采样 |
+| **D3** | **取数预算默认 50 MB**，设置页可改默认值，取数页可单次覆盖 | 用户拍板；是**体验阈值**（值不值得等），不是能力边界（DuckDB 会 spill） | settings + `workspace/probe_dialog.rs` |
+| **D4** | 大小判定**不预判源库**：按 A8 ② 边拉边累计字节，超阈值暂停。文件源例外，可 `stat` 精确预判 | 预判要用方言（`COUNT(*)` 昂贵、`information_schema` 口径不一、PG 要 `pg_total_relation_size`），与 D1 冲突（Q1 待确认） | `persistence.rs` 取数循环 |
+| **D5** | 超预算三动作：**继续拉完 / 就到这里 / 取消**；另留极高的绝对硬上限防 OOM（替代 P2 的 100 万行） | A8 ②；硬拒只作最后防线 | `check_full_guard` 改造（`persistence.rs:19-30`） |
+| **D6** | `ProbeAmount` 增加 **`Auto`** 并设为默认：小表全量、大表按预算采样；百分比折算后不足 100 行时**按 100 行取，且必须在取数页 / 进度区明示「已按 100 行下限取样」** | 消除 P3；兜住 P4；提示是用户明确要求 | `model/probe.rs:26-33`、`:70-78`；提示落在 `workspace/probe_dialog.rs` 与取数进度 |
+| **D7** | 快照记录采样身份五元组：`source_rows / sampled_rows / bytes / mode / seed`，并记录 ② 是否截断 | P6 | `store/body.rs`、`store/meta.rs`、快照视图 |
+| **D8** | 保护名单加**上限 20 张**，超限提示从集合移除旧洞察；`warn_if_near_capacity` 覆盖保护表 | P7；用户已认可 | `temp_table.rs:314-338`、`insight_view/state.rs:57-76` |
+| **D9** | UI 明示"洞察表集合仅本次会话有效" | P8 | 右栏集合空态文案 |
+| **D10** | 取数实现**收敛为一处**：`conn_id = Some` 的驱动拉数也收进 `engine::analysis`，洞察侧只调一个入口 | P5 | `engine/src/analysis/materialize.rs` + `persistence.rs:52-86` |
+| **D11** | 取数改为**带状态机的任务**：`Queued / Running / AwaitingBudgetConfirm / Done / Cancelled / Failed`，具备进度、取消、等待确认三件事；**同批归拢三处任务进度**（范围与设计见 §5「D11 落地」） | P10 / A9；否则阈值暂停无处安放，将来接任务窗口要重写 | `crates/shared/src/task.rs`（公共类型）+ `insight/src/jobs/` + `workbench/src/services/persist_jobs.rs` |
+| **D12** | 临时表**一套管理**：③ 的表与 ④ 的表都进 `tmp_i_` 登记 + 保护名单 + TTL；进集合 protect、出集合 unprotect | 用户拍板；避免两套释放规则互相踩 | 复用 `temp_table.rs` 现有机制，不新增命名空间 |
+| **D13** | 任务取消 / 失败时清理已落半成品表 | 否则绕开保护名单留孤儿，且 D8 的上限统计会被污染 | D11 任务状态机 + `temp_table` 登记接口 |
+
+### D11 落地：三处任务进度归拢（范围与设计，2026-12-22 核实）
+
+| 处 | 现有进度 | 取消 | 任务 ID | 实现位置 |
+| --- | --- | --- | --- | --- |
+| 结果集 → `rds_tmp` | **无**，只有 `pending` 计数 + 单槽结果 | 无 | 无 | `workbench/src/services/persist_jobs.rs:58-64` 的 `Shared` |
+| 洞察取数 | 取样阶段只有 note 文本；评估阶段有 `TableEvalProgress{done,total}` | 无 | 无 | `insight/src/jobs/`（`cx.spawn` + `detach`） |
+| EDA 过程 | 与上一条**同一条** `jobs` 路径 | 无 | 无 | 同上 |
+
+**注意**：洞察取数与 EDA 在代码里是**同一个模块**（`insight::jobs`），不是两套。真正独立的只有 `persist_jobs`。
+
+**公共类型落点**：`crates/shared/src/task.rs`。依据 shared 的准入口径（「只有 ≥2 个真实使用方的稳定能力才进入本 crate」，`shared/src/lib.rs:4`），三处使用方满足。
+
+```rust
+pub struct TaskId(u64);                    // 进程内递增
+pub enum TaskState {
+    Queued,
+    Running(TaskProgress),
+    AwaitingInput(AwaitInput),             // 接阈值确认
+    Done(Option<String>),
+    Cancelled,
+    Failed(String),
+}
+pub struct TaskProgress {
+    phase: &'static str,                   // "取样" / "落表" / "评估"
+    done: u64,
+    total: Option<u64>,                    // None = 不定量（字节型）
+    bytes: Option<u64>,
+    note: Option<String>,
+}
+pub struct CancelToken(Arc<AtomicBool>);   // cancel() / is_cancelled()
+pub struct TaskHandle { /* id + Arc<Mutex<TaskState>> + CancelToken */ }
+```
+
+**接入范围（只换状态层，不动各自执行机制）**
+
+| 处 | 做什么 | 不动什么 |
+| --- | --- | --- |
+| `persist_jobs` | `submit` 返回 `TaskHandle`；worker 每批写 `Running{done,total}` | worker 线程 / `mpsc` / 单槽 result 全保留 |
+| `insight` 取样 | 取样开始建 `TaskHandle`，每批写 `Running{bytes}`；阈值暂停写 `AwaitingInput` | `cx.spawn` 机制保留 |
+| EDA 评估 | **不动**（`TableEvalProgress` 已够用） | 全部不动 |
+
+**明确不做**：全局任务注册表。当前零消费者，加进 shared 违反其准入口径；等任务窗口落地时再加，届时三处已使用 `TaskHandle`，注册表只是全局索引。
+
+### 明确不做（与 A3 / A9 一致）
+
+- 不做 `COUNT(DISTINCT)` / `MIN/MAX` / 分位数等**聚合下推**；
+- **源库 SQL 不出现 `LIMIT`**、不出现采样语法、不为了估大小打 `COUNT(*)`；
+- 不为工作集另立 `tmp_w_` 命名空间或独立 TTL 规则；
+- 不做跨次点击的数据复用（A4）。
+
+**代价（必须接受并明示）**：大表的"唯一值数 / 空值率"只基于采样，是**估计值**；② 截断后的表也不是源表全集。UI 必须标"基于 N 行 / 已截断"，不得当作精确事实。
+
+## 6. 拍板记录（2026-12-22，本轮全部关闭）
+
+| # | 问题 | 定稿 |
+| --- | --- | --- |
+| Q1 | ② 的数据量判断方式 | **边拉边累计**（方言无关，与 A3 / D1 一致） |
+| Q2 | D10 统一取数的时机 | **与 D2 同批** |
+| Q3 | 小表采样兜底阈值 | **100 行 + 必须提示**（见 D6） |
+| Q4 | 任务层粒度 | **本轮做**，范围限定为归拢三处（见 §5「D11 落地」） |
+
+无遗留未决项。
+
+## 7. 实施顺序（建议）
+
+1. **D2 + P1 + D10**：把 `LIMIT` / 采样 / `COUNT(*)` 从源库挪到引擎，源库只留投影 + 过滤；顺带收敛成一条流水线
+2. **D11 + D13**：`shared/src/task.rs` 公共类型 + 三处归拢（先接 `persist_jobs`，它缺口最大：连进度都没有）+ 半成品清理
+3. **D4 + D3 + D5**：② 的流式累计 + 阈值暂停三出口；预算进 settings 与取数页
+4. **D6**：`Auto` 档 + 100 行兜底 + 下限提示
+5. **D7**：快照采样身份（含"是否截断"标记）
+6. **D8 + D9 + D12**：保护名单上限 + 会话寿命明示 + 核对"一张表一套管理"
+
+## 8. 验证方式
+
+```sh
+cargo test -p rds-insight --lib -j 2
+cargo test -p rds-insight --test column_profile_e2e -j 2
+cargo check --workspace --all-targets -j 2
+```
+
+- `--lib` 基线：266 项（2026-11-27 复核，`--test-threads=1` 全绿）
+- **注意**：默认并发下 `store` / `jobs` / `service::indexer` 有 5 条**已知并发 flake**（DuckDB catalog `write-write conflict on create`；并发 2 时 2 条，单线程 0 条）。归 engine/store 迁移层，不在本记录范围。
+- 新增用例应覆盖：**源库 SQL 不含 `LIMIT` / 采样语法 / `COUNT(*)`（断言 SQL 字符串）**／引擎侧 `reservoir` 生效／阈值内全拉／超阈暂停三出口／取消后无残留表／文件源 `stat` 预判／`Auto` 小表全量／快照五元组与截断标记落库。
+
+## 9. 落地记录
+
+### 2026-12-22 — 第 1 步（D2 + P1 + P5 + P12 + P13）已完成
+
+分支 `insight/fetch-engine-scope`。改动集中在 `crates/insight/src/service/persistence.rs`，
+连带 `model/probe.rs`、`workspace/probe_dialog.rs`、`insight_view/probe.rs` 的语义/文案。
+
+| 项 | 落地形态 |
+| --- | --- |
+| P1 / D2 | `build_source_sample_sql` → **`build_source_scan_sql`**：源库 SQL 只有「`WHERE` 包内层 + 投影外层」，**无 `LIMIT`、无 `COUNT(*)`、无采样语法** |
+| P5 / D10 | 源库路径与 DuckDB 路径共用 `build_source_scan_sql` + **`engine_sample_clause`**（唯一采样片段生成点），两条路只剩「数据怎么进来」不同 |
+| P13 | `sample_from_connection` 改 `fetch_all: true`：不再被首屏 `DEFAULT_FETCH_ROWS=500` 钉死；上限交给引擎 `FetchAllBudget`（100 万行 ∧ 256 MiB），触发时 `truncated` 日志如实上报 |
+| P2 / D5 | 删 `check_full_guard` / `SOURCE_FULL_GUARD_ROWS` / `count_source_rows`——护栏由引擎预算承担，不再对源库发 `COUNT(*)`、不再硬拒 |
+| P12 | `sample_mode` 生效：`RowCount + Head` → `LIMIT n`；`RowCount + Reservoir` → `USING SAMPLE n ROWS (SEED s)`；`Percent` → `reservoir(p PERCENT)`（比例档只有比例随机一种稳定语义，UI 切到百分比时自动把采样方式归一到 `Reservoir`，说明文案同步改口） |
+| 流式 | 扫描结果先落一张 `tmp_i_` **扫描表**（单批 Arrow 直灌优先，多批 / 行式载荷回退 JSON 打型），再在引擎内 CTAS 采样成洞察表，最后 `drop_analysis_temp_table` 收掉扫描表——扫描表不进会话工作集、不占 TTL 名额 |
+
+**验证**：`cargo test -p rds-insight --lib -j 2` → **266 passed / 0 failed**（测试数持平：删 5 条旧语义用例，加 5 条新语义用例）。
+
+**尚未做**：D11/D13（`shared/src/task.rs` + 三处归拢）、D4/D3/D5（流式阈值三出口、预算进 settings 与取数页）、D6（`Auto` + 100 行兜底提示）、D7（快照采样身份）、D8/D9/D12（保护名单上限、寿命明示）——按 §7 顺序继续。
