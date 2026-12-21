@@ -99,6 +99,28 @@ fn invalid(message: String) -> CoreError {
     CoreError::common(CommonError::General(message))
 }
 
+/// **分析档零搬运**：一条 SQL 在会话里直接落成 `Query` 档临时表，回「表名 + 列 + 行数」。
+///
+/// 编辑器分析通道（本地加速 / 联邦）跑的就是 DuckDB：结果本来就在引擎里，
+/// 先取回 Rust 再 `create_from_batches` 建一遍表等于把同一份数据搬两次，还要等两侧各跑一遍。
+/// 这里只留表，行不出库；调用方拿到 [`crate::duckdb::instance::CreatedTempTable`] 后按
+/// `SpillRef` 认领表名（与 K5 落表档同一个消费路径）。
+///
+/// 与 [`materialize_cells`] 的分工：那条是**结果集侧**的数据（行已经在 Rust 里，要进库），
+/// 这条是**分析侧**的数据（行已经在库里，不必出来）。
+pub fn create_from_sql(
+    handle: &SessionHandle,
+    sql: &str,
+    description: &str,
+) -> Result<crate::duckdb::instance::CreatedTempTable, CoreError> {
+    match handle {
+        SessionHandle::None => Err(invalid(
+            "分析档没有 DuckDB 会话：结果无处落表（句柄拿错了）".to_string(),
+        )),
+        SessionHandle::Instance { session, .. } => session.run_into_temp_table(sql, description),
+    }
+}
+
 /// **结果集 → 本地表（Arrow 直灌；类型以驱动声明为准）**
 ///
 /// 与 [`materialize_rows`] 的分工：那条把每格转成文本（列类型由 `infer_type` 猜，数值列常落

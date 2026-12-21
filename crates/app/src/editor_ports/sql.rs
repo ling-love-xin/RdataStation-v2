@@ -357,6 +357,27 @@ pub fn table(result: QueryResult, truncated: bool) -> Result<TableData, Contract
         .map_err(|shape| ContractError::new(shape.to_string()))
 }
 
+/// **分析档零搬运**的回执 → 编辑器表（K10c）
+///
+/// 分析通道的 SQL 已经在 DuckDB 里跑完了：行留在库里，这里只搬列 / 类型 / 行数，
+/// `TableData` 的载荷为空、行数由 `reported_rows` 说。与落表档（`spill_if_large`）的区别
+/// 只在**谁建的表**——那张表是面板侧 Arrow 直灌的，这张是引擎侧 `CREATE TABLE AS` 的；
+/// 消费侧认领路径完全相同（`meta.spill` → `RowSource::Spill`）。
+pub fn spilled_table(
+    columns: Vec<String>,
+    column_types: Vec<String>,
+    rows: usize,
+) -> Result<TableData, ContractError> {
+    let mut types = column_types.into_iter();
+    let columns: Vec<Column> = columns
+        .into_iter()
+        .map(|name| Column::new(name, types.next().unwrap_or_default()))
+        .collect();
+    TableData::new(columns, Vec::new(), false)
+        .map(|table| table.with_reported_rows(rows))
+        .map_err(|shape| ContractError::new(shape.to_string()))
+}
+
 /// 一个引擎值 → 一个网格值（NULL 与空串必须分得开）
 ///
 /// 消费式：`Text(String)` 的堆缓冲直接 move，零 clone、零 memcpy。
@@ -369,5 +390,37 @@ pub fn cell(value: Value) -> CellValue {
         Value::Text(inner) => CellValue::Text(inner),
         // ≤1 MiB 保留真实字节（复制 / 另存拿得到内容），超出只记长度
         Value::Bytes(inner) => CellValue::Bytes(cell::BlobRef::new(inner)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// K10c：分析档回执（列 + 类型 + 行数，行在库里）→ 表格，行数照报、载荷为空
+    #[test]
+    fn spilled_table_reports_rows_without_payload() {
+        let table = spilled_table(
+            vec!["n".to_string(), "label".to_string()],
+            vec!["BIGINT".to_string(), "VARCHAR".to_string()],
+            5,
+        )
+        .expect("列与类型对齐");
+        assert_eq!(table.row_count(), 5, "行数由 reported_rows 说，不能显示 0");
+        assert!(table.rows().is_empty(), "行留在库里，回执不搬行");
+        assert_eq!(table.column_count(), 2);
+        assert_eq!(table.columns()[0].name(), "n");
+        assert_eq!(table.columns()[1].type_name(), "VARCHAR");
+        assert!(!table.truncated(), "分析档一次取全，不存在截断");
+    }
+
+    /// 列与类型数量对不齐时按空类型补齐（驱动少报类型不该让整份结果不可用）
+    #[test]
+    fn spilled_table_tolerates_missing_types() {
+        let table = spilled_table(vec!["a".to_string(), "b".to_string()], vec![], 2)
+            .expect("缺类型不该失败");
+        assert_eq!(table.column_count(), 2);
+        assert_eq!(table.columns()[0].type_name(), "");
+        assert_eq!(table.row_count(), 2);
     }
 }
