@@ -492,7 +492,9 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             note: if is_project {
                 "项目分析库".to_string()
             } else {
-                "全局分析库".to_string()
+                // 现在只有项目分析库这一个底座（全局 `rds_global` 已退役）；别的底座将来出现时
+                // 就按"底座"称呼它，不编一个不存在的中文库名。
+                "分析库底座".to_string()
             },
             group: Group::Source,
             pill: "",

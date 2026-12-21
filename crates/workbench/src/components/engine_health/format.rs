@@ -115,10 +115,12 @@ pub fn tag_label(tag: &str) -> &'static str {
 }
 
 /// catalog 名 → 中文别名（§2.5）；不认识的名字原样返回。
+///
+/// 只给**真实存在**的 catalog 留中文名：`rds_global` 随全局分析库退役（2026-12-10），
+/// 再给它映射只会让健康度面板把不存在的库显示成"在"。
 pub fn database_label(name: &str) -> String {
     match name {
         "analytics" => "项目分析库".to_string(),
-        "rds_global" => "全局分析库".to_string(),
         "memory" => "临时表区".to_string(),
         "system" => "系统库".to_string(),
         other => other.to_string(),

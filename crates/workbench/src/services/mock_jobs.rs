@@ -141,7 +141,7 @@ fn run_job(job: &Job) -> Result<MockJobDone, String> {
     let db_path = || {
         job.paths.db_path.as_deref().ok_or_else(|| {
             "未打开项目：Mock 只写项目分析库（{项目}/.RSmeta/analytics.duckdb）——请先打开项目；\
-             要进全局分析库，用资产库存档（M6）或草稿箱（M5）升级"
+             要长存成资产，用资产库存档（M6）或草稿箱（M5）升级"
                 .to_string()
         })
     };
@@ -241,7 +241,7 @@ fn generate(job: &Job, append_to: Option<&str>) -> Result<MockGenInfo, String> {
     let db_path = match append_to {
         Some(_) => Some(job.paths.db_path.as_deref().ok_or_else(|| {
             "未打开项目：Mock 只写项目分析库（{项目}/.RSmeta/analytics.duckdb）——请先打开项目；\
-             要进全局分析库，用资产库存档（M6）或草稿箱（M5）升级"
+             要长存成资产，用资产库存档（M6）或草稿箱（M5）升级"
                 .to_string()
         })?),
         None => None,
