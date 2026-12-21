@@ -25,7 +25,7 @@ use crate::generators::parse_hour_minutes;
 use crate::models::{
     ColumnDef, ColumnDependency, ColumnMappingResponse, GeneratorConfig, Locale, MockConfig,
     MockExportFormat, MockGenerateResult, MockScenarioResult, MockScenarioTableResult,
-    ReferenceDomain, ScenarioTemplate,
+    ReferenceDomain, ScenarioTemplate, TemplateTable,
 };
 use crate::schema_map::{ColumnMapper, parse_data_type};
 use engine::duckdb::row_to_arrow::duckdb_rows_to_arrow;

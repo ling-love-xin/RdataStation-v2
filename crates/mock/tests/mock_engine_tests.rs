@@ -916,6 +916,7 @@ async fn generate_scenario_generates_every_table_and_reports_progress() {
                         GeneratorConfig::Word,
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "it_child".to_string(),
@@ -928,6 +929,7 @@ async fn generate_scenario_generates_every_table_and_reports_progress() {
                         GeneratorConfig::Word,
                     ),
                 ],
+                ..Default::default()
             },
         ],
     };
@@ -1009,6 +1011,7 @@ async fn scenario_references_stay_inside_the_parent_key_domain() {
                 name: "it_ref_parent".to_string(),
                 row_count: 5,
                 columns: vec![auto_increment("id")],
+                ..Default::default()
             },
             TemplateTable {
                 name: "it_ref_child".to_string(),
@@ -1028,6 +1031,7 @@ async fn scenario_references_stay_inside_the_parent_key_domain() {
                         GeneratorConfig::RandomInt { min: 1, max: 5 },
                     ),
                 ],
+                ..Default::default()
             },
         ],
     };
@@ -1093,11 +1097,13 @@ async fn scenario_references_allow_self_and_forward_targets() {
                         GeneratorConfig::RandomInt { min: 1, max: 3 },
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "it_selfref_later".to_string(),
                 row_count: 3,
                 columns: vec![auto_increment("id")],
+                ..Default::default()
             },
         ],
     };
@@ -1142,6 +1148,7 @@ fn scenario_reference_resolution_reports_readable_errors() {
                     generator: parent_gen,
                     ..auto_increment("id")
                 }],
+                ..Default::default()
             },
             TemplateTable {
                 name: "it_bad_child".to_string(),
@@ -1155,6 +1162,7 @@ fn scenario_reference_resolution_reports_readable_errors() {
                         GeneratorConfig::RandomInt { min: 1, max: 8 },
                     ),
                 ],
+                ..Default::default()
             },
         ],
     };
@@ -1234,6 +1242,7 @@ async fn fixed_seed_scenarios_repeat_exactly() {
                         GeneratorConfig::FirstName,
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "it_repro_fixed_child".to_string(),
@@ -1247,6 +1256,7 @@ async fn fixed_seed_scenarios_repeat_exactly() {
                         GeneratorConfig::RandomInt { min: 1, max: 5 },
                     ),
                 ],
+                ..Default::default()
             },
         ],
     };
@@ -1292,6 +1302,7 @@ async fn different_seeds_produce_different_scenario_data() {
                         GeneratorConfig::FirstName,
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "it_repro_diff_child".to_string(),
@@ -1305,6 +1316,7 @@ async fn different_seeds_produce_different_scenario_data() {
                         GeneratorConfig::RandomInt { min: 1, max: 5 },
                     ),
                 ],
+                ..Default::default()
             },
         ],
     };

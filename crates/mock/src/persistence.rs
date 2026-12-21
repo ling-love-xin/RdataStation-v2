@@ -10,7 +10,6 @@ use shared::error::{CommonError, CoreError, StorageError};
 pub struct MockGenerationTask {
     pub id: String,
     pub table_name: String,
-    pub table_alias: Option<String>,
     pub row_count: i32,
     pub seed: Option<i32>,
     pub locale: String,
@@ -35,8 +34,9 @@ pub struct MockGenerationColumn {
     pub generator_params: Option<String>,
     pub null_ratio: f64,
     pub is_unique: bool,
-    pub is_primary_key: bool,
-    pub is_foreign_key: bool,
+    /// 引用关系 = 有父表/父列。原先另有 `is_foreign_key` / `is_primary_key` 两个布尔列，
+    /// 前者恒等于 `ref_table.is_some()`、后者恒为 `false`（表配置里没有主键概念），
+    /// 2026-12-22 删除——读侧一律从 `ref_table` 推。
     pub ref_table: Option<String>,
     pub ref_column: Option<String>,
     pub comment: Option<String>,
@@ -68,8 +68,7 @@ pub struct MockTemplateColumn {
     pub generator_params: Option<String>,
     pub null_ratio: f64,
     pub is_unique: bool,
-    pub is_primary_key: bool,
-    pub is_foreign_key: bool,
+    /// 同 [`MockGenerationColumn`]：引用关系由 `ref_table` 表达，不再另存布尔列。
     pub ref_table: Option<String>,
     pub ref_column: Option<String>,
     pub comment: Option<String>,
@@ -109,7 +108,6 @@ impl MockGenerationStore {
         Ok(MockGenerationTask {
             id: row.get("id")?,
             table_name: row.get("table_name")?,
-            table_alias: row.get("table_alias")?,
             row_count: row.get("row_count")?,
             seed: row.get("seed")?,
             locale: row.get("locale")?,
@@ -134,8 +132,6 @@ impl MockGenerationStore {
             generator_params: row.get("generator_params")?,
             null_ratio: row.get("null_ratio")?,
             is_unique: row.get::<_, i32>("is_unique")? != 0,
-            is_primary_key: row.get::<_, i32>("is_primary_key")? != 0,
-            is_foreign_key: row.get::<_, i32>("is_foreign_key")? != 0,
             ref_table: row.get("ref_table")?,
             ref_column: row.get("ref_column")?,
             comment: row.get("comment")?,
@@ -167,8 +163,6 @@ impl MockGenerationStore {
             generator_params: row.get("generator_params")?,
             null_ratio: row.get("null_ratio")?,
             is_unique: row.get::<_, i32>("is_unique")? != 0,
-            is_primary_key: row.get::<_, i32>("is_primary_key")? != 0,
-            is_foreign_key: row.get::<_, i32>("is_foreign_key")? != 0,
             ref_table: row.get("ref_table")?,
             ref_column: row.get("ref_column")?,
             comment: row.get("comment")?,
@@ -192,18 +186,17 @@ impl MockGenerationStore {
 
         tx.execute(
             r#"INSERT INTO mock_generation_tasks (
-                id, table_name, table_alias, row_count, seed, locale,
+                id, table_name, row_count, seed, locale,
                 scene_id, save_format, status, error_message,
                 generated_rows, generation_time_ms, created_at, updated_at
             ) VALUES (
-                ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?,
                 ?, ?, ?, ?,
                 ?, ?, ?, ?
             )"#,
             rusqlite::params![
                 &task.id,
                 &task.table_name,
-                &task.table_alias,
                 task.row_count,
                 task.seed,
                 &task.locale,
@@ -224,13 +217,13 @@ impl MockGenerationStore {
             tx.execute(
                 r#"INSERT INTO mock_generation_columns (
                     id, task_id, column_name, column_type, generator,
-                    generator_params, null_ratio, is_unique, is_primary_key,
-                    is_foreign_key, ref_table, ref_column, comment,
+                    generator_params, null_ratio, is_unique,
+                    ref_table, ref_column, comment,
                     confidence, sort_order
                 ) VALUES (
                     ?, ?, ?, ?, ?,
-                    ?, ?, ?, ?,
-                    ?, ?, ?, ?,
+                    ?, ?, ?,
+                    ?, ?, ?,
                     ?, ?
                 )"#,
                 rusqlite::params![
@@ -242,8 +235,6 @@ impl MockGenerationStore {
                     &col.generator_params,
                     col.null_ratio,
                     col.is_unique as i32,
-                    col.is_primary_key as i32,
-                    col.is_foreign_key as i32,
                     &col.ref_table,
                     &col.ref_column,
                     &col.comment,
@@ -265,7 +256,7 @@ impl MockGenerationStore {
 
         let mut stmt = inner
             .prepare(
-                r#"SELECT id, table_name, table_alias, row_count, seed, locale,
+                r#"SELECT id, table_name, row_count, seed, locale,
                    scene_id, save_format, status, error_message,
                    generated_rows, generation_time_ms, created_at, updated_at
                    FROM mock_generation_tasks
@@ -293,7 +284,7 @@ impl MockGenerationStore {
 
         let task = inner
             .query_row(
-                r#"SELECT id, table_name, table_alias, row_count, seed, locale,
+                r#"SELECT id, table_name, row_count, seed, locale,
                    scene_id, save_format, status, error_message,
                    generated_rows, generation_time_ms, created_at, updated_at
                    FROM mock_generation_tasks WHERE id = ?"#,
@@ -310,8 +301,8 @@ impl MockGenerationStore {
         let mut stmt = inner
             .prepare(
                 r#"SELECT id, task_id, column_name, column_type, generator,
-                   generator_params, null_ratio, is_unique, is_primary_key,
-                   is_foreign_key, ref_table, ref_column, comment,
+                   generator_params, null_ratio, is_unique,
+                   ref_table, ref_column, comment,
                    confidence, sort_order
                    FROM mock_generation_columns
                    WHERE task_id = ? ORDER BY sort_order ASC"#,
@@ -378,13 +369,13 @@ impl MockGenerationStore {
             tx.execute(
                 r#"INSERT INTO mock_template_columns (
                         id, template_id, column_name, column_type, generator,
-                        generator_params, null_ratio, is_unique, is_primary_key,
-                        is_foreign_key, ref_table, ref_column, comment,
+                        generator_params, null_ratio, is_unique,
+                        ref_table, ref_column, comment,
                         confidence, sort_order
                     ) VALUES (
                         ?, ?, ?, ?, ?,
-                        ?, ?, ?, ?,
-                        ?, ?, ?, ?,
+                        ?, ?, ?,
+                        ?, ?, ?,
                         ?, ?
                     )"#,
                 rusqlite::params![
@@ -396,8 +387,6 @@ impl MockGenerationStore {
                     &col.generator_params,
                     col.null_ratio,
                     col.is_unique as i32,
-                    col.is_primary_key as i32,
-                    col.is_foreign_key as i32,
                     &col.ref_table,
                     &col.ref_column,
                     &col.comment,
@@ -462,8 +451,8 @@ impl MockGenerationStore {
         let mut stmt = inner
             .prepare(
                 r#"SELECT id, template_id, column_name, column_type, generator,
-                   generator_params, null_ratio, is_unique, is_primary_key,
-                   is_foreign_key, ref_table, ref_column, comment,
+                   generator_params, null_ratio, is_unique,
+                   ref_table, ref_column, comment,
                    confidence, sort_order
                    FROM mock_template_columns
                    WHERE template_id = ? ORDER BY sort_order ASC"#,
@@ -524,7 +513,6 @@ mod tests {
         let task = MockGenerationTask {
             id: "t1".to_string(),
             table_name: "orders".to_string(),
-            table_alias: Some("订单表".to_string()),
             row_count: 1000,
             seed: Some(42),
             locale: "zh_cn".to_string(),
@@ -557,8 +545,6 @@ mod tests {
             generator_params: None,
             null_ratio: 0.1,
             is_unique: true,
-            is_primary_key: false,
-            is_foreign_key: false,
             ref_table: None,
             ref_column: None,
             comment: None,
@@ -607,7 +593,6 @@ mod tests {
         let task = MockGenerationTask {
             id: "min".to_string(),
             table_name: "min".to_string(),
-            table_alias: None,
             row_count: 1,
             seed: None,
             locale: "en_us".to_string(),
@@ -622,7 +607,6 @@ mod tests {
         };
         let json = serde_json::to_string(&task)?;
         let parsed: MockGenerationTask = serde_json::from_str(&json)?;
-        assert_eq!(parsed.table_alias, None);
         assert_eq!(parsed.seed, None);
         assert_eq!(parsed.error_message, None);
         Ok(())
@@ -634,7 +618,6 @@ mod tests {
             task: MockGenerationTask {
                 id: "d1".to_string(),
                 table_name: "test".to_string(),
-                table_alias: None,
                 row_count: 10,
                 seed: None,
                 locale: "en_us".to_string(),
@@ -656,8 +639,6 @@ mod tests {
                 generator_params: None,
                 null_ratio: 0.0,
                 is_unique: false,
-                is_primary_key: false,
-                is_foreign_key: false,
                 ref_table: None,
                 ref_column: None,
                 comment: None,

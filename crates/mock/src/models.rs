@@ -511,9 +511,10 @@ impl GeneratorConfig {
 
 // ==================== 语言/地区 ====================
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Locale {
+    #[default]
     ZhCn,
     En,
     JaJp,
@@ -527,6 +528,31 @@ pub enum Locale {
     ArSa,
     TrTr,
     FaIr,
+}
+
+impl Locale {
+    /// 模板 / 场景里的**小写语言标签**（`zh_cn`、`en`、`ja_jp` …）→ 枚举。
+    ///
+    /// 与 [`crate::history`] 的 `locale_of` 不同：那个读的是入库值（serde 名 `ZH_CN`），
+    /// 这个读的是模板字面量与场景级 `locale` 字段。认不出的回中文，不拦生成。
+    pub fn from_tag(tag: &str) -> Self {
+        match tag.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "zh_tw" | "tw" => Self::ZhTw,
+            "zh_cn" | "cn" | "zh" => Self::ZhCn,
+            "en" | "en_us" | "en_gb" => Self::En,
+            "ja" | "ja_jp" => Self::JaJp,
+            "fr" | "fr_fr" => Self::FrFr,
+            "de" | "de_de" => Self::DeDe,
+            "it" | "it_it" => Self::ItIt,
+            "pt_br" => Self::PtBr,
+            "pt" | "pt_pt" => Self::PtPt,
+            "nl" | "nl_nl" => Self::NlNl,
+            "ar" | "ar_sa" => Self::ArSa,
+            "tr" | "tr_tr" => Self::TrTr,
+            "fa" | "fa_ir" => Self::FaIr,
+            _ => Self::ZhCn,
+        }
+    }
 }
 
 // ==================== 自定义生成器 ====================
@@ -604,12 +630,20 @@ pub struct ScenarioTemplate {
     pub seed: Option<u32>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TemplateTable {
     pub name: String,
     pub row_count: u32,
     pub columns: Vec<ColumnDef>,
+    /// 表级随机种子。`None` = 跟随场景级 [`ScenarioTemplate::seed`]（场景也没有就每次随机）。
+    ///
+    /// 2026-12-22 M1：参数归表。同一次场景生成里，表自己的种子优先，场景级种子只作批量默认。
+    #[serde(default)]
+    pub seed: Option<u32>,
+    /// 表级语言/地区。`None` = 跟随场景级 [`ScenarioTemplate::locale`]。
+    #[serde(default)]
+    pub locale: Option<Locale>,
 }
 
 // ==================== 多表场景生成结果 ====================

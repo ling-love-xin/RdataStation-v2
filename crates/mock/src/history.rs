@@ -299,7 +299,6 @@ pub fn task_of_run(
         let task = MockGenerationTask {
             id: task_id.clone(),
             table_name: scene.scene_name.clone(),
-            table_alias: None,
             row_count: scene.planned_rows as i32,
             // seed 是 u32：按位存进 i32 列，重放侧按位读回（`u32::MAX` 也不会丢）
             seed: scene.seed.map(|seed| seed as i32),
@@ -319,7 +318,6 @@ pub fn task_of_run(
     let task = MockGenerationTask {
         id: task_id.clone(),
         table_name: draft.table_name.trim().to_string(),
-        table_alias: None,
         row_count: draft.options.rows as i32,
         // seed 是 u32：按位存进 i32 列，重放侧按位读回（`u32::MAX` 也不会丢）
         seed: draft.options.seed.map(|seed| seed as i32),
@@ -545,7 +543,6 @@ struct ColumnFields {
     generator_params: Option<String>,
     null_ratio: f64,
     is_unique: bool,
-    is_foreign_key: bool,
     ref_table: Option<String>,
     ref_column: Option<String>,
     confidence: Option<String>,
@@ -564,7 +561,6 @@ impl ColumnFields {
             generator_params,
             null_ratio: spec.def.nullable_ratio,
             is_unique: spec.def.unique,
-            is_foreign_key: dependency.is_some(),
             ref_table: dependency.map(|d| d.ref_table.clone()),
             ref_column: dependency.map(|d| d.ref_column.clone()),
             confidence: Some(spec.confidence.clone()),
@@ -581,9 +577,6 @@ impl ColumnFields {
             generator_params: self.generator_params,
             null_ratio: self.null_ratio,
             is_unique: self.is_unique,
-            // 主键不是表配置里的概念（v2 没有主键配置），一律不标
-            is_primary_key: false,
-            is_foreign_key: self.is_foreign_key,
             ref_table: self.ref_table,
             ref_column: self.ref_column,
             comment: None,
@@ -602,8 +595,6 @@ impl ColumnFields {
             generator_params: self.generator_params,
             null_ratio: self.null_ratio,
             is_unique: self.is_unique,
-            is_primary_key: false,
-            is_foreign_key: self.is_foreign_key,
             ref_table: self.ref_table,
             ref_column: self.ref_column,
             comment: None,
@@ -847,7 +838,10 @@ mod tests {
         assert_eq!(columns[3].null_ratio, 0.2);
         assert_eq!(columns[3].confidence.as_deref(), Some("high"));
         assert!(!columns[0].is_unique);
-        assert!(columns.iter().all(|column| !column.is_foreign_key));
+        assert!(
+            columns.iter().all(|column| column.ref_table.is_none()),
+            "没有依赖的列不该带引用"
+        );
     }
 
     #[test]
@@ -880,6 +874,7 @@ mod tests {
             name: name.to_string(),
             row_count: rows,
             columns: Vec::new(),
+            ..Default::default()
         };
         crate::models::ScenarioTemplate {
             id: "builtin:ecommerce".to_string(),

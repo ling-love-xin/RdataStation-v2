@@ -47,6 +47,10 @@ impl MockPanel {
             name: name.clone(),
             row_count: self.draft.options.rows,
             columns: self.draft.columns.iter().map(|c| c.def.clone()).collect(),
+            // M1：参数归表。原先只搬 name/row_count/columns，表上设好的种子与语言
+            // 当场丢掉（生成时退回场景默认，用户看到「设置没生效」）。
+            seed: self.draft.options.seed,
+            locale: Some(self.draft.options.locale.clone()),
         };
         template.tables.push(table);
         self.error = None;

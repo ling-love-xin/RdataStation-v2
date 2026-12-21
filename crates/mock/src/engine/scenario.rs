@@ -87,6 +87,24 @@ impl MockEngine {
             .find(|d| d.table == table && d.column == column)
     }
 
+    /// 表级种子优先；表没设才跟随场景级，并按「场景种子 + 表下标」派生。
+    ///
+    /// 派生这一步的意义：整组数据在同一个场景种子下可复现，同时表间不会因为拿到
+    /// 同一个种子而产出完全一样的行。表自己给了种子就完全照它来，不再掺场景的。
+    fn table_seed(table: &TemplateTable, scene_seed: Option<u32>, idx: usize) -> Option<u32> {
+        table
+            .seed
+            .or_else(|| scene_seed.map(|base| base.wrapping_add(idx as u32)))
+    }
+
+    /// 表级语言优先；表没设才读场景级标签（认不出的回中文）。
+    fn table_locale(table: &TemplateTable, scene_locale: &str) -> Locale {
+        table
+            .locale
+            .clone()
+            .unwrap_or_else(|| Locale::from_tag(scene_locale))
+    }
+
     /// 多表场景批量生成
     ///
     /// 根据场景模板（ScenarioTemplate）一次性生成所有关联表。
@@ -112,19 +130,14 @@ impl MockEngine {
                 return Err(MockError::Generation("场景生成已取消".to_string()));
             }
 
-            // S5：场景级种子 → 每表派生种子（`seed + 表下标`）——整组可复现，
-            // 且表间不会因同种子产出相同数据（跨表引用域由参数算出，不受种子影响）。
-            let table_seed = template.seed.map(|base| base.wrapping_add(idx as u32));
+            // 参数归表（M1）：表自己的种子/语言优先；没设才跟随场景级。
+            let seed = Self::table_seed(table, template.seed, idx);
+            let locale = Self::table_locale(table, &template.locale);
             let config = MockConfig {
                 table_name: table.name.clone(),
                 row_count: table.row_count,
-                seed: table_seed,
-                locale: match template.locale.as_str() {
-                    "zh_cn" => Locale::ZhCn,
-                    "en" | "en_us" => Locale::En,
-                    "ja_jp" => Locale::JaJp,
-                    _ => Locale::ZhCn,
-                },
+                seed,
+                locale,
                 columns: table.columns.clone(),
             };
 
@@ -163,6 +176,41 @@ mod tests {
     use crate::models::Locale;
     use crate::models::{ColumnDataType, GeneratorConfig};
     use engine::CoreError;
+
+    /// M1：参数归表。表自己给了种子就用它，一个字都不掺场景的。
+    #[test]
+    fn table_seed_wins_over_scene_seed() {
+        let mut table = TemplateTable {
+            name: "t".to_string(),
+            row_count: 1,
+            seed: Some(2026),
+            ..Default::default()
+        };
+        // 场景给了 7、表下标 3：若表种子没生效，结果会是 10
+        assert_eq!(MockEngine::table_seed(&table, Some(7), 3), Some(2026));
+        // 表没设 → 场景种子按下标派生
+        table.seed = None;
+        assert_eq!(MockEngine::table_seed(&table, Some(7), 3), Some(10));
+        // 两边都没有 → 每次随机
+        assert_eq!(MockEngine::table_seed(&table, None, 3), None);
+    }
+
+    /// M1：语言同理，表设了就以表为准。
+    #[test]
+    fn table_locale_wins_over_scene_locale() {
+        let mut table = TemplateTable {
+            name: "t".to_string(),
+            row_count: 1,
+            locale: Some(Locale::En),
+            ..Default::default()
+        };
+        assert_eq!(MockEngine::table_locale(&table, "zh_cn"), Locale::En);
+        // 表没设 → 跟随场景标签
+        table.locale = None;
+        assert_eq!(MockEngine::table_locale(&table, "ja_jp"), Locale::JaJp);
+        // 场景标签认不出 → 回中文，不报错
+        assert_eq!(MockEngine::table_locale(&table, "kl_gl"), Locale::ZhCn);
+    }
 
     /// 日历字段全默认的 `DateTime`（测试里多数用例只关心区间）。
     pub(crate) fn plain_date_time(min: &str, max: &str) -> GeneratorConfig {
