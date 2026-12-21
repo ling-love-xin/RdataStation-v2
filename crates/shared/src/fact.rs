@@ -102,7 +102,7 @@ pub struct FactFrame {
     columns: Vec<String>,
     schema: SchemaRef,
     batches: Vec<RecordBatch>,
-    /// 常驻表名（`tmp_q_` 前缀；`None` = 尚未物化）。
+    /// 常驻表名（`Query` 档，无前缀；`None` = 尚未物化）。
     temp_table: Option<String>,
     /// 行数缓存：表档释放 batches 后仍要报出真实行数，不能按空批累加回 0。
     row_count: usize,

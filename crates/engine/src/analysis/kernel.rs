@@ -176,7 +176,7 @@ pub fn open_with_owner(
                 ));
             }
             // 进程面就是实例里 `owner = process` 那条会话（`manager::global` 也拿这条连接的句柄）。
-            // 于是结果集 `tmp_q_` / 洞察 `tmp_i_` 与源、`rds_tmp` 同处一个 catalog。
+            // 于是结果集表 / 洞察 `tmp_i_` 与源、`rds_tmp` 同处一个 catalog。
             let instance = instance::instance().map_err(invalid)?;
             let session = instance.process_session().map_err(invalid)?;
             Ok(SessionHandle::Instance {
@@ -247,7 +247,7 @@ pub fn open_with_owner(
                 .map(|entry| entry.source.clone())
                 .collect();
             // 联邦档同样落**同一个分析实例**：按 owner 取会话，把源挂进这条会话。
-            // 好处是 `tmp_q_`（结果集临时表）与源在同一个实例里，`tmp_q_ JOIN 源` 才成立
+            // 好处是结果集表与源在同一个实例里，`结果集表 JOIN 源` 才成立
             // （第 ⑪ 条遗留的真因是"两份实例之间没有 JOIN 这回事"）。
             let instance = instance::instance().map_err(invalid)?;
             let session = instance.ensure_session(owner, "联邦").map_err(invalid)?;

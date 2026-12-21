@@ -5,6 +5,12 @@
 > 分工：口径与落地记录见 [`../resource-session-model.md`](../resource-session-model.md)（【已定】/【已落地】四档标记）；
 > 实例/会话机制的事实与证据见 [`analysis-instance-sessions.md`](analysis-instance-sessions.md)（已合入 `main`）。
 > **本文只写目标形态、契约与收口计划**——不重新论证已落地事实，已落地的只标锚点。
+>
+> **2026-12-10 口径变动（读本文前必看）**：全局分析库 `rds_global` **已退役**，全局表资产改由
+> CAS 里的 parquet 承载（见 [`engine-project-root-and-parquet-assets.md`](engine-project-root-and-parquet-assets.md)、
+> [`../layout/data-objects-invariants.md`](../layout/data-objects-invariants.md) 第 60 行）。
+> 下文凡出现「`analytics` / `rds_global` 两个底座」「底座两行」，一律按**只剩 `analytics` 一个底座**读；
+> `rds_global` 仅作为保留别名留在 `RESERVED_ALIASES` 里防止源连接撞名。
 
 ---
 

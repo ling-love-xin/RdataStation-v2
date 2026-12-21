@@ -155,7 +155,7 @@ pub enum ContextAction {
     SortDown { column: String, descending: bool },
     /// 【M8】洞察这一列（列名；宿主据此取样 → 列画像）
     InsightColumn { column: String },
-    /// 【结果集二次分析】整份结果集进洞察（右侧面板）：宿主先物化成 `tmp_q_` 再取样。
+    /// 【结果集二次分析】整份结果集进洞察（右侧面板）：宿主先物化成一张本地结果集表再取样。
     /// 与 `InsightColumn` 的区别是**范围**：那个只看一列，这个看整张表。
     AnalyzeResultSet,
     /// 【结果集持久化】把整份结果落成**项目分析库的正式表**（`res_<描述>_<时间戳>`）。

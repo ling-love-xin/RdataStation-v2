@@ -1717,7 +1717,7 @@ impl ResultGridDelegate {
 
     /// 【结果集二次分析】入口现在该不该出现：钩子在 + 视图里有行。
     ///
-    /// 不看 `insight_available`（那要求结果绑定连接）：整份结果物化成 `tmp_q_` 是
+    /// 不看 `insight_available`（那要求结果绑定连接）：整份结果物化成一张本地表是
     /// **本地动作**，与结果来自哪条连接无关——本地拼出来的结果也能再分析。
     pub fn analyze_result_set_available(&self) -> bool {
         self.on_analyze_result_set.is_some() && self.view_len() > 0

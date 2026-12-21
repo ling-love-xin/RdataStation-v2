@@ -2,9 +2,10 @@
 //!
 //! **形态**（2026-11-26 用户裁决，替代"多实例各一条连接"）：
 //!
-//! - 一个进程内**只有一个分析实例**：一条内存库（`open_in_memory`），底座
-//!   `analytics`（项目分析库，2026-12-10 起全局库 `rds_global` 已退役）与源 `ATTACH`
-//!   别名都挂在它上面，**实例级共享**；
+//! - 一个进程内**只有一个分析实例**（2026-12-10 起"根即文件"）：根连接是
+//!   `<项目>/.RSmeta/analytics.duckdb`（catalog 名 `analytics`），另 `ATTACH ':memory:' AS memory`
+//!   承接临时结果；全局库 `rds_global` **已退役**（全局表资产改 CAS parquet），源 `ATTACH`
+//!   别名都挂在同一个根上，**实例级共享**；
 //! - 每个 SQL 编辑器 = 这个实例上的**一条会话**（`Connection::try_clone()`，实测可用）：
 //!   catalog 看得到，`TEMP` 表**会话级不可见**（DuckDB 语义，不是我们的限制）；
 //! - 会话之间不通信：A 里写的**持久**表，B 里刷新后才出现；A 里的 `TEMP` 表，B 永远看不到；
@@ -12,8 +13,8 @@
 //!   [`AnalysisInstance::register_temp`] 登记，**只登记不静默删**，清理走
 //!   [`AnalysisInstance::drop_temp`]（面板给手动入口）。
 //!
-//! 为什么不是每个编辑器一条内存库：那样 `tmp_q_` 与联邦源根本不在一个实例里，
-//! `tmp_q_ JOIN mysql_src` 会直接报 Catalog Error（这是第 ⑪ 条遗留的真因）。
+//! 为什么不是每个编辑器一条内存库：那样结果集表与联邦源根本不在一个实例里，
+//! 「结果集表 JOIN mysql_src」会直接报 Catalog Error（这是第 ⑪ 条遗留的真因）。
 //!
 //! **保护**（共享一个实例的代价，必须有）：
 //! 1. 写语句走单写者车道 [`AnalysisInstance::write_lane`]，读并发不排队；
@@ -823,9 +824,10 @@ impl AnalysisInstance {
         self.state.lock().ok()?.mounts.owner_of(alias).cloned()
     }
 
-    /// **进程面**会话（owner `process`）：导出、结果集临时表、洞察取样都落在这条上。    ///
+    /// **进程面**会话（owner `process`）：导出、结果集表、洞察取样都落在这条上。
+    ///
     /// 与文档会话共享 catalog（底座 + 源别名），`TEMP` / 临时表也彼此可见——这正是
-    /// "取样的 `tmp_i_` 与源、与 `tmp_q_` 能一起 JOIN"的前提。
+    /// "取样的 `tmp_i_` 与源、与结果集表能一起 JOIN"的前提。
     pub fn process_session(self: &Arc<Self>) -> Result<Arc<AnalysisSession>, String> {
         self.ensure_session("process", "process")
     }
@@ -1282,9 +1284,9 @@ impl AnalysisInstance {
     /// 先删表再销登记：表已经不在也把登记销掉（返回 `true` 表示登记被清掉）。
     ///
     /// 两处都删：`rds_tmp.<名>`（新口径的共享临时区）与 `<名>`（留在 `memory.main` 的旧口径表）。
-    /// 为什么容这两处：结果集 / 洞察样本是历史上建在 `memory.main` 的，名字（含 `tmp_q_` 前缀）
-    /// 已经被洞察的引用模板按裸标识符吃进 SQL，搬 schema 会连带改一片模板；所以这一刀先
-    /// 做到"登记 + 手工清得掉"，两处都认。
+    /// 为什么容这两处：结果集 / 洞察样本是历史上建在 `memory.main` 的，名字（那时的口径
+    /// 还带 `tmp_q_` 前缀）已经被洞察的引用模板按裸标识符吃进 SQL，搬 schema 会连带改一片
+    /// 模板；所以这一刀先做到"登记 + 手工清得掉"，两处都认。
     pub fn drop_temp(&self, name: &str) -> Result<bool, String> {
         if name.trim().is_empty() {
             return Err("临时结果名不能为空".to_string());
@@ -2425,7 +2427,7 @@ mod tests {
     }
 
     ///
-    /// 为什么容两处：结果集 / 洞察样本的名字（含 `tmp_q_` 前缀）已经被洞察的引用模板按
+    /// 为什么容两处：结果集 / 洞察样本的名字（历史口径带 `tmp_q_` 前缀）已经被洞察的引用模板按
     /// 裸标识符吃进 SQL，整体搬 schema 会连带改一片模板；这一版先做到「登记 + 手工清得掉」。
     #[test]
     fn manual_cleanup_drops_either_schema_and_unregisters() {

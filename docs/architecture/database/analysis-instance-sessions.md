@@ -13,12 +13,16 @@
     ├── 控制连接：挂底座 / 维护 rds_tmp / 建会话
     ├── catalog（实例级共享）
     │   ├── analytics      ← 项目分析库（读写）
-    │   ├── rds_global     ← 全局分析库（只读）
     │   └── <源别名>       ← ATTACH 的源（只读；L2 源由会话层拦写）
     ├── rds_tmp            ← 实例级共享临时结果（手动清理）
     └── Session s1 … sN    ← 每个 SQL 编辑器一条（Connection::try_clone）
         └── TEMP 表         ← 会话级，别的会话看不到
 ```
+
+> 全局分析库 `rds_global` **已退役**（`instance.rs:442`「底座在实例上挂，只剩 `analytics`」）。
+> 它只留在 alias 保留名单里（`instance.rs:54`）防止源连接撞名，不再 ATTACH、不可读；
+> 原「拒写全局」那一层也随之删除（`instance.rs:1531`），全局表资产改走 CAS 里的 parquet，
+> 写入只发生在资产动作里，不经过分析会话。
 
 | 事实 | 结论 | 证据 |
 | --- | --- | --- |
@@ -33,6 +37,12 @@
 后果之一是**第 ⑪ 条遗留**：`tmp_q_`（结果集临时表）在进程单例里，联邦源在另一条实例里，
 `tmp_q_ JOIN mysql_src` 必然报 Catalog Error —— 不是 SQL 写错，是两份实例之间没有 JOIN 这回事。
 单实例把这件事从"能力缺失"变成"会话边界问题"，而会话边界是用户能理解的（刷新可见 / TEMP 不跨会话）。
+
+> 历史名词说明：那一版的表名带 `tmp_q_` 前缀。**结果集表现在不带任何前缀**
+> （`TempTableSource::prefixes()` 里 `Query` 返回 `&[]`，与 `Load` 同档，
+> 见 `crates/engine/src/duckdb/temp_table/temp_table.rs:77-93`），表名直接用描述名 +
+> 时间戳 + 8 位随机，身份靠登记表 owner（`process`）识别。下文若出现 `tmp_q_`，
+> 指的是那条遗留口径，不是今天的表名。
 
 ## 2. 会话边界（用户可见语义）
 
@@ -56,6 +66,7 @@
 
 - 别名由**实例单点**分配，冲突后到者让位（`mysql_src` → `mysql_src_2`）；
 - 底座 / 系统 catalog 名（`analytics` / `rds_global` / `rds_tmp` / `memory` / `system` …）**拒绝占用**；
+  `rds_global` 已退役，但**仍在保留名单里**（防它作为源别名被挂上来、把历史 SQL 指到别处）；
   同一源重复挂载回原名（幂等）；
 - 用户写下的名字与实际挂名不一致时，以映射提示呈现，**不静默改写 SQL**。
 

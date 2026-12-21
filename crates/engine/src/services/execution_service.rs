@@ -210,7 +210,7 @@ pub struct ExportStats {
 ///   带类型档（Parquet / XLSX / typed JSON）将在 D 批切事实档 batches 直灌建表，本 internal
 ///   路径只作无事实档回退（方案 §7-D）。
 /// - **临时表必收**：无论 `COPY` 成不成功都 `DROP`（`with_analysis_temp_table` 同款承诺）——
-///   否则每次导出都在进程级内存库里漏一张 `tmp_q_*`。
+///   否则每次导出都在进程级内存库里漏一张临时表。
 /// - **不静默联网**：连接建时就关了 `autoinstall_known_extensions`（见 `configure_connection`），
 ///   所以 XLSX 缺扩展时在这里**显式**试一次 `LOAD`→`INSTALL`→`LOAD`，失败就把原话（连扩展目录）
 ///   交回去，而不是让 DuckDB 在 `COPY` 里报一句看不懂的错。

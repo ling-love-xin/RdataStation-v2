@@ -1,17 +1,22 @@
-//! 分析内核 · 结果集（`tmp_q_`）取数面。
+//! 分析内核 · 结果集取数面。
 //!
 //! 结果集二次分析的入口是「表已经在库里了，我拿它再分析一次」。所以它**不需要挂载**
-//! 任何源——结果集就是进程单例里的 `tmp_q_` 临时表（`DuckDbService::create_duckdb_temp_table`
+//! 任何源——结果集就是进程单例 `rds_tmp` 里的一张表（`DuckDbService::create_duckdb_temp_table`
 //! 建表即登记）。把这条也收进内核的意义不在于开会话，而在于**把「结果集在哪」说死一处**：
 //! 它不在导航树连的源上，不在加速会话里，就在那个进程级内存单例里。
+//!
+//! **表名口径**：结果集（`TempTableSource::Query`）与「载入内存」（`Load`）两档**去前缀**，
+//! 名字是「描述名 + 时间戳 + 8 位随机」，身份靠登记表 owner（`process`）识别；只有洞察
+//! `tmp_i_` / Mock `tmp_m_`（含 v1 `temp_mock_`）/ 插件 `tmp_p_` 还带前缀。下文出现的
+//! `tmp_q_` 一律指**遗留口径**（历史版本的表名），不是今天的表名。
 //!
 //! 由此得出两条口径，也解释了两个历史疑问：
 //!
 //! 1. **通道 = `ProcessDuckDb`**：不是 `Accelerated`——加速会话是另一条连接，看不到
-//!    单例里的 `tmp_q_`（表不存在），把它当加速档处理是反的；
+//!    单例里的结果集表（表不存在），把它当加速档处理是反的；
 //! 2. **列表来源 = 库本身**：走 `TempTableManager::list_by_source(conn, Query)`，
-//!    它按前缀查 `information_schema`，并以库里实际表为准（注册表只在「新建时」写，
-//!    直接读注册表会漏掉旧版本建的、上一次清理漏掉的表）。
+//!    以库里实际表为准（注册表只在「新建时」写，直接读注册表会漏掉旧版本建的、
+//!    上一次清理漏掉的表）。去前缀档没有前缀可扫，按登记表 owner 取名单再与库里实际表求交。
 
 use shared::error::{CommonError, CoreError};
 
@@ -22,7 +27,7 @@ use super::channel::AnalysisChannel;
 use super::kernel::{self, PreparedMounts, SessionHandle};
 use super::mount::plan_for;
 
-/// 列出当前可做二次分析的结果集表（`tmp_q_` 前缀，按名排序）。
+/// 列出当前可做二次分析的结果集表（`Query` 档，按名排序）。
 ///
 /// 返回空列表是**正常态**（还没跑过查询），不是错误；真正的错误只有「连不上内存库」。
 pub fn list_result_sets() -> Result<Vec<String>, CoreError> {
@@ -35,9 +40,9 @@ pub fn list_result_sets() -> Result<Vec<String>, CoreError> {
 
 /// 列出洞察产出的临时表（`tmp_i_` 前缀，按名排序）：样本分析的**再分析入口**。
 ///
-/// 与 [`list_result_sets`] 同一个取数面（进程单例 + 按前缀查 `information_schema`），
-/// 区别只在来源前缀：`tmp_q_` 是查询结果、`tmp_i_` 是洞察样本（联邦取样搬回来的也在
-/// 这一档）。把这条列出来的意义：**二次产物还能再分析**——样本表不是终点。
+/// 与 [`list_result_sets`] 同一个取数面（进程单例 + `information_schema` + 登记表），
+/// 区别只在来源档：`Query` 是查询结果（去前缀）、`Insight` 是洞察样本（`tmp_i_`，
+/// 联邦取样搬回来的也在这一档）。把这条列出来的意义：**二次产物还能再分析**——样本表不是终点。
 ///
 /// Mock（`tmp_m_`）与插件（`tmp_p_`）产物**不在这里列**（2026-11-18 口径）：mock 的
 /// 下游是草稿箱 / 外部目录 / 资产归档，插件产物归插件——它们不是分析链路的输入对象。
@@ -50,10 +55,10 @@ pub fn list_insight_samples() -> Result<Vec<String>, CoreError> {
     TempTableManager::list_by_source(&guard, TempTableSource::Insight)
 }
 
-/// 列出「载入内存」的源表副本（`tmp_l_` 前缀，按名排序）。
+/// 列出「载入内存」的源表副本（`Load` 档，去前缀，按名排序）。
 ///
-/// 与 [`list_result_sets`] 同一个取数面（进程单例 + 按前缀查 `information_schema`），
-/// 只差来源档：`tmp_l_` 是数据对象面板「载入内存…」落下的**源表副本**（铁律第 35 条）。
+/// 与 [`list_result_sets`] 同一个取数面（进程单例 + `information_schema` + 登记表），
+/// 只差来源档：`Load` 是数据对象面板「载入内存…」落下的**源表副本**（铁律第 35 条）。
 pub fn list_loaded_tables() -> Result<Vec<String>, CoreError> {
     let conn = DuckDbService::get_or_create_duckdb()?;
     let guard = conn
@@ -62,7 +67,7 @@ pub fn list_loaded_tables() -> Result<Vec<String>, CoreError> {
     TempTableManager::list_by_source(&guard, TempTableSource::Load)
 }
 
-/// 结果集二次分析的会话：进程单例句柄（在它上面直接读 `tmp_q_` 表）。
+/// 结果集二次分析的会话：进程单例句柄（在它上面直接读结果集表）。
 ///
 /// `label` 只用于计划的展示名（历史面板 / 日志），不参与执行。
 pub fn open_for_result_set(label: &str) -> Result<SessionHandle, CoreError> {
@@ -70,7 +75,7 @@ pub fn open_for_result_set(label: &str) -> Result<SessionHandle, CoreError> {
     kernel::open(&plan, &PreparedMounts::none())
 }
 
-/// **默认物化口径**：结果集的行 → 进程单例里的 `tmp_q_` 临时表（建表即登记）。
+/// **默认物化口径**：结果集的行 → 进程单例 `rds_tmp` 里的一张表（建表即登记）。
 ///
 /// 为什么默认是临时表（用户口径「默认临时、可直接物化成持久表、后续可能进归档」）：
 /// - 结果集是**过程产物**，多数看过就丢；临时表带 TTL / 上限 / 按来源清理，
@@ -94,7 +99,7 @@ fn invalid(message: String) -> CoreError {
     CoreError::common(CommonError::General(message))
 }
 
-/// **结果集 → `tmp_q_` 临时表（Arrow 直灌，类型保真）**
+/// **结果集 → 本地表（Arrow 直灌，**只保 `CellValue` 族级类型**）**
 ///
 /// 与 [`materialize_rows`] 的分工：那条把每格转成文本（列类型由 `infer_type` 猜，数值列常落
 /// `VARCHAR`，二次分析里的 `sum()` / 比较直接失效）；这条按 `CellValue` 的族推 **Arrow 列类型**
@@ -105,7 +110,15 @@ fn invalid(message: String) -> CoreError {
 /// - 全空列 → `VARCHAR`（没有信息可推，不猜数值）。
 ///
 /// 生命周期与逐行那条**完全一致**：`Query` 档无 TTL / 无上限，表层（数据对象面板）可删，
-/// 切项目由 `project_host::clear_result_temp_tables` 清场。名字仍按 `Query` 档的"去前缀"口径。
+/// 切项目由 `project_host::clear_result_temp_tables` 清场。名字按 `Query` 档的"去前缀"口径。
+///
+/// ## 已知失真（待修）
+///
+/// 这里**只按 `CellValue` 族推类型**，调用方手里的**驱动原话类型**（`ResultEntry::column_types`
+/// 里的 `numeric(38,10)` / `date` / `timestamptz`）没有传进来 —— 于是 `numeric` 建成
+/// `VARCHAR`，二次分析里的 `sum()` / 比较语义跟着源库不一致。
+/// 导出侧早就有同一套解法（`app::editor_result_io::cast_target`：按声明类型 CAST，
+/// 值放不下就退回 VARCHAR，不静默舍入）；桥接要对齐它，只需把 `column_types` 带进来。
 pub fn materialize_cells(
     columns: &[String],
     rows: &[Vec<cell::CellValue>],
@@ -251,7 +264,7 @@ const ROWS_AT_BATCH: usize = 500;
 /// 定义在引擎是为了让执行端口（app）不必依赖面板 crate。
 pub const RESULT_SPILL_THRESHOLD_BYTES: usize = 96 * 1024 * 1024;
 
-/// **结果集落表**（D 档原语）：一份结果写进 `tmp_q_` 临时表，之后按 `rowid` 窗口读。
+/// **结果集落表**（D 档原语）：一份结果写进本地表（`rds_tmp`，去前缀命名），之后按 `rowid` 窗口读。
 ///
 /// 与 [`materialize_rows`] 的差别是**增量**：建表、逐批追加、按窗口取，不必先把
 /// 全量行攒在内存里交给引擎。Rust 侧因此可以只留可见窗口，而不是整份结果。
@@ -262,10 +275,10 @@ pub const RESULT_SPILL_THRESHOLD_BYTES: usize = 96 * 1024 * 1024;
 /// **只追加、不删除**的，插入序就是 `rowid` 序。
 ///
 /// 回收责任在建表方：结果集被替换 / 丢弃时 [`Self::drop_table`]，项目切换 / 关闭时
-/// 走管理器清场（前缀 `tmp_q_` 已登记，TTL / 上限照旧生效）。
+/// 走管理器清场（`Query` 档已登记 owner = `process`，档位策略照旧生效）。
 #[derive(Debug, Clone)]
 pub struct ResultSpill {
-    /// 裸表名（带 `tmp_q_` 前缀，面板展示 / 登记用）
+    /// 裸表名（`Query` 档，**无前缀**；面板展示 / 登记用）
     table: String,
     /// 限定名（`rds_tmp."…"`，插入 / 查询用）
     target: String,
@@ -310,7 +323,7 @@ impl ResultSpill {
         }
     }
 
-    /// 裸表名（`tmp_q_…`）
+    /// 裸表名（`Query` 档，无前缀）
     pub fn table(&self) -> &str {
         &self.table
     }
