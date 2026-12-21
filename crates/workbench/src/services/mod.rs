@@ -43,7 +43,7 @@
 
 pub use connection_dialog::services::connection_service;
 pub use connection_dialog::services::data_source_service;
-/// 分析底座接线：把项目 / 全局分析库发布给联邦会话（`analytics` / `rds_global` 只读挂载）
+/// 分析底座接线：把项目分析库发布给联邦会话（`analytics` 只读挂载；全局库 `rds_global` 已退役）
 pub mod analysis_bases;
 pub mod builtin_sources;
 pub mod db_navigator;

@@ -53,8 +53,8 @@ impl WorkbenchView {
         let shared = Shared::with_connections(connections, notice);
         *shared.project.borrow_mut() = project;
         Self::apply_startup_lock(&shared, startup);
-        // 分析底座：项目 / 全局分析库先发布给联邦会话，切档时 `analytics` / `rds_global`
-        // 才在 SQL 里本来可见（见 `services::analysis_bases`）
+        // 分析底座：项目分析库先发布给联邦会话，切档时 `analytics` 才在 SQL 里可见
+        // （全局库 `rds_global` 已退役，见 `services::analysis_bases`）
         crate::services::analysis_bases::sync(project_root.as_deref());
         // C7c：插件 SSH 隧道的项目路径跟着项目根一起切（与上一行同一时机）。
         // 装配（`install_shared`）已在 app 启动时做过一次，这里只更新路径槽。

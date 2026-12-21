@@ -3,7 +3,8 @@
 //! **形态**（2026-11-26 用户裁决，替代"多实例各一条连接"）：
 //!
 //! - 一个进程内**只有一个分析实例**：一条内存库（`open_in_memory`），底座
-//!   `analytics` / `rds_global` 与源 `ATTACH` 别名都挂在它上面，**实例级共享**；
+//!   `analytics`（项目分析库，2026-12-10 起全局库 `rds_global` 已退役）与源 `ATTACH`
+//!   别名都挂在它上面，**实例级共享**；
 //! - 每个 SQL 编辑器 = 这个实例上的**一条会话**（`Connection::try_clone()`，实测可用）：
 //!   catalog 看得到，`TEMP` 表**会话级不可见**（DuckDB 语义，不是我们的限制）；
 //! - 会话之间不通信：A 里写的**持久**表，B 里刷新后才出现；A 里的 `TEMP` 表，B 永远看不到；
@@ -438,8 +439,8 @@ impl AnalysisInstance {
             }
         }
         ensure_shared_schema(&conn).map_err(|error| format!("配置分析实例失败：{error}"))?;
-        // 底座在**实例**上挂（`analytics` 读写 / `rds_global` 只读）：`ATTACH` 是实例级事实，
-        // 挂一次所有会话都看得见；挂不上只让那一格缺席，不把实例带下去
+        // 底座在**实例**上挂（只剩 `analytics`，全局库 `rds_global` 已退役）：
+        // `ATTACH` 是实例级事实，挂一次所有会话都看得见；挂不上只让那一格缺席，不把实例带下去
         for (alias, outcome) in super::federation::session::attach_bases(&conn) {
             if let Err(reason) = outcome {
                 tracing::warn!(alias = %alias, reason = %reason, "底座没挂上（这一格本轮不可用）");
@@ -540,9 +541,9 @@ impl AnalysisInstance {
 
     /// 确保一台库以**底座**身份挂在实例上（`ATTACH ... READ_ONLY`）。
     ///
-    /// 为什么单独开一个入口：`analytics` / `rds_global` 是保留别名，源别名册
-    /// （[`Self::reserve_alias`]）一律拒——那道闸门是为了不让**源连接**盖住底座；
-    /// 但引擎自己挂底座这条路径本来就不该走别名册（底座不是源）。
+    /// 为什么单独开一个入口：`analytics` 是保留别名（`rds_global` 已退役，但仍在保留名单里
+    /// 防撞），源别名册（[`Self::reserve_alias`]）一律拒——那道闸门是为了不让**源连接**
+    /// 盖住底座；但引擎自己挂底座这条路径本来就不该走别名册（底座不是源）。
     ///
     /// 幂等：已挂着**同一份文件**就算成；挂着别的文件（切 `RDS_HOME`）就摘了重挂。
     pub fn ensure_base(&self, alias: &str, path: &Path) -> Result<(), String> {
@@ -735,12 +736,12 @@ impl AnalysisInstance {
             .map_err(|_| common_error("控制连接锁被污染（上一次自检崩了），重启分析引擎再试"))
     }
 
-    /// 一条会话是不是「分析会话」（联邦 / 全局分析那些挂着源、会进数据对象源段的会话）。
+    /// 一条会话是不是「分析会话」（挂着源、会进数据对象源段的会话）。
     ///
-    /// 判据是**挂着源**，不是 `label`：`ensure_session` 对同一 owner 是 1:1 复用——先开
-    /// 全局分析库建下的那条会话（label「全局分析」）之后会被联邦执行复用，label 不会改。
-    /// 把 label 当角色判据，「先开全局分析库、再跑联邦查询」这条常见路径上的源就会在
-    /// 面板里整段消失（2026-11-26 合入 main 的 `871b9325` 之后露出来的）。
+    /// 判据是**挂着源**，不是 `label`：`ensure_session` 对同一 owner 是 1:1 复用——早先为
+    /// 某个档位建下的会话之后会被另一档复用，label 不会改。把 label 当角色判据，
+    /// 「先建会话、再切档查询」这条常见路径上的源就会在面板里整段消失
+    /// （2026-11-26 合入 main 的 `871b9325` 之后露出来的）。
     ///
     /// 排除两类 owner：`process`（导出 / 取样 / 结果集的进程面会话）与
     /// `accel:<连接 id>`（本地加速档：挂着 `rds_src`，但加速档不占源段，只在连接行上写「已挂载」）。
@@ -1768,8 +1769,9 @@ impl AnalysisSession {
     ///
     /// 为什么必须一起设：`USE <源>` 会把 `search_path` 重置成 `<源>.main`，`rds_tmp` 里的
     /// 临时结果集当场"消失"（2.0.1 实测：此时裸 schema 名报 `No catalog + schema named "rds_tmp"`）。
-    /// 这里写全限定 `memory.rds_tmp`，主源与临时表都能按裸名解析，底座（`analytics` /
-    /// `rds_global`）则**不在默认路径里**——本地加速因此看不见底座（显式限定仍可达）。
+    /// 这里写全限定 `memory.rds_tmp`，主源与临时表都能按裸名解析，底座（`analytics`，
+    /// 全局库 `rds_global` 已退役）则**不在默认路径里**——本地加速因此看不见底座
+    /// （显式限定仍可达）。
     ///
     /// 只接受标识符字符：别名来自 `MountRegistry` 与驱动的校验，但这里是拼 SQL 的地方，
     /// 宁可多一条白名单检查，也不让一个精心构造的别名变成第二条语句。
@@ -2243,7 +2245,7 @@ mod tests {
             format!("src_a.main,{SHARED_TEMP_PATH}"),
             "默认路径只能有主源与共享临时区"
         );
-        // 底座口径：默认路径里没有 `analytics` / `rds_global`
+        // 底座口径：默认路径里没有 `analytics`（`rds_global` 已退役，断言一并留着防回归）
         // —— 本地加速因此看不见底座，显式限定（`analytics.…`）仍可达。
         assert!(!path.contains("analytics") && !path.contains("rds_global"));
         instance.close_all_sessions();
