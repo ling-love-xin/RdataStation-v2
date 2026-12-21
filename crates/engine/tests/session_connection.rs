@@ -50,6 +50,8 @@ fn opts(session_id: Option<&str>) -> SqlExecuteOptions {
         fetch_all: false,
         after_row: None,
         session_id: session_id.map(str::to_string),
+        fetch_budget: None,
+        fetch_resume_at: None,
     }
 }
 

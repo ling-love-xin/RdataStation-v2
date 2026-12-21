@@ -308,6 +308,9 @@ pub async fn probe_source_columns(source: &SampleSource) -> Result<Vec<String>, 
                 after_row: None,
                 // 洞察内部查列名：无编辑器归属，走共享连接
                 session_id: None,
+                // 列名内省不走分段预算
+                fetch_budget: None,
+                fetch_resume_at: None,
             };
             let sql = format!("SELECT * FROM ({inner}) AS rds_cols LIMIT 0");
             let result = service
@@ -382,6 +385,9 @@ async fn sample_from_connection(
         after_row: None,
         // 洞察取样：无编辑器归属，走共享连接
         session_id: None,
+        // 分段预算与续段由 D4 的分段循环填（此处先用出厂口径占位）
+        fetch_budget: None,
+        fetch_resume_at: None,
     };
     let result = service
         .execute(Some(conn_id.to_string()), scan_sql, opts)

@@ -44,6 +44,9 @@ pub async fn re_execute_with_filter(
         // 不填会话归属（填了也会因会话不挂这条连接而回落到本条共享连接，见
         // `ensure_session_connection` 的 `Ok(None)` 分支）
         session_id: None,
+        // 下发筛选不需要分段预算：它是一次取完的加速路径
+        fetch_budget: None,
+        fetch_resume_at: None,
     };
 
     let result = service

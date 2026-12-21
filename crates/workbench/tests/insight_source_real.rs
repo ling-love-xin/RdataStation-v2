@@ -80,6 +80,8 @@ fn opts() -> SqlExecuteOptions {
         after_row: None,
         // 探针无编辑器归属：走共享连接
         session_id: None,
+        fetch_budget: None,
+        fetch_resume_at: None,
     }
 }
 

@@ -203,7 +203,7 @@ pub async fn fetch(
     cap: Option<u64>,
     cancel: CancellationToken,
 ) -> Result<FetchOutcome, CoreError> {
-    fetch_with_budget(db, sql, cap, cancel, FetchAllBudget::DEFAULT).await
+    run(db, sql, 0, cap, cancel, FetchAllBudget::DEFAULT).await
 }
 
 /// 同一条取数通道的预算可配版：`fetch` 用出厂 [`FetchAllBudget::DEFAULT`]，
@@ -211,6 +211,40 @@ pub async fn fetch(
 pub async fn fetch_with_budget(
     db: &DynDatabase,
     sql: &str,
+    cap: Option<u64>,
+    cancel: CancellationToken,
+    budget: FetchAllBudget,
+) -> Result<FetchOutcome, CoreError> {
+    run(db, sql, 0, cap, cancel, budget).await
+}
+
+/// 「取全部」从第 `start` 行之后继续取一段（洞察取数的分段累计，D4）。
+///
+/// 与 [`fetch_with_budget`] 是**同一条循环**，只把起点从 0 换成 `start`：
+/// 返回的 `result` **只含本次新取的行**（前 `start` 行留在调用方手里）。
+/// 洞察取数的三种回答就落在这条入口上——
+///
+/// - 「就到这里」= 不再调下一段；
+/// - 「继续拉完」= 以更大的预算再调一段（`start` 传已取行数）；
+/// - 「取消」= 取消令牌置位，本段按取消返回，调用方清理半成品。
+///
+/// 不复制循环是本函数存在的理由：阈值 / 续段是**消费方意图**，不该让引擎长出
+/// 第二条取数实现（`fetch_all_stops_at_byte_budget` 与 `fetch_all_from` 共用同一份
+/// 页边界判定，语义不会走偏）。
+pub async fn fetch_all_from(
+    db: &DynDatabase,
+    sql: &str,
+    start: u64,
+    cancel: CancellationToken,
+    budget: FetchAllBudget,
+) -> Result<FetchOutcome, CoreError> {
+    run(db, sql, start, None, cancel, budget).await
+}
+
+async fn run(
+    db: &DynDatabase,
+    sql: &str,
+    start: u64,
     cap: Option<u64>,
     cancel: CancellationToken,
     budget: FetchAllBudget,
@@ -232,7 +266,7 @@ pub async fn fetch_with_budget(
         });
     }
 
-    let mut limits = limits_for(cap, 0);
+    let mut limits = limits_for(cap, start);
 
     // 只有一条取数路：无状态分页（`FetchOp::First` / `Next{offset}`）。
     // 跨调用的服务端游标（`DECLARE … WITH HOLD`）已否决——它把连接与快照钉在服务端，
@@ -242,7 +276,7 @@ pub async fn fetch_with_budget(
     let mut column_types: Vec<String> = Vec::new();
     let mut batches: Vec<ArrowBatch> = Vec::new();
     let mut rows: Vec<Vec<Value>> = Vec::new();
-    let mut fetched = 0u64;
+    let mut fetched = start;
     let mut scanned = 0u64;
     let mut pages = 0u32;
     let mut fetched_bytes = 0u64;
@@ -546,5 +580,49 @@ mod tests {
             .await
             .expect_err("已取消必须报错");
         assert!(error.to_string().contains("cancelled"), "错误要能说明是取消");
+    }
+
+    /// D4 分段累计：从第 500 行之后继续取一段，返回的**只有新取的行**（100），
+    /// 且如实报「这一段到底」——洞察取数的「继续拉完」就是再调一次这条入口。
+    #[tokio::test]
+    async fn fetch_all_from_continues_after_offset() {
+        let db = db_with_rows(600).await;
+        let outcome = fetch_all_from(
+            &db,
+            "SELECT n FROM t",
+            500,
+            CancellationToken::new(),
+            FetchAllBudget::DEFAULT,
+        )
+        .await
+        .expect("续段取数");
+
+        assert_eq!(outcome.result.total_rows(), 100, "只含新取的行");
+        assert_eq!(outcome.pages, 1, "600 行表从 500 起只需一页");
+        assert_eq!(outcome.applied.exhausted, Exhausted::Yes, "这一段到底了");
+        assert!(!outcome.applied.truncated, "到底不是截断");
+    }
+
+    /// D4：续段也吃预算闸门——预算过小时该段在页边界停，原因报 `ByteBudget`
+    /// （洞察侧据此进入「停下问用户」，而不是静默截断）。
+    #[tokio::test]
+    async fn fetch_all_from_respects_byte_budget() {
+        let db = db_with_rows(600).await;
+        let outcome = fetch_all_from(
+            &db,
+            "SELECT n FROM t",
+            0,
+            CancellationToken::new(),
+            FetchAllBudget {
+                rows: u64::MAX,
+                bytes: 1,
+            },
+        )
+        .await
+        .expect("首段取数");
+
+        assert_eq!(outcome.result.total_rows(), 500, "页边界判定：第一页停");
+        assert_eq!(outcome.applied.stop, StopReason::ByteBudget);
+        assert!(outcome.applied.truncated, "还有下一页没取");
     }
 }

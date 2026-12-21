@@ -199,6 +199,17 @@ pub struct SqlExecuteOptions {
     /// 键是**编辑器文档 id**（K11a 起），由执行器填（它知道这次是谁发起的）；引擎不解释它。
     /// 事务路径暂不看这个字段（K11b-2 才把事务键换成会话）。
     pub session_id: Option<String>,
+    /// 【取数预算】「取全部」通道的客户端闸门（`None` = 出厂 100 万行 ∧ 256 MiB）。
+    ///
+    /// 消费者是洞察取数：它按设置里的传输预算（默认 50 MB）分段拉，超了就停下
+    /// 问用户——所以要把预算交进来，而不是让引擎替它决定。非「取全部」通道不看它。
+    pub fetch_budget: Option<crate::services::fetch_exec::FetchAllBudget>,
+    /// 【续段】「取全部」通道从第 n 行之后继续取一段（`None` / `Some(0)` = 从头）。
+    ///
+    /// 与 `after_row` 不是同一件事：`after_row` 是「取下一屏 500 行」的滚动续取
+    /// （与 `fetch_all` 互斥），这里是把「取全部」切成**可暂停的若干段**——每段仍按
+    /// `fetch_budget` 收尾，返回的 `result` 只含这一段新取的行（前 n 行留在调用方手里）。
+    pub fetch_resume_at: Option<u64>,
 }
 
 /// 续取一页的落法（方言决定，不靠猜）
@@ -1119,6 +1130,8 @@ impl SqlService {
                     effective_timeout,
                     &conn_key,
                     fetch_cap,
+                    options.fetch_budget,
+                    options.fetch_resume_at.unwrap_or(0),
                 )
                 .await;
                 // 包装不该泄漏到界面：续取报错按**用户原句**还原（位置 / 回显 SQL / 原因文本）
@@ -1150,6 +1163,8 @@ impl SqlService {
                         effective_timeout,
                         &conn_key,
                         Some(offset.saturating_add(page) as u64),
+                        options.fetch_budget,
+                        options.fetch_resume_at.unwrap_or(0),
                     )
                     .await;
                     // 回落之后必须真的切行：窗口路径原本不需要这步，现在需要。
@@ -1681,13 +1696,43 @@ async fn run_plain_paged(
     timeout_ms: Option<u64>,
     conn_key: &String,
     cap: Option<u64>,
+    budget: Option<crate::services::fetch_exec::FetchAllBudget>,
+    resume_at: u64,
 ) -> Result<(QueryResult, Applied), CoreError> {
     let request_id = manager.new_request_id(conn_key);
     let cancel_token = manager.create_cancel_token(&request_id, conn_key).await;
+    // 三条入口共用同一份循环（`fetch_exec::run`）：
+    // - `resume_at > 0`：把「取全部」切成可暂停的段（洞察取数「继续拉完」）；
+    // - 给了预算：取全部但按消费方给的闸门收尾；
+    // - 都没给：出厂口径，与改造前完全一致。
+    let fetch_token = cancel_token.clone();
+    let fetch_future = async move {
+        if resume_at > 0 {
+            crate::services::fetch_exec::fetch_all_from(
+                db,
+                sql,
+                resume_at,
+                fetch_token.clone(),
+                budget.unwrap_or(crate::services::fetch_exec::FetchAllBudget::DEFAULT),
+            )
+            .await
+        } else if let Some(budget) = budget {
+            crate::services::fetch_exec::fetch_with_budget(
+                db,
+                sql,
+                cap,
+                fetch_token.clone(),
+                budget,
+            )
+            .await
+        } else {
+            crate::services::fetch_exec::fetch(db, sql, cap, fetch_token.clone()).await
+        }
+    };
     let outcome = if let Some(timeout_ms) = timeout_ms {
         match tokio::time::timeout(
             tokio::time::Duration::from_millis(timeout_ms),
-            crate::services::fetch_exec::fetch(db, sql, cap, cancel_token.clone()),
+            fetch_future,
         )
         .await
         {
@@ -1698,7 +1743,7 @@ async fn run_plain_paged(
             }
         }
     } else {
-        crate::services::fetch_exec::fetch(db, sql, cap, cancel_token).await
+        fetch_future.await
     };
     manager.remove_cancel_token(&request_id).await;
     outcome.map(|out| (out.result, out.applied))

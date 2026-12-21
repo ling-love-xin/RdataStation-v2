@@ -53,6 +53,8 @@ fn options() -> SqlExecuteOptions {
         after_row: None,
         // 探针无编辑器归属：走共享连接（会话独占由 K11b 的专门探针覆盖）
         session_id: None,
+        fetch_budget: None,
+        fetch_resume_at: None,
     }
 }
 
