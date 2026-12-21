@@ -25,12 +25,28 @@ pub async fn sample_source_to_analysis_table(
     source: &SampleSource,
     config: &crate::model::ProbeConfig,
 ) -> Result<String, CoreError> {
+    sample_source_to_analysis_table_awaiting(source, config, None).await
+}
+
+/// 同 [`sample_source_to_analysis_table`]，但可把**取数任务**交进来。
+///
+/// 交任务后，源库扫描累计超过传输预算（`ProbeConfig::fetch_budget_mb`，`None` 时由
+/// 调用方把设置值填进 config；两端都没有则 [`DEFAULT_FETCH_BUDGET_MB`]）时，任务停在
+/// 「等待确认」，由界面回答「继续拉完 / 就到这里 / 取消」。
+///
+/// 不交任务（旧调用方 / 无 UI 路径）时超预算按「就到这里」处理：与改造前「引擎预算
+/// 截断」的可见行为一致，只是会多一条 warn——**不静默**。
+pub async fn sample_source_to_analysis_table_awaiting(
+    source: &SampleSource,
+    config: &crate::model::ProbeConfig,
+    task: Option<&shared::task::TaskHandle>,
+) -> Result<String, CoreError> {
     match source.conn_id() {
         Some(conn_id) => {
             // 源库侧只有投影 + 过滤（A7）：采样参数一个都不下推。
             let scan_sql =
                 build_source_scan_sql(source, config.filter.as_deref(), config.column_subset());
-            sample_from_connection(conn_id, &scan_sql, &source.label, config).await
+            sample_from_connection(conn_id, &scan_sql, &source.label, config, task).await
         }
         None => {
             // 走分析内核的「执行面 + 物化」：今天落 `ProcessDuckDb`（进程内存单例），
@@ -350,53 +366,158 @@ pub async fn probe_source_columns(source: &SampleSource) -> Result<Vec<String>, 
     }
 }
 
+/// 洞察取数传输预算的兜底默认（MB）：设置读不到 / 无设置上下文时用它。
+pub const DEFAULT_FETCH_BUDGET_MB: i64 = 50;
+
+/// MB → 字节（取数预算口径；`<1 MB` 按 1 MB 计，避免 0 预算把取数卡死）。
+fn fetch_budget_bytes(mb: i64) -> u64 {
+    (mb.max(1) as u64).saturating_mul(1024 * 1024)
+}
+
+/// 取数取消时的错误（不是 panic、不是静默 0 行）。
+fn fetch_cancelled(label: &str, rows: u64) -> CoreError {
+    CoreError::common(CommonError::General(format!(
+        "取数已取消（{label}，已取 {rows} 行）"
+    )))
+}
+
 /// 从一条**源库连接**扫描数据、进引擎、按口径采样，返回洞察表名。
 ///
 /// A8 的三步都收在这一个函数里（采样参数不再下推源库）：
-/// 1. **扫描**：源库 SQL 只含投影 + 过滤；`fetch_all` 取到底，上限交给引擎的
-///    `FetchAllBudget`（100 万行 ∧ 256 MiB），触发时如实带 `truncated` 上报；
+/// 1. **扫描**：源库 SQL 只含投影 + 过滤；按传输预算**分段拉**（D4）——每段从已取行数
+///    续起（`fetch_resume_at`），段间用 `QueryResult::absorb` 累计。停下的三种情形：
+///    - 自然到底 → 结束；
+///    - 撞到行数硬上限（`RowBudget`）→ 直接停（能力边界，不再问）；
+///    - 撞到传输预算（`ByteBudget`）→ 有任务就停在「等待确认」问用户；没任务按
+///      「就到这里」并 warn（不静默）。
 /// 2. **进引擎**：单批 Arrow 直灌（类型保真），多批 / 行式载荷回退 JSON 打型；
 ///    这一步建出的是**扫描表**，只是采样的输入，不是会话工作集；
 /// 3. **采样**：在引擎内按 `ProbeConfig` 取数建洞察表，然后收掉扫描表。
+///
+/// 取消发生在建表之前时，半成品只有内存里的累计结果，drop 即清——**不留临时表**，
+/// 所以这里没有「取消后清理」分支。
 async fn sample_from_connection(
     conn_id: &str,
     scan_sql: &str,
     label: &str,
     config: &crate::model::ProbeConfig,
+    task: Option<&shared::task::TaskHandle>,
 ) -> Result<String, CoreError> {
     use engine::SqlService;
     use engine::get_connection_manager;
+    use engine::services::fetch_exec::FetchAllBudget;
     use engine::services::sql_service::SqlExecuteOptions;
+    use engine::{Exhausted, StopReason};
+    use shared::task::{ContinueDecision, TaskProgress};
 
     let service = SqlService::new(get_connection_manager().clone());
-    let opts = SqlExecuteOptions {
-        channel: None,
-        record_history: false,
-        use_transaction: false,
-        timeout_ms: Some(60_000),
-        use_cache: false,
-        // 扫描用三段限定名（`db`.`schema`.`table`），无需会话上下文
-        schema: None,
-        lineage: None,
-        dml_confirmed: false,
-        // 取到底：500 行是编辑器首屏口径，不是取数口径。兜底是 `FetchAllBudget`。
-        fetch_all: true,
-        // 一次取完，不续取
-        after_row: None,
-        // 洞察取样：无编辑器归属，走共享连接
-        session_id: None,
-        // 分段预算与续段由 D4 的分段循环填（此处先用出厂口径占位）
-        fetch_budget: None,
-        fetch_resume_at: None,
+    let threshold_mb = config.effective_fetch_budget_mb(DEFAULT_FETCH_BUDGET_MB);
+    let threshold_bytes = fetch_budget_bytes(threshold_mb);
+
+    let mut budget = FetchAllBudget {
+        rows: FetchAllBudget::DEFAULT.rows,
+        bytes: threshold_bytes,
     };
-    let result = service
-        .execute(Some(conn_id.to_string()), scan_sql, opts)
-        .await?;
-    if result.truncated {
-        tracing::warn!(
-            "[insight] 源库扫描被引擎预算截断（{label}）：样本基于截断后的数据，不覆盖源表全部"
+    let mut start = 0u64;
+    let mut accumulated: Option<shared::QueryResult> = None;
+    // 「继续拉完」只答一次：之后再撞闸门（= 绝对硬上限）就停，不反复追问。
+    let mut continue_answered = false;
+
+    loop {
+        if let Some(task) = task {
+            if task.is_cancelled() {
+                return Err(fetch_cancelled(label, start));
+            }
+            task.set_running(
+                TaskProgress::new("取数").with_note(format!("{label}：已取 {start} 行")),
+            );
+        }
+
+        let opts = SqlExecuteOptions {
+            channel: None,
+            record_history: false,
+            use_transaction: false,
+            timeout_ms: Some(60_000),
+            use_cache: false,
+            // 扫描用三段限定名（`db`.`schema`.`table`），无需会话上下文
+            schema: None,
+            lineage: None,
+            dml_confirmed: false,
+            // 取到底：500 行是编辑器首屏口径，不是取数口径。兜底是 `FetchAllBudget`。
+            fetch_all: true,
+            // 一次取完，不续取
+            after_row: None,
+            // 洞察取样：无编辑器归属，走共享连接
+            session_id: None,
+            // 本段闸门 + 续段起点（D4：分段累计，段间可暂停问用户）
+            fetch_budget: Some(budget),
+            fetch_resume_at: Some(start),
+        };
+        let part = service
+            .execute(Some(conn_id.to_string()), scan_sql, opts)
+            .await?;
+        let seg_rows = part.result.total_rows() as u64;
+        // `applied` 缺省（占位驱动 / 无 fetch 通道）按「什么都没说」读：不给假答案
+        let stop = part.applied.map(|a| a.stop).unwrap_or(StopReason::Unstated);
+        let exhausted = part.applied.map(|a| a.exhausted).unwrap_or(Exhausted::Unknown);
+
+        match accumulated.as_mut() {
+            Some(acc) => acc.absorb(part.result),
+            None => accumulated = Some(part.result),
+        }
+        start += seg_rows;
+
+        if exhausted == Exhausted::Yes {
+            break;
+        }
+        if stop != StopReason::ByteBudget || continue_answered {
+            tracing::warn!(
+                "[insight] 取数在 {start} 行处到达取数上限（{label}，原因 {stop:?}）：\
+                 样本基于已取数据，不覆盖源表全部"
+            );
+            break;
+        }
+        let Some(task) = task else {
+            tracing::warn!(
+                "[insight] 取数超过传输预算 {threshold_mb} MB（{label}）：无回答入口，\
+                 按「就到这里」处理，已取 {start} 行"
+            );
+            break;
+        };
+
+        task.ask(
+            shared::task::AwaitInput::new(format!(
+                "源库扫描已超过传输预算（{threshold_mb} MB），还要继续吗？"
+            ))
+            .with_note(format!(
+                "已取 {start} 行。继续拉完可能较慢并占更多内存；就到这里则用已取部分继续洞察。"
+            )),
         );
+        let decision = loop {
+            if task.is_cancelled() {
+                break ContinueDecision::Cancel;
+            }
+            if let Some(answer) = task.take_answer() {
+                break answer;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        };
+        match decision {
+            ContinueDecision::Cancel => return Err(fetch_cancelled(label, start)),
+            ContinueDecision::StopHere => break,
+            ContinueDecision::Continue => {
+                continue_answered = true;
+                // 「继续拉完」：不再按传输预算停，只受引擎的绝对硬上限约束
+                budget = FetchAllBudget::DEFAULT;
+            }
+        }
     }
+
+    let result = accumulated.ok_or_else(|| {
+        CoreError::common(CommonError::General(format!(
+            "取样没有拿到结果（来源：{label}）"
+        )))
+    })?;
 
     let duckdb = insight_engine::get_or_create_duckdb()?;
     let conn = duckdb
@@ -404,8 +525,8 @@ async fn sample_from_connection(
         .map_err(|e| CoreError::common(CommonError::General(format!("DuckDB lock error: {e}"))))?;
 
     // ② 进引擎：单批 Arrow 直灌优先（时间列等类型保真），否则 JSON 打型。
-    // 多批只在 `fetch_all` 且超过单批容量时出现，此时退 JSON 路径——正确性优先于类型精度。
-    let single_batch = match &result.result.payload {
+    // 多批只在多段累计 / 超过单批容量时出现，此时退 JSON 路径——正确性优先于类型精度。
+    let single_batch = match &result.payload {
         shared::models::QueryPayload::Batches(batches) if batches.len() == 1 => {
             let batch = &batches[0];
             (!batch.schema().fields().is_empty()).then_some(batch)
@@ -417,7 +538,7 @@ async fn sample_from_connection(
             engine::duckdb::analysis::create_analysis_temp_table_arrow(&conn, batch, "source_scan")?
         }
         None => {
-            let (columns, rows) = crate::service::result_columns_and_rows(&result.result);
+            let (columns, rows) = crate::service::result_columns_and_rows(&result);
             if columns.is_empty() {
                 return Err(CoreError::common(CommonError::General(format!(
                     "取样没有拿到列（来源：{label}）——查询可能没有结果集"
@@ -606,6 +727,7 @@ mod tests {
             columns,
             filter: filter.map(str::to_string),
             seed,
+            fetch_budget_mb: None,
         }
     }
 

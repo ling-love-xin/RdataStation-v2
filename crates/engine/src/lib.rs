@@ -47,6 +47,10 @@ pub use driver::{
 // 重新导出驱动注册表函数
 pub use driver::registry::{get_all_drivers, get_driver};
 
+// 取数事实类型：`SqlExecuteResult.applied` 的判读要用（洞察取数的「预算停 / 到底」
+// 分流就看 `StopReason` 与 `Exhausted`，不让消费方自己去猜 truncated 的语义）
+pub use driver::fetch::{Applied, Exhausted, StopReason};
+
 // 重新导出数据源路由层（`RoutedDatabase` 带「实际命中的驱动」，A7）
 pub use driver::router::{DataSourceRouter, RoutedDatabase};
 

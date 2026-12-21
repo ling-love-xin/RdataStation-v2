@@ -367,6 +367,8 @@ impl ProbeDialogState {
             columns: self.columns.clone(),
             filter,
             seed,
+            // 单次覆盖预算由取数页填（D3 另一半）；这里保持「用设置里的默认」
+            fetch_budget_mb: None,
         })
     }
 }

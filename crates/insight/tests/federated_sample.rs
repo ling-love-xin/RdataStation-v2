@@ -16,6 +16,7 @@ fn config() -> ProbeConfig {
         columns: ProbeColumns::All,
         filter: None,
         seed: None,
+        fetch_budget_mb: None,
     }
 }
 

@@ -61,6 +61,12 @@ pub struct ProbeConfig {
     pub filter: Option<String>,
     /// 随机采样的种子（`Reservoir` 档与百分比档生效，可复现）
     pub seed: Option<u64>,
+    /// 本次取数的传输预算（MB；`None` = 用设置里的 `insight.fetch_budget_mb`，默认 50）
+    ///
+    /// 只管「源库扫描累计到多少就先停下来问」——它不是能力上限：回答「继续拉完」
+    /// 之后仍会取全（只受引擎的绝对硬上限约束）。取数页可单次覆盖。
+    #[serde(default)]
+    pub fetch_budget_mb: Option<i64>,
 }
 
 impl Default for ProbeConfig {
@@ -78,6 +84,7 @@ impl ProbeConfig {
             columns: ProbeColumns::All,
             filter: None,
             seed: None,
+            fetch_budget_mb: None,
         }
     }
 
@@ -89,7 +96,13 @@ impl ProbeConfig {
             columns: ProbeColumns::All,
             filter: None,
             seed: None,
+            fetch_budget_mb: None,
         }
+    }
+
+    /// 本次取数实际用的传输预算（MB）：单次覆盖优先，其次 `fallback_mb`（来自设置）。
+    pub fn effective_fetch_budget_mb(&self, fallback_mb: i64) -> i64 {
+        self.fetch_budget_mb.unwrap_or(fallback_mb).max(1)
     }
 
     /// 是否全量（不带 `LIMIT`）。
@@ -156,5 +169,18 @@ mod tests {
             ..ProbeConfig::sample_default()
         };
         assert!(!blank.has_filter(), "空白过滤条件视为不过滤");
+    }
+
+    /// D3：单次覆盖优先于设置默认；0 / 负数按 1 MB 兜底，不把取数卡死。
+    #[test]
+    fn fetch_budget_override_beats_fallback() {
+        let mut cfg = ProbeConfig::sample_default();
+        assert_eq!(cfg.effective_fetch_budget_mb(50), 50, "没覆盖就用设置值");
+
+        cfg.fetch_budget_mb = Some(200);
+        assert_eq!(cfg.effective_fetch_budget_mb(50), 200);
+
+        cfg.fetch_budget_mb = Some(0);
+        assert_eq!(cfg.effective_fetch_budget_mb(50), 1, "0 预算按 1 MB 兜底");
     }
 }

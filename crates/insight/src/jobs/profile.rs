@@ -198,12 +198,16 @@ pub fn request_profile(
                     for (index, one) in batch.into_iter().enumerate() {
                         let label = one.label.clone();
                         let one_cfg = config.clone();
+                        // 取数超预算要能停下来问用户：把任务句柄交给取数（D4）
+                        let fetch_task = task.clone();
                         let outcome = cx
                             .background_executor()
                             .spawn(async move {
                                 crate::service::block_on(
-                                    crate::service::persistence::sample_source_to_analysis_table(
-                                        &one, &one_cfg,
+                                    crate::service::persistence::sample_source_to_analysis_table_awaiting(
+                                        &one,
+                                        &one_cfg,
+                                        Some(&fetch_task),
                                     ),
                                 )
                             })
@@ -320,12 +324,17 @@ pub fn request_profile(
             );
             panel.set_active_task(Some(task.clone()), cx);
         });
+        let fetch_task = task.clone();
         let sample_task = cx.background_executor().spawn(async move {
             // gpui 的 background_executor 不是 Tokio：驱动层 `tokio::time`（PG 探活）在
             // 非 Tokio 上下文会 panic（`there is no reactor running`）。包一层进程级单例
             // runtime 的 block_on，把整条取样 async 链放回 Tokio 上下文再 await。
             crate::service::block_on(
-                crate::service::persistence::sample_source_to_analysis_table(&source, &config),
+                crate::service::persistence::sample_source_to_analysis_table_awaiting(
+                    &source,
+                    &config,
+                    Some(&fetch_task),
+                ),
             )
         });
         cx.spawn(async move |cx| {
