@@ -275,11 +275,12 @@ pub fn spill_if_large(
         .iter()
         .map(|batch| batch.get_array_memory_size())
         .sum();
-    // **两个口径取大再判**：Arrow 实测字节是下界（`i64` 8 B/格 + 有效位图），面板侧
-    // `行数 × 列数 × 32 B`（`RowSource::CELL_ESTIMATE_BYTES`）是上界（`CellValue` 32 B/格）。
-    // 只按 Arrow 判会漏掉「Arrow 40 MiB / typed 估算 160 MiB」这一档：那种结果不在这里落表，
-    // 就留给 UI 线程上的 `ResultEntry::try_spill` 同步灌 DuckDB（`refine_decimal_types`
-    // 逐行走一遍 + 每 1 万行一次 append）——取全量落地时的那一下卡顿正是它。
+    // **两个口径取大再判**：Arrow 实测字节（`i64` 8 B/格 + 有效位图）；面板侧结构估算
+    // `行数 × 列数 × 32 B`（`RowSource::CELL_ESTIMATE_BYTES`，**不含**文本堆字节，是保守下界；
+    // 面板真正用的 `Rows::estimated_bytes` 还会叠上 Text / 内联 BLOB 的实际长度）。
+    // 取大是为了不漏掉「Arrow 40 MiB / 结构估算 160 MiB」这一档：那种结果不在这里落表，
+    // 就留给 UI 线程上的 `ResultEntry::try_spill` → `RowSource::append` 同步灌 DuckDB
+    // （`spill_rows` 里 `refine_types` 逐列走一遍 + 每 1 万行一次 append）——取全量落地时的那一下卡顿正是它。
     // 在这里落表只是换个线程做同一件事，面板侧从此只剩「认领表名」（`meta.spill`）。
     let typed_bytes = rows
         .saturating_mul(result.columns.len())

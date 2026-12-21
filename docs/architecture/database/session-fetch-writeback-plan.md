@@ -525,7 +525,7 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 | S6 | 全局字节预算 | 结果集侧要有字节上限，不能只按"份数"管 | 结果集侧**没有任何** `MemoryGuard` / `MemoryPressure`；只有 `SPILL_THRESHOLD_BYTES = 96 MiB` 单份阈值（`source.rs:58`） | 加全局预算（数值待实测 Appender 吞吐与首屏时延后定） | 已认可，未排刀 |
 | S7 | 份数上限 | 不能像现在这样硬淘汰，把用户还在看的结果弄丢 | `MAX_RESULT_SETS = 5`（`entry.rs:81-82`，来自原型 §2.4 的示意稿）+ `evict_oldest` 硬淘汰（`store.rs:756-774`，跳过 active / pinned）。DBeaver 是默认 20、超了只**确认**不淘汰（`SQLQueryJob.java:732-744`） | 改成"20 + 确认"，**必须在 S6 之后**（没有字节预算，放宽份数只会更危险） | 已拍板方向，未排刀 |
 | S8 | 类型保真 | 进分析引擎后 `SUM(金额)` 不能塌成文本 | 已修（K10b）：`materialize_cells` 收 `declared`（驱动原话名），按 `text_column_decl` 预检后建 DECIMAL / DATE / TIME / TIMESTAMP 列，值放不下才退 VARCHAR（`result_set.rs`、`temp_table/types.rs`）；导出与桥接共用同一套 ISO 判据 | ✅ 已落地 |
-| S8b | 落表侧值预检 | 大结果集 `spill_rows` 的 DATE / TIME / TIMESTAMP 列只按类型名建 DDL，遇一格脏文本整份 append 失败 → 退回内存（有兜底，不致命，但白丢落表） | `source.rs::refine_decimal_types` 只探裸 decimal 的 `(p,s)`，日期时间未逐值校验 | K10b-2：`refine_decimal_types` 升级为 `refine_types`，非 decimal 族也走 `text_column_decl`（预检不过退 VARCHAR，而不是整份失败） | 已登记，待开工 |
+| S8b | 落表侧值预检 | 大结果集 `spill_rows` 的 DATE / TIME / TIMESTAMP 列只按类型名建 DDL，遇一格脏文本整份 append 失败 → 退回内存（有兜底，不致命，但白丢落表） | 已修（2026-12-22）：`source.rs::refine_types` 取代只探 decimal 的旧实现，四族（DECIMAL / DATE / TIME / TIMESTAMP）逐个非 NULL 值走 `text_column_decl`，预检不过**整列**退 `VARCHAR`（值原文照存，落表照常成功）；判据单点在 `engine::temp_table::types::needs_value_probe` / `text_column_decl`，与桥接侧 `materialize_cells` 同一套。`needs_decimal_probe` 已被 `needs_value_probe` 覆盖并删除（不留双判据） | `refine_decimal_types` 升级为 `refine_types`，非 decimal 族也走 `text_column_decl` | ✅ 已落地（2026-12-22），result_panel 604 / engine 543 / app 115 / `editor_gateway` 91 / `k5_large_result_spill` 5 |
 
 ### 9.3 分析引擎（S9）
 
@@ -544,7 +544,7 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 
 1. **K11（S1–S3）**——P0，它会改变执行路径的形状（连接不再还池），越晚做越贵；
 2. **K10a + S5（S4 + 估算）**——同一处代码，一起改；✅ 2026-12-22 已落地；
-3. **K10b / K10c（S8 / S9b）**——分析桥接保真与零搬运，同一批；
+3. **K10b / K10c（S8 / S9b）**——分析桥接保真与零搬运，同一批；✅ 2026-12-22 已落地；S8b（落表侧同口径预检）同日补刀完成；
 4. **S6 → S7**——先有字节预算，再放宽份数；
 5. **S9 任务化、S10 二值投影**——可以并行，但都依赖前面的口径稳定。
 

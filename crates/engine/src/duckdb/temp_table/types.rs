@@ -156,22 +156,42 @@ pub fn decimal_decl_from_values(max_integer_digits: u32, max_scale: u32) -> Opti
     Some(format!("DECIMAL({precision},{max_scale})"))
 }
 
-/// 这一档要不要"按值探精度"：只有裸 `decimal` / `numeric` / `NUMERIC` 需要。
+/// 驱动类型名拆词（小写、按非字母数字切；`decimal(10,2)` → `["decimal","10","2"]` 的前身）
 ///
-/// `money` 不要（它的 scale 是类型自带的 2），带参数的声明也不要（精度已经在名字里）。
-pub fn needs_decimal_probe(driver_type: &str) -> bool {
-    let lower = driver_type.trim().to_ascii_lowercase();
-    if lower.contains('(') {
+/// `text_column_decl` 与 [`needs_value_probe`] 共用同一套拆法：两处判「是不是四族」必须口径一致，
+/// 否则会出现「判定要预检、预检却认不出族」的静默错位。
+fn type_words(name: &str) -> Vec<String> {
+    name.to_ascii_lowercase()
+        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// 这一列的值要不要**按声明类型逐值预检**（DECIMAL / DATE / TIME / TIMESTAMP 四族）。
+///
+/// 为什么需要这个判定：这四个族的「声明类型」与「文本形态」不是一一对应——`2026-13-01`
+/// 能存进 `VARCHAR`，却存不进 `DATE`；`1.239` 进 `DECIMAL(10,2)` 会**静默舍入**。
+/// 落表侧（`spill_rows`）与桥接侧（`materialize_cells`）必须在建表前确认每个非空值都能
+/// 按声明解析，否则一格脏文本会让整份 append 失败（落表白丢）或让值被改。
+///
+/// `money` 不算：它的值文本带货币符号（PG `$1,234.56`），交给 `duckdb_decl` 的声明 + 上游整形。
+pub fn needs_value_probe(driver_type: &str) -> bool {
+    let name = driver_type.trim();
+    if name.is_empty() {
         return false;
     }
-    let words: Vec<&str> = lower
-        .split(|ch: char| !ch.is_ascii_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect();
-    words
-        .iter()
-        .any(|word| matches!(*word, "decimal" | "numeric"))
-        && !words.contains(&"money")
+    let words = type_words(name);
+    let has = |word: &str| words.iter().any(|candidate| candidate == word);
+    if has("money") {
+        return false;
+    }
+    let is_decimal = has("decimal") || has("numeric");
+    let is_timestamp_tz = has("timestamptz") || (has("timestamp") && has("zone"));
+    let is_timestamp = has("timestamp") || has("datetime");
+    let is_date = has("date");
+    let is_time = has("time") || has("timetz");
+    is_decimal || is_timestamp_tz || is_timestamp || is_date || is_time
 }
 
 /// 从十进制文本里量出 `(整数位数, 小数位数)`，供 [`decimal_decl_from_values`] 聚合。
@@ -232,23 +252,17 @@ pub fn text_column_decl<'a>(
     if name.is_empty() {
         return None;
     }
-    let lower = name.to_ascii_lowercase();
-    let words: Vec<&str> = lower
-        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
-        .filter(|word| !word.is_empty())
-        .collect();
+    // 拆词与族判定同 [`needs_value_probe`] 一套（判「要不要预检」和「怎么预检」必须同口径）
+    let words = type_words(name);
+    let has = |word: &str| words.iter().any(|candidate| candidate == word);
     // `money` 不进这条：它的值文本带货币符号（PG `$1,234.56`），要交给 `duckdb_decl` 的
     // 声明 + 上游值整形，这里的十进制校验会一律判脏。
-    let is_decimal = words
-        .iter()
-        .any(|word| matches!(*word, "decimal" | "numeric"))
-        && !words.contains(&"money");
-    let is_timestamp_tz =
-        words.contains(&"timestamptz") || (words.contains(&"timestamp") && words.contains(&"zone"));
+    let is_decimal = (has("decimal") || has("numeric")) && !has("money");
     // `timestamptz` 不含 `timestamp` 这个词（拆出来是一整个词），顺序先判带时区的
-    let is_timestamp = words.contains(&"timestamp") || words.contains(&"datetime");
-    let is_date = words.contains(&"date");
-    let is_time = words.contains(&"time") || words.contains(&"timetz");
+    let is_timestamp_tz = has("timestamptz") || (has("timestamp") && has("zone"));
+    let is_timestamp = has("timestamp") || has("datetime");
+    let is_date = has("date");
+    let is_time = has("time") || has("timetz");
     if !is_decimal && !is_timestamp_tz && !is_timestamp && !is_date && !is_time {
         return None;
     }
@@ -483,15 +497,38 @@ mod tests {
         assert_eq!(decimal_decl(38, 40), "DECIMAL(38,38)");
     }
 
-    /// 只有"裸十进制"要按值探精度；带参数的、`money` 都不要。
+    /// 值预检只覆盖四族（DECIMAL / DATE / TIME / TIMESTAMP），其余不预检。
+    ///
+    /// 这条与 [`text_column_decl`] 的族判定共用 [`type_words`]：两处口径必须一致，
+    /// 否则会出现「判定要预检、预检却认不出族」的静默错位（一格脏值就让整份落表失败）。
     #[test]
-    fn only_bare_decimals_need_a_value_probe() {
-        assert!(needs_decimal_probe("numeric"));
-        assert!(needs_decimal_probe("DECIMAL"));
-        assert!(!needs_decimal_probe("DECIMAL(10,2)"));
-        assert!(!needs_decimal_probe("money"));
-        assert!(!needs_decimal_probe("int8"));
-        assert!(!needs_decimal_probe(""));
+    fn value_probe_covers_exactly_the_four_families() {
+        for driver in [
+            "numeric",
+            "DECIMAL",
+            "numeric(10,2)",
+            "date",
+            "datetime",
+            "timestamp",
+            "timestamp with time zone",
+            "timestamptz",
+            "time",
+            "timetz",
+        ] {
+            assert!(needs_value_probe(driver), "`{driver}` 必须按值预检");
+        }
+        for driver in [
+            "money",
+            "int8",
+            "bigint",
+            "double precision",
+            "varchar",
+            "text",
+            "boolean",
+            "",
+        ] {
+            assert!(!needs_value_probe(driver), "`{driver}` 不该预检（声明与文本一一对应）");
+        }
     }
 
     /// 文本量精度：整数位 / 小数位分别量，符号不算位数，科学计数法不猜。
