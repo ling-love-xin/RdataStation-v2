@@ -1,6 +1,6 @@
 # 洞察取数与分析引擎预算（决策记录）
 
-> 状态：**ADOPTED v5（2026-12-22，八轮对齐；语义全部定稿，实现项未开工）**
+> 状态：**ADOPTED v5（2026-12-22，八轮对齐；第 1–3 步已落地，第 4–6 步待做）**
 > 关联：`insight-probe-config-decision.md`（探查配置 v4，本文件是它的**作用域与预算补充**）、`insight-architecture.md` §六数据流、`insight-dev-plan.md` §10
 > 本文件回答四个问题：**数据怎么进分析引擎、进多少、采样在哪一层做、取数作为任务的形态是什么**。不改画像 / 规则 / 快照的既有语义。
 
@@ -315,3 +315,25 @@ cargo check --workspace --all-targets -j 2
 - **全局任务注册表**：仍然明确不做（无消费者，违反 shared 准入口径）。
 
 **验证**：`rds-shared` **109 passed**（+7 新）、`rds-insight` **266 passed**、`rds-workbench` **350 passed**。
+
+### 2026-12-22 — 第 3 步（D3 + D4 + D5）已完成
+
+分四刀落地（每刀一个 commit，各自验证）：
+
+| 刀 | 落点 | 形态 |
+| --- | --- | --- |
+| 3a 设置层（D3 一半） | `settings/{model,registry,service}/insight.rs` | `InsightSettings.fetch_budget_mb`（默认 50，旧配置回退）；设置页登记 `insight.fetch_budget_mb`（Number / NextUse，预设 20/50/100/200/500）；`Slot::InsightFetchBudgetMb` + `apply` 只认 1–4096 MB |
+| 3b 引擎分段（D4 引擎一半） | `engine/services/fetch_exec.rs` + `sql_service.rs` | `fetch_all_from(db, sql, start, cancel, budget)`：从 `start` 起续取，返回只含新取行并报 `Applied{stop, exhausted}`；`SqlExecuteOptions` 加 `fetch_budget` / `fetch_resume_at`。新测试：从 500 起续取到底、预算 1 字节在页边界停 |
+| 3c 分段拼接 + 问答（D4 地基） | `shared/task.rs` + `shared/models.rs` | `ContinueDecision{Continue,StopHere,Cancel}`、`TaskHandle::{ask,answer,take_answer}`（答案只采纳一次、仅 `AwaitingInput` 有效）；`QueryResult::absorb(other)` 把两段列式 Arrow 原地追加（混合载荷落行式） |
+| 3d 取数循环 + UI（D4 主体 + D5） | `insight/service/persistence.rs`、`insight/jobs/profile.rs`、`insight/workspace/{sample,probe_dialog}.rs`、`workbench/components/insight_actions.rs` | ① 取数按段循环：每段带预算 + `resume_at`，段间 `absorb` 累计；`ByteBudget` 停 → `task.ask` 并 50 ms 轮询回答，`Continue` 之后不再反复问（只受引擎硬上限）、`StopHere` 用已取部分继续、`Cancel` 清理并返回错；② 界面出口：中间页取样进度下给暂停卡（问句 + 已取行数 + 取消 / 就到这里 / 继续拉完），`InsightView::set_active_task` 起 150 ms 重绘 tick（任务状态在共享锁里，变化不会自己驱动重绘），终态后自行退出；③ 取数页给「传输预算（MB）」输入：预填上次覆盖或设置值，留空回落设置、填了必须 1–4096，越界行内提示且不取数 |
+
+**语义口径（D4 的实现细节，供后续复核）**：
+
+- 预算只决定「何时停下问」，**不参与引擎内取样**：分段拼好的数据照旧按行数 / 百分比 / seed 采样；
+- 「继续拉完」把本段之后的预算换成 `FetchAllBudget::DEFAULT`（100 万行 ∧ 256 MiB），不重置已取部分；
+- 无 `TaskHandle` 的取数路径（旧调用点）超预算按「就到这里」处理并 `warn`，不静默截断；
+- 取数页的预算是**单次覆盖**：设置页仍是默认值，取数页只改这一次的配置。
+
+**验证**：`rds-shared` **113 passed**（+4）、`rds-engine` **543 passed**、`rds-insight` **268 passed**（+2）、`rds-workbench` **350 passed**、`rds-settings` **63 passed**；`cargo check --workspace --all-targets` Finished。
+
+**尚未做（按 §7）**：D6（`Auto` 档 + 100 行兜底 + 下限提示）、D7（快照采样身份 + 截断标记）、D8+D9+D12（保护名单上限、寿命明示、核对「一张表一套管理」）。
