@@ -414,17 +414,33 @@ impl super::InsightWorkspacePanel {
             // 取样口径必须来自**本次确认的配置**（`InsightView::sample_amount_label`）：
             // 配置化之后写死「500 / 500」会在用户选 1000 行 / 百分比 / 全量时给出错误读数。
             let amount_label = self.view.read(cx).sample_amount_label();
+            let notice = self.view.read(cx).sample_notice().map(str::to_string);
             Some(
                 div()
                     .w_full()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .text_xs()
-                    .text_color(colors.muted_foreground)
-                    .child(div().child(format!("取样口径 {amount_label}")))
-                    .child(div().child(format!("源目标 {detail}")))
-                    .child(div().child(format!("临时表 {temp}"))),
+                    .v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap_4()
+                            .text_xs()
+                            .text_color(colors.muted_foreground)
+                            .child(div().child(format!("取样口径 {amount_label}")))
+                            .child(div().child(format!("源目标 {detail}")))
+                            .child(div().child(format!("临时表 {temp}"))),
+                    )
+                    // D6：口径被兜底 / 被自动判定时把话说在前面（不静默改变样本行数）
+                    .when_some(notice, |this, text| {
+                        this.child(
+                            div()
+                                .text_xs()
+                                .text_color(colors.warning)
+                                .child(text),
+                        )
+                    }),
             )
         } else {
             None

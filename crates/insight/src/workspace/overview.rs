@@ -191,6 +191,24 @@ impl super::InsightWorkspacePanel {
                     })
                     .child(tr(scope.label())),
             )
+            // D6：样本口径说明（自动档判定 / 百分比下限兜底）常驻报告头，
+            // 一句话讲清「为什么这张洞察表是这个行数」，不靠 toast
+            .when_some(
+                self.view.read(cx).sample_notice().map(str::to_string),
+                |this, text| {
+                    this.child(
+                        div()
+                            .px_1()
+                            .py_0p5()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(colors.border)
+                            .text_xs()
+                            .text_color(colors.warning)
+                            .child(text),
+                    )
+                },
+            )
             .child(div().flex_1().min_w_0())
     }
 
