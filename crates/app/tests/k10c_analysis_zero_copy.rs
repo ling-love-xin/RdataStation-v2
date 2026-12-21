@@ -98,8 +98,7 @@ fn analysis_channel_leaves_the_rows_in_duckdb_and_the_panel_claims_the_table() {
 
 /// 同一条结果连跑两次：第二次读的是第一张表（不重新回 Rust），两次都能认领成独立表
 #[test]
-fn analyzing_the_same_result_twice_never_returns_to_rust() {
-    let first = run("SELECT i AS n FROM range(1, 6) t(i)");
+fn analyzing_the_same_result_twice_never_returns_to_rust() {    let first = run("SELECT i AS n FROM range(1, 6) t(i)");
     let first_table = first.spill.clone().expect("第一次落表").table;
 
     let second = run(&format!(
@@ -113,3 +112,32 @@ fn analyzing_the_same_result_twice_never_returns_to_rust() {
     assert_eq!(second_spill.rows, 5);
     assert!(second.table.rows().is_empty(), "第二次同样零搬运");
 }
+
+/// 编辑器里粘来的 SQL 常带尾分号：CTAS 拼装必须能吃下它
+#[test]
+fn trailing_semicolon_does_not_break_the_create_table_as() {
+    let outcome = run("SELECT 1 AS n;\n");
+    let spill = outcome.spill.expect("带尾分号也要落表");
+    assert_eq!(spill.rows, 1);
+    assert_eq!(outcome.table.column_count(), 1);
+}
+
+/// 重名列：DuckDB 的 CTAS 会把第二个 `a` 改成 `a_1`（2.0.1 实测）。
+///
+/// 这里钉住的是"**不能丢列、也不能失败**"——列名唯一化是已知差异：结果集只按列序读表
+/// （`SELECT *`），值一位不动；反过来拿两份同名 `a` 拼导出 / 引用才真会歧义。
+#[test]
+fn duplicate_column_names_keep_every_column() {
+    let outcome = run("SELECT 1 AS a, 2 AS a");
+    let names: Vec<String> = outcome
+        .table
+        .columns()
+        .iter()
+        .map(|column| column.name().to_string())
+        .collect();
+    assert_eq!(names, vec!["a".to_string(), "a_1".to_string()], "两列都得在");
+    assert_eq!(outcome.table.row_count(), 1);
+    assert_eq!(outcome.spill.expect("照样落表").rows, 1);
+}
+
+
