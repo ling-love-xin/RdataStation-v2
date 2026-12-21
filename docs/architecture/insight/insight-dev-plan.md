@@ -174,6 +174,11 @@ colrule-load/colrule-sql/col-sql 六组），清单写进 colcard/mod.rs 头注�
 溢写兜底，不设闸。**不做静默截断**（截断的「全量」是假全量）。护栏判定为纯函数
 `check_full_guard`（接线与测试分离）。落点 `service/persistence.rs`。
 
+> **2026-12-22 变更（本条已被取代）**：全量档护栏 `SOURCE_FULL_GUARD_ROWS` / `check_full_guard`、
+> 以及源库 `COUNT(*)` 预判**均已删除**。源库只做列投影 + `WHERE`，数据量 / 采样 / 种子在引擎内生效，
+> 上限交给引擎 `FetchAllBudget`（100 万行 ∧ 256 MiB）。见
+> `insight-fetch-budget-decision.md` §9。
+
 **P1-8b（Arrow 直灌，未做——实现方案已定）**：源库路径现走 `result_columns_and_rows`
 → `create_analysis_temp_table`（JSON 打型），DECIMAL→f64、日期→字符串有精度/类型
 损失。改法：`QueryResult.batches`（native 驱动已带 Arrow + schema）→ 新增

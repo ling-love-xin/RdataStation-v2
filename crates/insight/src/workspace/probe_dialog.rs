@@ -451,7 +451,11 @@ impl ProbeDialogBody {
                     .text_size(rems(ui::INSIGHT_SECTION_TITLE_FONT))
                     .text_color(theme.colors.muted_foreground)
                     .child(
-                        if dialog.sample_mode == crate::model::ProbeSampleMode::Head {
+                        if dialog.amount_mode == ProbeAmountMode::Percent {
+                            // 百分比档只有「比例随机」一种稳定语义（前 p% 行依赖总行数，不是采样）；
+                            // 切到百分比时采样方式已归一到 Reservoir，这里的说明必须跟着改口。
+                            SharedString::from("比例随机：按百分比均匀抽样，可配种子复现")
+                        } else if dialog.sample_mode == crate::model::ProbeSampleMode::Head {
                             SharedString::from("顺序取：确定的前 N 行（与表序一致）")
                         } else {
                             SharedString::from(
@@ -461,8 +465,7 @@ impl ProbeDialogBody {
                     ),
             )
             .when(
-                dialog.amount_mode == ProbeAmountMode::Percent
-                    && dialog.sample_mode == crate::model::ProbeSampleMode::Reservoir,
+                dialog.sample_mode == crate::model::ProbeSampleMode::Reservoir,
                 |this| {
                     this.child(
                         div()

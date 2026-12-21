@@ -25,6 +25,21 @@ fn transaction_error(operation: &str, state: TransactionState, reason: &str) -> 
     })
 }
 
+/// 事务归属键（K11c）：这条事务是"谁的"。
+///
+/// 有会话（编辑器文档）→ `s:<文档 id>`：事务开在**会话独占的那条连接**上，只属于这个 tab；
+/// 无会话（后台任务 / 无归属调用）→ `c:<连接 id>`：事务开在共享连接上，按连接记。
+///
+/// 为什么不在 `conn_id` 上直接开：K11b-1 之后一条连接上可以挂着多个编辑器会话，
+/// 每个会话有自己的一条物理连接。事务若还记在 `conn_id` 名下，两个 tab 会互相看到、
+/// 互相拒绝（"这个连接上已经有事务在跑"），与 DBeaver 的"一编辑器一事务域"相反。
+pub fn tx_owner_key(conn_id: &str, session_id: Option<&str>) -> String {
+    match session_id {
+        Some(session) if !session.is_empty() => format!("s:{session}"),
+        _ => format!("c:{conn_id}"),
+    }
+}
+
 /// 「缺驱动」的可读原因（D8c 留痕用）
 ///
 /// 要点名驱动 id，也要说清**去向**：D4 之后内核只剩 `mysql_native` /
@@ -565,6 +580,8 @@ impl ConnectionManager {
         // 跨库连接是这条连接的派生物：主连接没了，它们也不该留着
         self.drop_scoped_connections(conn_id).await;
         // 会话记账同理：连接没了，指向死连接的会话不该留着（结果集不受影响——它们不持会话）
+        // 事务要先清：归属键里 `s:<doc>` 是从会话表推出来的，会话摘掉就再也算不出来了。
+        self.drop_transaction(conn_id).await;
         let dropped_sessions = self.forget_sessions_on(conn_id);
         if dropped_sessions > 0 {
             tracing::info!(conn_id = %conn_id, dropped = dropped_sessions, "连接已移除：名下会话一并摘除");
@@ -778,23 +795,55 @@ impl ConnectionManager {
 
     /* ===== 事务（B4） ===== */
 
-    /// 开始事务：拿**驱动**的事务对象存下来（不再是拼一句 `BEGIN`）
+    /// 开始事务（**按连接记**）：无会话归属的调用方用这个
     ///
     /// 已有活动事务时拒绝并给可读原因：嵌套事务是 `SAVEPOINT` 的事，不在这里假装支持。
     /// 事务对象持有那条物理连接，后续语句必须走 [`Self::query_in_transaction`]。
     pub async fn begin_transaction(&self, conn_id: &str) -> Result<(), CoreError> {
+        let key = tx_owner_key(conn_id, None);
+        // 先查注册表再取连接：取连接会 `ping`，而事务对象可能正占着排他 gate
+        //（嵌入式库第二次开事务曾因此永久卡死）。重复开事务在这里就该被拒。
+        self.precheck_begin(&key).await?;
         let db = self.get_or_reconnect(&conn_id.to_string()).await?;
-        let mut transactions = self.transactions.lock().await;
-        if transactions.contains_key(conn_id) {
+        self.begin_transaction_on(&key, db).await
+    }
+
+    /// 开事务前的注册表预检（K11c）：`Ok` = 这把键上还没有事务
+    ///
+    /// 单独一层是为了让调用方能**先**拒绝重复开、**再**去取连接。取连接会 `ping`，
+    /// 而事务对象已经占着那条物理连接（嵌入式库是排他 gate），顺序反了就是死锁。
+    pub async fn precheck_begin(&self, key: &str) -> Result<(), CoreError> {
+        if self.transactions.lock().await.contains_key(key) {
             return Err(transaction_error(
                 "begin",
                 TransactionState::InProgress,
-                "这个连接上已经有事务在跑（先提交或回滚）",
+                "已经有一个事务在跑（先提交或回滚）",
+            ));
+        }
+        Ok(())
+    }
+
+    /// 在**给定的连接实例**上开事务，记在 `key` 名下（K11c）
+    ///
+    /// 会话事务必须走这里：`db` 是会话独占的那条连接（`ensure_session_connection` 给出的），
+    /// `key` 是 `s:<文档 id>`。拿 `conn_id` 去 `get_or_reconnect` 会开到共享连接上——
+    /// 结果就是"tab 开了事务，却管别人连接上的事"。
+    pub async fn begin_transaction_on(
+        &self,
+        key: &str,
+        db: DynDatabase,
+    ) -> Result<(), CoreError> {
+        let mut transactions = self.transactions.lock().await;
+        if transactions.contains_key(key) {
+            return Err(transaction_error(
+                "begin",
+                TransactionState::InProgress,
+                "已经有一个事务在跑（先提交或回滚）",
             ));
         }
         let tx = db.begin_transaction().await?;
         transactions.insert(
-            conn_id.to_string(),
+            key.to_string(),
             ActiveTransaction {
                 tx,
                 started_at: Instant::now(),
@@ -804,13 +853,15 @@ impl ConnectionManager {
     }
 
     /// 提交并移除活动事务，返回它持续了多久（消息里用得上）
-    pub async fn commit_transaction(&self, conn_id: &str) -> Result<Duration, CoreError> {
+    ///
+    /// `key` 是**归属键**（[`tx_owner_key`]），不是连接 id。
+    pub async fn commit_transaction(&self, key: &str) -> Result<Duration, CoreError> {
         let mut transactions = self.transactions.lock().await;
-        let Some(mut active) = transactions.remove(conn_id) else {
+        let Some(mut active) = transactions.remove(key) else {
             return Err(transaction_error(
                 "commit",
                 TransactionState::NotStarted,
-                "这个连接上没有活动事务",
+                "这个会话上没有活动事务",
             ));
         };
         let elapsed = active.elapsed();
@@ -826,13 +877,13 @@ impl ConnectionManager {
     }
 
     /// 回滚并移除活动事务，返回它持续了多久
-    pub async fn rollback_transaction(&self, conn_id: &str) -> Result<Duration, CoreError> {
+    pub async fn rollback_transaction(&self, key: &str) -> Result<Duration, CoreError> {
         let mut transactions = self.transactions.lock().await;
-        let Some(mut active) = transactions.remove(conn_id) else {
+        let Some(mut active) = transactions.remove(key) else {
             return Err(transaction_error(
                 "rollback",
                 TransactionState::NotStarted,
-                "这个连接上没有活动事务",
+                "这个会话上没有活动事务",
             ));
         };
         let elapsed = active.elapsed();
@@ -847,17 +898,17 @@ impl ConnectionManager {
     }
 
     /// 事务已开了多久（`None` = 没有活动事务）——界面上的 TX 时长读的就是它
-    pub async fn transaction_elapsed(&self, conn_id: &str) -> Option<Duration> {
+    pub async fn transaction_elapsed(&self, key: &str) -> Option<Duration> {
         self.transactions
             .lock()
             .await
-            .get(conn_id)
+            .get(key)
             .map(ActiveTransaction::elapsed)
     }
 
-    /// 这个连接上有没有活动事务
-    pub async fn has_transaction(&self, conn_id: &str) -> bool {
-        self.transactions.lock().await.contains_key(conn_id)
+    /// 这个**归属键**上有没有活动事务（`key` 见 [`tx_owner_key`]）
+    pub async fn has_transaction(&self, key: &str) -> bool {
+        self.transactions.lock().await.contains_key(key)
     }
 
     // ─── 会话（K1 / K11a：会话键 = 编辑器文档 id）────────────────────
@@ -875,12 +926,15 @@ impl ConnectionManager {
     /// 返回 [`ReleaseOutcome::HasTransaction`] 时**什么都没动**（会话还在）：调用方据此
     /// 弹"该 tab 还有未提交事务"，用户确认后再调 [`Self::forget_session`]。
     ///
-    /// K11a 过渡：事务仍按**连接**记账（K11c 才换成会话键），所以先查会话归属的连接。
+    /// K11c 起事务按**会话键**记账（`s:<文档 id>`）：这里必须问会话自己的那把键，
+    /// 问连接键只会得到"没有事务"（会话的事务从来不在连接键上）。
     pub async fn release_session(&self, session_id: &str) -> crate::session::ReleaseOutcome {
         let Some(session) = self.sessions.get(session_id) else {
             return crate::session::ReleaseOutcome::Unknown;
         };
-        let has_tx = self.has_transaction(session.conn_id()).await;
+        let has_tx = self
+            .has_transaction(&tx_owner_key(session.conn_id(), Some(session_id)))
+            .await;
         self.sessions.release(session_id, has_tx)
     }
 
@@ -1024,31 +1078,55 @@ impl ConnectionManager {
 
     /// **事务内**执行一条语句
     ///
-    /// 返回 `None` = 这个连接上没有活动事务（调用方自己回退到普通执行路径）。
-    /// 全程持有槽位：一个连接同时只跑一条事务内语句（事务对象不是可重入的）。
+    /// 返回 `None` = 这个归属键上没有活动事务（调用方自己回退到普通执行路径）。
+    /// 全程持有槽位：一个事务同时只跑一条语句（事务对象不是可重入的）。
     ///
     /// 注意：驱动 `Transaction` trait 没有**取消**入口（要补得先开取消口）；
     /// **超时**由调用方包墙钟限时（`sql_service::query_in_transaction_bounded`，
     /// 到点弃事务 + 断连重连止损）。
     pub async fn query_in_transaction(
         &self,
-        conn_id: &str,
+        key: &str,
         sql: &str,
     ) -> Option<Result<QueryResult, CoreError>> {
         let mut transactions = self.transactions.lock().await;
-        let active = transactions.get_mut(conn_id)?;
+        let active = transactions.get_mut(key)?;
         Some(active.tx.query(sql).await)
     }
 
     /// 连接断开时丢掉它的事务（重连后原来的事务已经不在了，留着只会骗界面）
+    ///
+    /// 一条连接上可能有好几把归属键：共享连接的 `c:<conn>` 和挂在这条连接上各会话的
+    /// `s:<doc>`——整组清掉，不能只清 `c:`。
     pub async fn drop_transaction(&self, conn_id: &str) {
-        self.transactions.lock().await.remove(conn_id);
+        let keys = self.transaction_keys_on(conn_id);
+        if !keys.is_empty() {
+            let mut transactions = self.transactions.lock().await;
+            for key in keys {
+                transactions.remove(&key);
+            }
+        }
         // 事务没了就不该再拦关 tab。**K11b-1 起这里只摘会话独占的连接句柄、不摘会话**：
         // 会话键已经是编辑器文档 id（K11a），而且连接断了不等于编辑器关了——留着会话，
         // 下一次执行会在重连后的连接上惰性重建（摘句柄见 `SessionRegistry::drop_conns_on`）。
         // （K11a 之前这里写的是 `sessions.forget(conn_id)`：那时键是连接 id 才碰巧对，
         //  换键后它只会按连接 id 去会话表里找一条同名会话，永远找不到。）
         self.sessions.drop_conns_on(conn_id);
+    }
+
+    /// 这条连接名下所有事务归属键（`c:<conn>` + 各会话的 `s:<doc>`）
+    ///
+    /// 供 [`Self::drop_transaction`] 与连接移除共用：两处都要"整组"清理。
+    /// 不存在的键跟着一起 `remove` 是无害的（空删），所以这里不做存在性过滤。
+    fn transaction_keys_on(&self, conn_id: &str) -> Vec<String> {
+        let mut keys = vec![tx_owner_key(conn_id, None)];
+        keys.extend(
+            self.sessions
+                .sessions_on(conn_id)
+                .into_iter()
+                .map(|session| tx_owner_key(conn_id, Some(&session))),
+        );
+        keys
     }
 
     /// 获取连接配置（用于重连）"

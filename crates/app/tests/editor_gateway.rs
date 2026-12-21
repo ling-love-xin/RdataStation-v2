@@ -185,15 +185,15 @@ impl ConnectionPort for TxnPort {
     fn dialect(&self, _id: &str) -> Option<String> {
         Some("duckdb".to_string())
     }
-    fn in_transaction(&self, _id: &str) -> bool {
+    fn in_transaction(&self, _session: &str) -> bool {
         self.open.get()
     }
-    fn begin_transaction(&self, _id: &str) -> Result<(), ContractError> {
+    fn begin_transaction(&self, _session: &str, _conn: &str) -> Result<(), ContractError> {
         self.open.set(true);
         self.calls.borrow_mut().push("begin");
         Ok(())
     }
-    fn commit_transaction(&self, _id: &str) -> Result<(), ContractError> {
+    fn commit_transaction(&self, _session: &str, _conn: &str) -> Result<(), ContractError> {
         self.open.set(false);
         self.calls.borrow_mut().push("commit");
         Ok(())

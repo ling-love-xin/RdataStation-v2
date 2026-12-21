@@ -741,7 +741,16 @@ impl WorkbenchView {
         engine::session::blocking({
             let manager = manager.clone();
             let conn = conn.to_string();
-            async move { manager.has_transaction(&conn).await }
+            let session = key.as_str().to_string();
+            async move {
+                // K11c：事务记在会话键（`s:<文档 id>`）上，问连接键永远得到"没有事务"
+                manager
+                    .has_transaction(&engine::connection_manager::tx_owner_key(
+                        &conn,
+                        Some(&session),
+                    ))
+                    .await
+            }
         })
         .unwrap_or(false)
     }
@@ -765,10 +774,13 @@ impl WorkbenchView {
             let conn = conn_id.clone();
             let doc_for_forget = session_id.clone();
             async move {
+                // K11c：这个 tab 的事务记在 `s:<文档 id>` 名下（不是连接 id）
+                let owner =
+                    engine::connection_manager::tx_owner_key(&conn, Some(&doc_for_forget));
                 let outcome = if commit {
-                    manager.commit_transaction(&conn).await.map(|_| ())
+                    manager.commit_transaction(&owner).await.map(|_| ())
                 } else {
-                    manager.rollback_transaction(&conn).await.map(|_| ())
+                    manager.rollback_transaction(&owner).await.map(|_| ())
                 };
                 // 用户已经裁决过这条连接的事务归属：会话一并摘掉，
                 // 否则会留一条"没人用却欠着事务"的记录，下次关 tab 又要多问一次。

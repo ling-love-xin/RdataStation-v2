@@ -6,83 +6,31 @@ use shared::error::{CommonError, CoreError};
 
 /// 源取样的默认行数上限（`ProbeConfig::sample_default` 的 `RowCount` 基数）。
 ///
-/// 保留为常量供既有调用方/测试引用；新代码一律走 `ProbeConfig`（确认窗口产物）。
+/// 只是**默认值来源**，不是硬上限：真实取多少由 `ProbeConfig`（确认窗口产物）决定；
+/// 源库路径取到底的兜底是引擎的 `FetchAllBudget`（100 万行 ∧ 256 MiB），不是这里。
 pub const SOURCE_SAMPLE_LIMIT: usize = 500;
-
-/// 源库连接路径「全量档」的行数护栏（P1-8a）。
-///
-/// 为什么只在源库路径设闸：这一路数据要**整表过 Rust**（`Vec<Vec<Value>>` JSON 值
-/// 往返），千万行表是内存尖峰 + 取数超时（15s）的必然失败，且失败点是一句模糊的
-/// timeout；DuckDB 内存库路径（文件类）CTAS 在库内完成，有内存闸（D51）与溢写
-/// 兜底，无需此闸。超限**拒拉并给引导**（改取样档 / 先过滤），不做静默截断——
-/// 截断的「全量」是假全量。
-pub(crate) const SOURCE_FULL_GUARD_ROWS: u64 = 1_000_000;
-
-/// 全量档护栏判定（纯函数，供接线与测试分离）。
-pub(crate) fn check_full_guard(rows: u64) -> Result<(), CoreError> {
-    if rows > SOURCE_FULL_GUARD_ROWS {
-        return Err(CoreError::common(CommonError::General(format!(
-            "源表约 {rows} 行，超过源库全量拉取上限 {SOURCE_FULL_GUARD_ROWS} 行（全量会整表载入内存）——\
-             请改用「百分比 / 行数」取样档，或在过滤条件里先缩小范围"
-        ))));
-    }
-    Ok(())
-}
 
 /// 源取样统一口径：入口给的只读查询 → `tmp_i_` 分析临时表（建表即登记）。
 ///
 /// 这是「凡能喂给 DuckDB 的数据都能洞察」的落点：导航树表 / 分析存档 / 草稿箱 /
 /// 编辑器结果集都只提供「连接 + 一段只读查询 + 标签」，样本与后续分析在洞察这边完成。
 ///
-/// 取数口径只在**这里**（`ProbeConfig` 驱动，见
-/// `docs/architecture/insight/insight-probe-config-decision.md` §4/§7）：
-/// 数据量形态（全量 / 前 N 行 / 百分比）+ 采样方式 + 过滤 + 种子；
-/// 入口的查询可以不带限，也不能靠入口自觉。
+/// **作用域**（`docs/architecture/insight/insight-fetch-budget-decision.md` A7）：
+/// - 源库只做**扫描**：列投影 + `WHERE` 过滤，不带 `LIMIT`、不带 `COUNT(*)`；
+/// - 数据量（全量 / 行数 / 百分比）、采样方式（顺序 / 随机）、种子一律**在引擎内**作用。
 ///
-/// 两条路径：
-/// - **源库连接**：数据过 Rust（引擎的执行结果是 JSON，要重新打型建表）。
-///   `Percent` 在这里退化为「`COUNT(*)` 估算行数 → `LIMIT N'`」近似比例取样
-///   （MySQL / PG 没有 `TABLESAMPLE reservoir`；差异在确认窗口 UI 说明）。
-/// - **DuckDB 内存库**：数据**不过 Rust**——`CREATE TABLE … AS` 直接在库里落，
-///   `Percent` 走 `USING SAMPLE reservoir`（均匀随机，可配 seed 复现）。
+/// 落地顺序（同文档 A8）：源库扫描 → Arrow / JSON 进入引擎工作集 → 引擎内按口径采样
+/// → 洞察表；工作集（扫描结果）随即收掉，不留在会话里。
 pub async fn sample_source_to_analysis_table(
     source: &SampleSource,
     config: &crate::model::ProbeConfig,
 ) -> Result<String, CoreError> {
     match source.conn_id() {
         Some(conn_id) => {
-            // 源库路径：Full / RowCount / WHERE 直接拼进发给源库的 SQL；
-            // Percent → 先 COUNT 估算行数，再 LIMIT（源库无 reservoir 采样）；
-            // Full → 先 COUNT 过护栏（见 check_full_guard），超限拒拉并给取样引导。
-            let sql = match &config.amount {
-                crate::model::ProbeAmount::Percent(pct) => {
-                    let count = count_source_rows(conn_id, source).await?;
-                    let n = ((count as f64) * pct.clamp(0.0, 100.0) / 100.0).ceil() as u64;
-                    build_source_sample_sql(
-                        source,
-                        crate::model::ProbeAmount::RowCount(n.max(1) as u32),
-                        config.filter.as_deref(),
-                        config.column_subset(),
-                    )
-                }
-                crate::model::ProbeAmount::Full => {
-                    let count = count_source_rows(conn_id, source).await?;
-                    check_full_guard(count)?;
-                    build_source_sample_sql(
-                        source,
-                        config.amount.clone(),
-                        config.filter.as_deref(),
-                        config.column_subset(),
-                    )
-                }
-                crate::model::ProbeAmount::RowCount(_) => build_source_sample_sql(
-                    source,
-                    config.amount.clone(),
-                    config.filter.as_deref(),
-                    config.column_subset(),
-                ),
-            };
-            sample_from_connection(conn_id, &sql, &source.label).await
+            // 源库侧只有投影 + 过滤（A7）：采样参数一个都不下推。
+            let scan_sql =
+                build_source_scan_sql(source, config.filter.as_deref(), config.column_subset());
+            sample_from_connection(conn_id, &scan_sql, &source.label, config).await
         }
         None => {
             // 走分析内核的「执行面 + 物化」：今天落 `ProcessDuckDb`（进程内存单例），
@@ -259,13 +207,15 @@ pub async fn sample_federated_sources(
     Ok(landed)
 }
 
-/// 构造发给**源库连接**的取样 SQL（LIMIT / WHERE / 列投影由源库执行）。
+/// 构造发给**源库连接**的扫描 SQL：只有「列投影 + `WHERE` 过滤」。
+///
+/// 按 A7，源库侧**不出现** `LIMIT`、`COUNT(*)`、采样语法——数据量与采样方式都是引擎侧
+/// 参数（`docs/architecture/insight/insight-fetch-budget-decision.md`）。
 ///
 /// `subset` = 确认窗口的列选择（C4：未选列不在 EDA 上存在——不投影就不进临时表）；
 /// `None` / 空 = 全部列（确认窗口「全部列」默认口径）。
-fn build_source_sample_sql(
+fn build_source_scan_sql(
     source: &SampleSource,
-    amount: crate::model::ProbeAmount,
     filter: Option<&str>,
     subset: Option<&[String]>,
 ) -> String {
@@ -278,18 +228,45 @@ fn build_source_sample_sql(
         _ => inner.to_string(),
     };
     let projection = column_projection(subset);
-    match amount {
-        crate::model::ProbeAmount::Full => {
-            format!("SELECT {projection} FROM ({inner}) AS rds_sample")
-        }
-        crate::model::ProbeAmount::RowCount(n) => {
-            format!("SELECT {projection} FROM ({inner}) AS rds_sample LIMIT {n}")
-        }
-        // 源库路径的 Percent 在调用方已折算成 RowCount（此处不出现）
-        crate::model::ProbeAmount::Percent(_) => {
-            format!("SELECT {projection} FROM ({inner}) AS rds_sample")
+    format!("SELECT {projection} FROM ({inner}) AS rds_scan")
+}
+
+/// 引擎侧的采样修饰片段（A7：数据量 / 采样方式 / 种子都作用在这里）。
+///
+/// 三档语义：
+/// - 全量：不修饰；
+/// - 行数 + 顺序（`Head`）：`LIMIT n`，与表序一致、可预期；
+/// - 行数 + 随机（`Reservoir`）：`USING SAMPLE n ROWS`，均匀随机，可配 seed 复现。
+///
+/// 百分比档只有「比例随机」一种稳定语义（「前 p% 行」依赖总行数，且不是采样），
+/// 所以 `sample_mode` 在百分比下不适用、按 reservoir 执行——这一点在确认窗口的
+/// 采样方式说明里对用户讲清楚，而不是静默忽略。
+fn engine_sample_clause(config: &crate::model::ProbeConfig) -> String {
+    use crate::model::{ProbeAmount, ProbeSampleMode};
+    match (&config.amount, config.sample_mode) {
+        (ProbeAmount::Full, _) => String::new(),
+        (ProbeAmount::RowCount(n), ProbeSampleMode::Head) => format!(" LIMIT {n}"),
+        (ProbeAmount::RowCount(n), ProbeSampleMode::Reservoir) => match config.seed {
+            Some(seed) => format!(" USING SAMPLE {n} ROWS (SEED {seed})"),
+            None => format!(" USING SAMPLE {n} ROWS"),
+        },
+        (ProbeAmount::Percent(pct), _) => {
+            let pct = pct.clamp(0.0, 100.0);
+            match config.seed {
+                Some(seed) => format!(" USING SAMPLE reservoir({pct} PERCENT) (SEED {seed})"),
+                None => format!(" USING SAMPLE reservoir({pct} PERCENT)"),
+            }
         }
     }
+}
+
+/// 构造 DuckDB 内存库路径的取样 SQL：扫描 + 引擎侧采样修饰。
+///
+/// 与源库路径共用同一对构造器（`build_source_scan_sql` + [`engine_sample_clause`]），
+/// 两条路只有「数据怎么进来」不同，取数口径完全一致。
+fn build_duckdb_sample_sql(source: &SampleSource, config: &crate::model::ProbeConfig) -> String {
+    let scan = build_source_scan_sql(source, config.filter.as_deref(), config.column_subset());
+    format!("{scan}{}", engine_sample_clause(config))
 }
 
 /// 列投影片段（C4）：子集列转 `"a", "b"`（双引号内引号翻倍转义）；空 / None = `*`。
@@ -301,37 +278,6 @@ fn column_projection(subset: Option<&[String]>) -> String {
             .collect::<Vec<_>>()
             .join(", "),
         _ => "*".to_string(),
-    }
-}
-
-/// 构造 DuckDB 内存库路径的取样 SQL：支持 LIMIT / reservoir 百分比 / WHERE / seed / 列投影。
-fn build_duckdb_sample_sql(source: &SampleSource, config: &crate::model::ProbeConfig) -> String {
-    let inner = source.sql.trim().trim_end_matches(';');
-    let inner = if config.has_filter() {
-        let f = config.filter.as_deref().unwrap_or_default();
-        format!("SELECT * FROM ({inner}) AS rds_where WHERE {f}")
-    } else {
-        inner.to_string()
-    };
-    let projection = column_projection(config.column_subset());
-    match &config.amount {
-        crate::model::ProbeAmount::Full => {
-            format!("SELECT {projection} FROM ({inner}) AS rds_sample")
-        }
-        crate::model::ProbeAmount::RowCount(n) => {
-            format!("SELECT {projection} FROM ({inner}) AS rds_sample LIMIT {n}")
-        }
-        crate::model::ProbeAmount::Percent(pct) => {
-            let pct = pct.clamp(0.0, 100.0);
-            match config.seed {
-                Some(seed) => format!(
-                    "SELECT {projection} FROM ({inner}) AS rds_sample USING SAMPLE reservoir({pct} PERCENT) (SEED {seed})"
-                ),
-                None => format!(
-                    "SELECT {projection} FROM ({inner}) AS rds_sample USING SAMPLE reservoir({pct} PERCENT)"
-                ),
-            }
-        }
     }
 }
 
@@ -401,50 +347,19 @@ pub async fn probe_source_columns(source: &SampleSource) -> Result<Vec<String>, 
     }
 }
 
-/// 源库连接的行数估算（`Percent` 模式的取数前奏）：`COUNT(*)` 一次轻量查询。
-async fn count_source_rows(conn_id: &str, source: &SampleSource) -> Result<u64, CoreError> {
-    use engine::SqlService;
-    use engine::get_connection_manager;
-    use engine::services::sql_service::SqlExecuteOptions;
-
-    let service = SqlService::new(get_connection_manager().clone());
-    let opts = SqlExecuteOptions {
-        channel: None,
-        record_history: false,
-        use_transaction: false,
-        timeout_ms: Some(15_000),
-        use_cache: false,
-        schema: None,
-        lineage: None,
-        dml_confirmed: false,
-        fetch_all: false,
-        // 只取一个计数，不翻页
-        after_row: None,
-        // 洞察内部执行：无编辑器归属，走共享连接
-        session_id: None,
-    };
-    let inner = source.sql.trim().trim_end_matches(';');
-    let count_sql = format!("SELECT COUNT(*) FROM ({inner}) AS rds_count");
-    let result = service
-        .execute(Some(conn_id.to_string()), &count_sql, opts)
-        .await?;
-    let (_columns, rows) = crate::service::result_columns_and_rows(&result.result);
-    let first = rows
-        .first()
-        .and_then(|row| row.first())
-        .and_then(|v| v.as_i64().or_else(|| v.as_u64().map(|u| u as i64)));
-    first.map(|n| n.max(0) as u64).ok_or_else(|| {
-        CoreError::common(CommonError::General(
-            "行数估算失败：COUNT 查询没有返回可读的数字".into(),
-        ))
-    })
-}
-
-/// 从一条**源库连接**取样本并落成分析临时表。
+/// 从一条**源库连接**扫描数据、进引擎、按口径采样，返回洞察表名。
+///
+/// A8 的三步都收在这一个函数里（采样参数不再下推源库）：
+/// 1. **扫描**：源库 SQL 只含投影 + 过滤；`fetch_all` 取到底，上限交给引擎的
+///    `FetchAllBudget`（100 万行 ∧ 256 MiB），触发时如实带 `truncated` 上报；
+/// 2. **进引擎**：单批 Arrow 直灌（类型保真），多批 / 行式载荷回退 JSON 打型；
+///    这一步建出的是**扫描表**，只是采样的输入，不是会话工作集；
+/// 3. **采样**：在引擎内按 `ProbeConfig` 取数建洞察表，然后收掉扫描表。
 async fn sample_from_connection(
     conn_id: &str,
-    sample_sql: &str,
+    scan_sql: &str,
     label: &str,
+    config: &crate::model::ProbeConfig,
 ) -> Result<String, CoreError> {
     use engine::SqlService;
     use engine::get_connection_manager;
@@ -455,54 +370,74 @@ async fn sample_from_connection(
         channel: None,
         record_history: false,
         use_transaction: false,
-        timeout_ms: Some(15_000),
+        timeout_ms: Some(60_000),
         use_cache: false,
-        // 取样用三段限定名（`db`.`schema`.`table`），无需会话上下文
+        // 扫描用三段限定名（`db`.`schema`.`table`），无需会话上下文
         schema: None,
         lineage: None,
         dml_confirmed: false,
-        fetch_all: false,
-        // 取样一次取完，不分段
+        // 取到底：500 行是编辑器首屏口径，不是取数口径。兜底是 `FetchAllBudget`。
+        fetch_all: true,
+        // 一次取完，不续取
         after_row: None,
         // 洞察取样：无编辑器归属，走共享连接
         session_id: None,
     };
     let result = service
-        .execute(Some(conn_id.to_string()), sample_sql, opts)
+        .execute(Some(conn_id.to_string()), scan_sql, opts)
         .await?;
-    // **Arrow 直灌优先**（P1-8b 第一步，2026-11-06）：类型从 Arrow schema 直接映射
-    // （时间列保真，不再 JSON 打型成 VARCHAR）；批次缺失 / 空行回退 JSON 打型路径
-    // （保列名，K20 已保证空结果也有列）。
-    let first_batch = match &result.result.payload {
-        shared::models::QueryPayload::Batches(batches) => batches.first(),
-        // 行式载荷（JSON 往返）没有 schema 可直灌，走下方 JSON 打型路径
-        shared::models::QueryPayload::Rows(_) => None,
-    };
-    if let Some(batch) = first_batch
-        && !batch.schema().fields().is_empty() {
-            let duckdb = insight_engine::get_or_create_duckdb()?;
-            let conn = duckdb.lock().map_err(|e| {
-                CoreError::common(CommonError::General(format!("DuckDB lock error: {e}")))
-            })?;
-            return engine::duckdb::analysis::create_analysis_temp_table_arrow(
-                &conn,
-                batch,
-                "source_sample",
-            );
-        }
-
-    let (columns, rows) = crate::service::result_columns_and_rows(&result.result);
-    if columns.is_empty() {
-        return Err(CoreError::common(CommonError::General(format!(
-            "取样没有拿到列（来源：{label}）——查询可能没有结果集"
-        ))));
+    if result.truncated {
+        tracing::warn!(
+            "[insight] 源库扫描被引擎预算截断（{label}）：样本基于截断后的数据，不覆盖源表全部"
+        );
     }
 
     let duckdb = insight_engine::get_or_create_duckdb()?;
     let conn = duckdb
         .lock()
         .map_err(|e| CoreError::common(CommonError::General(format!("DuckDB lock error: {e}"))))?;
-    engine::duckdb::analysis::create_analysis_temp_table(&conn, &columns, &rows, "source_sample")
+
+    // ② 进引擎：单批 Arrow 直灌优先（时间列等类型保真），否则 JSON 打型。
+    // 多批只在 `fetch_all` 且超过单批容量时出现，此时退 JSON 路径——正确性优先于类型精度。
+    let single_batch = match &result.result.payload {
+        shared::models::QueryPayload::Batches(batches) if batches.len() == 1 => {
+            let batch = &batches[0];
+            (!batch.schema().fields().is_empty()).then_some(batch)
+        }
+        _ => None,
+    };
+    let scan_table = match single_batch {
+        Some(batch) => {
+            engine::duckdb::analysis::create_analysis_temp_table_arrow(&conn, batch, "source_scan")?
+        }
+        None => {
+            let (columns, rows) = crate::service::result_columns_and_rows(&result.result);
+            if columns.is_empty() {
+                return Err(CoreError::common(CommonError::General(format!(
+                    "取样没有拿到列（来源：{label}）——查询可能没有结果集"
+                ))));
+            }
+            engine::duckdb::analysis::create_analysis_temp_table(
+                &conn,
+                &columns,
+                &rows,
+                "source_scan",
+            )?
+        }
+    };
+
+    // ③ 引擎内采样建洞察表。
+    let qualified = engine::duckdb::temp_schema::qualified(&scan_table);
+    let sql = format!("SELECT * FROM {qualified}{}", engine_sample_clause(config));
+    let sampled =
+        engine::duckdb::analysis::create_analysis_temp_table_as(&conn, &sql, "source_sample");
+
+    // 扫描表随即收掉：它只是采样的一次输入，留着就是白占容量与 TTL 名额。
+    if let Err(e) = engine::duckdb::analysis::drop_analysis_temp_table(&conn, &scan_table) {
+        tracing::warn!("[insight] 收扫描表 {scan_table} 失败：{e}");
+    }
+
+    sampled
 }
 
 /// 源目标的列画像：取样（或全量）→ 画像，返回**（样本表名, 视图）**。
@@ -672,86 +607,111 @@ mod tests {
         SampleSource::on_duckdb(sql, "t_probe")
     }
 
-    /// P1-8a 全量档护栏：低于/等于上限放行，超限拒拉且文案给出**替代路径**
-    /// （取样档 / 先过滤）——不做静默截断，截断的「全量」是假全量。
+    /// A7 铁律：**源库 SQL 里只有投影 + 过滤**，不含 `LIMIT` / `COUNT(*)` / 采样语法。
+    ///
+    /// 这是本轮重构的核心断言：早先源库路径把数据量档下推成 `LIMIT`，大表"全量"实际
+    /// 只回了首屏 500 行，`Percent` 还额外发了一次 `COUNT(*)`。现在数据量归引擎管。
     #[test]
-    fn full_guard_rejects_oversized_tables_with_guidance() {
-        assert!(check_full_guard(0).is_ok(), "空表放行");
-        assert!(
-            check_full_guard(SOURCE_FULL_GUARD_ROWS).is_ok(),
-            "恰好等于上限放行（边界含）"
-        );
-        let err = check_full_guard(SOURCE_FULL_GUARD_ROWS + 1).expect_err("超限必须拒拉");
-        let msg = err.to_string();
-        assert!(msg.contains("百分比"), "要给出取样档引导：{msg}");
-        assert!(msg.contains("过滤"), "要给出先过滤引导：{msg}");
-        // 错误码前缀由面板层统一剥离（describe_error → strip_error_code），此处不重复断言
+    fn source_scan_sql_carries_no_amount_or_sampling() {
+        let source = duckdb_source("SELECT * FROM orders");
+        let sql = build_source_scan_sql(&source, Some("status = 'ok'"), None);
+        let upper = sql.to_uppercase();
+        assert!(!upper.contains("LIMIT"), "源库 SQL 不得带 LIMIT：{sql}");
+        assert!(!upper.contains("COUNT("), "源库 SQL 不得带 COUNT(*)：{sql}");
+        assert!(!upper.contains("SAMPLE"), "源库 SQL 不得带采样语法：{sql}");
     }
 
     /// C4：未选列不进建表 SQL——列子集投影到 SELECT 列表（双引号内引号翻倍转义）。
     #[test]
-    fn source_sample_sql_projects_selected_columns() {
+    fn source_scan_sql_projects_selected_columns() {
         let source = duckdb_source("SELECT * FROM orders");
-        let sql = build_source_sample_sql(
-            &source,
-            ProbeAmount::RowCount(10),
-            None,
-            Some(&["id".into(), "note".into()]),
-        );
-        assert!(
-            sql.starts_with(
-                "SELECT \"id\", \"note\" FROM (SELECT * FROM orders) AS rds_sample LIMIT 10"
-            ),
-            "子集列应投影进 SELECT：{sql}"
+        let sql = build_source_scan_sql(&source, None, Some(&["id".into(), "note".into()]));
+        assert_eq!(
+            sql,
+            "SELECT \"id\", \"note\" FROM (SELECT * FROM orders) AS rds_scan"
         );
 
         // 全列（默认口径）= SELECT *
-        let sql = build_source_sample_sql(&source, ProbeAmount::RowCount(10), None, None);
-        assert!(
-            sql.starts_with("SELECT * FROM"),
-            "无子集应保持 SELECT *：{sql}"
-        );
+        let sql = build_source_scan_sql(&source, None, None);
+        assert!(sql.starts_with("SELECT * FROM"), "无子集应保持 SELECT *：{sql}");
     }
 
-    /// C4：WHERE 过滤包内层先过滤，再投影 + LIMIT（R1 的延伸）。
+    /// C4：WHERE 过滤包内层先过滤，再投影（R1 的延伸）。
     #[test]
-    fn source_sample_sql_keeps_where_inner_then_projects() {
+    fn source_scan_sql_keeps_where_inner_then_projects() {
         let source = duckdb_source("SELECT * FROM orders");
-        let sql = build_source_sample_sql(
+        let sql = build_source_scan_sql(
             &source,
-            ProbeAmount::Full,
             Some("status = 'ok'"),
             Some(&["id".into(), "note".into()]),
         );
-        assert!(
-            sql.starts_with("SELECT \"id\", \"note\" FROM (SELECT * FROM (SELECT * FROM orders) AS rds_where WHERE status = 'ok') AS rds_sample"),
-            "WHERE 应先过滤再投影：{sql}"
+        assert_eq!(
+            sql,
+            "SELECT \"id\", \"note\" FROM (SELECT * FROM (SELECT * FROM orders) AS rds_where WHERE status = 'ok') AS rds_scan"
         );
     }
 
-    /// C4：DuckDB 百分比采样同样投影列（Percent + seed 组合）。
+    /// A7：数据量 + 采样方式 + 种子**只在引擎侧**生成修饰片段。
+    ///
+    /// `RowCount + Reservoir` 以前被静默当成 `LIMIT`（`sample_mode` 是死字段），
+    /// 现在必须真的走随机采样；`Percent` 只保留比例随机一种稳定语义。
     #[test]
-    fn duckdb_sample_sql_projects_columns_with_reservoir() {
-        let source = duckdb_source("SELECT * FROM orders");
-        let sql = build_duckdb_sample_sql(
-            &source,
-            &config(
-                ProbeAmount::Percent(10.0),
-                ProbeColumns::Subset(vec!["a b".into(), "q\"uote".into()]),
-                None,
-                Some(42),
-            ),
+    fn engine_sample_clause_covers_amount_and_mode() {
+        let with = |amount: ProbeAmount, mode: ProbeSampleMode, seed: Option<u64>| {
+            let mut c = config(amount, ProbeColumns::All, None, seed);
+            c.sample_mode = mode;
+            engine_sample_clause(&c)
+        };
+
+        assert_eq!(
+            with(ProbeAmount::Full, ProbeSampleMode::Head, None),
+            "",
+            "全量档不修饰"
         );
-        assert!(
-            sql.starts_with("SELECT \"a b\", \"q\"\"uote\" FROM (SELECT * FROM orders) AS rds_sample USING SAMPLE reservoir(10 PERCENT) (SEED 42)"),
-            "DuckDB 百分比采样应投影列 + seed：{sql}"
+        assert_eq!(
+            with(ProbeAmount::RowCount(5), ProbeSampleMode::Head, None),
+            " LIMIT 5",
+            "顺序档 = 确定的前 N 行"
+        );
+        assert_eq!(
+            with(ProbeAmount::RowCount(5), ProbeSampleMode::Reservoir, None),
+            " USING SAMPLE 5 ROWS",
+            "随机档必须真的随机（不再退化成 LIMIT）"
+        );
+        assert_eq!(
+            with(ProbeAmount::RowCount(5), ProbeSampleMode::Reservoir, Some(7)),
+            " USING SAMPLE 5 ROWS (SEED 7)",
+            "随机档带种子可复现"
+        );
+        assert_eq!(
+            with(ProbeAmount::Percent(2.5), ProbeSampleMode::Head, None),
+            " USING SAMPLE reservoir(2.5 PERCENT)",
+            "百分比档 = 比例随机（Head 不适用于比例）"
+        );
+        assert_eq!(
+            with(ProbeAmount::Percent(2.5), ProbeSampleMode::Reservoir, Some(9)),
+            " USING SAMPLE reservoir(2.5 PERCENT) (SEED 9)"
         );
     }
 
-    /// C4：DuckDB 全量档列子集投影（RowCount 路径的对应）。
+    /// D10：两条路共用同一对构造器——DuckDB 路径 = 扫描 + 引擎修饰，与源库路径口径一致。
     #[test]
-    fn duckdb_sample_sql_projects_columns_for_limit() {
+    fn duckdb_sample_sql_is_scan_plus_engine_clause() {
         let source = duckdb_source("SELECT * FROM orders");
+        let mut c = config(
+            ProbeAmount::Percent(10.0),
+            ProbeColumns::Subset(vec!["a b".into(), "q\"uote".into()]),
+            None,
+            Some(42),
+        );
+        c.sample_mode = ProbeSampleMode::Reservoir;
+        let sql = build_duckdb_sample_sql(&source, &c);
+        assert_eq!(
+            sql,
+            "SELECT \"a b\", \"q\"\"uote\" FROM (SELECT * FROM orders) AS rds_scan USING SAMPLE reservoir(10 PERCENT) (SEED 42)"
+        );
+
+        // 行数 + 顺序：同一套扫描体，只换后缀
         let sql = build_duckdb_sample_sql(
             &source,
             &config(
@@ -761,9 +721,9 @@ mod tests {
                 None,
             ),
         );
-        assert!(
-            sql.starts_with("SELECT \"id\" FROM (SELECT * FROM orders) AS rds_sample LIMIT 5"),
-            "DuckDB LIMIT 路径应投影列：{sql}"
+        assert_eq!(
+            sql,
+            "SELECT \"id\" FROM (SELECT * FROM orders) AS rds_scan LIMIT 5"
         );
     }
 

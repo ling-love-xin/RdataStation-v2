@@ -1169,7 +1169,8 @@ impl AppEditorGateway {
                 let ports = diag_ports.borrow();
                 let conn = bound_connection(&bind);
                 let in_tx = match (conn, ports.as_ref()) {
-                    (Some(conn), Some(ports)) => ports.connection.in_transaction(conn),
+                    // 事务按**会话**记账（K11c）：问的是这个文档自己的事务
+                    (Some(_), Some(ports)) => ports.connection.in_transaction(document.as_str()),
                     _ => false,
                 };
                 (connection_dialect_label(ports.as_ref(), &bind), in_tx)
@@ -1585,7 +1586,8 @@ impl AppEditorGateway {
             let ports = self.diag_ports.borrow();
             let conn = bound_connection(&bind);
             let in_tx = match (conn, ports.as_ref()) {
-                (Some(conn), Some(ports)) => ports.connection.in_transaction(conn),
+                // 事务按**会话**记账（K11c）：问的是这个文档自己的事务
+                (Some(_), Some(ports)) => ports.connection.in_transaction(id.as_str()),
                 _ => false,
             };
             (connection_dialect_label(ports.as_ref(), &bind), in_tx)
@@ -3241,7 +3243,8 @@ impl Entry {
             }
             // 新会话快照按新绑定现算：方言对照、事务位、通道可选项、连接候选全换一份
             let connection_dialect = connection_dialect_label(Some(&ports), &bind);
-            let in_tx = ports.connection.in_transaction(&conn_id);
+            // 事务按**会话**记账（K11c）：换绑定后问这个文档自己的事务位
+            let in_tx = ports.connection.in_transaction(id.as_str());
             let channel = current_channel(self.channel_switch.borrow().as_ref());
             let channel_options = channel_options_for(
                 &bind,
@@ -3544,11 +3547,12 @@ impl Entry {
                 }
             };
             let connection = self.adapter.borrow().ports().connection.clone();
-            let was_open = connection.in_transaction(&conn);
+            // 会话键 = 文档 id（K11c）：开关态问的是这个 tab 自己的事务，不是整条连接的
+            let was_open = connection.in_transaction(id.as_str());
             let outcome = if was_open {
-                connection.commit_transaction(&conn)
+                connection.commit_transaction(id.as_str(), &conn)
             } else {
-                connection.begin_transaction(&conn)
+                connection.begin_transaction(id.as_str(), &conn)
             };
             return match outcome {
                 Ok(()) => {
