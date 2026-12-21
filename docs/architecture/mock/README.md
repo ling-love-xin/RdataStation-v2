@@ -23,7 +23,7 @@
 | 列名智能映射 | 四级优先：精确名 → 前后缀 → 模糊子串 → 类型兜底；置信度写回 `high` / `low` / `manual` |
 | 后台任务（生成 / 出口） | **六种**任务都在工作线程上跑：生成 / 场景模板 / 追加 / 落库 / 导出 / 草稿箱；面板显进度条与阶段文案（生成与场景可取消，出口为不定量进度） |
 | 结果表是一等公民 | 一次运行的产物是**一组**结果表（单表生成 1 张，场景模板 N 张）；出口只认结果自己（目标表名 + 列定义 + 临时表），**不读草稿** |
-| 四个显式出口（**恒为项目级**） | 持久化到项目分析库（新建，同名报错）/ 追加到既有表（显式选表，主键自增接续）/ 保存到草稿箱 `{项目}/mock/` / 另存为（CSV·Parquet·Xlsx·SQL INSERT） |
+| 四个显式出口（**恒为项目级**） | 持久化到项目分析库（新建，同名报错）/ 追加到既有表（显式选表，主键自增接续）/ 保存到草稿箱 `{项目}/scratchpad/mock/` / 另存为（CSV·Parquet·Xlsx·SQL INSERT） |
 | 两处排版（D38） | **右 Dock（280px 起步，可拖拽调宽）= 管理表**：表清单（唯一入口，表名 · 行数 · 状态点）+ 集合动作 + 出口组 + 折叠的历史 / 模板；**中央「Mock 数据」tab = 这张表的设计与生成状态**：表名 / 行数 / 种子 / 语言 + 生成 + 进度与取消 + 列 + 预览（同源：详情持面板实体）。状态单点：单表任务进度在中央表头，场景（集合）任务的在右 Dock 场景清单下 |
 | 视图随 crate | 面板 + 详情 tab + 三个语义对话框（导入结构 / 列编辑 / 生成器搜索）同 crate；宿主能力经 `MockHost` 注入 |
 | 生成器目录穷尽派生 | 143 变体的分类 / 标签 / 参数规格由脚本从 `models.rs` 派生，新增变体编译失败强制补齐 |
@@ -54,8 +54,8 @@ workbench ──► mock                  （宿主：实现 MockHost + 持面�
 | --- | --- | --- |
 | M4 数据库导航 | 上游（输入结构） | 只消费「列名 + 类型」；结构由宿主编排读取（L2 缓存 `NavCache` → 实时内省 `MetadataService`） |
 | M2 engine | 下游（执行与生命周期） | 临时表建在 engine 的进程级内存库；只 `register_temp_table` 注册，TTL/清理归 engine（见架构 §9-I1） |
-| M1 project | 持久化载体 | 生成任务与用户模板落 `{项目}/.RSmeta/project.db`（迁移 `009_mock_generation.sql`）；产物落 `{项目}/mock/` |
-| M5 草稿箱 / M6 资源 | 出口 | 草稿箱目录按项目根拼 `{项目}/mock/`（草稿箱文档已预留该模块目录）；落库 = 项目分析库里的**持久表**（即分析资源的项目级形态），**不做「资源注册」那一步**——M6 存档由用户在资源管理器发起 |
+| M1 project | 持久化载体 | 生成任务与用户模板落 `{项目}/.RSmeta/project.db`（迁移 `009_mock_generation.sql`）；产物落 `{项目}/scratchpad/mock/` |
+| M5 草稿箱 / M6 资源 | 出口 | 草稿箱目录按项目根拼 `{项目}/scratchpad/mock/`（必须落在草稿箱扫描的 scratchpad 树下，否则面板列不出来）；落库 = 项目分析库里的**持久表**（即分析资源的项目级形态），**不做「资源注册」那一步**——M6 存档由用户在资源管理器发起 |
 | M8 洞察 | 无依赖 | 各自独立使用分析引擎临时表（`temp_mock_` / `temp_insight_`） |
 | workbench（M5 视图层） | **唯一装配方** | `services/mock_generator.rs` 决定「从哪读结构、往哪写」；`components/mock_host.rs` 实现 `MockHost` |
 
@@ -70,13 +70,13 @@ workbench ──► mock                  （宿主：实现 MockHost + 持面�
 | `crates/mock/src/generator_catalog/mod.rs` | 生成器目录（分类 / 中文标签 / 参数规格 / 默认构造）；由 `tools/gen_mock_generator_catalog.py` 生成，**不手改** |
 | `crates/mock/src/schema_map.rs` | `ColumnMapper`（列名规则表）+ **`parse_data_type`（类型串唯一入口）** |
 | `crates/mock/src/mock_view/mod.rs` | **视图**：`MockPanel`（右 Dock 配置 + 场景模板菜单 + 出口 + 结果表清单与「当前表」+ 进度与取消）/ `MockDetailView`（中央字段 + 预览 + 列编辑对话框）/ `MockHost` 契约 / `MockJobKind`·`MockJobPhase` / `search_generators` + 搜索对话框 / **集合类参数的多行编辑** |
-| `crates/mock/src/mock_view/tests.rs` | 视图测试（21 纯逻辑 + 42 项 headless 窗口测试 + 测试宿主桥） |
-| `crates/mock/src/ui.rs` | 视图尺寸常量：结构尺寸单一来源 = `workbench_shell::ui`（同源的走重导出），本 crate 自有的输入宽 / 预览格宽 / 列表高上限在此声明；`mock_view.rs` 已纳入 `ui_contract` 的尺寸与颜色两份扫描清单 |
+| `crates/mock/src/mock_view/tests.rs` | 视图测试（140 项 headless 窗口测试 + 测试宿主桥；2026-12-22 实测） |
+| `crates/mock/src/ui.rs` | 视图尺寸常量：结构尺寸单一来源 = `workbench_shell::ui`（同源的走重导出），本 crate 自有的输入宽 / 预览格宽 / 列表高上限在此声明；`mock_view/` 逐文件在 `ui_contract` 的尺寸与颜色两份扫描清单里 |
 | `crates/mock/src/templates/mod.rs` | 内置 6 套场景模板（电商 / HR / 博客 / 金融 / 社交 / 企业通讯录） |
 | `crates/mock/src/persistence.rs` | `MockGenerationStore`：任务历史与用户模板的 SQLite 读写（8 个方法；读写两侧由真库往返测试验住） |
 | `crates/mock/src/history.rs` | **生成历史与用户模板**：领域门面 + 后台入口（`HistoryAction` / `HistorySnapshot` / `list` / `detail` / `template_detail` / `run` + 草稿⇄历史行的纯映射）；自备 tokio 运行时（`drive`），宿主只回答「项目根在哪」 |
 | `crates/mock/src/error.rs` | `MockError` / `MockResult`（含 DuckDB 错误桥接） |
-| `crates/mock/src/{commands,model,generator}.rs` | **占位**（全项目统一脚手架；命令层按 Round 14 政策退役） |
+| `crates/mock/src/commands.rs` | 面板动作 `GenerateMock`（`actions!` 声明；键位在 `crates/app` 注册，`key_context = "mock-detail"`） |
 | `crates/mock/tests/mock_engine_tests.rs` | 公开 API 端到端集成测试（34 项） |
 | `crates/mock/tests/persistence_roundtrip.rs` | 持久化层**真库往返**（5 项：任务 + 列序 / 可空列 / 历史排序与截尾 / 级联删除 / 模板；走真迁移链） |
 | `crates/mock/tests/history_roundtrip.rs` | 生成历史 / 用户模板**端到端**（4 项：记录 → 列表 → 详情 → 重放；模板存 ↔ 取 ↔ 应用 ↔ 删除；失败原因与 `limit` 截尾；项目根不是目录时的可读错误） |
@@ -106,18 +106,18 @@ workbench ──► mock                  （宿主：实现 MockHost + 持面�
 ```bash
 # 全量编译/测试必须限并发（重型 crate 链接耗内存（DuckDB 已改动态链接）），见 .cargo/config.toml 别名
 cargo check -p rds-mock --all-targets -j 2
-cargo test  -p rds-mock -j 2                                   # 213 单元（含 111 视图）+ 41 引擎 + 5 持久化往返 + 4 历史/模板 + 2 清理 集成
+cargo test  -p rds-mock -j 2                                   # 243 单元（其中视图窗口 140）+ 38 引擎 + 5 持久化往返 + 4 历史/模板 + 2 清理 集成
 cargo test  -p rds-workbench --test mock_generator -j 2         # 装配层 12 项
 cargo test  -p rds-workbench --test mock_jobs -j 2              # 后台任务 11 项
 cargo test  -p rds-workbench --test mock_job_cancel -j 2        # 取消 1 项（独立进程）
 ```
 
-实测基线（本轮）：
+实测基线（2026-12-22 复测）：
 
 | 目标 | 结果 |
 | --- | --- |
 | `cargo check -p rds-mock --all-targets` | 通过（零告警） |
-| `cargo test -p rds-mock` | **190 单元** + **37 引擎集成** + 5 持久化往返 + 4 历史/模板集成 + 2 清理集成全过（2026-09-19 实测；单元内部构成见 `mock-showcase.md` §12） |
+| `cargo test -p rds-mock` | **243 单元**（其中视图窗口 140）+ **38 引擎集成** + 5 持久化往返 + 4 历史/模板集成 + 2 清理集成全过（2026-12-22 实测，合计 292） |
 | `cargo check -p rds-workbench --all-targets` | 通过（零告警） |
 | `cargo test -p rds-workbench` | 全绿（含 12 装配 + 11 任务测试） |
 

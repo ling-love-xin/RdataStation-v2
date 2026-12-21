@@ -179,12 +179,12 @@ fn a_table_entry_fills_tabs_toolbar_grid_and_export() {
     assert!(!input.insight_available, "洞察端口 3-4b-2 才接");
 }
 
-/// 【刀 10】二次分析的回执：落成新的一份、条目带 `analysis` 标记、标签徽标说「本地」。
+/// 【刀 10】二次分析的回执：落成新的一份、条目带 `analysis` 标记、标签徽标说「分析」。
 ///
 /// 为什么徽标要单独钉：分析结果的 `channel` 是 `Source`（进程内 DuckDB 没有自己的通道档），
 /// 直接按通道画徽标会说「源库」——那是错的（数据根本没回源库跑），而且切通道后会被判「旧」。
 #[test]
-fn an_analysis_receipt_lands_a_new_set_badged_local() {
+fn an_analysis_receipt_lands_a_new_set_badged_analysis() {
     let store = landed(&[table_envelope(
         "SELECT count(*) AS \"行数\" FROM tmp_q_demo",
         Placement::Analysis,
@@ -193,7 +193,11 @@ fn an_analysis_receipt_lands_a_new_set_badged_local() {
 
     assert_eq!(input.tabs.len(), 1, "分析结果落成新的一份");
     assert!(input.tabs[0].analysis, "标签要知道这是分析产物");
-    assert_eq!(input.tabs[0].badge(), "本地", "徽标不许说「源库」");
+    assert_eq!(
+        input.tabs[0].badge(),
+        "分析",
+        "徽标只说来源二值：源库 / 分析（不许说「源库」，也不再单说「本地」）"
+    );
     assert!(!input.tabs[0].stale, "分析对象是快照，不属于「切通道标旧」");
 
     let entry = store.store().active(&doc()).expect("落了一份");

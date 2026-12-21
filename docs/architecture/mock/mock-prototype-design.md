@@ -12,7 +12,7 @@
 | 面板宽度 | `ui::RIGHT_DOCK_WIDTH` = 17.5rem（280px）**起步**，用户可**拖拽调宽**（`DockSkin` 为每个 placement 都画了 resize 抓手：`resize-handle-right` + `ResizePanel` 拖动改 Dock 尺寸） | `crates/workbench_shell/src/ui.rs`、`gpui-component/src/dock/dock.rs` |
 | 落位（这张表的设计） | **中央编辑区 tab**「Mock · {目标表}」（`MockDetailView` 加入编辑区 tab 组） | `crates/workbench/src/view/workspace.rs` |
 | 面板头 | Dock 的 `ComponentPanel::title/tab_name`（高度 `ui::PANEL_HEADER_HEIGHT` = 2.25rem） | 同上 |
-| 视图归属 | **随 mock crate**（`crates/mock/src/mock_view.rs`，与 `project::ui` / `settings_view` 同例） | 架构 §3 / 决策 D11 |
+| 视图归属 | **随 mock crate**（`crates/mock/src/mock_view/`，与 `project::ui` / `settings_view` 同例） | 架构 §3 / 决策 D11 |
 | 视内尺寸 | 视图局部常量（`NUM_INPUT_WIDTH` 5rem / `PARAM_INPUT_WIDTH` 9rem / `FIELD_LIST_MAX_HEIGHT` 16rem / `PREVIEW_MIN_HEIGHT` 10rem / `PREVIEW_ROW_NUMBER_WIDTH` 48px） | `crates/mock/src/ui.rs` |
 
 **为什么这么拆**：「管理表」与「设计这张表」是两件事。表清单（有哪些表 · 落了没 · 关系连到谁）是**集合视角**，
@@ -51,7 +51,7 @@ v2 的右 Dock 起步 280px（可拖拽调宽，但不强求用户去拖），�
 │ 出口（作用于当前 tab 那张表；生成后可用）           │
 │ [持久化到项目分析库]                              │ ← 新建表；已存在则报错并引导「追加」
 │ [追加到既有表 ▾]                                 │ ← 显式选表（候选＝分析库既有表；主键自增接续）
-│ [保存到草稿箱 ▾]                                 │ ← CSV / Parquet / Xlsx / SQL INSERT → {项目}/mock/
+│ [保存到草稿箱 ▾]                                 │ ← CSV / Parquet / Xlsx / SQL INSERT → {项目}/scratchpad/mock/
 │ [另存为 ▾]                                       │ ← 同上四格式 → 系统保存对话框选路径
 │ 已在项目分析库新建表 mock_orders（1000 行）         │ ← 出口反馈就地给：成功（success）/ 失败（danger）/ 只读（info）
 │ 数据只写入项目分析库与文件，不回传源库（M7）        │ ← 常驻只留这一句（未打开项目时去掉路径）
@@ -330,7 +330,7 @@ v2 的右 Dock 起步 280px（可拖拽调宽，但不强求用户去拖），�
 ## 5. 生成器目录（143 变体）
 
 `GeneratorConfig` 共 **143** 个变体（v1 文档写的「106」已过时），由 `tools/gen_mock_generator_catalog.py`
-从 `models.rs` **穷尽派生**为 `crates/mock/src/generator_catalog.rs`（分类 / 中文标签 / 参数规格 / 默认构造）：
+从 `models.rs` **穷尽派生**为 `crates/mock/src/generator_catalog/`（分类 / 中文标签 / 参数规格 / 默认构造）：
 
 | 分类 | 数量 | 代表变体 |
 | --- | --- | --- |
@@ -437,14 +437,14 @@ v2 的右 Dock 起步 280px（可拖拽调宽，但不强求用户去拖），�
 
 - 结构尺寸登记到 `crates/mock/src/ui.rs`（与外壳同源的走重导出，单一来源仍是 `workbench_shell::ui`）；
 - 选中标识条用共用原语 `workbench_shell::tree::active_bar`，不在本 crate 手搓绝对定位的 div；
-- `crates/workbench/tests/ui_contract.rs` 的两份清单（尺寸 + 颜色）已把 `mock/mock_view.rs` 纳入扫描，
+- `crates/workbench/tests/ui_contract.rs` 的两份清单（尺寸 + 颜色）已把 `mock/mock_view/` 纳入扫描，
   2c 的下沉视图点名表同步加了一行。
 
 ## 8. GPUI 落点与组件选型
 
 | 需求 | 选用 | 说明 |
 | --- | --- | --- |
-| 配置面板 | `Entity<MockPanel>`（`crates/mock/src/mock_view.rs`） | 跨 frame 状态在实体上；宿主只持弱句柄 |
+| 配置面板 | `Entity<MockPanel>`（`crates/mock/src/mock_view/`） | 跨 frame 状态在实体上；宿主只持弱句柄 |
 | 详情 tab | `Entity<MockDetailView>` + `BasePanel` / `ComponentPanel` | 由宿主 `DockArea::add_panel(.., DockPlacement::Center, ..)` 加入编辑区 tab 组；**一个目标一个 tab**（草稿与每张结果表各一个，键 = `DetailTarget::key()`）；`on_added_to` 记 tab 组句柄，重复点「查看详情」用 `TabGroup::select_tab` 聚焦自身；tab 被激活时把那张表设为当前表（`focus_table`） |
 | 表名 / 行数 / 种子 / 参数 / 空值率 | `Input` + `InputState`（标量）/ `Textarea` + `TextareaState`（集合类） | `InputState::new` 需要 window：面板在 render 首次创建，对话框在打开时创建；多行输入高 `COMPLEX_INPUT_HEIGHT` = 5rem |
 | 语言 / 生成器 / 追加目标 / 草稿箱 / 另存为 | `Button` + `dropdown_menu`（`PopupMenuItem::checked/disabled`、`PopupMenu::submenu`） | 生成器 143 项按 **15 类子菜单**承载；追加目标列既有分析表 |
@@ -476,7 +476,7 @@ v2 的右 Dock 起步 280px（可拖拽调宽，但不强求用户去拖），�
 | 智能映射 + 置信度 | 照搬 | `ColumnMapper` 原样使用，换呈现（徽标三态） |
 | 行数 / 种子 / 语言三参数 | 照搬 | `MockConfig` 已是引擎输入 |
 | 生成 → 预览 | **已迁** | 预览表落中央 tab（组件库 `DataTable`：列宽可拖 + 横向滚动 + `#` 行号槽），生成时取前 `PREVIEW_ROWS`（10）行；**重查取样（2026-09-20 补）**：排序（表头右端箭头 / 右键菜单）与**行数档**（10 / 25 / 50 / 100 / 200）走 `MockEngine::try_preview_sample` → `SqlEngine::build_select_ordered` |
-| 导出 CSV / XLSX / Parquet / SQL | **已迁** | 右 Dock「另存为 ▾」（系统保存对话框选路径）；「保存到草稿箱 ▾」写 `{项目}/mock/mock_*.{ext}` |
+| 导出 CSV / XLSX / Parquet / SQL | **已迁** | 右 Dock「另存为 ▾」（系统保存对话框选路径）；「保存到草稿箱 ▾」写 `{项目}/scratchpad/mock/{表名}.{ext}`（撞名加序号） |
 | 持久化到项目分析库 | **已迁 + 显式化** | 新建表；同名已存在 → 报错并引导「追加」（v1 是隐式 `CREATE TABLE AS SELECT`） |
 | 追加到既有表 | **v2 新增** | v1 无此路径；v2 显式选表 + 主键自增接续表内行数 |
 | 从数据库导入结构 | **已迁** | 导入结构对话框（连接 / 库 / schema / 表）+ 导航右键定向；`NavCache` / `MetadataService` cache-aside |

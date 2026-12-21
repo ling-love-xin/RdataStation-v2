@@ -132,6 +132,7 @@ pub(crate) fn ecommerce_template() -> ScenarioTemplate {
                         dt!("2018-01-01T00:00:00Z", "2025-12-31T23:59:59Z")
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "products".to_string(),
@@ -179,6 +180,7 @@ pub(crate) fn ecommerce_template() -> ScenarioTemplate {
                         dt!("2020-01-01T00:00:00Z", "2025-12-31T23:59:59Z")
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "orders".to_string(),
@@ -254,6 +256,7 @@ pub(crate) fn ecommerce_template() -> ScenarioTemplate {
                         nullable
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "order_items".to_string(),
@@ -287,6 +290,7 @@ pub(crate) fn ecommerce_template() -> ScenarioTemplate {
                     ),
                     col!("subtotal", ColumnDataType::Float, rnd_float!(1.0, 999999.0)),
                 ],
+                ..Default::default()
             },
         ],
     }
@@ -385,6 +389,7 @@ pub(crate) fn hr_template() -> ScenarioTemplate {
                         nullable
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "departments".to_string(),
@@ -429,6 +434,7 @@ pub(crate) fn hr_template() -> ScenarioTemplate {
                         d!("2010-01-01", "2025-12-31")
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "salaries".to_string(),
@@ -474,6 +480,7 @@ pub(crate) fn hr_template() -> ScenarioTemplate {
                         nullable
                     ),
                 ],
+                ..Default::default()
             },
         ],
     }
@@ -521,6 +528,7 @@ pub(crate) fn blog_template() -> ScenarioTemplate {
                         dt!("2019-01-01T00:00:00Z", "2025-12-31T23:59:59Z")
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "articles".to_string(),
@@ -586,6 +594,7 @@ pub(crate) fn blog_template() -> ScenarioTemplate {
                         nullable
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "comments".to_string(),
@@ -631,6 +640,7 @@ pub(crate) fn blog_template() -> ScenarioTemplate {
                         dt!("2023-01-01T00:00:00Z", "2025-12-31T23:59:59Z")
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "tags".to_string(),
@@ -660,6 +670,7 @@ pub(crate) fn blog_template() -> ScenarioTemplate {
                         d!("2022-01-01", "2025-12-31")
                     ),
                 ],
+                ..Default::default()
             },
         ],
     }
@@ -738,6 +749,7 @@ pub(crate) fn finance_template() -> ScenarioTemplate {
                         dt!("2024-01-01T00:00:00Z", "2025-12-31T23:59:59Z")
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "accounts".to_string(),
@@ -802,6 +814,7 @@ pub(crate) fn finance_template() -> ScenarioTemplate {
                         }
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "products".to_string(),
@@ -875,6 +888,7 @@ pub(crate) fn finance_template() -> ScenarioTemplate {
                         d!("2000-01-01", "2025-12-31")
                     ),
                 ],
+                ..Default::default()
             },
         ],
     }
@@ -957,6 +971,7 @@ pub(crate) fn social_media_template() -> ScenarioTemplate {
                         dt!("2018-01-01T00:00:00Z", "2025-12-31T23:59:59Z")
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "posts".to_string(),
@@ -1010,6 +1025,7 @@ pub(crate) fn social_media_template() -> ScenarioTemplate {
                         dt!("2023-01-01T00:00:00Z", "2025-12-31T23:59:59Z")
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "follows".to_string(),
@@ -1041,6 +1057,7 @@ pub(crate) fn social_media_template() -> ScenarioTemplate {
                         dt!("2020-01-01T00:00:00Z", "2025-12-31T23:59:59Z")
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "likes".to_string(),
@@ -1072,6 +1089,7 @@ pub(crate) fn social_media_template() -> ScenarioTemplate {
                         dt!("2023-01-01T00:00:00Z", "2025-12-31T23:59:59Z")
                     ),
                 ],
+                ..Default::default()
             },
         ],
     }
@@ -1149,6 +1167,7 @@ pub(crate) fn company_template() -> ScenarioTemplate {
                         d!("2010-01-01", "2025-12-31")
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "subsidiaries".to_string(),
@@ -1193,6 +1212,7 @@ pub(crate) fn company_template() -> ScenarioTemplate {
                         d!("2000-01-01", "2025-12-31")
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "departments".to_string(),
@@ -1242,6 +1262,7 @@ pub(crate) fn company_template() -> ScenarioTemplate {
                         d!("2010-01-01", "2025-12-31")
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "projects".to_string(),
@@ -1325,6 +1346,7 @@ pub(crate) fn company_template() -> ScenarioTemplate {
                         d!("2019-01-01", "2025-12-31")
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "clients".to_string(),
@@ -1389,6 +1411,7 @@ pub(crate) fn company_template() -> ScenarioTemplate {
                         d!("2018-01-01", "2025-12-31")
                     ),
                 ],
+                ..Default::default()
             },
         ],
     }

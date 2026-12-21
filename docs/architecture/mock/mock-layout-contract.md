@@ -3,6 +3,10 @@
 > **状态**：链路已验证（2026-11-06，B 方案试跑）。设计稿 = `figcraft/mock-column-zone.figcraft`，
 > 可重放输入 = `figcraft/mock-column-zone.json`，渲染参照 = `figcraft/mock-column-zone.png`。
 > 目的：把「布局对不对」从**肉眼验收**变成**可对照的数值**，减少同一 UI 问题反复返工。
+>
+> **路径口径（2026-12-22 注）**：对账表里 `detail.rs:1675` 这类**行号证据**写在拆分前，
+> 现已失效（`detail.rs` → `detail/`）；查常量与 render 原语请按符号名在
+> `crates/mock/src/mock_view/` 内 Grep。
 
 ## 1. 为什么要有这份文件
 

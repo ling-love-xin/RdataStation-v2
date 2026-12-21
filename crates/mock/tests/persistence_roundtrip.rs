@@ -36,7 +36,6 @@ fn task(id: &str, created_at: &str) -> MockGenerationTask {
     MockGenerationTask {
         id: id.to_string(),
         table_name: "orders".to_string(),
-        table_alias: Some("订单".to_string()),
         row_count: 500,
         seed: Some(42),
         locale: "ZH_CN".to_string(),
@@ -61,8 +60,6 @@ fn column(id: &str, task_id: &str, name: &str, sort_order: i32) -> MockGeneratio
         generator_params: Some(r#"{"min":1,"max":9}"#.to_string()),
         null_ratio: 0.25,
         is_unique: false,
-        is_primary_key: sort_order == 0,
-        is_foreign_key: false,
         ref_table: None,
         ref_column: None,
         comment: None,
@@ -81,8 +78,6 @@ fn template_column(id: &str, template_id: &str, name: &str, sort_order: i32) -> 
         generator_params: None,
         null_ratio: 0.0,
         is_unique: true,
-        is_primary_key: true,
-        is_foreign_key: false,
         ref_table: None,
         ref_column: None,
         comment: Some("主键".to_string()),
@@ -134,7 +129,6 @@ async fn task_round_trips_with_columns_in_sort_order() {
 
     let detail = store.get_detail("t1").await.expect("读回任务");
     assert_eq!(detail.task.table_name, "orders");
-    assert_eq!(detail.task.table_alias.as_deref(), Some("订单"));
     assert_eq!(detail.task.row_count, 500);
     assert_eq!(detail.task.seed, Some(42));
     assert_eq!(detail.task.locale, "ZH_CN");
@@ -151,7 +145,6 @@ async fn task_round_trips_with_columns_in_sort_order() {
 
     assert_eq!(names_of(&detail.columns), vec!["id", "name", "amount"]);
     let id_col = &detail.columns[0];
-    assert!(id_col.is_primary_key, "布尔位按整数位存，读回仍为真");
     assert!(!id_col.is_unique);
     assert_eq!(
         id_col.generator_params, None,
@@ -180,7 +173,6 @@ async fn missing_timestamps_stay_null() {
     let bare = MockGenerationTask {
         id: "t1".to_string(),
         table_name: "logs".to_string(),
-        table_alias: None,
         row_count: 10,
         seed: None,
         locale: "ZH_CN".to_string(),
@@ -196,7 +188,6 @@ async fn missing_timestamps_stay_null() {
     store.save_task(&bare, &[]).await.expect("保存任务");
 
     let detail = store.get_detail("t1").await.expect("读回任务");
-    assert_eq!(detail.task.table_alias, None);
     assert_eq!(detail.task.seed, None);
     assert_eq!(detail.task.scene_id, None);
     assert_eq!(detail.task.save_format, None);

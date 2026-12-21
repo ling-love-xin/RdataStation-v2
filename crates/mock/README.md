@@ -76,7 +76,7 @@ S5 起**场景同样可复现**：`ScenarioTemplate::seed` 是场景级种子，
 
 ### 7. 视图随 crate（Feature 自持视图，D38 排版：管理表 vs 设计这张表）
 
-Mock 的**两处**视图都在本 crate（`mock_view.rs`）：
+Mock 的**两处**视图都在本 crate（`mock_view/`）：
 
 - `MockPanel`（**右 Dock**，17.5rem 起步、可拖拽调宽）**只管管理表**：表清单（唯一入口：状态点 + 表名 + 行数，
   点一行切 / 开它的 tab；关系挂在子表行下）+ 集合动作（「生成 N 张表 / 退出场景」与它的进度，量纲 = 张表）
@@ -89,7 +89,7 @@ Mock 的**两处**视图都在本 crate（`mock_view.rs`）：
 - crate 依赖 `gpui-kit`（UI 基础设施），**不依赖 workbench**；
 - 宿主能力（生成 / 四个出口 / 列来源 / 既有表 / 只读 / 打开详情 / 重绘 / **预览按列重排**）由 `MockHost` 注入，
   workbench 侧实现见 `crates/workbench/src/components/mock_host.rs`；
-- 143 个生成器的分类 / 中文标签 / 参数规格由 `generator_catalog.rs` **穷尽派生**（脚本生成，见下）。
+- 143 个生成器的分类 / 中文标签 / 参数规格由 `generator_catalog/` **穷尽派生**（脚本生成，见下）。
 
 ### 8. 生成任务与用户模板的持久化
 
@@ -105,18 +105,18 @@ Mock 的**两处**视图都在本 crate（`mock_view.rs`）：
 | --- | --- |
 | `src/lib.rs` | crate 入口与 re-export（含依赖方向声明） |
 | `src/models.rs` | 域模型：`MockConfig` / `ColumnDef` / `ColumnDataType`(13) / `GeneratorConfig`(143) / `Locale`(13) / 导出与持久化模型 / 依赖模型（`ColumnDependency::referenced` 唯一构造点） |
-| `src/engine.rs` | `MockEngine`：生成（分批 10k 行 + 进度回调 + **任务级取消令牌** + **集合类参数生成前校验**）/ 预览 / 5 种导出 / **`write_temp_table_to_database`（跨库直写落库：ATTACH → INSERT SELECT；追加先做唯一列冲突预检，整批拒绝）** / **`clear_temp_tables`·`temp_tables`（临时表生命周期）** / `insert_statements`（INSERT 文本，仅导出脚本用）/ 草稿目录 / 持久化为资产 / 列映射 / 模板 / **场景生成（seed 派生，整组可复现）** / `sanitize_identifier` |
-| `src/generators.rs` | `generate_cell`：143 变体 → 值（`fake` crate，接入 `StdRng`） |
-| `src/generator_catalog.rs` | 生成器目录（分类 / 中文标签 / 参数规格 / 默认构造）；由 `tools/gen_mock_generator_catalog.py` 生成，**不手改** |
+| `src/engine/` | `MockEngine`：生成（分批 10k 行 + 进度回调 + **任务级取消令牌** + **集合类参数生成前校验**）/ 预览 / 5 种导出 / **`write_temp_table_to_database`（跨库直写落库：ATTACH → INSERT SELECT；追加先做唯一列冲突预检，整批拒绝）** / **`clear_temp_tables`·`temp_tables`（临时表生命周期）** / `insert_statements`（INSERT 文本，仅导出脚本用）/ 草稿目录 / 持久化为资产 / 列映射 / 模板 / **场景生成（seed 派生，整组可复现）** / `sanitize_identifier` |
+| `src/generators/` | `generate_cell`：143 变体 → 值（`fake` crate，接入 `StdRng`） |
+| `src/generator_catalog/` | 生成器目录（分类 / 中文标签 / 参数规格 / 默认构造）；由 `tools/gen_mock_generator_catalog.py` 生成，**不手改** |
 | `src/schema_map.rs` | `ColumnMapper`（列名规则表 + 置信度 + 示例值）+ `parse_data_type`（类型串唯一入口） |
-| `src/mock_view.rs` | **视图**：`MockPanel`（右 Dock：表清单 + 场景动作 + 出口 + 折叠历史 / 模板；输入状态与动作也归它）/ `MockDetailView`（中央 tab：一个目标一个，表头 + 列 + 预览）/ `MockHost` 契约 / 导入结构 + 列编辑 + 生成器搜索 + 加关系 + 编辑表对话框 |
-| `src/mock_view/tests.rs` | 视图测试（32 纯逻辑 + 79 项 GPUI headless 窗口测试；含测试宿主桥） |
+| `src/mock_view/` | **视图**：`MockPanel`（右 Dock：表清单 + 场景动作 + 出口 + 折叠历史 / 模板；输入状态与动作也归它）/ `MockDetailView`（中央 tab：一个目标一个，表头 + 列 + 预览）/ `MockHost` 契约 / 导入结构 + 列编辑 + 生成器搜索 + 加关系 + 编辑表对话框 |
+| `src/mock_view/tests.rs` | 视图测试（140 项 GPUI headless 窗口测试；含测试宿主桥。2026-12-22 实测） |
 | `src/ui.rs` | 视图尺寸常量（结构尺寸单一来源 = `workbench_shell::ui`，与外壳同源的走重导出；本 crate 自有的输入宽 / 列表高上限 / 行号槽宽在此声明） |
-| `src/templates.rs` | 内置 6 套场景模板 |
+| `src/templates/` | 内置 6 套场景模板 |
 | `src/persistence.rs` | `MockGenerationStore`（SQLite 读写；读写两侧由真库往返测试验住） |
 | `src/history.rs` | **生成历史与用户模板**：领域门面 + 后台入口（宿主只回答「项目根在哪」）；场景运行记**标注**（scene_id + seed，不落单表列行），历史行标「场景 X · seed Y」 |
 | `src/error.rs` | `MockError` / `MockResult`（含 DuckDB / 锁错误桥接） |
-| `src/{commands,model,generator}.rs` | 占位（全项目统一脚手架；命令层按 Round 14 退役） |
+| `src/commands.rs` | 面板动作 `GenerateMock`（`actions!` 声明；键位在 `crates/app` 注册，`key_context = "mock-detail"`） |
 | `tests/mock_engine_tests.rs` | 公开 API 端到端集成测试（41 项，含 S5 场景可复现：同 seed 整组一致 / 不同 seed 不同数据） |
 | `tests/persistence_roundtrip.rs` | 持久化层真库往返（5 项；走真迁移链，含级联删除） |
 | `tests/history_roundtrip.rs` | 生成历史 / 用户模板端到端（4 项；记录 / 列表 / 详情 / 重放 / 模板存取用删 + 可读错误） |
@@ -146,7 +146,7 @@ Mock 的**两处**视图都在本 crate（`mock_view.rs`）：
 | **集合类参数可编辑**：取值集合 / 序列取值 / 加权选项用多行文本填（一行一项 / 一行「值, 权重」） | 集合的导入 / 粘贴（从 CSV 列拷值） |
 | **面板：表名 / 行数·种子·语言 / 列来源 / 生成 / 出口按钮组 / 结果** | —— |
 | **详情 tab：字段卡片（生成器分类子菜单 / 搜索对话框 + 编辑 / 智能 / 删除 + 列搜索框）+ 预览表格（组件库 `DataTable`，与编辑器结果集同一套原语；列头可排序 / 行数档可调 / 单元格与列名可悬停看全文 / 右键可复制值·列·行）** | 预览筛选（取样会变成长度未知的子集）；结果表 tab 的列只读，要筛先回表配置；预览排序与行数档**不是**就地生效（会重查临时表，见架构 §9-I26）；「复制此列」只给取样内的值（整列请落库 / 导出后查） |
-| **四个显式出口：新建表 / 追加（自增接续）/ 草稿箱 `{项目}/mock/` / 另存为** | 导出到源库（M7 约束：不回传源库） |
+| **四个显式出口：新建表 / 追加（自增接续）/ 草稿箱 `{项目}/scratchpad/mock/` / 另存为** | 导出到源库（M7 约束：不回传源库） |
 | **列编辑对话框（列名 / 类型 / 参数 / 空值率 / 唯一 / 恢复智能默认）** | 列间求值（模板 / 加权 / 算术）——若要做，是一次**带求值器**的独立特性（v1 空壳已删，架构 D40） |
 | **导入源库结构（连接 / 库 / schema / 表，cache-aside 取列）** | 表结构浏览选择器（现在是手填表名 + 连接默认库预填） |
 | **场景模板一键生成 + 自定义多表**：6 套内置模板起步，工作副本可**加表（当前表配置）/ 删表 / 编辑表（表名 · 行数）/ 调关系** + 多结果**一张表一个 tab**（切 tab 即切表） | 跨模板 / 跨库引用；从已落地数据取值（后续的**影子数据**，见架构 §9-I13） |
@@ -156,9 +156,9 @@ Mock 的**两处**视图都在本 crate（`mock_view.rs`）：
 | **时间 / 十进制值可见**：预览与 SQL 导出不再把时间戳 / 日期 / 十进制写成 `NULL`（值 → 文本只有 `engine::duckdb::value_text` 一处，架构 D34） | —— |
 | **参数护栏**：不能采样的参数（反向区间 / 半开空区间 / 负权重 / 时间区间不足一分钟）在生成前拦住并报出具体数字（架构 D33） | 生成期 `catch_unwind` 兑底只当保险，不做主要手段 |
 | 草稿目录落盘（调用方给目录） | 草稿箱面板对 `mock/` 分组的展示（Phase D） |
-| 持久化为正式表（`persist_as_asset` / 装配层新建与追加） | —— 落库已经就是**项目级持久表**，不再做「资源注册」这一步（M6 存档由用户在资源管理器发起） |
+| 持久化为正式表（`write_temp_table_to_database` / 装配层新建与追加） | —— 落库已经就是**项目级持久表**，不再做「资源注册」这一步（M6 存档由用户在资源管理器发起） |
 | **生成历史**（最近 20 条，重放 / 删除 / 自动落库）+ **用户模板**（保存 / 应用 / 删除）都落 `{项目}/.RSmeta/project.db` | —— |
-| 公开 API 集成 41 项 + 视图测试 111 项（32 纯逻辑 + 79 窗口） + 单元 102 项 + 持久化往返 5 项 + 历史/模板 4 项 + 清理 2 项 | 并发生成（临时表名会与同名目标表冲突，见架构 §9-I0e） |
+| 单元 243 项（其中视图窗口 140） + 公开 API 集成 38 项 + 持久化往返 5 项 + 历史/模板 4 项 + 清理 2 项（2026-12-22 实测，合计 292） | 并发生成（临时表名会与同名目标表冲突，见架构 §9-I0e） |
 
 ## 设计与验证
 
@@ -189,8 +189,8 @@ Mock 的**两处**视图都在本 crate（`mock_view.rs`）：
 - 生成器目录改动流程：改 `models.rs` 的 `GeneratorConfig` → 跑 `python tools/gen_mock_generator_catalog.py`
   → `rustfmt` 生成文件 → 补 `LABELS` / 默认值字典。
 - 分布类生成器**不引 `rand_distr`**：Box-Muller（标准正态）/ 逆变换（指数、帕累托）/ Marsaglia-Tsang（Gamma，供 Beta）
-  都在 `generators.rs` 里自建；泊松在 `λ ≥ 30`、二项在 `n > 64` 时改用正态近似，避免单值 O(λ) / O(n) 次循环
-  拖慢十万行生成。参数护栏全在 `engine.rs::generator_param_problem`（λ、α 非正 / 非有限，p 越界，n 为 0 都在**生成前**拦住）。
+  都在 `generators/` 里自建；泊松在 `λ ≥ 30`、二项在 `n > 64` 时改用正态近似，避免单值 O(λ) / O(n) 次循环
+  拖慢十万行生成。参数护栏全在 `engine/` 的 `generator_param_problem`（λ、α 非正 / 非有限，p 越界，n 为 0 都在**生成前**拦住）。
 - **工作日历也是列级参数**（架构 D42）：判定顺序「上班日期（调休）→ 跳过日期（节假日）→ 工作周掩码」，
   列表项按 ISO 串的**字节序**比较（`YYYY-MM-DD` 的字典序就是时间序），不建 `NaiveDate`、不排序；
   「按工作日推进」用「估跨度 + 按实际工作日数纠正」收敛（不做 O(行数) 的逐日扫描）。

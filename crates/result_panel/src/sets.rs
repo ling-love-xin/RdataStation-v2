@@ -73,7 +73,7 @@ pub struct ResultSetTab {
     pub channel: ExecChannel,
     /// 【M7 刀 10】这份结果是**本地二次分析**产出的（跑在进程内 DuckDB 的桥接表上）
     ///
-    /// 它不属于三档执行通道：徽标说「本地」而不是「源库」，也不参与「切通道后标旧」
+    /// 它不属于三档执行通道：徽标说「分析」而不是「源库」，也不参与「切通道后标旧」
     /// （分析结果的对象是当时那份快照，不是某个连接的现行数据）。
     pub analysis: bool,
     /// 【B13】它是不是“旧结果”（来自当前通道**以外**的通道）
@@ -90,19 +90,24 @@ pub struct ResultSetTab {
 }
 
 impl ResultSetTab {
-    /// 徽标文案：`本地`（二次分析）/ `源库` / `加速` / `联邦`；旧结果缀 `·旧`
+    /// 徽标文案：**只两值**——`源库` / `分析`；旧结果缀 `·旧`
+    ///
+    /// 【S10】用户只需要知道「这份数据是源库给的，还是分析引擎给的」。通道三档
+    /// （源库 / 本地加速 / 联邦）不印在标签上：加速与联邦都跑在本机 DuckDB，对用户是同一件事。
     ///
     /// 不能只靠颜色表达“旧”：色差在浅色主题与低对比屏上不够看，而“这份数据不是
     /// 我这个通道跑出来的”是**能不能信它**的事（原型 §5.7 那张能力表）。
     pub fn badge(&self) -> String {
-        if self.analysis {
-            // 本地二次分析：不属于三档通道，也永远不是「旧」——说「源库」是错的
-            return "本地".to_string();
-        }
-        if self.stale {
-            format!("{}·旧", self.channel.badge())
+        // 本地二次分析的结果不属于三档通道，来源一律是「分析」
+        let origin = if self.analysis {
+            "分析"
         } else {
-            self.channel.badge().to_string()
+            self.channel.origin()
+        };
+        if self.stale {
+            format!("{origin}·旧")
+        } else {
+            origin.to_string()
         }
     }
 }
@@ -443,9 +448,9 @@ mod tests {
         assert_eq!(labels, ["结果 1".to_string(), "执行计划".to_string()]);
     }
 
-    /// 【B13】标签必带通道徽标；来自别的通道的标 `·旧`（原型 §5.7 规则 2）
+    /// 【S10】标签徽标只有两值：`源库` / `分析`；来自别的通道的标 `·旧`（原型 §5.7 规则 2）
     #[test]
-    fn tabs_carry_the_channel_badge_and_mark_the_old_ones() {
+    fn tabs_project_the_origin_to_source_or_analysis_only() {
         let sets = [
             ok_on("select 1", ExecChannel::Source),
             ok_on("select 2", ExecChannel::Accelerated),
@@ -454,21 +459,25 @@ mod tests {
         let first = tabs(&refs(&sets), ExecChannel::Source, &[]);
         assert_eq!(first[0].badge(), "源库");
         assert!(!first[0].stale);
-        assert_eq!(first[1].badge(), "加速·旧", "旧结果要看得出来不是这档跑的");
+        assert_eq!(
+            first[1].badge(),
+            "分析·旧",
+            "加速跑在本机 DuckDB，对用户是「分析」；旧结果要看得出来不是这档跑的"
+        );
         assert!(first[1].stale);
 
         // 切到加速档：角色反过来——徽标不撒谎，只是“旧”的归属变了
         let second = tabs(&refs(&sets), ExecChannel::Accelerated, &[]);
         assert_eq!(second[0].badge(), "源库·旧");
-        assert_eq!(second[1].badge(), "加速");
+        assert_eq!(second[1].badge(), "分析");
 
-        // 联邦徽标短码也是两字（与 `label` 不同：标签里挤不下“本地加速”）
+        // 联邦同样落在「分析」一侧（三档名字属于通道，不属于标签）
         let federated = tabs(
             &refs(&[ok_on("select 3", ExecChannel::Federated)]),
             ExecChannel::Source,
             &[],
         );
-        assert_eq!(federated[0].badge(), "联邦·旧");
+        assert_eq!(federated[0].badge(), "分析·旧");
     }
 
     /// 没有结果就没有标签（宿主据此不画标签条）

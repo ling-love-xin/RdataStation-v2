@@ -25,7 +25,7 @@ use crate::generators::parse_hour_minutes;
 use crate::models::{
     ColumnDef, ColumnDependency, ColumnMappingResponse, GeneratorConfig, Locale, MockConfig,
     MockExportFormat, MockGenerateResult, MockScenarioResult, MockScenarioTableResult,
-    ReferenceDomain, ScenarioTemplate,
+    ReferenceDomain, ScenarioTemplate, TemplateTable,
 };
 use crate::schema_map::{ColumnMapper, parse_data_type};
 use engine::duckdb::row_to_arrow::duckdb_rows_to_arrow;
@@ -74,7 +74,19 @@ fn temp_table_columns(conn: &duckdb::Connection, temp_table: &str) -> MockResult
     Ok(stmt.column_names().iter().map(|c| c.to_string()).collect())
 }
 const BATCH_SIZE: usize = 10_000;
-const PREVIEW_ROWS: usize = 10;
+
+/// 生成后**内建预览取样**行数（单一来源，装配层不得再写一份）。
+///
+/// 这里只决定「生成收尾时抓几行进 `MockGenerateResult.preview`」；面板的预览行数档
+/// （`PREVIEW_LIMIT_CHOICES`）是用户可见的另一回事，走重查放大，与这个常量无关。
+pub const PREVIEW_ROWS: usize = 10;
+
+/// 场景生成后**逐表重查预览**行数。
+///
+/// 比单表多一档：场景一次出 N 张表，用户要横向比对同名列的取值分布，每表 10 行不够看。
+/// 与 [`PREVIEW_ROWS`] 相邻声明，是为了让「同一概念的两个档」在一处可见，
+/// 不再出现装配层自建一份、值还和引擎对不上的情况。
+pub const SCENARIO_PREVIEW_ROWS: usize = 20;
 
 /// 新建一个「未取消」的任务级取消令牌。
 ///
@@ -399,8 +411,8 @@ impl MockEngine {
     /// 导出临时表数据到文件
     ///
     /// 支持 CSV / Parquet / Xlsx / SQL INSERT 四种格式。
-    /// 使用 DuckDB `COPY` 命令直接导出，利用原生 I/O 优化。
-    /// Xlsx 格式通过 JSON 中转（DuckDB 不原生支持 xlsx）。
+    /// 前三种一律走 DuckDB `COPY`（`FORMAT CSV / PARQUET / XLSX`，由引擎原生批量写出，不经任何中转）；
+    /// SQL INSERT 走 [`Self::insert_statements`]（逐行拼文本，**提前返回、不取内存库连接锁**）。
     pub fn export(
         temp_table_name: &str,
         format: &MockExportFormat,

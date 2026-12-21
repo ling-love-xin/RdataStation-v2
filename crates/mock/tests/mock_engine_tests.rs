@@ -805,7 +805,7 @@ async fn save_to_scratchpad_writes_file_into_dir() {
         .await
         .expect("生成应当成功");
 
-    MockEngine::save_to_scratchpad(
+    let path = MockEngine::save_to_scratchpad(
         &result.temp_table_name,
         "t_scratchpad",
         &MockExportFormat::Csv,
@@ -819,12 +819,76 @@ async fn save_to_scratchpad_writes_file_into_dir() {
         .map(|e| e.file_name().to_string_lossy().to_string())
         .collect();
     assert_eq!(saved.len(), 1, "应写入 1 个文件: {:?}", saved);
+    // 文件名与表名逐字一致：不加 `mock_` 前缀、不掺时间戳
+    assert_eq!(saved[0], "t_scratchpad.csv", "文件名: {}", saved[0]);
+    assert_eq!(path, format!("{}/t_scratchpad.csv", dir.display()));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn save_to_scratchpad_appends_sequence_on_name_collision() {
+    let dir = temp_dir("scratchpad_dedup");
+    let dir_text = dir.to_str().expect("路径应为 UTF-8");
+    let result = MockEngine::generate(basic_config("t_dedup"))
+        .await
+        .expect("生成应当成功");
+
+    let first = MockEngine::save_to_scratchpad(
+        &result.temp_table_name,
+        "t_dedup",
+        &MockExportFormat::Csv,
+        dir_text,
+    )
+    .expect("第一次保存应当成功");
+    let second = MockEngine::save_to_scratchpad(
+        &result.temp_table_name,
+        "t_dedup",
+        &MockExportFormat::Csv,
+        dir_text,
+    )
+    .expect("第二次保存应当成功");
+    let third = MockEngine::save_to_scratchpad(
+        &result.temp_table_name,
+        "t_dedup",
+        &MockExportFormat::Csv,
+        dir_text,
+    )
+    .expect("第三次保存应当成功");
+
+    assert!(first.ends_with("t_dedup.csv"), "第一次: {first}");
+    assert!(second.ends_with("t_dedup (2).csv"), "第二次: {second}");
+    assert!(third.ends_with("t_dedup (3).csv"), "第三次: {third}");
+
+    let count = std::fs::read_dir(&dir)
+        .expect("目录应当可读")
+        .filter_map(|e| e.ok())
+        .count();
+    assert_eq!(count, 3, "三次保存应共存 3 个文件，不能互相覆盖");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn save_to_scratchpad_scrubs_windows_illegal_chars_only() {
+    let dir = temp_dir("scratchpad_scrub");
+    let dir_text = dir.to_str().expect("路径应为 UTF-8");
+    let result = MockEngine::generate(basic_config("t_scrub"))
+        .await
+        .expect("生成应当成功");
+
+    let path = MockEngine::save_to_scratchpad(
+        &result.temp_table_name,
+        "订 单:明细/表 ",
+        &MockExportFormat::Csv,
+        dir_text,
+    )
+    .expect("含非法字符的表名也应能落盘");
+
     assert!(
-        saved[0].starts_with("mock_t_scratchpad_"),
-        "文件名: {}",
-        saved[0]
+        path.ends_with("订 单_明细_表.csv"),
+        "非法字符换成下划线、首尾空格去掉、其余逐字保留：{path}"
     );
-    assert!(saved[0].ends_with(".csv"), "文件名: {}", saved[0]);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -852,6 +916,7 @@ async fn generate_scenario_generates_every_table_and_reports_progress() {
                         GeneratorConfig::Word,
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "it_child".to_string(),
@@ -864,6 +929,7 @@ async fn generate_scenario_generates_every_table_and_reports_progress() {
                         GeneratorConfig::Word,
                     ),
                 ],
+                ..Default::default()
             },
         ],
     };
@@ -945,6 +1011,7 @@ async fn scenario_references_stay_inside_the_parent_key_domain() {
                 name: "it_ref_parent".to_string(),
                 row_count: 5,
                 columns: vec![auto_increment("id")],
+                ..Default::default()
             },
             TemplateTable {
                 name: "it_ref_child".to_string(),
@@ -964,6 +1031,7 @@ async fn scenario_references_stay_inside_the_parent_key_domain() {
                         GeneratorConfig::RandomInt { min: 1, max: 5 },
                     ),
                 ],
+                ..Default::default()
             },
         ],
     };
@@ -1029,11 +1097,13 @@ async fn scenario_references_allow_self_and_forward_targets() {
                         GeneratorConfig::RandomInt { min: 1, max: 3 },
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "it_selfref_later".to_string(),
                 row_count: 3,
                 columns: vec![auto_increment("id")],
+                ..Default::default()
             },
         ],
     };
@@ -1078,6 +1148,7 @@ fn scenario_reference_resolution_reports_readable_errors() {
                     generator: parent_gen,
                     ..auto_increment("id")
                 }],
+                ..Default::default()
             },
             TemplateTable {
                 name: "it_bad_child".to_string(),
@@ -1091,6 +1162,7 @@ fn scenario_reference_resolution_reports_readable_errors() {
                         GeneratorConfig::RandomInt { min: 1, max: 8 },
                     ),
                 ],
+                ..Default::default()
             },
         ],
     };
@@ -1170,6 +1242,7 @@ async fn fixed_seed_scenarios_repeat_exactly() {
                         GeneratorConfig::FirstName,
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "it_repro_fixed_child".to_string(),
@@ -1183,6 +1256,7 @@ async fn fixed_seed_scenarios_repeat_exactly() {
                         GeneratorConfig::RandomInt { min: 1, max: 5 },
                     ),
                 ],
+                ..Default::default()
             },
         ],
     };
@@ -1228,6 +1302,7 @@ async fn different_seeds_produce_different_scenario_data() {
                         GeneratorConfig::FirstName,
                     ),
                 ],
+                ..Default::default()
             },
             TemplateTable {
                 name: "it_repro_diff_child".to_string(),
@@ -1241,6 +1316,7 @@ async fn different_seeds_produce_different_scenario_data() {
                         GeneratorConfig::RandomInt { min: 1, max: 5 },
                     ),
                 ],
+                ..Default::default()
             },
         ],
     };

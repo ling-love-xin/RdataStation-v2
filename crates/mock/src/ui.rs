@@ -4,7 +4,7 @@
 //! （视图侧仍写 `ui::X`），本 crate 自有的（输入宽 / 列表高上限 / 行号槽宽）在此声明。
 //!
 //! **为什么补上这个文件**（2026-09-20）：本 crate 此前是唯一「自持视图却不依赖外壳」的特性
-//! crate，七个常量各自为政、`mock_view.rs` 也不在 `ui_contract` 的两份扫描清单里——同族的
+//! crate，七个常量各自为政、`mock_view` 也不在 `ui_contract` 的两份扫描清单里——同族的
 //! 面板尺寸（行高 / 激活条 / 面板内距）在任一侧调整都会静默错位，且裸尺寸 / 裸色值没有回归
 //! 哨兵。口径现与 `analytics_resource/src/ui.rs` / `insight/src/ui.rs` 一致。
 //!
@@ -137,20 +137,10 @@ pub const ROW_PROGRESS_LINE_HEIGHT: Pixels = px(2.);
 /// 状态栏迷你进度条宽度（64px：够读出走向，又不挤掉连接名 / LSP / 三个开关）
 pub const STATUS_BAR_BAR_WIDTH: Pixels = px(64.);
 
-// ===== 「当前编辑列」标识条 =====
-
-/// 标识条宽度（3px）。
-///
-/// 比导航树的 `TREE_ACTIVE_BAR`（2px）宽一档：树里同时选中多行是常态（列表密度高，
-/// 2px 足够），而这里**同时只可能有一列在编辑**——它是唯一焦点，可以更有存在感。
-pub const CURRENT_BAR_WIDTH: Pixels = px(3.);
-/// 标识条上下内缩（2px）：卡片有圆角，条贴满上下会露出直角。
-pub const CURRENT_BAR_INSET: Pixels = px(2.);
-
 // ===== 拆分补齐的形态尺寸 =====
 //
-// 以下常量原先作为裸 `px(N.)` 手写在 `detail.rs` / `panel::render.rs` /
-// `generator_library.rs` 单文件内部；拆成目录后按契约提回本文件单一来源
+// 以下常量原先作为裸 `px(N.)` 手写在 `detail/` / `panel/render/` /
+// `generator_library/` 内部；拆成目录后按契约提回本文件单一来源
 // （`ui_guard` 的 `no_new_hardcoded_color_or_pixel` 守卫要求视图层不出现裸 px）。
 
 /// chip / 列名条圆角（3px；与 `style::chip` 同档）

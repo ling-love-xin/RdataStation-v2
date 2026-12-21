@@ -994,7 +994,7 @@ fn multiple_detail_tabs_do_not_collide_a11y_ids(cx: &mut TestAppContext) {
     // 连续多帧：多 tab 并存渲染稳定（修复前若 a11y 树启用，重复 id 节点会 panic；
     // headless 不建 a11y 树，这里兜住双 tab 同帧渲染不 panic 的结构回归。
     // 可观察断言不可行：带 role 的根容器与 scroll 容器内元素 debug_bounds 都看不到，
-    // 见 detail.rs 根 div 与 `overflow_y_scrollbar` 的 id 重写）
+    // 见 detail/ 根 div 与 `overflow_y_scrollbar` 的 id 重写）
     for _ in 0..4 {
         draw(cx);
     }
@@ -3618,7 +3618,6 @@ fn history_task(id: &str, status: &str) -> MockGenerationTask {
     MockGenerationTask {
         id: id.to_string(),
         table_name: "orders".to_string(),
-        table_alias: None,
         row_count: 500,
         seed: Some(7),
         locale: "ZH_CN".to_string(),
@@ -3644,8 +3643,6 @@ fn history_column(id: &str, task_id: &str, name: &str, order: i32) -> MockGenera
         generator_params: Some(r#"{"min":1,"max":10}"#.to_string()),
         null_ratio: 0.0,
         is_unique: false,
-        is_primary_key: false,
-        is_foreign_key: false,
         ref_table: None,
         ref_column: None,
         comment: None,
@@ -3949,8 +3946,6 @@ fn template_column(id: &str, template_id: &str, name: &str, order: i32) -> MockT
         generator_params: None,
         null_ratio: 0.0,
         is_unique: false,
-        is_primary_key: false,
-        is_foreign_key: false,
         ref_table: None,
         ref_column: None,
         comment: None,
@@ -4119,16 +4114,19 @@ fn toy_scenario() -> ScenarioTemplate {
                 name: "orders".to_string(),
                 row_count: 100,
                 columns: vec![id_col(), fk_col("user_id", "users", 40)],
+                ..Default::default()
             },
             TemplateTable {
                 name: "items".to_string(),
                 row_count: 250,
                 columns: vec![id_col(), fk_col("order_id", "orders", 100)],
+                ..Default::default()
             },
             TemplateTable {
                 name: "users".to_string(),
                 row_count: 40,
                 columns: vec![id_col()],
+                ..Default::default()
             },
         ],
     }
@@ -4898,6 +4896,9 @@ fn a_draft_can_be_added_to_the_scenario_as_another_table(cx: &mut TestAppContext
         // 表配置：一张用户自己调好的表
         panel.draft.table_name = "invoices".to_string();
         panel.draft.options.rows = 750;
+        // M1 验收：表上设好的种子与语言必须跟着走（原先只搬 name/row_count/columns）
+        panel.draft.options.seed = Some(2026);
+        panel.draft.options.locale = Locale::En;
         panel.add_column("id".to_string(), ColumnDataType::Integer, cx);
         panel.add_column("amount".to_string(), ColumnDataType::Text, cx);
         panel.add_draft_to_scenario(cx);
@@ -4917,6 +4918,12 @@ fn a_draft_can_be_added_to_the_scenario_as_another_table(cx: &mut TestAppContext
         );
         let added = template.tables.last().expect("新表");
         assert_eq!(added.row_count, 750, "行数取表配置");
+        assert_eq!(added.seed, Some(2026), "种子取表配置，不被场景默认覆盖");
+        assert_eq!(
+            added.locale,
+            Some(Locale::En),
+            "语言取表配置，不被场景默认覆盖"
+        );
         assert_eq!(
             added
                 .columns

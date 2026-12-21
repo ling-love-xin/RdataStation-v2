@@ -88,7 +88,7 @@ impl MockDetailView {
                 )
                 .read(cx)
                 // 克隆成自有值：`read(cx)` 返回的引用会一路借住 `cx`，
-                // 而下面 `card_border` 的 `transition(..)` 要可变借用 `cx`
+                // 后面渲染卡片还要可变借用 `cx`
                 .clone();
             let card_focused = card_handle.is_focused(window);
             // hovered：鼠标扫过 或 键盘焦点停在这行 → 整行高亮
@@ -288,8 +288,6 @@ impl MockDetailView {
                 // chip 是元信息，和操作区一起靠右，视觉上不挤字段名
                 .child(meta_cell)
                 .child(ops);
-            // （原「正在编辑这一列」的左缘 3px 强调条已撤：它在新表首列上常驻，
-            // 与列名条的内凹底叠在一起像个 bug；真要找回，改 `current_bar` 再挂回来）
             list = list.child(row);
         }
 

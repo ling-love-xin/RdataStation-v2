@@ -24,7 +24,7 @@ mod sinks;
 mod preview;
 // 动作子模块（impl MockPanel 的生成/详情/追加等动作方法）
 mod actions;
-// 渲染行的共用表单助手（detail.rs / tests 也调用，经本层再导出到 mock_view）
+// 渲染行的共用表单助手（detail/ 与 tests 也调用，经本层再导出到 mock_view）
 pub(crate) use render::{complex_form_line, form_line};
 
 /// 一份表配置的三只输入框（懒创建：`InputState` 要 window）。

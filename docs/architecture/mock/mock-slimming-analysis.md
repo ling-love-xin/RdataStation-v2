@@ -9,6 +9,20 @@
 - 分析对象：`crates/mock`（约 18,900 行）+ `crates/workbench` 侧装配（mock_generator / mock_jobs / mock_host，约 1,220 行）
 - 证据口径：全部来自源码逐文件行数统计、`Grep` 交叉引用、README 声明核对；未运行构建（只读分析）
 
+> **复核（2026-12-22）**——§1 的规模表是**拆分前基线**，读它之前先看这里：
+>
+> | 项 | 状态 |
+> | --- | --- |
+> | B1 `mock_view.rs` 单文件拆分 | ✅ **已完成**：现为 `mock_view/`（`panel/` `panel/render/` `detail/` `generator_library/` + `contract` `pure` `style` `job` `progress` `presets` `generator_search`），§1.1 那 6,776 行已不存在 |
+> | A1 预览行数两处不一致 | ✅ **已完成**：单一来源在 `crates/mock/src/engine/mod.rs` 的 `PREVIEW_ROWS`（10，生成内建取样）/ `SCENARIO_PREVIEW_ROWS`（20，场景逐表重查），装配层删掉自建常量 |
+> | A2 `MockError::TemplateNotFound` 死变体 | ✅ **已完成**：变体与 `error.rs` 自测断言一并删除 |
+> | A3 目录是脚本产物、勿手改 | ⏳ **仍有效**：产物现为 `generator_catalog/specs.rs`（1,755 行），改动落在 `tools/gen_mock_generator_catalog.py` |
+> | B2 别名变体合并 match arm | ❌ **未做**：`Email`/`FreeEmail`、`Country`/`CountryCode`、`IpAddress`/`IP` 仍是分开的 arm |
+>
+> 其它口径变化：`generators.rs` / `engine.rs` / `templates.rs` / `generator_catalog.rs` 均已变为**同名目录**；
+> `crates/mock` 当前单元测试 **243 项**（`cargo test -p rds-mock --lib`，2026-12-22 实测），
+> 本节与 §2 里出现的 215 / 265 是拆分前的数，不再作为现状引用。
+
 ---
 
 ## 1. 规模基线（各文件行数 / 测试数）
@@ -70,7 +84,7 @@
 
 ### A. 必做（低风险、纯瘦身 + 修不一致）
 
-#### A1. `PREVIEW_ROWS` 三处重复且**值不一致**（真实行为差异）
+#### A1. `PREVIEW_ROWS` 三处重复且**值不一致**（真实行为差异）—— ✅ 2026-12-22 已收敛
 
 | 位置 | 值 | 用途 |
 | --- | ---: | --- |
@@ -83,7 +97,7 @@
   mock_view 与 workbench 引用之；或明确区分「引擎取样行数」与「面板展示行数」两个常量。
 - 预期减负：≈30 行重复定义 + 消除行为分叉。
 
-#### A2. `MockError::TemplateNotFound` 是死变体
+#### A2. `MockError::TemplateNotFound` 是死变体 —— ✅ 2026-12-22 已删
 
 - 证据：全仓 `Grep` 只在 `error.rs:23`（定义）与 `error.rs:61`（自身测试）出现，
   生产代码无任何构造点（模板查找实际返回 `InvalidColumn` / `Generation` 类错误）。
@@ -97,7 +111,7 @@
 
 ### B. 可选（中风险，需先出方案再动）
 
-#### B1. `mock_view.rs` 单文件 6,776 行拆分为子模块
+#### B1. `mock_view.rs` 单文件 6,776 行拆分为子模块 —— ✅ 2026-11 已完成（现为 `mock_view/` 目录）
 
 - 现状：面板（MockPanel）+ 详情（MockDetailView）+ 三个对话框 + 纯逻辑 + 常量全在一文件。
 - 方案：拆 `mock_view/panel.rs`、`mock_view/detail.rs`、`mock_view/dialogs.rs`、`mock_view/pure.rs`，

@@ -326,7 +326,7 @@ fn scratchpad_job_writes_under_project_root() {
     let err = wait_done(Duration::from_secs(180)).expect_err("无项目应报错");
     assert!(err.contains("未打开项目"), "err: {err}");
 
-    // 有项目根：写到 {项目根}/mock/
+    // 有项目根：写到 {项目根}/scratchpad/mock/（文件名 = 表名）
     mock_jobs::start(
         &draft,
         MockJobKind::Scratchpad {
@@ -352,7 +352,7 @@ fn scratchpad_job_writes_under_project_root() {
         .map(|e| e.file_name().to_string_lossy().to_string())
         .collect();
     assert_eq!(saved.len(), 1, "{saved:?}");
-    assert!(saved[0].starts_with("mock_t_job_scratch_"), "{saved:?}");
+    assert_eq!(saved[0], "t_job_scratch.csv", "{saved:?}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
