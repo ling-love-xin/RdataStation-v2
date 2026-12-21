@@ -181,6 +181,32 @@ impl MySqlNativeDatabase {
         tls: Option<&connection::config::TlsRequest>,
         server_name: Option<&str>,
     ) -> Result<Self, CoreError> {
+        Self::build(url, tls, server_name, false).await
+    }
+
+    /// 与 [`Self::new_with_tls_server_name`] 相同，但建一条**会话独占**的实例（K11b-1）。
+    ///
+    /// 差别只有池参数：`min = max = 1`（一个会话只有一条物理连接）且
+    /// `reset_connection = false`（归还时不发 `COM_RESET_CONNECTION`）。
+    ///
+    /// 为什么必须两者一起改：默认池会在语句之间换连接、并在归还时 reset 会话状态，
+    /// 于是 `CREATE TEMPORARY TABLE` / `SET @x` / `USE` 下一句就失效（真机实测：会话自己刚建的
+    /// 临时表，下一句就报 `Table ... doesn't exist`）。池钉成 1 条后，语句在池上排队，
+    /// 这正是"一条连接一个事务域"该有的语义。
+    pub async fn new_with_tls_server_name_dedicated(
+        url: &str,
+        tls: Option<&connection::config::TlsRequest>,
+        server_name: Option<&str>,
+    ) -> Result<Self, CoreError> {
+        Self::build(url, tls, server_name, true).await
+    }
+
+    async fn build(
+        url: &str,
+        tls: Option<&connection::config::TlsRequest>,
+        server_name: Option<&str>,
+        dedicated: bool,
+    ) -> Result<Self, CoreError> {
         let opts = match mysql_async::Opts::from_url(url) {
             Ok(opts) => opts,
             Err(original) => {
@@ -206,6 +232,18 @@ impl MySqlNativeDatabase {
         };
         let kill_opts = opts.clone();
         let mut builder = mysql_async::OptsBuilder::from_opts(opts);
+        if dedicated {
+            // 会话独占：池钉成一条物理连接 + 归还时不 reset 会话状态（见
+            // `new_with_tls_server_name_dedicated` 的注释）。
+            // `PoolConstraints::new(1, 1)` 一定成立（min <= max 且 max > 0）。
+            let constraints = mysql_async::PoolConstraints::new(1, 1)
+                .expect("1 <= 1 且 1 > 0，约束必然成立");
+            builder = builder.pool_opts(
+                mysql_async::PoolOpts::default()
+                    .with_constraints(constraints)
+                    .with_reset_connection(false),
+            );
+        }
         if let Some(req) = tls {
             builder = builder.ssl_opts(Some(mysql_async_ssl_opts(req, server_name)?));
         }

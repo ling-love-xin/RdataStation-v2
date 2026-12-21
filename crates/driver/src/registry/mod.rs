@@ -66,6 +66,22 @@ pub trait DriverFactory: Send + Sync {
         &self,
         config: DriverConnectionConfig,
     ) -> Pin<Box<dyn std::future::Future<Output = Result<DynDatabase, CoreError>> + Send>>;
+
+    /// 创建一条**会话独占**的连接实例（K11b-1）
+    ///
+    /// 默认实现 = [`Self::create`]：单物理连接的驱动（PostgreSQL native 就是
+    /// `Arc<Mutex<Client>>`）本来就"一条实例一条连接"，不需要额外动作。
+    ///
+    /// **池化驱动必须 override**：MySQL native 的 `Pool` 会在语句之间换物理连接、
+    /// 并且在连接归还时发 `COM_RESET_CONNECTION`（`PoolOpts::reset_connection` 默认 true），
+    /// 结果就是临时表 / 用户变量 / `SET` 下一句就没了——而这正是"会话独占"要买到的东西。
+    /// 覆盖方式是把池钉成 1 条连接并关掉归还时的 reset。
+    fn create_dedicated(
+        &self,
+        config: DriverConnectionConfig,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<DynDatabase, CoreError>> + Send>> {
+        self.create(config)
+    }
 }
 
 /// 全局 Driver Registry 存储

@@ -1,9 +1,14 @@
-// 责任: 编辑器会话注册表（K1 / K11a）——记录「哪个编辑器会话挂在哪条连接上」。
+// 责任: 编辑器会话注册表（K1 / K11a / K11b）——记录「哪个编辑器会话挂在哪条连接上」，
+//       并**代持有会话独占的那条物理连接**（K11b-1 起）。
 //
 // 边界：
 //   - **不管事务本身**。事务是 `ConnectionManager.transactions` 里的活动句柄，本模块只回答
 //     "这个会话还在吗""这条连接上还有几个会话"。两者分工的理由：事务对象持有物理连接、
 //     生命周期由驱动决定；会话归属是纯内存记账，混在一起会让事务路径多一次锁。
+//   - **独占连接的句柄只放在这里，不在这里建、不在这里关**：建连与初始化在
+//     `ConnectionManager::ensure_session_connection` 里做（要读连接配置、要走驱动注册表），
+//     关闭就是**丢掉这个句柄**——驱动 `Drop` 自己收尾（tokio-postgres 的 Client 一丢就断）。
+//     会话摘除时句柄随 `Session` 一起析构，因此本模块不需要（也不提供）"关连接"动作。
 //   - **会话键 = 编辑器文档 id**（K11a 起）。初版键是**连接 id**，依据是
 //     "DBeaver 两 tab 相连同一个库时共享同一份事务"——那句是错引：DBeaver 默认给每个
 //     SQL 编辑器单独申请一条物理连接（`SQLEditorUtils.isOpenSeparateConnection` 的
@@ -20,8 +25,11 @@
 // 测试：本文件的单测全是同步纯逻辑，不碰驱动、不建 runtime。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::future::Future;
 use std::time::Instant;
+
+use crate::driver::traits::DynDatabase;
 
 /// 同步桥：给**非 tokio 上下文**（GPUI 主线程）调用引擎 async 口用。
 ///
@@ -56,14 +64,19 @@ where
     }
 }
 
-/// 一个编辑器会话：哪个文档、挂在哪条连接上、什么时候开的
-#[derive(Debug, Clone)]
+/// 一个编辑器会话：哪个文档、挂在哪条连接上、什么时候开的、有没有独占连接
+#[derive(Clone)]
 pub struct Session {
     /// 会话键 = 编辑器文档 id
     id: String,
-    /// 归属的连接（一个会话只挂一条；K11b 起它会独占一条物理连接）
+    /// 归属的连接（一个会话只挂一条）
     conn_id: String,
     opened_at: Instant,
+    /// 会话独占的物理连接（K11b-1）
+    ///
+    /// `None` = 还没执行过（惰性开，见 `ConnectionManager::ensure_session_connection`），
+    /// 或该驱动是嵌入式（SQLite / DuckDB 不独占，直接用数据源那条共享连接）。
+    conn: Option<DynDatabase>,
 }
 
 impl Session {
@@ -77,6 +90,24 @@ impl Session {
 
     pub fn opened_at(&self) -> Instant {
         self.opened_at
+    }
+
+    /// 会话自己那条物理连接（`None` = 还没建，或嵌入式驱动共享）
+    pub fn conn(&self) -> Option<&DynDatabase> {
+        self.conn.as_ref()
+    }
+}
+
+/// 手写 `Debug`：物理连接是 trait object，本身不实现 `Debug`；
+/// 这里只报"有没有、是不是同一条"，够日志用，也避免把连接内部细节打出来。
+impl fmt::Debug for Session {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Session")
+            .field("id", &self.id)
+            .field("conn_id", &self.conn_id)
+            .field("opened_at", &self.opened_at)
+            .field("exclusive_conn", &self.conn.is_some())
+            .finish()
     }
 }
 
@@ -129,6 +160,9 @@ impl SessionRegistry {
                 id: existing.id,
                 conn_id: conn_id.to_string(),
                 opened_at: existing.opened_at,
+                // 换了连接，旧库那条独占连接就作废了：句柄随 `existing` 一起析构（驱动 Drop 收尾），
+                // 新连接上等下一次执行再惰性开——不在这里开，开连接要走配置与驱动注册表。
+                conn: None,
             };
             inner
                 .by_conn
@@ -143,6 +177,8 @@ impl SessionRegistry {
             id: session_id.to_string(),
             conn_id: conn_id.to_string(),
             opened_at: Instant::now(),
+            // 惰性：登记时不开连接（打开编辑器不等于立刻执行一句 SQL）
+            conn: None,
         };
         inner
             .by_conn
@@ -196,8 +232,54 @@ impl SessionRegistry {
         ids.len()
     }
 
+    /// 一条连接掉了：把它名下会话**独占的句柄**全部摘掉（会话本身保留），返回摘掉几个。
+    ///
+    /// 为什么保留会话：连接断了 / 重连了，不代表编辑器关了——tab 还在，重连后还得继续用。
+    /// 为什么必须摘句柄：旧句柄指向的那条物理连接可能已经断了，留着它只会在下一次执行时
+    /// 换来一句"连接已关闭"。摘掉之后下一次执行会在新连接上惰性重建（`ensure_session_connection`）。
+    pub fn drop_conns_on(&self, conn_id: &str) -> usize {
+        let mut inner = self.lock();
+        let Some(ids) = inner.by_conn.get(conn_id).cloned() else {
+            return 0;
+        };
+        let mut dropped = 0;
+        for id in ids {
+            if let Some(session) = inner.by_id.get_mut(&id) {
+                if session.conn.take().is_some() {
+                    dropped += 1;
+                }
+            }
+        }
+        dropped
+    }
+
     pub fn get(&self, session_id: &str) -> Option<Session> {
         self.lock().by_id.get(session_id).cloned()
+    }
+
+    /// 会话那把独占连接的句柄（克隆 Arc，不转移所有权；`None` = 没建 / 嵌入式共享）
+    pub fn conn_of(&self, session_id: &str) -> Option<DynDatabase> {
+        self.lock()
+            .by_id
+            .get(session_id)
+            .and_then(|session| session.conn.clone())
+    }
+
+    /// 给会话挂上独占连接。
+    ///
+    /// **只挂第一次**：已经挂过就保留原来那条并返回 `false`——同一会话并发两条执行
+    /// 各自去开连接时，第二个到的会看到第一个已挂上（调用方在锁外双检，这里兜第二道）。
+    /// 会话不存在（已被摘掉）时不挂、返回 `false`：不给死会话留一条没人管的连接。
+    pub fn attach_conn(&self, session_id: &str, conn: DynDatabase) -> bool {
+        let mut inner = self.lock();
+        let Some(session) = inner.by_id.get_mut(session_id) else {
+            return false;
+        };
+        if session.conn.is_some() {
+            return false;
+        }
+        session.conn = Some(conn);
+        true
     }
 
     /// 这条连接上的会话（字典序）

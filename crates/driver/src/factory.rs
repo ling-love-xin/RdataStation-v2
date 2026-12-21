@@ -169,6 +169,29 @@ impl DriverFactory for MySqlNativeDriverFactory {
             Ok(db)
         })
     }
+
+    /// 会话独占实例（K11b-1）：池钉成 1 条物理连接、归还时不 reset 会话状态。
+    ///
+    /// 为什么 MySQL 需要单独一条入口：默认池会在语句之间换连接，临时表 / 用户变量 /
+    /// `SET` 下一句就失效——真机实测（`--test session_connection`）会话自己建的临时表
+    /// 在下一句里报 `Table ... doesn't exist`。口径与驱动侧构造器同名方法一致。
+    fn create_dedicated(
+        &self,
+        config: DriverConnectionConfig,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<DynDatabase, CoreError>> + Send>>
+    {
+        Box::pin(async move {
+            let url = mysql_native_url(&config)?;
+            let db = MySqlNativeDatabase::new_with_tls_server_name_dedicated(
+                &url,
+                config.tls.as_ref(),
+                config.server_name.as_deref(),
+            )
+            .await?;
+            let db: DynDatabase = Arc::new(db);
+            Ok(db)
+        })
+    }
 }
 
 /// PostgreSQL 官方原生驱动工厂（tokio-postgres）

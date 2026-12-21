@@ -51,6 +51,8 @@ fn options() -> SqlExecuteOptions {
         fetch_all: false,
         // 探针一次取完，不分段续取
         after_row: None,
+        // 探针无编辑器归属：走共享连接（会话独占由 K11b 的专门探针覆盖）
+        session_id: None,
     }
 }
 

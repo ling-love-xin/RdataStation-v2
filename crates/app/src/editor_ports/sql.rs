@@ -209,6 +209,11 @@ async fn run_engine(
                 // 【T2c-1】文档绑定的 schema：引擎在同一连接上、执行用户语句前应用方言映射，
                 // 该语句是管道不是用户意图（不进历史、不记缓存、不受环境策略门控）
                 schema,
+                // 【K11b-1】会话归属：`owner` 非空就代表「这是某个编辑器的执行」，
+                // 引擎据此走该**会话独占**的物理连接（一条连接只服务一个 tab）。
+                // 空主人 = 无归属（元数据 / 探针 / 内部工具），走数据源共享连接。
+                // 键就是文档 id——与 `open_session` 登记时的键同一个（lifecycle 传文档 key）。
+                session_id: (!owner.is_empty()).then(|| owner.clone()),
                 ..Default::default()
             },
         )

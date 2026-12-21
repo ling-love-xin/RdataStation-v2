@@ -190,6 +190,15 @@ pub struct SqlExecuteOptions {
     /// - 与 `fetch_all` 同置时 `after_row` 被忽略：取全部是「从头一直到底」，
     ///   续取一页是「从第 n 行再拿 500」，两者不是同一件事，引擎不替调用方猜。
     pub after_row: Option<usize>,
+    /// 【会话归属】这次执行属于哪个编辑器会话（`None` = 没有编辑器归属）
+    ///
+    /// 填了 = 走**会话独占连接**（K11b-1：`ensure_session_connection`，一条物理连接只服务
+    /// 这个 tab，会话级状态才可信）；不填 = 后台 / 元数据 / 导出重取这类无归属执行，
+    /// 走数据源那条共享连接。
+    ///
+    /// 键是**编辑器文档 id**（K11a 起），由执行器填（它知道这次是谁发起的）；引擎不解释它。
+    /// 事务路径暂不看这个字段（K11b-2 才把事务键换成会话）。
+    pub session_id: Option<String>,
 }
 
 /// 续取一页的落法（方言决定，不靠猜）
@@ -724,7 +733,27 @@ impl SqlService {
                 .ok_or_else(|| {
                     CoreError::connection(shared::error::ConnectionError::NoActiveConnection)
                 })?
+        } else if let Some(session_id) = options.session_id.as_deref() {
+            // 【K11b-1】编辑器会话走**它自己那条**物理连接（惰性建，第一次执行才开）。
+            // 收益是会话级状态可信：`SET` / `USE` / 临时表 / 未提交的变更只属于这个 tab，
+            // 也不再和同库的另一个 tab 在一把连接锁后面互相排队（PG native 是单连接 +
+            // `Arc<Mutex<Client>>`，那里排的是整条语句）。口径对齐 DBeaver
+            // `isOpenSeparateConnection` 的 DEFAULT 分支；嵌入式驱动在
+            // `ensure_session_connection` 里回落共享连接。
+            match self
+                .manager
+                // 用解析后的真实连接 id（`tx_key`）比对会话归属：`conn_id` 到这里还可能
+                // 是 `None` / 虚拟键 "active"，会话表里认的是真实 id
+                .ensure_session_connection(&tx_key, session_id)
+                .await?
+            {
+                Some(db) => db,
+                // 会话挂的不是这条连接（分析通道拿的是 DuckDB 连接）：按传入的 conn_id 走，
+                // 不在源库上跑分析语句
+                None => self.get_database(conn_id.clone()).await?,
+            }
         } else {
+            // 无编辑器归属（后台任务 / 元数据 / 导出重取）：仍走数据源那条共享连接
             self.get_database(conn_id.clone()).await?
         };
 
