@@ -19,9 +19,6 @@ pub enum MockError {
     #[error("导出失败: format={format}, reason={reason}")]
     Export { format: String, reason: String },
 
-    #[error("模板未找到: {0}")]
-    TemplateNotFound(String),
-
     #[error("预览失败: {0}")]
     Preview(String),
 }
@@ -57,10 +54,6 @@ mod tests {
     #[test]
     fn test_mock_error_display() {
         assert_eq!(MockError::InvalidRowCount(0).to_string(), "无效的行数: 0");
-        assert_eq!(
-            MockError::TemplateNotFound("t1".to_string()).to_string(),
-            "模板未找到: t1"
-        );
         assert_eq!(
             MockError::Export {
                 format: "csv".to_string(),

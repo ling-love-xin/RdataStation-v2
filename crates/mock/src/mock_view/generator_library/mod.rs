@@ -43,7 +43,7 @@ mod render;
 pub(crate) use render::{render_group_row, render_item_row, render_type_group_row};
 mod state;
 
-/// 样例预览固定种子（与 `detail.rs::SAMPLE_PREVIEW_SEED` 同值同源：样例可复现，纯示意，
+/// 样例预览固定种子（与 `detail/mod.rs::SAMPLE_PREVIEW_SEED` 同值同源：样例可复现，纯示意，
 /// 与最终生成的随机种子无关）。
 const SAMPLE_PREVIEW_SEED: u64 = 20261030;
 
@@ -204,7 +204,7 @@ fn param_key(param: &DraftParam) -> &str {
 
 /// 创建生成器状态实体（浏览 + 搜索 + 精调层共用）。
 ///
-/// `embedded=true` 供列编辑对话框内联（`detail.rs`）：无对话框壳，写回表配置后留在列编辑；
+/// `embedded=true` 供列编辑对话框内联（`detail/`）：无对话框壳，写回表配置后留在列编辑；
 /// `embedded=false` 只用于 [`open_create_dialog`] 的独立精调层窗口。
 ///
 /// 列名输入框不在这里：内嵌时列编辑对话框自己有，独立窗口是建生成器（与被编辑的列无关）。

@@ -1,7 +1,7 @@
 //! Mock 视图的样式原语（卡片 / 段落 / 分隔 / chip / 按钮语义）。
 //!
-//! 为什么单独抽一层：此前「一张卡片」在 `detail.rs`（列卡片）、`panel::render.rs`
-//! （清单项 / 结果卡片）、`generator_library.rs`（检视面板）各画一份——
+//! 为什么单独抽一层：此前「一张卡片」在 `detail/`（列卡片）、`panel/render/`
+//! （清单项 / 结果卡片）、`generator_library/`（检视面板）各画一份——
 //! `border_1().rounded(radius).p_2()` 手抄三遍，hover 底色各自挑（`list_hover` /
 //! `table_hover` / 不设），段标题「属性 / 参数」也是三份 `border_b_1().pb_1()`。
 //! 结果是：改卡片内距要动三四处，漏改一处就静默错位（卡片高 1px、线宽不齐）。
@@ -139,27 +139,6 @@ pub fn row_card_selected(theme: &Theme) -> Div {
         .bg(theme.colors.list_active)
         .border_color(theme.colors.list_active_border)
         .child(tree::active_bar(theme.colors.list_active_border))
-}
-
-/// 「当前正在编辑这一列」的左缘强调条（浮在卡片左缘，不挤动卡内内容）。
-///
-/// 与导航树的 `tree::active_bar` 同形态（绝对定位 + 上下内缩），但**不复用**那个原语：
-/// 语义不同——树条是「选中」（`list_active_border`），这里是「正在编辑」（`primary`）。
-/// 一个列表里可以选中多行，但能编辑的列同时只有一列，所以它是强调色、也稍宽一档。
-///
-/// **2026-11-06 停用**：新表首列上它常驻，与列名条内凹底叠在一起像 bug。
-/// 留着不删——以后真要「对话框关闭后回指刚改的列」时再挂回来。
-#[allow(dead_code)]
-pub fn current_bar(theme: &Theme) -> Div {
-    div()
-        .absolute()
-        .left(px(0.))
-        .top(ui::CURRENT_BAR_INSET)
-        .bottom(ui::CURRENT_BAR_INSET)
-        .w(ui::CURRENT_BAR_WIDTH)
-        .flex_none()
-        .rounded_sm()
-        .bg(theme.colors.primary)
 }
 
 /// 卡片内的分隔线（1px，上下各留 4px）。

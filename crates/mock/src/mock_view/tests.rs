@@ -994,7 +994,7 @@ fn multiple_detail_tabs_do_not_collide_a11y_ids(cx: &mut TestAppContext) {
     // 连续多帧：多 tab 并存渲染稳定（修复前若 a11y 树启用，重复 id 节点会 panic；
     // headless 不建 a11y 树，这里兜住双 tab 同帧渲染不 panic 的结构回归。
     // 可观察断言不可行：带 role 的根容器与 scroll 容器内元素 debug_bounds 都看不到，
-    // 见 detail.rs 根 div 与 `overflow_y_scrollbar` 的 id 重写）
+    // 见 detail/ 根 div 与 `overflow_y_scrollbar` 的 id 重写）
     for _ in 0..4 {
         draw(cx);
     }
