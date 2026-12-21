@@ -1149,7 +1149,7 @@ impl EditorResultHost {
     /// 【M7 刀 10】跑一条分析 SQL：物化当前结果 → 进程内 DuckDB 执行 → 后台回来落新集。
     ///
     /// 同步阻塞副作用（建表 + 查询）压在 `background_executor` 上，UI 线程只收结果；
-    /// 回执按 `Placement::Analysis` 落位——`entry_of` 会置 `analysis` 标记，标签徽标说「本地」，
+    /// 回执按 `Placement::Analysis` 落位——`entry_of` 会置 `analysis` 标记，标签徽标说「分析」，
     /// 刷新 / 取段在 `editor_result_exec::plan` 里被拒（分析对象的临时表早就不在了）。
     fn run_analysis(&mut self, sql: String, cx: &mut Context<Self>) {
         let document = self.document(cx);

@@ -37,12 +37,24 @@ impl ExecChannel {
     }
 
     /// 结果集标签上的徽标短码（挤在标签里，用两字）
+    ///
+    /// 【S10】**不要再拿它当标签徽标**：标签只显示来源二值投影（[`Self::origin`]）。
+    /// 三档的名字仍属于通道本身（菜单 / 状态栏要说清「加速」还是「联邦」），这条留着给那些地方。
     pub const fn badge(self) -> &'static str {
         match self {
             Self::Source => "源库",
             Self::Accelerated => "加速",
             Self::Federated => "联邦",
         }
+    }
+
+    /// 结果集标签的**来源二值投影**：「源库」/「分析」
+    ///
+    /// 用户要回答的只有一个问题——「这份数据是源库给的，还是分析引擎给的」。加速与联邦
+    /// 都跑在本机 DuckDB 上（[`Self::runs_locally`]），在用户的判断里是同一件事：分析。
+    /// 把三档名字印在标签上等于逼用户先学我们的架构分层，那是状态栏该说的话。
+    pub const fn origin(self) -> &'static str {
+        if self.runs_locally() { "分析" } else { "源库" }
     }
 
     /// 作用源库对象的写语句 / DDL 允许吗（本地副本只读）

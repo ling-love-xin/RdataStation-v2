@@ -20,6 +20,16 @@ fn codes_round_trip_and_unknown_falls_back_to_source() {
         assert_eq!(ExecChannel::from_code(channel.code()), channel);
     }
     assert_eq!(ExecChannel::from_code("nonsense"), ExecChannel::Source);
+}
+
+/// 【S10】标签只看来源二值：源库 / 分析；三档名字（`badge`）仍归通道自己
+#[test]
+fn origin_is_the_two_value_projection_and_badge_keeps_the_three_tiers() {
+    assert_eq!(ExecChannel::Source.origin(), "源库");
+    for channel in [ExecChannel::Accelerated, ExecChannel::Federated] {
+        assert_eq!(channel.origin(), "分析", "{} 跑在本机 DuckDB", channel.label());
+    }
+    assert_eq!(ExecChannel::Source.badge(), "源库");
     assert_eq!(ExecChannel::Accelerated.badge(), "加速");
     assert_eq!(ExecChannel::Federated.badge(), "联邦");
 }
