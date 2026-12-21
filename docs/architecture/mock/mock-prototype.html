@@ -172,6 +172,7 @@ button{font-family:inherit;cursor:pointer;}
 .srow .sops{display:flex;gap:1px;flex:none;opacity:0;transition:opacity .12s;}
 .srow:hover .sops,.srow.on .sops{opacity:1;}
 .srow .sops .xbtn{font-size:11px;padding:0 3px;line-height:1;}
+.srow .sops .xbtn.disabled{opacity:.3;cursor:not-allowed;}
 /* 删除确认区 */
 .del-zone{display:none;padding:7px 8px;border:1px solid var(--err,#D93025);border-radius:6px;background:rgba(217,48,37,.07);}
 .del-zone.show{display:flex;flex-direction:column;gap:5px;}
@@ -596,7 +597,7 @@ button{font-family:inherit;cursor:pointer;}
           <span class="hint" id="hdHint">4 张 · 3 场景</span>
         </div>
         <div class="tool-row">
-          <button class="btn sm" title="新建表（同时进默认场景）" onclick="setScene('empty')">＋ 表</button>
+          <button class="btn sm" title="新建表（落在工作集，场景可后加）" onclick="setScene('empty')">＋ 表</button>
           <button class="btn sm" title="新建场景 / 从模板加载" onclick="setScene('scn-menu')">＋ 场景</button>
           <input class="inp search" placeholder="搜索表…" aria-label="搜索表">
         </div>
@@ -655,11 +656,11 @@ button{font-family:inherit;cursor:pointer;}
           </div>
         </div>
 
-        <!-- 多选表的出口：选中 ≥2 张出现 -->
+        <!-- 多选表的出口：选中 ≥2 张出现；未选场景时「写到库」落默认场景 -->
         <div class="bulk">
-          <span class="cap">已选 2 张</span>
+          <span class="cap">已选 2 张 · 写到库 → <span class="mono">"默认"</span></span>
           <span class="grow"></span>
-          <button class="btn sm">写到库</button>
+          <button class="btn sm" title="未选场景时落进默认场景">写到库</button>
           <button class="btn sm">草稿箱</button>
           <button class="btn sm">导出…</button>
         </div>
@@ -672,10 +673,10 @@ button{font-family:inherit;cursor:pointer;}
         </div>
         <div class="scn-list">
           <div class="srow">
-            <span class="pick">☐</span><span class="nm">默认</span><span class="n">0</span><span class="sd"></span>
+            <span class="pick">☐</span><span class="nm">默认</span><span class="n">0</span><span class="sd">兜底</span>
             <span class="sops">
-              <button class="xbtn" title="编辑场景（改名 / schema / 备注）" onclick="setScene('scene-edit')">✎</button>
-              <button class="xbtn" title="删除场景" onclick="setScene('scene-edit')">✕</button>
+              <button class="xbtn" title="编辑场景（默认场景只能改名）" onclick="setScene('scene-edit')">✎</button>
+              <button class="xbtn disabled" title="默认场景不可删除，只能改名" disabled>✕</button>
             </span>
           </div>
           <div class="srow on">
@@ -849,10 +850,10 @@ button{font-family:inherit;cursor:pointer;}
   <div><b>这一版的模型口径（v5：工作集 / 场景 / 表 三层）</b></div>
   <div>· <b>表是唯一设计单元</b>：行数 / 种子 / 语言 / 列 / 关系全在表上。<b>场景是表的分组</b>，只持有「引用哪些表」，不持有表定义——所以一张表能被多个场景用，定义只有一份（中央①表名下那行「所属场景」就是这件事）。<b>工作集只有一套</b>，就是全部设计的表，没有“切换 / 多套”这回事；所有表都设计在里面，场景只是对它分组。</div>
   <div>· <b>场景 = 落库 schema</b>：写到库时 `CREATE SCHEMA IF NOT EXISTS "订单域"` 再 `CREATE OR REPLACE TABLE "订单域"."orders"`。同名表覆盖不加序号（数据库有更新语义）；文件名才加 <code>(2)</code>（文件系统没有更新语义）。</div>
-  <div>· <b>默认场景兜底</b>：不存在「没有场景的表」。新表未指定时进默认场景，所以空场景本质也是一种场景——见顶部「空场景」按钮。</div>
+  <div>· <b>默认场景只作兜底，不可删除</b>：它能改名、能换 schema，但 ✕ 置灰——项目永远得有一个落库兜底。表<b>不强制</b>归属场景：刚设计完、还没加进任何场景是正常状态；多选表点「写到库」而没选场景，就落进默认场景。</div>
   <div>· <b>三层落点</b>：定义在 <code>project.db</code>（十几行，只是描述）；生成结果在 <code>memory.main.temp_mock_*</code>（真数据、进程级、落库成功即清）；落库后才在 <code>analytics.duckdb</code> 里成为持久数据。</div>
   <div>· <b>右栏四块，自上而下</b>：① <b>工具栏</b>（＋ 表 / ＋ 场景 / 搜索框，就一行）② <b>工作集</b>（<b>全部设计的表</b>；勾选场景后只显示该场景的表；可多选表，选中 ≥2 张出现「多选出口条」：写到库 / 草稿箱 / 导出）③ <b>场景集</b>（所有场景名，可多选场景，选中后出现「多选出口条」，同时反向过滤工作集；<b>每行 hover 出 ✎ 编辑 / ✕ 删除</b>）④ <b>历史</b>（定高）。</div>
-  <div>· <b>场景行的四个热区</b>：☑ 管过滤与批量出口，✎ 打开编辑框（改名 / schema 名 / 备注），✕ 打开同一个框并展开删除确认（含「同时删除分析库 schema」非默认勾选）。图标 hover 才显形，避免按钮墙；删场景只删引用，表仍在工作集里。</div>
+  <div>· <b>场景行的四个热区</b>：☑ 管过滤与批量出口，✎ 打开编辑框（改名 / schema 名 / 备注 / 场景内的表增删），✕ 打开同一个框并展开删除确认（含「同时删除分析库 schema」非默认勾选；默认场景这一格是禁用的）。图标 hover 才显形，避免按钮墙；<b>删场景 = 删容器</b>，只删引用，表定义与临时表都不动，别的场景照常用那些表。</div>
   <div>· <b>没有“工具集”这一层</b>：上一版把表清单单独放一个“工具集”区，等于工作集和工具集各画一遍表。现在表清单就是工作集的正文，工具栏只放三个控件。</div>
   <div>· <b>场景的勾选一物两用</b>：既决定工作集区显示哪些表（0 个 = 全部；1 个 = 该场景；多个 = 并集），也决定多选出口条作用于哪些场景。</div>
   <div>· <b>出口三个粒度，按对象分落点</b>：单表 → 中央底部出口栏；多选表 → 工作集区底部；多选场景 → 场景集区底部。三处同一套 sink、同样三件（写到库 / 草稿箱 / 导出），落库都按场景建 schema。</div>
