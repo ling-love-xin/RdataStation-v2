@@ -411,6 +411,8 @@ impl ProbeDialogState {
             filter,
             seed,
             fetch_budget_mb,
+            // 阈值不在这里选（全局口味），由 `request_profile` 按当下设置统一盖章
+            sample_limits: crate::model::SampleLimits::default(),
         })
     }
 }
@@ -480,6 +482,13 @@ pub struct InsightView {
     ///
     /// 取数页预填与「留空」的兜底都用它；用户在确认窗口里改的是**本次覆盖**。
     pub(crate) fetch_budget_mb: i64,
+    /// 自动档两个阈值（宿主从设置页 `insight.auto_full_max_rows` /
+    /// `insight.auto_sample_rows` 转发，出厂 5 万 / 1 万）。
+    ///
+    /// 与 `fetch_budget_mb` 同性质：只做**下一次取数**的默认值，确认窗口不暴露这两个数
+    /// （它们是全局口味，不是单次选择）；每次点击洞察都由 [`Self::sample_limits`]
+    /// 盖进 `ProbeConfig`。
+    pub(crate) sample_limits: crate::model::SampleLimits,
     /// 本次取数口径的**说明**（D6：自动档判定、百分比下限兜底等）。
     ///
     /// 与 `parse_notice` 同性质：不阻塞、不转错误态，只在报告头与取数进度里挂一行，

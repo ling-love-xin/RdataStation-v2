@@ -331,16 +331,16 @@ fn build_source_scan_sql(
     format!("SELECT {projection} FROM ({inner}) AS rds_scan")
 }
 
-/// 自动档（D6）的小表阈值：条数不超过它就全量。
+/// 自动档（D6）小表阈值的**出厂默认**（5 万行）。
 ///
-/// 取这一档的理由：5 万行是「EDA 一把梭不吃力、用户也不需要再选」的量级；
-/// 再往上逐列统计与下钻都要花秒级时间，采样才划算。
-pub const AUTO_FULL_MAX_ROWS: u64 = 50_000;
+/// 这是 `SampleLimits::default()` 的单一来源；用户可在设置页
+/// （`insight.auto_full_max_rows`）覆盖，实际判定读 `config.sample_limits`。
+pub const DEFAULT_AUTO_FULL_MAX_ROWS: u64 = 50_000;
 
-/// 自动档（D6）在大表上取的行数。
+/// 自动档（D6）在大表上取的行数的**出厂默认**（1 万行）。
 ///
-/// 1 万行对列画像（分位数 / 基数值 / 众数）已经足够稳，同时对交互延迟几乎无感。
-pub const AUTO_SAMPLE_ROWS: u64 = 10_000;
+/// 设置键：`insight.auto_sample_rows`。
+pub const DEFAULT_AUTO_SAMPLE_ROWS: u64 = 10_000;
 
 /// 百分比档的行数下限（D6 / P4）：折算结果不足这么多行时按这个行数取，并**明示**。
 ///
@@ -361,7 +361,8 @@ pub struct SamplePlan {
 ///
 /// 判定顺序（`rows` = 进入引擎那份数据的行数）：
 /// - 全量：不修饰；
-/// - 自动：`rows <= AUTO_FULL_MAX_ROWS` 全量，否则 reservoir 取 `AUTO_SAMPLE_ROWS` 行；
+/// - 自动：`rows <= limits.full_max_rows` 全量，否则取 `limits.sample_rows` 行
+///   （两个阈值来自 `config.sample_limits`，出厂 5 万 / 1 万，设置页可调）；
 /// - 行数：`Head` 用 `LIMIT`，`Reservoir` 用 `USING SAMPLE`；请求行数已覆盖全表时不修饰；
 /// - 百分比：折算行数不足 `PERCENT_MIN_ROWS` 时按 100 行取（**带提示**，不静默），
 ///   否则保持真比例 `reservoir(p PERCENT)`。
@@ -371,6 +372,7 @@ pub struct SamplePlan {
 fn plan_engine_sample(config: &crate::model::ProbeConfig, rows: u64) -> SamplePlan {
     use crate::model::{ProbeAmount, ProbeSampleMode};
 
+    let limits = config.sample_limits;
     let reservoir = |n: u64| match config.seed {
         Some(seed) => format!(" USING SAMPLE {n} ROWS (SEED {seed})"),
         None => format!(" USING SAMPLE {n} ROWS"),
@@ -383,10 +385,10 @@ fn plan_engine_sample(config: &crate::model::ProbeConfig, rows: u64) -> SamplePl
     match (&config.amount, config.sample_mode) {
         (ProbeAmount::Full, _) => plain,
         (ProbeAmount::Auto, mode) => {
-            if rows <= AUTO_FULL_MAX_ROWS {
+            if rows <= limits.full_max_rows {
                 plain
             } else {
-                let n = AUTO_SAMPLE_ROWS.min(rows);
+                let n = limits.sample_rows.min(rows);
                 // 自动档只决定「取多少行」，**采样方式仍归用户选的**（Head / Reservoir）
                 SamplePlan {
                     clause: match mode {
@@ -394,7 +396,8 @@ fn plan_engine_sample(config: &crate::model::ProbeConfig, rows: u64) -> SamplePl
                         ProbeSampleMode::Reservoir => reservoir(n),
                     },
                     notice: Some(format!(
-                        "自动取样：{rows} 行超过 {AUTO_FULL_MAX_ROWS} 行，已取 {n} 行"
+                        "自动取样：{rows} 行超过 {} 行，已取 {n} 行",
+                        limits.full_max_rows
                     )),
                 }
             }
@@ -882,6 +885,7 @@ mod tests {
             filter: filter.map(str::to_string),
             seed,
             fetch_budget_mb: None,
+            sample_limits: crate::model::SampleLimits::default(),
         }
     }
 
@@ -948,6 +952,21 @@ mod tests {
         assert_eq!(label(ProbeAmount::Percent(10.0)), "10%");
     }
 
+    /// D6 进设置后：自动档判定读 `config.sample_limits`，不再读常量。
+    #[test]
+    fn auto_branch_reads_limits_from_config() {
+        let mut c = config(ProbeAmount::Auto, ProbeColumns::All, None, None);
+        c.sample_limits = crate::model::SampleLimits::from_settings(200, 50);
+
+        // 150 行：在自定义「小表」200 行之内 → 全量
+        assert_eq!(plan_engine_sample(&c, 150).clause, "");
+        // 1000 行：超出 → 取自定义的 50 行，提示里报的是自定义阈值
+        let plan = plan_engine_sample(&c, 1_000);
+        assert_eq!(plan.clause, " LIMIT 50");
+        let notice = plan.notice.expect("自动档采样必须给提示");
+        assert!(notice.contains("200"), "提示要说出当时的阈值：{notice}");
+    }
+
     #[test]
     fn plan_engine_sample_covers_amount_mode_and_rows() {
         let with = |amount: ProbeAmount, mode: ProbeSampleMode, seed: Option<u64>, rows: u64| {
@@ -968,7 +987,7 @@ mod tests {
             "自动档：小表全量（不修饰）"
         );
         let big = with(ProbeAmount::Auto, ProbeSampleMode::Head, None, 200_000);
-        assert_eq!(big.clause, format!(" LIMIT {AUTO_SAMPLE_ROWS}"));
+        assert_eq!(big.clause, format!(" LIMIT {DEFAULT_AUTO_SAMPLE_ROWS}"));
         assert!(big.notice.is_some(), "自动档取了大表样本必须给提示");
 
         assert_eq!(

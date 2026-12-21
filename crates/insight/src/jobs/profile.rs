@@ -47,6 +47,46 @@ impl ProfileRequest {
         }
     }
 
+    /// 把自动档阈值盖到源目标请求上（临时表目标不取样，原样返回）。
+    ///
+    /// 为什么在提交入口盖而不是在确认窗口盖：设置是「下次取数生效」的全局口味，
+    /// 而确认窗口可能开了很久才点确定；在 `request_profile` 统一盖章，`config: None`
+    /// 的旁路（默认取样 / 全量切换）也一起覆盖到，不留第二种取法。
+    pub fn with_sample_limits(self, limits: crate::model::SampleLimits) -> Self {
+        match self {
+            ProfileRequest::SourceColumn {
+                source,
+                column,
+                config,
+            } => ProfileRequest::SourceColumn {
+                source,
+                column,
+                config: config.with_sample_limits(limits),
+            },
+            ProfileRequest::SourceTable {
+                source,
+                table_name,
+                config,
+            } => ProfileRequest::SourceTable {
+                source,
+                table_name,
+                config: config.with_sample_limits(limits),
+            },
+            ProfileRequest::SourceTables {
+                sources,
+                active,
+                table_name,
+                config,
+            } => ProfileRequest::SourceTables {
+                sources,
+                active,
+                table_name,
+                config: config.with_sample_limits(limits),
+            },
+            other => other,
+        }
+    }
+
     /// 探查配置（临时表目标为 `None`——临时表已是既定数据，配置不适用）。
     pub fn config(&self) -> Option<&crate::model::ProbeConfig> {
         match self {
@@ -138,6 +178,8 @@ pub fn request_profile(
     cx: &mut App,
 ) {
     let weak = view.downgrade();
+    // D6：自动档阈值以「此刻设置」为准（设置页可调、下次取数生效）
+    let request = request.with_sample_limits(view.read(cx).sample_limits());
     // 源目标（要取样）：拆成「取样 → 画像」两段，中间把加载说明推进一档。
     //
     // 取样是慢的那一段：源库查询 + DuckDB 建分析临时表（大表 CTAS 可能较久，

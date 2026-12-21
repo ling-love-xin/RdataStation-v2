@@ -297,11 +297,13 @@ impl ProbeDialogBody {
         }
 
         // 规模估算（决策文档 §5：确认窗口含规模预估）：建表口径 N 行 × K 列
+        // 自动档的两个阈值来自设置页（JIT 读视图，用户刚改完再点开即生效）
+        let limits = self.view.read(cx).sample_limits();
         let amount_label = match dialog.amount_mode {
-            ProbeAmountMode::Auto => {
-                use crate::service::persistence::{AUTO_FULL_MAX_ROWS, AUTO_SAMPLE_ROWS};
-                format!("自动（{AUTO_FULL_MAX_ROWS} 行内全量，超出 {AUTO_SAMPLE_ROWS} 行）")
-            }
+            ProbeAmountMode::Auto => format!(
+                "自动（{} 行内全量，超出 {} 行）",
+                limits.full_max_rows, limits.sample_rows
+            ),
             ProbeAmountMode::Full => "全部行".to_string(),
             ProbeAmountMode::RowCount => {
                 let n = dialog.row_count.trim();

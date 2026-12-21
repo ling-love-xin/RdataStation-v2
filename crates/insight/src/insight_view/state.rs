@@ -28,6 +28,8 @@ impl InsightView {
             task_tick_running: false,
             // 与设置页默认一致（50 MB）；宿主装配时经 `apply_insight_prefs` 覆盖
             fetch_budget_mb: 50,
+            // 与设置页默认一致（5 万 / 1 万）；宿主装配时经 `apply_insight_prefs` 覆盖
+            sample_limits: crate::model::SampleLimits::default(),
             sample_notice: None,
             sample_identity: None,
             insight_set: Vec::new(),
@@ -294,6 +296,11 @@ impl InsightView {
         self.scope
     }
 
+    /// 自动档两个阈值的当前值（文案与取数下发都读它，弱口令别处不再各自读常量）。
+    pub fn sample_limits(&self) -> crate::model::SampleLimits {
+        self.sample_limits
+    }
+
     /// 宿主装配 / 设置变更时推送洞察偏好（对应设置页 `insight.*`）。
     ///
     /// `insight` 不依赖 `settings`（依赖只向下），设置值由宿主读取后转发到这里；
@@ -303,17 +310,24 @@ impl InsightView {
         status_usage: bool,
         work_set_limit: usize,
         fetch_budget_mb: i64,
+        auto_full_max_rows: i64,
+        auto_sample_rows: i64,
         cx: &mut Context<Self>,
     ) {
         tracing::info!(
             status_usage,
             work_set_limit,
             fetch_budget_mb,
+            auto_full_max_rows,
+            auto_sample_rows,
             "【探针】洞察设置项变更（宿主转发 prefs）"
         );
         self.status_usage = status_usage;
         self.work_set_limit = work_set_limit;
         self.fetch_budget_mb = fetch_budget_mb.clamp(1, 4096);
+        // 夹取与兜底统一交给 `SampleLimits`（0 / 负数回默认档）
+        self.sample_limits =
+            crate::model::SampleLimits::from_settings(auto_full_max_rows, auto_sample_rows);
         if !status_usage {
             self.memory = None;
         } else {
@@ -652,10 +666,15 @@ impl InsightView {
     /// `SOURCE_SAMPLE_LIMIT`——那会在用户选 1000 行或百分比时给出错误读数。
     /// `None` = 本次会话还没确认过探查配置（按默认值说明）。
     pub fn sample_amount_label(&self) -> String {
-        use crate::service::persistence::{AUTO_FULL_MAX_ROWS, AUTO_SAMPLE_ROWS};
+        // 口径文案要说「当时用的那一档阈值」：确认过的配置自带一份，没确认过就用设置值
+        let limits = self
+            .last_probe_config
+            .as_ref()
+            .map_or(self.sample_limits, |c| c.sample_limits);
         match self.last_probe_config.as_ref().map(|c| &c.amount) {
             Some(crate::model::ProbeAmount::Auto) => format!(
-                "自动（{AUTO_FULL_MAX_ROWS} 行内全量，超出取 {AUTO_SAMPLE_ROWS} 行）"
+                "自动（{} 行内全量，超出取 {} 行）",
+                limits.full_max_rows, limits.sample_rows
             ),
             Some(crate::model::ProbeAmount::Full) => "全量（不设 LIMIT）".to_string(),
             Some(crate::model::ProbeAmount::RowCount(n)) => format!("前 {n} 行"),

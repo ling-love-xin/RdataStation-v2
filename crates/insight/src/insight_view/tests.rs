@@ -1965,22 +1965,34 @@ fn apply_insight_prefs_updates_fields(cx: &mut TestAppContext) {
         assert!(view.status_usage);
         assert_eq!(view.work_set_limit, 30);
         assert_eq!(view.fetch_budget_mb, 50, "传输预算默认 50 MB");
+        assert_eq!(view.sample_limits().full_max_rows, 50_000, "自动档小表上限默认 5 万");
+        assert_eq!(view.sample_limits().sample_rows, 10_000, "自动档采样行数默认 1 万");
     });
     // 宿主装配时用真实设置覆盖
     cx.update(|_window, cx| {
-        view.update(cx, |view, cx| view.apply_insight_prefs(false, 0, 200, cx));
+        view.update(cx, |view, cx| {
+            view.apply_insight_prefs(false, 0, 200, 200_000, 20_000, cx)
+        });
     });
     view.read_with(cx, |view, _| {
         assert!(!view.status_usage);
         assert_eq!(view.work_set_limit, 0, "0 = 不提示");
         assert_eq!(view.fetch_budget_mb, 200, "宿主转发的预算要落字段");
+        assert_eq!(view.sample_limits().full_max_rows, 200_000);
+        assert_eq!(view.sample_limits().sample_rows, 20_000);
     });
-    // 越界值按合法区间夹住（设置页已限 1–4096，这里兜底转发路径）
+    // 越界值按合法区间夹住（设置页已限额，这里兜底转发路径）
     cx.update(|_window, cx| {
-        view.update(cx, |view, cx| view.apply_insight_prefs(true, 30, 0, cx));
+        view.update(cx, |view, cx| view.apply_insight_prefs(true, 30, 0, 0, -1, cx));
     });
     view.read_with(cx, |view, _| {
         assert_eq!(view.fetch_budget_mb, 1, "0 按 1 MB 兜底，不会变成「永不暂停」");
+        assert_eq!(
+            view.sample_limits().full_max_rows,
+            50_000,
+            "坏值回默认档，不把取数卡死"
+        );
+        assert_eq!(view.sample_limits().sample_rows, 10_000);
     });
 }
 

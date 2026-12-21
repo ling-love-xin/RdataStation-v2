@@ -6,7 +6,7 @@
 use duckdb::Connection;
 use engine::analysis::mount::MountSpec;
 use engine::duckdb::federation::registry::FederatedSource;
-use rds_insight::model::{ProbeAmount, ProbeColumns, ProbeConfig, ProbeSampleMode};
+use rds_insight::model::{ProbeAmount, ProbeColumns, ProbeConfig, ProbeSampleMode, SampleLimits};
 use rds_insight::service::persistence::{sample_federated_sources, FederatedSampleEntry};
 
 fn config() -> ProbeConfig {
@@ -17,6 +17,7 @@ fn config() -> ProbeConfig {
         filter: None,
         seed: None,
         fetch_budget_mb: None,
+        sample_limits: SampleLimits::default(),
     }
 }
 
