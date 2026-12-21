@@ -260,20 +260,44 @@ BOOL → 1, INT2/INT4 → 2, INT8 → 3, FLOAT4 → 4, FLOAT8 → 5, BYTEA → 6
 | 形态 | 实体 | 适用 | 读法 |
 |---|---|---|---|
 | **内存档** `RowSource::Memory` | 进程堆里的 `Vec<Vec<CellValue>>` | 小结果（≤ 96 MiB） | 直接索引 |
-| **表档** `RowSource::Spill` | 本地 DuckDB 临时表 `tmp_q_*` | 大结果 | SQL（`rows_at` 按区间读） |
+| **表档** `RowSource::Spill` | 本地 DuckDB 临时表（Query 档，表名**无前缀**） | 大结果 | SQL（`rows_at` 按区间读） |
 
 **单份权威**：同一份结果只存在一处。切档 = 把内存里那份**搬过去并释放**，不是内存一份、表里再一份。否则 100 万行会同时占两份内存，比不落表还糟。
 
 **为什么要分两档**：1,000,000 行 × 107 列 ≈ 3 GB，全放堆里会把进程拖死（对比 DBeaver 1 GB 堆在约 4.3 万行就 OOM）。落表之后，翻页、排序、聚合、导出都从表读，还能直接给分析引擎做后续计算。
 
-**当前缺口（#10）**：`try_spill` 是在 `entry_of` 末尾调的（`entry.rs:821-843`）——**数据已经全部取进内存了才搬**。这意味着 96 MiB 阈值只在"峰值之后"生效，峰值仍然是全量。必须前移成"取数中累计字节超阈值就切档，后续页直接写表"。
+**当前缺口（#10）**：`try_spill` 是在 `entry_of` 末尾调的（`entry.rs:827-865`），`spill_if_large` 也是在 `service.execute` 返回**之后**才判（`editor_ports/sql.rs:219-223`）——两处都是**数据已经全部取进内存了才搬**。96 MiB 阈值只在"峰值之后"生效，峰值仍然是全量。修法见 §3.6.1。
+
+#### 3.6.1 惰性切档（2026-12-21 口径修正）
+
+**建表时机 = 第一次需要 evict 的那一刻**，不是"首批"，不是"取数结束"，也不是任何固定时间点。理由只有一条：内存够就不必建表（建表零收益）；内存不够才必须丢，丢了才需要那张表给它回读。所以表只在"丢"这件事发生的那一刻才有存在理由。
+
+| 问题 | 答案 | 依据 |
+|---|---|---|
+| 首批就要建表吗 | **不要** | 小/中结果永远不建表；首批建表让每一份结果白付一次写入，且首屏从此要等"建表写完" |
+| 那什么时候建 | 累计估算字节**第一次超预算**时 | 那一刻才需要 evict，才需要回读 |
+| 建完怎么继续 | 把内存里已有的行**一次灌入**表、释放内存，之后每批只灌表 | 单份权威（本节开头） |
+| 一直没超预算 | 一辈子不建表，`Rows` 就是全部 | 绝大多数查询走这条 |
+
+**代价（必须认）**：超预算那一刻要把已抓的 N 行搬进表，是一次 O(N) 写入（96 MiB 预算下约几百毫秒）。这是把成本从"每次查询的首屏"挪到"只有大结果的中途"；要缩短就把预算调小（8–16 MiB，N 降到几万行量级），代价是更早建表。
+
+落点三条：
+
+1. `RowSource::append` 的 `Memory` 分支累加估算字节（每批 O(1)，比今天"全量一次算"更便宜），超预算就地触发 `spill_rows` 并转 `Spill` 档；
+2. `RowSource::for_entry`（`source.rs:71-100`）与 `spill_if_large`（`editor_ports/sql.rs:238-281`）**降为收尾兜底，不删**（防漏判）；
+3. 顺带修掉一处已记录的卡顿：`editor_ports/sql.rs:261-262` 自己写着"留给 UI 线程上的 `ResultEntry::try_spill` 同步灌 DuckDB——取全量落地时的那一下卡顿正是它"。触发点挪进 `append` 后，这一下发生在取数线程上，UI 不再卡。
+
+**没采纳的两条**：
+
+- **首批建表**：让每一份结果（含几十行的小结果）都付建表 + 一次写入，首屏从此依赖"建表写完"，还把引擎可用性变成**全部**结果集的前置条件。2026-12-21 否决。
+- **不攒 `CellValue`、改攒驱动原样 Arrow 批**：阈值点可 `create_from_batches` 零拷贝直灌（K5a 已备），能免掉那一下 O(N) 搬运；但要求渲染按窗口从 Arrow 批 decode，`CellValue` 全族路径要改道，属独立一刀，不与本节混做。
 
 **K5a 已落地（2026-12-04）——先把"落表这一跳"修成不失真、不攒行**：
 
 | 层 | 落点 | 口径 |
 |---|---|---|
 | 建表 + 灌数 | `DuckDbService::create_temp_table_from_batches_typed(conn, batches, columns, types, owner)`（`duckdb_service.rs`） | 列名 / 列类型取驱动直报（`types` 走 `duckdb_decl` 翻译）；`types` 为空或长度对不上批的列数 → **整份**退回 Arrow 推断，不逐列猜；灌数走 `Appender::append_record_batch`，不经 JSON、不经 `Vec<Vec<CellValue>>` |
-| 结果集原语 | `ResultSpill::create_from_batches(columns, types, batches, owner)`（`analysis/result_set.rs`） | 建表即登记 `tmp_q_`，回收仍走 `drop_table` / TTL / 按来源清理 |
+| 结果集原语 | `ResultSpill::create_from_batches(columns, types, batches, owner)`（`analysis/result_set.rs`） | 建表即登记为 `TempTableSource::Query`（owner = `process`，表名**无前缀**）；回收仍走 `drop_table` / TTL / 按来源清理 |
 | 验收 | `crates/engine/tests/spill_from_arrow_batches.rs`（3 项） | Arrow 侧 `Utf8` + 驱动说 `numeric(10,2)`/`bytea` → 表里就是 `DECIMAL(10,2)`/`BLOB`；列名换成驱动报的名字；类型清单长度不对 → 整份退 Arrow；落表登记进清理面 |
 
 **K5 本体已落地（2026-12-04）——阈值判定前移 + 回执能说"数据在表里"**：
@@ -287,7 +311,7 @@ BOOL → 1, INT2/INT4 → 2, INT8 → 3, FLOAT4 → 4, FLOAT8 → 5, BYTEA → 6
 | 边界 | `owner` 为空（导出重查、退化端口）**不落表** | 没有主人就没有人清场，宁可不落 |
 | 验收 | `crates/app/tests/k5_large_result_spill.rs`（4 项） | 过阈值 → 载荷清空且行数照报；无主人不落；阈值内零变化；`entry_of` 认领成 Spill 源 |
 
-**还没做的两项**：① 边取边写（今天仍是"取完这一页之后落表"，不是"取第二页时直接写表"——首屏 500 行本身不会触发阈值，触发的是"取全部"；要再省，需要把落表挪进取数循环，属 K5 后续）；② 导出重查（`refetch_full`）的**文本三档**（JSON / INSERT / SQL Updates / WHERE）仍是整份读回内存再编码——CSV 与 Parquet / XLSX 已改由 DuckDB `COPY` 写盘（见下）。
+**还没做的两项**：① 边取边写（今天仍是"取完这一页之后落表"，不是"取第二页时直接写表"——首屏 500 行本身不会触发阈值，触发的是"取全部"；要再省，需要把落表挪进取数循环，**已升为 K10a / §3.6.1 惰性切档**）；② 导出重查（`refetch_full`）的**文本三档**（JSON / INSERT / SQL Updates / WHERE）仍是整份读回内存再编码——CSV 与 Parquet / XLSX 已改由 DuckDB `COPY` 写盘（见下）。
 
 **② 的进展（K5-②，2026-12-05）**：导出不再自研编码器，**复用 DuckDB `COPY`**。
 
@@ -306,6 +330,31 @@ BOOL → 1, INT2/INT4 → 2, INT8 → 3, FLOAT4 → 4, FLOAT8 → 5, BYTEA → 6
 
 - 结果集只持有 `source` + 列 + 键 + 来源描述（conn_id / sql / 取数时刻），不持有 `EditorSession`；
 - 每文档最多 5 份结果集，超出按 LRU 释放最旧一份（释放 = 丢 `source`，Spill 档同时 drop 临时表）。
+
+### 3.7 分析桥接（结果集 → `rds_tmp`）
+
+**定义**：把一份**已经在结果集里**的数据写进分析引擎的 `rds_tmp`，供后续 SQL（聚合 / 联邦 / 二次分析）使用。这一跳与"驱动 → 结果集"（取数）是两条不同的路，别混：取数是从源库上行，桥接是从结果集下行。
+
+**现状三条（按代码核对）**：
+
+| # | 事实 | 位置 | 问题 |
+|---|---|---|---|
+| 1 | `request_for` 取 `entry.materialized_rows()`，即"已抓到的行" | `result_panel/src/analysis.rs` | 「全量」名不副实：`has_more` 为真时也只搬已抓部分 |
+| 2 | `run_analysis` 既不检查 `has_more`，也不先续取到底 | `app/src/editor_result_actions.rs:1154` | 用户以为在分析全量，实际在分析前 500 行 |
+| 3 | `materialize_cells` 只看 `CellValue` 六态推 Arrow 列类型 | `engine/src/analysis/result_set.rs` | `numeric` / `date` / `timestamptz` 建成 `VARCHAR`，`sum()` / 比较语义与源库不一致，且会固化进再从该表导出的文件 |
+
+**失真根因只有一处，不在分析引擎**：类型事实其实没丢——驱动直报的原话类型名存在 `ResultEntry.column_types`（`ColumnType{name, kind}`，`fetch.rs:318` 注明 Arrow 中间态塌 `Utf8` 不可当类型事实）。网格只用它做显示；排序 / 筛选 / 分组下发源库 SQL，不用它；**导出用它**（`editor_result_io.rs::cast_target`，`COPY` 前 `CAST`，放不下退 `VARCHAR`，不静默舍入）。**只有桥接不用它**——`materialize_cells` 没拿到 `column_types`，于是按值反推。修法与导出同构：把 `column_types` 传下去，按声明类型建表。
+
+**还有一趟白搬（分析档）**：加速 / 联邦查询在 DuckDB 里算完，结果**又被搬回 Rust**（`QueryOutcome` 带 rows）再显示；用户对这份结果再点分析，`run_analysis` 又 `materialized_rows()` 桥接一遍——同一份数据在 DuckDB → Rust → DuckDB 走了两趟。正确形态：分析档直接 `CREATE TABLE … AS (…)`，结果集只 `adopt` 表名，**零搬运**。
+
+**与 §3.6「驻留形态」的关系**：§3.6 说的是"数据住哪儿"，本节说的是"数据要不要搬家"。桥接之所以存在，唯一原因是**结果集主存储不在引擎里**（`Memory` 是默认档）；§3.6.1 的惰性切档把大结果天然落到表上之后，桥接退化成"表 → 表"的一次 `CREATE TABLE AS`，不再是"行 → 表"的搬运。
+
+**已拍板口径**：
+
+1. `rds_tmp` 的「全量」= **源库那条 SQL 的全部行**，不是"结果集已抓到的行"；单开一条任务化路线（任务窗口：id / 阶段 / 进度 / 可取消），不阻塞编辑器会话；失败时那份已抓结果原地不动。
+2. 只有**源库档**需要任务化（它是分页的）；分析档 DuckDB 一次给全部，直接建表。
+3. 结果集标题栏只留 **源库 / 分析** 两档（加速、联邦、本地二次分析都归「分析」）；`ExecChannel` 三档不动，另加 `origin() -> Source | Analysis` 投影。
+4. 导出与桥接共用同一套"驱动类型 → DuckDB 声明类型"翻译（`cast_target` / `duckdb_decl`），不另写一套。
 
 ---
 
@@ -362,7 +411,7 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 | **K2** ✅ | 拔游标：删 `cursor_session` 优先 + `fetch_via_cursor` + PG 实现；能力表 `server_cursor=false` | `fetch_exec.rs:383`、`postgres_native.rs`、`fetch.rs:162` | PG 首屏 `scanned≈500`，耗时与 200 行档同量级 |
 | **K3** ✅ | 窗口 SQL：顶层 ORDER BY 提到**外层**（与 LIMIT 同一句），不留在会被优化的内层；**原句自带顶层 LIMIT 时拒绝套窗口**（整取 + 客户端切行）；外提后列名不解析（`ORDER BY` 引用非输出列）→ 回落客户端跳行。拼装下沉到 `rds_sql::rewrite_as_window` | `sql_service.rs` `window_segment`、`rds-sql/src/filter.rs` | 单测：内层 `SELECT` 里没有 ORDER BY；用户 `LIMIT 10` 不被窗口放大 |
 | **K4** ✅ | 事务内取数走窗口 SQL：`tx.query(window_sql(...))`，`after_row` 作 OFFSET，自造 `Applied` 让界面知道还能不能翻；行锁语句不套窗口 | `sql_service.rs` 事务分支 | 事务内首屏 500 行、可续页、顺序正确 |
-| **K5a** ✅ | Arrow 批直接落表（不攒行、不失真）：`create_temp_table_from_batches_typed` 按驱动直报建表 + `ResultSpill::create_from_batches` | `duckdb_service.rs`、`analysis/result_set.rs`、`engine/tests/spill_from_arrow_batches.rs` | `numeric(10,2)`/`bytea` 落成 `DECIMAL(10,2)`/`BLOB`；类型清单长度不符整份退 Arrow；落表登记进 `tmp_q_` 清理面 |
+| **K5a** ✅ | Arrow 批直接落表（不攒行、不失真）：`create_temp_table_from_batches_typed` 按驱动直报建表 + `ResultSpill::create_from_batches` | `duckdb_service.rs`、`analysis/result_set.rs`、`engine/tests/spill_from_arrow_batches.rs` | `numeric(10,2)`/`bytea` 落成 `DECIMAL(10,2)`/`BLOB`；类型清单长度不符整份退 Arrow；落表登记进 Query 档（无前缀）清理面 |
 | **K5** ✅ | 大结果落表：阈值前移（`spill_if_large` 在物化之前判 Arrow 字节）+ 回执增 `ExecMeta.spill` / `TableData.reported_rows`，面板认领成 Spill 源不再搬一遍 | `editor_ports/sql.rs`、`editor/model/result.rs`、`editor_result.rs`、`entry.rs`、`engine/analysis/result_set.rs` | 过阈值 → 载荷清空 + 行数照报；无主人不落；`k5_large_result_spill` 4 项全绿 |
 | **K5b** ✅ | 类型元数据改为驱动直报：`Page.column_types` → `QueryResult.column_types`，不再从 Arrow 反推；落表 DDL 加"驱动原话 → DuckDB"翻译层，裸十进制按值定标 | `driver/src/fetch.rs`、四库 `execute_paged`/`query`、`shared/models.rs`、`engine/duckdb/temp_table/types.rs`、`result_panel/store/source.rs` | 四库真机类型矩阵全绿；`SELECT SUM(金额)` 在落表后直接可算；50 位整数落文本不截断 |
 | **K5d** 🔶 | 导出参数弹窗（不自研编码器，参数全量开放给 DuckDB `COPY`）。**K5d-1 ✅（2026-12-05）**：`ExportDialog` 为 CSV / Parquet / JSON / XLSX 各留一份草稿（切页签只换"看哪一份"，已改值不丢、互不污染）+ 依赖禁用判定（`compression_level` 只跟 zstd、首/尾缀要求无表头、分区路径要先给分区列…）+ 两级校验（`validate` 查路径/扩展名，`validate_options` 只查参数——弹窗确认那一刻还没选路径）+ `preview()` 与真实 `copy_fragment()` 同序（通用组在前、格式组在后）。**K5d-2 ✅（2026-12-05）**：`ExportDialogView`（GPUI）——文本参数走 `InputState` + `InputEvent::Change` 实时回写草稿，底部逐字显示将执行的 `COPY`；确认 = `collect_all` 兜底收值 → `validate_options` → `settings()` → 回调；`ResultRequest::Export` 的 CSV 分支改为先弹窗，确认后仍走 `export_result`（保存对话框与写盘不挪）。**K5d-2b ✅（2026-12-05）**：四档页签（CSV / Parquet / JSON / XLSX）——切页只换"渲染哪一组"，四档输入框开窗时一次建好、草稿各存一份；Parquet 开放压缩 7 档、行组字节、V1/V2、布隆过滤器开关（更多里放压缩级别与误判率），JSON 开放数组/NDJSON、压缩三档、日期与时间戳格式，XLSX 只开放表头；`ResultRequest::Export` 对 `DIALOG_FORMATS` 四档统一开窗。**K5d-3 ✅（2026-12-05）**：目录形态（分区 / 多文件）——workbench 新增 `ExportDirPort` / `ExportDirSlot`（注入 `rfd::pick_folder`），宿主 `EditorResultHost::export_target_path` 按 `writes_multiple_files()` 分叉：目录形态弹文件夹框并把路径补成 `/` 结尾（DuckDB 靠末尾分隔符认目录，不补会把目录名写成同名文件），单文件仍走 `ExportPathPort`；弹窗「更多参数」新增输出形态组（分区列 = 结果集表头按钮、每线程一文件、每文件上限、命名模式、分区路径、分区列落盘、已存在文件四档、写前排序），结果集表头经 `open(format, columns, …)` 传进弹窗当分区列候选。**K5d-3d ✅（2026-12-05）**：Parquet 长尾六参补齐 UI——行组行数、每文件行组数、数据页大小、字典上限（0 = 关字典编码）、列 `field_id`、脚注键值（后两个是表达式级参数，原样拼进选项表）+ INT96 时间戳开关 + `isAdjustedToUTC` 三档（AUTO 写回 `None` = 不传参）。**K5d-3e ✅（2026-12-05）**：通用长尾三参——`PRESERVE_ORDER` / `USE_TMP_FILE` 做成三态（跟随配置 / 是 / 否，`None` 与 `Some(false)` 语义不同）、`FILE_EXTENSION` 文本，并补「行组大小只在保留顺序 = 否时生效」的联动提示。**待做**：XLSX 版式细化（列宽/样式/多 sheet）按用户决定暂缓；弹窗仍只有编译 + 规则层单测，无真机点击验证（headless 点不到 dialog 层） | `result_panel/src/export/dialog.rs`、`app/src/export_dialog_view.rs`、`app/src/editor_result_actions.rs`、`app/src/editor_result_io.rs`、`workbench/src/editor_seam.rs` | `export::dialog` 11 项全绿；`cargo check -p rds-app --lib` 干净；`workbench ui_contract` 9 项全绿；弹窗预览与 `copy_fragment()` 逐字一致 |
@@ -370,8 +419,9 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 | **K7** ✅ | 深翻闸门（`after_row ≥ 10,000` 即停并指路）+ 状态栏口径改正（`Stable` 不再谎称跨页稳定） | `sql_service.rs`、`app/src/editor_result_view.rs` | 翻到第 21 页停并给提示；状态栏显示已取/是否还有更多 |
 | **K8** 🔶 | 写回：整批事务（`run_atomic`：begin → 整段执行 → commit，失败 rollback）与 affected 校验（`per_line` + 影响 0 行 → 冲突）**原本已有**；本次补**乐观锁**——UPDATE 的 WHERE 在键条件后接每一格的旧值（真 NULL 写 `IS NULL`，因为 `= NULL` 永不成立）。两人同改一格时，后写的那条影响 0 行、面板标冲突，不静默覆盖。**待做**：参数绑定——要给 `driver::Database` 与 `SqlGateway` 加 `params` 口，跨三层，独立工程 | `result_panel/src/changes.rs`、`editor/services/src/sql/executor.rs` | 键不唯一 → 拒绝；无键结果集无写入口；旧值守卫不成立 → 影响 0 行 |
 | **K9** 🔶 | 写回后回读刷新。**K9a ✅（2026-12-05）**：新请求 `ResultRequest::RefreshAfterCommit`——写回回执 `ok && marked` 时执行泵向该文档宿主发一次，规划路径与「取消排序」同一条：拿 `origin_sql`（不是 `entry.sql`，后者可能已包排序/筛选层）重跑、`Replace` 原位替换、offset 归零（写回可能改行位置）、`show_sql: false` + 提示「写回成功，已重新读取结果」。没留原句 → 如实拒绝并让用户手动重跑。**待做**：K9b 失败标「已过期」——重跑本身失败时，已标 committed 的格要改成 stale 并显示原因（要 `ChangeSet` 加 `mark_stale` 一态）。**已知缺口**：删除标记在提交后保留（`record_commit` 注释），叠加层仍显脏，等 K9b 一并收 | `editor_exec_pump.rs`、`editor_result_exec.rs`、`ports.rs` | `editor_commit_refresh` 3 项 + `editor_result_edit` 11 项 + `editor_exec_pump` 14 项全绿 |
+| **K10** 🔶 | 结果集驻留收口（§3.6.1 + §3.7）。**K10a 惰性切档**：`RowSource::append` 的 `Memory` 分支累加估算、超预算就地 `spill_rows` 转 `Spill`，`for_entry` / `spill_if_large` 降为收尾兜底。验收：未超预算永不建表（全程 `RowSource::Memory`）、中途超预算逐格一致、切档后 append 只灌表不进内存。**K10b 桥接保真**：把 `column_types` 传进 `materialize_cells`，按声明类型建表（对齐 `cast_target`）。验收：`numeric(10,2)` 桥接后是 `DECIMAL(10,2)`、`SUM(金额)` 与源库同值。**K10c 分析档零搬运**：分析 SQL 直接 `CREATE TABLE … AS (…)`，`QueryOutcome` 不再带 rows，结果集 `adopt` 表名。验收：同一结果连续分析两次不出现"回 Rust 再建表" | `result_panel/src/store/source.rs`、`engine/src/analysis/result_set.rs`、`app/src/editor_result_analysis.rs`、`app/src/editor_result_actions.rs` | 三条验收见左；`cargo test -p rds-result-panel` + `-p rds-app` 全绿 |
 
-依赖：K3 → K4；K1 → K8（写回要挂会话事务）；K5 独立；K6 依赖 K3。
+依赖：K3 → K4；K1 → K8（写回要挂会话事务）；K5 → K10（落表零件）；K6 依赖 K3。
 
 **每刀的前置**：`cargo check -p <crate>` 通过 + 该 crate 测试通过 + 不碰工作区里他人未提交文件。
 
@@ -387,10 +437,13 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 6. 写回：制造键不唯一 → 拒绝；制造第 3 条失败 → 前 2 条不存在；
 7. 关 tab 有未提交事务 → 必须弹确认，不静默回滚；
 8. 断线：结果集仍在，会话标 Broken，重连后新查询可用。
+9. **惰性切档**：1,000 万行取全，进程峰值内存 < 128 MiB，且未超预算的结果集全程命中 `RowSource::Memory`（零建表）；
+10. **桥接保真**：`numeric(10,2)` 列桥接进 `rds_tmp` 后是 `DECIMAL(10,2)`，`SELECT sum(...)` 与源库同值；`timestamp with time zone` 不塌成文本；
+11. **分析档零搬运**：同一结果连续分析两次，只多一张表，不出现"回 Rust 再建表"的重复搬运。
 
 ---
 
-## 7. 已拍板（2026-12-04）
+## 7. 已拍板（2026-12-04，2026-12-21 增补 6/7）
 
 | # | 决策 | 落点 |
 |---|---|---|
@@ -399,6 +452,8 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 | 3 | **深翻闸门 = 20 页 / 10,000 行** | §3.4 |
 | 4 | **类型失真**：判定为"驱动转 Arrow 时压平成 Utf8"。修法按 §3.5：驱动直报 `db_type` + `CellValue` 补 `Decimal/Date/Time/Timestamp` 变体；Arrow 降为可选加速，不参与类型判定 | §3.5 类型一节、K5b |
 | 5 | **写回并发**：默认乐观锁（`WHERE 键 = ? AND 旧值 IS NOT DISTINCT FROM ?`），冲突报"该行已被他人修改" | §4.2 |
+| 6 | **切档时机 = 首次需要 evict**（惰性建表）：不首批建表、不在取数结束后才搬；Rust 侧只留窗口。首批建表已否决 | §3.6.1、K10a |
+| 7 | **`rds_tmp` 的「全量」= 源库 SQL 全部行**，单开任务化路线（任务窗口、可取消、不阻塞会话）；结果集标题栏只留 源库 / 分析 | §3.7、K10c |
 
 `-1 = 全部获取` 的额外约束（必须在实现时守住）：
 
