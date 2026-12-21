@@ -429,6 +429,11 @@ pub struct InsightView {
     /// 「阶段 / 进度 / 取消令牌」这些结构化事实，供任务窗口与状态栏读取。
     /// 统一形态见 `shared::task`；EDA 评估仍用自己的 `TableEvalProgress`。
     pub(crate) active_task: Option<shared::task::TaskHandle>,
+    /// 加载期重绘轮询是否在跑（`set_active_task` 起一次，任务终态时自行退出）。
+    ///
+    /// 任务状态躺在 `TaskHandle` 的共享锁里，取样线程在后台 executor 上阻塞，
+    /// **变化不会自己驱动重绘**——没有这个 tick，「等待确认」的三按钮永远等不到那一帧。
+    pub(crate) task_tick_running: bool,
     /// 已洞察表集合（中间工作页 `opened` 的快照，宿主经 [`Self::set_insight_set`] 推送）。
     ///
     /// 集合是**会话级管理**（可对比 / 关系排查 / 归档），独立于当前目标的下钻——

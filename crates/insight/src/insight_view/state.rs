@@ -25,6 +25,7 @@ impl InsightView {
             open_schema_sections: [true; SchemaSection::ALL.len()],
             loading_note: None,
             active_task: None,
+            task_tick_running: false,
             insight_set: Vec::new(),
             set_multi: false,
             selected_tables: std::collections::HashSet::new(),
@@ -571,12 +572,44 @@ impl InsightView {
     ///
     /// 与 [`set_loading_note`](Self::set_loading_note) 分工：文案是给人看的一句话，
     /// 句柄是可查询的结构化状态（阶段 / 进度 / 取消令牌）。两者由 jobs 在同一拍更新。
+    ///
+    /// 绑定非空句柄时顺带起一个 150 ms 的重绘 tick：任务状态是共享锁里的值，
+    /// 谁也不会在它变化时调 `notify`（取样线程阻塞在后台 executor 上），
+    /// 没有 tick 就看不到「已取 N 行」与「等待确认」的按钮。任务落终态后 tick 自行退出。
     pub fn set_active_task(
         &mut self,
         task: Option<shared::task::TaskHandle>,
         cx: &mut Context<Self>,
     ) {
+        let started = task.is_some();
         self.active_task = task;
+        if started && !self.task_tick_running {
+            self.task_tick_running = true;
+            cx.spawn(async move |this, cx| loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(150))
+                    .await;
+                let alive = this
+                    .update(cx, |this, cx| {
+                        let alive = this
+                            .active_task
+                            .as_ref()
+                            .is_some_and(|task| !task.state().is_terminal());
+                        if alive {
+                            cx.notify();
+                        } else {
+                            // 句柄仍由 jobs 清（它要保留完成态给任务窗口），这里只退订轮询
+                            this.task_tick_running = false;
+                        }
+                        alive
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    break;
+                }
+            })
+            .detach();
+        }
         cx.notify();
     }
 

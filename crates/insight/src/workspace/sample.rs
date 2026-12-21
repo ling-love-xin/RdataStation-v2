@@ -489,8 +489,107 @@ impl super::InsightWorkspacePanel {
                     .with_size(Size::Small)
                     .w_full(),
             )
+            .when_some(self.render_fetch_await(cx, theme), |this, card| {
+                this.child(card)
+            })
             .when_some(info, |this, info| this.child(info))
             .child(skeleton(theme))
+    }
+
+    /// 取数超预算的暂停卡（D4 的界面出口）：一句问话 + 三个决定按钮。
+    ///
+    /// 执行方停在 [`shared::task::TaskState::AwaitingInput`] 上每 50 ms 轮询答案，
+    /// 这里只投递 [`shared::task::ContinueDecision`]：半成品清理仍归执行方，
+    /// 界面不碰数据、也不自己改任务状态（重绘由 `InsightView` 的加载期 tick 驱动）。
+    fn render_fetch_await(&self, cx: &Context<Self>, theme: &Theme) -> Option<Div> {
+        let colors = theme.colors;
+        let view = self.view.read(cx);
+        let task = view.active_task()?.clone();
+        let shared::task::TaskState::AwaitingInput(ask) = task.state() else {
+            return None;
+        };
+        let view = self.view.clone();
+        let decide = |id: &'static str,
+                      label: &'static str,
+                      decision: shared::task::ContinueDecision,
+                      primary: bool| {
+            let task = task.clone();
+            let view = view.clone();
+            let mut button = Button::new(id).label(tr(label)).on_click(move |_, _, app| {
+                task.answer(decision);
+                // 按钮点完立即失效（状态要等执行方下一次轮询才翻，别留可连点的窗口）
+                view.update(app, |_, cx| cx.notify());
+            });
+            if primary {
+                button = button.primary();
+            }
+            button
+        };
+        Some(
+            div()
+                .v_flex()
+                .w_full()
+                .gap_2()
+                .p_2()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(colors.warning)
+                .bg(colors.popover)
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Icon::new(IconName::CircleAlert)
+                                .with_size(Size::Size(
+                                    theme.font_size * ui::INSIGHT_INLINE_ICON_SIZE,
+                                ))
+                                .text_color(colors.warning),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_sm()
+                                .text_color(colors.foreground)
+                                .child(ask.question.clone()),
+                        ),
+                )
+                .when_some(ask.note.clone(), |this, note| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(colors.muted_foreground)
+                            .child(note),
+                    )
+                })
+                .child(
+                    div()
+                        .h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap_2()
+                        .child(decide(
+                            "insight-fetch-await-cancel",
+                            "取消",
+                            shared::task::ContinueDecision::Cancel,
+                            false,
+                        ))
+                        .child(decide(
+                            "insight-fetch-await-stop",
+                            "就到这里",
+                            shared::task::ContinueDecision::StopHere,
+                            false,
+                        ))
+                        .child(decide(
+                            "insight-fetch-await-continue",
+                            "继续拉完",
+                            shared::task::ContinueDecision::Continue,
+                            true,
+                        )),
+                ),
+        )
     }
 
     /// 列目标画像：复用列画像四区版式（宽版）。

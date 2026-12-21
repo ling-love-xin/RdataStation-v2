@@ -2029,3 +2029,39 @@ fn reprobe_keeps_profile_until_table_rebuilt(cx: &mut TestAppContext) {
         events.borrow()
     );
 }
+
+/// D4 等待确认：任务停在 `AwaitingInput` 时视图侧读得到问句与说明，
+/// 界面三出口与执行方共用同一投递口（答案只被取走一次）。
+#[gpui_kit::test]
+fn awaiting_task_surfaces_question_and_takes_answer(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|_window, cx| InsightView::new(cx));
+    let task = shared::task::TaskHandle::new();
+    task.set_running(shared::task::TaskProgress::new("取样"));
+    task.ask(
+        shared::task::AwaitInput::new("源库扫描已超过传输预算（50 MB），还要继续吗？")
+            .with_note("已取 120000 行。继续拉完可能较慢并占更多内存。"),
+    );
+    cx.update(|_window, cx| {
+        view.update(cx, |view, cx| view.set_active_task(Some(task.clone()), cx));
+    });
+    view.read_with(cx, |view, _| {
+        match view.active_task().expect("任务句柄应已绑定").state() {
+            shared::task::TaskState::AwaitingInput(ask) => {
+                assert!(ask.question.contains("传输预算"), "问句要说明预算口径");
+                assert!(
+                    ask.note.as_deref().unwrap_or_default().contains("已取"),
+                    "说明里要给出已取行数"
+                );
+            }
+            other => panic!("应停在等待确认，实际 {other:?}"),
+        }
+    });
+    // 回答只采纳一次：界面点一次，执行方取一次，之后不能重复取
+    assert!(task.answer(shared::task::ContinueDecision::StopHere));
+    assert_eq!(
+        task.take_answer(),
+        Some(shared::task::ContinueDecision::StopHere)
+    );
+    assert_eq!(task.take_answer(), None, "答案不得被重复取走");
+}
