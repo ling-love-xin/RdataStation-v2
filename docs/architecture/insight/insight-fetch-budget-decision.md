@@ -337,3 +337,23 @@ cargo check --workspace --all-targets -j 2
 **验证**：`rds-shared` **113 passed**（+4）、`rds-engine` **543 passed**、`rds-insight` **268 passed**（+2）、`rds-workbench` **350 passed**、`rds-settings` **63 passed**；`cargo check --workspace --all-targets` Finished。
 
 **尚未做（按 §7）**：D6（`Auto` 档 + 100 行兜底 + 下限提示）、D7（快照采样身份 + 截断标记）、D8+D9+D12（保护名单上限、寿命明示、核对「一张表一套管理」）。
+
+### 2026-12-22 — 第 4 步（D6：自动档 + 100 行下限 + 提示）已完成
+
+| 刀 | 落点 | 形态 |
+| --- | --- | --- |
+| 4a 口径判定收进引擎 | `model/probe.rs`、`service/persistence.rs` | `ProbeAmount::Auto`（**默认档**，`sample_default()` 从 `RowCount(500)` 改过来）；`plan_engine_sample(config, rows)` 成为**唯一判定点**，输入是「进入引擎那份数据的真实行数」，输出 `SamplePlan{clause, notice}`；`AUTO_FULL_MAX_ROWS = 50_000` / `AUTO_SAMPLE_ROWS = 10_000` / `PERCENT_MIN_ROWS = 100` 三个常量带理由注释 |
+| 4b 两条路都按真实行数判 | `service/persistence.rs` | 源库路径：扫描表落地后 `count(*)`（引擎内，廉价）→ 判定 → CTAS 采样；文件 / DuckDB 路径：`SELECT count(*) FROM (扫描 SQL)`（Parquet 走元数据，CSV 是一次扫描）→ 判定 → 物化；联邦档同源（代价是远端多一次扫描，已在注释里写明） |
+| 4c 提示有出处 | `service/persistence.rs`、`jobs/profile.rs`、`insight_view`、`workspace/{sample,overview}.rs` | `SampleOutcome{table, notice}` 把「口径说明」从取数层带到界面层；`InsightView::sample_notice()` 常驻**报告头**（warning 色小签）与取数进度信息表；多源时汇总成一行，不互相盖掉 |
+| 4d 确认窗口 | `workspace/probe_dialog.rs`、`insight_view/{mod,probe}.rs`、`state.rs` | 数据量 Radio 四档（自动 / 全量 / 行数 / 百分比，自动在前为默认）；快捷预设加「自动」chip；规模估算行写「自动（5 万行内全量，超出 1 万行）」；采样方式说明按档改口（自动档 / 百分比档各一句，百分比明写「折算不足 100 行时按 100 行取样」） |
+
+**判定规则（D6 落地口径）**：
+
+- 自动档：`rows <= 50_000` → 全量（不修饰）；否则取 `10_000` 行。**采样方式仍归用户选的**（`Head` → `LIMIT`，`Reservoir` → `USING SAMPLE`），自动档只决定「取多少行」。
+- 行数档：请求行数 ≥ 实际行数时退化成全量（不留无意义的 `LIMIT` / 采样）。
+- 百分比档：折算行数 < 100 且表本身 > 100 → 按 100 行取，**提示「p% 折算不足 100 行，已按 100 行下限取样」**；表本身 ≤ 100 行 → 取全，提示「表只有 N 行，已取全部」；否则保持真比例 `reservoir(p PERCENT)`。
+- 提示不是 toast：`sample_notice` 常驻报告头，用户回头能查到「为什么这张洞察表是这个行数」。
+
+**两个数字的处置**：`AUTO_FULL_MAX_ROWS` / `AUTO_SAMPLE_ROWS` 本轮**先做常量**（与 `PERCENT_MIN_ROWS` 同处集中），设置页登记留待用户确认后再做——避免先加一个可能要被推翻的配置项。用户未在提问窗口期内回答，按推荐值 5 万 / 1 万推进，此处如实记录。
+
+**验证**：`rds-insight` **269 passed**（删 2 条旧签名用例、加 3 条：四档 × 行数判定、百分比下限提示、扫描 + 引擎修饰 SQL 断言）；`cargo check --workspace --all-targets` Finished。
