@@ -4,7 +4,7 @@
 //! 把文件建成视图放进来，两处立刻都能查，不用各自 COPY 一份。
 //!
 //! 视图不物化：文件改了，下次查询结果跟着变。要“稳定快照”才需要物化成
-//! 临时表（`tmp_q_`），那是另一条路。
+//! 本地表（`Query` 档，`rds_tmp`，去前缀），那是另一条路。
 
 use duckdb::Connection;
 use shared::error::CommonError;

@@ -198,9 +198,10 @@ SQL 编辑器切到「本地加速 / 联邦」通道时，实际执行引擎就�
 
 | # | 位置 | 滞后内容 | 建议 |
 | --- | --- | --- | --- |
-| 9.1 | `instance.rs` 模块头行 5–6 | 仍写「一条内存库（`open_in_memory`），底座 `analytics` / `rds_global` 挂在它上面」 | 改为 2026-12-10 根即文件口径；`rds_global` 已退役 |
-| 9.2 | `analysis-instance-sessions.md` §1 形态图 | 仍画 `analytics` / `rds_global` 挂在内存根上 | 同步根即文件 + memory ATTACH + rds_global 退役 |
+| 9.1 | `instance.rs` 模块头行 5–6 | 仍写「一条内存库（`open_in_memory`），底座 `analytics` / `rds_global` 挂在它上面」 | ✅ 2026-12-21 已改：根即文件（`<项目>/.RSmeta/analytics.duckdb` + `ATTACH ':memory:' AS memory`），`rds_global` 已退役 |
+| 9.2 | `analysis-instance-sessions.md` §1 形态图 | 仍画 `analytics` / `rds_global` 挂在内存根上 | ✅ 2026-12-21 已改：形态图去掉 `rds_global`、补退役说明；§4 标注「仍在保留名单防撞名」 |
 | 9.3 | `data-objects-invariants.md`、`panels-modules.md` §3 | 仍含旧谓词 / 清理 / 转换器口径 | 待 §10 待定调后一并回写 |
+| 9.4 | 全仓注释里的 `tmp_q_` | 结果集表 2026-11 起**去前缀**（`TempTableSource::prefixes()` 的 `Query` = `&[]`），但大量注释仍按 `tmp_q_` 前缀描述表名 | 2026-12-21 已清 engine / result_panel / editor-model / app / shared 的口径源头；workbench 侧注释与测试字面量待下一刀（测试字面量无害，只改说明） |
 
 ---
 

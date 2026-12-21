@@ -109,7 +109,7 @@ pub struct TableData {
     fetch: FetchFacts,
     /// 这份结果**实际有多少行**（行数据不在回执里时用它照报，K5 落表档）
     ///
-    /// 只有"数据已经在本地 `tmp_q_` 表里、`rows` 是空向量"这一档才填：此时
+    /// 只有"数据已经在本地表里、`rows` 是空向量"这一档才填：此时
     /// `row_count()` 必须报真值（142 万行不能显示成 0 行）。`None` = 行数由 `rows`
     /// 自己说——今天所有非落表结果都是这一档。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -371,10 +371,10 @@ pub enum Placement {
     Replace,
     /// 新开一份并切到它（「每次执行看新结果」）
     NewSet,
-    /// 新开一份并标记「本地二次分析」：跑在进程内 DuckDB 的桥接临时表上，不是源库重跑
+    /// 新开一份并标记「本地二次分析」：跑在进程内 DuckDB 的那张结果集表上，不是源库重跑
     ///
     /// 与 [`Self::NewSet`] 的唯一差别是结果条目带 `analysis` 标记：这份结果的 SQL 里
-    /// `{table}` 指的是分析执行器当场建的那张 `tmp_q_` 表，刷新 / 取下一段 / 统计行数
+    /// `{table}` 指的是分析执行器当场建的那张本地表，刷新 / 取下一段 / 统计行数
     /// 都跑不回来（`editor_result_exec::plan` 见到 `entry.analysis` 直接拒）。落位本身
     /// 仍是「新开一份」——分析是从当前结果派生出来的第二份，不替换原结果。
     Analysis,
@@ -415,7 +415,7 @@ pub use exec_channel::{FetchConsistency, FetchFacts, FetchLimit, FetchStop};
 /// `engine::analysis::result_set::ResultSpill::adopt` 认领那张表。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpillRef {
-    /// 裸表名（`tmp_q_…`，带 `rds_tmp` schema 的限定名由宿主自己拼）
+    /// 裸表名（`Query` 档，无前缀；带 `rds_tmp` schema 的限定名由宿主自己拼）
     pub table: String,
     /// 表里的真实行数（回执的 `rows` 此时是空的，行数只能由它说）
     pub rows: usize,
@@ -446,7 +446,7 @@ pub struct ExecMeta {
     /// 为什么是成品文案而不是结构化标记：判据（`written` + 环境名）在引擎侧，编辑器不另写一套
     /// 「算不算记入审计」的规则；ui 只负责把它摆进状态栏（C6e 口径，旧宿主 `last_audit` 同形）。
     pub audit: Option<String>,
-    /// 这份结果**已经落进本地表**（`Some` = 行在 `tmp_q_` 里，回执内存里没有行）
+    /// 这份结果**已经落进本地表**（`Some` = 行在表里，回执内存里没有行）
     ///
     /// `None` = 老形态（行随回执一起回来）。谁来落表由执行端口决定（按字节阈值），
     /// 编辑器只负责认领：拿到就建 `RowSource::Spill`，不再自己搬一遍数据。

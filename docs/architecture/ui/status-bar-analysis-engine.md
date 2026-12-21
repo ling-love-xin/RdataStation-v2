@@ -45,7 +45,7 @@
 │                                           [全部关闭]              │
 │                                                                  │
 │ ── 库与临时存储 ────────────────────────────────────────────────  │
-│ analytics   12.4 MB（项目分析库）   rds_global 3.1 MB   memory 220 MB│
+│ analytics   12.4 MB（项目分析库）   memory 220 MB                   │
 │ 溢写文件 0 个 · 0 B      临时目录 .rds/tmp       上限 90% 可用磁盘   │
 │                                                                  │
 │ 上次刷新 20:19:03   [刷新]                        [打开设置 · 洞察]│
@@ -106,7 +106,8 @@ ratio = used / limit
 
 ### 2.5 库与临时存储
 
-- `pragma_database_size()` 每库一行：`database_name` → 中文别名（`analytics` 项目分析库、`rds_global` 全局分析库、`memory` 临时表所在），显示 `database_size`，悬停看 `used_blocks / total_blocks / wal_size`。
+- `pragma_database_size()` 每库一行：`database_name` → 中文别名（`analytics` 项目分析库、`memory` 临时表所在），显示 `database_size`，悬停看 `used_blocks / total_blocks / wal_size`。
+  全局库 `rds_global` 已于 2026-12-10 退役，不再出现在这一行（只给真实存在的 catalog 留中文名）。
 - `duckdb_temporary_files()`：文件数 + 合计体积。
 - 临时目录路径 + 上限（同一份设置值）。
 - **不提供「清理临时文件」按钮**：DuckDB 没有公开的手动清理 API，做了就是假按钮。

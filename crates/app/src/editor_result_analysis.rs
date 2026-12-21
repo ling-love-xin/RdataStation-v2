@@ -2,19 +2,24 @@
 //       变成一份可落进结果区的新表，不做落位、不碰 store、不碰 UI。
 //
 // 口径（与 `result_panel::analysis` 的模型层对齐）：
-// - 数据来源是**当前结果已抓到的行**，不重跑源库：先物化成进程内 DuckDB 的 `tmp_q_`
-//   临时表（`analysis::result_set::materialize_cells`，**Arrow 直灌**、建表即登记）；
+// - 数据来源是**当前结果已抓到的行**，不重跑源库：先物化成进程内 DuckDB 里的一张本地表
+//   （`analysis::result_set::materialize_cells`，**Arrow 直灌**、建表即登记）；
+//   `Query` 档**去前缀**命名，身份靠登记表 owner（`process`）——不要按 `tmp_q_` 找表。
 // - `{table}` 是分析 SQL 里唯一占位符，由这里替换成实际表名——模型层给的是带占位符的
 //   模板，替换只发生在引擎侧（不在界面拼字符串）；
 // - 执行跑在进程单例（`analysis::result_set::open_for_result_set`），与源库连接无关；
 // - 失败交给调用方一句可读原因；成功交 `TableData` + 耗时 + 桥接行数。
 //
 // 类型口径（2026-12-21 起）：桥接按 `CellValue` 的族推 Arrow 列类型（整列 Int → BIGINT、
-// Int/Float 混 → DOUBLE、整列 Bool → BOOLEAN、其余 → VARCHAR），二次分析里的 `sum()` /
-// 比较是真语义。旧「按显示文本建表」那条（整列 VARCHAR）只服务提示文案的历史口径，
-// 已不再使用。
+// Int/Float 混 → DOUBLE、整列 Bool → BOOLEAN、其余 → VARCHAR）。旧「按显示文本建表」
+// 那条（整列 VARCHAR）只服务提示文案的历史口径，已不再使用。
 //
-// 生命周期：`tmp_q_` 档**没有 TTL / 上限**，归属表层（数据对象面板）——用户在那儿删；
+// **已知失真（待修）**：这条桥接**没有把驱动的类型声明带进来**（`ResultEntry::column_types`
+// 里的 `numeric(38,10)` / `date` / `timestamptz`）。整列 `Text` 的金额/时间列会建成 VARCHAR，
+// 于是 `sum()` / 比较的语义与源库不一致。修法与导出一致：把 `column_types` 传下去，
+// 按声明类型建表（值放不下就退回 VARCHAR，不静默舍入）。
+//
+// 生命周期：`Query` 档**没有 TTL / 上限**，归属表层（数据对象面板）——用户在那儿删；
 // 切项目由 `project_host::clear_result_temp_tables` 整档清场。
 
 use editor_model::result::TableData;
@@ -25,7 +30,7 @@ use result_panel::analysis::AnalysisRequest;
 pub struct AnalysisOutcome {
     /// 分析出来的表（列 / 行 / 截断位全在 `TableData` 里）
     pub table: TableData,
-    /// 桥接用的 `tmp_q_` 临时表实际名（诊断 / 测试收尾用；界面不展示）
+    /// 桥接用的本地结果集表实际名（诊断 / 测试收尾用；界面不展示）
     pub table_name: String,
     /// 本次执行耗时（`None` = 没跑成，由调用方按错误处理，这里不带）
     pub elapsed_ms: u64,
@@ -59,7 +64,7 @@ pub fn run(request: &AnalysisRequest) -> Result<AnalysisOutcome, String> {
     })
 }
 
-/// 把请求里的行物化成 `tmp_q_` 临时表，返回实际表名。
+/// 把请求里的行物化成一张本地结果集表，返回实际表名。
 fn materialize(request: &AnalysisRequest) -> Result<String, String> {
     let rows = typed_rows(request);
     engine::analysis::result_set::materialize_cells(&request.columns, &rows, "editor-analysis")

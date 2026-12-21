@@ -27,7 +27,7 @@ pub const WINDOW_ROWS: usize = PAGE_ROWS;
 pub enum RowSource {
     /// 内存档：整份 `Rows`（`Arc` 页共享，克隆只加引用计数）
     Memory(Rows),
-    /// 落表档：行在 `tmp_q_` 表里，Rust 侧不持有全量
+    /// 落表档：行在本地结果集表里（`rds_tmp`，无前缀），Rust 侧不持有全量
     Spill {
         /// 结果表句柄（回收责任在最后持有者）
         spill: ResultSpill,
@@ -99,7 +99,7 @@ impl RowSource {
         }
     }
 
-    /// 把整份 `Rows` 分批灌进 `tmp_q_` 表；中途失败就把半成品表丢掉（不留脏表）
+    /// 把整份 `Rows` 分批灌进本地结果集表；中途失败就把半成品表丢掉（不留脏表）
     fn spill_rows(
         rows: &Rows,
         columns: &[String],

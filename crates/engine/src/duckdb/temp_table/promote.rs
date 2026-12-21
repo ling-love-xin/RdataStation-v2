@@ -1,6 +1,6 @@
 //! 临时表 → 文件库（持久表）：引擎原语。
 //!
-//! 用途：结果集「物化成持久表」（默认仍是 `tmp_q_` 临时表，持久是显式升级），
+//! 用途：结果集「物化成持久表」（默认仍是 `rds_tmp` 里的临时表，持久是显式升级），
 //! 以及将来「临时表进资产库归档」那一步的同一段写路径。
 //!
 //! 为什么这一层要在 `engine` 里：现成实现只有 `mock` crate 的
@@ -121,8 +121,9 @@ fn invalid(message: String) -> CoreError {
 
 /// 持久（项目库）表的命名前缀。
 ///
-/// **刻意不是 `tmp_` 任何一个来源的前缀**：TTL / 上限 / 按前缀清理只认 `tmp_q_` / `tmp_i_` /
-/// `tmp_m_` / `tmp_p_`，持久表若带上其中任何一个，就会在 30 分钟后被当成临时表清掉。
+/// **刻意不是 `tmp_` 任何一个来源的前缀**：TTL / 上限 / 按前缀清理认 `tmp_i_` /
+/// `tmp_m_` / `tmp_p_`（Query / Load 两档去前缀，按登记表 owner 清），持久表若撞上
+/// 其中任何一个前缀，就会在 30 分钟后被当成临时表清掉。
 pub const PERSIST_PREFIX: &str = "res_";
 
 /// 持久表名：`res_<描述>_<紧凑时间戳>`（口径 = 结果集描述 + 时间戳，**不带随机尾巴**）。
@@ -140,7 +141,7 @@ pub fn persistent_table_name(description: &str) -> String {
 
 /// 把共享临时区（`rds_tmp`）里的表写进**已挂载的项目分析库**，返回写入行数。
 ///
-/// 2026-11-26 所有权收口后，进程面 `tmp_q_` / `tmp_i_` 与项目 `analytics` 都在
+/// 2026-11-26 所有权收口后，进程面的结果集表 / 洞察样本 `tmp_i_` 与项目 `analytics` 都在
 /// `shared::duckdb_root` 的同一条根连接上：源在 `main` 的 `rds_tmp` schema，
 /// 目标在 `analytics` 的 `main` schema。因此不再需要 Parquet 中转，直接
 /// `CREATE [OR REPLACE] TABLE analytics.<目标> AS SELECT * FROM rds_tmp.<源>`。

@@ -67,7 +67,7 @@ impl DuckDbService {
         Self::create_duckdb_temp_table_named(columns, rows, "result", owner)
     }
 
-    /// 带**描述**的版本：描述会进表名（`tmp_q_<描述>_<时间戳>_<随机>`）。
+    /// 带**描述**的版本：描述会进表名（`<描述>_<时间戳>_<随机>`，`Query` 档不带前缀）。
     ///
     /// 用户给结果集起名后再物化就走这里——名字要能在面板里认出来。注意临时表名的
     /// 尺子只留 ASCII（[`crate::duckdb::generate_unique_name`] 的既有口径），中文会被
@@ -215,7 +215,7 @@ impl DuckDbService {
 
     /// 用一个 Arrow 批**直接**建一张查询结果临时表。
     ///
-    /// 表名与回收口径同 [Self::create_temp_table_internal]（前缀 tmp_q_ + 登记），
+    /// 表名与回收口径同 [Self::create_temp_table_internal]（`Query` 档去前缀 + 登记），
     /// 区别是数据**不过 Rust 的值层**：批经 DuckDB 的 Appender 按 Arrow 数据块直灌。
     ///
     /// 与逐行 INSERT 那条路真正的差别不只是快，而是**类型保真**：列类型来自 Arrow schema

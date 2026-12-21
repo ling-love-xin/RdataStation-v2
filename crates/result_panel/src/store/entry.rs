@@ -368,7 +368,7 @@ pub struct ResultEntry {
     /// 行数据来源（D1a-2c：内存分页档 / 落表窗口档，二选一，不留第二份）
     ///
     /// 为什么不是 `Rows`：超过 96 MiB 的 typed 结果留在 Rust 堆里会到 GB 级；落表档把行
-    /// 放进本地 DuckDB 的 `tmp_q_` 表，Rust 侧只保留可见窗口（[`super::WindowCache`]）。
+    /// 放进本地 DuckDB 的结果集表（`rds_tmp`，无前缀），Rust 侧只保留可见窗口（[`super::WindowCache`]）。
     /// 两档共用 [`RowSource`] 的读口（`window` / `rows_at` / `cell_value`），调用方不必分支。
     pub source: RowSource,
     /// 落表失败 / 未落盘的降级原因（`None` = 正常；状态栏显示一次，不重复弹）

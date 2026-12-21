@@ -154,7 +154,7 @@ pub fn generate_unique_name(source: TempTableSource, description: &str) -> Strin
 
 /// 描述里只留 **ASCII** 字母 / 数字 / 下划线：这是**临时表名**的尺子。
 ///
-/// 临时表名会以**裸名**内联进 SQL（`SELECT * FROM tmp_q_…` 这类写法在引擎里不止一处），
+/// 临时表名会以**裸名**内联进 SQL（`SELECT * FROM "<表名>"` 这类写法在引擎里不止一处），
 /// 所以宁可窄：非 ASCII 一律换成下划线。持久表名不走这把尺子，见
 /// [`sanitize_persistent_description`]。
 pub(crate) fn sanitize_description(description: &str) -> String {
@@ -262,11 +262,13 @@ pub fn drop_temp_table(
 /// 负责临时表命名、TTL 清理、数量上限管理。
 ///
 /// # 命名规则
-/// 格式：`tmp_{来源缩写}_{描述}_{紧凑时间戳}`
+/// 格式：`{描述}_{紧凑时间戳}_{8 位随机}`；只有洞察 / Mock / 插件三档前面带
+/// `tmp_i_` / `tmp_m_`（含 v1 `temp_mock_`）/ `tmp_p_`。**Query（结果集）与 Load
+/// （载入副本）去前缀**，身份靠登记表 owner 识别（见 [`TempTableSource::prefixes`]）。
 ///
 /// # 清理规则
 /// - 洞察中间表 (tmp_i_): TTL 30分钟，上限100，惰性清理
-/// - 查询结果表 (tmp_q_): 无 TTL/上限，项目关闭清理
+/// - 查询结果表 (Query，去前缀): 无 TTL/上限，项目关闭清理
 /// - Mock 临时表 (tmp_m_): 无 TTL/上限，项目关闭清理
 /// - 插件临时表 (tmp_p_): 无 TTL/上限，插件卸载清理
 pub struct TempTableManager {
