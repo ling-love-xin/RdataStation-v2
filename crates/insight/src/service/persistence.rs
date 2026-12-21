@@ -21,11 +21,29 @@ pub const SOURCE_SAMPLE_LIMIT: usize = 500;
 ///
 /// 落地顺序（同文档 A8）：源库扫描 → Arrow / JSON 进入引擎工作集 → 引擎内按口径采样
 /// → 洞察表；工作集（扫描结果）随即收掉，不留在会话里。
+/// 一次取数的结果：洞察表名 + 本次口径的说明（可能要告诉用户的事，D6）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SampleOutcome {
+    /// 洞察表名（已登记，TTL / 上限管辖）
+    pub table: String,
+    /// 口径说明：自动档判定、百分比下限兜底等；没触发就是 `None`
+    pub notice: Option<String>,
+}
+
+impl SampleOutcome {
+    /// 没有需要说明的事（全量 / 用户明确给的行数）时用。
+    pub fn without_notice(table: String) -> Self {
+        Self { table, notice: None }
+    }
+}
+
 pub async fn sample_source_to_analysis_table(
     source: &SampleSource,
     config: &crate::model::ProbeConfig,
 ) -> Result<String, CoreError> {
-    sample_source_to_analysis_table_awaiting(source, config, None).await
+    sample_source_to_analysis_table_awaiting(source, config, None)
+        .await
+        .map(|outcome| outcome.table)
 }
 
 /// 同 [`sample_source_to_analysis_table`]，但可把**取数任务**交进来。
@@ -40,7 +58,7 @@ pub async fn sample_source_to_analysis_table_awaiting(
     source: &SampleSource,
     config: &crate::model::ProbeConfig,
     task: Option<&shared::task::TaskHandle>,
-) -> Result<String, CoreError> {
+) -> Result<SampleOutcome, CoreError> {
     match source.conn_id() {
         Some(conn_id) => {
             // 源库侧只有投影 + 过滤（A7）：采样参数一个都不下推。
@@ -63,13 +81,44 @@ pub async fn sample_source_to_analysis_table_awaiting(
                 &plan,
                 &engine::analysis::kernel::PreparedMounts::none(),
             )?;
-            engine::analysis::materialize::materialize_sample(
+            let scan_sql =
+                build_source_scan_sql(source, config.filter.as_deref(), config.column_subset());
+            // 先数行（D6）：DuckDB 读本地文件的 `count(*)` 是引擎内的廉价操作，
+            // Parquet 直接走元数据；换来的是「自动档 / 百分比下限」不必猜大小。
+            let rows = count_rows_in_session(&handle, &scan_sql)?;
+            let (sql, notice) = engine_sample_select(&scan_sql_wrapped(&scan_sql), config, rows);
+            let table = engine::analysis::materialize::materialize_sample(
                 &handle,
                 "source_sample",
-                &build_duckdb_sample_sql(source, config),
-            )
+                &sql,
+            )?;
+            Ok(SampleOutcome { table, notice })
         }
     }
+}
+
+/// 把扫描 SQL 包成子查询，好让计数与取样都对着同一份「已投影 + 已过滤」的输入。
+fn scan_sql_wrapped(scan_sql: &str) -> String {
+    format!("({}) AS rds_engine_scan", scan_sql.trim().trim_end_matches(';'))
+}
+
+/// 数「这条 SELECT 有多少行」（引擎内执行，不是回源库 `COUNT(*)`）。
+fn count_rows_in_session(
+    handle: &engine::analysis::kernel::SessionHandle,
+    scan_sql: &str,
+) -> Result<u64, CoreError> {
+    let sql = format!("SELECT count(*) FROM {}", scan_sql_wrapped(scan_sql));
+    let result = handle.run(&sql)?;
+    let (_, rows) = crate::service::result_columns_and_rows(&result);
+    Ok(rows
+        .first()
+        .and_then(|row| row.first())
+        .and_then(|cell| match cell {
+            serde_json::Value::Number(n) => n.as_u64(),
+            serde_json::Value::String(s) => s.trim().parse::<u64>().ok(),
+            _ => None,
+        })
+        .unwrap_or(0))
 }
 
 /// 一组来源的取样：**每源各取一份样本，各出一张表**（多源 / 联邦场景的落点）。
@@ -195,7 +244,12 @@ pub async fn sample_federated_sources(
     for entry in &entries {
         // 复用单源那套取数口径（限 / 过滤 / 列投影 / 采样都在这里，不另写一份）
         let shape = SampleSource::on_duckdb(entry.sql.clone(), entry.label.clone());
-        let sql = build_duckdb_sample_sql(&shape, config);
+        let scan_sql = build_source_scan_sql(&shape, config.filter.as_deref(), config.column_subset());
+        // 联邦档同样要按真实行数定口径（D6）：这条计数会在**远端**跑一次，
+        // 代价是每个源多一次扫描；换来的是「自动档 / 百分比下限」与单源一致。
+        let rows = count_rows_in_session(&session, &scan_sql)?;
+        let (sql, _notice) =
+            engine_sample_select(&scan_sql_wrapped(&scan_sql), config, rows);
         let in_session = engine::analysis::materialize::materialize_sample(
             &session,
             &entry.label,
@@ -247,42 +301,162 @@ fn build_source_scan_sql(
     format!("SELECT {projection} FROM ({inner}) AS rds_scan")
 }
 
-/// 引擎侧的采样修饰片段（A7：数据量 / 采样方式 / 种子都作用在这里）。
+/// 自动档（D6）的小表阈值：条数不超过它就全量。
 ///
-/// 三档语义：
+/// 取这一档的理由：5 万行是「EDA 一把梭不吃力、用户也不需要再选」的量级；
+/// 再往上逐列统计与下钻都要花秒级时间，采样才划算。
+pub const AUTO_FULL_MAX_ROWS: u64 = 50_000;
+
+/// 自动档（D6）在大表上取的行数。
+///
+/// 1 万行对列画像（分位数 / 基数值 / 众数）已经足够稳，同时对交互延迟几乎无感。
+pub const AUTO_SAMPLE_ROWS: u64 = 10_000;
+
+/// 百分比档的行数下限（D6 / P4）：折算结果不足这么多行时按这个行数取，并**明示**。
+///
+/// 100 行的理由：再少下去分位数与基数统计就没有意义，「10% 的 300 行表 = 30 行」
+/// 只会得到一张看不出结论的样本；宁可多取一点，也不要给用户一个静默的垃圾样本。
+pub const PERCENT_MIN_ROWS: u64 = 100;
+
+/// 引擎侧采样计划：要拼到 SQL 上的片段 + 需要告知用户的事（没触发就是 `None`）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SamplePlan {
+    /// 拼在 `SELECT * FROM <扫描表>` 后面的修饰（`LIMIT` / `USING SAMPLE`），可能为空
+    pub clause: String,
+    /// 口径被兜底 / 被自动判定时的说明，落进度区与快照（D6、D7）
+    pub notice: Option<String>,
+}
+
+/// 按**引擎内真实行数**决定采样方式（D6：数据量、采样方式、种子都作用在引擎侧）。
+///
+/// 判定顺序（`rows` = 进入引擎那份数据的行数）：
 /// - 全量：不修饰；
-/// - 行数 + 顺序（`Head`）：`LIMIT n`，与表序一致、可预期；
-/// - 行数 + 随机（`Reservoir`）：`USING SAMPLE n ROWS`，均匀随机，可配 seed 复现。
+/// - 自动：`rows <= AUTO_FULL_MAX_ROWS` 全量，否则 reservoir 取 `AUTO_SAMPLE_ROWS` 行；
+/// - 行数：`Head` 用 `LIMIT`，`Reservoir` 用 `USING SAMPLE`；请求行数已覆盖全表时不修饰；
+/// - 百分比：折算行数不足 `PERCENT_MIN_ROWS` 时按 100 行取（**带提示**，不静默），
+///   否则保持真比例 `reservoir(p PERCENT)`。
 ///
-/// 百分比档只有「比例随机」一种稳定语义（「前 p% 行」依赖总行数，且不是采样），
-/// 所以 `sample_mode` 在百分比下不适用、按 reservoir 执行——这一点在确认窗口的
-/// 采样方式说明里对用户讲清楚，而不是静默忽略。
-fn engine_sample_clause(config: &crate::model::ProbeConfig) -> String {
+/// 「百分比档采样方式不适用、按 reservoir 执行」这一点在确认窗口的说明里讲清楚，
+/// 而不是静默忽略（「前 p% 行」依赖总行数，且不是采样）。
+fn plan_engine_sample(config: &crate::model::ProbeConfig, rows: u64) -> SamplePlan {
     use crate::model::{ProbeAmount, ProbeSampleMode};
+
+    let reservoir = |n: u64| match config.seed {
+        Some(seed) => format!(" USING SAMPLE {n} ROWS (SEED {seed})"),
+        None => format!(" USING SAMPLE {n} ROWS"),
+    };
+    let plain = SamplePlan {
+        clause: String::new(),
+        notice: None,
+    };
+
     match (&config.amount, config.sample_mode) {
-        (ProbeAmount::Full, _) => String::new(),
-        (ProbeAmount::RowCount(n), ProbeSampleMode::Head) => format!(" LIMIT {n}"),
-        (ProbeAmount::RowCount(n), ProbeSampleMode::Reservoir) => match config.seed {
-            Some(seed) => format!(" USING SAMPLE {n} ROWS (SEED {seed})"),
-            None => format!(" USING SAMPLE {n} ROWS"),
-        },
+        (ProbeAmount::Full, _) => plain,
+        (ProbeAmount::Auto, mode) => {
+            if rows <= AUTO_FULL_MAX_ROWS {
+                plain
+            } else {
+                let n = AUTO_SAMPLE_ROWS.min(rows);
+                // 自动档只决定「取多少行」，**采样方式仍归用户选的**（Head / Reservoir）
+                SamplePlan {
+                    clause: match mode {
+                        ProbeSampleMode::Head => format!(" LIMIT {n}"),
+                        ProbeSampleMode::Reservoir => reservoir(n),
+                    },
+                    notice: Some(format!(
+                        "自动取样：{rows} 行超过 {AUTO_FULL_MAX_ROWS} 行，已取 {n} 行"
+                    )),
+                }
+            }
+        }
+        (ProbeAmount::RowCount(n), ProbeSampleMode::Head) => {
+            let n = u64::from(*n);
+            if n >= rows {
+                plain
+            } else {
+                SamplePlan {
+                    clause: format!(" LIMIT {n}"),
+                    notice: None,
+                }
+            }
+        }
+        (ProbeAmount::RowCount(n), ProbeSampleMode::Reservoir) => {
+            let n = u64::from(*n).min(rows);
+            if n >= rows {
+                plain
+            } else {
+                SamplePlan {
+                    clause: reservoir(n),
+                    notice: None,
+                }
+            }
+        }
         (ProbeAmount::Percent(pct), _) => {
             let pct = pct.clamp(0.0, 100.0);
-            match config.seed {
-                Some(seed) => format!(" USING SAMPLE reservoir({pct} PERCENT) (SEED {seed})"),
-                None => format!(" USING SAMPLE reservoir({pct} PERCENT)"),
+            let wanted = ((rows as f64) * pct / 100.0).round() as u64;
+            if rows == 0 {
+                return plain;
+            }
+            if wanted < PERCENT_MIN_ROWS && rows > PERCENT_MIN_ROWS {
+                let n = PERCENT_MIN_ROWS.min(rows);
+                SamplePlan {
+                    clause: reservoir(n),
+                    notice: Some(format!(
+                        "{pct}% 折算不足 {PERCENT_MIN_ROWS} 行，已按 {n} 行下限取样"
+                    )),
+                }
+            } else if rows <= PERCENT_MIN_ROWS {
+                // 小表本身就不足下限：取全，免得「100 行表的 5% = 5 行」这种静默垃圾样本
+                SamplePlan {
+                    clause: String::new(),
+                    notice: Some(format!(
+                        "表只有 {rows} 行，不足 {PERCENT_MIN_ROWS} 行下限，已取全部 {rows} 行"
+                    )),
+                }
+            } else {
+                SamplePlan {
+                    clause: match config.seed {
+                        Some(seed) => {
+                            format!(" USING SAMPLE reservoir({pct} PERCENT) (SEED {seed})")
+                        }
+                        None => format!(" USING SAMPLE reservoir({pct} PERCENT)"),
+                    },
+                    notice: None,
+                }
             }
         }
     }
 }
 
-/// 构造 DuckDB 内存库路径的取样 SQL：扫描 + 引擎侧采样修饰。
+/// 数一张**引擎内**表的行数（`count(*)`，DuckDB 对本地表是廉价操作）。
 ///
-/// 与源库路径共用同一对构造器（`build_source_scan_sql` + [`engine_sample_clause`]），
-/// 两条路只有「数据怎么进来」不同，取数口径完全一致。
-fn build_duckdb_sample_sql(source: &SampleSource, config: &crate::model::ProbeConfig) -> String {
-    let scan = build_source_scan_sql(source, config.filter.as_deref(), config.column_subset());
-    format!("{scan}{}", engine_sample_clause(config))
+/// D6 需要真实行数才能决定「自动档是全量还是采样」「百分比折算有没有跌破下限」，
+/// 所以两条取数路径都先数一次——这一点不违反 A7：数的是**已经进引擎**的那份数据，
+/// 不是回头问源库 `COUNT(*)`。
+fn count_rows_on(conn: &duckdb::Connection, table: &str) -> Result<u64, CoreError> {
+    let sql = format!(
+        "SELECT count(*) FROM {}",
+        engine::duckdb::temp_schema::qualified(table)
+    );
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| CoreError::common(CommonError::General(format!("数取样表行数失败: {e}"))))?;
+    let mut rows = stmt
+        .query([])
+        .map_err(|e| CoreError::common(CommonError::General(format!("数取样表行数失败: {e}"))))?;
+    match rows.next() {
+        Ok(Some(row)) => {
+            let n: i64 = row.get(0).unwrap_or(0);
+            Ok(n.max(0) as u64)
+        }
+        _ => Ok(0),
+    }
+}
+
+/// 构造「从扫描表取样」的 SELECT：`SELECT * FROM <扫描表><采样修饰>`（D6 口径）。
+fn engine_sample_select(qualified_scan: &str, config: &crate::model::ProbeConfig, rows: u64) -> (String, Option<String>) {
+    let plan = plan_engine_sample(config, rows);
+    (format!("SELECT * FROM {qualified_scan}{}", plan.clause), plan.notice)
 }
 
 /// 列投影片段（C4）：子集列转 `"a", "b"`（双引号内引号翻倍转义）；空 / None = `*`。
@@ -402,7 +576,7 @@ async fn sample_from_connection(
     label: &str,
     config: &crate::model::ProbeConfig,
     task: Option<&shared::task::TaskHandle>,
-) -> Result<String, CoreError> {
+) -> Result<SampleOutcome, CoreError> {
     use engine::SqlService;
     use engine::get_connection_manager;
     use engine::services::fetch_exec::FetchAllBudget;
@@ -553,9 +727,10 @@ async fn sample_from_connection(
         }
     };
 
-    // ③ 引擎内采样建洞察表。
+    // ③ 引擎内采样建洞察表（D6：先按**真实行数**定口径）。
     let qualified = engine::duckdb::temp_schema::qualified(&scan_table);
-    let sql = format!("SELECT * FROM {qualified}{}", engine_sample_clause(config));
+    let rows = count_rows_on(&conn, &scan_table)?;
+    let (sql, notice) = engine_sample_select(&qualified, config, rows);
     let sampled =
         engine::duckdb::analysis::create_analysis_temp_table_as(&conn, &sql, "source_sample");
 
@@ -564,7 +739,7 @@ async fn sample_from_connection(
         tracing::warn!("[insight] 收扫描表 {scan_table} 失败：{e}");
     }
 
-    sampled
+    sampled.map(|table| SampleOutcome { table, notice })
 }
 
 /// 源目标的列画像：取样（或全量）→ 画像，返回**（样本表名, 视图）**。
@@ -779,52 +954,118 @@ mod tests {
         );
     }
 
-    /// A7：数据量 + 采样方式 + 种子**只在引擎侧**生成修饰片段。
+    /// A7 / D6：数据量 + 采样方式 + 种子**只在引擎侧**生成修饰片段，且判定看真实行数。
     ///
     /// `RowCount + Reservoir` 以前被静默当成 `LIMIT`（`sample_mode` 是死字段），
-    /// 现在必须真的走随机采样；`Percent` 只保留比例随机一种稳定语义。
+    /// 现在必须真的走随机采样；`Percent` 保留比例随机语义，但跌破 100 行下限要**说**。
     #[test]
-    fn engine_sample_clause_covers_amount_and_mode() {
-        let with = |amount: ProbeAmount, mode: ProbeSampleMode, seed: Option<u64>| {
+    fn plan_engine_sample_covers_amount_mode_and_rows() {
+        let with = |amount: ProbeAmount, mode: ProbeSampleMode, seed: Option<u64>, rows: u64| {
             let mut c = config(amount, ProbeColumns::All, None, seed);
             c.sample_mode = mode;
-            engine_sample_clause(&c)
+            plan_engine_sample(&c, rows)
         };
+        let clause = |p: SamplePlan| p.clause;
 
         assert_eq!(
-            with(ProbeAmount::Full, ProbeSampleMode::Head, None),
+            clause(with(ProbeAmount::Full, ProbeSampleMode::Head, None, 1_000)),
             "",
             "全量档不修饰"
         );
         assert_eq!(
-            with(ProbeAmount::RowCount(5), ProbeSampleMode::Head, None),
+            clause(with(ProbeAmount::Auto, ProbeSampleMode::Head, None, 1_000)),
+            "",
+            "自动档：小表全量（不修饰）"
+        );
+        let big = with(ProbeAmount::Auto, ProbeSampleMode::Head, None, 200_000);
+        assert_eq!(big.clause, format!(" LIMIT {AUTO_SAMPLE_ROWS}"));
+        assert!(big.notice.is_some(), "自动档取了大表样本必须给提示");
+
+        assert_eq!(
+            clause(with(ProbeAmount::RowCount(5), ProbeSampleMode::Head, None, 1_000)),
             " LIMIT 5",
             "顺序档 = 确定的前 N 行"
         );
         assert_eq!(
-            with(ProbeAmount::RowCount(5), ProbeSampleMode::Reservoir, None),
+            clause(with(ProbeAmount::RowCount(5), ProbeSampleMode::Head, None, 3)),
+            "",
+            "请求行数已覆盖全表：退化成全量，不留无意义的 LIMIT"
+        );
+        assert_eq!(
+            clause(with(
+                ProbeAmount::RowCount(5),
+                ProbeSampleMode::Reservoir,
+                None,
+                1_000
+            )),
             " USING SAMPLE 5 ROWS",
             "随机档必须真的随机（不再退化成 LIMIT）"
         );
         assert_eq!(
-            with(ProbeAmount::RowCount(5), ProbeSampleMode::Reservoir, Some(7)),
+            clause(with(
+                ProbeAmount::RowCount(5),
+                ProbeSampleMode::Reservoir,
+                Some(7),
+                1_000
+            )),
             " USING SAMPLE 5 ROWS (SEED 7)",
             "随机档带种子可复现"
         );
         assert_eq!(
-            with(ProbeAmount::Percent(2.5), ProbeSampleMode::Head, None),
+            clause(with(
+                ProbeAmount::Percent(2.5),
+                ProbeSampleMode::Head,
+                None,
+                10_000
+            )),
             " USING SAMPLE reservoir(2.5 PERCENT)",
             "百分比档 = 比例随机（Head 不适用于比例）"
         );
         assert_eq!(
-            with(ProbeAmount::Percent(2.5), ProbeSampleMode::Reservoir, Some(9)),
+            clause(with(
+                ProbeAmount::Percent(2.5),
+                ProbeSampleMode::Reservoir,
+                Some(9),
+                10_000
+            )),
             " USING SAMPLE reservoir(2.5 PERCENT) (SEED 9)"
         );
     }
 
+    /// D6 / P4：百分比折算跌破 100 行下限时按 100 行取，并且**必须带提示**。
+    #[test]
+    fn percent_floor_kicks_in_and_tells_the_user() {
+        // 1,000 行的 5% = 50 行 < 100 → 按 100 行取
+        let plan = plan_engine_sample(
+            &config(ProbeAmount::Percent(5.0), ProbeColumns::All, None, None),
+            1_000,
+        );
+        assert_eq!(plan.clause, format!(" USING SAMPLE {PERCENT_MIN_ROWS} ROWS"));
+        assert!(
+            plan.notice.as_deref().is_some_and(|n| n.contains("100 行")),
+            "下限兜底必须明示，不能静默改样本大小：{plan:?}"
+        );
+
+        // 10,000 行的 5% = 500 行 ≥ 100 → 保持真比例，无提示
+        let plan = plan_engine_sample(
+            &config(ProbeAmount::Percent(5.0), ProbeColumns::All, None, None),
+            10_000,
+        );
+        assert_eq!(plan.clause, " USING SAMPLE reservoir(5 PERCENT)");
+        assert!(plan.notice.is_none(), "没触发下限就不加噪音");
+
+        // 表本身不足 100 行：取全，并且说明「已取全部」
+        let plan = plan_engine_sample(
+            &config(ProbeAmount::Percent(5.0), ProbeColumns::All, None, None),
+            40,
+        );
+        assert_eq!(plan.clause, "");
+        assert!(plan.notice.as_deref().is_some_and(|n| n.contains("40")));
+    }
+
     /// D10：两条路共用同一对构造器——DuckDB 路径 = 扫描 + 引擎修饰，与源库路径口径一致。
     #[test]
-    fn duckdb_sample_sql_is_scan_plus_engine_clause() {
+    fn duckdb_sample_select_is_scan_plus_engine_clause() {
         let source = duckdb_source("SELECT * FROM orders");
         let mut c = config(
             ProbeAmount::Percent(10.0),
@@ -833,25 +1074,25 @@ mod tests {
             Some(42),
         );
         c.sample_mode = ProbeSampleMode::Reservoir;
-        let sql = build_duckdb_sample_sql(&source, &c);
+        let scan = build_source_scan_sql(&source, c.filter.as_deref(), c.column_subset());
+        let (sql, _) = engine_sample_select(&scan_sql_wrapped(&scan), &c, 1_000);
         assert_eq!(
             sql,
-            "SELECT \"a b\", \"q\"\"uote\" FROM (SELECT * FROM orders) AS rds_scan USING SAMPLE reservoir(10 PERCENT) (SEED 42)"
+            "SELECT * FROM (SELECT \"a b\", \"q\"\"uote\" FROM (SELECT * FROM orders) AS rds_scan) AS rds_engine_scan USING SAMPLE reservoir(10 PERCENT) (SEED 42)"
         );
 
         // 行数 + 顺序：同一套扫描体，只换后缀
-        let sql = build_duckdb_sample_sql(
-            &source,
-            &config(
-                ProbeAmount::RowCount(5),
-                ProbeColumns::Subset(vec!["id".into()]),
-                None,
-                None,
-            ),
+        let c = config(
+            ProbeAmount::RowCount(5),
+            ProbeColumns::Subset(vec!["id".into()]),
+            None,
+            None,
         );
+        let scan = build_source_scan_sql(&source, c.filter.as_deref(), c.column_subset());
+        let (sql, _) = engine_sample_select(&scan_sql_wrapped(&scan), &c, 1_000);
         assert_eq!(
             sql,
-            "SELECT \"id\" FROM (SELECT * FROM orders) AS rds_scan LIMIT 5"
+            "SELECT * FROM (SELECT \"id\" FROM (SELECT * FROM orders) AS rds_scan) AS rds_engine_scan LIMIT 5"
         );
     }
 

@@ -25,6 +25,11 @@ pub enum ProbeSampleMode {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind")]
 pub enum ProbeAmount {
+    /// 自动（D6，默认档）：小表全量、大表按固定行数采样。
+    ///
+    /// 「小」的阈值与大表采样行数在引擎侧判定（`persistence::AUTO_FULL_MAX_ROWS` /
+    /// `AUTO_SAMPLE_ROWS`）：取数落库后引擎已知道真实行数，判定不花额外代价。
+    Auto,
     /// 全量：对**进入引擎的这份数据**不采样（不带 `LIMIT`）。
     ///
     /// 不等于「源表全部」：源库扫描受引擎 `FetchAllBudget`（100 万行 ∧ 256 MiB）兜底，
@@ -76,10 +81,13 @@ impl Default for ProbeConfig {
 }
 
 impl ProbeConfig {
-    /// 默认取样：前 500 行、全部列、不过滤（R8 默认值）。
+    /// 默认取样：自动（小表全量、大表按固定行数采样，D6）、全部列、不过滤。
+    ///
+    /// 默认档改成 `Auto` 的理由：用户点「洞察」时并不知道这张表多大，
+    /// 「500 行」对 300 行的配置表是截断、对 500 万行的流水表是超出必要。
     pub fn sample_default() -> Self {
         Self {
-            amount: ProbeAmount::RowCount(500),
+            amount: ProbeAmount::Auto,
             sample_mode: ProbeSampleMode::Head,
             columns: ProbeColumns::All,
             filter: None,
@@ -110,6 +118,11 @@ impl ProbeConfig {
         matches!(self.amount, ProbeAmount::Full)
     }
 
+    /// 是否自动档（行数由引擎按真实行数判定，D6）。
+    pub fn is_auto(&self) -> bool {
+        matches!(self.amount, ProbeAmount::Auto)
+    }
+
     /// 探查列集合里的列名（`All` 时为 `None`，表示「全部列」）。
     pub fn column_subset(&self) -> Option<&[String]> {
         match &self.columns {
@@ -129,12 +142,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_is_head_500_rows_all_columns() {
+    fn default_is_auto_all_columns() {
         let cfg = ProbeConfig::sample_default();
-        assert_eq!(cfg.amount, ProbeAmount::RowCount(500));
+        assert_eq!(cfg.amount, ProbeAmount::Auto);
+        assert!(cfg.is_auto());
+        assert!(!cfg.is_full());
         assert_eq!(cfg.sample_mode, ProbeSampleMode::Head);
         assert_eq!(cfg.columns, ProbeColumns::All);
-        assert!(!cfg.is_full());
         assert_eq!(ProbeConfig::default(), cfg, "Default 与默认取样同义");
     }
 

@@ -28,6 +28,7 @@ impl InsightView {
             task_tick_running: false,
             // 与设置页默认一致（50 MB）；宿主装配时经 `apply_insight_prefs` 覆盖
             fetch_budget_mb: 50,
+            sample_notice: None,
             insight_set: Vec::new(),
             set_multi: false,
             selected_tables: std::collections::HashSet::new(),
@@ -629,15 +630,30 @@ impl InsightView {
     /// `SOURCE_SAMPLE_LIMIT`——那会在用户选 1000 行或百分比时给出错误读数。
     /// `None` = 本次会话还没确认过探查配置（按默认值说明）。
     pub fn sample_amount_label(&self) -> String {
+        use crate::service::persistence::{AUTO_FULL_MAX_ROWS, AUTO_SAMPLE_ROWS};
         match self.last_probe_config.as_ref().map(|c| &c.amount) {
+            Some(crate::model::ProbeAmount::Auto) => format!(
+                "自动（{AUTO_FULL_MAX_ROWS} 行内全量，超出取 {AUTO_SAMPLE_ROWS} 行）"
+            ),
             Some(crate::model::ProbeAmount::Full) => "全量（不设 LIMIT）".to_string(),
             Some(crate::model::ProbeAmount::RowCount(n)) => format!("前 {n} 行"),
             Some(crate::model::ProbeAmount::Percent(p)) => format!("约 {p}%"),
-            None => format!(
-                "前 {} 行（默认）",
-                crate::service::persistence::SOURCE_SAMPLE_LIMIT
-            ),
+            None => "自动（默认）".to_string(),
         }
+    }
+
+    /// 本次取数口径的说明（D6：自动档判定 / 百分比下限兜底；没触发就是 `None`）。
+    pub fn sample_notice(&self) -> Option<&str> {
+        self.sample_notice.as_deref()
+    }
+
+    /// 记下本次取数的口径说明（取数完成时由任务写一次；内容不变不重绘）。
+    pub fn set_sample_notice(&mut self, notice: Option<String>, cx: &mut Context<Self>) {
+        if self.sample_notice == notice {
+            return;
+        }
+        self.sample_notice = notice;
+        cx.notify();
     }
 
     /// 数据态载荷（宿主与测试读；三个 Tab 各自的最近一次结果）

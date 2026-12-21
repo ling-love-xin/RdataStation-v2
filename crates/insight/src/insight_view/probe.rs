@@ -103,7 +103,7 @@ impl InsightView {
         cx.notify();
     }
 
-    /// 编辑：数据量模式（全量 / 行数 / 百分比）。
+    /// 编辑：数据量模式（自动 / 全量 / 行数 / 百分比）。
     pub(crate) fn probe_set_amount_mode(&mut self, mode: ProbeAmountMode, cx: &mut Context<Self>) {
         let Some(dialog) = self.probe_dialog.as_mut() else {
             return;
@@ -134,7 +134,7 @@ impl InsightView {
             dialog.sample_mode = crate::model::ProbeSampleMode::Reservoir;
         }
         match mode {
-            ProbeAmountMode::Full => {}
+            ProbeAmountMode::Auto | ProbeAmountMode::Full => {}
             ProbeAmountMode::RowCount => dialog.row_count = value,
             ProbeAmountMode::Percent => dialog.percent = value,
         }

@@ -239,6 +239,8 @@ impl ColumnSection {
 /// 探查确认窗口的数据量模式（确认窗口「数据量」块，C1）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProbeAmountMode {
+    /// 自动（D6 默认）：小表全量、大表固定行数，由引擎按真实行数判定
+    Auto,
     /// 全量（不带 LIMIT）
     Full,
     /// 前 N 行
@@ -293,14 +295,17 @@ impl ProbeDialogState {
         default_budget_mb: i64,
     ) -> Self {
         let (amount_mode, row_count, percent) = match last.map(|c| &c.amount) {
+            Some(crate::model::ProbeAmount::Auto) | None => {
+                (ProbeAmountMode::Auto, "500".into(), String::new())
+            }
             Some(crate::model::ProbeAmount::RowCount(n)) => {
                 (ProbeAmountMode::RowCount, n.to_string(), String::new())
             }
             Some(crate::model::ProbeAmount::Percent(p)) => {
                 (ProbeAmountMode::Percent, String::new(), p.to_string())
             }
-            Some(crate::model::ProbeAmount::Full) | None => {
-                (ProbeAmountMode::RowCount, "500".into(), String::new())
+            Some(crate::model::ProbeAmount::Full) => {
+                (ProbeAmountMode::Full, "500".into(), String::new())
             }
         };
         Self {
@@ -335,6 +340,7 @@ impl ProbeDialogState {
     #[allow(clippy::wrong_self_convention)]
     pub(crate) fn to_config(&mut self, default_budget_mb: i64) -> Option<crate::model::ProbeConfig> {
         let amount = match self.amount_mode {
+            ProbeAmountMode::Auto => crate::model::ProbeAmount::Auto,
             ProbeAmountMode::Full => crate::model::ProbeAmount::Full,
             ProbeAmountMode::RowCount => {
                 let n = self.row_count.trim().parse::<u32>().ok();
@@ -471,6 +477,11 @@ pub struct InsightView {
     ///
     /// 取数页预填与「留空」的兜底都用它；用户在确认窗口里改的是**本次覆盖**。
     pub(crate) fetch_budget_mb: i64,
+    /// 本次取数口径的**说明**（D6：自动档判定、百分比下限兜底等）。
+    ///
+    /// 与 `parse_notice` 同性质：不阻塞、不转错误态，只在报告头与取数进度里挂一行，
+    /// 让「样本不是全量」这件事有出处，而不是让用户自己去猜为什么行数变少了。
+    pub(crate) sample_notice: Option<String>,
     /// 已洞察表集合（中间工作页 `opened` 的快照，宿主经 [`Self::set_insight_set`] 推送）。
     ///
     /// 集合是**会话级管理**（可对比 / 关系排查 / 归档），独立于当前目标的下钻——

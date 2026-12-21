@@ -55,30 +55,36 @@ impl ProbeDialogBody {
     ) -> Div {
         let view = self.view.clone();
         // 数据量 Radio（模态化改写时 on_change 曾遗漏——点选无反应的回归，2026-11-06 补回）
+        // 顺序按「默认→显式」：自动（D6 默认）/ 全量 / 行数 / 百分比。
         let amount_index = match dialog.amount_mode {
-            ProbeAmountMode::Full => 0,
-            ProbeAmountMode::RowCount => 1,
-            ProbeAmountMode::Percent => 2,
+            ProbeAmountMode::Auto => 0,
+            ProbeAmountMode::Full => 1,
+            ProbeAmountMode::RowCount => 2,
+            ProbeAmountMode::Percent => 3,
         };
         let amount_group = RadioGroup::horizontal("insight-probe-amount")
             .selected_index(Some(amount_index))
             .children([
+                Radio::new("insight-probe-amount-auto")
+                    .label(tr("自动"))
+                    .checked(amount_index == 0),
                 Radio::new("insight-probe-amount-full")
                     .label(tr("全量"))
-                    .checked(amount_index == 0),
+                    .checked(amount_index == 1),
                 Radio::new("insight-probe-amount-rows")
                     .label(tr("行数"))
-                    .checked(amount_index == 1),
+                    .checked(amount_index == 2),
                 Radio::new("insight-probe-amount-pct")
                     .label(tr("百分比"))
-                    .checked(amount_index == 2),
+                    .checked(amount_index == 3),
             ])
             .on_change({
                 let view = view.clone();
                 move |index, _, app| {
                     let mode = match *index {
-                        0 => ProbeAmountMode::Full,
-                        1 => ProbeAmountMode::RowCount,
+                        0 => ProbeAmountMode::Auto,
+                        1 => ProbeAmountMode::Full,
+                        2 => ProbeAmountMode::RowCount,
                         _ => ProbeAmountMode::Percent,
                     };
                     view.update(app, |v, cx| v.probe_set_amount_mode(mode, cx));
@@ -137,9 +143,10 @@ impl ProbeDialogBody {
                 }
             });
 
-        // 快捷预设（全量 / 常用行数 / 常用百分比）：点一下即切模式 + 填值；
-        // 当前值命中哪个 chip 就高亮哪个（toggled），避免顶部三选一与 chips 两层重复。
-        let quick_presets: [(ProbeAmountMode, &str, &str); 7] = [
+        // 快捷预设（自动 / 全量 / 常用行数 / 常用百分比）：点一下即切模式 + 填值；
+        // 当前值命中哪个 chip 就高亮哪个（toggled），避免顶部四选一与 chips 两层重复。
+        let quick_presets: [(ProbeAmountMode, &str, &str); 8] = [
+            (ProbeAmountMode::Auto, "自动", ""),
             (ProbeAmountMode::Full, "全量", ""),
             (ProbeAmountMode::RowCount, "500 行", "500"),
             (ProbeAmountMode::RowCount, "1,000 行", "1000"),
@@ -153,7 +160,7 @@ impl ProbeDialogBody {
                 return false;
             }
             match mode {
-                ProbeAmountMode::Full => true,
+                ProbeAmountMode::Auto | ProbeAmountMode::Full => true,
                 ProbeAmountMode::RowCount => dialog.row_count.trim() == value,
                 ProbeAmountMode::Percent => dialog.percent.trim() == value,
             }
@@ -291,6 +298,10 @@ impl ProbeDialogBody {
 
         // 规模估算（决策文档 §5：确认窗口含规模预估）：建表口径 N 行 × K 列
         let amount_label = match dialog.amount_mode {
+            ProbeAmountMode::Auto => {
+                use crate::service::persistence::{AUTO_FULL_MAX_ROWS, AUTO_SAMPLE_ROWS};
+                format!("自动（{AUTO_FULL_MAX_ROWS} 行内全量，超出 {AUTO_SAMPLE_ROWS} 行）")
+            }
             ProbeAmountMode::Full => "全部行".to_string(),
             ProbeAmountMode::RowCount => {
                 let n = dialog.row_count.trim();
@@ -482,7 +493,14 @@ impl ProbeDialogBody {
                         if dialog.amount_mode == ProbeAmountMode::Percent {
                             // 百分比档只有「比例随机」一种稳定语义（前 p% 行依赖总行数，不是采样）；
                             // 切到百分比时采样方式已归一到 Reservoir，这里的说明必须跟着改口。
-                            SharedString::from("比例随机：按百分比均匀抽样，可配种子复现")
+                            // 100 行下限（D6）是**规则预告**：真触发时还会在取数进度里再讲一次。
+                            SharedString::from(
+                                "比例随机：按百分比均匀抽样，可配种子复现；折算不足 100 行时按 100 行取样",
+                            )
+                        } else if dialog.amount_mode == ProbeAmountMode::Auto {
+                            SharedString::from(
+                                "自动：小表全量，大表随机取样（口径由引擎按真实行数判定）",
+                            )
                         } else if dialog.sample_mode == crate::model::ProbeSampleMode::Head {
                             SharedString::from("顺序取：确定的前 N 行（与表序一致）")
                         } else {
