@@ -261,6 +261,34 @@ impl ProbeDialogBody {
             self.input_subs.borrow_mut().push(sub);
         }
 
+        // 传输预算（MB）：取数一律先进分析引擎，源库只做「列投影 + WHERE」，
+        // 累计传输超过这个量时任务停下问用户（继续拉完 / 就到这里 / 取消）。
+        let budget_state = window.use_keyed_state(
+            SharedString::from("insight-probe-fetch-budget"),
+            cx,
+            |window, cx| InputState::new(window, cx).placeholder(tr("如 50（留空用设置默认）")),
+        );
+        if dialog.fetch_budget_mb != budget_state.read(cx).value() {
+            budget_state.update(cx, |state, cx| {
+                state.set_value(dialog.fetch_budget_mb.clone(), window, cx);
+            });
+        }
+        if self.input_subs.borrow().len() < 5 {
+            let sub = cx.subscribe_in(
+                &budget_state,
+                window,
+                |this: &mut Self, emitter, event: &InputEvent, _window, cx| {
+                    if !matches!(event, InputEvent::Change) {
+                        return;
+                    }
+                    let value = emitter.read(cx).value().to_string();
+                    this.view
+                        .update(cx, |v, cx| v.probe_set_fetch_budget_mb(&value, cx));
+                },
+            );
+            self.input_subs.borrow_mut().push(sub);
+        }
+
         // 规模估算（决策文档 §5：确认窗口含规模预估）：建表口径 N 行 × K 列
         let amount_label = match dialog.amount_mode {
             ProbeAmountMode::Full => "全部行".to_string(),
@@ -572,6 +600,34 @@ impl ProbeDialogBody {
                     } else {
                         format!("过滤后取样：{amount_label} × {col_label}")
                     }),
+            )
+            // —— 传输预算（D3）：取数先进引擎，超预算停下问用户 ——
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(rems(ui::INSIGHT_SECTION_TITLE_FONT))
+                            .child(tr("传输预算（MB）")),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&budget_state).cleanable(true)),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(rems(ui::INSIGHT_SECTION_TITLE_FONT))
+                    .text_color(theme.colors.muted_foreground)
+                    .child(tr(
+                        "数据一律先进分析引擎，源库只取所选列 + WHERE；累计传输超过此值会停下问你是否继续。",
+                    )),
             )
             .when_some(parse_notice, |this, notice| {
                 this.child(

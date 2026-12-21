@@ -26,6 +26,8 @@ impl InsightView {
             loading_note: None,
             active_task: None,
             task_tick_running: false,
+            // 与设置页默认一致（50 MB）；宿主装配时经 `apply_insight_prefs` 覆盖
+            fetch_budget_mb: 50,
             insight_set: Vec::new(),
             set_multi: false,
             selected_tables: std::collections::HashSet::new(),
@@ -277,15 +279,18 @@ impl InsightView {
         &mut self,
         status_usage: bool,
         work_set_limit: usize,
+        fetch_budget_mb: i64,
         cx: &mut Context<Self>,
     ) {
         tracing::info!(
             status_usage,
             work_set_limit,
+            fetch_budget_mb,
             "【探针】洞察设置项变更（宿主转发 prefs）"
         );
         self.status_usage = status_usage;
         self.work_set_limit = work_set_limit;
+        self.fetch_budget_mb = fetch_budget_mb.clamp(1, 4096);
         if !status_usage {
             self.memory = None;
         } else {

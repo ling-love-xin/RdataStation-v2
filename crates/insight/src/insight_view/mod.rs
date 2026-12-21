@@ -273,13 +273,25 @@ pub(crate) struct ProbeDialogState {
     pub(crate) filter: String,
     /// reservoir 采样种子文本（Percent + Reservoir 时生效）
     pub(crate) seed: String,
+    /// 传输预算编辑值（MB，D3 的另一半：单次覆盖设置里的默认）
+    ///
+    /// 取数一律先进分析引擎，源库只做「列投影 + WHERE」；累计传输超过这个字节数时
+    /// 任务停在「等待确认」问用户。空串 = 用设置里的默认（见 `to_config` 的兜底参数）。
+    pub(crate) fetch_budget_mb: String,
     /// 解析失败提示（确认时写，行内展示）
     pub(crate) parse_notice: Option<String>,
 }
 
 impl ProbeDialogState {
     /// 新建确认窗口编辑态：预填上次探查配置（会话级记忆，R8 / C6）。
-    pub(crate) fn new(target: InsightTarget, last: Option<&crate::model::ProbeConfig>) -> Self {
+    ///
+    /// `default_budget_mb` 是宿主转发的设置值：上次配置带覆盖就用上次的，
+    /// 否则预填设置值（用户可以直接改，改的就是本次覆盖）。
+    pub(crate) fn new(
+        target: InsightTarget,
+        last: Option<&crate::model::ProbeConfig>,
+        default_budget_mb: i64,
+    ) -> Self {
         let (amount_mode, row_count, percent) = match last.map(|c| &c.amount) {
             Some(crate::model::ProbeAmount::RowCount(n)) => {
                 (ProbeAmountMode::RowCount, n.to_string(), String::new())
@@ -307,14 +319,21 @@ impl ProbeDialogState {
             seed: last
                 .and_then(|c| c.seed.map(|s| s.to_string()))
                 .unwrap_or_default(),
+            fetch_budget_mb: last
+                .and_then(|c| c.fetch_budget_mb)
+                .unwrap_or(default_budget_mb)
+                .to_string(),
             parse_notice: None,
         }
     }
 
     /// 当前编辑态 → 探查配置；解析失败返回 `None` 并写行内提示。
+    ///
+    /// `default_budget_mb`：传输预算留空时用它（= 设置里的默认）。取数侧没有读设置
+    /// 的通道（后台线程拿不到 `App` 全局），所以确认时就把默认值具体化进配置。
     // `to_` 表示「转成配置」，且必须 `&mut self`（解析会写行内提示），不适用按引用取值的约定。
     #[allow(clippy::wrong_self_convention)]
-    pub(crate) fn to_config(&mut self) -> Option<crate::model::ProbeConfig> {
+    pub(crate) fn to_config(&mut self, default_budget_mb: i64) -> Option<crate::model::ProbeConfig> {
         let amount = match self.amount_mode {
             ProbeAmountMode::Full => crate::model::ProbeAmount::Full,
             ProbeAmountMode::RowCount => {
@@ -361,14 +380,28 @@ impl ProbeDialogState {
             }
         };
         self.parse_notice = None;
+        // 传输预算：留空 = 用设置默认；填了就必须是 1–4096 MB（与设置页的合法区间一致）
+        let fetch_budget_mb = {
+            let text = self.fetch_budget_mb.trim();
+            if text.is_empty() {
+                Some(default_budget_mb.clamp(1, 4096))
+            } else {
+                match text.parse::<i64>() {
+                    Ok(v) if (1..=4096).contains(&v) => Some(v),
+                    _ => {
+                        self.parse_notice = Some("传输预算需为 1–4096 MB 的整数".into());
+                        return None;
+                    }
+                }
+            }
+        };
         Some(crate::model::ProbeConfig {
             amount,
             sample_mode: self.sample_mode,
             columns: self.columns.clone(),
             filter,
             seed,
-            // 单次覆盖预算由取数页填（D3 另一半）；这里保持「用设置里的默认」
-            fetch_budget_mb: None,
+            fetch_budget_mb,
         })
     }
 }
@@ -434,6 +467,10 @@ pub struct InsightView {
     /// 任务状态躺在 `TaskHandle` 的共享锁里，取样线程在后台 executor 上阻塞，
     /// **变化不会自己驱动重绘**——没有这个 tick，「等待确认」的三按钮永远等不到那一帧。
     pub(crate) task_tick_running: bool,
+    /// 传输预算默认值（MB；宿主从设置页 `insight.fetch_budget_mb` 转发）。
+    ///
+    /// 取数页预填与「留空」的兜底都用它；用户在确认窗口里改的是**本次覆盖**。
+    pub(crate) fetch_budget_mb: i64,
     /// 已洞察表集合（中间工作页 `opened` 的快照，宿主经 [`Self::set_insight_set`] 推送）。
     ///
     /// 集合是**会话级管理**（可对比 / 关系排查 / 归档），独立于当前目标的下钻——

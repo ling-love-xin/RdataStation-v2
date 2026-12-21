@@ -26,6 +26,7 @@ impl InsightView {
         self.probe_dialog = Some(ProbeDialogState::new(
             target,
             self.last_probe_config.as_ref(),
+            self.fetch_budget_mb,
         ));
         self.state = InsightPanelState::ProbeConfirm;
         cx.notify();
@@ -44,7 +45,7 @@ impl InsightView {
         let Some(mut dialog) = self.probe_dialog.take() else {
             return false;
         };
-        let Some(config) = dialog.to_config() else {
+        let Some(config) = dialog.to_config(self.fetch_budget_mb) else {
             // 解析失败：行内提示已写入，窗口保留
             self.probe_dialog = Some(dialog);
             cx.notify();
@@ -205,6 +206,16 @@ impl InsightView {
             return;
         };
         dialog.seed = value.to_string();
+        dialog.parse_notice = None;
+        cx.notify();
+    }
+
+    /// 编辑：传输预算（MB，单次覆盖设置默认；留空 = 用默认）。
+    pub(crate) fn probe_set_fetch_budget_mb(&mut self, value: &str, cx: &mut Context<Self>) {
+        let Some(dialog) = self.probe_dialog.as_mut() else {
+            return;
+        };
+        dialog.fetch_budget_mb = value.to_string();
         dialog.parse_notice = None;
         cx.notify();
     }

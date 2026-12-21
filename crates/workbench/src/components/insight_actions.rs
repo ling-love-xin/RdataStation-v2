@@ -107,6 +107,8 @@ pub fn apply_insight_prefs(shared: &Shared, cx: &mut App) {
     }
     let status_usage = settings::SettingsService::status_usage(cx);
     let work_set_limit = settings::SettingsService::work_set_limit(cx).max(0) as usize;
+    // 传输预算（D3）：洞察侧不依赖 settings，默认值由宿主转发（取数页预填 + 留空兜底）
+    let fetch_budget_mb = settings::SettingsService::fetch_budget_mb(cx);
     let Some(panel) = shared
         .insight_panel
         .borrow()
@@ -116,7 +118,7 @@ pub fn apply_insight_prefs(shared: &Shared, cx: &mut App) {
         return;
     };
     panel.update(cx, |view, cx| {
-        view.apply_insight_prefs(status_usage, work_set_limit, cx);
+        view.apply_insight_prefs(status_usage, work_set_limit, fetch_budget_mb, cx);
     });
 }
 

@@ -1964,14 +1964,23 @@ fn apply_insight_prefs_updates_fields(cx: &mut TestAppContext) {
     view.read_with(cx, |view, _| {
         assert!(view.status_usage);
         assert_eq!(view.work_set_limit, 30);
+        assert_eq!(view.fetch_budget_mb, 50, "传输预算默认 50 MB");
     });
     // 宿主装配时用真实设置覆盖
     cx.update(|_window, cx| {
-        view.update(cx, |view, cx| view.apply_insight_prefs(false, 0, cx));
+        view.update(cx, |view, cx| view.apply_insight_prefs(false, 0, 200, cx));
     });
     view.read_with(cx, |view, _| {
         assert!(!view.status_usage);
         assert_eq!(view.work_set_limit, 0, "0 = 不提示");
+        assert_eq!(view.fetch_budget_mb, 200, "宿主转发的预算要落字段");
+    });
+    // 越界值按合法区间夹住（设置页已限 1–4096，这里兜底转发路径）
+    cx.update(|_window, cx| {
+        view.update(cx, |view, cx| view.apply_insight_prefs(true, 30, 0, cx));
+    });
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.fetch_budget_mb, 1, "0 按 1 MB 兜底，不会变成「永不暂停」");
     });
 }
 
