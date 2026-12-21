@@ -357,3 +357,18 @@ cargo check --workspace --all-targets -j 2
 **两个数字的处置**：`AUTO_FULL_MAX_ROWS` / `AUTO_SAMPLE_ROWS` 本轮**先做常量**（与 `PERCENT_MIN_ROWS` 同处集中），设置页登记留待用户确认后再做——避免先加一个可能要被推翻的配置项。用户未在提问窗口期内回答，按推荐值 5 万 / 1 万推进，此处如实记录。
 
 **验证**：`rds-insight` **269 passed**（删 2 条旧签名用例、加 3 条：四档 × 行数判定、百分比下限提示、扫描 + 引擎修饰 SQL 断言）；`cargo check --workspace --all-targets` Finished。
+
+### 2026-12-22 — 第 5 步（D7：快照采样身份）已完成
+
+| 刀 | 落点 | 形态 |
+| --- | --- | --- |
+| 5a 结构 | `store/migrations/project_meta/054_insight_snapshot_sampling.sql`（新增） | `insight_snapshots` 加 6 列：`source_rows` / `sampled_rows` / `sample_bytes` / `sample_mode` / `sample_seed` / `sample_truncated`；全部可空（旧快照留空，**不补 0、不补「未知」**）；迁移按 `rust_embed` 目录扫描自动纳入 |
+| 5b 读写 | `store/meta.rs`、`store/mod.rs`、`service/{mod,analyze}.rs`、`service/persistence.rs` | `SnapshotSampling`（6 字段 + `describe()`）+ `InsightSnapshotMeta` 六字段；`save_meta` / `save_column_snapshot` 增 `sampling` 参数；三处 SELECT 扩到 17 列、`sample_truncated` 按 `0/1 → bool` 还原 |
+| 5c 传递 | `service/persistence.rs`、`jobs/profile.rs`、`insight_view/{mod,state}.rs`、`jobs/{mod,history}.rs` | `SampleOutcome` 增 `sampling`：文件 / 引擎路径记 `source_rows + mode`，源库路径记 `source_rows + mode + seed + truncated`；`InsightView::sample_identity` 与 `sample_notice` 同时写入（一个是给人看的一句话，一个是要落库的结构化事实）；`SnapshotSaveRequested` 带上它，保存链路透传 |
+| 5d 呈现 | `service/mod.rs`、`model/history.rs`、`workspace/view/history.rs` | `HistoryEntryView.sampling: Option<String>`（`describe()` 的产物）；`history_view_of` 读元数据挂身份（读失败 `unwrap_or_default()`，列表照常可用）；历史行第二行用 warning 色小字显示「源 X 行 → 样本 Y 行 · 口径 · 种子 N · 已截断」，旧快照整行不出现 |
+
+**`truncated` 的口径（实现事实）**：只有在**取数没取全**时为 `true`——撞引擎硬上限（`RowBudget` / 服务端上限 / `Cap`）、或用户在预算处选「就到这里」、或无回答入口时按「就到这里」处理。`StopReason::Unstated`（驱动没报原因）**不算截断**：不猜。文件 / DuckDB / 联邦路径的数据本来就在本地，一律 `false`。
+
+**`describe()` 的取舍**：拿不到的项直接省掉，不编 0（`(None, None)` 输出空串，界面据此整行不渲染）；源行数与样本行数相等时只说「样本 N 行」，不复述两遍。
+
+**验证**：`rds-insight` **273 passed**（+4：`describe` 三例——双端 + 口径 + 种子、截断标记、未知不编 0；`sampling_mode_label` 与确认窗口四档同词）；`cargo check -p rds-insight --all-targets` 通过（含 `column_profile_e2e` 五处签名适配）。

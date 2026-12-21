@@ -193,6 +193,8 @@ pub fn request_profile(
                     let mut failures: Vec<(String, String)> = Vec::new();
                     // 各来源的采样口径说明（D6）：多源时汇总成一行，别让提示互相盖掉
                     let mut notices: Vec<String> = Vec::new();
+                    // 采样身份（D7）按来源对齐：面板只留「当前页那张表」的那份
+                    let mut identities: Vec<Option<crate::store::SnapshotSampling>> = Vec::new();
                     let mut batch = Vec::with_capacity(total);
                     for one in sources {
                         batch.push(one);
@@ -219,11 +221,13 @@ pub fn request_profile(
                                 if let Some(notice) = outcome.notice {
                                     notices.push(format!("{label}：{notice}"));
                                 }
+                                identities.push(Some(outcome.sampling));
                                 sampled.push(Some(outcome.table));
                             }
                             Err(err) => {
                                 failures
                                     .push((label, InsightService::describe_error(&err).message));
+                                identities.push(None);
                                 sampled.push(None);
                             }
                         }
@@ -254,6 +258,8 @@ pub fn request_profile(
                     let notice_text = (!notices.is_empty()).then(|| notices.join("；"));
                     let _ = weak.update(cx, |panel, cx| {
                         panel.set_sample_notice(notice_text, cx);
+                        // 当前页那张表的采样身份（其余来源切页时靠 notice 说明即可）
+                        panel.set_sample_identity(identities.get(active).cloned().flatten(), cx);
                     });
                     let mut active_table = None;
                     for (index, table) in sampled.into_iter().enumerate() {
@@ -364,8 +370,10 @@ pub fn request_profile(
             // 本次采样口径的说明（D6）：自动档判定 / 百分比下限兜底，先在取数进度里挂住，
             // 报告头也会一直带着（不是一次性 toast——用户回头要能查到样本为什么是这些行）
             let sample_notice = outcome.notice.clone();
+            let sample_identity = outcome.sampling.clone();
             let _ = weak.update(cx, |panel, cx| {
                 panel.set_sample_notice(sample_notice, cx);
+                panel.set_sample_identity(Some(sample_identity), cx);
             });
             let temp_table = outcome.table;
             // 取样完成，进入画像阶段

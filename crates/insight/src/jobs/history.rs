@@ -97,6 +97,7 @@ pub fn request_snapshot_save(
     temp_table: String,
     column: String,
     source_label: Option<String>,
+    sampling: Option<crate::store::SnapshotSampling>,
     cx: &mut App,
 ) {
     let weak = view.downgrade();
@@ -106,6 +107,7 @@ pub fn request_snapshot_save(
             &temp_table,
             &column,
             source_label.as_deref(),
+            sampling.as_ref(),
         )
     });
     cx.spawn(async move |cx| {

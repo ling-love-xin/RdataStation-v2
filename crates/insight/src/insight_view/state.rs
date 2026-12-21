@@ -29,6 +29,7 @@ impl InsightView {
             // 与设置页默认一致（50 MB）；宿主装配时经 `apply_insight_prefs` 覆盖
             fetch_budget_mb: 50,
             sample_notice: None,
+            sample_identity: None,
             insight_set: Vec::new(),
             set_multi: false,
             selected_tables: std::collections::HashSet::new(),
@@ -656,6 +657,24 @@ impl InsightView {
         cx.notify();
     }
 
+    /// 本次取数的采样身份（D7；快照保存时带上）。
+    pub fn sample_identity(&self) -> Option<&crate::store::SnapshotSampling> {
+        self.sample_identity.as_ref()
+    }
+
+    /// 记下采样身份（与 `sample_notice` 同一次写入；只更新不重绘——界面还没读它）。
+    pub fn set_sample_identity(
+        &mut self,
+        identity: Option<crate::store::SnapshotSampling>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sample_identity == identity {
+            return;
+        }
+        self.sample_identity = identity;
+        cx.notify();
+    }
+
     /// 数据态载荷（宿主与测试读；三个 Tab 各自的最近一次结果）
     pub fn data(&self) -> &PanelData {
         &self.data
@@ -889,6 +908,7 @@ impl InsightView {
             temp_table,
             column,
             source_label,
+            sampling: self.sample_identity.clone(),
         });
         cx.notify();
     }

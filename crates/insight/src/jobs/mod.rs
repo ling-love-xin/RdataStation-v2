@@ -148,12 +148,14 @@ pub fn handle_event(
             temp_table,
             column,
             source_label,
+            sampling,
         } => request_snapshot_save(
             view,
             project_root,
             temp_table.clone(),
             column.clone(),
             source_label.clone(),
+            sampling.clone(),
             cx,
         ),
         // 下钻要先把源表登记成临时表，那是**宿主的活**（它才知道连接与临时表约定）：

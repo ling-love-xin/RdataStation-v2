@@ -299,6 +299,19 @@ fn history_entry_row(
             ),
     );
 
+    // 采样身份（D7）：这一版是基于多少行的样本算出来的。旧快照没记就整行不出现——
+    // 不补一句「未知」，那是噪声；但只要有就必须露出来，否则版本之间不可比。
+    if let Some(sampling) = &entry.sampling {
+        row = row.child(
+            div()
+                .w_full()
+                .min_w_0()
+                .text_ellipsis()
+                .text_color(colors.warning)
+                .child(sampling.clone()),
+        );
+    }
+
     // 标记只给「值得一眼看出」的几行：最新一版、首版、链被剪过的头部。
     // 其余行都挂在链上（有父版本），逐行打标只是噪声。
     if entry.is_latest {

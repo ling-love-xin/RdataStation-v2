@@ -90,6 +90,10 @@ pub struct HistoryEntryView {
     pub chain_truncated: bool,
     /// 是否最新一版（列表里打「当前」标记）
     pub is_latest: bool,
+    /// 这一版的**采样身份**（D7）：`源 120,000 行 → 样本 10,000 行 · 自动 · 已截断`。
+    ///
+    /// `None` = 旧版本没记（迁移前存的），界面不显示，不编一个「全量」出来。
+    pub sampling: Option<String>,
 }
 
 /// 存储用量（面板底部的统计行）
@@ -373,6 +377,7 @@ impl HistoryView {
                             })
                     },
                     is_latest: index == 0,
+                    sampling: None,
                 })
                 .collect(),
             truncated: entries.len() >= HISTORY_PAGE_SIZE,
@@ -383,6 +388,20 @@ impl HistoryView {
                 unique_columns: stats.unique_columns,
                 size_display: stats.total_size_display.clone(),
             }),
+        }
+    }
+
+    /// 把**采样身份**挂到对应版本上（D7）：`version_id → 人话说明`。
+    ///
+    /// 为什么分开挂而不是塞进 `from_entries`：正文（列表）与元数据（采样身份）分属两个库，
+    /// 元数据读失败时列表仍应可用——那种情况下这几行就只是没有身份说明，不是列表报错。
+    pub fn attach_sampling(&mut self, sampling_by_version: &std::collections::HashMap<String, String>) {
+        for entry in &mut self.entries {
+            if let Some(text) = sampling_by_version.get(&entry.version_id)
+                && !text.is_empty()
+            {
+                entry.sampling = Some(text.clone());
+            }
         }
     }
 

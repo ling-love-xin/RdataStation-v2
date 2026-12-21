@@ -967,6 +967,8 @@ fn history_view() -> HistoryView {
             has_parent: true,
             chain_truncated: false,
             is_latest: true,
+            // D7：最新这版是大表自动取样算出来的——历史列表必须说得出口径
+            sampling: Some("源 120,000 行 → 样本 10,000 行 · 自动 · 种子 42".into()),
         },
         HistoryEntryView {
             version_id: "v7c1e90ab2d4455f1".into(),
@@ -976,6 +978,10 @@ fn history_view() -> HistoryView {
             has_parent: true,
             chain_truncated: false,
             is_latest: false,
+            // 取数在传输预算处停下（用户选了「就到这里」）：样本不止采样，还少了一段
+            sampling: Some(
+                "源 210,000 行 → 已取 180,000 行 · 50 MB 处停下 · 种子 7 · 已截断".into(),
+            ),
         },
         HistoryEntryView {
             version_id: "v3b8d2127ae09c944".into(),
@@ -985,6 +991,7 @@ fn history_view() -> HistoryView {
             has_parent: true,
             chain_truncated: false,
             is_latest: false,
+            sampling: None,
         },
         // 有父版本但父版已不在列表里（被清理剪掉了链头）
         HistoryEntryView {
@@ -995,6 +1002,8 @@ fn history_view() -> HistoryView {
             has_parent: true,
             chain_truncated: true,
             is_latest: false,
+            // 这一版早于采样身份入库（D7 之前存的）：不补「未知」，整行不出现
+            sampling: None,
         },
     ];
 

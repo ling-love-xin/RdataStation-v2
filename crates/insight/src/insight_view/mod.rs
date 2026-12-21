@@ -151,6 +151,9 @@ pub enum InsightEvent {
         /// 取样来源描述（源目标才有）：进快照的 `entity_source`，
         /// 否则快照存的是 `temp_table=tmp_i_…`——一个过了 30 分钟就没人认识的随机名。
         source_label: Option<String>,
+        /// 本次取数的采样身份（D7）：随快照一起落库，历史列表能回答
+        /// 「这一版是基于多少行的样本算出来的」；旧目标没有就是 `None`。
+        sampling: Option<crate::store::SnapshotSampling>,
     },
     /// 请宿主读取某列的历次快照
     HistoryRequested { column: String },
@@ -482,6 +485,11 @@ pub struct InsightView {
     /// 与 `parse_notice` 同性质：不阻塞、不转错误态，只在报告头与取数进度里挂一行，
     /// 让「样本不是全量」这件事有出处，而不是让用户自己去猜为什么行数变少了。
     pub(crate) sample_notice: Option<String>,
+    /// 本次取数的**采样身份**（D7）：快照保存时随元数据落库。
+    ///
+    /// 与 `sample_notice` 分开：notice 是给人看的一句话，identity 是要落库的结构化事实
+    /// （源行数 / 样本行数 / 口径 / 种子 / 是否截断），缺一项都不该丢。
+    pub(crate) sample_identity: Option<crate::store::SnapshotSampling>,
     /// 已洞察表集合（中间工作页 `opened` 的快照，宿主经 [`Self::set_insight_set`] 推送）。
     ///
     /// 集合是**会话级管理**（可对比 / 关系排查 / 归档），独立于当前目标的下钻——
