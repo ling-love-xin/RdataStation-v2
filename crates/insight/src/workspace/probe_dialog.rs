@@ -586,7 +586,7 @@ impl ProbeDialogBody {
                 div()
                     .text_size(rems(ui::INSIGHT_SECTION_TITLE_FONT))
                     .text_color(theme.colors.muted_foreground)
-                    .child(tr("条件包在源查询内层，先过滤再取样。")),
+                    .child(tr("条件在源库内层执行：先在源库过滤，再进分析引擎取样。")),
             )
             .child(Separator::horizontal())
             // —— 规模预估 ——

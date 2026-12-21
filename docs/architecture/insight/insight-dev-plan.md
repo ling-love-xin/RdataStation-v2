@@ -186,6 +186,12 @@ colrule-load/colrule-sql/col-sql 六组），清单写进 colcard/mod.rs 头注�
 DuckDB DDL 列类型映射；② duckdb crate 的 `appender-arrow` feature（workspace 已启用
 未使用）`Appender` 批量灌入；③ 空表（0 批）回退 JSON 路径保列名。前置查证：
 native 驱动 sqlx→Arrow 转换层的类型保真度（若该层已丢 DECIMAL 精度，需先修驱动层）。
+
+> **2026-12-22 变更（本条已部分落地）**：`create_analysis_temp_table_arrow` 已进
+> `engine::duckdb::analysis`，`sample_from_connection` 在载荷为**单批 `Batches`** 时
+> 直接 Arrow 直灌（类型保真），多批 / 行式载荷才回落 `create_analysis_temp_table` 的
+> JSON 打型（正确性优先于类型精度，多段累计会走到这条回落）。
+
 **收益面**：不只洞察——联邦 / 结果集二次分析共用 `source_picker` 内核，取样通道
 是三方复用面。量级：中（引擎侧 ~150 行 + 类型映射表 + 双路径回归）。
 
