@@ -130,6 +130,27 @@ pub(crate) fn apply_slot(
             }
             SettingsService::set_fetch_budget_mb(mb.round() as i64, cx);
         }
+        Slot::InsightAutoFullMaxRows => {
+            let Some(rows) = value.as_number() else {
+                return false;
+            };
+            // 只认 1,000 – 10,000,000 行（页面只给预设档；手改坏时拒绝，不猜）。
+            // 下限 1000：再小就不是「小表」而是逐条取，自动档失去意义。
+            if !(1_000.0..=10_000_000.0).contains(&rows) {
+                return false;
+            }
+            SettingsService::set_auto_full_max_rows(rows.round() as i64, cx);
+        }
+        Slot::InsightAutoSampleRows => {
+            let Some(rows) = value.as_number() else {
+                return false;
+            };
+            // 只认 100 – 1,000,000 行；100 与百分比下限（`PERCENT_MIN_ROWS`）对齐。
+            if !(100.0..=1_000_000.0).contains(&rows) {
+                return false;
+            }
+            SettingsService::set_auto_sample_rows(rows.round() as i64, cx);
+        }
         _ => return false,
     }
     true
@@ -231,6 +252,30 @@ impl SettingsService {
         {
             let settings = cx.global_mut::<Settings>();
             settings.insight.fetch_budget_mb = mb;
+        }
+        persist(&cx.global::<Settings>().clone());
+    }
+    /// 自动档「小表」上限（行，默认 5 万）。
+    pub fn auto_full_max_rows(cx: &App) -> i64 {
+        cx.global::<Settings>().insight.auto_full_max_rows
+    }
+    /// 设置并持久化自动档小表上限（下一次取数生效：宿主在发起取数前读它）。
+    pub fn set_auto_full_max_rows(rows: i64, cx: &mut App) {
+        {
+            let settings = cx.global_mut::<Settings>();
+            settings.insight.auto_full_max_rows = rows;
+        }
+        persist(&cx.global::<Settings>().clone());
+    }
+    /// 自动档超出上限后取多少行（默认 1 万）。
+    pub fn auto_sample_rows(cx: &App) -> i64 {
+        cx.global::<Settings>().insight.auto_sample_rows
+    }
+    /// 设置并持久化自动档采样行数（下一次取数生效）。
+    pub fn set_auto_sample_rows(rows: i64, cx: &mut App) {
+        {
+            let settings = cx.global_mut::<Settings>();
+            settings.insight.auto_sample_rows = rows;
         }
         persist(&cx.global::<Settings>().clone());
     }

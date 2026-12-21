@@ -180,6 +180,12 @@ pub fn value_by_key(settings: &Settings, key: &str) -> Option<SettingValue> {
         }
         Slot::InsightMaxTempSizeGb => SettingValue::Number(settings.insight.max_temp_size_gb as f64),
         Slot::InsightFetchBudgetMb => SettingValue::Number(settings.insight.fetch_budget_mb as f64),
+        Slot::InsightAutoFullMaxRows => {
+            SettingValue::Number(settings.insight.auto_full_max_rows as f64)
+        }
+        Slot::InsightAutoSampleRows => {
+            SettingValue::Number(settings.insight.auto_sample_rows as f64)
+        }
         Slot::SqlAnalysisSemanticDiagnostics => {
             SettingValue::Bool(settings.sql_analysis.semantic_diagnostics)
         }
@@ -504,7 +510,9 @@ impl SettingsService {
             | Slot::InsightStatusUsage
             | Slot::InsightStatementTimeoutMs
             | Slot::InsightMaxTempSizeGb
-            | Slot::InsightFetchBudgetMb => insight::apply_slot(slot, value, window, cx),
+            | Slot::InsightFetchBudgetMb
+            | Slot::InsightAutoFullMaxRows
+            | Slot::InsightAutoSampleRows => insight::apply_slot(slot, value, window, cx),
             Slot::SqlAnalysisSemanticDiagnostics
             | Slot::SqlAnalysisPredicatePushdown
             | Slot::SqlAnalysisHoverScope => sql_analysis::apply_slot(slot, value, window, cx),

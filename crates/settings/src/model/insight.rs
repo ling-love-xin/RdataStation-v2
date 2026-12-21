@@ -23,6 +23,15 @@ pub struct Insight {
     /// （DuckDB 会溢写）；取数页可单次覆盖。
     #[serde(default = "default_insight_fetch_budget_mb")]
     pub fetch_budget_mb: i64,
+    /// 自动档「小表」上限（行；默认 5 万）：引擎内真实行数不超过它就不采样。
+    ///
+    /// 与 `fetch_budget_mb` 的分工：那个管「源库拉多少就先停下来问」（传输），
+    /// 这个管「进引擎之后还要不要采样」（取样）。两个都不改「能不能取」。
+    #[serde(default = "default_insight_auto_full_max_rows")]
+    pub auto_full_max_rows: i64,
+    /// 自动档超出上限后取多少行（默认 1 万）；下限见 `PERCENT_MIN_ROWS`（常量）。
+    #[serde(default = "default_insight_auto_sample_rows")]
+    pub auto_sample_rows: i64,
 }
 
 impl Default for Insight {
@@ -35,6 +44,8 @@ impl Default for Insight {
             statement_timeout_ms: default_insight_statement_timeout_ms(),
             max_temp_size_gb: default_insight_max_temp_size_gb(),
             fetch_budget_mb: default_insight_fetch_budget_mb(),
+            auto_full_max_rows: default_insight_auto_full_max_rows(),
+            auto_sample_rows: default_insight_auto_sample_rows(),
         }
     }
 }
@@ -74,6 +85,16 @@ fn default_insight_fetch_budget_mb() -> i64 {
     50
 }
 
+/// 自动档「小表」上限：默认 5 万行（D6 拍板值；此前是常量，现按用户要求进设置）。
+fn default_insight_auto_full_max_rows() -> i64 {
+    50_000
+}
+
+/// 自动档超出上限后取多少行：默认 1 万行（与 `AUTO_FULL_MAX_ROWS` 同批拍板）。
+fn default_insight_auto_sample_rows() -> i64 {
+    10_000
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,5 +105,23 @@ mod tests {
         assert_eq!(Insight::default().fetch_budget_mb, 50);
         let legacy: Insight = serde_json::from_str("{}").expect("旧配置应可解析");
         assert_eq!(legacy.fetch_budget_mb, 50);
+    }
+
+    /// D6 的两个阈值进设置后：默认仍是 5 万 / 1 万；旧配置缺键时回退，不报错。
+    #[test]
+    fn auto_sample_thresholds_default_and_fall_back() {
+        let fresh = Insight::default();
+        assert_eq!(fresh.auto_full_max_rows, 50_000);
+        assert_eq!(fresh.auto_sample_rows, 10_000);
+
+        let legacy: Insight = serde_json::from_str("{}").expect("旧配置应可解析");
+        assert_eq!(legacy.auto_full_max_rows, 50_000);
+        assert_eq!(legacy.auto_sample_rows, 10_000);
+
+        // 只写了一个键：另一个仍回退默认，不互相牵连
+        let partial: Insight =
+            serde_json::from_str(r#"{"auto_sample_rows": 2000}"#).expect("部分键应可解析");
+        assert_eq!(partial.auto_sample_rows, 2_000);
+        assert_eq!(partial.auto_full_max_rows, 50_000);
     }
 }
