@@ -19,6 +19,9 @@
 //    只有本仓自身原因（未绑定连接）才落 `Failed` 给用户看。
 
 use editor_model::contract::exec::FetchDirective;
+// 值能不能按声明类型解析（`date` / `time` / `timestamp`）：桥接与导出**同一套判据**，
+// 单点在引擎（K10b 起导出侧不再留私有副本，避免两处各自演化）。
+use engine::duckdb::temp_table::types::{is_iso_date, is_iso_time, is_iso_timestamp};
 use result_panel::export::{self, ExportFormat, RowKey};
 use std::io::Write;
 use result_panel::references::{keys_from_constraints, ReferencesState};
@@ -331,37 +334,6 @@ fn decimal_digits(text: &str) -> Option<(usize, usize)> {
     }
     let significant_integer = integer.trim_start_matches('0').len();
     Some((significant_integer, fraction.map(str::len).unwrap_or(0)))
-}
-
-/// `YYYY-MM-DD`（严格 10 位 + chrono 真日期校验）
-fn is_iso_date(text: &str) -> bool {
-    text.len() == 10 && chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok()
-}
-
-/// `HH:MM:SS[.fraction][+HH[:MM]]`（时区后缀先剥掉再交给 chrono）
-fn is_iso_time(text: &str) -> bool {
-    let body = strip_timezone(text);
-    chrono::NaiveTime::parse_from_str(body, "%H:%M:%S%.f").is_ok()
-}
-
-/// `YYYY-MM-DD[ T]HH:MM:SS[.fraction][+HH[:MM]]`
-fn is_iso_timestamp(text: &str) -> bool {
-    let Some((date, time)) = text
-        .split_once(' ')
-        .or_else(|| text.split_once('T'))
-    else {
-        return false;
-    };
-    is_iso_date(date) && is_iso_time(time)
-}
-
-/// 时间文本里的时区后缀（`+00` / `+08:00` / `-05:30`）；时间本身不可能以 `-` 开头，
-/// 所以从后往前找符号是安全的。
-fn strip_timezone(text: &str) -> &str {
-    match text.rfind(['+', '-']) {
-        Some(position) if position > 0 => &text[..position],
-        _ => text,
-    }
 }
 
 /// DuckDB 标识符（列名可能带引号 / 空格 / 中文）

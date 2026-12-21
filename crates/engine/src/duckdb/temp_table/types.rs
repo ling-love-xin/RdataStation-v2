@@ -209,6 +209,131 @@ pub fn measure_decimal_text(text: &str) -> Option<(u32, u32)> {
     Some((integer_digits.max(1), scale))
 }
 
+/// 一列**文本承载**的值能不能安全落成驱动声明的类型；能就给出成形的 DuckDB 声明。
+///
+/// 与 [`duckdb_decl`] 的分工：那条只看**类型名**（落表 DDL 用），这条还要看**值**
+/// （桥接 / 导出这类「值已经是文本、要按声明类型重新解析」的场景用）。
+/// 差别是真实的：`CREATE TABLE (c DATE)` 配上文本 `2026-13-01` 会让整条 append 失败；
+/// `DECIMAL(10,2)` 收到 `1.239` 则是**静默舍入**——两种都不能接受。
+///
+/// 只处理四族（`DECIMAL` / `DATE` / `TIME` / `TIMESTAMP`），其余返回 `None`
+/// （调用方按 Arrow 类型 / 值本身的形态处理）：
+/// - 带参数的十进制：整数位 ≤ `p - s` 且小数位 ≤ `s` 才给；
+/// - 裸 `numeric` / `decimal`：按值探 `(p, s)`（[`decimal_decl_from_values`]）；
+/// - 日期 / 时间 / 时间戳：每个非空值都要能按 ISO 规则解析。
+///
+/// `values` 只该含**非 NULL 且是文本**的格（调用方已在形状判定里筛过）；
+/// 一个值都不给（全空列）返回 `None`——没有值要保真，别为一个空列改 schema。
+pub fn text_column_decl<'a>(
+    driver_type: &str,
+    values: impl Iterator<Item = &'a str>,
+) -> Option<String> {
+    let name = driver_type.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let lower = name.to_ascii_lowercase();
+    let words: Vec<&str> = lower
+        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .filter(|word| !word.is_empty())
+        .collect();
+    // `money` 不进这条：它的值文本带货币符号（PG `$1,234.56`），要交给 `duckdb_decl` 的
+    // 声明 + 上游值整形，这里的十进制校验会一律判脏。
+    let is_decimal = words
+        .iter()
+        .any(|word| matches!(*word, "decimal" | "numeric"))
+        && !words.contains(&"money");
+    let is_timestamp_tz =
+        words.contains(&"timestamptz") || (words.contains(&"timestamp") && words.contains(&"zone"));
+    // `timestamptz` 不含 `timestamp` 这个词（拆出来是一整个词），顺序先判带时区的
+    let is_timestamp = words.contains(&"timestamp") || words.contains(&"datetime");
+    let is_date = words.contains(&"date");
+    let is_time = words.contains(&"time") || words.contains(&"timetz");
+    if !is_decimal && !is_timestamp_tz && !is_timestamp && !is_date && !is_time {
+        return None;
+    }
+
+    let mut seen = false;
+    let (mut max_integer, mut max_scale) = (0u32, 0u32);
+    for text in values {
+        seen = true;
+        if is_decimal {
+            let (integer, scale) = measure_decimal_text(text)?;
+            max_integer = max_integer.max(integer);
+            max_scale = max_scale.max(scale);
+        } else if is_timestamp_tz || is_timestamp {
+            if !is_iso_timestamp(text) {
+                return None;
+            }
+        } else if is_date {
+            if !is_iso_date(text) {
+                return None;
+            }
+        } else if !is_iso_time(text) {
+            return None;
+        }
+    }
+    if !seen {
+        return None;
+    }
+
+    if is_decimal {
+        return match paren_params(name) {
+            Some((precision, scale)) => {
+                if max_integer > precision.saturating_sub(scale) || max_scale > scale {
+                    return None;
+                }
+                // `decimal_decl` 在 `p > 38` 时退 `VARCHAR`：那等于「不给声明」，返回 `None`
+                decimal_decl(precision, scale)
+                    .starts_with("DECIMAL")
+                    .then(|| decimal_decl(precision, scale))
+            }
+            None => decimal_decl_from_values(max_integer, max_scale),
+        };
+    }
+    if is_timestamp_tz {
+        return Some("TIMESTAMP WITH TIME ZONE".to_string());
+    }
+    if is_timestamp {
+        return Some("TIMESTAMP".to_string());
+    }
+    if is_date {
+        return Some("DATE".to_string());
+    }
+    Some("TIME".to_string())
+}
+
+/// `YYYY-MM-DD`（严格 10 位 + chrono 真日期校验）
+///
+/// 桥接与导出共用这一条（导出原先是 `app::editor_result_io` 里的私有副本，
+/// 2026-12-22 K10b 起收敛到这里，避免两处判定各自演化）。
+pub fn is_iso_date(text: &str) -> bool {
+    text.len() == 10 && chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok()
+}
+
+/// `HH:MM:SS[.fraction][+HH[:MM]]`（时区后缀先剥掉再交给 chrono）
+pub fn is_iso_time(text: &str) -> bool {
+    let body = strip_timezone(text);
+    chrono::NaiveTime::parse_from_str(body, "%H:%M:%S%.f").is_ok()
+}
+
+/// `YYYY-MM-DD[ T]HH:MM:SS[.fraction][+HH[:MM]]`
+pub fn is_iso_timestamp(text: &str) -> bool {
+    let Some((date, time)) = text.split_once(' ').or_else(|| text.split_once('T')) else {
+        return false;
+    };
+    is_iso_date(date) && is_iso_time(time)
+}
+
+/// 时间文本里的时区后缀（`+00` / `+08:00` / `-05:30`）；时间本身不可能以 `-` 开头，
+/// 所以从后往前找符号是安全的。
+fn strip_timezone(text: &str) -> &str {
+    match text.rfind(['+', '-']) {
+        Some(position) if position > 0 => &text[..position],
+        _ => text,
+    }
+}
+
 fn paren_params(name: &str) -> Option<(u32, u32)> {
     let start = name.find('(')?;
     let end = name[start..].find(')')? + start;
@@ -393,5 +518,56 @@ mod tests {
         );
         assert_eq!(decimal_decl_from_values(30, 10), None, "总宽 40 位，DuckDB 装不下");
         assert_eq!(decimal_decl_from_values(0, 0), None, "没有值可量，不编精度");
+    }
+
+    /// 文本列带声明类型：**值预检通过才给**，否则 `None`（调用方退 `VARCHAR`）。
+    ///
+    /// 这条是 K10b 的核心判据——桥接建表 `APPEND` 时 DuckDB 会逐值重解析，
+    /// 一个脏值就整份失败（或静默舍入），所以宁可提前判"不给声明"。
+    #[test]
+    fn text_column_decl_only_when_every_value_fits_the_declaration() {
+        // 带参数的十进制：放得下就给，放不下就不给
+        assert_eq!(
+            text_column_decl("numeric(10,2)", ["12.34", "-0.50"].iter().copied()),
+            Some("DECIMAL(10,2)".to_string())
+        );
+        assert_eq!(
+            text_column_decl("numeric(3,2)", ["12.34"].iter().copied()),
+            None,
+            "整数位 2 位 > p-s，硬建表会静默舍入"
+        );
+        // 裸 `numeric`：按值探精度，探不出（科学计数法）就不给
+        assert_eq!(
+            text_column_decl("numeric", ["12.34", "0.5"].iter().copied()),
+            Some("DECIMAL(4,2)".to_string())
+        );
+        assert_eq!(text_column_decl("numeric", ["1e5"].iter().copied()), None);
+        // 日期时间：每个非空值都要能解析
+        assert_eq!(
+            text_column_decl("date", ["2026-12-22"].iter().copied()),
+            Some("DATE".to_string())
+        );
+        assert_eq!(text_column_decl("date", ["2026-13-01"].iter().copied()), None);
+        assert_eq!(
+            text_column_decl("timestamptz", ["2026-12-22 10:00:00+08"].iter().copied()),
+            Some("TIMESTAMP WITH TIME ZONE".to_string())
+        );
+        assert_eq!(
+            text_column_decl("timestamp", ["2026-12-22 10:00:00.123"].iter().copied()),
+            Some("TIMESTAMP".to_string())
+        );
+        assert_eq!(
+            text_column_decl("time", ["10:00:00"].iter().copied()),
+            Some("TIME".to_string())
+        );
+        assert_eq!(
+            text_column_decl("time", ["838:59:59"].iter().copied()),
+            None,
+            "MySQL 超长时长装不进 TIME"
+        );
+        // 全空列与无关类型：不给（没有值要保真，别为空列改 schema）
+        assert_eq!(text_column_decl("date", std::iter::empty()), None);
+        assert_eq!(text_column_decl("text", ["x"].iter().copied()), None);
+        assert_eq!(text_column_decl("", ["x"].iter().copied()), None);
     }
 }
