@@ -6,7 +6,7 @@
 
 ## 0. 一句话
 
-**编辑器绑定会话（按连接唯一），会话持有事务与生命周期；取数分三档（服务端限行 / SQL 窗口 / 客户端兜底），首屏只取一页；结果集只持有数据、不持有连接；写回走参数绑定 + 单行身份 + 整批事务。**
+**编辑器拥有会话（一编辑器一条独占连接，对齐 DBeaver 默认；嵌入式驱动回落共享），会话持有事务与生命周期；取数分三档（服务端限行 / SQL 窗口 / 客户端兜底），首屏只取一页；结果集只持有数据、不持有连接；写回走参数绑定 + 单行身份 + 整批事务。**
 
 三条不可让的底线：
 
@@ -39,20 +39,36 @@
 
 ## 2. 会话模型
 
-### 2.1 会话身份 = 连接，不是 tab
+### 2.1 会话身份 = 编辑器（2026-12-21 口径变更）
 
-**一个连接 = 一个会话对象；tab 只是引用它。** 理由：
+**初版写的是"会话身份 = 连接，tab 只是引用它"，依据是"DBeaver 同构：两个编辑器 tab 共享一个事务"。那个依据是错的（下面有代码），本节推翻它。**
 
-- 事务对象持有物理连接（#1），同一连接上不可能有两个并发事务；
-- DBeaver 同构：同一 execution context = 同一物理连接，两个编辑器 tab 共享一个事务；
-- 若真要做"一 tab 一事务"，必须一 tab 一物理连接，池会被吃光。
+两条不变式都仍在：
 
-所以：
+- **一条物理连接只承载一个事务域**——一个会话独占一条连接，连接上不会有两个并发事务；
+- **结果集不持会话**——取到的行是副本，会话死、数据活。
+
+变的只有"这条连接随谁生灭"：**连接随编辑器会话**，不再按 `conn_id` 长期挂在管理器上。
+
+DBeaver 的真实做法（`dbeaver-ref`，代码为准）：
+
+| 环节 | 代码 | 事实 |
+|---|---|---|
+| 编辑器要不要独占连接 | `SQLEditorUtils.isOpenSeparateConnection`（`:89-101`）——`ALWAYS / NEVER / DEFAULT`，`DEFAULT = !forceUseSingleConnection && !driver.isEmbedded()` | **默认独占**；嵌入式驱动（SQLite / H2）才回落共享 |
+| 申请上下文 | `SQLEditor.initSeparateConnection` → `instance.openIsolatedContext(monitor, "SQLEditor <名>", defaultContext)`（`:908`） | 编辑器打开即建 |
+| 真开连接 | `JDBCExecutionContext.connect`：`this.connection = dataSource.openConnection(monitor, this, purpose)`（`:114`） | **每个上下文一条物理连接**，一对一持有 |
+| 关编辑器 | `releaseExecutionContext()` → `new CloseContextJob(...)`（`:673-680`） | 异步关，不阻塞 UI |
+| 数据源层 | `dataSourceContainer.release(this)`（`:688`） | 外层引用计数只管"数据源实例还有人用吗" |
+
+所以 DBeaver 是**双层**：外层引用计数（数据源）+ 内层独占上下文（连接）。我们初版只有单层（`conn_id → 引用者集合`），差的就这一层。
+
+我们的落法：
 
 ```
-EditorSession {
-    conn_id: ConnId,                 // 会话身份
-    tx: Option<Box<dyn Transaction>>, // 有事务时独占物理连接
+EditorSession {                      // 主键 = session id（一个编辑器会话）
+    conn_id: ConnId,                 // 归属的数据源
+    db: DynDatabase,                 // 独占的物理连接（嵌入式 = 共享，见 K11d）
+    tx: Option<Box<dyn Transaction>>,
     state: SessionState,
     opened_at / last_used_at,
     schema: Option<String>,          // 已落上的 search_path / USE
@@ -60,18 +76,20 @@ EditorSession {
 SessionState = Idle | Running | InTx | Broken
 ```
 
-会话对象**落在 `ConnectionManager` 上**（把现有 `transactions: HashMap<ConnId, ActiveTransaction>` 升级成 `HashMap<ConnId, EditorSession>`），不放进 UI 层——否则断线重连、空闲回收、取消令牌都会各自造一套。
+- 注册表落在 `ConnectionManager` 上：`HashMap<SessionId, Session>` + 反查 `HashMap<ConnId, BTreeSet<SessionId>>`（断连 / 关数据源时整组处理）；
+- `transactions` 的键跟着从 `ConnId` 改成 `SessionId`；
+- **已知代价（显式接受）**：同库两个 tab 不再共享事务，互相看不到对方的未提交变更；连接数 ≈ 打开的编辑器数，因此必须配空闲关闭（关连接、保会话）。
 
 ### 2.2 生命周期
 
 | 事件 | 无事务 | 有事务 |
 |---|---|---|
-| 打开 tab | 惰性：首次执行才借连接 | — |
-| 执行 | 借 → 跑 → 还（现状） | 走 `query_in_transaction`，独占 |
-| 关闭 tab | 无动作（连接已还） | 弹确认：**提交 / 回滚 / 取消**；不允许静默回滚 |
+| 打开 tab | 惰性：首次执行才建会话、占一条连接（嵌入式 = 共享） | — |
+| 执行 | 用会话占着的那条连接，不还池 | 走 `query_in_transaction`，事务就在这条连接上 |
+| 关闭 tab | 摘会话 + **异步关连接** | 先弹确认：**提交 / 回滚 / 取消**；确认后再关，不允许静默回滚 |
 | 切连接 / 切库 | 会话失效，**结果集保留** | 先提交或回滚，再切 |
 | 断线 | 标 `Broken`，结果集保留 | `drop_transaction`（已有，`:863`）+ 结果集保留 |
-| 空闲 | 连接按池策略回收 | **不自动提交**；超过配置时长只提示 |
+| 空闲 | 关连接、**保会话**（下次执行重连） | **不自动提交**；超过配置时长只提示 |
 | DDL | 不开事务（#3） | 在事务内则随事务 |
 
 **"会话死、数据活"是解耦的第一条。** 事务回滚不影响已取到的行——那些行是副本，不是游标位置的投影。
@@ -407,7 +425,7 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 
 | 刀 | 内容 | 主要文件 | 验收 |
 |---|---|---|---|
-| **K1** ✅ | 会话对象落地：`engine/session.rs` 注册表（连接按 id 唯一、记引用者），`ConnectionManager` 持有并提供 `acquire_session` / `release_session` / `session_owners` / `forget_session`；tab 打开即 `acquire`、关闭即 `release`；关 tab 前若"是最后一个使用者 + 连接上欠着未提交事务"弹三态（提交 / 回滚 / 取消）。`engine::session::blocking` 是 GPUI 主线程到 tokio 的同步桥（不改别人的 `EditorGateway`）。**验证**：engine lib 427、workbench 38 套件（主套件 317）全绿 | `engine/src/session.rs`、`connection_manager.rs`、`workbench/src/view/lifecycle.rs` | 事务语义不由会话承担（两 tab 同连接共享事务）；弹确认判据只看"最后使用者 + 有事务" |
+| **K1** ✅ | 会话对象落地：`engine/session.rs` 注册表（连接按 id 唯一、记引用者），`ConnectionManager` 持有并提供 `acquire_session` / `release_session` / `session_owners` / `forget_session`；tab 打开即 `acquire`、关闭即 `release`；关 tab 前若"是最后一个使用者 + 连接上欠着未提交事务"弹三态（提交 / 回滚 / 取消）。`engine::session::blocking` 是 GPUI 主线程到 tokio 的同步桥（不改别人的 `EditorGateway`）。**验证**：engine lib 427、workbench 38 套件（主套件 317）全绿 | `engine/src/session.rs`、`connection_manager.rs`、`workbench/src/view/lifecycle.rs` | 事务语义不由会话承担（两 tab 同连接共享事务）；弹确认判据只看"最后使用者 + 有事务"。**2026-12-21 口径变更**：键将由 `conn_id` 改为 session、连接改为会话独占（见 K11）；本刀的判定逻辑与单测保留，只换主键 |
 | **K2** ✅ | 拔游标：删 `cursor_session` 优先 + `fetch_via_cursor` + PG 实现；能力表 `server_cursor=false` | `fetch_exec.rs:383`、`postgres_native.rs`、`fetch.rs:162` | PG 首屏 `scanned≈500`，耗时与 200 行档同量级 |
 | **K3** ✅ | 窗口 SQL：顶层 ORDER BY 提到**外层**（与 LIMIT 同一句），不留在会被优化的内层；**原句自带顶层 LIMIT 时拒绝套窗口**（整取 + 客户端切行）；外提后列名不解析（`ORDER BY` 引用非输出列）→ 回落客户端跳行。拼装下沉到 `rds_sql::rewrite_as_window` | `sql_service.rs` `window_segment`、`rds-sql/src/filter.rs` | 单测：内层 `SELECT` 里没有 ORDER BY；用户 `LIMIT 10` 不被窗口放大 |
 | **K4** ✅ | 事务内取数走窗口 SQL：`tx.query(window_sql(...))`，`after_row` 作 OFFSET，自造 `Applied` 让界面知道还能不能翻；行锁语句不套窗口 | `sql_service.rs` 事务分支 | 事务内首屏 500 行、可续页、顺序正确 |
@@ -420,8 +438,9 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 | **K8** 🔶 | 写回：整批事务（`run_atomic`：begin → 整段执行 → commit，失败 rollback）与 affected 校验（`per_line` + 影响 0 行 → 冲突）**原本已有**；本次补**乐观锁**——UPDATE 的 WHERE 在键条件后接每一格的旧值（真 NULL 写 `IS NULL`，因为 `= NULL` 永不成立）。两人同改一格时，后写的那条影响 0 行、面板标冲突，不静默覆盖。**待做**：参数绑定——要给 `driver::Database` 与 `SqlGateway` 加 `params` 口，跨三层，独立工程 | `result_panel/src/changes.rs`、`editor/services/src/sql/executor.rs` | 键不唯一 → 拒绝；无键结果集无写入口；旧值守卫不成立 → 影响 0 行 |
 | **K9** 🔶 | 写回后回读刷新。**K9a ✅（2026-12-05）**：新请求 `ResultRequest::RefreshAfterCommit`——写回回执 `ok && marked` 时执行泵向该文档宿主发一次，规划路径与「取消排序」同一条：拿 `origin_sql`（不是 `entry.sql`，后者可能已包排序/筛选层）重跑、`Replace` 原位替换、offset 归零（写回可能改行位置）、`show_sql: false` + 提示「写回成功，已重新读取结果」。没留原句 → 如实拒绝并让用户手动重跑。**待做**：K9b 失败标「已过期」——重跑本身失败时，已标 committed 的格要改成 stale 并显示原因（要 `ChangeSet` 加 `mark_stale` 一态）。**已知缺口**：删除标记在提交后保留（`record_commit` 注释），叠加层仍显脏，等 K9b 一并收 | `editor_exec_pump.rs`、`editor_result_exec.rs`、`ports.rs` | `editor_commit_refresh` 3 项 + `editor_result_edit` 11 项 + `editor_exec_pump` 14 项全绿 |
 | **K10** 🔶 | 结果集驻留收口（§3.6.1 + §3.7）。**K10a 惰性切档**：`RowSource::append` 的 `Memory` 分支累加估算、超预算就地 `spill_rows` 转 `Spill`，`for_entry` / `spill_if_large` 降为收尾兜底。验收：未超预算永不建表（全程 `RowSource::Memory`）、中途超预算逐格一致、切档后 append 只灌表不进内存。**K10b 桥接保真**：把 `column_types` 传进 `materialize_cells`，按声明类型建表（对齐 `cast_target`）。验收：`numeric(10,2)` 桥接后是 `DECIMAL(10,2)`、`SUM(金额)` 与源库同值。**K10c 分析档零搬运**：分析 SQL 直接 `CREATE TABLE … AS (…)`，`QueryOutcome` 不再带 rows，结果集 `adopt` 表名。验收：同一结果连续分析两次不出现"回 Rust 再建表" | `result_panel/src/store/source.rs`、`engine/src/analysis/result_set.rs`、`app/src/editor_result_analysis.rs`、`app/src/editor_result_actions.rs` | 三条验收见左；`cargo test -p rds-result-panel` + `-p rds-app` 全绿 |
+| **K11** 🔶 | 会话对齐 DBeaver（§2.1）。**K11a 换键**：`SessionRegistry` 主键从 `conn_id` 改 `session_id`，`Session{conn_id, doc}`，新增 `conn → BTreeSet<session_id>` 反查；`owners: BTreeSet` 退化为单引用者（`StillReferenced` 分支自然消失）；判定逻辑与 8 个单测原样保留。**K11b 连接独占**：`session_connection(session_id)` 持有 `DynDatabase`，执行路径不再"借 → 跑 → 还"；`release_session` 异步关连接。**K11c 事务换键**：`transactions` 键 `ConnId → SessionId`，`has_transaction` 三处调用点（`sql_service.rs:713`、`:1777`、`workbench/src/view/lifecycle.rs:750`）跟着改；关 tab 的 `HasTransaction` 弹窗逻辑不动。**K11d 嵌入式回落**：SQLite / DuckDB 走共享单连接（对齐 `driver.isEmbedded()` 分支），否则两个 tab 写就 `database is locked` | `engine/src/session.rs`、`connection_manager.rs`、`services/sql_service.rs`、`workbench/src/view/lifecycle.rs` | 同库两个 tab → 两条独立连接、事务互不可见、慢查询互不阻塞；关 tab 后该数据源连接数回落；SQLite 下两个 tab 不互锁；engine + workbench lib 测试全绿 |
 
-依赖：K3 → K4；K1 → K8（写回要挂会话事务）；K5 → K10（落表零件）；K6 依赖 K3。
+依赖：K3 → K4；K1 → K8（写回要挂会话事务）；K5 → K10（落表零件）；K6 依赖 K3；**K11a → K11b → K11c**（先换键、再独占连接、最后换事务键），K11d 与 a 同时落；K11 只动会话/连接层，与 K10 取数链无先后。
 
 **每刀的前置**：`cargo check -p <crate>` 通过 + 该 crate 测试通过 + 不碰工作区里他人未提交文件。
 
@@ -440,6 +459,8 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 9. **惰性切档**：1,000 万行取全，进程峰值内存 < 128 MiB，且未超预算的结果集全程命中 `RowSource::Memory`（零建表）；
 10. **桥接保真**：`numeric(10,2)` 列桥接进 `rds_tmp` 后是 `DECIMAL(10,2)`，`SELECT sum(...)` 与源库同值；`timestamp with time zone` 不塌成文本；
 11. **分析档零搬运**：同一结果连续分析两次，只多一张表，不出现"回 Rust 再建表"的重复搬运。
+12. **会话隔离**：同库开两个 tab → 两条独立连接；A tab 开事务未提交，B tab 查不到 A 的改动；A 的慢查询不阻塞 B。
+13. **连接回收**：关掉该数据源全部 tab 后活动连接数回落；空闲超时关连接但会话仍在（再执行自动重连）；SQLite 下两个 tab 不互锁。
 
 ---
 
@@ -454,6 +475,7 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 | 5 | **写回并发**：默认乐观锁（`WHERE 键 = ? AND 旧值 IS NOT DISTINCT FROM ?`），冲突报"该行已被他人修改" | §4.2 |
 | 6 | **切档时机 = 首次需要 evict**（惰性建表）：不首批建表、不在取数结束后才搬；Rust 侧只留窗口。首批建表已否决 | §3.6.1、K10a |
 | 7 | **`rds_tmp` 的「全量」= 源库 SQL 全部行**，单开任务化路线（任务窗口、可取消、不阻塞会话）；结果集标题栏只留 源库 / 分析 | §3.7、K10c |
+| 8 | **会话身份 = 编辑器**（对齐 DBeaver 默认）：一个编辑器会话独占一条物理连接、独立事务域；嵌入式驱动（SQLite / DuckDB）回落共享单连接。**推翻初版「会话身份 = 连接」** | §2.1、K11 |
 
 `-1 = 全部获取` 的额外约束（必须在实现时守住）：
 
@@ -471,4 +493,59 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 - 预分析（EXPLAIN 估算）作为路径判据——只能当提示；
 - 无键结果集写回；
 - 在事务里做深翻；
-- 为"一 tab 一事务"给每个 tab 开独立物理连接。
+- 数据库级共享单连接（嵌入式驱动除外）——一个 tab 的长事务会把其他所有 tab 一起锁死；这也否掉了初版"多 tab 共用一条连接"的形态（见 §2.1）；
+- 靠会话映射去猜"哪两个 tab 该共享事务"。
+
+---
+
+## 9. 问题台账（2026-12-21 整理）
+
+§5 的 K 刀回答"怎么落"，本节回答"为什么落"。同一格式：**要解决什么 → 现状（代码为准）→ 怎么处理 → 状态**。分四组：会话与连接 / 结果集驻留 / 分析引擎 / 表现层。
+
+### 9.1 会话与连接（S1–S3）
+
+| # | 问题 | 要解决什么 | 现状（代码） | 处理 | 状态 |
+|---|---|---|---|---|---|
+| S1 | 会话归属 | 一个 tab 的事务不被别的 tab 影响，一个 tab 的慢查询不卡住别的 tab；同时保持"一条连接一个事务域" | 会话键 = `conn_id`，两个 tab 共用一个事务。`session.rs:7-9` 的注释还写着"不对齐一 tab 一会话"，依据是错引的"DBeaver 两 tab 共享事务" | K11a 换键 `session_id` + `conn → sessions` 反查；K11c 事务表换键 | 已拍板（§7 #8），待开工 |
+| S2 | 连接占用 | 编辑器数涨了连接数不能无限涨，又不能为了省连接让 tab 互相锁 | 无事务"借 → 跑 → 还"，事务时独占一条；**没有空闲关闭**，`transactions` 只按 `ConnId` 一格 | K11b 会话独占连接 + 关会话异步关连接 + 空闲超时"关连接保会话" | 已拍板，待开工 |
+| S3 | 嵌入式驱动 | SQLite / DuckDB 多连接会写锁冲突 | 没有 `isEmbedded` 这类分支，四库一视同仁 | K11d 回落共享单连接（对齐 DBeaver `DEFAULT` 的 `!driver.isEmbedded()`） | 已拍板，待开工 |
+
+**这一组推翻的东西**：初版"会话身份 = 连接"、"多 tab 共享事务"、"为省连接而不给 tab 独立连接"（原 §8 最后一条）。代价已写进 §2.1：同库多 tab 看不到彼此的未提交变更。
+
+### 9.2 结果集驻留（S4–S8）
+
+| # | 问题 | 要解决什么 | 现状（代码） | 处理 | 状态 |
+|---|---|---|---|---|---|
+| S4 | 建表时机 | 大结果集不能"先全进内存再搬"——峰值仍是全量 | `try_spill` 在 `entry_of` 末尾（`entry.rs:832`）、`spill_if_large` 在 `execute` 返回后（`editor_ports/sql.rs:238`），都是**全取完才搬** | K10a 惰性切档：`RowSource::append` 的 `Memory` 分支累加估算，超预算就地 `spill_rows`；两处降为收尾兜底 | 已拍板（§7 #6），待开工 |
+| S5 | 内存估算 | 估算不能低报数倍，否则预算形同虚设 | `CELL_ESTIMATE_BYTES = 32`（`source.rs:55`）不含 `Text` 的堆内容；`for_entry_with_limit` 用 `行 × 列 × 32` 一次算（`:88-92`） | 先修估算（32 + 文本字节），再谈预算数值 | 已认可顺序，未开工 |
+| S6 | 全局字节预算 | 结果集侧要有字节上限，不能只按"份数"管 | 结果集侧**没有任何** `MemoryGuard` / `MemoryPressure`；只有 `SPILL_THRESHOLD_BYTES = 96 MiB` 单份阈值（`source.rs:58`） | 加全局预算（数值待实测 Appender 吞吐与首屏时延后定） | 已认可，未排刀 |
+| S7 | 份数上限 | 不能像现在这样硬淘汰，把用户还在看的结果弄丢 | `MAX_RESULT_SETS = 5`（`entry.rs:81-82`，来自原型 §2.4 的示意稿）+ `evict_oldest` 硬淘汰（`store.rs:756-774`，跳过 active / pinned）。DBeaver 是默认 20、超了只**确认**不淘汰（`SQLQueryJob.java:732-744`） | 改成"20 + 确认"，**必须在 S6 之后**（没有字节预算，放宽份数只会更危险） | 已拍板方向，未排刀 |
+| S8 | 类型保真 | 进分析引擎后 `SUM(金额)` 不能塌成文本 | `materialize_cells` 只看 `CellValue` 六态推 Arrow 列类型（`result_set.rs`）→ `numeric`/`date`/`timestamptz` 建成 VARCHAR；而 `ResultEntry.column_types`（`entry.rs`）是驱动原话，导出已经用它 | K10b：把 `column_types` 传进 `materialize_cells`，与 `cast_target` 同构 | 已拍板，待开工 |
+
+### 9.3 分析引擎（S9）
+
+| # | 问题 | 要解决什么 | 现状（代码） | 处理 | 状态 |
+|---|---|---|---|---|---|
+| S9 | `rds_tmp` 的"全量" | 取全量要能跑很久而不卡编辑器：可看进度、可取消、失败时已抓的行不动 | 口径已定"全量 = 源库那条 SQL 的全部行"（§7 #7），但 `run_analysis` 仍是同步调用、不检查 `has_more`、不先续取（`editor_result_actions.rs:1154`）；没有任何任务模型 | 单开任务化路线：任务 id / 阶段 / 进度 / 可取消 / 任务窗口；只有源库档需要，分析档 DuckDB 一次给全部 | 已拍板，未排刀 |
+| S9b | 分析档白搬 | 加速 / 联邦结果不该"回 Rust 显示"再"桥接回 DuckDB"走两趟 | `QueryOutcome` 带 rows，二次分析再 `materialize_cells` 一遍 | K10c：分析 SQL 直接 `CREATE TABLE … AS (…)` + `adopt` 表名 | 已拍板，待开工 |
+
+### 9.4 表现层（S10）
+
+| # | 问题 | 要解决什么 | 现状（代码） | 处理 | 状态 |
+|---|---|---|---|---|---|
+| S10 | 标题栏口径 | 用户只需要知道"这结果是源库给的还是分析引擎给的" | `ResultTab::badge()` 仍输出源库 / 加速 / 联邦 / 本地四种（`sets.rs:97-107`） | 加 `origin()` 二值投影（源库 / 分析），`ExecChannel` 三档不动 | 已拍板，未排刀 |
+
+### 9.5 顺序
+
+1. **K11（S1–S3）**——P0，它会改变执行路径的形状（连接不再还池），越晚做越贵；
+2. **K10a + S5（S4 + 估算）**——同一处代码，一起改；
+3. **K10b / K10c（S8 / S9b）**——分析桥接保真与零搬运，同一批；
+4. **S6 → S7**——先有字节预算，再放宽份数；
+5. **S9 任务化、S10 二值投影**——可以并行，但都依赖前面的口径稳定。
+
+### 9.6 本组之外的欠账（不在本节展开）
+
+- K9b：重跑失败时已 committed 的格转 stale（要 `ChangeSet::mark_stale`）；
+- K8 参数绑定：`driver::Database` 与 `SqlGateway` 的 `params` 口，跨三层，独立工程；
+- 写回脏标记：提交后删除标记仍留着、叠加层仍显脏（`record_commit` 有注释）；
+- `workbench` 侧 `tmp_q_` 注释与字面量（已在 `analysis-engine-design.md` §9 台账 9.4 登记，刻意避开他人当天提交面）。
