@@ -4,15 +4,16 @@
 //! **自动评估**（探查列集合）→ **取样档**（查询级过滤的行/字段子集）。
 //! 语义对齐 `docs/architecture/insight/insight-probe-config-decision.md`（C1–C7 / R 系列 / Q1–Q3）。
 
-/// 采样方式：行数 vs 百分比（UI 必须说明差异，R2）。
+/// 采样方式：行数怎么取（UI 必须说明差异，R2）。
 ///
 /// - [`Head`](ProbeSampleMode::Head)：前 N 行（`LIMIT`），确定、可预期；
-/// - [`Reservoir`](ProbeSampleMode::Reservoir)：随机采样（DuckDB `TABLESAMPLE` reservoir），
+/// - [`Reservoir`](ProbeSampleMode::Reservoir)：随机采样（DuckDB `USING SAMPLE … ROWS`），
 ///   均匀、有代表性，配 [`ProbeConfig::seed`] 可复现。
 ///
-/// 源库连接（MySQL / PG）没有 `TABLESAMPLE reservoir`：百分比在那里退化为
-/// 「`COUNT(*)` 估算行数 → `LIMIT N'`」的近似比例取样（见
-/// `service::persistence::build_source_sample_sql`）。
+/// **作用域**：采样只发生在**引擎内**。源库侧只做列投影 + `WHERE` 过滤，不下推
+/// `LIMIT` / `COUNT(*)` / 采样语法（`docs/architecture/insight/insight-fetch-budget-decision.md`
+/// A7/A8）——所以 MySQL / PG 这些没有 `TABLESAMPLE` 的源，也能拿到真正的随机样本。
+/// 百分比档只有「比例随机」一种稳定语义，`sample_mode` 只对行数档起作用。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind")]
 pub enum ProbeSampleMode {
@@ -24,7 +25,10 @@ pub enum ProbeSampleMode {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind")]
 pub enum ProbeAmount {
-    /// 全量：不带 `LIMIT`（建表即评估基数 = 源数据全集）
+    /// 全量：对**进入引擎的这份数据**不采样（不带 `LIMIT`）。
+    ///
+    /// 不等于「源表全部」：源库扫描受引擎 `FetchAllBudget`（100 万行 ∧ 256 MiB）兜底，
+    /// 真被截断时如实上报 `truncated`（A8）。
     Full,
     /// 前 N 行
     RowCount(u32),
@@ -55,7 +59,7 @@ pub struct ProbeConfig {
     pub columns: ProbeColumns,
     /// 可选过滤条件（`WHERE` 子句主体，不带 `WHERE` 关键字；`None`/空串 = 不过滤，R1）
     pub filter: Option<String>,
-    /// reservoir 采样种子（`Percent` + `Reservoir` 时生效，可复现）
+    /// 随机采样的种子（`Reservoir` 档与百分比档生效，可复现）
     pub seed: Option<u64>,
 }
 

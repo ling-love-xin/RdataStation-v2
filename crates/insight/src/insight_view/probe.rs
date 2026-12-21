@@ -108,6 +108,11 @@ impl InsightView {
             return;
         };
         dialog.amount_mode = mode;
+        // 百分比档只有比例随机一种稳定语义：切过去时把采样方式归一到 Reservoir，
+        // 免得界面停在「顺序取前 N 行」、引擎实际执行的是比例随机（P12 的 UI 侧）。
+        if mode == ProbeAmountMode::Percent {
+            dialog.sample_mode = crate::model::ProbeSampleMode::Reservoir;
+        }
         dialog.parse_notice = None;
         cx.notify();
     }
@@ -123,6 +128,10 @@ impl InsightView {
             return;
         };
         dialog.amount_mode = mode;
+        // 同 `probe_set_amount_mode`：百分比档一律比例随机。
+        if mode == ProbeAmountMode::Percent {
+            dialog.sample_mode = crate::model::ProbeSampleMode::Reservoir;
+        }
         match mode {
             ProbeAmountMode::Full => {}
             ProbeAmountMode::RowCount => dialog.row_count = value,
