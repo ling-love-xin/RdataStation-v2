@@ -15,6 +15,9 @@
 //! 2. **语义**（只对网络型库）：会话 A 建的**临时表**在会话 B 里**看不见**。
 //!    `Arc::ptr_eq` 只是结构证据；临时表只属于创建它的连接，这才是"独占"的真凭据。
 //!
+//! K11c 追加第 3 组：**事务归属**。事务记在会话键 `s:<文档>` 上——同会话重复开被拒、
+//! 不泄漏到连接键 `c:<conn>`、网络型库上两个会话可各持一个事务、按会话键提交后记账干净。
+//!
 //! ## 不改动用户数据
 //!
 //! 只建**临时表**（连接一断就没），连接移除后什么都不留。文件型库只做结构判定、不写任何东西。
@@ -194,8 +197,93 @@ async fn probe(
         }
     }
 
+    // ⑤ K11c 事务归属：事务记在**会话键**（`s:<文档>`）上，不泄漏到连接键
+    {
+        let service = SqlService::new(manager.clone());
+        let owner_a = rds_engine::connection_manager::tx_owner_key(&conn_id, Some(a_id));
+        let owner_conn = rds_engine::connection_manager::tx_owner_key(&conn_id, None);
+        let owner_b = rds_engine::connection_manager::tx_owner_key(&conn_id, Some(b_id));
+
+        let status = service
+            .begin_session_transaction(Some(conn_id.clone()), a_id)
+            .await
+            .unwrap_or_else(|err| panic!("{driver}：会话 A 开事务失败 —— {err}"));
+        assert!(status.is_in_transaction, "{driver}：会话 A 的事务应已开启");
+        assert_eq!(
+            status.conn_id, conn_id,
+            "{driver}：状态里报的应是真实连接 id，不是会话键"
+        );
+        if !manager.has_transaction(&owner_a).await {
+            panic!("{driver}：会话 A 的事务没记在会话键上");
+        }
+        if manager.has_transaction(&owner_conn).await {
+            panic!("{driver}：会话事务泄漏到了连接键（另一个无会话调用方会误判）");
+        }
+        eprintln!("   ✅ 会话事务记在 s:<文档>，连接键保持干净");
+
+        // 重复开：如实拒绝（不是静默成功，也不覆盖已有事务）
+        if service
+            .begin_session_transaction(Some(conn_id.clone()), a_id)
+            .await
+            .is_ok()
+        {
+            panic!("{driver}：同一会话重复开事务应被拒绝");
+        }
+        eprintln!("   ✅ 同一会话重复开事务被拒绝");
+
+        // 事务内语句走事务对象（真跑一句，验路由没错位）
+        let inside = service
+            .execute(
+                Some(conn_id.clone()),
+                "SELECT 1 AS one",
+                opts(Some(a_id)),
+            )
+            .await
+            .unwrap_or_else(|err| panic!("{driver}：会话事务内执行失败 —— {err}"));
+        if first_cell(&inside).is_none() {
+            panic!("{driver}：会话事务内 SELECT 没取到值");
+        }
+        eprintln!("   ✅ 事务内语句走事务对象");
+
+        // 网络型库：B 的事务与 A 互不相干（两条物理连接，各开各的）
+        if exclusive {
+            if manager.has_transaction(&owner_b).await {
+                panic!("{driver}：会话 A 开事务把会话 B 也拖进去了");
+            }
+            let b_status = service
+                .begin_session_transaction(Some(conn_id.clone()), b_id)
+                .await
+                .unwrap_or_else(|err| panic!("{driver}：会话 B 并行开事务失败 —— {err}"));
+            assert!(b_status.is_in_transaction, "{driver}：会话 B 的事务应已开启");
+            eprintln!("   ✅ 同库两个会话各自持有自己的事务");
+        }
+
+        // 用错键提交：如实报错（事务不会凭空消失，也不会被别人的键了结）
+        if manager.commit_transaction(&owner_conn).await.is_ok() {
+            panic!("{driver}：连接键上没有事务，提交应被拒绝");
+        }
+
+        let after = service
+            .commit_session_transaction(Some(conn_id.clone()), a_id)
+            .await
+            .unwrap_or_else(|err| panic!("{driver}：会话 A 提交失败 —— {err}"));
+        assert!(!after.is_in_transaction, "{driver}：提交后应不在事务里");
+        if manager.has_transaction(&owner_a).await {
+            panic!("{driver}：提交后会话键上还留着事务");
+        }
+        eprintln!("   ✅ 按会话键提交，提交后记账干净");
+
+        // 顺手把 B 的事务回滚掉（网络型库才开过）
+        if exclusive && manager.has_transaction(&owner_b).await {
+            service
+                .rollback_session_transaction(Some(conn_id.clone()), b_id)
+                .await
+                .unwrap_or_else(|err| panic!("{driver}：会话 B 回滚失败 —— {err}"));
+        }
+    }
+
     manager.remove_connection(&conn_id).await;
-    eprintln!("—— {driver} 会话独占探针结束\n");
+    eprintln!("—— {driver} 会话探针结束\n");
 }
 
 /// 文件型库（SQLite / DuckDB）走路径，网络型库走 URL

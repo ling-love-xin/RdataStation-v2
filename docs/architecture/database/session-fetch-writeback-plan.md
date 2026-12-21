@@ -299,11 +299,13 @@ BOOL → 1, INT2/INT4 → 2, INT8 → 3, FLOAT4 → 4, FLOAT8 → 5, BYTEA → 6
 
 **代价（必须认）**：超预算那一刻要把已抓的 N 行搬进表，是一次 O(N) 写入（96 MiB 预算下约几百毫秒）。这是把成本从"每次查询的首屏"挪到"只有大结果的中途"；要缩短就把预算调小（8–16 MiB，N 降到几万行量级），代价是更早建表。
 
-落点三条：
+落点三条（**K10a 已落地，2026-12-22**）：
 
-1. `RowSource::append` 的 `Memory` 分支累加估算字节（每批 O(1)，比今天"全量一次算"更便宜），超预算就地触发 `spill_rows` 并转 `Spill` 档；
-2. `RowSource::for_entry`（`source.rs:71-100`）与 `spill_if_large`（`editor_ports/sql.rs:238-281`）**降为收尾兜底，不删**（防漏判）；
-3. 顺带修掉一处已记录的卡顿：`editor_ports/sql.rs:261-262` 自己写着"留给 UI 线程上的 `ResultEntry::try_spill` 同步灌 DuckDB——取全量落地时的那一下卡顿正是它"。触发点挪进 `append` 后，这一下发生在取数线程上，UI 不再卡。
+1. `RowSource::append` 的 `Memory` 分支先推页、再按 `Rows::estimated_bytes()` 判预算（口径：`格数 × 32 B` + 文本 / 内联二进制的堆字节，由 `Rows` 就地增量维护），越预算就地 `spill_rows` 并转 `Spill` 档——实现落在 `RowSource::append_with_limit`（生产入口 `append` 用 96 MiB 阈值）。**列类型没补齐时不建表**（`ResultEntry::has_all_column_types() == false`）：按 `VARCHAR` 兜底建表会把 DECIMAL / 时间 / BLOB 永久写成文本，等下一段再判；
+2. `RowSource::for_entry` 与 `spill_if_large` **降为收尾兜底，不删**（防漏判）——`for_entry` 也补了同样的「无列 / 类型不齐不建表」拦截；
+3. 那一处已记录的卡顿换位：续取切档发生在追加那一句（`store.rs` 的 `Append` 落点）上，是跨过阈值那一刻的一次 O(N) 灌表；首屏「取全部」仍在取数线程落表（`spill_if_large`）。
+
+**K10a 验收（2026-12-22，全绿）**：`result_panel` 新增 5 项——`estimate_counts_cell_struct_and_text_heap`（估算 = 格数×32 + 文本堆；改格 / 追加增量维护、清空归零）、`estimate_counts_inline_blob_bytes_only_when_kept`（内联 BLOB 按内容计，只记长度时堆上 0）、`text_heap_bytes_decide_the_spill_threshold`（同样 10 行，长文本落表、短文本不落——旧口径两条都在阈内）、`append_crossing_the_limit_switches_to_spill`（600 + 100 行跨段切档、Rust 侧不留全量、段边界内容连续）、`append_without_types_keeps_memory_until_types_arrive`（类型不齐不建表，类型到了下一次追加即切）。result_panel lib 597 → **602**；app lib 115 / `editor_gateway` 91 / `k5_large_result_spill` 5 不变全绿。
 
 **没采纳的两条**：
 
@@ -329,7 +331,7 @@ BOOL → 1, INT2/INT4 → 2, INT8 → 3, FLOAT4 → 4, FLOAT8 → 5, BYTEA → 6
 | 边界 | `owner` 为空（导出重查、退化端口）**不落表** | 没有主人就没有人清场，宁可不落 |
 | 验收 | `crates/app/tests/k5_large_result_spill.rs`（4 项） | 过阈值 → 载荷清空且行数照报；无主人不落；阈值内零变化；`entry_of` 认领成 Spill 源 |
 
-**还没做的两项**：① 边取边写（今天仍是"取完这一页之后落表"，不是"取第二页时直接写表"——首屏 500 行本身不会触发阈值，触发的是"取全部"；要再省，需要把落表挪进取数循环，**已升为 K10a / §3.6.1 惰性切档**）；② 导出重查（`refetch_full`）的**文本三档**（JSON / INSERT / SQL Updates / WHERE）仍是整份读回内存再编码——CSV 与 Parquet / XLSX 已改由 DuckDB `COPY` 写盘（见下）。
+**还没做的**：① 边取边写——**已落地（K10a，2026-12-22）**：续取不再"取完这一页之后才可能落表"，累计估算越过阈值的那一次追加当场把整份灌表并转档（转档后的追加直灌表，不再经过内存）；② 导出重查（`refetch_full`）的**文本三档**（JSON / INSERT / SQL Updates / WHERE）仍是整份读回内存再编码——CSV 与 Parquet / XLSX 已改由 DuckDB `COPY` 写盘（见下）。
 
 **② 的进展（K5-②，2026-12-05）**：导出不再自研编码器，**复用 DuckDB `COPY`**。
 
@@ -347,7 +349,7 @@ BOOL → 1, INT2/INT4 → 2, INT8 → 3, FLOAT4 → 4, FLOAT8 → 5, BYTEA → 6
 其它约束：
 
 - 结果集只持有 `source` + 列 + 键 + 来源描述（conn_id / sql / 取数时刻），不持有 `EditorSession`；
-- 每文档最多 5 份结果集，超出按 LRU 释放最旧一份（释放 = 丢 `source`，Spill 档同时 drop 临时表）。
+- 每文档最多 **20 份**结果集（`RESULT_SET_SOFT_LIMIT`，对齐 DBeaver）；这是**提醒阈值**，到点只弹一次警告，**一份都不删**（2026-12-22 S7 起；此前的 5 份 + LRU 硬淘汰已删除）。
 
 ### 3.7 分析桥接（结果集 → `rds_tmp`）
 
@@ -363,7 +365,7 @@ BOOL → 1, INT2/INT4 → 2, INT8 → 3, FLOAT4 → 4, FLOAT8 → 5, BYTEA → 6
 
 **失真根因只有一处，不在分析引擎**：类型事实其实没丢——驱动直报的原话类型名存在 `ResultEntry.column_types`（`ColumnType{name, kind}`，`fetch.rs:318` 注明 Arrow 中间态塌 `Utf8` 不可当类型事实）。网格只用它做显示；排序 / 筛选 / 分组下发源库 SQL，不用它；**导出用它**（`editor_result_io.rs::cast_target`，`COPY` 前 `CAST`，放不下退 `VARCHAR`，不静默舍入）。**只有桥接不用它**——`materialize_cells` 没拿到 `column_types`，于是按值反推。修法与导出同构：把 `column_types` 传下去，按声明类型建表。
 
-**还有一趟白搬（分析档）**：加速 / 联邦查询在 DuckDB 里算完，结果**又被搬回 Rust**（`QueryOutcome` 带 rows）再显示；用户对这份结果再点分析，`run_analysis` 又 `materialized_rows()` 桥接一遍——同一份数据在 DuckDB → Rust → DuckDB 走了两趟。正确形态：分析档直接 `CREATE TABLE … AS (…)`，结果集只 `adopt` 表名，**零搬运**。
+**还有一趟白搬（分析档）—— 已修（K10c，2026-12-22）**：加速 / 联邦查询在 DuckDB 里算完，结果曾经**又被搬回 Rust**（`QueryOutcome` 带 rows）再显示；用户对这份结果再点分析，`run_analysis` 又 `materialized_rows()` 桥接一遍——同一份数据在 DuckDB → Rust → DuckDB 走了两趟。现在分析档直接 `CREATE TABLE memory.rds_tmp."<名>" AS <用户的 SELECT>`（`AnalysisSession::run_into_temp_table`），回执只带表名 / 列 / 行数（`spill: Some(SpillRef)`），结果集 `adopt` 表名，**零搬运**；`QueryOutcome` 里带 rows 的只剩源库档。
 
 **与 §3.6「驻留形态」的关系**：§3.6 说的是"数据住哪儿"，本节说的是"数据要不要搬家"。桥接之所以存在，唯一原因是**结果集主存储不在引擎里**（`Memory` 是默认档）；§3.6.1 的惰性切档把大结果天然落到表上之后，桥接退化成"表 → 表"的一次 `CREATE TABLE AS`，不再是"行 → 表"的搬运。
 
@@ -437,10 +439,10 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 | **K7** ✅ | 深翻闸门（`after_row ≥ 10,000` 即停并指路）+ 状态栏口径改正（`Stable` 不再谎称跨页稳定） | `sql_service.rs`、`app/src/editor_result_view.rs` | 翻到第 21 页停并给提示；状态栏显示已取/是否还有更多 |
 | **K8** 🔶 | 写回：整批事务（`run_atomic`：begin → 整段执行 → commit，失败 rollback）与 affected 校验（`per_line` + 影响 0 行 → 冲突）**原本已有**；本次补**乐观锁**——UPDATE 的 WHERE 在键条件后接每一格的旧值（真 NULL 写 `IS NULL`，因为 `= NULL` 永不成立）。两人同改一格时，后写的那条影响 0 行、面板标冲突，不静默覆盖。**待做**：参数绑定——要给 `driver::Database` 与 `SqlGateway` 加 `params` 口，跨三层，独立工程 | `result_panel/src/changes.rs`、`editor/services/src/sql/executor.rs` | 键不唯一 → 拒绝；无键结果集无写入口；旧值守卫不成立 → 影响 0 行 |
 | **K9** 🔶 | 写回后回读刷新。**K9a ✅（2026-12-05）**：新请求 `ResultRequest::RefreshAfterCommit`——写回回执 `ok && marked` 时执行泵向该文档宿主发一次，规划路径与「取消排序」同一条：拿 `origin_sql`（不是 `entry.sql`，后者可能已包排序/筛选层）重跑、`Replace` 原位替换、offset 归零（写回可能改行位置）、`show_sql: false` + 提示「写回成功，已重新读取结果」。没留原句 → 如实拒绝并让用户手动重跑。**待做**：K9b 失败标「已过期」——重跑本身失败时，已标 committed 的格要改成 stale 并显示原因（要 `ChangeSet` 加 `mark_stale` 一态）。**已知缺口**：删除标记在提交后保留（`record_commit` 注释），叠加层仍显脏，等 K9b 一并收 | `editor_exec_pump.rs`、`editor_result_exec.rs`、`ports.rs` | `editor_commit_refresh` 3 项 + `editor_result_edit` 11 项 + `editor_exec_pump` 14 项全绿 |
-| **K10** 🔶 | 结果集驻留收口（§3.6.1 + §3.7）。**K10a 惰性切档**：`RowSource::append` 的 `Memory` 分支累加估算、超预算就地 `spill_rows` 转 `Spill`，`for_entry` / `spill_if_large` 降为收尾兜底。验收：未超预算永不建表（全程 `RowSource::Memory`）、中途超预算逐格一致、切档后 append 只灌表不进内存。**K10b 桥接保真**：把 `column_types` 传进 `materialize_cells`，按声明类型建表（对齐 `cast_target`）。验收：`numeric(10,2)` 桥接后是 `DECIMAL(10,2)`、`SUM(金额)` 与源库同值。**K10c 分析档零搬运**：分析 SQL 直接 `CREATE TABLE … AS (…)`，`QueryOutcome` 不再带 rows，结果集 `adopt` 表名。验收：同一结果连续分析两次不出现"回 Rust 再建表" | `result_panel/src/store/source.rs`、`engine/src/analysis/result_set.rs`、`app/src/editor_result_analysis.rs`、`app/src/editor_result_actions.rs` | 三条验收见左；`cargo test -p rds-result-panel` + `-p rds-app` 全绿 |
-| **K11** 🔶 | 会话对齐 DBeaver（§2.1）。**K11a 换键** ✅（`c920ec5c`）：`SessionRegistry` 主键从 `conn_id` 改 `session_id`，`Session{conn_id, opened_at}`，`conn → BTreeSet<session_id>` 反查；判定逻辑与单测保留。**K11b-1 连接独占** ✅（`1eaafee4`）：`Session` 代持 `Option<DynDatabase>`（惰性开、随会话析构），`ensure_session_connection(conn_id, session_id)`（`Ok(None)` = 会话不挂这条连接；未登记会话报 `NoActiveConnection`），`SqlExecuteOptions::session_id` 由执行器填；顺带落地 **K11d 嵌入式回落**（SQLite / DuckDB 共享连接、不缓存句柄）与 MySQL `create_dedicated`（池钉 1 条 + 关 reset）。**K11b-2 / K11c 事务换键** ⏳：`transactions` 键 `ConnId → s:<doc>`（无归属回落 `c:<conn>`），`begin_transaction` 起在会话那条连接上；`has_transaction` 三处调用点跟着改；关 tab 的 `HasTransaction` 弹窗逻辑不动 | `engine/src/session.rs`、`connection_manager.rs`、`services/sql_service.rs`、`driver/src/{factory.rs,native/mysql_native.rs}`、`workbench/src/view/lifecycle.rs` | 同库两个 tab → 两条独立连接 ✅、会话级临时表互不可见 ✅（PG/MySQL 真机）、SQLite 下两个 tab 不互锁 ✅；**事务互不可见待 K11b-2**；engine 541 / driver 140 / workbench 350 全绿 + `--test session_connection` 四库全过 |
+| **K10** ✅ | 结果集驻留收口（§3.6.1 + §3.7）。**K10a 惰性切档** ✅（2026-12-22）：`RowSource::append` 的 `Memory` 分支先推页、再按 `Rows::estimated_bytes()`（`格数 × 32 B` + 文本 / 内联二进制的堆字节，`Rows` 就地增量维护）判预算，越预算就地 `spill_rows` 转 `Spill`（实现 `append_with_limit`，生产阈值 96 MiB）；列类型没补齐**不建表**（`ResultEntry::has_all_column_types`）。`for_entry` / `spill_if_large` 降为收尾兜底。验收（`result_panel` +5）：未超预算永不建表（全程 `RowSource::Memory`）、跨段切档逐格一致且 Rust 侧不留全量、改格 / 追加的估算增量正确、短文本不落长文本落、类型不齐时不动。**K10b 桥接保真** ✅：`AnalysisRequest` 增 `column_types`（`request_for` 从 `ResultEntry.column_types` 取驱动原话名），`materialize_cells(columns, declared, rows, owner)` 按声明类型建表——判据单点在新 `engine::duckdb::temp_table::types::text_column_decl`（带参 DECIMAL 查位数放得下、裸 `numeric` 按值探 `(p,s)`、DATE/TIME/TIMESTAMP 逐值 ISO 校验；不过就留空串退 Arrow `VARCHAR`，值原文照存、不静默舍入）；数值/布尔列不给声明（Arrow 已是真类型，声明与写入错位会在 Appender 炸）。ISO 三条判据同刀从 `app::editor_result_io` 私有副本收敛进 `types`（桥接与导出同一套）。验收：`numeric(10,2)` 桥接后 `sum` 出 `12.84`、`date` 列 `max` 出真日期；`numeric(3,2)` 收 `12.34` → 列类型 VARCHAR 且值一位不丢。**真机实证（2026-12-22）**：PG 报 `["numeric","date","timestamptz"]`、值文本 `12.34` / `2026-12-22` / `2026-12-22 02:00:00+00` → 桥接表 `DECIMAL(4,2)` / `DATE` / `TIMESTAMP WITH TIME ZONE`、`sum(amount)=12.34`；MySQL 报 `["decimal","date","datetime"]`、值 `12.34` / `2026-12-22` / `2026-12-22 10:00:00` → `DECIMAL(4,2)` / `DATE` / `TIMESTAMP`、`sum=12.34`（两库 `typeof()` 实测）。**K10c 分析档零搬运** ✅（2026-12-22）：分析通道的 SQL 走 `engine::analysis::result_set::create_from_sql` → `AnalysisSession::run_into_temp_table`——在本会话上 `CREATE TABLE memory.rds_tmp."<名>" AS <用户的 SELECT>`，再 `SELECT count(*)` + `DESCRIBE` 取行数与列/类型，**行不出库**；回执 `QueryOutcome { table: 空载荷 + reported_rows, spill: Some(SpillRef{table, rows}) }`，宿主按既有 `meta.spill → adopt_spill` 认领（与 K5 落表档同一消费路径）。三条语句都走 `AnalysisSession::run`：写闸门 / 写车道 / 超时看门狗 / 中断一条不少（不用 `connection_handle` 裸执行，否则长 CTAS 取消不掉）；CTAS 失败或元数据读取失败都幂等 `DROP`，不留半成品；登记在**建表成功且元数据读全之后**（`TempTableSource::Query.default_owner() = process`，与 K5 落表同档同 owner）。验收：`crates/app/tests/k10c_analysis_zero_copy.rs`——分析档 `spill` 有值且 `table.rows()` 为空、`row_count()` 照报、`entry_of` 认领成 `is_spilled()`、窗口读首格是原始值（`Int(1)` / `Text("v1")`）；同一条结果连跑两次各建自己的表、都零搬运；带尾分号的 SQL 正常落表；**重名列**（`SELECT 1 AS a, 2 AS a`）按 DuckDB 2.0.1 行为唯一化成 `a` / `a_1`（**已知差异**：不报错、不丢列，结果集按列序读表，值一位不动；两份同名 `a` 反而在导出 / 引用侧才是歧义）；引擎侧 `duckdb::instance::tests::run_into_temp_table_keeps_the_rows_in_the_engine` 覆盖行数/列/类型/回查 `sum(n)=15`/失败不留表 | `result_panel/src/store/source.rs`、`engine/src/analysis/result_set.rs`、`engine/src/duckdb/instance.rs`、`app/src/editor_ports/{sql.rs,analysis.rs}`、`app/src/editor_result_analysis.rs`、`app/src/editor_result_actions.rs` | 三条验收见左；engine lib 543 / result_panel lib 602 / app lib 115 / `editor_gateway` 91 / `k5_large_result_spill` 5 / `k10c_analysis_zero_copy` 2 全绿 |
+| **K11** 🔶 | 会话对齐 DBeaver（§2.1）。**K11a 换键** ✅（`c920ec5c`）：`SessionRegistry` 主键从 `conn_id` 改 `session_id`，`Session{conn_id, opened_at}`，`conn → BTreeSet<session_id>` 反查；判定逻辑与单测保留。**K11b-1 连接独占** ✅（`1eaafee4`）：`Session` 代持 `Option<DynDatabase>`（惰性开、随会话析构），`ensure_session_connection(conn_id, session_id)`（`Ok(None)` = 会话不挂这条连接；未登记会话报 `NoActiveConnection`），`SqlExecuteOptions::session_id` 由执行器填；顺带落地 **K11d 嵌入式回落**（SQLite / DuckDB 共享连接、不缓存句柄）与 MySQL `create_dedicated`（池钉 1 条 + 关 reset）。**K11b-2 / K11c 事务换键** ✅：`tx_owner_key(conn, session)`——有会话 `s:<文档 id>`、无归属 `c:<连接 id>`；`begin_transaction_on(key, db)` 让事务开在**会话独占连接**上，`precheck_begin` 把"重复开"挡在取连接之前（取连接要 `ping`，事务占着排它 gate，顺序反了在嵌入式库上直接死锁——真机踩到）；`SqlService` 增 `begin/commit/rollback_session_transaction`，`execute` 把 `tx_key` 拆成 `conn_key`（db_type / 连接信息 / 缓存键 / applied_schema）与 `owner_key`（has / begin / 事务内查询）；`drop_transaction` 与连接移除按连接整组清 `c:` + 各会话 `s:`；`release_session` 改问会话键（否则关 tab 闸门永远判成"没事务"）。编辑器侧 `ConnectionPort::in_transaction/begin/commit` 的键改为会话（4 处读点 + `sql.tx`），`SqlGateway::begin/commit/rollback` 增 `owner`（写回事务与会话事务同一把键），workbench 关 tab 闸门按会话键判定/提交/回滚。关 tab 的 `HasTransaction` 弹窗判据与文案不动 | `engine/src/session.rs`、`connection_manager.rs`、`services/sql_service.rs`、`driver/src/{factory.rs,native/mysql_native.rs}`、`app/src/{editor_gateway.rs,editor_ports/{connections.rs,sql.rs}}`、`editor/model/src/contract/svc.rs`、`editor/services/src/sql/executor.rs`、`workbench/src/view/lifecycle.rs` | 同库两个 tab → 两条独立连接 ✅、会话级临时表互不可见 ✅（PG/MySQL 真机）、会话事务记在 `s:<文档>` 且不泄漏连接键 ✅、同会话重复开被拒 ✅、PG/MySQL 两会话各持一个事务 ✅、按会话键提交后记账干净 ✅、SQLite 下两个 tab 不互锁 ✅；engine 541 / editor-services 全套 / app `editor_gateway` 91 / workbench 350 全绿 + `--test session_connection` 四库全过 |
 
-依赖：K3 → K4；K1 → K8（写回要挂会话事务）；K5 → K10（落表零件）；K6 依赖 K3；**K11a ✅ → K11b-1 ✅ → K11b-2/K11c ⏳**（先换键、再独占连接、最后换事务键），K11d 已随 K11b-1 落地；K11 只动会话/连接层，与 K10 取数链无先后。
+依赖：K3 → K4；K1 → K8（写回要挂会话事务）；K5 → K10（落表零件）；K6 依赖 K3；**K11a ✅ → K11b-1 ✅ → K11b-2/K11c ✅**（先换键、再独占连接、最后换事务键），K11d 已随 K11b-1 落地；K11 只动会话/连接层，与 K10 取数链无先后。
 
 **每刀的前置**：`cargo check -p <crate>` 通过 + 该 crate 测试通过 + 不碰工作区里他人未提交文件。
 
@@ -506,7 +508,7 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 
 | # | 问题 | 要解决什么 | 现状（代码） | 处理 | 状态 |
 |---|---|---|---|---|---|
-| S1 | 会话归属 | 一个 tab 的事务不被别的 tab 影响，一个 tab 的慢查询不卡住别的 tab；同时保持"一条连接一个事务域" | 会话键已换成文档 id（K11a），**连接已独占**（K11b-1）；但事务表仍按 `ConnId` 一格 —— 开事务的那条路径回到共享连接，等于事务域还没按 tab 切开 | K11a ✅；K11b-1 ✅；**K11b-2 / K11c 待做**：`transactions` 键换会话（`s:<doc>` / 无归属回落 `c:<conn>`），`begin_transaction` 起在会话那条连接上 | 部分落地（K11a + K11b-1） |
+| S1 | 会话归属 | 一个 tab 的事务不被别的 tab 影响，一个 tab 的慢查询不卡住别的 tab；同时保持"一条连接一个事务域" | 会话键 = 文档 id（K11a）+ 连接独占（K11b-1）+ **事务键换成会话**（K11c）：`s:<文档>` 开在会话那条连接上，`c:<conn>` 只给无归属调用方 | 已落地（K11a + K11b-1 + K11b-2/K11c，真机四库验证） | ✅ 已落地 |
 | S2 | 连接占用 | 编辑器数涨了连接数不能无限涨，又不能为了省连接让 tab 互相锁 | ✅ 会话惰性独占一条（第一次执行才开，随会话析构）；**仍没有空闲关闭**：tab 一直开着就一直占一条连接 | 空闲超时"关连接保会话"：摘 `Session::conn` 保会话，下次执行惰性重建（`SessionRegistry::drop_conns_on` 已有这个动作） | K11b-1 已落地；空闲关闭待做 |
 | S3 | 嵌入式驱动 | SQLite / DuckDB 多连接会写锁冲突 | ✅ 已有分支：`is_embedded_connection`（`actual_driver_id` 优先，回落 `db_type`）命中 sqlite/duckdb → 回落数据源共享连接，且不缓存句柄到会话 | 已随 K11b-1 落地（对齐 DBeaver `DEFAULT` 的 `!driver.isEmbedded()`） | ✅ 已落地 + 真机验证 |
 | S2′ | MySQL 池语义 | 独占一条 `MySqlNativeDatabase` ≠ 独占一条物理连接 | ✅ 默认池 `reset_connection = true` 且会在语句间换连接：会话自己建的**临时表下一句就报 `Table … doesn't exist`**（真机实测） | `DriverFactory::create_dedicated` + MySQL 覆盖：`PoolConstraints::new(1,1)` + `reset_connection(false)` | ✅ 已落地 + 真机验证 |
@@ -518,18 +520,19 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 
 | # | 问题 | 要解决什么 | 现状（代码） | 处理 | 状态 |
 |---|---|---|---|---|---|
-| S4 | 建表时机 | 大结果集不能"先全进内存再搬"——峰值仍是全量 | `try_spill` 在 `entry_of` 末尾（`entry.rs:832`）、`spill_if_large` 在 `execute` 返回后（`editor_ports/sql.rs:238`），都是**全取完才搬** | K10a 惰性切档：`RowSource::append` 的 `Memory` 分支累加估算，超预算就地 `spill_rows`；两处降为收尾兜底 | 已拍板（§7 #6），待开工 |
-| S5 | 内存估算 | 估算不能低报数倍，否则预算形同虚设 | `CELL_ESTIMATE_BYTES = 32`（`source.rs:55`）不含 `Text` 的堆内容；`for_entry_with_limit` 用 `行 × 列 × 32` 一次算（`:88-92`） | 先修估算（32 + 文本字节），再谈预算数值 | 已认可顺序，未开工 |
-| S6 | 全局字节预算 | 结果集侧要有字节上限，不能只按"份数"管 | 结果集侧**没有任何** `MemoryGuard` / `MemoryPressure`；只有 `SPILL_THRESHOLD_BYTES = 96 MiB` 单份阈值（`source.rs:58`） | 加全局预算（数值待实测 Appender 吞吐与首屏时延后定） | 已认可，未排刀 |
-| S7 | 份数上限 | 不能像现在这样硬淘汰，把用户还在看的结果弄丢 | `MAX_RESULT_SETS = 5`（`entry.rs:81-82`，来自原型 §2.4 的示意稿）+ `evict_oldest` 硬淘汰（`store.rs:756-774`，跳过 active / pinned）。DBeaver 是默认 20、超了只**确认**不淘汰（`SQLQueryJob.java:732-744`） | 改成"20 + 确认"，**必须在 S6 之后**（没有字节预算，放宽份数只会更危险） | 已拍板方向，未排刀 |
-| S8 | 类型保真 | 进分析引擎后 `SUM(金额)` 不能塌成文本 | `materialize_cells` 只看 `CellValue` 六态推 Arrow 列类型（`result_set.rs`）→ `numeric`/`date`/`timestamptz` 建成 VARCHAR；而 `ResultEntry.column_types`（`entry.rs`）是驱动原话，导出已经用它 | K10b：把 `column_types` 传进 `materialize_cells`，与 `cast_target` 同构 | 已拍板，待开工 |
+| S4 | 建表时机 | 大结果集不能"先全进内存再搬"——峰值仍是全量 | 已修（K10a）：`RowSource::append` 先推页、再按 `Rows::estimated_bytes()` 判预算，越预算就地 `spill_rows` 转档（`append_with_limit`）；`try_spill`（`entry.rs`）与 `spill_if_large`（`editor_ports/sql.rs`）降为**收尾兜底** | K10a 惰性切档 | ✅ 已落地（2026-12-22），result_panel +5 项验收 |
+| S5 | 内存估算 | 估算不能低报数倍，否则预算形同虚设 | 已修（K10a，与 S4 同刀）：`Rows` 内置 `estimate`（`格数 × 32 B` + 文本 / 内联二进制堆字节），构造 / 追加 / 改格就地增量维护；`Rows::estimated_bytes()` 是唯一判据口（`for_entry_with_limit` 与追加切档共用） | 先修估算（32 + 文本字节），再谈预算数值 | ✅ 已落地（2026-12-22） |
+| S6 | 全局字节预算 | ~~结果集侧要有字节上限~~ | **作废（2026-12-22，用户口径）**：一个编辑器 = 一个会话，结果集就是这次会话跑过的语句留下的成果；不做跨结果集的全局字节预算，也不替用户按字节决定去留。内存压力由用户自己解（关结果集 / 关文档），界面不代劳 | ~~加全局预算~~ → 取消。单份的 `SPILL_THRESHOLD_BYTES = 96 MiB` 惰性切档（K10a）保留，它管的是「一份之内怎么摆」，不是「留几份」 | ❌ 已作废 |
+| S7 | 份数上限 | 不能像现在这样硬淘汰，把用户还在看的结果弄丢 | 已修（2026-12-22）：`MAX_RESULT_SETS = 5` + `evict_oldest` 硬淘汰删除；改为 `RESULT_SET_SOFT_LIMIT = 20`（对齐 DBeaver `SQLQueryJob` 的 20 口径）**只提醒不淘汰**——`ResultStore::exceeds_soft_limit` 是唯一判定口，执行泵每份文档「每次跨越阈值」弹一次 `Notification::warning`（关回阈值内自动解除，将来再超可再提醒），一份结果集都不删 | 改成"20 + 提醒"，**必须在 S6 之后**（没有字节预算，放宽份数只会更危险）→ S6 作废后此依赖消失，直接落地 | ✅ 已落地（2026-12-22），result_panel 602 / app 117 / `editor_gateway` 91 |
+| S8 | 类型保真 | 进分析引擎后 `SUM(金额)` 不能塌成文本 | 已修（K10b）：`materialize_cells` 收 `declared`（驱动原话名），按 `text_column_decl` 预检后建 DECIMAL / DATE / TIME / TIMESTAMP 列，值放不下才退 VARCHAR（`result_set.rs`、`temp_table/types.rs`）；导出与桥接共用同一套 ISO 判据 | ✅ 已落地 |
+| S8b | 落表侧值预检 | 大结果集 `spill_rows` 的 DATE / TIME / TIMESTAMP 列只按类型名建 DDL，遇一格脏文本整份 append 失败 → 退回内存（有兜底，不致命，但白丢落表） | 已修（2026-12-22）：`source.rs::refine_types` 取代只探 decimal 的旧实现，四族（DECIMAL / DATE / TIME / TIMESTAMP）逐个非 NULL 值走 `text_column_decl`，预检不过**整列**退 `VARCHAR`（值原文照存，落表照常成功）；判据单点在 `engine::temp_table::types::needs_value_probe` / `text_column_decl`，与桥接侧 `materialize_cells` 同一套。`needs_decimal_probe` 已被 `needs_value_probe` 覆盖并删除（不留双判据） | `refine_decimal_types` 升级为 `refine_types`，非 decimal 族也走 `text_column_decl` | ✅ 已落地（2026-12-22），result_panel 604 / engine 543 / app 115 / `editor_gateway` 91 / `k5_large_result_spill` 5 |
 
 ### 9.3 分析引擎（S9）
 
 | # | 问题 | 要解决什么 | 现状（代码） | 处理 | 状态 |
 |---|---|---|---|---|---|
 | S9 | `rds_tmp` 的"全量" | 取全量要能跑很久而不卡编辑器：可看进度、可取消、失败时已抓的行不动 | 口径已定"全量 = 源库那条 SQL 的全部行"（§7 #7），但 `run_analysis` 仍是同步调用、不检查 `has_more`、不先续取（`editor_result_actions.rs:1154`）；没有任何任务模型 | 单开任务化路线：任务 id / 阶段 / 进度 / 可取消 / 任务窗口；只有源库档需要，分析档 DuckDB 一次给全部 | 已拍板，未排刀 |
-| S9b | 分析档白搬 | 加速 / 联邦结果不该"回 Rust 显示"再"桥接回 DuckDB"走两趟 | `QueryOutcome` 带 rows，二次分析再 `materialize_cells` 一遍 | K10c：分析 SQL 直接 `CREATE TABLE … AS (…)` + `adopt` 表名 | 已拍板，待开工 |
+| S9b | 分析档白搬 | 加速 / 联邦结果不该"回 Rust 显示"再"桥接回 DuckDB"走两趟 | 已修（K10c）：分析 SQL 直接 `CREATE TABLE … AS`（`AnalysisSession::run_into_temp_table`），回执只带表名 / 列 / 行数，结果集 `adopt` 表名（`result_set::create_from_sql` + `editor_ports::sql::spilled_table`） | ✅ 已落地 |
 
 ### 9.4 表现层（S10）
 
@@ -540,9 +543,9 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 ### 9.5 顺序
 
 1. **K11（S1–S3）**——P0，它会改变执行路径的形状（连接不再还池），越晚做越贵；
-2. **K10a + S5（S4 + 估算）**——同一处代码，一起改；
-3. **K10b / K10c（S8 / S9b）**——分析桥接保真与零搬运，同一批；
-4. **S6 → S7**——先有字节预算，再放宽份数；
+2. **K10a + S5（S4 + 估算）**——同一处代码，一起改；✅ 2026-12-22 已落地；
+3. **K10b / K10c（S8 / S9b）**——分析桥接保真与零搬运，同一批；✅ 2026-12-22 已落地；S8b（落表侧同口径预检）同日补刀完成；
+4. ~~**S6 → S7**——先有字节预算，再放宽份数；~~ **S6 已作废（不做全局字节预算）**，S7 直接落地：20 份 + 提醒，一份都不删；✅ 2026-12-22；
 5. **S9 任务化、S10 二值投影**——可以并行，但都依赖前面的口径稳定。
 
 ### 9.6 本组之外的欠账（不在本节展开）

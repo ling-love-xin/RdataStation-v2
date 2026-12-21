@@ -57,16 +57,31 @@ impl WorkbenchSqlGateway {
     /// 为什么要走引擎的 `begin/commit/rollback_transaction` 而不是拼 `BEGIN;` 文本：
     /// 引擎这边事务是**连接上的活动句柄**（`ConnectionManager` 的 `transactions`），
     /// 事务内的语句自动走这个句柄；拼文本的话失败后没有可靠的回滚入口。
-    fn tx(&self, conn_id: &str, step: TxStep) -> Result<(), ContractError> {
+    ///
+    /// K11c：`owner` 非空（写回带文档归属）→ 走**会话事务**入口，事务开在会话那条连接上、
+    /// 记在 `s:<文档>` 名下——否则写回会开在共享连接的 `c:<conn>` 上，而执行侧按会话键
+    /// 查不到事务，整批语句就跑在事务之外，`commit` 只是提交了个空事务。
+    fn tx(&self, conn_id: &str, owner: &str, step: TxStep) -> Result<(), ContractError> {
         let conn = conn_id.to_string();
+        let owner = owner.to_string();
         let (sender, receiver) = mpsc::channel();
         self.runtime.spawn(async move {
             let manager = engine::connection_manager::get_connection_manager().clone();
             let service = SqlService::new(manager);
-            let outcome = match step {
-                TxStep::Begin => service.begin_transaction(Some(conn)).await,
-                TxStep::Commit => service.commit_transaction(Some(conn)).await,
-                TxStep::Rollback => service.rollback_transaction(Some(conn)).await,
+            let outcome = if owner.is_empty() {
+                match step {
+                    TxStep::Begin => service.begin_transaction(Some(conn)).await,
+                    TxStep::Commit => service.commit_transaction(Some(conn)).await,
+                    TxStep::Rollback => service.rollback_transaction(Some(conn)).await,
+                }
+            } else {
+                match step {
+                    TxStep::Begin => service.begin_session_transaction(Some(conn), &owner).await,
+                    TxStep::Commit => service.commit_session_transaction(Some(conn), &owner).await,
+                    TxStep::Rollback => {
+                        service.rollback_session_transaction(Some(conn), &owner).await
+                    }
+                }
             };
             let _ = sender.send(outcome.map(|_| ()).map_err(|error| error.to_string()));
         });
@@ -143,16 +158,16 @@ impl SqlGateway for WorkbenchSqlGateway {
         receiver.recv().unwrap_or(0) > 0
     }
 
-    fn begin(&self, conn_id: &str) -> Result<(), ContractError> {
-        self.tx(conn_id, TxStep::Begin)
+    fn begin(&self, conn_id: &str, owner: &str) -> Result<(), ContractError> {
+        self.tx(conn_id, owner, TxStep::Begin)
     }
 
-    fn commit(&self, conn_id: &str) -> Result<(), ContractError> {
-        self.tx(conn_id, TxStep::Commit)
+    fn commit(&self, conn_id: &str, owner: &str) -> Result<(), ContractError> {
+        self.tx(conn_id, owner, TxStep::Commit)
     }
 
-    fn rollback(&self, conn_id: &str) -> Result<(), ContractError> {
-        self.tx(conn_id, TxStep::Rollback)
+    fn rollback(&self, conn_id: &str, owner: &str) -> Result<(), ContractError> {
+        self.tx(conn_id, owner, TxStep::Rollback)
     }
 }
 
@@ -260,11 +275,12 @@ pub fn spill_if_large(
         .iter()
         .map(|batch| batch.get_array_memory_size())
         .sum();
-    // **两个口径取大再判**：Arrow 实测字节是下界（`i64` 8 B/格 + 有效位图），面板侧
-    // `行数 × 列数 × 32 B`（`RowSource::CELL_ESTIMATE_BYTES`）是上界（`CellValue` 32 B/格）。
-    // 只按 Arrow 判会漏掉「Arrow 40 MiB / typed 估算 160 MiB」这一档：那种结果不在这里落表，
-    // 就留给 UI 线程上的 `ResultEntry::try_spill` 同步灌 DuckDB（`refine_decimal_types`
-    // 逐行走一遍 + 每 1 万行一次 append）——取全量落地时的那一下卡顿正是它。
+    // **两个口径取大再判**：Arrow 实测字节（`i64` 8 B/格 + 有效位图）；面板侧结构估算
+    // `行数 × 列数 × 32 B`（`RowSource::CELL_ESTIMATE_BYTES`，**不含**文本堆字节，是保守下界；
+    // 面板真正用的 `Rows::estimated_bytes` 还会叠上 Text / 内联 BLOB 的实际长度）。
+    // 取大是为了不漏掉「Arrow 40 MiB / 结构估算 160 MiB」这一档：那种结果不在这里落表，
+    // 就留给 UI 线程上的 `ResultEntry::try_spill` → `RowSource::append` 同步灌 DuckDB
+    // （`spill_rows` 里 `refine_types` 逐列走一遍 + 每 1 万行一次 append）——取全量落地时的那一下卡顿正是它。
     // 在这里落表只是换个线程做同一件事，面板侧从此只剩「认领表名」（`meta.spill`）。
     let typed_bytes = rows
         .saturating_mul(result.columns.len())
@@ -342,6 +358,27 @@ pub fn table(result: QueryResult, truncated: bool) -> Result<TableData, Contract
         .map_err(|shape| ContractError::new(shape.to_string()))
 }
 
+/// **分析档零搬运**的回执 → 编辑器表（K10c）
+///
+/// 分析通道的 SQL 已经在 DuckDB 里跑完了：行留在库里，这里只搬列 / 类型 / 行数，
+/// `TableData` 的载荷为空、行数由 `reported_rows` 说。与落表档（`spill_if_large`）的区别
+/// 只在**谁建的表**——那张表是面板侧 Arrow 直灌的，这张是引擎侧 `CREATE TABLE AS` 的；
+/// 消费侧认领路径完全相同（`meta.spill` → `RowSource::Spill`）。
+pub fn spilled_table(
+    columns: Vec<String>,
+    column_types: Vec<String>,
+    rows: usize,
+) -> Result<TableData, ContractError> {
+    let mut types = column_types.into_iter();
+    let columns: Vec<Column> = columns
+        .into_iter()
+        .map(|name| Column::new(name, types.next().unwrap_or_default()))
+        .collect();
+    TableData::new(columns, Vec::new(), false)
+        .map(|table| table.with_reported_rows(rows))
+        .map_err(|shape| ContractError::new(shape.to_string()))
+}
+
 /// 一个引擎值 → 一个网格值（NULL 与空串必须分得开）
 ///
 /// 消费式：`Text(String)` 的堆缓冲直接 move，零 clone、零 memcpy。
@@ -354,5 +391,37 @@ pub fn cell(value: Value) -> CellValue {
         Value::Text(inner) => CellValue::Text(inner),
         // ≤1 MiB 保留真实字节（复制 / 另存拿得到内容），超出只记长度
         Value::Bytes(inner) => CellValue::Bytes(cell::BlobRef::new(inner)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// K10c：分析档回执（列 + 类型 + 行数，行在库里）→ 表格，行数照报、载荷为空
+    #[test]
+    fn spilled_table_reports_rows_without_payload() {
+        let table = spilled_table(
+            vec!["n".to_string(), "label".to_string()],
+            vec!["BIGINT".to_string(), "VARCHAR".to_string()],
+            5,
+        )
+        .expect("列与类型对齐");
+        assert_eq!(table.row_count(), 5, "行数由 reported_rows 说，不能显示 0");
+        assert!(table.rows().is_empty(), "行留在库里，回执不搬行");
+        assert_eq!(table.column_count(), 2);
+        assert_eq!(table.columns()[0].name(), "n");
+        assert_eq!(table.columns()[1].type_name(), "VARCHAR");
+        assert!(!table.truncated(), "分析档一次取全，不存在截断");
+    }
+
+    /// 列与类型数量对不齐时按空类型补齐（驱动少报类型不该让整份结果不可用）
+    #[test]
+    fn spilled_table_tolerates_missing_types() {
+        let table = spilled_table(vec!["a".to_string(), "b".to_string()], vec![], 2)
+            .expect("缺类型不该失败");
+        assert_eq!(table.column_count(), 2);
+        assert_eq!(table.columns()[0].type_name(), "");
+        assert_eq!(table.row_count(), 2);
     }
 }

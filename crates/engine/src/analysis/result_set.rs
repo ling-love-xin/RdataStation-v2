@@ -99,7 +99,29 @@ fn invalid(message: String) -> CoreError {
     CoreError::common(CommonError::General(message))
 }
 
-/// **结果集 → 本地表（Arrow 直灌，**只保 `CellValue` 族级类型**）**
+/// **分析档零搬运**：一条 SQL 在会话里直接落成 `Query` 档临时表，回「表名 + 列 + 行数」。
+///
+/// 编辑器分析通道（本地加速 / 联邦）跑的就是 DuckDB：结果本来就在引擎里，
+/// 先取回 Rust 再 `create_from_batches` 建一遍表等于把同一份数据搬两次，还要等两侧各跑一遍。
+/// 这里只留表，行不出库；调用方拿到 [`crate::duckdb::instance::CreatedTempTable`] 后按
+/// `SpillRef` 认领表名（与 K5 落表档同一个消费路径）。
+///
+/// 与 [`materialize_cells`] 的分工：那条是**结果集侧**的数据（行已经在 Rust 里，要进库），
+/// 这条是**分析侧**的数据（行已经在库里，不必出来）。
+pub fn create_from_sql(
+    handle: &SessionHandle,
+    sql: &str,
+    description: &str,
+) -> Result<crate::duckdb::instance::CreatedTempTable, CoreError> {
+    match handle {
+        SessionHandle::None => Err(invalid(
+            "分析档没有 DuckDB 会话：结果无处落表（句柄拿错了）".to_string(),
+        )),
+        SessionHandle::Instance { session, .. } => session.run_into_temp_table(sql, description),
+    }
+}
+
+/// **结果集 → 本地表（Arrow 直灌；类型以驱动声明为准）**
 ///
 /// 与 [`materialize_rows`] 的分工：那条把每格转成文本（列类型由 `infer_type` 猜，数值列常落
 /// `VARCHAR`，二次分析里的 `sum()` / 比较直接失效）；这条按 `CellValue` 的族推 **Arrow 列类型**
@@ -109,18 +131,29 @@ fn invalid(message: String) -> CoreError {
 /// - 其余（`Text` / `Bytes` / 数值与文本混排）→ `VARCHAR`，值取 `CellValue::as_text`；
 /// - 全空列 → `VARCHAR`（没有信息可推，不猜数值）。
 ///
+/// ## 声明类型（K10b）
+///
+/// `declared` 是**驱动原话的列类型**（`ResultEntry::column_types` 里的 `name`：
+/// `numeric(38,10)` / `date` / `timestamptz`）。Arrow 侧只按 `CellValue` 族推得出
+/// `Int/Float/Bool/Text` 这一层，`numeric` 与 `text` 在 Arrow 里都是 `Utf8`——
+/// 所以落表 DDL 的列类型必须由 `declared` 说了算，否则二次分析里
+/// `sum(numeric)` / 日期比较的语义就跟源库不一致（值没错，类型事实丢了）。
+///
+/// 但不是照抄：`Utf8` 批写进 `DECIMAL(p,s)` / `DATE` 列，DuckDB 会逐值重新解析，
+/// **一个值不合法整条 append 失败**——分析入口就整份不可用。所以只对
+/// 「值预检通过」的列给声明（判据单点在
+/// [`types::text_column_decl`](crate::duckdb::temp_table::types::text_column_decl)：
+/// 十进制位数放得下、日期时间每个非空值都能按 ISO 解析）；不通过的列留空串，
+/// 建表退回 Arrow 的 `VARCHAR`——**值原文照存，只是不 pretend 成那个类型**。
+///
+/// 数值 / 布尔列（Arrow 已是真类型）**不给**声明：声明与实际写入的 Arrow 类型必须对齐，
+/// 否则错位发生在 Appender 那一步（见 `create_temp_table_from_batches_typed` 的口径）。
+///
 /// 生命周期与逐行那条**完全一致**：`Query` 档无 TTL / 无上限，表层（数据对象面板）可删，
 /// 切项目由 `project_host::clear_result_temp_tables` 清场。名字按 `Query` 档的"去前缀"口径。
-///
-/// ## 已知失真（待修）
-///
-/// 这里**只按 `CellValue` 族推类型**，调用方手里的**驱动原话类型**（`ResultEntry::column_types`
-/// 里的 `numeric(38,10)` / `date` / `timestamptz`）没有传进来 —— 于是 `numeric` 建成
-/// `VARCHAR`，二次分析里的 `sum()` / 比较语义跟着源库不一致。
-/// 导出侧早就有同一套解法（`app::editor_result_io::cast_target`：按声明类型 CAST，
-/// 值放不下就退回 VARCHAR，不静默舍入）；桥接要对齐它，只需把 `column_types` 带进来。
 pub fn materialize_cells(
     columns: &[String],
+    declared: &[Option<String>],
     rows: &[Vec<cell::CellValue>],
     owner: &str,
 ) -> Result<String, CoreError> {
@@ -227,6 +260,25 @@ pub fn materialize_cells(
         })
         .collect();
     let schema = Arc::new(Schema::new(fields));
+    // 落表列类型：只有 Arrow 侧是文本、且值预检通过的列才带驱动声明（见函数文档）
+    let declared_types: Vec<String> = (0..width)
+        .map(|column| {
+            if families[column] != Family::Text {
+                return String::new();
+            }
+            declared
+                .get(column)
+                .and_then(|ty| ty.as_deref())
+                .and_then(|ty| {
+                    let values = rows.iter().filter_map(|row| match row.get(column) {
+                        Some(CellValue::Text(text)) => Some(text.as_str()),
+                        _ => None,
+                    });
+                    crate::duckdb::temp_table::types::text_column_decl(ty, values)
+                })
+                .unwrap_or_default()
+        })
+        .collect();
     let build = |chunk: &[Vec<CellValue>]| -> Result<ArrowBatch, CoreError> {
         let arrays: Vec<ArrayRef> = families
             .iter()
@@ -250,8 +302,20 @@ pub fn materialize_cells(
     let mut conn = duckdb
         .lock()
         .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
-    // 列名 / 类型走批里的 schema（我们刚按族推的），不让调用方再报一份
-    DuckDbService::create_temp_table_from_batches_typed(&mut conn, &batches, &[], &[], owner)
+    // 列名从**批的 schema** 取（与 Arrow 侧逐列同一份，`cN` 兜底也已生效）；
+    // 列类型逐列给 `declared_types`，空串 = 用 Arrow 类型（K10b）
+    let batch_columns: Vec<String> = schema
+        .fields()
+        .iter()
+        .map(|field| field.name().to_string())
+        .collect();
+    DuckDbService::create_temp_table_from_batches_typed(
+        &mut conn,
+        &batches,
+        &batch_columns,
+        &declared_types,
+        owner,
+    )
 }
 
 /// 单条 `rowid IN (…)` 的批量上限：500 个 id 已覆盖一页可见窗口，SQL 文本也短

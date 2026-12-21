@@ -271,6 +271,61 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// 一条 SQL 直接落成临时表之后的回执（K10c）。
+///
+/// 只报"表在哪、长什么样、多少行"，**不带行值**：行留在库里，调用方认领表名即可。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedTempTable {
+    /// 裸表名（物理落点在 `memory.rds_tmp`，引用按裸名解析）
+    pub table: String,
+    pub columns: Vec<String>,
+    /// 列类型是 **DuckDB 自己定的**（CTAS 的产物），不是驱动原话
+    pub column_types: Vec<String>,
+    pub rows: usize,
+}
+
+/// `SELECT count(*)` 的单值结果 → 行数。
+///
+/// DuckDB 回 `BIGINT`，映射到 [`shared::models::Value::Int`]；真给了文本也认（不编 0 以外的事）。
+fn counted_row(result: shared::models::QueryResult) -> Option<usize> {
+    let (_, _, mut rows) = result.into_parts();
+    let value = rows.pop()?.into_iter().next()?;
+    match value {
+        shared::models::Value::Int(count) => usize::try_from(count).ok(),
+        shared::models::Value::Text(text) => text.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// `DESCRIBE <表>` 的结果 → （列名, 列类型）。
+///
+/// DuckDB 的 `DESCRIBE` 每行是一个列：`column_name` / `column_type` / `null` / `key` / …
+/// 这里只取前两格；取值按文本回退，不把"列名叫 unknown"这类意外当成功——
+/// 列数为 0 由调用方按"表没建对"处理。
+fn described_columns(result: shared::models::QueryResult) -> (Vec<String>, Vec<String>) {
+    let (_, _, rows) = result.into_parts();
+    let mut columns = Vec::with_capacity(rows.len());
+    let mut types = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut cells = row.into_iter();
+        let name = cells.next().map(text_of).unwrap_or_default();
+        let ty = cells.next().map(text_of).unwrap_or_default();
+        columns.push(name);
+        types.push(ty);
+    }
+    (columns, types)
+}
+
+fn text_of(value: shared::models::Value) -> String {
+    match value {
+        shared::models::Value::Text(text) => text,
+        shared::models::Value::Int(number) => number.to_string(),
+        shared::models::Value::Float(number) => number.to_string(),
+        shared::models::Value::Bool(flag) => flag.to_string(),
+        _ => String::new(),
+    }
+}
+
 /// 按 owner 推默认角色：`process` 是进程面，`system:` 前缀是系统通道，其余都是用户会话。
 fn default_role_for_owner(owner: &str) -> SessionRole {
     if owner == "process" {
@@ -1632,6 +1687,69 @@ impl AnalysisSession {
         }
     }
 
+    /// 一条 SQL 在本会话里**直接落成一张 Query 档临时表**（`CREATE TABLE … AS`），
+    /// 数据不过 Rust：回表名 + 列 + 行数，行留在库里。
+    ///
+    /// 与 [`Self::run`] 的分工：`run` 把结果全部取回（行进内存），这个方法只留表。
+    /// 分析通道的编辑器结果本来就在引擎里——取回 Rust 再建一遍表等于白搬一份（K10c）。
+    ///
+    /// 三条语句都走 [`Self::run`]：闸门 / 写车道 / 超时 / 中断一条都不少。
+    /// CTAS 是重活，取消按钮必须按得断——所以**不能**借 [`Self::connection_handle`]
+    /// 裸执行（那条路绕开看门狗，长 CTAS 会挂住到天亮）。
+    pub fn run_into_temp_table(
+        &self,
+        sql: &str,
+        description: &str,
+    ) -> Result<CreatedTempTable, CoreError> {
+        let table = crate::duckdb::generate_unique_name(
+            crate::duckdb::TempTableSource::Query,
+            description,
+        );
+        let target = crate::duckdb::temp_table::qualified(&table);
+        if let Err(error) = self.run(&format!("CREATE TABLE {target} AS {sql}")) {
+            // CTAS 在失败时是否留半成品随版本变：幂等收一次，别留空壳表
+            let _ = self.run(&format!("DROP TABLE IF EXISTS {target}"));
+            return Err(common_error(format!(
+                "分析结果建表失败（{description}）：{error}"
+            )));
+        }
+        let counted = self.run(&format!("SELECT count(*) FROM {target}"));
+        // 列 / 类型走 `DESCRIBE`：`SELECT * FROM t LIMIT 0` 取不到类型——
+        // `run_sql_on` 在没有任何行时回的是"带列名、不带 Arrow 批"的空结果，
+        // 类型事实只能从 catalog 这一侧拿（`column_name` / `column_type` 两列）。
+        let described = self.run(&format!("DESCRIBE {target}"));
+        let (rows, columns, column_types) = match (counted, described) {
+            (Ok(counted), Ok(described)) => {
+                let rows = counted_row(counted).unwrap_or(0);
+                let (columns, column_types) = described_columns(described);
+                (rows, columns, column_types)
+            }
+            (counted, described) => {
+                // 表已经建好但读不出元数据：收掉它，别留一张没人认领的表
+                let _ = self.run(&format!("DROP TABLE IF EXISTS {target}"));
+                let error = counted
+                    .err()
+                    .or_else(|| described.err())
+                    .map(|error| error.to_string())
+                    .unwrap_or_default();
+                return Err(common_error(format!(
+                    "分析结果建表后读元数据失败（{description}）：{error}"
+                )));
+            }
+        };
+        // 登记放在最后：登记 = 宣告"这张表可以被清理口径看见"，半成品不该进登记表
+        DuckDBManager::register_temp_table(
+            &table,
+            crate::duckdb::TempTableSource::Query.default_owner(),
+        );
+        Ok(CreatedTempTable {
+            table,
+            columns,
+            column_types,
+            rows,
+        })
+    }
+
     /// 中断本会话正在跑的语句（**只影响自己**）。返回"有没有语句可中断"。
     pub fn interrupt(&self) -> bool {
         if !self.running.load(Ordering::SeqCst) {
@@ -2822,5 +2940,69 @@ mod tests {
             "空闲时不该还挂着上一句 SQL：{info:?}"
         );
         assert_eq!(info.queries, 1, "查询计数照旧");
+    }
+
+    /// K10c：一条 SQL 直接落成 Query 档临时表 ── 行留在库里，回执只带表名 / 列 / 行数。
+    #[test]
+    fn run_into_temp_table_keeps_the_rows_in_the_engine() {
+        let instance = instance("t_k10c");
+        let session = instance.open_session("doc-k10c", "编辑器 K10C").expect("开会话");
+
+        let created = session
+            .run_into_temp_table(
+                "SELECT i AS n, 'v' || CAST(i AS VARCHAR) AS label FROM range(1, 6) t(i)",
+                "analysis",
+            )
+            .expect("建表");
+        assert_eq!(created.rows, 5, "行数要照报，不能因为没回传行就当 0");
+        assert_eq!(created.columns, vec!["n".to_string(), "label".to_string()]);
+        assert!(
+            !created.column_types.is_empty(),
+            "列类型由 DuckDB 定，必须带回来（面板要按它显示）"
+        );
+
+        // 表真在库里、行也是真的：回查拿得到 sum
+        let probe = session
+            .run(&format!(
+                "SELECT sum(n) FROM {}",
+                crate::duckdb::temp_table::qualified(&created.table)
+            ))
+            .expect("回查建好的表");
+        let (_, _, rows) = probe.into_parts();
+        assert_eq!(
+            rows[0][0],
+            shared::models::Value::Int(15),
+            "落表不能丢行：1..=5 的和是 15"
+        );
+        assert!(
+            created.table.starts_with("analysis_"),
+            "Query 档去前缀，名字应直接用描述名：{}",
+            created.table
+        );
+
+        // 登记表看得见它（清理口径靠登记识别），且能被 Query 档的删除原语收掉
+        let handle = session.connection_handle();
+        let listed = {
+            let guard = handle.lock().expect("锁");
+            crate::duckdb::temp_table::TempTableManager::list_by_source(
+                &guard,
+                crate::duckdb::TempTableSource::Query,
+            )
+            .expect("列 Query 档")
+        };
+        assert!(listed.contains(&created.table), "建表后必须登记：{listed:?}");
+
+        // 失败的一刀不留半成品：库里不该多出第二张 analysis_ 表
+        let failed = session.run_into_temp_table("SELECT * FROM no_such_table", "analysis");
+        assert!(failed.is_err(), "坏 SQL 必须失败");
+        let count = session
+            .run("SELECT count(*) FROM information_schema.tables WHERE table_name LIKE 'analysis_%'")
+            .expect("数表");
+        let (_, _, rows) = count.into_parts();
+        assert_eq!(
+            rows[0][0],
+            shared::models::Value::Int(1),
+            "失败路径要把半成品收掉，只留成功那张"
+        );
     }
 }

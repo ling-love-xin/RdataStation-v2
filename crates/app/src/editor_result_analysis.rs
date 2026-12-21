@@ -10,14 +10,14 @@
 // - 执行跑在进程单例（`analysis::result_set::open_for_result_set`），与源库连接无关；
 // - 失败交给调用方一句可读原因；成功交 `TableData` + 耗时 + 桥接行数。
 //
-// 类型口径（2026-12-21 起）：桥接按 `CellValue` 的族推 Arrow 列类型（整列 Int → BIGINT、
-// Int/Float 混 → DOUBLE、整列 Bool → BOOLEAN、其余 → VARCHAR）。旧「按显示文本建表」
-// 那条（整列 VARCHAR）只服务提示文案的历史口径，已不再使用。
-//
-// **已知失真（待修）**：这条桥接**没有把驱动的类型声明带进来**（`ResultEntry::column_types`
-// 里的 `numeric(38,10)` / `date` / `timestamptz`）。整列 `Text` 的金额/时间列会建成 VARCHAR，
-// 于是 `sum()` / 比较的语义与源库不一致。修法与导出一致：把 `column_types` 传下去，
-// 按声明类型建表（值放不下就退回 VARCHAR，不静默舍入）。
+// 类型口径（2026-12-22 K10b 起）：桥接按 `CellValue` 的族推 Arrow 列类型（整列 Int → BIGINT、
+// Int/Float 混 → DOUBLE、整列 Bool → BOOLEAN、其余 → VARCHAR），**并把驱动原话类型一起交给
+// 建表**（`AnalysisRequest::column_types` → `materialize_cells` 的 `declared`）：
+// `numeric(38,10)` / `date` / `timestamptz` 这类「Arrow 里只是 Utf8、语义却更窄」的列
+// 会按声明类型建表；值预检不通过（放不下 / 解析不了）就退回 VARCHAR——值原文照存，
+// 不 pretend 成那个类型，也不静默舍入。判据单点在
+// `engine::duckdb::temp_table::types::text_column_decl`。
+// 旧「按显示文本建表」那条（整列 VARCHAR）只服务提示文案的历史口径，已不再使用。
 //
 // 生命周期：`Query` 档**没有 TTL / 上限**，归属表层（数据对象面板）——用户在那儿删；
 // 切项目由 `project_host::clear_result_temp_tables` 整档清场。
@@ -65,10 +65,18 @@ pub fn run(request: &AnalysisRequest) -> Result<AnalysisOutcome, String> {
 }
 
 /// 把请求里的行物化成一张本地结果集表，返回实际表名。
+///
+/// 列类型走驱动声明（`request.column_types`）：这是桥接与源库类型事实对齐的唯一入口，
+/// 别把这里退回只传 `columns`——那样 `numeric` / `date` 又全落 VARCHAR。
 fn materialize(request: &AnalysisRequest) -> Result<String, String> {
     let rows = typed_rows(request);
-    engine::analysis::result_set::materialize_cells(&request.columns, &rows, "editor-analysis")
-        .map_err(message)
+    engine::analysis::result_set::materialize_cells(
+        &request.columns,
+        &request.column_types,
+        &rows,
+        "editor-analysis",
+    )
+    .map_err(message)
 }
 
 /// 桥接行 → typed `CellValue`（**Arrow 直灌的输入**，类型保真）。
@@ -128,6 +136,8 @@ mod tests {
         AnalysisRequest {
             sql: "SELECT count(*) FROM {table}".to_string(),
             columns: vec!["v".to_string()],
+            // 这三条夹具都不带驱动类型（`None` = 没声明），类型保真那条用例自己填
+            column_types: vec![None],
             // `AnalysisRequest::rows` 是 typed 表（`store::Rows`），从 `Vec<Vec<String>>` 转入
             rows: {
                 let cells: Vec<Vec<String>> = rows
@@ -148,7 +158,8 @@ mod tests {
     fn typed_request(rows: Vec<Vec<CellValue>>, columns: Vec<&str>, nulls: NullBits) -> AnalysisRequest {
         AnalysisRequest {
             sql: "SELECT count(*) FROM {table}".to_string(),
-            columns: columns.into_iter().map(|v| v.to_string()).collect(),
+            columns: columns.iter().map(|v| v.to_string()).collect(),
+            column_types: columns.iter().map(|_| None).collect(),
             rows: result_panel::store::Rows::from_matrix(rows),
             nulls,
             dropped_rows: 0,
@@ -197,6 +208,74 @@ mod tests {
         ));
         assert_eq!(rows.len(), 3);
         assert!(rows.iter().all(|row| row.len() == 1));
+    }
+
+    /// 真库端到端：**驱动声明的类型要落到桥接表上**（K10b）。
+    ///
+    /// `numeric(10,2)` / `date` 在 Arrow 里都只是 `Utf8`（`CellValue::Text`），不传声明就
+    /// 会建成 VARCHAR——`sum()` 与日期比较的语义跟源库不一致。这条钉：
+    /// 声明进了 DDL（`sum(amount)` 出 `12.84`、`max(day)` 出日期），且值没有失真。
+    #[test]
+    fn the_bridge_keeps_the_declared_types_of_text_columns() {
+        let mut request = typed_request(
+            vec![
+                vec![
+                    CellValue::Text("12.34".to_string()),
+                    CellValue::Text("2026-12-22".to_string()),
+                ],
+                vec![
+                    CellValue::Text("0.50".to_string()),
+                    CellValue::Text("2026-01-01".to_string()),
+                ],
+            ],
+            vec!["amount", "day"],
+            NullBits::Unknown,
+        );
+        request.column_types = vec![
+            Some("numeric(10,2)".to_string()),
+            Some("date".to_string()),
+        ];
+        request.sql =
+            "SELECT sum(amount) AS \"合计\", max(day) AS \"最近\" FROM {table}".to_string();
+
+        let outcome = super::run(&request).expect("分析真跑通");
+        assert_eq!(outcome.table.rows()[0][0].as_text(), "12.84", "DECIMAL 列的 sum 是真数值");
+        assert_eq!(
+            outcome.table.rows()[0][1].as_text(),
+            "2026-12-22",
+            "DATE 列的比较是真日期"
+        );
+
+        let handle = engine::analysis::result_set::open_for_result_set("test-cleanup")
+            .expect("句柄");
+        handle
+            .run(&format!("DROP TABLE IF EXISTS {}", outcome.table_name))
+            .expect("删桥接表");
+    }
+
+    /// 声明放不下值 → 该列退回 `VARCHAR`：**值原文照存**，不失败也不舍入。
+    ///
+    /// `numeric(3,2)` 的整数位只容得下 1 位（`12.34` 是 2 位）；硬按 DECIMAL 建表会让
+    /// DuckDB 在 append 时舍成 `12.34 → 溢出/舍入`，整份分析入口就不可用。
+    #[test]
+    fn the_bridge_falls_back_to_text_when_the_declaration_cannot_hold_the_values() {
+        let mut request = typed_request(
+            vec![vec![CellValue::Text("12.34".to_string())]],
+            vec!["amount"],
+            NullBits::Unknown,
+        );
+        request.column_types = vec![Some("numeric(3,2)".to_string())];
+        request.sql = "SELECT typeof(amount) AS \"类型\", amount AS \"值\" FROM {table}".to_string();
+
+        let outcome = super::run(&request).expect("分析真跑通");
+        assert_eq!(outcome.table.rows()[0][0].as_text(), "VARCHAR", "放不下就退文本");
+        assert_eq!(outcome.table.rows()[0][1].as_text(), "12.34", "值一位都不许丢");
+
+        let handle = engine::analysis::result_set::open_for_result_set("test-cleanup")
+            .expect("句柄");
+        handle
+            .run(&format!("DROP TABLE IF EXISTS {}", outcome.table_name))
+            .expect("删桥接表");
     }
 
     /// 真库端到端：物化 → 替换占位符 → 在进程单例上执行 → 转 `TableData`。

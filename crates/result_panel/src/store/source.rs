@@ -51,8 +51,11 @@ impl RowSource {
         }
     }
 
-    /// 单格 typed 估算字节（`CellValue` 实测 32 B，见设计稿 §10 D1a-2 策略 1）
-    pub const CELL_ESTIMATE_BYTES: usize = 32;
+    /// 单格 typed 估算字节（`CellValue` 结构体 32 B；文本 / 内联二进制的**堆字节另计**）
+    ///
+    /// 常量本体在 [`super::rows::CELL_ESTIMATE_BYTES`]（估算由 `Rows` 就地累加维护，
+    /// 见 [`Rows::estimated_bytes`]）；这里保留同名入口是外部测试与导出侧的历史读法。
+    pub const CELL_ESTIMATE_BYTES: usize = super::rows::CELL_ESTIMATE_BYTES;
 
     /// 落表切换阈值：**已抓行的 typed 估算字节** 96 MiB（按字节切，不按行数）
     pub const SPILL_THRESHOLD_BYTES: usize = 96 * 1024 * 1024;
@@ -65,8 +68,9 @@ impl RowSource {
     /// 返回 `(来源, 降级原因)`：`None` = 正常（要么没超阈值、要么落表成功）；
     /// `Some(原因)` = 想落表但失败了——结果集仍然可用，调用方只需在状态栏提示。
     ///
-    /// 口径（设计稿 §10 D1a-2 策略 1/2）：
-    /// - 估算 = `行数 × 列数 × 32 B`，不做逐格实测（那是 O(全量) 的额外遍历）；
+    /// 口径（设计稿 §10 D1a-2 策略 1/2，S5 起修正估算）：
+    /// - 估算 = `格数 × 32 B` + 文本 / 内联二进制的堆长度（[`Rows::estimated_bytes`]，
+    ///   由 `Rows` 就地增量维护；旧口径只有 `行×列×32`，含文本的结果会低报数倍）；
     /// - 落表是**优化手段**而不是正确性前提：磁盘满 / 扩展缺失都回退内存，不把结果集变成错误。
     pub fn for_entry(
         rows: Rows,
@@ -85,11 +89,12 @@ impl RowSource {
         owner: &str,
         limit: usize,
     ) -> (Self, Option<String>) {
-        let estimate = rows
-            .len()
-            .saturating_mul(columns.len())
-            .saturating_mul(Self::CELL_ESTIMATE_BYTES);
+        let estimate = rows.estimated_bytes();
         if estimate <= limit {
+            return (Self::Memory(rows), None);
+        }
+        // 没有列 / 类型没补齐：不建表（没有列名就建不出表，空类型会退成全 VARCHAR）
+        if columns.is_empty() || columns.len() != types.len() {
             return (Self::Memory(rows), None);
         }
         let revision = rows.revision();
@@ -111,8 +116,8 @@ impl RowSource {
         }
         // 裸 `numeric` / `decimal` 没有精度声明（PG 的 `numeric` 连 typmod 都不报），
         // 建表时不带 `(p,s)` 就等于让 DuckDB 自己挑精度——那是静默舍入。这里按**实际取值**
-        // 探出 `(p,s)`（行本来就在内存里，顺带一遍），探不出来才退文本。
-        let refined = refine_decimal_types(types, rows);
+        // 探出 `(p,s)`（行本来就在内存里，顺带一遍）；日期时间族同理逐值预检（S8b）。
+        let refined = refine_types(types, rows);
         let spill = ResultSpill::create(columns, &refined, "大结果集", owner)
             .map_err(|e| format!("大结果未落盘：建表失败（{e}）"))?;
         let mut start = 0usize;
@@ -129,45 +134,41 @@ impl RowSource {
     }
 }
 
-/// 落表前的类型收尾：**裸十进制按实际取值定标**，其余原样交给 `create_temp_table_shell` 翻译。
+/// 落表前的类型收尾（**S8b**）：四族接实际取值预检，其余原样交给 `create_temp_table_shell` 翻译。
 ///
-/// 为什么不能只靠元数据：PG 的 `numeric` 连 typmod 都不报、MySQL 的 `decimal` 也只有名字，
-/// `DECIMAL` 没有 `(p,s)` 就等于让 DuckDB 自己挑（默认 `DECIMAL(18,3)`）——`12.3456` 会被
-/// 静默舍成 `12.346`。行本来就在内存里，顺带量一遍"整数位最多几位 / 小数位最多几位"是
-/// 唯一不撒谎的办法；量不出来（`1e5` 这种科学计数法、非数字）就退 `VARCHAR`，
-/// 宁可少一个 `SUM`，不许算错。
-fn refine_decimal_types(types: &[String], rows: &Rows) -> Vec<String> {
-    use engine::duckdb::temp_table::types::{
-        decimal_decl_from_values, measure_decimal_text, needs_decimal_probe,
-    };
+/// 为什么不能只靠元数据：
+/// - PG 的 `numeric` 连 typmod 都不报、MySQL 的 `decimal` 也只有名字——`DECIMAL` 不带 `(p,s)`
+///   等于让 DuckDB 自己挑（默认 `DECIMAL(18,3)`），`12.3456` 会被静默舍成 `12.346`；
+/// - `DATE` / `TIME` / `TIMESTAMP` 的**声明与文本形态不是一一对应**：一格 `2026-13-01` /
+///   `unknown` 存不进 `DATE`，会让整份 append 失败（有回退兜底，但白丢一次落表）。
+///
+/// 处理口径（每次落表顺带一遍，行本来就在内存里）：
+/// - 十进制：量不出整数位 / 小数位（`1e5`、非数字）→ 整列退 `VARCHAR`；
+/// - 日期时间：逐值 ISO 校验，一格不过 → 整列退 `VARCHAR`（值原文照存，不截不猜）；
+/// - 其余族（BIGINT / DOUBLE / VARCHAR / BLOB…）：声明与文本一一对应，不预检。
+///
+/// 判据单点在 `engine::duckdb::temp_table::types`（[`needs_value_probe`] / [`text_column_decl`]），
+/// 与桥接侧（`materialize_cells`）同一套，不另写一份日期规则。
+fn refine_types(types: &[String], rows: &Rows) -> Vec<String> {
+    use engine::duckdb::temp_table::types::{needs_value_probe, text_column_decl};
 
     let mut refined: Vec<String> = types.to_vec();
-    let probed: Vec<usize> = types
-        .iter()
-        .enumerate()
-        .filter(|(_, driver_type)| needs_decimal_probe(driver_type))
-        .map(|(index, _)| index)
-        .collect();
-    if probed.is_empty() {
-        return refined;
-    }
-
-    let mut stats: Vec<(u32, u32)> = vec![(0, 0); probed.len()];
-    for row in rows.iter() {
-        for (slot, column) in probed.iter().enumerate() {
-            let Some(cell) = row.get(*column) else {
-                continue;
-            };
-            if let Some((integer_digits, scale)) = measure_decimal_text(&cell.as_text()) {
-                stats[slot].0 = stats[slot].0.max(integer_digits);
-                stats[slot].1 = stats[slot].1.max(scale);
-            }
+    for (index, driver_type) in types.iter().enumerate() {
+        if !needs_value_probe(driver_type) {
+            continue;
         }
-    }
-
-    for (slot, column) in probed.iter().enumerate() {
-        refined[*column] = decimal_decl_from_values(stats[slot].0, stats[slot].1)
-            .unwrap_or_else(|| "VARCHAR".to_string());
+        // NULL 不算值（本就是缺值，不该让整列退文本）；其余按文本口径量
+        let texts: Vec<String> = rows
+            .iter()
+            .filter_map(|row| row.get(index))
+            .filter(|cell| !matches!(cell, CellValue::Null))
+            .map(CellValue::as_text)
+            .collect();
+        match text_column_decl(driver_type, texts.iter().map(String::as_str)) {
+            Some(decl) => refined[index] = decl,
+            // 预检不过（脏值 / 探不出精度 / 整列 NULL）：退文本，宁可少一个 SUM，不许算错
+            None => refined[index] = "VARCHAR".to_string(),
+        }
     }
     refined
 }
@@ -252,13 +253,60 @@ impl RowSource {
 
     /// 追加一段（「取下一段」的落点）：内存档推新页，落表档灌表。
     ///
+    /// 【K10a 惰性切档】内存档在追加后**就地判预算**：越过 [`Self::SPILL_THRESHOLD_BYTES`]
+    /// 就把整份灌进本地表并切成落表档。为什么必须在这里判：续取是「500 行一段」累起来的，
+    /// 首屏可能只有几十 KiB，续取几百段后早已过阈值，而收尾口（[`Self::for_entry`] 与
+    /// 执行侧的 `spill_if_large`）每次执行只跑一次——旧实现在续取这条路线上永远不切档，
+    /// 结果集会把内存一路撑到全量。
+    ///
+    /// `columns` / `types` / `owner` 只在**切档那一刻**用到（建表要列与归属）；落表档的追加
+    /// 不用它们（表早已建好）。`types` 与 `columns` 不等长时**不切档**：那是列类型还没补齐
+    /// （文本回执的历史形态），按空类型建表会把整份写成 VARCHAR——等下一段再判。
+    ///
     /// 失败时**不接半段**：落表档中途失败会留下一部分已灌的行，这里先把 `len` 推进到
     /// 已成功灌入的行数再返回错误，调用方据 `len` 与 `has_more` 决定是否重试。
-    pub fn append(&mut self, rows: Rows) -> Result<(), CoreError> {
+    ///
+    /// 返回值：`Ok(None)` = 正常；`Ok(Some(原因))` = 想切档但失败（内存档照旧可用，
+    /// 调用方把它挂到状态栏）；`Err` = 落表档追加失败。
+    pub fn append(
+        &mut self,
+        rows: Rows,
+        columns: &[String],
+        types: &[String],
+        owner: &str,
+    ) -> Result<Option<String>, CoreError> {
+        self.append_with_limit(rows, columns, types, owner, Self::SPILL_THRESHOLD_BYTES)
+    }
+
+    /// 阈值可注入版（测试：不造 96 MiB 数据也能走到切档分支）
+    pub(crate) fn append_with_limit(
+        &mut self,
+        rows: Rows,
+        columns: &[String],
+        types: &[String],
+        owner: &str,
+        limit: usize,
+    ) -> Result<Option<String>, CoreError> {
         match self {
             Self::Memory(existing) => {
                 existing.append_rows(rows);
-                Ok(())
+                if existing.estimated_bytes() <= limit {
+                    return Ok(None);
+                }
+                // 没有列 / 类型没补齐：这一段的形状还不允许建表，等下一段再判
+                if columns.is_empty() || columns.len() != types.len() {
+                    return Ok(None);
+                }
+                let len = existing.len();
+                let revision = existing.revision();
+                match Self::spill_rows(existing, columns, types, owner) {
+                    Ok(spill) => {
+                        *self = Self::spilled(spill, len, revision);
+                        Ok(None)
+                    }
+                    // 失败保持内存档：行还在，结果集照旧可读；原因如实回给调用方
+                    Err(reason) => Ok(Some(reason)),
+                }
             }
             Self::Spill {
                 spill,
@@ -280,7 +328,7 @@ impl RowSource {
                 }
                 *len += added;
                 *revision = revision.wrapping_add(1);
-                Ok(())
+                Ok(None)
             }
         }
     }
@@ -615,6 +663,93 @@ mod tests {
         assert_eq!(error, "大结果未落盘：没有列可建表");
     }
 
+    /// 【S5】估算必须含**文本堆字节**：同样行数，长文本该落表、短文本不该
+    ///
+    /// 旧口径 `行 × 列 × 32` 下两条都在阈内（320 B），长文本那份 620 B 的真实占用被低报近一半；
+    /// 列少时更夸张（一格 4 KB 文本按 32 B 算）。
+    #[test]
+    fn text_heap_bytes_decide_the_spill_threshold() {
+        let columns = vec!["v".to_string()];
+        let types = vec!["TEXT".to_string()];
+        let short: Rows = (0..10)
+            .map(|_| vec![CellValue::Text("a".to_string())])
+            .collect::<Vec<_>>()
+            .into();
+        let long: Rows = (0..10)
+            .map(|_| vec![CellValue::Text("长".repeat(100))])
+            .collect::<Vec<_>>()
+            .into();
+        // 10 格 × 32 = 320 B 底座；短文本堆 10 B → 330；长文本堆 300 B → 620
+        let limit = 500;
+        let (source, reason) = RowSource::for_entry_with_limit(short, &columns, &types, "test", limit);
+        assert!(!source.is_spilled(), "短文本没到阈值");
+        assert_eq!(reason, None);
+        let (source, reason) = RowSource::for_entry_with_limit(long, &columns, &types, "test", limit);
+        assert!(
+            source.is_spilled(),
+            "长文本的超额堆字节必须计入（旧口径只有 320 B，会判成没超）"
+        );
+        assert_eq!(reason, None);
+    }
+
+    /// 【K10a】内存档越预算**就地切档**：追加后整份进表，Rust 侧只剩窗口
+    #[test]
+    fn append_crossing_the_limit_switches_to_spill() {
+        let columns: Vec<String> = ["id", "name", "half"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        let types: Vec<String> = ["BIGINT", "VARCHAR", "DOUBLE"]
+            .iter()
+            .map(|ty| (*ty).to_string())
+            .collect();
+        let mut source = RowSource::memory(rows_of(600));
+        // 阈值给 1 B：第一次追加就必超
+        let reason = source
+            .append_with_limit(rows_of(100), &columns, &types, "test", 1)
+            .expect("追加不该失败");
+        assert_eq!(reason, None, "切档成功就没有降级原因");
+        assert!(source.is_spilled(), "越预算必须切档（旧实现续取永远不切）");
+        assert!(source.memory_rows().is_none(), "切档后 Rust 侧不留全量");
+        assert_eq!(source.len(), 700);
+
+        // 跨段边界的内容连续（前段 600 行 + 后段 100 行）
+        let window = source.window(0, source.len()).expect("整段窗口");
+        assert_eq!(window.len(), 700, "切档后整份都在表里");
+        assert_eq!(window[0][0], CellValue::Int(0));
+        assert_eq!(window[599][0], CellValue::Int(599), "段边界内容不丢不错");
+        assert_eq!(window[699][0], CellValue::Int(99), "后段按原序接在后面");
+    }
+
+    /// 【K10a】列类型没补齐（只有文本行回执的历史形态）时**不急着建表**：
+    /// 按空类型建表会把 DECIMAL / 时间 / BLOB 永久写成文本；等类型到了下一次追加再切
+    #[test]
+    fn append_without_types_keeps_memory_until_types_arrive() {
+        let columns: Vec<String> = ["id", "name", "half"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        let mut source = RowSource::memory(rows_of(10));
+        let reason = source
+            .append_with_limit(rows_of(10), &columns, &[], "test", 1)
+            .expect("追加不该失败");
+        assert_eq!(reason, None);
+        assert!(!source.is_spilled(), "没有列类型就不建表");
+        assert_eq!(source.len(), 20);
+
+        // 类型补齐后（下一次追加）就切档
+        let types: Vec<String> = ["BIGINT", "VARCHAR", "DOUBLE"]
+            .iter()
+            .map(|ty| (*ty).to_string())
+            .collect();
+        let reason = source
+            .append_with_limit(Rows::empty(), &columns, &types, "test", 1)
+            .expect("追加不该失败");
+        assert_eq!(reason, None);
+        assert!(source.is_spilled(), "类型齐了、估算仍超 → 这次必须切");
+        assert_eq!(source.len(), 20, "空段不改变行数");
+    }
+
     /// K5b：**裸 `numeric` 的精度由实际取值定**，落表后是 `DECIMAL(p,s)` 而不是 `VARCHAR`。
     ///
     /// 这条钉的是"数据不失真"：`DECIMAL` 没带 `(p,s)` 时 DuckDB 默认 `DECIMAL(18,3)`，
@@ -694,6 +829,87 @@ mod tests {
             )
             .expect("读回");
         assert_eq!(back, wide, "50 位整数必须原样回来");
+
+        drop(guard);
+        spill.drop_table().ok();
+    }
+
+    /// 【S8b】日期列里一格脏文本：整列退文本、**落表照常成功**、值原文不丢
+    ///
+    /// 旧实现在这里会让 `append` 失败（`DATE` 收到 `2026-13-01` 直接报错），整份退回内存——
+    /// 一次落表白丢，用户下一次取段又要重来一遍。
+    #[test]
+    fn dirty_date_value_falls_back_to_text_instead_of_failing_the_spill() {
+        let columns = vec!["d".to_string()];
+        let types = vec!["date".to_string()];
+        let matrix: Vec<Row> = ["2026-12-22", "2026-13-01"]
+            .iter()
+            .map(|text| vec![CellValue::Text((*text).to_string())])
+            .collect();
+
+        let spill = RowSource::spill_rows(&Rows::from_matrix(matrix), &columns, &types, "test")
+            .expect("脏值不该让落表失败");
+
+        let conn = engine::services::duckdb_service::DuckDbService::get_or_create_duckdb()
+            .expect("内存 DuckDB");
+        let guard = conn.lock().expect("锁 DuckDB");
+        let data_type: String = guard
+            .query_row(
+                "SELECT data_type FROM duckdb_columns() WHERE table_name = ?",
+                [spill.table()],
+                |row| row.get(0),
+            )
+            .expect("读列类型");
+        assert_eq!(data_type, "VARCHAR", "有一格解析不了就整列退文本，不猜日期");
+
+        let second: String = guard
+            .query_row(
+                &format!(
+                    "SELECT \"d\" FROM \"{}\" ORDER BY rowid LIMIT 1 OFFSET 1",
+                    spill.table()
+                ),
+                [],
+                |row| row.get(0),
+            )
+            .expect("读第二行");
+        assert_eq!(second, "2026-13-01", "脏值原文照存（不改值、不丢行）");
+
+        drop(guard);
+        spill.drop_table().ok();
+    }
+
+    /// 【S8b】干净值仍按声明落真类型：`date` → `DATE`，`timestamptz` → `TIMESTAMP WITH TIME ZONE`
+    ///
+    /// 预检只该在「有脏值」时降级，不能把正常结果的类型也一起退成文本——那会白丢 `max(date)`。
+    #[test]
+    fn clean_date_and_timestamp_values_keep_real_types() {
+        let columns = vec!["d".to_string(), "ts".to_string()];
+        let types = vec!["date".to_string(), "timestamptz".to_string()];
+        let matrix: Vec<Row> = vec![
+            vec![
+                CellValue::Text("2026-12-22".to_string()),
+                CellValue::Text("2026-12-22 02:00:00+00".to_string()),
+            ],
+            // NULL 不参与预检（缺值本来就不该让整列退文本）
+            vec![CellValue::Null, CellValue::Null],
+        ];
+
+        let spill = RowSource::spill_rows(&Rows::from_matrix(matrix), &columns, &types, "test")
+            .expect("落表");
+
+        let conn = engine::services::duckdb_service::DuckDbService::get_or_create_duckdb()
+            .expect("内存 DuckDB");
+        let guard = conn.lock().expect("锁 DuckDB");
+        for (column, expected) in [("d", "DATE"), ("ts", "TIMESTAMP WITH TIME ZONE")] {
+            let data_type: String = guard
+                .query_row(
+                    "SELECT data_type FROM duckdb_columns() WHERE table_name = ? AND column_name = ?",
+                    [spill.table(), column],
+                    |row| row.get(0),
+                )
+                .expect("读列类型");
+            assert_eq!(data_type, expected, "{column} 列必须是声明的真类型");
+        }
 
         drop(guard);
         spill.drop_table().ok();

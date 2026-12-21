@@ -730,7 +730,13 @@ impl SqlService {
         // 事务键用**真实连接 id**：拿 “active” 这种虚拟键去查 `db_type` 会查不到，方言
         // 判不出来 → 上下文被静默跳过（这条路径曾经就是这么坏掉的，两种官方驱动都中）。
         let tx_key = self.conn_key_for(&conn_id).await?;
-        let in_transaction = self.manager.has_transaction(&tx_key).await;
+        // 【K11c】事务的**归属键**：有会话 → `s:<文档 id>`（事务开在会话那条独占连接上），
+        // 无会话 → `c:<连接 id>`。只有事务相关的读写用它；按连接查的那几样
+        // （`db_type` / 连接信息 / 缓存键 / 已应用 schema）仍旧用 `tx_key`——它们问的是
+        // "哪条连接"，不是"谁的事务"。
+        let owner_key =
+            crate::connection_manager::tx_owner_key(&tx_key, options.session_id.as_deref());
+        let in_transaction = self.manager.has_transaction(&owner_key).await;
 
         // ---- 取连接：事务态**不许 ping** ----
         // `get_or_reconnect` 每次都会先 `db.ping()`。A1 让事务独占物理连接之后，
@@ -738,12 +744,25 @@ impl SqlService {
         // （SQLite / DuckDB 的 gate 是排他锁，实测卡在 `begin_transaction` 之后的第一句）。
         // 事务对象存在本身就是「连接是活的」的证据；它若真断了，语句会如实报错。
         let db = if in_transaction {
-            self.manager
-                .get_connection(&tx_key)
-                .await
-                .ok_or_else(|| {
-                    CoreError::connection(shared::error::ConnectionError::NoActiveConnection)
-                })?
+            // 事务态**绝不**走 `ensure_session_connection`：它在嵌入式库上会 `get_or_reconnect`
+            // → `db.ping()`，而事务对象已经占着那把排他 gate，ping 会永久卡死（实测：
+            // 会话事务里第一句 `SELECT 1` 就挂住）。这里只读会话上**已缓存**的句柄，
+            // 没有再回落共享连接——事务对象自己持有物理连接，`db` 只用于兜底路径。
+            let cached = options
+                .session_id
+                .as_deref()
+                .and_then(|session_id| self.manager.session_of(session_id))
+                .and_then(|session| session.conn().cloned());
+            match cached {
+                Some(db) => db,
+                None => self
+                    .manager
+                    .get_connection(&tx_key)
+                    .await
+                    .ok_or_else(|| {
+                        CoreError::connection(shared::error::ConnectionError::NoActiveConnection)
+                    })?,
+            }
         } else if let Some(session_id) = options.session_id.as_deref() {
             // 【K11b-1】编辑器会话走**它自己那条**物理连接（惰性建，第一次执行才开）。
             // 收益是会话级状态可信：`SET` / `USE` / 临时表 / 未提交的变更只属于这个 tab，
@@ -886,9 +905,14 @@ impl SqlService {
         // 事务用**真实连接 id**（未绑定时解析成当前活动连接）：拿 “active” 这种虚拟键去开事务，
         // 引擎会报 `Connection 'active' not found`（真机上踩过——缓存/取消令牌可以按虚拟键归档，
         // 事务不行，它要拿 id 去找连接）。
+        //
+        // 【K11c】自动开事务落在**这次执行真正用的那条连接**（`db`，会话独占时就是会话那条）上，
+        // 记在归属键名下：会话 tab 自动提交关闭后，事务只属于这个 tab。
         let auto_begin = options.use_transaction && !is_ddl && !in_transaction;
         if auto_begin {
-            self.manager.begin_transaction(&tx_key).await?;
+            self.manager
+                .begin_transaction_on(&owner_key, db.clone())
+                .await?;
         }
 
         // 执行查询（支持取消和超时）
@@ -932,7 +956,7 @@ impl SqlService {
             // （1295）——由 `MySqlTransaction::query` 的文本协议路由兜底。应用失败如实报错
             // （不假装 schema 已生效）。
             if let Some(context) = schema_context.as_deref()
-                && let Some(result) = self.manager.query_in_transaction(&tx_key, context).await {
+                && let Some(result) = self.manager.query_in_transaction(&owner_key, context).await {
                     result?;
                     // 上下文真落上了才记：失败时不记，下次还会再发
                     self.remember_schema(&tx_key, desired_schema);
@@ -943,7 +967,7 @@ impl SqlService {
             // 服务端会中止还在跑的语句），事务随之整个回滚。半途的事务无法续用（丢了这条
             // 语句的上下文），如实报「事务已回滚」比假装能继续诚实。
             let tx_result =
-                query_in_transaction_bounded(&self.manager, &tx_key, tx_sql, effective_timeout)
+                query_in_transaction_bounded(&self.manager, &owner_key, tx_sql, effective_timeout)
                     .await;
             // 窗口包装不该泄漏到界面：报错位置 / 回显 SQL / 原因文本按**用户原句**还原。
             let tx_result = match (&tx_window, tx_result) {
@@ -1504,6 +1528,8 @@ impl SqlService {
     ///
     /// 不再是 `db.query("BEGIN TRANSACTION")`：MySQL 的显式 `BEGIN` 会被 prepared 协议拒绍（1295），
     /// 且池里每次取到的未必是同一条物理连接（P0.2c 实测）。
+    ///
+    /// **按连接记**（`c:<连接 id>`）：给没有编辑器会话归属的调用方用。
     pub async fn begin_transaction(
         &self,
         conn_id: Option<String>,
@@ -1511,6 +1537,33 @@ impl SqlService {
         let conn_key = self.conn_key_for(&conn_id).await?;
         self.manager.begin_transaction(&conn_key).await?;
         Ok(self.transaction_status(&conn_key).await)
+    }
+
+    /// 开始**会话事务**（K11c）：开在会话独占的那条连接上，记在 `s:<会话>` 名下
+    ///
+    /// 编辑器工具栏的「事务」按钮走这里。语义对齐 DBeaver：事务域属于这个 tab，
+    /// 同库的另一个 tab 既看不到也拦不住（它们各自有自己的连接与事务记账）。
+    pub async fn begin_session_transaction(
+        &self,
+        conn_id: Option<String>,
+        session_id: &str,
+    ) -> Result<TransactionStatusResult, CoreError> {
+        let conn_key = self.conn_key_for(&conn_id).await?;
+        let owner_key = crate::connection_manager::tx_owner_key(&conn_key, Some(session_id));
+        // 先查注册表（重复开在这里拒），再去取会话连接：取连接会 ping，事务正占着 gate
+        self.manager.precheck_begin(&owner_key).await?;
+        let db = match self
+            .manager
+            .ensure_session_connection(&conn_key, session_id)
+            .await?
+        {
+            Some(db) => db,
+            // 会话挂的不是这条连接（键传错 / tab 已关到别的库）：走共享连接，
+            // 事务仍记在 `s:<会话>` 名下——不自作主张改归属。
+            None => self.get_database(Some(conn_key.clone())).await?,
+        };
+        self.manager.begin_transaction_on(&owner_key, db).await?;
+        Ok(self.transaction_status_on(&conn_key, &owner_key).await)
     }
 
     /// 提交事务（返回提交后的状态：已不在事务里）
@@ -1523,6 +1576,18 @@ impl SqlService {
         Ok(self.transaction_status(&conn_key).await)
     }
 
+    /// 提交**会话事务**（K11c，`s:<会话>`）
+    pub async fn commit_session_transaction(
+        &self,
+        conn_id: Option<String>,
+        session_id: &str,
+    ) -> Result<TransactionStatusResult, CoreError> {
+        let conn_key = self.conn_key_for(&conn_id).await?;
+        let owner_key = crate::connection_manager::tx_owner_key(&conn_key, Some(session_id));
+        self.manager.commit_transaction(&owner_key).await?;
+        Ok(self.transaction_status_on(&conn_key, &owner_key).await)
+    }
+
     /// 回滚事务（返回回滚后的状态：已不在事务里）
     pub async fn rollback_transaction(
         &self,
@@ -1531,6 +1596,18 @@ impl SqlService {
         let conn_key = self.conn_key_for(&conn_id).await?;
         self.manager.rollback_transaction(&conn_key).await?;
         Ok(self.transaction_status(&conn_key).await)
+    }
+
+    /// 回滚**会话事务**（K11c，`s:<会话>`）
+    pub async fn rollback_session_transaction(
+        &self,
+        conn_id: Option<String>,
+        session_id: &str,
+    ) -> Result<TransactionStatusResult, CoreError> {
+        let conn_key = self.conn_key_for(&conn_id).await?;
+        let owner_key = crate::connection_manager::tx_owner_key(&conn_key, Some(session_id));
+        self.manager.rollback_transaction(&owner_key).await?;
+        Ok(self.transaction_status_on(&conn_key, &owner_key).await)
     }
 
     /// 获取事务状态：**读真值**（连接管理器上的活动事务），不再是固定返回“未开启”
@@ -1574,7 +1651,19 @@ impl SqlService {
 
     /// 把一个连接的事务状态拼成结果（时间戳由“已开多久”倒推，界面要的是真实值）
     async fn transaction_status(&self, conn_key: &str) -> TransactionStatusResult {
-        let elapsed = self.manager.transaction_elapsed(conn_key).await;
+        self.transaction_status_on(conn_key, conn_key).await
+    }
+
+    /// 同上，但把「报出去的连接 id」与「查哪把归属键」分开（K11c）
+    ///
+    /// 会话事务的键是 `s:<文档 id>`，那不是连接 id——`TransactionStatusResult.conn_id`
+    /// 要报**真实连接**，否则状态栏会显示一个查不到的连接。
+    async fn transaction_status_on(
+        &self,
+        conn_key: &str,
+        owner_key: &str,
+    ) -> TransactionStatusResult {
+        let elapsed = self.manager.transaction_elapsed(owner_key).await;
         TransactionStatusResult {
             conn_id: conn_key.to_string(),
             is_in_transaction: elapsed.is_some(),
@@ -1848,7 +1937,9 @@ mod tests {
             "超时要按配置的 150ms 生效，而不是跑完或无限等"
         );
         assert!(
-            !manager.has_transaction(&conn_id).await,
+            !manager
+                .has_transaction(&crate::connection_manager::tx_owner_key(&conn_id, None))
+                .await,
             "超时后活动事务必须已被弃（界面 TX 状态随之消失）"
         );
         manager.remove_connection(&conn_id).await;

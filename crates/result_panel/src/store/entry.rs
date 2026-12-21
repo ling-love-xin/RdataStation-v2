@@ -78,8 +78,13 @@ impl Pushdown {
     }
 }
 
-/// 每份文档保留的结果集上限（原型 §2.4；超出淘汰最旧的**未选中**项）
-pub const MAX_RESULT_SETS: usize = 5;
+/// 每份文档能同时挂多少份结果集：**提醒阈值**，不是淘汰阈值。
+///
+/// 对齐 DBeaver（`SQLQueryJob` 的 20 份口径）：到 20 份只提醒一次，旧结果集**一份都不删**。
+/// 理由：一份编辑器就是一个会话（K11），结果集是这次会话里跑过的语句留下的成果；用户没关
+/// 就是在看，替他 FIFO 删掉等于丢他的数据。内存压力由用户自己解（关结果集 / 关文档），
+/// 界面不代劳，也不做全局字节预算。
+pub const RESULT_SET_SOFT_LIMIT: usize = 20;
 
 /// 一列的**语义类型**
 ///
@@ -683,22 +688,48 @@ impl ResultEntry {
     /// 调用方必须先过 [`ResultEntry::accepts_columns`]（形状不一致时这句会写进错的行形状里）。
     /// 行按**移动**接收（不拷贝）；耗时取**累加**（抓取这份结果总共花了多久）；`has_more`
     /// 以最后一段为准。typed 回执直接用 [`ResultEntry::append_row_matrix`]。
-    pub fn append_rows(&mut self, rows: Vec<Vec<String>>, elapsed_ms: u64, has_more: bool) {
-        self.append_row_matrix(rows.into(), elapsed_ms, has_more);
+    pub fn append_rows(
+        &mut self,
+        rows: Vec<Vec<String>>,
+        elapsed_ms: u64,
+        has_more: bool,
+        owner: &str,
+    ) {
+        self.append_row_matrix(rows.into(), elapsed_ms, has_more, owner);
     }
 
     /// 【B5b】把新抓到的这一段接在后面（行数据已是 typed）
     ///
     /// 追加**只推入新页**：已抓到的页一个字节不动（快照仍然看得见旧值），
-    /// 外层指针表在最坏情况下复制一次（页数级，几 KB）。
-    pub fn append_row_matrix(&mut self, rows: Rows, elapsed_ms: u64, has_more: bool) {
+    /// 外层指针表在最坏情况下复制一次（页级，几 KB）。
+    ///
+    /// 【K10a】`owner` 只在「累计估算越过预算、需要就地切档」时用到（建表的归属）；
+    /// 正常追加不碰它。切档失败不改 `has_more`：行已经在内存里，用户还能继续取。
+    pub fn append_row_matrix(&mut self, rows: Rows, elapsed_ms: u64, has_more: bool, owner: &str) {
         // 先取新段的 NULL 真值，再整体搬页（`append_rows` 零复制，不物化回 Vec）
         let added_nulls = rows.null_bits();
-        if let Err(error) = self.source.append(rows) {
-            // 落表档追加失败：已灌入的行已计入 `len`（见 `RowSource::append`），
-            // 这里只把原因记到状态栏可读的位置，`has_more` 不改——用户还能再点一次取段
-            self.spill_degraded = Some(format!("取下一段未落盘：{error}"));
-            return;
+        // 切档要按驱动声明的类型建表；类型还没补齐时传空（= 这一轮不切档）
+        let types = if self.has_all_column_types() {
+            self.spill_types()
+        } else {
+            Vec::new()
+        };
+        match self
+            .source
+            .append(rows, &self.columns, &types, owner)
+        {
+            Ok(None) => {}
+            // 想切档但没切成：**行已经在内存档里了**，照常合并 NULL / 推进 `has_more`，
+            // 只把原因记到状态栏可读的位置（不能 return，否则新段的 NULL 位图会丢）
+            Ok(Some(reason)) => {
+                self.spill_degraded = Some(reason);
+            }
+            Err(error) => {
+                // 落表档追加失败：已灌入的行已计入 `len`（见 `RowSource::append`），
+                // 这里只把原因记到状态栏可读的位置，`has_more` 不改——用户还能再点一次取段
+                self.spill_degraded = Some(format!("取下一段未落盘：{error}"));
+                return;
+            }
         }
         self.merge_nulls(added_nulls);
         self.elapsed_ms = self.elapsed_ms.saturating_add(elapsed_ms);
@@ -852,16 +883,34 @@ impl ResultEntry {
         let Some(rows) = self.source.memory_rows().cloned() else {
             return;
         };
-        let types: Vec<String> = (0..self.columns.len())
+        let types = self.spill_types();
+        let (source, reason) = RowSource::for_entry_with_limit(rows, &self.columns, &types, owner, limit);
+        self.source = source;
+        self.spill_degraded = reason;
+    }
+
+    /// 建表用的列类型（驱动原话名，按列序；某列没有类型信息时按 `VARCHAR` 兜底）
+    ///
+    /// 与 `try_spill_with_limit` / `append_row_matrix` 共用同一口径：落表建表要的是
+    /// 「驱动声明的名字」，不是 UI 的列种类（K10b 口径）。
+    fn spill_types(&self) -> Vec<String> {
+        (0..self.columns.len())
             .map(|index| {
                 self.column_type(index)
                     .map(|column| column.name.clone())
                     .unwrap_or_else(|| "VARCHAR".to_string())
             })
-            .collect();
-        let (source, reason) = RowSource::for_entry_with_limit(rows, &self.columns, &types, owner, limit);
-        self.source = source;
-        self.spill_degraded = reason;
+            .collect()
+    }
+
+    /// 列类型是否**全都已知**（驱动报过类型）
+    ///
+    /// 只要有一列不知道就不该惰性切档：按 `VARCHAR` 兜底建表会把那列的真实类型
+    /// （DECIMAL / 时间 / BLOB）永久写成文本，回读即失真。类型通常在执行回执里就补齐，
+    /// 缺的情况是历史上「只有文本行」的回执——那种结果等下一段再判，不抢着建表。
+    fn has_all_column_types(&self) -> bool {
+        !self.columns.is_empty()
+            && (0..self.columns.len()).all(|index| self.column_type(index).is_some())
     }
 
     /// 结果行数（真实值：来自行数据，不读驱动的 `total_rows` 字段，见架构 §12 #21）
@@ -1059,7 +1108,7 @@ mod tests {
             vec![CellValue::Int(2), CellValue::Text("x".to_string())],
             vec![CellValue::Int(3), CellValue::Null],
         ]);
-        entry.append_row_matrix(more, 5, false);
+        entry.append_row_matrix(more, 5, false, "doc-1");
 
         assert!(entry.is_null(0, 1), "首段的真 NULL 仍算 NULL");
         assert!(!entry.is_null(1, 1), "文本 x 不是 NULL");

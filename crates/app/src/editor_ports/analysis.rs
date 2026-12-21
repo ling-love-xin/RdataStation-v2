@@ -1,6 +1,10 @@
 // 责任: 分析通道执行面（本地加速 / 联邦）——取项目分析库会话、按登记行挂载（加速档）、
 //        跑语句，把引擎结果翻成编辑器要的 `QueryOutcome`。
 //
+// **零搬运（K10c）**：分析通道的 SQL 结果本来就在 DuckDB 里，所以执行完**直接在会话上
+// `CREATE TABLE AS` 落成一张 `Query` 档临时表**，回执只带"表名 / 列 / 行数"（`spill`）。
+// 旧路是"取回全量行 → 面板再建一遍表"，同一份数据搬两次，大结果时两侧各等一遍。
+//
 // 边界（2026-12-21 收口，取代「连接记录 → MountSpec → kernel::open」那条自拼链）：
 //   - **参数只有一处真相**：`analysis_attach_sources` 一行（`attach_before` / `attach_after`）
 //     加它 `cred_id` 指向的凭据。编辑器不读连接库的 host / port / 口令，也不自己拼 ATTACH——
@@ -19,6 +23,7 @@ use std::sync::Arc;
 
 use editor_model::channel::ExecChannel;
 use editor_model::contract::ContractError;
+use editor_model::result::SpillRef;
 use editor_services::sql::analysis::{AnalysisGateway, AnalysisRequest};
 use editor_services::sql::executor::QueryOutcome;
 use editor_services::sql::federation::explain_federation_error;
@@ -93,31 +98,38 @@ async fn execute(
             ));
         }
     };
-    let result = handle.run(sql).map_err(|error| {
-        let text = error.to_string();
-        // 联邦档的最后一公里：DuckDB 只会说 `Catalog "shop" does not exist`（它不知道
-        // 那是我们没挂上的源）。挂载失败的原因在会话快照里，缀上去——否则用户会去查表名，
-        // 而真因在挂载（缺库名 / 参数被拒 / 源库连不上）。
-        //
-        // 只在联邦档做：加速档单源、挂载失败在取会话时就已报错，走不到这里。
-        let text = match handle.snapshot() {
-            Some(snapshot) if channel == ExecChannel::Federated => {
-                explain_federation_error(&snapshot, text)
-            }
-            _ => text,
-        };
-        ContractError::new(format!("{}通道执行失败：{text}", channel.label()))
-    })?;
-    // 分析档没有 `after_row`：结果一定是"全部"，`truncated` 恒 false
-    let table = super::sql::table(result, false)?;
+    // **零搬运**（K10c）：结果本来就在 DuckDB 里，直接在会话上落成 `Query` 档临时表，
+    // 只把表名 / 列 / 行数带回来。旧路（取回全量行 → `table()` → 面板再建一遍表）等于
+    // 同一份数据搬两次，大结果时两侧各等一遍。
+    let created = engine::analysis::result_set::create_from_sql(&handle, sql, "analysis").map_err(
+        |error| {
+            let text = error.to_string();
+            // 联邦档的最后一公里：DuckDB 只会说 `Catalog "shop" does not exist`（它不知道
+            // 那是我们没挂上的源）。挂载失败的原因在会话快照里，缀上去——否则用户会去查表名，
+            // 而真因在挂载（缺库名 / 参数被拒 / 源库连不上）。
+            //
+            // 只在联邦档做：加速档单源、挂载失败在取会话时就已报错，走不到这里。
+            let text = match handle.snapshot() {
+                Some(snapshot) if channel == ExecChannel::Federated => {
+                    explain_federation_error(&snapshot, text)
+                }
+                _ => text,
+            };
+            ContractError::new(format!("{}通道执行失败：{text}", channel.label()))
+        },
+    )?;
+    let table = super::sql::spilled_table(created.columns, created.column_types, created.rows)?;
     Ok(QueryOutcome {
         table,
         // DuckDB 的 DDL/DML 在分析档已被门控拒掉（`statement_allowed`），
         // 走不到这里；真到了也如实体检：不编影响行数与审计
         affected_rows: None,
         audit: None,
-        // 分析档不走"落本地表"这一跳：DuckDB 结果本来就在引擎里，再落一张等于多搬一份
-        spill: None,
+        // 表已经建好、行在库里：结果集只认领表名（与 K5 落表档同一个消费路径）
+        spill: Some(SpillRef {
+            table: created.table,
+            rows: created.rows,
+        }),
     })
 }
 

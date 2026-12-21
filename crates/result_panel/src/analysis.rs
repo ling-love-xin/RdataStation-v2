@@ -42,6 +42,11 @@ pub struct AnalysisRequest {
     pub sql: String,
     /// 桥接的行集列名（降级档猜型建表用；事实档直灌以 schema 为准）
     pub columns: Vec<String>,
+    /// 【K10b】每列的**驱动原话类型名**（`ResultEntry::column_types` 的 `name`，与 `columns`
+    /// 同序；`None` = 这份结果没带类型）。桥接建表按它定列类型（`numeric(38,10)` / `date` /
+    /// `timestamptz`），值预检不过就退回 VARCHAR——判据在引擎
+    /// `duckdb::temp_table::types::text_column_decl`。
+    pub column_types: Vec<Option<String>>,
     /// 桥接的行集（**typed `Rows`，与结果条目共享页**；执行器按需逐格取文本，
     /// 降级档才字符串化。`CellValue::Null` 与字面 `"NULL"` 由 `nulls` / 类型分开）
     pub rows: crate::store::Rows,
@@ -180,6 +185,12 @@ pub fn request_for(
     Ok(AnalysisRequest {
         sql,
         columns: entry.columns.clone(),
+        // 【K10b】类型事实跟着走：桥接建表要按驱动声明的类型落列（不是全 VARCHAR）
+        column_types: entry
+            .column_types
+            .iter()
+            .map(|ty| ty.as_ref().map(|ty| ty.name.clone()))
+            .collect(),
         rows: entry.materialized_rows()?,
         // 【C8e】降级档桥接也带真值：字符串 `'NULL'` 不是空值
         nulls: entry.nulls.clone(),
@@ -264,9 +275,37 @@ mod tests {
         assert_eq!(request.source_set, 3);
     }
 
+    /// 【K10b】分析请求要把**驱动声明的列类型名**带下去：桥接建表按它落列，
+    /// `numeric(38,10)` / `date` 才不会又退回 VARCHAR（类型事实不能在这一层丢掉）。
     #[test]
-    fn the_menu_offers_count_and_per_column_grouping() {        let items = menu_items(&entry(&["id", "tag"], &[&["1", "a"]]));
-        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    fn analysis_request_carries_the_declared_column_types() {
+        let entry = entry(&["amount", "day", "tag"], &[&["1", "2026-12-22", "a"]]).with_column_types(&[
+            "numeric(38,10)".to_string(),
+            "date".to_string(),
+            String::new(),
+        ]);
+        assert_eq!(entry.column_types.len(), 3, "三条列都占位（空名 = 驱动报了但认不出/没报）");
+        let request = request_for(
+            &entry,
+            "SELECT count(*) FROM {table}".to_string(),
+            None,
+            ::shared::StoragePref::Auto,
+            0,
+        )
+        .expect("内存档读行不会失败");
+        assert_eq!(
+            request.column_types,
+            vec![
+                Some("numeric(38,10)".to_string()),
+                Some("date".to_string()),
+                None
+            ],
+            "声明名逐列跟着请求走（`None` = 没有类型声明）"
+        );
+    }
+
+    #[test]
+    fn the_menu_offers_count_and_per_column_grouping() {        let items = menu_items(&entry(&["id", "tag"], &[&["1", "a"]]));        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(
             labels,
             vec!["计数行数", "按「id」分组计数", "按「tag」分组计数"]
