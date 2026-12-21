@@ -385,7 +385,7 @@ UI 上三者等权：同一条出口栏、同样按钮样式、无主次色。**
 
 | 步 | 内容 | 验收 | 风险 |
 |---|---|---|---|
-| M1 | **表结构三合一**：`TemplateTable` 退役，表改携带 `MockConfig`；`add_draft_to_scenario` 保留 seed/locale | `cargo test -p rds-mock` 全绿；新增用例「加进工作集后 seed/locale 不变」 | 低 |
+| M1 | **表携带参数**：`TemplateTable` 加 `seed: Option<u32>` / `locale: Option<Locale>`（`None` = 跟随场景）；`add_draft_to_scenario` 保留 seed/locale；生成时表级优先、场景级兜底（`table_seed` / `table_locale`）。**结构退役推迟到 M3**——`TemplateTable` 与 `MockConfig` 真正合并要等面板状态重写，否则同样的 40 处构造点要改两遍。顺带删三个恒常量死字段：`MockGenerationTask.table_alias`、`MockGenerationColumn` / `MockTemplateColumn` 的 `is_primary_key` / `is_foreign_key`（SQL 列保留，`010` 重建时消失） | ✅ 2026-12-22 完成：`cargo test -p rds-mock` 296 全绿（原 294 + 表种子/语言 2 项），`-p rds-workbench` 三个 mock 测试文件 25 全绿，两 crate 零告警 | 低 |
 | M2 | **P2 修法**：`RunTables` 带选中集合，单表生成前做「有未选中引用」的提示 | 新增窗口用例：单表 + 跨表引用 → 出确认提示；确认后按自身 generator 生成 | 低 |
 | M3 | **表 + 场景状态**：`tables` / `scenes` / `current_scene` / `scene_filter` 取代 `draft`+`configs`+`scenario`；`DetailTarget` 收敛为 `Table` | 窗口用例：场景过滤 / 多表并存 / 切 tab / 删表清边 / 改名重定向 | **中**。触及 `panel/` 与 `detail/` 大量调用点 |
 | M4 | **持久化**：迁移 `010_mock_scenes.sql`——**DROP 旧 4 表，重建 5 张新表**；`MockGenerationStore` 改读写新表 | 往返测试：建场景 → 建表 → 引用 → 重开项目 → 全在 | **中**。旧数据不迁移（已拍板） |
