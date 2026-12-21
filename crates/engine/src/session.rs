@@ -1,15 +1,20 @@
-// 责任: 编辑器会话注册表（方案 K1）——记录「哪条连接、被谁在用」。
+// 责任: 编辑器会话注册表（K1 / K11a）——记录「哪个编辑器会话挂在哪条连接上」。
 //
 // 边界：
-//   - **不管事务本身**。事务是 `ConnectionManager.transactions` 里的活动句柄（按连接唯一），
-//     本模块只回答"这条连接上还有几个引用者""能不能安全摘掉"。两者分工的理由：事务对象
-//     持有物理连接、生命周期由驱动决定；引用者集合是纯内存记账，混在一起会让事务路径多一次锁。
-//   - **会话键就是连接 id**。不对齐"一 tab 一会话"：DBeaver 的语义是两个 tab 连同一个库时
-//     共用同一份事务（同一物理连接），另造 SessionId 只会多一层映射，且会让"共享事务"要靠
-//     映射去猜。所以这里的"会话"= 一条连接 + 一组使用者。
-//   - **摘除要经过调用方**。最后一个引用者离开但连接上仍有活动事务时，[`SessionRegistry::release`]
+//   - **不管事务本身**。事务是 `ConnectionManager.transactions` 里的活动句柄，本模块只回答
+//     "这个会话还在吗""这条连接上还有几个会话"。两者分工的理由：事务对象持有物理连接、
+//     生命周期由驱动决定；会话归属是纯内存记账，混在一起会让事务路径多一次锁。
+//   - **会话键 = 编辑器文档 id**（K11a 起）。初版键是**连接 id**，依据是
+//     "DBeaver 两 tab 相连同一个库时共享同一份事务"——那句是错引：DBeaver 默认给每个
+//     SQL 编辑器单独申请一条物理连接（`SQLEditorUtils.isOpenSeparateConnection` 的
+//     `DEFAULT` 分支 = `!forceUseSingleConnection && !driver.isEmbedded()`），
+//     上下文与连接一对一（`JDBCExecutionContext:114`），只有嵌入式驱动才回落共享。
+//     所以「一编辑器一会话、一个会话一条连接」才是要对齐的形态。
+//   - **保留 `连接 → 会话集` 反查**。断开 / 移除一条连接时要把名下的会话整组摘掉，
+//     否则会留下指向死连接的记账。
+//   - **摘除要经过调用方**。会话所属连接上仍有活动事务时，[`SessionRegistry::release`]
 //     回 [`ReleaseOutcome::HasTransaction`] 并**保留**会话——关 tab 弹确认的落点由此而来；
-//     调用方确认（或回滚）后再调 [`SessionRegistry::forget`]。
+//     调用方裁决（提交 / 回滚）后再调 [`SessionRegistry::forget`]。
 //   - 锁用 `std::sync::Mutex`：临界区只有几次集合操作、不含 `await`，短到不会阻塞执行器。
 //
 // 测试：本文件的单测全是同步纯逻辑，不碰驱动、不建 runtime。
@@ -22,9 +27,6 @@ use std::time::Instant;
 ///
 /// 为什么需要它：`release_session` / `has_transaction` 要读 `transactions` 的异步锁，
 /// 而"关 tab 前有没有欠事务"的判定发生在 GPUI 主线程（同步），那里借不到 tokio。
-///
-/// 为什么不在调用方各自建 runtime、也不往接缝加方法：`EditorGateway` 此刻正被别人改
-/// （同工作树常驻修改），改接缝会撞车；而会话与事务本来就是引擎事实，由引擎给一个窄口更稳。
 ///
 /// **不能在 tokio 上下文里直接 block_on**（会 panic：cannot start a runtime from within
 /// a runtime）。检测到已在 runtime 内时，把 future 挪到独立线程上跑。
@@ -54,56 +56,57 @@ where
     }
 }
 
-/// 一条连接上的会话（谁在用 + 从什么时候开始）
+/// 一个编辑器会话：哪个文档、挂在哪条连接上、什么时候开的
 #[derive(Debug, Clone)]
 pub struct Session {
+    /// 会话键 = 编辑器文档 id
+    id: String,
+    /// 归属的连接（一个会话只挂一条；K11b 起它会独占一条物理连接）
     conn_id: String,
-    /// 引用者标识（编辑器文档 key / tab id）。顺序稳定，便于日志与测试断言。
-    owners: BTreeSet<String>,
     opened_at: Instant,
 }
 
 impl Session {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
     pub fn conn_id(&self) -> &str {
         &self.conn_id
-    }
-
-    /// 引用者数量（>= 1）
-    pub fn owner_count(&self) -> usize {
-        self.owners.len()
-    }
-
-    /// 引用者快照（字典序）
-    pub fn owners(&self) -> Vec<String> {
-        self.owners.iter().cloned().collect()
     }
 
     pub fn opened_at(&self) -> Instant {
         self.opened_at
     }
-
-    pub fn is_used_by(&self, owner: &str) -> bool {
-        self.owners.contains(owner)
-    }
 }
 
 /// 一次释放的结果
+///
+/// 编辑器会话只有**一个**使用者（它自己），所以初版的 `StillReferenced { remaining }`
+/// 分支在这里不存在了——那是"多个 tab 共用一份会话"的产物。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReleaseOutcome {
-    /// 还有别的引用者，会话继续
-    StillReferenced { remaining: usize },
-    /// 这是最后一个引用者，但连接上还有活动事务 —— 会话保留，由调用方确认后再摘
+    /// 会话所属连接上还有活动事务 —— 会话保留，由调用方确认后再摘
     HasTransaction,
-    /// 没人用了且无事务，会话已摘除
+    /// 无事务，会话已摘除
     Closed,
-    /// 这条连接根本没有会话（重复释放 / 从未登记）
+    /// 这个会话根本没登记过（重复释放 / 从未登记）
     Unknown,
+}
+
+/// 注册表内部：主表 + 连接反查
+#[derive(Debug, Default)]
+struct Inner {
+    /// 会话 id → 会话
+    by_id: BTreeMap<String, Session>,
+    /// 连接 id → 会话 id 集合（整组摘除用；`BTreeSet` 保证顺序稳定，便于日志与断言）
+    by_conn: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// 会话注册表（挂在 `ConnectionManager` 上，与连接同生命周期）
 #[derive(Debug, Default)]
 pub struct SessionRegistry {
-    inner: std::sync::Mutex<BTreeMap<String, Session>>,
+    inner: std::sync::Mutex<Inner>,
 }
 
 impl SessionRegistry {
@@ -111,79 +114,126 @@ impl SessionRegistry {
         Self::default()
     }
 
-    /// 登记一个引用者；同一 (连接, 引用者) 幂等。返回登记后的引用者数量。
+    /// 登记一个编辑器会话，返回登记后的会话。同一 (会话, 连接) 幂等，`opened_at` 不变。
     ///
-    /// 同一连接第二次、第三次 acquire 的是**同一份会话**（`opened_at` 不变）——这正是
-    /// "两个 tab 连同一个库共享事务"的落点。
-    pub fn acquire(&self, conn_id: &str, owner: &str) -> usize {
-        let mut map = self.lock();
-        let session = map
-            .entry(conn_id.to_string())
-            .or_insert_with(|| Session {
+    /// 同一个文档换了连接：**归属转移**（旧连接的集合里摘掉、挂到新连接），`opened_at`
+    /// 保留第一次打开的时刻——它记的是"这个编辑器开了多久"，不是"当前连接活了多久"。
+    pub fn open(&self, conn_id: &str, session_id: &str) -> Session {
+        let mut inner = self.lock();
+        if let Some(existing) = inner.by_id.get(session_id).cloned() {
+            if existing.conn_id == conn_id {
+                return existing;
+            }
+            detach(&mut inner, session_id, &existing.conn_id);
+            let moved = Session {
+                id: existing.id,
                 conn_id: conn_id.to_string(),
-                owners: BTreeSet::new(),
-                opened_at: Instant::now(),
-            });
-        session.owners.insert(owner.to_string());
-        session.owners.len()
+                opened_at: existing.opened_at,
+            };
+            inner
+                .by_conn
+                .entry(conn_id.to_string())
+                .or_default()
+                .insert(session_id.to_string());
+            inner.by_id.insert(session_id.to_string(), moved.clone());
+            return moved;
+        }
+
+        let session = Session {
+            id: session_id.to_string(),
+            conn_id: conn_id.to_string(),
+            opened_at: Instant::now(),
+        };
+        inner
+            .by_conn
+            .entry(conn_id.to_string())
+            .or_default()
+            .insert(session_id.to_string());
+        inner
+            .by_id
+            .insert(session_id.to_string(), session.clone());
+        session
     }
 
-    /// 注销一个引用者。
+    /// 注销一个会话。
     ///
     /// `has_transaction` 由调用方从 `ConnectionManager::has_transaction` 取来传进——
     /// 本模块不持有事务，也就不去锁事务表。
-    pub fn release(&self, conn_id: &str, owner: &str, has_transaction: bool) -> ReleaseOutcome {
-        let mut map = self.lock();
-        let Some(session) = map.get_mut(conn_id) else {
+    pub fn release(&self, session_id: &str, has_transaction: bool) -> ReleaseOutcome {
+        let mut inner = self.lock();
+        let Some(session) = inner.by_id.get(session_id).cloned() else {
             return ReleaseOutcome::Unknown;
         };
-        // 最后一个引用者 + 还有事务：**状态一点都不动**——界面随后要拿名字去问用户，
+        // 还有事务：**状态一点都不动**——界面随后要拿名字去问用户，
         // 先摘掉再补回来会让这段时间里"谁欠着事务"没法回答
-        if session.owners.len() == 1 && session.owners.contains(owner) && has_transaction {
+        if has_transaction {
             return ReleaseOutcome::HasTransaction;
         }
-        // 没登记过的引用者释放：不动别人的引用，如实说还剩下谁
-        if !session.owners.remove(owner) {
-            return ReleaseOutcome::StillReferenced {
-                remaining: session.owners.len(),
-            };
-        }
-        if !session.owners.is_empty() {
-            return ReleaseOutcome::StillReferenced {
-                remaining: session.owners.len(),
-            };
-        }
-        map.remove(conn_id);
+        inner.by_id.remove(session_id);
+        detach(&mut inner, session_id, session.conn_id());
         ReleaseOutcome::Closed
     }
 
-    /// 无条件摘除会话（连接断开、用户确认关 tab 后调用）
-    pub fn forget(&self, conn_id: &str) -> bool {
-        self.lock().remove(conn_id).is_some()
+    /// 无条件摘除会话（用户确认关 tab 之后、连接断开时调用）
+    pub fn forget(&self, session_id: &str) -> bool {
+        let mut inner = self.lock();
+        let Some(session) = inner.by_id.remove(session_id) else {
+            return false;
+        };
+        detach(&mut inner, session_id, session.conn_id());
+        true
     }
 
-    pub fn get(&self, conn_id: &str) -> Option<Session> {
-        self.lock().get(conn_id).cloned()
+    /// 一条连接没了：把它名下的会话整组摘掉，返回摘掉的个数
+    pub fn forget_conn(&self, conn_id: &str) -> usize {
+        let mut inner = self.lock();
+        let Some(ids) = inner.by_conn.remove(conn_id) else {
+            return 0;
+        };
+        for id in &ids {
+            inner.by_id.remove(id);
+        }
+        ids.len()
     }
 
-    pub fn owners(&self, conn_id: &str) -> Vec<String> {
+    pub fn get(&self, session_id: &str) -> Option<Session> {
+        self.lock().by_id.get(session_id).cloned()
+    }
+
+    /// 这条连接上的会话（字典序）
+    pub fn sessions_on(&self, conn_id: &str) -> Vec<String> {
         self.lock()
+            .by_conn
             .get(conn_id)
-            .map(Session::owners)
+            .map(|ids| ids.iter().cloned().collect())
             .unwrap_or_default()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.lock().is_empty()
+        self.lock().by_id.is_empty()
     }
 
     pub fn len(&self) -> usize {
-        self.lock().len()
+        self.lock().by_id.len()
     }
 
     /// 锁中毒不该拖垮调用方：注册表只是记账，拿到上一份状态比 panic 好
-    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Session>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// 从连接反查表里摘掉一条会话 id；集合空了就把连接键也删掉
+fn detach(inner: &mut Inner, session_id: &str, conn_id: &str) {
+    let empty = match inner.by_conn.get_mut(conn_id) {
+        Some(ids) => {
+            ids.remove(session_id);
+            ids.is_empty()
+        }
+        None => false,
+    };
+    if empty {
+        inner.by_conn.remove(conn_id);
     }
 }
 
@@ -191,107 +241,105 @@ impl SessionRegistry {
 mod tests {
     use super::*;
 
-    /// 两个 tab 连同一个库 → 同一份会话（共享事务的前提）
+    /// 两个文档连同一个库 → **两个**会话（K11a 起不再共用一份）
     #[test]
-    fn two_owners_share_one_session() {
+    fn two_documents_on_one_conn_are_two_sessions() {
         let registry = SessionRegistry::new();
-        assert_eq!(registry.acquire("conn-1", "doc:a"), 1);
-        assert_eq!(registry.acquire("conn-1", "doc:b"), 2);
+        registry.open("conn-1", "doc:a");
+        registry.open("conn-1", "doc:b");
 
-        let session = registry.get("conn-1").expect("会话必须在");
-        assert_eq!(session.owner_count(), 2);
-        assert_eq!(session.owners(), vec!["doc:a".to_string(), "doc:b".to_string()]);
-        assert!(session.is_used_by("doc:b"));
-        assert_eq!(registry.len(), 1, "两个 tab 只该有一条会话");
-    }
-
-    /// 同一引用者重复登记幂等，不会把计数虚增成 2
-    #[test]
-    fn acquire_is_idempotent_per_owner() {
-        let registry = SessionRegistry::new();
-        assert_eq!(registry.acquire("conn-1", "doc:a"), 1);
-        assert_eq!(registry.acquire("conn-1", "doc:a"), 1);
-        assert_eq!(registry.owners("conn-1").len(), 1);
-    }
-
-    /// 走掉一个还有别人 → 会话留着
-    #[test]
-    fn releasing_one_of_two_keeps_the_session() {
-        let registry = SessionRegistry::new();
-        registry.acquire("conn-1", "doc:a");
-        registry.acquire("conn-1", "doc:b");
-
+        assert_eq!(registry.len(), 2);
         assert_eq!(
-            registry.release("conn-1", "doc:a", false),
-            ReleaseOutcome::StillReferenced { remaining: 1 }
+            registry.sessions_on("conn-1"),
+            vec!["doc:a".to_string(), "doc:b".to_string()]
         );
-        assert!(registry.get("conn-1").is_some());
+        assert_eq!(registry.get("doc:a").map(|s| s.conn_id().to_string()), Some("conn-1".to_string()));
     }
 
-    /// 最后一个引用者走、且无事务 → 会话关掉
+    /// 同一会话重复登记幂等，`opened_at` 不变（记的是编辑器开了多久）
     #[test]
-    fn releasing_the_last_owner_closes_without_transaction() {
+    fn open_is_idempotent_per_session() {
         let registry = SessionRegistry::new();
-        registry.acquire("conn-1", "doc:a");
-        registry.acquire("conn-1", "doc:b");
+        let first = registry.open("conn-1", "doc:a");
+        let second = registry.open("conn-1", "doc:a");
 
-        registry.release("conn-1", "doc:a", false);
+        assert_eq!(registry.len(), 1);
+        assert_eq!(first.opened_at(), second.opened_at());
+        assert_eq!(registry.sessions_on("conn-1").len(), 1);
+    }
+
+    /// 同一文档换连接 = 归属转移：旧连接不再认它
+    #[test]
+    fn reopening_on_another_conn_moves_the_session() {
+        let registry = SessionRegistry::new();
+        let first = registry.open("conn-1", "doc:a");
+        let moved = registry.open("conn-2", "doc:a");
+
+        assert_eq!(registry.len(), 1, "换连接不该多出一条会话");
+        assert!(registry.sessions_on("conn-1").is_empty(), "旧连接的集合要清干净");
+        assert_eq!(registry.sessions_on("conn-2"), vec!["doc:a".to_string()]);
+        assert_eq!(moved.conn_id(), "conn-2");
+        assert_eq!(moved.opened_at(), first.opened_at(), "打开时刻跟着编辑器，不跟着连接");
+    }
+
+    /// 无事务释放 → 摘掉，并从反查里清掉
+    #[test]
+    fn releasing_without_transaction_closes() {
+        let registry = SessionRegistry::new();
+        registry.open("conn-1", "doc:a");
+
+        assert_eq!(registry.release("doc:a", false), ReleaseOutcome::Closed);
+        assert!(registry.is_empty());
+        assert!(registry.sessions_on("conn-1").is_empty());
         assert_eq!(
-            registry.release("conn-1", "doc:b", false),
-            ReleaseOutcome::Closed
-        );
-        assert!(registry.is_empty(), "关了就该摘干净");
-        assert_eq!(
-            registry.release("conn-1", "doc:b", false),
+            registry.release("doc:a", false),
             ReleaseOutcome::Unknown,
             "再释放一次如实说不知道，不装作又关了一次"
         );
     }
 
-    /// 最后一个引用者走、但事务还开着 → 不许静默关，会话留着等确认
+    /// 有事务释放 → 拒绝，会话原样留着等用户裁决
     #[test]
-    fn releasing_the_last_owner_with_a_transaction_is_refused() {
+    fn releasing_with_a_transaction_is_refused() {
         let registry = SessionRegistry::new();
-        registry.acquire("conn-1", "doc:a");
+        registry.open("conn-1", "doc:a");
 
         assert_eq!(
-            registry.release("conn-1", "doc:a", true),
+            registry.release("doc:a", true),
             ReleaseOutcome::HasTransaction
         );
         assert_eq!(
-            registry.owners("conn-1"),
+            registry.sessions_on("conn-1"),
             vec!["doc:a".to_string()],
-            "拒绝时要留着原引用者，界面才知道是哪个文档欠着事务"
+            "拒绝时要留着会话，界面才知道是哪个文档欠着事务"
         );
 
         // 用户确认关掉 → 调用方显式摘
-        assert!(registry.forget("conn-1"));
+        assert!(registry.forget("doc:a"));
         assert!(registry.is_empty());
     }
 
-    /// 未登记的释放不误伤别人的引用
+    /// 未登记过的会话释放不误伤别人
     #[test]
-    fn unknown_owner_does_not_steal_the_session() {
+    fn unknown_session_release_does_not_touch_others() {
         let registry = SessionRegistry::new();
-        registry.acquire("conn-1", "doc:a");
+        registry.open("conn-1", "doc:a");
 
-        assert_eq!(
-            registry.release("conn-1", "doc:x", false),
-            ReleaseOutcome::StillReferenced { remaining: 1 }
-        );
-        assert_eq!(registry.owners("conn-1"), vec!["doc:a".to_string()]);
+        assert_eq!(registry.release("doc:x", false), ReleaseOutcome::Unknown);
+        assert_eq!(registry.sessions_on("conn-1"), vec!["doc:a".to_string()]);
     }
 
-    /// 连接断开时无条件摘除（事务由断连本身结束，不再走确认）
+    /// 连接没了：名下会话整组摘掉，别的连接不受影响
     #[test]
-    fn forget_drops_everything_for_that_connection() {
+    fn forget_conn_drops_its_sessions_only() {
         let registry = SessionRegistry::new();
-        registry.acquire("conn-1", "doc:a");
-        registry.acquire("conn-2", "doc:b");
+        registry.open("conn-1", "doc:a");
+        registry.open("conn-1", "doc:b");
+        registry.open("conn-2", "doc:c");
 
-        assert!(registry.forget("conn-1"));
-        assert!(!registry.forget("conn-1"), "第二次没有可摘的");
+        assert_eq!(registry.forget_conn("conn-1"), 2);
         assert_eq!(registry.len(), 1);
-        assert!(registry.get("conn-2").is_some());
+        assert!(registry.get("doc:c").is_some());
+        assert_eq!(registry.forget_conn("conn-1"), 0, "第二次没有可摘的");
     }
 }
