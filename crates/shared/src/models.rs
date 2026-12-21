@@ -157,6 +157,28 @@ impl QueryResult {
         self.total_rows() == 0
     }
 
+    /// 把另一段同构结果拼到本段末尾（洞察取数的分段累计，D4）。
+    ///
+    /// 两段都列式就**原地追加**（省一次行式往返，类型也不丢）；任一段是行式就
+    /// 统一按行式拼接。列名 / 列类型以本段为准——同一条 SQL 各段 schema 相同，
+    /// 驱动也按同一列序返回，这里不做半信半疑的列对齐。
+    pub fn absorb(&mut self, other: QueryResult) {
+        if matches!(
+            (&self.payload, &other.payload),
+            (QueryPayload::Batches(_), QueryPayload::Batches(_))
+        ) {
+            if let (QueryPayload::Batches(mine), QueryPayload::Batches(mut theirs)) =
+                (&mut self.payload, other.payload)
+            {
+                mine.append(&mut theirs);
+            }
+            return;
+        }
+        let mut rows = self.to_rows();
+        rows.extend(other.to_rows());
+        self.payload = QueryPayload::Rows(rows);
+    }
+
     /// 截断结果到指定行数（原地操作）
     /// 返回实际截断的行数（0 表示未截断）
     pub fn truncate(&mut self, max_rows: usize) -> usize {
@@ -1090,5 +1112,40 @@ mod time_format_tests {
         let batch = RecordBatch::new_empty(schema);
         let result = QueryResult::from_batches(vec!["t".into(), "d".into()], vec![batch]);
         assert_eq!(result.column_types(), vec!["DATETIME", "DATE"]);
+    }
+
+    fn int_batch(values: Vec<i64>) -> ArrowBatch {
+        use arrow::datatypes::{Field, Schema};
+        let schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int64, false)]));
+        RecordBatch::try_new(schema, vec![Arc::new(Int64Array::from(values))]).expect("构造 batch")
+    }
+
+    /// D4：两段列式结果拼接只做 Arrow 原地追加（行数相加、列名以本段为准）。
+    #[test]
+    fn absorb_concatenates_columnar_batches() {
+        let mut first = QueryResult::from_batches(vec!["n".into()], vec![int_batch(vec![1, 2, 3])]);
+        let second = QueryResult::from_batches(vec!["n".into()], vec![int_batch(vec![4, 5])]);
+
+        first.absorb(second);
+
+        assert_eq!(first.total_rows(), 5);
+        assert_eq!(first.columns, vec!["n".to_string()]);
+        assert!(matches!(first.payload, QueryPayload::Batches(_)), "保持列式");
+    }
+
+    /// D4：行式 + 列式混合拼接统一落行式，不丢任何一段。
+    #[test]
+    fn absorb_mixed_payloads_fall_back_to_rows() {
+        let mut first = QueryResult {
+            columns: vec!["n".into()],
+            payload: QueryPayload::Rows(vec![vec![Value::Int(1)]]),
+            ..QueryResult::empty()
+        };
+        let second = QueryResult::from_batches(vec!["n".into()], vec![int_batch(vec![2])]);
+
+        first.absorb(second);
+
+        assert_eq!(first.total_rows(), 2);
+        assert!(matches!(first.payload, QueryPayload::Rows(_)), "混合落行式");
     }
 }

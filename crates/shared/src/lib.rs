@@ -56,7 +56,9 @@ pub use fact::{
 pub use drag::InsertFileDrag;
 
 // 重新导出任务状态层（落表 / 取数 / 评估三处共用，见 `task.rs` 头注释）
-pub use task::{AwaitInput, CancelToken, TaskHandle, TaskId, TaskProgress, TaskState};
+pub use task::{
+    AwaitInput, CancelToken, ContinueDecision, TaskHandle, TaskId, TaskProgress, TaskState,
+};
 
 // 重新导出工具模块
 pub use utils::{hash, string, time};

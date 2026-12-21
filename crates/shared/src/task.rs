@@ -112,6 +112,21 @@ impl AwaitInput {
     }
 }
 
+/// 对「要不要继续」的回答（阈值暂停的三出口）。
+///
+/// 取数累计超过传输预算时，任务停在 [`TaskState::AwaitingInput`]，界面用
+/// [`TaskHandle::answer`] 投递答案；执行方用 [`TaskHandle::take_answer`] 轮询取走。
+/// `Cancel` 只是**回答**，真正的停止仍走 [`CancelToken`]——回答和执行各管一段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContinueDecision {
+    /// 继续拉完：不再按传输预算停，只受绝对硬上限约束
+    Continue,
+    /// 就到这里：用已取到的部分继续（采样 / 落表）
+    StopHere,
+    /// 取消：执行方清理半成品，任务按取消结束
+    Cancel,
+}
+
 /// 任务状态机。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskState {
@@ -171,6 +186,8 @@ pub struct TaskHandle {
     id: TaskId,
     state: Arc<Mutex<TaskState>>,
     cancel: CancelToken,
+    /// 最近一次「要不要继续」的回答（执行方轮询取走；`None` = 还没答）
+    answer: Arc<Mutex<Option<ContinueDecision>>>,
 }
 
 impl TaskHandle {
@@ -180,6 +197,7 @@ impl TaskHandle {
             id: TaskId::next(),
             state: Arc::new(Mutex::new(TaskState::Queued)),
             cancel: CancelToken::new(),
+            answer: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -220,6 +238,36 @@ impl TaskHandle {
 
     pub fn set_awaiting(&self, ask: AwaitInput) {
         self.set_state(TaskState::AwaitingInput(ask));
+    }
+
+    /// 挂到「等回答」并投出一个问题；回答由 [`answer`](Self::answer) 投递、
+    /// 执行方用 [`take_answer`](Self::take_answer) 轮询取走。
+    ///
+    /// 会清掉上一轮残留答案：同一个任务可能连问两次（继续后又撞到硬上限）。
+    pub fn ask(&self, question: AwaitInput) {
+        if let Ok(mut slot) = self.answer.lock() {
+            *slot = None;
+        }
+        self.set_awaiting(question);
+    }
+
+    /// 回答当前问题；任务不在「等待确认」时拒绝（返回 `false`，不硬塞答案）。
+    pub fn answer(&self, decision: ContinueDecision) -> bool {
+        if !matches!(self.state(), TaskState::AwaitingInput(_)) {
+            return false;
+        }
+        match self.answer.lock() {
+            Ok(mut slot) => {
+                *slot = Some(decision);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// 取走已投递的回答（执行方轮询；取走后为空，不会重复消费）。
+    pub fn take_answer(&self) -> Option<ContinueDecision> {
+        self.answer.lock().ok().and_then(|mut slot| slot.take())
     }
 
     pub fn finish(&self, note: Option<String>) {
@@ -348,5 +396,34 @@ mod tests {
 
         producer.set_running(TaskProgress::new("评估"));
         assert_eq!(viewer.state().label(), "进行中");
+    }
+
+    #[test]
+    fn answer_is_only_accepted_while_awaiting() {
+        let producer = TaskHandle::new();
+        let ui = producer.clone();
+
+        // 不在等待态：答案被拒绝，不塞进槽位
+        assert!(!ui.answer(ContinueDecision::Continue));
+        assert_eq!(producer.take_answer(), None);
+
+        producer.set_running(TaskProgress::new("取数"));
+        producer.ask(AwaitInput::new("已超 50 MB，继续拉吗？"));
+        assert_eq!(producer.state().label(), "等待确认");
+
+        assert!(ui.answer(ContinueDecision::StopHere));
+        assert_eq!(producer.take_answer(), Some(ContinueDecision::StopHere));
+        assert_eq!(producer.take_answer(), None, "取走后不重复消费");
+    }
+
+    #[test]
+    fn ask_clears_previous_answer() {
+        let handle = TaskHandle::new();
+        handle.ask(AwaitInput::new("第一次"));
+        assert!(handle.answer(ContinueDecision::Continue));
+
+        // 同任务连问：上一轮答案被清掉，不能顶替新一轮
+        handle.ask(AwaitInput::new("第二次（撞到硬上限）"));
+        assert_eq!(handle.take_answer(), None);
     }
 }
