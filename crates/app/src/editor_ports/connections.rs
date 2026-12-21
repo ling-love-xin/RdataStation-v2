@@ -80,18 +80,26 @@ impl WorkbenchConnections {
 
     /// `BEGIN` / `COMMIT` 的实际下发：与 `WorkbenchSqlGateway` 同一条 spawn + recv 手法
     /// （不 `block_on`，调用线程可能已在别的 runtime 里）。
-    fn tx(&self, conn_id: &str, begin: bool) -> Result<(), ContractError> {
+    ///
+    /// K11c：走**会话事务**入口（`s:<会话>`），事务开在会话独占的那条连接上；
+    /// `conn_id` 只是用来找会话归属的连接，不再当事务键。
+    fn tx(&self, session: &str, conn_id: &str, begin: bool) -> Result<(), ContractError> {
         use engine::services::sql_service::SqlService;
 
         let conn = conn_id.to_string();
+        let session = session.to_string();
         let (sender, receiver) = mpsc::channel();
         self.tx_runtime()?.spawn(async move {
             let manager = engine::connection_manager::get_connection_manager().clone();
             let service = SqlService::new(manager);
             let outcome = if begin {
-                service.begin_transaction(Some(conn)).await
+                service
+                    .begin_session_transaction(Some(conn), &session)
+                    .await
             } else {
-                service.commit_transaction(Some(conn)).await
+                service
+                    .commit_session_transaction(Some(conn), &session)
+                    .await
             };
             let _ = sender.send(outcome.map(|_| ()).map_err(|error| error.to_string()));
         });
@@ -188,9 +196,9 @@ impl ConnectionPort for WorkbenchConnections {
         })
     }
 
-    /// 渲染路径可读：只查内存集合（不碰引擎、不阻塞）
-    fn in_transaction(&self, id: &str) -> bool {
-        self.tx_open.borrow().contains(id)
+    /// 渲染路径可读：只查内存集合（不碰引擎、不阻塞）；键是**会话**（文档 id）
+    fn in_transaction(&self, session: &str) -> bool {
+        self.tx_open.borrow().contains(session)
     }
 
     /// schema 候选：读导航侧 L2 索引（`NavCache`），**不连库**。
@@ -215,23 +223,23 @@ impl ConnectionPort for WorkbenchConnections {
     }
 
     /// 幂等：已经在事务里就直接成功（重复点不该再发一条 `BEGIN`）
-    fn begin_transaction(&self, id: &str) -> Result<(), ContractError> {
-        if self.in_transaction(id) {
+    fn begin_transaction(&self, session: &str, conn: &str) -> Result<(), ContractError> {
+        if self.in_transaction(session) {
             return Ok(());
         }
-        self.tx(id, true)?;
+        self.tx(session, conn, true)?;
         // 只有引擎回报成功才记位：失败不留下"假事务"
-        self.tx_open.borrow_mut().insert(id.to_string());
+        self.tx_open.borrow_mut().insert(session.to_string());
         Ok(())
     }
 
     /// 幂等：不在事务里就直接成功（`COMMIT` 没有效果时不该报错打断用户）
-    fn commit_transaction(&self, id: &str) -> Result<(), ContractError> {
-        if !self.in_transaction(id) {
+    fn commit_transaction(&self, session: &str, conn: &str) -> Result<(), ContractError> {
+        if !self.in_transaction(session) {
             return Ok(());
         }
-        self.tx(id, false)?;
-        self.tx_open.borrow_mut().remove(id);
+        self.tx(session, conn, false)?;
+        self.tx_open.borrow_mut().remove(session);
         Ok(())
     }
 }

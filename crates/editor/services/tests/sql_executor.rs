@@ -111,17 +111,17 @@ impl SqlGateway for FakeGateway {
         true
     }
 
-    fn begin(&self, conn_id: &str) -> Result<(), ContractError> {
+    fn begin(&self, conn_id: &str, _owner: &str) -> Result<(), ContractError> {
         self.tx.lock().unwrap().push(format!("begin:{conn_id}"));
         Ok(())
     }
 
-    fn commit(&self, conn_id: &str) -> Result<(), ContractError> {
+    fn commit(&self, conn_id: &str, _owner: &str) -> Result<(), ContractError> {
         self.tx.lock().unwrap().push(format!("commit:{conn_id}"));
         Ok(())
     }
 
-    fn rollback(&self, conn_id: &str) -> Result<(), ContractError> {
+    fn rollback(&self, conn_id: &str, _owner: &str) -> Result<(), ContractError> {
         self.tx
             .lock()
             .unwrap()

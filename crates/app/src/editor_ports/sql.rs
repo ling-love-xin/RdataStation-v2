@@ -57,16 +57,31 @@ impl WorkbenchSqlGateway {
     /// 为什么要走引擎的 `begin/commit/rollback_transaction` 而不是拼 `BEGIN;` 文本：
     /// 引擎这边事务是**连接上的活动句柄**（`ConnectionManager` 的 `transactions`），
     /// 事务内的语句自动走这个句柄；拼文本的话失败后没有可靠的回滚入口。
-    fn tx(&self, conn_id: &str, step: TxStep) -> Result<(), ContractError> {
+    ///
+    /// K11c：`owner` 非空（写回带文档归属）→ 走**会话事务**入口，事务开在会话那条连接上、
+    /// 记在 `s:<文档>` 名下——否则写回会开在共享连接的 `c:<conn>` 上，而执行侧按会话键
+    /// 查不到事务，整批语句就跑在事务之外，`commit` 只是提交了个空事务。
+    fn tx(&self, conn_id: &str, owner: &str, step: TxStep) -> Result<(), ContractError> {
         let conn = conn_id.to_string();
+        let owner = owner.to_string();
         let (sender, receiver) = mpsc::channel();
         self.runtime.spawn(async move {
             let manager = engine::connection_manager::get_connection_manager().clone();
             let service = SqlService::new(manager);
-            let outcome = match step {
-                TxStep::Begin => service.begin_transaction(Some(conn)).await,
-                TxStep::Commit => service.commit_transaction(Some(conn)).await,
-                TxStep::Rollback => service.rollback_transaction(Some(conn)).await,
+            let outcome = if owner.is_empty() {
+                match step {
+                    TxStep::Begin => service.begin_transaction(Some(conn)).await,
+                    TxStep::Commit => service.commit_transaction(Some(conn)).await,
+                    TxStep::Rollback => service.rollback_transaction(Some(conn)).await,
+                }
+            } else {
+                match step {
+                    TxStep::Begin => service.begin_session_transaction(Some(conn), &owner).await,
+                    TxStep::Commit => service.commit_session_transaction(Some(conn), &owner).await,
+                    TxStep::Rollback => {
+                        service.rollback_session_transaction(Some(conn), &owner).await
+                    }
+                }
             };
             let _ = sender.send(outcome.map(|_| ()).map_err(|error| error.to_string()));
         });
@@ -143,16 +158,16 @@ impl SqlGateway for WorkbenchSqlGateway {
         receiver.recv().unwrap_or(0) > 0
     }
 
-    fn begin(&self, conn_id: &str) -> Result<(), ContractError> {
-        self.tx(conn_id, TxStep::Begin)
+    fn begin(&self, conn_id: &str, owner: &str) -> Result<(), ContractError> {
+        self.tx(conn_id, owner, TxStep::Begin)
     }
 
-    fn commit(&self, conn_id: &str) -> Result<(), ContractError> {
-        self.tx(conn_id, TxStep::Commit)
+    fn commit(&self, conn_id: &str, owner: &str) -> Result<(), ContractError> {
+        self.tx(conn_id, owner, TxStep::Commit)
     }
 
-    fn rollback(&self, conn_id: &str) -> Result<(), ContractError> {
-        self.tx(conn_id, TxStep::Rollback)
+    fn rollback(&self, conn_id: &str, owner: &str) -> Result<(), ContractError> {
+        self.tx(conn_id, owner, TxStep::Rollback)
     }
 }
 

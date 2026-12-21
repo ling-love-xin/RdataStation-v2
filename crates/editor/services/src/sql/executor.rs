@@ -122,24 +122,28 @@ pub trait SqlGateway: Send + Sync {
 
     /// 在 `conn_id` 上开一个事务（`ExecRequest::atomic` 的请求用，M7-2）
     ///
+    /// `owner` 是**会话键**（写回时传文档 id；空串 = 无归属）。实现要按它决定事务开在
+    /// 哪条连接上、记在谁名下：带归属 → 会话独占连接 + `s:<文档>`，否则 → 共享连接 + `c:<conn>`
+    /// （K11c）。两边口径必须一致，否则"开了事务的语句"与"查事务的语句"会落在不同连接上。
+    ///
     /// 默认是**不提供**：没有事务能力的端口宁可拒绝、也不假装"一批语句原子执行"。
     /// 拒绝原因会原样回到用户眼前（"写回无法保证失败回滚"），不会悄悄降级成逐条提交。
-    fn begin(&self, conn_id: &str) -> Result<(), ContractError> {
-        let _ = conn_id;
+    fn begin(&self, conn_id: &str, owner: &str) -> Result<(), ContractError> {
+        let _ = (conn_id, owner);
         Err(ContractError::new(
             "这个执行端口不提供事务，写回无法保证失败回滚",
         ))
     }
 
     /// 提交事务（默认空实现：只会在 `begin` 成功过之后被调用，不提供事务的端口走不到）
-    fn commit(&self, conn_id: &str) -> Result<(), ContractError> {
-        let _ = conn_id;
+    fn commit(&self, conn_id: &str, owner: &str) -> Result<(), ContractError> {
+        let _ = (conn_id, owner);
         Ok(())
     }
 
     /// 回滚事务（默认空实现，理由同上；尽力而为，失败原因由调用方拼进错误里）
-    fn rollback(&self, conn_id: &str) -> Result<(), ContractError> {
-        let _ = conn_id;
+    fn rollback(&self, conn_id: &str, owner: &str) -> Result<(), ContractError> {
+        let _ = (conn_id, owner);
         Ok(())
     }
 }
@@ -265,7 +269,7 @@ impl ConnectionExecutor {
         owner: &str,
         schema: Option<&str>,
     ) -> Result<QueryOutcome, ContractError> {
-        self.gateway.begin(conn)?;
+        self.gateway.begin(conn, owner)?;
         match self.gateway.query_in_schema(
             conn,
             code,
@@ -273,18 +277,18 @@ impl ConnectionExecutor {
             owner,
             schema,
         ) {
-            Ok(executed) => match self.gateway.commit(conn) {
+            Ok(executed) => match self.gateway.commit(conn, owner) {
                 Ok(()) => Ok(executed),
                 Err(error) => {
                     // 引擎的提交失败会把句柄摘掉，回滚是尽力而为
-                    let _ = self.gateway.rollback(conn);
+                    let _ = self.gateway.rollback(conn, owner);
                     Err(ContractError::new(format!("提交失败，未写入：{error}")))
                 }
             },
             Err(error) => {
                 let rollback_failed = self
                     .gateway
-                    .rollback(conn)
+                    .rollback(conn, owner)
                     .err()
                     .map(|reason| reason.to_string());
                 let detail = match rollback_failed {

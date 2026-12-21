@@ -50,24 +50,30 @@ pub trait ConnectionPort {
         None
     }
 
-    /// 这条连接**现在**在不在事务里（工具栏「事务」开关态与状态栏 TX 段的输入）。
+    /// 这个**会话**现在在不在事务里（工具栏「事务」开关态与状态栏 TX 段的输入）。
     ///
-    /// **渲染路径可读**：实现必须是内存快照（一次 `HashMap` 查询），不得 `block_on` /
+    /// `session` 是**会话键**（编辑器 = 文档 id，K11c 起事务按会话记账）：一个编辑器一个
+    /// 事务域，同库的另一个 tab 有自己的事务状态，不能拿连接 id 互相串。
+    ///
+    /// **渲染路径可读**：实现必须是内存快照（一次 `HashSet` 查询），不得 `block_on` /
     /// 连库——状态栏每帧都可能问它（与 `is_connected` 同一条约束）。
     /// 默认 `false`：端口没接事务时不假装有事务。
-    fn in_transaction(&self, _id: &str) -> bool {
+    fn in_transaction(&self, _session: &str) -> bool {
         false
     }
 
     /// 开事务（`BEGIN`）：**事件路径**，点击「事务」按钮时才调。
     ///
+    /// `session` 是会话键、`conn` 是绑定连接 id：引擎要拿这两样去取**会话独占**的那条
+    /// 物理连接（`ensure_session_connection`），事务开在那里、记在会话名下。
+    ///
     /// 默认拒绝：端口实现没接事务时，按钮点了只会得到一条明确的失败，不静默留下假事务。
-    fn begin_transaction(&self, _id: &str) -> Result<(), ContractError> {
+    fn begin_transaction(&self, _session: &str, _conn: &str) -> Result<(), ContractError> {
         Err(ContractError::new("这个连接端口不支持事务"))
     }
 
     /// 提交事务（`COMMIT`）：与 [`Self::begin_transaction`] 同一条约束（事件路径）。
-    fn commit_transaction(&self, _id: &str) -> Result<(), ContractError> {
+    fn commit_transaction(&self, _session: &str, _conn: &str) -> Result<(), ContractError> {
         Err(ContractError::new("这个连接端口不支持事务"))
     }
 
