@@ -1,7 +1,7 @@
 use crate::model::types::ColumnInsightFull;
 use crate::model::{ColumnProfileView, SampleSource, TableProfileView};
-use crate::store::{InsightMetaStore, InsightStorage, SnapshotSampling};
-use crate::{insight_engine, store};
+use crate::store::{InsightMetaStore, InsightStorage};
+use crate::insight_engine;
 use shared::error::{CommonError, CoreError};
 
 /// 源取样的默认行数上限（`ProbeConfig::sample_default` 的 `RowCount` 基数）。
@@ -833,79 +833,6 @@ pub async fn profile_source_table(
     view.dup_rows = bundle.dup_rows;
     view.sample = bundle.sample;
     Ok((temp_table, view))
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn save_column_insight_snapshot(
-    insight: &ColumnInsightFull,
-    conn_id: Option<&str>,
-    db_name: Option<&str>,
-    schema_name: Option<&str>,
-    table_name: Option<&str>,
-    row_count: Option<i32>,
-    elapsed_ms: Option<i32>,
-    insight_store: &InsightStorage,
-    meta_store: &InsightMetaStore,
-    sampling: Option<&SnapshotSampling>,
-) -> Result<(String, String), CoreError> {
-    let parent_version_id = meta_store
-        .get_latest_meta("column", &insight.stats.column_name)
-        .await
-        .ok()
-        .flatten()
-        .map(|m| m.version_id);
-
-    let (snapshot_id, version_id) = insight_store
-        .columns
-        .save_snapshot(insight, parent_version_id.as_deref())
-        .await?;
-
-    let entity_source = {
-        let mut parts = Vec::new();
-        if let Some(c) = conn_id {
-            parts.push(format!("conn={}", c));
-        }
-        if let Some(d) = db_name {
-            parts.push(format!("db={}", d));
-        }
-        if let Some(s) = schema_name {
-            parts.push(format!("schema={}", s));
-        }
-        if let Some(t) = table_name {
-            parts.push(format!("table={}", t));
-        }
-        if parts.is_empty() {
-            None
-        } else {
-            Some(parts.join(","))
-        }
-    };
-
-    let checksum = store::snapshot_checksum(insight)?;
-
-    // Q5 / D55：元数据写失败时**回滚刚写入的正文**（要么都成、要么都不留），
-    // 不留下「界面上看不见、清理也配不上对」的孤儿。
-    if let Err(e) = meta_store
-        .save_meta(
-            "column",
-            &insight.stats.column_name,
-            entity_source.as_deref(),
-            &snapshot_id,
-            row_count,
-            elapsed_ms,
-            &version_id,
-            parent_version_id.as_deref(),
-            &checksum,
-            sampling,
-        )
-        .await
-    {
-        return Err(
-            crate::store::rollback_snapshot_body(&insight_store.columns, &snapshot_id, e).await,
-        );
-    }
-
-    Ok((snapshot_id, version_id))
 }
 
 pub async fn cleanup_old_insight_snapshots(

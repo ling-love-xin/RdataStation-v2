@@ -49,7 +49,6 @@ pub(crate) use crate::{ExecutionResult, with_rules};
 
 pub use persistence::{
     cleanup_old_insight_snapshots, get_insight_storage_stats, get_insight_version_detail,
-    save_column_insight_snapshot,
 };
 
 /// 错误 → 面板可展示的语义。

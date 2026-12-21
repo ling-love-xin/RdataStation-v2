@@ -428,7 +428,7 @@ RulesWatcher（后台线程，drop 即停）：
 | D13 DuckDB 单例 | `engine/src/duckdb/manager.rs`、`engine/src/services/duckdb_service.rs` |
 | D14 内部接缝 | `insight_engine.rs`（`get_column_insight_full_on` / `get_column_stats_internal` / `get_column_sample_internal` / `get_column_histogram_internal`） |
 | D16/D17/D18/D19 快照链路 | `crates/insight/src/store/{mod.rs, body.rs, meta.rs}`（正文与元数据仓库 + 装配点 `ProjectInsightStores`） |
-| D55 双写失败回滚 | `crates/insight/src/store/mod.rs`（`rollback_snapshot_body`）、`service/persistence.rs`（`save_column_insight_snapshot` 的接入点） |
+| D55 双写失败回滚 | `crates/insight/src/store/mod.rs`（`rollback_snapshot_body` + `ProjectInsightStores::save_column_snapshot` 的成对写入点） |
 | D56 保留期常量 | `crates/insight/src/model/mod.rs`（`SNAPSHOT_RETENTION_DAYS`）、`jobs/mod.rs` / `insight_view.rs`（确认框与执行取同一个常量） |
 | D57 剪链头部标注 | `crates/insight/src/model/mod.rs`（`HistoryEntryView.chain_truncated` + `HISTORY_PAGE_SIZE` 判据）、`view/history.rs`（`history_entry_row` 的三档标记） |
 | D1 目标分派 / D15 采样明示 | `crates/insight/src/insight_view.rs`（状态宿主）+ `view/`（渲染：header 工具栏 / set 集合列表 / drill 下钻区；旧 Tab 视角渲染保留待中间页 / 资产库复用）、`model.rs`（视图模型 `PanelTab` / `InsightTarget` / `InsightPanelState` / `ColumnProfileView`） |
