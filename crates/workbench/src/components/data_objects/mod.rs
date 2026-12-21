@@ -2467,8 +2467,6 @@ mod tests {
         assert!(result.mounted, "进程单例里的表是已挂载事实");
     }
 
-    /// 联邦源挂载失败：留在源段，挂载事实记为未挂载，原因写在副标题。
-    #[test]
     /// 挂载失败的登记行**留在源段**（它就是要被点亮的那个空槽）：
     /// 图标第三态（红）由 `node.error` 承载，不用文字小标。
     #[test]
@@ -2495,10 +2493,6 @@ mod tests {
         assert!(node.children.is_empty(), "未挂载不给展开");
     }
 
-    /// 【K2】同一条连接被两个文档各挂一次 → 面板里仍只有**一条源记录**（连接行承载）。
-    ///
-    /// 这是「任一源只出现一次」的核心性质：行身份是**源**（conn_id），不是会话。
-    #[test]
     /// 同一个别名被两条文档会话各挂一次 → 面板仍只有**一行**（行身份是别名，不是会话）。
     #[test]
     fn same_alias_mounted_by_two_sessions_is_one_row() {
@@ -2534,8 +2528,6 @@ mod tests {
         assert!(row.mounted, "别名在实例里挂着就是已挂载");
     }
 
-    /// 说不出归属的会话源（没有 conn_id 的老调用方）仍按会话各出一行，身份带 owner。
-    #[test]
     /// 两条登记行各出一行，身份是 `reg:<别名>`：别名不同就不许并成一行。
     #[test]
     fn two_registrations_keep_separate_identities() {
@@ -2652,17 +2644,6 @@ mod tests {
         );
     }
 
-    /// 没登记、会话在：源段说「已挂载」（挂上了，但没有项目级 scope）。
-    #[test]
-    /// 无 ATTACH 能力但已登记：小标只写「已登记」，不给挂载（挂不上）。
-    #[test]
-    /// 「驱动能挂、但还没登记」：加源入口下线后也不再给挂载位。
-    ///
-    /// 2026-12-19 起「加源」整套 UI 入口移除（等重设计）：源段只呈现**已挂载的事实**，
-    /// 挂 / 卸都暂时没有面板入口。这条测试钉住"下线是统一的"，别只摘了一半。
-    #[test]
-    /// 登记指向的连接已经不在清单里：源不许「蒸发」，照样出一行「未挂载」。
-    #[test]
     /// 连接记录不在了：登记行照样在（源不许"蒸发"），只是图标不亮。
     #[test]
     fn registration_survives_missing_connection_row() {
@@ -2682,8 +2663,6 @@ mod tests {
         assert_eq!(row.pill, "");
     }
 
-    /// 已连接、没挂、也没登记：这一行是可挂的源，scope 还没定，别冒充「项目级」。
-    #[test]
     /// 源行 key → 展开目标：联邦源按最后一个冒号切（owner 可能带冒号）；
     /// 其它行没有下一层，`accel:` 已经不是源行的 key 了。
     #[test]
@@ -2725,9 +2704,6 @@ mod tests {
         assert_eq!(super::source_ref("accel:"), None, "空 id 不是源");
     }
 
-    /// 「源库表」段：连接行零 I/O 进清单，能展开；叶子身份用 `|` 分段，
-    /// 且反解必须还原（叶子的取样 / 选用全靠这一对函数）。
-    #[test]
     /// 源层：登记行零 I/O 进清单，**已挂载**时把实例里的 `schema → 表` 内联；
     /// 叶子身份用 `|` 分段，反解必须还原（叶子的取样 / 选用全靠这一对函数）。
     #[test]
@@ -2927,9 +2903,7 @@ mod tests {
 
 #[cfg(test)]
 mod temp_source_tests {
-    use super::{
-        objects, temp_source_for, unmounted_file_sources, Collected, ConnRow,
-    };
+    use super::temp_source_for;
 
     #[test]
     fn maps_key_segments_to_sources() {
