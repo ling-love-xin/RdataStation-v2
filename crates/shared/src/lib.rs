@@ -28,6 +28,7 @@ pub mod memory;
 pub mod meta;
 pub mod models;
 pub mod nulls;
+pub mod task;
 pub mod utils;
 pub mod vault_source;
 
@@ -53,6 +54,9 @@ pub use fact::{
 
 // 重新导出拖动载体（编辑器 / 草稿箱的文件拖入）
 pub use drag::InsertFileDrag;
+
+// 重新导出任务状态层（落表 / 取数 / 评估三处共用，见 `task.rs` 头注释）
+pub use task::{AwaitInput, CancelToken, TaskHandle, TaskId, TaskProgress, TaskState};
 
 // 重新导出工具模块
 pub use utils::{hash, string, time};

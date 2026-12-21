@@ -421,6 +421,12 @@ pub struct InsightView {
     /// 由 [`crate::jobs::request_profile`] 分阶段更新：取样中 → 画像中；渲染在
     /// `state == Loading` 时读它，`None` 走纯骨架。
     pub(crate) loading_note: Option<SharedString>,
+    /// 当前加载任务的句柄（`None` = 没有在跑的任务）。
+    ///
+    /// 与 `loading_note` 并存：文案仍按既有链路写（渲染面不动），句柄承载
+    /// 「阶段 / 进度 / 取消令牌」这些结构化事实，供任务窗口与状态栏读取。
+    /// 统一形态见 `shared::task`；EDA 评估仍用自己的 `TableEvalProgress`。
+    pub(crate) active_task: Option<shared::task::TaskHandle>,
     /// 已洞察表集合（中间工作页 `opened` 的快照，宿主经 [`Self::set_insight_set`] 推送）。
     ///
     /// 集合是**会话级管理**（可对比 / 关系排查 / 归档），独立于当前目标的下钻——

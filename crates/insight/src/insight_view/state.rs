@@ -24,6 +24,7 @@ impl InsightView {
             history_notice: None,
             open_schema_sections: [true; SchemaSection::ALL.len()],
             loading_note: None,
+            active_task: None,
             insight_set: Vec::new(),
             set_multi: false,
             selected_tables: std::collections::HashSet::new(),
@@ -237,6 +238,8 @@ impl InsightView {
         self.compare_target = None;
         // 阶段说明随目标生命周期走：旧目标的「取样中 / 画像中」提示不得挂到新目标上（K22）
         self.loading_note = None;
+        // 旧目标的任务句柄一并放开（任务本身在后台跑完会自行落终态，这里只是不再展示）
+        self.active_task = None;
         self.state = InsightPanelState::Loading;
         if self.emit_request_for_tab(self.tab, cx) {
             cx.notify();
@@ -255,6 +258,7 @@ impl InsightView {
         self.scope = InsightScope::Sample;
         self.compare_target = None;
         self.loading_note = None;
+        self.active_task = None;
         self.state = InsightPanelState::Empty;
         cx.notify();
     }
@@ -561,6 +565,24 @@ impl InsightView {
     /// 当前加载期的阶段说明（`None` = 纯骨架；测试与宿主读）。
     pub fn loading_note(&self) -> Option<&SharedString> {
         self.loading_note.as_ref()
+    }
+
+    /// 绑定 / 清空当前加载任务句柄（任务窗口与状态栏读；渲染面仍走 `loading_note`）。
+    ///
+    /// 与 [`set_loading_note`](Self::set_loading_note) 分工：文案是给人看的一句话，
+    /// 句柄是可查询的结构化状态（阶段 / 进度 / 取消令牌）。两者由 jobs 在同一拍更新。
+    pub fn set_active_task(
+        &mut self,
+        task: Option<shared::task::TaskHandle>,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_task = task;
+        cx.notify();
+    }
+
+    /// 当前加载任务句柄（`None` = 没有在跑的任务）。
+    pub fn active_task(&self) -> Option<&shared::task::TaskHandle> {
+        self.active_task.as_ref()
     }
 
     /// 取样口径的人话标签（加载进度卡 / 右栏摘要卡 / 中间页五卡共用）。

@@ -20,6 +20,7 @@ use engine::duckdb::temp_table::promote::{
     persistent_table_name, write_shared_temp_to_project, PromoteMode,
 };
 use engine::persistence::project_db::ProjectDatabaseManager;
+use shared::task::{TaskHandle, TaskProgress};
 
 /// 一次落库请求
 #[derive(Debug, Clone)]
@@ -55,31 +56,51 @@ pub enum PersistOutcome {
     },
 }
 
+/// 队列项：请求 + 它自己的任务句柄（句柄也回给调用方，两边看的是同一个任务）。
+struct PersistJob {
+    request: PersistRequest,
+    handle: TaskHandle,
+}
+
+/// 保留多少条最近任务（落库是低频用户动作，16 条足够回溯，不无限长）。
+const RECENT_TASKS: usize = 16;
+
 struct Shared {
-    tx: Sender<PersistRequest>,
+    tx: Sender<PersistJob>,
     /// 已提交、尚未取走结果的条数（0 = 空闲）
     pending: Mutex<usize>,
     /// 结果槽：一次只放一条（落库是用户动作，不做批量）
     outcome: Mutex<Option<PersistOutcome>>,
+    /// 最近的任务句柄（新的在前）。任务窗口落地前，这是「这个动作到哪了」的可查入口；
+    /// 与 `outcome` 并存不冲突：`outcome` 供状态栏提示，句柄供进度/取消。
+    recent: Mutex<Vec<TaskHandle>>,
 }
 
 static JOBS: OnceLock<Shared> = OnceLock::new();
 
 fn shared() -> &'static Shared {
     JOBS.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<PersistRequest>();
+        let (tx, rx) = mpsc::channel::<PersistJob>();
         std::thread::Builder::new()
             .name("rds-persist-jobs".to_string())
             // DuckDB 的写入 + tokio runtime 初始化都不浅，给足栈
             .stack_size(16 * 1024 * 1024)
             .spawn(move || {
-                for request in rx {
+                for job in rx {
+                    let PersistJob { request, handle } = job;
+                    // 进度：CTAS 是一条语句，DuckDB 内部不分批，所以只有「开始 / 完成」
+                    // 两拍，`total` 留 `None`（界面按不定量渲染，不编假总数）。
+                    handle.set_running(
+                        TaskProgress::new("落表")
+                            .with_note(format!("正在写入项目分析库（{}）…", request.label)),
+                    );
                     let outcome = match persist_result_table(
                         &request.project_root,
                         &request.source_table,
                         &request.description,
                     ) {
                         Ok((table, rows, columns)) => {
+                            handle.finish(Some(format!("已写入 {table}（{rows} 行）")));
                             // 只落普通表：资产由用户在数据对象面板显式「归档」时创建
                             //（T8：存为表 ≠ 归档，存为表不再自动登记）。
                             PersistOutcome::Done {
@@ -89,10 +110,13 @@ fn shared() -> &'static Shared {
                                 label: request.label.clone(),
                             }
                         }
-                        Err(reason) => PersistOutcome::Failed {
-                            label: request.label.clone(),
-                            reason,
-                        },
+                        Err(reason) => {
+                            handle.fail(reason.clone());
+                            PersistOutcome::Failed {
+                                label: request.label.clone(),
+                                reason,
+                            }
+                        }
                     };
                     if let Ok(mut slot) = shared().outcome.lock() {
                         *slot = Some(outcome);
@@ -107,22 +131,50 @@ fn shared() -> &'static Shared {
             tx,
             pending: Mutex::new(0),
             outcome: Mutex::new(None),
+            recent: Mutex::new(Vec::new()),
         }
     })
 }
 
-/// 提交一次落库（立即返回；结果由 UI 泵取 [`take_outcome`] 取走）
-pub fn submit(request: PersistRequest) -> Result<(), String> {
+/// 记一条最近任务（新的在前，超出上限丢最旧的）。
+fn remember(handle: TaskHandle) {
+    if let Ok(mut recent) = shared().recent.lock() {
+        recent.insert(0, handle);
+        recent.truncate(RECENT_TASKS);
+    }
+}
+
+/// 最近提交的落库任务（新的在前）：任务窗口 / 状态栏读取入口。
+pub fn recent_tasks() -> Vec<TaskHandle> {
+    shared()
+        .recent
+        .lock()
+        .map(|recent| recent.clone())
+        .unwrap_or_default()
+}
+
+/// 提交一次落库（立即返回任务句柄；结果仍由 UI 泵取 [`take_outcome`] 取走）
+pub fn submit(request: PersistRequest) -> Result<TaskHandle, String> {
     if request.source_table.trim().is_empty() {
         return Err("源表名为空：这份结果还没有物化成临时表".to_string());
     }
+    let handle = TaskHandle::new();
     if let Ok(mut pending) = shared().pending.lock() {
         *pending += 1;
     }
-    shared()
-        .tx
-        .send(request)
-        .map_err(|e| format!("落库任务入队失败: {e}"))
+    if let Err(error) = shared().tx.send(PersistJob {
+        request,
+        handle: handle.clone(),
+    }) {
+        // 入队失败要把 pending 退回去，否则泵会永远以为「还有在跑」
+        if let Ok(mut pending) = shared().pending.lock() {
+            *pending = pending.saturating_sub(1);
+        }
+        handle.fail(format!("落库任务入队失败: {error}"));
+        return Err(format!("落库任务入队失败: {error}"));
+    }
+    remember(handle.clone());
+    Ok(handle)
 }
 
 /// 记一条「已物化（未落库）」回执：不进 worker 队列，直接写结果槽（泵下一拍取走）。
@@ -390,6 +442,12 @@ mod tests {
             label: "结果 1".to_string(),
             description: "x".to_string(),
         };
+        let before = super::recent_tasks().len();
         assert!(super::submit(request).is_err());
+        assert_eq!(
+            super::recent_tasks().len(),
+            before,
+            "被拒的提交不得留下任务句柄（否则任务窗口会列出没发生过的任务）"
+        );
     }
 }

@@ -163,6 +163,19 @@ pub fn request_profile(
                 let config = config.clone();
                 let total = sources.len();
                 let root_owned = project_root.clone();
+                // 任务句柄：多源取样天然有「第几份 / 共几份」，用 `total` 表达真进度
+                // （文案仍走 loading_note，二者同一拍更新）。
+                let task = shared::task::TaskHandle::new();
+                task.set_running(shared::task::TaskProgress {
+                    phase: "取样".into(),
+                    done: 0,
+                    total: Some(total as u64),
+                    bytes: None,
+                    note: Some(format!(
+                        "正在取样 {total} 个来源（{}/{total}）…",
+                        active + 1
+                    )),
+                });
                 let _ = weak.update(cx, |panel, cx| {
                     panel.set_loading_note(
                         Some(format!(
@@ -172,6 +185,7 @@ pub fn request_profile(
                         .into()),
                         cx,
                     );
+                    panel.set_active_task(Some(task.clone()), cx);
                 });
                 cx.spawn(async move |cx| {
                     // 逐个取样：单个来源失败不拖死整组，失败的那页记文案，其余照常回填
@@ -203,6 +217,14 @@ pub fn request_profile(
                             }
                         }
                         let done = index + 1;
+                        task.advance(|progress| {
+                            progress.done = done as u64;
+                            progress.note = Some(if done < total {
+                                format!("正在取样 {total} 个来源（{done}/{total}）…")
+                            } else {
+                                "正在计算画像…".to_string()
+                            });
+                        });
                         let _ = weak.update(cx, |panel, cx| {
                             if done < total {
                                 panel.set_loading_note(
@@ -239,7 +261,11 @@ pub fn request_profile(
                             panel.set_error(text, true, cx);
                         });
                     }
-                    let Some(table) = active_table else { return };
+                    let Some(table) = active_table else {
+                        task.fail("当前来源取样失败（其余来源已各自回填）");
+                        let _ = weak.update(cx, |panel, cx| panel.set_active_task(None, cx));
+                        return;
+                    };
                     let _ = weak.update(cx, |panel, cx| {
                         panel.set_source_sample_at(active, table.clone(), cx)
                     });
@@ -249,16 +275,23 @@ pub fn request_profile(
                             .map(|view| ProfileOutcome::SourceTable { temp_table: table, view })
                     });
                     let result = profile_task.await;
-                    let _ = weak.update(cx, |panel, cx| match result {
-                        Ok(ProfileOutcome::SourceTable { temp_table, view }) => {
-                            panel.set_source_sample_at(active, temp_table, cx);
-                            panel.set_table_profile(view, cx);
+                    match &result {
+                        Ok(_) => task.finish(Some("洞察已就绪".into())),
+                        Err(err) => task.fail(err.to_string()),
+                    }
+                    let _ = weak.update(cx, |panel, cx| {
+                        panel.set_active_task(None, cx);
+                        match result {
+                            Ok(ProfileOutcome::SourceTable { temp_table, view }) => {
+                                panel.set_source_sample_at(active, temp_table, cx);
+                                panel.set_table_profile(view, cx);
+                            }
+                            Err(err) => {
+                                let info = InsightService::describe_error(&err);
+                                panel.set_error(info.message, info.retryable, cx);
+                            }
+                            _ => {}
                         }
-                        Err(err) => {
-                            let info = InsightService::describe_error(&err);
-                            panel.set_error(info.message, info.retryable, cx);
-                        }
-                        _ => {}
                     });
                 })
                 .detach();
@@ -273,11 +306,19 @@ pub fn request_profile(
             .config()
             .expect("源目标必有探查配置（ProfileRequest::config）")
             .clone();
+        // 任务句柄：取数是「一次源库扫描 + 一次 CTAS」，没有分批回调，所以只有
+        // 「取样 → 画像」两拍；`total` 留 `None`（不做假总数）。
+        let task = shared::task::TaskHandle::new();
+        task.set_running(
+            shared::task::TaskProgress::new("取样")
+                .with_note("正在取样并建分析临时表（大表可能需要一些时间）…"),
+        );
         let _ = weak.update(cx, |panel, cx| {
             panel.set_loading_note(
                 Some("正在取样并建分析临时表（大表可能需要一些时间）…".into()),
                 cx,
             );
+            panel.set_active_task(Some(task.clone()), cx);
         });
         let sample_task = cx.background_executor().spawn(async move {
             // gpui 的 background_executor 不是 Tokio：驱动层 `tokio::time`（PG 探活）在
@@ -292,13 +333,19 @@ pub fn request_profile(
                 Ok(table) => table,
                 Err(err) => {
                     let info = InsightService::describe_error(&err);
+                    task.fail(info.message.clone());
                     let _ = weak.update(cx, |panel, cx| {
+                        panel.set_active_task(None, cx);
                         panel.set_error(info.message, info.retryable, cx)
                     });
                     return;
                 }
             };
             // 取样完成，进入画像阶段
+            task.advance(|progress| {
+                progress.phase = "画像".into();
+                progress.note = Some("正在计算画像…".into());
+            });
             let _ = weak.update(cx, |panel, cx| {
                 panel.set_loading_note(Some("正在计算画像…".into()), cx);
             });
@@ -322,24 +369,31 @@ pub fn request_profile(
                 }
             });
             let result = profile_task.await;
-            let _ = weak.update(cx, |panel, cx| match result {
-                Ok(ProfileOutcome::SourceColumn { temp_table, view }) => {
-                    panel.set_source_sample(temp_table, cx);
-                    panel.set_profile(view, cx);
-                }
-                Ok(ProfileOutcome::SourceTable { temp_table, view }) => {
-                    match slot {
-                        // 多源：只填当前槽位，其余来源各自的样本表原样留着
-                        Some(index) => panel.set_source_sample_at(index, temp_table, cx),
-                        None => panel.set_source_sample(temp_table, cx),
+            match &result {
+                Ok(_) => task.finish(Some("洞察已就绪".into())),
+                Err(err) => task.fail(err.to_string()),
+            }
+            let _ = weak.update(cx, |panel, cx| {
+                panel.set_active_task(None, cx);
+                match result {
+                    Ok(ProfileOutcome::SourceColumn { temp_table, view }) => {
+                        panel.set_source_sample(temp_table, cx);
+                        panel.set_profile(view, cx);
                     }
-                    panel.set_table_profile(view, cx);
+                    Ok(ProfileOutcome::SourceTable { temp_table, view }) => {
+                        match slot {
+                            // 多源：只填当前槽位，其余来源各自的样本表原样留着
+                            Some(index) => panel.set_source_sample_at(index, temp_table, cx),
+                            None => panel.set_source_sample(temp_table, cx),
+                        }
+                        panel.set_table_profile(view, cx);
+                    }
+                    Err(err) => {
+                        let info = InsightService::describe_error(&err);
+                        panel.set_error(info.message, info.retryable, cx);
+                    }
+                    _ => {}
                 }
-                Err(err) => {
-                    let info = InsightService::describe_error(&err);
-                    panel.set_error(info.message, info.retryable, cx);
-                }
-                _ => {}
             });
         })
         .detach();

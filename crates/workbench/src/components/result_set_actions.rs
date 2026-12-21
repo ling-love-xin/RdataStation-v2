@@ -118,7 +118,8 @@ pub fn persist_to_project(shared: &Shared, table: &str, label: &str, cx: &mut Ap
         description: label.to_string(),
     };
     match crate::services::persist_jobs::submit(request) {
-        Ok(()) => shared.say(format!("正在把「{label}」写入项目分析库…"), cx),
+        // 句柄由 jobs 侧留存（`recent_tasks`），这里只需要提示
+        Ok(_handle) => shared.say(format!("正在把「{label}」写入项目分析库…"), cx),
         Err(error) => shared.say_error(format!("持久化失败：{error}"), cx),
     }
 }
