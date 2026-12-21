@@ -556,6 +556,11 @@ impl ConnectionManager {
         access.remove(conn_id);
         // 跨库连接是这条连接的派生物：主连接没了，它们也不该留着
         self.drop_scoped_connections(conn_id).await;
+        // 会话记账同理：连接没了，指向死连接的会话不该留着（结果集不受影响——它们不持会话）
+        let dropped_sessions = self.forget_sessions_on(conn_id);
+        if dropped_sessions > 0 {
+            tracing::info!(conn_id = %conn_id, dropped = dropped_sessions, "连接已移除：名下会话一并摘除");
+        }
 
         // 如果移除的是活动连接，清空活动连接
         let mut active_conn = self.active_conn_id.write().await;
@@ -847,42 +852,48 @@ impl ConnectionManager {
         self.transactions.lock().await.contains_key(conn_id)
     }
 
-    // ─── 会话（K1）─────────────────────────────────────────────────
+    // ─── 会话（K1 / K11a：会话键 = 编辑器文档 id）────────────────────
 
-    /// 登记一个使用者（编辑器文档 / tab），返回该连接上当前的引用者数量。
+    /// 登记一个编辑器会话（文档挂上即登记），返回登记后的会话。
     ///
-    /// 同一连接多次登记的是**同一份会话**——两个 tab 连同一个库共享事务，这是刻意的
-    /// （DBeaver 同语义），不是漏了隔离。
-    pub fn acquire_session(&self, conn_id: &str, owner: &str) -> usize {
-        self.sessions.acquire(conn_id, owner)
+    /// 同一文档重复登记幂等；**同一连接上可以有多个会话**——这是"一编辑器一会话"的前提，
+    /// K11a 只换记账键，连接独占在 K11b 落地。
+    pub fn open_session(&self, conn_id: &str, session_id: &str) -> crate::session::Session {
+        self.sessions.open(conn_id, session_id)
     }
 
-    /// 注销一个使用者。
+    /// 注销一个编辑器会话。
     ///
-    /// 返回 [`ReleaseOutcome::HasTransaction`] 时**什么都没动**（引用者还在）：调用方据此
+    /// 返回 [`ReleaseOutcome::HasTransaction`] 时**什么都没动**（会话还在）：调用方据此
     /// 弹"该 tab 还有未提交事务"，用户确认后再调 [`Self::forget_session`]。
-    pub async fn release_session(
-        &self,
-        conn_id: &str,
-        owner: &str,
-    ) -> crate::session::ReleaseOutcome {
-        let has_tx = self.has_transaction(conn_id).await;
-        self.sessions.release(conn_id, owner, has_tx)
+    ///
+    /// K11a 过渡：事务仍按**连接**记账（K11c 才换成会话键），所以先查会话归属的连接。
+    pub async fn release_session(&self, session_id: &str) -> crate::session::ReleaseOutcome {
+        let Some(session) = self.sessions.get(session_id) else {
+            return crate::session::ReleaseOutcome::Unknown;
+        };
+        let has_tx = self.has_transaction(session.conn_id()).await;
+        self.sessions.release(session_id, has_tx)
     }
 
-    /// 这条连接上的会话快照（`None` = 没有登记过使用者）
-    pub fn session_of(&self, conn_id: &str) -> Option<crate::session::Session> {
-        self.sessions.get(conn_id)
+    /// 某个会话的快照（`None` = 没登记过）
+    pub fn session_of(&self, session_id: &str) -> Option<crate::session::Session> {
+        self.sessions.get(session_id)
     }
 
-    /// 这条连接上的引用者（字典序）
-    pub fn session_owners(&self, conn_id: &str) -> Vec<String> {
-        self.sessions.owners(conn_id)
+    /// 这条连接上的会话（文档 id，字典序）
+    pub fn sessions_on(&self, conn_id: &str) -> Vec<String> {
+        self.sessions.sessions_on(conn_id)
     }
 
-    /// 无条件摘除会话（连接断开、或用户确认关闭带事务的 tab 之后）
-    pub fn forget_session(&self, conn_id: &str) -> bool {
-        self.sessions.forget(conn_id)
+    /// 无条件摘除会话（用户确认关闭带事务的 tab 之后）
+    pub fn forget_session(&self, session_id: &str) -> bool {
+        self.sessions.forget(session_id)
+    }
+
+    /// 一条连接没了：把它名下的会话整组摘掉，返回摘掉的个数
+    pub fn forget_sessions_on(&self, conn_id: &str) -> usize {
+        self.sessions.forget_conn(conn_id)
     }
 
     /// **事务内**执行一条语句

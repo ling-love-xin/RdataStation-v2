@@ -508,13 +508,13 @@ impl WorkbenchView {
         if self.editor_hosts.iter().any(|mounted| mounted == &document) {
             return; // 已在册：订阅早已建好，`mount` 也已经把它切到前台
         }
-        // 会话登记（K1c）：文档挂上即"这条连接多了一个使用者"。
-        // 幂等——同一份文档重复打开不会把引用数虚增。
+        // 会话登记（K1c / K11a）：文档挂上即登记一个**该编辑器独占**的会话。
+        // 幂等——同一份文档重复打开不会造出第二个会话。
         if let Some(face) = gateway.documents().into_iter().find(|face| face.key == document)
             && let Some(conn) = face.connection.as_deref()
         {
             engine::connection_manager::get_connection_manager()
-                .acquire_session(conn, document.as_str());
+                .open_session(conn, document.as_str());
         }
         self.editor_hosts.push(document.clone());
 
@@ -703,22 +703,16 @@ impl WorkbenchView {
         let Some(gateway) = self.shared.editor_gateway() else {
             return;
         };
-        // 关掉前把会话引用放掉（K1c）：事务闸门已经在 `close_editor_document` 过了，
-        // 走到这里的都是"事务已了结或本来就没有"的文档。查不到连接就跳过（无连接的文档不占会话）。
-        if let Some(conn) = gateway
-            .documents()
-            .into_iter()
-            .find(|face| face.key == *key)
-            .and_then(|face| face.connection)
-        {
-            let doc = key.as_str().to_string();
-            let doc_for_task = doc.clone();
-            if let Err(reason) = engine::session::blocking({
-                let manager = engine::connection_manager::get_connection_manager().clone();
-                async move { manager.release_session(&conn, &doc_for_task).await }
-            }) {
-                tracing::warn!("释放会话失败（文档 {doc}）：{reason}");
-            }
+        // 关掉前把会话放掉（K1c / K11a）：事务闸门已经在 `close_editor_document` 过了，
+        // 走到这里的都是"事务已了结或本来就没有"的文档。会话键就是文档 id，没登记过时
+        // 释放如实回 Unknown，不会误伤别人。
+        let doc = key.as_str().to_string();
+        let doc_for_task = doc.clone();
+        if let Err(reason) = engine::session::blocking({
+            let manager = engine::connection_manager::get_connection_manager().clone();
+            async move { manager.release_session(&doc_for_task).await }
+        }) {
+            tracing::warn!("释放会话失败（文档 {doc}）：{reason}");
         }
         if let Err(reason) = gateway.discard(key, window, cx) {
             self.shared
@@ -727,10 +721,10 @@ impl WorkbenchView {
         self.editor_hosts.retain(|mounted| mounted != key);
     }
 
-    /// 关这份文档会不会把一条还开着事务的连接孤零零留下（K1c）。
+    /// 关这份文档会不会把一条还开着事务的连接孤零零留下（K1c / K11a）。
     ///
-    /// 判定要看两件事：① 我是这条连接**最后一个**使用者（还有别的 tab 在用就轮不到我问）；
-    /// ② 连接上确实有活动事务。会话与事务都在引擎里，这里只做一次同步桥查询。
+    /// 判定要看两件事：① 我是这条连接上**最后一个**会话（还有别的 tab 在用就轮不到我问）；
+    /// ② 那条连接上确实有活动事务。会话与事务都在引擎里，这里只做一次同步桥查询。
     ///
     /// 查询失败一律当"没有事务"：锁不准可以接受，把人卡在关不掉的窗口里不可接受。
     fn is_last_owner_with_transaction(
@@ -739,8 +733,8 @@ impl WorkbenchView {
         key: &crate::editor_seam::DocKey,
     ) -> bool {
         let manager = engine::connection_manager::get_connection_manager().clone();
-        let owners = manager.session_owners(conn);
-        let last = owners.len() == 1 && owners[0] == key.as_str();
+        let sessions = manager.sessions_on(conn);
+        let last = sessions.len() == 1 && sessions[0] == key.as_str();
         if !last {
             return false;
         }
@@ -765,18 +759,20 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) {
         let conn_id = conn.to_string();
+        let session_id = key.as_str().to_string();
         let settled = engine::session::blocking({
             let manager = engine::connection_manager::get_connection_manager().clone();
             let conn = conn_id.clone();
+            let doc_for_forget = session_id.clone();
             async move {
                 let outcome = if commit {
                     manager.commit_transaction(&conn).await.map(|_| ())
                 } else {
                     manager.rollback_transaction(&conn).await.map(|_| ())
                 };
-                // 用户已经裁决过这条连接的事务归属：引用一并放掉，
-                // 否则会留一条"没人用却欠着会话"的记录，下次关 tab 又要多问一次。
-                manager.forget_session(&conn);
+                // 用户已经裁决过这条连接的事务归属：会话一并摘掉，
+                // 否则会留一条"没人用却欠着事务"的记录，下次关 tab 又要多问一次。
+                manager.forget_session(&doc_for_forget);
                 outcome
             }
         });
