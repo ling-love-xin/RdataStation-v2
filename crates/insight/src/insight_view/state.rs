@@ -53,6 +53,19 @@ impl InsightView {
         &self.insight_set
     }
 
+    /// 集合里**不受保护**（超出保护名额、照旧受 TTL 管辖）的表数（D8）。
+    ///
+    /// 判据与 `set_insight_set` 的保护顺序同源：集合顺序（新在前）前
+    /// `PROTECTED_LIMIT` 张受保护，其余的不受保护。渲染据此给提示。
+    pub fn unprotected_set_len(&self) -> usize {
+        let with_table = self
+            .insight_set
+            .iter()
+            .filter(|entry| entry.temp_table.is_some())
+            .count();
+        with_table.saturating_sub(engine::duckdb::temp_table::PROTECTED_LIMIT)
+    }
+
     /// 宿主推送洞察表集合快照（中间页 `opened` 变化时调用；内容不变不重绘）。
     ///
     /// 在事件路径调用（`observe` 回调），只更新 Shared + `cx.notify()`。
@@ -60,6 +73,10 @@ impl InsightView {
     /// 顺带把集合同步成临时表的**保护名单**（T21）：集合内的表是用户的会话工作集
     /// （可能随时对比 / 归档），TTL 与上限的惰性清理必须跳过它们；离开集合的表
     /// 解除保护，恢复 30 分钟 TTL 管理。保护名单是内存登记，不是 I/O。
+    ///
+    /// 保护名额有上限（`PROTECTED_LIMIT`，D8）：按**集合顺序**（新表在前）只保前 N 张，
+    /// 超出的部分交回 TTL 管辖——集合再大也不能把清理机制整个关掉。界面按同一顺序
+    /// 说明"哪些已不受保护"，两边口径一致。
     pub fn set_insight_set(&mut self, entries: Vec<InsightSetEntry>, cx: &mut Context<Self>) {
         let manager = engine::DuckDBManager::temp_table_manager();
         let incoming: std::collections::HashSet<&str> = entries
@@ -72,8 +89,12 @@ impl InsightView {
                     manager.unprotect(name);
                 }
         }
-        for name in incoming {
-            manager.protect(name);
+        for name in entries
+            .iter()
+            .filter_map(|entry| entry.temp_table.as_deref())
+        {
+            // 名额满了保护不上：这张表照旧受 TTL 管理，界面会说明（不是静默降级）
+            let _ = manager.protect(name);
         }
         if self.insight_set != entries {
             self.insight_set = entries;

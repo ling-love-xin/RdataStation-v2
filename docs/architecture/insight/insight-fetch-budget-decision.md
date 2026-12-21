@@ -372,3 +372,16 @@ cargo check --workspace --all-targets -j 2
 **`describe()` 的取舍**：拿不到的项直接省掉，不编 0（`(None, None)` 输出空串，界面据此整行不渲染）；源行数与样本行数相等时只说「样本 N 行」，不复述两遍。
 
 **验证**：`rds-insight` **273 passed**（+4：`describe` 三例——双端 + 口径 + 种子、截断标记、未知不编 0；`sampling_mode_label` 与确认窗口四档同词）；`cargo check -p rds-insight --all-targets` 通过（含 `column_profile_e2e` 五处签名适配）。
+
+### 2026-12-22 — 第 6 步（D8 + D9 + D12）已完成
+
+| 项 | 落地形态 |
+| --- | --- |
+| D8 保护名额封顶 | `engine/duckdb/temp_table/temp_table.rs` 增 `PROTECTED_LIMIT = 20` + `protected_count()` 已有；`protect()` 改为 **返回 `bool`**：名额内成功、已保护的幂等成功、**名额满返回 `false` 且不撬掉任何已有保护**（表照旧受 TTL / 上限管辖）。`set_insight_set` 按**集合顺序（新表在前）**保护，前 20 张进名单、其余明确落回 TTL |
+| D8 界面说明 | 右栏集合卡 `it-note` 增一条 warning：`其中 N 张已超出 20 张保护名额：仍按 30 分钟未用清理，长期留用请归档`；N 由 `InsightView::unprotected_set_len()`（`有表的条目数 − 20`，与保护顺序同源）算出，不另存状态 |
+| D9 会话寿命明示 | 同卡固定一句：`集合仅本次会话有效：临时表随会话结束清理，跨会话留用请归档。` |
+| D12 核对「一张表一套管理」 | 全仓无 `tmp_w_` 前缀；洞察表只有 `tmp_i_` 一套（登记 + 保护名单 + TTL 30 min + `max_count = 100` 都走同一个 `TempTableManager`）。③ 的工作集表与 ④ 的临时表本就是同一命名空间、同一管理器，**无需再改** |
+
+**没做的（如实记录）**：`PROTECTED_LIMIT` 没有进设置页——它保护的是「清理机制不被关掉」这条底线，做成可调等于允许用户把它关掉；如需可调应连同 `max_count` 一起重新设计。`unprotected_set_len` 只有渲染侧调用，未单独写视图级用例（真实不变量「第 21 张保护不上」已在 engine 单测覆盖）。
+
+**验证**：`rds-engine` **544 passed**（+1 `test_protect_stops_at_limit`）、`rds-insight` **273 passed**、`cargo check -p rds-insight --all-targets` 无警告。

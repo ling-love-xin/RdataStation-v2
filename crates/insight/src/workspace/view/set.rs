@@ -164,7 +164,21 @@ impl InsightView {
                             "集合超 {} 张上限，建议先归档清理（设置可调）",
                             self.work_set_limit
                         )))
-                    }),
+                    })
+                    // D8：保护名额只有 20 张——超出部分照旧受 30 分钟 TTL 管辖，
+                    // 这句必须出现，否则用户以为「在集合里就永远不会被清理」
+                    .when(self.unprotected_set_len() > 0, |this| {
+                        this.child(div().text_xs().text_color(colors.warning).child(format!(
+                            "其中 {} 张已超出 {} 张保护名额：仍按 30 分钟未用清理，\
+                             长期留用请归档到分析存档",
+                            self.unprotected_set_len(),
+                            engine::duckdb::temp_table::PROTECTED_LIMIT
+                        )))
+                    })
+                    // D9：集合寿命只在本次会话——切项目 / 关文档后表就没了
+                    .child(div().text_xs().text_color(colors.muted_foreground).child(
+                        "集合仅本次会话有效：临时表随会话结束清理，跨会话留用请归档。",
+                    )),
             )
             // 关系排查结果区（it-note 之下，同属集合管理语境）
             .when(

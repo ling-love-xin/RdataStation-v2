@@ -284,6 +284,14 @@ pub struct TempTableManager {
     protected: Arc<RwLock<HashSet<String>>>,
 }
 
+/// 保护名单上限（D8）：工作集最多 20 张表不受 TTL / 上限清理。
+///
+/// 不加这条，"集合里的表都受保护"就等于把 TTL 关掉了——集合上限
+/// （`max_count = 100`）与 TTL（30 分钟）都管不到它们，分析引擎内存只增不减。
+/// 超出的部分**不报错、不撬掉已有保护**：按集合顺序（新在前）只留前 20 张，
+/// 其余交回 TTL 管理，界面如实说明（不是悄悄降级）。
+pub const PROTECTED_LIMIT: usize = 20;
+
 /// 一条临时表登记：什么时候建的、谁生的。
 ///
 /// `owner` 的用途**只有一个**：关文档 / 关模块时按它收掉那一批
@@ -310,11 +318,28 @@ impl TempTableManager {
 
     /// 把一张表加入保护名单（TTL / 上限清理跳过它）。
     ///
-    /// 幂等：已保护的表重复保护不报错。
-    pub fn protect(&self, name: &str) {
-        if let Ok(mut set) = self.protected.write() {
-            set.insert(name.to_string());
+    /// 幂等：已保护的表重复保护不报错，并返回 `true`（不占新名额）。
+    ///
+    /// 返回 `false` 表示**名额已满**（[`PROTECTED_LIMIT`]）：这张表保持
+    /// 「不受保护」状态，照旧受 TTL / 上限清理管辖。调用方要把这件事
+    /// 告诉用户，而不是当成功吞掉。
+    pub fn protect(&self, name: &str) -> bool {
+        let Ok(mut set) = self.protected.write() else {
+            return false;
+        };
+        if set.contains(name) {
+            return true;
         }
+        if set.len() >= PROTECTED_LIMIT {
+            return false;
+        }
+        set.insert(name.to_string());
+        true
+    }
+
+    /// 保护名单上限（界面说明用，与 [`PROTECTED_LIMIT`] 同源）。
+    pub fn protected_limit(&self) -> usize {
+        PROTECTED_LIMIT
     }
 
     /// 把一张表移出保护名单（清理恢复对它的管理）。
@@ -1186,6 +1211,35 @@ mod tests {
         let cleaned = manager.lazy_cleanup_insight_tables();
         assert_eq!(cleaned.len(), 1);
         assert_eq!(manager.count(), 0);
+    }
+
+    /// D8：保护名额有上限，超出的不报错、也不撬掉已有保护。
+    #[test]
+    fn test_protect_stops_at_limit() {
+        let manager = TempTableManager::new(50);
+        for i in 0..PROTECTED_LIMIT {
+            assert!(
+                manager.protect(&format!("tmp_i_fill_{i:02}")),
+                "名额内必须保护成功"
+            );
+        }
+        assert_eq!(manager.protected_count(), PROTECTED_LIMIT);
+
+        assert!(
+            !manager.protect("tmp_i_over_01"),
+            "第 21 张必须被拒绝（否则 TTL 形同关闭）"
+        );
+        assert_eq!(manager.protected_count(), PROTECTED_LIMIT);
+        assert!(!manager.is_protected("tmp_i_over_01"));
+
+        // 幂等重复保护不占名额、也返回成功
+        assert!(manager.protect("tmp_i_fill_00"));
+        assert_eq!(manager.protected_count(), PROTECTED_LIMIT);
+
+        // 让出一个名额后，超出的那张可以再进来（不是永久拉黑）
+        manager.unprotect("tmp_i_fill_00");
+        assert!(manager.protect("tmp_i_over_01"));
+        assert_eq!(manager.protected_count(), PROTECTED_LIMIT);
     }
 
     /// T21：数量上限淘汰同样跳过受保护的表（集合内表不被挤出上限）。
