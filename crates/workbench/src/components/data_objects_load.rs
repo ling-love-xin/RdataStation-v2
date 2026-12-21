@@ -5,9 +5,10 @@
 //! （`LoadScope` / `open_load_*` / `confirm` / `mark_connections`）2026-12-19 已退役，
 //! 本文件只剩面板行上的动作：
 //!
-//! - **网络连接**挂载 / 卸载（`mount_network_source_as` / `unmount_network_source`），
-//!   挂载前过项目策略闸，拒绝时给「启用并继续」；挂载对齐引擎 `ensure_on_instance(As)`
-//!   （实例级 ATTACH），卸载对齐 `unmount_conn`（内部 `USE memory; DETACH`），不另造链路；
+//! - **网络连接**挂载 / 卸载（`mount_network_source` / `unmount_network_source`），
+//!   挂载前过项目策略闸，拒绝时给「启用并继续」；挂载**一律按登记行**走
+//!   `attach_mount::mount_connection`（与登记页、编辑器加速档同一条路：行 + 凭据 = 唯一参数来源），
+//!   卸载走 `unmount_conn`（内部 `USE memory; DETACH`），不另造链路；
 //! - **catalog 改名**（`open_rename_catalog_dialog`，已挂载要 DETACH + 新名重挂）。
 
 use std::cell::RefCell;
@@ -89,16 +90,17 @@ pub fn analyze_asset_version(
     }
 }
 
-/// 把一条**网络连接**挂进分析实例的本地加速档（源段右键「挂载」）。
+/// 把一条**网络连接**在分析实例上挂起来（源段右键「挂载」、加源向导「执行」共用）。
 ///
-/// 这是规格 §8 补上的缺口（铁律第 37 条记着的「workbench 里零挂载入口」）。
-/// 挂载走 `accel::ensure_on_instance`（2026-11-26 起加速档落分析实例，不再自建会话）。
-/// 凭据取法与编辑器侧同一口径：**活连接优先、冷启动回落已保存记录**（见
-/// [`crate::services::nav_runtime::resolve_source_target`]）——持久化地址是脱敏的，
-/// 拿它 ATTACH 必失败，这是 2026-12-11 之前"冷启动挂不上"的根因。
-/// DuckDB 2.x 的 mysql/pg 扫描器不认 Secret，凭据只能随连接串进 ATTACH。
+/// 参数**只来自登记行 + 凭据**：连接记录里的 host / port / 口令不参与——同一别名只能有一套
+/// 参数，两套就是两个真相。所以这里只做三件事：读到这一行（`data_type` 给策略闸用）→
+/// 过项目策略闸 → `attach_mount::mount_connection`（内部：找行 / 补启用 / 解凭据 /
+/// `ATTACH` / 写挂载现状），不自己拼 ATTACH，也不从连接记录取地址。
+///
+/// 登记行不存在时明确报错而不是顺手造一行：造行是加源 / 连接保存那条路的职责，
+/// 在这里造会让「用户以为自己在挂载，其实同时改了登记表」。
 pub fn mount_network_source(shared: &Shared, conn_id: &str, cx: &mut App, window: &mut Window) {
-    match mount_network_source_as(shared, conn_id, None, cx, window) {
+    match mount_registered_source(shared, conn_id, window, cx) {
         Ok(alias) => shared.say(
             format!("已挂载 {conn_id}（本地加速档，catalog 名 {alias}）"),
             cx,
@@ -107,42 +109,34 @@ pub fn mount_network_source(shared: &Shared, conn_id: &str, cx: &mut App, window
     }
 }
 
-/// 同上，但**别名由调用方给**（加源向导第 2 步里用户起的 catalog 名）。
-///
-/// 返回实际挂上的别名——`wanted` 被占用时实例会加序号（`shop` → `shop_2`），
-/// 所以调用方不能拿自己传的那个当结论。失败一律把原因交回去（不在这里 `say`），
-/// 让向导把失败写在自己的第 4 步里。
-pub fn mount_network_source_as(
+/// 同 [`mount_network_source`]，但把结果交回去（加源向导要写在自己的第 4 步里）。
+pub fn mount_registered_source(
     shared: &Shared,
     conn_id: &str,
-    wanted: Option<&str>,
-    cx: &mut App,
     window: &mut Window,
+    cx: &mut App,
 ) -> Result<String, String> {
-    let project_root = shared::duckdb_root::current_project();
-    let project_text = project_root
-        .as_ref()
-        .map(|path| path.to_string_lossy().into_owned());
-    let (db_type, url) = match crate::services::nav_runtime::resolve_source_target(
-        conn_id,
-        project_text.as_deref(),
-    ) {
-        Ok(found) => found,
-        // 连接记录里已经没有可用口令（用户建连时没勾「保存凭据」/ 记录被改过）：
-        // 回落到加源时勾了「记住凭据」写进登记行的那一份。
-        Err(reason) => match stored_target(conn_id) {
-            Some(found) => found,
-            None => return Err(reason),
-        },
-    };
+    use engine::persistence::attach_sources;
+
+    let root = shared
+        .project_root()
+        .ok_or_else(|| "还没有打开项目：源登记表在项目库里".to_string())?;
+    let db = engine::persistence::analysis_sources::open_in_project(&root)
+        .map_err(|error| format!("打开项目库失败：{error}"))?;
+    let row = attach_sources::find_by_conn(&db, conn_id)
+        .map_err(|error| format!("读源登记失败：{error}"))?
+        .ok_or_else(|| {
+            format!("连接 {conn_id} 还没有源登记行：先在源段加一行（别名默认用连接 id）")
+        })?;
+
     // **策略层**：这个项目启用这类能力了吗？（字节有没有是另一件事，见引擎 `extensions`）
     //
     // 拦下不直接失败：给一个「启用并继续」——写的是项目的 `engine_extensions.policy`，
     // 写成功后立刻重走一遍挂载（能力层那时才会去 LOAD / 缺文件才 INSTALL）。
     if let Some((extension, label)) =
-        engine::duckdb::accel::AccelKind::federable_ability_of(&db_type)
+        engine::duckdb::accel::AccelKind::federable_ability_of(&row.data_type)
         && let Err(denied) = engine::duckdb::extensions::project_gate_by_extension(
-            project_root.as_deref(),
+            Some(root.as_path()),
             extension,
             label,
         )
@@ -150,24 +144,15 @@ pub fn mount_network_source_as(
         offer_enable_ability(shared, conn_id, denied, window, cx);
         return Err("本项目还没启用这个能力：已弹出「启用并继续」，启用后再点一次执行".to_string());
     }
-    let source = engine::duckdb::accel::AccelSource::new(conn_id, &db_type, &url)
-        .map_err(|reason| reason.to_string())?;
-    // 会话 owner：面板**自己的一条会话**（口径 11 第②条"每个 SQL 编辑器 + 数据面板 = 一条会话"），
-    // 固定 `data_objects`。它不去追当前聚焦文档的 id——编辑器与面板之间的临时表共享靠
-    // 实例资源（`memory.rds_tmp`），不靠共用一条会话（见 `resource-session-model.md` §5.2）。
-    let mounted = match wanted {
-        Some(name) => {
-            engine::duckdb::accel::ensure_on_instance_as(&source, "data_objects", name)
-        }
-        None => engine::duckdb::accel::ensure_on_instance(&source, "data_objects"),
-    };
-    match mounted {
-        Ok((_session, alias)) => {
-            refresh(shared, cx);
-            Ok(alias)
-        }
-        Err(reason) => Err(crate::services::source_errors::explain("挂载失败", &reason)),
-    }
+
+    let outcome = engine::duckdb::federation::attach_mount::mount_connection(
+        engine::duckdb::federation::attach_mount::DATA_OBJECTS_OWNER,
+        "数据面板",
+        conn_id,
+    );
+    // 失败也要刷：源层图标第三态（红）读的就是刚写进去的那句失败原话
+    refresh(shared, cx);
+    outcome
 }
 
 /// 策略层拒绝后的「拦一下 + 一键启用」对话框。
@@ -555,15 +540,23 @@ pub fn open_rename_temp_dialog(
 ///
 /// 「有值即登记」的落点（用户口径 2026-11-26）：连接开关有值 = 它能被 DuckDB 直连，
 /// 项目登记表里就必须有它（同期把别名写回 `connections.analysis_alias`，两侧同一笔事务）；
-/// 调用方（面板「加源」/ 右键「登记为项目源」）共用这一处，免得两个入口各写一套、别名分配各挤一次。
+/// 调用方（加源向导 / 右键「登记为项目源」）共用这一处，免得两个入口各写一套、别名分配各挤一次。
 ///
-/// 只登记**意图**，不顺手挂载：挂载是会话事实（见 [`mount_network_source`]）。
-pub(crate) fn ensure_registration(shared: &Shared, conn_id: &str, name: &str) -> Result<Option<String>, String> {
+/// `alias` 只在「这一行还不存在」时生效（加源向导第 2 步起的 catalog 名）：行已经在就原样
+/// 返回 `None`，不悄悄改写用户手工改过的那一行——改别名走登记页。
+///
+/// 只登记**意图**，不顺手挂载：挂载是运行态事实（见 [`mount_network_source`]）。
+pub(crate) fn ensure_registration(
+    shared: &Shared,
+    conn_id: &str,
+    name: &str,
+    alias: Option<&str>,
+) -> Result<Option<String>, String> {
     let root = shared
         .project_root()
         .ok_or_else(|| "还没有打开项目，登记不落在任何项目里".to_string())?;
     // 幂等 + 别名分配都在 engine 那一处（连接对话框保存也走它，两个入口不许各写一套）
-    engine::analysis::registration::ensure_conn_registered(&root, conn_id, name)
+    engine::analysis::registration::ensure_conn_registered_as(&root, conn_id, name, alias)
 }
 
 /// 加源第 2 步勾了「记住凭据」：把这条连接的凭据写进 `analysis_credentials`（051 之后唯一落点）。
@@ -685,58 +678,6 @@ fn keys_from_url(url: &str) -> Option<std::collections::BTreeMap<String, String>
         }
     }
     (!fields.is_empty()).then_some(fields)
-}
-
-/// 登记行指向的凭据 → `(驱动类型, 带口令的连接地址)`（没存 / 解不开 → `None`）。
-///
-/// 解不开不报错：密钥换了（换机器 / 换了数据目录）本来就只能回到「重新填凭据」，
-/// 让调用方拿着 `resolve_source_target` 的原错误去提示，比抛一句解密失败更有用。
-fn stored_target(conn_id: &str) -> Option<(String, String)> {
-    use engine::persistence::{attach_sources, credentials};
-
-    let root = engine::persistence::analysis_sources::current_project_root()?;
-    let db = engine::persistence::analysis_sources::open_in_project(&root).ok()?;
-    let alias = engine::persistence::analysis_sources::analysis_alias_of(&db, conn_id)
-        .or_else(|| {
-            engine::persistence::analysis_sources::list(&db)
-                .ok()?
-                .iter()
-                .find(|row| row.connection_id.as_deref() == Some(conn_id))
-                .map(|row| row.alias.clone())
-        })?;
-    let row = attach_sources::list(&db)
-        .ok()?
-        .into_iter()
-        .find(|row| row.alias == alias)?;
-    let cred_id = row.cred_id.clone()?;
-    let cred = credentials::find(&db, &cred_id).ok()??;
-    let keys = credentials::decode_keys(&cred.keys_enc).ok()?;
-    let fields = &keys.fields;
-    let host = fields.get("host")?;
-    let user = fields.get("user")?;
-    let password = fields.get("password")?;
-    let port = fields.get("port").cloned().unwrap_or_default();
-    let database = fields.get("database").or_else(|| fields.get("service_name"));
-
-    let authority = if port.is_empty() {
-        host.to_string()
-    } else {
-        format!("{host}:{port}")
-    };
-    let scheme = match row.data_type.as_str() {
-        "postgres" => "postgres",
-        "mysql" => "mysql",
-        "oracle" => "oracle",
-        other => other,
-    }
-    .to_string();
-    let tail = database
-        .map(|database| format!("/{database}"))
-        .unwrap_or_default();
-    Some((
-        row.data_type,
-        format!("{scheme}://{user}:{password}@{authority}{tail}"),
-    ))
 }
 
 /// 挂载 / 卸载 / 登记之后统一重取清单：面板与本视图都跟着新事实重排。

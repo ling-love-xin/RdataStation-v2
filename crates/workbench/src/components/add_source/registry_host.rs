@@ -22,7 +22,7 @@ use shared::i18n::tr;
 use super::registry_model::RegistryModel;
 use crate::panels::Shared;
 
-/// 登记表的 catalog 挂在面板这条会话上（与 `mount_network_source_as` 同一 owner）。
+/// 登记表的 catalog 挂在面板这条会话上（与 `mount_registered_source` 同一 owner）。
 pub const OWNER: &str = "data_objects";
 const LABEL: &str = "加源登记";
 

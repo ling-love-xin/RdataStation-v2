@@ -22,6 +22,22 @@ pub fn ensure_conn_registered(
     conn_id: &str,
     name: &str,
 ) -> Result<Option<String>, String> {
+    ensure_conn_registered_as(project_root, conn_id, name, None)
+}
+
+/// 同上，但允许调用方**指定别名**（加源向导第 2 步里用户起的 catalog 名）。
+///
+/// `wanted` 只影响「**这一行还不存在**」时分配出来的别名；行已经在 → 原样返回
+/// `None`（幂等，不悄悄改写用户手工改过的那一行——改别名走登记页）。
+///
+/// 撞名直接报错，不自动加序号：`AS <别名>` 是用户写 SQL 时背下来的标识符，
+/// 悄悄变成 `shop_2` 比报一句「已被占用」更难查。
+pub fn ensure_conn_registered_as(
+    project_root: &Path,
+    conn_id: &str,
+    name: &str,
+    wanted: Option<&str>,
+) -> Result<Option<String>, String> {
     let conn = crate::persistence::analysis_sources::open_in_project(project_root)
         .map_err(|error| format!("打开项目库失败：{error}"))?;
     // 判据换成登记行自带的来源连接（053）：**行在 = 已登记**，项目级与全局连接同一套。
@@ -46,10 +62,19 @@ pub fn ensure_conn_registered(
     let taken = crate::persistence::attach_sources::taken_aliases(&conn, None)
         .map_err(|error| format!("读已有别名失败：{error}"))?;
     // 别名缺省就是连接 id（唯一且稳定）；只有被手工登记行占了才退回按名字派生的旧规则。
-    let alias = if taken.iter().any(|existing| existing == conn_id) {
-        crate::duckdb::federation::registry::default_alias(name, &taken)
-    } else {
-        conn_id.to_string()
+    let alias = match wanted.map(str::trim).filter(|alias| !alias.is_empty()) {
+        Some(wanted) => {
+            if taken.iter().any(|existing| existing == wanted) {
+                return Err(format!(
+                    "别名「{wanted}」已被另一条源占用：换一个，或到登记页改那一行的名字"
+                ));
+            }
+            wanted.to_string()
+        }
+        None if taken.iter().any(|existing| existing == conn_id) => {
+            crate::duckdb::federation::registry::default_alias(name, &taken)
+        }
+        None => conn_id.to_string(),
     };
 
     // 与「加数据源」同一套规则，只是字段默认有值：AS 前就是这条连接的连接串。
@@ -500,6 +525,36 @@ mod tests {
             Some("P_conn_2"),
             "不变式：行在 ⇒ 标识有值"
         );
+    }
+
+    #[test]
+    fn a_wanted_alias_lands_on_the_row_and_a_taken_one_is_refused() {
+        let root = temp_root("wanted");
+        seed_connection(&root, "P_conn_3", "订单", None);
+        seed_connection(&root, "P_conn_4", "客户", None);
+
+        // 向导第 2 步起的 catalog 名 = 这一行的别名（不再另分配）
+        assert_eq!(
+            ensure_conn_registered_as(&root, "P_conn_3", "订单", Some("shop"))
+                .expect("按指定别名登记"),
+            Some("shop".to_string())
+        );
+        let saved = rows(&root);
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].alias, "shop");
+        assert_eq!(saved[0].conn_id.as_deref(), Some("P_conn_3"));
+        let conn = crate::persistence::analysis_sources::open_in_project(&root).expect("项目库");
+        assert_eq!(
+            crate::persistence::analysis_sources::analysis_alias_of(&conn, "P_conn_3").as_deref(),
+            Some("shop"),
+            "标识也要跟着写，两侧同一份"
+        );
+
+        // 撞名不自动加序号：`AS shop` 是用户写进 SQL 的标识符，悄悄变成 shop_2 更难查
+        let err = ensure_conn_registered_as(&root, "P_conn_4", "客户", Some("shop"))
+            .expect_err("别名已被占用");
+        assert!(err.contains("shop"), "{err}");
+        assert_eq!(rows(&root).len(), 1, "被拒时不能落下第二行");
     }
 
     #[test]

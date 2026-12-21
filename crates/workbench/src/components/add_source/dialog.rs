@@ -3569,25 +3569,26 @@ fn run_now(
 
     match (kind, db) {
         (Some(SourceKind::Database), Some(db)) => {
-            match crate::components::data_objects_load::mount_network_source_as(
+            // 顺序是「先落登记行，再按登记行挂」：别名（向导第 2 步起的 catalog 名）是登记行
+            // 的一格，挂载只读登记行 + 凭据——同一别名不能有第二套参数。
+            if let Err(reason) = crate::components::data_objects_load::ensure_registration(
                 shared,
                 &db.conn_id,
+                &db.conn_label,
                 Some(&db.alias),
-                cx,
+            ) {
+                state.borrow_mut().finish_run(false, reason, Vec::new(), None);
+                shared.notify_host(cx);
+                return;
+            }
+            match crate::components::data_objects_load::mount_registered_source(
+                shared,
+                &db.conn_id,
                 window,
+                cx,
             ) {
                 Ok(alias) => {
-                    // 铁律 #2（v4）：库源**源定义恒持久**——挂上了就一定有登记行，
-                    // 「会话级」只指凭据不落盘，不表示这条源只活到退出。
-                    // 幂等写；写失败不推翻挂载（挂载已是既成事实，登记下次能补）。
-                    if let Err(reason) = crate::components::data_objects_load::ensure_registration(
-                        shared,
-                        &db.conn_id,
-                        &db.conn_label,
-                    ) {
-                        shared.say_error(format!("已挂载，但登记没写成：{reason}"), cx);
-                    }
-                    // 凭据勾选：登记行在上一句才保证存在，所以写在这里、且失败不推翻挂载。
+                    // 凭据勾选：登记行在上一步才保证存在，所以写在这里、且失败不推翻挂载。
                     if let Err(reason) = crate::components::data_objects_load::remember_source_secret(
                         shared,
                         &db.conn_id,
