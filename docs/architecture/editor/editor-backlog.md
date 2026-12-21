@@ -1981,3 +1981,85 @@ P3 余项 consumer 文本（`01fe06f9`）——38 条路径 + 71 条 `path::symb
 | --- | --- | --- | --- |
 | `05ca60e8` | 布局锁定真正落 Dock | 2026-10 排查"分割线不能拖动"时把 render 里 `Settings → Shared → DockArea::set_locked` 整块注释了，锁按钮与设置项此后只改图标/存档。核实 `set_locked` 同值早退、文档写明 "Resizing stays available"，注释掉它不是解药。改为值变了才落，并记 `applied_layout_locked`（放 `WorkbenchView` 私有字段，不进 `Shared` 白名单） | `layout_lock_sync.rs` 1 条（两帧同步）+ `ui_contract.rs` 契约 16（守住那行别再被注释）；10 + 1 绿 |
 | `01fe06f9` | P3 consumer 全量订正 | 路径存在 + 符号在该文件两条口径扫 entries：`grid.rs` → `grid/{header,cell,status}.rs`、`view.rs` → `view/{render,workspace,actions}.rs`、`insight/src/view/set.rs` → `workspace/view/set.rs`、`duckdb_host.rs` 不存在的整条改真实链、`render_grid`/`insight_full_confirm_requested` 旧符号改现名（连带 `grid/delegate.rs` 注释） | 复核脚本 0 缺失 / 0 问题；`cargo test -p rds-settings --lib` 61 绿 |
+
+## 20. 第七轮：代码复核（2026-12-21，vendor 0.13.0 + 工具栏画法三态落库之后）
+
+本节**只写与 §19 不同的部分**：已闭合项（`edit.format` / `result.export` + `has_result` /
+`editor.show_line_numbers` / 折叠态落盘 / `env_timeout_ms` / Python 降档）不再复述，
+§19 里仍成立的项按"现在是第几档"重排。方法同 §19.0（标签→处理器全表、生产引用计数、consumer 文本反查），
+原始命中落 `.rds/tmp/probe3.txt` … `probe18.txt`。
+
+### 20.1 新发现（P0）：结果区「定位到错误行」是唯一"点得着、完全没动静"的按钮
+
+整条链五段都在，断在计划层，且最后一环是**静默吞掉**：
+
+| 段 | 位置 | 现状 |
+| --- | --- | --- |
+| 按钮 | `result_panel/src/panel/render.rs:52-59`（`editor-result-error-locate`） | 有：错误卡存在 `location` 就摆按钮 |
+| 入队 | 同上 `:58` `queue.request(ResultRequest::LocateError, app)` | 有 |
+| 宿主交回 | `app/src/editor_result_actions.rs:999` `other => Some(other)` | 有（有意交回执行出口） |
+| 计划 | `app/src/editor_result_exec.rs:662` `_ => Plan::Unrouted` | **无分支** |
+| 消费 | `editor_gateway.rs:3852` → `editor_result_view.rs:1120` `Reply::Unrouted \| NoResult \| Failed(_) => {}` | **静默丢弃**，无 toast / 无状态栏提示 |
+
+后果与 `panel/dispatch.rs:34` 自己写的口径（「按了没反应比没有更糟」）直接冲突。
+两个修法二选一：①补处理器（`error_card.location` → 正文 `scroll_to_line` + 落光标 / 选中）；
+②把按钮摘掉，位置信息只留在卡面文案里。任务板 #11 只差这一条。
+
+### 20.2 更正 §19.1：`lsp.toggle` / `lsp.signature-help` 现在是"入口已置灰"，不是"按了没反应"
+
+- `PYTHON_PROFILE.lsp` 已由 `On { JEDI }` 降为 `Off`（`bab7420e`，`lang/registry.rs:148` 注释写明改回需驱动落地），
+  生产里**已无 `LspPolicy::On` 档**（SQL = `Builtin`，`lang/registry.rs:127`）。
+- 于是 `lsp_switchable()`（`panel/mod.rs:764` → `is_on()`）恒假 → 命令谓词置灰（`model/src/command.rs:497`），
+  工具栏 / 菜单 / 命令面板的「语言服务」都不亮；`set_lsp_ready`（`panel/mod.rs:791`）仍零生产调用，
+  `lsp_ready()` 恒假 → `editor.signature-help` 同灰。
+- 风险性质变了：**从"用户会撞上"变成"潜伏"**。一旦 LSP 驱动落地、档案写回 `On`，
+  `lsp.toggle` 立刻回到 `Route::Host` → `editor_gateway.rs` 无分支 → `workbench/src/view/workspace.rs:700`
+  `_ => tracing::debug!(tag, "文档命令未接线")` 的静默路径（内核 LSP 槽位也没有 signature help）。
+- 建议：这两条并入"接 LSP 驱动"那一刀，并在同一刀里加守卫——**档案出现 `On` 档就必须有宿主处理器**，
+  否则用例失败。单独立刀没有用户可见收益。
+
+### 20.3 新发现（P1）：`.rdsnote` 的 JSON 形态（v1 / v2）没有任何读写接线
+
+`editor/model/src/cell.rs` 定义得相当完整（`CellFile` / `NoteSessionFile` / `NOTEBOOK_VERSION` /
+`parse`（v1 迁移）/ `to_json` / 「本地进程执行源不可持久化」的拒绝），但：
+
+- 生产零调用：`rg 'cell::parse|to_json'` 在 `crates` 内只剩 `editor/model/tests/cell_note.rs` 与
+  `editor/model/tests/public_surface.rs`；`editor/ui/src/notebook/cell_card.rs` 只用到 `Cell` 类型。
+- 打开：`app/src/editor_adapter.rs:1125` 认 `.rdsnote` → `Preset::ANALYSIS.spec`（`Shape::Cells`），
+  但 `:1166` 把文件正文**原样**灌进视图；切分走 `cell_scan::scan`（按 `# %%` 分隔行）。
+- 保存：存的是正文（`# %%` 纯文本），不产出 `CellFile`。
+- 后果：真正的旧 JSON 笔记打开后是"一格的大 JSON 文本"，单元列表 / 逐格执行全部失效；
+  新格式（`# %%`）与 `cell.rs` 的 v2 JSON 是**两套并存且都没接**的格式。
+  `panel/view/mod.rs:1025` 的注释「解析/序列化留给 #16」是唯一的说明。
+- 按用户"旧数据不要"的口径，最省的收口是**删掉 `cell.rs` 的 JSON 形态**（留 `Cell` / `CellSpec` 给 UI），
+  打开遇到 JSON 正文时给一句明确提示（「这是旧版笔记格式，已按纯文本打开」）；若要保留格式，
+  就得在 `open` / `save` 两处真接线。现在是第三种状态。
+
+### 20.4 仍未闭合的清单（按用户可见度排序）
+
+| # | 项 | 现状（代码） | 卡点 |
+| --- | --- | --- | --- |
+| 1 | 错误卡「定位」按钮 | 见 20.1：`Plan::Unrouted` → 静默 | 二选一（补 / 摘） |
+| 2 | 工具栏布局非即时落库 | 布局只随会话快照写：`editor_gateway.rs:1448`（`snapshot_of` 里的 `encode()`），写盘时机由 `workbench/src/view/lifecycle.rs:619` `save_all_editor_sessions`（退出 / 关文档 / 切项目）触发；改完形态当场崩溃会丢 | 无（实现取舍，见 `toolbar-customize-unification.md` §21.5） |
+| 3 | `sql_format.format_on_save` 假开关 | 设置在册且未退出 UI（`entries/sql_format.rs:208-225`，`disabled: false`，consumer 自己写"未接线"）；`editor_gateway.rs` 全文搜不到 `modified` / `mtime`，保存链唯一命中是 `:3622` 一句注释 | 用户已定"先不接" |
+| 4 | `editor.default_tab_size` / `default_hard_tabs` / `default_line_ending` / `default_encoding` | `SettingsService::editor_defaults`（`settings/src/service/editor.rs:157`）零调用；新文档缩进 / 换行 / 编码由语言档案与 `fs` 的 `FileFormat` 决定 | 先裁"档案优先 or 设置优先"（`tests/panel_language.rs:86` 断言 SQL 默认 2 空格 = 档案口径，直接接会被档案覆盖） |
+| 5 | 外部改动三态 | `editor/services/src/fs/mod.rs:126 external_modified` 只有测试在调；`editor_gateway.rs` 保存路径无任何磁盘比对 → 别人改过磁盘后在这里保存直接覆盖 | 产品决定（覆盖 / 重载 / 取消，或先只提示） |
+| 6 | inlay | `body/mod.rs:715 set_inlay` 零生产者；`crates` 内 `inlay_hint_provider` 零命中。0.13.0 内核链路齐（`vendor/gpui-base/src/input/editor/lsp/inlay_hints.rs` + `input/base/element.rs` 绘制），缺 provider 实现与一个 setter（字段 `pub`，上游无 setter） | 自建 `body/inlay.rs`（"装成装饰"的老路）要不要下线，需一并裁决 |
+| 7 | 符号 / 重命名 / 变量浏览器 / `.ipynb` | `rename_params`（`services/src/lsp/client.rs:269`）仅测试调用；`variable_browser`、`.ipynb` 全 `crates/` 零命中 | M7-7-3 / M7-7-8 未开工（任务板 #15 / #16） |
+| 8 | 列级血缘面板 | `services/src/sql/lineage.rs:168/180` 只在同文件 `#[cfg(test)]` 与 `tests/`；生产走 `sql_lineage_cards` | 删入口 or 接面板 |
+| 9 | 脏区装饰层 | `Layer::Dirty` 有定义与层序（`body/decorations.rs:31`），`body/mod.rs:872` 注释「仍待接」；生产者 0（只有 `tests/body.rs`、`tests/overlays.rs`）→ 五层装饰的第五层空转 | 语义未定：相对磁盘差异 or 本会话改过的行 |
+| 10 | 状态栏「已折 N 块」 | `folded_count`（`body/mod.rs:843`）只有 `tests/panel_fold.rs` 在读；`chrome/status_bar.rs:320-540` 段清单无该项；折叠计数只出现在属性面板（`app/src/editor_meta_view.rs:164`） | C8 未拍板 |
+| 11 | 编辑器里没有 `Ctrl+G` | `app/src/editor_keys.rs:144` 只挂 `RESULT_GRID_CONTEXT`；编辑器上下文无同键，跳转框只能点状态栏 `Ln/Col`（`panel/view/status.rs:309`） | 无（补一行键位即可，需先确认内核未占用） |
+| 12 | quick_open 双份 | `editor/ui/src/quick_open.rs`、`editor/model/src/lang/quick_open.rs` 都 `pub mod` 但生产零调用（生产在 `workbench/src/quick_open/*`）；`ui_guard/tests/workspace_ui_contract.rs:228-232` 已登记为"待 M7 决定"的重复 | 删 or 并入工作台（涉及 `tests/public_surface.rs` 断言） |
+| 13 | 工具栏画法真机复验 | 画法三态 / `HeadOnly` 抑制行只在 headless 模型层与窗口级用例里验过（`toolbar-customize-unification.md` §21.5-2） | 按约定不擅自启动程序，等用户许可 |
+
+### 20.5 待拍板（新增两条，其余沿用 §19.9 / §18.4）
+
+1. **错误卡定位**：补处理器（跳到出错行 + 选中）还是摘按钮？
+2. **`.rdsnote` 的 JSON 形态**：删（留纯文本 + `# %%`）还是接（`open` / `save` 两处）？
+
+### 20.6 验证口径
+
+本轮是只读审计：只跑 `rg` / `git` / 读源码，未改代码、未跑构建；
+`git log` 现场核过（HEAD `56170974`，工作区 3 个他人会话在途文件：`editor_result_actions.rs`、
+`editor_result_analysis.rs`、`engine/src/analysis/result_set.rs`）。
