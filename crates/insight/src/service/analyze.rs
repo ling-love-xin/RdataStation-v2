@@ -95,6 +95,7 @@ impl InsightService {
         temp_table: &str,
         column: &str,
         source_label: Option<&str>,
+        sampling: Option<&crate::store::SnapshotSampling>,
     ) -> Result<HistoryView, CoreError> {
         let root = project_root.ok_or_else(no_project)?;
         let full = Self::get_column_insight_full(Some(root), temp_table, column)?;
@@ -108,6 +109,7 @@ impl InsightService {
             Some(&entity_source),
             Some(full.stats.total_count as i32),
             None,
+            sampling,
         ))?;
         // 读回历史**复用同一个库句柄**：DuckDB 在同一个进程里对同一份文件只允许一个实例，
         // 第二次 open 会报「文件已被占用」——那会表现成「快照写进去了，却提示保存失败」

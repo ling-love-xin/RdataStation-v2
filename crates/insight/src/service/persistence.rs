@@ -1,6 +1,6 @@
 use crate::model::types::ColumnInsightFull;
 use crate::model::{ColumnProfileView, SampleSource, TableProfileView};
-use crate::store::{InsightMetaStore, InsightStorage};
+use crate::store::{InsightMetaStore, InsightStorage, SnapshotSampling};
 use crate::{insight_engine, store};
 use shared::error::{CommonError, CoreError};
 
@@ -21,19 +21,36 @@ pub const SOURCE_SAMPLE_LIMIT: usize = 500;
 ///
 /// 落地顺序（同文档 A8）：源库扫描 → Arrow / JSON 进入引擎工作集 → 引擎内按口径采样
 /// → 洞察表；工作集（扫描结果）随即收掉，不留在会话里。
-/// 一次取数的结果：洞察表名 + 本次口径的说明（可能要告诉用户的事，D6）。
+/// 一次取数的结果：洞察表名 + 本次口径说明 + 采样身份（D6 / D7）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct SampleOutcome {
     /// 洞察表名（已登记，TTL / 上限管辖）
     pub table: String,
     /// 口径说明：自动档判定、百分比下限兜底等；没触发就是 `None`
     pub notice: Option<String>,
+    /// 采样身份（源行数 / 口径 / 种子 / 是否截断）：存快照时随元数据落库
+    pub sampling: crate::store::SnapshotSampling,
 }
 
 impl SampleOutcome {
     /// 没有需要说明的事（全量 / 用户明确给的行数）时用。
     pub fn without_notice(table: String) -> Self {
-        Self { table, notice: None }
+        Self {
+            table,
+            notice: None,
+            sampling: crate::store::SnapshotSampling::default(),
+        }
+    }
+}
+
+/// 采样身份的「口径」一栏（人话，与确认窗口、报告头同一套说法）。
+fn sampling_mode_label(config: &crate::model::ProbeConfig) -> String {
+    use crate::model::ProbeAmount;
+    match &config.amount {
+        ProbeAmount::Auto => "自动".to_string(),
+        ProbeAmount::Full => "全量".to_string(),
+        ProbeAmount::RowCount(n) => format!("前 {n} 行"),
+        ProbeAmount::Percent(p) => format!("{p}%"),
     }
 }
 
@@ -92,7 +109,20 @@ pub async fn sample_source_to_analysis_table_awaiting(
                 "source_sample",
                 &sql,
             )?;
-            Ok(SampleOutcome { table, notice })
+            // 文件 / 引擎内的数据本来就在本地，没有「传输截断」这回事（truncated = false）
+            let sampling = crate::store::SnapshotSampling {
+                source_rows: Some(rows),
+                sampled_rows: None,
+                bytes: None,
+                mode: Some(sampling_mode_label(config)),
+                seed: config.seed,
+                truncated: false,
+            };
+            Ok(SampleOutcome {
+                table,
+                notice,
+                sampling,
+            })
         }
     }
 }
@@ -596,6 +626,9 @@ async fn sample_from_connection(
     let mut accumulated: Option<shared::QueryResult> = None;
     // 「继续拉完」只答一次：之后再撞闸门（= 绝对硬上限）就停，不反复追问。
     let mut continue_answered = false;
+    // 是否**没取全**（D7）：撞硬上限、或在预算处选择「就到这里」都算——
+    // 这个标记要进快照，否则将来没人知道这份样本不代表全量。
+    let mut truncated = false;
 
     loop {
         if let Some(task) = task {
@@ -649,6 +682,8 @@ async fn sample_from_connection(
                 "[insight] 取数在 {start} 行处到达取数上限（{label}，原因 {stop:?}）：\
                  样本基于已取数据，不覆盖源表全部"
             );
+            // 「说不清」不算截断（不猜）；其余原因的停下都意味着没取全
+            truncated = stop != StopReason::Unstated;
             break;
         }
         let Some(task) = task else {
@@ -656,6 +691,7 @@ async fn sample_from_connection(
                 "[insight] 取数超过传输预算 {threshold_mb} MB（{label}）：无回答入口，\
                  按「就到这里」处理，已取 {start} 行"
             );
+            truncated = true;
             break;
         };
 
@@ -678,7 +714,10 @@ async fn sample_from_connection(
         };
         match decision {
             ContinueDecision::Cancel => return Err(fetch_cancelled(label, start)),
-            ContinueDecision::StopHere => break,
+            ContinueDecision::StopHere => {
+                truncated = true;
+                break;
+            }
             ContinueDecision::Continue => {
                 continue_answered = true;
                 // 「继续拉完」：不再按传输预算停，只受引擎的绝对硬上限约束
@@ -739,7 +778,18 @@ async fn sample_from_connection(
         tracing::warn!("[insight] 收扫描表 {scan_table} 失败：{e}");
     }
 
-    sampled.map(|table| SampleOutcome { table, notice })
+    sampled.map(|table| SampleOutcome {
+        table,
+        notice,
+        sampling: crate::store::SnapshotSampling {
+            source_rows: Some(rows),
+            sampled_rows: None,
+            bytes: None,
+            mode: Some(sampling_mode_label(config)),
+            seed: config.seed,
+            truncated,
+        },
+    })
 }
 
 /// 源目标的列画像：取样（或全量）→ 画像，返回**（样本表名, 视图）**。
@@ -796,6 +846,7 @@ pub async fn save_column_insight_snapshot(
     elapsed_ms: Option<i32>,
     insight_store: &InsightStorage,
     meta_store: &InsightMetaStore,
+    sampling: Option<&SnapshotSampling>,
 ) -> Result<(String, String), CoreError> {
     let parent_version_id = meta_store
         .get_latest_meta("column", &insight.stats.column_name)
@@ -845,6 +896,7 @@ pub async fn save_column_insight_snapshot(
             &version_id,
             parent_version_id.as_deref(),
             &checksum,
+            sampling,
         )
         .await
     {
@@ -958,6 +1010,17 @@ mod tests {
     ///
     /// `RowCount + Reservoir` 以前被静默当成 `LIMIT`（`sample_mode` 是死字段），
     /// 现在必须真的走随机采样；`Percent` 保留比例随机语义，但跌破 100 行下限要**说**。
+    #[test]
+    fn sampling_mode_label_matches_what_the_dialog_says() {
+        // 历史列表 / 快照元数据里的「口径」一栏必须与确认窗口同一套说法，
+        // 否则同一个动作在两处叫两个名字，用户没法对上账。
+        let label = |amount| sampling_mode_label(&config(amount, ProbeColumns::All, None, None));
+        assert_eq!(label(ProbeAmount::Auto), "自动");
+        assert_eq!(label(ProbeAmount::Full), "全量");
+        assert_eq!(label(ProbeAmount::RowCount(500)), "前 500 行");
+        assert_eq!(label(ProbeAmount::Percent(10.0)), "10%");
+    }
+
     #[test]
     fn plan_engine_sample_covers_amount_mode_and_rows() {
         let with = |amount: ProbeAmount, mode: ProbeSampleMode, seed: Option<u64>, rows: u64| {

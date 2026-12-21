@@ -31,6 +31,71 @@ pub struct InsightSnapshotMeta {
     pub parent_version_id: Option<String>,
     pub checksum: String,
     pub created_at: Option<String>,
+    /// 进引擎前源数据的行数（D7；旧快照为 `None`）
+    pub source_rows: Option<i64>,
+    /// 实际落进洞察表的行数（D7）
+    pub sampled_rows: Option<i64>,
+    /// 本次取数传输字节（源库路径为实取；文件路径拿不到就是 `None`）
+    pub sample_bytes: Option<i64>,
+    /// 取数口径人话（全量 / 前 N 行 / 百分比 / 自动）
+    pub sample_mode: Option<String>,
+    /// reservoir 种子（没配就是 `None`）
+    pub sample_seed: Option<i64>,
+    /// 这次取数是否被预算 / 硬上限截断过（样本不代表全量）
+    pub sample_truncated: Option<bool>,
+}
+
+/// 一次取数的**采样身份**（D7）：这份快照的样本是怎么来的。
+///
+/// 为什么必须落库：快照存的是「结论」，结论基于什么样本是它的一部分——
+/// 三个月后回看历史时，`10%` 的样本和全量样本不能长得一样。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SnapshotSampling {
+    pub source_rows: Option<u64>,
+    pub sampled_rows: Option<u64>,
+    pub bytes: Option<u64>,
+    /// 人话口径（与确认窗口、报告头用的是同一套说法）
+    pub mode: Option<String>,
+    pub seed: Option<u64>,
+    pub truncated: bool,
+}
+
+impl SnapshotSampling {
+    /// 历史列表里挂的一行说明（拿不到的关键项就省掉，不编 0）。
+    ///
+    /// 形如：`源 120,000 行 → 样本 10,000 行 · 自动（超出取 1 万行） · 种子 7 · 已截断`
+    pub fn describe(&self) -> String {
+        let num = |n: u64| {
+            let digits = n.to_string();
+            let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+            for (i, ch) in digits.chars().enumerate() {
+                if i > 0 && (digits.len() - i) % 3 == 0 {
+                    out.push(',');
+                }
+                out.push(ch);
+            }
+            out
+        };
+        let mut parts: Vec<String> = Vec::new();
+        match (self.source_rows, self.sampled_rows) {
+            (Some(src), Some(dst)) if src != dst => {
+                parts.push(format!("源 {} 行 → 样本 {} 行", num(src), num(dst)))
+            }
+            (_, Some(dst)) => parts.push(format!("样本 {} 行", num(dst))),
+            (Some(src), None) => parts.push(format!("源 {} 行", num(src))),
+            (None, None) => {}
+        }
+        if let Some(mode) = self.mode.as_deref().filter(|m| !m.is_empty()) {
+            parts.push(mode.to_string());
+        }
+        if let Some(seed) = self.seed {
+            parts.push(format!("种子 {seed}"));
+        }
+        if self.truncated {
+            parts.push("已截断".to_string());
+        }
+        parts.join(" · ")
+    }
 }
 
 pub struct InsightMetaStore {
@@ -43,6 +108,9 @@ impl InsightMetaStore {
     }
 
     /// 保存洞察快照元数据
+    ///
+    /// `sampling` 是本次取数的采样身份（D7）：旧调用方传 `None`，各列留空——
+    /// 界面读不到就不显示，不编一个「全量」出来。
     #[allow(clippy::too_many_arguments)]
     pub async fn save_meta(
         &self,
@@ -55,13 +123,15 @@ impl InsightMetaStore {
         version_id: &str,
         parent_version_id: Option<&str>,
         checksum: &str,
+        sampling: Option<&SnapshotSampling>,
     ) -> Result<String, CoreError> {
         let id = Uuid::new_v4().to_string();
         let conn = self.sqlite_pool.acquire().await?;
 
+        let to_i64 = |v: Option<u64>| v.map(|n| n.min(i64::MAX as u64) as i64);
         conn.inner()?.execute(
-            "INSERT INTO insight_snapshots (id, entity_type, entity_name, entity_source, snapshot_id, row_count, elapsed_ms, version_id, parent_version_id, checksum)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO insight_snapshots (id, entity_type, entity_name, entity_source, snapshot_id, row_count, elapsed_ms, version_id, parent_version_id, checksum, source_rows, sampled_rows, sample_bytes, sample_mode, sample_seed, sample_truncated)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             rusqlite::params![
                 &id,
                 entity_type,
@@ -73,6 +143,12 @@ impl InsightMetaStore {
                 version_id,
                 &parent_version_id.map(|s| s.to_string()),
                 checksum,
+                to_i64(sampling.and_then(|s| s.source_rows)),
+                to_i64(sampling.and_then(|s| s.sampled_rows)),
+                to_i64(sampling.and_then(|s| s.bytes)),
+                sampling.and_then(|s| s.mode.clone()),
+                to_i64(sampling.and_then(|s| s.seed)),
+                sampling.map(|s| if s.truncated { 1i64 } else { 0i64 }),
             ],
         ).map_err(|e| CoreError::storage(StorageError::Persistence {
             store: "sqlite".to_string(),
@@ -92,7 +168,7 @@ impl InsightMetaStore {
         let conn = self.sqlite_pool.acquire().await?;
 
         let result = conn.inner()?.query_row(
-            "SELECT id, entity_type, entity_name, entity_source, snapshot_id, row_count, elapsed_ms, version_id, parent_version_id, checksum, created_at
+            "SELECT id, entity_type, entity_name, entity_source, snapshot_id, row_count, elapsed_ms, version_id, parent_version_id, checksum, created_at, source_rows, sampled_rows, sample_bytes, sample_mode, sample_seed, sample_truncated
              FROM insight_snapshots WHERE entity_type = ?1 AND entity_name = ?2 ORDER BY created_at DESC, rowid DESC LIMIT 1",
             rusqlite::params![entity_type, entity_name],
             |row| {
@@ -108,6 +184,12 @@ impl InsightMetaStore {
                     parent_version_id: row.get(8)?,
                     checksum: row.get(9)?,
                     created_at: row.get(10)?,
+                    source_rows: row.get(11)?,
+                    sampled_rows: row.get(12)?,
+                    sample_bytes: row.get(13)?,
+                    sample_mode: row.get(14)?,
+                    sample_seed: row.get(15)?,
+                    sample_truncated: row.get::<_, Option<i64>>(16)?.map(|v| v != 0),
                 })
             },
         );
@@ -134,7 +216,7 @@ impl InsightMetaStore {
         let limit_val = limit.unwrap_or(20) as i32;
 
         let mut stmt = conn.inner()?.prepare(
-            "SELECT id, entity_type, entity_name, entity_source, snapshot_id, row_count, elapsed_ms, version_id, parent_version_id, checksum, created_at
+            "SELECT id, entity_type, entity_name, entity_source, snapshot_id, row_count, elapsed_ms, version_id, parent_version_id, checksum, created_at, source_rows, sampled_rows, sample_bytes, sample_mode, sample_seed, sample_truncated
              FROM insight_snapshots WHERE entity_type = ?1 AND entity_name = ?2 ORDER BY created_at DESC, rowid DESC LIMIT ?3"
         ).map_err(|e| CoreError::storage(StorageError::Persistence {
             store: "sqlite".to_string(),
@@ -158,6 +240,12 @@ impl InsightMetaStore {
                         parent_version_id: row.get(8)?,
                         checksum: row.get(9)?,
                         created_at: row.get(10)?,
+                        source_rows: row.get(11)?,
+                        sampled_rows: row.get(12)?,
+                        sample_bytes: row.get(13)?,
+                        sample_mode: row.get(14)?,
+                        sample_seed: row.get(15)?,
+                        sample_truncated: row.get::<_, Option<i64>>(16)?.map(|v| v != 0),
                     })
                 },
             )
@@ -189,7 +277,7 @@ impl InsightMetaStore {
         let conn = self.sqlite_pool.acquire().await?;
 
         let result = conn.inner()?.query_row(
-            "SELECT id, entity_type, entity_name, entity_source, snapshot_id, row_count, elapsed_ms, version_id, parent_version_id, checksum, created_at
+            "SELECT id, entity_type, entity_name, entity_source, snapshot_id, row_count, elapsed_ms, version_id, parent_version_id, checksum, created_at, source_rows, sampled_rows, sample_bytes, sample_mode, sample_seed, sample_truncated
              FROM insight_snapshots WHERE version_id = ?1",
             rusqlite::params![version_id],
             |row| {
@@ -205,6 +293,12 @@ impl InsightMetaStore {
                     parent_version_id: row.get(8)?,
                     checksum: row.get(9)?,
                     created_at: row.get(10)?,
+                    source_rows: row.get(11)?,
+                    sampled_rows: row.get(12)?,
+                    sample_bytes: row.get(13)?,
+                    sample_mode: row.get(14)?,
+                    sample_seed: row.get(15)?,
+                    sample_truncated: row.get::<_, Option<i64>>(16)?.map(|v| v != 0),
                 })
             },
         );
@@ -322,5 +416,59 @@ impl InsightMetaStore {
             })?;
 
         Ok(deleted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SnapshotSampling;
+
+    fn sampling(
+        source_rows: Option<u64>,
+        sampled_rows: Option<u64>,
+        mode: Option<&str>,
+        seed: Option<u64>,
+        truncated: bool,
+    ) -> SnapshotSampling {
+        SnapshotSampling {
+            source_rows,
+            sampled_rows,
+            bytes: None,
+            mode: mode.map(str::to_string),
+            seed,
+            truncated,
+        }
+    }
+
+    #[test]
+    fn describe_says_both_sides_and_mode() {
+        let s = sampling(Some(120_000), Some(10_000), Some("自动"), Some(7), false);
+        assert_eq!(s.describe(), "源 120,000 行 → 样本 10,000 行 · 自动 · 种子 7");
+    }
+
+    #[test]
+    fn describe_marks_truncation() {
+        // 「就到这里」/ 撞硬上限：样本不代表全量，这一条必须留在历史里
+        let s = sampling(Some(210_000), Some(180_000), Some("50 MB 处停下"), None, true);
+        assert_eq!(
+            s.describe(),
+            "源 210,000 行 → 样本 180,000 行 · 50 MB 处停下 · 已截断"
+        );
+    }
+
+    #[test]
+    fn describe_omits_unknown_instead_of_zero() {
+        // 没有的东西不许编：全空就是空串（界面据此整行不渲染）
+        assert_eq!(sampling(None, None, None, None, false).describe(), "");
+        // 只知源行数（全量取完，没采样）
+        assert_eq!(
+            sampling(Some(999), None, Some("全量"), None, false).describe(),
+            "源 999 行 · 全量"
+        );
+        // 空口径字符串当没有
+        assert_eq!(
+            sampling(None, Some(1_000), Some(""), Some(0), false).describe(),
+            "样本 1,000 行 · 种子 0"
+        );
     }
 }

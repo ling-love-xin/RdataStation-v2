@@ -494,7 +494,33 @@ fn history_view_of(
     entries: Vec<crate::store::InsightVersionEntry>,
 ) -> HistoryView {
     let stats = block_on(stores.storage.columns.get_storage_stats()).ok();
-    HistoryView::from_entries(column, &entries, stats.as_ref())
+    let mut view = HistoryView::from_entries(column, &entries, stats.as_ref());
+    // 采样身份在元数据表（D7）：读失败只是这几行没有身份说明，不影响列表本身
+    let sampling = block_on(stores.meta.get_history_meta(
+        "column",
+        column,
+        Some(crate::service::HISTORY_PAGE_SIZE),
+    ))
+    .map(|metas| {
+        metas
+            .into_iter()
+            .filter_map(|meta| {
+                let sampling = crate::store::SnapshotSampling {
+                    source_rows: meta.source_rows.map(|v| v.max(0) as u64),
+                    sampled_rows: meta.sampled_rows.map(|v| v.max(0) as u64),
+                    bytes: meta.sample_bytes.map(|v| v.max(0) as u64),
+                    mode: meta.sample_mode,
+                    seed: meta.sample_seed.map(|v| v.max(0) as u64),
+                    truncated: meta.sample_truncated.unwrap_or(false),
+                };
+                let text = sampling.describe();
+                (!text.is_empty()).then_some((meta.version_id, text))
+            })
+            .collect::<std::collections::HashMap<_, _>>()
+    })
+    .unwrap_or_default();
+    view.attach_sampling(&sampling);
+    view
 }
 
 /// 规则参数 → 实际取值。

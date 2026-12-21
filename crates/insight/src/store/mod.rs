@@ -39,7 +39,7 @@ pub use body::{
     InsightColumnStore, InsightSchemaReportStore, InsightStorage, InsightStorageStats,
     InsightTableReportStore, InsightVersionEntry, snapshot_checksum,
 };
-pub use meta::{InsightMetaStore, InsightSnapshotMeta};
+pub use meta::{InsightMetaStore, InsightSnapshotMeta, SnapshotSampling};
 
 use std::path::Path;
 
@@ -97,6 +97,7 @@ impl ProjectInsightStores {
         entity_source: Option<&str>,
         row_count: Option<i32>,
         elapsed_ms: Option<i32>,
+        sampling: Option<&SnapshotSampling>,
     ) -> Result<(String, String), CoreError> {
         let column_name = insight.stats.column_name.clone();
 
@@ -132,6 +133,7 @@ impl ProjectInsightStores {
                 &version_id,
                 parent_version_id.as_deref(),
                 &checksum,
+                sampling,
             )
             .await
         {
@@ -237,6 +239,7 @@ mod tests {
                 Some("conn=c1,db=analytics"),
                 Some(10_000),
                 Some(42),
+                None,
             )
             .await?;
         assert!(!snapshot_id.is_empty(), "应返回 snapshot_id");
@@ -277,12 +280,12 @@ mod tests {
 
         let first = sample_insight("amount");
         let (_, first_version) = stores
-            .save_column_snapshot(&first, None, None, None)
+            .save_column_snapshot(&first, None, None, None, None)
             .await?;
 
         let second = sample_insight("amount");
         let (_, second_version) = stores
-            .save_column_snapshot(&second, None, None, None)
+            .save_column_snapshot(&second, None, None, None, None)
             .await?;
         assert_ne!(first_version, second_version, "两次保存应是不同版本");
 
@@ -395,10 +398,10 @@ mod tests {
         let stores = ProjectInsightStores::from_project_db(&db);
 
         stores
-            .save_column_snapshot(&sample_insight("amount"), None, None, None)
+            .save_column_snapshot(&sample_insight("amount"), None, None, None, None)
             .await?;
         stores
-            .save_column_snapshot(&sample_insight("amount"), None, None, None)
+            .save_column_snapshot(&sample_insight("amount"), None, None, None, None)
             .await?;
         backdate(&db, 40).await;
 
@@ -427,7 +430,7 @@ mod tests {
 
         // 新写的版本不受 30 天档影响（闸是时间，不是条数）
         stores
-            .save_column_snapshot(&sample_insight("amount"), None, None, None)
+            .save_column_snapshot(&sample_insight("amount"), None, None, None, None)
             .await?;
         let (body, meta) =
             crate::service::cleanup_old_insight_snapshots(30, &stores.storage, &stores.meta)
