@@ -51,8 +51,11 @@ impl RowSource {
         }
     }
 
-    /// 单格 typed 估算字节（`CellValue` 实测 32 B，见设计稿 §10 D1a-2 策略 1）
-    pub const CELL_ESTIMATE_BYTES: usize = 32;
+    /// 单格 typed 估算字节（`CellValue` 结构体 32 B；文本 / 内联二进制的**堆字节另计**）
+    ///
+    /// 常量本体在 [`super::rows::CELL_ESTIMATE_BYTES`]（估算由 `Rows` 就地累加维护，
+    /// 见 [`Rows::estimated_bytes`]）；这里保留同名入口是外部测试与导出侧的历史读法。
+    pub const CELL_ESTIMATE_BYTES: usize = super::rows::CELL_ESTIMATE_BYTES;
 
     /// 落表切换阈值：**已抓行的 typed 估算字节** 96 MiB（按字节切，不按行数）
     pub const SPILL_THRESHOLD_BYTES: usize = 96 * 1024 * 1024;
@@ -65,8 +68,9 @@ impl RowSource {
     /// 返回 `(来源, 降级原因)`：`None` = 正常（要么没超阈值、要么落表成功）；
     /// `Some(原因)` = 想落表但失败了——结果集仍然可用，调用方只需在状态栏提示。
     ///
-    /// 口径（设计稿 §10 D1a-2 策略 1/2）：
-    /// - 估算 = `行数 × 列数 × 32 B`，不做逐格实测（那是 O(全量) 的额外遍历）；
+    /// 口径（设计稿 §10 D1a-2 策略 1/2，S5 起修正估算）：
+    /// - 估算 = `格数 × 32 B` + 文本 / 内联二进制的堆长度（[`Rows::estimated_bytes`]，
+    ///   由 `Rows` 就地增量维护；旧口径只有 `行×列×32`，含文本的结果会低报数倍）；
     /// - 落表是**优化手段**而不是正确性前提：磁盘满 / 扩展缺失都回退内存，不把结果集变成错误。
     pub fn for_entry(
         rows: Rows,
@@ -85,11 +89,12 @@ impl RowSource {
         owner: &str,
         limit: usize,
     ) -> (Self, Option<String>) {
-        let estimate = rows
-            .len()
-            .saturating_mul(columns.len())
-            .saturating_mul(Self::CELL_ESTIMATE_BYTES);
+        let estimate = rows.estimated_bytes();
         if estimate <= limit {
+            return (Self::Memory(rows), None);
+        }
+        // 没有列 / 类型没补齐：不建表（没有列名就建不出表，空类型会退成全 VARCHAR）
+        if columns.is_empty() || columns.len() != types.len() {
             return (Self::Memory(rows), None);
         }
         let revision = rows.revision();
@@ -252,13 +257,60 @@ impl RowSource {
 
     /// 追加一段（「取下一段」的落点）：内存档推新页，落表档灌表。
     ///
+    /// 【K10a 惰性切档】内存档在追加后**就地判预算**：越过 [`Self::SPILL_THRESHOLD_BYTES`]
+    /// 就把整份灌进本地表并切成落表档。为什么必须在这里判：续取是「500 行一段」累起来的，
+    /// 首屏可能只有几十 KiB，续取几百段后早已过阈值，而收尾口（[`Self::for_entry`] 与
+    /// 执行侧的 `spill_if_large`）每次执行只跑一次——旧实现在续取这条路线上永远不切档，
+    /// 结果集会把内存一路撑到全量。
+    ///
+    /// `columns` / `types` / `owner` 只在**切档那一刻**用到（建表要列与归属）；落表档的追加
+    /// 不用它们（表早已建好）。`types` 与 `columns` 不等长时**不切档**：那是列类型还没补齐
+    /// （文本回执的历史形态），按空类型建表会把整份写成 VARCHAR——等下一段再判。
+    ///
     /// 失败时**不接半段**：落表档中途失败会留下一部分已灌的行，这里先把 `len` 推进到
     /// 已成功灌入的行数再返回错误，调用方据 `len` 与 `has_more` 决定是否重试。
-    pub fn append(&mut self, rows: Rows) -> Result<(), CoreError> {
+    ///
+    /// 返回值：`Ok(None)` = 正常；`Ok(Some(原因))` = 想切档但失败（内存档照旧可用，
+    /// 调用方把它挂到状态栏）；`Err` = 落表档追加失败。
+    pub fn append(
+        &mut self,
+        rows: Rows,
+        columns: &[String],
+        types: &[String],
+        owner: &str,
+    ) -> Result<Option<String>, CoreError> {
+        self.append_with_limit(rows, columns, types, owner, Self::SPILL_THRESHOLD_BYTES)
+    }
+
+    /// 阈值可注入版（测试：不造 96 MiB 数据也能走到切档分支）
+    pub(crate) fn append_with_limit(
+        &mut self,
+        rows: Rows,
+        columns: &[String],
+        types: &[String],
+        owner: &str,
+        limit: usize,
+    ) -> Result<Option<String>, CoreError> {
         match self {
             Self::Memory(existing) => {
                 existing.append_rows(rows);
-                Ok(())
+                if existing.estimated_bytes() <= limit {
+                    return Ok(None);
+                }
+                // 没有列 / 类型没补齐：这一段的形状还不允许建表，等下一段再判
+                if columns.is_empty() || columns.len() != types.len() {
+                    return Ok(None);
+                }
+                let len = existing.len();
+                let revision = existing.revision();
+                match Self::spill_rows(existing, columns, types, owner) {
+                    Ok(spill) => {
+                        *self = Self::spilled(spill, len, revision);
+                        Ok(None)
+                    }
+                    // 失败保持内存档：行还在，结果集照旧可读；原因如实回给调用方
+                    Err(reason) => Ok(Some(reason)),
+                }
             }
             Self::Spill {
                 spill,
@@ -280,7 +332,7 @@ impl RowSource {
                 }
                 *len += added;
                 *revision = revision.wrapping_add(1);
-                Ok(())
+                Ok(None)
             }
         }
     }
@@ -613,6 +665,93 @@ mod tests {
         let error = RowSource::spill_rows(&rows_of(5), &[], &[], "test").expect_err("空列失败");
         assert!(error.contains("未落盘"), "降级文案要能被状态栏直接用：{error}");
         assert_eq!(error, "大结果未落盘：没有列可建表");
+    }
+
+    /// 【S5】估算必须含**文本堆字节**：同样行数，长文本该落表、短文本不该
+    ///
+    /// 旧口径 `行 × 列 × 32` 下两条都在阈内（320 B），长文本那份 620 B 的真实占用被低报近一半；
+    /// 列少时更夸张（一格 4 KB 文本按 32 B 算）。
+    #[test]
+    fn text_heap_bytes_decide_the_spill_threshold() {
+        let columns = vec!["v".to_string()];
+        let types = vec!["TEXT".to_string()];
+        let short: Rows = (0..10)
+            .map(|_| vec![CellValue::Text("a".to_string())])
+            .collect::<Vec<_>>()
+            .into();
+        let long: Rows = (0..10)
+            .map(|_| vec![CellValue::Text("长".repeat(100))])
+            .collect::<Vec<_>>()
+            .into();
+        // 10 格 × 32 = 320 B 底座；短文本堆 10 B → 330；长文本堆 300 B → 620
+        let limit = 500;
+        let (source, reason) = RowSource::for_entry_with_limit(short, &columns, &types, "test", limit);
+        assert!(!source.is_spilled(), "短文本没到阈值");
+        assert_eq!(reason, None);
+        let (source, reason) = RowSource::for_entry_with_limit(long, &columns, &types, "test", limit);
+        assert!(
+            source.is_spilled(),
+            "长文本的超额堆字节必须计入（旧口径只有 320 B，会判成没超）"
+        );
+        assert_eq!(reason, None);
+    }
+
+    /// 【K10a】内存档越预算**就地切档**：追加后整份进表，Rust 侧只剩窗口
+    #[test]
+    fn append_crossing_the_limit_switches_to_spill() {
+        let columns: Vec<String> = ["id", "name", "half"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        let types: Vec<String> = ["BIGINT", "VARCHAR", "DOUBLE"]
+            .iter()
+            .map(|ty| (*ty).to_string())
+            .collect();
+        let mut source = RowSource::memory(rows_of(600));
+        // 阈值给 1 B：第一次追加就必超
+        let reason = source
+            .append_with_limit(rows_of(100), &columns, &types, "test", 1)
+            .expect("追加不该失败");
+        assert_eq!(reason, None, "切档成功就没有降级原因");
+        assert!(source.is_spilled(), "越预算必须切档（旧实现续取永远不切）");
+        assert!(source.memory_rows().is_none(), "切档后 Rust 侧不留全量");
+        assert_eq!(source.len(), 700);
+
+        // 跨段边界的内容连续（前段 600 行 + 后段 100 行）
+        let window = source.window(0, source.len()).expect("整段窗口");
+        assert_eq!(window.len(), 700, "切档后整份都在表里");
+        assert_eq!(window[0][0], CellValue::Int(0));
+        assert_eq!(window[599][0], CellValue::Int(599), "段边界内容不丢不错");
+        assert_eq!(window[699][0], CellValue::Int(99), "后段按原序接在后面");
+    }
+
+    /// 【K10a】列类型没补齐（只有文本行回执的历史形态）时**不急着建表**：
+    /// 按空类型建表会把 DECIMAL / 时间 / BLOB 永久写成文本；等类型到了下一次追加再切
+    #[test]
+    fn append_without_types_keeps_memory_until_types_arrive() {
+        let columns: Vec<String> = ["id", "name", "half"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        let mut source = RowSource::memory(rows_of(10));
+        let reason = source
+            .append_with_limit(rows_of(10), &columns, &[], "test", 1)
+            .expect("追加不该失败");
+        assert_eq!(reason, None);
+        assert!(!source.is_spilled(), "没有列类型就不建表");
+        assert_eq!(source.len(), 20);
+
+        // 类型补齐后（下一次追加）就切档
+        let types: Vec<String> = ["BIGINT", "VARCHAR", "DOUBLE"]
+            .iter()
+            .map(|ty| (*ty).to_string())
+            .collect();
+        let reason = source
+            .append_with_limit(Rows::empty(), &columns, &types, "test", 1)
+            .expect("追加不该失败");
+        assert_eq!(reason, None);
+        assert!(source.is_spilled(), "类型齐了、估算仍超 → 这次必须切");
+        assert_eq!(source.len(), 20, "空段不改变行数");
     }
 
     /// K5b：**裸 `numeric` 的精度由实际取值定**，落表后是 `DECIMAL(p,s)` 而不是 `VARCHAR`。

@@ -35,6 +35,31 @@ fn next_revision() -> u64 {
     NEXT_REVISION.fetch_add(1, Ordering::Relaxed)
 }
 
+/// 单格的**结构体**估算字节（`CellValue` 实测 32 B；文本 / 内联二进制的堆内容另计）。
+///
+/// 这是「上界估算」的底座：`结果集驻留预算` 要的是一个不会低报数倍的数，
+/// 不是逐格实测的精确值（精确值要遍历 + `String` 容量统计，代价换不来判断更准）。
+pub const CELL_ESTIMATE_BYTES: usize = 32;
+
+/// 一格里**堆上**的字节：文本的 UTF-8 长度 + 内联二进制的内容长度。
+///
+/// `BlobRef` 超过内联上限时只记长度（内容已在驱动边界释放），堆上是 0——照实算 0，
+/// 不拿 `len()` 冒充占用。
+fn cell_heap_bytes(cell: &CellValue) -> usize {
+    match cell {
+        CellValue::Text(text) => text.len(),
+        CellValue::Bytes(blob) => blob.inline().map_or(0, <[u8]>::len),
+        _ => 0,
+    }
+}
+
+/// 一行占的估算字节：`格数 × 32 B` + 各格堆字节
+fn row_estimate_bytes(row: &[CellValue]) -> usize {
+    row.len()
+        .saturating_mul(CELL_ESTIMATE_BYTES)
+        .saturating_add(row.iter().map(cell_heap_bytes).sum::<usize>())
+}
+
 /// 结果行数据（分页、不可变页、可共享）
 #[derive(Debug, Clone, Default)]
 pub struct Rows {
@@ -45,6 +70,12 @@ pub struct Rows {
     starts: Arc<Vec<usize>>,
     len: usize,
     revision: u64,
+    /// **已抓行的估算字节**（[`row_estimate_bytes`] 之和，见 [`Self::estimated_bytes`]）。
+    ///
+    /// 为什么缓存而不是每次现算：估算要逐格看文本堆长度，对续取来说每次现算就把
+    /// 「推一页」变成 O(全量) 的重复劳动（N 段就是 O(N²)）。变更点只有构造 / 追加 / 改格
+    /// 三处，就地增量维护最省；`clone` 是 Copy 值随页指针一起复制，不重算。
+    estimate: usize,
 }
 
 impl Rows {
@@ -59,6 +90,7 @@ impl Rows {
             return Self::empty();
         }
         let len = rows.len();
+        let estimate: usize = rows.iter().map(|row| row_estimate_bytes(row)).sum();
         let mut pages: Vec<Arc<[Row]>> = Vec::with_capacity(len.div_ceil(PAGE_ROWS));
         let mut starts: Vec<usize> = Vec::with_capacity(pages.capacity());
         let mut iter = rows.into_iter().peekable();
@@ -74,6 +106,7 @@ impl Rows {
             starts: Arc::new(starts),
             len,
             revision: next_revision(),
+            estimate,
         }
     }
 
@@ -241,6 +274,9 @@ impl Rows {
             return;
         }
         let added = rows.len();
+        self.estimate = rows
+            .iter()
+            .fold(self.estimate, |sum, row| sum.saturating_add(row_estimate_bytes(row)));
         let pages = Arc::make_mut(&mut self.pages);
         let starts = Arc::make_mut(&mut self.starts);
         starts.push(self.len);
@@ -264,6 +300,8 @@ impl Rows {
             pages.push(other.pages[index].clone());
         }
         self.len += other.len;
+        // 估算随页指针一起搬（`other.estimate` 已是那几页的估算和，省一次逐格遍历）
+        self.estimate = self.estimate.saturating_add(other.estimate);
         self.revision = next_revision();
     }
 
@@ -272,6 +310,7 @@ impl Rows {
         self.pages = Arc::new(Vec::new());
         self.starts = Arc::new(Vec::new());
         self.len = 0;
+        self.estimate = 0;
         self.revision = next_revision();
     }
 
@@ -291,9 +330,22 @@ impl Rows {
         let Some(cell) = page.get_mut(offset).and_then(|row| row.get_mut(column)) else {
             return false;
         };
+        // 估算按**格**增减（格数不变，所以 32 B 底座不动，只算堆字节的差）
+        let before = cell_heap_bytes(cell);
+        let after = cell_heap_bytes(&value);
+        self.estimate = self.estimate.saturating_sub(before).saturating_add(after);
         *cell = value;
         self.revision = next_revision();
         true
+    }
+
+    /// **已抓行的估算字节**（`结果集驻留预算` 的判据）。
+    ///
+    /// 口径：`格数 × 32 B`（[`CELL_ESTIMATE_BYTES`]）+ 文本 / 内联二进制的堆长度。
+    /// 不含 `String` 的多余容量、页指针表与 `Arc` 开销——那些是常数级噪声，
+    /// 而这里要防的是「文本把内存撑到几倍」的低报，不是精确账面。
+    pub fn estimated_bytes(&self) -> usize {
+        self.estimate
     }
 
     fn page_of(&self, index: usize) -> Option<usize> {
@@ -337,6 +389,7 @@ impl From<Rows> for Vec<Row> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cell::BlobRef;
 
     fn text(value: &str) -> CellValue {
         CellValue::Text(value.to_string())
@@ -495,5 +548,51 @@ mod tests {
         assert!(!bits.is_null(0, 1, "NULL"), "字面 NULL 不是 SQL NULL");
         assert!(!bits.is_null(1, 0, ""), "空串不是 SQL NULL");
         assert!(bits.is_null(1, 1, ""));
+    }
+
+    /// 【S5】估算口径：`格数 × 32 B` + 文本堆字节；改格 / 追加都**增量**维护，清空归零
+    ///
+    /// 旧口径只有 `行 × 列 × 32`，一份「500 行 × 20 列、每格 4 KB 文本」的结果会被算成
+    /// 320 KiB（实际 40 MiB）——低报两个数量级，预算再小也拦不住。
+    #[test]
+    fn estimate_counts_cell_struct_and_text_heap() {
+        // 2 行 × 2 列：Int + "abc" / Null + ""
+        let buffer = Rows::from_matrix(vec![
+            vec![CellValue::Int(1), text("abc")],
+            vec![CellValue::Null, text("")],
+        ]);
+        // 4 格 × 32 = 128；文本堆 "abc"(3) + ""(0)
+        assert_eq!(buffer.estimated_bytes(), 128 + 3);
+
+        // 改格：文本换成 6 字节 → 堆 +3（格数不变，32 B 底座不动）
+        let mut edited = buffer.clone();
+        assert!(edited.set_cell(0, 1, text("abcdef")));
+        assert_eq!(edited.estimated_bytes(), 128 + 6);
+
+        // 追加：两份相加（旧页不重扫）
+        let mut grown = buffer.clone();
+        let more = Rows::from_matrix(vec![vec![text("xy"), CellValue::Float(1.5)]]);
+        assert_eq!(more.estimated_bytes(), 2 * CELL_ESTIMATE_BYTES + 2);
+        grown.append_rows(more);
+        assert_eq!(grown.estimated_bytes(), 128 + 3 + 66);
+
+        // 清空归零（换结果 / 失败结果）
+        grown.clear();
+        assert_eq!(grown.estimated_bytes(), 0);
+    }
+
+    /// 【S5】内联二进制按内容计；超内联上限只记长度，堆上是 0（内容已释放）
+    #[test]
+    fn estimate_counts_inline_blob_bytes_only_when_kept() {
+        let inline = Rows::from_matrix(vec![vec![CellValue::Bytes(BlobRef::new(vec![7u8; 10]))]]);
+        assert_eq!(inline.estimated_bytes(), CELL_ESTIMATE_BYTES + 10);
+
+        let len_only =
+            Rows::from_matrix(vec![vec![CellValue::Bytes(BlobRef::from_len(5 * 1024 * 1024))]]);
+        assert_eq!(
+            len_only.estimated_bytes(),
+            CELL_ESTIMATE_BYTES,
+            "内容已释放就不算占用"
+        );
     }
 }

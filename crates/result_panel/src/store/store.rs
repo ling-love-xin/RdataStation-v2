@@ -163,6 +163,8 @@ impl ResultStore {
         fact: Option<Arc<FactFrame>>,
     ) {
         let document = entry.document.clone();
+        // 【K10a】惰性切档要的归属键（文档 id）：在 `document` 被移动进槽位之前先取出
+        let owner = document.as_str().to_string();
         // 【D14】分组页的内嵌结果集：不进槽位、不碰结果标签条（见变体注释与
         // `GroupingResultsContainer.clearGrouping:198-209`）。回执泵在调用 `push` 之前
         // 就把这一档截走写进面板的分组网格；走到这里说明是直写调用的误用，按「不动」
@@ -219,11 +221,16 @@ impl ResultStore {
                 if appendable {
                     let current = slot.slots.get_mut(slot.active).expect("刚判过这一份在");
                     // 【D1a-2c】下一段本身就是一次抓取（分页量级已是内存档），整段搬进去；
-                    // 真读不出来就记降级、`has_more` 不动（还能再点一次取段），不静默丢行
+                    // 真读不出来就记降级、`has_more` 不动（还能再点一次取段），不静默丢行。
+                    // 【K10a】归属用文档 id（与首屏 `try_spill` 的 owner 同口径）：
+                    // 累计估算越预算时由 `append_row_matrix` 就地切档，建表的临时表归这个文档清。
                     match entry.materialized_rows() {
-                        Ok(rows) => {
-                            current.entry.append_row_matrix(rows, entry.elapsed_ms, entry.has_more)
-                        }
+                        Ok(rows) => current.entry.append_row_matrix(
+                            rows,
+                            entry.elapsed_ms,
+                            entry.has_more,
+                            &owner,
+                        ),
                         Err(error) => {
                             current.entry.spill_degraded =
                                 Some(format!("取下一段读不出来：{error}"))
