@@ -296,4 +296,22 @@ cargo check --workspace --all-targets -j 2
 
 **验证**：`cargo test -p rds-insight --lib -j 2` → **266 passed / 0 failed**（测试数持平：删 5 条旧语义用例，加 5 条新语义用例）。
 
-**尚未做**：D11/D13（`shared/src/task.rs` + 三处归拢）、D4/D3/D5（流式阈值三出口、预算进 settings 与取数页）、D6（`Auto` + 100 行兜底提示）、D7（快照采样身份）、D8/D9/D12（保护名单上限、寿命明示）——按 §7 顺序继续。
+**尚未做**：D4/D3/D5（流式阈值三出口、预算进 settings 与取数页）、D6（`Auto` + 100 行兜底提示）、D7（快照采样身份）、D8/D9/D12（保护名单上限、寿命明示）——按 §7 顺序继续。
+
+### 2026-12-22 — 第 2 步（D11 任务状态层）已完成
+
+| 落点 | 形态 |
+| --- | --- |
+| `crates/shared/src/task.rs`（新增） | `TaskId`（进程内递增）/ `TaskProgress`（`phase` / `done` / `total` / `bytes` / `note` + `ratio()`）/ `TaskState`（`Queued → Running → AwaitingInput → Done/Cancelled/Failed`，**终态冻结**，完事的任务不能被复活）/ `AwaitInput`（只描述问题、不关心谁回答）/ `CancelToken` / `TaskHandle`（克隆同源）。7 条单测 |
+| `workbench/src/services/persist_jobs.rs` | `submit` 返回 `TaskHandle`；worker 写 `Running("落表")` → `finish("已写入 N 行")` / `fail(原因)`；新增 `recent_tasks()`（最近 16 条、新在前）。顺带修掉**入队失败不回退 `pending`** 的旧缺陷（会让泵永远以为还有任务在跑） |
+| `insight/src/jobs/profile.rs` + `insight_view` | 取样建 `TaskHandle`：单源两拍（取样 → 画像，`total = None` 不编假总数）；多源用 `total = 来源数`、逐份 `advance(done)` 表达真进度；`InsightView::active_task()` 承载句柄，切目标 / 清目标时一并释放。文案仍走 `loading_note`（渲染面不动） |
+| EDA 评估 | 按 D11 **不动**（`TableEvalProgress{done,total}` 已够用，不重复造一套） |
+
+**这一步没做（如实留在下一步）**：
+
+- **真取消**：`CancelToken` 已提供，但取数 / 落表的执行方还没有「周期性查它并清理半成品」的位置——那要与 D5 的三出口一起接，否则取消按钮只是改状态。
+- **`AwaitingInput` 接线**：状态机与 `AwaitInput` 已就位，实际"停下来问阈值"要等第 3 步 D4/D5。
+- **半成品清理**（D13 的另一半）：依赖取消接通。
+- **全局任务注册表**：仍然明确不做（无消费者，违反 shared 准入口径）。
+
+**验证**：`rds-shared` **109 passed**（+7 新）、`rds-insight` **266 passed**、`rds-workbench` **350 passed**。
