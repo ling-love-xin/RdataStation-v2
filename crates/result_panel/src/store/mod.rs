@@ -13,8 +13,8 @@
 //! - [`ResultPlacement::NewSet`]：追加一份新的并**切到新结果**（每次执行 = 一个新 tab，看
 //!   最新结果；2026-10-27 起默认执行 / 批量 / 新标签全部走这里）。
 //!
-//! 上限 [`MAX_RESULT_SETS`]（原型 §2.4：上限 5、超出淘汰最旧）淘汰的是**最旧的未选中项**：
-//! 正在看的那一份永远不会被自己的下一个结果挤掉。
+//! 上限 [`RESULT_SET_SOFT_LIMIT`]（对齐 DBeaver：20 份）是**提醒阈值**，不是淘汰阈值——
+//! 到 20 份只提醒一次，一份都不删（结果集是这次会话的成果，删掉就是丢用户的数据）。
 //!
 //! ## 行数据（typed + 分页共享）
 //!
@@ -38,13 +38,13 @@
 //! 重导出保持；editor 侧经 `crate::store` 引用的 `ResultPlacement` 等不受影响）：
 //!
 //! - [`entry`]：结果条目（`ResultEntry`）+ 列类型（`ColumnKind` / `ColumnType`）+ 落位语义
-//!   （`ResultPlacement` / `Pushdown`）+ 上限常量（`MAX_RESULT_SETS`），含条目相关测试；
+//!   （`ResultPlacement` / `Pushdown`）+ 提醒阈值常量（`RESULT_SET_SOFT_LIMIT`），含条目相关测试；
 //! - [`array`]：PG 数组字面量解析（`{a,b}` / `{}` / `{{1,2},{3,4}}`，含引号 / NULL 元素），
 //!   给「数组列展开」用（`ColumnKind::Array` 的值侧）；
 //! - [`fact`]：事实档载体状态（`FactState` 三态状态机，L0 事实层）；
 //! - [`rows`]：行数据容器（`Rows`：`CellValue` 页 + `Arc` 快照 + 修订号），含分页 / 快照 / 页级复制测试；
-//! - [`store`]：`ResultStore` 集合与逐文档结果槽（`DocumentResults`）、淘汰 / 追加合并
-//!   （`merge_fact_state` / `evict_oldest`），含集合相关测试。
+//! - [`store`]：`ResultStore` 集合与逐文档结果槽（`DocumentResults`）、追加合并
+//!   （`merge_fact_state`），含集合相关测试。
 
 mod array;
 mod entry;
@@ -54,7 +54,9 @@ mod source;
 mod store;
 
 pub use array::{ArrayItem, format_array_items, parse_pg_array_literal};
-pub use entry::{ColumnKind, ColumnType, MAX_RESULT_SETS, Pushdown, ResultEntry, ResultPlacement};
+pub use entry::{
+    ColumnKind, ColumnType, Pushdown, RESULT_SET_SOFT_LIMIT, ResultEntry, ResultPlacement,
+};
 pub use fact::FactState;
 pub use rows::{PAGE_ROWS, Row, Rows};
 pub use source::{RowSource, WINDOW_ROWS, WindowCache};

@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use crate::changes::{ChangeSet, EditHistory};
 use crate::rowset::{LocalRowSet, RowHistory};
-use crate::store::{FactState, MAX_RESULT_SETS, ResultEntry, ResultPlacement};
+use crate::store::{FactState, RESULT_SET_SOFT_LIMIT, ResultEntry, ResultPlacement};
 use workbench_shell::model::DocumentId;
 /// 【A3】可追加段事实档合并（方案跳 2：Append 可追加分支新段 batches 并入现有帧）
 ///
@@ -78,8 +78,10 @@ struct SetSlot {
     /// 【A2】事实档状态（替换 / 淘汰时随结果作废，切标签不清空）。渲染第一期不读它，
     /// 分析 / 导出按它选保真路径（A3 接线后生效）
     fact: FactState,
-    /// 【C1】是否被用户钉住（钉住的槽位在 [`evict_oldest`] 里跳过——用户显式保留的
-    /// 结果不能被 FIFO 挤掉；会话级，不落盘）
+    /// 【C1】是否被用户钉住（会话级，不落盘）
+    ///
+    /// 硬淘汰已随 S7 一起取消（[`RESULT_SET_SOFT_LIMIT`] 只是提醒阈值、一份都不删），
+    /// 这个标记现在只表示「用户显式保留」，将来做批量关闭 / 迁移时用来跳过它。
     pinned: bool,
     /// 【CountRows】源库总行数（`None` = 用户没点过「统计行数」，或结果已被替换）
     count: Option<CountState>,
@@ -250,7 +252,6 @@ impl ResultStore {
             // 让 `match` 穷尽——真的走到这里也不该动槽位。
             ResultPlacement::Grouping => {}
         }
-        evict_oldest(slot);
     }
 
     /// 按文档找结果槽（私有；所有访问器的公共前置）
@@ -278,6 +279,14 @@ impl ResultStore {
     /// 某文档结果集的条数
     pub fn set_count(&self, document: &DocumentId) -> usize {
         self.slot(document).map_or(0, |slot| slot.slots.len())
+    }
+
+    /// 这份文档的结果集是否已到**提醒阈值**（[`RESULT_SET_SOFT_LIMIT`]）
+    ///
+    /// 到点只提醒、不淘汰：结果集是这次会话的成果，删一份就是丢用户的数据。
+    /// 判定放在存储侧而不是调用方各自比常量，是为了「提醒口径」只有一处。
+    pub fn exceeds_soft_limit(&self, document: &DocumentId) -> bool {
+        self.set_count(document) > RESULT_SET_SOFT_LIMIT
     }
 
     /// 某文档当前选中的结果集（结果网格显示的就是这一份）
@@ -558,11 +567,10 @@ impl ResultStore {
     ///   有效槽位、面板四行骨架按“有结果”装配）都不成立；DBeaver 关掉最后一个结果页
     ///   会留下空白页，我们选择“留一份、由新查询覆盖”，这是与它的一处有意偏离）。
     ///
-    /// 索引修正口径与 [`evict_oldest`] 一致，另补两条：关掉的正是 `active` 时顺位落到
-    /// 同一位置（末尾删则退到新的最后一项）；`compare` 指向被删项时对比随之取消。
+    /// 索引修正：关掉的正是 `active` 时顺位落到同一位置（末尾删则退到新的最后一项）；
+    /// `compare` 指向被删项时对比随之取消。
     ///
-    /// 钉住态不阻止关闭：钉住挡的是**自动淘汰**，不是用户主动关（用户点了关闭就是
-    /// 明确不要这份了）。
+    /// 钉住态不阻止关闭：钉住表示「用户显式保留」，但用户主动点了关闭就是明确不要这份了。
     pub fn remove_set(&mut self, document: &DocumentId, index: usize) -> bool {
         let Some(slot) = self.slot_mut(document) else {
             return false;
@@ -754,32 +762,6 @@ impl ResultStore {
     }
 }
 
-/// 超过上限就淘汰**最旧的未选中**结果集（选中项保留，选中下标跟着修正）
-///
-/// 【C1】用户显式钉住（[`SetSlot::pinned`]）的结果集**永不被 FIFO 淘汰**：
-/// 找 victim 时跳过它们；若全被钉住且还超上限就不再淘汰（钉住是用户的硬约束，
-/// 内存压力由用户自己去解钉 / 关文档，界面不替他决定）。槽位化后淘汰是一次
-/// `remove`——条目与全部伴生状态同生共死。
-fn evict_oldest(slot: &mut DocumentResults) {
-    while slot.slots.len() > MAX_RESULT_SETS {
-        let Some(victim) = (0..slot.slots.len())
-            .find(|index| *index != slot.active && !slot.slots[*index].pinned)
-        else {
-            break;
-        };
-        slot.slots.remove(victim);
-        if victim < slot.active {
-            slot.active -= 1;
-        }
-        // 【并排对比】对比项跟着被淘汰 / 前移（对比对象不在了就清掉）
-        match slot.compare {
-            Some(compare) if compare == victim => slot.compare = None,
-            Some(compare) if compare > victim => slot.compare = Some(compare - 1),
-            _ => {}
-        }
-    }
-}
-
 /// 【DBeaver 对齐】重排后某个下标的新位置：把第 `from` 项搬到 `to` 处时，
 /// 其余各项的位移（`Vec::remove` + `Vec::insert` 的真实语义）。
 ///
@@ -803,7 +785,7 @@ mod tests {
     // 安全模式：显式列举（避免与 gpui-kit 测试宏冲突）
     use super::ResultStore;
     use crate::store::{
-        ColumnKind, FactState, MAX_RESULT_SETS, ResultEntry, ResultPlacement, RowSource,
+        ColumnKind, FactState, RESULT_SET_SOFT_LIMIT, ResultEntry, ResultPlacement, RowSource,
     };
     use ::shared::FactFrame;
     use std::sync::Arc;
@@ -1095,48 +1077,43 @@ mod tests {
         assert_eq!(store.active_index(&document), Some(2));
     }
 
-    /// 上限 5：超出淘汰**最旧的未选中**项，正在看的那份不会被自己的下一个结果挤掉
+    /// S7（对齐 DBeaver）：到 20 份只提醒，**一份都不删**——最早那份也得留着
     #[test]
-    fn the_oldest_unselected_set_is_evicted_at_the_cap() {
+    fn reaching_the_soft_limit_warns_but_evicts_nothing() {
         let mut store = ResultStore::new();
         let document = DocumentId::new("doc-1");
-        for sql in ["s1", "s2", "s3"] {
-            store.push(entry("doc-1", sql, 1), ResultPlacement::NewSet, None);
+        for index in 0..RESULT_SET_SOFT_LIMIT {
+            store.push(
+                entry("doc-1", &format!("s{index}"), 1),
+                ResultPlacement::NewSet,
+                None,
+            );
         }
-        // 用户切到第 2 份（下标 1），随后「刷新」（Replace 落到选中项，不增加条数）
-        assert!(store.select(&document, 1));
-        store.push(
-            entry("doc-1", "replace-active", 1),
-            ResultPlacement::Replace,
-            None,
-        );
-        assert_eq!(store.set_count(&document), 3);
+        assert_eq!(store.set_count(&document), RESULT_SET_SOFT_LIMIT);
+        assert!(!store.exceeds_soft_limit(&document), "正好 20 份不算超");
+
+        store.push(entry("doc-1", "s20", 1), ResultPlacement::NewSet, None);
         assert_eq!(
-            active_sql(&store, "doc-1"),
-            Some("replace-active".to_string())
+            store.set_count(&document),
+            RESULT_SET_SOFT_LIMIT + 1,
+            "超阈值也不淘汰（旧结果是用户的成果）"
         );
-
-        for sql in ["s4", "s5", "s6"] {
-            store.push(entry("doc-1", sql, 1), ResultPlacement::NewSet, None);
-        }
-
-        assert_eq!(store.set_count(&document), MAX_RESULT_SETS, "上限生效");
-        let sqls: Vec<String> = store
+        assert!(store.exceeds_soft_limit(&document), "超阈值要提醒");
+        let sqls: Vec<&str> = store
             .sets(&document)
             .iter()
-            .map(|e| e.sql.clone())
+            .map(|set| set.sql.as_str())
             .collect();
-        assert!(
-            sqls.contains(&"replace-active".to_string()),
-            "选中项必须留下：{sqls:?}"
-        );
-        assert!(!sqls.contains(&"s1".to_string()), "最旧的先走：{sqls:?}");
-        // 每次 NewSet 都会切到最新；最后一次执行（s6）是当前选中（2026-10-27）
+        assert_eq!(sqls.first(), Some(&"s0"), "最早那份还在：{sqls:?}");
         assert_eq!(
-            active_sql(&store, "doc-1"),
-            Some("s6".to_string()),
+            store.active_index(&document),
+            Some(RESULT_SET_SOFT_LIMIT),
             "最新执行的结果被选中"
         );
+
+        // 用户自己关掉一份，回到阈值内 → 不再提醒（提醒是"到点"的事实，不是永久标记）
+        assert!(store.remove_set(&document, 0));
+        assert!(!store.exceeds_soft_limit(&document));
     }
 
     /// 取下一段：目标本来没带类型、这一段带了就补上；已有类型不被后一段覆盖
@@ -1439,48 +1416,6 @@ mod tests {
         );
         assert_eq!(sqls(&store, "doc-1"), before, "顺序不变");
         assert_eq!(store.active_index(&document), Some(2));
-    }
-
-    /// 淘汰：对比项被挤掉 → 清空；对比项位置前移 → 跟着减
-    #[test]
-    fn evicting_the_compare_set_clears_or_rewinds_it() {
-        let mut store = ResultStore::new();
-        let document = DocumentId::new("doc-1");
-        // 灌满到上限（MAX_RESULT_SETS）；NewSet 追加后 active = 最新（2026-10-27）
-        for i in 0..MAX_RESULT_SETS {
-            store.push(
-                entry("doc-1", &format!("select {i}"), i + 1),
-                if i == 0 {
-                    ResultPlacement::Replace
-                } else {
-                    ResultPlacement::NewSet
-                },
-                None,
-            );
-        }
-        assert_eq!(store.active_index(&document), Some(MAX_RESULT_SETS - 1));
-        // 对比第 0 份（最旧的未选中，非 active）
-        assert!(store.select_compare(&document, 0), "对比第 0 份");
-        // 再落一份：淘汰最旧的未选中（第 0 份 = 对比项）→ 对比清空
-        store.push(
-            entry("doc-1", "select new", 1),
-            ResultPlacement::NewSet,
-            None,
-        );
-        assert_eq!(
-            store.compare_index(&document),
-            None,
-            "对比对象被淘汰 = 对比失效"
-        );
-
-        // 对比第 2 份；再落一份淘汰它之前的 select1（最旧未选中）→ 对比项前移为 1
-        assert!(store.select_compare(&document, 2), "对比第 2 份");
-        store.push(
-            entry("doc-1", "select new2", 1),
-            ResultPlacement::NewSet,
-            None,
-        );
-        assert_eq!(store.compare_index(&document), Some(1), "对比项前移为 1");
     }
 
     /// 【撤销】编辑历史与变更集同序：新结果带空历史，替换作废旧历史
@@ -1872,19 +1807,6 @@ mod tests {
                 .active_fact(&document)
                 .is_some_and(|fact| fact.is_none())
         );
-    }
-
-    /// 【A2】淘汰最旧结果集时事实档平行缩短：不存在“set 没了、fact 残留”的错位
-    #[test]
-    fn facts_evict_with_sets_at_cap() {
-        let mut store = ResultStore::new();
-        let document = DocumentId::new("doc-1");
-        for sql in ["s1", "s2", "s3", "s4", "s5", "s6"] {
-            store.push(entry("doc-1", sql, 1), ResultPlacement::NewSet, None);
-        }
-        assert_eq!(store.set_count(&document), MAX_RESULT_SETS);
-        assert!(store.fact_at(&document, MAX_RESULT_SETS - 1).is_some());
-        assert!(store.fact_at(&document, MAX_RESULT_SETS).is_none());
     }
 
     /// 【A3】Replace 挂入内存事实档；再以无候选回执替换 → 旧帧随旧结果作废回 None

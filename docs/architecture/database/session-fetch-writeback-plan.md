@@ -349,7 +349,7 @@ BOOL → 1, INT2/INT4 → 2, INT8 → 3, FLOAT4 → 4, FLOAT8 → 5, BYTEA → 6
 其它约束：
 
 - 结果集只持有 `source` + 列 + 键 + 来源描述（conn_id / sql / 取数时刻），不持有 `EditorSession`；
-- 每文档最多 5 份结果集，超出按 LRU 释放最旧一份（释放 = 丢 `source`，Spill 档同时 drop 临时表）。
+- 每文档最多 **20 份**结果集（`RESULT_SET_SOFT_LIMIT`，对齐 DBeaver）；这是**提醒阈值**，到点只弹一次警告，**一份都不删**（2026-12-22 S7 起；此前的 5 份 + LRU 硬淘汰已删除）。
 
 ### 3.7 分析桥接（结果集 → `rds_tmp`）
 
@@ -522,8 +522,8 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 |---|---|---|---|---|---|
 | S4 | 建表时机 | 大结果集不能"先全进内存再搬"——峰值仍是全量 | 已修（K10a）：`RowSource::append` 先推页、再按 `Rows::estimated_bytes()` 判预算，越预算就地 `spill_rows` 转档（`append_with_limit`）；`try_spill`（`entry.rs`）与 `spill_if_large`（`editor_ports/sql.rs`）降为**收尾兜底** | K10a 惰性切档 | ✅ 已落地（2026-12-22），result_panel +5 项验收 |
 | S5 | 内存估算 | 估算不能低报数倍，否则预算形同虚设 | 已修（K10a，与 S4 同刀）：`Rows` 内置 `estimate`（`格数 × 32 B` + 文本 / 内联二进制堆字节），构造 / 追加 / 改格就地增量维护；`Rows::estimated_bytes()` 是唯一判据口（`for_entry_with_limit` 与追加切档共用） | 先修估算（32 + 文本字节），再谈预算数值 | ✅ 已落地（2026-12-22） |
-| S6 | 全局字节预算 | 结果集侧要有字节上限，不能只按"份数"管 | 结果集侧**没有任何** `MemoryGuard` / `MemoryPressure`；只有 `SPILL_THRESHOLD_BYTES = 96 MiB` 单份阈值（`source.rs:58`） | 加全局预算（数值待实测 Appender 吞吐与首屏时延后定） | 已认可，未排刀 |
-| S7 | 份数上限 | 不能像现在这样硬淘汰，把用户还在看的结果弄丢 | `MAX_RESULT_SETS = 5`（`entry.rs:81-82`，来自原型 §2.4 的示意稿）+ `evict_oldest` 硬淘汰（`store.rs:756-774`，跳过 active / pinned）。DBeaver 是默认 20、超了只**确认**不淘汰（`SQLQueryJob.java:732-744`） | 改成"20 + 确认"，**必须在 S6 之后**（没有字节预算，放宽份数只会更危险） | 已拍板方向，未排刀 |
+| S6 | 全局字节预算 | ~~结果集侧要有字节上限~~ | **作废（2026-12-22，用户口径）**：一个编辑器 = 一个会话，结果集就是这次会话跑过的语句留下的成果；不做跨结果集的全局字节预算，也不替用户按字节决定去留。内存压力由用户自己解（关结果集 / 关文档），界面不代劳 | ~~加全局预算~~ → 取消。单份的 `SPILL_THRESHOLD_BYTES = 96 MiB` 惰性切档（K10a）保留，它管的是「一份之内怎么摆」，不是「留几份」 | ❌ 已作废 |
+| S7 | 份数上限 | 不能像现在这样硬淘汰，把用户还在看的结果弄丢 | 已修（2026-12-22）：`MAX_RESULT_SETS = 5` + `evict_oldest` 硬淘汰删除；改为 `RESULT_SET_SOFT_LIMIT = 20`（对齐 DBeaver `SQLQueryJob` 的 20 口径）**只提醒不淘汰**——`ResultStore::exceeds_soft_limit` 是唯一判定口，执行泵每份文档「每次跨越阈值」弹一次 `Notification::warning`（关回阈值内自动解除，将来再超可再提醒），一份结果集都不删 | 改成"20 + 提醒"，**必须在 S6 之后**（没有字节预算，放宽份数只会更危险）→ S6 作废后此依赖消失，直接落地 | ✅ 已落地（2026-12-22），result_panel 602 / app 117 / `editor_gateway` 91 |
 | S8 | 类型保真 | 进分析引擎后 `SUM(金额)` 不能塌成文本 | 已修（K10b）：`materialize_cells` 收 `declared`（驱动原话名），按 `text_column_decl` 预检后建 DECIMAL / DATE / TIME / TIMESTAMP 列，值放不下才退 VARCHAR（`result_set.rs`、`temp_table/types.rs`）；导出与桥接共用同一套 ISO 判据 | ✅ 已落地 |
 | S8b | 落表侧值预检 | 大结果集 `spill_rows` 的 DATE / TIME / TIMESTAMP 列只按类型名建 DDL，遇一格脏文本整份 append 失败 → 退回内存（有兜底，不致命，但白丢落表） | 已修（2026-12-22）：`source.rs::refine_types` 取代只探 decimal 的旧实现，四族（DECIMAL / DATE / TIME / TIMESTAMP）逐个非 NULL 值走 `text_column_decl`，预检不过**整列**退 `VARCHAR`（值原文照存，落表照常成功）；判据单点在 `engine::temp_table::types::needs_value_probe` / `text_column_decl`，与桥接侧 `materialize_cells` 同一套。`needs_decimal_probe` 已被 `needs_value_probe` 覆盖并删除（不留双判据） | `refine_decimal_types` 升级为 `refine_types`，非 decimal 族也走 `text_column_decl` | ✅ 已落地（2026-12-22），result_panel 604 / engine 543 / app 115 / `editor_gateway` 91 / `k5_large_result_spill` 5 |
 
@@ -545,7 +545,7 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 1. **K11（S1–S3）**——P0，它会改变执行路径的形状（连接不再还池），越晚做越贵；
 2. **K10a + S5（S4 + 估算）**——同一处代码，一起改；✅ 2026-12-22 已落地；
 3. **K10b / K10c（S8 / S9b）**——分析桥接保真与零搬运，同一批；✅ 2026-12-22 已落地；S8b（落表侧同口径预检）同日补刀完成；
-4. **S6 → S7**——先有字节预算，再放宽份数；
+4. ~~**S6 → S7**——先有字节预算，再放宽份数；~~ **S6 已作废（不做全局字节预算）**，S7 直接落地：20 份 + 提醒，一份都不删；✅ 2026-12-22；
 5. **S9 任务化、S10 二值投影**——可以并行，但都依赖前面的口径稳定。
 
 ### 9.6 本组之外的欠账（不在本节展开）

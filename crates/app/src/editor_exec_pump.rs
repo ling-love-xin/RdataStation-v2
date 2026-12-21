@@ -22,6 +22,8 @@ use std::sync::Arc;
 use editor_model::contract::exec::{ExecEvent, ExecService};
 use editor_model::ids::DocumentId;
 use editor_model::result::{Outcome, ResultKind};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, WeakEntity, Window};
 use result_panel::ports::ResultRequest;
 
@@ -79,6 +81,10 @@ pub struct Pumped {
     pub succeeded: Vec<DocumentId>,
     /// 写进格账的次数（`Started` / `Chunk` / `Finished` 三路各计一次；只有 `cell-` 句柄算）
     pub cells: usize,
+    /// 【S7】本轮该提醒的「结果集份数」（每份文档每次跨越阈值只提醒一次）
+    ///
+    /// 只装份数、不装文档名：文案由弹通知那一帧拼，泵不持有 UI 词汇。
+    pub over_limit: Vec<usize>,
 }
 
 impl Pumped {
@@ -108,6 +114,8 @@ pub struct ExecPump {
     /// 我正在等的那一格"（`cell-3-17` 的第二段是格号），以及"这一格算成功还是失败"。
     /// 不交信封本体：信封随后被 `store.record` 消费，借不出去。
     advance_sink: Option<Rc<dyn Fn(&DocumentId, &str, ResultKind, &str)>>,
+    /// 【S7】已提醒过「结果集到阈值」的文档（用户关到阈值内就删，将来再超可再提醒一次）
+    limit_notified: std::collections::HashSet<DocumentId>,
 }
 
 impl ExecPump {
@@ -121,6 +129,7 @@ impl ExecPump {
             success_sink: None,
             audit_sink: None,
             advance_sink: None,
+            limit_notified: std::collections::HashSet::new(),
         }
     }
 
@@ -274,9 +283,13 @@ impl ExecPump {
                     match recorded {
                         Recorded::Skipped => pumped.skipped += 1,
                         Recorded::Output { .. } => pumped.captured += 1,
-                        Recorded::Table { .. } => pumped.recorded += 1,
-                        Recorded::Failure { .. } => {
+                        Recorded::Table { sets, .. } => {
                             pumped.recorded += 1;
+                            self.note_result_sets(&document, sets, &mut pumped);
+                        }
+                        Recorded::Failure { sets, .. } => {
+                            pumped.recorded += 1;
+                            self.note_result_sets(&document, sets, &mut pumped);
                             // 失败原因取自信封本体（结果区那张错误卡也用同一段原文）：
                             // 泵不重写文案，也不把"取段失败"之类的保留分支算进失败。
                             if let Some(reason) = failure_reason {
@@ -386,6 +399,19 @@ impl ExecPump {
         pumped
     }
 
+    /// 【S7】结果集份数到提醒阈值时记一笔（对齐 DBeaver：到 20 份只提醒，**一份都不删**）
+    ///
+    /// - 判定口径单点在存储侧（`ResultStore::exceeds_soft_limit` 用的是同一常量），泵只搬事实；
+    /// - 每份文档「每次跨越阈值」只提醒一次：`limit_notified` 记住提醒过的文档，
+    ///   用户关到阈值内（`sets <= LIMIT`）就删掉标记，将来再超可以再提醒一次；
+    /// - 弹通知要 `Window`，而 `pump()` 只有 `App`：本方法只把份数记进本轮 `Pumped`，
+    ///   由 `schedule` 在下一帧统一弹（与失败回流同一时序：本帧可见）。
+    fn note_result_sets(&mut self, document: &DocumentId, sets: usize, pumped: &mut Pumped) {
+        if should_warn_result_sets(document, sets, &mut self.limit_notified) {
+            pumped.over_limit.push(sets);
+        }
+    }
+
     /// 把一批失败交给回流口；返回交出去几条
     ///
     /// 与 [`ExecPump::pump`] 分开：泵只负责"收集"，什么时候弹通知是帧的事。没设回流口就是 0 条
@@ -432,9 +458,98 @@ impl ExecPump {
                 // 同理：成功回执要在这一帧交出去，草稿元数据下一拍就能看到。
                 pump.borrow().report_successes(&pumped.succeeded, cx);
             }
+            // 【S7】结果集到阈值：本帧弹一次警告（不中断执行、不关任何结果集）
+            for sets in &pumped.over_limit {
+                window.push_notification(
+                    Notification::warning(format!(
+                        "本编辑器已有 {sets} 个结果集（提醒阈值 {}）：旧结果不会被关闭，需要时请手动关闭不用的结果标签",
+                        result_panel::store::RESULT_SET_SOFT_LIMIT
+                    )),
+                    cx,
+                );
+            }
             if busy || pumped.touched() {
                 Self::schedule(Rc::clone(&pump), window);
             }
         });
+    }
+}
+
+/// 【S7】这份文档这次要不要提醒「结果集到阈值」：到点第一次 `true`，同份文档之后 `false`
+///
+/// 提到外面是为了可测：判定只有三个事实（份数 / 阈值 / 已提醒过哪些文档），
+/// 不需要真的跑一次执行、也不需要 `Window`。
+fn should_warn_result_sets(
+    document: &DocumentId,
+    sets: usize,
+    notified: &mut std::collections::HashSet<DocumentId>,
+) -> bool {
+    if sets > result_panel::store::RESULT_SET_SOFT_LIMIT {
+        // `insert` 为 `true` = 这次是新插入的，也就这一次要弹
+        notified.insert(document.clone())
+    } else {
+        // 用户关到阈值内：标记清掉，将来再超可以再提醒一次
+        notified.remove(document);
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_warn_result_sets;
+    use editor_model::ids::DocumentId;
+    use result_panel::store::RESULT_SET_SOFT_LIMIT;
+    use std::collections::HashSet;
+
+    /// 【S7】到 20 份只提醒一次；同份文档继续追加不再刷屏；别的文档各算各的
+    #[test]
+    fn the_soft_limit_warns_once_per_document() {
+        let mut notified = HashSet::new();
+        let document = DocumentId::new("doc-1");
+        let other = DocumentId::new("doc-2");
+
+        assert!(
+            !should_warn_result_sets(&document, RESULT_SET_SOFT_LIMIT, &mut notified),
+            "正好 20 份不提醒（和存储侧的 `exceeds_soft_limit` 同口径）"
+        );
+        assert!(
+            should_warn_result_sets(&document, RESULT_SET_SOFT_LIMIT + 1, &mut notified),
+            "第 21 份要提醒"
+        );
+        assert!(
+            !should_warn_result_sets(&document, RESULT_SET_SOFT_LIMIT + 2, &mut notified),
+            "继续追加不重复弹"
+        );
+        assert!(
+            should_warn_result_sets(&other, RESULT_SET_SOFT_LIMIT + 1, &mut notified),
+            "另一份文档自己算一次"
+        );
+    }
+
+    /// 【S7】关到阈值内清标记：将来再超还能再提醒一次（提醒不是一次性终身免打扰）
+    #[test]
+    fn closing_a_set_back_under_the_limit_rearms_the_warning() {
+        let mut notified = HashSet::new();
+        let document = DocumentId::new("doc-1");
+
+        assert!(should_warn_result_sets(
+            &document,
+            RESULT_SET_SOFT_LIMIT + 1,
+            &mut notified
+        ));
+        assert!(!should_warn_result_sets(
+            &document,
+            RESULT_SET_SOFT_LIMIT,
+            &mut notified
+        ));
+        assert!(
+            notified.is_empty(),
+            "回到阈值内要把标记清掉，将来再超才能再提醒"
+        );
+        assert!(should_warn_result_sets(
+            &document,
+            RESULT_SET_SOFT_LIMIT + 1,
+            &mut notified
+        ));
     }
 }
