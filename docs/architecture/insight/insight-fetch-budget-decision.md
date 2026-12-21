@@ -385,3 +385,28 @@ cargo check --workspace --all-targets -j 2
 **没做的（如实记录）**：`PROTECTED_LIMIT` 没有进设置页——它保护的是「清理机制不被关掉」这条底线，做成可调等于允许用户把它关掉；如需可调应连同 `max_count` 一起重新设计。`unprotected_set_len` 只有渲染侧调用，未单独写视图级用例（真实不变量「第 21 张保护不上」已在 engine 单测覆盖）。
 
 **验证**：`rds-engine` **544 passed**（+1 `test_protect_stops_at_limit`）、`rds-insight` **273 passed**、`cargo check -p rds-insight --all-targets` 无警告。
+
+### 2026-12-22 — 第 7 步（D6 两个阈值进设置页）已完成
+
+第 4 步把 `AUTO_FULL_MAX_ROWS = 50_000` / `AUTO_SAMPLE_ROWS = 10_000` 落成常量并注明「留待用户确认」；
+用户随后回「按照你的建议即可」，本轮按建议把它们迁到设置页，与 `insight.fetch_budget_mb` 同级。
+
+| 刀 | 落点 | 形态 |
+| --- | --- | --- |
+| 7a 设置层 | `settings/src/model/insight.rs`、`registry/mod.rs`、`registry/entries/insight.rs`、`service/{insight,mod}.rs` | `Insight` 增 `auto_full_max_rows`（默认 50 000）/ `auto_sample_rows`（默认 10 000），均 `serde(default = ...)`（旧配置缺键回退，不报错）；`Slot::{InsightAutoFullMaxRows, InsightAutoSampleRows}` + 键映射 + `KindTag::Number`；设置页两条 `SettingKind::Number` + `SettingEffect::NextUse`，预设 1 万 / 5 万 / 20 万 / 100 万 与 1000 / 5000 / 1 万 / 5 万；`apply_slot` 区间校验（前者 1 000–10 000 000，后者 100–1 000 000） |
+| 7b 配置载体 | `insight/src/model/probe.rs` | 新增 `SampleLimits{full_max_rows, sample_rows}`（`Default` = 5 万 / 1 万、`from_settings` 把 0 / 负数兜回默认档）；`ProbeConfig.sample_limits`（`serde(default)`）+ `with_sample_limits`。**不做** advisory 的 `effective_*(fallback)`：加成 Option 会让「谁生效」有两处答案，盖一次章更干净 |
+| 7c 判定点读配置 | `insight/src/service/persistence.rs` | 常量改名 `DEFAULT_AUTO_FULL_MAX_ROWS` / `DEFAULT_AUTO_SAMPLE_ROWS`（语义变成「出厂默认」）；`plan_engine_sample` 改读 `config.sample_limits`，提示文案里的阈值也报当时的值。`PERCENT_MIN_ROWS = 100` **保持常量**——它是统计意义下限，不是产品口味 |
+| 7d 视图字段 + 文案 | `insight_view/{mod,state}.rs`、`workspace/probe_dialog.rs` | `InsightView.sample_limits` + `sample_limits()`；`apply_insight_prefs` 扩两参（坏值走 `SampleLimits::from_settings` 兜底）；确认窗口规模估算行与 `sample_amount_label()` 都改读「当时那一档」的阈值，不再引用常量 |
+| 7e 下发路径 | `jobs/profile.rs` | `ProfileRequest::with_sample_limits`；`request_profile` 入口统一盖章 `view.read(cx).sample_limits()`——确认窗口开很久也不影响，`config: None` 的旁路（默认取样 / 全量切换）一并覆盖 |
+| 7f 宿主转发 | `workbench/src/components/insight_actions.rs` | 装配时读 `SettingsService::{auto_full_max_rows, auto_sample_rows}` 一并转发（与预算同一处） |
+
+**口径（第 7 步后的三档关系）**：
+
+- `insight.fetch_budget_mb` 管**传输**：源库拉多少就先停下来问（三出口），不参与取样；
+- `insight.auto_full_max_rows` / `insight.auto_sample_rows` 管**取样**：自动档的「小表全量」与「大表取多少行」；
+- `PERCENT_MIN_ROWS` 管**正确性下限**：百分比档折算不足 100 行时按 100 行取并提示，不可调；
+- 三者的生效时机一致：`NextUse`（下次取数）。
+
+**没做的（如实记录）**：确认窗口里不暴露这两个数——它们是全局口味，塞进单次对话框会让「设置」与「覆盖」互相打架；单次覆盖仍只有传输预算一处。
+
+**验证**：`rds-settings` **64 passed**（+1 `auto_sample_thresholds_default_and_fall_back`）、`rds-insight` **273 passed**（`apply_insight_prefs_updates_fields` 扩到 5 参 + 坏值兜底断言，`auto_branch_reads_limits_from_config` 断言判定确实读配置）、`cargo check --workspace --all-targets` 通过。
