@@ -108,7 +108,7 @@ impl SqlGateway for WorkbenchSqlGateway {
         fetch: FetchDirective,
         owner: &str,
     ) -> Result<QueryOutcome, ContractError> {
-        self.spawn_engine(conn_id, sql, fetch, owner, None)
+        self.spawn_engine(conn_id, sql, fetch, owner, None, None)
     }
 
     /// 带 **schema 绑定**的一次执行（T2c-1）：`schema` 直通 `SqlExecuteOptions::schema`，
@@ -125,7 +125,7 @@ impl SqlGateway for WorkbenchSqlGateway {
         owner: &str,
         schema: Option<&str>,
     ) -> Result<QueryOutcome, ContractError> {
-        self.spawn_engine(conn_id, sql, fetch, owner, schema.map(str::to_string))
+        self.spawn_engine(conn_id, sql, fetch, owner, schema.map(str::to_string), None)
     }
 
     /// 一次执行把表与两项伴随事实一起带回（C6e）：影响行数取 `QueryResult::affected_rows`
@@ -137,7 +137,7 @@ impl SqlGateway for WorkbenchSqlGateway {
         // `spawn` 而不是 `block_on`：调用线程可能已经在别的 runtime 里
         self.runtime.spawn(async move {
             let outcome =
-                run_engine(conn, code, FetchDirective::default(), String::new(), None).await;
+                run_engine(conn, code, FetchDirective::default(), String::new(), None, None).await;
             let _ = sender.send(outcome);
         });
         receiver
@@ -169,6 +169,49 @@ impl SqlGateway for WorkbenchSqlGateway {
     fn rollback(&self, conn_id: &str, owner: &str) -> Result<(), ContractError> {
         self.tx(conn_id, owner, TxStep::Rollback)
     }
+
+    /// 在**已开的事务**里执行一条带参数的语句（K8a：写回的值走绑定，不进 SQL 文本）
+    ///
+    /// 为什么不复用 `query_in_schema`：那条路只收整段文本，把值拼进文本正是本刀要消掉的
+    /// 三处失真（字符串 `"true"` 被写成布尔、字符串 `"123"` 与数字混淆、MySQL 把 `\`
+    /// 当转义符）。这里把值原样交给引擎的事务通道，占位符由驱动按自己连的库翻译
+    /// （PG `$1/$2`，MySQL / SQLite / DuckDB `?`）。
+    fn execute_bound(
+        &self,
+        conn_id: &str,
+        sql: &str,
+        params: Vec<Value>,
+        owner: &str,
+    ) -> Result<QueryOutcome, ContractError> {
+        let (sender, receiver) = mpsc::channel();
+        let conn = conn_id.to_string();
+        let code = sql.to_string();
+        let owner = owner.to_string();
+        self.runtime.spawn(async move {
+            let manager = engine::connection_manager::get_connection_manager().clone();
+            let service = SqlService::new(manager);
+            let outcome = match service
+                .execute_in_transaction_with_params(Some(conn), &owner, &code, params)
+                .await
+            {
+                Ok(result) => {
+                    // DML 没有结果列：表是空的，影响行数照报（驱动没报就是 `None`，不编 0）
+                    let affected_rows = result.affected_rows;
+                    table(result, false).map(|table| QueryOutcome {
+                        table,
+                        affected_rows,
+                        audit: None,
+                        spill: None,
+                    })
+                }
+                Err(error) => Err(ContractError::new(error.to_string())),
+            };
+            let _ = sender.send(outcome);
+        });
+        receiver
+            .recv()
+            .map_err(|_| ContractError::new("执行通道没有返回（后台任务被丢弃）"))?
+    }
 }
 
 impl WorkbenchSqlGateway {
@@ -181,13 +224,14 @@ impl WorkbenchSqlGateway {
         fetch: FetchDirective,
         owner: &str,
         schema: Option<String>,
+        params: Option<Vec<Value>>,
     ) -> Result<QueryOutcome, ContractError> {
         let (sender, receiver) = mpsc::channel();
         let conn = conn_id.to_string();
         let code = sql.to_string();
         let owner = owner.to_string();
         self.runtime.spawn(async move {
-            let outcome = run_engine(conn, code, fetch, owner, schema).await;
+            let outcome = run_engine(conn, code, fetch, owner, schema, params).await;
             let _ = sender.send(outcome);
         });
         receiver
@@ -203,6 +247,7 @@ async fn run_engine(
     fetch: FetchDirective,
     owner: String,
     schema: Option<String>,
+    params: Option<Vec<Value>>,
 ) -> Result<QueryOutcome, ContractError> {
     let manager = engine::connection_manager::get_connection_manager().clone();
     let service = SqlService::new(manager);
@@ -229,6 +274,9 @@ async fn run_engine(
                 // 空主人 = 无归属（元数据 / 探针 / 内部工具），走数据源共享连接。
                 // 键就是文档 id——与 `open_session` 登记时的键同一个（lifecycle 传文档 key）。
                 session_id: (!owner.is_empty()).then(|| owner.clone()),
+                // 【K8a】写回的绑定值：非空时引擎把它交给驱动的 `query_with_params`
+                // （占位符按方言翻译），值不进 SQL 文本
+                params,
                 ..Default::default()
             },
         )

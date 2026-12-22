@@ -21,6 +21,7 @@ use editor_model::contract::exec::{
 use editor_model::contract::{BoxFuture, ContractError};
 use editor_model::result::{Envelope, ExecMeta, Outcome, SpillRef, TableData};
 use editor_model::session::{BackendKind, ExecTarget};
+use shared::models::Value;
 
 use crate::sql::analysis::{AnalysisGateway, AnalysisRequest};
 use crate::sql::channel::statement_allowed;
@@ -112,6 +113,30 @@ pub trait SqlGateway: Send + Sync {
     ) -> Result<QueryOutcome, ContractError> {
         let _ = schema;
         self.query_directed(conn_id, sql, fetch, owner)
+    }
+
+    /// 在**已开的事务**（`begin` 成功之后）里执行一条**带参数**的语句（K8a：写回绑定）
+    ///
+    /// 为什么必须单独一条：写回的值不能拼进 SQL 文本。文本路径上有三处真实失真——
+    /// 字符串 `"true"` 被写成布尔、字符串 `"123"` 与数字无法区分、MySQL 把 `\` 当转义符
+    /// 吃掉字符。绑定的语义就是「值走值、语句走语句」，这也是 DBeaver 写回的口径
+    /// （`ExecuteBatchImpl`: `prepareStatement` + `bindStatement`，值数组另走）。
+    ///
+    /// 落点收敛：`owner` 与 [`Self::begin`] 同一个会话键，语句必须在**同一个事务对象**上执行，
+    /// 否则提交/回滚作用不到它——所以实现方不得在这里另开连接或复用共享连接。
+    ///
+    /// 默认是**不提供**：没有绑定通道的端口宁可拒绝，也不悄悄把值拼回文本（那等于假装成功）。
+    fn execute_bound(
+        &self,
+        conn_id: &str,
+        sql: &str,
+        params: Vec<Value>,
+        owner: &str,
+    ) -> Result<QueryOutcome, ContractError> {
+        let _ = (conn_id, sql, params, owner);
+        Err(ContractError::new(
+            "这个执行端口不支持参数绑定（值会丢），拒绝执行写回",
+        ))
     }
 
     /// 尽力中断该连接上正在跑的语句（不受理返回 false，调用方照实显示"无法中断"）

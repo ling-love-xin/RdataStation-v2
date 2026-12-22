@@ -104,6 +104,8 @@ pub async fn fetch_source_segments(
             // 本段闸门 + 续段起点（分段累计，段间可暂停问用户）
             fetch_budget: Some(budget),
             fetch_resume_at: Some(start),
+            // 取数语句是拼好的整段 SQL，无参数（K8a 的绑定通道只服务写回）
+            params: None,
         };
         let part = service.execute(Some(conn_id.to_string()), sql, opts).await?;
         let seg_rows = part.result.total_rows() as u64;

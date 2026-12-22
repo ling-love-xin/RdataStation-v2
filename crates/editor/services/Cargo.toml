@@ -19,6 +19,10 @@ rds-sql.workspace = true
 # （`duckdb::federation::registry::{sanitize_alias, unique_alias, FederatedSource, MountState}`），
 # 不另写一份别名规则。**不建会话**：`ATTACH` 与主源切换仍在引擎 `analysis::kernel`。
 engine.workspace = true
+# K8a：写回的**参数绑定**在 `sql/executor.rs::SqlGateway::execute_bound` 的签名上要 `Value`。
+# 用引擎/驱动同一份值模型（`shared::models::Value`），不在 services 里造第二份枚举——
+# 驱动侧的类型协商（`pg_param_boxes_typed`）只认那一套。
+shared.workspace = true
 # M2-5：`sql/format.rs` 的 `options_from_settings` 把设置页落盘值（`settings::model::SqlFormat`）
 # 翻译成引擎选项。只读这个结构体，不读写配置文件——设置持久化仍归宿主。
 settings.workspace = true
