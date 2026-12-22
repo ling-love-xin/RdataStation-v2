@@ -128,6 +128,29 @@ impl SqlGateway for FakeGateway {
             .push(format!("rollback:{conn_id}"));
         Ok(())
     }
+
+    /// K8b-2：写回的绑定通道——记下模板与参数个数，回一条"影响 1 行"的 DML 回执
+    fn execute_bound(
+        &self,
+        conn_id: &str,
+        sql: &str,
+        params: Vec<CellValue>,
+        _owner: &str,
+    ) -> Result<QueryOutcome, ContractError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("bound:{conn_id}:{sql}|{}", params.len()));
+        if let Some(message) = self.fail_with {
+            return Err(ContractError::new(message));
+        }
+        Ok(QueryOutcome {
+            table: TableData::new(Vec::new(), Vec::new(), false).unwrap(),
+            affected_rows: Some(1),
+            audit: None,
+            spill: None,
+        })
+    }
 }
 
 // ---- 伪装分析通道端口 ------------------------------------------------------------------------
@@ -623,6 +646,91 @@ fn a_failed_atomic_request_rolls_the_batch_back() {
 }
 
 /// 普通查询不开事务：`atomic` 缺省为假，执行路径与 3-6-4 之前完全一致。
+/// 【K8b-2】带绑定语句的原子批：逐条走 `execute_bound`，整段人读文本不执行
+#[test]
+fn a_bound_atomic_batch_runs_statement_by_statement() {
+    use editor_model::contract::exec::BoundStatement;
+
+    let gateway = FakeGateway::ok();
+    let executor = executor(gateway.clone(), ExecChannel::Source);
+    let envelope = block_on(run(
+        &executor,
+        request(
+            "doc-1",
+            "h-1",
+            connection("c1"),
+            "UPDATE t SET a = 'x' WHERE id = 1;\nDELETE FROM t WHERE id = 2;",
+        )
+        .with_atomic(true)
+        .with_bound(vec![
+            BoundStatement {
+                sql: "UPDATE t SET a = ? WHERE id = ?".to_string(),
+                params: vec![CellValue::Text("x".to_string()), CellValue::Int(1)],
+            },
+            BoundStatement {
+                sql: "DELETE FROM t WHERE id = ?".to_string(),
+                params: vec![CellValue::Int(2)],
+            },
+        ]),
+    ))
+    .expect("绑定批成功应照常交信封");
+
+    assert_eq!(envelope.kind(), editor_model::result::ResultKind::Table);
+    assert_eq!(
+        gateway.calls(),
+        vec![
+            "bound:c1:UPDATE t SET a = ? WHERE id = ?|2".to_string(),
+            "bound:c1:DELETE FROM t WHERE id = ?|1".to_string(),
+        ],
+        "逐条按模板执行、参数个数随条走；整段人读文本一条也不发"
+    );
+    assert_eq!(
+        gateway.tx(),
+        vec!["begin:c1".to_string(), "commit:c1".to_string()],
+        "绑定批仍是 begin → commit 的原子批"
+    );
+}
+
+/// 【K8b-2】绑定批里中途失败：后面的语句不再发，整批回滚，错误里写明「已回滚」
+#[test]
+fn a_failed_bound_batch_rolls_the_whole_batch_back() {
+    use editor_model::contract::exec::BoundStatement;
+
+    let gateway = FakeGateway::failing("ERROR 1406 (22001): Data too long for column 'name'");
+    let executor = executor(gateway.clone(), ExecChannel::Source);
+    let envelope = block_on(run(
+        &executor,
+        request("doc-1", "h-1", connection("c1"), "人读文本")
+            .with_atomic(true)
+            .with_bound(vec![
+                BoundStatement {
+                    sql: "INSERT INTO t (name) VALUES (?)".to_string(),
+                    params: vec![CellValue::Text("too long".to_string())],
+                },
+                BoundStatement {
+                    sql: "DELETE FROM t WHERE id = ?".to_string(),
+                    params: vec![CellValue::Int(1)],
+                },
+            ]),
+    ))
+    .expect("驱动报错不是后端失败");
+
+    assert!(envelope.is_failure());
+    let summary = envelope.outcome().summary();
+    assert!(summary.contains("已回滚"), "失败要说清没写进库：{summary}");
+    assert_eq!(
+        gateway.calls().len(),
+        1,
+        "第一条就失败，第二条不得再发：{:?}",
+        gateway.calls()
+    );
+    assert_eq!(
+        gateway.tx(),
+        vec!["begin:c1".to_string(), "rollback:c1".to_string()],
+        "失败路径必须回滚，且不回滚后再提交"
+    );
+}
+
 #[test]
 fn a_plain_request_never_touches_transactions() {
     let gateway = FakeGateway::ok();

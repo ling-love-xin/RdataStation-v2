@@ -8511,6 +8511,7 @@ dependencies = [
  "base64 0.22.1",
  "encoding_rs",
  "jupyter-protocol",
+ "rds-cell",
  "rds-editor-model",
  "rds-engine",
  "rds-kernel",

@@ -383,6 +383,11 @@ fn run_commit_marks_the_request_atomic_and_run_on_does_not() {
             ExecTarget::Connection(conn("pg")),
             "INSERT INTO t VALUES (1);",
             editor_model::result::Placement::Replace,
+            // K8b-2：写回的绑定语句（这里是显式一条，执行器据此走逐条绑定通道）
+            vec![editor_model::contract::exec::BoundStatement {
+                sql: "INSERT INTO t VALUES (?)".to_string(),
+                params: vec![editor_model::result::CellValue::Int(1)],
+            }],
         )
         .expect("写回提交");
 

@@ -14,14 +14,14 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use cell::CellValue;
 use editor_model::channel::ExecChannel;
 use editor_model::contract::exec::{
-    ChunkSink, ExecBackend, ExecHandle, ExecRequest, FetchDirective,
+    BoundStatement, ChunkSink, ExecBackend, ExecHandle, ExecRequest, FetchDirective,
 };
 use editor_model::contract::{BoxFuture, ContractError};
 use editor_model::result::{Envelope, ExecMeta, Outcome, SpillRef, TableData};
 use editor_model::session::{BackendKind, ExecTarget};
-use shared::models::Value;
 
 use crate::sql::analysis::{AnalysisGateway, AnalysisRequest};
 use crate::sql::channel::statement_allowed;
@@ -130,7 +130,7 @@ pub trait SqlGateway: Send + Sync {
         &self,
         conn_id: &str,
         sql: &str,
-        params: Vec<Value>,
+        params: Vec<CellValue>,
         owner: &str,
     ) -> Result<QueryOutcome, ContractError> {
         let _ = (conn_id, sql, params, owner);
@@ -293,15 +293,17 @@ impl ConnectionExecutor {
         code: &str,
         owner: &str,
         schema: Option<&str>,
+        bound: &[BoundStatement],
     ) -> Result<QueryOutcome, ContractError> {
         self.gateway.begin(conn, owner)?;
-        match self.gateway.query_in_schema(
-            conn,
-            code,
-            FetchDirective::default(),
-            owner,
-            schema,
-        ) {
+        let executed = if bound.is_empty() {
+            // 老路径（非写回 / 端口没给绑定语句）：整段文本走 `query_in_schema`，一字不差
+            self.gateway
+                .query_in_schema(conn, code, FetchDirective::default(), owner, schema)
+        } else {
+            self.run_bound(conn, owner, bound)
+        };
+        match executed {
             Ok(executed) => match self.gateway.commit(conn, owner) {
                 Ok(()) => Ok(executed),
                 Err(error) => {
@@ -323,6 +325,44 @@ impl ConnectionExecutor {
                 Err(ContractError::new(detail))
             }
         }
+    }
+
+    /// 逐条执行绑定语句（K8b-2），影响行数求和、表取最后一条
+    ///
+    /// 为什么逐条而不是拼成一段：绑定语句的 `?` 是按条计数的，拼起来参数会串位；驱动也
+    /// 只保证单条 `query_with_params` 的语义。批的原子性由外面那层 `begin`/`commit` 保证。
+    ///
+    /// 事实记录：**没有「可取消的带参数查询」**——中断在这条分支退化为到点放弃等待
+    /// （与 `run_plain` 的参数分支同一口径），失败一律返回给外层去回滚。
+    fn run_bound(
+        &self,
+        conn: &str,
+        owner: &str,
+        bound: &[BoundStatement],
+    ) -> Result<QueryOutcome, ContractError> {
+        let mut affected_total: Option<u32> = None;
+        let mut last: Option<QueryOutcome> = None;
+        for statement in bound {
+            let outcome = self.gateway.execute_bound(
+                conn,
+                &statement.sql,
+                statement.params.clone(),
+                owner,
+            )?;
+            if let Some(rows) = outcome.affected_rows {
+                affected_total = Some(affected_total.unwrap_or(0).saturating_add(rows));
+            }
+            last = Some(outcome);
+        }
+        let mut outcome = last.ok_or_else(|| {
+            // 走不到（调用方已判空），但别在空批上编一个"成功"
+            ContractError::new("没有可执行的绑定语句")
+        })?;
+        // 逐条的影响行数按批报：单条回执的 `affected_rows` 是第一句的，要以累计为准
+        outcome.affected_rows = affected_total;
+        outcome.audit = None;
+        outcome.spill = None;
+        Ok(outcome)
     }
 
     fn forget(&self, handle: &ExecHandle) {
@@ -385,7 +425,13 @@ impl ExecBackend for ConnectionExecutor {
                     ))),
                 }
             } else if request.atomic() {
-                self.run_atomic(&conn, request.code(), request.document().as_str(), request.schema())
+                self.run_atomic(
+                    &conn,
+                    request.code(),
+                    request.document().as_str(),
+                    request.schema(),
+                    request.bound(),
+                )
             } else {
                 // 取数指令随请求走（刀 1b）：普通一页的请求指令是缺省值，行为不变。
                 // `owner` 也随请求走：端口要按结果主人登记落表（K5），关 tab 才能按它清场。
