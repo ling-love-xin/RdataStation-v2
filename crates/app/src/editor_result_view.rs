@@ -1219,6 +1219,12 @@ impl EditorResultHost {
     /// 每一步失败都带**具体原因**（没有活动结果集 / 没有待提交变更 / 没有定位键 /
     /// 抽不出来源表 / 键列不在结果列里），由 `plan` 原样翻成拒绝文案。
     fn commit_draft(&self, cx: &App) -> Result<CommitDraft, String> {
+        // 【K8b】绑定口径按连接方言挑：PG 的占位符要带 `::text::<声明类型>`（文本参数
+        // 直接绑强类型列会被服务端拒），其余方言原样 `?`。方言取不到就按 `?` 走。
+        let cast = match self.active_connection_dialect(cx).as_deref() {
+            Some("postgres") => result_panel::changes::CastStyle::PgText,
+            _ => result_panel::changes::CastStyle::None,
+        };
         let document = self.document(cx);
         let store = self.store.borrow();
         let store = store.store();
@@ -1234,6 +1240,7 @@ impl EditorResultHost {
             entry,
             store.change_set(&document, set_index),
             store.local_rows(&document, set_index),
+            cast,
         )
     }
 

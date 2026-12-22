@@ -13,7 +13,7 @@ use rds_app::editor_result_edit::{EditGate, EditInputs};
 use rds_app::editor_result_exec::build_commit;
 use rds_app::editor_result_store::{CommitInFlight, EditorResultStore};
 use rds_app::editor_result_view::sync_input;
-use result_panel::changes::CellChange;
+use result_panel::changes::{CastStyle, CellChange};
 use result_panel::store::{ResultPlacement, ResultStore};
 
 fn doc() -> DocumentId {
@@ -203,7 +203,15 @@ fn a_commit_draft_carries_the_update_and_the_row_map() {
     });
 
     let entry = store.active(&doc()).expect("有一条结果");
-    let draft = build_commit(&doc(), 0, entry, store.change_set(&doc(), 0), store.local_rows(&doc(), 0)).expect("能生成");
+    let draft = build_commit(
+        &doc(),
+        0,
+        entry,
+        store.change_set(&doc(), 0),
+        store.local_rows(&doc(), 0),
+        CastStyle::None,
+    )
+    .expect("能生成");
     assert!(
         draft.sql.contains("UPDATE t SET name = '乙'"),
         "生成的 UPDATE 要带来源表名与只改的列：{}",
@@ -221,7 +229,15 @@ fn a_commit_without_pending_changes_is_refused() {
     let store = store_with_key(Some(vec!["id".to_string()]), ExecChannel::Source);
     let entry = store.active(&doc()).expect("有一条结果");
     // 没有变更集槽时也报「没有待提交的变更」——入口提示同一句话
-    let err = build_commit(&doc(), 0, entry, store.change_set(&doc(), 0), store.local_rows(&doc(), 0)).unwrap_err();
+    let err = build_commit(
+        &doc(),
+        0,
+        entry,
+        store.change_set(&doc(), 0),
+        store.local_rows(&doc(), 0),
+        CastStyle::None,
+    )
+    .unwrap_err();
     assert!(err.contains("没有变更集") || err.contains("没有待提交的变更"), "{err}");
 }
 
@@ -232,7 +248,15 @@ fn a_commit_without_a_row_key_is_refused_at_the_source() {
         changes.upsert(CellChange::pending(0, 1, "甲", "乙"));
     });
     let entry = store.active(&doc()).expect("有一条结果");
-    let err = build_commit(&doc(), 0, entry, store.change_set(&doc(), 0), store.local_rows(&doc(), 0)).unwrap_err();
+    let err = build_commit(
+        &doc(),
+        0,
+        entry,
+        store.change_set(&doc(), 0),
+        store.local_rows(&doc(), 0),
+        CastStyle::None,
+    )
+    .unwrap_err();
     assert!(err.contains("主键"), "没有主键就不能生成 UPDATE：{err}");
 }
 
@@ -391,6 +415,7 @@ fn a_commit_draft_carries_inserts_and_deletes_from_the_row_overlay() {
         entry,
         store.change_set(&doc(), 0),
         store.local_rows(&doc(), 0),
+        CastStyle::None,
     )
     .expect("行叠加层本身就能生成草稿");
     assert!(
