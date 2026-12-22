@@ -195,6 +195,25 @@ CREATE TABLE IF NOT EXISTS analysis_table_sources (
 - 底部只读预览：这条记录会执行的建表 SQL；
 - 云 tab 保持"等待后期实现"占位。
 
+### B 落地记录（2026-12-23）
+
+落地时的编号与本节标题的小差异，按下表对照，别按编号找代码：
+
+| 提交 | 对应本文章节 | 落地内容 |
+|---|---|---|
+| `05073b8c` | §3 B1 + B2 | 迁移 `057_analysis_table_sources.sql` + `crates/store/src/persistence/analysis_table_sources.rs` 全套 CRUD（4 项单测） |
+| `97b93076` | §3 B4（表层记录驱动） | 表段改记录驱动 + 三态 + 重新加载 + 改名/删除双向同步 + 列行菜单闸门（workbench lib 353 ✓） |
+
+与计划的偏离（都是实证逼出来的）：
+
+1. **新增 `run_into_temp_table_named` / `create_from_sql_named`**：原 `create_from_sql` →
+   `run_into_temp_table` 会生成 `tmp_q_<描述>_<时间戳>_<随机>`，记录里的表名与库里的表名永远对不上
+   （改名联动、删记录 = DROP 表、重载全都失效）。named 版用记录里的裸名 + `DROP TABLE IF EXISTS` 覆盖语义，
+   单测 `run_into_temp_table_named_keeps_the_user_name_and_overwrites`。
+2. **重载失败只写 `last_error`，不删记录**：配方是用户资产，失败可重试。
+3. **删表与销记录是同一条动作**：表本来不在（重启后）也照样销记录——语义是"这张表我不要了"。
+4. **`last_error` 不参与"配方冻结"**：冻结的是 `sql_text` / `kind` / 表名之外的一切。
+
 ## 4. 刀序、依赖、验收
 
 | 刀 | 内容 | 依赖 | 验收 |
@@ -211,6 +230,32 @@ CREATE TABLE IF NOT EXISTS analysis_table_sources (
 2. **渲染成本**：文件源可能上千表，挂列后节点数上万。`loaded = true` 只代表数据已备，仍需确认列表只在**展开时**构建子行（现有懒展开机制要核一遍）。
 3. **`duckdb_schemas().sql` 对 ATTACH 源的含义**：本机只验了 `memory`，远端源的 `sql` 可能是空——面板不依赖它，只做"可选显示"。
 4. **表源的 `kind`**：`result` / `load` 两档先够用；将来若出现"从资产复制出来的表"，再加第三档，别提前设计。
+
+### 5.1 落表入口落点（2026-12-23 挂起，用户：疑与此前设计重复）
+
+**事实**：B4 落地后表层只读 `analysis_table_sources`，而这批记录**还没有任何写入入口**（分析档 K10d 之后
+产物不落表，`spill: None`）。→ 表层当前恒空，落表链路是刚性缺口。
+
+**两条候选落点**（二选一，未定）：
+
+| 落点 | 做法 | 代价 / 风险 |
+|---|---|---|
+| 结果区状态栏加「落表…」（推荐） | 仅分析档结果出现；弹「表名 + 建表 SQL 预览」→ 确认 → 落表 + 写记录 + 面板刷新 | 要给 `result_grid::ResultControls` 加槽位（`refresh` 那格对分析档本就是 `None`，但它语义是"重跑"，不建议借用） |
+| 只挂面板表段右键「新建表源…」 | 面板里填「表名 + SQL」，不碰结果区 | 改动最小，但与"查出来的结果留着继续分析"隔一层 |
+
+**实现事实（与落点无关，先记下）**：分析档执行是 `spill: None`，所以落表只能在会话里按原句 SQL
+`CREATE TABLE … AS` 重跑一次（行不出库）；会话 owner = 编辑器 `DocumentId`，用同一 owner
+`ensure_session` 即拿到同一会话，`search_path` / 已挂源天然一致。
+
+**另一条待定**：`requires_json` 记依赖（`{"channel":"accelerated|federated","primary":"<别名>"}`），
+重载前先把这些装回会话——否则联邦档配方在冷启动后重载可能因源没挂上失败（会如实进三态，不静默）。
+
+**已有相关设计（避免重复造）**：
+- `docs/architecture/analytics/analysis-engine-design.md:105`：`Group::Table` = `memory.rds_tmp` 下的临时表（结果集 / 载入副本）。
+- `docs/reports/analysis-engine-data-panel-audit-2026-11-27.md:69`：「临时表 / 结果集」闭环，落点钉 `memory.rds_tmp`。
+- `docs/architecture/database/session-fetch-writeback-plan.md`：结果集落表档（96 MiB 阈值 spill）与类型翻译层。
+→ 用户口径：先挂起，等确认与旧设计的重复面再动手。
+
 
 ## 6. 与已完成工作的接缝
 

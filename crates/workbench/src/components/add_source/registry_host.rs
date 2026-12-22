@@ -35,24 +35,46 @@ fn project_db(shared: &Shared) -> Result<rusqlite::Connection, String> {
         .map_err(|error| format!("打开项目库失败：{error}"))
 }
 
-/// 从项目库整体重读四个面（源 / 文件源 / 凭据 / 现状）。
+/// 从项目库整体重读五个面（源 / 表源 / 文件源 / 凭据 / 现状）。
 pub fn load(shared: &Shared, model: &Rc<RefCell<RegistryModel>>) {
     let result = (|| -> Result<(), String> {
         let conn = project_db(shared)?;
         let rows = engine::persistence::attach_sources::list(&conn)
             .map_err(|error| format!("读登记失败：{error}"))?;
+        let tables = engine::persistence::analysis_table_sources::list(&conn)
+            .map_err(|error| format!("读表源失败：{error}"))?;
         let files = engine::persistence::analysis_file_sources::list(&conn)
             .map_err(|error| format!("读文件源失败：{error}"))?;
         let creds = engine::persistence::credentials::list(&conn)
             .map_err(|error| format!("读凭据失败：{error}"))?;
         let states = engine::persistence::mount_state::list(&conn)
             .map_err(|error| format!("读挂载现状失败：{error}"))?;
+        let present = temp_table_names();
         model.borrow_mut().load(rows, files, creds, states);
+        model.borrow_mut().set_tables(tables, present);
         Ok(())
     })();
     if let Err(reason) = result {
         model.borrow_mut().note(reason);
     }
+}
+
+/// 此刻 `memory.rds_tmp` 里真有的表名（DuckDB 事实，登记表不做第二份）。
+///
+/// 与面板同一个判据出处（`catalog::objects_by_schema`）：没有实例 = 空集，
+/// 只表示"一张都没加载"，不会把未加载的记录当成已加载。
+fn temp_table_names() -> std::collections::HashSet<String> {
+    use engine::duckdb::temp_table::temp_schema::SHARED_TEMP_SCHEMA;
+    engine::duckdb::catalog::objects_by_schema()
+        .get(engine::analysis::materialize::MATERIALIZE_CATALOG)
+        .map(|objects| {
+            objects
+                .iter()
+                .filter(|object| object.schema == SHARED_TEMP_SCHEMA)
+                .map(|object| object.name.clone())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// 登记页 / 设置页 / 密钥窗共用的动作表：这里只接线，规则都在下面各个 `fn`。
@@ -184,6 +206,27 @@ pub fn actions(
             Rc::new(move |id, _window, cx| {
                 delete_cred(&shared, &model, id);
                 shared.notify_host(cx);
+            })
+        },
+        // 表源三个动作都复用表层那一套实现（同名 = 同一张表，两处不能各写一份）
+        on_reload_table: {
+            let shared = shared.clone();
+            Rc::new(move |name, _window, cx| {
+                crate::components::data_objects_load::reload_table_source(&shared, name, cx);
+            })
+        },
+        on_rename_table: {
+            let shared = shared.clone();
+            Rc::new(move |name, window, cx| {
+                crate::components::data_objects_load::open_rename_temp_dialog(
+                    &shared, name, window, cx,
+                );
+            })
+        },
+        on_delete_table: {
+            let shared = shared.clone();
+            Rc::new(move |name, _window, cx| {
+                crate::components::data_objects_load::drop_temp_source(&shared, name, cx);
             })
         },
     }

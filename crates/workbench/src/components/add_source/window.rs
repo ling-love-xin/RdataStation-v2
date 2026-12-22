@@ -359,6 +359,26 @@ impl AddSourceWindow {
             })
         };
 
+        // 表源三个动作：本窗口（加源向导 + 登记页）也会画到「表」tab，接成与设置窗口同一份实现
+        let on_reload_table = {
+            let shared = shared.clone();
+            Rc::new(move |name: &str, _window: &mut Window, cx: &mut App| {
+                crate::components::data_objects_load::reload_table_source(&shared, name, cx);
+            })
+        };
+        let on_rename_table = {
+            let shared = shared.clone();
+            Rc::new(move |name: &str, window: &mut Window, cx: &mut App| {
+                crate::components::data_objects_load::open_rename_temp_dialog(&shared, name, window, cx);
+            })
+        };
+        let on_delete_table = {
+            let shared = shared.clone();
+            Rc::new(move |name: &str, _window: &mut Window, cx: &mut App| {
+                crate::components::data_objects_load::drop_temp_source(&shared, name, cx);
+            })
+        };
+
         RegistryActions {
             on_tab,
             on_add_source,
@@ -373,6 +393,9 @@ impl AddSourceWindow {
             on_delete_file,
             on_edit_cred,
             on_delete_cred,
+            on_reload_table,
+            on_rename_table,
+            on_delete_table,
         }
     }
 

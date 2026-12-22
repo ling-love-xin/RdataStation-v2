@@ -63,6 +63,12 @@ pub struct RegistryActions {
     pub on_delete_file: Rc<dyn Fn(&str, &mut Window, &mut App)>,
     pub on_edit_cred: Rc<dyn Fn(&str, &mut Window, &mut App)>,
     pub on_delete_cred: Rc<dyn Fn(&str, &mut Window, &mut App)>,
+    /// 表源：按配方重跑（表不在时的唯一出路）
+    pub on_reload_table: Rc<dyn Fn(&str, &mut Window, &mut App)>,
+    /// 表源：改名（库里 `ALTER … RENAME` + 记录同步换名）
+    pub on_rename_table: Rc<dyn Fn(&str, &mut Window, &mut App)>,
+    /// 表源：删除（DROP + 销记录，同一条动作）
+    pub on_delete_table: Rc<dyn Fn(&str, &mut Window, &mut App)>,
 }
 
 fn cell_text(text: impl Into<SharedString>, theme: &Theme, width: Option<f32>) -> impl IntoElement {
@@ -143,6 +149,9 @@ pub fn registry_page(
                     .on_click(move |_event, window, cx| (add_file.on_add_file)(window, cx)),
             ),
         ),
+        // 表 tab 没有「增加」：表源只能由「用户确认落表」产生（配方 = 那句 SQL），
+        // 不让人在设置里凭空补一条没有数据的记录。
+        RegTab::Tables => Toolbar::new("add-source-registry-tools"),
         RegTab::Creds => Toolbar::new("add-source-registry-tools").child(
             ToolbarGroup::new("add-source-registry-tools-group").child(
                 Button::new("reg-add-cred")
@@ -161,12 +170,14 @@ pub fn registry_page(
             (tab_click.on_tab)(RegTab::from_index(index), window, cx);
         })
         .child(Tab::new().label(format!("源（{}）", model.rows().len())))
+        .child(Tab::new().label(format!("表（{}）", model.tables().len())))
         .child(Tab::new().label(format!("文件（{}）", model.files().len())))
         .child(Tab::new().label(tr("云")))
         .child(Tab::new().label(format!("秘密（{}）", model.creds().len())));
 
     let body = match tab {
         RegTab::Sources => sources_table(model, theme, actions).into_any_element(),
+        RegTab::Tables => tables_table(model, theme, actions).into_any_element(),
         RegTab::Files => files_table(model, theme, actions).into_any_element(),
         RegTab::Cloud => cloud_placeholder(theme).into_any_element(),
         RegTab::Creds => creds_table(model, theme, actions).into_any_element(),
@@ -519,6 +530,140 @@ fn files_table(model: &RegistryModel, theme: &Theme, actions: RegistryActions) -
         .child(
             div()
                 .id("add-source-registry-files")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scrollbar()
+                .child(rows),
+        )
+}
+
+/// 表源（`analysis_table_sources`）逐行：名字 / 注释 / 类型 / 状态 / 上次错误 / 操作。
+///
+/// 与表层同一个口径：一条记录一行，表在不在只由 DuckDB 判；表不在时改名无从下手
+/// （库里没有这个名字可 `ALTER`），所以只留「重新加载」与「删除」。
+fn tables_table(model: &RegistryModel, theme: &Theme, actions: RegistryActions) -> impl IntoElement {
+    let views = model.table_views();
+    let head = div()
+        .h_flex()
+        .w_full()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .py_1()
+        .border_b_1()
+        .border_color(theme.colors.border)
+        .child(head_text("表名", theme, Some(COL_ALIAS)))
+        .child(head_text("注释", theme, None))
+        .child(head_text("类型", theme, Some(COL_TYPE)))
+        .child(head_text("状态", theme, Some(COL_STATE)))
+        .child(head_text("上次错误", theme, Some(COL_ALIAS)))
+        .child(head_text("操作", theme, Some(COL_ACTIONS)));
+
+    let mut rows = div().v_flex().w_full().gap_1().p_1();
+    if views.is_empty() {
+        rows = rows.child(empty_block(
+            "还没有表源",
+            "表源只能由「用户确认落表」产生：查询结果落进 memory.rds_tmp 时才登记一行配方",
+        ));
+    }
+    for view in views {
+        let name = view.row.table_name.clone();
+        let (name_reload, name_rename, name_delete) =
+            (name.clone(), name.clone(), name.clone());
+        let actions_reload = actions.clone();
+        let actions_rename = actions.clone();
+        let actions_delete = actions.clone();
+        let mounted = view.mounted;
+        let note = if view.row.comment.trim().is_empty() {
+            "（无）".to_string()
+        } else {
+            view.row.comment.clone()
+        };
+        let last_error = view
+            .row
+            .last_error
+            .clone()
+            .unwrap_or_else(|| "—".to_string());
+        let state_tag = if mounted {
+            Tag::secondary().small().rounded_full().child(SharedString::from(tr("已加载")))
+        } else if view.row.last_error.is_some() {
+            Tag::danger().small().rounded_full().child(SharedString::from(tr("加载失败")))
+        } else {
+            Tag::warning().small().rounded_full().child(SharedString::from(tr("未加载")))
+        };
+
+        let ops = div()
+            .h_flex()
+            .w(rems(COL_ACTIONS))
+            .flex_none()
+            .gap_1()
+            .items_center()
+            .child(
+                Button::new(SharedString::from(format!("reg-table-reload-{name}")))
+                    .xsmall()
+                    .ghost()
+                    .label(tr("重新加载"))
+                    .on_click(move |_event, window, cx| {
+                        (actions_reload.on_reload_table)(&name_reload, window, cx)
+                    }),
+            )
+            .child(
+                Button::new(SharedString::from(format!("reg-table-rename-{name}")))
+                    .xsmall()
+                    .ghost()
+                    .label(tr("改名"))
+                    .disabled(!mounted)
+                    .on_click(move |_event, window, cx| {
+                        (actions_rename.on_rename_table)(&name_rename, window, cx)
+                    }),
+            )
+            .child(
+                Button::new(SharedString::from(format!("reg-table-del-{name}")))
+                    .xsmall()
+                    .ghost()
+                    .label(tr("删除"))
+                    .on_click(move |_event, window, cx| {
+                        (actions_delete.on_delete_table)(&name_delete, window, cx)
+                    }),
+            );
+
+        rows = rows.child(
+            div()
+                .h_flex()
+                .w_full()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .bg(theme.colors.background)
+                .child(cell_text(name, theme, Some(COL_ALIAS)))
+                .child(div().flex_1().min_w_0().child(cell_text(note, theme, None)))
+                .child(cell_text(view.row.kind.pill(), theme, Some(COL_TYPE)))
+                .child(
+                    div()
+                        .w(rems(COL_STATE))
+                        .flex_none()
+                        .child(state_tag),
+                )
+                .child(cell_text(last_error, theme, Some(COL_ALIAS)))
+                .child(ops),
+        );
+    }
+
+    div()
+        .v_flex()
+        .w_full()
+        .flex_1()
+        .min_h_0()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.colors.border)
+        .bg(theme.colors.list)
+        .child(head)
+        .child(
+            div()
+                .id("add-source-registry-tables")
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scrollbar()

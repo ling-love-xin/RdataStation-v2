@@ -492,6 +492,10 @@ impl CredManagerWindow {
             on_delete_file: noop_id.clone(),
             on_edit_cred,
             on_delete_cred,
+            // 本窗口只画凭据表，表源三个动作同样空实现
+            on_reload_table: noop_id.clone(),
+            on_rename_table: noop_id.clone(),
+            on_delete_table: noop_id,
         }
     }
 }

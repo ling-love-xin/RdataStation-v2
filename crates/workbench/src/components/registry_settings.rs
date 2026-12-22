@@ -1,10 +1,11 @@
-//! 「数据源设置」窗口：两张登记表 + 一张秘密表的增删改查，四个 tab —— 源 / 文件 / 云 / 秘密。
+//! 「数据源设置」窗口：三张登记表 + 一张秘密表的增删改查，五个 tab —— 源 / 表 / 文件 / 云 / 秘密。
 //!
-//! 口径（2026-12-21 用户拍板）：
+//! 口径（2026-12-21 / 2026-12-23 用户拍板）：
 //!
 //! - 面板工具栏的 `⚙` 就开这个**真实窗口**（不是 Dialog）：设置要能一边看登记表一边改，
 //!   而且窗口有 OS 标题、能进任务栏 / Alt+Tab（每个真实窗口都必须有名字）；
-//! - 内容就是 `registry_page` 那一页四 tab：**源** = `analysis_attach_sources` 逐行，
+//! - 内容就是 `registry_page` 那一页五 tab：**源** = `analysis_attach_sources` 逐行，
+//!   **表** = `analysis_table_sources` 逐行（表层临时表的配方），
 //!   **文件** = `analysis_file_sources` 逐行，**秘密** = `analysis_credentials` 逐行；
 //! - **云** 没有表（云凭据按 scope 在会话里自动命中、不被任何源引用），只放一句"等待后期实现"；
 //! - 源层 / 文件层段头的「管理」图标都跳到这里，带上是哪个 tab。
@@ -110,7 +111,7 @@ impl Render for RegistrySettingsWindow {
             .child(
                 WindowTitleBar::new(TITLE)
                     .icon(IconName::Database)
-                    .subtitle(tr("源 / 文件 / 云 / 秘密：登记行的增删改查")),
+                    .subtitle(tr("源 / 表 / 文件 / 云 / 秘密：登记行的增删改查")),
             )
             .child(
                 div()

@@ -17,20 +17,23 @@ use std::collections::{BTreeMap, HashMap};
 use engine::duckdb::federation::replay::{judge, RowState};
 use engine::duckdb::federation::registry::validate_alias;
 use engine::persistence::analysis_file_sources::FileSourceRow;
+use engine::persistence::analysis_table_sources::TableSourceRow;
 use engine::persistence::attach_sources::{AttachSourceRow, CONN_KINDS, DATA_TYPES};
 use engine::persistence::credentials::CredentialRow;
 use engine::persistence::mount_state::MountStateRow;
 use engine::persistence::secret_profile;
 
-/// 登记页的四个 tab（用户 2026-12-21 拍板）。
+/// 登记页的五个 tab（用户 2026-12-21 / 2026-12-23 拍板）。
 ///
 /// - 源 → `analysis_attach_sources`（一行 = 一条 ATTACH）
+/// - 表 → `analysis_table_sources`（一行 = 一张表层临时表的配方）
 /// - 文件 → `analysis_file_sources`（一行 = 一个 `src_<slug>` schema 的来源）
 /// - 云 → 暂无表（会话里存在的云凭据按 scope 自动命中），占位
 /// - 秘密 → `analysis_credentials`（`keys_enc` 是唯一密文处）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegTab {
     Sources,
+    Tables,
     Files,
     Cloud,
     Creds,
@@ -40,17 +43,19 @@ impl RegTab {
     pub fn index(self) -> usize {
         match self {
             Self::Sources => 0,
-            Self::Files => 1,
-            Self::Cloud => 2,
-            Self::Creds => 3,
+            Self::Tables => 1,
+            Self::Files => 2,
+            Self::Cloud => 3,
+            Self::Creds => 4,
         }
     }
 
     pub fn from_index(index: usize) -> Self {
         match index {
-            1 => Self::Files,
-            2 => Self::Cloud,
-            3 => Self::Creds,
+            1 => Self::Tables,
+            2 => Self::Files,
+            3 => Self::Cloud,
+            4 => Self::Creds,
             _ => Self::Sources,
         }
     }
@@ -76,6 +81,16 @@ pub struct CredRowView {
     pub missing: Option<Vec<String>>,
 }
 
+/// 表源的一行 + "此刻在不在库里"。
+///
+/// 在不在只由 DuckDB 判（`duckdb_tables()` 里 `memory.rds_tmp` 有没有这个名字），
+/// 不看记录自己的字段——实例重启后记录还在、表没了，就是这一行的常态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableRowView {
+    pub row: TableSourceRow,
+    pub mounted: bool,
+}
+
 /// 两 tab 的界面状态。
 #[derive(Debug, Clone)]
 pub struct RegistryModel {
@@ -83,6 +98,10 @@ pub struct RegistryModel {
     rows: Vec<AttachSourceRow>,
     files: Vec<FileSourceRow>,
     creds: Vec<CredentialRow>,
+    /// 表源登记（`analysis_table_sources` 一行一条），按库里的顺序
+    tables: Vec<TableSourceRow>,
+    /// 此刻 `memory.rds_tmp` 里真有这些名字（宿主导入，模型不自查 DuckDB）
+    table_present: std::collections::HashSet<String>,
     states: HashMap<String, MountStateRow>,
     /// 消息区（下面的"消息显示区"不是一条小横条：保留最近 200 条，倒序显示）。
     pub messages: Vec<String>,
@@ -103,6 +122,8 @@ impl RegistryModel {
             rows: Vec::new(),
             files: Vec::new(),
             creds: Vec::new(),
+            tables: Vec::new(),
+            table_present: std::collections::HashSet::new(),
             states: HashMap::new(),
             messages: Vec::new(),
             notice: None,
@@ -138,6 +159,27 @@ impl RegistryModel {
 
     pub fn rows(&self) -> &[AttachSourceRow] {
         &self.rows
+    }
+
+    /// 表源登记（宿主 `load` 时灌进来，模型不碰 DuckDB）。
+    pub fn set_tables(&mut self, tables: Vec<TableSourceRow>, present: std::collections::HashSet<String>) {
+        self.tables = tables;
+        self.table_present = present;
+    }
+
+    pub fn tables(&self) -> &[TableSourceRow] {
+        &self.tables
+    }
+
+    /// 表 tab 的渲染数据。
+    pub fn table_views(&self) -> Vec<TableRowView> {
+        self.tables
+            .iter()
+            .map(|row| TableRowView {
+                row: row.clone(),
+                mounted: self.table_present.contains(&row.table_name),
+            })
+            .collect()
     }
 
     pub fn creds(&self) -> &[CredentialRow] {
@@ -405,6 +447,7 @@ impl RegistryModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine::persistence::analysis_table_sources::TableSourceKind;
     use engine::persistence::mount_state::OwnerKind;
 
     fn cred(id: &str, name: &str, kind: &str, scope: Option<&str>) -> CredentialRow {
@@ -465,10 +508,41 @@ mod tests {
         assert_eq!(model.source_views().len(), 1);
         assert_eq!(model.cred_views().len(), 1);
         model.set_tab(RegTab::Creds);
-        assert_eq!(model.tab.index(), 3);
-        assert_eq!(RegTab::from_index(1), RegTab::Files);
-        assert_eq!(RegTab::from_index(2), RegTab::Cloud);
-        assert_eq!(RegTab::from_index(3), RegTab::Creds);
+        assert_eq!(model.tab.index(), 4);
+        assert_eq!(RegTab::from_index(1), RegTab::Tables);
+        assert_eq!(RegTab::from_index(2), RegTab::Files);
+        assert_eq!(RegTab::from_index(3), RegTab::Cloud);
+        assert_eq!(RegTab::from_index(4), RegTab::Creds);
+    }
+
+    /// 表 tab：一条记录一行，"在不在"只由宿主灌进来的 `present` 判（模型不碰 DuckDB）。
+    #[test]
+    fn table_tab_marks_present_only_what_the_host_saw() {
+        let mut model = RegistryModel::new();
+        model.set_tab(RegTab::Tables);
+        let loaded = TableSourceRow::new(
+            "tmp_q_在",
+            "订单明细",
+            TableSourceKind::Result,
+            "SELECT 1",
+        );
+        let mut missing = TableSourceRow::new(
+            "tmp_l_orders",
+            "",
+            TableSourceKind::Load,
+            "SELECT * FROM shop.orders",
+        );
+        missing.last_error = Some("源没挂上".to_string());
+        let present: std::collections::HashSet<String> =
+            ["tmp_q_在".to_string()].into_iter().collect();
+        model.set_tables(vec![loaded, missing], present);
+
+        let views = model.table_views();
+        assert_eq!(views.len(), 2);
+        assert!(views[0].mounted, "库里有的那张是亮的");
+        assert_eq!(views[0].row.comment, "订单明细");
+        assert!(!views[1].mounted, "库表不在就是未加载，不管记录写过什么");
+        assert_eq!(views[1].row.last_error.as_deref(), Some("源没挂上"));
     }
 
     #[test]
