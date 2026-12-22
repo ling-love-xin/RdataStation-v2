@@ -116,16 +116,14 @@ impl MockPanel {
     fn render_status_bar(&self, cx: &App) -> impl IntoElement {
         let theme = cx.theme().clone();
         let visible = self.visible_tables().len();
-        let mut text = if self.scene_filter.is_empty() {
-            format!("{} {}", visible, tr("张表"))
+        let mut text = if let Some(id) = self.focused_scene {
+            let name = self
+                .scene(id)
+                .map(|scene| scene.name.clone())
+                .unwrap_or_default();
+            format!("{visible} {} · {name}", tr("张表"))
         } else {
-            format!(
-                "{} {} · {} {}",
-                visible,
-                tr("张表"),
-                self.scene_filter.len(),
-                tr("个场景")
-            )
+            format!("{} {}", visible, tr("张表"))
         };
         if !self.picked_tables.is_empty() {
             text.push_str(&format!(

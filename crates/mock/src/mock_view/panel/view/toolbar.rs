@@ -1,4 +1,4 @@
-//! 右栏第一区：工具栏（`＋ 表` / `＋ 场景` / 搜索框），一行。
+//! 右栏第一区：工具栏（`＋ 表` / `＋ 场景` / 搜索框 + 搜索范围开关），一行。
 
 use shared::i18n::tr;
 use super::*;
@@ -9,7 +9,7 @@ impl MockPanel {
         if self.search_input.is_some() {
             return;
         }
-        let state = cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索表 / 列 / 生成器")));
+        let state = cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索…")));
         // 搜索词一变就重画：输入框自己会重绘，但清单是面板画的
         let sub = cx.subscribe(&state, |_panel, _input, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
@@ -28,6 +28,33 @@ impl MockPanel {
             .unwrap_or_default()
             .trim()
             .to_lowercase()
+    }
+
+    /// 作用在**表**清单上的搜索词：范围开关把「表」关掉时一律不过滤。
+    pub(crate) fn table_query(&self, cx: &App) -> String {
+        if self.search_tables {
+            self.search_query(cx)
+        } else {
+            String::new()
+        }
+    }
+
+    /// 作用在**场景**清单上的搜索词：范围开关把「场景」关掉时一律不过滤。
+    pub(crate) fn scene_query(&self, cx: &App) -> String {
+        if self.search_scenes {
+            self.search_query(cx)
+        } else {
+            String::new()
+        }
+    }
+
+    /// 搜索范围的一个开关（表 / 场景）；两个都关 = 只按作用域看，不搜。
+    fn search_scope_toggle(&self, id: &'static str, label: &str, on: bool) -> Button {
+        button(id, label, ActionKind::Quiet)
+            .xsmall()
+            .selected(on)
+            .toggled(on)
+            .tooltip(tr("搜索范围：开 = 这条清单参与搜索"))
     }
 
     /// 第一区渲染：一行三个动作 + 右侧规模提示。
@@ -89,11 +116,40 @@ impl MockPanel {
         };
 
         let search = match self.search_input.as_ref() {
-            Some(state) => div()
-                .w(rems(9.))
-                .flex_none()
-                .child(Input::new(state))
-                .into_any_element(),
+            Some(state) => {
+                let tables_entity = entity.clone();
+                let tables_on = self.search_tables;
+                let scenes_entity = entity.clone();
+                let scenes_on = self.search_scenes;
+                div()
+                    .w(rems(11.))
+                    .flex_none()
+                    .h_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(Input::new(state))
+                    .child(
+                        self.search_scope_toggle("mock-search-scope-tables", tr("表"), tables_on)
+                            .on_click(move |_, _, app| {
+                                let tables_entity = tables_entity.clone();
+                                tables_entity.update(app, |panel, cx| {
+                                    panel.search_tables = !panel.search_tables;
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .child(
+                        self.search_scope_toggle("mock-search-scope-scenes", tr("场景"), scenes_on)
+                            .on_click(move |_, _, app| {
+                                let scenes_entity = scenes_entity.clone();
+                                scenes_entity.update(app, |panel, cx| {
+                                    panel.search_scenes = !panel.search_scenes;
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .into_any_element()
+            }
             None => div().into_any_element(),
         };
 

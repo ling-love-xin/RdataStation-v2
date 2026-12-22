@@ -28,7 +28,7 @@ impl MockPanel {
         let theme = cx.theme().clone();
         let visible = self.visible_tables();
         let entity = cx.entity();
-        let query = self.search_query(cx);
+        let query = self.table_query(cx);
 
         let mut list = div().v_flex().gap_1().w_full();
         let mut shown = 0usize;
@@ -147,7 +147,7 @@ impl MockPanel {
             list = list.child(block);
         }
 
-        let head_count = if self.scene_filter.is_empty() {
+        let head_count = if self.focused_scene.is_none() {
             self.tables.len()
         } else {
             shown

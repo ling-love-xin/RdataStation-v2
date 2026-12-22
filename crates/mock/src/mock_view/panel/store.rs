@@ -363,7 +363,7 @@ impl MockPanel {
         self.landed = None;
         self.landed_tables.clear();
         self.preview_cache = None;
-        self.scene_filter.clear();
+        self.focused_scene = None;
         self.picked_tables.clear();
         self.picked_scenes.clear();
         self.scenario_source = None;

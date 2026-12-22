@@ -162,16 +162,25 @@ impl MockPanel {
         }
     }
 
-    /// 勾选 / 取消勾选一个场景（工作集按它过滤；多选 = 并集）。
-    pub(crate) fn toggle_scene_filter(&mut self, id: u64) {
-        if let Some(pos) = self.scene_filter.iter().position(|s| *s == id) {
-            self.scene_filter.remove(pos);
+    /// 单选一个场景作为**工作集作用域**（再点一次取消，回到「全部表」）。
+    ///
+    /// 只管「工作集现在看谁的表」，与批量出口的对象（[`Self::picked_scenes`]）无关：
+    /// 想看 A 的表、同时把 B 落库，是合法组合。
+    pub(crate) fn focus_scene(&mut self, id: u64) {
+        if self.focused_scene == Some(id) {
+            self.focused_scene = None;
         } else if self.scene(id).is_some() {
-            self.scene_filter.push(id);
+            self.focused_scene = Some(id);
         }
-        // 勾 = 选中（同一份）：场景行的勾既过滤工作集，也是集合出口的作用对象。
-        // 两套勾选框会让用户第二次学同一件事，所以这里保持一份状态。
-        self.picked_scenes = self.scene_filter.clone();
+    }
+
+    /// 勾选 / 取消勾选一个场景（段头批量出口的作用对象）。
+    pub(crate) fn toggle_pick_scene(&mut self, id: u64) {
+        if let Some(pos) = self.picked_scenes.iter().position(|s| *s == id) {
+            self.picked_scenes.remove(pos);
+        } else if self.scene(id).is_some() {
+            self.picked_scenes.push(id);
+        }
     }
 
     /// 勾选 / 取消勾选一张表（集合出口的数据来源）。
@@ -218,24 +227,14 @@ impl MockPanel {
         cx.notify();
     }
 
-    /// 工作集里**可见**的表：勾了场景就只显示那些场景的表（多选 = 并集），没勾 = 全部。
+    /// 工作集里**可见**的表：聚焦了某个场景就只显示它的表，没聚焦 = 全部。
     pub(crate) fn visible_tables(&self) -> Vec<u64> {
-        if self.scene_filter.is_empty() {
+        let Some(id) = self.focused_scene else {
             return self.tables.iter().map(|t| t.id).collect();
-        }
-        let mut out: Vec<u64> = Vec::new();
-        for scene in self
-            .scenes
-            .iter()
-            .filter(|s| self.scene_filter.contains(&s.id))
-        {
-            for table in &scene.tables {
-                if !out.contains(table) {
-                    out.push(*table);
-                }
-            }
-        }
-        out
+        };
+        self.scene(id)
+            .map(|scene| scene.tables.clone())
+            .unwrap_or_else(|| self.tables.iter().map(|t| t.id).collect())
     }
 
     // ==================== 场景集：场景 ====================
@@ -330,7 +329,9 @@ impl MockPanel {
             return; // 默认场景不可删
         }
         self.scenes.remove(pos);
-        self.scene_filter.retain(|s| *s != id);
+        if self.focused_scene == Some(id) {
+            self.focused_scene = None;
+        }
         self.picked_scenes.retain(|s| *s != id);
         self.scene_seed_inputs.remove(&id);
         cx.notify();

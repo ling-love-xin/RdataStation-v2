@@ -111,12 +111,19 @@ pub struct MockPanel {
     pub(crate) scenes: Vec<MockScene>,
     /// 场景 id 计数器
     next_scene_id: u64,
-    /// 勾选中的场景（空 = 不过滤，工作集显示全部表；多选 = 并集）
-    pub(crate) scene_filter: Vec<u64>,
+    /// 单选中的场景（`None` = 不过滤，工作集显示全部表）
+    ///
+    /// 与 [`Self::picked_scenes`] 是**两件事**：这里是「工作集现在看谁的表」（作用域），
+    /// 那里是「批量出口对谁生效」（对象）。点场景行改前者，勾选框改后者。
+    pub(crate) focused_scene: Option<u64>,
     /// 勾选中的表（多选出口条的数据来源）
     pub(crate) picked_tables: Vec<u64>,
-    /// 勾选中的场景（多选出口条的数据来源）
+    /// 勾选中的场景（段头批量出口的作用对象；不影响工作集过滤）
     pub(crate) picked_scenes: Vec<u64>,
+    /// 搜索范围：表（表名 / 列名 / 生成器）
+    pub(crate) search_tables: bool,
+    /// 搜索范围：场景（场景名）
+    pub(crate) search_scenes: bool,
     /// 场景编辑对话框正在改哪个场景（`None` = 没开）
 
     // ==================== 输入框（按 id 索引，懒创建） ====================
@@ -424,9 +431,11 @@ impl MockPanel {
             blank: MockTableConfig::default(),
             scenes: Vec::new(),
             next_scene_id: 1,
-            scene_filter: Vec::new(),
+            focused_scene: None,
             picked_tables: Vec::new(),
             picked_scenes: Vec::new(),
+            search_tables: true,
+            search_scenes: true,
             config_inputs: std::collections::HashMap::new(),
             column_filters: HashMap::new(),
             repaint_subs: Vec::new(),

@@ -17,10 +17,12 @@ impl MockPanel {
     ) -> impl IntoElement {
         let theme = cx.theme().clone();
         let entity = cx.entity();
+        let query = self.scene_query(cx);
 
         let scene_rows: Vec<(u64, String, usize, bool)> = self
             .scenes
             .iter()
+            .filter(|scene| query.is_empty() || scene.name.to_lowercase().contains(&query))
             .map(|scene| {
                 (
                     scene.id,
@@ -32,10 +34,21 @@ impl MockPanel {
             .collect();
 
         let mut list = div().v_flex().gap_1().w_full();
+        if scene_rows.is_empty() {
+            list = list.child(
+                div()
+                    .w_full()
+                    .py_2()
+                    .text_xs()
+                    .text_color(text_hint(&theme))
+                    .child(tr("没有匹配的场景").to_string()),
+            );
+        }
         for (id, name, table_count, is_default) in scene_rows {
-            let checked = self.scene_filter.contains(&id);
+            let focused = self.focused_scene == Some(id);
+            let picked = self.picked_scenes.contains(&id);
             let row_entity = entity.clone();
-            let mut card = if checked {
+            let mut card = if focused {
                 row_card_selected(&theme)
             } else {
                 row_card_interactive(&theme)
@@ -48,21 +61,21 @@ impl MockPanel {
             .on_click(move |_, _, app| {
                 let row_entity = row_entity.clone();
                 row_entity.update(app, |panel, cx| {
-                    panel.toggle_scene_filter(id);
+                    panel.focus_scene(id);
                     cx.notify();
                 });
             });
 
-            // 勾选框（与工作集同一形态：多选场景 = 工作集显示并集）
+            // 勾选框 = 批量出口的对象（与「点行聚焦」是两件事）
             let pick_entity = entity.clone();
             card = card.child(
-                style::pick_box(checked, &theme)
+                style::pick_box(picked, &theme)
                     .id(("mock-pick-scene", id))
                     .on_click(move |_, _, app| {
                         app.stop_propagation();
                         let pick_entity = pick_entity.clone();
                         pick_entity.update(app, |panel, cx| {
-                            panel.toggle_scene_filter(id);
+                            panel.toggle_pick_scene(id);
                             cx.notify();
                         });
                     },
@@ -129,20 +142,27 @@ impl MockPanel {
         let collapsed = self.scenes_collapsed;
         let mut body = div().v_flex().gap_2().w_full().child(list);
 
-        // 勾了场景时给一句"清掉筛选"，否则用户不知道怎么回到「全部表」
-        if !self.scene_filter.is_empty() {
+        // 聚焦了某个场景时给一句"回到全部"，否则用户不知道怎么取消作用域
+        if let Some(focused) = self.focused_scene {
             let clear_entity = entity.clone();
+            let name = self
+                .scene(focused)
+                .map(|scene| scene.name.clone())
+                .unwrap_or_default();
             body = body.child(
                 div().w_full().child(
-                    button("mock-clear-scene-filter", tr("显示全部表"), ActionKind::Quiet)
-                        .on_click(move |_, _, app| {
-                            let clear_entity = clear_entity.clone();
-                            clear_entity.update(app, |panel, cx| {
-                                panel.scene_filter.clear();
-                                panel.picked_scenes.clear();
-                                cx.notify();
-                            });
-                        }),
+                    button(
+                        "mock-clear-scene-focus",
+                        format!("{}：{name}", tr("显示全部表")),
+                        ActionKind::Quiet,
+                    )
+                    .on_click(move |_, _, app| {
+                        let clear_entity = clear_entity.clone();
+                        clear_entity.update(app, |panel, cx| {
+                            panel.focused_scene = None;
+                            cx.notify();
+                        });
+                    }),
                 ),
             );
         }

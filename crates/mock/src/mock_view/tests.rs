@@ -2601,7 +2601,7 @@ fn tab_titles_name_the_table_and_its_rows(cx: &mut TestAppContext) {
         )
     });
     panel.update(cx, |panel, cx| {
-        panel.toggle_scene_filter(scene);
+        panel.toggle_pick_scene(scene);
         panel.generate_picked_scenes(cx);
     });
     poll_job(cx, &panel);
@@ -2642,7 +2642,7 @@ fn a_table_tab_carries_its_own_table(cx: &mut TestAppContext) {
         )
     });
     panel.update(cx, |panel, cx| {
-        panel.toggle_scene_filter(scene);
+        panel.toggle_pick_scene(scene);
         panel.generate_picked_scenes(cx);
     });
     poll_job(cx, &panel);
@@ -3952,7 +3952,7 @@ fn scenario_generation_fills_one_result_per_table(cx: &mut TestAppContext) {
     // 表配置里一列都没有：场景自带的列定义，不该被表配置拦住
     let (scene, _) = panel.update(cx, |panel, cx| panel.apply_scene_template(toy_scenario(), cx));
     panel.update(cx, |panel, cx| {
-        panel.toggle_scene_filter(scene);
+        panel.toggle_pick_scene(scene);
         panel.generate_picked_scenes(cx);
     });
     panel.update(cx, |panel, _cx| {
@@ -4001,6 +4001,80 @@ fn scenario_generation_fills_one_result_per_table(cx: &mut TestAppContext) {
     });
 }
 
+/// 场景行的两种点击是**两件事**：点行 = 工作集只看谁的表；勾选框 = 批量出口的对象。
+#[gpui_kit::test]
+fn focusing_a_scene_scopes_the_workset_without_touching_batch_picks(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let rec = recorder();
+    let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
+
+    let (scene, orders, items, extra) = panel.update(cx, |panel, cx| {
+        let (scene, _) = panel.apply_scene_template(toy_scenario(), cx);
+        let extra = panel.new_table(cx);
+        (
+            scene,
+            panel.table_by_name("orders").map(|t| t.id).expect("orders"),
+            panel.table_by_name("items").map(|t| t.id).expect("items"),
+            extra,
+        )
+    });
+
+    // 没聚焦 = 工作集显示全部（含场景外那张新表）
+    panel.read_with(cx, |panel, _cx| {
+        assert_eq!(panel.visible_tables().len(), panel.tables.len());
+        assert!(panel.visible_tables().contains(&extra));
+    });
+
+    // 点行（聚焦）：工作集只留这个场景的表；批量对象还是空的
+    panel.update(cx, |panel, cx| {
+        panel.focus_scene(scene);
+        cx.notify();
+    });
+    panel.read_with(cx, |panel, _cx| {
+        assert_eq!(panel.focused_scene, Some(scene));
+        assert!(!panel.visible_tables().contains(&extra));
+        assert!(panel.visible_tables().contains(&orders));
+        assert!(panel.visible_tables().contains(&items));
+        assert!(
+            panel.picked_scenes.is_empty(),
+            "聚焦不等于勾选：批量出口对象不该被顺手选上"
+        );
+    });
+
+    // 勾选框（批量）：不改作用域
+    panel.update(cx, |panel, cx| {
+        panel.toggle_pick_scene(scene);
+        cx.notify();
+    });
+    panel.read_with(cx, |panel, _cx| {
+        assert_eq!(panel.picked_scenes, vec![scene]);
+        assert_eq!(panel.focused_scene, Some(scene), "勾选不动作用域");
+    });
+
+    // 再点一次行 = 取消聚焦，回到全部表；勾选保留
+    panel.update(cx, |panel, cx| {
+        panel.focus_scene(scene);
+        cx.notify();
+    });
+    panel.read_with(cx, |panel, _cx| {
+        assert_eq!(panel.focused_scene, None);
+        assert_eq!(panel.picked_scenes, vec![scene]);
+        assert_eq!(panel.visible_tables().len(), panel.tables.len());
+    });
+
+    // 删掉被聚焦的场景：作用域回落，表留着
+    let before = panel.read_with(cx, |panel, _cx| panel.tables.len());
+    panel.update(cx, |panel, cx| {
+        panel.focus_scene(scene);
+        panel.delete_scene(scene, cx);
+    });
+    panel.read_with(cx, |panel, _cx| {
+        assert_eq!(panel.focused_scene, None);
+        assert!(panel.picked_scenes.is_empty());
+        assert_eq!(panel.tables.len(), before, "删场景不动表");
+    });
+}
+
 /// 切换当前表：`gen_info`（结果区 / 详情）跟着走。
 #[gpui_kit::test]
 fn selecting_a_table_switches_what_the_panel_shows(cx: &mut TestAppContext) {
@@ -4010,7 +4084,7 @@ fn selecting_a_table_switches_what_the_panel_shows(cx: &mut TestAppContext) {
 
     let (scene, users) = panel.update(cx, |panel, cx| {
         let (scene, _) = panel.apply_scene_template(toy_scenario(), cx);
-        panel.toggle_scene_filter(scene);
+        panel.toggle_pick_scene(scene);
         panel.generate_picked_scenes(cx);
         (
             scene,
@@ -4051,7 +4125,7 @@ fn exits_apply_to_the_selected_table(cx: &mut TestAppContext) {
 
     let (items, users) = panel.update(cx, |panel, cx| {
         let (scene, _) = panel.apply_scene_template(toy_scenario(), cx);
-        panel.toggle_scene_filter(scene);
+        panel.toggle_pick_scene(scene);
         panel.generate_picked_scenes(cx);
         (
             panel.table_by_name("items").map(|t| t.id).expect("items"),
@@ -4108,7 +4182,7 @@ fn single_table_generation_leaves_other_tables_alone(cx: &mut TestAppContext) {
 
     let (orders, items) = panel.update(cx, |panel, cx| {
         let (scene, _) = panel.apply_scene_template(toy_scenario(), cx);
-        panel.toggle_scene_filter(scene);
+        panel.toggle_pick_scene(scene);
         panel.generate_picked_scenes(cx);
         (
             panel.table_by_name("orders").map(|t| t.id).expect("orders"),
@@ -4150,7 +4224,7 @@ fn scenario_job_reports_tables_as_its_unit(cx: &mut TestAppContext) {
 
     panel.update(cx, |panel, cx| {
         let (scene, _) = panel.apply_scene_template(toy_scenario(), cx);
-        panel.toggle_scene_filter(scene);
+        panel.toggle_pick_scene(scene);
         panel.generate_picked_scenes(cx);
     });
     // 宿主报「已生成 2 / 3 张表」（批次槽位复用为表计数）
@@ -4291,7 +4365,7 @@ fn the_workset_keeps_status_and_progress_in_one_place(cx: &mut TestAppContext) {
     // 场景生成：进度归右栏（`Collection`），关系挂在**子表**行下
     let (scene, _) = panel.update(cx, |panel, cx| panel.apply_scene_template(toy_scenario(), cx));
     panel.update(cx, |panel, cx| {
-        panel.toggle_scene_filter(scene);
+        panel.toggle_pick_scene(scene);
         panel.generate_picked_scenes(cx);
     });
     panel.update(cx, |panel, _cx| {
@@ -4403,7 +4477,7 @@ fn scenario_runs_without_a_project_report_a_readable_history_reason(cx: &mut Tes
 
     panel.update(cx, |panel, cx| {
         let (scene, _) = panel.apply_scene_template(toy_scenario(), cx);
-        panel.toggle_scene_filter(scene);
+        panel.toggle_pick_scene(scene);
         panel.generate_picked_scenes(cx);
     });
     poll_job(cx, &panel);
@@ -4441,7 +4515,7 @@ fn landing_picked_tables_in_one_go(cx: &mut TestAppContext) {
 
     let ids = panel.update(cx, |panel, cx| {
         let (scene, _) = panel.apply_scene_template(toy_scenario(), cx);
-        panel.toggle_scene_filter(scene);
+        panel.toggle_pick_scene(scene);
         panel.generate_picked_scenes(cx);
         panel
             .scene(scene)
@@ -4518,8 +4592,8 @@ fn landing_picked_scenes_uses_the_scene_name_as_schema(cx: &mut TestAppContext) 
     assert_ne!(scene_a, scene_b, "两个场景各用一个 schema");
 
     panel.update(cx, |panel, cx| {
-        panel.toggle_scene_filter(scene_a);
-        panel.toggle_scene_filter(scene_b);
+        panel.toggle_pick_scene(scene_a);
+        panel.toggle_pick_scene(scene_b);
         panel.generate_picked_scenes(cx);
     });
     poll_job(cx, &panel);
@@ -4567,8 +4641,8 @@ fn landing_picked_scenes_skips_the_empty_ones(cx: &mut TestAppContext) {
     });
 
     panel.update(cx, |panel, cx| {
-        panel.toggle_scene_filter(scene_a);
-        panel.toggle_scene_filter(empty);
+        panel.toggle_pick_scene(scene_a);
+        panel.toggle_pick_scene(empty);
         panel.generate_picked_scenes(cx);
     });
     poll_job(cx, &panel);
@@ -4606,7 +4680,7 @@ fn persisting_scenes_needs_a_selection_and_a_result(cx: &mut TestAppContext) {
 
     let scene = panel.update(cx, |panel, cx| {
         let (a, _) = panel.apply_scene_template(toy_scenario(), cx);
-        panel.toggle_scene_filter(a);
+        panel.toggle_pick_scene(a);
         a
     });
     draw(cx);
@@ -4678,7 +4752,7 @@ fn an_existing_table_can_be_added_to_a_scene(cx: &mut TestAppContext) {
 
     // 场景一起生成：四张表都回来，新表也在里面
     panel.update(cx, |panel, cx| {
-        panel.toggle_scene_filter(scene);
+        panel.toggle_pick_scene(scene);
         panel.generate_picked_scenes(cx);
     });
     poll_job(cx, &panel);
@@ -4742,7 +4816,7 @@ fn deleting_a_table_clears_the_references_pointing_at_it(cx: &mut TestAppContext
 
     // 删完剩下的表照旧能一起生成
     panel.update(cx, |panel, cx| {
-        panel.toggle_scene_filter(scene);
+        panel.toggle_pick_scene(scene);
         panel.generate_picked_scenes(cx);
     });
     poll_job(cx, &panel);

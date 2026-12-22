@@ -45,6 +45,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::base::Disableable as _;
+use gpui_kit::base::Selectable as _;
 use gpui_kit::base::StyledExt;
 // `.when(..)`（条件挂样式 / 事件）：组件库把 `FluentBuilder` 放在 prelude，通配导入不含它
 use gpui_kit::component::ActiveTheme;
