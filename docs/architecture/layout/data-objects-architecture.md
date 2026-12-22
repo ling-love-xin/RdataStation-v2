@@ -134,7 +134,7 @@
 |---|---|---|
 | 源 | `session::bases()`（只有 `analytics` 底座，常驻不可卸）+ `analysis_attach_sources` 每行一个 `reg:<alias>` | 图标三态；`mounted` 取 `attached_aliases`（实例事实），失败原话取 `mount_state` |
 | 表 | 只有 `memory.rds_tmp`：`result:`（`tmp_q_*`）+ `load:`（`tmp_l_*`） | 分析库的表**不**进这一段 |
-| 文件 | 内置 `project` / `global` + `analysis_file_sources` 各行（`filesrc:<schema>`）；文件型资产归 `project`，CAS 快照归 `global` | 行 = schema，下一层直接是表/视图 |
+| 文件 | 内置 `project` / `global` + `analysis_file_sources` 各行（`filesrc:<schema>`） | 行 = schema（`memory.<schema>`），下一层直接是表/视图、再下一层列；**只出文件源**，文件型资产 / `cas:<sha>` 快照不进面板（2026-12-23） |
 | 云 | 一条「后期支持」占位 | 无表 |
 
 ### 5.1 只有两条过滤（已实现）

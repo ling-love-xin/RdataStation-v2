@@ -103,7 +103,7 @@ SQL 编辑器切到「本地加速 / 联邦」通道时，实际执行引擎就�
 | --- | --- | --- | --- | --- |
 | `Source` | 源 | 实例本体 `analytics` + 外部 ATTACH catalog（网络库 / 库文件）；含已挂载节点与未挂载候选（登记连接 / 登记库文件） | catalog → schema → 表 | `Group::Source` 行 35–37；`ALL` 行 53 |
 | `Table` | 表 | `memory.rds_tmp` 下的临时表（结果集 / 载入副本） | schema → 表 | `Group::Table` 行 38 |
-| `File` | 文件 | 文件源 schema 下的视图 / 物化表，以及无 catalog 的文件型资产（快照） | 文件源节点 → 文件 / 资产叶子 | `Group::File` 行 40–41 |
+| `File` | 文件 | 文件源 schema 下的视图 / 物化表（内置 `project` / `global` 与用户 `src_*` 同一套） | 文件源节点 → 表 / 视图 → 列 | `Group::File` 行 40–41 |
 | `Cloud` | 云 | 远端 / 云上数据源接入位；当前仅占位「后期支持」 | 占位叶子 | `Group::Cloud` 行 42–43 |
 
 ### 4.2 树模型与取数口径
