@@ -1,6 +1,19 @@
 # Mock 模块：工作集 / 场景 / 表 三层模型设计
 
-> 状态：**草案 v5，待评审**（2026-12-22）
+> 状态：**草案 v5（设计稿）· 部分已实现，§5 数据模型仍未落地**
+>
+> **实现状态（2026-12-22 复核，与代码冲突时以此为准）**
+>
+> | 段落 | 状态 |
+> | --- | --- |
+> | 三层模型（表 = 最小单元 / 工作集唯一 / 场景 = 容器 / 历史） | ✅ 已实现（M3） |
+> | 场景编辑弹窗（加表 / 移出）、引用缺口提示、列级跨表引用 | ✅ 已实现（M3c） |
+> | 落库 schema 化：工作集落 `mock`，场景落「场景名 = schema 名」，撞名弹框给「覆盖 / 改名新建」，**无追加** | ✅ 已实现（D45） |
+> | 导出 / 草稿箱文件名 = 表名（无前后缀，撞名 ` (2)`） | ✅ 已实现 |
+> | §5 `project.db` 数据模型（`mock_tables` / `mock_scenes` / `mock_scene_tables`）与 `schema_name` 清洗 | ❌ **未实现**：表与场景仍在内存态 `MockPanel.tables` / `MockPanel.scenes`，没有 `schema_name` 列、没有清洗规则 |
+> | A10 / A15 / A17 里的「按场景建 schema + 默认场景兜底 + 表名唯一索引」 | ⚠️ 前半（按场景建 schema）已落地；「默认场景兜底落点」被 D45 取代——工作集落库恒进 `mock` |
+>
+> 下面 §5 按**目标形态**描述，读的时候请对照上表；已被 D45 取代的旧口径（默认场景兜底、追加、schema_name 清洗）保留在文内只作决策留痕，不作为实现依据。
 >
 > v1 → v5 的修订轨迹：
 > - v1：把最小单元从「场景」收到「表」，容器交给「工作集」。
@@ -193,9 +206,9 @@ CREATE INDEX IF NOT EXISTS idx_mock_runs_time ON mock_runs(created_at DESC);
 
 ### 5.3 关系不落外键
 
-`ref_table` / `ref_column` 只在两处被读：生成时算子列取值域（`engine/scenario.rs:18`）、UI 画 `↳` 子行。落库走的是 `COPY … FROM parquet` 或 `INSERT INTO … SELECT`，**不带任何 `REFERENCES`**。
+`ref_table` / `ref_column` 只在两处被读：生成时算子列取值域（`engine/scenario.rs:18`）、UI 画 `↳` 子行。落库走 `CREATE [OR REPLACE] TABLE … AS SELECT * FROM read_parquet('…')`（生成结果先落 parquet 中转），**不带任何 `REFERENCES`**。
 
-理由：目标是造测试数据，不是造约束。带 FK 会让落库顺序变成硬依赖（父表必须先落），也会让重复落库、追加、部分落库都变难。当前代码本来也没建——这里只是把"本来没有"写成"有意不建"。
+理由：目标是造测试数据，不是造约束。带 FK 会让落库顺序变成硬依赖（父表必须先落），也会让重复落库、部分落库变难。当前代码本来也没建——这里只是把"本来没有"写成"有意不建"。
 
 ### 5.4 为什么参数归表
 
@@ -213,32 +226,35 @@ CREATE INDEX IF NOT EXISTS idx_mock_runs_time ON mock_runs(created_at DESC);
 |---|---|---|---|---|
 | **定义** | `project.db` | 表 / 场景 / 列 / 引用 / 运行摘要 | 十~百行 | 项目生命，随项目走 |
 | **临时** | `memory.main`（分析实例会话） | `temp_mock_*` | 万~百万行 | 落库成功即清；导出/草稿箱清；切项目清；进程退出消失 |
-| **交付** | `analytics.duckdb` | `"场景名"."表名"` | 万~百万行 | 持久，属用户资产 |
+| **交付** | `analytics.duckdb` | 工作集 → `mock."表名"`；场景集 → `"场景名"."表名"` | 万~百万行 | 持久，属用户资产 |
 
-举例：`mock_tables` 里 `orders` 只有 **1 行**（一行描述：叫 orders、5000 行、seed 42、有哪些列）。生成 5000 行后，这 5000 行在 `memory.main.temp_mock_orders`。落库后，才在 `analytics.duckdb."订单域".orders` 里成为持久数据。
+举例：工作集里 `orders` 只有 **1 行描述**（叫 orders、5000 行、seed 42、有哪些列）。生成 5000 行后，这 5000 行在 `memory.main.temp_mock_orders`。落库后，才在 `analytics.duckdb.mock.orders`（或某个场景的 schema 下）成为持久数据。
 
-### 5.6 场景即 schema 的四条实现口径
+### 5.6 场景即 schema 的实现口径
 
-**① 建 schema**：`CREATE SCHEMA IF NOT EXISTS "订单域"`。中文名必须双引号包裹，不能裸名拼进 SQL。`schema_name` 由 `name` 清洗得到（复用现有 `file_stem()` 规则：`< > : " / \ | ? *` 与 `.` 换成 `_`，去首尾空白），清洗后在库内唯一。
+> ① ④ 属未落地的目标形态（M4），② 已按 D45 定稿并落地，③ 已成立。
 
-**② 落库表名覆盖，不加序号**。与文件规则刻意区分：
+**① 建 schema**（M4 未做）：`CREATE SCHEMA IF NOT EXISTS "订单域"`——已落地的是**每个场景落库时**由 `mock_generator::land_temp_table` 现建（`CREATE SCHEMA IF NOT EXISTS`，中文名双引号包裹，不裸拼）。**没有** `schema_name` 列、**没有** `file_stem()` 清洗：场景名原样当 schema 名（仓内无拼音 / 转写依赖）。
+
+**② 落库撞名：弹框二选一，不做数据追加**（D45 定稿）：
 
 | 出口 | 撞名行为 | 理由 |
 |---|---|---|
-| 草稿箱 / 导出文件 | `orders (2).csv`、`(3)`… | 文件系统没有「更新」语义，不覆盖 |
-| 落库 schema | `CREATE OR REPLACE TABLE "场景"."orders"` | 数据库有更新语义，同名即刷新；加序号会每点一次多一份 |
+| 草稿箱 / 导出文件 | `orders (2).csv`、`(3)`…（落盘前由 `unique_export_path` 算） | 文件系统没有「更新」语义，不覆盖 |
+| 落库 schema | 弹框：**覆盖**（`CREATE OR REPLACE TABLE`）或**用户自己填新表名** | 数据库有更新语义，但「悄悄覆盖」和「悄悄追加」都会让用户以为多了一张表；改名要用户自己给，不由程序递补序号 |
 
-**③ 一张表被 3 个场景引用，落库就是 3 份**。定义只有一份（`mock_tables` 一行），数据按「场景 × 表」各一份。这是正确分界：逻辑关系一份，物理数据按场景复制。
+**③ 一张表被 3 个场景引用，落库就是 3 份**。定义只有一份，数据按「场景 × 表」各一份。这是正确分界：逻辑关系一份，物理数据按场景复制。
 
-**④ 删场景不默认删 schema**。分析库里的数据已是用户交付物，可能被他们的 SQL 引用。删场景只删定义，弹窗里给一个非默认勾选「同时删除分析库中 schema「订单域」（3 张表，约 12 万行）」，默认不勾。
+**④ 删场景不默认删 schema**（M4 未做，当前删场景根本不碰分析库）。目标形态：分析库里的数据已是用户交付物，删场景只删定义，弹窗给一个非默认勾选「同时删除分析库中 schema「订单域」」，默认不勾。
 
 ### 5.7 默认场景
 
-每个项目有且仅有一个 `is_default = 1` 的场景，项目初始化时自动创建，名为「默认」，`schema_name = '默认'`（或 `default`）。
+> 状态：默认场景本身已落地（`is_default`，不可删，只能改名）；但下面「`schema_name = '默认'`」「落库兜底」两条属 M4 / 旧 v5 口径，**已被 D45 取代**——工作集落库恒进 `mock` schema。
 
-- **不可删除、只能改名**（A9）。UI 上这一行的 ✕ 置灰，`title` 提示「默认场景不可删除」；`mock_scenes` 的服务端删除入口也直接拒绝删 `is_default = 1`。要清空它，只删里面的引用。
-- 它只作**落库兜底**，不强制表归属：表刚设计完可以还没进任何场景。工作集里多选表点「写到库」而没选场景时，一律落到默认场景（A15）。
-- 因此允许存在「不属于任何场景的表」，但不存在「没有兜底场景」的项目。
+每个项目有且仅有一个 `is_default` 的场景，面板首次打开时自动创建，名为「默认」。
+
+- **不可删除、只能改名**（A9）。UI 上这一行的 ✕ 不出现，`title` 提示「默认场景不可删除」。
+- 表不必归属任何场景：表刚设计完可以还没进任何场景，落库时照样进 `mock`（A15，D45）。
 - 删掉别的场景不会把它的表扫地出门——那些表退回「不属于任何场景」，仍留在工作集里（A14）。
 
 ---
@@ -291,16 +307,17 @@ pub enum DetailTarget { Table(String) }   // 设计态与已生成态是同一�
 
 ## 8. 生成与出口
 
-### 8.1 任务种类收敛
+### 8.1 任务种类（已落地形态）
 
-| 现在（`job.rs:15-55`） | 改为 |
-|---|---|
-| `Generate` | `RunTables { tables: Vec<String>, scene: Option<String> }`——一次跑选中的 N 张（N = 1 即单表） |
-| `Scenario(Box<ScenarioTemplate>)` | 删除（场景只是引用集合，不再携带表定义） |
-| `AppendTo(String)` | 保留（目标既有表，天然逐张） |
-| `Persist(MockGenInfo)` / `PersistAll(Vec<_>)` | 合并为 `Persist { infos: Vec<MockGenInfo>, scene: String }`——`scene` 决定 schema |
-| `Export{info}` / `ExportAll` | 合并为 `Export { infos: Vec<MockGenInfo>, format }`——一次一张走系统对话框，一次多张选目录 |
-| `Scratchpad{info}` / `ScratchpadAll{infos}` | 合并为 `Scratchpad(Vec<MockGenInfo>)` |
+| 任务 | 携带 | 说明 |
+|---|---|---|
+| `Generate` | 当前表的 `MockGenInfo` | 单表生成 |
+| `Scenario(Box<ScenarioTemplate>)` | 整组表定义 | 场景一次生成（场景在内存态带表定义，尚未持久化，见状态表） |
+| `PersistBatch(Vec<LandItem>)` | `LandItem { schema, info, mode }` | **批量落库**：每条自带 schema（工作集 = `mock`，场景 = 场景名）与 `LandMode`（`Create` / `Replace`） |
+| `Export` | `MockGenInfo` + 格式 | 单表导出，写 `{表名}.{ext}`（撞名 ` (2)`） |
+| `Scratchpad` / `ScratchpadAll` | 一张 / 多张 | 存草稿箱，同样按表名命名 |
+
+> `AppendTo` / `Persist` / `PersistAll` / `Appended` 已随 D45 删除：落库不再区分「新建 / 追加」，schema 与撞名策略都在提交前定好。
 
 ### 8.2 出口是三个平级动作（2026-12-22 拍板）
 
@@ -310,7 +327,8 @@ pub enum DetailTarget { Table(String) }   // 设计态与已生成态是同一�
 |---|---|---|---|---|
 | 存草稿箱 | 单表 / 多表 | `{项目}/scratchpad/mock/{表名}.{ext}` | 加 `(2)`、`(3)` | **不删** |
 | 导出文件 | 单表 / 多表 | 用户选路径 / 目录 | 加 `(2)`、`(3)` | **不删** |
-| 落库 | 单表 / 多表 | `analytics.duckdb` 的 `"场景名".表名` | 覆盖（`CREATE OR REPLACE`） | **成功即删** |
+| 落库（工作集） | 单表 / 多表 | `analytics.duckdb` 的 **`mock`** schema | 弹框：覆盖（`CREATE OR REPLACE`）或用户自己填新表名 | **成功即删** |
+| 落库（场景集） | 单场景 / 多场景 | `analytics.duckdb` 的 **「场景名」** schema（场景名 = schema 名，一对一） | 同上 | **成功即删** |
 
 UI 上三者等权：同一条出口栏、同样按钮样式、无主次色。**不做**「未落库」这种待办提示，也不把落库做成流程终点。
 
@@ -389,11 +407,11 @@ UI 上三者等权：同一条出口栏、同样按钮样式、无主次色。**
 | M1 | **表携带参数**：`TemplateTable` 加 `seed: Option<u32>` / `locale: Option<Locale>`（`None` = 跟随场景）；`add_draft_to_scenario` 保留 seed/locale；生成时表级优先、场景级兜底（`table_seed` / `table_locale`）。**结构退役推迟到 M3**——`TemplateTable` 与 `MockConfig` 真正合并要等面板状态重写，否则同样的 40 处构造点要改两遍。顺带删三个恒常量死字段：`MockGenerationTask.table_alias`、`MockGenerationColumn` / `MockTemplateColumn` 的 `is_primary_key` / `is_foreign_key`（SQL 列保留，`010` 重建时消失） | ✅ 2026-12-22 完成：`cargo test -p rds-mock` 296 全绿（原 294 + 表种子/语言 2 项），`-p rds-workbench` 三个 mock 测试文件 25 全绿，两 crate 零告警 | 低 |
 | M2 | **P2 修法**：`RunTables` 带选中集合，单表生成前做「有未选中引用」的提示。**核实后并入 M3c**：M3 之前不存在"引用指向未选中表"的状态——建引用的唯一入口在场景态（`panel/scenario.rs:583`），父表下拉只能选本场景内的表；历史重放明确清空 `dependency`（`history.rs:461`）；列编辑器没有设引用入口。所以 M2 独立做等于给一条走不到的路径写弹窗 | ✅ 随 M3 完成：`scene_dangling` 场景级缺口提示 + 列对话框「引用（跨表）」入口 | — |
 | M3 | **表 + 场景状态**：`tables` / `scenes` / `current_scene` / `scene_filter` 取代 `draft`+`configs`+`scenario`；`DetailTarget` 收敛为 `Table`。切三刀：**M3a** 状态层替换（UI 不动，旧 296 项先保住）、**M3b** 右栏四区 + 中央四段（按原型 v10）、**M3c** 引用缺口提示 + 场景编辑弹窗（原 M2 的内容归此） | ✅ 2026-12-22 完成：`cargo test -p rds-mock` 291 全绿、`-p rds-workbench` 四个 mock 测试文件 26 全绿、零告警；M3c 追加列对话框「引用（跨表）」后 294 全绿（验收清单见 [`mock-acceptance-inventory.md`](./mock-acceptance-inventory.md)） | **中**。触及 `panel/`（14 文件约 4000 行）与 `detail/`（7 文件约 2000 行）大量调用点，`mock_view/tests.rs` 6380 行随刀分档处置 |
-| M4 | **持久化**：迁移 `010_mock_scenes.sql`——**DROP 旧 4 表，重建 5 张新表**；`MockGenerationStore` 改读写新表 | 往返测试：建场景 → 建表 → 引用 → 重开项目 → 全在 | **中**。旧数据不迁移（已拍板） |
-| M5 | **模板降级为加载器**：内置 6 套模板 → 「加载成一个场景」（表若已存在则复用不重复建），`col_ref!` 的关系声明照旧转成 `ref_table/ref_column` | 用例：加载模板 → 出现 N 张表 + 关系闭合 | 中 |
-| M6 | **出口对称**：`Persist` / `Export` / `Scratchpad` 各自收成带集合的单一任务；**落库带 scene → 建 schema + `CREATE OR REPLACE`** | 用例：选 3 张 → 导出到目录 3 个 `{表名}.ext`；落库后 `"订单域".orders` 存在且重跑为覆盖而非追加 | 中 |
+| M4 | **持久化**：迁移 `010_mock_scenes.sql`——**DROP 旧 4 表，重建 5 张新表**；`MockGenerationStore` 改读写新表 | 往返测试：建场景 → 建表 → 引用 → 重开项目 → 全在 | **未做**（2026-12-22 复核）：表与场景仍在内存态，`crates/mock/src/persistence.rs` 未重写，`project_meta/` 下**没有** `010_mock_scenes.sql`。旧数据不迁移（已拍板） |
+| M5 | **模板降级为加载器**：内置 6 套模板 → 「加载成一个场景」（表若已存在则复用不重复建），`col_ref!` 的关系声明照旧转成 `ref_table/ref_column` | 用例：加载模板 → 出现 N 张表 + 关系闭合 | 中（未做） |
+| M6 | **出口对称**：落库收成带集合的单一任务，schema 由出口决定 | ✅ 已随 D45 完成：`PersistBatch(Vec<LandItem>)`，工作集 → `mock`、场景集 → 场景名 schema；撞名弹框「覆盖 / 改名」；`Export` / `Scratchpad(All)` 文件名 = 表名（撞名 ` (2)`） |
 
-M1 已完成；M2 经核实并入 M3c（原因见上表）；M3 是分水岭，M4–M6 依赖 M3。M6 的 schema 落库依赖 M4 的 `mock_scenes` 表。
+M1 / M2 / M3 / M6 已完成；**M4（`project.db` 持久化）与 M5（模板降级为加载器）未做**——当前表与场景仍只活在内存态，重开项目即丢，这是本设计稿里最大的一块缺口。
 
 > M4 的 `010` 迁移脚本形态：`DROP TABLE IF EXISTS mock_generation_columns, mock_generation_tasks, mock_template_columns, mock_user_templates;` 再 `CREATE` 新 5 表 + 补一个默认场景。不可逆——beta 期可接受，成本是旧项目的 Mock 历史与模板丢失。
 
@@ -405,25 +423,25 @@ M1 已完成；M2 经核实并入 M3c（原因见上表）；M3 是分水岭，M
 
 | 文件 | 影响 |
 |---|---|
-| `crates/mock/src/models.rs` | `TemplateTable` / `ScenarioTemplate` 退役；`MockConfig` 成为唯一表定义 |
-| `crates/mock/src/mock_view/panel/mod.rs`（735） | 状态字段大改 + 场景切换与过滤 |
-| `crates/mock/src/mock_view/panel/scenario.rs`（855） | 拆散重组：场景降为引用集合，关系仍按工作集作用域 |
-| `crates/mock/src/mock_view/detail/mod.rs`（501） | `DetailTarget` 收敛 |
-| `crates/mock/src/mock_view/job.rs` | 任务种类收敛（带集合 + 带 scene） |
-| `crates/mock/src/persistence.rs`（614） | store 方法重写（场景 / 表 / 引用 CRUD） |
-| `crates/mock/src/history.rs`（927） | 降级为运行日志（撤列行、去死字段） |
-| `crates/workbench/src/services/mock_generator.rs` | 入口按「选中表集合 + scene」；`persist_table_at:506` / `append_table_at:536` 加 `"schema".` 前缀 |
-| `crates/workbench/src/services/mock_jobs.rs` | 任务种类跟随 |
-| `crates/store/migrations/project_meta/010_mock_scenes.sql` | 新增（DROP 旧 + CREATE 新 5 表 + 默认场景兜底） |
+| `crates/mock/src/models.rs`（767） | 部分：`ScenarioTemplate` 仍被 `MockJobKind::Scenario` 使用，未退役 |
+| `crates/mock/src/mock_view/panel/mod.rs` | ✅ `MockPanel` 改为 `tables` / `scenes` / `scene_filter` / `picked_tables` / `picked_scenes` / `landed` / `land_pick` |
+| ~~`crates/mock/src/mock_view/panel/scenario.rs`~~（855） | **已删除**（M3）；场景逻辑拆进 `panel/scenes.rs`（建/改名/校验/模板应用）与 `panel/dialogs.rs`（场景编辑弹窗） |
+| `crates/mock/src/mock_view/detail/mod.rs`（431） | ✅ `DetailTarget` 收敛为单表 |
+| `crates/mock/src/mock_view/job.rs` | ✅ D45：`Generate` / `Scenario` / `PersistBatch(Vec<LandItem>)` / `Export` / `Scratchpad` / `ScratchpadAll` |
+| `crates/mock/src/persistence.rs`（653） | ❌ 未重写（M4）：没有场景 / 表 / 引用的 CRUD |
+| `crates/mock/src/history.rs`（1056） | 部分：`RunRecord::of` 去掉草稿参数、`save_format` 恒 `None`、删 `SAVE_FORMAT_TABLE`；仍未降级为纯运行日志 |
+| `crates/workbench/src/services/mock_generator.rs` | ✅ 落库入口为 `land_temp_table(db, temp, schema, target, mode)` + `persist_table_at(db, info, schema, mode)`，先 `CREATE SCHEMA IF NOT EXISTS` 再 `CREATE [OR REPLACE] TABLE … AS SELECT * FROM read_parquet(...)`；`append_table_at` 已删 |
+| `crates/workbench/src/services/mock_jobs.rs` | ✅ `PersistBatch` 逐条按 `LandItem.schema` 落库，成败都按 `schema.表名` 记账 |
+| `crates/store/migrations/project_meta/010_mock_scenes.sql` | ❌ **不存在**（M4 未做）。已落地的只有 `project_analysis/003_mock_schema.sql`（建 `mock` schema） |
 
 **测试**（现有基线，2026-12-22 实测）
 
 | 目标 | 数量 | 需要改动 |
 |---|---|---|
-| `cargo test -p rds-mock` 单元 | 243（含视图 140） | 场景态相关约 20 项重写 |
-| 引擎集成 | 40 | 模板/场景用例跟随 M1/M5 |
-| 持久化 / 历史 / 清理 | 5 / 4 / 2 | M4 重写持久化 5 项 |
-| workbench 装配 / 任务 / 取消 | 13 / 11 / 1 | 出口集合化后小幅调整 |
+| `cargo test -p rds-mock` 单元 | 245（含视图 140） | 场景态相关约 20 项已随 M3 重写完毕 |
+| 引擎集成 | 36 | 4 条直写 `write_temp_table_to_database` 的用例已随死代码删除 |
+| 持久化 / 历史 / 清理 | 5 / 4 / 2 | M4 做时重写持久化 5 项 |
+| workbench 装配 / 任务 / 取消 / 面板探针 | 14 / 11 / 1 / 1 | ✅ 已按新落库语义整份重写 |
 
 **文档**：`mock-architecture.md`（D43/D44 与 §2 三层模型、§4.3 场景流、§11 映射）、`mock-user-guide.md`（工作集/场景/关系语义、三出口口径）、`README.md`（代码地图与表结构）。原型 `mock-prototype.html` 已按三层重画。
 
@@ -443,16 +461,16 @@ M1 已完成；M2 经核实并入 M3c（原因见上表）；M3 是分水岭，M
 | A6 | 导出只走 DuckDB 一条路（不做纯 Rust 编码器） |
 | A7 | 场景不取消，是工作集的分组（多套）；最小设计单元是表 |
 | A8 | 表全局复用，场景持有引用；一张表可被多个场景使用 |
-| A9 | **默认场景不可删除、只能改名**；它只作落库兜底，不强制表归属——表可以刚设计完还没进任何场景（v5 修正：原写「不存在无场景的表」） |
-| A10 | **落库 = 按场景建 schema** `"场景名".表名`，同名覆盖不加序号 |
+| A9 | **默认场景不可删除、只能改名**；表不必归属任何场景（v5）。**D45 修正**：默认场景**不再是落库兜底落点**——工作集落库恒进 `mock` schema，与场景无关 |
+| A10 | **D45 定稿**：落库 schema 由出口决定——工作集（单表 / 多选表）→ `mock`（分析库初始化时由 `003_mock_schema.sql` 建好）；场景集（单 / 多选）→ **场景名 = schema 名**（一对一、不许另填、不许空名 / 重名）。schema 内撞名 → 弹框「覆盖（`CREATE OR REPLACE`）」或「用户自己填新表名」；**不做数据追加** |
 | A11 | **落库只是出口之一**，与草稿箱、导出文件等权，不做流程必经、不做特殊化 |
 | A12 | 删场景不默认删分析库 schema，给非默认勾选框 |
 | A13 | **工作集不设实体表**：`mock_tables` 的全集就是工作集（v4 新增） |
 | A14 | **删场景 = 删容器**：只删 `mock_scenes` 行与 `mock_scene_tables` 引用；表定义（`mock_tables` / `mock_table_columns`）与它们的临时表都不动 |
-| A15 | **多选表落库但未选场景时，写进默认场景**（不置灰、不弹窗追问） |
+| A15 | **D45 修正**：工作集多选表落库**恒进 `mock`**（不追问、不置灰）；场景多选落库各自进「场景名」schema，没表的场景跳过并在回执里说明 |
 | A16 | **删一张被场景引用的表**：先列出引用它的场景与依赖它的列，确认后一并移出引用再删表（不静默级联、不阻断） |
-| A17 | **表名项目内唯一**（`mock_tables.table_name` 唯一索引）。要两个规模就建 `orders_debug` / `orders_stress`，不靠同名多张区分——`ref_table`、落库表名、导出文件名三处都以名字为准，同名会歧义（**默认采纳，待确认**） |
-| A18 | **中央只编辑一张表**：删掉 `MockPanel.configs: HashMap<u64, MockTableConfig>`、`config_id`、`next_id` 与多 tab 机制，选中哪张表就编辑哪张（**默认采纳，待确认**） |
+| A17 | **表名项目内唯一**。⭐ 状态：M4 未做，`mock_tables` 唯一索引还不存在；当前由内存态 `free_table_name` 避让（撞名追加 `_2`）。要两个规模就建 `orders_debug` / `orders_stress`——`ref_table`、落库表名、导出文件名三处都以名字为准，同名会歧义 |
+| A18 | ~~中央只编辑一张表（删掉多 tab 机制）~~ **未采纳**：中央仍是一张表一个 tab（`open_table_detail_by_id` + dock 多 tab）。本设计稿 v5 之后未再提，按现状理解即可 |
 | A19 | **历史存场景名快照**：`mock_runs` 存 `scene_name` 快照 + 可空 `scene_id`；场景删了，历史仍显示「（已删除）订单域」，表名列表照旧可读（**默认采纳，待确认**） |
 | A20 | **模板加载撞名 → 复用同名表**：模板只是同一张表的另一种写法，加载即覆盖列定义，不新建 `xxx (2)`（**默认采纳，待确认**） |
 | A21 | **运行日志最近 200 条**（UI 展示仍取最近 20） | 

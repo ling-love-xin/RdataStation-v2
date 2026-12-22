@@ -25,7 +25,7 @@
 
 ### 2. 生成在后台线程（进度 + 取消）
 
-生成与「追加」都提交给 `services::mock_jobs` 的**工作线程**执行（`MockHost::start_job`），
+生成与各类出口（落库 / 导出 / 草稿箱）都提交给 `services::mock_jobs` 的**工作线程**执行（`MockHost::start_job`），
 面板只做三件事：读进度（`job_state`）、取一次性结果（`take_job_done`）、请求取消（`cancel_job`）；
 进度由 120ms 定时泵拉取（任务进行中没有其他事件会触发重绘）。取消是**任务级令牌**（`Arc<AtomicBool>`，
 每任务一个，任务结束即丢弃，互不干扰）；引擎在**批次边界**（10k 行/批）响应，回传可读的「生成已取消」。
@@ -37,9 +37,9 @@
 
 - **生成**（`MockEngine::generate`）只落 `temp_mock_{表名}` **内存临时表**（engine 的进程级内存 DuckDB），
   并注册到 engine 的临时表管理器；预览随结果返回；
-- **写入**只能由显式出口触发：落盘文件（CSV·Parquet·Xlsx·SQL INSERT）/ 项目分析库新建表 / 追加到项目分析库既有表；
-- **输出恒为项目级**：落库与追加只写 `{项目}/.RSmeta/analytics.duckdb`（`analysis_db_path(project_root)`）；未打开项目时二者**明确拒绝**（原因里写替代路径），**纯生成不受影响**（内存临时表是进程级的）；要进全局分析库走 M6 资产库存档 / M5 草稿箱升级——mock 不开全局直写口子；
-- crate 内**没有任何写源数据库的代码路径**；跨库直写（`write_temp_table_to_database`：`ATTACH` 目标库 → `INSERT SELECT`）；`insert_statements` 只产 SQL 文本，供导出脚本用。
+- **写入**只能由显式出口触发：落盘文件（CSV·Parquet·Xlsx·SQL INSERT）/ 落库到项目分析库（工作集 → `mock` schema，场景集 → 「场景名」schema）；
+- **输出恒为项目级**：落库只写 `{项目}/.RSmeta/analytics.duckdb`（`analysis_db_path(project_root)`）；未打开项目时落库**明确拒绝**（`没打开项目：分析库不在，落库无处可落`），**纯生成不受影响**（内存临时表是进程级的）；要进全局分析库走 M6 资产库存档 / M5 草稿箱升级——mock 不开全局直写口子；
+- crate 内**没有任何写源数据库的代码路径**；落库由装配层经 parquet 中转（`CREATE [OR REPLACE] TABLE … AS SELECT * FROM read_parquet(...)`），crate 自身只负责产 bytes 与 SQL 文本；`insert_statements` 只产 SQL 文本，供导出脚本用。
 
 ### 4. SQL 全量走构造器
 
@@ -87,7 +87,7 @@ Mock 的**两处**视图都在本 crate（`mock_view/`）：
   同时刻只有一处；清单行只给状态点与百分比（`table_status`：已生成 / 已落库 / 引用的表未落库 / 生成中 / 失败）；
 - 详情 tab 只持 `Entity<MockPanel>`，输入状态、动作与状态都归它（**状态单一权威**），面板出让的只是渲染；
 - crate 依赖 `gpui-kit`（UI 基础设施），**不依赖 workbench**；
-- 宿主能力（生成 / 四个出口 / 列来源 / 既有表 / 只读 / 打开详情 / 重绘 / **预览按列重排**）由 `MockHost` 注入，
+- 宿主能力（生成 / 三个出口 / 列来源 / **落库撞名探测 `conflicting_tables`** / 只读 / 打开详情 / 重绘 / **预览按列重排**）由 `MockHost` 注入，
   workbench 侧实现见 `crates/workbench/src/components/mock_host.rs`；
 - 143 个生成器的分类 / 中文标签 / 参数规格由 `generator_catalog/` **穷尽派生**（脚本生成，见下）。
 
@@ -105,7 +105,7 @@ Mock 的**两处**视图都在本 crate（`mock_view/`）：
 | --- | --- |
 | `src/lib.rs` | crate 入口与 re-export（含依赖方向声明） |
 | `src/models.rs` | 域模型：`MockConfig` / `ColumnDef` / `ColumnDataType`(13) / `GeneratorConfig`(143) / `Locale`(13) / 导出与持久化模型 / 依赖模型（`ColumnDependency::referenced` 唯一构造点） |
-| `src/engine/` | `MockEngine`：生成（分批 10k 行 + 进度回调 + **任务级取消令牌** + **集合类参数生成前校验**）/ 预览 / 5 种导出 / **`write_temp_table_to_database`（跨库直写落库：ATTACH → INSERT SELECT；追加先做唯一列冲突预检，整批拒绝）** / **`clear_temp_tables`·`temp_tables`（临时表生命周期）** / `insert_statements`（INSERT 文本，仅导出脚本用）/ 草稿目录 / 持久化为资产 / 列映射 / 模板 / **场景生成（seed 派生，整组可复现）** / `sanitize_identifier` |
+| `src/engine/` | `MockEngine`：生成（分批 10k 行 + 进度回调 + **任务级取消令牌** + **集合类参数生成前校验**）/ 预览 / 5 种导出 / **`unique_export_path`（导出撞名递补 ` (2)`，绝不覆盖）** / **`clear_temp_tables`·`temp_tables`（临时表生命周期）** / `insert_statements`（INSERT 文本，仅导出脚本用）/ 草稿目录 / 持久化为资产 / 列映射 / 模板 / **场景生成（seed 派生，整组可复现）** / `sanitize_identifier` |
 | `src/generators/` | `generate_cell`：143 变体 → 值（`fake` crate，接入 `StdRng`） |
 | `src/generator_catalog/` | 生成器目录（分类 / 中文标签 / 参数规格 / 默认构造）；由 `tools/gen_mock_generator_catalog.py` 生成，**不手改** |
 | `src/schema_map.rs` | `ColumnMapper`（列名规则表 + 置信度 + 示例值）+ `parse_data_type`（类型串唯一入口） |
@@ -125,7 +125,7 @@ Mock 的**两处**视图都在本 crate（`mock_view/`）：
 
 | 文件 | 职责 |
 | --- | --- |
-| `src/services/mock_jobs.rs` | **后台任务**：工作线程 + 进度槽（含阶段）+ 一次性结果 + 取消（生成 / 场景模板 / 追加 / 三个出口）；出口路径在提交前由 UI 线程解析 |
+| `src/services/mock_jobs.rs` | **后台任务**：工作线程 + 进度槽（含阶段）+ 一次性结果 + 取消（生成 / 场景模板 / 批量落库 / 导出 / 草稿箱）；出口路径与 schema 在提交前由 UI 线程解析 |
 
 依赖方向：`mock → engine → shared`；视图另依赖 `gpui-kit`（不得依赖 workbench / database）。
 
@@ -134,9 +134,9 @@ Mock 的**两处**视图都在本 crate（`mock_view/`）：
 | 已实现 | 待补 |
 | --- | --- |
 | 生成（分批 + 唯一列 + 空值率 + 进度回调 + 取消）、预览（Arrow 前 10 行） | —— |
-| **后台任务**：**六种**任务（生成 / 场景模板 / 追加 / 落库 / 导出 / 草稿箱）同走工作线程；生成类有批次进度（场景模板按「张表」计）+ 取消，出口类报阶段 + 不定量进度 | 出口不可取消（DuckDB / 文件系统内无中断点，见架构 D23） |
+| **后台任务**：**六种**任务（生成 / 场景模板 / 批量落库 / 导出 / 草稿箱（单）/ 草稿箱（批））同走工作线程；生成类有批次进度（场景模板按「张表」计）+ 取消，出口类报阶段 + 不定量进度 | 出口不可取消（DuckDB / 文件系统内无中断点，见架构 D23） |
 | 4 种导出（CSV / Parquet / Xlsx / SQL INSERT）+ `insert_statements` 文本 | 导出大行数时的流式写出（现在是全量文本） |
-| **落库跨库直写**（`ATTACH` + `INSERT SELECT`，数据不经 Rust 字符串） | 写入期间内存库连接持有目标文件锁（导出类任务不可取消，见架构 D23） |
+| **落库经 parquet 中转**（生成结果先落 parquet，再 `CREATE [OR REPLACE] TABLE … AS SELECT * FROM read_parquet(...)`，schema 由出口决定） | 写入期间内存库连接持有目标文件锁（导出类任务不可取消，见架构 D23） |
 | **临时表清理**（切项目时按前缀清掉本进程的 mock 临时表，两套命名都认） | 同目标表名重复生成会重建，**换名字**才会多占一份内存 |
 | 列映射（≈91 条规则 + 类型兜底 + 置信度三态） | —— |
 | 生成器目录（143 变体分类 / 标签 / 参数规格，穷尽派生） | —— |
@@ -146,19 +146,19 @@ Mock 的**两处**视图都在本 crate（`mock_view/`）：
 | **集合类参数可编辑**：取值集合 / 序列取值 / 加权选项用多行文本填（一行一项 / 一行「值, 权重」） | 集合的导入 / 粘贴（从 CSV 列拷值） |
 | **面板：表名 / 行数·种子·语言 / 列来源 / 生成 / 出口按钮组 / 结果** | —— |
 | **详情 tab：字段卡片（生成器分类子菜单 / 搜索对话框 + 编辑 / 智能 / 删除 + 列搜索框）+ 预览表格（组件库 `DataTable`，与编辑器结果集同一套原语；列头可排序 / 行数档可调 / 单元格与列名可悬停看全文 / 右键可复制值·列·行）** | 预览筛选（取样会变成长度未知的子集）；结果表 tab 的列只读，要筛先回表配置；预览排序与行数档**不是**就地生效（会重查临时表，见架构 §9-I26）；「复制此列」只给取样内的值（整列请落库 / 导出后查） |
-| **四个显式出口：新建表 / 追加（自增接续）/ 草稿箱 `{项目}/scratchpad/mock/` / 另存为** | 导出到源库（M7 约束：不回传源库） |
+| **三个显式出口：落库（工作集 → `mock` schema、场景集 → 场景名 schema；撞名弹框选覆盖 / 改名）/ 草稿箱 `{项目}/scratchpad/mock/` / 另存为** | 导出到源库（M7 约束：不回传源库） |
 | **列编辑对话框（列名 / 类型 / 参数 / 空值率 / 唯一 / 恢复智能默认）** | 列间求值（模板 / 加权 / 算术）——若要做，是一次**带求值器**的独立特性（v1 空壳已删，架构 D40） |
 | **导入源库结构（连接 / 库 / schema / 表，cache-aside 取列）** | 表结构浏览选择器（现在是手填表名 + 连接默认库预填） |
 | **场景模板一键生成 + 自定义多表**：6 套内置模板起步，工作副本可**加表（当前表配置）/ 删表 / 编辑表（表名 · 行数）/ 调关系** + 多结果**一张表一个 tab**（切 tab 即切表） | 跨模板 / 跨库引用；从已落地数据取值（后续的**影子数据**，见架构 §9-I13） |
 | **场景可复现（S5）**：`ScenarioTemplate::seed` 场景级种子 → 每表派生种子，整组可复现；场景操作区种子输入（留空 = 随机）；历史行标注「场景 X · seed Y」，重放回模板 + seed | —— |
 | **语言偏好（A2）**：姓名 / 电话 / 城市 / 公司名等 8 类生成器随 `Locale` 取对应 fake 语言包（缺数据静默回落英文），菜单标注「· 随语言偏好」 | —— |
-| **追加到既有表（S3）**：自增起点按目标表 `MAX + 1` 接续；追加前对话框显示目标表现状与接续预告；写前对唯一列做冲突预检，撞唯一约束整批拒绝并报可读错误 | —— |
+| **落库撞名不静默**：schema 内已有同名表时弹框，逐表选「覆盖（`CREATE OR REPLACE`）」或自己填新表名；**没有追加语义**（行数由参数决定） | —— |
 | **时间 / 十进制值可见**：预览与 SQL 导出不再把时间戳 / 日期 / 十进制写成 `NULL`（值 → 文本只有 `engine::duckdb::value_text` 一处，架构 D34） | —— |
 | **参数护栏**：不能采样的参数（反向区间 / 半开空区间 / 负权重 / 时间区间不足一分钟）在生成前拦住并报出具体数字（架构 D33） | 生成期 `catch_unwind` 兑底只当保险，不做主要手段 |
 | 草稿目录落盘（调用方给目录） | 草稿箱面板对 `mock/` 分组的展示（Phase D） |
-| 持久化为正式表（`write_temp_table_to_database` / 装配层新建与追加） | —— 落库已经就是**项目级持久表**，不再做「资源注册」这一步（M6 存档由用户在资源管理器发起） |
+| 持久化为正式表（装配层 `persist_table_at` → `land_temp_table`，schema 由出口决定） | —— 落库已经就是**项目级持久表**，不再做「资源注册」这一步（M6 存档由用户在资源管理器发起） |
 | **生成历史**（最近 20 条，重放 / 删除 / 自动落库）+ **用户模板**（保存 / 应用 / 删除）都落 `{项目}/.RSmeta/project.db` | —— |
-| 单元 243 项（其中视图窗口 140） + 公开 API 集成 38 项 + 持久化往返 5 项 + 历史/模板 4 项 + 清理 2 项（2026-12-22 实测，合计 292） | 并发生成（临时表名会与同名目标表冲突，见架构 §9-I0e） |
+| 单元 245 项（其中视图窗口 140） + 引擎集成 36 项 + 持久化往返 5 项 + 历史/模板 4 项 + 清理 2 项（2026-12-22 实测，合计 292） | 并发生成（临时表名会与同名目标表冲突，见架构 §9-I0e） |
 
 ## 设计与验证
 
@@ -166,19 +166,19 @@ Mock 的**两处**视图都在本 crate（`mock_view/`）：
   `mock-prototype-design.md`（两处排版与对话框）、`mock-dev-plan.md`（阶段任务）、`mock-prototype.html`（交互稿）、
   `mock-user-guide.md`（**使用手册**：入口 / 导览 / 典型流程 / 只读与安全 / FAQ / USIT）、
   `mock-showcase.md` + `mock-showcase.html`（**一页看懂**：可贴版 + 视觉版，章节一一对应）。
-- 装配与宿主桥：`crates/workbench/src/services/mock_generator.rs`（生成 / 场景模板 / 落库 / 追加 / 导出 / 结构导入；出口只认结果）、
+- 装配与宿主桥：`crates/workbench/src/services/mock_generator.rs`（生成 / 场景模板 / 落库（schema 由出口决定）/ 导出 / 结构导入；出口只认结果）、
   `crates/workbench/src/services/mock_jobs.rs`（后台任务：进度 + 取消）、
   `crates/workbench/src/components/mock_host.rs`（`MockHost` 的宿主实现）、
   `crates/workbench/src/panels/right.rs`（面板构造期创建 + 句柄登记）、`crates/workbench/src/view.rs`（详情 tab 加入中央 tab 组）。
-- 验证：`cargo check -p rds-mock --all-targets -j 2`；`cargo test -p rds-mock --lib --tests -j 2`（213 单元（111 视图 = 32 纯逻辑 + 79 窗口 + 102 其他）+ 41 引擎集成 + 5 持久化往返 + 4 历史/模板 + 2 清理）；
-  `cargo test -p rds-workbench --test mock_generator --test mock_jobs --test mock_job_cancel -j 2`（装配 12 + 后台任务 11 + 取消 1）。
+- 验证：`cargo check -p rds-mock --all-targets -j 2`；`cargo test -p rds-mock --lib --tests -j 1`（245 单元（140 视图 + 105 其他）+ 36 引擎集成 + 5 持久化往返 + 4 历史/模板 + 2 清理 = 292）；
+  `cargo test -p rds-workbench --test mock_generator --test mock_jobs --test mock_job_cancel --test mock_panel_probe -j 1`（装配 14 + 后台任务 11 + 取消 1 + 面板探针 1 = 27）。
   测试带 `--lib --tests` 是因为本机 `rustdoc` 会被 `third_party/duckdb`「不受信任的装入点」挡住（os error 448），失败与代码无关。
 - **预览工具（独立窗口，肉眼验收 UI）**：`cargo run -p rds-mock --example mock_preview`。
   它与上面的窗口测试是**互补的两件事**：窗口测试是 headless 的，只能断言「不 panic / 结构不回归」，
   **看不到像素**；而本模块的 UI 问题恰恰集中在像素层（对齐 / 间距 / 高度塌陷 / 对话框比例）。
   预览工具起一个真窗口（右侧 Mock 面板 + 中央详情 tab），走真数据与真主题，改一行看一行。
   宿主实现在 `examples/mock_preview.rs` 的 `PreviewHost`（真生成走 `MockEngine`，不是假数据）。
-  支持范围：**生成 + 文件导出**；落库 / 追加 / 场景会给出可读拒绝（预览没有打开项目 →
+  支持范围：**生成 + 文件导出**；落库 / 场景会给出可读拒绝（预览没有打开项目 →
   没有分析库与草稿箱）——顺便也是错误态 UI 的验收入口。导出产物落 `.rds/tmp/mock-preview/`。
   ⚠️ **必须走 `cargo run` 启动，不能直接双击 `target/debug/examples/mock_preview.exe`**：
   duckdb 是动态链接（`duckdb.dll` 只有一份，在 `target/debug/`），而 example 产物落在

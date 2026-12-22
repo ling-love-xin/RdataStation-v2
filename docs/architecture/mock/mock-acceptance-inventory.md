@@ -106,14 +106,20 @@
 | 测试 | 验证什么 |
 |---|---|
 | `project_sinks_need_a_result_a_project_and_a_writable_session` | 出口三前置：有结果 / 有项目 / 可写 |
+| `read_only_blocks_sinks_but_allows_generate` | 只读项目挡住出口、不挡生成 |
 | `sinks_require_a_generation_first` | 没结果不许走出口 |
-| `persist_creates_table_then_reports_existing` | 落库建表；同名再落要报已存在 |
+| `persist_lands_into_mock_schema_and_asks_on_conflict` | 落库进 `mock` schema；撞名弹框把决定权交用户 |
 | `persist_job_runs_in_background_and_keeps_preview` | 落库在后台跑、预览保留 |
-| `append_regenerates_with_target_and_reports_totals` | 追加按目标表重生成并报总行数 |
+| `land_conflict_replace_rebuilds_the_existing_table` | 撞名选「覆盖」= 整表按本次参数重建（不是追加） |
+| `land_conflict_rename_rejects_an_empty_name` | 撞名选「改名」时新名字不许为空 |
+| `landing_picked_tables_in_one_go` | 工作集多选一次批量落 `mock` |
+| `landing_picked_scenes_uses_the_scene_name_as_schema` | 场景多选落库，schema = 场景名 |
+| `landing_picked_scenes_skips_the_empty_ones` | 没表的场景跳过，并在回执里说明跳过了谁 |
+| `persisting_scenes_needs_a_selection_and_a_result` | 场景落库同样要有选择和结果 |
 | `export_jobs_run_in_background` | 导出在后台跑 |
 | `sink_failure_keeps_preview` | 出口失败不许吃掉预览 |
 | `forget_generated_drops_result_but_keeps_draft` | 忘结果只丢结果、不丢表的配置 |
-| `exits_apply_to_the_selected_result_table` | 出口作用于选中的结果表 |
+| `exits_apply_to_the_selected_table` | 出口作用于选中的表 |
 
 ### B5 详情 tab
 
@@ -261,6 +267,17 @@ M3 按「工作集唯一 / 场景 = 容器 / 表 = 最小单元」一刀重写�
 | workbench `mock_panel_probe` | 4 | **1** | −3 | 三条依赖旧视图 id（`mock-draft-open` / `config:` / `mock-detail-scenario-*`）的用例随旧 DOM 一起失效；装配层只留「无项目也能渲染出四区」一条，其余由视图测试覆盖 |
 
 > M3c（同日）追加 3 条引用编辑用例（视图层 137 → 140，lib 240 → 243），合计 291 → **294**。
+>
+> **M4 / D45（同日，落库 schema 化 + 删除全部追加语义）后对账**：
+>
+> | 层 | M3c 后 | M4 后 | 差 | 说明 |
+> | --- | --- | --- | --- | --- |
+> | `rds-mock` 视图（`mock_view/tests.rs`） | 140 | **140** | 0 | 删掉追加相关断言，由 5 条落库 / 场景落库新用例（`land_conflict_replace_rebuilds_the_existing_table`、`land_conflict_rename_rejects_an_empty_name`、`landing_picked_scenes_uses_the_scene_name_as_schema`、`landing_picked_scenes_skips_the_empty_ones`、`persisting_scenes_needs_a_selection_and_a_result`）与删掉的旧用例对冲 |
+> | `rds-mock` 其它 `src/*.rs` 单元 | 103 | **105** | +2 | `mock_generator` 的 `unique_export_path` 撞名递补 + 落库 schema 相关断言 |
+> | `mock_engine_tests` 集成 | 40 | **36** | −4 | 4 条直写 `write_temp_table_to_database` 的用例随该死代码一起删除（落库现在只走 parquet） |
+> | `history_roundtrip` / `persistence_roundtrip` / `temp_table_cleanup` | 4 / 5 / 2 | **4 / 5 / 2** | 0 | |
+> | `rds-mock` 合计 | 294 | **292** | −2 | |
+> | workbench `mock_generator` / `mock_jobs` / `mock_job_cancel` / `mock_panel_probe` | 13 / 11 / 1 / 1 | **14 / 11 / 1 / 1** | +1 | `mock_generator` / `mock_jobs` 整份按新语义重写 |
 
 ### 分档去向
 
