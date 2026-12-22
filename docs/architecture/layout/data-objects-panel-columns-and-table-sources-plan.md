@@ -237,30 +237,56 @@ CREATE TABLE IF NOT EXISTS analysis_table_sources (
 3. **`duckdb_schemas().sql` 对 ATTACH 源的含义**：本机只验了 `memory`，远端源的 `sql` 可能是空——面板不依赖它，只做"可选显示"。
 4. **表源的 `kind`**：`result` / `load` 两档先够用；将来若出现"从资产复制出来的表"，再加第三档，别提前设计。
 
-### 5.1 落表入口落点（2026-12-23 挂起，用户：疑与此前设计重复）
+### 5.1 落表入口：已定为「进入分析引擎」窗口（2026-12-23 收口）
 
-**事实**：B4 落地后表层只读 `analysis_table_sources`，而这批记录**还没有任何写入入口**（分析档 K10d 之后
-产物不落表，`spill: None`）。→ 表层当前恒空，落表链路是刚性缺口。
+B4 落地时表层只读 `analysis_table_sources` 而**没有任何写入入口**（分析档 K10d 之后产物不落表，
+`spill: None`）——这个缺口现在补上了，形态是用户拍板的**一个窗口**，不是状态栏按钮、也不是面板里"新建"：
 
-**两条候选落点**（二选一，未定）：
+- 窗口标题 **「进入分析引擎」**（不叫"落表"、不叫"持久化"）；
+- 字段**只有两个**：**表名** + **注释**；
+- 两档去处：**临时表**（`memory.rds_tmp`，撞名直接覆盖）/ **持久表**（项目分析库 `analytics` 的 `main`
+  schema，撞名**不覆盖**、报「项目分析库已存在表 X」让用户改名）；
+- **一律无前缀**：用户给什么名字就落什么名字；
+- 入口：**结果集右键（网格 + 标签）** 与 **源表行右键**；
+- 资产不进这个窗口：资产只有两个入口——**草稿箱**，与**数据对象面板对 `analytics.main` 已有表的
+  「归档为表资产」**。
 
-| 落点 | 做法 | 代价 / 风险 |
+落地位置（本仓实证，按代码找，别按编号找）：
+
+| 面 | 文件 | 要点 |
 |---|---|---|
-| 结果区状态栏加「落表…」（推荐） | 仅分析档结果出现；弹「表名 + 建表 SQL 预览」→ 确认 → 落表 + 写记录 + 面板刷新 | 要给 `result_grid::ResultControls` 加槽位（`refresh` 那格对分析档本就是 `None`，但它语义是"重跑"，不建议借用） |
-| 只挂面板表段右键「新建表源…」 | 面板里填「表名 + SQL」，不碰结果区 | 改动最小，但与"查出来的结果留着继续分析"隔一层 |
+| 窗口 | `crates/workbench/src/components/engine_table_dialog.rs` | 两个 `Input`（表名预填建议名、注释）；按钮 `取消` / `持久表` / `临时表`(primary)，回车 = 临时档；**同步**执行（与 `reload_table_source` 同口径），成功后 `analysis_table_sources::upsert` |
+| 引擎原语 | `duckdb/temp_table/temp_table.rs::rename_temp_table`、`analysis/result_set.rs::materialize_cells_named` | 落表 = 先按系统名物化、再改名（不重搬数据）；改名撞名先 `DROP TABLE IF EXISTS` |
+| 持久档 | `analysis/persist_jobs::with_project_write_connection` + `promote::write_shared_temp_to_project(PromoteMode::Create)` + 尽力 `COMMENT ON TABLE` | 撞名报错不覆盖 |
+| 跨层接缝 | `workbench::editor_seam::EngineTablePort` / `panels::shared::engine_table_slot` | 编辑器宿主装端口，窗口本体留在 workbench |
+| 结果集入口 | `result_panel::{ports::ResultRequest::EnterEngine, grid/menu.rs, sets.rs}` | 网格与标签右键同一条请求；开窗要 `&mut Window`，故走 `action_queue` 入队、宿主 drain 时开窗 |
+| 宿主 | `app::editor_result_actions::{open_enter_engine, staging_table_name, materialize_named}` | 先把这份结果物化成一张暂存临时表（系统名），窗口确认后改名或搬去项目库；`consume = true` 时丢掉暂存 |
+| 源表行入口 | `panels/data_objects_tab.rs::build_menu` | 判据：表叶（key 里两级管道）+ `Group::Source` + 已挂载 + 有引用名；`kind = Load`，配方 = `SELECT * FROM <引用名>` |
 
-**实现事实（与落点无关，先记下）**：分析档执行是 `spill: None`，所以落表只能在会话里按原句 SQL
-`CREATE TABLE … AS` 重跑一次（行不出库）；会话 owner = 编辑器 `DocumentId`，用同一 owner
-`ensure_session` 即拿到同一会话，`search_path` / 已挂源天然一致。
+### 5.2 前缀与旧持久化通道：全部退役（2026-12-23）
 
-**另一条待定**：`requires_json` 记依赖（`{"channel":"accelerated|federated","primary":"<别名>"}`），
+无前缀不是"改个命名"，它连带废掉整条按前缀认表的链路，一并删掉：
+
+| 删的东西 | 原用途 | 为什么必须删 |
+|---|---|---|
+| `promote::PERSIST_PREFIX` / `persistent_table_name` | 生成 `res_<描述>_<时间戳>` | 命名权归用户，机器名不再存在 |
+| `analysis::persistent::{list,drop}_persistent_tables` | 按前缀列/删持久表 | 无前缀可依，且生产无调用者；该文件只留 `project_analysis_db_path` |
+| `services::persist_jobs` 的异步落库层（`submit` / `PersistRequest` / 结果槽 / UI 泵） | 结果集后台落项目表 | 落表已是用户当场确认的一步，同步做完；`workspace::ensure_persist_pump` 只留归档回执 |
+| `components::archive_dialog` + `services::archive_jobs` | 源表 → 项目库的确认窗 + 后台 CTAS | 入口换成「进入分析引擎」，两套 CTAS 链合并为一条 |
+| `services::load_jobs` | 源表载入内存的后台通道 | 零调用者 |
+| `components::result_set_actions::persist_to_project` | 结果集 → 项目表 | 同上，入口统一 |
+| `source_picker` 的 `persistent_table_*` / `split_persistent_tables` / `is_persistent_table` | 选择器里把持久表单列一段 | 库里已无从区分；改 `visible_analysis_tables`（只滤 `arc_*` / `wrk_*` 快照表） |
+| 面板 `analytics` 节点的 `persistent:` 身份与前缀备注 | 「结果集落库 · 可删除释放空间」 | 一律 `project:` + 「项目分析库 · 未登记」 |
+| `workbench/tests/persist_result_table.rs` | 前缀命名 / 落库契约 | 随被删函数一起删 |
+
+**仍未做**：`requires_json` 记依赖（`{"channel":"accelerated|federated","primary":"<别名>"}`），
 重载前先把这些装回会话——否则联邦档配方在冷启动后重载可能因源没挂上失败（会如实进三态，不静默）。
+057 有列，实际只写 `'[]'`。
 
 **已有相关设计（避免重复造）**：
 - `docs/architecture/analytics/analysis-engine-design.md:105`：`Group::Table` = `memory.rds_tmp` 下的临时表（结果集 / 载入副本）。
 - `docs/reports/analysis-engine-data-panel-audit-2026-11-27.md:69`：「临时表 / 结果集」闭环，落点钉 `memory.rds_tmp`。
 - `docs/architecture/database/session-fetch-writeback-plan.md`：结果集落表档（96 MiB 阈值 spill）与类型翻译层。
-→ 用户口径：先挂起，等确认与旧设计的重复面再动手。
 
 
 ## 6. 与已完成工作的接缝

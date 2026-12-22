@@ -133,7 +133,7 @@
 | 段 | 数据源 | 现状 |
 |---|---|---|
 | 源 | `session::bases()`（只有 `analytics` 底座，常驻不可卸）+ `analysis_attach_sources` 每行一个 `reg:<alias>` | 图标三态；`mounted` 取 `attached_aliases`（实例事实），失败原话取 `mount_state` |
-| 表 | 只有 `memory.rds_tmp`：`result:`（`tmp_q_*`）+ `load:`（`tmp_l_*`） | 分析库的表**不**进这一段 |
+| 表 | 只有 `memory.rds_tmp`：记录驱动（`result:` / `load:` 两条来自 `analysis_table_sources`） | 分析库的表**不**进这一段 |
 | 文件 | 内置 `project` / `global` + `analysis_file_sources` 各行（`filesrc:<schema>`） | 行 = schema（`memory.<schema>`），下一层直接是表/视图、再下一层列；**只出文件源**，文件型资产 / `cas:<sha>` 快照不进面板（2026-12-23） |
 | 云 | 一条「后期支持」占位 | 无表 |
 
@@ -142,13 +142,26 @@
 1. **源层不显示内存库**：源行来自 `bases()` + 登记行，`memory` 从来不是 base，也不按 `duckdb_databases()` 生成行。
 2. **表层只显示内存库的 `rds_tmp`**：`Group::Table` 的名单来自 **`analysis_table_sources` 记录**（一条登记一行，"用户在不在"由库里 `memory.rds_tmp` 有没有这个名字判三态）；`tmp_m_` / `tmp_i_` / `tmp_p_` 不进面板，匿名查询产物也不进（查询产物不落表）。
 
+### 5.1b 表怎么进去：「进入分析引擎」窗口（2026-12-23）
+
+表段每一行都对应一次用户确认，没有"自动进段"的路径：
+
+- 入口：**结果集右键（网格 + 标签）** / **源表行右键** → 窗口「进入分析引擎」；
+- 窗口只有 **表名 + 注释** 两个字段，两个去处：**临时表**（`memory.rds_tmp`，撞名直接覆盖）/
+  **持久表**（项目分析库 `analytics.main`，撞名不覆盖、报错让改名）；
+- **一律无前缀**：`res_` / `tmp_q_` / `tmp_l_` 这类机器名不再出现在用户可命名的表上；
+- 落临时档时同步写 `analysis_table_sources`（`kind = result | load`，`sql_text` 存配方），
+  删记录 = `DROP TABLE`；改名联动 `ALTER TABLE … RENAME TO`；
+- 持久档不进表段（它在 `analytics` 节点下），要变资产走面板「归档为表资产」或草稿箱。
+
 ### 5.2 `analytics` 展开：schema → 表（2026-12-22 已改真实 schema）
 
 - 形态是**两层**：`analytics` → schema 容器 → 表（`assemble_analytics_node`）。
 - schema 集合**改为从清单读真值**：`ProjectDatabaseManager::list_analysis_objects` 查 `information_schema.tables`（`table_catalog='analytics'`，排除 `information_schema` / `pg_catalog`），回 `(schema, table)`。
   - `main`（结果集落库 / 自建）、`rds_archive`（表型资产本体）、`mock` / `mock_<场景名>` 都按各自 schema 出段。
   - `list_analysis_tables`（只剩裸表名、限 `main` + `rds_archive`）保留为**过滤视图**，供概览计数 / 来源选择器这些不关心 schema 的调用方。
-- 身份合并规则不变：同一张表只出一行，资产命中用 `asset:<resource_id>`，其余 `project:` / `persistent:`；资产行的 schema 取清单里的真实值，找不到（没开项目 / 表已消失）才退回 `rds_archive` 并在项目开着时标未挂载。
+- 身份合并规则不变：同一张表只出一行，资产命中用 `asset:<resource_id>`，其余 `project:`；资产行的 schema 取清单里的真实值，找不到（没开项目 / 表已消失）才退回 `rds_archive` 并在项目开着时标未挂载。
+  - 2026-12-23 起 `persistent:` 这一档退役：落表由用户命名，库里没有 `res_` 前缀可依，未登记的表一律 `project:` + 「项目分析库 · 未登记」。
 
 ### 5.3 主源与临时表（原型要求）
 
@@ -208,7 +221,10 @@
 
 ## 8. 已知缺口（按优先级）
 
-1. **资产/表清单的 schema 维度已补**（2026-12-22，`ede2c6a0`）：`list_analysis_objects` 回 `(schema, table)` 并驱动面板分层；`list_analysis_tables` 保留为"只回裸表名、限 `main` + `rds_archive`"的过滤视图，给不关心 schema 的调用方（概览计数 / 来源选择器）。仍缺的一项：源层要不要**直接读 `duckdb_tables()` / `duckdb_schemas()`** 取 `comment` / `sql` / `table_type`（省掉一层自建清单投影）——待定，见数据面板议题。
+1. **清单的 schema 维度已补**（2026-12-22，`ede2c6a0`）：`list_analysis_objects` 回 `(schema, table)` 并驱动面板分层；`list_analysis_tables` 保留为"只回裸表名、限 `main` + `rds_archive`"的过滤视图，给不关心 schema 的调用方（概览计数 / 来源选择器）。
+   **元数据直读已落地**（2026-12-23，`a0ca99de`）：源段表的对象/列信息改为 `engine::duckdb::catalog::objects_by_schema()` 直读
+   `duckdb_tables()` ∪ `duckdb_views()` + `duckdb_columns()`（全 `WHERE internal = false`），
+   面板不再自己投影 comment / 列 / 估算行数；`duckdb_schemas()` 的 `tags` 在 1.2.0 恒空、`*_oid` 重载即变，两者都不取。
 2. **联邦只切主源**（§6.1）。
 3. **`search_path` 缺 `memory.main`**：文件源 schema 只能限定名访问，与"内存是主源一部分"的口径仍有差距。
 
