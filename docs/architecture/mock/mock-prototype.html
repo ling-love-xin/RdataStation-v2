@@ -86,31 +86,69 @@ button{font-family:inherit;cursor:pointer;}
 .row .chev{width:10px;color:var(--muted);font-size:9px;flex:none;text-align:center;}
 .row .ind{color:var(--muted);}
 
-/* ── 右 Dock：三个区（边界显式） ── */
-.sidebar-r{width:300px;flex:none;background:var(--sidebar);border-left:1px solid var(--sidebar-border);display:flex;flex-direction:column;position:relative;min-height:0;}
+/* ── 右 Dock：三段分组容器（头行常驻 + 动作常驻图标 + 展开吃满 + 收起沉底） ── */
+.sidebar-r{width:326px;flex:none;background:var(--sidebar);border-left:1px solid var(--sidebar-border);display:flex;flex-direction:column;position:relative;min-height:0;}
 .dock-grip{position:absolute;left:0;top:0;bottom:0;width:5px;cursor:col-resize;z-index:6;}
 .dock-grip::after{content:"";position:absolute;left:2px;top:0;bottom:0;width:1px;background:var(--sidebar-border);transition:background .15s ease,width .15s ease,left .15s ease;}
 .dock-grip:hover::after,.dock-grip.on::after{left:1px;width:3px;border-radius:2px;background:var(--active-border);}
-/* 区：标题行 + 内容；区与区之间一条 1px 分隔 */
-.dock-sec{display:flex;flex-direction:column;min-height:0;border-bottom:1px solid var(--sidebar-border);}
-.dock-sec:last-child{border-bottom:none;}
-.sec-hd{display:flex;align-items:center;gap:6px;height:32px;padding:0 10px;font-size:11px;color:var(--muted);background:var(--secband);border-bottom:1px solid var(--sidebar-border);flex:none;}
-.sec-hd .tag{font-size:10px;border:1px solid var(--border);border-radius:4px;padding:0 4px;color:var(--muted);}
-.sec-hd .grow{flex:1;}
-/* 区 1：工具栏 */
-.sec-toolbar .sec-hd{height:34px;font-size:12px;font-weight:600;color:var(--fg);}
-.sec-workset .sec-hd{height:34px;font-size:12px;font-weight:600;color:var(--fg);}
-.ws-chip{font-size:10.5px;font-weight:400;border:1px solid var(--active-border);color:var(--active-border);border-radius:9px;padding:1px 8px;margin-left:auto;}
-.tool-icons{display:flex;align-items:center;gap:2px;padding:5px 8px;flex:none;}
-.tool-icons .btn{width:28px;height:28px;padding:0;justify-content:center;font-size:14px;flex:none;}
-.tool-icons .spacer{flex:1;}
-.tool-icons .hint{font-size:10.5px;}
-/* 区 2：工具集（弹性） */
-.sec-tools{flex:1;min-height:0;position:relative;}
-.tools-body{flex:1;min-height:0;overflow:auto;padding:8px;display:flex;flex-direction:column;gap:8px;}
-/* 区 3：历史（定高，可滚） */
-.sec-history{flex:none;height:186px;}
-.hist-body{flex:1;min-height:0;overflow:auto;padding:6px 8px;display:flex;flex-direction:column;gap:5px;}
+/* 面板头：标题 + 规模（常驻，不折叠） */
+.panel-head{display:flex;align-items:center;gap:6px;height:30px;padding:0 9px;flex:none;background:var(--tabbar);border-bottom:1px solid var(--sidebar-border);}
+.ph-title{font-size:11.5px;font-weight:600;color:var(--fg);}
+.ph-count{font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums;}
+/* 工具栏：创建 + 查找（面板级，与勾选无关，永远可用） */
+.panel-toolbar{display:flex;align-items:center;gap:5px;height:34px;padding:0 8px;flex:none;background:var(--sidebar);border-bottom:1px solid var(--sidebar-border);}
+.panel-toolbar .inp{flex:1;min-width:0;height:24px;font-size:11.5px;}
+/* 搜索框内嵌范围选择：表 / 场景 两个独立开关，默认都开 = 全部 */
+.search-wrap{display:flex;align-items:center;gap:2px;flex:1;min-width:0;height:24px;padding-left:3px;
+  border:1px solid var(--input-border);border-radius:5px;background:var(--bg);}
+.search-wrap:focus-within{border-color:var(--active-border);box-shadow:0 0 0 3px var(--focus-ring);}
+.search-wrap .sseg{height:18px;padding:0 6px;border:0;border-radius:4px;background:transparent;color:var(--muted);
+  font-size:10.5px;line-height:1;cursor:pointer;flex:none;}
+.search-wrap .sseg:hover{background:var(--hover);color:var(--fg);}
+.search-wrap .sseg.on{background:var(--sel,#E8F0FE);color:var(--fg);}
+.search-wrap .inp{flex:1;min-width:0;height:100%;padding:0 6px 0 2px;border:0;background:transparent;box-shadow:none;font-size:11.5px;}
+.search-wrap .inp:focus{box-shadow:none;}
+.panel-toolbar .btn{height:24px;padding:0 8px;font-size:11px;gap:4px;flex:none;}
+.panel-toolbar .btn svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;}
+/* 段容器：外层不滚，只有展开段的 body 自己滚 */
+.gh-secs{display:flex;flex-direction:column;flex:1;min-height:0;}
+.gh-sec{display:flex;flex-direction:column;min-height:0;flex:none;border-bottom:1px solid var(--sidebar-border);}
+.gh-sec.expanded{flex:1;}
+.gh-sec:last-of-type{border-bottom:none;}
+/* 段头：箭头 + 组名 + 计数（紧跟组名纯文本）+ 图标动作（常驻，不靠 hover） */
+.gh{display:flex;align-items:center;gap:5px;height:30px;padding:0 5px 0 7px;flex:none;background:var(--secband);border-bottom:1px solid transparent;cursor:pointer;user-select:none;}
+.gh-sec.expanded .gh{border-bottom-color:var(--sidebar-border);}
+.gh .chev{width:11px;flex:none;text-align:center;color:var(--muted);font-size:9px;line-height:1;transition:transform .12s ease;}
+.gh-sec.expanded .gh .chev{transform:rotate(90deg);}
+.gh-title{font-size:11.5px;font-weight:600;color:var(--fg);flex:none;}
+.gh-count{font-size:10.5px;color:var(--muted);flex:none;font-variant-numeric:tabular-nums;}
+.gh-gap{flex:1;min-width:0;}
+.gh-acts{display:flex;align-items:center;gap:1px;flex:none;}
+/* 段头图标动作 */
+.ibtn{width:23px;height:23px;display:inline-flex;align-items:center;justify-content:center;padding:0;border:0;background:transparent;border-radius:5px;color:var(--muted);cursor:pointer;flex:none;}
+.ibtn svg{width:14px;height:14px;display:block;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;}
+.ibtn:hover{background:var(--hover);color:var(--fg);}
+.ibtn:active{transform:translateY(.5px);}
+.ibtn.lead{color:var(--fg);}
+.ibtn[disabled]{opacity:.3;cursor:not-allowed;}
+.ibtn[disabled]:hover{background:transparent;color:var(--muted);}
+.ibtn[disabled]:active{transform:none;}
+.gh-body{flex:1;min-height:0;overflow:auto;padding:6px 7px;display:flex;flex-direction:column;gap:5px;}
+.gh-sec:not(.expanded) .gh-body{display:none;}
+/* 三段全收起时，头行整体沉底 */
+.sink-spacer{flex:0 0 auto;height:0;}
+.gh-secs.no-expanded .sink-spacer{flex:1 1 auto;}
+/* 段内作用范围提示：选中对象的落点 */
+.scope-line{display:flex;align-items:center;gap:4px;flex:none;padding:0 1px;font-size:10.5px;color:var(--muted);line-height:1.5;}
+.scope-line .mono{font-family:Consolas,'SFMono-Regular',monospace;color:var(--fg);opacity:.85;}
+/* 底部状态栏 */
+.status-line{display:flex;align-items:center;gap:8px;height:24px;padding:0 9px;flex:none;border-top:1px solid var(--sidebar-border);background:var(--tabbar);font-size:10.5px;color:var(--muted);}
+.status-line .grow{flex:1;}
+/* 动作反馈（原型里代替真实副作用） */
+.toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%) translateY(8px);max-width:560px;padding:8px 14px;
+  border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--fg);font-size:12px;line-height:1.5;
+  box-shadow:0 6px 22px var(--btn-shadow);opacity:0;pointer-events:none;transition:opacity .16s ease,transform .16s ease;z-index:80;}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0);}
 
 /* 通用控件 */
 .btn{border:1px solid var(--border);background:var(--bg);color:var(--fg);border-radius:6px;padding:5px 10px;font-size:12px;display:inline-flex;align-items:center;gap:6px;transition:background .12s ease,border-color .12s ease,transform .06s ease;}
@@ -137,33 +175,14 @@ button{font-family:inherit;cursor:pointer;}
 .inf{font-size:11px;color:var(--info);line-height:1.5;}
 .xs{font-size:11px;}
 
-/* 工作集行 */
-.ws-row{display:flex;align-items:center;gap:6px;padding:5px 7px;border:1px solid var(--border);border-radius:6px;background:var(--bg);font-size:11.5px;}
-.ws-row .nm{font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-
-/* 场景 chip 行：分组 + 落库 schema */
-.scn-row{display:flex;align-items:center;gap:4px;flex-wrap:wrap;}
+/* 场景 chip（中央「所属场景」用） */
 .chip{font-size:11px;padding:3px 7px;border:1px solid var(--border);border-radius:999px;background:var(--bg);color:var(--muted);cursor:pointer;white-space:nowrap;}
 .chip:hover{border-color:var(--accent);color:var(--text);}
 .chip.on{background:var(--accent-weak,#E8F0FE);border-color:var(--accent);color:var(--accent);font-weight:600;}
 .chip .n{opacity:.7;margin-left:3px;}
 .chip.plus{padding:3px 6px;}
 
-/* 工具栏行 */
-.tool-row{display:flex;align-items:center;gap:5px;padding:6px 8px;flex:none;}
-.tool-row .btn{padding:2px 8px;font-size:11px;flex:none;}
-.tool-row .search{flex:1;min-width:0;height:24px;font-size:11.5px;}
-
-/* 场景集：每个场景一行，行尾一个入口 */
-.sec-workset{flex:1;min-height:0;position:relative;display:flex;flex-direction:column;}
-.ws-body{flex:1;min-height:0;overflow:auto;padding:0 6px 6px;display:flex;flex-direction:column;}
-/* 多选出口条 */
-.bulk{flex:none;display:flex;align-items:center;gap:5px;padding:5px 8px;
-  border-top:1px solid var(--sidebar-border);background:var(--secband,#FAFAFA);}
-.bulk .cap{font-size:10.5px;color:var(--muted);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.bulk .btn{padding:2px 7px;font-size:10.5px;flex:none;}
-.sec-scenes{flex:none;position:relative;display:flex;flex-direction:column;max-height:170px;}
-.scn-list{overflow:auto;min-height:0;}
+/* 场景集：每个场景一行，行尾编辑 / 删除 */
 .srow{display:flex;align-items:center;gap:6px;padding:4px 7px;border-radius:5px;font-size:11.5px;cursor:pointer;border:1px solid transparent;}
 .srow:hover{background:var(--hover,rgba(0,0,0,.05));}
 .srow.on{background:var(--sel,#E8F0FE);border-color:var(--accent);}
@@ -194,13 +213,9 @@ button{font-family:inherit;cursor:pointer;}
 .te-pick.show{display:block;}
 .pick-row{display:flex;align-items:center;gap:6px;font-size:11.5px;padding:2px 0;cursor:pointer;}
 .pick-row .n{font-size:10.5px;color:var(--muted);}
-.srow .out{opacity:.5;padding:1px 4px;line-height:1;}
-.srow:hover .out,.srow.on .out{opacity:1;}
 .seg{display:inline-flex;border:1px solid var(--border);border-radius:5px;overflow:hidden;flex:none;}
 .seg button{font-size:10.5px;padding:2px 7px;background:var(--bg);border:0;color:var(--muted);cursor:pointer;}
 .seg button.on{background:var(--accent,#1A73E8);color:#fff;}
-[data-scn="scn-menu"] .popover.scn{display:block;}
-[data-scn="out-menu"] .popover.out{display:block;}
 /* 表清单 */
 .lst{display:flex;flex-direction:column;gap:2px;border:1px solid var(--border);border-radius:8px;padding:3px;background:var(--bg);}
 .lrow{display:flex;align-items:center;gap:6px;padding:4px 6px;border-radius:5px;font-size:12px;}
@@ -224,9 +239,6 @@ button{font-family:inherit;cursor:pointer;}
 .xbtn{border:none;background:transparent;color:var(--muted);font-size:11px;line-height:1;padding:0 2px;cursor:pointer;}
 .xbtn:hover{color:var(--danger);}
 /* 生成 / 进度 */
-.run-bar{display:flex;gap:6px;width:100%;}
-.run-bar .btn.primary{flex:1;justify-content:center;}
-.run-running{display:none;flex-direction:column;gap:5px;width:100%;}
 .bar{height:6px;border-radius:3px;background:var(--track);overflow:hidden;width:100%;box-shadow:inset 0 1px 1px var(--btn-shadow);}
 .bar>i{display:block;height:100%;background:var(--primary);border-radius:3px;}
 .bar.loading>i{width:38%;animation:bar-slide 1.15s ease-in-out infinite;}
@@ -268,7 +280,6 @@ button{font-family:inherit;cursor:pointer;}
   border-top:1px solid var(--border);background:var(--secband,#FAFAFA);}
 .exit-bar .cap{font-size:11px;color:var(--muted);}
 .exit-bar .btn{font-size:11.5px;padding:4px 10px;}
-[data-scn="empty"] .bulk{display:none;}
 [data-scn="empty"] .exit-bar{display:none;}
 [data-scn="design"] .exit-bar .btn,
 [data-scn="running"] .exit-bar .btn,
@@ -335,7 +346,6 @@ button{font-family:inherit;cursor:pointer;}
 .menu-item .tag{margin-left:auto;color:var(--muted);font-size:10.5px;}
 .menu-sep{height:1px;background:var(--border);margin:3px 4px;}
 [data-scn="gen-menu"] .popover.gen{display:flex;}
-[data-scn="scn-menu"] .popover.scn{display:block;}
 /* 对话框 */
 .overlay{position:absolute;inset:0;background:var(--overlay);display:none;align-items:center;justify-content:center;padding:24px;z-index:9;}
 .overlay.show{display:flex;}
@@ -352,8 +362,8 @@ button{font-family:inherit;cursor:pointer;}
 .note code{background:var(--sidebar);border:1px solid var(--border);border-radius:4px;padding:0 4px;}
 
 /* 滚动条 */
-.panel-body::-webkit-scrollbar,.tools-body::-webkit-scrollbar,.hist-body::-webkit-scrollbar,.col-list::-webkit-scrollbar,.prev-wrap::-webkit-scrollbar,.menu::-webkit-scrollbar{width:9px;height:9px;}
-.panel-body::-webkit-scrollbar-thumb,.tools-body::-webkit-scrollbar-thumb,.hist-body::-webkit-scrollbar-thumb,.col-list::-webkit-scrollbar-thumb,.prev-wrap::-webkit-scrollbar-thumb,.menu::-webkit-scrollbar-thumb{background:var(--scroll-thumb);border-radius:6px;border:2px solid transparent;background-clip:content-box;}
+.panel-body::-webkit-scrollbar,.gh-body::-webkit-scrollbar,.col-list::-webkit-scrollbar,.prev-wrap::-webkit-scrollbar,.menu::-webkit-scrollbar{width:9px;height:9px;}
+.panel-body::-webkit-scrollbar-thumb,.gh-body::-webkit-scrollbar-thumb,.col-list::-webkit-scrollbar-thumb,.prev-wrap::-webkit-scrollbar-thumb,.menu::-webkit-scrollbar-thumb{background:var(--scroll-thumb);border-radius:6px;border:2px solid transparent;background-clip:content-box;}
 </style>
 </head>
 <body>
@@ -361,27 +371,35 @@ button{font-family:inherit;cursor:pointer;}
   <div class="brand">
     <div class="logo">R</div>
     <div>
-      <h1>Mock 数据 · 原型（右栏四区 / 中央四段）</h1>
-      <div class="sub">右栏：工具栏 · 工作集 · 场景集 · 历史｜中央：表名 · 表级参数 · 列构造 · 数据预览</div>
+      <h1>Mock 数据 · 原型（右栏三段分组 / 中央四段）</h1>
+      <div class="sub">右栏：工具栏 · 工作集 · 场景集 · 历史（段头动作常驻、全图标）｜中央：表名 · 表级参数 · 列构造 · 数据预览</div>
     </div>
   </div>
   <div class="head-actions"><button class="theme-toggle" onclick="toggleTheme()">切换明暗</button></div>
 </div>
 
+<svg width="0" height="0" style="position:absolute;overflow:hidden" aria-hidden="true" focusable="false">
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-folder-plus" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.2l1.8 2h8A2.5 2.5 0 0 1 21 9.5v7A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5z"/><path d="M12 10.8v5M9.5 13.3h5"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.2l11 6.8-11 6.8z"/></symbol>
+  <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"/><path d="M4.5 5.5v6c0 1.55 3.36 2.8 7.5 2.8s7.5-1.25 7.5-2.8v-6"/><path d="M4.5 11.5v6c0 1.55 3.36 2.8 7.5 2.8s7.5-1.25 7.5-2.8v-6"/></symbol>
+  <symbol id="i-draft" viewBox="0 0 24 24"><path d="M3.5 4.5h17v3.6h-17z"/><path d="M5 8.1v10.1a1.7 1.7 0 0 0 1.7 1.7h10.6a1.7 1.7 0 0 0 1.7-1.7V8.1"/><path d="M10 12.6h4"/></symbol>
+  <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 3.6v10"/><path d="M8.2 9.8l3.8 3.8 3.8-3.8"/><path d="M4 17.4v1.4a1.6 1.6 0 0 0 1.6 1.6h12.8a1.6 1.6 0 0 0 1.6-1.6v-1.4"/></symbol>
+</svg>
+
 <div class="scn-bar">
-  <button class="scn on" data-go="design" onclick="setScene('design')">设计态（有列未生成）</button>
-  <button class="scn" data-go="done" onclick="setScene('done')">已生成（预览有数）</button>
+  <button class="scn on" data-go="design" onclick="setScene('design')">设计态（勾 1 张表 / 1 个场景）</button>
+  <button class="scn" data-go="done" onclick="setScene('done')">已生成（勾 2 张表）</button>
+  <button class="scn" data-go="unpicked" onclick="setScene('unpicked')">未勾选任何行（只有 ＋ 亮）</button>
   <button class="scn" data-go="running" onclick="setScene('running')">生成中（进度 + 取消）</button>
   <button class="scn" data-go="failed" onclick="setScene('failed')">生成失败</button>
   <button class="scn" data-go="empty" onclick="setScene('empty')">空场景（刚新建，默认兜底）</button>
   <button class="scn" data-go="gen-menu" onclick="setScene('gen-menu')">生成器菜单</button>
-  <button class="scn" data-go="scn-menu" onclick="setScene('scn-menu')">新建场景菜单</button>
   <button class="scn" data-go="scene-edit" onclick="setScene('scene-edit')">场景编辑 / 删除</button>
-  <button class="scn" data-go="out-menu" onclick="setScene('out-menu')">多选场景出口菜单</button>
   <button class="scn" data-go="column" onclick="setScene('column')">列编辑</button>
   <button class="scn" data-go="relation" onclick="setScene('relation')">加关系</button>
 </div>
-<div class="scn-hint">切换只改变面板与中央段的状态；场景 chip 行、中央出口栏、落库 schema 是本版新增。窗口壳为五段布局的简化示意，右栏左边缘可拖拽调宽。</div>
+<div class="scn-hint">右栏：工具栏（＋表 · ＋场景 · 搜索，永远可用）+ 三段分组容器（段头常驻：箭头 + 组名 + 计数 + 四颗对象级图标动作）。展开段吃满剩余高度并各自滚动，收起段塌成头行沉底；未勾选任何行时，段头四颗全灰。</div>
 
 <div class="wrap">
 <div class="app" id="app" data-scn="design">
@@ -591,169 +609,157 @@ button{font-family:inherit;cursor:pointer;}
     <div class="sidebar-r" id="dockRight">
       <div class="dock-grip" id="dockGrip" title="拖拽调宽"></div>
 
-      <!-- ① 工具栏：加表 / 加场景 / 搜索 -->
-      <div class="dock-sec sec-toolbar">
-        <div class="sec-hd">Mock 数据<span class="grow"></span>
-          <span class="hint" id="hdHint">4 张 · 3 场景</span>
-        </div>
-        <div class="tool-row">
-          <button class="btn sm" title="新建表（落在工作集，场景可后加）" onclick="setScene('empty')">＋ 表</button>
-          <button class="btn sm" title="新建场景 / 从模板加载" onclick="setScene('scn-menu')">＋ 场景</button>
-          <input class="inp search" placeholder="搜索表…" aria-label="搜索表">
+      <!-- 面板头 + 工具栏：创建与查找是面板级动作，永远可用；批量出口在段头 -->
+      <div class="panel-head">
+        <span class="ph-title">Mock 数据</span>
+        <span class="ph-count" id="hdHint">4 张 · 3 场景</span>
+      </div>
+      <div class="panel-toolbar">
+        <button class="btn" title="新建表：落在工作集，关系随第二张表自动可用" onclick="doAct(event,'addTable')"><svg><use href="#i-plus" xlink:href="#i-plus"></use></svg>表</button>
+        <button class="btn" title="新建场景：先建空容器，再往里勾表（场景名即 schema 名）" onclick="doAct(event,'addScene')"><svg><use href="#i-folder-plus" xlink:href="#i-folder-plus"></use></svg>场景</button>
+        <div class="search-wrap">
+          <button class="sseg on" data-f="t" title="在这个搜索里包含表名" onclick="toggleScopeChip(this)">表</button>
+          <button class="sseg on" data-f="s" title="在这个搜索里包含场景名" onclick="toggleScopeChip(this)">场景</button>
+          <input class="inp" id="q" placeholder="搜索…" aria-label="搜索表或场景" oninput="onSearch(this.value)">
         </div>
       </div>
 
-      <!-- ② 工作集：全部设计的表。勾选场景后只显示该场景的表 -->
-      <div class="dock-sec sec-workset">
-        <div class="sec-hd">工作集
-          <span class="hint" id="wsScope">全部设计的表</span>
-          <span class="grow"></span>
-          <span class="hint" id="toolHint">勾选 2 / 4</span>
-        </div>
-        <div class="ws-body">
-          <div class="lst">
-            <div class="lrow sel" data-t="orders">
-              <span class="pick on">☑</span>
-              <span class="name">orders</span>
-              <span class="num">5,000</span>
-              <span class="sd done">已生成</span>
-            </div>
-            <div class="lsub"><span>↳</span><span class="rel">user_id → users.id · 1..1,000</span><button class="xbtn">✕</button></div>
+      <div class="gh-secs" id="ghSecs">
 
-            <div class="lrow" data-t="users">
-              <span class="pick on">☑</span>
-              <span class="name">users</span>
-              <span class="num">1,000</span>
-              <span class="sd land">已落库</span>
-            </div>
+        <!-- ① 工作集：唯一一套，就是设计的全部表；选中场景时只显示该场景的表 -->
+        <section class="gh-sec expanded" id="secWorkset">
+          <div class="gh" onclick="toggleSec('secWorkset')">
+            <span class="chev">▸</span>
+            <span class="gh-title">工作集</span>
+            <span class="gh-count" id="wsCount">4</span>
+            <span class="gh-gap"></span>
+            <span class="gh-acts">
+              <button class="ibtn" id="wsGen" title="生成：勾选的表（表可能还没出过数）" disabled onclick="doAct(event,'gen')"><svg><use href="#i-play" xlink:href="#i-play"></use></svg></button>
+              <button class="ibtn" id="wsLand" title="落库：勾选的表 → analytics.duckdb 的 mock schema" disabled onclick="doAct(event,'land')"><svg><use href="#i-db" xlink:href="#i-db"></use></svg></button>
+              <button class="ibtn" id="wsDraft" title="保存到草稿：scratchpad/mock/&lt;表名&gt;.csv" disabled onclick="doAct(event,'draft')"><svg><use href="#i-draft" xlink:href="#i-draft"></use></svg></button>
+              <button class="ibtn" id="wsExport" title="导出：弹一次目录，多表进同一目录" disabled onclick="doAct(event,'export')"><svg><use href="#i-export" xlink:href="#i-export"></use></svg></button>
+            </span>
+          </div>
+          <div class="gh-body">
+            <div class="scope-line" id="wsScope">全部设计的表 · 未勾选（只有 ＋ 可用）</div>
+            <div class="lst">
+              <div class="lrow sel" data-t="orders">
+                <span class="pick on" onclick="event.stopPropagation();toggleTblPick(this)">☑</span>
+                <span class="name">orders</span>
+                <span class="num">5,000</span>
+                <span class="sd done">已生成</span>
+              </div>
+              <div class="lsub"><span>↳</span><span class="rel">user_id → users.id · 1..1,000</span><button class="xbtn">✕</button></div>
 
-            <div class="lrow" data-t="order_items">
-              <span class="pick on">☑</span>
-              <span class="name">order_items</span>
-              <span class="num">15,000</span>
-              <span class="sd done">已生成</span>
-            </div>
-            <div class="lsub"><span>↳</span><span class="rel">order_id → orders.id · 1..5,000</span><button class="xbtn">✕</button></div>
-            <div class="lsub bad"><span>↳</span><span class="rel">product_id → products.id —— 父表不在本工作集</span><button class="xbtn">✕</button></div>
+              <div class="lrow" data-t="users">
+                <span class="pick on" onclick="event.stopPropagation();toggleTblPick(this)">☑</span>
+                <span class="name">users</span>
+                <span class="num">1,000</span>
+                <span class="sd land">已落库</span>
+              </div>
 
-            <div class="lrow" data-t="risk_events">
-              <span class="pick">☐</span>
-              <span class="name">risk_events</span>
-              <span class="num">800</span>
-              <span class="sd"></span>
+              <div class="lrow" data-t="order_items">
+                <span class="pick on" onclick="event.stopPropagation();toggleTblPick(this)">☑</span>
+                <span class="name">order_items</span>
+                <span class="num">15,000</span>
+                <span class="sd done">已生成</span>
+              </div>
+              <div class="lsub"><span>↳</span><span class="rel">order_id → orders.id · 1..5,000</span><button class="xbtn">✕</button></div>
+              <div class="lsub bad"><span>↳</span><span class="rel">product_id → products.id —— 父表不在本工作集</span><button class="xbtn">✕</button></div>
+
+              <div class="lrow" data-t="risk_events">
+                <span class="pick" onclick="event.stopPropagation();toggleTblPick(this)">☐</span>
+                <span class="name">risk_events</span>
+                <span class="num">800</span>
+                <span class="sd"></span>
+              </div>
+            </div>
+            <div class="scope-line" id="wsEmpty" style="display:none">没有匹配的表 · 清空搜索，或换个场景</div>
+          </div>
+        </section>
+
+        <!-- ② 场景集：容器，场景名即落库 schema 名（一对一，不可另选） -->
+        <section class="gh-sec" id="secScenes">
+          <div class="gh" onclick="toggleSec('secScenes')">
+            <span class="chev">▸</span>
+            <span class="gh-title">场景集</span>
+            <span class="gh-count" id="scnCount">3</span>
+            <span class="gh-gap"></span>
+            <span class="gh-acts">
+              <button class="ibtn" id="scnGen" title="生成：勾选的场景（场景里的表一并出数）" disabled onclick="doAct(event,'gen')"><svg><use href="#i-play" xlink:href="#i-play"></use></svg></button>
+              <button class="ibtn" id="scnLand" title="落库：勾选的场景各建同名 schema" disabled onclick="doAct(event,'land')"><svg><use href="#i-db" xlink:href="#i-db"></use></svg></button>
+              <button class="ibtn" id="scnDraft" title="保存到草稿：每个场景一个子目录" disabled onclick="doAct(event,'draft')"><svg><use href="#i-draft" xlink:href="#i-draft"></use></svg></button>
+              <button class="ibtn" id="scnExport" title="导出：弹一次目录，多场景各建子目录" disabled onclick="doAct(event,'export')"><svg><use href="#i-export" xlink:href="#i-export"></use></svg></button>
+            </span>
+          </div>
+          <div class="gh-body">
+            <div class="scope-line" id="scnScope">未勾选 · 场景名就是 schema 名</div>
+            <div id="scnList">
+              <div class="srow" data-s="默认" onclick="focusScene(this)">
+                <span class="pick" onclick="event.stopPropagation();toggleScnPick(this)">☐</span>
+                <span class="nm">默认</span><span class="n">0</span><span class="sd">兜底</span>
+                <span class="sops">
+                  <button class="xbtn" title="编辑场景（默认场景只能改名）" onclick="event.stopPropagation();setScene('scene-edit')">✎</button>
+                  <button class="xbtn disabled" title="默认场景不可删除，只能改名" disabled>✕</button>
+                </span>
+              </div>
+              <div class="srow on" data-s="订单域" onclick="focusScene(this)">
+                <span class="pick on" onclick="event.stopPropagation();toggleScnPick(this)">☑</span>
+                <span class="nm">订单域</span><span class="n">3</span><span class="sd done">已生成</span>
+                <span class="sops">
+                  <button class="xbtn" title="编辑场景（改名 / 场景内的表增删）" onclick="event.stopPropagation();setScene('scene-edit')">✎</button>
+                  <button class="xbtn" title="删除场景（只删容器，不动表）" onclick="event.stopPropagation();setScene('scene-edit')">✕</button>
+                </span>
+              </div>
+              <div class="srow" data-s="风控域" onclick="focusScene(this)">
+                <span class="pick" onclick="event.stopPropagation();toggleScnPick(this)">☐</span>
+                <span class="nm">风控域</span><span class="n">1</span><span class="sd land">已落库</span>
+                <span class="sops">
+                  <button class="xbtn" title="编辑场景（改名 / 场景内的表增删）" onclick="event.stopPropagation();setScene('scene-edit')">✎</button>
+                  <button class="xbtn" title="删除场景（只删容器，不动表）" onclick="event.stopPropagation();setScene('scene-edit')">✕</button>
+                </span>
+              </div>
             </div>
           </div>
+        </section>
 
-          <div class="run-bar">
-            <button class="btn primary" id="runBtn">生成 2 张</button>
+        <!-- 三段全收起时，头行整体沉底 -->
+        <div class="sink-spacer"></div>
+
+        <!-- ③ 历史：运行日志（瘦身，只记「生成 / 落库」发生过什么） -->
+        <section class="gh-sec" id="secHistory">
+          <div class="gh" onclick="toggleSec('secHistory')">
+            <span class="chev">▸</span>
+            <span class="gh-title">历史</span>
+            <span class="gh-count">4</span>
+            <span class="gh-gap"></span>
           </div>
-          <div class="run-running">
-            <div class="bar"><i style="width:50%"></i></div>
-            <div class="line">
-              <span class="hint grow">1 / 2 张 · orders 生成中</span>
-              <button class="btn sm">取消</button>
+          <div class="gh-body">
+            <div class="hrow">
+              <div class="l1"><span class="scope">场景</span><span class="nm">订单域 · orders、order_items</span></div>
+              <div class="l2"><span>12-22 15:02</span><span class="ok">成功</span><span>35,000 行</span></div>
+            </div>
+            <div class="hrow">
+              <div class="l1"><span class="scope">表</span><span class="nm">users</span></div>
+              <div class="l2"><span>12-22 14:58</span><span class="ok">成功</span><span>已落库</span></div>
+            </div>
+            <div class="hrow">
+              <div class="l1"><span class="scope">表</span><span class="nm">orders</span></div>
+              <div class="l2"><span>12-21 09:12</span><span class="err">失败 · 行数越界</span><span>5,000 行</span></div>
+            </div>
+            <div class="hrow">
+              <div class="l1"><span class="scope">场景</span><span class="nm">风控域 · 1 张</span></div>
+              <div class="l2"><span>12-20 18:40</span><span class="ok">成功</span><span>1,000 行</span></div>
             </div>
           </div>
-        </div>
-
-        <!-- 多选表的出口：选中 ≥2 张出现；未选场景时「写到库」落默认场景 -->
-        <div class="bulk">
-          <span class="cap">已选 2 张 · 写到库 → <span class="mono">"默认"</span></span>
-          <span class="grow"></span>
-          <button class="btn sm" title="未选场景时落进默认场景">写到库</button>
-          <button class="btn sm">草稿箱</button>
-          <button class="btn sm">导出…</button>
-        </div>
+        </section>
       </div>
 
-      <!-- ③ 场景集：所有场景 + 多选 + 多选出口 -->
-      <div class="dock-sec sec-scenes">
-        <div class="sec-hd">场景集<span class="grow"></span>
-          <span class="tag">= 落库 schema</span>
-        </div>
-        <div class="scn-list">
-          <div class="srow">
-            <span class="pick">☐</span><span class="nm">默认</span><span class="n">0</span><span class="sd">兜底</span>
-            <span class="sops">
-              <button class="xbtn" title="编辑场景（默认场景只能改名）" onclick="setScene('scene-edit')">✎</button>
-              <button class="xbtn disabled" title="默认场景不可删除，只能改名" disabled>✕</button>
-            </span>
-          </div>
-          <div class="srow on">
-            <span class="pick on">☑</span><span class="nm">订单域</span><span class="n">3</span><span class="sd done">已生成</span>
-            <span class="sops">
-              <button class="xbtn" title="编辑场景（改名 / schema / 备注）" onclick="setScene('scene-edit')">✎</button>
-              <button class="xbtn" title="删除场景" onclick="setScene('scene-edit')">✕</button>
-            </span>
-          </div>
-          <div class="srow">
-            <span class="pick">☐</span><span class="nm">风控域</span><span class="n">1</span><span class="sd land">已落库</span>
-            <span class="sops">
-              <button class="xbtn" title="编辑场景（改名 / schema / 备注）" onclick="setScene('scene-edit')">✎</button>
-              <button class="xbtn" title="删除场景" onclick="setScene('scene-edit')">✕</button>
-            </span>
-          </div>
-        </div>
-        <div class="bulk">
-          <span class="cap">已选 1 个 · 落库到 <span class="mono">"订单域"</span></span>
-          <span class="grow"></span>
-          <button class="btn sm" onclick="setScene('out-menu')">写到库</button>
-          <button class="btn sm">草稿箱</button>
-          <button class="btn sm">导出…</button>
-        </div>
-
-        <!-- 新建场景菜单 -->
-        <div class="popover scn" style="left:8px;right:8px;top:34px;min-width:0;">
-          <div class="menu">
-            <div class="hint" style="padding:2px 8px;">现有场景（= 落库 schema）</div>
-            <div class="menu-item">默认<span class="tag">0 张</span></div>
-            <div class="menu-item on">订单域<span class="tag">3 张</span></div>
-            <div class="menu-item">风控域<span class="tag">1 张</span></div>
-            <div class="menu-sep"></div>
-            <div class="menu-item">＋ 新建空场景…</div>
-            <div class="menu-item">从「全部表」里选表建场景…</div>
-            <div class="menu-item">从内置模板加载成场景…<span class="tag">6 套</span></div>
-          </div>
-        </div>
-
-        <!-- 多选场景出口菜单（点多选出口条上的「写到库」） -->
-        <div class="popover out" style="left:8px;right:8px;top:34px;min-width:0;">
-          <div class="menu">
-            <div class="hint" style="padding:2px 8px;">订单域 · 3 张 · 落库到 <span class="mono">"订单域"</span></div>
-            <div class="menu-sep"></div>
-            <div class="menu-item">写到库 ▾<span class="tag">3 张</span></div>
-            <div class="menu-item">存草稿箱<span class="tag">3 张</span></div>
-            <div class="menu-item">导出文件…<span class="tag">3 张</span></div>
-            <div class="menu-sep"></div>
-            <div class="hint" style="padding:2px 8px;">三个等权，落库不是必须；同名表覆盖，文件撞名加 (2)。</div>
-          </div>
-        </div>
-      </div>
-
-      <!-- ④ 历史 -->
-      <div class="dock-sec sec-history">
-        <div class="sec-hd">历史
-          <span class="grow"></span>
-          <button class="btn ghost sm">全部</button>
-        </div>
-        <div class="hist-body">
-          <div class="hrow">
-            <div class="l1"><span class="scope">场景</span><span class="nm">订单域 · orders、order_items</span></div>
-            <div class="l2"><span>12-22 15:02</span><span class="ok">成功</span><span>35,000 行</span></div>
-          </div>
-          <div class="hrow">
-            <div class="l1"><span class="scope">表</span><span class="nm">users</span></div>
-            <div class="l2"><span>12-22 14:58</span><span class="ok">成功</span><span>已落库</span></div>
-          </div>
-          <div class="hrow">
-            <div class="l1"><span class="scope">表</span><span class="nm">orders</span></div>
-            <div class="l2"><span>12-21 09:12</span><span class="err">失败 · 行数越界</span><span>5,000 行</span></div>
-          </div>
-          <div class="hrow">
-            <div class="l1"><span class="scope">场景</span><span class="nm">风控域 · 1 张</span></div>
-            <div class="l2"><span>12-20 18:40</span><span class="ok">成功</span><span>1,000 行</span></div>
-          </div>
-        </div>
+      <!-- 状态栏：与数据对象面板同一模型 -->
+      <div class="status-line">
+        <span>4 张表</span><span>·</span><span>3 场景</span>
+        <span class="grow"></span>
+        <span id="stHint">未勾选</span>
       </div>
     </div>
 
@@ -847,23 +853,23 @@ button{font-family:inherit;cursor:pointer;}
 </div>
 
 <div class="note">
-  <div><b>这一版的模型口径（v5：工作集 / 场景 / 表 三层）</b></div>
-  <div>· <b>表是唯一设计单元</b>：行数 / 种子 / 语言 / 列 / 关系全在表上。<b>场景是表的分组</b>，只持有「引用哪些表」，不持有表定义——所以一张表能被多个场景用，定义只有一份（中央①表名下那行「所属场景」就是这件事）。<b>工作集只有一套</b>，就是全部设计的表，没有“切换 / 多套”这回事；所有表都设计在里面，场景只是对它分组。</div>
-  <div>· <b>场景 = 落库 schema</b>：写到库时 `CREATE SCHEMA IF NOT EXISTS "订单域"` 再 `CREATE OR REPLACE TABLE "订单域"."orders"`。同名表覆盖不加序号（数据库有更新语义）；文件名才加 <code>(2)</code>（文件系统没有更新语义）。</div>
-  <div>· <b>默认场景只作兜底，不可删除</b>：它能改名、能换 schema，但 ✕ 置灰——项目永远得有一个落库兜底。表<b>不强制</b>归属场景：刚设计完、还没加进任何场景是正常状态；多选表点「写到库」而没选场景，就落进默认场景。</div>
-  <div>· <b>三层落点</b>：定义在 <code>project.db</code>（十几行，只是描述）；生成结果在 <code>memory.main.temp_mock_*</code>（真数据、进程级、落库成功即清）；落库后才在 <code>analytics.duckdb</code> 里成为持久数据。</div>
-  <div>· <b>右栏四块，自上而下</b>：① <b>工具栏</b>（＋ 表 / ＋ 场景 / 搜索框，就一行）② <b>工作集</b>（<b>全部设计的表</b>；勾选场景后只显示该场景的表；可多选表，选中 ≥2 张出现「多选出口条」：写到库 / 草稿箱 / 导出）③ <b>场景集</b>（所有场景名，可多选场景，选中后出现「多选出口条」，同时反向过滤工作集；<b>每行 hover 出 ✎ 编辑 / ✕ 删除</b>）④ <b>历史</b>（定高）。</div>
-  <div>· <b>场景行的四个热区</b>：☑ 管过滤与批量出口，✎ 打开编辑框（改名 / schema 名 / 备注 / 场景内的表增删），✕ 打开同一个框并展开删除确认（含「同时删除分析库 schema」非默认勾选；默认场景这一格是禁用的）。图标 hover 才显形，避免按钮墙；<b>删场景 = 删容器</b>，只删引用，表定义与临时表都不动，别的场景照常用那些表。</div>
-  <div>· <b>没有“工具集”这一层</b>：上一版把表清单单独放一个“工具集”区，等于工作集和工具集各画一遍表。现在表清单就是工作集的正文，工具栏只放三个控件。</div>
-  <div>· <b>场景的勾选一物两用</b>：既决定工作集区显示哪些表（0 个 = 全部；1 个 = 该场景；多个 = 并集），也决定多选出口条作用于哪些场景。</div>
-  <div>· <b>出口三个粒度，按对象分落点</b>：单表 → 中央底部出口栏；多选表 → 工作集区底部；多选场景 → 场景集区底部。三处同一套 sink、同样三件（写到库 / 草稿箱 / 导出），落库都按场景建 schema。</div>
-  <div>· <b>场景集每行只放一个出口入口，不是三个按钮</b>：300px 宽度摆三个按钮会变成按钮墙，且未生成时全是禁用噪音。一个 ⤓ 点开就是「写到库 / 存草稿箱 / 导出文件」，标题写明作用范围与 schema 落点。</div>
-  <div>· <b>「全部表」不是场景，是「没勾任何场景」的状态</b>：所以它不混进场景集。不勾场景时工作集显示整池，此时出口逐表走中央底部。</div>
-  <div>· <b>勾选子集的出口走「选中 ▾」</b>，挂在生成按钮旁，不单列区块——否则出口会有四处（中央、场景行、勾选、选中菜单），口径就散了。</div>
-  <div>· <b>中央四段 + 出口栏</b>：① 表名（含临时表名、状态、所属场景）② 表级参数（行数 / 种子 / 语言 / 唯一主键 + 进度 / 失败）③ 列构造（一行一列）④ 数据预览（撑满剩余）。底部固定<b>单表出口栏</b>：存草稿箱 / 导出文件 / 写到库。</div>
-  <div>· <b>出口按对象分落点</b>：单表 → 中央底部三件；多表 → 右栏「批量出口（作用于勾选的表）」。<b>三个出口等权，落库不是必须</b>——生成完只导出 CSV 是正常路径，不做「未落库」这种待办提示。</div>
-  <div>· <b>关系口径</b>：定义写在子列上，<b>作用域是本工作集</b>；<b>生成的作用域是场景</b>。引用的父表不在当前场景时，生成前提示「一并加入 / 用独立取值」，不静默降级（这是旧版 P2 缺陷的正解）。关系是逻辑关系，落库不建外键。</div>
-  <div>· <b>与上一版的差别</b>：上一版把工作集当 catalog（多套、可切换），场景并进工作集（两层）；这版纠正为<b>工作集唯一 + 场景多套</b>（三层：池子 / 分组 / 表），表可复用、落库有 schema 命名空间。右栏四区顺序按「工作集 → 场景集 → 工具集 → 历史」，出口收敛到两个对象级落点（单表→中央，场景→行尾）。</div>
+  <div><b>这一版的口径（v6：右栏三段分组容器 + 段头常驻图标动作）</b></div>
+  <div>· <b>表是唯一设计单元</b>：行数 / 种子 / 语言 / 列 / 关系（逻辑关系）全在表上。<b>工作集有且只有一套</b>，就是「设计的全部表」，排在第一段。<b>场景是容器</b>，只持有「引用哪些表」，不持有表定义——一张表能被多个场景引用，定义只有一份。</div>
+  <div>· <b>右栏三段，自上而下</b>：① <b>工作集</b>（全部设计的表；单选一个场景时只显示该场景的表）② <b>场景集</b>（默认 + 各场景，场景名即落库 schema 名）③ <b>历史</b>（运行日志，瘦身）。</div>
+  <div>· <b>工具栏保留且常驻</b>：上一行是面板标识与规模（Mock 数据 · 4 张 · 3 场景），下一行是 <b>＋表 · ＋场景 · 搜索框</b>。这三件是<b>面板级</b>动作——创建与查找不依赖任何勾选，所以永远可用；一个容器只留一个创建入口，加号就只放这里。</div>
+  <div>· <b>段头只放对象级动作</b>（作用于勾选的行）：工作集 ＝ 生成 · 落库 · 保存到草稿 · 导出；场景集 ＝ 生成 · 落库 · 保存到草稿 · 导出。图标常驻，不做 hover 才显；<b>未勾选任何行时四颗全灰</b>。</div>
+  <div>· <b>分组容器形态</b>：段头常驻（箭头 + 组名 + 计数紧跟组名 + 右侧图标动作）；展开段吃满剩余高度、<b>只有段体自己滚</b>；收起段塌成头行沉底；三段全收起时头行整体沉底。外层不滚。</div>
+  <div>· <b>段头动作常驻，不做 hover 才显</b>，两段同一套四颗：<b>生成 → 落库 → 保存到草稿 → 导出</b>。加号不在这里——它在工具栏，因为「新建」属于面板级，不属于勾选出来的子集。</div>
+  <div>· <b>生成的作用对象是表</b>，场景只是集合：工作集的生成跑勾选的表；场景集的生成跑勾选场景里的表（还没出过数的先出数）。工作集里的表不一定都生成过，「已生成 / 已落库」是表上的状态。</div>
+  <div>· <b>单选场景与勾选场景是两种模式</b>：单选 = 让工作集只显示这个场景的表（作用域，再点一次取消、回到全部）；勾选 = 批量出口的作用对象。一个是「看这个容器里有什么」，一个是「把容器整体导出去」。</div>
+  <div>· <b>搜索框内嵌两个范围开关</b>：左边「表」「场景」两颗，<b>默认都开 = 搜全部</b>；关掉「表」就只搜场景名（工作集原样不动），关掉「场景」就只搜表名。范围仍然服从作用域——单选了某场景，表只在那个场景里找，提示变「在「订单域」内搜索…」。不用记前缀语法。</div>
+  <div>· <b>落点按对象分</b>：表＝文件，场景＝目录 / schema。工作集落库 → <code>analytics.duckdb</code> 的 <b><code>mock</code> schema</b>；场景集落库 → <b>以场景名命名的 schema</b>（一对一，不另选）。撞名时问「覆盖 / 新建」，<b>不做数据追加</b>。</div>
+  <div>· <b>保存到草稿</b>：<code>scratchpad/mock/&lt;表名&gt;.csv</code> 或 <code>scratchpad/mock/&lt;场景名&gt;/&lt;表名&gt;.csv</code>。<b>导出</b>：弹<b>一次</b>目录选择，多表进同一目录、多场景各建子目录；<b>文件名与表名完全一致</b>，不加前后缀，撞名才加 <code>(2)</code>。</div>
+  <div>· <b>三个出口等权</b>：落库、保存到草稿、导出互不依赖，<b>落库只是出口之一，不是必经</b>——生成完只导 CSV 是正常路径。</div>
+  <div>· <b>注释只在落库这一条出口消费</b>：<code>COMMENT ON TABLE/COLUMN</code> 写进 DuckDB；导出与草稿一律不带注释，也不弹窗询问。设计态注释留在项目库 <code>project.db</code> 的元数据里，可观测。</div>
+  <div>· <b>关系是逻辑关系</b>：定义写在子列上，只在<b>生成</b>时用来派生取值；落库不建外键。引用的父表不在本次生成范围时，生成前提示「一并加入 / 用独立取值」，不静默降级。</div>
+  <div>· <b>删场景 = 删容器</b>：只删引用，表定义、临时表、已落库的表都不动，别的场景照常用那些表。默认场景只作兜底，不可删除（可改名）。</div>
+  <div>· <b>与上一版的差别</b>：上一版右栏是「工具栏三件 + 三区堆叠」，出口是「勾选 ≥2 才出现的底部条」。这一版<b>工具栏保留</b>（标题 + 规模 / ＋表 · ＋场景 · 搜索），<b>把生成 / 落库 / 存草稿 / 导出 四颗对象级动作搬到段头</b>并常驻，三段改为可折叠、可沉底的分组容器，与数据对象面板、草稿箱同一套分组模型。</div>
 </div>
 
 <script>
@@ -876,34 +882,154 @@ const SD_TEXT = { new:'设计', run:'生成中', done:'已生成', land:'已落�
 function sdMap(scn){
   if (scn === 'empty') return {};
   if (scn === 'running') return { orders:'run', users:'land', order_items:'new' };
-  if (scn === 'design' || scn === 'gen-menu' || scn === 'column' || scn === 'relation' || scn === 'scn-menu' || scn === 'scene-edit')
+  if (scn === 'design' || scn === 'unpicked' || scn === 'gen-menu' || scn === 'column' || scn === 'relation' || scn === 'scene-edit')
     return { orders:'new', users:'land', order_items:'new' };
   return { orders:'done', users:'land', order_items:'done' };
 }
-function paint(scn){
-  const empty = scn === 'empty';
-  const picked = empty ? [] : (scn === 'design' ? ['orders'] : ['orders','order_items']);
-  const state = sdMap(scn);
-  let n = 0;
+/* 场景成员（演示用；真实实现由 SQLite 里的场景-表引用提供） */
+const SCENE_MEMBERS = { '默认': [], '订单域': ['users','orders','order_items'], '风控域': ['risk_events'] };
+let searchQ = '', searchT = true, searchS = true;
+function onSearch(v){ searchQ = v || ''; applyFilter(); }
+function toggleScopeChip(el){
+  el.classList.toggle('on');
+  searchT = !!document.querySelector('.search-wrap .sseg[data-f="t"].on');
+  searchS = !!document.querySelector('.search-wrap .sseg[data-f="s"].on');
+  applyFilter();
+}
+/* 过滤 = 作用域 ∩ 关键词 ∩ 内嵌范围：两个开关都开就是「全部」；关掉哪个，哪个列表就不受关键词影响 */
+function applyFilter(){
+  const cur = document.querySelector('#app .srow[data-s].on');
+  const scope = cur ? cur.dataset.s : null;
+  const members = scope ? (SCENE_MEMBERS[scope] || []) : null;
+  const q = searchQ.trim().toLowerCase();
+  let shown = 0;
   document.querySelectorAll('#app .lrow[data-t]').forEach(r => {
     const t = r.dataset.t;
-    const on = picked.includes(t);
-    if (on) n++;
+    const ok = (!members || members.includes(t)) && (!q || !searchT || t.toLowerCase().includes(q));
+    r.style.display = ok ? '' : 'none';
+    let sib = r.nextElementSibling;
+    while (sib && sib.classList.contains('lsub')) { sib.style.display = ok ? '' : 'none'; sib = sib.nextElementSibling; }
+    if (ok) shown++;
+  });
+  document.querySelectorAll('#app .srow[data-s]').forEach(r => {
+    r.style.display = (!q || !searchS || r.dataset.s.toLowerCase().includes(q)) ? '' : 'none';
+  });
+  const emptyEl = document.getElementById('wsEmpty');
+  if (emptyEl) emptyEl.style.display = shown ? 'none' : 'flex';
+  const inp = document.getElementById('q');
+  if (inp) inp.placeholder = (scope && scope !== '默认') ? ('在「' + scope + '」内搜索…') : '搜索…';
+}
+function counts(){
+  return {
+    t: document.querySelectorAll('#app .lrow[data-t] .pick.on').length,
+    s: document.querySelectorAll('#app .srow[data-s] .pick.on').length
+  };
+}
+function setDisabled(ids, off){
+  ids.forEach(id => { const el = document.getElementById(id); if (el) el.disabled = off; });
+}
+function refreshActions(){
+  const { t, s } = counts();
+  const tAll = document.querySelectorAll('#app .lrow[data-t]').length;
+  setDisabled(['wsGen','wsLand','wsDraft','wsExport'], t === 0);
+  setDisabled(['scnGen','scnLand','scnDraft','scnExport'], s === 0);
+  const cur = document.querySelector('#app .srow[data-s].on');
+  const curName = cur ? cur.dataset.s : null;
+  const ws = document.getElementById('wsScope');
+  if (ws) {
+    const scope = curName ? ('场景「' + curName + '」的表') : '全部设计的表';
+    ws.textContent = t === 0
+      ? scope + ' · 未勾选（只有 ＋ 可用）'
+      : scope + ' · 已勾 ' + t + ' / ' + tAll + ' 张 · 落库 → mock';
+  }
+  const sc = document.getElementById('scnScope');
+  if (sc) sc.textContent = s === 0
+    ? '未勾选 · 场景名就是 schema 名'
+    : '已勾选 ' + s + ' 个 · 各自建同名 schema';
+  const st = document.getElementById('stHint');
+  if (st) st.textContent = (t === 0 && s === 0) ? '未勾选' : ('勾选 ' + t + ' 张 · ' + s + ' 个场景');
+}
+function paint(scn){
+  const empty = scn === 'empty';
+  const unpicked = scn === 'unpicked';
+  const pickedT = (unpicked || empty) ? [] : (scn === 'done' ? ['orders','order_items'] : ['orders']);
+  const pickedS = (unpicked || empty) ? [] : ['订单域'];
+  const state = sdMap(scn);
+  document.querySelectorAll('#app .lrow[data-t]').forEach(r => {
+    const on = pickedT.includes(r.dataset.t);
     const p = r.querySelector('.pick');
     if (p) { p.textContent = on ? '☑' : '☐'; p.classList.toggle('on', on); }
     const sd = r.querySelector('.sd');
-    const st = state[t];
+    const st = state[r.dataset.t];
     if (sd) {
       if (st) { sd.className = 'sd ' + st; sd.textContent = SD_TEXT[st]; }
       else { sd.className = 'sd'; sd.textContent = ''; }
     }
   });
-  const total = empty ? 0 : 4;
-  document.getElementById('toolHint').textContent = '勾选 ' + n + ' / ' + total;
-  const scope = document.getElementById('wsScope');
-  if (scope) scope.textContent = empty ? '默认场景（空）' : (scn === 'design' ? '全部设计的表' : '订单域 · 3 张');
-  const btn = document.getElementById('runBtn');
-  if (btn) btn.textContent = n === 0 ? '生成' : (n === 1 ? '生成 orders' : '生成 ' + n + ' 张');
+  document.querySelectorAll('#app .srow[data-s]').forEach(r => {
+    const on = pickedS.includes(r.dataset.s);
+    const p = r.querySelector('.pick');
+    if (p) { p.textContent = on ? '☑' : '☐'; p.classList.toggle('on', on); }
+  });
+  applyFilter();
+  refreshActions();
+}
+/* 段折叠：展开吃满剩余高度，收起塌成头行；全收起时头行整体沉底 */
+function toggleSec(id){
+  document.getElementById(id).classList.toggle('expanded');
+  const wrap = document.getElementById('ghSecs');
+  wrap.classList.toggle('no-expanded', !wrap.querySelector('.gh-sec.expanded'));
+}
+/* 单选场景 = 工作集的作用域（多选场景才是批量出口） */
+function focusScene(el){
+  const on = !el.classList.contains('on');
+  document.querySelectorAll('#app .srow[data-s]').forEach(r => r.classList.toggle('on', on && r === el));
+  applyFilter();
+  refreshActions();
+}
+function toggleScnPick(el){
+  const on = !el.classList.contains('on');
+  el.textContent = on ? '☑' : '☐';
+  el.classList.toggle('on', on);
+  refreshActions();
+}
+function toggleTblPick(el){
+  const on = !el.classList.contains('on');
+  el.textContent = on ? '☑' : '☐';
+  el.classList.toggle('on', on);
+  refreshActions();
+}
+let toastTimer = null;
+function toast(msg){
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+}
+/* 段头动作：全部常驻图标；未勾选时只有加号可用 */
+function doAct(ev, kind){
+  ev.stopPropagation();
+  const sec = ev.currentTarget.closest('.gh-sec');
+  const inScenes = sec && sec.id === 'secScenes';
+  const c = counts();
+  const msg = {
+    addTable: '＋表 · 中央进入新表设计态；表先落在工作集，关系等第二张表进来才可用',
+    addScene: '＋场景 · 打开场景框：填场景名（即 schema 名，不许空、不许重名），再勾表加入',
+    gen: inScenes
+      ? '生成 ' + c.s + ' 个场景 · 场景里还没出过数的表一并生成'
+      : '生成 ' + c.t + ' 张表 · 生成的作用对象是表，场景只是集合',
+    land: inScenes
+      ? '落库 ' + c.s + ' 个场景 → 各建同名 schema；表撞名时问「覆盖 / 新建」，不追加数据'
+      : '落库 ' + c.t + ' 张表 → analytics.duckdb · schema "mock"',
+    draft: inScenes
+      ? '保存到草稿 · scratchpad/mock/<场景名>/<表名>.csv（不带注释）'
+      : '保存到草稿 · scratchpad/mock/<表名>.csv（不带注释）',
+    export: inScenes
+      ? '导出 · 弹一次目录，多场景各建子目录；文件名与表名完全一致，撞名加 (2)'
+      : '导出 · 弹一次目录，多表进同一目录；文件名与表名完全一致，撞名加 (2)'
+  }[kind] || kind;
+  toast(msg);
 }
 function togglePick(){
   document.getElementById('tblPick').classList.toggle('show');
@@ -939,5 +1065,6 @@ window.addEventListener('mousemove', e => {
 });
 window.addEventListener('mouseup', () => { dragging = false; dockGrip.classList.remove('on'); });
 </script>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 </body>
 </html>
