@@ -24,7 +24,8 @@ impl MockPanel {
     /// `pub` 而不是 `pub(crate)`：面板的只读访问器一律公开（宿主 / 详情 tab / 测试都从这儿读，
     /// 与 `scenario_templates()` / `job_kind()` 同口径），不为了少一个 `pub` 让测试去摸私有字段。
     pub fn column_filter_input(&self) -> Option<Entity<InputState>> {
-        self.column_filters.get(&self.config_id).cloned()
+        self.current
+            .and_then(|id| self.column_filters.get(&id).cloned())
     }
 
     /// 某份配置的列搜索词（空 = 不筛）。搜索词就存在输入框实体里，不另存一份。
@@ -80,7 +81,7 @@ impl MockPanel {
     /// 缓存只对**派生它的那份取样**与**当时的行数档**有效：结果被换掉（重新生成 / 切项目）、
     /// 或行数档改了就自动失效（见 [`PreviewCache`]），不需要谁记得来清。
     pub fn preview_for(&self, table: &str) -> Option<(&MockPreview, Option<&PreviewSort>)> {
-        let info = self.results.iter().find(|info| info.table_name == table)?;
+        let info = self.table_by_name(table)?.run.as_ref()?;
         let cache = self
             .preview_cache
             .as_ref()
@@ -136,7 +137,7 @@ impl MockPanel {
 
     /// 重查取样（当前表 = 「当前结果表」，排序可空）。行数档回到生成取样且无排序时退化成「丢缓存」。
     pub(crate) fn refresh_preview_sample(&mut self, order: Option<PreviewSort>, cx: &mut Context<Self>) {
-        let table = self.current_info().map(|info| info.table_name.clone());
+        let table = self.gen_info().map(|info| info.table_name.clone());
         let Some(table) = table else {
             return;
         };
@@ -153,7 +154,7 @@ impl MockPanel {
         cx: &mut Context<Self>,
     ) {
         let limit = self.preview_limit;
-        let Some(info) = self.results.iter().find(|info| info.table_name == table) else {
+        let Some(info) = self.table_by_name(table).and_then(|t| t.run.as_ref()).cloned() else {
             return;
         };
         // 不需要查库：不排序且只要生成那几行——直接丢缓存回落到生成取样

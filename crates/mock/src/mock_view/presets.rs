@@ -12,6 +12,7 @@ use super::*;
 ///
 /// 预设是**添加动作的快捷方式**：应用后生成普通列（列名重名时自动加序号），
 /// 之后照常走列编辑对话框微调，不锁定任何后续编辑。
+#[derive(Clone)]
 pub struct FieldPreset {
     /// 稳定标识（snake_case）
     pub id: &'static str,

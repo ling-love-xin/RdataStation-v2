@@ -70,34 +70,8 @@ pub fn surface(theme: &Theme) -> Hsla {
     theme.colors.muted
 }
 
-/// 卡片容器（列卡片 / 结果列卡片 / 空态卡片共用）。
-///
-/// 内距 12px、内部间距 8px。**内距必须大于卡片间距（8px）**：两者等宽时，
-/// 眼睛分不出是一张卡还是两张——落差本身就是「组」的边界，有了底色之后
-/// 间距只需防粘连，内距负责呼吸。
-pub fn card(theme: &Theme) -> Div {
-    div()
-        .v_flex()
-        .gap_2()
-        .p_3()
-        .w_full()
-        .bg(surface(theme))
-        .border_1()
-        .border_color(theme.colors.border)
-        .rounded(theme.radius)
-}
 
-/// 卡片 + 悬浮反馈：描边转 `ring`（更重一档）。
-///
-/// **hover 只动描边、不动底色**。默认主题的中性色只有 100 / 200 两档，
-/// 卡片底在 100 那档，hover 该去的 150 档不存在——`list_hover` 在亮主题下
-/// 与 `muted` 同为 #f5f5f5，换来等于没换；`table`（亮 = white）更是往反方向走。
-/// 而 `ring` 在明暗两主题下都比 `border` 明显一档（亮 neutral-200→400 / 暗 800→500），
-/// 描边变深本身就是清晰的反馈，再叠加右侧操作同时冒出来（见视图层），足够。
-pub fn card_interactive(theme: &Theme) -> Div {
-    let hover_border = theme.colors.ring;
-    card(theme).hover(move |s| s.border_color(hover_border))
-}
+
 
 /// 清单行卡片（结果表 / 场景表 / 表配置那一行）。
 ///
@@ -391,21 +365,6 @@ pub fn dropdown_button(id: impl Into<SharedString>, label: impl Into<SharedStrin
         .dropdown_caret(true)
 }
 
-/// 危险的文字按钮（模板 / 历史记录的「删除」）。
-///
-/// 与卡片共用「只染字不染底」的口径：这些按钮本身是行内操作（悬停才显形），
-/// 常显时若给红底，一列记录看下来满屏红块，真正要讀的内容反而被盖住。
-pub fn danger_text_button(
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    theme: &Theme,
-) -> Button {
-    Button::new(ElementId::Name(id.into()))
-        .ghost()
-        .xsmall()
-        .label(label.into())
-        .text_color(theme.colors.danger)
-}
 
 /// 图标按钮（小号 + 无框 + 统一 tooltip 延迟）。
 ///

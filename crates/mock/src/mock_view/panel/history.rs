@@ -26,7 +26,7 @@ impl MockPanel {
     /// 两道门都落在动作本身而不只在对话框上：对话框只是入口之一，
     /// 校验在这里才能保证「不管谁调都不会存出一份套不出东西的模板」。
     pub fn save_template(&mut self, name: String, cx: &mut Context<Self>) {
-        if self.draft.columns.is_empty() {
+        if self.draft_mut().columns.is_empty() {
             self.history_error =
                 Some("先加列（或导入结构）再存模板：空配置存下来没有意义".to_string());
             cx.notify();
@@ -37,7 +37,7 @@ impl MockPanel {
             cx.notify();
             return;
         }
-        let draft = self.draft.clone();
+        let draft = self.draft_mut().clone();
         self.spawn_history(HistoryTask::SaveTemplate { name, draft }, cx);
     }
 
@@ -158,14 +158,13 @@ impl MockPanel {
     ) {
         let mut draft = history::draft_of_template(template, columns);
         // 模板不存表名：用户正在写的目标表名保住（换表名是另一件事）
-        draft.table_name = self.draft.table_name.clone();
+        draft.table_name = self.draft().table_name.clone();
         let rows = draft.options.rows;
         let count = draft.columns.len();
         self.next_id = count as u64 + 1;
-        self.draft = draft;
+        *self.draft_mut() = draft;
         // 旧结果作废：表配置已是另一套配置，临时表还是上一套的
-        self.results.clear();
-        self.current = 0;
+        self.invalidate_run();
         self.landed = None;
         self.error = None;
         self.outcome = Some(format!(
@@ -191,9 +190,9 @@ impl MockPanel {
             };
             template.seed = seed;
             let name = template.name.clone();
-            self.load_scenario(template, cx);
+            let (_, added) = self.apply_scene_template(template, cx);
             self.outcome = Some(format!(
-                "已重放场景 {name}（seed {}）：确认后再点生成",
+                "已重放场景 {name}（seed {}）：新增 {added} 张表，确认后再点生成",
                 seed.map(|s| s.to_string())
                     .unwrap_or_else(|| "随机".to_string())
             ));
@@ -209,11 +208,13 @@ impl MockPanel {
             .max()
             .unwrap_or(0)
             + 1;
-        self.draft = draft;
-        self.set_table_pending(self.draft.table_name.clone());
+        *self.draft_mut() = draft;
+        if let Some(id) = self.config_id() {
+            let name = self.draft().table_name.clone();
+            self.set_table_pending(id, name);
+        }
         // 旧结果作废：表配置已是另一套配置，临时表还是上一套的
-        self.results.clear();
-        self.current = 0;
+        self.invalidate_run();
         self.landed = None;
         self.error = None;
         self.outcome = Some(format!(

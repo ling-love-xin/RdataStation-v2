@@ -1,4 +1,4 @@
-//! 对话框：保存模板 + 导入源库结构。
+//! 对话框：保存模板 + 导入源库结构。window.open_dialog 的两种一问一答，不占中央区。
 
 use shared::i18n::tr;
 use super::*;
@@ -9,7 +9,7 @@ impl MockPanel {
     /// 校验本身在 [`MockPanel::save_template`]；这里提前拒空配置，只是为了别弹一个
     /// 必然失败的框。名字默认填「{目标表名} 配置」。
     pub fn open_save_template_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.draft.columns.is_empty() {
+        if self.draft().columns.is_empty() {
             self.history_error =
                 Some("先加列（或导入结构）再存模板：空配置存下来没有意义".to_string());
             cx.notify();
@@ -19,12 +19,12 @@ impl MockPanel {
             .template_name
             .get_or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder(tr("模板名"))))
             .clone();
-        let suggestion = format!("{} 配置", self.draft.table_name.trim());
+        let suggestion = format!("{} 配置", self.draft().table_name.trim());
         name.update(cx, |state, cx| state.set_value(suggestion, window, cx));
 
         let panel = cx.entity();
-        let columns = self.draft.columns.len();
-        let rows = with_thousands(self.draft.options.rows as u64);
+        let columns = self.draft().columns.len();
+        let rows = with_thousands(self.draft().options.rows as u64);
         window.open_dialog(cx, move |dialog, _window, cx| {
             let theme = cx.theme();
             let body = div()
@@ -96,7 +96,7 @@ impl MockPanel {
             let (catalog_value, schema_value, table_value) = (
                 source.catalog.clone(),
                 source.schema.clone(),
-                self.draft.table_name.clone(),
+                self.draft().table_name.clone(),
             );
             catalog.update(cx, |s, cx| s.set_value(catalog_value, window, cx));
             schema.update(cx, |s, cx| s.set_value(schema_value, window, cx));
@@ -210,6 +210,186 @@ impl MockPanel {
                         },
                     )),
             )
+        });
+    }
+}
+
+impl MockPanel {
+    /// 场景编辑对话框：改名 + 本场景的表增删（成员改动**即时生效**，关闭即完成）。
+    ///
+    /// 为什么成员不攒到「保存」：场景只是「引用哪些表」的容器，增删成员不影响表本身，
+    /// 每一步都看得见结果比攒一个草稿更好懂；名字要校验（撞名 / 空名），所以只在保存时提交。
+    /// 引用缺口（子表在、父表不在）只提示不拦——关系是逻辑关系，少一张表就少一组取值域。
+    pub fn open_scene_dialog(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(scene) = self.scene(id) else {
+            return;
+        };
+        let initial = scene.name.clone();
+        let input = self
+            .scene_name_input
+            .get_or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder(tr("场景名"))))
+            .clone();
+        input.update(cx, |state, cx| state.set_value(initial, window, cx));
+
+        let panel = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let theme = cx.theme();
+            let (members, candidates, gaps) = {
+                let panel = panel.read(cx);
+                let member_ids = panel.scene(id).map(|scene| scene.tables.clone()).unwrap_or_default();
+                let members: Vec<(u64, String)> = member_ids
+                    .iter()
+                    .filter_map(|tid| panel.table(*tid).map(|t| (*tid, t.config.table_name.clone())))
+                    .collect();
+                let candidates: Vec<(u64, String)> = panel
+                    .tables
+                    .iter()
+                    .filter(|t| !member_ids.contains(&t.id))
+                    .map(|t| (t.id, t.config.table_name.clone()))
+                    .collect();
+                let gaps = panel.scene_dangling(id);
+                (members, candidates, gaps)
+            };
+
+            let mut body = div().v_flex().gap_3().child(form_line(theme, tr("场景名"), &input));
+
+            // 本场景的表：一行一张 + 移出（只摘引用，表还在工作集里）
+            let mut member_block = div().v_flex().gap_1();
+            member_block = member_block.child(card_note(
+                &theme,
+                format!("本场景的表（{}）：移出只摘引用，表留在工作集", members.len()),
+            ));
+            for (tid, name) in &members {
+                let panel_remove = panel.clone();
+                let (tid, name) = (*tid, name.clone());
+                member_block = member_block.child(
+                    row_card(theme)
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_sm()
+                                .text_ellipsis()
+                                .child(name),
+                        )
+                        .child(
+                            button(
+                                format!("mock-scene-unload-{id}-{tid}"),
+                                tr("移出"),
+                                ActionKind::Quiet,
+                            )
+                            .on_click(move |_, _window, app| {
+                                panel_remove.update(app, |panel, cx| {
+                                    panel.remove_table_from_scene(id, tid, cx);
+                                    cx.notify();
+                                });
+                            }),
+                        ),
+                );
+            }
+            body = body.child(member_block);
+
+            // 可加入的表：工作集里还没进来的
+            if !candidates.is_empty() {
+                let mut cand_block = div().v_flex().gap_1().child(card_note(
+                    &theme,
+                    format!("工作集里还没放进来的表（{}）", candidates.len()),
+                ));
+                for (tid, name) in &candidates {
+                    let panel_add = panel.clone();
+                    let (tid, name) = (*tid, name.clone());
+                    cand_block = cand_block.child(
+                        row_card(theme)
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .w_full()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .text_ellipsis()
+                                    .child(name),
+                            )
+                            .child(
+                                button(
+                                    format!("mock-scene-load-{id}-{tid}"),
+                                    tr("加入"),
+                                    ActionKind::Soft,
+                                )
+                                .on_click(move |_, _window, app| {
+                                    panel_add.update(app, |panel, cx| {
+                                        panel.add_tables_to_scene(id, &[tid], cx);
+                                        cx.notify();
+                                    });
+                                }),
+                            ),
+                    );
+                }
+                body = body.child(cand_block);
+            }
+
+            if !gaps.is_empty() {
+                body = body.child(warning_line(
+                    &theme,
+                    format!(
+                        "引用缺口：{} 的父表不在这个场景里——生成时这组关系会被跳过（表照样生成）",
+                        gaps.join("、")
+                    ),
+                ));
+            }
+
+            let panel_save = panel.clone();
+            let input_save = input.clone();
+            let panel_del = panel.clone();
+            dialog
+                .title(tr("编辑场景"))
+                .child(body)
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            button(
+                                format!("mock-scene-del-{id}"),
+                                tr("删除场景"),
+                                ActionKind::Quiet,
+                            )
+                            .on_click(move |_, window, app| {
+                                panel_del.update(app, |panel, cx| {
+                                    panel.delete_scene(id, cx);
+                                });
+                                window.close_dialog(app);
+                            }),
+                        )
+                        .child(
+                            button(
+                                format!("mock-scene-close-{id}"),
+                                tr("关闭"),
+                                ActionKind::Soft,
+                            )
+                            .on_click(move |_, window, app| {
+                                window.close_dialog(app);
+                            }),
+                        )
+                        .child(
+                            button(
+                                format!("mock-scene-save-{id}"),
+                                tr("保存"),
+                                ActionKind::Main,
+                            )
+                            .on_click(move |_, window, app| {
+                                let name = input_save.read(app).value().to_string();
+                                panel_save.update(app, |panel, cx| {
+                                    panel.rename_scene(id, &name, cx);
+                                });
+                                window.close_dialog(app);
+                            }),
+                        ),
+                )
         });
     }
 }

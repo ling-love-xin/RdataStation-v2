@@ -52,7 +52,6 @@ use gpui_kit::component::IndexPath;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel, PanelEvent, TabGroup};
 use gpui_kit::component::empty::{
@@ -64,7 +63,6 @@ use gpui_kit::component::list::{List, ListDelegate, ListItem, ListState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::table::{
     Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState,
@@ -78,12 +76,11 @@ use workbench_shell::panel_toolbar::PanelToolbar;
 // 不在本 crate 手搓绝对定位的 div。
 use workbench_shell::tree;
 
-use crate::MockEngine;
 use crate::generator_catalog::{self, GeneratorCategory, GeneratorSpec, ParamField, ParamKind};
 use crate::history::{HistoryAction, RunRecord};
 use crate::models::{
-    ColumnDataType, ColumnDef, ColumnDependency, GeneratorConfig, Locale, MockExportFormat,
-    ReferenceDomain, ScenarioTemplate, TemplateTable, UserGenerator,
+    ColumnDataType, ColumnDef, GeneratorConfig, Locale, MockExportFormat, ScenarioTemplate,
+    TemplateTable, UserGenerator,
 };
 use crate::persistence::{
     MockGenerationDetail, MockGenerationTask, MockTemplateColumn, MockUserTemplate,
@@ -128,7 +125,6 @@ pub use progress::{JobBarSize, eta_text, eta_text_compact, job_progress_bar, row
 
 // ---- 内部共享 re-export（兄弟子模块用 `use super::*;` 继承；tests 用 `super::X` 路径引用） ----
 pub(crate) use contract::PreviewCache;
-pub(crate) use detail::render_status_cell;
 pub(crate) use generator_search::{GeneratorSearchDelegate, column_matches};
 pub(crate) use panel::{complex_form_line, form_line};
 // 样式原语（卡片 / 段标题 / chip / 按钮语义）：渲染侧只描述语义，形态在这一层
@@ -141,11 +137,11 @@ pub(crate) use pure::{
     with_thousands,
 };
 pub(crate) use style::{
-    ActionKind, TOOLTIP_DELAY, button, card, card_divider, card_interactive,
-    card_note, card_title, confidence_tag, danger_icon_button, danger_text_button,
+    ActionKind, TOOLTIP_DELAY, button, card_divider, card_note, card_title, confidence_tag,
+    danger_icon_button,
     data_type_tag, dropdown_button, error_line, hint_line, icon_button, info_hint_icon, info_line,
-    kv, row_card, row_card_interactive, row_card_selected, section, success_line, text_hint,
-    warning_line,
+    kv, row_card, row_card_interactive, row_card_selected, section, success_line, surface,
+    text_hint, warning_line,
 };
 
 // ---- 仅供测试引用的 re-export（`super::X` 路径只在 `#[cfg(test)]` 的 tests.rs 出现，
@@ -156,7 +152,7 @@ pub(crate) use detail::{ParamWidget, PreviewSnapshot, PreviewTableDelegate};
 pub(crate) use generator_search::search_generators;
 #[cfg(test)]
 pub(crate) use panel::{
-    HistoryReply, JobRowScope, RelationPick, ScenarioRelation, TableStatus,
+    HistoryReply, JobRowScope, ScenarioRelation, TableStatus,
     builtin_scenario_choices,
 };
 #[cfg(test)]

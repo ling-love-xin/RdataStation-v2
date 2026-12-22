@@ -5,8 +5,7 @@ use super::*;
 impl MockPanel {
     /// 表配置（目标表名 / 列 / 行数种子）**保留**：那是用户的配置，跨项目可以继续用。
     pub fn forget_generated(&mut self, cleared: usize, cx: &mut Context<Self>) {
-        self.results.clear();
-        self.current = 0;
+        self.invalidate_run();
         // 排序是按临时表重查来的：临时表都没了，那份取样也就没意义了
         // 排序 / 重查取样是按临时表重查来的：临时表都没了，那份取样也就没意义了
         // （行数档是用户的偏好，跨项目留着）
@@ -38,12 +37,14 @@ impl MockPanel {
         self.project_switched
     }
 
-    /// 打开中央「Mock 数据」详情 tab（表配置 tab：字段清单 + 预览）。
+    /// 打开中央详情 tab（当前表）。
     pub fn open_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_detail_for(DetailTarget::Config(self.config_id), window, cx);
+        if let Some(id) = self.current {
+            self.open_detail_for(DetailTarget::Table(id), window, cx);
+        }
     }
 
-    /// 打开（或聚焦）某个详情 tab：表配置，或某张结果表。
+    /// 打开（或聚焦）某个详情 tab。
     pub fn open_detail_for(
         &mut self,
         target: DetailTarget,
@@ -53,37 +54,24 @@ impl MockPanel {
         self.host.open_detail(target, window, cx);
     }
 
-    /// 打开某张**结果表**的详情 tab（右 Dock 结果区点一行 / 「查看详情」走这条）。
-    pub fn open_table_detail(&mut self, table: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_detail_for(DetailTarget::Table(table.to_string()), window, cx);
+    /// 打开某张表的详情 tab（工作集点一行走这条）。
+    pub fn open_table_detail_by_id(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.table(id).is_some() {
+            self.open_detail_for(DetailTarget::Table(id), window, cx);
+        }
     }
 
-    /// 「查看详情」看谁：有结果就看当前表（tab 就是那张表），没结果看表配置。
-    pub fn current_detail_target(&self) -> DetailTarget {
-        self.results
-            .get(self.current)
-            .map(|info| DetailTarget::Table(info.table_name.clone()))
-            .unwrap_or(DetailTarget::Config(self.config_id))
-    }
-
-    /// 中央某个 tab 被激活：把它对应的表设为「当前表」（出口作用于它）。
-    ///
-    /// 表不在本轮结果里（tab 是上一轮留下的）就什么都不做：`current` 不该指向不存在的表。
-    pub fn focus_table(&mut self, table: &str, cx: &mut Context<Self>) {
-        if let Some(index) = self
-            .results
-            .iter()
-            .position(|info| info.table_name == table)
-            && index != self.current {
-                self.current = index;
-                cx.notify();
-            }
+    /// 「查看详情」看谁：当前表（中央 tab 就是那张表）。
+    pub fn current_detail_target(&self) -> Option<DetailTarget> {
+        self.current.map(DetailTarget::Table)
     }
 
     // ==================== 生成历史（后台读写；渲染只读状态） ====================
-
-    // 重读生成历史（打开面板 / 切换项目时调用）。
-    // 
 
     /// 导航右键「生成 Mock 数据」：按**源库表**预填目标表名并导入其结构。
     ///
@@ -98,8 +86,9 @@ impl MockPanel {
                 self.preset_from_columns(request.table, columns, &origin, cx);
             }
             Err(e) => {
-                self.draft.table_name = request.table.clone();
-                self.set_table_pending(request.table.clone());
+                let id = self.ensure_current_table();
+                self.config_mut(id).table_name = request.table.clone();
+                self.set_table_pending(id, request.table.clone());
                 self.outcome = None;
                 self.landed = None;
                 self.error = Some(e);
@@ -122,12 +111,20 @@ impl MockPanel {
         cx: &mut Context<Self>,
     ) {
         let count = columns.len();
-        self.draft.table_name = table.clone();
-        self.set_table_pending(table);
-        self.draft.columns = columns;
-        self.next_id = self.draft.columns.iter().map(|c| c.id).max().unwrap_or(0) + 1;
-        self.results.clear();
-        self.current = 0;
+        // 表名撞了追加序号：从源库导入两次同一张表，工作集里应该是两张表而不是一张互相覆盖
+        let id = self.ensure_current_table();
+        let name = self.free_table_name(&table);
+        {
+            let config = self.config_mut(id);
+            config.table_name = name.clone();
+            config.columns = columns;
+        }
+        let max_id = self.config_for(id).columns.iter().map(|c| c.id).max().unwrap_or(0);
+        if max_id >= self.next_id {
+            self.next_id = max_id + 1;
+        }
+        self.set_table_pending(id, name);
+        self.invalidate_run();
         self.landed = None;
         self.error = None;
         self.outcome = Some(format!("已从 {origin} 导入 {count} 列"));
@@ -148,18 +145,6 @@ impl MockPanel {
         self.start_job(MockJobKind::Generate, cx);
     }
 
-    // 场景模板：把模板**载入为可编辑的工作副本**（不立即生成）。
-    // 
-    // 为何不选即生成：用户要能先看到「本次要生成哪几张表」、并把表间关系调好，
-
-    /// 切换当前选中的结果表（场景生成后不止一张）。
-    pub fn select_result(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index < self.results.len() && index != self.current {
-            self.current = index;
-            cx.notify();
-        }
-    }
-
     /// S3：追加前先看目标表现状——打开确认对话框（行数 / 隐含主键 / 最大值），
     /// 确认后再追加。
     ///
@@ -177,7 +162,7 @@ impl MockPanel {
         }
         // 隐含主键 = 表配置里 AutoIncrement 生成器的列（v2 不建主键 DDL，自增列就是主键）
         let pk_hint = self
-            .draft
+            .draft()
             .columns
             .iter()
             .find(|c| matches!(c.def.generator, GeneratorConfig::AutoIncrement { .. }))

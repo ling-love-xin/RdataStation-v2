@@ -107,12 +107,14 @@ fn run_preview() {
             let opened = cx.open_window(WindowOptions::default(), move |window, cx| {
                 window.set_rem_size(px(16.));
                 let panel = cx.new(|cx| MockPanel::new(host_for_window.clone(), cx));
-                let detail =
-                    cx.new(|cx| MockDetailView::new(panel.clone(), DetailTarget::Config(0), cx));
+                // 面板一建就有当前表（首帧那张空表），详情 tab 直接看它
+                let target = DetailTarget::Table(panel.read(cx).config_id().unwrap_or(1));
+                let tab_key = target.key();
+                let detail = cx.new(|cx| MockDetailView::new(panel.clone(), target, cx));
                 let harness = cx.new(|_cx| PreviewHarness {
                     panel,
                     detail,
-                    tab_key: Some(DetailTarget::Config(0).key()),
+                    tab_key: Some(tab_key),
                 });
                 // 窗口创建后才拿得到 harness 句柄：回填空位，供「打开详情 tab」切换用
                 *host_for_window.harness.borrow_mut() = Some(harness.downgrade());

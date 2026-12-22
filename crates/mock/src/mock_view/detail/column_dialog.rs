@@ -7,11 +7,11 @@ impl MockDetailView {
     /// 打开「列编辑」对话框（列名 / 类型 / 参数 / 空值率 / 唯一 / 恢复智能默认）。
     pub fn open_column_dialog(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         // 对话框的「应用」要落回这张 tab 的配置：先把配置 id 抓住，闭包里切活动指针
-        let config_id = self.config_id();
+        let config_id = self.table_id();
         let Some(column) = self
             .panel
             .read(cx)
-            .config_for(config_id.unwrap_or_default())
+            .config_for(config_id)
             .columns
             .iter()
             .find(|c| c.id == id)
@@ -638,7 +638,8 @@ impl MockDetailView {
                                     view_apply.update(app, |view, cx| view.collect_column_edit(cx));
                                 if let Some(edited) = edited {
                                     panel_apply.update(app, |panel, cx| {
-                                        if let Some(id) = config_id {
+                                        {
+ let id = config_id;
                                             panel.focus_config(id);
                                         }
                                         panel.apply_column(edited, cx)

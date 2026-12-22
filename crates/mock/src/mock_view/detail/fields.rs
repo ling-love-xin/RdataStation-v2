@@ -6,7 +6,7 @@ use super::*;
 impl MockDetailView {
     pub(crate) fn render_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // 每张 tab 的列操作都落回它自己那份配置
-        let config_id = self.config_id();
+        let config_id = self.table_id();
         // 卡片 / chip / 按钮的形态都从 `style` 原语取，这里只留卡片说明行的两色
         let theme = cx.theme().clone();
         let muted = theme.colors.muted_foreground;
@@ -14,10 +14,9 @@ impl MockDetailView {
 
         // 先看「这张表有没有列」再套筛选：空表与「筛没了」是两句不同的话
         let has_any = {
-            let id = self.config_id();
+            let id = self.table_id();
             let panel = self.panel.read(cx);
-            id.map(|id| !panel.config_for(id).columns.is_empty())
-                .unwrap_or(false)
+            !panel.config_for(id).columns.is_empty()
         };
         if !has_any {
             return div()
@@ -28,7 +27,7 @@ impl MockDetailView {
         }
         let columns = {
             let panel = self.panel.read(cx);
-            self.visible_columns(panel, config_id.unwrap_or_default(), cx)
+            self.visible_columns(panel, config_id, cx)
         };
         if columns.is_empty() {
             return div()
@@ -155,7 +154,8 @@ impl MockDetailView {
                     .disabled(is_first)
                     .on_click(move |_, _, app| {
                         panel.update(app, |panel, cx| {
-                            if let Some(config) = config_id {
+                            {
+ let config = config_id;
                                 panel.focus_config(config);
                             }
                             panel.move_column(id, true, cx)
@@ -172,7 +172,8 @@ impl MockDetailView {
                     .disabled(is_last)
                     .on_click(move |_, _, app| {
                         panel.update(app, |panel, cx| {
-                            if let Some(config) = config_id {
+                            {
+ let config = config_id;
                                 panel.focus_config(config);
                             }
                             panel.move_column(id, false, cx)
@@ -188,7 +189,8 @@ impl MockDetailView {
                     )
                     .on_click(move |_, _, app| {
                         panel.update(app, |panel, cx| {
-                            if let Some(config) = config_id {
+                            {
+ let config = config_id;
                                 panel.focus_config(config);
                             }
                             panel.duplicate_column(id, cx)
@@ -204,7 +206,8 @@ impl MockDetailView {
                     )
                     .on_click(move |_, _, app| {
                         panel.update(app, |panel, cx| {
-                            if let Some(config) = config_id {
+                            {
+ let config = config_id;
                                 panel.focus_config(config);
                             }
                             panel.remove_column(id, cx)

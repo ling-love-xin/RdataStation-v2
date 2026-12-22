@@ -1,15 +1,14 @@
-//! 表单行辅助函数：标签 + 输入。
+//! 表单行辅助：标签 + 输入（中央四段的表级参数与对话框共用）。
 
 use super::*;
 
-/// 表单行（标签 + 输入）。
+/// 表单行（标签 + 定宽输入）。
 pub(crate) fn form_line(
     theme: &gpui_kit::component::Theme,
     label: &str,
     input: &Entity<InputState>,
 ) -> Div {
-    // 走 `kv`（标签-值行）这一支原语：它与卡片里的「生成器名 / 产出类型」是同一结构，
-    // 此前各写一份的后果是标签色分了两档（这里 muted_foreground、那里再淡一档）
+    // 走 `kv`（标签-值行）：与卡片里的「生成器名 / 产出类型」同一结构，标签色只有一档
     kv(
         theme,
         label,

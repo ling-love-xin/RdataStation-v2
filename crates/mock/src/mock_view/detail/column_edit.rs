@@ -27,7 +27,7 @@ impl MockDetailView {
     ///（`close_dialog` 需要 `&mut App`），本方法只做「应用 + 加列 + 重开对话框」。
     pub(crate) fn apply_and_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // 先把活动指针切到这张 tab 的配置：下面的应用 / 加列都按「当前配置」写
-        let config_id = self.config_id();
+        let config_id = self.table_id();
         // 先取当前列名与类型（collect 会 take 表配置，之后读不到）
         let (base_name, base_type) = self
             .draft
@@ -43,7 +43,8 @@ impl MockDetailView {
         if let Some(edited) = edited {
             let panel = self.panel.clone();
             panel.update(cx, |panel, cx| {
-                if let Some(id) = config_id {
+                {
+ let id = config_id;
                     panel.focus_config(id);
                 }
                 panel.apply_column(edited, cx)
@@ -76,7 +77,8 @@ impl MockDetailView {
         let new_id = {
             let panel = self.panel.clone();
             panel.update(cx, |panel, cx| {
-                if let Some(id) = config_id {
+                {
+ let id = config_id;
                     panel.focus_config(id);
                 }
                 panel.add_column(new_name.clone(), base_type, cx);

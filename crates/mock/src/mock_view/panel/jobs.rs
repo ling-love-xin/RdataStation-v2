@@ -9,19 +9,21 @@ impl MockPanel {
             self.fail("已有任务在进行中（请等它结束或先取消）", cx);
             return;
         }
-        // 表配置驱动的任务才校验表配置：场景模板与出口都不读表配置（见 `MockJobKind::uses_draft`），
-        // 拿它们的输入拦截会给出与当前动作无关的错误
+        // 表配置驱动的任务才校验表配置：出口与集合任务不读这张表的列，拿它们拦截会给出
+        // 与当前动作无关的错误
         if kind.uses_draft() {
             if let Err(e) = self.sync_inputs(cx) {
                 self.fail(e, cx);
                 return;
             }
-            if self.draft.columns.is_empty() {
+            if self.draft().columns.is_empty() {
                 self.fail("请先添加列：导入源库结构，或手工加列", cx);
                 return;
             }
         }
-        if let Err(e) = self.host.start_job(&self.draft, kind.clone()) {
+        // 提交那一刻的配置快照：工作线程拿到的是一份拷贝，之后用户再改也不影响这次运行
+        let config = self.draft().clone();
+        if let Err(e) = self.host.start_job(&config, kind.clone()) {
             self.fail(e, cx);
             return;
         }
@@ -32,7 +34,7 @@ impl MockPanel {
             phase: kind.phase(),
             batches_done: 0,
             batches_total: 0,
-            rows_total: kind.rows_total(&self.draft),
+            rows_total: kind.rows_total(&config),
         };
         self.error = None;
         self.outcome = Some(kind.running_label());
@@ -139,8 +141,7 @@ impl MockPanel {
         cx: &mut Context<Self>,
     ) {
         if kind.generates() {
-            self.results.clear();
-            self.current = 0;
+            self.invalidate_run();
         }
         // 任务是在**哪个项目**下提交的：出口类任务的写入路径在提交那一刻快照（`JobPaths`），
         // 切项目不会改写入点。结果回来时若项目已变，得说清楚，别让用户在新项目里找一张不存在的表
@@ -151,7 +152,7 @@ impl MockPanel {
         let record = if project_changed {
             None
         } else {
-            RunRecord::of(kind, &result, &self.draft)
+            RunRecord::of(kind, &result, self.draft())
         };
         match result {
             Ok(MockJobDone::Generated(info)) => {
@@ -164,8 +165,13 @@ impl MockPanel {
                     info.elapsed_ms,
                     info.temp_table_name
                 ));
-                self.results = vec![info];
-                self.current = 0;
+                // 结果归**这张表**（不是面板的一个全局槽）
+                if let Some(id) = self.current {
+                    if let Some(table) = self.table_mut(id) {
+                        table.run = Some(info);
+                        table.error = None;
+                    }
+                }
                 self.scenario_source = None;
                 // 单表结果没有跨表关系可言：清掉上一轮的场景关系快照
                 self.last_relations.clear();
@@ -184,11 +190,10 @@ impl MockPanel {
                     tables.len(),
                     with_thousands(total as u64)
                 ));
-                // 关系快照随结果留存：出口要按它提醒「只落这张会怎么悬空」，
-                // 而工作副本随时可能被改或退出场景态
-                self.last_relations = self.scenario.as_ref().map(relations_of).unwrap_or_default();
-                self.results = tables;
-                self.current = 0;
+                // 关系快照随结果留存：出口要按它提醒「只落这张会怎么悬空」
+                let all_ids: Vec<u64> = self.tables.iter().map(|t| t.id).collect();
+                self.last_relations = self.relations_among(&all_ids);
+                self.apply_runs(tables);
                 self.scenario_source = Some(template_name);
                 self.host.notify(cx);
             }
@@ -224,6 +229,8 @@ impl MockPanel {
                 }
                 self.landed = landed.last().map(|(table, _)| table.clone());
                 self.existing_tables = self.host.existing_tables();
+                // 批量出口是一次性动作：跑完就清勾选，避免再点一次空跑
+                self.picked_tables.clear();
                 let mut parts: Vec<String> = Vec::new();
                 if !landed.is_empty() {
                     parts.push(format!(
@@ -260,6 +267,7 @@ impl MockPanel {
             Ok(MockJobDone::Exported { message }) => self.succeed(message, cx),
             Ok(MockJobDone::ScratchpadAll { saved, failed }) => {
                 // 与 PersistedAll 同口径：成功的不回滚，部分失败时把原因摆出来
+                self.picked_tables.clear();
                 let mut parts: Vec<String> = Vec::new();
                 if !saved.is_empty() {
                     parts.push(format!(
@@ -307,7 +315,7 @@ impl MockPanel {
         }
         cx.notify();
         if let Some(run) = record {
-            let draft = self.draft.clone();
+            let draft = self.draft_mut().clone();
             self.spawn_history(HistoryTask::Record { draft, run }, cx);
         }
         // 项目已变：给已写好的成败文案追加一句归属说明（结果本身仍展示——它就是刚跑出来的）

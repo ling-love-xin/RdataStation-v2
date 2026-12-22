@@ -9,9 +9,8 @@ impl MockPanel {
         let id = self.next_id;
         self.next_id += 1;
         let spec = new_column_spec(id, name, data_type);
-        self.draft.columns.push(spec);
-        self.results.clear();
-        self.current = 0;
+        self.draft_mut().columns.push(spec);
+        self.invalidate_run();
         self.landed = None;
         cx.notify();
     }
@@ -22,7 +21,7 @@ impl MockPanel {
         let base = preset.column.name.clone();
         let mut name = base.clone();
         let mut n = 2u32;
-        while self.draft.columns.iter().any(|c| c.def.name == name) {
+        while self.draft_mut().columns.iter().any(|c| c.def.name == name) {
             name = format!("{base}_{n}");
             n += 1;
         }
@@ -38,18 +37,16 @@ impl MockPanel {
             sample_value: String::new(),
             user_generator: None,
         };
-        self.draft.columns.push(spec);
-        self.results.clear();
-        self.current = 0;
+        self.draft_mut().columns.push(spec);
+        self.invalidate_run();
         self.landed = None;
         cx.notify();
     }
 
     /// 删列。
     pub fn remove_column(&mut self, id: u64, cx: &mut Context<Self>) {
-        self.draft.columns.retain(|c| c.id != id);
-        self.results.clear();
-        self.current = 0;
+        self.draft_mut().columns.retain(|c| c.id != id);
+        self.invalidate_run();
         self.landed = None;
         cx.notify();
     }
@@ -57,7 +54,7 @@ impl MockPanel {
     /// 调整列顺序（↑/↓）：列序 = 生成顺序与结果表列序，多列场景需要能改。
     /// 目标位置越界（已在首/尾）时是 no-op，由调用方控制按钮显隐即可。
     pub fn move_column(&mut self, id: u64, up: bool, cx: &mut Context<Self>) {
-        let index = match self.draft.columns.iter().position(|c| c.id == id) {
+        let index = match self.draft_mut().columns.iter().position(|c| c.id == id) {
             Some(index) => index,
             None => return,
         };
@@ -70,12 +67,11 @@ impl MockPanel {
         } else {
             index + 1
         };
-        if target >= self.draft.columns.len() {
+        if target >= self.draft_mut().columns.len() {
             return;
         }
-        self.draft.columns.swap(index, target);
-        self.results.clear();
-        self.current = 0;
+        self.draft_mut().columns.swap(index, target);
+        self.invalidate_run();
         self.landed = None;
         cx.notify();
     }
@@ -83,16 +79,15 @@ impl MockPanel {
     /// 复制列（深拷贝配置，新 id，名字加「副本」后缀，插在原列后面）。
     /// 用于快速造相似字段：复制后再微调参数，比重新加列 + 重配快。
     pub fn duplicate_column(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(index) = self.draft.columns.iter().position(|c| c.id == id) else {
+        let Some(index) = self.draft_mut().columns.iter().position(|c| c.id == id) else {
             return;
         };
-        let mut copy = self.draft.columns[index].clone();
+        let mut copy = self.draft_mut().columns[index].clone();
         copy.id = self.next_id;
         self.next_id += 1;
         copy.def.name = format!("{} 副本", copy.def.name);
-        self.draft.columns.insert(index + 1, copy);
-        self.results.clear();
-        self.current = 0;
+        self.draft_mut().columns.insert(index + 1, copy);
+        self.invalidate_run();
         self.landed = None;
         cx.notify();
     }
@@ -103,12 +98,11 @@ impl MockPanel {
             return;
         };
         self.remember_generator(name, false);
-        if let Some(column) = self.draft.columns.iter_mut().find(|c| c.id == id) {
+        if let Some(column) = self.draft_mut().columns.iter_mut().find(|c| c.id == id) {
             column.def.generator = config;
             column.confidence = "manual".to_string();
             column.sample_value.clear();
-            self.results.clear();
-            self.current = 0;
+            self.invalidate_run();
             self.landed = None;
         }
         cx.notify();
@@ -127,14 +121,13 @@ impl MockPanel {
         cx: &mut Context<Self>,
     ) {
         self.remember_generator(generator_catalog::spec_of(&config).name, false);
-        if let Some(column) = self.draft.columns.iter_mut().find(|c| c.id == id) {
+        if let Some(column) = self.draft_mut().columns.iter_mut().find(|c| c.id == id) {
             column.def.generator = config;
             column.def.nullable_ratio = nullable_ratio;
             column.def.unique = unique;
             column.confidence = "manual".to_string();
             column.sample_value.clear();
-            self.results.clear();
-            self.current = 0;
+            self.invalidate_run();
             self.landed = None;
         }
         cx.notify();
@@ -175,7 +168,7 @@ impl MockPanel {
     pub fn open_generator_search(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         // 当前生成器从自身状态取：此刻面板正在被更新，不能再 `read` 自己
         let current = self
-            .draft
+            .draft()
             .columns
             .iter()
             .find(|column| column.id == id)
@@ -194,10 +187,9 @@ impl MockPanel {
 
     /// 应用列编辑（列名 / 类型 / 生成器 / 参数 / 空值率 / 唯一）——详情 tab 的「应用」。
     pub fn apply_column(&mut self, edited: MockColumnSpec, cx: &mut Context<Self>) {
-        if let Some(slot) = self.draft.columns.iter_mut().find(|c| c.id == edited.id) {
+        if let Some(slot) = self.draft_mut().columns.iter_mut().find(|c| c.id == edited.id) {
             *slot = edited;
-            self.results.clear();
-            self.current = 0;
+            self.invalidate_run();
             self.landed = None;
         }
         cx.notify();
@@ -325,12 +317,11 @@ impl MockPanel {
         else {
             return;
         };
-        if let Some(column) = self.draft.columns.iter_mut().find(|c| c.id == id) {
+        if let Some(column) = self.draft_mut().columns.iter_mut().find(|c| c.id == id) {
             column.def.generator = ug.base;
             column.confidence = "manual".to_string();
             column.sample_value.clear();
-            self.results.clear();
-            self.current = 0;
+            self.invalidate_run();
             self.landed = None;
         }
         cx.notify();
@@ -338,15 +329,14 @@ impl MockPanel {
 
     /// 按列名 + 类型重跑智能映射（「恢复智能默认」）。
     pub fn reset_column_mapping(&mut self, id: u64, cx: &mut Context<Self>) {
-        if let Some(slot) = self.draft.columns.iter_mut().find(|c| c.id == id) {
+        if let Some(slot) = self.draft_mut().columns.iter_mut().find(|c| c.id == id) {
             let mapped = ColumnMapper::infer(&slot.def.name, &slot.def.data_type);
             slot.def.generator = mapped.generator;
             slot.def.nullable_ratio = 0.0;
             slot.def.unique = false;
             slot.confidence = mapped.confidence;
             slot.sample_value = mapped.sample_value;
-            self.results.clear();
-            self.current = 0;
+            self.invalidate_run();
             self.landed = None;
         }
         cx.notify();

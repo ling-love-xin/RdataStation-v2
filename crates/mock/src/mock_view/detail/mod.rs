@@ -1,7 +1,6 @@
 // ==================== 详情视图（中央 tab：字段 + 预览） ====================
 
 // 继承父模块（mock_view）的全部 use 绑定
-use shared::i18n::tr;
 use super::*;
 
 // 样例预览的固定种子：样例稳定可复现（与最终生成的随机种子无关，纯示意）
@@ -14,7 +13,7 @@ mod column_dialog;
 mod preview_table;
 pub(crate) use preview_table::PreviewTableDelegate;
 mod render;
-pub(crate) use render::{PreviewSnapshot, render_status_cell};
+pub(crate) use render::PreviewSnapshot;
 mod fields;
 mod params;
 mod column_edit;
@@ -112,41 +111,35 @@ impl ColumnDraft {
     }
 }
 
-/// 中央详情 tab 的**身份**：一张结果表一个 tab，另有表配置 tab（列定义可编辑那张）。
+/// 中央详情 tab 的**身份**：一张表一个 tab。
 ///
-/// 为何用名字而不是下标做身份：tab 是长命的东西，而 `results` 每次生成都会重建
-/// （下标会指向别的表）；名字才是用户看到的那张表。
+/// 为何用表 id 而不是名字做身份：表可以在中央改名，tab 不该因为改名就变成另一张 tab；
+/// id 也不像下标会随增删漂移（`tables` 每次删表都会重排）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DetailTarget {
-    /// 表配置 tab：某一份表配置（列定义可编辑）+ 该配置目标表的预览。
-    /// 带配置 id：每点一次「＋」都是一份新配置、一个自己的 tab（不再共用一个键）
-    Config(u64),
-    /// 结果表 tab：该表的列（只读）与预览
-    Table(String),
+    /// 工作集里的一张表（带表 id；中央一次只编辑这一张）
+    Table(u64),
 }
 
 impl DetailTarget {
     /// 宿主登记 tab 用的键（同一个键只开一个 tab）。
     pub fn key(&self) -> String {
         match self {
-            Self::Config(id) => format!("config:{id}"),
-            Self::Table(name) => format!("table:{name}"),
+            Self::Table(id) => format!("table:{id}"),
         }
     }
 
     /// 日志 / 测试用的短名。
     pub fn label(&self) -> String {
         match self {
-            Self::Config(_) => "表配置".to_string(),
-            Self::Table(name) => name.clone(),
+            Self::Table(id) => format!("表 #{id}"),
         }
     }
 
-    /// 这张 tab 对应哪份表配置（结果表 tab 为 `None`）。
-    pub(crate) fn config_id(&self) -> Option<u64> {
+    /// 这张 tab 对应哪张表（恒有——一个 tab 就是一张表）。
+    pub(crate) fn table_id(&self) -> u64 {
         match self {
-            Self::Config(id) => Some(*id),
-            Self::Table(_) => None,
+            Self::Table(id) => *id,
         }
     }
 }
@@ -246,15 +239,10 @@ impl MockDetailView {
         }
     }
 
-    /// 本 tab 看的那张表（表配置 tab = 表配置的目标表；表名为空时没有可看的东西）。
+    /// 本 tab 看的那张表（表名为空时没有可看的东西）。
     fn target_table(&self, panel: &MockPanel) -> Option<String> {
-        match &self.target {
-            DetailTarget::Config(id) => {
-                let name = panel.config_for(*id).table_name.clone();
-                (!name.is_empty()).then_some(name)
-            }
-            DetailTarget::Table(name) => Some(name.clone()),
-        }
+        let name = panel.config_for(self.target.table_id()).table_name.clone();
+        (!name.is_empty()).then_some(name)
     }
 
     /// 预览表的取样（列名 + 行）与生效中的排序：与渲染读的是同一处。
@@ -332,31 +320,27 @@ impl MockDetailView {
         self.preview_table = Some(state);
     }
 
-    /// `Ctrl+Enter`（key_context = `mock-detail`，键位在 `crates/app` 注册）= 生成。
+    /// `Ctrl+Enter`（key_context = `mock-detail`，键位在 `crates/app` 注册）= 生成这张表。
     ///
-    /// 只在**表配置 tab** 上生效：结果表 tab 没有「生成」这个动作（D38——它是这次生成的产物，
-    /// 要改就回表配置改完再生成）。进行中静默忽略，与按钮的禁用态同语义
-    /// （不为一次按键弹一句「已有任务在进行中」）。
+    /// 进行中静默忽略，与按钮的禁用态同语义（不为一次按键弹一句「已有任务在进行中」）。
     pub(crate) fn on_generate_key(
         &mut self,
         _: &crate::commands::GenerateMock,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(config_id) = self.config_id() else {
-            return;
-        };
+        let table_id = self.table_id();
         self.panel.update(cx, |panel, cx| {
-            panel.focus_config(config_id);
+            panel.focus_config(table_id);
             if !panel.is_running() {
                 panel.run_generate(cx);
             }
         });
     }
 
-    /// 这个 tab 对应哪份表配置（结果表 tab 为 `None`）
-    fn config_id(&self) -> Option<u64> {
-        self.target.config_id()
+    /// 这个 tab 管的是哪张表
+    fn table_id(&self) -> u64 {
+        self.target.table_id()
     }
 
     /// 这个 tab 管的目标（宿主建 tab / 测试用）。
@@ -364,22 +348,21 @@ impl MockDetailView {
         &self.target
     }
 
-    /// tab 标题：结果表写 `表名（N 行）`，表配置写目标表名（与旧行为一致）。
+    /// tab 标题：`Mock · 表名（N 行）`（还没生成过就只写表名）。
     ///
-    /// 行数实时取自面板结果，所以重新生成 / 「编辑表」改完行数后标题会自己更新。
+    /// 行数实时取自这张表自己的结果，所以重新生成后标题会自己更新。
     pub fn tab_label(&self, cx: &App) -> String {
         let panel = self.panel.read(cx);
-        match &self.target {
-            DetailTarget::Config(id) => format!("Mock · {}", panel.config_for(*id).table_name),
-            DetailTarget::Table(name) => {
-                match panel.results().iter().find(|info| &info.table_name == name) {
-                    Some(info) => format!(
-                        "Mock · {name}（{} 行）",
-                        with_thousands(u64::from(info.row_count))
-                    ),
-                    None => format!("Mock · {name}"),
-                }
-            }
+        let table = panel.table(self.target.table_id());
+        let name = table
+            .map(|t| t.config.table_name.clone())
+            .unwrap_or_default();
+        match table.and_then(|t| t.run.as_ref()) {
+            Some(info) => format!(
+                "Mock · {name}（{} 行）",
+                with_thousands(u64::from(info.row_count))
+            ),
+            None => format!("Mock · {name}"),
         }
     }
 
@@ -388,91 +371,6 @@ impl MockDetailView {
         &self.panel
     }
 
-    /// 为何不给编辑入口：这张表的列是「这次生成」的产物（模板或表配置的结果），
-    /// 就地改列会让「结果」与「产出它的配置」分叉——要改列回表配置 tab 改，再重新生成。
-    fn render_result_columns(
-        &self,
-        info: Option<&MockGenInfo>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        // 卡片 / chip 的形态走 `style` 原语，这里只留卡片内文字的两色
-        let theme = cx.theme().clone();
-        let fg = theme.colors.foreground;
-        let muted = theme.colors.muted_foreground;
-
-        let mut block = div().v_flex().gap_2().w_full();
-        let Some(info) = info else {
-            return block.child(hint_line(
-                &theme,
-                "这一轮没有这张表的列信息（重新生成后再看）。",
-            ));
-        };
-        // 段标题与表配置 tab 的「列（N）」同款（`section`）：两边是同一类清单，
-        // 标题的字号 / 色 / 下边线必须一致，否则切 tab 时视觉要跳一次。
-        // 不再画「列（N）· 只读」段标题（与表配置 tab 同口径：段标题只换来一个计数），
-        // 只留一句解释「为什么这里不能改」
-        block = block.child(
-            div()
-                .text_xs()
-                .text_color(text_hint(&theme))
-                .child(tr("它们是这次生成的产物；要改列请回表配置 tab 改完重新生成")),
-        );
-        for def in info.columns.iter() {
-            let mut meta: Vec<String> = Vec::new();
-            if def.unique {
-                meta.push("唯一".to_string());
-            }
-            if def.nullable_ratio > 0.0 {
-                meta.push(format!(
-                    "空值 {}%",
-                    (def.nullable_ratio * 100.0).round() as i64
-                ));
-            }
-            let reference = def
-                .dependency
-                .as_ref()
-                .map(|dep| format!("引用 {}.{}", dep.ref_table, dep.ref_column));
-            let spec = generator_catalog::spec_of(&def.generator);
-            let summary = summarize_params(&def.generator);
-            let note = if meta.is_empty() {
-                summary.clone()
-            } else {
-                format!("{} · {}", meta.join(" · "), summary)
-            };
-            // 与表配置卡片同款的三段卡片（头部：名字 + 类型 chip + 引用；内容：生成器 + 参数摘要），
-            // 只读——不给操作图标：就地改会让「结果」与产出它的配置分叉。
-            let mut head = div()
-                .h_flex()
-                .items_center()
-                .gap_2()
-                .w_full()
-                .child(card_title(def.name.clone()))
-                .child(data_type_tag(&theme, &def.data_type));
-            if let Some(text) = &reference {
-                head = head.child(
-                    div()
-                        .flex_none()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(text.clone()),
-                );
-            }
-            let body = div()
-                .h_flex()
-                .items_center()
-                .gap_2()
-                .w_full()
-                .child(div().flex_none().text_xs().text_color(fg).child(tr(spec.label)))
-                .child(card_note(&theme, note));
-            block = block.child(
-                card(&theme)
-                    .child(head)
-                    .child(card_divider(&theme))
-                    .child(body),
-            );
-        }
-        block
-    }
 }
 // ==================== 中央 tab 的面板协议 ====================
 
@@ -501,24 +399,17 @@ impl BasePanel for MockDetailView {
     /// tab 被激活 = 它的目标成为面板里的「当前」：出口（落库 / 追加 / 导出）都作用于它。
     ///
     /// 这就是「切 tab 就是切目标」的落地点：用户不必再去面板里选一次。
-    /// 结果表 tab 切当前表；表配置 tab 切**活动配置**（右面板的清单行、生成、出口都读活动那份）。
+    /// 每张表一个 tab（表就是最小单元），激活它就是把面板的当前表切过去。
     /// 只在真正的激活事件里做——Dock 会渲染未激活的 tab，在 render 里切会互相抢。
     fn set_active(&mut self, active: bool, _window: &mut Window, cx: &mut Context<Self>) {
         if !active {
             return;
         }
-        match self.target.clone() {
-            DetailTarget::Config(id) => {
-                self.panel.update(cx, |panel, cx| {
-                    panel.focus_config(id);
-                    cx.notify();
-                });
-            }
-            DetailTarget::Table(name) => {
-                self.panel
-                    .update(cx, |panel, cx| panel.focus_table(&name, cx));
-            }
-        }
+        let id = self.target.table_id();
+        self.panel.update(cx, |panel, cx| {
+            panel.focus_config(id);
+            cx.notify();
+        });
     }
 }
 
@@ -537,3 +428,4 @@ impl ComponentPanel for MockDetailView {
         false
     }
 }
+// ==================== 中央 tab 的面板协议 ====================

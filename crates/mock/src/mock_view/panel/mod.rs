@@ -8,14 +8,15 @@ use crate::history as core_history;
 // 任务计时（ETA）：墙钟只在视图侧读，见 `MockJobWatch::started_at`
 use std::time::{Duration, Instant};
 
-// 渲染子模块（impl MockPanel 的渲染方法与 Render trait）
-mod render;
+// 右栏四区渲染子模块（工具栏 / 工作集 / 场景集 / 历史；impl Render for MockPanel）
+mod view;
 // 列操作子模块（impl MockPanel 的列增删改 / 生成器选择方法）
 mod columns;
+mod dialogs;
 // 任务/Job 子模块（impl MockPanel 的后台任务启动 / 轮询 / 收尾方法）
 mod jobs;
-// 场景/关系子模块（impl MockPanel 的场景模板 / 关系配置 / 表格编辑方法）
-mod scenario;
+// 场景集子模块（impl MockPanel 的场景增删改 / 表加入移除 / 关系方法）
+mod scenes;
 // 历史/模板子模块（impl MockPanel 的历史记录 / 模板保存与应用方法）
 mod history;
 // 出口/辅助子模块（impl MockPanel 的持久化/导出/状态提示等辅助方法）
@@ -24,8 +25,8 @@ mod sinks;
 mod preview;
 // 动作子模块（impl MockPanel 的生成/详情/追加等动作方法）
 mod actions;
-// 渲染行的共用表单助手（detail/ 与 tests 也调用，经本层再导出到 mock_view）
-pub(crate) use render::{complex_form_line, form_line};
+// 表单行的共用助手（中央四段 / 对话框 / tests 都调用，经本层再导出到 mock_view）
+pub(crate) use view::{complex_form_line, form_line};
 
 /// 一份表配置的三只输入框（懒创建：`InputState` 要 window）。
 ///
@@ -41,42 +42,103 @@ pub(crate) struct ConfigInputs {
     _subs: Vec<Subscription>,
 }
 
-/// Mock 配置面板（右 Dock 17.5rem）：目标 + 选项 + 列来源 + 生成 + 出口。
+/// 工作集里的一张表——**唯一的设计单元**。
+///
+/// 表不属于任何场景：列定义、行数、种子、语言都在表自己身上。场景只是
+/// 「引用哪些表」的分组（类比 schema），删场景不动表，同一张表可以同时被多个场景引用。
+pub(crate) struct MockTable {
+    /// 稳定 id（tab 键 / 输入框键 / 勾选 / 出口定位都用它——改表名不换身份）
+    pub(crate) id: u64,
+    /// 表配置（表名 + 列 + 行数 / 种子 / 语言）
+    pub(crate) config: MockTableConfig,
+    /// 最近一次**成功**生成的结果（`None` = 还没生成）
+    pub(crate) run: Option<MockGenInfo>,
+    /// 最近一次生成失败的说明（成功一次就清）
+    pub(crate) error: Option<String>,
+}
+
+/// 场景 = 表的分组（类比 schema）：只持有**引用**，不复制表、不持有数据。
+pub(crate) struct MockScene {
+    /// 稳定 id
+    pub(crate) id: u64,
+    /// 场景名（同时是落库的 schema 名）
+    pub(crate) name: String,
+    /// 引用了工作集里的哪些表（表 id，按加入顺序）
+    pub(crate) tables: Vec<u64>,
+    /// 默认场景：永远存在、不可删（可改名、可加表）
+    pub(crate) is_default: bool,
+    /// 场景级种子（表级 `seed` 为 `None` 时兜底）
+    pub(crate) seed: Option<u32>,
+    /// 场景级语言（表级 `locale` 为 `None` 时兜底）
+    pub(crate) locale: Locale,
+}
+
+/// Mock 配置面板（右 Dock 17.5rem 起步，可拖宽）。
+///
+/// 三个域各就各位，互不越界：
+/// **工作集**（唯一，全部设计的表）—**场景集**（表的分组 / 落库 schema）—**历史**（运行记录）。
 pub struct MockPanel {
     host: Rc<dyn MockHost>,
-    /// **活动**表配置：同一时刻面板只编辑它（字段区 / 生成 / 出口都读它）
-    pub(crate) draft: MockTableConfig,
-    /// 活动配置的 id（与表名序号同源，也是 `DetailTarget::Config(id)` 的键）
-    pub(crate) config_id: u64,
-    /// 其余表配置：点「＋」时把上一份收进来，切换配置时再换出去。
-    /// 面板只**编辑**活动那份，但每个 tab 都按自己的 id 读（`config_for`），
-    /// 所以未激活 tab 渲染出来的仍是它自己那份。
-    pub(crate) configs: std::collections::HashMap<u64, MockTableConfig>,
-    /// 列 id 计数器（列可增删，键用 id）
+
+    // ==================== 工作集（有且只有一个） ====================
+    /// 全部设计的表（顺序 = 创建顺序，清单按它画）
+    pub(crate) tables: Vec<MockTable>,
+    /// 当前在中央编辑的表 id（`None` = 工作集为空，中央显示空态）
+    pub(crate) current: Option<u64>,
+    /// 表 id 计数器
+    next_table_id: u64,
+    /// 列 id 计数器（全局唯一，跨表不冲突——列键只在表内用，但统一发号省得算)
     pub(crate) next_id: u64,
-    /// 最近一次运行的**结果表**（单表生成 = 1 条；场景模板 = N 条）
-    pub(crate) results: Vec<MockGenInfo>,
-    /// 预览的**重查取样**（排序 / 多要几行；每张表最多一份，见 [`PreviewCache`]）
-    pub(crate) preview_cache: Option<PreviewCache>,
-    /// 预览要显示多少行（面板上的「行数」档；生成时只取 [`PREVIEW_ROWS`] 行，要更多得重查）
-    preview_limit: usize,
-    /// 中央详情 tab 三段分栏里**预览区**的初始高度（rem；拖拽后由 `on_resize` 回写，
-    /// 跨 tab / 跨窗口沿用）
-    pub(crate) detail_preview_rem: f32,
-    /// 列编辑对话框第三行**左栏宽度**（px；拖拽后由 `on_resize` 回写，重开对话框沿用）。
-    /// 仍受 220–520 的拖拽范围约束，越界值在渲染时 clamp。
-    pub(crate) column_list_px: f32,
-    /// 字段区的列搜索框，**每份配置一只**（各自筛各自的列；懒创建，搜索词存在框里）
+    /// 「＋ 表」的表名序号（mock_table_1 → mock_table_2 → …）
+    draft_seq: u32,
+    /// 工作集为空时 [`MockPanel::draft`] 的兜底（读路径不 panic；写路径先自动建表）
+    blank: MockTableConfig,
+
+    // ==================== 场景集 ====================
+    /// 全部场景（永远至少一个默认场景）
+    pub(crate) scenes: Vec<MockScene>,
+    /// 场景 id 计数器
+    next_scene_id: u64,
+    /// 勾选中的场景（空 = 不过滤，工作集显示全部表；多选 = 并集）
+    pub(crate) scene_filter: Vec<u64>,
+    /// 勾选中的表（多选出口条的数据来源）
+    pub(crate) picked_tables: Vec<u64>,
+    /// 勾选中的场景（多选出口条的数据来源）
+    pub(crate) picked_scenes: Vec<u64>,
+    /// 场景编辑对话框正在改哪个场景（`None` = 没开）
+
+    // ==================== 输入框（按 id 索引，懒创建） ====================
+    /// 每张表一组输入（表名 / 行数 / 种子）；键 = **表 id**
+    pub(crate) config_inputs: std::collections::HashMap<u64, ConfigInputs>,
+    /// 每张表的列搜索框；键 = **表 id**
     column_filters: HashMap<u64, Entity<InputState>>,
-    /// 各配置搜索词变化时重画字段区的订阅（必须持有：丢了就自动退订）
-    column_filter_subs: Vec<Subscription>,
-    /// 当前选中的结果表下标（出口作用于它；越界视为 0）
-    current: usize,
-    /// 当前结果来自哪套场景模板（`None` = 单表生成；面板据此给一句来源说明）
+    /// 列搜索框变化时重画字段区的订阅（必须持有：丢了就自动退订）
+    repaint_subs: Vec<Subscription>,
+    /// 每个场景一只种子输入框；键 = **场景 id**（存的是 UI 文本，落地值在 `MockScene::seed`）
+    pub(crate) scene_seed_inputs: std::collections::HashMap<u64, Entity<InputState>>,
+    /// 场景种子输入框的写回订阅（必须持有：丢了就自动退订）
+    scene_seed_subs: Vec<Subscription>,
+    /// 场景编辑对话框的名称输入
+    pub(crate) scene_name_input: Option<Entity<InputState>>,
+    /// 工具栏搜索框（筛表名 / 列名 / 生成器）
+    search_input: Option<Entity<InputState>>,
+
+    // ==================== 预览 ====================
+    /// 预览的**重查取样**（排序 / 多要几行；每张表最多一份）
+    pub(crate) preview_cache: Option<PreviewCache>,
+    /// 预览要显示多少行
+    preview_limit: usize,
+    /// 中央预览区初始高度（rem；拖拽后回写，跨 tab 沿用）
+    pub(crate) detail_preview_rem: f32,
+    /// 列编辑对话框左栏宽度（px；拖拽后回写）
+    pub(crate) column_list_px: f32,
+
+    // ==================== 生成与出口的现场 ====================
+    /// 当前结果来自哪套场景（`None` = 单表生成）
     scenario_source: Option<String>,
     /// 最近一次成功落库的表名（出口反馈用）
     landed: Option<String>,
-    /// 本会话里已落库的表（项目库里确实有了；切项目时清空——那是另一个库）
+    /// 本会话里已落库的表（切项目时清空——那是另一个库）
     landed_tables: Vec<String>,
     pub(crate) outcome: Option<String>,
     pub(crate) error: Option<String>,
@@ -84,53 +146,26 @@ pub struct MockPanel {
     sources: Vec<SchemaSource>,
     /// 分析库既有表（追加候选，事件路径加载）
     existing_tables: Vec<String>,
-    /// 内置场景模板清单（构造时算一次；见 [`ScenarioChoice`]）
+    /// 内置场景模板清单（构造时算一次；「从模板新建场景」用）
     scenario_templates: Vec<ScenarioChoice>,
-    /// 场景工作副本：选模板后进入**可编辑**态（改完关系再生成）；`None` = 单表态。
-    ///
-    /// 关系就在模板各列的 `dependency` 上（单一权威），这里不另存一份关系清单。
-    pub(crate) scenario: Option<ScenarioTemplate>,
-    /// 最近一次**场景生成**用的关系快照（结果还在，关系就还得说得出——
-    /// 用户可能已经退出场景态，也可能改过工作副本）。
+    /// 最近一次**集合生成**用的关系快照（结果还在，关系就还得说得出）
     last_relations: Vec<ScenarioRelation>,
-    /// 「加关系」对话框里正在选的四个位置（都是名字；`None` = 未选）。
-    pub(crate) relation_pick: Rc<RefCell<RelationPick>>,
-    /// 「追加确认」对话框的状态（`None` = 没开）。
+    /// 「追加确认」对话框的状态（`None` = 没开）
     append_pick: Rc<RefCell<Option<AppendPick>>>,
-    /// 「编辑表」对话框正在改哪张表（`None` = 没开）
-    pub(crate) table_editing: Option<String>,
-    /// 「编辑表」对话框的输入：表名 / 行数
-    pub(crate) edit_name_input: Option<Entity<InputState>>,
-    pub(crate) edit_rows_input: Option<Entity<InputState>>,
-    /// 每一份表配置各有一组输入（表名 / 行数 / 种子）。
-    ///
-    /// 为什么按配置 id 分开而不是共用一组：两个配置 tab 并存时，共用一组输入就会出现
-    /// 「切到另一张 tab，输入框里还是上一张的表名」——输入态与配置态在这里是两份数据，
-    /// 必须同源到同一份配置。
-    pub(crate) config_inputs: std::collections::HashMap<u64, ConfigInputs>,
-    /// 场景生成用的种子输入（`None` = 场景态未开）；值与 `self.scenario.seed` 互相同步
-    scenario_seed_input: Option<Entity<InputState>>,
-    /// 待写入场景种子输入的值（`load_scenario` 置位，下一帧 `ensure_inputs` 落地）
-    scenario_seed_pending: Option<String>,
-    /// 清单搜索框（懒创建：`InputState` 要 window；搜索词存在它里，不另存一份）
-    search_input: Option<Entity<InputState>>,
-    /// 工具栏「＋」的表名序号（每次点击递增：mock_table_1 → mock_table_2 → …）
-    draft_seq: u32,
     /// 导入结构对话框：选中的连接（`None` = 未选）
     import_conn: Rc<RefCell<Option<String>>>,
     import_catalog: Option<Entity<InputState>>,
     import_schema: Option<Entity<InputState>>,
     import_table: Option<Entity<InputState>>,
-    /// 进行中的后台任务（`None` = 空闲；生成与追加共用）
+
+    // ==================== 后台任务 / 历史 ====================
+    /// 进行中的后台任务（`None` = 空闲；生成与出口共用）
     job: Option<MockJobWatch>,
-    /// 当前任务**提交时**的项目根（出口类任务的写入点也是那一刻快照的）。
-    ///
-    /// 用途：任务收尾时对比当前项目——切项目后回来的结果要能说清「写进的是上一个项目」，
-    /// 而不是让用户在新项目里找一张不存在的表。
+    /// 当前任务**提交时**的项目根（出口类任务的写入点也是那一刻快照的）
     job_project: Option<PathBuf>,
     /// 生成历史（最近 [`history::HISTORY_LIMIT`] 条，时间倒序）
     pub(crate) history: Vec<MockGenerationTask>,
-    /// 用户模板（与历史同一次后台读拿回，见 `HistorySnapshot`）
+    /// 用户模板（与历史同一次后台读拿回）
     pub(crate) templates: Vec<MockUserTemplate>,
     /// 历史与模板是否读到过（区分「还没读」与「读完了是空的」）
     pub(crate) history_loaded: bool,
@@ -140,23 +175,14 @@ pub struct MockPanel {
     pub(crate) history_error: Option<String>,
     /// 「保存为模板」对话框的名称输入框
     template_name: Option<Entity<InputState>>,
-    /// 本会话点过的生成器（目录名，最近在前；生成器菜单的「最近使用」，见 B7）
+    /// 本会话点过的生成器（目录名，最近在前）
     recent_generators: Vec<(String, bool)>,
-    /// 本会话的自定义生成器（分组「＋」精调层创建；SQLite 持久化记录在册，见文档 §9.5）
+    /// 本会话的自定义生成器（分组「＋」精调层创建）
     pub(crate) user_generators: Vec<UserGenerator>,
-    /// 底部折叠段（生成历史 / 用户模板）是否展开（默认收起：面板天天用的是上面那份清单）
+    /// 底部历史段是否展开（默认收起）
     pub(crate) fold_open: bool,
-    /// 上次清空结果是不是切项目造成的（旧 tab 的文案据此区分「另一个项目」与「这一轮」）
+    /// 上次清空结果是不是切项目造成的
     project_switched: bool,
-    /// 鼠标正指着场景清单里的哪一张表（行内操作是悬停才显形的，要重绘就得有状态）。
-    ///
-    /// 键盘那边不记：焦点由 `FocusHandle::is_focused` 当场查，再存一份就要维护
-    /// focus / blur 回调，还容易与 gpui 的焦点系统对不上。
-    hovered_scenario_table: Option<String>,
-    /// 鼠标正指着历史里的哪一条（同上）
-    hovered_history: Option<String>,
-    /// 鼠标正指着用户模板里的哪一个（同上）
-    hovered_template: Option<String>,
 }
 
 /// 进行中任务的视图侧状态（进度镜像 + 轮询泵句柄 + 计时）。
@@ -314,34 +340,6 @@ pub enum TableStatus {
     Idle,
 }
 
-/// 从模板里扫出全部表间关系（真身在列的 `dependency` 上，这里是派生）。
-fn relations_of(template: &ScenarioTemplate) -> Vec<ScenarioRelation> {
-    template
-        .tables
-        .iter()
-        .flat_map(|table| {
-            table.columns.iter().filter_map(move |col| {
-                let dep = col.dependency.as_ref()?;
-                Some(ScenarioRelation {
-                    child_table: table.name.clone(),
-                    child_column: col.name.clone(),
-                    parent_table: dep.ref_table.clone(),
-                    parent_column: dep.ref_column.clone(),
-                })
-            })
-        })
-        .collect()
-}
-
-/// 「加关系」对话框里正在选的四个位置（都是名字；`None` = 未选）。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct RelationPick {
-    pub(crate) child_table: Option<String>,
-    pub(crate) child_column: Option<String>,
-    pub(crate) parent_table: Option<String>,
-    pub(crate) parent_column: Option<String>,
-}
-
 /// 「追加确认」对话框正在等的确认（S3）：选中的目标表 + 它的现状快照。
 ///
 /// `None` = 没开对话框。状态在**打开时**读一次（对话框期间库可能被改，
@@ -369,21 +367,34 @@ pub(crate) fn builtin_scenario_choices() -> Vec<ScenarioChoice> {
 
 impl MockPanel {
     /// 创建面板（宿主在 `cx.new` 中调用；构造不做 I/O）。
+    ///
+    /// 工作集**空着**开（原型：先有表再有场景，第一张表由用户「＋ 表」建）；
+    /// 场景集里放一个**默认场景**——它永远存在，是「还没想过分组的表」的归属地。
     pub fn new(host: Rc<dyn MockHost>, _cx: &mut Context<Self>) -> Self {
-        Self {
+        let mut panel = Self {
             host,
-            draft: MockTableConfig::default(),
-            config_id: 0,
-            configs: std::collections::HashMap::new(),
+            tables: Vec::new(),
+            current: None,
+            next_table_id: 1,
             next_id: 1,
-            results: Vec::new(),
+            draft_seq: 0,
+            blank: MockTableConfig::default(),
+            scenes: Vec::new(),
+            next_scene_id: 1,
+            scene_filter: Vec::new(),
+            picked_tables: Vec::new(),
+            picked_scenes: Vec::new(),
+            config_inputs: std::collections::HashMap::new(),
+            column_filters: HashMap::new(),
+            repaint_subs: Vec::new(),
+            scene_seed_inputs: std::collections::HashMap::new(),
+            scene_seed_subs: Vec::new(),
+            scene_name_input: None,
+            search_input: None,
             preview_cache: None,
             preview_limit: PREVIEW_ROWS,
             detail_preview_rem: 20.0,
             column_list_px: f32::from(ui::COLUMN_GENERATOR_LIST_WIDTH),
-            column_filters: HashMap::new(),
-            column_filter_subs: Vec::new(),
-            current: 0,
             scenario_source: None,
             landed: None,
             landed_tables: Vec::new(),
@@ -392,18 +403,8 @@ impl MockPanel {
             sources: Vec::new(),
             existing_tables: Vec::new(),
             scenario_templates: builtin_scenario_choices(),
-            scenario: None,
             last_relations: Vec::new(),
-            relation_pick: Rc::new(RefCell::new(RelationPick::default())),
             append_pick: Rc::new(RefCell::new(None)),
-            table_editing: None,
-            edit_name_input: None,
-            edit_rows_input: None,
-            config_inputs: std::collections::HashMap::new(),
-            scenario_seed_input: None,
-            scenario_seed_pending: None,
-            search_input: None,
-            draft_seq: 0,
             import_conn: Rc::new(RefCell::new(None)),
             import_catalog: None,
             import_schema: None,
@@ -420,142 +421,179 @@ impl MockPanel {
             user_generators: Vec::new(),
             fold_open: false,
             project_switched: false,
-            hovered_scenario_table: None,
-            hovered_history: None,
-            hovered_template: None,
-        }
+        };
+        panel.ensure_default_scene();
+        // 打开面板就有一张待设计的空表：中央区永远有编辑对象，工作集不会是空的
+        panel.ensure_current_table();
+        panel
     }
 
     // ==================== 只读访问器（宿主 / 详情 tab / 测试） ====================
 
-    /// 当前表配置
-    pub fn draft(&self) -> &MockTableConfig {
-        &self.draft
+    /// 工作集里的全部表（清单按这个顺序画）
+    #[cfg(test)]
+    pub(crate) fn table_list(&self) -> &[MockTable] {
+        &self.tables
     }
 
-    /// 活动配置的 id（中央 tab 身份 `DetailTarget::Config(id)` 用它）。
-    pub fn config_id(&self) -> u64 {
-        self.config_id
+    /// 按 id 找表
+    pub(crate) fn table(&self, id: u64) -> Option<&MockTable> {
+        self.tables.iter().find(|t| t.id == id)
     }
 
-    /// 按 id 读某份配置：活动那份就是 `draft`，其余在 `configs`。
-    /// 找不到（tab 指向的配置已不存在）时退回活动那份，渲染不出错也不 panic。
-    pub(crate) fn config_for(&self, id: u64) -> &MockTableConfig {
-        if id == self.config_id {
-            &self.draft
-        } else {
-            self.configs.get(&id).unwrap_or(&self.draft)
-        }
+    /// 按 id 找表（可写）
+    pub(crate) fn table_mut(&mut self, id: u64) -> Option<&mut MockTable> {
+        self.tables.iter_mut().find(|t| t.id == id)
     }
 
-    /// 按 id 取可写引用：活动那份直接给 `draft`，其余从 `configs` 取（缺失则补一份空配置）。
-    pub(crate) fn config_mut(&mut self, id: u64) -> &mut MockTableConfig {
-        if id == self.config_id {
-            &mut self.draft
-        } else {
-            self.configs
-                .entry(id)
-                .or_default()
-        }
+    /// 按**表名**找表（历史重放 / 场景引用校验 / 关系对话框用；表名在项目内唯一）
+    pub(crate) fn table_by_name(&self, name: &str) -> Option<&MockTable> {
+        self.tables.iter().find(|t| t.config.table_name == name)
     }
 
-    /// 面板里**全部**表配置的轻量快照（活动那份 + `configs`），按 id 升序、id 去重。
+    /// 当前在中央编辑的那张表
+    pub(crate) fn current_table(&self) -> Option<&MockTable> {
+        self.current.and_then(|id| self.table(id))
+    }
+
+    /// 当前表配置（中央 / 字段区 / 出口都读它）。
     ///
-    /// 右面板清单只画这一层：多配置时每份占一行，点一行就切到它自己的 tab。
-    /// 只画活动那一份时，开过第二个「＋」之后就再也回不到前一份了。
+    /// 工作集为空时给兜底那份——读路径永不 panic；要写请用 [`Self::draft_mut`]。
+    pub fn draft(&self) -> &MockTableConfig {
+        self.current_table().map(|t| &t.config).unwrap_or(&self.blank)
+    }
+
+    /// 当前表配置的可写引用。
+    ///
+    /// 工作集为空时**先建一张表**再给引用：在空工作集上做列操作，语义上就是
+    /// 「隐含新建一张表」，比让调用方各自判断空态要简单，也不会写出幽灵配置。
+    pub(crate) fn draft_mut(&mut self) -> &mut MockTableConfig {
+        let id = self.ensure_current_table();
+        &mut self
+            .table_mut(id)
+            .expect("ensure_current_table 刚建过这张表")
+            .config
+    }
+
+    /// 当前表的 id（中央 tab 身份 / 出口定位）；工作集为空时 `None`。
+    pub fn config_id(&self) -> Option<u64> {
+        self.current
+    }
+
+    /// 按 id 读某张表的配置：找不到（tab 指向的表已被删）时给兜底那份，渲染不出错也不 panic。
+    pub(crate) fn config_for(&self, id: u64) -> &MockTableConfig {
+        self.table(id).map(|t| &t.config).unwrap_or(&self.blank)
+    }
+
+    /// 按 id 取配置的可写引用：表不存在时写进兜底那份（不建幽灵表）。
+    pub(crate) fn config_mut(&mut self, id: u64) -> &mut MockTableConfig {
+        if self.table(id).is_none() {
+            return &mut self.blank;
+        }
+        &mut self
+            .table_mut(id)
+            .expect("上面刚判过存在")
+            .config
+    }
+
+    /// 面板里**全部**表的轻量快照（测试断言「工作集有几张表 · 各自叫什么」用）。
+    ///
+    /// 返回 `(表 id, 表名, 列数, 行数)`，按创建顺序。
+    #[cfg(test)]
     pub(crate) fn config_rows(&self) -> Vec<(u64, String, usize, u64)> {
-        let mut rows: Vec<(u64, String, usize, u64)> = self
-            .configs
+        self.tables
             .iter()
-            .map(|(id, config)| {
+            .map(|t| {
                 (
-                    *id,
-                    config.table_name.clone(),
-                    config.columns.len(),
-                    config.options.rows as u64,
+                    t.id,
+                    t.config.table_name.clone(),
+                    t.config.columns.len(),
+                    u64::from(t.config.options.rows),
                 )
             })
-            .collect();
-        rows.push((
-            self.config_id,
-            self.draft.table_name.clone(),
-            self.draft.columns.len(),
-            self.draft.options.rows as u64,
-        ));
-        rows.sort_by_key(|(id, ..)| *id);
-        rows.dedup_by_key(|(id, ..)| *id);
-        rows
+            .collect()
     }
 
-    /// 把某份配置换成**活动**配置（旧活动收进 `configs`，内容都不丢）。
+    /// 把中央切到某张表（点清单一行 / 打开它）。
     ///
-    /// 调用点：① Dock 真正激活某张配置 tab（`MockDetailView::set_active`，切 tab 即切配置）；
-    /// ② 「写」路径的动作（点按钮 / 打字回写 / 生成 / 出口）——这些只发生在当前可见的那张 tab 上。
+    /// 调用点：① Dock 真正激活某张表的 tab；② 「写」路径的动作（点按钮 / 打字回写 / 生成 / 出口）。
     /// **渲染期不调**：未激活 tab 也会渲染，在 render 里切换会互相抢。
     pub(crate) fn focus_config(&mut self, id: u64) {
-        if id == self.config_id {
+        if self.current == Some(id) || self.table(id).is_none() {
             return;
         }
-        let Some(target) = self.configs.remove(&id) else {
-            return;
-        };
-        let previous = std::mem::replace(&mut self.draft, target);
-        self.configs.insert(self.config_id, previous);
-        self.config_id = id;
-        // 结果与提示是上一次生成留下的现场，换配置后不再适用
+        self.current = Some(id);
+        // 结果与提示是上一次生成留下的现场，换表后不再适用
         self.outcome = None;
         self.error = None;
     }
 
-    /// 事件路径置位「下一帧把表名框写成这个值」（编辑表 / 导入结构改名用）。
+    /// 事件路径置位「下一帧把表名框写成这个值」（导入结构改名用）。
     ///
     /// 输入框还没建时置位会丢，这没关系：`ensure_inputs_for` 建的时候直接取配置里的表名。
-    fn set_table_pending(&mut self, value: String) {
-        if let Some(inputs) = self.config_inputs.get_mut(&self.config_id) {
+    fn set_table_pending(&mut self, id: u64, value: String) {
+        if let Some(inputs) = self.config_inputs.get_mut(&id) {
             inputs.pending_table = Some(value);
         }
     }
 
-    /// 表名输入框（活动配置的那只；测试与渲染用）
+    /// 表名输入框（当前表的那只；渲染与测试用）
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn table_input(&self) -> Option<&Entity<InputState>> {
-        self.config_inputs.get(&self.config_id).map(|i| &i.table)
+        self.current
+            .and_then(|id| self.config_inputs.get(&id))
+            .map(|i| &i.table)
     }
 
     /// 行数输入框（同上）
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn rows_input(&self) -> Option<&Entity<InputState>> {
-        self.config_inputs.get(&self.config_id).map(|i| &i.rows)
-    }
-
-    /// 最近一次生成结果
-    pub fn gen_info(&self) -> Option<&MockGenInfo> {
-        self.current_info()
-    }
-
-    /// 当前结果表（`current` 越界时回退到第一条；空结果返回 `None`）。
-    fn current_info(&self) -> Option<&MockGenInfo> {
-        self.results
-            .get(self.current.min(self.results.len().saturating_sub(1)))
-            .filter(|_| !self.results.is_empty())
-    }
-
-    /// 结果表清单（场景生成后不止一张；出口作用于当前选中的那张）。
-    pub fn results(&self) -> &[MockGenInfo] {
-        &self.results
-    }
-
-    /// 当前选中的结果表下标。
-    pub fn current_result(&self) -> usize {
         self.current
+            .and_then(|id| self.config_inputs.get(&id))
+            .map(|i| &i.rows)
     }
 
-    /// 当前结果来自哪套场景模板（`None` = 单表生成）。
+    /// 当前表最近一次生成的结果
+    pub fn gen_info(&self) -> Option<&MockGenInfo> {
+        self.current_table().and_then(|t| t.run.as_ref())
+    }
+
+    /// 当前表生成结果的可写引用（模拟「取样被换掉 / 切项目清结果」用）。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn current_run_mut(&mut self) -> Option<&mut MockGenInfo> {
+        let id = self.current?;
+        self.table_mut(id)?.run.as_mut()
+    }
+
+    /// 全部有结果的轻量快照（测试断言「每张表各认自己那份结果」用）。
+    #[cfg(test)]
+    pub(crate) fn results(&self) -> Vec<MockGenInfo> {
+        self.generated().map(|(_, run)| run.clone()).collect()
+    }
+
+    /// 某张表的「目标表名」输入框（测试用真实输入路径打字的入口）。
+    ///
+    /// 返回 `Entity`（引用计数克隆，不是快照）：测试在它上面 `set_value`，
+    /// 由 `ensure_inputs_for` 挂的订阅写回配置，与用户手打完全同一条路径。
+    #[cfg(test)]
+    pub(crate) fn table_input_of(&self, id: u64) -> Option<Entity<InputState>> {
+        self.config_inputs.get(&id).map(|inputs| inputs.table.clone())
+    }
+
+    /// 全部有结果的表（测试断言「每张表各认自己那份结果」用）
+    #[cfg(test)]
+    pub(crate) fn generated(&self) -> impl Iterator<Item = (&MockTable, &MockGenInfo)> {
+        self.tables
+            .iter()
+            .filter_map(|t| t.run.as_ref().map(|run| (t, run)))
+    }
+
+    /// 当前结果来自哪套场景（`None` = 单表生成）
     pub fn scenario_source(&self) -> Option<&str> {
         self.scenario_source.as_deref()
     }
 
-    /// 可用的内置场景模板（面板「场景模板 ▾」菜单；构造时算好，渲染期零重活）。
+    /// 可用的内置场景模板（「从模板新建场景」菜单；构造时算好，渲染期零重活）
     pub fn scenario_templates(&self) -> &[ScenarioChoice] {
         &self.scenario_templates
     }
@@ -605,16 +643,6 @@ impl MockPanel {
         self.job.as_ref().map(|job| job.progress)
     }
 
-    /// 进行中任务的百分比（无任务 / 进度不可量化时为 0）。
-    ///
-    /// 清单行的状态点与中央表头共用同一份口径（两处都写 `percent()` 会在精度上漂移）。
-    fn job_percent(&self) -> f32 {
-        self.job
-            .as_ref()
-            .map(|job| job.progress.percent())
-            .unwrap_or(0.0)
-    }
-
     /// 进行中任务的剩余时间（ETA）；样本不足 / 不足 1 秒时为 `None`。
     ///
     /// 视图侧只做**读数**：采样在 `poll_job` 里做（那才有「每单位耗时」的样本），
@@ -634,18 +662,14 @@ impl MockPanel {
         })
     }
 
-    /// 清单行的进度形态（右 Dock 表名那一行下缘那条线的数据来源）。
+    /// 清单行的进度形态（工作集表名那一行下缘那条线的数据来源）。
     ///
     /// `index` = 这一行在**集合**里的位置（集合任务按张推进；单表任务不看它）。
     /// 判定本身是纯函数 [`row_progress_of`]，这里只负责把「是不是任务目标」算出来。
     pub fn row_progress(&self, table: &str, index: usize) -> Option<RowProgress> {
         let job = self.job.as_ref()?;
-        let is_target = self
-            .results
-            .first()
-            .map(|info| info.table_name.as_str())
-            .unwrap_or(self.draft.table_name.as_str())
-            == table;
+        let is_target = self.current_table().map(|t| t.config.table_name.as_str())
+            == Some(table);
         row_progress_of(job.kind.by_table(), job.progress, index, is_target)
     }
 
@@ -665,7 +689,7 @@ impl MockPanel {
     // 
 
 
-    fn ensure_inputs_for(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn ensure_inputs_for(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         if !self.config_inputs.contains_key(&id) {
             let config = self.config_for(id);
             let initial_name = config.table_name.clone();
@@ -695,9 +719,11 @@ impl MockPanel {
                     // 软校验：打到一半的非法值（空串 / 含空格）不写回、也不报错——
                     // 报错留给「生成」那一刻（`sync_inputs`），打字途中刷红字只会干扰输入
                     if let Ok(name) = validate_table_name(&emitter.read(cx).value()) {
-                        let target = panel.config_mut(id);
-                        if target.table_name != name {
-                            target.table_name = name;
+                        let old = panel.config_for(id).table_name.clone();
+                        if old != name {
+                            panel.config_mut(id).table_name = name.clone();
+                            // 引用按表名存：改名要跟着改，否则关系静默断掉
+                            panel.retarget_references(&old, &name);
                             cx.notify();
                         }
                     }
@@ -756,21 +782,43 @@ impl MockPanel {
             // `set_value` 不发 Change 事件：这里的回填不会回头触发上面的写回（无回环）
             input.update(cx, |s, cx| s.set_value(value, window, cx));
         }
-        // S5：场景种子输入（只在场态渲染；随模板载入预填）
-        if self.scenario.is_some() {
-            if self.scenario_seed_input.is_none() {
-                let state = cx.new(|cx| InputState::new(window, cx).placeholder(tr("场景种子")));
-                self.scenario_seed_input = Some(state);
+        // 场景集的种子输入框（每个场景一只；懒创建，初值取场景自己的 seed）
+        let live_scenes: Vec<u64> = self.scenes.iter().map(|scene| scene.id).collect();
+        self.scene_seed_inputs
+            .retain(|id, _| live_scenes.contains(id));
+        let scene_seeds: Vec<(u64, String)> = self
+            .scenes
+            .iter()
+            .map(|scene| {
+                (
+                    scene.id,
+                    scene.seed.map(|seed| seed.to_string()).unwrap_or_default(),
+                )
+            })
+            .collect();
+        for (scene_id, initial) in scene_seeds {
+            if self.scene_seed_inputs.contains_key(&scene_id) {
+                continue;
             }
-            if let (Some(pending), Some(input)) = (
-                self.scenario_seed_pending.take(),
-                self.scenario_seed_input.clone(),
-            ) {
-                input.update(cx, |s, cx| s.set_value(pending, window, cx));
-            }
-        } else {
-            self.scenario_seed_input = None;
-            self.scenario_seed_pending = None;
+            let state = cx.new(|cx| InputState::new(window, cx).placeholder(tr("场景种子")));
+            state.update(cx, |s, cx| s.set_value(initial, window, cx));
+            // 打字即写回这个场景自己的 seed（闭包带场景 id，切场景不会串）
+            let sub = cx.subscribe(&state, move |panel, emitter, ev: &InputEvent, cx| {
+                if !matches!(ev, InputEvent::Change) {
+                    return;
+                }
+                let Ok(value) = parse_seed(&emitter.read(cx).value()) else {
+                    return;
+                };
+                if let Some(scene) = panel.scenes.iter_mut().find(|s| s.id == scene_id) {
+                    if scene.seed != value {
+                        scene.seed = value;
+                        cx.notify();
+                    }
+                }
+            });
+            self.scene_seed_subs.push(sub);
+            self.scene_seed_inputs.insert(scene_id, state);
         }
         if !self.column_filters.contains_key(&id) {
             let state =
@@ -781,7 +829,7 @@ impl MockPanel {
                     cx.notify();
                 }
             });
-            self.column_filter_subs.push(sub);
+            self.repaint_subs.push(sub);
             self.column_filters.insert(id, state);
         }
         // 清单搜索框（工具栏下方 / 清单顶部；搜索词一变就重画，与 `column_filter` 同一订阅模式）

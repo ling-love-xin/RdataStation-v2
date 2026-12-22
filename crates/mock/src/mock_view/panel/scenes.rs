@@ -1,0 +1,512 @@
+//! 工作集与场景集的**状态**操作（表与场景的生命周期）。
+//!
+//! 边界：本文件只管「状态怎么变」。怎么画在 `panel/view/`，怎么生成在 `panel/jobs.rs`，
+//! 怎么出口在 `panel/sinks.rs`。三层模型在这里落地：
+//!
+//! - **表**是最小单元，活在工作集里，不隶属任何场景；
+//! - **场景**是容器（类比 schema），只持有「引用哪些表」；
+//! - **关系**是子表列 `dependency` 上的派生视图，只在生成时算取值范围，落库不建外键。
+
+use shared::i18n::tr;
+use super::*;
+
+impl MockPanel {
+    // ==================== 工作集：表 ====================
+
+    /// 保证场景集里有且只有一个默认场景（构造时调一次）。
+    ///
+    /// 「没有空场景」这个口径的落地：默认场景永远在，新设计的表默认就归它——
+    /// 用户不必先想分组，等想分了再新建场景把表装进去。
+    pub(crate) fn ensure_default_scene(&mut self) {
+        if self.scenes.iter().any(|scene| scene.is_default) {
+            return;
+        }
+        let id = self.next_scene_id;
+        self.next_scene_id += 1;
+        self.scenes.insert(
+            0,
+            MockScene {
+                id,
+                name: tr("默认").to_string(),
+                tables: Vec::new(),
+                is_default: true,
+                seed: None,
+                locale: Locale::default(),
+            },
+        );
+    }
+
+    /// 保证「当前表」有效：工作集空着就先建一张空表。
+    pub(crate) fn ensure_current_table(&mut self) -> u64 {
+        if let Some(id) = self.current {
+            if self.table(id).is_some() {
+                return id;
+            }
+        }
+        if let Some(first) = self.tables.first().map(|t| t.id) {
+            self.current = Some(first);
+            return first;
+        }
+        let id = self.push_table(MockTableConfig::default());
+        self.current = Some(id);
+        id
+    }
+
+    /// 往工作集里放一张表（不切当前，调用方自己决定）。返回新表 id。
+    fn push_table(&mut self, config: MockTableConfig) -> u64 {
+        let id = self.next_table_id;
+        self.next_table_id += 1;
+        self.tables.push(MockTable {
+            id,
+            config,
+            run: None,
+            error: None,
+        });
+        id
+    }
+
+    /// 「＋ 表」：新建一张空表并切到它（表名 `mock_table_N`，序号递增不重名）。
+    pub(crate) fn new_table(&mut self, cx: &mut Context<Self>) -> u64 {
+        let mut config = MockTableConfig::default();
+        self.draft_seq += 1;
+        config.table_name = self.free_table_name(&format!("mock_table_{}", self.draft_seq));
+        let id = self.push_table(config);
+        self.current = Some(id);
+        self.outcome = None;
+        self.error = None;
+        cx.notify();
+        id
+    }
+
+    /// 表改名后把**指向它的引用**改到新名字（`ColumnDef.dependency.ref_table` 存的是表名）。
+    ///
+    /// 不做这一步，改个名就把关系全部打断，用户要到生成前才看到「引用指向表 X（不在场景里）」，
+    /// 而 X 其实就是他自己刚改过名的那张表。返回改了几条。
+    pub(crate) fn retarget_references(&mut self, old: &str, new: &str) -> usize {
+        if old == new || old.is_empty() {
+            return 0;
+        }
+        let mut changed = 0;
+        for table in &mut self.tables {
+            for column in &mut table.config.columns {
+                if let Some(dep) = column.def.dependency.as_mut() {
+                    if dep.ref_table == old {
+                        dep.ref_table = new.to_string();
+                        changed += 1;
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    /// 给一个表名找一个不撞的（`name`、`name_2`、`name_3`…）。
+    pub(crate) fn free_table_name(&self, name: &str) -> String {
+        let base = if name.trim().is_empty() {
+            "table"
+        } else {
+            name.trim()
+        };
+        if self.table_by_name(base).is_none() {
+            return base.to_string();
+        }
+        let mut n = 2;
+        loop {
+            let candidate = format!("{base}_{n}");
+            if self.table_by_name(&candidate).is_none() {
+                return candidate;
+            }
+            n += 1;
+        }
+    }
+
+    /// 列 / 表名 / 行数变了：**这张表**上一次的生成结果失效。
+    ///
+    /// 临时表可能还在内存库里，但内容已经对不上这张表的定义了——留着它，
+    /// 用户点「导出 / 落库」拿到的是一份与他眼前设计不一致的数据。
+    pub(crate) fn invalidate_run(&mut self) {
+        let Some(id) = self.current else {
+            return;
+        };
+        self.invalidate_run_of(id);
+    }
+
+    /// 指定表的生成结果失效（表级；改语言这类不经输入框的改动直接点它）。
+    pub(crate) fn invalidate_run_of(&mut self, id: u64) {
+        if let Some(table) = self.table_mut(id) {
+            table.run = None;
+            table.error = None;
+        }
+    }
+
+    /// 把一批生成结果按**表名**分派到工作集里对应的表上。
+    ///
+    /// 集合任务（场景 / 批量）回来的是「一堆表的结果」，每张表的结果归它自己——
+    /// 表已经不在工作集里的结果直接丢弃（模板载入后又删掉了那张表）。
+    pub(crate) fn apply_runs(&mut self, runs: Vec<MockGenInfo>) {
+        for info in runs {
+            let Some(id) = self.table_by_name(&info.table_name).map(|t| t.id) else {
+                continue;
+            };
+            if let Some(table) = self.table_mut(id) {
+                table.run = Some(info);
+                table.error = None;
+            }
+        }
+    }
+
+    /// 勾选 / 取消勾选一个场景（工作集按它过滤；多选 = 并集）。
+    pub(crate) fn toggle_scene_filter(&mut self, id: u64) {
+        if let Some(pos) = self.scene_filter.iter().position(|s| *s == id) {
+            self.scene_filter.remove(pos);
+        } else if self.scene(id).is_some() {
+            self.scene_filter.push(id);
+        }
+        // 勾 = 选中（同一份）：场景行的勾既过滤工作集，也是集合出口的作用对象。
+        // 两套勾选框会让用户第二次学同一件事，所以这里保持一份状态。
+        self.picked_scenes = self.scene_filter.clone();
+    }
+
+    /// 勾选 / 取消勾选一张表（集合出口的数据来源）。
+    pub(crate) fn toggle_pick_table(&mut self, id: u64) {
+        if let Some(pos) = self.picked_tables.iter().position(|t| *t == id) {
+            self.picked_tables.remove(pos);
+        } else if self.table(id).is_some() {
+            self.picked_tables.push(id);
+        }
+    }
+
+    /// 删一张表：同时从**所有场景**的引用里摘掉（场景是容器，表没了那条引用也就没了），
+    /// 并清掉**别的表上指向它**的列引用——表都没了，留着引用只会变成生成前的报错。
+    pub(crate) fn delete_table(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(pos) = self.tables.iter().position(|t| t.id == id) else {
+            return;
+        };
+        let removed_name = self.tables[pos].config.table_name.clone();
+        self.tables.remove(pos);
+        for scene in self.scenes.iter_mut() {
+            scene.tables.retain(|t| *t != id);
+        }
+        self.picked_tables.retain(|t| *t != id);
+        self.config_inputs.remove(&id);
+        self.column_filters.remove(&id);
+        // 入边：别的表上 `ref_table` 指向被删表的列，引用整条去掉（不是改名，那头已经没有表了）
+        for table in &mut self.tables {
+            for column in &mut table.config.columns {
+                if column
+                    .def
+                    .dependency
+                    .as_ref()
+                    .is_some_and(|dep| dep.ref_table == removed_name)
+                {
+                    column.def.dependency = None;
+                }
+            }
+        }
+        if self.current == Some(id) {
+            self.current = self.tables.first().map(|t| t.id);
+        }
+        self.outcome = None;
+        self.error = None;
+        cx.notify();
+    }
+
+    /// 工作集里**可见**的表：勾了场景就只显示那些场景的表（多选 = 并集），没勾 = 全部。
+    pub(crate) fn visible_tables(&self) -> Vec<u64> {
+        if self.scene_filter.is_empty() {
+            return self.tables.iter().map(|t| t.id).collect();
+        }
+        let mut out: Vec<u64> = Vec::new();
+        for scene in self
+            .scenes
+            .iter()
+            .filter(|s| self.scene_filter.contains(&s.id))
+        {
+            for table in &scene.tables {
+                if !out.contains(table) {
+                    out.push(*table);
+                }
+            }
+        }
+        out
+    }
+
+    // ==================== 场景集：场景 ====================
+
+    pub(crate) fn scene(&self, id: u64) -> Option<&MockScene> {
+        self.scenes.iter().find(|s| s.id == id)
+    }
+
+    pub(crate) fn scene_mut(&mut self, id: u64) -> Option<&mut MockScene> {
+        self.scenes.iter_mut().find(|s| s.id == id)
+    }
+
+    /// 新建场景（`tables` = 要放进来的表 id，可以为空）。返回场景 id。
+    pub(crate) fn create_scene(
+        &mut self,
+        name: &str,
+        tables: Vec<u64>,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let id = self.next_scene_id;
+        self.next_scene_id += 1;
+        let name = self.free_scene_name(name);
+        let kept: Vec<u64> = tables
+            .into_iter()
+            .filter(|t| self.table(*t).is_some())
+            .collect();
+        self.scenes.push(MockScene {
+            id,
+            name,
+            tables: kept,
+            is_default: false,
+            seed: None,
+            locale: Locale::default(),
+        });
+        cx.notify();
+        id
+    }
+
+    /// 场景名去重（同名追加序号）。名字同时是落库的 schema 名，必须唯一。
+    pub(crate) fn free_scene_name(&self, name: &str) -> String {
+        let base = if name.trim().is_empty() {
+            "场景"
+        } else {
+            name.trim()
+        };
+        if !self.scenes.iter().any(|s| s.name == base) {
+            return base.to_string();
+        }
+        let mut n = 2;
+        loop {
+            let candidate = format!("{base}_{n}");
+            if !self.scenes.iter().any(|s| s.name == candidate) {
+                return candidate;
+            }
+            n += 1;
+        }
+    }
+
+    /// 改场景名（默认场景也能改名）。撞名不生效——调用方负责给用户提示。
+    pub(crate) fn rename_scene(&mut self, id: u64, name: &str, cx: &mut Context<Self>) {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        if self.scenes.iter().any(|s| s.id != id && s.name == name) {
+            return;
+        }
+        if let Some(scene) = self.scene_mut(id) {
+            scene.name = name;
+            cx.notify();
+        }
+    }
+
+    /// 删场景：**只删这个容器**，表留在工作集里。
+    pub(crate) fn delete_scene(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(pos) = self.scenes.iter().position(|s| s.id == id) else {
+            return;
+        };
+        if self.scenes[pos].is_default {
+            return; // 默认场景不可删
+        }
+        self.scenes.remove(pos);
+        self.scene_filter.retain(|s| *s != id);
+        self.picked_scenes.retain(|s| *s != id);
+        self.scene_seed_inputs.remove(&id);
+        cx.notify();
+    }
+
+    /// 把表加进场景（已在里面的跳过）。
+    pub(crate) fn add_tables_to_scene(
+        &mut self,
+        scene_id: u64,
+        tables: &[u64],
+        cx: &mut Context<Self>,
+    ) {
+        if self.scene(scene_id).is_none() {
+            return;
+        }
+        let valid: Vec<u64> = tables
+            .iter()
+            .copied()
+            .filter(|id| self.table(*id).is_some())
+            .collect();
+        if let Some(scene) = self.scene_mut(scene_id) {
+            for id in valid {
+                if !scene.tables.contains(&id) {
+                    scene.tables.push(id);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// 把一张表从场景里摘掉（表本身不动）。
+    pub(crate) fn remove_table_from_scene(
+        &mut self,
+        scene_id: u64,
+        table_id: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(scene) = self.scene_mut(scene_id) {
+            scene.tables.retain(|t| *t != table_id);
+            cx.notify();
+        }
+    }
+
+    /// 场景里有哪些表（名字，按加入顺序）。测试断言场景归属用。
+    #[cfg(test)]
+    pub(crate) fn scene_table_names(&self, scene_id: u64) -> Vec<String> {
+        let Some(scene) = self.scene(scene_id) else {
+            return Vec::new();
+        };
+        scene
+            .tables
+            .iter()
+            .filter_map(|id| self.table(*id))
+            .map(|t| t.config.table_name.clone())
+            .collect()
+    }
+
+    // ==================== 关系（逻辑派生，不落 FK） ====================
+
+    /// 给定一组表，扫出它们**之间**的引用关系。
+    ///
+    /// 真身在子表列的 `dependency` 上（单一权威）。父表不在这批里就不算——
+    /// 它在这批表上是无从生效的（生成时会退化成普通列）。
+    pub(crate) fn relations_among(&self, table_ids: &[u64]) -> Vec<ScenarioRelation> {
+        let mut out = Vec::new();
+        for id in table_ids {
+            let Some(table) = self.table(*id) else {
+                continue;
+            };
+            for column in &table.config.columns {
+                let Some(dep) = column.def.dependency.as_ref() else {
+                    continue;
+                };
+                let parent_in = self
+                    .table_by_name(&dep.ref_table)
+                    .map(|parent| table_ids.contains(&parent.id))
+                    .unwrap_or(false);
+                if !parent_in {
+                    continue;
+                }
+                out.push(ScenarioRelation {
+                    child_table: table.config.table_name.clone(),
+                    child_column: column.def.name.clone(),
+                    parent_table: dep.ref_table.clone(),
+                    parent_column: dep.ref_column.clone(),
+                });
+            }
+        }
+        out
+    }
+
+    /// 把一套场景模板装进工作集，并新建一个场景把它们串起来。
+    ///
+    /// 撞名口径：**同名表复用**（不新建），模板里的列整体覆盖那张表的列——
+    /// 模板是权威写法，想要旧定义的用户可以在另一个场景里保留它。
+    ///
+    /// 返回 `(场景 id, 新增表数)`；场景级 seed / locale 落到场景上，表级若有则落表上。
+    pub(crate) fn apply_scene_template(
+        &mut self,
+        template: ScenarioTemplate,
+        cx: &mut Context<Self>,
+    ) -> (u64, usize) {
+        let scene_seed = template.seed;
+        let scene_locale = Locale::from_tag(&template.locale);
+        let mut ids: Vec<u64> = Vec::new();
+        let mut added = 0usize;
+
+        for table in &template.tables {
+            let columns: Vec<MockColumnSpec> = table
+                .columns
+                .iter()
+                .enumerate()
+                .map(|(ix, def)| MockColumnSpec {
+                    id: ix as u64 + 1,
+                    def: def.clone(),
+                    confidence: "high".to_string(),
+                    sample_value: String::new(),
+                    user_generator: None,
+                })
+                .collect();
+            let options = MockRunOptions {
+                rows: table.row_count,
+                seed: table.seed,
+                locale: table.locale.clone().unwrap_or_else(|| scene_locale.clone()),
+            };
+            match self
+                .table_by_name(&table.name)
+                .map(|existing| existing.id)
+            {
+                // 复用同名表：列与选项整体覆盖，结果作废（临时表还是上一套的）
+                Some(id) => {
+                    if let Some(entry) = self.table_mut(id) {
+                        entry.config.columns = columns;
+                        entry.config.options = options;
+                        entry.run = None;
+                        entry.error = None;
+                    }
+                    ids.push(id);
+                }
+                None => {
+                    let config = MockTableConfig {
+                        table_name: self.free_table_name(&table.name),
+                        columns,
+                        options,
+                    };
+                    ids.push(self.push_table(config));
+                    added += 1;
+                }
+            }
+        }
+
+        let scene_id = self.create_scene(&template.name, ids.clone(), cx);
+        if let Some(scene) = self.scene_mut(scene_id) {
+            scene.seed = scene_seed;
+            scene.locale = scene_locale.clone();
+        }
+        self.current = ids.first().copied().or(self.current);
+        // 应用模板只往工作集里放表，不生成：回执要说清放了几张、下一步是生成
+        self.outcome = Some(format!(
+            "已按「{}」加入 {} 张表：确认后再点生成",
+            template.name,
+            ids.len()
+        ));
+        self.error = None;
+        (scene_id, added)
+    }
+
+    /// 场景里「引用指向场景外」的关系说明（加表 / 生成前的提醒用）。
+    pub(crate) fn scene_dangling(&self, scene_id: u64) -> Vec<String> {
+        let Some(scene) = self.scene(scene_id) else {
+            return Vec::new();
+        };
+        let names: Vec<String> = scene
+            .tables
+            .iter()
+            .filter_map(|id| self.table(*id))
+            .map(|t| t.config.table_name.clone())
+            .collect();
+        let mut out = Vec::new();
+        for id in &scene.tables {
+            let Some(table) = self.table(*id) else {
+                continue;
+            };
+            for column in &table.config.columns {
+                let Some(dep) = column.def.dependency.as_ref() else {
+                    continue;
+                };
+                if !names.contains(&dep.ref_table) {
+                    out.push(format!(
+                        "{}.{} → {}（不在本场景）",
+                        table.config.table_name, column.def.name, dep.ref_table
+                    ));
+                }
+            }
+        }
+        out
+    }
+}
