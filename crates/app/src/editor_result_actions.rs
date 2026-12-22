@@ -1187,14 +1187,43 @@ impl EditorResultHost {
         self.panel
             .update(cx, |panel, cx| panel.set_notice(Some("分析中…".to_string()), cx));
 
+        // 【S9】挂既有任务层（`shared::task`）：宿主同时只跑一条分析——
+        // 结果按原槽位回挂，两条抢同一槽位没有意义，所以新发起先取消旧的那条。
+        if let Some(previous) = self.analysis_task.take() {
+            previous.cancel();
+        }
+        let task = shared::task::TaskHandle::new();
+        let task_id = task.id();
+        self.analysis_task = Some(task.clone());
+        self.panel.update(cx, |panel, cx| {
+            panel.set_notice(Some(format!("分析中…（任务 {task_id}）")), cx)
+        });
+
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let outcome = executor
-                .spawn(async move { crate::editor_result_analysis::run(&request) })
+                .spawn(async move { crate::editor_result_analysis::run(&request, &task) })
                 .await;
             let _ = this.update(cx, |host, cx| host.analysis_done(document, sql, outcome, cx));
         })
         .detach();
+    }
+
+    /// 【S9】取消正在跑的那条分析（阶段之间生效，见 `editor_result_analysis` 文件头）。
+    ///
+    /// 返回是否真有一条在跑：没有在跑就不假装取消了什么。
+    pub fn cancel_analysis(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(task) = self.analysis_task.take() else {
+            return false;
+        };
+        if task.state().is_terminal() {
+            return false;
+        }
+        task.cancel();
+        self.panel.update(cx, |panel, cx| {
+            panel.set_notice(Some("分析已取消".to_string()), cx)
+        });
+        true
     }
 
     /// 分析回执落新集（后台线程回来调；`document` / `sql` 是发起时的那一份）。
@@ -1205,6 +1234,12 @@ impl EditorResultHost {
         outcome: Result<AnalysisOutcome, String>,
         cx: &mut Context<Self>,
     ) {
+        // 【S9】收尾：字段里那条已到终态就清掉（期间又发起新任务时字段是新句柄，不动它）
+        if let Some(task) = &self.analysis_task
+            && task.state().is_terminal()
+        {
+            self.analysis_task = None;
+        }
         match outcome {
             Ok(outcome) => {
                 let rows = outcome.table.rows().len();
@@ -1240,7 +1275,13 @@ impl EditorResultHost {
             }
             Err(message) => {
                 self.panel.update(cx, |panel, cx| {
-                    panel.set_notice(Some(format!("分析失败：{message}")), cx)
+                    // 取消不是失败：两句话分开说，用户才分得清是自己叫停还是出错了
+                    let text = if message == "已取消" {
+                        "分析已取消".to_string()
+                    } else {
+                        format!("分析失败：{message}")
+                    };
+                    panel.set_notice(Some(text), cx)
                 });
             }
         }

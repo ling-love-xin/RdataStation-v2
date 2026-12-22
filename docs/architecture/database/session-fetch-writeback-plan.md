@@ -531,7 +531,7 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 
 | # | 问题 | 要解决什么 | 现状（代码） | 处理 | 状态 |
 |---|---|---|---|---|---|
-| S9 | `rds_tmp` 的"全量" | 取全量要能跑很久而不卡编辑器：可看进度、可取消、失败时已抓的行不动 | 口径已定"全量 = 源库那条 SQL 的全部行"（§7 #7），但 `run_analysis` 仍是同步调用、不检查 `has_more`、不先续取（`editor_result_actions.rs:1154`）；没有任何任务模型 | 单开任务化路线：任务 id / 阶段 / 进度 / 可取消 / 任务窗口；只有源库档需要，分析档 DuckDB 一次给全部 | 已拍板，未排刀 |
+| S9 | `rds_tmp` 的"全量" | 取全量要能跑很久而不卡编辑器：可看进度、可取消、失败时已抓的行不动 | 口径已定"全量 = 源库那条 SQL 的全部行"（§7 #7）。**任务层已存在**（`shared/src/task.rs`，D11 那套：`TaskHandle` / `TaskState` / `TaskProgress` / `CancelToken` / `AwaitInput`，`persist_jobs` 与 insight 取样已接），**本项目侧未接**：`run_analysis`（`editor_result_actions.rs`）走 `background_executor` + `detach`，没有句柄、没有阶段、没有取消 | **分两刀，都接既有任务层，不另起一套**：①**S9a ✅ 2026-12-22**——`editor_result_analysis::run` 收 `&TaskHandle`，两阶段「桥接 / 执行」各写 `Running`，收尾 `Done` / `Cancelled` / `Failed`；`EditorResultHost.analysis_task` 挂句柄（一宿主一条，新发起先取消旧的），`cancel_analysis()` 提供取消入口，取消文案与失败分开；②**S9c 待做**——源库档 `has_more` 时走「源库那條 SQL 全量取数 → 灌 `rds_tmp`」的独立任务（分段 + 预算闸门 + 取消清理半成品），**`rds_tmp` 全量 = 源库 SQL 全部行**，不是已抓行 | 已拍板；S9a 已落地 |
 | S9b | 分析档白搬 | 加速 / 联邦结果不该"回 Rust 显示"再"桥接回 DuckDB"走两趟 | 已修（K10c）：分析 SQL 直接 `CREATE TABLE … AS`（`AnalysisSession::run_into_temp_table`），回执只带表名 / 列 / 行数，结果集 `adopt` 表名（`result_set::create_from_sql` + `editor_ports::sql::spilled_table`） | ✅ 已落地 |
 
 ### 9.4 表现层（S10）
@@ -546,7 +546,7 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 2. **K10a + S5（S4 + 估算）**——同一处代码，一起改；✅ 2026-12-22 已落地；
 3. **K10b / K10c（S8 / S9b）**——分析桥接保真与零搬运，同一批；✅ 2026-12-22 已落地；S8b（落表侧同口径预检）同日补刀完成；
 4. ~~**S6 → S7**——先有字节预算，再放宽份数；~~ **S6 已作废（不做全局字节预算）**，S7 直接落地：20 份 + 提醒，一份都不删；✅ 2026-12-22；
-5. **S9 任务化**——依赖前面口径稳定（S10 已落地：✅ 2026-12-22，标题栏只剩源库 / 分析）。
+5. **S9 任务化**——依赖前面口径稳定（S10 已落地：✅ 2026-12-22，标题栏只剩源库 / 分析）。接 `shared/src/task.rs` 既有任务层：**S9a 已落地**（`run_analysis` 挂句柄 + 两阶段 + 取消，✅ 2026-12-22）；**S9c 是最后一刀**（源库档全量取数任务：`rds_tmp` 全量 = 源库 SQL 全部行）。
 
 ### 9.6 本组之外的欠账（不在本节展开）
 

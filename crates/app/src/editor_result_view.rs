@@ -307,6 +307,12 @@ pub struct EditorResultHost {
     /// 读它的地方只有两处：`resync` 灌 `loading_more`（面板据此置灰两钮 + 摆转圈）、
     /// `flush_actions` 之后的即时置位（回执落地前界面上要立刻有反应）。
     pub(crate) fetching: Rc<RefCell<HashSet<DocumentId>>>,
+    /// 【S9】正在跑的那条「分析」（`shared::task` 既有任务层的句柄）。
+    ///
+    /// 一个宿主同时只跑一条：分析回执按原槽位回挂，两条抢同一槽位没有意义；新发起会先取消旧的
+    /// （见 `run_analysis`）。句柄只用于**观测与取消**，不参与执行——执行仍是
+    /// `background_executor` + `cx.spawn`（D11「只换状态层，不动执行机制」）。
+    pub(crate) analysis_task: Option<shared::task::TaskHandle>,
 }
 
 impl EditorResultHost {
@@ -622,6 +628,7 @@ impl EditorResultHost {
             export_dir: None,
             reveal_object: None,
             fetching: Rc::new(RefCell::new(HashSet::new())),
+            analysis_task: None,
         }
     }
 
