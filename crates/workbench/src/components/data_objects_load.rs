@@ -407,19 +407,34 @@ pub fn deregister_attach_source(shared: &Shared, alias: &str, cx: &mut App) {
 
 /// 删掉一张表层临时表（结果集 `result:` / 载入副本 `load:`）：DROP `rds_tmp` + 销登记。
 ///
+/// 记录驱动之后**两边都要清**：只 DROP 不销登记，面板会留一行"未加载"（用户以为没删掉）；
+/// 只销登记不 DROP，表会变成没人认识的孤儿。表本来就不在（重启后）也照样销登记——
+/// 这条动作的语义是"这张表我不要了"，不是"删这个库对象"。
+///
 /// 只覆盖进程级临时表；项目分析库里的持久表（`persistent:` / `project:` / `asset:`）
 /// 不在这条路径上，后端包装未接前不开放删除。
 pub fn drop_temp_source(shared: &Shared, name: &str, cx: &mut App) {
     let outcome = engine::duckdb::instance::current()
         .map(|instance| instance.drop_temp(name))
         .unwrap_or(Ok(false));
+    // 记录只在项目库里有；没项目就没有记录要销
+    let dropped_record = shared
+        .project_root()
+        .and_then(|project| {
+            engine::persistence::analysis_table_sources::open_in_project(&project).ok()
+        })
+        .map(|conn| {
+            engine::persistence::analysis_table_sources::delete(&conn, name).unwrap_or(false)
+        })
+        .unwrap_or(false);
+    let dropped = matches!(outcome, Ok(true));
     match outcome {
-        Ok(true) => {
+        Err(reason) if !dropped_record => shared.say_error(format!("删除失败：{reason}"), cx),
+        _ if dropped || dropped_record => {
             refresh(shared, cx);
             shared.say(format!("已删除临时表 {name}"), cx);
         }
-        Ok(false) => shared.say_error(format!("{name} 已不存在"), cx),
-        Err(reason) => shared.say_error(format!("删除失败：{reason}"), cx),
+        _ => shared.say_error(format!("{name} 已不存在"), cx),
     }
 }
 
@@ -434,6 +449,65 @@ pub fn truncate_temp_source(shared: &Shared, name: &str, cx: &mut App) {
             shared.say(format!("已清空临时表 {name}"), cx);
         }
         Err(reason) => shared.say_error(format!("清空失败：{reason}"), cx),
+    }
+}
+
+/// 按配方重新加载一张表层临时表（重启后表没了，记录还在时唯一的路）。
+///
+/// 顺序与落表一致：先建表、再写记录。失败**不删记录**——配方是用户资产，
+/// 只把失败原话写进 `last_error`（面板行的副标题会显示"加载失败 · 原因"）。
+///
+/// 表名用记录里的裸名（`create_from_sql_named`）：配方里能被改的只有表名，
+/// 库里的表必须跟着它走；撞名按覆盖，残留旧表由引擎侧先 `DROP TABLE IF EXISTS`。
+pub fn reload_table_source(shared: &Shared, name: &str, cx: &mut App) {
+    let Some(project) = shared.project_root() else {
+        shared.say_error("还没有打开项目：表源登记在项目库里".to_string(), cx);
+        return;
+    };
+    let record = engine::persistence::analysis_table_sources::list_in_project(&project)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|row| row.table_name == name);
+    let Some(record) = record else {
+        shared.say_error(format!("{name} 没有登记过，无法重建"), cx);
+        return;
+    };
+    let outcome = (|| {
+        let instance = engine::duckdb::instance::instance()
+            .map_err(|reason| format!("分析实例起不来：{reason}"))?;
+        // 重载会话：与面板其余动作同一 owner，会话级状态（已挂的源、search_path）保持一致
+        let session = instance
+            .ensure_session(
+                engine::duckdb::federation::attach_mount::DATA_OBJECTS_OWNER,
+                "表源重载",
+            )
+            .map_err(|reason| format!("重载会话开不起来：{reason}"))?;
+        let handle = engine::analysis::kernel::SessionHandle::Instance {
+            session,
+            label: "表源重载",
+        };
+        engine::analysis::result_set::create_from_sql_named(
+            &handle,
+            &record.sql_text,
+            &record.table_name,
+        )
+        .map_err(|reason| format!("重新加载失败：{reason}"))?;
+        Ok::<(), String>(())
+    })();
+    if let Ok(conn) = engine::persistence::analysis_table_sources::open_in_project(&project) {
+        let _ = match &outcome {
+            Ok(()) => engine::persistence::analysis_table_sources::set_error(&conn, name, None),
+            Err(reason) => {
+                engine::persistence::analysis_table_sources::set_error(&conn, name, Some(reason))
+            }
+        };
+    }
+    match outcome {
+        Ok(()) => {
+            refresh(shared, cx);
+            shared.say(format!("已按配方重新加载 {name}"), cx);
+        }
+        Err(reason) => shared.say_error(reason, cx),
     }
 }
 
@@ -474,6 +548,15 @@ pub fn open_rename_temp_dialog(
             match outcome {
                 Ok(new_name) => {
                     *error_slot.borrow_mut() = None;
+                    // 记录驱动的表名同步换（配方不动）：只 DROP/ALTER 不换登记，
+                    // 面板会按旧名列出"未加载"，而库里已经是新名了
+                    if let Some(project) = shared.project_root()
+                        && let Ok(conn) = engine::persistence::analysis_table_sources::open_in_project(&project)
+                    {
+                        let _ = engine::persistence::analysis_table_sources::rename(
+                            &conn, &current, &new_name,
+                        );
+                    }
                     shared.say(format!("已把临时表改成 {new_name}"), cx);
                     refresh(&shared, cx);
                     true

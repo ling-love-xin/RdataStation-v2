@@ -409,9 +409,6 @@ pub struct Collected {
     pub tables_error: Option<String>,
     /// 有没有打开项目（决定 `analysis_tables` 能不能当「表在不在」的判据）
     pub project_open: bool,
-    pub result_sets: Vec<String>,
-    /// 「载入内存」的源表副本（`tmp_l_*`，会话级；铁律第 12/35 条）
-    pub loaded_tables: Vec<String>,
     /// 进程单例里加载进来的文件（视图与库文件都算）：`(别名, 原路径)`。
     /// 来源是 engine 的文件索引（不是面板自记的一份）；视图不物化，所以只记名字与出处。
     pub loaded_files: Vec<(String, String)>,
@@ -447,6 +444,11 @@ pub struct Collected {
     /// 的子树直接内联，**列跟着对象一起下来**（`duckdb_columns()` 同一次 collect 读完）。
     pub catalog_objects:
         std::collections::BTreeMap<String, Vec<engine::duckdb::catalog::CatalogObject>>,
+    /// 表段的**记录驱动**名单（`analysis_table_sources`）：一行一张临时表的配方。
+    ///
+    /// 「表在不在」由 `catalog_objects`（`memory.rds_tmp`）判，不在这一份里——两份各管一件事：
+    /// 名单归登记、三态归实例事实。
+    pub table_sources: Vec<engine::persistence::analysis_table_sources::TableSourceRow>,
     /// 上次挂载失败的原话（登记行 id → 原因）：源层图标第三态（红）用它。
     pub mount_failures: Vec<(String, String)>,
 }
@@ -460,8 +462,7 @@ impl Collected {
             tables_error: None,
             // 没开项目：`analysis_tables` 不是权威全集，别拿它判失效
             project_open: false,
-            result_sets: Vec::new(),
-            loaded_tables: Vec::new(),
+            table_sources: Vec::new(),
             loaded_files: Vec::new(),
             assets: Vec::new(),
             session_sources: Vec::new(),
@@ -645,31 +646,54 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
         });
     }
 
-    for name in &collected.result_sets {
+    // 表段：**一条登记一行**，表在不在决定三态（与源段同一套图标三态口径）。
+    //
+    // `mounted` 用「`memory.rds_tmp` 里此刻有没有这张表」——它决定①图标亮不亮、
+    // ②拖拽 / 引用类动作开不开放（表都不在，插进 SQL 也跑不通）。记录还在、表没了是
+    // **合法状态**（重启即如此），行上写明"未加载"，右键「重新加载」按配方重跑。
+    let present = |name: &str| {
+        collected
+            .catalog_objects
+            .get(engine::analysis::materialize::MATERIALIZE_CATALOG)
+            .is_some_and(|objects| {
+                objects.iter().any(|object| {
+                    object.schema == engine::duckdb::temp_table::temp_schema::SHARED_TEMP_SCHEMA
+                        && object.name == name
+                })
+            })
+    };
+    for row in &collected.table_sources {
+        let loaded = present(&row.table_name);
+        let prefix = match row.kind {
+            engine::persistence::analysis_table_sources::TableSourceKind::Result => "result",
+            engine::persistence::analysis_table_sources::TableSourceKind::Load => "load",
+        };
+        let note = if !loaded {
+            // 未加载优先说"怎么回来"，不再展示注释——注释是对的，但用户现在更想知道表去哪了
+            match &row.last_error {
+                Some(reason) => format!("加载失败 · {reason}"),
+                None => "未加载 · 右键重新加载".to_string(),
+            }
+        } else if row.comment.trim().is_empty() {
+            match row.kind {
+                engine::persistence::analysis_table_sources::TableSourceKind::Result => {
+                    "结果集临时表".to_string()
+                }
+                engine::persistence::analysis_table_sources::TableSourceKind::Load => {
+                    "源表副本 · 载入内存".to_string()
+                }
+            }
+        } else {
+            row.comment.clone()
+        };
         out.push(Object {
-            key: format!("result:{name}"),
-            name: name.clone(),
-            note: "结果集临时表".to_string(),
+            key: format!("{prefix}:{}", row.table_name),
+            name: row.table_name.clone(),
+            note,
             group: Group::Table,
-            pill: "结果集",
-            mounted: true,
-            sql_ref: Some(sql_ident(name)),
-            asset_schema: None,
-        });
-    }
-
-    // 「载入内存」的源表副本（铁律第 12/35 条）：与结果集同段、同寿命档，
-    // 但小标写「载入」——它**不是查询产物**，是用户显式要的一份源表副本；
-    // 也因此不开放「升级为资产」（第 11 条只给 `tmp_q_`）。
-    for name in &collected.loaded_tables {
-        out.push(Object {
-            key: format!("load:{name}"),
-            name: name.clone(),
-            note: "源表副本 · 载入内存".to_string(),
-            group: Group::Table,
-            pill: "载入",
-            mounted: true,
-            sql_ref: Some(sql_ident(name)),
+            pill: row.kind.pill(),
+            mounted: loaded,
+            sql_ref: Some(sql_ident(&row.table_name)),
             asset_schema: None,
         });
     }
@@ -909,13 +933,14 @@ fn assemble_node(object: Object, collected: &Collected) -> Node {
     // 未落表的查询产物根本不进这一段，所以这里出现的对象一律是已加载的。
     if object.group == Group::Table {
         let name = object.name.clone();
+        let mounted = object.mounted;
         let columns = column_nodes(
             engine::analysis::materialize::MATERIALIZE_CATALOG,
             engine::duckdb::temp_table::temp_schema::SHARED_TEMP_SCHEMA,
             &[name.as_str()],
             &object.key,
             Group::Table,
-            true,
+            mounted,
             collected,
         );
         return Node::leaf(object, kind, columns);
@@ -1868,8 +1893,20 @@ pub fn collect(shared: &Shared) -> Collected {
             Ok(objects) => (objects, None),
             Err(error) => (Vec::new(), Some(error)),
         };
-    let result_sets = engine::analysis::result_set::list_result_sets().unwrap_or_default();
-    let loaded_tables = engine::analysis::result_set::list_loaded_tables().unwrap_or_default();
+    // 表段 = **记录驱动**（`analysis_table_sources`：一行一张临时表的配方，2026-12-23 拍板）。
+    //
+    // 为什么不再用 `list_result_sets()` / `list_loaded_tables()` 当名单：
+    // 那两个函数只认"库里有这个名字"，于是①手写 SQL 跑出的匿名产物也会混进表层；
+    // ②重启后表没了，名单跟着空，用户连"我这张表是怎么来的"都看不到。记录驱动正好反过来：
+    // 名单由登记决定，**表在不在**只用于三态（已加载 / 未加载 / 上次失败），
+    // 未加载的行右键「重新加载」就能按配方重跑。
+    let table_sources = project
+        .as_ref()
+        .map(|p| {
+            engine::persistence::analysis_table_sources::list_in_project(&p.root)
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
     // 联邦源：直接读**分析实例上的会话**（2026-11-26 单实例收口）。
     //
     // 以前读 `federation::session::owners()` 那份门面缓存，但它已经没有生产写入通道
@@ -1970,8 +2007,7 @@ pub fn collect(shared: &Shared) -> Collected {
         analysis_tables,
         tables_error,
         project_open,
-        result_sets,
-        loaded_tables,
+        table_sources,
         loaded_files: engine::duckdb::file_view::file_entries(),
         assets: Vec::new(),
         session_sources,
@@ -2106,8 +2142,16 @@ mod tests {
         assert_eq!(file_source_schema("conn:C_1"), None);
     }
 
-    fn registered_row(id: &str, name: &str, conn: Option<&str>, alias: &str) -> AnalysisSourceRow {
-        AnalysisSourceRow {
+    /// 表段一条登记（测试构造用；产品侧由 `analysis_table_sources::list` 产出）。
+    fn table_source_row(
+        name: &str,
+        kind: engine::persistence::analysis_table_sources::TableSourceKind,
+        sql: &str,
+    ) -> engine::persistence::analysis_table_sources::TableSourceRow {
+        engine::persistence::analysis_table_sources::TableSourceRow::new(name, "", kind, sql)
+    }
+
+    fn registered_row(id: &str, name: &str, conn: Option<&str>, alias: &str) -> AnalysisSourceRow {        AnalysisSourceRow {
             id: id.to_string(),
             name: name.to_string(),
             kind: AnalysisSourceKind::Conn,
@@ -2140,8 +2184,18 @@ mod tests {
             tables_error: None,
             // sample 代表「项目开着」的常态：`analysis_tables` 是权威全集
             project_open: true,
-            result_sets: vec!["tmp_q_结果_3".into()],
-            loaded_tables: vec!["tmp_l_orders_shop_20261124120000_ab12cd34".into()],
+            table_sources: vec![
+                table_source_row(
+                    "tmp_q_结果_3",
+                    engine::persistence::analysis_table_sources::TableSourceKind::Result,
+                    "SELECT * FROM shop.orders",
+                ),
+                table_source_row(
+                    "tmp_l_orders_shop_20261124120000_ab12cd34",
+                    engine::persistence::analysis_table_sources::TableSourceKind::Load,
+                    "SELECT * FROM shop.orders",
+                ),
+            ],
             loaded_files: vec![
                 ("f_sales".into(), "D:/数据/sales_2026q1.csv".into()),
                 ("f_warehouse".into(), "D:/数据/warehouse.duckdb".into()),
@@ -2254,7 +2308,36 @@ mod tests {
                         columns: Vec::new(),
                     },
                 ],
-            )]),
+            ),
+            // 表段的两张临时表此刻都真在 `memory.rds_tmp` 里（三态里的"已加载"）
+            (
+                engine::analysis::materialize::MATERIALIZE_CATALOG.to_string(),
+                vec![
+                    engine::duckdb::catalog::CatalogObject {
+                        schema: engine::duckdb::temp_table::temp_schema::SHARED_TEMP_SCHEMA.into(),
+                        name: "tmp_q_结果_3".into(),
+                        kind: engine::duckdb::catalog::CatalogObjectKind::Table,
+                        comment: None,
+                        estimated_size: None,
+                        column_count: 0,
+                        sql: None,
+                        temporary: true,
+                        columns: Vec::new(),
+                    },
+                    engine::duckdb::catalog::CatalogObject {
+                        schema: engine::duckdb::temp_table::temp_schema::SHARED_TEMP_SCHEMA.into(),
+                        name: "tmp_l_orders_shop_20261124120000_ab12cd34".into(),
+                        kind: engine::duckdb::catalog::CatalogObjectKind::Table,
+                        comment: None,
+                        estimated_size: None,
+                        column_count: 0,
+                        sql: None,
+                        temporary: true,
+                        columns: Vec::new(),
+                    },
+                ],
+            ),
+        ]),
             mount_failures: Vec::new(),
         }
     }
@@ -2387,7 +2470,11 @@ mod tests {
             at("main", "res_订单明细_20261115103000"),
             at("rds_archive", "arp_客户画像_v2"),
         ];
-        c.result_sets = vec!["tmp_q_1".into()];
+        c.table_sources = vec![table_source_row(
+            "tmp_q_1",
+            engine::persistence::analysis_table_sources::TableSourceKind::Result,
+            "SELECT 1",
+        )];
         c.assets.push(AssetRow {
             name: "客户画像".into(),
             version: 2,
@@ -2747,7 +2834,11 @@ mod tests {
             resource_id: "arp_orders".into(),
             analytics_table: None,
         }];
-        c.result_sets = vec!["orders".into()];
+        c.table_sources = vec![table_source_row(
+            "orders",
+            engine::persistence::analysis_table_sources::TableSourceKind::Result,
+            "SELECT * FROM shop.orders",
+        )];
         let rows = objects(&c);
         let mut keys: Vec<&str> = rows.iter().map(|o| o.key.as_str()).collect();
         // 同名分析库表在 `analytics` 节点下（平铺清单里只剩结果集）；两处合起来也不许撞身份
@@ -2758,6 +2849,74 @@ mod tests {
         assert!(keys.contains(&"result:orders"));
         let unique: std::collections::BTreeSet<&str> = keys.iter().copied().collect();
         assert_eq!(unique.len(), keys.len(), "身份必须全局唯一");
+    }
+
+    /// 表段三态：表在 → 亮；表不在 → 未加载（暗）；上次失败 → 副标题带原话。
+    /// 记录驱动之后"重启就空"是常态，三态必须让用户一眼看出"表没了、配方还在"。
+    #[test]
+    fn table_sources_show_three_states() {
+        let mut c = sample();
+        c.table_sources = vec![
+            table_source_row(
+                "tmp_q_在",
+                engine::persistence::analysis_table_sources::TableSourceKind::Result,
+                "SELECT 1",
+            ),
+            table_source_row(
+                "tmp_q_不在",
+                engine::persistence::analysis_table_sources::TableSourceKind::Result,
+                "SELECT 2",
+            ),
+            table_source_row(
+                "tmp_q_失败",
+                engine::persistence::analysis_table_sources::TableSourceKind::Load,
+                "SELECT 3",
+            ),
+        ];
+        c.catalog_objects.insert(
+            engine::analysis::materialize::MATERIALIZE_CATALOG.to_string(),
+            vec![engine::duckdb::catalog::CatalogObject {
+                schema: engine::duckdb::temp_table::temp_schema::SHARED_TEMP_SCHEMA.into(),
+                name: "tmp_q_在".into(),
+                kind: engine::duckdb::catalog::CatalogObjectKind::Table,
+                comment: None,
+                estimated_size: None,
+                column_count: 0,
+                sql: None,
+                temporary: true,
+                columns: Vec::new(),
+            }],
+        );
+        c.table_sources[2].last_error = Some("配方里的源没挂上".to_string());
+
+        let rows = objects(&c);
+        let by = |name: &str| {
+            rows.iter()
+                .find(|row| row.key == format!("result:{name}") || row.key == format!("load:{name}"))
+                .cloned()
+                .expect("表段行")
+        };
+
+        let loaded = by("tmp_q_在");
+        assert!(loaded.mounted, "表在 `memory.rds_tmp` 里就是亮的");
+        assert_eq!(loaded.pill_text(), "结果集");
+
+        let missing = by("tmp_q_不在");
+        assert!(!missing.mounted, "表不在：图标暗、引用类动作不开放");
+        assert!(
+            missing.note.contains("未加载") && missing.note.contains("重新加载"),
+            "副标题要告诉用户怎么回来：{}",
+            missing.note
+        );
+
+        let failed = by("tmp_q_失败");
+        assert!(!failed.mounted);
+        assert!(
+            failed.note.contains("加载失败") && failed.note.contains("配方里的源没挂上"),
+            "失败要带原话：{}",
+            failed.note
+        );
+        assert_eq!(failed.pill_text(), "载入");
     }
 
     /// 「载入内存」的表进表段：小标「载入」、会话级、**不给升级为资产**（铁律第 11/35 条）。
@@ -3079,7 +3238,11 @@ mod tests {
         );
 
         // 表段：`rds_tmp` 里的结果集（`memory` 库）同样挂列
-        c.result_sets = vec!["tmp_q_7".into()];
+        c.table_sources = vec![table_source_row(
+            "tmp_q_7",
+            engine::persistence::analysis_table_sources::TableSourceKind::Result,
+            "SELECT 7",
+        )];
         c.catalog_objects.insert(
             engine::analysis::materialize::MATERIALIZE_CATALOG.to_string(),
             vec![engine::duckdb::catalog::CatalogObject {

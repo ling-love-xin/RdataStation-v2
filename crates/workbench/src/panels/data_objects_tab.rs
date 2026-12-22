@@ -660,11 +660,33 @@ impl DataObjectsTab {
 
             // 表层临时表（结果集 `result:` / 载入副本 `load:`）：删除走 `instance.drop_temp`，
             // 清空走 `instance.truncate_temp`，重命名走 `instance.rename_temp`（登记册同步换名）。
-            if let Some(table) = obj
-                .key
-                .strip_prefix("result:")
-                .or_else(|| obj.key.strip_prefix("load:"))
-                .map(str::to_string)
+            //
+            // 记录驱动之后：「重新加载」按登记里的配方重跑（表不在时的唯一出路）；
+            // 清空 / 重命名只对**表真在**的行开放（表都不在，清什么、改什么）。
+            if !is_column
+                && let Some(table) = obj
+                    .key
+                    .strip_prefix("result:")
+                    .or_else(|| obj.key.strip_prefix("load:"))
+                    .map(str::to_string)
+            {
+                let s = shared.clone();
+                let tname = table.clone();
+                menu = menu.item(PopupMenuItem::new(tr("重新加载")).on_click(
+                    move |_, _, cx| {
+                        crate::components::data_objects_load::reload_table_source(
+                            &s, &tname, cx,
+                        );
+                    },
+                ));
+            }
+            if !is_column
+                && obj.mounted
+                && let Some(table) = obj
+                    .key
+                    .strip_prefix("result:")
+                    .or_else(|| obj.key.strip_prefix("load:"))
+                    .map(str::to_string)
             {
                 let s = shared.clone();
                 let tname = table.clone();

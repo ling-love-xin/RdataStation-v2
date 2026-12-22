@@ -120,7 +120,29 @@ pub fn create_from_sql(
     }
 }
 
-/// **结果集 → 本地表（Arrow 直灌；类型以驱动声明为准）**
+/// 同 [`create_from_sql`]，但**表名由用户确认**（数据对象面板表层：结果集 / 载入副本）。
+///
+/// 表层是记录驱动的：`analysis_table_sources.table_name` 是配方里唯一允许多次改动的那一列，
+/// 库里的表名必须与它逐字一致，否则「改名联动」「删记录 = DROP 表」都会对不上。
+/// 撞名按覆盖语义（见 [`Instance::run_into_temp_table_named`]）。
+///
+/// [`Instance::run_into_temp_table_named`]: crate::duckdb::instance::DuckDbInstance::run_into_temp_table_named
+pub fn create_from_sql_named(
+    handle: &SessionHandle,
+    sql: &str,
+    name: &str,
+) -> Result<crate::duckdb::instance::CreatedTempTable, CoreError> {
+    match handle {
+        SessionHandle::None => Err(invalid(
+            "分析档没有 DuckDB 会话：结果无处落表（句柄拿错了）".to_string(),
+        )),
+        SessionHandle::Instance { session, .. } => {
+            session.run_into_temp_table_named(sql, name)
+        }
+    }
+}
+
+
 ///
 /// 与 [`materialize_rows`] 的分工：那条把每格转成文本（列类型由 `infer_type` 猜，数值列常落
 /// `VARCHAR`，二次分析里的 `sum()` / 比较直接失效）；这条按 `CellValue` 的族推 **Arrow 列类型**

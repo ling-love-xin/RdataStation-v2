@@ -1705,6 +1705,38 @@ impl AnalysisSession {
             crate::duckdb::TempTableSource::Query,
             description,
         );
+        self.ctas_into_temp_table(table, sql, description)
+    }
+
+    /// 同 [`Self::run_into_temp_table`]，但**表名由用户给**（数据对象面板表层）：
+    /// 结果集 / 载入副本进 `memory.rds_tmp` 后，挤在 SQL 里的名字就是用户确认过的那个裸名，
+    /// 不能再挂时间戳与随机尾——否则每次重载都换名字，配方（记录）与库里的表永远对不上。
+    ///
+    /// 撞名按**覆盖**语义（先 `DROP TABLE IF EXISTS`）：记录驱动的表层不做"收养"，
+    /// 同名 = 同一张表，重载就是把旧表换掉。
+    pub fn run_into_temp_table_named(
+        &self,
+        sql: &str,
+        name: &str,
+    ) -> Result<CreatedTempTable, CoreError> {
+        let target = crate::duckdb::temp_table::qualified(name);
+        // 覆盖：残留旧表会让 `CREATE TABLE` 撞名
+        if let Err(error) = self.run(&format!("DROP TABLE IF EXISTS {target}")) {
+            return Err(common_error(format!("清旧表失败（{name}）：{error}")));
+        }
+        self.ctas_into_temp_table(name.to_string(), sql, name)
+    }
+
+    /// `CREATE TABLE target AS sql` + 行数 / 列 / 类型，末尾登记。
+    ///
+    /// `table` 是**裸名**（登记表与 `CreatedTempTable` 都以裸名认领），`target` 由此处按
+    /// `memory.rds_tmp` 拼；`description` 只用于报错原话。
+    fn ctas_into_temp_table(
+        &self,
+        table: String,
+        sql: &str,
+        description: &str,
+    ) -> Result<CreatedTempTable, CoreError> {
         let target = crate::duckdb::temp_table::qualified(&table);
         if let Err(error) = self.run(&format!("CREATE TABLE {target} AS {sql}")) {
             // CTAS 在失败时是否留半成品随版本变：幂等收一次，别留空壳表
@@ -2940,6 +2972,36 @@ mod tests {
             "空闲时不该还挂着上一句 SQL：{info:?}"
         );
         assert_eq!(info.queries, 1, "查询计数照旧");
+    }
+
+    /// 表层口径：表名由用户给，重载 = 同名覆盖，名字不许带时间戳尾。
+    #[test]
+    fn run_into_temp_table_named_keeps_the_user_name_and_overwrites() {
+        let instance = instance("t_named");
+        let session = instance.open_session("doc-named", "表层重载").expect("开会话");
+
+        let first = session
+            .run_into_temp_table_named("SELECT 1 AS n", "orders_副本")
+            .expect("建表");
+        assert_eq!(first.table, "orders_副本", "裸名就是用户确认的那个");
+        assert_eq!(first.rows, 1);
+        assert_eq!(first.columns, vec!["n".to_string()]);
+
+        // 同名再落一次：覆盖（不撞名、不留两张），行数是新配方的
+        let second = session
+            .run_into_temp_table_named("SELECT i AS n FROM range(1, 4) t(i)", "orders_副本")
+            .expect("覆盖建表");
+        assert_eq!(second.table, "orders_副本");
+        assert_eq!(second.rows, 3, "覆盖后是新配方的行数");
+
+        let count = session
+            .run(&format!(
+                "SELECT count(*) FROM {}",
+                crate::duckdb::temp_table::qualified(&second.table)
+            ))
+            .expect("回查");
+        let (_, _, rows) = count.into_parts();
+        assert_eq!(rows[0][0], shared::models::Value::Int(3));
     }
 
     /// K10c：一条 SQL 直接落成 Query 档临时表 ── 行留在库里，回执只带表名 / 列 / 行数。
