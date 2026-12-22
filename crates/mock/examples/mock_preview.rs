@@ -4,6 +4,18 @@
 //! cargo run -p rds-mock --example mock_preview
 //! ```
 //!
+//! **Windows 上直接 `cargo run --example` 会起不来**：example 没有嵌 application manifest，
+//! comctl32 仍是 v5，`Root` 里用到的 `TaskDialogIndirect` 找不到入口（`0xc0000139`，
+//! 弹窗文案「无法定位程序输入点」）。给本 crate 加 `build.rs` 嵌 manifest 会和 app 撞
+//! `CVT1100`（同一个 manifest 被两条链接命令各嵌一次），所以**只能在这一条命令上补**：
+//!
+//! ```sh
+//! cargo rustc -p rds-mock --example mock_preview -j 1 -- `
+//!   -C "link-arg=/MANIFESTINPUT:D:/RdataStation/Rds/RdataStation-v2/assets/windows/app.manifest" `
+//!   -C "link-arg=/MANIFEST:EMBED"
+//! Start-Process target\debug\examples\mock_preview.exe
+//! ```
+//!
 //! ## 它解决什么
 //!
 //! headless 窗口测试（`mock_view/tests.rs`）只能断言「不 panic、结构不回归」——
