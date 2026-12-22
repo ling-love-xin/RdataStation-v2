@@ -117,9 +117,8 @@ fn network_type_of_kind(kind: &str) -> &'static str {
 pub struct DataSourceService {
     global_db: &'static GlobalDatabaseManager,
     drivers: DriverService,
-    /// DuckDB Secret 目标库；`None` = 全局分析库（测试/多环境可注入）。
-    analysis_db: Option<std::path::PathBuf>,
-    /// Secret 落盘目录；`None` = `{system}/secrets`（引擎读的同一处，测试可注入）。
+    /// Secret 落盘目录；`None` = 按连接归属决定（项目 → `{项目}/.RSmeta/secrets/engine`，
+    /// 无项目 + `G_` → `{system}/secrets`；引擎读的同一处，测试可注入）。
     secret_dir: Option<std::path::PathBuf>,
 }
 
@@ -129,7 +128,6 @@ impl DataSourceService {
         Self {
             global_db,
             drivers: DriverService::new(global_db),
-            analysis_db: None,
             secret_dir: None,
         }
     }
@@ -144,12 +142,6 @@ impl DataSourceService {
         Ok(Self::new(db))
     }
 
-    /// 指定 DuckDB Secret 目标库（测试/多环境注入；不设则用全局分析库）。
-    pub fn with_analysis_db(mut self, path: impl Into<std::path::PathBuf>) -> Self {
-        self.analysis_db = Some(path.into());
-        self
-    }
-
     /// 指定 Secret 落盘目录（测试 / 多环境注入；不设则用 `{system}/secrets`）。
     ///
     /// 产品路径**不应**设置：分析引擎的 `secret_directory` 全进程一个值，
@@ -159,10 +151,10 @@ impl DataSourceService {
         self
     }
 
-    /// Secret 注册（能力门控）：有注入目录走注入目录，否则走系统级默认。
+    /// Secret 注册（能力门控）：有注入目录走注入目录，否则走作用域目录。
     fn register_secret(
         &self,
-        target: Option<&std::path::Path>,
+        scope: Option<super::secret_integration::SecretScope>,
         conn_id: &str,
         db_type: &str,
         url: &str,
@@ -172,18 +164,22 @@ impl DataSourceService {
                 dir, conn_id, db_type, url,
             ),
             None => super::secret_integration::ensure_secret_registered_gated(
-                target, conn_id, db_type, url,
+                scope, conn_id, db_type, url,
             ),
         }
     }
 
-    /// Secret 注销：有注入目录走注入目录，否则走系统级默认。
-    fn unregister_secret(&self, target: Option<&std::path::Path>, conn_id: &str) -> bool {
+    /// Secret 注销：有注入目录走注入目录，否则走作用域目录。
+    fn unregister_secret(
+        &self,
+        scope: Option<super::secret_integration::SecretScope>,
+        conn_id: &str,
+    ) -> bool {
         match self.secret_dir.as_deref() {
             Some(dir) => {
                 super::secret_integration::remove_connection_secret_in_dir(dir, conn_id)
             }
-            None => super::secret_integration::remove_connection_secret_at(target, conn_id),
+            None => super::secret_integration::remove_connection_secret_at(scope, conn_id),
         }
     }
 
@@ -963,9 +959,9 @@ impl DataSourceService {
                 })
                 .await?;
             // Secret 联动：门控注册（2026-11-27 起只按能力：有对应 DuckDB 扩展就注册；
-            // 目标为全局分析库；失败仅告警，不影响连接）。
+            // 全局连接无项目归属 → 系统作用域；失败仅告警，不影响连接）。
             self.register_secret(
-                self.analysis_db.as_deref(),
+                Some(super::secret_integration::SecretScope::System),
                 &conn_id,
                 &input.db_type,
                 &url,
@@ -992,15 +988,9 @@ impl DataSourceService {
             store.create_connection(&proj).await?;
             sync_connection_tags(self.global_db, &pid, input.tags.as_deref(), Some(&path));
             // Secret 联动（项目侧补齐）：只按能力门控——有对应扩展才注册，
-            // 目标为**项目分析库**（{项目}/.RSmeta/analytics.duckdb）。
-            let project_analysis_db =
-                super::secret_integration::analysis_db_for_scope(&pid, Some(&path));
-            self.register_secret(
-                project_analysis_db.as_deref(),
-                &pid,
-                &input.db_type,
-                &url,
-            );
+            // 作用域为**项目**（目录 `{项目}/.RSmeta/secrets/engine`）。
+            let scope = super::secret_integration::secret_scope_for(&pid, Some(&path));
+            self.register_secret(scope, &pid, &input.db_type, &url);
             // 指纹接线：项目域登记。
             register_identity_fp(
                 &pid,
@@ -1045,16 +1035,10 @@ impl DataSourceService {
             let proj = project_connection_from_input(conn_id, input, &url)?;
             store.update_connection(&proj).await?;
             sync_connection_tags(self.global_db, conn_id, input.tags.as_deref(), Some(path));
-            // Secret 联动（项目侧）：只按能力门控——有对应扩展就注册；目标为项目分析库。
+            // Secret 联动（项目侧）：只按能力门控——有对应扩展就注册；作用域为项目。
             // 2026-11-27 起不再有「开关关掉就移除」分支：Secret 只在删除连接时清理。
-            let project_analysis_db =
-                super::secret_integration::analysis_db_for_scope(conn_id, Some(path));
-            self.register_secret(
-                project_analysis_db.as_deref(),
-                conn_id,
-                &input.db_type,
-                &url,
-            );
+            let scope = super::secret_integration::secret_scope_for(conn_id, Some(path));
+            self.register_secret(scope, conn_id, &input.db_type, &url);
             // 指纹接线：更新后重新登记（地址 / 主体变化 → 指纹变化 → 新缓存文件）。
             register_identity_fp(
                 conn_id,
@@ -1098,8 +1082,9 @@ impl DataSourceService {
             .await?;
 
         // Secret 联动（全局侧）：只按能力门控——有对应扩展就注册；删连接时才清理。
+        // 全局连接无项目归属 → 系统作用域。
         super::secret_integration::ensure_secret_registered_gated(
-            self.analysis_db.as_deref(),
+            Some(super::secret_integration::SecretScope::System),
             conn_id,
             &input.db_type,
             &url,
@@ -1134,9 +1119,9 @@ impl DataSourceService {
             store.delete_connection(conn_id).await?;
             // 一致性清理：标签 + 分组成员（避免孤儿数据）。
             cleanup_connection_org(self.global_db, conn_id, Some(path));
-            // Secret 清理（项目侧补齐，2026-10-03）：目标为项目分析库；未注册过不算失败。
+            // Secret 清理（项目侧补齐，2026-10-03）：作用域为项目；未注册过不算失败。
             let removed_secret = self.unregister_secret(
-                super::secret_integration::analysis_db_for_scope(conn_id, Some(path)).as_deref(),
+                super::secret_integration::secret_scope_for(conn_id, Some(path)),
                 conn_id,
             );
             // 指纹接线：注销身份登记（已落盘缓存文件不受影响，由「缓存管理」清理）。
@@ -1155,8 +1140,9 @@ impl DataSourceService {
         self.global_db.delete_global_connection(conn_id).await?;
 
         // Secret 清理（分析库持久 Secret；未注册过不算失败）。
+        // 全局连接无项目归属 → 系统作用域。
         let removed_secret = self.unregister_secret(
-            self.analysis_db.as_deref(),
+            Some(super::secret_integration::SecretScope::System),
             conn_id,
         );
         // 一致性清理：全局库侧（标签 + 会员）。

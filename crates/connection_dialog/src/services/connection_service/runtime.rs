@@ -422,13 +422,12 @@ impl ConnectionService {
                         {
                             Ok(()) => {
                                 // 门控注册：有对应 DuckDB 扩展才注册（能力判据）；
-                                // 目标分析库按作用域（G_→全局 / P_→项目）。
+                                // 作用域按连接归属（G_ 无项目 → 系统 / P_ → 项目）。
                                 crate::services::secret_integration::ensure_secret_registered_gated(
-                                    crate::services::secret_integration::analysis_db_for_scope(
+                                    crate::services::secret_integration::secret_scope_for(
                                         &conn_id,
                                         conn_info.project_id.as_deref(),
-                                    )
-                                    .as_deref(),
+                                    ),
                                     &conn_id,
                                     &db_type,
                                     &url,
@@ -710,14 +709,13 @@ impl ConnectionService {
 
         // M3 本地加速：连接建立成功后注册 DuckDB Secret（联邦查询直连源库）。
         // 门控规则（2026-11-27 解耦）：只按能力——驱动有对应 DuckDB 扩展就注册；
-        // 目标分析库按作用域（全局侧 → 全局分析库，项目侧 P_ → 项目分析库）；
+        // 作用域按连接归属（无项目 + `G_` → 系统目录，项目 → 项目引擎目录）；
         // 失败仅告警，不影响连接本身。「要不要用它当源」看项目意图清单，与 Secret 无关。
         crate::services::secret_integration::ensure_secret_registered_gated(
-            crate::services::secret_integration::analysis_db_for_scope(
+            crate::services::secret_integration::secret_scope_for(
                 &conn_id,
                 project_path.as_deref(),
-            )
-            .as_deref(),
+            ),
             &conn_id,
             &db_type,
             &url,
@@ -1341,7 +1339,7 @@ impl ConnectionService {
         self.release_tunnels(conn_id, "关闭连接").await;
 
         // 断开回收 DuckDB Secret（2026-10-03 规则："加速关 / 断开 → 移除"）。
-        // 目标分析库按作用域（P_ 项目侧需要项目路径，从连接信息取）；
+        // 作用域按连接归属计算（P_ 项目侧需要项目路径，从连接信息取）；
         // 未注册过不算失败；重连时连接路径会按门控重新注册。
         let project_id = self
             .manager
@@ -1349,11 +1347,10 @@ impl ConnectionService {
             .await
             .and_then(|info| info.project_id);
         let _ = crate::services::secret_integration::remove_connection_secret_at(
-            crate::services::secret_integration::analysis_db_for_scope(
+            crate::services::secret_integration::secret_scope_for(
                 conn_id,
                 project_id.as_deref(),
-            )
-            .as_deref(),
+            ),
             conn_id,
         );
 

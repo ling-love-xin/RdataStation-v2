@@ -29,15 +29,6 @@ pub fn default_global_dir() -> PathBuf {
     })
 }
 
-/// 旧全局分析库路径（**已退役**）：全局 DuckDB 库自 2026-12-10 起不再创建、不再挂载。
-///
-/// 只剩历史调用方（连接详情卡的 "分析库导航"）还在算这个路径；该文件不存在，读出来恒为空。
-/// 新代码不要再用它——分析内容一律走项目库 `{项目}/.RSmeta/analytics.duckdb` 或运行中实例。
-pub fn global_analysis_db_path() -> PathBuf {
-    engine::migration::get_global_duckdb_path()
-        .unwrap_or_else(|_| default_global_dir().join("analytics.duckdb"))
-}
-
 /// 从全局系统库加载连接（单例优先；未初始化时按路径降级加载）。
 ///
 /// 返回 `(连接列表, 错误提示)`：错误提示仅在有失败时填充，连接列表为空不代表失败。

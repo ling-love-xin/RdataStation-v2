@@ -135,7 +135,8 @@ fn editing_saved_connection_backfills_form(cx: &mut TestAppContext) {
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     let service = DataSourceService::global()
         .expect("单例可用")
-        .with_analysis_db(base.join("probe.duckdb"));
+        // Secret 目录隔离：不注入就会写进运行者真实系统目录。
+        .with_secret_dir(base.join("secrets"));
     let db_file = base.join("backfill.db");
     let mut input = DataSourceSaveInput::new(
         "回填用例",

@@ -71,7 +71,8 @@ fn scope_visibility_and_runtime_state() {
 
     let service = DataSourceService::global()
         .expect("单例可用")
-        .with_analysis_db(base.join("secret-target.duckdb"));
+        // Secret 目录隔离：不注入就会写进运行者真实系统目录。
+        .with_secret_dir(base.join("secrets"));
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     let root_str = project_root.to_string_lossy().to_string();
 

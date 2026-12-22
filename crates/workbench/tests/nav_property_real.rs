@@ -140,8 +140,9 @@ async fn run_nav_property_chain(driver: &str) {
     .await
     .expect("init global db");
     let manager_meta: &'static _ = Box::leak(Box::new(manager_meta));
-    let ds_service =
-        DataSourceService::new(manager_meta).with_analysis_db(dir.join("secret.duckdb"));
+    let ds_service = DataSourceService::new(manager_meta)
+        // Secret 目录隔离：不注入就会写进运行者真实系统目录。
+        .with_secret_dir(dir.join("secrets"));
     let conn_service = ConnectionService::new(Arc::new(ConnectionManager::new()));
 
     // 1) 服务层「测试连接」（对话框按钮同源）

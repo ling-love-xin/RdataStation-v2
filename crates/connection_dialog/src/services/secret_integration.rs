@@ -175,46 +175,29 @@ fn sanitize_secret_name(name: &str) -> String {
     }
 }
 
-/// 旧全局分析库路径：仅当**没有打开项目**时给 `G_` 连接当一个「归属库」标签。
+/// Secret 落盘作用域：**只决定目录**。
 ///
-/// 全局 DuckDB 库已退役（不建文件、不挂载），这里返回的路径不再被打开；secret 落盘目录
-/// 由 [`resolve_target`] 按项目 / 系统目录决定，与本函数无关。
-fn analysis_db_path() -> Option<std::path::PathBuf> {
-    match engine::migration::get_global_duckdb_path() {
-        Ok(path) => Some(path),
-        Err(e) => {
-            warn!("[secret] 无法定位旧全局库路径，跳过 Secret 联动: {e}");
-            None
-        }
-    }
+/// 全局分析库退役后（2026-12-22），这里不再有"归属库路径"这种东西——
+/// 带路径的 `SecretScope::Project` 只为了拿项目根，路径本身不参与任何读写。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretScope {
+    /// 项目作用域：写 `{项目}/.RSmeta/secrets/engine`（与引擎 `SET secret_directory` 同一处）
+    Project(std::path::PathBuf),
+    /// 系统作用域（未打开项目）：写 `{system}/secrets`
+    System,
 }
 
-/// 解析 Secret 目标：`(数据库文件, Secret 落盘目录)`。
+/// 解析 Secret 待写入目录。
 ///
 /// **目录随分析引擎的根走**（2026-12-10 刀 5）：引擎的 `secret_directory` 由
 /// `DuckDbScope::Engine { project }` 设成 `<项目>/.RSmeta/secrets/engine`，所以引擎侧
 /// 注册的凭据也必须写这里，否则就是 2026-11 那次"注册成功、挂载说找不到凭据"的翻版。
-///
-/// 项目根从 `target`（`<root>/.RSmeta/analytics.duckdb`）反推；推不出来（无项目 /
-/// 全局侧老路径）才退回 `{system}/secrets`——那是**过渡退路**，无项目时引擎自己也是
-/// 系统目录（`DuckDbScope::System`），两边仍然对齐。
-///
-/// `target` 仍决定**归属库**（语义 / 日志用）：`None` = 过渡期的全局路径。
 /// 项目级 `.RSmeta/secrets/connections/<id>` 归**用户连接库**，不是这里。
-fn resolve_target(
-    target: Option<&std::path::Path>,
-) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
-    let db = match target {
-        Some(db) => db.to_path_buf(),
-        None => analysis_db_path()?,
-    };
-    // 项目根反推得出来 → 用该项目的引擎凭据目录（与引擎 `SET secret_directory` 同一处）。
-    if let Some(root) = shared::duckdb_root::project_root_of(&db) {
-        let dir = paths::ProjectPaths::new(&root).secrets_engine_dir();
-        return Some((db, dir));
+fn resolve_target(scope: Option<SecretScope>) -> Option<std::path::PathBuf> {
+    match scope? {
+        SecretScope::Project(root) => Some(paths::ProjectPaths::new(&root).secrets_engine_dir()),
+        SecretScope::System => engine::migration::get_secrets_dir().ok(),
     }
-    let dir = engine::migration::get_secrets_dir().ok()?;
-    Some((db, dir))
 }
 
 /// 该驱动类型是否有对应的 DuckDB 扩展（本地加速 / 联邦扫描可用）。
@@ -227,32 +210,21 @@ pub fn has_federable_extension(db_type: &str) -> bool {
     engine::duckdb::accel::AccelKind::has_federable_extension(db_type)
 }
 
-/// 连接作用域 → 本地加速实例（目标分析库）。
+/// 连接作用域 → Secret 落盘作用域。
 ///
-/// 用户规则（2026-10-03）：本地加速使用的实例是**项目的分析库**——
-/// 有项目时 `G_` 与 `P_` 一视同仁落到 `{项目}/.RSmeta/analytics.duckdb`；
-/// 无项目时 `P_` 明确 `None`（不静默写错位置），`G_` 返回旧全局路径仅作归属标签
-/// （全局 DuckDB 库已退役，文件不存在也不打开）。
+/// 用户规则（2026-10-03 / 2026-12-22）：本地加速使用的实例是**项目的分析库**——
+/// 有项目时 `G_` 与 `P_` 一视同仁落 `SecretScope::Project(项目根)`；
+/// 无项目时 `P_` 明确 `None`（不静默写错位置），`G_` 走 `SecretScope::System`
+/// （与引擎无项目时的 `DuckDbScope::System` 对齐），**不再借旧全局库路径当标签**。
 /// 与身份指纹的域隔离同源（项目侧归项目域）。
-pub fn analysis_db_for_scope(
-    conn_id: &str,
-    project_path: Option<&str>,
-) -> Option<std::path::PathBuf> {
-    // 2026-12-10（刀 5）：引擎侧凭据目录是**项目级**的，所以有项目时 `G_` 与 `P_` 都落到
-    // 当前项目的分析库（用户已接受"`G_` 凭据在 N 个项目里各存一份、轮换不同步时给提示"）。
-    // 无项目时：`P_` 明确 `None`（不静默写错位置）；`G_` 退回旧全局路径——那条路上引擎
-    // 自己也是系统目录（`DuckDbScope::System`），两边一致。
+pub fn secret_scope_for(conn_id: &str, project_path: Option<&str>) -> Option<SecretScope> {
     if let Some(path) = project_path {
-        return Some(
-            engine::persistence::project_db::ProjectDatabaseManager::analysis_db_path(
-                std::path::Path::new(path),
-            ),
-        );
+        return Some(SecretScope::Project(std::path::PathBuf::from(path)));
     }
     if engine::persistence::id_prefix::uses_project_storage(conn_id) {
         return None;
     }
-    analysis_db_path()
+    Some(SecretScope::System)
 }
 
 /// 门控注册（**统一入口**）：有对应 DuckDB 扩展才注册，项目 / 全局同规则。
@@ -262,9 +234,9 @@ pub fn analysis_db_for_scope(
 ///    它代替了原来「开关是否打开」这一条；
 /// 2. **要不要用它当源**是另一件事，看项目意图清单（`analysis_sources`），与 Secret 无关
 ///    （Secret 只是内存凭据，注册了不挂也无副作用）；
-/// 3. `target` 由调用方按作用域传入（[`analysis_db_for_scope`]），失败仅告警不影响连接。
+/// 3. `scope` 由调用方按作用域传入（[`secret_scope_for`]），失败仅告警不影响连接。
 pub fn ensure_secret_registered_gated(
-    target: Option<&std::path::Path>,
+    scope: Option<SecretScope>,
     conn_id: &str,
     db_type: &str,
     url: &str,
@@ -276,7 +248,7 @@ pub fn ensure_secret_registered_gated(
         );
         return;
     }
-    ensure_secret_registered_at(target, conn_id, db_type, url);
+    ensure_secret_registered_at(scope, conn_id, db_type, url);
 }
 
 /// 门控 + 指定目录（测试 / 多环境隔离用）。
@@ -296,18 +268,17 @@ pub fn ensure_secret_registered_gated_in_dir(
     ensure_secret_registered_in_dir(dir, conn_id, db_type, url);
 }
 
-/// 会话级 Secret 注册（可指定归属库；`None` = 走旧全局路径的归属标签，目录仍按项目/系统定）。
+/// 会话级 Secret 注册（作用域见 [`SecretScope`]；`None` = 不该注册，直接跳过）。
 ///
-/// Secret 以 `PERSISTENT` 方式落盘到 `{system}/secrets`（跨会话可用，会话读的也是这一处）；
-/// `target` 只决定归属库，**不再决定目录**——需要隔离目录的测试请直接用
-/// [`SecretManager::open_with_dir`]。
+/// Secret 以 `PERSISTENT` 方式落盘到作用域对应的 secrets 目录；
+/// 需要隔离目录的测试请直接用 [`SecretManager::open_with_dir`]。
 pub fn ensure_secret_registered_at(
-    target: Option<&std::path::Path>,
+    scope: Option<SecretScope>,
     conn_id: &str,
     db_type: &str,
     url: &str,
 ) {
-    let Some((_db, dir)) = resolve_target(target) else {
+    let Some(dir) = resolve_target(scope) else {
         return;
     };
     ensure_secret_registered_in_dir(&dir, conn_id, db_type, url);
@@ -338,15 +309,15 @@ pub fn ensure_secret_registered_in_dir(
     }
 }
 
-/// 删除连接时注销 Secret（可指定目标库；`None` = 走旧全局路径的归属标签）。
+/// 删除连接时注销 Secret（作用域见 [`SecretScope`]；`None` = 不该注册，直接跳过）。
 ///
 /// 未注册过（未开启联邦加速）返回 false，不视为失败。
 ///
 /// 收尾（2026-12-08）：早期还有一个不带 `target` 的同义包装 `remove_connection_secret`，
-/// 全仓无调用方（删除路径一律走本函数并显式传作用域目标），已删——两个入口只会在
-/// "该删哪个库的 Secret"上产生分歧。
-pub fn remove_connection_secret_at(target: Option<&std::path::Path>, conn_id: &str) -> bool {
-    let Some((_db, dir)) = resolve_target(target) else {
+/// 全仓无调用方（删除路径一律走本函数并显式传作用域），已删——两个入口只会在
+/// "该删哪个目录的 Secret"上产生分歧。
+pub fn remove_connection_secret_at(scope: Option<SecretScope>, conn_id: &str) -> bool {
+    let Some(dir) = resolve_target(scope) else {
         return false;
     };
     remove_connection_secret_in_dir(&dir, conn_id)
@@ -498,42 +469,44 @@ mod tests {
     }
 
     #[test]
-    fn test_analysis_db_for_scope_routes_by_domain() {
-        // 无项目：G_ 退回旧全局路径，P_ 明确 None（不静默写错位置）
-        assert!(analysis_db_for_scope("G_conn_prod", None).is_some());
-        assert!(analysis_db_for_scope("P_conn_x", None).is_none());
-        // 有项目：两侧都落该项目分析库 {项目}/.RSmeta/analytics.duckdb
+    fn test_secret_scope_for_routes_by_domain() {
+        // 无项目：G_ 走系统作用域，P_ 明确 None（不静默写错位置）
+        assert_eq!(
+            secret_scope_for("G_conn_prod", None),
+            Some(SecretScope::System)
+        );
+        assert!(secret_scope_for("P_conn_x", None).is_none());
+        // 有项目：两侧都落该项目根
         for id in ["P_conn_a1b2c3d4", "G_conn_prod"] {
-            let p = analysis_db_for_scope(id, Some("C:/proj/rds-demo")).expect("项目路径存在");
-            assert!(
-                p.ends_with(".RSmeta\\analytics.duckdb") || p.ends_with(".RSmeta/analytics.duckdb"),
-                "{id} 应落项目分析库：{}",
-                p.display()
+            assert_eq!(
+                secret_scope_for(id, Some("C:/proj/rds-demo")),
+                Some(SecretScope::Project(std::path::PathBuf::from(
+                    "C:/proj/rds-demo"
+                ))),
+                "{id} 应落项目作用域"
             );
         }
     }
 
     /// 引擎的 `secret_directory` 是项目级的（刀 5），所以凭据目录必须跟着项目根走；
-    /// 只有推不出项目时（无项目 / 全局侧老路径）才退回系统目录。
+    /// 系统作用域写 `{system}/secrets`。
     #[test]
-    fn test_resolve_target_follows_project_engine_secret_dir() {
-        let project = resolve_target(Some(std::path::Path::new(
-            "C:/proj/rds-demo/.RSmeta/analytics.duckdb",
-        )))
-        .expect("项目侧目标应可解析");
+    fn test_resolve_target_follows_scope() {
+        let project = resolve_target(Some(SecretScope::Project(std::path::PathBuf::from(
+            "C:/proj/rds-demo",
+        ))))
+        .expect("项目作用域应可解析");
         let expected =
             paths::ProjectPaths::new(std::path::Path::new("C:/proj/rds-demo")).secrets_engine_dir();
-        assert_eq!(project.1, expected, "项目侧必须写项目引擎凭据目录");
-        assert!(
-            project.0.ends_with("analytics.duckdb"),
-            "归属库不变：{}",
-            project.0.display()
+        assert_eq!(project, expected, "项目作用域必须写项目引擎凭据目录");
+
+        let system = resolve_target(Some(SecretScope::System)).expect("系统作用域应可解析");
+        assert_eq!(
+            system,
+            engine::migration::get_secrets_dir().expect("系统 Secret 目录可定位"),
+            "系统作用域写系统目录"
         );
 
-        // 形状不对（不是 <root>/.RSmeta/analytics.duckdb）→ 退回系统目录
-        let odd = resolve_target(Some(std::path::Path::new("C:/proj/shared.duckdb")))
-            .expect("目标仍可解析");
-        let system = engine::migration::get_secrets_dir().expect("系统 Secret 目录可定位");
-        assert_eq!(odd.1, system, "推不出项目时应退回系统目录");
+        assert!(resolve_target(None).is_none(), "None 作用域不产出目录");
     }
 }

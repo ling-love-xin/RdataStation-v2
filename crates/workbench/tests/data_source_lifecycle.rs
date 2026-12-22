@@ -44,8 +44,7 @@ fn make_service_with_db(dir: &Path) -> (&'static GlobalDatabaseManager, DataSour
         .expect("init global db");
     let manager: &'static GlobalDatabaseManager = Box::leak(Box::new(manager));
     let service = DataSourceService::new(manager)
-        .with_analysis_db(dir.join("secret-target.duckdb"))
-        // Secret 目录隔离：产品默认是 `{system}/secrets`（引擎读的同一处），
+        // Secret 目录隔离：产品默认按连接归属落盘（项目引擎目录 / `{system}/secrets`），
         // 测试不能往真实系统目录写文件。
         .with_secret_dir(dir.join("secrets"));
     (manager, service)

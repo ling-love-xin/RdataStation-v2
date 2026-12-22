@@ -50,11 +50,10 @@ fn singleton_service_and_loader_production_path() {
     );
     let service = DataSourceService::global()
         .expect("单例全局库可用")
-        // Secret 落盘目录必须一起注入：注册侧默认写 `{system}/secrets`
-        // （`resolve_target` 只从 target 取归属库，目录另有来源），不注入就会写进
-        // 运行者的真实数据目录，而断言读的是临时目录里的私有库 → 恒为 0，且污染本机。
-        .with_secret_dir(dir.join("secrets"))
-        .with_analysis_db(dir.join("secret-target.duckdb"));
+        // Secret 落盘目录必须一起注入：注册侧默认按连接归属落盘
+        // （无项目 + `G_` → `{system}/secrets`），不注入就会写进运行者的真实数据目录，
+        // 而断言读的是临时目录里的私有库 → 恒为 0，且污染本机。
+        .with_secret_dir(dir.join("secrets"));
 
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     let input = DataSourceSaveInput::new(
