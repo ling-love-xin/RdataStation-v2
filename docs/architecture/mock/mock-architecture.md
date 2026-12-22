@@ -56,14 +56,14 @@
 | 预览 | `QueryResult`，只填 Arrow `batches`（**`rows` 为空**，取值须经 `QueryResult::from_batches` 物化） | 每次生成随结果返回前 `PREVIEW_ROWS` 行；视图侧只持「生成那份取样 + 一份**重查缓存**（可选排序 + 行数档）」；**按列排序 / 看更多行**都是重查（`try_preview_sample`，见 §4.1b 与 I26） |
 | 持久表 | 落库在**项目分析库**里建的真表（装配层 `land_temp_table`：`COPY` 出中转 parquet → `CREATE [OR REPLACE] TABLE "<schema>"."<表名>" AS SELECT * FROM read_parquet(…)` → 删中转）；它就是分析资源的**项目级形态**（无「再登记」一步）。schema = `mock`（工作集）或场景名（场景集） | 随分析库文件（`{项目}/.RSmeta/analytics.duckdb`） |
 | 落盘文件 | CSV / Parquet / Xlsx / SQL INSERT | 由调用方给路径（草稿箱目录 / 用户选择） |
-| 生成任务与用户模板 | `{项目}/.RSmeta/project.db` 四张表 | 项目级，跨会话（迁移 `009_mock_generation.sql`） |
+| 设计态（工作集表 / 列 / 场景 / 场景引用 / 自定义生成器）+ 运行日志 | `{项目}/.RSmeta/project.db` 六张表 | 项目级，跨会话（迁移 `055_mock_workset.sql`）；写路径是「全量快照 + 指纹 + 900ms 节拍」，加载完成前不写 |
 
 ## 3. 分层与 crate 归属
 
 ```
 表现层   workbench（panels/ 的右 Dock 面板 + view.rs 的中央详情 tab + services/mock_generator.rs 装配）
             │  MockPanel 实体为唯一 UI 状态（两处视图同源）；生成 / 导出在事件路径
-服务层   crates/mock（MockEngine / ColumnMapper / templates / MockGenerationStore / mock_view）
+服务层   crates/mock（MockEngine / ColumnMapper / templates / MockStore / mock_view）
             │  无 UI 全局状态（仅一个进程级取消标志）
 数据层   engine（内存 DuckDB · SqlEngine · metadata_cache · project_db） + shared（error/models）
 ```
@@ -322,7 +322,7 @@ SchemaRequest{conn_id, catalog, schema, table}
 | 打开详情的宿主命令 | `Shared.open_mock_detail`（`Rc<dyn Fn(DetailTarget, &mut Window, &mut App)>`） | 由宿主构造期装配（需要 DockArea），与 `editor_clear` 同一口径；按 key 去重，已存在则 `TabGroup::select_tab` 聚焦 |
 | 列来源 / 撞名探测 | 面板状态（列来源由宿主 `MockHost::schema_sources` 提供；撞名由 `MockHost::conflicting_tables` 只读探测） | 打开面板 / 导入对话框 / 点落库时加载；渲染只读 |
 | 取消令牌 | 任务级 `Arc<AtomicBool>`（`mock_jobs` 每任务一个） | 批次边界读；任务结束即丢弃 |
-| 生成任务 / 用户模板 | 项目 SQLite（`MockGenerationStore`） | 命令式调用（事务内） |
+| 设计态 + 运行日志 | 项目 SQLite（`MockStore`；`panel/store.rs` 的快照节拍） | 后台任务里跑（自备 tokio 运行时）；加载完成前不写 |
 
 规则：
 
@@ -400,7 +400,7 @@ SchemaRequest{conn_id, catalog, schema, table}
 | 场景名为空 / 场景重名 | 建场景时就拦住（`validate_scene_name`），不落任何东西 | 「场景名不能为空」/「已有同名场景」 |
 | 落库写失败 | `写入 {schema} 里失败: …` | 面板 danger 行；新建路径失败不留表（`CREATE TABLE` 原子失败） |
 | 未打开项目（落库） | `没打开项目：分析库不在，落库无处可落` | 面板 danger 行 + 出口按钮预先禁用（`sinks_ready`）；**纯生成 / 导出仍可用** |
-| 未打开项目（草稿箱 / 历史） | `未打开项目：草稿箱不可用（请先打开或新建项目）` / `未打开项目：生成历史与模板随项目保存` | 面板 danger 行 |
+| 未打开项目（草稿箱 / 设计态） | `未打开项目：草稿箱不可用（请先打开或新建项目）` / `未打开项目：Mock 设计态随项目保存` | 面板 danger 行；设计态退回本会话内存态（不落盘） |
 | 任务已在跑 | `已有任务在进行中（请等它结束或先取消）` | 面板 danger 行（按钮同时被禁用，双重护栏） |
 | 工作线程不可用 | `后台工作线程不可用` | 面板 danger 行；槽已回滚，不影响后续重试 |
 | 任务异常结束 | `后台生成任务异常结束（工作线程已退出）` | 面板 danger 行（既无进度也无结果时才判为异常） |
@@ -451,7 +451,7 @@ SchemaRequest{conn_id, catalog, schema, table}
 | I1 | ~~临时表命名前缀与 `TempTableManager` 约定不一致~~ | 已解决：管理器新增 `TempTableSource::prefixes()`（**两套命名都认**：v2 `tmp_m_` + v1 `temp_mock_`）与 `list_by_source` / `drop_by_source`（**以库里的实际表为准**，不只靠注册表），表名取自库、删完同步注册表 | —— |
 | I2 | ~~临时表建在进程级内存单例，切项目不会清~~ | 已解决：`DuckDBManager::drop_in_memory_temp_tables(Mock)`（限定 `catalog = memory` + `schema = main`，`ATTACH` 进来的文件库表不会被误删）由宿主在**项目切换**时调用，并让 mock 面板作废旧预览（表名已失效） | 已足够；将来若改成项目作用域分析库，切项目天然不带过去 |
 | I3 | ~~分析库写入是「INSERT 文本 → `execute_batch`」~~ | 已解决：走**中转 parquet**（`COPY` 出文件 → 分析库根会话 `CREATE [OR REPLACE] TABLE … AS SELECT * FROM read_parquet(…)`），数据不经 Rust 字符串；`ATTACH` 直写分支因文件被进程根连接占用已删除（D25/D45） | —— |
-| I4 | 模板/用户模板与生成任务已落 `project.db` | **已解决**：生成任务——真库往返测试 + 生成历史入口（重放 / 删除 / 自动落库）；用户模板——保存对话框 + 模板段（应用 / 删除）+ 真库往返与端到端测试 | —— |
+| I4 | ~~模板/用户模板与生成任务已落 `project.db`~~ | **已收口（M4）**：设计态（工作集表 / 列 / 场景 / 场景引用 / 自定义生成器）+ 运行日志落 `project.db`（迁移 055），全量快照对账；用户模板整块退场（示例改由「场景 + 表」承载，见 `mock-workset-design.md`） | —— |
 | I5 | ~~`{model,generator,commands}.rs` 占位~~ | **已解决**（本轮）：三个文件根本没在 `lib.rs` 里声明（不参与编译），已删除；`commands.rs` 对应的 Tauri 命令层早已按 Round 14 退役 | —— |
 | I6 | ~~文档称「生成器按依赖表达式计算取值」~~ | **已收口**：依赖表达式的死代码已删（见 I25）——**本模块不解释表达式**；`dependency` 的用途只剩跨表引用（D29），v1 的空壳变体与空字段也已从模型里删掉（D40）。历史背景：`resolve_dependencies`（拓扑排序）只被测试调用，`eval_expression` 是半成品（除零静默返回 0.0） | —— |
 | I7 | ~~生成与落库都是**同步阻塞**调用~~ | 已解决：生成 / 六种出口任务全部走后台工作线程（进度 + 取消，D20/D21/D23） | —— |
@@ -524,9 +524,9 @@ SchemaRequest{conn_id, catalog, schema, table}
 | D7 类型串唯一入口 | `crates/mock/src/schema_map.rs`（`parse_data_type`）+ `lib.rs` re-export |
 | 列名规则与置信度 | `crates/mock/src/schema_map.rs`（`ColumnMapper::exact_rules/suffix/fuzzy/fallback_by_type`） |
 | 模板与场景生成 | `crates/mock/src/templates/` + `engine::generate_scenario` + **装配层 `mock_generator::generate_scenario_at`**（逐表补预览；装配层入口） |
-| 任务/模板持久化 | `crates/mock/src/persistence.rs` + `crates/engine/migrations/project_meta/009_mock_generation.sql` |
-| 生成历史（读 / 重放 / 删除） | `crates/mock/src/history.rs`（后台线程 + 自备 tokio 运行时；宿主经 `MockHost::project_root` 只给项目根）。**S5**：场景运行记**标注**（`RunRecord::scene: SceneRunMark` = scene_id + seed + 场景名 + 模板语言 + 计划行数，不落单表列行）；重放按 scene_id 重取模板 + 套用 seed（`apply_replay` 分支） |
-| 用户模板（存 / 应用 / 删） | 同上（`template_of_draft` / `draft_of_template`；与历史共用两份「列」表公共映射） |
+| 设计态 + 运行日志持久化 | `crates/mock/src/persistence.rs`（`MockStore`）+ `crates/mock/src/history.rs`（门面 / 后台入口）+ `crates/mock/src/mock_view/panel/store.rs`（快照节拍）+ `crates/store/migrations/project_meta/055_mock_workset.sql` |
+| 运行日志（读 / 重放 / 删除） | `crates/mock/src/history.rs`（自备 tokio 运行时；宿主经 `MockHost::project_root` 只给项目根）。**M4 瘦身**：只记「跑过什么、结果如何」（`MockRunLog`：kind / 表名 / 场景名 / 行数 / 耗时 / 失败原因 / seed / locale），**不存列快照**——列的真身在 `mock_table_columns`；**重放 = 把 seed / locale 填回当前表或同名场景**，配置不动 |
+| 自定义生成器 | `mock_generators` 表（`StoredGenerator`：名字 / 类型 / 分类 / 基础变体 + 参数 JSON），随设计态快照一起对账 |
 | D4/D5 装配与落库语义 | `crates/workbench/src/services/mock_generator.rs`（`generate_at_with_progress` / `generate_scenario_at` / `persist_table_at` / `land_temp_table` / `export_file`（含 `unique_export_path`）/ `save_scratchpad` / `import_columns`；**出口的输入是 `MockGenInfo`，不收草稿**） |
 | D20/D21/D22/D23 后台任务 | `crates/workbench/src/services/mock_jobs.rs`（工作线程 + 槽 + `JobPaths` + `start`/`state`/`take_done`/`cancel`）+ `mock_view/`（`MockJobKind` / `MockJobPhase` / `MockJobWatch` + 定时泵 + `poll_job`） |
 | D11/D18/D43 视图归属与两处排版 | `crates/mock/src/mock_view/`（`MockPanel` 右栏四区 = `panel/view/{toolbar,workset,scenes,history}.rs` + 单一滚动容器 `mod.rs`；`MockDetailView` 中央五段 = `detail/render.rs`；表与场景状态 = `panel/{mod,scenes}.rs`；`MockHost`） |

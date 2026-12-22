@@ -35,7 +35,7 @@
 | 工具栏 | `＋表` / `＋场景` / 表名搜索框 / 计数提示 |
 | 工作集 | 唯一的表清单；每行＝状态点 + 表名 + 行数 + 勾选框（多选）；选中场景时只列该场景的表 |
 | 场景集 | 默认场景 + 各场景；每行＝勾选框 + 名字 + 编辑 / 删除 + 场景出口 |
-| 历史 | 生成历史与用户模板（重放 / 删除） |
+| 历史 | **运行日志**（跑过什么、结果如何：重放 = 填回种子与语言 / 删除） |
 
 **中央五段**（一张表一个 tab，身份是表 id `table:{id}`；①②③ 三段可拖拽分栏）：
 
@@ -95,7 +95,7 @@ workbench ──► mock                  （宿主：实现 MockHost + 持面�
 | --- | --- | --- |
 | M4 数据库导航 | 上游（输入结构） | 只消费「列名 + 类型」；结构由宿主编排读取 |
 | M2 engine | 下游（执行与生命周期） | 临时表建在 engine 的进程级内存库；`register_temp_table` 注册，TTL/清理归 engine |
-| M1 project | 持久化载体 | 生成历史与用户模板落 `{项目}/.RSmeta/project.db`（迁移 `009_mock_generation.sql`）；产物落 `{项目}/scratchpad/mock/` |
+| M1 project | 持久化载体 | **设计态**（工作集表 / 列 / 场景 / 场景引用 / 自定义生成器）+ **运行日志** 落 `{项目}/.RSmeta/project.db`（迁移 `055_mock_workset.sql`）；产物落 `{项目}/scratchpad/mock/` |
 | M5 草稿箱 / M6 资源 | 出口 | 草稿箱目录 `{项目}/scratchpad/mock/`；落库 = 分析库里的持久表（`mock` / 场景名 schema），**不做「资源注册」** |
 | M8 洞察 | 无依赖 | 各自独立使用分析引擎临时表（`temp_mock_` / `temp_insight_`） |
 | workbench | **唯一装配方** | `services/mock_generator.rs` 决定「从哪读结构、往哪写」；`components/mock_host.rs` 实现 `MockHost` |
@@ -114,13 +114,13 @@ workbench ──► mock                  （宿主：实现 MockHost + 持面�
 | `crates/mock/src/mock_view/panel/mod.rs` | **状态层**：`MockTable` / `MockScene` / `tables` / `current` / `scenes` + 全部访问器 |
 | `crates/mock/src/mock_view/panel/scenes.rs` | 工作集与场景的状态操作：加/删表、加/删场景、勾选、批量应用、引用重定向 |
 | `crates/mock/src/mock_view/panel/view/` | **右栏四区渲染**：`mod.rs`（总装）/ `toolbar.rs` / `workset.rs` / `scenes.rs` / `history.rs` / `form.rs` |
-| `crates/mock/src/mock_view/panel/{actions,columns,preview,sinks,jobs,history,dialogs}.rs` | 动作 / 列操作 / 预览取样 / 出口 / 任务泵 / 历史与模板 / 三个语义对话框 |
+| `crates/mock/src/mock_view/panel/{actions,columns,preview,sinks,jobs,history,store,dialogs}.rs` | 动作 / 列操作 / 预览取样 / 出口 / 任务泵 / 运行日志 / **设计态加载与静默落盘** / 三个语义对话框 |
 | `crates/mock/src/mock_view/detail/render.rs` | **中央四段渲染**（表名 / 表级参数 / 列构造 / 预览 / 出口栏，三段 `v_resizable`） |
 | `crates/mock/src/mock_view/detail/{mod,fields,params,column_edit,column_dialog,preview_table}.rs` | 详情视图、字段行、参数控件、列编辑弹窗、预览表委托 |
 | `crates/mock/src/mock_view/generator_library/` | 双视角生成器库（基础集 / 自定义）+ 精调层 |
 | `crates/mock/src/mock_view/{pure,style,progress,presets,job,generator_search}.rs` | 纯函数 / 样式 / 进度 / 字段预设 / 任务类型 / 生成器搜索 |
 | `crates/mock/src/mock_view/tests.rs` | 视图测试（headless 窗口 + 测试宿主桥） |
-| `crates/mock/src/history.rs` · `persistence.rs` | 生成历史与用户模板：门面 / 后台入口 / SQLite 读写 |
+| `crates/mock/src/history.rs` · `persistence.rs` | 运行日志与工作集 I/O 门面（`history.rs`）/ 项目库读写（`persistence.rs`：`MockStore` 全量对账 + `mock_run_log`） |
 | `crates/mock/src/templates/` | 内置 6 套场景模板（电商 / HR / 博客 / 金融 / 社交 / 企业通讯录） |
 | `crates/workbench/src/components/mock_host.rs` | 宿主桥：`MockHost` 实现 |
 | `crates/workbench/src/services/mock_jobs.rs` | 后台任务：单工作线程 + 进度槽 + 结果一次取回 + 取消 |
@@ -148,9 +148,9 @@ workbench ──► mock                  （宿主：实现 MockHost + 持面�
 ## 测试与验证命令
 
 ```bash
-# 重型 crate 链接耗内存（DuckDB 动态链接），并发一律压到 1–2
-cargo check -p rds-mock --all-targets -j 2
-cargo test  -p rds-mock -j 2                                    # 245 单元 + 4 历史 + 36 引擎 + 5 持久化 + 2 清理
+# 重型 crate 链接耗内存（DuckDB 动态链接），并发一律压到 1
+cargo check -p rds-mock --all-targets -j 1
+cargo test  -p rds-mock -j 1                                    # 231 单元 + 4 运行日志 + 36 引擎 + 5 设计态往返 + 2 清理
 cargo test  -p rds-workbench --test mock_generator -j 1          # 装配层 14 项
 cargo test  -p rds-workbench --test mock_jobs -j 1               # 后台任务 11 项
 cargo test  -p rds-workbench --test mock_job_cancel -j 1         # 取消 1 项（独立进程）

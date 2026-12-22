@@ -39,7 +39,7 @@
 | 场景 | 分组 + 落库落点 | `mock_scenes` | 多套（默认 + 自建） | 一个 schema |
 | 表 | 结构 + 参数 + 关系 | `mock_tables` | 多张 | 一张表 |
 
-由此：现在的两套运行时结构（单表 `configs` / 场景 `scenario.tables`）合并成一套；`project.db` 从 4 张表收敛为 5 张语义清晰的表（不再有 workset 实体）；用户模板、生成历史列定义全部退场；「场景」从内存态升为可持久化的分组，但**不再是独立的设计实体**。
+由此：现在的两套运行时结构（单表 `configs` / 场景 `scenario.tables`）合并成一套；`project.db` 的 mock 部分收敛为 **6 张语义清晰的表**（迁移 `055_mock_workset.sql`：`mock_tables` / `mock_table_columns` / `mock_scenes` / `mock_scene_tables` / `mock_generators` / `mock_run_log`，不再有 workset 实体）；用户模板、旧生成历史的列快照全部退场；「场景」从内存态升为可持久化的分组，但**不再是独立的设计实体**。
 
 ---
 
@@ -199,7 +199,7 @@ CREATE INDEX IF NOT EXISTS idx_mock_runs_time ON mock_runs(created_at DESC);
 |---|---|---|
 | —— | `mock_scenes` + `mock_scene_tables` | 新增。场景从内存态升为持久化分组 + schema 落点 |
 | `mock_user_templates` + `mock_template_columns` | `mock_tables` + `mock_table_columns` | 用户模板退役：它本来就是「一张表的预设」，现在是工作集里的表 |
-| `mock_generation_tasks` | `mock_runs` | 只留运行摘要与落地去向 |
+| `mock_generation_tasks` | `mock_run_log` | 只留运行摘要（kind / 表名 / 场景名 / 行数 / 耗时 / 失败原因 / seed / locale），不存列快照 |
 | `mock_generation_columns` | —— | 撤除（列已在工作集里） |
 | 场景（内存态，无存储） | `mock_scenes` | 升为持久实体，但只存引用，不存表定义 |
 | ——（v3 设想的 `mock_worksets`） | 撤除 | 工作集唯一，不需要实体表；它就是 `mock_tables` 的全集 |
@@ -407,13 +407,18 @@ UI 上三者等权：同一条出口栏、同样按钮样式、无主次色。**
 | M1 | **表携带参数**：`TemplateTable` 加 `seed: Option<u32>` / `locale: Option<Locale>`（`None` = 跟随场景）；`add_draft_to_scenario` 保留 seed/locale；生成时表级优先、场景级兜底（`table_seed` / `table_locale`）。**结构退役推迟到 M3**——`TemplateTable` 与 `MockConfig` 真正合并要等面板状态重写，否则同样的 40 处构造点要改两遍。顺带删三个恒常量死字段：`MockGenerationTask.table_alias`、`MockGenerationColumn` / `MockTemplateColumn` 的 `is_primary_key` / `is_foreign_key`（SQL 列保留，`010` 重建时消失） | ✅ 2026-12-22 完成：`cargo test -p rds-mock` 296 全绿（原 294 + 表种子/语言 2 项），`-p rds-workbench` 三个 mock 测试文件 25 全绿，两 crate 零告警 | 低 |
 | M2 | **P2 修法**：`RunTables` 带选中集合，单表生成前做「有未选中引用」的提示。**核实后并入 M3c**：M3 之前不存在"引用指向未选中表"的状态——建引用的唯一入口在场景态（`panel/scenario.rs:583`），父表下拉只能选本场景内的表；历史重放明确清空 `dependency`（`history.rs:461`）；列编辑器没有设引用入口。所以 M2 独立做等于给一条走不到的路径写弹窗 | ✅ 随 M3 完成：`scene_dangling` 场景级缺口提示 + 列对话框「引用（跨表）」入口 | — |
 | M3 | **表 + 场景状态**：`tables` / `scenes` / `current_scene` / `scene_filter` 取代 `draft`+`configs`+`scenario`；`DetailTarget` 收敛为 `Table`。切三刀：**M3a** 状态层替换（UI 不动，旧 296 项先保住）、**M3b** 右栏四区 + 中央四段（按原型 v10）、**M3c** 引用缺口提示 + 场景编辑弹窗（原 M2 的内容归此） | ✅ 2026-12-22 完成：`cargo test -p rds-mock` 291 全绿、`-p rds-workbench` 四个 mock 测试文件 26 全绿、零告警；M3c 追加列对话框「引用（跨表）」后 294 全绿（验收清单见 [`mock-acceptance-inventory.md`](./mock-acceptance-inventory.md)） | **中**。触及 `panel/`（14 文件约 4000 行）与 `detail/`（7 文件约 2000 行）大量调用点，`mock_view/tests.rs` 6380 行随刀分档处置 |
-| M4 | **持久化**：迁移 `010_mock_scenes.sql`——**DROP 旧 4 表，重建 5 张新表**；`MockGenerationStore` 改读写新表 | 往返测试：建场景 → 建表 → 引用 → 重开项目 → 全在 | **未做**（2026-12-22 复核）：表与场景仍在内存态，`crates/mock/src/persistence.rs` 未重写，`project_meta/` 下**没有** `010_mock_scenes.sql`。旧数据不迁移（已拍板） |
-| M5 | **模板降级为加载器**：内置 6 套模板 → 「加载成一个场景」（表若已存在则复用不重复建），`col_ref!` 的关系声明照旧转成 `ref_table/ref_column` | 用例：加载模板 → 出现 N 张表 + 关系闭合 | 中（未做） |
+| M4 | **持久化**：迁移 `store/migrations/project_meta/055_mock_workset.sql`——**DROP 旧 4 表，重建 6 张新表**；`MockStore` 读写新表 | ✅ 2026-12-22 完成：设计态整份快照往返（`workset_round_trips_every_field`）、全量对账（`save_reconciles_the_whole_snapshot`）、默认场景唯一、运行日志裁剪；`cargo test -p rds-mock` 278 全绿、`-p rds-workbench` 四个 mock 测试文件 27 全绿、零告警。写路径 = 快照 + 指纹 + 900ms 节拍（`panel/store.rs`），加载完成前不写 | 低（旧数据不迁移，beta 期可接受） |
+| M5 | **模板降级为加载器**：内置 6 套模板 → 「加载成一个场景」（表若已存在则复用不重复建），`col_ref!` 的关系声明照旧转成 `ref_table/ref_column` | ✅ 已完成（「＋ 场景 → 从模板新建场景」装载工作副本；`apply_scene_template` 的同名复用口径）；空工作集给一句指向该入口的引导 | — |
 | M6 | **出口对称**：落库收成带集合的单一任务，schema 由出口决定 | ✅ 已随 D45 完成：`PersistBatch(Vec<LandItem>)`，工作集 → `mock`、场景集 → 场景名 schema；撞名弹框「覆盖 / 改名」；`Export` / `Scratchpad(All)` 文件名 = 表名（撞名 ` (2)`） |
 
-M1 / M2 / M3 / M6 已完成；**M4（`project.db` 持久化）与 M5（模板降级为加载器）未做**——当前表与场景仍只活在内存态，重开项目即丢，这是本设计稿里最大的一块缺口。
+M1 / M2 / M3 / M4 / M5 / M6 **全部完成**（2026-12-22）：设计态已随项目库持久化（迁移 `055_mock_workset.sql`），
+内置模板已降级为「加载成场景」的入口。
 
-> M4 的 `010` 迁移脚本形态：`DROP TABLE IF EXISTS mock_generation_columns, mock_generation_tasks, mock_template_columns, mock_user_templates;` 再 `CREATE` 新 5 表 + 补一个默认场景。不可逆——beta 期可接受，成本是旧项目的 Mock 历史与模板丢失。
+> M4 的迁移脚本形态（已落地，见 `crates/store/migrations/project_meta/055_mock_workset.sql`）：
+> `DROP TABLE IF EXISTS mock_generation_columns, mock_generation_tasks, mock_template_columns, mock_user_templates;`
+> 再 `CREATE` 新 6 表（`mock_tables` / `mock_table_columns` / `mock_scenes` / `mock_scene_tables` /
+> `mock_generators` / `mock_run_log`）。不可逆——beta 期可接受，成本是旧项目的 Mock 历史与模板丢失（已拍板）。
+> 注意：默认场景不靠迁移补，由面板加载后 `ensure_default_scene()` 兜住（迁移只建结构）。
 
 ---
 
