@@ -79,7 +79,7 @@ pub struct Object {
     pub mounted: bool,
     /// 这一行在 SQL 里怎么引用（**带双引号的实际标识符**，铁律 G 第 30 条）。
     ///
-    /// 只给"已经在分析实例里可见"的对象（`tmp_q_` / `analytics.main` 表 / `f_*`）；
+    /// 只给"已经在分析实例里可见"的对象（`rds_tmp` 临时表 / `analytics.main` 表 / `f_*`）；
     /// 源库表、联邦源要带连接上下文才拼得出，这里给 `None`——宁可空着，也不给一个
     /// 抄下去就跑不通的引用名。
     pub sql_ref: Option<String>,

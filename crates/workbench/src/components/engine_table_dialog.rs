@@ -234,7 +234,7 @@ fn land_persistent(
             }
         })?;
         if !comment.trim().is_empty() {
-            // 注释只是元数据，写不进去不该把表判成失败（面板会退回「项目自建」）
+            // 注释只是元数据，写不进去不该把表判成失败（面板会把该行标「项目分析库 · 未登记」）
             let quoted = name.replace('"', "\"\"");
             let literal = comment.replace('\'', "''");
             let _ = dest.execute_batch(&format!(
