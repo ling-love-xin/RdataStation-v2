@@ -410,3 +410,19 @@ cargo check --workspace --all-targets -j 2
 **没做的（如实记录）**：确认窗口里不暴露这两个数——它们是全局口味，塞进单次对话框会让「设置」与「覆盖」互相打架；单次覆盖仍只有传输预算一处。
 
 **验证**：`rds-settings` **64 passed**（+1 `auto_sample_thresholds_default_and_fall_back`）、`rds-insight` **273 passed**（`apply_insight_prefs_updates_fields` 扩到 5 参 + 坏值兜底断言，`auto_branch_reads_limits_from_config` 断言判定确实读配置）、`cargo check --workspace --all-targets` 通过。
+
+### 2026-12-22 — 第 8 步（D10 收尾：分段取数循环收敛到引擎）已完成
+
+第 1 步只把「SQL 怎么拼」收敛成一处（`build_source_scan_sql` + `engine_sample_clause`），**取数循环本身**仍在洞察侧，是唯一的实现——结果集分析（S9c）要复用它时只有两条路：抄一遍（第三份实现），或下沉到共同下界。选后者。
+
+| 项 | 落地形态 |
+| --- | --- |
+| 新原语 | `engine/src/analysis/source_fetch.rs`：`fetch_source_segments(conn_id, sql, label, budget_bytes, session_id, task)` → `SegmentedFetch{result, rows, truncated}`。口径全部继承既有语义：源库 SQL **原样跑**（无 `LIMIT` / 无采样语法 / 无 `COUNT(*)`）、每段 `fetch_resume_at` 续起、段间 `QueryResult::absorb` 累计、撞字节预算挂 `AwaitingInput` 三出口、取消逐段检查、`StopReason::Unstated` 不算截断 |
+| 洞察侧 | `service/persistence.rs::sample_from_connection` 的 130 行循环换成一次调用（`session_id = None`：洞察取样无编辑器归属，走共享连接）；删掉因此无人使用的 `fetch_cancelled`。建表 / 采样 / 收扫描表三段不动 |
+| 新增能力 | `session_id` 参数：结果集分析要走**编辑器会话**（K11 一个编辑器一个会话），洞察仍传 `None`（行为不变） |
+
+**行为等价性**：日志文案里的阈值 MB 由引擎侧统一成 `{label}`（不再打印具体 MB），其余判据、停因、`truncated` 语义逐条对应；洞察 `--lib` 由 273 → **275 passed**（他人同日也在加，0 failed），引擎 543 → **546 passed**。
+
+**验证**：`cargo test -p rds-engine --lib` **546 passed**；`cargo test -p rds-insight --lib` **275 passed**；`cargo check -p rds-insight --lib` Finished。
+
+**下一步（S9c-2，未做）**：`app` 的分析入口在源库档 `has_more` 时调这条原语——全量取数 → 灌 `rds_tmp` → 跑分析 SQL，作为独立任务（进度 / 取消 / 失败不动已抓行）。

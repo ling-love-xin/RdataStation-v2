@@ -18,3 +18,5 @@ pub mod persistent;
 /// 分析源登记的幂等写入（「连接开关有值 → 必须有一行」的唯一落点，面板与对话框共用）
 pub mod registration;
 pub mod result_set;
+/// 源库分段全量取数（洞察取样与结果集分析共用的唯一实现）
+pub mod source_fetch;
