@@ -458,15 +458,47 @@ pub fn save_scratchpad(
     format: &MockExportFormat,
     project_root: Option<&Path>,
 ) -> Result<String, String> {
+    save_scratchpad_in(info, format, project_root, None)
+}
+
+/// 同 [`save_scratchpad`]，但可以落到 `mock/` 下的**子目录**（场景集出口：`mock/<场景名>/`）。
+///
+/// 子目录名来自场景名，直接拼路径会被用户起的名字带偏（`../`、`/`），所以这里做一次
+/// 文件系统安全的清洗：非法字符换成 `_`，空名回落到不分子目录。
+pub fn save_scratchpad_in(
+    info: &MockGenInfo,
+    format: &MockExportFormat,
+    project_root: Option<&Path>,
+    subdir: Option<&str>,
+) -> Result<String, String> {
     let root =
         project_root.ok_or_else(|| "未打开项目：草稿箱不可用（请先打开或新建项目）".to_string())?;
-    let dir = root.join("scratchpad").join("mock");
+    let mut dir = root.join("scratchpad").join("mock");
+    if let Some(sub) = subdir {
+        let safe = sanitize_dir_name(sub);
+        if !safe.is_empty() {
+            dir = dir.join(safe);
+        }
+    }
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建 {} 失败: {e}", dir.display()))?;
     let dir_text = dir.to_string_lossy().to_string();
     let path =
         MockEngine::save_to_scratchpad(&info.temp_table_name, &info.table_name, format, &dir_text)
             .map_err(|e| format!("保存到草稿箱失败: {e}"))?;
     Ok(format!("已保存到草稿箱：{path}"))
+}
+
+/// 目录名清洗：路径分隔符与 Windows 保留字符换成 `_`。
+fn sanitize_dir_name(name: &str) -> String {
+    let cleaned: String = name
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0' => '_',
+            other => other,
+        })
+        .collect();
+    cleaned.trim_end_matches('.').to_string()
 }
 
 /// 项目切换 / 关闭时清掉本进程的 mock 临时表（返回被删表名）。

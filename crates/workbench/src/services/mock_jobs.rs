@@ -197,18 +197,38 @@ fn run_job(job: &Job) -> Result<MockJobDone, String> {
                 mock_generator::save_scratchpad(info, format, job.paths.project_root.as_deref())?;
             Ok(MockJobDone::Exported { message })
         }
-        MockJobKind::ScratchpadAll { infos, format } => {
+        MockJobKind::ExportAll { items, format } => {
             set_phase(MockJobPhase::Exporting);
-            let root = job.paths.project_root.clone();
-            let total = infos.len();
+            let total = items.len();
             let mut saved = Vec::new();
             let mut failed = Vec::new();
-            for (index, info) in infos.iter().enumerate() {
+            for (index, item) in items.iter().enumerate() {
+                set_tables_progress(index, total);
+                match mock_generator::export_file(&item.info, format, &item.path) {
+                    Ok(_) => saved.push(item.info.table_name.clone()),
+                    Err(e) => failed.push((item.info.table_name.clone(), e)),
+                }
+            }
+            set_tables_progress(total, total);
+            Ok(MockJobDone::ExportedAll { saved, failed })
+        }
+        MockJobKind::ScratchpadAll { items, format } => {
+            set_phase(MockJobPhase::Exporting);
+            let root = job.paths.project_root.clone();
+            let total = items.len();
+            let mut saved = Vec::new();
+            let mut failed = Vec::new();
+            for (index, item) in items.iter().enumerate() {
                 // 逐张报进度（量纲是「张表」，与批量落库同口径）
                 set_tables_progress(index, total);
-                match mock_generator::save_scratchpad(info, format, root.as_deref()) {
-                    Ok(_) => saved.push(info.table_name.clone()),
-                    Err(e) => failed.push((info.table_name.clone(), e)),
+                match mock_generator::save_scratchpad_in(
+                    &item.info,
+                    format,
+                    root.as_deref(),
+                    item.subdir.as_deref(),
+                ) {
+                    Ok(_) => saved.push(item.info.table_name.clone()),
+                    Err(e) => failed.push((item.info.table_name.clone(), e)),
                 }
             }
             set_tables_progress(total, total);

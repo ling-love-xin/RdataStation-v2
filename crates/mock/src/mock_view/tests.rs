@@ -725,19 +725,35 @@ impl MockHost for TestHost {
                     message: "已保存到草稿箱：/proj/mock/mock_x.csv".to_string(),
                 })
             }
-            MockJobKind::ScratchpadAll { infos, format } => {
-                for info in infos {
+            MockJobKind::ExportAll { items, format } => {
+                for item in items.iter() {
                     self.rec
                         .sink_temps
                         .borrow_mut()
-                        .push(info.temp_table_name.clone());
+                        .push(item.info.temp_table_name.clone());
+                    self.rec
+                        .exported
+                        .borrow_mut()
+                        .push((format!("{format:?}"), item.path.clone()));
+                }
+                Ok(MockJobDone::ExportedAll {
+                    saved: items.iter().map(|i| i.info.table_name.clone()).collect(),
+                    failed: Vec::new(),
+                })
+            }
+            MockJobKind::ScratchpadAll { items, format } => {
+                for item in items.iter() {
+                    self.rec
+                        .sink_temps
+                        .borrow_mut()
+                        .push(item.info.temp_table_name.clone());
                 }
                 self.rec
                     .scratchpads
                     .borrow_mut()
                     .push(format!("batch:{format:?}"));
                 Ok(MockJobDone::ScratchpadAll {
-                    saved: infos.iter().map(|i| i.table_name.clone()).collect(),
+                    saved: items.iter().map(|i| i.info.table_name.clone()).collect(),
                     failed: Vec::new(),
                 })
             }

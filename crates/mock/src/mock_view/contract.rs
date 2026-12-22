@@ -270,6 +270,15 @@ pub trait MockHost: 'static {
     fn temp_table_row_count(&self, temp_table: &str) -> Result<Option<i64>, String>;
     /// 文件出口的默认目录（项目根 / 工作目录；空串表示由视图回退到当前目录）
     fn export_dir(&self) -> String;
+    /// 让用户选一个**导出目录**（多表 / 多场景导出：一次选目录，多个文件进去）。
+    ///
+    /// 为什么由宿主回答：系统目录对话框是 GUI 能力，本 crate 不依赖 `rfd`。
+    /// 默认 `None` = 宿主不提供（测试 / 预览窗口）：视图据此报「当前宿主不支持选择目录」，
+    /// 而不是静默什么都不做。`start` 是对话框的初始目录（一般是 [`Self::export_dir`]）。
+    fn pick_export_dir(&self, start: &str) -> Option<PathBuf> {
+        let _ = start;
+        None
+    }
     /// 只读项目？（落库与写文件据此拒绍）
     fn read_only(&self) -> bool;
     /// 当前项目根（设计态与运行日志的落点）；未打开项目时为 `None`。

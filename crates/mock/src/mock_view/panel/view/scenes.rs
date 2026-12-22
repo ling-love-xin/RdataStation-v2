@@ -145,16 +145,101 @@ impl MockPanel {
                         }),
                 ),
             );
-            body = body.child(self.render_scene_batch_bar(cx).into_any_element());
         }
 
+        // 段头四颗常驻动作：生成 / 落库 / 存草稿 / 导出（顺序与工作集一致）。
+        // 没勾选场景时全灰——「加场景」在工具栏上，不在这里。
         let count = self.scenes.len();
+        let picked = self.picked_scenes.clone();
+        let has_pick = !picked.is_empty();
+        let running = self.is_running();
+        let read_only = self.host.read_only();
+        let can_write = !read_only && self.host.project_root().is_some();
+        let template_tables = self
+            .scene_template_of(&picked)
+            .map(|template| template.tables.len())
+            .unwrap_or(0);
+        let landed = picked
+            .iter()
+            .filter_map(|id| self.scene(*id))
+            .flat_map(|scene| scene.tables.iter())
+            .filter(|id| {
+                self.table(**id)
+                    .map(|table| table.run.is_some())
+                    .unwrap_or(false)
+            })
+            .count();
+        let can_generate = has_pick && template_tables > 0 && !running;
+        let can_land = landed > 0 && can_write && !running;
+        let can_draft = landed > 0 && !read_only && !running;
+        let can_export = landed > 0 && !read_only && !running;
+
+        let generate = {
+            let entity = entity.clone();
+            icon_button(
+                "mock-scenes-generate",
+                IconName::Play,
+                format!("生成选中的 {} 个场景（共 {} 张表）", picked.len(), template_tables),
+            )
+            .disabled(!can_generate)
+            .on_click(move |_, _, app| {
+                let entity = entity.clone();
+                entity.update(app, |panel, cx| panel.generate_picked_scenes(cx));
+            })
+        };
+        let persist = {
+            let entity = entity.clone();
+            icon_button(
+                "mock-scenes-persist",
+                IconName::HardDrive,
+                "落库：每个场景进以场景名命名的 schema（撞名时弹框问你）",
+            )
+            .disabled(!can_land)
+            .on_click(move |_, window, app| {
+                let entity = entity.clone();
+                entity.update(app, |panel, cx| {
+                    if let Some(pick) = panel.persist_picked_scenes(cx) {
+                        panel.open_land_dialog(pick, window, cx);
+                    }
+                });
+            })
+        };
+        let draft = {
+            let entity = entity.clone();
+            icon_button(
+                "mock-scenes-scratchpad",
+                IconName::Inbox,
+                "存草稿箱：每个场景一个子目录（scratchpad/mock/<场景名>/）",
+            )
+            .disabled(!can_draft)
+            .on_click(move |_, _, app| {
+                let entity = entity.clone();
+                entity.update(app, |panel, cx| panel.scratchpad_picked_scenes(cx));
+            })
+        };
+        let export = {
+            let entity = entity.clone();
+            icon_button(
+                "mock-scenes-export",
+                IconName::ArrowDown,
+                "导出：选一个目录，每个场景各建一个子目录",
+            )
+            .disabled(!can_export)
+            .on_click(move |_, _, app| {
+                let entity = entity.clone();
+                entity.update(app, |panel, cx| panel.export_picked_scenes(cx));
+            })
+        };
+
         let toggle_entity = entity.clone();
         let header = tree::GroupHeader::new("mock-scenes-head", tr("场景集"))
             .debug_selector("mock-scenes-head")
             .expanded(!collapsed)
             .count(count, theme.colors.muted_foreground)
-            .hover_background(theme.colors.list_hover)
+            .trailing(generate)
+            .trailing(persist)
+            .trailing(draft)
+            .trailing(export)
             .on_click(move |_, _, app| {
                 let toggle_entity = toggle_entity.clone();
                 toggle_entity.update(app, |panel, cx| {
@@ -164,72 +249,5 @@ impl MockPanel {
             });
 
         section_frame("scenes", &theme, header, collapsed, body)
-    }
-
-    /// 场景集底部的集合条（勾了场景才有）：把勾中的场景合成一次生成，或整批落库。
-    ///
-    /// - 生成：场景之间同名的表只生成一次（`scene_template_of` 去重）；
-    /// - 落库：每个场景进**以场景名命名的 schema**，再在里头建它自己的表
-    ///   （场景名 = schema 名，一对一，所以这里不需要再问落到哪）。
-    fn render_scene_batch_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let scenes = self.picked_scenes.len();
-        let tables = self
-            .scene_template_of(&self.picked_scenes)
-            .map(|template| template.tables.len())
-            .unwrap_or(0);
-        // 落库只看「已生成」的那些：没有结果就没东西可建表
-        let landed = self
-            .picked_scenes
-            .iter()
-            .filter_map(|id| self.scene(*id))
-            .flat_map(|scene| scene.tables.iter())
-            .filter(|id| self.table(**id).map(|t| t.run.is_some()).unwrap_or(false))
-            .count();
-        let running = self.is_running();
-        let can_land = landed > 0
-            && !self.host.read_only()
-            && self.host.project_root().is_some()
-            && !running;
-        let entity = cx.entity();
-
-        div()
-            .h_flex()
-            .w_full()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .bg(surface(&theme))
-            .border_1()
-            .border_color(theme.colors.border)
-            .rounded(theme.radius)
-            .child(card_note(
-                &theme,
-                format!("已选 {scenes} 个场景 · 共 {tables} 张表 · 已生成 {landed} 张"),
-            ))
-            .child(div().flex_1())
-            .child({
-                let entity = entity.clone();
-                button("mock-scene-generate", tr("生成"), ActionKind::Main)
-                    .disabled(running || tables == 0)
-                    .on_click(move |_, _, app| {
-                        let entity = entity.clone();
-                        entity.update(app, |panel, cx| panel.generate_picked_scenes(cx));
-                    })
-            })
-            .child({
-                let entity = entity.clone();
-                button("mock-scene-persist", tr("落库"), ActionKind::Soft)
-                    .disabled(!can_land)
-                    .on_click(move |_, window, app| {
-                        let entity = entity.clone();
-                        entity.update(app, |panel, cx| {
-                            if let Some(pick) = panel.persist_picked_scenes(cx) {
-                                panel.open_land_dialog(pick, window, cx);
-                            }
-                        });
-                    })
-            })
     }
 }

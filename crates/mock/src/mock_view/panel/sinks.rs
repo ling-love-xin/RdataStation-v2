@@ -1,6 +1,7 @@
 // ==================== 出口/辅助方法 ====================
 
 use super::*;
+use crate::mock_view::job::{ExportItem, ScratchpadItem};
 
 /// 工作集直接落库时的目标 schema（分析库里的一切 mock 表默认进这里）。
 ///
@@ -445,11 +446,150 @@ impl MockPanel {
         }
         self.start_job(
             MockJobKind::ScratchpadAll {
-                infos,
+                items: infos
+                    .into_iter()
+                    .map(|info| ScratchpadItem {
+                        info,
+                        subdir: None,
+                    })
+                    .collect(),
                 format: MockExportFormat::Csv,
             },
             cx,
         );
+    }
+
+    /// 集合出口：把**多选的场景**的结果存草稿箱（每个场景一个子目录：`mock/<场景名>/`）。
+    ///
+    /// 场景是容器，草稿箱里也照它分目录——否则一次存十张表，用户分不清哪几张是一套。
+    pub fn scratchpad_picked_scenes(&mut self, cx: &mut Context<Self>) {
+        if self.picked_scenes.is_empty() {
+            self.fail("没有选中任何场景：先勾选场景，再批量存草稿箱", cx);
+            return;
+        }
+        if self.host.read_only() {
+            self.fail("只读模式：不允许写出文件", cx);
+            return;
+        }
+        let mut items: Vec<ScratchpadItem> = Vec::new();
+        for scene_id in self.picked_scenes.clone() {
+            let Some(scene) = self.scene(scene_id) else {
+                continue;
+            };
+            for table_id in &scene.tables {
+                let Some(info) = self.table(*table_id).and_then(|t| t.run.clone()) else {
+                    continue;
+                };
+                items.push(ScratchpadItem {
+                    info,
+                    subdir: Some(scene.name.clone()),
+                });
+            }
+        }
+        if items.is_empty() {
+            self.fail("选中的场景里没有已生成的表：先生成再存草稿箱", cx);
+            return;
+        }
+        self.start_job(
+            MockJobKind::ScratchpadAll {
+                items,
+                format: MockExportFormat::Csv,
+            },
+            cx,
+        );
+    }
+
+    /// 集合出口：工作集勾选的表 → **一次选目录**，每张一个文件（文件名 = 表名，不加前后缀）。
+    pub fn export_picked_tables(&mut self, cx: &mut Context<Self>) {
+        if self.picked_tables.is_empty() {
+            self.fail("没有选中任何表：先在工作集里勾选，再批量导出", cx);
+            return;
+        }
+        let infos: Vec<MockGenInfo> = self
+            .picked_tables
+            .iter()
+            .filter_map(|id| self.table(*id).and_then(|t| t.run.clone()))
+            .collect();
+        if infos.is_empty() {
+            self.fail("选中的表都还没生成：先逐张生成，再批量导出", cx);
+            return;
+        }
+        self.export_groups(vec![(None, infos)], cx);
+    }
+
+    /// 集合出口：场景勾选 → 一次选目录，**每个场景一个子目录**（目录名 = 场景名）。
+    pub fn export_picked_scenes(&mut self, cx: &mut Context<Self>) {
+        if self.picked_scenes.is_empty() {
+            self.fail("没有选中任何场景：先勾选场景，再批量导出", cx);
+            return;
+        }
+        let mut groups: Vec<(Option<String>, Vec<MockGenInfo>)> = Vec::new();
+        for scene_id in self.picked_scenes.clone() {
+            let Some(scene) = self.scene(scene_id) else {
+                continue;
+            };
+            let infos: Vec<MockGenInfo> = scene
+                .tables
+                .iter()
+                .filter_map(|id| self.table(*id).and_then(|t| t.run.clone()))
+                .collect();
+            if !infos.is_empty() {
+                groups.push((Some(scene.name.clone()), infos));
+            }
+        }
+        if groups.is_empty() {
+            self.fail("选中的场景里没有已生成的表：先生成再导出", cx);
+            return;
+        }
+        self.export_groups(groups, cx);
+    }
+
+    /// 批量导出的共用装配：选一次目录 → 按组（工作集一组 / 每场景一组）拼路径 → 起任务。
+    ///
+    /// 目录里已有同名文件时**不覆盖**：落盘层（`export_file`）自己会追加 ` (2)`，
+    /// 这里只负责给「目录 + 表名」这个基准路径。
+    fn export_groups(
+        &mut self,
+        groups: Vec<(Option<String>, Vec<MockGenInfo>)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.host.read_only() {
+            self.fail("只读模式：不允许写出文件", cx);
+            return;
+        }
+        if self.is_running() {
+            self.fail("已有任务在进行中（请等它结束或先取消）", cx);
+            return;
+        }
+        let Some(root) = self.host.pick_export_dir(&self.host.export_dir()) else {
+            // 用户取消 & 宿主不支持，两者都给一句中性回执（不当错误）
+            self.succeed("已取消导出（未选择目录）".to_string(), cx);
+            return;
+        };
+        let format = MockExportFormat::Csv;
+        let mut items: Vec<ExportItem> = Vec::new();
+        for (subdir, infos) in groups {
+            let dir = match &subdir {
+                Some(name) => root.join(name),
+                None => root.clone(),
+            };
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                self.fail(format!("创建目录 {} 失败：{e}", dir.display()), cx);
+                return;
+            }
+            for info in infos {
+                let file = mock_file_name(&info.table_name, &format);
+                items.push(ExportItem {
+                    path: dir.join(file).to_string_lossy().to_string(),
+                    info,
+                });
+            }
+        }
+        if items.is_empty() {
+            self.fail("没有可导出的已生成结果", cx);
+            return;
+        }
+        self.start_job(MockJobKind::ExportAll { items, format }, cx);
     }
 
     /// 集合出口：把**多选的场景**合成一次场景生成（`Scenario`）。
@@ -463,6 +603,61 @@ impl MockPanel {
             return;
         };
         self.start_job(MockJobKind::Scenario(Box::new(template)), cx);
+    }
+
+    /// 集合出口：把**工作集勾选的表**按「一套表」一次生成（与场景生成同一条任务路径）。
+    ///
+    /// 为什么要复用场景生成：多表之间可能挂着引用关系，逐张生成时父表可能还没数据；
+    /// 场景模板那条路径本来就是「一次建多张临时表、按依赖顺序填」，勾几张表就是
+    /// 一个临时场景（不落盘、不进场景集）。
+    pub fn generate_picked_tables(&mut self, cx: &mut Context<Self>) {
+        if self.picked_tables.is_empty() {
+            self.fail("没有选中任何表：先在工作集里勾选，再批量生成", cx);
+            return;
+        }
+        let picked = self.picked_tables.clone();
+        let Some(template) = self.template_of_tables(&picked) else {
+            self.fail("选中的表里没有可生成的配置", cx);
+            return;
+        };
+        self.start_job(MockJobKind::Scenario(Box::new(template)), cx);
+    }
+
+    /// 由一组表 id 装配场景模板（工作集批量生成用；表本身不改动）。
+    pub(crate) fn template_of_tables(&self, table_ids: &[u64]) -> Option<ScenarioTemplate> {
+        let tables: Vec<&MockTable> = table_ids.iter().filter_map(|id| self.table(*id)).collect();
+        let first = *tables.first()?;
+        if tables.is_empty() {
+            return None;
+        }
+        let tables: Vec<TemplateTable> = tables
+            .iter()
+            .map(|table| TemplateTable {
+                name: table.config.table_name.clone(),
+                row_count: table.config.options.rows,
+                columns: table
+                    .config
+                    .columns
+                    .iter()
+                    .map(|column| column.def.clone())
+                    .collect(),
+                seed: table.config.options.seed,
+                locale: Some(table.config.options.locale.clone()),
+            })
+            .collect();
+        let locale = serde_json::to_value(&first.config.options.locale)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_string))
+            .unwrap_or_else(|| "ZH_CN".to_string());
+        Some(ScenarioTemplate {
+            id: "workset:picked".to_string(),
+            name: tr("工作集").to_string(),
+            description: String::new(),
+            category: String::new(),
+            locale,
+            tables,
+            seed: first.config.options.seed,
+        })
     }
 
     /// 把若干场景归一成一份 `ScenarioTemplate`（同名表去重，后者覆盖前者）。

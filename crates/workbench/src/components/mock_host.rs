@@ -136,6 +136,15 @@ impl MockHost for WorkbenchMockHost {
         }
     }
 
+    fn pick_export_dir(&self, start: &str) -> Option<std::path::PathBuf> {
+        // 与 `editor_file_dialogs` 同一手法：系统对话框**同步**弹，选完才回到事件路径。
+        let mut dialog = rfd::FileDialog::new().set_title("选择导出目录");
+        if !start.is_empty() {
+            dialog = dialog.set_directory(start);
+        }
+        dialog.pick_folder()
+    }
+
     fn read_only(&self) -> bool {
         self.shared.project_ui.borrow().read_only
     }

@@ -50,11 +50,46 @@ pub enum MockJobKind {
     /// 与 [`Self::PersistAll`] 对称：落库走分析库 schema，草稿箱走 CSV 文件。
     /// 批量先固定 CSV（最通用）；后续要支持 Parquet/Xlsx 再挂 dropdown。
     ScratchpadAll {
-        /// 已生成结果（多张）
-        infos: Vec<MockGenInfo>,
+        /// 逐张的落点（结果 + 可选子目录）
+        items: Vec<ScratchpadItem>,
         /// 文件格式
         format: MockExportFormat,
     },
+    /// 出口：把多张已生成结果导出到**同一个目录**（每张一个文件，逐张报进度）。
+    ///
+    /// 与 [`Self::Export`] 的关系同 [`Self::ScratchpadAll`] 与 [`Self::Scratchpad`]：
+    /// 单张导出由调用方在系统对话框里挑**文件**路径；批量导出只让用户挑一次**目录**，
+    /// 每张的文件名在这里就已经定好（与表名逐字一致，撞名时由视图追加 `(2)` 后传给这里）。
+    ExportAll {
+        /// 逐张的落点（结果 + 完整文件路径）
+        items: Vec<ExportItem>,
+        /// 文件格式
+        format: MockExportFormat,
+    },
+}
+
+/// 批量导出里的一项：哪张结果，写到哪个路径。
+///
+/// 路径在**事件路径**里拼好（选目录 + 撞名处理都在视图侧，属人机交互），
+/// 工作线程只负责逐张写——线程里再问一次「文件在不在」就成了两套判定。
+#[derive(Debug, Clone)]
+pub struct ExportItem {
+    /// 已生成结果
+    pub info: MockGenInfo,
+    /// 完整目标路径
+    pub path: String,
+}
+
+/// 批量存草稿箱里的一项：哪张结果，进草稿箱的哪个子目录。
+///
+/// 子目录只用于**场景集**出口（`scratchpad/mock/<场景名>/<表名>.csv`）：
+/// 场景是容器，草稿箱里也该看得出「这几张是一套」。工作集出口不传（直接落 `mock/`）。
+#[derive(Debug, Clone)]
+pub struct ScratchpadItem {
+    /// 已生成结果
+    pub info: MockGenInfo,
+    /// `scratchpad/mock/` 下的子目录名（一般就是场景名）
+    pub subdir: Option<String>,
 }
 
 /// 一条落点：把一张已生成结果写进 `<schema>.<结果表名>`。
@@ -100,7 +135,7 @@ impl MockJobKind {
     /// 面板据此把 `batches_done / batches_total` 读作表计数。落库只有一条时仍按单表报行。
     pub fn by_table(&self) -> bool {
         match self {
-            Self::Scenario(_) | Self::ScratchpadAll { .. } => true,
+            Self::Scenario(_) | Self::ScratchpadAll { .. } | Self::ExportAll { .. } => true,
             Self::PersistBatch(items) => items.len() > 1,
             _ => false,
         }
@@ -120,9 +155,10 @@ impl MockJobKind {
         match self {
             Self::Generate | Self::Scenario(_) => MockJobPhase::Generating,
             Self::PersistBatch(_) => MockJobPhase::Writing,
-            Self::Export { .. } | Self::Scratchpad { .. } | Self::ScratchpadAll { .. } => {
-                MockJobPhase::Exporting
-            }
+            Self::Export { .. }
+            | Self::ExportAll { .. }
+            | Self::Scratchpad { .. }
+            | Self::ScratchpadAll { .. } => MockJobPhase::Exporting,
         }
     }
 
@@ -133,7 +169,7 @@ impl MockJobKind {
     pub fn rows_total(&self, draft: &MockTableConfig) -> u32 {
         match self {
             Self::Generate => draft.options.rows,
-            Self::Scenario(_) | Self::ScratchpadAll { .. } => 0,
+            Self::Scenario(_) | Self::ScratchpadAll { .. } | Self::ExportAll { .. } => 0,
             Self::PersistBatch(items) if items.len() > 1 => 0,
             Self::PersistBatch(items) => items.first().map_or(0, |item| item.info.row_count),
             Self::Export { info, .. } | Self::Scratchpad { info, .. } => info.row_count,
@@ -167,7 +203,8 @@ impl MockJobKind {
             }
             Self::Export { path, .. } => format!("导出中…（{path}）"),
             Self::Scratchpad { .. } => "保存到草稿箱中…".to_string(),
-            Self::ScratchpadAll { infos, .. } => format!("存草稿箱 {} 张表中…", infos.len()),
+            Self::ScratchpadAll { items, .. } => format!("存草稿箱 {} 张表中…", items.len()),
+            Self::ExportAll { items, .. } => format!("导出 {} 张表中…", items.len()),
         }
     }
 }
@@ -205,6 +242,15 @@ pub enum MockJobDone {
         /// 保存成功的表名
         saved: Vec<String>,
         /// 保存失败的表（表名 + 可读原因）
+        failed: Vec<(String, String)>,
+    },
+    /// 批量导出完成：成功的文件名与失败的表（表名 + 可读原因）
+    ///
+    /// 与 [`Self::ScratchpadAll`] 同口径：已写的文件不回滚，失败的单独列出来。
+    ExportedAll {
+        /// 写成功的文件名
+        saved: Vec<String>,
+        /// 写失败的表（表名 + 可读原因）
         failed: Vec<(String, String)>,
     },
 }

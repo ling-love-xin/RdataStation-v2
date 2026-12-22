@@ -22,7 +22,7 @@ impl MockPanel {
     /// 第二区渲染。
     pub(crate) fn render_workset(
         &mut self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -171,18 +171,93 @@ impl MockPanel {
             body = body.child(list);
         }
 
-        // 集合出口条：≥2 张被勾选时出现（单表出口在中央底部，这里只管「一批表」）
-        if self.picked_tables.len() >= 2 {
-            body = body.child(self.render_table_batch_bar(window, cx).into_any_element());
-        }
-
         let collapsed = self.workset_collapsed;
         let toggle_entity = entity.clone();
+        // 段头四颗**常驻**动作（生成 → 落库 → 存草稿 → 导出）：没勾选任何行时全灰。
+        // 「加表 / 加场景」在**工具栏**上（面板级：创建 + 查找，永远可用），不挪到这里。
+        let picked = self.picked_tables.clone();
+        let picked_ready = picked
+            .iter()
+            .filter(|id| {
+                self.table(**id)
+                    .map(|table| table.run.is_some())
+                    .unwrap_or(false)
+            })
+            .count();
+        let running = self.is_running();
+        let read_only = self.host.read_only();
+        let can_write = !read_only && self.host.project_root().is_some();
+        let has_pick = !picked.is_empty();
+        let can_generate = has_pick && !running;
+        let can_land = picked_ready > 0 && can_write && !running;
+        let can_draft = picked_ready > 0 && !read_only && !running;
+        let can_export = picked_ready > 0 && !read_only && !running;
+
+        let generate = {
+            let entity = entity.clone();
+            icon_button(
+                "mock-workset-generate",
+                IconName::Play,
+                format!("生成选中的 {} 张表", picked.len()),
+            )
+            .disabled(!can_generate)
+            .on_click(move |_, _, app| {
+                let entity = entity.clone();
+                entity.update(app, |panel, cx| panel.generate_picked_tables(cx));
+            })
+        };
+        let persist = {
+            let entity = entity.clone();
+            icon_button(
+                "mock-workset-persist",
+                IconName::HardDrive,
+                "落库：选中的表进分析库的 mock schema（撞名时弹框问你）",
+            )
+            .disabled(!can_land)
+            .on_click(move |_, window, app| {
+                let entity = entity.clone();
+                entity.update(app, |panel, cx| {
+                    if let Some(pick) = panel.persist_picked(cx) {
+                        panel.open_land_dialog(pick, window, cx);
+                    }
+                });
+            })
+        };
+        let draft = {
+            let entity = entity.clone();
+            icon_button(
+                "mock-workset-scratchpad",
+                IconName::Inbox,
+                "存草稿箱：选中的表各存一份 CSV 到 scratchpad/mock/",
+            )
+            .disabled(!can_draft)
+            .on_click(move |_, _, app| {
+                let entity = entity.clone();
+                entity.update(app, |panel, cx| panel.scratchpad_picked(cx));
+            })
+        };
+        let export = {
+            let entity = entity.clone();
+            icon_button(
+                "mock-workset-export",
+                IconName::ArrowDown,
+                "导出：选一个目录，选中的表各写一个 CSV（文件名 = 表名）",
+            )
+            .disabled(!can_export)
+            .on_click(move |_, _, app| {
+                let entity = entity.clone();
+                entity.update(app, |panel, cx| panel.export_picked_tables(cx));
+            })
+        };
+
         let header = tree::GroupHeader::new("mock-workset-head", tr("工作集"))
             .debug_selector("mock-workset-head")
             .expanded(!collapsed)
             .count(head_count, theme.colors.muted_foreground)
-            .hover_background(theme.colors.list_hover)
+            .trailing(generate)
+            .trailing(persist)
+            .trailing(draft)
+            .trailing(export)
             .on_click(move |_, _, app| {
                 let toggle_entity = toggle_entity.clone();
                 toggle_entity.update(app, |panel, cx| {
@@ -192,73 +267,5 @@ impl MockPanel {
             });
 
         section_frame("workset", &theme, header, collapsed, body)
-    }
-
-    /// 工作集底部的集合条（多选表）：落库 / 存草稿箱 / 清空选择。
-    ///
-    /// 集合出口只做**已生成结果**的事（落库、存草稿箱）：批量生成要逐表列参数，
-    /// 那属于场景生成（场景集底部的集合条），不在这条上重复一遍。
-    fn render_table_batch_bar(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let count = self.picked_tables.len();
-        let ready = self
-            .picked_tables
-            .iter()
-            .filter(|id| self.table(**id).map(|t| t.run.is_some()).unwrap_or(false))
-            .count();
-        let entity = cx.entity();
-        let running = self.is_running();
-
-        let persist = {
-            let entity = entity.clone();
-            button("mock-picked-persist", tr("落库"), ActionKind::Soft)
-                .disabled(running)
-                .on_click(move |_, _, app| {
-                    let entity = entity.clone();
-                    entity.update(app, |panel, cx| panel.persist_picked(cx));
-                })
-        };
-        let scratch = {
-            let entity = entity.clone();
-            button("mock-picked-scratchpad", tr("存草稿箱"), ActionKind::Soft)
-                .disabled(running)
-                .on_click(move |_, _, app| {
-                    let entity = entity.clone();
-                    entity.update(app, |panel, cx| panel.scratchpad_picked(cx));
-                })
-        };
-
-        div()
-            .h_flex()
-            .w_full()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .bg(surface(&theme))
-            .border_1()
-            .border_color(theme.colors.border)
-            .rounded(theme.radius)
-            .child(card_note(
-                &theme,
-                format!("已选 {count} 张 · 其中 {ready} 张已生成"),
-            ))
-            .child(div().flex_1())
-            .child(persist)
-            .child(scratch)
-            .child(
-                button("mock-clear-picked", tr("清空选择"), ActionKind::Quiet)
-                    .on_click(move |_, _, app| {
-                        let entity = entity.clone();
-                        entity.update(app, |panel, cx| {
-                            panel.picked_tables.clear();
-                            cx.notify();
-                        });
-                    }),
-            )
     }
 }

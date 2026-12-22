@@ -253,6 +253,38 @@ impl MockPanel {
                 }
             }
             Ok(MockJobDone::Exported { message }) => self.succeed(message, cx),
+            Ok(MockJobDone::ExportedAll { saved, failed }) => {
+                // 与 PersistedAll / ScratchpadAll 同口径：已写的不回滚，部分失败把原因摆出来
+                self.picked_tables.clear();
+                self.picked_scenes.clear();
+                let mut parts: Vec<String> = Vec::new();
+                if !saved.is_empty() {
+                    parts.push(format!(
+                        "已导出 {} 个文件：{}",
+                        saved.len(),
+                        saved.join("、")
+                    ));
+                }
+                if !failed.is_empty() {
+                    parts.push(format!(
+                        "失败 {} 张：{}",
+                        failed.len(),
+                        failed
+                            .iter()
+                            .map(|(table, reason)| format!("{table}（{reason}）"))
+                            .collect::<Vec<_>>()
+                            .join("；")
+                    ));
+                }
+                if failed.is_empty() {
+                    self.succeed(parts.join("；"), cx);
+                } else {
+                    self.error = Some(parts.join("；"));
+                    self.outcome = None;
+                    self.host.notify(cx);
+                    cx.notify();
+                }
+            }
             Ok(MockJobDone::ScratchpadAll { saved, failed }) => {
                 // 与 PersistedAll 同口径：成功的不回滚，部分失败时把原因摆出来
                 self.picked_tables.clear();
@@ -326,6 +358,7 @@ impl MockPanel {
             MockJobKind::PersistBatch(items) if items.len() > 1 => "Mock 批量落库",
             MockJobKind::PersistBatch(_) => "Mock 落库",
             MockJobKind::Export { .. } => "Mock 导出",
+            MockJobKind::ExportAll { .. } => "Mock 批量导出",
             MockJobKind::Scratchpad { .. } => "Mock 存草稿箱",
             MockJobKind::ScratchpadAll { .. } => "Mock 批量存草稿箱",
         };

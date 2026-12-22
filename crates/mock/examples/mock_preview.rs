@@ -382,10 +382,37 @@ impl MockHost for PreviewHost {
                     template.name
                 ));
             }
-            MockJobKind::ScratchpadAll { infos, .. } => {
+            MockJobKind::ExportAll { items, format } => {
+                *self.slot.progress.lock().unwrap() = MockJobProgress {
+                    phase: MockJobPhase::Exporting,
+                    batches_done: 0,
+                    batches_total: items.len(),
+                    rows_total: 0,
+                };
+                self.spawn(move || {
+                    let mut saved = Vec::new();
+                    let mut failed = Vec::new();
+                    for item in items {
+                        if let Some(parent) = PathBuf::from(&item.path).parent() {
+                            std::fs::create_dir_all(parent).ok();
+                        }
+                        match MockEngine::export(
+                            &item.info.temp_table_name,
+                            &format,
+                            Some(&item.path),
+                            Some(&item.info.table_name),
+                        ) {
+                            Ok(_) => saved.push(item.info.table_name),
+                            Err(e) => failed.push((item.info.table_name, e.to_string())),
+                        }
+                    }
+                    Ok(MockJobDone::ExportedAll { saved, failed })
+                });
+            }
+            MockJobKind::ScratchpadAll { items, .. } => {
                 return Err(format!(
                     "草稿箱批量（{} 张表）暂不在预览工具支持范围（请用单表存草稿箱）",
-                    infos.len()
+                    items.len()
                 ));
             }
         }

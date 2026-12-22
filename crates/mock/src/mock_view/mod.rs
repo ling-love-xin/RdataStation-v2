@@ -139,7 +139,7 @@ pub(crate) use style::{
     ActionKind, TOOLTIP_DELAY, button, card_divider, card_note, card_title, confidence_tag,
     danger_icon_button,
     data_type_tag, dropdown_button, error_line, hint_line, icon_button, info_hint_icon,
-    kv, row_card, row_card_interactive, row_card_selected, section, success_line, surface,
+    kv, row_card, row_card_interactive, row_card_selected, section, success_line,
     text_hint, warning_line,
 };
 
