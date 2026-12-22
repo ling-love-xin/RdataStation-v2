@@ -4438,12 +4438,10 @@ fn applying_a_scenario_template_does_not_generate(cx: &mut TestAppContext) {
     });
 }
 
-// 关系编辑入口随 M3 重写暂时下线：模型真身在 `ColumnDef.dependency`，编辑控件待 M3c 补。
-//
-// 原先这一段锁了四条行为：加关系写回子列并对齐父域、父列算不出域就拒绝、
-// 关系不全就拒绝、编辑后的工作副本才是提交对象。模型没变（引用仍在列上，
-// `panel/scenes.rs::relations_among` 从列扫出来），缺的是**入口**——
-// 入口落回 `detail/column_dialog.rs` 之后，这四条按新状态层重写回来即可。
+// 关系编辑入口 = 列编辑对话框「属性 · 引用（跨表）」，用例见下方
+// `reference_targets_list_only_auto_increment_columns` / `column_reference_*`；
+// 「父表/父列算不出域就拒绝」与「关系不全」在引擎侧守（`mock_engine_tests.rs` 的
+// `resolve_reference_domains` 四例），视图侧只负责把候选限在能算出域的表上。
 
 /// 状态单点：**进度只在当前表的中央 tab 里报**，工作集行只报静态状态；
 /// 关系挂在子表行下（`outgoing_relations`），不单独占一块。
