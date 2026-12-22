@@ -72,8 +72,21 @@ pub fn apply_migrations(
     migrations.sort_by_key(|m| m.0);
 
     // 按版本顺序执行并记录
+    //
+    // SQLite 存储后端（旧格式分析库）不认 `CREATE SCHEMA`：这类迁移**整条跳过**，
+    // 否则一条 schema 迁移会把整条链挡住，存量项目直接打不开分析库。跳过不记账
+    // （结构确实没建），下次打开再判一次，代价只是一次判定。
+    let native = storage_backend(conn).as_deref() == Some("duckdb");
     let mut applied = 0usize;
     for (version, name, sql) in migrations {
+        if !native && sql.to_ascii_uppercase().contains("CREATE SCHEMA") {
+            tracing::warn!(
+                migration = %name,
+                version,
+                "分析库不是 DuckDB 原生存储后端：跳过需要在原生后端执行的迁移"
+            );
+            continue;
+        }
         apply_one(conn, version, &name, &sql)?;
         tracing::info!("Applied DuckDB migration {} (version {})", name, version);
         applied += 1;
@@ -309,7 +322,9 @@ mod tests {
 
         let applied =
             migrate_at_path(&path, MigrationType::ProjectAnalysis).expect("旧格式不应阻断迁移");
-        assert_eq!(applied, 3, "SQLite 侧账本为空，三条 DuckDB 迁移应全部应用");
+        // `mock_schema` 用的是 `CREATE SCHEMA`（SQLite 后端不支持），因此被跳过；
+        // 其余迁移照跑——这正是"降级可用"的含义：一条不适用不该挡住整条链。
+        assert_eq!(applied, 2, "SQLite 侧账本为空，除 schema 类迁移外应全部应用");
 
         let conn = Connection::open(&path).expect("打开分析库");
         assert_eq!(
