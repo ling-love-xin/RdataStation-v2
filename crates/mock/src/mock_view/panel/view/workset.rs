@@ -147,26 +147,13 @@ impl MockPanel {
             list = list.child(block);
         }
 
-        let head_note = if self.scene_filter.is_empty() {
-            format!("{} {}", self.tables.len(), tr("张"))
+        let head_count = if self.scene_filter.is_empty() {
+            self.tables.len()
         } else {
-            format!("{} {}", shown, tr("张（已筛场景）"))
+            shown
         };
 
-        let mut body = div()
-            .v_flex()
-            .gap_2()
-            .w_full()
-            .child(
-                div()
-                    .h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .child(section(&theme, tr("工作集")))
-                    .child(card_note(&theme, head_note)),
-            );
-
+        let mut body = div().v_flex().gap_2().w_full();
         if shown == 0 {
             body = body.child(
                 div()
@@ -186,10 +173,25 @@ impl MockPanel {
 
         // 集合出口条：≥2 张被勾选时出现（单表出口在中央底部，这里只管「一批表」）
         if self.picked_tables.len() >= 2 {
-            body = body.child(self.render_table_batch_bar(window, cx));
+            body = body.child(self.render_table_batch_bar(window, cx).into_any_element());
         }
 
-        body
+        let collapsed = self.workset_collapsed;
+        let toggle_entity = entity.clone();
+        let header = tree::GroupHeader::new("mock-workset-head", tr("工作集"))
+            .debug_selector("mock-workset-head")
+            .expanded(!collapsed)
+            .count(head_count, theme.colors.muted_foreground)
+            .hover_background(theme.colors.list_hover)
+            .on_click(move |_, _, app| {
+                let toggle_entity = toggle_entity.clone();
+                toggle_entity.update(app, |panel, cx| {
+                    panel.workset_collapsed = !panel.workset_collapsed;
+                    cx.notify();
+                });
+            });
+
+        section_frame("workset", &theme, header, collapsed, body)
     }
 
     /// 工作集底部的集合条（多选表）：落库 / 存草稿箱 / 清空选择。

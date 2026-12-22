@@ -40,7 +40,6 @@ impl MockPanel {
 
         let running = self.is_running();
         let entity = cx.entity();
-        let theme = cx.theme().clone();
 
         let new_table = {
             let entity = entity.clone();
@@ -98,27 +97,12 @@ impl MockPanel {
             None => div().into_any_element(),
         };
 
-        // 右侧规模提示：说的是「你眼前有几张表」，不是面板总共有几张
-        let visible = self.visible_tables().len();
-        let hint = if self.tables.is_empty() {
-            tr("还没有表").to_string()
-        } else if self.scene_filter.is_empty() {
-            format!("{} {}", visible, tr("张表"))
-        } else {
-            format!(
-                "{} {} · {} {}",
-                visible,
-                tr("张表"),
-                self.scene_filter.len(),
-                tr("个场景")
-            )
-        };
-
+        // 规模（几张表 / 几个场景）在**面板头**与**状态栏**里说：工具栏只放面板级动作
+        // （创建 + 查找），右侧不再重复一遍计数。
         PanelToolbar::new("mock-toolbar-row")
             .left(new_table)
             .left(new_scene)
             .left(search)
-            .right(card_note(&theme, hint))
             .into_any_element()
     }
 }

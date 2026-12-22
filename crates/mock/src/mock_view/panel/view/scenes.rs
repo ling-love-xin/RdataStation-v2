@@ -126,20 +126,8 @@ impl MockPanel {
             list = list.child(card);
         }
 
-        let mut body = div()
-            .v_flex()
-            .gap_2()
-            .w_full()
-            .child(
-                div()
-                    .h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .child(section(&theme, tr("场景集")))
-                    .child(card_note(&theme, format!("{}", self.scenes.len()))),
-            )
-            .child(list);
+        let collapsed = self.scenes_collapsed;
+        let mut body = div().v_flex().gap_2().w_full().child(list);
 
         // 勾了场景时给一句"清掉筛选"，否则用户不知道怎么回到「全部表」
         if !self.scene_filter.is_empty() {
@@ -157,10 +145,25 @@ impl MockPanel {
                         }),
                 ),
             );
-            body = body.child(self.render_scene_batch_bar(cx));
+            body = body.child(self.render_scene_batch_bar(cx).into_any_element());
         }
 
-        body
+        let count = self.scenes.len();
+        let toggle_entity = entity.clone();
+        let header = tree::GroupHeader::new("mock-scenes-head", tr("场景集"))
+            .debug_selector("mock-scenes-head")
+            .expanded(!collapsed)
+            .count(count, theme.colors.muted_foreground)
+            .hover_background(theme.colors.list_hover)
+            .on_click(move |_, _, app| {
+                let toggle_entity = toggle_entity.clone();
+                toggle_entity.update(app, |panel, cx| {
+                    panel.scenes_collapsed = !panel.scenes_collapsed;
+                    cx.notify();
+                });
+            });
+
+        section_frame("scenes", &theme, header, collapsed, body)
     }
 
     /// 场景集底部的集合条（勾了场景才有）：把勾中的场景合成一次生成，或整批落库。

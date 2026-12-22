@@ -15,40 +15,10 @@ impl MockPanel {
     ) -> impl IntoElement {
         let theme = cx.theme().clone();
         let entity = cx.entity();
-        let open = self.fold_open;
+        let collapsed = self.history_collapsed;
         let count = self.runs.len();
 
-        let toggle_entity = entity.clone();
-        let head = div()
-            .id("mock-history-head")
-            .h_flex()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .cursor_pointer()
-            .on_click(move |_, _, app| {
-                let toggle_entity = toggle_entity.clone();
-                toggle_entity.update(app, |panel, cx| {
-                    panel.fold_open = !panel.fold_open;
-                    cx.notify();
-                });
-            })
-            .child(div().h_flex().items_center().gap_1().child(
-                Icon::new(if open {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
-                .xsmall()
-                .text_color(text_hint(&theme)),
-            ))
-            .child(div().child(section(&theme, tr("历史"))))
-            .child(card_note(&theme, format!("{count}")));
-
-        let mut body = div().v_flex().gap_2().w_full().child(head);
-        if !open {
-            return body;
-        }
+        let mut body = div().v_flex().gap_2().w_full();
 
         if let Some(error) = self.history_error.clone() {
             body = body.child(error_line(&theme, error));
@@ -121,7 +91,22 @@ impl MockPanel {
             }
             body = body.child(list);
         }
-        body
+
+        let toggle_entity = entity.clone();
+        let header = tree::GroupHeader::new("mock-history-head", tr("历史"))
+            .debug_selector("mock-history-head")
+            .expanded(!collapsed)
+            .count(count, theme.colors.muted_foreground)
+            .hover_background(theme.colors.list_hover)
+            .on_click(move |_, _, app| {
+                let toggle_entity = toggle_entity.clone();
+                toggle_entity.update(app, |panel, cx| {
+                    panel.history_collapsed = !panel.history_collapsed;
+                    cx.notify();
+                });
+            });
+
+        section_frame("history", &theme, header, collapsed, body)
     }
 }
 

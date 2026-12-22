@@ -203,8 +203,14 @@ pub struct MockPanel {
     recent_generators: Vec<(String, bool)>,
     /// 自定义生成器（分组「＋」精调层创建；随工作集落库）
     pub(crate) user_generators: Vec<UserGenerator>,
-    /// 底部历史段是否展开（默认收起）
-    pub(crate) fold_open: bool,
+    /// 三段分组的收起态（默认：工作集与场景集展开、历史收起）。
+    ///
+    /// 三段是**独立折叠的分组容器**（与「数据对象」「草稿箱」同一形态）：展开段吃满
+    /// 剩余高度、段体自己滚；收起段塌成一行头、跟着沉到底。此前是「整页一个滚动条 +
+    /// 三段顺序堆叠」——历史一长就把工作集顶出视野，且三段的头会跟着内容滚走。
+    pub(crate) workset_collapsed: bool,
+    pub(crate) scenes_collapsed: bool,
+    pub(crate) history_collapsed: bool,
     /// 上次清空结果是不是切项目造成的
     project_switched: bool,
 }
@@ -461,7 +467,9 @@ impl MockPanel {
             _pump: None,
             recent_generators: Vec::new(),
             user_generators: Vec::new(),
-            fold_open: false,
+            workset_collapsed: false,
+            scenes_collapsed: false,
+            history_collapsed: true,
             project_switched: false,
         };
         // 设计态在项目库里：读回来之前**不建表**——空内存态会把库里的真数据整体对账掉。
