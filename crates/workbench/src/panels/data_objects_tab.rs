@@ -226,33 +226,6 @@ impl DataObjectsTab {
         }
     }
 
-    /// 「归档到分析库」回执的一次性小泵（第 35 条前半 / 第 25 条）。
-    ///
-    /// 归档成功 → 项目分析库多一张持久表、资产列表多一条，两处清单都过期：
-    /// 除了标脏数据对象，还要让导航缓存失效（新表在导航的「项目分析库」下也要出现）。
-    pub(crate) fn watch_archive(&mut self, job: u64, cx: &mut Context<Self>) {
-        let executor = cx.background_executor().clone();
-        cx.spawn(async move |this, cx| {
-            loop {
-                executor.timer(std::time::Duration::from_millis(200)).await;
-                let Some((note, ok)) = crate::services::archive_jobs::take_for(job) else {
-                    continue;
-                };
-                let _ = this.update(cx, |tab, cx| {
-                    if ok {
-                        tab.shared.say(note, cx);
-                        tab.shared.invalidate_nav_cache();
-                        tab.shared.mark_data_objects_dirty(cx);
-                    } else {
-                        tab.shared.say_error(note, cx);
-                    }
-                });
-                return;
-            }
-        })
-        .detach();
-    }
-
     /// 「移除文件源」回执的一次性小泵。
     ///
     /// 移除是两件事：`DROP SCHEMA`（分析库）+ 删登记行（项目库）。成功时两处清单都过期
@@ -675,13 +648,7 @@ impl DataObjectsTab {
             }
 
             // 未登记表：归档为表资产（只写登记，不搬数据）
-            if let (false, Some(table)) = (
-                is_column,
-                obj.key
-                    .strip_prefix("persistent:")
-                    .or_else(|| obj.key.strip_prefix("project:"))
-                    .map(str::to_string),
-            ) {
+            if let (false, Some(table)) = (is_column, obj.key.strip_prefix("project:").map(str::to_string)) {
                 let s = shared.clone();
                 let label = name.clone();
                 menu = menu.item(PopupMenuItem::new(tr("归档为表资产")).on_click(

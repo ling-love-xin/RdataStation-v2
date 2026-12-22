@@ -20,8 +20,6 @@ use std::collections::HashMap;
 
 use crate::panels::Shared;
 
-use super::source_picker::{persistent_table_label, split_persistent_tables};
-
 /// 分组按**对象形态**排（三段：源 / 表 / 文件）：段是目录树的固定锚点，
 /// 段内递归展开 catalog → schema → 表。业务身份（资产 / 未登记 / 结果集…）只写进行内小标，
 /// 不再叠可用性判定、选用态或「参与分析 / 可加入」子段。
@@ -1045,8 +1043,7 @@ fn leaf_kind(object: &Object) -> NodeKind {
 /// `analytics` 本体节点：下一层 schema，再下一层表（复用 `analytics_children`），表下一层列。
 ///
 /// 列按 `catalog.schema.table` 三段到实例元数据里取（`alias` = 项目分析库别名）。
-/// 行名可能被装饰过（`persistent:` 会拼上时间），所以候选名既取 `Object.name`，也取
-/// key 里 `:` 后面那段 raw 表名。
+/// 行名可能被装饰过，所以候选名既取 `Object.name`，也取 key 里 `:` 后面那段 raw 表名。
 fn assemble_analytics_node(object: Object, collected: &Collected) -> Node {
     let alias = engine::duckdb::federation::session::PROJECT_BASE_ALIAS;
     let kids = analytics_children(collected);
@@ -1138,11 +1135,14 @@ pub fn analytics_key() -> String {
 ///
 /// 一行一身份（第 8 条）：同一张表只出一行，资产身份与库表身份合并——
 /// 命中资产的行用 `asset:<resource_id>`（版本进小标 / 属性），其余用
-/// `project:` / `persistent:` 加「未登记」小标。**不搬行**：归档成资产后同一行小标就变。
+/// `project:` 加「未登记」小标。**不搬行**：归档成资产后同一行小标就变。
 ///
 /// schema 归属（2026-12-22 起）：直接取 `analysis_tables` 里的**真实 schema**，
 /// 不再按形态猜。资产行若在清单里找不到同名表（库还没挂 / 项目没开）才退回
 /// `rds_archive`（表型资产的本体口径，与 [`asset_sql_ref`] 的引用名一致）。
+///
+/// 2026-12-23 起不再按表名前缀分「结果集落库 / 项目自建」：落表由用户在「进入分析引擎」
+/// 窗口自己命名，库里没有前缀可依，硬分只会把用户起的名字当成机器名来解析。
 pub fn analytics_children(collected: &Collected) -> Vec<(String, Object)> {
     let mut rows: Vec<(String, Object)> = Vec::new();
     // 资产·表型的本体也在这个库里：先按表名索引，下面的库表清单据此合并身份
@@ -1154,42 +1154,19 @@ pub fn analytics_children(collected: &Collected) -> Vec<(String, Object)> {
             asset_of_table.insert(table, asset);
         }
     }
-    // 分档仍按表名前缀（`res_` = 结果集落库），但 schema 用真实值
-    let names: Vec<String> = collected
-        .analysis_tables
-        .iter()
-        .map(|row| row.name.clone())
-        .collect();
-    let (_, persistent) = split_persistent_tables(&names);
-    let persistent_set: std::collections::HashSet<&str> =
-        persistent.iter().map(|name| name.as_str()).collect();
     for table in &collected.analysis_tables {
         // 身份被资产占用的行不重复出（同一张表只一行）
         if asset_of_table.contains_key(table.name.as_str()) {
             continue;
         }
-        let is_persistent = persistent_set.contains(table.name.as_str());
         // 引用名先算：`name` 会在结构体里被 move 掉（裸名在分析库会话里可见）
         let sql_ref = Some(sql_ident(&table.name));
         rows.push((
             table.schema.clone(),
             Object {
-                key: if is_persistent {
-                    format!("persistent:{}", table.name)
-                } else {
-                    format!("project:{}", table.name)
-                },
-                name: if is_persistent {
-                    // 显示名做成「订单明细 · 2026-11-15 10:30:00」，身份仍是 raw 名（key）
-                    persistent_table_label(&table.name)
-                } else {
-                    table.name.clone()
-                },
-                note: if is_persistent {
-                    "结果集落库 · 可删除释放空间".to_string()
-                } else {
-                    "项目自建 · 未登记".to_string()
-                },
+                key: format!("project:{}", table.name),
+                name: table.name.clone(),
+                note: "项目分析库 · 未登记".to_string(),
                 group: Group::Source,
                 pill: "未登记",
                 mounted: true,
@@ -2277,38 +2254,31 @@ mod tests {
         }
     }
 
-    /// `res_` 表换可读名；落库 / 自建 / 资产同为 `analytics` 节点下的表，随底座归源层，靠小标区分身份。
+    /// 分析库的表（落库 / 自建 / 资产）同为 `analytics` 节点下的表，随底座归源层，靠小标区分身份。
     #[test]
     fn analytics_children_follow_the_base_source_group_and_carry_tags() {
         // 2026-12-18：分析库的表不再进平铺清单（第 8 条），它们在 `analytics` 节点下；
         // 归层口径：底座 catalog 的内容随源段，平铺表段只剩 `memory.rds_tmp` 临时表。
         let rows = analytics_children(&sample());
-        let persistent = rows
-            .iter()
-            .map(|(_, row)| row)
-            .find(|o| o.key.starts_with("persistent:"))
-            .unwrap();
-        assert_eq!(persistent.name, "订单明细 · 2026-11-15 10:30:00");
-        // 身份仍是原名：面板上改了显示，删除 / 分析仍按原名定位
-        assert_eq!(persistent.key, "persistent:res_订单明细_20261115103000");
-
-        // 落库 / 自建同为底座 catalog 的内容，归源段，小标负责说清是哪一类
-        assert_eq!(persistent.group, Group::Source);
+        // 2026-12-23：落表不再带 `res_` 前缀，库里名字就是用户给的名字，不再解析成可读名
         let own = rows
             .iter()
             .map(|(_, row)| row)
-            .find(|o| o.key.starts_with("project:"))
+            .find(|o| o.key == "project:数据修复")
             .unwrap();
-        assert_eq!(own.group, Group::Source);
         assert_eq!(own.name, "数据修复");
+        assert_eq!(own.note, "项目分析库 · 未登记");
+        assert_eq!(own.group, Group::Source);
         assert_eq!(own.pill, "未登记");
-        assert_eq!(persistent.pill, "未登记");
+        assert_eq!(
+            own.sql_ref.as_deref(),
+            Some("\"数据修复\""),
+            "引用名是裸表名（分析库会话里 main 可见）"
+        );
         // 表段只剩临时表：结果集 / 载入，分析库的表一张都不在平铺清单里
         let flat = objects(&sample());
         assert!(
-            !flat
-                .iter()
-                .any(|o| o.key.starts_with("project:") || o.key.starts_with("persistent:")),
+            !flat.iter().any(|o| o.key.starts_with("project:")),
             "分析库的表不该出现在平铺清单里"
         );
     }

@@ -188,12 +188,9 @@ impl WorkbenchView {
 
     /// 启动「结果集落库回执」泵（装配期一次）。
     ///
-    /// 落库在 worker 线程（[`crate::services::persist_jobs`]），结果槽由这里取走并回状态栏。
-    /// 为什么挂在 `WorkbenchView` 而不是结果面板：用户点完「持久化为项目表」可能立刻切走
-    /// 结果面板——回执却必须到（否则「写了没有」永远没人告诉他们）。
-    ///
-    /// 无任务时每拍只看一眼 `has_pending`（不取槽），有结果就取走；这是**事件路径之外唯一
-    /// 允许的轮询点**（`render` 里不许做这个）。
+    /// 「归档为表资产」在 worker 线程（[`crate::services::persist_jobs`]），结果槽由这里
+    /// 取走并回状态栏。为什么挂在 `WorkbenchView` 而不是数据对象面板：用户点完归档可能
+    /// 立刻切走那一段——回执却必须到（否则「归档了没有」永远没人告诉他们）。
     pub(super) fn ensure_persist_pump(&mut self, cx: &mut Context<Self>) {
         if self.persist_pump.is_some() {
             return;
@@ -205,46 +202,6 @@ impl WorkbenchView {
                 executor.timer(std::time::Duration::from_millis(500)).await;
                 let alive = weak
                     .update(cx, |this, cx| {
-                        // 先取落库回执（没有就跳过），再取登记回执：两条通道各自排空，
-                        // 共用同一拍，避免为每个动作再起一个泵。
-                        if let Some(outcome) = crate::services::persist_jobs::take_outcome() {
-                            use crate::services::persist_jobs::PersistOutcome;
-                            match outcome {
-                            PersistOutcome::Done { table, rows, columns, label } => {
-                                // T8：存为表只落普通表，不再自动登记资产；
-                                // 要变成资产，用户随后在数据对象面板显式归档。
-                                this.shared.say(
-                                    format!(
-                                        "「{label}」已写成项目表 {table}（{rows} 行{}）",
-                                        columns
-                                            .map(|count| format!("，{count} 列"))
-                                            .unwrap_or_default()
-                                    ),
-                                    cx,
-                                );
-                                // 落库改了项目分析库的表清单：数据对象面板的那份缓存不会自己变，
-                                // 不重取的话「升级为资产」之后清单里看不见新表。
-                                if let Some(tab) = this.right_data_objects_tab.clone() {
-                                    tab.update(cx, |tab, cx| tab.refresh(cx));
-                                }
-                            }
-                            PersistOutcome::Materialized { table, rows, label } => {
-                                this.shared.say(
-                                    format!("已物化「{label}」为 {table}（{rows} 行），已进入数据对象"),
-                                    cx,
-                                );
-                                // 与落库同一条理由：清单缓存不会自己变，不重取就看不见新行
-                                if let Some(tab) = this.right_data_objects_tab.clone() {
-                                    tab.update(cx, |tab, cx| tab.refresh(cx));
-                                }
-                            }
-                            PersistOutcome::Failed { label, reason } => this
-                                .shared
-                                .say_error(format!("「{label}」持久化失败：{reason}"), cx),
-                            }
-                        }
-                        // 「归档为表资产」回执：成功后资产清单要多一行，
-                        // 与落库同一条理由（面板缓存不会自己变）。
                         if let Some(outcome) =
                             crate::services::persist_jobs::take_archive_table_outcome()
                         {

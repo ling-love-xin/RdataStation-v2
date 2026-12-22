@@ -411,8 +411,8 @@ pub fn deregister_attach_source(shared: &Shared, alias: &str, cx: &mut App) {
 /// 只销登记不 DROP，表会变成没人认识的孤儿。表本来就不在（重启后）也照样销登记——
 /// 这条动作的语义是"这张表我不要了"，不是"删这个库对象"。
 ///
-/// 只覆盖进程级临时表；项目分析库里的持久表（`persistent:` / `project:` / `asset:`）
-/// 不在这条路径上，后端包装未接前不开放删除。
+/// 只覆盖进程级临时表；项目分析库里的表（`project:` / `asset:`）不在这条路径上，
+/// 后端包装未接前不开放删除。
 pub fn drop_temp_source(shared: &Shared, name: &str, cx: &mut App) {
     let outcome = engine::duckdb::instance::current()
         .map(|instance| instance.drop_temp(name))

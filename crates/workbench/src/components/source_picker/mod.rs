@@ -61,9 +61,8 @@ pub use group::{SourceGroup, group_of, grouped};
 pub use node::{NodeId, NodeKind, PICKER_MAX_DEPTH, Row, TempScope};
 pub use render::{RowAction, render_rows};
 pub use rows::{
-    analysis_table_rows, draft_rows, external_row, insight_sample_rows, is_persistent_table,
-    is_snapshot_table, persistent_table_label, persistent_table_rows, result_set_rows, root_rows,
-    split_persistent_tables,
+    analysis_table_rows, draft_rows, external_row, insight_sample_rows, is_snapshot_table,
+    result_set_rows, root_rows, visible_analysis_tables,
 };
 pub use search::{HitRank, SEARCH_LIMIT, SearchOutcome, rank, search};
 pub use state::{RECENT_CAP, TreeState};

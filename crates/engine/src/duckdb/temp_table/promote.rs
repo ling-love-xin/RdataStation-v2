@@ -119,26 +119,6 @@ fn invalid(message: String) -> CoreError {
     CoreError::common(CommonError::General(message))
 }
 
-/// 持久（项目库）表的命名前缀。
-///
-/// **刻意不是 `tmp_` 任何一个来源的前缀**：TTL / 上限 / 按前缀清理认 `tmp_i_` /
-/// `tmp_m_` / `tmp_p_`（Query / Load 两档去前缀，按登记表 owner 清），持久表若撞上
-/// 其中任何一个前缀，就会在 30 分钟后被当成临时表清掉。
-pub const PERSIST_PREFIX: &str = "res_";
-
-/// 持久表名：`res_<描述>_<紧凑时间戳>`（口径 = 结果集描述 + 时间戳，**不带随机尾巴**）。
-///
-/// 与临时表名的差别是有意的：
-/// - 不要随机尾巴——持久表是用户可回访的东西，名字要能被人念出来、能在资源树里认出来；
-/// - 同一秒建两张同描述的表会撞名：这时的正确行为是**报错让用户改名**（`PromoteMode::Create`），
-///   而不是悄悄生成第二张长得很像的表。
-pub fn persistent_table_name(description: &str) -> String {
-    // 持久表名保留中文（临时表那份 ASCII 尺子在这里不适用，见 `sanitize_persistent_description`）
-    let desc = super::temp_table::sanitize_persistent_description(description);
-    let stamp = chrono::Local::now().format("%Y%m%d%H%M%S");
-    format!("{PERSIST_PREFIX}{desc}_{stamp}")
-}
-
 /// 把共享临时区（`rds_tmp`）里的表写进**已挂载的项目分析库**，返回写入行数。
 ///
 /// 2026-11-26 所有权收口后，进程面的结果集表 / 洞察样本 `tmp_i_` 与项目 `analytics` 都在
@@ -189,37 +169,8 @@ pub fn write_shared_temp_to_project(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        persistent_table_name, promote_with_conn, write_shared_temp_to_project, PromoteMode,
-    };
+    use super::{promote_with_conn, write_shared_temp_to_project, PromoteMode};
 
-    /// 持久表名：带 `res_` 前缀、清洗非法字符、**不在任何临时表前缀下**（否则会被 TTL 清掉）
-    #[test]
-    fn persistent_names_never_look_like_temp_tables() {
-        let name = persistent_table_name("结果 2 / 订单明细");
-        assert!(name.starts_with("res_"), "{name}");
-        // 中文必须留在名字里：持久表名是给人认的，`persistent_table_label` 靠它反向解析
-        // （抹成 `res_tmp_…` 的话，一屏几十张表全叫同一个名字）
-        assert!(name.contains("订单明细"), "{name}");
-        assert!(name.contains("结果_2"), "空白与标点折叠成下划线：{name}");
-        assert!(
-            name.chars().all(|c| c.is_alphanumeric() || c == '_'),
-            "只剩字母数字下划线：{name}"
-        );
-        assert!(
-            !name.contains("  ") && !name.contains("//"),
-            "不得留下原始空白与标点：{name}"
-        );
-        for temp_prefix in ["tmp_q_", "tmp_i_", "tmp_m_", "tmp_p_"] {
-            assert!(
-                !name.starts_with(temp_prefix),
-                "持久表名不能落在临时表前缀下（TTL 会把它当临时表删掉）：{name}"
-            );
-        }
-        // 描述为空时也要给出可用名字（不是 `res__<stamp>` 这种双下划线）
-        let fallback = persistent_table_name("   ");
-        assert!(fallback.starts_with("res_tmp_"), "{fallback}");
-    }
     use duckdb::Connection;
 
     fn dir(tag: &str) -> std::path::PathBuf {

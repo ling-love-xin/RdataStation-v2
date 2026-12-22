@@ -55,14 +55,10 @@ pub mod editor_file_dialogs;
 pub mod mock_generator;
 pub mod mock_jobs;
 pub mod nav_runtime;
-/// 结果集「持久化为项目表」的落库通道（worker 线程 + 单槽 + UI 泵；见模块头）
+/// 项目分析库写连接 + 「归档为表资产」通道（见模块头；落库已由「进入分析引擎」窗口同步做）
 pub mod persist_jobs;
 /// 文件源「加源 → 文件源」的装 / 卸通道（worker 线程 + 按任务号认领的回执）
 pub mod file_source_jobs;
-/// 源表「载入内存」通道（worker 线程 + 按任务号认领的回执；铁律 H 组第 35 条）
-pub mod load_jobs;
-/// 源表「归档到分析库」通道（worker 线程 + 按任务号认领的回执 + 登记资产；铁律 H 组第 35 条前半）
-pub mod archive_jobs;
 /// 工作台「业务数据概览」计数（连接 / 项目元数据 / 洞察画像 / 分析库表；见 panels/overview.rs）
 pub mod overview;
 /// 插件 SSH 隧道的配置源（S5c）：把 `ssh_connection_id` 接到现有网络档案解析，

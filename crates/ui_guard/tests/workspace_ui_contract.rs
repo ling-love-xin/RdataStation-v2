@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 const BASELINE: &[(&str, usize, usize)] = &[
     // 1 = 血缘独立窗口的最小尺寸 `window_min_size = Size::new(px(720.), px(480.))`（`sql_lineage_window.rs:76`）：
     // 窗口尺寸是**物理像素**、不随界面字号缩放（缩放会让画板一屏放不下，画板本身另有 zoom），
-    // 与 `archive_dialog` / `export_dialog` / `unlock` 那几档窗口宽度同口径；
+    // 与 `export_dialog` / `unlock` 那几档窗口宽度同口径；
     // 它不是视图内距 / 字号档位，提去 `ui.rs` 会把「窗口多大」与「控件留白」混成一张表，故就地写并登记。
     ("crates/app/src/sql_lineage_window.rs", 0, 1),
     // 1 = 方言转译独立窗口的最小尺寸 `window_min_size = Size::new(px(760.), px(560.))`（`sql_translate.rs:82`）：
@@ -64,7 +64,7 @@ const BASELINE: &[(&str, usize, usize)] = &[
     ("crates/result_panel/src/grid/status.rs", 0, 1),
     // 5 = 结果面板对话框的三处几何 + 本版两个新对话框各一处窗口宽度。
     // 3 = 列宽对话框的 `.w(px(680.))` / `.max_h(px(480.))` / `.h(px(360.))`（窗口尺寸按内容
-    // 行宽定死的物理像素，同 `archive_dialog` / `export_dialog` 那一档，提去 `ui.rs` 会把
+    // 行宽定死的物理像素，同 `export_dialog` 那一档，提去 `ui.rs` 会把
     // 「窗口多大」与「控件留白」混成一张表）。
     // 2026-11-26 3 → 5：新增两个对话框（`editor-result-auto-refresh-config` 自动刷新配置、
     // `editor-result-copy-names` 复制列名选项）各一处 `.w(px(420.))`——同一档窗口宽度原值。
@@ -141,13 +141,10 @@ const BASELINE: &[(&str, usize, usize)] = &[
         0,
         1,
     ),
-    // 1 = 归档对话框宽度 `w(px(560.0))`：窗口尺寸是物理像素，内容是最长一行不折行的宽度；
-    // 它不是视图内距 / 字号档位，提去 `ui.rs` 会把「窗口多大」与「控件留白」混成一张表。
-    ("crates/workbench/src/components/archive_dialog.rs", 0, 1),
     // 【补登记 2026-12-01】分析引擎健康度面板（既存已上屏模块，非本轮新增代码）。
     // 9 = 行内几何：三档窄格 `.w(px(88./72./64.))`、一处 `.w(px(112.))`、一处 `.w(px(80.))`，
     // 以及三处 `min_w(px(0.))`（弹性占位的零下限，不是尺寸档位）；1 = 浮层 `.size(px(460.))`
-    // 的固定宽度（按内容行宽定死的物理像素，与 `archive_dialog` 同档）。
+    // 的固定宽度（按内容行宽定死的物理像素，与 `export_dialog` 同档）。
     // 这些是引擎健康度页自己的布局取值，不随主题字号缩放，就地登记现状。
     // 2026-12-02 下调到 0：整页几何已提为 `engine_health` 自己的 `ui.rs` 常量（窄格档位 /
     // 浮层宽度 / 弹性零下限），源码里不再有字面量，两条基线一并归零保留，防止回退。
@@ -181,7 +178,7 @@ const BASELINE: &[(&str, usize, usize)] = &[
     //   3 = 密钥窗：窗口尺寸 `size(px(560.0), px(560.0))`（同一行两值计一次）+ 两个列表的
     //       `.min_h(px(0.0))`；
     //   1 = 数据源设置窗：登记列表的 `.min_h(px(0.0))`。
-    // 窗口尺寸那两处与 `archive_dialog` / `unlock` 同档（物理像素、不随字号缩放）；
+    // 窗口尺寸那两处与 `unlock` 同档（物理像素、不随字号缩放）；
     // 零下限是弹性占位语义，不是尺寸档位。文本域高度等加源窗真机验收时，与 9.5–12.5px
     // 字号档一并收进本区域 `ui.rs`，届时把这四条基线归零。
     ("crates/workbench/src/components/add_source/file_form_window.rs", 0, 3),
