@@ -199,6 +199,8 @@ orders.user_id ──(dependency: ColumnDependency::referenced("users", "id"))�
 
 列依赖字段 `dependency` = **跨表引用**（`ColumnDependency { ref_table, ref_column }`，存在即引用）：
 `resolve_reference_domains` 生成前校验并算取值域，`generate_table` 按域采样（见 D29 / §9-I11）。
+编辑入口只有一个：列编辑对话框「属性 · 引用（跨表）」下拉（候选 = 工作集里有**自增列**的表，
+`MockPanel::reference_targets`）；父表已不在工作集时属性区给警示行。
 v1 的 `DependencyType`（Expression / Template / Sequence / Weighted）连同一串只服务于它们的空字段已删除（D40）——**本模块不解释依赖表达式**。
 也没有「拓扑排序」这一步：列按 `columns` 顺序取值，跨表引用不依赖列间顺序（域由父表参数算出，父表先跑后跑都合法）。
 
@@ -518,7 +520,7 @@ SchemaRequest{conn_id, catalog, schema, table}
 | 预览表（2026-09-20 改走组件表） | `mock_view/`（`PreviewTableDelegate` + `TableDelegate`；`ensure_preview_table` 懒创建 / `sync_preview_table` 在面板通知那一拍推取样）+ `crates/mock/src/ui.rs`（`PREVIEW_ROW_NUMBER_WIDTH`，与结果集同档）+ 组件库 `gpui_kit::component::table`（与 `editor/view/results/grid.rs` 同一套） |
 | D12/D14/D19/D24 对话框与工作副本 | `mock_view/`（`open_import_dialog` / `open_column_dialog` / `open_generator_search` / `ColumnDraft` / `search_generators` / `GeneratorSearchDelegate`） |
 | D28 集合类参数编辑与前置校验 | `mock_view/`（`parse_complex_param` / `complex_param_text` / `split_choice` / `ParamWidget` / `commit_complex_param`）+ `crates/mock/src/engine/`（`generator_param_problem`，生成前校验） |
-| D29 表间引用 | `crates/mock/src/models.rs`（`ColumnDependency::referenced` = 唯一构造点；`ReferenceDomain` 域与文案）+ `crates/mock/src/engine/`（`resolve_reference_domains` 校验＋算域；`generate_table` 按域采样）+ `crates/mock/src/templates/`（`col_ref!` + 24 处声明 + 4 项关系自检）+ `mock_view/`（`relations_among` / `scene_dangling` / `outgoing_relations`；**M3 起引用编辑控件随旧场景面板下线**，真身只有列上的 `dependency`，UI 入口待 M3c 在列对话框重建） |
+| D29 表间引用 | `crates/mock/src/models.rs`（`ColumnDependency::referenced` = 唯一构造点；`ReferenceDomain` 域与文案）+ `crates/mock/src/engine/`（`resolve_reference_domains` 校验＋算域；`generate_table` 按域采样）+ `crates/mock/src/templates/`（`col_ref!` + 24 处声明 + 4 项关系自检）+ `mock_view/`（`relations_among` / `scene_dangling` / `outgoing_relations`；编辑入口 = 列编辑对话框「属性 · 引用（跨表）」下拉，候选由 `MockPanel::reference_targets` 给出、写回走 `MockDetailView::set_column_reference`） |
 | D30 批量落库 | `mock_view/`（`persist_picked` / `scratchpad_picked` / `MockJobKind::PersistAll`·`ScratchpadAll`；任务收尾清 `picked_tables`）+ `crates/workbench/src/services/mock_jobs.rs`（逐张落 + 按「张表」报进度） |
 | D31/D43 三层模型 | `mock_view/`（`new_table` / `push_table` / `apply_scene_template` / `add_tables_to_scene` / `remove_table_from_scene` / `delete_table` / `delete_scene` / `scene_template_of` / `generate_picked_scenes`；工作集多选 `picked_tables` + 场景多选 `picked_scenes`；打开面板即 `ensure_default_scene` + `ensure_current_table`） |
 | D32 编辑表与场景 | `mock_view/`（表名 / 行数直接在中央段 ①② 编辑，改名时 `retarget_references` 重定向指向它的入边；场景走 `open_scene_dialog` + `rename_scene`，弹窗内增删表即时生效并提示 `scene_dangling` 缺口） |

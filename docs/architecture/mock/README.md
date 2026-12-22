@@ -18,8 +18,9 @@
 | **场景**（容器，类比 schema） | 一个名字 + 「引用哪些表」+ 场景级 seed/locale；落库时建同名 schema | 不拥有表、不存表参数；**删场景只删容器，不动表** |
 
 表间关系**只是逻辑关系**：真身在 `ColumnDef.dependency`（`ref_table` / `ref_column` 按表名存），
-不落 FK、不建外键；改名时入边自动重定向（`retarget_references`），删表时清入边，
-清不干净的（比如父表被移出场景）由 `scene_dangling` 在生成前提示。
+不落 FK、不建外键；编辑入口只有一个——列编辑对话框「属性 · 引用（跨表）」下拉（候选 = 工作集里
+**有自增列**的表，父表不在工作集时属性区给警示行）；改名时入边自动重定向（`retarget_references`），
+删表时清入边，清不干净的（比如父表被移出场景）由 `scene_dangling` 在生成前提示。
 
 ## 界面口径
 
@@ -149,12 +150,12 @@ cargo test  -p rds-workbench --test mock_job_cancel -j 1         # 取消 1 项�
 cargo test  -p rds-workbench --test mock_panel_probe -j 1        # 装配回归 1 项
 ```
 
-实测基线（2026-12-22，M3 合并前）：
+实测基线（2026-12-22，M3 + M3c 合并前）：
 
 | 目标 | 结果 |
 | --- | --- |
 | `cargo check -p rds-mock --all-targets` | 通过 |
-| `cargo test -p rds-mock` | **240 单元** + 4 + 40 + 5 + 2 = **291 全过** |
+| `cargo test -p rds-mock` | **243 单元** + 4 + 40 + 5 + 2 = **294 全过** |
 | `cargo check -p rds-workbench --lib` | 通过 |
 | `cargo test -p rds-workbench --test mock_*` | 13 + 11 + 1 + 1 = **26 全过** |
 

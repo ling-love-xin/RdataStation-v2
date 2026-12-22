@@ -260,6 +260,8 @@ M3 按「工作集唯一 / 场景 = 容器 / 表 = 最小单元」一刀重写�
 | workbench `mock_generator` / `mock_jobs` / `mock_job_cancel` | 12 / 11 / 1 | **13 / 11 / 1** | +1 | 表名与草稿箱文件名的「不前后缀」命名回归 |
 | workbench `mock_panel_probe` | 4 | **1** | −3 | 三条依赖旧视图 id（`mock-draft-open` / `config:` / `mock-detail-scenario-*`）的用例随旧 DOM 一起失效；装配层只留「无项目也能渲染出四区」一条，其余由视图测试覆盖 |
 
+> M3c（同日）追加 3 条引用编辑用例（视图层 137 → 140，lib 240 → 243），合计 291 → **294**。
+
 ### 分档去向
 
 | 档 | 条数 | M3 实际处置 |
@@ -287,9 +289,9 @@ M3 按「工作集唯一 / 场景 = 容器 / 表 = 最小单元」一刀重写�
 - **批量出口勾选**：`persist_picked` / `scratchpad_picked` 在没勾选时给「先在工作集里勾选」的可读错误、任务收尾清 `picked_tables`；
 - **场景缺口提示**：`scene_dangling` 列出「场景外的引用」，生成前可见但不阻止。
 
-### 仍缺（不计入回填，M3c / M4 处理）
+### 仍缺（不计入回填，M4 处理）
 
-1. **引用编辑 UI**：列上的 `ColumnDependency` 是真身，但旧「＋ 加关系」对话框随 `panel/scenario.rs` 删除，`detail/column_dialog.rs` 里暂无 `ref_table` / `ref_column` 控件——这是 M3c 的第一项。
+1. ~~**引用编辑 UI**~~（M3c 已补）：列编辑对话框「属性 · 引用（跨表）」下拉设置 `ColumnDependency`，候选为工作集里**有自增列**的表；父表不在工作集时给警示行。测试：`reference_targets_list_only_auto_increment_columns` / `column_reference_is_dirty_until_reverted_and_applies_to_the_column` / `column_dialog_renders_the_reference_row`。
 2. **场景 schema 落库**（M4）：现在场景出口落在项目分析库的默认 schema，按场景名建 schema 未实现。
 3. **`010_mock_scenes.sql` 迁移**（M4）：`tables` / `scenes` 仍是内存态，重启后回到一张空表。
 4. **装配层「点行开 tab / ＋表开 tab」**：`crates/workbench/src/view/dock.rs` 的 `open_right_panel` 是 `pub(super)`，crate 外的集成测试调不到，要验只能点右活动栏图标——已在 `mock_panel_probe.rs` 文件头写明。
