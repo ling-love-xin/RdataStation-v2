@@ -87,6 +87,11 @@ impl ResultGridDelegate {
         self.conflict = conflict;
     }
 
+    /// 【K9b】「可能已过期」格集合（写回成功、重读失败；面板从权威变更集投影）
+    pub fn set_stale(&mut self, stale: Vec<(usize, usize)>) {
+        self.stale = stale;
+    }
+
     /// 【所有权 C4】编辑 overlay（数据行 / 数据列 → 改后值；`None` = 置为真 NULL）
     ///
     /// 面板每次投影从权威变更集重建（[`crate::changes::ChangeSet::overlay`]）；
@@ -127,6 +132,22 @@ impl ResultGridDelegate {
             return false;
         };
         self.conflict
+            .contains(&(data_ix, self.data_column(col_ix - 1)))
+    }
+
+    /// 这一格是不是「可能已过期」（写进去了、但重读没成功；与脏格 / 冲突格分开标色）
+    pub(crate) fn is_stale(&self, row_ix: usize, col_ix: usize) -> bool {
+        // 【P2-4】转置是只读视图，没有写回标记
+        if self.transposed {
+            return false;
+        }
+        if Self::is_row_number(col_ix) {
+            return false;
+        }
+        let Some(data_ix) = self.data_row(row_ix) else {
+            return false;
+        };
+        self.stale
             .contains(&(data_ix, self.data_column(col_ix - 1)))
     }
 

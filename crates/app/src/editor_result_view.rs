@@ -122,6 +122,8 @@ pub fn sync_input(
     // 交给网格按 "overlay 优先、否则基座" 显示——基座不动，提交成功后也不会弹回旧值。
     let edits = changes.map(|set| set.overlay()).unwrap_or_default();
     let conflict: Vec<(usize, usize)> = changes.map(|set| set.conflicts()).unwrap_or_default();
+    // 【K9b】写回成功、但重读失败：这些格「可能已过期」，用第三种底色标出来
+    let stale: Vec<(usize, usize)> = changes.map(|set| set.stales()).unwrap_or_default();
     let pending_changes = changes.map(|set| set.pending_count()).unwrap_or(0);
     // 【#28-B3】组合撤销 / 重做栈状态：格级 `EditHistory` 与行级 `RowHistory` 任一非空即
     // 「可撤销 / 可重做」；分派时格级优先、空走行级（旧宿主 `results/grid.rs:286-301` 同口径）。
@@ -231,6 +233,7 @@ pub fn sync_input(
         dirty,
         edits,
         conflict,
+        stale,
         has_more: entry.map(|item| item.has_more).unwrap_or(false),
         loading_more: false,
         insight_available: false,

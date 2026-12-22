@@ -384,6 +384,12 @@ pub struct ResultGridDelegate {
     /// 与 `dirty` 分开：冲突格**不是**待提交的变更（提交已结束），它是「这一格没写进去、
     /// 源库里的旧值已被别人改过」的**提示**——底色用 danger 而不是 warning，一眼能分清。
     pub(crate) conflict: Vec<(usize, usize)>,
+    /// 【K9b】「可能已过期」的格子（写回成功、但随后的重读失败；面板从权威变更集投影）
+    ///
+    /// 第三种底色：既不是待提交（值已经写进库了），也不是冲突（写是成功的）——
+    /// 它是「写进去了但没读回来核对」。用 info 系而不是 warning / danger，
+    /// 因为用户不用做决定，重跑一次就消。
+    pub(crate) stale: Vec<(usize, usize)>,
     /// 【B5】这份结果的事实帧只读句柄（面板在 `set_data` **之后**同步进来，与类型 / 注释
     /// 同口径时序）。仅用于交互派生时的列式取值（数值统计 / 原生数值排序）；render 纯读路径
     /// 不解析它。表档帧 batches 已释放，此时本地统计 / 排序回退显示矩阵口径。
@@ -926,6 +932,7 @@ impl ResultGridDelegate {
         self.editing = None;
         self.dirty.clear();
         self.conflict.clear();
+        self.stale.clear();
         // 【所有权 C4】换了一批数据 = 旧的编辑 overlay 指向的行/列已不存在（随后由面板重投影）
         self.edits.clear();
         // 类型是**这一份结果自己的**：先把上一份的清掉，等面板紧跟着给新的一份
@@ -1001,6 +1008,7 @@ impl ResultGridDelegate {
         self.editing = None;
         self.dirty.clear();
         self.conflict.clear();
+        self.stale.clear();
         self.edits.clear();
         self.column_types.clear();
         self.nulls = shared::NullBits::Unknown;
@@ -1624,6 +1632,7 @@ impl ResultGridDelegate {
         self.editing = None;
         self.dirty.clear();
         self.conflict.clear();
+        self.stale.clear();
         // 【所有权 C4】没有结果就没有可叠加的编辑
         self.edits.clear();
         // 【P2-4】转置行身份复位（空结果里没有可竖排的行）

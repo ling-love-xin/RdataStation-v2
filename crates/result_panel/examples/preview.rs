@@ -235,6 +235,7 @@ fn demo_input() -> ResultSyncInput {
         dirty: Vec::new(),
         edits: Vec::new(),
         conflict: Vec::new(),
+        stale: Vec::new(),
         has_more: true,
         loading_more: false,
         insight_available: true,
