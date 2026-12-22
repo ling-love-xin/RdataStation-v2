@@ -278,6 +278,9 @@ impl ExecPump {
                             !matches!(kind, ResultKind::Error | ResultKind::Cancelled)
                         }
                         Recorded::Failure { .. } | Recorded::Skipped => false,
+                        // 【K9b】重读失败：旧结果保住了，但"写进去了却没读回来核对"这件事
+                        // 对用户是坏消息（值可能已过期），按失败报
+                        Recorded::RefreshStale { .. } => false,
                     };
                     let mut refresh_after_commit = false;
                     match recorded {
@@ -304,6 +307,20 @@ impl ExecPump {
                             // 【K9】写成功且标记真的落下了才回读：`marked == false` 说明
                             // 变更集已经不在（结果被替换 / 文档关了），再拉一份只是多刷一次屏
                             refresh_after_commit = ok && marked;
+                        }
+                        // 【K9b】写回后的重读失败：旧结果原样保住，已提交的格转「可能已过期」。
+                        // 不重试、不重发请求——重读失败多半是源库/连接的问题，再拉一次大概率还是错；
+                        // 让用户看到原因后自行重跑。
+                        Recorded::RefreshStale { stale } => {
+                            let detail = failure_reason
+                                .map(|reason| format!("（{reason}）"))
+                                .unwrap_or_default();
+                            pumped.failures.push(Failure {
+                                document: document.clone(),
+                                reason: format!(
+                                    "写回已成功，但重读结果失败{detail}：已提交的 {stale} 格值可能已过期，请手动重跑确认"
+                                ),
+                            });
                         }
                         Recorded::Count { .. } => pumped.counted += 1,
                         Recorded::Grouped { .. } => pumped.grouped += 1,

@@ -48,6 +48,12 @@ pub enum CellChangeStatus {
     Committed,
     /// 提交冲突（影响行数 0：源库里的这一行已被别人改过）
     Conflict,
+    /// 【K9b】已写回成功，但随后的**重读失败**——这一格显示的值可能已经不是库里的真值。
+    ///
+    /// 与 [`Self::Conflict`] 的区别：冲突是「没写进去，源库里的值被改过」；
+    /// 过期是「写进去了，但没能读回来核对」。两者的处置也不同：冲突要用户决定，
+    /// 过期只要手动重跑一次就能消掉。
+    Stale,
 }
 
 impl CellChange {
@@ -158,6 +164,9 @@ impl ChangeSet {
     }
 
     /// 清除已提交的（提交回执后调用：Committed 已落库，Conflict 保留给用户看）
+    ///
+    /// **不清 [`CellChangeStatus::Stale`]**：过期说的是「写进去了但没读回来核对」，
+    /// 证据还在，清掉就等于假装核对过了。
     pub fn clear_committed(&mut self) {
         self.cells
             .retain(|change| change.status != CellChangeStatus::Committed);
@@ -180,11 +189,13 @@ impl ChangeSet {
             .collect()
     }
 
-    /// 【所有权 C4】编辑 overlay 投影：**所有状态**的变更（Pending / Committed / Conflict）
+    /// 【所有权 C4】编辑 overlay 投影：**所有状态**的变更（Pending / Committed / Conflict / Stale）
     /// 各自的「改后的值」，交给网格按"overlay 优先、否则基座"显示。
     ///
     /// 为什么包含 Committed：提交成功只代表库里写进去了，本仓的基座（`ResultEntry.rows`）
     /// 不动、等重查刷新——不把已提交的值继续摆在 overlay 上，格子会在提交瞬间"弹回旧值"。
+    /// 为什么包含 Stale：写回是成功的（库里的值确实被改成了这个），只是没读回来核对；
+    /// 撤掉 overlay 就等于把用户写成功的值换成一份没核实的旧读数。
     /// `None` = 这一格被置为真 NULL（`edited_null`），显示走 null 占位，不是字面 `NULL`。
     pub fn overlay(&self) -> Vec<(usize, usize, Option<CellValue>)> {
         self.cells
@@ -243,6 +254,42 @@ impl ChangeSet {
         self.cells
             .iter()
             .filter(|change| change.status == CellChangeStatus::Conflict)
+            .map(|change| (change.row, change.column))
+            .collect()
+    }
+
+    /// 仍是 Committed 的条数（【K9b】「写回过、还没重读确认」的存量）
+    ///
+    /// 生产代码里没有 `clear_committed` 的调用点——写回成功后 Committed 会一直留到结果被
+    /// 重读替换掉。所以这个数字 > 0 恰好等价于「刚写过、正在等一次成功的重读」，重读失败
+    /// 时正好拿它当「要不要保住这次结果」的判据。
+    pub fn committed_count(&self) -> usize {
+        self.cells
+            .iter()
+            .filter(|change| change.status == CellChangeStatus::Committed)
+            .count()
+    }
+
+    /// 【K9b】写回成功但重读失败：已提交的格转「可能已过期」，返回转了多少条
+    ///
+    /// 只动 Committed：Pending 仍等着下一次提交、Conflict 仍等着用户决定，
+    /// 都不该被这次重读失败牵连。
+    pub fn mark_committed_stale(&mut self) -> usize {
+        let mut marked = 0;
+        for change in &mut self.cells {
+            if change.status == CellChangeStatus::Committed {
+                change.status = CellChangeStatus::Stale;
+                marked += 1;
+            }
+        }
+        marked
+    }
+
+    /// 「可能已过期」的格子（`(行, 列)`，视图高亮用）
+    pub fn stales(&self) -> Vec<(usize, usize)> {
+        self.cells
+            .iter()
+            .filter(|change| change.status == CellChangeStatus::Stale)
             .map(|change| (change.row, change.column))
             .collect()
     }
@@ -753,6 +800,31 @@ mod tests {
         assert_eq!(set.pending_count(), 0);
         assert!(set.has_conflicts());
         assert_eq!(set.conflicts(), vec![(1, 0)]);
+    }
+
+    /// 【K9b】写回成功、重读失败：已提交的格转「可能已过期」，Pending / Conflict 不受牵连。
+    #[test]
+    fn a_failed_reread_turns_committed_cells_stale() {
+        let mut set = ChangeSet::new();
+        set.upsert(change(0, 0, "a", "b"));
+        set.upsert(change(1, 0, "c", "d"));
+        set.upsert(change(2, 0, "e", "f"));
+        set.mark_committed(0, 0);
+        set.mark_committed(1, 0);
+        set.mark_conflict(2, 0);
+        assert_eq!(set.committed_count(), 2);
+
+        assert_eq!(set.mark_committed_stale(), 2, "两条已提交的都转走");
+        assert_eq!(set.committed_count(), 0);
+        assert_eq!(set.stales(), vec![(0, 0), (1, 0)]);
+        // 冲突留着（证据还在），待提交数量不受影响
+        assert_eq!(set.conflicts(), vec![(2, 0)]);
+        // 再转一次没有可转的，返回 0（幂等）
+        assert_eq!(set.mark_committed_stale(), 0);
+        // 过期不算待提交：不会因为"没读回来核对"被再提交一遍
+        assert_eq!(set.pending_count(), 0);
+        // overlay 仍含它们：值确实写进库了，只是没核实
+        assert_eq!(set.overlay().len(), 3);
     }
 
     #[test]
