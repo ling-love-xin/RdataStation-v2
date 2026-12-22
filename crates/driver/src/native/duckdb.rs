@@ -484,6 +484,120 @@ fn execute_writing(conn: &Connection, sql: &str) -> Result<QueryResult, CoreErro
     Ok(affected_rows_result(affected as u64))
 }
 
+/// `Value` → duckdb 参数（K8a：事务内外共用**唯一一份**映射）
+///
+/// DBeaver 的 `DBDValueHandler` 在我们这边的等价物：按类型挑 duckdb 的原生值，
+/// 值不经过文本。新增 `Value` 变体时只改这一处。
+fn duckdb_param_values(params: &[Value]) -> Vec<duckdb::types::Value> {
+    params
+        .iter()
+        .map(|v| match v {
+            Value::Null => duckdb::types::Value::Null,
+            Value::Bool(b) => duckdb::types::Value::Boolean(*b),
+            Value::Int(i) => duckdb::types::Value::BigInt(*i),
+            Value::Float(f) => duckdb::types::Value::Double(*f),
+            Value::Text(s) => duckdb::types::Value::Text(s.clone()),
+            Value::Bytes(b) => duckdb::types::Value::Blob(b.clone()),
+        })
+        .collect()
+}
+
+/// 事务外 / 事务内**同一份**执行体（K8a 抽取）
+///
+/// 抽出来的理由：事务侧此前只支持无参数（`stmt.query([])`），与事务外的参数化
+/// 路径是两份拷贝；写回要在事务里用参数，两处口径必须完全一致。
+fn duckdb_execute_blocking(
+    conn: Arc<Mutex<Connection>>,
+    sql_owned: String,
+    params: Vec<Value>,
+) -> Result<QueryResult, CoreError> {
+    let conn = conn.lock().map_err(|e| {
+        CoreError::database(DatabaseError::Driver {
+            db_type: "duckdb".to_string(),
+            operation: "lock".to_string(),
+            source: e.to_string(),
+        })
+    })?;
+
+    let mut stmt = conn
+        .prepare(&sql_owned)
+        .map_err(|e| duckdb_query_error(&sql_owned, &e))?;
+
+    let duckdb_params = duckdb_param_values(&params);
+
+    let params_slice: Vec<&dyn duckdb::ToSql> = duckdb_params
+        .iter()
+        .map(|v| v as &dyn duckdb::ToSql)
+        .collect();
+
+    // B5 / P0.6：带参数的写语句同样给真实影响行数
+    if !is_read_only_sql(&sql_owned) && !returns_rows(&sql_owned) {
+        let affected = stmt
+            .execute(params_slice.as_slice())
+            .map_err(|e| duckdb_query_error(&sql_owned, &e))?;
+        return Ok(affected_rows_result(affected as u64));
+    }
+
+    let row_data: Vec<Vec<duckdb::types::Value>>;
+    {
+        let mut rows = stmt
+            .query(params_slice.as_slice())
+            .map_err(|e| duckdb_query_error(&sql_owned, &e))?;
+
+        let mut data: Vec<Vec<duckdb::types::Value>> = Vec::new();
+        while let Some(row) = rows
+            .next()
+            .map_err(|e| duckdb_query_error(&sql_owned, &e))?
+        {
+            let mut values: Vec<duckdb::types::Value> = Vec::new();
+            // 行自己知道有几列（与执行前无关）
+            for i in 0..row.as_ref().column_count() {
+                match row.get::<usize, duckdb::types::Value>(i) {
+                    Ok(v) => values.push(v),
+                    Err(_) => values.push(duckdb::types::Value::Null),
+                }
+            }
+            data.push(values);
+        }
+        row_data = data;
+    }
+
+    // **列名要等执行完再取**：duckdb-rs 的 `column_count` / `column_name` 读的是
+    // 「执行结果」上的 schema，执行前调用直接 panic（`The statement was not executed
+    // yet`）。
+    let column_count = if let Some(first) = row_data.first() {
+        first.len()
+    } else {
+        stmt.column_count()
+    };
+    let columns: Vec<String> = (0..column_count)
+        .map(|i| {
+            stmt.column_name(i)
+                .map(|n| n.to_string())
+                .unwrap_or_else(|_| format!("column_{}", i))
+        })
+        .collect();
+
+    let is_read_only = is_read_only_sql(&sql_owned);
+    let row_count = row_data.len();
+
+    let batch = if row_count > 0 {
+        duckdb_rows_to_arrow(&columns, &row_data)?
+    } else {
+        return Ok(QueryResult::with_batches(
+            columns,
+            vec![],
+            Some(is_read_only),
+        ));
+    };
+
+    Ok(QueryResult::with_batches(
+        columns,
+        vec![batch],
+        Some(is_read_only),
+    ))
+}
+
 #[async_trait::async_trait]
 /// Database trait 实现：DuckDB
 ///
@@ -802,112 +916,15 @@ impl Database for DuckDbDatabase {
         let conn = Arc::clone(&self.conn);
         let sql_owned = sql.to_string();
 
-        tokio::task::spawn_blocking(move || {
-            let conn = conn.lock().map_err(|e| {
+        tokio::task::spawn_blocking(move || duckdb_execute_blocking(conn, sql_owned, params))
+            .await
+            .map_err(|e| {
                 CoreError::database(DatabaseError::Driver {
                     db_type: "duckdb".to_string(),
-                    operation: "lock".to_string(),
+                    operation: "spawn_blocking".to_string(),
                     source: e.to_string(),
                 })
-            })?;
-
-            let mut stmt = conn
-                .prepare(&sql_owned)
-                .map_err(|e| duckdb_query_error(&sql_owned, &e))?;
-
-            let duckdb_params: Vec<duckdb::types::Value> = params
-                .iter()
-                .map(|v| match v {
-                    Value::Null => duckdb::types::Value::Null,
-                    Value::Bool(b) => duckdb::types::Value::Boolean(*b),
-                    Value::Int(i) => duckdb::types::Value::BigInt(*i),
-                    Value::Float(f) => duckdb::types::Value::Double(*f),
-                    Value::Text(s) => duckdb::types::Value::Text(s.clone()),
-                    Value::Bytes(b) => duckdb::types::Value::Blob(b.clone()),
-                })
-                .collect();
-
-            let params_slice: Vec<&dyn duckdb::ToSql> = duckdb_params
-                .iter()
-                .map(|v| v as &dyn duckdb::ToSql)
-                .collect();
-
-            // B5 / P0.6：带参数的写语句同样给真实影响行数
-            if !is_read_only_sql(&sql_owned) && !returns_rows(&sql_owned) {
-                let affected = stmt
-                    .execute(params_slice.as_slice())
-                    .map_err(|e| duckdb_query_error(&sql_owned, &e))?;
-                return Ok(affected_rows_result(affected as u64));
-            }
-
-            let row_data: Vec<Vec<duckdb::types::Value>>;
-            {
-                let mut rows = stmt
-                    .query(params_slice.as_slice())
-                    .map_err(|e| duckdb_query_error(&sql_owned, &e))?;
-
-                let mut data: Vec<Vec<duckdb::types::Value>> = Vec::new();
-                while let Some(row) = rows
-                    .next()
-                    .map_err(|e| duckdb_query_error(&sql_owned, &e))?
-                {
-                    let mut values: Vec<duckdb::types::Value> = Vec::new();
-                    // 行自己知道有几列（与执行前无关）
-                    for i in 0..row.as_ref().column_count() {
-                        match row.get::<usize, duckdb::types::Value>(i) {
-                            Ok(v) => values.push(v),
-                            Err(_) => values.push(duckdb::types::Value::Null),
-                        }
-                    }
-                    data.push(values);
-                }
-                row_data = data;
-            }
-
-            // **列名要等执行完再取**：duckdb-rs 的 `column_count` / `column_name` 读的是
-            // 「执行结果」上的 schema，执行前调用直接 panic（`The statement was not executed
-            // yet`）—— 这一步以前排在 `stmt.query()` 之前，等于这条参数化查询路径一跑就炸
-            // （`query()` 里是执行后才取的，所以从没暴露）。
-            let column_count = if let Some(first) = row_data.first() {
-                first.len()
-            } else {
-                stmt.column_count()
-            };
-            let columns: Vec<String> = (0..column_count)
-                .map(|i| {
-                    stmt.column_name(i)
-                        .map(|n| n.to_string())
-                        .unwrap_or_else(|_| format!("column_{}", i))
-                })
-                .collect();
-
-            let is_read_only = is_read_only_sql(&sql_owned);
-            let row_count = row_data.len();
-
-            let batch = if row_count > 0 {
-                duckdb_rows_to_arrow(&columns, &row_data)?
-            } else {
-                return Ok(QueryResult::with_batches(
-                    columns,
-                    vec![],
-                    Some(is_read_only),
-                ));
-            };
-
-            Ok(QueryResult::with_batches(
-                columns,
-                vec![batch],
-                Some(is_read_only),
-            ))
-        })
-        .await
-        .map_err(|e| {
-            CoreError::database(DatabaseError::Driver {
-                db_type: "duckdb".to_string(),
-                operation: "spawn_blocking".to_string(),
-                source: e.to_string(),
-            })
-        })?
+            })?
     }
 
     async fn query_with_cancel(
@@ -1604,6 +1621,35 @@ impl Transaction for DuckDbTransaction {
                 source: e.to_string(),
             })
         })?
+    }
+
+    /// 带参数的语句（K8a）：与事务外走**同一个执行体**（`duckdb_execute_blocking`）
+    ///
+    /// 为什么不复用上面的 `query`：那条是既有行为（无参数、`row.get` 逐格取），
+    /// 不动它就没有回归面；参数化是新增能力，落在 helper 上，将来两条可以合并。
+    async fn query_with_params(
+        &mut self,
+        sql: &str,
+        params: Vec<Value>,
+    ) -> Result<QueryResult, CoreError> {
+        if self.gate.is_none() {
+            return Err(CoreError::database(DatabaseError::Driver {
+                db_type: "duckdb".to_string(),
+                operation: "query_with_params".to_string(),
+                source: "Transaction already closed".to_string(),
+            }));
+        }
+        let conn = Arc::clone(&self.conn);
+        let sql_owned = sql.to_string();
+        tokio::task::spawn_blocking(move || duckdb_execute_blocking(conn, sql_owned, params))
+            .await
+            .map_err(|e| {
+                CoreError::database(DatabaseError::Driver {
+                    db_type: "duckdb".to_string(),
+                    operation: "spawn_blocking".to_string(),
+                    source: e.to_string(),
+                })
+            })?
     }
 
     async fn commit(&mut self) -> Result<(), CoreError> {

@@ -60,6 +60,7 @@ pub mod loader;
 pub mod manager;
 pub mod missing_driver;
 pub mod native;
+pub mod placeholder;
 pub mod property_spec;
 pub mod registry;
 pub mod router;
