@@ -1,4 +1,4 @@
-// 责任: 结果集二次分析的执行器（M7 台账 §2 `AnalysisCustom` 刀）——把一条 `AnalysisRequest`
+﻿// 责任: 结果集二次分析的执行器（M7 台账 §2 `AnalysisCustom` 刀）——把一条 `AnalysisRequest`
 //       变成一份可落进结果区的新表，不做落位、不碰 store、不碰 UI。
 //
 // 口径（与 `result_panel::analysis` 的模型层对齐）：
@@ -21,6 +21,12 @@
 //
 // 生命周期：`Query` 档**没有 TTL / 上限**，归属表层（数据对象面板）——用户在那儿删；
 // 切项目由 `project_host::clear_result_temp_tables` 整档清场。
+//
+// 任务化（S9，2026-12-22）：执行带 `shared::task::TaskHandle`（既有任务层，D11 那套，
+// 不另起一套）。两个阶段「桥接 / 执行」各写一次 `Running`，收尾写 `Done` / `Cancelled` /
+// `Failed`。取消粒度是**阶段之间**：`materialize` 与 DuckDB `run` 都是不可中断的同步调用，
+// 点取消后最坏等当前这一次建表 / 查询跑完再停，不会悄悄继续下一步。
+// 取消时**不删**已桥接的表：它是 `Query` 档的合法中间结果（表层可删），删掉等于丢用户数据。
 
 use editor_model::result::TableData;
 use result_panel::analysis::AnalysisRequest;
@@ -42,20 +48,65 @@ pub struct AnalysisOutcome {
 /// 跑一条分析请求：物化 → 替换 `{table}` → 在进程单例上执行。
 ///
 /// 全程同步阻塞（DuckDB 调用本身是同步的）；调用方负责放到后台线程，别在 UI 线程直接调。
-pub fn run(request: &AnalysisRequest) -> Result<AnalysisOutcome, String> {
+///
+/// 【S9】`task` 是既有任务层（`shared::task`）的句柄：阶段进度与终态都由这里写，
+/// 调用方只负责把句柄挂到界面（进度文案 / 取消入口）。取消只在阶段之间生效，见文件头。
+pub fn run(
+    request: &AnalysisRequest,
+    task: &shared::task::TaskHandle,
+) -> Result<AnalysisOutcome, String> {
+    let outcome = run_inner(request, task);
+    match &outcome {
+        Ok(_) => {}
+        Err(_) => {
+            // 取消 = 用户自己叫停，不是失败（任务窗口的「已取消」与「失败」要分得清）
+            if task.is_cancelled() {
+                task.set_state(shared::task::TaskState::Cancelled);
+            } else if let Err(reason) = &outcome {
+                task.fail(reason.clone());
+            }
+        }
+    }
+    outcome
+}
+
+/// 真正的执行体：阶段进度就地推进，终态交给 [`run`] 决断（一处判取消 / 失败）。
+fn run_inner(
+    request: &AnalysisRequest,
+    task: &shared::task::TaskHandle,
+) -> Result<AnalysisOutcome, String> {
+    use shared::task::TaskProgress;
+
     if !result_panel::analysis::is_runnable(&request.sql) {
         return Err("没有可执行的分析 SQL（输入是空的）".to_string());
     }
+    if task.is_cancelled() {
+        return Err("已取消".to_string());
+    }
     let started = std::time::Instant::now();
     let bridged_rows = request.rows.len();
+    task.set_running(
+        TaskProgress::new("桥接").with_note(format!("正在把 {bridged_rows} 行灌进本地分析库…")),
+    );
     let table_name = materialize(request)?;
+    if task.is_cancelled() {
+        return Err("已取消".to_string());
+    }
     let sql = sql_for(&request.sql, &table_name);
 
+    // 单条语句：`total` 留 `None`，界面按不定量渲染，不编假进度
+    task.set_running(TaskProgress::new("执行").with_note("正在本地分析库执行 SQL…".to_string()));
     let handle = engine::analysis::result_set::open_for_result_set("结果集分析")
         .map_err(message)?;
     let result = handle.run(&sql).map_err(message)?;
+    if task.is_cancelled() {
+        // 回执已产出但用户不要了：不落结果集，表留着（`Query` 档，表层可删）
+        return Err("已取消".to_string());
+    }
     let elapsed_ms = elapsed(started);
+    let rows = result.total_rows();
     let table = crate::editor_ports::sql::table(result, false).map_err(message)?;
+    task.finish(Some(format!("分析完成：{rows} 行 · {elapsed_ms} ms")));
     Ok(AnalysisOutcome {
         table,
         table_name,
@@ -169,6 +220,11 @@ mod tests {
         }
     }
 
+    /// 【S9】任务句柄夹具：不关心进度的纯执行用例也要一个（签名强制）。
+    fn task() -> shared::task::TaskHandle {
+        shared::task::TaskHandle::new()
+    }
+
     /// 占位符替换：模板里 `{table}` → 实际表名，其余原样
     #[test]
     fn the_placeholder_is_replaced_with_the_bridge_table() {
@@ -238,7 +294,7 @@ mod tests {
         request.sql =
             "SELECT sum(amount) AS \"合计\", max(day) AS \"最近\" FROM {table}".to_string();
 
-        let outcome = super::run(&request).expect("分析真跑通");
+        let outcome = super::run(&request, &task()).expect("分析真跑通");
         assert_eq!(outcome.table.rows()[0][0].as_text(), "12.84", "DECIMAL 列的 sum 是真数值");
         assert_eq!(
             outcome.table.rows()[0][1].as_text(),
@@ -267,7 +323,7 @@ mod tests {
         request.column_types = vec![Some("numeric(3,2)".to_string())];
         request.sql = "SELECT typeof(amount) AS \"类型\", amount AS \"值\" FROM {table}".to_string();
 
-        let outcome = super::run(&request).expect("分析真跑通");
+        let outcome = super::run(&request, &task()).expect("分析真跑通");
         assert_eq!(outcome.table.rows()[0][0].as_text(), "VARCHAR", "放不下就退文本");
         assert_eq!(outcome.table.rows()[0][1].as_text(), "12.34", "值一位都不许丢");
 
@@ -282,6 +338,8 @@ mod tests {
     ///
     /// 这里同时钉**类型保真**：`id` 列是 typed `CellValue::Int`，Arrow 直灌进 `BIGINT`，
     /// 所以 `sum(id)` 能算；旧「按显示文本建表」（整列 VARCHAR）会在这里报 cast 错。
+    ///
+    /// 【S9】顺带钉任务的终态：跑通 = `Done`（带一句「分析完成：N 行 · X ms」）。
     ///
     /// 收尾要 DROP，别把表留给同进程的其它用例。
     #[test]
@@ -302,8 +360,14 @@ mod tests {
         );
         request.sql = "SELECT count(*) AS \"行数\", sum(id) AS \"合计\" FROM {table}".to_string();
 
-        let outcome = super::run(&request).expect("分析真跑通");
+        let task = task();
+        let outcome = super::run(&request, &task).expect("分析真跑通");
         assert_eq!(outcome.bridged_rows, 3);
+        assert!(
+            matches!(task.state(), shared::task::TaskState::Done(Some(_))),
+            "跑通就落 Done（带一句完成说明）：{:?}",
+            task.state()
+        );
         assert!(!outcome.table_name.starts_with("tmp_"), "结果集去前缀: {}", outcome.table_name);
         assert_eq!(outcome.table.row_count(), 1);
         assert_eq!(outcome.table.rows()[0][0].as_text(), "3");
@@ -315,5 +379,22 @@ mod tests {
         handle
             .run(&format!("DROP TABLE IF EXISTS {}", outcome.table_name))
             .expect("删桥接表");
+    }
+
+    /// 【S9】取消先于执行：`run` 一眼就退，任务落 `Cancelled`（不是 `Failed`），
+    /// 而且**不建表**——取消不该在分析库里留垃圾。
+    #[test]
+    fn a_cancelled_task_stops_before_bridging_and_ends_up_cancelled() {
+        let request = typed_request(vec![vec![CellValue::Int(1)]], vec!["id"], NullBits::Unknown);
+        let task = task();
+        task.cancel();
+
+        let outcome = super::run(&request, &task);
+        assert_eq!(outcome.expect_err("取消要先于建表退出"), "已取消");
+        assert!(
+            matches!(task.state(), shared::task::TaskState::Cancelled),
+            "取消是独立终态，不能算失败：{:?}",
+            task.state()
+        );
     }
 }
