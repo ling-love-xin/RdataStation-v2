@@ -140,7 +140,7 @@
 ### 5.1 只有两条过滤（已实现）
 
 1. **源层不显示内存库**：源行来自 `bases()` + 登记行，`memory` 从来不是 base，也不按 `duckdb_databases()` 生成行。
-2. **表层只显示内存库的 `rds_tmp`**：`Group::Table` 只有 `result_sets` / `loaded_tables` 两个来源；`tmp_m_` / `tmp_i_` / `tmp_p_` 不进面板。
+2. **表层只显示内存库的 `rds_tmp`**：`Group::Table` 的名单来自 **`analysis_table_sources` 记录**（一条登记一行，"用户在不在"由库里 `memory.rds_tmp` 有没有这个名字判三态）；`tmp_m_` / `tmp_i_` / `tmp_p_` 不进面板，匿名查询产物也不进（查询产物不落表）。
 
 ### 5.2 `analytics` 展开：schema → 表（2026-12-22 已改真实 schema）
 
@@ -223,3 +223,6 @@
 | 049 | `analysis_mount_state` |
 | 051 | `connections.analysis_alias` |
 | 052 | 删 `analysis_sources` |
+| 054 | `insight_snapshot_sampling`（洞察取样快照） |
+| 055 / 056 | Mock 工作集（建表 / 注释） |
+| 057 | `analysis_table_sources`（表层临时表的配方：表名 / 注释 / 类型 / 原句 SQL / 依赖 / 上次错误） |
