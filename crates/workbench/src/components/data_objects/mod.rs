@@ -19,7 +19,6 @@
 use std::collections::HashMap;
 
 use crate::panels::Shared;
-use crate::services::builtin_sources::{GLOBAL_SCHEMA, PROJECT_SCHEMA};
 
 use super::source_picker::{persistent_table_label, split_persistent_tables};
 
@@ -86,9 +85,6 @@ pub struct Object {
     /// 源库表、联邦源要带连接上下文才拼得出，这里给 `None`——宁可空着，也不给一个
     /// 抄下去就跑不通的引用名。
     pub sql_ref: Option<String>,
-    /// 资产叶子归属的内置文件源 schema（仅文件段资产行有值）：
-    /// `project` = 文件型资产，`global` = 全局表快照；其余行 `None`。
-    pub asset_schema: Option<&'static str>,
 }
 
 /// 目录树节点的形态：与导航栏 `NavNodeKind` 同构，描述「这一层在树里是什么」。
@@ -511,7 +507,6 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             pill: "",
             mounted: true,
             sql_ref: None,
-            asset_schema: None,
         });
     }
 
@@ -529,7 +524,6 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             mounted,
             // 别名不是引用名：叶子（表）才拼 `<别名>.<schema>.<表>`
             sql_ref: None,
-            asset_schema: None,
         });
     }
 
@@ -582,69 +576,18 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             mounted: installed,
             // 行本身是 schema（一个源一棵子树），引用名留给叶子
             sql_ref: None,
-            asset_schema: None,
         });
     }
 
     // 分析库里的表**不再进这份清单**（铁律 C 组第 8 条，2026-12-18）：它们是 `analytics`
     // 这个 catalog 的内容，由源段 `analytics` 节点按「数据库 → schema → 表」展开，
     // 行身份与表型资产合并（[`analytics_children`]）。表段只剩 `memory.rds_tmp` 的临时表。
-
-    // 资产按**本体形态**分派（2026-11-18 口径：资产对象全部进面板）：
-    // 文件型本体在 `resources/`、全局表快照在 CAS → 都归文件段（第 17 条②③）；
-    // 项目侧物理表的资产行在源段 analytics 节点下（与库表行合并），这里不出。
-    // pill 都是「资产」，行上标注只读 + 最新版本
-    for asset in &collected.assets {
-        // 铁律 D 组第 14 条：非结构化文件（sql / py / md…）不是数据，不进文件段。
-        // 表型资产不受这条限制（本体是库里的表，不是文件）。
-        if asset.analytics_table.is_none() && !file_asset_is_analytic(asset) {
-            continue;
-        }
-        // 表型资产里**项目侧物理表**那一档不出在这里：它在 `analytics` 节点下与库表行合并
-        // （第 8 条）；只有 `cas:<sha>` 全局快照没有 catalog，按本体形态归文件段。
-        if let Some(table) = asset.analytics_table.as_deref()
-            && !is_parquet_ref(table)
-        {
-            continue;
-        }
-        // 全局快照「在不在」只看本机 CAS（系统级资产，与项目开没开无关）
-        let table_gone = match asset.analytics_table.as_deref() {
-            Some(table) => !asset_blob_present(table),
-            None => false,
-        };
-        out.push(Object {
-            // 身份用存档库的行 id（`resource_id`），不用名字：名字可改、可重名，
-            // 用它当身份会让两份同名资产在工作集里互相顶掉（选中一个等于选中两个），
-            // 改个名也会让「已选」凭空消失
-            key: format!("asset:{}", asset.resource_id),
-            name: asset.name.clone(),
-            // 只读 + 最新版本：两件事都写在副标题，避免用户以为能选旧版。
-            // 文件型再补取数模式（铁律 D 组第 15 条）：有副本 = 快照，无副本 = 按需（读源位置）。
-            note: {
-                let mode = match asset.analytics_table.is_some() {
-                    // 表型没有「文件模式」这回事
-                    true => String::new(),
-                    false if asset.payload_rel_path.is_some() => " · 快照".to_string(),
-                    false => " · 按需".to_string(),
-                };
-                match asset.detail.is_empty() {
-                    true => format!("只读 · 最新 v{}{mode}", asset.version),
-                    false => format!("只读 · 最新 v{} · {}{mode}", asset.version, asset.detail),
-                }
-            },
-            // 走到这里的表型资产只剩 `cas:<sha>`：没有 catalog，按本体形态归文件段（第 17 条③）
-            group: Group::File,
-            pill: "资产",
-            mounted: !table_gone,
-            // parquet 快照给 `read_parquet('<本机路径>')`（见 [`asset_sql_ref`]）
-            sql_ref: asset.analytics_table.as_deref().and_then(asset_sql_ref),
-            // 文件型归 project、全局快照归 global（物理表资产已在 analytics 节点下，不进这里）
-            asset_schema: Some(match asset.analytics_table.as_deref() {
-                Some(table) if is_parquet_ref(table) => GLOBAL_SCHEMA,
-                _ => PROJECT_SCHEMA,
-            }),
-        });
-    }
+    //
+    // **资产行不再进文件段**（2026-12-23 用户口径）：`cas:<sha>` 的 parquet 快照与
+    // 「按需型」资产在本仓**不存在**这一档——凡是要进面板的文件，一律先登记成文件源
+    // （`analysis_file_sources`），由上面那个循环出行。文件段多一类"没有源、直接读路径"
+    // 的行，等于给同一份文件开第二条入口（引用名 / 生命周期 / 权限各一套）。
+    // 表型资产仍在源段 `analytics` 节点下与库表行合并，不受这条影响。
 
     // 表段：**一条登记一行**，表在不在决定三态（与源段同一套图标三态口径）。
     //
@@ -694,7 +637,6 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             pill: row.kind.pill(),
             mounted: loaded,
             sql_ref: Some(sql_ident(&row.table_name)),
-            asset_schema: None,
         });
     }
 
@@ -752,7 +694,6 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             mounted: true,
             // 文件视图是 `f_*` 裸名；库文件是 catalog，引用要 `别名.schema.表`，不在这里编
             sql_ref: (!is_database).then(|| sql_ident(alias)),
-            asset_schema: None,
         });
     }
 
@@ -805,65 +746,18 @@ pub fn tree(collected: &Collected) -> Vec<Node> {
     sections
 }
 
-/// 文件段装配：内置文件源节点（`project` / `global` / 用户 `src_*`）作容器，
-/// 文件型资产挂 `project`、全局快照挂 `global`，都作叶子；未挂载只出节点、叶子不展开。
+/// 文件段装配：**一个文件源一棵子树**（内置 `project` / `global` 与用户 `src_*` 同一套），
+/// 下一层直接是表 / 视图、再下一层是列——都取自会话实例的 `information_schema`，
+/// 未挂载时只出节点、不展开。
+///
+/// 文件型资产**不再挂这里**（2026-12-23 口径）：凡是要在面板里用的文件，都先登记成
+/// 文件源，产物落到 `memory.<schema>`；资产行（`asset:`）只保留表型，且归源段
+/// `analytics` 节点。少一条"没有源、直接读路径"的行，也就少一套引用名与生命周期。
 fn assemble_file_children(rows: Vec<Object>, collected: &Collected) -> Vec<Node> {
-    // 内置源节点行：登记行（改过名 / 范围）在 `file_sources` 里，没登记的保留字源也要出。
-    let builtin_schemas = [PROJECT_SCHEMA, GLOBAL_SCHEMA];
-    let mut nodes: Vec<Node> = builtin_schemas
-        .iter()
-        .map(|schema| {
-            let row = collected
-                .file_sources
-                .iter()
-                .find(|row| row.schema_name == *schema);
-            let name = row
-                .map(|row| row.display_name.clone())
-                .unwrap_or_else(|| match *schema {
-                    PROJECT_SCHEMA => "项目文件".to_string(),
-                    _ => "全局资产".to_string(),
-                });
-            let mounted = row.is_some()
-                && collected
-                    .file_source_objects
-                    .iter()
-                    .any(|object| object.schema == *schema);
-            Node::container(
-                file_source_key(schema),
-                name,
-                NodeKind::FileSource,
-                Group::File,
-                Vec::new(),
-                mounted,
-            )
-        })
-        .collect();
-
-    // 非内置的用户文件源（`src_*`）直接作为文件段子节点。
-    for row in rows.iter() {
-        if is_file_source_row(&row.key)
-            && !builtin_schemas.contains(&file_source_schema(&row.key).unwrap_or_default())
-        {
-            nodes.push(assemble_node(row.clone(), collected));
-        }
-    }
-
-    // 资产叶子按归属挂到内置源节点下：
-    // - 文件型（`analytics_table = None`）→ `project`；
-    // - 全局快照（`cas:<sha>`）→ `global`；
-    // - 项目侧物理表资产（`arc_*`）已在 `analytics` 节点下，不出现在文件段。
-    for row in rows.iter() {
-        let Some(schema) = row.asset_schema else {
-            continue;
-        };
-        let Some(node) = nodes.iter_mut().find(|node| node.key == file_source_key(schema))
-        else {
-            continue;
-        };
-        node.children.push(Node::leaf_only(row.clone(), NodeKind::File));
-    }
-
-    nodes
+    rows.into_iter()
+        .filter(|row| is_file_source_row(&row.key))
+        .map(|row| assemble_node(row, collected))
+        .collect()
 }
 
 /// 某个对象下的**列**叶子（`catalog.schema.table` 三段定位，`columns` 已是声明序）。
@@ -904,7 +798,6 @@ fn column_nodes(
                     pill: "",
                     mounted,
                     sql_ref: Some(engine::duckdb::file_source::quote_ident(&column.name)),
-                    asset_schema: None,
                 },
                 NodeKind::Column,
             )
@@ -1003,7 +896,6 @@ fn assemble_registered_node(object: Object, alias: String, collected: &Collected
             pill: "",
             mounted: true,
             sql_ref: Some(sql_ref),
-            asset_schema: None,
         };
         buckets
             .entry(schema)
@@ -1302,7 +1194,6 @@ pub fn analytics_children(collected: &Collected) -> Vec<(String, Object)> {
                 pill: "未登记",
                 mounted: true,
                 sql_ref,
-                asset_schema: None,
             },
         ));
     }
@@ -1331,7 +1222,6 @@ pub fn analytics_children(collected: &Collected) -> Vec<(String, Object)> {
                 group: Group::Source,
                 pill: "资产",
                 sql_ref: asset_sql_ref(table),
-                asset_schema: None,
             },
         ));
     }
@@ -1474,7 +1364,6 @@ pub fn file_source_children(collected: &Collected) -> HashMap<String, Vec<Object
                         engine::duckdb::file_source::quote_ident(&object.schema),
                         engine::duckdb::file_source::quote_ident(&object.name)
                     )),
-                    asset_schema: None,
                 }
             })
             .collect();
@@ -1529,7 +1418,6 @@ pub fn source_table_object(conn: &str, catalog: &str, schema: &str, table: &str)
         // 源库表要在这条连接上查（`SELECT … FROM <catalog>.<schema>.<表>`），
         // 引用名必须带连接上下文，不是这里能给的一句话
         sql_ref: None,
-        asset_schema: None,
     }
 }
 
@@ -1561,20 +1449,6 @@ pub fn mounted_table_object(
         mounted: true,
         // 联邦 / 文件库的表在各自专用连接上，进程单例取样够不着，不给引用名
         sql_ref: None,
-        asset_schema: None,
-    }
-}
-
-/// 文件型资产能不能当文件参与分析（铁律 D 组第 14 条）。
-///
-/// 判据与归档侧的 `structured` **同源**：`engine::duckdb::file_reader_function`
-/// （csv / parquet / excel / json 认得；sql / py / md 认不得）。有副本时按副本扩展名判；
-/// 引用型资产拿不到本体路径（`payload_rel_path = None`），这里**不猜**——保留并标
-/// 「按需」，让"读源位置"这条语义仍然可用，宁可多一行也不静默吞掉用户的东西。
-pub fn file_asset_is_analytic(asset: &AssetRow) -> bool {
-    match asset.payload_rel_path.as_deref() {
-        Some(rel) => engine::duckdb::file_reader_function(rel).is_some(),
-        None => true,
     }
 }
 
@@ -1711,31 +1585,22 @@ pub fn sql_ident(name: &str) -> String {
 ///
 /// 为什么不在这里建视图：视图要把绝对路径物化进 SQL，换机器即失效；按需读 blob 的
 /// 表函数没有这个问题（方案 §3.6：绝对路径不落 SQL，只在用它的那一刻解析）。
+/// 表型资产的引用名：本体就在分析库的 `rds_archive` 下，带 schema 裸名可见。
+///
+/// 历史上还有一档 `cas:<sha256>` 的 parquet 快照（引用名是 `read_parquet('<本机路径>')`），
+/// 已随「资产一律经文件源进面板」的口径退场（2026-12-23）：那种登记值的资产
+/// 不再产出任何行（见 [`is_parquet_ref`] 的用法）。
 pub fn asset_sql_ref(analytics_table: &str) -> Option<String> {
-    match analytics_resource::table_asset::analytics_table_ref_sha256(analytics_table) {
-        Some(sha256) => analytics_resource::table_asset::parquet::system_table_cas()
-            .ok()?
-            .read_expr(sha256)
-            .ok(),
-        None => Some(sql_ident(&format!("rds_archive.{analytics_table}"))),
-    }
+    Some(sql_ident(&format!("rds_archive.{analytics_table}")))
 }
 
-/// 表资产的登记值是不是 parquet 快照（`cas:<sha256>`）。
+/// 表资产的登记值是不是历史那档 parquet 快照（`cas:<sha256>`）。
+///
+/// 产品里**已经没有**这种资产：它没有 catalog 归属，也就没有地方展开列、没有
+/// 稳定的引用名。面板据此把它们从 `analytics` 节点的合并名单里剔掉（资产本体不在
+/// 分析库里，硬合并进库表清单只会得到一行点不开的东西）。
 pub fn is_parquet_ref(analytics_table: &str) -> bool {
     analytics_resource::table_asset::analytics_table_ref_sha256(analytics_table).is_some()
-}
-
-/// 表资产的 parquet 快照是否还在本机 CAS 里（不在 = 资产不可读）。
-///
-/// 物理表形态不走这里：它与表清单同源，判据在调用方（`analysis_tables`）。
-pub fn asset_blob_present(analytics_table: &str) -> bool {
-    match analytics_resource::table_asset::analytics_table_ref_sha256(analytics_table) {
-        Some(sha256) => analytics_resource::table_asset::parquet::system_table_cas()
-            .map(|cas| cas.has(sha256))
-            .unwrap_or(false),
-        None => false,
-    }
 }
 
 /// 现取一次（面板打开 / 刷新时调）。
@@ -2030,7 +1895,7 @@ mod tests {
         file_source_schema, objects, AnalysisTableRow, AssetRow, Collected, ConnRow, Group,
         Object, SessionSource,
     };
-    use super::{asset_blob_present, asset_sql_ref, is_parquet_ref};
+    use super::{asset_sql_ref, is_parquet_ref};
     use engine::persistence::analysis_sources::{AnalysisSourceKind, AnalysisSourceRow};
 
     /// 分析库表清单项（测试构造用；产品侧由 `list_analysis_objects` 产出）。
@@ -2041,9 +1906,8 @@ mod tests {
         }
     }
 
-    /// 表资产的引用名按**登记形态**分派：物理表带 `rds_archive` schema；
-    /// parquet 快照（`cas:<sha>`）缺 blob 时不给引用名——面板据此把行标成失效，
-    /// 而不是给一个跑起来必报错的 `"rds_archive"."cas:…"`。
+    /// 表资产的引用名：本体在分析库 `rds_archive` 下，带 schema 裸名可见。
+    /// 历史那档 `cas:<sha>`（parquet 快照）只用于识别剔除，不再给引用名。
     #[test]
     fn asset_reference_follows_registration_form() {
         assert_eq!(
@@ -2051,15 +1915,9 @@ mod tests {
             Some("\"rds_archive\".\"arc_1\"")
         );
         assert!(!is_parquet_ref("arc_1"));
-        assert!(!asset_blob_present("arc_1"), "物理表形态不走 CAS 判定");
-
-        let missing = format!("cas:{}", "f".repeat(64));
-        assert!(is_parquet_ref(&missing));
-        assert!(!asset_blob_present(&missing), "这个 sha 本机不存在");
-        assert_eq!(
-            asset_sql_ref(&missing),
-            None,
-            "缺 blob 不许给一个会报错的引用名"
+        assert!(
+            is_parquet_ref(&format!("cas:{}", "f".repeat(64))),
+            "历史 cas: 登记值仍要能被认出来（用来剔除）"
         );
     }
 
@@ -2240,18 +2098,43 @@ mod tests {
                 Some("C_mysql_9"),
                 "mysql_src",
             )],
-            // 一个文件源：登记行 + 分析库里真建出来的两件产物（一视图一物化）
-            file_sources: vec![engine::persistence::analysis_file_sources::FileSourceRow {
-                id: "fsrc_demo".into(),
-                display_name: "销售文件".into(),
-                schema_name: "src_sales".into(),
-                roots: vec!["D:/数据/销售".into()],
-                options_json: "{}".into(),
-                sql_text: String::new(),
-                table_count: 2,
-                created_at: String::new(),
-                updated_at: String::new(),
-            }],
+            // 一个用户文件源 + 两个内置源（`project` / `global`，与 `collect()` 一样：
+            // 保留字 schema 没登记也要出行，默认未挂载）
+            file_sources: vec![
+                engine::persistence::analysis_file_sources::FileSourceRow {
+                    id: "fsrc_demo".into(),
+                    display_name: "销售文件".into(),
+                    schema_name: "src_sales".into(),
+                    roots: vec!["D:/数据/销售".into()],
+                    options_json: "{}".into(),
+                    sql_text: String::new(),
+                    table_count: 2,
+                    created_at: String::new(),
+                    updated_at: String::new(),
+                },
+                engine::persistence::analysis_file_sources::FileSourceRow {
+                    id: "fsrc_project".into(),
+                    display_name: "演示项目 · 文件".into(),
+                    schema_name: crate::services::builtin_sources::PROJECT_SCHEMA.into(),
+                    roots: Vec::new(),
+                    options_json: "{\"scope\":\"latest\"}".into(),
+                    sql_text: String::new(),
+                    table_count: 0,
+                    created_at: String::new(),
+                    updated_at: String::new(),
+                },
+                engine::persistence::analysis_file_sources::FileSourceRow {
+                    id: "fsrc_global".into(),
+                    display_name: "全局资产".into(),
+                    schema_name: crate::services::builtin_sources::GLOBAL_SCHEMA.into(),
+                    roots: Vec::new(),
+                    options_json: "{\"scope\":\"latest\"}".into(),
+                    sql_text: String::new(),
+                    table_count: 0,
+                    created_at: String::new(),
+                    updated_at: String::new(),
+                },
+            ],
             file_source_objects: vec![
                 engine::duckdb::file_source::InstalledObject {
                     schema: "src_sales".into(),
@@ -2520,38 +2403,40 @@ mod tests {
     #[test]
     fn asset_identity_is_the_resource_id_not_the_name() {
         let mut c = sample();
+        // 进面板的资产只剩表型（文件型一律经文件源，不再单独出行）
         c.assets = vec![
             AssetRow {
                 name: "月度经营".into(),
                 version: 2,
                 detail: String::new(),
-                payload_rel_path: Some("assets/a.parquet".into()),
+                payload_rel_path: None,
                 resource_id: "arp_a".into(),
-                analytics_table: None,
+                analytics_table: Some("res_月度经营_2".into()),
             },
             AssetRow {
                 name: "月度经营".into(),
                 version: 5,
                 detail: String::new(),
-                payload_rel_path: Some("assets/b.parquet".into()),
+                payload_rel_path: None,
                 resource_id: "arp_b".into(),
-                analytics_table: None,
+                analytics_table: Some("res_月度经营_5".into()),
             },
         ];
-        let rows = objects(&c);
-        let assets: Vec<&Object> = rows.iter().filter(|o| o.pill == "资产").collect();
+        let assets: Vec<Object> = analytics_children(&c)
+            .into_iter()
+            .map(|(_, row)| row)
+            .filter(|o| o.pill == "资产")
+            .collect();
         assert_eq!(assets.len(), 2, "同名两份资产必须各占一行：{assets:?}");
-        assert_eq!(assets[0].key, "asset:arp_a");
-        assert_eq!(assets[1].key, "asset:arp_b");
-        assert_ne!(assets[0].key, assets[1].key);
+        assert!(assets.iter().any(|o| o.key == "asset:arp_a"));
+        assert!(assets.iter().any(|o| o.key == "asset:arp_b"));
     }
 
-    /// 资产行必须标出「最新版本」且只读，并且不给版本选择（模型层没有这个字段）。
-    /// 表型 / 文件型资产都进面板（2026-11-18 口径），按本体形态分派段。
+    /// 资产行的口径：标「只读 · 最新 vN」，不给版本选择（模型层没有这个字段）；
+    /// 表型资产在源段 `analytics` 节点下，随本体 catalog 归源层。
     #[test]
     fn asset_rows_carry_latest_version_and_are_read_only() {
         let mut c = sample();
-        // 表型资产（本体是项目分析库里的表）
         c.assets.push(AssetRow {
             name: "客户画像".into(),
             version: 2,
@@ -2560,40 +2445,34 @@ mod tests {
             resource_id: "arp_2".into(),
             analytics_table: Some("arp_客户画像_v2".into()),
         });
-        let rows = objects(&c);
-        let asset = rows.iter().find(|o| o.key == "asset:arp_demo").unwrap();
-        // 文件型（本体在 resources/）→ 文件段
-        assert_eq!(asset.group, Group::File, "文件型资产按本体进文件段");
-        // 表型（本体在项目分析库的物理表）→ 不再进平铺清单，在 `analytics` 节点下（第 8 条）
+        // 表型不进平铺清单，在 `analytics` 节点下（第 8 条）
         assert!(
-            rows.iter().all(|o| o.key != "asset:arp_2"),
+            objects(&c).iter().all(|o| o.key != "asset:arp_2"),
             "表型资产不该出现在平铺清单里"
         );
-        let table_asset = analytics_children(&c)
+        let asset = analytics_children(&c)
             .into_iter()
             .map(|(_, row)| row)
             .find(|o| o.key == "asset:arp_2")
             .unwrap();
-        assert_eq!(table_asset.group, Group::Source, "表型资产随底座 catalog 归源层");
+        assert_eq!(asset.group, Group::Source, "表型资产随底座 catalog 归源层");
         assert!(asset.note.contains("只读"));
-        // 有副本（`payload_rel_path` 有值）= 快照；表型没有文件模式这一说
+        assert!(asset.note.contains("最新 v2"));
+        // 本体是库里的物理表，没有「快照 / 按需」这种文件模式
         assert!(
-            asset.note.contains("快照"),
-            "有副本的文件资产标快照：{}",
+            !asset.note.contains("快照") && !asset.note.contains("按需"),
+            "表型资产不该带文件模式：{}",
             asset.note
         );
-        assert!(
-            !table_asset.note.contains("快照") && !table_asset.note.contains("按需"),
-            "表型资产不该带文件模式：{}",
-            table_asset.note
-        );
-        // 文件型资产在本机 CAS 有副本，挂载事实为真
-        assert!(asset.mounted);
+        // 本体表不在项目库清单里 + 项目开着 → 清单是权威全集，判「本体不在了」
+        assert!(!asset.mounted, "本体表已不在清单里，应标未挂载");
     }
 
-    /// 铁律 D 组第 14 条：非结构化文件不是数据，不进文件段；引用型不猜、标「按需」。
+    /// 2026-12-23 口径：文件型资产（有副本 / 引用型 / 非结构化）**一律不进面板**。
+    /// 面板里的文件只有一个来路——登记成文件源；多开一条「直接读路径」的行，等于给
+    /// 同一份文件两套引用名与生命周期。
     #[test]
-    fn non_structured_files_stay_out_of_the_files_group() {
+    fn file_type_assets_never_enter_the_panel() {
         let mut c = sample();
         c.assets.push(AssetRow {
             name: "分析.sql".into(),
@@ -2611,17 +2490,14 @@ mod tests {
             resource_id: "arp_ref".into(),
             analytics_table: None,
         });
-        let rows = objects(&c);
-        assert!(
-            rows.iter().all(|o| o.key != "asset:arp_sql"),
-            "sql 资产不该出现在文件段"
-        );
-        let reference = rows.iter().find(|o| o.key == "asset:arp_ref").unwrap();
-        assert!(
-            reference.note.contains("按需"),
-            "引用型要标按需：{}",
-            reference.note
-        );
+        let mut keys: Vec<String> = objects(&c).into_iter().map(|o| o.key).collect();
+        keys.extend(analytics_children(&c).into_iter().map(|(_, row)| row.key));
+        for gone in ["asset:arp_demo", "asset:arp_sql", "asset:arp_ref"] {
+            assert!(
+                !keys.contains(&gone.to_string()),
+                "文件型资产已退出面板：{gone}"
+            );
+        }
     }
 
     /// v2-5：数据文件不再出 `f_*` 行（文件层只剩文件源），所以也不再有「归档为快照」入口；
@@ -2707,8 +2583,12 @@ mod tests {
             !rows.iter().any(|o| o.key == "fileview:f_orders"),
             "数据文件不出行（v2-5）"
         );
-        // 文件型资产没有 SQL 引用（本体是 `resources/` 下的副本）
-        assert_eq!(by("asset:arp_demo").sql_ref, None, "asset:arp_demo");
+        // 文件型资产不进面板（2026-12-23 口径）：文件只能经文件源登记进来，
+        // 所以 `sample()` 里那份 `arp_demo` 一行都不该出现
+        assert!(
+            rows.iter().all(|o| o.key != "asset:arp_demo"),
+            "文件型资产已退出文件段"
+        );
         // 表型资产在 `analytics` 节点下：本体是库里的物理表，引用名带 `rds_archive`
         assert!(
             by_analytics("asset:arp_2")
@@ -2845,8 +2725,13 @@ mod tests {
         let analytics = analytics_children(&c);
         keys.extend(analytics.iter().map(|(_, row)| row.key.as_str()));
         assert!(keys.contains(&"project:orders"));
-        assert!(keys.contains(&"asset:arp_orders"));
         assert!(keys.contains(&"result:orders"));
+        // 文件型资产不再进文件段（2026-12-23 口径）：它没有 `analytics_table`，
+        // 也就不该在任何一段出现
+        assert!(
+            !keys.contains(&"asset:arp_orders"),
+            "文件型资产已退出面板：文件只能经文件源进来"
+        );
         let unique: std::collections::BTreeSet<&str> = keys.iter().copied().collect();
         assert_eq!(unique.len(), keys.len(), "身份必须全局唯一");
     }
@@ -2933,26 +2818,28 @@ mod tests {
         assert!(loaded.sql_ref.is_some(), "进程单例里的表裸名可见");
     }
 
-    /// 表型资产的 parquet 快照引用：`cas:<sha>` 给出 `read_parquet('<本机路径>')`；
-    /// blob 在本机时可引用，blob 被移走（跨机器打开）时判为本机失效。
+    /// 历史 `cas:<sha>` 表型资产（parquet 快照）**不出任何行**：它没有 catalog 归属，
+    /// 既不进源段 `analytics` 节点、也不进文件段——这类资产在本仓已不存在，
+    /// 留着登记值最多把它从库表清单里剔掉。
     #[test]
-    fn table_assets_reference_parquet_cas_blob() {
-        let cas = analytics_resource::table_asset::parquet::system_table_cas().expect("CAS");
-        let sha = "ab".repeat(32);
-        let blob = cas.blob_path(&sha).expect("blob 路径");
-        std::fs::create_dir_all(blob.parent().expect("父目录")).expect("建 CAS 目录");
-        std::fs::write(&blob, b"PAR1").expect("写占位 blob");
-
-        let table = format!("cas:{sha}");
+    fn parquet_snapshot_assets_produce_no_rows() {
+        let mut c = sample();
+        let table = format!("cas:{}", "ab".repeat(32));
+        c.assets.push(AssetRow {
+            name: "历史快照".into(),
+            version: 1,
+            detail: String::new(),
+            payload_rel_path: None,
+            resource_id: "arp_cas".into(),
+            analytics_table: Some(table.clone()),
+        });
         assert!(super::is_parquet_ref(&table));
-        assert!(super::asset_blob_present(&table));
-        let expr = super::asset_sql_ref(&table).expect("blob 在本机应给引用名");
-        assert!(expr.contains("read_parquet("), "{expr}");
-        assert!(expr.contains(&sha), "引用里要带 sha：{expr}");
-
-        // blob 被移走（跨机器打开）：本机判失效
-        std::fs::remove_file(&blob).expect("删占位 blob");
-        assert!(!super::asset_blob_present(&table));
+        let mut keys: Vec<String> = objects(&c).into_iter().map(|o| o.key).collect();
+        keys.extend(analytics_children(&c).into_iter().map(|(_, row)| row.key));
+        assert!(
+            !keys.iter().any(|key| key == "asset:arp_cas"),
+            "parquet 快照资产不该出行：{keys:?}"
+        );
     }
 
     /// 已加载文件按形态分派：库文件（ATTACH 成 catalog）进「已挂载的源」段、
@@ -3182,17 +3069,27 @@ mod tests {
         assert!(!remote.loaded, "远端清单尚未列举");
         assert!(remote.children.is_empty());
 
-        // 文件段：内置 project / global 源节点在，文件型资产挂 project 下。
+        // 文件段：内置 project / global 与用户 src_* 都是「一源一棵子树」——
+        // 资产行不再进文件段（文件只能经文件源来）。
         let file = &sections[2];
-        let project = file
+        for builtin in [
+            crate::services::builtin_sources::PROJECT_SCHEMA,
+            crate::services::builtin_sources::GLOBAL_SCHEMA,
+        ] {
+            let node = file
+                .children
+                .iter()
+                .find(|n| n.key == super::file_source_key(builtin))
+                .unwrap_or_else(|| panic!("内置 {builtin} 源节点要在文件段"));
+            assert!(!node.mounted, "内置源默认未挂载：图标不亮、不展开");
+            assert!(node.children.is_empty(), "未挂载不该有表叶子");
+        }
+        let file_source = file
             .children
             .iter()
-            .find(|n| n.key == super::file_source_key(super::PROJECT_SCHEMA))
-            .expect("内置 project 源节点要在文件段");
-        assert!(project
-            .children
-            .iter()
-            .any(|n| n.object.as_ref().is_some_and(|o| o.asset_schema == Some(super::PROJECT_SCHEMA))));
+            .find(|n| n.key == super::file_source_key("src_sales"))
+            .expect("文件源登记行要在文件段");
+        assert_eq!(file_source.children.len(), 2, "两件产物各一行");
     }
 
     /// 三段「加载到字段」：源登记行的表叶、文件源的表叶、表段（`rds_tmp`）的行，
