@@ -78,9 +78,14 @@ fn run_real_duckdb(
         .expect("装配执行面");
     let service = exec.service();
 
+    // 【K11b-1】执行器按「文档 id = 会话 id」取独占连接，会话没登记就报 [CONN_NO_ACTIVE]。
+    // 生产由工作台开 tab 时调 `open_session`（`workbench/src/view/lifecycle.rs`），测试自己补。
+    let document = DocumentId::new("doc-m7-f-10-real");
+    engine::connection_manager::get_connection_manager().open_session(&conn_id, document.as_str());
+
     service
         .submit(ExecRequest::new(
-            DocumentId::new("doc-m7-f-10-real"),
+            document,
             "handle-m7-f-10",
             ExecTarget::Connection(ConnRef::new(conn_id.clone())),
             LangId::new("sql"),
