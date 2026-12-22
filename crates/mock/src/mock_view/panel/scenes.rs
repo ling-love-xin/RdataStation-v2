@@ -430,9 +430,8 @@ impl MockPanel {
     ///
     /// 返回 `(场景 id, 新增表数)`；场景级 seed / locale 落到场景上，表级若有则落表上。
     ///
-    /// **只给窗口测试用**：UI 上「＋ 场景 → 从模板新建场景」走的是面板自己的装载路径
-    /// （`open_scene_dialog` 的模板分支），不经过这里。
-    #[cfg(test)]
+    /// 入口是工具栏「＋ 场景 ▾ → 从模板新建」（[`Self::new_scene_from_template`]）；
+    /// 窗口测试直接调它，省掉菜单那一跳。
     pub(crate) fn apply_scene_template(
         &mut self,
         template: ScenarioTemplate,
@@ -523,6 +522,21 @@ impl MockPanel {
         ));
         self.error = None;
         (scene_id, added)
+    }
+
+    /// 从内置模板新建一个场景（工具栏「＋ 场景 ▾ → 从模板新建」的落点）。
+    ///
+    /// 模板 id 来自 [`Self::scenario_templates`] 的清单；模板本体按 id 重取
+    /// （清单只缓存名字与规模，避免每帧构造数百个列定义）。
+    pub(crate) fn new_scene_from_template(
+        &mut self,
+        template_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        let template = crate::templates::get_builtin_templates()
+            .into_iter()
+            .find(|template| template.id == template_id)?;
+        Some(self.apply_scene_template(template, cx).0)
     }
 
     /// 场景里「引用指向场景外」的关系说明（加表 / 生成前的提醒用）。

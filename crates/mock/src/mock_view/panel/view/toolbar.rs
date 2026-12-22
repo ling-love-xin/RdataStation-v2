@@ -82,36 +82,65 @@ impl MockPanel {
             })
         };
 
+        // ＋ 场景：第一项建空容器，往下是 6 套内置模板（模板把一整组表一次性装进工作集）。
         let new_scene = {
             let entity = entity.clone();
+            let templates = self.scenario_templates().to_vec();
             icon_button(
                 "mock-toolbar-new-scene",
                 IconName::LayoutDashboard,
-                "新增场景：一个装表的容器（落库时建同名 schema）",
+                "新增场景：一个装表的容器（落库时建同名 schema）；也可从模板一次性装入一组表",
             )
             .disabled(running)
-            .on_click(move |_, window, app| {
-                let entity = entity.clone();
-                entity.update(app, |panel, cx| {
-                    // 先建一个空场景，再打开编辑对话框往里面挑表
-                    // 名字给一个不撞的默认值（场景名 = schema 名，所以不能直接填「场景」）
-                    let mut n = 1;
-                    let name = loop {
-                        let candidate = if n == 1 {
-                            tr("场景").to_string()
-                        } else {
-                            format!("{}_{n}", tr("场景"))
-                        };
-                        if panel.validate_scene_name(&candidate, None).is_ok() {
-                            break candidate;
-                        }
-                        n += 1;
-                    };
-                    let Ok(id) = panel.create_scene(&name, Vec::new(), cx) else {
-                        return;
-                    };
-                    panel.open_scene_dialog(id, window, cx);
-                });
+            .dropdown_menu(move |menu, _window, _cx| {
+                let blank_entity = entity.clone();
+                let mut menu = menu.item(PopupMenuItem::new(tr("新建空场景")).on_click(
+                    move |_, window, app| {
+                        let entity = blank_entity.clone();
+                        entity.update(app, |panel, cx| {
+                            // 先建一个空场景，再打开编辑对话框往里面挑表
+                            // 名字给一个不撞的默认值（场景名 = schema 名，所以不能直接填「场景」）
+                            let mut n = 1;
+                            let name = loop {
+                                let candidate = if n == 1 {
+                                    tr("场景").to_string()
+                                } else {
+                                    format!("{}_{n}", tr("场景"))
+                                };
+                                if panel.validate_scene_name(&candidate, None).is_ok() {
+                                    break candidate;
+                                }
+                                n += 1;
+                            };
+                            let Ok(id) = panel.create_scene(&name, Vec::new(), cx) else {
+                                return;
+                            };
+                            panel.open_scene_dialog(id, window, cx);
+                        });
+                    },
+                ));
+                if templates.is_empty() {
+                    return menu;
+                }
+                menu = menu.separator();
+                for choice in templates.iter().cloned() {
+                    let choice_entity = entity.clone();
+                    let template_id = choice.id.clone();
+                    let label = choice.menu_label();
+                    menu = menu.item(PopupMenuItem::new(label).on_click(
+                        move |_, window, app| {
+                            let choice_entity = choice_entity.clone();
+                            let template_id = template_id.clone();
+                            choice_entity.update(app, |panel, cx| {
+                                let Some(id) = panel.new_scene_from_template(&template_id, cx) else {
+                                    return;
+                                };
+                                panel.open_scene_dialog(id, window, cx);
+                            });
+                        },
+                    ));
+                }
+                menu
             })
         };
 
