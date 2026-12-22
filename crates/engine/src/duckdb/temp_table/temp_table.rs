@@ -257,6 +257,43 @@ pub fn drop_temp_table(
     Ok(())
 }
 
+/// 把一张已登记的临时表改名成**用户给定的裸名**（表层口径：表名就是 SQL 里的标识符）。
+///
+/// 用途：结果集进分析引擎时数据先按系统名建表（Arrow 直灌那条路不接名字），确认名字后
+/// 再换成用户那个——不重搬一次数据，峰值仍是「批 + 表」两份。
+///
+/// 撞名按**覆盖**语义（表层不做"收养"：同名 = 同一张表）；登记册同步换名并保留原 owner，
+/// 关文档 / 按档收批的凭据不变。旧名没登记时按 `Query` 档补登记，别让表变成无人认领。
+pub fn rename_temp_table(conn: &Connection, old_name: &str, new_name: &str) -> Result<(), CoreError> {
+    if old_name == new_name {
+        return Ok(());
+    }
+    let manager = crate::duckdb::manager::DuckDBManager::temp_table_manager();
+    let target = super::temp_schema::qualified(new_name);
+    conn.execute_batch(&format!("DROP TABLE IF EXISTS {target}"))
+        .map_err(|e| {
+            CoreError::common(CommonError::General(format!(
+                "清同名旧表 {new_name} 失败: {e}"
+            )))
+        })?;
+    manager.unregister(new_name);
+
+    let source = super::temp_schema::qualified(old_name);
+    conn.execute_batch(&format!(
+        "ALTER TABLE {source} RENAME TO {}",
+        quote_ident(new_name)
+    ))
+    .map_err(|e| {
+        CoreError::common(CommonError::General(format!(
+            "临时表改名 {old_name} → {new_name} 失败: {e}"
+        )))
+    })?;
+    if !manager.rename(old_name, new_name) {
+        manager.register(new_name, TempTableSource::Query.default_owner());
+    }
+    Ok(())
+}
+
 /// 临时表管理器
 ///
 /// 负责临时表命名、TTL 清理、数量上限管理。

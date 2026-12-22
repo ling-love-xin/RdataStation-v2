@@ -573,6 +573,27 @@ pub fn export_dir(slot: &ExportDirSlot) -> Option<ExportDirPort> {
     slot.borrow().clone()
 }
 
+/// 结果区「进入分析引擎」口：把一份结果（已在 `rds_tmp` 的表名 + 配方）交给工作台开窗。
+///
+/// 为什么窗口在工作台：两档去处里「临时表」要写 `analysis_table_sources` 记录、
+/// 落地后还要刷数据对象面板——这些事实都长在面板那一侧；结果区只剩「把料递上去」。
+/// 传的 `EngineTableAsk` 只有数据（表名 / 配方 / seed），没有 UI 类型，不破门禁 ②。
+pub type EngineTablePort =
+    Rc<dyn Fn(crate::components::engine_table_dialog::EngineTableAsk, &mut Window, &mut App)>;
+
+/// 进入分析引擎口的插座。
+pub type EngineTableSlot = Rc<RefCell<Option<EngineTablePort>>>;
+
+/// 空插座。
+pub fn engine_table_slot() -> EngineTableSlot {
+    Rc::new(RefCell::new(None))
+}
+
+/// 从插座取进入分析引擎口（克隆 `Rc`，调用期间不长期借用 `RefCell`）。
+pub fn engine_table(slot: &EngineTableSlot) -> Option<EngineTablePort> {
+    slot.borrow().clone()
+}
+
 /// 结果区「导航定位」口：把引擎对象在导航树里定位出来（DBeaver `refs_open_target` 的等价物）。
 ///
 /// 为什么不在编辑器端口七槽里：它只服务结果集引用页的一个按钮，读者不在

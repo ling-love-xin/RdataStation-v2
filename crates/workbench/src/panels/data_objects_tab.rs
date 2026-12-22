@@ -629,6 +629,41 @@ impl DataObjectsTab {
                 Some("persistent" | "project" | "asset")
             );
 
+            // 源段的表叶：「进入分析引擎…」——副本进 `rds_tmp`（临时表）或项目分析库（持久表）。
+            //
+            // 判定不看前缀：表叶的键是 `…|schema|table`（两级管道），且带限定引用名；
+            // 源行 / 数据库行 / schema 行都没有这种键形，不会被误摆。
+            if !is_column
+                && obj.group == data_objects::Group::Source
+                && obj.mounted
+                && obj.key.matches('|').count() >= 2
+                && let Some(reference) = obj
+                    .sql_ref
+                    .clone()
+                    .filter(|reference| !reference.trim().is_empty())
+            {
+                let s = shared.clone();
+                let label = name.clone();
+                let formula = format!("SELECT * FROM {reference}");
+                menu = menu.item(PopupMenuItem::new(tr("进入分析引擎…")).on_click(
+                    move |_, window, cx| {
+                        crate::components::engine_table_dialog::open_engine_table_dialog(
+                            &s,
+                            crate::components::engine_table_dialog::EngineTableAsk {
+                                label: label.clone(),
+                                kind: engine::persistence::analysis_table_sources::TableSourceKind::Load,
+                                formula: formula.clone(),
+                                seed: crate::components::engine_table_dialog::EngineTableSeed::Select(
+                                    formula.clone(),
+                                ),
+                            },
+                            window,
+                            cx,
+                        );
+                    },
+                ));
+            }
+
             // 有引用名且已挂载：编辑器打开 / 洞察 / Mock / 导出 / 草稿
             // （列行不摆这批：列不是能"打开 / 洞察 / 导出"的对象）
             if let Some(reference) = obj

@@ -728,6 +728,19 @@ impl WorkbenchView {
                 shared_for_reveal.left_mode.set(SidebarMode::Expanded);
                 shared_for_reveal.request_reveal(object);
             }));
+            // 「进入分析引擎」口：窗口在这里（表源登记在项目库里、落地后要刷数据对象面板）。
+            // 结果区只递料（已在 `rds_tmp` 的表 + 配方），两档去处与改名都在对话框里。
+            let shared_for_engine = shared.clone();
+            shared.install_engine_table(Rc::new(
+                move |ask, window, cx| {
+                    crate::components::engine_table_dialog::open_engine_table_dialog(
+                        &shared_for_engine,
+                        ask,
+                        window,
+                        cx,
+                    );
+                },
+            ));
         }
         // 草稿箱命令端口（编辑区「全部替换」需要草稿箱轮询在跑）。
         crate::panels::install_scratchpad_bridge(&shared, sidebar.clone());

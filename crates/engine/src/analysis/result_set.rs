@@ -339,10 +339,31 @@ pub fn materialize_cells(
     )
 }
 
-/// 单条 `rowid IN (…)` 的批量上限：500 个 id 已覆盖一页可见窗口，SQL 文本也短
-const ROWS_AT_BATCH: usize = 500;
+/// 同 [`materialize_cells`]，但表名由**用户确认**（「进入分析引擎」窗口：临时表档）。
+///
+/// 为什么不重搬一次数据：Arrow 直灌那条路的名字是系统生成的（`create_temp_table_from_batches_typed`
+/// 自己拼），确认名字只需要把建好的表 `ALTER TABLE … RENAME`——峰值仍是「批 + 表」两份。
+/// 撞名按覆盖语义（见 [`temp_table::rename_temp_table`]）。
+///
+/// [`temp_table::rename_temp_table`]: crate::duckdb::temp_table::rename_temp_table
+pub fn materialize_cells_named(
+    columns: &[String],
+    declared: &[Option<String>],
+    rows: &[Vec<cell::CellValue>],
+    name: &str,
+    owner: &str,
+) -> Result<String, CoreError> {
+    let auto = materialize_cells(columns, declared, rows, owner)?;
+    let duckdb = DuckDbService::get_or_create_duckdb()?;
+    let conn = duckdb
+        .lock()
+        .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+    crate::duckdb::temp_table::rename_temp_table(&conn, &auto, name)?;
+    Ok(name.to_string())
+}
 
-/// 结果集落表阈值（96 MiB）：取数收尾时按 **Arrow 载荷** 估算字节，超过就落本地表（K5）
+/// 单条 `rowid IN (…)` 的批量上限：500 个 id 已覆盖一页可见窗口，SQL 文本也短
+const ROWS_AT_BATCH: usize = 500;/// 结果集落表阈值（96 MiB）：取数收尾时按 **Arrow 载荷** 估算字节，超过就落本地表（K5）
 ///
 /// 与面板侧 `RowSource::SPILL_THRESHOLD_BYTES` 是**同一个数**（那边按 typed 行估算，
 /// 这边按 Arrow 载荷估算；两处都只判定"要不要落表"，落表本身收敛到一条原语）。

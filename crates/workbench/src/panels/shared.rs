@@ -368,6 +368,10 @@ pub struct Shared {
     /// 结果区导航定位口（引用页「打开目标对象」）：工作台装配期放入，
     /// `rds-app` 结果区按需取用；`None` = 未装配（按钮会如实说“未接入导航定位”）。
     pub reveal_object_slot: crate::editor_seam::RevealObjectSlot,
+    /// 结果区「进入分析引擎」口（结果集右键 → 临时表 / 持久表）：工作台装配期放入，
+    /// `rds-app` 的结果区把「已建好的 `rds_tmp` 表 + 配方」递进来开窗。
+    /// `None` = 未装配（菜单项如实报“未接进入口”）。
+    pub engine_table_slot: crate::editor_seam::EngineTableSlot,
     /// 文档元数据检查器（属性面板扩组的读取器）：由 `rds-app` 装配期放入，
     /// 工作台只当"路径 → 分组"的一段读取器；`None` = 未装配（属性面板只画文件系统那几行）。
     pub doc_meta: crate::editor_seam::MetaInspectorSlot,
@@ -592,6 +596,7 @@ impl Shared {
             export_path_slot: crate::editor_seam::export_path_slot(),
             export_dir_slot: crate::editor_seam::export_dir_slot(),
             reveal_object_slot: crate::editor_seam::reveal_object_slot(),
+            engine_table_slot: crate::editor_seam::engine_table_slot(),
             doc_meta: crate::editor_seam::meta_slot(),
             history_panel: crate::editor_seam::history_slot(),
             result_style_slot: crate::editor_seam::result_style_slot(),
@@ -830,6 +835,16 @@ impl Shared {
     /// 取文档命令口（未装配时为 `None`：这类命令静默丢弃，不假装做完）。
     pub fn doc_commands(&self) -> Option<crate::editor_seam::DocCommandPort> {
         crate::editor_seam::doc_commands(&self.doc_command_slot)
+    }
+
+    /// 装配期放入结果区「进入分析引擎」口（`WorkbenchView` 在首帧装配时调用；重复安装 = 替换）。
+    pub fn install_engine_table(&self, port: crate::editor_seam::EngineTablePort) {
+        *self.engine_table_slot.borrow_mut() = Some(port);
+    }
+
+    /// 取结果区「进入分析引擎」口（未装配时为 `None`：菜单项如实报“未接进入口”）。
+    pub fn engine_table(&self) -> Option<crate::editor_seam::EngineTablePort> {
+        crate::editor_seam::engine_table(&self.engine_table_slot)
     }
 
     /// 装配期放入结果区导出选路径口（`WorkbenchView` 在首帧装配时调用；重复安装 = 替换）。
