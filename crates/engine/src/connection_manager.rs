@@ -8,8 +8,9 @@ use specta::Type;
 
 use crate::cache::CacheManager;
 use crate::driver::DriverRegistry;
+use crate::driver::placeholder::bind_positional;
 use crate::driver::registry::DriverConnectionConfig;
-use crate::driver::traits::{DynDatabase, Transaction};
+use crate::driver::traits::{DynDatabase, PlaceholderStyle, Transaction};
 use shared::error::{ConnectionError, CoreError, DatabaseError, TransactionState};
 use shared::models::{QueryResult, Value};
 
@@ -183,6 +184,10 @@ pub struct ActiveTransaction {
     tx: Box<dyn Transaction>,
     /// 开始时刻（界面显示事务时长用；`Instant` 单调，不受系统时间调整影响）
     started_at: std::time::Instant,
+    /// 这条连接的占位符写法（K8b-4）：模板统一写 `?`，执行前按它翻一次
+    /// （PG 是 `$n`，其余是 `?`）。开事务时从 `Database::placeholder_style()` 取一份存下——
+    /// 事务里只剩 `Box<dyn Transaction>`，拿不到原连接的方言位。
+    style: PlaceholderStyle,
 }
 
 impl ActiveTransaction {
@@ -841,12 +846,14 @@ impl ConnectionManager {
                 "已经有一个事务在跑（先提交或回滚）",
             ));
         }
+        let style = db.placeholder_style();
         let tx = db.begin_transaction().await?;
         transactions.insert(
             key.to_string(),
             ActiveTransaction {
                 tx,
                 started_at: Instant::now(),
+                style,
             },
         );
         Ok(())
@@ -1106,7 +1113,10 @@ impl ConnectionManager {
     ) -> Option<Result<QueryResult, CoreError>> {
         let mut transactions = self.transactions.lock().await;
         let active = transactions.get_mut(key)?;
-        Some(active.tx.query_with_params(sql, params).await)
+        // 模板统一写 `?`（生成侧不出现方言分支），这里按连接的能力位翻一次：PG → `$1`/`$2`…，
+        // 其余原样。**漏掉这一步 PG 会直接把 `?` 当语法错**（报在 `::` 附近）——K8b-4 真机实测。
+        let bound = bind_positional(sql, active.style).into_owned();
+        Some(active.tx.query_with_params(&bound, params).await)
     }
 
     /// 连接断开时丢掉它的事务（重连后原来的事务已经不在了，留着只会骗界面）
