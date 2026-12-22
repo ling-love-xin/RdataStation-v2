@@ -479,6 +479,8 @@ pub(crate) fn render_td(
     // 而 `.when` 的闭包捕获后与后面的多次借用打架。
     let dirty_bg = product_tokens::get(cx).result_cell_modified_background(theme);
     let conflict_bg = product_tokens::get(cx).result_cell_error_background(theme);
+    // 【K9b】「可能已过期」格：写进去了、但没读回来核对（第三种底色，见 `delegate::stale`）
+    let stale_bg = product_tokens::get(cx).result_cell_stale_background(theme);
     // 【D10】矩形选区：矩形里的格叠一层选中覆盖层，**焦点格除外**——组件自己会给
     // 选中格画同槽覆盖层（vendor `table/state.rs` 的 `is_cell_selected`），再叠一层
     // 半透明会比矩形内其他格深一档（DBeaver 里整块矩形是同一个色）。
@@ -562,6 +564,12 @@ pub(crate) fn render_td(
         // 资产缺失回退旧口径 danger 16%
         .when(delegate.is_conflict(row_ix, col_ix), |cell| {
             cell.bg(conflict_bg)
+        })
+        // 【K9b】「可能已过期」格（写回成功、重读失败）：第三种底色，与脏格（黄）/
+        // 冲突（红）都区分开——写是成功的，只是没核对上；用户不用做决定，重跑一次就消。
+        // 产品 token `result.cell.stale.background`，资产缺失回退 info 16%。
+        .when(delegate.is_stale(row_ix, col_ix), |cell| {
+            cell.bg(stale_bg)
         })
         // 【D10】矩形选区覆盖层（与组件画焦点格那层同构：绝对铺满 + 同槽半透明色）。
         // 用覆盖层而不是 `.bg()`：类型样式底色 / 本地行底色 / 脏格色都要透出来——

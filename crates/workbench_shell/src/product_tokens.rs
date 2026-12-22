@@ -50,6 +50,12 @@ pub struct TokenMap {
     /// 【结果集配色槽】冲突格（提交未写进去）背景，对齐 DBeaver `cell.error.background`。
     #[serde(rename = "result.cell.error.background")]
     pub result_cell_error_background: Option<String>,
+    /// 【结果集配色槽】「可能已过期」格（写回成功、重读失败）背景。
+    ///
+    /// DBeaver 没有这一档（它写回后不自动重读，见 `session-fetch-writeback-plan.md` K9），
+    /// 属自研角色：既不是待提交（值已落库）也不是冲突（写是成功的）。
+    #[serde(rename = "result.cell.stale.background")]
+    pub result_cell_stale_background: Option<String>,
     /// 【结果集配色槽】表头与数据区之间的分隔线，对齐 DBeaver `resultset.color.header.border`。
     #[serde(rename = "result.header.border")]
     pub result_header_border: Option<String>,
@@ -71,6 +77,8 @@ pub struct ProductTokens {
     pub result_cell_modified_background: Option<Hsla>,
     /// 【结果集配色槽】冲突格（提交未写进去）背景。
     pub result_cell_error_background: Option<Hsla>,
+    /// 【结果集配色槽】「可能已过期」格（写回成功、重读失败）背景。
+    pub result_cell_stale_background: Option<Hsla>,
     /// 【结果集配色槽】表头分隔线色。
     pub result_header_border: Option<Hsla>,
 }
@@ -90,6 +98,7 @@ impl ProductTokens {
             result_local_row_background: parse(&map.result_local_row_background),
             result_cell_modified_background: parse(&map.result_cell_modified_background),
             result_cell_error_background: parse(&map.result_cell_error_background),
+            result_cell_stale_background: parse(&map.result_cell_stale_background),
             result_header_border: parse(&map.result_header_border),
         }
     }
@@ -163,6 +172,15 @@ impl ProductTokens {
     pub fn result_cell_error_background(&self, theme: &Theme) -> Hsla {
         self.result_cell_error_background
             .unwrap_or_else(|| theme.colors.danger.opacity(0.16))
+    }
+
+    /// 【结果集配色槽】「可能已过期」格（写回成功、重读失败）的底色。
+    ///
+    /// 自研角色（DBeaver 无此档）：走 `info` 16% 浅底——比脏格的 warning、冲突的 danger
+    /// 都轻一档，因为它只需要用户「重跑一次确认」，不是需要决策的错误。
+    pub fn result_cell_stale_background(&self, theme: &Theme) -> Hsla {
+        self.result_cell_stale_background
+            .unwrap_or_else(|| theme.colors.info.opacity(0.16))
     }
 
     /// 【结果集配色槽】表头与数据区之间的分隔线（DBeaver `resultset.color.header.border`）。

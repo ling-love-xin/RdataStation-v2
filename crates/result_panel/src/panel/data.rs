@@ -190,6 +190,8 @@ pub struct ResultSyncInput {
     pub edits: Vec<(usize, usize, Option<cell::CellValue>)>,
     /// 冲突格（提交没写进去的格子）
     pub conflict: Vec<(usize, usize)>,
+    /// 【K9b】「可能已过期」格（写回成功、但随后的重读失败；与脏格 / 冲突格分开标色）
+    pub stale: Vec<(usize, usize)>,
     /// 还能取下一段
     pub has_more: bool,
     /// 正在取下一段（滚动到底自动加载的进行态）

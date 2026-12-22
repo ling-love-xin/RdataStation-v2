@@ -539,6 +539,11 @@ fn a_failed_refresh_keeps_the_result_and_marks_the_committed_cells_stale() {
         1,
         "overlay 仍显示写回的值：写是成功的，撤掉等于把成果换成没核实的旧读数"
     );
+    // 投影到面板：第三种底色（stale）要真的到网格，不能只活在变更集里
+    let input = sync_input(&doc(), store.store(), &EditInputs::new(ExecChannel::Source));
+    assert_eq!(input.stale, vec![(0, 1)], "过期格交给面板着色");
+    assert!(input.dirty.is_empty(), "过期格不是待提交（不会再写一遍）");
+    assert!(input.conflict.is_empty(), "也不是冲突（写是成功的）");
 }
 
 /// 【K9b 反面】没有「已提交」存量的失败仍然照常落槽——那才是真的没结果可保。
