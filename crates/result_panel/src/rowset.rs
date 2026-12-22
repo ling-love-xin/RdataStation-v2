@@ -141,8 +141,15 @@ impl LocalRow {
 pub struct LocalRowSet {
     /// 本地行（按登记序；视图排序 / 锚点插入位置由视图层在序列上再加工）
     rows: Vec<LocalRow>,
-    /// 被标记删除的底层数据行号（BTreeSet 保证有序、去重）
+    /// 被标记删除的底层数据行号（**待提交**；BTreeSet 保证有序、去重）
     deleted: BTreeSet<usize>,
+    /// 已经写进库里、只等重查确认的删除（数据行号）。
+    ///
+    /// 与 `deleted` 分开的理由：删除标记不能清（清了被删的行会在重查前重新出现），
+    /// 但清了才是「待提交」——否则状态栏计数永远不清零、叠加层一直显脏。
+    /// 显示 / 统计 / 导出排除看的是两者并集（[`Self::is_deleted`]），
+    /// 拼 DELETE 语句只看待提交的（[`Self::deleted_rows`]），不会重复写。
+    committed: BTreeSet<usize>,
     /// 下一个待分配的本地行 id（从 1 起；0 留作“未分配”哨兵，模型内不出现）
     next_id: u64,
 }
@@ -152,7 +159,10 @@ impl LocalRowSet {
         Self::default()
     }
 
-    /// 既无本地行也无删除标记（结果投影 / 状态栏计数用）
+    /// 是否没有**待提交**的叠加层内容（结果投影 / 状态栏计数用）。
+    ///
+    /// 已提交的删除不算：它们只是等重查确认，界面上不该再显脏
+    /// （显示上的排除仍由 [`Self::is_deleted`] 管）。
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty() && self.deleted.is_empty()
     }
@@ -161,6 +171,7 @@ impl LocalRowSet {
     pub fn clear(&mut self) {
         self.rows.clear();
         self.deleted.clear();
+        self.committed.clear();
         // id 计数器不归零：旧 id 对应的行已作废，新行继续递增避免与历史快照撞号
     }
 
@@ -204,22 +215,43 @@ impl LocalRowSet {
         self.deleted.insert(data_row);
     }
 
+    /// 提交回执成功：这批删除标记从「待提交」转「已提交」。
+    ///
+    /// 标记本身留着（否则被删的行会在重查前重新出现），只是不再计入待提交数——
+    /// 状态栏计数清零、叠加层不再显脏；重查 / 结果替换时 `clear` 一起作废。
+    pub fn mark_deleted_committed(&mut self, data_rows: &[usize]) {
+        for data_row in data_rows {
+            if self.deleted.remove(data_row) {
+                self.committed.insert(*data_row);
+            }
+        }
+    }
+
     /// 取消底层行删除标记（撤销删除底层行）；返回取消前是否已被标记
+    ///
+    /// 只撤销**待提交**的：已提交的删除在库里是真的没了，撤销它没有意义。
     pub fn unmark_deleted(&mut self, data_row: usize) -> bool {
         self.deleted.remove(&data_row)
     }
 
-    /// 这一底层数据行是否被标记删除
+    /// 这一底层数据行是否被标记删除（待提交 ∪ 已提交；显示 / 统计 / 导出排除都看它）
     pub fn is_deleted(&self, data_row: usize) -> bool {
-        self.deleted.contains(&data_row)
+        self.deleted.contains(&data_row) || self.committed.contains(&data_row)
     }
 
+    /// 待提交的删除行号（拼 DELETE 语句只看这一份，已提交的不会重复写）
     pub fn deleted_rows(&self) -> &BTreeSet<usize> {
         &self.deleted
     }
 
+    /// 待提交的删除条数（状态栏「N 行待删」；提交成功后清零）
     pub fn deleted_count(&self) -> usize {
         self.deleted.len()
+    }
+
+    /// 已提交、等重查确认的删除条数（诊断 / 将来状态栏分两段说时用）
+    pub fn committed_deleted_count(&self) -> usize {
+        self.committed.len()
     }
 }
 
@@ -439,6 +471,37 @@ mod tests {
         assert!(set.unmark_deleted(1), "之前被标记 = true");
         assert!(!set.unmark_deleted(1), "之前未标记 = false");
         assert_eq!(set.deleted_count(), 0);
+    }
+
+    /// 【K9 收尾】提交成功的删除：仍算「这行不显示」，但不再算「待提交」。
+    ///
+    /// 现实动机：删除标记必须留着（清了被删的行会在重查前重新出现），
+    /// 可留着又让状态栏永远显脏、拼 DELETE 时还可能重复写——两个诉求只能靠拆两个集合。
+    #[test]
+    fn a_committed_delete_still_hides_the_row_but_is_no_longer_pending() {
+        let mut set = LocalRowSet::new();
+        set.mark_deleted(2);
+        set.mark_deleted(5);
+        set.mark_deleted_committed(&[2]);
+
+        assert!(set.is_deleted(2), "已提交删除的行仍然不显示");
+        assert!(set.is_deleted(5), "未提交删除的行同样不显示");
+        assert!(!set.deleted_rows().contains(&2), "已提交的不再拼进 DELETE，避免重复写");
+        assert!(set.deleted_rows().contains(&5));
+        assert_eq!(set.deleted_count(), 1, "待提交只剩一行 → 状态栏不显脏");
+        assert_eq!(set.committed_deleted_count(), 1);
+        assert!(!set.is_empty(), "还有一行待提交，叠加层不是空的");
+    }
+
+    #[test]
+    fn a_replaced_result_drops_committed_deletes_too() {
+        let mut set = LocalRowSet::new();
+        set.mark_deleted(4);
+        set.mark_deleted_committed(&[4]);
+        set.clear();
+        assert!(!set.is_deleted(4), "重查换了结果：旧行号的删除标记一起作废");
+        assert!(set.is_empty());
+        assert_eq!(set.committed_deleted_count(), 0);
     }
 
     #[test]

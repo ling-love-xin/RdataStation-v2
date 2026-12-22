@@ -552,5 +552,5 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 
 - K9b：重跑失败时已 committed 的格转 stale（要 `ChangeSet::mark_stale`）；
 - K8 参数绑定：`driver::Database` 与 `SqlGateway` 的 `params` 口，跨三层，独立工程；
-- 写回脏标记：提交后删除标记仍留着、叠加层仍显脏（`record_commit` 有注释）；
+- 写回脏标记：✅ 已修（2026-12-22）。删除标记仍保留（清了被删的行会在重查前重新出现），但提交成功后从「待提交」搬进 `LocalRowSet::committed`：`is_deleted` 看并集（显示不变）、`deleted_rows()` 只给待提交（下次提交不重复 DELETE）、`deleted_count()` 归零（状态栏不再显脏），重查 / 结果替换时 `clear` 一并作废。
 - `workbench` 侧 `tmp_q_` 注释与字面量（已在 `analysis-engine-design.md` §9 台账 9.4 登记，刻意避开他人当天提交面）。

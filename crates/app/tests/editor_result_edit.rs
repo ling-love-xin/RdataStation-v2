@@ -306,10 +306,55 @@ fn a_commit_receipt_marks_the_batch_committed_or_conflicted() {
     );
 }
 
+/// 【K9 收尾】删除行提交成功后：这行仍然不显示（标记留着），但不再算「待提交」。
+///
+/// 现实动机：删除标记清了，被删的行会在重查前重新出现；留着，状态栏就永远显脏、
+/// 下次提交还会把同一行再 DELETE 一遍。所以标记搬去「已提交」那一档。
+#[test]
+fn a_committed_delete_stays_hidden_but_stops_being_pending() {
+    let mut store = EditorResultStore::new();
+    let mut entry = entry_of(envelope(ExecChannel::Source)).expect("表格回执能转成条目");
+    entry.key_columns = Some(vec!["id".to_string()]);
+    store.store_mut().push(entry, ResultPlacement::Replace, None);
+    store.store_mut().mutate_local_rows(&doc(), 0, |set| set.mark_deleted(1));
+    assert_eq!(
+        store.store().local_rows(&doc(), 0).map(|set| set.deleted_count()),
+        Some(1),
+        "提交前是待提交"
+    );
+
+    store.begin_commit(CommitInFlight {
+        document: doc(),
+        set_index: 0,
+        per_line: Vec::new(),
+        inserts: Vec::new(),
+        deletes: vec![1],
+        skipped: 0,
+    });
+    let receipt = Envelope::new("doc-1", "commit-del", Some(8), Outcome::Message("1 行受影响".into()))
+        .with_meta(ExecMeta {
+            placement: Placement::NoSet,
+            ..meta(ExecChannel::Source, "delete from t where id = 2")
+        });
+    let recorded = store.record(receipt).0;
+    assert!(
+        matches!(recorded, rds_app::editor_result_store::Recorded::Commit { ok: true, marked: true }),
+        "{recorded:?}"
+    );
+
+    let set = store.store().local_rows(&doc(), 0).expect("叠加层还在");
+    assert!(set.is_deleted(1), "被删的行仍然不显示（重查前不能让它回来）");
+    assert_eq!(set.deleted_count(), 0, "待提交清零：状态栏不再显脏");
+    assert_eq!(set.committed_deleted_count(), 1);
+    assert!(
+        !set.deleted_rows().contains(&1),
+        "下次提交不会再对同一行发 DELETE"
+    );
+}
+
 /// 没有在途登记的回执不碰变更集：来路不明的 `NoSet` 回执不该改别人的格子。
 #[test]
-fn a_commit_receipt_without_a_registration_touches_nothing() {
-    let receipt = Envelope::new("doc-1", "commit-3", Some(9), Outcome::Message("1 行受影响".into()))
+fn a_commit_receipt_without_a_registration_touches_nothing() {    let receipt = Envelope::new("doc-1", "commit-3", Some(9), Outcome::Message("1 行受影响".into()))
         .with_meta(ExecMeta {
             placement: Placement::NoSet,
             ..meta(ExecChannel::Source, "update t set name = '乙' where id = 1")
