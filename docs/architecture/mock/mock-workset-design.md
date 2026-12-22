@@ -114,84 +114,28 @@ P1 与 P2 合起来就是「隔离太大」——两套结构、两套参数、�
 
 ## 5. 数据模型（`project.db`）
 
-### 5.1 新表（5 张）
+### 5.1 落地形态（6 张表：迁移 055 + 056）
 
-```sql
--- 场景：表的分组，同时是落库落点（schema）。项目内多套，含且仅含一个默认场景
-CREATE TABLE IF NOT EXISTS mock_scenes (
-    id          TEXT PRIMARY KEY,
-    name        TEXT NOT NULL,               -- 显示名，如「订单域」
-    schema_name TEXT NOT NULL,               -- 落库 schema 名，默认由 name 清洗得到
-    is_default  INTEGER NOT NULL DEFAULT 0,  -- 有且仅有一个默认场景
-    sort_order  INTEGER NOT NULL DEFAULT 0,
-    created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_mock_scenes_name ON mock_scenes(name);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_mock_scenes_schema ON mock_scenes(schema_name);
--- 部分唯一索引保证默认场景唯一（SQLite 支持 WHERE 子句）
-CREATE UNIQUE INDEX IF NOT EXISTS idx_mock_scenes_default
-    ON mock_scenes(is_default) WHERE is_default = 1;
+权威是迁移文件本身：
+`crates/store/migrations/project_meta/055_mock_workset.sql`（6 表 + 2 索引）、
+`056_mock_comments.sql`（三张表各补一列 `comment`）。这里只列读者最容易记错的地方：
 
--- 表：「工作集」就是这张表的全集；项目内表名唯一；不记归属场景
-CREATE TABLE IF NOT EXISTS mock_tables (
-    id          TEXT PRIMARY KEY,
-    table_name  TEXT NOT NULL,
-    row_count   INTEGER NOT NULL DEFAULT 1000,
-    seed        INTEGER,
-    locale      TEXT NOT NULL DEFAULT 'ZH_CN',
-    sort_order  INTEGER NOT NULL DEFAULT 0,
-    created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_mock_tables_name ON mock_tables(table_name);
+| 表 | 关键列 | 说明 |
+| --- | --- | --- |
+| `mock_tables` | `table_name`（项目内唯一）/ `row_count` / `seed` / `locale` / `comment` / `sort_order` | 工作集全集；不记归属场景 |
+| `mock_table_columns` | `column_type` / `generator` + `generator_params`（JSON）/ `user_generator` / `null_ratio` / `is_unique` / `ref_table` + `ref_column` / `confidence` + `sample_value` / `comment` | 列即构造器；引用是逻辑关系 |
+| `mock_scenes` | `name`（`UNIQUE`，**同时是落库 schema 名**）/ `is_default` / `seed` / `locale` / `comment` | 部分唯一索引 `ux_mock_scenes_default` 兜住「只有一个默认」 |
+| `mock_scene_tables` | `(scene_id, table_id)` 主键 | 多对多引用；删场景 / 删表都级联 |
+| `mock_generators` | `data_type` / `category` / `base` + `base_params` | 只存自定义生成器（内建的不落库） |
+| `mock_run_log` | `kind` / `table_name` / `scene_name` / `generated_rows` / `elapsed_ms` / `status` / `error_message` / `seed` / `locale` | 运行摘要，不存列快照 |
 
--- 场景引用：多对多。删场景只删引用，不删表
-CREATE TABLE IF NOT EXISTS mock_scene_tables (
-    scene_id    TEXT NOT NULL,
-    table_id    TEXT NOT NULL,
-    sort_order  INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (scene_id, table_id),
-    FOREIGN KEY (scene_id) REFERENCES mock_scenes(id) ON DELETE CASCADE,
-    FOREIGN KEY (table_id) REFERENCES mock_tables(id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS idx_mock_scene_tables_t ON mock_scene_tables(table_id);
+早期草图有三处已在落地时改掉，**不要按旧图实现**：
 
--- 列：ref_table / ref_column 是**逻辑关系**，不产生任何 DDL 约束
-CREATE TABLE IF NOT EXISTS mock_table_columns (
-    id               TEXT PRIMARY KEY,
-    table_id         TEXT NOT NULL,
-    column_name      TEXT NOT NULL,
-    column_type      TEXT NOT NULL,
-    generator        TEXT NOT NULL,
-    generator_params TEXT,
-    null_ratio       REAL NOT NULL DEFAULT 0,
-    is_unique        INTEGER NOT NULL DEFAULT 0,
-    ref_table        TEXT,          -- 引用父表名（限同工作集）
-    ref_column       TEXT,
-    comment          TEXT,
-    confidence       TEXT,
-    user_generator   TEXT,          -- 自定义生成器 id（现在不落库）
-    sort_order       INTEGER NOT NULL,
-    FOREIGN KEY (table_id) REFERENCES mock_tables(id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS idx_mock_table_cols ON mock_table_columns(table_id);
-
--- 运行日志：只记摘要，不存列定义
-CREATE TABLE IF NOT EXISTS mock_runs (
-    id            TEXT PRIMARY KEY,
-    scene_id      TEXT,              -- 场景内生成时记录，单表生成可空
-    scope         TEXT NOT NULL,     -- 'table' | 'scene'
-    table_names   TEXT NOT NULL,     -- JSON 数组
-    table_count   INTEGER NOT NULL,
-    total_rows    INTEGER NOT NULL,
-    elapsed_ms    INTEGER,
-    status        TEXT NOT NULL,     -- 'success' | 'failed' | 'cancelled'
-    error_message TEXT,
-    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-CREATE INDEX IF NOT EXISTS idx_mock_runs_time ON mock_runs(created_at DESC);
-```
+1. **没有 `schema_name` 列**：场景名就是 schema 名（一对一）。多一列就多出「两个场景落同一个 schema」的口子；
+2. **运行日志表叫 `mock_run_log`**（不是 `mock_runs`）：`row_count` 是目标行数、`generated_rows` 是实际行数，
+   没有 `scope` / `table_names` JSON 这两列；
+3. **注释列是 056 才加的**：落库时写成 `COMMENT ON TABLE / COLUMN`；场景注释只存设计态
+   （DuckDB 2.0.1 未实现 `COMMENT ON SCHEMA`），导出与草稿箱不带注释。
 
 ### 5.2 与旧表的对应
 
