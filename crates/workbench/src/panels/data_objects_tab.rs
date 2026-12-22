@@ -452,6 +452,7 @@ impl DataObjectsTab {
                     "icons/table.svg"
                 }
             }
+            data_objects::NodeKind::Column => "icons/columns-3.svg",
             data_objects::NodeKind::Section => "icons/database.svg",
         };
         let icon = Icon::empty()
@@ -557,11 +558,21 @@ impl DataObjectsTab {
             );
         }
 
+        // 列子节点（已加载对象的字段层）：菜单与「复制列清单」都按它们生成
+        let is_column = node.kind == data_objects::NodeKind::Column;
+        let column_names: Vec<String> = node
+            .children
+            .iter()
+            .filter(|child| child.kind == data_objects::NodeKind::Column)
+            .map(|child| child.name.clone())
+            .collect();
         let row = row.context_menu(Self::build_menu(
             entity,
             &self.shared,
             object.clone(),
             &name,
+            is_column,
+            column_names,
         ));
 
         let mut list = list.child(row.into_any_element());
@@ -592,11 +603,16 @@ impl DataObjectsTab {
     }
 
     /// 行右键菜单：看 / 抄 / 改身份类动作；挂载 / 卸载对齐现有 ATTACH / DETACH 引擎路径。
+    ///
+    /// `is_column` / `column_names` 来自节点自身：列行只摆「复制引用名」（= 复制列名），
+    /// 表行额外摆「复制列清单」（本表列名按声明序逗号拼接，与结果区「复制列名」同形）。
     fn build_menu(
         entity: &Entity<DataObjectsTab>,
         shared: &Shared,
         object: Option<data_objects::Object>,
         name: &str,
+        is_column: bool,
+        column_names: Vec<String>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
         let entity = entity.clone();
         let shared = shared.clone();
@@ -614,21 +630,23 @@ impl DataObjectsTab {
             );
 
             // 有引用名且已挂载：编辑器打开 / 洞察 / Mock / 导出 / 草稿
+            // （列行不摆这批：列不是能"打开 / 洞察 / 导出"的对象）
             if let Some(reference) = obj
                 .sql_ref
                 .clone()
-                .filter(|r| !r.trim().is_empty() && obj.mounted)
+                .filter(|r| !r.trim().is_empty() && obj.mounted && !is_column)
             {
                 menu = with_reference_actions(menu, &shared, &name, &reference, in_project_analytics);
             }
 
             // 未登记表：归档为表资产（只写登记，不搬数据）
-            if let Some(table) = obj
-                .key
-                .strip_prefix("persistent:")
-                .or_else(|| obj.key.strip_prefix("project:"))
-                .map(str::to_string)
-            {
+            if let (false, Some(table)) = (
+                is_column,
+                obj.key
+                    .strip_prefix("persistent:")
+                    .or_else(|| obj.key.strip_prefix("project:"))
+                    .map(str::to_string),
+            ) {
                 let s = shared.clone();
                 let label = name.clone();
                 menu = menu.item(PopupMenuItem::new(tr("归档为表资产")).on_click(
@@ -906,14 +924,16 @@ impl DataObjectsTab {
                 }));
             }
 
-            // 属性
-            let props = shared.clone();
-            let props_obj = obj.clone();
-            menu = menu.item(PopupMenuItem::new("属性…").on_click(move |_, window, cx| {
-                crate::components::object_props::open_object_props(
-                    props.clone(), props_obj.clone(), window, cx,
-                );
-            }));
+            // 属性（列行不摆：列没有「身份 / 来源 / 生命周期」可看，类型已写在行尾）
+            if !is_column {
+                let props = shared.clone();
+                let props_obj = obj.clone();
+                menu = menu.item(PopupMenuItem::new("属性…").on_click(move |_, window, cx| {
+                    crate::components::object_props::open_object_props(
+                        props.clone(), props_obj.clone(), window, cx,
+                    );
+                }));
+            }
 
             // 复制引用名
             if let Some(reference) = obj.sql_ref.clone().filter(|r| !r.trim().is_empty()) {
@@ -922,6 +942,21 @@ impl DataObjectsTab {
                     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(reference.clone()));
                     s.say(format!("已复制引用名：{reference}"), cx);
                 }));
+            }
+
+            // 复制列清单：只给表 / 视图（列行的清单没有意义），按声明序逗号拼接。
+            if !column_names.is_empty() {
+                let s = shared.clone();
+                let list = column_names.join(", ");
+                menu = menu.item(
+                    PopupMenuItem::new(format!("复制列清单（{} 列）", column_names.len()))
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                                list.clone(),
+                            ));
+                            s.say("已复制列清单".to_string(), cx);
+                        }),
+                );
             }
 
             menu

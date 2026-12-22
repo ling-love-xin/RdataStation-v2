@@ -221,34 +221,161 @@ pub fn attached_aliases() -> Vec<String> {
     .unwrap_or_default()
 }
 
-/// 每个 catalog 的 `schema → 表 / 视图`（一次全量读）。
+/// 对象种类：表 / 视图（面板图标与 small 标据此分）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatalogObjectKind {
+    Table,
+    View,
+}
+
+impl CatalogObjectKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Table => "table",
+            Self::View => "view",
+        }
+    }
+
+    pub fn from_str(text: &str) -> Self {
+        match text {
+            "view" => Self::View,
+            _ => Self::Table,
+        }
+    }
+}
+
+/// 一列（`duckdb_columns()` 一行，**按声明序**装进 [`CatalogObject::columns`]）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogColumn {
+    pub name: String,
+    pub data_type: String,
+    pub nullable: bool,
+    pub default: Option<String>,
+    pub comment: Option<String>,
+}
+
+/// 一个表 / 视图（含它的列）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogObject {
+    pub schema: String,
+    pub name: String,
+    pub kind: CatalogObjectKind,
+    pub comment: Option<String>,
+    /// 视图没有这一项（DuckDB 给 NULL）
+    pub estimated_size: Option<i64>,
+    pub column_count: i64,
+    /// 视图定义 / 建表 DDL（DuckDB 的原话）
+    pub sql: Option<String>,
+    pub temporary: bool,
+    pub columns: Vec<CatalogColumn>,
+}
+
+/// 每个 catalog 的 `schema → 表 / 视图（含列）`（一次全量读）。
 ///
-/// 源层的子树直接用它内联：一条登记行 = 一个 catalog，表清单本来就在实例里，
+/// 源层的子树直接用它内联：一条登记行 = 一个 catalog，对象与列本来就在实例里，
 /// 不需要再为每一行走一次后台列举（那是给"源库直连"留的路，ATTACH 之后的表全在 DuckDB 这边）。
-pub fn tables_by_schema() -> BTreeMap<String, Vec<(String, String)>> {
+///
+/// ## 为什么列也一起读（2026-12-23）
+///
+/// 面板三段（源 / 表 / 文件）都要求"加载过的对象展示到字段"。三条元数据查询都是纯
+/// 目录读、不扫任何数据文件：本机实测 1000 张 × 8 列 = 对象 47 ms / 列 85 ms。
+/// 按表懒加载会在展开时再打一次库，反而更慢，也让树形装配分成两条路径。
+///
+/// ## 口径
+///
+/// - 只取 `internal = false`：`information_schema` / `pg_catalog` 这些系统对象不进面板，
+///   不再靠硬编码名单；
+/// - `*_oid` 与 `tags` 不取：oid 重载即变（不能当身份），`tags` 实测恒为空 map；
+/// - 列序按 `column_index`（**声明序**）——列序是信息，不能按名字排；
+/// - 列找不到宿主对象时丢弃（表刚被删的竞态），不让悬空列冒出来；
+/// - 读不到实例 / 读失败都返回空（调用方拿到空只表示"一个都没挂上"）。
+pub fn objects_by_schema() -> BTreeMap<String, Vec<CatalogObject>> {
     with_instance_connection(|conn| {
-        let mut statement = conn
+        let mut objects = conn
             .prepare(
-                "SELECT database_name, schema_name, table_name FROM duckdb_tables() \
-                 UNION ALL SELECT database_name, schema_name, view_name FROM duckdb_views() \
-                 ORDER BY database_name, schema_name, 3",
+                "SELECT database_name, schema_name, table_name, 'table' AS kind, \
+                        comment, estimated_size, column_count, sql, temporary \
+                 FROM duckdb_tables() WHERE internal = false \
+                 UNION ALL \
+                 SELECT database_name, schema_name, view_name, 'view' AS kind, \
+                        comment, CAST(NULL AS BIGINT), column_count, sql, temporary \
+                 FROM duckdb_views() WHERE internal = false \
+                 ORDER BY 1, 2, 3",
             )
             .map_err(|error| format!("列不出实例上的表：{error}"))?;
-        let rows = statement
+        let mut out: BTreeMap<String, BTreeMap<(String, String), CatalogObject>> = BTreeMap::new();
+        let rows = objects
             .query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<i64>>(5)?,
+                    row.get::<_, Option<i64>>(6)?,
+                    row.get::<_, Option<String>>(7)?,
+                    row.get::<_, Option<bool>>(8)?,
                 ))
             })
             .map_err(|error| format!("列不出实例上的表：{error}"))?;
-        let mut out: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
         for row in rows.filter_map(Result::ok) {
-            let (alias, schema, name) = row;
-            out.entry(alias).or_default().push((schema, name));
+            let (alias, schema, name, kind, comment, estimated_size, column_count, sql, temporary) =
+                row;
+            out.entry(alias).or_default().insert(
+                (schema.clone(), name.clone()),
+                CatalogObject {
+                    schema,
+                    name,
+                    kind: CatalogObjectKind::from_str(&kind),
+                    comment,
+                    estimated_size,
+                    column_count: column_count.unwrap_or(0),
+                    sql,
+                    temporary: temporary.unwrap_or(false),
+                    columns: Vec::new(),
+                },
+            );
         }
-        Ok(out)
+
+        let mut columns = conn
+            .prepare(
+                "SELECT database_name, schema_name, table_name, column_name, \
+                        data_type, is_nullable, column_default, comment \
+                 FROM duckdb_columns() WHERE internal = false \
+                 ORDER BY database_name, schema_name, table_name, column_index",
+            )
+            .map_err(|error| format!("列不出实例上的列：{error}"))?;
+        let rows = columns
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    CatalogColumn {
+                        name: row.get::<_, String>(3)?,
+                        data_type: row.get::<_, String>(4)?,
+                        nullable: row.get::<_, Option<bool>>(5)?.unwrap_or(true),
+                        default: row.get::<_, Option<String>>(6)?,
+                        comment: row.get::<_, Option<String>>(7)?,
+                    },
+                ))
+            })
+            .map_err(|error| format!("列不出实例上的列：{error}"))?;
+        for row in rows.filter_map(Result::ok) {
+            let (alias, schema, table, column) = row;
+            if let Some(object) = out
+                .get_mut(&alias)
+                .and_then(|schemas| schemas.get_mut(&(schema, table)))
+            {
+                object.columns.push(column);
+            }
+        }
+
+        Ok(out
+            .into_iter()
+            .map(|(alias, objects)| (alias, objects.into_values().collect()))
+            .collect())
     })
     .unwrap_or_default()
 }
