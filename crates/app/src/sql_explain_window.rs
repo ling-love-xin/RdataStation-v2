@@ -31,14 +31,14 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Root, Sizable as _, TitleBar, WindowExt as _,
+    ActiveTheme as _, Icon, Root, Sizable as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rds_sql::explain::{PlanLayer, PlanNode, PlanOrigin, PlanSet, PlanTree, ProfileRun};
 use rds_sql::SqlDialect;
 use workbench_shell::panel_toolbar::PanelToolbar;
-use workbench_shell::ui::TITLE_BAR_HEIGHT;
+use workbench_shell::window_title::WindowTitleBar;
 
 use crate::explain_ports::ExplainGateway;
 
@@ -67,10 +67,9 @@ pub fn open_explain_window(
     dialect: SqlDialect,
     conn_id: Option<String>,
 ) {
-    let mut options = TitleBar::window_options();
-    if let Some(titlebar) = options.titlebar.as_mut() {
-        titlebar.title = Some("解释查询".into());
-    }
+    // 自绘标题栏：拖拽 / 双击最大化 / 右侧窗口按钮由 `TitleBar` 接管；
+    // 任务栏名与窗口内标题同源（`workbench_shell::window_title`）。
+    let mut options = workbench_shell::window_title::window_options("解释查询");
     options.window_min_size = Some(Size::new(
         px(EXPLAIN_MIN_WIDTH),
         px(EXPLAIN_MIN_HEIGHT),
@@ -348,30 +347,11 @@ impl Render for ExplainWindow {
 }
 
 impl ExplainWindow {
-    fn render_title_bar(&self, theme: &gpui_kit::component::Theme) -> impl IntoElement {
-        TitleBar::new()
-            .h(rems(TITLE_BAR_HEIGHT))
-            .pl_2p5()
-            .bg(theme.colors.title_bar)
-            .child(
-                div()
-                    .flex_1()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.colors.foreground)
-                    .child(Icon::new(IconName::ListTree).size_4())
-                    .child("解释查询")
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(theme.colors.muted_foreground)
-                            .child(SharedString::from(self.origin().tier().to_string())),
-                    ),
-            )
+    /// 标题栏：统一形态（`TitleBar` 自带拖拽与右侧窗口控制按钮）
+    fn render_title_bar(&self, _theme: &gpui_kit::component::Theme) -> impl IntoElement {
+        WindowTitleBar::new("解释查询")
+            .icon(IconName::ListTree)
+            .subtitle(self.origin().tier().to_string())
     }
 
     fn render_toolbar(

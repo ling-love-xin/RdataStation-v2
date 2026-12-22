@@ -169,7 +169,25 @@ const BASELINE: &[(&str, usize, usize)] = &[
     // 届时按 `engine_health` 那一档收进本区域自己的 `ui.rs`，再把这三条基线归零。
     ("crates/workbench/src/components/add_source/dialog.rs", 0, 127),
     ("crates/workbench/src/components/add_source/registry_host.rs", 0, 8),
-    ("crates/workbench/src/components/add_source/window.rs", 0, 9),
+    // 2026-12-23 9 → 7：标题栏那一行原先是裸写（`px_3` + `text_size(px(11.0))`），
+    // 已换成 `WindowTitleBar`（高度 / 字号 / 内距全走组件与 `ui.rs` 常量）。
+    ("crates/workbench/src/components/add_source/window.rs", 0, 7),
+    // 【补登记 2026-12-23】加源家族的两个表单窗 + 密钥窗 + 数据源设置窗：都是既存已上屏代码，
+    // 此前漏登记，导致 `no_new_hardcoded_color_or_pixel` 在 main 上长期为红（本轮清账）。
+    // 命中里没有色值，全是「弹性零下限」与「原型像素稿的文本域高」：
+    //   3 = 文件源表单：roots / options 两个 `Textarea` 的 `.h(px(96.0))` / `.h(px(72.0))`
+    //       + 正文列 `.min_h(px(0.0))`；
+    //   5 = 源表单：三处 `.min_w(px(0.0))`（并排输入框的零下限）+ 两处 `.min_h(px(0.0))`；
+    //   3 = 密钥窗：窗口尺寸 `size(px(560.0), px(560.0))`（同一行两值计一次）+ 两个列表的
+    //       `.min_h(px(0.0))`；
+    //   1 = 数据源设置窗：登记列表的 `.min_h(px(0.0))`。
+    // 窗口尺寸那两处与 `archive_dialog` / `unlock` 同档（物理像素、不随字号缩放）；
+    // 零下限是弹性占位语义，不是尺寸档位。文本域高度等加源窗真机验收时，与 9.5–12.5px
+    // 字号档一并收进本区域 `ui.rs`，届时把这四条基线归零。
+    ("crates/workbench/src/components/add_source/file_form_window.rs", 0, 3),
+    ("crates/workbench/src/components/add_source/source_form_window.rs", 0, 5),
+    ("crates/workbench/src/components/cred_manager.rs", 0, 3),
+    ("crates/workbench/src/components/registry_settings.rs", 0, 1),
     // 「关于」弹窗（`version_dialog.rs`）的 1 处裸 px 已随版本弹窗改 `DescriptionList` 收进
     // `ui.rs` 常量，本版把该文件从基线里删掉（再出现就算新增）。
 

@@ -17,22 +17,24 @@ use std::rc::Rc;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{Root, TitleBar};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::Root;
 use gpui_kit::*;
 use shared::i18n::tr;
+use workbench_shell::window_title::WindowTitleBar;
 
 use super::add_source::{registry_host, registry_view, RegTab, RegistryModel};
 use crate::panels::Shared;
+
+/// 窗口标题：任务栏名与窗口内标题同源（`workbench_shell::window_title`）。
+const TITLE: &str = "数据源设置";
 
 const WINDOW_WIDTH: f32 = 1080.0;
 const WINDOW_HEIGHT: f32 = 720.0;
 
 /// 打开「数据源设置」。`tab` = 落到哪一页（源层跳源、文件层跳文件）。
 pub fn open_registry_settings(shared: Shared, tab: RegTab, _window: &mut Window, cx: &mut App) {
-    let mut options = TitleBar::window_options();
-    if let Some(titlebar) = options.titlebar.as_mut() {
-        titlebar.title = Some(SharedString::from(tr("数据源设置").to_string()));
-    }
+    let mut options = workbench_shell::window_title::window_options(TITLE);
     options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
         None,
         size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)),
@@ -105,20 +107,11 @@ impl Render for RegistrySettingsWindow {
             .v_flex()
             .bg(theme.colors.background)
             .text_color(theme.colors.foreground)
-            .child(TitleBar::new().child(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .child(tr("数据源设置"))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(theme.colors.muted_foreground)
-                            .child(tr("源 / 文件 / 云 / 秘密：登记行的增删改查")),
-                    ),
-            ))
+            .child(
+                WindowTitleBar::new(TITLE)
+                    .icon(IconName::Database)
+                    .subtitle(tr("源 / 文件 / 云 / 秘密：登记行的增删改查")),
+            )
             .child(
                 div()
                     .id("registry-settings-body")

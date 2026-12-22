@@ -16,10 +16,12 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{Root, Sizable as _, TitleBar};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Root, Sizable as _};
 use gpui_kit::{App, AppContext as _, Bounds, Context, IntoElement, ParentElement as _, Render,
     SharedString, Styled as _, WeakEntity, Window, WindowBounds, div, px, size};
 use shared::i18n::tr;
+use workbench_shell::window_title::WindowTitleBar;
 
 use super::add_source::registry_host;
 use super::add_source::registry_model::{RegTab, RegistryModel};
@@ -49,10 +51,7 @@ pub fn open_cred_manager(shared: Shared, _window: &mut Window, cx: &mut App) {  
         OPEN.with(|slot| *slot.borrow_mut() = None);
     }
 
-    let mut options = TitleBar::window_options();
-    if let Some(titlebar) = options.titlebar.as_mut() {
-        titlebar.title = Some(gpui_kit::SharedString::from(shared::i18n::tr("密钥")));
-    }
+    let mut options = workbench_shell::window_title::window_options(tr("密钥"));
     options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
         None,
         size(px(DEFAULT_WIDTH), px(DEFAULT_HEIGHT)),
@@ -95,14 +94,18 @@ pub fn open_cred_form_window(
     _window: &mut Window,
     cx: &mut App,
 ) {
-    let mut options = TitleBar::window_options();
-    if let Some(titlebar) = options.titlebar.as_mut() {
-        titlebar.title = Some(gpui_kit::SharedString::from(format!(
-            "{} · {}",
-            shared::i18n::tr("凭据"),
-            kind
-        )));
-    }
+    // 窗口名与窗口内标题同源：都是「增加/修改秘密 · kind」。
+    // 改一边必须改另一边（`CredFormWindow::render` 里的 header 用的是同一套算法）。
+    let title = format!(
+        "{} · {}",
+        if existing.is_some() {
+            tr("修改秘密")
+        } else {
+            tr("增加秘密")
+        },
+        kind
+    );
+    let mut options = workbench_shell::window_title::window_options(title);
     options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
         None,
         size(px(560.0), px(560.0)),
@@ -232,24 +235,13 @@ impl Render for CredFormWindow {
         let theme = cx.theme().clone();
         let muted = theme.colors.muted_foreground;
 
-        let header = TitleBar::new().child(
-            div()
-                .h_flex()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .child(if self.edit_id.is_some() {
-                    SharedString::from(format!("修改秘密 · {}", self.kind))
-                } else {
-                    SharedString::from(format!("增加秘密 · {}", self.kind))
-                })
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(muted)
-                        .child(tr("密文列不回显：留空 = 不改已存的值")),
-                ),
-        );
+        let header = WindowTitleBar::new(if self.edit_id.is_some() {
+            SharedString::from(format!("{} · {}", tr("修改秘密"), self.kind))
+        } else {
+            SharedString::from(format!("{} · {}", tr("增加秘密"), self.kind))
+        })
+        .icon(IconName::KeyRound)
+        .subtitle(tr("密文列不回显：留空 = 不改已存的值"));
 
         let mut body = div()
             .v_flex()
@@ -510,22 +502,11 @@ impl Render for CredManagerWindow {
         let actions = self.actions(cx);
         let model = self.registry.borrow().clone();
 
-        let header = TitleBar::new().child(
-            div()
-                .h_flex()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .child(tr("密钥"))
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.colors.muted_foreground)
-                        .child(tr(
-                            "数据库凭据给 ATTACH 用；口令只存密文，登记表里只记引用",
-                        )),
-                ),
-        );
+        let header = WindowTitleBar::new(tr("密钥"))
+            .icon(IconName::KeyRound)
+            .subtitle(tr(
+                "数据库凭据给 ATTACH 用；口令只存密文，登记表里只记引用",
+            ));
 
         let view = self.view.clone();
         let footer = div()

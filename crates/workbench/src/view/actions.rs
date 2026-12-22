@@ -269,14 +269,12 @@ impl WorkbenchView {
             env_panel: Some(env_panel),
             vault_panel: Some(vault_panel),
         };
-        // 独立窗口：`TitleBar::window_options()` 提供原生标题栏（拖拽 + 系统窗口控制），
-        // 经 `cx.open_window` 挂到新窗口；窗口根由 `base::Root` 包一层（对话框层宿主）。
+        // 独立窗口：自绘标题栏（`workbench_shell::window_title`：`TitleBar` 自带拖拽 +
+        // 右侧窗口控制按钮），任务栏名与窗口内标题同源；经 `cx.open_window` 挂到新窗口，
+        // 窗口根由 `base::Root` 包一层（对话框层宿主）。
         // 定位交给平台默认（`window_bounds: None` → `display.default_bounds()`，通常居中）：
         // 显式 `Windowed(origin 0,0)` 会被级联偏移钉在屏幕左上角。仅给最小尺寸防过度挤压。
-        let mut options = TitleBar::window_options();
-        if let Some(titlebar) = options.titlebar.as_mut() {
-            titlebar.title = Some(gpui_kit::SharedString::from(shared::i18n::tr("设置")));
-        }
+        let mut options = workbench_shell::window_title::window_options(shared::i18n::tr("设置"));
         options.window_min_size = Some(gpui::Size::new(
             gpui::Pixels::from(workbench_shell::ui::SETTINGS_WINDOW_MIN_WIDTH),
             gpui::Pixels::from(workbench_shell::ui::SETTINGS_WINDOW_MIN_HEIGHT),

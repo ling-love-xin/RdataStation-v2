@@ -20,7 +20,8 @@
 //! - [`db_icons`]：数据库类型 → 图标（微标）；
 //! - [`result_style`]：结果集「类型样式」偏好模型（settings 持久化与 result_panel
 //!   渲染消费共用的枚举 / 聚合，打破双向依赖）；
-//! - [`panel_toolbar`]：面板顶部那一行的**统一容器**（高度 / 内距 / 分隔线 / 三槽 / 空态）。
+//! - [`panel_toolbar`]：面板顶部那一行的**统一容器**（高度 / 内距 / 分隔线 / 三槽 / 空态）；
+//! - [`window_title`]：独立窗口标题栏的**统一形态**（图标 / 标题 / 副标题 + 开窗选项里的任务栏名同源）。
 
 pub mod db_icons;
 pub mod model;
@@ -29,3 +30,4 @@ pub mod product_tokens;
 pub mod result_style;
 pub mod tree;
 pub mod ui;
+pub mod window_title;

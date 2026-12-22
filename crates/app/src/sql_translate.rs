@@ -39,14 +39,14 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme as _, Root, Sizable as _, TitleBar, WindowExt as _};
+use gpui_kit::component::{ActiveTheme as _, Root, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rds_sql::{
     SqlDialect, StepState, TraceStatus, TranslateStatement, statement_patch, translate_trace,
 };
 use workbench_shell::panel_toolbar::PanelToolbar;
-use workbench_shell::ui::TITLE_BAR_HEIGHT;
+use workbench_shell::window_title::WindowTitleBar;
 
 /// 打开「方言转换」窗口
 ///
@@ -73,11 +73,9 @@ pub fn open_translate(
     };
     let (scoped_sql, scope) = scope_of(&sql, selection);
 
-    // 原生标题栏：拖拽 / 最小化 / 最大化 / 关闭由系统接管（与主窗、血缘窗同一套）
-    let mut options = TitleBar::window_options();
-    if let Some(titlebar) = options.titlebar.as_mut() {
-        titlebar.title = Some("方言转换".into());
-    }
+    // 自绘标题栏：拖拽 / 双击最大化 / 右侧窗口按钮由 `TitleBar` 接管；
+    // 任务栏名与窗口内标题同源（`workbench_shell::window_title`）。
+    let mut options = workbench_shell::window_title::window_options("方言转换");
     // 版式固定四段（对比 / 回执 / tabs / tab 正文），窗口再矮就只剩滚动
     options.window_min_size = Some(Size::new(px(760.0), px(560.0)));
     // 0.13：`open_window` 改为异步，失败提示改在任务结束后推回原窗口。
@@ -315,35 +313,11 @@ impl TranslateWindow {
             .sum()
     }
 
-    /// 标题栏：`TitleBar` 自带拖拽与右侧窗口控制按钮
-    fn render_title_bar(&self, theme: &gpui_kit::component::Theme) -> impl IntoElement {
-        let muted = theme.colors.muted_foreground;
-        TitleBar::new()
-            .h(rems(TITLE_BAR_HEIGHT))
-            .pl_2p5()
-            .bg(theme.colors.title_bar)
-            .child(
-                div()
-                    .flex_1()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.colors.foreground)
-                    .child("方言转换")
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(muted)
-                            .child(SharedString::from(format!(
-                                "{} → {}",
-                                self.source.label(),
-                                self.target.label()
-                            ))),
-                    ),
-            )
+    /// 标题栏：统一形态（`TitleBar` 自带拖拽与右侧窗口控制按钮）
+    fn render_title_bar(&self, _theme: &gpui_kit::component::Theme) -> impl IntoElement {
+        WindowTitleBar::new("方言转换")
+            .icon(IconName::ArrowRightLeft)
+            .subtitle(format!("{} → {}", self.source.label(), self.target.label()))
     }
 
     /// 作用域文案：`选区 N 行` / `整篇 N 行`（工具栏上的常驻说明，不可点）

@@ -29,9 +29,11 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{Root, Sizable as _, Theme, TitleBar};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Root, Sizable as _, Theme};
 use gpui_kit::*;
 use shared::i18n::{tr, tr_dyn};
+use workbench_shell::window_title::WindowTitleBar;
 
 use super::dialog::{
     MapInputs, advance_wizard, check_step, db_step, ensure_map_inputs, file_step, kind_step,
@@ -83,18 +85,16 @@ pub fn open_add_source(shared: Shared, _window: &mut Window, cx: &mut App) {
         OPEN.with(|slot| *slot.borrow_mut() = None);
     }
 
-    let mut options = TitleBar::window_options();
+    // 窗口名与窗口内标题同源（都吃「添加数据源」这一个 key），见
+    // `workbench_shell::window_title`：自绘标题栏时 `TitleBar::window_options()` 不带 OS 标题，
+    // 任务栏 / Alt+Tab 会是空白（2026-12-21 用户实机指出「用了那么多真实窗口为什么没名字」）。
+    let mut options = workbench_shell::window_title::window_options(tr("添加数据源"));
     options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
         None,
         size(px(DEFAULT_WIDTH), px(DEFAULT_HEIGHT)),
         cx,
     )));
     options.window_min_size = Some(size(px(MIN_WIDTH), px(MIN_HEIGHT)));
-    // 自绘标题栏时 `TitleBar::window_options()` 不带 OS 标题：任务栏 / Alt+Tab 是空白。
-    // 每个真实窗口都得自己写一个（2026-12-21 用户实机指出「用了那么多真实窗口为什么没名字」）。
-    if let Some(titlebar) = options.titlebar.as_mut() {
-        titlebar.title = Some(gpui_kit::SharedString::from(tr("添加数据源")));
-    }
 
     let view_slot: Rc<RefCell<Option<Entity<AddSourceWindow>>>> = Rc::new(RefCell::new(None));
     let view_slot_in = view_slot.clone();
@@ -596,38 +596,27 @@ impl Render for AddSourceWindow {
         if self.screen.get() == Screen::Registry {
             let actions = self.registry_actions(cx);
             let model = self.registry.borrow().clone();
-            let header = TitleBar::new().child(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .child(tr("加源 · 登记"))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(theme.colors.muted_foreground)
-                            .child(tr("一行 = 一条 ATTACH：先登记，下次开会话自动挂上")),
-                    )
-                    .child(div().flex_1())
-                    .child({
-                        // 向导（数据库 / 文件都从这里进）：首屏选类型，与面板「加源」同一个落点
-                        let screen = self.screen.clone();
-                        let view = self.view.clone();
-                        let wizard_ref = self.wizard.clone();
-                        let origin = self.origin.clone();
-                        Button::new("reg-goto-wizard")
-                            .ghost()
-                            .small()
-                            .label(tr("加源向导"))
-                            .on_click(move |_, _window, cx| {
-                                let taken = taken_schemas(&origin);
-                                *wizard_ref.borrow_mut() = Wizard::new(taken);
-                                screen.set(Screen::Wizard);
-                                let _ = view.update(cx, |_, cx| cx.notify());
-                            })
-                    }),
-            );
+            // 标题栏：窗口名恒为「添加数据源」，副标题标当前页（登记 / 向导）。
+            let header = WindowTitleBar::new(tr("添加数据源"))
+                .icon(IconName::Plus)
+                .subtitle(tr("一行 = 一条 ATTACH：先登记，下次开会话自动挂上"))
+                .right({
+                    // 向导（数据库 / 文件都从这里进）：首屏选类型，与面板「加源」同一个落点
+                    let screen = self.screen.clone();
+                    let view = self.view.clone();
+                    let wizard_ref = self.wizard.clone();
+                    let origin = self.origin.clone();
+                    Button::new("reg-goto-wizard")
+                        .ghost()
+                        .small()
+                        .label(tr("加源向导"))
+                        .on_click(move |_, _window, cx| {
+                            let taken = taken_schemas(&origin);
+                            *wizard_ref.borrow_mut() = Wizard::new(taken);
+                            screen.set(Screen::Wizard);
+                            let _ = view.update(cx, |_, cx| cx.notify());
+                        })
+                });
             return div()
                 .size_full()
                 .v_flex()
@@ -671,20 +660,9 @@ impl Render for AddSourceWindow {
         let shared = self.shared.clone();
         let state = self.wizard.clone();
 
-        let header = TitleBar::new().child(
-            div()
-                .h_flex()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .child(tr("加源"))
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.colors.muted_foreground)
-                        .child(tr("把外部数据挂进这个项目的分析实例")),
-                ),
-        );
+        let header = WindowTitleBar::new(tr("添加数据源"))
+            .icon(IconName::Plus)
+            .subtitle(tr("把外部数据挂进这个项目的分析实例"));
 
         let mapping = wizard.step == Step::Mapping;
         // 映射步的内容要吃满剩余高度（三栏等高的前提）：基础容器在有确定高度时才生效

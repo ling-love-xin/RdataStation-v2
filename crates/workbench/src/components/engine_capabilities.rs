@@ -37,10 +37,12 @@ use gpui_kit::component::separator::Separator;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme as _, IconName, Root, Sizable as _, Size, Theme, TitleBar};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{ActiveTheme as _, Root, Sizable as _, Size, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use shared::i18n::{tr, tr_fmt};
+use workbench_shell::window_title::WindowTitleBar;
 
 use crate::panels::extensions::{
     ability_of, drift_tone, format_size, source_label, DriftTone,
@@ -68,6 +70,10 @@ pub(crate) fn chip_text(summary: EngineExtensionSummary) -> String {
     }
 }
 
+
+/// 窗口标题：任务栏（HWND 名）与窗口内标题**共用这一个 key**，见
+/// `workbench_shell::window_title`。改名时只改这里。
+const TITLE: &str = "能力扩展";
 
 /// 窗口初始尺寸：左清单 600 + 右详情 400，够把「路径 + 指纹 + 动作」一行放平。
 const WINDOW_WIDTH: f32 = 1000.0;
@@ -123,7 +129,8 @@ pub(crate) fn open(
         *slot.borrow_mut() = None;
     }
 
-    let mut options = TitleBar::window_options();
+    // 窗口名与窗口内标题同源（都吃这一个 key），见 `workbench_shell::window_title`。
+    let mut options = workbench_shell::window_title::window_options(TITLE);
     // 居中 + 显式尺寸：用户对「很小很小的页面」明确不满（§16.1）。
     options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
         None,
@@ -131,9 +138,6 @@ pub(crate) fn open(
         cx,
     )));
     options.window_min_size = Some(size(px(WINDOW_MIN_WIDTH), px(WINDOW_MIN_HEIGHT)));
-    if let Some(titlebar) = options.titlebar.as_mut() {
-        titlebar.title = Some(gpui_kit::SharedString::from(shared::i18n::tr("引擎能力")));
-    }
 
     let view_slot: Rc<RefCell<Option<Entity<EngineCapabilitiesWindow>>>> =
         Rc::new(RefCell::new(None));
@@ -566,20 +570,10 @@ impl Render for EngineCapabilitiesWindow {
             .cloned()
             .or_else(|| visible.first().map(|entry| entry.name.clone()));
 
-        let header = TitleBar::new().child(
-            div()
-                .h_flex()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .child(div().text_sm().child(tr("能力扩展")))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.colors.muted_foreground)
-                        .child(tr("DuckDB 引擎扩展 · 官方目录")),
-                ),
-        );
+        // 标题栏走统一形态（图标 + 标题 + 副标题 + 项目标题栏高度），与窗口名同源。
+        let header = WindowTitleBar::new(TITLE)
+            .icon(IconName::Boxes)
+            .subtitle(tr("DuckDB 引擎扩展 · 官方目录"));
 
         // 工具行：四档过滤 + 搜索 + 刷新
         let mut tabs = TabBar::new("capabilities-filter")

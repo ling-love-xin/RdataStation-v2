@@ -48,13 +48,13 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Root, Sizable as _, Size as ControlSize, TitleBar, WindowExt as _,
+    ActiveTheme as _, Root, Sizable as _, Size as ControlSize, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rds_sql::SqlDialect;
 use workbench_shell::panel_toolbar::PanelToolbar;
-use workbench_shell::ui::TITLE_BAR_HEIGHT;
+use workbench_shell::window_title::WindowTitleBar;
 
 /// 打开血缘窗口
 ///
@@ -68,11 +68,9 @@ pub fn open_lineage(
     dialect: SqlDialect,
     catalog: Option<Catalog>,
 ) {
-    // 原生标题栏：拖拽 / 最小化 / 最大化 / 关闭由系统接管（与主窗、设置窗同一套）
-    let mut options = TitleBar::window_options();
-    if let Some(titlebar) = options.titlebar.as_mut() {
-        titlebar.title = Some("血缘".into());
-    }
+    // 自绘标题栏：拖拽 / 双击最大化 / 右侧窗口按钮由 `TitleBar` 接管；
+    // 任务栏名与窗口内标题同源（`workbench_shell::window_title`）。
+    let mut options = workbench_shell::window_title::window_options("血缘");
     options.window_min_size = Some(Size::new(px(720.0), px(480.0)));
     // 0.13：`open_window` 返回 `Task<Result<WindowHandle>>`，血缘窗不持句柄，detach 即可；
     // 失败只记日志（原先的 `expect` 会 panic）。
@@ -606,36 +604,16 @@ impl Render for LineageWindow {
 }
 
 impl LineageWindow {
-    /// 标题栏：`TitleBar` 自带拖拽与右侧窗口控制按钮（Windows 上由系统触发，无需自绘）
-    fn render_title_bar(&self, theme: &gpui_kit::component::Theme) -> impl IntoElement {
+    /// 标题栏：统一形态（`TitleBar` 自带拖拽与右侧窗口控制按钮）
+    fn render_title_bar(&self, _theme: &gpui_kit::component::Theme) -> impl IntoElement {
         let scope = if self.selection.is_some() {
             "选区"
         } else {
             "整篇文档"
         };
-        TitleBar::new()
-            .h(rems(TITLE_BAR_HEIGHT))
-            .pl_2p5()
-            .bg(theme.colors.title_bar)
-            .child(
-                div()
-                    .flex_1()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.colors.foreground)
-                    .child(Icon::new(IconName::Sigma).size_4())
-                    .child("血缘")
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(theme.colors.muted_foreground)
-                            .child(SharedString::from(scope.to_string())),
-                    ),
-            )
+        WindowTitleBar::new("血缘")
+            .icon(IconName::Sigma)
+            .subtitle(scope)
     }
 
     /// 工具条：与其它面板同一条 `PanelToolbar`（36 高、toolbar 底色、弱分隔线）

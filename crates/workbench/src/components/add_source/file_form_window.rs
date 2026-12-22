@@ -13,9 +13,11 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{Root, Sizable as _, TitleBar};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Root, Sizable as _};
 use gpui_kit::*;
 use shared::i18n::tr;
+use workbench_shell::window_title::WindowTitleBar;
 
 use super::registry_model::RegistryModel;
 use crate::panels::Shared;
@@ -31,13 +33,13 @@ pub fn open_file_form(
     _window: &mut Window,
     cx: &mut App,
 ) {
-    let mut options = TitleBar::window_options();
-    if let Some(titlebar) = options.titlebar.as_mut() {
-        titlebar.title = Some(SharedString::from(match &edit_id {
-            Some(_) => tr("编辑文件源").to_string(),
-            None => tr("新增文件源").to_string(),
-        }));
-    }
+    // 窗口名与窗口内标题同源：都是「文件源 · 编辑 / 新增」（render 里的 header 同一套判定）。
+    let title = if edit_id.is_some() {
+        tr("文件源 · 编辑")
+    } else {
+        tr("文件源 · 新增")
+    };
+    let mut options = workbench_shell::window_title::window_options(title);
     options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
         None,
         size(px(DEFAULT_WIDTH), px(DEFAULT_HEIGHT)),
@@ -396,24 +398,15 @@ impl Render for FileFormWindow {
             .v_flex()
             .bg(theme.colors.background)
             .text_color(theme.colors.foreground)
-            .child(TitleBar::new().child(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .child(SharedString::from(if editing {
-                        tr("文件源 · 编辑").to_string()
-                    } else {
-                        tr("文件源 · 新增").to_string()
-                    }))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(muted)
-                            .child(tr("一行 = 一个 src_<slug> schema：文件层的节点就是这一行")),
-                    ),
-            ))
+            .child(
+                WindowTitleBar::new(if editing {
+                    tr("文件源 · 编辑")
+                } else {
+                    tr("文件源 · 新增")
+                })
+                .icon(IconName::File)
+                .subtitle(tr("一行 = 一个 src_<slug> schema：文件层的节点就是这一行")),
+            )
             .child(
                 div()
                     .h_flex()

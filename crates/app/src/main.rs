@@ -20,7 +20,7 @@ use analytics_resource::commands::{
     CheckoutSelected, ClearSearch, DeleteSelected, FocusSearch, OpenSelected, RenameSelected,
     RequestArchive, SelectAllRows,
 };
-use gpui_kit::component::{Root, Theme, ThemeRegistry, TitleBar};
+use gpui_kit::component::{Root, Theme, ThemeRegistry};
 use gpui_kit::*;
 use insight::commands::InsightRefresh;
 use settings::commands::{CloseSettings, FocusSettingsSearch, OpenSettings, ToggleThemeMode};
@@ -587,10 +587,7 @@ fn run_app() {
 /// 抽成独立函数的原因：启动时可能是「解锁窗 → 主窗口」两段式（见 `unlock.rs`），
 /// 解锁成功回调需要一个可调用的入口。
 fn open_main_window(cx: &mut App) {
-    let mut options = TitleBar::window_options();
-    if let Some(titlebar) = options.titlebar.as_mut() {
-        titlebar.title = Some("RdataStation".into());
-    }
+    let options = workbench_shell::window_title::window_options("RdataStation");
     let opened = cx.open_window(options, move |window, cx| {
         // 同步界面字号：窗口创建默认 rem_size = 16px，按设置覆盖
         // （rems / Tailwind 档位 / 布局全缩放；主题字号已在启动 4b 应用）。

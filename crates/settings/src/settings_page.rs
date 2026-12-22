@@ -21,13 +21,14 @@ use std::rc::Rc;
 
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::status_bar::StatusBar;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, TitleBar};
+use gpui_kit::component::{ActiveTheme, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::skeleton;
 // 尺寸常量在**壳层**（单一来源）：workbench 侧经 `crate::ui` 重导，直接依赖 shell 的 crate 走此路径。
 use workbench_shell::ui;
+use workbench_shell::window_title::WindowTitleBar;
 
 /// 宿主注入的整块内容渲染（窗口 + App → 任意元素）；见 `SettingsHost::projects_panel`。
 pub type PanelRender = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
@@ -161,26 +162,9 @@ impl SettingsPage {
 
     // ===== 顶栏 / 底栏 =====
 
-    /// 窗口标题栏：`TitleBar` 自带窗口拖拽与右侧窗口控制按钮
-    /// （最小化 / 最大化 / 关闭，Windows 上由系统触发，无需自绘）。
-    fn render_header(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        TitleBar::new()
-            .h(rems(ui::TITLE_BAR_HEIGHT))
-            .pl_2p5()
-            .bg(theme.colors.title_bar)
-            .child(
-                div()
-                    .flex_1()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.colors.foreground)
-                    .child(Icon::new(IconName::Settings).size_4())
-                    .child(tr("设置")),
-            )
+    /// 窗口标题栏：统一形态（`TitleBar` 自带拖拽与右侧窗口控制按钮）
+    fn render_header(&self, _cx: &Context<Self>) -> impl IntoElement {
+        WindowTitleBar::new(tr("设置")).icon(IconName::Settings)
     }
 
     fn render_footer(&self, cx: &Context<Self>) -> impl IntoElement {

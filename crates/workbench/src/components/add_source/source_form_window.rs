@@ -21,9 +21,11 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{Root, Sizable as _, TitleBar};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Root, Sizable as _};
 use gpui_kit::*;
 use shared::i18n::tr;
+use workbench_shell::window_title::WindowTitleBar;
 
 use crate::panels::Shared;
 
@@ -39,13 +41,13 @@ pub fn open_source_form(
     _window: &mut Window,
     cx: &mut App,
 ) {
-    let mut options = TitleBar::window_options();
-    if let Some(titlebar) = options.titlebar.as_mut() {
-        titlebar.title = Some(SharedString::from(match &edit_id {
-            Some(_) => tr("编辑源登记").to_string(),
-            None => tr("新增源登记").to_string(),
-        }));
-    }
+    // 窗口名与窗口内标题同源：都是「源登记 · 编辑 / 新增」（render 里的 header 同一套判定）。
+    let title = if edit_id.is_some() {
+        tr("源登记 · 编辑")
+    } else {
+        tr("源登记 · 新增")
+    };
+    let mut options = workbench_shell::window_title::window_options(title);
     options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
         None,
         size(px(DEFAULT_WIDTH), px(DEFAULT_HEIGHT)),
@@ -606,24 +608,15 @@ impl Render for SourceFormWindow {
             .v_flex()
             .bg(theme.colors.background)
             .text_color(theme.colors.foreground)
-            .child(TitleBar::new().child(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .child(SharedString::from(if self.base.is_some() {
-                        tr("源登记 · 编辑").to_string()
-                    } else {
-                        tr("源登记 · 新增").to_string()
-                    }))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(muted)
-                            .child(tr("一行 = 一条 ATTACH：面板源层的每个节点就是这一行")),
-                    ),
-            ))
+            .child(
+                WindowTitleBar::new(if self.base.is_some() {
+                    tr("源登记 · 编辑")
+                } else {
+                    tr("源登记 · 新增")
+                })
+                .icon(IconName::Database)
+                .subtitle(tr("一行 = 一条 ATTACH：面板源层的每个节点就是这一行")),
+            )
             .child(
                 div()
                     .v_flex()
