@@ -14,6 +14,7 @@ mod scenario;
 use helpers::*;
 // 对外 re-export
 pub use helpers::sanitize_identifier;
+pub use sinks::unique_export_path;
 
 use fake::Fake;
 use fake::rand::SeedableRng;
@@ -30,7 +31,7 @@ use crate::models::{
 use crate::schema_map::{ColumnMapper, parse_data_type};
 use engine::duckdb::row_to_arrow::duckdb_rows_to_arrow;
 use engine::duckdb::{DuckDBManager, TempTableSource};
-use engine::sql::{ColumnDefInfo, QualifiedTable, SqlEngine};
+use engine::sql::{ColumnDefInfo, SqlEngine};
 use shared::models::QueryResult;
 
 /// Mock 数据引擎 —— 在 DuckDB 内存表中生成模拟数据集
@@ -49,30 +50,6 @@ pub struct MockEngine;
 
 const TEMP_MOCK_PREFIX: &str = "temp_mock_";
 
-/// 跨库直写时的 `ATTACH` 别名（固定值：内存库里只有 mock 会挂载目标库，不会撞名）。
-const ATTACH_ALIAS: &str = "rds_mock_sink";
-
-/// 跨库直写的模式。
-#[derive(Debug, Clone)]
-pub enum TempTableWriteMode {
-    /// 新建表：用给定列定义建表（列类型 / 唯一 / 非空是产品语义，由调用方给）
-    Create(Vec<ColumnDefInfo>),
-    /// 追加到既有表：调用方负责先校验「目标表存在且含临时表全部列」（报错更早、更好懂）。
-    ///
-    /// `unique_columns` 是本批次要保**全局唯一**的列（= 临时表里 `unique: true` 的列，
-    /// 通常是隐含主键）：写入前引擎对目标表同名列做冲突预检，有冲突**整批拒绝**
-    /// （DuckDB 单条 `INSERT SELECT` 本身是原子的，这里再给一次**可读**的冲突原因，
-    /// 而不是让约束错误原样冒到界面上）。
-    Append { unique_columns: Vec<String> },
-}
-
-/// 临时表的列名（与 `insert_statements` 同一取法：`query` 之后再读 `column_names`）。
-fn temp_table_columns(conn: &duckdb::Connection, temp_table: &str) -> MockResult<Vec<String>> {
-    let select_sql = SqlEngine::build_select_all(temp_table, Some(0));
-    let mut stmt = conn.prepare(&select_sql)?;
-    let _rows = stmt.query([])?;
-    Ok(stmt.column_names().iter().map(|c| c.to_string()).collect())
-}
 const BATCH_SIZE: usize = 10_000;
 
 /// 生成后**内建预览取样**行数（单一来源，装配层不得再写一份）。
@@ -475,7 +452,7 @@ impl MockEngine {
     /// 生成全量 `INSERT` 语句文本（每行一条，目标表名为 `table_name` 去临时前缀）。
     ///
     /// 专给「导出 SQL 文件」用（产出一份可在别处执行的脚本）。**落库不走它**：
-    /// 落库用 [`MockEngine::write_temp_table_to_database`]（ATTACH 直写，省掉文本中转）。
+    /// 落库走 [`MockEngine::export_temp_to_parquet`] + 分析库侧 `read_parquet`，数据不经文本中转。
     ///
     /// 目标表须已存在（本函数只产 `INSERT`，不产 `CREATE TABLE`）。
     ///
@@ -570,100 +547,6 @@ impl MockEngine {
         }
     }
 
-    /// 把内存临时表**直写**到 DuckDB 文件库的表（`ATTACH` → [建表] → `INSERT SELECT` → `DETACH`）。
-    ///
-    /// **调用面已收窄**：只在目标库**没有**被本进程根连接持有时可用（项目分析库不在此列，
-    /// 那条路走 [`MockEngine::export_temp_to_parquet`] + 目标库侧 `read_parquet`）。
-    ///
-    /// 与 [`MockEngine::insert_statements`]（文本中转）的区别：数据全程在 DuckDB 内部流动，
-    /// 不经过 Rust 字符串，省掉「读全量 → 拼 INSERT 文本 → 目标库再解析」两跳（架构 §9-I3）。
-    ///
-    /// 约束与细节：
-    /// - 会话开在**内存库连接**上（临时表在那边，跨库才看得见）；写入期间该连接持有目标文件锁；
-    /// - 列清单取自**临时表自身**的列元数据，目标表多出的列走默认值（与旧文本路径语义一致）；
-    /// - `Create` 模式插入失败时删掉刚建的表（不留半成品空表），然后无论成败都 `DETACH`；
-    /// - 目标表名可以是用户给的任意名字（写 SQL 时带引号）；临时表列名留 `sanitize_identifier` 口径；
-    /// - **落地成功即收掉这张临时表**（用户口径「落地完即关」）：落完它的用处就结束了，
-    ///   留着只在进程内存库里逐张累积（架构 §9-I1/I2）；失败路径不删，重试还要它。
-    ///
-    /// **调用方不得持有内存库连接锁**后再调本函数（同 `insert_statements` 的死锁教训）。
-    pub fn write_temp_table_to_database(
-        db_path: &Path,
-        temp_table: &str,
-        target_table: &str,
-        mode: TempTableWriteMode,
-    ) -> MockResult<()> {
-        let db = Self::get_db()?;
-        let conn = Self::get_conn(&db)?;
-        let target = QualifiedTable {
-            catalog: ATTACH_ALIAS,
-            schema: "main",
-            table: target_table,
-        };
-        let columns = temp_table_columns(&conn, temp_table)?;
-
-        // 上一次异常退出可能留下同名挂载：先尽力解挂（失败忽略，ATTACH 会报真错）
-        let _ = conn.execute_batch(&SqlEngine::build_detach_database(ATTACH_ALIAS));
-        let path_text = db_path.to_string_lossy().to_string();
-        conn.execute_batch(&SqlEngine::build_attach_database(&path_text, ATTACH_ALIAS))
-            .map_err(|e| MockError::Generation(format!("挂载分析库失败: {e}")))?;
-
-        let written = (|| -> MockResult<()> {
-            if let TempTableWriteMode::Create(defs) = &mode {
-                // 建表失败（含同名已存在）→ 直接返回：**不能**走回滚删表分支，
-                // 那时表可能是别人的（同名表已在），删掉就是数据丢失
-                conn.execute_batch(&SqlEngine::build_create_table_in(&target, defs, false))?;
-            }
-            // S3：追加前对「要保全局唯一的列」做冲突预检——目标表同名列里若已有本次
-            // 生成的值，整批拒绝（可读原因；DuckDB 单条 INSERT SELECT 本身也会整语句
-            // 失败，这里把「撞了哪个值」讲清楚，而不是把约束错误原样抛出去）。
-            if let TempTableWriteMode::Append { unique_columns } = &mode {
-                for col in unique_columns {
-                    // 列名是 `sanitize_identifier` 后的产物（不可能是空 / 含引号），
-                    // 表名带引号：这里拼 SQL 是安全的。
-                    let conflict = format!(
-                        "SELECT 1 FROM \"{target_table}\" WHERE \"{col}\" IN \
-                         (SELECT \"{col}\" FROM \"{temp_table}\") LIMIT 1"
-                    );
-                    let hit = conn
-                        .query_row(&conflict, [], |row| row.get::<_, i32>(0))
-                        .map_err(|e| {
-                            MockError::Generation(format!("追加冲突预检失败（{col}）：{e}"))
-                        })?;
-                    if hit == 1 {
-                        return Err(MockError::Generation(format!(
-                            "追加被拒绝：目标表已有 {col} 与本次生成相同的值（唯一列不能重复）——\
-                             请调整列参数或删掉目标表里的冲突行"
-                        )));
-                    }
-                }
-            }
-            if let Err(e) = conn.execute_batch(&SqlEngine::build_insert_select(
-                &target, temp_table, &columns,
-            )) {
-                if matches!(mode, TempTableWriteMode::Create(_)) {
-                    // 建表成功但写入失败 → 回滚刚建的**空表**（不留半成品）
-                    let _ = conn.execute_batch(&SqlEngine::build_drop_table_in(&target, true));
-                }
-                return Err(e.into());
-            }
-            Ok(())
-        })();
-
-        let detached = conn.execute_batch(&SqlEngine::build_detach_database(ATTACH_ALIAS));
-        written?; // 写入失败优先报写入（解挂失败不拖淡根因）
-        detached.map_err(|e| MockError::Generation(format!("解挂分析库失败: {e}")))?;
-
-        // 落地完成 = 这张临时表的用处在当下结束了（用户口径「落地完即关」，2026-11-27）：
-        // 表在进程内存库里，不删就一直占（长会话逐张累积，架构 §9-I1/I2）。
-        // **失败路径不删**（上面 `written?` 已提前返回）：重试还要它。
-        drop(conn);
-        if let Err(error) = Self::drop_temp_table(temp_table) {
-            tracing::warn!("mock 落地后收临时表 {temp_table} 失败：{error}");
-        }
-        Ok(())
-    }
-
     // ==================== 临时表生命周期 ====================
 
     /// 删掉本进程里全部 mock 临时表（切换 / 关闭项目时由宿主调用）。返回被删表名。
@@ -711,8 +594,7 @@ impl MockEngine {
     ///
     /// 列名走 [`sanitize_identifier`]——插值时的列清单是**同一算法**得出的（`generate_table` 里的
     /// `safe_col_names`）。两边不一致时：源库列名里的空格 / 连字符（`Order Date`）会让 DDL 直接
-    /// 语法错误，就算能建出来，`INSERT` 也会报「列不存在」。落地路径（`write_temp_table_to_database`
-    /// 的 `Create`）早就按净化名建表，这里补齐最后一块。
+    /// 语法错误，就算能建出来，`INSERT` 也会报「列不存在」。
     ///
     /// 净化后为空 / 与另一列重名在**这里**报可读错误：否则用户看到的是 DuckDB 原始报错。
     fn build_create_table_ddl(table_name: &str, columns: &[ColumnDef]) -> MockResult<String> {

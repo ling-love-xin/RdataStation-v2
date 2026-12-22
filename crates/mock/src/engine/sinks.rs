@@ -41,6 +41,35 @@ impl MockEngine {
     }
 }
 
+/// 给「导出到默认目录」的落点加序号：`orders.csv` → `orders (2).csv`。
+///
+/// 导出与草稿箱同一口径：文件名就是**用户写的表名 + 扩展名**，无前后缀、无时间戳；
+/// 撞名只在落盘这一层递增序号，**绝不覆盖**既有文件（表名由用户自己掌握，静默覆盖等于删别人的文件）。
+/// 路径没有目录段（`orders.csv` 这种相对名）时按当前目录判定。
+pub fn unique_export_path(path: &str) -> String {
+    let p = std::path::Path::new(path);
+    let stem = p
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let ext = p
+        .extension()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if stem.is_empty() || ext.is_empty() {
+        return path.to_string();
+    }
+    let dir = p
+        .parent()
+        .map(|d| d.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if dir.is_empty() {
+        unique_path(".", &stem, &ext)
+    } else {
+        unique_path(&dir, &stem, &ext)
+    }
+}
+
 /// 落盘用的文件基名：显示名为空 → 临时表名去前缀；含 Windows 非法字符 → 换成 `_`。
 fn file_stem(raw_name: &str, temp_table_name: &str) -> String {
     let fallback = || {
