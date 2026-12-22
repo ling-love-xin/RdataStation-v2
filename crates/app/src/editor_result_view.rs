@@ -313,6 +313,13 @@ pub struct EditorResultHost {
     /// （见 `run_analysis`）。句柄只用于**观测与取消**，不参与执行——执行仍是
     /// `background_executor` + `cx.spawn`（D11「只换状态层，不动执行机制」）。
     pub(crate) analysis_task: Option<shared::task::TaskHandle>,
+    /// 【S9c-2b】取数暂停卡的内容：任务停在 `AwaitingInput`（撞传输预算问「要不要继续」）
+    /// 时非空，由 `render` 取走并弹卡；答完 / 任务终态后清空。
+    pub(crate) analysis_pause: Option<shared::task::AwaitInput>,
+    /// 已经为哪个任务弹过暂停卡：同一个问句不反复弹（任务可能被重绘很多帧）。
+    pub(crate) pause_shown: Option<shared::task::TaskId>,
+    /// 本帧是否已排过「弹暂停卡」的 defer：`render` 每帧都会跑，不能每帧都排。
+    pub(crate) pause_defer_queued: bool,
 }
 
 impl EditorResultHost {
@@ -629,6 +636,9 @@ impl EditorResultHost {
             reveal_object: None,
             fetching: Rc::new(RefCell::new(HashSet::new())),
             analysis_task: None,
+            analysis_pause: None,
+            pause_shown: None,
+            pause_defer_queued: false,
         }
     }
 
@@ -1331,6 +1341,18 @@ impl Render for EditorResultHost {
             );
         }
 
+        // 【S9c-2b】取数暂停卡：任务停在 `AwaitingInput`（撞传输预算）时不能在 render 里
+        // 直接 `open_dialog`（渲染期间动对话框栈），defer 到本帧渲染之后再弹。
+        if self.analysis_pause.is_some() && !self.pause_defer_queued {
+            self.pause_defer_queued = true;
+            cx.defer_in(window, |host, window, cx| {
+                host.pause_defer_queued = false;
+                if let Some(ask) = host.analysis_pause.take() {
+                    host.open_pause_dialog(ask, window, cx);
+                }
+            });
+        }
+
         let font_size = cx.theme().font_size;
         let editor = self.editor.clone().into_any_element();
         let panel_element = self.panel.read(cx).render(cx).into_any_element();
@@ -1340,7 +1362,6 @@ impl Render for EditorResultHost {
             .min_h_0()
             .debug_selector(|| "editor-sql-code-area".to_string())
             .child(editor);
-
         let split = if self.panel.read(cx).has_content() {
             let height = self.height.clone();
             // 自持状态必须显式交给 group：交给它自建 `use_keyed_state` 就订不到 `Resized`

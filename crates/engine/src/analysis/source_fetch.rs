@@ -154,7 +154,12 @@ pub async fn fetch_source_segments(
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         };
         match decision {
-            ContinueDecision::Cancel => return Err(cancelled(label, start)),
+            ContinueDecision::Cancel => {
+                // 「取消」是回答，但语义就是取消：顺手置取消位，让上层按 `Cancelled`
+                // 收尾（否则只回一句错误，任务会被当成 `Failed`）。
+                task.cancel();
+                return Err(cancelled(label, start));
+            }
             ContinueDecision::StopHere => {
                 truncated = true;
                 break;
