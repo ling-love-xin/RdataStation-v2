@@ -1,9 +1,11 @@
 use std::sync::Arc;
 
+use tokio_util::sync::CancellationToken;
+
 use crate::cache::get_query_cache;
 use crate::connection_manager::ConnectionManager;
 use crate::driver::fetch::{Applied, Consistency, Exhausted, LimitImpl, StopReason};
-use crate::driver::traits::DynDatabase;
+use crate::driver::traits::{CANCELLED_BY_CLIENT_REASON, DynDatabase};
 use crate::persistence::history_store::{self, SqlHistoryEntry};
 use crate::sql::SqlEngine;
 use crate::sql::{SqlDialect, SqlStatementType};
@@ -979,9 +981,24 @@ impl SqlService {
             // `tokio::time::timeout` 兜——到点放弃等待并**断开重连**该物理连接（连接一断，
             // 服务端会中止还在跑的语句），事务随之整个回滚。半途的事务无法续用（丢了这条
             // 语句的上下文），如实报「事务已回滚」比假装能继续诚实。
-            let tx_result =
-                query_in_transaction_bounded(&self.manager, &owner_key, tx_sql, params.clone(), effective_timeout)
-                    .await;
+            // 【K8c】事务内也登记取消令牌：此前事务分支完全没有取消口，界面上按「停止」
+            // 对正在跑的写回语句毫无作用（只有超时能兜）。令牌按请求登记（与 `run_plain`
+            // 同一套 `{conn}#{seq}` 键），结束即摘，不误伤同连接上别的请求。
+            let tx_request_id = self.manager.new_request_id(&conn_key);
+            let tx_cancel = self
+                .manager
+                .create_cancel_token(&tx_request_id, &conn_key)
+                .await;
+            let tx_result = query_in_transaction_bounded(
+                &self.manager,
+                &owner_key,
+                tx_sql,
+                params.clone(),
+                effective_timeout,
+                Some(tx_cancel),
+            )
+            .await;
+            self.manager.remove_cancel_token(&tx_request_id).await;
             // 窗口包装不该泄漏到界面：报错位置 / 回显 SQL / 原因文本按**用户原句**还原。
             let tx_result = match (&tx_window, tx_result) {
                 (Some(window), TransactionBounded::Done(result)) => {
@@ -1047,6 +1064,33 @@ impl SqlService {
                         reason: format!(
                             "Query timed out after {}ms (transaction rolled back)",
                             timeout_ms
+                        ),
+                        position: None,
+                        location: None,
+                    }))
+                }
+                // 【K8c】用户按了停止：事务内语句此前对此毫无反应。止损与超时同一条
+                // （弃事务 + 断连重连，服务端随连接断开中止语句），文案如实说明
+                // 「已放弃等待、服务端可能仍在执行」——与 `CANCELLED_BY_CLIENT_REASON` 同口径。
+                TransactionBounded::Cancelled => {
+                    tracing::info!(
+                        conn_id = %tx_key,
+                        sql = %sql,
+                        "事务内语句被用户取消：弃事务并断开重连该连接"
+                    );
+                    self.manager.drop_transaction(&tx_key).await;
+                    self.manager.close_connection(&tx_key).await;
+                    if let Err(error) = self.manager.reconnect_connection(&tx_key).await {
+                        tracing::warn!(
+                            conn_id = %tx_key,
+                            error = %error,
+                            "事务取消后的重连失败（下次执行会再试）"
+                        );
+                    }
+                    Err(CoreError::database(DatabaseError::Query {
+                        sql: sql.to_string(),
+                        reason: format!(
+                            "{CANCELLED_BY_CLIENT_REASON}（事务已回滚，未写入）"
                         ),
                         position: None,
                         location: None,
@@ -1755,19 +1799,23 @@ enum TransactionBounded {
     NoTransaction,
     /// 超时（附带配置的毫秒数，供报错文案）
     TimedOut(u64),
+    /// 用户按了停止（K8c）：事务内语句此前完全没有取消口，`cancel_query` 打不到它
+    Cancelled,
 }
 
-/// 事务内语句包一层墙钟超时（【B4 余项】）
+/// 事务内语句包一层墙钟超时 + 取消（【B4 余项】/ K8c）
 ///
 /// 驱动 `Transaction` trait 没有 cancel 令牌入口（`run_plain` 的取消手段进不来），
-/// 所以这里只有**超时放弃**没有取消。`timeout_ms = None` 不包（与 `run_plain` 同口径：
-/// 连接没配超时就是没有超时）。到点后调用方负责弃事务 + 断连止损（见 `execute` 的事务分支）。
+/// 所以这里的取消是**放弃等待**而不是驱动级真取消：到点/被取消后调用方负责弃事务 +
+/// 断连止损（见 `execute` 的事务分支），服务端会随连接断开中止语句。
+/// `timeout_ms = None` 不包超时（与 `run_plain` 同口径）；`cancel = None` 不监听取消。
 async fn query_in_transaction_bounded(
     manager: &Arc<ConnectionManager>,
     tx_key: &str,
     sql: &str,
     params: Vec<Value>,
     timeout_ms: Option<u64>,
+    cancel: Option<CancellationToken>,
 ) -> TransactionBounded {
     // 有参数走绑定通道、没参数走原路径：两条在驱动里是同一次 `Transaction` 调用，
     // 这里不合并成一条是为了让空参数的调用方**一字不差**地走老路径（含多语句支持）。
@@ -1785,22 +1833,32 @@ async fn query_in_transaction_bounded(
         }
     };
 
-    if let Some(timeout_ms) = timeout_ms {
-        match tokio::time::timeout(
-            tokio::time::Duration::from_millis(timeout_ms),
-            run(manager, sql.to_string(), params),
-        )
-        .await
-        {
-            Ok(Some(result)) => TransactionBounded::Done(result),
-            Ok(None) => TransactionBounded::NoTransaction,
-            Err(_elapsed) => TransactionBounded::TimedOut(timeout_ms),
+    // 三路竞争：语句跑完 / 超时到点 / 用户按停止。谁先来谁胜出，其余分支随 future
+    // 一起 drop（语句 future 被 drop 只是放弃等待，服务端的语句由调用方的断连兜底）。
+    let execution = run(manager, sql.to_string(), params);
+    tokio::pin!(execution);
+    let deadline = async move {
+        match timeout_ms {
+            Some(ms) => tokio::time::sleep(tokio::time::Duration::from_millis(ms)).await,
+            None => std::future::pending::<()>().await,
         }
-    } else {
-        match run(manager, sql.to_string(), params).await {
+    };
+    tokio::pin!(deadline);
+    let stopped = async move {
+        match cancel {
+            Some(token) => token.cancelled().await,
+            None => std::future::pending::<()>().await,
+        }
+    };
+    tokio::pin!(stopped);
+
+    tokio::select! {
+        outcome = &mut execution => match outcome {
             Some(result) => TransactionBounded::Done(result),
             None => TransactionBounded::NoTransaction,
-        }
+        },
+        _ = &mut deadline => TransactionBounded::TimedOut(timeout_ms.unwrap_or(0)),
+        _ = &mut stopped => TransactionBounded::Cancelled,
     }
 }
 

@@ -313,11 +313,17 @@ impl ConnectionExecutor {
                 }
             },
             Err(error) => {
-                let rollback_failed = self
-                    .gateway
-                    .rollback(conn, owner)
-                    .err()
-                    .map(|reason| reason.to_string());
+                // 事务内语句超时 / 被用户取消时，引擎侧已经把事务随连接一起丢弃
+                // （`TransactionBounded::TimedOut/Cancelled` 的止损）。这时再 rollback
+                // 只会得到 `NotStarted`——那是"事务已经不在了"，不是"回滚失败"，
+                // 拼进给用户的错误里只会自相矛盾（前一句刚说"事务已回滚"）。
+                let rollback_failed = match self.gateway.rollback(conn, owner) {
+                    Ok(()) => None,
+                    Err(reason) => {
+                        let text = reason.to_string();
+                        (!text.contains("NotStarted")).then_some(text)
+                    }
+                };
                 let detail = match rollback_failed {
                     Some(reason) => format!("{error}（回滚也失败：{reason}）"),
                     None => format!("{error}（已回滚，没有写入）"),
