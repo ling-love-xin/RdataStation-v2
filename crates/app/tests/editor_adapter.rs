@@ -1021,6 +1021,12 @@ fn a_document_bound_to_a_real_duckdb_connection_gets_a_real_table_back() {
         )
         .expect("打开查询文档");
 
+    // 【K11b-1】之后执行器按「文档 id = 会话 id」取该会话独占的连接，会话没登记
+    // 就直接报 `[CONN_NO_ACTIVE]`。生产由工作台开 tab 时调 `open_session`
+    // （`workbench/src/view/lifecycle.rs`），测试得自己补这一步——本用例此前漏了，
+    // 一直红着（与写回参数绑定无关，K8b-2 期间用 stash 回退确认过）。
+    engine::connection_manager::get_connection_manager().open_session(&conn_id, opened.id.as_str());
+
     adapter
         .run(&opened.id, "select 1;")
         .expect("真连接下的整篇执行必须被受理，不许被闸拒");
