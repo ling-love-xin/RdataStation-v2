@@ -503,57 +503,76 @@ fn view_layer_has_no_raw_size_literals() {
             "mock/mock_view/pure.rs",
             include_str!("../../mock/src/mock_view/pure.rs"),
         ),
+        // 面板渲染 2026-12 改版：原 `panel/render/`（12 个文件）已平铺回 `panel/`
+        // 并把四区渲染收进 `panel/view/`。清单按新结构逐个点名——
+        // 旧的 `panel/render/*` 路径会让 `include_str!` 直接编不过，漏登新文件又会让契约静默失效。
         (
             "mock/mock_view/panel/mod.rs",
             include_str!("../../mock/src/mock_view/panel/mod.rs"),
         ),
         (
-            "mock/mock_view/panel/render/actions.rs",
-            include_str!("../../mock/src/mock_view/panel/render/actions.rs"),
+            "mock/mock_view/panel/actions.rs",
+            include_str!("../../mock/src/mock_view/panel/actions.rs"),
         ),
         (
-            "mock/mock_view/panel/render/columns.rs",
-            include_str!("../../mock/src/mock_view/panel/render/columns.rs"),
+            "mock/mock_view/panel/columns.rs",
+            include_str!("../../mock/src/mock_view/panel/columns.rs"),
         ),
         (
-            "mock/mock_view/panel/render/dialogs.rs",
-            include_str!("../../mock/src/mock_view/panel/render/dialogs.rs"),
+            "mock/mock_view/panel/dialogs.rs",
+            include_str!("../../mock/src/mock_view/panel/dialogs.rs"),
         ),
         (
-            "mock/mock_view/panel/render/folds.rs",
-            include_str!("../../mock/src/mock_view/panel/render/folds.rs"),
+            "mock/mock_view/panel/history.rs",
+            include_str!("../../mock/src/mock_view/panel/history.rs"),
         ),
         (
-            "mock/mock_view/panel/render/form.rs",
-            include_str!("../../mock/src/mock_view/panel/render/form.rs"),
+            "mock/mock_view/panel/jobs.rs",
+            include_str!("../../mock/src/mock_view/panel/jobs.rs"),
         ),
         (
-            "mock/mock_view/panel/render/header.rs",
-            include_str!("../../mock/src/mock_view/panel/render/header.rs"),
+            "mock/mock_view/panel/preview.rs",
+            include_str!("../../mock/src/mock_view/panel/preview.rs"),
         ),
         (
-            "mock/mock_view/panel/render/history.rs",
-            include_str!("../../mock/src/mock_view/panel/render/history.rs"),
+            "mock/mock_view/panel/scenes.rs",
+            include_str!("../../mock/src/mock_view/panel/scenes.rs"),
         ),
         (
-            "mock/mock_view/panel/render/mod.rs",
-            include_str!("../../mock/src/mock_view/panel/render/mod.rs"),
+            "mock/mock_view/panel/sinks.rs",
+            include_str!("../../mock/src/mock_view/panel/sinks.rs"),
         ),
         (
-            "mock/mock_view/panel/render/sinks.rs",
-            include_str!("../../mock/src/mock_view/panel/render/sinks.rs"),
+            "mock/mock_view/panel/store.rs",
+            include_str!("../../mock/src/mock_view/panel/store.rs"),
         ),
         (
-            "mock/mock_view/panel/render/status.rs",
-            include_str!("../../mock/src/mock_view/panel/render/status.rs"),
+            "mock/mock_view/panel/view/central.rs",
+            include_str!("../../mock/src/mock_view/panel/view/central.rs"),
         ),
         (
-            "mock/mock_view/panel/render/table_list.rs",
-            include_str!("../../mock/src/mock_view/panel/render/table_list.rs"),
+            "mock/mock_view/panel/view/form.rs",
+            include_str!("../../mock/src/mock_view/panel/view/form.rs"),
         ),
         (
-            "mock/mock_view/panel/render/toolbar.rs",
-            include_str!("../../mock/src/mock_view/panel/render/toolbar.rs"),
+            "mock/mock_view/panel/view/history.rs",
+            include_str!("../../mock/src/mock_view/panel/view/history.rs"),
+        ),
+        (
+            "mock/mock_view/panel/view/mod.rs",
+            include_str!("../../mock/src/mock_view/panel/view/mod.rs"),
+        ),
+        (
+            "mock/mock_view/panel/view/scenes.rs",
+            include_str!("../../mock/src/mock_view/panel/view/scenes.rs"),
+        ),
+        (
+            "mock/mock_view/panel/view/toolbar.rs",
+            include_str!("../../mock/src/mock_view/panel/view/toolbar.rs"),
+        ),
+        (
+            "mock/mock_view/panel/view/workset.rs",
+            include_str!("../../mock/src/mock_view/panel/view/workset.rs"),
         ),
     ];
 
@@ -934,57 +953,76 @@ fn ui_sources_have_no_raw_color_literals() {
             "mock/mock_view/pure.rs",
             include_str!("../../mock/src/mock_view/pure.rs"),
         ),
+        // 面板渲染 2026-12 改版：原 `panel/render/`（12 个文件）已平铺回 `panel/`
+        // 并把四区渲染收进 `panel/view/`。清单按新结构逐个点名——
+        // 旧的 `panel/render/*` 路径会让 `include_str!` 直接编不过，漏登新文件又会让契约静默失效。
         (
             "mock/mock_view/panel/mod.rs",
             include_str!("../../mock/src/mock_view/panel/mod.rs"),
         ),
         (
-            "mock/mock_view/panel/render/actions.rs",
-            include_str!("../../mock/src/mock_view/panel/render/actions.rs"),
+            "mock/mock_view/panel/actions.rs",
+            include_str!("../../mock/src/mock_view/panel/actions.rs"),
         ),
         (
-            "mock/mock_view/panel/render/columns.rs",
-            include_str!("../../mock/src/mock_view/panel/render/columns.rs"),
+            "mock/mock_view/panel/columns.rs",
+            include_str!("../../mock/src/mock_view/panel/columns.rs"),
         ),
         (
-            "mock/mock_view/panel/render/dialogs.rs",
-            include_str!("../../mock/src/mock_view/panel/render/dialogs.rs"),
+            "mock/mock_view/panel/dialogs.rs",
+            include_str!("../../mock/src/mock_view/panel/dialogs.rs"),
         ),
         (
-            "mock/mock_view/panel/render/folds.rs",
-            include_str!("../../mock/src/mock_view/panel/render/folds.rs"),
+            "mock/mock_view/panel/history.rs",
+            include_str!("../../mock/src/mock_view/panel/history.rs"),
         ),
         (
-            "mock/mock_view/panel/render/form.rs",
-            include_str!("../../mock/src/mock_view/panel/render/form.rs"),
+            "mock/mock_view/panel/jobs.rs",
+            include_str!("../../mock/src/mock_view/panel/jobs.rs"),
         ),
         (
-            "mock/mock_view/panel/render/header.rs",
-            include_str!("../../mock/src/mock_view/panel/render/header.rs"),
+            "mock/mock_view/panel/preview.rs",
+            include_str!("../../mock/src/mock_view/panel/preview.rs"),
         ),
         (
-            "mock/mock_view/panel/render/history.rs",
-            include_str!("../../mock/src/mock_view/panel/render/history.rs"),
+            "mock/mock_view/panel/scenes.rs",
+            include_str!("../../mock/src/mock_view/panel/scenes.rs"),
         ),
         (
-            "mock/mock_view/panel/render/mod.rs",
-            include_str!("../../mock/src/mock_view/panel/render/mod.rs"),
+            "mock/mock_view/panel/sinks.rs",
+            include_str!("../../mock/src/mock_view/panel/sinks.rs"),
         ),
         (
-            "mock/mock_view/panel/render/sinks.rs",
-            include_str!("../../mock/src/mock_view/panel/render/sinks.rs"),
+            "mock/mock_view/panel/store.rs",
+            include_str!("../../mock/src/mock_view/panel/store.rs"),
         ),
         (
-            "mock/mock_view/panel/render/status.rs",
-            include_str!("../../mock/src/mock_view/panel/render/status.rs"),
+            "mock/mock_view/panel/view/central.rs",
+            include_str!("../../mock/src/mock_view/panel/view/central.rs"),
         ),
         (
-            "mock/mock_view/panel/render/table_list.rs",
-            include_str!("../../mock/src/mock_view/panel/render/table_list.rs"),
+            "mock/mock_view/panel/view/form.rs",
+            include_str!("../../mock/src/mock_view/panel/view/form.rs"),
         ),
         (
-            "mock/mock_view/panel/render/toolbar.rs",
-            include_str!("../../mock/src/mock_view/panel/render/toolbar.rs"),
+            "mock/mock_view/panel/view/history.rs",
+            include_str!("../../mock/src/mock_view/panel/view/history.rs"),
+        ),
+        (
+            "mock/mock_view/panel/view/mod.rs",
+            include_str!("../../mock/src/mock_view/panel/view/mod.rs"),
+        ),
+        (
+            "mock/mock_view/panel/view/scenes.rs",
+            include_str!("../../mock/src/mock_view/panel/view/scenes.rs"),
+        ),
+        (
+            "mock/mock_view/panel/view/toolbar.rs",
+            include_str!("../../mock/src/mock_view/panel/view/toolbar.rs"),
+        ),
+        (
+            "mock/mock_view/panel/view/workset.rs",
+            include_str!("../../mock/src/mock_view/panel/view/workset.rs"),
         ),
     ];
 
@@ -1063,19 +1101,23 @@ fn every_panel_module_is_registered_in_the_manifests() {
         "mock/mock_view/job.rs",
         "mock/mock_view/pure.rs",
         "mock/mock_view/panel/mod.rs",
-        // 面板渲染已拆分为 panel/render/ 目录（12 个文件），逐个点名。
-        "mock/mock_view/panel/render/actions.rs",
-        "mock/mock_view/panel/render/columns.rs",
-        "mock/mock_view/panel/render/dialogs.rs",
-        "mock/mock_view/panel/render/folds.rs",
-        "mock/mock_view/panel/render/form.rs",
-        "mock/mock_view/panel/render/header.rs",
-        "mock/mock_view/panel/render/history.rs",
-        "mock/mock_view/panel/render/mod.rs",
-        "mock/mock_view/panel/render/sinks.rs",
-        "mock/mock_view/panel/render/status.rs",
-        "mock/mock_view/panel/render/table_list.rs",
-        "mock/mock_view/panel/render/toolbar.rs",
+        // 面板渲染 2026-12 改版：平铺回 `panel/`（9 个职责模块）+ 四区渲染 `panel/view/`（7 个），逐个点名。
+        "mock/mock_view/panel/actions.rs",
+        "mock/mock_view/panel/columns.rs",
+        "mock/mock_view/panel/dialogs.rs",
+        "mock/mock_view/panel/history.rs",
+        "mock/mock_view/panel/jobs.rs",
+        "mock/mock_view/panel/preview.rs",
+        "mock/mock_view/panel/scenes.rs",
+        "mock/mock_view/panel/sinks.rs",
+        "mock/mock_view/panel/store.rs",
+        "mock/mock_view/panel/view/central.rs",
+        "mock/mock_view/panel/view/form.rs",
+        "mock/mock_view/panel/view/history.rs",
+        "mock/mock_view/panel/view/mod.rs",
+        "mock/mock_view/panel/view/scenes.rs",
+        "mock/mock_view/panel/view/toolbar.rs",
+        "mock/mock_view/panel/view/workset.rs",
     ] {
         let quoted = format!("\"{rel}\"");
         assert!(
