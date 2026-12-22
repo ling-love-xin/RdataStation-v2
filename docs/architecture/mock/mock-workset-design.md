@@ -386,13 +386,13 @@ UI 上三者等权：同一条出口栏、同样按钮样式、无主次色。**
 | 步 | 内容 | 验收 | 风险 |
 |---|---|---|---|
 | M1 | **表携带参数**：`TemplateTable` 加 `seed: Option<u32>` / `locale: Option<Locale>`（`None` = 跟随场景）；`add_draft_to_scenario` 保留 seed/locale；生成时表级优先、场景级兜底（`table_seed` / `table_locale`）。**结构退役推迟到 M3**——`TemplateTable` 与 `MockConfig` 真正合并要等面板状态重写，否则同样的 40 处构造点要改两遍。顺带删三个恒常量死字段：`MockGenerationTask.table_alias`、`MockGenerationColumn` / `MockTemplateColumn` 的 `is_primary_key` / `is_foreign_key`（SQL 列保留，`010` 重建时消失） | ✅ 2026-12-22 完成：`cargo test -p rds-mock` 296 全绿（原 294 + 表种子/语言 2 项），`-p rds-workbench` 三个 mock 测试文件 25 全绿，两 crate 零告警 | 低 |
-| M2 | **P2 修法**：`RunTables` 带选中集合，单表生成前做「有未选中引用」的提示 | 新增窗口用例：单表 + 跨表引用 → 出确认提示；确认后按自身 generator 生成 | 低 |
-| M3 | **表 + 场景状态**：`tables` / `scenes` / `current_scene` / `scene_filter` 取代 `draft`+`configs`+`scenario`；`DetailTarget` 收敛为 `Table` | 窗口用例：场景过滤 / 多表并存 / 切 tab / 删表清边 / 改名重定向 | **中**。触及 `panel/` 与 `detail/` 大量调用点 |
+| M2 | **P2 修法**：`RunTables` 带选中集合，单表生成前做「有未选中引用」的提示。**核实后并入 M3c**：M3 之前不存在"引用指向未选中表"的状态——建引用的唯一入口在场景态（`panel/scenario.rs:583`），父表下拉只能选本场景内的表；历史重放明确清空 `dependency`（`history.rs:461`）；列编辑器没有设引用入口。所以 M2 独立做等于给一条走不到的路径写弹窗 | 见 M3c | — |
+| M3 | **表 + 场景状态**：`tables` / `scenes` / `current_scene` / `scene_filter` 取代 `draft`+`configs`+`scenario`；`DetailTarget` 收敛为 `Table`。切三刀：**M3a** 状态层替换（UI 不动，旧 296 项先保住）、**M3b** 右栏四区 + 中央四段（按原型 v10）、**M3c** 引用缺口提示 + 场景编辑弹窗（原 M2 的内容归此） | 窗口用例：场景过滤 / 多表并存 / 切 tab / 删表清边 / 改名重定向；**验收清单见 [`mock-acceptance-inventory.md`](./mock-acceptance-inventory.md)**（141 条分四档：保留 35 / 迁移 88 / 删除重写 14 / 语义变更 4） | **中**。触及 `panel/`（14 文件约 4000 行）与 `detail/`（7 文件约 2000 行）大量调用点，`mock_view/tests.rs` 6380 行随刀分档处置 |
 | M4 | **持久化**：迁移 `010_mock_scenes.sql`——**DROP 旧 4 表，重建 5 张新表**；`MockGenerationStore` 改读写新表 | 往返测试：建场景 → 建表 → 引用 → 重开项目 → 全在 | **中**。旧数据不迁移（已拍板） |
 | M5 | **模板降级为加载器**：内置 6 套模板 → 「加载成一个场景」（表若已存在则复用不重复建），`col_ref!` 的关系声明照旧转成 `ref_table/ref_column` | 用例：加载模板 → 出现 N 张表 + 关系闭合 | 中 |
 | M6 | **出口对称**：`Persist` / `Export` / `Scratchpad` 各自收成带集合的单一任务；**落库带 scene → 建 schema + `CREATE OR REPLACE`** | 用例：选 3 张 → 导出到目录 3 个 `{表名}.ext`；落库后 `"订单域".orders` 存在且重跑为覆盖而非追加 | 中 |
 
-M1 / M2 可立刻做，M3 是分水岭，M4–M6 依赖 M3。M6 的 schema 落库依赖 M4 的 `mock_scenes` 表。
+M1 已完成；M2 经核实并入 M3c（原因见上表）；M3 是分水岭，M4–M6 依赖 M3。M6 的 schema 落库依赖 M4 的 `mock_scenes` 表。
 
 > M4 的 `010` 迁移脚本形态：`DROP TABLE IF EXISTS mock_generation_columns, mock_generation_tasks, mock_template_columns, mock_user_templates;` 再 `CREATE` 新 5 表 + 补一个默认场景。不可逆——beta 期可接受，成本是旧项目的 Mock 历史与模板丢失。
 
