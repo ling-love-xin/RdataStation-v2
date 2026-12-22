@@ -102,7 +102,7 @@ fn target(value: &str, name: &str, column: usize) -> ContextTarget {
         hidden_columns: 0,
         insight: false,
         analyze: false,
-        persist: false,
+        enter_engine: false,
         table: None,
         column_filter_active: false,
         column_values: Vec::new(),
@@ -2172,7 +2172,7 @@ fn column_menu_is_the_column_level_subset() {
         hidden_columns: 0,
         insight: false,
         analyze: false,
-        persist: false,
+        enter_engine: false,
         table: None,
         column_filter_active: false,
         column_values: Vec::new(),
@@ -2223,7 +2223,7 @@ fn column_menu_ends_with_the_four_filter_commands() {
         hidden_columns: 0,
         insight: false,
         analyze: false,
-        persist: false,
+        enter_engine: false,
         // 表名猜不到（多表 join / 计算列）：四项仍应恒摆
         table: None,
         column_filter_active: false,
@@ -2366,26 +2366,26 @@ fn context_menu_shows_analyze_result_set_only_when_available() {
     assert!(!analyze_item.separator_before);
 
     // 【结果集持久化】同一份结果的第二个去向：`persist` 才摆，文案带行数
-    assert!(!items.iter().any(|i| i.label.contains("升级为资产")));
-    t.persist = true;
+    assert!(!items.iter().any(|i| i.label.contains("进入分析引擎")));
+    t.enter_engine = true;
     let items = context_menu_items(&t);
     let persist_item = items
         .iter()
-        .find(|i| i.label.contains("升级为资产"))
+        .find(|i| i.label.contains("进入分析引擎"))
         .expect("有入口时要摆这一项");
-    assert_eq!(persist_item.label, "升级为资产（2 行）");
+    assert_eq!(persist_item.label, "进入分析引擎…（2 行）");
     assert!(matches!(
         persist_item.action,
-        ContextAction::PersistResultSet
+        ContextAction::EnterEngine
     ));
 
     // 列头 / 清单菜单只做列级动作：整表入口不出现在这两处
     let head = column_menu_items(&t);
     assert!(!head.iter().any(|i| i.label.contains("分析这份结果集")));
-    assert!(!head.iter().any(|i| i.label.contains("升级为资产")));
+    assert!(!head.iter().any(|i| i.label.contains("进入分析引擎")));
     let browser = column_browser_menu_items(&t);
     assert!(!browser.iter().any(|i| i.label.contains("分析这份结果集")));
-    assert!(!browser.iter().any(|i| i.label.contains("升级为资产")));
+    assert!(!browser.iter().any(|i| i.label.contains("进入分析引擎")));
 }
 
 /// 清单菜单动作归属：本地动作直接映射到对应 `ContextAction`，列号不串位。
@@ -2429,7 +2429,7 @@ fn column_menu_shows_conditional_items() {
         hidden_columns: 2,
         insight: true,
         analyze: false,
-        persist: false,
+        enter_engine: false,
         table: Some("t_user".to_string()),
         column_filter_active: false,
         column_values: Vec::new(),
@@ -2521,7 +2521,7 @@ fn column_menu_lists_distinct_values_and_clear_only_when_active() {
         hidden_columns: 0,
         insight: false,
         analyze: false,
-        persist: false,
+        enter_engine: false,
         table: None,
         column_filter_active: false,
         column_values: vec![
@@ -5517,7 +5517,7 @@ fn selection_stat_menu_items_flag_current_state_and_flip_on_click() {
 #[test]
 fn selection_stats_sit_at_the_context_menu_tail_and_not_in_column_menus() {
     let mut target = target_with_table("1", "id", 0);
-    target.persist = true;
+    target.enter_engine = true;
     let items = context_menu_items(&target);
     let tail: Vec<&str> = items[items.len() - 4..]
         .iter()
@@ -5536,7 +5536,7 @@ fn selection_stats_sit_at_the_context_menu_tail_and_not_in_column_menus() {
     // 持久化项仍在这四项之前（layout 段是右键最后一段，不是插在中间）
     let persist_at = items
         .iter()
-        .position(|i| matches!(i.action, ContextAction::PersistResultSet))
+        .position(|i| matches!(i.action, ContextAction::EnterEngine))
         .expect("可持久化落点应摆持久化项");
     assert!(persist_at < items.len() - 4);
 
@@ -5697,7 +5697,7 @@ fn layout_presentation_menu_items_follow_dbeaver_order() {
 #[test]
 fn context_menu_puts_layout_group_before_selection_stats() {
     let mut probe = target_with_table("1", "id", 0);
-    probe.persist = true;
+    probe.enter_engine = true;
     let items = context_menu_items(&probe);
     let tail: Vec<&str> = items[items.len() - 8..]
         .iter()
@@ -5724,7 +5724,7 @@ fn context_menu_puts_layout_group_before_selection_stats() {
     // 持久化项在这八项之前
     let persist_at = items
         .iter()
-        .position(|i| matches!(i.action, ContextAction::PersistResultSet))
+        .position(|i| matches!(i.action, ContextAction::EnterEngine))
         .expect("可持久化落点应摆持久化项");
     assert!(persist_at < items.len() - 8);
 

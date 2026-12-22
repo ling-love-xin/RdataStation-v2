@@ -320,6 +320,34 @@ fn materialize(request: &AnalysisRequest) -> Result<String, String> {
     .map_err(message)
 }
 
+/// 【进入分析引擎】临时档的**前置建表**：把这份结果灌成一张系统命名的 `rds_tmp` 表。
+///
+/// 为什么先建一张系统命名的：用户在窗口里确认名字之前，表就已经落好了（Arrow 直灌），
+/// 确认后只需 `ALTER TABLE … RENAME`（见 `engine_table_dialog`），不重搬一次数据。
+///
+/// 表名走引擎的 `Query` 档生成器（无前缀、带时间戳与随机尾）：它是**过渡名**，
+/// 落地即换成用户那个名字，不该出现在面板上，也不该和用户表撞名。
+pub fn staging_table_name(label: &str) -> String {
+    engine::duckdb::generate_unique_name(
+        engine::duckdb::TempTableSource::Query,
+        if label.trim().is_empty() { "结果集" } else { label },
+    )
+}
+
+/// 把请求里的行灌进 `rds_tmp.<name>`（用户命名；撞名覆盖）。
+pub fn materialize_named(request: &AnalysisRequest, name: &str) -> Result<(), String> {
+    let rows = typed_rows(request);
+    engine::analysis::result_set::materialize_cells_named(
+        &request.columns,
+        &request.column_types,
+        &rows,
+        name,
+        "editor-engine",
+    )
+    .map(|_| ())
+    .map_err(message)
+}
+
 /// 桥接行 → typed `CellValue`（**Arrow 直灌的输入**，类型保真）。
 ///
 /// 只做一件事：把「位图说空」的格换成 `CellValue::Null`。位图缺格（`Unknown` / 形状不齐）时由

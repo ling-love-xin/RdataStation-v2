@@ -243,9 +243,13 @@ pub enum ResultRequest {
     /// 批量撤销待提交变更
     RollbackPending,
     /// 分析菜单项（对已抓行跑聚合 SQL）
-    Analysis { sql: String },
-    /// 分析菜单「自定义」项（弹输入框，模板预填）
+    Analysis { sql: String },    /// 分析菜单「自定义」项（弹输入框，模板预填）
     AnalysisCustom,
+    /// 【进入分析引擎】结果区右键「进入分析引擎…」：宿主开窗——表名 + 注释 + 两档去处
+    /// （临时表 `rds_tmp` / 持久表 `analytics.main`）。
+    ///
+    /// 为什么要入队：开窗要 `&mut Window`，而菜单点击只拿得到 `&mut App`（同 [`Self::Analysis`]）。
+    EnterEngine,
     /// 复制当前结果（TSV）
     CopyTsv,
     /// 复制来源 SQL（工具栏最左侧 SQL 预览点击）

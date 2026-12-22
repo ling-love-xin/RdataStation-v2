@@ -158,9 +158,10 @@ pub enum ContextAction {
     /// 【结果集二次分析】整份结果集进洞察（右侧面板）：宿主先物化成一张本地结果集表再取样。
     /// 与 `InsightColumn` 的区别是**范围**：那个只看一列，这个看整张表。
     AnalyzeResultSet,
-    /// 【结果集持久化】把整份结果落成**项目分析库的正式表**（`res_<描述>_<时间戳>`）。
-    /// 与 `AnalyzeResultSet` 同一份输入（已物化的临时表），差别是去向：临时 → 持久。
-    PersistResultSet,
+    /// 【进入分析引擎】把整份结果送进分析引擎：宿主开窗收「表名 + 注释」，
+    /// 再由用户选临时表（`rds_tmp`）还是持久表（`analytics.main`）。
+    /// 与 `AnalyzeResultSet` 的区别是**去向**：那个是洞察取样，这个是让结果能被写 SQL 复用。
+    EnterEngine,
     /// 【筛选】此列按给定值过滤（**本地列级筛选**，不动源库——与「按值筛选」的
     /// 全局词不同：它限定在这一个数据列上）
     FilterColumnValue { column: usize, value: String },
@@ -295,8 +296,8 @@ pub struct ContextTarget {
     /// 与 `insight` 分开：`insight` 是「能取一列的样本」（还要求绑定连接），
     /// 这个是「能把整份结果物化成临时表再分析」——不绑定连接的本地结果同样可以。
     pub analyze: bool,
-    /// 【结果集持久化】这份结果能不能落成项目表（宿主接了钩子 + 有行 + 已打开项目）
-    pub persist: bool,
+    /// 【进入分析引擎】这份结果能不能送进分析引擎（宿主装了入口 + 有行）
+    pub enter_engine: bool,
     /// 【A9】这份结果的来源表名（面板从结果 SQL 猜好传来；`None` = 猜不到
     /// →「复制整行为 INSERT」不摆——宁可没有也不给一条插错表的语句）
     pub table: Option<String>,
@@ -618,12 +619,12 @@ pub fn context_menu_items(target: &ContextTarget) -> Vec<ContextMenuItem> {
             disabled: false,
         });
     }
-    // 【结果集持久化】同一份结果的另一个去向（临时 → 持久），紧跟「分析」。
-    // 文案用产品口径「升级为资产」：这一步不只是落一张表，还会登记成只读资产（带版本）。
-    if target.persist {
+    // 【进入分析引擎】同一份结果的第二个去向：结果 → 能被 SQL 复用的表。
+    // 文案就是窗口名（用户口径：叫「进入分析引擎」，不叫落表 / 不叫升级资产）。
+    if target.enter_engine {
         items.push(ContextMenuItem {
-            label: format!("升级为资产（{} 行）", target.rows),
-            action: ContextAction::PersistResultSet,
+            label: format!("进入分析引擎…（{} 行）", target.rows),
+            action: ContextAction::EnterEngine,
             separator_before: false,
             disabled: false,
         });
@@ -1127,8 +1128,8 @@ pub(crate) fn context_menu(
         insight: insight_available,
         // 【结果集二次分析】整表入口独立判定（钩子在 + 有行；不要求绑定连接）
         analyze: delegate.analyze_result_set_available(),
-        // 【结果集持久化】同理，另要求宿主接了持久化出口（未打开项目时宿主不接）
-        persist: delegate.persist_result_set_available(),
+        // 【进入分析引擎】独立判定（宿主装了入口 + 有行；不要求绑定连接）
+        enter_engine: delegate.enter_engine_available(),
         // 【A9】表名给菜单（猜不到 = None → 不摆 INSERT 项）
         table: delegate.result_table.clone(),
         // 右键菜单不摆列级筛选段（右键的「按值筛选」是全局词）：两字段留空
@@ -1271,13 +1272,13 @@ pub(crate) fn context_menu(
                     );
                 }
             }
-            ContextAction::PersistResultSet => {
-                // 同上：宿主没接持久化出口（未打开项目等情况）就不摆这一项
-                if let Some(hook) = delegate.on_persist_result_set.clone() {
-                    menu = shade(menu, item.disabled, 
-                        PopupMenuItem::new(item.label)
-                            .on_click(move |_, _window, app| hook(app)),
-                    );
+            ContextAction::EnterEngine => {
+                // 开窗要 `&mut Window`（菜单点击只拿得到 `&mut App`）：入队，宿主在
+                // `render` 的排空里带着窗口处理——与分析那几项同一条路。
+                if let Some(queue) = delegate.action_queue.clone() {
+                    menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
+                        move |_, _window, app| queue.request(ResultRequest::EnterEngine, app),
+                    ));
                 }
             }
             ContextAction::InsightColumn { column } => {

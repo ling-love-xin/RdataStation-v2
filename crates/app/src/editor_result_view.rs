@@ -301,6 +301,9 @@ pub struct EditorResultHost {
     /// 导航定位口（M7-3-4b-2b-2）：引用页「打开目标对象」把目标表交给工作台 `request_reveal`。
     /// `None` = 未装配 → 如实报「未接入导航定位」。
     pub(crate) reveal_object: Option<workbench::editor_seam::RevealObjectPort>,
+    /// 「进入分析引擎」口（结果集右键）：工作台开窗收表名 / 注释，两档去处（临时 / 持久）。
+    /// `None` = 未装配 → 菜单项不出现，宿主如实报「未接进入口」。
+    pub(crate) engine_table: Option<workbench::editor_seam::EngineTablePort>,
     /// 【取数在途】哪些文档正有一份取数（`FetchMore` / `FetchAll`）在跑——**取数的唯一在途真相**。
     ///
     /// 为什么是集合而不是一个 bool：宿主服务「当前活动文档」，但执行是异步的，
@@ -638,6 +641,7 @@ impl EditorResultHost {
             export_path: None,
             export_dir: None,
             reveal_object: None,
+            engine_table: None,
             fetching: Rc::new(RefCell::new(HashSet::new())),
             analysis_task: None,
             analysis_pause: None,
@@ -695,8 +699,7 @@ impl EditorResultHost {
         self
     }
 
-    /// 装导出选目录口（K5d-3）：分区 / 多文件导出的文件夹选择，与选路径口分开装。
-    ///
+    /// 装导出选目录口（K5d-3）：分区 / 多文件导出的文件夹选择，与选路径口分开装。    ///
     /// 单独一个方法而不是塞进 `with_result_io`：两支对话框的使用频次差很多（单文件是常态），
     /// 目录口可以晚装配 / 不装配，缺了只影响目录形态，不该连累普通导出。
     pub fn with_export_dir(
@@ -704,6 +707,16 @@ impl EditorResultHost {
         export_dir: Option<workbench::editor_seam::ExportDirPort>,
     ) -> Self {
         self.export_dir = export_dir;
+        self
+    }
+
+    /// 装「进入分析引擎」口（结果集右键）：窗口归工作台（表源登记与面板刷新都在那一侧），
+    /// 宿主只把「已建好的 `rds_tmp` 表 + 配方」递上去。缺装配 → 菜单项不摆。
+    pub fn with_engine_table(
+        mut self,
+        engine_table: Option<workbench::editor_seam::EngineTablePort>,
+    ) -> Self {
+        self.engine_table = engine_table;
         self
     }
 
@@ -873,6 +886,12 @@ impl EditorResultHost {
             .update(cx, |view, view_cx| view.set_has_result(has_result, view_cx));
         // 结果变化（替换 / 追加 / 选中切换）后，对比栏网格跟着同步（旧宿主同口径）。
         self.sync_compare_grid(cx);
+        // 【进入分析引擎】入口的开关跟着端口走：端口在本宿主构造后才接上（装配时序），
+        // 所以每次重投影顺手推一位，网格右键菜单不多留一条点了只报错的项。
+        let engine_ready = self.engine_table.is_some();
+        self.main_grid.update(cx, |state, _cx| {
+            state.delegate_mut().set_enter_engine_ready(engine_ready);
+        });
         cx.notify();
     }
 

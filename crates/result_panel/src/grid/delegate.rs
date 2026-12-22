@@ -111,11 +111,6 @@ pub type InsightColumnHook = Rc<dyn Fn(&str, &mut App)>;
 /// 把 10 万行再拷一遍去传参。宿主自己按当前活动结果物化 → 送洞察。
 pub type AnalyzeResultSetHook = Rc<dyn Fn(&mut App)>;
 
-/// 【结果集持久化】「持久化为项目表」的钩子（与 [`AnalyzeResultSetHook`] 同形）。
-///
-/// 同一条理由不带参数：整份结果的真值在结果条目里，网格不复制行数据去传参。
-pub type PersistResultSetHook = Rc<dyn Fn(&mut App)>;
-
 /// 【遗留 #7】「查看完整值」的钩子（面板注入）：值 / 列名 / 数据列下标 / 视图行。
 /// 弹层是宿主的事（对话框生命周期归宿主），网格只负责发意图。
 pub type PreviewValueHook = Rc<dyn Fn(String, String, usize, usize, &mut App)>;
@@ -314,8 +309,8 @@ pub struct ResultGridDelegate {
     pub(crate) on_insight_column: Option<InsightColumnHook>,
     /// 【结果集二次分析】「分析此结果集」的钩子（宿主接端口时面板才注入）
     pub(crate) on_analyze_result_set: Option<AnalyzeResultSetHook>,
-    /// 【结果集持久化】「持久化为项目表」的钩子（宿主接了持久化出口时才注入）
-    pub(crate) on_persist_result_set: Option<PersistResultSetHook>,
+    /// 【进入分析引擎】宿主装好了入口没（窗口那一头归宿主；本档只记一个开关）
+    pub(crate) enter_engine_ready: bool,
     /// 【遗留 #7】「查看完整值」的钩子（面板注入）
     /// 【遗留 #7】「查看完整值」的钩子（面板注入）：值 / 列名 / 数据列下标 / 视图行
     pub(crate) on_preview_value: Option<PreviewValueHook>,
@@ -1732,22 +1727,20 @@ impl ResultGridDelegate {
         self.on_analyze_result_set.is_some() && self.view_len() > 0
     }
 
-    /// 【结果集持久化】注入「持久化为项目表」钩子（宿主接了持久化出口时面板构造一次）
-    pub fn set_persist_result_set_hook(&mut self, hook: PersistResultSetHook) {
-        self.on_persist_result_set = Some(hook);
-    }
-
-    /// 【结果集持久化】入口现在该不该出现：钩子在 + 视图里有行。
+    /// 【进入分析引擎】宿主装配好了入口（窗口归宿主：临时表 / 持久表两档都在那一头）。
     ///
-    /// 与「分析此结果集」同一判据；「有没有打开项目」由宿主决定接不接钩子
-    /// （未打开项目时宿主播不了，就不该给一个点了只报错的入口）。
-    pub fn persist_result_set_available(&self) -> bool {
-        self.on_persist_result_set.is_some() && self.view_len() > 0
+    /// 为什么不用钩子：开窗要 `&mut Window`，而右键菜单点击只拿得到 `&mut App`。
+    /// 所以这一项走**请求队列**（`ResultRequest::EnterEngine`），宿主在 `render` 的
+    /// 排空里带着窗口处理——与「分析」那几项同一条路。
+    pub fn set_enter_engine_ready(&mut self, ready: bool) {
+        self.enter_engine_ready = ready;
     }
 
-    /// 【结果集持久化】测试用：钩子装上了吗
-    pub fn has_persist_result_set_hook(&self) -> bool {
-        self.on_persist_result_set.is_some()
+    /// 【进入分析引擎】入口现在该不该出现：宿主装了口 + 视图里有行。
+    ///
+    /// 「有没有打开项目」由宿主决定：没项目就报「未接进入口」，不给一个点了只报错的入口。
+    pub fn enter_engine_available(&self) -> bool {
+        self.enter_engine_ready && self.view_len() > 0
     }
 
     /// 【B14】注入「排序下发」钩子（面板构造时一次）

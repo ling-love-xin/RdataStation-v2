@@ -109,6 +109,7 @@ pub fn install(shared: &Shared, process_timeout_ms: u64) -> Result<(), String> {
         shared.export_path_slot.clone(),
         shared.export_dir_slot.clone(),
         shared.reveal_object_slot.clone(),
+        shared.engine_table_slot.clone(),
     );
     // 结果集样式重应用口（M7 F-1）：设置页改了结果集偏好 → 工作台 `on_settings_changed`
     // 调这个口，由本网关把改动重灌到所有**已打开**的结果区宿主（`ResultStylePort` 无

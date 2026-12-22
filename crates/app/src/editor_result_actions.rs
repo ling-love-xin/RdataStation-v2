@@ -999,6 +999,10 @@ impl EditorResultHost {
                 self.run_analysis(sql, cx);
                 None
             }
+            ResultRequest::EnterEngine => {
+                self.open_enter_engine(window, cx);
+                None
+            }
 
             // ---------- 执行类：交回（3-4b-2b / 3-5）----------
             // Refresh / FetchMore / FetchAll / CountRows /
@@ -1164,6 +1168,86 @@ impl EditorResultHost {
                     ),
             )
         });
+    }
+
+    /// 【进入分析引擎】把当前结果送进工作台那个窗口（表名 + 注释 + 临时 / 持久两档）。
+    ///
+    /// 分工（用户口径 2026-12-23）：窗口与两档去处都在工作台（表源登记在项目库里、落地后
+    /// 要刷数据对象面板）；宿主只做**前置一步**——把这份结果灌成一张 `rds_tmp` 表，
+    /// 交给窗口去改名。数据不过第二次 Rust：直灌就是这一份行。
+    ///
+    /// 源库档还没取完时**拒绝**：落一张只含已取段的表会让人以为拿到了全量。
+    fn open_enter_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(port) = self.engine_table.clone() else {
+            self.panel.update(cx, |panel, cx| {
+                panel.set_notice(Some("未接入「进入分析引擎」入口".to_string()), cx)
+            });
+            return;
+        };
+        let document = self.document(cx);
+        let prepared: Result<(result_panel::analysis::AnalysisRequest, String, Option<String>), String> = {
+            let store = self.store.borrow();
+            let Some(entry) = store.active(&document) else {
+                self.panel.update(cx, |panel, cx| {
+                    panel.set_notice(Some("没有可送进分析引擎的结果".to_string()), cx)
+                });
+                return;
+            };
+            if !entry.has_grid() || entry.failed() {
+                Err("这份结果没有可取的行".to_string())
+            } else if entry.has_more && entry.channel == ExecChannel::Source {
+                Err("这份结果还没取完：先「取全部」再进入分析引擎（否则落的只是一段）".to_string())
+            } else {
+                let index = store.store().active_index(&document).unwrap_or(0);
+                result_panel::analysis::request_for(
+                    entry,
+                    entry.sql.clone(),
+                    None,
+                    shared::StoragePref::Auto,
+                    index,
+                )
+                .map(|request| (request, entry.sql.clone(), entry.title.clone()))
+                .map_err(|error| format!("读取结果集失败：{error}"))
+            }
+        };
+        let (request, sql, title) = match prepared {
+            Ok(prepared) => prepared,
+            Err(reason) => {
+                self.panel
+                    .update(cx, |panel, cx| panel.set_notice(Some(reason), cx));
+                return;
+            }
+        };
+        // 默认名：结果集标题；没有标题就按槽位序号（与导出建议名同一条回退）
+        let label = {
+            let index = self
+                .store
+                .borrow()
+                .store()
+                .active_index(&document)
+                .unwrap_or(0);
+            title.unwrap_or_else(|| format!("结果集{}", index + 1))
+        };
+        let staging = crate::editor_result_analysis::staging_table_name(&label);
+        if let Err(reason) = crate::editor_result_analysis::materialize_named(&request, &staging) {
+            self.panel.update(cx, |panel, cx| {
+                panel.set_notice(Some(format!("灌入本地表失败：{reason}")), cx)
+            });
+            return;
+        }
+        port(
+            workbench::components::engine_table_dialog::EngineTableAsk {
+                label,
+                kind: engine::persistence::analysis_table_sources::TableSourceKind::Result,
+                formula: sql,
+                seed: workbench::components::engine_table_dialog::EngineTableSeed::Table {
+                    table: staging,
+                    consume: true,
+                },
+            },
+            window,
+            cx,
+        );
     }
 
     /// 【M7 刀 10】跑一条分析 SQL：物化当前结果 → 进程内 DuckDB 执行 → 后台回来落新集。
