@@ -531,7 +531,7 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 
 | # | 问题 | 要解决什么 | 现状（代码） | 处理 | 状态 |
 |---|---|---|---|---|---|
-| S9 | `rds_tmp` 的"全量" | 取全量要能跑很久而不卡编辑器：可看进度、可取消、失败时已抓的行不动 | 口径已定"全量 = 源库那条 SQL 的全部行"（§7 #7）。**任务层已存在**（`shared/src/task.rs`，D11 那套：`TaskHandle` / `TaskState` / `TaskProgress` / `CancelToken` / `AwaitInput`，`persist_jobs` 与 insight 取样已接），**本项目侧未接**：`run_analysis`（`editor_result_actions.rs`）走 `background_executor` + `detach`，没有句柄、没有阶段、没有取消 | **分三刀，都接既有任务层，不另起一套**：①**S9a ✅ 2026-12-22**——`editor_result_analysis::run` 收 `&TaskHandle`，两阶段「桥接 / 执行」各写 `Running`，收尾 `Done` / `Cancelled` / `Failed`；`EditorResultHost.analysis_task` 挂句柄（一宿主一条，新发起先取消旧的），`cancel_analysis()` 提供取消入口，取消文案与失败分开；②**S9c-1 ✅ 2026-12-22**——源库分段全量取数收敛为引擎唯一实现 `analysis::source_fetch::fetch_source_segments`（源库 SQL 原样跑、段间 `absorb`、撞预算三出口、取消逐段检查、`truncated` 是事实），insight 取样改为调用它（**不再有第二份取数循环**，D10）；③**S9c-2 待做**——app 分析入口在源库档 `has_more` 时接这条原语：全量取数 → 灌 `rds_tmp` → 跑分析 SQL，独立任务、可看进度、可取消 | 已拍板；S9a / S9c-1 已落地 |
+| S9 | `rds_tmp` 的"全量" | 取全量要能跑很久而不卡编辑器：可看进度、可取消、失败时已抓的行不动 | 口径已定"全量 = 源库那条 SQL 的全部行"（§7 #7）。**任务层已存在**（`shared/src/task.rs`，D11 那套：`TaskHandle` / `TaskState` / `TaskProgress` / `CancelToken` / `AwaitInput`，`persist_jobs` 与 insight 取样已接），**本项目侧未接**：`run_analysis`（`editor_result_actions.rs`）走 `background_executor` + `detach`，没有句柄、没有阶段、没有取消 | **分四刀，都接既有任务层，不另起一套**：①**S9a ✅ 2026-12-22**——`editor_result_analysis::run` 收 `&TaskHandle`，两阶段「桥接 / 执行」各写 `Running`，收尾 `Done` / `Cancelled` / `Failed`；`EditorResultHost.analysis_task` 挂句柄（一宿主一条，新发起先取消旧的），`cancel_analysis()` 提供取消入口，取消文案与失败分开；②**S9c-1 ✅ 2026-12-22**——源库分段全量取数收敛为引擎唯一实现 `analysis::source_fetch::fetch_source_segments`（源库 SQL 原样跑、段间 `absorb`、撞预算三出口、取消逐段检查、`truncated` 是事实），insight 取样改为调用它（**不再有第二份取数循环**，D10）；③**S9c-2a ✅ 2026-12-22**——app 分析入口接上这条原语：点「分析 ▾」时若活动结果是源库档且 `has_more`，先弹「分析范围」二选一（**只用已抓 N 行**（默认、现状不变）/ **取全量再分析**）；选全量走 `run_source_full`（取数 → 灌表 → 执行三阶段，全在专用 `rds-analysis-rt` 上跑，经 `run_source_full_blocking` 与 UI 线程解耦），Arrow 批整批直灌、行式载荷回退 JSON 打型；④**S9c-2b 待做**——传输预算（用户设置里的 50 MB）+ 撞预算时「继续拉完 / 就到这里 / 取消」三出口暂停卡（本刀 2a 故意把预算设成 `u64::MAX`：只受引擎 100 万行硬上限约束，撞到如实报"没取全"，因为现在传预算会 `ask` 而界面还没有回答入口，等于把任务卡死） | 已拍板；S9a / S9c-1 / S9c-2a 已落地，仅剩 2b 的暂停卡 |
 | S9b | 分析档白搬 | 加速 / 联邦结果不该"回 Rust 显示"再"桥接回 DuckDB"走两趟 | 已修（K10c）：分析 SQL 直接 `CREATE TABLE … AS`（`AnalysisSession::run_into_temp_table`），回执只带表名 / 列 / 行数，结果集 `adopt` 表名（`result_set::create_from_sql` + `editor_ports::sql::spilled_table`） | ✅ 已落地 |
 
 ### 9.4 表现层（S10）
@@ -546,7 +546,7 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 2. **K10a + S5（S4 + 估算）**——同一处代码，一起改；✅ 2026-12-22 已落地；
 3. **K10b / K10c（S8 / S9b）**——分析桥接保真与零搬运，同一批；✅ 2026-12-22 已落地；S8b（落表侧同口径预检）同日补刀完成；
 4. ~~**S6 → S7**——先有字节预算，再放宽份数；~~ **S6 已作废（不做全局字节预算）**，S7 直接落地：20 份 + 提醒，一份都不删；✅ 2026-12-22；
-5. **S9 任务化**——依赖前面口径稳定（S10 已落地：✅ 2026-12-22，标题栏只剩源库 / 分析）。接 `shared/src/task.rs` 既有任务层：**S9a 已落地**（`run_analysis` 挂句柄 + 两阶段 + 取消，✅ 2026-12-22）；**S9c-1 已落地**（源库分段全量取数收敛到 `engine::analysis::source_fetch`，insight 取样改为调用它，✅ 2026-12-22）；**S9c-2 是最后一刀**（app 分析入口接这条原语：源库档全量 = 源库 SQL 全部行）。
+5. **S9 任务化**——依赖前面口径稳定（S10 已落地：✅ 2026-12-22，标题栏只剩源库 / 分析）。接 `shared/src/task.rs` 既有任务层：**S9a 已落地**（`run_analysis` 挂句柄 + 两阶段 + 取消，✅ 2026-12-22）；**S9c-1 已落地**（源库分段全量取数收敛到 `engine::analysis::source_fetch`，insight 取样改为调用它，✅ 2026-12-22）；**S9c-2a 已落地**（源库档 `has_more` → 「已抓 N 行 / 取全量」二选一 → 全量三阶段任务，✅ 2026-12-22）；**S9c-2b 是最后一刀**（50 MB 传输预算 + 三出口暂停卡）。
 
 ### 9.6 本组之外的欠账（不在本节展开）
 

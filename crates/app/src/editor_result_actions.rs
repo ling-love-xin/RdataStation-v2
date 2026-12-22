@@ -28,6 +28,21 @@ use crate::editor_result_analysis::AnalysisOutcome;
 use crate::editor_result_exec::PanelWrite;
 use crate::editor_result_view::EditorResultHost;
 
+/// 【S9c】「取全量再分析」需要的现场（源库档 + 还有未取行时才有）。
+///
+/// 全部从**当前活动那份结果**上取，不另选：分析对象就是它（与既有分析入口同口径）。
+#[derive(Debug, Clone)]
+struct FullOffer {
+    /// 已抓到的行数（询问框文案「只用已抓 N 行」用）
+    rows: usize,
+    /// 源库连接 id
+    conn: String,
+    /// 源库那条 SQL（结果集实际执行的那条，含已下发的筛选 / 排序）
+    sql: String,
+    /// 展示用来源（进度文案里认得出是哪份结果）
+    label: String,
+}
+
 impl EditorResultHost {
     /// 逐条分派；返回**未落地**的请求（执行类，见文件头）。
     ///
@@ -1114,7 +1129,12 @@ impl EditorResultHost {
                     move |_, window, cx| {
                         let sql = input.read(cx).value().to_string();
                         window.close_dialog(cx);
-                        host.update(cx, |host, cx| host.run_analysis(sql, cx));
+                        // 【S9c】源库档且还有没取回的行：先问一句「已抓 N 行 / 取全量」，
+                        // 默认「已抓」（现状行为、快）；选全量才起任务重跑源库。
+                        match host.read(cx).full_offer(cx) {
+                            Some(offer) => open_full_offer_dialog(&host, offer, sql, window, cx),
+                            None => host.update(cx, |host, cx| host.run_analysis(sql, cx)),
+                        }
                     }
                 });
             dialog.title(result_panel::analysis::CUSTOM_TITLE).child(
@@ -1204,7 +1224,82 @@ impl EditorResultHost {
             let outcome = executor
                 .spawn(async move { crate::editor_result_analysis::run(&request, &task) })
                 .await;
-            let _ = this.update(cx, |host, cx| host.analysis_done(document, sql, outcome, cx));
+            let _ = this.update(cx, |host, cx| host.analysis_done(document, sql, outcome, false, cx));
+        })
+        .detach();
+    }
+
+    /// 【S9c】当前活动结果是否「源库档 + 还有未取回的行 + 有连接」。
+    ///
+    /// 只有这种现场才值得问「要不要取全量」：分析档的临时表就在本地，`has_more` 无意义；
+    /// 已取完的结果再问一遍只是骚扰。
+    fn full_offer(&self, cx: &App) -> Option<FullOffer> {
+        let document = self.document(cx);
+        let store = self.store.borrow();
+        let entry = store.active(&document)?;
+        if !entry.has_more
+            || entry.channel != ExecChannel::Source
+            || !entry.has_grid()
+            || entry.failed()
+        {
+            return None;
+        }
+        let index = store.store().active_index(&document).unwrap_or(0);
+        Some(FullOffer {
+            rows: entry.row_count(),
+            conn: entry.connection.clone()?,
+            sql: entry.sql.clone(),
+            label: entry
+                .title
+                .clone()
+                .unwrap_or_else(|| format!("结果集 #{}", index + 1)),
+        })
+    }
+
+    /// 【S9c】跑「源库全量」分析：源库 SQL 全部行取回 → 灌本地表 → 跑分析 SQL → 落新集。
+    ///
+    /// 与 [`Self::run_analysis`] 共用 `analysis_task` 槽（宿主同时只跑一条）；
+    /// 全程一条任务句柄，进度与三出口都走既有任务层。
+    fn run_source_full_analysis(&mut self, sql: String, cx: &mut Context<Self>) {
+        let document = self.document(cx);
+        let Some(offer) = self.full_offer(cx) else {
+            self.panel.update(cx, |panel, cx| {
+                panel.set_notice(Some("没有可全量分析的结果".to_string()), cx)
+            });
+            return;
+        };
+        // 【S9c-2a 口径】本刀只把链路打通，传输预算暂按「不设传输阈值」处理：
+        // 取数只受引擎行数硬上限（100 万行）约束，撞到如实报「没取全」。
+        // 50 MB 预算 + 「继续拉完 / 就到这里 / 取消」三出口暂停卡是 S9c-2b 的事——
+        // 现在传预算会 ask 而界面还没有回答入口，等于把任务卡死。
+        let budget_bytes = u64::MAX;
+        if let Some(previous) = self.analysis_task.take() {
+            previous.cancel();
+        }
+        let task = shared::task::TaskHandle::new();
+        let task_id = task.id();
+        self.analysis_task = Some(task.clone());
+        self.panel.update(cx, |panel, cx| {
+            panel.set_notice(Some(format!("全量取数中…（任务 {task_id}）")), cx)
+        });
+
+        let request = crate::editor_result_analysis::SourceFullRequest {
+            conn_id: offer.conn,
+            // K11：一个编辑器一个会话，结果集共用它的会话——取数就走这条会话的连接
+            session_id: Some(document.as_str().to_string()),
+            source_sql: offer.sql,
+            label: offer.label,
+            analysis_sql: sql.clone(),
+            budget_bytes,
+        };
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let outcome = executor
+                .spawn(async move {
+                    crate::editor_result_analysis::run_source_full_blocking(request, task)
+                })
+                .await;
+            let _ = this.update(cx, |host, cx| host.analysis_done(document, sql, outcome, true, cx));
         })
         .detach();
     }
@@ -1227,11 +1322,15 @@ impl EditorResultHost {
     }
 
     /// 分析回执落新集（后台线程回来调；`document` / `sql` 是发起时的那一份）。
+    ///
+    /// `full` 区分两条来源：`false` = 就地分析已抓行；`true` = 源库全量取数后分析。
+    /// 只有提示文案不同，落位 / 标记完全一致（都是「分析」）。
     fn analysis_done(
         &mut self,
         document: DocumentId,
         sql: String,
         outcome: Result<AnalysisOutcome, String>,
+        full: bool,
         cx: &mut Context<Self>,
     ) {
         // 【S9】收尾：字段里那条已到终态就清掉（期间又发起新任务时字段是新句柄，不动它）
@@ -1263,15 +1362,19 @@ impl EditorResultHost {
                 self.store_mut().record(envelope);
                 // 切到新落的那份：分析是用户主动要的第二份结果，不切过去等于白跑
                 self.resync(cx);
-                self.panel.update(cx, |panel, cx| {
-                    panel.set_notice(
-                        Some(format!(
-                            "分析完成：{rows} 行 · {} ms（桥接 {} 行，按列族落 Arrow 类型）",
-                            outcome.elapsed_ms, outcome.bridged_rows
-                        )),
-                        cx,
+                let text = if full {
+                    format!(
+                        "全量分析完成：{rows} 行 · {} ms（源库取 {} 行）",
+                        outcome.elapsed_ms, outcome.bridged_rows
                     )
-                });
+                } else {
+                    format!(
+                        "分析完成：{rows} 行 · {} ms（桥接 {} 行，按列族落 Arrow 类型）",
+                        outcome.elapsed_ms, outcome.bridged_rows
+                    )
+                };
+                self.panel
+                    .update(cx, |panel, cx| panel.set_notice(Some(text), cx))
             }
             Err(message) => {
                 self.panel.update(cx, |panel, cx| {
@@ -1286,4 +1389,71 @@ impl EditorResultHost {
             }
         }
     }
+}
+
+/// 【S9c】「分析范围」二选一询问框：已抓 N 行（默认、快） / 取全量再分析（重跑源库）。
+///
+/// 只在 `full_offer` 命中时弹（源库档 + 还有未取回的行）；两个按钮分别回到
+/// [`EditorResultHost::run_analysis`] 与 [`EditorResultHost::run_source_full_analysis`]。
+fn open_full_offer_dialog(
+    host: &Entity<EditorResultHost>,
+    offer: FullOffer,
+    sql: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let host = host.clone();
+    let rows = offer.rows;
+    window.open_dialog(cx, move |dialog, _window, cx| {
+        let muted = cx.theme().colors.muted_foreground;
+        let host = host.clone();
+        let sql = sql.clone();
+        let host_full = host.clone();
+        let sql_full = sql.clone();
+        let cancel = Button::new("analysis-full-cancel")
+            .secondary()
+            .small()
+            .label("取消")
+            .on_click(|_, window, cx| window.close_dialog(cx));
+        let partial = Button::new("analysis-full-partial")
+            .secondary()
+            .small()
+            .label(format!("只用已抓 {rows} 行"))
+            .on_click(move |_, window, cx| {
+                window.close_dialog(cx);
+                let sql = sql.clone();
+                host.update(cx, |host, cx| host.run_analysis(sql, cx));
+            });
+        let full = Button::new("analysis-full-all")
+            .with_variant(ButtonVariant::Primary)
+            .small()
+            .label("取全量再分析")
+            .on_click(move |_, window, cx| {
+                window.close_dialog(cx);
+                let sql = sql_full.clone();
+                host_full.update(cx, |host, cx| host.run_source_full_analysis(sql, cx));
+            });
+        dialog.title("分析范围").child(
+            div()
+                .v_flex()
+                .w_full()
+                .min_w(rems(34.0))
+                .gap_2()
+                .child(div().text_xs().text_color(muted).child(SharedString::from(format!(
+                    "这份结果还有没取回的行（当前已抓 {rows} 行）。\
+                     取全量会重新跑一遍源库那条 SQL、把全部行取回再分析——\
+                     覆盖完整，但行多时要等，期间可在提示条看到进度。"
+                ))))
+                .child(
+                    div()
+                        .h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap_2()
+                        .child(cancel)
+                        .child(partial)
+                        .child(full),
+                ),
+        )
+    });
 }
