@@ -281,6 +281,11 @@ impl MockHost for PreviewHost {
             MockJobKind::Generate => {
                 let (config, columns) = Self::config_of(draft);
                 let rows_total = draft.options.rows;
+                // 注释跟着结果走（与 workbench 的 `generate_at` 同一口径）：
+                // 预览窗口的落库要用它写 `COMMENT ON`
+                let table_comment = draft.table_comment.clone();
+                let column_comments: Vec<String> =
+                    draft.columns.iter().map(|c| c.comment.clone()).collect();
                 let cancel = Arc::new(AtomicBool::new(false));
                 *self.slot.cancel.lock().unwrap() = cancel.clone();
                 *self.slot.progress.lock().unwrap() = MockJobProgress {
@@ -309,6 +314,8 @@ impl MockHost for PreviewHost {
                                 table_name: r.table_name,
                                 temp_table_name: r.temp_table_name,
                                 columns,
+                                table_comment: table_comment.clone(),
+                                column_comments: column_comments.clone(),
                                 row_count: r.row_count,
                                 elapsed_ms: r.elapsed_ms,
                                 preview: flatten_preview(&r.preview),

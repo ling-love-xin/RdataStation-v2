@@ -36,6 +36,8 @@ impl MockPanel {
             confidence: preset.confidence.to_string(),
             sample_value: String::new(),
             user_generator: None,
+            // 预设只给结构，注释由用户在列编辑里写（不替用户编业务含义）
+            comment: String::new(),
         };
         self.draft_mut().columns.push(spec);
         self.invalidate_run();

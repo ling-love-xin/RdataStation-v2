@@ -564,6 +564,7 @@ fn test_column(name: &str, generator: GeneratorConfig) -> MockColumnSpec {
         confidence: "high".to_string(),
         sample_value: "1, 2, 3...".to_string(),
         user_generator: None,
+        comment: String::new(),
     }
 }
 
@@ -578,6 +579,9 @@ impl TestHost {
             table_name: draft.table_name.clone(),
             temp_table_name: format!("temp_mock_{}", draft.table_name),
             columns: draft.columns.iter().map(|c| c.def.clone()).collect(),
+            // 假宿主按表配置回注释（与 workbench 的 `generate_at` 同口径）
+            table_comment: draft.table_comment.clone(),
+            column_comments: draft.columns.iter().map(|c| c.comment.clone()).collect(),
             row_count: draft.options.rows,
             elapsed_ms: 7,
             preview: MockPreview {
@@ -682,6 +686,9 @@ impl MockHost for TestHost {
                             table_name: table.clone(),
                             temp_table_name: format!("temp_mock_{table}"),
                             columns: draft.columns.iter().map(|c| c.def.clone()).collect(),
+                            // 场景模板路径没有注释层（与 `generate_scenario_at` 一致）
+                            table_comment: String::new(),
+                            column_comments: Vec::new(),
                             row_count: rows,
                             elapsed_ms: 3,
                             preview: MockPreview {
@@ -3752,6 +3759,12 @@ fn snapshot_round_trips_the_workset(cx: &mut TestAppContext) {
     panel.update(cx, |panel, cx| {
         panel.apply_scene_template(toy_scenario(), cx);
         panel.add_column("id".to_string(), ColumnDataType::Integer, cx);
+        // 三处注释（表 / 列 / 场景）：设计态里存得住、快照往返不丢。
+        // 它们只有「落库」消费，但项目库要能观测（用户口径）
+        let current = panel.current.expect("当前表");
+        panel.config_mut(current).table_comment = "订单主表".to_string();
+        panel.config_mut(current).columns[0].comment = "主键 id".to_string();
+        panel.scenes[0].comment = "电商链路".to_string();
         let snapshot = panel.snapshot();
         assert!(!snapshot.tables.is_empty(), "快照里要有表");
         assert!(!snapshot.scenes.is_empty(), "快照里要有场景");
@@ -3781,6 +3794,17 @@ fn snapshot_round_trips_the_workset(cx: &mut TestAppContext) {
             .map(|table| table.config.columns.len())
             .collect();
         assert_eq!(after_columns, columns, "列一并装回");
+        // 装回后按注释反查：不依赖表顺序（加载会把当前表重置为第一张）
+        let annotated = panel
+            .tables
+            .iter()
+            .find(|table| table.config.table_comment == "订单主表")
+            .expect("表注释随快照往返");
+        assert_eq!(
+            annotated.config.columns[0].comment, "主键 id",
+            "列注释随快照往返"
+        );
+        assert_eq!(panel.scenes[0].comment, "电商链路", "场景注释随快照往返");
         assert!(
             panel.workset_loaded,
             "加载完成要置位（否则落盘节拍会把空快照写进库）"
@@ -5675,6 +5699,7 @@ fn column_dialog_zero_param_shows_empty_state(cx: &mut TestAppContext) {
                 confidence: col.confidence.clone(),
                 sample_value: col.sample_value.clone(),
                 user_generator: None,
+                comment: col.comment.clone(),
             }
         };
         panel.apply_column(spec, cx);

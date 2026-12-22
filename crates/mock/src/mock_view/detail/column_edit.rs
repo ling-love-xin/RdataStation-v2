@@ -19,6 +19,7 @@ impl MockDetailView {
             sample_value: draft.sample_value.clone(),
             // 自定义项身份随列一起写回：左栏精确高亮 / 右栏显示自定义名都靠它
             user_generator: draft.picked_user.clone(),
+            comment: draft.comment_input.read(cx).value().trim().to_string(),
         })
     }
 

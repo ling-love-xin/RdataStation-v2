@@ -166,13 +166,20 @@ impl MockPanel {
         let Some(scene) = self.scene(id) else {
             return;
         };
-        let initial = scene.name.clone();
+        let (initial, initial_comment) = (scene.name.clone(), scene.comment.clone());
         self.scene_name_error = None;
         let input = self
             .scene_name_input
             .get_or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder(tr("场景名"))))
             .clone();
         input.update(cx, |state, cx| state.set_value(initial, window, cx));
+        let comment_input = self
+            .scene_comment_input
+            .get_or_insert_with(|| {
+                cx.new(|cx| InputState::new(window, cx).placeholder(tr("这个场景装什么业务")))
+            })
+            .clone();
+        comment_input.update(cx, |state, cx| state.set_value(initial_comment, window, cx));
 
         let panel = cx.entity();
         window.open_dialog(cx, move |dialog, _window, cx| {
@@ -195,13 +202,17 @@ impl MockPanel {
                 (members, candidates, gaps, name_error)
             };
 
-            let mut body = div().v_flex().gap_3().child(form_line(theme, tr("场景名"), &input));
+            let mut body = div()
+                .v_flex()
+                .gap_3()
+                .child(form_line(theme, tr("场景名"), &input))
+                .child(form_line(theme, tr("注释"), &comment_input));
             if let Some(reason) = name_error {
                 body = body.child(error_line(theme, reason));
             }
             body = body.child(card_note(
                 theme,
-                tr("场景名同时是落库时的 schema 名：不能为空、不能与别的场景重名"),
+                tr("场景名同时是落库时的 schema 名：不能为空、不能与别的场景重名。注释只存在项目库里——DuckDB 不支持给 schema 加注释，落库时不写。"),
             ));
 
             // 本场景的表：一行一张 + 移出（只摘引用，表还在工作集里）
@@ -297,6 +308,7 @@ impl MockPanel {
 
             let panel_save = panel.clone();
             let input_save = input.clone();
+            let comment_save = comment_input.clone();
             let panel_del = panel.clone();
             dialog
                 .title(tr("编辑场景"))
@@ -334,8 +346,9 @@ impl MockPanel {
                             )
                             .on_click(move |_, window, app| {
                                 let name = input_save.read(app).value().to_string();
+                                let comment = comment_save.read(app).value().to_string();
                                 let saved = panel_save.update(app, |panel, cx| {
-                                    match panel.rename_scene(id, &name, cx) {
+                                    match panel.rename_scene(id, &name, &comment, cx) {
                                         Ok(()) => {
                                             panel.scene_name_error = None;
                                             true

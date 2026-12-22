@@ -60,6 +60,7 @@ fn column(name: &str, generator: GeneratorConfig) -> mock::mock_view::MockColumn
         confidence: "high".to_string(),
         sample_value: String::new(),
         user_generator: None,
+        comment: String::new(),
     }
 }
 
@@ -67,6 +68,7 @@ fn column(name: &str, generator: GeneratorConfig) -> mock::mock_view::MockColumn
 fn draft(table: &str, rows: u32) -> MockTableConfig {
     MockTableConfig {
         table_name: table.to_string(),
+        table_comment: String::new(),
         columns: vec![
             column("id", GeneratorConfig::AutoIncrement { start: 1, step: 1 }),
             column("amount", GeneratorConfig::RandomInt { min: 1, max: 100 }),
@@ -451,6 +453,7 @@ fn scenario_job_generates_every_table_then_lands_into_the_scene_schema() {
     // 表配置与场景毫无关系，且**一列都没有**：场景模板自带表与列
     let job = MockTableConfig {
         table_name: "unused_by_scenario".to_string(),
+        table_comment: String::new(),
         columns: Vec::new(),
         options: MockRunOptions::new(1, None, Locale::ZhCn),
     };

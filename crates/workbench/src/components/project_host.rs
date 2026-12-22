@@ -404,6 +404,8 @@ mod tests {
     fn draft(table: &str) -> MockTableConfig {
         MockTableConfig {
             table_name: table.to_string(),
+            // 注释列（迁移 056）落地后新增：本用例不关心注释，按"没有注释"给空串
+            table_comment: String::new(),
             columns: vec![MockColumnSpec {
                 id: 0,
                 def: ColumnDef {
@@ -417,6 +419,7 @@ mod tests {
                 confidence: "high".to_string(),
                 sample_value: String::new(),
                 user_generator: None,
+                comment: String::new(),
             }],
             options: MockRunOptions::new(10, Some(1), Locale::ZhCn),
         }
@@ -431,8 +434,8 @@ mod tests {
     #[gpui_kit::test]
     fn project_switch_clears_mock_temp_tables(cx: &mut TestAppContext) {
         let shared = Shared::with_connections(Vec::new(), None);
-        // 纯生成不碰库（`None`）：临时表落在进程级内存库上，本用例只关心它被清掉
-        let info = crate::services::mock_generator::generate_at(None, &draft("t_switch"), None)
+        // 纯生成不碰库：临时表落在进程级内存库上，本用例只关心它被清掉
+        let info = crate::services::mock_generator::generate_at(&draft("t_switch"))
             .expect("生成应当成功");
         assert!(
             mock::MockEngine::temp_tables()

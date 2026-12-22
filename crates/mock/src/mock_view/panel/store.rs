@@ -164,6 +164,7 @@ impl MockPanel {
                     row_count: i64::from(table.config.options.rows),
                     seed: table.config.options.seed.map(i64::from),
                     locale: core_history::locale_token(&table.config.options.locale),
+                    comment: blank_to_none(&table.config.table_comment),
                     sort_order: order as i64,
                     columns: table
                         .config
@@ -196,6 +197,7 @@ impl MockPanel {
                                     .map(|dep| dep.ref_column.clone()),
                                 confidence: blank_to_none(&spec.confidence),
                                 sample_value: blank_to_none(&spec.sample_value),
+                                comment: blank_to_none(&spec.comment),
                                 sort_order: index as i64,
                             }
                         })
@@ -212,6 +214,7 @@ impl MockPanel {
                     is_default: scene.is_default,
                     seed: scene.seed.map(i64::from),
                     locale: core_history::locale_token(&scene.locale),
+                    comment: blank_to_none(&scene.comment),
                     sort_order: order as i64,
                     tables: scene.tables.iter().map(|id| id.to_string()).collect(),
                 })
@@ -278,6 +281,7 @@ impl MockPanel {
                             confidence: column.confidence.unwrap_or_else(|| "manual".to_string()),
                             sample_value: column.sample_value.unwrap_or_default(),
                             user_generator: column.user_generator,
+                            comment: column.comment.unwrap_or_default(),
                         }
                     })
                     .collect();
@@ -285,6 +289,7 @@ impl MockPanel {
                     id,
                     config: MockTableConfig {
                         table_name: stored.table_name,
+                        table_comment: stored.comment.unwrap_or_default(),
                         columns,
                         options: MockRunOptions {
                             rows: u32::try_from(stored.row_count).unwrap_or_default(),
@@ -311,6 +316,7 @@ impl MockPanel {
                 is_default: stored.is_default,
                 seed: stored.seed.and_then(|raw| u32::try_from(raw).ok()),
                 locale: core_history::locale_of(&stored.locale).unwrap_or_default(),
+                comment: stored.comment.unwrap_or_default(),
             })
             .collect();
         self.user_generators = snapshot

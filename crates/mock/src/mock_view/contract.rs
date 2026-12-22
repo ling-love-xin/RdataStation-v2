@@ -23,6 +23,11 @@ pub struct MockColumnSpec {
     /// **落设计态（`mock_table_columns.user_generator`），不落运行日志**：重开项目也认得
     /// 用户选的是哪一项；运行日志只记种子 / 语言，重放时按设计态里的引用重新解析。
     pub user_generator: Option<String>,
+    /// 列注释（空串 = 没写）。
+    ///
+    /// **只有「落库」这一条出口消费它**（写成 `COMMENT ON COLUMN`）；导出与草稿箱不带
+    /// ——CSV/Xlsx 无承载点，Parquet 只能挂表级，带了就是伪无损。
+    pub comment: String,
 }
 
 /// 生成配置：目标表名 + 列 + 选项。
@@ -30,6 +35,8 @@ pub struct MockColumnSpec {
 pub struct MockTableConfig {
     /// 目标表名（用户命名；落库表名 / 导出文件名都基于它）
     pub table_name: String,
+    /// 表注释（空串 = 没写；只有落库消费，写成 `COMMENT ON TABLE`）
+    pub table_comment: String,
     /// 列清单
     pub columns: Vec<MockColumnSpec>,
     /// 生成选项
@@ -40,6 +47,7 @@ impl Default for MockTableConfig {
     fn default() -> Self {
         Self {
             table_name: "mock_data".to_string(),
+            table_comment: String::new(),
             columns: Vec::new(),
             options: MockRunOptions::default(),
         }
@@ -88,6 +96,13 @@ pub struct MockGenInfo {
     pub temp_table_name: String,
     /// 生成时用的列定义（出口建表 / 校对目标列结构用）
     pub columns: Vec<ColumnDef>,
+    /// 表注释（空串 = 没写）。**只有落库消费**：`COMMENT ON TABLE`。
+    ///
+    /// 跟着结果走而不是让落库回头读表配置：场景落库是一批结果同时落地，
+    /// 结果与表配置的对应关系只有生成时才知道。
+    pub table_comment: String,
+    /// 列注释，与 [`Self::columns`] 同序（长度按 `columns` 取，缺的当没写）。
+    pub column_comments: Vec<String>,
     /// 本次生成行数
     pub row_count: u32,
     /// 生成耗时（毫秒）

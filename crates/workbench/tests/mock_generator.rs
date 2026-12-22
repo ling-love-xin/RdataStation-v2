@@ -52,6 +52,31 @@ fn scalar(db: &Path, sql: &str) -> i64 {
     .expect("scalar")
 }
 
+/// 表注释（`None` = 库里没写注释）。走 `duckdb_tables()`：注释只有它能观测。
+fn table_comment(db: &Path, schema: &str, table: &str) -> Option<String> {
+    let sql = format!(
+        "SELECT comment FROM duckdb_tables() WHERE schema_name = '{schema}' AND table_name = '{table}'"
+    );
+    ProjectDatabaseManager::with_analysis_connection(db, |conn| {
+        conn.query_row(&sql, [], |r| r.get::<_, Option<String>>(0))
+            .map_err(|e| e.to_string())
+    })
+    .expect("table_comment")
+}
+
+/// 列注释（`None` = 库里没写注释）。
+fn column_comment(db: &Path, schema: &str, table: &str, column: &str) -> Option<String> {
+    let sql = format!(
+        "SELECT comment FROM duckdb_columns() \
+         WHERE schema_name = '{schema}' AND table_name = '{table}' AND column_name = '{column}'"
+    );
+    ProjectDatabaseManager::with_analysis_connection(db, |conn| {
+        conn.query_row(&sql, [], |r| r.get::<_, Option<String>>(0))
+            .map_err(|e| e.to_string())
+    })
+    .expect("column_comment")
+}
+
 fn column(name: &str, generator: GeneratorConfig) -> MockColumnSpec {
     MockColumnSpec {
         id: 0,
@@ -66,6 +91,7 @@ fn column(name: &str, generator: GeneratorConfig) -> MockColumnSpec {
         confidence: "high".to_string(),
         sample_value: "1, 2, 3...".to_string(),
         user_generator: None,
+        comment: String::new(),
     }
 }
 
@@ -73,6 +99,7 @@ fn column(name: &str, generator: GeneratorConfig) -> MockColumnSpec {
 fn draft(table: &str, rows: u32) -> MockTableConfig {
     MockTableConfig {
         table_name: table.to_string(),
+        table_comment: String::new(),
         columns: vec![
             column("id", GeneratorConfig::AutoIncrement { start: 1, step: 1 }),
             column("amount", GeneratorConfig::RandomInt { min: 1, max: 100 }),
@@ -212,10 +239,99 @@ fn create_rejects_a_name_clash_and_replace_rebuilds() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 注释**只在落库这一条出口消费**：表注释 / 列注释写进 DuckDB；
+/// 没写注释的列留 NULL；导出不带注释（CSV 里不该出现注释文本）。
+#[test]
+fn persist_writes_table_and_column_comments() {
+    let (dir, _serial) = setup("persist_comments");
+    let db = dir.join("analytics.duckdb");
+    let mut draft = draft("t_comments", 8);
+    // 中文 + 单引号：注释是自由文本，落库前要按 SQL 字面量转义
+    draft.table_comment = "订单主表（含 'quote'）".to_string();
+    draft.columns[0].comment = "主键 id".to_string();
+    // 下面两列不写注释：落库应跳过（库里是 NULL，不是空串）
+
+    let info = generate_at(&draft).expect("generate");
+
+    // 导出不带注释：CSV 只有表头 + 数据行，注释文本一个字符都不该出现。
+    // 必须排在落库之前：落库成功会收掉临时表，之后就没东西可导了。
+    let csv = dir.join("t_comments.csv");
+    export_file(&info, &MockExportFormat::Csv, csv.to_str().expect("utf-8 path")).expect("export");
+    let text = std::fs::read_to_string(&csv).expect("read csv");
+    assert!(!text.contains("订单主表"), "导出不该带表注释: {text}");
+    assert!(!text.contains("主键 id"), "导出不该带列注释: {text}");
+
+    let rows = persist_table_at(&db, &info, MOCK_SCHEMA, LandMode::Create).expect("persist");
+    assert_eq!(rows, 8);
+    assert_eq!(
+        table_comment(&db, MOCK_SCHEMA, "t_comments").as_deref(),
+        Some("订单主表（含 'quote'）"),
+        "表注释要原样写进 duckdb_tables()"
+    );
+    assert_eq!(
+        column_comment(&db, MOCK_SCHEMA, "t_comments", "id").as_deref(),
+        Some("主键 id"),
+        "列注释要原样写进 duckdb_columns()"
+    );
+    assert_eq!(
+        column_comment(&db, MOCK_SCHEMA, "t_comments", "amount"),
+        None,
+        "没写注释的列留 NULL"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 覆盖落库的注释口径：`CREATE OR REPLACE` 会把旧注释清空（DuckDB 实测），
+/// 所以注释必须**按当前设计态重写**——清空的注释不能残留旧值。
+#[test]
+fn replace_rewrites_comments_instead_of_leaving_stale_ones() {
+    let (dir, _serial) = setup("replace_comments");
+    let db = dir.join("analytics.duckdb");
+
+    let mut first = draft("t_re", 4);
+    first.table_comment = "旧注释".to_string();
+    first.columns[0].comment = "旧列注释".to_string();
+    let info = generate_at(&first).expect("generate");
+    persist_table_at(&db, &info, MOCK_SCHEMA, LandMode::Create).expect("create");
+    assert_eq!(
+        table_comment(&db, MOCK_SCHEMA, "t_re").as_deref(),
+        Some("旧注释")
+    );
+
+    // 设计态里把注释清空 → 覆盖落库后库里也不该再有旧注释
+    let mut second = draft("t_re", 4);
+    second.table_comment = String::new();
+    second.columns[0].comment = String::new();
+    let info = generate_at(&second).expect("generate");
+    persist_table_at(&db, &info, MOCK_SCHEMA, LandMode::Replace).expect("replace");
+    assert_eq!(
+        table_comment(&db, MOCK_SCHEMA, "t_re"),
+        None,
+        "覆盖后旧表注释要消失"
+    );
+    assert_eq!(
+        column_comment(&db, MOCK_SCHEMA, "t_re", "id"),
+        None,
+        "覆盖后旧列注释要消失"
+    );
+
+    // 改成新注释再来一遍：写的是新值
+    let mut third = draft("t_re", 4);
+    third.table_comment = "新注释".to_string();
+    let info = generate_at(&third).expect("generate");
+    persist_table_at(&db, &info, MOCK_SCHEMA, LandMode::Replace).expect("replace again");
+    assert_eq!(
+        table_comment(&db, MOCK_SCHEMA, "t_re").as_deref(),
+        Some("新注释")
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 场景落库：schema 名就是场景名，第一次落库时按需建出来。
 #[test]
-fn scene_persist_creates_a_schema_named_after_the_scene() {
-    let (dir, _serial) = setup("persist_scene");
+fn scene_persist_creates_a_schema_named_after_the_scene() {    let (dir, _serial) = setup("persist_scene");
     let db = dir.join("analytics.duckdb");
     let draft = draft("orders", 12);
 
@@ -297,6 +413,7 @@ fn persisting_drops_the_temp_table_and_keeps_the_column_set() {
 fn generate_without_columns_errors() {
     let empty = MockTableConfig {
         table_name: "empty_t".to_string(),
+        table_comment: String::new(),
         columns: Vec::new(),
         options: MockRunOptions::new(10, Some(42), Locale::ZhCn),
     };

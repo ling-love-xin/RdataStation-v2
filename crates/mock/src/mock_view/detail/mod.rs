@@ -54,6 +54,8 @@ pub(crate) struct ColumnDraft {
     id: u64,
     /// 列名输入
     name_input: Entity<InputState>,
+    /// 列注释输入（落库时写成 `COMMENT ON COLUMN`；其余出口不带）
+    comment_input: Entity<InputState>,
     pub(crate) def: ColumnDef,
     /// 打开时的列快照（未应用修改判定：取消 / ESC 丢失防护用）
     original: ColumnDef,

@@ -25,6 +25,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 fn draft(table: &str) -> MockTableConfig {
     MockTableConfig {
         table_name: table.to_string(),
+        table_comment: String::new(),
         columns: vec![mock::mock_view::MockColumnSpec {
             id: 0,
             def: ColumnDef {
@@ -38,6 +39,7 @@ fn draft(table: &str) -> MockTableConfig {
             confidence: "high".to_string(),
             sample_value: String::new(),
             user_generator: None,
+            comment: String::new(),
         }],
         options: MockRunOptions::new(200_000, Some(7), Locale::ZhCn),
     }

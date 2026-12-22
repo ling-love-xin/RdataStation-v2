@@ -27,6 +27,10 @@ impl MockDetailView {
         null_input.update(cx, |s, cx| s.set_value(null_initial.clone(), window, cx));
         let name_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("列名")));
         name_input.update(cx, |s, cx| s.set_value(column.def.name.clone(), window, cx));
+        // 列注释：只有落库消费（`COMMENT ON COLUMN`），所以提示语就说清这条边界
+        let comment_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("落库时写入列注释")));
+        comment_input.update(cx, |s, cx| s.set_value(column.comment.clone(), window, cx));
         // 打开时参数序列化快照（dirty 判定：输入框值逐一与初值比较）
         let original_params = generator_catalog::spec_of(&column.def.generator)
             .params
@@ -41,6 +45,7 @@ impl MockDetailView {
         self.draft = Some(ColumnDraft {
             id,
             name_input,
+            comment_input,
             type_label: column_type_label(&column.def.data_type),
             def: column.def.clone(),
             original: column.def.clone(),
@@ -118,6 +123,7 @@ impl MockDetailView {
                 return dialog.title(tr("列编辑"));
             };
             let name_state = draft.name_input.clone();
+            let comment_state = draft.comment_input.clone();
             let null_state = draft.null_input.clone();
             let type_label = draft.type_label.clone();
             let unique = draft.def.unique;
@@ -360,15 +366,9 @@ impl MockDetailView {
                     format!("引用的表「{missing}」不在工作集，生成场景前需补回或改引用。"),
                 ));
             }
-            // 注释（后期占位）：字段说明，先只读展示，下版加编辑 + 持久化
-            right = right.child(kv(
-                &theme,
-                "注释",
-                div()
-                    .text_xs()
-                    .text_color(theme.colors.muted_foreground)
-                    .child(tr("（后期支持）")),
-            ));
+            // 注释：字段说明，**只有落库消费**（`COMMENT ON COLUMN`）。导出（CSV/Xlsx 无承载点、
+            // Parquet 只能挂表级）与草稿箱都不带，所以提示语直接写清这条边界，避免误解。
+            right = right.child(form_line(&theme, "注释", &comment_state));
             // 类型与生成器解耦的说明：改类型不自动换生成器（避免参数行与生成器不一致）；
             // 想按新类型重推生成器 → 点上方「智能推荐」（行 2 左块）
             right = right.child(hint_line(

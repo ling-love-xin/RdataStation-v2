@@ -32,6 +32,7 @@ impl MockPanel {
                 is_default: true,
                 seed: None,
                 locale: Locale::default(),
+                comment: String::new(),
             },
         );
     }
@@ -271,6 +272,7 @@ impl MockPanel {
             is_default: false,
             seed: None,
             locale: Locale::default(),
+            comment: String::new(),
         });
         cx.notify();
         Ok(id)
@@ -299,16 +301,21 @@ impl MockPanel {
         Ok(name.to_string())
     }
 
-    /// 改场景名（默认场景也能改名）。空名 / 撞名返回原因，由对话框显示。
+    /// 改场景名 + 场景注释（默认场景也能改名）。空名 / 撞名返回原因，由对话框显示。
+    ///
+    /// 注释只存设计态：DuckDB 2.0.1 的 `COMMENT ON SCHEMA` 未实现，落库时不写，
+    /// 它的用处在项目库与面板里说明「这个容器装什么业务」。
     pub(crate) fn rename_scene(
         &mut self,
         id: u64,
         name: &str,
+        comment: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let name = self.validate_scene_name(name, Some(id))?;
         if let Some(scene) = self.scene_mut(id) {
             scene.name = name;
+            scene.comment = comment.trim().to_string();
             cx.notify();
         }
         Ok(())
@@ -446,6 +453,8 @@ impl MockPanel {
                     confidence: "high".to_string(),
                     sample_value: String::new(),
                     user_generator: None,
+                    // 模板只给结构，注释留给用户按自己的业务写
+                    comment: String::new(),
                 })
                 .collect();
             let options = MockRunOptions {
@@ -470,6 +479,8 @@ impl MockPanel {
                 None => {
                     let config = MockTableConfig {
                         table_name: self.free_table_name(&table.name),
+                        // 模板没有表注释这一层（注释是设计态资产，模板只描述结构）
+                        table_comment: String::new(),
                         columns,
                         options,
                     };

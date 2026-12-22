@@ -41,6 +41,8 @@ pub(crate) struct ConfigInputs {
     pub(crate) table: Entity<InputState>,
     pub(crate) rows: Entity<InputState>,
     pub(crate) seed: Entity<InputState>,
+    /// 表注释（落库时写成 `COMMENT ON TABLE`；其余出口不带）
+    pub(crate) comment: Entity<InputState>,
     /// 待写入表名的值（事件路径置位，下一帧渲染时落地）
     pending_table: Option<String>,
     /// 输入框写回订阅（必须持有，丢了就退订）
@@ -76,6 +78,11 @@ pub(crate) struct MockScene {
     pub(crate) seed: Option<u32>,
     /// 场景级语言（表级 `locale` 为 `None` 时兜底）
     pub(crate) locale: Locale,
+    /// 场景注释（空串 = 没写）。
+    ///
+    /// 只存设计态：DuckDB 2.0.1 的 `COMMENT ON SCHEMA` 未实现，落库时不写；
+    /// 它的用处是让「这个场景装什么业务」在项目库和面板里都看得见。
+    pub(crate) comment: String,
 }
 
 /// Mock 配置面板（右 Dock 17.5rem 起步，可拖宽）。
@@ -125,6 +132,8 @@ pub struct MockPanel {
     scene_seed_subs: Vec<Subscription>,
     /// 场景编辑对话框的名称输入
     pub(crate) scene_name_input: Option<Entity<InputState>>,
+    /// 场景编辑对话框的注释输入（只存设计态：DuckDB 未实现 `COMMENT ON SCHEMA`）
+    pub(crate) scene_comment_input: Option<Entity<InputState>>,
     /// 工具栏搜索框（筛表名 / 列名 / 生成器）
     search_input: Option<Entity<InputState>>,
 
@@ -418,6 +427,7 @@ impl MockPanel {
             scene_seed_inputs: std::collections::HashMap::new(),
             scene_seed_subs: Vec::new(),
             scene_name_input: None,
+            scene_comment_input: None,
             search_input: None,
             preview_cache: None,
             preview_limit: PREVIEW_ROWS,
@@ -752,6 +762,11 @@ impl MockPanel {
             rows.update(cx, |s, cx| s.set_value(initial_rows, window, cx));
             let seed = cx.new(|cx| InputState::new(window, cx).placeholder(tr("随机种子")));
             seed.update(cx, |s, cx| s.set_value(initial_seed, window, cx));
+            let comment =
+                cx.new(|cx| InputState::new(window, cx).placeholder(tr("落库时写入表注释")));
+            comment.update(cx, |s, cx| {
+                s.set_value(config.table_comment.clone(), window, cx)
+            });
 
             let mut subs = Vec::new();
             // 打字即写回**这一份**配置：闭包带配置 id，配置被换出活动位也不会串到别的表。
@@ -803,6 +818,20 @@ impl MockPanel {
                     }
                 }),
             );
+            // 注释没有校验：它就是一段自由文本（空串 = 没写），落库时空的自动跳过
+            subs.push(
+                cx.subscribe(&comment, move |panel, emitter, ev: &InputEvent, cx| {
+                    if !matches!(ev, InputEvent::Change) {
+                        return;
+                    }
+                    let value = emitter.read(cx).value().to_string();
+                    let target = panel.config_mut(id);
+                    if target.table_comment != value {
+                        target.table_comment = value;
+                        cx.notify();
+                    }
+                }),
+            );
 
             self.config_inputs.insert(
                 id,
@@ -810,6 +839,7 @@ impl MockPanel {
                     table,
                     rows,
                     seed,
+                    comment,
                     pending_table: None,
                     _subs: subs,
                 },

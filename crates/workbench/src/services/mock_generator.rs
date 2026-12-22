@@ -90,6 +90,17 @@ fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
+/// SQL 字符串字面量（单引号翻倍；注释里的换行 / 反斜杠原样保留，DuckDB 接受）。
+fn literal(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
+/// 去掉首尾空白；全空白视为「没写注释」。
+fn non_blank(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
 /// 指定 schema 下的表名（排序）。schema 不存在 → 空清单。
 ///
 /// 用 `information_schema` 而不是 `duckdb_tables()`：前者在会话已 `USE analytics` 时
@@ -197,6 +208,8 @@ where
         table_name: result.table_name,
         temp_table_name: result.temp_table_name,
         columns,
+        table_comment: draft.table_comment.clone(),
+        column_comments: draft.columns.iter().map(|c| c.comment.clone()).collect(),
         row_count: result.row_count,
         elapsed_ms: result.elapsed_ms,
         preview: flatten_preview(&result.preview),
@@ -253,6 +266,9 @@ where
             table_name: table.table_name.clone(),
             temp_table_name: table.temp_table_name.clone(),
             columns,
+            // 场景模板（旧的多表路径）不带注释：注释是设计态资产，模板里没有这一层
+            table_comment: String::new(),
+            column_comments: Vec::new(),
             row_count: table.row_count,
             elapsed_ms: table.elapsed_ms,
             preview: flatten_preview(&preview),
@@ -290,32 +306,32 @@ fn landing_parquet_path() -> PathBuf {
 /// - 目标一律是 `<schema>.<table>`，schema 不存在就地建（`mock` 由分析库初始化建好，
 ///   场景 schema 第一次落库时建——两条路径都靠这一句兜底）；
 /// - `Create` 撞名 → 报可读原因、不动既有表；`Replace` → `CREATE OR REPLACE` 整表重建；
+/// - **表 / 列注释在建表之后补**：CTAS 不带注释，`CREATE OR REPLACE` 还会把旧注释清空
+///   （2026-12-22 用仓库自带 duckdb.dll 实测），所以每次落库都按设计态重写一遍；
+///   注释为空则不发语句（NULL 与空串在观测上都不该出现）。
 /// - 落地成功才收临时表；失败留着，重试还要它。
 fn land_temp_table(
     db_path: &Path,
-    temp_table: &str,
+    info: &MockGenInfo,
     schema: &str,
-    target: &str,
     mode: LandMode,
 ) -> Result<i64, String> {
     let parquet = landing_parquet_path();
+    let temp_table = &info.temp_table_name;
+    let target = info.table_name.trim();
     let result = (|| -> Result<i64, String> {
         MockEngine::export_temp_to_parquet(temp_table, &parquet)
             .map_err(|e| format!("把临时表导出成中转文件失败: {e}"))?;
-        let literal = parquet
-            .to_string_lossy()
-            .replace('\\', "/")
-            .replace('\'', "''");
-        let source = format!("read_parquet('{literal}')");
+        let file = format!("read_parquet({})", literal(&parquet.to_string_lossy().replace('\\', "/")));
         let qualified = format!("{}.{}", quoted(schema), quoted(target));
 
         with_project_db(db_path, |conn| {
             conn.execute_batch(&format!("CREATE SCHEMA IF NOT EXISTS {}", quoted(schema)))
                 .map_err(|e| format!("创建 schema {schema} 失败: {e}"))?;
             let sql = match mode {
-                LandMode::Create => format!("CREATE TABLE {qualified} AS SELECT * FROM {source}"),
+                LandMode::Create => format!("CREATE TABLE {qualified} AS SELECT * FROM {file}"),
                 LandMode::Replace => {
-                    format!("CREATE OR REPLACE TABLE {qualified} AS SELECT * FROM {source}")
+                    format!("CREATE OR REPLACE TABLE {qualified} AS SELECT * FROM {file}")
                 }
             };
             if let Err(error) = conn.execute_batch(&sql) {
@@ -326,6 +342,8 @@ fn land_temp_table(
                     format!("在 {schema} 里建表 {target} 失败: {text}")
                 });
             }
+            write_comments(conn, schema, target, &qualified, info)
+                .map_err(|e| format!("{schema}.{target} 已建好，但写注释失败: {e}"))?;
             table_row_count(conn, schema, target)
         })
     })();
@@ -340,6 +358,46 @@ fn land_temp_table(
         }
     }
     result
+}
+
+/// 把设计态的注释写成 `COMMENT ON TABLE / COLUMN`（空注释跳过）。
+///
+/// schema 注释不在这里：DuckDB 2.0.1 的 `COMMENT ON SCHEMA` 未实现
+/// （实测 `Not implemented Error`，`duckdb_schemas().comment` 恒空）。
+fn write_comments(
+    conn: &duckdb::Connection,
+    schema: &str,
+    table: &str,
+    qualified: &str,
+    info: &MockGenInfo,
+) -> Result<(), String> {
+    let mut statements: Vec<String> = Vec::new();
+    if let Some(comment) = non_blank(&info.table_comment) {
+        statements.push(format!("COMMENT ON TABLE {qualified} IS {}", literal(comment)));
+    }
+    for (index, column) in info.columns.iter().enumerate() {
+        let Some(comment) = info
+            .column_comments
+            .get(index)
+            .and_then(|raw| non_blank(raw))
+        else {
+            continue;
+        };
+        statements.push(format!(
+            "COMMENT ON COLUMN {qualified}.{} IS {}",
+            quoted(&column.name),
+            literal(comment)
+        ));
+    }
+    if statements.is_empty() {
+        return Ok(());
+    }
+    tracing::debug!(
+        "mock 落库 {schema}.{table}：写入 {} 条注释",
+        statements.len()
+    );
+    conn.execute_batch(&statements.join(";\n"))
+        .map_err(|e| e.to_string())
 }
 
 /// 出口：把已生成结果落到 `<schema>.<结果表名>`（返回表内行数）。
@@ -365,13 +423,7 @@ pub fn persist_table_at(
     if name.is_empty() {
         return Err("目标表名不能为空".to_string());
     }
-    land_temp_table(
-        db_path,
-        &info.temp_table_name,
-        target_schema,
-        &name,
-        mode,
-    )
+    land_temp_table(db_path, info, target_schema, mode)
 }
 
 // ==================== 出口：落盘 ====================
@@ -617,6 +669,8 @@ fn map_column(
         sample_value,
         // 从库表推断出来的列没有「用户点中的自定义生成器」身份
         user_generator: None,
+        // 注释列（迁移 056）落地后新增：从库表推断这条路径不搬注释（源库注释留给后续接）
+        comment: String::new(),
     })
 }
 

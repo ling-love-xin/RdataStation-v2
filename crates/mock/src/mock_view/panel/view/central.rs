@@ -83,14 +83,34 @@ impl MockPanel {
             }),
         );
 
+        // 表注释单独一行：只有落库消费（`COMMENT ON TABLE`），挤进上面那行会把表名压没
+        let mut comment_row = div().h_flex().items_center().gap_2().w_full();
+        if let Some(inputs) = inputs {
+            comment_row = comment_row
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(theme.colors.muted_foreground)
+                        .child(tr("注释")),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&inputs.comment).xsmall()),
+                );
+        }
+
         div()
             .v_flex()
             .gap_1()
             .w_full()
             .child(row)
+            .child(comment_row)
             .child(card_note(
                 &theme,
-                tr("表名就是出口的文件名与落库的表名：不加前后缀，撞名才追加序号"),
+                tr("表名就是出口的文件名与落库的表名：不加前后缀，撞名才追加序号。注释只在落库时写进 DuckDB"),
             ))
     }
 
