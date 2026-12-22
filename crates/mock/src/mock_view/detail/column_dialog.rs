@@ -185,6 +185,22 @@ impl MockDetailView {
             let actual_type_label = column_type_label(&actual_type);
             // 产出类型下拉闭包会 move `type_label`，警示行这里先克隆一份
             let type_label_for_warning = type_label.clone();
+            // 引用（跨表）：候选 = 工作集里有**自增列**的表（域由父列自增参数 + 父表行数算出，
+            // 非自增父列算不出域，引擎会拒绝）。父表已不在工作集时给警示行，读路径不炸。
+            let (reference_options, reference_label, reference_missing) = {
+                let panel = view.read(cx).panel.clone();
+                let panel_ref = panel.read(cx);
+                let dependency = draft.def.dependency.as_ref();
+                (
+                    panel_ref.reference_targets(),
+                    dependency
+                        .map(|dep| format!("{}.{}", dep.ref_table, dep.ref_column))
+                        .unwrap_or_else(|| tr("无").to_string()),
+                    dependency
+                        .is_some_and(|dep| panel_ref.table_by_name(&dep.ref_table).is_none()),
+                )
+            };
+            let reference_is_none = draft.def.dependency.is_none();
             // #4 列名失焦推荐（失焦时 `_name_sub` 订阅回填）：采纳按钮 = 按当前名 + 类型重推
             //（与「恢复智能默认」同口径），采纳后视为用户主动选定生成器，不再弹推荐
             let recommendation = draft.recommendation.clone();
@@ -268,6 +284,82 @@ impl MockDetailView {
                     .text_color(theme.colors.foreground)
                     .child(category_label),
             ));
+            // 引用（跨表）：父表.父列；只在**场景生成**时生效——本列取值域由父列自增参数
+            // 与父表行数算出，单独生成这张表时仍按自己的生成器取值（D29）。
+            right = right.child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(theme.colors.muted_foreground)
+                            .child(tr("引用（跨表）")),
+                    )
+                    .child({
+                        let view = view.clone();
+                        let options = reference_options.clone();
+                        let current_label = reference_label.clone();
+                        dropdown_button("mock-col-reference", reference_label.clone()).dropdown_menu(
+                            move |menu, _window, _cx| {
+                                let mut menu = menu;
+                                let view_none = view.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(tr("无引用"))
+                                        .checked(reference_is_none)
+                                        .on_click(move |_, _, app| {
+                                            view_none.update(app, |view, cx| {
+                                                view.set_column_reference(None, cx);
+                                            });
+                                        }),
+                                );
+                                for (table, columns) in options.iter() {
+                                    for column in columns {
+                                        let label = format!("{table}.{column}");
+                                        let checked = label == current_label;
+                                        let view = view.clone();
+                                        let table = table.clone();
+                                        let column = column.clone();
+                                        menu = menu.item(
+                                            PopupMenuItem::new(label).checked(checked).on_click(
+                                                move |_, _, app| {
+                                                    let reference =
+                                                        ColumnDependency::referenced(&table, &column);
+                                                    view.update(app, |view, cx| {
+                                                        view.set_column_reference(
+                                                            Some(reference.clone()),
+                                                            cx,
+                                                        );
+                                                    });
+                                                },
+                                            ),
+                                        );
+                                    }
+                                }
+                                menu
+                            },
+                        )
+                    }),
+            );
+            // 父表不在工作集：兜底行。日常路径到不了这里——改名走 `retarget_references` 重定向、
+            // 删表清入边；只有从持久化 / 外部构造的配置带着悬空引用读回来才命中。命中不拦生成，
+            // 只把断在哪说清楚。
+            if reference_missing {
+                let missing = draft
+                    .def
+                    .dependency
+                    .as_ref()
+                    .map(|dep| dep.ref_table.clone())
+                    .unwrap_or_default();
+                right = right.child(warning_line(
+                    &theme,
+                    format!("引用的表「{missing}」不在工作集，生成场景前需补回或改引用。"),
+                ));
+            }
             // 注释（后期占位）：字段说明，先只读展示，下版加编辑 + 持久化
             right = right.child(kv(
                 &theme,

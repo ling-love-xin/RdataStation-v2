@@ -681,7 +681,7 @@ pub struct MockScenarioTableResult {
 /// 真要做模板 / 加权 / 算术求值，应当**带求值器一起进来**，而不是先把字段放回去。
 ///
 /// 依赖的**取值域**由父列参数算出（父列自增 + 父表行数），不读任何已落地数据（架构 D29 / §9-I11）。
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ColumnDependency {
     /// 被引用的父表名

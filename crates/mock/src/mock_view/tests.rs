@@ -6056,3 +6056,132 @@ fn custom_pick_aligns_left_list_and_right_pane(cx: &mut TestAppContext) {
         assert_eq!(other.1.as_deref(), Some(first.as_str()));
     });
 }
+
+// ==================== 跨表引用（列编辑对话框的「引用」行） ====================
+
+/// 候选只列**有自增列**的表：引用域由父列自增参数 + 父表行数算出，非自增父列算不出域，
+/// 列进菜单只会让用户选完再被引擎拒。
+#[gpui_kit::test]
+fn reference_targets_list_only_auto_increment_columns(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let rec = recorder();
+    let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
+
+    let (plain, parent) = panel.update(cx, |panel, cx| {
+        // 首表留空：一列都没有，自然也当不了父表
+        let plain = panel.draft().table_name.clone();
+        // 第二张表：id 换自增（唯一合法父列）+ 一列普通整数（不该进候选）
+        let id = panel.new_table(cx);
+        let parent = panel.config_for(id).table_name.clone();
+        panel.add_column("id".to_string(), ColumnDataType::Integer, cx);
+        panel.add_column("qty".to_string(), ColumnDataType::Integer, cx);
+        let mut spec = panel.draft().columns[0].clone();
+        spec.def.generator = GeneratorConfig::AutoIncrement { start: 1, step: 1 };
+        panel.apply_column(spec, cx);
+        (plain, parent)
+    });
+
+    let targets = panel.read_with(cx, |panel, _cx| panel.reference_targets());
+    assert_eq!(
+        targets,
+        vec![(parent, vec!["id".to_string()])],
+        "候选应只含自增列，且只含有自增列的表：{targets:?}"
+    );
+    assert!(
+        targets.iter().all(|(name, _)| name != &plain),
+        "没有自增列的表不该出现在候选里"
+    );
+}
+
+/// 「引用」行走工作副本：设置 → dirty；清回快照 → 不 dirty；再设置并应用 → 列上带着引用。
+#[gpui_kit::test]
+fn column_reference_is_dirty_until_reverted_and_applies_to_the_column(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let rec = recorder();
+    let (panel, detail, cx) = open_harness(cx, test_host(&rec));
+    let first_id = panel.read_with(cx, |panel, _cx| panel.config_id().expect("首帧应有当前表"));
+
+    // 父表：新表 + 自增列 id
+    let parent = panel.update(cx, |panel, cx| {
+        let id = panel.new_table(cx);
+        let parent = panel.config_for(id).table_name.clone();
+        panel.add_column("id".to_string(), ColumnDataType::Integer, cx);
+        let mut spec = panel.draft().columns[0].clone();
+        spec.def.generator = GeneratorConfig::AutoIncrement { start: 1, step: 1 };
+        panel.apply_column(spec, cx);
+        parent
+    });
+
+    // 子表：回到首表，加一列外键并打开它的列编辑
+    let column_id = panel.update(cx, |panel, cx| {
+        panel.focus_config(first_id);
+        panel.add_column("parent_id".to_string(), ColumnDataType::Integer, cx);
+        panel.draft().columns[0].id
+    });
+    cx.update(|window, cx| {
+        detail.update(cx, |view, cx| view.open_column_dialog(column_id, window, cx));
+        window.draw(cx).clear(cx);
+    });
+
+    let dirty = |cx: &mut VisualTestContext| {
+        detail.read_with(cx, |view, cx| {
+            MockDetailView::draft_is_dirty(view.draft.as_ref().expect("对话框应还开着"), cx)
+        })
+    };
+    assert!(!dirty(cx), "刚打开不应视为有未应用修改");
+
+    let reference = ColumnDependency::referenced(&parent, "id");
+    cx.update(|_window, cx| {
+        detail.update(cx, |view, cx| view.set_column_reference(Some(reference.clone()), cx));
+    });
+    assert!(dirty(cx), "设了引用应视为有未应用修改");
+    let in_draft = detail.read_with(cx, |view, _cx| {
+        view.draft.as_ref().and_then(|d| d.def.dependency.clone())
+    });
+    assert_eq!(in_draft, Some(reference.clone()), "引用应写进工作副本");
+
+    // 清回「无引用」= 打开时的快照：不该再拦取消
+    cx.update(|_window, cx| {
+        detail.update(cx, |view, cx| view.set_column_reference(None, cx));
+    });
+    assert!(!dirty(cx), "引用清回快照 (None) 后不应再 dirty");
+
+    // 再设一次并应用：走 collect → apply_column 同一条写回路径
+    cx.update(|_window, cx| {
+        detail.update(cx, |view, cx| view.set_column_reference(Some(reference.clone()), cx));
+    });
+    cx.update(|_window, cx| {
+        let edited = detail
+            .update(cx, |view, cx| view.collect_column_edit(cx))
+            .expect("对话框开着就应有可应用的列");
+        panel.update(cx, |panel, cx| {
+            panel.focus_config(first_id);
+            panel.apply_column(edited, cx);
+        });
+    });
+    let applied = panel.read_with(cx, |panel, _cx| {
+        panel.config_for(first_id).columns[0].def.dependency.clone()
+    });
+    assert_eq!(applied, Some(reference), "应用后列上应保留引用");
+}
+
+/// 属性区确实渲染出「引用（跨表）」下拉（`mock-col-reference`）。
+#[gpui_kit::test]
+fn column_dialog_renders_the_reference_row(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let rec = recorder();
+    let (panel, detail, cx) = open_harness(cx, test_host(&rec));
+    let id = panel.update(cx, |panel, cx| {
+        panel.add_column("parent_id".to_string(), ColumnDataType::Integer, cx);
+        panel.draft().columns[0].id
+    });
+    cx.update(|window, cx| {
+        detail.update(cx, |view, cx| view.open_column_dialog(id, window, cx));
+        // 对话框内容在头几帧继续长高（第 5 帧才稳）
+        for _ in 0..5 {
+            window.draw(cx).clear(cx);
+        }
+    });
+    let found = cx.update(|window, _cx| window.try_find("mock-col-reference").is_some());
+    assert!(found, "属性区应有「引用（跨表）」下拉");
+}

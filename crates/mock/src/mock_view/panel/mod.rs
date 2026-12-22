@@ -451,6 +451,33 @@ impl MockPanel {
         self.tables.iter().find(|t| t.config.table_name == name)
     }
 
+    /// 跨表引用的**父表候选**：`(父表名, 该表的自增列名清单)`。
+    ///
+    /// 只出自增列——引用取值域由父列的 `AutoIncrement { start, step }` 与父表行数**算出**，
+    /// 非自增父列算不出域（引擎在生成前直接拒绝），列进候选只会让用户选完再被拦。
+    /// 没有自增列的表整张不列。**不排除自己**：同一张表的 `manager_id → id` 是合法自引用
+    ///（域由本表行数算出，与「前向引用」同理）。
+    pub(crate) fn reference_targets(&self) -> Vec<(String, Vec<String>)> {
+        self.tables
+            .iter()
+            .filter_map(|table| {
+                let columns: Vec<String> = table
+                    .config
+                    .columns
+                    .iter()
+                    .filter(|c| matches!(c.def.generator, GeneratorConfig::AutoIncrement { .. }))
+                    .map(|c| c.def.name.clone())
+                    .filter(|name| !name.is_empty())
+                    .collect();
+                if columns.is_empty() {
+                    None
+                } else {
+                    Some((table.config.table_name.clone(), columns))
+                }
+            })
+            .collect()
+    }
+
     /// 当前在中央编辑的那张表
     pub(crate) fn current_table(&self) -> Option<&MockTable> {
         self.current.and_then(|id| self.table(id))

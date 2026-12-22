@@ -79,8 +79,8 @@ use workbench_shell::tree;
 use crate::generator_catalog::{self, GeneratorCategory, GeneratorSpec, ParamField, ParamKind};
 use crate::history::{HistoryAction, RunRecord};
 use crate::models::{
-    ColumnDataType, ColumnDef, GeneratorConfig, Locale, MockExportFormat, ScenarioTemplate,
-    TemplateTable, UserGenerator,
+    ColumnDataType, ColumnDef, ColumnDependency, GeneratorConfig, Locale, MockExportFormat,
+    ScenarioTemplate, TemplateTable, UserGenerator,
 };
 use crate::persistence::{
     MockGenerationDetail, MockGenerationTask, MockTemplateColumn, MockUserTemplate,

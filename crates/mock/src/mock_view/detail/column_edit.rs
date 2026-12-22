@@ -43,10 +43,7 @@ impl MockDetailView {
         if let Some(edited) = edited {
             let panel = self.panel.clone();
             panel.update(cx, |panel, cx| {
-                {
- let id = config_id;
-                    panel.focus_config(id);
-                }
+                panel.focus_config(config_id);
                 panel.apply_column(edited, cx)
             });
         }
@@ -77,10 +74,7 @@ impl MockDetailView {
         let new_id = {
             let panel = self.panel.clone();
             panel.update(cx, |panel, cx| {
-                {
- let id = config_id;
-                    panel.focus_config(id);
-                }
+                panel.focus_config(config_id);
                 panel.add_column(new_name.clone(), base_type, cx);
                 panel
                     .draft()
@@ -93,9 +87,30 @@ impl MockDetailView {
         self.open_column_dialog(new_id, window, cx);
     }
 
+    /// 列编辑对话框里设置 / 清掉跨表引用（`父表.父列`）。
+    ///
+    /// 只改工作副本，点「应用」才写回表配置（与类型 / 生成器同口径）。设了引用即视为
+    /// 用户对该列有明确配置：列名失焦不再弹「推荐生成器」——引用列的取值域来自父表，
+    /// 换生成器只会让域与产出对不上。
+    pub(crate) fn set_column_reference(
+        &mut self,
+        reference: Option<ColumnDependency>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self.draft.as_mut() else {
+            return;
+        };
+        if draft.def.dependency == reference {
+            return;
+        }
+        draft.def.dependency = reference;
+        draft.generator_edited = true;
+        cx.notify();
+    }
+
     /// 表配置是否有未应用修改（取消 / ESC 丢失防护判定）。
     ///
-    /// 口径：列名 / 产出类型 / 生成器配置 / 空值率 / 唯一 / 任一参数输入框的值，
+    /// 口径：列名 / 产出类型 / 生成器配置 / 空值率 / 唯一 / 跨表引用 / 任一参数输入框的值，
     /// 任一项与打开时快照（`original*`）不同即 dirty。
     pub(crate) fn draft_is_dirty(draft: &ColumnDraft, cx: &App) -> bool {
         if draft.name_input.read(cx).value() != draft.original.name {
@@ -111,6 +126,9 @@ impl MockDetailView {
             return true;
         }
         if draft.def.unique != draft.original.unique {
+            return true;
+        }
+        if draft.def.dependency != draft.original.dependency {
             return true;
         }
         for (index, p) in draft.params.iter().enumerate() {
