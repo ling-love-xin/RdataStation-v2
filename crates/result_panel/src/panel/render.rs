@@ -100,7 +100,10 @@ impl ResultPanel {
             let queue_close = self.queue.clone();
             let queue_move = self.queue.clone();
             let queue_compare = self.queue.clone();
+            let queue_engine = self.queue.clone();
             let grid_analyze = self.grid.clone();
+            // 「进入分析引擎…」判据与网格右键一致：宿主装了入口端口、且这一屏有行
+            let engine_ready = self.grid.read(cx).delegate().enter_engine_available();
             let actions = result_sets::TabActions {
                 // 「⋯」按钮：进入重命名态（事件路径；request 立即通知面板 → 宿主 drain）
                 on_rename: Some(std::rc::Rc::new(move |index, _w, app| {
@@ -128,6 +131,12 @@ impl ResultPanel {
                 on_compare: Some(std::rc::Rc::new(move |index, app| {
                     queue_compare.request(ResultRequest::SelectCompare(index), app);
                 })),
+                // 「进入分析引擎…」：与网格右键同一条请求，宿主开窗口
+                on_enter_engine: engine_ready.then(|| {
+                    std::rc::Rc::new(move |_index: usize, _w: &mut Window, app: &mut App| {
+                        queue_engine.request(ResultRequest::EnterEngine, app);
+                    }) as std::rc::Rc<dyn Fn(usize, &mut Window, &mut App)>
+                }),
             };
             result_sets::render(
                 &self.tabs,

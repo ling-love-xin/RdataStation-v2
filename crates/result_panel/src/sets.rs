@@ -58,6 +58,10 @@ pub struct TabActions {
     /// 【T8 标签右键】「分析这份结果集…」：宿主侧开 08 对话框
     /// （只有当前激活的那份可分析——分析对象是网格里这份结果）
     pub on_analyze: Option<Rc<dyn Fn(usize, &mut Window, &mut App) + 'static>>,
+    /// 「进入分析引擎…」：宿主侧开窗口（表名 + 注释，临时/持久两档）
+    ///
+    /// 与网格右键同一条请求（`ResultRequest::EnterEngine`）；`None` = 没装入口，不画该项。
+    pub on_enter_engine: Option<Rc<dyn Fn(usize, &mut Window, &mut App) + 'static>>,
     /// 【T8 标签右键】「并排对比 · <标签>」：把第 index 份设为对比对象
     pub on_compare: Option<Rc<dyn Fn(usize, &mut App) + 'static>>,
 }
@@ -272,6 +276,15 @@ pub fn render(
                         menu = menu.item(
                             PopupMenuItem::new("分析这份结果集…").on_click(move |_, w, a| {
                                 on_analyze(index, w, a);
+                            }),
+                        );
+                    }
+                // 「进入分析引擎…」紧挨着分析：同一条结果、两种去处（原地跑 SQL / 落成表源）
+                if is_active
+                    && let Some(on_enter_engine) = menu_actions.on_enter_engine.clone() {
+                        menu = menu.item(
+                            PopupMenuItem::new("进入分析引擎…").on_click(move |_, w, a| {
+                                on_enter_engine(index, w, a);
                             }),
                         );
                     }
