@@ -79,14 +79,11 @@ use workbench_shell::panel_toolbar::PanelToolbar;
 use workbench_shell::tree;
 
 use crate::generator_catalog::{self, GeneratorCategory, GeneratorSpec, ParamField, ParamKind};
-use crate::history::{HistoryAction, RunRecord};
 use crate::models::{
     ColumnDataType, ColumnDef, ColumnDependency, GeneratorConfig, Locale, MockExportFormat,
     ScenarioTemplate, TemplateTable, UserGenerator,
 };
-use crate::persistence::{
-    MockGenerationDetail, MockGenerationTask, MockTemplateColumn, MockUserTemplate,
-};
+use crate::persistence::{MockRunLog, StoredGenerator, StoredScene, StoredTable, StoredTableColumn, WorksetSnapshot};
 use crate::schema_map::ColumnMapper;
 use crate::ui;
 

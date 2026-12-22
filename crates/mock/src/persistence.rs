@@ -1,86 +1,145 @@
-use serde::{Deserialize, Serialize};
-use specta::Type;
+//! Mock 设计态的持久化：工作集（表 / 列）、场景、场景引用、自定义生成器、运行日志。
+//!
+//! 落点是**项目库** `{项目}/.RSmeta/project.db`（迁移 055），不碰全局库、不碰分析库；
+//! 分析库只承接出口（落库），与这里无关。
+//!
+//! # 写入口径：全量对账
+//!
+//! 面板持有完整内存快照（`tables` / `scenes` / `user_generators`），落盘时在一个事务里
+//! 「删掉快照里没有的行 + upsert 其余」。不写差量：差量要维护「哪条脏了」，
+//! 而 mock 的工作集最多几十张表、几百列，全量对账既简单、也不可能写出半对半错的状态。
+//!
+//! # id 形态
+//!
+//! 运行时 id 是 `u64`，库里存它的十进制字符串。两套 id 会让「切表 / 勾选 / 输入框」
+//! 的键在加载后全换一遍（脏输入框、丢勾选），所以坚持同一个值。
+//!
+//! # 运行日志
+//!
+//! [`MockRunLog`] 是「跑过什么、结果如何」的流水，**不存列配置**——列的真身在
+//! [`StoredTableColumn`]，表在库里一直都在，不需要从日志里恢复一份配置。
+
 use std::sync::Arc;
 
-use engine::persistence::project_db::{ProjectSqlitePool, SqlitePoolConnection};
-use shared::error::{CommonError, CoreError, StorageError};
+use serde::{Deserialize, Serialize};
+use specta::Type;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+use engine::persistence::project_db::{ProjectSqlitePool, SqlitePoolConnection};
+use shared::error::{CoreError, StorageError};
+
+// ==================== 存下来的形态 ====================
+
+/// 工作集里的一张表（= 设计单元）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub struct MockGenerationTask {
+pub struct StoredTable {
+    /// 稳定 id（运行时 `MockTable.id` 的十进制字符串）
     pub id: String,
     pub table_name: String,
-    pub row_count: i32,
-    pub seed: Option<i32>,
+    pub row_count: i64,
+    /// `None` = 随机（每次生成不同）
+    pub seed: Option<i64>,
     pub locale: String,
-    pub scene_id: Option<String>,
-    pub save_format: Option<String>,
-    pub status: String,
-    pub error_message: Option<String>,
-    pub generated_rows: Option<i32>,
-    pub generation_time_ms: Option<i32>,
-    pub created_at: Option<String>,
-    pub updated_at: Option<String>,
+    pub sort_order: i64,
+    pub columns: Vec<StoredTableColumn>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+/// 表的一列：构造器 + 参数 + 引用 + 智能映射的标注。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub struct MockGenerationColumn {
+pub struct StoredTableColumn {
+    /// 稳定 id（运行时 `MockColumnSpec.id` 的十进制字符串）
     pub id: String,
-    pub task_id: String,
+    pub table_id: String,
     pub column_name: String,
+    /// 建表类型串（`DECIMAL(10, 2)` / `VARCHAR(64)`），读回靠 `parse_data_type`
     pub column_type: String,
+    /// 生成器目录名（`GeneratorConfig` 变体名）
     pub generator: String,
+    /// 生成器参数 JSON（单元变体 / 无载荷为 `None`）
     pub generator_params: Option<String>,
+    /// 选中的自定义生成器 id（内建生成器为 `None`）
+    pub user_generator: Option<String>,
     pub null_ratio: f64,
     pub is_unique: bool,
-    /// 引用关系 = 有父表/父列。原先另有 `is_foreign_key` / `is_primary_key` 两个布尔列，
-    /// 前者恒等于 `ref_table.is_some()`、后者恒为 `false`（表配置里没有主键概念），
-    /// 2026-12-22 删除——读侧一律从 `ref_table` 推。
+    /// 跨表引用：父表名（逻辑关系，不是库内外键）
     pub ref_table: Option<String>,
+    /// 跨表引用：父列名
     pub ref_column: Option<String>,
-    pub comment: Option<String>,
+    /// 智能映射置信度：`high` / `low` / `manual`
     pub confidence: Option<String>,
-    pub sort_order: i32,
+    /// 智能映射示例值
+    pub sample_value: Option<String>,
+    pub sort_order: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+/// 场景：表的容器（类比 schema），只持有引用。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub struct MockUserTemplate {
+pub struct StoredScene {
+    pub id: String,
+    /// 场景名同时是落库时的 schema 名（库里 UNIQUE）
+    pub name: String,
+    /// 默认场景：永远存在、不可删
+    pub is_default: bool,
+    /// 场景级种子（表级为 `None` 时兜底）
+    pub seed: Option<i64>,
+    /// 场景级语言（表级为 `None` 时兜底）
+    pub locale: String,
+    pub sort_order: i64,
+    /// 引用了工作集里的哪些表（按加入顺序）
+    pub tables: Vec<String>,
+}
+
+/// 自定义生成器（内建生成器不落库）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredGenerator {
     pub id: String,
     pub name: String,
-    pub description: Option<String>,
-    pub row_count: i32,
-    pub seed: Option<i32>,
-    pub locale: String,
-    pub created_at: Option<String>,
-    pub updated_at: Option<String>,
+    /// 产出的列类型串（同 `ColumnDataType` 的建表类型）
+    pub data_type: String,
+    /// 业务分组（`GeneratorCategory`；只挂技术组时为 `None`）
+    pub category: Option<String>,
+    /// 基础生成器目录名
+    pub base: String,
+    /// 基础生成器参数 JSON
+    pub base_params: Option<String>,
+    pub sort_order: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+/// 一次读到的完整设计态。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub struct MockTemplateColumn {
+pub struct WorksetSnapshot {
+    /// 工作集里的表（按 `sort_order`）
+    pub tables: Vec<StoredTable>,
+    /// 场景（按 `sort_order`；至少一个默认场景）
+    pub scenes: Vec<StoredScene>,
+    /// 自定义生成器（按 `sort_order`）
+    pub generators: Vec<StoredGenerator>,
+}
+
+/// 运行日志的一行。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MockRunLog {
     pub id: String,
-    pub template_id: String,
-    pub column_name: String,
-    pub column_type: String,
-    pub generator: String,
-    pub generator_params: Option<String>,
-    pub null_ratio: f64,
-    pub is_unique: bool,
-    /// 同 [`MockGenerationColumn`]：引用关系由 `ref_table` 表达，不再另存布尔列。
-    pub ref_table: Option<String>,
-    pub ref_column: Option<String>,
-    pub comment: Option<String>,
-    pub confidence: Option<String>,
-    pub sort_order: i32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct MockGenerationDetail {
-    pub task: MockGenerationTask,
-    pub columns: Vec<MockGenerationColumn>,
+    /// `table` / `scene`
+    pub kind: String,
+    /// 单表运行：表名；场景运行：`None`
+    pub table_name: Option<String>,
+    /// 场景运行：场景名（快照，场景删了日志仍可读）
+    pub scene_name: Option<String>,
+    pub row_count: i64,
+    pub generated_rows: Option<i64>,
+    pub elapsed_ms: Option<i64>,
+    /// `success` / `failed`
+    pub status: String,
+    pub error_message: Option<String>,
+    pub seed: Option<i64>,
+    pub locale: Option<String>,
+    pub created_at: Option<String>,
 }
 
 fn storage_err(store: &str, operation: &str, reason: String) -> CoreError {
@@ -91,11 +150,12 @@ fn storage_err(store: &str, operation: &str, reason: String) -> CoreError {
     })
 }
 
-pub struct MockGenerationStore {
+/// 项目库里的 mock 存储（连接池由 `ProjectDatabaseManager` 持有）。
+pub struct MockStore {
     pool: Arc<ProjectSqlitePool>,
 }
 
-impl MockGenerationStore {
+impl MockStore {
     pub fn new(pool: Arc<ProjectSqlitePool>) -> Self {
         Self { pool }
     }
@@ -104,550 +164,418 @@ impl MockGenerationStore {
         self.pool.acquire().await
     }
 
-    fn task_from_row(row: &rusqlite::Row) -> rusqlite::Result<MockGenerationTask> {
-        Ok(MockGenerationTask {
-            id: row.get("id")?,
-            table_name: row.get("table_name")?,
-            row_count: row.get("row_count")?,
-            seed: row.get("seed")?,
-            locale: row.get("locale")?,
-            scene_id: row.get("scene_id")?,
-            save_format: row.get("save_format")?,
-            status: row.get("status")?,
-            error_message: row.get("error_message")?,
-            generated_rows: row.get("generated_rows")?,
-            generation_time_ms: row.get("generation_time_ms")?,
-            created_at: row.get("created_at")?,
-            updated_at: row.get("updated_at")?,
-        })
-    }
+    // ==================== 读 ====================
 
-    fn column_from_row(row: &rusqlite::Row) -> rusqlite::Result<MockGenerationColumn> {
-        Ok(MockGenerationColumn {
-            id: row.get("id")?,
-            task_id: row.get("task_id")?,
-            column_name: row.get("column_name")?,
-            column_type: row.get("column_type")?,
-            generator: row.get("generator")?,
-            generator_params: row.get("generator_params")?,
-            null_ratio: row.get("null_ratio")?,
-            is_unique: row.get::<_, i32>("is_unique")? != 0,
-            ref_table: row.get("ref_table")?,
-            ref_column: row.get("ref_column")?,
-            comment: row.get("comment")?,
-            confidence: row.get("confidence")?,
-            sort_order: row.get("sort_order")?,
-        })
-    }
-
-    fn template_from_row(row: &rusqlite::Row) -> rusqlite::Result<MockUserTemplate> {
-        Ok(MockUserTemplate {
-            id: row.get("id")?,
-            name: row.get("name")?,
-            description: row.get("description")?,
-            row_count: row.get("row_count")?,
-            seed: row.get("seed")?,
-            locale: row.get("locale")?,
-            created_at: row.get("created_at")?,
-            updated_at: row.get("updated_at")?,
-        })
-    }
-
-    fn template_column_from_row(row: &rusqlite::Row) -> rusqlite::Result<MockTemplateColumn> {
-        Ok(MockTemplateColumn {
-            id: row.get("id")?,
-            template_id: row.get("template_id")?,
-            column_name: row.get("column_name")?,
-            column_type: row.get("column_type")?,
-            generator: row.get("generator")?,
-            generator_params: row.get("generator_params")?,
-            null_ratio: row.get("null_ratio")?,
-            is_unique: row.get::<_, i32>("is_unique")? != 0,
-            ref_table: row.get("ref_table")?,
-            ref_column: row.get("ref_column")?,
-            comment: row.get("comment")?,
-            confidence: row.get("confidence")?,
-            sort_order: row.get("sort_order")?,
-        })
-    }
-
-    pub async fn save_task(
-        &self,
-        task: &MockGenerationTask,
-        columns: &[MockGenerationColumn],
-    ) -> Result<(), CoreError> {
+    /// 读完整设计态（表 / 列 / 场景 / 生成器）。
+    pub async fn load(&self) -> Result<WorksetSnapshot, CoreError> {
         let conn = self.get_conn().await?;
         let inner = conn.inner()?;
-        // 事务：父行与 N 个子行分次写，中途失败会留下「有历史没列」的记录
-        // （读回来是个不能生成的空配置，而提示还指向这次写失败——很难查）
+
+        let mut table_stmt = inner
+            .prepare(
+                "SELECT id, table_name, row_count, seed, locale, sort_order \
+                 FROM mock_tables ORDER BY sort_order, id",
+            )
+            .map_err(|e| storage_err("mock_tables", "prepare", e.to_string()))?;
+        let rows = table_stmt
+            .query_map([], |row| {
+                Ok(StoredTable {
+                    id: row.get("id")?,
+                    table_name: row.get("table_name")?,
+                    row_count: row.get("row_count")?,
+                    seed: row.get("seed")?,
+                    locale: row.get("locale")?,
+                    sort_order: row.get("sort_order")?,
+                    columns: Vec::new(),
+                })
+            })
+            .map_err(|e| storage_err("mock_tables", "query", e.to_string()))?;
+        let mut tables = Vec::new();
+        for row in rows {
+            tables.push(row.map_err(|e| storage_err("mock_tables", "row", e.to_string()))?);
+        }
+
+        let mut column_stmt = inner
+            .prepare(
+                "SELECT id, table_id, column_name, column_type, generator, generator_params, \
+                        user_generator, null_ratio, is_unique, ref_table, ref_column, \
+                        confidence, sample_value, sort_order \
+                 FROM mock_table_columns ORDER BY table_id, sort_order",
+            )
+            .map_err(|e| storage_err("mock_table_columns", "prepare", e.to_string()))?;
+        let rows = column_stmt
+            .query_map([], |row| {
+                Ok(StoredTableColumn {
+                    id: row.get("id")?,
+                    table_id: row.get("table_id")?,
+                    column_name: row.get("column_name")?,
+                    column_type: row.get("column_type")?,
+                    generator: row.get("generator")?,
+                    generator_params: row.get("generator_params")?,
+                    user_generator: row.get("user_generator")?,
+                    null_ratio: row.get("null_ratio")?,
+                    is_unique: row.get::<_, i64>("is_unique")? != 0,
+                    ref_table: row.get("ref_table")?,
+                    ref_column: row.get("ref_column")?,
+                    confidence: row.get("confidence")?,
+                    sample_value: row.get("sample_value")?,
+                    sort_order: row.get("sort_order")?,
+                })
+            })
+            .map_err(|e| storage_err("mock_table_columns", "query", e.to_string()))?;
+        for row in rows {
+            let column = row.map_err(|e| storage_err("mock_table_columns", "row", e.to_string()))?;
+            if let Some(table) = tables.iter_mut().find(|t| t.id == column.table_id) {
+                table.columns.push(column);
+            }
+        }
+
+        let mut scene_stmt = inner
+            .prepare(
+                "SELECT id, name, is_default, seed, locale, sort_order \
+                 FROM mock_scenes ORDER BY sort_order, id",
+            )
+            .map_err(|e| storage_err("mock_scenes", "prepare", e.to_string()))?;
+        let rows = scene_stmt
+            .query_map([], |row| {
+                Ok(StoredScene {
+                    id: row.get("id")?,
+                    name: row.get("name")?,
+                    is_default: row.get::<_, i64>("is_default")? != 0,
+                    seed: row.get("seed")?,
+                    locale: row.get("locale")?,
+                    sort_order: row.get("sort_order")?,
+                    tables: Vec::new(),
+                })
+            })
+            .map_err(|e| storage_err("mock_scenes", "query", e.to_string()))?;
+        let mut scenes = Vec::new();
+        for row in rows {
+            scenes.push(row.map_err(|e| storage_err("mock_scenes", "row", e.to_string()))?);
+        }
+
+        let mut link_stmt = inner
+            .prepare("SELECT scene_id, table_id FROM mock_scene_tables ORDER BY rowid")
+            .map_err(|e| storage_err("mock_scene_tables", "prepare", e.to_string()))?;
+        let rows = link_stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>("scene_id")?, row.get::<_, String>("table_id")?))
+            })
+            .map_err(|e| storage_err("mock_scene_tables", "query", e.to_string()))?;
+        for row in rows {
+            let (scene_id, table_id) =
+                row.map_err(|e| storage_err("mock_scene_tables", "row", e.to_string()))?;
+            if let Some(scene) = scenes.iter_mut().find(|s| s.id == scene_id) {
+                scene.tables.push(table_id);
+            }
+        }
+
+        let mut generator_stmt = inner
+            .prepare(
+                "SELECT id, name, data_type, category, base, base_params, sort_order \
+                 FROM mock_generators ORDER BY sort_order, id",
+            )
+            .map_err(|e| storage_err("mock_generators", "prepare", e.to_string()))?;
+        let rows = generator_stmt
+            .query_map([], |row| {
+                Ok(StoredGenerator {
+                    id: row.get("id")?,
+                    name: row.get("name")?,
+                    data_type: row.get("data_type")?,
+                    category: row.get("category")?,
+                    base: row.get("base")?,
+                    base_params: row.get("base_params")?,
+                    sort_order: row.get("sort_order")?,
+                })
+            })
+            .map_err(|e| storage_err("mock_generators", "query", e.to_string()))?;
+        let mut generators = Vec::new();
+        for row in rows {
+            generators.push(row.map_err(|e| storage_err("mock_generators", "row", e.to_string()))?);
+        }
+
+        Ok(WorksetSnapshot {
+            tables,
+            scenes,
+            generators,
+        })
+    }
+
+    // ==================== 写：全量对账 ====================
+
+    /// 用内存快照整体覆盖库里的设计态（一个事务；快照里没有的行会被删掉）。
+    ///
+    /// 事务的原因与旧历史写入一致：父行与子行分多次写，中途失败会留下
+    /// 「有表没列 / 有场景没引用」的半份数据，那种状态下次加载就是个跑不起来的配置。
+    pub async fn save(&self, snapshot: &WorksetSnapshot) -> Result<(), CoreError> {
+        let conn = self.get_conn().await?;
+        let inner = conn.inner()?;
         let tx = inner
             .unchecked_transaction()
-            .map_err(|e| storage_err("mock_generation", "begin", e.to_string()))?;
+            .map_err(|e| storage_err("mock_workset", "begin", e.to_string()))?;
 
-        tx.execute(
-            r#"INSERT INTO mock_generation_tasks (
-                id, table_name, row_count, seed, locale,
-                scene_id, save_format, status, error_message,
-                generated_rows, generation_time_ms, created_at, updated_at
-            ) VALUES (
-                ?, ?, ?, ?, ?,
-                ?, ?, ?, ?,
-                ?, ?, ?, ?
-            )"#,
-            rusqlite::params![
-                &task.id,
-                &task.table_name,
-                task.row_count,
-                task.seed,
-                &task.locale,
-                &task.scene_id,
-                &task.save_format,
-                &task.status,
-                &task.error_message,
-                task.generated_rows,
-                task.generation_time_ms,
-                // 不传就写 NULL：空串是「有一个空时间戳」，与「没有时间戳」在读取侧分不开。
-                task.created_at.as_deref(),
-                task.updated_at.as_deref(),
-            ],
-        )
-        .map_err(|e| storage_err("mock_generation_tasks", "insert", e.to_string()))?;
+        // ---- 列：先删不在快照里的（父行还没动，删子行没有外键风险） ----
+        let column_ids: Vec<String> = snapshot
+            .tables
+            .iter()
+            .flat_map(|table| table.columns.iter().map(|c| c.id.clone()))
+            .collect();
+        prune(&tx, "mock_table_columns", &column_ids)?;
 
-        for col in columns {
+        // ---- 表：删掉快照里没有的，再 upsert（父行必须先落，列有外键） ----
+        let table_ids: Vec<String> = snapshot.tables.iter().map(|t| t.id.clone()).collect();
+        prune(&tx, "mock_tables", &table_ids)?;
+        for (index, table) in snapshot.tables.iter().enumerate() {
             tx.execute(
-                r#"INSERT INTO mock_generation_columns (
-                    id, task_id, column_name, column_type, generator,
-                    generator_params, null_ratio, is_unique,
-                    ref_table, ref_column, comment,
-                    confidence, sort_order
-                ) VALUES (
-                    ?, ?, ?, ?, ?,
-                    ?, ?, ?,
-                    ?, ?, ?,
-                    ?, ?
-                )"#,
+                r#"INSERT INTO mock_tables (
+                    id, table_name, row_count, seed, locale, sort_order, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(id) DO UPDATE SET
+                    table_name = excluded.table_name,
+                    row_count = excluded.row_count,
+                    seed = excluded.seed,
+                    locale = excluded.locale,
+                    sort_order = excluded.sort_order,
+                    updated_at = CURRENT_TIMESTAMP"#,
                 rusqlite::params![
-                    &col.id,
-                    &col.task_id,
-                    &col.column_name,
-                    &col.column_type,
-                    &col.generator,
-                    &col.generator_params,
-                    col.null_ratio,
-                    col.is_unique as i32,
-                    &col.ref_table,
-                    &col.ref_column,
-                    &col.comment,
-                    &col.confidence,
-                    col.sort_order,
+                    &table.id,
+                    &table.table_name,
+                    table.row_count,
+                    table.seed,
+                    &table.locale,
+                    index as i64,
                 ],
             )
-            .map_err(|e| storage_err("mock_generation_columns", "insert", e.to_string()))?;
+            .map_err(|e| storage_err("mock_tables", "upsert", e.to_string()))?;
         }
 
-        tx.commit()
-            .map_err(|e| storage_err("mock_generation", "commit", e.to_string()))?;
-        Ok(())
-    }
-
-    pub async fn get_history(&self, limit: u32) -> Result<Vec<MockGenerationTask>, CoreError> {
-        let conn = self.get_conn().await?;
-        let inner = conn.inner()?;
-
-        let mut stmt = inner
-            .prepare(
-                r#"SELECT id, table_name, row_count, seed, locale,
-                   scene_id, save_format, status, error_message,
-                   generated_rows, generation_time_ms, created_at, updated_at
-                   FROM mock_generation_tasks
-                   ORDER BY created_at DESC LIMIT ?"#,
-            )
-            .map_err(|e| storage_err("mock_generation_tasks", "query", e.to_string()))?;
-
-        let rows = stmt
-            .query_map(rusqlite::params![limit], Self::task_from_row)
-            .map_err(|e| storage_err("mock_generation_tasks", "query_map", e.to_string()))?;
-
-        let mut tasks = Vec::new();
-        for row in rows {
-            match row {
-                Ok(task) => tasks.push(task),
-                Err(e) => return Err(storage_err("mock_generation_tasks", "row", e.to_string())),
-            }
-        }
-        Ok(tasks)
-    }
-
-    pub async fn get_detail(&self, task_id: &str) -> Result<MockGenerationDetail, CoreError> {
-        let conn = self.get_conn().await?;
-        let inner = conn.inner()?;
-
-        let task = inner
-            .query_row(
-                r#"SELECT id, table_name, row_count, seed, locale,
-                   scene_id, save_format, status, error_message,
-                   generated_rows, generation_time_ms, created_at, updated_at
-                   FROM mock_generation_tasks WHERE id = ?"#,
-                rusqlite::params![task_id],
-                Self::task_from_row,
-            )
-            .map_err(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => {
-                    CoreError::common(CommonError::General(format!("Task not found: {}", task_id)))
-                }
-                other => storage_err("mock_generation_tasks", "query_row", other.to_string()),
-            })?;
-
-        let mut stmt = inner
-            .prepare(
-                r#"SELECT id, task_id, column_name, column_type, generator,
-                   generator_params, null_ratio, is_unique,
-                   ref_table, ref_column, comment,
-                   confidence, sort_order
-                   FROM mock_generation_columns
-                   WHERE task_id = ? ORDER BY sort_order ASC"#,
-            )
-            .map_err(|e| storage_err("mock_generation_columns", "query", e.to_string()))?;
-
-        let rows = stmt
-            .query_map(rusqlite::params![task_id], Self::column_from_row)
-            .map_err(|e| storage_err("mock_generation_columns", "query_map", e.to_string()))?;
-
-        let mut columns = Vec::new();
-        for row in rows {
-            match row {
-                Ok(col) => columns.push(col),
-                Err(e) => return Err(storage_err("mock_generation_columns", "row", e.to_string())),
+        // ---- 列：upsert ----
+        for table in &snapshot.tables {
+            for (index, column) in table.columns.iter().enumerate() {
+                tx.execute(
+                    r#"INSERT INTO mock_table_columns (
+                        id, table_id, column_name, column_type, generator, generator_params,
+                        user_generator, null_ratio, is_unique, ref_table, ref_column,
+                        confidence, sample_value, sort_order
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        table_id = excluded.table_id,
+                        column_name = excluded.column_name,
+                        column_type = excluded.column_type,
+                        generator = excluded.generator,
+                        generator_params = excluded.generator_params,
+                        user_generator = excluded.user_generator,
+                        null_ratio = excluded.null_ratio,
+                        is_unique = excluded.is_unique,
+                        ref_table = excluded.ref_table,
+                        ref_column = excluded.ref_column,
+                        confidence = excluded.confidence,
+                        sample_value = excluded.sample_value,
+                        sort_order = excluded.sort_order"#,
+                    rusqlite::params![
+                        &column.id,
+                        &table.id,
+                        &column.column_name,
+                        &column.column_type,
+                        &column.generator,
+                        &column.generator_params,
+                        &column.user_generator,
+                        column.null_ratio,
+                        column.is_unique as i64,
+                        &column.ref_table,
+                        &column.ref_column,
+                        &column.confidence,
+                        &column.sample_value,
+                        index as i64,
+                    ],
+                )
+                .map_err(|e| storage_err("mock_table_columns", "upsert", e.to_string()))?;
             }
         }
 
-        Ok(MockGenerationDetail { task, columns })
-    }
-
-    pub async fn delete_task(&self, task_id: &str) -> Result<(), CoreError> {
-        let conn = self.get_conn().await?;
-        conn.inner()?
-            .execute(
-                "DELETE FROM mock_generation_tasks WHERE id = ?",
-                rusqlite::params![task_id],
-            )
-            .map_err(|e| storage_err("mock_generation_tasks", "delete", e.to_string()))?;
-        Ok(())
-    }
-
-    pub async fn save_template(
-        &self,
-        template: &MockUserTemplate,
-        columns: &[MockTemplateColumn],
-    ) -> Result<(), CoreError> {
-        let conn = self.get_conn().await?;
-        let inner = conn.inner()?;
-        // 事务：模板头与列一次写完（同 `save_task`：中途失败不留半份）
-        let tx = inner
-            .unchecked_transaction()
-            .map_err(|e| storage_err("mock_template", "begin", e.to_string()))?;
-
-        tx.execute(
-            r#"INSERT INTO mock_user_templates (
-                    id, name, description, row_count, seed, locale, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"#,
-            rusqlite::params![
-                &template.id,
-                &template.name,
-                &template.description,
-                template.row_count,
-                template.seed,
-                &template.locale,
-                // 同上：可空列保持 None，不要退化成空串。
-                template.created_at.as_deref(),
-                template.updated_at.as_deref(),
-            ],
-        )
-        .map_err(|e| storage_err("mock_user_templates", "insert", e.to_string()))?;
-
-        for col in columns {
+        // ---- 场景：删掉快照里没有的，再 upsert ----
+        // 引用表先清空：删场景会级联带走引用，剩下的旧引用也要按快照重写
+        tx.execute("DELETE FROM mock_scene_tables", [])
+            .map_err(|e| storage_err("mock_scene_tables", "clear", e.to_string()))?;
+        let scene_ids: Vec<String> = snapshot.scenes.iter().map(|s| s.id.clone()).collect();
+        prune(&tx, "mock_scenes", &scene_ids)?;
+        // 默认场景有部分唯一索引：先把旧的标记清掉，再按快照写，任何时候最多一个
+        tx.execute("UPDATE mock_scenes SET is_default = 0", [])
+            .map_err(|e| storage_err("mock_scenes", "reset_default", e.to_string()))?;
+        for (index, scene) in snapshot.scenes.iter().enumerate() {
             tx.execute(
-                r#"INSERT INTO mock_template_columns (
-                        id, template_id, column_name, column_type, generator,
-                        generator_params, null_ratio, is_unique,
-                        ref_table, ref_column, comment,
-                        confidence, sort_order
-                    ) VALUES (
-                        ?, ?, ?, ?, ?,
-                        ?, ?, ?,
-                        ?, ?, ?,
-                        ?, ?
-                    )"#,
+                r#"INSERT INTO mock_scenes (
+                    id, name, is_default, seed, locale, sort_order, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    is_default = excluded.is_default,
+                    seed = excluded.seed,
+                    locale = excluded.locale,
+                    sort_order = excluded.sort_order,
+                    updated_at = CURRENT_TIMESTAMP"#,
                 rusqlite::params![
-                    &col.id,
-                    &col.template_id,
-                    &col.column_name,
-                    &col.column_type,
-                    &col.generator,
-                    &col.generator_params,
-                    col.null_ratio,
-                    col.is_unique as i32,
-                    &col.ref_table,
-                    &col.ref_column,
-                    &col.comment,
-                    &col.confidence,
-                    col.sort_order,
+                    &scene.id,
+                    &scene.name,
+                    scene.is_default as i64,
+                    scene.seed,
+                    &scene.locale,
+                    index as i64,
                 ],
             )
-            .map_err(|e| storage_err("mock_template_columns", "insert", e.to_string()))?;
+            .map_err(|e| storage_err("mock_scenes", "upsert", e.to_string()))?;
+        }
+
+        // ---- 场景引用：整表重写（场景行已落，外键才成立） ----
+        for scene in &snapshot.scenes {
+            for table_id in &scene.tables {
+                tx.execute(
+                    "INSERT OR IGNORE INTO mock_scene_tables (scene_id, table_id) VALUES (?, ?)",
+                    rusqlite::params![&scene.id, table_id],
+                )
+                .map_err(|e| storage_err("mock_scene_tables", "insert", e.to_string()))?;
+            }
+        }
+
+        // ---- 自定义生成器 ----
+        let generator_ids: Vec<String> = snapshot.generators.iter().map(|g| g.id.clone()).collect();
+        prune(&tx, "mock_generators", &generator_ids)?;
+        for (index, generator) in snapshot.generators.iter().enumerate() {
+            tx.execute(
+                r#"INSERT INTO mock_generators (
+                    id, name, data_type, category, base, base_params, sort_order
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    data_type = excluded.data_type,
+                    category = excluded.category,
+                    base = excluded.base,
+                    base_params = excluded.base_params,
+                    sort_order = excluded.sort_order"#,
+                rusqlite::params![
+                    &generator.id,
+                    &generator.name,
+                    &generator.data_type,
+                    &generator.category,
+                    &generator.base,
+                    &generator.base_params,
+                    index as i64,
+                ],
+            )
+            .map_err(|e| storage_err("mock_generators", "upsert", e.to_string()))?;
         }
 
         tx.commit()
-            .map_err(|e| storage_err("mock_template", "commit", e.to_string()))?;
+            .map_err(|e| storage_err("mock_workset", "commit", e.to_string()))?;
         Ok(())
     }
 
-    pub async fn get_templates(&self) -> Result<Vec<MockUserTemplate>, CoreError> {
+    // ==================== 运行日志 ====================
+
+    /// 追加一条运行日志，并把超出 `keep` 的旧行裁掉（日志不该无限涨）。
+    pub async fn append_run(&self, run: &MockRunLog, keep: u32) -> Result<(), CoreError> {
         let conn = self.get_conn().await?;
         let inner = conn.inner()?;
-
-        let mut stmt = inner
-            .prepare(
-                r#"SELECT id, name, description, row_count, seed, locale, created_at, updated_at
-                   FROM mock_user_templates ORDER BY created_at DESC"#,
-            )
-            .map_err(|e| storage_err("mock_user_templates", "query", e.to_string()))?;
-
-        let rows = stmt
-            .query_map([], Self::template_from_row)
-            .map_err(|e| storage_err("mock_user_templates", "query_map", e.to_string()))?;
-
-        let mut templates = Vec::new();
-        for row in rows {
-            match row {
-                Ok(t) => templates.push(t),
-                Err(e) => return Err(storage_err("mock_user_templates", "row", e.to_string())),
-            }
-        }
-        Ok(templates)
-    }
-
-    pub async fn get_template_detail(
-        &self,
-        template_id: &str,
-    ) -> Result<(MockUserTemplate, Vec<MockTemplateColumn>), CoreError> {
-        let conn = self.get_conn().await?;
-        let inner = conn.inner()?;
-
-        let template = inner
-            .query_row(
-                r#"SELECT id, name, description, row_count, seed, locale, created_at, updated_at
-                   FROM mock_user_templates WHERE id = ?"#,
-                rusqlite::params![template_id],
-                Self::template_from_row,
-            )
-            .map_err(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => CoreError::common(CommonError::General(
-                    format!("Template not found: {}", template_id),
-                )),
-                other => storage_err("mock_user_templates", "query_row", other.to_string()),
-            })?;
-
-        let mut stmt = inner
-            .prepare(
-                r#"SELECT id, template_id, column_name, column_type, generator,
-                   generator_params, null_ratio, is_unique,
-                   ref_table, ref_column, comment,
-                   confidence, sort_order
-                   FROM mock_template_columns
-                   WHERE template_id = ? ORDER BY sort_order ASC"#,
-            )
-            .map_err(|e| storage_err("mock_template_columns", "query", e.to_string()))?;
-
-        let rows = stmt
-            .query_map(
-                rusqlite::params![template_id],
-                Self::template_column_from_row,
-            )
-            .map_err(|e| storage_err("mock_template_columns", "query_map", e.to_string()))?;
-
-        let mut columns = Vec::new();
-        for row in rows {
-            match row {
-                Ok(col) => columns.push(col),
-                Err(e) => return Err(storage_err("mock_template_columns", "row", e.to_string())),
-            }
-        }
-
-        Ok((template, columns))
-    }
-
-    pub async fn delete_template(&self, template_id: &str) -> Result<(), CoreError> {
-        let conn = self.get_conn().await?;
-        let inner = conn.inner()?;
-
         let tx = inner
             .unchecked_transaction()
-            .map_err(|e| storage_err("mock_template", "begin", e.to_string()))?;
-
+            .map_err(|e| storage_err("mock_run_log", "begin", e.to_string()))?;
         tx.execute(
-            "DELETE FROM mock_template_columns WHERE template_id = ?",
-            rusqlite::params![template_id],
+            r#"INSERT INTO mock_run_log (
+                id, kind, table_name, scene_name, row_count, generated_rows,
+                elapsed_ms, status, error_message, seed, locale, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))"#,
+            rusqlite::params![
+                &run.id,
+                &run.kind,
+                &run.table_name,
+                &run.scene_name,
+                run.row_count,
+                run.generated_rows,
+                run.elapsed_ms,
+                &run.status,
+                &run.error_message,
+                run.seed,
+                &run.locale,
+                run.created_at.as_deref(),
+            ],
         )
-        .map_err(|e| storage_err("mock_template_columns", "delete", e.to_string()))?;
-
-        tx.execute(
-            "DELETE FROM mock_user_templates WHERE id = ?",
-            rusqlite::params![template_id],
-        )
-        .map_err(|e| storage_err("mock_user_templates", "delete", e.to_string()))?;
-
+        .map_err(|e| storage_err("mock_run_log", "insert", e.to_string()))?;
+        if keep > 0 {
+            tx.execute(
+                "DELETE FROM mock_run_log WHERE id NOT IN \
+                 (SELECT id FROM mock_run_log ORDER BY created_at DESC, rowid DESC LIMIT ?1)",
+                rusqlite::params![keep],
+            )
+            .map_err(|e| storage_err("mock_run_log", "trim", e.to_string()))?;
+        }
         tx.commit()
-            .map_err(|e| storage_err("mock_template", "commit", e.to_string()))?;
+            .map_err(|e| storage_err("mock_run_log", "commit", e.to_string()))?;
+        Ok(())
+    }
+
+    /// 最近的运行日志（时间倒序）。
+    pub async fn list_runs(&self, limit: u32) -> Result<Vec<MockRunLog>, CoreError> {
+        let conn = self.get_conn().await?;
+        let inner = conn.inner()?;
+        let mut stmt = inner
+            .prepare(
+                "SELECT id, kind, table_name, scene_name, row_count, generated_rows, \
+                        elapsed_ms, status, error_message, seed, locale, created_at \
+                 FROM mock_run_log ORDER BY created_at DESC, rowid DESC LIMIT ?1",
+            )
+            .map_err(|e| storage_err("mock_run_log", "prepare", e.to_string()))?;
+        let rows = stmt
+            .query_map(rusqlite::params![limit], |row| {
+                Ok(MockRunLog {
+                    id: row.get("id")?,
+                    kind: row.get("kind")?,
+                    table_name: row.get("table_name")?,
+                    scene_name: row.get("scene_name")?,
+                    row_count: row.get("row_count")?,
+                    generated_rows: row.get("generated_rows")?,
+                    elapsed_ms: row.get("elapsed_ms")?,
+                    status: row.get("status")?,
+                    error_message: row.get("error_message")?,
+                    seed: row.get("seed")?,
+                    locale: row.get("locale")?,
+                    created_at: row.get("created_at")?,
+                })
+            })
+            .map_err(|e| storage_err("mock_run_log", "query", e.to_string()))?;
+        let mut logs = Vec::new();
+        for row in rows {
+            logs.push(row.map_err(|e| storage_err("mock_run_log", "row", e.to_string()))?);
+        }
+        Ok(logs)
+    }
+
+    /// 删一条运行日志。
+    pub async fn delete_run(&self, id: &str) -> Result<(), CoreError> {
+        let conn = self.get_conn().await?;
+        let inner = conn.inner()?;
+        inner
+            .execute("DELETE FROM mock_run_log WHERE id = ?1", rusqlite::params![id])
+            .map_err(|e| storage_err("mock_run_log", "delete", e.to_string()))?;
         Ok(())
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use shared::error::CoreError;
-
-    #[test]
-    fn test_task_serialization_roundtrip() -> Result<(), CoreError> {
-        let task = MockGenerationTask {
-            id: "t1".to_string(),
-            table_name: "orders".to_string(),
-            row_count: 1000,
-            seed: Some(42),
-            locale: "zh_cn".to_string(),
-            scene_id: Some("ecommerce".to_string()),
-            save_format: Some("csv".to_string()),
-            status: "completed".to_string(),
-            error_message: None,
-            generated_rows: Some(1000),
-            generation_time_ms: Some(1500),
-            created_at: Some("2026-05-10T10:00:00Z".to_string()),
-            updated_at: None,
-        };
-        let json = serde_json::to_string(&task)?;
-        let parsed: MockGenerationTask = serde_json::from_str(&json)?;
-        assert_eq!(parsed.id, "t1");
-        assert_eq!(parsed.table_name, "orders");
-        assert_eq!(parsed.row_count, 1000);
-        assert_eq!(parsed.seed, Some(42));
-        Ok(())
+/// 删掉 `table` 里 id 不在 `ids` 中的行（`ids` 为空 = 整表清空）。
+fn prune(
+    tx: &rusqlite::Transaction<'_>,
+    table: &str,
+    ids: &[String],
+) -> Result<(), CoreError> {
+    if ids.is_empty() {
+        tx.execute(&format!("DELETE FROM {table}"), [])
+            .map_err(|e| storage_err(table, "prune_all", e.to_string()))?;
+        return Ok(());
     }
-
-    #[test]
-    fn test_column_serialization_roundtrip() -> Result<(), CoreError> {
-        let col = MockGenerationColumn {
-            id: "c1".to_string(),
-            task_id: "t1".to_string(),
-            column_name: "email".to_string(),
-            column_type: "Varchar".to_string(),
-            generator: "SafeEmail".to_string(),
-            generator_params: None,
-            null_ratio: 0.1,
-            is_unique: true,
-            ref_table: None,
-            ref_column: None,
-            comment: None,
-            confidence: Some("high".to_string()),
-            sort_order: 1,
-        };
-        let json = serde_json::to_string(&col)?;
-        let parsed: MockGenerationColumn = serde_json::from_str(&json)?;
-        assert_eq!(parsed.column_name, "email");
-        assert_eq!(parsed.null_ratio, 0.1);
-        assert!(parsed.is_unique);
-        assert_eq!(parsed.sort_order, 1);
-        Ok(())
-    }
-
-    #[test]
-    fn test_template_serialization_roundtrip() -> Result<(), CoreError> {
-        let tmpl = MockUserTemplate {
-            id: "tm1".to_string(),
-            name: "我的电商模板".to_string(),
-            description: Some("自定义电商数据模板".to_string()),
-            row_count: 5000,
-            seed: Some(99),
-            locale: "zh_cn".to_string(),
-            created_at: Some("2026-05-10T10:00:00Z".to_string()),
-            updated_at: None,
-        };
-        let json = serde_json::to_string(&tmpl)?;
-        let parsed: MockUserTemplate = serde_json::from_str(&json)?;
-        assert_eq!(parsed.id, "tm1");
-        assert_eq!(parsed.name, "我的电商模板");
-        assert_eq!(parsed.row_count, 5000);
-        Ok(())
-    }
-
-    #[test]
-    fn test_storage_err_format() {
-        let err = storage_err("mock_tasks", "insert", "DB locked".to_string());
-        let msg = err.to_string();
-        assert!(msg.contains("mock_tasks"));
-        assert!(msg.contains("insert"));
-    }
-
-    #[test]
-    fn test_task_all_optional_fields_null() -> Result<(), CoreError> {
-        let task = MockGenerationTask {
-            id: "min".to_string(),
-            table_name: "min".to_string(),
-            row_count: 1,
-            seed: None,
-            locale: "en_us".to_string(),
-            scene_id: None,
-            save_format: None,
-            status: "pending".to_string(),
-            error_message: None,
-            generated_rows: None,
-            generation_time_ms: None,
-            created_at: None,
-            updated_at: None,
-        };
-        let json = serde_json::to_string(&task)?;
-        let parsed: MockGenerationTask = serde_json::from_str(&json)?;
-        assert_eq!(parsed.seed, None);
-        assert_eq!(parsed.error_message, None);
-        Ok(())
-    }
-
-    #[test]
-    fn test_detail_contains_task_and_columns() {
-        let detail = MockGenerationDetail {
-            task: MockGenerationTask {
-                id: "d1".to_string(),
-                table_name: "test".to_string(),
-                row_count: 10,
-                seed: None,
-                locale: "en_us".to_string(),
-                scene_id: None,
-                save_format: None,
-                status: "done".to_string(),
-                error_message: None,
-                generated_rows: None,
-                generation_time_ms: None,
-                created_at: None,
-                updated_at: None,
-            },
-            columns: vec![MockGenerationColumn {
-                id: "c1".to_string(),
-                task_id: "d1".to_string(),
-                column_name: "col".to_string(),
-                column_type: "Integer".to_string(),
-                generator: "AutoIncrement".to_string(),
-                generator_params: None,
-                null_ratio: 0.0,
-                is_unique: false,
-                ref_table: None,
-                ref_column: None,
-                comment: None,
-                confidence: None,
-                sort_order: 0,
-            }],
-        };
-        assert_eq!(detail.task.id, "d1");
-        assert_eq!(detail.columns.len(), 1);
-        assert_eq!(detail.columns[0].column_name, "col");
-    }
+    let placeholders = vec!["?"; ids.len()].join(",");
+    let sql = format!("DELETE FROM {table} WHERE id NOT IN ({placeholders})");
+    let params: Vec<&dyn rusqlite::ToSql> =
+        ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+    tx.execute(&sql, params.as_slice())
+        .map_err(|e| storage_err(table, "prune", e.to_string()))?;
+    Ok(())
 }

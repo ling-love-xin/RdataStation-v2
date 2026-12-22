@@ -17,8 +17,13 @@ mod dialogs;
 mod jobs;
 // 场景集子模块（impl MockPanel 的场景增删改 / 表加入移除 / 关系方法）
 mod scenes;
-// 历史/模板子模块（impl MockPanel 的历史记录 / 模板保存与应用方法）
+// 历史子模块（impl MockPanel 的运行日志读取 / 删除 / 记录）
 mod history;
+// 存储子模块（impl MockPanel 的工作集加载与静默落盘）
+mod store;
+// 窗口测试直接喂后台回填（`accept_store` 的参数类型在测试里要能构造）
+#[cfg(test)]
+pub(crate) use store::StoreReply;
 // 出口/辅助子模块（impl MockPanel 的持久化/导出/状态提示等辅助方法）
 mod sinks;
 // 预览/取样子模块（impl MockPanel 的预览/排序/取样刷新方法）
@@ -159,26 +164,35 @@ pub struct MockPanel {
     import_schema: Option<Entity<InputState>>,
     import_table: Option<Entity<InputState>>,
 
-    // ==================== 后台任务 / 历史 ====================
+    // ==================== 后台任务 / 运行日志 ====================
     /// 进行中的后台任务（`None` = 空闲；生成与出口共用）
     job: Option<MockJobWatch>,
     /// 当前任务**提交时**的项目根（出口类任务的写入点也是那一刻快照的）
     job_project: Option<PathBuf>,
-    /// 生成历史（最近 [`history::HISTORY_LIMIT`] 条，时间倒序）
-    pub(crate) history: Vec<MockGenerationTask>,
-    /// 用户模板（与历史同一次后台读拿回）
-    pub(crate) templates: Vec<MockUserTemplate>,
-    /// 历史与模板是否读到过（区分「还没读」与「读完了是空的」）
+    /// 运行日志（最近 [`core_history::HISTORY_LIMIT`] 条，时间倒序）
+    pub(crate) runs: Vec<MockRunLog>,
+    /// 运行日志是否读到过（区分「还没读」与「读完了是空的」）
     pub(crate) history_loaded: bool,
-    /// 历史与模板读写在途（后台）
+    /// 运行日志读写在途（后台）
     pub(crate) history_loading: bool,
-    /// 历史与模板读写失败的原因（成功一次就清掉）
+    /// 运行日志读写失败的原因（成功一次就清掉）
     pub(crate) history_error: Option<String>,
-    /// 「保存为模板」对话框的名称输入框
-    template_name: Option<Entity<InputState>>,
+
+    // ==================== 设计态的加载与落盘 ====================
+    /// 工作集是否已从库里读回来（`false` = 读的过程中，此时不建表、不落盘）
+    pub(crate) workset_loaded: bool,
+    /// 工作集读写失败的原因（落盘失败要能看见，不然「改了没存」没人知道）
+    pub(crate) store_error: Option<String>,
+    /// 上次成功落盘的指纹（只在节拍里比对，不同才写）
+    saved_fingerprint: Option<u64>,
+    /// 落盘任务在途（同一时刻只投一次，避免连点堆任务）
+    save_inflight: bool,
+    /// 落盘节拍泵（面板销毁时随之停止；加载完成才起，故是 `Option`）
+    _pump: Option<Task<()>>,
+
     /// 本会话点过的生成器（目录名，最近在前）
     recent_generators: Vec<(String, bool)>,
-    /// 本会话的自定义生成器（分组「＋」精调层创建）
+    /// 自定义生成器（分组「＋」精调层创建；随工作集落库）
     pub(crate) user_generators: Vec<UserGenerator>,
     /// 底部历史段是否展开（默认收起）
     pub(crate) fold_open: bool,
@@ -224,42 +238,24 @@ impl MockJobWatch {
     }
 }
 
-/// 交给后台执行器的一件事（读与写共用一条路径）。
+/// 交给后台执行器的一件事（运行日志的读与写共用一条路径）。
 ///
 /// `pub(crate)` 而不用私有：`spawn_history` 声明成 `pub(crate)` 却收私有类型会触发
 /// `private_interfaces` 警告（`panel/history.rs` 的入参面）。
 #[derive(Clone)]
 pub(crate) enum HistoryTask {
-    /// 读快照（历史 + 模板）
+    /// 读最近若干条
     List,
-    /// 删一条历史后读回
+    /// 删一条后读回
     Delete(String),
-    /// 记一次生成运行后读回
-    Record {
-        draft: MockTableConfig,
-        run: RunRecord,
-    },
-    /// 把表配置存成模板后读回
-    SaveTemplate {
-        name: String,
-        draft: MockTableConfig,
-    },
-    /// 删一个模板后读回
-    DeleteTemplate(String),
-    /// 取一条历史的完整配置（重放）
-    Replay(String),
-    /// 取一个模板的完整配置（应用）
-    ApplyTemplate(String),
+    /// 记一次运行后读回
+    Record(core_history::RunRecord),
 }
 
-/// 后台读的回填形态（与 [`HistoryTask`] 一一对应）。
+/// 后台读的回填形态（与 [`HistoryTask`] 一一对应：三种任务都回一份列表）。
 pub(crate) enum HistoryReply {
-    /// 历史与模板已刷新
-    Listed(core_history::HistorySnapshot),
-    /// 重放：拿回当时的完整配置（列表不动）
-    Replayed(Box<MockGenerationDetail>),
-    /// 应用模板：拿回模板与它的列（列表不动）
-    TemplateApplied(Box<(MockUserTemplate, Vec<MockTemplateColumn>)>),
+    /// 运行日志已刷新
+    Listed(Vec<MockRunLog>),
 }
 
 /// 内置场景模板的条目（面板菜单用）：只留名字与规模，模板本体在生成时按 id 重取。
@@ -402,7 +398,7 @@ impl MockPanel {
     ///
     /// 工作集**空着**开（原型：先有表再有场景，第一张表由用户「＋ 表」建）；
     /// 场景集里放一个**默认场景**——它永远存在，是「还没想过分组的表」的归属地。
-    pub fn new(host: Rc<dyn MockHost>, _cx: &mut Context<Self>) -> Self {
+    pub fn new(host: Rc<dyn MockHost>, cx: &mut Context<Self>) -> Self {
         let mut panel = Self {
             host,
             tables: Vec::new(),
@@ -444,20 +440,23 @@ impl MockPanel {
             import_table: None,
             job: None,
             job_project: None,
-            history: Vec::new(),
-            templates: Vec::new(),
+            runs: Vec::new(),
             history_loaded: false,
             history_loading: false,
             history_error: None,
-            template_name: None,
+            workset_loaded: false,
+            store_error: None,
+            saved_fingerprint: None,
+            save_inflight: false,
+            _pump: None,
             recent_generators: Vec::new(),
             user_generators: Vec::new(),
             fold_open: false,
             project_switched: false,
         };
-        panel.ensure_default_scene();
-        // 打开面板就有一张待设计的空表：中央区永远有编辑对象，工作集不会是空的
-        panel.ensure_current_table();
+        // 设计态在项目库里：读回来之前**不建表**——空内存态会把库里的真数据整体对账掉。
+        // 加载完成的回调里才补默认场景与那张待设计的空表（`store::apply_snapshot`）。
+        panel.spawn_workset_load(cx);
         panel
     }
 
@@ -597,15 +596,7 @@ impl MockPanel {
         }
     }
 
-    /// 表名输入框（当前表的那只；渲染与测试用）
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn table_input(&self) -> Option<&Entity<InputState>> {
-        self.current
-            .and_then(|id| self.config_inputs.get(&id))
-            .map(|i| &i.table)
-    }
-
-    /// 行数输入框（同上）
+    /// 行数输入框（当前表的那只；渲染与测试用）
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn rows_input(&self) -> Option<&Entity<InputState>> {
         self.current

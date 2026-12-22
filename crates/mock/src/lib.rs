@@ -6,10 +6,10 @@
 //! - `engine`：MockEngine 执行管线
 //! - `generator_catalog`：生成器目录（143 变体的分类 / 中文标签 / 参数规格，由脚本穷尽派生）
 //! - `generators`：fake crate 驱动的各类数据生成器
-//! - `history`：生成历史的后台读写（宿主只提供项目根）
+//! - `history`：运行日志的后台读写（宿主只提供项目根）
 //! - `models`：列定义/依赖/配置/导出模型
 //! - `mock_view`：Mock 生成面板（Feature 自持视图，宿主能力由 workbench 注入）
-//! - `persistence`：生成任务与模板存储
+//! - `persistence`：工作集（表 / 列 / 场景 / 生成器）与运行日志的存储
 //! - `schema_map`：源库列类型 → mock 列类型映射（`parse_data_type` 为唯一类型串入口）
 //! - `templates`：场景模板
 //! - `ui`：视图尺寸常量（结构尺寸单一来源 = `workbench_shell::ui`，本处重导出 + 自有倍率）
@@ -45,7 +45,7 @@ pub use models::{
     ReferenceDomain, ScenarioTemplate, TemplateTable,
 };
 pub use persistence::{
-    MockGenerationColumn, MockGenerationDetail, MockGenerationStore, MockGenerationTask,
-    MockTemplateColumn, MockUserTemplate,
+    MockRunLog, MockStore, StoredGenerator, StoredScene, StoredTable, StoredTableColumn,
+    WorksetSnapshot,
 };
 pub use schema_map::{ColumnMapper, parse_data_type};

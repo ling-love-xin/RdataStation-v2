@@ -22,6 +22,22 @@ impl MockPanel {
         // 旧表 tab 不自动关（D35：关不关 tab 是用户的窗口布局）：它们得能说清自己为什么没结果，
         // 而「这一轮没有它的结果」在切项目后是假话（不是这一轮的事，是另一个项目的事）。
         self.project_switched = true;
+        // 设计态也随项目：旧内存态必须清掉再读新项目的——全量对账是「快照里没有就删」，
+        // 把上一个项目的表留在内存里，下一拍就会把它们写进新项目库。
+        self.tables.clear();
+        self.scenes.clear();
+        self.user_generators.clear();
+        self.runs.clear();
+        self.current = None;
+        self.config_inputs.clear();
+        self.column_filters.clear();
+        self.scene_seed_inputs.clear();
+        self.preview_cache = None;
+        self.history_loaded = false;
+        self.workset_loaded = false;
+        self.saved_fingerprint = None;
+        self.save_inflight = false;
+        self.spawn_workset_load(cx);
         // 没清到东西就不打扰用户（切项目很常见，每次都报一句是噪声）
         self.outcome = (cleared > 0).then(|| {
             format!("已切换项目：清掉 {cleared} 张 mock 临时表，生成结果已作废（请重新生成）")
