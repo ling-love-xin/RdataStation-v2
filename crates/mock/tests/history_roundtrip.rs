@@ -70,6 +70,7 @@ fn snapshot() -> WorksetSnapshot {
             row_count: 250,
             seed: Some(11),
             locale: "EN".to_string(),
+            comment: None,
             sort_order: 0,
             columns: vec![StoredTableColumn {
                 id: "10".to_string(),
@@ -85,6 +86,7 @@ fn snapshot() -> WorksetSnapshot {
                 ref_column: None,
                 confidence: Some("high".to_string()),
                 sample_value: None,
+                comment: None,
                 sort_order: 0,
             }],
         }],
@@ -94,6 +96,7 @@ fn snapshot() -> WorksetSnapshot {
             is_default: true,
             seed: None,
             locale: "ZH_CN".to_string(),
+            comment: None,
             sort_order: 0,
             tables: vec!["1".to_string()],
         }],

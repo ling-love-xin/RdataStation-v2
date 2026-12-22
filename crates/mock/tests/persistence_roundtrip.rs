@@ -1,7 +1,7 @@
-//! 设计态（工作集 / 场景 / 生成器）与运行日志的真库往返（迁移 055）。
+//! 设计态（工作集 / 场景 / 生成器）与运行日志的真库往返（迁移 055 / 056）。
 //!
 //! 单测只验「快照 ↔ 内存态」的转换，SQL 列名 / 可空列 / 布尔位 / 排序键 / 级联删除 /
-//! 部分唯一索引这些只有真库能验。这里每个用例一个临时项目目录，走完整迁移链。
+//! 部分唯一索引 / 注释列这些只有真库能验。这里每个用例一个临时项目目录，走完整迁移链。
 
 use std::path::PathBuf;
 
@@ -43,6 +43,7 @@ fn column(id: &str, table_id: &str, name: &str, sort_order: i64) -> StoredTableC
         ref_column: None,
         confidence: Some("high".to_string()),
         sample_value: Some("3.14".to_string()),
+        comment: None,
         sort_order,
     }
 }
@@ -54,6 +55,7 @@ fn table(id: &str, name: &str, sort_order: i64) -> StoredTable {
         row_count: 500,
         seed: Some(42),
         locale: "ZH_CN".to_string(),
+        comment: None,
         sort_order,
         columns: Vec::new(),
     }
@@ -66,6 +68,7 @@ fn scene(id: &str, name: &str, is_default: bool, sort_order: i64, tables: &[&str
         is_default,
         seed: Some(7),
         locale: "ZH_CN".to_string(),
+        comment: None,
         sort_order,
         tables: tables.iter().map(|id| (*id).to_string()).collect(),
     }
@@ -120,6 +123,8 @@ async fn workset_round_trips_every_field() {
     let (store, root) = new_store("roundtrip").await;
 
     let mut orders = table("1", "orders", 0);
+    // 表注释：只有落库消费，但设计态必须存得住、读得回来（用户口径：项目库里要可观测）
+    orders.comment = Some("订单主表".to_string());
     orders.columns = vec![
         column("10", "1", "id", 0),
         column("11", "1", "name", 1),
@@ -131,6 +136,8 @@ async fn workset_round_trips_every_field() {
     orders.columns[0].null_ratio = 0.0;
     orders.columns[0].confidence = None;
     orders.columns[0].sample_value = None;
+    // 列注释同理：读回要一模一样（含中文）
+    orders.columns[1].comment = Some("客户姓名".to_string());
 
     let mut users = table("2", "users", 1);
     let mut fk = column("20", "2", "order_id", 0);
@@ -143,7 +150,12 @@ async fn workset_round_trips_every_field() {
         tables: vec![orders, users],
         scenes: vec![
             scene("1", "默认", true, 0, &["1"]),
-            scene("2", "订单场景", false, 1, &["1", "2"]),
+            {
+                // 场景注释：只存设计态（DuckDB 不支持 schema 注释），照样要往返
+                let mut shop = scene("2", "订单场景", false, 1, &["1", "2"]);
+                shop.comment = Some("电商下单链路".to_string());
+                shop
+            },
         ],
         generators: vec![generator("我的编号", "我的编号", 0)],
     };
@@ -171,6 +183,12 @@ async fn workset_round_trips_every_field() {
         vec!["1".to_string(), "2".to_string()],
         "场景引用按加入顺序读回"
     );
+    // 三处注释：表 / 列 / 场景（空注释回来是 NULL，不是空串）
+    assert_eq!(orders.comment.as_deref(), Some("订单主表"));
+    assert_eq!(orders.columns[1].comment.as_deref(), Some("客户姓名"));
+    assert_eq!(orders.columns[0].comment, None, "没写注释是 NULL");
+    assert_eq!(read.scenes[1].comment.as_deref(), Some("电商下单链路"));
+    assert_eq!(read.scenes[0].comment, None);
 
     std::fs::remove_dir_all(&root).ok();
 }

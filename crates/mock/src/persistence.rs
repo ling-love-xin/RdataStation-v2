@@ -40,6 +40,8 @@ pub struct StoredTable {
     /// `None` = 随机（每次生成不同）
     pub seed: Option<i64>,
     pub locale: String,
+    /// 表注释：落库时写成 `COMMENT ON TABLE`，其余出口不带
+    pub comment: Option<String>,
     pub sort_order: i64,
     pub columns: Vec<StoredTableColumn>,
 }
@@ -70,6 +72,8 @@ pub struct StoredTableColumn {
     pub confidence: Option<String>,
     /// 智能映射示例值
     pub sample_value: Option<String>,
+    /// 列注释：落库时写成 `COMMENT ON COLUMN`，其余出口不带
+    pub comment: Option<String>,
     pub sort_order: i64,
 }
 
@@ -86,6 +90,8 @@ pub struct StoredScene {
     pub seed: Option<i64>,
     /// 场景级语言（表级为 `None` 时兜底）
     pub locale: String,
+    /// 场景注释：**只存设计态**——DuckDB 未实现 `COMMENT ON SCHEMA`，落库时不写
+    pub comment: Option<String>,
     pub sort_order: i64,
     /// 引用了工作集里的哪些表（按加入顺序）
     pub tables: Vec<String>,
@@ -173,7 +179,7 @@ impl MockStore {
 
         let mut table_stmt = inner
             .prepare(
-                "SELECT id, table_name, row_count, seed, locale, sort_order \
+                "SELECT id, table_name, row_count, seed, locale, comment, sort_order \
                  FROM mock_tables ORDER BY sort_order, id",
             )
             .map_err(|e| storage_err("mock_tables", "prepare", e.to_string()))?;
@@ -185,6 +191,7 @@ impl MockStore {
                     row_count: row.get("row_count")?,
                     seed: row.get("seed")?,
                     locale: row.get("locale")?,
+                    comment: row.get("comment")?,
                     sort_order: row.get("sort_order")?,
                     columns: Vec::new(),
                 })
@@ -199,7 +206,7 @@ impl MockStore {
             .prepare(
                 "SELECT id, table_id, column_name, column_type, generator, generator_params, \
                         user_generator, null_ratio, is_unique, ref_table, ref_column, \
-                        confidence, sample_value, sort_order \
+                        confidence, sample_value, comment, sort_order \
                  FROM mock_table_columns ORDER BY table_id, sort_order",
             )
             .map_err(|e| storage_err("mock_table_columns", "prepare", e.to_string()))?;
@@ -219,6 +226,7 @@ impl MockStore {
                     ref_column: row.get("ref_column")?,
                     confidence: row.get("confidence")?,
                     sample_value: row.get("sample_value")?,
+                    comment: row.get("comment")?,
                     sort_order: row.get("sort_order")?,
                 })
             })
@@ -232,7 +240,7 @@ impl MockStore {
 
         let mut scene_stmt = inner
             .prepare(
-                "SELECT id, name, is_default, seed, locale, sort_order \
+                "SELECT id, name, is_default, seed, locale, comment, sort_order \
                  FROM mock_scenes ORDER BY sort_order, id",
             )
             .map_err(|e| storage_err("mock_scenes", "prepare", e.to_string()))?;
@@ -244,6 +252,7 @@ impl MockStore {
                     is_default: row.get::<_, i64>("is_default")? != 0,
                     seed: row.get("seed")?,
                     locale: row.get("locale")?,
+                    comment: row.get("comment")?,
                     sort_order: row.get("sort_order")?,
                     tables: Vec::new(),
                 })
@@ -328,13 +337,14 @@ impl MockStore {
         for (index, table) in snapshot.tables.iter().enumerate() {
             tx.execute(
                 r#"INSERT INTO mock_tables (
-                    id, table_name, row_count, seed, locale, sort_order, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                    id, table_name, row_count, seed, locale, comment, sort_order, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 ON CONFLICT(id) DO UPDATE SET
                     table_name = excluded.table_name,
                     row_count = excluded.row_count,
                     seed = excluded.seed,
                     locale = excluded.locale,
+                    comment = excluded.comment,
                     sort_order = excluded.sort_order,
                     updated_at = CURRENT_TIMESTAMP"#,
                 rusqlite::params![
@@ -343,6 +353,7 @@ impl MockStore {
                     table.row_count,
                     table.seed,
                     &table.locale,
+                    &table.comment,
                     index as i64,
                 ],
             )
@@ -356,8 +367,8 @@ impl MockStore {
                     r#"INSERT INTO mock_table_columns (
                         id, table_id, column_name, column_type, generator, generator_params,
                         user_generator, null_ratio, is_unique, ref_table, ref_column,
-                        confidence, sample_value, sort_order
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        confidence, sample_value, comment, sort_order
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         table_id = excluded.table_id,
                         column_name = excluded.column_name,
@@ -371,6 +382,7 @@ impl MockStore {
                         ref_column = excluded.ref_column,
                         confidence = excluded.confidence,
                         sample_value = excluded.sample_value,
+                        comment = excluded.comment,
                         sort_order = excluded.sort_order"#,
                     rusqlite::params![
                         &column.id,
@@ -386,6 +398,7 @@ impl MockStore {
                         &column.ref_column,
                         &column.confidence,
                         &column.sample_value,
+                        &column.comment,
                         index as i64,
                     ],
                 )
@@ -405,13 +418,14 @@ impl MockStore {
         for (index, scene) in snapshot.scenes.iter().enumerate() {
             tx.execute(
                 r#"INSERT INTO mock_scenes (
-                    id, name, is_default, seed, locale, sort_order, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                    id, name, is_default, seed, locale, comment, sort_order, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 ON CONFLICT(id) DO UPDATE SET
                     name = excluded.name,
                     is_default = excluded.is_default,
                     seed = excluded.seed,
                     locale = excluded.locale,
+                    comment = excluded.comment,
                     sort_order = excluded.sort_order,
                     updated_at = CURRENT_TIMESTAMP"#,
                 rusqlite::params![
@@ -420,6 +434,7 @@ impl MockStore {
                     scene.is_default as i64,
                     scene.seed,
                     &scene.locale,
+                    &scene.comment,
                     index as i64,
                 ],
             )
