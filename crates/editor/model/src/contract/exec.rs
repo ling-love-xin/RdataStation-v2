@@ -18,6 +18,15 @@ use crate::ids::{DocumentId, LangId};
 use crate::result::{Envelope, Placement, StreamChunk};
 use crate::session::{BackendKind, ExecTarget};
 
+/// 一条**已绑定**的语句（K8b：写回的值走参数，不拼进文本）
+///
+/// 定义在 `cell`（值模型的唯一定义处）：生成方（结果面板）与执行方（本契约）分属两个
+/// crate 且不能互相依赖，`cell` 是两侧唯一共同的依赖。这里 re-export，执行方只见一个名字。
+///
+/// 语义见 [`cell::BoundStatement`]：`sql` 是 `?` 占位符模板，`params` 与它同序；
+/// 方言翻译（PG `$n`）与 PG 的 `?::text::<type>` cast 都在生成 / 驱动两侧处理。
+pub use cell::BoundStatement;
+
 /// 取数指令（刀 1b）：一次执行「取多少」的口径，从结果区请求一路带到 SQL 端口
 ///
 /// 两档语义与引擎 `SqlExecuteOptions` 的两字段一一对应（那边是注释权威，这里只装意图）：

@@ -22,12 +22,13 @@
 //   - 分析**不翻**：刀 10 起由宿主拦下，走进程内 DuckDB 桥接表（见 `editor_result_analysis`），
 //     本层遇到它只给拒绝理由。
 
-use editor_model::contract::exec::FetchDirective;
+use editor_model::contract::exec::{BoundStatement, FetchDirective};
 use editor_model::ids::DocumentId;
 use editor_model::result::Placement;
 use gpui_kit::{App, Window};
 use result_panel::changes::{
-    commit_deletes_cells, commit_inserts_rows, commit_updates_cells, ChangeSet,
+    commit_deletes_cells, commit_inserts_rows, commit_updates_cells, BindColumns, CastStyle,
+    ChangeSet,
 };
 use result_panel::export::table_from_sql;
 use result_panel::ports::ResultRequest;
@@ -45,7 +46,7 @@ use editor_services::sql::rewrite::{
 /// 面板侧的事实（翻译要用、但不在结果条目里的那几项）。
 ///
 /// 由调用方从 `ResultPanel` 读好再传进来（`history_target` 这类读口要 `&App`，纯函数不该拿上下文）。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PanelFacts {
     /// 筛选框当前文本（「按条件重查」的条件来源）
     pub filter: String,
@@ -94,11 +95,14 @@ pub fn filter_cast_type(dialect: &str) -> Option<&'static str> {
 }
 
 /// 写回提交的草稿（宿主算好、出口原样发出去的一批语句）
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CommitDraft {
     /// 语句拼接（M7-2 起是三类：新增行的 `INSERT`、改格的 `UPDATE`、删行的 `DELETE`；
-    /// 每类内部空行分隔，类与类之间也空行分隔）
+    /// 每类内部空行分隔，类与类之间也空行分隔）——**人读文本**：历史 / 回显用
     pub sql: String,
+    /// 执行真值（K8b）：与 `sql` 同序的绑定模板 + 值，一类接一类（`INSERT` → `UPDATE` →
+    /// `DELETE`）。发送侧要用它走绑定通道（K8b-2），不得把值拼回 `sql` 再发
+    pub statements: Vec<BoundStatement>,
     /// 发出去之后登记在途的凭据（回执回来时按 `per_line` / `inserts` / `deletes` 回投）
     pub in_flight: CommitInFlight,
 }
@@ -680,6 +684,7 @@ pub fn build_commit(
     entry: &ResultEntry,
     changes: Option<&ChangeSet>,
     locals: Option<&LocalRowSet>,
+    cast: CastStyle,
 ) -> Result<CommitDraft, String> {
     let table = table_from_sql(&entry.sql).ok_or_else(|| {
         "这份结果的 SQL 抽不出来源表名，无法生成写回语句（先按表查询取结果）".to_string()
@@ -708,15 +713,20 @@ pub fn build_commit(
         .map_err(|error| format!("读取结果集失败：{error}"))?;
 
     let mut statements: Vec<String> = Vec::new();
+    let mut bound: Vec<BoundStatement> = Vec::new();
     let mut inserts: Vec<u64> = Vec::new();
     let mut per_line: Vec<(usize, Vec<usize>)> = Vec::new();
     let mut deletes: Vec<usize> = Vec::new();
     let mut skipped = 0usize;
+    // 【K8b】绑定口径：值一律文本，只有 PG 要在占位符上带 `::text::<声明类型>`；
+    // 声明类型从结果条目带（`with_column_types` 与 `columns` 同序，缺的填 `None`）
+    let bind = BindColumns::with_types(&entry.column_types, cast);
 
     // ① 新增行
     if !filled.is_empty() {
-        let generated = commit_inserts_rows(&table, &entry.columns, &filled)?;
+        let generated = commit_inserts_rows(&table, &entry.columns, &filled, &bind)?;
         statements.push(generated.sql.trim_end().to_string());
+        bound.extend(generated.statements);
         skipped += generated.skipped;
         inserts = generated.per_line;
     }
@@ -733,8 +743,10 @@ pub fn build_commit(
             // 真 NULL 位图随条目给到生成器（main 侧 C8c）：键值与 SET 值判 NULL 都以它为准
             Some(&entry.nulls),
             &pending,
+            &bind,
         )?;
         statements.push(updates.sql.trim_end().to_string());
+        bound.extend(updates.statements);
         skipped += updates.skipped;
         per_line = updates.per_line;
     }
@@ -764,9 +776,11 @@ pub fn build_commit(
             &rows,
             Some(&entry.nulls),
             &deleted,
+            &bind,
         ) {
             Ok(generated) => {
                 statements.push(generated.sql.trim_end().to_string());
+                bound.extend(generated.statements);
                 skipped += generated.skipped;
                 deletes = generated.per_line;
             }
@@ -778,6 +792,7 @@ pub fn build_commit(
     }
     Ok(CommitDraft {
         sql: format!("{}\n", statements.join("\n\n")),
+        statements: bound,
         in_flight: CommitInFlight {
             document: document.clone(),
             set_index,

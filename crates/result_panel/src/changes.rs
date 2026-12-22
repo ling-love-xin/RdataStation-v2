@@ -13,10 +13,105 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cell::CellValue;
+use cell::{BoundStatement, CellValue};
 
 use crate::export::{RowKey, cell_literal, is_null_cell, quote_ident};
 use crate::rowset::LocalRow;
+use crate::store::ColumnType;
+
+/// 绑定的**方言口径**（K8b）：决定占位符要不要带 cast
+///
+/// 为什么只有 PG 需要：PG 的 prepared 参数是强类型的，把文本绑到 `numeric` / `date` /
+/// `timestamp` 列会被服务端按类型不符拒掉（实测 `error serializing parameter`）。
+/// 模板里写成 `?::text::<声明类型>` 后参数以 text 落地、再由服务端按目标类型解析。
+/// MySQL / SQLite / DuckDB 实测可直接绑文本，不加 cast（加了反而可能撞方言语法）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CastStyle {
+    /// 不加 cast：占位符就是 `?`
+    #[default]
+    None,
+    /// PG：`?::text::<声明类型>`（声明类型缺 / 不像类型名时不加，退回 `?`）
+    PgText,
+}
+
+/// 生成绑定语句所需的**列级**信息（K8b）
+///
+/// 为什么按列给：cast 要用**这一列**的声明类型（`numeric(12,3)` / `timestamp`），而写回
+/// 语句里改哪几列是变更集决定的——只有生成器知道"这个 `?` 对应哪一列"。
+#[derive(Debug, Clone, Copy)]
+pub struct BindColumns<'a> {
+    /// 与结果集 `columns` 同序的列类型（`None` = 驱动没报这一列的类型）
+    pub types: &'a [Option<ColumnType>],
+    /// 占位符要不要带 cast
+    pub style: CastStyle,
+}
+
+impl<'a> BindColumns<'a> {
+    /// 「不加 cast」的缺省口径（非 PG 连接 / 不知道方言时）
+    pub fn plain() -> Self {
+        BindColumns {
+            types: &[],
+            style: CastStyle::None,
+        }
+    }
+
+    /// 带上列类型与方言口径
+    pub fn with_types(types: &'a [Option<ColumnType>], style: CastStyle) -> Self {
+        BindColumns { types, style }
+    }
+
+    /// 这一列的占位符：`?`，或 PG 档的 `?::text::<声明类型>`
+    fn placeholder(&self, column: usize) -> String {
+        let declared = match self.style {
+            CastStyle::None => return "?".to_string(),
+            CastStyle::PgText => self
+                .types
+                .get(column)
+                .and_then(|entry| entry.as_ref())
+                .map(|entry| entry.name.trim()),
+        };
+        match declared.filter(|name| is_plain_type_name(name)) {
+            Some(name) => format!("?::text::{name}"),
+            // 类型名不像个类型名（含引号 / 特殊字符）就不加 cast：宁可让服务端按原样
+            // 报类型错，也不拼一段可能被解释成别的东西的 SQL
+            None => "?".to_string(),
+        }
+    }
+}
+
+/// 类型名能不能直接跟在 `::` 后面（只放行"字母/数字/下划线/空格/括号/逗号"这种形状）
+fn is_plain_type_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | ' ' | '(' | ')' | ','))
+}
+
+/// 一格 → （展示字面量, 模板占位符, 绑定值）
+///
+/// 展示字面量仍走 [`cell_literal`]（导出档与历史回显共用同一套规则，见 `export` 模块），
+/// 绑定值则一律按文本 / NULL 走 —— **不再按"像不像数字 / 像不像布尔"猜类型**，那正是旧路径
+/// 三处失真的来源（字符串 `"true"`、`"123"` 与 MySQL 的 `\`）。
+fn bound_cell(
+    text: Option<&str>,
+    is_null: bool,
+    column: usize,
+    bind: &BindColumns<'_>,
+) -> (String, String, CellValue) {
+    let placeholder = bind.placeholder(column);
+    if is_null {
+        return ("NULL".to_string(), placeholder, CellValue::Null);
+    }
+    (
+        cell_literal(text, false),
+        placeholder,
+        CellValue::Text(text.unwrap_or_default().to_string()),
+    )
+}
 
 /// 一个单元格的变更
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -394,10 +489,13 @@ impl EditHistory {
 /// `per_line` 为什么存在：执行器逐条跑完后回报**每条**的影响行数（`CommitReport::per_statement`），
 /// 但执行器不知道每条对应结果集的哪一行哪一列——那个映射只有在这里生成时才有。
 /// 面板拿两份对起来，才能把「影响行数 0 = 冲突」标到具体的格子（T2a-6）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CommitUpdates {
-    /// 多条 UPDATE 拼接（空行分隔）
+    /// 多条 UPDATE 拼接（空行分隔）——**人读文本**：历史 / 回显 / 日志用；
+    /// 执行请用 [`Self::statements`]（值走绑定，不经过这段文本）
     pub sql: String,
+    /// 执行真值（K8b）：每条 UPDATE 一个模板 + 一组绑定值，顺序与 `per_line` 一致
+    pub statements: Vec<BoundStatement>,
     /// 键值 NULL / 无赋值而跳过的行数（键值 NULL 的行宁可跳过，也不生成改不到行的 UPDATE）
     pub skipped: usize,
     /// 每条 UPDATE 对应的 `(数据行号, 该行 UPDATE 涉及的变更列)`（与 `sql` 里语句顺序一一对应）
@@ -435,7 +533,15 @@ pub fn commit_updates_rows(
     // 兼容入口（测试 / 手工矩阵）：转成 typed 容器再走同一份生成逻辑。
     // 生产侧请直接用 [`commit_updates_cells`]，别为了几条 UPDATE 先把整份行字符串化。
     let buffer = crate::store::Rows::from_text(rows.to_vec());
-    commit_updates_cells(table, key, columns, &buffer, nulls, pending_by_row)
+    commit_updates_cells(
+        table,
+        key,
+        columns,
+        &buffer,
+        nulls,
+        pending_by_row,
+        &BindColumns::plain(),
+    )
 }
 
 /// 与 [`commit_updates_rows`] 同一条，但直接读 typed `Rows`（**只取待改那几行的键值**）。
@@ -449,6 +555,7 @@ pub fn commit_updates_cells(
     rows: &crate::store::Rows,
     nulls: Option<&::shared::NullBits>,
     pending_by_row: &BTreeMap<usize, Vec<&CellChange>>,
+    bind: &BindColumns<'_>,
 ) -> Result<CommitUpdates, String> {
     if pending_by_row.is_empty() {
         return Err("没有待提交的变更".to_string());
@@ -474,6 +581,7 @@ pub fn commit_updates_cells(
         }
     };
     let mut lines = Vec::with_capacity(pending_by_row.len());
+    let mut statements: Vec<BoundStatement> = Vec::with_capacity(pending_by_row.len());
     let mut per_line = Vec::with_capacity(pending_by_row.len());
     let mut skipped = 0usize;
     for (row, changes) in pending_by_row {
@@ -490,53 +598,85 @@ pub fn commit_updates_cells(
         // 每一格同时产出一条**旧值守卫**（K8 乐观锁）：`WHERE` 既要定位到这一行，也要确认
         // 这一格还是我看到的那个值。少了守卫，两个人同时改同一格就是后写静默覆盖先写；
         // 有了守卫，影响行数 0 会被面板标成冲突（"该行已被他人修改"），谁都没被悄悄吃掉。
+        //
+        // 【K8b】三份并行产出：展示字面量（`assignments` / `guards`，进 `sql` 给人看）、
+        // 执行模板（`templates` / `guard_templates`，占位符进 `statements`）、绑定值
+        // （`set_params` → 键值 `key_params` → 守卫 `guard_params`，与模板里 `?` 顺序一致）。
         let mut assignments = Vec::new();
+        let mut templates = Vec::new();
+        let mut set_params: Vec<CellValue> = Vec::new();
         let mut guards = Vec::new();
+        let mut guard_templates: Vec<String> = Vec::new();
+        let mut guard_params: Vec<CellValue> = Vec::new();
         for change in changes
             .iter()
             .filter(|change| !key_ix.contains(&change.column))
         {
             let column = quote_ident(&columns[change.column]);
-            assignments.push(format!(
-                "{column} = {}",
-                cell_literal(Some(change.edited.as_str()), change.edited_null)
-            ));
+            let (literal, placeholder, value) = bound_cell(
+                Some(change.edited.as_str()),
+                change.edited_null,
+                change.column,
+                bind,
+            );
+            assignments.push(format!("{column} = {literal}"));
+            templates.push(format!("{column} = {placeholder}"));
+            set_params.push(value);
             // 旧值以**行数据 + NULL 位图**为准（`change.original` 只是编辑那一刻的展示文本）
             let original = rows.grid_text_cow(*row, change.column);
             let original = original.as_deref();
-            guards.push(if is_null_at(*row, change.column, original) {
+            if is_null_at(*row, change.column, original) {
                 // `NULL = NULL` 永远不成立，必须写成 IS NULL，否则这一格永远改不动
-                format!("{column} IS NULL")
+                let condition = format!("{column} IS NULL");
+                guards.push(condition.clone());
+                guard_templates.push(condition);
             } else {
-                format!("{column} = {}", cell_literal(original, false))
-            });
+                let (literal, placeholder, value) = bound_cell(original, false, change.column, bind);
+                guards.push(format!("{column} = {literal}"));
+                guard_templates.push(format!("{column} = {placeholder}"));
+                guard_params.push(value);
+            }
         }
         let assignments = assignments.join(", ");
         if assignments.is_empty() {
             skipped += 1;
             continue;
         }
-        let mut predicate = key_ix
-            .iter()
-            .map(|ix| {
-                let text = rows.grid_text_cow(*row, *ix);
-                let value = text.as_deref();
-                format!(
-                    "{} = {}",
-                    quote_ident(&columns[*ix]),
-                    cell_literal(value, is_null_at(*row, *ix, value))
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(" AND ");
+        let templates = templates.join(", ");
+        let mut predicate = String::new();
+        let mut predicate_template = String::new();
+        let mut key_params: Vec<CellValue> = Vec::new();
+        for (position, ix) in key_ix.iter().enumerate() {
+            if position > 0 {
+                predicate.push_str(" AND ");
+                predicate_template.push_str(" AND ");
+            }
+            let text = rows.grid_text_cow(*row, *ix);
+            let value = text.as_deref();
+            let (literal, placeholder, bound) =
+                bound_cell(value, is_null_at(*row, *ix, value), *ix, bind);
+            let column = quote_ident(&columns[*ix]);
+            predicate.push_str(&format!("{column} = {literal}"));
+            predicate_template.push_str(&format!("{column} = {placeholder}"));
+            key_params.push(bound);
+        }
         // 守卫接在键条件后面：`WHERE id = 7 AND name = 'old' AND qty = 12`
         if !guards.is_empty() {
             predicate.push_str(" AND ");
             predicate.push_str(&guards.join(" AND "));
+            predicate_template.push_str(" AND ");
+            predicate_template.push_str(&guard_templates.join(" AND "));
         }
         lines.push(format!(
             "UPDATE {target} SET {assignments} WHERE {predicate};"
         ));
+        let mut params = set_params;
+        params.extend(key_params);
+        params.extend(guard_params);
+        statements.push(BoundStatement {
+            sql: format!("UPDATE {target} SET {templates} WHERE {predicate_template}"),
+            params,
+        });
         // 与 lines 同步收集：这一条 UPDATE 对应结果集的哪一行、涉及哪些变更列（跳过的不进）
         per_line.push((*row, changes.iter().map(|c| c.column).collect()));
     }
@@ -551,16 +691,20 @@ pub fn commit_updates_cells(
     }
     Ok(CommitUpdates {
         sql: format!("{}\n", lines.join("\n")),
+        statements,
         skipped,
         per_line,
     })
 }
 
 /// 新增行批量提交的产物（M7-2 增删行写回，与 [`CommitUpdates`] 同构）
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CommitInserts {
-    /// 多条 `INSERT` 拼接（空行分隔）
+    /// 多条 `INSERT` 拼接（空行分隔）——**人读文本**：历史 / 回显 / 日志用；
+    /// 执行请用 [`Self::statements`]
     pub sql: String,
+    /// 执行真值（K8b）：每条 `INSERT` 一个模板 + 一组绑定值，顺序与 `per_line` 一致
+    pub statements: Vec<BoundStatement>,
     /// 整行没有可写列而跳过的行数（新增行还一格没填）
     pub skipped: usize,
     /// 每条 `INSERT` 对应的本地行 `id`（与 `sql` 里语句顺序一一对应；回执凭它摘本地行）
@@ -587,12 +731,14 @@ pub fn commit_inserts_rows(
     table: &str,
     columns: &[String],
     locals: &[LocalRow],
+    bind: &BindColumns<'_>,
 ) -> Result<CommitInserts, String> {
     if locals.is_empty() {
         return Err("没有待插入的本地行".to_string());
     }
     let target = quote_ident(table);
     let mut lines = Vec::with_capacity(locals.len());
+    let mut statements: Vec<BoundStatement> = Vec::with_capacity(locals.len());
     let mut per_line = Vec::with_capacity(locals.len());
     let mut skipped = 0usize;
     for row in locals {
@@ -620,6 +766,20 @@ pub fn commit_inserts_rows(
             .collect::<Vec<_>>()
             .join(", ");
         lines.push(format!("INSERT INTO {target} ({names}) VALUES ({values});"));
+        // 【K8b】执行模板 + 绑定值：值同样不猜类型，一律文本
+        let placeholders = filled
+            .iter()
+            .map(|ix| bind.placeholder(*ix))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let params = filled
+            .iter()
+            .map(|ix| CellValue::Text(row.cells[*ix].clone()))
+            .collect();
+        statements.push(BoundStatement {
+            sql: format!("INSERT INTO {target} ({names}) VALUES ({placeholders})"),
+            params,
+        });
         per_line.push(row.id);
     }
     if lines.is_empty() {
@@ -629,16 +789,20 @@ pub fn commit_inserts_rows(
     }
     Ok(CommitInserts {
         sql: format!("{}\n", lines.join("\n")),
+        statements,
         skipped,
         per_line,
     })
 }
 
 /// 删除行批量提交的产物（M7-2 增删行写回）
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CommitDeletes {
-    /// 多条 `DELETE` 拼接（空行分隔）
+    /// 多条 `DELETE` 拼接（空行分隔）——**人读文本**：历史 / 回显 / 日志用；
+    /// 执行请用 [`Self::statements`]
     pub sql: String,
+    /// 执行真值（K8b）：每条 `DELETE` 一个模板 + 一组绑定值，顺序与 `per_line` 一致
+    pub statements: Vec<BoundStatement>,
     /// 键值是 `NULL` 而跳过的行数（定位不到唯一一行）
     pub skipped: usize,
     /// 每条 `DELETE` 对应的**数据行号**（与 `sql` 里语句顺序一一对应）
@@ -664,7 +828,15 @@ pub fn commit_deletes_rows(
 ) -> Result<CommitDeletes, String> {
     // 兼容入口（测试 / 手工矩阵）：转 typed 后走同一份生成逻辑
     let buffer = crate::store::Rows::from_text(rows.to_vec());
-    commit_deletes_cells(table, key, columns, &buffer, None, deleted)
+    commit_deletes_cells(
+        table,
+        key,
+        columns,
+        &buffer,
+        None,
+        deleted,
+        &BindColumns::plain(),
+    )
 }
 
 /// 与 [`commit_deletes_rows`] 同一条，但直接读 typed `Rows`（**只取待删那几行的键值**）。
@@ -678,6 +850,7 @@ pub fn commit_deletes_cells(
     rows: &crate::store::Rows,
     nulls: Option<&::shared::NullBits>,
     deleted: &BTreeSet<usize>,
+    bind: &BindColumns<'_>,
 ) -> Result<CommitDeletes, String> {
     if deleted.is_empty() {
         return Err("没有待删除的行".to_string());
@@ -690,6 +863,7 @@ pub fn commit_deletes_cells(
     })?;
     let target = quote_ident(table);
     let mut lines = Vec::with_capacity(deleted.len());
+    let mut statements: Vec<BoundStatement> = Vec::with_capacity(deleted.len());
     let mut per_line = Vec::with_capacity(deleted.len());
     let mut skipped = 0usize;
     for row in deleted {
@@ -730,7 +904,23 @@ pub fn commit_deletes_cells(
             })
             .collect::<Vec<_>>()
             .join(" AND ");
+        // 【K8b】执行模板 + 绑定值（键值 NULL 的行上面已整行跳过，这里一律真实值）
+        let mut template_parts = Vec::with_capacity(key_ix.len());
+        let mut params: Vec<CellValue> = Vec::with_capacity(key_ix.len());
+        for ix in key_ix.iter() {
+            let text = rows.grid_text_cow(*row, *ix);
+            template_parts.push(format!(
+                "{} = {}",
+                quote_ident(&columns[*ix]),
+                bind.placeholder(*ix)
+            ));
+            params.push(CellValue::Text(text.unwrap_or_default().into_owned()));
+        }
         lines.push(format!("DELETE FROM {target} WHERE {predicate};"));
+        statements.push(BoundStatement {
+            sql: format!("DELETE FROM {target} WHERE {}", template_parts.join(" AND ")),
+            params,
+        });
         per_line.push(*row);
     }
     if lines.is_empty() {
@@ -740,6 +930,7 @@ pub fn commit_deletes_cells(
     }
     Ok(CommitDeletes {
         sql: format!("{}\n", lines.join("\n")),
+        statements,
         skipped,
         per_line,
     })
@@ -932,7 +1123,8 @@ mod tests {
         set.upsert(change(1, 1, "香蕉", "香蕉(特价)"));
         let by_row = set.pending_by_row();
         let updates =
-            commit_updates_cells("fruit", &key, &columns, &rows, None, &by_row).unwrap();
+            commit_updates_cells("fruit", &key, &columns, &rows, None, &by_row, &BindColumns::plain())
+                .unwrap();
         assert!(
             updates
                 .sql
@@ -1179,7 +1371,7 @@ mod tests {
                 vec!["9".to_string(), "O'Brien".to_string(), "4.5".to_string()],
             ),
         ];
-        let inserts = commit_inserts_rows("fruit", &columns, &locals).unwrap();
+        let inserts = commit_inserts_rows("fruit", &columns, &locals, &BindColumns::plain()).unwrap();
         assert_eq!(inserts.skipped, 0);
         // 只带填过的列：空串格留给数据库的默认值
         assert!(
@@ -1203,7 +1395,7 @@ mod tests {
             LocalRow::new(3, vec![String::new(), String::new()]),
             LocalRow::new(4, vec!["  ".to_string(), "x".to_string()]),
         ];
-        let inserts = commit_inserts_rows("t", &columns, &locals).unwrap();
+        let inserts = commit_inserts_rows("t", &columns, &locals, &BindColumns::plain()).unwrap();
         assert_eq!(inserts.skipped, 1, "全空格的行不算填过");
         assert_eq!(inserts.per_line, vec![4]);
         assert!(inserts.sql.contains("INSERT INTO t (name) VALUES ('x');"));
@@ -1212,6 +1404,7 @@ mod tests {
             "t",
             &columns,
             &[LocalRow::new(5, vec![String::new(); 2])],
+            &BindColumns::plain(),
         )
         .unwrap_err();
         assert!(err.contains("全是空的"));
@@ -1219,7 +1412,8 @@ mod tests {
 
     #[test]
     fn commit_inserts_rows_refuses_without_local_rows() {
-        let err = commit_inserts_rows("t", &["id".to_string()], &[]).unwrap_err();
+        let err = commit_inserts_rows("t", &["id".to_string()], &[], &BindColumns::plain())
+            .unwrap_err();
         assert!(err.contains("没有待插入的本地行"));
     }
 
@@ -1281,8 +1475,16 @@ mod tests {
                 false, false, true, false, false, false,
             ]),
         };
-        let deletes =
-            commit_deletes_cells("t", &key, &columns, &rows, Some(&nulls), &deleted).unwrap();
+        let deletes = commit_deletes_cells(
+            "t",
+            &key,
+            &columns,
+            &rows,
+            Some(&nulls),
+            &deleted,
+            &BindColumns::plain(),
+        )
+        .unwrap();
         assert!(
             deletes.sql.contains("DELETE FROM t WHERE id = 1;"),
             "typed Int 键无引号：{}",
@@ -1308,5 +1510,144 @@ mod tests {
 
         let err = commit_deletes_rows("t", &key, &columns, &rows, &BTreeSet::new()).unwrap_err();
         assert!(err.contains("没有待删除的行"));
+    }
+
+    /// 【K8b】值不进模板：`UPDATE` 的执行文本只留 `?`，用户填的 `"true"` 作为**文本**
+    /// 参数出去——旧的拼文本路径会把它写成 `TRUE`，MySQL 又把 `\` 当转义吃掉。
+    #[test]
+    fn commit_updates_statements_bind_values_instead_of_inlining_them() {
+        let key = RowKey::single("id");
+        let columns = vec!["id".to_string(), "flag".to_string()];
+        let rows = crate::store::Rows::from_text(vec![vec![
+            "1".to_string(),
+            "false".to_string(),
+        ]]);
+        let mut set = ChangeSet::new();
+        set.upsert(change(0, 1, "false", "true"));
+        let by_row = set.pending_by_row();
+        let out = commit_updates_cells(
+            "t",
+            &key,
+            &columns,
+            &rows,
+            None,
+            &by_row,
+            &BindColumns::plain(),
+        )
+        .unwrap();
+
+        let statement = &out.statements[0];
+        assert!(
+            statement.sql.contains("SET flag = ?"),
+            "执行模板只留占位符：{}",
+            statement.sql
+        );
+        assert!(
+            !statement.sql.contains("'true'") && !statement.sql.contains("TRUE"),
+            "值不得进模板：{}",
+            statement.sql
+        );
+        assert_eq!(
+            statement.params,
+            vec![
+                CellValue::Text("true".to_string()),
+                CellValue::Text("1".to_string()),
+                CellValue::Text("false".to_string()),
+            ],
+            "参数顺序 = SET → 键 → 旧值守卫"
+        );
+        // 人读文本照旧走 `cell_literal` 的启发式——`"true"` 在这里会变成 `TRUE`（**这正是
+        // 旧路径的失真本身**：那个布尔是猜出来的）。回显 / 历史里它只是给人看的，执行不再用它。
+        assert!(
+            out.sql.contains("SET flag = TRUE"),
+            "人读文本按既有口径渲染：{}",
+            out.sql
+        );
+        assert_eq!(
+            statement.params[0],
+            CellValue::Text("true".to_string()),
+            "执行参数是真文本，不是布尔"
+        );
+    }
+
+    /// 【K8b】PG 档：占位符按**列声明类型**补 `::text::<类型>`（服务端按目标类型解析），
+    /// 类型名不像类型名时不补；展示文本永远不带 cast。
+    #[test]
+    fn commit_updates_pg_style_casts_placeholders_by_declared_type() {
+        let key = RowKey::single("id");
+        let columns = vec!["id".to_string(), "price".to_string()];
+        let rows = crate::store::Rows::from_text(vec![vec![
+            "1".to_string(),
+            "1.500".to_string(),
+        ]]);
+        let mut set = ChangeSet::new();
+        set.upsert(change(0, 1, "1.500", "2.500"));
+        let by_row = set.pending_by_row();
+        let types = vec![
+            Some(ColumnType::parse("int4")),
+            Some(ColumnType::parse("numeric(12,3)")),
+        ];
+        let bind = BindColumns::with_types(&types, CastStyle::PgText);
+        let out = commit_updates_cells("t", &key, &columns, &rows, None, &by_row, &bind).unwrap();
+
+        let statement = &out.statements[0];
+        assert!(
+            statement
+                .sql
+                .contains("SET price = ?::text::numeric(12,3)"),
+            "{}",
+            statement.sql
+        );
+        assert!(
+            statement.sql.contains("WHERE id = ?::text::int4"),
+            "{}",
+            statement.sql
+        );
+        assert!(
+            out.sql.contains("SET price = 2.500") && !out.sql.contains("::text::"),
+            "展示文本不带 cast：{}",
+            out.sql
+        );
+
+        // 没报类型 / 类型名不像类型名 → 退回裸 `?`
+        let unknown = vec![None];
+        let bind = BindColumns::with_types(&unknown, CastStyle::PgText);
+        assert_eq!(bind.placeholder(0), "?");
+        let odd = vec![Some(ColumnType::parse("\"weird type\""))];
+        let bind = BindColumns::with_types(&odd, CastStyle::PgText);
+        assert_eq!(bind.placeholder(0), "?");
+    }
+
+    /// 【K8b】新增行与删行同样走绑定：`INSERT` 的列顺序 = 填过的列顺序，值一律文本。
+    #[test]
+    fn commit_inserts_and_deletes_also_emit_bound_statements() {
+        let columns = vec!["id".to_string(), "name".to_string()];
+        let locals = vec![LocalRow::new(7, vec!["8".to_string(), "丁".to_string()])];
+        let inserts = commit_inserts_rows("t", &columns, &locals, &BindColumns::plain()).unwrap();
+        let statement = &inserts.statements[0];
+        assert!(
+            statement.sql.starts_with("INSERT INTO t (id, name) VALUES (?, ?)"),
+            "{}",
+            statement.sql
+        );
+        assert_eq!(
+            statement.params,
+            vec![
+                CellValue::Text("8".to_string()),
+                CellValue::Text("丁".to_string()),
+            ]
+        );
+
+        let key = RowKey::single("id");
+        let rows = crate::store::Rows::from_text(vec![vec!["1".to_string(), "甲".to_string()]]);
+        let deleted = BTreeSet::from([0usize]);
+        let deletes =
+            commit_deletes_cells("t", &key, &columns, &rows, None, &deleted, &BindColumns::plain())
+                .unwrap();
+        assert_eq!(deletes.statements[0].sql, "DELETE FROM t WHERE id = ?");
+        assert_eq!(
+            deletes.statements[0].params,
+            vec![CellValue::Text("1".to_string())]
+        );
     }
 }

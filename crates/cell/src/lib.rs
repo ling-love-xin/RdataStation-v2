@@ -125,6 +125,22 @@ pub enum CellValue {
 /// NULL 的显示文本（与 `shared::NULL_TEXT` 同值；本 crate 不引 `shared`，故本地定义一份常量）
 pub const NULL_TEXT: &str = "NULL";
 
+/// 一条**已绑定**的写回语句（K8b）：模板 + 同序的值
+///
+/// 为什么定义在 `cell`（值模型的唯一定义处）而不是编辑器契约层：生成方（结果面板的
+/// 写回生成器）与执行方（编辑器执行契约）分属两个 crate，彼此不能互相依赖——
+/// 两侧唯一共同依赖的就是本 crate，而这条类型本身也只由"模板 + 一组 [`CellValue`]"组成。
+///
+/// `sql` 里的占位符统一写 `?`（JDBC 同口径）；方言翻译在驱动侧（PG 只认 `$n`，其余认 `?`），
+/// 且 PG 档可在占位符后带 `?::text::<声明类型>` 的 cast（见结果面板 `CastStyle`）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BoundStatement {
+    /// 模板（`?` 占位符，可带 `?::text::<type>` cast）
+    pub sql: String,
+    /// 与模板里 `?` 同序的值
+    pub params: Vec<CellValue>,
+}
+
 impl CellValue {
     /// 复制 / 导出口径的文本（**NULL 是空串**：CSV 的空字段、剪贴板里不写字面 NULL）
     ///
