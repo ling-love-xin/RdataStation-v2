@@ -23,6 +23,9 @@ engine.workspace = true
 # 用引擎/驱动同一份值模型（`shared::models::Value`），不在 services 里造第二份枚举——
 # 驱动侧的类型协商（`pg_param_boxes_typed`）只认那一套。
 shared.workspace = true
+# K8b-2：`execute_bound` 的入参改成面板值 `CellValue`（生成侧与执行侧同一个类型，
+# 落在 `rds-cell`）。services 只透传，不解释值的语义。
+cell.workspace = true
 # M2-5：`sql/format.rs` 的 `options_from_settings` 把设置页落盘值（`settings::model::SqlFormat`）
 # 翻译成引擎选项。只读这个结构体，不读写配置文件——设置持久化仍归宿主。
 settings.workspace = true

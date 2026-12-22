@@ -3906,7 +3906,7 @@ impl Entry {
                 }
             }
             // 写回提交（3-6-4）：同一段发送路径，差别只在「先登记在途、不落槽」
-            Plan::Commit(run, in_flight) => {
+            Plan::Commit(run, in_flight, statements) => {
                 let target = match run.connection.as_deref() {
                     Some(connection) => ExecTarget::Connection(ConnRef::new(connection)),
                     None => {
@@ -3937,7 +3937,7 @@ impl Entry {
                 let outcome = self
                     .adapter
                     .borrow_mut()
-                    .run_commit(id, target, &run.sql, run.placement);
+                    .run_commit(id, target, &run.sql, run.placement, statements);
                 match outcome {
                     Ok(_) => {
                         // 先登记在途，再排泵：回执可能在下一帧就取到

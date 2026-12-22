@@ -86,6 +86,9 @@ pub struct ExecRequest {
     /// 为什么不放在端口外先发一条 `SET`：会话语句在**只读环境**会被环境策略拦下，
     /// 而选 schema 本身与读写无关；引擎这条管道不进历史、不记缓存、不受策略影响。
     schema: Option<String>,
+    /// 写回提交的**绑定语句**（K8b-2）：非空 = 逐条按模板执行 + 值走参数，`code` 只作
+    /// 历史 / 回显；空 = 老路径（整段文本进 `query_in_schema`，一字不差）
+    bound: Vec<BoundStatement>,
 }
 
 impl ExecRequest {
@@ -107,6 +110,7 @@ impl ExecRequest {
             atomic: false,
             fetch: FetchDirective::default(),
             schema: None,
+            bound: Vec::new(),
         }
     }
 
@@ -149,6 +153,21 @@ impl ExecRequest {
 
     pub fn fetch(&self) -> FetchDirective {
         self.fetch
+    }
+
+    /// 带上**绑定语句**（K8b-2：写回提交的模板 + 值）
+    ///
+    /// 为什么值不能进 `code`：文本路径上 `"true"` 会被当布尔、`"123"` 与数字无法区分、
+    /// MySQL 把 `\` 当转义符吃掉字符。绑定语句与 `code` 是两条并行通道：`code` 给人看，
+    /// `bound` 给驱动执行。
+    pub fn with_bound(mut self, statements: Vec<BoundStatement>) -> Self {
+        self.bound = statements;
+        self
+    }
+
+    /// 这批执行要逐条走的绑定语句（空 = 走 `code` 的老路径）
+    pub fn bound(&self) -> &[BoundStatement] {
+        &self.bound
     }
 
     pub fn document(&self) -> &DocumentId {

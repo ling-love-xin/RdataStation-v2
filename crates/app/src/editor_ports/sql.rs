@@ -170,23 +170,27 @@ impl SqlGateway for WorkbenchSqlGateway {
         self.tx(conn_id, owner, TxStep::Rollback)
     }
 
-    /// 在**已开的事务**里执行一条带参数的语句（K8a：写回的值走绑定，不进 SQL 文本）
+    /// 在**已开的事务**里执行一条带参数的语句（K8a / K8b-2：写回的值走绑定，不进 SQL 文本）
     ///
     /// 为什么不复用 `query_in_schema`：那条路只收整段文本，把值拼进文本正是本刀要消掉的
     /// 三处失真（字符串 `"true"` 被写成布尔、字符串 `"123"` 与数字混淆、MySQL 把 `\`
     /// 当转义符）。这里把值原样交给引擎的事务通道，占位符由驱动按自己连的库翻译
     /// （PG `$1/$2`，MySQL / SQLite / DuckDB `?`）。
+    ///
+    /// 值类型是面板的 `CellValue`（K8b-2 起，生成侧也用它）：只在这一层折成引擎的 `Value`，
+    /// 两者变体一一对应，`Bytes` 取内联内容（超限没收内容的写回不了，见 `cell_to_value`）。
     fn execute_bound(
         &self,
         conn_id: &str,
         sql: &str,
-        params: Vec<Value>,
+        params: Vec<CellValue>,
         owner: &str,
     ) -> Result<QueryOutcome, ContractError> {
         let (sender, receiver) = mpsc::channel();
         let conn = conn_id.to_string();
         let code = sql.to_string();
         let owner = owner.to_string();
+        let params: Vec<Value> = params.into_iter().map(cell_to_value).collect();
         self.runtime.spawn(async move {
             let manager = engine::connection_manager::get_connection_manager().clone();
             let service = SqlService::new(manager);
@@ -384,6 +388,22 @@ pub fn outcome(
         audit: audit.badge(),
         spill,
     })
+}
+
+/// 面板值 → 引擎参数值（K8b-2：写回绑定的最后一跳）
+///
+/// 变体一一对应，不做任何"猜类型"：`CellValue` 是什么就绑什么。唯一的损失面是
+/// `Bytes`——超过 `BLOB_INLINE_LIMIT` 的格只留了长度（`is_len_only`），内容已经丢了，
+/// 写回去只能是空字节；那种格本来也就不该出现在写回里（结果区对它只显示 `(N 字节)`）。
+fn cell_to_value(cell: CellValue) -> Value {
+    match cell {
+        CellValue::Null => Value::Null,
+        CellValue::Int(value) => Value::Int(value),
+        CellValue::Float(value) => Value::Float(value),
+        CellValue::Bool(value) => Value::Bool(value),
+        CellValue::Text(value) => Value::Text(value),
+        CellValue::Bytes(blob) => Value::Bytes(blob.inline().map(<[u8]>::to_vec).unwrap_or_default()),
+    }
 }
 
 /// 引擎结果 → 编辑器表（纯函数，逐条可断言）

@@ -14,7 +14,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use editor_model::cell_scan;
-use editor_model::contract::exec::{ExecHandle, ExecPlan, ExecRequest, ExecService, FetchDirective};
+use editor_model::contract::exec::{
+    BoundStatement, ExecHandle, ExecPlan, ExecRequest, ExecService, FetchDirective,
+};
 use editor_model::contract::ContractError;
 use editor_model::doc::{Doc, Encoding, FileFormat};
 use editor_model::ids::{ConnRef, DocumentId, LangId};
@@ -740,19 +742,31 @@ impl EditorAdapter {
         placement: Placement,
         fetch: FetchDirective,
     ) -> Result<RunOutcome, RunError> {
-        self.run_on_flagged(id, target, code, placement, fetch, false)
+        self.run_on_flagged(id, target, code, placement, fetch, false, Vec::new())
     }
 
     /// 写回提交（M7-2）：与 [`Self::run_on`] 同一条闸序，差别只在这个请求**整段当一个事务跑**
     /// ——批内任一语句失败，引擎侧回滚，库里不留半批。
+    ///
+    /// `statements`（K8b-2）：写回的绑定语句（模板 + 值）。非空时执行器逐条按占位符跑，
+    /// `code` 只作历史 / 回显；空则退回整段文本的老路径。
     pub fn run_commit(
         &mut self,
         id: &DocumentId,
         target: ExecTarget,
         code: &str,
         placement: Placement,
+        statements: Vec<BoundStatement>,
     ) -> Result<RunOutcome, RunError> {
-        self.run_on_flagged(id, target, code, placement, FetchDirective::default(), true)
+        self.run_on_flagged(
+            id,
+            target,
+            code,
+            placement,
+            FetchDirective::default(),
+            true,
+            statements,
+        )
     }
 
     /// 连接在界面上的叫法：优先连接名，查不到才退回 id。
@@ -779,6 +793,7 @@ impl EditorAdapter {
         placement: Placement,
         fetch: FetchDirective,
         atomic: bool,
+        bound: Vec<BoundStatement>,
     ) -> Result<RunOutcome, RunError> {
         let lang = match self.views.get(id) {
             Some(view) if !view.spec.is_cells() => view.spec.lang(),
@@ -815,7 +830,9 @@ impl EditorAdapter {
         .with_atomic(atomic)
         // schema 只跟文档自己的绑定走：重查别的连接（结果区按条目连接重跑）时不搬 schema——
         // 那是另一条库的命名空间，搬过去只会把未限定名指到不存在的 schema 上
-        .with_schema(schema);
+        .with_schema(schema)
+        // K8b-2：写回的值走绑定通道（空 = 老路径）
+        .with_bound(bound);
         let plan = self
             .exec
             .submit(request)

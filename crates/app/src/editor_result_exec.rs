@@ -127,7 +127,7 @@ pub struct SqlRun {
 }
 
 /// 翻译结果
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Plan {
     /// 可提交
     Run(SqlRun),
@@ -137,7 +137,9 @@ pub enum Plan {
     /// 为什么单独一档而不是塞进 `Run`：提交与重查的结局处理不同——重查要把回执落进
     /// 结果槽（`Replace`/`NewSet`），提交只能登记在途、等回执回投变更集标记；
     /// 用同一档会让出口必须反查 `placement` 才知道"这条要不要 push 结果"。
-    Commit(SqlRun, CommitInFlight),
+    ///
+    /// 第三项是**绑定语句**（K8b-2）：`SqlRun.sql` 只作历史 / 回显，执行走这一批模板 + 值。
+    Commit(SqlRun, CommitInFlight, Vec<BoundStatement>),
     /// 这份结果做不了这件事：原因可读，界面照旧摆在状态栏
     Refused(String),
     /// 不属于本模块（分段 / 导出 / 本地视图 / 缺口项），原样交回上层
@@ -641,23 +643,34 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
                 return Plan::Refused("这份结果没有可提交的网格".to_string());
             };
             match facts.commit.clone() {
-                Some(Ok(draft)) => Plan::Commit(
-                    SqlRun {
-                        sql: draft.sql,
-                        placement: Placement::NoSet,
-                        connection: entry.connection.clone(),
-                        history_pos: None,
-                        show_sql: false,
-                        notice: (draft.in_flight.skipped > 0).then(|| {
-                            format!(
-                                "{} 行被跳过（键值为 NULL、或新增行一格没填）：宁可少写一行，也不生成定位不到行的语句",
-                                draft.in_flight.skipped
-                            )
-                        }),
-                        fetch: FetchDirective::default(),
-                    },
-                    draft.in_flight,
-                ),
+                Some(Ok(draft)) => {
+                    // 解构而不是逐字段搬：`statements` 与 `sql` / `in_flight` 必须**同一批**，
+                    // 分开取容易在后续改动里漂掉（回执对不上语句比执行失败更难查）
+                    let CommitDraft {
+                        sql,
+                        statements,
+                        in_flight,
+                    } = draft;
+                    let notice = (in_flight.skipped > 0).then(|| {
+                        format!(
+                            "{} 行被跳过（键值为 NULL、或新增行一格没填）：宁可少写一行，也不生成定位不到行的语句",
+                            in_flight.skipped
+                        )
+                    });
+                    Plan::Commit(
+                        SqlRun {
+                            sql,
+                            placement: Placement::NoSet,
+                            connection: entry.connection.clone(),
+                            history_pos: None,
+                            show_sql: false,
+                            notice,
+                            fetch: FetchDirective::default(),
+                        },
+                        in_flight,
+                        statements,
+                    )
+                }
                 Some(Err(reason)) => Plan::Refused(reason),
                 None => Plan::Refused("没有待提交的变更".to_string()),
             }
