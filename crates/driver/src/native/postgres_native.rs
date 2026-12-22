@@ -324,8 +324,108 @@ async fn execute_writing(
     client: &tokio_postgres::Client,
     sql: &str,
 ) -> Result<QueryResult, CoreError> {
+    execute_writing_with(client, sql, &[]).await
+}
+
+/// 带参数的写语句（K8a）：`Database::query_with_params` 与事务内参数化写回共用
+///
+/// 影响行数照旧取 `execute` 的返回值（`tokio_postgres::Client::execute` 走的就是
+/// 扩展协议 + 参数绑定，值不经过文本）。空参数时与 [`execute_writing`] 完全等价。
+async fn execute_writing_with(
+    client: &tokio_postgres::Client,
+    sql: &str,
+    params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+) -> Result<QueryResult, CoreError> {
     let affected = client
-        .execute(sql, &[])
+        .execute(sql, params)
+        .await
+        .map_err(|e| query_error(sql, e))?;
+    Ok(affected_rows_result(affected))
+}
+
+/// 参数盒 → `ToSql` 引用数组（`tokio_postgres` 的调用签名要 `&[&dyn ToSql]`）
+fn pg_param_refs<'a>(
+    boxes: &'a [Box<dyn tokio_postgres::types::ToSql + Sync + Send>],
+) -> Vec<&'a (dyn tokio_postgres::types::ToSql + Sync)> {
+    boxes
+        .iter()
+        .map(|p| p.as_ref() as &(dyn tokio_postgres::types::ToSql + Sync))
+        .collect()
+}
+
+/// 按**语句声明的参数类型**挑编码（K8a）
+///
+/// 为什么需要这一步：PG 是强类型协议——`i64` 只被 `INT8` 接受，把它绑到 `int4`
+/// 列，服务端会直接回 "error serializing parameter 0"。DBeaver 靠
+/// `DBDValueHandler`（按列的 JDBC 类型选 `setInt` / `setLong` / `setBigDecimal`…）
+/// 解决；我们对应地按 `prepare` 出来的 `ParamType` 选 Rust 类型。
+///
+/// 未知 / 未覆盖的目标类型（`numeric`、`date`、`timestamp` 等）回退到值的自然类型，
+/// 让服务端**如实报错**——不猜一个可能错的编码把数据写歪。这几类要等 `Value` 扩容
+/// （Decimal / Date / Time 变体）才能无损绑定，是 K8b 的欠账。
+fn pg_param_boxes_typed(
+    params: &[Value],
+    types: &[tokio_postgres::types::Type],
+) -> Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>> {
+    use tokio_postgres::types::Type;
+
+    params
+        .iter()
+        .enumerate()
+        .map(|(index, value)| -> Box<dyn tokio_postgres::types::ToSql + Sync + Send> {
+            let target = types.get(index);
+            match (value, target) {
+                (Value::Null, Some(t)) => pg_null_box(t),
+                (Value::Int(n), Some(t)) if t == &Type::INT2 => Box::new(*n as i16),
+                (Value::Int(n), Some(t)) if t == &Type::INT4 => Box::new(*n as i32),
+                (Value::Int(n), Some(t)) if t == &Type::OID => Box::new(*n as u32),
+                (Value::Float(f), Some(t)) if t == &Type::FLOAT4 => Box::new(*f as f32),
+                (Value::Bool(b), Some(t)) if t == &Type::BOOL => Box::new(*b),
+                _ => match value {
+                    Value::Null => Box::new(None::<String>),
+                    Value::Bool(b) => Box::new(*b),
+                    Value::Int(i) => Box::new(*i),
+                    Value::Float(f) => Box::new(*f),
+                    Value::Text(s) => Box::new(s.clone()),
+                    Value::Bytes(b) => Box::new(b.clone()),
+                },
+            }
+        })
+        .collect()
+}
+
+/// NULL 也要按目标类型编码（`None::<String>` 绑 `int4` 列同样报序列化错）
+fn pg_null_box(t: &tokio_postgres::types::Type) -> Box<dyn tokio_postgres::types::ToSql + Sync + Send> {
+    use tokio_postgres::types::Type;
+
+    if t == &Type::BOOL {
+        Box::new(None::<bool>)
+    } else if t == &Type::INT2 {
+        Box::new(None::<i16>)
+    } else if t == &Type::INT4 {
+        Box::new(None::<i32>)
+    } else if t == &Type::INT8 {
+        Box::new(None::<i64>)
+    } else if t == &Type::FLOAT4 {
+        Box::new(None::<f32>)
+    } else if t == &Type::FLOAT8 {
+        Box::new(None::<f64>)
+    } else if t == &Type::BYTEA {
+        Box::new(None::<Vec<u8>>)
+    } else {
+        Box::new(None::<String>)
+    }
+}
+
+/// 走已 prepare 的语句执行写操作（K8a：参数编码已按声明类型选好）
+async fn execute_writing_prepared(
+    client: &tokio_postgres::Client,
+    statement: &tokio_postgres::Statement,
+    sql: &str,
+    params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+) -> Result<QueryResult, CoreError> {
+    let affected = client
+        .execute(statement, params)
         .await
         .map_err(|e| query_error(sql, e))?;
     Ok(affected_rows_result(affected))
@@ -960,48 +1060,49 @@ impl Database for PostgresNativeDatabase {
         Ok(applied)
     }
 
+    /// PostgreSQL 原生协议只认 `$1/$2`（`tokio_postgres` 不做 `?` 转换）——
+    /// 模板写 `?`，执行前由引擎按这个能力位翻译（`driver::placeholder`）。
+    fn placeholder_style(&self) -> crate::traits::PlaceholderStyle {
+        crate::traits::PlaceholderStyle::Numbered
+    }
+
     async fn query_with_params(
         &self,
         sql: &str,
         params: Vec<Value>,
     ) -> Result<QueryResult, CoreError> {
+        // 空参数走原路径：不 prepare（多语句 / DDL / 会话语句由 `query` 自己处理，
+        // 老调用方行为完全不变）
+        if params.is_empty() {
+            return self.query(sql).await;
+        }
+
         let is_read_only = is_read_only_sql(sql);
         let client = self.client.lock().await;
         heal_leaked_transaction(&client, &self.tx_leaked).await;
 
-        let pg_params: Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>> = params
-            .iter()
-            .map(|v| -> Box<dyn tokio_postgres::types::ToSql + Sync + Send> {
-                match v {
-                    Value::Null => Box::new(None::<String>),
-                    Value::Bool(b) => Box::new(*b),
-                    Value::Int(i) => Box::new(*i),
-                    Value::Float(f) => Box::new(*f),
-                    Value::Text(s) => Box::new(s.clone()),
-                    Value::Bytes(b) => Box::new(b.clone()),
-                }
-            })
-            .collect();
-
-        let param_refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = pg_params
-            .iter()
-            .map(|p| p.as_ref() as &(dyn tokio_postgres::types::ToSql + Sync))
-            .collect();
+        // PG 的参数类型由**语句**声明，必须 prepare 才能拿到（见 `pg_param_boxes_typed`）
+        let statement = client
+            .prepare(sql)
+            .await
+            .map_err(|e| query_error(sql, e))?;
+        let param_types = statement.params().to_vec();
+        let pg_params = pg_param_boxes_typed(&params, &param_types);
+        let param_refs = pg_param_refs(&pg_params);
 
         // B5 / P0.6：带参数的写语句同样给真实影响行数
         if !is_read_only && !returns_rows(sql) {
-            let affected = client
-                .execute(sql, &param_refs)
-                .await
-                .map_err(|e| query_error(sql, e))?;
-            return Ok(affected_rows_result(affected));
+            return execute_writing_prepared(&client, &statement, sql, &param_refs).await;
         }
 
         // 查询级 15s 超时：包主查询，口径同 `query`。
-        let rows = tokio::time::timeout(PG_NATIVE_QUERY_TIMEOUT, client.query(sql, &param_refs))
-            .await
-            .map_err(|_| postgres_native_timeout_error(sql))?
-            .map_err(|e| query_error(sql, e))?;
+        let rows = tokio::time::timeout(
+            PG_NATIVE_QUERY_TIMEOUT,
+            client.query(&statement, &param_refs),
+        )
+        .await
+        .map_err(|_| postgres_native_timeout_error(sql))?
+        .map_err(|e| query_error(sql, e))?;
 
         if rows.is_empty() {
             // 0 行也要给列名（空表/无匹配行的 SELECT 仍有结果集结构，洞察空表取样靠它）
@@ -1456,6 +1557,62 @@ impl Transaction for PostgresNativeTransaction {
 
         if rows.is_empty() {
             // 0 行也要给列名（空表/无匹配行的 SELECT 仍有结果集结构，洞察空表取样靠它）
+            let columns = describe_columns_pg_native(client, sql).await?;
+            return Ok(QueryResult::simple(columns, None, Some(is_read_only)));
+        }
+
+        let columns: Vec<String> = rows[0]
+            .columns()
+            .iter()
+            .map(|c| c.name().to_string())
+            .collect();
+
+        build_query_result(&columns, &rows, is_read_only)
+    }
+
+    /// 带参数的语句（K8a）：写回事务里值走绑定通道，不进文本
+    ///
+    /// 与 `Database::query_with_params` 同一条口径——写语句走 `execute`（真实影响行数）、
+    /// 查询走 `query`（结果集），0 行时用 `describe` 补列名（`prepare` 只解析语句、
+    /// 不需要值，带 `$1` 的语句同样能拿到列结构）。
+    async fn query_with_params(
+        &mut self,
+        sql: &str,
+        params: Vec<Value>,
+    ) -> Result<QueryResult, CoreError> {
+        // 空参数等价于普通 `query`（含关闭检查），不走 prepare
+        if params.is_empty() {
+            return self.query(sql).await;
+        }
+        let Some(client) = self.client.as_ref() else {
+            return Err(CoreError::database(DatabaseError::Driver {
+                db_type: "postgres_native".to_string(),
+                operation: "query_with_params".to_string(),
+                source: "Transaction already closed".to_string(),
+            }));
+        };
+        let is_read_only = is_read_only_sql(sql);
+
+        // 参数编码按语句声明的类型选（`pg_param_boxes_typed` 的注释解释了为什么必须这样）
+        let statement = client
+            .prepare(sql)
+            .await
+            .map_err(|e| query_error(sql, e))?;
+        let param_types = statement.params().to_vec();
+        let pg_params = pg_param_boxes_typed(&params, &param_types);
+        let param_refs = pg_param_refs(&pg_params);
+
+        // B5 / P0.6：事务内的写语句同样要真实影响行数
+        if !is_read_only && !returns_rows(sql) {
+            return execute_writing_prepared(client, &statement, sql, &param_refs).await;
+        }
+
+        let rows = client
+            .query(&statement, &param_refs)
+            .await
+            .map_err(|e| query_error(sql, e))?;
+
+        if rows.is_empty() {
             let columns = describe_columns_pg_native(client, sql).await?;
             return Ok(QueryResult::simple(columns, None, Some(is_read_only)));
         }

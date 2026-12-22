@@ -471,6 +471,25 @@ async fn execute_writing_text(
     Ok(affected_rows_result(conn.affected_rows()))
 }
 
+/// `Value` → mysql_async 参数（K8a：事务内外共用**唯一一份**映射）
+///
+/// DBeaver 的 `DBDValueHandler` 在我们这边的等价物：按类型挑 mysql 的原生值，
+/// 值不经过文本（`Text` 走 `Bytes` 是 MySQL 协议的原样载荷，不是拼 SQL 字面量）。
+/// 新增 `Value` 变体时只改这一处。
+fn mysql_param_values(params: &[Value]) -> Vec<mysql_async::Value> {
+    params
+        .iter()
+        .map(|v| match v {
+            Value::Null => mysql_async::Value::NULL,
+            Value::Bool(b) => mysql_async::Value::Int(if *b { 1 } else { 0 }),
+            Value::Int(i) => mysql_async::Value::Int(*i),
+            Value::Float(f) => mysql_async::Value::Double(*f),
+            Value::Text(s) => mysql_async::Value::Bytes(s.as_bytes().to_vec()),
+            Value::Bytes(b) => mysql_async::Value::Bytes(b.clone()),
+        })
+        .collect()
+}
+
 // ============================================================================
 // Arrow 转换
 // ============================================================================
@@ -1139,17 +1158,7 @@ impl Database for MySqlNativeDatabase {
             return run_session_statement(&self.session_sql, &mut conn, sql).await;
         }
 
-        let mysql_params: Vec<mysql_async::Value> = params
-            .iter()
-            .map(|v| match v {
-                Value::Null => mysql_async::Value::NULL,
-                Value::Bool(b) => mysql_async::Value::Int(if *b { 1 } else { 0 }),
-                Value::Int(i) => mysql_async::Value::Int(*i),
-                Value::Float(f) => mysql_async::Value::Double(*f),
-                Value::Text(s) => mysql_async::Value::Bytes(s.as_bytes().to_vec()),
-                Value::Bytes(b) => mysql_async::Value::Bytes(b.clone()),
-            })
-            .collect();
+        let mysql_params = mysql_param_values(&params);
 
         // B5 / P0.6：带参数的写语句同样给真实影响行数；prepared 不接受的 DDL
         // （`CREATE PROCEDURE` 一类，报 1295）改走文本协议（DDL 不带占位符）。
@@ -1716,6 +1725,61 @@ impl Transaction for MySqlNativeTransaction {
                 source: "Transaction already closed".to_string(),
             }))
         }
+    }
+
+    /// 带参数的语句（K8a）：写回事务里值走绑定通道，不进文本
+    ///
+    /// 与事务外 `Database::query_with_params` 同一套落法：写语句 `exec_drop` 拿真实
+    /// 影响行数、查询 `exec_iter` 拿结果集；`USE` / `SET` 这类会话语句不可能带占位符，
+    /// 按原路径（文本协议）处理，与 `query` 保持一致。
+    async fn query_with_params(
+        &mut self,
+        sql: &str,
+        params: Vec<Value>,
+    ) -> Result<QueryResult, CoreError> {
+        use mysql_async::prelude::Queryable;
+        let mut guard = self.conn.lock().await;
+        let Some(conn) = guard.as_mut() else {
+            return Err(CoreError::database(DatabaseError::Driver {
+                db_type: "mysql_native".to_string(),
+                operation: "query_with_params".to_string(),
+                source: "Transaction already closed".to_string(),
+            }));
+        };
+
+        let is_read_only = is_read_only_sql(sql);
+
+        if crate::utils::is_session_schema_statement(sql) {
+            return run_session_statement(&self.session_sql, conn, sql).await;
+        }
+
+        let mysql_params = mysql_param_values(&params);
+
+        if !is_read_only && !returns_rows(sql) {
+            if crate::utils::mysql_requires_text_protocol(sql) {
+                return execute_writing_text(conn, sql).await;
+            }
+            return execute_writing(conn, sql, mysql_async::Params::Positional(mysql_params)).await;
+        }
+
+        let params_ref: Vec<&mysql_async::Value> = mysql_params.iter().collect();
+        let mut result = conn
+            .exec_iter(sql, params_ref)
+            .await
+            .map_err(|e| mysql_native_query_error(sql, &e))?;
+
+        let columns: Vec<String> = result
+            .columns_ref()
+            .iter()
+            .map(|c| c.name_str().to_string())
+            .collect();
+
+        let rows: Vec<mysql_async::Row> = result
+            .collect()
+            .await
+            .map_err(|e| mysql_native_query_error(sql, &e))?;
+
+        build_query_result(&columns, &rows, is_read_only)
     }
 
     async fn commit(&mut self) -> Result<(), CoreError> {

@@ -505,6 +505,125 @@ fn execute_writing(
     Ok(affected_rows_result(affected as u64))
 }
 
+/// `Value` → rusqlite 参数（K8a：事务内外共用**唯一一份**映射）
+///
+/// 这就是 DBeaver 里 `DBDValueHandler` 的等价物——按类型挑 rusqlite 的原生值，
+/// 值不经过文本。新增 `Value` 变体时只改这一处。
+fn sqlite_param_values(params: &[Value]) -> Vec<rusqlite::types::Value> {
+    params
+        .iter()
+        .map(|v| match v {
+            Value::Null => rusqlite::types::Value::Null,
+            Value::Bool(b) => rusqlite::types::Value::Integer(*b as i64),
+            Value::Int(i) => rusqlite::types::Value::Integer(*i),
+            Value::Float(f) => rusqlite::types::Value::Real(*f),
+            Value::Text(s) => rusqlite::types::Value::Text(s.clone()),
+            Value::Bytes(b) => rusqlite::types::Value::Blob(b.clone()),
+        })
+        .collect()
+}
+
+/// 事务外 / 事务内**同一份**执行体（K8a 抽取）
+///
+/// 抽出来的理由：`Database::query_with_params` 与 `Transaction::query*` 之前是两份
+/// 拷贝（事务侧还不支持参数），任何一处改了取数口径另一处就漂。现在两者只差
+/// 「谁持有连接」——这里统一处理写/查分流、参数绑定、0 行的列结构。
+fn sqlite_execute_blocking(
+    conn: Arc<Mutex<Connection>>,
+    sql_owned: String,
+    params: Vec<Value>,
+) -> Result<QueryResult, CoreError> {
+    let conn = conn.lock().map_err(|e| {
+        CoreError::database(DatabaseError::Driver {
+            db_type: "sqlite".to_string(),
+            operation: "lock".to_string(),
+            source: e.to_string(),
+        })
+    })?;
+
+    let params_slice = sqlite_param_values(&params);
+
+    // B5 / P0.6：不返回行的写语句走 `execute`，拿驱动的真实影响行数
+    if !is_read_only_sql(&sql_owned) && !returns_rows(&sql_owned) {
+        return execute_writing(&conn, &sql_owned, &params_slice);
+    }
+
+    let mut stmt = conn
+        .prepare(&sql_owned)
+        .map_err(|e| sqlite_error(&sql_owned, e))?;
+
+    let columns: Vec<String> = stmt
+        .column_names()
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+    let column_types = sqlite_column_decl_types(&stmt);
+
+    let mut rows = match params_slice.len() {
+        0 => stmt.query([]),
+        1 => stmt.query([&params_slice[0]]),
+        2 => stmt.query([&params_slice[0], &params_slice[1]]),
+        3 => stmt.query([&params_slice[0], &params_slice[1], &params_slice[2]]),
+        4 => stmt.query([
+            &params_slice[0],
+            &params_slice[1],
+            &params_slice[2],
+            &params_slice[3],
+        ]),
+        5 => stmt.query([
+            &params_slice[0],
+            &params_slice[1],
+            &params_slice[2],
+            &params_slice[3],
+            &params_slice[4],
+        ]),
+        _ => {
+            let params_refs: Vec<&dyn rusqlite::ToSql> = params_slice
+                .iter()
+                .take(16)
+                .map(|v| v as &dyn rusqlite::ToSql)
+                .collect();
+            stmt.query(rusqlite::params_from_iter(params_refs))
+        }
+    }
+    .map_err(|e| sqlite_error(&sql_owned, e))?;
+
+    let mut row_data: Vec<Vec<rusqlite::types::Value>> = Vec::new();
+    while let Ok(Some(row)) = rows.next() {
+        let values: Vec<rusqlite::types::Value> = columns
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                row.get::<usize, rusqlite::types::Value>(i)
+                    .unwrap_or(rusqlite::types::Value::Null)
+            })
+            .collect();
+        row_data.push(values);
+    }
+
+    // `is_read_only` 如实填（出口层的历史记录据它分「返回行」与「影响行」）。
+    let is_read_only = is_read_only_sql(&sql_owned);
+    let row_count = row_data.len();
+
+    let batch = if row_count > 0 {
+        sqlite_rows_to_arrow(&columns, &row_data)?
+    } else {
+        return Ok(QueryResult::with_batches_and_types(
+            columns,
+            column_types,
+            vec![],
+            Some(is_read_only),
+        ));
+    };
+
+    Ok(QueryResult::with_batches_and_types(
+        columns,
+        column_types,
+        vec![batch],
+        Some(is_read_only),
+    ))
+}
+
 #[async_trait::async_trait]
 impl Database for SqliteDatabase {
     async fn query(&self, sql: &str) -> Result<QueryResult, CoreError> {
@@ -519,116 +638,15 @@ impl Database for SqliteDatabase {
         let _gate = self.enter_connection().await;
         let conn = Arc::clone(&self.conn);
         let sql_owned = sql.to_string();
-
-        tokio::task::spawn_blocking(move || {
-            let conn = conn.lock().map_err(|e| {
+        tokio::task::spawn_blocking(move || sqlite_execute_blocking(conn, sql_owned, params))
+            .await
+            .map_err(|e| {
                 CoreError::database(DatabaseError::Driver {
                     db_type: "sqlite".to_string(),
-                    operation: "lock".to_string(),
+                    operation: "spawn_blocking".to_string(),
                     source: e.to_string(),
                 })
-            })?;
-
-            let params_slice: Vec<rusqlite::types::Value> = params
-                .iter()
-                .map(|v| match v {
-                    Value::Null => rusqlite::types::Value::Null,
-                    Value::Bool(b) => rusqlite::types::Value::Integer(*b as i64),
-                    Value::Int(i) => rusqlite::types::Value::Integer(*i),
-                    Value::Float(f) => rusqlite::types::Value::Real(*f),
-                    Value::Text(s) => rusqlite::types::Value::Text(s.clone()),
-                    Value::Bytes(b) => rusqlite::types::Value::Blob(b.clone()),
-                })
-                .collect();
-
-            // B5 / P0.6：不返回行的写语句走 `execute`，拿驱动的真实影响行数
-            if !is_read_only_sql(&sql_owned) && !returns_rows(&sql_owned) {
-                return execute_writing(&conn, &sql_owned, &params_slice);
-            }
-
-            let mut stmt = conn
-                .prepare(&sql_owned)
-                .map_err(|e| sqlite_error(&sql_owned, e))?;
-
-            let columns: Vec<String> = stmt
-                .column_names()
-                .iter()
-                .map(|name| name.to_string())
-                .collect();
-            let column_types = sqlite_column_decl_types(&stmt);
-
-            let mut rows = match params_slice.len() {
-                0 => stmt.query([]),
-                1 => stmt.query([&params_slice[0]]),
-                2 => stmt.query([&params_slice[0], &params_slice[1]]),
-                3 => stmt.query([&params_slice[0], &params_slice[1], &params_slice[2]]),
-                4 => stmt.query([
-                    &params_slice[0],
-                    &params_slice[1],
-                    &params_slice[2],
-                    &params_slice[3],
-                ]),
-                5 => stmt.query([
-                    &params_slice[0],
-                    &params_slice[1],
-                    &params_slice[2],
-                    &params_slice[3],
-                    &params_slice[4],
-                ]),
-                _ => {
-                    let params_refs: Vec<&dyn rusqlite::ToSql> = params_slice
-                        .iter()
-                        .take(16)
-                        .map(|v| v as &dyn rusqlite::ToSql)
-                        .collect();
-                    stmt.query(rusqlite::params_from_iter(params_refs))
-                }
-            }
-            .map_err(|e| sqlite_error(&sql_owned, e))?;
-
-            let mut row_data: Vec<Vec<rusqlite::types::Value>> = Vec::new();
-            while let Ok(Some(row)) = rows.next() {
-                let values: Vec<rusqlite::types::Value> = columns
-                    .iter()
-                    .enumerate()
-                    .map(|(i, _)| {
-                        row.get::<usize, rusqlite::types::Value>(i)
-                            .unwrap_or(rusqlite::types::Value::Null)
-                    })
-                    .collect();
-                row_data.push(values);
-            }
-
-            // `is_read_only` 如实填（出口层的历史记录据它分「返回行」与「影响行」）。
-            let is_read_only = is_read_only_sql(&sql_owned);
-            let row_count = row_data.len();
-
-            let batch = if row_count > 0 {
-                sqlite_rows_to_arrow(&columns, &row_data)?
-            } else {
-                return Ok(QueryResult::with_batches_and_types(
-                    columns,
-                    column_types,
-                    vec![],
-                    Some(is_read_only),
-                ));
-            };
-
-            Ok(QueryResult::with_batches_and_types(
-                columns,
-                column_types,
-                vec![batch],
-                Some(is_read_only),
-            ))
-        })
-        .await
-        .map_err(|e| {
-            CoreError::database(DatabaseError::Driver {
-                db_type: "sqlite".to_string(),
-                operation: "spawn_blocking".to_string(),
-                source: e.to_string(),
-            })
-        })?
+            })?
     }
 
     /// B5a：SQLite 的真 push —— 只读到 `n+1` 行就停。
@@ -1704,6 +1722,35 @@ impl Transaction for SqliteTransaction {
                 source: e.to_string(),
             })
         })?
+    }
+
+    /// 带参数的语句（K8a）：与事务外走**同一个执行体**（`sqlite_execute_blocking`）
+    ///
+    /// 为什么不复用上面的 `query`：那条路径是既有行为（无参数、`row.get` 直接 `?`），
+    /// 不动它就没有回归面；参数化是新增能力，落同一份 helper 上，将来两条可以合并。
+    async fn query_with_params(
+        &mut self,
+        sql: &str,
+        params: Vec<Value>,
+    ) -> Result<QueryResult, CoreError> {
+        if self.gate.is_none() {
+            return Err(CoreError::database(DatabaseError::Driver {
+                db_type: "sqlite".to_string(),
+                operation: "query_with_params".to_string(),
+                source: "Transaction already closed".to_string(),
+            }));
+        }
+        let conn = Arc::clone(&self.conn);
+        let sql_owned = sql.to_string();
+        tokio::task::spawn_blocking(move || sqlite_execute_blocking(conn, sql_owned, params))
+            .await
+            .map_err(|e| {
+                CoreError::database(DatabaseError::Driver {
+                    db_type: "sqlite".to_string(),
+                    operation: "spawn_blocking".to_string(),
+                    source: e.to_string(),
+                })
+            })?
     }
 
     async fn commit(&mut self) -> Result<(), CoreError> {

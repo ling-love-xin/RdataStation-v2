@@ -255,11 +255,50 @@ pub trait Transaction: Send + Sync {
     /// 执行查询
     async fn query(&mut self, sql: &str) -> Result<QueryResult, CoreError>;
 
+    /// 带参数的查询（K8a：写回事务里的参数绑定）
+    ///
+    /// 与 [`Database::query_with_params`] 同一条口径：语句里写占位符，值走参数通道，
+    /// 不做文本拼接。四个内置驱动的事务对象都覆写它（都是真 prepared / bind）。
+    ///
+    /// 默认实现**拒绝非空参数**，不退化成「忽略参数跑原句」：忽略参数等于把每个占位
+    /// 符的位置丢掉值，写进库的会是 NULL 或语法错——比直接报「这个端口不支持」危险
+    /// 得多。空参数时与 [`Self::query`] 完全等价，无参数的老调用方不受影响。
+    async fn query_with_params(
+        &mut self,
+        sql: &str,
+        params: Vec<Value>,
+    ) -> Result<QueryResult, CoreError> {
+        if !params.is_empty() {
+            return Err(CoreError::database(DatabaseError::Driver {
+                db_type: "transaction".to_string(),
+                operation: "query_with_params".to_string(),
+                source: "这个驱动的事务对象不支持参数绑定（值会丢），拒绝执行".to_string(),
+            }));
+        }
+        self.query(sql).await
+    }
+
     /// 提交事务
     async fn commit(&mut self) -> Result<(), CoreError>;
 
     /// 回滚事务
     async fn rollback(&mut self) -> Result<(), CoreError>;
+}
+
+/// 参数占位符的写法（K8a）
+///
+/// 为什么需要它：DBeaver 靠 **JDBC 规范**把 `?` 定成所有驱动都认的通用占位符，所以它
+/// 写模板不用管方言；我们是四个各自独立的客户端，`tokio_postgres` 只认 `$1`，其余三个
+/// 认 `?`。模板因此**统一写 `?`**（与 JDBC 同一心智），执行前按这个能力位翻译一次
+/// （[`crate::placeholder::bind_positional`]），翻译只发生在引擎那一层，上层与写回的
+/// 语句模板都不出现方言分支。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlaceholderStyle {
+    /// `?` 按出现顺序依次绑定（MySQL / SQLite / DuckDB，以及 JDBC 系）
+    #[default]
+    Question,
+    /// `$1` / `$2` …（PostgreSQL 原生协议）
+    Numbered,
 }
 
 /// 客户端取消查询时写进错误正文的**诚实措辞**（A2）。
@@ -294,6 +333,15 @@ pub trait Database: Send + Sync {
     ) -> Result<QueryResult, CoreError> {
         // 子类应覆盖此方法以支持真正的参数化查询
         self.query(sql).await
+    }
+
+    /// 该驱动的参数占位符写法（K8a）
+    ///
+    /// 模板统一写 `?`（与 JDBC 同一心智），执行前用 [`crate::placeholder::bind_positional`]
+    /// 按这里报的风格翻译一次。默认 `Question`：不认识这条能力位的方言（插件 / stub /
+    /// JDBC）本来就吃 `?`，PG 覆写成 [`PlaceholderStyle::Numbered`]。
+    fn placeholder_style(&self) -> PlaceholderStyle {
+        PlaceholderStyle::Question
     }
 
     /// 执行可取消的查询
