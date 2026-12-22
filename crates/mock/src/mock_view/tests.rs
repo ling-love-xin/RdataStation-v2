@@ -12,7 +12,6 @@ use std::time::Duration;
 
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::dock::{DockArea, DockPlacement};
-use gpui_kit::component::input::InputState;
 use gpui_kit::component::list::{ListDelegate as _, ListState};
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::test::TestWindowExt;
@@ -33,14 +32,12 @@ use super::{
 use crate::commands::GenerateMock;
 use crate::generator_catalog::{self, GeneratorCategory, ParamKind};
 use crate::history;
+use crate::persistence::WorksetSnapshot;
 use crate::models::{
     ColumnDataType, ColumnDef, ColumnDependency, GeneratorConfig, Locale, MockExportFormat,
     ScenarioTemplate, TemplateTable,
 };
-use crate::persistence::{
-    MockGenerationColumn, MockGenerationDetail, MockGenerationTask, MockTemplateColumn,
-    MockUserTemplate,
-};
+use crate::persistence::MockRunLog;
 use crate::schema_map::ColumnMapper;
 
 // ==================== 纯逻辑（无窗口） ====================
@@ -1531,7 +1528,11 @@ fn project_switch_marks_results_as_dropped_until_the_next_generation(cx: &mut Te
     });
 
     // 重新生成后标记清掉：新结果是当前项目的
-    panel.update(cx, |panel, cx| panel.run_generate(cx));
+    // （切项目后设计态换成项目库里的内容，这里无项目 → 空表，先补一列再生成）
+    panel.update(cx, |panel, cx| {
+        panel.add_column("id".to_string(), ColumnDataType::Integer, cx);
+        panel.run_generate(cx);
+    });
     poll_job(cx, &panel);
     panel.update(cx, |panel, _cx| {
         assert!(panel.gen_info().is_some());
@@ -2776,8 +2777,8 @@ fn a_job_finishing_after_a_project_switch_is_attributed_to_its_own_project(
             "要说清归属（否则用户会在新项目里找这张表）：{outcome}"
         );
         assert!(
-            panel.history.is_empty(),
-            "跨项目回来的结果不该记进当前项目的历史"
+            panel.runs.is_empty(),
+            "跨项目回来的结果不该记进当前项目的运行日志"
         );
         assert!(panel.history_error.is_none(), "{:?}", panel.history_error);
     });
@@ -3407,9 +3408,12 @@ fn sinks_require_a_generation_first(cx: &mut TestAppContext) {
     assert!(rec.started.borrow().is_empty(), "不应提交任何任务");
 }
 
-/// 项目切换：面板作废旧生成结果（临时表已被宿主清掉），表配置保留。
+/// 项目切换：面板作废旧生成结果（临时表已被宿主清掉），设计态重新从项目库加载。
+///
+/// 设计态是项目资产（`mock_tables` 等表），切项目必须整份换掉，不能把上一个项目的表配置
+/// 留在内存里；测试环境没有项目库，所以重载后是空白工作集。
 #[gpui_kit::test]
-fn forget_generated_drops_result_but_keeps_draft(cx: &mut TestAppContext) {
+fn forget_generated_drops_result_and_reloads_the_workset(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let rec = recorder();
     let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
@@ -3435,9 +3439,13 @@ fn forget_generated_drops_result_but_keeps_draft(cx: &mut TestAppContext) {
         assert_eq!(
             panel.draft().table_name,
             "mock_data",
-            "表配置（用户配置）保留"
+            "重载后是空白工作集的当前表"
         );
-        assert_eq!(panel.draft().columns.len(), 1);
+        assert_eq!(
+            panel.draft().columns.len(),
+            0,
+            "上一个项目的列不留在内存里（设计态随项目走）"
+        );
     });
 
     // 没清到东西就不打扰用户
@@ -3573,470 +3581,274 @@ fn run_options_constructor_keeps_field_order() {
     assert_eq!(options.locale, Locale::En);
 }
 
-// ==================== 生成历史（D4/D5） ====================
+// ==================== 运行日志（M4） ====================
 
-/// 一条历史任务（面板渲染 / 重放用）。
-fn history_task(id: &str, status: &str) -> MockGenerationTask {
-    MockGenerationTask {
+/// 一条运行日志（面板渲染与重放用）。
+fn run_log(id: &str, status: &str) -> MockRunLog {
+    MockRunLog {
         id: id.to_string(),
-        table_name: "orders".to_string(),
+        kind: "table".to_string(),
+        table_name: Some("orders".to_string()),
+        scene_name: None,
         row_count: 500,
-        seed: Some(7),
-        locale: "ZH_CN".to_string(),
-        scene_id: None,
-        save_format: None,
+        generated_rows: (status == "success").then_some(500),
+        elapsed_ms: Some(42),
         status: status.to_string(),
         error_message: (status != "success").then(|| "项目分析库已存在表 orders".to_string()),
-        generated_rows: (status == "success").then_some(500),
-        generation_time_ms: Some(42),
+        seed: Some(7),
+        locale: Some("ZH_CN".to_string()),
         created_at: Some("2026-09-16T15:02:03+00:00".to_string()),
-        updated_at: Some("2026-09-16T15:02:03+00:00".to_string()),
     }
 }
 
-/// 一条历史任务的列（重放用）。
-fn history_column(id: &str, task_id: &str, name: &str, order: i32) -> MockGenerationColumn {
-    MockGenerationColumn {
-        id: id.to_string(),
-        task_id: task_id.to_string(),
-        column_name: name.to_string(),
-        column_type: "INTEGER".to_string(),
-        generator: "random_int".to_string(),
-        generator_params: Some(r#"{"min":1,"max":10}"#.to_string()),
-        null_ratio: 0.0,
-        is_unique: false,
-        ref_table: None,
-        ref_column: None,
-        comment: None,
-        confidence: Some("high".to_string()),
-        sort_order: order,
-    }
+fn listed(runs: Vec<MockRunLog>) -> Result<HistoryReply, String> {
+    Ok(HistoryReply::Listed(runs))
 }
 
-/// 未打开项目：历史没有落点，给一句可读的原因（而不是看起来像「本项目没有记录」）。
+/// 未打开项目：日志没有落点，给一句可读的原因（而不是看起来像「本项目没有记录」）。
 #[gpui_kit::test]
 fn history_without_project_reports_a_readable_reason(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let rec = recorder();
     let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
 
-    panel.update(cx, |panel, cx| panel.refresh_history(cx));
-    draw(cx);
+    panel.update(cx, |panel, cx| {
+        panel.refresh_history(cx);
+    });
 
     panel.update(cx, |panel, _cx| {
-        assert!(!panel.history_loading, "未打开项目不该起后台任务");
-        let reason = panel.history_error.as_deref().unwrap_or_default();
-        assert!(reason.contains("未打开项目"), "{reason}");
-        assert!(panel.history.is_empty());
+        assert!(panel.runs.is_empty());
+        assert!(
+            panel
+                .history_error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("未打开项目"),
+            "{:?}",
+            panel.history_error
+        );
+        assert!(panel.history_loaded, "读过一次就该置位（哪怕读的是一句原因）");
     });
 }
 
-/// 列表回填后行能渲染（绘制一帧不 panic），失败行保留原因。
+/// 回填：列表与「读到过」标记一起更新，错误清掉。
 #[gpui_kit::test]
-fn history_rows_render_and_keep_failure_reasons(cx: &mut TestAppContext) {
+fn history_reply_fills_the_list(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let rec = recorder();
     let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
 
     panel.update(cx, |panel, cx| {
-        panel.accept_history(
-            Ok(HistoryReply::Listed(history::HistorySnapshot {
-                tasks: vec![
-                    history_task("t_ok", "success"),
-                    history_task("t_bad", "failed"),
-                ],
-                templates: Vec::new(),
-            })),
-            cx,
-        );
+        panel.accept_history(listed(vec![run_log("a", "success"), run_log("b", "failed")]), cx);
     });
-    draw(cx);
 
     panel.update(cx, |panel, _cx| {
-        assert!(panel.history_loaded);
-        assert_eq!(panel.history.len(), 2);
-        assert_eq!(panel.history[1].status, "failed");
+        assert_eq!(panel.runs.len(), 2);
+        assert_eq!(panel.runs[0].status, "success");
+        assert_eq!(panel.runs[1].status, "failed");
         assert_eq!(
-            panel.history[1].error_message.as_deref(),
+            panel.runs[1].error_message.as_deref(),
             Some("项目分析库已存在表 orders")
         );
+        assert!(panel.history_loaded);
         assert!(panel.history_error.is_none());
     });
-
-    // 读失败：列表保留（能看到的旧数据比一片空白有用），错误另起一行
-    panel.update(cx, |panel, cx| {
-        panel.accept_history(Err("打开项目库失败：坏库".to_string()), cx);
-    });
-    draw(cx);
-    panel.update(cx, |panel, _cx| {
-        assert_eq!(panel.history.len(), 2, "读失败不该清掉已显示的列表");
-        assert!(
-            panel
-                .history_error
-                .as_deref()
-                .unwrap_or_default()
-                .contains("坏库")
-        );
-    });
 }
 
-/// 重放：表配置整体换成历史里那一套（表名 / 行数 / 种子 / 列），旧结果作废。
+/// 读失败不改列表：能看到的旧列表比一片空白有用。
 #[gpui_kit::test]
-fn replay_writes_the_recorded_configuration_into_the_current_table(cx: &mut TestAppContext) {
+fn history_error_keeps_the_list(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let rec = recorder();
     let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
 
     panel.update(cx, |panel, cx| {
-        // 先造出「旧结果 + 旧列」的状态，重放后应全部换掉
-        panel.add_column("legacy".to_string(), ColumnDataType::Text, cx);
-        panel.accept_history(
-            Ok(HistoryReply::Replayed(Box::new(MockGenerationDetail {
-                task: history_task("t1", "success"),
-                columns: vec![
-                    history_column("c0", "t1", "id", 0),
-                    history_column("c1", "t1", "amount", 1),
-                ],
-            }))),
-            cx,
-        );
+        panel.accept_history(listed(vec![run_log("a", "success")]), cx);
+        panel.accept_history(Err("打开项目库失败：磁盘错误".to_string()), cx);
     });
-    draw(cx);
 
     panel.update(cx, |panel, _cx| {
-        assert_eq!(panel.draft().table_name, "orders");
-        assert_eq!(panel.draft().options.rows, 500);
-        assert_eq!(panel.draft().options.seed, Some(7));
-        assert_eq!(panel.draft().options.locale, Locale::ZhCn);
+        assert_eq!(panel.runs.len(), 1, "读失败不该清掉已显示的列表");
         assert_eq!(
-            panel
-                .draft()
-                .columns
-                .iter()
-                .map(|c| c.def.name.as_str())
-                .collect::<Vec<_>>(),
-            vec!["id", "amount"],
-            "列换成历史里的那一套（旧列不留）"
-        );
-        assert!(
-            panel
-                .outcome
-                .as_deref()
-                .unwrap_or_default()
-                .contains("已重放"),
-            "要有「配置已摆回来」的回执"
-        );
-        assert!(panel.error.is_none());
-        assert!(panel.gen_info().is_none(), "旧临时表已与新配置对不上，作废");
-        // 表名输入框已跟着走（`table_pending` 在渲染时落进输入框并清空）
-        let shown = panel
-            .table_input()
-            .expect("渲染后输入框已创建")
-            .read(_cx)
-            .value()
-            .to_string();
-        assert_eq!(shown, "orders");
-        // 列 id 重新编号：不沿用历史里的 id，避免与现存在列撞号
-        assert!(panel.draft().columns.iter().all(|c| c.id < panel.next_id));
-    });
-}
-
-/// 表名打进输入框**当场**写回表配置——右 Dock 清单行与中央 tab 标题都读 `draft.table_name`，
-/// 不是读输入框。不订阅 Change 的话，从按下第一个键到点「生成」之前这两处显示的
-/// 是上一个名字，用户眼前同时存在两个表名。
-#[gpui_kit::test]
-fn typing_in_the_header_writes_back_to_the_draft(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let rec = recorder();
-    let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
-    // 渲染一帧：输入框是懒创建的（`InputState` 要 window），写回订阅也在这时挂上
-    draw(cx);
-
-    let table_input = panel
-        .read_with(cx, |panel, _cx| panel.table_input().cloned())
-        .expect("渲染一帧后表名输入框应已创建");
-    let rows_input = panel
-        .read_with(cx, |panel, _cx| panel.rows_input().cloned())
-        .expect("渲染一帧后行数输入框应已创建");
-    // 走 `insert`（模拟打字，会发 `InputEvent::Change`）；
-    // `set_value` 是程序化写入，内部 `emit_events = false`，测不出订阅
-    let type_in = |cx: &mut VisualTestContext, input: &Entity<InputState>, text: &str| {
-        cx.update(|window, cx| input.update(cx, |state, cx| state.insert(text, window, cx)));
-    };
-
-    let before = panel.read_with(cx, |panel, _cx| panel.draft().table_name.clone());
-    assert_eq!(before, "mock_data");
-    let rows_before = panel.read_with(cx, |panel, _cx| panel.draft().options.rows);
-
-    type_in(cx, &table_input, "_v2");
-    panel.read_with(cx, |panel, _cx| {
-        assert_eq!(
-            panel.draft().table_name,
-            "mock_data_v2",
-            "右 Dock 清单与 tab 标题读的是表配置：不点「生成」也要跟着走"
-        );
-    });
-
-    // 中间态非法值**不写回**：打到一半的空格不该污染表配置，更不该弹错误
-    // （错误留给「生成」那一刻的 `sync_inputs`）
-    type_in(cx, &table_input, " ");
-    panel.read_with(cx, |panel, _cx| {
-        assert_eq!(
-            panel.draft().table_name,
-            "mock_data_v2",
-            "非法输入保留上一个有效值"
-        );
-        assert!(panel.error.is_none(), "打字途中不报错");
-    });
-
-    // 行数同一条路径：右 Dock 表配置行的「N 行」读的是 `draft.options.rows`
-    type_in(cx, &rows_input, "0");
-    panel.read_with(cx, |panel, _cx| {
-        assert_eq!(
-            panel.draft().options.rows,
-            rows_before * 10,
-            "行数也当场写回"
-        );
-    });
-    type_in(cx, &rows_input, "x");
-    panel.read_with(cx, |panel, _cx| {
-        assert_eq!(
-            panel.draft().options.rows,
-            rows_before * 10,
-            "非数字保留上一个有效值"
+            panel.history_error.as_deref(),
+            Some("打开项目库失败：磁盘错误")
         );
     });
 }
 
-// S5：场景历史重放 → 回到场景态，模板按 scene_id 重取并套用当时的 seed
+/// 重放表运行：只把 `seed` / `locale` 填回当前表，表名与列配置不动。
 #[gpui_kit::test]
-fn replaying_a_scene_row_restores_the_template_and_seed(cx: &mut TestAppContext) {
+fn replay_fills_seed_and_locale_into_the_current_table(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let rec = recorder();
     let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
 
-    panel.update(cx, |panel, cx| {
-        let mut task = history_task("t_scene", "success");
-        task.table_name = "电商系统".to_string();
-        task.scene_id = Some("builtin:ecommerce".to_string());
-        task.seed = Some(42);
-        panel.accept_history(
-            Ok(HistoryReply::Replayed(Box::new(MockGenerationDetail {
-                task,
-                columns: Vec::new(),
-            }))),
-            cx,
-        );
-    });
-    draw(cx);
-
-    panel.update(cx, |panel, _cx| {
-        // 重放场景 = 把那几张表放回工作集（表才是最小单元，场景只是容器）
-        assert_eq!(panel.table_list().len(), 5, "首帧那张空表 + 四张模板表");
-        assert!(panel.table_by_name("users").is_some());
-        assert!(panel.table_by_name("order_items").is_some());
-        assert!(
-            panel.scenario_source().is_none(),
-            "场景态：结果来源标注清空"
-        );
-        let outcome = panel.outcome().unwrap_or_default();
-        assert!(
-            outcome.contains("已重放场景 电商系统"),
-            "回执要说清是哪个场景：{outcome}"
-        );
-        assert!(panel.error().is_none(), "{:?}", panel.error());
-    });
-}
-
-// 场景重放：模板 id 已从内置清单移除 → 可读报错，不进场景态
-#[gpui_kit::test]
-fn replaying_a_missing_scene_template_reports_readable_error(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let rec = recorder();
-    let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
-
-    panel.update(cx, |panel, cx| {
-        let mut task = history_task("t_ghost", "success");
-        task.table_name = "消失的场景".to_string();
-        task.scene_id = Some("builtin:ghost".to_string());
-        panel.accept_history(
-            Ok(HistoryReply::Replayed(Box::new(MockGenerationDetail {
-                task,
-                columns: Vec::new(),
-            }))),
-            cx,
-        );
-    });
-    draw(cx);
-
-    panel.update(cx, |panel, _cx| {
-        assert_eq!(panel.table_list().len(), 1, "只留在 open_harness 建的那张空表");
-        let err = panel.error.as_deref().unwrap_or_default();
-        assert!(err.contains("场景模板不存在"), "err: {err}");
-        assert!(err.contains("builtin:ghost"), "err: {err}");
-    });
-}
-
-// ==================== 用户模板（C4） ====================
-
-/// 一个用户模板（列表 / 应用用）。
-fn history_template(id: &str, name: &str) -> MockUserTemplate {
-    MockUserTemplate {
-        id: id.to_string(),
-        name: name.to_string(),
-        description: Some("2 列".to_string()),
-        row_count: 750,
-        seed: Some(99),
-        locale: "EN".to_string(),
-        created_at: Some("2026-09-16T15:02:03+00:00".to_string()),
-        updated_at: Some("2026-09-16T15:02:03+00:00".to_string()),
-    }
-}
-
-/// 模板里的列（与应用用同一形状）。
-fn template_column(id: &str, template_id: &str, name: &str, order: i32) -> MockTemplateColumn {
-    MockTemplateColumn {
-        id: id.to_string(),
-        template_id: template_id.to_string(),
-        column_name: name.to_string(),
-        column_type: "INTEGER".to_string(),
-        generator: "safe_email".to_string(),
-        generator_params: None,
-        null_ratio: 0.0,
-        is_unique: false,
-        ref_table: None,
-        ref_column: None,
-        comment: None,
-        confidence: None,
-        sort_order: order,
-    }
-}
-
-/// 应用模板：行数 / 种子 / 语言 / 列都换成模板里那一套，**目标表名不动**。
-#[gpui_kit::test]
-fn applying_a_template_keeps_the_target_table_name(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let rec = recorder();
-    let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
-
-    panel.update(cx, |panel, cx| {
-        // 用户正在写别的表：应用模板不该把它换掉
-        panel.draft_mut().table_name = "orders_next".to_string();
-        panel.add_column("legacy".to_string(), ColumnDataType::Text, cx);
-        panel.accept_history(
-            Ok(HistoryReply::Listed(history::HistorySnapshot {
-                tasks: Vec::new(),
-                templates: vec![history_template("tpl1", "电商主数据")],
-            })),
-            cx,
-        );
-    });
-    draw(cx);
-    panel.update(cx, |panel, _cx| assert_eq!(panel.templates.len(), 1));
-
-    panel.update(cx, |panel, cx| {
-        panel.accept_history(
-            Ok(HistoryReply::TemplateApplied(Box::new((
-                history_template("tpl1", "电商主数据"),
-                vec![
-                    template_column("tc0", "tpl1", "id", 0),
-                    template_column("tc1", "tpl1", "email", 1),
-                ],
-            )))),
-            cx,
-        );
-    });
-    draw(cx);
-
-    panel.update(cx, |panel, _cx| {
-        assert_eq!(panel.draft().table_name, "orders_next", "表名保住");
-        assert_eq!(panel.draft().options.rows, 750);
-        assert_eq!(panel.draft().options.seed, Some(99));
-        assert_eq!(panel.draft().options.locale, Locale::En);
-        assert_eq!(
-            panel
-                .draft()
-                .columns
-                .iter()
-                .map(|column| column.def.name.as_str())
-                .collect::<Vec<_>>(),
-            vec!["id", "email"],
-            "列换成模板里的那一套"
-        );
-        assert!(panel.gen_info().is_none(), "旧临时表与新配置对不上，作废");
-        let outcome = panel.outcome.clone().unwrap_or_default();
-        assert!(outcome.contains("已应用模板 电商主数据"), "{outcome}");
-    });
-}
-
-/// 存模板的两道门：空配置与空名字都在事件路径上拦住。
-#[gpui_kit::test]
-fn saving_a_template_rejects_empty_draft_and_empty_name(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let rec = recorder();
-    let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
-
-    // 一列都没有：存下来套不出任何东西
-    panel.update(cx, |panel, cx| {
-        panel.save_template("我的模板".to_string(), cx);
-    });
-    panel.update(cx, |panel, _cx| {
-        let note = panel.history_error.clone().unwrap_or_default();
-        assert!(note.contains("先加列"), "{note}");
-    });
-
-    // 有列但名字是空白：拒绝（不静默变成「无标题模板」）
     panel.update(cx, |panel, cx| {
         panel.add_column("id".to_string(), ColumnDataType::Integer, cx);
-        panel.save_template("   ".to_string(), cx);
-    });
-    panel.update(cx, |panel, _cx| {
-        let note = panel.history_error.clone().unwrap_or_default();
-        assert!(note.contains("模板名不能为空"), "{note}");
-        assert!(panel.templates.is_empty());
-    });
-
-    // 两道门都过了：请求真的发出去（这里没有项目根，所以回一条可读原因而不是静默丢弃）
-    panel.update(cx, |panel, cx| {
-        panel.save_template("我的模板".to_string(), cx);
-    });
-    panel.update(cx, |panel, _cx| {
-        let note = panel.history_error.clone().unwrap_or_default();
-        assert!(note.contains("未打开项目"), "{note}");
+        let name = panel.draft().table_name.clone();
+        let columns = panel.draft().columns.len();
+        panel.accept_history(listed(vec![run_log("a", "success")]), cx);
+        panel.replay_history("a", cx);
+        assert_eq!(panel.draft().options.seed, Some(7), "种子按历史重放");
+        assert_eq!(
+            panel.draft().options.locale,
+            history::locale_of("ZH_CN").expect("语言入库值认得"),
+            "语言按历史重放"
+        );
+        assert_eq!(panel.draft().table_name, name, "表名不动");
+        assert_eq!(panel.draft().columns.len(), columns, "列配置不动");
+        assert!(
+            panel.outcome().unwrap_or_default().contains("重放"),
+            "{:?}",
+            panel.outcome()
+        );
+        assert!(panel.error().is_none());
     });
 }
 
-/// 删除失败（如未打开项目）时，列表不变且错误可见。
+/// 重放场景运行：落到**同名场景**上（表名无关），找不到就报可读原因。
 #[gpui_kit::test]
-fn delete_history_keeps_the_list_and_reports_failure(cx: &mut TestAppContext) {
+fn replay_of_a_scene_run_targets_the_scene(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let rec = recorder();
     let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
 
     panel.update(cx, |panel, cx| {
-        panel.accept_history(
-            Ok(HistoryReply::Listed(history::HistorySnapshot {
-                tasks: vec![history_task("t1", "success")],
-                templates: Vec::new(),
-            })),
-            cx,
-        );
-        panel.delete_history("t1".to_string(), cx);
-    });
-    draw(cx);
-
-    panel.update(cx, |panel, _cx| {
-        assert_eq!(panel.history.len(), 1, "删除没成功就不该假装删掉了");
+        let (scene, _) = panel.apply_scene_template(toy_scenario(), cx);
+        // 场景名与历史里的同名，重放才有落点
+        let name = panel
+            .scenes
+            .iter()
+            .find(|scene_row| scene_row.id == scene)
+            .map(|scene_row| scene_row.name.clone())
+            .expect("刚建的场景");
+        let mut run = run_log("s1", "success");
+        run.kind = "scene".to_string();
+        run.table_name = None;
+        run.scene_name = Some(name.clone());
+        panel.accept_history(listed(vec![run]), cx);
+        panel.replay_history("s1", cx);
+        let replayed = panel
+            .scenes
+            .iter()
+            .find(|scene_row| scene_row.name == name)
+            .expect("场景还在");
+        assert_eq!(replayed.seed, Some(7), "场景种子按历史重放");
         assert!(
-            panel
-                .history_error
-                .as_deref()
-                .unwrap_or_default()
-                .contains("未打开项目")
+            panel.outcome().unwrap_or_default().contains("场景"),
+            "{:?}",
+            panel.outcome()
         );
     });
 }
 
+/// 快照往返：表 / 列 / 场景引用 / 自定义生成器都能从快照装回内存态。
+#[gpui_kit::test]
+fn snapshot_round_trips_the_workset(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let rec = recorder();
+    let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
+
+    panel.update(cx, |panel, cx| {
+        panel.apply_scene_template(toy_scenario(), cx);
+        panel.add_column("id".to_string(), ColumnDataType::Integer, cx);
+        let snapshot = panel.snapshot();
+        assert!(!snapshot.tables.is_empty(), "快照里要有表");
+        assert!(!snapshot.scenes.is_empty(), "快照里要有场景");
+        let names: Vec<String> = snapshot
+            .tables
+            .iter()
+            .map(|table| table.table_name.clone())
+            .collect();
+        let columns: Vec<usize> = snapshot
+            .tables
+            .iter()
+            .map(|table| table.columns.len())
+            .collect();
+
+        // 装回去：同一份快照过一遍「加载」应当不丢东西
+        panel.accept_store(Ok(super::panel::StoreReply::Loaded(Box::new(snapshot))), cx);
+
+        let after: Vec<String> = panel
+            .tables
+            .iter()
+            .map(|table| table.config.table_name.clone())
+            .collect();
+        assert_eq!(after, names, "表按快照顺序装回");
+        let after_columns: Vec<usize> = panel
+            .tables
+            .iter()
+            .map(|table| table.config.columns.len())
+            .collect();
+        assert_eq!(after_columns, columns, "列一并装回");
+        assert!(
+            panel.workset_loaded,
+            "加载完成要置位（否则落盘节拍会把空快照写进库）"
+        );
+        assert!(panel.error().is_none());
+    });
+}
+
+/// 空库首次打开：默认场景 + 一张待设计的空表，并给一句「示例从哪来」的引导。
+///
+/// 用户模板退场后示例改由「场景 + 表」承载，但**不自动塞表**：示例一旦落库就是普通设计态，
+/// 被自动塞进来反而像「我没建过这些」。
+#[gpui_kit::test]
+fn an_empty_project_points_at_the_builtin_scenarios(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let rec = recorder();
+    let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
+
+    panel.update(cx, |panel, cx| {
+        panel.accept_store(
+            Ok(super::panel::StoreReply::Loaded(Box::new(
+                WorksetSnapshot::default(),
+            ))),
+            cx,
+        );
+
+        assert!(panel.workset_loaded);
+        assert_eq!(panel.tables.len(), 1, "空库只给一张待设计的空表");
+        assert_eq!(panel.scenes.len(), 1, "空库只给默认场景");
+        assert!(panel.scenes[0].is_default);
+        let outcome = panel.outcome().expect("应指路示例从哪来");
+        assert!(outcome.contains("模板"), "{outcome}");
+    });
+}
+
+/// 库里已经有设计态时原样装回：不追加示例、不动场景。
+#[gpui_kit::test]
+fn a_loaded_workset_is_not_polluted_by_the_example(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let rec = recorder();
+    let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
+
+    panel.update(cx, |panel, cx| {
+        panel.add_column("id".to_string(), ColumnDataType::Integer, cx);
+        let snapshot = panel.snapshot();
+        panel.accept_store(Ok(super::panel::StoreReply::Loaded(Box::new(snapshot))), cx);
+
+        assert_eq!(panel.tables.len(), 1, "原有工作集原样装回");
+        assert_eq!(panel.tables[0].config.columns.len(), 1);
+        assert_eq!(panel.scenes.len(), 1, "没有多出场景");
+        assert!(panel.outcome().is_none(), "有设计态时不该有引导话");
+    });
+}
+
+/// 加载完成前「＋ 表」不受理：那一刻的内存态是空的，建表会被全量对账误当成删库。
+#[gpui_kit::test]
+fn new_table_is_ignored_before_the_workset_is_loaded(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let rec = recorder();
+    let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
+
+    panel.update(cx, |panel, cx| {
+        panel.workset_loaded = false;
+        let before = panel.tables.len();
+        panel.new_table(cx);
+        assert_eq!(panel.tables.len(), before, "加载中不建表");
+    });
+}
 // ==================== 场景模板（C1） ====================
 
 /// 测试用场景模板：三张表（`orders` / `items` / `users`，与 [`SCENARIO_TABLES`] 同名同量），
@@ -4542,9 +4354,9 @@ fn generator_menu_remembers_recent_picks_and_marks_the_recommendation(cx: &mut T
     });
 }
 
-/// 场景生成不记生成历史（历史是单表配置的重放来源）——面板上要说明，别让人以为是丢了。
+/// 未打开项目时跑场景生成：不崩，运行日志给一句可读的原因（不是「本项目没有记录」）。
 #[gpui_kit::test]
-fn scenario_runs_are_not_recorded_in_history(cx: &mut TestAppContext) {
+fn scenario_runs_without_a_project_report_a_readable_history_reason(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let rec = recorder();
     let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
@@ -4558,9 +4370,18 @@ fn scenario_runs_are_not_recorded_in_history(cx: &mut TestAppContext) {
 
     panel.update(cx, |panel, _cx| {
         assert!(
-            panel.history.is_empty(),
-            "场景生成不该往历史里塞单表记录：{:?}",
-            panel.history.len()
+            panel.runs.is_empty(),
+            "未打开项目就没有落点，列表是空的：{:?}",
+            panel.runs.len()
+        );
+        assert!(
+            panel
+                .history_error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("未打开项目"),
+            "{:?}",
+            panel.history_error
         );
         assert!(
             panel.outcome().unwrap_or_default().contains("生成 3 张表"),

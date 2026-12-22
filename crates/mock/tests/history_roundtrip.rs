@@ -1,19 +1,16 @@
-//! 生成历史的真库端到端（M7 · D4/D5）。
+//! 运行日志与设计态存取的端到端（M4）。
 //!
-//! `persistence_roundtrip.rs` 验的是 store 的读写守恒；这里验的是**它的上一层**：
-//! `history::run` / `list` / `detail` 把「一次生成运行」变成历史行、再从历史行还原成表配置
-//! 的整条链路——面板侧只提交一件 `HistoryAction`，其余全在 mock crate 内完成。
+//! `persistence_roundtrip.rs` 验的是仓储的读写守恒；这里验的是**它的上一层**：
+//! `history::record` / `list` / `delete` 把「一次生成运行」变成日志行，
+//! `history::save_workset` / `load_workset` 把整份设计态写进项目库再读回来。
+//! 面板侧只提交一件事，其余全在 mock crate 内完成。
 //!
 //! 每个用例一个临时项目目录（`ProjectDatabaseManager::open` 会跑迁移，互不共享）。
 
 use std::path::PathBuf;
 
-use rds_mock::history::{
-    self, HistoryAction, RunOutcome, RunRecord, draft_of_detail, draft_of_template,
-};
-use rds_mock::mock_view::{MockColumnSpec, MockRunOptions, MockTableConfig};
-use rds_mock::models::{ColumnDataType, ColumnDef, GeneratorConfig, Locale};
-use rds_mock::persistence::MockGenerationTask;
+use rds_mock::history::{self, RunKind, RunOutcome, RunRecord};
+use rds_mock::persistence::{StoredScene, StoredTable, StoredTableColumn, WorksetSnapshot};
 
 /// 临时项目根（真项目库在 `{根}/.RSmeta/project.db`）。
 fn temp_project(tag: &str) -> PathBuf {
@@ -29,251 +26,182 @@ fn temp_project(tag: &str) -> PathBuf {
     root
 }
 
-fn draft(table: &str, seed: Option<u32>) -> MockTableConfig {
-    MockTableConfig {
-        table_name: table.to_string(),
-        columns: vec![
-            MockColumnSpec {
-                id: 1,
-                def: ColumnDef {
-                    name: "id".to_string(),
-                    data_type: ColumnDataType::Integer,
-                    generator: GeneratorConfig::AutoIncrement { start: 1, step: 1 },
-                    nullable_ratio: 0.0,
-                    unique: false,
-                    dependency: None,
-                },
-                confidence: "high".to_string(),
-                sample_value: String::new(),
-                user_generator: None,
-            },
-            MockColumnSpec {
-                id: 2,
-                def: ColumnDef {
-                    name: "amount".to_string(),
-                    data_type: ColumnDataType::Decimal {
-                        precision: 12,
-                        scale: 2,
-                    },
-                    generator: GeneratorConfig::RandomDecimal {
-                        min: 1.0,
-                        max: 9.0,
-                        scale: 2,
-                    },
-                    nullable_ratio: 0.1,
-                    unique: false,
-                    dependency: None,
-                },
-                confidence: "low".to_string(),
-                sample_value: String::new(),
-                user_generator: None,
-            },
-        ],
-        // `MockRunOptions` 是 `#[non_exhaustive]`：只有 `new` 一个构造入口（跨 crate）
-        options: MockRunOptions::new(250, seed, Locale::En),
-    }
-}
-
-fn succeeded() -> RunRecord {
+fn table_run(table: &str, succeeded: bool) -> RunRecord {
     RunRecord {
-        save_format: None,
-        outcome: RunOutcome::Succeeded {
-            rows: 250,
-            elapsed_ms: Some(31),
+        kind: RunKind::Table,
+        table_name: Some(table.to_string()),
+        scene_name: None,
+        row_count: 250,
+        outcome: if succeeded {
+            RunOutcome::Succeeded {
+                rows: 250,
+                elapsed_ms: 31,
+            }
+        } else {
+            RunOutcome::Failed {
+                reason: "mock 里已有表 orders：请选择覆盖，或换个表名再落库".to_string(),
+            }
         },
-        scene: None,
+        seed: Some(11),
+        locale: "EN".to_string(),
     }
 }
 
-fn ids(tasks: &[MockGenerationTask]) -> Vec<&str> {
-    tasks.iter().map(|task| task.id.as_str()).collect()
+fn scene_run(name: &str) -> RunRecord {
+    RunRecord {
+        kind: RunKind::Scene,
+        table_name: None,
+        scene_name: Some(name.to_string()),
+        row_count: 1500,
+        outcome: RunOutcome::Succeeded {
+            rows: 1500,
+            elapsed_ms: 240,
+        },
+        seed: None,
+        locale: "ZH_CN".to_string(),
+    }
+}
+
+fn snapshot() -> WorksetSnapshot {
+    WorksetSnapshot {
+        tables: vec![StoredTable {
+            id: "1".to_string(),
+            table_name: "orders".to_string(),
+            row_count: 250,
+            seed: Some(11),
+            locale: "EN".to_string(),
+            sort_order: 0,
+            columns: vec![StoredTableColumn {
+                id: "10".to_string(),
+                table_id: "1".to_string(),
+                column_name: "id".to_string(),
+                column_type: "INTEGER".to_string(),
+                generator: "auto_increment".to_string(),
+                generator_params: None,
+                user_generator: None,
+                null_ratio: 0.0,
+                is_unique: true,
+                ref_table: None,
+                ref_column: None,
+                confidence: Some("high".to_string()),
+                sample_value: None,
+                sort_order: 0,
+            }],
+        }],
+        scenes: vec![StoredScene {
+            id: "1".to_string(),
+            name: "默认".to_string(),
+            is_default: true,
+            seed: None,
+            locale: "ZH_CN".to_string(),
+            sort_order: 0,
+            tables: vec!["1".to_string()],
+        }],
+        generators: Vec::new(),
+    }
 }
 
 #[tokio::test]
-async fn a_run_is_recorded_listed_and_replayed() {
-    let root = temp_project("replay");
-    let recorded = draft("orders", Some(11));
+async fn a_run_is_recorded_listed_and_deleted() {
+    let root = temp_project("run");
 
-    let tasks = history::run(
-        &root,
-        HistoryAction::Record {
-            draft: recorded,
-            run: succeeded(),
-        },
-        history::HISTORY_LIMIT,
-    )
-    .await
-    .expect("记录一次运行")
-    .tasks;
-
-    assert_eq!(tasks.len(), 1, "记录后列表应包含这一条");
-    let task = &tasks[0];
-    assert_eq!(task.table_name, "orders");
-    assert_eq!(task.row_count, 250);
-    assert_eq!(task.seed, Some(11));
-    assert_eq!(task.locale, "EN", "语言按 serde 名入库");
-    assert_eq!(task.status, "success");
-    assert_eq!(task.generated_rows, Some(250));
-    assert_eq!(task.generation_time_ms, Some(31));
+    let listed = history::record(&root, &table_run("orders", true), history::HISTORY_LIMIT)
+        .await
+        .expect("记录一次运行");
+    assert_eq!(listed.len(), 1, "记录后列表应包含这一条");
+    let log = &listed[0];
+    assert_eq!(log.kind, "table");
+    assert_eq!(log.table_name.as_deref(), Some("orders"));
+    assert_eq!(log.scene_name, None);
+    assert_eq!(log.row_count, 250);
+    assert_eq!(log.seed, Some(11));
+    assert_eq!(log.locale.as_deref(), Some("EN"), "语言按 serde 名入库");
+    assert_eq!(log.status, "success");
+    assert_eq!(log.generated_rows, Some(250));
+    assert_eq!(log.elapsed_ms, Some(31));
+    assert!(log.error_message.is_none());
+    assert!(
+        log.created_at.is_some(),
+        "时间戳由 store 填（面板直接拿它画行尾时间）"
+    );
 
     // 列表读回同一份（面板刷新走这条）
+    let again = history::list(&root, history::HISTORY_LIMIT)
+        .await
+        .expect("读列表");
+    assert_eq!(
+        again.iter().map(|run| run.id.clone()).collect::<Vec<_>>(),
+        vec![log.id.clone()]
+    );
+
+    // 删：列表里没了
+    let left = history::delete(&root, &log.id, history::HISTORY_LIMIT)
+        .await
+        .expect("删除");
+    assert!(left.is_empty());
+
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[tokio::test]
+async fn failures_keep_their_reason_and_scene_runs_keep_their_name() {
+    let root = temp_project("kinds");
+
+    history::record(&root, &table_run("orders", false), history::HISTORY_LIMIT)
+        .await
+        .expect("记录失败运行");
+    history::record(&root, &scene_run("订单场景"), history::HISTORY_LIMIT)
+        .await
+        .expect("记录场景运行");
+
     let listed = history::list(&root, history::HISTORY_LIMIT)
         .await
-        .expect("读列表")
-        .tasks;
-    assert_eq!(ids(&listed), vec![task.id.as_str()]);
+        .expect("读列表");
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].kind, "scene", "最近的在最前");
+    assert_eq!(listed[0].scene_name.as_deref(), Some("订单场景"));
+    assert_eq!(listed[0].table_name, None);
+    assert_eq!(listed[0].generated_rows, Some(1500));
 
-    // 重放：表配置从历史还原（生成器与参数经目录名 + 参数 JSON 一条路往返）
-    let detail = history::detail(&root, &task.id).await.expect("读详情");
-    let replayed = draft_of_detail(&detail);
-    assert_eq!(replayed.table_name, "orders");
-    assert_eq!(replayed.options.rows, 250);
-    assert_eq!(replayed.options.seed, Some(11));
-    assert_eq!(replayed.options.locale, Locale::En);
+    let failed = &listed[1];
+    assert_eq!(failed.status, "failed");
     assert_eq!(
-        replayed
-            .columns
-            .iter()
-            .map(|column| column.def.name.as_str())
-            .collect::<Vec<_>>(),
-        vec!["id", "amount"]
-    );
-    assert_eq!(replayed.columns[1].def.nullable_ratio, 0.1);
-    assert_eq!(replayed.columns[1].confidence, "low");
-
-    // 删除：列表与详情同时消失
-    let after_delete = history::run(
-        &root,
-        HistoryAction::DeleteTask(task.id.clone()),
-        history::HISTORY_LIMIT,
-    )
-    .await
-    .expect("删除")
-    .tasks;
-    assert!(after_delete.is_empty());
-    assert!(
-        history::detail(&root, &task.id).await.is_err(),
-        "删掉的任务不该还能读出详情"
-    );
-
-    std::fs::remove_dir_all(&root).ok();
-}
-
-#[tokio::test]
-async fn history_is_newest_first_and_failures_keep_their_reason() {
-    let root = temp_project("order");
-
-    for (table, run) in [
-        ("first", succeeded()),
-        (
-            "second",
-            RunRecord {
-                save_format: None,
-                outcome: RunOutcome::Failed {
-                    reason: "mock 里已有表 second：请选择覆盖，或换个表名再落库".to_string(),
-                },
-                scene: None,
-            },
-        ),
-    ] {
-        history::run(
-            &root,
-            HistoryAction::Record {
-                draft: draft(table, None),
-                run,
-            },
-            history::HISTORY_LIMIT,
-        )
-        .await
-        .expect("记录");
-    }
-
-    let tasks = history::list(&root, history::HISTORY_LIMIT)
-        .await
-        .expect("读列表")
-        .tasks;
-    assert_eq!(tasks.len(), 2);
-    assert_eq!(
-        tasks[0].table_name, "second",
-        "最近的在最前（列表按 created_at 倒序）"
-    );
-    assert_eq!(tasks[0].status, "failed");
-    assert_eq!(
-        tasks[0].error_message.as_deref(),
-        Some("mock 里已有表 second：请选择覆盖，或换个表名再落库"),
+        failed.error_message.as_deref(),
+        Some("mock 里已有表 orders：请选择覆盖，或换个表名再落库"),
         "失败原因随记录保存"
     );
-    assert_eq!(
-        tasks[0].save_format, None,
-        "落库不再区分「存表 / 存文件」，字段恒空"
-    );
-    assert_eq!(tasks[1].status, "success");
+    assert_eq!(failed.generated_rows, None);
 
     // limit 截尾（面板一次只取最近若干条）
-    let only_one = history::list(&root, 1).await.expect("读列表").tasks;
+    let only_one = history::list(&root, 1).await.expect("读列表");
     assert_eq!(only_one.len(), 1);
-    assert_eq!(only_one[0].table_name, "second");
+    assert_eq!(only_one[0].kind, "scene");
 
     std::fs::remove_dir_all(&root).ok();
 }
 
 #[tokio::test]
-async fn a_template_is_saved_listed_replayed_and_deleted() {
-    let root = temp_project("template");
-    let saved = draft("orders", Some(11));
+async fn the_workset_round_trips_through_the_project_database() {
+    let root = temp_project("workset");
 
-    let templates = history::run(
-        &root,
-        HistoryAction::SaveTemplate {
-            name: "  电商主数据  ".to_string(),
-            draft: saved,
-        },
-        history::HISTORY_LIMIT,
-    )
-    .await
-    .expect("保存模板")
-    .templates;
+    // 空库：读到一份空设计态（面板据此建默认场景与第一张空表）
+    let empty = history::load_workset(&root).await.expect("读空设计态");
+    assert!(empty.tables.is_empty());
+    assert!(empty.scenes.is_empty());
 
-    assert_eq!(templates.len(), 1, "保存后列表里应有一条");
-    let template = &templates[0];
-    assert_eq!(template.name, "电商主数据", "名字取 trim 后的值");
-    assert_eq!(template.row_count, 250);
-    assert_eq!(template.seed, Some(11));
-    assert_eq!(template.locale, "EN");
-    assert_eq!(template.description.as_deref(), Some("2 列"));
-
-    // 应用：拿详细配置还原出一份表配置（表名由调用方决定，模板里不存）
-    let (read_back, columns) = history::template_detail(&root, &template.id)
+    history::save_workset(&root, snapshot())
         .await
-        .expect("读模板详情");
-    let replayed = draft_of_template(&read_back, &columns);
-    assert_eq!(replayed.options.rows, 250);
-    assert_eq!(replayed.options.seed, Some(11));
-    assert_eq!(replayed.options.locale, Locale::En);
-    assert_eq!(
-        replayed
-            .columns
-            .iter()
-            .map(|column| column.def.name.as_str())
-            .collect::<Vec<_>>(),
-        vec!["id", "amount"]
-    );
-    assert_eq!(replayed.columns[1].def.nullable_ratio, 0.1);
+        .expect("保存设计态");
+    let read = history::load_workset(&root).await.expect("读回设计态");
+    assert_eq!(read, snapshot());
 
-    // 删：列表与详情同时消失
-    let left = history::run(
-        &root,
-        HistoryAction::DeleteTemplate(template.id.clone()),
-        history::HISTORY_LIMIT,
-    )
-    .await
-    .expect("删除模板")
-    .templates;
-    assert!(left.is_empty());
-    assert!(
-        history::template_detail(&root, &template.id).await.is_err(),
-        "删掉的模板不该还能读出详情"
-    );
+    // 再存一份空的（用户删光表与场景）：全量对账把库清空
+    history::save_workset(&root, WorksetSnapshot::default())
+        .await
+        .expect("保存空设计态");
+    let cleared = history::load_workset(&root).await.expect("读回空设计态");
+    assert!(cleared.tables.is_empty());
+    assert!(cleared.scenes.is_empty());
 
     std::fs::remove_dir_all(&root).ok();
 }
