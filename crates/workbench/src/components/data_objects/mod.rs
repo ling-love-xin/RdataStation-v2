@@ -383,17 +383,23 @@ pub struct AssetRow {
     pub analytics_table: Option<String>,
 }
 
+/// 分析库表清单的一项：`schema` + 表名（store 侧定义，面板只读）。
+///
+/// 清单必须带 schema：面板 `analytics` 子树按**真实 schema** 分层
+/// （`main` / `rds_archive` / `mock` / `mock_场景名` …），只回裸表名就只能按形态猜。
+pub type AnalysisTableRow = engine::persistence::project_db::AnalysisObject;
+
 /// 一次取数的结果（面板与对话框共用）。
 ///
 /// 连接行只带展示信息（表清单由面板展开时懒加载，见 [`ConnRow`]）。
 pub struct Collected {
     /// 已连接的源库连接（`connected` 为真的那些）
     pub connections: Vec<ConnRow>,
-    /// 当前项目的分析库表清单。
+    /// 当前项目的分析库表清单（**带 schema**，来源 `ProjectDatabaseManager::list_analysis_objects`）。
     ///
     /// ⚠️ 只有 [`Self::project_open`] 为真时这份清单才是**权威全集**：没开项目时它必然是
     /// 空的（没有库可查），此时不能拿它判「某张表不在了」——否则每个表型资产都会被误标失效。
-    pub analysis_tables: Vec<String>,
+    pub analysis_tables: Vec<AnalysisTableRow>,
     /// 读表清单失败的原因（`None` = 读到了，或本来就没项目）。
     ///
     /// 单独留一份而不是把错误塞进空的 `analysis_tables`：空清单有两种含义
@@ -1098,9 +1104,9 @@ pub fn analytics_key() -> String {
 /// 命中资产的行用 `asset:<resource_id>`（版本进小标 / 属性），其余用
 /// `project:` / `persistent:` 加「未登记」小标。**不搬行**：归档成资产后同一行小标就变。
 ///
-/// schema 归属按**形态**推（`analysis_tables` 只有裸表名，读不到所在 schema）：
-/// 项目侧表型资产的本体一律在 `rds_archive`（与 [`asset_sql_ref`] 的引用名同一口径），
-/// 其余（`res_` 落库、自建表）在 `main`。
+/// schema 归属（2026-12-22 起）：直接取 `analysis_tables` 里的**真实 schema**，
+/// 不再按形态猜。资产行若在清单里找不到同名表（库还没挂 / 项目没开）才退回
+/// `rds_archive`（表型资产的本体口径，与 [`asset_sql_ref`] 的引用名一致）。
 pub fn analytics_children(collected: &Collected) -> Vec<(String, Object)> {
     let mut rows: Vec<(String, Object)> = Vec::new();
     // 资产·表型的本体也在这个库里：先按表名索引，下面的库表清单据此合并身份
@@ -1112,38 +1118,42 @@ pub fn analytics_children(collected: &Collected) -> Vec<(String, Object)> {
             asset_of_table.insert(table, asset);
         }
     }
-    let (own, persistent) = split_persistent_tables(&collected.analysis_tables);
-    for name in persistent {
-        if asset_of_table.contains_key(name.as_str()) {
+    // 分档仍按表名前缀（`res_` = 结果集落库），但 schema 用真实值
+    let names: Vec<String> = collected
+        .analysis_tables
+        .iter()
+        .map(|row| row.name.clone())
+        .collect();
+    let (_, persistent) = split_persistent_tables(&names);
+    let persistent_set: std::collections::HashSet<&str> =
+        persistent.iter().map(|name| name.as_str()).collect();
+    for table in &collected.analysis_tables {
+        // 身份被资产占用的行不重复出（同一张表只一行）
+        if asset_of_table.contains_key(table.name.as_str()) {
             continue;
         }
+        let is_persistent = persistent_set.contains(table.name.as_str());
+        // 引用名先算：`name` 会在结构体里被 move 掉（裸名在分析库会话里可见）
+        let sql_ref = Some(sql_ident(&table.name));
         rows.push((
-            "main".to_string(),
+            table.schema.clone(),
             Object {
-                key: format!("persistent:{name}"),
-                name: persistent_table_label(&name),
-                note: "结果集落库 · 可删除释放空间".to_string(),
-                group: Group::Source,
-                pill: "未登记",
-                mounted: true,
-                // 项目分析库挂在分析实例上，表名裸名可见（与表资产归档同一口径）
-                sql_ref: Some(sql_ident(&name)),
-                asset_schema: None,
-            },
-        ));
-    }
-    for name in own {
-        if asset_of_table.contains_key(name.as_str()) {
-            continue;
-        }
-        // 引用名先算：`name` 会在结构体里被 move 掉
-        let sql_ref = Some(sql_ident(&name));
-        rows.push((
-            "main".to_string(),
-            Object {
-                key: format!("project:{name}"),
-                name,
-                note: "项目自建 · 未登记".to_string(),
+                key: if is_persistent {
+                    format!("persistent:{}", table.name)
+                } else {
+                    format!("project:{}", table.name)
+                },
+                name: if is_persistent {
+                    // 显示名做成「订单明细 · 2026-11-15 10:30:00」，身份仍是 raw 名（key）
+                    persistent_table_label(&table.name)
+                } else {
+                    table.name.clone()
+                },
+                note: if is_persistent {
+                    "结果集落库 · 可删除释放空间".to_string()
+                } else {
+                    "项目自建 · 未登记".to_string()
+                },
                 group: Group::Source,
                 pill: "未登记",
                 mounted: true,
@@ -1157,9 +1167,14 @@ pub fn analytics_children(collected: &Collected) -> Vec<(String, Object)> {
             continue;
         };
         // 「在不在」只认项目开着时的表清单：没开项目时这份清单必然空，不能拿它判失效
-        let gone = collected.project_open && !collected.analysis_tables.iter().any(|name| name == table);
+        let present = collected
+            .analysis_tables
+            .iter()
+            .find(|row| row.name == table)
+            .map(|row| row.schema.as_str());
+        let gone = collected.project_open && present.is_none();
         rows.push((
-            "rds_archive".to_string(),
+            present.unwrap_or("rds_archive").to_string(),
             Object {
                 key: format!("asset:{}", asset.resource_id),
                 name: asset.name.clone(),
@@ -1677,8 +1692,9 @@ pub fn collect(shared: &Shared) -> Collected {
     // 每个表型资产一起判死（2026-12-10 实测）。读不到就把原因带上去，别装空库。
     let (analysis_tables, tables_error) = match project.as_ref() {
         Some(p) => {
-            match engine::persistence::project_db::ProjectDatabaseManager::list_analysis_tables(&p.root)
-            {
+            match engine::persistence::project_db::ProjectDatabaseManager::list_analysis_objects(
+                &p.root,
+            ) {
                 Ok(tables) => (tables, None),
                 Err(error) => (Vec::new(), Some(error)),
             }
@@ -1855,11 +1871,19 @@ mod tests {
     // 刻意不用 `use super::*`：会把 gpui 的 `test` 属性宏带进作用域。
     use super::{
         analytics_children, file_source_children,
-        file_source_schema, objects, AssetRow, Collected, ConnRow, Group,
+        file_source_schema, objects, AnalysisTableRow, AssetRow, Collected, ConnRow, Group,
         Object, SessionSource,
     };
     use super::{asset_blob_present, asset_sql_ref, is_parquet_ref};
     use engine::persistence::analysis_sources::{AnalysisSourceKind, AnalysisSourceRow};
+
+    /// 分析库表清单项（测试构造用；产品侧由 `list_analysis_objects` 产出）。
+    fn at(schema: &str, name: &str) -> AnalysisTableRow {
+        AnalysisTableRow {
+            schema: schema.to_string(),
+            name: name.to_string(),
+        }
+    }
 
     /// 表资产的引用名按**登记形态**分派：物理表带 `rds_archive` schema；
     /// parquet 快照（`cas:<sha>`）缺 blob 时不给引用名——面板据此把行标成失效，
@@ -1988,7 +2012,11 @@ mod tests {
                 registered: true,
                 ability: None,
             }],
-            analysis_tables: vec!["res_订单明细_20261115103000".into(), "数据修复".into()],
+            analysis_tables: vec![
+                at("main", "res_订单明细_20261115103000"),
+                at("main", "数据修复"),
+                at("mock_场景A", "mock_用户画像"),
+            ],
             tables_error: None,
             // sample 代表「项目开着」的常态：`analysis_tables` 是权威全集
             project_open: true,
@@ -2170,7 +2198,7 @@ mod tests {
     #[test]
     fn asset_backed_tables_appear_only_as_asset_rows() {
         let mut c = sample();
-        c.analysis_tables = vec!["数据修复".into(), "arp_客户画像_v2".into()];
+        c.analysis_tables = vec![at("main", "数据修复"), at("rds_archive", "arp_客户画像_v2")];
         c.assets.push(AssetRow {
             name: "客户画像".into(),
             version: 2,
@@ -2200,9 +2228,9 @@ mod tests {
     fn analytics_node_lists_its_tables_with_merged_identity() {
         let mut c = sample();
         c.analysis_tables = vec![
-            "orders".into(),
-            "res_订单明细_20261115103000".into(),
-            "arp_客户画像_v2".into(),
+            at("main", "orders"),
+            at("main", "res_订单明细_20261115103000"),
+            at("rds_archive", "arp_客户画像_v2"),
         ];
         c.result_sets = vec!["tmp_q_1".into()];
         c.assets.push(AssetRow {
@@ -2555,7 +2583,7 @@ mod tests {
     #[test]
     fn identities_are_unique_across_sources() {
         let mut c = sample();
-        c.analysis_tables = vec!["orders".into()];
+        c.analysis_tables = vec![at("main", "orders")];
         c.assets = vec![AssetRow {
             name: "orders".into(),
             version: 1,
@@ -2765,7 +2793,7 @@ mod tests {
     #[test]
     fn table_assets_go_unmounted_when_their_backing_table_disappears() {
         let mut c = sample();
-        c.analysis_tables.push("arp_客户画像_v2".into());
+        c.analysis_tables.push(at("rds_archive", "arp_客户画像_v2"));
         c.assets.push(AssetRow {
             name: "客户画像".into(),
             version: 2,
@@ -2786,7 +2814,7 @@ mod tests {
         assert!(asset.mounted, "本体表在，挂载事实为真");
 
         // 表没了（被删 / 换了项目）：行留着、挂载事实记为未挂载
-        c.analysis_tables.retain(|name| name != "arp_客户画像_v2");
+        c.analysis_tables.retain(|row| row.name != "arp_客户画像_v2");
         let stale = analytics_asset(&c);
         assert!(!stale.mounted, "本体表不在了 = 未挂载");
 

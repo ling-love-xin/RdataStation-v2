@@ -409,6 +409,16 @@ fn io_error(operation: &str, path: &str, reason: &str) -> CoreError {
     )))
 }
 
+/// 项目分析库里的一个对象（schema + 表名）。
+///
+/// 面板 / 选择器需要 schema 才能拼全限定名（`catalog.schema.table`）并按真实 schema
+/// 分层；只回裸表名会让 `mock` / 场景 schema 的对象无处安放。
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct AnalysisObject {
+    pub schema: String,
+    pub name: String,
+}
+
 /// 项目数据库管理器
 ///
 /// 统一管理项目的 SQLite 池，并持有项目分析库的 **`USE analytics` 会话句柄**。
@@ -436,6 +446,9 @@ impl ProjectDatabaseManager {
 
     /// 项目分析库里的表名（`main` + 归档 `rds_archive`），**只读展示用**（数据对象面板 / 来源选择器）。
     ///
+    /// 只是 [`Self::list_analysis_objects`] 的一个**过滤视图**（保持旧调用方签名）；
+    /// 需要 schema 维度（面板按真实 schema 分层）请直接用 `list_analysis_objects`。
+    ///
     /// 四条硬约束，缺一条就会重新踩「文件已被占用」或凭空建库：
     /// 1. **不再开第二条连接**：文件由 `shared::duckdb_root` 的进程根连接独占，第二次
     ///    `Connection::open`（哪怕 `READ_ONLY`）必报「另一个程序正在使用此文件」；
@@ -443,6 +456,21 @@ impl ProjectDatabaseManager {
     /// 3. 根连接已挂本项目 → 借一条 `USE analytics` 的会话克隆读 `information_schema`；
     /// 4. 根连接挂在**别的**项目 → 报错，不替宿主换根（换根必须先拆实例，见 `duckdb_root` 模块头）。
     pub fn list_analysis_tables(project_root: &Path) -> Result<Vec<String>, String> {
+        Ok(Self::list_analysis_objects(project_root)?
+            .into_iter()
+            .filter(|object| object.schema == "main" || object.schema == "rds_archive")
+            .map(|object| object.name)
+            .collect())
+    }
+
+    /// 项目分析库里的**全部**对象（`(schema, table)`，排除系统 schema）。
+    ///
+    /// 与 [`Self::list_analysis_tables`] 同一套根连接规则（不开第二条连接 / 缺文件空清单 /
+    /// 换项目报错）；差别只在**不去掉 schema、也不过滤 schema 名单**：
+    /// - `rds_archive`（资产本体）与 `main`（结果集落库 / 自建）之外，
+    ///   `mock`、`mock_场景名` 等场景 schema 也必须出现，否则面板的 `analytics` 子树会缺段；
+    /// - 系统 schema（`information_schema` / `pg_catalog`）不是用户对象，排除。
+    pub fn list_analysis_objects(project_root: &Path) -> Result<Vec<AnalysisObject>, String> {
         let db_path = Self::analysis_db_path(project_root);
         if !db_path.is_file() {
             return Ok(Vec::new());
@@ -463,13 +491,18 @@ impl ProjectDatabaseManager {
         let conn = root.handle(shared::duckdb_root::PROJECT_ALIAS)?;
         let mut stmt = conn
             .prepare(
-                "SELECT table_name FROM information_schema.tables \
-                 WHERE table_catalog = ?1 AND table_schema IN ('main', 'rds_archive') ORDER BY 1",
+                "SELECT table_schema, table_name FROM information_schema.tables \
+                 WHERE table_catalog = ?1 \
+                   AND table_schema NOT IN ('information_schema', 'pg_catalog') \
+                 ORDER BY 1, 2",
             )
             .map_err(|error| format!("读项目分析库表清单失败：{error}"))?;
         let rows = stmt
             .query_map([shared::duckdb_root::PROJECT_ALIAS], |row| {
-                row.get::<_, String>(0)
+                Ok(AnalysisObject {
+                    schema: row.get::<_, String>(0)?,
+                    name: row.get::<_, String>(1)?,
+                })
             })
             .map_err(|error| format!("读项目分析库表清单失败：{error}"))?;
         rows.collect::<Result<Vec<_>, _>>()

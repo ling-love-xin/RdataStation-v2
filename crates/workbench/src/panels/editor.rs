@@ -18,14 +18,12 @@ use gpui_kit::component::dock::PanelEvent as BasePanelEvent;
 use gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel};
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable as _};
 use gpui_kit::*;
-use workbench_shell::ui;
 
 // 连接对话框状态与宿主 trait 直接经 extern crate 路径导入——`crate::components::connection_dialog`
 // 的 use 会遮蔽 crate 名，导致 `connection_dialog::host` 解析失败（E0432）。
 use connection_dialog::ConnectionDialogState;
 use connection_dialog::host::ConnectionDialogHost;
 
-use crate::services::db_navigator::NavTable;
 // M5 草稿箱替换入口已收敛到侧栏搜索面板（chrome.rs），本面板不再直接入队草稿箱任务。
 
 use super::Shared;
@@ -46,12 +44,16 @@ pub struct EditorPanel {
     _env_sub: Option<Subscription>,
     /// 连接对话框分组下拉确认订阅（单选收敛勾选态；仅持有）。
     _group_sub: Option<Subscription>,
-    /// Round 25：连接详情卡「分析库元数据树」缓存（哪个连接加载的 + 表列表）。
+    /// Round 25：连接详情卡「分析库元数据树」缓存（哪个项目根加载的 + 表名列表）。
     ///
     /// 宿主 / 项目宿主 / Mock 宿主**不直接读写这里**：它们只递增
     /// `Shared::nav_cache_epoch` 递失效信号，本面板在 `sync_shared_epochs` 消费。
+    ///
+    /// 2026-12-22：数据来源由已退役的**全局**分析库改为**当前项目**分析库
+    /// （`{项目}/.RSmeta/analytics.duckdb`），所以缓存键是项目根而不是连接 id——
+    /// 分析库是项目级单实例，与"当前选中哪条连接"无关。
     nav_for: Rc<RefCell<Option<String>>>,
-    nav_tables: Rc<RefCell<Vec<NavTable>>>,
+    nav_tables: Rc<RefCell<Vec<String>>>,
     /// 已消费的失效戳（与 `Shared` 逐帧对比，不等则丢弃自持缓存）。
     nav_cache_epoch: u64,
     /// 分析库元数据树是否正在后台加载（避免 render 每帧重复入队）。
@@ -84,13 +86,9 @@ impl EditorPanel {
         }
     }
 
-    /// 当前连接的分析库表名快照（宿主 Quick Open 的「表」分组用）。
+    /// 当前项目分析库的表名快照（宿主 Quick Open 的「表」分组用）。
     pub fn nav_table_names(&self) -> Vec<String> {
-        self.nav_tables
-            .borrow()
-            .iter()
-            .map(|t| t.name.clone())
-            .collect()
+        self.nav_tables.borrow().clone()
     }
 
     /// 连接对话框状态（懒创建：首次 `request_*` 时建立；宿主 / 测试只读访问）。
@@ -162,31 +160,32 @@ impl EditorPanel {
         }
     }
 
-    /// 后台加载分析库元数据树（连接详情卡用）。
+    /// 后台加载**项目**分析库表清单（连接详情卡 + Quick Open 表分组用）。
     ///
-    /// `load_navigator_tree` 会打开 DuckDB 文件（同步读盘），原先在 render 内直接调用——
-    /// 选中联邦连接的那一帧会阻塞；现改为后台执行 + 回填，render 只读缓存。
-    ///
-    /// **已知残留**：目标路径仍是已退役的旧全局库（`global_analysis_db_path`），文件不存在，
-    /// 所以这张卡现实上恒为空。要把内容做对，应改成读运行中实例里该源 catalog 的表，
-    /// 而不是再开第二条连接去读文件（项目分析库被实例占用，Windows 会拒）。
-    fn ensure_analysis_tree(&self, conn_id: String, cx: &mut Context<Self>) {
+    /// 数据源（2026-12-22 起）：`{项目}/.RSmeta/analytics.duckdb` 的
+    /// `main` + `rds_archive` 表（`ProjectDatabaseManager::list_analysis_tables`，
+    /// 走运行实例的会话读清单，不开第二条连接——Windows 下项目库被实例占用）。
+    /// 全局分析库 `<RDS_HOME>/data/system/analytics.duckdb` 已退役，不再读它。
+    fn ensure_analysis_tables(&self, root: std::path::PathBuf, cx: &mut Context<Self>) {
         if self.nav_tree_loading.get() {
             return;
         }
         self.nav_tree_loading.set(true);
+        let key = root.to_string_lossy().to_string();
         let weak = cx.entity().downgrade();
         let executor = cx.background_executor().clone();
-        let path = crate::services::workspace_loader::global_analysis_db_path();
         cx.spawn(async move |_this, cx| {
-            let tree = executor
+            let tables = executor
                 .spawn(async move {
-                    crate::services::db_navigator::load_navigator_tree(&path).unwrap_or_default()
+                    engine::persistence::project_db::ProjectDatabaseManager::list_analysis_tables(
+                        &root,
+                    )
+                    .unwrap_or_default()
                 })
                 .await;
             let _ = weak.update(cx, |panel, cx| {
-                *panel.nav_tables.borrow_mut() = tree;
-                *panel.nav_for.borrow_mut() = Some(conn_id);
+                *panel.nav_tables.borrow_mut() = tables;
+                *panel.nav_for.borrow_mut() = Some(key);
                 panel.nav_tree_loading.set(false);
                 cx.notify();
             });
@@ -216,13 +215,12 @@ impl Render for EditorPanel {
         // 导航的 SQL（查看数据 / 生成 SQL / 拖拽）在 B12 后不再落到本面板：它们走
         // `Shared::request_query`，由宿主开一份编辑器文档（真正的 SQL 编辑器在那里）。
 
-        // Round 25：分析库元数据树按需后台加载（同样必须在 `let theme = cx.theme()` 之前：
-        // theme 借了 `cx`，之后再要 `&mut Context` 会 E0502）。
-        if let Some(item) = self.shared.selected_connection() {
-            // 已写入分析源（连接表那列有值）才有分析库副本可看（051 起不再分档）
-            let accel_registered = engine::persistence::analysis_sources::is_registered(&item.id);
-            if accel_registered && self.nav_for.borrow().as_deref() != Some(item.id.as_str()) {
-                self.ensure_analysis_tree(item.id.clone(), cx);
+        // Round 25 → 2026-12-22：分析库表清单按项目根后台加载（同样必须在
+        // `let theme = cx.theme()` 之前：theme 借了 `cx`，之后再要 `&mut Context` 会 E0502）。
+        if let Some(root) = self.shared.project_root() {
+            let key = root.to_string_lossy().to_string();
+            if self.nav_for.borrow().as_deref() != Some(key.as_str()) {
+                self.ensure_analysis_tables(root, cx);
             }
         }
 
@@ -399,67 +397,28 @@ impl Render for EditorPanel {
             );
         }
 
-        // Round 25：数据库导航区——分析库元数据树由上文按需后台加载，这里只读缓存。
-        if let Some(item) = self.shared.selected_connection() {
-            // 分析库导航只在**已写入分析源**时才有内容（与上面的预取同一判据）
-            if engine::persistence::analysis_sources::is_registered(&item.id) {
-                let nav = self.nav_tables.borrow();
-                let mut nav_content = div().v_flex().gap_1().mt_1p5();
-                if nav.is_empty() {
-                    nav_content = nav_content.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.colors.muted_foreground)
-                            .child(tr("旧全局分析库已退役（不再有库文件）：表清单请到数据对象面板的「源 → analytics」看当前项目")),
-                    );
-                } else {
-                    for table in nav.iter() {
-                        nav_content =
-                            nav_content.child(
-                                div()
-                                    .v_flex()
-                                    .gap_1()
-                                    .child(div().h_flex().items_center().gap_2().child(
-                                        div().text_xs().font_weight(FontWeight::MEDIUM).child(
-                                            format!("{}（{} 列）", table.name, table.columns.len()),
-                                        ),
-                                    ))
-                                    .child(div().v_flex().gap_1().pl_3().children(
-                                        table.columns.iter().map(|col| {
-                                            div()
-                                                .h_flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .child(
-                                                    div()
-                                                        .w(rems(ui::DATA_NAV_COL_NAME_WIDTH))
-                                                        .flex_none()
-                                                        .text_xs()
-                                                        .child(col.name.clone()),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .text_xs()
-                                                        .text_color(theme.colors.muted_foreground)
-                                                        .child(col.data_type.clone()),
-                                                )
-                                                .child(if col.is_primary_key {
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(theme.colors.info)
-                                                        .child("PK")
-                                                } else {
-                                                    div().text_xs().child("")
-                                                })
-                                        }),
-                                    )),
-                            );
-                    }
-                }
-                content = content.child(nav_content);
+        // Round 25 → 2026-12-22：数据库导航区——**当前项目**分析库的表清单
+        // （`main` + `rds_archive`）；由上文按项目根后台加载，这里只读缓存。
+        // 全局分析库已退役，"是哪条连接"不再影响内容，故不再按连接门控。
+        if self.shared.project_root().is_some() {
+            let nav = self.nav_tables.borrow();
+            let mut nav_content = div().v_flex().gap_1().mt_1p5();
+            if nav.is_empty() {
+                nav_content = nav_content.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.colors.muted_foreground)
+                        .child(tr("项目分析库暂无表（{项目}/.RSmeta/analytics.duckdb 的 main + rds_archive）：明细请到数据对象面板「源 → analytics」")),
+                );
+            } else {
+                nav_content = nav_content.children(nav.iter().map(|name| {
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(name.clone())
+                }));
             }
+            content = content.child(nav_content);
         }
 
         content = content.child(div().h_6());

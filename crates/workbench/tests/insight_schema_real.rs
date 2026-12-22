@@ -103,6 +103,8 @@ fn opts() -> SqlExecuteOptions {
         session_id: None,
         fetch_budget: None,
         fetch_resume_at: None,
+        // 探针没有占位符：不带参数绑定
+        params: None,
     }
 }
 
