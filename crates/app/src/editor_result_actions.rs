@@ -1268,11 +1268,10 @@ impl EditorResultHost {
             });
             return;
         };
-        // 【S9c-2a 口径】本刀只把链路打通，传输预算暂按「不设传输阈值」处理：
-        // 取数只受引擎行数硬上限（100 万行）约束，撞到如实报「没取全」。
-        // 50 MB 预算 + 「继续拉完 / 就到这里 / 取消」三出口暂停卡是 S9c-2b 的事——
-        // 现在传预算会 ask 而界面还没有回答入口，等于把任务卡死。
-        let budget_bytes = u64::MAX;
+        // 传输预算：用户设置里的 MB 值 → 字节（下限 1 MB）。撞线时任务停在
+        // `AwaitingInput`，由 `watch_analysis_pause` 弹三出口暂停卡。
+        let budget_bytes =
+            (settings::SettingsService::fetch_budget_mb(cx).max(1) as u64) * 1024 * 1024;
         if let Some(previous) = self.analysis_task.take() {
             previous.cancel();
         }
@@ -1302,6 +1301,122 @@ impl EditorResultHost {
             let _ = this.update(cx, |host, cx| host.analysis_done(document, sql, outcome, true, cx));
         })
         .detach();
+        self.watch_analysis_pause(cx);
+    }
+
+    /// 【S9c-2b】盯住那条分析任务：一旦停在 `AwaitingInput` 就挂出暂停卡问句。
+    ///
+    /// 任务状态在共享锁里，不会自己驱动重绘，所以要起一个 150 ms 的 tick（洞察侧
+    /// `InsightView::active_task` 同手法）。终态或句柄没了就退出。
+    fn watch_analysis_pause(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(150))
+                    .await;
+                let alive = this.update(cx, |host, cx| {
+                    let Some(task) = host.analysis_task.clone() else {
+                        return false;
+                    };
+                    match task.state() {
+                        shared::task::TaskState::AwaitingInput(ask) => {
+                            // 同一任务只弹一次：任务可能被重绘很多帧
+                            if host.pause_shown != Some(task.id()) {
+                                host.pause_shown = Some(task.id());
+                                host.analysis_pause = Some(ask);
+                                cx.notify();
+                            }
+                            true
+                        }
+                        state if state.is_terminal() => {
+                            host.analysis_pause = None;
+                            false
+                        }
+                        _ => true,
+                    }
+                });
+                if !matches!(alive, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// 【S9c-2b】三出口暂停卡：继续拉完 / 就到这里 / 取消。
+    ///
+    /// 不可逃逸（`overlay_closable(false)` + `keyboard(false)`）：点了外部或按 ESC 都
+    /// 不该把任务晾在那儿等答案；真被关掉时按「就到这里」兜底（`on_close`）。
+    pub(crate) fn open_pause_dialog(
+        &mut self,
+        ask: shared::task::AwaitInput,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(task) = self.analysis_task.clone() else {
+            return;
+        };
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let muted = cx.theme().colors.muted_foreground;
+            let task_continue = task.clone();
+            let task_stop = task.clone();
+            let task_cancel = task.clone();
+            let task_close = task.clone();
+            let continue_button = Button::new("analysis-pause-continue")
+                .secondary()
+                .small()
+                .label("继续拉完")
+                .on_click(move |_, window, cx| {
+                    task_continue.answer(shared::task::ContinueDecision::Continue);
+                    window.close_dialog(cx);
+                });
+            let stop_button = Button::new("analysis-pause-stop")
+                .secondary()
+                .small()
+                .label("就到这里")
+                .on_click(move |_, window, cx| {
+                    task_stop.answer(shared::task::ContinueDecision::StopHere);
+                    window.close_dialog(cx);
+                });
+            let cancel_button = Button::new("analysis-pause-cancel")
+                .secondary()
+                .small()
+                .label("取消")
+                .on_click(move |_, window, cx| {
+                    // 先置取消位（执行方每段前查它），再投答案让等待中的轮询立刻退出
+                    task_cancel.cancel();
+                    task_cancel.answer(shared::task::ContinueDecision::Cancel);
+                    window.close_dialog(cx);
+                });
+            let note = ask.note.clone().unwrap_or_default();
+            dialog
+                .title("取数暂停")
+                .overlay_closable(false)
+                .keyboard(false)
+                .on_close(move |_, _, _| {
+                    // 关掉了（焦点丢失等）：按「就到这里」兜底，别让任务永远等
+                    task_close.answer(shared::task::ContinueDecision::StopHere);
+                })
+                .child(
+                    div()
+                        .v_flex()
+                        .w_full()
+                        .min_w(rems(34.0))
+                        .gap_2()
+                        .child(div().text_sm().child(SharedString::from(ask.question.clone())))
+                        .child(div().text_xs().text_color(muted).child(SharedString::from(note)))
+                        .child(
+                            div()
+                                .h_flex()
+                                .w_full()
+                                .justify_end()
+                                .gap_2()
+                                .child(cancel_button)
+                                .child(stop_button)
+                                .child(continue_button),
+                        ),
+                )
+        });
     }
 
     /// 【S9】取消正在跑的那条分析（阶段之间生效，见 `editor_result_analysis` 文件头）。
