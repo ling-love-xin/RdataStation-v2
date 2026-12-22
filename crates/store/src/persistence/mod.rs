@@ -16,6 +16,7 @@
 
 pub mod analysis_file_sources;
 pub mod analysis_sources;
+pub mod analysis_table_sources;
 pub mod attach_sources;
 pub mod auth_store;
 pub mod cache_version_migration;
