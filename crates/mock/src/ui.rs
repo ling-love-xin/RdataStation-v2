@@ -27,6 +27,8 @@ pub use workbench_shell::ui::PANEL_HEADER_HEIGHT;
 /// 面板内距（8px）
 pub use workbench_shell::ui::PANEL_PADDING;
 pub use workbench_shell::ui::ROW_HEIGHT;
+/// 小状态点直径（0.4375rem = 7px；`style::status_dot` 用，与外壳 / 草稿箱同档）
+pub use workbench_shell::ui::DIALOG_STATUS_DOT_SIZE;
 
 // ===== 本 crate 自有尺寸 =====
 
