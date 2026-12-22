@@ -309,7 +309,7 @@ mod tests {
 
         let applied =
             migrate_at_path(&path, MigrationType::ProjectAnalysis).expect("旧格式不应阻断迁移");
-        assert_eq!(applied, 2, "SQLite 侧账本为空，两条 DuckDB 迁移应全部应用");
+        assert_eq!(applied, 3, "SQLite 侧账本为空，三条 DuckDB 迁移应全部应用");
 
         let conn = Connection::open(&path).expect("打开分析库");
         assert_eq!(
