@@ -271,7 +271,9 @@ impl ConnectionExecutor {
         if request.is_empty() {
             return Err(ContractError::new("没有可执行内容"));
         }
-        statement_allowed(self.channel(), request.code())
+        // 请求自带通道时以它为准（结果区重查），否则按编辑器当前档
+        let channel = request.channel().unwrap_or_else(|| self.channel());
+        statement_allowed(channel, request.code())
             .map_err(ContractError::new)
     }
 
@@ -404,7 +406,8 @@ impl ExecBackend for ConnectionExecutor {
             // 通道决定**执行面**（刀 4）：源库档走驱动端口；加速 / 联邦走分析会话端口。
             // 两档不能混用——`atomic`（事务）只在源库档有意义，分析档的门控已在 `check` 里拒掉。
             // 派发前取一次副本：登记与执行用同一个值，用户中途改下拉也不影响这一条。
-            let channel = self.channel();
+            // 请求自带通道（结果区按条目重查）时以请求为准：那条 SQL 的口径不随下拉改口。
+            let channel = request.channel().unwrap_or_else(|| self.channel());
             if let Ok(mut map) = self.in_flight.lock() {
                 map.insert(
                     handle.key().to_string(),

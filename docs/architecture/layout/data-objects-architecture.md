@@ -189,6 +189,7 @@
 - `ⓘ` 常驻在通道格内（文字左侧、▾ 之前，同一热区），悬停给该档的坑；**不弹窗提醒**（切换是高频动作）。
 - 三档文案来源：`editor/ui/src/chrome/toolbar_right.rs` 的 `SOURCE_HINT` / `ACCEL_HINT` / `FEDERATED_HINT`；联邦两格由 `RightCluster::with_federated(primary_alias)` 投影（连接格 / schema 格在这档没有文档绑定可言，故不摆下拉）。
 - 面板两处常驻 `ⓘ`：表组头 `memory.rds_tmp.<表>`、文件源组头 `memory.<schema>.<表>`（内存库在面板上不单独露面，手写 SQL 时靠这句提示）。
+- **取数与落表（K10d，2026-12-23）**：三档同一条取数口径——套 `LIMIT/OFFSET` 窗口重跑（`window_sql`），首屏 500 行、`has_more` 由"多取一行探测"得出。**查询产物一律不落表**：加速 / 联邦跑完只回普通结果集，`rds_tmp` 里的表只在用户主动落表（表层确认名字）时才建。分析档额外守一条：原句没有顶层 `ORDER BY` 时先补 `ORDER BY ALL` 再套窗口，续取跨页不重不漏（源库档做不到，两档提示文案分开）。
 
 ## 7. 全局 `analytics.duckdb` 退役口径
 
@@ -207,7 +208,7 @@
 
 ## 8. 已知缺口（按优先级）
 
-1. **资产/表清单缺 schema 维度**：`list_analysis_tables` 只回裸表名且限 `main`/`rds_archive` → `mock` / 场景 schema 不可见，`rds_archive` 未登记表被误标「项目自建」。改法：清单升级为 `(schema, table)`，面板按真实 schema 分层，资产/未登记小标规则不动。
+1. **资产/表清单的 schema 维度已补**（2026-12-22，`ede2c6a0`）：`list_analysis_objects` 回 `(schema, table)` 并驱动面板分层；`list_analysis_tables` 保留为"只回裸表名、限 `main` + `rds_archive`"的过滤视图，给不关心 schema 的调用方（概览计数 / 来源选择器）。仍缺的一项：源层要不要**直接读 `duckdb_tables()` / `duckdb_schemas()`** 取 `comment` / `sql` / `table_type`（省掉一层自建清单投影）——待定，见数据面板议题。
 2. **联邦只切主源**（§6.1）。
 3. **`search_path` 缺 `memory.main`**：文件源 schema 只能限定名访问，与"内存是主源一部分"的口径仍有差距。
 

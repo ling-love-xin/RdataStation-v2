@@ -13,6 +13,7 @@
 // - 取消是能力而不是承诺：`cancel` 返回"是否真的受理"，没受理时调用方照实显示"无法中断"。
 // - "没有执行器"由 `ExecTarget` 的缺席表达，不是第五种 backend。
 
+use crate::channel::ExecChannel;
 use crate::contract::{BoxFuture, ContractError};
 use crate::ids::{DocumentId, LangId};
 use crate::result::{Envelope, Placement, StreamChunk};
@@ -89,6 +90,11 @@ pub struct ExecRequest {
     /// 写回提交的**绑定语句**（K8b-2）：非空 = 逐条按模板执行 + 值走参数，`code` 只作
     /// 历史 / 回显；空 = 老路径（整段文本进 `query_in_schema`，一字不差）
     bound: Vec<BoundStatement>,
+    /// 这次执行落在哪一档（`None` = 跟编辑器当前通道走）
+    ///
+    /// 结果区重查必须按**条目记的通道**跑：用户在加速档跑出的结果，切回源库档后点排序，
+    /// 那条 SQL 仍是加速档口径（带 catalog 别名 / `memory.rds_tmp`），回源库直连必错。
+    channel: Option<ExecChannel>,
 }
 
 impl ExecRequest {
@@ -111,6 +117,7 @@ impl ExecRequest {
             fetch: FetchDirective::default(),
             schema: None,
             bound: Vec::new(),
+            channel: None,
         }
     }
 
@@ -153,6 +160,20 @@ impl ExecRequest {
 
     pub fn fetch(&self) -> FetchDirective {
         self.fetch
+    }
+
+    /// 指定这次执行的通道（`None` = 跟编辑器当前通道走）
+    ///
+    /// 只给**结果区重查**这类"跑的是旧结果那条 SQL"的请求用：通道是那条 SQL 的口径，
+    /// 不该被用户事后拨动的下拉改口。
+    pub fn with_channel(mut self, channel: Option<ExecChannel>) -> Self {
+        self.channel = channel;
+        self
+    }
+
+    /// 请求自己指定的通道（`None` = 由执行器按当前通道决定）
+    pub fn channel(&self) -> Option<ExecChannel> {
+        self.channel
     }
 
     /// 带上**绑定语句**（K8b-2：写回提交的模板 + 值）

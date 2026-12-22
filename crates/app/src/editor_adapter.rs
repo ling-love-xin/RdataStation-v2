@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use editor_model::cell_scan;
+use editor_model::channel::ExecChannel;
 use editor_model::contract::exec::{
     BoundStatement, ExecHandle, ExecPlan, ExecRequest, ExecService, FetchDirective,
 };
@@ -742,7 +743,25 @@ impl EditorAdapter {
         placement: Placement,
         fetch: FetchDirective,
     ) -> Result<RunOutcome, RunError> {
-        self.run_on_flagged(id, target, code, placement, fetch, false, Vec::new())
+        self.run_on_flagged(id, target, None, code, placement, fetch, false, Vec::new())
+    }
+
+    /// 同 [`Self::run_on`]，额外指定通道（结果区按**条目记的通道**重查）
+    ///
+    /// 为什么必须显式带：`ExecTarget` 只说"哪条连接"，不说"哪一档"。用户在加速档跑出
+    /// 结果后切回源库档，若重查跟着当前通道走，那条带 catalog 别名的 SQL 会回源库直连。
+    pub fn run_on_channel(
+        &mut self,
+        id: &DocumentId,
+        target: ExecTarget,
+        channel: Option<ExecChannel>,
+        code: &str,
+        placement: Placement,
+        fetch: FetchDirective,
+    ) -> Result<RunOutcome, RunError> {
+        self.run_on_flagged(
+            id, target, channel, code, placement, fetch, false, Vec::new(),
+        )
     }
 
     /// 写回提交（M7-2）：与 [`Self::run_on`] 同一条闸序，差别只在这个请求**整段当一个事务跑**
@@ -761,6 +780,7 @@ impl EditorAdapter {
         self.run_on_flagged(
             id,
             target,
+            None,
             code,
             placement,
             FetchDirective::default(),
@@ -789,6 +809,7 @@ impl EditorAdapter {
         &mut self,
         id: &DocumentId,
         target: ExecTarget,
+        channel: Option<ExecChannel>,
         code: &str,
         placement: Placement,
         fetch: FetchDirective,
@@ -832,7 +853,9 @@ impl EditorAdapter {
         // 那是另一条库的命名空间，搬过去只会把未限定名指到不存在的 schema 上
         .with_schema(schema)
         // K8b-2：写回的值走绑定通道（空 = 老路径）
-        .with_bound(bound);
+        .with_bound(bound)
+        // 结果区重查按条目记的通道跑（`None` = 跟编辑器当前档）
+        .with_channel(channel);
         let plan = self
             .exec
             .submit(request)

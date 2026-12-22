@@ -3855,10 +3855,10 @@ impl Entry {
         let Some(store) = self.store.upgrade() else {
             return Reply::NoResult;
         };
-        let translated = {
+        let (translated, entry_channel) = {
             let guard = store.borrow();
             let entry = active_entry(&guard, id);
-            plan(request, entry, facts)
+            (plan(request, entry, facts), entry.map(|item| item.channel))
         };
 
         match translated {
@@ -3885,10 +3885,14 @@ impl Entry {
                         }
                     }
                 };
-                let outcome = self
-                    .adapter
-                    .borrow_mut()
-                    .run_on(id, target, &run.sql, run.placement, run.fetch);
+                let outcome = self.adapter.borrow_mut().run_on_channel(
+                    id,
+                    target,
+                    entry_channel,
+                    &run.sql,
+                    run.placement,
+                    run.fetch,
+                );
                 match outcome {
                     Ok(_) => {
                         self.pump_after_submit(id, window);

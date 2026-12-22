@@ -16,6 +16,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use editor_model::channel::ExecChannel;
 use editor_model::ids::DocumentId;
 use editor_model::result::{Envelope, Outcome, ResultKind};
 use editor_ui::panel::EditorView;
@@ -1209,7 +1210,13 @@ impl EditorResultHost {
     fn active_connection_dialect(&self, cx: &App) -> Option<String> {
         let document = self.document(cx);
         let store = self.store.borrow();
-        let connection = store.store().active(&document)?.connection.clone()?;
+        let entry = store.store().active(&document)?;
+        // 分析通道的语句跑在本地 DuckDB 上：CAST 目标必须按 DuckDB 挑（`TEXT`）——
+        // 拿加速档那条源连接（MySQL / Oracle）的方言去拼，拼出来的语句是发给 DuckDB 的。
+        if entry.channel != ExecChannel::Source {
+            return Some("duckdb".to_string());
+        }
+        let connection = entry.connection.clone()?;
         let entry = workbench::services::nav_runtime::load_entry(&connection, None).ok()?;
         crate::editor_ports::connections::dialect_of(&entry.db_type).map(str::to_string)
     }

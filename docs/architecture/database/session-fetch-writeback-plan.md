@@ -365,14 +365,16 @@ BOOL → 1, INT2/INT4 → 2, INT8 → 3, FLOAT4 → 4, FLOAT8 → 5, BYTEA → 6
 
 **失真根因只有一处，不在分析引擎**：类型事实其实没丢——驱动直报的原话类型名存在 `ResultEntry.column_types`（`ColumnType{name, kind}`，`fetch.rs:318` 注明 Arrow 中间态塌 `Utf8` 不可当类型事实）。网格只用它做显示；排序 / 筛选 / 分组下发源库 SQL，不用它；**导出用它**（`editor_result_io.rs::cast_target`，`COPY` 前 `CAST`，放不下退 `VARCHAR`，不静默舍入）。**只有桥接不用它**——`materialize_cells` 没拿到 `column_types`，于是按值反推。修法与导出同构：把 `column_types` 传下去，按声明类型建表。
 
-**还有一趟白搬（分析档）—— 已修（K10c，2026-12-22）**：加速 / 联邦查询在 DuckDB 里算完，结果曾经**又被搬回 Rust**（`QueryOutcome` 带 rows）再显示；用户对这份结果再点分析，`run_analysis` 又 `materialized_rows()` 桥接一遍——同一份数据在 DuckDB → Rust → DuckDB 走了两趟。现在分析档直接 `CREATE TABLE memory.rds_tmp."<名>" AS <用户的 SELECT>`（`AnalysisSession::run_into_temp_table`），回执只带表名 / 列 / 行数（`spill: Some(SpillRef)`），结果集 `adopt` 表名，**零搬运**；`QueryOutcome` 里带 rows 的只剩源库档。
+**还有一趟白搬（分析档）—— 已修（K10c，2026-12-22）**：加速 / 联邦查询在 DuckDB 里算完，结果曾经**又被搬回 Rust**（`QueryOutcome` 带 rows）再显示；用户对这份结果再点分析，`run_analysis` 又 `materialized_rows()` 桥接一遍——同一份数据在 DuckDB → Rust → DuckDB 走了两趟。K10c 的做法是分析档每次执行都 `CREATE TABLE memory.rds_tmp."<名>" AS <用户的 SELECT>`（`AnalysisSession::run_into_temp_table`），回执只带表名 / 列 / 行数（`spill: Some(SpillRef)`），结果集 `adopt` 表名。
+
+> **K10d（2026-12-23）取代 K10c 的"每次落表"**：查询产物**默认不落表**。理由有两条——① 用户口径是"查询产物不落表，只有用户手动才落表"，执行器不该替用户决定在 `rds_tmp` 里留一堆匿名表；② 产物落表就无法续取（表是一次性快照，源查询的口径已丢）。现在分析档与源库档取数口径一致：套 `LIMIT/OFFSET` 窗口重跑（`window_sql`），没有顶层 `ORDER BY` 时先补一个全列稳定序（`ORDER BY ALL`）保证跨页不重不漏，回执走普通结果集；`QueryOutcome.spill` 在分析档恒为 `None`。`rds_tmp` 只在用户主动落表时写入。
 
 **与 §3.6「驻留形态」的关系**：§3.6 说的是"数据住哪儿"，本节说的是"数据要不要搬家"。桥接之所以存在，唯一原因是**结果集主存储不在引擎里**（`Memory` 是默认档）；§3.6.1 的惰性切档把大结果天然落到表上之后，桥接退化成"表 → 表"的一次 `CREATE TABLE AS`，不再是"行 → 表"的搬运。
 
 **已拍板口径**：
 
 1. `rds_tmp` 的「全量」= **源库那条 SQL 的全部行**，不是"结果集已抓到的行"；单开一条任务化路线（任务窗口：id / 阶段 / 进度 / 可取消），不阻塞编辑器会话；失败时那份已抓结果原地不动。
-2. 只有**源库档**需要任务化（它是分页的）；分析档 DuckDB 一次给全部，直接建表。
+2. 只有**源库档**需要任务化（它是分页的）；分析档的分页是窗口重跑（K10d），也不落表。
 3. 结果集标题栏只留 **源库 / 分析** 两档（加速、联邦、本地二次分析都归「分析」）；`ExecChannel` 三档不动，另加 `origin() -> Source | Analysis` 投影。
 4. 导出与桥接共用同一套"驱动类型 → DuckDB 声明类型"翻译（`cast_target` / `duckdb_decl`），不另写一套。
 
@@ -532,7 +534,7 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 | # | 问题 | 要解决什么 | 现状（代码） | 处理 | 状态 |
 |---|---|---|---|---|---|
 | S9 | `rds_tmp` 的"全量" | 取全量要能跑很久而不卡编辑器：可看进度、可取消、失败时已抓的行不动 | 口径已定"全量 = 源库那条 SQL 的全部行"（§7 #7）。**任务层已存在**（`shared/src/task.rs`，D11 那套：`TaskHandle` / `TaskState` / `TaskProgress` / `CancelToken` / `AwaitInput`，`persist_jobs` 与 insight 取样已接），**本项目侧未接**：`run_analysis`（`editor_result_actions.rs`）走 `background_executor` + `detach`，没有句柄、没有阶段、没有取消 | **分四刀，都接既有任务层，不另起一套**：①**S9a ✅ 2026-12-22**——`editor_result_analysis::run` 收 `&TaskHandle`，两阶段「桥接 / 执行」各写 `Running`，收尾 `Done` / `Cancelled` / `Failed`；`EditorResultHost.analysis_task` 挂句柄（一宿主一条，新发起先取消旧的），`cancel_analysis()` 提供取消入口，取消文案与失败分开；②**S9c-1 ✅ 2026-12-22**——源库分段全量取数收敛为引擎唯一实现 `analysis::source_fetch::fetch_source_segments`（源库 SQL 原样跑、段间 `absorb`、撞预算三出口、取消逐段检查、`truncated` 是事实），insight 取样改为调用它（**不再有第二份取数循环**，D10）；③**S9c-2a ✅ 2026-12-22**——app 分析入口接上这条原语：点「分析 ▾」时若活动结果是源库档且 `has_more`，先弹「分析范围」二选一（**只用已抓 N 行**（默认、现状不变）/ **取全量再分析**）；选全量走 `run_source_full`（取数 → 灌表 → 执行三阶段，全在专用 `rds-analysis-rt` 上跑，经 `run_source_full_blocking` 与 UI 线程解耦），Arrow 批整批直灌、行式载荷回退 JSON 打型；④**S9c-2b ✅ 2026-12-22**——传输预算按用户设置（`fetch_budget_mb`，下限 1 MB）生效；撞预算时任务停在 `AwaitingInput`，宿主 150 ms tick（`watch_analysis_pause`）发现后经 `render` 的 `defer_in` 弹**不可逃逸**暂停卡（`overlay_closable(false)` + `keyboard(false)`，`on_close` 兜底按「就到这里」）：继续拉完 / 就到这里 / 取消；「取消」在引擎侧顺带置 `CancelToken`（任务按 `Cancelled` 收尾，不被误判成 `Failed`） | 已拍板；四刀全部落地 |
-| S9b | 分析档白搬 | 加速 / 联邦结果不该"回 Rust 显示"再"桥接回 DuckDB"走两趟 | 已修（K10c）：分析 SQL 直接 `CREATE TABLE … AS`（`AnalysisSession::run_into_temp_table`），回执只带表名 / 列 / 行数，结果集 `adopt` 表名（`result_set::create_from_sql` + `editor_ports::sql::spilled_table`） | ✅ 已落地 |
+| S9b | 分析档白搬 | 加速 / 联邦结果不该"回 Rust 显示"再"桥接回 DuckDB"走两趟 | K10c 曾让分析 SQL 直接 `CREATE TABLE … AS`（回执只带表名 / 列 / 行数）；**K10d 已改回"不落表"**：分析档走窗口重跑 + 普通结果集，产物不写 `rds_tmp`（理由与口径见 §7 K10c 段后的取代说明） | ✅ 已落地（口径为 K10d） |
 
 ### 9.4 表现层（S10）
 

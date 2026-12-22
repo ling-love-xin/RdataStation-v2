@@ -1,9 +1,10 @@
 // 责任: 分析通道执行面（本地加速 / 联邦）——取项目分析库会话、按登记行挂载（加速档）、
 //        跑语句，把引擎结果翻成编辑器要的 `QueryOutcome`。
 //
-// **零搬运（K10c）**：分析通道的 SQL 结果本来就在 DuckDB 里，所以执行完**直接在会话上
-// `CREATE TABLE AS` 落成一张 `Query` 档临时表**，回执只带"表名 / 列 / 行数"（`spill`）。
-// 旧路是"取回全量行 → 面板再建一遍表"，同一份数据搬两次，大结果时两侧各等一遍。
+// **不落表（K10d，取代 K10c 的"每次 CREATE TABLE AS"）**：查询产物默认只渲染，行回 Rust
+// 走普通结果集；要不要落成 `rds_tmp` 里的表是用户在表层主动确认的动作，执行器不代劳。
+// 续取与源库档同一形状：套 `LIMIT/OFFSET` 窗口重跑（`window_sql`），多取的一行只用来判
+// "还有没有下一段"，不进化网格。
 //
 // 边界（2026-12-21 收口，取代「连接记录 → MountSpec → kernel::open」那条自拼链）：
 //   - **参数只有一处真相**：`analysis_attach_sources` 一行（`attach_before` / `attach_after`）
@@ -22,14 +23,15 @@ use std::sync::mpsc;
 use std::sync::Arc;
 
 use editor_model::channel::ExecChannel;
+use editor_model::contract::exec::FetchDirective;
 use editor_model::contract::ContractError;
-use editor_model::result::SpillRef;
 use editor_services::sql::analysis::{AnalysisGateway, AnalysisRequest};
 use editor_services::sql::executor::QueryOutcome;
 use editor_services::sql::federation::explain_federation_error;
 use engine::analysis::kernel::SessionHandle;
 use engine::duckdb::federation::attach_mount::{self, DATA_OBJECTS_OWNER};
 use engine::persistence::analysis_sources;
+use engine::services::sql_service::{window_sql, DEFAULT_FETCH_ROWS};
 
 /// 分析通道执行面（进程内一份；宿主装配期建一次）
 pub struct WorkbenchAnalysis {
@@ -57,23 +59,16 @@ impl WorkbenchAnalysis {
 
 impl AnalysisGateway for WorkbenchAnalysis {
     fn run(&self, request: AnalysisRequest<'_>) -> Result<QueryOutcome, ContractError> {
-        // 分析会话一次给全部结果（`SessionHandle::run` 没有按行窗口）：
-        // 续取请求如实拒绝，不假装"翻了一页"（面板会以为还有下一页，一直点一直一样）
-        if let Some(loaded) = request.fetch.after_row
-            && loaded > 0 && !request.fetch.all {
-                return Err(ContractError::new(
-                    "分析通道不支持续取：DuckDB 会话一次取回全部结果，请用「取全部」重跑",
-                ));
-            }
         let channel = request.channel;
         let conn = request.connection.to_string();
         let owner = request.owner.to_string();
         let sql = request.sql.to_string();
+        let fetch = request.fetch;
 
         let (sender, receiver) = mpsc::channel();
         self._runtime.spawn(async move {
             // 接收端可能已经走了（窗口关了 / 请求被丢弃）：发不出去就算了，panic 没有意义
-            let _ = sender.send(execute(channel, &conn, &owner, &sql).await);
+            let _ = sender.send(execute(channel, &conn, &owner, &sql, fetch).await);
         });
         receiver
             .recv()
@@ -81,12 +76,18 @@ impl AnalysisGateway for WorkbenchAnalysis {
     }
 }
 
-/// 一次分析通道执行：按档取会话 → 跑语句 → 翻结果
+/// 一次分析通道执行：按档取会话 → 跑一页 → 翻结果
+///
+/// 取数口径与源库档对齐（刀 1b / K10d）：
+/// - 默认只取一页（[`DEFAULT_FETCH_ROWS`] + 1 行探测），`after_row` 即续取起点；
+/// - 「取全部」按原句整取，不套窗口；
+/// - 产物**不建表**（见文件头）。
 async fn execute(
     channel: ExecChannel,
     conn: &str,
     owner: &str,
     sql: &str,
+    fetch: FetchDirective,
 ) -> Result<QueryOutcome, ContractError> {
     let handle = match channel {
         ExecChannel::Accelerated => open_accelerated(conn, owner).await?,
@@ -98,39 +99,63 @@ async fn execute(
             ));
         }
     };
-    // **零搬运**（K10c）：结果本来就在 DuckDB 里，直接在会话上落成 `Query` 档临时表，
-    // 只把表名 / 列 / 行数带回来。旧路（取回全量行 → `table()` → 面板再建一遍表）等于
-    // 同一份数据搬两次，大结果时两侧各等一遍。
-    let created = engine::analysis::result_set::create_from_sql(&handle, sql, "analysis").map_err(
-        |error| {
-            let text = error.to_string();
-            // 联邦档的最后一公里：DuckDB 只会说 `Catalog "shop" does not exist`（它不知道
-            // 那是我们没挂上的源）。挂载失败的原因在会话快照里，缀上去——否则用户会去查表名，
-            // 而真因在挂载（缺库名 / 参数被拒 / 源库连不上）。
-            //
-            // 只在联邦档做：加速档单源、挂载失败在取会话时就已报错，走不到这里。
-            let text = match handle.snapshot() {
-                Some(snapshot) if channel == ExecChannel::Federated => {
-                    explain_federation_error(&snapshot, text)
-                }
-                _ => text,
-            };
-            ContractError::new(format!("{}通道执行失败：{text}", channel.label()))
-        },
-    )?;
-    let table = super::sql::spilled_table(created.columns, created.column_types, created.rows)?;
+    // 多取一行只用来判「还有没有下一段」：进网格的永远是完整一页
+    let window = (!fetch.all)
+        .then(|| stable_window(sql, DEFAULT_FETCH_ROWS + 1, fetch.after_row.unwrap_or(0)))
+        .flatten();
+    let text = window.as_deref().unwrap_or(sql);
+    let mut result = handle.run(text).map_err(|error| {
+        let text = error.to_string();
+        // 联邦档的最后一公里：DuckDB 只会说 `Catalog "shop" does not exist`（它不知道
+        // 那是我们没挂上的源）。挂载失败的原因在会话快照里，缀上去——否则用户会去查表名，
+        // 而真因在挂载（缺库名 / 参数被拒 / 源库连不上）。
+        //
+        // 只在联邦档做：加速档单源、挂载失败在取会话时就已报错，走不到这里。
+        let text = match handle.snapshot() {
+            Some(snapshot) if channel == ExecChannel::Federated => {
+                explain_federation_error(&snapshot, text)
+            }
+            _ => text,
+        };
+        ContractError::new(format!("{}通道执行失败：{text}", channel.label()))
+    })?;
+    let truncated = window.is_some() && result.total_rows() > DEFAULT_FETCH_ROWS;
+    if truncated {
+        // 探测行丢掉，不留在结果集里（否则每页都会多出一行）
+        result.truncate(DEFAULT_FETCH_ROWS);
+    }
+    // `truncated` 同时就是 `has_more` 的来源（执行器按 `table.truncated()` 汇总）
+    let table = super::sql::table(result, truncated)?;
     Ok(QueryOutcome {
         table,
         // DuckDB 的 DDL/DML 在分析档已被门控拒掉（`statement_allowed`），
         // 走不到这里；真到了也如实体检：不编影响行数与审计
         affected_rows: None,
         audit: None,
-        // 表已经建好、行在库里：结果集只认领表名（与 K5 落表档同一个消费路径）
-        spill: Some(SpillRef {
-            table: created.table,
-            rows: created.rows,
-        }),
+        // 不落表：产物只在回执里，`rds_tmp` 里不留任何匿名表
+        spill: None,
     })
+}
+
+/// 一页查询的窗口包装；**没有顶层 `ORDER BY` 时先补一个稳定序**
+///
+/// 为什么必须补：`LIMIT/OFFSET` 重跑本身不保证行序，两页之间会重复 / 跳行。
+/// `ORDER BY ALL` 是 DuckDB 的全列排序，跨页不重不漏（完全相同的行互换位置看不出来，
+/// 那本来也不可区分）。用户自己写了顶层 `ORDER BY` 就尊重他的序，不再套。
+///
+/// 包不出来（元信息语句 / 行锁子句 / 原句自带 `LIMIT`）时返回 `None`：按原句整取，
+/// 不假装分页——与源库档 `Continuation::Whole` 同一条取舍。
+fn stable_window(sql: &str, limit: usize, offset: usize) -> Option<String> {
+    let body = sql.trim().trim_end_matches(';').trim_end();
+    if body.is_empty() {
+        return None;
+    }
+    let ordered = if rds_sql::has_top_level_order(body) {
+        body.to_string()
+    } else {
+        format!("SELECT * FROM (\n{body}\n) AS rds_stable\nORDER BY ALL")
+    };
+    window_sql(&ordered, limit, offset)
 }
 
 /// 本地加速档：连接 id → **登记行** → 启用 → 挂载 → 本档会话切到该别名

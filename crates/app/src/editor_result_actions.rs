@@ -1231,7 +1231,8 @@ impl EditorResultHost {
 
     /// 【S9c】当前活动结果是否「源库档 + 还有未取回的行 + 有连接」。
     ///
-    /// 只有这种现场才值得问「要不要取全量」：分析档的临时表就在本地，`has_more` 无意义；
+    /// 只对源库档提这条：它问的是「要不要把源库全量拉回本地再分析」，而分析档的数据
+    /// 本来就在本地 DuckDB 上——它的续取走结果区自己的「取下一段」，不需要这条兜底。
     /// 已取完的结果再问一遍只是骚扰。
     fn full_offer(&self, cx: &App) -> Option<FullOffer> {
         let document = self.document(cx);

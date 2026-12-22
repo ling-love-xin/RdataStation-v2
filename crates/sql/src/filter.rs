@@ -208,6 +208,15 @@ pub fn has_top_level_limit(sql: &str) -> bool {
         .is_some()
 }
 
+/// 顶层是否已有 `ORDER BY`（续取据此判断"要不要补一个稳定序"）
+///
+/// 只认**顶层**：子查询里的 `ORDER BY` 不影响外层行序，不能拿来当"已经有稳定序"。
+pub fn has_top_level_order(sql: &str) -> bool {
+    top_level_clauses(sql.trim().trim_end_matches(';').trim_end())
+        .order_at
+        .is_some()
+}
+
 /// 列级「按值筛选」下发：只对**一列**拼 `CAST(列 AS cast) LIKE '%值%' ESCAPE '!'`
 ///
 /// 与 [`rewrite_with_filter`] 是同一套形状（包 `rds_filtered`、去顶层 LIMIT、ORDER BY 外提），
@@ -535,9 +544,9 @@ fn quote_ident(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        has_top_level_limit, rewrite_as_count, rewrite_as_window, rewrite_with_filter,
-        rewrite_with_grouping, rewrite_with_order, rewrite_with_where, rewrite_with_where_order,
-        top_level_clauses,
+        has_top_level_limit, has_top_level_order, rewrite_as_count, rewrite_as_window,
+        rewrite_with_filter, rewrite_with_grouping, rewrite_with_order, rewrite_with_where,
+        rewrite_with_where_order, top_level_clauses,
     };
 
     fn columns() -> Vec<String> {
@@ -560,6 +569,22 @@ mod tests {
     #[test]
     fn count_refuses_an_empty_query() {
         assert!(rewrite_as_count("   ").is_err());
+    }
+
+    #[test]
+    fn top_level_order_is_seen_only_at_the_outer_layer() {
+        assert!(has_top_level_order("SELECT * FROM t ORDER BY ALL"));
+        assert!(
+            has_top_level_order("SELECT * FROM t ORDER BY 1 DESC;"),
+            "尾分号不该影响判断"
+        );
+        assert!(
+            !has_top_level_order("SELECT * FROM (SELECT * FROM t ORDER BY id) x"),
+            "子查询里的排序不构成外层稳定序"
+        );
+        assert!(!has_top_level_order("SELECT * FROM t"));
+        // `ORDER` 当普通标识符时不算子句
+        assert!(!has_top_level_order("SELECT order FROM t"));
     }
 
     #[test]

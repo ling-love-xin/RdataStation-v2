@@ -27,7 +27,8 @@ pub struct AnalysisRequest<'a> {
     /// 会话 owner（D17：编辑器 = 文档 id，两条文档绑同一连接也不共用临时表）
     pub owner: &'a str,
     pub sql: &'a str,
-    /// 取数指令：分析会话一次给全部结果（没有按行窗口），续取请求由实现方**如实拒绝**
+    /// 取数指令：分析档与源库档同一口径（`after_row` 续取 / `all` 取全部），
+    /// 由实现方落成 `LIMIT/OFFSET` 窗口重跑
     pub fetch: FetchDirective,
 }
 

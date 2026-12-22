@@ -22,6 +22,7 @@
 //   - 分析**不翻**：刀 10 起由宿主拦下，走进程内 DuckDB 桥接表（见 `editor_result_analysis`），
 //     本层遇到它只给拒绝理由。
 
+use editor_model::channel::ExecChannel;
 use editor_model::contract::exec::{BoundStatement, FetchDirective};
 use editor_model::ids::DocumentId;
 use editor_model::result::Placement;
@@ -600,15 +601,22 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
             }
             // 续取窗口的起点 = 已加载行数（不是源库行数）：落表档 `row_count()` 就是 `len`
             let loaded = entry.row_count();
+            // 分析档执行面会给没有顶层 `ORDER BY` 的查询补一个全列稳定序（同一条 SQL
+            // 重跑两次顺序一致），源库档做不到——两档的提示必须分开说，否则一句含糊的
+            // "可能重复"会把分析档本来就稳的续取说得像不可靠。
+            let notice = if entry.channel == ExecChannel::Source {
+                "续取按窗口重跑：原查询 ORDER BY 不稳时，两段之间可能重复或跳过行".to_string()
+            } else {
+                "续取按窗口重跑：查询没有顶层 ORDER BY 时由分析引擎补全列排序，跨页不重不漏"
+                    .to_string()
+            };
             Plan::Run(SqlRun {
                 sql: entry.sql.clone(),
                 placement: Placement::Append,
                 connection: entry.connection.clone(),
                 history_pos: None,
                 show_sql: false,
-                notice: Some(
-                    "续取按窗口重跑：原查询 ORDER BY 不稳时，两段之间可能重复或跳过行".to_string(),
-                ),
+                notice: Some(notice),
                 fetch: FetchDirective::page_after(loaded),
             })
         }
