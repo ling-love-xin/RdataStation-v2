@@ -47,6 +47,8 @@ pub async fn re_execute_with_filter(
         // 下发筛选不需要分段预算：它是一次取完的加速路径
         fetch_budget: None,
         fetch_resume_at: None,
+        // 下发的筛选/排序 SQL 已经把字面量写进语句（分析引擎内部重写），不经绑定通道
+        params: None,
     };
 
     let result = service

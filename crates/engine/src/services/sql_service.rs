@@ -8,7 +8,7 @@ use crate::persistence::history_store::{self, SqlHistoryEntry};
 use crate::sql::SqlEngine;
 use crate::sql::{SqlDialect, SqlStatementType};
 use shared::error::{CoreError, DatabaseError};
-use shared::models::QueryResult;
+use shared::models::{QueryResult, Value};
 /// 事务状态结果
 #[derive(Debug)]
 pub struct TransactionStatusResult {
@@ -210,6 +210,17 @@ pub struct SqlExecuteOptions {
     /// （与 `fetch_all` 互斥），这里是把「取全部」切成**可暂停的若干段**——每段仍按
     /// `fetch_budget` 收尾，返回的 `result` 只含这一段新取的行（前 n 行留在调用方手里）。
     pub fetch_resume_at: Option<u64>,
+    /// 【参数绑定】这条语句的参数值（K8a：写回的绑定通道）
+    ///
+    /// `None` / 空 = 没有参数（与 K8a 之前完全同一条路径：拼好的文本、原样下发）。
+    /// 有值 = 语句里的占位符按驱动方言翻译（PG `$1`，其余 `?`）后走驱动的
+    /// `query_with_params`，**值不进文本**——这是 DBeaver 写回的同一条口径
+    /// （`ExecuteBatchImpl` 的 `prepareStatement` + `bindStatement`）。
+    ///
+    /// 为什么参数化语句不走取数通道（`execute_paged`）：`Database::execute_paged`
+    /// 没有参数口，硬塞只能把值拼回文本——那正是 K8a 要消掉的失真。写回语句都是
+    /// DML（影响行数，不是结果集），本来也不需要分页。
+    pub params: Option<Vec<Value>>,
 }
 
 /// 续取一页的落法（方言决定，不靠猜）
@@ -926,6 +937,8 @@ impl SqlService {
         // - `fetch_all` → `cap = None`（一直取到底），此时只受环境策略约束
         //   （环境设了行数上限就问它，没设就是真的不设上限）。
         let fetch_all = options.fetch_all;
+        // 【K8a】参数绑定：非空时不走取数通道（那条通道没有参数口），按绑定通道下发
+        let params: Vec<Value> = options.params.clone().unwrap_or_default();
         let cap: Option<u64> = if fetch_all {
             policies.env_row_limit().map(|limit| limit as u64)
         } else {
@@ -967,7 +980,7 @@ impl SqlService {
             // 服务端会中止还在跑的语句），事务随之整个回滚。半途的事务无法续用（丢了这条
             // 语句的上下文），如实报「事务已回滚」比假装能继续诚实。
             let tx_result =
-                query_in_transaction_bounded(&self.manager, &owner_key, tx_sql, effective_timeout)
+                query_in_transaction_bounded(&self.manager, &owner_key, tx_sql, params.clone(), effective_timeout)
                     .await;
             // 窗口包装不该泄漏到界面：报错位置 / 回显 SQL / 原因文本按**用户原句**还原。
             let tx_result = match (&tx_window, tx_result) {
@@ -1006,7 +1019,7 @@ impl SqlService {
                 }),
                 // 竞态兜底：刚判过还有、这会儿被别处提交/回滚了 → 回落普通路径
                 TransactionBounded::NoTransaction => {
-                    run_plain(&self.manager, &db, tx_sql, effective_timeout, &conn_key)
+                    run_plain(&self.manager, &db, tx_sql, params.clone(), effective_timeout, &conn_key)
                         .await
                         .map(|r| (r, None))
                 }
@@ -1105,7 +1118,10 @@ impl SqlService {
                     return Err(wrapped);
                 }
             }
-            if is_dql {
+            // 【K8a】带参数的语句不走取数通道：`Database::execute_paged` 没有参数口，
+            // 硬走只能把值拼回文本（正是本刀要消掉的失真）。写回语句都是 DML，
+            // 本来也不需要分页；带参数的只读查询按普通路径整取一页后按 cap 截断。
+            if is_dql && params.is_empty() {
                 // 【续取】`after_row > 0` 且不是「取全部」：先跳行、再取一页。
                 //
                 // 跳行有两条落法（**按驱动方言选，不靠猜**）：
@@ -1204,7 +1220,7 @@ impl SqlService {
                     (r, Some(a))
                 })
             } else {
-                run_plain(&self.manager, &db, sql, effective_timeout, &conn_key)
+                run_plain(&self.manager, &db, sql, params.clone(), effective_timeout, &conn_key)
                     .await
                     .map(|r| (r, None))
             }
@@ -1539,6 +1555,39 @@ impl SqlService {
         Ok(self.transaction_status(&conn_key).await)
     }
 
+    /// 在**已有的会话事务**里执行一条**带参数**的语句（K8a：写回绑定）
+    ///
+    /// 与 [`Self::execute`] 的分工：写回是一句 DML，要的不是取数/分页/历史/缓存，而是
+    /// 「跑在同一个事务对象上、值走绑定」。所以这里不做任何执行编排，直落事务通道。
+    ///
+    /// 事务不存在时**直接报错**，不回落到非事务连接：写回承诺的是「失败能整批回滚」，
+    /// 悄悄跑在自动提交上会让这个承诺变成假的。
+    pub async fn execute_in_transaction_with_params(
+        &self,
+        conn_id: Option<String>,
+        session_id: &str,
+        sql: &str,
+        params: Vec<Value>,
+    ) -> Result<QueryResult, CoreError> {
+        let conn_key = self.conn_key_for(&conn_id).await?;
+        let owner_key = crate::connection_manager::tx_owner_key(&conn_key, Some(session_id));
+        match self
+            .manager
+            .query_in_transaction_with_params(&owner_key, sql, params)
+            .await
+        {
+            Some(result) => result,
+            None => Err(CoreError::database(DatabaseError::Query {
+                sql: sql.to_string(),
+                reason: "这条语句要在会话事务里执行，但该会话当前没有已开启的事务\
+                         （写回无法保证失败整批回滚，已拒绝执行）"
+                    .to_string(),
+                position: None,
+                location: None,
+            })),
+        }
+    }
+
     /// 开始**会话事务**（K11c）：开在会话独占的那条连接上，记在 `s:<会话>` 名下
     ///
     /// 编辑器工具栏的「事务」按钮走这里。语义对齐 DBeaver：事务域属于这个 tab，
@@ -1717,12 +1766,29 @@ async fn query_in_transaction_bounded(
     manager: &Arc<ConnectionManager>,
     tx_key: &str,
     sql: &str,
+    params: Vec<Value>,
     timeout_ms: Option<u64>,
 ) -> TransactionBounded {
+    // 有参数走绑定通道、没参数走原路径：两条在驱动里是同一次 `Transaction` 调用，
+    // 这里不合并成一条是为了让空参数的调用方**一字不差**地走老路径（含多语句支持）。
+    let run = |manager: &Arc<ConnectionManager>, sql: String, params: Vec<Value>| {
+        let manager = Arc::clone(manager);
+        let tx_key = tx_key.to_string();
+        async move {
+            if params.is_empty() {
+                manager.query_in_transaction(&tx_key, &sql).await
+            } else {
+                manager
+                    .query_in_transaction_with_params(&tx_key, &sql, params)
+                    .await
+            }
+        }
+    };
+
     if let Some(timeout_ms) = timeout_ms {
         match tokio::time::timeout(
             tokio::time::Duration::from_millis(timeout_ms),
-            manager.query_in_transaction(tx_key, sql),
+            run(manager, sql.to_string(), params),
         )
         .await
         {
@@ -1731,7 +1797,7 @@ async fn query_in_transaction_bounded(
             Err(_elapsed) => TransactionBounded::TimedOut(timeout_ms),
         }
     } else {
-        match manager.query_in_transaction(tx_key, sql).await {
+        match run(manager, sql.to_string(), params).await {
             Some(result) => TransactionBounded::Done(result),
             None => TransactionBounded::NoTransaction,
         }
@@ -1746,6 +1812,7 @@ async fn run_plain(
     manager: &Arc<ConnectionManager>,
     db: &DynDatabase,
     sql: &str,
+    params: Vec<Value>,
     timeout_ms: Option<u64>,
     conn_key: &String,
 ) -> Result<QueryResult, CoreError> {
@@ -1753,7 +1820,24 @@ async fn run_plain(
     // 前一个的令牌，前一个仍可被停止；结束/取消时也只删自己那一条。
     let request_id = manager.new_request_id(conn_key);
     let cancel_token = manager.create_cancel_token(&request_id, conn_key).await;
-    let result = if let Some(timeout_ms) = timeout_ms {
+    // 【K8a】有参数走绑定通道。`Database` 上没有"可取消的带参数查询"（`query_with_cancel`
+    // 只收 SQL 文本），所以这条分支的**超时**能用、**取消**退化为"到点放弃等待"——
+    // 与本文件里事务路径的超时语义一致，如实写在注释里而不是假装支持。
+    let result = if !params.is_empty() {
+        let bound = db.query_with_params(sql, params);
+        match timeout_ms {
+            Some(timeout_ms) => match tokio::time::timeout(
+                tokio::time::Duration::from_millis(timeout_ms),
+                bound,
+            )
+            .await
+            {
+                Ok(inner) => inner,
+                Err(_elapsed) => Err(query_timeout_error(sql, timeout_ms)),
+            },
+            None => bound.await,
+        }
+    } else if let Some(timeout_ms) = timeout_ms {
         match tokio::time::timeout(
             tokio::time::Duration::from_millis(timeout_ms),
             db.query_with_cancel(sql, cancel_token.clone()),

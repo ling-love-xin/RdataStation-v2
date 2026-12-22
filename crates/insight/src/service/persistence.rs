@@ -534,6 +534,8 @@ pub async fn probe_source_columns(source: &SampleSource) -> Result<Vec<String>, 
                 // 列名内省不走分段预算
                 fetch_budget: None,
                 fetch_resume_at: None,
+                // 内省语句自己拼好的文本，无绑定参数
+                params: None,
             };
             let sql = format!("SELECT * FROM ({inner}) AS rds_cols LIMIT 0");
             let result = service

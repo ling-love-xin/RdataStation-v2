@@ -11,7 +11,7 @@ use crate::driver::DriverRegistry;
 use crate::driver::registry::DriverConnectionConfig;
 use crate::driver::traits::{DynDatabase, Transaction};
 use shared::error::{ConnectionError, CoreError, DatabaseError, TransactionState};
-use shared::models::QueryResult;
+use shared::models::{QueryResult, Value};
 
 /// 连接 ID 类型
 pub type ConnId = String;
@@ -1092,6 +1092,21 @@ impl ConnectionManager {
         let mut transactions = self.transactions.lock().await;
         let active = transactions.get_mut(key)?;
         Some(active.tx.query(sql).await)
+    }
+
+    /// **事务内**执行一条**带参数**的语句（K8a：写回的参数绑定）
+    ///
+    /// 与 [`Self::query_in_transaction`] 同一条路径（同一把归属键、同一把锁），
+    /// 差别只在值走绑定通道而不是拼进 SQL 文本。`params` 为空时两者完全等价。
+    pub async fn query_in_transaction_with_params(
+        &self,
+        key: &str,
+        sql: &str,
+        params: Vec<Value>,
+    ) -> Option<Result<QueryResult, CoreError>> {
+        let mut transactions = self.transactions.lock().await;
+        let active = transactions.get_mut(key)?;
+        Some(active.tx.query_with_params(sql, params).await)
     }
 
     /// 连接断开时丢掉它的事务（重连后原来的事务已经不在了，留着只会骗界面）
