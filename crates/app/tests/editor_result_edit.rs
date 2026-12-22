@@ -465,3 +465,103 @@ fn a_commit_receipt_drops_the_committed_local_rows() {
         "写进库的本地行不该留在叠加层（否则下次提交重复插入）"
     );
 }
+
+/// 【K9b】写回后的重读失败：结果槽**不被失败条目覆盖**，已提交的格转「可能已过期」。
+///
+/// 现实动机：重读走 `RefreshAfterCommit` → `Replace`，而 `ResultStore::push` 的 `Replace`
+/// 分支对失败条目没有 `Append` 那样的保护——直接覆盖会把用户刚写成功的成果连同变更集
+/// 一起清掉，用户看到一张错误卡，却不知道库里的值其实已经改了。
+#[test]
+fn a_failed_refresh_keeps_the_result_and_marks_the_committed_cells_stale() {
+    let mut store = EditorResultStore::new();
+    let mut entry = entry_of(envelope(ExecChannel::Source)).expect("表格回执能转成条目");
+    entry.key_columns = Some(vec!["id".to_string()]);
+    store.store_mut().push(entry, ResultPlacement::Replace, None);
+    // 一格改过、并已写回成功（Committed）
+    store.store_mut().mutate_change_set(&doc(), 0, |changes| {
+        changes.upsert(CellChange::pending(0, 1, "甲", "乙"));
+    });
+    store.begin_commit(CommitInFlight {
+        document: doc(),
+        set_index: 0,
+        per_line: vec![(0, vec![1])],
+        inserts: Vec::new(),
+        deletes: Vec::new(),
+        skipped: 0,
+    });
+    let receipt =
+        Envelope::new("doc-1", "commit-5", Some(11), Outcome::Message("1 行受影响".into()))
+            .with_meta(ExecMeta {
+                placement: Placement::NoSet,
+                ..meta(ExecChannel::Source, "update t set name = '乙' where id = 1")
+            });
+    assert!(
+        matches!(
+            store.record(receipt).0,
+            rds_app::editor_result_store::Recorded::Commit { ok: true, marked: true }
+        ),
+        "先造出「已提交、等重读确认」的存量"
+    );
+    assert_eq!(
+        store
+            .store()
+            .change_set(&doc(), 0)
+            .map(|changes| changes.committed_count()),
+        Some(1)
+    );
+
+    // 重读失败：`RefreshAfterCommit` 被翻译成 `Replace`，失败就是 `Outcome::Error`
+    let failed =
+        Envelope::new("doc-1", "refresh-1", Some(6), Outcome::Error("连接已断开".into()))
+            .with_meta(meta(ExecChannel::Source, "select id, name from t"));
+    let recorded = store.record(failed).0;
+    assert!(
+        matches!(
+            recorded,
+            rds_app::editor_result_store::Recorded::RefreshStale { stale: 1 }
+        ),
+        "{recorded:?}"
+    );
+    assert_eq!(
+        store.store().active(&doc()).map(|item| item.row_count()),
+        Some(2),
+        "失败的重读不该清掉刚写成功的结果"
+    );
+    assert!(
+        !store.store().active(&doc()).is_some_and(|item| item.failed()),
+        "槽位里不能变成一张错误卡"
+    );
+    let set = store.store().change_set(&doc(), 0).expect("变更集还在");
+    assert_eq!(set.committed_count(), 0, "已提交的格转走了");
+    assert_eq!(set.stales(), vec![(0, 1)], "转成「可能已过期」");
+    assert_eq!(
+        set.overlay().len(),
+        1,
+        "overlay 仍显示写回的值：写是成功的，撤掉等于把成果换成没核实的旧读数"
+    );
+}
+
+/// 【K9b 反面】没有「已提交」存量的失败仍然照常落槽——那才是真的没结果可保。
+#[test]
+fn a_failed_replace_without_committed_cells_still_lands_as_a_failure() {
+    let mut store = EditorResultStore::new();
+    let mut entry = entry_of(envelope(ExecChannel::Source)).expect("表格回执能转成条目");
+    entry.key_columns = Some(vec!["id".to_string()]);
+    store.store_mut().push(entry, ResultPlacement::Replace, None);
+
+    let failed =
+        Envelope::new("doc-1", "run-9", Some(6), Outcome::Error("表不存在".into()))
+            .with_meta(meta(ExecChannel::Source, "select * from nope"));
+    let recorded = store.record(failed).0;
+    assert!(
+        matches!(
+            recorded,
+            rds_app::editor_result_store::Recorded::Failure { sets: 1, active: 0 }
+        ),
+        "{recorded:?}"
+    );
+    assert!(
+        store.store().active(&doc()).is_some_and(|item| item.failed()),
+        "没有可保的成果时，失败按原口径占一格错误卡"
+    );
+}

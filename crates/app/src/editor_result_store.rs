@@ -36,6 +36,9 @@ pub enum Recorded {
     Output { kind: ResultKind },
     /// 什么都没留下（取段失败被保留分支拦下）
     Skipped,
+    /// 【K9b】写回后的重读失败：结果槽**没被覆盖**（旧结果与叠加层原样保留），
+    /// 该结果集里 `stale` 条已提交的格被转成「可能已过期」。调用方据此提示并让用户手动重跑。
+    RefreshStale { stale: usize },
     /// 写回语句的回执（`Placement::NoSet`，**不落槽**）
     ///
     /// `ok` = 这批写成功（失败回执一律按 conflict 回投）；`marked` = 变更集真的在、
@@ -179,6 +182,26 @@ impl EditorResultStore {
             return (Recorded::Skipped, None);
         }
         let failed = entry.failed();
+        // 【K9b】写回后的重读失败（`Replace` + 错误）：这份结果里还有「已写回、等着重读确认」
+        // 的格时**不拿失败条目覆盖**——`ResultStore::push` 的 `Replace` 分支对失败条目没有
+        // `Append` 那样的保护，覆盖会把用户刚写成功的成果连同变更集一起清掉。
+        // 只把那些格转成「可能已过期」，由泵推一句提示，让用户手动重跑确认。
+        if failed && placement == result_panel::store::ResultPlacement::Replace {
+            let document = entry.document.clone();
+            if let Some(index) = self.store.active_index(&document) {
+                let stale = self
+                    .store
+                    .change_set(&document, index)
+                    .map(|set| set.committed_count())
+                    .unwrap_or(0);
+                if stale > 0 {
+                    self.store.mutate_change_set(&document, index, |set| {
+                        set.mark_committed_stale();
+                    });
+                    return (Recorded::RefreshStale { stale }, None);
+                }
+            }
+        }
         self.store.push(entry, placement, None);
         let Some(active) = self.store.active_index(&document) else {
             return (Recorded::Skipped, None);
