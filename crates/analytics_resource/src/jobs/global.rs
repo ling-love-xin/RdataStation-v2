@@ -272,8 +272,9 @@ pub(crate) async fn run_promote(job: &PromoteJob) -> OpOutcome {
     let outcome = if job.request.kind == crate::global::PromoteKind::File {
         promote_file_first(&gstore, job).await
     } else if job.request.source_table.is_some() {
-        // 表型：本体是项目分析库里的一张表。全局库与项目库同处一条根连接，
-        // 项目会话直接 CTAS 到 `rds_global.<版本表>`（见 `promote_table_from_project`）。
+        // 表型：本体是项目分析库里的一张表。全局库已退役，这里只做「冻结快照 +
+        // 导出 parquet + 登记」，不再往 `rds_global` 里 CTAS 版本表
+        // （见 `promote_table_from_project`）。
         match open_project_conn(&job.project_root).await {
             Ok(project) => {
                 gstore

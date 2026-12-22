@@ -78,9 +78,10 @@ pub fn get_global_db_path() -> Result<PathBuf, CoreError> {
     Ok(system_dir.join(GLOBAL_SQLITE_NAME))
 }
 
-/// 获取全局 DuckDB 数据库路径
+/// 旧全局 DuckDB 库路径（`<RDS_HOME>/data/system/analytics.duckdb`）
 ///
-/// 路径：`<RDS_HOME>/data/system/analytics.duckdb`
+/// **已退役**（2026-12-10）：全局分析库不再创建、不再 `ATTACH`，全局表资产改 CAS parquet。
+/// 本函数只保留给「归属标签」类调用方（不打开、不建文件）；新代码不要再拿它当执行目标。
 pub fn get_global_duckdb_path() -> Result<PathBuf, CoreError> {
     let system_dir = get_system_dir()?;
     Ok(system_dir.join(GLOBAL_DUCKDB_NAME))

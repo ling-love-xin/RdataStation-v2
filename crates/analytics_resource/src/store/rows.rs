@@ -54,7 +54,10 @@ pub struct AnalyticsResource {
     pub archived_at: Option<DateTime<Utc>>,
 
     // ===== 迁移 031/034 新增：表型本体与出处（取舍见迁移文件注释）=====
-    /// 本体表名——**表型资产的权威判据**（非空即「本体是本项目/全局分析库里的表」）。
+    /// 本体表名——**表型资产的权威判据**（非空即「本体是库里/快照里的表或 parquet 引用」）。
+    ///
+    /// 两种形态：项目侧物理表（`rds_archive.arc_*`，裸名）与全局 parquet 快照（`cas:<sha256>`）；
+    /// 全局 DuckDB 库已退役，不再有 `rds_global.res_*` 这类值。
     ///
     /// `kind` 串暂时仍写 `analysis`（库层 CHECK 未扩：迁移在事务内执行、`foreign_keys`
     /// 关不掉，重建表要独立窗口），所以**不要直接读 `kind` 下结论**，

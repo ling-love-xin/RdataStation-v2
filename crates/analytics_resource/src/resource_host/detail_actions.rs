@@ -528,7 +528,7 @@ pub(super) fn request_delete_global(
         detail.dispatch_label.clone()
     };
     let description = format!(
-        "将把全局分析库里的「{name}」当前版本移入全局回收站：只软删全局登记，表与版本快照都保留，之后可以从回收站恢复。\n{dispatched}：已分发到项目的副本不受影响，仍可继续使用。\n永久删除要再进回收站执行。"
+        "将把全局资产库里的「{name}」当前版本移入全局回收站：只软删全局登记，表与版本快照都保留，之后可以从回收站恢复。\n{dispatched}：已分发到项目的副本不受影响，仍可继续使用。\n永久删除要再进回收站执行。"
     );
     let backend = host.backend.clone();
     window.open_alert_dialog(cx, move |alert, _window, _cx| {

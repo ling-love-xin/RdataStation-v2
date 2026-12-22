@@ -152,7 +152,7 @@ pub fn can_view_stats(detail: &ArchiveDetail) -> bool {
         // 不再按扩展名二次猜——猜错会把能读的挡掉、也会把读不了的放进取样。
         ArchiveKind::File => detail.payload_rel_path.is_some() && detail.duckdb_readable,
         ArchiveKind::TableRef => {
-            // 全局引用：本体在全局分析库，按登记的实际表名只读取样即可。
+            // 全局引用：本体是全局快照（CAS 里的 parquet），按登记的实际表名只读取样即可。
             if detail.origin_kind.as_deref() == Some(crate::model::ORIGIN_KIND_GLOBAL) {
                 detail.source_table.is_some()
             } else {

@@ -85,11 +85,16 @@ pub fn global_trash_row(entry: &crate::global::GlobalTrashEntry) -> (DateTime<Ut
     } else {
         (
             "全局表".to_string(),
+            // 全局表资产的本体是 CAS 里的 parquet 快照（`analytics_table = cas:<sha>`）；
+            // 裸表名属 `rds_global` 当存储容器时代的存量，已退役。
             entry
                 .analytics_table
                 .as_deref()
-                .map(|table| format!("全局分析库表 {table}（v{}）", entry.version))
-                .unwrap_or_else(|| format!("全局分析库表（v{}）", entry.version)),
+                .map(|table| match table.starts_with("cas:") {
+                    true => format!("全局表快照（v{}）", entry.version),
+                    false => format!("全局表 {table}（v{}）", entry.version),
+                })
+                .unwrap_or_else(|| format!("全局表快照（v{}）", entry.version)),
         )
     };
     let row = TrashRow {

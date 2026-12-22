@@ -20,7 +20,7 @@ use engine::persistence::project_db::ProjectDatabaseManager;
 
 use workbench_shell::model::ConnectionItem;
 
-/// 全局系统目录：`<RDS_HOME>/data/system`（global.db 与分析库 analytics.duckdb 均在此）。
+/// 全局系统目录：`<RDS_HOME>/data/system`（`global.db` 在这里；全局分析库已退役，不再有库文件）。
 pub fn default_global_dir() -> PathBuf {
     engine::migration::get_system_dir().unwrap_or_else(|_| {
         // 系统数据目录不可用时的兜底：退到数据根下的同名结构（改造前退到 %TEMP%，
@@ -29,7 +29,10 @@ pub fn default_global_dir() -> PathBuf {
     })
 }
 
-/// 全局分析库（DuckDB）路径：Secret 注册、导航树与 SQL 执行的统一目标。
+/// 旧全局分析库路径（**已退役**）：全局 DuckDB 库自 2026-12-10 起不再创建、不再挂载。
+///
+/// 只剩历史调用方（连接详情卡的 "分析库导航"）还在算这个路径；该文件不存在，读出来恒为空。
+/// 新代码不要再用它——分析内容一律走项目库 `{项目}/.RSmeta/analytics.duckdb` 或运行中实例。
 pub fn global_analysis_db_path() -> PathBuf {
     engine::migration::get_global_duckdb_path()
         .unwrap_or_else(|_| default_global_dir().join("analytics.duckdb"))

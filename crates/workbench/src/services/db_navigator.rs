@@ -1,9 +1,12 @@
 //! Round 25：M4 数据库导航——DuckDB 分析库元数据树（表 → 列）。
 //!
-//! 用 engine 原生 DuckDB 驱动（`DuckDbDatabase`）读取分析引擎库，
+//! 用 engine 原生 DuckDB 驱动（`DuckDbDatabase`）按**文件路径**读取一个 DuckDB 库，
 //! 返回 表 → 列 两级导航结构，供工作台「数据库导航」区渲染。
-//! DuckDB 无 schema 层级（统一 `main`），故树为两层；外部联邦库的
-//! schema/表由连接建立后的元数据服务（M4 `MetadataService`）扩展。
+//!
+//! 只读目标文件的 `main` schema：`rds_archive` / `mock` / 场景 schema 不在这份树里
+//! （项目库已有多个 schema，真正要按 schema 分层请走数据对象面板的 `analytics` 节点）。
+//! 注意：目标文件正被进程内实例打开时，这里再开第二条连接会被 Windows 拒（单写者），
+//! 调用方不要拿运行中的项目分析库路径来喂它。
 
 use std::path::Path;
 

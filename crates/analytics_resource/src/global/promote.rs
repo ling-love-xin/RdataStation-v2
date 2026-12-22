@@ -1,9 +1,10 @@
 //! 项目 → 全局升级：表资产落不可变快照 + 登记。
 //!
-//! 表型走 [`GlobalInstanceStore::promote_table_from_project`]：源表冻结成
-//! `rds_global.rds_archive.arc_*`，一条活跃登记行一个稳定 asset_id，版本链在
-//! `table_asset_versions`。数据文件走 [`GlobalInstanceStore::promote_file_as_table_asset`]，
-//! 同样冻结成全局快照；文件资产走 `publish_file`。
+//! 表型走 [`GlobalInstanceStore::promote_table_from_project`]：源表冻结成不可变快照并导出为
+//! CAS 里的 parquet（内容寻址 `cas:<sha256>`），一条活跃登记行一个稳定 asset_id，版本链在
+//! `table_asset_versions`；全局 DuckDB 库（`rds_global`）已退役，不再有全局 `rds_archive` 可写。
+//! 数据文件走 [`GlobalInstanceStore::promote_file_as_table_asset`]，同样冻结成全局 parquet
+//! 快照；文件资产走 `publish_file`。
 use super::*;
 use crate::service::table_asset::manifest_for_source;
 use crate::store::table_asset::{NewTableSnapshot, SnapshotInstance, SnapshotStorage};
@@ -150,6 +151,7 @@ impl GlobalInstanceStore {
         let req = PromoteRequest {
             name: name.to_string(),
             kind: PromoteKind::DataFile,
+            // 登记用的人读来源标签：全局库已退役，这里只是历史来源名，不参与任何 SQL。
             source_abs_path: std::path::PathBuf::from("rds_global.rds_archive"),
             rel_path: None,
             content_hash: target.manifest_id,
@@ -172,8 +174,9 @@ impl GlobalInstanceStore {
 
     /// 数据文件升级：文件直接冻结成全局不可变快照，不再建「一版一行」的旧表。
     ///
-    /// 与表资产同构：一条活跃登记行 + `table_asset_versions`，物理表在
-    /// `rds_global.rds_archive.arc_*`；同内容复用已有 manifest 快照。
+    /// 与表资产同构：一条活跃登记行 + `table_asset_versions`；本体是 CAS 里的 parquet
+    /// 快照（`storage = parquet`）。表形态只是 `rds_global` 当存储容器时代的存量，
+    /// 那个 catalog 已退役，新升级不再产生表形态。
     pub async fn promote_file_as_table_asset(
         &self,
         req: &PromoteRequest,
@@ -229,7 +232,7 @@ impl GlobalInstanceStore {
             // （`read_csv_auto` / `read_xlsx` …）算成 manifest 并导出 parquet。
             let mut conn = engine::duckdb::ephemeral_connection()?;
             let conn = &mut conn;
-            // 文件型升级的源不是表：不再在 `rds_global.rds_archive` 里建中转表，
+            // 文件型升级的源不是表：不建任何中转表（全局 DuckDB 库已退役），
             // 直接按源表达式算 manifest、导出 parquet。
             let manifest = manifest_for_source(conn, &read_expr)?;
             let reusable = self

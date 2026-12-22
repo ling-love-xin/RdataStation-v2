@@ -166,6 +166,10 @@ impl EditorPanel {
     ///
     /// `load_navigator_tree` 会打开 DuckDB 文件（同步读盘），原先在 render 内直接调用——
     /// 选中联邦连接的那一帧会阻塞；现改为后台执行 + 回填，render 只读缓存。
+    ///
+    /// **已知残留**：目标路径仍是已退役的旧全局库（`global_analysis_db_path`），文件不存在，
+    /// 所以这张卡现实上恒为空。要把内容做对，应改成读运行中实例里该源 catalog 的表，
+    /// 而不是再开第二条连接去读文件（项目分析库被实例占用，Windows 会拒）。
     fn ensure_analysis_tree(&self, conn_id: String, cx: &mut Context<Self>) {
         if self.nav_tree_loading.get() {
             return;
@@ -390,7 +394,7 @@ impl Render for EditorPanel {
                     )
                     .child(
                         div().v_flex().gap_1().mt_2().pt_2()
-                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(tr("数据库导航（DuckDB 分析库）"))),
+                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(tr("数据库导航（分析库）"))),
                     ),
             );
         }
@@ -406,7 +410,7 @@ impl Render for EditorPanel {
                         div()
                             .text_xs()
                             .text_color(theme.colors.muted_foreground)
-                            .child(tr("分析库暂无表——运行 seed_demo 或导入数据")),
+                            .child(tr("旧全局分析库已退役（不再有库文件）：表清单请到数据对象面板的「源 → analytics」看当前项目")),
                     );
                 } else {
                     for table in nav.iter() {

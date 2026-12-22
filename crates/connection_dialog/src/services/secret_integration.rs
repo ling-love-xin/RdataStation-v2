@@ -175,12 +175,15 @@ fn sanitize_secret_name(name: &str) -> String {
     }
 }
 
-/// 分析库（DuckDB）路径：Secret 注册/注销的统一目标（`analytics.duckdb`）。
+/// 旧全局分析库路径：仅当**没有打开项目**时给 `G_` 连接当一个「归属库」标签。
+///
+/// 全局 DuckDB 库已退役（不建文件、不挂载），这里返回的路径不再被打开；secret 落盘目录
+/// 由 [`resolve_target`] 按项目 / 系统目录决定，与本函数无关。
 fn analysis_db_path() -> Option<std::path::PathBuf> {
     match engine::migration::get_global_duckdb_path() {
         Ok(path) => Some(path),
         Err(e) => {
-            warn!("[secret] 无法定位分析库，跳过 Secret 联动: {e}");
+            warn!("[secret] 无法定位旧全局库路径，跳过 Secret 联动: {e}");
             None
         }
     }
@@ -226,9 +229,10 @@ pub fn has_federable_extension(db_type: &str) -> bool {
 
 /// 连接作用域 → 本地加速实例（目标分析库）。
 ///
-/// 用户规则（2026-10-03）：本地加速使用的实例是**全局或项目的分析库**——
-/// 全局侧连接（`G_`）→ 全局分析库（`{system}/shared.duckdb` 系）；
-/// 项目侧连接（`P_` 项目快照）→ 项目分析库（`{项目}/.RSmeta/analytics.duckdb`）。
+/// 用户规则（2026-10-03）：本地加速使用的实例是**项目的分析库**——
+/// 有项目时 `G_` 与 `P_` 一视同仁落到 `{项目}/.RSmeta/analytics.duckdb`；
+/// 无项目时 `P_` 明确 `None`（不静默写错位置），`G_` 返回旧全局路径仅作归属标签
+/// （全局 DuckDB 库已退役，文件不存在也不打开）。
 /// 与身份指纹的域隔离同源（项目侧归项目域）。
 pub fn analysis_db_for_scope(
     conn_id: &str,
@@ -292,7 +296,7 @@ pub fn ensure_secret_registered_gated_in_dir(
     ensure_secret_registered_in_dir(dir, conn_id, db_type, url);
 }
 
-/// 会话级 Secret 注册（可指定归属库；`None` = 全局分析库）。
+/// 会话级 Secret 注册（可指定归属库；`None` = 走旧全局路径的归属标签，目录仍按项目/系统定）。
 ///
 /// Secret 以 `PERSISTENT` 方式落盘到 `{system}/secrets`（跨会话可用，会话读的也是这一处）；
 /// `target` 只决定归属库，**不再决定目录**——需要隔离目录的测试请直接用
@@ -334,7 +338,7 @@ pub fn ensure_secret_registered_in_dir(
     }
 }
 
-/// 删除连接时注销 Secret（可指定目标库；`None` = 全局分析库）。
+/// 删除连接时注销 Secret（可指定目标库；`None` = 走旧全局路径的归属标签）。
 ///
 /// 未注册过（未开启联邦加速）返回 false，不视为失败。
 ///
