@@ -5,8 +5,8 @@ use std::time::Duration;
 
 /// 后台任务种类（决定任务干什么、收尾时怎么归置结果）。
 ///
-/// 分两组：**生成类**（`Generate` / `Scenario` / `AppendTo`）自己产出结果；
-/// **出口类**（`Persist` / `Export` / `Scratchpad`）消费上一次生成的结果，
+/// 分两组：**生成类**（`Generate` / `Scenario`）自己产出结果；
+/// **出口类**（`Persist*` / `Export` / `Scratchpad*`）消费上一次生成的结果，
 /// 因此把 `MockGenInfo` 带在身上——工作线程靠它找到内存临时表、拿到目标表名与列定义，
 /// 而视图侧不能把「最近一次结果」另存一份隐式状态（两处状态必然漂移）。
 ///
@@ -15,17 +15,20 @@ use std::time::Duration;
 pub enum MockJobKind {
     /// 只生成到内存临时表（**不写库**）
     Generate,
-    /// 生成后追加到既有分析表（自增起点按表内行数接续）
-    AppendTo(String),
     /// 场景模板：按工作副本一次生成多张临时表（**不写库**；逐表进度）
     ///
     /// 带的是**编辑过的模板**（关系挂在列的 `dependency` 上），不是模板 id：
     /// 用户改完关系直接生成，再去引擎按 id 重取会丢掉编辑。
     Scenario(Box<ScenarioTemplate>),
-    /// 出口：把多张已生成结果**依次**落成分析库新表（每张仍走「新建」语义：同名报错不覆盖）
-    PersistAll(Vec<MockGenInfo>),
-    /// 出口：把已生成结果持久化为分析库**新表**（同名已存在 → `Err`）
-    Persist(MockGenInfo),
+    /// 出口：批量落库——**每条落点自带 schema 与撞名处理方式**，逐条推进、逐条报进度
+    ///
+    /// 三个入口（中央单表 / 工作集多选 / 场景多选）都拍平成这一种：单表就是一条、
+    /// 工作集多选是同 schema 的多条、场景多选是「每场景一个 schema」的多条。
+    /// 统一成一种的代价只在装配层多一个循环，好处是撞名这种事只有一套判定。
+    PersistBatch(
+        /// 落点（顺序即执行顺序）
+        Vec<LandItem>,
+    ),
     /// 出口：把已生成结果导出为文件（路径由调用方在系统对话框里选好）
     Export {
         /// 已生成结果
@@ -44,7 +47,7 @@ pub enum MockJobKind {
     },
     /// 出口：把多张已生成结果**依次**存到草稿箱（`{项目}/scratchpad/mock/`；逐张报进度）
     ///
-    /// 与 [`Self::PersistAll`] 对称：落库走分析库新表，草稿箱走 CSV 文件。
+    /// 与 [`Self::PersistAll`] 对称：落库走分析库 schema，草稿箱走 CSV 文件。
     /// 批量先固定 CSV（最通用）；后续要支持 Parquet/Xlsx 再挂 dropdown。
     ScratchpadAll {
         /// 已生成结果（多张）
@@ -54,40 +57,69 @@ pub enum MockJobKind {
     },
 }
 
+/// 一条落点：把一张已生成结果写进 `<schema>.<结果表名>`。
+///
+/// 表名取自结果自己（[`MockGenInfo::table_name`]）；撞名时的新名字由用户在确认框里填，
+/// 填完就地把 `info.table_name` 改成那个名字——**落库名字与 mock 里写的表名完全一致**，
+/// 不加任何前后缀（撞名才改名，且改名是用户自己输入的）。
+#[derive(Debug, Clone)]
+pub struct LandItem {
+    /// 目标 schema（工作集落库固定 `mock`；场景落库 = 场景名）
+    pub schema: String,
+    /// 已生成结果（`table_name` 已是最终落库名）
+    pub info: MockGenInfo,
+    /// 撞名处理方式（用户已选定）
+    pub mode: LandMode,
+}
+
+/// 落库方式（撞名时由用户在确认对话框里二选一）。
+///
+/// 没有「追加」这一档：同一张表再生成一遍是**另一份数据**，不是接着往上写。
+/// 整表追加既会让行数与参数脱钩，也没有一个能自洽的断点——需要合表就落库后自己 SQL。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LandMode {
+    /// 建新表：同名已存在即报错（不覆盖既有表）
+    #[default]
+    Create,
+    /// 覆盖同名表（表结构随新结果重建）
+    Replace,
+}
+
 impl MockJobKind {
     /// 是否包含**生成阶段**。
     ///
     /// 两个后果：只有生成阶段能取消（引擎按批响应）；只有生成类收尾时要作废旧预览
     /// （它把临时表重建了，而出口类只读不改，临时表与预览仍彼此一致）。
     pub fn generates(&self) -> bool {
-        matches!(self, Self::Generate | Self::AppendTo(_) | Self::Scenario(_))
+        matches!(self, Self::Generate | Self::Scenario(_))
     }
 
     /// 进度量纲是否按「张表」计（而非批次 / 行）。
     ///
-    /// 场景生成与批量落库都是一次处理多张表，`rows_total` 为 0，面板据此把
-    /// `batches_done / batches_total` 读作表计数。
+    /// 场景生成与多表落库 / 批量草稿箱都是一次处理多张表，`rows_total` 为 0，
+    /// 面板据此把 `batches_done / batches_total` 读作表计数。落库只有一条时仍按单表报行。
     pub fn by_table(&self) -> bool {
-        matches!(
-            self,
-            Self::Scenario(_) | Self::PersistAll(_) | Self::ScratchpadAll { .. }
-        )
+        match self {
+            Self::Scenario(_) | Self::ScratchpadAll { .. } => true,
+            Self::PersistBatch(items) => items.len() > 1,
+            _ => false,
+        }
     }
 
     /// 是否**以当前表配置为输入**（目标表 / 列 / 行数）。
     ///
-    /// 只有 `Generate` 与 `AppendTo` 是：场景模板自带表与列（表配置不参与也不被改写），
+    /// 只有 `Generate` 是：场景模板自带表与列（表配置不参与也不被改写），
     /// 三个出口只看已生成的结果（见 [`MockGenInfo`])。
     /// 面板据此决定要不要先校验表配置（表名 / 行数输入 / 至少一列）。
     pub fn uses_draft(&self) -> bool {
-        matches!(self, Self::Generate | Self::AppendTo(_))
+        matches!(self, Self::Generate)
     }
 
     /// 任务开始时的阶段（进度条形态与文案据此切换；进行中时以宿主上报的阶段为准）。
     pub fn phase(&self) -> MockJobPhase {
         match self {
-            Self::Generate | Self::AppendTo(_) | Self::Scenario(_) => MockJobPhase::Generating,
-            Self::Persist(_) | Self::PersistAll(_) => MockJobPhase::Writing,
+            Self::Generate | Self::Scenario(_) => MockJobPhase::Generating,
+            Self::PersistBatch(_) => MockJobPhase::Writing,
             Self::Export { .. } | Self::Scratchpad { .. } | Self::ScratchpadAll { .. } => {
                 MockJobPhase::Exporting
             }
@@ -100,11 +132,11 @@ impl MockJobKind {
     /// 按「张表」报进度（见 `render_job_row`），不拿行数当量纲。
     pub fn rows_total(&self, draft: &MockTableConfig) -> u32 {
         match self {
-            Self::Generate | Self::AppendTo(_) => draft.options.rows,
-            Self::Scenario(_) | Self::PersistAll(_) | Self::ScratchpadAll { .. } => 0,
-            Self::Persist(info) | Self::Export { info, .. } | Self::Scratchpad { info, .. } => {
-                info.row_count
-            }
+            Self::Generate => draft.options.rows,
+            Self::Scenario(_) | Self::ScratchpadAll { .. } => 0,
+            Self::PersistBatch(items) if items.len() > 1 => 0,
+            Self::PersistBatch(items) => items.first().map_or(0, |item| item.info.row_count),
+            Self::Export { info, .. } | Self::Scratchpad { info, .. } => info.row_count,
         }
     }
 
@@ -112,13 +144,27 @@ impl MockJobKind {
     pub fn running_label(&self) -> String {
         match self {
             Self::Generate => "生成中…".to_string(),
-            Self::AppendTo(table) => format!("生成并追加到 {table} 中…"),
             Self::Scenario(template) => format!("按场景模板「{}」生成中…", template.name),
-            Self::PersistAll(infos) => format!("落库 {} 张表中…", infos.len()),
-            Self::Persist(info) => format!(
-                "写入项目分析库中…（{} 行）",
-                with_thousands(info.row_count as u64)
-            ),
+            Self::PersistBatch(items) if items.len() == 1 => {
+                let item = &items[0];
+                format!(
+                    "写入 {} 中…（{} 行）",
+                    item.schema,
+                    with_thousands(item.info.row_count as u64)
+                )
+            }
+            Self::PersistBatch(items) => {
+                let schemas: Vec<&str> = {
+                    let mut seen: Vec<&str> = Vec::new();
+                    for item in items {
+                        if !seen.contains(&item.schema.as_str()) {
+                            seen.push(item.schema.as_str());
+                        }
+                    }
+                    seen
+                };
+                format!("落库 {} 张表中…（{}）", items.len(), schemas.join("、"))
+            }
             Self::Export { path, .. } => format!("导出中…（{path}）"),
             Self::Scratchpad { .. } => "保存到草稿箱中…".to_string(),
             Self::ScratchpadAll { infos, .. } => format!("存草稿箱 {} 张表中…", infos.len()),
@@ -138,28 +184,14 @@ pub enum MockJobDone {
         /// 逐表结果（含预览）
         tables: Vec<MockGenInfo>,
     },
-    /// 批量落库完成：成功的表（表名 + 表内行数）与失败的表（表名 + 可读原因）
+    /// 落库完成：成功的落点（`schema.表名` + 表内行数）与失败的落点（同形态 + 可读原因）
     ///
     /// 不用「全成功或全失败」：已落的表不回滚（回滚别人的数据比留下已落的多张更危险）。
     PersistedAll {
-        /// 落库成功的表
+        /// 落库成功的表（`schema.表名`）
         landed: Vec<(String, i64)>,
-        /// 落库失败的表（同名已存在 / 写失败）
+        /// 落库失败的表（`schema.表名` + 可读原因）
         failed: Vec<(String, String)>,
-    },
-    /// 生成并追加完成（表名 + 表内总行数）
-    Appended {
-        /// 目标表
-        table: String,
-        /// 追加后表内总行数
-        total_rows: i64,
-    },
-    /// 持久化完成（新建表名 + 表内行数）
-    Persisted {
-        /// 新建的表名
-        table: String,
-        /// 新表行数
-        rows: i64,
     },
     /// 导出 / 草稿箱完成（可读文案由装配层给，含落地路径）
     Exported {

@@ -28,7 +28,7 @@ pub struct MockColumnSpec {
 /// 生成配置：目标表名 + 列 + 选项。
 #[derive(Debug, Clone)]
 pub struct MockTableConfig {
-    /// 目标表名（用户命名；落库 / 追加 / 文件名都基于它）
+    /// 目标表名（用户命名；落库表名 / 导出文件名都基于它）
     pub table_name: String,
     /// 列清单
     pub columns: Vec<MockColumnSpec>,
@@ -94,20 +94,6 @@ pub struct MockGenInfo {
     pub elapsed_ms: u32,
     /// 预览（前若干行，已字符串化）
     pub preview: MockPreview,
-}
-
-/// 追加目标表现状（S3：追加确认对话框展示「行数 / 隐含主键 / 最大值」）。
-///
-/// 与 workbench 装配层的 [`TableAppendStatus`] 同构，但定义在视图侧：
-/// `MockHost` 的实现（宿主）负责把库侧信息翻译成这个结构，视图只读它来渲染。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AppendTargetStatus {
-    /// 目标表现有行数
-    pub row_count: i64,
-    /// 自增（隐含主键）列名；目标表没有该列时为 `None`
-    pub pk_column: Option<String>,
-    /// 自增列现有最大值（表空为 `None`）
-    pub max_pk: Option<i64>,
 }
 
 /// 预览数据（已字符串化，视图不依赖 Arrow）。
@@ -224,14 +210,14 @@ pub struct SchemaRequest {
 
 /// 宿主注入的能力（workbench 实现，见 `components/mock_host.rs`）。
 ///
-/// 分三类：**后台任务**（生成 / 追加 / 三个出口：启动 + 进度 + 结果 + 取消）、
-/// **来源与目录**（连接清单 / 既有表 / 导入结构）；另有四个视图交互钩子
+/// 分三类：**后台任务**（生成 / 落库与另外两个出口：启动 + 进度 + 结果 + 取消）、
+/// **来源与目录**（连接清单 / 导入结构）；另有四个视图交互钩子
 /// （默认目录、只读判定、打开详情 tab、宿主重绘）。
 ///
 /// 出口统一走 [`MockHost::start_job`]（不再有同步入口）：大行数落库 / 导出同样会阻塞，
 /// 与生成同一套「工作线程 + 进度 + 一次性结果」机制，避免两套书写路径漂移。
 pub trait MockHost: 'static {
-    /// 启动后台任务（生成 / 生成后追加 / 三个出口），**立即返回**，不阻塞 UI。
+    /// 启动后台任务（生成 / 三个出口），**立即返回**，不阻塞 UI。
     ///
     /// 已有任务进行中时必须返回 `Err`（由视图拦住重复点击）。
     /// 出口类任务用到的路径（分析库 / 项目根）由宿主在**调用前**解析好：
@@ -243,17 +229,11 @@ pub trait MockHost: 'static {
     fn take_job_done(&self) -> Option<Result<MockJobDone, String>>;
     /// 请求取消进行中的任务（引擎在批次边界响应，结果以 `Err` 回传）
     fn cancel_job(&self);
-    /// 分析库既有表（追加目标候选）
-    fn existing_tables(&self) -> Vec<String>;
-    /// 追加目标表现状（S3）：行数 / 隐含主键列 / 最大值；表不存在或未打开项目 → `None`。
+    /// 落库前的撞名探测：`schema` 里已存在的那些 `names`（只读；未打开项目 → 空清单）。
     ///
-    /// `pk_hint` 是**本次生成的自增列名**（表配置里 `AutoIncrement` 生成器的列）——
-    /// 它对应目标表的隐含主键（v2 不建主键 DDL，自增列就是语义上的主键）。
-    fn append_target_status(
-        &self,
-        table: &str,
-        pk_hint: Option<&str>,
-    ) -> Option<AppendTargetStatus>;
+    /// 为什么由宿主回答：撞名之后「覆盖」还是「换个名字新建」必须由用户先决定，
+    /// 任务一旦跑起来就不该回头问。探测走分析库会话，属装配层的事。
+    fn conflicting_tables(&self, schema: &str, names: &[String]) -> Vec<String>;
     /// 可导入结构的连接
     fn schema_sources(&self) -> Vec<SchemaSource>;
     /// 读某表的列（源库结构）

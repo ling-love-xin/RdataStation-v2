@@ -2,19 +2,136 @@
 
 use super::*;
 
+/// 工作集直接落库时的目标 schema（分析库里的一切 mock 表默认进这里）。
+///
+/// 由分析库初始化时建好（`crates/store/migrations/project_analysis/003_mock_schema.sql`），
+/// 所以落库不必自己 `CREATE SCHEMA`；场景落库才按场景名另建 schema。
+pub(crate) const LAND_SCHEMA: &str = "mock";
+
 impl MockPanel {
-    /// 出口：持久化为**项目**分析库新表（后台任务：大行数落库同样会阻塞界面）。
-    pub fn persist_table(&mut self, cx: &mut Context<Self>) {
+    /// 出口：落库到分析库 **`mock` schema** 的新表（后台任务：大行数落库同样会阻塞界面）。
+    ///
+    /// 撞名时不替用户决定：返回 [`LandPick`] 交给调用方开确认框，
+    /// 由用户选「覆盖」或自己填新表名（**没有追加**——行数由参数决定，追加没有语义）。
+    pub(crate) fn persist_table(&mut self, cx: &mut Context<Self>) -> Option<LandPick> {
         let Some(info) = self.gen_info().cloned() else {
             self.fail("请先生成（预览确认后再落库）", cx);
-            return;
+            return None;
         };
+        self.land_batch(
+            vec![LandItem {
+                schema: LAND_SCHEMA.to_string(),
+                info,
+                mode: LandMode::Create,
+            }],
+            cx,
+        )
+    }
+
+    /// 落库的统一入口：先查撞名，干净就直接起任务，撞名就把现场交回调用方。
+    ///
+    /// 三条前置判据（只读 / 有项目 / 有结果）分别由各入口先挡住；
+    /// 这里只兜「只读 + 没有分析库」这两条项目级条件。
+    pub(crate) fn land_batch(
+        &mut self,
+        items: Vec<LandItem>,
+        cx: &mut Context<Self>,
+    ) -> Option<LandPick> {
         if self.host.read_only() {
             self.fail("只读模式：不允许写入项目分析库", cx);
-            return;
+            return None;
         }
-        // 目标表名在 `start_job` 的 `sync_inputs` 里从输入框取（任务内部据此命名新表）
-        self.start_job(MockJobKind::Persist(info), cx);
+        if self.host.project_root().is_none() {
+            self.fail("没打开项目：分析库不在，落库无处可落", cx);
+            return None;
+        }
+        let conflicts = self.land_conflicts(&items);
+        if !conflicts.is_empty() {
+            return Some(LandPick::new(items, conflicts));
+        }
+        self.start_job(MockJobKind::PersistBatch(items), cx);
+        None
+    }
+
+    /// 撞名探测：把整批按 schema 分组，一个 schema 问一次宿主（每问一次都开一次分析库）。
+    fn land_conflicts(&self, items: &[LandItem]) -> Vec<LandConflict> {
+        let mut by_schema: HashMap<&str, Vec<String>> = HashMap::new();
+        for item in items {
+            by_schema
+                .entry(item.schema.as_str())
+                .or_default()
+                .push(item.info.table_name.clone());
+        }
+        let existing: HashMap<&str, Vec<String>> = by_schema
+            .iter()
+            .map(|(schema, names)| (*schema, self.host.conflicting_tables(schema, names)))
+            .collect();
+        items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                existing
+                    .get(item.schema.as_str())
+                    .is_some_and(|hit| hit.iter().any(|name| name == &item.info.table_name))
+            })
+            .map(|(index, item)| LandConflict {
+                index,
+                schema: item.schema.clone(),
+                original: item.info.table_name.clone(),
+            })
+            .collect()
+    }
+
+    /// 确认框点「确定」：把用户的选择落回 `items`（改名 / 覆盖），再走同一条起任务路径。
+    ///
+    /// 名字在这里**再校验一次**：输入框允许中途清空，空名与批内重名都不能提交，
+    /// 被挡下时把原因写进 `LandPick::error` 让对话框显示红字（返回 `false`，对话框不关）。
+    pub(crate) fn confirm_land(&mut self, cx: &mut Context<Self>) -> bool {
+        let slot = self.land_pick.clone();
+        let borrow = slot.borrow();
+        let Some(land) = borrow.as_ref() else {
+            return true;
+        };
+        let replace = land.replace.borrow().clone();
+        let mut items = land.items.clone();
+        for (slot, conflict) in land.conflicts.iter().enumerate() {
+            let index = conflict.index;
+            if replace.get(slot).copied().unwrap_or(false) {
+                items[index].mode = LandMode::Replace;
+                continue;
+            }
+            let typed = land
+                .inputs
+                .borrow()
+                .get(slot)
+                .and_then(|input| input.as_ref())
+                .map(|input| input.read(cx).value().to_string())
+                .unwrap_or_default();
+            let name = match validate_table_name(&typed) {
+                Ok(name) => name,
+                Err(reason) => {
+                    *land.error.borrow_mut() = Some(format!("{}：{reason}", conflict.original));
+                    cx.notify();
+                    return false;
+                }
+            };
+            // 批内重名同样要挡：两张表落到同一个 schema 的同一个名字会互相覆盖
+            let schema = items[index].schema.clone();
+            if items.iter().enumerate().any(|(other_index, other)| {
+                other_index != index && other.schema == schema && other.info.table_name == name
+            }) {
+                *land.error.borrow_mut() =
+                    Some(format!("{}：批里已有同名表 {name}", conflict.original));
+                cx.notify();
+                return false;
+            }
+            items[index].info.table_name = name;
+        }
+        *land.error.borrow_mut() = None;
+        drop(borrow);
+        *slot.borrow_mut() = None;
+        self.start_job(MockJobKind::PersistBatch(items), cx);
+        true
     }
 
     /// 出口：导出文件（调用方已选好路径；后台任务）。
@@ -56,7 +173,6 @@ impl MockPanel {
         );
     }
 
-
     /// 从输入框同步目标表名 / 行数 / 种子（生成与出口前调用）。
     pub(crate) fn sync_inputs(&mut self, cx: &App) -> Result<(), String> {
         let Some(id) = self.config_id() else {
@@ -95,14 +211,20 @@ impl MockPanel {
         cx.notify();
     }
 
-    /// 项目级出口（落库 / 追加 / 草稿箱）能不能用：**有结果 + 非只读 + 已打开项目**。
+    /// 落库 / 草稿箱能不能用：**有结果 + 非只读 + 已打开项目**。
     ///
-    /// 三个条件就是三个出口的可行性判据，写在一处：视图据此禁用按钮（渲染期只读它），
-    /// 禁用理由也在同一处（`render_actions` 的两行状态提示）。
-    /// 为何不靠「点了再报错」：三个出口都是项目级的，未打开项目时按钮永远点得动、
-    /// 每次都弹同一句拒绝，不如直接不可点（与「生成前禁用」同一口径）。
+    /// 这两类出口都要写进项目（分析库 / `{项目}/mock/`），没项目就无处可写，
+    /// 所以未打开项目时按钮直接不可点，而不是点了再弹一句拒绝。
     pub fn sinks_ready(&self) -> bool {
         self.has_result() && !self.host.read_only() && self.host.project_root().is_some()
+    }
+
+    /// 导出（另存为）能不能用：**有结果 + 非只读**。
+    ///
+    /// 与 [`MockPanel::sinks_ready`] 分开的唯一原因：导出选的是用户磁盘上的任意路径，
+    /// 跟项目开没开没有关系——绑在 `project_root` 上会让「没开项目就导不出」。
+    pub fn export_ready(&self) -> bool {
+        self.has_result() && !self.host.read_only()
     }
 
     pub(crate) fn fail(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
@@ -221,28 +343,85 @@ impl MockPanel {
 }
 
 impl MockPanel {
-    /// 集合出口：把**多选的表**里已经生成的结果依次落库（`PersistAll`）。
+    /// 集合出口：把**多选的表**里已经生成的结果依次落进 `mock` schema（`PersistBatch`）。
     ///
     /// 只收已生成的那些：没生成的表没有结果，硬凑一个空表落库比跳过更糟。
-    pub fn persist_picked(&mut self, cx: &mut Context<Self>) {
+    /// 撞名处理同单表：整批摊开给用户裁决（返回 [`LandPick`]）。
+    pub(crate) fn persist_picked(&mut self, cx: &mut Context<Self>) -> Option<LandPick> {
         if self.picked_tables.is_empty() {
             self.fail("没有选中任何表：先在工作集里勾选，再批量落库", cx);
-            return;
+            return None;
         }
-        let infos: Vec<MockGenInfo> = self
+        let items: Vec<LandItem> = self
             .picked_tables
             .iter()
             .filter_map(|id| self.table(*id).and_then(|t| t.run.clone()))
+            .map(|info| LandItem {
+                schema: LAND_SCHEMA.to_string(),
+                info,
+                mode: LandMode::Create,
+            })
             .collect();
-        if infos.is_empty() {
+        if items.is_empty() {
             self.fail("选中的表都还没生成：先逐张生成，再批量落库", cx);
-            return;
+            return None;
         }
-        if self.host.read_only() {
-            self.fail("只读模式：不允许写入项目分析库", cx);
-            return;
+        self.land_batch(items, cx)
+    }
+
+    /// 场景集合出口：每个选中的场景落进**以场景名命名的 schema**，再在里头建它自己的表。
+    ///
+    /// 场景名就是 schema 名（一对一，不允许另填）：这样「资产库里的场景」与「工作集里的场景」
+    /// 永远同一个名字，不会出现两个场景争一个 schema。
+    pub(crate) fn persist_picked_scenes(&mut self, cx: &mut Context<Self>) -> Option<LandPick> {
+        if self.picked_scenes.is_empty() {
+            self.fail("没有选中任何场景：先勾选场景，再批量落库", cx);
+            return None;
         }
-        self.start_job(MockJobKind::PersistAll(infos), cx);
+        let mut items: Vec<LandItem> = Vec::new();
+        let mut empty: Vec<String> = Vec::new();
+        for scene_id in self.picked_scenes.clone() {
+            let Some((scene_name, scene_tables)) = self
+                .scene(scene_id)
+                .map(|scene| (scene.name.clone(), scene.tables.clone()))
+            else {
+                continue;
+            };
+            let mut landed = 0;
+            for table_id in &scene_tables {
+                let Some(info) = self.table(*table_id).and_then(|t| t.run.clone()) else {
+                    continue;
+                };
+                items.push(LandItem {
+                    schema: scene_name.clone(),
+                    info,
+                    mode: LandMode::Create,
+                });
+                landed += 1;
+            }
+            if landed == 0 {
+                empty.push(scene_name);
+            }
+        }
+        if items.is_empty() {
+            self.fail("选中的场景里没有已生成的表：先生成再落库", cx);
+            return None;
+        }
+        // 空场景不拦整批（其余场景照落），但「选了却没落」必须在回执里说清楚：
+        // 攒到 `scene_skip_note`，由落库完成那一拍拼进文案（这里写 outcome 会被进行中文案盖掉）。
+        self.scene_skip_note = if empty.is_empty() {
+            None
+        } else {
+            Some(format!("{} 里没有已生成的表，已跳过", empty.join("、")))
+        };
+        let pick = self.land_batch(items, cx);
+        if let Some(pick) = &pick {
+            // 撞名弹框时说明也要出现在框里（红字位），否则用户只知道少落了几张
+            if let Some(note) = self.scene_skip_note.take() {
+                *pick.error.borrow_mut() = Some(note);
+            }
+        }
+        pick
     }
 
     /// 集合出口：把多选的表的结果依次存草稿箱（CSV）。

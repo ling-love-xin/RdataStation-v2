@@ -68,7 +68,22 @@ impl MockPanel {
                 let entity = entity.clone();
                 entity.update(app, |panel, cx| {
                     // 先建一个空场景，再打开编辑对话框往里面挑表
-                    let id = panel.create_scene(tr("场景").as_ref(), Vec::new(), cx);
+                    // 名字给一个不撞的默认值（场景名 = schema 名，所以不能直接填「场景」）
+                    let mut n = 1;
+                    let name = loop {
+                        let candidate = if n == 1 {
+                            tr("场景").to_string()
+                        } else {
+                            format!("{}_{n}", tr("场景"))
+                        };
+                        if panel.validate_scene_name(&candidate, None).is_ok() {
+                            break candidate;
+                        }
+                        n += 1;
+                    };
+                    let Ok(id) = panel.create_scene(&name, Vec::new(), cx) else {
+                        return;
+                    };
                     panel.open_scene_dialog(id, window, cx);
                 });
             })

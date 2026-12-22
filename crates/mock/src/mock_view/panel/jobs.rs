@@ -3,7 +3,7 @@
 use super::*;
 
 impl MockPanel {
-    /// 启动后台任务（生成 / 追加 / 出口）：校验输入 → 提交 → 起轮询泵。
+    /// 启动后台任务（生成 / 出口）：校验输入 → 提交 → 起轮询泵。
     pub(crate) fn start_job(&mut self, kind: MockJobKind, cx: &mut Context<Self>) {
         if self.job.is_some() {
             self.fail("已有任务在进行中（请等它结束或先取消）", cx);
@@ -152,7 +152,7 @@ impl MockPanel {
         let record = if project_changed {
             None
         } else {
-            RunRecord::of(kind, &result, self.draft())
+            RunRecord::of(kind, &result)
         };
         match result {
             Ok(MockJobDone::Generated(info)) => {
@@ -197,40 +197,26 @@ impl MockPanel {
                 self.scenario_source = Some(template_name);
                 self.host.notify(cx);
             }
-            Ok(MockJobDone::Appended { table, total_rows }) => {
-                self.landed = Some(table.clone());
-                self.error = None;
-                self.outcome = Some(format!(
-                    "已追加到 {table}（表内共 {} 行）",
-                    with_thousands(total_rows.max(0) as u64)
-                ));
-                self.host.notify(cx);
-            }
-            Ok(MockJobDone::Persisted { table, rows }) => {
-                self.landed = Some(table.clone());
-                if !self.landed_tables.contains(&table) {
-                    self.landed_tables.push(table.clone());
-                }
-                // 新表要能立刻作为「追加到既有表」的目标
-                self.existing_tables = self.host.existing_tables();
-                self.succeed(
-                    format!(
-                        "已在项目分析库新建表 {table}（{} 行）",
-                        with_thousands(rows.max(0) as u64)
-                    ),
-                    cx,
-                );
-            }
             Ok(MockJobDone::PersistedAll { landed, failed }) => {
-                for (table, _) in &landed {
-                    if !self.landed_tables.contains(table) {
-                        self.landed_tables.push(table.clone());
+                for (qualified, _) in &landed {
+                    // `landed` 里是 `schema.表名`；清单状态点比的是裸表名
+                    let name = qualified
+                        .split_once('.')
+                        .map_or(qualified.as_str(), |(_, table)| table)
+                        .to_string();
+                    if !self.landed_tables.contains(&name) {
+                        self.landed_tables.push(name);
                     }
                 }
-                self.landed = landed.last().map(|(table, _)| table.clone());
-                self.existing_tables = self.host.existing_tables();
+                // 落库回执里是 `schema.表名`；`landed` 对外只报裸表名（与清单状态点同一口径）
+                self.landed = landed.last().map(|(qualified, _)| {
+                    qualified
+                        .split_once('.')
+                        .map_or(qualified.clone(), |(_, table)| table.to_string())
+                });
                 // 批量出口是一次性动作：跑完就清勾选，避免再点一次空跑
                 self.picked_tables.clear();
+                self.picked_scenes.clear();
                 let mut parts: Vec<String> = Vec::new();
                 if !landed.is_empty() {
                     parts.push(format!(
@@ -253,6 +239,10 @@ impl MockPanel {
                             .collect::<Vec<_>>()
                             .join("；")
                     ));
+                }
+                // 场景落库可能跳过了空场景：把「选了却没落」的原因接在同一条回执后面
+                if let Some(note) = self.scene_skip_note.take() {
+                    parts.push(note);
                 }
                 if failed.is_empty() {
                     self.succeed(parts.join("；"), cx);
@@ -298,18 +288,12 @@ impl MockPanel {
             }
             Err(e) => {
                 let cancelled = e.contains("取消");
-                // 同名表已存在是落库失败的常见情形：刷新清单，引导到「追加到既有表」
-                if !cancelled && matches!(kind, MockJobKind::Persist(_)) && e.contains("已存在")
-                {
-                    self.existing_tables = self.host.existing_tables();
-                }
                 self.outcome = None;
-                self.error = Some(match (kind, cancelled) {
+                self.error = Some(if cancelled {
                     // 用户主动取消：不当错误报，但要提醒临时表可能残留部分行
-                    (_, true) => format!("{e}（临时表可能残留部分行，下次生成会重建）"),
-                    // 追加失败与生成失败区分开：追加还多一层「写入既有表」的语义
-                    (MockJobKind::AppendTo(_), false) => format!("追加失败：{e}"),
-                    (_, false) => e,
+                    format!("{e}（临时表可能残留部分行，下次生成会重建）")
+                } else {
+                    e
                 });
             }
         }
@@ -345,9 +329,8 @@ impl MockPanel {
         let title = match kind {
             MockJobKind::Generate => "Mock 生成",
             MockJobKind::Scenario(_) => "Mock 场景生成",
-            MockJobKind::AppendTo(_) => "Mock 追加",
-            MockJobKind::Persist(_) => "Mock 落库",
-            MockJobKind::PersistAll(_) => "Mock 批量落库",
+            MockJobKind::PersistBatch(items) if items.len() > 1 => "Mock 批量落库",
+            MockJobKind::PersistBatch(_) => "Mock 落库",
             MockJobKind::Export { .. } => "Mock 导出",
             MockJobKind::Scratchpad { .. } => "Mock 存草稿箱",
             MockJobKind::ScratchpadAll { .. } => "Mock 批量存草稿箱",

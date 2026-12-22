@@ -53,9 +53,6 @@ const SQLITE_POOL_SIZE: usize = 4;
 /// 面板一次读多少条（历史按时间倒序，够回看最近几次）。
 pub const HISTORY_LIMIT: u32 = 20;
 
-/// 追加类运行的落点标记（写进 `save_format`，历史行据此显示「→ 表」）。
-pub const SAVE_FORMAT_TABLE: &str = "table";
-
 /// 面板要后台做的一件事（读由 [`list`] / [`run`] 的返回值承担，不单列一条动作）。
 #[derive(Debug, Clone)]
 pub enum HistoryAction {
@@ -90,7 +87,7 @@ pub struct HistorySnapshot {
 /// 一次生成运行的结局。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunOutcome {
-    /// 成功：本次生成行数；追加类的写入耗时在任务里拿不到，故为 `None`。
+    /// 成功：本次生成行数；出口类任务在任务里拿不到耗时，故为 `None`。
     Succeeded { rows: i32, elapsed_ms: Option<i32> },
     /// 失败：给用户看的原因（原样入库，历史行会显示它）。
     Failed { reason: String },
@@ -117,7 +114,7 @@ pub struct SceneRunMark {
 /// 一次生成运行的记录请求（面板在任务收尾时组装）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunRecord {
-    /// 落点：`Some("table")` = 追加进分析库既有表；`None` = 只产内存临时表。
+    /// 落点标记（历史表里的 `save_format` 列；当前没有写入方，留列给将来的出口记录）
     pub save_format: Option<String>,
     pub outcome: RunOutcome,
     /// S5：场景运行的标注；`Some` = 这次运行是场景模板生成（历史行按它标注与重放）。
@@ -132,14 +129,9 @@ impl RunRecord {
     ///
     /// 场景（[`MockJobKind::Scenario`]）也是一次**产数据**的运行：记标注不记列行，
     /// 见 [`SceneRunMark`]。
-    pub fn of(
-        kind: &MockJobKind,
-        result: &Result<MockJobDone, String>,
-        draft: &MockTableConfig,
-    ) -> Option<Self> {
+    pub fn of(kind: &MockJobKind, result: &Result<MockJobDone, String>) -> Option<Self> {
         let (save_format, scene) = match kind {
             MockJobKind::Generate => (None, None),
-            MockJobKind::AppendTo(_) => (Some(SAVE_FORMAT_TABLE.to_string()), None),
             MockJobKind::Scenario(template) => (
                 None,
                 Some(SceneRunMark {
@@ -156,11 +148,6 @@ impl RunRecord {
             Ok(MockJobDone::Generated(info)) => RunOutcome::Succeeded {
                 rows: info.row_count as i32,
                 elapsed_ms: Some(info.elapsed_ms as i32),
-            },
-            // 追加：行数就是本次生成量；耗时落在「写入」阶段，任务不回传
-            Ok(MockJobDone::Appended { .. }) => RunOutcome::Succeeded {
-                rows: kind.rows_total(draft) as i32,
-                elapsed_ms: None,
             },
             // 场景：行数 = 各表生成行数之和；耗时 = 各表生成耗时之和（无独立总耗时）
             Ok(MockJobDone::ScenarioGenerated { tables, .. }) => RunOutcome::Succeeded {
@@ -675,12 +662,12 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        RunOutcome, RunRecord, SAVE_FORMAT_TABLE, config_from_parts, draft_of_detail,
-        generator_parts, task_of_run, time_label,
+        RunOutcome, RunRecord, config_from_parts, draft_of_detail, generator_parts, task_of_run,
+        time_label,
     };
     use crate::mock_view::{
-        MockColumnSpec, MockGenInfo, MockJobDone, MockJobKind, MockPreview, MockRunOptions,
-        MockTableConfig,
+        LandItem, LandMode, MockColumnSpec, MockGenInfo, MockJobDone, MockJobKind, MockPreview,
+        MockRunOptions, MockTableConfig,
     };
     use crate::models::{ColumnDataType, ColumnDef, GeneratorConfig, Locale};
     use crate::persistence::MockGenerationDetail;
@@ -853,7 +840,6 @@ mod tests {
                 template_name: "电商系统".to_string(),
                 tables: vec![gen_info()],
             }),
-            &draft(),
         )
         .expect("场景生成记历史");
         let (task, columns) = task_of_run(&draft(), &record, Utc::now());
@@ -890,9 +876,9 @@ mod tests {
     #[test]
     fn failed_runs_keep_the_reason_and_have_no_rows() {
         let run = RunRecord {
-            save_format: Some(SAVE_FORMAT_TABLE.to_string()),
+            save_format: None,
             outcome: RunOutcome::Failed {
-                reason: "项目分析库已存在表 orders".to_string(),
+                reason: "mock 里已有表 orders：请选择覆盖，或换个表名再落库".to_string(),
             },
             scene: None,
         };
@@ -901,37 +887,18 @@ mod tests {
         assert_eq!(task.status, "failed");
         assert_eq!(
             task.error_message.as_deref(),
-            Some("项目分析库已存在表 orders")
+            Some("mock 里已有表 orders：请选择覆盖，或换个表名再落库")
         );
         assert_eq!(task.generated_rows, None);
         assert_eq!(task.generation_time_ms, None);
-        assert_eq!(task.save_format.as_deref(), Some("table"));
+        // 出口不再区分「存成表 / 存成文件」以外的落法：字段留在历史表里但恒为空
+        assert_eq!(task.save_format, None);
     }
 
     #[test]
     fn only_runs_that_produce_data_are_recorded() {
-        let draft = draft();
         let done = Ok(MockJobDone::Generated(gen_info()));
-        assert!(RunRecord::of(&MockJobKind::Generate, &done, &draft).is_some());
-
-        let appended = Ok(MockJobDone::Appended {
-            table: "orders".to_string(),
-            total_rows: 900,
-        });
-        let record = RunRecord::of(
-            &MockJobKind::AppendTo("orders".to_string()),
-            &appended,
-            &draft,
-        )
-        .expect("追加也是一次生成");
-        assert_eq!(record.save_format.as_deref(), Some(SAVE_FORMAT_TABLE));
-        assert_eq!(
-            record.outcome,
-            RunOutcome::Succeeded {
-                rows: 500,
-                elapsed_ms: None,
-            }
-        );
+        assert!(RunRecord::of(&MockJobKind::Generate, &done).is_some());
 
         // 场景模板也是一次产数据的运行：记标注（scene_id + seed + 场景名），不记列行
         let scenario = Ok(MockJobDone::ScenarioGenerated {
@@ -941,7 +908,6 @@ mod tests {
         let scene_record = RunRecord::of(
             &MockJobKind::Scenario(Box::new(scenario_template())),
             &scenario,
-            &draft,
         )
         .expect("场景生成也是一次运行");
         assert_eq!(scene_record.save_format, None);
@@ -960,7 +926,20 @@ mod tests {
         );
 
         // 出口类不产新配置：记了只是重复上一条
-        assert!(RunRecord::of(&MockJobKind::Persist(gen_info()), &done, &draft).is_none());
+        assert!(
+            RunRecord::of(
+                &MockJobKind::PersistBatch(vec![LandItem {
+                    schema: "mock".to_string(),
+                    info: gen_info(),
+                    mode: LandMode::Create,
+                }]),
+                &Ok(MockJobDone::PersistedAll {
+                    landed: vec![("mock.orders".to_string(), 5)],
+                    failed: Vec::new(),
+                }),
+            )
+            .is_none()
+        );
         assert!(
             RunRecord::of(
                 &MockJobKind::Export {
@@ -971,23 +950,15 @@ mod tests {
                 &Ok(MockJobDone::Exported {
                     message: "已导出".to_string(),
                 }),
-                &draft,
             )
             .is_none()
         );
 
         // 取消的运行没有产出，不该挤掉真记录
-        assert!(
-            RunRecord::of(
-                &MockJobKind::Generate,
-                &Err("生成已取消".to_string()),
-                &draft
-            )
-            .is_none()
-        );
+        assert!(RunRecord::of(&MockJobKind::Generate, &Err("生成已取消".to_string())).is_none());
         // 而失败要记：历史行会把原因展出来
-        let failed = RunRecord::of(&MockJobKind::Generate, &Err("表名非法".to_string()), &draft)
-            .expect("失败也记");
+        let failed =
+            RunRecord::of(&MockJobKind::Generate, &Err("表名非法".to_string())).expect("失败也记");
         assert_eq!(
             failed.outcome,
             RunOutcome::Failed {

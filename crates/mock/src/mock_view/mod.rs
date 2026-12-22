@@ -8,10 +8,12 @@
 //! | 出口 | 语义 |
 //! | --- | --- |
 //! | 打开这张表（右 Dock 清单点一行） | 中央「Mock · {表}」tab：列（表配置可编辑 / 结果只读）+ 预览表格 |
-//! | 持久化为项目分析库表 | 在**项目**分析库（`{项目}/.RSmeta/analytics.duckdb`）**新建**表（已存在则报错，引导改用「追加」） |
-//! | 追加到既有表 | **显式**选择既有表；主键自增起点接续表内行数 |
+//! | 落库（单表 / 工作集多选） | 写进**项目**分析库（`{项目}/.RSmeta/analytics.duckdb`）的 **`mock` schema**，名字与 mock 里写的表名逐字一致；撞名时弹框由用户选「覆盖」或自填新表名 |
+//! | 落库（场景多选） | 每个场景进**自己的** schema（场景名 = schema 名，一对一）；撞名规则同上 |
 //! | 保存到草稿箱 | `{项目}/scratchpad/mock/{表名}.{ext}`（与表名逐字一致，不加前后缀；同名已存在则 `{表名} (2).{ext}` 递增；只读项目禁写；必须落在草稿箱扫描的 scratchpad 树下） |
 //! | 另存为 | CSV / Parquet / Xlsx / SQL INSERT 文件（调用方在系统对话框选路径） |
+//!
+//! **落库不做数据追加**：同一张表再生成一遍是另一份数据，不是接着往上写；合表请落库后自己 SQL。
 //!
 //! **生成不写库**：`generate` 只产临时表 + 预览（内存 DuckDB），一切落库与落盘都由出口按钮触发。
 //! 这是与 v1 语义对齐的关键——「生成」不是「写入」。
@@ -111,13 +113,13 @@ mod tests;
 
 // ---- 对外 re-export（workbench 等 crate 经 `mock::mock_view::*` 引用，保持原顶层 API） ----
 pub use contract::{
-    AppendTargetStatus, MockColumnSpec, MockGenInfo, MockHost, MockPreview, MockRunOptions,
-    MockTableConfig, PreviewSort, SchemaRequest, SchemaSource, flatten_preview,
+    MockColumnSpec, MockGenInfo, MockHost, MockPreview, MockRunOptions, MockTableConfig,
+    PreviewSort, SchemaRequest, SchemaSource, flatten_preview,
 };
 pub use detail::{DetailTarget, MockDetailView, focus_detail_tab, status_chip_text};
 pub use job::{
-    MockJobDone, MockJobKind, MockJobPhase, MockJobProgress, MockJobState, MockJobStatus,
-    RowProgress, row_progress_of,
+    LandItem, LandMode, MockJobDone, MockJobKind, MockJobPhase, MockJobProgress, MockJobState,
+    MockJobStatus, RowProgress, row_progress_of,
 };
 pub use panel::MockPanel;
 // 进度条原语（状态栏在宿主 crate，要用它画那一条迷你条）
@@ -139,7 +141,7 @@ pub(crate) use pure::{
 pub(crate) use style::{
     ActionKind, TOOLTIP_DELAY, button, card_divider, card_note, card_title, confidence_tag,
     danger_icon_button,
-    data_type_tag, dropdown_button, error_line, hint_line, icon_button, info_hint_icon, info_line,
+    data_type_tag, dropdown_button, error_line, hint_line, icon_button, info_hint_icon,
     kv, row_card, row_card_interactive, row_card_selected, section, success_line, surface,
     text_hint, warning_line,
 };

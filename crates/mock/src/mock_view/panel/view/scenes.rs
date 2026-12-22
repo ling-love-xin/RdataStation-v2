@@ -1,7 +1,9 @@
 //! 右栏第三区：场景集——所有场景（默认 + 用户建的分组）。
 //!
 //! 场景是容器（类比 schema）：只持有「引用哪些表」，删它不动表。
-//! 勾选 = 过滤工作集（多选 = 并集），行尾三件事：改名（✎）/ 删容器（✕）/ 集合出口（⤓）。
+//! 勾选 = 过滤工作集（多选 = 并集），行尾两件事：编辑（✎ 改名 + 增删表）/ 删容器（✕）。
+//!
+//! 场景名**就是**落库时的 schema 名（一对一），所以场景名不允许空、不允许重名。
 
 use shared::i18n::tr;
 use super::*;
@@ -168,10 +170,11 @@ impl MockPanel {
         body
     }
 
-    /// 场景集底部的集合条（勾了场景才有）：把勾中的场景合成一次生成。
+    /// 场景集底部的集合条（勾了场景才有）：把勾中的场景合成一次生成，或整批落库。
     ///
-    /// 场景之间同名的表只生成一次（`scene_template_of` 去重）；入口只留「生成」——
-    /// 落库 / 草稿箱是表级出口的事，场景只是容器，不该替里面的表决定落到哪。
+    /// - 生成：场景之间同名的表只生成一次（`scene_template_of` 去重）；
+    /// - 落库：每个场景进**以场景名命名的 schema**，再在里头建它自己的表
+    ///   （场景名 = schema 名，一对一，所以这里不需要再问落到哪）。
     fn render_scene_batch_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let scenes = self.picked_scenes.len();
@@ -179,7 +182,19 @@ impl MockPanel {
             .scene_template_of(&self.picked_scenes)
             .map(|template| template.tables.len())
             .unwrap_or(0);
+        // 落库只看「已生成」的那些：没有结果就没东西可建表
+        let landed = self
+            .picked_scenes
+            .iter()
+            .filter_map(|id| self.scene(*id))
+            .flat_map(|scene| scene.tables.iter())
+            .filter(|id| self.table(**id).map(|t| t.run.is_some()).unwrap_or(false))
+            .count();
         let running = self.is_running();
+        let can_land = landed > 0
+            && !self.host.read_only()
+            && self.host.project_root().is_some()
+            && !running;
         let entity = cx.entity();
 
         div()
@@ -195,16 +210,30 @@ impl MockPanel {
             .rounded(theme.radius)
             .child(card_note(
                 &theme,
-                format!("已选 {scenes} 个场景 · 共 {tables} 张表"),
+                format!("已选 {scenes} 个场景 · 共 {tables} 张表 · 已生成 {landed} 张"),
             ))
             .child(div().flex_1())
-            .child(
+            .child({
+                let entity = entity.clone();
                 button("mock-scene-generate", tr("生成"), ActionKind::Main)
                     .disabled(running || tables == 0)
                     .on_click(move |_, _, app| {
                         let entity = entity.clone();
                         entity.update(app, |panel, cx| panel.generate_picked_scenes(cx));
-                    }),
-            )
+                    })
+            })
+            .child({
+                let entity = entity.clone();
+                button("mock-scene-persist", tr("落库"), ActionKind::Soft)
+                    .disabled(!can_land)
+                    .on_click(move |_, window, app| {
+                        let entity = entity.clone();
+                        entity.update(app, |panel, cx| {
+                            if let Some(pick) = panel.persist_picked_scenes(cx) {
+                                panel.open_land_dialog(pick, window, cx);
+                            }
+                        });
+                    })
+            })
     }
 }

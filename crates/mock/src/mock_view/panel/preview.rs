@@ -3,17 +3,13 @@
 use super::*;
 
 impl MockPanel {
-    /// 重新加载「可导入结构的连接」与「分析库既有表」（打开面板 / 切换项目 / 下拉刷新）。
+    /// 重新加载「可导入结构的连接」（打开面板 / 切换项目 / 下拉刷新）。
     pub fn refresh_sources(&mut self, cx: &mut Context<Self>) {
         self.sources = self.host.schema_sources();
-        self.existing_tables = self.host.existing_tables();
         cx.notify();
     }
 
     /// 只重读「导入结构」的连接候选（打开导入对话框前 / 连接清册变化时）。
-    /// 与 [`MockPanel::refresh_sources`] 分开的原因：连接候选从内存里的连接清册派生，
-    /// 一次遍历就够，可以跟着连接的新建 / 编辑随时刷；而「既有分析表」那一份要开
-    /// 项目分析库文件（真 I/O），只留给面板打开与切项目那一拍。
     pub fn refresh_connection_sources(&mut self, cx: &mut Context<Self>) {
         self.sources = self.host.schema_sources();
         cx.notify();

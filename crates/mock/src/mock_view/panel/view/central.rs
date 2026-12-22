@@ -7,7 +7,7 @@
 //! 四段与这里的对应：
 //! - 段 ① 表名 + 段 ② 表级参数 → [`MockPanel::render_identity`]
 //! - 段 ③ 列构造的工具条 → [`MockPanel::render_column_tools`]
-//! - 段 ⑤ 出口栏（生成 / 落库 / 追加 / 导出 / 草稿箱）→ [`MockPanel::render_sink_bar`]
+//! - 段 ⑤ 出口栏（生成 / 落库 / 导出 / 草稿箱）→ [`MockPanel::render_sink_bar`]
 //!
 //! 段 ④（列清单本体）与段 ⑥（数据预览表）分别在 `detail/fields.rs`、`detail/render.rs`。
 
@@ -277,7 +277,7 @@ impl MockPanel {
         bar
     }
 
-    /// 段 ⑤：出口栏——生成 + 落库 / 追加 / 导出 / 草稿箱 + 一行状态。
+    /// 段 ⑤：出口栏——生成 + 落库 / 导出 / 草稿箱 + 一行状态。
     ///
     /// 生成是**本表唯一的主操作**（主色），三个出口读的是同一次生成的结果；
     /// 未生成时出口一律禁用（点击再报错是噪声）。
@@ -293,7 +293,9 @@ impl MockPanel {
         let cancel = self.cancel_requested();
         let has_run = self.config_for(id).columns.len() > 0
             && self.table(id).map(|t| t.run.is_some()).unwrap_or(false);
+        // 落库 / 草稿箱要写进项目；导出选的是任意路径，不依赖项目
         let sinks_ready = has_run && !self.host.read_only() && self.host.project_root().is_some();
+        let can_export = has_run && !self.host.read_only();
 
         let panel = cx.entity();
         let mut bar = div().h_flex().items_center().gap_2().w_full().px_2().py_1();
@@ -319,7 +321,7 @@ impl MockPanel {
             }),
         );
 
-        // 落库：在项目分析库里按「场景 → schema」建表（新表）
+        // 落库：进分析库（工作集表 → `mock` schema；名字与这里写的表名逐字一致，撞名再问）
         let persist_panel = panel.clone();
         bar = bar.child(
             button(
@@ -328,38 +330,21 @@ impl MockPanel {
                 ActionKind::Soft,
             )
             .disabled(!sinks_ready || running)
-            .on_click(move |_, _window, app| {
+            .on_click(move |_, window, app| {
                 persist_panel.update(app, |panel, cx| {
                     panel.focus_config(id);
-                    panel.persist_table(cx);
+                    if let Some(pick) = panel.persist_table(cx) {
+                        panel.open_land_dialog(pick, window, cx);
+                    }
                 });
             }),
         );
 
-        // 追加：落到分析库既有表（先看目标表现状再确认）
-        let append_panel = panel.clone();
-        let append_name = self.config_for(id).table_name.clone();
-        bar = bar.child(
-            button(
-                format!("mock-append-{id}-{tab_key}"),
-                tr("追加"),
-                ActionKind::Soft,
-            )
-            .disabled(!sinks_ready || running)
-            .on_click(move |_, window, app| {
-                let table = append_name.clone();
-                append_panel.update(app, |panel, cx| {
-                    panel.focus_config(id);
-                    panel.open_append_dialog(table, window, cx);
-                });
-            }),
-        );
-
-        // 导出 / 草稿箱：同一份结果的两条文件出口（导出问路径，草稿箱直接落 `{项目}/mock/`）
+        // 导出 / 草稿箱：同一份结果的两条文件出口（导出问路径，草稿箱直接落 `{项目}/scratchpad/mock/`）
         let scratch_panel = panel.clone();
         bar = bar.child(
             dropdown_button(format!("mock-export-{id}-{tab_key}"), tr("导出"))
-                .disabled(!sinks_ready || running)
+                .disabled(!can_export || running)
                 .dropdown_menu(move |menu, _window, _cx| {
                     let mut menu = menu;
                     for (label, format) in FILE_FORMATS {

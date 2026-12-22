@@ -284,11 +284,6 @@ pub fn warning_line(theme: &Theme, text: impl Into<SharedString>) -> Div {
     line(theme.colors.warning, text)
 }
 
-/// 预告行（info 色）：接下来**会发生什么**（例如自增起点从 MAX + 1 接续）。
-pub fn info_line(theme: &Theme, text: impl Into<SharedString>) -> Div {
-    line(theme.colors.info, text)
-}
-
 /// 结果行（success 色）：刚刚**做成了什么**（出口反馈：落库 / 另存为 / 草稿箱）。
 pub fn success_line(theme: &Theme, text: impl Into<SharedString>) -> Div {
     line(theme.colors.success, text)
@@ -320,7 +315,7 @@ pub fn card_note(theme: &Theme, text: impl Into<SharedString>) -> Div {
 /// | 语义 | 形态 | 出现位置 |
 /// | --- | --- | --- |
 /// | [`ActionKind::Main`] | Primary（填色） | 每个容器**最多一个**（生成 / 落库 / 加列 / 对话框确定） |
-/// | [`ActionKind::Soft`] | Secondary（描边） | 容器里真正会点、需要看见的（重试 / 取消 / 追加 / 导出） |
+/// | [`ActionKind::Soft`] | Secondary（描边） | 容器里真正会点、需要看见的（重试 / 取消 / 落库 / 导出） |
 /// | [`ActionKind::Quiet`] | Ghost（无框） | 行内微操作与下拉触发器（不需要容器级的存在感） |
 ///
 /// **Quiet 不是「更弱的 Soft」**，是另一种东西：Soft 是「这里有个按钮等你点」，

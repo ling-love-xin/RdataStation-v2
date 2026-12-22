@@ -22,7 +22,7 @@ use gpui_kit::{
 };
 
 use super::{
-    AppendTargetStatus, DetailTarget, HistoryReply, JobRowScope, MockColumnSpec, MockDetailView,
+    DetailTarget, HistoryReply, JobRowScope, LandItem, LandMode, MockColumnSpec, MockDetailView,
     MockGenInfo, MockHost, MockJobDone, MockJobKind, MockJobPhase, MockJobProgress, MockJobState,
     MockPanel, MockPreview, MockRunOptions, MockTableConfig, RowProgress,
     ScenarioRelation, SchemaRequest, SchemaSource, TableStatus, builtin_presets, eta_from_unit_ms,
@@ -517,10 +517,10 @@ struct Recorder {
     started: RefCell<Vec<MockJobKind>>,
     /// 取消请求次数
     cancels: Cell<usize>,
-    /// (目标表, 行数, 种子, 追加目标)
-    generated: RefCell<Vec<(String, u32, Option<u32>, Option<String>)>>,
+    /// (目标表, 行数, 种子)
+    generated: RefCell<Vec<(String, u32, Option<u32>)>>,
+    /// 落库成功的 `schema.表名`
     persisted: RefCell<Vec<String>>,
-    appended: RefCell<Vec<String>>,
     /// 提交过的场景模板 id
     scenarios: RefCell<Vec<String>>,
     /// 每次场景任务提交时，工作副本里的关系（`子表.列→父表.列`）
@@ -590,35 +590,40 @@ impl TestHost {
         }
     }
 
-    /// 出口：新建表（同名已存在 → 报错，与真实装配层同一语义）。
+    /// 出口：落库（与真实装配层同一语义：`Create` 撞名报错、`Replace` 整表覆盖）。
     ///
-    /// 目标表名取 `info.table_name`（**不是表配置**）：与 `mock_generator::persist_table_at`
+    /// 目标表名取 `item.info.table_name`（**不是表配置**）：与 `mock_generator::persist_table_at`
     /// 同一口径——场景模板的多张表因此能各自落到自己的表名下。
-    fn persist(&self, info: &MockGenInfo) -> Result<MockJobDone, String> {
-        self.rec
-            .persisted
-            .borrow_mut()
-            .push(info.table_name.clone());
-        self.rec
-            .sink_temps
-            .borrow_mut()
-            .push(info.temp_table_name.clone());
-        if self
-            .rec
-            .tables
-            .borrow()
-            .iter()
-            .any(|t| t == &info.table_name)
-        {
-            return Err(format!(
-                "项目分析库已存在表 {}：请改用「追加到既有表」",
-                info.table_name
-            ));
+    fn persist(&self, items: &[LandItem]) -> MockJobDone {
+        let mut landed = Vec::new();
+        let mut failed = Vec::new();
+        for item in items {
+            let key = format!("{}.{}", item.schema, item.info.table_name);
+            self.rec
+                .sink_temps
+                .borrow_mut()
+                .push(item.info.temp_table_name.clone());
+            let clash = self
+                .rec
+                .tables
+                .borrow()
+                .iter()
+                .any(|t| t == &item.info.table_name);
+            match item.mode {
+                LandMode::Create if clash => failed.push((
+                    key,
+                    format!(
+                        "{} 里已有表 {}：请选择覆盖，或换个表名再落库",
+                        item.schema, item.info.table_name
+                    ),
+                )),
+                _ => {
+                    self.rec.persisted.borrow_mut().push(key.clone());
+                    landed.push((key, 5));
+                }
+            }
         }
-        Ok(MockJobDone::Persisted {
-            table: info.table_name.clone(),
-            rows: 5,
-        })
+        MockJobDone::PersistedAll { landed, failed }
     }
 }
 
@@ -634,57 +639,10 @@ impl MockHost for TestHost {
                     draft.table_name.clone(),
                     draft.options.rows,
                     draft.options.seed,
-                    None,
                 ));
                 Ok(MockJobDone::Generated(self.gen_info(draft)))
             }
-            MockJobKind::AppendTo(table) => {
-                self.rec.generated.borrow_mut().push((
-                    draft.table_name.clone(),
-                    draft.options.rows,
-                    draft.options.seed,
-                    Some(table.clone()),
-                ));
-                self.rec.appended.borrow_mut().push(table.clone());
-                Ok(MockJobDone::Appended {
-                    table: table.clone(),
-                    total_rows: 100 + draft.options.rows as i64,
-                })
-            }
-            MockJobKind::Persist(info) => self.persist(info),
-            MockJobKind::PersistAll(infos) => {
-                // 假宿主逐张走「新建」语义：已存在的报错，其余成功（与真实装配层同一口径）
-                let mut landed = Vec::new();
-                let mut failed = Vec::new();
-                for info in infos {
-                    self.rec
-                        .persisted
-                        .borrow_mut()
-                        .push(info.table_name.clone());
-                    self.rec
-                        .sink_temps
-                        .borrow_mut()
-                        .push(info.temp_table_name.clone());
-                    if self
-                        .rec
-                        .tables
-                        .borrow()
-                        .iter()
-                        .any(|t| t == &info.table_name)
-                    {
-                        failed.push((
-                            info.table_name.clone(),
-                            format!(
-                                "项目分析库已存在表 {}：请改用「追加到既有表」",
-                                info.table_name
-                            ),
-                        ));
-                    } else {
-                        landed.push((info.table_name.clone(), 5));
-                    }
-                }
-                Ok(MockJobDone::PersistedAll { landed, failed })
-            }
+            MockJobKind::PersistBatch(items) => Ok(self.persist(items)),
             MockJobKind::Scenario(template) => {
                 self.rec.scenarios.borrow_mut().push(template.id.clone());
                 // 假宿主按**工作副本里的表**回结果（不是写死的三张）：
@@ -803,17 +761,13 @@ impl MockHost for TestHost {
         *self.rec.job_result.borrow_mut() = Some(Err("生成已取消".to_string()));
     }
 
-    fn existing_tables(&self) -> Vec<String> {
-        self.rec.tables.borrow().clone()
-    }
-
-    fn append_target_status(
-        &self,
-        _table: &str,
-        _pk_hint: Option<&str>,
-    ) -> Option<AppendTargetStatus> {
-        // 测试桩不读真实库：追加对话框的「现状」在窗口测试里不校验
-        None
+    fn conflicting_tables(&self, _schema: &str, names: &[String]) -> Vec<String> {
+        let existing = self.rec.tables.borrow();
+        names
+            .iter()
+            .filter(|name| existing.iter().any(|table| table == *name))
+            .cloned()
+            .collect()
     }
 
     fn schema_sources(&self) -> Vec<SchemaSource> {
@@ -893,7 +847,7 @@ fn test_host(rec: &Rc<Recorder>) -> Rc<dyn MockHost> {
     Rc::new(TestHost { rec: rec.clone() })
 }
 
-/// 记录宿主（默认：两个连接、一张既有表）。
+/// 记录宿主（默认：两个连接、一张既有表；**未打开项目**）。
 fn recorder() -> Rc<Recorder> {
     let rec = Rc::new(Recorder::default());
     *rec.sources.borrow_mut() = vec![
@@ -911,6 +865,13 @@ fn recorder() -> Rc<Recorder> {
         },
     ];
     *rec.tables.borrow_mut() = vec!["orders".to_string()];
+    rec
+}
+
+/// 同上，但**已打开项目**：落库这类项目级出口的用例要有它（分析库挂在项目下）。
+fn recorder_in_project() -> Rc<Recorder> {
+    let rec = recorder();
+    *rec.project_root.borrow_mut() = Some(std::path::PathBuf::from("/proj/mock"));
     rec
 }
 
@@ -1094,7 +1055,7 @@ fn move_and_duplicate_columns_preserve_config(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn refresh_sources_loads_connections_and_tables(cx: &mut TestAppContext) {
+fn refresh_sources_loads_connections(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let rec = recorder();
     let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
@@ -1102,7 +1063,6 @@ fn refresh_sources_loads_connections_and_tables(cx: &mut TestAppContext) {
     panel.update(cx, |panel, cx| panel.refresh_sources(cx));
     panel.update(cx, |panel, _cx| {
         assert_eq!(panel.sources().len(), 2);
-        assert_eq!(panel.existing_tables(), ["orders".to_string()]);
     });
 }
 
@@ -1136,39 +1096,10 @@ fn preset_column_adds_with_deduplicated_names(cx: &mut TestAppContext) {
     });
 }
 
-/// 连接清册变了只刷「导入结构」候选：既有表清单要开项目分析库（真 I/O），
-/// 不能跟着连接保存这种高频动作一起重读（它是面板打开 / 切项目那一拍的事）。
-#[gpui_kit::test]
-fn refreshing_only_connections_keeps_the_existing_table_list(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let rec = recorder();
-    let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
-
-    panel.update(cx, |panel, cx| panel.refresh_sources(cx));
-    // 面板已摆着：连接清册与既有表各自又变了
-    rec.sources.borrow_mut().push(SchemaSource {
-        conn_id: "P_new".to_string(),
-        label: "新连接".to_string(),
-        catalog: String::new(),
-        schema: String::new(),
-    });
-    rec.tables.borrow_mut().push("events".to_string());
-
-    panel.update(cx, |panel, cx| panel.refresh_connection_sources(cx));
-    panel.update(cx, |panel, _cx| {
-        assert_eq!(panel.sources().len(), 3, "连接候选按新清册重读");
-        assert_eq!(
-            panel.existing_tables(),
-            ["orders".to_string()],
-            "既有表清单保持原样：它只有面板打开 / 切项目才重读"
-        );
-    });
-}
-
 /// 切项目（`forget_generated`）要把**当前项目的派生清单**一并清掉：
 ///
-/// 「追加到既有表」的候选、连接清单都按项目作用域变——上一项目的表名摆在新项目下，
-/// 点下去只会得到「项目分析库没有表 X」，而用户完全不知道为什么。
+/// 连接清单按项目作用域变——上一项目的连接摆在新项目下，点下去只会得到「连不上」，
+/// 而用户完全不知道为什么。
 #[gpui_kit::test]
 fn forgetting_generated_clears_project_scoped_lists(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
@@ -1177,16 +1108,11 @@ fn forgetting_generated_clears_project_scoped_lists(cx: &mut TestAppContext) {
 
     panel.update(cx, |panel, cx| panel.refresh_sources(cx));
     panel.update(cx, |panel, _cx| {
-        assert_eq!(panel.existing_tables(), ["orders".to_string()]);
         assert_eq!(panel.sources().len(), 2);
     });
 
     panel.update(cx, |panel, cx| panel.forget_generated(2, cx));
     panel.update(cx, |panel, _cx| {
-        assert!(
-            panel.existing_tables().is_empty(),
-            "旧项目的既有表清单不该留在新项目下"
-        );
         assert!(panel.sources().is_empty(), "连接清单随项目作用域变");
         assert!(
             panel.outcome().is_some_and(|o| o.contains("已切换项目")),
@@ -1233,11 +1159,9 @@ fn generate_produces_preview_without_touching_sinks(cx: &mut TestAppContext) {
     assert_eq!(generated[0].0, "mock_data");
     assert_eq!(generated[0].1, 1000, "默认行数");
     assert_eq!(generated[0].2, None, "默认随机种子");
-    assert_eq!(generated[0].3, None, "生成不带追加目标");
     assert_eq!(rec.started.borrow().len(), 1, "只应提交一个后台任务");
     // 关键语义：生成不落库、不落盘
     assert!(rec.persisted.borrow().is_empty(), "生成不应建表");
-    assert!(rec.appended.borrow().is_empty(), "生成不应追加");
     assert!(rec.scratchpads.borrow().is_empty(), "生成不应写文件");
     assert!(rec.notifies.get() >= 1, "生成成功后应通知宿主");
 }
@@ -2352,9 +2276,9 @@ fn generate_rejects_invalid_rows_input(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn persist_creates_table_then_reports_existing(cx: &mut TestAppContext) {
+fn persist_lands_into_mock_schema_and_asks_on_conflict(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let rec = recorder();
+    let rec = recorder_in_project();
     let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
 
     panel.update(cx, |panel, cx| {
@@ -2372,67 +2296,33 @@ fn persist_creates_table_then_reports_existing(cx: &mut TestAppContext) {
     // 生成后落库 → 新建表（任务制：等结果回填）
     panel.update(cx, |panel, cx| panel.run_generate(cx));
     poll_job(cx, &panel);
-    panel.update(cx, |panel, cx| panel.persist_table(cx));
+    panel.update(cx, |panel, cx| {
+        assert!(
+            panel.persist_table(cx).is_none(),
+            "库里没有同名表：直接提交任务，不该弹撞名框"
+        );
+    });
     poll_job(cx, &panel);
     panel.update(cx, |panel, _cx| {
         assert!(
             panel
                 .outcome()
-                .is_some_and(|o| o.contains("已在项目分析库新建表 mock_data")),
+                .is_some_and(|o| o.contains("已落库 1 张：mock.mock_data")),
             "{:?}",
             panel.outcome()
         );
         assert_eq!(panel.landed(), Some("mock_data"));
     });
 
-    // 同名已存在 → 报错并引导「追加」
+    // 同名已存在 → 不替用户决定：交出撞名现场（覆盖 / 改名由对话框裁决）
     *rec.tables.borrow_mut() = vec!["mock_data".to_string()];
-    panel.update(cx, |panel, cx| panel.persist_table(cx));
-    poll_job(cx, &panel);
-    panel.update(cx, |panel, _cx| {
-        assert!(
-            panel.error().is_some_and(|e| e.contains("已存在")),
-            "{:?}",
-            panel.error()
-        );
-        assert_eq!(panel.existing_tables(), ["mock_data".to_string()]);
-    });
-}
-
-#[gpui_kit::test]
-fn append_regenerates_with_target_and_reports_totals(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let rec = recorder();
-    let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
-
     panel.update(cx, |panel, cx| {
-        panel.add_column("id".to_string(), ColumnDataType::Integer, cx);
-        panel.append_table("orders".to_string(), cx);
+        let pick = panel.persist_table(cx).expect("同名已存在：应交出撞名现场");
+        assert_eq!(pick.conflicts.len(), 1);
+        assert_eq!(pick.conflicts[0].schema, "mock", "工作集落库固定进 mock schema");
+        assert_eq!(pick.conflicts[0].original, "mock_data");
+        assert_eq!(pick.items[0].schema, "mock");
     });
-    // 追加是「生成 + 写入」一次任务：提交后同样不阻塞 UI
-    panel.update(cx, |panel, _cx| {
-        assert!(panel.is_running(), "追加也走后台任务");
-    });
-    poll_job(cx, &panel);
-
-    panel.update(cx, |panel, _cx| {
-        assert!(
-            panel
-                .outcome()
-                .is_some_and(|o| o.contains("已追加到 orders（表内共 1,100 行）")),
-            "{:?}",
-            panel.outcome()
-        );
-        assert_eq!(panel.landed(), Some("orders"));
-    });
-    let generated = rec.generated.borrow();
-    assert_eq!(generated.len(), 1);
-    assert_eq!(
-        generated[0].3.as_deref(),
-        Some("orders"),
-        "追加必须先按目标表重算自增起点"
-    );
-    assert_eq!(rec.appended.borrow().as_slice(), ["orders".to_string()]);
 }
 
 #[gpui_kit::test]
@@ -2452,11 +2342,12 @@ fn read_only_blocks_sinks_but_allows_generate(cx: &mut TestAppContext) {
         assert!(panel.gen_info().is_some(), "只读项目仍可生成预览");
     });
 
-    panel.update(cx, |panel, cx| panel.persist_table(cx));
+    panel.update(cx, |panel, cx| {
+        assert!(panel.persist_table(cx).is_none(), "只读：不弹框也不提交");
+    });
     panel.update(cx, |panel, _cx| {
         assert_eq!(panel.error(), Some("只读模式：不允许写入项目分析库"));
     });
-    panel.update(cx, |panel, cx| panel.append_table("orders".to_string(), cx));
     panel.update(cx, |panel, cx| {
         panel.save_scratchpad(&MockExportFormat::Csv, cx)
     });
@@ -2465,7 +2356,6 @@ fn read_only_blocks_sinks_but_allows_generate(cx: &mut TestAppContext) {
     });
 
     assert!(rec.persisted.borrow().is_empty(), "只读不应建表");
-    assert!(rec.appended.borrow().is_empty(), "只读不应追加");
     assert!(rec.scratchpads.borrow().is_empty(), "只读不应写草稿箱");
     assert!(rec.exported.borrow().is_empty(), "只读不应写文件");
     assert_eq!(rec.started.borrow().len(), 1, "只读只应提交生成任务");
@@ -3267,7 +3157,7 @@ fn second_start_while_running_is_rejected(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn persist_job_runs_in_background_and_keeps_preview(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let rec = recorder();
+    let rec = recorder_in_project();
     let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
 
     panel.update(cx, |panel, cx| {
@@ -3290,7 +3180,7 @@ fn persist_job_runs_in_background_and_keeps_preview(cx: &mut TestAppContext) {
         assert!(
             panel
                 .outcome()
-                .is_some_and(|o| o.contains("写入项目分析库中")),
+                .is_some_and(|o| o.contains("写入 mock 中")),
             "{:?}",
             panel.outcome()
         );
@@ -3307,7 +3197,7 @@ fn persist_job_runs_in_background_and_keeps_preview(cx: &mut TestAppContext) {
         assert!(
             panel
                 .outcome()
-                .is_some_and(|o| o.contains("已在项目分析库新建表 mock_data（5 行）")),
+                .is_some_and(|o| o.contains("已落库 1 张：mock.mock_data")),
             "{:?}",
             panel.outcome()
         );
@@ -3316,7 +3206,6 @@ fn persist_job_runs_in_background_and_keeps_preview(cx: &mut TestAppContext) {
             panel.gen_info().is_some(),
             "出口只读临时表，预览不能一并作废（否则没法接着导出）"
         );
-        assert_eq!(panel.existing_tables(), rec.tables.borrow().as_slice());
     });
     assert_eq!(
         rec.sink_temps.borrow().as_slice(),
@@ -3389,11 +3278,41 @@ fn export_jobs_run_in_background(cx: &mut TestAppContext) {
     );
 }
 
-/// 出口失败（同名表已存在）：错误原文直出、刷新既有表清单、且预览仍保留（可改用「追加」）。
+/// 出口失败（任务提交被拒 / 装配层报错）：错误原文直出，预览仍保留（可重试）。
 #[gpui_kit::test]
 fn sink_failure_keeps_preview(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let rec = recorder();
+    let rec = recorder_in_project();
+    let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
+
+    panel.update(cx, |panel, cx| {
+        panel.add_column("id".to_string(), ColumnDataType::Integer, cx);
+    });
+    draw(cx);
+    panel.update(cx, |panel, cx| panel.run_generate(cx));
+    poll_job(cx, &panel);
+
+    *rec.start_error.borrow_mut() = Some("项目分析库被占用：请稍后重试".to_string());
+    panel.update(cx, |panel, cx| {
+        assert!(
+            panel.persist_table(cx).is_none(),
+            "探测到没有同名表才会走到提交这一拍"
+        );
+    });
+
+    panel.update(cx, |panel, _cx| {
+        assert!(!panel.is_running());
+        assert_eq!(panel.error(), Some("项目分析库被占用：请稍后重试"));
+        assert!(panel.outcome().is_none());
+        assert!(panel.gen_info().is_some(), "失败后预览仍可用来重试");
+    });
+}
+
+/// 撞名走「覆盖」：对话框确定后按原名整表重建，回执里带 `schema.表名`。
+#[gpui_kit::test]
+fn land_conflict_replace_rebuilds_the_existing_table(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let rec = recorder_in_project();
     let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
 
     panel.update(cx, |panel, cx| {
@@ -3404,20 +3323,61 @@ fn sink_failure_keeps_preview(cx: &mut TestAppContext) {
     poll_job(cx, &panel);
 
     *rec.tables.borrow_mut() = vec!["mock_data".to_string()];
-    panel.update(cx, |panel, cx| panel.persist_table(cx));
+    panel.update(cx, |panel, cx| {
+        let pick = panel.persist_table(cx).expect("同名：交出现场");
+        *panel.land_pick.borrow_mut() = Some(pick);
+    });
+    panel.update(cx, |panel, cx| {
+        // 用户选了「覆盖」
+        if let Some(land) = panel.land_pick.borrow().as_ref() {
+            land.replace.borrow_mut()[0] = true;
+        }
+        assert!(panel.confirm_land(cx), "覆盖不需要再填名字，应直接提交");
+    });
     poll_job(cx, &panel);
 
     panel.update(cx, |panel, _cx| {
-        assert!(!panel.is_running());
         assert!(
-            panel.error().is_some_and(|e| e.contains("已存在")),
+            panel
+                .outcome()
+                .is_some_and(|o| o.contains("已落库 1 张：mock.mock_data")),
             "{:?}",
-            panel.error()
+            panel.outcome()
         );
-        assert!(panel.outcome().is_none());
-        assert!(panel.gen_info().is_some(), "失败后预览仍可用来重试 / 追加");
-        assert_eq!(panel.existing_tables(), ["mock_data".to_string()]);
+        assert_eq!(panel.landed(), Some("mock_data"), "对外只报裸表名");
+        assert_eq!(panel.error(), None);
     });
+}
+
+/// 撞名走「改名」：输入框为空时挡下并留在对话框（不许空名落库）。
+#[gpui_kit::test]
+fn land_conflict_rename_rejects_an_empty_name(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let rec = recorder_in_project();
+    let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
+
+    panel.update(cx, |panel, cx| {
+        panel.add_column("id".to_string(), ColumnDataType::Integer, cx);
+    });
+    draw(cx);
+    panel.update(cx, |panel, cx| panel.run_generate(cx));
+    poll_job(cx, &panel);
+
+    *rec.tables.borrow_mut() = vec!["mock_data".to_string()];
+    panel.update(cx, |panel, cx| {
+        let pick = panel.persist_table(cx).expect("同名：交出现场");
+        *panel.land_pick.borrow_mut() = Some(pick);
+    });
+    panel.update(cx, |panel, cx| {
+        assert!(!panel.confirm_land(cx), "空名不许提交");
+        let land = panel.land_pick.borrow();
+        let reason = land
+            .as_ref()
+            .and_then(|land| land.error.borrow().clone())
+            .expect("对话框要显示被挡下的原因");
+        assert!(reason.contains("mock_data"), "{reason}");
+    });
+    assert!(rec.persisted.borrow().is_empty(), "被挡下时不该提交任务");
 }
 
 /// 没有生成结果时点出口：拒绝提交任务（不占后台线程）。
@@ -4234,7 +4194,7 @@ fn selecting_a_table_switches_what_the_panel_shows(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn exits_apply_to_the_selected_table(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let rec = recorder();
+    let rec = recorder_in_project();
     let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
 
     let (items, users) = panel.update(cx, |panel, cx| {
@@ -4256,7 +4216,11 @@ fn exits_apply_to_the_selected_table(cx: &mut TestAppContext) {
     });
     poll_job(cx, &panel);
     panel.update(cx, |panel, _cx| {
-        assert_eq!(rec.persisted.borrow().as_slice(), ["items".to_string()]);
+        assert_eq!(
+            rec.persisted.borrow().as_slice(),
+            ["mock.items".to_string()],
+            "单表落库固定进 mock schema"
+        );
         assert_eq!(
             rec.sink_temps.borrow().as_slice(),
             ["temp_mock_items".to_string()]
@@ -4448,7 +4412,7 @@ fn applying_a_scenario_template_does_not_generate(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_workset_keeps_status_and_progress_in_one_place(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let rec = recorder();
+    let rec = recorder_in_project();
     let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
 
     // 空闲：没有进度行；首帧那张空表还没生成
@@ -4609,7 +4573,7 @@ fn scenario_runs_are_not_recorded_in_history(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn landing_picked_tables_in_one_go(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let rec = recorder();
+    let rec = recorder_in_project();
     // 默认录制器里已有一张 `orders`（供「同名已存在」用例）；这条要验全新落库
     *rec.tables.borrow_mut() = Vec::new();
     let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
@@ -4640,11 +4604,11 @@ fn landing_picked_tables_in_one_go(cx: &mut TestAppContext) {
         assert_eq!(
             rec.persisted.borrow().as_slice(),
             [
-                "orders".to_string(),
-                "items".to_string(),
-                "users".to_string()
+                "mock.orders".to_string(),
+                "mock.items".to_string(),
+                "mock.users".to_string()
             ],
-            "依次落库的顺序就是工作集顺序"
+            "依次落库的顺序就是工作集顺序，全部进默认 mock schema"
         );
         assert_eq!(
             panel.landed_tables(),
@@ -4672,43 +4636,131 @@ fn landing_picked_tables_in_one_go(cx: &mut TestAppContext) {
     });
 }
 
-/// 批量落库里的部分失败：**成功的保留**（不回滚别人的表），失败的原样报出。
+/// 场景集合出口：**每个场景落进以自己名字命名的 schema**（场景名 = schema 名，一对一）。
 #[gpui_kit::test]
-fn batch_landing_keeps_the_successes_and_reports_the_failures(cx: &mut TestAppContext) {
+fn landing_picked_scenes_uses_the_scene_name_as_schema(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let rec = recorder();
-    // 项目库里已经有一张 items：它应当失败，其余照落
-    *rec.tables.borrow_mut() = vec!["items".to_string()];
+    let rec = recorder_in_project();
+    // 默认录制器里已有一张 `orders`（供「同名已存在」用例）；场景落的是自己的 schema，
+    // 这里清空以免被默认那条误判成撞名
+    *rec.tables.borrow_mut() = Vec::new();
     let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
 
-    let ids = panel.update(cx, |panel, cx| {
-        let (scene, _) = panel.apply_scene_template(toy_scenario(), cx);
-        panel.toggle_scene_filter(scene);
+    let (scene_a, scene_b) = panel.update(cx, |panel, cx| {
+        let (a, _) = panel.apply_scene_template(toy_scenario(), cx);
+        let orders = panel.table_by_name("orders").map(|t| t.id).expect("orders");
+        let b = panel
+            .create_scene("shop_b", vec![orders], cx)
+            .expect("场景名可用");
+        (a, b)
+    });
+    assert_ne!(scene_a, scene_b, "两个场景各用一个 schema");
+
+    panel.update(cx, |panel, cx| {
+        panel.toggle_scene_filter(scene_a);
+        panel.toggle_scene_filter(scene_b);
         panel.generate_picked_scenes(cx);
-        panel
-            .scene(scene)
-            .map(|scene| scene.tables.clone())
-            .expect("场景已建")
     });
     poll_job(cx, &panel);
+    draw(cx);
+
     panel.update(cx, |panel, cx| {
-        for id in &ids {
-            panel.toggle_pick_table(*id);
-        }
-        panel.persist_picked(cx);
+        assert!(
+            panel.persist_picked_scenes(cx).is_none(),
+            "库里没有同名表：直接提交"
+        );
     });
     poll_job(cx, &panel);
 
     panel.update(cx, |panel, _cx| {
         assert_eq!(
-            panel.landed_tables(),
-            ["orders".to_string(), "users".to_string()],
-            "成功的两张记下来"
+            rec.persisted.borrow().as_slice(),
+            [
+                // 场景 A：模板的三张表 → schema = 场景名
+                "玩具场景.orders".to_string(),
+                "玩具场景.items".to_string(),
+                "玩具场景.users".to_string(),
+                // 场景 B：只有 orders → schema = shop_b
+                "shop_b.orders".to_string(),
+            ],
+            "每张表落进它所属场景的 schema"
         );
-        let error = panel.error().unwrap_or_default();
-        assert!(error.contains("失败 1 张"), "{error}");
-        assert!(error.contains("items"), "{error}");
+        let outcome = panel.outcome().unwrap_or_default();
+        assert!(outcome.contains("已落库 4 张"), "{outcome}");
+        assert!(panel.error().is_none(), "{:?}", panel.error());
     });
+}
+
+/// 场景集合出口：空场景不拦整批，但要把「跳过了谁」说出来。
+#[gpui_kit::test]
+fn landing_picked_scenes_skips_the_empty_ones(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let rec = recorder_in_project();
+    *rec.tables.borrow_mut() = Vec::new();
+    let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
+
+    let (scene_a, empty) = panel.update(cx, |panel, cx| {
+        let (a, _) = panel.apply_scene_template(toy_scenario(), cx);
+        let empty = panel.create_scene("还没排表", Vec::new(), cx).expect("空场景");
+        (a, empty)
+    });
+
+    panel.update(cx, |panel, cx| {
+        panel.toggle_scene_filter(scene_a);
+        panel.toggle_scene_filter(empty);
+        panel.generate_picked_scenes(cx);
+    });
+    poll_job(cx, &panel);
+    draw(cx);
+
+    panel.update(cx, |panel, cx| {
+        panel.persist_picked_scenes(cx);
+    });
+    poll_job(cx, &panel);
+
+    panel.update(cx, |panel, _cx| {
+        assert_eq!(rec.persisted.borrow().len(), 3, "空场景一张都不落");
+        let outcome = panel.outcome().unwrap_or_default();
+        assert!(outcome.contains("已落库 3 张"), "{outcome}");
+    });
+}
+
+/// 场景集合出口：全都没选 / 全都没生成时给可读拒绝，不提交空任务。
+#[gpui_kit::test]
+fn persisting_scenes_needs_a_selection_and_a_result(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let rec = recorder();
+    let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
+
+    panel.update(cx, |panel, cx| {
+        assert!(panel.persist_picked_scenes(cx).is_none());
+    });
+    panel.update(cx, |panel, _cx| {
+        assert!(
+            panel.error().is_some_and(|e| e.contains("没有选中")),
+            "{:?}",
+            panel.error()
+        );
+    });
+
+    let scene = panel.update(cx, |panel, cx| {
+        let (a, _) = panel.apply_scene_template(toy_scenario(), cx);
+        panel.toggle_scene_filter(a);
+        a
+    });
+    draw(cx);
+    panel.update(cx, |panel, cx| {
+        assert!(panel.persist_picked_scenes(cx).is_none(), "还没生成");
+    });
+    panel.update(cx, |panel, _cx| {
+        assert!(
+            panel.error().is_some_and(|e| e.contains("没有已生成的表")),
+            "{:?}",
+            panel.error()
+        );
+        assert!(panel.scene(scene).is_some());
+    });
+    assert!(rec.started.borrow().is_empty(), "两次都不该提交任务");
 }
 
 /// 工作集里已有的表可以「加入场景」：场景只记「哪几张表属于我」，表自己的参数一个不动。

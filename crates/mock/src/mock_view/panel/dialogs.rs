@@ -1,4 +1,4 @@
-//! 对话框：保存模板 + 导入源库结构。window.open_dialog 的两种一问一答，不占中央区。
+//! 对话框：保存模板 + 导入源库结构 + 场景编辑 + 落库撞名。window.open_dialog 的一问一答，不占中央区。
 
 use shared::i18n::tr;
 use super::*;
@@ -225,6 +225,7 @@ impl MockPanel {
             return;
         };
         let initial = scene.name.clone();
+        self.scene_name_error = None;
         let input = self
             .scene_name_input
             .get_or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder(tr("场景名"))))
@@ -234,7 +235,7 @@ impl MockPanel {
         let panel = cx.entity();
         window.open_dialog(cx, move |dialog, _window, cx| {
             let theme = cx.theme();
-            let (members, candidates, gaps) = {
+            let (members, candidates, gaps, name_error) = {
                 let panel = panel.read(cx);
                 let member_ids = panel.scene(id).map(|scene| scene.tables.clone()).unwrap_or_default();
                 let members: Vec<(u64, String)> = member_ids
@@ -248,10 +249,18 @@ impl MockPanel {
                     .map(|t| (t.id, t.config.table_name.clone()))
                     .collect();
                 let gaps = panel.scene_dangling(id);
-                (members, candidates, gaps)
+                let name_error = panel.scene_name_error.clone();
+                (members, candidates, gaps, name_error)
             };
 
             let mut body = div().v_flex().gap_3().child(form_line(theme, tr("场景名"), &input));
+            if let Some(reason) = name_error {
+                body = body.child(error_line(theme, reason));
+            }
+            body = body.child(card_note(
+                theme,
+                tr("场景名同时是落库时的 schema 名：不能为空、不能与别的场景重名"),
+            ));
 
             // 本场景的表：一行一张 + 移出（只摘引用，表还在工作集里）
             let mut member_block = div().v_flex().gap_1();
@@ -383,11 +392,157 @@ impl MockPanel {
                             )
                             .on_click(move |_, window, app| {
                                 let name = input_save.read(app).value().to_string();
-                                panel_save.update(app, |panel, cx| {
-                                    panel.rename_scene(id, &name, cx);
+                                let saved = panel_save.update(app, |panel, cx| {
+                                    match panel.rename_scene(id, &name, cx) {
+                                        Ok(()) => {
+                                            panel.scene_name_error = None;
+                                            true
+                                        }
+                                        // 空名 / 撞名都留在这里：关掉对话框用户就不知道名字没改上
+                                        Err(reason) => {
+                                            panel.scene_name_error = Some(reason);
+                                            cx.notify();
+                                            false
+                                        }
+                                    }
                                 });
-                                window.close_dialog(app);
+                                if saved {
+                                    window.close_dialog(app);
+                                }
                             }),
+                        ),
+                )
+        });
+    }
+}
+
+impl MockPanel {
+    /// 落库撞名确认框：整批落点摊开，撞名那几行由用户选「覆盖」或自己填新表名。
+    ///
+    /// 为什么必须问：覆盖会丢库里那张表的旧数据，改名会影响下游怎么引用它——两条都不能替用户决定。
+    /// 这里**没有「追加」**：行数由表的参数决定，往既有表里再塞一批没有语义。
+    pub(crate) fn open_land_dialog(
+        &mut self,
+        pick: LandPick,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // 输入框在这里一次建好：`InputState` 要 window，而撞名探测发生在点击处理里（没有 window）
+        {
+            let mut inputs = pick.inputs.borrow_mut();
+            for (slot, conflict) in pick.conflicts.iter().enumerate() {
+                let state = cx.new(|cx| InputState::new(window, cx).placeholder(tr("新表名")));
+                let initial = format!("{}_2", conflict.original);
+                state.update(cx, |state, cx| state.set_value(initial, window, cx));
+                inputs[slot] = Some(state);
+            }
+        }
+        *self.land_pick.borrow_mut() = Some(pick);
+
+        let slot = self.land_pick.clone();
+        let panel = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let theme = cx.theme();
+            let guard = slot.borrow();
+            let mut body = div().v_flex().gap_2().max_h(rems(20.)).overflow_y_scrollbar();
+            if let Some(land) = guard.as_ref() {
+                body = body.child(card_note(
+                    theme,
+                    format!(
+                        "{} 张表要落库，其中 {} 张在库里已有同名表",
+                        land.items.len(),
+                        land.conflicts.len()
+                    ),
+                ));
+                let replace_flags = land.replace.borrow().clone();
+                let inputs = land.inputs.borrow().clone();
+                for (index, conflict) in land.conflicts.iter().enumerate() {
+                    let replace = replace_flags.get(index).copied().unwrap_or(false);
+                    let mut row = row_card(theme)
+                        .v_flex()
+                        .gap_1()
+                        .w_full()
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_sm()
+                                        .text_ellipsis()
+                                        .child(format!("{}.{}", conflict.schema, conflict.original)),
+                                )
+                                .child(card_note(
+                                    theme,
+                                    if replace {
+                                        tr("覆盖：库里这张表整表重建")
+                                    } else {
+                                        tr("改名：按下面的名字新建一张")
+                                    },
+                                )),
+                        );
+                    if !replace {
+                        if let Some(input) = inputs.get(index).and_then(|input| input.clone()) {
+                            row = row.child(form_line(theme, tr("新表名"), &input));
+                        }
+                    }
+                    let toggle_panel = panel.clone();
+                    let toggle_flags = land.replace.clone();
+                    row = row.child(
+                        button(
+                            format!("mock-land-replace-{index}"),
+                            if replace {
+                                tr("改回改名新建")
+                            } else {
+                                tr("改为覆盖")
+                            },
+                            ActionKind::Quiet,
+                        )
+                        .on_click(move |_, _, app| {
+                            let flags = toggle_flags.clone();
+                            toggle_panel.update(app, |_panel, cx| {
+                                if let Some(flag) = flags.borrow_mut().get_mut(index) {
+                                    *flag = !*flag;
+                                }
+                                cx.notify();
+                            });
+                        }),
+                    );
+                    body = body.child(row);
+                }
+                if let Some(reason) = land.error.borrow().clone() {
+                    body = body.child(error_line(theme, reason));
+                }
+            }
+
+            let cancel_slot = slot.clone();
+            let ok_panel = panel.clone();
+            dialog
+                .title(tr("落库：表名撞了库里的表"))
+                .child(body)
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            button("mock-land-cancel", tr("取消"), ActionKind::Soft).on_click(
+                                move |_, window, app| {
+                                    *cancel_slot.borrow_mut() = None;
+                                    window.close_dialog(app);
+                                },
+                            ),
+                        )
+                        .child(
+                            button("mock-land-ok", tr("确定"), ActionKind::Main).on_click(
+                                move |_, window, app| {
+                                    let done =
+                                        ok_panel.update(app, |panel, cx| panel.confirm_land(cx));
+                                    if done {
+                                        window.close_dialog(app);
+                                    }
+                                },
+                            ),
                         ),
                 )
         });

@@ -161,7 +161,7 @@ pub fn status_chip_text(progress: Option<MockJobProgress>) -> Option<String> {
 ///
 /// 状态单一权威：持有配置面板实体，字段与预览都从它读取；编辑动作写回面板。
 /// **一个 tab 对应一个目标**（表配置或某张结果表，见 [`DetailTarget`]）：tab 被激活就等于
-/// 把那张表设为「当前表」，出口（落库 / 追加 / 导出）跟着它走。
+/// 把那张表设为「当前表」，出口（落库 / 导出）跟着它走。
 pub struct MockDetailView {
     panel: Entity<MockPanel>,
     /// 这个 tab 管的是哪张表 / 表配置
@@ -396,7 +396,7 @@ impl BasePanel for MockDetailView {
         self.group = Some(group);
     }
 
-    /// tab 被激活 = 它的目标成为面板里的「当前」：出口（落库 / 追加 / 导出）都作用于它。
+    /// tab 被激活 = 它的目标成为面板里的「当前」：出口（落库 / 导出）都作用于它。
     ///
     /// 这就是「切 tab 就是切目标」的落地点：用户不必再去面板里选一次。
     /// 每张表一个 tab（表就是最小单元），激活它就是把面板的当前表切过去。

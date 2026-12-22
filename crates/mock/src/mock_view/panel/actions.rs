@@ -13,9 +13,8 @@ impl MockPanel {
         self.scenario_source = None;
         self.last_relations.clear();
         self.landed = None;
-        // 另一个项目 = 另一个分析库：上一项目的落库记录、「追加到既有表」候选在这里都不成立
+        // 另一个项目 = 另一个分析库：上一项目的落库记录在这里不成立
         self.landed_tables.clear();
-        self.existing_tables.clear();
         // 连接清册也随作用域变（全局 + 该项目的 `P_`）：宿主在切项目后会重读，
         // 真没重读也不打紧——导入对话框在清册为空时会自己拉一次
         self.sources.clear();
@@ -143,126 +142,5 @@ impl MockPanel {
             "【探针】Mock「生成」on_click 触发（生成到内存临时表）"
         );
         self.start_job(MockJobKind::Generate, cx);
-    }
-
-    /// S3：追加前先看目标表现状——打开确认对话框（行数 / 隐含主键 / 最大值），
-    /// 确认后再追加。
-    ///
-    /// 状态在**打开时**读一次：`append_target_status` 是宿主查分析库的只读操作，
-    /// 对话框期间库被改的概率与影响都小，「确认前看一眼现状」的用途不受影响。
-    pub fn open_append_dialog(
-        &mut self,
-        table: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.host.read_only() {
-            self.fail("只读模式：不允许写入项目分析库", cx);
-            return;
-        }
-        // 隐含主键 = 表配置里 AutoIncrement 生成器的列（v2 不建主键 DDL，自增列就是主键）
-        let pk_hint = self
-            .draft()
-            .columns
-            .iter()
-            .find(|c| matches!(c.def.generator, GeneratorConfig::AutoIncrement { .. }))
-            .map(|c| c.def.name.clone());
-        let status = match &pk_hint {
-            Some(pk) => self.host.append_target_status(&table, Some(pk)),
-            None => self.host.append_target_status(&table, None),
-        };
-        *self.append_pick.borrow_mut() = Some(AppendPick {
-            table: table.clone(),
-            status,
-        });
-
-        let pick = self.append_pick.clone();
-        let panel = cx.entity();
-        let table_clone = table.clone();
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let theme = cx.theme();
-            let fg = theme.colors.foreground;
-            let current = pick.borrow().clone().unwrap_or(AppendPick {
-                table: table_clone.clone(),
-                status: None,
-            });
-
-            let mut body = div().v_flex().gap_2();
-            // 目标表现状：行数 / 隐含主键 / 最大值
-            match &current.status {
-                Some(status) => {
-                    let pk_text = match (&status.pk_column, status.max_pk) {
-                        (Some(pk), Some(max)) => format!("{pk} 最大 {max}"),
-                        (Some(pk), None) => format!("{pk}（空表）"),
-                        (None, _) => "（未识别到自增主键列）".to_string(),
-                    };
-                    body = body.child(kv(
-                        theme,
-                        "目标表现状",
-                        div()
-                            // 值用主色：这是这一行的信息主体，不是标签的注解
-                            .text_xs()
-                            .text_color(fg)
-                            .child(format!(
-                                "{} 行 · {pk_text}",
-                                with_thousands(status.row_count.max(0) as u64)
-                            )),
-                    ));
-                    // 自增起点预告：本次生成的自增列会从 MAX + 1 接续
-                    if let (Some(pk), Some(max)) = (&status.pk_column, status.max_pk) {
-                        body = body.child(info_line(
-                            theme,
-                            format!("{pk} 从 {} 开始接续（MAX + 1）", max + 1),
-                        ));
-                    }
-                }
-                None => {
-                    body = body.child(warning_line(
-                        theme,
-                        "读不到目标表现状：将按现有行数接续自增，唯一冲突会整批拒绝。",
-                    ));
-                }
-            }
-
-            let cancel_panel = panel.clone();
-            let ok_panel = panel.clone();
-            let table_for_ok = current.table.clone();
-            dialog
-                .title(format!("追加到 {}", current.table))
-                .child(body)
-                .footer(
-                    DialogFooter::new()
-                        .child(
-                            button("mock-append-cancel", "取消", ActionKind::Soft).on_click(
-                                move |_, window, app| {
-                                    cancel_panel.update(app, |panel, _cx| {
-                                        *panel.append_pick.borrow_mut() = None;
-                                    });
-                                    window.close_dialog(app);
-                                },
-                            ),
-                        )
-                        .child(
-                            button("mock-append-ok", "确认追加", ActionKind::Main).on_click(
-                                move |_, window, app| {
-                                    ok_panel.update(app, |panel, cx| {
-                                        panel.append_table(table_for_ok.clone(), cx);
-                                    });
-                                    window.close_dialog(app);
-                                },
-                            ),
-                        ),
-                )
-        });
-    }
-
-    /// 出口：追加到**项目**分析库既有表（显式选择；后台任务：生成 + 追加在一次任务里完成）。
-    pub fn append_table(&mut self, table: String, cx: &mut Context<Self>) {
-        if self.host.read_only() {
-            self.fail("只读模式：不允许写入项目分析库", cx);
-            return;
-        }
-        *self.append_pick.borrow_mut() = None;
-        self.start_job(MockJobKind::AppendTo(table), cx);
     }
 }

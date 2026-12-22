@@ -25,7 +25,7 @@
 //! 整条链路都能在预览里跑通。
 //!
 //! 三个出口里只有**文件导出**可用：预览没有打开项目，也就没有项目分析库与草稿箱，
-//! 落库 / 追加给出可读拒绝（与产品里的口径一致，顺带能验收错误态的 UI）。
+//! 落库给出可读拒绝（与产品里的口径一致，顺带能验收错误态的 UI）。
 //!
 //! 过程产物（导出文件）落 `.rds/tmp/mock-preview/`，不进仓库、不写产品数据根。
 
@@ -40,7 +40,7 @@ use gpui_kit::component::{ActiveTheme, Root, Theme, ThemeRegistry};
 use gpui_kit::*;
 
 use rds_mock::mock_view::{
-    AppendTargetStatus, DetailTarget, MockColumnSpec, MockDetailView, MockGenInfo, MockHost,
+    DetailTarget, MockColumnSpec, MockDetailView, MockGenInfo, MockHost,
     MockJobDone, MockJobKind, MockJobPhase, MockJobProgress, MockJobState, MockPanel, MockPreview,
     MockTableConfig, SchemaRequest, SchemaSource, flatten_preview,
 };
@@ -205,7 +205,7 @@ fn tokio_handle() -> tokio::runtime::Handle {
     .clone()
 }
 
-/// 预览宿主：真生成（`MockEngine`）+ 文件出口，不做落库 / 追加（预览没有项目分析库）。
+/// 预览宿主：真生成（`MockEngine`）+ 文件出口，不做落库（预览没有项目分析库）。
 struct PreviewHost {
     slot: Arc<JobSlot>,
     /// 预览窗口（弱引用：窗口创建后回填，避免构造顺序上的循环）
@@ -361,23 +361,12 @@ impl MockHost for PreviewHost {
                         .map_err(|e| e.to_string())
                 });
             }
-            // —— 落库 / 追加 / 场景 / 批量：预览环境不具备，给可读拒绝（不是静默失败）——
+            // —— 落库 / 场景 / 批量：预览环境不具备，给可读拒绝（不是静默失败）——
             // 顺便这也是「错误态 UI」的预览入口：面板会把这句话原样显示出来。
-            MockJobKind::AppendTo(table) => {
-                return Err(format!(
-                    "预览环境没有项目分析库：无法追加到「{table}」（预览工具只支持生成与文件导出）"
-                ));
-            }
-            MockJobKind::Persist(info) => {
-                return Err(format!(
-                    "预览环境没有项目分析库：无法落库「{}」（预览工具只支持生成与文件导出）",
-                    info.table_name
-                ));
-            }
-            MockJobKind::PersistAll(infos) => {
+            MockJobKind::PersistBatch(items) => {
                 return Err(format!(
                     "预览环境没有项目分析库：无法落库 {} 张表（预览工具只支持生成与文件导出）",
-                    infos.len()
+                    items.len()
                 ));
             }
             MockJobKind::Scenario(template) => {
@@ -418,17 +407,9 @@ impl MockHost for PreviewHost {
             .store(true, Ordering::SeqCst);
     }
 
-    fn existing_tables(&self) -> Vec<String> {
-        // 预览没有分析库：候选为空（面板的「追加到既有表」下拉会显示空态，也是要看的 UI）
+    fn conflicting_tables(&self, _schema: &str, _names: &[String]) -> Vec<String> {
+        // 预览没有分析库：没有撞名可言（落库本身在预览里会被拒，见 `start_job`）
         Vec::new()
-    }
-
-    fn append_target_status(
-        &self,
-        _table: &str,
-        _pk_hint: Option<&str>,
-    ) -> Option<AppendTargetStatus> {
-        None
     }
 
     fn schema_sources(&self) -> Vec<SchemaSource> {

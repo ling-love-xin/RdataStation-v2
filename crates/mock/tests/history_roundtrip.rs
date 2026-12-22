@@ -168,9 +168,9 @@ async fn history_is_newest_first_and_failures_keep_their_reason() {
         (
             "second",
             RunRecord {
-                save_format: Some(history::SAVE_FORMAT_TABLE.to_string()),
+                save_format: None,
                 outcome: RunOutcome::Failed {
-                    reason: "项目分析库已存在表 second".to_string(),
+                    reason: "mock 里已有表 second：请选择覆盖，或换个表名再落库".to_string(),
                 },
                 scene: None,
             },
@@ -200,10 +200,13 @@ async fn history_is_newest_first_and_failures_keep_their_reason() {
     assert_eq!(tasks[0].status, "failed");
     assert_eq!(
         tasks[0].error_message.as_deref(),
-        Some("项目分析库已存在表 second"),
+        Some("mock 里已有表 second：请选择覆盖，或换个表名再落库"),
         "失败原因随记录保存"
     );
-    assert_eq!(tasks[0].save_format.as_deref(), Some("table"));
+    assert_eq!(
+        tasks[0].save_format, None,
+        "落库不再区分「存表 / 存文件」，字段恒空"
+    );
     assert_eq!(tasks[1].status, "success");
 
     // limit 截尾（面板一次只取最近若干条）

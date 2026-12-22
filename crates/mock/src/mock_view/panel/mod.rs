@@ -23,7 +23,7 @@ mod history;
 mod sinks;
 // 预览/取样子模块（impl MockPanel 的预览/排序/取样刷新方法）
 mod preview;
-// 动作子模块（impl MockPanel 的生成/详情/追加等动作方法）
+// 动作子模块（impl MockPanel 的生成/详情/落库等动作方法）
 mod actions;
 // 表单行的共用助手（中央四段 / 对话框 / tests 都调用，经本层再导出到 mock_view）
 pub(crate) use view::{complex_form_line, form_line};
@@ -144,14 +144,15 @@ pub struct MockPanel {
     pub(crate) error: Option<String>,
     /// 可导入结构的连接（事件路径加载）
     sources: Vec<SchemaSource>,
-    /// 分析库既有表（追加候选，事件路径加载）
-    existing_tables: Vec<String>,
     /// 内置场景模板清单（构造时算一次；「从模板新建场景」用）
     scenario_templates: Vec<ScenarioChoice>,
     /// 最近一次**集合生成**用的关系快照（结果还在，关系就还得说得出）
     last_relations: Vec<ScenarioRelation>,
-    /// 「追加确认」对话框的状态（`None` = 没开）
-    append_pick: Rc<RefCell<Option<AppendPick>>>,
+    /// 「落库撞名」确认对话框的状态（`None` = 没开）
+    pub(crate) land_pick: Rc<RefCell<Option<LandPick>>>,
+    /// 场景落库时被跳过的空场景（回执里要说明「选了却没落」的原因，落完即清）
+    pub(crate) scene_skip_note: Option<String>,    /// 场景编辑对话框上一次保存被挡下的原因（对话框里红字显示）
+    pub(crate) scene_name_error: Option<String>,
     /// 导入结构对话框：选中的连接（`None` = 未选）
     import_conn: Rc<RefCell<Option<String>>>,
     import_catalog: Option<Entity<InputState>>,
@@ -316,7 +317,7 @@ impl ScenarioRelation {
 /// 集合任务（场景 N 张表 / 批量落库）在右 Dock 的场景清单下——同一时刻只有一处。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobRowScope {
-    /// 单表任务（生成 / 追加 / 三个出口）
+    /// 单表任务（生成 / 三个出口）
     Single,
     /// 集合任务（场景模板 / 批量落库）
     Collection,
@@ -340,16 +341,47 @@ pub enum TableStatus {
     Idle,
 }
 
-/// 「追加确认」对话框正在等的确认（S3）：选中的目标表 + 它的现状快照。
+/// 「落库撞名」确认框的现场：整批落点 + 每一处撞名的处理。
 ///
-/// `None` = 没开对话框。状态在**打开时**读一次（对话框期间库可能被改，
-/// 但「确认前看一眼现状」的用途不受影响）。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct AppendPick {
-    /// 目标表名
-    table: String,
-    /// 目标表现状（行数 / 隐含主键 / 最大值）；读不到时为 `None`（只显示表名）
-    status: Option<AppendTargetStatus>,
+/// 撞名不能由程序替用户决定——「覆盖」会丢既有表的数据，「改名」会影响下游怎么引用它。
+/// 所以先把整批摊开给用户看（每行一个改名输入框 + 一个「覆盖」开关），确定后再一次性提交任务。
+///
+/// 输入框在**首次渲染**时才建（`InputState` 要 `&mut Window`，而冲突探测发生在点击处理里），
+/// 所以这里用 `RefCell<Vec<Option<..>>>` 惰性填：下标与 `conflicts` 一一对应。
+pub(crate) struct LandPick {
+    /// 待落库的落点（顺序即执行顺序；确定后原样提交，只改被撞名那几条的名字 / 方式）
+    pub(crate) items: Vec<LandItem>,
+    /// 撞名行（空 = 整批没有冲突，不该开这个框）
+    pub(crate) conflicts: Vec<LandConflict>,
+    /// 每处撞名的「新表名」输入框（渲染时按需创建）
+    pub(crate) inputs: RefCell<Vec<Option<Entity<InputState>>>>,
+    /// 每处撞名是否「覆盖」（勾了就用原名整表重建，不看输入框）
+    pub(crate) replace: Rc<RefCell<Vec<bool>>>,
+    /// 上一次「确定」被挡下的原因（对话框里红字显示；空 = 没有错误）
+    pub(crate) error: RefCell<Option<String>>,
+}
+
+impl LandPick {
+    pub(crate) fn new(items: Vec<LandItem>, conflicts: Vec<LandConflict>) -> Self {
+        let count = conflicts.len();
+        Self {
+            items,
+            conflicts,
+            inputs: RefCell::new((0..count).map(|_| None).collect()),
+            replace: Rc::new(RefCell::new(vec![false; count])),
+            error: RefCell::new(None),
+        }
+    }
+}
+
+/// 一处撞名：`schema.原名` → 覆盖，或按用户填的新名新建。
+pub(crate) struct LandConflict {
+    /// 对应 [`LandPick::items`] 的下标
+    pub(crate) index: usize,
+    /// 目标 schema（展示 `schema.原名` 用）
+    pub(crate) schema: String,
+    /// 库里已有的那个表名（= 本次要落的名字）
+    pub(crate) original: String,
 }
 
 /// 内置场景模板的轻量清单（构造面板时取一次）。
@@ -401,10 +433,11 @@ impl MockPanel {
             outcome: None,
             error: None,
             sources: Vec::new(),
-            existing_tables: Vec::new(),
             scenario_templates: builtin_scenario_choices(),
             last_relations: Vec::new(),
-            append_pick: Rc::new(RefCell::new(None)),
+            land_pick: Rc::new(RefCell::new(None)),
+            scene_skip_note: None,
+            scene_name_error: None,
             import_conn: Rc::new(RefCell::new(None)),
             import_catalog: None,
             import_schema: None,
@@ -645,12 +678,7 @@ impl MockPanel {
         &self.sources
     }
 
-    /// 分析库既有表
-    pub fn existing_tables(&self) -> &[String] {
-        &self.existing_tables
-    }
-
-    /// 是否正在跑后台任务（生成 / 追加 / 出口）
+    /// 是否正在跑后台任务（生成 / 落库 / 导出 / 草稿箱）
     pub fn is_running(&self) -> bool {
         self.job.is_some()
     }

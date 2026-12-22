@@ -242,15 +242,18 @@ impl MockPanel {
     }
 
     /// 新建场景（`tables` = 要放进来的表 id，可以为空）。返回场景 id。
+    ///
+    /// 名字**由调用方给定**（不自动补序号）：名字同时是落库时的 schema 名，
+    /// 「自动改名叫 场景_2」会让用户以为建的是自己想的那一个，落库时才看出不对。
     pub(crate) fn create_scene(
         &mut self,
         name: &str,
         tables: Vec<u64>,
         cx: &mut Context<Self>,
-    ) -> u64 {
+    ) -> Result<u64, String> {
+        let name = self.validate_scene_name(name, None)?;
         let id = self.next_scene_id;
         self.next_scene_id += 1;
-        let name = self.free_scene_name(name);
         let kept: Vec<u64> = tables
             .into_iter()
             .filter(|t| self.table(*t).is_some())
@@ -264,42 +267,45 @@ impl MockPanel {
             locale: Locale::default(),
         });
         cx.notify();
-        id
+        Ok(id)
     }
 
-    /// 场景名去重（同名追加序号）。名字同时是落库的 schema 名，必须唯一。
-    pub(crate) fn free_scene_name(&self, name: &str) -> String {
-        let base = if name.trim().is_empty() {
-            "场景"
-        } else {
-            name.trim()
-        };
-        if !self.scenes.iter().any(|s| s.name == base) {
-            return base.to_string();
-        }
-        let mut n = 2;
-        loop {
-            let candidate = format!("{base}_{n}");
-            if !self.scenes.iter().any(|s| s.name == candidate) {
-                return candidate;
-            }
-            n += 1;
-        }
-    }
-
-    /// 改场景名（默认场景也能改名）。撞名不生效——调用方负责给用户提示。
-    pub(crate) fn rename_scene(&mut self, id: u64, name: &str, cx: &mut Context<Self>) {
-        let name = name.trim().to_string();
+    /// 场景名校验：非空 + 不与别的场景重名（`except` = 改名时排除自己）。
+    ///
+    /// 为什么这么严：场景名**就是**落库时的 schema 名（一对一），
+    /// 允许空名或重名等于允许两个场景争同一个 schema。
+    pub(crate) fn validate_scene_name(
+        &self,
+        name: &str,
+        except: Option<u64>,
+    ) -> Result<String, String> {
+        let name = name.trim();
         if name.is_empty() {
-            return;
+            return Err("场景名不能为空：它就是落库时的 schema 名".to_string());
         }
-        if self.scenes.iter().any(|s| s.id != id && s.name == name) {
-            return;
+        if self
+            .scenes
+            .iter()
+            .any(|scene| Some(scene.id) != except && scene.name == name)
+        {
+            return Err(format!("已经有叫「{name}」的场景：场景名同时是 schema 名，不能重名"));
         }
+        Ok(name.to_string())
+    }
+
+    /// 改场景名（默认场景也能改名）。空名 / 撞名返回原因，由对话框显示。
+    pub(crate) fn rename_scene(
+        &mut self,
+        id: u64,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let name = self.validate_scene_name(name, Some(id))?;
         if let Some(scene) = self.scene_mut(id) {
             scene.name = name;
             cx.notify();
         }
+        Ok(())
     }
 
     /// 删场景：**只删这个容器**，表留在工作集里。
@@ -463,7 +469,25 @@ impl MockPanel {
             }
         }
 
-        let scene_id = self.create_scene(&template.name, ids.clone(), cx);
+        // 模板自带的场景名可能与已有场景撞名：撞了就按「场景_2」递补一个可用名字，
+        // 不打断「应用模板」（用户没在命名，只是套一个内置模板）。
+        let scene_name = match self.validate_scene_name(&template.name, None) {
+            Ok(name) => name,
+            Err(_) => {
+                let mut n = 2;
+                loop {
+                    let candidate = format!("{}_{n}", template.name);
+                    if self.validate_scene_name(&candidate, None).is_ok() {
+                        break candidate;
+                    }
+                    n += 1;
+                }
+            }
+        };
+        // 名字上一步已确认可用，这里不会再被校验挡下
+        let scene_id = self
+            .create_scene(&scene_name, ids.clone(), cx)
+            .unwrap_or_default();
         if let Some(scene) = self.scene_mut(scene_id) {
             scene.seed = scene_seed;
             scene.locale = scene_locale.clone();
