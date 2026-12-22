@@ -149,11 +149,9 @@ impl MockPanel {
         let project_changed = self.job_project != self.host.project_root();
         // 历史在任务收尾时记（写库在后台）：出口类与取消不记，见 `RunRecord::of`。
         // 跨项目的结果**不记**：历史属于项目，把上一个项目跑出来的东西记到当前项目头上是误导。
-        let record = if project_changed {
-            None
-        } else {
-            RunRecord::of(kind, &result)
-        };
+        if !project_changed {
+            self.record_run(kind, &result, cx);
+        }
         match result {
             Ok(MockJobDone::Generated(info)) => {
                 self.project_switched = false;
@@ -298,10 +296,6 @@ impl MockPanel {
             }
         }
         cx.notify();
-        if let Some(run) = record {
-            let draft = self.draft_mut().clone();
-            self.spawn_history(HistoryTask::Record { draft, run }, cx);
-        }
         // 项目已变：给已写好的成败文案追加一句归属说明（结果本身仍展示——它就是刚跑出来的）
         if project_changed {
             let note =

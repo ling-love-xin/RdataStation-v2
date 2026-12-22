@@ -66,7 +66,13 @@ impl MockPanel {
     }
 
     /// 「＋ 表」：新建一张空表并切到它（表名 `mock_table_N`，序号递增不重名）。
+    ///
+    /// 加载完成前不受理：那一刻的 `tables` 还是空内存态，建出来的表会随全量对账把
+    /// 库里的真数据删掉（见 `store` 模块文档）。
     pub(crate) fn new_table(&mut self, cx: &mut Context<Self>) -> u64 {
+        if !self.workset_loaded {
+            return self.current.unwrap_or_default();
+        }
         let mut config = MockTableConfig::default();
         self.draft_seq += 1;
         config.table_name = self.free_table_name(&format!("mock_table_{}", self.draft_seq));
@@ -415,6 +421,10 @@ impl MockPanel {
     /// 模板是权威写法，想要旧定义的用户可以在另一个场景里保留它。
     ///
     /// 返回 `(场景 id, 新增表数)`；场景级 seed / locale 落到场景上，表级若有则落表上。
+    ///
+    /// **只给窗口测试用**：UI 上「＋ 场景 → 从模板新建场景」走的是面板自己的装载路径
+    /// （`open_scene_dialog` 的模板分支），不经过这里。
+    #[cfg(test)]
     pub(crate) fn apply_scene_template(
         &mut self,
         template: ScenarioTemplate,

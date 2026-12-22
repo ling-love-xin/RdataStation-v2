@@ -1,66 +1,8 @@
-//! 对话框：保存模板 + 导入源库结构 + 场景编辑 + 落库撞名。window.open_dialog 的一问一答，不占中央区。
+//! 对话框：导入源库结构 + 场景编辑 + 落库撞名。window.open_dialog 的一问一答，不占中央区。
 
-use shared::i18n::tr;
 use super::*;
 
 impl MockPanel {
-    /// 「保存为模板」对话框：只问名字——行数 / 种子 / 语言 / 列 / 生成器参数都取当前配置。
-    ///
-    /// 校验本身在 [`MockPanel::save_template`]；这里提前拒空配置，只是为了别弹一个
-    /// 必然失败的框。名字默认填「{目标表名} 配置」。
-    pub fn open_save_template_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.draft().columns.is_empty() {
-            self.history_error =
-                Some("先加列（或导入结构）再存模板：空配置存下来没有意义".to_string());
-            cx.notify();
-            return;
-        }
-        let name = self
-            .template_name
-            .get_or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder(tr("模板名"))))
-            .clone();
-        let suggestion = format!("{} 配置", self.draft().table_name.trim());
-        name.update(cx, |state, cx| state.set_value(suggestion, window, cx));
-
-        let panel = cx.entity();
-        let columns = self.draft().columns.len();
-        let rows = with_thousands(self.draft().options.rows as u64);
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let theme = cx.theme();
-            let body = div()
-                .v_flex()
-                .gap_2()
-                .child(hint_line(
-                    theme,
-                    format!(
-                        "存下当前配置：{rows} 行 · {columns} 列（含生成器与参数）。目标表名不存——套用时按当时的输入走。"
-                    ),
-                ))
-                .child(form_line(theme, "模板名", &name));
-            let panel_save = panel.clone();
-            let input = name.clone();
-            dialog.title(tr("保存为模板")).child(body).footer(
-                DialogFooter::new()
-                    .child(
-                        button("mock-template-dialog-cancel", "取消", ActionKind::Soft).on_click(
-                            move |_, window, app| {
-                                window.close_dialog(app);
-                            },
-                        ),
-                    )
-                    .child(
-                        button("mock-template-dialog-ok", "保存", ActionKind::Main).on_click(
-                            move |_, window, app| {
-                                let value = input.read(app).value().to_string();
-                                panel_save.update(app, |panel, cx| panel.save_template(value, cx));
-                                window.close_dialog(app);
-                            },
-                        ),
-                    ),
-            )
-        });
-    }
-
     /// ⇄ 连接菜单选中：记下连接后直接进导入对话框（库 / schema 由对话框按连接记录预填，
     /// 见 [`Self::open_import_dialog`] 的 `panel_match` 分支）——对应原型 conn-pop 的
     /// 「选一个连接读它的库表结构」。
