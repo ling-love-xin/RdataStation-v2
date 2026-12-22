@@ -1,4 +1,4 @@
-//! Mock 后台任务（M7）：把生成 / 追加 / **出口**的阻塞段放到工作线程。
+//! Mock 后台任务（M7）：把生成 / **出口**的阻塞段放到工作线程。
 //!
 //! 为什么需要：生成是纯 CPU + DuckDB 往返的重活，落库与导出同样要跑完整个临时表——
 //! 在 UI 线程 `block_on` 会冻结界面（十万行级尤其明显，且没有任何中断手段）。本模块沿用
@@ -7,11 +7,12 @@
 //!
 //! 任务类型（[`MockJobKind`]）：
 //! - `Generate`：只产内存临时表 + 预览（**不写库**）；
-//! - `Scenario(模板 id)`：按内置场景模板一次生成多张临时表（**同样不写库**；进度按「张表」计）；
-//! - `AppendTo(表名)`：生成后追加到分析库既有表（同一次任务里完成，自增起点按表内行数接续）；
-//! - `Persist` / `Export` / `Scratchpad`：三个**出口**，只读已生成的内存临时表，分别写分析库新表 /
-//!   指定文件 / 草稿箱目录；目标表名与列定义全部取自**结果自己**（`MockGenInfo`）——
-//!   场景模板的多张表因此能各自落到自己的表名下，**出口不读表配置**。
+//! - `Scenario(模板)`：按模板一次生成多张临时表（**同样不写库**；进度按「张表」计）；
+//! - `PersistBatch(落点)`：把已生成的结果逐张写进分析库——每条落点自带 schema
+//!   （工作集表 → `mock`；场景表 → 场景名）与方式（新建 / 覆盖），**没有数据追加**；
+//! - `Export` / `Scratchpad` / `ScratchpadAll`：文件出口，只读已生成的内存临时表；目标表名与
+//!   列定义全部取自**结果自己**（`MockGenInfo`）——场景模板的多张表因此能各自落到自己的表名下，
+//!   **出口不读表配置**。
 //!
 //! 阶段（[`MockJobPhase`]）：生成有批次粒度进度；写入分析库与写文件跑在 DuckDB / 文件系统内部，
 //! 探不到中间点，只能报「进行中」——面板据此切成不定量进度条。
@@ -45,7 +46,7 @@ use crate::services::mock_generator;
 /// Mock 不写全局库，而未打开项目时生成仍然可用（只产内存临时表）。
 #[derive(Debug, Clone)]
 pub struct JobPaths {
-    /// 项目分析库路径（落库 / 追加 / 需要读既有表的生成）；未打开项目为 `None`
+    /// 项目分析库路径（落库要写它；纯生成不需要）；未打开项目为 `None`
     pub db_path: Option<PathBuf>,
     /// 项目根（草稿箱出口与历史落点；未打开项目为 `None`）
     pub project_root: Option<PathBuf>,
@@ -137,7 +138,7 @@ where
 
 /// 执行一次任务，进度写进全局槽。
 fn run_job(job: &Job) -> Result<MockJobDone, String> {
-    // 需要碰库的任务（追加 / 落库）：项目分析库缺失时给可读原因，不让 DuckDB 报文件错
+    // 需要碰库的任务（落库）：项目分析库缺失时给可读原因，不让 DuckDB 报文件错
     let db_path = || {
         job.paths.db_path.as_deref().ok_or_else(|| {
             "未打开项目：Mock 只写项目分析库（{项目}/.RSmeta/analytics.duckdb）——请先打开项目；\
@@ -146,7 +147,7 @@ fn run_job(job: &Job) -> Result<MockJobDone, String> {
         })
     };
     match &job.kind {
-        MockJobKind::Generate => Ok(MockJobDone::Generated(generate(job, None)?)),
+        MockJobKind::Generate => Ok(MockJobDone::Generated(generate(job)?)),
         MockJobKind::Scenario(template) => {
             // 场景模板不写库：不需要 `db_path`（未打开项目也能生成）
             let (template_name, tables) = mock_generator::generate_scenario_at(
@@ -167,37 +168,19 @@ fn run_job(job: &Job) -> Result<MockJobDone, String> {
                 tables,
             })
         }
-        MockJobKind::AppendTo(table) => {
-            let info = generate(job, Some(table))?;
-            // 进入写入阶段：引擎侧写入没有批次回调，只能报「进行中」
-            set_phase(MockJobPhase::Writing);
-            let total_rows = mock_generator::append_table_at(db_path()?, &info, table)?;
-            Ok(MockJobDone::Appended {
-                table: table.clone(),
-                total_rows,
-            })
-        }
-        MockJobKind::Persist(info) => {
-            set_phase(MockJobPhase::Writing);
-            let rows = mock_generator::persist_table_at(db_path()?, info)?;
-            // 表名与落库时使用的是同一取值口径（`persist_table_at` 用 trim 后的结果表名建表）
-            Ok(MockJobDone::Persisted {
-                table: info.table_name.trim().to_string(),
-                rows,
-            })
-        }
-        MockJobKind::PersistAll(infos) => {
+        MockJobKind::PersistBatch(items) => {
             set_phase(MockJobPhase::Writing);
             let db = db_path()?;
-            let total = infos.len();
+            let total = items.len();
             let mut landed = Vec::new();
             let mut failed = Vec::new();
-            for (index, info) in infos.iter().enumerate() {
+            for (index, item) in items.iter().enumerate() {
                 // 逐张报进度（量纲是「张表」：`rows_total` 为 0，见 `MockJobKind::by_table`）
                 set_tables_progress(index, total);
-                match mock_generator::persist_table_at(db, info) {
-                    Ok(rows) => landed.push((info.table_name.clone(), rows)),
-                    Err(e) => failed.push((info.table_name.clone(), e)),
+                match mock_generator::persist_table_at(db, &item.info, &item.schema, item.mode) {
+                    // 键带上 schema：同名表落在不同 schema 里是两张表，回执要分得开
+                    Ok(rows) => landed.push((format!("{}.{}", item.schema, item.info.table_name), rows)),
+                    Err(e) => failed.push((format!("{}.{}", item.schema, item.info.table_name), e)),
                 }
             }
             set_tables_progress(total, total);
@@ -221,7 +204,7 @@ fn run_job(job: &Job) -> Result<MockJobDone, String> {
             let mut saved = Vec::new();
             let mut failed = Vec::new();
             for (index, info) in infos.iter().enumerate() {
-                // 逐张报进度（量纲是「张表」，与 PersistAll 同口径）
+                // 逐张报进度（量纲是「张表」，与批量落库同口径）
                 set_tables_progress(index, total);
                 match mock_generator::save_scratchpad(info, format, root.as_deref()) {
                     Ok(_) => saved.push(info.table_name.clone()),
@@ -236,20 +219,11 @@ fn run_job(job: &Job) -> Result<MockJobDone, String> {
 
 /// 生成阶段（进度回调是 `Fn(usize, usize) + Send + 'static`：只能经进程级单例回写，
 /// 与 worker 同源）。
-fn generate(job: &Job, append_to: Option<&str>) -> Result<MockGenInfo, String> {
-    // 只有追加要在生成期读目标表（自增接续）：纯生成不碰任何库
-    let db_path = match append_to {
-        Some(_) => Some(job.paths.db_path.as_deref().ok_or_else(|| {
-            "未打开项目：Mock 只写项目分析库（{项目}/.RSmeta/analytics.duckdb）——请先打开项目；\
-             要长存成资产，用资产库存档（M6）或草稿箱（M5）升级"
-                .to_string()
-        })?),
-        None => None,
-    };
+///
+/// **纯生成不碰任何库**：结果只进内存临时表，落不落库由出口决定。
+fn generate(job: &Job) -> Result<MockGenInfo, String> {
     mock_generator::generate_at_with_progress(
-        db_path,
         &job.draft,
-        append_to,
         job.cancel.clone(),
         move |batches_done, batches_total| {
             let mut slot = lock(&shared().slot);

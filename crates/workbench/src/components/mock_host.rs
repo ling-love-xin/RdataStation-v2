@@ -29,7 +29,7 @@ use std::rc::Rc;
 
 use gpui_kit::{App, Window};
 use mock::mock_view::{
-    AppendTargetStatus, MockColumnSpec, MockHost, MockJobDone, MockJobKind, MockJobState,
+    MockColumnSpec, MockHost, MockJobDone, MockJobKind, MockJobState,
     MockPreview, MockTableConfig, SchemaRequest, SchemaSource,
 };
 
@@ -75,14 +75,9 @@ impl MockHost for WorkbenchMockHost {
 
     fn take_job_done(&self) -> Option<Result<MockJobDone, String>> {
         let done = crate::services::mock_jobs::take_done();
-        // 写入分析库成功（新建 / 追加 / 批量落库）→ 导航树失效：本方法在 UI 线程上被调用，
+        // 写入分析库（落库：新建 / 覆盖）→ 导航树失效：本方法在 UI 线程上被调用，
         // 而写入本身在 worker 线程上，碰不了 `Shared`
-        if matches!(
-            &done,
-            Some(Ok(MockJobDone::Persisted { .. }
-                | MockJobDone::Appended { .. }
-                | MockJobDone::PersistedAll { .. }))
-        ) {
+        if matches!(&done, Some(Ok(MockJobDone::PersistedAll { .. }))) {
             self.invalidate_analysis_nav();
         }
         // 收尾这一拍：任务已结束（内存库连接锁已释放），把切项目时没能做掉的临时表清掉。
@@ -99,25 +94,10 @@ impl MockHost for WorkbenchMockHost {
         crate::services::mock_jobs::cancel();
     }
 
-    fn existing_tables(&self) -> Vec<String> {
+    /// 库里这个 schema 下**已存在**的那些名字（撞名探测：只读，不写）。
+    fn conflicting_tables(&self, schema: &str, names: &[String]) -> Vec<String> {
         let root = self.project_root();
-        crate::services::mock_generator::existing_tables(root.as_deref())
-    }
-
-    fn append_target_status(
-        &self,
-        table: &str,
-        pk_hint: Option<&str>,
-    ) -> Option<AppendTargetStatus> {
-        let root = self.project_root();
-        let db = crate::services::mock_generator::analysis_db_path(root.as_deref())?;
-        let status =
-            crate::services::mock_generator::table_append_status(&db, table, pk_hint).ok()?;
-        Some(AppendTargetStatus {
-            row_count: status.row_count,
-            pk_column: status.pk_column,
-            max_pk: status.max_pk,
-        })
+        crate::services::mock_generator::conflicting_tables(root.as_deref(), schema, names)
     }
 
     fn schema_sources(&self) -> Vec<SchemaSource> {

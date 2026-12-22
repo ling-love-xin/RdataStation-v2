@@ -1,18 +1,26 @@
-//! M7 Mock 装配层集成测试：生成 → 落库（新建 / 追加）/ 导出的端到端语义。
+//! Mock 装配层集成测试：生成 → 落库（`Create` / `Replace`）/ 导出的端到端语义。
 //!
-//! 全部走显式路径入口（`*_at`）。出口（落库 / 追加 / 导出 / 草稿箱）的输入是**生成结果自己**
-//! （`MockGenInfo`：目标表名 + 列定义 + 临时表），不读表配置——场景模板产出的多张表因此能各自落地。
+//! 全部走显式路径入口（`*_at`），不经项目管理器。出口（落库 / 导出 / 草稿箱）的输入是
+//! **生成结果自己**（`MockGenInfo`：目标表名 + 列定义 + 临时表），不读表配置——场景模板
+//! 产出的多张表因此能各自落地。
+//!
+//! 落库口径（2026-12 用户定稿）：
+//! - 工作集落库 → 固定进 `mock` schema（分析库初始化时建好）；
+//! - 场景落库 → schema 名 = 场景名；
+//! - 同名**不追加**：用户在「覆盖 / 换个表名」之间选，`Create` 撞名一律报错。
 
 use std::path::{Path, PathBuf};
 
 use engine::persistence::project_db::ProjectDatabaseManager;
-use mock::mock_view::{MockColumnSpec, MockRunOptions, MockTableConfig};
+use mock::mock_view::{LandMode, MockColumnSpec, MockRunOptions, MockTableConfig};
 use mock::models::{ColumnDataType, ColumnDef, GeneratorConfig, Locale, MockExportFormat};
 use mock::parse_data_type;
 use rds_workbench::services::mock_generator::{
-    append_table_at, existing_tables_at, export_file, generate_at, persist_table_at,
-    save_scratchpad,
+    conflicting_tables_at, export_file, generate_at, persist_table_at, save_scratchpad,
 };
+
+/// 工作集落库的固定 schema（与分析库初始化里建的那个一致）。
+const MOCK_SCHEMA: &str = "mock";
 
 /// 每个用例独占一个项目目录：先把进程根连接归零，否则「分析实例还挂在别的项目上」。
 fn temp_dir(tag: &str) -> PathBuf {
@@ -34,14 +42,6 @@ fn setup(tag: &str) -> (PathBuf, std::sync::MutexGuard<'static, ()>) {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     (temp_dir(tag), guard)
-}
-
-/// 在项目分析库上跑 SQL：**借根会话**，不另开连接（文件被进程根独占）。
-fn exec(db: &Path, sql: &str) {
-    ProjectDatabaseManager::with_analysis_connection(db, |conn| {
-        conn.execute_batch(sql).map_err(|e| e.to_string())
-    })
-    .expect("exec sql");
 }
 
 /// 读一行一个整数。
@@ -69,7 +69,7 @@ fn column(name: &str, generator: GeneratorConfig) -> MockColumnSpec {
     }
 }
 
-/// 三列表配置：自增主键 + 随机整数 + 文本（覆盖自增接续这条关键语义）。
+/// 三列表配置：自增主键 + 随机整数 + 常量文本。
 fn draft(table: &str, rows: u32) -> MockTableConfig {
     MockTableConfig {
         table_name: table.to_string(),
@@ -99,27 +99,34 @@ fn draft(table: &str, rows: u32) -> MockTableConfig {
     }
 }
 
-fn count_rows(db: &Path, table: &str) -> i64 {
-    scalar(db, &format!("SELECT COUNT(*) FROM \"{table}\""))
+fn count_rows(db: &Path, schema: &str, table: &str) -> i64 {
+    scalar(
+        db,
+        &format!("SELECT COUNT(*) FROM \"{schema}\".\"{table}\""),
+    )
 }
 
 #[test]
-fn generate_does_not_write_analysis_db() {
+fn generate_does_not_touch_the_analysis_db() {
     let (dir, _serial) = setup("gen_only");
     let db = dir.join("analytics.duckdb");
 
     let draft = draft("t_gen_only", 50);
-    let info = generate_at(Some(&db), &draft, None).expect("generate");
+    let info = generate_at(&draft).expect("generate");
     assert_eq!(info.row_count, 50);
     assert_eq!(info.temp_table_name, "temp_mock_t_gen_only");
     assert_eq!(info.preview.columns, ["id", "amount", "status"]);
     assert!(!info.preview.rows.is_empty(), "应带预览");
 
-    // 关键语义：生成只产临时表，分析库文件里不应出现该表
+    // 关键语义：生成只产内存临时表，分析库里连库文件都不该被建出来
     assert!(
-        existing_tables_at(&db).is_empty(),
-        "生成不应在分析库建表: {:?}",
-        existing_tables_at(&db)
+        !db.exists(),
+        "生成不碰分析库：{:?} 不该出现",
+        db.display()
+    );
+    assert!(
+        conflicting_tables_at(&db, MOCK_SCHEMA, &["t_gen_only".to_string()]).is_empty(),
+        "临时表不算既有表"
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -134,166 +141,174 @@ fn persist_lands_into_the_project_rsmeta_layout() {
     std::fs::create_dir_all(db.parent().expect("父目录")).expect("建 .RSmeta");
     let draft = draft("t_layout", 10);
 
-    let info = generate_at(Some(&db), &draft, None).expect("generate");
+    let info = generate_at(&draft).expect("generate");
     assert_eq!(
         shared::duckdb_root::project_root_of(&db).as_deref(),
         Some(dir.as_path()),
         "生产布局要能被根反推"
     );
-    let rows = persist_table_at(&db, &info).expect("persist");
+    let rows = persist_table_at(&db, &info, MOCK_SCHEMA, LandMode::Create).expect("persist");
     assert_eq!(rows, 10);
-    assert_eq!(count_rows(&db, "t_layout"), 10);
+    assert_eq!(count_rows(&db, MOCK_SCHEMA, "t_layout"), 10);
+    assert_eq!(
+        conflicting_tables_at(&db, MOCK_SCHEMA, &["t_layout".to_string()]),
+        ["t_layout".to_string()],
+        "落库后应能被撞名探测看见"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 分析库初始化就要有 `mock` schema：工作集落库不必自己建。
+///
+/// 走的是「建分析库」那条入口（`migrate_at_path`）；开项目时的 `open` 用的也是同一套迁移。
 #[test]
-fn persist_creates_table_and_rejects_second_run() {
+fn the_mock_schema_exists_right_after_init() {
+    let (dir, _serial) = setup("mock_schema");
+    let db = dir.join(".RSmeta").join("analytics.duckdb");
+    std::fs::create_dir_all(db.parent().expect("父目录")).expect("建 .RSmeta");
+
+    engine::migration::duckdb::migrate_at_path(&db, engine::migration::MigrationType::ProjectAnalysis)
+        .expect("初始化分析库");
+    let hit = scalar(
+        &db,
+        "SELECT COUNT(*) FROM duckdb_schemas() WHERE schema_name = 'mock'",
+    );
+    assert_eq!(hit, 1, "初始化后应有 mock schema");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `Create` 撞名 → 报可读原因、不动既有数据；`Replace` → 整表重建（**不追加**）。
+#[test]
+fn create_rejects_a_name_clash_and_replace_rebuilds() {
     let (dir, _serial) = setup("persist");
     let db = dir.join("analytics.duckdb");
     let draft = draft("t_persist", 50);
 
-    let info = generate_at(Some(&db), &draft, None).expect("generate");
-    let rows = persist_table_at(&db, &info).expect("persist");
+    let info = generate_at(&draft).expect("generate");
+    let rows = persist_table_at(&db, &info, MOCK_SCHEMA, LandMode::Create).expect("persist");
     assert_eq!(rows, 50);
-    assert_eq!(count_rows(&db, "t_persist"), 50);
+    assert_eq!(count_rows(&db, MOCK_SCHEMA, "t_persist"), 50);
+
+    // 二次 Create：拒绝，且提示里只说「覆盖 / 换个表名」，不许再提追加
+    let again = generate_at(&draft).expect("regenerate");
+    let err = persist_table_at(&db, &again, MOCK_SCHEMA, LandMode::Create).expect_err("应拒绝同名");
+    assert!(err.contains("已有表 t_persist"), "err: {err}");
+    assert!(err.contains("覆盖"), "err: {err}");
+    assert!(!err.contains("追加"), "追加已删除，不该出现在提示里: {err}");
     assert_eq!(
-        existing_tables_at(&db),
-        vec!["t_persist".to_string()],
-        "落库后应出现在既有表清单里"
+        count_rows(&db, MOCK_SCHEMA, "t_persist"),
+        50,
+        "既有数据不应被覆盖"
     );
 
-    // 二次落库：不覆盖，报错并给出「追加」引导
-    let err = persist_table_at(&db, &info).expect_err("应拒绝同名建表");
-    assert!(err.contains("已存在"), "err: {err}");
-    assert!(err.contains("追加"), "err: {err}");
-    assert_eq!(count_rows(&db, "t_persist"), 50, "既有数据不应被覆盖");
+    // Replace：整表重建，行数仍是 50（不累计到 100）
+    let replaced = generate_at(&draft).expect("regenerate for replace");
+    let rows = persist_table_at(&db, &replaced, MOCK_SCHEMA, LandMode::Replace).expect("replace");
+    assert_eq!(rows, 50, "覆盖是重建，不是追加");
+    assert_eq!(count_rows(&db, MOCK_SCHEMA, "t_persist"), 50);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 场景落库：schema 名就是场景名，第一次落库时按需建出来。
 #[test]
-fn append_continues_primary_key_sequence() {
-    let (dir, _serial) = setup("append");
+fn scene_persist_creates_a_schema_named_after_the_scene() {
+    let (dir, _serial) = setup("persist_scene");
     let db = dir.join("analytics.duckdb");
-    let draft = draft("t_append", 50);
+    let draft = draft("orders", 12);
 
-    // 首次建表
-    let first = generate_at(Some(&db), &draft, None).expect("generate");
-    persist_table_at(&db, &first).expect("persist");
+    let info = generate_at(&draft).expect("generate");
+    let rows = persist_table_at(&db, &info, "电商场景", LandMode::Create).expect("persist");
+    assert_eq!(rows, 12);
+    assert_eq!(count_rows(&db, "电商场景", "orders"), 12);
 
-    // 追加：生成时按表内行数接续自增起点，再插入
-    let second = generate_at(Some(&db), &draft, Some("t_append")).expect("regenerate for append");
-    let total = append_table_at(&db, &second, "t_append").expect("append");
-    assert_eq!(total, 100, "追加后表内应累计 100 行");
-
-    let distinct = scalar(
-        &db,
-        "SELECT COUNT(DISTINCT id) FROM t_append",
+    // 同一个表名进不同 schema：互不冲突
+    let other = generate_at(&draft).expect("regenerate");
+    let rows = persist_table_at(&db, &other, "另一个场景", LandMode::Create).expect("persist");
+    assert_eq!(rows, 12);
+    assert_eq!(count_rows(&db, "另一个场景", "orders"), 12);
+    assert!(
+        conflicting_tables_at(&db, MOCK_SCHEMA, &["orders".to_string()]).is_empty(),
+        "场景的表不算进 mock schema"
     );
-    let max_id = scalar(&db, "SELECT MAX(id) FROM t_append");
-    assert_eq!(distinct, 100, "主键不应重复（自增起点接续表内行数）");
-    assert_eq!(max_id, 100, "最大主键应为 100");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 大行数一次落库（直写路径：数据不经 INSERT 文本中转）。
+/// 目标 schema 为空 / 结果表名为空：可读拒绝，不建任何东西。
+#[test]
+fn persist_rejects_an_empty_schema_or_table() {
+    let (dir, _serial) = setup("persist_empty_names");
+    let db = dir.join("analytics.duckdb");
+    let info = generate_at(&draft("t_named", 5)).expect("generate");
+
+    let err = persist_table_at(&db, &info, "  ", LandMode::Create).expect_err("schema 不许空");
+    assert!(err.contains("schema 不能为空"), "err: {err}");
+
+    let mut blank = info.clone();
+    blank.table_name = "   ".to_string();
+    let err = persist_table_at(&db, &blank, MOCK_SCHEMA, LandMode::Create).expect_err("表名不许空");
+    assert!(err.contains("表名不能为空"), "err: {err}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 大行数一次落库（直写路径：数据经 parquet 中转，不拼 INSERT 文本）。
 #[test]
 fn persist_writes_many_rows_in_one_go() {
     let (dir, _serial) = setup("persist_many");
     let db = dir.join("analytics.duckdb");
     let draft = draft("t_many", 20_000);
 
-    let info = generate_at(Some(&db), &draft, None).expect("generate");
-    let rows = persist_table_at(&db, &info).expect("persist");
+    let info = generate_at(&draft).expect("generate");
+    let rows = persist_table_at(&db, &info, MOCK_SCHEMA, LandMode::Create).expect("persist");
     assert_eq!(rows, 20_000);
-    assert_eq!(count_rows(&db, "t_many"), 20_000);
+    assert_eq!(count_rows(&db, MOCK_SCHEMA, "t_many"), 20_000);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 目标表多出表配置里没有的列时：只写表配置的列，多出的列走默认值（旧文本路径同一语义）。
+/// 落地成功后临时表就收掉（用户口径「落地完即关」）；建出来的列与预览一致。
 #[test]
-fn append_leaves_extra_target_columns_at_default() {
-    let (dir, _serial) = setup("append_extra");
+fn persisting_drops_the_temp_table_and_keeps_the_column_set() {
+    let (dir, _serial) = setup("persist_drop");
     let db = dir.join("analytics.duckdb");
-    let draft = draft("t_extra", 20);
+    let info = generate_at(&draft("t_drop", 5)).expect("generate");
 
-    // 先建一张「多一列」的目标表（note 不在表配置里）
-    exec(
-        &db,
-        "CREATE TABLE t_extra (id INTEGER, amount INTEGER, status VARCHAR, note VARCHAR);\
-         INSERT INTO t_extra (id, amount, status, note) VALUES (0, 0, 'seed', 'x');",
+    persist_table_at(&db, &info, MOCK_SCHEMA, LandMode::Create).expect("persist");
+    let left = mock::MockEngine::temp_tables().expect("列临时表");
+    assert!(
+        !left.contains(&info.temp_table_name),
+        "落地后临时表应已被收起，仍在: {left:?}"
     );
-
-    let info = generate_at(Some(&db), &draft, Some("t_extra")).expect("regenerate for append");
-    let total = append_table_at(&db, &info, "t_extra").expect("append");
-    assert_eq!(total, 21, "种子行 1 + 追加 20");
-
-    let nulls = scalar(&db, "SELECT COUNT(*) FROM t_extra WHERE note IS NULL");
-    assert_eq!(nulls, 20, "多出的列应走默认值（NULL）");
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn append_to_unknown_table_errors() {
-    let (dir, _serial) = setup("append_missing");
-    let db = dir.join("analytics.duckdb");
-    let draft = draft("t_append_missing", 10);
-
-    // 生成需要目标表现有行数：表不存在 → 可读报错，不静默写入
-    let err = generate_at(Some(&db), &draft, Some("nope")).expect_err("应报错");
-    assert!(err.contains("项目分析库没有表 nope"), "err: {err}");
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn append_rejects_column_mismatch() {
-    let (dir, _serial) = setup("append_mismatch");
-    let db = dir.join("analytics.duckdb");
-    let draft = draft("t_mismatch", 10);
-
-    let info = generate_at(Some(&db), &draft, None).expect("generate");
-    persist_table_at(&db, &info).expect("persist");
-
-    // 目标表缺少结果里的列 → 报缺失列名（不让 DuckDB 原始错误冒到界面）
-    let mut narrowed = draft.clone();
-    narrowed
-        .columns
-        .push(column("extra", GeneratorConfig::Digit));
-    let info = generate_at(Some(&db), &narrowed, Some("t_mismatch")).expect("regenerate");
-    let err = append_table_at(&db, &info, "t_mismatch").expect_err("应报缺列");
-    assert!(err.contains("缺少列"), "err: {err}");
-    assert!(err.contains("extra"), "err: {err}");
+    let columns = scalar(
+        &db,
+        "SELECT COUNT(*) FROM information_schema.columns \
+         WHERE table_schema = 'mock' AND table_name = 't_drop'",
+    );
+    assert_eq!(columns, 3, "id / amount / status 三列");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn generate_without_columns_errors() {
-    let (dir, _serial) = setup("empty");
-    let db = dir.join("analytics.duckdb");
-
     let empty = MockTableConfig {
         table_name: "empty_t".to_string(),
         columns: Vec::new(),
         options: MockRunOptions::new(10, Some(42), Locale::ZhCn),
     };
-    let err = generate_at(Some(&db), &empty, None).expect_err("应报错");
+    let err = generate_at(&empty).expect_err("应报错");
     assert!(err.contains("没有可用的列"), "err: {err}");
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn export_writes_csv_with_header() {
     let (dir, _serial) = setup("export");
-    let db = dir.join("analytics.duckdb");
     let draft = draft("t_export", 20);
-    let info = generate_at(Some(&db), &draft, None).expect("generate");
+    let info = generate_at(&draft).expect("generate");
 
     let csv = dir.join("t_export.csv");
     let message = export_file(
@@ -314,9 +329,8 @@ fn export_writes_csv_with_header() {
 #[test]
 fn scratchpad_without_project_errors() {
     let (dir, _serial) = setup("scratch_none");
-    let db = dir.join("analytics.duckdb");
     let draft = draft("t_scratch", 5);
-    let info = generate_at(Some(&db), &draft, None).expect("generate");
+    let info = generate_at(&draft).expect("generate");
 
     let err = save_scratchpad(&info, &MockExportFormat::Csv, None).expect_err("应报错");
     assert!(err.contains("未打开项目"), "err: {err}");
@@ -334,7 +348,19 @@ fn scratchpad_without_project_errors() {
         .collect();
     assert_eq!(saved.len(), 1, "{saved:?}");
     assert_eq!(saved[0], "t_scratch.csv", "{saved:?}");
-    assert!(saved[0].ends_with(".csv"), "{saved:?}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 撞名探测是只读的：库文件不存在 → 空清单，不会顺手把库建出来。
+#[test]
+fn conflict_probe_never_creates_the_db() {
+    let (dir, _serial) = setup("probe_missing");
+    let db = dir.join("analytics.duckdb");
+
+    let hit = conflicting_tables_at(&db, MOCK_SCHEMA, &["nope".to_string()]);
+    assert!(hit.is_empty());
+    assert!(!db.exists(), "探测不该建库");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

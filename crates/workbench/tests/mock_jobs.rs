@@ -1,17 +1,25 @@
-//! Mock 后台任务集成测试（M7）：工作线程 + 进度 + 结果取回。
+//! Mock 后台任务集成测试：工作线程 + 进度 + 结果取回。
 //!
-//! 走 `services::mock_jobs`（生产入口）：生成 / 追加 / **三个出口**都应在**工作线程**上跑，
+//! 走 `services::mock_jobs`（生产入口）：生成 / 场景 / **出口**都应在**工作线程**上跑，
 //! UI 侧只提交任务、读进度、取结果。本文件不取消任务（取消在独立进程的
 //! `mock_job_cancel.rs` 里验证——`MockEngine::cancel` 是进程级全局标志）。
+//!
+//! 落库口径（2026-12 用户定稿）：工作集 → `mock` schema；场景 → 场景名当 schema；
+//! 同名**不追加**（`Create` 撞名报错、`Replace` 整表重建）。
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use mock::mock_view::{MockJobDone, MockJobKind, MockJobState, MockRunOptions, MockTableConfig};
+use mock::mock_view::{
+    LandItem, LandMode, MockJobDone, MockJobKind, MockJobState, MockRunOptions, MockTableConfig,
+};
 use mock::models::{ColumnDataType, ColumnDef, GeneratorConfig, Locale, MockExportFormat};
 use rds_workbench::services::mock_generator;
 use rds_workbench::services::mock_jobs;
+
+/// 工作集落库的固定 schema。
+const MOCK_SCHEMA: &str = "mock";
 
 /// 任务单例是**进程级**的：同二进制内的用例必须串行，否则会互相看到对方的「进行中」。
 fn serial() -> std::sync::MutexGuard<'static, ()> {
@@ -83,6 +91,37 @@ fn wait_done(timeout: Duration) -> Result<MockJobDone, String> {
     }
 }
 
+/// 生成任务的便捷封装：提交 → 等结果 → 取出 `MockGenInfo`（出口任务要用它）。
+fn generate_and_take(draft: &MockTableConfig, db: &Path) -> mock::mock_view::MockGenInfo {
+    mock_jobs::start(draft, MockJobKind::Generate, &paths(db)).expect("提交生成任务");
+    match wait_done(Duration::from_secs(180)).expect("生成应成功") {
+        MockJobDone::Generated(info) => info,
+        other => panic!("期望 Generated，实际 {other:?}"),
+    }
+}
+
+/// 一条落点（工作集：`mock` schema，新建）。
+fn land(info: mock::mock_view::MockGenInfo) -> LandItem {
+    LandItem {
+        schema: MOCK_SCHEMA.to_string(),
+        info,
+        mode: LandMode::Create,
+    }
+}
+
+/// 表内行数（借项目分析库的根会话读：文件被进程根独占，不能再开连接）。
+fn count_rows(db: &Path, schema: &str, table: &str) -> i64 {
+    engine::persistence::project_db::ProjectDatabaseManager::with_analysis_connection(db, |conn| {
+        conn.query_row(
+            &format!("SELECT COUNT(*) FROM \"{schema}\".\"{table}\""),
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())
+    })
+    .expect("count rows")
+}
+
 /// 生成任务：提交即返回（UI 不阻塞）→ 进度可读 → 结果一次性取回。
 #[test]
 fn generate_job_reports_progress_then_done() {
@@ -114,12 +153,8 @@ fn generate_job_reports_progress_then_done() {
         matches!(mock_jobs::state(), MockJobState::Idle),
         "取走结果后应归位空闲"
     );
-    // 关键语义：生成不写库
-    assert!(
-        mock_generator::existing_tables_at(&db).is_empty(),
-        "生成不应在分析库建表: {:?}",
-        mock_generator::existing_tables_at(&db)
-    );
+    // 关键语义：生成不写库（连库文件都不该被建出来）
+    assert!(!db.exists(), "生成不碰分析库: {:?}", db.display());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -140,38 +175,6 @@ fn start_while_running_is_rejected_then_recovers() {
     wait_done(Duration::from_secs(180)).expect("首个任务应成功");
     mock_jobs::start(&job, MockJobKind::Generate, &paths(&db)).expect("结束后应可再次提交");
     wait_done(Duration::from_secs(180)).expect("第二个任务应成功");
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// 追加任务：一次任务里完成「生成 + 写入既有表」，回传表内总行数。
-#[test]
-fn append_job_reports_total_rows() {
-    let _guard = serial();
-    let dir = temp_dir("append");
-    let db = dir.join("analytics.duckdb");
-    let job = draft("t_job_append", 1_000);
-
-    // 先建表（30 行）
-    let seed_draft = draft("t_job_append", 30);
-    let info = mock_generator::generate_at(Some(&db), &seed_draft, None).expect("首次生成");
-    mock_generator::persist_table_at(&db, &info).expect("建表");
-
-    // 追加任务：生成 1000 行后写入，自增起点接续表内 30 行
-    mock_jobs::start(
-        &job,
-        MockJobKind::AppendTo("t_job_append".to_string()),
-        &paths(&db),
-    )
-    .expect("提交追加任务");
-    let done = wait_done(Duration::from_secs(180)).expect("追加应成功");
-    match done {
-        MockJobDone::Appended { table, total_rows } => {
-            assert_eq!(table, "t_job_append");
-            assert_eq!(total_rows, 1030, "表内应为 30 + 1000 行");
-        }
-        other => panic!("期望 Appended，实际 {other:?}"),
-    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -203,69 +206,118 @@ fn clear_temp_tables_wipes_process_temp_tables() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 生成任务的便捷封装：提交 → 等结果 → 取出 `MockGenInfo`（出口任务要用它）。
-fn generate_and_take(draft: &MockTableConfig, db: &Path) -> mock::mock_view::MockGenInfo {
-    mock_jobs::start(draft, MockJobKind::Generate, &paths(db)).expect("提交生成任务");
-    match wait_done(Duration::from_secs(180)).expect("生成应成功") {
-        MockJobDone::Generated(info) => info,
-        other => panic!("期望 Generated，实际 {other:?}"),
-    }
-}
-
-/// 表内行数（借项目分析库的根会话读：文件被进程根独占，不能再开连接）。
-fn count_rows(db: &Path, table: &str) -> i64 {
-    engine::persistence::project_db::ProjectDatabaseManager::with_analysis_connection(db, |conn| {
-        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
-            .map_err(|e| e.to_string())
-    })
-    .expect("count rows")
-}
-
-/// 出口（落库）走后台任务：新建表 + 回传行数；生成与写入是**两个**任务，不是一次。
+/// 出口（落库）走后台任务：在 `mock` schema 建表 + 回传 `schema.表名` 与行数；
+/// 生成与写入是**两个**任务，不是一次。
 #[test]
-fn persist_job_creates_table_and_reports_rows() {
+fn persist_job_creates_table_in_mock_schema_and_reports_rows() {
     let _guard = serial();
     let dir = temp_dir("persist_job");
     let db = dir.join("analytics.duckdb");
     let draft = draft("t_job_persist", 1_000);
 
     let info = generate_and_take(&draft, &db);
-    mock_jobs::start(&draft, MockJobKind::Persist(info), &paths(&db)).expect("提交落库任务");
+    mock_jobs::start(
+        &draft,
+        MockJobKind::PersistBatch(vec![land(info)]),
+        &paths(&db),
+    )
+    .expect("提交落库任务");
     let done = wait_done(Duration::from_secs(180)).expect("落库应成功");
     match done {
-        MockJobDone::Persisted { table, rows } => {
-            assert_eq!(table, "t_job_persist");
-            assert_eq!(rows, 1_000);
+        MockJobDone::PersistedAll { landed, failed } => {
+            assert!(failed.is_empty(), "{failed:?}");
+            assert_eq!(landed, vec![("mock.t_job_persist".to_string(), 1_000)]);
         }
-        other => panic!("期望 Persisted，实际 {other:?}"),
+        other => panic!("期望 PersistedAll，实际 {other:?}"),
     }
-    assert_eq!(count_rows(&db, "t_job_persist"), 1_000);
+    assert_eq!(count_rows(&db, MOCK_SCHEMA, "t_job_persist"), 1_000);
     assert_eq!(
-        mock_generator::existing_tables_at(&db),
+        mock_generator::conflicting_tables_at(&db, MOCK_SCHEMA, &["t_job_persist".to_string()]),
         ["t_job_persist".to_string()],
-        "新表应出现在既有表清单里（面板据此刷新追加目标）"
+        "新表应能被撞名探测看见"
     );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 落库同名的既有表：任务以可读错误收尾（引导改用「追加」），不覆盖既有数据。
+/// `Create` 撞名：任务以可读错误收尾（引导「覆盖 / 换个表名」），不覆盖既有数据。
 #[test]
-fn persist_job_reports_existing_table_error() {
+fn persist_job_reports_the_name_clash() {
     let _guard = serial();
     let dir = temp_dir("persist_taken");
     let db = dir.join("analytics.duckdb");
     let draft = draft("t_job_taken", 30);
 
     // 先建表（同步装配层入口，绕开任务）
-    let seed = mock_generator::generate_at(Some(&db), &draft, None).expect("首次生成");
-    mock_generator::persist_table_at(&db, &seed).expect("建表");
+    let seed = mock_generator::generate_at(&draft).expect("首次生成");
+    mock_generator::persist_table_at(&db, &seed, MOCK_SCHEMA, LandMode::Create).expect("建表");
 
     let info = generate_and_take(&draft, &db);
-    mock_jobs::start(&draft, MockJobKind::Persist(info), &paths(&db)).expect("提交落库任务");
-    let err = wait_done(Duration::from_secs(180)).expect_err("同名表应报错");
-    assert!(err.contains("已存在"), "err: {err}");
-    assert_eq!(count_rows(&db, "t_job_taken"), 30, "既有数据不应被覆盖");
+    mock_jobs::start(
+        &draft,
+        MockJobKind::PersistBatch(vec![land(info)]),
+        &paths(&db),
+    )
+    .expect("提交落库任务");
+    let done = wait_done(Duration::from_secs(180)).expect("批量落库本身不报错，逐条报");
+    match done {
+        MockJobDone::PersistedAll { landed, failed } => {
+            assert!(landed.is_empty(), "{landed:?}");
+            assert_eq!(failed.len(), 1, "{failed:?}");
+            assert_eq!(failed[0].0, "mock.t_job_taken");
+            assert!(failed[0].1.contains("已有表 t_job_taken"), "{}", failed[0].1);
+            assert!(
+                !failed[0].1.contains("追加"),
+                "追加已删除，不该出现在提示里: {}",
+                failed[0].1
+            );
+        }
+        other => panic!("期望 PersistedAll，实际 {other:?}"),
+    }
+    assert_eq!(
+        count_rows(&db, MOCK_SCHEMA, "t_job_taken"),
+        30,
+        "既有数据不应被覆盖"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `Replace`：同名整表重建，行数按本次结果算（**不累计**）。
+#[test]
+fn persist_job_replace_rebuilds_instead_of_appending() {
+    let _guard = serial();
+    let dir = temp_dir("persist_replace");
+    let db = dir.join("analytics.duckdb");
+    let small = draft("t_job_replace", 30);
+
+    let seed = mock_generator::generate_at(&small).expect("首次生成");
+    mock_generator::persist_table_at(&db, &seed, MOCK_SCHEMA, LandMode::Create).expect("建表");
+    assert_eq!(count_rows(&db, MOCK_SCHEMA, "t_job_replace"), 30);
+
+    let big = draft("t_job_replace", 100);
+    let info = generate_and_take(&big, &db);
+    let mut item = land(info);
+    item.mode = LandMode::Replace;
+    mock_jobs::start(
+        &big,
+        MockJobKind::PersistBatch(vec![item]),
+        &paths(&db),
+    )
+    .expect("提交覆盖任务");
+    let done = wait_done(Duration::from_secs(180)).expect("覆盖应成功");
+    match done {
+        MockJobDone::PersistedAll { landed, failed } => {
+            assert!(failed.is_empty(), "{failed:?}");
+            assert_eq!(landed, vec![("mock.t_job_replace".to_string(), 100)]);
+        }
+        other => panic!("期望 PersistedAll，实际 {other:?}"),
+    }
+    assert_eq!(
+        count_rows(&db, MOCK_SCHEMA, "t_job_replace"),
+        100,
+        "覆盖是重建：行数等于本次结果，不是 30 + 100"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -357,8 +409,8 @@ fn scratchpad_job_writes_under_project_root() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 未打开项目：落库与追加**明确拒绝**，且原因里写清替代路径；
-/// 而纯生成不受影响（内存临时表是进程级的，与库无关）。
+/// 未打开项目：落库**明确拒绝**并给出替代路径；而纯生成不受影响
+/// （内存临时表是进程级的，与库无关）。
 #[test]
 fn sinks_without_a_project_are_refused_with_a_readable_reason() {
     let _guard = serial();
@@ -375,29 +427,24 @@ fn sinks_without_a_project_are_refused_with_a_readable_reason() {
         other => panic!("期望 Generated，实际 {other:?}"),
     };
 
-    // 落库：拒绝，且理由要给替代路径（用户想进全局时的正路是存档升级）
-    mock_jobs::start(&job, MockJobKind::Persist(info.clone()), &no_project).expect("提交落库");
+    // 落库：拒绝，且理由要给替代路径（用户想进全局时的正路是资产库存档）
+    mock_jobs::start(
+        &job,
+        MockJobKind::PersistBatch(vec![land(info)]),
+        &no_project,
+    )
+    .expect("提交落库");
     let err = wait_done(Duration::from_secs(60)).expect_err("未打开项目应拒绝落库");
     assert!(err.contains("未打开项目"), "{err}");
     assert!(err.contains("资产库存档"), "理由里要给替代路径：{err}");
-
-    // 追加：生成阶段就要读目标表，同样拒绝
-    mock_jobs::start(
-        &job,
-        MockJobKind::AppendTo("t_no_project".to_string()),
-        &no_project,
-    )
-    .expect("提交追加");
-    let err = wait_done(Duration::from_secs(60)).expect_err("未打开项目应拒绝追加");
-    assert!(err.contains("未打开项目"), "{err}");
 }
 
 /// 场景模板任务：按内置模板一次生成多张临时表，逐表带预览与列定义，**不写库**；
-/// 再把其中一张落到项目分析库——表名与列定义都取自**结果自己**，不是表配置。
+/// 再把其中一张落到**场景名当 schema** 的库里——表名与列定义都取自**结果自己**，不是表配置。
 ///
 /// 用最便宜的内置模板（人力资源系统：500 + 20 + 500 行），避免把测试拖成负担。
 #[test]
-fn scenario_job_generates_every_table_without_writing_to_the_db() {
+fn scenario_job_generates_every_table_then_lands_into_the_scene_schema() {
     let _guard = serial();
     let dir = temp_dir("scenario_job");
     let db = dir.join("analytics.duckdb");
@@ -421,7 +468,7 @@ fn scenario_job_generates_every_table_without_writing_to_the_db() {
     )
     .expect("提交场景任务");
     let done = wait_done(Duration::from_secs(300)).expect("场景生成应成功");
-    let tables = match done {
+    let (template_name, tables) = match done {
         MockJobDone::ScenarioGenerated {
             template_name,
             tables,
@@ -456,7 +503,7 @@ fn scenario_job_generates_every_table_without_writing_to_the_db() {
                 );
                 assert!(!info.preview.rows.is_empty(), "逐表补预览");
             }
-            tables
+            (template_name, tables)
         }
         other => panic!("期望 ScenarioGenerated，实际 {other:?}"),
     };
@@ -464,74 +511,93 @@ fn scenario_job_generates_every_table_without_writing_to_the_db() {
     // 生成不写库：项目分析库文件根本不该出现（场景任务连 db_path 都不需要）
     assert!(!db.exists(), "场景生成不应碰分析库");
 
-    // 出口：把选中的那张（departments）写成分析库新表
+    // 出口：把选中的那张（departments）落进「场景名当 schema」
     let chosen = tables.into_iter().nth(1).expect("第二张表");
-    mock_jobs::start(&job, MockJobKind::Persist(chosen), &paths(&db)).expect("提交落库任务");
+    mock_jobs::start(
+        &job,
+        MockJobKind::PersistBatch(vec![LandItem {
+            schema: template_name.clone(),
+            info: chosen,
+            mode: LandMode::Create,
+        }]),
+        &paths(&db),
+    )
+    .expect("提交落库任务");
     let done = wait_done(Duration::from_secs(300)).expect("场景结果应能落库");
     match done {
-        MockJobDone::Persisted { table, rows } => {
+        MockJobDone::PersistedAll { landed, failed } => {
+            assert!(failed.is_empty(), "{failed:?}");
             assert_eq!(
-                table, "departments",
+                landed,
+                vec![(format!("{template_name}.departments"), 20)],
                 "表名取自结果，不是表配置的 unused_by_scenario"
             );
-            assert_eq!(rows, 20);
         }
-        other => panic!("期望 Persisted，实际 {other:?}"),
+        other => panic!("期望 PersistedAll，实际 {other:?}"),
     }
-    assert_eq!(count_rows(&db, "departments"), 20);
-    assert_eq!(
-        mock_generator::existing_tables_at(&db),
-        ["departments".to_string()]
+    assert_eq!(count_rows(&db, &template_name, "departments"), 20);
+    assert!(
+        mock_generator::conflicting_tables_at(&db, MOCK_SCHEMA, &["departments".to_string()])
+            .is_empty(),
+        "场景的表不进 mock schema"
     );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 批量落库：一次把多张结果依次落成分析库新表；已存在的跳过并报出，**成功的保留**。
+/// 批量落库：一次把多张结果依次落进各落点的 schema；撞名的那条报失败，**成功的保留**。
 #[test]
-fn persist_all_lands_every_table_and_reports_conflicts() {
+fn persist_batch_lands_every_table_and_reports_conflicts() {
     let _guard = serial();
-    let dir = temp_dir("persist_all");
+    let dir = temp_dir("persist_batch");
     let db = dir.join("analytics.duckdb");
     let drafts = [
-        draft("t_all_a", 10),
-        draft("t_all_b", 20),
-        draft("t_all_c", 30),
+        draft("t_batch_a", 10),
+        draft("t_batch_b", 20),
+        draft("t_batch_c", 30),
     ];
     let mut infos = Vec::new();
     for one in &drafts {
         infos.push(generate_and_take(one, &db));
     }
-    // 先占一张同名表（模拟「上次已经落过这张」）：它应当失败，其余照落
-    mock_generator::persist_table_at(&db, &infos[1]).expect("先占 t_all_b");
-    assert_eq!(count_rows(&db, "t_all_b"), 20);
+    // 先占一张同名表（模拟「上次已经落过这张」）：它应当失败，其余照落。
+    // 占名走**另一张临时表**（`t_batch_squat`）+ 改落库名——批里那条的临时表落地即收，
+    // 拿它占名会把批内那一条的临时表提前用掉。
+    let mut squatter = mock_generator::generate_at(&draft("t_batch_squat", 5)).expect("占名用生成");
+    squatter.table_name = "t_batch_b".to_string();
+    mock_generator::persist_table_at(&db, &squatter, MOCK_SCHEMA, LandMode::Create)
+        .expect("先占 t_batch_b");
+    assert_eq!(count_rows(&db, MOCK_SCHEMA, "t_batch_b"), 5);
 
-    mock_jobs::start(&drafts[0], MockJobKind::PersistAll(infos), &paths(&db))
-        .expect("提交批量落库");
+    let items = infos.into_iter().map(land).collect::<Vec<_>>();
+    mock_jobs::start(
+        &drafts[0],
+        MockJobKind::PersistBatch(items),
+        &paths(&db),
+    )
+    .expect("提交批量落库");
     let done = wait_done(Duration::from_secs(300)).expect("批量落库应成功收尾");
     match done {
         MockJobDone::PersistedAll { landed, failed } => {
             assert_eq!(
                 landed
                     .iter()
-                    .map(|(table, _)| table.as_str())
+                    .map(|(table, rows)| (table.as_str(), *rows))
                     .collect::<Vec<_>>(),
-                ["t_all_a", "t_all_c"],
+                [("mock.t_batch_a", 10), ("mock.t_batch_c", 30)],
                 "按提交顺序落，已存在的那张跳过"
             );
-            assert_eq!(landed[0].1, 10);
-            assert_eq!(landed[1].1, 30);
             assert_eq!(failed.len(), 1, "{failed:?}");
-            assert_eq!(failed[0].0, "t_all_b");
-            assert!(failed[0].1.contains("已存在"), "{}", failed[0].1);
+            assert_eq!(failed[0].0, "mock.t_batch_b");
+            assert!(failed[0].1.contains("已有表"), "{}", failed[0].1);
         }
         other => panic!("期望 PersistedAll，实际 {other:?}"),
     }
 
     // 成功的真的落进了库（且既有数据没被覆盖）
-    assert_eq!(count_rows(&db, "t_all_a"), 10);
-    assert_eq!(count_rows(&db, "t_all_b"), 20, "同名那张保持原样");
-    assert_eq!(count_rows(&db, "t_all_c"), 30);
+    assert_eq!(count_rows(&db, MOCK_SCHEMA, "t_batch_a"), 10);
+    assert_eq!(count_rows(&db, MOCK_SCHEMA, "t_batch_b"), 5, "同名那张保持原样");
+    assert_eq!(count_rows(&db, MOCK_SCHEMA, "t_batch_c"), 30);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
