@@ -1,0 +1,208 @@
+# 数据对象：架构与登记表字段
+
+> 状态：现状描述（2026-12-22）· 依据一律为代码，不引用设计稿
+> 相关：`data-objects-invariants.md`（面板口径铁律 A–H）、`add-source-registry.md`（加源与凭据设计）、`analysis-sources-spec.md`（旧通路）
+
+## 0. 一句话
+
+**登记在项目 SQLite（`.RSmeta/project.db`），挂载在进程内唯一的 DuckDB 分析实例；面板、编辑器加速、编辑器联邦、加源向导全部是同一批登记行的消费者，没有第二套参数。**
+
+## 1. 两个存储平面
+
+| 平面 | 载体 | 内容 | 真相归属 |
+|---|---|---|---|
+| **登记平面** | `{项目}/.RSmeta/project.db`（SQLite） | `analysis_attach_sources` / `analysis_credentials` / `analysis_mount_state` / `analysis_file_sources` / `analysis_primary` / `connections.analysis_alias` | 参数与意图 |
+| **运行平面** | 进程内 DuckDB 实例 | `analytics`（项目分析库，`ATTACH … (READ_WRITE)`）/ `memory`（会话库）/ 每条登记行 `ATTACH` 出来的 catalog | 挂没挂、有什么表 |
+
+- 「挂没挂」不是登记字段，是运行态事实（`duckdb_databases()`）；登记表只记**意图**（`enabled`）与**上次结果**（`analysis_mount_state`）。见 `analysis_sources.rs` 模块头。
+- 全局 `<RDS_HOME>/data/system/global.db` 只装全局连接（`G_*`）与全局资产元数据，**不含分析库**（见 §8）。
+- 资产本体：项目侧在 `analytics.rds_archive.arc_*`；全局侧是 CAS 里的 parquet 快照，元数据在 SQLite `table_asset_snapshots`（`table_asset_versions` 记版本链）。**本体与元数据分开，不要把「资产库表信息」理解成 `rds_archive` 里的表。**
+
+## 2. 逐表字段
+
+### 2.1 `analysis_attach_sources` — 源登记（迁移 047；053 补 `conn_id`）
+
+一行 = 一条 `ATTACH` 原文。`crates/store/src/persistence/attach_sources.rs:88-113`
+
+| 字段 | 类型 | 约束 | 语义 |
+|---|---|---|---|
+| `id` | TEXT | PK | 行 id，`src_<uuid32>` |
+| `alias` | TEXT | NOT NULL，**唯一** | ATTACH 后的 catalog 名；面板节点名；受保留字限制 |
+| `display_name` | TEXT | NOT NULL DEFAULT `''` | 显示名；空 → 界面回退显示 `alias`。来自连接时 = 连接名 |
+| `data_type` | TEXT | NOT NULL | ∈ `["duckdb","sqlite","postgres","mysql","oracle"]`，决定括号里的 `TYPE` |
+| `conn_kind` | TEXT | NOT NULL | ∈ `["conn","dbfile"]`：网络连接要凭据 / 库文件只认路径 |
+| `conn_id` | TEXT | 索引 | 来自哪条连接（`P_*` / `G_*` 一视同仁）；`NULL` = 手写行 |
+| `attach_before` | TEXT | NOT NULL DEFAULT `''` | `AS` 之前原文（`''` / DSN / URI / 路径），可含 `password=:pwd` |
+| `attach_after` | TEXT | NOT NULL DEFAULT `'{}'` | `AS` 之后括号的 JSON 键值（`READ_ONLY` 等）；**不存 `TYPE` / `SECRET`** |
+| `cred_id` | TEXT | 索引 | → `analysis_credentials.id`；空 = 连接串自带参数，不建 secret |
+| `enabled` | INTEGER | NOT NULL DEFAULT 1 | 启动是否重放；`mount_connection` 遇未启用会顺手置真 |
+| `created_at` / `updated_at` | TIMESTAMP | 默认当前 | |
+
+- 索引：`alias`（唯一）、`cred_id`、`conn_kind`、`conn_id`。
+- `list()` 对未知 `data_type` / `conn_kind` 的行**跳过并 warn**，不把读不懂的行塞进树。
+- **加速档的落点就是这张表**：连接表里加速标识有值 ⇒ 必须有这一行（缺行时 `mount_connection` 直接报错，不临场造行）。
+
+### 2.2 `analysis_credentials` — 凭据（迁移 048）
+
+| 字段 | 类型 | 约束 | 语义 |
+|---|---|---|---|
+| `id` | TEXT | PK | `cred_<8位>` |
+| `display_name` | TEXT | NOT NULL，**唯一** | 凭据名 |
+| `secret_type` | TEXT | NOT NULL，索引 | DuckDB secret 类型 |
+| `scope` | TEXT | 可空 | 云类必填（`s3://bucket/` 前缀）；数据库类可空 |
+| `keys_enc` | TEXT | NOT NULL | 键值 JSON 密文（AES-256-GCM，与连接口令同一密钥档） |
+| `note` | TEXT | NOT NULL DEFAULT `''` | 备注 |
+| `created_at` / `updated_at` | TIMESTAMP | 默认当前 | |
+| `last_used_at` | TIMESTAMP | 可空 | 最近使用 |
+
+- 明文形状 `SecretKeys { v, type, fields, scope }`，`fields` 的键**不做白名单**；明文不出进程、不进 UI 快照。
+- 运行时 secret 名 `rds_<id8>`，**不落库**；数据库凭据做引用计数，云凭据常驻（计数恒 0）。
+
+### 2.3 `analysis_mount_state` — 挂载运行态（迁移 049）
+
+| 字段 | 类型 | 语义 |
+|---|---|---|
+| `owner_kind` | TEXT NOT NULL | `attach` / `file`；与 `owner_id` 组成 PK |
+| `owner_id` | TEXT NOT NULL | **登记行 id**（`src_*` / `fsrc_*`），不是 alias |
+| `mounted` | INTEGER NOT NULL DEFAULT 0 | 当前是否挂着 |
+| `mounted_at` / `last_attempt_at` | TIMESTAMP | 挂上时刻 / 最近尝试 |
+| `last_error` / `last_error_at` | TEXT / TIMESTAMP | 最近失败原话（面板红态 tooltip） |
+| `fingerprint` | TEXT | 挂载输入哈希；`is_current(fp)` 不一致即需重挂 |
+
+### 2.4 `analysis_file_sources` — 文件源登记（045 / 046 补 `sql_text` / 050 补 `enabled`）
+
+| 字段 | 类型 | 约束 | 语义 |
+|---|---|---|---|
+| `id` | TEXT | PK | `fsrc_<…>` |
+| `display_name` | TEXT | NOT NULL，**唯一** | 面板显示名 |
+| `schema_name` | TEXT | NOT NULL，**唯一** | 落库 schema（`src_<slug>`）；SQL 标识符 |
+| `roots_json` | TEXT | NOT NULL | 目录/文件绝对路径数组，原样保存 |
+| `options_json` | TEXT | NOT NULL DEFAULT `'{}'` | 扫描与编排选项；登记模块不解读 |
+| `sql_text` | TEXT | NOT NULL DEFAULT `''` | 源定义 DDL 原文；挂载 = 执行这段；资产变化不自动覆盖 |
+| `table_count` | INTEGER | NOT NULL DEFAULT 0 | 上次挂成几张，**只作展示** |
+| `enabled` | INTEGER | NOT NULL DEFAULT 1 | 由迁移 050 唯一负责补列 |
+| `created_at` / `updated_at` | TIMESTAMP | 默认当前 | |
+
+- 内置 schema 保留字：`project`（项目文件资源）/ `global`（全局资产）；用户源一律 `src_*`。
+- 文件源**不持有凭据**：云根能否读，取决于会话里有没有覆盖它的临时 secret。
+
+### 2.5 `analysis_primary` — 主源（迁移 036，单行表）
+
+`singleton`（PK，`CHECK (=1)`）/ `alias` / `updated_at`。未限定名的解析者；只有 attach 行能当主源。
+
+### 2.6 `connections.analysis_alias` — 项目级连接的「已写入分析源」标识（迁移 051）
+
+- 非空 = 这条**项目级**连接已写入本项目分析源，值 = 别名。
+- 全局连接（`G_*`，记录在 `global.db`）**没有这一列**：它的「已写入本项目分析源」事实**就是登记行本身**（跨项目不共用别名，所以不往 global.db 写标识）。
+- 读侧两处都读：登记行的 `conn_id` + `analysis_alias`，合成进程级快照 `ALIASES_BY_CONN`（执行侧工作线程拿不到项目根，只认快照 + 主源快照）。
+
+### 2.7 已删表
+
+`analysis_sources`（旧：`connection_id` + `path` + `mount_kind` + `secret_enc`）由迁移 052 删除；047 已把可判定的旧行回填到 `analysis_attach_sources`。
+
+## 3. 字段 → 一条 `ATTACH`
+
+唯一拼装点 `crates/engine/src/duckdb/federation/attachment.rs`（纯函数）。优先级：`AS 后选项 > AS 前连接串 > SECRET > 内置默认`。
+
+| # | 规则 | 字段 |
+|---|---|---|
+| 1 | `TYPE`：`duckdb` 不带；`oracle` → `oracle_scanner`；其余原值 | `data_type` |
+| 2 | `SECRET`：只有 `cred_id` 非空才写，名字是运行时 `rds_<id8>` | `cred_id` |
+| 3 | `READ_ONLY`：没给就自动补；`oracle_scanner` 不补 | `attach_after` |
+| 4 | `dbfile` → `attach_before` 必须是路径、**不能有凭据** | `conn_kind` + `attach_before` |
+| 5 | `:pwd` 只允许在 `attach_before`，且必须有凭据给口令 | `attach_before` + `fields["password"]` |
+
+`attach_after` 的 JSON 值渲染：字符串原样、布尔 → `TRUE/FALSE`、数字原文、`null` 忽略；键统一大写。
+
+## 4. 挂载链
+
+`crates/engine/src/duckdb/federation/attach_mount.rs`
+
+| 入口 | 行为 |
+|---|---|
+| `mount_row(owner, label, &row, cred)` | **唯一实现**：`ensure_session` → `SecretRuntime::harden` → 有凭据 `acquire` → 先 `DETACH`（不存在不算错）→ `attachment::build` → `execute_batch` |
+| `mount_connection(owner, label, conn_id)` | `find_by_conn` → **缺行报错不造行** → 未启用则置真 → 解凭据 → `mount_row` → 成败写 `mount_state` |
+| `unmount_row(owner, alias, cred)` | `DETACH` + 归还 secret |
+
+- `owner` = 会话归属（面板 `data_objects`、编辑器各通道）。**catalog 实例级共享，只有 `USE` / `search_path` 是会话级。**
+- 参数只来自登记行 + 凭据；连接记录里的 host / 口令**不参与**——所以加源时 host/port 必须进 `attach_before`。
+- secret 全实例共享：`acquire` 计数、`release` 归零 `DROP`；`harden` 禁持久 secret。
+
+## 5. 面板四段
+
+| 段 | 数据源 | 现状 |
+|---|---|---|
+| 源 | `session::bases()`（只有 `analytics` 底座，常驻不可卸）+ `analysis_attach_sources` 每行一个 `reg:<alias>` | 图标三态；`mounted` 取 `attached_aliases`（实例事实），失败原话取 `mount_state` |
+| 表 | 只有 `memory.rds_tmp`：`result:`（`tmp_q_*`）+ `load:`（`tmp_l_*`） | 分析库的表**不**进这一段 |
+| 文件 | 内置 `project` / `global` + `analysis_file_sources` 各行（`filesrc:<schema>`）；文件型资产归 `project`，CAS 快照归 `global` | 行 = schema，下一层直接是表/视图 |
+| 云 | 一条「后期支持」占位 | 无表 |
+
+### 5.1 只有两条过滤（已实现）
+
+1. **源层不显示内存库**：源行来自 `bases()` + 登记行，`memory` 从来不是 base，也不按 `duckdb_databases()` 生成行。
+2. **表层只显示内存库的 `rds_tmp`**：`Group::Table` 只有 `result_sets` / `loaded_tables` 两个来源；`tmp_m_` / `tmp_i_` / `tmp_p_` 不进面板。
+
+### 5.2 `analytics` 展开：schema → 表
+
+- 形态确实是**两层**：`analytics` → schema 容器 → 表（`assemble_analytics_node`）。
+- 但 schema 集合**不是**从实例读的，而是按形态猜的（`analysis_children`）：`res_*` 落库与自建表 → `main`；表型资产的本体 → `rds_archive`。
+- 底层清单 `list_analysis_tables` 只查 `table_catalog='analytics' AND table_schema IN ('main','rds_archive')` → **`mock` / 场景 schema 的表完全不出现**；`rds_archive` 里没登记成资产的表会被当成 `main` 下的「项目自建 · 未登记」。
+
+### 5.3 主源与临时表（原型要求）
+
+- 原型里表层看不到 schema，未限定名必须能命中 `rds_tmp`，因此**主源 = 项目库 main + `memory.rds_tmp`**，当前 `use_catalog` 拼的就是 `SET search_path='<alias>.main,memory.rds_tmp'`。
+- 现状只包含 `memory.rds_tmp`，**不含** `memory.main`，也不含文件源 schema（`project` / `global` / `src_*` 必须限定名访问）。
+
+## 6. 一个实例，多个会话
+
+| 概念 | 含义 | 代码 |
+|---|---|---|
+| 实例 | 进程内一条根连接；根连接本身就是项目库文件（刀 4 后不再 ATTACH 自身） | `shared::duckdb_root` |
+| 会话 | `ensure_session(owner, tag)`，按 owner 复用 | `engine::duckdb::instance` |
+| 底座 | `set_bases([BaseMount{alias:"analytics", path}])`；无项目 → 空清单，`analytics` 不挂 | `workbench::services::analysis_bases::sync` |
+| 加速 | `mount_connection` → `use_catalog(alias)`，默认 catalog = 该源，`search_path` = 它的 main + 共享临时区 | `app::editor_ports::analysis::open_accelerated` |
+| 联邦 | 现状只取主源：`primary_alias_cached()` → `use_catalog(alias)`，其余源必须写全限定名 | `open_federated` |
+
+### 6.1 联邦：两种实现的优劣
+
+| 维度 | 现状：只切主源 | 方案：`search_path` 列所有已挂 catalog |
+|---|---|---|
+| 未限定名 | 只命中主源 | 按顺序命中，跨源可用，SQL 可移植 |
+| 写入落点 | 明确（主源） | **落 search_path 第一项**——若第一项是只读源，DDL 直接失败 |
+| 重名 | 不存在歧义 | 两个源同表名 → 静默取第一个，难察觉 |
+| 挂载变化 | 与主源同步 | 每次挂/卸都要重建 `search_path`；未挂载别名写进去会让 `SET` 直接报错（2.0.1 实测） |
+| 稳定性 | 高 | 需要固定排序（按 alias）并写进会话指纹 |
+| 换源 | 要重跑 `USE` / `SET` | 天然多源，但"谁是第一"仍要定义 |
+
+实现建议（若要落地）：`search_path = analytics.main, memory.rds_tmp, <主源>.main, <其余已挂源按 alias 排序>.main`——写默认落项目库、临时表可见、主源次之、其余兜底；候选集取「`duckdb_databases()` 真挂着 ∩ `enabled`」，避免 `SET` 报错；UI 上可显示当前解析顺序，重名时用户能看出取的是哪一份。
+
+## 7. 全局 `analytics.duckdb` 退役口径
+
+**已退役的**：全局 DuckDB 底座（`rds_global`）不再 `ATTACH`、不再作为资产存储；全局表资产改 CAS parquet；`sync()` 只发布项目底座；实例保留名单里仍留着 `rds_global` 仅作防回归。
+
+**仍按旧路径取它的三处（已知残留，未改行为）**：
+
+| 位置 | 用法 | 影响 |
+|---|---|---|
+| `connection_dialog::workspace_loader::global_analysis_db_path` | 返回 `<RDS_HOME>/data/system/analytics.duckdb` | 纯路径计算，不建文件；文件不存在 |
+| `connection_dialog::secret_integration::analysis_db_path` | 无项目时给 `G_` 连接当"归属库" | 返回值实际**只用于日志/归属**，secret 目录走 `get_secrets_dir()`，无功能影响 |
+| `workbench::panels::editor::ensure_analysis_tree` | 用上面的路径读表清单渲染连接详情卡 | 文件不存在 → 卡片恒空；且即便存在，文件被实例占用也读不了（Windows 单写者） |
+
+## 8. 已知缺口（按优先级）
+
+1. **资产/表清单缺 schema 维度**：`list_analysis_tables` 只回裸表名且限 `main`/`rds_archive` → `mock` / 场景 schema 不可见，`rds_archive` 未登记表被误标「项目自建」。改法：清单升级为 `(schema, table)`，面板按真实 schema 分层，资产/未登记小标规则不动。
+2. **联邦只切主源**（§6.1）。
+3. **连接详情卡的「分析库导航」是死读**（§7 第三行）：应改为读运行中实例的 catalog，或直接撤掉这张卡。
+4. **`search_path` 缺 `memory.main`**：文件源 schema 只能限定名访问，与"内存是主源一部分"的口径仍有差距。
+
+## 9. 迁移索引（项目库 `project_meta`）
+
+| 迁移 | 内容 |
+|---|---|
+| 036 | `analysis_primary` |
+| 045 / 046 / 050 | `analysis_file_sources`（建表 / `sql_text` / `enabled`） |
+| 047 / 053 | `analysis_attach_sources`（建表 / `conn_id`） |
+| 048 | `analysis_credentials` |
+| 049 | `analysis_mount_state` |
+| 051 | `connections.analysis_alias` |
+| 052 | 删 `analysis_sources` |
