@@ -34,7 +34,38 @@ pub enum CastStyle {
     PgText,
 }
 
-/// 生成绑定语句所需的**列级**信息（K8b）
+/// 写回语句里**标识符**的引用口径（K8d）
+///
+/// 为什么要按方言分开：MySQL 默认不把双引号当标识符引号（除非 `ANSI_QUOTES`），
+/// 双引号在那里是**字符串字面量**——`SET "order" = ?` 直接是语法错；反过来 MySQL 的
+/// 反引号在 PG / SQLite / DuckDB 上又不是标识符引号。旧实现只有"简单名裸写、其余双引号"
+/// 一套，落在 MySQL 上就有两类真实失败：
+///
+/// 1. 保留字列名（`order` / `select` / `key`）被当简单名裸写 → `SET order = ?` 语法错；
+/// 2. 含空格 / 大小写以外的怪字符列名走双引号 → MySQL 把它当字符串。
+///
+/// 执行模板因此**一律加引号**（对齐 DBeaver 的 `quoteIdentifier`：写回 SQL 是给驱动执行的
+/// 真值，不看可读性）。人读文本（`CommitUpdates::sql` 等）仍走 [`quote_ident`] 的轻量口径。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum QuoteStyle {
+    /// PG / SQLite / DuckDB / 未知方言：`"列"`（内部 `"` 双写）
+    #[default]
+    Double,
+    /// MySQL：`` `列` ``（内部反引号双写）
+    Backtick,
+}
+
+impl QuoteStyle {
+    /// 按本方言引用一个标识符（**总是**加引号，内部引号字符双写）
+    pub fn quote(self, name: &str) -> String {
+        match self {
+            QuoteStyle::Double => format!("\"{}\"", name.replace('"', "\"\"")),
+            QuoteStyle::Backtick => format!("`{}`", name.replace('`', "``")),
+        }
+    }
+}
+
+/// 绑定语句所需的**列级**信息（K8b）
 ///
 /// 为什么按列给：cast 要用**这一列**的声明类型（`numeric(12,3)` / `timestamp`），而写回
 /// 语句里改哪几列是变更集决定的——只有生成器知道"这个 `?` 对应哪一列"。
@@ -44,6 +75,8 @@ pub struct BindColumns<'a> {
     pub types: &'a [Option<ColumnType>],
     /// 占位符要不要带 cast
     pub style: CastStyle,
+    /// 执行模板里标识符的引用口径（K8d）
+    pub quote: QuoteStyle,
 }
 
 impl<'a> BindColumns<'a> {
@@ -52,12 +85,23 @@ impl<'a> BindColumns<'a> {
         BindColumns {
             types: &[],
             style: CastStyle::None,
+            quote: QuoteStyle::Double,
         }
     }
 
     /// 带上列类型与方言口径
     pub fn with_types(types: &'a [Option<ColumnType>], style: CastStyle) -> Self {
-        BindColumns { types, style }
+        BindColumns {
+            types,
+            style,
+            quote: QuoteStyle::Double,
+        }
+    }
+
+    /// 换标识符引用口径（K8d：MySQL 传 [`QuoteStyle::Backtick`]）
+    pub fn with_quote(mut self, quote: QuoteStyle) -> Self {
+        self.quote = quote;
+        self
     }
 
     /// 这一列的占位符：`?`，或 PG 档的 `?::text::<声明类型>`
@@ -568,6 +612,9 @@ pub fn commit_updates_cells(
     })?;
 
     let target = quote_ident(table);
+    // 【K8d】执行模板的表名按方言严格引用（MySQL 反引号 / 其余双引号）：
+    // 保留字表名（`order` / `key`）裸写在源库上直接语法错
+    let exec_target = bind.quote.quote(table);
     // 【C8c】这一格是不是 NULL：typed 载体先认 `CellValue::Null`；文本 / 位图档再按位图判
     // （`Unknown` 退回文本判据）。缺格（`None`）一律按 NULL：那一格确实没有值可写。
     let is_null_at = |row: usize, ix: usize, cell: Option<&str>| -> bool {
@@ -613,6 +660,8 @@ pub fn commit_updates_cells(
             .filter(|change| !key_ix.contains(&change.column))
         {
             let column = quote_ident(&columns[change.column]);
+            // 【K8d】执行模板用方言严格引用；人读文本仍用轻量口径
+            let exec_column = bind.quote.quote(&columns[change.column]);
             let (literal, placeholder, value) = bound_cell(
                 Some(change.edited.as_str()),
                 change.edited_null,
@@ -620,20 +669,19 @@ pub fn commit_updates_cells(
                 bind,
             );
             assignments.push(format!("{column} = {literal}"));
-            templates.push(format!("{column} = {placeholder}"));
+            templates.push(format!("{exec_column} = {placeholder}"));
             set_params.push(value);
             // 旧值以**行数据 + NULL 位图**为准（`change.original` 只是编辑那一刻的展示文本）
             let original = rows.grid_text_cow(*row, change.column);
             let original = original.as_deref();
             if is_null_at(*row, change.column, original) {
                 // `NULL = NULL` 永远不成立，必须写成 IS NULL，否则这一格永远改不动
-                let condition = format!("{column} IS NULL");
-                guards.push(condition.clone());
-                guard_templates.push(condition);
+                guards.push(format!("{column} IS NULL"));
+                guard_templates.push(format!("{exec_column} IS NULL"));
             } else {
                 let (literal, placeholder, value) = bound_cell(original, false, change.column, bind);
                 guards.push(format!("{column} = {literal}"));
-                guard_templates.push(format!("{column} = {placeholder}"));
+                guard_templates.push(format!("{exec_column} = {placeholder}"));
                 guard_params.push(value);
             }
         }
@@ -656,8 +704,9 @@ pub fn commit_updates_cells(
             let (literal, placeholder, bound) =
                 bound_cell(value, is_null_at(*row, *ix, value), *ix, bind);
             let column = quote_ident(&columns[*ix]);
+            let exec_column = bind.quote.quote(&columns[*ix]);
             predicate.push_str(&format!("{column} = {literal}"));
-            predicate_template.push_str(&format!("{column} = {placeholder}"));
+            predicate_template.push_str(&format!("{exec_column} = {placeholder}"));
             key_params.push(bound);
         }
         // 守卫接在键条件后面：`WHERE id = 7 AND name = 'old' AND qty = 12`
@@ -674,7 +723,7 @@ pub fn commit_updates_cells(
         params.extend(key_params);
         params.extend(guard_params);
         statements.push(BoundStatement {
-            sql: format!("UPDATE {target} SET {templates} WHERE {predicate_template}"),
+            sql: format!("UPDATE {exec_target} SET {templates} WHERE {predicate_template}"),
             params,
         });
         // 与 lines 同步收集：这一条 UPDATE 对应结果集的哪一行、涉及哪些变更列（跳过的不进）
@@ -737,6 +786,7 @@ pub fn commit_inserts_rows(
         return Err("没有待插入的本地行".to_string());
     }
     let target = quote_ident(table);
+    let exec_target = bind.quote.quote(table);
     let mut lines = Vec::with_capacity(locals.len());
     let mut statements: Vec<BoundStatement> = Vec::with_capacity(locals.len());
     let mut per_line = Vec::with_capacity(locals.len());
@@ -758,6 +808,12 @@ pub fn commit_inserts_rows(
             .map(|ix| quote_ident(&columns[*ix]))
             .collect::<Vec<_>>()
             .join(", ");
+        // 【K8d】执行模板的列名同样按方言严格引用（保留字列 / 大小写列都靠它）
+        let exec_names = filled
+            .iter()
+            .map(|ix| bind.quote.quote(&columns[*ix]))
+            .collect::<Vec<_>>()
+            .join(", ");
         let values = filled
             .iter()
             // 新增行填过的格一律按**字面**写：空串已在上面跳过，剩下的都不是「置空」意图
@@ -777,7 +833,7 @@ pub fn commit_inserts_rows(
             .map(|ix| CellValue::Text(row.cells[*ix].clone()))
             .collect();
         statements.push(BoundStatement {
-            sql: format!("INSERT INTO {target} ({names}) VALUES ({placeholders})"),
+            sql: format!("INSERT INTO {exec_target} ({exec_names}) VALUES ({placeholders})"),
             params,
         });
         per_line.push(row.id);
@@ -862,6 +918,7 @@ pub fn commit_deletes_cells(
         )
     })?;
     let target = quote_ident(table);
+    let exec_target = bind.quote.quote(table);
     let mut lines = Vec::with_capacity(deleted.len());
     let mut statements: Vec<BoundStatement> = Vec::with_capacity(deleted.len());
     let mut per_line = Vec::with_capacity(deleted.len());
@@ -911,14 +968,14 @@ pub fn commit_deletes_cells(
             let text = rows.grid_text_cow(*row, *ix);
             template_parts.push(format!(
                 "{} = {}",
-                quote_ident(&columns[*ix]),
+                bind.quote.quote(&columns[*ix]),
                 bind.placeholder(*ix)
             ));
             params.push(CellValue::Text(text.unwrap_or_default().into_owned()));
         }
         lines.push(format!("DELETE FROM {target} WHERE {predicate};"));
         statements.push(BoundStatement {
-            sql: format!("DELETE FROM {target} WHERE {}", template_parts.join(" AND ")),
+            sql: format!("DELETE FROM {exec_target} WHERE {}", template_parts.join(" AND ")),
             params,
         });
         per_line.push(*row);
@@ -1538,7 +1595,8 @@ mod tests {
 
         let statement = &out.statements[0];
         assert!(
-            statement.sql.contains("SET flag = ?"),
+            // 【K8d】执行模板的标识符一律加引号（这里缺省是 PG/SQLite/DuckDB 的双引号口径）
+            statement.sql.contains("SET \"flag\" = ?"),
             "执行模板只留占位符：{}",
             statement.sql
         );
@@ -1594,12 +1652,12 @@ mod tests {
         assert!(
             statement
                 .sql
-                .contains("SET price = ?::text::numeric(12,3)"),
+                .contains("SET \"price\" = ?::text::numeric(12,3)"),
             "{}",
             statement.sql
         );
         assert!(
-            statement.sql.contains("WHERE id = ?::text::int4"),
+            statement.sql.contains("WHERE \"id\" = ?::text::int4"),
             "{}",
             statement.sql
         );
@@ -1626,7 +1684,9 @@ mod tests {
         let inserts = commit_inserts_rows("t", &columns, &locals, &BindColumns::plain()).unwrap();
         let statement = &inserts.statements[0];
         assert!(
-            statement.sql.starts_with("INSERT INTO t (id, name) VALUES (?, ?)"),
+            statement
+                .sql
+                .starts_with("INSERT INTO \"t\" (\"id\", \"name\") VALUES (?, ?)"),
             "{}",
             statement.sql
         );
@@ -1644,10 +1704,97 @@ mod tests {
         let deletes =
             commit_deletes_cells("t", &key, &columns, &rows, None, &deleted, &BindColumns::plain())
                 .unwrap();
-        assert_eq!(deletes.statements[0].sql, "DELETE FROM t WHERE id = ?");
+        assert_eq!(deletes.statements[0].sql, "DELETE FROM \"t\" WHERE \"id\" = ?");
         assert_eq!(
             deletes.statements[0].params,
             vec![CellValue::Text("1".to_string())]
+        );
+    }
+
+    /// 【K8d】执行模板的标识符**按方言**引用：MySQL 反引号（保留字列名也安全），
+    /// 其余双引号（大小写混合列名不再被 PG 折叠）。人读文本仍走轻量口径（裸名）。
+    #[test]
+    fn commit_exec_templates_quote_identifiers_by_dialect() {
+        let key = RowKey::single("id");
+        let rows = crate::store::Rows::from_text(vec![vec![
+            "1".to_string(),
+            "old".to_string(),
+        ]]);
+
+        // ① MySQL 档：表名与列名全用反引号——`order` 是保留字，裸写在 MySQL 上直接语法错
+        let columns = vec!["id".to_string(), "order".to_string()];
+        let mut set = ChangeSet::new();
+        set.upsert(change(0, 1, "old", "new"));
+        let by_row = set.pending_by_row();
+        let bind = BindColumns::plain().with_quote(QuoteStyle::Backtick);
+        let out =
+            commit_updates_cells("order", &key, &columns, &rows, None, &by_row, &bind).unwrap();
+        assert_eq!(
+            out.statements[0].sql,
+            "UPDATE `order` SET `order` = ? WHERE `id` = ? AND `order` = ?"
+        );
+        // 人读文本不变：保留字裸名在展示里只是不够严谨，不影响执行
+        assert!(
+            out.sql.contains("UPDATE order SET order = 'new'"),
+            "人读文本应保持轻量口径：{}",
+            out.sql
+        );
+
+        // ② PG / SQLite / DuckDB 档：双引号——`MyCol` 裸写会被 PG 折叠成 `mycol`，列就找不到了
+        let columns = vec!["id".to_string(), "MyCol".to_string()];
+        let mut set = ChangeSet::new();
+        set.upsert(change(0, 1, "old", "new"));
+        let by_row = set.pending_by_row();
+        let out = commit_updates_cells(
+            "t",
+            &key,
+            &columns,
+            &rows,
+            None,
+            &by_row,
+            &BindColumns::plain(),
+        )
+        .unwrap();
+        assert_eq!(
+            out.statements[0].sql,
+            "UPDATE \"t\" SET \"MyCol\" = ? WHERE \"id\" = ? AND \"MyCol\" = ?"
+        );
+
+        // ③ 内部引号字符双写（名字本身带引号时不会被提前闭合）
+        assert_eq!(QuoteStyle::Double.quote("a\"b"), "\"a\"\"b\"");
+        assert_eq!(QuoteStyle::Backtick.quote("a`b"), "`a``b`");
+
+        // ④ 新增行 / 删行同一条口径
+        let columns = vec!["id".to_string(), "select".to_string()];
+        let locals = vec![LocalRow::new(3, vec!["9".to_string(), "x".to_string()])];
+        let inserts = commit_inserts_rows(
+            "t",
+            &columns,
+            &locals,
+            &BindColumns::plain().with_quote(QuoteStyle::Backtick),
+        )
+        .unwrap();
+        assert_eq!(
+            inserts.statements[0].sql,
+            "INSERT INTO `t` (`id`, `select`) VALUES (?, ?)"
+        );
+        let rows2 = crate::store::Rows::from_text(vec![vec![
+            "9".to_string(),
+            "x".to_string(),
+        ]]);
+        let deletes = commit_deletes_cells(
+            "t",
+            &key,
+            &columns,
+            &rows2,
+            None,
+            &BTreeSet::from([0usize]),
+            &BindColumns::plain().with_quote(QuoteStyle::Backtick),
+        )
+        .unwrap();
+        assert_eq!(
+            deletes.statements[0].sql,
+            "DELETE FROM `t` WHERE `id` = ?"
         );
     }
 }

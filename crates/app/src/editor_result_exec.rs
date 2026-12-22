@@ -29,7 +29,7 @@ use editor_model::result::Placement;
 use gpui_kit::{App, Window};
 use result_panel::changes::{
     commit_deletes_cells, commit_inserts_rows, commit_updates_cells, BindColumns, CastStyle,
-    ChangeSet,
+    ChangeSet, QuoteStyle,
 };
 use result_panel::export::table_from_sql;
 use result_panel::ports::ResultRequest;
@@ -706,6 +706,7 @@ pub fn build_commit(
     changes: Option<&ChangeSet>,
     locals: Option<&LocalRowSet>,
     cast: CastStyle,
+    quote: QuoteStyle,
 ) -> Result<CommitDraft, String> {
     let table = table_from_sql(&entry.sql).ok_or_else(|| {
         "这份结果的 SQL 抽不出来源表名，无法生成写回语句（先按表查询取结果）".to_string()
@@ -741,7 +742,8 @@ pub fn build_commit(
     let mut skipped = 0usize;
     // 【K8b】绑定口径：值一律文本，只有 PG 要在占位符上带 `::text::<声明类型>`；
     // 声明类型从结果条目带（`with_column_types` 与 `columns` 同序，缺的填 `None`）
-    let bind = BindColumns::with_types(&entry.column_types, cast);
+    // 【K8d】标识符引用按方言：MySQL 反引号，其余双引号
+    let bind = BindColumns::with_types(&entry.column_types, cast).with_quote(quote);
 
     // ① 新增行
     if !filled.is_empty() {

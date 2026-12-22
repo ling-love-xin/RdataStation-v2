@@ -210,6 +210,7 @@ fn a_commit_draft_carries_the_update_and_the_row_map() {
         store.change_set(&doc(), 0),
         store.local_rows(&doc(), 0),
         CastStyle::None,
+        result_panel::changes::QuoteStyle::Double,
     )
     .expect("能生成");
     assert!(
@@ -236,6 +237,7 @@ fn a_commit_without_pending_changes_is_refused() {
         store.change_set(&doc(), 0),
         store.local_rows(&doc(), 0),
         CastStyle::None,
+        result_panel::changes::QuoteStyle::Double,
     )
     .unwrap_err();
     assert!(err.contains("没有变更集") || err.contains("没有待提交的变更"), "{err}");
@@ -255,6 +257,7 @@ fn a_commit_without_a_row_key_is_refused_at_the_source() {
         store.change_set(&doc(), 0),
         store.local_rows(&doc(), 0),
         CastStyle::None,
+        result_panel::changes::QuoteStyle::Double,
     )
     .unwrap_err();
     assert!(err.contains("主键"), "没有主键就不能生成 UPDATE：{err}");
@@ -416,6 +419,7 @@ fn a_commit_draft_carries_inserts_and_deletes_from_the_row_overlay() {
         store.change_set(&doc(), 0),
         store.local_rows(&doc(), 0),
         CastStyle::None,
+        result_panel::changes::QuoteStyle::Double,
     )
     .expect("行叠加层本身就能生成草稿");
     assert!(

@@ -1228,9 +1228,15 @@ impl EditorResultHost {
     fn commit_draft(&self, cx: &App) -> Result<CommitDraft, String> {
         // 【K8b】绑定口径按连接方言挑：PG 的占位符要带 `::text::<声明类型>`（文本参数
         // 直接绑强类型列会被服务端拒），其余方言原样 `?`。方言取不到就按 `?` 走。
-        let cast = match self.active_connection_dialect(cx).as_deref() {
+        // 【K8d】标识符引用同理：MySQL 默认不把双引号当标识符引号（那是字符串），必须反引号。
+        let dialect = self.active_connection_dialect(cx);
+        let cast = match dialect.as_deref() {
             Some("postgres") => result_panel::changes::CastStyle::PgText,
             _ => result_panel::changes::CastStyle::None,
+        };
+        let quote = match dialect.as_deref() {
+            Some("mysql") => result_panel::changes::QuoteStyle::Backtick,
+            _ => result_panel::changes::QuoteStyle::Double,
         };
         let document = self.document(cx);
         let store = self.store.borrow();
@@ -1248,6 +1254,7 @@ impl EditorResultHost {
             store.change_set(&document, set_index),
             store.local_rows(&document, set_index),
             cast,
+            quote,
         )
     }
 
