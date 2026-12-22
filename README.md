@@ -252,7 +252,7 @@ SQLite 记事务元数据（连接、历史、草稿、资源目录、洞察缓�
 | ![编辑器 · SQL](assets/screenshots/RDS-beta-0.2.18/编辑器-sql.png) | **编辑器 · SQL**：CTE 长查询 · 方言与执行通道 · 结果停靠 · 状态栏布局 |
 | ![列血缘](assets/screenshots/RDS-beta-0.2.18/编辑器-sql血缘.png) | **列血缘**：选区 → 2 张源表 + 2 个 CTE → 结果集；节点、链路与字段级追踪 |
 | ![草稿箱搜索](assets/screenshots/RDS-beta-0.2.18/草稿箱-搜索.png) | **草稿箱搜索**：跨文件内容搜索 · 全局替换 · 命中文件与行上下文 |
-| ![Mock 造数](assets/screenshots/RDS-beta-0.2.18/mock.png) | **Mock 造数**：列级配置 · 1000 行预览 · 场景模板 / 场景种子 · 生成历史 |
+| ![Mock 造数](assets/screenshots/RDS-beta-0.2.18/mock.png) | **Mock 造数**：列级配置 · 1000 行预览 · 工作集 / 场景集 · 运行日志 |
 | ![数据库导航](assets/screenshots/RDS-beta-0.2.18/数据库导航栏.png) | **数据库导航**：数据源树（库 / 表 / 列 / 视图 / 存储过程 / 序列 / 触发器）· 右侧属性面板 |
 
 > 截图按版本归档在 `assets/screenshots/<版本>/`：本组位于 `RDS-beta-0.2.18`，历史版本保留在 `RDS-beta-0.2.7` / `RDS-beta-0.2.4` / `RDS-beta-0.2.2`。标题下方的轮播 GIF（`readme-scroll.gif`）由同目录 6 张原图合成。

@@ -20,8 +20,8 @@ pub struct MockColumnSpec {
     /// 无法区分「用户点的是哪一项」——左栏高亮会一起亮、右栏生成器名只能显示 base 名。
     /// 这个字段记住用户真正选中的那一项：左栏按它精确高亮、右栏与列卡片显示自定义名。
     ///
-    /// **不落历史库**（`mock_generation_columns` 没有这一列）：重放 / 应用模板恢复的是
-    /// 生成算法本身，自定义项身份丢了只会退回显示 base 名，不影响生成结果。
+    /// **落设计态（`mock_table_columns.user_generator`），不落运行日志**：重开项目也认得
+    /// 用户选的是哪一项；运行日志只记种子 / 语言，重放时按设计态里的引用重新解析。
     pub user_generator: Option<String>,
 }
 
@@ -257,7 +257,7 @@ pub trait MockHost: 'static {
     fn export_dir(&self) -> String;
     /// 只读项目？（落库与写文件据此拒绍）
     fn read_only(&self) -> bool;
-    /// 当前项目根（生成历史与用户模板的落点）；未打开项目时为 `None`。
+    /// 当前项目根（设计态与运行日志的落点）；未打开项目时为 `None`。
     ///
     /// 宿主只回答这一个问题：历史的读写全在 mock crate 内完成后台执行
     /// （见 `history`），存储细节不摊到宿主侧。

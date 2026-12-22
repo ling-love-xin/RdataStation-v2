@@ -450,7 +450,7 @@ impl MockHost for PreviewHost {
     }
 
     fn project_root(&self) -> Option<std::path::PathBuf> {
-        // 未打开项目：历史与用户模板都不可用（与工作台里没开项目时同一口径）
+        // 未打开项目：设计态与运行日志都无处落（与工作台里没开项目时同一口径）
         None
     }
 

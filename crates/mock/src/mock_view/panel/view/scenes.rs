@@ -55,17 +55,9 @@ impl MockPanel {
 
             // 勾选框（与工作集同一形态：多选场景 = 工作集显示并集）
             let pick_entity = entity.clone();
-            let pick_color = theme.colors.primary;
-            let pick_border = theme.colors.border;
             card = card.child(
-                div()
+                style::pick_box(checked, &theme)
                     .id(("mock-pick-scene", id))
-                    .flex_none()
-                    .size(px(12.))
-                    .rounded(px(2.))
-                    .border_1()
-                    .border_color(if checked { pick_color } else { pick_border })
-                    .when(checked, |this| this.bg(pick_color))
                     .on_click(move |_, _, app| {
                         app.stop_propagation();
                         let pick_entity = pick_entity.clone();
@@ -73,7 +65,8 @@ impl MockPanel {
                             panel.toggle_scene_filter(id);
                             cx.notify();
                         });
-                    }),
+                    },
+                ),
             );
 
             card = card

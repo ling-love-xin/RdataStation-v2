@@ -247,8 +247,8 @@ fn default_connection_options(
 /// 内存库是**进程级单例**：上一项目生成的 `temp_mock_*` 不切项目就一直在（架构 §9-I1/I2），
 /// 既是内存占用（换目标表名就多一张），也让「窗口 = 项目」的隔离打折扣。
 /// 这里先取消在跑的任务（避免刚清完又被写回），再删除全部 mock 临时表，
-/// 最后让面板作废旧预览（`gen_info` 里的表名已失效）并重读生成历史
-/// （历史随项目走，上一个项目的记录不能再摆在这个项目下）。
+/// 最后让面板作废旧预览（`gen_info` 里的表名已失效）并重读运行日志
+/// （日志随项目走，上一个项目的记录不能再摆在这个项目下）；设计态同时重新加载。
 fn clear_mock_temp_tables(shared: &Shared, cx: &mut App) {
     let panel = shared.mock_panel.borrow().clone();
     let live = || panel.as_ref().and_then(|panel| panel.upgrade());

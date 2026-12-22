@@ -1,5 +1,12 @@
 # Mock 视图 UI / 布局审查
 
+> **状态：已过期（历史审查记录，正文结论不改）**。本次审查针对旧的两区结构（工具栏 + 集合动作 +
+> 折叠区）与当时的 `panel/render.rs`（该文件现已拆为 `panel/view/{mod,toolbar,workset,scenes,history,central}.rs`），
+> 文内行号不再对应。§2「工具栏随内容滚走」的建议**已实施**：工具栏现为滚动体的兄弟节点
+> （`crates/mock/src/mock_view/panel/view/mod.rs:39`），正文四区（工具栏 / 工作集 / 场景集 / 历史）在滚动体内。
+> 现行结构口径见 [`../architecture/mock/README.md`](../architecture/mock/README.md) 与
+> [`../architecture/mock/mock-workset-design.md`](../architecture/mock/mock-workset-design.md)。
+
 审查对象：`crates/mock/src/mock_view/**`（panel/render.rs · detail.rs · generator_library.rs · ui.rs）
 审查方式：**静态代码审查**（对照 `.agents/skills/gpui-kit-dev/SKILL.md` 与 vendor 0.8.1 组件事实），**未运行 UI**。
 结论分级：🔴 结构性问题（有明确代码依据，建议修）／🟡 观感或一致性问题／🟢 已查证合规（不必动）。

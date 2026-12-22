@@ -177,7 +177,7 @@ impl WorkbenchView {
                     .map(|p| format!("{p:?}"))
                     .collect::<Vec<_>>()
                     .join(",");
-                // 与右活动栏点击同一口径（Mock 的候选清单与生成历史在展开这一拍重读）。
+                // 与右活动栏点击同一口径（Mock 的候选清单与运行日志在展开这一拍重读）。
                 self.shared.open_right_panel(panel, cx);
                 // 与 `OpenLeftPanel` 对称：状态改完由宿主这拍同步 dock（挂载 / 激活 / 展开）。
                 // 旧实现只委托 `open_right_panel`，布局同步依赖 `notify_host` 的 defer 重绘——

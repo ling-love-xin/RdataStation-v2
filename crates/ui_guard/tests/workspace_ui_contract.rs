@@ -216,7 +216,7 @@ const CONST_DIVERGENCE_ALLOWED: &[(&str, &str)] = &[
     ),
     (
         "HISTORY_LIMIT",
-        "editor 的撤销历史栈(500) 与 mock 的生成历史(20) 是两个功能，不是同一档口径",
+        "editor 的撤销历史栈(500) 与 mock 的运行日志(20) 是两个功能，不是同一档口径",
     ),
     (
         "TOOLBAR_HEIGHT",

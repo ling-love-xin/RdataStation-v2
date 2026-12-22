@@ -21,7 +21,7 @@ notification.workspace = true
 # ===== 数据生成 =====
 fake.workspace = true
 rand.workspace = true
-# 生成历史的读写要进 tokio 运行时（项目库走 tokio::fs / tokio::sync，见 `history`）
+# 设计态与运行日志的读写要进 tokio 运行时（项目库走 tokio::fs / tokio::sync，见 `persistence` / `history`）
 tokio.workspace = true
 
 # ===== 时间 =====
@@ -39,14 +39,14 @@ duckdb.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
 rusqlite.workspace = true
-# 生成历史的记录 id（任务 / 列 / 模板）
+# 设计态与运行日志的记录 id
 uuid.workspace = true
 
 [dev-dependencies]
 # 测试构建的数据根自动隔离（不写产品目录；见 data-paths.md §5）
 paths = { workspace = true, features = ["test-support"] }
 # 集成测试（tests/）：`MockEngine` 公开 API 的异步端到端验证需要属性宏与多线程运行时
-# （运行时的正式依赖在 [dependencies]，因为生成历史也要用）
+# （运行时的正式依赖在 [dependencies]，因为设计态与运行日志也要用）
 # 面板窗口测试（headless）需要 gpui 的 test-support 能力
 gpui-kit = { workspace = true, features = ["test-support"] }
 

@@ -16,11 +16,7 @@ impl MockPanel {
             TableStatus::Generating => theme.colors.primary,
             TableStatus::Idle => theme.colors.border,
         };
-        div()
-            .flex_none()
-            .size(px(7.))
-            .rounded_full()
-            .bg(color)
+        style::status_dot(color)
     }
 
     /// 第二区渲染。
@@ -92,17 +88,9 @@ impl MockPanel {
 
             // 勾选框：多选的唯一入口。点它不能连带打开中央（stop_propagation）
             let pick_entity = entity.clone();
-            let pick_color = theme.colors.primary;
-            let pick_border = theme.colors.border;
             card = card.child(
-                div()
+                style::pick_box(picked, &theme)
                     .id(("mock-pick-table", id))
-                    .flex_none()
-                    .size(px(12.))
-                    .rounded(px(2.))
-                    .border_1()
-                    .border_color(if picked { pick_color } else { pick_border })
-                    .when(picked, |this| this.bg(pick_color))
                     .on_click(move |_, _window, app| {
                         app.stop_propagation();
                         let entity = pick_entity.clone();
@@ -110,7 +98,8 @@ impl MockPanel {
                             panel.toggle_pick_table(id);
                             cx.notify();
                         });
-                    }),
+                    },
+                ),
             );
 
             card = card
@@ -148,7 +137,7 @@ impl MockPanel {
             for relation in outgoing {
                 block = block.child(
                     div()
-                        .pl(px(18.))
+                        .pl(px(style::RELATION_INDENT))
                         .text_xs()
                         .text_color(text_hint(&theme))
                         .text_ellipsis()

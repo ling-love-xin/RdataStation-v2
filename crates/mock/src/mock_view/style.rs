@@ -73,6 +73,46 @@ pub fn surface(theme: &Theme) -> Hsla {
 
 
 
+/// 多选勾选框边长（12px）：工作集与场景集同一形态。
+pub const PICK_BOX_SIZE: f32 = 12.0;
+
+/// 多选勾选框圆角（2px）：方框而非圆点——它表达的是「可勾」而不是「状态」。
+pub const PICK_BOX_RADIUS: f32 = 2.0;
+
+/// 关系行的左缩进（18px）：`↳ orders.user_id → users.id` 挂在表行下方。
+pub const RELATION_INDENT: f32 = 18.0;
+
+/// 清单行的状态点（色由调用方按状态给）。
+///
+/// 直径沿用外壳「小状态点」那一档（`ui::DIALOG_STATUS_DOT_SIZE` = 0.4375rem = 7px），
+/// **不另起一档**：同名常量在两个 crate 取不同值，改一个另一个静默不生效（ui-guard 会拦）。
+pub fn status_dot(color: Hsla) -> Div {
+    div()
+        .flex_none()
+        .size(rems(ui::DIALOG_STATUS_DOT_SIZE))
+        .rounded_full()
+        .bg(color)
+}
+
+/// 多选勾选框（工作集表行 / 场景集行共用）。
+///
+/// 两处此前各手写一份 `size(12) + rounded(2) + 选中填主色`：形态要一致，
+/// 否则「哪些东西能多选」就看不出来——同一个动作在两个区长得不一样，用户得各学一遍。
+/// 只给形态、不给 id：`.id(...).on_click(...)` 由调用方挂（两处的 `stop_propagation` 目标不同）。
+pub fn pick_box(checked: bool, theme: &Theme) -> Div {
+    div()
+        .flex_none()
+        .size(px(PICK_BOX_SIZE))
+        .rounded(px(PICK_BOX_RADIUS))
+        .border_1()
+        .border_color(if checked {
+            theme.colors.primary
+        } else {
+            theme.colors.border
+        })
+        .when(checked, |this| this.bg(theme.colors.primary))
+}
+
 /// 清单行卡片（结果表 / 场景表 / 表配置那一行）。
 ///
 /// 与列卡片同一族（表面 `muted` + 描边 `border`），内距收到「行」的档（左右 8px、上下 4px）：

@@ -5,23 +5,23 @@
 //!
 //! | 宿主能力 | 实现 |
 //! | --- | --- |
-//! | 后台任务（生成 / 追加 / 三个出口） | `services::mock_jobs`（工作线程 + 进度槽 + 取消） |
+//! | 后台任务（生成 / 三个出口） | `services::mock_jobs`（工作线程 + 进度槽 + 取消） |
 //! | 落库 / 导出 / 草稿箱的**实现体** | `services::mock_generator`（装配层；由任务层在工作线程上调用） |
 //! | 连接清单（导入结构来源） | `Shared::connections`（工作台当前连接列表） |
 //! | 既有分析库表 / 导入列结构 | `services::mock_generator` → `NavCache` / `MetadataService` |
 //! | 预览重查取样 | `services::mock_generator::preview_sample` → `mock::MockEngine`（**非阻塞**：拿不到内存库锁就回落 `None`） |
 //! | 只读判定 | `Shared.project_ui.read_only`（与 SQL 执行入口同一护栏） |
-//! | 项目根（生成历史 / 用户模板的落点） | `Shared.project`（面板只拿这一个问题：
-//!   历史的读写都在 mock crate 内完成后台执行，见 `mock::history`） |
-//! | 项目分析库（落库 / 追加的目标） | `Shared.project` → `{项目}/.RSmeta/analytics.duckdb`
-//!   （Mock **不写全局库**：要进全局走资产库存档 M6 / 草稿箱 M5） |
+//! | 项目根（设计态与运行日志的落点） | `Shared.project`（面板只拿这一个问题：
+//!   读写都在 mock crate 内完成后台执行，见 `mock::persistence` / `mock::history`） |
+//! | 项目分析库（**落库**的唯一目标） | `Shared.project` → `{项目}/.RSmeta/analytics.duckdb`
+//!   （Mock 只写项目分析库，不写全局库；`mock` schema 由分析库迁移建好） |
 //! | 打开详情 tab | `Shared::open_mock_detail`（宿主命令，接中央 Dock） |
 //! | 重绘 | `Shared::notify_host`（宿主重绘桥，与连接对话框层同一口径） |
 //!
 //! 出口统一走后台任务（没有同步入口）：出口用的两个路径——分析库与项目根——在这一层解析，
 //! 因为工作线程不能碰 `Shared`（`Rc<RefCell<…>>` 不跨线程）。
 //!
-//! 落库 / 追加成功后让导航树失效（`Shared::nav_for` 置空）：下一次渲染会重新加载分析库对象，
+//! 落库成功后让导航树失效（`Shared::nav_for` 置空）：下一次渲染会重新加载分析库对象，
 //! 否则新表要等下次切连接才出现。写入发生在工作线程上，所以这个判定放在 [`MockHost::take_job_done`]
 //! （它由 UI 线程调用）。
 
