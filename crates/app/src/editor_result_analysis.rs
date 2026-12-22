@@ -45,6 +45,196 @@ pub struct AnalysisOutcome {
     pub bridged_rows: usize,
 }
 
+/// 【S9c】源库档「全量」分析请求：不基于已抓行，而是把源库那条 SQL 的**全部行**取回来灌表。
+///
+/// 与 [`AnalysisRequest`] 的分工：那条是「就地分析已抓到的行」（快，不重跑源库）；
+/// 这条是用户明确要「全量」时才走（慢，可能几十秒到几分钟，全程有任务句柄）。
+#[derive(Debug, Clone)]
+pub struct SourceFullRequest {
+    /// 源库连接 id（`ResultEntry::connection`）
+    pub conn_id: String,
+    /// 编辑器会话键（文档 id；K11 一个编辑器一个会话，取数走同一条物理连接）
+    pub session_id: Option<String>,
+    /// 源库那条 SQL（结果集实际执行的那条，含已下发的筛选 / 排序）
+    pub source_sql: String,
+    /// 展示用来源（进度文案里认得出是哪份结果）
+    pub label: String,
+    /// 分析 SQL（带 `{table}` 占位符）
+    pub analysis_sql: String,
+    /// 传输预算（字节）：撞到就问「继续拉完 / 就到这里 / 取消」
+    pub budget_bytes: u64,
+}
+
+/// 【S9c】跑源库全量分析：分段取全量 → 灌本地表（Arrow 直灌优先）→ 跑分析 SQL。
+///
+/// 全异步：取数是真 IO（`SqlService::execute`），不能塞进同步后台块里。
+/// 终态（`Done` / `Cancelled` / `Failed`）由 [`Self`] 一处决断，与 [`run`] 同口径。
+pub async fn run_source_full(
+    request: &SourceFullRequest,
+    task: &shared::task::TaskHandle,
+) -> Result<AnalysisOutcome, String> {
+    let outcome = run_source_full_inner(request, task).await;
+    if let Err(reason) = &outcome {
+        if task.is_cancelled() {
+            task.set_state(shared::task::TaskState::Cancelled);
+        } else {
+            task.fail(reason.clone());
+        }
+    }
+    outcome
+}
+
+/// 在一条专用 runtime 上跑 [`run_source_full`]，调用线程同步等结果。
+///
+/// 为什么不用 `block_on`：调用线程可能已经在别的 tokio runtime 里（`block_on` 会 panic），
+/// 这是仓库既有口径（见 `editor_ports/sql.rs` 头注释）。这里 spawn + channel：
+/// 取数是真 IO（`SqlService::execute` 内部用 tokio 定时器），灌表 / DuckDB 是同步重活，
+/// 两者都不该回 UI 线程，所以整条链都在 `rds-analysis-rt` 上跑。
+pub fn run_source_full_blocking(
+    request: SourceFullRequest,
+    task: shared::task::TaskHandle,
+) -> Result<AnalysisOutcome, String> {
+    use std::sync::mpsc;
+
+    static RUNTIME: std::sync::OnceLock<Result<tokio::runtime::Runtime, String>> =
+        std::sync::OnceLock::new();
+    let runtime = RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .thread_name("rds-analysis-rt")
+            .build()
+            .map_err(|error| format!("分析取数通道建不起来：{error}"))
+    });
+    let runtime = match runtime {
+        Ok(runtime) => runtime,
+        Err(reason) => return Err(reason.clone()),
+    };
+    let (sender, receiver) = mpsc::channel();
+    runtime.spawn(async move {
+        let outcome = run_source_full(&request, &task).await;
+        let _ = sender.send(outcome);
+    });
+    receiver
+        .recv()
+        .unwrap_or_else(|_| Err("分析取数通道已关闭".to_string()))
+}
+
+/// 源库全量分析的执行体（阶段：取数 → 灌表 → 执行）。
+async fn run_source_full_inner(
+    request: &SourceFullRequest,
+    task: &shared::task::TaskHandle,
+) -> Result<AnalysisOutcome, String> {
+    use shared::task::TaskProgress;
+
+    if !result_panel::analysis::is_runnable(&request.analysis_sql) {
+        return Err("没有可执行的分析 SQL（输入是空的）".to_string());
+    }
+    if task.is_cancelled() {
+        return Err("已取消".to_string());
+    }
+    let started = std::time::Instant::now();
+
+    // ① 取数：源库 SQL 原样跑（不注入 LIMIT / 采样 / COUNT(*)），逐段累计
+    let fetched = engine::analysis::source_fetch::fetch_source_segments(
+        &request.conn_id,
+        &request.source_sql,
+        &request.label,
+        request.budget_bytes,
+        request.session_id.as_deref(),
+        Some(task),
+    )
+    .await
+    .map_err(message)?;
+    if task.is_cancelled() {
+        return Err("已取消".to_string());
+    }
+    let bridged_rows = fetched.rows as usize;
+    if fetched.truncated {
+        // 如实说：这份「全量」其实没取全，分析结果只代表取到的那部分
+        task.advance(|progress| {
+            progress.note = Some(format!(
+                "源库取到 {bridged_rows} 行后到达硬上限（未取全），按已取部分继续"
+            ));
+        });
+    }
+
+    // ② 灌表：Arrow 直灌（多批一起，类型保真）；行式载荷回退 JSON 打型
+    task.set_running(TaskProgress::new("灌表").with_note(format!(
+        "正在把 {bridged_rows} 行灌进本地分析库…"
+    )));
+    let table_name = bridge_result(&fetched.result)?;
+    if task.is_cancelled() {
+        return Err("已取消".to_string());
+    }
+
+    // ③ 执行分析 SQL（进程单例；与源库连接无关）
+    let sql = sql_for(&request.analysis_sql, &table_name);
+    task.set_running(TaskProgress::new("执行").with_note("正在本地分析库执行 SQL…".to_string()));
+    let handle = engine::analysis::result_set::open_for_result_set("结果集全量分析")
+        .map_err(message)?;
+    let result = handle.run(&sql).map_err(message)?;
+    if task.is_cancelled() {
+        return Err("已取消".to_string());
+    }
+    let elapsed_ms = elapsed(started);
+    let rows = result.total_rows();
+    let table = crate::editor_ports::sql::table(result, false).map_err(message)?;
+    task.finish(Some(format!(
+        "全量分析完成：{rows} 行 · {elapsed_ms} ms（源库取 {bridged_rows} 行）"
+    )));
+    Ok(AnalysisOutcome {
+        table,
+        table_name,
+        elapsed_ms,
+        bridged_rows,
+    })
+}
+
+/// 把取回来的源库结果灌成一张本地表（返回表名）。
+///
+/// 与 [`materialize`] 的区别：这条的数据源是**驱动的 Arrow 批次**（列式权威），
+/// 整批直灌即可，不需要经过 `CellValue` 逐格转换；只有行式载荷（占位驱动 / JSON 往返）
+/// 才退回 `create_analysis_temp_table` 的 JSON 打型路径。
+fn bridge_result(result: &shared::models::QueryResult) -> Result<String, String> {
+    use engine::services::duckdb_service::DuckDbService;
+    use shared::models::QueryPayload;
+
+    let duckdb = DuckDbService::get_or_create_duckdb().map_err(message)?;
+    let mut conn = duckdb
+        .lock()
+        .map_err(|error| format!("DuckDB lock error: {error}"))?;
+    match &result.payload {
+        QueryPayload::Batches(batches) if !batches.is_empty() => {
+            DuckDbService::create_temp_table_from_batches_typed(
+                &mut conn,
+                batches,
+                &result.columns,
+                &result.column_types,
+                "editor-analysis",
+            )
+            .map_err(message)
+        }
+        _ => {
+            let rows: Vec<Vec<serde_json::Value>> = result
+                .to_rows()
+                .into_iter()
+                .map(|row| row.into_iter().map(shared::models::Value::to_json).collect())
+                .collect();
+            if result.columns.is_empty() {
+                return Err("源库取数没有拿到列（这条 SQL 可能没有结果集）".to_string());
+            }
+            engine::duckdb::analysis::create_analysis_temp_table(
+                &conn,
+                &result.columns,
+                &rows,
+                "editor-analysis",
+            )
+            .map_err(message)
+        }
+    }
+}
+
 /// 跑一条分析请求：物化 → 替换 `{table}` → 在进程单例上执行。
 ///
 /// 全程同步阻塞（DuckDB 调用本身是同步的）；调用方负责放到后台线程，别在 UI 线程直接调。
@@ -396,5 +586,82 @@ mod tests {
             "取消是独立终态，不能算失败：{:?}",
             task.state()
         );
+    }
+
+    /// 【S9c】源库全量的入口不做白工：分析 SQL 空着就一眼退，任务落 `Failed`（不是取消，
+    /// 也不是假装成功），而且**不连源库**——这条用例不需要任何真库。
+    #[test]
+    fn a_source_full_run_refuses_an_empty_analysis_sql() {
+        let request = super::SourceFullRequest {
+            conn_id: "never-touched".to_string(),
+            session_id: None,
+            source_sql: "SELECT 1".to_string(),
+            label: "结果集 #1".to_string(),
+            analysis_sql: "   ".to_string(),
+            budget_bytes: u64::MAX,
+        };
+        let task = task();
+        let outcome = super::run_source_full_blocking(request, task.clone());
+        assert!(
+            outcome.expect_err("空 SQL 不该白跑一趟取数").contains("没有可执行的分析 SQL"),
+            "错误要说清是 SQL 空，不是取数失败"
+        );
+        assert!(
+            matches!(task.state(), shared::task::TaskState::Failed(_)),
+            "没跑成 = Failed（取消才是 Cancelled）：{:?}",
+            task.state()
+        );
+    }
+
+    /// 【S9c】源库结果是 Arrow 批时**整批直灌**（不逐格转文本）：数值列进 DuckDB 还是数值，
+    /// `sum()` 能算、类型不塌。这条钉的是 `bridge_result` 的 Arrow 分支。
+    #[test]
+    fn the_source_bridge_keeps_arrow_types_instead_of_text() {
+        use arrow::array::{Int64Array, StringArray};
+        use arrow::datatypes::{DataType, Field, Schema};
+        use arrow::record_batch::RecordBatch;
+        use shared::models::{QueryPayload, QueryResult};
+        use std::sync::Arc;
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("tag", DataType::Utf8, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Int64Array::from(vec![1, 2, 3])),
+                Arc::new(StringArray::from(vec![Some("a"), None, Some("c")])),
+            ],
+        )
+        .expect("夹具批");
+        let result = QueryResult {
+            columns: vec!["id".to_string(), "tag".to_string()],
+            column_types: vec!["BIGINT".to_string(), "VARCHAR".to_string()],
+            payload: QueryPayload::Batches(vec![batch]),
+            affected_rows: None,
+            is_read_only: Some(true),
+        };
+
+        let table = super::bridge_result(&result).expect("Arrow 批直灌成表");
+        assert!(!table.starts_with("tmp_"), "结果集去前缀: {table}");
+
+        let handle =
+            engine::analysis::result_set::open_for_result_set("test-source-bridge").expect("句柄");
+        let checked = handle
+            .run(&format!(
+                "SELECT CAST(count(*) AS VARCHAR), CAST(sum(id) AS VARCHAR) FROM {table}"
+            ))
+            .expect("查桥接表");
+        let rows = checked.to_rows();
+        assert_eq!(rows[0][0].as_text().as_deref(), Some("3"));
+        assert_eq!(
+            rows[0][1].as_text().as_deref(),
+            Some("6"),
+            "sum(id) 能算 = 数值列没被转成文本"
+        );
+        handle
+            .run(&format!("DROP TABLE IF EXISTS {table}"))
+            .expect("删桥接表");
     }
 }
