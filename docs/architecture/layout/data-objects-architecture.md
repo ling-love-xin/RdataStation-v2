@@ -142,11 +142,13 @@
 1. **源层不显示内存库**：源行来自 `bases()` + 登记行，`memory` 从来不是 base，也不按 `duckdb_databases()` 生成行。
 2. **表层只显示内存库的 `rds_tmp`**：`Group::Table` 只有 `result_sets` / `loaded_tables` 两个来源；`tmp_m_` / `tmp_i_` / `tmp_p_` 不进面板。
 
-### 5.2 `analytics` 展开：schema → 表
+### 5.2 `analytics` 展开：schema → 表（2026-12-22 已改真实 schema）
 
-- 形态确实是**两层**：`analytics` → schema 容器 → 表（`assemble_analytics_node`）。
-- 但 schema 集合**不是**从实例读的，而是按形态猜的（`analysis_children`）：`res_*` 落库与自建表 → `main`；表型资产的本体 → `rds_archive`。
-- 底层清单 `list_analysis_tables` 只查 `table_catalog='analytics' AND table_schema IN ('main','rds_archive')` → **`mock` / 场景 schema 的表完全不出现**；`rds_archive` 里没登记成资产的表会被当成 `main` 下的「项目自建 · 未登记」。
+- 形态是**两层**：`analytics` → schema 容器 → 表（`assemble_analytics_node`）。
+- schema 集合**改为从清单读真值**：`ProjectDatabaseManager::list_analysis_objects` 查 `information_schema.tables`（`table_catalog='analytics'`，排除 `information_schema` / `pg_catalog`），回 `(schema, table)`。
+  - `main`（结果集落库 / 自建）、`rds_archive`（表型资产本体）、`mock` / `mock_<场景名>` 都按各自 schema 出段。
+  - `list_analysis_tables`（只剩裸表名、限 `main` + `rds_archive`）保留为**过滤视图**，供概览计数 / 来源选择器这些不关心 schema 的调用方。
+- 身份合并规则不变：同一张表只出一行，资产命中用 `asset:<resource_id>`，其余 `project:` / `persistent:`；资产行的 schema 取清单里的真实值，找不到（没开项目 / 表已消失）才退回 `rds_archive` 并在项目开着时标未挂载。
 
 ### 5.3 主源与临时表（原型要求）
 
@@ -176,24 +178,38 @@
 
 实现建议（若要落地）：`search_path = analytics.main, memory.rds_tmp, <主源>.main, <其余已挂源按 alias 排序>.main`——写默认落项目库、临时表可见、主源次之、其余兜底；候选集取「`duckdb_databases()` 真挂着 ∩ `enabled`」，避免 `SET` 报错；UI 上可显示当前解析顺序，重名时用户能看出取的是哪一份。
 
+### 6.2 三档的执行通道口径（2026-12-22 落定）
+
+| 档 | 控制源 | 落点 | 工具栏右簇 |
+|---|---|---|---|
+| 源库 | **文档绑定**（连接 / 库 / schema） | 语句直发该连接，跑在源数据库引擎上；DDL/DML 写回源库 | `[ⓘ 源库 ▾] 连接名  public@业务库` |
+| 加速 | **文档绑定**（连接 id → `analysis_attach_sources` 登记行 → `mount_row` → `use_catalog`） | 分析引擎实例的会话，默认 catalog = 该源；**只允许查本库对象**（文件源 / 结果集 / 其它源可能解析失败） | `[ⓘ 加速 ▾] 连接名  public@业务库` |
+| 联邦 | **只受数据对象面板控制**（主源 + 登记表）；文档绑定顶多是进档默认值 | 分析引擎实例会话 + `use_catalog(主源)`；其余源写全限定 `catalog.schema.table` | `[ⓘ 联邦 ▾] 分析引擎  <主源> + 内存` |
+
+- `ⓘ` 常驻在通道格内（文字左侧、▾ 之前，同一热区），悬停给该档的坑；**不弹窗提醒**（切换是高频动作）。
+- 三档文案来源：`editor/ui/src/chrome/toolbar_right.rs` 的 `SOURCE_HINT` / `ACCEL_HINT` / `FEDERATED_HINT`；联邦两格由 `RightCluster::with_federated(primary_alias)` 投影（连接格 / schema 格在这档没有文档绑定可言，故不摆下拉）。
+- 面板两处常驻 `ⓘ`：表组头 `memory.rds_tmp.<表>`、文件源组头 `memory.<schema>.<表>`（内存库在面板上不单独露面，手写 SQL 时靠这句提示）。
+
 ## 7. 全局 `analytics.duckdb` 退役口径
 
 **已退役的**：全局 DuckDB 底座（`rds_global`）不再 `ATTACH`、不再作为资产存储；全局表资产改 CAS parquet；`sync()` 只发布项目底座；实例保留名单里仍留着 `rds_global` 仅作防回归。
 
-**仍按旧路径取它的三处（已知残留，未改行为）**：
+**2026-12-22：旧路径残留清零（§7.1 原三处已全部处理）**
 
-| 位置 | 用法 | 影响 |
+| 原残留 | 处理 | 现状 |
 |---|---|---|
-| `connection_dialog::workspace_loader::global_analysis_db_path` | 返回 `<RDS_HOME>/data/system/analytics.duckdb` | 纯路径计算，不建文件；文件不存在 |
-| `connection_dialog::secret_integration::analysis_db_path` | 无项目时给 `G_` 连接当"归属库" | 返回值实际**只用于日志/归属**，secret 目录走 `get_secrets_dir()`，无功能影响 |
-| `workbench::panels::editor::ensure_analysis_tree` | 用上面的路径读表清单渲染连接详情卡 | 文件不存在 → 卡片恒空；且即便存在，文件被实例占用也读不了（Windows 单写者） |
+| `store::persistence::global_paths::get_global_duckdb_path` / `GLOBAL_DUCKDB_NAME` | 删除（含 `store/persistence/mod.rs`、`engine/migration/mod.rs` 两处 re-export） | 全仓不再有该路径函数 |
+| `connection_dialog::workspace_loader::global_analysis_db_path` | 删除 | 不再算 `<RDS_HOME>/data/system/analytics.duckdb` |
+| `connection_dialog::secret_integration::analysis_db_path`（旧） | 重构为 `SecretScope { Project(根), System }` + `secret_scope_for(conn_id, project_path) -> Option<SecretScope>` + `resolve_target(scope) -> Option<PathBuf>` | 不再借"归属库路径"暗示作用域；项目作用域 = `{项目}/.RSmeta/secrets/engine`（引擎 `secret_directory` 的同一处），系统作用域 = `get_secrets_dir()` |
+| `workbench::panels::editor::ensure_analysis_tree` | 改为 `ensure_analysis_tables(项目根)`：读**项目**分析库表清单（`ProjectDatabaseManager::list_analysis_tables`，走运行实例会话，不开第二条连接） | 连接详情卡 / Quick Open 表分组有真实内容；缓存键从连接 id 改为项目根 |
+
+`workbench::services::db_navigator`（表→列探针）**保留但已无生产消费者**：它按参数路径工作、不绑死全局库，同时是驱动能力 `tree` 的验收凭据（`driver/src/capability.rs` 的 `Acceptance::verified("db_navigator")`），删掉会让该能力悬空。
 
 ## 8. 已知缺口（按优先级）
 
 1. **资产/表清单缺 schema 维度**：`list_analysis_tables` 只回裸表名且限 `main`/`rds_archive` → `mock` / 场景 schema 不可见，`rds_archive` 未登记表被误标「项目自建」。改法：清单升级为 `(schema, table)`，面板按真实 schema 分层，资产/未登记小标规则不动。
 2. **联邦只切主源**（§6.1）。
-3. **连接详情卡的「分析库导航」是死读**（§7 第三行）：应改为读运行中实例的 catalog，或直接撤掉这张卡。
-4. **`search_path` 缺 `memory.main`**：文件源 schema 只能限定名访问，与"内存是主源一部分"的口径仍有差距。
+3. **`search_path` 缺 `memory.main`**：文件源 schema 只能限定名访问，与"内存是主源一部分"的口径仍有差距。
 
 ## 9. 迁移索引（项目库 `project_meta`）
 

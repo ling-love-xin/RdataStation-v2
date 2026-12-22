@@ -192,6 +192,10 @@ pub struct SessionView {
     database: Option<String>,
     /// schema 下拉的候选（宿主按导航缓存推来；空 = 那一格只显示、不可切）
     schema_candidates: Vec<String>,
+    /// 联邦档的主源别名（宿主从分析引擎的 `primary_alias_cached()` 推来；`None` = 没设主源）
+    ///
+    /// 只在**联邦**档被工具栏读：联邦只受数据对象面板控制，这一份只是"现在主源是谁"的展示事实。
+    federated_primary: Option<String>,
 }
 
 impl SessionView {
@@ -208,6 +212,7 @@ impl SessionView {
             executor_candidates: Vec::new(),
             database: None,
             schema_candidates: Vec::new(),
+            federated_primary: None,
         }
     }
 
@@ -225,6 +230,7 @@ impl SessionView {
             executor_candidates: Vec::new(),
             database: None,
             schema_candidates: Vec::new(),
+            federated_primary: None,
         }
     }
 
@@ -268,6 +274,19 @@ impl SessionView {
     pub fn with_schema_candidates(mut self, candidates: Vec<String>) -> Self {
         self.schema_candidates = candidates;
         self
+    }
+
+    /// 带上联邦档的主源别名（宿主推来；`None` = 没设主源，联邦只显示「内存」）
+    ///
+    /// 只在联邦档被工具栏读；源库 / 加速档不摆这一格（那两档的连接格就是文档绑定本身）。
+    pub fn with_federated_primary(mut self, alias: Option<String>) -> Self {
+        self.federated_primary = alias.filter(|name| !name.trim().is_empty());
+        self
+    }
+
+    /// 联邦档的主源别名（`None` = 没设主源）
+    pub fn federated_primary(&self) -> Option<&str> {
+        self.federated_primary.as_deref()
     }
 
     /// 换文档绑定的 schema（`None` = 用连接默认）

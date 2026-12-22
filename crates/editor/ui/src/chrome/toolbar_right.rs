@@ -63,12 +63,48 @@ impl Slot {
     }
 }
 
+/// 三档通道的常驻说明（`ⓘ` 悬停文案；用户裁决 2026-12-22：常驻信息位，不弹窗提醒）
+///
+/// 为什么放工具栏而不是"切通道时弹一次"：切换是高频动作，弹窗打断且点掉即忘；
+/// 三档的坑（源库写回 / 加速只认本库 / 联邦要全限定）恰恰是**写语句时**才要想起来的。
+pub const SOURCE_HINT: &str =
+    "源库：语句直发该连接，跑在源数据库引擎上；DDL/DML 写回源库，新建表即时可见。";
+pub const ACCEL_HINT: &str =
+    "加速：只允许查询本库对象（挂载后的 catalog）；文件源 / 结果集 / 其它源可能解析失败。";
+pub const FEDERATED_HINT: &str = "联邦：跨源查询尽量写全限定 catalog.schema.table；结果集在 memory.rds_tmp，文件源在 memory.<schema>。";
+
+/// 联邦档的两格替身（连接格 / schema 格在联邦下没有文档绑定可言）
+///
+/// 联邦**只受数据对象面板控制**（主源 + 登记表），文档绑定顶多是进档时的默认值来源；
+/// 所以这两格不再摆"连接 + 库/schema"，改摆"分析引擎"与"主源 + 内存"。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FederatedProjection {
+    /// 第二格：`分析引擎`（联邦会话跑在项目分析库实例里）
+    pub engine: Slot,
+    /// 第三格：`mysql_src + 内存`（无主源时只有 `内存`）
+    pub sources: Slot,
+}
+
+impl FederatedProjection {
+    pub fn engine(&self) -> &Slot {
+        &self.engine
+    }
+
+    pub fn sources(&self) -> &Slot {
+        &self.sources
+    }
+}
+
 /// 右对齐簇快照（通道格可缺：没有执行器时"在哪跑"无从谈起；连接格**恒在**——它是就地绑定的
 /// 唯一入口，未绑定时写「选择连接」，藏了它用户就没有入口去选；schema 格同样恒在，
 /// 未绑定时写「选择数据库」并置灰）
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RightCluster {
     channel: Option<Slot>,
+    /// 当前通道（`build` 判空后保留；`None` = 没有通道格）
+    channel_kind: Option<ExecChannel>,
+    /// 联邦档的两格替身（`None` = 非联邦档）
+    federated: Option<FederatedProjection>,
     /// 通道下拉的可选项（空 = 宿主没推可用性，退回"只显示不可切"的老形态）
     channel_menu: Vec<ChannelOption>,
     connection: Slot,
@@ -95,6 +131,60 @@ impl RightCluster {
     /// 通道下拉的可选项（按 `ExecChannel::ALL` 顺序；空 = 只显示）
     pub fn channel_menu(&self) -> &[ChannelOption] {
         &self.channel_menu
+    }
+
+    /// 当前通道的常驻说明（`ⓘ` 悬停；`None` = 没有通道格）
+    pub fn channel_hint(&self) -> Option<&'static str> {
+        Some(match self.channel_kind? {
+            ExecChannel::Source => SOURCE_HINT,
+            ExecChannel::Accelerated => ACCEL_HINT,
+            ExecChannel::Federated => FEDERATED_HINT,
+        })
+    }
+
+    /// 联邦档的两格替身（`None` = 非联邦档，按文档绑定显示连接 / schema）
+    pub fn federated(&self) -> Option<&FederatedProjection> {
+        self.federated.as_ref()
+    }
+
+    /// 把联邦档的两格算出来（非联邦档不动：调用方无条件挂也无副作用）
+    ///
+    /// `primary_alias` = 分析引擎里当前的主源别名（宿主从 `primary_alias_cached()` 推来；
+    /// `None` = 没设主源，联邦只有内存）。第三格按用户裁决写成 `<主源> + 内存`，
+    /// 无主源时只有 `内存`。
+    pub fn with_federated(mut self, primary_alias: Option<&str>) -> Self {
+        if self.channel_kind != Some(ExecChannel::Federated) {
+            return self;
+        }
+        let primary = primary_alias.map(str::trim).filter(|a| !a.is_empty());
+        let sources_text = match primary {
+            Some(alias) => format!("{alias} + 内存"),
+            None => "内存".to_string(),
+        };
+        let sources_tooltip = match primary {
+            Some(alias) => format!(
+                "主源：{alias}（+ 内存 memory）；跨源查询请写全限定 catalog.schema.table"
+            ),
+            None => "未设主源：联邦只有内存库（结果集 memory.rds_tmp / 文件源 memory.<schema>）"
+                .to_string(),
+        };
+        self.federated = Some(FederatedProjection {
+            engine: Slot::new(
+                "分析引擎".to_string(),
+                "联邦在分析引擎实例里跑：项目分析库 analytics + 内存 memory".to_string(),
+            ),
+            sources: Slot::new(sources_text, sources_tooltip),
+        });
+        // 两格改摆联邦事实：联邦档没有「文档绑定的连接 / schema」可言——
+        // 第二格固定「分析引擎」，第三格「<主源> + 内存」，两格都只显示、不可切
+        // （连接下拉 / schema 下拉都是文档绑定的操作，在联邦档下会撒谎）。
+        let fed = self.federated.as_ref().expect("刚写入");
+        self.connection = fed.engine.clone();
+        self.connection_bound = false;
+        self.executor = None;
+        self.schema = fed.sources.clone();
+        self.schema_options = Vec::new();
+        self
     }
 
     /// 这一格现在能不能点开（有一项以上可切才算数：全是置灰项的菜单等于空壳）
@@ -215,7 +305,8 @@ impl RightCluster {
 ///
 /// - `exec`：当前绑定的执行目标（`None` = 未绑定：连接格仍占位写「选择连接」，通道格不摆，
 ///   schema 格写「选择数据库」）；
-/// - `channel`：执行通道（与 `exec` 同时在场才显示——没有执行器时"在哪跑"无从谈起）；
+/// - `channel`：执行通道（与 `exec` 同时在场才显示；联邦档例外——它跑在分析引擎上，
+///   没有文档绑定的连接也要摆，不然切进联邦就出不来）；
 /// - `schema`：文档绑定的 schema（`None` = 用连接默认，此时格子里只写库名）；
 /// - `database`：绑定连接的库名（`public@库` 的后半段；`None` = 连接没配库）；
 /// - `lock`：只读锁四维快照（按钮按下态与能否点都由它决定）；
@@ -231,18 +322,23 @@ pub fn build(
     // 空白串当没绑：上游 `SessionView::with_schema` 已归一，这里是纯函数自护
     let schema = normalize(schema);
     let database = normalize(database);
+    // 联邦档跑在分析引擎上，与"这份文档绑了哪条连接"无关：即使没有执行器也要摆通道格，
+    // 否则进了联邦就再没有入口切回源库 / 加速。其余档仍要求有执行器（"在哪跑"无从谈起）。
     let channel_slot = match (exec, channel) {
         (Some(_), Some(channel)) => Some(Slot::new(
             channel.label().to_string(),
             format!("执行通道：{}", channel.label()),
         )),
+        (None, Some(ExecChannel::Federated)) => Some(Slot::new(
+            ExecChannel::Federated.label().to_string(),
+            format!("执行通道：{}", ExecChannel::Federated.label()),
+        )),
         _ => None,
     };
     // 没有执行器就不摆通道格，菜单也一并丢掉（免得留一串点了没落点的项）
-    let channel_menu = if channel_slot.is_some() {
-        channel_menu
-    } else {
-        Vec::new()
+    let (channel_kind, channel_menu) = match channel_slot {
+        Some(_) => (channel, channel_menu),
+        None => (None, Vec::new()),
     };
     // 连接格只写绑的是谁：schema / 库已经独立成格，不再串在这格里（用户裁决）
     let (connection_slot, connection_bound) = match exec {
@@ -268,6 +364,8 @@ pub fn build(
     let lock_clickable = !(lock.project || lock.too_large || lock.view_only || lock.connection);
     RightCluster {
         channel: channel_slot,
+        channel_kind,
+        federated: None,
         channel_menu,
         connection: connection_slot,
         connection_bound,
@@ -353,5 +451,83 @@ fn schema_slot(exec: Option<&ExecTarget>, schema: Option<&str>, database: Option
             "默认库".to_string(),
             format!("按连接默认（点这里选 schema）{file_note}"),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cluster(channel: ExecChannel) -> RightCluster {
+        build(None, Some(channel), None, None, ReadOnly::NONE, Vec::new())
+    }
+
+    /// 源库 / 加速两档要求"有执行器"才摆通道格（没有执行器时在哪跑无从谈起），
+    /// 所以这两个档的用例都带一条绑定连接。
+    fn bound_cluster(channel: ExecChannel) -> RightCluster {
+        let exec = ExecTarget::Connection(editor_model::ids::ConnRef::new("conn-1"));
+        build(
+            Some(&exec),
+            Some(channel),
+            None,
+            None,
+            ReadOnly::NONE,
+            Vec::new(),
+        )
+    }
+
+    /// 联邦档：连接格 / schema 格换成「分析引擎」+「<主源> + 内存」，且两格不可切
+    /// （联邦只受数据对象面板控制，摆一个连接下拉只会撒谎）。
+    #[test]
+    fn federated_projection_replaces_binding_cells() {
+        let c = cluster(ExecChannel::Federated).with_federated(Some("mysql_src"));
+        let fed = c.federated().expect("联邦档要有替身两格");
+        assert_eq!(fed.engine().text(), "分析引擎");
+        assert_eq!(fed.sources().text(), "mysql_src + 内存");
+        assert_eq!(c.connection().text(), "分析引擎", "第二格改摆引擎");
+        assert_eq!(c.schema().text(), "mysql_src + 内存", "第三格改摆主源");
+        assert!(!c.connection_bound(), "联邦档没有文档绑定的连接");
+        assert!(!c.connection_switchable(), "联邦档不摆连接下拉");
+        assert!(!c.schema_switchable(), "联邦档不摆 schema 下拉");
+        // 通道格仍在（能从联邦切回源库 / 加速）
+        assert_eq!(c.channel().map(|slot| slot.text()), Some("联邦"));
+        assert_eq!(c.channel_hint(), Some(FEDERATED_HINT));
+    }
+
+    /// 没设主源时只有内存；非联邦档不受调用影响（builder 无条件挂也无副作用）
+    #[test]
+    fn federated_projection_without_primary_and_other_channels_untouched() {
+        let no_primary = cluster(ExecChannel::Federated).with_federated(None);
+        assert_eq!(
+            no_primary.schema().text(),
+            "内存",
+            "没有主源时联邦只有内存"
+        );
+
+        for channel in [ExecChannel::Source, ExecChannel::Accelerated] {
+            let c = bound_cluster(channel).with_federated(Some("mysql_src"));
+            assert!(c.federated().is_none(), "{channel:?} 档不该有联邦替身");
+            assert_eq!(
+                c.connection().text(),
+                "连接 conn-1",
+                "{channel:?} 档连接格照旧"
+            );
+            assert_eq!(c.schema().text(), "默认库", "{channel:?} 档 schema 格照旧");
+        }
+    }
+
+    /// 三档的常驻说明各一份（`ⓘ` 悬停文案）；没绑定连接时只有联邦档还能出通道格
+    #[test]
+    fn channel_hint_covers_three_channels() {
+        assert!(cluster(ExecChannel::Source).channel_hint().is_none(), "无执行器不摆通道格");
+        assert_eq!(
+            bound_cluster(ExecChannel::Source).channel_hint(),
+            Some(SOURCE_HINT)
+        );
+        assert_eq!(
+            bound_cluster(ExecChannel::Accelerated).channel_hint(),
+            Some(ACCEL_HINT)
+        );
+        assert!(FEDERATED_HINT.contains("catalog.schema.table"));
     }
 }

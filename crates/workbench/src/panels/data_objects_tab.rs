@@ -1187,6 +1187,29 @@ impl DataObjectsTab {
                 );
             }
 
+            // 表组 / 文件源组的常驻 `ⓘ`（用户裁决 2026-12-22）：这两段的表都在**内存库**
+            // 里，而内存库在面板上不单独露面（表层看不到 schema），手写 SQL 时要靠这句
+            // 提示才想得起来写全限定名。悬停常驻，不随通道变。
+            if matches!(group, Group::Table | Group::File) {
+                let (id, hint) = match group {
+                    Group::Table => (
+                        "data-objects-group-hint-table",
+                        tr("结果集 / 载入的表都在内存库：写全限定名 memory.rds_tmp.<表>（复制 · 插入 · 拖拽已给全名）"),
+                    ),
+                    _ => (
+                        "data-objects-group-hint-file",
+                        tr("文件源的表在内存库的 src_<名> schema：写全限定名 memory.<schema>.<表>（复制 · 插入 · 拖拽已给全名）"),
+                    ),
+                };
+                header = header.trailing(
+                    Button::new(id)
+                        .ghost()
+                        .xsmall()
+                        .icon(gpui_kit::assets::IconName::Info)
+                        .tooltip(hint),
+                );
+            }
+
             let header = div()
                 .flex_none()
                 .pl_1p5()

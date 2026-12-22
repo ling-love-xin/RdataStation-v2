@@ -1652,6 +1652,11 @@ impl AppEditorGateway {
                 // 工具栏通道格的当前档 + 下拉可选项（宿主判定，ui 只摆）
                 .with_channel(channel)
                 .with_channel_options(channel_options)
+                // 联邦档第三格要摆「<主源> + 内存」：主源是分析引擎的实例级事实
+                // （`primary_alias_cached`；面板改主源后宿主会重建这份会话快照）
+                .with_federated_primary(
+                    engine::persistence::analysis_sources::primary_alias_cached(),
+                )
                 // 工具栏连接格的下拉候选（同样由宿主推：ui 不查连接池）
                 .with_executor_candidates(executor_candidates)
                 // 工具栏 schema 格：库名 + 候选 + 文档当前绑定（三格齐了才画得出 `public@库`）
@@ -3254,6 +3259,10 @@ impl Entry {
             let session = session_view(&bind, connection_dialect, in_tx)
                 .with_channel(channel)
                 .with_channel_options(channel_options)
+                // 联邦档「<主源> + 内存」：换绑定时同样按当前实例事实重推
+                .with_federated_primary(
+                    engine::persistence::analysis_sources::primary_alias_cached(),
+                )
                 .with_executor_candidates(executor_candidates_for(Some(&ports)));
             // 方言跟绑定走（便携层有显式覆盖时优先，见 `open_dialect`）：
             // 供给层必须按新方言重建，否则 `#` / 反引号还按旧库规则上色（P0-a 同款）

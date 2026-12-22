@@ -236,7 +236,14 @@ impl EditorView {
             .border_1()
             .border_color(theme.colors.border_variant);
         if let Some(slot) = cluster.channel() {
-            let head = cell_head("editor-toolbar-channel", slot);
+            // 通道格内、文字左侧常驻一颗 `ⓘ`（用户裁决 2026-12-22）：三档各自的坑写进
+            // 悬停文案（源库写回 / 加速只认本库 / 联邦要全限定），和文字同一个热区。
+            let head = match cluster.channel_hint() {
+                Some(hint) => cell_head("editor-toolbar-channel", slot)
+                    .icon(IconName::Info)
+                    .tooltip(hint.to_string()),
+                None => cell_head("editor-toolbar-channel", slot),
+            };
             // 全是置灰项时退回"纯显示"：点了弹一个只有灰条的菜单，比不弹更糟
             if cluster.channel_switchable() {
                 let current = self.panel.session().channel();
@@ -521,6 +528,8 @@ impl EditorView {
         .with_executor(session.executor_candidates(), bound_key.as_deref())
         // schema 候选：宿主按导航缓存推来（空 = 这一格只显示，不可切）
         .with_schema_options(session.schema_candidates())
+        // 联邦档：连接格 / schema 格换成「分析引擎」+「<主源> + 内存」（主源由宿主推来）
+        .with_federated(session.federated_primary())
     }
 }
 
