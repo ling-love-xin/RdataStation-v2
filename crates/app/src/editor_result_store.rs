@@ -288,8 +288,16 @@ impl EditorResultStore {
                     }
                 });
         }
-        // 删除行：删除标记**保留**——它表达的正是「库里这行没了」；清掉会让被删的行重新出现。
-        // 代价是叠加层仍显脏（状态栏计数不清零），这是"提交后需重查确认"的已知缺口。
+        // 删除行：删除标记**保留**（它表达的正是「库里这行没了」；清掉会让被删的行在重查前
+        // 重新出现）。但它是「已提交」而不是「待提交」了：搬进 `committed` 集合，
+        // 待提交计数清零（状态栏不再显脏），拼 DELETE 时也不会重复写（K9b 的兄弟缺口）。
+        if ok && !in_flight.deletes.is_empty() {
+            let deletes = in_flight.deletes.clone();
+            self.store
+                .mutate_local_rows(&document, in_flight.set_index, |set| {
+                    set.mark_deleted_committed(&deletes);
+                });
+        }
         self.commit = None;
         Recorded::Commit { ok, marked }
     }
