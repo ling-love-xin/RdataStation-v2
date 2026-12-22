@@ -1,7 +1,8 @@
 # Mock 数据生成（M7）— 设计理念与架构
 
 > 定位：解释**为什么这样设计、怎么运转**。着手改代码前先读 `README.md`（入口与硬约束），
-> 视觉与交互口径见 `mock-prototype-design.md`，任务与进度见 `mock-dev-plan.md`。
+> 界面与交互口径见 `mock-workset-design.md`（§9）+ `mock-prototype.html`（v10 交互稿）；
+> 交叉印证用 §11 实现位置映射里的 `file` 路径（**代码是唯一事实**）。
 
 ## 1. 一句话与不变式
 
@@ -24,17 +25,26 @@
 ## 2. 概念模型
 
 ```
-MockConfig ──┬─ table_name   用户命名的表（用于临时表名与导出目标名）
-             ├─ row_count    目标行数（0 直接拒绝）
-             ├─ seed         可选种子：Some → 可复现，None → 随机
-             ├─ locale       语言/地区（13 种；决定姓名/地址/电话等文本语料）
-             └─ columns: Vec<ColumnDef>
-                                 └─ name          列名（智能映射的第一依据）
-                                    data_type     列类型（13 类；决定 DDL 与兜底生成器）
-                                    generator     生成器（143 变体；可自动映射或手工指定）
-                                    nullable_ratio 0.0~1.0，>0 时按概率写 NULL
-                                    unique        是否要求列值唯一（重试上限 100 次）
-                                    dependency    可选列依赖：跨表引用（ref_table / ref_column，存在即引用）
+工作集（有且只有一个）
+├─ tables: Vec<MockTable>                设计的每一张表（最小单元）
+│    └─ MockTable { id, config: MockTableConfig, run: Option<MockGenInfo>, error }
+│          config.table_name   用户命名的表（临时表名 / 落库表名 / 导出文件名都基于它）
+│          config.options      rows（0 直接拒绝）· seed（Some → 可复现）· locale（13 种）
+│          config.columns: Vec<MockColumnSpec>
+│                └─ name            列名（智能映射的第一依据）
+│                   data_type       列类型（13 类；决定 DDL 与兜底生成器）
+│                   generator       生成器（143 变体；可自动映射或手工指定）
+│                   nullable_ratio  0.0~1.0，>0 时按概率写 NULL
+│                   unique          是否要求列值唯一（重试上限 100 次）
+│                   dependency      可选列依赖：跨表引用（ref_table / ref_column，存在即引用）
+│          run                这次生成的结果（列结构 / 行数 / 预览），**属于表本身**
+├─ current: Option<u64>                  中央区正在编辑哪张表
+└─ scenes: Vec<MockScene>                场景 = 容器（类比 schema），不持有列与参数
+     └─ MockScene { id, name, tables: Vec<u64>, is_default, seed, locale }
+           tables      这个场景要一起生成的表的 id（同表可被多个场景引用，参数只有一份）
+           seed/locale 场景级默认；表的同名项为 None 时跟随场景
+
+表是唯一实体：预览 / 出口 / 历史 / 模板都以「一张表」为单位；场景只回答「哪几张表一起跑、落哪个 schema」。
 ```
 
 派生概念：
@@ -137,40 +147,36 @@ generate_scenario(&template, on_progress)
       每张表完成回调 on_progress(已完成表数, 总表数)
 ```
 
-v2 的接线（`MockJobKind::Scenario(工作副本)`）：
+M3 的接线（三层模型：工作集唯一 / 场景 = 容器 / 表 = 最小单元）：
 
 ```
-面板「场景模板 ▾」──► open_scenario(id)：按 id 取模板，**载入为工作副本**（不生成）
-                          ├ 列出本次要生成的表（名称 + 行数）
-                          └ 「＋ 加关系」对话框：子表.列 → 父表.列（父列只列自增列）
-       「生成 N 张表」──► mock_jobs（工作线程）──► mock_generator::generate_scenario_at(template)
-                                                   ├ resolve_reference_domains（错就不提交）
-                                                   ├ generate_scenario（逐表：引用列走父域采样）
-                                                   └ 逐表 MockEngine::preview 补预览
-        ◄── ScenarioGenerated { template_name, tables: Vec<MockGenInfo> }
+「场景模板 ▾」/ 历史重放 ──► apply_scene_template(template)
+                              ├ 逐表「撞名复用、否则新建」（free_table_name 追加 _2）
+                              ├ 建一个场景（名字 = 模板名），把这几张表的 id 记进去
+                              └ 不生成（回执写「已按「X」加入 N 张表：确认后再点生成」）
+
+场景集勾选场景 ──► generate_picked_scenes
+   └ 取这些场景的表并集 → scene_template_of(&[id]) → mock_jobs（工作线程）
+        └ mock_generator::generate_scenario_at(template)
+             ├ resolve_reference_domains（错就不提交）
+             ├ generate_scenario（逐表：引用列走父域采样）
+             └ 逐表 MockEngine::preview 补预览
+   ◄── ScenarioGenerated { template_name, tables: Vec<MockGenInfo> }
 ```
 
 语义要点：
 
 - **不写库**：与单表生成同一定律（只产 `temp_mock_*`），未打开项目也能跑；
-- **先载入再生成**（不是选即生成）：用户要能先看「本次生成哪几张表」、并把关系调好；
-  关系是**这次生成的一部分**，生成完再补就只能去改已落地的数据了；
-- **草稿不参与**：目标表 / 列 / 行数全来自模板，草稿既不被读也不被改写
-  （面板的草稿校验只对 `Generate` / `AppendTo` 生效，见 `MockJobKind::uses_draft`）；
-- **任务带的是工作副本**：关系挂在列的 `dependency` 上，按 id 重取会把编辑丢掉；
-- **工作副本是可改的（自定义多表）**：「＋ 加表（当前草稿）」把单表态调好的表加成场景的第 N 张
-  （导入结构 / 智能映射 / 列编辑都在单表态里现成可用，不必再做一个多表编辑器）；
-  「删除」把表从本次生成里去掉，**并连带清掉指向它的入边关系**——不清的话剩余引用会变成
-  「指向模板里没有的表」，用户到生成前才看到错误，那时已经不知道是谁指向它了
-  （出边随表一起消失，无需处理）；
-  「编辑」改这张表的**表名 / 行数**（见 D32）：行数是最常改的一项（10 万行的财务模板要先缩下来），
-  而关系行里的取值域**会自动跟着变**（域由父表行数算出），改名字则**自动重定向指向它的入边**；
-- **多张结果 + 当前表**：面板持 `results` 与 `current`，结果区与四个出口都作用于选中那张；
-  **中央一个目标一个 tab**（每张结果表一个 + 一个草稿 tab，见 D35）：右 Dock 的结果表清单就是这些 tab
-  的管理入口（点一行打开 / 切过去，行尾带状态点：`● 已生成` / `✓ 已落库` / `⚠ 引用的表未落库`），
-  tab 被激活时把那张表设为当前表（**切 tab 就是切表**）；生成本身不开 tab（结果表多时不淹用户），按需打开；
+- **应用模板 ≠ 生成**：模板只把表放进工作集并建一个场景；生成是**场景出口**的独立动作
+  （用户要先能看清"这一组是哪几张表"、把列与引用调好，再点生成）；
+- **表是唯一的数据来源**：场景不持有列与参数，生成规格由 `scene_template_of` 从**表本身**组装；
+- **任务带的是组装快照**：任务在提交那一刻把表并集拼成 `ScenarioTemplate`，之后改表不影响在跑的任务；
+- **关系挂在列上**：`ColumnDependency` 是唯一真身（见下节），场景只是"哪些表一起跑"；
+  引用指向场景外的表时，`scene_dangling` 在生成前提示（不阻止——用户可能故意先生成子表）；
+- **多张结果 + 一张表一个 tab**：面板持 `tables`（每张表自带 `run`），结果区与四个出口都作用于**当前表**；
+  中央 tab 身份是 `table:{id}`（见 D35）；生成不开 tab，按需打开（结果表多时不淹用户）；
 - **量纲是「张表」**：`MockJobProgress.batches_done / batches_total` 复用为表计数，`rows_total = 0`；
-  集合任务的进度行与取消画在**右 Dock 的场景清单下**（它属于这一批，不属于某张表），单表任务反之在中央表头（D38）；
+  集合任务的进度与取消画在工作集 / 场景集下的批量条里（它属于这一批，不属于某张表）；
 - **出口只看结果**：`MockGenInfo` 自带 `columns`，场景表因此能各自落到自己的表名下（见 §4.5）。
 
 #### 表间引用（取值域由父表参数算出）
@@ -297,13 +303,13 @@ SchemaRequest{conn_id, catalog, schema, table}
 
 | 状态 | 所有者 | 读写时机 |
 | --- | --- | --- |
-| 草稿（表名 / 列 / 行数·种子·语言 / 最近结果 / 出口状态） | `mock::mock_view::MockPanel`（实体，crate 内） | 面板自己的事件路径写；渲染只读。结果区是**一组**结果表（`results` + `current` + `scenario_source`）：单表生成 1 条，场景模板 N 条 |
+| 工作集与场景（`tables: Vec<MockTable>` / `scenes: Vec<MockScene>` / `current` / 勾选与场景过滤） | `mock::mock_view::MockPanel`（实体，crate 内） | 面板自己的事件路径写；渲染只读。每张表自带 `run: Option<MockGenInfo>` 与 `error`——**结果属于表，不存在单独的「结果列表」** |
 | 后台任务槽（进度 + 已完成结果） | `workbench::services::mock_jobs`（进程级单例 + 工作线程） | worker 写、UI 轮询读；`start` / `take_done` 都过同一把锁 |
 | 任务进度镜像（含取消请求标志） | `MockPanel.job: Option<MockJobWatch>` | 由定时泵更新；`cx.notify()` 驱动重绘 |
 | 字段编辑工作副本 | `mock::mock_view::MockDetailView::draft: Option<ColumnDraft>` | 列编辑对话框打开时建、应用 / 取消时丢弃 |
 | 生成器搜索列表 | `ListState<GeneratorSearchDelegate>`（对话框打开时建；由 dialog builder 闭包持有） | `List` 组件的搜索框改 query → `perform_search` 同步过滤；确认写回面板后关对话框 |
 | 面板实体句柄 | `Shared.mock_panel`（`WeakEntity<MockPanel>`） | 面板**构造期**登记；导航右键用它定向导入结构（懒创建会让「先右键、后面板未渲染」丢目标） |
-| 详情 tab 句柄 | `Shared.mock_details`（`HashMap<目标 key, WeakEntity<MockDetailView>>`） | 首次打开时按 `DetailTarget::key()` 建 tab 并登记（**一个目标一个 tab**，入口是右 Dock 清单点一行 / 定向打开）；tab 被关闭后实体释放 → 下次重新创建 |
+| 详情 tab 句柄 | `Shared.mock_details`（`HashMap<目标 key, WeakEntity<MockDetailView>>`） | 首次打开时按 `DetailTarget::key()`（= `table:{id}`）建 tab 并登记（**一张表一个 tab**，入口是工作集点一行 / `＋表`）；tab 被关闭后实体释放 → 下次重新创建 |
 | 打开详情的宿主命令 | `Shared.open_mock_detail`（`Rc<dyn Fn(DetailTarget, &mut Window, &mut App)>`） | 由宿主构造期装配（需要 DockArea），与 `editor_clear` 同一口径；按 key 去重，已存在则 `TabGroup::select_tab` 聚焦 |
 | 列来源 / 既有表 | 面板状态（由宿主 `MockHost::schema_sources/existing_tables` 提供） | 打开面板 / 导入对话框 / 落库报「已存在」时加载；渲染只读 |
 | 取消标志 | mock crate 进程级 `AtomicBool` | 生成前重置、批次边界读 |
@@ -316,10 +322,10 @@ SchemaRequest{conn_id, catalog, schema, table}
 - **副作用只在事件路径**：生成、导入结构、四个出口、刷新候选、打开对话框都由按钮 / 菜单回调触发；
   落库成功后经 `MockHost::notify` 让宿主刷新依赖视图（分析库导航缓存失效）。
 - **只读护栏在视图层**：`MockHost::read_only()` 为真时四个写出口直接拒绝且不触宿主（已有窗口测试断言）。
-- **两处视图同源**：中央 tab 只持 `Entity<MockPanel>`，列与预览都从它读、编辑动作写回它（不存在第二份草稿：
+- **两处视图同源**：中央 tab 只持 `Entity<MockPanel>`，列与预览都从它读、编辑动作写回它（不存在第二份配置：
   连表头那几个输入状态也在面板上，面板只是把这段**渲染**让给中央）。
-- **状态单点**（D38）：进度 / 取消 / 失败只画一处——`job_row_scope` 给出归属（单表任务在中央那张表的表头，
-  集合任务在右 Dock 场景清单下）；清单行只给 `table_status` 出的状态点（已生成 / 已落库 / 引用的表未落库 /
+- **状态单点**（D43）：进度 / 取消 / 失败只画一处——`job_row_scope` 给出归属（单表任务在中央那张表的出口栏，
+  集合任务在工作集 / 场景集的批量条里）；清单行只给 `table_status` 出的状态点（已生成 / 已落库 / 引用的表未落库 /
   生成中 / 失败，悬空引用优先于「已落库」），关系按子表归组（`outgoing_relations`）。
 
 ## 6. 决策表
@@ -351,7 +357,7 @@ SchemaRequest{conn_id, catalog, schema, table}
 | D27 | 临时表清理**以库为准 + 多前缀**（`list_by_source` / `drop_by_source`），切项目时由宿主调 | 注册表只在新建时写，会漏（旧版本建的 / 上次清理漏掉的）；而 mock 沿用 v1 的 `temp_mock_` 前缀（D2），只认 `tmp_m_` 一套就等于没清。限定 `catalog = memory` 避免误删 `ATTACH` 进来的文件库表 | 只靠注册表枚举（会漏）；只认一套前缀（mock 永远清不到）；按“所有临时表”一刀切（会碰别的来源） |
 | D28 | 集合类参数用**多行文本**编辑（一行一项 / 一行「值, 权重」），解析失败保留上一个有效值 | 多行文本比键值对表格轻，且 143 变体零手工对齐（还是同一套目录派生）；值里可带逗号（分隔符取**最后一个**）。同时把「空集合 / 权重全零」提到**生成前**拦住——生成期对它们会 panic，工作线程一挂该进程后续任务全失败 | 集合编辑器表格 / 子对话框（重且要为三个参数各写一套）；只改编辑器不做生成前校验（手改配置 / 旧模板仍会 panic） |
 | D29 | 表间引用**挂在列上**（`dependency`），取值域由**父表参数算出**（自增 + 行数），不读已落地数据 | 关系属于「两列之间」而不是「某张模板的附加清单」——挂列上就只有一处权威（不会出现模板清单与列定义两份）。域算得出来就 O(1)、无内存、不碰库，也才能在**生成前**就把错报出来；因此不要求父表先于子表（自关联 / 前向引用都合法） | 模板/任务里另存一份关系清单（两处状态必漂移）；建值池或读父表已有主键（越界，且十万量级要装内存）；生成后 UPDATE 子表（要改已落地的数据） |
-| D31 | 自定义多表**从单表草稿加表**（而不是另做多表草稿 / 多表编辑器） | 导入结构、智能映射、列编辑、行数 / 种子这一整套都在单表态里现成可用；把它加成场景的一张表，等于复用了整条调表链路，成本只是「草稿 → `TemplateTable`」的一次转换。做成多表草稿则要把 `MockDraft` 拆成 N 份，波及面板输入、列编辑、历史 / 模板（用户模板存的是单表配置）、出口——那是大手术 | 多表草稿 / 多表编辑器（重且与现有单表链路并存会分裂状态）；从内置模板复制表（用户要的往往是自己的结构，模板里那几张只是起点） |
+| D31 | [M3 起由 D43 取代] 自定义多表**从单表草稿加表**（而不是另做多表草稿 / 多表编辑器） | 导入结构、智能映射、列编辑、行数 / 种子这一整套都在单表态里现成可用；把它加成场景的一张表，等于复用了整条调表链路，成本只是「草稿 → `TemplateTable`」的一次转换。做成多表草稿则要把 `MockDraft` 拆成 N 份，波及面板输入、列编辑、历史 / 模板（用户模板存的是单表配置）、出口——那是大手术 | 多表草稿 / 多表编辑器（重且与现有单表链路并存会分裂状态）；从内置模板复制表（用户要的往往是自己的结构，模板里那几张只是起点） |
 | D30 | 批量落库**逐张走「新建」语义**：同名的跳过并报出，**成功的不回滚** | 「全成功或全失败」听着干净，代价是回滚——而回滚会碰到别人（或上次）已经落好的表，比「留下几张已落的」危险得多。逐张落还有个好处：同名冲突能落到具体表名上，而不是一句「批量失败」 | 事务化全量（回滚会删别人的表）；先检查后落（检查与落之间仍有窗口，且多一次全库扫描） |
 | D32 | 「编辑表」只改工作副本的**表名 / 行数**，改名时**自动重定向指向它的入边** | 表名与行数是场景里最常被改的两项（10 万行的财务模板要先缩下来），两者都有跨表后果：行数改小了，引用它的取值域跟着变（域由父表行数算出，无需用户同步）；改名字不重定向，指向它的关系立刻变成「指向模板里没有的表」。把这两件事一次做完，比给一个全功能表编辑器（加列 / 删列 / 改类型）划算得多——那些在单表态的列编辑里已经有了 | 只给行数不给改名（用户想换表名只能重选模板，编辑全丢）；改名不重定向（留下悬空引用，到生成前才报错）；做一个多表全功能编辑器（重，且与单表列编辑两套并存） |
 | D20 | 生成 / 追加 / **三个出口**走**后台工作线程 + 进度 + 取消**（`services::mock_jobs`） | 生成是重活，UI 线程 `block_on` 会冻结界面且无法中断；`MockHost` 非 Send，不能在视图里直接 `spawn` | 视图内 `cx.background_spawn`（要求宿主 Send）；不做进度（大行数只能干等） |
@@ -360,11 +366,13 @@ SchemaRequest{conn_id, catalog, schema, table}
 | D23 | 出口类任务**不提供取消**，进度改**不定量**形态 | 写入分析库 / 写文件都在 DuckDB 与文件系统内部，探不到中断点；强中断会留下半张表或半个文件 | 假装可取消（点了没用，比没有更差）；干脆不给进度（大行数落库像卡死） |
 | D33 | 「不能采样」的参数**一律在生成前拦**：`generator_param_problem` 覆盖区间类（`min >= max` / 反向）、时间区间（不足一分钟，fake 走 `(0..分钟差)`）、权重（非有限 / 负数 / 全零）；并给 worker `catch_unwind` + 连接锁毒化恢复 | 这类参数原样进 `rand` 就是 panic（空区间），而 panic 发生在**持有内存库连接锁**期间：锁被毒化 → 该进程之后每次生成都报 `poisoned lock`，再叠加「worker panic 后进度槽永远 `Running`」，用户只能重启应用。护栏放在**生成前**（引擎侧、唯一一处，公开 API 与面板都走它），而不是靠 `catch_unwind` 兜——兜住只是不让会话死，告诉用户「哪个参数不对」才有用 | 只兜 panic（用户拿到的是「内部错误」，不知道改哪个字段）；在每个入口（面板 / 历史重放 / 模板应用）各写一遍校验（必漂移）；让 `rand` 的 panic 冒到工作线程 |
 | D34 | 值 → 文本**只有一处**：`engine::duckdb::value_text`（arrow 展示与 SQL 字面量共用）；不认识的类型**不许静默变 NULL** | 时间戳 / 日期 / 时间 / 十进制 / 区间在「预览」与「导出 .sql」两条路上都要渲染，各写一份必然漂移——历史上就是两边都漏（`row_to_arrow` 5 类变体、`value_to_sql_literal` 9 类），于是这些列在预览里恒为 `NULL`、在导出里也是 `NULL`。统一渲染处后，覆盖不全在编译期就看得见（`display_text` 是穷尽 match + `#[non_exhaustive]` 的 `Debug` 兜底） | 两边各写一份（漂移只是时间问题）；漏的类型继续写 `NULL`（用户看到「生成完了但数据是空的」）；把时间 / 十进制就当成字符串列（落库后 `SUM` / 时间运算用不了，且会改变已有列类型语义） |
-| D35 | **一个目标一个中央 tab**（草稿 + 每张结果表），身份 = `DetailTarget::key()`；**切 tab 就是切表**；不在生成时一次性开全部 tab | 单个 tab + 「当前表」下拉会把两张表的字段与预览混在一个 tab 里（要切下拉才看得出差别，而 tab 并排对照更自然），且“我在看哪张表”多一层间接。身份用**名字**不用下标：`results` 每次生成都会重建，下标会让旧 tab 指向别的表。生成时一次开 N 个 tab 会在 4~5 张表的场景里淹掉编辑区，所以按需打开（首个进面板、其余从结果表清单点）。**旧 tab 不自动关**：重新生成 / 切项目后，上一轮的 tab 留在 Dock 里显示「这一轮没有它的结果」——关不关 tab 是用户的窗口布局，不由数据作主（结果仍在面板里，要看得重新生成） | 单 tab + 下拉（预览与「当前表」脱钩，容易看错表）；用下标做身份（重建后指向别的表）；自动开全部 tab（多表时淹界面）；为每张表存一份草稿（状态分裂，见 D31） |
+| D35 | [M3 起由 D43 取代，身份改为 `table:{id}` 见 D44] **一个目标一个中央 tab**（草稿 + 每张结果表），身份 = `DetailTarget::key()`；**切 tab 就是切表**；不在生成时一次性开全部 tab | 单个 tab + 「当前表」下拉会把两张表的字段与预览混在一个 tab 里（要切下拉才看得出差别，而 tab 并排对照更自然），且“我在看哪张表”多一层间接。身份用**名字**不用下标：`results` 每次生成都会重建，下标会让旧 tab 指向别的表。生成时一次开 N 个 tab 会在 4~5 张表的场景里淹掉编辑区，所以按需打开（首个进面板、其余从结果表清单点）。**旧 tab 不自动关**：重新生成 / 切项目后，上一轮的 tab 留在 Dock 里显示「这一轮没有它的结果」——关不关 tab 是用户的窗口布局，不由数据作主（结果仍在面板里，要看得重新生成） | 单 tab + 下拉（预览与「当前表」脱钩，容易看错表）；用下标做身份（重建后指向别的表）；自动开全部 tab（多表时淹界面）；为每张表存一份草稿（状态分裂，见 D31） |
 | D36 | 取消由面板**持续压**（每个轮询周期重发 `cancel`），而不是只在点的那一刻发一次 | 引擎在每次生成开始时清一次取消标志（`reset_cancel`），而取消按钮从提交起就可点——提交后头几百毫秒（`AppendTo` 要先开库读目标表行数，窗口更宽）点的取消会被清掉，任务照常跑完。重发是幂等的（置一个 `AtomicBool`），直到任务真的结束。**S4 已升级**：面板仍在每个轮询周期重发取消，但引擎侧取消改为**任务级令牌**（每任务一个 `Arc<AtomicBool>`），不再有「生成开始时清标志」这个被吞窗口，任务结束即丢弃令牌，进程级标志已删 | 只在点击时发一次（保留被吞的窗口）；面板侧把「正在取消」做成可撤销（用户看不出来到底取没取到） |
 | D37 | 切项目清理临时表**不等锁**（`try_lock`），拿不到就留给「任务收尾」重试 | 清理要内存库连接锁，而出口任务（不可取消，D23）可能整段持锁——在 UI 线程上同步等锁就是界面假死到大行数落库 / 导出结束。拿不到锁就置一个 `pending_temp_cleanup`，在任务收尾那一拍（锁已释放）重试；一直没机会就下次切项目再试（临时表是进程内存，晚清只是多占一会儿，不影响正确性） | UI 线程同步等锁（假死）；直接跳过不重试（临时表一直不释放）；把清理丢进后台线程（还得自己找回 UI 线程通知面板） |
-| D38 | **右 Dock = 管理表**（清单唯一入口 + 出口组 + 折叠的历史 / 模板），**中央 tab = 这张表的设计与生成状态**（表名 / 行数 / 种子 / 语言 + 生成 + 列 + 预览）；**状态单点**：单表任务的进度 / 取消在中央表头，集合任务（场景 N 张表）的在右 Dock 场景清单下 | 「有哪些表 · 落了没 · 关系连到谁」是集合视角，「这张表怎么造 · 造到哪一步」是单表视角——混在一栏里就会重复（进度条 / 当前表 / 生成按钮各画两遍）。清单行只给状态点与百分比（`◐ orders 40%`）就够：要停任务就点那一行切到那张 tab 再取消，**入口唯一**。散开还有几处顺带收益：出口组挨着清单（作用于当前 tab 那张表，语义清楚）；关系并进清单行（`↳ user_id → users.id · 1..1,000` 挂在**子表**行下），不再单开一段；历史 / 模板默认收起，面板的天天用部分就是那份清单 | 配置与出口都留在右 Dock（280px 里塞表名 / 行数 / 种子 / 语言 / 生成 / 进度 / 出口 / 历史，天天用的一半要滚动才够）；列表与详情各画一份进度（两处都要同步，也容易不一致）；给清单再配一个「当前表」选择器（`sel` 那一行就是当前表，多一个是多一处状态）；把集合任务的进度也塞进中央（那里看的可能是别的表，且它不属于某一张表） |
-| D40 | 列依赖模型**只留跨表引用**：`ColumnDependency { ref_table, ref_column }`，删掉 v1 的 `DependencyType`（Expression / Template / Sequence / Weighted）与 `source_columns` / `expression` / `weights` 三个空字段 | 这四个变体与三个字段在 v1 与 v2 **两代都没被求值过**（全仓零构造零读取），而依赖求值的旧代码早按「本模块不解释依赖表达式」删了；模型里留着「看着能用、实际没人读」的字段，只会让下一个读代码的人（包括我自己）把它当半成品再规划一轮。删掉之后语义只剩一句话：**列上有 `dependency` 就是跨表引用**，取值域由父表参数算出 | 留着当「以后要做的占位」（`mock-dev-plan` C3 就因此挂了三个月，还让我误判成「有半成品可收尾」）；只标 `#[deprecated]` / 只删变体留字段（半吊子状态更绕）；顺手实现求值（那是**带求值器**进来的独立特性，不是 A 步） |
+| D38 | [M3 起由 D43 取代] **右 Dock = 管理表**（清单唯一入口 + 出口组 + 折叠的历史 / 模板），**中央 tab = 这张表的设计与生成状态**（表名 / 行数 / 种子 / 语言 + 生成 + 列 + 预览）；**状态单点**：单表任务的进度 / 取消在中央表头，集合任务（场景 N 张表）的在右 Dock 场景清单下 | 「有哪些表 · 落了没 · 关系连到谁」是集合视角，「这张表怎么造 · 造到哪一步」是单表视角——混在一栏里就会重复（进度条 / 当前表 / 生成按钮各画两遍）。清单行只给状态点与百分比（`◐ orders 40%`）就够：要停任务就点那一行切到那张 tab 再取消，**入口唯一**。散开还有几处顺带收益：出口组挨着清单（作用于当前 tab 那张表，语义清楚）；关系并进清单行（`↳ user_id → users.id · 1..1,000` 挂在**子表**行下），不再单开一段；历史 / 模板默认收起，面板的天天用部分就是那份清单 | 配置与出口都留在右 Dock（280px 里塞表名 / 行数 / 种子 / 语言 / 生成 / 进度 / 出口 / 历史，天天用的一半要滚动才够）；列表与详情各画一份进度（两处都要同步，也容易不一致）；给清单再配一个「当前表」选择器（`sel` 那一行就是当前表，多一个是多一处状态）；把集合任务的进度也塞进中央（那里看的可能是别的表，且它不属于某一张表） |
+| D43 | **三层模型**：表是最小单元（自带参数与结果）、工作集有且只有一个、场景只是容器（只记「引用哪些表的 id」+ 场景级 seed/locale；落库时建同名 schema）。界面口径：右栏四区（工具栏 / 工作集 / 场景集 / 历史）、<br>中央五段（表名+表级参数 / 列构造 / 预览 / 固定底部出口栏，前一至三段可拖分栏）、出口三粒度（单表 / 多选表 / 多选场景） | 旧模型里「表」有 4 套表示（`MockTableConfig` 草稿、`TemplateTable`、`MockGenInfo`、`ScenarioRelation`）且场景自带一份表副本：同一张表在场景里改行数不会回到工作集，改工作集也不会进场景——用户要点两次、还可能点到不同版本。把「表」做成唯一实体后：改参数只有一处入口；场景只回答「哪几张表一起跑 / 落哪个 schema」；引用缺口（`scene_dangling`）成为场景层面的告警而不是数据错误；删场景天然不动表。场景不再持有参数也顺带解决了「多场景复用同一张表」这个原先要复制模板才能做的事 | 继续「草稿 + 场景副本」双份（改一处不同步，正是要修的 bug）；把场景做成「有数据的表」（那就不是容器，落库语义会打架）；保留多套工作集（用户明确否决：工作集唯一）；给场景再配一层「场景组」（多一层概念，收益只是命名） |
+| D44 | 中央 tab 身份 = **表 id**（`DetailTarget::Table(u64)` → `key() = "table:{id}"`） | 表是唯一实体且 id 单调递增、不回收，tab 因此在表改名 / 重排 / 重新生成后仍指向同一张表；用表名做身份会在改名时让旧 tab 指向不存在的表（旧实现正是如此，只能靠在打开时才解析名字） | 用表名（改名即失效）；用 `tables` 里的下标（删表后整体前移，tab 会指向别人）；用临时表名（每次生成都变） |
+| D40 | 列依赖模型**只留跨表引用**：`ColumnDependency { ref_table, ref_column }`，删掉 v1 的 `DependencyType`（Expression / Template / Sequence / Weighted）与 `source_columns` / `expression` / `weights` 三个空字段 | 这四个变体与三个字段在 v1 与 v2 **两代都没被求值过**（全仓零构造零读取），而依赖求值的旧代码早按「本模块不解释依赖表达式」删了；模型里留着「看着能用、实际没人读」的字段，只会让下一个读代码的人（包括我自己）把它当半成品再规划一轮。删掉之后语义只剩一句话：**列上有 `dependency` 就是跨表引用**，取值域由父表参数算出 | 留着当「以后要做的占位」（旧开发计划里那条 C3 就因此挂了三个月，还让人误判成「有半成品可收尾」——该计划文档在 M3 已删）；只标 `#[deprecated]` / 只删变体留字段（半吊子状态更绕）；顺手实现求值（那是**带求值器**进来的独立特性，不是 A 步） |
 | D41 | 分布类生成器**自建实现，不引 `rand_distr`**；泊松 `λ ≥ 30`、二项 `n > 64` 改走**正态近似** | crate 现有依赖只有 `rand` + `fake`，而需要的分布用三个助手就能拼全：Box-Muller（标准正态）、逆变换（指数 / 帕累托）、Marsaglia-Tsang（Gamma，供 Beta 用两个 Gamma 之比）。吞吐上两边都得看：Knuth 法抽一个泊松值是 O(λ) 次循环，二项精确法是 O(n) 次伯努利——十万行 × λ=1000 会直接卡住生成，而近似分支是常数时间且量级正确（均值 λ / np、标准差 √λ / √(np(1-p))，两项都有统计冒烟测试盯着） | 引 `rand_distr`（多一个依赖，且大部分分布用不上）；全用近似（小 λ / 小 n 下取值会失真，而小参数恰恰是默认值）；泊松逐次循环到底（默认 λ=1 无感，但架不住用户把 λ 调到千级后十万行） |
 | D42 | **工作日历是列级参数**（不共享、不内置节假日表）：判定顺序「上班日期（调休）→ 跳过日期（节假日）→ 工作周掩码」；顺序日期**按工作日数推进**，随机时刻**重抽 + 顺延**；覆盖**七个日期生成器**（`sequential_date` / `sequential_date_with_gaps` / `date` / `date_time` / `date_time_before` / `date_time_after` / `date_time_between`），四个带时刻的另有**可自定义的工作时段窗口**（`HH:MM`，起 > 止 = 跨零点 / 夜班） | 日历是「这一列怎么造」的一部分：落在列的生成器参数上，就能沿用现成的目录派生 / 目录表单 / JSON 补丁 / 生成前护栏四条链路，一行新机制都不用加（表级共享日历要动 `MockConfig` + 面板 + 历史与模板往返）。**不内置节假日表**是因为它必然静默过期——法定节假日与调休每年发通知，过期的表看着像真的、只是落在不该上班的那天；两个列表把这件事交回用户，且「上班日期」优先于工作周与跳过列表，刚好能表达调休上班的周六。窗口做成两个 `HH:MM` 字段而不是写死 09:00~18:00：早班 / 晚班 / 夜班都是真实形态，而跨零点只是「两段按长度加权采样」一件事。实现上：列表项按 ISO 串**字节序**比较（`YYYY-MM-DD` 的字典序就是时间序），不建 `NaiveDate`、不排序；「第 k 个工作日」用「估跨度 + 按实际工作日数纠正」收敛，不做 O(行数) 逐日扫；两个列表各限 366 条（逐行判定的生成期预算）；日历全关的默认值收在模型构造器（`GeneratorConfig::date_time` / `date` / `date_time_between`）里，智能映射与内置模板都走它们 | 表级 / 项目级共享日历（用户明确不要：多一次配置概念与一处状态，收益只在反复给同项目多表生成时）；内置节假日表（每年腐烂，且调休表达不了）；读项目库里的日历表（碰「不读已落地数据」的边界，还要先定谁维护它）；只做「跳过周末」不带列表（节假日恰好是用户点名要的自定义部分）；工作时段只给一个不弹窗口（早班 / 晚班 / 夜班都会被写死的那段矬空） |
 | D39 | 落库**不做「资源注册」这一步**：出口把表落在项目分析库，那张持久表**就是**分析资源的项目级形态 | 「落库 = 本项目上一张持久表」已经是完整语义（D3 / E4 实现）；再叠一层「登记到 M6」需要新的触发时机、重复登记的版本语义、以及一个不搬本体的索引入口（`archive()` 是**文件**语义：先校验 `source_path` 是文件，再 `payload.archive_in` 把本体 **move** 进 `resources/`——照搬会把整个 `analytics.duckdb` 搬走）。而资源管理器列的本来就是 `resources/` 下的存档副本（`list_file_archives`），**不应**包含项目库里的表：项目表在本项目的分析库视图 / 导航里看，进全局是用户在资源管理器发起的 M6 存档（对表怎么存档是 M6 自己的事） | 「持久化后自动登记为分析资源」（塞满资源库，且清单里的表会与项目库的重名难辨）；「出口组加登记按钮」（多一个用户要理解的概念，而它没有增值——表已经在项目上了）；给 mock 开一条直写资源库 / 全局库的口子（破不变式 I9：输出恒为项目级） |
@@ -439,9 +447,9 @@ SchemaRequest{conn_id, catalog, schema, table}
 | I10 | ~~出口（持久化为分析库表 / 另存为 / 草稿箱）仍是**同步阻塞**调用~~ | 已解决：出口并入 `mock_jobs` 的任务种类（`Persist` / `Export` / `Scratchpad`），阶段上报 + 不定量进度条 | —— |
 | I8 | ~~复杂参数（`ValueSet.values` / `Sequence.values` / `Weighted.choices`）无编辑入口~~ | 已解决：列编辑对话框里的**多行文本**（一行一项 / 一行「值, 权重」）+ 生成前拦空集合与全零权重（D28）。S1 改名：外键取值变体改名为**取值集合**（`GeneratorConfig::ValueSet`），键名不变，旧数据反序列化不受影响 | —— |
 | I11 | ~~「列依赖 / 外键」模型空转~~ | **已解决**：跨表引用现在挂在列上（`ColumnDependency::referenced` 是唯一构造点，S1 由 `foreign_key` 改名），生成路径真的读它——`MockEngine::resolve_reference_domains` 算域 + 校验，`generate_table` 按域采样；内置 6 套模板的 24 处引用已从「范围手写」改为声明引用（blog 顺带补了缺失的父表 `users`）。历史上它是「用范围对齐父表行数」的手写约定（5/6 套恰好落域内，blog 有 2 处悬空，v1 同款），升级后由自检测试盯住：声明可解析 / 生成器域 ⊆ 父域 / 每个 `*_id` 列要么声明要么在白名单。**能力受限**：跨表引用只支持「父表主键为自增主键」，且**不读父表已生成的真实数据**（域由自增参数算出）——面板字段卡有常驻说明。**仍不考虑**：跨模板 / 跨库引用，以及从已落地数据里取值（那是后续的**影子数据**，不属本轮边界） | —— |
-| I12 | v1 原型的「⚙ 高级抽屉 / 时序关联（可选）」未迁 | v1 前端有 UI（`v1/frontend/extensions/builtin/workbench/ui/components/panels/MockAdvancedDrawer.vue`）、v1 后端**零实现**（`v1/backend` 全文 grep 无 timeseries / 趋势）。**已部分落地**：`GeneratorConfig::TimeSeries`（起始值 + 趋势 + 周期 + 噪声，按行序展开）＋ `sequential_date` 同一行序并排即一条时间序列；**仍未做**的是「真的看日期列的实际取值」——那属跨列求值 | 剩下的部分要做就作为「数值列跟随日期列」的**跨列求值**独立特性重新设计，而不是搬抽屉（见 `mock-prototype-design.md` §4.5） |
+| I12 | v1 原型的「⚙ 高级抽屉 / 时序关联（可选）」未迁 | v1 前端有 UI（`v1/frontend/extensions/builtin/workbench/ui/components/panels/MockAdvancedDrawer.vue`）、v1 后端**零实现**（`v1/backend` 全文 grep 无 timeseries / 趋势）。**已部分落地**：`GeneratorConfig::TimeSeries`（起始值 + 趋势 + 周期 + 噪声，按行序展开）＋ `sequential_date` 同一行序并排即一条时间序列；**仍未做**的是「真的看日期列的实际取值」——那属跨列求值 | 剩下的部分要做就作为「数值列跟随日期列」的**跨列求值**独立特性重新设计，而不是搬抽屉（见 `mock-workset-design.md` §9 的边界说明） |
 | I13 | **影子数据**（读已落地数据、按其特征生成相似数据） | 与当前的「生成不读数据」边界相反：本轮的表间引用**不读任何已落地数据**（域由父表参数算出）；把“读真实数据再仿制”做进来会同时碰到 I1（只进分析引擎）与「不改已落地数据」两条 | 要做就单独立项：读什么（表 / 文件）、读多少、采样出来的值怎么回写（只写内存临时表）都要先定；本轮的引用设计**不构成障碍**（引用列只是众多生成器中的一种） |
-| I14 | **落地数据之间的引用完整性**：出口以「当前表」为单位，而关系是跨表的 | 只落子表不落父表，项目库里就有悬空值（而 mock 不改已落地数据，也不会替用户补）——未来 JOIN 会落空。**当前处置**（§4.6 / D30）：出口区给 warning 说明跨表后果（「引用了 x → y.z：只落这张表…」/「被 … 引用：…」）+ 列出「关系里还有 N 张没落库」+ **一键依次落库**。**S5 起场景记入历史**：`RunRecord::of` 对 `Scenario` 补分支，记**标注**（scene_id + seed + 场景名，不落单表列行），历史行标「场景 X · seed Y」，重放按模板 id 重取并套用 seed | **剩下的方向未拍板**：落库时给目标表加 `FOREIGN KEY` DDL（DuckDB 要求父表先存在、插入顺序受限，与现在的自由落库 / 追加相冲）。至于「跨会话续落」（上次落的父表 + 这次生成的子表）——那要读已落地的数据，属影子数据的边界之外 |
+| I14 | **落地数据之间的引用完整性**：出口以「当前表」为单位，而关系是跨表的 | 只落子表不落父表，项目库里就有悬空值（而 mock 不改已落地数据，也不会替用户补）——未来 JOIN 会落空。**当前处置**（§4.6 / D30）：出口区给 warning 说明跨表后果（「引用了 x → y.z：只落这张表…」/「被 … 引用：…」）+ 列出「关系里还有 N 张没落库」+ **一键依次落库**。**M3 扩为三粒度出口**：单表 / 工作集多选表（`persist_picked` · `scratchpad_picked`）/ 场景集多选场景（`generate_picked_scenes` + 场景批量出口）；场景落库在项目分析库建同名 schema（M4 待做），`scene_dangling` 在生成前把场景外的引用列成缺口。**S5 起场景记入历史**：`RunRecord::of` 对 `Scenario` 补分支，记**标注**（scene_id + seed + 场景名，不落单表列行），历史行标「场景 X · seed Y」，重放按模板 id 重取并套用 seed | **剩下的方向未拍板**：落库时给目标表加 `FOREIGN KEY` DDL（DuckDB 要求父表先存在、插入顺序受限，与现在的自由落库 / 追加相冲）。至于「跨会话续落」（上次落的父表 + 这次生成的子表）——那要读已落地的数据，属影子数据的边界之外 |
 | I15 | ~~生成期参数没有护栏 → panic → **锁毒化、会话废掉**~~ | 实测：`RandomInt{min>max}`、映射兜底 `Sentence{1,1}` 等空区间会在工作线程里 panic；panic 发生在持有内存库连接锁期间 → `Mutex` 被毒化，**该进程之后每次生成都报 `poisoned lock`**；再叠加 worker 侧「panic 后进度槽永远 `Some`」，面板卡在「已有任务在进行中」且取消按钮不再渲染——只能重启应用 | **已解决**（D33）：① 兜底改 `Sentence{1,3}`；② `generator_param_problem` 把「不能采样」的参数全拦在生成前（区间类 / 时间区间 / 权重非负且和 > 0），错误带具体数字；③ `get_conn` 遇毒化**复用连接**并 `warn`；④ `mock_jobs::worker` 用 `catch_unwind` 把 panic 降级成「这一次任务失败」。回归：单元 4 项 + 引擎集成 1 项 + workbench 2 项 |
 | I16 | ~~值 → 文本覆盖不全：时间 / 十进制**静默变 NULL**~~ | 实测：`created_at` / `amount` 在预览里是 `Null`、导出的 `.sql` 里是 `NULL`（`row_to_arrow` 只认 5 类变体、`value_to_sql_literal` 只认 9 类）。两条路都属「不认识的当 NULL」，而用户看到的是「生成完了但数据是空的」 | **已解决**（D34）：新增 `engine::duckdb::value_text` 作**唯一渲染处**；arrow 转换的非原生类型走 `display_text`（容器也给文本）；mock 的 SQL 字面量补 TIMESTAMP / DATE / TIME / DECIMAL / BLOB / 大整数。回归：engine 单测 3 项 + mock 单元 1 项 + 引擎集成 1 项 |
 | I17 | ~~列名净化只在插入侧 → 含空格 / 符号的列名产出非法 SQL~~ | 实测：列名 `Order Date` → `CREATE TABLE … (Order Date VARCHAR …)` → DuckDB `Parser Error`；而 INSERT 的列清单早已是 `sanitize_identifier` 的结果（注释自己写着「建表 / 追加写回必须复用同一算法」，只有生成路径没照做） | **已解决**：`build_create_table_ddl` 用净化名建表，净化后为空 / 重名报可读错误（与落地路径 `column_def_infos` 同口径）。回归：单元 2 项 |
@@ -459,12 +467,12 @@ SchemaRequest{conn_id, catalog, schema, table}
 
 | 层 | 位置 | 数量 | 锁什么 |
 | --- | --- | --- | --- |
-| 单元 | `crates/mock/src/*.rs`（`#[cfg(test)]`） | 102 | 表名净化、DDL 生成（**列名净化 / 净化后为空与重名都要报可读错误**）、`generate_cell` 各变体、列名规则表、类型串解析（**含 DECIMAL 两参解析与非法组合报错**）、序列化往返、**生成前护栏**（反向区间 / 半开空区间 / 负权重 / 时间区间不足一分钟全被拦，合法参数不被误拦）、**SQL 字面量覆盖**（时间戳 / 日期 / 时间 / 十进制 / 大整数 / 二进制 / 区间）、模板自检（**4 项关系自检**：声明可解析 / 生成器域 ⊆ 父域 / `*_id` 列必须声明或进白名单 / 白名单无幽灵条目）、生成器目录自检（3：143 覆盖 / 标签与默认 / 分类往返）、**历史映射**（场景运行记标注不落列行 / 重放恢复配置）、**取消令牌按任务隔离** |
-| 视图 | `crates/mock/src/mock_view/tests.rs`（GPUI headless，窗口根 `Root`） | 111（32 纯逻辑 + 79 窗口） | 解析 / 校验 / JSON 参数补丁 / 摘要文案 / **行数千分位**（`with_thousands`，六位数量级）；**场景菜单文案**（名称 + 张表 + 千分位行数，取真实内置模板）；**生成器搜索**（空查=全量 / 标签前缀优先 / 多词 AND / 大小写不敏感 / 分类名可搜 / 无命中为空）；**复杂参数**（取值集合往返 / 分隔符变体 / 行号可读错误 / 摘要项数）；**预览快照与排序**（右键取值回退 / 整行 TSV / 排序是快照的一部分（只变排序也要报变更）/ 重查+失效+两条拒绝路径 / 从组件库 `TableState` 真调 `perform_sort`（行号槽不发请求 · 数据列转成一次重查 · 回推后排序列与 `dump` 都跟上））；面板空态与候选加载（连接 + 既有分析表）；**切项目清掉项目级清单**（既有表 / 连接）；**生成不写库**（三出口调用计数为零）；行数与列校验失败不触宿主；落库新建 → 同名报错；追加按目标表重算自增（**S3：追加对话框显示目标表现状与自增接续预告**）；只读拦截四个出口；列增删与「改列作废旧结果」；智能默认恢复；定向导入结构；三个对话框可开（导入 / 列编辑 / 生成器搜索）；生成器搜索过滤→确认写回；约束类列的对话框可开 + 集合类参数写回 / 非法输入保留上一个有效值；详情 tab 渲染与 `focus_tab`（含进 Dock 后真正切 tab）；**一表一 tab**（每张结果表一个 tab · 身份是表名 · 切 tab 即切表 · 标题带表名与行数 · 各 tab 预览认自己那张表 · 生成本身不开 tab · **真实 Dock 里切 tab 也验**：`set_active` 是排程投递的，用例用 `run_until_parked` 把它推到位）；**后台任务**：进度镜像 / 取消 / 提交失败 / 异常结束 / 重复提交被拒；**出口后台化**：落库 / 导出 / 草稿箱的阶段与结果、完成后预览保留、出口不可取消、无生成结果时拒绝提交；**切项目作废旧结果**（草稿保留、无临时表可清时不报提示）；**场景模板**：选模板只载入工作副本（不提交任务）；**自定义多表**：草稿加表（名字 / 行数 / 列取值与草稿一致、重名拒、空列拒、加完能一起生成）、删表连带清入边（出边随表消失）；**跨表后果与批量落库**：出口提示引用了谁 / 被谁引用、待落库清单与闭包计算（已落库的跳过）、一键依次落库、部分失败保留成功的、无待落时拒绝提交/ 未知 id 可读错误 / 退出场景态 / 关系是派生视图（扫列的 `dependency`）/ **加关系写在子列上并把生成器对齐到父域** / 父列非自增时拒并给原因 / 四个位置没选全也拒 / **提交的是编辑后的工作副本**（关系随任务走）/ 一次回填多张结果（顺序即模板表序）/ 来源标注 / 切换当前表看 `gen_info` / 越界下标不改状态 / 出口落选中那张（表名与临时表都取自结果）/ 导出文件名跟当前表 / 单表生成清掉场景态 / 进度按「张表」计（`rows_done` 为 0）；**编辑表**（改行数 → 引用它的关系取值域跟着走、父列非自增时不给域 / 改名 → 入边自动重定向且照旧能生成 / 空表名 · 非法标识符 · 撞已有表名 · 非法行数都拒且**不收起对话框**、工作副本原样不动）；**S5 场景重放**（scene_id 重取模板 + 套用 seed；模板 id 已移除时给可读错误）；**A2 语言偏好**（8 类生成器菜单标注「· 随语言偏好」） |
-| 集成（引擎） | `crates/mock/tests/mock_engine_tests.rs` | 41 | 公开 API 端到端：生成 / 预览 / **按列重排取样（全局前 N 行 + 内存库忙时非阻塞回落 `None`）** / 映射 / **取消令牌**（预置位令牌报已取消；新建令牌不受影响） / 类型串（含带修饰的形状 + DECIMAL 两参解析） / 五种导出 / 持久化 / 草稿目录 / 模板 / 场景；**取值覆盖**：时间 / 日期 / 十进制列在预览与 SQL 导出里都有值（不是 NULL）、非法参数在生成前被拦且拦完内存库仍可用；**跨库直写**：建表（含中文列名）/ 追加 / 同名建表不删既有数据 / 失败回滚 + 解挂；**集合类参数**：空集合与全零权重生成前拦住 / 填了就能生成且取值来自集合；**S5 场景可复现**：同 seed 两次生成逐表逐列一致 / 不同 seed 数据不同 |
+| 单元（非视图） | `crates/mock/src/*.rs`（`#[cfg(test)]`，不含 `mock_view/tests.rs`） | 103 | 表名净化、DDL 生成（**列名净化 / 净化后为空与重名都要报可读错误**）、`generate_cell` 各变体、列名规则表、类型串解析（**含 DECIMAL 两参解析与非法组合报错**）、序列化往返、**生成前护栏**（反向区间 / 半开空区间 / 负权重 / 时间区间不足一分钟全被拦，合法参数不被误拦）、**SQL 字面量覆盖**（时间戳 / 日期 / 时间 / 十进制 / 大整数 / 二进制 / 区间）、模板自检（**4 项关系自检**：声明可解析 / 生成器域 ⊆ 父域 / `*_id` 列必须声明或进白名单 / 白名单无幽灵条目）、生成器目录自检（3：143 覆盖 / 标签与默认 / 分类往返）、**历史映射**（场景运行记标注不落列行 / 重放恢复配置）、**取消令牌按任务隔离** |
+| 视图 | `crates/mock/src/mock_view/tests.rs`（GPUI headless，窗口根 `Root`） | 137（40 纯逻辑 + 97 窗口） | 解析 / 校验 / JSON 参数补丁 / 摘要文案 / **行数千分位**（`with_thousands`）；**场景菜单文案**；**生成器搜索**（空查=全量 / 标签前缀优先 / 多词 AND / 大小写不敏感 / 分类名可搜 / 无命中为空）；**复杂参数**（取值集合往返 / 分隔符变体 / 行号可读错误 / 摘要项数）；**预览快照与排序**（右键取值回退 / 整行 TSV / 排序是快照的一部分 / 重查 + 失效 + 两条拒绝路径 / 从组件库 `TableState` 真调 `perform_sort`）；**三层模型**：打开面板即有「默认」场景与一张空表（中央区永不为空）、`＋表` 开自己的 tab 且不覆盖上一张、表名避让、删表从所有场景摘引用并清掉别的表指向它的 `dependency`、模板应用撞名复用同名表（不造 `_2`）；**右栏四区**：工作集默认显示全部表 / 选中场景只显示该场景的表 / 多选表与多选场景的批量出口（跑完清勾选、没勾选给可读错误）/ 场景行编辑与删除 / 默认场景不可删；**场景对话框**：增删表即时生效 + `scene_dangling` 缺口提示；**出口**：单表 / 多选表 / 多选场景三粒度、只读拦截四个出口、切项目作废旧结果；**后台任务**：进度镜像 / 取消 / 提交失败 / 异常结束 / 重复提交被拒、出口后台化与完成后预览保留；**S5 场景重放**（scene_id 重取模板 + 套用 seed）；**A2 语言偏好**（8 类生成器菜单标注「· 随语言偏好」） |
+| 集成（引擎） | `crates/mock/tests/mock_engine_tests.rs` | 40 | 公开 API 端到端：生成 / 预览 / **按列重排取样（全局前 N 行 + 内存库忙时非阻塞回落 `None`）** / 映射 / **取消令牌**（预置位令牌报已取消；新建令牌不受影响） / 类型串（含带修饰的形状 + DECIMAL 两参解析） / 五种导出 / 持久化 / 草稿目录 / 模板 / 场景；**取值覆盖**：时间 / 日期 / 十进制列在预览与 SQL 导出里都有值（不是 NULL）、非法参数在生成前被拦且拦完内存库仍可用；**跨库直写**：建表（含中文列名）/ 追加 / 同名建表不删既有数据 / 失败回滚 + 解挂；**集合类参数**：空集合与全零权重生成前拦住 / 填了就能生成且取值来自集合；**S5 场景可复现**：同 seed 两次生成逐表逐列一致 / 不同 seed 数据不同 |
 | 单元（engine 侧共用渲染） | `crates/engine/src/duckdb/value_text.rs` + `row_to_arrow.rs` | 3 + 3 | `value_text`：时间戳 / 日期 / 时间 / 区间 / 二进制 / 容器 / NULL 的文本渲染；`row_to_arrow`：时间与十进制不再变 NULL、容器给文本、真 NULL 仍是 NULL |
 | 集成（临时表清理） | `crates/mock/tests/temp_table_cleanup.rs` | 2 | 清掉本进程全部 mock 临时表（幂等）；同名重复生成只留一张。**独立进程**：清理是进程级动作，与并行用例互相踩 |
-| 集成（装配） | `crates/workbench/tests/mock_generator.rs` | 12 | 生成不写分析库；新建 → 同名拒绝（不覆盖）；追加接续主键（`MAX(id)=100` 且无重复）；追加目标不存在 / 缺列的中文错误；**大行数一次落库（20k）**；**目标表多出的列走默认值**；CSV 导出表头；草稿箱无项目拒绝 + 有项目落 `{项目}/scratchpad/mock/`；连接默认库 / schema 预填；类型串映射 |
+| 集成（装配） | `crates/workbench/tests/mock_generator.rs` | 13 | 生成不写分析库；新建 → 同名拒绝（不覆盖）；追加接续主键（`MAX(id)=100` 且无重复）；追加目标不存在 / 缺列的中文错误；**大行数一次落库（20k）**；**目标表多出的列走默认值**；CSV 导出表头；草稿箱无项目拒绝 + 有项目落 `{项目}/scratchpad/mock/`；连接默认库 / schema 预填；类型串映射 |
 | 集成（后台任务） | `crates/workbench/tests/mock_jobs.rs` + `mock_job_cancel.rs` | 11 + 1 | 提交即返回 + 进度可读 + 结果一次性取回 + 生成不写库；并发提交被拒且结束后可恢复；追加任务回表内总行数；**出口**：`Persist` 建表回行数 / 同名表回可读错误不覆盖 / `Export` 写出 CSV（表头 + 行数）/ `Scratchpad` 无项目报错 + 有项目落 `{项目}/scratchpad/mock/`；**场景模板**：一键生成多张临时表（逐表带预览与列定义）/ 逐表进度 / 不写库（连 `db_path` 都不需要）/ 结果能各自落库（表名取自结果而非草稿）；**切项目清理**（宿主入口）；**取消**在批次边界中断并回可读错误（每任务一个令牌，任务间不串） |
 | 集成（持久化往返） | `crates/mock/tests/persistence_roundtrip.rs` | 5 | store 读写守恒：列序 / 可空列（`None` 不写成空串）/ 历史排序与 `limit` 截尾 / 级联删除 / 模板四方法；走 `ProjectDatabaseManager` 的真迁移链 |
 | 集成（历史 / 模板） | `crates/mock/tests/history_roundtrip.rs` | 4 | 记录 → 列表 → 详情 → 重放；模板存 ↔ 取 ↔ 应用 ↔ 删；失败原因与 `limit` 截尾；项目根不是目录时的可读错误 |
@@ -485,7 +493,7 @@ SchemaRequest{conn_id, catalog, schema, table}
 | I3 SQL 构造器纪律 | `crates/mock/src/engine/`（模块头注释 + 全部 DDL/DML/DQL 调用点） |
 | D25/D26 跨库直写与回滚 | `crates/mock/src/engine/`（`write_temp_table_to_database` / `TempTableWriteMode`）+ `crates/engine/src/sql/builder.rs`（`build_attach_database` / `build_detach_database` / `build_create_table_in` / `build_drop_table_in` / `build_insert_select`） |
 | D28 集合类参数编辑与前置校验 | `mock_view/`（`parse_complex_param` / `complex_param_text` / `split_choice` / `ParamWidget` / `commit_complex_param`）+ `crates/mock/src/engine/`（`generator_param_problem`，**生成前的唯一闸门**：集合 / 区间 / 时间区间 / 权重） |
-| D35 一表一 tab | `mock_view/`（`DetailTarget` / `MockDetailView::target`·`tab_label` / `BasePanel::set_active` → `MockPanel::focus_table` / `open_detail_for`·`open_table_detail` / 结果表清单点行 / 结果表 tab 的只读列 `render_result_columns`）+ `crates/workbench/src/view/workspace.rs`（`Shared.mock_details` 按 key 去重开 tab）+ `panels/shared.rs`（句柄表与宿主命令签名） |
+| D35/D44 一表一 tab | `mock_view/`（`DetailTarget::Table(u64)` → `key()` = `table:{id}` / `MockDetailView::target` / `BasePanel::set_active` → `MockPanel::focus_config` / `open_detail_for`·`open_table_detail_by_id` / 工作集点一行 / `＋表`）+ `crates/workbench/src/view/workspace.rs`（`Shared.mock_details` 按 key 去重开 tab）+ `panels/shared.rs`（句柄表与宿主命令签名） |
 | D33 参数护栏与 panic 围栏 | `crates/mock/src/engine/`（`generator_param_problem` / `datetime_range_problem` / `date_range_problem`；`get_conn` 遇锁毒化复用连接并 `warn`）+ `crates/mock/src/schema_map.rs`（文本兜底 `Sentence{1,3}`）+ `crates/workbench/src/services/mock_jobs.rs`（`run_job_catching` = `catch_unwind` 兜住 panic → 一次任务失败） |
 | D41 分布族与时序实现 | `crates/mock/src/generators/`（`standard_normal` / `gamma_sample` + `Poisson` / `Exponential` / `Pareto` / `Beta` / `Binomial` / `TimeSeries` 分支）+ `crates/mock/src/engine/`（分布参数的生成前护栏）+ `tools/gen_mock_generator_catalog.py`（标签 / 参数 / 默认值） |
 | D42 列级工作日历 | `crates/mock/src/models.rs`（七个日期生成器上的日历字段 + 构造器 `date_time` / `date` / `date_time_between`）+ `crates/mock/src/generators/`（`WorkCalendar`：`is_work_day` / `snap_forward` / `work_days_between` / `nth_work_day`、`WorkHours`（含跨零点采样）、`CalendarArgs`、`advance_work_days`、`datetime_with_calendar` / `datetime_between_with_calendar`、`iso_key` / `key_to_date` / `parse_hour_minutes`）+ `crates/mock/src/engine/`（`work_calendar_problem` / `work_hours_problem` / `work_days_step_problem` / `MAX_CALENDAR_DATES`）+ `crates/mock/src/mock_view/`（`work_week_text`、日历参数提示与摘要过滤）+ `crates/mock/src/schema_map.rs`·`templates/`（构造器接默认）+ `tools/gen_mock_generator_catalog.py`（标签 / 默认值） |
@@ -506,14 +514,14 @@ SchemaRequest{conn_id, catalog, schema, table}
 | 用户模板（存 / 应用 / 删） | 同上（`template_of_draft` / `draft_of_template`；与历史共用两份「列」表公共映射） |
 | D4/D5/D6/D17 装配与追加语义 | `crates/workbench/src/services/mock_generator.rs`（`generate_at_with_progress` / `generate_scenario_at` / `persist_table_at` / `append_table_at` / `export_file` / `save_scratchpad` / `import_columns`；**出口的输入是 `MockGenInfo`，不收草稿**） |
 | D20/D21/D22/D23 后台任务 | `crates/workbench/src/services/mock_jobs.rs`（工作线程 + 槽 + `JobPaths` + `start`/`state`/`take_done`/`cancel`）+ `mock_view/`（`MockJobKind` / `MockJobPhase` / `MockJobWatch` + 定时泵 + `poll_job`） |
-| D11/D18/D38 视图归属与两处排版 | `crates/mock/src/mock_view/`（`MockPanel` 右 Dock / `MockDetailView` 中央 tab / `MockDraft` / `MockHost`） |
+| D11/D18/D43 视图归属与两处排版 | `crates/mock/src/mock_view/`（`MockPanel` 右栏四区 = `panel/view/{toolbar,workset,scenes,history}.rs` + 单一滚动容器 `mod.rs`；`MockDetailView` 中央五段 = `detail/render.rs`；表与场景状态 = `panel/{mod,scenes}.rs`；`MockHost`） |
 | 预览表（2026-09-20 改走组件表） | `mock_view/`（`PreviewTableDelegate` + `TableDelegate`；`ensure_preview_table` 懒创建 / `sync_preview_table` 在面板通知那一拍推取样）+ `crates/mock/src/ui.rs`（`PREVIEW_ROW_NUMBER_WIDTH`，与结果集同档）+ 组件库 `gpui_kit::component::table`（与 `editor/view/results/grid.rs` 同一套） |
-| D12/D14/D19/D24 对话框与工作副本 | `mock_view/`（`open_import_dialog` / `open_column_dialog` / `open_generator_search` / `ColumnDraft` / `generator_menu` / `search_generators` / `GeneratorSearchDelegate`） |
+| D12/D14/D19/D24 对话框与工作副本 | `mock_view/`（`open_import_dialog` / `open_column_dialog` / `open_generator_search` / `ColumnDraft` / `search_generators` / `GeneratorSearchDelegate`） |
 | D28 集合类参数编辑与前置校验 | `mock_view/`（`parse_complex_param` / `complex_param_text` / `split_choice` / `ParamWidget` / `commit_complex_param`）+ `crates/mock/src/engine/`（`generator_param_problem`，生成前校验） |
-| D29 表间引用 | `crates/mock/src/models.rs`（`ColumnDependency::referenced` = 唯一构造点；`ReferenceDomain` 域与文案）+ `crates/mock/src/engine/`（`resolve_reference_domains` 校验＋算域；`generate_table` 按域采样）+ `crates/mock/src/templates/`（`col_ref!` + 24 处声明 + 4 项关系自检）+ `mock_view/`（`load_scenario` / `add_relation` / `remove_relation` / `scenario_relations` / `open_relation_dialog`） |
-| D30 批量落库 | `mock_view/`（`pending_relation_tables` / `persist_related` / `MockJobKind::PersistAll`）+ `crates/workbench/src/services/mock_jobs.rs`（逐张落 + 按「张表」报进度） |
-| D31 自定义多表 | `mock_view/`（`add_draft_to_scenario` / `remove_scenario_table`；工作副本表清单的「删除」与「＋ 加表（当前草稿）」） |
-| D32 编辑表 | `mock_view/`（`open_table_dialog` / `apply_table_edit` 改工作副本并重定向入边；`relation_range` 由父列自增参数 + 父表行数算域文案） |
+| D29 表间引用 | `crates/mock/src/models.rs`（`ColumnDependency::referenced` = 唯一构造点；`ReferenceDomain` 域与文案）+ `crates/mock/src/engine/`（`resolve_reference_domains` 校验＋算域；`generate_table` 按域采样）+ `crates/mock/src/templates/`（`col_ref!` + 24 处声明 + 4 项关系自检）+ `mock_view/`（`relations_among` / `scene_dangling` / `outgoing_relations`；**M3 起引用编辑控件随旧场景面板下线**，真身只有列上的 `dependency`，UI 入口待 M3c 在列对话框重建） |
+| D30 批量落库 | `mock_view/`（`persist_picked` / `scratchpad_picked` / `MockJobKind::PersistAll`·`ScratchpadAll`；任务收尾清 `picked_tables`）+ `crates/workbench/src/services/mock_jobs.rs`（逐张落 + 按「张表」报进度） |
+| D31/D43 三层模型 | `mock_view/`（`new_table` / `push_table` / `apply_scene_template` / `add_tables_to_scene` / `remove_table_from_scene` / `delete_table` / `delete_scene` / `scene_template_of` / `generate_picked_scenes`；工作集多选 `picked_tables` + 场景多选 `picked_scenes`；打开面板即 `ensure_default_scene` + `ensure_current_table`） |
+| D32 编辑表与场景 | `mock_view/`（表名 / 行数直接在中央段 ①② 编辑，改名时 `retarget_references` 重定向指向它的入边；场景走 `open_scene_dialog` + `rename_scene`，弹窗内增删表即时生效并提示 `scene_dangling` 缺口） |
 | D13 生成器目录 | `tools/gen_mock_generator_catalog.py` → `crates/mock/src/generator_catalog/` |
 | 宿主桥 | `crates/workbench/src/components/mock_host.rs`（`MockHost` 实现）+ `crates/workbench/src/panels/`（面板构造期创建与句柄登记）+ `crates/workbench/src/view/workspace.rs`（详情 tab 宿主命令：按目标 key 建 tab / 已存在则聚焦） |
 | 四个入口的候选刷新（2026-09-20 补齐） | `crates/workbench/src/panels/shared.rs`（`open_right_panel` 展开 Mock 时自带 `refresh_mock_panel`；`refresh_mock_connections` 给连接变化用）+ `crates/workbench/src/view/`（活动栏 / 命令面板改走 `open_right_panel`）+ `components/nav_host.rs`（`reload_connections`）+ `components/connection_dialog/render.rs`（保存连接后）+ `components/project_host.rs`（连接清册换掉后）+ `crates/mock/src/mock_view/`（`refresh_connection_sources` 只刷连接候选，不碰要开分析库的既有表清单） |

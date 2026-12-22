@@ -240,3 +240,56 @@
 3. 删掉一个场景 —— 表还在工作集里吗？已生成的临时表还在吗？
 4. 表改名 —— 指向它的关系是自动重定向，还是报错？
 5. 单表生成 + 该表引用了未选中的父表 —— 生成前拦了吗？
+
+---
+
+## M3 回填结果（2026-12-22 实测）
+
+M3 按「工作集唯一 / 场景 = 容器 / 表 = 最小单元」一刀重写后，本清单的四档处置如下。**统计以 `cargo test` 实测为准**。
+
+### 数量对账
+
+| 层 | M3 前 | M3 后 | 差 | 说明 |
+| --- | --- | --- | --- | --- |
+| `rds-mock` lib 合计 | 245 | **240** | −5 | 见下两行 |
+| └ 视图（`mock_view/tests.rs`） | 141 | **137**（40 纯逻辑 + 97 窗口） | −4 | D 档四条下线，语义改由新用例承接 |
+| └ 其它 `src/*.rs` 单元 | 104 | **103** | −1 | 随旧视图 helper / 常量下线的单测 |
+| `mock_engine_tests` 集成 | 40 | **40** | 0 | 引擎侧未动（`MockEngine` API 未变） |
+| `history_roundtrip` / `persistence_roundtrip` / `temp_table_cleanup` | 4 / 5 / 2 | **4 / 5 / 2** | 0 | 持久化与清理未动 |
+| `rds-mock` 合计 | 296 | **291** | −5 | |
+| workbench `mock_generator` / `mock_jobs` / `mock_job_cancel` | 12 / 11 / 1 | **13 / 11 / 1** | +1 | 表名与草稿箱文件名的「不前后缀」命名回归 |
+| workbench `mock_panel_probe` | 4 | **1** | −3 | 三条依赖旧视图 id（`mock-draft-open` / `config:` / `mock-detail-scenario-*`）的用例随旧 DOM 一起失效；装配层只留「无项目也能渲染出四区」一条，其余由视图测试覆盖 |
+
+### 分档去向
+
+| 档 | 条数 | M3 实际处置 |
+| --- | --- | --- |
+| A 保留不动 | 35 | 原样通过（断言对象在 M3 里没变：生成、校验、下载、映射、持久化） |
+| B 迁移改断言 | 88 | 按三种手法统一改写：① `panel.draft`（字段）→ `panel.draft_mut()` / `panel.config_id()`；② `DetailTarget::Config(0)` / `Table("名字")` → `DetailTarget::Table(1)`；③ 旧视图 id `mock-preview-generate-config:0` → `mock-preview-generate-table:1`、`mock-workset-row` / `mock-pick-table` / `mock-scene-row` / `mock-pick-scene` 换成 tuple id。场景相关统一走 `apply_scene_template` + `toggle_scene_filter` + `generate_picked_scenes`（旧 `load_scenario` / `run_scenario` / `open_scenario` 已删） |
+| C 删除重写 | 14 | 旧场景工作副本（`load_scenario` / `add_relation` / `remove_relation` / 编辑表对话框 / 待落库闭包）的用例删除，重写为 4 条表与场景语义用例：`scenario_generation_fills_one_result_per_table`、`selecting_a_table_switches_what_the_panel_shows`、`exits_apply_to_the_selected_table`、`single_table_generation_leaves_other_tables_alone` |
+| D 语义变更 | 4 | 全部下线，替代关系见下表 |
+
+### D 档四条 → 替代者
+
+| 旧用例（已删） | 替代 |
+| --- | --- |
+| `single_table_generation_clears_the_scenario_state` | `single_table_generation_leaves_other_tables_alone`（单表生成只动自己那张表的 `run`，别的表结果不变——旧行为「清掉整个场景态」恰恰是新模型要禁止的） |
+| `new_config_opens_its_own_tab_and_keeps_the_previous_one` | `new_table_opens_its_own_tab_and_keeps_the_previous_one`（`new_table(cx)` + `open_table_detail_by_id`，断言 `opened_targets == ["table:2"]`、旧表参数保留、新表名避让） |
+| `a_draft_can_be_added_to_the_scenario_as_another_table` | `apply_scene_template` 的「撞名复用同名表、不造 `_2` 副本、工作集不多出表」三条相对断言（旧语义是**复制**一份表进场景，新语义是**引用**） |
+| `replay_writes_the_recorded_configuration_into_the_draft` | 同名改写为 `replay_writes_the_recorded_configuration_into_the_current_table`（重放写进工作集里对应的那张表，仍断言表名 / 行数 / seed / locale 与预览列一起换掉） |
+
+### 本轮新增覆盖（回填之外）
+
+- **打开面板即有默认场景 + 一张空表**（`ensure_default_scene` + `ensure_current_table`，中央区永不为空）；
+- **表名避让与改名重定向**：`retarget_references` 把指向旧名的 `dependency` 全部改到新名；
+- **删表连带**：从所有场景摘引用 + 清掉别的表上指向它的 `dependency`；
+- **删场景不动表**：容器删除后 `tables` 不变、已生成的 `run` 也不动；
+- **批量出口勾选**：`persist_picked` / `scratchpad_picked` 在没勾选时给「先在工作集里勾选」的可读错误、任务收尾清 `picked_tables`；
+- **场景缺口提示**：`scene_dangling` 列出「场景外的引用」，生成前可见但不阻止。
+
+### 仍缺（不计入回填，M3c / M4 处理）
+
+1. **引用编辑 UI**：列上的 `ColumnDependency` 是真身，但旧「＋ 加关系」对话框随 `panel/scenario.rs` 删除，`detail/column_dialog.rs` 里暂无 `ref_table` / `ref_column` 控件——这是 M3c 的第一项。
+2. **场景 schema 落库**（M4）：现在场景出口落在项目分析库的默认 schema，按场景名建 schema 未实现。
+3. **`010_mock_scenes.sql` 迁移**（M4）：`tables` / `scenes` 仍是内存态，重启后回到一张空表。
+4. **装配层「点行开 tab / ＋表开 tab」**：`crates/workbench/src/view/dock.rs` 的 `open_right_panel` 是 `pub(super)`，crate 外的集成测试调不到，要验只能点右活动栏图标——已在 `mock_panel_probe.rs` 文件头写明。
