@@ -92,6 +92,20 @@
 - 全量测试 `cargo test --workspace -j 2 --no-fail-fast`（`RUST_TEST_THREADS=1`）：**331 个 test result 块 / 6744 passed / 0 failed / 42 ignored**。
 - Windows 包按 `release.yml` 同一口径构建（`cargo build --release --locked -p rds-app -j 2 --target x86_64-pc-windows-msvc`），exe 已嵌图标与清单（`FileVersion` / `ProductVersion` = 0.2.21），包内 `rds-app.exe` + `duckdb.dll` + `assets/themes/product-tokens.json` 三样齐全。
 
+## 下载与校验
+
+- `rds-app-0.2.21-windows-x86_64.zip`：Windows x86_64 便携包（解压即用，不用安装；解到可写目录即可，软件数据落在 exe 同级）。
+- `rds-app-0.2.21-windows-x86_64.zip.sha256`：同一份归档的 SHA-256。
+
+```powershell
+# 两个文件下载到同一目录后核对（两行输出应一致）
+(Get-FileHash .\rds-app-0.2.21-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
+(Get-Content .\rds-app-0.2.21-windows-x86_64.zip.sha256) -replace '\s.*$', ''
+```
+
+包内必有 `rds-app.exe`、`duckdb.dll`、`assets/themes/product-tokens.json` 三样，缺一样就是坏包。
+Windows 未签名、未公证：首次运行会被 SmartScreen 拦一次，选「更多信息 → 仍要运行」。
+
 ## 已知问题
 
 - beta 只出 Windows 包；Linux / macOS 需要等定版标签。
