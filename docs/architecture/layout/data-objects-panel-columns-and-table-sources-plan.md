@@ -174,9 +174,16 @@ CREATE TABLE IF NOT EXISTS analysis_table_sources (
 );
 ```
 
-`requires_json` 实际落地的元素只有两种（以 `crates/engine/src/duckdb/temp_table/requires.rs` 为准，
-`{"kind":"catalog","catalog":"mysql_src"}` / `{"kind":"temp","table":"orders_clean"}`，后者只指**别的表源记录**，不是「`rds_tmp` 里的任何表」）：早期草案里的
-`schema` / `table` 粒度与 `memory` 这个名字都没落地——重挂只要知道**别名**，`rds_tmp` 就是内存库自己。
+`requires_json` 实际落地的元素有三种（以 `crates/engine/src/duckdb/temp_table/requires.rs` 为准）：
+
+| 元素 | 指什么 | 词汇表来源 |
+|---|---|---|
+| `{"kind":"catalog","catalog":"mysql_src"}` | 挂在实例上的源别名 | `catalog::attached_aliases()`（常驻库除外） |
+| `{"kind":"file_source","schema":"src_sales"}` | 文件源 schema（`<src_x>.表` / `memory.src_x.表`） | `analysis_file_sources` 登记行（内置不记） |
+| `{"kind":"temp","table":"orders_clean"}` | **别的表源记录**（不是「`rds_tmp` 里的任何表」） | `analysis_table_sources` 登记行 |
+
+早期草案里的 `schema` / `table` 粒度与 `memory` 这个名字都没落地——重挂只要知道**别名**，
+`rds_tmp` 就是内存库自己。
 
 顺手补文档债：`docs/architecture/layout/data-objects-architecture.md` §9 迁移索引只列到 `052`，补 `053`–`057`。
 
@@ -304,6 +311,9 @@ B4 落地时表层只读 `analysis_table_sources` 而**没有任何写入入口*
 - `36de8974`：`reload_table_source` 重跑前按 `requires_json` 把缺的 catalog 按登记行
   `mount_connection` 挂回；挂不上 / 没登记的进失败原话（`缺源：…`），缺的临时表不递归重载、
   只在失败时点名（`配方还依赖未加载的临时表：…`）。
+- `242ee0f7`：依赖种类补第三种 **文件源**（`{"kind":"file_source","schema":"src_sales"}`，`<src_x>.表`
+  与 `memory.src_x.表` 都认）；重载时缺的文件源按登记行 `sql_text` 重装（幂等 DDL）；
+  删源 / 改别名 / 删文件源的路径接上反查通知（`catalog_dependents` / `file_source_dependents`）。
 - 未覆盖：远端源结构变化导致配方失效，仍走 `last_error` 三态如实呈现，不做自动修配方。
 
 **已有相关设计（避免重复造）**：
@@ -333,19 +343,22 @@ B4 落地时表层只读 `analysis_table_sources` 而**没有任何写入入口*
 已知旁路红灯：`crates/workbench/tests/insight_source_real.rs` 因另一路的 `SqlExecuteOptions.params`
 新增字段未跟进而编译失败（与面板无关，留给该路处理）。
 
-## 8. 配方依赖两刀（2026-12-23，`bbc3d1ca` → `36de8974`）
+## 8. 配方依赖三刀（2026-12-23，`bbc3d1ca` → `36de8974` → `242ee0f7`）
 
-表源从「只有一句 SQL」补到「能冷启动复现」：配方知道自己点了谁，重载前把源挂回来。
+表源从「只有一句 SQL」补到「能冷启动复现」：配方知道自己点了谁，重载前把源 / 文件源装回来，
+改动前告诉受影响的表。
 
 | 刀 | 提交 | 改了什么 |
 |---|---|---|
 | 6a | `bbc3d1ca` | 新增 `engine/src/duckdb/temp_table/requires.rs`（`RecipeDep` / `parse` / `render` / `extract` / `dependents` / `temp_dependents` + 10 项单测）；`catalog::temp_table_names()`；`land_temporary` 写 `requires_json`；`ObjectFacts.requires` + 属性窗「配方依赖」行；改名 / 删除前反查影响面（只通知） |
 | 6b | `36de8974` | `reload_table_source` 重跑前按依赖挂回缺的 catalog（`mount_connection`，owner `data_objects`）；缺失临时表只点名不递归 |
+| 6c | `23fda0f3` | 词汇表收回「表源」本身（不再取 `memory.main` / 非表源产物） |
+| 7 | `242ee0f7` | 第三种依赖**文件源**（`file_source`）+ 重载按登记行 `sql_text` 重装；删源 / 改别名 / 删文件源接反查通知（`catalog_dependents` / `file_source_dependents`） |
 
-提取是**文本级**不是血缘分析（剔除 `'…'` / `--` / `/*…*/`，只认「标识符后跟点」的别名限定、
-`rds_tmp.<表>`、已知临时表裸名；`memory` / `system` / `temp` / `analytics` 不记）。
+提取是**文本级**不是血缘分析（剔除 `'…'` / `--` / `/*…*/`，只认「标识符后跟点」的 catalog 别名、
+文件源 schema 限定、`rds_tmp.<表>`、已知表源裸名；`memory` / `system` / `temp` / `analytics` 不记）。
 宁漏不错：把字面量误当依赖会让重载去挂一个不存在的源。
 
-验收口径：`cargo check -p rds-workbench` 干净；`cargo test -p rds-workbench --lib` 348 通过
-（engine 侧 `requires` 10 项单测随 `-p rds-engine` 跑）。真机端到端（依赖真写进列、改名提示观感）尚未跑。
+验收口径：`cargo check -p rds-workbench` 干净；`cargo test -p rds-workbench --lib` 348 通过；
+`cargo test -p rds-engine --lib requires` 14 通过。真机端到端（依赖真写进列、改名 / 删源提示观感）尚未跑。
 

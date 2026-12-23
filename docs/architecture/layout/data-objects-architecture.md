@@ -152,10 +152,13 @@
 - **一律无前缀**：`res_` / `tmp_q_` / `tmp_l_` 这类机器名不再出现在用户可命名的表上；
 - 落临时档时同步写 `analysis_table_sources`（`kind = result | load`，`sql_text` 存配方），
   删记录 = `DROP TABLE`；改名联动 `ALTER TABLE … RENAME TO`；
-- **配方带依赖清单**（`requires_json`，2026-12-23 `bbc3d1ca`）：落表时从原句里文本级提取
-  「用到的已挂 catalog」与「用到的别的**表源**」两种依赖（表源 = `analysis_table_sources` 记录，不按库里有什么）（`engine::duckdb::temp_table::requires`）；
-  `reload_table_source` 重跑前先把缺的 catalog 按登记行 `mount_connection` 挂回去（`36de8974`），
-  挂不上 / 没登记的进失败原话；缺的临时表不递归重载，只点名；改名 / 删除只做反查通知，不阻断；
+- **配方带依赖清单**（`requires_json`，2026-12-23 `bbc3d1ca` → `242ee0f7`）：落表时从原句里文本级提取
+  三种依赖——「用到的已挂 catalog」「用到的**文件源 schema**（`src_<slug>`）」与「用到的别的**表源**」
+  （后两种的词汇表只认登记表里的行，不按库里有什么；内置 `project` / `global` 由启动重放兜着，不记）；
+  `reload_table_source` 重跑前先把缺的 catalog 按登记行 `mount_connection` 挂回去（`36de8974`）、
+  缺的文件源按登记行 `sql_text` 重装（幂等 DDL），挂不上 / 没登记 / 没 DDL 的进失败原话；
+  缺的临时表不递归重载，只点名；改名 / 删除 / 改别名只做反查通知（`catalog_dependents` /
+  `file_source_dependents` / `temp_dependents`），不阻断、不改别人的配方；
 - 持久档不进表段（它在 `analytics` 节点下），要变资产走面板「归档为表资产」或草稿箱。
 
 ### 5.2 `analytics` 展开：schema → 表/视图 → 列（2026-12-22 起；2026-12-23 加分组与列）
