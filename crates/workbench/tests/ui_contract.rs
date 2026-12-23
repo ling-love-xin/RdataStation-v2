@@ -1181,6 +1181,10 @@ fn shared_fields_are_whitelisted() {
         // render 不 I/O（`inventory()` 要开内存连接 + 扫磁盘），取数走后台任务，
         // 写完 `notify_host` 让状态栏重画。
         "engine_extensions",
+        // 结果区「进入分析引擎」口（2026-12-22，结果集右键 → 临时表 / 持久表）：
+        // 与 `reveal_object_slot` / `export_*_slot` 同构——工作台装配期放入、`rds-app`
+        // 结果区按需取用，工作台只持句柄，不持表与配方。
+        "engine_table_slot",
         // 结果区导出选目录口（K5d-3，2026-12-05）：分区 / 多文件导出写一整个目录，
         // 系统对话框是 `pick_folder`；同样只转发「问用户」。
         "export_dir_slot",

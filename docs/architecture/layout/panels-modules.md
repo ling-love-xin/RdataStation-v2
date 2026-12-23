@@ -114,6 +114,10 @@
 > 「打开目标对象」的导航定位（形状 `Fn(engine::ObjectRef)`，`engine` 是两边都认的类型，不破门禁 ②）；
 > `result_style_slot` 是设置页改结果集偏好后让**已上屏**面板即时重读的口（`Fn(&mut App)`，不带
 > `Window`——借设置窗口的渲染上下文去刷别处的面板是错的）。四者都由 `rds-app` 装配、工作台只转发。
+> 2026-12-22 再补登记第五个 `engine_table_slot`：「进入分析引擎」口（结果集右键 → 临时表 / 持久表），
+> 形状是 `Fn(EngineTableAsk, &mut Window, &mut App)`——`rds-app` 的结果区把已建好的 `rds_tmp`
+> 表名与配方递上来，写 `analysis_table_sources` 与刷面板都在工作台侧；`EngineTableAsk` 只有数据、
+> 不带 UI 类型，不破门禁 ②。
 > 同批补登记的 `open_config_center_at` 是配置中心的**深链**：与 `open_config_center` 分两路——
 > 定位要带档案名（连接对话框「编辑此档案」），「管理」按钮只需要落域。
 >
