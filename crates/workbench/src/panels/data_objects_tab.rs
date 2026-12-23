@@ -282,7 +282,14 @@ impl DataObjectsTab {
         let colors = cx.theme().colors;
         let object = node.object.clone();
         let is_container = node.has_children();
-        let open = self.expanded.contains(&node.key);
+        // 文件夹（表 / 视图组）默认展开：组只是归位，不该再点一次才看见东西。
+        // 其它层默认收起，`expanded` 里存的是「被切换过的 key」，两种默认态共用这一份状态。
+        let toggled = self.expanded.contains(&node.key);
+        let open = if node.kind == data_objects::NodeKind::Folder {
+            !toggled
+        } else {
+            toggled
+        };
         let selected = self.selected_key.as_deref() == Some(node.key.as_str());
         let muted = colors.muted_foreground;
         // 图标颜色 = 源行三态（2026-12-20 拍板）：亮 = 已挂载、暗 = 未挂载、红 = 上次挂载失败。
@@ -303,6 +310,9 @@ impl DataObjectsTab {
         let icon_path: &'static str = match node.kind {
             data_objects::NodeKind::Source | data_objects::NodeKind::Catalog => "icons/database.svg",
             data_objects::NodeKind::Schema => "icons/folder-tree.svg",
+            data_objects::NodeKind::Folder => {
+                if open { "icons/folder-open.svg" } else { "icons/folder.svg" }
+            }
             data_objects::NodeKind::FileSource => {
                 if open { "icons/folder-open.svg" } else { "icons/folder.svg" }
             }

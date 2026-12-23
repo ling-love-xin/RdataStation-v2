@@ -96,6 +96,10 @@ pub enum NodeKind {
     Catalog,
     /// Schema（源库 / 分析库的 schema 分段）。
     Schema,
+    /// 类别文件夹（`表` / `视图`，对齐导航栏 `NavFolder`）：schema 下一层、表叶子的父层。
+    ///
+    /// 空组不出行；组默认展开（首次展开 schema 时组已是打开态，点击次数不变）。
+    Folder,
     /// 表 / 视图叶子。
     Table,
     /// 列叶子（表 / 视图下一层；只有**已加载**的对象才有）。
@@ -726,15 +730,7 @@ fn column_nodes(
     mounted: bool,
     collected: &Collected,
 ) -> Vec<Node> {
-    let Some(object) = collected
-        .catalog_objects
-        .get(alias)
-        .and_then(|objects| {
-            objects.iter().find(|object| {
-                object.schema == schema && names.iter().any(|name| object.name == *name)
-            })
-        })
-    else {
+    let Some(object) = catalog_object(collected, alias, schema, names) else {
         return Vec::new();
     };
     object
@@ -871,15 +867,20 @@ fn assemble_catalog_node(object: Object, alias: String, collected: &Collected) -
                         true,
                         collected,
                     );
-                    Node::leaf(row, NodeKind::Table, columns)
+                    let is_view = matches!(
+                        catalog_object.kind,
+                        engine::duckdb::catalog::CatalogObjectKind::View
+                    );
+                    (is_view, Node::leaf(row, NodeKind::Table, columns))
                 })
                 .collect();
+            let schema_key = format!("{parent_key}|{schema}");
             Node::container(
-                format!("{parent_key}|{schema}"),
+                schema_key.clone(),
                 schema.clone(),
                 NodeKind::Schema,
                 Group::Source,
-                leaves,
+                folder_nodes(&schema_key, Group::Source, leaves),
                 true,
             )
         })
@@ -899,9 +900,62 @@ fn leaf_kind(object: &Object) -> NodeKind {
         Group::Cloud => NodeKind::Cloud,    }
 }
 
-/// `analytics` 本体节点：下一层 schema，再下一层表（复用 `analytics_children`），表下一层列。
+/// 在 catalog 快照里找一个对象：`(catalog 别名, schema, 候选名)` 三段定位。
 ///
-/// 列按 `catalog.schema.table` 三段到实例元数据里取（`alias` = 项目分析库别名）。
+/// 候选名可能有多个（行名被装饰过时，raw 名与展示名都要试）。找到才给列 / 形态，
+/// 找不到就什么都不编造——未挂载、未加载的对象在快照里本来就没有。
+fn catalog_object<'a>(
+    collected: &'a Collected,
+    alias: &str,
+    schema: &str,
+    names: &[&str],
+) -> Option<&'a engine::duckdb::catalog::CatalogObject> {
+    collected.catalog_objects.get(alias).and_then(|objects| {
+        objects.iter().find(|object| {
+            object.schema == schema && names.iter().any(|name| object.name == *name)
+        })
+    })
+}
+
+/// 把叶子按 `表 / 视图` 收成两层文件夹（对齐导航栏 `NavFolder::Tables / Views`）。
+///
+/// - **空组不出行**：一个 schema 下只有表就只画「表」一行（不会留一个永远空的「视图」）；
+/// - **组默认展开**：树形状不随内容跳动，组行只是多一层归位，不增加点击次数；
+/// - 组 key = `{schema key}|/tables` / `|/views`（与导航 `NavFolder::key()` 同一后缀），
+///   叶子 key 不变——引用名 / 右键动作 / 取样回查全都还按叶子 key 走。
+fn folder_nodes(parent_key: &str, group: Group, leaves: Vec<(bool, Node)>) -> Vec<Node> {
+    let mut buckets: [Vec<Node>; 2] = [Vec::new(), Vec::new()];
+    for (is_view, node) in leaves {
+        buckets[usize::from(is_view)].push(node);
+    }
+    let mut out = Vec::new();
+    for (index, folder) in [
+        database::model::NavFolder::Tables,
+        database::model::NavFolder::Views,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut rows = std::mem::take(&mut buckets[index]);
+        if rows.is_empty() {
+            continue;
+        }
+        rows.sort_by(|a, b| a.name.cmp(&b.name));
+        out.push(Node::container(
+            format!("{parent_key}|/{}", folder.key()),
+            folder.label().to_string(),
+            NodeKind::Folder,
+            group,
+            rows,
+            true,
+        ));
+    }
+    out
+}
+
+/// `analytics` 本体节点：下一层 schema，再下一层「表 / 视图」两组，表下一层列。
+///
+/// 列与形态按 `catalog.schema.table` 三段到实例元数据里取（`alias` = 项目分析库别名）。
 /// 行名可能被装饰过，所以候选名既取 `Object.name`，也取 key 里 `:` 后面那段 raw 表名。
 fn assemble_analytics_node(object: Object, collected: &Collected) -> Node {
     let alias = engine::duckdb::federation::session::PROJECT_BASE_ALIAS;
@@ -922,24 +976,33 @@ fn assemble_analytics_node(object: Object, collected: &Collected) -> Node {
                         .map(|(_, rest)| rest.to_string())
                         .unwrap_or_else(|| row.name.clone());
                     let display = row.name.clone();
+                    let names = [display.as_str(), raw.as_str()];
                     let columns = column_nodes(
                         alias,
                         &schema,
-                        &[display.as_str(), raw.as_str()],
+                        &names,
                         &row.key,
                         Group::Source,
                         true,
                         collected,
                     );
-                    Node::leaf(row, NodeKind::Table, columns)
+                    // 项目库里也可能有视图（用户自己在分析引擎里建的）：形态认快照，
+                    // 快照里没有这张表（资产本体不在 / 没开项目）就按表处理。
+                    let is_view = catalog_object(collected, alias, &schema, &names).is_some_and(
+                        |object| {
+                            matches!(object.kind, engine::duckdb::catalog::CatalogObjectKind::View)
+                        },
+                    );
+                    (is_view, Node::leaf(row, NodeKind::Table, columns))
                 })
                 .collect();
+            let schema_key = format!("{}/{}", object.key, schema);
             Node::container(
-                format!("{}/{}", object.key, schema),
+                schema_key.clone(),
                 schema.clone(),
                 NodeKind::Schema,
                 Group::Source,
-                leaves,
+                folder_nodes(&schema_key, Group::Source, leaves),
                 true,
             )
         })
@@ -948,8 +1011,8 @@ fn assemble_analytics_node(object: Object, collected: &Collected) -> Node {
     Node::leaf(object, NodeKind::Source, children)
 }
 
-/// 文件源节点：下一层直接是表 / 视图（复用 `file_source_children`，不垫 schema 层），
-/// 表再下一层列（文件源的产物都落在 `memory` 里，schema 就是建源时定的那个）。
+/// 文件源节点：下一层直接是「表 / 视图」两组（复用 `file_source_children`，**不垫 schema 层**——
+/// 文件源行本身就是 schema），表再下一层列（产物都落在 `memory` 里，schema 就是建源时定的那个）。
 fn assemble_file_source_node(object: Object, collected: &Collected) -> Node {
     let kids = file_source_children(collected);
     let leaves = kids
@@ -970,12 +1033,17 @@ fn assemble_file_source_node(object: Object, collected: &Collected) -> Node {
                         true,
                         collected,
                     );
-                    Node::leaf(row, NodeKind::Table, columns)
+                    let is_view = row.is_view();
+                    (is_view, Node::leaf(row, NodeKind::Table, columns))
                 })
                 .collect()
         })
         .unwrap_or_default();
-    Node::leaf(object, NodeKind::FileSource, leaves)
+    Node::leaf(
+        object.clone(),
+        NodeKind::FileSource,
+        folder_nodes(&object.key, Group::File, leaves),
+    )
 }
 
 /// 项目分析库的 catalog 别名（源段那个常驻节点的行身份：`base:analytics`）。
@@ -1728,6 +1796,14 @@ mod tests {
             created_at: String::new(),
             updated_at: String::new(),
         }
+    }
+
+    /// 按名字递归找节点（穿过 schema / 文件夹层）：断言只关心对象本身，不关心中间垫了几层。
+    fn find_named<'a>(node: &'a super::Node, name: &str) -> Option<&'a super::Node> {
+        if node.name == name {
+            return Some(node);
+        }
+        node.children.iter().find_map(|child| find_named(child, name))
     }
 
     fn sample() -> Collected {
@@ -2625,13 +2701,18 @@ mod tests {
         assert_eq!(row.note, "订单库", "副标题是显示名");
         assert!(row.mounted, "别名在实例里挂着");
 
-        // 已挂载行：子树取自实例（一个 schema 一个容器，叶子带可直接抄的限定名）
+        // 已挂载行：子树取自实例（一个 schema 一个容器，其下「表 / 视图」两组；
+        // sample 的两张都是表，所以只有「表」一组、没有空的「视图」行）
         let node = super::assemble_node(row.clone(), &c);
         assert!(node.error.is_none());
         assert_eq!(node.children.len(), 1, "sample 里只有一个 schema");
-        assert_eq!(node.children[0].name, "shop");
-        assert_eq!(node.children[0].children.len(), 2);
-        let leaf = node.children[0]
+        let schema = &node.children[0];
+        assert_eq!(schema.name, "shop");
+        assert_eq!(schema.children.len(), 1, "只有表组");
+        assert_eq!(schema.children[0].name, "表");
+        assert_eq!(schema.children[0].kind, super::NodeKind::Folder);
+        assert_eq!(schema.children[0].children.len(), 2);
+        let leaf = schema.children[0]
             .children
             .iter()
             .find(|n| n.name == "customers")
@@ -2743,7 +2824,10 @@ mod tests {
         assert!(db_file.loaded, "快照里有这个 catalog = 已加载");
         assert_eq!(db_file.children.len(), 1, "一个 schema");
         assert_eq!(db_file.children[0].name, "main");
-        assert_eq!(db_file.children[0].children[0].name, "daily");
+        let folder = &db_file.children[0].children[0];
+        assert_eq!(folder.kind, super::NodeKind::Folder, "schema 下先是类别文件夹");
+        assert_eq!(folder.name, "表");
+        assert_eq!(folder.children[0].name, "daily");
 
         // 文件段：内置 project / global 与用户 src_* 都是「一源一棵子树」——
         // 资产行不再进文件段（文件只能经文件源来）。
@@ -2779,16 +2863,7 @@ mod tests {
             .find(|o| o.key == "reg:mysql_src")
             .expect("登记行本身");
         let node = super::assemble_node(registered, &c);
-        let shop = node
-            .children
-            .iter()
-            .find(|child| child.name == "shop")
-            .expect("schema 容器");
-        let orders = shop
-            .children
-            .iter()
-            .find(|child| child.name == "orders")
-            .expect("表叶 orders");
+        let orders = find_named(&node, "orders").expect("表叶 orders");
         assert_eq!(
             orders
                 .children
@@ -2850,6 +2925,66 @@ mod tests {
         );
     }
 
+    /// schema 下一层是「表 / 视图」两组（对齐导航栏 `NavFolder`）：空组不出行、组 key 带
+    /// `/tables` `/views` 后缀、叶子 key 不变；视图行的小标是「视图」（不是「库表」）。
+    #[test]
+    fn folders_group_tables_and_views_without_empty_groups() {
+        let mut c = sample();
+        // 给 `shop` 加一张视图：`duckdb_views()` 在快照里是同一个列表，`kind` 区分
+        c.catalog_objects.get_mut("mysql_src").unwrap().push(
+            engine::duckdb::catalog::CatalogObject {
+                schema: "shop".into(),
+                name: "big_orders".into(),
+                kind: engine::duckdb::catalog::CatalogObjectKind::View,
+                comment: None,
+                estimated_size: None,
+                column_count: 0,
+                sql: Some("SELECT * FROM orders".into()),
+                temporary: false,
+                columns: Vec::new(),
+            },
+        );
+        let row = objects(&c)
+            .into_iter()
+            .find(|o| o.key == "reg:mysql_src")
+            .expect("登记行");
+        let node = super::assemble_node(row, &c);
+        let shop = node
+            .children
+            .iter()
+            .find(|child| child.name == "shop")
+            .expect("schema 容器");
+        let folders: Vec<(&str, super::NodeKind, &str)> = shop
+            .children
+            .iter()
+            .map(|child| (child.name.as_str(), child.kind, child.key.as_str()))
+            .collect();
+        assert_eq!(
+            folders,
+            vec![
+                ("表", super::NodeKind::Folder, "reg:mysql_src|shop|/tables"),
+                ("视图", super::NodeKind::Folder, "reg:mysql_src|shop|/views"),
+            ],
+            "两组固定顺序（表 → 视图），组 key 带 NavFolder 后缀"
+        );
+        let views = &shop.children[1];
+        assert_eq!(
+            views
+                .children
+                .iter()
+                .map(|child| (child.name.as_str(), child.kind))
+                .collect::<Vec<_>>(),
+            vec![("big_orders", super::NodeKind::Table)]
+        );
+        assert_eq!(
+            views.children[0].object.as_ref().map(|obj| obj.pill),
+            Some("视图"),
+            "视图行的小标必须是「视图」"
+        );
+        // 叶子 key 不带组段：引用名 / 右键动作 / 取样回查仍按叶子 key 走
+        assert_eq!(views.children[0].key, "reg:mysql_src|shop|big_orders");
+    }
+
     /// 没加载的对象不出列（`catalog_objects` 里没有它）：叶子就是叶子。
     #[test]
     fn unloaded_object_has_no_column_leaves() {
@@ -2859,12 +2994,7 @@ mod tests {
             .find(|o| o.key == "reg:mysql_src")
             .expect("登记行本身");
         let node = super::assemble_node(registered, &c);
-        let customers = node
-            .children
-            .iter()
-            .find(|child| child.name == "shop")
-            .and_then(|shop| shop.children.iter().find(|child| child.name == "customers"))
-            .expect("表叶 customers");
+        let customers = find_named(&node, "customers").expect("表叶 customers");
         assert!(
             customers.children.is_empty(),
             "元数据里没有列就是没有列，不编造"
