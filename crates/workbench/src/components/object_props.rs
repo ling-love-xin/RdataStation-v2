@@ -19,13 +19,22 @@ use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{App, ClipboardItem, ParentElement as _, Styled as _, Window, div, px};
 
-use crate::components::data_objects::{self, Object};
+use crate::components::data_objects::{self, Object, ObjectFacts};
 use crate::components::dialog_helpers::{standard_dialog_body, standard_dialog_footer};
 use crate::components::file_actions::{bare_table_name, sql_ref_is_expression};
 use crate::panels::Shared;
 
 /// 打开属性窗口（内容在**打开这一次**算好，窗口内渲染纯静态）。
-pub fn open_object_props(shared: Shared, object: Object, window: &mut Window, cx: &mut App) {
+///
+/// `facts` 是这一行在 DuckDB 元数据里的原值（注释 / 估算行数 / 列数 / 定义 SQL），
+/// 由面板装配时挂到节点上——属性窗只抄，不查库。
+pub fn open_object_props(
+    shared: Shared,
+    object: Object,
+    facts: ObjectFacts,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let mut rows: Vec<(String, String)> = vec![
         ("名称".to_string(), object.name.clone()),
         ("身份键".to_string(), object.key.clone()),
@@ -46,8 +55,22 @@ pub fn open_object_props(shared: Shared, object: Object, window: &mut Window, cx
     if let Some(reference) = object.sql_ref.as_ref().filter(|r| !r.trim().is_empty()) {
         rows.push(("SQL 引用名".to_string(), reference.clone()));
     }
-    if let Some(note) = Some(object.note.as_str()).filter(|n| !n.trim().is_empty()) {
-        rows.push(("副标题".to_string(), note.to_string()));
+    // 元数据原值（DuckDB 里有什么写什么；没有就不出这一行）
+    if let Some(comment) = facts.comment.clone() {
+        rows.push(("注释".to_string(), comment));
+    }
+    if let Some(rows_estimate) = facts.estimated_rows {
+        rows.push(("估算行数".to_string(), format!("约 {rows_estimate} 行")));
+    }
+    if let Some(columns) = facts.column_count {
+        rows.push(("列数".to_string(), columns.to_string()));
+    }
+    // 行内那句说明（资产版本 / 物化表语义之类）：与注释重复时不重复贴第二条
+    if let Some(note) = Some(object.note.as_str())
+        .filter(|note| !note.trim().is_empty())
+        .filter(|note| facts.comment.as_deref() != Some(*note))
+    {
+        rows.push(("行内说明".to_string(), note.to_string()));
     }
     // 文件型（`f_*` 视图）：把本体路径从文件索引里取出来一次性写进来
     if let Some(alias) = data_objects::fileview_alias(&object.key) {
@@ -61,10 +84,18 @@ pub fn open_object_props(shared: Shared, object: Object, window: &mut Window, cx
         ));
     }
 
-    // 列结构：只有「项目分析库里的表」读得到（临时结果集在内存、全局库是另一个文件）
+    // 定义 SQL（视图 / 表）：有些定义很长，属性窗里给全量，行内不放
+    if let Some(sql) = facts.definition_sql.clone() {
+        rows.push(("定义".to_string(), sql));
+    }
+
+    // 列结构：只读「项目分析库里的表」（`analytics.main` / `rds_archive` 的资产本体）。
+    //
+    // 表层临时表（`memory.rds_tmp`）活在当前会话进程里，项目库连接看不到它——它的列
+    // 就在面板行里展开（已加载的表都有列叶子），不需要也不该再开一条查询。
     let in_project_analytics = matches!(
         object.key.split(':').next(),
-        Some("persistent" | "project" | "asset")
+        Some("project" | "asset")
     );
     let columns: Result<Vec<(String, String, bool)>, String> = match object
         .sql_ref
@@ -79,10 +110,16 @@ pub fn open_object_props(shared: Shared, object: Object, window: &mut Window, cx
             shared.project_root().as_deref(),
             &bare_table_name(reference),
         ),
-        None => Err(if object.group == data_objects::Group::Source {
-            "源行：表要展开所选连接才读得到（这一行本身不是表）".to_string()
-        } else {
-            "这一行不在项目分析库里：列结构要按需另开查询读（见右侧「通道」一列）".to_string()
+        None => Err(match object.group {
+            data_objects::Group::Source => {
+                "源行 / schema 行不是表：展开到这个对象本身才有列".to_string()
+            }
+            data_objects::Group::Table => {
+                "临时表活在当前会话的 memory.rds_tmp 里，项目库连接看不到它；\
+                 它的列就在面板行里展开（已加载的表都有字段层）"
+                    .to_string()
+            }
+            _ => "这一行不是项目分析库里的表：列结构看面板行里展开的字段层".to_string(),
         }),
     };
 

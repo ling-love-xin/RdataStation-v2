@@ -112,6 +112,40 @@ pub enum NodeKind {
     Cloud,
 }
 
+/// 对象在 DuckDB 元数据里的**原始事实**（属性窗逐条列用）。
+///
+/// 与 [`Node::stat`] 的分工：`stat` 是行内那一格拼好的**一串字**，`facts` 是**原始值**——
+/// 属性窗要按字段分列（注释 / 估算行数 / 列数 / 定义 SQL），不能从拼好的字符串反解析。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ObjectFacts {
+    /// `duckdb_tables()/duckdb_views()/duckdb_columns()` 上的 `comment`
+    pub comment: Option<String>,
+    /// `estimated_size`（DuckDB 的估算行数；视图没有）
+    pub estimated_rows: Option<i64>,
+    /// `column_count`（元数据里的列数；列行自身为 `None`）
+    pub column_count: Option<i64>,
+    /// 视图 / 表的定义 SQL（`duckdb_views().sql` 等）
+    pub definition_sql: Option<String>,
+}
+
+impl ObjectFacts {
+    /// 从快照里的一条对象抄出事实（空串按「没有」处理，界面不显示空引号）。
+    fn of(object: &engine::duckdb::catalog::CatalogObject) -> Self {
+        Self {
+            comment: object
+                .comment
+                .clone()
+                .filter(|comment| !comment.trim().is_empty()),
+            estimated_rows: object.estimated_size,
+            column_count: Some(object.column_count),
+            definition_sql: object
+                .sql
+                .clone()
+                .filter(|sql| !sql.trim().is_empty()),
+        }
+    }
+}
+
 /// 目录树节点（递归 `children`，对齐导航栏 `NavNode` 的形状）。
 ///
 /// 全树在 `tree()` 里一次装成：子层一律取自[`Collected::catalog_objects`]
@@ -139,6 +173,8 @@ pub struct Node {
     /// 行内**最右**那一格：统计（catalog `N 个 schema`、schema `N 张表`、表 `N 行 · N 列`、
     /// 视图 `N 列`）或列的数据类型。取不到就留空——不写 `0` / `—` 冒充「有数据」。
     pub stat: String,
+    /// 同一行的原始事实（属性窗用；`stat` 是给人看的一串字，这里是可逐条列的值）。
+    pub facts: ObjectFacts,
     /// 子节点（递归）。
     pub children: Vec<Node>,
     /// 子层是否已加载（`false` = 源未挂载 / 表没进快照）。
@@ -166,6 +202,7 @@ impl Node {
             mounted,
             object: Some(object),
             stat: String::new(),
+            facts: ObjectFacts::default(),
             children,
             loaded: true,
             error: None,
@@ -189,6 +226,7 @@ impl Node {
             mounted,
             object: None,
             stat: String::new(),
+            facts: ObjectFacts::default(),
             children,
             loaded: true,
             error: None,
@@ -198,6 +236,12 @@ impl Node {
     /// 补上最右那一格（统计 / 列类型）。装配处链式调用，省去每处改构造签名。
     pub fn with_stat(mut self, stat: impl Into<String>) -> Self {
         self.stat = stat.into();
+        self
+    }
+
+    /// 补上原始事实（属性窗用）。
+    pub fn with_facts(mut self, facts: ObjectFacts) -> Self {
+        self.facts = facts;
         self
     }
 
@@ -467,8 +511,7 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             note: if is_project {
                 "项目分析库".to_string()
             } else {
-                // 现在只有项目分析库这一个底座（全局 `rds_global` 已退役）；别的底座将来出现时
-                // 就按"底座"称呼它，不编一个不存在的中文库名。
+                // 除项目分析库外的底座（将来可能出现）：按「底座」称呼它，不编一个野中文名
                 "分析库底座".to_string()
             },
             group: Group::Source,
@@ -826,16 +869,18 @@ fn assemble_node(object: Object, collected: &Collected) -> Node {
             mounted,
             collected,
         );
-        // 最右格取实例元数据（表不在 / 没开项目就留空）
-        let stat = catalog_object(
+        // 最右格取实例元数据（表不在 / 没开项目就留空）；属性窗的原始事实同一处取
+        let meta = catalog_object(
             collected,
             engine::analysis::materialize::MATERIALIZE_CATALOG,
             engine::duckdb::temp_table::temp_schema::SHARED_TEMP_SCHEMA,
             &[name.as_str()],
-        )
-        .map(relation_stat)
-        .unwrap_or_default();
-        return Node::leaf(object, kind, columns).with_stat(stat);
+        );
+        let stat = meta.map(relation_stat).unwrap_or_default();
+        let facts = meta.map(ObjectFacts::of).unwrap_or_default();
+        return Node::leaf(object, kind, columns)
+            .with_stat(stat)
+            .with_facts(facts);
     }
     // 其余（资产叶子、文件源外的文件行、未挂载候选）：叶子，没有下一层。
     Node::leaf_only(object, kind)
@@ -932,7 +977,12 @@ fn assemble_catalog_node(object: Object, alias: String, collected: &Collected) -
                         engine::duckdb::catalog::CatalogObjectKind::View
                     );
                     let stat = relation_stat(&catalog_object);
-                    (is_view, Node::leaf(row, NodeKind::Table, columns).with_stat(stat))
+                    (
+                        is_view,
+                        Node::leaf(row, NodeKind::Table, columns)
+                            .with_stat(stat)
+                            .with_facts(ObjectFacts::of(&catalog_object)),
+                    )
                 })
                 .collect();
             let schema_key = format!("{parent_key}|{schema}");
@@ -1064,7 +1114,13 @@ fn assemble_analytics_node(object: Object, collected: &Collected) -> Node {
                         matches!(object.kind, engine::duckdb::catalog::CatalogObjectKind::View)
                     });
                     let stat = meta.map(relation_stat).unwrap_or_default();
-                    (is_view, Node::leaf(row, NodeKind::Table, columns).with_stat(stat))
+                    let facts = meta.map(ObjectFacts::of).unwrap_or_default();
+                    (
+                        is_view,
+                        Node::leaf(row, NodeKind::Table, columns)
+                            .with_stat(stat)
+                            .with_facts(facts),
+                    )
                 })
                 .collect::<Vec<_>>();
             let views = leaves.iter().filter(|(is_view, _)| *is_view).count();
@@ -1123,9 +1179,12 @@ fn assemble_file_source_node(object: Object, collected: &Collected) -> Node {
                     );
                     let is_view = row.is_view();
                     let stat = meta.map(relation_stat).unwrap_or_default();
+                    let facts = meta.map(ObjectFacts::of).unwrap_or_default();
                     (
                         is_view,
-                        Node::leaf(row, NodeKind::Table, columns).with_stat(stat),
+                        Node::leaf(row, NodeKind::Table, columns)
+                            .with_stat(stat)
+                            .with_facts(facts),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -2443,7 +2502,7 @@ mod tests {
     }
 
     /// 行上的 `sql_ref` 只在「分析实例里裸名可见」的对象上给值：
-    /// 结果集 / 项目库表 / 全局库表 / 表型资产 / `f_*` 视图有；源库表、联邦源、加速源、
+    /// 结果集 / 项目分析库表 / 表型资产 / `f_*` 视图有；源库表、联邦源、加速源、
     /// 文件库（catalog）没有（要带连接上下文才拼得出，宁可空着也不给错的）。
     #[test]
     fn sql_references_only_cover_bare_name_objects() {

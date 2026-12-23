@@ -468,6 +468,7 @@ impl DataObjectsTab {
             entity,
             &self.shared,
             object.clone(),
+            node.facts.clone(),
             &name,
             is_column,
             column_names,
@@ -505,6 +506,7 @@ impl DataObjectsTab {
         entity: &Entity<DataObjectsTab>,
         shared: &Shared,
         object: Option<data_objects::Object>,
+        facts: data_objects::ObjectFacts,
         name: &str,
         is_column: bool,
         column_names: Vec<String>,
@@ -874,9 +876,14 @@ impl DataObjectsTab {
             if !is_column {
                 let props = shared.clone();
                 let props_obj = obj.clone();
+                let props_facts = facts.clone();
                 menu = menu.item(PopupMenuItem::new("属性…").on_click(move |_, window, cx| {
                     crate::components::object_props::open_object_props(
-                        props.clone(), props_obj.clone(), window, cx,
+                        props.clone(),
+                        props_obj.clone(),
+                        props_facts.clone(),
+                        window,
+                        cx,
                     );
                 }));
             }
