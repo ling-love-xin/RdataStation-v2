@@ -1,4 +1,4 @@
-﻿# 数据对象：架构与登记表字段
+# 数据对象：架构与登记表字段
 
 > 状态：现状描述（2026-12-22）· 依据一律为代码，不引用设计稿
 > 相关：`data-objects-invariants.md`（面板口径铁律 A–H）、`add-source-registry.md`（加源与凭据设计）、`analysis-sources-spec.md`（旧通路）
@@ -153,7 +153,7 @@
 - 落临时档时同步写 `analysis_table_sources`（`kind = result | load`，`sql_text` 存配方），
   删记录 = `DROP TABLE`；改名联动 `ALTER TABLE … RENAME TO`；
 - **配方带依赖清单**（`requires_json`，2026-12-23 `bbc3d1ca`）：落表时从原句里文本级提取
-  「用到的已挂 catalog」与「用到的别的临时表」两种依赖（`engine::duckdb::temp_table::requires`）；
+  「用到的已挂 catalog」与「用到的别的**表源**」两种依赖（表源 = `analysis_table_sources` 记录，不按库里有什么）（`engine::duckdb::temp_table::requires`）；
   `reload_table_source` 重跑前先把缺的 catalog 按登记行 `mount_connection` 挂回去（`36de8974`），
   挂不上 / 没登记的进失败原话；缺的临时表不递归重载，只点名；改名 / 删除只做反查通知，不阻断；
 - 持久档不进表段（它在 `analytics` 节点下），要变资产走面板「归档为表资产」或草稿箱。

@@ -1,4 +1,4 @@
-﻿# 数据对象面板：源层带列 + 表源登记（开发计划）
+# 数据对象面板：源层带列 + 表源登记（开发计划）
 
 > 2026-12-23。口径来源：与用户逐条对齐的三轮讨论 + 本机实证（探针已跑完并删除）。
 > 本文只是**开发计划**，代码尚未改动。刀序即提交序，一刀一 commit。
@@ -175,7 +175,7 @@ CREATE TABLE IF NOT EXISTS analysis_table_sources (
 ```
 
 `requires_json` 实际落地的元素只有两种（以 `crates/engine/src/duckdb/temp_table/requires.rs` 为准，
-`{"kind":"catalog","catalog":"mysql_src"}` / `{"kind":"temp","table":"orders_clean"}`）：早期草案里的
+`{"kind":"catalog","catalog":"mysql_src"}` / `{"kind":"temp","table":"orders_clean"}`，后者只指**别的表源记录**，不是「`rds_tmp` 里的任何表」）：早期草案里的
 `schema` / `table` 粒度与 `memory` 这个名字都没落地——重挂只要知道**别名**，`rds_tmp` 就是内存库自己。
 
 顺手补文档债：`docs/architecture/layout/data-objects-architecture.md` §9 迁移索引只列到 `052`，补 `053`–`057`。

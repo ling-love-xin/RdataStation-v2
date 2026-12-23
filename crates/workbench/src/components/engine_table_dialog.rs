@@ -190,20 +190,30 @@ fn land_temporary(
     let conn = analysis_table_sources::open_in_project(&project)
         .map_err(|error| format!("打开项目库失败：{error}"))?;
     let mut row = TableSourceRow::new(name, comment, ask.kind, &ask.formula);
-    row.requires_json = requires_for_sql(&ask.formula);
+    // 词汇表 = 已登记的表源（不含刚落的这张自己：它还不算配方里的一环）
+    let temps: Vec<String> = analysis_table_sources::list(&conn)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| row.table_name)
+        .filter(|table| !table.eq_ignore_ascii_case(name))
+        .collect();
+    row.requires_json = requires_for_sql(&ask.formula, &temps);
     analysis_table_sources::upsert(&conn, &row).map_err(|error| format!("写表源记录失败：{error}"))
 }
 
-/// 配方依赖清单（`requires_json`）：这句话用到哪些挂着的源 / 哪张别的临时表。
+/// 配方依赖清单（`requires_json`）：这句话用到哪个**挂着的源**、哪张**别的表源**。
 ///
-/// 判定只认 DuckDB 事实（此刻挂上的 catalog、`rds_tmp` 里此刻存在的表），不做 SQL 解析；
-/// 提取规则见 `engine::duckdb::temp_table::requires`。落表这一刻算一次就冻住——
-/// 配方冻结（保存后只有表名能改），依赖跟着配方走。
-fn requires_for_sql(sql: &str) -> String {
+/// 词汇表只有两样，都按定义来，不按"库里此刻有什么"：
+/// - catalog = 此刻挂上的别名（常驻库 `memory` / `system` / `temp` / `analytics` 由
+///   `requires::extract` 自己剔掉）；
+/// - 临时表 = 调用方给的**已登记表源名**（表源就是 `analysis_table_sources` 这张表本身；
+///   `rds_tmp` 里的 staging / mock 产物 / 洞察取样都不是表源，不进词汇表）。
+///
+/// 不做 SQL 解析，规则见 `engine::duckdb::temp_table::requires`。落表这一刻算一次就冻住。
+fn requires_for_sql(sql: &str, temps: &[String]) -> String {
     use engine::duckdb::temp_table::requires;
     let aliases = engine::duckdb::catalog::attached_aliases();
-    let temps = engine::duckdb::catalog::temp_table_names();
-    requires::render(&requires::extract(sql, &aliases, &temps))
+    requires::render(&requires::extract(sql, &aliases, temps))
 }
 
 /// 持久档：先保证临时表在（同一个名字），一次 CTAS 写进项目分析库，再收掉临时表。

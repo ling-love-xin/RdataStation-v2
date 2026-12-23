@@ -229,13 +229,17 @@ pub fn attached_aliases() -> Vec<String> {
 /// （用户命名的表没有前缀）。
 ///
 /// 没有实例 = 空（不伪造）；读失败也返回空，调用方只把它当"认不出来的名字不算依赖"。
+/// 表源可能待着的地方：`memory.rds_tmp` 里此刻存在的表名。
+///
+/// 只认 `rds_tmp` 这一个 schema——表源（结果集 / 载入副本）只落在这里；`memory.main` 里的
+/// staging、`tmp_*` 产物都不是表源，列进来只会让配方依赖记下一张无法重放的"表"。
 pub fn temp_table_names() -> Vec<String> {
     with_instance_connection(|conn| {
         let mut statement = conn
             .prepare(
                 "SELECT table_name FROM duckdb_tables()
                  WHERE database_name = 'memory'
-                   AND schema_name IN ('main', 'rds_tmp')
+                   AND schema_name = 'rds_tmp'
                    AND internal = false
                  ORDER BY table_name",
             )

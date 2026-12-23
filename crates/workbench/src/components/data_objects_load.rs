@@ -535,16 +535,25 @@ pub fn reload_table_source(shared: &Shared, name: &str, cx: &mut App) {
                 None => missing.push(format!("{catalog}（没有可重放的连接，先手工挂上）")),
             }
         }
-        // 链式依赖的另一半：配方点到的临时表若没加载，重跑必然报 does not exist——
-        // 这里不递归重载（会成环 / 雪崩），只在失败原话里点名。
-        let temps = engine::duckdb::catalog::temp_table_names();
+        // 链式依赖的另一半：配方点到的**表源**若没加载，重跑必然报 does not exist——
+        // 判据与词汇表同源：有 `analysis_table_sources` 记录 **且** 此刻真在 `rds_tmp` 里。
+        // 不递归重载（会成环 / 雪崩），只在失败原话里点名。
+        let in_rds_tmp = engine::duckdb::catalog::temp_table_names();
+        let present: Vec<String> = engine::persistence::analysis_table_sources::list_in_project(
+            &project,
+        )
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| row.table_name)
+        .filter(|table| in_rds_tmp.iter().any(|name| name.eq_ignore_ascii_case(table)))
+        .collect();
         let missing_temps: Vec<String> = deps
             .iter()
             .filter_map(|dep| match dep {
                 engine::duckdb::temp_table::requires::RecipeDep::Temp { table } => Some(table),
                 _ => None,
             })
-            .filter(|table| !temps.iter().any(|name| name.eq_ignore_ascii_case(table)))
+            .filter(|table| !present.iter().any(|name| name.eq_ignore_ascii_case(table)))
             .cloned()
             .collect();
         // 重载会话：与面板其余动作同一 owner，会话级状态（已挂的源、search_path）保持一致
