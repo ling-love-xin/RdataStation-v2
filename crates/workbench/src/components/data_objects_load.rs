@@ -501,6 +501,52 @@ pub fn reload_table_source(shared: &Shared, name: &str, cx: &mut App) {
     let outcome = (|| {
         let instance = engine::duckdb::instance::instance()
             .map_err(|reason| format!("分析实例起不来：{reason}"))?;
+        // 配方依赖先就位：点到的源此刻没挂就按登记行挂回去（复现的前提是"源在"）。
+        // 挂不回来的（没登记 / 凭据没了 / ATTACH 失败）只记下来，不在这里编原因。
+        let deps = engine::duckdb::temp_table::requires::parse(&record.requires_json);
+        let attached = engine::duckdb::catalog::attached_aliases();
+        let registry_rows = engine::persistence::analysis_sources::open_in_project(&project)
+            .ok()
+            .and_then(|db| engine::persistence::attach_sources::list(&db).ok())
+            .unwrap_or_default();
+        let mut missing: Vec<String> = Vec::new();
+        for dep in &deps {
+            let engine::duckdb::temp_table::requires::RecipeDep::Catalog { catalog } = dep else {
+                continue;
+            };
+            if attached.iter().any(|alias| alias.eq_ignore_ascii_case(catalog)) {
+                continue;
+            }
+            let conn_id = registry_rows
+                .iter()
+                .find(|row| row.alias.eq_ignore_ascii_case(catalog))
+                .and_then(|row| row.conn_id.clone());
+            match conn_id {
+                Some(conn_id) => {
+                    if let Err(reason) = engine::duckdb::federation::attach_mount::mount_connection(
+                        engine::duckdb::federation::attach_mount::DATA_OBJECTS_OWNER,
+                        "表源重载",
+                        &conn_id,
+                    ) {
+                        missing.push(format!("{catalog}（挂载失败：{reason}）"));
+                    }
+                }
+                // 手写行（没有连接记录）/ 会话级源：这里没有可重放的身份
+                None => missing.push(format!("{catalog}（没有可重放的连接，先手工挂上）")),
+            }
+        }
+        // 链式依赖的另一半：配方点到的临时表若没加载，重跑必然报 does not exist——
+        // 这里不递归重载（会成环 / 雪崩），只在失败原话里点名。
+        let temps = engine::duckdb::catalog::temp_table_names();
+        let missing_temps: Vec<String> = deps
+            .iter()
+            .filter_map(|dep| match dep {
+                engine::duckdb::temp_table::requires::RecipeDep::Temp { table } => Some(table),
+                _ => None,
+            })
+            .filter(|table| !temps.iter().any(|name| name.eq_ignore_ascii_case(table)))
+            .cloned()
+            .collect();
         // 重载会话：与面板其余动作同一 owner，会话级状态（已挂的源、search_path）保持一致
         let session = instance
             .ensure_session(
@@ -517,7 +563,19 @@ pub fn reload_table_source(shared: &Shared, name: &str, cx: &mut App) {
             &record.sql_text,
             &record.table_name,
         )
-        .map_err(|reason| format!("重新加载失败：{reason}"))?;
+        .map_err(|reason| {
+            let mut message = format!("重新加载失败：{reason}");
+            if !missing.is_empty() {
+                message.push_str(&format!("｜缺源：{}", missing.join("、")));
+            }
+            if !missing_temps.is_empty() {
+                message.push_str(&format!(
+                    "｜配方还依赖未加载的临时表：{}（先重载它们）",
+                    missing_temps.join("、")
+                ));
+            }
+            message
+        })?;
         Ok::<(), String>(())
     })();
     if let Ok(conn) = engine::persistence::analysis_table_sources::open_in_project(&project) {
