@@ -93,13 +93,37 @@ pub fn schema_for(name: &str, taken: &[String]) -> String {
     chosen
 }
 
+/// 路径按**两种分隔符**切段：文件源里既有 Windows 反斜杠也有 POSIX 正斜杠，且与宿主
+/// 平台无关（Linux 上也可能登记一条 `D:\…` 的路径，或反过来）。用 `std::path::Path`
+/// 会让「另一平台的路径」被当成单个文件名，表名从 `q1` 退化成 `d_a_q1`。
+fn path_segments(path: &str) -> Vec<&str> {
+    path.split(['\\', '/']).filter(|seg| !seg.is_empty()).collect()
+}
+
+/// 文件名去扩展名（`q1.csv` → `q1`；`.hidden` 这类点开头的名字原样保留）。
+fn file_stem_of(path: &str) -> String {
+    let segments = path_segments(path);
+    let Some(last) = segments.last() else {
+        return String::new();
+    };
+    match last.rfind('.') {
+        Some(dot) if dot > 0 => last[..dot].to_string(),
+        _ => (*last).to_string(),
+    }
+}
+
+/// 直接父目录名（`…/2024/q1.csv` → `2024`；没有父目录时为空）。
+fn parent_name_of(path: &str) -> String {
+    let segments = path_segments(path);
+    if segments.len() < 2 {
+        return String::new();
+    }
+    segments[segments.len() - 2].to_string()
+}
+
 /// 由文件路径派生表名（stem 折 slug；中文 stem 退回 `t`）。
 pub fn table_name_for(path: &str, taken: &[String]) -> String {
-    let stem = std::path::Path::new(path)
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let base = slug(&stem);
+    let base = slug(&file_stem_of(path));
     let base = if base.is_empty() { "t".to_string() } else { base };
     unique_name(&base, taken)
 }
@@ -109,9 +133,7 @@ pub fn union_table_name(group: &GroupDraft, taken: &[String]) -> String {
     let parent = group
         .selected()
         .next()
-        .and_then(|file| std::path::Path::new(&file.path).parent())
-        .and_then(|parent| parent.file_name())
-        .map(|name| slug(&name.to_string_lossy()))
+        .map(|file| slug(&parent_name_of(&file.path)))
         .unwrap_or_default();
     let base = if parent.is_empty() {
         format!("{}_all", group.kind.key())
@@ -123,11 +145,7 @@ pub fn union_table_name(group: &GroupDraft, taken: &[String]) -> String {
 
 /// 「其他」池合并成一张时的表名：`<池里第一个文件的父目录>_rest`（折不出东西时 `<组>_rest`）。
 pub fn pool_union_name(kind: GroupKind, first: Option<&str>, taken: &[String]) -> String {
-    let parent = first
-        .and_then(|path| std::path::Path::new(path).parent())
-        .and_then(|parent| parent.file_name())
-        .map(|name| slug(&name.to_string_lossy()))
-        .unwrap_or_default();
+    let parent = first.map(|path| slug(&parent_name_of(path))).unwrap_or_default();
     let base = if parent.is_empty() {
         format!("{}_rest", kind.key())
     } else {
