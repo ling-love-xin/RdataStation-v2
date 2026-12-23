@@ -100,11 +100,12 @@ pub struct CatalogObject {
 
 | 段 | 层级 | 列的来源 |
 |---|---|---|
-| 源 | `catalog → schema → 表/视图 → 列` | `duckdb_columns()`（远端 ATTACH 源经用户真机验证也有） |
+| 源 | `catalog → schema → 表/视图组 → 表/视图 → 列` | `duckdb_columns()`（远端 ATTACH 源经用户真机验证也有） |
 | 表 | `表 → 列`（平铺一层，垫 schema 层是多余的：它们都在 `memory.rds_tmp`） | 同上，`database = memory`、`schema = rds_tmp` |
-| 文件 | `文件源 → 表/视图 → 列` | 同上（`memory.src_*` / `project` / `global`） |
+| 文件 | `文件源 → 表/视图组 → 表/视图 → 列`（文件源行本身就是 schema，不垫 schema 层） | 同上（`memory.src_*` / `project` / `global`） |
 
 - 三段都不为"列"单开查询：`collect` 时那一次 `duckdb_columns()` 全实例读回（实测 8000 列 85 ms）。
+- **展开只翻这份快照**（2026-12-23 `59fee38d`）：不存在懒加载通道，`loaded` 只表示「在不在快照里」。
 - **没有对应 DuckDB 表的节点不展开列**：未加载的表源记录 / 未挂载的文件源 —— 它们本来就没有列，展开空列表会像"这张表没列"。（parquet 快照 / 按需型资产这批节点已随 2026-12-23 口径退出面板，不再是这里的例外。）
 - 表层"记录在、表不在"的表：展开时给一行 `未加载`（可点"重新加载"重跑配方），不给列。
 
@@ -140,6 +141,9 @@ pub struct CatalogObject {
    - `NodeKind::Column` 新增，图标 `icons/columns-3.svg`（与导航栏列节点同图）；
      列叶 `key = "{父key}|col:{列名}"`、`name` = 列名、`note` = `data_type`、
      `sql_ref` = 带引号列名（拖拽插入 / 复制引用名都走它）。
+     > **2026-12-23 晚些的收口**（`29bb472f` / `d0b51d46`）：列叶的 `note` 改为**列注释**
+     > （`duckdb_columns().comment`），类型挪到最右格 `Node.stat`；同一刀还给所有行定了三栏口径，
+     > 详见 `data-objects-architecture.md` §5.2c 与 `data-objects-invariants.md` 文末「面板收口四刀」。
 3. **右键菜单**（`crates/workbench/src/panels/data_objects_tab.rs`）
    - 列行只留「复制引用名」（= 复制列名）+ 挂载后的通用动作里与"对象身份"相关的一律不摆
      （打开编辑器 / 洞察 / Mock / 导出 / 草稿 / 归档 / 属性）；
@@ -233,7 +237,10 @@ CREATE TABLE IF NOT EXISTS analysis_table_sources (
 ## 5. 风险与未决
 
 1. **图标名**：`NodeKind::Column` 的图标要在 vendor 里查实（0.13.0 的 `IconName` 变体正在被另一路改动牵动，落地前 grep，不凭记忆）。
-2. **渲染成本**：文件源可能上千表，挂列后节点数上万。`loaded = true` 只代表数据已备，仍需确认列表只在**展开时**构建子行（现有懒展开机制要核一遍）。
+2. **渲染成本**：文件源可能上千表，挂列后节点数上万。
+   **已定（2026-12-23 `59fee38d`）**：树在 `collect` 时一次装成（含列），展开只翻本地节点、不触发查询；
+   宿主面板用 `expanded` 集合控制铺开，上万节点的构建成本随每次 `refresh` 走一遍——
+   若实机卡顿，下一步才做「按展开态懒装 `children`」，账要先用量测说话（这一刀没做，别当已做）。
 3. **`duckdb_schemas().sql` 对 ATTACH 源的含义**：本机只验了 `memory`，远端源的 `sql` 可能是空——面板不依赖它，只做"可选显示"。
 4. **表源的 `kind`**：`result` / `load` 两档先够用；将来若出现"从资产复制出来的表"，再加第三档，别提前设计。
 
@@ -276,7 +283,7 @@ B4 落地时表层只读 `analysis_table_sources` 而**没有任何写入入口*
 | `services::load_jobs` | 源表载入内存的后台通道 | 零调用者 |
 | `components::result_set_actions::persist_to_project` | 结果集 → 项目表 | 同上，入口统一 |
 | `source_picker` 的 `persistent_table_*` / `split_persistent_tables` / `is_persistent_table` | 选择器里把持久表单列一段 | 库里已无从区分；改 `visible_analysis_tables`（只滤 `arc_*` / `wrk_*` 快照表） |
-| 面板 `analytics` 节点的 `persistent:` 身份与前缀备注 | 「结果集落库 · 可删除释放空间」 | 一律 `project:` + 「项目分析库 · 未登记」 |
+| 面板 `analytics` 节点的 `persistent:` 身份与前缀备注 | 「结果集落库 · 可删除释放空间」 | 一律 `project:` + 「未登记」小标（行内中间格只放对象注释，2026-12-23 晚些起） |
 | `workbench/tests/persist_result_table.rs` | 前缀命名 / 落库契约 | 随被删函数一起删 |
 
 **仍未做**：`requires_json` 记依赖（`{"channel":"accelerated|federated","primary":"<别名>"}`），
@@ -293,3 +300,19 @@ B4 落地时表层只读 `analysis_table_sources` 而**没有任何写入入口*
 
 - K10d（`00f52456`）已把分析档改成"不落表 + 窗口续取"，`create_from_sql` 现在**无生产消费者**，正是 B3 要接的原语；本轮不动它。
 - 「取全部不设上限」= 现状即是（结果区的确认浮层 → `FetchDirective::everything()`），**无需改代码**，仅在 `fetch-contract` 相关文档里把分析档这条口径写明。
+
+## 7. 收口四刀（2026-12-23，`59fee38d` → `45cc661f` → `29bb472f` → `d0b51d46`）
+
+四刀都在「面板自己不查库、只摆快照」这一条上收口，落地细节以代码为准：
+
+| 刀 | 提交 | 改了什么 | 净变化 |
+|---|---|---|---|
+| 1 | `59fee38d` | 展开收口到 DuckDB 元数据快照：删 `services/source_kids_jobs.rs`、面板 `request_source_children` / `apply_kids` / `loading_sources`、`Node.source_ref` / `catalog` / `Node::remote` / `attach_children`；`ensure_source_kids_pump` 改名 `ensure_receipt_pump`（只剩导出回执） | +135 / −847 |
+| 2 | `45cc661f` | `NodeKind::Folder` + `folder_nodes()`：schema 下按 `NavFolder::{Tables,Views}` 出组，空组不出行、组默认展开、组 key `\|/tables` `\|/views`、叶子 key 不变；`catalog_object()` 收成一处回查 | +184 / −44 |
+| 3 | `29bb472f` | 行内三栏：`Node.stat`（最右统计 / 列类型）+ 中间格改注释；渲染按导航槽位（`NAV_NAME_MIN_W` / `NAV_NAME_MAX_W` / `NAV_COMMENT_SUBLINE_W`） | +204 / −23 |
+| 4 | `d0b51d46` | 属性窗：去掉退役 `persistent` 判据、补 `ObjectFacts`（注释 / 估算行数 / 列数 / 定义）、清「全局库是另一个文件」等文案债 | +126 / −23 |
+
+验收口径：`cargo check -p rds-app` 干净；`cargo test -p rds-workbench --lib` 348 通过（新增
+`folders_group_tables_and_views_without_empty_groups`、`rows_carry_comment_in_the_middle_and_stats_on_the_right`）。
+已知旁路红灯：`crates/workbench/tests/insight_source_real.rs` 因另一路的 `SqlExecuteOptions.params`
+新增字段未跟进而编译失败（与面板无关，留给该路处理）。

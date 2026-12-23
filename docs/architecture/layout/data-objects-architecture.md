@@ -132,9 +132,9 @@
 
 | 段 | 数据源 | 现状 |
 |---|---|---|
-| 源 | `session::bases()`（只有 `analytics` 底座，常驻不可卸）+ `analysis_attach_sources` 每行一个 `reg:<alias>` | 图标三态；`mounted` 取 `attached_aliases`（实例事实），失败原话取 `mount_state` |
+| 源 | `session::bases()`（只有 `analytics` 底座，常驻不可卸）+ `analysis_attach_sources` 每行一个 `reg:<alias>` | 图标三态；`mounted` 取 `attached_aliases`（实例事实），失败原话取 `mount_state`；展开 = schema → 表/视图 → 列，全取自快照 |
 | 表 | 只有 `memory.rds_tmp`：记录驱动（`result:` / `load:` 两条来自 `analysis_table_sources`） | 分析库的表**不**进这一段 |
-| 文件 | 内置 `project` / `global` + `analysis_file_sources` 各行（`filesrc:<schema>`） | 行 = schema（`memory.<schema>`），下一层直接是表/视图、再下一层列；**只出文件源**，文件型资产 / `cas:<sha>` 快照不进面板（2026-12-23） |
+| 文件 | 内置 `project` / `global` + `analysis_file_sources` 各行（`filesrc:<schema>`） | 行 = schema（`memory.<schema>`），下一层直接是表/视图（**不垫 schema 层**）、再下一层列；**只出文件源**，文件型资产 / `cas:<sha>` 快照不进面板（2026-12-23） |
 | 云 | 一条「后期支持」占位 | 无表 |
 
 ### 5.1 只有两条过滤（已实现）
@@ -154,14 +154,50 @@
   删记录 = `DROP TABLE`；改名联动 `ALTER TABLE … RENAME TO`；
 - 持久档不进表段（它在 `analytics` 节点下），要变资产走面板「归档为表资产」或草稿箱。
 
-### 5.2 `analytics` 展开：schema → 表（2026-12-22 已改真实 schema）
+### 5.2 `analytics` 展开：schema → 表/视图 → 列（2026-12-22 起；2026-12-23 加分组与列）
 
-- 形态是**两层**：`analytics` → schema 容器 → 表（`assemble_analytics_node`）。
-- schema 集合**改为从清单读真值**：`ProjectDatabaseManager::list_analysis_objects` 查 `information_schema.tables`（`table_catalog='analytics'`，排除 `information_schema` / `pg_catalog`），回 `(schema, table)`。
+- 形态是**三层**：`analytics` → schema 容器 → 「表 / 视图」两组 → 表（→ 列）。
+- schema 集合**从清单读真值**：`ProjectDatabaseManager::list_analysis_objects` 查 `information_schema.tables`（`table_catalog='analytics'`，排除 `information_schema` / `pg_catalog`），回 `(schema, table)`。
   - `main`（结果集落库 / 自建）、`rds_archive`（表型资产本体）、`mock` / `mock_<场景名>` 都按各自 schema 出段。
   - `list_analysis_tables`（只剩裸表名、限 `main` + `rds_archive`）保留为**过滤视图**，供概览计数 / 来源选择器这些不关心 schema 的调用方。
 - 身份合并规则不变：同一张表只出一行，资产命中用 `asset:<resource_id>`，其余 `project:`；资产行的 schema 取清单里的真实值，找不到（没开项目 / 表已消失）才退回 `rds_archive` 并在项目开着时标未挂载。
-  - 2026-12-23 起 `persistent:` 这一档退役：落表由用户命名，库里没有 `res_` 前缀可依，未登记的表一律 `project:` + 「项目分析库 · 未登记」。
+  - 2026-12-23 起 `persistent:` 这一档退役：落表由用户命名，库里没有 `res_` 前缀可依，未登记的表一律 `project:` + 「未登记」小标（**行内不再写「项目分析库 · 未登记」占位副标题**）。
+- 组是 `database::model::NavFolder::{Tables, Views}`（与导航栏同一枚举）：空组不出行、组默认展开、组 key = `{父 key}|/tables` / `|/views`，叶子 key 不变。
+
+### 5.2b 展开只读一份 DuckDB 快照（2026-12-23，`59fee38d`）
+
+- `collect()` 里 `engine::duckdb::catalog::objects_by_schema()` 一次读全所有 database（含远端 ATTACH）的
+  `duckdb_tables()/duckdb_views()/duckdb_columns()`，装配只在这个内存快照里做，**没有懒加载、没有按源分派的列举任务、
+  没有回执回填**；
+- 所以 `Node.loaded` 只表示「这个对象在快照里在不在」，展开任何一行都不触发查询——早先的 `source_kids_jobs`
+  与面板 `request_source_children` / `apply_kids` 已整层删除；
+- 代价说明：远端源的目录由这次 `collect` 一次取完（一次 ATTACH 库的元数据往返），点开与否不再产生额外往返；
+  缓存 / 指纹（何时重取）留作后续单独一刀。
+
+### 5.2c 行内三栏口径（2026-12-23，`29bb472f`）
+
+一行三格：**名字（左锚）· 注释/显示名（紧随名字）· 统计或类型（最右）**。
+
+| 行 | 中间格 | 最右格 |
+|---|---|---|
+| catalog / 登记行 | 显示名（人话名，注释型副文本） | `N 个 schema` |
+| schema 行 | 对象注释（DuckDB `COMMENT ON SCHEMA` 目前不支持，实际多为空） | `N 张表`（有视图再带 `· M 个视图`） |
+| 表行 | `duckdb_tables().comment` | `N 行 · M 列`（行数取 `estimated_size`，缺就只报列） |
+| 视图行 | `duckdb_views().comment`（**视图同样显示注释**） | `M 列` |
+| 列行 | `duckdb_columns().comment` | 数据类型 |
+| 文件源行（= schema） | 源显示名 | 其下表 / 视图清点 |
+
+- 取不到就**整格留空**，不写 `0` / `—`（未挂载、未加载的行就是这样）；
+- 宽度预算复用导航栏常量：`ui::NAV_NAME_MIN_W` / `NAV_NAME_MAX_W` / `NAV_COMMENT_SUBLINE_W`——名称是主语，
+  注释可收缩先让位，统计靠弹性空档顶到行右缘；注释斜体弱色，与导航行同形。
+
+### 5.2d 属性窗（右键「属性…」）字段
+
+名称 / 身份键 / 所在段 / 身份小标 / 挂载状态 / SQL 引用名 / 注释 / 估算行数 / 列数 / 定义（视图或表 SQL）/
+行内说明（资产版本、物化表语义）/ 本体文件（`fileview:` 行）/ 列结构（只对 `project:` / `asset:` 行读项目库；
+`result:` / `load:` 的临时表活在**当前会话** `memory.rds_tmp`，项目库连接看不到，列在面板字段层看）。
+这些值来自装配时挂到节点上的 `ObjectFacts`（注释 / `estimated_size` / `column_count` / 定义 SQL），
+窗口渲染期不查库。
 
 ### 5.3 主源与临时表（原型要求）
 
