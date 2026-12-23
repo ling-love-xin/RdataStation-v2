@@ -164,11 +164,11 @@ impl MockPanel {
                     info.temp_table_name
                 ));
                 // 结果归**这张表**（不是面板的一个全局槽）
-                if let Some(id) = self.current {
-                    if let Some(table) = self.table_mut(id) {
-                        table.run = Some(info);
-                        table.error = None;
-                    }
+                if let Some(id) = self.current
+                    && let Some(table) = self.table_mut(id)
+                {
+                    table.run = Some(info);
+                    table.error = None;
                 }
                 self.scenario_source = None;
                 // 单表结果没有跨表关系可言：清掉上一轮的场景关系快照

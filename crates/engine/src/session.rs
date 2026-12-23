@@ -244,10 +244,10 @@ impl SessionRegistry {
         };
         let mut dropped = 0;
         for id in ids {
-            if let Some(session) = inner.by_id.get_mut(&id) {
-                if session.conn.take().is_some() {
-                    dropped += 1;
-                }
+            if let Some(session) = inner.by_id.get_mut(&id)
+                && session.conn.take().is_some()
+            {
+                dropped += 1;
             }
         }
         dropped

@@ -353,7 +353,7 @@ pub fn drop_materialized(handle: &SessionHandle, qualified: &str) -> Result<(), 
     let name = qualified
         .strip_prefix(&format!("{MATERIALIZE_CATALOG}."))
         .unwrap_or(qualified);
-    let owner = crate::duckdb::DuckDBManager::temp_table_manager().owner_of(&name);
+    let owner = crate::duckdb::DuckDBManager::temp_table_manager().owner_of(name);
     let allowed_owner = [
         crate::duckdb::TempTableSource::Insight.default_owner(),
         crate::duckdb::TempTableSource::Query.default_owner(),
@@ -377,10 +377,10 @@ pub fn drop_materialized(handle: &SessionHandle, qualified: &str) -> Result<(), 
             return session
                 .with_connection(|conn| match owner.as_deref() {
                     Some(o) if o == TempTableSource::Load.default_owner() =>
-                        crate::duckdb::temp_table::drop_loaded_temp_table(conn, &name),
+                        crate::duckdb::temp_table::drop_loaded_temp_table(conn, name),
                     Some(o) if o == TempTableSource::Query.default_owner() =>
-                        crate::duckdb::temp_table::drop_query_temp_table(conn, &name),
-                    _ => crate::duckdb::temp_table::drop_analysis_temp_table(conn, &name),
+                        crate::duckdb::temp_table::drop_query_temp_table(conn, name),
+                    _ => crate::duckdb::temp_table::drop_analysis_temp_table(conn, name),
                 }
                 .map_err(|error| error.to_string()))
                 .map_err(invalid);

@@ -51,7 +51,7 @@ impl Render for MockDetailView {
         let tools = self.panel.update(cx, |panel, cx| {
             panel.render_column_tools(id, &tab_key, window, cx)
         });
-        let has_any = self.panel.read(cx).config_for(id).columns.len() > 0;
+        let has_any = !self.panel.read(cx).config_for(id).columns.is_empty();
         let mut columns_block = div().v_flex().gap_2().w_full().child(tools);
         if has_any {
             columns_block = columns_block.child(self.render_fields(window, cx));

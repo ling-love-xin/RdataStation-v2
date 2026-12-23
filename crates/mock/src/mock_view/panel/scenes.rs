@@ -39,10 +39,10 @@ impl MockPanel {
 
     /// 保证「当前表」有效：工作集空着就先建一张空表。
     pub(crate) fn ensure_current_table(&mut self) -> u64 {
-        if let Some(id) = self.current {
-            if self.table(id).is_some() {
-                return id;
-            }
+        if let Some(id) = self.current
+            && self.table(id).is_some()
+        {
+            return id;
         }
         if let Some(first) = self.tables.first().map(|t| t.id) {
             self.current = Some(first);
@@ -96,11 +96,11 @@ impl MockPanel {
         let mut changed = 0;
         for table in &mut self.tables {
             for column in &mut table.config.columns {
-                if let Some(dep) = column.def.dependency.as_mut() {
-                    if dep.ref_table == old {
-                        dep.ref_table = new.to_string();
-                        changed += 1;
-                    }
+                if let Some(dep) = column.def.dependency.as_mut()
+                    && dep.ref_table == old
+                {
+                    dep.ref_table = new.to_string();
+                    changed += 1;
                 }
             }
         }

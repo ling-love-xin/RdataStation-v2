@@ -218,7 +218,7 @@ impl MockPanel {
             // 本场景的表：一行一张 + 移出（只摘引用，表还在工作集里）
             let mut member_block = div().v_flex().gap_1();
             member_block = member_block.child(card_note(
-                &theme,
+                theme,
                 format!("本场景的表（{}）：移出只摘引用，表留在工作集", members.len()),
             ));
             for (tid, name) in &members {
@@ -258,7 +258,7 @@ impl MockPanel {
             // 可加入的表：工作集里还没进来的
             if !candidates.is_empty() {
                 let mut cand_block = div().v_flex().gap_1().child(card_note(
-                    &theme,
+                    theme,
                     format!("工作集里还没放进来的表（{}）", candidates.len()),
                 ));
                 for (tid, name) in &candidates {
@@ -298,7 +298,7 @@ impl MockPanel {
 
             if !gaps.is_empty() {
                 body = body.child(warning_line(
-                    &theme,
+                    theme,
                     format!(
                         "引用缺口：{} 的父表不在这个场景里——生成时这组关系会被跳过（表照样生成）",
                         gaps.join("、")
@@ -439,10 +439,10 @@ impl MockPanel {
                                     },
                                 )),
                         );
-                    if !replace {
-                        if let Some(input) = inputs.get(index).and_then(|input| input.clone()) {
-                            row = row.child(form_line(theme, tr("新表名"), &input));
-                        }
+                    if !replace
+                        && let Some(input) = inputs.get(index).and_then(|input| input.clone())
+                    {
+                        row = row.child(form_line(theme, tr("新表名"), &input));
                     }
                     let toggle_panel = panel.clone();
                     let toggle_flags = land.replace.clone();

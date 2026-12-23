@@ -82,6 +82,8 @@ fn opts() -> SqlExecuteOptions {
         session_id: None,
         fetch_budget: None,
         fetch_resume_at: None,
+        // 探针不带参数：走拼好的文本原样下发那条老路径
+        params: None,
     }
 }
 

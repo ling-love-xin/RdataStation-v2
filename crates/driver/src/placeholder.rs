@@ -138,11 +138,10 @@ fn dollar_quoted_end(sql: &str, start: usize) -> Option<usize> {
     }
     let tag = &sql[start..i + 1]; // 含首尾 `$`
     let body_start = i + 1;
-    match sql[body_start..].find(tag) {
-        Some(offset) => Some(body_start + offset + tag.len()),
-        // 没闭合：按普通字符处理，交给上层报语法错，不在这里吞掉
-        None => None,
-    }
+    // 没闭合：按普通字符处理，交给上层报语法错，不在这里吞掉
+    sql[body_start..]
+        .find(tag)
+        .map(|offset| body_start + offset + tag.len())
 }
 
 /// UTF-8 首字节 → 该字符的字节数（单字节返回 1）

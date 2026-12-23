@@ -254,19 +254,15 @@ impl SourceFormWindow {
         }
 
         // 别名占用：库里别处已有的（排除自己这行）
-        if let Some(root) = self.shared.project_root() {
-            if let Ok(conn) = engine::persistence::analysis_sources::open_in_project(&root) {
-                if let Ok(taken) =
-                    engine::persistence::attach_sources::taken_aliases(&conn, Some(&row.id))
-                {
-                    if taken
-                        .iter()
-                        .any(|name| name.eq_ignore_ascii_case(row.alias.trim()))
-                    {
-                        problems.push(format!("别名 {} 已被占", row.alias.trim()));
-                    }
-                }
-            }
+        if let Some(root) = self.shared.project_root()
+            && let Ok(conn) = engine::persistence::analysis_sources::open_in_project(&root)
+            && let Ok(taken) =
+                engine::persistence::attach_sources::taken_aliases(&conn, Some(&row.id))
+            && taken
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(row.alias.trim()))
+        {
+            problems.push(format!("别名 {} 已被占", row.alias.trim()));
         }
 
         let sql = match engine::duckdb::federation::attachment::AttachSpec::new(

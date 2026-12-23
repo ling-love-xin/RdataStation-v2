@@ -55,6 +55,8 @@ fn opts(session_id: Option<&str>) -> SqlExecuteOptions {
         session_id: session_id.map(str::to_string),
         fetch_budget: None,
         fetch_resume_at: None,
+        // 探针不带参数：走拼好的文本原样下发那条老路径
+        params: None,
     }
 }
 

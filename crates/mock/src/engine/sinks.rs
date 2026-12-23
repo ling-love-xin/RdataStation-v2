@@ -94,7 +94,7 @@ fn file_stem(raw_name: &str, temp_table_name: &str) -> String {
         })
         .collect();
     // Windows 不允许文件名以点或空格结尾
-    let trimmed = cleaned.trim_end_matches(|c| c == '.' || c == ' ');
+    let trimmed = cleaned.trim_end_matches(['.', ' ']);
     if trimmed.is_empty() {
         fallback()
     } else {

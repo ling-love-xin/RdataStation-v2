@@ -66,9 +66,9 @@ impl MockPanel {
             .disabled(running)
             .dropdown_menu(move |menu, _window, _cx| {
                 let mut menu = menu;
-                for locale in LOCALES.iter().cloned() {
+                for locale in LOCALES.iter() {
                     let panel = panel.clone();
-                    let label = locale_label(&locale);
+                    let label = locale_label(locale);
                     let chosen = locale.clone();
                     menu = menu.item(PopupMenuItem::new(label).on_click(
                         move |_, _window, app| {
@@ -311,7 +311,7 @@ impl MockPanel {
         let running = self.is_running();
         let generating = self.is_generating();
         let cancel = self.cancel_requested();
-        let has_run = self.config_for(id).columns.len() > 0
+        let has_run = !self.config_for(id).columns.is_empty()
             && self.table(id).map(|t| t.run.is_some()).unwrap_or(false);
         // 落库 / 草稿箱要写进项目；导出选的是任意路径，不依赖项目
         let sinks_ready = has_run && !self.host.read_only() && self.host.project_root().is_some();

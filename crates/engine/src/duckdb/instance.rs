@@ -1443,10 +1443,10 @@ impl AnalysisInstance {
     ///
     /// 旧名不在册时静默返回（登记表那一份才是按档收批的凭据，实例册只是展示投影）。
     pub fn rename_temp_registration(&self, old_name: &str, new_name: &str) {
-        if let Ok(mut state) = self.state.lock() {
-            if let Some(entry) = state.temps.iter_mut().find(|entry| entry.name == old_name) {
-                entry.name = new_name.to_string();
-            }
+        if let Ok(mut state) = self.state.lock()
+            && let Some(entry) = state.temps.iter_mut().find(|entry| entry.name == old_name)
+        {
+            entry.name = new_name.to_string();
         }
     }
 

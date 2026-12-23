@@ -3841,9 +3841,9 @@ fn an_empty_project_points_at_the_builtin_scenarios(cx: &mut TestAppContext) {
 
     panel.update(cx, |panel, cx| {
         panel.accept_store(
-            Ok(super::panel::StoreReply::Loaded(Box::new(
-                WorksetSnapshot::default(),
-            ))),
+            Ok(super::panel::StoreReply::Loaded(
+                Box::<WorksetSnapshot>::default(),
+            )),
             cx,
         );
 

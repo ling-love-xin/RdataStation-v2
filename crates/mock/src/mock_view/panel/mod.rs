@@ -903,11 +903,11 @@ impl MockPanel {
                 let Ok(value) = parse_seed(&emitter.read(cx).value()) else {
                     return;
                 };
-                if let Some(scene) = panel.scenes.iter_mut().find(|s| s.id == scene_id) {
-                    if scene.seed != value {
-                        scene.seed = value;
-                        cx.notify();
-                    }
+                if let Some(scene) = panel.scenes.iter_mut().find(|s| s.id == scene_id)
+                    && scene.seed != value
+                {
+                    scene.seed = value;
+                    cx.notify();
                 }
             });
             self.scene_seed_subs.push(sub);

@@ -14,7 +14,6 @@
 use gpui_kit::component::Root;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div,
@@ -48,7 +47,7 @@ impl Render for Harness {
 }
 
 fn open(cx: &mut TestAppContext) -> (&mut VisualTestContext, Entity<Harness>) {
-    open_view(cx, |cx| Harness::new(cx))
+    open_view(cx, Harness::new)
 }
 
 /// 把一个 view 挂到挂到 `Root` 上、画两帧（`window.refresh()`：gpui-fast 0.1.17 起
@@ -95,7 +94,7 @@ fn section(cx: &mut VisualTestContext, group: Group) -> (f32, f32) {
 fn expanded_section_takes_the_rest_and_collapsed_ones_sink_to_bottom(_cx: &mut TestAppContext) {
     let (cx, _harness) = open(_cx);
 
-    let (host_top, host_bottom) = bounds(cx, "sections-harness").expect("harness 有高度");
+    let (host_top, _host_bottom) = bounds(cx, "sections-harness").expect("harness 有高度");
 
     let (source_top, source_bottom) = section(cx, Group::Source);
     let (table_top, table_bottom) = section(cx, Group::Table);

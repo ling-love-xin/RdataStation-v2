@@ -344,9 +344,9 @@ async fn execute_writing_with(
 }
 
 /// 参数盒 → `ToSql` 引用数组（`tokio_postgres` 的调用签名要 `&[&dyn ToSql]`）
-fn pg_param_refs<'a>(
-    boxes: &'a [Box<dyn tokio_postgres::types::ToSql + Sync + Send>],
-) -> Vec<&'a (dyn tokio_postgres::types::ToSql + Sync)> {
+fn pg_param_refs(
+    boxes: &[Box<dyn tokio_postgres::types::ToSql + Sync + Send>],
+) -> Vec<&(dyn tokio_postgres::types::ToSql + Sync)> {
     boxes
         .iter()
         .map(|p| p.as_ref() as &(dyn tokio_postgres::types::ToSql + Sync))

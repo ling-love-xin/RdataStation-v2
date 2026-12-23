@@ -314,10 +314,8 @@ impl DuckDBManager {
     /// 返回 `false` 表示旧名未登记或新名已被占用——调用方不应再执行 DDL。
     pub fn rename_temp_table(old_name: &str, new_name: &str) -> bool {
         let renamed = Self::global_temp_table_manager().rename(old_name, new_name);
-        if renamed {
-            if let Some(instance) = crate::duckdb::instance::current() {
-                instance.rename_temp_registration(old_name, new_name);
-            }
+        if renamed && let Some(instance) = crate::duckdb::instance::current() {
+            instance.rename_temp_registration(old_name, new_name);
         }
         renamed
     }
