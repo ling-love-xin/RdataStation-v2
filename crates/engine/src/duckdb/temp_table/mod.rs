@@ -6,12 +6,14 @@
 
 pub mod analysis;
 pub mod promote;
+pub mod requires;
 pub mod temp_schema;
 pub mod temp_table;
 pub mod types;
 
 pub use analysis::*;
 pub use promote::*;
+pub use requires::*;
 pub use temp_schema::*;
 pub use temp_table::*;
 pub use types::*;

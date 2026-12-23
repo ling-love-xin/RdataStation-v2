@@ -88,6 +88,18 @@ pub fn open_object_props(
     if let Some(sql) = facts.definition_sql.clone() {
         rows.push(("定义".to_string(), sql));
     }
+    // 配方依赖（表段临时表独有）：重载要靠它把源挂回去，用户也得知道这张表"还欠谁"
+    if !facts.requires.is_empty() {
+        rows.push((
+            "配方依赖".to_string(),
+            facts
+                .requires
+                .iter()
+                .map(|dep| dep.to_string())
+                .collect::<Vec<_>>()
+                .join("、"),
+        ));
+    }
 
     // 列结构：只读「项目分析库里的表」（`analytics.main` / `rds_archive` 的资产本体）。
     //

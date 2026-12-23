@@ -221,6 +221,33 @@ pub fn attached_aliases() -> Vec<String> {
     .unwrap_or_default()
 }
 
+/// `rds_tmp` 里此刻存在的临时表名（裸名，排序）。
+///
+/// 用途只有一个：给配方依赖提取（[`crate::duckdb::temp_table::requires::extract`]）当「已知表名表」。
+/// 判据取库本身——`memory` catalog 下 `rds_tmp` 与 `main` 两个 schema（临时表可能落在任一），
+/// 与 [`crate::duckdb::temp_table::TempTableManager::list_by_source`] 同一口径，但不按前缀筛
+/// （用户命名的表没有前缀）。
+///
+/// 没有实例 = 空（不伪造）；读失败也返回空，调用方只把它当"认不出来的名字不算依赖"。
+pub fn temp_table_names() -> Vec<String> {
+    with_instance_connection(|conn| {
+        let mut statement = conn
+            .prepare(
+                "SELECT table_name FROM duckdb_tables()
+                 WHERE database_name = 'memory'
+                   AND schema_name IN ('main', 'rds_tmp')
+                   AND internal = false
+                 ORDER BY table_name",
+            )
+            .map_err(|error| format!("列不出临时表：{error}"))?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| format!("列不出临时表：{error}"))?;
+        Ok(rows.filter_map(Result::ok).collect())
+    })
+    .unwrap_or_default()
+}
+
 /// 对象种类：表 / 视图（面板图标与 small 标据此分）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CatalogObjectKind {

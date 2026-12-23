@@ -189,8 +189,21 @@ fn land_temporary(
     }
     let conn = analysis_table_sources::open_in_project(&project)
         .map_err(|error| format!("打开项目库失败：{error}"))?;
-    let row = TableSourceRow::new(name, comment, ask.kind, &ask.formula);
+    let mut row = TableSourceRow::new(name, comment, ask.kind, &ask.formula);
+    row.requires_json = requires_for_sql(&ask.formula);
     analysis_table_sources::upsert(&conn, &row).map_err(|error| format!("写表源记录失败：{error}"))
+}
+
+/// 配方依赖清单（`requires_json`）：这句话用到哪些挂着的源 / 哪张别的临时表。
+///
+/// 判定只认 DuckDB 事实（此刻挂上的 catalog、`rds_tmp` 里此刻存在的表），不做 SQL 解析；
+/// 提取规则见 `engine::duckdb::temp_table::requires`。落表这一刻算一次就冻住——
+/// 配方冻结（保存后只有表名能改），依赖跟着配方走。
+fn requires_for_sql(sql: &str) -> String {
+    use engine::duckdb::temp_table::requires;
+    let aliases = engine::duckdb::catalog::attached_aliases();
+    let temps = engine::duckdb::catalog::temp_table_names();
+    requires::render(&requires::extract(sql, &aliases, &temps))
 }
 
 /// 持久档：先保证临时表在（同一个名字），一次 CTAS 写进项目分析库，再收掉临时表。

@@ -438,6 +438,32 @@ pub fn drop_temp_source(shared: &Shared, name: &str, cx: &mut App) {
     }
 }
 
+/// 哪些表源的配方依赖这张临时表（改名 / 删除前的**通知**，不阻断）。
+///
+/// 只看 `kind = temp` 的依赖：别名与表名可能撞字面，catalog 依赖跟这张表的改名无关。
+/// 读项目库失败 = 没有影响面可报（不拦用户的操作，只是少一句提示）。
+pub fn temp_dependents(shared: &Shared, name: &str) -> Vec<String> {
+    let Some(project) = shared.project_root() else {
+        return Vec::new();
+    };
+    let rows: Vec<(String, String)> =
+        engine::persistence::analysis_table_sources::list_in_project(&project)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| (row.table_name, row.requires_json))
+            .collect();
+    engine::duckdb::temp_table::requires::temp_dependents(&rows, name)
+}
+
+/// 「影响 N 处」的一句话：先说后果，再点名依赖者（用户据此决定要不要继续）。
+pub fn impact_line(consequence: &str, dependents: &[String]) -> String {
+    format!(
+        "{consequence}。有 {} 张表把它当原料：{}",
+        dependents.len(),
+        dependents.join("、")
+    )
+}
+
 /// 清空一张表层临时表：只删行、保留表与登记（不清空持久表）。
 pub fn truncate_temp_source(shared: &Shared, name: &str, cx: &mut App) {
     let outcome = engine::duckdb::instance::current()
@@ -531,6 +557,9 @@ pub fn open_rename_temp_dialog(
 
     let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("新表名"));
     name_input.update(cx, |state, cx| state.set_value(current.to_string(), window, cx));
+    // 影响面在**开窗这一刻**算好（事件路径允许读库）：改名不改写别人的配方，
+    // 只把「谁依赖它」说清楚，让用户自己决定改不改那些配方。
+    let dependents = temp_dependents(shared, current);
 
     let shared_owned = shared.clone();
     let current_owned = current.to_string();
@@ -590,6 +619,12 @@ pub fn open_rename_temp_dialog(
                             .child("只改表名；表结构、数据与归属不变。名字会折成 ASCII 标识符，底座 / 系统 catalog 名不可用。"),
                     )
                     .child(Input::new(&name_input))
+                    .when(!dependents.is_empty(), |el| {
+                        el.child(div().text_xs().text_color(muted).child(impact_line(
+                            "改名不改写依赖它的配方；重载前请改好那些配方里的表名",
+                            &dependents,
+                        )))
+                    })
                     .when_some(error, |el, reason| {
                         el.child(
                             div()

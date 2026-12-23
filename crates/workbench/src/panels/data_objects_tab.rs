@@ -658,15 +658,28 @@ impl DataObjectsTab {
                         let s = s.clone();
                         let tname = tname.clone();
                         let display = display.clone();
+                        // 影响面在点开的这一刻算（事件路径允许读库）：只通知，不阻断
+                        let dependents =
+                            crate::components::data_objects_load::temp_dependents(&s, &tname);
                         window.open_alert_dialog(cx, move |alert, _w, _cx| {
                             let s = s.clone();
                             let tname = tname.clone();
+                            let mut description = format!(
+                                "将从分析实例删除临时表 `{display}` 并同步摘掉登记。这是会话级产物，删除后不可恢复。"
+                            );
+                            if !dependents.is_empty() {
+                                description.push_str(&format!(
+                                    "\n\n{}",
+                                    crate::components::data_objects_load::impact_line(
+                                        "删除后这些表重载会失败",
+                                        &dependents
+                                    )
+                                ));
+                            }
                             alert
                                 .confirm()
                                 .title(tr("删除临时表"))
-                                .description(format!(
-                                    "将从分析实例删除临时表 `{display}` 并同步摘掉登记。这是会话级产物，删除后不可恢复。确定继续？"
-                                ))
+                                .description(description)
                                 .on_ok(move |_w, _cx, cx| {
                                     crate::components::data_objects_load::drop_temp_source(
                                         &s, &tname, cx,

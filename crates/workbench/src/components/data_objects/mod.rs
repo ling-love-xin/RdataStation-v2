@@ -126,6 +126,8 @@ pub struct ObjectFacts {
     pub column_count: Option<i64>,
     /// 视图 / 表的定义 SQL（`duckdb_views().sql` 等）
     pub definition_sql: Option<String>,
+    /// 表源码方的依赖清单（只有表段临时表有；来自 `analysis_table_sources.requires_json`）
+    pub requires: Vec<engine::duckdb::temp_table::requires::RecipeDep>,
 }
 
 impl ObjectFacts {
@@ -142,6 +144,7 @@ impl ObjectFacts {
                 .sql
                 .clone()
                 .filter(|sql| !sql.trim().is_empty()),
+            requires: Vec::new(),
         }
     }
 }
@@ -877,7 +880,14 @@ fn assemble_node(object: Object, collected: &Collected) -> Node {
             &[name.as_str()],
         );
         let stat = meta.map(relation_stat).unwrap_or_default();
-        let facts = meta.map(ObjectFacts::of).unwrap_or_default();
+        let mut facts = meta.map(ObjectFacts::of).unwrap_or_default();
+        // 配方依赖（重载前按它把源挂回去 / 改名删除前反查）：只有表段能从登记行拿到
+        facts.requires = collected
+            .table_sources
+            .iter()
+            .find(|row| row.table_name == name)
+            .map(|row| engine::duckdb::temp_table::requires::parse(&row.requires_json))
+            .unwrap_or_default();
         return Node::leaf(object, kind, columns)
             .with_stat(stat)
             .with_facts(facts);
