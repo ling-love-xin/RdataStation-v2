@@ -444,6 +444,25 @@ mod tests {
         row
     }
 
+    /// 列在就删、不在就跳过（SQLite 没有 `DROP COLUMN IF EXISTS`）
+    ///
+    /// 只给「重放迁移」那条用例用：它要把库退回到 047 之前的形状，
+    /// 而 SQLite 删错列会直接报错，所以先查 `PRAGMA table_info`。
+    fn drop_column_if_present(c: &Connection, table: &str, column: &str) {
+        let present = c
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .and_then(|mut stmt| {
+                let names = stmt
+                    .query_map([], |row| row.get::<_, String>(1))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(names.iter().any(|name| name == column))
+            })
+            .unwrap_or(false);
+        if present {
+            let _ = c.execute(&format!("ALTER TABLE {table} DROP COLUMN {column}"), []);
+        }
+    }
+
     /// 迁移 047 自己得把表建出来，且能从旧表回填（可判定的搬过来，判不出的留在旧表）。
     #[test]
     fn migration_047_creates_table_and_backfills() {
@@ -503,13 +522,30 @@ mod tests {
         c.execute("DELETE FROM analysis_attach_sources", []).unwrap();
         c.execute_batch("DELETE FROM schema_version WHERE version >= 47")
             .unwrap();
-        let _ = c.execute("ALTER TABLE analysis_file_sources DROP COLUMN enabled", []);
         // 051 加的那一列同理：带索引的列要先删索引再删列（SQLite 不允许删被索引的列）。
         let _ = c.execute("DROP INDEX IF EXISTS idx_connections_analysis_alias", []);
-        let _ = c.execute("ALTER TABLE connections DROP COLUMN analysis_alias", []);
         // 053 加的 `conn_id` 也一样，否则重放 053 会撞"列已存在"。
         let _ = c.execute("DROP INDEX IF EXISTS idx_analysis_attach_sources_conn", []);
-        let _ = c.execute("ALTER TABLE analysis_attach_sources DROP COLUMN conn_id", []);
+        // 重放前把「>=47 的迁移加在**既有表**上的列」全部退回原状：
+        // SQLite 没有 `DROP COLUMN IF EXISTS`，所以先查 `table_info` 再删。
+        // ⚠️ 以后再加「ALTER TABLE 既有表 ADD COLUMN」的迁移，必须同时补进这张清单，
+        // 否则这里重放到那一条就会撞「列已存在」。
+        for (table, column) in [
+            ("analysis_file_sources", "enabled"),
+            ("connections", "analysis_alias"),
+            ("analysis_attach_sources", "conn_id"),
+            ("insight_snapshots", "source_rows"),
+            ("insight_snapshots", "sampled_rows"),
+            ("insight_snapshots", "sample_bytes"),
+            ("insight_snapshots", "sample_mode"),
+            ("insight_snapshots", "sample_seed"),
+            ("insight_snapshots", "sample_truncated"),
+            ("mock_scenes", "comment"),
+            ("mock_tables", "comment"),
+            ("mock_table_columns", "comment"),
+        ] {
+            drop_column_if_present(&c, table, column);
+        }
         crate::migration::MigrationManager::new()
             .migrate(&dir.join("project.db"), MigrationType::ProjectMeta)
             .expect("重放迁移应成功");
