@@ -1660,13 +1660,17 @@ impl SqlService {
     }
 
     /// 提交事务（返回提交后的状态：已不在事务里）
+    ///
+    /// 归属键同样要过 [`tx_owner_key`]：`begin_transaction` 把它记在 `c:<连接 id>` 下，
+    /// 拿裸连接 id 去提就会报「这个会话上没有活动事务」。
     pub async fn commit_transaction(
         &self,
         conn_id: Option<String>,
     ) -> Result<TransactionStatusResult, CoreError> {
         let conn_key = self.conn_key_for(&conn_id).await?;
-        self.manager.commit_transaction(&conn_key).await?;
-        Ok(self.transaction_status(&conn_key).await)
+        let owner_key = crate::connection_manager::tx_owner_key(&conn_key, None);
+        self.manager.commit_transaction(&owner_key).await?;
+        Ok(self.transaction_status_on(&conn_key, &owner_key).await)
     }
 
     /// 提交**会话事务**（K11c，`s:<会话>`）
@@ -1682,13 +1686,16 @@ impl SqlService {
     }
 
     /// 回滚事务（返回回滚后的状态：已不在事务里）
+    ///
+    /// 归属键同 [`Self::commit_transaction`]：裸连接 id 找不到 `c:<连接 id>` 名下的事务。
     pub async fn rollback_transaction(
         &self,
         conn_id: Option<String>,
     ) -> Result<TransactionStatusResult, CoreError> {
         let conn_key = self.conn_key_for(&conn_id).await?;
-        self.manager.rollback_transaction(&conn_key).await?;
-        Ok(self.transaction_status(&conn_key).await)
+        let owner_key = crate::connection_manager::tx_owner_key(&conn_key, None);
+        self.manager.rollback_transaction(&owner_key).await?;
+        Ok(self.transaction_status_on(&conn_key, &owner_key).await)
     }
 
     /// 回滚**会话事务**（K11c，`s:<会话>`）
@@ -1743,8 +1750,13 @@ impl SqlService {
     }
 
     /// 把一个连接的事务状态拼成结果（时间戳由“已开多久”倒推，界面要的是真实值）
+    ///
+    /// 归属键必须过 [`tx_owner_key`]：`transactions` 是按归属键记账的（K11c 起连接事务记在
+    /// `c:<连接 id>` 下）。直接拿裸连接 id 去查永远是「没有事务」——`begin_transaction`
+    /// 明明开成了，返回的状态却报未开启。
     async fn transaction_status(&self, conn_key: &str) -> TransactionStatusResult {
-        self.transaction_status_on(conn_key, conn_key).await
+        let owner_key = crate::connection_manager::tx_owner_key(conn_key, None);
+        self.transaction_status_on(conn_key, &owner_key).await
     }
 
     /// 同上，但把「报出去的连接 id」与「查哪把归属键」分开（K11c）
