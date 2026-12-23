@@ -84,7 +84,7 @@ RdataStation 想补的正是这一段：**取数、分析、留证，在同一�
 
 ## 现在是什么状态
 
-**beta（0.2.18）**，Windows 上有真机验证。已跑通的模块都有真机截图；未接通的（如 M9 插件）就不放图。
+**beta（0.2.21）**，Windows 上有真机验证。已跑通的模块都有真机截图；未接通的（如 M9 插件）就不放图。
 
 ![数据库导航](../../assets/screenshots/RDS-beta-0.2.18/数据库导航栏.png)
 
@@ -95,5 +95,7 @@ RdataStation 想补的正是这一段：**取数、分析、留证，在同一�
 ## 想看得更深
 
 - 完整能力与技术细节：[`README.md`](../../README.md)
+- 业务场景库（12 大支柱 107 例，连补编与端到端共 168 个场景）：[`业务场景库.md`](业务场景库.md)
+- 业务问题 ↔ 能力映射（0–17 共 18 节，含文档与代码偏差清单）：[`业务问题-能力映射.md`](业务问题-能力映射.md)
 - 模块架构与设计决策：[`docs/architecture/`](../architecture/)
 - 设计原型（可离线打开、可点着切状态）：[`docs/architecture/analytics_resource/`](../architecture/analytics_resource/)

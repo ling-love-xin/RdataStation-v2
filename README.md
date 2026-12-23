@@ -14,7 +14,7 @@
 *取数立本，分析明道；数不虚取，析不妄断。*
 
 [![Rust](https://img.shields.io/badge/Rust-edition%202024-000000?logo=rust&logoColor=white)](https://www.rust-lang.org)
-[![GPUI-kit](https://img.shields.io/badge/GPUI--kit-0.12.0-4B8BBE)](https://gpui-kit.com)
+[![GPUI-kit](https://img.shields.io/badge/GPUI--kit-0.13.0-4B8BBE)](https://gpui-kit.com)
 [![DuckDB](https://img.shields.io/badge/DuckDB-2.0.1-FFF000)](https://duckdb.org)
 [![SQLite](https://img.shields.io/badge/SQLite-rusqlite-003B57?logo=sqlite&logoColor=white)](https://sqlite.org)
 [![Crates](https://img.shields.io/badge/workspace-35%20crates-6E4AFF)](#架构)
@@ -86,6 +86,8 @@ RdataStation v2 是用 **Rust + GPUI-kit** 重构的桌面数据库工作台：�
 ## 业务
 
 > 业务视角：RdataStation 服务谁、解决哪段工作流、业务模块如何组织、近期业务往哪个方向走。能力与技术细节见 [十个亮点](#十个亮点) 与 [架构](#架构)。
+>
+> 业务向单页（可直接给非技术同事看）：[`docs/business/README.md`](docs/business/README.md) · 场景库与问题映射：[`docs/business/业务场景库.md`](docs/business/业务场景库.md) · [`docs/business/业务问题-能力映射.md`](docs/business/业务问题-能力映射.md)
 
 ### 业务定位
 
@@ -150,10 +152,14 @@ RdataStation v2 是用 **Rust + GPUI-kit** 重构的桌面数据库工作台：�
 
 ### 近期业务迭代
 
-> 0.2.7 → 0.2.18 之间 `main` 合入的迭代，按业务域提炼（逐版条目见 [`docs/release/notes/`](docs/release/notes/)）：
+> 0.2.7 → 0.2.21 之间 `main` 合入的迭代，按业务域提炼（逐版条目见 [`docs/release/notes/`](docs/release/notes/)）：
 
 | 业务域 | 本轮迭代 | 业务意义 |
 | --- | --- | --- |
+| **加源与凭据** | 「加源」默认页换成「登记表 / 凭据」两页签（行内改别名 / 接入类型 / AS 前原文 / AS 后选项 / 归属凭据，挂载卸载停用删除都在行上；6 步向导降为文件源入口）· 凭据走独立小窗，13 类密钥按类型只出必填键，云类先写 `SCOPE` 才可保存 · 口令只留一处密文，不往分析库写持久 secret（启动即 `allow_persistent_secrets = false`，用时临时 secret）· ATTACH 权重定死（AS 后 > AS 前 > SECRET > 默认）· 迁移 053 给登记行加 `conn_id`，连接信息表与登记表两处同改 · 旧 `analysis_sources` 物理退役 | 「挂什么」与「拿什么挂」分开答；口令不进分析库，关掉引擎即随内存消失 |
+| **数据对象面板** | 源段改**登记表逐行**，连接展开成「数据库 → schema → 表 / 视图」（对齐导航 NavFolder）· 表段收窄到 `rds_tmp`、文件段只剩文件源 · 展开收口到 DuckDB 元数据快照（删懒加载与后台任务队列）· 表层改记录驱动（重新加载 / 改名 / 删除带三态）+ 迁移 057 · 配方依赖与「改动前通知依赖方」 | 面板不再各段一套口径：看得见的对象与登记表一一对应，删改前先看到影响面 |
+| **Mock 造数** | 按「工作集 / 场景 / 表」三层重写，右栏改三段分组容器（段头常驻 / 段体自滚 / 全收起沉底）· 设计态持久化（迁移 055 / 056：表 / 列 / 场景注释贯通设计态与界面，落库写 `COMMENT ON`）· 落库 schema 化，删「追加到既有表」与跨库直写 | 造数从「一次性配置」变成可存、可复现、可注释的设计态 |
+| **编辑器与取数** | 参数绑定 K8a / K8b（四驱动 + 占位符方言翻译，写回值不进 SQL 文本）· 事务内语句可取消（K8c）· 写回标识符按方言引用（K8d）· 会话身份 K11a / K11b-1 / K11c（一个编辑器会话一条物理连接）· 取数预算与分段续取（超阈值停下问「继续 / 就到这里 / 取消」）· 结果集 20 份上限且一份都不删（对齐 DBeaver）· 惰性切档 + Arrow 直灌 | 写回不再靠拼字符串；大结果集不会一次拉爆内存 |
 | **分析内核与联邦（M2 / M8）** | 内核收成三档（源库直连 / 本地加速 / 联邦共用一个开会话出口）→ 引擎收成「一个分析实例 + 每编辑器一条会话」→ 会话收成「一条源一行、一会话一 owner」→ 执行通道四块接线（加速 / 联邦接内核、owner 归文档、可用性快照、失败不回落）；DuckDB 升到 2.0.1（`storage version 69`，明确不做 1.5 兼容） | 跨库对账从「开两个客户端来回切」变成一条 SQL；`tmp_q_ JOIN 源表` 从能力缺失变成会话边界问题 |
 | **结果集（结果面板）** | 所有权收口成一份 typed `Rows`（编辑另起 overlay，`None` = 真 NULL）· 落表模式（>96 MiB 落本地 DuckDB，Rust 侧只留 500 行窗口）· 导出与渲染解耦 + 类型保真（五个文本编码器流式写盘、DuckDB 档走 `COPY` 并按驱动声明加 `CAST`）· 网格按真值收口（行高 20 / 表头 28·50、矩形选区、数组列三级展开、31 条键位） | 百万行 × 20 列可看、可改、可导出；**导出不再先物化整份文本矩阵**，DECIMAL / 时间 / BLOB 不在导出时变样 |
 | **编辑器** | 拆成 `editor/{model,services,ui,runtime}` 四个 crate 并整删旧 crate（接缝扩到 11 条方法）· 补模式轴与方言轴（模式持久化、方言 18 项、转译「先预览再确认」）· 书签整套回归（落盘 + 行锚找回 + 编辑后行号校正）· 语言档案 38 档 + 不可见字符三档开关 · 解释计划面板 + 函数手册弹层 | 「改过就关不掉」的死结解开；18 种方言切换不靠记忆；书签换个环境仍能找回原行 |
@@ -414,7 +420,7 @@ RdataStation-v2/
 
 | 里程碑 | 状态 | 说明 |
 | --- | --- | --- |
-| **beta 0.2.21**（`RDS-beta-0.2.21`） | 🚧 待发布 | 2026-12-20，工作区版本 `0.2.21`，相对 0.2.20 **28 个提交**；**「加源」收敛成「登记表 + 凭据表」两页签**（行内改别名 / 接入类型 / AS 前原文 / AS 后选项 / 归属凭据，挂载卸载停用删除都在行上；6 步向导降为文件源入口）· **凭据统一一张表**（13 类密钥按类型出必填键，口令只有一处密文，云类必填 `SCOPE`；不落 DuckDB 持久 secret，用时 `CREATE OR REPLACE TEMPORARY SECRET`，`allow_persistent_secrets=false` 兜底）· **云凭据不引用计数**（会话内常驻按 `SCOPE` 命中，加一条 S3 凭据文件源即可读 `s3://`）· ATTACH 权重定死（AS 后 > AS 前 > SECRET > 默认，`TYPE`/`SECRET` 不重复存）· 连接信息表加「加速档」标识，内置连接与手工加源同一套规则 · **`analysis_sources` 旧表与 `mount_kind` 物理退役**（052 改名 + 旧密文搬完自删）· 文件源补 `enabled`、云根缺凭据指名协议 · 全量验证：`cargo check --workspace --all-targets` 通过，`rds-store` 247 / `rds-engine` 532 / `rds-workbench --lib` 354 / `rds-app` 111 全绿 |
+| **beta 0.2.21**（`RDS-beta-0.2.21`） | 🚧 待发布 | 2026-12-23，工作区版本 `0.2.21`，相对 0.2.20 **284 个提交（257 非 merge）**；三条主线：**「加源」收成「一行 = 一条 ATTACH 原文、一份凭据 = 一条临时 secret」**（登记表 / 凭据两页签取代六步向导，行内改别名 / 接入类型 / AS 前原文 / AS 后选项 / 归属凭据，挂载卸载停用删除都在行上；凭据 13 类密钥一张表、口令只有一处密文、云凭据按 `SCOPE` 命中且不计数；ATTACH 权重定死 AS 后 > AS 前 > SECRET > 默认；`analysis_sources` 与 `mount_kind` 物理退役）· **数据对象面板换成登记表驱动的四层源树**（源段逐行展开「库 → schema → 表 / 视图」，展开收口到 DuckDB 元数据快照 + 指纹泵两拍确认；表层收窄到 `rds_tmp` 且改记录驱动、迁移 057 落表源登记与 CRUD；配方依赖在改名 / 删除前给影响面）· **Mock 造数按「工作集 / 场景 / 表」三层重写并落设计态持久化**（迁移 055 / 056 落 6 表 + 运行日志 + 注释，右栏三段分组容器，落库 schema 化）。另有 **K8a–K8d 参数绑定 / 事务内取消 / 方言引用**、**K11 事务域按编辑器会话隔离**、**K10d 分析通道窗口续取且产物不落表**、取数预算与分段续取（超阈值三出口）、结果集 20 份上限 + 惰性切档 + Arrow 直灌、能力扩展独立窗口。全量验证：`cargo clippy --workspace --all-targets -D warnings` **0 error / 0 warning**，`cargo test --workspace --no-fail-fast` **331 个 test result 块 / 6744 passed / 0 failed / 42 ignored** |
 | **beta 0.2.20**（`RDS-beta-0.2.20`） | ✅ 已发布 | 2026-12-17，工作区版本 `0.2.20`，相对 0.2.19 **141 个提交**；**渲染内核升到 gpui-kit 0.13.0**（vendor 换官方源码 + 27 个私有补丁三方合并后缩到 23 个，`App::open_window` 异步化实测 13 个文件，高亮内核换成上游重写版且 `SyntaxHighlighter` 9 个方法零 breaking；传递升级 gpui-fast 0.1.22 / gpui-pre 0.3.16 / taffy 0.16.1）· **分析引擎以项目为根、全局分析库退役**（根库 `<项目>/.RSmeta/analytics.duckdb` + `ATTACH ':memory:' AS memory`，四条事实钉成探针；全局管理器只剩 SQLite 池，全局写守卫删除）· **表资产改 Parquet + 内容寻址**（`storage` 列区分 `table`/`parquet`，CAS 去重 + mark-sweep 回收，`cas:` 前缀登记）· **扩展体系三层收口**（能力层 / 项目策略层 / 源层；建连加载改真比对指纹，补「界面说拦、代码不拦」的洞；挂源被拦弹「启用并继续」；安装 / 重装入口 + 状态栏 chip）· `.duckdb` 与 SQLite 文件源进联邦并可当主源 · 工具栏「画法」三态 + 含弹层入口的组不许选下拉 · 三处 Sheet 改模态 Dialog · 草稿箱批量替换两阶段 / 跨目录复制保留原名 / 剪贴板 `CF_HDROP` 双向 · 修 Linux CI 长期红灯（6 处跨平台断言）· `cargo clippy --workspace --all-targets -D warnings` **0 error / 0 warning**，全量测试 **324 个 test result 块 / 6532 passed / 0 failed / 44 ignored** |
 | **beta 0.2.19**（`RDS-beta-0.2.19`） | ✅ 已发布 | 2026-12-09，工作区版本 `0.2.19`，相对 0.2.18 **136 个提交**；**连接对话框换成「左树 + 就地校验」**（编辑态四页三子节点：网络通道 / 驱动属性 / 会话初始化，保存前直接跳到缺字段那页并在树上标出，编辑态 UNCHANGED 指纹不落盘，保存后询问是否重连，全量 i18n）· **项目目录与元数据收敛到 `ProjectPaths` 单一事实源**（`project.json` schema 2、目录布局 dry-run 自检、目录字面量进 `ui_guard` 守门；旧布局迁移链整体删除，0.2.18 之前的项目目录不兼容）· **执行通道失败路径全部给真因**（联邦挂源两阶段并在源上写明哪些参数没生效、执行期报错点明是哪个源没挂上、写源库被拒翻译成「只读挂载」）· 导航 catalog 映射对齐 DBeaver（一文件一库，ATTACH 库作同级 catalog）+ 连接行右键「SQL 编辑器 ▸」· 工具栏除模式控件外 24 项 / 9 段全部进自定义目录，两处抽屉改浮层 · `cargo clippy --workspace --all-targets -- -D warnings` **12 处清零、0 error / 0 warning**，全量测试 **336 个 test result 块 / 6455 passed / 43 ignored** |
 | **beta 0.2.18**（`RDS-beta-0.2.18`） | ✅ 已发布 | 2026-12-04，工作区版本 `0.2.18`，相对 0.2.17 **97 个提交**；**列血缘成画板**（单画布卡片 + 卡片内字段行 + 字段旁拉起悬浮链条树，`WITH` 里的 CTE 画成独立节点并继续穿透到基表；表级实线 / 字段级虚线只在选中字段时出现；作用域可选选区 / 全文 / 单条语句；血缘独立成可拖动窗口）· **书签整套回归**（落盘 + 打开按行锚找回 + 编辑后行号自动校正，gutter 从 8px 小圆点改整行竖条）· 语言档案扩到 **38 档** + 不可见字符逐档开关 · 解释计划面板（逻辑算子缩进树可一键复制 Mermaid）+ 函数手册弹层 · 执行通道四块接线（加速 / 联邦接引擎内核、owner 归文档、可用性快照、失败不回落）· 连接侧 `network_refs` 有序引用链从数据层打通到界面 · `cargo clippy --workspace --all-targets` 存量风格告警 **1366 → 0**（0 error） |
