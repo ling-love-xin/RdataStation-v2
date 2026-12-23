@@ -1,4 +1,4 @@
-# 数据对象面板：源层带列 + 表源登记（开发计划）
+﻿# 数据对象面板：源层带列 + 表源登记（开发计划）
 
 > 2026-12-23。口径来源：与用户逐条对齐的三轮讨论 + 本机实证（探针已跑完并删除）。
 > 本文只是**开发计划**，代码尚未改动。刀序即提交序，一刀一 commit。
@@ -174,7 +174,9 @@ CREATE TABLE IF NOT EXISTS analysis_table_sources (
 );
 ```
 
-`requires_json` 元素两种：`{"kind":"catalog","catalog":"mysql_src","schema":"shop","table":"orders"}` / `{"kind":"memory","table":"rds_tmp_x"}`。
+`requires_json` 实际落地的元素只有两种（以 `crates/engine/src/duckdb/temp_table/requires.rs` 为准，
+`{"kind":"catalog","catalog":"mysql_src"}` / `{"kind":"temp","table":"orders_clean"}`）：早期草案里的
+`schema` / `table` 粒度与 `memory` 这个名字都没落地——重挂只要知道**别名**，`rds_tmp` 就是内存库自己。
 
 顺手补文档债：`docs/architecture/layout/data-objects-architecture.md` §9 迁移索引只列到 `052`，补 `053`–`057`。
 
@@ -286,9 +288,18 @@ B4 落地时表层只读 `analysis_table_sources` 而**没有任何写入入口*
 | 面板 `analytics` 节点的 `persistent:` 身份与前缀备注 | 「结果集落库 · 可删除释放空间」 | 一律 `project:` + 「未登记」小标（行内中间格只放对象注释，2026-12-23 晚些起） |
 | `workbench/tests/persist_result_table.rs` | 前缀命名 / 落库契约 | 随被删函数一起删 |
 
-**仍未做**：`requires_json` 记依赖（`{"channel":"accelerated|federated","primary":"<别名>"}`），
-重载前先把这些装回会话——否则联邦档配方在冷启动后重载可能因源没挂上失败（会如实进三态，不静默）。
-057 有列，实际只写 `'[]'`。
+**已完成（2026-12-23）**：`requires_json` 记依赖 + 重载前挂回。
+早期设想的 `{"channel":"accelerated|federated","primary":"<别名>"}` 没采用（通道是编辑器的事，
+表源只关心「点到了谁」）：
+
+- `bbc3d1ca`：`engine::duckdb::temp_table::requires`（`RecipeDep::{Catalog,Temp}`、`extract` 文本级提取、
+  `dependents` / `temp_dependents` 反查 + 10 项单测）；`catalog::temp_table_names()`；
+  `engine_table_dialog` 落临时档时写 `requires_json`；属性窗加「配方依赖」行；
+  改名对话框 / 面板删除确认追加「有 N 张表把它当原料」影响面（只通知）。
+- `36de8974`：`reload_table_source` 重跑前按 `requires_json` 把缺的 catalog 按登记行
+  `mount_connection` 挂回；挂不上 / 没登记的进失败原话（`缺源：…`），缺的临时表不递归重载、
+  只在失败时点名（`配方还依赖未加载的临时表：…`）。
+- 未覆盖：远端源结构变化导致配方失效，仍走 `last_error` 三态如实呈现，不做自动修配方。
 
 **已有相关设计（避免重复造）**：
 - `docs/architecture/analytics/analysis-engine-design.md:105`：`Group::Table` = `memory.rds_tmp` 下的临时表（结果集 / 载入副本）。
@@ -316,3 +327,20 @@ B4 落地时表层只读 `analysis_table_sources` 而**没有任何写入入口*
 `folders_group_tables_and_views_without_empty_groups`、`rows_carry_comment_in_the_middle_and_stats_on_the_right`）。
 已知旁路红灯：`crates/workbench/tests/insight_source_real.rs` 因另一路的 `SqlExecuteOptions.params`
 新增字段未跟进而编译失败（与面板无关，留给该路处理）。
+
+## 8. 配方依赖两刀（2026-12-23，`bbc3d1ca` → `36de8974`）
+
+表源从「只有一句 SQL」补到「能冷启动复现」：配方知道自己点了谁，重载前把源挂回来。
+
+| 刀 | 提交 | 改了什么 |
+|---|---|---|
+| 6a | `bbc3d1ca` | 新增 `engine/src/duckdb/temp_table/requires.rs`（`RecipeDep` / `parse` / `render` / `extract` / `dependents` / `temp_dependents` + 10 项单测）；`catalog::temp_table_names()`；`land_temporary` 写 `requires_json`；`ObjectFacts.requires` + 属性窗「配方依赖」行；改名 / 删除前反查影响面（只通知） |
+| 6b | `36de8974` | `reload_table_source` 重跑前按依赖挂回缺的 catalog（`mount_connection`，owner `data_objects`）；缺失临时表只点名不递归 |
+
+提取是**文本级**不是血缘分析（剔除 `'…'` / `--` / `/*…*/`，只认「标识符后跟点」的别名限定、
+`rds_tmp.<表>`、已知临时表裸名；`memory` / `system` / `temp` / `analytics` 不记）。
+宁漏不错：把字面量误当依赖会让重载去挂一个不存在的源。
+
+验收口径：`cargo check -p rds-workbench` 干净；`cargo test -p rds-workbench --lib` 348 通过
+（engine 侧 `requires` 10 项单测随 `-p rds-engine` 跑）。真机端到端（依赖真写进列、改名提示观感）尚未跑。
+
