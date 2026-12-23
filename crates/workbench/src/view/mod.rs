@@ -164,9 +164,9 @@ pub struct WorkbenchView {
     /// 去抖中的清单指纹：**连着两拍**都算出同一个新指纹才认账（300–500 ms 内的一次写入
     /// 常常会闪现好几个中间态，逐拍刷新会让面板抖成幻灯片）。
     data_objects_pending_sig: Option<DataObjectsSignature>,
-    /// 源行展开列举的回执泵（0.3 s 一拍；把 worker 的结果写回面板缓存）。
+    /// 后台动作的回执泵（0.3 s 一拍；导出等 worker 结果进状态栏）。
     /// 句柄必须被持有，drop 即停。
-    source_kids_pump: Option<Task<()>>,
+    receipt_pump: Option<Task<()>>,
     /// 【#54 B】SQL 打字期诊断泵（1 s 一拍；句柄必须被持有，drop 即停）。
     /// 泵每拍只喊一声接缝的 `refresh_diagnostics`——判据 / 目录 / 上屏都在 app 侧，
     /// 本层不持任何编辑器侧缓存（M7 F-6c，矩阵 §7.5 #13）。

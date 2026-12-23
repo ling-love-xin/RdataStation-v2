@@ -1,14 +1,11 @@
-//! 「数据对象」右 dock tab：DuckDB 分析实例目录事实的递归画像，与左侧数据导航栏同一套
-//! 目录树画法（段标题 → 容器 → 叶子，缩进分层，折叠 / 懒加载）。
+﻿//! 「数据对象」右 dock tab：DuckDB 分析实例目录事实的递归画像，与左侧数据导航栏同一套
+//! 目录树画法（段标题 → 容器 → 叶子，缩进分层，折叠 / 展开）。
 //!
 //! 取数在**事件路径**（构造 / 刷新）跑一次并写进 `Shared::data_objects`，渲染只读缓存——
 //! `collect` 内含读盘与查库，放进 render 就是每帧 I/O（gpui-kit-dev 禁止）。
-//! 本地递归树由 [`data_objects::tree`] 装配；`Shared::data_objects` 另留一份扁平清单供
-//! 右栏 / 属性面板等既有消费方读取。
-//!
-//! 远端源的表清单**另有后台通道**（[`crate::services::source_kids_jobs`]）：逐层 introspect
-//! 是网络往返，不占 UI 线程；回执由宿主泵取回，经 `find_mut_node` + `attach_remote_leaves`
-//! 回填进树。
+//! 递归树由 [`data_objects::tree`] 一次装成：**子层全部来自 DuckDB 元数据快照**
+//! （`duckdb_tables()/duckdb_views()/duckdb_columns()`），展开只翻本地这份数据、
+//! 不触发任何查询，所以这里没有列举任务、没有回执回填。
 //!
 //! 动作位全走右键：看 / 抄 / 改身份类（打开、洞察、导出、草稿、属性、复制引用名）；
 //! 连接行的挂载 / 卸载对齐现有 ATTACH / DETACH 引擎路径，不另造挂载链路。
@@ -59,9 +56,6 @@ impl PanelNote {
     }
 }
 
-/// 展开后的叶子清单由 [`crate::services::source_kids_jobs`] 在 worker 线程取回
-use crate::services::source_kids_jobs::{self, Kids};
-
 pub struct DataObjectsTab {
     shared: Shared,
     focus_handle: FocusHandle,
@@ -75,12 +69,9 @@ pub struct DataObjectsTab {
     expanded: HashSet<String>,
     /// 面板本地递归目录树（由 [`data_objects::tree`] 装配）。
     ///
-    /// 与导航栏 `NavNode.children` 同构：本地三层内联进 `children`，远端源先挂待加载
-    /// 标记，回执经 `Node::find_mut` + [`data_objects::attach_remote_leaves`] 回填。
+    /// 与导航栏 `NavNode.children` 同构：每一层都装好才进树（没有待加载节点）。
     /// `Shared::data_objects` 仍留一份扁平清单，供右栏 / 属性面板等既有消费方读取。
     tree: Vec<data_objects::Node>,
-    /// 正在后台列举的源（键 = 源行 key）：同一源不重复提交，展开时画「正在列举」
-    loading_sources: HashSet<String>,
     /// 清单版本号（`Shared::data_objects_epoch`）上次同步到的值：变了就重取，
     /// 让面板跟上「连接变化 / 查询产出结果集 / 加源 / 切项目」
     seen_epoch: u64,
@@ -102,7 +93,6 @@ impl DataObjectsTab {
             collapsed: vec![Group::Table, Group::File, Group::Cloud],
             expanded: HashSet::new(),
             tree: Vec::new(),
-            loading_sources: HashSet::new(),
             // 初值故意落后于 Shared（`refresh` 里会同步成当前值）：构造那次刷新已经取过，
             // 不能让「首次 render 又发现 epoch 变了」再白重取一遍
             seen_epoch: shared_epoch,
@@ -150,80 +140,21 @@ impl DataObjectsTab {
         // 资产行单独存一份：`Object` 只带名字与版本，构造来源还要本体路径
         *self.shared.data_object_assets.borrow_mut() = collected.assets.clone();
         *self.shared.data_objects.borrow_mut() = data_objects::objects(&collected);
-        // 递归目录树：本地三层（分析库本体 / 文件源 / 表段临时表）内联进 children，
-        // 远端连接 / 联邦源挂待加载标记，回执再回填（见 [`Self::apply_kids`]）。
+        // 递归目录树：每一层都在这里装好（子层来自 DuckDB 元数据快照），没有待加载节点。
         self.tree = data_objects::tree(&collected);
-        // 展开着的源行：清单重取一遍（会话可能被重建，旧清单会骗人）。
-        // 刷新是例行动作，失败不刷提示——真正的展开点击才把原因亮出来。
-        // 取数在 worker 线程（`source_kids_jobs`），回执由宿主泵写回，这里只提交
-        let expanded: Vec<String> = self.expanded.iter().cloned().collect();
-        for key in expanded {
-            self.request_source_children(&key, false);
-        }
         cx.notify();
     }
 
-    /// 展开 / 收起一个源行（联邦源与本地加速源可展开，其余行没有下一层）。
+    /// 展开 / 收起一个树节点（段内任意有子层的行）。
     ///
-    /// 2026-12-19：「加源」整套入口下线（等重设计），原来那条"登记过但挂不进联邦的
-    /// 连接 → 展开改成开选源器"的旁路一并摘掉：展开只剩会话内省一条路。
+    /// 只动展开态、不取数：子层在 `refresh` 时已装进 `tree`，展开是纯 UI 动作。
     fn toggle_source_expand(&mut self, key: &str, cx: &mut Context<Self>) {
         if self.expanded.contains(key) {
             self.expanded.remove(key);
-            // 收起不清缓存：再展开立即可见，refresh 会让它跟上现实
         } else {
             self.expanded.insert(key.to_string());
-            // 展开即提交后台列举：远端库逐层内省不占 UI 线程
-            self.request_source_children(key, true);
         }
         cx.notify();
-    }
-
-    /// 提交一次源行列举到 worker（立即返回，**不阻塞 UI**）。
-    ///
-    /// `announce`：用户点击展开时失败要给提示（否则点了像没反应）；例行刷新的重取则静默，
-    /// 避免每秒弹一遍旧错误。重绘由调用方负责（这里不 `notify`）。
-    ///
-    /// 同一源已在列举中就不重复提交：刷新是 1s 一次的，展开中的源会被扫到很多次，
-    /// 每次都排队只会把 worker 压满、回执更晚。
-    fn request_source_children(&mut self, key: &str, announce: bool) {
-        if self.loading_sources.contains(key) {
-            return;
-        }
-        // `analytics` 节点不走向后台列举：它底下的表就在本地清单里
-        // （[`data_objects::analytics_children`]，`refresh` 时算好），没有远端往返可等
-        if key == data_objects::analytics_key() {
-            return;
-        }
-        // 文件源同理：产物在项目分析库的 `information_schema` 里，`refresh` 已算好
-        // （[`data_objects::file_source_children`]），没有远端往返
-        if data_objects::file_source_schema(key).is_some() {
-            return;
-        }
-        let Some(source) = data_objects::source_ref(key) else {
-            return;
-        };
-        // 连接行若挂的是文件库（`.duckdb` / `.sqlite`），叶子靠本体路径算 ATTACH 别名；
-        // 网络连接没有本体路径，传 `None`。
-        let mounted_file = data_objects::conn_file_path(&data_objects::collect(&self.shared), key);
-        // 行上的名字：列举失败时用人名报错，不把 `conn:C_xxx` 甩给用户
-        let display = self
-            .shared
-            .data_objects
-            .borrow()
-            .iter()
-            .find(|object| object.key == key)
-            .map(|object| object.name.clone())
-            .unwrap_or_else(|| key.to_string());
-        match source_kids_jobs::submit(key.to_string(), source, mounted_file, display, announce) {
-            Ok(()) => {
-                self.loading_sources.insert(key.to_string());
-            }
-            Err(reason) if announce => {
-                self.note = Some(PanelNote::error(reason));
-            }
-            Err(_) => {}
-        }
     }
 
     /// 「移除文件源」回执的一次性小泵。
@@ -287,47 +218,6 @@ impl DataObjectsTab {
             display,
         );
         self.watch_file_source(job, cx);
-    }
-
-    /// 回执写回树（宿主泵调用）。`key` 仍然展开着才写——用户可能已经收起了。
-    pub(crate) fn apply_kids(
-        &mut self,
-        outcome: source_kids_jobs::Outcome,
-        cx: &mut Context<Self>,
-    ) {
-        self.loading_sources.remove(&outcome.key);
-        let error: Option<String> = match outcome.result {
-            Ok(Kids::Mounted(tables)) => {
-                let leaves: Vec<data_objects::Object> = tables
-                    .iter()
-                    .map(|table| data_objects::mounted_table_object(&outcome.key, table))
-                    .collect();
-                if let Some(node) = data_objects::find_mut_node(&mut self.tree, &outcome.key) {
-                    data_objects::attach_remote_leaves(node, leaves, None, None);
-                }
-                None
-            }
-            Ok(Kids::Connection { catalog, leaves }) => {
-                if let Some(node) = data_objects::find_mut_node(&mut self.tree, &outcome.key) {
-                    data_objects::attach_remote_leaves(node, leaves, Some(catalog), None);
-                }
-                None
-            }
-            Err(reason) => {
-                let error = if outcome.announce {
-                    self.note = Some(PanelNote::error(reason.clone()));
-                    Some(reason)
-                } else {
-                    Some(reason)
-                };
-                if let Some(node) = data_objects::find_mut_node(&mut self.tree, &outcome.key) {
-                    node.attach_children(Vec::new(), None, error.clone());
-                }
-                return;
-            }
-        };
-        let _ = error;
-        cx.notify();
     }
 
     /// 从资产面板的已载行取资产（只读；不触发任何加载）
@@ -551,13 +441,10 @@ impl DataObjectsTab {
         let mut list = list.child(row.into_any_element());
 
         if is_container && open {
+            // 未挂载 / 不在快照里的行展开后是空层：有原因就亮原因，没有就什么都不画
             if !node.loaded {
-                if self.loading_sources.contains(&node.key) {
-                    list = list.child(self.node_notice(
-                        depth,
-                        "正在列举这个源里的表…",
-                        colors.muted_foreground,
-                    ));
+                if let Some(error) = &node.error {
+                    list = list.child(self.node_notice(depth, error, colors.danger));
                 }
             } else if let Some(error) = &node.error {
                 list = list.child(self.node_notice(depth, error, colors.danger));
@@ -987,7 +874,7 @@ impl DataObjectsTab {
         }
     }
 
-    /// 远端列举 / 失败的占位行：缩进与叶子对齐，只说明状态。
+    /// 占位行（未挂载 / 挂载失败的说明）：缩进与叶子对齐，只说明状态。
     fn node_notice(&self, depth: usize, text: &str, color: Hsla) -> AnyElement {
         div()
             .h_flex()

@@ -252,7 +252,7 @@ impl WorkbenchView {
             data_objects_pump: None,
             data_objects_sig: None,
             data_objects_pending_sig: None,
-            source_kids_pump: None,
+            receipt_pump: None,
             catalog_pump: None,
             dock_skin: None,
             applied_layout_locked: None,

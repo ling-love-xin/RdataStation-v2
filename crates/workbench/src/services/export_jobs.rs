@@ -4,12 +4,12 @@
 //! 在事件回调里同步跑就是整窗卡死（连"取消"都点不动）。职责因此拆成两半：
 //!
 //! - [`start`]：UI 线程只做**参数校验与入队**，真正的写盘在独立线程；
-//! - [`take_outcomes`]：宿主回执泵（`WorkbenchView::ensure_source_kids_pump` 那口 0.3 s
+//! - [`take_outcomes`]：宿主回执泵（`WorkbenchView::ensure_receipt_pump` 那口 0.3 s
 //!   的循环）在 UI 线程取走结果，经 `Shared::say` / `say_error` 进状态栏。
 //!
 //! 为什么用全局槽位而不是任务返回值：导出窗口不是实体（没有 `Context` / `Window`），
 //! 回调返回后拿不到能在异步里 `update` 的句柄；回执泵是现成的 UI 线程落点，
-//! 与 `source_kids_jobs` / `resource_jobs` 同一形态（后台写、泵里取）。
+//! 与 `resource_jobs` 同一形态（后台写、泵里取）。
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -78,7 +78,7 @@ fn push(outcome: ExportOutcome) {
     }
 }
 
-/// 取走当前全部回执（**先取空再逐条说**，与 `source_kids_jobs` 同纪律）。
+/// 取走当前全部回执（**先取空再逐条说**，与 `resource_jobs` 同纪律）。
 pub fn take_outcomes() -> Vec<ExportOutcome> {
     match OUTCOMES.lock() {
         Ok(mut queue) => std::mem::take(&mut *queue),

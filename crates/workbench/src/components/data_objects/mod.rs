@@ -1,4 +1,4 @@
-//! 数据对象清单：所有可参与分析的对象，归一成一份可排序、可分组的行模型。
+﻿//! 数据对象清单：所有可参与分析的对象，归一成一份可排序、可分组的行模型。
 //!
 //! 面板（右侧 Dock）与对话框（`source_picker`）读**同一份取数**，只是呈现不同：
 //! 面板常驻、行上带「通道 + 状态」，对话框是一次性的模态树。这里只做**归一**，
@@ -108,13 +108,16 @@ pub enum NodeKind {
     Cloud,
 }
 
-/// 目录树节点（递归 `children`，对齐导航栏 `NavNode` 的懒加载口径）。
+/// 目录树节点（递归 `children`，对齐导航栏 `NavNode` 的形状）。
 ///
-/// - 本地三层（`analytics` / 文件源 / 表段临时表）在 `collect` 时内联进 `children`，
-///   `loaded = true`；
-/// - 远端连接 / 联邦源的表清单走后台 worker 列举：节点先以 `loaded = false`、
-///   `children = []` 进入树，展开时请求列举，回执回填 `children`（`loaded = true`）；
-/// - `error` 承载可读失败原因（不静默吞噬），`expand_path` 记录展开时要加载谁。
+/// 全树在 `tree()` 里一次装成：子层一律取自[`Collected::catalog_objects`]
+/// （`duckdb_tables()/duckdb_views()/duckdb_columns()` 的快照，含远端 ATTACH 的库），
+/// 所以没有"待列举"的节点——**展开只翻本地这份数据，不触发任何远端往返**，
+/// 也就没有回执回填、没有按源分派的列举任务。
+///
+/// - `loaded`：该行对应的对象在快照里是否存在（未挂载的源 / 未加载的表为 `false`，
+///   展开后是空层，不编造行）；
+/// - `error`：这一行为什么没有子层（未挂载 / 挂了但快照取失败），有值时展示可读原因。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
     /// 稳定身份（与 [`Object::key`] 同一套业务键）。
@@ -131,15 +134,10 @@ pub struct Node {
     pub object: Option<Object>,
     /// 子节点（递归）。
     pub children: Vec<Node>,
-    /// 子节点是否已加载（`false` = 远端待列举 / 尚未展开）。
+    /// 子层是否已加载（`false` = 源未挂载 / 表没进快照）。
     pub loaded: bool,
-    /// 加载失败原因（有值时展示错误占位 + 重试）。
+    /// 没有子层的原因（有值时展示错误占位）。
     pub error: Option<String>,
-    /// 展开该节点时要加载的身份描述（远端列举用；本地内联节点为 `None`）。
-    pub source_ref: Option<SourceRef>,
-    /// 连接行节点在分析实例里的 catalog 名（= 挂载别名）。回执带回来才填，
-    /// 展开时作为「数据库」层显出来；其余节点为 `None`。
-    pub catalog: Option<String>,
 }
 
 impl Node {
@@ -163,8 +161,6 @@ impl Node {
             children,
             loaded: true,
             error: None,
-            source_ref: None,
-            catalog: None,
         }
     }
 
@@ -187,34 +183,6 @@ impl Node {
             children,
             loaded: true,
             error: None,
-            source_ref: None,
-            catalog: None,
-        }
-    }
-
-    /// 远端待加载节点（已挂载但表清单未列举的源）：`loaded = false`、`children = []`，
-    /// 展开时按 `source_ref` 走后台 worker 回执回填。
-    pub fn remote(
-        object: Object,
-        kind: NodeKind,
-        source_ref: SourceRef,
-    ) -> Self {
-        let mounted = object.mounted;
-        let group = object.group;
-        let key = object.key.clone();
-        let name = object.name.clone();
-        Self {
-            key,
-            name,
-            kind,
-            group,
-            mounted,
-            object: Some(object),
-            children: Vec::new(),
-            loaded: false,
-            error: None,
-            source_ref: Some(source_ref),
-            catalog: None,
         }
     }
 
@@ -223,9 +191,9 @@ impl Node {
         Self::leaf(object, kind, Vec::new())
     }
 
-    /// 节点上是否有可展开的子节点（含待加载的远端源）。
+    /// 节点上是否有可展开的子节点。
     pub fn has_children(&self) -> bool {
-        !self.children.is_empty() || !self.loaded
+        !self.children.is_empty()
     }
 
     /// 按 key 递归找子节点（含自身），返回可变引用。
@@ -234,14 +202,6 @@ impl Node {
             return Some(self);
         }
         self.children.iter_mut().find_map(|child| child.find_mut(key))
-    }
-
-    /// 远端列举回执回插：填子节点、标记已加载、写 catalog 名（连接行），清错误。
-    pub fn attach_children(&mut self, children: Vec<Node>, catalog: Option<String>, error: Option<String>) {
-        self.children = children;
-        self.loaded = error.is_none();
-        self.catalog = catalog;
-        self.error = error;
     }
 
     /// 递归清点整棵树里的叶子行（含自身；容器不计）。供计数 / 取样回查复用。
@@ -288,14 +248,10 @@ impl Object {
         self.group.icon()
     }
 
-    /// 行内小标（铁律 G 第 30 条）。
-    /// 源段的**叶子**（`srctable:`）才是「源库里的表」；源段的一级行是连接 /
-    /// 挂载的库，它们本身不是数据对象，保持自己的身份。
+    /// 行内小标（铁律 G 第 30 条）：身份写在 `pill` 上（表 / 视图 / 物化表 / 已挂载…），
+    /// 这里只做直读——不再按组改写（旧口径把源段叶子一律写成「库表」，把视图的小标盖掉了）。
     pub fn pill_text(&self) -> String {
-        match self.group {
-            Group::Source if self.key.starts_with("srctable:") => "库表".to_string(),
-            _ => self.pill.to_string(),
-        }
+        self.pill.to_string()
     }
 
     /// 这一行是不是视图（`VIEW`）：仅按身份小标区分，物化表 / 基表返回 `false`。
@@ -323,8 +279,7 @@ pub struct SessionSource {
 
 /// 源库连接（「源」段的一级行）。
 ///
-/// 只带**展示信息**：表清单要逐层 introspect，属于面板展开时的懒加载，
-/// 取数时不该顺手查一遍（打开面板就查所有连接 = 卡在 introspect 上）。
+/// 只带**展示信息**：表清单在 `catalog_objects` 快照里，归集时不该为每条连接多查一遍。
 ///
 /// 收不收进面板由 `fed` 定（= 已注册成分析源，铁律 B 组第 4 条）：注册了但这一刻
 /// 没连上的库也照样列（行上写「未连接」，不给展开）；没注册的一律不列——
@@ -387,7 +342,7 @@ pub type AnalysisTableRow = engine::persistence::project_db::AnalysisObject;
 
 /// 一次取数的结果（面板与对话框共用）。
 ///
-/// 连接行只带展示信息（表清单由面板展开时懒加载，见 [`ConnRow`]）。
+/// 连接行只带展示信息；表 / 视图 / 列一律来自 [`Self::catalog_objects`]（DuckDB 元数据快照）。
 pub struct Collected {
     /// 已连接的源库连接（`connected` 为真的那些）
     pub connections: Vec<ConnRow>,
@@ -701,10 +656,9 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
 
 /// 把归集后的扁平行装配成三段递归目录树。
 ///
-/// 与导航栏 `NavNode` 同一口径：本地三层（`analytics` 本体、文件源、表段临时表）
-/// 在 `collect` 时内联进 `children`（`loaded = true`）；远端已挂载源（联邦 / 连接 /
-/// 文件库）表清单要后台列举，节点先以 `loaded = false`、`children = []` 挂
-/// `source_ref`，展开时由 worker 回执回填。未挂载候选 / 表 / 文件都是叶子。
+/// 与导航栏 `NavNode` 同一形状：每一层都在这里一次装成——子树取自 `catalog_objects`
+/// 快照（[`assemble_catalog_node`]）、文件源产物取自 `file_source_objects`、
+/// `analytics` 本体取自项目库清单。没有待加载的节点，展开不触发任何查询。
 ///
 /// 段标题（`NodeKind::Section`）是固定锚点，段内按上面的递归结构展开。
 pub fn tree(collected: &Collected) -> Vec<Node> {
@@ -803,22 +757,25 @@ fn column_nodes(
         .collect()
 }
 
-/// 单行 → 节点：本地已知子树内联，远端源挂待加载标记，其余作叶子。
+/// 单行 → 节点：子层一律取自 [`Collected::catalog_objects`]（DuckDB 元数据快照），
+/// 未挂载 / 不在快照里的行就是叶子。
 fn assemble_node(object: Object, collected: &Collected) -> Node {
-    // 实例本体 `analytics`：本地清单内联（schema → 表），不走后台列举。
+    // 实例本体 `analytics`：行身份由 [`analytics_children`] 拼（含资产身份），单独一处。
     if object.key == analytics_key() {
         return assemble_analytics_node(object, collected);
     }
-    // 登记行 `reg:<别名>`：子树取自实例事实（`duckdb_databases()` 里这个别名下的
-    // schema → 表 / 视图），一次全量读，不走后台列举。
+    // 登记行 `reg:<别名>`：挂进来的 catalog，子层是 `schema → 表 / 视图 → 列`。
     if let Some(alias) = reg_alias(&object.key).map(str::to_string) {
-        return assemble_registered_node(object, alias, collected);
+        return assemble_catalog_node(object, alias, collected);
     }
-    // 文件源节点：本地清单内联（直接是表 / 视图），不走后台列举。
+    // ATTACH 进实例的库文件行 `fileview:<别名>`：也是 catalog，与登记行同一套子层。
+    if let Some(alias) = fileview_alias(&object.key).map(str::to_string) {
+        return assemble_catalog_node(object, alias, collected);
+    }
+    // 文件源节点：子层是它落在 `memory` 里的表 / 视图，不走这里。
     if is_file_source_row(&object.key) {
         return assemble_file_source_node(object, collected);
     }
-    // 远端已挂载源：表清单待后台列举；未挂载 / 登记候选 / 表 / 文件均为叶子。
     let kind = leaf_kind(&object);
     // 表段（`rds_tmp` 里的结果集 / 载入表）：列就在实例里，`memory.rds_tmp."名"` 定位。
     // 未落表的查询产物根本不进这一段，所以这里出现的对象一律是已加载的。
@@ -836,28 +793,23 @@ fn assemble_node(object: Object, collected: &Collected) -> Node {
         );
         return Node::leaf(object, kind, columns);
     }
-    match source_ref(&object.key) {
-        Some(source_ref) if object.mounted => match source_ref {
-            // 连接行：远端叶子按「数据库（catalog 别名）→ schema → 表」分三层，
-            // catalog 名由回执带回来填进节点（`Node::catalog`）。
-            SourceRef::Connection { .. } => assemble_remote_conn_node(object, source_ref),
-            // 联邦 / 文件库：源行本身就是 catalog，回执叶子按 schema 直挂一层。
-            _ => Node::remote(object, kind, source_ref),
-        },
-        _ => Node::leaf_only(object, kind),
-    }
+    // 其余（资产叶子、文件源外的文件行、未挂载候选）：叶子，没有下一层。
+    Node::leaf_only(object, kind)
 }
 
-/// 登记行节点：**已挂载**时把实例里该 catalog 的 `schema → 表 / 视图` 直接内联，
-/// **未挂载**时只留一行，并把上次失败的亲口原话带在 `error` 上（图标第三态）。
+/// 一个挂进实例的 catalog 的子树：`schema → 表 / 视图 → 列`，全部内联。
 ///
-/// 为什么内联而不是留给后台列举：表清单本来就在实例里（`duckdb_tables()/duckdb_views()`），
-/// 一次 `collect` 就全读到了；再为每条登记行走一次远端列举只是白等。
-fn assemble_registered_node(object: Object, alias: String, collected: &Collected) -> Node {
+/// 子层来源唯一：`collect` 已把 `duckdb_tables()/duckdb_views()/duckdb_columns()` 一次读全
+/// （含远端 ATTACH 的库），这里只做「按 schema 分桶 + 拼引用名」，没有任何查询。
+///
+/// **未挂载**时只留一行，并把上次失败的亲口原话带在 `error` 上（图标第三态）。
+/// 失败原话按登记行 id 存（`analysis_mount_state`），这里由别名反查；`fileview:` 行没有
+/// 登记行，自然查不到——它是「加源时直接挑的库文件」，失败发生在挂载之前，不给它编原因。
+fn assemble_catalog_node(object: Object, alias: String, collected: &Collected) -> Node {
     let mounted = object.mounted;
+    let parent_key = object.key.clone();
     let mut node = Node::leaf_only(object, NodeKind::Source);
     if !mounted {
-        // 失败原话按登记行 id 存（`analysis_mount_state`），这里由别名反查。
         node.error = collected
             .mount_failures
             .iter()
@@ -887,11 +839,15 @@ fn assemble_registered_node(object: Object, alias: String, collected: &Collected
             engine::duckdb::file_source::quote_ident(&table),
         );
         let row = Object {
-            key: format!("reg:{alias}|{schema}|{table}"),
+            key: format!("{parent_key}|{schema}|{table}"),
             name: table,
             note: format!("{alias}.{schema}"),
             group: Group::Source,
-            pill: "",
+            // 表 / 视图的差别直接落在小标上（图标也按 `is_view()` 换眼睛）
+            pill: match catalog_object.kind {
+                engine::duckdb::catalog::CatalogObjectKind::Table => "库表",
+                engine::duckdb::catalog::CatalogObjectKind::View => "视图",
+            },
             mounted: true,
             sql_ref: Some(sql_ref),
         };
@@ -919,7 +875,7 @@ fn assemble_registered_node(object: Object, alias: String, collected: &Collected
                 })
                 .collect();
             Node::container(
-                format!("{}|{}", node.key, schema),
+                format!("{parent_key}|{schema}"),
                 schema.clone(),
                 NodeKind::Schema,
                 Group::Source,
@@ -932,103 +888,6 @@ fn assemble_registered_node(object: Object, alias: String, collected: &Collected
     node.children = children;
     node.loaded = true;
     node
-}
-
-/// 远端连接节点：先挂一个待加载的 catalog 容器，回执回插后在其下按 schema 分组。
-fn assemble_remote_conn_node(object: Object, source_ref: SourceRef) -> Node {
-    let key = object.key.clone();
-    let name = object.name.clone();
-    let group = object.group;
-    let mounted = object.mounted;
-    Node {
-        key,
-        name,
-        kind: NodeKind::Source,
-        group,
-        mounted,
-        object: Some(object),
-        children: Vec::new(),
-        loaded: false,
-        error: None,
-        source_ref: Some(source_ref),
-        catalog: None,
-    }
-}
-
-/// 回执回插：连接行先挂一个 catalog 容器（名字取回执 `catalog`），其下按 schema 分桶；
-/// 联邦 / 文件库的叶子直接按 schema 挂到源行下。
-pub fn attach_remote_leaves(
-    node: &mut Node,
-    leaves: Vec<Object>,
-    catalog: Option<String>,
-    error: Option<String>,
-) {
-    let nodes = schema_container_nodes(&node.key, &leaves, leaf_schema);
-    let children = match catalog.clone() {
-        Some(catalog) if node.source_ref.as_ref().is_some_and(|r| {
-            matches!(r, SourceRef::Connection { .. })
-        }) => {
-            let catalog_node = Node::container(
-                format!("{}/{}", node.key, catalog),
-                catalog,
-                NodeKind::Catalog,
-                Group::Source,
-                nodes,
-                node.mounted,
-            );
-            vec![catalog_node]
-        }
-        _ => nodes,
-    };
-    node.attach_children(children, catalog, error);
-}
-
-/// 叶子行所在 schema：连接叶子 note 为 `catalog.schema` 或 `schema`；联邦 / 文件库叶子
-/// 自带 `schema`。反解不出归 `main`。
-fn leaf_schema(leaf: &Object) -> String {
-    // 连接行叶子：`srctable:{conn}|{catalog}|{schema}|{table}`，按第 3 段反解。
-    if let Some((_, _, schema, _)) = source_table_parts(&leaf.key) {
-        return if schema.is_empty() { "main".to_string() } else { schema.to_string() };
-    }
-    // 联邦 / 文件库叶子：`{parent_key}|{schema}|{table}`，倒数第 2 段是 schema。
-    let mut parts = leaf.key.rsplitn(3, '|');
-    parts.next();
-    parts
-        .next()
-        .filter(|schema| !schema.is_empty())
-        .map(|schema| schema.to_string())
-        .unwrap_or_else(|| "main".to_string())
-}
-
-/// 把远端回执叶子按 schema 收成容器节点（连接行挂在 catalog 容器下；联邦 / 文件库直挂源行下）。
-fn schema_container_nodes(
-    parent_key: &str,
-    leaves: &[Object],
-    schema_of: impl Fn(&Object) -> String,
-) -> Vec<Node> {
-    let mut buckets: HashMap<String, Vec<Object>> = HashMap::new();
-    for leaf in leaves {
-        buckets.entry(schema_of(leaf)).or_default().push(leaf.clone());
-    }
-    let mut nodes: Vec<Node> = buckets
-        .into_iter()
-        .map(|(schema, rows)| {
-            let leaves = rows
-                .into_iter()
-                .map(|row| Node::leaf_only(row, NodeKind::Table))
-                .collect();
-            Node::container(
-                format!("{parent_key}|{schema}"),
-                schema.clone(),
-                NodeKind::Schema,
-                Group::Source,
-                leaves,
-                true,
-            )
-        })
-        .collect();
-    nodes.sort_by(|a, b| a.name.cmp(&b.name));
-    nodes
 }
 
 /// 按段与 key 前缀判定节点形态（叶子 / 容器用）。
@@ -1234,44 +1093,6 @@ pub fn temp_source_for(key: &str) -> Option<engine::duckdb::temp_table::TempTabl
     }
 }
 
-/// 源行展开时要去的连接（**纯函数**：面板据此分派「去哪列举表」）。
-///
-/// 可展开的源行只有三类：联邦源（`session:{owner}:{alias}`）、数据库文件（`fileview:{alias}`）、
-/// 源库连接（`conn:{conn_id}`）；其它 key 一律 `None`——表 / 文件 / 资产行没有下一层。
-///
-/// 本地加速**没有**自己的源行：它是执行通道（登记成 `Accel` 时那条连接走加速），
-/// 不占源段，所以也不需要 `accel:` 这种 key。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SourceRef {
-    /// 联邦会话里的源（owner = 会话主人，alias = 挂载别名）
-    Federated { owner: String, alias: String },
-    /// ATTACH 进进程单例的数据库文件（alias = 挂载别名）
-    FileView { alias: String },
-    /// **还没进 DuckDB** 的源库连接：展开要逐层 introspect（catalog → schema → 表）
-    Connection { conn_id: String },
-}
-
-/// 从行 key 解出 [`SourceRef`]（owner 里可能带冒号——文档名，按**最后一个**冒号切）。
-pub fn source_ref(key: &str) -> Option<SourceRef> {
-    if let Some(conn_id) = key.strip_prefix("conn:") {
-        return (!conn_id.is_empty()).then(|| SourceRef::Connection {
-            conn_id: conn_id.to_string(),
-        });
-    }
-    if let Some(alias) = key.strip_prefix("fileview:") {
-        // ATTACH 进单例的数据库文件：表清单走同一份列举实现
-        return (!alias.is_empty()).then(|| SourceRef::FileView {
-            alias: alias.to_string(),
-        });
-    }
-    let rest = key.strip_prefix("session:")?;
-    let (owner, alias) = rest.rsplit_once(':')?;
-    (!owner.is_empty() && !alias.is_empty()).then(|| SourceRef::Federated {
-        owner: owner.to_string(),
-        alias: alias.to_string(),
-    })
-}
-
 /// 文件源行（`filesrc:{schema}`）的身份键。
 ///
 /// 用 schema 而不是登记行 id 作身份：schema 就是产物所在的位置，判断「这个源还在不在」
@@ -1311,8 +1132,8 @@ pub fn reg_alias(key: &str) -> Option<&str> {
 
 /// 文件源行的下一层：**直接是表 / 视图**（规格 §7：一源一 schema，不再垫 schema 层）。
 ///
-/// 纯函数（只读 [`Collected`]）：命中的产物来自 `information_schema`，没有远端往返，
-/// 所以不进面板的后台列举，与 `analytics` 节点同一做法。
+/// 纯函数（只读 [`Collected`]）：命中的产物来自 `information_schema`，装配期一次算完，
+/// 与 `analytics` 节点同一做法。
 pub fn file_source_children(collected: &Collected) -> HashMap<String, Vec<Object>> {
     let mut out: HashMap<String, Vec<Object>> = HashMap::new();
     for row in &collected.file_sources {
@@ -1349,84 +1170,6 @@ pub fn file_source_children(collected: &Collected) -> HashMap<String, Vec<Object
         out.insert(file_source_key(&row.schema_name), leaves);
     }
     out
-}
-
-/// 源库表（连接里的表）的身份：`srctable:{conn}|{catalog}|{schema}|{table}`。
-///
-/// 为什么分隔符用 `|` 不用 `:`：`key.split_once(':')` 只有一处（前缀）、余下四段里
-/// catalog / schema / table 都可能含冒号，用 `|` 让「段数」与「段内容」互不干扰。
-pub fn source_table_key(conn: &str, catalog: &str, schema: &str, table: &str) -> String {
-    format!("srctable:{conn}|{catalog}|{schema}|{table}")
-}
-
-/// 反解 [`source_table_key`]：`None` = 不是源库表身份（或缺段）。
-pub fn source_table_parts(key: &str) -> Option<(&str, &str, &str, &str)> {
-    let rest = key.strip_prefix("srctable:")?;
-    let mut parts = rest.split('|');
-    let conn = parts.next()?;
-    let catalog = parts.next()?;
-    let schema = parts.next()?;
-    let table = parts.next()?;
-    // 多出来的 `|` = 段数不对（表名里带 `|` 会走到这里）：宁可不认，也不猜
-    if parts.next().is_some() || conn.is_empty() || table.is_empty() {
-        return None;
-    }
-    Some((conn, catalog, schema, table))
-}
-
-/// 源库表叶子行（展开某个连接后按表清单逐条造）：`note` 写所在 catalog / schema。
-pub fn source_table_object(conn: &str, catalog: &str, schema: &str, table: &str) -> Object {
-    let scope = [catalog, schema]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(".");
-    Object {
-        key: source_table_key(conn, catalog, schema, table),
-        name: table.to_string(),
-        note: if scope.is_empty() {
-            "源库表".to_string()
-        } else {
-            scope
-        },
-        group: Group::Source,
-        pill: "库表",
-        mounted: true,
-        // 源库表要在这条连接上查（`SELECT … FROM <catalog>.<schema>.<表>`），
-        // 引用名必须带连接上下文，不是这里能给的一句话
-        sql_ref: None,
-    }
-}
-
-/// 联邦 / 文件库挂载源的回执叶子（[`engine::duckdb::accel::MountedTable`]）翻成面板行。
-///
-/// 与连接行回执（[`source_table_object`]）同属源段叶子，但这两类源行本身就是
-/// catalog（行名 = 别名），没有 `conn` 段：身份键沿用挂载源前缀，叶子身份里带
-/// 源别名 + schema + 表，`source_ref` 由父行持有、不写进叶子。
-///
-/// `qualified` 是引擎按源种类给好的可直接粘进 SQL 的限定名（三段 / 两段），
-/// 右键「复制限定名」直接用它；这里不另拼引用名。
-pub fn mounted_table_object(
-    parent_key: &str,
-    table: &engine::duckdb::accel::MountedTable,
-) -> Object {
-    let schema = if table.schema.is_empty() {
-        "main".to_string()
-    } else {
-        table.schema.clone()
-    };
-    let scope = [schema.as_str(), table.name.as_str()]
-        .join(".");
-    Object {
-        key: format!("{parent_key}|{schema}|{}", table.name),
-        name: table.name.clone(),
-        note: scope,
-        group: Group::Source,
-        pill: if table.is_view { "视图" } else { "库表" },
-        mounted: true,
-        // 联邦 / 文件库的表在各自专用连接上，进程单例取样够不着，不给引用名
-        sql_ref: None,
-    }
 }
 
 /// `fileview:` 行背后的视图别名（用来回查它的绝对路径）。
@@ -1526,17 +1269,6 @@ fn file_source_rows(collected: &Collected, want_mounted: bool) -> Vec<(String, S
             (mounted == want_mounted).then(|| (format!("conn:{}", conn.id), path))
         })
         .collect()
-}
-
-/// 连接行 key（`conn:{id}`）反查本体文件路径：文件库 ATTACH 分支算别名用。
-/// 非文件驱动（网络库）返回 `None`。
-pub fn conn_file_path(collected: &Collected, key: &str) -> Option<String> {
-    let conn_id = key.strip_prefix("conn:")?;
-    collected
-        .connections
-        .iter()
-        .find(|conn| conn.id == conn_id)
-        .and_then(file_source_path)
 }
 
 /// 连接行 key（`conn:{id}`）解出 conn_id：连接行右键重命名用。
@@ -2491,13 +2223,27 @@ mod tests {
         assert_eq!(database.group, Group::Source);
     }
 
-    /// 小标（铁律 G 第 30 条）：源段叶子写 `库表`，表段表型资产写 `资产 vN`，
+    /// 小标（铁律 G 第 30 条）：源段叶子写 `库表` / `视图`，表段表型资产写 `资产`，
     /// 其余沿用业务身份。这些区分是**同表两段出现、同段多种身份**时唯一不靠猜的依据。
     #[test]
     fn pills_distinguish_a_table_that_appears_in_both_groups() {
         // 源段的叶子：数据还在源库，选它 = 从源库取样
-        let leaf = super::source_table_object("C_mysql_9", "orders_db", "public", "orders");
+        let leaf = Object {
+            key: "reg:mysql_src|shop|orders".into(),
+            name: "orders".into(),
+            note: "mysql_src.shop".into(),
+            group: Group::Source,
+            pill: "库表",
+            mounted: true,
+            sql_ref: None,
+        };
         assert_eq!(leaf.pill_text(), "库表");
+        // 源段的视图：小标必须是「视图」（旧口径按组改写成「库表」，把形态盖掉了）
+        let view = Object {
+            pill: "视图",
+            ..leaf.clone()
+        };
+        assert_eq!(view.pill_text(), "视图");
         // 源段的一级行是连接，不是表：保持「源连接」身份
         let conn = Object {
             key: "conn:C_mysql_9".into(),
@@ -2812,8 +2558,9 @@ mod tests {
         );
     }
 
-    /// 已加载文件按形态分派：库文件（ATTACH 成 catalog）进「已挂载的源」段、
-    /// 可展开（source_ref 认它）；数据文件（`f_sales` 这类 `f_*` 视图）v2-5 起不再出行。
+    /// 已加载文件按形态分派：库文件（ATTACH 成 catalog）进「已挂载的源」段，
+    /// 子层与登记行同一套（`fileview_alias` 认它）；数据文件（`f_sales` 这类 `f_*` 视图）
+    /// v2-5 起不再出行。
     #[test]
     fn only_database_files_get_a_row() {
         let rows = objects(&sample());
@@ -2823,9 +2570,10 @@ mod tests {
             .expect("库文件要有行");
         assert_eq!(db_file.group, Group::Source, "ATTACH 的库是源");
         assert_eq!(db_file.pill, "已挂载", "加源随手挂的库文件：已挂载");
-        assert!(
-            super::source_ref(&db_file.key).is_some(),
-            "库文件行可展开列表"
+        assert_eq!(
+            super::fileview_alias(&db_file.key),
+            Some("f_warehouse"),
+            "库文件行按 catalog 别名装配子层"
         );
         assert!(
             rows.iter().all(|o| o.key != "fileview:f_sales"),
@@ -2862,49 +2610,8 @@ mod tests {
         assert_eq!(row.pill, "");
     }
 
-    /// 源行 key → 展开目标：联邦源按最后一个冒号切（owner 可能带冒号）；
-    /// 其它行没有下一层，`accel:` 已经不是源行的 key 了。
-    #[test]
-    fn source_ref_parses_source_kinds_and_rejects_flat_rows() {
-        assert_eq!(
-            super::source_ref("session:编辑器 · a.sql:mysql_src"),
-            Some(super::SourceRef::Federated {
-                owner: "编辑器 · a.sql".into(),
-                alias: "mysql_src".into(),
-            })
-        );
-        assert!(
-            !objects(&sample())
-                .iter()
-                .any(|o| o.key.starts_with("accel:")),
-            "加速档不占源段：不许再出 `accel:` 行"
-        );
-        assert_eq!(
-            super::source_ref("accel:C_mysql_9"),
-            None,
-            "加速档没有自己的源行，`accel:` 前缀不再被认"
-        );
-        assert_eq!(
-            super::source_ref("fileview:f_warehouse"),
-            Some(super::SourceRef::FileView {
-                alias: "f_warehouse".into()
-            })
-        );
-        assert_eq!(
-            super::source_ref("conn:C_mysql_9"),
-            Some(super::SourceRef::Connection {
-                conn_id: "C_mysql_9".into()
-            }),
-            "源库连接必须可展开（这一层是懒加载表的入口）"
-        );
-        assert_eq!(super::source_ref("conn:"), None, "空 id 不是连接");
-        assert_eq!(super::source_ref("project:orders"), None);
-        assert_eq!(super::source_ref("result:tmp_q_1"), None);
-        assert_eq!(super::source_ref("accel:"), None, "空 id 不是源");
-    }
-
     /// 源层：登记行零 I/O 进清单，**已挂载**时把实例里的 `schema → 表` 内联；
-    /// 叶子身份用 `|` 分段，反解必须还原（叶子的取样 / 选用全靠这一对函数）。
+    /// 叶子身份用 `|` 分段（父行 key + schema + 表），叶子不再反解成展开目标。
     #[test]
     fn registered_rows_are_listed_and_table_keys_round_trip() {
         let c = sample();
@@ -2934,29 +2641,11 @@ mod tests {
             Some("\"mysql_src\".\"shop\".\"customers\"")
         );
         assert_eq!(super::reg_alias(&leaf.key), None, "叶子不是源行");
-
-        // 叶子：`note` 写所在 catalog / schema，身份能反解回四段
-        let leaf = super::source_table_object("C_mysql_9", "shop", "sales", "orders");
-        assert_eq!(leaf.group, Group::Source);
-        assert_eq!(leaf.pill, "库表");
-        assert_eq!(leaf.name, "orders");
-        assert_eq!(leaf.note, "shop.sales");
         assert_eq!(
-            super::source_table_parts(&leaf.key),
-            Some(("C_mysql_9", "shop", "sales", "orders"))
+            leaf.object.as_ref().map(|o| o.pill),
+            Some("库表"),
+            "源段叶子的小标由对象形态定（视图是「视图」）"
         );
-        // 段里带冒号也不影响反解（分隔符是 `|` 的理由）
-        let odd = super::source_table_object("C_1", "db:main", "", "v:tmp");
-        assert_eq!(
-            super::source_table_parts(&odd.key),
-            Some(("C_1", "db:main", "", "v:tmp")),
-            "带冒号的表名必须能还原：{}",
-            odd.key
-        );
-        // 缺段 / 段数不对一律不认（宁可跳过，也不猜一个别的表）
-        assert_eq!(super::source_table_parts("srctable:C_1|shop"), None);
-        assert_eq!(super::source_table_parts("srctable:C_1|a|b|c|d"), None);
-        assert_eq!(super::source_table_parts("project:orders"), None);
     }
 
     /// 表型资产的本体表从分析库里消失 = `mounted = false`；没开项目时清单不是权威全集，
@@ -2995,8 +2684,8 @@ mod tests {
         assert!(asset.mounted, "没项目就无从判断，不该误标未挂载");
     }
 
-    /// `tree()` 装配：固定四段标题（源 / 表 / 文件 / 云）；本地子树内联进 children，远端源待加载；
-    /// 资产叶子按归属挂内置文件源节点下。
+    /// `tree()` 装配：固定四段标题（源 / 表 / 文件 / 云）；每一层都在装配时装好
+    /// （子层取自 DuckDB 元数据快照，没有待加载节点）；资产叶子不再进文件段。
     #[test]
     fn tree_assembles_sections_and_nested_children() {
         // 本体行来自进程全局底座清单（宿主开项目时 `set_bases`）；测试内注入一条保证确定性。
@@ -3006,7 +2695,22 @@ mod tests {
                 path: "D:/data/project.duckdb".into(),
             },
         ]);
-        let collected = sample();
+        let mut collected = sample();
+        // 库文件行的子层与登记行同一份快照：给它一条 catalog 好验证"内联、可展开"。
+        collected.catalog_objects.insert(
+            "f_warehouse".to_string(),
+            vec![engine::duckdb::catalog::CatalogObject {
+                schema: "main".into(),
+                name: "daily".into(),
+                kind: engine::duckdb::catalog::CatalogObjectKind::Table,
+                comment: None,
+                estimated_size: None,
+                column_count: 0,
+                sql: None,
+                temporary: false,
+                columns: Vec::new(),
+            }],
+        );
         let sections = super::tree(&collected);
 
         // 四段齐全，顺序 = Group::ALL
@@ -3015,7 +2719,7 @@ mod tests {
         assert_eq!(kinds, Group::ALL.to_vec());
         assert!(sections.iter().all(|n| n.kind == super::NodeKind::Section));
 
-        // 源段：analytics 本体内联 schema→表；连接 / 联邦 / 文件库远端源待加载。
+        // 源段：analytics 本体内联 schema→表；库文件行同样内联（快照里有什么就有什么）。
         let source = &sections[0];
         let analytics = source
             .children
@@ -3030,14 +2734,16 @@ mod tests {
                 .all(|n| n.kind == super::NodeKind::Schema),
             "analytics 下一层是 schema 容器"
         );
-        // 待加载的远端源：loaded = false、children 空。
-        let remote = source
+        // 库文件行：子层来自 `catalog_objects`，装配完就是 loaded，展开不再请求任何人。
+        let db_file = source
             .children
             .iter()
-            .find(|n| n.source_ref.is_some())
-            .expect("至少一条远端源");
-        assert!(!remote.loaded, "远端清单尚未列举");
-        assert!(remote.children.is_empty());
+            .find(|n| n.key == "fileview:f_warehouse")
+            .expect("库文件行要在源段");
+        assert!(db_file.loaded, "快照里有这个 catalog = 已加载");
+        assert_eq!(db_file.children.len(), 1, "一个 schema");
+        assert_eq!(db_file.children[0].name, "main");
+        assert_eq!(db_file.children[0].children[0].name, "daily");
 
         // 文件段：内置 project / global 与用户 src_* 都是「一源一棵子树」——
         // 资产行不再进文件段（文件只能经文件源来）。
@@ -3166,52 +2872,6 @@ mod tests {
         assert!(!customers.has_children(), "无列的叶子不可展开");
     }
 
-    /// 回执回插：联邦 / 文件库 `MountedTable` 翻成叶子后按 schema 分桶挂回源行。
-    #[test]
-    fn mounted_tables_convert_to_objects_and_attach_by_schema() {
-        use engine::duckdb::accel::MountedTable;
-        let mounted = [
-            MountedTable {
-                schema: "main".into(),
-                name: "orders".into(),
-                is_view: false,
-                qualified: "\"orders\"".into(),
-            },
-            MountedTable {
-                schema: "main".into(),
-                name: "users".into(),
-                is_view: true,
-                qualified: "\"users\"".into(),
-            },
-            MountedTable {
-                schema: "sales".into(),
-                name: "deals".into(),
-                is_view: false,
-                qualified: "\"sales\".\"deals\"".into(),
-            },
-        ];
-        let parent_key = "fileview:f_warehouse";
-        let leaves: Vec<Object> = mounted
-            .iter()
-            .map(|table| super::mounted_table_object(parent_key, table))
-            .collect();
-        assert_eq!(leaves.len(), 3);
-        assert_eq!(super::leaf_schema(&leaves[0]), "main");
-        assert_eq!(super::leaf_schema(&leaves[2]), "sales");
-
-        let mut node = super::Node::remote(
-            leaves[0].clone(),
-            super::NodeKind::Source,
-            super::SourceRef::FileView { alias: "f_warehouse".into() },
-        );
-        super::attach_remote_leaves(&mut node, leaves, None, None);
-        assert!(node.loaded, "回执成功并标记已加载");
-        let schemas: Vec<&str> = node.children.iter().map(|n| n.name.as_str()).collect();
-        assert_eq!(schemas, vec!["main", "sales"], "{schemas:?}");
-        let main = &node.children[0];
-        let leaf_names: Vec<&str> = main.children.iter().map(|n| n.name.as_str()).collect();
-        assert_eq!(leaf_names, vec!["orders", "users"]);
-    }
 }
 
 #[cfg(test)]
