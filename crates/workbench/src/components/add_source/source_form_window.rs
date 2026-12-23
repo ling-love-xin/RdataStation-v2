@@ -304,6 +304,12 @@ impl SourceFormWindow {
                 .map_err(|error| format!("读别名失败：{error}"))?;
             engine::persistence::attach_sources::validate(&row, &taken)?;
             let editing = self.base.is_some();
+            // 改名（别名变了）＝ 依赖旧别名的配方重放不出：先取影响面，下面拼进回执
+            let renamed_from = self
+                .base
+                .as_ref()
+                .map(|base| base.alias.clone())
+                .filter(|old| !old.eq_ignore_ascii_case(&row.alias));
             if editing {
                 let hit = engine::persistence::attach_sources::update(&conn, &row)
                     .map_err(|error| format!("写登记失败：{error}"))?;
@@ -314,8 +320,22 @@ impl SourceFormWindow {
                 engine::persistence::attach_sources::insert(&conn, &row)
                     .map_err(|error| format!("写登记失败：{error}"))?;
             }
+            let dependents = renamed_from
+                .as_deref()
+                .map(|old| {
+                    crate::components::data_objects_load::catalog_dependents(&self.shared, old)
+                })
+                .unwrap_or_default();
             Ok(if editing {
-                format!("已更新登记：{}", row.alias)
+                let message = format!("已更新登记：{}", row.alias);
+                if dependents.is_empty() {
+                    message
+                } else {
+                    crate::components::data_objects_load::impact_line(
+                        &format!("{message}（配方里的旧别名不会自动改）"),
+                        &dependents,
+                    )
+                }
             } else {
                 format!("已登记：{}（要真挂上，在源层点挂载）", row.alias)
             })

@@ -265,6 +265,8 @@ pub fn delete_source(shared: &Shared, model: &Rc<RefCell<RegistryModel>>, id: &s
         else {
             return Err("这一行已经不在了".to_string());
         };
+        // 依赖这个别名的表源：删了就重放不出来，先说清楚再删（不阻断）
+        let dependents = crate::components::data_objects_load::catalog_dependents(shared, &row.alias);
         let cred = cred_with_keys(&conn, row.cred_id.as_deref())?.map(|(cred, _)| cred);
         engine::duckdb::federation::attach_mount::unmount_row(OWNER, &row.alias, cred.as_ref())?;
         engine::persistence::attach_sources::delete(&conn, id)
@@ -274,7 +276,15 @@ pub fn delete_source(shared: &Shared, model: &Rc<RefCell<RegistryModel>>, id: &s
             engine::persistence::mount_state::OwnerKind::Attach,
             id,
         );
-        Ok(format!("已删除「{}」，运行态已卸下", row.alias))
+        let message = format!("已删除「{}」，运行态已卸下", row.alias);
+        Ok(if dependents.is_empty() {
+            message
+        } else {
+            crate::components::data_objects_load::impact_line(
+                &message,
+                &dependents,
+            )
+        })
     })();
     match result {
         Ok(message) => {
@@ -349,13 +359,31 @@ pub fn delete_file(
         .map(|row| row.display_name.clone())
         .unwrap_or_else(|| id.to_string());
     let conn = project_db(shared)?;
+    // 依赖这个 schema 的表源：登记删了，重载时也没法靠登记把 schema 装回来，先说清楚（不阻断）
+    let schema = model
+        .borrow()
+        .file(id)
+        .map(|row| row.schema_name.clone())
+        .unwrap_or_default();
+    let dependents = if schema.is_empty() {
+        Vec::new()
+    } else {
+        crate::components::data_objects_load::file_source_dependents(shared, &schema)
+    };
     let hit = engine::persistence::analysis_file_sources::delete(&conn, id)
         .map_err(|error| format!("删文件源失败：{error}"))?;
     if !hit {
         return Err("这一行已经不在了".to_string());
     }
     model.borrow_mut().delete_file(id);
-    let message = format!("已删除文件源「{name}」：会话里已建出的 schema 要重建才消失");
+    let message = if dependents.is_empty() {
+        format!("已删除文件源「{name}」：会话里已建出的 schema 要重建才消失")
+    } else {
+        crate::components::data_objects_load::impact_line(
+            &format!("已删除文件源「{name}」：会话里已建出的 schema 要重建才消失"),
+            &dependents,
+        )
+    };
     model.borrow_mut().note(message.clone());
     Ok(message)
 }

@@ -224,15 +224,10 @@ pub fn attached_aliases() -> Vec<String> {
 /// `rds_tmp` 里此刻存在的临时表名（裸名，排序）。
 ///
 /// 用途只有一个：给配方依赖提取（[`crate::duckdb::temp_table::requires::extract`]）当「已知表名表」。
-/// 判据取库本身——`memory` catalog 下 `rds_tmp` 与 `main` 两个 schema（临时表可能落在任一），
-/// 与 [`crate::duckdb::temp_table::TempTableManager::list_by_source`] 同一口径，但不按前缀筛
-/// （用户命名的表没有前缀）。
+/// 判据取 `memory.rds_tmp`：表源（结果集 / 载入副本）只落在这里；`memory.main` 里的
+/// staging、`tmp_*` 产物都不是表源，列进来只会让配方依赖记下一张无法重放的"表"。
 ///
 /// 没有实例 = 空（不伪造）；读失败也返回空，调用方只把它当"认不出来的名字不算依赖"。
-/// 表源可能待着的地方：`memory.rds_tmp` 里此刻存在的表名。
-///
-/// 只认 `rds_tmp` 这一个 schema——表源（结果集 / 载入副本）只落在这里；`memory.main` 里的
-/// staging、`tmp_*` 产物都不是表源，列进来只会让配方依赖记下一张无法重放的"表"。
 pub fn temp_table_names() -> Vec<String> {
     with_instance_connection(|conn| {
         let mut statement = conn
@@ -250,6 +245,27 @@ pub fn temp_table_names() -> Vec<String> {
         Ok(rows.filter_map(Result::ok).collect())
     })
     .unwrap_or_default()
+}
+
+/// `database.schema` 此刻在不在（`duckdb_schemas()`）。
+///
+/// 只用于「配方依赖的文件源 schema 要不要重装」这类判断：没有实例 / 读失败 = 不在
+/// （让调用方去重装，比假设它在更安全——重装是幂等 DDL）。
+pub fn schema_present(database: &str, schema: &str) -> bool {
+    with_instance_connection(|conn| {
+        let mut statement = conn
+            .prepare(
+                "SELECT 1 FROM duckdb_schemas()
+                 WHERE database_name = ? AND schema_name = ?
+                 LIMIT 1",
+            )
+            .map_err(|error| format!("查 schema 失败：{error}"))?;
+        let mut rows = statement
+            .query_map([database, schema], |_row| Ok(()))
+            .map_err(|error| format!("查 schema 失败：{error}"))?;
+        Ok(rows.next().is_some())
+    })
+    .unwrap_or(false)
 }
 
 /// 对象种类：表 / 视图（面板图标与 small 标据此分）

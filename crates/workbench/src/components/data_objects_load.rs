@@ -455,6 +455,37 @@ pub fn temp_dependents(shared: &Shared, name: &str) -> Vec<String> {
     engine::duckdb::temp_table::requires::temp_dependents(&rows, name)
 }
 
+/// 哪些表源的配方依赖这个**源（catalog 别名）**（删源 / 改别名前的通知，不阻断）。
+pub fn catalog_dependents(shared: &Shared, alias: &str) -> Vec<String> {
+    dependents_of(shared, |rows| {
+        engine::duckdb::temp_table::requires::catalog_dependents(rows, alias)
+    })
+}
+
+/// 哪些表源的配方依赖这个**文件源 schema**（删文件源 / 改 schema 前的通知，不阻断）。
+pub fn file_source_dependents(shared: &Shared, schema: &str) -> Vec<String> {
+    dependents_of(shared, |rows| {
+        engine::duckdb::temp_table::requires::file_source_dependents(rows, schema)
+    })
+}
+
+/// 反查的公共读法：读一次记录表，交给引擎侧按依赖种类挑。
+fn dependents_of(
+    shared: &Shared,
+    pick: impl Fn(&[(String, String)]) -> Vec<String>,
+) -> Vec<String> {
+    let Some(project) = shared.project_root() else {
+        return Vec::new();
+    };
+    let rows: Vec<(String, String)> =
+        engine::persistence::analysis_table_sources::list_in_project(&project)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| (row.table_name, row.requires_json))
+            .collect();
+    pick(&rows)
+}
+
 /// 「影响 N 处」的一句话：先说后果，再点名依赖者（用户据此决定要不要继续）。
 pub fn impact_line(consequence: &str, dependents: &[String]) -> String {
     format!(
@@ -508,6 +539,8 @@ pub fn reload_table_source(shared: &Shared, name: &str, cx: &mut App) {
         let registry_rows = engine::persistence::analysis_sources::open_in_project(&project)
             .ok()
             .and_then(|db| engine::persistence::attach_sources::list(&db).ok())
+            .unwrap_or_default();
+        let file_rows = engine::persistence::analysis_file_sources::list_in_project(&project)
             .unwrap_or_default();
         let mut missing: Vec<String> = Vec::new();
         for dep in &deps {
@@ -563,6 +596,34 @@ pub fn reload_table_source(shared: &Shared, name: &str, cx: &mut App) {
                 "表源重载",
             )
             .map_err(|reason| format!("重载会话开不起来：{reason}"))?;
+        // 文件源依赖：`src_x` 是 `memory` 里的 schema，进程重启就没了（内置 `project` /
+        // `global` 由启动重放兜着，用户的 `src_*` 没有重放）。按登记行的 DDL 原样重装一次；
+        // DDL 是源定义原文，重放不改配方、不猜结构。
+        for dep in &deps {
+            let engine::duckdb::temp_table::requires::RecipeDep::FileSource { schema } = dep else {
+                continue;
+            };
+            if engine::duckdb::catalog::schema_present(
+                engine::analysis::materialize::MATERIALIZE_CATALOG,
+                schema,
+            ) {
+                continue;
+            }
+            let row = file_rows
+                .iter()
+                .find(|row| row.schema_name.eq_ignore_ascii_case(schema));
+            match row {
+                Some(row) if !row.sql_text.trim().is_empty() => {
+                    let sql = row.sql_text.clone();
+                    if let Err(reason) = session
+                        .with_connection(|conn| conn.execute_batch(&sql).map_err(|e| e.to_string()))
+                    {
+                        missing.push(format!("文件源 {schema}（重装失败：{reason}）"));
+                    }
+                }
+                _ => missing.push(format!("文件源 {schema}（没有登记的 DDL，先重装文件源）")),
+            }
+        }
         let handle = engine::analysis::kernel::SessionHandle::Instance {
             session,
             label: "表源重载",

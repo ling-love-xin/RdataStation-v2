@@ -4,10 +4,11 @@
 //! 必须知道它**依赖谁**——挂在分析实例上的哪个 catalog、`rds_tmp` 里的哪张别的表。
 //! 重载前按这份清单把源挂回去；改名 / 删除前按它反查「影响 N 处」（只通知，不阻断）。
 //!
-//! 存储形态（JSON 数组，元素两种）：
+//! 存储形态（JSON 数组，元素三种）：
 //!
 //! ```json
 //! [{"kind":"catalog","catalog":"mysql_src"},
+//!  {"kind":"file_source","schema":"src_sales"},
 //!  {"kind":"temp","table":"orders_clean"}]
 //! ```
 //!
@@ -33,15 +34,18 @@ const ALWAYS_PRESENT: &[&str] = &["memory", "system", "temp", "analytics"];
 pub enum RecipeDep {
     /// 需要一个挂在实例上的 catalog（源库别名）。
     Catalog { catalog: String },
+    /// 需要一个已登记的文件源 schema（`src_<slug>`；`memory` 里的 schema，重启后要重装）。
+    FileSource { schema: String },
     /// 需要 `rds_tmp` 里的另一张临时表（表源链）。
     Temp { table: String },
 }
 
 impl RecipeDep {
-    /// 用于提示文案的短名：`mysql_src` / `orders_clean`。
+    /// 用于提示文案的短名：`mysql_src` / `src_sales` / `orders_clean`。
     pub fn name(&self) -> &str {
         match self {
             Self::Catalog { catalog } => catalog,
+            Self::FileSource { schema } => schema,
             Self::Temp { table } => table,
         }
     }
@@ -56,6 +60,7 @@ impl fmt::Display for RecipeDep {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Catalog { catalog } => write!(f, "源 {catalog}"),
+            Self::FileSource { schema } => write!(f, "文件源 {schema}"),
             Self::Temp { table } => write!(f, "临时表 {table}"),
         }
     }
@@ -88,17 +93,24 @@ pub fn render(deps: &[RecipeDep]) -> String {
 fn kind_rank(dep: &RecipeDep) -> u8 {
     match dep {
         RecipeDep::Catalog { .. } => 0,
-        RecipeDep::Temp { .. } => 1,
+        RecipeDep::FileSource { .. } => 1,
+        RecipeDep::Temp { .. } => 2,
     }
 }
 
 /// 从一句 SQL 里提取依赖。
 ///
 /// - `aliases`：此刻实例上挂着的 catalog 别名（含 `analytics` 等常驻库，内部会滤掉）；
-/// - `temp_tables`：`rds_tmp` 里此刻存在的表名（裸名）。
+/// - `temp_tables`：`rds_tmp` 里此刻存在的表名（裸名）；
+/// - `file_sources`：已登记的文件源 schema（`src_<slug>` 等，按「标识符后跟点」认）。
 ///
 /// 大小写按 DuckDB 的标识符口径忽略（未加引号的标识符不分大小写）。
-pub fn extract(sql: &str, aliases: &[String], temp_tables: &[String]) -> Vec<RecipeDep> {
+pub fn extract(
+    sql: &str,
+    aliases: &[String],
+    temp_tables: &[String],
+    file_sources: &[String],
+) -> Vec<RecipeDep> {
     let tokens = lex(sql);
     let mut deps: Vec<RecipeDep> = Vec::new();
     let mut index = 0;
@@ -114,6 +126,9 @@ pub fn extract(sql: &str, aliases: &[String], temp_tables: &[String]) -> Vec<Rec
         if qualified {
             if let Some(alias) = match_alias(&token.text, aliases) {
                 push(&mut deps, RecipeDep::Catalog { catalog: alias });
+            } else if let Some(schema) = match_file_source(&token.text, file_sources) {
+                // `<src_x>.<表>`（`memory.src_x.<表>` 同理：`memory` 那步已被常驻库滤掉）
+                push(&mut deps, RecipeDep::FileSource { schema });
             } else if token.text.eq_ignore_ascii_case(crate::duckdb::temp_table::temp_schema::SHARED_TEMP_SCHEMA)
                 && let Some(name) = tokens.get(index + 2)
                 && name.is_word
@@ -154,31 +169,51 @@ fn match_temp(token: &str, temp_tables: &[String]) -> Option<String> {
         .cloned()
 }
 
+fn match_file_source(token: &str, file_sources: &[String]) -> Option<String> {
+    file_sources
+        .iter()
+        .find(|schema| schema.eq_ignore_ascii_case(token) && !schema.is_empty())
+        .cloned()
+}
+
 /// 反查：哪些表源依赖 `target`（返回它们的表名，按名排序）。
 ///
 /// `rows` 是 `(表名, requires_json)`。自己依赖自己不算（`SELECT ... FROM <同名>` 的自我引用
 /// 在落表语义下没有意义），顺手排掉，免得改名提示里出现「影响 1 处：它自己」。
 pub fn dependents(rows: &[(String, String)], target: &str) -> Vec<String> {
-    collect(rows, target, false)
+    collect(rows, target, |_| true)
 }
 
 /// 反查看「临时表」这一种依赖：改名 / 删除一张 `rds_tmp` 表只影响把**它**当原料的配方，
 /// 与同名 catalog 无关（别名与表名可能撞字面）。
 pub fn temp_dependents(rows: &[(String, String)], target: &str) -> Vec<String> {
-    collect(rows, target, true)
+    collect(rows, target, |dep| matches!(dep, RecipeDep::Temp { .. }))
 }
 
-fn collect(rows: &[(String, String)], target: &str, only_temp: bool) -> Vec<String> {
+/// 反查看「源（catalog）」这一种依赖：删源 / 改别名前通知。
+pub fn catalog_dependents(rows: &[(String, String)], target: &str) -> Vec<String> {
+    collect(rows, target, |dep| matches!(dep, RecipeDep::Catalog { .. }))
+}
+
+/// 反查看「文件源」这一种依赖：删文件源 / 改 schema 前通知。
+pub fn file_source_dependents(rows: &[(String, String)], target: &str) -> Vec<String> {
+    collect(rows, target, |dep| {
+        matches!(dep, RecipeDep::FileSource { .. })
+    })
+}
+
+fn collect(
+    rows: &[(String, String)],
+    target: &str,
+    want: impl Fn(&RecipeDep) -> bool,
+) -> Vec<String> {
     let mut names: Vec<String> = rows
         .iter()
         .filter(|(name, json)| {
             if name.eq_ignore_ascii_case(target) {
                 return false;
             }
-            parse(json).iter().any(|dep| {
-                let kind_ok = !only_temp || matches!(dep, RecipeDep::Temp { .. });
-                kind_ok && dep.refers_to(target)
-            })
+            parse(json).iter().any(|dep| want(dep) && dep.refers_to(target))
         })
         .map(|(name, _)| name.clone())
         .collect();
@@ -295,9 +330,59 @@ mod tests {
         vec!["orders_clean".to_string(), "rds_tmp_x".to_string()]
     }
 
+    fn files() -> Vec<String> {
+        vec!["src_sales".to_string(), "project".to_string()]
+    }
+
+    #[test]
+    fn reads_file_source_schema() {
+        // 文件源是 `memory` 里的 schema：`src_sales.orders` 与 `memory.src_sales.orders` 都算依赖
+        let deps = extract("SELECT * FROM src_sales.orders", &aliases(), &temps(), &files());
+        assert_eq!(
+            deps,
+            vec![RecipeDep::FileSource {
+                schema: "src_sales".into()
+            }]
+        );
+        let deps = extract(
+            "SELECT * FROM memory.src_sales.orders",
+            &aliases(),
+            &temps(),
+            &files(),
+        );
+        assert_eq!(
+            deps,
+            vec![RecipeDep::FileSource {
+                schema: "src_sales".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn file_source_and_temp_with_same_word_stay_apart() {
+        // 字面撞名：`src_x` 当限定符 = 文件源依赖；裸名才是表源依赖
+        let deps = extract(
+            "SELECT * FROM src_sales.orders JOIN orders_clean USING (id)",
+            &aliases(),
+            &temps(),
+            &files(),
+        );
+        assert_eq!(
+            deps,
+            vec![
+                RecipeDep::FileSource {
+                    schema: "src_sales".into()
+                },
+                RecipeDep::Temp {
+                    table: "orders_clean".into()
+                },
+            ]
+        );
+    }
+
     #[test]
     fn reads_qualified_source_alias() {
-        let deps = extract("SELECT * FROM mysql_src.shop.orders", &aliases(), &temps());
+        let deps = extract("SELECT * FROM mysql_src.shop.orders", &aliases(), &temps(), &files());
         assert_eq!(
             deps,
             vec![RecipeDep::Catalog {
@@ -312,6 +397,7 @@ mod tests {
             "SELECT * FROM \"rds_src_2\".main.t JOIN orders_clean USING (id)",
             &aliases(),
             &temps(),
+            &files(),
         );
         assert_eq!(
             deps,
@@ -332,6 +418,7 @@ mod tests {
             "SELECT * FROM memory.rds_tmp.\"orders_clean\"",
             &aliases(),
             &temps(),
+            &files(),
         );
         assert_eq!(
             deps,
@@ -345,20 +432,20 @@ mod tests {
     fn ignores_literals_and_comments() {
         let sql = "SELECT 'mysql_src.shop.orders' AS note -- mysql_src.shop.x\n\
                    /* orders_clean */ FROM analytics.main.t";
-        assert!(extract(sql, &aliases(), &temps()).is_empty());
+        assert!(extract(sql, &aliases(), &temps(), &files()).is_empty());
     }
 
     #[test]
     fn ignores_always_present_catalogs() {
-        assert!(extract("SELECT * FROM analytics.main.t", &aliases(), &temps()).is_empty());
-        assert!(extract("SELECT * FROM memory.main.t", &aliases(), &temps()).is_empty());
+        assert!(extract("SELECT * FROM analytics.main.t", &aliases(), &temps(), &files()).is_empty());
+        assert!(extract("SELECT * FROM memory.main.t", &aliases(), &temps(), &files()).is_empty());
     }
 
     #[test]
     fn unknown_names_are_not_deps() {
         // 源段里没挂上的别名 / 不在 rds_tmp 的名字：不猜、不写
         assert!(
-            extract("SELECT * FROM oracle_src.a.b JOIN sone_other USING (id)", &aliases(), &temps())
+            extract("SELECT * FROM oracle_src.a.b JOIN sone_other USING (id)", &aliases(), &temps(), &files())
                 .is_empty()
         );
     }
@@ -412,5 +499,31 @@ mod tests {
         );
         // 只认临时表依赖：catalog 同字面不算「以这张表为原料」
         assert!(temp_dependents(&rows, "mysql_src").is_empty());
+    }
+
+    #[test]
+    fn dependents_are_partitioned_by_kind() {
+        let rows = vec![
+            (
+                "a".to_string(),
+                r#"[{"kind":"catalog","catalog":"proj"}]"#.to_string(),
+            ),
+            (
+                "b".to_string(),
+                r#"[{"kind":"file_source","schema":"proj"}]"#.to_string(),
+            ),
+            (
+                "c".to_string(),
+                r#"[{"kind":"temp","table":"proj"}]"#.to_string(),
+            ),
+        ];
+        // 同一个字面 `proj` 在三种依赖里，反查要各归各的
+        assert_eq!(catalog_dependents(&rows, "proj"), vec!["a".to_string()]);
+        assert_eq!(
+            file_source_dependents(&rows, "proj"),
+            vec!["b".to_string()]
+        );
+        assert_eq!(temp_dependents(&rows, "proj"), vec!["c".to_string()]);
+        assert_eq!(dependents(&rows, "proj").len(), 3);
     }
 }
