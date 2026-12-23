@@ -27,6 +27,10 @@ fn main() {
     println!("cargo:rerun-if-changed={}", icon.display());
     println!("cargo:rerun-if-changed={}", manifest.display());
     println!("cargo:rerun-if-changed=build.rs");
+    // `winresource` 认 `RC_PATH` 指到具体的 `rc.exe`（它只按 VS/SDK 的安装位置自己找，
+    // 和 `embed-resource` 的 `RC` / `RC_<target>` 不是一套）。环境变了要重跑脚本，
+    // 否则设了 `RC_PATH` 也沿用上次「找不到 rc」的缓存结果。
+    println!("cargo:rerun-if-env-changed=RC_PATH");
 
     #[cfg(windows)]
     {
@@ -35,7 +39,11 @@ fn main() {
         res.set_manifest_file(manifest.to_str().expect("app.manifest 路径需为合法 UTF-8"));
         // 缺少 rc.exe（Windows SDK）时不阻断构建，仅告警提示。
         if let Err(e) = res.compile() {
-            println!("cargo:warning=嵌入图标/清单失败（任务栏图标与高 DPI 将回退系统默认）: {e}");
+            println!(
+                "cargo:warning=嵌入图标/清单失败（任务栏图标与高 DPI 将回退系统默认）: {e}；\
+                 rc.exe 不在 VS/SDK 默认位置时用 RC_PATH 指到它（如 \
+                 C:\\Program Files (x86)\\Windows Kits\\10\\bin\\<版本>\\x64\\rc.exe）"
+            );
         }
     }
 }
