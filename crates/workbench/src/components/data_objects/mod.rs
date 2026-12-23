@@ -136,6 +136,9 @@ pub struct Node {
     pub mounted: bool,
     /// 节点行数据；`Section` / `Catalog` / `Schema` 这类纯容器为 `None`。
     pub object: Option<Object>,
+    /// 行内**最右**那一格：统计（catalog `N 个 schema`、schema `N 张表`、表 `N 行 · N 列`、
+    /// 视图 `N 列`）或列的数据类型。取不到就留空——不写 `0` / `—` 冒充「有数据」。
+    pub stat: String,
     /// 子节点（递归）。
     pub children: Vec<Node>,
     /// 子层是否已加载（`false` = 源未挂载 / 表没进快照）。
@@ -162,6 +165,7 @@ impl Node {
             group,
             mounted,
             object: Some(object),
+            stat: String::new(),
             children,
             loaded: true,
             error: None,
@@ -184,10 +188,17 @@ impl Node {
             group,
             mounted,
             object: None,
+            stat: String::new(),
             children,
             loaded: true,
             error: None,
         }
+    }
+
+    /// 补上最右那一格（统计 / 列类型）。装配处链式调用，省去每处改构造签名。
+    pub fn with_stat(mut self, stat: impl Into<String>) -> Self {
+        self.stat = stat.into();
+        self
     }
 
     /// 纯叶子（无子节点）。
@@ -716,6 +727,31 @@ fn assemble_file_children(rows: Vec<Object>, collected: &Collected) -> Vec<Node>
         .collect()
 }
 
+/// 表 / 视图行的最右统计：表 = `N 行 · M 列`（行数取 DuckDB 的估算行数，缺就不写行），
+/// 视图 = `M 列`（视图没有行数可估）。两个数都是元数据原值，不做任何推算。
+fn relation_stat(object: &engine::duckdb::catalog::CatalogObject) -> String {
+    let columns = object.column_count;
+    match object.kind {
+        engine::duckdb::catalog::CatalogObjectKind::View => format!("{columns} 列"),
+        engine::duckdb::catalog::CatalogObjectKind::Table => match object.estimated_size {
+            Some(rows) => format!("{rows} 行 · {columns} 列"),
+            None => format!("{columns} 列"),
+        },
+    }
+}
+
+/// schema 行的最右统计：`N 张表`（只数基表；有视图时再带 `M 个视图`）。
+///
+/// 「表」这一格说的是表，就别把视图混进来充数——视图单独报，用户一眼能分清两类对象。
+fn schema_stat(tables: usize, views: usize) -> String {
+    match (tables, views) {
+        (0, 0) => String::new(),
+        (0, views) => format!("{views} 个视图"),
+        (tables, 0) => format!("{tables} 张表"),
+        (tables, views) => format!("{tables} 张表 · {views} 个视图"),
+    }
+}
+
 /// 某个对象下的**列**叶子（`catalog.schema.table` 三段定位，`columns` 已是声明序）。
 ///
 /// 三段的列都走这一处：源层（`alias` = 登记别名）、analytics 节点（`alias` = 项目分析库
@@ -741,7 +777,8 @@ fn column_nodes(
                 Object {
                     key: format!("{parent_key}|col:{}", column.name),
                     name: column.name.clone(),
-                    note: column.data_type.clone(),
+                    // 中间格是注释；没有注释就空着（不拿类型重复占位）
+                    note: column.comment.clone().unwrap_or_default(),
                     group,
                     pill: "",
                     mounted,
@@ -749,6 +786,8 @@ fn column_nodes(
                 },
                 NodeKind::Column,
             )
+            // 最右格是类型：列没有统计，类型就是它唯一的元数据
+            .with_stat(column.data_type.clone())
         })
         .collect()
 }
@@ -787,7 +826,16 @@ fn assemble_node(object: Object, collected: &Collected) -> Node {
             mounted,
             collected,
         );
-        return Node::leaf(object, kind, columns);
+        // 最右格取实例元数据（表不在 / 没开项目就留空）
+        let stat = catalog_object(
+            collected,
+            engine::analysis::materialize::MATERIALIZE_CATALOG,
+            engine::duckdb::temp_table::temp_schema::SHARED_TEMP_SCHEMA,
+            &[name.as_str()],
+        )
+        .map(relation_stat)
+        .unwrap_or_default();
+        return Node::leaf(object, kind, columns).with_stat(stat);
     }
     // 其余（资产叶子、文件源外的文件行、未挂载候选）：叶子，没有下一层。
     Node::leaf_only(object, kind)
@@ -837,7 +885,8 @@ fn assemble_catalog_node(object: Object, alias: String, collected: &Collected) -
         let row = Object {
             key: format!("{parent_key}|{schema}|{table}"),
             name: table,
-            note: format!("{alias}.{schema}"),
+            // 中间格是对象注释（DuckDB `COMMENT ON TABLE/VIEW`）；没有就空着
+            note: catalog_object.comment.clone().unwrap_or_default(),
             group: Group::Source,
             // 表 / 视图的差别直接落在小标上（图标也按 `is_view()` 换眼睛）
             pill: match catalog_object.kind {
@@ -855,6 +904,17 @@ fn assemble_catalog_node(object: Object, alias: String, collected: &Collected) -
     let mut children: Vec<Node> = buckets
         .into_iter()
         .map(|(schema, rows)| {
+            // schema 行的最右格：按桶里的实数清点（表 / 视图分开报）
+            let views = rows
+                .iter()
+                .filter(|(catalog_object, _)| {
+                    matches!(
+                        catalog_object.kind,
+                        engine::duckdb::catalog::CatalogObjectKind::View
+                    )
+                })
+                .count();
+            let schema_stat = schema_stat(rows.len() - views, views);
             let leaves = rows
                 .into_iter()
                 .map(|(catalog_object, row)| {
@@ -871,7 +931,8 @@ fn assemble_catalog_node(object: Object, alias: String, collected: &Collected) -
                         catalog_object.kind,
                         engine::duckdb::catalog::CatalogObjectKind::View
                     );
-                    (is_view, Node::leaf(row, NodeKind::Table, columns))
+                    let stat = relation_stat(&catalog_object);
+                    (is_view, Node::leaf(row, NodeKind::Table, columns).with_stat(stat))
                 })
                 .collect();
             let schema_key = format!("{parent_key}|{schema}");
@@ -883,9 +944,11 @@ fn assemble_catalog_node(object: Object, alias: String, collected: &Collected) -
                 folder_nodes(&schema_key, Group::Source, leaves),
                 true,
             )
+            .with_stat(schema_stat)
         })
         .collect();
     children.sort_by(|a, b| a.name.cmp(&b.name));
+    node.stat = format!("{} 个 schema", children.len());
     node.children = children;
     node.loaded = true;
     node
@@ -969,7 +1032,7 @@ fn assemble_analytics_node(object: Object, collected: &Collected) -> Node {
         .map(|(schema, rows)| {
             let leaves = rows
                 .into_iter()
-                .map(|row| {
+                .map(|mut row| {
                     let raw = row
                         .key
                         .split_once(':')
@@ -977,6 +1040,15 @@ fn assemble_analytics_node(object: Object, collected: &Collected) -> Node {
                         .unwrap_or_else(|| row.name.clone());
                     let display = row.name.clone();
                     let names = [display.as_str(), raw.as_str()];
+                    // 库里有这个对象才有注释 / 统计；没开项目时快照空着，两格都留白
+                    let meta = catalog_object(collected, alias, &schema, &names);
+                    if let Some(comment) = meta
+                        .and_then(|object| object.comment.clone())
+                        .filter(|comment| !comment.trim().is_empty())
+                    {
+                        // 中间格是对象注释；没有注释时保留行自带说明（资产行的「只读 · 最新 vN」）
+                        row.note = comment;
+                    }
                     let columns = column_nodes(
                         alias,
                         &schema,
@@ -988,14 +1060,15 @@ fn assemble_analytics_node(object: Object, collected: &Collected) -> Node {
                     );
                     // 项目库里也可能有视图（用户自己在分析引擎里建的）：形态认快照，
                     // 快照里没有这张表（资产本体不在 / 没开项目）就按表处理。
-                    let is_view = catalog_object(collected, alias, &schema, &names).is_some_and(
-                        |object| {
-                            matches!(object.kind, engine::duckdb::catalog::CatalogObjectKind::View)
-                        },
-                    );
-                    (is_view, Node::leaf(row, NodeKind::Table, columns))
+                    let is_view = meta.is_some_and(|object| {
+                        matches!(object.kind, engine::duckdb::catalog::CatalogObjectKind::View)
+                    });
+                    let stat = meta.map(relation_stat).unwrap_or_default();
+                    (is_view, Node::leaf(row, NodeKind::Table, columns).with_stat(stat))
                 })
-                .collect();
+                .collect::<Vec<_>>();
+            let views = leaves.iter().filter(|(is_view, _)| *is_view).count();
+            let schema_stat = schema_stat(leaves.len() - views, views);
             let schema_key = format!("{}/{}", object.key, schema);
             Node::container(
                 schema_key.clone(),
@@ -1005,6 +1078,7 @@ fn assemble_analytics_node(object: Object, collected: &Collected) -> Node {
                 folder_nodes(&schema_key, Group::Source, leaves),
                 true,
             )
+            .with_stat(schema_stat)
         })
         .collect();
     children.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1020,10 +1094,24 @@ fn assemble_file_source_node(object: Object, collected: &Collected) -> Node {
         .map(|rows| {
             rows.iter()
                 .cloned()
-                .map(|row| {
+                .map(|mut row| {
                     // key = `filesrctable:{schema}|{table}`：两段都要回来定位列
                     let rest = row.key.strip_prefix("filesrctable:").unwrap_or("");
                     let (schema, table) = rest.split_once('|').unwrap_or(("", ""));
+                    // 产物就在 `memory` 里：注释 / 统计按同一个三段定位去快照里取
+                    let meta = catalog_object(
+                        collected,
+                        engine::analysis::materialize::MATERIALIZE_CATALOG,
+                        schema,
+                        &[table],
+                    );
+                    if let Some(comment) = meta
+                        .and_then(|object| object.comment.clone())
+                        .filter(|comment| !comment.trim().is_empty())
+                    {
+                        // 有注释就用注释；没有时保留行上的形态说明（物化表 / 实时读，见 §7）
+                        row.note = comment;
+                    }
                     let columns = column_nodes(
                         engine::analysis::materialize::MATERIALIZE_CATALOG,
                         schema,
@@ -1034,16 +1122,24 @@ fn assemble_file_source_node(object: Object, collected: &Collected) -> Node {
                         collected,
                     );
                     let is_view = row.is_view();
-                    (is_view, Node::leaf(row, NodeKind::Table, columns))
+                    let stat = meta.map(relation_stat).unwrap_or_default();
+                    (
+                        is_view,
+                        Node::leaf(row, NodeKind::Table, columns).with_stat(stat),
+                    )
                 })
-                .collect()
+                .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    // 文件源行本身就是 schema：最右格清点它下面的表 / 视图
+    let views = leaves.iter().filter(|(is_view, _)| *is_view).count();
+    let stat = schema_stat(leaves.len() - views, views);
     Node::leaf(
         object.clone(),
         NodeKind::FileSource,
         folder_nodes(&object.key, Group::File, leaves),
     )
+    .with_stat(stat)
 }
 
 /// 项目分析库的 catalog 别名（源段那个常驻节点的行身份：`base:analytics`）。
@@ -1093,7 +1189,8 @@ pub fn analytics_children(collected: &Collected) -> Vec<(String, Object)> {
             Object {
                 key: format!("project:{}", table.name),
                 name: table.name.clone(),
-                note: "项目分析库 · 未登记".to_string(),
+                // 注释 / 统计在装配时从实例元数据补（`assemble_analytics_node`）；这里不写占位文案
+                note: String::new(),
                 group: Group::Source,
                 pill: "未登记",
                 mounted: true,
@@ -2075,7 +2172,8 @@ mod tests {
             .find(|o| o.key == "project:数据修复")
             .unwrap();
         assert_eq!(own.name, "数据修复");
-        assert_eq!(own.note, "项目分析库 · 未登记");
+        // 中间格只放注释：库里没写 COMMENT 就空着（装配时从元数据补，不写占位文案）
+        assert_eq!(own.note, "");
         assert_eq!(own.group, Group::Source);
         assert_eq!(own.pill, "未登记");
         assert_eq!(
@@ -2919,10 +3017,68 @@ mod tests {
         assert_eq!(node.children.len(), 1);
         assert_eq!(node.children[0].name, "总金额");
         assert_eq!(
-            node.children[0].object.as_ref().map(|o| o.note.as_str()),
-            Some("DECIMAL(18,2)"),
-            "列行的副标题是类型"
+            node.children[0].stat, "DECIMAL(18,2)",
+            "列行的最右格是数据类型"
         );
+        assert_eq!(
+            node.children[0].object.as_ref().map(|o| o.note.as_str()),
+            Some(""),
+            "中间格只放列注释（没有就空着）"
+        );
+        assert_eq!(node.stat, "1 列", "表段行最右格是「N 行 · N 列」/「N 列」");
+    }
+
+    /// 行内三格口径（2026-12-23 拍板）：名字靠左、注释紧随名字、统计 / 类型在最右。
+    /// 统计一律取元数据原值，取不到就空着（不写 0 / —）。
+    #[test]
+    fn rows_carry_comment_in_the_middle_and_stats_on_the_right() {
+        let mut c = sample();
+        // 给 `orders` 写一条注释、给一个估算行数；再补一张视图
+        {
+            let rows = c.catalog_objects.get_mut("mysql_src").unwrap();
+            let orders = rows.iter_mut().find(|o| o.name == "orders").unwrap();
+            orders.comment = Some("订单主表".into());
+            orders.estimated_size = Some(1_234);
+            rows.push(engine::duckdb::catalog::CatalogObject {
+                schema: "shop".into(),
+                name: "big_orders".into(),
+                kind: engine::duckdb::catalog::CatalogObjectKind::View,
+                comment: Some("大额订单".into()),
+                estimated_size: None,
+                column_count: 3,
+                sql: Some("SELECT * FROM orders".into()),
+                temporary: false,
+                columns: Vec::new(),
+            });
+        }
+        let row = objects(&c)
+            .into_iter()
+            .find(|o| o.key == "reg:mysql_src")
+            .expect("登记行");
+        let node = super::assemble_node(row, &c);
+
+        // catalog 行：最右是 schema 个数
+        assert_eq!(node.stat, "1 个 schema");
+        let shop = &node.children[0];
+        // schema 行：最右是表 / 视图清点（分开报）
+        assert_eq!(shop.stat, "2 张表 · 1 个视图");
+        let orders = find_named(shop, "orders").expect("orders 叶子");
+        // 表行：中间注释、最右「N 行 · N 列」
+        assert_eq!(
+            orders.object.as_ref().map(|o| o.note.as_str()),
+            Some("订单主表")
+        );
+        assert_eq!(orders.stat, "1234 行 · 2 列");
+        let view = find_named(shop, "big_orders").expect("视图叶子");
+        assert_eq!(view.object.as_ref().map(|o| o.note.as_str()), Some("大额订单"));
+        // 视图没有行数可估：只报列
+        assert_eq!(view.stat, "3 列");
+
+        // 没写注释的表：中间格空着，不拿引用名 / 类型充数
+        let customers = find_named(shop, "customers").expect("customers 叶子");
+        assert_eq!(customers.object.as_ref().map(|o| o.note.as_str()), Some(""));
+        // 估算行数缺失时不写行，只报列
+        assert_eq!(customers.stat, "0 列");
     }
 
     /// schema 下一层是「表 / 视图」两组（对齐导航栏 `NavFolder`）：空组不出行、组 key 带

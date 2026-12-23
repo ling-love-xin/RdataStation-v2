@@ -336,7 +336,11 @@ impl DataObjectsTab {
 
         let key = node.key.clone();
         let name = node.name.clone();
-        let note = object.as_ref().map(|obj| obj.note.clone()).unwrap_or_default();
+        let note = object
+            .as_ref()
+            .map(|obj| obj.note.clone())
+            .unwrap_or_default();
+        let stat = node.stat.clone();
 
         // 箭头自带点击热区：只切展开 / 折叠，`stop_propagation` 不冒泡到行本体（不改选中）。
         // 无子节点留同宽空位，保证同层行标题左边缘对齐（槽宽是缩进算式的一部分）。
@@ -389,10 +393,16 @@ impl DataObjectsTab {
             .when(!selected, |s| s.hover(|s| s.bg(colors.list_hover)))
             .child(disclosure)
             .child(icon)
+            // 三格（2026-12-23 拍板，与导航行同一套槽位）：
+            //   名字（左锚，下限 NAV_NAME_MIN_W / 上限 NAV_NAME_MAX_W）
+            //   → 注释 / 显示名（紧跟名字，可收缩、上限 NAV_COMMENT_SUBLINE_W）
+            //   → 弹性空档 → 最右统计或列类型。
+            // 名称是主语：绝不被附加信息压到 0（`flex_none` + 上下限），注释先让位。
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_none()
+                    .min_w(rems(ui::NAV_NAME_MIN_W))
+                    .max_w(rems(ui::NAV_NAME_MAX_W))
                     .overflow_hidden()
                     .text_ellipsis()
                     .text_xs()
@@ -402,11 +412,13 @@ impl DataObjectsTab {
             .when(!note.is_empty(), |el| {
                 el.child(
                     div()
-                        .flex_none()
+                        .flex_shrink(1.0)
                         .min_w_0()
+                        .max_w(rems(ui::NAV_COMMENT_SUBLINE_W))
                         .overflow_hidden()
                         .text_ellipsis()
                         .text_xs()
+                        .italic()
                         .text_color(muted)
                         .child(note),
                 )
@@ -428,6 +440,19 @@ impl DataObjectsTab {
                     .rounded_full()
                     .flex_none()
                     .child(obj.pill_text()),
+            );
+        }
+
+        // 空档把统计顶到行右缘；统计是「这一行的量」，与名称同高但不同侧。
+        // 取不到就整格不画（不写 0 / — 冒充有数据）。
+        row = row.child(div().flex_1());
+        if !stat.is_empty() {
+            row = row.child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(stat),
             );
         }
 
