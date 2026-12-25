@@ -23,6 +23,7 @@ pub mod cache_version_migration;
 pub mod connection_draft_store;
 pub mod connection_org_store;
 pub mod connection_store;
+pub mod credential_vault;
 pub mod credentials;
 pub mod driver_catalog;
 pub mod driver_operation_store;
