@@ -209,7 +209,8 @@ fn import_one(conn: &Connection, row: &LegacyRow) -> Result<Option<()>, String> 
         display_name: format!("{}（旧登记导入）", row.alias),
         secret_type,
         scope: None,
-        keys_enc: credentials::encode_keys(&keys).map_err(|e| format!("{e:?}"))?,
+        keys_enc: credentials::encode_keys_for_conn(&keys, conn)
+            .map_err(|e| format!("{e:?}"))?,
         note: "由旧登记密文导入".to_string(),
         created_at: String::new(),
         updated_at: String::new(),

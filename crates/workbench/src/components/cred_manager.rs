@@ -178,9 +178,16 @@ impl CredFormWindow {
             ))
         });
 
-        let prefilled = existing
-            .as_ref()
-            .and_then(|cred| engine::persistence::credentials::decode_keys(&cred.keys_enc).ok());
+        let prefilled = existing.as_ref().and_then(|cred| {
+            // 表单窗口不持有项目连接：用进程级当前项目根选 DEK；
+            // 未发布项目根时退回全局钥（旧数据 / 测试场景）。
+            let root = engine::persistence::analysis_sources::current_project_root();
+            engine::persistence::credentials::decode_keys_for_root(
+                &cred.keys_enc,
+                root.as_deref(),
+            )
+            .ok()
+        });
         let mut fields: Vec<(String, bool, gpui_kit::Entity<InputState>)> = Vec::new();
         for key in keys {
             let mask = engine::persistence::secret_profile::mask_key(&key);

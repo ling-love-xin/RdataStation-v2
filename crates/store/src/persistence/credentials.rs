@@ -16,10 +16,12 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use shared::error::{CoreError, StorageError};
 
 use super::attach_sources;
+use super::credential_vault::CredentialVault;
 
 /// 一条凭据（= 项目库的一行；`keys_enc` 是密文，不解）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -106,15 +108,70 @@ pub fn keys_from_json(json: &str) -> Result<SecretKeys, String> {
     serde_json::from_str(json).map_err(|e| format!("凭据 JSON 解析失败：{e}"))
 }
 
-/// 明文 → `keys_enc`（AES-256-GCM，与连接口令同一密钥档）。
+/// 明文 → `keys_enc`（全局数据根密钥；无项目上下文 / 全局导入时使用）。
 pub fn encode_keys(keys: &SecretKeys) -> Result<String, CoreError> {
-    let json = keys_to_json(keys).map_err(|e| storage_err("encode_keys", e))?;
-    shared::crypto::encrypt_password(&json)
+    encode_keys_with_vault(keys, &CredentialVault::Global)
 }
 
-/// `keys_enc` → 明文（换机/换档解不开时沿用 `crypto` 的诊断文案）。
+/// 按凭据表所在连接选钥加密：项目库（`.RSmeta/project.db`）用项目 DEK，
+/// 其余（内存 / 全局）用全局钥。
+pub fn encode_keys_for_conn(
+    keys: &SecretKeys,
+    conn: &Connection,
+) -> Result<String, CoreError> {
+    encode_keys_with_vault(keys, &CredentialVault::for_conn(conn))
+}
+
+/// 按显式项目根选钥加密；`root = None` 退回全局钥。
+pub fn encode_keys_for_root(
+    keys: &SecretKeys,
+    project_root: Option<&Path>,
+) -> Result<String, CoreError> {
+    let vault = match project_root {
+        Some(root) => CredentialVault::Project(root.to_path_buf()),
+        None => CredentialVault::Global,
+    };
+    encode_keys_with_vault(keys, &vault)
+}
+
+fn encode_keys_with_vault(
+    keys: &SecretKeys,
+    vault: &CredentialVault,
+) -> Result<String, CoreError> {
+    let json = keys_to_json(keys).map_err(|e| storage_err("encode_keys", e))?;
+    vault.encrypt(&json)
+}
+
+/// `keys_enc` → 明文（全局钥；换机/换档解不开时沿用 `crypto` 的诊断文案）。
 pub fn decode_keys(enc: &str) -> Result<SecretKeys, CoreError> {
-    let json = shared::crypto::decrypt_password(enc)?;
+    decode_keys_with_vault(enc, &CredentialVault::Global)
+}
+
+/// 按凭据表所在连接选钥解密：项目 DEK 优先，失败回退全局钥集（旧密文懒兼容）。
+pub fn decode_keys_for_conn(
+    enc: &str,
+    conn: &Connection,
+) -> Result<SecretKeys, CoreError> {
+    decode_keys_with_vault(enc, &CredentialVault::for_conn(conn))
+}
+
+/// 按显式项目根解密；`root = None` 走全局钥。
+pub fn decode_keys_for_root(
+    enc: &str,
+    project_root: Option<&Path>,
+) -> Result<SecretKeys, CoreError> {
+    let vault = match project_root {
+        Some(root) => CredentialVault::Project(root.to_path_buf()),
+        None => CredentialVault::Global,
+    };
+    decode_keys_with_vault(enc, &vault)
+}
+
+fn decode_keys_with_vault(
+    enc: &str,
+    vault: &CredentialVault,
+) -> Result<SecretKeys, CoreError> {
+    let json = vault.decrypt(enc)?;
     keys_from_json(&json).map_err(|e| storage_err("decode_keys", e))
 }
 
@@ -407,6 +464,42 @@ mod tests {
         row.attach_before = "host=127.0.0.1 dbname=shop".to_string();
         attach_sources::update(&c, &row).unwrap();
         assert!(delete(&c, "cred_ab12cd34").unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn project_keys_use_project_dek_and_fall_back_to_global() {
+        let dir = std::env::temp_dir().join(format!(
+            "rds_cred_vault_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut fields = BTreeMap::new();
+        fields.insert("host".to_string(), "db.local".to_string());
+        fields.insert("password".to_string(), "proj-pw".to_string());
+        let keys = SecretKeys::new("postgres", fields);
+
+        // 项目根加密：全局钥解不开，项目根可往返。
+        let enc = encode_keys_for_root(&keys, Some(&dir)).expect("project encode");
+        assert!(decode_keys(&enc).is_err(), "随机项目 DEK 不应被全局钥解开");
+        let back = decode_keys_for_root(&enc, Some(&dir)).expect("project decode");
+        assert_eq!(back, keys);
+
+        // 旧全局密文在项目作用域下回退全局钥集，仍可读。
+        let legacy = encode_keys(&keys).expect("global encode");
+        let migrated =
+            decode_keys_for_root(&legacy, Some(&dir)).expect("legacy fallback decode");
+        assert_eq!(migrated, keys);
+
+        // 无 root 与全局等价。
+        let global_enc = encode_keys_for_root(&keys, None).expect("none encode");
+        assert_eq!(decode_keys(&global_enc).expect("global decode"), keys);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

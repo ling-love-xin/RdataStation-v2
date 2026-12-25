@@ -11,7 +11,9 @@
 //! 口令不参与指纹的**存储**：指纹只进 `mount_state`，而口令改过 `updated_at` 就会变。
 
 use rds_store::persistence::attach_sources::{AttachSourceRow, DATA_TYPES};
-use rds_store::persistence::credentials::{decode_keys, CredentialRow, SecretKeys};
+use rds_store::persistence::credentials::{
+    decode_keys_for_root, CredentialRow, SecretKeys,
+};
 use rds_store::persistence::mount_state::MountStateRow;
 
 use super::attachment::{build, AttachSpec};
@@ -108,11 +110,19 @@ pub fn plan_with_keys(
 }
 
 /// 从库里取到的行与凭据拼计划（`attachments` 侧唯一入口）。
-pub fn plan(row: &AttachSourceRow, cred: Option<&CredentialRow>) -> Result<MountPlan, String> {
+///
+/// `project_root` 决定凭据解密钥域：`Some` 走项目 DEK（旧全局钥回退），
+/// `None` 走全局钥。运行时重放请优先用持有项目连接的
+/// [`crate::duckdb::federation::bootstrap::replay_rows`]。
+pub fn plan(
+    project_root: Option<&std::path::Path>,
+    row: &AttachSourceRow,
+    cred: Option<&CredentialRow>,
+) -> Result<MountPlan, String> {
     match cred {
         None => plan_with_keys(row, None),
         Some(cred) => {
-            let keys = decode_keys(&cred.keys_enc)
+            let keys = decode_keys_for_root(&cred.keys_enc, project_root)
                 .map_err(|e| format!("凭据解不开（换机 / 换密钥档？）：{e}"))?;
             plan_with_keys(row, Some((cred, &keys)))
         }
@@ -121,6 +131,7 @@ pub fn plan(row: &AttachSourceRow, cred: Option<&CredentialRow>) -> Result<Mount
 
 /// 重放一批：只挑 `enabled`，逐行独立成败（一行坏不影响别的行）。
 pub fn plan_all(
+    project_root: Option<&std::path::Path>,
     rows: &[AttachSourceRow],
     creds: &[CredentialRow],
 ) -> Vec<(String, Result<MountPlan, String>)> {
@@ -131,7 +142,7 @@ pub fn plan_all(
                 .cred_id
                 .as_deref()
                 .and_then(|id| creds.iter().find(|c| c.id == id));
-            (row.id.clone(), plan(row, cred))
+            (row.id.clone(), plan(project_root, row, cred))
         })
         .collect()
 }
@@ -362,7 +373,7 @@ mod tests {
         off.id = "src_off".to_string();
         off.enabled = false;
         let rows = vec![row("shop", "postgres", "conn", "host=h"), off];
-        let plans = plan_all(&rows, &[]);
+        let plans = plan_all(None, &rows, &[]);
         assert_eq!(plans.len(), 1, "停用的不重放");
         assert_eq!(plans[0].0, "src_1");
         assert!(plans[0].1.is_ok());

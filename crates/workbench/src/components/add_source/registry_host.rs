@@ -422,7 +422,7 @@ fn cred_with_keys(
     let cred = engine::persistence::credentials::find(conn, id)
         .map_err(|error| format!("读凭据失败：{error}"))?
         .ok_or_else(|| "这一行挂的凭据已经不在了（先修好凭据再挂）".to_string())?;
-    let keys = engine::persistence::credentials::decode_keys(&cred.keys_enc)
+    let keys = engine::persistence::credentials::decode_keys_for_conn(&cred.keys_enc, conn)
         .map_err(|_| "凭据解不开（换过机器 / 换过数据目录的密钥），需要重填".to_string())?;
     Ok(Some((cred, keys)))
 }
@@ -514,7 +514,9 @@ pub(crate) fn save_cred(
 ) -> Result<String, String> {
     let conn = project_db(shared)?;
     let mut merged = edit_keys_enc
-        .and_then(|enc| engine::persistence::credentials::decode_keys(enc).ok())
+        .and_then(|enc| {
+            engine::persistence::credentials::decode_keys_for_conn(enc, &conn).ok()
+        })
         .map(|keys| keys.fields)
         .unwrap_or_default();
     for (key, value) in values {
@@ -529,7 +531,7 @@ pub(crate) fn save_cred(
         display_name: name.trim().to_string(),
         secret_type: kind.to_string(),
         scope: Some(scope.trim().to_string()).filter(|scope| !scope.is_empty()),
-        keys_enc: engine::persistence::credentials::encode_keys(&keys)
+        keys_enc: engine::persistence::credentials::encode_keys_for_conn(&keys, &conn)
             .map_err(|error| format!("加密凭据失败：{error}"))?,
         note: String::new(),
         created_at: String::new(),

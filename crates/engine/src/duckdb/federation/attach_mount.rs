@@ -101,7 +101,7 @@ pub fn mount_connection(owner: &str, label: &str, conn_id: &str) -> Result<Strin
                         row.alias
                     )
                 })?;
-            let keys = credentials::decode_keys(&found.keys_enc)
+            let keys = credentials::decode_keys_for_conn(&found.keys_enc, &db)
                 .map_err(|error| format!("凭据解不开：{error}"))?;
             Some((found, keys))
         }

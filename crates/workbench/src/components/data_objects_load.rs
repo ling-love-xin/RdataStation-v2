@@ -306,7 +306,7 @@ fn mount_attach_row(shared: &Shared, alias: &str) -> Result<String, String> {
             let cred = credentials::find(&conn, id)
                 .map_err(|error| format!("读凭据失败：{error}"))?
                 .ok_or_else(|| "这一行挂的凭据已经不在了（先修好凭据再挂）".to_string())?;
-            let keys = credentials::decode_keys(&cred.keys_enc)
+            let keys = credentials::decode_keys_for_conn(&cred.keys_enc, &conn)
                 .map_err(|_| "凭据解不开（换过机器 / 换过数据目录的密钥），需要重填".to_string())?;
             Some((cred, keys))
         }
@@ -846,7 +846,7 @@ pub(crate) fn remember_source_secret(
     let fields = keys_from_url(&url)
         .ok_or_else(|| format!("这条连接的地址拆不出主机/账号，不能存凭据：{url}"))?;
     let keys = credentials::SecretKeys::new(row.data_type.clone(), fields);
-    let keys_enc = credentials::encode_keys(&keys)
+    let keys_enc = credentials::encode_keys_for_conn(&keys, &db)
         .map_err(|error| format!("加密凭据失败：{error}"))?;
 
     match row.cred_id.clone() {

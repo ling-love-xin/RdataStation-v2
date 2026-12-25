@@ -65,7 +65,7 @@ pub fn replay_rows(
                     report.failed.push((row.alias.clone(), reason));
                     continue;
                 };
-                match credentials::decode_keys(&cred.keys_enc) {
+                match credentials::decode_keys_for_conn(&cred.keys_enc, conn) {
                     Ok(keys) => Some((cred, keys)),
                     Err(_) => {
                         let reason = "凭据解不开（换了机器或数据目录密钥），需要重填".to_string();
@@ -105,7 +105,12 @@ fn mark_failed(
 }
 
 /// 取某条凭据解开的身份键（给 UI 复用：挂之前先拿口令）。
-pub fn keys_of(cred: &CredentialRow) -> Result<SecretKeys, String> {
-    credentials::decode_keys(&cred.keys_enc)
+///
+/// 必须传凭据所在的项目库连接：项目 DEK 优先、旧全局钥回退。
+pub fn keys_of(
+    conn: &rusqlite::Connection,
+    cred: &CredentialRow,
+) -> Result<SecretKeys, String> {
+    credentials::decode_keys_for_conn(&cred.keys_enc, conn)
         .map_err(|_| "凭据解不开（换过机器 / 换过数据目录的密钥），需要重填".to_string())
 }
