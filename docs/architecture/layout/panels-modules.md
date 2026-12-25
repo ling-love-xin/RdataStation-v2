@@ -226,8 +226,8 @@
 | --- | --- | --- | --- |
 | 连接 | 连接总数 | `Shared::connections`（`ConnectionItem` 清单） | 内存 |
 | 项目元数据 | 元数据表行数 | `tables` 表 `COUNT(*)` | SQLite `{项目}/.RSmeta/project.db`（**只读打开**，与主写连接并发读安全） |
-| 洞察画像 | 已存报表条数 | `insight_table_reports` + `insight_schema_reports` 的 `COUNT(*)` | DuckDB `{项目}/.RSmeta/analytics.duckdb`（建表语句在 `crates/insight/src/store/body.rs:439/:503`） |
-| 分析库 | 分析库表数 | `mock_generator::existing_tables_at()`（`information_schema.tables` 的 `main` schema） | 同上 DuckDB；副行带 `mock::generator_catalog::all_specs().len()`（生成器种类，代码目录） |
+| 洞察画像 | 已存报表条数 | `rds_internal.insight_table_reports` + `rds_internal.insight_schema_reports` 的 `COUNT(*)`（旧 SQLite 后端自动退回 `main`） | DuckDB `{项目}/.RSmeta/analytics.duckdb`；建表迁移为 `project_analysis/002_insight_storage.sql`，运行时兜底 DDL 在 `crates/insight/src/store/body.rs` |
+| 分析库 | 用户对象表数 | `ProjectDatabaseManager::list_analysis_tables()`（`main` + `rds_archive`，排除 `rds_internal` 与框架保留表） | 同上 DuckDB；副行带 `mock::generator_catalog::all_specs().len()`（生成器种类，代码目录） |
 
 列数、已连接数、项目名进副行/次级信息。
 

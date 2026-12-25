@@ -195,7 +195,7 @@ ProjectInsightStores::save_column_snapshot(insight, entity_source, row_count, el
   ① meta.get_latest_meta("column", column_name) → parent_version_id（首次为 None）
   ② storage.columns.save_snapshot(insight, parent) → (snapshot_id, version_id)
         · 版本数超 MAX_VERSIONS_PER_COLUMN 时先淘汰最旧
-        · 正文序列化 → 存 insight_column_snapshots
+        · 正文序列化 → 存 rds_internal.insight_column_snapshots（旧 SQLite 后端仍在 main）
   ③ snapshot_checksum(insight) → 写元数据 insight_snapshots（含 entity_source / 版本链）
 ```
 

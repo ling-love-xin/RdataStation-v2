@@ -164,8 +164,10 @@
 ### 5.2 `analytics` 展开：schema → 表/视图 → 列（2026-12-22 起；2026-12-23 加分组与列）
 
 - 形态是**三层**：`analytics` → schema 容器 → 「表 / 视图」两组 → 表（→ 列）。
-- schema 集合**从清单读真值**：`ProjectDatabaseManager::list_analysis_objects` 查 `information_schema.tables`（`table_catalog='analytics'`，排除 `information_schema` / `pg_catalog`），回 `(schema, table)`。
-  - `main`（结果集落库 / 自建）、`rds_archive`（表型资产本体）、`mock` / `mock_<场景名>` 都按各自 schema 出段。
+- schema 集合**从清单读真值**：`ProjectDatabaseManager::list_analysis_objects` 查 `information_schema.tables`（`table_catalog='analytics'`），回 `(schema, table)`。
+  - 排除 `information_schema` / `pg_catalog` 与框架内部 schema `rds_internal`；旧 SQLite 存储后端不支持 schema 迁移，其留在 `main` 的 `schema_version`、`query_results`、`analytics`、`insight_*` 按保留表名兜底过滤。
+  - `main`（用户持久表 / 结果集落库 / 自建）、`rds_archive`（表型资产本体）、`mock` / `mock_<场景名>` 都按各自 schema 出段。
+  - `rds_internal` 只承载迁移账本、查询缓存、旧分析记录和洞察正文；SQL 仍可显式查询，但不进数据对象面板、来源选择器和裸表计数。
   - `list_analysis_tables`（只剩裸表名、限 `main` + `rds_archive`）保留为**过滤视图**，供概览计数 / 来源选择器这些不关心 schema 的调用方。
 - 身份合并规则不变：同一张表只出一行，资产命中用 `asset:<resource_id>`，其余 `project:`；资产行的 schema 取清单里的真实值，找不到（没开项目 / 表已消失）才退回 `rds_archive` 并在项目开着时按未挂载处理。
   - 2026-12-26 起行内身份 pill 全部删除：不再显示「未登记」「资产」等小标，也不写「项目分析库 · 未登记」占位副标题；`asset:` / `project:` key、图标、名字、注释和右侧统计足以承载身份，细节进属性窗。
