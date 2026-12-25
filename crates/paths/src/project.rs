@@ -69,6 +69,11 @@ pub const SECRETS_DIR_NAME: &str = "secrets";
 pub const SECRETS_ENGINE_DIR_NAME: &str = "engine";
 /// 项目级凭据目录下、**用户连接**子目录名（其下再按 `conn_id` 分）。
 pub const SECRETS_CONNECTIONS_DIR_NAME: &str = "connections";
+/// 项目级应用层凭据钥匙文件名（位于 `secrets/` 根，32 字节裸 DEK）。
+///
+/// 与 DuckDB 自管的 `engine/`、`connections/` 子目录并列但不进它们的 secret 自动加载树。
+/// 见 `docs/architecture/security/project-scoped-vault.md`。
+pub const PROJECT_KEY_FILE: &str = "project.key";
 /// 用户连接库（DuckDB 文件）的项目级落点目录名。
 pub const DUCKDB_DIR_NAME: &str = "duckdb";
 /// 其中 DuckDB 扩展的安装目录名（DuckDB 会再追加 `<版本>/<平台>`）。
@@ -186,9 +191,17 @@ impl ProjectPaths {
         self.meta_dir().join(CAS_DIR_NAME)
     }
 
-    /// `.RSmeta/secrets/`：项目级凭据。
+    /// `.RSmeta/secrets/`：项目级凭据（DuckDB secret 子树 + 应用层 DEK）。
     pub fn secrets_dir(&self) -> PathBuf {
         self.meta_dir().join(SECRETS_DIR_NAME)
+    }
+
+    /// `.RSmeta/secrets/project.key`：项目应用层密文的 DEK（32 字节裸随机）。
+    ///
+    /// 该文件由加密路径按需创建；解密路径只读，缺失时不得补建（避免一次失败尝试
+    /// 用新钥匙顶替旧钥匙，导致旧密文永久不可解）。
+    pub fn project_key(&self) -> PathBuf {
+        self.secrets_dir().join(PROJECT_KEY_FILE)
     }
 
     /// `.RSmeta/secrets/engine/`：**分析引擎**实例的凭据目录（一个项目一份）。
@@ -332,6 +345,11 @@ mod tests {
             p.secrets_engine_dir(),
             p.secrets_connection_dir("engine"),
             "连接名恰好叫 engine 也不能和引擎目录重合"
+        );
+        assert_eq!(
+            p.project_key(),
+            Path::new("D:/p/A1/.RSmeta/secrets/project.key"),
+            "项目 DEK 放在 secrets 根，与 engine/connections 子树并列"
         );
     }
 

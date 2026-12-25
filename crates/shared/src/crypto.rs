@@ -187,11 +187,20 @@ pub fn encrypt_password_with_key(key: &[u8; 32], password: &str) -> Result<Strin
     ))
 }
 
+/// 全局数据根的全部候选解密钥：当前密钥档（machine/os/master）+ 旧固定盐兼容钥。
+///
+/// 只读：`vault_source::candidates()` 不会补建盐或机器档。项目域解密在项目 DEK
+/// 之后追加这组钥匙，用于懒迁移旧全局密文；全局域解密（`decrypt_password`）也用它。
+pub fn global_decryption_keys() -> Vec<[u8; 32]> {
+    let mut keys = crate::vault_source::candidates();
+    keys.push(derive_legacy_key());
+    keys
+}
+
 pub fn decrypt_password(encrypted: &str) -> Result<String, CoreError> {
     // 多钥尝试：当前档位 + 机器档（历史密文）+ 兼容档。切换密钥来源时若有密文未被
     // 重加密（迁移中断、手工拷库），至少还能解开，而不是让用户看到一堆「解密失败」。
-    let mut keys = crate::vault_source::candidates();
-    keys.push(derive_legacy_key());
+    let keys = global_decryption_keys();
     match decrypt_password_with_keys(&keys, encrypted) {
         Ok(plain) => Ok(plain),
         // 全败且盐缺失：这不是"密码错了"，是"钥匙没了"。给出可执行的解释，

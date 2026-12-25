@@ -28,6 +28,7 @@ pub mod memory;
 pub mod meta;
 pub mod models;
 pub mod nulls;
+pub mod project_vault;
 pub mod task;
 pub mod utils;
 pub mod vault_source;
