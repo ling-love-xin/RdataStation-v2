@@ -20,7 +20,8 @@ use specta::Type;
 
 use shared::error::{CoreError, StorageError};
 
-use super::network_store::{decrypt_network_config, encrypt_network_config};
+use super::credential_vault::CredentialVault;
+use super::network_store::{decrypt_network_config_vault, encrypt_network_config_vault};
 
 fn storage_err(op: &str, reason: String) -> CoreError {
     CoreError::storage(StorageError::Persistence {
@@ -131,7 +132,7 @@ pub fn hop_type_of(kind: &str) -> Option<&'static str> {
 
 pub fn create_resource(conn: &Connection, r: &NetResource) -> Result<(), CoreError> {
     ensure_tables(conn)?;
-    let props = encrypt_network_config(&r.props)?;
+    let props = encrypt_network_config_vault(&r.props, &CredentialVault::for_conn(conn))?;
     conn.execute(
         "INSERT INTO net_resources (id, name, kind, host, port, auth_config_id, props, origin, source_id, snapshot_at, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
@@ -186,7 +187,7 @@ pub fn list_resources(
         .filter_map(|r| r.ok())
         .collect();
     for it in &mut items {
-        if let Ok(plain) = decrypt_network_config(&it.props) {
+        if let Ok(plain) = decrypt_network_config_vault(&it.props, &CredentialVault::for_conn(conn)) {
             it.props = plain;
         }
     }
@@ -224,7 +225,7 @@ pub fn get_resource(conn: &Connection, id: &str) -> Result<Option<NetResource>, 
         .optional()
         .map_err(|e| storage_err("get_resource", e.to_string()))?;
     Ok(found.map(|mut r| {
-        if let Ok(plain) = decrypt_network_config(&r.props) {
+        if let Ok(plain) = decrypt_network_config_vault(&r.props, &CredentialVault::for_conn(conn)) {
             r.props = plain;
         }
         r
@@ -233,7 +234,7 @@ pub fn get_resource(conn: &Connection, id: &str) -> Result<Option<NetResource>, 
 
 pub fn update_resource(conn: &Connection, r: &NetResource) -> Result<(), CoreError> {
     ensure_tables(conn)?;
-    let props = encrypt_network_config(&r.props)?;
+    let props = encrypt_network_config_vault(&r.props, &CredentialVault::for_conn(conn))?;
     let rows = conn
         .execute(
             "UPDATE net_resources SET name = ?1, kind = ?2, host = ?3, port = ?4, auth_config_id = ?5, props = ?6, updated_at = ?7 WHERE id = ?8",
@@ -430,7 +431,11 @@ pub fn migrate_legacy_network_configs(conn: &Connection) -> Result<usize, CoreEr
     let mut created = 0usize;
     let now = now_iso();
     for (id, name, net_type, config_raw, auth_id) in legacy {
-        let config = decrypt_network_config(&config_raw).unwrap_or(config_raw);
+        let config = decrypt_network_config_vault(
+            &config_raw,
+            &CredentialVault::for_conn(conn),
+        )
+        .unwrap_or(config_raw);
         if net_type.eq_ignore_ascii_case("chain") {
             if get_chain(conn, &id)?.is_some() {
                 continue;
@@ -549,7 +554,7 @@ pub fn resource_by_name(conn: &Connection, name: &str) -> Result<Option<NetResou
         .optional()
         .map_err(|e| storage_err("resource_by_name", e.to_string()))?;
     Ok(found.map(|mut r| {
-        if let Ok(plain) = decrypt_network_config(&r.props) {
+        if let Ok(plain) = decrypt_network_config_vault(&r.props, &CredentialVault::for_conn(conn)) {
             r.props = plain;
         }
         r

@@ -4,6 +4,8 @@ use specta::Type;
 
 use shared::error::{CoreError, StorageError};
 
+use super::credential_vault::CredentialVault;
+
 /// 网络配置（SSH 隧道、HTTP 代理、SSL 证书等）
 /// config 列保留完整配置信息（含 host/port/forwarding + auth 冗余）
 /// auth_config_id 引用 auth_configs.id，指向独立存储的认证凭据
@@ -69,7 +71,10 @@ pub fn create_network_config(conn: &Connection, nc: &NetworkConfig) -> Result<()
     let _ = ensure_table(conn);
     // 敏感键（password / passphrase）先加密再落库：网络档案里可以直接填 SSH / 代理密码，
     // 与 `auth_data` 同等级别的凭据，不应明文留在磁盘上（§14 #34）。
-    let config = encrypt_network_config(&nc.config)?;
+    let config = encrypt_network_config_vault(
+        &nc.config,
+        &CredentialVault::for_conn(conn),
+    )?;
     conn.execute(
         "INSERT OR REPLACE INTO network_configs (id, name, network_type, config, auth_config_id, origin, source_id, snapshot_at, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
@@ -156,7 +161,10 @@ pub fn list_network_configs(
 
     // 读路径统一解密：调用方（连接解析 / 管理器回填）拿到的是明文凭据。
     for it in &mut items {
-        if let Ok(plain) = decrypt_network_config(&it.config) {
+        if let Ok(plain) = decrypt_network_config_vault(
+            &it.config,
+            &CredentialVault::for_conn(conn),
+        ) {
             it.config = plain;
         }
     }
@@ -192,7 +200,11 @@ pub fn get_network_config(conn: &Connection, id: &str) -> Result<Option<NetworkC
     .map_err(|e| storage_err("get_network_config", e.to_string()))
     .map(|found| {
         found.map(|mut nc| {
-            nc.config = decrypt_network_config(&nc.config).unwrap_or(nc.config);
+            nc.config = decrypt_network_config_vault(
+                &nc.config,
+                &CredentialVault::for_conn(conn),
+            )
+            .unwrap_or(nc.config);
             nc
         })
     })
@@ -200,7 +212,10 @@ pub fn get_network_config(conn: &Connection, id: &str) -> Result<Option<NetworkC
 
 /// 更新网络配置，若配置不存在则返回错误
 pub fn update_network_config(conn: &Connection, nc: &NetworkConfig) -> Result<(), CoreError> {
-    let config = encrypt_network_config(&nc.config)?;
+    let config = encrypt_network_config_vault(
+        &nc.config,
+        &CredentialVault::for_conn(conn),
+    )?;
     let rows = conn
         .execute(
             "UPDATE network_configs SET name = ?1, network_type = ?2, config = ?3, auth_config_id = ?4, updated_at = ?5 WHERE id = ?6",
@@ -237,7 +252,10 @@ pub fn create_global_network_config(
     nc: &NetworkConfig,
 ) -> Result<(), CoreError> {
     let _ = ensure_table(conn);
-    let config = encrypt_network_config(&nc.config)?;
+    let config = encrypt_network_config_vault(
+        &nc.config,
+        &CredentialVault::for_conn(conn),
+    )?;
     conn.execute(
         "INSERT INTO network_configs (id, name, network_type, config, auth_config_id, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -321,7 +339,10 @@ pub fn list_global_network_configs(
 
     // 读路径统一解密（与项目库同策略）。
     for it in &mut items {
-        if let Ok(plain) = decrypt_network_config(&it.config) {
+        if let Ok(plain) = decrypt_network_config_vault(
+            &it.config,
+            &CredentialVault::for_conn(conn),
+        ) {
             it.config = plain;
         }
     }
@@ -360,7 +381,11 @@ pub fn get_global_network_config(
     .map_err(|e| storage_err("get_global_network_config", e.to_string()))
     .map(|found| {
         found.map(|mut nc| {
-            nc.config = decrypt_network_config(&nc.config).unwrap_or(nc.config);
+            nc.config = decrypt_network_config_vault(
+                &nc.config,
+                &CredentialVault::for_conn(conn),
+            )
+            .unwrap_or(nc.config);
             nc
         })
     })
@@ -382,14 +407,30 @@ pub(crate) const SECRET_KEYS: [&str; 3] = ["password", "passphrase", "clientSecr
 ///
 /// 非法 JSON / 非对象非数组 → 原样返回（存储层不因格式问题拒写）。
 pub fn encrypt_network_config(config: &str) -> Result<String, CoreError> {
-    rewrite_secrets(config, true)
+    encrypt_network_config_vault(config, &CredentialVault::Global)
+}
+
+/// 按指定钥匙域加密网络档案敏感键（项目库用项目 DEK）。
+pub(crate) fn encrypt_network_config_vault(
+    config: &str,
+    vault: &CredentialVault,
+) -> Result<String, CoreError> {
+    rewrite_secrets_vault(config, true, vault)
 }
 
 /// 读取后解密 `config` 里的敏感键（与 [`encrypt_network_config`] 对称）。
 ///
 /// 明文旧值（未带 `AES:`）原样返回，兼容升级前写入的档案。
 pub fn decrypt_network_config(config: &str) -> Result<String, CoreError> {
-    rewrite_secrets(config, false)
+    decrypt_network_config_vault(config, &CredentialVault::Global)
+}
+
+/// 按指定钥匙域解密；项目域自动回退全局钥集（旧密文懒迁移）。
+pub(crate) fn decrypt_network_config_vault(
+    config: &str,
+    vault: &CredentialVault,
+) -> Result<String, CoreError> {
+    rewrite_secrets_vault(config, false, vault)
 }
 
 /// 把库中仍为明文的网络档案重新加密（一次性迁移，**幂等**；返回改动数）。
@@ -410,7 +451,10 @@ pub fn reencrypt_all_network_configs(conn: &Connection) -> Result<usize, CoreErr
 
     let mut changed = 0usize;
     for (id, raw) in rows {
-        let encrypted = encrypt_network_config(&raw)?;
+        let encrypted = encrypt_network_config_vault(
+            &raw,
+            &CredentialVault::for_conn(conn),
+        )?;
         if encrypted != raw {
             conn.execute(
                 "UPDATE network_configs SET config = ?1 WHERE id = ?2",
@@ -456,7 +500,11 @@ pub fn reencrypt_project_network_configs(
     reencrypt_all_network_configs(&conn)
 }
 
-fn rewrite_secrets(config: &str, encrypt: bool) -> Result<String, CoreError> {
+fn rewrite_secrets_vault(
+    config: &str,
+    encrypt: bool,
+    vault: &CredentialVault,
+) -> Result<String, CoreError> {
     if config.trim().is_empty() {
         return Ok(config.to_string());
     }
@@ -466,11 +514,15 @@ fn rewrite_secrets(config: &str, encrypt: bool) -> Result<String, CoreError> {
     if !value.is_object() && !value.is_array() {
         return Ok(config.to_string());
     }
-    rewrite_node(&mut value, encrypt)?;
+    rewrite_node(&mut value, encrypt, vault)?;
     Ok(value.to_string())
 }
 
-fn rewrite_node(node: &mut serde_json::Value, encrypt: bool) -> Result<(), CoreError> {
+fn rewrite_node(
+    node: &mut serde_json::Value,
+    encrypt: bool,
+    vault: &CredentialVault,
+) -> Result<(), CoreError> {
     match node {
         serde_json::Value::Object(map) => {
             for key in SECRET_KEYS {
@@ -481,22 +533,22 @@ fn rewrite_node(node: &mut serde_json::Value, encrypt: bool) -> Result<(), CoreE
                     if v.is_empty() || v.starts_with("AES:") {
                         continue;
                     }
-                    *v = format!("AES:{}", shared::crypto::encrypt_password(v)?);
+                    *v = format!("AES:{}", vault.encrypt(v)?);
                 } else if let Some(raw) = v.strip_prefix("AES:") {
                     // 解密失败（数据损坏 / 密钥变更）保留原值：不因单条档案让读路径整体报错。
-                    if let Ok(plain) = shared::crypto::decrypt_password(raw) {
+                    if let Ok(plain) = vault.decrypt(raw) {
                         *v = plain;
                     }
                 }
             }
             for (_, child) in map.iter_mut() {
-                rewrite_node(child, encrypt)?;
+                rewrite_node(child, encrypt, vault)?;
             }
             Ok(())
         }
         serde_json::Value::Array(items) => {
             for item in items.iter_mut() {
-                rewrite_node(item, encrypt)?;
+                rewrite_node(item, encrypt, vault)?;
             }
             Ok(())
         }
@@ -521,6 +573,60 @@ mod tests {
             created_at: "2026-09-12T00:00:00Z".into(),
             updated_at: "2026-09-12T00:00:00Z".into(),
         }
+    }
+
+    #[test]
+    fn project_network_uses_project_key_and_legacy_fallback() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "rds-net-vault-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(root.join(".RSmeta")).unwrap();
+        let db_path = root.join(".RSmeta").join("project.db");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+
+        // 新写入：项目 DEK，全局钥解不开，但项目读路径往返明文。
+        let mut nc = config_of(r#"{"host":"h","password":"proj-pw"}"#);
+        nc.id = "P_net_1".into();
+        create_network_config(&conn, &nc).unwrap();
+
+        let raw: String = conn
+            .query_row(
+                "SELECT config FROM network_configs WHERE id = 'P_net_1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let stored: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let ct = stored["password"].as_str().unwrap().strip_prefix("AES:").unwrap();
+        assert!(
+            shared::crypto::decrypt_password(ct).is_err(),
+            "项目 DEK 网络密文不应被全局钥解开"
+        );
+        let got = get_network_config(&conn, "P_net_1").unwrap().unwrap();
+        assert!(got.config.contains("proj-pw"));
+
+        // 旧全局钥密文：项目读路径回退全局钥集，仍可解。
+        let legacy = format!(
+            r#"{{"host":"h2","password":"AES:{}"}}"#,
+            shared::crypto::encrypt_password("legacy-pw").unwrap()
+        );
+        conn.execute(
+            "INSERT INTO network_configs (id, network_type, config, created_at, updated_at)
+             VALUES ('P_net_legacy', 'ssh', ?1, 't', 't')",
+            rusqlite::params![legacy],
+        )
+        .unwrap();
+        let legacy_got = get_network_config(&conn, "P_net_legacy")
+            .unwrap()
+            .unwrap();
+        assert!(legacy_got.config.contains("legacy-pw"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
