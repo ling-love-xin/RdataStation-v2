@@ -112,8 +112,9 @@ fn analysis_counts(root: &Path) -> Result<(usize, usize), String> {
     // 不另开连接：分析库文件由进程根连接独占，第二条 `Connection::open` 必报「文件已被占用」
     let mut reports = 0usize;
     ProjectDatabaseManager::with_analysis_connection(&db, |conn| {
+        let schema = ProjectDatabaseManager::framework_schema(conn);
         for table in ["insight_table_reports", "insight_schema_reports"] {
-            let sql = format!("SELECT COUNT(*) FROM {table}");
+            let sql = format!("SELECT COUNT(*) FROM {schema}.{table}");
             // 表不存在 → err（本项目没跑过该类洞察），按 0 计，不打断另一张表的统计。
             if let Ok(n) = conn.query_row(&sql, [], |row| row.get::<_, i64>(0)) {
                 reports += n.max(0) as usize;
