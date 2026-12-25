@@ -291,14 +291,19 @@ impl DataObjectsTab {
         };
         let selected = self.selected_key.as_deref() == Some(node.key.as_str());
         let muted = colors.muted_foreground;
-        // 图标颜色 = 源行三态（2026-12-20 拍板）：亮 = 已挂载、暗 = 未挂载、红 = 上次挂载失败。
-        // 「挂没挂」只认 DuckDB 事实（`collected.attached_aliases` → `node.object.mounted`），
-        // 失败原话在 `node.error` 上（只有未挂载的行才带）。非源行维持"中性色，类别靠形状"。
-        let source_row = matches!(node.kind, data_objects::NodeKind::Source);
-        let mounted = object.as_ref().is_some_and(|obj| obj.mounted);
+        // 图标颜色 = 挂载三态（2026-12-26 扩到文件源 / catalog 底座）：
+        // 亮 = 已挂载、暗 = 未挂载、红 = 上次挂载或清点失败。
+        // 「挂没挂」只认 DuckDB 事实（`node.mounted`，源自 `collected.attached_aliases`），
+        // 失败原话在 `node.error` 上。表 / 视图 / 列等叶子维持中性色，类别靠形状。
+        let mount_root = matches!(
+            node.kind,
+            data_objects::NodeKind::Source
+                | data_objects::NodeKind::Catalog
+                | data_objects::NodeKind::FileSource
+        );
         let icon_color = if node.error.is_some() {
             colors.danger
-        } else if source_row && mounted {
+        } else if mount_root && node.mounted {
             colors.primary
         } else {
             muted

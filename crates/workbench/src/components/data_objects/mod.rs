@@ -1196,12 +1196,20 @@ fn assemble_file_source_node(object: Object, collected: &Collected) -> Node {
     // 文件源行本身就是 schema：最右格清点它下面的表 / 视图
     let views = leaves.iter().filter(|(is_view, _)| *is_view).count();
     let stat = schema_stat(leaves.len() - views, views);
-    Node::leaf(
+    let mut node = Node::leaf(
         object.clone(),
         NodeKind::FileSource,
         folder_nodes(&object.key, Group::File, leaves),
     )
-    .with_stat(stat)
+    .with_stat(stat);
+    // 清点文件源登记本身失败（区别于「schema 还没挂载」）：图标第三态走红，
+    // 展开后的空层也给同一句原因。普通未挂载不标 error，只按 muted 处理。
+    if !object.mounted {
+        if let Some(error) = &collected.file_source_error {
+            node.error = Some(format!("会话库读不到：{error}"));
+        }
+    }
+    node
 }
 
 /// 项目分析库的 catalog 别名（源段那个常驻节点的行身份：`base:analytics`）。
@@ -1827,7 +1835,7 @@ pub fn collect(shared: &Shared) -> Collected {
 mod tests {
     // 刻意不用 `use super::*`：会把 gpui 的 `test` 属性宏带进作用域。
     use super::{
-        analytics_children, file_source_children,
+        analytics_children, assemble_file_source_node, file_source_children,
         file_source_schema, objects, reg_alias, AnalysisTableRow, AssetRow, Collected, ConnRow,
         Group, Object, SessionSource,
     };
@@ -1922,6 +1930,11 @@ mod tests {
             .expect("文件源行");
         assert!(!row.mounted, "从未挂成过 = 未挂载");
         assert!(row.note.contains("没有 schema"), "{}", row.note);
+        let never_node = assemble_file_source_node(row.clone(), &never);
+        assert!(
+            never_node.error.is_none(),
+            "只是没挂 / 待重新挂载不算失败，图标走未挂载态"
+        );
         // 清点失败也不许说成"源没了"：原因原样带出来
         let mut broken = sample();
         broken.file_source_error = Some("另一个程序正在使用此文件".to_string());
@@ -1932,6 +1945,23 @@ mod tests {
             .expect("文件源行");
         // 清点失败 ≠ 源没了：错误原话原样落副标题；产物仍在则挂载事实照旧
         assert!(row.note.contains("另一个程序正在使用此文件"), "{}", row.note);
+        // 生产路径里清点失败时快照为空（行未挂载）：节点要带 error 走红态
+        let mut unreadable = sample();
+        unreadable.file_source_objects.clear();
+        unreadable.file_source_error = Some("另一个程序正在使用此文件".to_string());
+        let unreadable_row = objects(&unreadable)
+            .into_iter()
+            .find(|row| row.key == "filesrc:src_sales")
+            .expect("文件源行");
+        let unreadable_node = assemble_file_source_node(unreadable_row, &unreadable);
+        assert!(
+            unreadable_node
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("另一个程序正在使用此文件")),
+            "清点失败要成为文件源节点的第三态错误：{:?}",
+            unreadable_node.error
+        );
         assert_eq!(file_source_schema("filesrc:src_sales"), Some("src_sales"));
         assert_eq!(file_source_schema("conn:C_1"), None);
     }
