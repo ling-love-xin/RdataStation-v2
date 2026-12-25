@@ -52,6 +52,7 @@ pub mod plugin_store;
 pub mod project_audit;
 pub mod project_connection_store;
 pub mod project_db;
+pub mod project_migrate;
 pub mod project_store;
 pub mod script_env_store;
 pub mod sql_history_store;
