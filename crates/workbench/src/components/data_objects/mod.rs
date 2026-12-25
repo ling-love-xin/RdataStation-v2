@@ -71,9 +71,9 @@ pub struct Object {
     /// 副标题（驱动 / 表数 / 路径 / 版本说明）
     pub note: String,
     pub group: Group,
-    /// 身份小标（「资产」「结果集」「载入」「库表」「文件源」…）：只作行内标签，
-    /// 不参与分组——分组按 DuckDB 容器（见 [`Group`]）。
-    pub pill: &'static str,
+    /// 是否为普通视图（DuckDB `VIEW`）：驱动图标 / 计数等行为。
+    /// 物化视图、基表、文件源行均为 `false`——行内不再用文字小标区分身份。
+    pub view: bool,
     /// 这个源 catalog 是否已挂进分析实例（未挂载候选为 `false`）。
     /// 表 / 文件叶子恒为 `true`。
     pub mounted: bool,
@@ -310,15 +310,9 @@ impl Object {
         self.group.icon()
     }
 
-    /// 行内小标（铁律 G 第 30 条）：身份写在 `pill` 上（表 / 视图 / 物化表 / 已挂载…），
-    /// 这里只做直读——不再按组改写（旧口径把源段叶子一律写成「库表」，把视图的小标盖掉了）。
-    pub fn pill_text(&self) -> String {
-        self.pill.to_string()
-    }
-
-    /// 这一行是不是视图（`VIEW`）：仅按身份小标区分，物化表 / 基表返回 `false`。
+    /// 这一行是不是普通视图（`VIEW`）：物化表 / 基表返回 `false`。
     pub fn is_view(&self) -> bool {
-        matches!(self.pill, "视图")
+        self.view
     }
 }
 
@@ -518,7 +512,7 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
                 "分析库底座".to_string()
             },
             group: Group::Source,
-            pill: "",
+            view: false,
             mounted: true,
             sql_ref: None,
         });
@@ -534,7 +528,7 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             name: row.alias.clone(),
             note: row.name.clone(),
             group: Group::Source,
-            pill: "",
+            view: false,
             mounted,
             // 别名不是引用名：叶子（表）才拼 `<别名>.<schema>.<表>`
             sql_ref: None,
@@ -580,13 +574,12 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
                 row.schema_name
             ),
         };
-        let builtin = engine::duckdb::file_source::is_builtin_schema(&row.schema_name);
         out.push(Object {
             key: file_source_key(&row.schema_name),
             name: row.display_name.clone(),
             note,
             group: Group::File,
-            pill: if builtin { "内置文件源" } else { "文件源" },
+            view: false,
             mounted: installed,
             // 行本身是 schema（一个源一棵子树），引用名留给叶子
             sql_ref: None,
@@ -648,7 +641,7 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             name: row.table_name.clone(),
             note,
             group: Group::Table,
-            pill: row.kind.pill(),
+            view: false,
             mounted: loaded,
             sql_ref: Some(sql_ident(&row.table_name)),
         });
@@ -704,7 +697,7 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             } else {
                 Group::File
             },
-            pill: if is_database { "已挂载" } else { "已加载" },
+            view: false,
             mounted: true,
             // 文件视图是 `f_*` 裸名；库文件是 catalog，引用要 `别名.schema.表`，不在这里编
             sql_ref: (!is_database).then(|| sql_ident(alias)),
@@ -826,7 +819,7 @@ fn column_nodes(
                     // 中间格是注释；没有注释就空着（不拿类型重复占位）
                     note: column.comment.clone().unwrap_or_default(),
                     group,
-                    pill: "",
+                    view: false,
                     mounted,
                     sql_ref: Some(engine::duckdb::file_source::quote_ident(&column.name)),
                 },
@@ -943,11 +936,11 @@ fn assemble_catalog_node(object: Object, alias: String, collected: &Collected) -
             // 中间格是对象注释（DuckDB `COMMENT ON TABLE/VIEW`）；没有就空着
             note: catalog_object.comment.clone().unwrap_or_default(),
             group: Group::Source,
-            // 表 / 视图的差别直接落在小标上（图标也按 `is_view()` 换眼睛）
-            pill: match catalog_object.kind {
-                engine::duckdb::catalog::CatalogObjectKind::Table => "库表",
-                engine::duckdb::catalog::CatalogObjectKind::View => "视图",
-            },
+            // 表 / 视图的差别只保留为行为事实（图标 / 计数），不再出文字小标
+            view: matches!(
+                catalog_object.kind,
+                engine::duckdb::catalog::CatalogObjectKind::View
+            ),
             mounted: true,
             sql_ref: Some(sql_ref),
         };
@@ -1261,7 +1254,7 @@ pub fn analytics_children(collected: &Collected) -> Vec<(String, Object)> {
                 // 注释 / 统计在装配时从实例元数据补（`assemble_analytics_node`）；这里不写占位文案
                 note: String::new(),
                 group: Group::Source,
-                pill: "未登记",
+                view: false,
                 mounted: true,
                 sql_ref,
             },
@@ -1290,7 +1283,7 @@ pub fn analytics_children(collected: &Collected) -> Vec<(String, Object)> {
                 },
                 mounted: !gone,
                 group: Group::Source,
-                pill: "资产",
+                view: false,
                 sql_ref: asset_sql_ref(table),
             },
         ));
@@ -1388,7 +1381,7 @@ pub fn file_source_children(collected: &Collected) -> HashMap<String, Vec<Object
                         "物化表 · 建源时的快照".to_string()
                     },
                     group: Group::File,
-                    pill: if view { "视图" } else { "物化表" },
+                    view,
                     mounted: true,
                     // 叶子才是能写进 SQL 的对象：`"src_x"."t"`
                     sql_ref: Some(format!(
@@ -1835,8 +1828,8 @@ mod tests {
     // 刻意不用 `use super::*`：会把 gpui 的 `test` 属性宏带进作用域。
     use super::{
         analytics_children, file_source_children,
-        file_source_schema, objects, AnalysisTableRow, AssetRow, Collected, ConnRow, Group,
-        Object, SessionSource,
+        file_source_schema, objects, reg_alias, AnalysisTableRow, AssetRow, Collected, ConnRow,
+        Group, Object, SessionSource,
     };
     use super::{asset_sql_ref, is_parquet_ref};
     use engine::persistence::analysis_sources::{AnalysisSourceKind, AnalysisSourceRow};
@@ -1877,7 +1870,7 @@ mod tests {
         assert_eq!(row.name, "销售文件");
         // v4：文件源归文件层（源段只剩连接 / 底座 / 会话源）
         assert_eq!(row.group, Group::File);
-        assert_eq!(row.pill_text(), "文件源");
+        assert!(!row.is_view(), "文件源根不是表/视图叶子");
         assert!(row.note.contains("2 表"), "{}", row.note);
         assert!(row.mounted, "登记行的产物在，即为已挂载");
 
@@ -1888,14 +1881,14 @@ mod tests {
             .iter()
             .find(|leaf| leaf.name == "orders_2026")
             .expect("视图行");
-        assert_eq!(view.pill_text(), "视图");
+        assert!(view.is_view(), "orders_2026 是普通视图");
         assert!(view.note.contains("实时"), "{}", view.note);
         assert_eq!(view.sql_ref.as_deref(), Some("\"src_sales\".\"orders_2026\""));
         let table = leaves
             .iter()
             .find(|leaf| leaf.name == "customers")
             .expect("物化表行");
-        assert_eq!(table.pill_text(), "物化表");
+        assert!(!table.is_view(), "customers 是物化表，不算普通视图");
         assert!(table.note.contains("快照"), "{}", table.note);
     }
 
@@ -2230,7 +2223,7 @@ mod tests {
 
     /// 分析库的表（落库 / 自建 / 资产）同为 `analytics` 节点下的表，随底座归源层，靠小标区分身份。
     #[test]
-    fn analytics_children_follow_the_base_source_group_and_carry_tags() {
+    fn analytics_children_follow_the_base_source_group_and_keep_bare_sql_ref() {
         // 2026-12-18：分析库的表不再进平铺清单（第 8 条），它们在 `analytics` 节点下；
         // 归层口径：底座 catalog 的内容随源段，平铺表段只剩 `memory.rds_tmp` 临时表。
         let rows = analytics_children(&sample());
@@ -2244,7 +2237,7 @@ mod tests {
         // 中间格只放注释：库里没写 COMMENT 就空着（装配时从元数据补，不写占位文案）
         assert_eq!(own.note, "");
         assert_eq!(own.group, Group::Source);
-        assert_eq!(own.pill, "未登记");
+        assert!(!own.is_view(), "普通表不是视图");
         assert_eq!(
             own.sql_ref.as_deref(),
             Some("\"数据修复\""),
@@ -2284,7 +2277,10 @@ mod tests {
             .filter(|o| o.name == "arp_客户画像_v2" || o.key == "asset:arp_2")
             .collect();
         assert_eq!(hits.len(), 1, "同一张表只该有一行：{hits:?}");
-        assert_eq!(hits[0].pill, "资产", "归属由 M6 登记说了算：{hits:?}");
+        assert!(
+            hits[0].key.starts_with("asset:"),
+            "归属由资产登记说了算，行键是 asset:：{hits:?}"
+        );
         // 自建表不受影响
         assert!(rows.iter().any(|o| o.key == "project:数据修复"));
     }
@@ -2329,7 +2325,7 @@ mod tests {
             .map(|(_, row)| row)
             .find(|row| row.key == "asset:arp_2")
             .expect("资产行要在 analytics 节点下");
-        assert_eq!(asset.pill_text(), "资产", "身份小标");
+        assert!(asset.key.starts_with("asset:"), "资产行键：{}", asset.key);
         assert!(asset.note.contains("只读"), "只读写在副标题：{}", asset.note);
         // 表段只剩会话级临时表：分析库的表一张都不在平铺清单里
         let flat = objects(&c);
@@ -2370,7 +2366,7 @@ mod tests {
         let assets: Vec<Object> = analytics_children(&c)
             .into_iter()
             .map(|(_, row)| row)
-            .filter(|o| o.pill == "资产")
+            .filter(|o| o.key.starts_with("asset:"))
             .collect();
         assert_eq!(assets.len(), 2, "同名两份资产必须各占一行：{assets:?}");
         assert!(assets.iter().any(|o| o.key == "asset:arp_a"));
@@ -2466,49 +2462,47 @@ mod tests {
         assert_eq!(database.group, Group::Source);
     }
 
-    /// 小标（铁律 G 第 30 条）：源段叶子写 `库表` / `视图`，表段表型资产写 `资产`，
-    /// 其余沿用业务身份。这些区分是**同表两段出现、同段多种身份**时唯一不靠猜的依据。
+    /// 行身份不靠文字小标：表 / 视图差别只保留为 `view` 事实，其余由 key 前缀与段承载。
     #[test]
-    fn pills_distinguish_a_table_that_appears_in_both_groups() {
+    fn row_identity_is_carried_by_key_group_and_view_fact() {
         // 源段的叶子：数据还在源库，选它 = 从源库取样
         let leaf = Object {
             key: "reg:mysql_src|shop|orders".into(),
             name: "orders".into(),
             note: "mysql_src.shop".into(),
             group: Group::Source,
-            pill: "库表",
+            view: false,
             mounted: true,
             sql_ref: None,
         };
-        assert_eq!(leaf.pill_text(), "库表");
-        // 源段的视图：小标必须是「视图」（旧口径按组改写成「库表」，把形态盖掉了）
+        assert!(!leaf.is_view(), "基表不是视图");
+        // 源段的视图：`view` 事实必须为真（旧口径曾按组把形态盖掉）
         let view = Object {
-            pill: "视图",
+            view: true,
             ..leaf.clone()
         };
-        assert_eq!(view.pill_text(), "视图");
-        // 源段的一级行是连接，不是表：保持「源连接」身份
+        assert!(view.is_view());
+        // 源段一级行的身份在 key 前缀与段
         let conn = Object {
-            key: "conn:C_mysql_9".into(),
-            pill: "源连接",
+            key: "reg:mysql_src".into(),
             ..leaf.clone()
         };
-        assert_eq!(conn.pill_text(), "源连接");
-        // 表段：同样叫 orders 的那条读的是资产的最新版本
+        assert!(reg_alias(&conn.key).is_some());
+        // 表段：同样叫 orders 的资产行靠 `asset:` 前缀与段区分
         let asset = Object {
             key: "asset:arp_1".into(),
             name: "orders".into(),
             group: Group::Table,
-            pill: "资产",
             ..leaf.clone()
         };
-        assert_eq!(asset.pill_text(), "资产");
-        // 文件段沿用业务身份
+        assert!(asset.key.starts_with("asset:"));
+        // 文件段只换段，身份键不变
         let file_asset = Object {
             group: Group::File,
             ..asset.clone()
         };
-        assert_eq!(file_asset.pill_text(), "资产");
+        assert_eq!(file_asset.group, Group::File);
+        assert!(file_asset.key.starts_with("asset:"));
     }
 
     /// 行上的 `sql_ref` 只在「分析实例里裸名可见」的对象上给值：
@@ -2572,7 +2566,7 @@ mod tests {
         let rows = objects(&sample());
         let result = rows.iter().find(|o| o.key.starts_with("result:")).unwrap();
         assert_eq!(result.group, Group::Table, "临时表落在表段，不单独成段");
-        assert_eq!(result.pill_text(), "结果集");
+        assert!(result.key.starts_with("result:"), "结果集身份在 key：{}", result.key);
         assert!(result.mounted, "进程单例里的表是已挂载事实");
     }
 
@@ -2593,7 +2587,6 @@ mod tests {
             .expect("未挂载的登记行必须留在源段");
         assert_eq!(row.group, Group::Source);
         assert!(!row.mounted, "没挂上就是没挂上（图标暗）");
-        assert_eq!(row.pill, "", "三态靠图标表达，不再用文字小标");
         assert_eq!(row.note, "库存库", "副标题是显示名");
 
         // 失败原话落在节点上 → 图标第三态（红）
@@ -2743,7 +2736,7 @@ mod tests {
 
         let loaded = by("tmp_q_在");
         assert!(loaded.mounted, "表在 `memory.rds_tmp` 里就是亮的");
-        assert_eq!(loaded.pill_text(), "结果集");
+        assert!(loaded.key.starts_with("result:"), "结果集身份在 key：{}", loaded.key);
 
         let missing = by("tmp_q_不在");
         assert!(!missing.mounted, "表不在：图标暗、引用类动作不开放");
@@ -2760,10 +2753,9 @@ mod tests {
             "失败要带原话：{}",
             failed.note
         );
-        assert_eq!(failed.pill_text(), "载入");
     }
 
-    /// 「载入内存」的表进表段：小标「载入」、会话级、**不给升级为资产**（铁律第 11/35 条）。
+    /// 「载入内存」的表进表段：会话级、**不给升级为资产**（铁律第 11/35 条）。
     #[test]
     fn loaded_tables_are_session_rows_without_upgrade() {
         let c = sample();
@@ -2772,7 +2764,6 @@ mod tests {
             .iter()
             .find(|row| row.key.starts_with("load:"))
             .expect("载入表要进表段");
-        assert_eq!(loaded.pill_text(), "载入");
         assert_eq!(loaded.group, Group::Table);
         assert!(loaded.sql_ref.is_some(), "进程单例里的表裸名可见");
     }
@@ -2812,7 +2803,7 @@ mod tests {
             .find(|o| o.key == "fileview:f_warehouse")
             .expect("库文件要有行");
         assert_eq!(db_file.group, Group::Source, "ATTACH 的库是源");
-        assert_eq!(db_file.pill, "已挂载", "加源随手挂的库文件：已挂载");
+        assert!(db_file.mounted, "加源随手挂的库文件：已挂载");
         assert_eq!(
             super::fileview_alias(&db_file.key),
             Some("f_warehouse"),
@@ -2850,7 +2841,6 @@ mod tests {
         assert_eq!(row.group, Group::Source);
         assert!(!row.mounted, "实例里没有这个别名 = 未挂载");
         assert_eq!(row.note, "订单库", "副标题是显示名");
-        assert_eq!(row.pill, "");
     }
 
     /// 源层：登记行零 I/O 进清单，**已挂载**时把实例里的 `schema → 表` 内联；
@@ -2889,10 +2879,9 @@ mod tests {
             Some("\"mysql_src\".\"shop\".\"customers\"")
         );
         assert_eq!(super::reg_alias(&leaf.key), None, "叶子不是源行");
-        assert_eq!(
-            leaf.object.as_ref().map(|o| o.pill),
-            Some("库表"),
-            "源段叶子的小标由对象形态定（视图是「视图」）"
+        assert!(
+            leaf.object.as_ref().is_some_and(|o| !o.is_view()),
+            "customers 是基表（视图另有 view 事实）"
         );
     }
 
@@ -3201,10 +3190,12 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![("big_orders", super::NodeKind::Table)]
         );
-        assert_eq!(
-            views.children[0].object.as_ref().map(|obj| obj.pill),
-            Some("视图"),
-            "视图行的小标必须是「视图」"
+        assert!(
+            views.children[0]
+                .object
+                .as_ref()
+                .is_some_and(|obj| obj.is_view()),
+            "视图行必须带 view 事实（图标 / 计数用）"
         );
         // 叶子 key 不带组段：引用名 / 右键动作 / 取样回查仍按叶子 key 走
         assert_eq!(views.children[0].key, "reg:mysql_src|shop|big_orders");

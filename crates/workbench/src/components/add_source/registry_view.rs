@@ -639,7 +639,7 @@ fn tables_table(model: &RegistryModel, theme: &Theme, actions: RegistryActions) 
                 .bg(theme.colors.background)
                 .child(cell_text(name, theme, Some(COL_ALIAS)))
                 .child(div().flex_1().min_w_0().child(cell_text(note, theme, None)))
-                .child(cell_text(view.row.kind.pill(), theme, Some(COL_TYPE)))
+                .child(cell_text(view.row.kind.label(), theme, Some(COL_TYPE)))
                 .child(
                     div()
                         .w(rems(COL_STATE))

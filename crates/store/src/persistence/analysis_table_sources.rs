@@ -46,8 +46,8 @@ impl TableSourceKind {
         }
     }
 
-    /// 面板小标：与 `Object.pill` 同一套词（结果集 / 载入）
-    pub fn pill(self) -> &'static str {
+    /// 设置窗登记表「类型」列文案（数据对象面板行内不再放身份标签）。
+    pub fn label(self) -> &'static str {
         match self {
             Self::Result => "结果集",
             Self::Load => "载入",

@@ -40,14 +40,6 @@ pub fn open_object_props(
         ("身份键".to_string(), object.key.clone()),
         ("所在段".to_string(), object.group.title().to_string()),
         (
-            "身份小标".to_string(),
-            if object.pill.is_empty() {
-                "—".to_string()
-            } else {
-                object.pill_text()
-            },
-        ),
-        (
             "挂载状态".to_string(),
             if object.mounted { "已挂载".to_string() } else { "未挂载".to_string() },
         ),

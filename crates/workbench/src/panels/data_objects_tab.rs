@@ -25,7 +25,6 @@ use gpui_kit::component::empty::{
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::tag::Tag;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use shared::i18n::tr;
@@ -432,16 +431,8 @@ impl DataObjectsTab {
                 });
             });
 
-        if let Some(obj) = &object
-            && !obj.pill.is_empty()
-        {
-            row = row.child(
-                Tag::secondary()
-                    .rounded_full()
-                    .flex_none()
-                    .child(obj.pill_text()),
-            );
-        }
+        // 行内不再挂身份小标（2026-12-26 用户口径）：身份靠图标、名字、注释位与右侧
+        // 统计/类型表达；归属细节进右键属性窗。
 
         // 空档把统计顶到行右缘；统计是「这一行的量」，与名称同高但不同侧。
         // 取不到就整格不画（不写 0 / — 冒充有数据）。
