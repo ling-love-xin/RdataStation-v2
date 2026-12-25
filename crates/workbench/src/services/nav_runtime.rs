@@ -208,11 +208,20 @@ pub fn build_connect_request(
     project_path: Option<&str>,
     network_method: Option<connection::config::ConnectionMethod>,
 ) -> Result<ConnectRequest, String> {
-    let url = connection::url::build_connection_url(ds)?;
     // 存于项目库（P_）→ Project；其余（G_ 与遗留 conn-）→ Global。
     // 与 `DataSourceService` 同一判定（`id_prefix::uses_project_storage`），
     // 不再各自实现前缀推导（遗留 ID 曾在此被误归项目）。
-    let connection_type = if engine::persistence::id_prefix::uses_project_storage(&ds.id) {
+    let is_project = engine::persistence::id_prefix::uses_project_storage(&ds.id);
+    // 项目连接用项目 DEK（回退旧全局钥）解密；全局连接不传 root，仍走全局钥。
+    let project_secret_root = if is_project {
+        project_path
+            .filter(|p| !p.trim().is_empty())
+            .map(std::path::Path::new)
+    } else {
+        None
+    };
+    let url = connection::url::build_connection_url_scoped(ds, project_secret_root)?;
+    let connection_type = if is_project {
         ConnectionType::Project
     } else {
         ConnectionType::Global

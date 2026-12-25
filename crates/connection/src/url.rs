@@ -28,6 +28,20 @@ pub fn encode_userinfo(s: &str) -> String {
 /// 密码取自 `password_encrypted`（AES 解密后百分号编码）；
 /// 组装失败（密文损坏 / 文件库缺路径）返回中文错误。
 pub fn build_connection_url(ds: &DataSource) -> Result<String, String> {
+    build_connection_url_scoped(ds, None)
+}
+
+/// 按凭据作用域组装运行时 URL。
+///
+/// - `project_root = None`：全局连接，密码走全局数据根密钥（machine/os/master/legacy）。
+/// - `project_root = Some(root)`：项目连接，密码先试 `<root>/.RSmeta/secrets/project.key`，
+///   再回退全局钥集（旧项目密文懒迁移期间仍可连）；本函数只解密，不负责重加密落库。
+///
+/// 文件型连接（sqlite/duckdb）不使用 URL 口令，在解密前即返回。
+pub fn build_connection_url_scoped(
+    ds: &DataSource,
+    project_root: Option<&std::path::Path>,
+) -> Result<String, String> {
     let driver = ds.db_type.as_str();
     if matches!(driver, "sqlite" | "duckdb") {
         let path = ds
@@ -40,9 +54,14 @@ pub fn build_connection_url(ds: &DataSource) -> Result<String, String> {
     }
 
     let password = match ds.password_encrypted.as_deref() {
-        Some(enc) if !enc.is_empty() => {
-            Some(shared::crypto::decrypt_password(enc).map_err(|e| format!("解密密码失败: {e}"))?)
-        }
+        Some(enc) if !enc.is_empty() => Some(match project_root {
+            Some(root) => shared::project_vault::decrypt_for_project(root, enc)
+                .map(|out| out.plaintext)
+                .map_err(|e| format!("解密密码失败: {e}"))?,
+            None => {
+                shared::crypto::decrypt_password(enc).map_err(|e| format!("解密密码失败: {e}"))?
+            }
+        }),
         _ => None,
     };
 
@@ -239,6 +258,51 @@ mod tests {
         d.username = Some("u".to_string());
         d.password_encrypted = Some("not-a-valid-cipher".to_string());
         assert!(build_connection_url(&d).is_err(), "密文损坏应报错");
+    }
+
+    #[test]
+    fn test_scoped_url_project_key_and_legacy_fallback() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "rds-url-vault-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+
+        // 项目 DEK 加密的口令：项目作用域可解。
+        let project_enc =
+            shared::project_vault::encrypt_for_project(&root, "proj-pw").expect("项目加密");
+        let mut pd = ds("postgres", Some("h"), Some(5432), Some("db"));
+        pd.username = Some("u".to_string());
+        pd.password_encrypted = Some(project_enc.clone());
+        let url = build_connection_url_scoped(&pd, Some(&root)).expect("项目钥解密");
+        assert!(
+            url.starts_with("postgres://u:proj-pw@"),
+            "项目钥口令应进入 URL：{url}"
+        );
+
+        // 同一密文在全局作用域解不开（随机 DEK 不属于全局钥集）。
+        assert!(
+            build_connection_url(&pd).is_err(),
+            "项目钥密文不应被全局钥解开"
+        );
+
+        // 旧全局钥密文在项目作用域仍可回退解开（懒迁移兼容，不阻塞连接）。
+        let legacy_enc = shared::crypto::encrypt_password("legacy-pw").expect("全局加密");
+        let mut ld = ds("mysql", Some("h"), Some(3306), Some("db"));
+        ld.username = Some("u".to_string());
+        ld.password_encrypted = Some(legacy_enc);
+        let legacy_url =
+            build_connection_url_scoped(&ld, Some(&root)).expect("旧全局钥回退解密");
+        assert!(
+            legacy_url.starts_with("mysql://u:legacy-pw@"),
+            "旧全局口令应回退解开：{legacy_url}"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -984,7 +984,12 @@ impl DataSourceService {
         // 项目侧：P_ 本地连接（GP_ 快照已退役，项目侧不再保存全局副本）。
         if let Some((path, store)) = project_store {
             let pid = id_prefix::generate_pid("conn");
-            let proj = project_connection_from_input(&pid, input, &url)?;
+            let proj = project_connection_from_input(
+                &pid,
+                input,
+                &url,
+                std::path::Path::new(&path),
+            )?;
             store.create_connection(&proj).await?;
             sync_connection_tags(self.global_db, &pid, input.tags.as_deref(), Some(&path));
             // Secret 联动（项目侧补齐）：只按能力门控——有对应扩展才注册，
@@ -1032,7 +1037,12 @@ impl DataSourceService {
             };
             ensure_project_root(path)?;
             let store = open_project_store(path).await?;
-            let proj = project_connection_from_input(conn_id, input, &url)?;
+            let proj = project_connection_from_input(
+                conn_id,
+                input,
+                &url,
+                std::path::Path::new(path),
+            )?;
             store.update_connection(&proj).await?;
             sync_connection_tags(self.global_db, conn_id, input.tags.as_deref(), Some(path));
             // Secret 联动（项目侧）：只按能力门控——有对应扩展就注册；作用域为项目。
@@ -1387,10 +1397,23 @@ impl DataSourceService {
         let Some(ds) = self.get_with_project(conn_id, project_path).await? else {
             return Ok(None);
         };
-        let url = connection::url::build_connection_url(&ds)
+        // P_ 连接用项目 DEK（回退旧全局钥）；G_/遗留连接走全局钥。
+        let secret_root = if id_prefix::uses_project_storage(conn_id) {
+            project_path
+                .filter(|p| !p.trim().is_empty())
+                .map(std::path::Path::new)
+        } else {
+            None
+        };
+        let url = connection::url::build_connection_url_scoped(&ds, secret_root)
             .map_err(|e| CoreError::common(shared::error::CommonError::General(e)))?;
         let password = match ds.password_encrypted.as_deref() {
-            Some(enc) if !enc.is_empty() => Some(shared::crypto::decrypt_password(enc)?),
+            Some(enc) if !enc.is_empty() => Some(match secret_root {
+                Some(root) => {
+                    shared::project_vault::decrypt_for_project(root, enc)?.plaintext
+                }
+                None => shared::crypto::decrypt_password(enc)?,
+            }),
             _ => None,
         };
         Ok(Some(DataSourceSaveInput {
@@ -1787,18 +1810,23 @@ fn register_identity_fp(
     }
 }
 
-/// 由 SaveInput 构造项目连接（密码经 AES-256-GCM 加密；G_ 定义共享引用）。
+/// 由 SaveInput 构造项目连接（密码经**项目 DEK** AES-256-GCM 加密；G_ 定义共享引用）。
+///
+/// `project_root` 为已校验的项目根（`.RSmeta` 所在目录）；项目钥匙缺失时在此写路径生成。
 fn project_connection_from_input(
     id: &str,
     input: &DataSourceSaveInput,
     url: &str,
+    project_root: &std::path::Path,
 ) -> Result<ProjectConnection, CoreError> {
     let (host, port, database) = parse_url_host_port_db(&input.db_type, url);
     // P0-4（2026-10-24）：`save_password=false` 时凭据不落库（对齐 DBeaver
     // `setSavePassword(false)`；URL 内凭据属用户显式放入，不在此剥离）。
     let password_encrypted = if input.save_password.unwrap_or(true) {
         match &input.password {
-            Some(p) if !p.is_empty() => Some(shared::crypto::encrypt_password(p)?),
+            Some(p) if !p.is_empty() => {
+                Some(shared::project_vault::encrypt_for_project(project_root, p)?)
+            }
             _ => None,
         }
     } else {
