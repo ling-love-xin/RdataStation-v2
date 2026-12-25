@@ -2,10 +2,10 @@
 //
 // 边界：
 //   - 本文件**不碰驱动**：SQL 真正怎么发、结果怎么翻译成 `TableData` 由宿主注入的
-//     `SqlGateway` 实现（app 侧接线 engine / database），services 只负责门控、计时与装信封。
-//   - 通道闸在这里**只调一次** `channel::statement_allowed`：写源库的拒绝原因与菜单共用同一份文案，
-//     执行器不另写一套拒绝话术。
-//   - 结果形态只有表格：连接后端的产品形态就是结果集；流 / 富输出属于进程与内核。
+//     `SqlGateway` 实现（app 侧接线 engine / database），services 只负责本地校验、计时与装信封。
+//   - 不做语句类型 / 通道写闸：分析档的本地写合法，外部源只读由引擎与驱动在执行时报错。
+//   - 有列的结果装成表格；零列的写 / DDL 成功不造假网格，装成 `Outcome::Message`
+//     （影响行数随消息给出，驱动没报就只说成功）；失败仍是 `Outcome::Error`，由宿主决定落点。
 //   - 表之外的两项执行事实（写语句影响行数 / 审计徽标，C6e）由端口随表带回（`query_with_meta`），
 //     落在 `ExecMeta` 上而不是 `TableData` 里；端口不给就是 `None`，执行器不编。
 //   - 取消是能力不是承诺：`SqlGateway::cancel` 不受理时 `ExecBackend::cancel` 照实返回 false。
@@ -24,7 +24,6 @@ use editor_model::result::{Envelope, ExecMeta, Outcome, SpillRef, TableData};
 use editor_model::session::{BackendKind, ExecTarget};
 
 use crate::sql::analysis::{AnalysisGateway, AnalysisRequest};
-use crate::sql::channel::statement_allowed;
 
 /// 一次查询的完整产出：表本体 + 表之外的两项伴随事实（C6e 审计徽标 / 写语句影响行数）
 ///
@@ -259,9 +258,11 @@ impl ConnectionExecutor {
         }
     }
 
-    /// 执行前的门控（纯函数部分：空代码 / 目标不符 / 写源库）
+    /// 执行前的本地校验（纯函数部分：目标不符 / 空代码）
     ///
     /// 单独暴露是为了让 UI 在按下运行前就能给出同一个原因，而不是等一次失败。
+    /// **不做语句类型 / 通道写限制**：分析档里的本地 DDL/DML 合法，外部源只读由引擎
+    /// 与驱动在执行时回答，编辑器不提前替引擎拒绝。
     /// **连接就绪不在这一层**：端口是 UI 线程对象（`Rc`），异步后端不再持它，
     /// 提交侧（`app::editor_adapter::run_all`）先判 `is_connected` 再入队。
     pub fn check(&self, request: &ExecRequest) -> Result<(), ContractError> {
@@ -271,10 +272,7 @@ impl ConnectionExecutor {
         if request.is_empty() {
             return Err(ContractError::new("没有可执行内容"));
         }
-        // 请求自带通道时以它为准（结果区重查），否则按编辑器当前档
-        let channel = request.channel().unwrap_or_else(|| self.channel());
-        statement_allowed(channel, request.code())
-            .map_err(ContractError::new)
+        Ok(())
     }
 
     fn flight_of(&self, handle: &ExecHandle) -> Option<Flight> {
@@ -404,7 +402,8 @@ impl ExecBackend for ConnectionExecutor {
 
             let handle = ExecHandle::from(&request);
             // 通道决定**执行面**（刀 4）：源库档走驱动端口；加速 / 联邦走分析会话端口。
-            // 两档不能混用——`atomic`（事务）只在源库档有意义，分析档的门控已在 `check` 里拒掉。
+            // `atomic`（事务 / 网格写回）只由源库网格写回发起；手写 SQL 不做类型拦截，
+            // 分析档的 DDL/DML 同样进分析端口，由引擎回答能不能写。
             // 派发前取一次副本：登记与执行用同一个值，用户中途改下拉也不影响这一条。
             // 请求自带通道（结果区按条目重查）时以请求为准：那条 SQL 的口径不随下拉改口。
             let channel = request.channel().unwrap_or_else(|| self.channel());
@@ -464,7 +463,17 @@ impl ExecBackend for ConnectionExecutor {
                         audit,
                         spill,
                     } = executed;
-                    (Outcome::Table(table), affected_rows, audit, spill)
+                    if table.column_count() == 0 {
+                        // 写 / DDL 没有结果列：不造一张空网格（对齐 DBeaver 的统计口径），
+                        // 只回一条消息；影响行数驱动没报就是 None，不编 0。
+                        let text = match affected_rows {
+                            Some(rows) => format!("执行成功，影响 {rows} 行"),
+                            None => "执行成功".to_string(),
+                        };
+                        (Outcome::Message(text), affected_rows, audit, spill)
+                    } else {
+                        (Outcome::Table(table), affected_rows, audit, spill)
+                    }
                 }
                 Err(error) => (
                     Outcome::Error(error.message().to_string()),

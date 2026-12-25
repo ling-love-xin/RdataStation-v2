@@ -416,8 +416,8 @@ pub fn build(input: &Input) -> StatusBarModel {
         }
     }
     if let Some(channel) = input.channel {
-        // 通道与执行器并列显示：同一句话里"在哪跑"和"跑什么引擎"是两件事，
-        // 而通道会改变写语句能不能过（`write_refusal_reason`），不能只藏在菜单里
+        // 通道与执行器并列显示：同一句话里"在哪跑"和"跑什么引擎"是两件事；
+        // 网格写回 / 事务能力随通道不同（`allows_grid_commit`），不能只藏在菜单里
         segments.push(Segment::new(Slot::Center, channel.label().to_string(), Tone::Normal));
     }
     if let Some(schema) = input.schema {

@@ -8,8 +8,8 @@
 //   - 三档里 `Source` **不走这条接缝**：那条仍由 `SqlGateway` 直接发给驱动。走错档要明确报错，
 //     不能悄悄换一档执行（否则「源库档实际跑在 DuckDB 上」这种事故无人发现）。
 //
-// 门控与拒绝文案仍只在一处（`channel::statement_allowed` / `ExecChannel::write_refusal_reason`），
-// 这里不另写一套。
+// 不做语句类型门控：分析档的本地写合法，外部源只读由引擎挂载与驱动在执行时报错；
+// 零列结果的消息化在执行器统一处理，本接缝只搬运 `QueryOutcome`。
 
 use editor_model::channel::ExecChannel;
 use editor_model::contract::exec::FetchDirective;

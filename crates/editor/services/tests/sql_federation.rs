@@ -63,6 +63,9 @@ fn error_attribution_only_matches_quoted_or_qualified_aliases() {
 
 #[test]
 fn status_text_keeps_the_channel_vocabulary() {
-    // 与 channel 模块同一套词：联邦档在状态栏要带"源库只读"
-    assert_eq!(status_text(ExecChannel::Federated), "通道 联邦（源库只读）");
+    // 与 channel 模块同一套词：联邦档在状态栏提示外部源仍受只读保护
+    assert_eq!(
+        status_text(ExecChannel::Federated),
+        "通道 联邦（外部源只读）"
+    );
 }

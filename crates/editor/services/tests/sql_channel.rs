@@ -1,48 +1,13 @@
-// 责任: 断言通道门控与写源库判据的对外语义（菜单项 / 状态栏文案 / 语句放行）。
+// 责任: 断言通道可用性展示的对外语义（菜单项 / 状态栏文案）。
 //
-// 只测 services 这一层：通道能力的枚举本身在 model（`editor_model::channel` 已有自己的 3 条测试）。
+// 只测 services 这一层：通道能力的枚举本身在 model（`editor_model::channel` 已有自己的测试）。
+// SQL 语句不做类型前置拦截，因此这里不再有放行/拒绝用例。
 
 use editor_model::channel::ExecChannel;
 use rds_editor_services::sql::channel::{
-    menu_items, refresh_item_label, stale_notice, statement_allowed, status_text,
-    writes_source_object, ChannelAvailability, ChannelAvailabilitySet,
+    menu_items, refresh_item_label, stale_notice, status_text, ChannelAvailability,
+    ChannelAvailabilitySet,
 };
-
-#[test]
-fn source_channel_is_the_only_writable_one() {
-    assert!(ExecChannel::Source.allows_source_writes());
-    assert!(!ExecChannel::Accelerated.allows_source_writes());
-    assert!(!ExecChannel::Federated.allows_source_writes());
-
-    // 源库档上一切语句都放行（包括写）
-    for sql in ["SELECT 1", "INSERT INTO t VALUES (1)", "DROP TABLE t"] {
-        assert!(statement_allowed(ExecChannel::Source, sql).is_ok(), "{sql}");
-    }
-}
-
-#[test]
-fn writes_are_detected_as_source_object_operations() {
-    assert!(writes_source_object("INSERT INTO t (a) VALUES (1)"));
-    assert!(writes_source_object("UPDATE t SET a = 1"));
-    assert!(writes_source_object("DELETE FROM t WHERE id = 1"));
-    assert!(writes_source_object("CREATE TABLE t (a INT)"));
-    assert!(!writes_source_object("SELECT * FROM t"));
-    // 认不出就放行：拒绝是驱动的活，编辑器不替它猜
-    assert!(!writes_source_object(""));
-    assert!(!writes_source_object("-- 只有注释"));
-}
-
-#[test]
-fn local_channels_refuse_writes_with_the_channel_specific_reason() {
-    for channel in [ExecChannel::Accelerated, ExecChannel::Federated] {
-        let reason = statement_allowed(channel, "INSERT INTO t VALUES (1)").unwrap_err();
-        assert_eq!(reason, channel.write_refusal_reason());
-        assert!(reason.contains(channel.label()));
-
-        // 读语句照常放行
-        assert!(statement_allowed(channel, "SELECT * FROM t").is_ok());
-    }
-}
 
 #[test]
 fn unconnected_source_stays_selectable_with_a_bare_label() {
@@ -82,8 +47,14 @@ fn channels_become_selectable_once_wired() {
 #[test]
 fn status_and_stale_texts_keep_the_readonly_boundary() {
     assert_eq!(status_text(ExecChannel::Source), "通道 源库");
-    assert_eq!(status_text(ExecChannel::Accelerated), "通道 本地加速（源库只读）");
-    assert_eq!(status_text(ExecChannel::Federated), "通道 联邦（源库只读）");
+    assert_eq!(
+        status_text(ExecChannel::Accelerated),
+        "通道 本地加速（外部源只读）"
+    );
+    assert_eq!(
+        status_text(ExecChannel::Federated),
+        "通道 联邦（外部源只读）"
+    );
 
     let notice = stale_notice(ExecChannel::Federated, ExecChannel::Source);
     assert!(notice.contains("联邦"));

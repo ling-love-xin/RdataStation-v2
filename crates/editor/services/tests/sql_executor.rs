@@ -314,21 +314,90 @@ fn successful_run_produces_a_table_envelope_with_elapsed() {
 }
 
 #[test]
-fn local_channels_refuse_writes_before_touching_the_gateway() {
+fn local_channels_pass_write_statements_to_the_analysis_port() {
+    // SQL 类型前置闸已拆除：分析档里的写语句原样发给分析端口，能不能写由引擎回答。
     let gateway = FakeGateway::ok();
-    let executor = executor(gateway.clone(), ExecChannel::Federated);
+    let analysis = Arc::new(FakeAnalysis::new());
+    let executor = ConnectionExecutor::new(gateway.clone(), ExecChannel::Federated)
+        .with_analysis(analysis.clone());
 
-    let error = block_on(run(&executor, request(
-        "doc-1",
-        "h-1",
-        connection("c1"),
-        "INSERT INTO t VALUES (1)",
-    )))
-    .unwrap_err();
+    let envelope = block_on(run(
+        &executor,
+        request(
+            "doc-1",
+            "h-1",
+            connection("c1"),
+            "INSERT INTO t VALUES (1)",
+        ),
+    ))
+    .expect("分析档不再由编辑器前置拒绝写语句");
 
-    assert_eq!(error.message(), ExecChannel::Federated.write_refusal_reason());
-    assert!(!error.is_retryable());
-    assert!(gateway.calls().is_empty(), "拦截必须发生在执行之前");
+    assert!(
+        matches!(envelope.outcome(), Outcome::Table(_)),
+        "伪装分析端口回的是表格：{:?}",
+        envelope.outcome()
+    );
+    let calls = analysis.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, ExecChannel::Federated);
+    assert_eq!(calls[0].3, "INSERT INTO t VALUES (1)");
+    assert!(gateway.calls().is_empty(), "分析档不落到驱动端口");
+}
+
+/// 只回零列 + 影响行数的写端口（模拟真实驱动的 DML/DDL 回执）
+struct DmlGateway {
+    affected: Option<u32>,
+}
+
+impl SqlGateway for DmlGateway {
+    fn query(&self, _conn_id: &str, _sql: &str) -> Result<TableData, ContractError> {
+        Ok(TableData::new(Vec::new(), Vec::new(), false).unwrap())
+    }
+
+    fn query_with_meta(
+        &self,
+        conn_id: &str,
+        sql: &str,
+    ) -> Result<QueryOutcome, ContractError> {
+        let _ = (conn_id, sql);
+        Ok(QueryOutcome {
+            table: TableData::new(Vec::new(), Vec::new(), false).unwrap(),
+            affected_rows: self.affected,
+            audit: None,
+            spill: None,
+        })
+    }
+}
+
+#[test]
+fn zero_column_write_outcomes_become_messages_not_empty_grids() {
+    let write_executor =
+        ConnectionExecutor::new(Arc::new(DmlGateway { affected: Some(3) }), ExecChannel::Source);
+
+    let envelope = block_on(run(
+        &write_executor,
+        request("doc-1", "h-1", connection("c1"), "UPDATE t SET a = 1"),
+    ))
+    .expect("写语句执行成功");
+
+    match envelope.outcome() {
+        Outcome::Message(text) => assert!(text.contains("影响 3 行"), "{text}"),
+        other => panic!("零列写结果应转消息，实际 {other:?}"),
+    }
+    assert_eq!(envelope.meta().affected_rows, Some(3));
+
+    // 驱动没报行数（DDL）：不编 0，只说成功
+    let ddl_executor =
+        ConnectionExecutor::new(Arc::new(DmlGateway { affected: None }), ExecChannel::Source);
+    let envelope = block_on(run(
+        &ddl_executor,
+        request("doc-1", "h-2", connection("c1"), "CREATE TABLE x (a INT)"),
+    ))
+    .expect("DDL 执行成功");
+    match envelope.outcome() {
+        Outcome::Message(text) => assert_eq!(text, "执行成功"),
+        other => panic!("零列 DDL 应转成功消息，实际 {other:?}"),
+    }
 }
 
 #[test]
@@ -427,18 +496,18 @@ fn non_connection_target_and_empty_code_are_refused() {
 }
 
 #[test]
-fn check_exposes_the_same_verdict_before_running() {
+fn check_no_longer_gates_statement_types_on_local_channels() {
+    // 本地校验只剩目标 / 空代码：DELETE 在联邦档也能过，执行期由引擎回答。
     let gateway = FakeGateway::ok();
     let executor = executor(gateway.clone(), ExecChannel::Federated);
 
     assert!(executor
         .check(&request("doc-1", "h-1", connection("c1"), "SELECT 1"))
         .is_ok());
-    let reason = executor
+    assert!(executor
         .check(&request("doc-1", "h-1", connection("c1"), "DELETE FROM t"))
-        .unwrap_err();
-    assert_eq!(reason.message(), ExecChannel::Federated.write_refusal_reason());
-    assert!(gateway.calls().is_empty());
+        .is_ok());
+    assert!(gateway.calls().is_empty(), "check 不执行 SQL");
 }
 
 #[test]
@@ -675,7 +744,12 @@ fn a_bound_atomic_batch_runs_statement_by_statement() {
     ))
     .expect("绑定批成功应照常交信封");
 
-    assert_eq!(envelope.kind(), editor_model::result::ResultKind::Table);
+    // 绑定批是 DML：零列结果转消息（影响行数累计为 2），不造假网格
+    assert_eq!(
+        envelope.kind(),
+        editor_model::result::ResultKind::Message
+    );
+    assert_eq!(envelope.meta().affected_rows, Some(2));
     assert_eq!(
         gateway.calls(),
         vec![

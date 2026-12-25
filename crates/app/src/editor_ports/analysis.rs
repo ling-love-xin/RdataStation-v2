@@ -29,6 +29,7 @@ use editor_services::sql::analysis::{AnalysisGateway, AnalysisRequest};
 use editor_services::sql::executor::QueryOutcome;
 use editor_services::sql::federation::explain_federation_error;
 use engine::analysis::kernel::SessionHandle;
+use engine::driver::utils::returns_rows;
 use engine::duckdb::federation::attach_mount::{self, DATA_OBJECTS_OWNER};
 use engine::persistence::analysis_sources;
 use engine::services::sql_service::{window_sql, DEFAULT_FETCH_ROWS};
@@ -99,7 +100,9 @@ async fn execute(
             ));
         }
     };
-    // 多取一行只用来判「还有没有下一段」：进网格的永远是完整一页
+    // 多取一行只用来判「还有没有下一段」：进网格的永远是完整一页。
+    // 只给会回行的语句套窗口：DDL/DML 包成子查询会被 DuckDB 直接拒（它们原样执行，
+    // 零列结果由执行器转成「影响 N 行」消息）。
     let window = (!fetch.all)
         .then(|| stable_window(sql, DEFAULT_FETCH_ROWS + 1, fetch.after_row.unwrap_or(0)))
         .flatten();
@@ -124,13 +127,13 @@ async fn execute(
         // 探测行丢掉，不留在结果集里（否则每页都会多出一行）
         result.truncate(DEFAULT_FETCH_ROWS);
     }
+    // 影响行数在 `into_parts` 消费 result 之前取出（DML/DDL 由引擎执行路径如实报）
+    let affected_rows = result.affected_rows;
     // `truncated` 同时就是 `has_more` 的来源（执行器按 `table.truncated()` 汇总）
     let table = super::sql::table(result, truncated)?;
     Ok(QueryOutcome {
         table,
-        // DuckDB 的 DDL/DML 在分析档已被门控拒掉（`statement_allowed`），
-        // 走不到这里；真到了也如实体检：不编影响行数与审计
-        affected_rows: None,
+        affected_rows,
         audit: None,
         // 不落表：产物只在回执里，`rds_tmp` 里不留任何匿名表
         spill: None,
@@ -148,6 +151,11 @@ async fn execute(
 fn stable_window(sql: &str, limit: usize, offset: usize) -> Option<String> {
     let body = sql.trim().trim_end_matches(';').trim_end();
     if body.is_empty() {
+        return None;
+    }
+    // 写 / DDL / SET 这类不回行的语句不能套 `SELECT * FROM (...)` 窗口：
+    // 原样执行，影响行数由执行器转成消息回执。
+    if !returns_rows(body) {
         return None;
     }
     let ordered = if rds_sql::has_top_level_order(body) {

@@ -123,7 +123,7 @@ pub fn cell_editable(
     columns_len: usize,
     column: usize,
 ) -> Result<(), EditGate> {
-    if !inputs.channel.allows_source_writes() {
+    if !inputs.channel.allows_grid_commit() {
         return Err(EditGate::ChannelReadOnly);
     }
     if inputs.project_read_only {
