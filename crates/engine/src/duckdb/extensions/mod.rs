@@ -551,19 +551,41 @@ pub struct AbilityPolicyRow {
     pub allowed: bool,
 }
 
-/// 列出全部引擎能力在本项目的启用状态（读盘；属事件路径，别在 render 里调）
+/// 项目引擎策略的一次完整快照（标签区与能力开关共用同一次读盘）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectPolicySnapshot {
+    /// 6 个内置能力在本项目的启用状态（能力卡片 / 状态栏摘要用）。
+    pub rows: Vec<AbilityPolicyRow>,
+    /// 当前**生效**的完整 allow 真名列表：含不在 6 个能力枚举里的名字（用户可把任意
+    /// 官方扩展名加进白名单），也含手改 policy 后目录中已不存在的名字（标签区要能删）。
+    /// 文件缺失（未表态）时为随包默认白名单，与 [`project_gate_by_extension`] 的放行口径一致。
+    pub allow: Vec<String>,
+    /// policy 文件是否已落盘。`false` = 未表态，`allow` 来自代码内默认值；
+    /// 界面应提示「默认策略，尚未写入文件」，不能显示成用户显式配置。
+    pub persisted: bool,
+}
+
+/// 读项目引擎策略快照（读盘；属事件路径，别在 render 里调）。
 ///
-/// 没有项目根时返回空：能力开关属于项目，不存在「全局状态」可展示。
-pub fn project_ability_rows(
+/// 没有项目根时返回空快照：能力开关属于项目，不存在「全局状态」可展示。
+pub fn project_policy_snapshot(
     project_root: Option<&Path>,
-) -> Result<Vec<AbilityPolicyRow>, String> {
+) -> Result<ProjectPolicySnapshot, String> {
     let Some(project) = project_root else {
-        return Ok(Vec::new());
+        return Ok(ProjectPolicySnapshot {
+            rows: Vec::new(),
+            allow: Vec::new(),
+            persisted: false,
+        });
     };
     let policy_path = paths::ProjectPaths::new(project).engine_extensions_policy();
-    let policy = match rds_store::duckdb_policy::load_engine(&policy_path) {
-        Ok(Some(policy)) => policy,
-        Ok(None) => rds_store::duckdb_policy::EngineExtensionsPolicy::default(),
+    let (policy, persisted) = match rds_store::duckdb_policy::load_engine(&policy_path) {
+        Ok(Some(policy)) => (policy, true),
+        // 未表态：跟随随包默认白名单（mysql/postgres/sqlite 三个 scanner），但不落盘
+        Ok(None) => (
+            rds_store::duckdb_policy::EngineExtensionsPolicy::default(),
+            false,
+        ),
         Err(error) => {
             return Err(format!(
                 "读项目策略失败（{}）：{error}（修好之前按「全禁」显示）",
@@ -571,7 +593,7 @@ pub fn project_ability_rows(
             ));
         }
     };
-    Ok(ExtensionAbility::ALL
+    let rows = ExtensionAbility::ALL
         .iter()
         .map(|ability| AbilityPolicyRow {
             ability: *ability,
@@ -579,7 +601,19 @@ pub fn project_ability_rows(
             label: ability.label(),
             allowed: policy.allows(ability.extension()),
         })
-        .collect())
+        .collect();
+    Ok(ProjectPolicySnapshot {
+        rows,
+        allow: policy.allow,
+        persisted,
+    })
+}
+
+/// 列出全部引擎能力在本项目的启用状态（兼容旧调用；新界面用 [`project_policy_snapshot`]）。
+pub fn project_ability_rows(
+    project_root: Option<&Path>,
+) -> Result<Vec<AbilityPolicyRow>, String> {
+    project_policy_snapshot(project_root).map(|snapshot| snapshot.rows)
 }
 
 /// 把一次准入结果 best-effort 落到 `duckdb_extensions` + `extension_operations`
@@ -722,7 +756,8 @@ mod tests {
     // 安全模式：不通配导入
     use super::{
         ExtensionAbility, disable_project_ability, enable_project_ability, load_by_engine_policy,
-        parse_layout, project_ability_rows, project_gate_by_extension, sha256_of,
+        parse_layout, project_ability_rows, project_gate_by_extension, project_policy_snapshot,
+        sha256_of,
     };
     use duckdb::Connection;
     use std::path::PathBuf;
@@ -993,6 +1028,55 @@ mod tests {
 
         // 没有项目根时启用/停用都要报错，不留「落全局」的退路
         assert!(disable_project_ability(None, "excel").is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 标签区读的是完整 allow（含非能力枚举名），且区分「默认未落盘」与「显式配置」。
+    #[test]
+    fn policy_snapshot_exposes_full_allow_and_persisted_flag() {
+        let dir = std::env::temp_dir().join(format!(
+            "rds-ext-snap-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("建临时项目");
+
+        // 无项目根：空快照，不报错
+        let none = project_policy_snapshot(None).expect("无项目");
+        assert!(none.rows.is_empty() && none.allow.is_empty() && !none.persisted);
+
+        // 文件缺失：allow = 随包默认三项，persisted = false，且只读不落盘
+        let missing = project_policy_snapshot(Some(&dir)).expect("读默认");
+        assert!(!missing.persisted);
+        assert_eq!(
+            missing.allow,
+            vec!["mysql_scanner", "postgres_scanner", "sqlite_scanner"]
+        );
+        assert_eq!(missing.rows.len(), ExtensionAbility::ALL.len());
+        assert!(
+            !paths::ProjectPaths::new(&dir).engine_extensions_policy().exists(),
+            "快照读取不得顺手落盘"
+        );
+
+        // 显式启用一个非能力枚举的官方扩展（avro）：完整 allow 必须原样带出
+        enable_project_ability(Some(&dir), "avro").expect("启用 avro");
+        let written = project_policy_snapshot(Some(&dir)).expect("读已写");
+        assert!(written.persisted);
+        assert!(written.allow.contains(&"avro".to_string()));
+        // 默认三项仍在（启用是追加，不冲掉默认）
+        assert!(written.allow.contains(&"postgres_scanner".to_string()));
+        // rows 仍只投影 6 个能力：avro 不在其中，不能混进能力开关
+        assert!(written.rows.iter().all(|row| row.extension != "avro"));
+
+        // 停用 avro：从完整 allow 摘掉，文件仍在（persisted 保持 true）
+        disable_project_ability(Some(&dir), "avro").expect("停用 avro");
+        let removed = project_policy_snapshot(Some(&dir)).expect("再读");
+        assert!(removed.persisted);
+        assert!(!removed.allow.contains(&"avro".to_string()));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
