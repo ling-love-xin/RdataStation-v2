@@ -132,9 +132,9 @@
 
 | 段 | 数据源 | 现状 |
 |---|---|---|
-| 源 | `session::bases()`（只有 `analytics` 底座，常驻不可卸）+ `analysis_attach_sources` 每行一个 `reg:<alias>` | 图标三态；`mounted` 取 `attached_aliases`（实例事实），失败原话取 `mount_state`；展开 = schema → 表/视图 → 列，全取自快照 |
-| 表 | 只有 `memory.rds_tmp`：记录驱动（`result:` / `load:` 两条来自 `analysis_table_sources`） | 分析库的表**不**进这一段 |
-| 文件 | 内置 `project` / `global` + `analysis_file_sources` 各行（`filesrc:<schema>`） | 行 = schema（`memory.<schema>`），下一层直接是表/视图（**不垫 schema 层**）、再下一层列；**只出文件源**，文件型资产 / `cas:<sha>` 快照不进面板（2026-12-23） |
+| 源 | `session::bases()`（只有 `analytics` 底座，常驻不可卸）+ `analysis_attach_sources` 每行一个 `reg:<alias>` | 挂载根图标三态；`mounted` 取 `attached_aliases`（实例事实），失败原话取 `mount_state`；展开 = schema → 表/视图 → 列，全取自快照 |
+| 表 | 只有 `memory.rds_tmp`：记录驱动（`result:` / `load:` 两条来自 `analysis_table_sources`） | 分析库的表**不**进这一段；行内不挂身份 pill，身份由 `result:` / `load:` key、图标、注释和统计承载 |
+| 文件 | 内置 `project` / `global` + `analysis_file_sources` 各行（`filesrc:<schema>`） | 行 = schema（`memory.<schema>`），下一层直接是表/视图（**不垫 schema 层**）、再下一层列；文件源根同样使用挂载三态图标；**只出文件源**，文件型资产 / `cas:<sha>` 快照不进面板（2026-12-23） |
 | 云 | 一条「后期支持」占位 | 无表 |
 
 ### 5.1 只有两条过滤（已实现）
@@ -146,7 +146,7 @@
 
 表段每一行都对应一次用户确认，没有"自动进段"的路径：
 
-- 入口：**结果集右键（网格 + 标签）** / **源表行右键** → 窗口「进入分析引擎」；
+- 入口：**结果网格或结果 tab 右键** / **源表行右键** → 窗口「进入分析引擎」；
 - 窗口只有 **表名 + 注释** 两个字段，两个去处：**临时表**（`memory.rds_tmp`，撞名直接覆盖）/
   **持久表**（项目分析库 `analytics.main`，撞名不覆盖、报错让改名）；
 - **一律无前缀**：`res_` / `tmp_q_` / `tmp_l_` 这类机器名不再出现在用户可命名的表上；
@@ -167,8 +167,9 @@
 - schema 集合**从清单读真值**：`ProjectDatabaseManager::list_analysis_objects` 查 `information_schema.tables`（`table_catalog='analytics'`，排除 `information_schema` / `pg_catalog`），回 `(schema, table)`。
   - `main`（结果集落库 / 自建）、`rds_archive`（表型资产本体）、`mock` / `mock_<场景名>` 都按各自 schema 出段。
   - `list_analysis_tables`（只剩裸表名、限 `main` + `rds_archive`）保留为**过滤视图**，供概览计数 / 来源选择器这些不关心 schema 的调用方。
-- 身份合并规则不变：同一张表只出一行，资产命中用 `asset:<resource_id>`，其余 `project:`；资产行的 schema 取清单里的真实值，找不到（没开项目 / 表已消失）才退回 `rds_archive` 并在项目开着时标未挂载。
-  - 2026-12-23 起 `persistent:` 这一档退役：落表由用户命名，库里没有 `res_` 前缀可依，未登记的表一律 `project:` + 「未登记」小标（**行内不再写「项目分析库 · 未登记」占位副标题**）。
+- 身份合并规则不变：同一张表只出一行，资产命中用 `asset:<resource_id>`，其余 `project:`；资产行的 schema 取清单里的真实值，找不到（没开项目 / 表已消失）才退回 `rds_archive` 并在项目开着时按未挂载处理。
+  - 2026-12-26 起行内身份 pill 全部删除：不再显示「未登记」「资产」等小标，也不写「项目分析库 · 未登记」占位副标题；`asset:` / `project:` key、图标、名字、注释和右侧统计足以承载身份，细节进属性窗。
+  - `persistent:` 前缀档已退役：落表由用户命名，不能再靠 `res_` 前缀反推来源。
 - 组是 `database::model::NavFolder::{Tables, Views}`（与导航栏同一枚举）：空组不出行、组默认展开、组 key = `{父 key}|/tables` / `|/views`，叶子 key 不变。
 
 ### 5.2b 展开只读一份 DuckDB 快照（2026-12-23，`59fee38d`）
@@ -200,7 +201,7 @@
 
 ### 5.2d 属性窗（右键「属性…」）字段
 
-名称 / 身份键 / 所在段 / 身份小标 / 挂载状态 / SQL 引用名 / 注释 / 估算行数 / 列数 / 定义（视图或表 SQL）/
+名称 / 身份键 / 所在段 / 挂载状态 / SQL 引用名 / 注释 / 估算行数 / 列数 / 定义（视图或表 SQL）/
 行内说明（资产版本、物化表语义）/ 本体文件（`fileview:` 行）/ 列结构（只对 `project:` / `asset:` 行读项目库；
 `result:` / `load:` 的临时表活在**当前会话** `memory.rds_tmp`，项目库连接看不到，列在面板字段层看）。
 这些值来自装配时挂到节点上的 `ObjectFacts`（注释 / `estimated_size` / `column_count` / 定义 SQL），
@@ -239,13 +240,14 @@
 | 档 | 控制源 | 落点 | 工具栏右簇 |
 |---|---|---|---|
 | 源库 | **文档绑定**（连接 / 库 / schema） | 语句直发该连接，跑在源数据库引擎上；DDL/DML 写回源库 | `[ⓘ 源库 ▾] 连接名  public@业务库` |
-| 加速 | **文档绑定**（连接 id → `analysis_attach_sources` 登记行 → `mount_row` → `use_catalog`） | 分析引擎实例的会话，默认 catalog = 该源；**只允许查本库对象**（文件源 / 结果集 / 其它源可能解析失败） | `[ⓘ 加速 ▾] 连接名  public@业务库` |
+| 加速 | **文档绑定**（连接 id → `analysis_attach_sources` 登记行 → `mount_row` → `use_catalog`） | 分析引擎实例的会话，默认 catalog = 该源；提示用户优先查本库对象（文件源 / 结果集 / 其它源可能需要限定名或解析失败），但**不按 SQL 类型前置拦截** | `[ⓘ 加速 ▾] 连接名  public@业务库` |
 | 联邦 | **只受数据对象面板控制**（主源 + 登记表）；文档绑定顶多是进档默认值 | 分析引擎实例会话 + `use_catalog(主源)`；其余源写全限定 `catalog.schema.table` | `[ⓘ 联邦 ▾] 分析引擎  <主源> + 内存` |
 
 - `ⓘ` 常驻在通道格内（文字左侧、▾ 之前，同一热区），悬停给该档的坑；**不弹窗提醒**（切换是高频动作）。
 - 三档文案来源：`editor/ui/src/chrome/toolbar_right.rs` 的 `SOURCE_HINT` / `ACCEL_HINT` / `FEDERATED_HINT`；联邦两格由 `RightCluster::with_federated(primary_alias)` 投影（连接格 / schema 格在这档没有文档绑定可言，故不摆下拉）。
 - 面板两处常驻 `ⓘ`：表组头 `memory.rds_tmp.<表>`、文件源组头 `memory.<schema>.<表>`（内存库在面板上不单独露面，手写 SQL 时靠这句提示）。
 - **取数与落表（K10d，2026-12-23）**：三档同一条取数口径——套 `LIMIT/OFFSET` 窗口重跑（`window_sql`），首屏 500 行、`has_more` 由"多取一行探测"得出。**查询产物一律不落表**：加速 / 联邦跑完只回普通结果集，`rds_tmp` 里的表只在用户主动落表（表层确认名字）时才建。分析档额外守一条：原句没有顶层 `ORDER BY` 时先补 `ORDER BY ALL` 再套窗口，续取跨页不重不漏（源库档做不到，两档提示文案分开）。
+- **SQL 类型与失败回执（2026-12-26）**：分析 / 联邦通道不再由应用层按 `SELECT/INSERT/CREATE/DDL` 类型前置拒绝；语句原样发给 DuckDB，外部 catalog 自身的只读 ATTACH / L2 写保护仍由引擎保留。零列写语句不构造空网格，转为消息回执并保留影响行数。主查询失败不新增结果集槽、不抢结果 tab、不覆盖上一次成功网格，错误进入消息卡；续取失败仍保留已取片段，已提交网格变更的 stale 保护不变。
 
 ## 7. 全局 `analytics.duckdb` 退役口径
 
