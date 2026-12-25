@@ -23,14 +23,15 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use engine::duckdb::extensions::{
-    AbilityPolicyRow, ConnectionPolicyView, ExtensionActivity, ExtensionDrift, ExtensionEntry,
-    ExtensionState, recent_activity,
+    ConnectionPolicyView, ExtensionActivity, ExtensionDrift, ExtensionEntry, ExtensionState,
+    recent_activity,
 };
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::description_list::DescriptionList;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::separator::Separator;
@@ -165,18 +166,23 @@ pub(crate) fn open(
     .detach();
 }
 
-/// 清单过滤档（四档＝状态的四种，`全部` 只是不做筛选）。
+/// 清单过滤档（五档＝状态的五种，`全部` 只是不做筛选）。
+///
+/// 「内置」单独成档：它随引擎自带、没有文件可装可卸，混在「已安装」里会让计数
+/// 与底部「本机已装（含内置）」对不上（2026-12-26 截图反馈）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CapFilter {
     All,
+    BuiltIn,
     Installed,
     Drift,
     Missing,
 }
 
 impl CapFilter {
-    const ALL: [CapFilter; 4] = [
+    const ALL: [CapFilter; 5] = [
         CapFilter::All,
+        CapFilter::BuiltIn,
         CapFilter::Installed,
         CapFilter::Drift,
         CapFilter::Missing,
@@ -185,9 +191,10 @@ impl CapFilter {
     fn index(self) -> usize {
         match self {
             CapFilter::All => 0,
-            CapFilter::Installed => 1,
-            CapFilter::Drift => 2,
-            CapFilter::Missing => 3,
+            CapFilter::BuiltIn => 1,
+            CapFilter::Installed => 2,
+            CapFilter::Drift => 3,
+            CapFilter::Missing => 4,
         }
     }
 
@@ -198,6 +205,7 @@ impl CapFilter {
     fn label(self) -> &'static str {
         match self {
             CapFilter::All => tr("全部"),
+            CapFilter::BuiltIn => tr("内置"),
             CapFilter::Installed => tr("已安装"),
             CapFilter::Drift => tr("有偏差"),
             CapFilter::Missing => tr("未安装"),
@@ -212,9 +220,40 @@ impl CapFilter {
     fn matches(self, entry: &ExtensionEntry) -> bool {
         match self {
             CapFilter::All => true,
+            CapFilter::BuiltIn => entry.state() == ExtensionState::BuiltIn,
             CapFilter::Installed => entry.state() == ExtensionState::Installed,
             CapFilter::Drift => entry.drift.is_some(),
             CapFilter::Missing => entry.state() == ExtensionState::NotInstalled,
+        }
+    }
+}
+
+/// 来源主 Tab：官方目录（`duckdb_extensions()` 实测 32 项）/ 社区（只给入口与已知项）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceTab {
+    Official,
+    Community,
+}
+
+impl SourceTab {
+    const ALL: [SourceTab; 2] = [SourceTab::Official, SourceTab::Community];
+
+    fn index(self) -> usize {
+        self as usize
+    }
+
+    fn from_index(index: usize) -> Self {
+        if index == 1 {
+            SourceTab::Community
+        } else {
+            SourceTab::Official
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            SourceTab::Official => tr("官方"),
+            SourceTab::Community => tr("社区"),
         }
     }
 }
@@ -315,6 +354,11 @@ pub(crate) struct EngineCapabilitiesWindow {
     query: Entity<InputState>,
     _query_sub: Subscription,
     filter: CapFilter,
+    /// 来源主 Tab（官方目录 / 社区入口）
+    source_tab: SourceTab,
+    /// 底部策略标签区「+ 添加」Popover 里的搜索框
+    add_query: Entity<InputState>,
+    _add_query_sub: Subscription,
     /// 当前选中的扩展名（`None` = 还没选，自动落到清单第一项）
     selected: Option<String>,
     /// 等第二次确认的「移出」目标（窗口自己的确认态，不与插件页的 `pending_discard` 串）
@@ -355,6 +399,19 @@ impl EngineCapabilitiesWindow {
                 }
             },
         );
+        // 策略添加器的搜索词：只过滤 Popover 候选，不影响主清单与选中项
+        let add_query = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("搜索要加入项目策略的扩展…"))
+        });
+        let _add_query_sub = cx.subscribe_in(
+            &add_query,
+            window,
+            |_this, _, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        );
         // 面板每次 `cx.notify()` 都看一眼：清单重读过了就同步留痕（换选中项也走这条路）。
         let _observe = cx.observe(&manager, |this, _, cx| {
             this.sync_activity(cx);
@@ -379,6 +436,9 @@ impl EngineCapabilitiesWindow {
             query,
             _query_sub,
             filter: CapFilter::All,
+            source_tab: SourceTab::Official,
+            add_query,
+            _add_query_sub,
             selected: None,
             pending_discard: None,
             activity: Vec::new(),
@@ -492,9 +552,12 @@ struct Snapshot {
     busy: Option<String>,
     error: Option<String>,
     notice: Option<(bool, String)>,
-    policy: Vec<AbilityPolicyRow>,
+    /// 完整生效 allow（标签区数据源；含非能力枚举名与失效名）
+    policy_allow: Vec<String>,
+    /// 策略文件是否已落盘（false = 默认白名单尚未写入）
+    policy_persisted: bool,
     policy_error: Option<String>,
-    policy_busy: Option<&'static str>,
+    policy_busy: Option<String>,
     /// 本项目策略文件路径（`<项目>/.RSmeta/duckdb/engine_extensions.policy`；没打开项目为 `None`）
     policy_path: Option<PathBuf>,
     /// 策略写入结果（`true` = 成功）；失败原文要显示，不能吞
@@ -514,9 +577,10 @@ impl Snapshot {
             busy: board.busy.clone(),
             error: board.error.clone(),
             notice: board.notice.clone(),
-            policy: board.policy.clone(),
+            policy_allow: board.policy_allow.clone(),
+            policy_persisted: board.policy_persisted,
             policy_error: board.policy_error.clone(),
-            policy_busy: board.policy_busy,
+            policy_busy: board.policy_busy.clone(),
             // 策略文件路径按「当前项目」现算：板子只记解析结果，不记路径。
             policy_path: shared::duckdb_root::current_project()
                 .map(|root| paths::ProjectPaths::new(&root).engine_extensions_policy()),
@@ -532,26 +596,12 @@ impl Snapshot {
         self.entries.iter().find(|entry| entry.name == name)
     }
 
-    fn policy_of(&self, extension: &str) -> Option<&AbilityPolicyRow> {
-        self.policy
-            .iter()
-            .find(|row| row.extension == extension)
-    }
-
     /// 当前过滤条件下能看见的清单（render 与留痕取数共用一套判定，两处不许各写一份）
     fn visible(&self, filter: CapFilter, needle: &str) -> Vec<&ExtensionEntry> {
         self.entries
             .iter()
             .filter(|entry| passes(entry, filter, needle))
             .collect()
-    }
-
-    /// 本项目允许了几项能力（状态栏左半句）
-    fn allowed_abilities(&self) -> (usize, usize) {
-        (
-            self.policy.iter().filter(|row| row.allowed).count(),
-            self.policy.len(),
-        )
     }
 }
 
@@ -575,8 +625,8 @@ impl Render for EngineCapabilitiesWindow {
             .icon(IconName::Boxes)
             .subtitle(tr("DuckDB 引擎扩展 · 官方目录"));
 
-        // 工具行：四档过滤 + 搜索 + 刷新
-        let mut tabs = TabBar::new("capabilities-filter")
+        // 第二行（仅官方）：五档状态筛选，带各档计数
+        let mut filter_tabs = TabBar::new("capabilities-filter")
             .segmented()
             .selected_index(self.filter.index())
             .on_click(cx.listener(|this, index: &usize, _window, cx| {
@@ -587,37 +637,71 @@ impl Render for EngineCapabilitiesWindow {
             }));
         for filter in CapFilter::ALL {
             let count = filter.count(&snapshot.entries);
-            tabs = tabs.child(Tab::new().label(SharedString::from(format!(
+            filter_tabs = filter_tabs.child(Tab::new().label(SharedString::from(format!(
                 "{} {count}",
                 filter.label()
             ))));
         }
-        let refresh_manager = self.manager.clone();
-        let toolbar = div()
+        let filter_row = div()
             .h_flex()
             .items_center()
             .gap_2()
+            .child(filter_tabs);
+
+        // 第一行：来源主 Tab（官方 / 社区）+ 搜索 + 刷新（后两者只对官方目录有意义）
+        let mut source_tabs = TabBar::new("capabilities-source")
+            .segmented()
+            .selected_index(self.source_tab.index())
+            .on_click(cx.listener(|this, index: &usize, _window, cx| {
+                this.source_tab = SourceTab::from_index(*index);
+                cx.notify();
+            }));
+        for tab in SourceTab::ALL {
+            let label = match tab {
+                SourceTab::Official => format!("{} {}", tab.label(), snapshot.entries.len()),
+                SourceTab::Community => tab.label().to_string(),
+            };
+            source_tabs = source_tabs.child(Tab::new().label(SharedString::from(label)));
+        }
+        let refresh_manager = self.manager.clone();
+        let is_official = self.source_tab == SourceTab::Official;
+        let toolbar = div()
+            .v_flex()
+            .gap_1()
             .px_3()
             .py_2()
             .border_b(ui::HAIRLINE)
             .border_color(theme.colors.border)
-            .child(tabs)
-            .child(div().flex_1())
             .child(
                 div()
-                    .w(rems(SEARCH_WIDTH))
-                    .child(Input::new(&self.query)),
-            )
-            .child(
-                Button::new("capabilities-refresh")
-                    .ghost()
-                    .icon(IconName::RefreshCw)
-                    .with_size(Size::XSmall)
-                    .tooltip(tr("重新读一遍扩展清单与策略"))
-                    .on_click(move |_, _, app| {
-                        refresh_manager.update(app, |panel, cx| panel.load_extensions(cx));
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(source_tabs)
+                    .child(div().flex_1())
+                    .when(is_official, |this| {
+                        this.child(
+                            div()
+                                .w(rems(SEARCH_WIDTH))
+                                .child(Input::new(&self.query)),
+                        )
+                    })
+                    .when(is_official, |this| {
+                        this.child(
+                            Button::new("capabilities-refresh")
+                                .ghost()
+                                .icon(IconName::RefreshCw)
+                                .with_size(Size::XSmall)
+                                .tooltip(tr("重新读一遍扩展清单与策略"))
+                                .on_click(move |_, _, app| {
+                                    refresh_manager.update(app, |panel, cx| {
+                                        panel.load_extensions(cx)
+                                    });
+                                }),
+                        )
                     }),
-            );
+            )
+            .when(is_official, |this| this.child(filter_row));
 
         // 左清单：一行一项（名字 / 状态 / 来源），点一行换右边详情。
         let mut list = div()
@@ -666,20 +750,31 @@ impl Render for EngineCapabilitiesWindow {
         };
 
         let viewport_width = window.viewport_size().width;
-        let body = div().flex_1().min_h_0().child(
-            h_resizable("capabilities-split")
+        let body: AnyElement = if is_official {
+            div()
+                .flex_1()
+                .min_h_0()
                 .child(
-                    resizable_panel()
-                        .size(list_width(viewport_width))
-                        .size_range(list_range(viewport_width))
-                        .child(list),
+                    h_resizable("capabilities-split")
+                        .child(
+                            resizable_panel()
+                                .size(list_width(viewport_width))
+                                .size_range(list_range(viewport_width))
+                                .child(list),
+                        )
+                        .child(resizable_panel().child(detail)),
                 )
-                .child(resizable_panel().child(detail)),
-        );
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(self.render_community_view(&snapshot, &theme, cx))
+                .into_any_element()
+        };
 
-        // ③ 项目策略层（用户点名的第三行）：只解释这份策略从哪来、解析成什么，
-        // 逐项开关留在 ② 的详情里，这里不重复放一排开关（§16.2）。
-        let policy_band = self.render_policy_band(&snapshot, &theme);
+        // ③ 项目策略层：chip 流（× 删除）+「+ 添加」Popover；路径降级为右侧小字
+        let policy_band = self.render_policy_chips(&snapshot, &theme);
 
         // 状态栏：清单摘要（左） / 用户连接开关（右）
         let mut status = StatusBar::new()
@@ -841,7 +936,8 @@ impl EngineCapabilitiesWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ability = ability_of(name);
-        let policy = ability.and_then(|ability| snapshot.policy_of(ability.extension()));
+        // 项目策略态直接读 snapshot.policy_allow（完整 allow，不限 6 个能力枚举），
+        // 不再用只覆盖能力枚举的 `policy_of` 行。
 
         let mut facts = DescriptionList::vertical()
             .label_width(rems(DETAIL_LABEL_WIDTH))
@@ -1013,41 +1109,64 @@ impl EngineCapabilitiesWindow {
             }
         }
 
-        // 动作行（钉在详情底部，和上面的事实区各滚各的）
-        let mut actions = div().h_flex().flex_wrap().items_center().gap_2();
-        let mut has_actions = false;
+        // 动作区（钉在详情底部，和上面的事实区各滚各的）分两层，语义不能混：
+        // ① 扩展文件：动磁盘扩展目录（安装 / 校验 / 登记 / 移出）；
+        // ② 项目策略：只改本项目 allow 清单（应用 / 移出），不碰磁盘文件。
+        let mut actions = div().v_flex().gap_2();
         let busy = snapshot.loading || snapshot.busy.as_deref() == Some(name);
+        let ext_name = name.to_string();
+
+        // ── 第一层：扩展文件 ─────────────────────────────────────────────
+        let mut file_row = div().h_flex().flex_wrap().items_center().gap_2();
+        let mut has_file_actions = false;
+
+        // 安装 / 重装：图形化安装通道目前只覆盖内置能力枚举（6 项，走
+        // `install_to_extensions_dir`）；其余官方目录项（avro、json 等）请走
+        // SQL 编辑器 `INSTALL <名>`，UI 不假装支持（避免点了才报「不在能力清单」）。
         if let Some(ability) = ability {
-            has_actions = true;
-            let ext = ability.extension();
-            let label = if entry.is_installed() {
-                tr("重新安装")
-            } else {
-                tr("安装")
-            };
-            let reinstall = entry.is_installed();
-            let install_manager = self.manager.clone();
-            actions = actions.child(
-                Button::new("capabilities-install")
-                    .primary()
-                    .label(SharedString::from(label))
+            if !entry.built_in {
+                has_file_actions = true;
+                let ext = ability.extension();
+                let reinstall = entry.on_disk;
+                let label = if reinstall {
+                    tr("重新安装")
+                } else {
+                    tr("安装")
+                };
+                let install_manager = self.manager.clone();
+                file_row = file_row.child(
+                    Button::new("capabilities-install")
+                        .primary()
+                        .label(SharedString::from(label))
+                        .with_size(Size::XSmall)
+                        .disabled(busy)
+                        .tooltip(tr("从 DuckDB 官方扩展仓库装到本项目的扩展目录"))
+                        .on_click(move |_, _, app| {
+                            install_manager.update(app, |panel, cx| {
+                                panel.install_ability(ext, reinstall, cx)
+                            });
+                        }),
+                );
+            }
+        } else if !entry.built_in && !entry.on_disk {
+            // 非能力枚举且盘上没有：保留一个灰按钮说明缺口，而不是让用户以为漏了入口
+            has_file_actions = true;
+            file_row = file_row.child(
+                Button::new("capabilities-install-unsupported")
+                    .ghost()
+                    .label(SharedString::from(tr("图形化安装暂不支持")))
                     .with_size(Size::XSmall)
-                    .disabled(entry.built_in || busy)
-                    .tooltip(tr("从 DuckDB 官方扩展仓库装到本项目的扩展目录"))
-                    .on_click(move |_, _, app| {
-                        install_manager.update(app, |panel, cx| {
-                            panel.install_ability(ext, reinstall, cx)
-                        });
-                    }),
+                    .disabled(true)
+                    .tooltip(tr("该目录项暂未接入图形化安装；可在 SQL 编辑器执行 INSTALL <扩展名> 后刷新")),
             );
         }
         // 校验：重算这份文件的指纹并与登记值比对（不联网）。只对「已登记且在盘上」开放——
         // 没登记的该走认领，文件不在的没东西可算（engine 侧会拒，这里先把不可点的先灰掉）。
         if entry.registered {
-            has_actions = true;
+            has_file_actions = true;
             let verify_name = entry.name.clone();
             let verify_manager = self.manager.clone();
-            actions = actions.child(
+            file_row = file_row.child(
                 Button::new("capabilities-verify")
                     .label(SharedString::from(tr("校验")))
                     .with_size(Size::XSmall)
@@ -1068,10 +1187,10 @@ impl EngineCapabilitiesWindow {
         // 不能装（非能力项过不了策略门）、不能校验（没文件）、不能移出（on_disk = false）、
         // 不能认领（偏差种类不符）。删的是那行登记，磁盘一点都不动。
         if matches!(entry.drift, Some(ExtensionDrift::RegisteredMissingOnDisk)) {
-            has_actions = true;
+            has_file_actions = true;
             let forget_manager = self.manager.clone();
             let forget_name = entry.name.clone();
-            actions = actions.child(
+            file_row = file_row.child(
                 Button::new("capabilities-forget")
                     .ghost()
                     .label(SharedString::from(tr("注销登记")))
@@ -1088,10 +1207,10 @@ impl EngineCapabilitiesWindow {
             );
         }
         if matches!(entry.drift, Some(ExtensionDrift::UnregisteredOnDisk)) {
-            has_actions = true;
+            has_file_actions = true;
             let adopt_manager = self.manager.clone();
             let adopt_name = entry.name.clone();
-            actions = actions.child(
+            file_row = file_row.child(
                 Button::new("capabilities-adopt")
                     .label(SharedString::from(tr("登记为已装")))
                     .with_size(Size::XSmall)
@@ -1105,12 +1224,12 @@ impl EngineCapabilitiesWindow {
             );
         }
         if entry.on_disk && !entry.built_in {
-            has_actions = true;
+            has_file_actions = true;
             let discard_name = entry.name.clone();
-            actions = actions.child(
+            file_row = file_row.child(
                 Button::new("capabilities-discard")
                     .danger()
-                    .label(SharedString::from(tr("移出")))
+                    .label(SharedString::from(tr("卸载")))
                     .with_size(Size::XSmall)
                     .disabled(busy)
                     .tooltip(tr("删除扩展目录里的这个文件（要二次确认）"))
@@ -1121,38 +1240,90 @@ impl EngineCapabilitiesWindow {
                     })),
             );
         }
-        if let Some(policy) = policy {
-            has_actions = true;
-            let ext = policy.extension;
-            let allowed = policy.allowed;
-            let policy_busy = snapshot.policy_busy == Some(ext);
-            let switch = Switch::new(SharedString::from("capability-apply-project"))
-                .checked(allowed)
-                .with_size(Size::XSmall)
-                .disabled(policy_busy);
-            let switch = if policy_busy {
-                switch
-            } else {
-                let manager = self.manager.clone();
-                switch.on_click(move |on, _, app| {
-                    let wanted = *on;
-                    manager.update(app, |panel, cx| panel.set_ability(ext, wanted, cx));
-                })
-            };
+        if has_file_actions {
             actions = actions.child(
                 div()
-                    .h_flex()
-                    .items_center()
+                    .v_flex()
                     .gap_1()
                     .child(
                         div()
                             .text_xs()
                             .text_color(theme.colors.muted_foreground)
-                            .child(tr("应用与项目")),
+                            .child(tr("扩展文件")),
                     )
-                    .child(switch),
+                    .child(file_row),
             );
         }
+
+        // ── 第二层：项目策略（应用 / 移除），数据源是完整 allow，不限 6 个能力项 ──
+        let policy_applied = snapshot
+            .policy_allow
+            .iter()
+            .any(|allowed| allowed == &ext_name);
+        let policy_busy = snapshot.policy_busy.as_deref() == Some(ext_name.as_str());
+        let (policy_status, policy_tone) = if policy_busy {
+            (tr("处理中…"), theme.colors.muted_foreground)
+        } else if policy_applied {
+            (tr("已应用"), theme.colors.success)
+        } else {
+            (tr("未启用"), theme.colors.muted_foreground)
+        };
+        let policy_manager = self.manager.clone();
+        let policy_ext = ext_name.clone();
+        let policy_button = if policy_applied {
+            Button::new("capabilities-policy-remove")
+                .ghost()
+                .label(SharedString::from(tr("移出项目策略")))
+                .with_size(Size::XSmall)
+                .disabled(policy_busy)
+                .tooltip(tr("从本项目允许的扩展清单中移除（不删除磁盘文件）"))
+                .on_click(move |_, _, app| {
+                    let ext = policy_ext.clone();
+                    policy_manager.update(app, |panel, cx| panel.set_ability(ext, false, cx));
+                })
+        } else {
+            Button::new("capabilities-policy-apply")
+                .primary()
+                .label(SharedString::from(tr("应用到项目")))
+                .with_size(Size::XSmall)
+                .disabled(policy_busy)
+                .tooltip(tr("加入本项目的扩展允许清单（写入项目策略文件，不安装扩展文件）"))
+                .on_click(move |_, _, app| {
+                    let ext = policy_ext.clone();
+                    policy_manager.update(app, |panel, cx| panel.set_ability(ext, true, cx));
+                })
+        };
+        actions = actions.child(
+            div()
+                .v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.colors.muted_foreground)
+                        .child(tr("项目策略")),
+                )
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_1()
+                                .child(div().size_2().rounded_full().bg(policy_tone))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(policy_tone)
+                                        .child(policy_status),
+                                ),
+                        )
+                        .child(policy_button),
+                ),
+        );
         // 移出确认条：四要素（路径 / 不可逆 / 失效时机 / 恢复代价）一次说清（§14.4）
         let mut confirm: Option<AnyElement> = None;
         if self.pending_discard.as_deref() == Some(name) {
@@ -1236,12 +1407,12 @@ impl EngineCapabilitiesWindow {
         // 底部动作区：动作行 + 确认条。钉在详情底部，超过 9rem 自己滚——
         // 不能把整块信息一起塞进这条 144px 的滚动条里（否则 620px 高的窗口里
         // 事实清单只剩一条缝可见）。
-        let has_footer = has_actions || confirm.is_some();
+        // 策略层恒在（任何条目都可应用 / 移出），footer 恒有动作区；confirm 仅删除二次确认时出现。
         let footer = div()
             .v_flex()
             .gap_2()
             .when_some(confirm, |this, confirm| this.child(confirm))
-            .when(has_actions, |this| this.child(actions));
+            .child(actions);
 
         div()
             .id("capabilities-detail")
@@ -1274,65 +1445,139 @@ impl EngineCapabilitiesWindow {
                     .overflow_y_scrollbar()
                     .child(info),
             )
-            .when(has_footer, |this| {
-                this.child(
-                    div()
-                        .id("capabilities-detail-actions")
-                        .flex_none()
-                        .max_h(rems(ACTION_AREA_MAX_HEIGHT))
-                        .overflow_y_scrollbar()
-                        .child(footer),
-                )
-            })
+            .child(
+                div()
+                    .id("capabilities-detail-actions")
+                    .flex_none()
+                    .max_h(rems(ACTION_AREA_MAX_HEIGHT))
+                    .overflow_y_scrollbar()
+                    .child(footer),
+            )
             .into_any_element()
     }
 
-    /// ③ 项目策略层：解释这份策略从哪来、解析成什么。
+    /// ③ 项目策略层：chip 流（× 删除）+「+ 添加」Popover；路径/落盘状态收在右侧小字。
     ///
-    /// 只读——逐项开关在 ② 的详情里（同一件事只留一个操作面）。这里回答三个问题：
-    /// 允许了几项、文件在哪、最近一次写入是成了还是失败了。
-    fn render_policy_band(&self, snapshot: &Snapshot, theme: &Theme) -> AnyElement {
-        let (allowed, abilities) = snapshot.allowed_abilities();
+    /// 数据源是 `snapshot.policy_allow`（完整生效清单，含非能力枚举名与失效名）；
+    /// chip 删除与 Popover 添加都走 `PluginManagerPanel::set_ability`，与详情第二层同一写入口。
+    fn render_policy_chips(
+        &self,
+        snapshot: &Snapshot,
+        theme: &Theme,
+    ) -> AnyElement {
+        let mut chips = div().h_flex().flex_wrap().items_center().gap_1();
+        if snapshot.policy_allow.is_empty() {
+            chips = chips.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(tr("尚未加入任何扩展；点右侧「添加」从官方目录选择")),
+            );
+        } else {
+            for name in &snapshot.policy_allow {
+                let remove_manager = self.manager.clone();
+                let chip_name = name.clone();
+                let busy = snapshot.policy_busy.as_deref() == Some(name.as_str());
+                chips = chips.child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_md()
+                        .bg(theme.colors.muted)
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.colors.foreground)
+                                .child(SharedString::from(name.clone())),
+                        )
+                        .child(
+                            Button::new(format!(
+                                "policy-chip-remove-{name}"
+                            ))
+                            .ghost()
+                            .icon(IconName::X)
+                            .with_size(Size::XSmall)
+                            .disabled(busy)
+                            .tooltip(tr("从项目策略移除（不删除扩展文件）"))
+                            .on_click(move |_, _, app| {
+                                let ext = chip_name.clone();
+                                remove_manager.update(app, |panel, cx| {
+                                    panel.set_ability(ext, false, cx)
+                                });
+                            }),
+                        ),
+                );
+            }
+        }
+
+        // Popover 需要 owned 数据进 content 闭包（闭包每帧重跑、不能借用 &Snapshot）
+        let add_popover = self.render_add_policy_popover(
+            snapshot.entries.clone(),
+            snapshot.policy_allow.clone(),
+        );
+
+        // 右侧：落盘状态 + 策略文件路径（空间不足省略号）
+        let meta = match snapshot.policy_path.as_ref() {
+            Some(path) => {
+                let prefix = if snapshot.policy_persisted {
+                    tr("策略文件")
+                } else {
+                    tr("默认白名单（首次修改后写入）")
+                };
+                format!("{}：{}", prefix, path.display())
+            }
+            None => tr("没有打开项目：项目策略跟着项目走").to_string(),
+        };
+
         let mut band = div()
-            .h_flex()
-            .items_center()
-            .gap_2()
+            .flex_none()
+            .v_flex()
+            .gap_1()
             .px_3()
-            .py_1()
+            .py_2()
             .border_t(ui::HAIRLINE)
             .border_color(theme.colors.border)
-            .child(div().text_xs().child(tr("项目策略")))
             .child(
                 div()
-                    .text_xs()
-                    .text_color(theme.colors.muted_foreground)
-                    .child(tr_fmt("本项目允许 {}/{}", &[&allowed, &abilities])),
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_xs().child(tr("项目策略")))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.colors.muted_foreground)
+                            .child(tr_fmt(
+                                "{} 项",
+                                &[&snapshot.policy_allow.len().to_string()],
+                            )),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .max_w(rems(22.0))
+                            .text_xs()
+                            .text_ellipsis()
+                            .text_color(theme.colors.muted_foreground)
+                            .child(SharedString::from(meta)),
+                    ),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .child(chips)
+                    .child(add_popover),
             );
-        band = match snapshot.policy_path.as_ref() {
-            Some(path) => band.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_xs()
-                    .text_ellipsis()
-                    .text_color(theme.colors.muted_foreground)
-                    .child(tr_fmt("策略文件：{}", &[&path.display().to_string()])),
-            ),
-            None => band.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_xs()
-                    .text_ellipsis()
-                    .text_color(theme.colors.muted_foreground)
-                    .child(tr("没有打开项目：项目策略跟着项目走")),
-            ),
-        };
-        // 读取失败与写入失败都要露出来：读失败时清单按「全禁」显示，不说清会像功能坏了。
+
         if let Some(error) = snapshot.policy_error.clone() {
             band = band.child(
                 div()
-                    .flex_none()
                     .text_xs()
                     .text_color(theme.colors.danger)
                     .child(SharedString::from(error)),
@@ -1340,7 +1585,6 @@ impl EngineCapabilitiesWindow {
         } else if let Some((ok, text)) = snapshot.policy_notice.clone() {
             band = band.child(
                 div()
-                    .flex_none()
                     .text_xs()
                     .text_color(if ok {
                         theme.colors.success
@@ -1351,6 +1595,251 @@ impl EngineCapabilitiesWindow {
             );
         }
         band.into_any_element()
+    }
+
+    /// 「+ 添加」Popover：搜索官方目录 → 点选加入策略（可连续添加；已在 allow 中的不重复出现）。
+    ///
+    /// 候选与搜索词都在 `content` 闭包内每帧重算：Popover 内容由组件自身状态驱动重渲染，
+    /// 不在这里建第二份候选状态。
+    fn render_add_policy_popover(
+        &self,
+        entries: Vec<ExtensionEntry>,
+        allow: Vec<String>,
+    ) -> AnyElement {
+        let add_query = self.add_query.clone();
+        let manager = self.manager.clone();
+        Popover::new("capabilities-add-policy-popover")
+            // 底部条上的触发器：弹层向上开（BottomLeft 锚在触发器上方，见 engine_health 注释）
+            .anchor(Anchor::BottomLeft)
+            .overlay_closable(true)
+            .trigger(
+                Button::new("capabilities-policy-add")
+                    .ghost()
+                    .icon(IconName::Plus)
+                    .label(SharedString::from(tr("添加")))
+                    .with_size(Size::XSmall),
+            )
+            .content(move |_state, _window, cx| {
+                let theme = cx.theme().clone();
+                let needle = add_query.read(cx).value().to_string();
+                let needle = needle.trim().to_lowercase();
+                let mut candidates: Vec<&ExtensionEntry> = entries
+                    .iter()
+                    .filter(|entry| !allow.iter().any(|name| name == &entry.name))
+                    .filter(|entry| {
+                        needle.is_empty()
+                            || entry.name.to_lowercase().contains(&needle)
+                            || entry
+                                .description
+                                .as_deref()
+                                .map(|desc| desc.to_lowercase().contains(&needle))
+                                .unwrap_or(false)
+                    })
+                    .collect();
+                candidates.sort_by(|a, b| a.name.cmp(&b.name));
+
+                let mut list = div()
+                    .v_flex()
+                    .gap_0p5()
+                    .max_h(rems(16.0))
+                    .overflow_y_scrollbar();
+                if candidates.is_empty() {
+                    list = list.child(
+                        div()
+                            .px_2()
+                            .py_2()
+                            .text_xs()
+                            .text_color(theme.colors.muted_foreground)
+                            .child(if needle.is_empty() {
+                                tr("目录中的扩展都已加入")
+                            } else {
+                                tr("没有匹配的扩展")
+                            }),
+                    );
+                } else {
+                    for entry in candidates {
+                        let add_manager = manager.clone();
+                        let name = entry.name.clone();
+                        let tooltip = entry
+                            .description
+                            .clone()
+                            .unwrap_or_else(|| tr("加入项目策略（不安装扩展文件）").to_string());
+                        list = list.child(
+                            Button::new(format!(
+                                "policy-add-{}",
+                                entry.name
+                            ))
+                            .ghost()
+                            .with_size(Size::XSmall)
+                            .w_full()
+                            .label(SharedString::from(entry.name.clone()))
+                            .tooltip(tooltip)
+                            .on_click(move |_, _, app| {
+                                let ext = name.clone();
+                                add_manager.update(app, |panel, cx| {
+                                    panel.set_ability(ext, true, cx)
+                                });
+                            }),
+                        );
+                    }
+                }
+
+                div()
+                    .id("capabilities-add-policy-panel")
+                    .w(rems(20.0))
+                    .v_flex()
+                    .gap_2()
+                    .p_2()
+                    .child(Input::new(&add_query))
+                    .child(list)
+                    .into_any_element()
+            })
+            .into_any_element()
+    }
+
+    /// 社区主 Tab：不抓社区目录（没有权威的离线全量清单），只给已核实的外链 +
+    /// 官方目录里 `source = community` 的已知项（如 oracle_scanner）。
+    ///
+    /// 外链 2026-12-26 联网核实：仓库 `github.com/duckdb/community-extensions`、
+    /// 清单 `duckdb.org/community_extensions/list_of_extensions`；社区扩展安装语法
+    /// `INSTALL <名> FROM community`。DuckDB 2.0 的「Deprecated」仅指 Intel Mac
+    /// （osx_amd64）平台社区构建降级，不是机制下线，文案不得写成「2.0 已废弃」。
+    fn render_community_view(
+        &self,
+        snapshot: &Snapshot,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut body = div()
+            .v_flex()
+            .gap_3()
+            .p_4()
+            .overflow_y_scrollbar()
+            .child(
+                div()
+                    .v_flex()
+                    .gap_1()
+                    .child(div().text_sm().child(tr("社区扩展")))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.colors.muted_foreground)
+                            .child(tr(
+                                "社区扩展由社区成员贡献、经集中仓库构建与签名，不由 DuckLabs 维护，且与 DuckDB 同权限运行；仅在信任作者与来源时安装。可在 SQL 编辑器用 INSTALL <扩展名> FROM community 安装，安装后在「官方」Tab 刷新查看状态。",
+                            )),
+                    ),
+            );
+
+        let links: [(&str, &str, &str); 2] = [
+            (
+                "capabilities-community-list",
+                "社区扩展清单（官网）",
+                "https://www.duckdb.org/community_extensions/list_of_extensions",
+            ),
+            (
+                "capabilities-community-repo",
+                "社区扩展仓库（GitHub）",
+                "https://github.com/duckdb/community-extensions",
+            ),
+        ];
+        let mut link_row = div().h_flex().flex_wrap().gap_2();
+        for (id, label, url) in links {
+            link_row = link_row.child(
+                Button::new(id)
+                    .with_size(Size::XSmall)
+                    .label(SharedString::from(tr(label)))
+                    .on_click(move |_, _, app| {
+                        app.open_url(url);
+                    }),
+            );
+        }
+        body = body.child(link_row);
+
+        let community_entries: Vec<&ExtensionEntry> = snapshot
+            .entries
+            .iter()
+            .filter(|entry| entry.source == "community")
+            .collect();
+        if community_entries.is_empty() {
+            body = body.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(tr("当前官方目录快照中没有标记为社区来源的扩展；可通过上方链接浏览社区清单。")),
+            );
+        } else {
+            body = body.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(tr("本目录中标记为社区来源的扩展")),
+            );
+            for entry in community_entries {
+                let name = entry.name.clone();
+                let state_label = state_label(entry.state()).to_string();
+                let description = entry
+                    .description
+                    .clone()
+                    .unwrap_or_else(|| tr("（无用途说明）").to_string());
+                body = body.child(
+                    div()
+                        .v_flex()
+                        .gap_1()
+                        .p_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme.colors.border)
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .child(SharedString::from(entry.name.clone())),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.colors.muted_foreground)
+                                        .child(SharedString::from(state_label)),
+                                )
+                                .child(div().flex_1())
+                                .child(
+                                    Button::new(format!(
+                                        "capabilities-community-reveal-{}",
+                                        entry.name
+                                    ))
+                                    .ghost()
+                                    .with_size(Size::XSmall)
+                                    .label(SharedString::from(tr("在官方目录中查看")))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.reveal_in_official(name.clone(), cx);
+                                    })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.colors.muted_foreground)
+                                .child(SharedString::from(description)),
+                        ),
+                );
+            }
+        }
+
+        body.into_any_element()
+    }
+
+    /// 社区卡片「在官方目录中查看」：切回官方 Tab、清筛选并选中该项（搜索词保留，
+    /// 详情栏仍会按选中名渲染，左清单若被搜索过滤可手动清空）。
+    fn reveal_in_official(&mut self, name: String, cx: &mut Context<Self>) {
+        self.source_tab = SourceTab::Official;
+        self.filter = CapFilter::All;
+        self.selected = Some(name);
+        self.sync_activity(cx);
+        cx.notify();
     }
 
     /// 状态栏右端：用户连接「建连时自动加载扩展」开关（说明收进 tooltip，不占版面）
@@ -1506,17 +1995,22 @@ mod tests {
     }
 
     #[test]
-    fn filters_follow_the_four_states() {
+    fn filters_follow_the_five_states() {
         let installed = entry("httpfs", true, false);
         let built_in = entry("json", true, true);
         let missing = entry("postgres_scanner", false, false);
         let entries = vec![installed, built_in, missing];
 
         assert_eq!(CapFilter::All.count(&entries), 3);
-        // 内置不算「已安装」档：它没有文件可重装，混在一起会误导
+        // 内置单独成档：它随引擎自带、没有文件可重装，混在「已安装」里会让计数对不上
+        assert_eq!(CapFilter::BuiltIn.count(&entries), 1);
+        // 「已安装」档只认 Installed 态，不含 BuiltIn
         assert_eq!(CapFilter::Installed.count(&entries), 1);
         assert_eq!(CapFilter::Drift.count(&entries), 0);
         assert_eq!(CapFilter::Missing.count(&entries), 1);
+        // 档位下标与 TabBar 选中态一一对应（五档）
+        assert_eq!(CapFilter::BuiltIn.index(), 1);
+        assert_eq!(CapFilter::from_index(4), CapFilter::Missing);
     }
 
     #[test]

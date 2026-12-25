@@ -27,7 +27,7 @@ use engine::duckdb::extensions::{
     ExtensionDrift, ExtensionEntry, ExtensionInventory, ExtensionState, ReconcileAction,
     allow_connection_extension, connection_extension_files, disable_project_ability,
     enable_project_ability, install_connection_extension, install_to_extensions_dir, inventory,
-    load_connection_policy, project_ability_rows, reconcile_extension,
+    load_connection_policy, project_policy_snapshot, reconcile_extension,
     reinstall_to_extensions_dir, revoke_connection_extension, set_connection_auto_load, verify,
 };
 
@@ -92,10 +92,15 @@ pub(crate) struct ExtensionBoard {
     pub notice: Option<(bool, String)>,
     /// 本项目的能力开关（策略层）：上面那份清单答「本机有没有」，这份答「本项目允不允许」
     pub policy: Vec<AbilityPolicyRow>,
+    /// 完整生效 allow 真名（含不在 6 个能力枚举里的项、手改后失效的项）；能力窗口标签区用。
+    /// 与 [`Self::policy`] 来自同一次策略快照读盘。
+    pub policy_allow: Vec<String>,
+    /// policy 文件是否已落盘：`false` = 文件缺失、allow 是代码内默认白名单（尚未写入）。
+    pub policy_persisted: bool,
     /// 策略读取失败的原话（修好之前按「全禁」显示）
     pub policy_error: Option<String>,
-    /// 正在写策略的能力名（一次只放行一个，避免同一行被连点）
-    pub policy_busy: Option<&'static str>,
+    /// 正在写策略的扩展名（一次只放行一个，避免同一行被连点）；用 String 以支持任意目录项
+    pub policy_busy: Option<String>,
     /// 策略写入结果（true = 成功）
     pub policy_notice: Option<(bool, String)>,
     /// 用户连接侧的扩展策略（`connection_extensions.policy`）：不是引擎那份，
@@ -260,13 +265,14 @@ impl super::PluginManagerPanel {
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let (loaded, policy, connection, connection_files) = cx
+            let (loaded, policy_snapshot, connection, connection_files) = cx
                 .background_executor()
                 .spawn(async move {
                     let loaded = inventory();
                     // 项目根取「进程当前项目」：与引擎侧策略门同一个来源，界面不另判一套
                     let project = shared::duckdb_root::current_project();
-                    let policy = project_ability_rows(project.as_deref());
+                    // 一次读盘同时拿 6 能力投影与完整 allow（标签区），避免两次读文件不一致
+                    let policy_snapshot = project_policy_snapshot(project.as_deref());
                     // 连接侧那份只在有项目时读：没有项目就没有策略文件可读
                     let connection = match project.as_deref() {
                         Some(root) => load_connection_policy(root).map(Some),
@@ -276,7 +282,7 @@ impl super::PluginManagerPanel {
                         Some(root) => connection_extension_files(root),
                         None => Ok(Vec::new()),
                     };
-                    (loaded, policy, connection, connection_files)
+                    (loaded, policy_snapshot, connection, connection_files)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -295,13 +301,17 @@ impl super::PluginManagerPanel {
                         state.error = Some(error);
                     }
                 }
-                match policy {
-                    Ok(rows) => {
-                        state.policy = rows;
+                match policy_snapshot {
+                    Ok(snapshot) => {
+                        state.policy = snapshot.rows;
+                        state.policy_allow = snapshot.allow;
+                        state.policy_persisted = snapshot.persisted;
                         state.policy_error = None;
                     }
                     Err(error) => {
                         state.policy.clear();
+                        state.policy_allow.clear();
+                        state.policy_persisted = false;
                         state.policy_error = Some(error);
                     }
                 }
@@ -347,27 +357,29 @@ impl super::PluginManagerPanel {
     /// 写盘在后台、回主线程写状态、然后重读：开关的勾选值是**受控**的（`Switch` 只回报
     /// 用户想要的值，由这里写进策略文件、读回来才成为新状态），所以不提前乐观改 UI——
     /// 写失败时界面仍显示真实状态，不会出现「看着开了、其实没写进去」。
-    pub(crate) fn set_ability(&self, extension: &'static str, allowed: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_ability(&self, extension: String, allowed: bool, cx: &mut Context<Self>) {
         let board: Rc<RefCell<ExtensionBoard>> = self.extensions.clone();
         {
             let mut state = board.borrow_mut();
             if state.policy_busy.is_some() {
                 return;
             }
-            state.policy_busy = Some(extension);
+            state.policy_busy = Some(extension.clone());
             state.policy_notice = None;
         }
         cx.notify();
 
+        // String 不能像 &'static str 那样 Copy：后台任务拿一份 clone，外层留着拼提示
+        let extension_for_task = extension.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     let project = shared::duckdb_root::current_project();
                     if allowed {
-                        enable_project_ability(project.as_deref(), extension)
+                        enable_project_ability(project.as_deref(), &extension_for_task)
                     } else {
-                        disable_project_ability(project.as_deref(), extension)
+                        disable_project_ability(project.as_deref(), &extension_for_task)
                     }
                 })
                 .await;
@@ -969,7 +981,7 @@ pub(crate) fn render_extensions_body(
             );
         }
         for row in board.policy.iter() {
-            let busy = board.policy_busy == Some(row.extension);
+            let busy = board.policy_busy.as_deref() == Some(row.extension);
             body = body.child(render_ability_row(row, theme, &manager, busy));
         }
 
@@ -1012,7 +1024,7 @@ fn render_ability_row(
             move |on, _, app| {
                 let wanted = *on;
                 manager.update(app, |this, cx| {
-                    this.set_ability(extension, wanted, cx);
+                    this.set_ability(extension.to_string(), wanted, cx);
                 });
             }
         })
