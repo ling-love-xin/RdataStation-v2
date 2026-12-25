@@ -18,7 +18,7 @@
 //! - 非 Windows 平台没有 `os` 档（返回明确的 NotSupported 错误，不静默降级）。
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use aes_gcm::aead::{Aead, KeyInit};
@@ -204,10 +204,23 @@ fn os_key() -> Result<[u8; 32], CoreError> {
 
 /// 只读版系统档密钥：文件不存在返回 `Ok(None)`，**不生成新密钥**（解密专用）。
 fn os_key_if_available() -> Result<Option<[u8; 32]>, CoreError> {
-    let path = os_key_file();
-    let protected = match fs::read(&path) {
+    os_key_from_file(&os_key_file())
+}
+
+/// 从指定 `vault-os-key` 文件只读解出 OS(DPAPI) 档钥。
+///
+/// 用于「从旧数据根导入钥匙」：DPAPI 绑定本机本用户，旧根若是在别的机器 / 账户下
+/// 生成，这里会返回错误，由调用方记为跳过原因而不是中断整批导入。
+pub fn os_key_from_file(path: &Path) -> Result<Option<[u8; 32]>, CoreError> {
+    let protected = match fs::read(path) {
         Ok(bytes) => bytes,
-        Err(_) => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(CoreError::common(CommonError::Internal(format!(
+                "读取系统密钥文件失败（{}）：{e}",
+                path.display()
+            ))));
+        }
     };
     let raw = dpapi_unprotect(&protected)?;
     key_from_slice(&raw).map(Some)
@@ -408,9 +421,23 @@ pub fn init_master(password: &str) -> Result<(), CoreError> {
 
 /// 解锁主密码：读档 → Argon2id 派生 KEK → 解封 DEK → 缓存。
 pub fn unlock_master(password: &str) -> Result<(), CoreError> {
-    let path = master_file();
-    let json = fs::read_to_string(&path).map_err(|e| {
-        CoreError::common(CommonError::general(format!("主密码库不存在: {e}")))
+    let key = master_dek_from_file(&master_file(), password)?;
+    *master_cache().lock().map_err(|_| {
+        CoreError::common(CommonError::Internal("主密码缓存锁失败".to_string()))
+    })? = Some(key);
+    Ok(())
+}
+
+/// 用给定旧主密码解开指定 `vault-master-key` 文件，返回 DEK（**不写进程缓存**）。
+///
+/// 用于「从旧数据根导入钥匙」：旧根可能来自另一个 `RDS_HOME`，不能覆盖当前档位缓存；
+/// 派生参数全部取自文件头，旧版本参数也能按原样解。
+pub fn master_dek_from_file(path: &Path, password: &str) -> Result<[u8; 32], CoreError> {
+    let json = fs::read_to_string(path).map_err(|e| {
+        CoreError::common(CommonError::general(format!(
+            "主密码库不存在或不可读（{}）：{e}",
+            path.display()
+        )))
     })?;
     let file: MasterFile = serde_json::from_str(&json)
         .map_err(|e| CoreError::common(CommonError::Internal(format!("主密码库损坏: {e}"))))?;
@@ -420,11 +447,7 @@ pub fn unlock_master(password: &str) -> Result<(), CoreError> {
     let dek = open(&kek, &sealed).map_err(|_| {
         CoreError::common(CommonError::invalid_argument("master_password", "主密码错误"))
     })?;
-    let key = key_from_slice(&dek)?;
-    *master_cache().lock().map_err(|_| {
-        CoreError::common(CommonError::Internal("主密码缓存锁失败".to_string()))
-    })? = Some(key);
-    Ok(())
+    key_from_slice(&dek)
 }
 
 pub fn lock_master() {

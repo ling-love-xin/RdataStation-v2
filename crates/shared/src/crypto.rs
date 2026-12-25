@@ -92,8 +92,16 @@ fn derive_machine_key(salt: &[u8], machine_id: &str) -> [u8; 32] {
 
 /// 旧版密钥派生（固定盐值 + 机器ID），用于向后兼容解密
 fn derive_legacy_key() -> [u8; 32] {
-    let machine_id = machine_id_value();
+    legacy_key_for_machine_id(&machine_id_value())
+}
 
+/// 用指定安装盐与机器标识派生机器档钥（旧数据根导入用，不读当前 `RDS_HOME`）。
+pub fn machine_key_from_parts(salt: &[u8], machine_id: &str) -> [u8; 32] {
+    derive_machine_key(salt, machine_id)
+}
+
+/// 旧固定盐档钥：只需机器标识（旧数据根导入 / 历史密文兼容）。
+pub fn legacy_key_for_machine_id(machine_id: &str) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(LEGACY_FIXED_SALT);
     hasher.update(machine_id.as_bytes());
@@ -102,6 +110,11 @@ fn derive_legacy_key() -> [u8; 32] {
     let mut key = [0u8; 32];
     key.copy_from_slice(&result);
     key
+}
+
+/// `machine-id` 文件缺失时的兜底标识（与历史解密口径一致：主机名:用户:家目录）。
+pub fn fallback_machine_id() -> String {
+    build_fallback_id()
 }
 
 /// 机器标识落点：`<RDS_HOME>/data/machine-id`（与盐值同迁移敏感，见 [`salt_path`]）。

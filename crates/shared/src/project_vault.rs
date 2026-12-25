@@ -173,6 +173,20 @@ pub fn decrypt_for_project(root: &Path, encrypted: &str) -> Result<ProjectPlaint
     }
 }
 
+/// 项目域只读解密钥集：项目 DEK（若存在且合法）在前，随后是全局兼容钥集。
+///
+/// 不生成钥匙、不写库。项目钥匙损坏时跳过项目层（与 [`decrypt_for_project`] 的容错
+/// 一致）；需要把「钥匙损坏」单独报给预检时，调用方应先自行 [`read_project_key`]。
+/// 审计 / 批量迁移可在此基础上再追加「从旧数据根导入」的显式钥。
+pub fn decryption_keys(root: &Path) -> Vec<[u8; 32]> {
+    let mut keys = Vec::new();
+    if let Ok(Some(key)) = read_project_key(root) {
+        keys.push(key);
+    }
+    keys.extend(crypto::global_decryption_keys());
+    keys
+}
+
 /// 纯分层解密：项目钥命中优先，否则尝试旧钥集。
 ///
 /// 抽成不碰文件系统的函数，便于用注入钥匙做确定性单测。

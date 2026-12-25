@@ -14,6 +14,7 @@
 //! 而错误域的完整性是设计的一部分。
 
 pub mod crypto;
+pub mod data_root_keys;
 pub mod doc_meta_view;
 pub mod drag;
 pub mod duckdb_open;
