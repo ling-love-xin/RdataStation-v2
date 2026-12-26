@@ -24,11 +24,11 @@
 | 项 | 值 | 怎么测的 |
 |---|---|---|
 | 工作区分支 | `main` | `git log` |
-| 取样点 | 下列数字的取样 commit：`20b9429c`（本索引建立时，`main` 的代码 HEAD） | `git log` |
+| 取样点 | 下列数字的取样 commit：`20b9429c`（本索引建立时，`main` 的代码 HEAD）；`vendor 版本` 一行取 `90e5245e` 之后 | `git log` |
 | 工作区包数 | **37**（`crates/*` 33 + `crates/editor/*` 4） | `cargo metadata --no-deps` |
 | 锁定包数 | **1206** | `Cargo.lock` 中 `name =` 计数 |
 | 包 license | **37/37 = MIT**，口径单点在 `[workspace.package]` | 同上 |
-| vendor 版本 | `gpui-base` / `gpui-component` = **0.13.0** | `vendor/*/Cargo.toml` |
+| vendor 版本 | `gpui-base` / `gpui-component` / `gpui-kit` = **1.1.0**（path，`vendor/gpui-kit-1.1.0/`） | `vendor/gpui-kit-1.1.0/crates/*/Cargo.toml` |
 | i18n 词表 | zh **1981** / en **1981**，键集合差集 0 | `crates/shared/locales/*.json` |
 | 上游 1.1.0 | GitHub `v1.1.0` 已在；crates.io 仅 `gpui-base` / `gpui-component` 发到 1.1.0 | recon §2 |
 | 目录遍历 | `read_dir` **111 处 / 57 文件**，无 `walkdir`、无 `ignore` | `rg` |
@@ -39,8 +39,8 @@
 
 | 编号 | 决策 | 选项 | 不定的后果 |
 |---|---|---|---|
-| **D1** | gpui-kit 1.1.0 走哪条接线 | ①等 crates.io 补发 `gpui-kit` / `gpui-kit-assets` / `gpui-component-macros`，维持 `[patch.crates-io]` ②整仓 path vendor GitHub `v1.1.0`（探针已验证解析 731 包） | 卡住 2→3→4→5 整条链 |
-| **D2** | 1.0.0 预演产物怎么处置 | ①清洗后复用 ②废弃，1.1.0 新基线重做 patch 移植 | 预演分支存在「每行后多一空行」缺陷，17 文件 / 约 26,085 行虚增，不清洗不能合 |
+| **D1** | gpui-kit 1.1.0 走哪条接线 | **已定 ②**（2026-12-26 落地）：整仓 path vendor `vendor/gpui-kit-1.1.0/`，`[patch.crates-io]` 两条已删 | 已解除，链上 2/3 完成、4 部分完成 |
+| **D2** | 1.0.0 预演产物怎么处置 | **已按 ② 执行**（2026-12-26）：预演产物整体废弃，1.1.0 从 pristine 上游重做 patch 移植 | 已解除；「每行多一空行」缺陷未进入主干 |
 | **D3** | 是否换 `GPL-3.0-only` | 取决于要从 DBDelve 搬哪个**具体模块**（`rustgrid` 是 Apache-2.0、`dbflux` 是 MIT/Apache-2.0，都不需要换） | 卡住 8、9、20、21、22 |
 | **D4** | 若换 GPL 是否保留商业双许可 | 是（需自留 CLA 机制）/ 否 | 影响后续变现路径，改起来比 D3 更难回退 |
 
@@ -54,15 +54,15 @@
 |---|---|---|
 | 1 | gpui-kit 1.1.0 核查报告 | [`dependencies/gpui-kit-1.1.0-recon.md`](architecture/dependencies/gpui-kit-1.1.0-recon.md) |
 | 6 | 37 个包补 `license`，收敛到 workspace 继承 | `1b38b494`；`cargo metadata` 37/37 MIT |
+| 2 | 清洗预演产物空行膨胀 | **随 D2=② 一并消解**，不需单独清洗：1.1.0 从 pristine 上游重做，未复用 1.0.0 预演产物。实测 `vendor/gpui-kit-1.1.0/crates` 995 个 `.rs` / 543,644 行，空行率 **7.8%**（预演缺陷为 53%），最高单文件 17.7%（`component/src/searchable_list/vec.rs`） |
+| 3 | 按 D1 落地接线并重打私有 patch | `90e5245e`（merge 提交）；2 处 manifest 接线、23 文件私有 patch、8 文件 27 处冲突全部定稿，逐条口径见 [`gpui-kit-1.1.0-upgrade-report.md`](architecture/dependencies/gpui-kit-1.1.0-upgrade-report.md) §3 |
 
-### 3.2 P1 · 升级链（分支 `upgrade/gpui-kit-1.1.0`）
+### 3.2 P1 · 升级链（剩余）
 
 | # | 事项 | 依据 / 现状 | 预估 | 依赖 |
 |---|---|---|---|---|
-| 2 | 清洗预演产物空行膨胀 | 17 文件、空行率 53% vs 6% | 0.5 天 | D2 |
-| 3 | 按 D1 落地接线并重打 6 处冲突 | 实测冲突仅 4 文件 6 处：`input/base/element.rs`、`notification.rs`、`tab/tab.rs`、`table/state.rs`，其余 16 个带 patch 文件 0 冲突 | 1–2 天 | D1、2 |
-| 4 | 编译 + 测试 + 目视验证 | 3 个 dock 文件 patch 未移植、测试本体未跑 | 1–2 天 | 3 |
-| 5 | 升级后释放 1.1.0 新能力 | `TableState::multiple` / `selected_rows`、`gpui_base::selection`、`TabVariant` 六态、`set_bottom_dock_spans_sides`、`accessibility_id`、`begin/end_undo_group`、`TabBar::on_reorder` | 按需 | 4 |
+| 4 | 测试 + 目视验证 | **编译已绿**：`cargo check --workspace` 与 `--all-targets` 均 exit 0、0 warning（2026-12-26 实测）。仍待做：全量 `cargo test` 基线 + `ui-todo.md` §五 的 8 项 V-* 目视（目视由作者本人执行） | 1 天 | 3 |
+| 5 | 升级后释放 1.1.0 新能力 | `TableState::multiple` / `selected_rows`、`gpui_base::selection`、`TabVariant` 六态、`set_bottom_dock_spans_sides`、`accessibility_id`、`begin/end_undo_group`、`TabBar::on_reorder`（上游已原生，我们的私有副本已删，调用点可直接接） | 按需 | 4 |
 
 ### 3.3 P2 · 工程基线（一项一支）
 
