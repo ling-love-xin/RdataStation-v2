@@ -1,6 +1,6 @@
 # 性能预算与可回归基线（P2 #13）
 
-> 状态：**第一刀已落地（2026-12-26，冷启动到首帧）· 第二刀（滚动帧耗）未开工** ·
+> 状态：**第一刀已落地（2026-12-26，冷启动到首帧）· 第二刀已落地（2026-12-26，滚动帧耗）** ·
 > 关联：`../../backlog.md` §3.3 #13（出处）、`../ui/stability-and-capability-release-triage.md`（卡顿根因）、
 > `release-profile.md`（release profile 实测）
 
@@ -18,7 +18,7 @@
 | # | 口径 | 终点定义 | 手段 | 状态 |
 | --- | --- | --- | --- | --- |
 | 1 | 冷启动到首帧 | 进程第一条语句 → **主窗口首帧渲染完成** | 应用内埋点 + `tools/perf_startup.ps1` 多次取中位数 | **已落地** |
-| 2 | 结果集滚动帧耗 | 10 万行结果集在视口内连续滚动 3 秒，取每帧 `Window::draw` 成本的 p50 / p95 / max | `gpui-fast` 原生 `bench` feature（`#[gpui::bench]` + `BenchAppContext::bench_renderer` + criterion） | 未开工（§5） |
+| 2 | 结果集滚动帧耗 | 10 万行结果集在视口内连续滚动 3 秒，取每帧「改 offset + `Window::draw`」的 p50 / p95 / max | `gpui-fast` 的 `TestAppContext` 无头窗口（上游 `retained_bench.rs` 同款写法）+ `Instant` 计时 | **已落地** |
 
 为什么切成两条而不是一条：口径 1 的瓶颈在**装配**（设置、主题、全局库、驱动注册、
 工作台首帧），口径 2 的瓶颈在**逐帧渲染与合成**，两者的优化手段完全不同，
@@ -114,37 +114,121 @@ powershell -File tools/perf_startup.ps1 -Runs 5          # 默认 1 轮预热 + 
 - UI 线程上的 `block_on`（同步等待异步结果）
 - 每次操作新建 runtime（而非复用）
 
-## 5. 口径 2：滚动帧耗（未开工）
+## 5. 口径 2：滚动帧耗
 
-### 5.1 为什么不在第一刀做
+### 5.1 量的是什么
 
-要测真实滚动帧耗，必须有**无头渲染**环境驱动视图逐帧绘制。手搓一个"假装滚动然后
-计时"的脚手架会得到与真机无关的数字，且正是 AGENTS.md 第一铁律禁止的重复造轮子。
+10 万行 × 8 列结果集挂在真实 `DataTable` 上，在 1200×800 视口里逐帧向下滚 40 行
+（≈ 两屏，比真实滚轮更狠），每帧把 `TableState::scroll_to_row`（改 offset + notify）
+与 `window.draw`（布局 + prepaint + paint）一起计时。60 帧 ≈ 用户「滚 3 秒」。
 
-### 5.2 应当复用的原生设施（已核实存在）
+不含**事件分发**（滚轮 → 命中 → 转 offset 那几微秒），它与数据量无关，且
+`scroll_to_row` 走的正是滚轮回调最终落到的那条路径（`table/state.rs:1155` → `cx.notify()`）。
 
-| 能力 | 位置 | 说明 |
+落点：`crates/result_panel/tests/scroll_bench.rs`。
+
+### 5.2 为什么没走 `bench` feature（偏离原计划的记录）
+
+原计划（上一版本文档 §5.2/§5.3）写的是开 `gpui-fast` 的 `bench` feature、
+用 `BenchAppContext::bench_renderer` + criterion。实际落地换成
+`TestAppContext` 无头窗口 + `Instant`，理由三条：
+
+1. **收益不抵依赖面**：`bench` feature 展开是 `headless-renderer` + `profiler` +
+   `criterion` + `bench_metrics`，多出来的是 retired instructions / cycles / IPC 这类
+   硬件计数；本项要的是**帧耗时分布**（p50/p95/max），`Instant` 已经全给。
+2. **上游自己就是这么量的**：`gpui-fast 0.1.24` `src/fast/tests/retained_bench.rs`
+   用 `TestAppContext::single()` + `window.draw(cx).clear(cx)` + `Instant` 做同一件事，
+   这是**框架认账的量法**，不是我造的脚手架。
+3. **feature 一旦打开会污染生产依赖图**：Cargo 的 feature 在同一 package 内全局合并，
+   给 bench target 打开 `bench` 就等于给 release 也打开 `criterion` 与 `profiler`。
+
+保留的判断：如果将来要看「一帧内哪一段吃掉了时间」（布局 vs 文本整形 vs 绘制），
+再回到 `bench_renderer` + `record_frame_event` 那条路——那是它真正的价值，帧耗时不是。
+
+### 5.3 怎么跑
+
+```powershell
+$env:DUCKDB_LIB_DIR="<repo>\third_party\duckdb\2.0.1"
+$env:RDS_SCROLL_BENCH="1"      # 不设则用例直接返回，不拖慢常规 cargo test
+cargo test --release -p rds-result-panel --test scroll_bench -- --nocapture
+```
+
+**必须 `--release`**：debug 下逐格格式化与布局断言会淹没真实数字。
+输出一行：
+
+```
+[scroll-bench] rows=100000 cols=8 frames=60 step=40 viewport=1200x800 build=…ms
+              p50=…ms p95=…ms max=…ms min=…ms mean=…ms
+```
+
+三个开关（都在用例里读，不新增 crate feature）：
+
+| 变量 | 作用 |
+| --- | --- |
+| `RDS_SCROLL_BENCH` | 设任意值才真跑；不设直接返回 |
+| `RDS_SCROLL_BENCH_ROWS` | 覆盖行数（默认 100000）——对照「随行数增长」用 |
+| `RDS_SCROLL_BENCH_MODE` | `redraw` = 只重绘不滚动（剥滚动路径增量用）；其余值 = 滚动 |
+
+### 5.4 基线（2026-12-26 首次测量，100k 行**未达预算**）
+
+> 填表规则同 §3.5：只在同一台机器、同一 profile 下比较，换环境另起一行。
+
+条件：本机（15.8 GB / release / 无 GPU 的无头渲染）/ 1200×800 视口 / 8 列 /
+每帧滚 40 行 / 60 帧。
+
+| 总行数 | p50 | p95 | max | 结论 |
+| --- | --- | --- | --- | --- |
+| 1,000 | **8.75 ms** | 14.33 ms | 14.80 ms | 达标（p95 < 16.7） |
+| 10,000 | **23.76 ms** | 30.42 ms | 33.25 ms | 超预算约 1.8 倍 |
+| 100,000 | **261.58 ms** | 291.71 ms | 358.45 ms | **超预算约 17 倍（≈ 4 fps）** |
+
+**帧耗随总行数增长**，不是常数成本：
+
+| 区间 | 行数 × | 帧耗 × | 每万行增量 |
+| --- | --- | --- | --- |
+| 1k → 10k | ×10 | ×2.7 | ≈ 16.7 ms / 万行 |
+| 10k → 100k | ×10 | ×11.0 | ≈ 26.4 ms / 万行 |
+
+### 5.5 已排除的两个方向（对照实验结论）
+
+同一台机器、100k 行、同一视口：
+
+| 模式 | p50 | p95 | 与 scroll 的差 |
+| --- | --- | --- | --- |
+| `scroll`（`scroll_to_row` + draw） | 265.85 ms | 282.86 ms | — |
+| `redraw`（只 `cx.notify()` + draw，不滚动） | 259.49 ms | 272.42 ms | **−6.4 ms** |
+
+1. **不是滚动路径**：`TableState::scroll_to_row`（`table/state.rs:1155` →
+   `scroll_body_to_row` → `vertical_scroll_handle.scroll_to_item`）只占 6.4 ms / 2.4%。
+2. **不是虚拟列表布局**：表格用的是 `uniform_list`（`table/state.rs:4248`、import 见 `:24`），
+   布局回调只对可见行跑，本身不随总行数增长。
+
+所以热点在**「持有 N 行数据的表格整帧重绘」本身**：每次 `draw` 都有与总行数成比例的活。
+精确到函数这一层本轮**未定位**（列 × 行的乘积效应也没测），登记为 `backlog.md` P0 卡顿条目，
+定位线索见该条目的「已排除 / 下一步」。
+
+### 5.6 判读
+
+- 预算：**p95 ≤ 16.7 ms**（60 Hz 一帧）。当前 100k 行**远未达标**，故本项只到
+  「有可复跑的基准 + 一条实测结论」，**不宣称性能已达标**。
+- **不做断言**：无头渲染的绝对值受字体、字形缓存与机器负载影响，硬门禁会变成随机红。
+  数字进人工判读，与 §3.6 一样挂发布前手工门禁。
+- 判回退只看同一行数档的 p95：先加 `RDS_SCROLL_BENCH_ROWS` 对齐行数，再比。
+
+### 5.7 已知偏差（读数字前先知道）
+
+| 偏差 | 影响 | 为什么不修 |
 | --- | --- | --- |
-| bench feature | `gpui-fast 0.1.24` `Cargo.toml` `[features] bench = ["bench-support"]`，展开为 `headless-renderer` + `profiler` + `criterion` + `bench_metrics` | 一条 feature 开关就带来无头渲染 + 帧剖析 + 基准框架 |
-| `#[gpui::bench]` / `bench_group!` / `bench_main!` | `gpui-fast-0.1.24/src/bench.rs` | 宏层封装 criterion，默认还统计 retired instructions / cycles / IPC / 上下文切换 / 堆分配 |
-| 无头上下文 | `gpui-fast-0.1.24/src/app/bench_context.rs` `BenchAppContext`（`:592`） | `new` / `new_with_platform_and_report` / `add_empty_window` / `run_until_idle` / `settle` |
-| 渲染测量 | 同上 `bench_renderer`（`:911`） | 对某个 `Entity<V: Render>` 逐次 `update` 并投递真实帧，帧事件走 `profiler::record_frame_event` |
-| 报告 | `BenchReport`（`:99`） | 含 fps、frame budget、`DurationHistogram`、`ForegroundWorkSummary`，`print(&str)` 直接出可粘贴的报告 |
-
-### 5.3 开工时要做的事（第二刀）
-
-1. 给需要的 crate 打开 `gpui-fast` 的 `bench` feature（只给 bench target，不给生产构建）。
-2. 建 `crates/result_panel/benches/scroll.rs`：造 10 万行合成数据集 → 建结果集视图 →
-   `BenchAppContext::new` + `add_empty_window` + `bench_renderer`，每次 update 前进一个滚动 offset。
-3. 输出 p50 / p95 / max 与 fps，落 `docs/architecture/release/perf-budget.md` §5.4。
-4. 预算：3 秒窗口内 p95 ≤ 16.7 ms（60 Hz 一帧）。
-
-### 5.4 基线
-
-（待第二刀实测）
+| 表头带高走组件默认档 | 表头可能比生产窄几像素，可视行数 ±1 | `header_row_height()` 是 `rds-result-panel` crate 内私有方法，集成测试拿不到；要为测试开 `pub` 会把内部布局细节暴露成 API |
+| 不含事件分发 | 少几微秒 | 与数据量无关，且不改变帧耗结构 |
+| 不含滚轮惯性/动画 | 真实滚动可能连续多帧小 delta | 本基准每帧跳 40 行，压的是更坏的单帧成本 |
+| 无头软件光栅化 | 绝对值可能高于有 GPU 的真机 | 本机无 GPU 可用；**趋势（随行数增长）不受影响**，而趋势才是结论 |
 
 ## 6. 环境变量
 
 | 变量 | 作用 |
 | --- | --- |
 | `RDS_PERF_TRACE` | `1` / `true` / `yes` 时启用手工埋点（`[perf] …`），其余值或不设则零开销 |
+| `RDS_SCROLL_BENCH` | 设任意值时滚动帧耗用例才真跑；不设直接返回（`scroll_bench.rs`） |
+| `RDS_SCROLL_BENCH_ROWS` | 覆盖基准行数（默认 100000），见 §5.3 |
+| `RDS_SCROLL_BENCH_MODE` | `redraw` = 只重绘不滚动，见 §5.3 / §5.5 |

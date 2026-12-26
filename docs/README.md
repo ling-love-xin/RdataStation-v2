@@ -54,6 +54,7 @@ docs/
 | 审计 | 审计程序与报告 | [`audits/audit-program.md`](architecture/audits/audit-program.md) |
 | 依赖台账 | 升级评估与私有 patch | [`dependencies/dependency-strategy.md`](architecture/dependencies/dependency-strategy.md) |
 | 发布 | 发布流水线 | [`release/release-pipeline.md`](architecture/release/release-pipeline.md) |
+| 发布 | 性能预算与可回归基线 | [`release/perf-budget.md`](architecture/release/perf-budget.md) |
 
 ### 2. 业务说明（`business/`）
 - [`README.md`](business/README.md) - 对外业务向：定位、三个场景、硬指标、明确不做什么（不含实现细节）
