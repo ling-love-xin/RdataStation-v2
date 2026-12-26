@@ -88,7 +88,7 @@
 | 7 | `rustgrid` / `dbflux` 归属声明进 `NOTICE` → **已完成（2026-12-27）** | 新增 `NOTICE` §4「参考实现的设计借鉴（不含其代码）」：两张表的许可 / 版权人 / 当前状态，加两家的移植义务清单。**事实按本地克隆核对**：rustgrid `license = "Apache-2.0"`、`authors = ["yisier"]`、上游**无** NOTICE 文件；dbflux `license = "MIT OR Apache-2.0"`（本产品取 MIT）、`LICENSE-MIT` 写 `Copyright (c) 2025 Ignacio Perez`。同节注明 DBDelve / Plinth 是 GPL、不换协议故不移植 | 已完成（可插队） |
 | 8 | DBDelve 只读研究文档 | 唯一 GPL-3.0-only；且它钉 `gpui-component 0.8.0`，跨 5 个大版本，UI 代码基本搬不动，可移植的主要是非 UI 领域逻辑 | D3 |
 | 9 | 换 GPL 执行清单 | 单一版权人（`git shortlog` 仅 `ling`），可单方换；要同步 `LICENSE` / `NOTICE` 首段 / workspace `license` / README / 发布说明 | D3、D4 |
-| 18 | 发布清单 + 回滚办法 | 对标 Plinth `release/CHECKLIST.md` 五步 + 故障对照表；现有 `release/release-pipeline.md` 只覆盖流水线 | 无（可插队） |
+| 18 | 发布清单 + 回滚办法 → **已完成（2026-12-27）** | 新增 `release/release-checklist.md`：T-1 七步（版本号唯一入口 / 说明 / 目录卫生 / clippy / 测试 / 性能门禁 / 体积留档）、T-0 三推、T+0 五项核对，每格都有命令 + 通过判据；§3 回滚分六档（R1 资产坏 → R6 整版撤回），核心口径是「标签是源码指针，能不删就不删；已发布有致命问题发 hotfix 不重写历史」。§4 记实测缺口：远端只有 `main`，23 个标签无一有 `release/*` 锚点，`release-pipeline.md` §4 的规则从未执行 | 已完成（可插队） |
 | 19 | 插件 v1 安全模型设计稿 | 声明式资源包 + 体积 / 条目上限 + 自带 SHA-256 + 路径穿越防护 + 不执行代码；对照 Plinth `plinth-ext` 的校验层 | 无（可插队） |
 | 16 | keymap / theme / layout 拆 crate | 对标 Winc 的分层；改动面大 | 排期 |
 | 20 | 从 `rustgrid` 移植结果集表格 / 连接树 | Apache-2.0，`NOTICE` §4 已登记归属与移植义务（无上游 NOTICE、只需 LICENSE 副本 + 改动声明），**可开工** | — |

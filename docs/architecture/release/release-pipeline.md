@@ -1,6 +1,6 @@
 # 发布流水线：打标签 → 云端多平台构建 → Release Assets
 
-> 状态：**已落地（2026-09-21）** · 2026-12-01 增补「版本锚点分支」（`release/<标签名>`，见 §4） · 2026-12-26 增补发布 profile（`release-profile.md`） · 关联：`release-profile.md`（`[profile.release]` 配方与实测）、`runtime/data-paths.md`（资源与数据落点）、`dependencies/duckdb-linking.md`（动态链接的由来）、`dependencies/dependency-strategy.md`（`--locked` 的底气 = 版本唯一入口）
+> 状态：**已落地（2026-09-21）** · 2026-12-01 增补「版本锚点分支」（`release/<标签名>`，见 §4） · 2026-12-26 增补发布 profile（`release-profile.md`） · 2026-12-27 增补发布清单与回滚（`release-checklist.md`） · 关联：`release-checklist.md`（人的操作顺序 + 发布后退路）、`release-profile.md`（`[profile.release]` 配方与实测）、`runtime/data-paths.md`（资源与数据落点）、`dependencies/duckdb-linking.md`（动态链接的由来）、`dependencies/dependency-strategy.md`（`--locked` 的底气 = 版本唯一入口）
 
 ## 1. 一句话
 
@@ -91,6 +91,10 @@ git push origin v0.1.1 release/v0.1.1
 发布后校对三件事：Actions 的 `preflight` 与四个构建 job 全绿 → Release 页有 8 个资产（4 归档 + 4 校验和）
 且正文是手写说明（不是一条 compare 链接）→ 下载 Windows 包解压直接跑（不改 PATH、不设环境变量）。
 再核一次锚点：`git ls-remote --heads origin 'release/*'` 应列出本版本的锚点分支。
+
+> 可勾版清单、每步的通过判据、以及**发布之后出错怎么退**（资产坏 / 标签指错 / 已发布才发现致命 bug / 整版撤回）
+> 见 [`release-checklist.md`](release-checklist.md)。该文 §4 记了一条实测缺口：截至 2026-12-27，
+> 远端只有 `main`，23 个标签**都没有**配套锚点分支，本节的规则实际上从未执行。
 
 ## 5. 平台细节与已知限制
 
