@@ -297,8 +297,12 @@ mod tests {
         });
     }
 
-    /// 界面语言：默认中文 → `set_locale` 更新 global + 持久化 + 同步 `shared::i18n`
+    /// 界面语言：默认档 `"system"` → `set_locale` 更新 global + 持久化 + 同步 `shared::i18n`
     /// （`tr()` 切换英文查表基准）。
+    ///
+    /// 默认值不钉"中文"而钉自洽关系（`locale(cx) == detect_system()`）：同一份测试要在
+    /// 中文机与英文 CI 上都通过。档位值 `"system"` **原样落盘**是本节的关键断言——
+    /// 一旦有人把解析结果回写，跟随系统会在首次启动后固化成一次探测结果。
     ///
     /// **用独立临时目录**（同上：不碰共享 `config_dir()`，避免并行写盘测试互相覆盖）。
     #[gpui_kit::test]
@@ -307,9 +311,16 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             SettingsService::init(cx);
-            // 默认中文。
-            assert_eq!(SettingsService::locale(cx), shared::i18n::Locale::Zh);
-            assert_eq!(shared::i18n::tr("数据源"), "数据源");
+            // 默认档：跟随系统（新装 settings 里没有 locale 键 → 模型默认 "system"）。
+            assert_eq!(SettingsService::locale(cx), shared::i18n::Locale::detect_system());
+            match shared::i18n::Locale::detect_system() {
+                shared::i18n::Locale::Zh => {
+                    assert_eq!(shared::i18n::tr("数据源"), "数据源")
+                }
+                shared::i18n::Locale::En => {
+                    assert_eq!(shared::i18n::tr("数据源"), "Data Sources")
+                }
+            }
             // 切英文：global 更新 + i18n 查表基准切换。
             SettingsService::set_locale("en", None, cx);
             assert_eq!(SettingsService::locale(cx), shared::i18n::Locale::En);
@@ -317,7 +328,16 @@ mod tests {
             // 落盘往返：写什么读什么。
             save_settings_to(&path, &SettingsService::snapshot(cx)).expect("写盘");
             assert_eq!(load_settings_from(&path).appearance.locale, "en");
-            // 改回默认：恢复默认有唯一目标（登记表默认 "zh" 与模型默认一致）。
+            // 「跟随系统」档：解析成探测结果，但落盘仍是 "system"（不回写解析结果）。
+            SettingsService::set_locale(shared::i18n::SETTING_SYSTEM, None, cx);
+            assert_eq!(SettingsService::locale(cx), shared::i18n::Locale::detect_system());
+            save_settings_to(&path, &SettingsService::snapshot(cx)).expect("写盘");
+            assert_eq!(
+                load_settings_from(&path).appearance.locale,
+                shared::i18n::SETTING_SYSTEM,
+                "跟随系统必须存档位值，落成 zh/en 就再也不会跟随了"
+            );
+            // 固定中文：仍可显式选。
             SettingsService::set_locale("zh", None, cx);
             assert_eq!(SettingsService::locale(cx), shared::i18n::Locale::Zh);
             assert_eq!(shared::i18n::tr("数据源"), "数据源");
@@ -325,12 +345,59 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().expect("父目录"));
     }
 
-    /// 非法语言码被拒绝（页面只给 zh/en 档；手改坏的设置文件不让写入）。
+    /// 启动接线 `apply_locale`：只同步语言全局态，**不回写** global 里的档位值。
+    ///
+    /// 这是「跟随系统」能长期生效的关键：`set_locale` 走的是「改值 + 落盘」，
+    /// 启动时若复用它，`"system"` 会在第一次启动就被解析结果替换掉，之后再改系统语言
+    /// 也不会跟随。这里模拟「设置里存着 system 档」时启动一次，断言档位值原样保留。
     #[gpui_kit::test]
-    fn invalid_locale_is_rejected(cx: &mut gpui_kit::TestAppContext) {
+    fn apply_locale_does_not_rewrite_the_stored_tier(cx: &mut gpui_kit::TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             SettingsService::init(cx);
+            // 直接改 global 模拟「settings.json 里是 system，尚未被任何写入路径动过」。
+            cx.global_mut::<Settings>().appearance.locale =
+                shared::i18n::SETTING_SYSTEM.to_string();
+            SettingsService::apply_locale(cx);
+            assert_eq!(
+                SettingsService::locale(cx),
+                shared::i18n::Locale::detect_system(),
+                "system 档要解析成系统语言"
+            );
+            assert_eq!(
+                SettingsService::snapshot(cx).appearance.locale,
+                shared::i18n::SETTING_SYSTEM,
+                "启动接线不得把解析结果回写档位值"
+            );
+        });
+    }
+
+    /// 语言值域：`system` / `zh` / `en` 三档都能经**设置页写入路径**（`apply_by_key`）接受，
+    /// 其余被拒绝且值不变。
+    ///
+    /// 这条为什么必要：`apply_slot` 里曾把值域硬写成 `"zh" || "en"`，模型默认改成 `system`
+    /// 之后，页面上点「跟随系统」会被这条白名单静默拒掉（页面看不到报错，只是选不中）。
+    #[gpui_kit::test]
+    fn locale_value_domain_is_enforced(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            SettingsService::init(cx);
+            for code in ["system", "zh", "en"] {
+                let ok = SettingsService::apply_by_key(
+                    "appearance.locale",
+                    SettingValue::Text(code.to_string()),
+                    None,
+                    cx,
+                );
+                assert!(ok, "页面写入 {code} 必须被接受");
+                assert_eq!(
+                    SettingsService::snapshot(cx).appearance.locale,
+                    code,
+                    "落盘值要与写入值一致"
+                );
+            }
+            // 拒绝后"值不变"要对比调用前，不能钉成中文（默认档是跟随系统）。
+            let before = SettingsService::locale(cx);
             let ok = SettingsService::apply_by_key(
                 "appearance.locale",
                 SettingValue::Text("fr".to_string()),
@@ -338,11 +405,7 @@ mod tests {
                 cx,
             );
             assert!(!ok, "非法语言码必须拒绝");
-            assert_eq!(
-                SettingsService::locale(cx),
-                shared::i18n::Locale::Zh,
-                "拒绝后值不变"
-            );
+            assert_eq!(SettingsService::locale(cx), before, "拒绝后值不变");
         });
     }
 

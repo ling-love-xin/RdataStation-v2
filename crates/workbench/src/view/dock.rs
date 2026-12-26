@@ -561,6 +561,9 @@ impl WorkbenchView {
         // 语言切换入口：先做入口与写库，翻译覆盖是渐进的（`tr()` 逐处替换）。
         // 落库必须用**存储码**（`Locale::code()` = zh / en）：此前这里传的是
         // `zh-CN` / `en-US`，`Locale::from_code` 只认 `en`，点 English 实际落成中文。
+        // 「跟随系统」传的是档位值 `"system"`，不是解析结果——解析结果一落盘，
+        // 下次启动就不再跟随了。菜单构建闭包拿不到 `&mut App`（第三参是
+        // `&mut Context<PopupMenu>`），所以这里不打选中态；权威选中态在设置页。
         let lang_switch = Button::new("lang-switch")
             .ghost()
             .icon(Icon::new(CatalogIcon::Languages).size_3p5())
@@ -568,11 +571,20 @@ impl WorkbenchView {
             .dropdown_menu(|menu, _, _| {
                 let mut menu = menu.item(PopupMenuItem::label(tr("界面语言")));
                 menu = menu.item(PopupMenuItem::separator());
-                menu = menu.item(
-                    PopupMenuItem::new(tr("简体中文")).on_click(|_, window, app| {
+                menu = menu.item(PopupMenuItem::new(tr("跟随系统")).on_click(
+                    |_, window, app| {
+                        SettingsService::set_locale(
+                            shared::i18n::SETTING_SYSTEM,
+                            Some(window),
+                            app,
+                        );
+                    },
+                ));
+                menu = menu.item(PopupMenuItem::new(tr("简体中文")).on_click(
+                    |_, window, app| {
                         SettingsService::set_locale(Locale::Zh.code(), Some(window), app);
-                    }),
-                );
+                    },
+                ));
                 menu.item(PopupMenuItem::new("English").on_click(|_, window, app| {
                     SettingsService::set_locale(Locale::En.code(), Some(window), app);
                 }))

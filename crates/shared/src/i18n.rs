@@ -61,7 +61,89 @@ impl Locale {
             Locale::En => "en",
         }
     }
+
+    /// 从**设置值**解析：`"system"` 走系统探测，其余同 [`Locale::from_code`]。
+    ///
+    /// 设置项 `appearance.locale` 有三档 `system` / `zh` / `en`；`system` 是新装默认
+    /// （`settings::model::appearance::default_locale`），语义是「每次启动按系统界面语言」。
+    pub fn from_setting(s: &str) -> Locale {
+        if s == SETTING_SYSTEM {
+            Locale::detect_system()
+        } else {
+            Locale::from_code(s)
+        }
+    }
+
+    /// 探测系统界面语言；取不到就回退中文（= 引入本功能前的一贯行为）。
+    ///
+    /// 只落两档：系统是中文（含简 / 繁 / 港）→ [`Locale::Zh`]，其余 → [`Locale::En`]。
+    /// 这不是「中英以外的语言都当英文」，而是产品只有这两套资源，非中文系统给英文
+    /// 比给中文更可能被读懂；用户随时可在设置页 / 标题栏固定成任一侧。
+    ///
+    /// Windows 走 `kernel32!GetUserDefaultUILanguage`（当前用户的 UI 语言，受
+    /// 「首选语言」列表影响，比 `GetSystemDefaultUILanguage` 更贴近用户实际看到的语言）。
+    /// **不走 `windows-sys`**：0.61 的生成面里没有 Globalization 模块（`GetUserDefaultUILanguage`
+    /// 零命中），为这一个函数引 `windows` crate 会多一份 windows 家族依赖 —— 项目已为
+    /// 这类多版本吃过苦，故就地声明最小 FFI。
+    #[cfg(windows)]
+    pub fn detect_system() -> Locale {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            // LANGID（WORD）：低 10 位是 primary language id。
+            fn GetUserDefaultUILanguage() -> u16;
+        }
+        // SAFETY: 零参数、只读当前用户 UI 语言、无内存交接，任何线程可调。
+        Locale::from_langid(unsafe { GetUserDefaultUILanguage() })
+    }
+
+    /// 非 Windows：按 POSIX 约定的 `LC_ALL` / `LC_MESSAGES` / `LANG` 取语言标签。
+    ///
+    /// `C` / `POSIX` 表示「没有语言设置」而不是一门语言 —— 一律回退中文，
+    /// 免得 CI（`LANG=C.UTF-8`）与最小容器里首次启动变英文。
+    #[cfg(not(windows))]
+    pub fn detect_system() -> Locale {
+        for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(v) = std::env::var(key) {
+                if !v.is_empty() {
+                    return Locale::from_locale_tag(&v);
+                }
+            }
+        }
+        Locale::Zh
+    }
+
+    /// `LANGID` → 语言档（纯函数，便于测试；Windows 探测只产出一个 `u16`）。
+    ///
+    /// `0x04` 是 `LANG_CHINESE`，简 / 繁 / 港（`0x0804` / `0x0404` / `0x0C04`）的
+    /// primary 位相同；组件库只有 `zh-CN` 一档中文，所以三者归一。
+    ///
+    /// `test` 进 cfg：映射逻辑值得在任一平台测（探测入口本身才按平台分支）。
+    #[cfg(any(windows, test))]
+    fn from_langid(langid: u16) -> Locale {
+        match langid & 0x3FF {
+            0x04 => Locale::Zh,
+            _ => Locale::En,
+        }
+    }
+
+    /// POSIX 语言标签（`zh_CN.UTF-8` / `en-US` / `ja_JP`）→ 语言档。
+    #[cfg(any(not(windows), test))]
+    fn from_locale_tag(tag: &str) -> Locale {
+        let head = tag
+            .split(['_', '-', '.', '@'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match head.as_str() {
+            "zh" => Locale::Zh,
+            "" | "c" | "posix" => Locale::Zh,
+            _ => Locale::En,
+        }
+    }
 }
+
+/// 设置值 `"system"`：跟随系统界面语言（新装用户的默认档）。
+pub const SETTING_SYSTEM: &str = "system";
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -243,6 +325,49 @@ mod tests {
         assert_ne!(Locale::Zh.code(), Locale::Zh.component_code());
         assert_eq!(Locale::En.code(), "en");
         assert_eq!(Locale::En.component_code(), "en");
+    }
+
+    /// `"system"` 档：走探测；`zh` / `en` / 未知码仍走 [`Locale::from_code`]。
+    ///
+    /// 不钉探测结果的**具体值**（同一份代码在中文机与英文机上结论不同），只钉
+    /// 「`system` 的解析结果 == 探测结果」这一条自洽关系。
+    #[test]
+    fn from_setting_routes_system_to_detection() {
+        assert_eq!(Locale::from_setting("zh"), Locale::Zh);
+        assert_eq!(Locale::from_setting("en"), Locale::En);
+        // 未知码沿用 from_code 的既有约定：回退中文。
+        assert_eq!(Locale::from_setting("fr"), Locale::Zh);
+        assert_eq!(Locale::from_setting(SETTING_SYSTEM), Locale::detect_system());
+    }
+
+    /// `LANGID` → 语言档：`0x04`（LANG_CHINESE）全归一，其余落英文。
+    ///
+    /// 三个中文 LANGID 都要覆盖：`0x0804` 简中 / `0x0404` 繁中 / `0x0C04` 港繁，
+    /// 它们只在 sublanguage 位不同（`& 0x3FF` 后同值）。若哪天有人把掩码改坏，
+    /// 港台系统会突然显示英文。
+    #[test]
+    fn langid_maps_chinese_subtags_to_zh() {
+        for langid in [0x0804u16, 0x0404, 0x0C04, 0x0004] {
+            assert_eq!(Locale::from_langid(langid), Locale::Zh, "LANGID {langid:#06x}");
+        }
+        for langid in [0x0409u16, 0x0411, 0x0412, 0x0407] {
+            assert_eq!(Locale::from_langid(langid), Locale::En, "LANGID {langid:#06x}");
+        }
+    }
+
+    /// POSIX 语言标签 → 语言档；`C` / `POSIX` / 空串 = 「没设语言」→ 回退中文。
+    #[test]
+    fn posix_locale_tag_maps_to_locale() {
+        for tag in ["zh_CN.UTF-8", "zh", "zh-TW", "zh_HK@variant"] {
+            assert_eq!(Locale::from_locale_tag(tag), Locale::Zh, "{tag}");
+        }
+        for tag in ["en_US.UTF-8", "en", "en-GB", "ja_JP.UTF-8", "de_DE"] {
+            assert_eq!(Locale::from_locale_tag(tag), Locale::En, "{tag}");
+        }
+        // 不是语言的标签不该把首启推到英文（CI 就是 `LANG=C.UTF-8`）。
+        for tag in ["", "C", "C.UTF-8", "POSIX"] {
+            assert_eq!(Locale::from_locale_tag(tag), Locale::Zh, "{tag}");
+        }
     }
 
     /// 目录化完整性：zh / en 键集合完全一致（漏译、误植键、多余键都会让本测试失败）。

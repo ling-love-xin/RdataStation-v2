@@ -441,8 +441,10 @@ fn run_app() {
             //     不设会与主题字号脱节，rem 系布局就不缩放）。
             SettingsService::set_font_size(SettingsService::font_size(cx), None, cx);
 
-            // 4c. 应用已保存的界面语言：同步 `shared::i18n` 全局（`tr()` 查表基准）。
-            SettingsService::set_locale(SettingsService::locale(cx).code(), None, cx);
+            // 4c. 应用界面语言：同步 `shared::i18n`（`tr()` 查表基准）+ 组件库 locale。
+            //     用 `apply_locale`（不写盘）：走 `set_locale` 会把解析结果回写成
+            //     `zh` / `en`，`"system"` 档在首次启动就被固化，之后系统语言再变也不跟。
+            SettingsService::apply_locale(cx);
 
             // 5. 快捷键：Quick Open（Ctrl+P）、设置（Ctrl+,）。
             //    Quick Open 触发后由 workbench 的 key_context("workbench") on_action 处理。

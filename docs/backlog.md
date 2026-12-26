@@ -24,15 +24,16 @@
 | 项 | 值 | 怎么测的 |
 |---|---|---|
 | 工作区分支 | `main` | `git log` |
-| 取样点 | 下列数字的取样 commit：`20b9429c`（本索引建立时，`main` 的代码 HEAD）；`vendor 版本` 一行取 `90e5245e` 之后 | `git log` |
+| 取样点 | 下列数字的取样 commit：`20b9429c`（本索引建立时，`main` 的代码 HEAD）；`vendor 版本` 一行取 `90e5245e` 之后；i18n 三行取 `170feb07` + P2 #11 落地（2026-12-26） | `git log` |
 | 工作区包数 | **37**（`crates/*` 33 + `crates/editor/*` 4） | `cargo metadata --no-deps` |
 | 锁定包数 | **1206** | `Cargo.lock` 中 `name =` 计数 |
 | 包 license | **37/37 = MIT**，口径单点在 `[workspace.package]` | 同上 |
 | vendor 版本 | `gpui-base` / `gpui-component` / `gpui-kit` = **1.1.0**（path，`vendor/gpui-kit-1.1.0/`） | `vendor/gpui-kit-1.1.0/crates/*/Cargo.toml` |
-| i18n 词表 | zh **1981** / en **1981**，键集合差集 0 | `crates/shared/locales/*.json` |
+| i18n 词表 | zh **1995** / en **1995**，键集合差集 0（`json.load` 顶层键数；此前记的 1981 已过时） | `python -c` 解析 `crates/shared/locales/*.json` |
+| 界面语言档位 | `appearance.locale` 三档 `system` / `zh` / `en`，**新装默认 `system`**（2026-12-26，P2 #11） | `crates/settings/src/model/appearance.rs` + [`ui/i18n.md`](architecture/ui/i18n.md) §三 |
 | 上游 1.1.0 | GitHub `v1.1.0` 已在；crates.io 仅 `gpui-base` / `gpui-component` 发到 1.1.0 | recon §2 |
 | 目录遍历 | ~~`read_dir` 111 处 / 57 文件~~ → **已核实不需要 `ignore`**：约 50 处在 `tests/` 与一次性 probe，其余全是应用自有受控目录；唯一遍历内容的入口是草稿箱搜索，根就是应用自己的草稿箱目录（证据见 §3.3 #14） | `rg` + 逐文件核实 |
-| i18n 守卫 | `ui_guard` 的 `i18n_tr_coverage`：扫 **2022** 条 `tr("…")` / `tr_fmt("…")` 字面量，未登记 **426** 条 / 61 文件按文件冻结在 `BASELINE`，命中数上升即红（2026-12-26） | `crates/ui_guard/tests/i18n_tr_coverage.rs` + [`ui/i18n.md`](architecture/ui/i18n.md) §五 |
+| i18n 守卫 | `ui_guard` 的 `i18n_tr_coverage`：扫 **2024** 条 `tr("…")` / `tr_fmt("…")` 字面量，未登记 **426** 条 / 61 文件按文件冻结在 `BASELINE`，命中数上升即红（2026-12-26） | `crates/ui_guard/tests/i18n_tr_coverage.rs` + [`ui/i18n.md`](architecture/ui/i18n.md) §五 |
 | 编码 | `encoding_rs` + **`chardetng 0.1.17` 已接**（2026-12-26），唯一实现在 `editor/services/src/fs/encoding.rs`（BOM → 严格 UTF-8 → chardetng 三道约束 → GBK 兜底） | 该文件头注释 + [`editor/editor-architecture.md`](architecture/editor/editor-architecture.md) §5.8 |
 | 构建 profile | `[profile.dev]`（`debug = "line-tables-only"`）+ `dev.package."*"`（`debug = false`）+ **`[profile.release]`：`opt-level=2` / `lto="thin"` / `codegen-units=1`**（2026-12-26） | 根 `Cargo.toml` `[profile.*]` 段 |
 | 发布产物 | exe **127.74 MiB**（thin+cu1 配方实测）；冷构建 **2041 s**（`-j 2`） | [`release/release-profile.md`](architecture/release/release-profile.md) §3 |
@@ -75,7 +76,7 @@
 | 14 | ~~目录遍历改 `ignore`~~ → **已核实不需要（2026-12-26）** | 原依据「111 处 `read_dir`」是**基数误读**：逐文件核实后，其中约 50 处来自 `tests/` 与一次性 probe，其余全是**应用自有受控目录**（`analytics_resource` 的 CAS / sweep / payload、`plugin` 安装与校验、`store` 的日志与 trash、`paths` 自检、`insight` 的规则目录只认 `.toml`、`scratchpad` 的树）。**唯一遍历"内容"的入口是草稿箱内容搜索**，而它的根就是应用自己的草稿箱目录（`scratchpad/src/jobs.rs:611` `root = project_root.join(MODULE_DIR_NAME)`），且已带 `include` / `exclude` 参数。这些目录不会出现 `target/` / `node_modules/` / `.git`，`.gitignore` 语义**没有对象**。真正需要 `ignore` 的时机是「跨任意项目目录的文件搜索」——那时再开，属新需求 | — |
 | 15 | 编码探测补 `chardetng` | **已落地（2026-12-26）**：`chardetng 0.1.17` 进 workspace；顺手收敛掉一处**重复实现**并修掉一个真 bug——`app/src/editor_ports/files.rs` 原自带 `detect_and_decode`/`encode_for_disk`，其 UTF-16 保存用 `encoding_rs::UTF_16LE.encode()`，而 WHATWG 规定 UTF-16 的**输出编码是 UTF-8**，那条路径写出的是"标称 UTF-16 的 UTF-8"（存一次就改掉用户文件编码）。现在换算是唯一实现，宿主只委托。判定链与三条硬约束见 [`editor/editor-architecture.md`](architecture/editor/editor-architecture.md) §5.8。**注意**：`chardetng` 在短样本上会"自信判错"（实测 GBK 中文被判 ISO-8859-5），故加了"多字节 CJK 直接采纳 / 单字节须 GBK 非法才采纳"两道先验，用例见 `tests/fs_encoding.rs` | 1 天 |
 | 10 | `tr("…")` 覆盖守卫 | **已落地（2026-12-26）**：`crates/ui_guard/tests/i18n_tr_coverage.rs`，全工作区扫 `crates/*/src/**/*.rs` 的 `tr("…")` / `tr_fmt("…")` 字面量，未在 `en.json` 登记的即判违规。**口径为冻结基线**（同 `workspace_ui_contract.rs`）：存量 **426 条 / 61 个文件**逐文件登记在 `BASELINE`，命中数上升立即失败、下降只提示。实测：注入一条新 `tr` 后报 `crates/settings/src/skeleton.rs:349 「这是一条新债」`，还原后复绿。**存量为什么不清零**：426 条是一次性补不完的翻译工作量（主要是 `add_source` 103 + `mock` 60 + `connection_dialog` 50），守卫的作用点落在「不再新增」。**注意**：本项只查「包了 `tr` 却没登记」，与「中文根本没包 `tr`」（[`i18n.md`](architecture/ui/i18n.md) 第十四批，另一口径）是两件事 | 1 天 |
-| 11 | 「跟随系统语言」 | **已在 [`i18n.md`](architecture/ui/i18n.md) §6 登记（两套系统都不检测 OS 语言，首启一律中文）** | 0.5 天 |
+| 11 | 「跟随系统语言」→ **已落地（2026-12-26）** | `appearance.locale` 三档 `system` / `zh` / `en`，**新装默认 `system`**；启动走新的 `SettingsService::apply_locale`（只同步全局态、**不写盘**），`system` 原样落盘不被解析结果固化。Windows 用 `kernel32!GetUserDefaultUILanguage` 就地最小 FFI（`windows-sys 0.61.2` 无 Globalization 模块，实测零命中），其它平台读 `LC_ALL` / `LC_MESSAGES` / `LANG`。老用户不受影响（`settings.json` 全量序列化，必有 `zh` / `en`）。细节与三条实测依据见 [`i18n.md`](architecture/ui/i18n.md) §三「跟随系统」 | 0.5 天 |
 | 17 | 设计规范补强 | `design-spec.md` 已有 16 章（含 WCAG AA 对比度、动效、图标档位、审计清单），**比预估小得多**。只补对标 Plinth 后仍缺的四项：对比度分级（正文 AAA / 次要 AA 的判定线）、同心圆角 `R_outer = R_inner + pad`、动效降级（`reduce_motion` 等价物）、交付前视觉自检流程 | 0.5–1 天 |
 
 ### 3.4 P3 · 触发式 / 排期
@@ -103,7 +104,7 @@ D2 ──> 2 ──> 3
 D3 ──> 8 / 9 / 22
 ```
 
-**无依赖、可随时插队**：7、10、11、17、18、19。
+**无依赖、可随时插队**：7、10、17、18、19（11 已落地）。
 
 ## 5. 每项「算完成」的判据
 
@@ -118,6 +119,7 @@ D3 ──> 8 / 9 / 22
 | 15 | 至少一个 GBK 无 BOM 样例文件被正确解码，有测试 · **已满足**：`tests/fs_encoding.rs` 的 `non_utf8_bytes_fall_back_to_gbk`、`gbk_cjk_beats_confident_single_byte_guess`，以及 `tests/fs_persist.rs` 的 `read_with_forces_the_requested_encoding`（GBK 字节落盘 → 读回原文） |
 | 10 | CI 里 `cargo test` 有一条用例：代码中所有 `tr("…")` 字面量都在 `en.json` 里 · **已满足（带基线口径）**：`cargo test -p rds-ui-guard --test i18n_tr_coverage`，存量 426 条按文件冻结在 `BASELINE`，新增即红 |
 | 17 | 新增四条规则都能在渲染代码里找到对应实现或明确豁免 |
+| 11 | 新装默认 `system` 时首次启动显示系统语言（实测中文机 → 中文）；`system` 档在 `settings.json` 里保持原值（重启后仍跟随）；老 `settings.json` 里的 `zh`/`en` 不被改写 · **已满足**：`rds-settings` 的 `locale_applies_global_and_persists`（存档位值）、`apply_locale_does_not_rewrite_the_stored_tier`（启动不回写），`rds-shared` 的 `from_setting_routes_system_to_detection` / `langid_maps_chinese_subtags_to_zh` / `posix_locale_tag_maps_to_locale` |
 
 ### 5.1 测试基线的已知失败（2026-12-26 现查）
 
@@ -125,10 +127,28 @@ D3 ──> 8 / 9 / 22
 |---|---|---|
 | `rds-app --test editor_exec_pump` · `a_table_receipt_lands_and_notifies_the_registered_host` | `gpui-fast 0.1.24` `elements/div.rs:648` 的 `debug_assert!` 报 `calling on_drag more than once on the same element is not supported` | **既有失败，与编码改动无关**：把我的改动 `git stash` 后重跑该 target，同样 1 failed / 10 passed。疑为编辑器结果宿主渲染路径对同一 `div` 两次 `on_drag`（`gpui-fast` 0.1.24 起该调用严格化）。待修，不进 #15 范围 |
 
+### 5.2 `cargo clippy -D warnings` 存量债（2026-12-26 现查，未清理）
+
+`cargo clippy --workspace --all-targets -- -D warnings` 目前**不绿**，挡住它的全是本轮之前既有的风格 lint，
+且集中在最近「后端第 4 刀」提交里（`dda9186d` 一带）。清理动作不属于任何一个 P2 项，单独记在这里：
+
+| 位置 | lint | 数量 |
+|---|---|---|
+| `crates/editor/model/src/doc.rs:31` | `derivable_impls`（`impl Default for Encoding` 可 derive） | 1 |
+| `crates/store/src/persistence/project_audit.rs`（124 / 138 / 165 / 284 …） | `collapsible_if`（嵌套 `if let`） | 4 |
+| `crates/store/src/persistence/project_migrate.rs`（77 / 124 …） | `collapsible_if` | 2 |
+| `crates/workbench/src/components/engine_capabilities.rs`（162 / 1575 / 2274 / 2386 …） | `clone_on_copy`（`AnyWindowHandle`）/ `if_same_then_else` | 5 |
+| `crates/workbench/src/view/workspace.rs:944` | `clone_on_copy` | 1 |
+
+- 已清 1 条：`crates/shared/src/project_vault.rs::decrypt_with_layers` 的 `collapsible_if` 改 let-chain（P2 #11 顺带）。
+- 验证本轮改动时的实际口径：`-p rds-shared -p rds-settings --all-targets -- -D warnings` **exit 0**（零放行）；
+  `-p rds-workbench -p rds-app` 需放行上述四类 lint 后 **exit 0**（我改的 `dock.rs` / `main.rs` 无告警）。
+- `engine_capabilities.rs` 里有作者本人的在改内容，清理前先确认工作区状态，别把 WIP 收进去。
+
 ## 6. 明确不做（省得再讨论一遍）
 
 - **不对齐 DBeaver 视觉**：只对齐功能与交互，视觉皮肤走自研（`design-spec.md`）。
-- **不迁 Fluent / `.ftl`**：现状 1981 词条 + 中文原文即 key 的机制够用，迁移成本远大于收益（结论见 `i18n.md`）。
+- **不迁 Fluent / `.ftl`**：现状 1995 词条 + 中文原文即 key 的机制够用，迁移成本远大于收益（结论见 `i18n.md`）。
 - **不复制 `Winc` / `Plinth` 代码**：两者 `GPL-3.0-or-later`，只借工程配方与文档结构。
 - **不在本文件记 UI 细节待办**：一律进 `ui-todo.md`。
 - **不引入 `ignore` / `.gitignore` 忽略语义**：现有遍历对象全是应用自有目录（草稿箱 / CAS / 插件 / 日志 / 规则目录），不会出现 `target/`、`node_modules/`、`.git`。等出现「跨任意项目目录搜索」这类新需求再议，不提前加依赖（证据见 §3.3 #14）。

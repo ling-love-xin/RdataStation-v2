@@ -7,8 +7,12 @@ pub struct Appearance {
     pub theme_mode: AppearanceMode,
     #[serde(default = "default_font_size")]
     pub font_size: f32,
-    /// 界面语言（`"zh"` / `"en"`，默认中文）。变更时同步到 `shared::i18n`
-    /// （全 UI 文案即时切换），见 `SettingsService::set_locale`。
+    /// 界面语言（`"system"` / `"zh"` / `"en"`，默认 `"system"` = 跟随系统 UI 语言）。
+    ///
+    /// 变更时同步到 `shared::i18n`（全 UI 文案即时切换），见 `SettingsService::set_locale`。
+    /// `"system"` 在**每次启动**时重新探测（`Locale::detect_system`），不是启动一次就固化；
+    /// 只有显式选过 `zh` / `en` 的用户才是固定档。已有的 `settings.json` 里都写着
+    /// `zh` / `en`（旧默认值随全量序列化落过盘），所以这次改默认值**不会**让老用户变语言。
     #[serde(default = "default_locale")]
     pub locale: String,
     /// 标签栏单标签最大宽度（px，默认 200）。窗口多 / 长连接名时给上限 + 省略，
@@ -53,8 +57,12 @@ fn default_font_size() -> f32 {
     16.0
 }
 
+/// 新装默认：跟随系统界面语言（中文系统 → 中文，其余 → 英文）。
+///
+/// 唯一目标是「首次启动别逼人手动切语言」；老用户 `settings.json` 里已存 `zh` / `en`，
+/// 不受本默认值影响（见字段注释）。与登记表 `appearance.locale` 的 `default_json` 同步。
 fn default_locale() -> String {
-    "zh".to_string()
+    shared::i18n::SETTING_SYSTEM.to_string()
 }
 
 fn default_tab_bar_max_width() -> f32 {

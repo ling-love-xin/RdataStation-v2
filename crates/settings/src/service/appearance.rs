@@ -61,8 +61,8 @@ pub(crate) fn apply_slot(
             let Some(code) = value.as_text() else {
                 return false;
             };
-            // 只认 zh / en（页面只给预设档；设置文件被手改坏时拒绝，不猜）。
-            if !(code == "zh" || code == "en") {
+            // 只认三档 `system` / `zh` / `en`（页面只给预设档；设置文件被手改坏时拒绝，不猜）。
+            if !matches!(code, "zh" | "en" | shared::i18n::SETTING_SYSTEM) {
                 return false;
             }
             SettingsService::set_locale(code, window, cx);
@@ -214,9 +214,12 @@ impl SettingsService {
         }
         cx.refresh_windows();
     }
-    /// 读取当前界面语言（默认中文）。
+    /// 读取当前界面语言（默认档 `"system"` → 按系统 UI 语言探测）。
+    ///
+    /// 返回的是**解析后**的语言。落盘原值（`"system"` / `"zh"` / `"en"`）由设置页
+    /// 从 registry 的落盘值文本直接读，不需要另开取值口。
     pub fn locale(cx: &App) -> shared::i18n::Locale {
-        shared::i18n::Locale::from_code(&cx.global::<Settings>().appearance.locale)
+        shared::i18n::Locale::from_setting(&cx.global::<Settings>().appearance.locale)
     }
     /// 读取当前主题包 id（默认 `"rds"` = 现役主题）。
     ///
@@ -298,22 +301,45 @@ impl SettingsService {
     /// 设置并持久化界面语言，即时生效：更新 global → 写 settings.json →
     /// 同步 `shared::i18n` 全局语言（`tr()` 查表基准）→ 同步组件库内置文案 →
     /// 刷新所有窗口（全 UI 文案即时切换）。
+    ///
+    /// `code` 接受三档：`"system"`（跟随系统）/ `"zh"` / `"en"`。`"system"` **原样落盘**——
+    /// 若像以前那样把解析结果回写，用户选了"跟随系统"也会被固化成一次探测结果。
     pub fn set_locale(code: &str, _window: Option<&mut gpui_kit::Window>, cx: &mut App) {
-        let locale = shared::i18n::Locale::from_code(code);
+        let locale = shared::i18n::Locale::from_setting(code);
+        let stored = if code == shared::i18n::SETTING_SYSTEM {
+            shared::i18n::SETTING_SYSTEM.to_string()
+        } else {
+            // 未知码归一成 zh / en（不把垃圾字符串写进设置文件）。
+            locale.code().to_string()
+        };
         {
             let settings = cx.global_mut::<Settings>();
-            settings.appearance.locale = locale.code().to_string();
+            settings.appearance.locale = stored;
         }
         let settings = cx.global::<Settings>().clone();
         persist(&settings);
-        shared::i18n::set_locale(locale);
-        // 组件库自带文案（Dialog 的确认/取消、Select 占位、Pagination、Empty、Diff…）走
-        // rust-i18n 的全局 locale，和我们自己的 `shared::i18n` 是两套：不同步的话组件文案
-        // 会一直停在 fallback `en`（中文界面里蹦出 Cancel / No data）。映射见
-        // `Locale::component_code`（存储码 `zh` ≠ 组件库语言键 `zh-CN`）。
-        gpui_kit::component::set_locale(locale.component_code());
-        cx.refresh_windows();
+        sync_locale_globals(locale, cx);
     }
+
+    /// 按已存的语言档把语言同步到三处全局态，**不写盘**。
+    ///
+    /// 启动时用它（`crates/app/src/main.rs`）：走 [`SettingsService::set_locale`] 会把
+    /// 解析结果回写成 `zh` / `en`，那等于把 `"system"` 档在第一次启动就固化了。
+    pub fn apply_locale(cx: &mut App) {
+        let locale = Self::locale(cx);
+        sync_locale_globals(locale, cx);
+    }
+}
+
+/// 语言的三处落点：`shared::i18n`（`tr()` 查表基准）+ 组件库 rust-i18n + 全窗口重绘。
+///
+/// 组件库自带文案（Dialog 的确认/取消、Select 占位、Pagination...）走**另一套** rust-i18n
+/// 全局 locale；不同步的话组件文案会一直停在 fallback `en`（中文界面里蹦出 Cancel）。
+/// 映射见 `Locale::component_code`（存储码 `zh` ≠ 组件库语言键 `zh-CN`）。
+fn sync_locale_globals(locale: shared::i18n::Locale, cx: &mut App) {
+    shared::i18n::set_locale(locale);
+    gpui_kit::component::set_locale(locale.component_code());
+    cx.refresh_windows();
 }
 
 #[cfg(test)]
