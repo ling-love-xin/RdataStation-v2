@@ -62,7 +62,7 @@
 | # | 事项 | 依据 / 现状 | 预估 | 依赖 |
 |---|---|---|---|---|
 | 4 | 测试 + 目视验证 | **编译全绿，含真链接**：`cargo check --workspace --all-targets` exit 0、0 warning；合并后又在干净 worktree 补了真链接验证——`cargo build -j 2 -p rds-app --bin rds-app` 与 `cargo test -j 2 -p rds-app --no-run` 均 exit 0、0 warning（2026-12-26）。期间发现并修掉 1.1.0 引爆的 `CVT1100 资源重复`：`gpui-fast-windows` 在 `windows-manifest` 下自嵌 `MANIFEST/1`，宿主 `build.rs` 的 `set_manifest_file` 又嵌一份 → 已回归"宿主只嵌 icon"，根因与证据见 [`gpui-kit-1.1.0-upgrade-report.md`](architecture/dependencies/gpui-kit-1.1.0-upgrade-report.md) §10。仍待做：全量 `cargo test` **执行**用例（编译已通，未跑）+ `ui-todo.md` §五 的 8 项 V-* 目视（作者本人） | 1 天 | 3 |
-| 5 | 升级后释放 1.1.0 新能力 | 逐项核实结果见 [`gpui-kit-1.1.0-capability-adoption.md`](architecture/dependencies/gpui-kit-1.1.0-capability-adoption.md)：**唯一真缺口是结果集多选**（`TableState::multiple` 未开，所以 Shift 范围 / Ctrl+A / 多行复制都不存在；`select_on_modifier_click` 只是单选语义）；`TabBar::on_reorder` 已接（`result_panel/src/sets.rs:342`）；`set_bottom_dock_spans_sides` 按 DBeaver 形态不做；`TabVariant::Folder` 属视觉决策；`accessibility_id`、`begin/end_undo_group` 为质量项 | 按需 | 4 |
+| 5 | 升级后释放 1.1.0 新能力 | **已逐项核实完毕，无功能缺口**：详见 [`gpui-kit-1.1.0-capability-adoption.md`](architecture/dependencies/gpui-kit-1.1.0-capability-adoption.md)。结果集选区/复制早已按 DBeaver 矩形模型自建（`grid/selection.rs` + `grid/delegate.rs:586/608/640/694/742`），**不该**改开 `TableState::multiple`（任意行集合语义，会与 delegate 铺色双轨）；`TabBar::on_reorder` 已接；`set_bottom_dock_spans_sides` 按 DBeaver 形态不做；`TabVariant::Folder` 属视觉决策；剩两项可选质量项（`begin/end_undo_group`、`accessibility_id`） | 按需 | 4 |
 
 ### 3.3 P2 · 工程基线（一项一支）
 
