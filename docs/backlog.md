@@ -149,6 +149,16 @@ D3 ──> 8 / 9 / 22
   `-p rds-workbench -p rds-app` 需放行上述四类 lint 后 **exit 0**（我改的 `dock.rs` / `main.rs` 无告警）。
 - `engine_capabilities.rs` 里有作者本人的在改内容，清理前先确认工作区状态，别把 WIP 收进去。
 
+### 5.3 `cargo fmt --check` 存量债（2026-12-26 现查，未清理）
+
+`rustfmt --check` 对 `crates/app/src/{main.rs,assets.rs}` **不通过**，三处全是本轮之前既有的格式差异：
+`main.rs` 的 `use settings::SettingsService;` 排在 `settings::model::AppearanceMode` 之后（rustfmt 要求提到
+`settings::commands` 之前）、`assets.rs:43` 的 let-chain 大括号、`assets.rs:214` 的 `assert!` 换行。
+
+- 已核 `git show HEAD:crates/app/src/main.rs`：第 28 行 import 顺序与现状**逐字相同** → 非性能埋点引入。
+- 为什么不顺手 `cargo fmt -p rds-app`：它会连带重排整个 crate，把无关行卷进 diff，评审时看不出真实改动。
+  真要清，单开一刀只跑 fmt、不夹业务改动，并同步 `.github/workflows/ci.yml` 加 `cargo fmt --check` 门禁。
+
 ## 6. 明确不做（省得再讨论一遍）
 
 - **不对齐 DBeaver 视觉**：只对齐功能与交互，视觉皮肤走自研（`design-spec.md`）。
