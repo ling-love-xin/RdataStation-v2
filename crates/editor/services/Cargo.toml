@@ -2,6 +2,7 @@
 name = "rds-editor-services"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "编辑器外部能力实现：SQL 数据面 / LSP 客户端与进程 / 内核 / 子进程 / 文件"
 
 [dependencies]

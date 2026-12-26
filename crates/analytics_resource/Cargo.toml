@@ -2,6 +2,7 @@
 name = "rds-analytics-resource"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "M6 资产库 / 分析存档：归档 / 取回 / 版本（内容指纹）"
 
 [dependencies]

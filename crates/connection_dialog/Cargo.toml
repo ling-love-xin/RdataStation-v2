@@ -2,6 +2,7 @@
 name = "rds-connection-dialog"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "连接对话框组件与连接服务层（自 rds-workbench 下沉：connection_dialog / connection_service / driver_service / data_source_service / workspace_loader / secret_integration）"
 
 [dependencies]

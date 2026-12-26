@@ -2,6 +2,7 @@
 name = "rds-file-meta"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "RdataStation v2 file meta crate: 文件元信息（书签、上次连接、执行历史等），Sidecar 文件持久化"
 
 [dependencies]

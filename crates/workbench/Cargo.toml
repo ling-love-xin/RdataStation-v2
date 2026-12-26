@@ -2,6 +2,7 @@
 name = "rds-workbench"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "M5 查询工作台：连接管理、结果集、SQL 执行编排"
 
 [dependencies]

@@ -2,6 +2,7 @@
 name = "rds-kernel"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "RdataStation v2 kernel crate: Jupyter 内核协议客户端（ZMQ），供分析模式 Python/R/Julia 内核执行"
 
 [dependencies]

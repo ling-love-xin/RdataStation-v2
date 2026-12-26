@@ -2,6 +2,7 @@
 name = "rds-content-search"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 # 搜索独立 crate（用户点名 2026-10-10：搜索抽 crate，供未来命令面板 / 全局搜索复用）。
 # 职责：目录递归扫描 + 内容逐行匹配 + 结果模型 + 后台任务；不含任何 scratchpad 视图依赖

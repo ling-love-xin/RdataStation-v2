@@ -2,6 +2,7 @@
 name = "rds-result-panel"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "结果集面板：DBeaver 式 Data Editor 方向的结果存储 + 网格视图 + 结果工具栏/状态栏（独立于编辑器宿主）"
 
 # 依赖方向（硬约束）：editor → result_panel → engine / gpui-kit / workbench_shell；

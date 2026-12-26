@@ -3,7 +3,7 @@ name = "rds-notification"
 version.workspace = true
 edition.workspace = true
 description = "RdataStation 通知系统：全局通知推送、合并、历史记录、通知中心"
-license = "MIT"
+license.workspace = true
 
 [lib]
 doctest = false

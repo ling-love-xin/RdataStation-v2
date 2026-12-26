@@ -2,6 +2,7 @@
 name = "rds-connection"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "M3 数据源连接：原生连接 + DuckDB Secret 加速通道"
 
 [dependencies]

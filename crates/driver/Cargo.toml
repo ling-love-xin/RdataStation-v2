@@ -2,6 +2,7 @@
 name = "rds-driver"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "RdataStation v2 driver crate: 数据库连接抽象层（Database/Transaction/Stream trait + 注册发现 + 连接池 + native 实现 + JDBC/Wasm 桥）"
 
 [dependencies]

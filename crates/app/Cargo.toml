@@ -2,6 +2,7 @@
 name = "rds-app"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "App Shell：组合窗口与 Feature 装配，不承载业务逻辑"
 
 [[bin]]

@@ -2,6 +2,7 @@
 name = "rds-cell"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "单元格值（CellValue）的唯一类型定义：编辑器契约层与结果面板共用，零重依赖"
 
 [dependencies]

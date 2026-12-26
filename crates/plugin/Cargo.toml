@@ -2,6 +2,7 @@
 name = "rds-plugin"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "M9 插件系统：Sidecar / WASM 运行时的数据库与分析插件支持"
 
 [dependencies]

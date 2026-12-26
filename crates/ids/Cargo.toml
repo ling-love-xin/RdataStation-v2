@@ -2,6 +2,7 @@
 name = "rds-ids"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "跨模块共享的身份类型（DocumentId 等）：零依赖，任何层都可依赖"
 
 [dependencies]

@@ -2,6 +2,7 @@
 name = "rds-engine"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "RdataStation v2 engine crate: 双引擎基础设施（DuckDB 分析引擎 + 驱动层 + DBI + 缓存 + 连接管理）"
 
 [dependencies]

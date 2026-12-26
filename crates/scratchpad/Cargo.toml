@@ -2,6 +2,7 @@
 name = "rds-scratchpad"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "M5 草稿箱：类 VS Code 文件管理的草稿工作区"
 
 [dependencies]

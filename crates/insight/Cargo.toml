@@ -2,6 +2,7 @@
 name = "rds-insight"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "M8 洞察模块：库/表/列画像、规则引擎、质量评分"
 
 [dependencies]

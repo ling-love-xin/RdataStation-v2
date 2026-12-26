@@ -2,6 +2,7 @@
 name = "rds-paths"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "运行时数据路径的唯一解析点：单一根 RDS_HOME 下的 config / data / logs / tmp / extensions"
 
 [features]

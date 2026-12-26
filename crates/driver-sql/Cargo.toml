@@ -2,6 +2,7 @@
 name = "rds-driver-sql"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "驱动侧纯数据层：元数据 SQL 常量 / PG wire 解码 / 枚举码→文案（内核原生驱动与 sqlx 插件共用一份）"
 
 [dependencies]

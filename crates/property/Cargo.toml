@@ -2,6 +2,7 @@
 name = "rds-property"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "属性面板模块：对象类型 → 属性页描述模型、数据容器与注册表契约（自 M4 抽取）"
 
 [dependencies]

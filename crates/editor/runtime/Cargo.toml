@@ -2,6 +2,7 @@
 name = "rds-editor-runtime"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "编辑器执行编排：队列 / 分发 / 取消 / 三后端（tokio，无 GPUI、无数据库驱动）"
 
 [dependencies]

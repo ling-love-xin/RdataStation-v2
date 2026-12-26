@@ -2,6 +2,7 @@
 name = "rds-mock"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "M7 测试数据生成：基于元数据的 mock 数据（仅落 DuckDB 分析引擎）"
 
 [dependencies]

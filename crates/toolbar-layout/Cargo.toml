@@ -2,6 +2,7 @@
 name = "rds-toolbar-layout"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "工具栏自定义布局的纯数据模型：项目录 trait、两槽有序布局、组投影、可见性/折叠/移动、稳定编码串"
 
 # 零依赖（连 serde 都不需要：编码串自己写，格式人可读、可手改）。

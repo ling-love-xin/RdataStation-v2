@@ -2,6 +2,7 @@
 name = "rds-editor-model"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "编辑器契约与纯逻辑：文档 / 会话 / 单元 / 文本 / 折叠 / 命令 / 语言 / 结果 + 跨 crate trait"
 
 [dependencies]

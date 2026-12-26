@@ -2,6 +2,7 @@
 name = "rds-editor-ui"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "编辑器唯一 UI crate：三预设共用一份视图，只依赖契约层与 gpui-kit"
 
 [dependencies]

@@ -2,6 +2,7 @@
 name = "rds-shared"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "RdataStation v2 shared crate: 跨 Feature 稳定基础层（error/models/arrow/stream/utils/crypto 等）"
 
 [dependencies]
