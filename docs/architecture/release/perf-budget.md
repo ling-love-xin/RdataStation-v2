@@ -154,63 +154,142 @@ cargo test --release -p rds-result-panel --test scroll_bench -- --nocapture
 ```
 
 **必须 `--release`**：debug 下逐格格式化与布局断言会淹没真实数字。
-输出一行：
+输出两到三行：
 
 ```
-[scroll-bench] rows=100000 cols=8 frames=60 step=40 viewport=1200x800 build=…ms
+[scroll-bench] mode=scroll rows=100000 cols=8 frames=60 step=40 viewport=1200x800 build=…ms
               p50=…ms p95=…ms max=…ms min=…ms mean=…ms
+[scroll-bench] 分段：draw p50=…ms p95=…ms   clear p50=…ms p95=…ms
+[scroll-bench] 单帧 delegate：render_tr=… 次/…ms  render_td=… 次/…ms  rows_count=… 次
 ```
 
-三个开关（都在用例里读，不新增 crate feature）：
+六个开关（都在用例里读，不新增 crate feature）：
 
 | 变量 | 作用 |
 | --- | --- |
 | `RDS_SCROLL_BENCH` | 设任意值才真跑；不设直接返回 |
 | `RDS_SCROLL_BENCH_ROWS` | 覆盖行数（默认 100000）——对照「随行数增长」用 |
-| `RDS_SCROLL_BENCH_MODE` | `redraw` = 只重绘不滚动（剥滚动路径增量用）；其余值 = 滚动 |
+| `RDS_SCROLL_BENCH_COLS` | 覆盖列数（默认 8）——对照「随列数增长」用 |
+| `RDS_SCROLL_BENCH_VIEW` | 覆盖视口高 px（默认 800）——对照「可见行数」用 |
+| `RDS_SCROLL_BENCH_MODE` | `redraw` = 只重绘不滚动；`bare` = 裸 `uniform_list`（剥表格组件）；`noclear` = draw 后不清 retained 树；其余值 = 滚动 |
+| `RDS_SCROLL_BENCH_AB` | 同进程 A/B：前半程基线、后半程切掉某个可疑项，只比较**同进程内**的两个 p50 |
 
-### 5.4 基线（2026-12-26 首次测量，100k 行**未达预算**）
+**跨进程不可比**：同一配置连跑三次出现过 p50 = 268 / 422 / 402 ms，本机有后台负载与
+杀毒扫描，进程间漂移可达 1.5 倍。任何 A/B 结论必须来自同一进程（`_AB` 开关）或同一批次
+连续运行；绝对值只作量级参考。
+
+### 5.4 基线
 
 > 填表规则同 §3.5：只在同一台机器、同一 profile 下比较，换环境另起一行。
 
 条件：本机（15.8 GB / release / 无 GPU 的无头渲染）/ 1200×800 视口 / 8 列 /
 每帧滚 40 行 / 60 帧。
 
-| 总行数 | p50 | p95 | max | 结论 |
-| --- | --- | --- | --- | --- |
-| 1,000 | **8.75 ms** | 14.33 ms | 14.80 ms | 达标（p95 < 16.7） |
-| 10,000 | **23.76 ms** | 30.42 ms | 33.25 ms | 超预算约 1.8 倍 |
-| 100,000 | **261.58 ms** | 291.71 ms | 358.45 ms | **超预算约 17 倍（≈ 4 fps）** |
+**修复前（2026-12-26，`#25` 未定位）**
 
-**帧耗随总行数增长**，不是常数成本：
+| 总行数 | 列数 | p50 | p95 | 结论 |
+| --- | --- | --- | --- | --- |
+| 1,000 | 8 | **8.75 ms** | 14.33 ms | 达标（p95 < 16.7） |
+| 10,000 | 8 | **23.76 ms** | 30.42 ms | 超预算约 1.8 倍 |
+| 100,000 | 8 | **261.58 ms** | 291.71 ms | **超预算约 17 倍（≈ 4 fps）** |
+| 100,000 | 1 | **29.34 ms** | 54.92 ms | 超预算约 1.8 倍 |
+
+「100k × 8 列 = 261 ms」与「100k × 1 列 = 29 ms」相差 8.9 倍 ≈ 列数之比 8，而两档的
+**可见行数、可见单元格数、delegate 调用次数完全相同**——这一条把根因锁在「每帧 × 每列 ×
+全部行」的形状上。
+
+**修复后（同一批次连续跑，100k 档）**
+
+| 阶段 | p50 | p95 | 相对修前 |
+| --- | --- | --- | --- |
+| 修前 | **261.58 ms** | 291.71 ms | — |
+| 刀 1：`column_text` / `column_stats_matrix` 移出 `render_th` | **52.59 ms** | 97.87 ms | p50 −80% |
+| 刀 2：`column_distinct_values` 也移到菜单闭包内 | **20.01 ms** | 30.80 ms | p50 **−92%** / p95 **−89%** |
+
+`TableState::render` 自身（`RDS_TABLE_TRACE=1` 时打印）从 391–444 ms 降到 29–37 ms（刀 1 后）。
+
+**三档曲线（刀 2 后，同一批次）**
+
+| 总行数 | p50 | p95 |
+| --- | --- | --- |
+| 1,000 | 18.37 ms | 33.58 ms |
+| 10,000 | 15.18 ms | 21.39 ms |
+| 100,000 | **20.01 ms** | 30.80 ms |
+
+**帧耗与总行数脱钩了**——三档落在同一量级（15–20 ms），不再有「10k→100k ×11」那种增长。
+仍超 16.7 ms 预算（p95 1.8 倍），剩余两段见 §5.6。
+
+**帧耗随总行数增长**（修复前），不是常数成本：
 
 | 区间 | 行数 × | 帧耗 × | 每万行增量 |
 | --- | --- | --- | --- |
 | 1k → 10k | ×10 | ×2.7 | ≈ 16.7 ms / 万行 |
 | 10k → 100k | ×10 | ×11.0 | ≈ 26.4 ms / 万行 |
 
-### 5.5 已排除的两个方向（对照实验结论）
+超线性来自「每帧 × 每列 × 全部行」的全表扫（§5.5），它对行数与列数是**乘法**关系；
+1k 档只达标是**因为乘出来还小**，不是因为它走了另一条路径。
 
-同一台机器、100k 行、同一视口：
+### 5.5 根因（已定位、已修复）
 
-| 模式 | p50 | p95 | 与 scroll 的差 |
+**根因是 `render_th` 里的两次整列预计算**，位于本仓
+`crates/result_panel/src/grid/header.rs` 构造 `ColumnMenuHooks` 处（修复前）：
+
+```rust
+copy_column_text: delegate.column_text(column),                             // O(全部行)
+stats_text: stats_lines(&delegate.column_stats_matrix(column)).join("\n"),  // O(全部行)
+```
+
+这两项是「复制此列」与「列统计」菜单项的载荷，却被放在**每帧、每列**执行的 `render_th`
+里算：100k 行 × 8 列 = 每帧 80 万行次的字符串拼接与统计遍历。而它们真正只需要在
+**用户点开菜单那一刻**存在。
+
+**修法（两刀，同一根因）**
+
+1. `ColumnMenuHooks` 删掉 `copy_column_text` / `stats_text` 两个字段，改由
+   `column_menu::apply_item` 在菜单项 `on_click` 内用 `table.read(app).delegate()` 现算。
+2. `ContextTarget::column_values` 置空，`column_menu_items` / `column_menu_plan` 的调用整体
+   搬进 `.dropdown_menu(...)` / `.context_menu(...)` 闭包，进闭包先补 `column_values`。
+   这一刀必须做：去重扫有 `COLUMN_FILTER_VALUE_LIMIT` 提前退出，但**整列同值时退不出**
+   （`NULL` 列要扫满全表才够 limit），所以它最坏仍是 O(列长)。
+
+行为不变（点击/打开菜单时算出的结果与原来一致），成本从「每帧 × 每列 × N」变成
+「每次点击/打开 × 1 列 × N」。
+
+**排除过的方向（全部实测，均非元凶）**
+
+| 候选 | 实验 | 结果 | 判读 |
 | --- | --- | --- | --- |
-| `scroll`（`scroll_to_row` + draw） | 265.85 ms | 282.86 ms | — |
-| `redraw`（只 `cx.notify()` + draw，不滚动） | 259.49 ms | 272.42 ms | **−6.4 ms** |
+| 滚动路径 | `redraw`（只 notify 不滚） | 259.49 vs 265.85 ms | 滚动只占 6.4 ms / 2.4% |
+| 可见行光栅化 | 视口压到 20 px（≈1 行） | 263.84 ms | 与可见行数**无关** |
+| 虚拟列表框架 | `bare` 裸 `uniform_list`（10 万 item） | **0.12 ms** | 框架本身无问题 |
+| `uniform_list` item 数 | `RDS_TABLE_MAX_ITEMS=1000` | 370.87 ms | 与 item 数**无关** |
+| retained 树重建 | `noclear`（draw 后不清树） | 289.13 ms | 不是清树/重建 |
+| 清 retained 树 | draw / clear 分段 | clear = **0.41–0.47 ms** | 整帧 99.9% 在 draw |
+| delegate 全部方法 | `grid::calls` 单帧计数 | `render_tr`=41/0.01 ms、`render_td`=353/0.64 ms、`rows_count`=2 | delegate 合计 < 0.7 ms（0.2%） |
+| 列去重 `column_distinct_values` | 同进程 A/B 半程关掉 | 409.68 → 393.30 ms（−16 ms，4%） | 在**刀 1 未做**时只占 4%；刀 1 之后它变成剩余残量的主体（48 → 20 ms），故列为刀 2 |
 
-1. **不是滚动路径**：`TableState::scroll_to_row`（`table/state.rs:1155` →
-   `scroll_body_to_row` → `vertical_scroll_handle.scroll_to_item`）只占 6.4 ms / 2.4%。
-2. **不是虚拟列表布局**：表格用的是 `uniform_list`（`table/state.rs:4248`、import 见 `:24`），
-   布局回调只对可见行跑，本身不随总行数增长。
+`RDS_TABLE_TRACE=1` 下 `TableState::render` 自身耗时（修复前 391–444 ms）把成本进一步锁在
+**element 构建阶段**，而不是 prepaint / paint（后者只有约 5 ms 的行 prepaint：
+`RenderRow::prepaint` 单行 130 µs × 40 行）。
 
-所以热点在**「持有 N 行数据的表格整帧重绘」本身**：每次 `draw` 都有与总行数成比例的活。
-精确到函数这一层本轮**未定位**（列 × 行的乘积效应也没测），登记为 `backlog.md` P0 卡顿条目，
-定位线索见该条目的「已排除 / 下一步」。
+**与 dbdelve-ref 的数字为什么不能直接比**
+
+`D:\RdataStation\RDS\dbdelve-ref\BENCHMARKS.md` 测的是「按下执行 → 结果区最后一次变化」
+（60 fps 录屏判定、3 s 无变化且 CPU <10% 才算完、5 轮中位数），**全文没有滚动帧耗这一项**；
+它的 100k 行 5.55 s / 1M 行 55.6 s 是**取数 + 首屏**，不是「每帧滚一屏」。所以「我们 261 ms
+vs 它 5.55 s」是两个不同指标，不能相减也不能相除。它的 grid 确实是双轴虚拟化
+（`AGENTS.md:1552` 用 `v_virtual_list`），但那只说明它没有我们这种「每帧全表扫」，
+**不能推出它的滚动帧耗是多少**——要下这个结论必须在同一口径下重测它。
 
 ### 5.6 判读
 
-- 预算：**p95 ≤ 16.7 ms**（60 Hz 一帧）。当前 100k 行**远未达标**，故本项只到
-  「有可复跑的基准 + 一条实测结论」，**不宣称性能已达标**。
+- 预算：**p95 ≤ 16.7 ms**（60 Hz 一帧）。修复后 100k × 8 列 p95 **30.80 ms**，
+  **不宣称达标**（超预算 1.8 倍，但已从 17.5 倍降下来，且不再随行数增长）。
+- 剩余 20 ms 的去向：`TableState::render` 自身的 element 构建（41 行 × 8 列的 `div`
+  builder 链与 `AnyElement` 装箱）约 10–15 ms，prepaint + paint 约 5–10 ms（328 个单元格
+  的文本整形与软件光栅化）。前者随**可见列数**线性，与总行数无关——下一刀要削它只能减少
+  每格的 builder 层数（例如把单元格的 `div` 包装并进 delegate 的 `render_td` 返回类型），
+  或换 `text` 复用已整形的字形。
 - **不做断言**：无头渲染的绝对值受字体、字形缓存与机器负载影响，硬门禁会变成随机红。
   数字进人工判读，与 §3.6 一样挂发布前手工门禁。
 - 判回退只看同一行数档的 p95：先加 `RDS_SCROLL_BENCH_ROWS` 对齐行数，再比。
@@ -222,7 +301,8 @@ cargo test --release -p rds-result-panel --test scroll_bench -- --nocapture
 | 表头带高走组件默认档 | 表头可能比生产窄几像素，可视行数 ±1 | `header_row_height()` 是 `rds-result-panel` crate 内私有方法，集成测试拿不到；要为测试开 `pub` 会把内部布局细节暴露成 API |
 | 不含事件分发 | 少几微秒 | 与数据量无关，且不改变帧耗结构 |
 | 不含滚轮惯性/动画 | 真实滚动可能连续多帧小 delta | 本基准每帧跳 40 行，压的是更坏的单帧成本 |
-| 无头软件光栅化 | 绝对值可能高于有 GPU 的真机 | 本机无 GPU 可用；**趋势（随行数增长）不受影响**，而趋势才是结论 |
+| 无头软件光栅化 | 绝对值可能高于有 GPU 的真机 | 本机无 GPU 可用；**趋势（随行数/列数增长）不受影响**，而趋势才是结论 |
+| 进程间漂移可达 1.5 倍 | 同一配置三次跑出 268 / 422 / 402 ms | 本机有后台负载；**A/B 必须同进程**（`RDS_SCROLL_BENCH_AB`），绝对值只作量级参考 |
 
 ## 6. 环境变量
 
@@ -231,4 +311,7 @@ cargo test --release -p rds-result-panel --test scroll_bench -- --nocapture
 | `RDS_PERF_TRACE` | `1` / `true` / `yes` 时启用手工埋点（`[perf] …`），其余值或不设则零开销 |
 | `RDS_SCROLL_BENCH` | 设任意值时滚动帧耗用例才真跑；不设直接返回（`scroll_bench.rs`） |
 | `RDS_SCROLL_BENCH_ROWS` | 覆盖基准行数（默认 100000），见 §5.3 |
-| `RDS_SCROLL_BENCH_MODE` | `redraw` = 只重绘不滚动，见 §5.3 / §5.5 |
+| `RDS_SCROLL_BENCH_COLS` | 覆盖基准列数（默认 8），见 §5.3 |
+| `RDS_SCROLL_BENCH_VIEW` | 覆盖视口高 px（默认 800），见 §5.3 |
+| `RDS_SCROLL_BENCH_MODE` | `scroll` / `redraw` / `bare` / `noclear`，见 §5.3 / §5.5 |
+| `RDS_SCROLL_BENCH_AB` | 同进程 A/B，见 §5.3 |

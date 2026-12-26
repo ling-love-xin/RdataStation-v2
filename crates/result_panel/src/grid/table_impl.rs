@@ -86,9 +86,11 @@ impl TableDelegate for ResultGridDelegate {
         _window: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
+        crate::grid::calls::RENDER_TR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let started = std::time::Instant::now();
         let theme = cx.theme();
         let tr = div().id(("row", row_ix));
-        if self.selected_row == Some(row_ix) {
+        let row = if self.selected_row == Some(row_ix) {
             tr.bg(theme.tokens.table_active)
                 // 回归哨兵：颜色在 headless 下读不到，用例只能坐实「选中行分支真的在跑」
                 .debug_selector(|| "editor-result-row-selected".to_string())
@@ -102,7 +104,10 @@ impl TableDelegate for ResultGridDelegate {
                 .debug_selector(|| "editor-result-row-odd".to_string())
         } else {
             tr
-        }
+        };
+        crate::grid::calls::RENDER_TR_NANOS
+            .fetch_add(started.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        row
     }
 
     /// 表头行容器：补一条下边线（对齐 DBeaver `header.border`）
@@ -149,7 +154,12 @@ impl TableDelegate for ResultGridDelegate {
         window: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        crate::grid::cell::render_td(self, row_ix, col_ix, window, cx)
+        crate::grid::calls::RENDER_TD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let started = std::time::Instant::now();
+        let cell = crate::grid::cell::render_td(self, row_ix, col_ix, window, cx);
+        crate::grid::calls::RENDER_TD_NANOS
+            .fetch_add(started.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        cell
     }
 
     /// 右键菜单（转发到 [`crate::grid::menu::context_menu`]）
@@ -191,6 +201,7 @@ impl TableDelegate for ResultGridDelegate {
     }
 
     fn rows_count(&self, _cx: &App) -> usize {
+        crate::grid::calls::ROWS_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // 转置视图一行 = 一个可见字段（行数 = 可见列数）
         if self.transposed {
             return self.transpose_columns().len();

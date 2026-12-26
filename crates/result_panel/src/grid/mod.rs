@@ -65,6 +65,7 @@
 //! **对外 pub 面不变**（editor 侧 `pub use result_panel::grid::*` 通配重导出不受影响）。
 
 pub(crate) mod array_cell;
+pub mod calls;
 pub(crate) mod cell;
 pub(crate) mod column_menu;
 pub(crate) mod delegate;

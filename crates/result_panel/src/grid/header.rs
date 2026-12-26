@@ -21,7 +21,6 @@ use super::column_menu::{
 };
 use super::delegate::ResultGridDelegate;
 use super::menu::{ContextTarget, column_menu_items};
-use super::stats::stats_lines;
 use crate::rowset::RowRef;
 use crate::store::ColumnKind;
 use crate::ui;
@@ -416,7 +415,9 @@ pub(crate) fn render_th(
         enter_engine: false,
         table: delegate.result_table.clone(),
         column_filter_active: delegate.has_column_filter(column),
-        column_values: delegate.column_distinct_values(column),
+        // 【性能 #25】留空：`column_values` 是 O(列长) 扫（整列 NULL 会扫满全表），
+        // 只在菜单真正打开时由 `build_flat_menu` / `build_plan_menu` 的闭包现算。
+        column_values: Vec::new(),
         sort_active: delegate
             .sort_state()
             .is_some_and(|(sort_col, _)| sort_col == column),
@@ -437,8 +438,10 @@ pub(crate) fn render_th(
         // 同上：筛选条显隐项也不在列头菜单里
         show_filter_panel: delegate.show_filter_panel(),
     };
-    // 动作句柄 + 预计算文本（复制整列 / 统计正文都在闭包外算好：菜单 builder 是 `Fn`，
-    // 可能被调多次，且不能再借 `delegate`）
+    // 动作句柄。**这里不许再预计算任何整列文本**：`render_th` 每帧每列都跑，
+    // 而「复制整列」`column_text` 与「列统计」`column_stats_matrix` 都是 O(行数)，
+    // 放进构造点等于每帧全表扫一遍（100k×8 实测单帧 260 ms，见 docs §5.5）。
+    // 两者都在菜单项 `on_click` 里现算（`column_menu::apply_item`）。
     let column_menu_hooks = ColumnMenuHooks {
         table: cx.entity().clone(),
         layout_queue: delegate.action_queue.clone(),
@@ -448,18 +451,27 @@ pub(crate) fn render_th(
         insight_column: delegate.on_insight_column.clone(),
         column_filter: delegate.on_column_filter.clone(),
         column_name: name.clone(),
-        copy_column_text: delegate.column_text(column),
-        stats_text: stats_lines(&delegate.column_stats_matrix(column)).join("\n"),
         // `面板▸`：与数据格右键共用同一份注入构造器（真值三个落点共用 `fillPanelsMenu()`，
         // `ResultSetViewer.java:3224-3234`）；`None` 时列头也不摆
         panels: delegate.panels_menu_builder.clone(),
     };
     // ① 下拉三角内容：平铺（真值 `showColumnMenu` 就是「排序 + 筛选」平铺；
     // 本仓在此之上还带列级增强项：复制此列 / 冻结 / 隐藏 / 列统计 / 显示全部 / 洞察）
-    let flat_items = column_menu_items(&column_menu_target);
+    // ① 下拉三角内容：平铺（真值 `showColumnMenu` 就是「排序 + 筛选」平铺；
+    // 本仓在此之上还带列级增强项：复制此列 / 冻结 / 隐藏 / 列统计 / 显示全部 / 洞察）
+    //
+    // 【性能 #25】两项都**不在每帧算**：`column_values` 是 O(列长) 的去重扫（遇重复值列
+    // ——比如整列 NULL——会扫满全表才够 `COLUMN_FILTER_VALUE_LIMIT`），而 `flat_items` /
+    // `plan` 只是被 move 进菜单闭包、开菜单时才读。所以这里只留一份轻量 target 模板，
+    // 真正取值与建项都在闭包里做。`ContextTarget` 的其余字段全是 O(1) 快照。
+    let flat_target = column_menu_target.clone();
+    let flat_table = cx.entity().clone();
+    let flat_column = column;
     let flat_hooks = column_menu_hooks.clone();
     // ② 右键计划：分组（`复制列名` 顶层 + `筛选▸` / `排序▸` / `列操作▸`）
-    let plan = column_menu_plan(&column_menu_target);
+    let plan_target = column_menu_target;
+    let plan_table = cx.entity().clone();
+    let plan_column = column;
     let plan_hooks = column_menu_hooks.clone();
     // 【DBeaver 对齐】列头右端的 `drop_down` 图标**常显**：真值 `IMAGE_FILTER = UIIcon.DROP_DOWN`
     // （`GridColumnRenderer.java:46`），`icons/misc/drop_down.svg` 是 `#3387C5` 蓝色实心三角、
@@ -482,8 +494,14 @@ pub(crate) fn render_th(
                     // 左右各余 1.5 就是真值那 3px 间距。推导见 `ui::RESULT_HEADER_TRIANGLE_SLOT`。
                     .with_size(ui::RESULT_HEADER_TRIANGLE_SLOT)
                     .menu_accessibility_label(format!("列菜单：{name}"))
-                    .dropdown_menu(move |menu, _window, _cx| {
-                        build_flat_menu(menu, &flat_items, &flat_hooks)
+                    .dropdown_menu(move |menu, _window, cx| {
+                        let mut target = flat_target.clone();
+                        target.column_values = flat_table
+                            .read(cx)
+                            .delegate()
+                            .column_distinct_values(flat_column);
+                        let items = column_menu_items(&target);
+                        build_flat_menu(menu, &items, &flat_hooks)
                     }),
             ),
     );
@@ -548,7 +566,13 @@ pub(crate) fn render_th(
             .build(window, cx)
         })
         .context_menu(move |menu, window, cx| {
-            build_plan_menu(menu, plan.clone(), &plan_hooks, window, cx)
+            let mut target = plan_target.clone();
+            target.column_values = plan_table
+                .read(cx)
+                .delegate()
+                .column_distinct_values(plan_column);
+            let plan = column_menu_plan(&target);
+            build_plan_menu(menu, plan, &plan_hooks, window, cx)
         });
     // `ContextMenu<Div>` 在 gpui-fast 下只实现 `Element`（`IntoElement` 的 impl 被
     // `#[cfg(not(feature = "gpui-fast"))]` 门掉），再包一层 `div` 回到 `Div`：

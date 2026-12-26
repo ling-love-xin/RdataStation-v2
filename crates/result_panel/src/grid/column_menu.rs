@@ -111,10 +111,6 @@ pub(crate) struct ColumnMenuHooks {
     pub column_filter: Option<ColumnFilterHook>,
     /// 列名（复制列名 / 统计标题 / 无障碍标签用）
     pub column_name: String,
-    /// 「复制此列」的整列文本（闭包外算好，菜单构造时不再遍历整列）
-    pub copy_column_text: String,
-    /// 「列统计」的弹层正文（同上）
-    pub stats_text: String,
     /// `面板▸` 的构造器（与数据格右键同一份 `PanelsMenuBuilder`）；`None` = 面板没接线，
     /// 对应真值 `FEATURE_PANELS` 未开 → 不摆空壳子菜单（`ResultSetViewer.java:3225`）
     pub panels: Option<crate::grid::PanelsMenuBuilder>,
@@ -150,11 +146,14 @@ pub(crate) fn apply_item(
                 },
             ));
         }
-        ContextAction::CopyColumn(_) => {
-            let text = hooks.copy_column_text.clone();
+        ContextAction::CopyColumn(column) => {
+            // 【性能 #25】整列文本 O(行数)：只能在点击时算，不能进 `render_th`
+            // —— 每帧每列算一遍 = 全表单元格数 × 每帧，100k×8 时单帧 260 ms 全部来自这里。
+            let table = hooks.table.clone();
             menu = menu.item(PopupMenuItem::new(label).on_click(
                 move |_, _window, app| {
-                    app.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    let text = table.read(app).delegate().column_text(column);
+                    app.write_to_clipboard(ClipboardItem::new_string(text));
                 },
             ));
         }
@@ -204,13 +203,18 @@ pub(crate) fn apply_item(
                 },
             ));
         }
-        ContextAction::ColumnStats { column: _ } => {
-            // 统计是**网格自己算**（纯遍历），弹层由宿主开
+        ContextAction::ColumnStats { column } => {
+            // 统计是**网格自己算**（纯遍历），弹层由宿主开。
+            // 【性能 #25】同 `CopyColumn`：整列统计是 O(行数)，必须留给点击时算。
             if let Some(hook) = hooks.column_stats.clone() {
                 let name = hooks.column_name.clone();
-                let text = hooks.stats_text.clone();
+                let table = hooks.table.clone();
                 menu = menu.item(PopupMenuItem::new(label).on_click(
-                    move |_, _window, app| hook(name.clone(), text.clone(), app),
+                    move |_, _window, app| {
+                        let stats = table.read(app).delegate().column_stats_matrix(column);
+                        let text = super::stats_lines(&stats).join("\n");
+                        hook(name.clone(), text, app)
+                    },
                 ));
             }
         }
