@@ -408,13 +408,41 @@ fn no_new_hardcoded_color_or_pixel() {
     );
 }
 
+/// 找 vendor 里 gpui-kit 的主题 schema（`vendor/*/crates/component/src/theme/schema.rs`）。
+///
+/// **不写死 vendor 目录名**：目录随升级变（`vendor/gpui-component` → `vendor/gpui-kit-1.1.0`）。
+/// 写死的后果不是"少校验一条"，而是**整条守卫 panic**——2026-12-26 实测：
+/// 0.13.0 → 1.1.0 升级后本函数一直读旧路径并 `expect("读 vendor schema.rs")` 直接失败，
+/// 主题色键名这条校验实际上从升级那天起就没再跑过。多个 vendor 并存时取名字靠后的
+/// （`gpui-kit-1.10.0` > `gpui-kit-1.1.0`，版本号递增时字典序可比）。
+fn theme_schema_path(root: &Path) -> PathBuf {
+    let vendor = root.join("vendor");
+    let Ok(entries) = fs::read_dir(&vendor) else {
+        panic!("找不到 vendor 目录：{}", vendor.display());
+    };
+    let mut hits: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path().join("crates/component/src/theme/schema.rs"))
+        .filter(|p| p.is_file())
+        .collect();
+    hits.sort();
+    hits.pop().unwrap_or_else(|| {
+        panic!(
+            "{} 下没有任何 `<vendor>/crates/component/src/theme/schema.rs`，vendor 布局又变了，请更新本函数",
+            vendor.display()
+        )
+    })
+}
+
 /// 从 gpui-kit 的 schema 抽取 `ThemeConfigColors` 的全部合法 JSON 键名。
 ///
 /// 注意 `base.*` 系列字段是**私有**的（`blue: Option<String>`，无 `pub`），
 /// 只按 `pub` 匹配会漏掉 12 个键 —— 这里对可选 `pub` 都匹配。
 fn schema_color_keys(root: &Path) -> Vec<String> {
-    let src = fs::read_to_string(root.join("vendor/gpui-component/src/theme/schema.rs"))
-        .expect("读 vendor schema.rs");
+    let path = theme_schema_path(root);
+    let src = fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("读 vendor schema {}：{e}", path.display()));
+
     let start = src
         .find("pub struct ThemeConfigColors {")
         .expect("找不到 ThemeConfigColors");

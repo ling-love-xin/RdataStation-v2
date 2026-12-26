@@ -149,6 +149,15 @@ worktree 里跑编译的两个环境坑（脚本/CI 复用时会再撞）：
   `0.48.0/0.52.0/0.61.2`），本次升级**没有**引入 0.62 回归。
 - vendor 内的 `【项目私有 patch】` 注释头保留原样（它们是 patch 台账的行内索引），
   若后续改成只看本文档，需要一次性清理。
+- **守卫写死 vendor 路径 → 升级后静默变成"永红"（已修，2026-12-26）**：
+  `crates/ui_guard/tests/workspace_ui_contract.rs` 的 `theme_asset_colors_only_use_schema_keys`
+  读 `vendor/gpui-component/src/theme/schema.rs`（0.13.0 时代的布局），而 1.1.0 是
+  `vendor/gpui-kit-1.1.0/crates/component/src/theme/schema.rs`。后果不是"少查一条"，而是
+  **整条守卫 `expect` panic** —— 从升级那天起主题色键名这条校验实际上再没跑过（该 target
+  一直红，只是没人单独跑 `cargo test -p rds-ui-guard`）。已改为按
+  `vendor/*/crates/component/src/theme/schema.rs` 探测（多 vendor 并存时取版本字典序靠后者），
+  修后该 target 实跑 **6 passed**，反证主题资产键名与 1.1.0 schema 一致、升级没留脏键。
+  **教训**：任何按字符串拼 vendor 路径的脚本/守卫，都要在升级 checklist 里列一条"跑一遍守卫"。
 
 ## 10. 升级引爆的构建缺陷：`CVT1100` 资源重复（已修）
 
