@@ -31,7 +31,8 @@
 | vendor 版本 | `gpui-base` / `gpui-component` / `gpui-kit` = **1.1.0**（path，`vendor/gpui-kit-1.1.0/`） | `vendor/gpui-kit-1.1.0/crates/*/Cargo.toml` |
 | i18n 词表 | zh **1981** / en **1981**，键集合差集 0 | `crates/shared/locales/*.json` |
 | 上游 1.1.0 | GitHub `v1.1.0` 已在；crates.io 仅 `gpui-base` / `gpui-component` 发到 1.1.0 | recon §2 |
-| 目录遍历 | `read_dir` **111 处 / 57 文件**，无 `walkdir`、无 `ignore` | `rg` |
+| 目录遍历 | ~~`read_dir` 111 处 / 57 文件~~ → **已核实不需要 `ignore`**：约 50 处在 `tests/` 与一次性 probe，其余全是应用自有受控目录；唯一遍历内容的入口是草稿箱搜索，根就是应用自己的草稿箱目录（证据见 §3.3 #14） | `rg` + 逐文件核实 |
+| i18n 守卫 | `ui_guard` 的 `i18n_tr_coverage`：扫 **2022** 条 `tr("…")` / `tr_fmt("…")` 字面量，未登记 **426** 条 / 61 文件按文件冻结在 `BASELINE`，命中数上升即红（2026-12-26） | `crates/ui_guard/tests/i18n_tr_coverage.rs` + [`ui/i18n.md`](architecture/ui/i18n.md) §五 |
 | 编码 | `encoding_rs` + **`chardetng 0.1.17` 已接**（2026-12-26），唯一实现在 `editor/services/src/fs/encoding.rs`（BOM → 严格 UTF-8 → chardetng 三道约束 → GBK 兜底） | 该文件头注释 + [`editor/editor-architecture.md`](architecture/editor/editor-architecture.md) §5.8 |
 | 构建 profile | `[profile.dev]`（`debug = "line-tables-only"`）+ `dev.package."*"`（`debug = false`）+ **`[profile.release]`：`opt-level=2` / `lto="thin"` / `codegen-units=1`**（2026-12-26） | 根 `Cargo.toml` `[profile.*]` 段 |
 | 发布产物 | exe **127.74 MiB**（thin+cu1 配方实测）；冷构建 **2041 s**（`-j 2`） | [`release/release-profile.md`](architecture/release/release-profile.md) §3 |
