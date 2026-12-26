@@ -2,12 +2,12 @@
 //!
 //! 自 `view.rs` 拆分（行为不变）。
 
-use shared::i18n::tr;
-use std::cell::RefCell;
-use connection_dialog::host::ConnectionDialogHost as _;
-use connection_dialog::{ConfigCenterPage, ManagerKind};
 use super::status::{mock_status_chip, render_lsp_manager, sb_toggle, toggle_sidebar_hidden};
 use super::*;
+use connection_dialog::host::ConnectionDialogHost as _;
+use connection_dialog::{ConfigCenterPage, ManagerKind};
+use shared::i18n::tr;
+use std::cell::RefCell;
 impl WorkbenchView {
     /// 打开设置（独立 OS 窗口）：窗口自带标题栏与系统窗口控制（最小化 / 最大化 /
     /// 关闭，`TitleBar::window_options()`）；存活检测经 `AnyWindowHandle::update`
@@ -28,7 +28,10 @@ impl WorkbenchView {
             "underline" => TabVariant::Underline,
             _ => TabVariant::Tab,
         };
-        skin.set_tab_bar_variant(variant, cx);
+        // gpui-kit 1.1.0 起上游自带 `set_tab_variant`（我们 0.13.0 的私有扩展
+        // `set_tab_bar_variant` 已被上游吸收并统一命名），设置键名仍是 RDS 自有的
+        // `appearance.tab_bar_variant`。
+        skin.set_tab_variant(variant, cx);
     }
 
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -100,10 +103,11 @@ impl WorkbenchView {
             Rc::new(move |_window, _app| {
                 let path = paths::config_dir().join("settings.json");
                 if !path.exists()
-                    && let Err(e) = std::fs::write(&path, "{}") {
-                        eprintln!("[settings] 创建 settings.json 失败 {}: {e}", path.display());
-                        return;
-                    }
+                    && let Err(e) = std::fs::write(&path, "{}")
+                {
+                    eprintln!("[settings] 创建 settings.json 失败 {}: {e}", path.display());
+                    return;
+                }
                 if let Err(e) = opener::open(&path) {
                     eprintln!("[settings] 打开 settings.json 失败 {}: {e}", path.display());
                 }
@@ -371,10 +375,12 @@ impl WorkbenchView {
         Some(
             Dialog::new(cx)
                 .title(div().child(format!("属性 · {}", view.name)))
-                .content(move |content: DialogContent, window: &mut Window, cx: &mut App| {
-                    let _ = (window, cx);
-                    content.child(render_scratchpad_file_info_pane(&view))
-                })
+                .content(
+                    move |content: DialogContent, window: &mut Window, cx: &mut App| {
+                        let _ = (window, cx);
+                        content.child(render_scratchpad_file_info_pane(&view))
+                    },
+                )
                 .button_props(DialogButtonProps::default().show_cancel(false))
                 .on_close(close)
                 .into_any_element(),
@@ -432,7 +438,9 @@ impl WorkbenchView {
         let shared = self.shared.clone();
         cx.spawn(async move |_this, cx| {
             let summary = cx
-                .background_spawn(async { crate::panels::extensions::summarize_engine_extensions() })
+                .background_spawn(async {
+                    crate::panels::extensions::summarize_engine_extensions()
+                })
                 .await;
             shared.set_engine_extension_summary(summary);
             cx.update(|cx| shared.notify_host(cx));

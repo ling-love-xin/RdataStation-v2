@@ -46,7 +46,9 @@ members = [
 
 # v1 为历史参考实现（自带 workspace 与 Cargo.lock，不参与 v2 构建），
 # 显式排除以免 cargo 在 v1/backend 下报 “believes it's in a workspace when it's not”。
-exclude = ["v1"]
+# vendor/gpui-kit-1.1.0 同理：它是**自带 `[workspace]` 的独立树**（上游源码裁剪版），
+# 不排除会让 cargo 把它的成员当成本工作区成员、并从本清单继承 workspace 依赖。
+exclude = ["v1", "vendor/gpui-kit-1.1.0"]
 
 # ============================================================================
 # 全仓 lint 口径（各 member crate 用 `[lints] workspace = true` 继承）
@@ -188,7 +190,7 @@ file_meta = { path = "crates/file-meta", package = "rds-file-meta" }
 # 不关默认会让两个引擎同时编译：`gpui-fast-windows` 与 `gpui-pre-windows`
 # 各带一套 Windows 平台层，accesskit 0.24 / 0.25 两代并存（见
 # `docs/architecture/dependencies/windows-sys-convergence-2026-12-06.md` §6）。
-gpui-kit = { version = "0.13.0", default-features = false, features = [
+gpui-kit = { path = "vendor/gpui-kit-1.1.0/crates/kit", default-features = false, features = [
     "gpui-fast",
     "component",
     "assets",
@@ -378,8 +380,13 @@ fake = { version = "5.1.0", features = [
 ] }
 # wasm 插件运行时（Extism PDK 宿主）：只在 rds-plugin 的 `wasm` feature 下启用、默认关闭
 # （extism 强绑定 wasmtime 且无 wasmi/wasm3 后端，单它就为发布二进制贡献约 20–40MB；
-# 门控细节见 crates/plugin/Cargo.toml 与 docs/architecture/plugin/README.md Q10）
-extism = "1.41.0"
+# 门控细节见 crates/plugin/Cargo.toml 与 docs/architecture/plugin/README.md Q10）。
+#
+# 2026-12-26：**此处暂时注释掉**。extism 1.42.0（最新）的 build-dep 钉 `cbindgen =0.29.3`，
+# 与 gpui-kit 1.1.0 带来的 gpui-fast-apple 0.1.24（`cbindgen ^0.29.4`）semver 不交，
+# 会让整个 workspace 解析失败。恢复路径见
+# docs/architecture/dependencies/gpui-kit-1.1.0-upgrade-report.md §6。
+# extism = "1.41.0"
 # 曾在此声明 `reqwest = { version = "0.12.28", ... }`（2026-11-08 删除）：
 # 全仓 `use reqwest` 零命中、`Cargo.lock` 里也没有该包——rds-plugin 的 sidecar 通道早已改用
 # std 的 JSON-RPC 直连（见 crates/plugin/src/sidecar/mod.rs 模块头），声明是死条目。
@@ -397,19 +404,13 @@ debug = "line-tables-only"
 debug = false
 
 # ============================================================================
-# 多 tab 模式下 Dock 的 tab 不渲染 title_suffix（脏点 / 自绘关闭钮
-# 丢失）。vendor 一份 gpui-component 0.13.0（vendor/gpui-component，crates.io
-# 发布包），在 tab_panel.rs 的 render_tab 把 title_suffix 并入 tab 的 suffix，
-# 并追加 DockSkin tab_bar_max_width / tab_bar_variant 项目扩展。版本必须与
-# 工作区声明的 gpui-component（经 gpui-kit 0.13.0 带入）一致。
+# 私有 patch：整仓 vendor gpui-kit 1.1.0（vendor/gpui-kit-1.1.0，上游源码树
+# 裁剪为 crates/，members 已同步改窄）。`gpui-base` / `gpui-component` 由
+# `gpui-kit` 以 path 依赖带入，因此**不再需要 `[patch.crates-io]`**。
+#
+# 22 个 patch 文件（gpui-base 8 / gpui-component 14），逐文件台账与三方合并
+# 记录见 docs/architecture/dependencies/gpui-kit-1.1.0-upgrade-report.md。
+# 1.1.0 已把本项目 0.13.0 时期的两处私有扩展吸收为上游 API：
+#   - `tab_bar_variant` → 上游 `DockArea::set_tab_variant` / `SkinShared::tab_variant`
+#   - `Notification::timeout` 仍为私有（上游只加了 `closable`）
 # ============================================================================
-# 列编辑（多光标）：gpui-base 0.13.0 的 `add_cursor_above/below` 已 pub；
-# 项目 patch 追加 `add_cursor_above_line/below_line`、`collapse_cursors`、
-# `cursor_count()`/`cursor_offsets()`（状态栏徽标 + 测试断言）与
-# `select_columnar_block`（自 0.7.1 vendor 移植）。版本必须与 lock 里的
-# gpui-base 0.13.0 一致。patch 明细（现行 23 个文件）见
-# docs/architecture/dependencies/gpui-kit-0.13.0-upgrade-report.md §4。
-# ============================================================================
-[patch.crates-io]
-gpui-component = { path = "vendor/gpui-component" }
-gpui-base = { path = "vendor/gpui-base" }
