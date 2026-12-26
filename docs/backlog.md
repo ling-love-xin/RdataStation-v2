@@ -44,7 +44,7 @@
 |---|---|---|---|
 | **D1** | gpui-kit 1.1.0 走哪条接线 | **已定 ②**（2026-12-26 落地）：整仓 path vendor `vendor/gpui-kit-1.1.0/`，`[patch.crates-io]` 两条已删 | 已解除，链上 2/3 完成、4 部分完成 |
 | **D2** | 1.0.0 预演产物怎么处置 | **已按 ② 执行**（2026-12-26）：预演产物整体废弃，1.1.0 从 pristine 上游重做 patch 移植 | 已解除；「每行多一空行」缺陷未进入主干 |
-| **D3** | 是否换 `GPL-3.0-only` | 取决于要从 DBDelve 搬哪个**具体模块**（`rustgrid` 是 Apache-2.0、`dbflux` 是 MIT/Apache-2.0，都不需要换） | 卡住 8、9、20、21、22 |
+| **D3** | 是否换 `GPL-3.0-only` | **暂不换（2026-12-27 用户拍板「先不用」）**。口径：`rustgrid` 是 Apache-2.0、`dbflux` 是 MIT OR Apache-2.0，搬这两个**本来就不需要换**；要换只为 DBDelve（GPL-3.0-only）与 Plinth `plinth-preview`（GPL-3.0-or-later）。故 #20 / #21 **解锁**，#8 / #9 / #22 继续挂起 | #8/#9/#22 挂起；换协议的口子保留，随时可重开 |
 | **D4** | 若换 GPL 是否保留商业双许可 | 是（需自留 CLA 机制）/ 否 | 影响后续变现路径，改起来比 D3 更难回退 |
 
 ## 3. 工作项
@@ -85,16 +85,16 @@
 
 | # | 事项 | 依据 / 现状 | 依赖 |
 |---|---|---|---|
-| 7 | `rustgrid` / `dbflux` 归属声明进 `NOTICE` | Apache-2.0 要求保留 NOTICE 与修改说明；`dbflux` 可二选一 | 无（可插队） |
+| 7 | `rustgrid` / `dbflux` 归属声明进 `NOTICE` → **已完成（2026-12-27）** | 新增 `NOTICE` §4「参考实现的设计借鉴（不含其代码）」：两张表的许可 / 版权人 / 当前状态，加两家的移植义务清单。**事实按本地克隆核对**：rustgrid `license = "Apache-2.0"`、`authors = ["yisier"]`、上游**无** NOTICE 文件；dbflux `license = "MIT OR Apache-2.0"`（本产品取 MIT）、`LICENSE-MIT` 写 `Copyright (c) 2025 Ignacio Perez`。同节注明 DBDelve / Plinth 是 GPL、不换协议故不移植 | 已完成（可插队） |
 | 8 | DBDelve 只读研究文档 | 唯一 GPL-3.0-only；且它钉 `gpui-component 0.8.0`，跨 5 个大版本，UI 代码基本搬不动，可移植的主要是非 UI 领域逻辑 | D3 |
 | 9 | 换 GPL 执行清单 | 单一版权人（`git shortlog` 仅 `ling`），可单方换；要同步 `LICENSE` / `NOTICE` 首段 / workspace `license` / README / 发布说明 | D3、D4 |
 | 18 | 发布清单 + 回滚办法 | 对标 Plinth `release/CHECKLIST.md` 五步 + 故障对照表；现有 `release/release-pipeline.md` 只覆盖流水线 | 无（可插队） |
 | 19 | 插件 v1 安全模型设计稿 | 声明式资源包 + 体积 / 条目上限 + 自带 SHA-256 + 路径穿越防护 + 不执行代码；对照 Plinth `plinth-ext` 的校验层 | 无（可插队） |
 | 16 | keymap / theme / layout 拆 crate | 对标 Winc 的分层；改动面大 | 排期 |
-| 20 | 从 `rustgrid` 移植结果集表格 / 连接树 | Apache-2.0，合规后可移植 | 7 |
-| 21 | 从 `dbflux` 借驱动无关契约 | MIT / Apache-2.0 | 7 |
+| 20 | 从 `rustgrid` 移植结果集表格 / 连接树 | Apache-2.0，`NOTICE` §4 已登记归属与移植义务（无上游 NOTICE、只需 LICENSE 副本 + 改动声明），**可开工** | — |
+| 21 | 从 `dbflux` 借驱动无关契约 | 取 MIT，`NOTICE` §4 已登记（保留版权行 + 全文），**可开工** | — |
 | 22 | docx / xlsx / pdf 文件预览 | Plinth 的 `plinth-preview` 是 GPL-3.0-or-later，搬不得；要么自研、要么换许可来源 | D3 |
-| 24 | 面板说明性文字收口（design-spec §11.1） | 规则已进 `design-spec.md` §11 第 8 条 + §11.1（六个允许载体白名单、四条禁止、正反例）。**已确认的存量违规样本 2 处**：`workbench/src/components/object_mask_dialog.rs:173-178`（对话框底部一行 `text_xs` 常驻解释「规则只作用于对象名…」）、`mock/src/mock_view/panel/dialogs.rs:215`（一段混了命名约束 / 落库语义 / 引擎限制的长句塞进面板）。**策略是新增零容忍 + 存量触达式改造**，不发起全仓清扫：判据是「这句话回答的是用户此刻怎么完成，还是这个功能是什么」，无法靠正则判定——全仓 `muted_foreground` 紧跟文本的位置有 199 处（`.rds/tmp/mutedtext.txt`），其中绝大多数是标签 / 单位 / 数值，自动扫描必然误报。改造需目视定夺载体（hint / tooltip / 空态 / 文档） | 无（触达式） |
+| 24 | 面板说明性文字收口（design-spec §11.1）→ **样本 2 处已改造（2026-12-27）** | 规则已进 `design-spec.md` §11 第 8 条 + §11.1（六个允许载体白名单、四条禁止、正反例）。**策略是新增零容忍 + 存量触达式改造**，不发起全仓清扫：判据是「这句话回答的是用户此刻怎么完成，还是这个功能是什么」，无法靠正则判定——全仓 `muted_foreground` 紧跟文本的位置有 199 处（`.rds/tmp/mutedtext.txt`），其中绝大多数是标签 / 单位 / 数值，自动扫描必然误报。改造需目视定夺载体（hint / tooltip / 空态 / 文档）。**已确认的 2 处样本已处理**：`object_mask_dialog.rs` 底部常驻行删掉、语义压进「按正则匹配」`Switch::tooltip`；`mock_view/panel/dialogs.rs` 的长句删掉（命名约束与落库语义本就在错误消息里，只剩「注释不落库」补进 `mock-user-guide.md` §4.4）。`design-spec.md` §11.1 反例表改为「原样 / 改造后」两列留档 | 无（触达式，新增即守） |
 
 ## 4. 依赖关系
 
@@ -124,7 +124,7 @@ D3 ──> 8 / 9 / 22
 | 17 | 新增四条规则都能在渲染代码里找到对应实现或明确豁免 · **已满足**：对比度 → `tools/theme_audit.py --stats`（186 对实测）；同心圆角 → `design-spec.md §17.2/§17.3` 逐处核值 + §17.4 书面豁免自动化守卫；动效降级 → `design-spec.md §5.2.1` 4 处落点 + `gpui 0.3.0` `elements/animation.rs:433-440` 源码依据；交付自检 → §十八 5 步 + §六 / §12.3 挂引用 |
 | 23 | 6 处圆角换成 `rounded(theme.radius_tokens().sm)`，Light/Dark 各目视一次，视觉差 ≤1px |
 | 25 | 同一台机器、同一行数档（`RDS_SCROLL_BENCH_ROWS=100000`）复跑 `scroll_bench`，p95 ≤ 16.7 ms；且 1k / 10k / 100k 三档帧耗不再随总行数增长（增长即未修好）· **已收尾**：三档 18.4 / 15.2 / 20.0 ms 已脱钩（修前 8.75 / 23.76 / 261.6）；100k × 8 列 p95 由 291.7 → 20.1 ms，其中 `render_td` 全量只占 0.5–0.8 ms（3–5%），剩余是框架对 328 格的 prepaint/paint。**取值分布是第二个变量**：同二进制下 16 种取值 p95 **14.34 ms（达标）**、每格唯一 p95 20.13 ms（超 1.2 倍）；判据因此改为「不回退（同档 ≤ 基线 ×1.15）+ 重复值档 ≤ 16.7 / 唯一值档 ≤ 33」，详见 `perf-budget.md` §5.6 |
-| 24 | 新增的每句解释性文字都落在 `design-spec.md §11.1` 六个白名单载体之一（空态 / tooltip / 设置 hint / 错误消息 / 一次性引导 / 帮助文档），面板内无常驻说明行；存量按触达式改造，改到哪处核到哪处（已确认样本 2 处见 §3.4 #24） |
+| 24 | 新增的每句解释性文字都落在 `design-spec.md §11.1` 六个白名单载体之一（空态 / tooltip / 设置 hint / 错误消息 / 一次性引导 / 帮助文档），面板内无常驻说明行；存量按触达式改造，改到哪处核到哪处（2 处已知样本已改造，见 §3.4 #24） |
 | 11 | 新装默认 `system` 时首次启动显示系统语言（实测中文机 → 中文）；`system` 档在 `settings.json` 里保持原值（重启后仍跟随）；老 `settings.json` 里的 `zh`/`en` 不被改写 · **已满足**：`rds-settings` 的 `locale_applies_global_and_persists`（存档位值）、`apply_locale_does_not_rewrite_the_stored_tier`（启动不回写），`rds-shared` 的 `from_setting_routes_system_to_detection` / `langid_maps_chinese_subtags_to_zh` / `posix_locale_tag_maps_to_locale` |
 
 ### 5.1 测试基线的已知失败（2026-12-26 现查）

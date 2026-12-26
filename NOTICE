@@ -107,3 +107,26 @@ DuckDB 扩展（`mysql` / `postgres` / `sqlite` / `httpfs` 等）由用户在运
   背书；相关商标权利归各所有者所有。
 - 若将来在仓库或安装包中收录品牌图标，须逐个登记素材来源与厂商品牌政策，并遵守其使用条款
   ——台账与落地配方见 `docs/architecture/ui/db-icons.md` §2.3。
+
+## 4. 参考实现的设计借鉴（**不含其代码**）
+
+设计阶段读过若干同技术路线（Rust + GPUI）的开源项目源码。**当前仓库不包含它们的任何代码**——
+借鉴的是布局范式、状态机划分与交互取舍，不是实现。下表登记为后续可能移植时的归属口径，
+许可与版权人均按本地克隆的 `LICENSE` / `Cargo.toml` 核对过，不是转述。
+
+| 项目 | 许可 | 版权人 | 当前状态 |
+| --- | --- | --- | --- |
+| [rustgrid](https://github.com/yisier/rustgrid) | **Apache-2.0** | `yisier`（`Cargo.toml authors`；上游无 NOTICE 文件，已核） | 仅设计参考。结果集表格 / 连接树的移植计划见 `docs/backlog.md` #20 |
+| [dbflux](https://github.com/0xErwin1/dbflux) | **MIT OR Apache-2.0**，本产品取 **MIT** | `Copyright (c) 2025 Ignacio Perez`（`LICENSE-MIT`） | 仅设计参考。驱动无关契约的借鉴计划见 `docs/backlog.md` #21 |
+
+真到移植那一步时的义务（按各自许可预先记下，免得临头再查）：
+
+- **Apache-2.0（rustgrid）**：分发时随附一份 Apache-2.0 `LICENSE` 副本；对改动过的每个文件
+  加显著修改声明（`NOTICE` / 文件头写明「Modified by RdataStation-v2」）；上游无 NOTICE 文件，
+  故无需搬运额外归属声明；不得使用其商标暗示背书。
+- **MIT（dbflux）**：保留 `Copyright (c) 2025 Ignacio Perez` 与许可全文。
+- 两者都要求：**只搬设计/算法时不需要任何声明**（思想不受版权保护），**一旦复制代码就必须登记**。
+  这也是本文件第 4 节存在的意义——把「抄没抄」这件事留痕，而不是靠记忆判断。
+
+> DBDelve 与 Plinth 不在此表：两者是 **GPL-3.0-only / GPL-3.0-or-later**，本产品不换协议，
+> 因此不移植其代码（结论见 `docs/backlog.md` §2 D3、§6）。
