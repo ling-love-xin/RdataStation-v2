@@ -33,7 +33,8 @@
 | 上游 1.1.0 | GitHub `v1.1.0` 已在；crates.io 仅 `gpui-base` / `gpui-component` 发到 1.1.0 | recon §2 |
 | 目录遍历 | `read_dir` **111 处 / 57 文件**，无 `walkdir`、无 `ignore` | `rg` |
 | 编码 | `encoding_rs` 已接（`editor/services/src/fs/encoding.rs`），无 `chardetng` | 同上 |
-| 构建 profile | 有 `[profile.dev]`（`debug = "line-tables-only"`）与 `dev.package."*"`（`debug = false`）；**无 `[profile.release]`** | 根 `Cargo.toml` §391 |
+| 构建 profile | `[profile.dev]`（`debug = "line-tables-only"`）+ `dev.package."*"`（`debug = false`）+ **`[profile.release]`：`opt-level=2` / `lto="thin"` / `codegen-units=1`**（2026-12-26） | 根 `Cargo.toml` `[profile.*]` 段 |
+| 发布产物 | exe **127.74 MiB**（thin+cu1 配方实测）；冷构建 **2041 s**（`-j 2`） | [`release/release-profile.md`](architecture/release/release-profile.md) §3 |
 
 ## 2. 需要拍板的决策
 
@@ -68,7 +69,7 @@
 
 | # | 事项 | 依据 / 现状 | 预估 |
 |---|---|---|---|
-| 12 | 补 `[profile.release]` 与 dev 依赖 `opt-level` | 现状只有 dev 两项；release 仍是默认（`opt-level=3`、`lto=false`、`codegen-units=16`）。对标 Winc 的 `opt-level=2 + lto=fat + codegen-units=1 + panic=abort` 与 `dev.package."*" opt-level=2` | 0.5 天 + 实测 |
+| 12 | 补 `[profile.release]` 与 dev 依赖 `opt-level` | **release 已落地（2026-12-26）**：`opt-level=2` + `lto="thin"` + `codegen-units=1`，本机实测 exe **150.87 → 127.74 MiB（−15.3%）**、冷构建 **2454 → 2041 s（−16.8%）**；`panic=abort` 因 5 处 `catch_unwind` 作业隔离**否决**、`strip` 因 Windows 产物无 `.debug` 节且发布包不含 PDB **零收益**、`fat` 只再瘦 3.6% 却多花 19.6% 时间故不取。三档实测表与逐项理由见 [`release/release-profile.md`](architecture/release/release-profile.md)。**未做**：`dev.package."*" opt-level=2`（会让日常 dev 依赖重建变慢，等 #13 数据再定）、运行时 A/C 档同场景基准（并入 #13） | 0.5 天 + 实测 |
 | 13 | 性能预算 + 自动化 bench | 卡顿根因**已审过**（[`stability-and-capability-release-triage.md`](architecture/ui/stability-and-capability-release-triage.md)：UI 线程 `block_on`、每操作新建 runtime）。本项只把已定位项变成可回归基线，不重新归因 | 2–3 天 |
 | 14 | 目录遍历改 `ignore` | 现状 `read_dir` 111 处 / 57 文件，无 `ignore` 依赖；`content_search`、`insight` 索引、`analytics_resource` 清扫都在自己写递归 | 0.5–1 天 |
 | 15 | 编码探测补 `chardetng` | `encoding_rs` 已接，但无自动猜测；非 UTF-8 且无 BOM 的文件走不到正确解码 | 1 天 |

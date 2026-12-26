@@ -1,6 +1,6 @@
 # 发布流水线：打标签 → 云端多平台构建 → Release Assets
 
-> 状态：**已落地（2026-09-21）** · 2026-12-01 增补「版本锚点分支」（`release/<标签名>`，见 §4） · 触发方式 `git push origin v*` · 关联：`runtime/data-paths.md`（资源与数据落点）、`dependencies/duckdb-linking.md`（动态链接的由来）、`dependencies/dependency-strategy.md`（`--locked` 的底气 = 版本唯一入口）
+> 状态：**已落地（2026-09-21）** · 2026-12-01 增补「版本锚点分支」（`release/<标签名>`，见 §4） · 2026-12-26 增补发布 profile（`release-profile.md`） · 关联：`release-profile.md`（`[profile.release]` 配方与实测）、`runtime/data-paths.md`（资源与数据落点）、`dependencies/duckdb-linking.md`（动态链接的由来）、`dependencies/dependency-strategy.md`（`--locked` 的底气 = 版本唯一入口）
 
 ## 1. 一句话
 
@@ -109,6 +109,7 @@ git push origin v0.1.1 release/v0.1.1
 | 不做 universal macOS 二进制 | 两份独立产物更简单，用户按芯片选；`lipo` 合并需要同一 runner 上编两遍再合并 |
 | 不在发布流水线里跑测试 | 4 个平台各跑一遍 2000+ 项测试成本翻倍且与产物无关；测试仍是本机 `cargo test-all`（口径见 `module-status.md`），PR 上的门禁只做编译（见 §9） |
 | 每个版本另建 `release/<标签名>` 锚点分支 | 标签可被删除或强移，Release 页只保证「有附件」不保证源码树可取；分支在 GitHub 列表里可见、可加保护、可按 sha 长期指向发布时的源码，与标签互为冗余 |
+| 发布 profile 取 `opt-level=2` + `lto="thin"` + `codegen-units=1` | 实测比默认瘦 15.3% 且构建快 16.8%；`fat` 只再瘦 3.6% 却多花 19.6% 时间；`panic="abort"` 会废掉 5 处作业级 `catch_unwind`；`strip` 在 Windows 产物上零收益。逐项与三档数据见 [`release-profile.md`](release-profile.md) |
 
 ## 7. 故障排查
 
@@ -181,3 +182,4 @@ Linux 系统依赖只有**一份清单**（`tools/install-linux-deps.sh`），CI
 | Windows 图标嵌入 exe | `crates/app/build.rs`（`winresource`） |
 | Windows 开发期拷贝 `duckdb.dll` | `crates/engine/build.rs` |
 | 打包产物不入库 | `.gitignore`（`/dist/`） |
+| 发布 profile（体积 / 耗时取舍与实测） | 根 `Cargo.toml` 的 `[profile.release]`，口径见 [`release-profile.md`](release-profile.md) |

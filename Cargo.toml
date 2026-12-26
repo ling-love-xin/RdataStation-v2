@@ -398,6 +398,22 @@ winresource = "0.1.34"
 [profile.dev]
 debug = "line-tables-only"
 
+# 发布配方（实测与取舍见 docs/architecture/release/release-profile.md）：
+# - opt-level = 2 而不是 3：体积与构建时间双赢（exe −15.3%、构建 −16.8%），
+#   本项目热路径是 GPUI 绘制与结果集合成，opt 级别对这类负载不敏感；
+#   **运行时同场景基准尚未做**，属 backlog #13，若测出回退就把这里提到 3。
+# - lto = "thin" 而不是 "fat"：fat 只再瘦 3.6%，却多花 19.6% 构建时间。
+# - codegen-units = 1：与 thin 配合把跨单元内联做到位（体积主要来源）。
+# - 不写 panic = "abort"：生产代码 5 处用 catch_unwind 隔离后台作业
+#   （database/nav_jobs、workbench/mock_jobs、analytics_resource/jobs、mock 两处预览），
+#   abort 会让单个作业 panic 打死整个进程。
+# - 不写 strip：Windows 产物无 .debug 段、发布包也不含 *.pdb（tools/package-release.sh），
+#   实测对 exe 体积零收益，反而会让 release 崩溃日志失去符号。
+[profile.release]
+opt-level = 2
+lto = "thin"
+codegen-units = 1
+
 # 第三方依赖不产 debuginfo：明显降低链接耗时与 PDB/磁盘开销
 # （本仓 crate 仍是 line-tables-only；改动此项会触发一次依赖全量重建）
 [profile.dev.package."*"]
