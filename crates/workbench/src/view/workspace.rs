@@ -940,14 +940,13 @@ impl WorkbenchView {
                 // 能力窗 SQL 入口要经 Shared 取编辑器网关与当前连接，闭包需持有一份克隆；
                 // 另捕获主窗句柄：编辑器 Dock 挂在主窗，跨窗跳转要投递回主窗执行。
                 let shared_for_ext = shared.clone();
-                let main_window_handle = window.window_handle();
-                let main_for_ext = main_window_handle.clone();
+                let main_for_ext = window.window_handle();
                 *shared.open_engine_extensions.borrow_mut() =
                     Some(Rc::new(move |window: &mut Window, cx: &mut App| {
                         crate::components::engine_capabilities::open(
                             panel_for_ext.clone(),
                             shared_for_ext.clone(),
-                            main_for_ext.clone(),
+                            main_for_ext,
                             &capabilities_slot,
                             window,
                             cx,

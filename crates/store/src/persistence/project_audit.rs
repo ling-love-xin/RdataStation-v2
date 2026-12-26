@@ -121,10 +121,10 @@ fn decrypt_lenient(keys: &[[u8; 32]], raw: &str) -> bool {
     if crypto::decrypt_password_with_keys(keys, raw).is_ok() {
         return true;
     }
-    if let Some(stripped) = raw.strip_prefix("AES:") {
-        if crypto::decrypt_password_with_keys(keys, stripped).is_ok() {
-            return true;
-        }
+    if let Some(stripped) = raw.strip_prefix("AES:")
+        && crypto::decrypt_password_with_keys(keys, stripped).is_ok()
+    {
+        return true;
     }
     false
 }
@@ -135,10 +135,10 @@ fn classify_blob(
     project_key: Option<&[u8; 32]>,
     legacy_keys: &[[u8; 32]],
 ) -> SecretStatus {
-    if let Some(pk) = project_key {
-        if decrypt_lenient(std::slice::from_ref(pk), raw) {
-            return SecretStatus::Project;
-        }
+    if let Some(pk) = project_key
+        && decrypt_lenient(std::slice::from_ref(pk), raw)
+    {
+        return SecretStatus::Project;
     }
     if decrypt_lenient(legacy_keys, raw) {
         return SecretStatus::Migratable;
@@ -162,10 +162,10 @@ fn classify_json_field(
     let Some(cipher) = value.strip_prefix("AES:") else {
         return SecretStatus::Plaintext;
     };
-    if let Some(pk) = project_key {
-        if crypto::decrypt_password_with_keys(std::slice::from_ref(pk), cipher).is_ok() {
-            return SecretStatus::Project;
-        }
+    if let Some(pk) = project_key
+        && crypto::decrypt_password_with_keys(std::slice::from_ref(pk), cipher).is_ok()
+    {
+        return SecretStatus::Project;
     }
     if crypto::decrypt_password_with_keys(legacy_keys, cipher).is_ok() {
         return SecretStatus::Migratable;
@@ -281,18 +281,15 @@ fn walk_json(
                     format!("{path}.{key}")
                 };
                 let is_secret_key = SECRET_KEYS.contains(&key.as_str());
-                if is_secret_key {
-                    if let Some(s) = value.as_str() {
-                        if !s.trim().is_empty() {
-                            let status = classify_json_field(
-                                s,
-                                ctx.project_key.as_ref(),
-                                ctx.legacy_keys,
-                            );
-                            ctx.record(table, id, label, child_path.clone(), status);
-                        }
-                        continue; // 字符串密文无需再递归
+                if is_secret_key
+                    && let Some(s) = value.as_str()
+                {
+                    if !s.trim().is_empty() {
+                        let status =
+                            classify_json_field(s, ctx.project_key.as_ref(), ctx.legacy_keys);
+                        ctx.record(table, id, label, child_path.clone(), status);
                     }
+                    continue; // 字符串密文无需再递归
                 }
                 walk_json(value, &child_path, table, id, label, ctx);
             }

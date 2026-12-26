@@ -64,7 +64,7 @@
 
 | # | 事项 | 依据 / 现状 | 预估 | 依赖 |
 |---|---|---|---|---|
-| 25 | **结果集整帧重绘随总行数增长** —— **已定位并修掉两刀，帧耗已与行数脱钩；p95 仍超预算** | **根因（2026-12-26 定案）**：`grid/header.rs` 的 `render_th` 在**每帧、每列**做两件 **O(全部行)** 的事——① 「复制整列」`column_text` + 「列统计」`column_stats_matrix` 预计算；② `column_distinct_values` 去重扫（整列同值时退不出 limit，`NULL` 列要扫满全表）。100k×8 时单帧 80 万行次。**已修**：① 两项改成菜单项 `on_click` 内现算；② `column_values` 置空、`column_menu_items`/`column_menu_plan` 搬进菜单闭包。**效果**：100k×8 p50 **261.6 → 52.6 → 20.0 ms**（−92%），p95 291.7 → 97.9 → **30.8 ms**；三档 1k/10k/100k = 18.4 / 15.2 / 20.0 ms，**不再随行数增长**。**剩余 ~20 ms**：`render` 的 element 构建（41 行 × 8 列 builder 链 + `AnyElement` 装箱，随可见列数线性）+ prepaint/paint（328 格文本整形与软件光栅化）。**已排除**（全部实测）：滚动路径 2.4%、可见行数（视口压到 1 行不变）、`uniform_list` item 数、retained 重建（`noclear`）、清树（clear 0.4 ms）、delegate 全部方法（<0.7 ms/帧）。**注意口径**：dbdelve-ref 的 BENCHMARKS **没有滚动帧耗项**，其 100k 行 5.55 s 是「执行→末次变化」，两者不可相减。数据与对照表见 [`release/perf-budget.md`](architecture/release/perf-budget.md) §5.4/§5.5 | 1 天（剩余两段） | 13 |
+| 25 | **结果集整帧重绘随总行数增长** —— **已收尾（2026-12-27）** | **根因（2026-12-26 定案）**：`grid/header.rs` 的 `render_th` 在**每帧、每列**做两件 **O(全部行)** 的事——① 「复制整列」`column_text` + 「列统计」`column_stats_matrix` 预计算；② `column_distinct_values` 去重扫（整列同值时退不出 limit，`NULL` 列要扫满全表）。100k×8 时单帧 80 万行次。**已修**：① 两项改成菜单项 `on_click` 内现算；② `column_values` 置空、`column_menu_items`/`column_menu_plan` 搬进菜单闭包。**效果**：100k×8 p50 **261.6 → 52.6 → 20.0 ms**（−92%），p95 291.7 → 97.9 → **30.8 ms**；三档 1k/10k/100k = 18.4 / 15.2 / 20.0 ms，**不再随行数增长**。**剩余成本的归属（2026-12-27 实测，替换旧的"element 构建 10–15 ms"估算）**：`render_td` 全量（353 次/帧，含 builder 链 / `ElementId` / tooltip 闭包 / `AnyElement` 装箱）只占 **0.51–0.76 ms（3–5%）**；每增 1 列 ≈ +1.6 ms（41 格 × ≈38 µs），其余 96% 是框架对 328 格的 prepaint/paint。**取值分布是第二个变量**：同二进制下 16 种取值 p95 **14.34 ms（达标）**、每格唯一 p95 20.13 ms，即真实重复度高的数据本就落进预算。**已排除**（全部实测）：滚动路径 2.4%、可见行数（视口压到 1 行不变）、`uniform_list` item 数、retained 重建（`noclear`）、清树（clear 0.4 ms）、delegate 全部方法（<0.7 ms/帧）。**注意口径**：dbdelve-ref 的 BENCHMARKS **没有滚动帧耗项**，其 100k 行 5.55 s 是「执行→末次变化」，两者不可相减。**本仓代码侧已无「下一刀」**；要再降只有三条付代价的路（减可见格数 / 去 `.id()`+tooltip / 逐格网格线改整表绘制），当前都不做，见 [`release/perf-budget.md`](architecture/release/perf-budget.md) §5.6 | 已收尾 | 13 |
 | 4 | 测试 + 目视验证 | **编译全绿，含真链接**：`cargo check --workspace --all-targets` exit 0、0 warning；合并后又在干净 worktree 补了真链接验证——`cargo build -j 2 -p rds-app --bin rds-app` 与 `cargo test -j 2 -p rds-app --no-run` 均 exit 0、0 warning（2026-12-26）。期间发现并修掉 1.1.0 引爆的 `CVT1100 资源重复`：`gpui-fast-windows` 在 `windows-manifest` 下自嵌 `MANIFEST/1`，宿主 `build.rs` 的 `set_manifest_file` 又嵌一份 → 已回归"宿主只嵌 icon"，根因与证据见 [`gpui-kit-1.1.0-upgrade-report.md`](architecture/dependencies/gpui-kit-1.1.0-upgrade-report.md) §10。仍待做：全 workspace 一次跑齐（**2026-12-26 已分两批执行**：`-p rds-editor-model -p rds-editor-services` 616 passed / 0 failed；`-p rds-app` 除 1 条**既有失败**全绿，该失败见 §5.1）+ `ui-todo.md` §五 的 8 项 V-* 目视（作者本人） | 1 天 | 3 |
 | 5 | 升级后释放 1.1.0 新能力 | **已逐项核实完毕，无功能缺口**：详见 [`gpui-kit-1.1.0-capability-adoption.md`](architecture/dependencies/gpui-kit-1.1.0-capability-adoption.md)。结果集选区/复制早已按 DBeaver 矩形模型自建（`grid/selection.rs` + `grid/delegate.rs:586/608/640/694/742`），**不该**改开 `TableState::multiple`（任意行集合语义，会与 delegate 铺色双轨）；`TabBar::on_reorder` 已接；`set_bottom_dock_spans_sides` 按 DBeaver 形态不做；`TabVariant::Folder` 属视觉决策；剩两项可选质量项（`begin/end_undo_group`、`accessibility_id`） | 按需 | 4 |
 
@@ -133,33 +133,46 @@ D3 ──> 8 / 9 / 22
 |---|---|---|
 | `rds-app --test editor_exec_pump` · `a_table_receipt_lands_and_notifies_the_registered_host` | `gpui-fast 0.1.24` `elements/div.rs:648` 的 `debug_assert!` 报 `calling on_drag more than once on the same element is not supported` | **既有失败，与编码改动无关**：把我的改动 `git stash` 后重跑该 target，同样 1 failed / 10 passed。疑为编辑器结果宿主渲染路径对同一 `div` 两次 `on_drag`（`gpui-fast` 0.1.24 起该调用严格化）。待修，不进 #15 范围 |
 
-### 5.2 `cargo clippy -D warnings` 存量债（2026-12-26 现查，未清理）
+### 5.2 `cargo clippy -D warnings` 存量债
 
-`cargo clippy --workspace --all-targets -- -D warnings` 目前**不绿**，挡住它的全是本轮之前既有的风格 lint，
-且集中在最近「后端第 4 刀」提交里（`dda9186d` 一带）。清理动作不属于任何一个 P2 项，单独记在这里：
+**2026-12-27 复验：`rds-editor-model` / `rds-store` / `rds-workbench --lib` 三个包逐包复验，
+只剩 `engine_capabilities.rs` 的 4 条（作者本人在改的文件）+ `gpui-base` 的 3 个 unused import。**
 
-| 位置 | lint | 数量 |
-|---|---|---|
-| `crates/editor/model/src/doc.rs:31` | `derivable_impls`（`impl Default for Encoding` 可 derive） | 1 |
-| `crates/store/src/persistence/project_audit.rs`（124 / 138 / 165 / 284 …） | `collapsible_if`（嵌套 `if let`） | 4 |
-| `crates/store/src/persistence/project_migrate.rs`（77 / 124 …） | `collapsible_if` | 2 |
-| `crates/workbench/src/components/engine_capabilities.rs`（162 / 1575 / 2274 / 2386 …） | `clone_on_copy`（`AnyWindowHandle`）/ `if_same_then_else` | 5 |
-| `crates/workbench/src/view/workspace.rs:944` | `clone_on_copy` | 1 |
+已清（2026-12-27）：
 
-- 已清 1 条：`crates/shared/src/project_vault.rs::decrypt_with_layers` 的 `collapsible_if` 改 let-chain（P2 #11 顺带）。
-- 验证本轮改动时的实际口径：`-p rds-shared -p rds-settings --all-targets -- -D warnings` **exit 0**（零放行）；
-  `-p rds-workbench -p rds-app` 需放行上述四类 lint 后 **exit 0**（我改的 `dock.rs` / `main.rs` 无告警）。
-- `engine_capabilities.rs` 里有作者本人的在改内容，清理前先确认工作区状态，别把 WIP 收进去。
+| 位置 | lint | 数量 | 修法 |
+|---|---|---|---|
+| `crates/editor/model/src/doc.rs:31` | `derivable_impls` | 1 | 删手写 `impl Default`，`#[derive(Default)]` + `#[default] Utf8` |
+| `crates/store/src/persistence/project_audit.rs`（124 / 138 / 165 / 284） | `collapsible_if` | 4 | 改 let-chain（`if let Some(x) = … && cond`） |
+| `crates/store/src/persistence/project_migrate.rs`（77 / 124 / 184） | `collapsible_if` | 3 | 同上；`184` 是本次复验新出现的（原登记只有 77 / 124） |
+| `crates/workbench/src/view/workspace.rs`（943 / 949） | `clone_on_copy` | 2 | `AnyWindowHandle` 是 `Copy`，去掉 `.clone()` 并内联中间别名 |
+
+未清（等作者本人收尾）：
+
+| 位置 | lint | 数量 | 为什么不动 |
+|---|---|---|---|
+| `crates/workbench/src/components/engine_capabilities.rs`（162 / 1575 / 2274 / 2386） | `clone_on_copy` ×3、`if_same_then_else` ×1 | 4 | 该文件有作者在改内容（约 891 行未提交），清理前先确认工作区状态 |
+| `vendor/gpui-kit-1.1.0/crates/base/src/tabs.rs`（4:22 / 4:65 / 7:5） | `unused_import`（`AppContext` / `Context` / `Render`） | 3 | 私有 patch `TabReorder` / `TabDragGhost`（82 行）删除后留下的未用 import；删除动作不是本项做的，待其收尾一并清 |
+
+- 已清 1 条（更早）：`crates/shared/src/project_vault.rs::decrypt_with_layers` 的 `collapsible_if` 改 let-chain（P2 #11 顺带）。
+- 验证口径：`cargo clippy -j 1 -p <pkg> --all-targets -- -D warnings` 逐包 exit 0 才算清完；本机 `-j 2` 会 rustc OOM，必须 `-j 1`。
 
 ### 5.3 `cargo fmt --check` 存量债（2026-12-26 现查，未清理）
+
+**2026-12-27 复核：范围比原判断大得多 —— `cargo fmt --check` 报 1013 个文件不通过。**
+不是零散债，而是全仓基本没跑过 rustfmt（`edition = "2024"` + 长行风格与默认 100 列不一致）。
+这不是靠「单开一刀」能收的活，需要一次全仓 `cargo fmt` 提交，且在 `.github/workflows/ci.yml`
+加 `cargo fmt --check` 门禁防止回退。
+
+原记录（`crates/app/src/{main.rs,assets.rs}` 三处）只是最先撞见的三处，已并入上面的大口径：
 
 `rustfmt --check` 对 `crates/app/src/{main.rs,assets.rs}` **不通过**，三处全是本轮之前既有的格式差异：
 `main.rs` 的 `use settings::SettingsService;` 排在 `settings::model::AppearanceMode` 之后（rustfmt 要求提到
 `settings::commands` 之前）、`assets.rs:43` 的 let-chain 大括号、`assets.rs:214` 的 `assert!` 换行。
 
 - 已核 `git show HEAD:crates/app/src/main.rs`：第 28 行 import 顺序与现状**逐字相同** → 非性能埋点引入。
-- 为什么不顺手 `cargo fmt -p rds-app`：它会连带重排整个 crate，把无关行卷进 diff，评审时看不出真实改动。
-  真要清，单开一刀只跑 fmt、不夹业务改动，并同步 `.github/workflows/ci.yml` 加 `cargo fmt --check` 门禁。
+- 为什么不在这类业务提交里顺手 fmt：会连带重排整个 crate，把无关行卷进 diff，评审时看不出真实改动。
+  正确做法是单独一刀只跑 fmt、不夹业务改动。
 
 ## 6. 明确不做（省得再讨论一遍）
 

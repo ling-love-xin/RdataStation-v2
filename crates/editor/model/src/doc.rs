@@ -17,8 +17,9 @@ use crate::ids::DocumentId;
 /// 里面存的是 encoding_rs 的**规范名**（`Encoding::name()`，如 `Shift_JIS`），
 /// 转码层用 `encoding_rs::Encoding::for_label` 反查；不在这里引 encoding_rs，
 /// 契约层只带标签。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Encoding {
+    #[default]
     Utf8,
     Utf8Bom,
     Gbk,
@@ -26,12 +27,6 @@ pub enum Encoding {
     Utf16Be,
     /// 检测出来的非核心档（存 encoding_rs 规范名）
     Other(&'static str),
-}
-
-impl Default for Encoding {
-    fn default() -> Self {
-        Self::Utf8
-    }
 }
 
 impl Encoding {

@@ -74,10 +74,10 @@ fn decrypt_with(keys: &[[u8; 32]], raw: &str) -> Option<String> {
     if let Ok(plain) = crypto::decrypt_password_with_keys(keys, raw) {
         return Some(plain);
     }
-    if let Some(stripped) = raw.strip_prefix("AES:") {
-        if let Ok(plain) = crypto::decrypt_password_with_keys(keys, stripped) {
-            return Some(plain);
-        }
+    if let Some(stripped) = raw.strip_prefix("AES:")
+        && let Ok(plain) = crypto::decrypt_password_with_keys(keys, stripped)
+    {
+        return Some(plain);
     }
     None
 }
@@ -121,10 +121,10 @@ fn migrate_blob_table(
         }
 
         // 已是项目 DEK：不动。
-        if let Some(pk) = pk {
-            if decrypt_with(std::slice::from_ref(pk), trimmed).is_some() {
-                continue;
-            }
+        if let Some(pk) = pk
+            && decrypt_with(std::slice::from_ref(pk), trimmed).is_some()
+        {
+            continue;
         }
 
         // 旧钥 / 导入钥可解：重加密为项目 DEK（裸列，不加 AES: 前缀）。
@@ -181,15 +181,14 @@ fn transform_json(
 
                         // 已带 AES: 前缀：先项目钥、再旧钥。
                         if let Some(cipher) = trimmed.strip_prefix("AES:") {
-                            if let Some(pk) = pk {
-                                if crypto::decrypt_password_with_keys(
+                            if let Some(pk) = pk
+                                && crypto::decrypt_password_with_keys(
                                     std::slice::from_ref(pk),
                                     cipher,
                                 )
                                 .is_ok()
-                                {
-                                    continue; // 已是项目密文
-                                }
+                            {
+                                continue; // 已是项目密文
                             }
                             match crypto::decrypt_password_with_keys(legacy, cipher) {
                                 Ok(plain) => {
