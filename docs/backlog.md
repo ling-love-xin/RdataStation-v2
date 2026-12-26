@@ -93,6 +93,7 @@
 | 20 | 从 `rustgrid` 移植结果集表格 / 连接树 | Apache-2.0，合规后可移植 | 7 |
 | 21 | 从 `dbflux` 借驱动无关契约 | MIT / Apache-2.0 | 7 |
 | 22 | docx / xlsx / pdf 文件预览 | Plinth 的 `plinth-preview` 是 GPL-3.0-or-later，搬不得；要么自研、要么换许可来源 | D3 |
+| 24 | 面板说明性文字收口（design-spec §11.1） | 规则已进 `design-spec.md` §11 第 8 条 + §11.1（六个允许载体白名单、四条禁止、正反例）。**已确认的存量违规样本 2 处**：`workbench/src/components/object_mask_dialog.rs:173-178`（对话框底部一行 `text_xs` 常驻解释「规则只作用于对象名…」）、`mock/src/mock_view/panel/dialogs.rs:215`（一段混了命名约束 / 落库语义 / 引擎限制的长句塞进面板）。**策略是新增零容忍 + 存量触达式改造**，不发起全仓清扫：判据是「这句话回答的是用户此刻怎么完成，还是这个功能是什么」，无法靠正则判定——全仓 `muted_foreground` 紧跟文本的位置有 199 处（`.rds/tmp/mutedtext.txt`），其中绝大多数是标签 / 单位 / 数值，自动扫描必然误报。改造需目视定夺载体（hint / tooltip / 空态 / 文档） | 无（触达式） |
 
 ## 4. 依赖关系
 
@@ -121,6 +122,7 @@ D3 ──> 8 / 9 / 22
 | 10 | CI 里 `cargo test` 有一条用例：代码中所有 `tr("…")` 字面量都在 `en.json` 里 · **已满足（带基线口径）**：`cargo test -p rds-ui-guard --test i18n_tr_coverage`，存量 426 条按文件冻结在 `BASELINE`，新增即红 |
 | 17 | 新增四条规则都能在渲染代码里找到对应实现或明确豁免 · **已满足**：对比度 → `tools/theme_audit.py --stats`（186 对实测）；同心圆角 → `design-spec.md §17.2/§17.3` 逐处核值 + §17.4 书面豁免自动化守卫；动效降级 → `design-spec.md §5.2.1` 4 处落点 + `gpui 0.3.0` `elements/animation.rs:433-440` 源码依据；交付自检 → §十八 5 步 + §六 / §12.3 挂引用 |
 | 23 | 6 处圆角换成 `rounded(theme.radius_tokens().sm)`，Light/Dark 各目视一次，视觉差 ≤1px |
+| 24 | 新增的每句解释性文字都落在 `design-spec.md §11.1` 六个白名单载体之一（空态 / tooltip / 设置 hint / 错误消息 / 一次性引导 / 帮助文档），面板内无常驻说明行；存量按触达式改造，改到哪处核到哪处（已确认样本 2 处见 §3.4 #24） |
 | 11 | 新装默认 `system` 时首次启动显示系统语言（实测中文机 → 中文）；`system` 档在 `settings.json` 里保持原值（重启后仍跟随）；老 `settings.json` 里的 `zh`/`en` 不被改写 · **已满足**：`rds-settings` 的 `locale_applies_global_and_persists`（存档位值）、`apply_locale_does_not_rewrite_the_stored_tier`（启动不回写），`rds-shared` 的 `from_setting_routes_system_to_detection` / `langid_maps_chinese_subtags_to_zh` / `posix_locale_tag_maps_to_locale` |
 
 ### 5.1 测试基线的已知失败（2026-12-26 现查）
