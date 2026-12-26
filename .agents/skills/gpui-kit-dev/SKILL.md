@@ -1,26 +1,28 @@
 ---
 name: gpui-kit-dev
-description: GPUI-kit 视图开发规范：依赖只向下、主题取色零裸色值、render 权威同步点、事件/Action 模式、布局与滚动陷阱、组件选型（禁止手搓）、动效（禁止手搓 request_animation_frame）、API 查证路径与常用组件 API、简体中文注释约定。组件清单/尺寸档位按 0.7.1 实测，**API 与行为以当前 vendor 0.13.0 为准**（0.12.0 → 0.13.0 的升级与 patch 迁移见 `docs/architecture/dependencies/gpui-kit-0.13.0-upgrade-report.md`，升级前补丁吸收判定见 `gpui-kit-0.13.0-upgrade-verification.md`）。编写或修改任何 GPUI 视图、元素、组件代码时使用。
+description: GPUI-kit 视图开发规范：依赖只向下、主题取色零裸色值、render 权威同步点、事件/Action 模式、布局与滚动陷阱、组件选型（禁止手搓）、动效（禁止手搓 request_animation_frame）、API 查证路径与常用组件 API、简体中文注释约定。组件清单/尺寸档位按 0.7.1 实测，**API 与行为以当前 vendor 1.1.0 为准**（0.13.0 → 1.1.0 的整仓 path vendor 升级与 patch 迁移见 `docs/architecture/dependencies/gpui-kit-1.1.0-upgrade-report.md`；0.12.0 → 0.13.0 见 `gpui-kit-0.13.0-upgrade-report.md`）。编写或修改任何 GPUI 视图、元素、组件代码时使用。
 ---
 
-# GPUI-kit 视图开发规范（组件清单按 0.7.1 实测；当前 vendor 0.13.0）
+# GPUI-kit 视图开发规范（组件清单按 0.7.1 实测；当前 vendor 1.1.0）
 
-> **版本勘误（2026-12-13 更新，覆盖下方 2026-12-06 那条）**：本仓库 vendor 锁定的
-> **gpui-kit / gpui-base / gpui-component 已升到 0.13.0**（`gpui-fast` 0.1.22、`gpui-pre` 0.3.16；
-> `Cargo.lock` 实测）。升级过程、27 个私有补丁文件的三方合并决策（合并后收敛为 23 个）与验证矩阵见
-> `docs/architecture/dependencies/gpui-kit-0.13.0-upgrade-report.md`；升级前的补丁吸收判定见
-> `gpui-kit-0.13.0-upgrade-verification.md`。
+> **版本勘误（2026-12-26 更新，覆盖下方 2026-12-13 那条）**：本仓库 vendor 已改为
+> **整仓 path vendor：`vendor/gpui-kit-1.1.0/`**（`gpui-kit` / `gpui-base` / `gpui-component` = `1.1.0`；
+> `gpui-fast` 0.1.24、`gpui-pre` 0.3.16、`gpui` / `gpui_platform` = 0.3.0；`Cargo.lock` 实测）。
+> 旧的 `vendor/gpui-base` + `vendor/gpui-component` 已删除，**源码路径变成
+> `vendor/gpui-kit-1.1.0/crates/base`、`vendor/gpui-kit-1.1.0/crates/component`**
+> （包名才带 `gpui-` 前缀，目录名不带）。升级记录、27 处冲突的定稿口径、被上游吸收的私有 patch 见
+> `docs/architecture/dependencies/gpui-kit-1.1.0-upgrade-report.md`。
 >
-> **0.13.0 最重要的一条：`open_window` 变异步了。** `App::open_window` / `AsyncApp::open_window`
-> 现在返回 `Task<anyhow::Result<WindowHandle<V>>>`，且**没有公开的同步开窗 API**
-> （`open_window_sync` 是 `pub(crate)`，`add_window` 只在 test context；`Task` 也没有
-> `expect` / `is_err` / `now_or_never`）。原写法 `cx.open_window(...).expect(..)` 与
-> `let _ = cx.open_window(...)` 都会坏——后者在 0.13 里**等于丢弃任务、窗口根本不出现**。
-> 正确写法见下方「开窗（0.13 起异步）」一节。
+> **1.1.0 对本仓最直接的两条**：
+> 1. `set_tab_bar_variant`（我们的私有扩展）已被上游吸收为 **`DockArea::set_tab_variant`**，调用点照此写；
+> 2. `TabBar::on_reorder` 上游原生具备，**不要再自建**拖拽重排回调。
 >
-> 本 skill 的**组件清单、尺寸档位与 API 示例尚未逐条按 0.13.0 复核**（仍带 0.7.1 实测烙印，
-> 下方各条勘误也停在当时版本）。因此：**引用任何具体签名、feature 名或行为前，先查 `vendor/gpui-base`、
-> `vendor/gpui-component` 源码或本地 MCP 索引**，不得凭本 skill 正文直接落笔；发现冲突以源码为准并回改本 skill。
+> 下方 0.13.0 的 `open_window` 异步约束在 1.1.0 **没有变化**，仍然照那条写。
+>
+> 本 skill 的**组件清单、尺寸档位与 API 示例尚未逐条按 1.1.0 复核**（仍带 0.7.1 实测烙印，
+> 下方各条勘误也停在当时版本）。因此：**引用任何具体签名、feature 名或行为前，先查
+> `vendor/gpui-kit-1.1.0/crates/base`、`vendor/gpui-kit-1.1.0/crates/component` 源码或本地 MCP 索引**，
+> 不得凭本 skill 正文直接落笔；发现冲突以源码为准并回改本 skill。
 
 > **版本勘误（2026-11-22 更新｜历史记录，已被上方 2026-12-13 条覆盖）**：本仓库 vendor 锁定的 **gpui-kit / gpui-base / gpui-component 已升到 0.10.0**
 > （`gpui-fast` 0.1.17、`gpui-pre` 0.3.12；`Cargo.lock` 实测，隔离分支 `upgrade/core-2026-11-22`）。
@@ -30,7 +32,7 @@ description: GPUI-kit 视图开发规范：依赖只向下、主题取色零裸�
 > 0.9.x → 0.10.0 的四条口径差异（本次升级实测）：
 > 1. **`ThemeConfigColors` 键数 140 → 141**，新增键 **`list.highlight.foreground`**（列表高亮前景色）。改主题资产/守卫常量前先 `python tools/gen_theme_keys.py` 重建 `assets/themes/theme-keys.json`，`crates/ui_guard/tests/workspace_ui_contract.rs` 的守卫常量同步为 141。
 > 2. **未被失效的保留子树在 `window.draw` 时被原样重放**（0.10.0 + gpui-fast 0.1.17 起），不再重跑 `render`/`paint`。改完状态直接 `window.draw` 会读到**上一帧**；断言渲染结果必须 `window.refresh()` 再 draw（上游同一口径见 `vendor/gpui-component/src/lib.rs::test_redraw`）。
-> 3. `vendor/gpui-base/src/tabs.rs` 依赖 `Entity`，重打 patch 时别漏这个导入（本次三方合并踩过）。
+> 3. `vendor/gpui-kit-1.1.0/crates/base/src/tabs.rs` 依赖 `Entity`，重打 patch 时别漏这个导入（本次三方合并踩过）。
 > 4. `component::IconName` 仍是保留的旧子集，完整 Lucide 目录在 `gpui_kit::assets::IconName`
 >    （`Icon::new` 两种都收，经 `impl<T: IconNamed> From<T> for Icon`）。
 >
@@ -235,7 +237,7 @@ cx.spawn(async move |this, cx| {
 ## 本地化（两套 i18n，别混）
 
 - 自有文案走 `shared::i18n::tr("中文原文")`：key 就是中文原文，`locales/zh.json` + `en.json` 编译期 `include_str!` 内嵌、惰性解析。
-- 组件库自带文案（Dialog 的确认/取消、Select 占位、Empty、Pagination、Diff…）走 `gpui-component` 内建的 rust-i18n（`vendor/gpui-component/locales/ui.yml`，7 种语言），是**另一套全局状态**。唯一同步点是 `SettingsService::set_locale`（`crates/settings/src/service/appearance.rs`）：`gpui_kit::component::set_locale(locale.component_code())`；启动首帧（`app/src/main.rs`）与运行时切换共用该入口，别在别处再调一次。
+- 组件库自带文案（Dialog 的确认/取消、Select 占位、Empty、Pagination、Diff…）走 `gpui-component` 内建的 rust-i18n（`vendor/gpui-kit-1.1.0/crates/component/locales/ui.yml`，7 种语言），是**另一套全局状态**。唯一同步点是 `SettingsService::set_locale`（`crates/settings/src/service/appearance.rs`）：`gpui_kit::component::set_locale(locale.component_code())`；启动首帧（`app/src/main.rs`）与运行时切换共用该入口，别在别处再调一次。
 - **语言码必须映射**：存储码 `Locale::code()` 是 `zh`，组件库语言键是 `zh-CN`（`ui.yml` 的块名）。直接透传 `zh` 会被 rust-i18n 静默回退 `en` 且不报错——用 `Locale::component_code()`。
 - 新写交互控件不要把 `cancel_text` / 占位符留空指望“组件自动翻译成中文”：那属组件库文案，只有 locale 同步后才会切换（历史现象与背景见 `docs/architecture/ui/i18n.md`）。
 
@@ -365,10 +367,10 @@ element.with_animation(
 
 ## 查 API（版本对齐，必读）
 
-- **权威源（首选）是本地 vendor 源码**：`vendor/gpui-component/src/` 与 `vendor/gpui-base/src/`（与 `Cargo.lock` 解析一致；**当前 0.13.0**，含项目私有 patch **23 个文件**=22 处修改 + `gpui-component/src/table/hit.rs` 新增，逐文件清单与三方合并决策见 `docs/architecture/dependencies/gpui-kit-0.13.0-upgrade-report.md` §3 / §4）。不确定 API 时 `grep -rn "pub fn xxx" <vendor>/gpui-component/src/`，或直接读 `src/` 对应文件。
+- **权威源（首选）是本地 vendor 源码**：`vendor/gpui-kit-1.1.0/crates/component/src/` 与 `vendor/gpui-kit-1.1.0/crates/base/src/`（与 `Cargo.lock` 解析一致；**当前 1.1.0**，含项目私有 patch **23 个文件**=22 处修改 + `crates/component/src/table/hit.rs` 新增，逐文件清单与三方合并决策见 `docs/architecture/dependencies/gpui-kit-1.1.0-upgrade-report.md` §3 / §4）。不确定 API 时 `rg -n "pub fn xxx" vendor/gpui-kit-1.1.0/crates/component/src/`，或直接读 `src/` 对应文件。
 - **0.8.1 起的 API 变化（gpui-pre 0.3.10+，当前 0.3.16）**：`Modifiers::secondary()` 需 `&App` 参数（原无参；0.3.16 实测仍在 `keystroke.rs:527`）；纯函数（无 cx）里用编译期平台等价判断（mac = `platform`，其余 = `control`），见 `crates/analytics_resource/src/resource_view.rs::classify_click`。
-- **次选 crates.io 解包源码**：`D:/Dev/Rust/.cargo/registry/src/mirrors.tuna.tsinghua.edu.cn-4dc01642fd091eda/` 下的 `gpui-kit-0.13.0/`、`gpui-base-0.13.0/`、`gpui-component-0.13.0/`、`gpui-fast-0.1.22/`（每次升级后目录名要跟着改，别指着旧版本目录查新 API）。
-- **本 skill 的组件清单 / 尺寸档位 / 行为描述按 0.7.1 实测**（2026-10-11）；0.8.0 差异（TabBar `track_scroll`/`menu`/`max_width`、TabVariant Folder、ScrollableMask::vertical_wheel、TabReveal、Dock tab_panel 原生接线等）见 `docs/architecture/ui/gpui-kit-0.8.0-upgrade-report.md` §7；0.10.0 差异见 `docs/architecture/dependencies/core-packages-2026-11-22-upgrade-assessment.md` §2 / §11；**0.13.0 差异见 `docs/architecture/dependencies/gpui-kit-0.13.0-upgrade-report.md` §5 / §7**；若本 skill 与 vendor 冲突，以 vendor 为准并回写本 skill。
+- **次选 crates.io 解包源码**：`D:/Dev/Rust/.cargo/registry/src/mirrors.tuna.tsinghua.edu.cn-4dc01642fd091eda/` 下的 `gpui-fast-0.1.24/` 等第三方 crate（kit 本体已不再从 registry 取，见 vendor；每次升级后目录名要跟着改，别指着旧版本目录查新 API）。
+- **本 skill 的组件清单 / 尺寸档位 / 行为描述按 0.7.1 实测**（2026-10-11）；0.8.0 差异（TabBar `track_scroll`/`menu`/`max_width`、TabVariant Folder、ScrollableMask::vertical_wheel、TabReveal、Dock tab_panel 原生接线等）见 `docs/architecture/ui/gpui-kit-0.8.0-upgrade-report.md` §7；0.10.0 差异见 `docs/architecture/dependencies/core-packages-2026-11-22-upgrade-assessment.md` §2 / §11；0.13.0 差异见 `docs/architecture/dependencies/gpui-kit-0.13.0-upgrade-report.md` §5 / §7；**1.1.0 差异见 `docs/architecture/dependencies/gpui-kit-1.1.0-upgrade-report.md`**；若本 skill 与 vendor 冲突，以 vendor 为准并回写本 skill。
 - 本地 `D:\ABDM\Compressed\gpui-kit-main\gpui-kit-main` 是 main 分支快照，不是锁定版本：与 vendor 仍有文件差异。它只用于读 `skills/`（coding-guides / design-guides）与 `docs/` 等**规范类内容**；**禁止**拿它的函数签名 / 组件清单当锁定版本的 API 依据。
 - 上游设计规范（选组件、版式、文案、动效）看本地包的 `skills/gpui-kit-design-guides/references/design-guides.md` 与 `skills/gpui-kit/references/coding-guides.md`（规范性文件，优先于任何示例代码）。
 - 找不到 API 时：宁可在该组件源码里找等价能力，也不要凭 React / CSS / 旧版 GPUI 经验“推断”一个方法名。

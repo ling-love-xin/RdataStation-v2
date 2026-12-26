@@ -29,14 +29,17 @@ specta.workspace = true
 # 反向 Host API 的 secret 一次性值走 base64（见 sidecar/host.rs）
 base64.workspace = true
 
-# ===== WASM 运行时（可选轨，默认关闭）=====
-# wasm 轨已冻结为「可选性能轨」（docs/architecture/plugin/README.md Q10，2026-10-16 定案）：
+# ===== WASM 运行时（可选轨，已暂停）=====
+# wasm 轨冻结为「可选性能轨」（docs/architecture/plugin/README.md Q10，2026-10-16 定案）：
 # 宿主侧 render_document 尚未接线（随 D7 暂缓），实际发布插件走 sidecar 轨。
-# extism 1.41 强绑定 wasmtime v49（非 optional，无 wasmi/wasm3 后端），单是它就为发布
-# 二进制贡献约 20–40MB（估）。因此把 extism 做成 optional，由 `wasm` feature 启用；
-# 默认构建（含 `cargo build/check/run` 与发布流水线的 `-p rds-app`）不再编译 wasmtime。
-# 需要时：`cargo build -p rds-app --features rds-plugin/wasm`（或给依赖方统一开 feature）。
-extism = { workspace = true, optional = true }
+#
+# 2026-12-26 起 **extism 暂时移出依赖图**：extism 1.42.0（最新版）的 build-dep 钉
+# `cbindgen =0.29.3`，而 gpui-kit 1.1.0 带的 gpui-fast-apple 0.1.24 要 `cbindgen ^0.29.4`，
+# 二者 semver 不交 → cargo 无法解析 workspace。源码 `src/wasm/` 原样保留、默认不编译。
+# `wasm` feature 现在是**空壳**（打开会因缺 extism 编译失败）。
+# 恢复路径（详见 docs/architecture/dependencies/gpui-kit-1.1.0-upgrade-report.md §6）：
+#   1) fork/vendor extism，把 cbindgen pin 放宽为 0.29（成本最低）；
+#   2) 后端换成 wasmtime / wasmi；3) 把 wasm 轨挪出 workspace 独立成子 crate。
 
 # ===== 其他 =====
 tracing.workspace = true
@@ -58,7 +61,7 @@ flate2.workspace = true
 [features]
 # 默认不启用 wasm 轨（wasmtime 不进编译图，见上方 extism 注释）；需要 wasm 插件时显式开启。
 default = []
-wasm = ["dep:extism"]
+wasm = []
 
 [dev-dependencies]
 # 测试构建的数据根自动隔离（不写产品目录；见 data-paths.md §5）
