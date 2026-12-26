@@ -238,10 +238,10 @@ impl EditorView {
         if let Some(slot) = cluster.channel() {
             // 通道格内、文字左侧常驻一颗 `ⓘ`（用户裁决 2026-12-22）：三档各自的坑写进
             // 悬停文案（源库写回 / 加速只认本库 / 联邦要全限定），和文字同一个热区。
-            let head = match cluster.channel_hint() {
-                Some(hint) => cell_head("editor-toolbar-channel", slot)
+            let head = match cluster.channel_tooltip() {
+                Some(tooltip) => cell_head("editor-toolbar-channel", slot)
                     .icon(IconName::Info)
-                    .tooltip(hint.to_string()),
+                    .tooltip(tooltip),
                 None => cell_head("editor-toolbar-channel", slot),
             };
             // 全是置灰项时退回"纯显示"：点了弹一个只有灰条的菜单，比不弹更糟
@@ -512,10 +512,13 @@ impl EditorView {
             editor_model::session::ExecTarget::Connection(conn) => conn.as_str().to_string(),
             other => other.label(),
         });
+        // 通用文档 / 分析单元外壳不使用 SQL 三通道；SQL 模式下通道是执行意图，
+        // 未绑定连接也常驻，避免新 SQL 或丢失绑定的文档无法切回源库。
+        let channel = (self.mode() == editor_model::spec::mode::Mode::Sql)
+            .then(|| session.channel());
         toolbar_right::build(
             session.exec(),
-            // 没有执行器时不提通道（"在哪跑"要有执行器才有意义）
-            session.backend().map(|_| session.channel()),
+            channel,
             session.schema(),
             // 库名进 schema 格（`public@业务库`），不再串在连接格文案里
             session.database(),

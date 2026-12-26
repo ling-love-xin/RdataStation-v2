@@ -6,6 +6,7 @@
 //
 // 纪律同 `panel_view.rs`：`#[gpui_kit::test]` 下不通配导入，实体访问包在 `cx.update` 里。
 
+use editor_model::channel::ExecChannel;
 use editor_model::command::SpecView;
 use editor_model::ids::{ConnRef, DocumentId};
 use editor_model::lang::registry::{PYTHON, PYTHON_PROFILE, SQL, SQL_PROFILE};
@@ -15,6 +16,7 @@ use editor_model::spec::Shape;
 use gpui_kit::TestAppContext;
 use rds_editor_ui::chrome::ExecCandidate;
 use rds_editor_ui::chrome::status_bar::Slot;
+use rds_editor_ui::chrome::toolbar_right::ChannelOption;
 use rds_editor_ui::panel::{DocView, EditorPanel, EditorView, SessionView};
 
 fn draw(cx: &mut gpui_kit::VisualTestContext) {
@@ -43,7 +45,15 @@ fn unbound_panel(candidates: Vec<ExecCandidate>) -> EditorPanel {
         DocumentId::new("doc-u"),
         SpecView::new(Shape::Single, SQL),
         DocView::new("query.sql", 1),
-        SessionView::new(BackendKind::None, "未绑定").with_executor_candidates(candidates),
+        SessionView::new(BackendKind::None, "未绑定")
+            .with_executor_candidates(candidates)
+            .with_channel(ExecChannel::Source)
+            .with_channel_options(vec![ChannelOption {
+                label: "源库".to_string(),
+                channel: ExecChannel::Source,
+                available: true,
+                reason: None,
+            }]),
     )
 }
 
@@ -265,12 +275,14 @@ fn an_unbound_document_keeps_the_connection_slot_on_the_toolbar(cx: &mut TestApp
     );
     assert!(cx.debug_bounds("editor-ro-lock").is_some(), "只读开关照旧");
     assert!(
-        cx.debug_bounds("editor-toolbar-channel").is_none(),
-        "没有执行器就不摆通道格（'在哪跑'无从谈起）"
+        cx.debug_bounds("editor-toolbar-channel").is_some(),
+        "未绑定连接时 SQL 通道格仍常驻"
     );
 
     cx.update(|_window, cx| {
         let cluster = view.read(cx).right_cluster();
+        assert_eq!(cluster.channel().expect("通道格存在").text(), "源库");
+        assert!(cluster.channel_switchable(), "源库菜单项可用，允许切回源库");
         assert!(!cluster.connection_bound(), "这一格如实说自己未绑定");
         assert_eq!(cluster.connection().text(), "选择连接");
         assert!(

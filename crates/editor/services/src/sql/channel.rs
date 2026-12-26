@@ -77,6 +77,8 @@ pub struct ChannelMenuItem {
     pub label: String,
     pub channel: ExecChannel,
     pub available: bool,
+    /// 不可用原因。不进菜单行文案，由工具栏当前档的 tooltip 承载。
+    pub reason: Option<String>,
     /// 是不是当前选中的通道（菜单里打勾）
     pub current: bool,
 }
@@ -93,14 +95,20 @@ pub fn menu_items(
     ExecChannel::ALL
         .into_iter()
         .map(|channel| {
+            let item_availability = availability.for_channel(channel);
             let available = match channel {
                 ExecChannel::Source => true,
-                other => availability.for_channel(other).available,
+                _ => item_availability.available,
+            };
+            let reason = match channel {
+                ExecChannel::Source => None,
+                _ => item_availability.reason.filter(|_| !available),
             };
             ChannelMenuItem {
                 label: channel.label().to_string(),
                 channel,
                 available,
+                reason,
                 current: channel == current,
             }
         })

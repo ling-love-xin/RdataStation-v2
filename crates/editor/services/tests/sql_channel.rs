@@ -23,7 +23,9 @@ fn unconnected_source_stays_selectable_with_a_bare_label() {
     assert!(source.current);
     assert!(!items[1].current && !items[2].current);
 
-    // 未接入的两档：置灰（可用性只走 `available`）
+    // 未接入的两档：置灰（可用性只走 `available`），原因留给 tooltip 而不是菜单行
+    assert!(items[1].reason.is_some());
+    assert!(items[2].reason.is_some());
     for item in &items[1..] {
         assert!(!item.available);
         assert_eq!(item.label, item.channel.label());
