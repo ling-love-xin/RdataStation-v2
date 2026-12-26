@@ -1,6 +1,6 @@
 # 数据对象：架构与登记表字段
 
-> 状态：现状描述（2026-12-22）· 依据一律为代码，不引用设计稿
+> 状态：现状描述（2026-12-26）· 依据一律为代码，不引用设计稿
 > 相关：`data-objects-invariants.md`（面板口径铁律 A–H）、`add-source-registry.md`（加源与凭据设计）、`analysis-sources-spec.md`（旧通路）
 
 ## 0. 一句话
@@ -16,7 +16,7 @@
 
 - 「挂没挂」不是登记字段，是运行态事实（`duckdb_databases()`）；登记表只记**意图**（`enabled`）与**上次结果**（`analysis_mount_state`）。见 `analysis_sources.rs` 模块头。
 - 全局 `<RDS_HOME>/data/system/global.db` 只装全局连接（`G_*`）与全局资产元数据，**不含分析库**（见 §8）。
-- 资产本体：项目侧在 `analytics.rds_archive.arc_*`；全局侧是 CAS 里的 parquet 快照，元数据在 SQLite `table_asset_snapshots`（`table_asset_versions` 记版本链）。**本体与元数据分开，不要把「资产库表信息」理解成 `rds_archive` 里的表。**
+- 资产本体：项目侧在 `analytics.rds_archive.arc_*`；全局侧可由 CAS parquet 快照承载，元数据在 SQLite `table_asset_snapshots`（`table_asset_versions` 记版本链）。**本体与元数据分开，不要把「资产库表信息」理解成 `rds_archive` 里的表；CAS 快照本身也不是文件层面板行，要作为文件型数据进入面板必须经文件源体系。**
 
 ## 2. 逐表字段
 
@@ -132,9 +132,9 @@
 
 | 段 | 数据源 | 现状 |
 |---|---|---|
-| 源 | `session::bases()`（只有 `analytics` 底座，常驻不可卸）+ `analysis_attach_sources` 每行一个 `reg:<alias>` | 挂载根图标三态；`mounted` 取 `attached_aliases`（实例事实），失败原话取 `mount_state`；展开 = schema → 表/视图 → 列，全取自快照 |
-| 表 | 只有 `memory.rds_tmp`：记录驱动（`result:` / `load:` 两条来自 `analysis_table_sources`） | 分析库的表**不**进这一段；行内不挂身份 pill，身份由 `result:` / `load:` key、图标、注释和统计承载 |
-| 文件 | 内置 `project` / `global` + `analysis_file_sources` 各行（`filesrc:<schema>`） | 行 = schema（`memory.<schema>`），下一层直接是表/视图（**不垫 schema 层**）、再下一层列；文件源根同样使用挂载三态图标；**只出文件源**，文件型资产 / `cas:<sha>` 快照不进面板（2026-12-23） |
+| 源 | `session::bases()`（只有 `analytics` 底座，常驻不可卸）+ `analysis_attach_sources` 每行一个 `reg:<alias>` | 挂载根状态色：成功绿 / 失败红 / 未挂载中性灰；`mounted` 取 `attached_aliases`（实例事实），失败原话取 `mount_state`；展开 = schema → 表/视图 → 列，全取自快照；空 schema 与未挂载根保留展开槽 |
+| 表 | 只有 `memory.rds_tmp`：记录驱动（`result:` / `load:` 两条来自 `analysis_table_sources`） | 分析库的表**不**进这一段；行内不挂身份 pill，身份由 `result:` / `load:` key、图标、注释和统计承载；已加载为绿色，未加载为中性灰，`last_error` 为红色 |
+| 文件 | 内置 `project` / `global` + `analysis_file_sources` 各行（`filesrc:<schema>`） | 行 = schema（`memory.<schema>`），下一层直接是表/视图（**不垫 schema 层**）、再下一层列；文件源根使用同一状态色；**只出文件源**，文件型资产 / `cas:<sha>` 快照不进面板（2026-12-23） |
 | 云 | 一条「后期支持」占位 | 无表 |
 
 ### 5.1 只有两条过滤（已实现）
@@ -161,11 +161,22 @@
   `file_source_dependents` / `temp_dependents`），不阻断、不改别人的配方；
 - 持久档不进表段（它在 `analytics` 节点下），要变资产走面板「归档为表资产」或草稿箱。
 
+### 5.1c 新增与编辑入口（2026-12-26）
+
+- 数据对象面板顶部工具栏的大「加源」是唯一完整向导入口（`open_add_source`）。
+- 源段 / 文件段标题的 `+` 分别直接打开新增态单源表单：`open_source_form(None)` 与
+  `open_file_form_detached(None)`。
+- 源登记行右键「编辑登记…」按 alias 反查 `analysis_attach_sources.id`，再打开 `Some(id)` 的源表单；
+  用户文件源行右键「编辑文件源…」按 schema 反查 `analysis_file_sources.id`，再打开文件表单。
+- 内置 `project` / `global` 的根路径和 schema 由产品内置逻辑管理，当前只开放显示名重命名，不伪装成普通用户文件源编辑表单。
+
 ### 5.2 `analytics` 展开：schema → 表/视图 → 列（2026-12-22 起；2026-12-23 加分组与列）
 
 - 形态是**三层**：`analytics` → schema 容器 → 「表 / 视图」两组 → 表（→ 列）。
-- schema 集合**从清单读真值**：`ProjectDatabaseManager::list_analysis_objects` 查 `information_schema.tables`（`table_catalog='analytics'`），回 `(schema, table)`。
-  - 排除 `information_schema` / `pg_catalog` 与框架内部 schema `rds_internal`；旧 SQLite 存储后端不支持 schema 迁移，其留在 `main` 的 `schema_version`、`query_results`、`analytics`、`insight_*` 按保留表名兜底过滤。
+- schema 集合以 DuckDB 实例快照 `duckdb_schemas()` 为基础，并合并 `ProjectDatabaseManager::list_analysis_objects`
+  读回的 `(schema, table)`；因此刚创建但还没有表的 `main` 也保留节点和 `0 张表` 统计。项目库清单读取失败时，
+  `analytics` 根保留展开槽并显示错误，不把失败伪装成空库。
+  - 排除 `information_schema` / `pg_catalog` / `pg_temp*` 与框架内部 schema `rds_internal`；旧 SQLite 存储后端不支持 schema 迁移，其留在 `main` 的 `schema_version`、`query_results`、`analytics`、`insight_*` 按保留表名兜底过滤。
   - `main`（用户持久表 / 结果集落库 / 自建）、`rds_archive`（表型资产本体）、`mock` / `mock_<场景名>` 都按各自 schema 出段。
   - `rds_internal` 只承载迁移账本、查询缓存、旧分析记录和洞察正文；SQL 仍可显式查询，但不进数据对象面板、来源选择器和裸表计数。
   - `list_analysis_tables`（只剩裸表名、限 `main` + `rds_archive`）保留为**过滤视图**，供概览计数 / 来源选择器这些不关心 schema 的调用方。
@@ -176,9 +187,9 @@
 
 ### 5.2b 展开只读一份 DuckDB 快照（2026-12-23，`59fee38d`）
 
-- `collect()` 里 `engine::duckdb::catalog::objects_by_schema()` 一次读全所有 database（含远端 ATTACH）的
-  `duckdb_tables()/duckdb_views()/duckdb_columns()`，装配只在这个内存快照里做，**没有懒加载、没有按源分派的列举任务、
-  没有回执回填**；
+- `collect()` 里 `schema_names_by_database()` 与 `objects_by_schema()` 一次读全所有 database（含远端 ATTACH）的
+  `duckdb_schemas()`、`duckdb_tables()/duckdb_views()/duckdb_columns()`，装配只在这个内存快照里做，**没有懒加载、没有按源分派的列举任务、
+  没有回执回填，也不要求数据库导航栏先建立活连接**；
 - 所以 `Node.loaded` 只表示「这个对象在快照里在不在」，展开任何一行都不触发查询——早先的 `source_kids_jobs`
   与面板 `request_source_children` / `apply_kids` 已整层删除；
 - 代价说明：远端源的目录由这次 `collect` 一次取完（一次 ATTACH 库的元数据往返），点开与否不再产生额外往返；
@@ -197,7 +208,8 @@
 | 列行 | `duckdb_columns().comment` | 数据类型 |
 | 文件源行（= schema） | 源显示名 | 其下表 / 视图清点 |
 
-- 取不到就**整格留空**，不写 `0` / `—`（未挂载、未加载的行就是这样）；
+- 未挂载、未加载或运行时行数取不到时，对应统计留空，不伪造行数；但 schema 名单来自 `duckdb_schemas()`，
+  空 schema 的 `0 张表` 是真实清点结果，需要显示。
 - 宽度预算复用导航栏常量：`ui::NAV_NAME_MIN_W` / `NAV_NAME_MAX_W` / `NAV_COMMENT_SUBLINE_W`——名称是主语，
   注释可收缩先让位，统计靠弹性空档顶到行右缘；注释斜体弱色，与导航行同形。
 
@@ -247,7 +259,7 @@
 
 - `ⓘ` 常驻在通道格内（文字左侧、▾ 之前，同一热区），悬停给该档的坑；**不弹窗提醒**（切换是高频动作）。
 - 三档文案来源：`editor/ui/src/chrome/toolbar_right.rs` 的 `SOURCE_HINT` / `ACCEL_HINT` / `FEDERATED_HINT`；联邦两格由 `RightCluster::with_federated(primary_alias)` 投影（连接格 / schema 格在这档没有文档绑定可言，故不摆下拉）。
-- 面板两处常驻 `ⓘ`：表组头 `memory.rds_tmp.<表>`、文件源组头 `memory.<schema>.<表>`（内存库在面板上不单独露面，手写 SQL 时靠这句提示）。
+- 面板表组 / 文件组的位置提示是段标题后的短文本 `memory.rds_tmp`、`memory.src_*`；完整限定名说明挂在 tooltip，不再使用右侧 `ⓘ` 按钮。
 - **取数与落表（K10d，2026-12-23）**：三档同一条取数口径——套 `LIMIT/OFFSET` 窗口重跑（`window_sql`），首屏 500 行、`has_more` 由"多取一行探测"得出。**查询产物一律不落表**：加速 / 联邦跑完只回普通结果集，`rds_tmp` 里的表只在用户主动落表（表层确认名字）时才建。分析档额外守一条：原句没有顶层 `ORDER BY` 时先补 `ORDER BY ALL` 再套窗口，续取跨页不重不漏（源库档做不到，两档提示文案分开）。
 - **SQL 类型与失败回执（2026-12-26）**：分析 / 联邦通道不再由应用层按 `SELECT/INSERT/CREATE/DDL` 类型前置拒绝；语句原样发给 DuckDB，外部 catalog 自身的只读 ATTACH / L2 写保护仍由引擎保留。零列写语句不构造空网格，转为消息回执并保留影响行数。主查询失败不新增结果集槽、不抢结果 tab、不覆盖上一次成功网格，错误进入消息卡；续取失败仍保留已取片段，已提交网格变更的 stale 保护不变。
 
