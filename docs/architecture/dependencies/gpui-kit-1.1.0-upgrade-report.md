@@ -65,6 +65,7 @@
 | `state.rs::shows_gutter_column` | 代码编辑器**只认** `gutter_marker_column`，不看 `gutter_markers` 是否为空；非代码编辑器保持上游「有标记才出列」 | 上游原式 `if !gutter_markers.is_empty() { return true }` 让列宽随内容变：加第一个书签时文本区右移 `GUTTER_MARKER_HITBOX_WIDTH`(18px)，删到零又跳回。VS Code 的 glyph margin 只有两态 |
 | `state.rs::set_gutter_marker_column` | doc 重写：默认**关**（对齐 `editor.glyphMargin`）、两态语义、非代码编辑器不受此开关影响 | 原 doc 还写「默认开」，与设置项默认值脱节 |
 | `element.rs::layout_gutter_markers` | 早退判据 `markers.is_empty() && column_width == 0` → `column_width == 0` | 列宽 0 时即使有标记也不画（书签走应用下发的行级装饰条带），免得字形挤到行号上 |
+| `element.rs::layout_gutter_markers` | 折叠说明下划线（`layout.fold_notes`）的收集提到早退**之前**，早退只跳过行映射与字形 | 下划线画在折叠列、不占书签列宽度。早退放前面会把「带说明的折叠行」的下划线一起砍掉——箭头常显还在（`fold_note_rows` 由 `layout_fold_icons` 独立收集），横线没了，能力就残缺一半 |
 
 同族但本次**未改**的旧 patch（0.9.0 起累积，属新增代码）：`gutter_markers` / `GutterMarker` /
 `GutterMarkerKind` / `gutter_marker_column`、`gutter_note_pin` + `set_gutter_note_pin` +

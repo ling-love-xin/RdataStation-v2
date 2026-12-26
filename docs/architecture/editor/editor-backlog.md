@@ -534,6 +534,12 @@ RSCode（`rokartur/rscode`，GPUI 重写 VS Code）作参照：它也没把这�
 （恒 18px、零书签也能悬停加）。这一条是「不抖动」与「既有书签照旧显示」的互斥取舍：列宽要么恒占、
 要么恒不占，没有第三种。用户选定不抖动。
 
+**同一处连带修掉的**：`layout_gutter_markers` 的那个循环同时干两件事——登记行映射（hover / 点击
+定位）与算折叠说明的下划线（`layout.fold_notes`，画在**折叠列**、不占书签列宽度）。上面那句早退
+若放在循环之前，关档下「带说明的折叠行箭头常显」仍在（`fold_note_rows` 由 `layout_fold_icons`
+独立收集，`element.rs:2643`），但箭头下方那道 9×1.5 横线会一起消失。已把下划线的收集提到早退
+之前：早退只跳过行映射与字形，零宽列不接收指针，登记了也没有消费者。
+
 设置项的两个默认值此刻都对：`default_bookmark_column() == false`（50px 恒定）、
 `BookmarkOptions::default().always_column == true`（缓存初值，与内核出厂一致，保证首推能生效）。
 

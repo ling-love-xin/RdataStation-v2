@@ -4131,6 +4131,54 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         };
 
         let state = self.state.read(cx);
+
+        let fold_icon_x = origin_x
+            + (FOLD_ICON_HITBOX_WIDTH - FOLD_ICON_WIDTH).half()
+            + (last_layout.line_number_width - LINE_NUMBER_RIGHT_MARGIN - FOLD_ICON_HITBOX_WIDTH);
+
+        // 折叠说明的下划线画在**折叠列**、不占书签列宽度，所以书签列被关掉
+        // （`column_width` 为 0）时也要算，否则「带说明的折叠行」只剩常显箭头、
+        // 丢掉下方那道横线。行映射与字形正好相反——零宽列不接收指针，登记了也
+        // 没人用，留给下面的早退跳过。
+        if state
+            .gutter_markers
+            .iter()
+            .any(|marker| marker.kind == GutterMarkerKind::FoldNote)
+        {
+            let mut offset_y = last_layout.visible_top;
+            for (line, &buffer_line) in last_layout
+                .lines
+                .iter()
+                .zip(last_layout.visible_buffer_lines.iter())
+            {
+                let has_fold_note = state.gutter_markers.iter().any(|marker| {
+                    marker.line == buffer_line && marker.kind == GutterMarkerKind::FoldNote
+                });
+                if has_fold_note && state.display_map.is_fold_candidate(buffer_line) {
+                    // A short underline right below the chevron: the same "note = line"
+                    // language the bookmarks use, and it needs no extra column width.
+                    layout.fold_notes.push((
+                        buffer_line,
+                        Bounds::new(
+                            point(
+                                fold_icon_x
+                                    + (FOLD_ICON_WIDTH - GUTTER_FOLD_NOTE_UNDERLINE_WIDTH).half(),
+                                bounds.origin.y + offset_y + last_layout.line_height
+                                    - GUTTER_FOLD_NOTE_UNDERLINE_HEIGHT
+                                    - px(2.),
+                            ),
+                            size(
+                                GUTTER_FOLD_NOTE_UNDERLINE_WIDTH,
+                                GUTTER_FOLD_NOTE_UNDERLINE_HEIGHT,
+                            ),
+                        ),
+                    ));
+                }
+
+                offset_y += line.wrapped_lines.len() * last_layout.line_height;
+            }
+        }
+
         // 零宽列直接早退：列被关掉时即使有标记也不画（书签靠应用下发的行级条带标示），
         // 免得把字形挤到行号上方。列开着但标记为空时仍要登记行映射，
         // 否则空行既不出悬停淡书签、也不上报点击（列就成了摆设）。
@@ -4143,10 +4191,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             .map(|marker| (marker.line, marker.kind, marker.note.clone()))
             .collect();
 
-        let fold_icon_x = origin_x
-            + (FOLD_ICON_HITBOX_WIDTH - FOLD_ICON_WIDTH).half()
-            + (last_layout.line_number_width - LINE_NUMBER_RIGHT_MARGIN - FOLD_ICON_HITBOX_WIDTH);
-        let mut offset_y = last_layout.visible_top;
         for (line, &buffer_line) in last_layout
             .lines
             .iter()
@@ -4157,31 +4201,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             for _ in 0..line.wrapped_lines.len().max(1) {
                 layout.rows.push(buffer_line);
             }
-
-            let has_fold_note = state.gutter_markers.iter().any(|marker| {
-                marker.line == buffer_line && marker.kind == GutterMarkerKind::FoldNote
-            });
-            if has_fold_note && state.display_map.is_fold_candidate(buffer_line) {
-                // A short underline right below the chevron: the same "note = line"
-                // language the bookmarks use, and it needs no extra column width.
-                layout.fold_notes.push((
-                    buffer_line,
-                    Bounds::new(
-                        point(
-                            fold_icon_x + (FOLD_ICON_WIDTH - GUTTER_FOLD_NOTE_UNDERLINE_WIDTH).half(),
-                            bounds.origin.y + offset_y + last_layout.line_height
-                                - GUTTER_FOLD_NOTE_UNDERLINE_HEIGHT
-                                - px(2.),
-                        ),
-                        size(
-                            GUTTER_FOLD_NOTE_UNDERLINE_WIDTH,
-                            GUTTER_FOLD_NOTE_UNDERLINE_HEIGHT,
-                        ),
-                    ),
-                ));
-            }
-
-            offset_y += line.wrapped_lines.len() * last_layout.line_height;
         }
 
         // The note under the pointer is shaped here so paint only has to draw it.
