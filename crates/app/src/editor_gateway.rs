@@ -1512,9 +1512,9 @@ impl AppEditorGateway {
 
     /// 把执行通道放回源库，并把所有已挂视图的快照一起改过来
     ///
-    /// 通道闸在执行器里是**全局一个槽**（`ChannelSwitch`，`statement_allowed` 与结果徽标都读它），
+    /// 执行通道在执行器里是**全局一个槽**（`ChannelSwitch`，执行面派发与结果徽标都读它），
     /// 没有"每份文档一个通道"。所以打开新文档时只改本文档的快照是不成立的：别的文档还摆着
-    /// 「本地加速」，它显示的和真跑的就不是一回事。这里改闸之后把在册视图的快照一并改掉，
+    /// 「本地加速」，它显示的和真跑的就不是一回事。这里改槽之后把在册视图的快照一并改掉，
     /// 工具栏、状态栏与执行口径才是同一句话。
     ///
     /// 没有开关（老装配 / 测试）时什么都不做：`current_channel` 本来就按源库兜底。
@@ -1978,18 +1978,17 @@ fn executor_candidates_for(ports: Option<&DiagPorts>) -> Vec<editor_ui::chrome::
 /// 由 `editor_ports::channels::channel_availability` 从既有事实（登记档 / 驱动能力 / 本文档绑定）
 /// 现算——不再是 `ChannelAvailabilitySet::default()` 那个「尚未接入」占位。
 /// 判成不可用的项照旧置灰：点了假装切过去、执行时才发现没实现，比置灰更糟。
-/// （不可用的**原因**不再进菜单：`PopupMenuItem` 没有悬停位，用户裁决也不要在行尾缀括注。）
+/// 不可用原因不进菜单行（`PopupMenuItem` 没有悬停位，用户裁决也不要在行尾缀括注），
+/// 但会随选项传给工具栏；当前档不可用时显示在通道格 tooltip。
 ///
 /// `connected` 只是把"绑定连接此刻是否已建立"带进来——源库档永远可切（连接没起来执行时
-/// 才提示）；没有诊断端口（老装配）时不谎报"未连接"，按已连接算。
+/// 才提示）；没有诊断端口（老装配）时不谎报"未连接"，按已连接算。未绑定连接时也照常生成
+/// 三档：源库可切，加速 / 联邦按宿主事实置灰。
 fn channel_options_for(
     bind: &SessionBind,
     diag: Option<&DiagPorts>,
     switch: Option<&ChannelSwitch>,
 ) -> Vec<ChannelOption> {
-    if bind.exec().is_none() {
-        return Vec::new();
-    }
     let bound = bound_connection(bind);
     let connected = match (bound, diag) {
         (Some(conn), Some(ports)) => ports.connection.is_connected(conn),
@@ -2007,6 +2006,7 @@ fn channel_options_for(
             label: item.label,
             channel: item.channel,
             available: item.available,
+            reason: item.reason,
         })
         .collect()
 }
@@ -4545,5 +4545,38 @@ fn fold_options_from_settings(cx: &App) -> editor_ui::body::FoldOptions {
             indent: (!indent).then_some(false),
             blocks: editor_model::fold::parse_pairs(&opens, &closes),
         },
+    }
+}
+
+#[cfg(test)]
+mod channel_option_tests {
+    use super::channel_options_for;
+    use editor_model::channel::ExecChannel;
+    use editor_model::session::SessionBind;
+
+    #[test]
+    fn unbound_sql_document_still_gets_a_switchable_source_channel() {
+        let options = channel_options_for(&SessionBind::readonly(), None, None);
+
+        assert_eq!(options.len(), 3, "三档都要下发，由 UI 决定置灰而不是整块消失");
+        let source = options
+            .iter()
+            .find(|option| option.channel == ExecChannel::Source)
+            .expect("源库档存在");
+        assert!(source.available, "源库档永远可切，建连错误留到执行时回报");
+        assert!(source.reason.is_none());
+
+        let accelerated = options
+            .iter()
+            .find(|option| option.channel == ExecChannel::Accelerated)
+            .expect("加速档存在");
+        assert!(!accelerated.available);
+        assert!(
+            accelerated
+                .reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("绑定")),
+            "无绑定时应给出加速不可用原因"
+        );
     }
 }

@@ -38,7 +38,7 @@
 | **视图归属 = 方案 A**（2026-09-16 定案） | 视图与本 crate 的 model / service 同 crate，依赖 `gpui-kit`（架构约束允许并鼓励）；`workbench` 侧只装配与订阅事件；面板自己不做 I/O | 开发方案 §3.1、架构 D21/K8 |
 | **依赖只向下** | `workbench → insight → engine → shared`；洞察不依赖任何业务 Feature crate | 开发方案 §3 |
 | **不自己取数** | 数据入口只有两种：**已有临时表**（结果集 / 分析表，直接分析）与**源取样** `SampleSource`（洞察侧自己包 `LIMIT 500` 落 `tmp_i_`，D58/D59）；不建连接、不执行用户 SQL、**不反拼装**数据（D42） | 原型 §1.1、架构 D58/D60 |
-| **快照双写** | 正文进项目 DuckDB（`insight_column_snapshots`），元数据 + 版本链进项目 SQLite（`insight_snapshots`） | 开发方案 §1.1 |
+| **快照双写** | 正文进项目 DuckDB（原生库为 `rds_internal.insight_column_snapshots`；旧 SQLite 格式库仍在 `main`），元数据 + 版本链进项目 SQLite（`insight_snapshots`） | 开发方案 §1.1 |
 | **零裸值** | 颜色取主题 token（缺失角色补 `product-tokens.json`），尺寸进 `ui.rs`（新增「洞察（M8）专用尺寸」节） | 原型 §6 / §7 |
 | **组件不手搓** | 折叠区 / 表格 / 对话框 / 开关（集合多选） / 勾选框 / 菜单一律用 gpui-kit 组件；右栏集合与下钻用 `Switch` / `Checkbox` / `Tag`（类型徽标）/ `ProgressCircle`（命中环）/ `DescriptionList`（kv 行） | 原型 §8 |
 

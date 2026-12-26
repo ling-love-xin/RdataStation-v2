@@ -156,9 +156,9 @@ fn a_table_receipt_lands_and_notifies_the_registered_host(cx: &mut TestAppContex
     assert!(!runtime.is_busy(), "跑完之后通道不再忙");
 }
 
-/// 失败回执同样占一份结果（标签条标红、正文是错误卡），不是"什么都没发生"。
+/// 失败回执不占结果集槽：转成消息卡（`captured`），并照常通知宿主刷新消息区。
 #[gpui_kit::test]
-fn a_failure_receipt_lands_as_a_failed_set(cx: &mut TestAppContext) {
+fn a_failure_receipt_becomes_a_message_card_instead_of_a_set(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (runtime, spawner) = channel(FakeBackend::failing(BackendKind::Connection, "表不存在"));
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
@@ -179,16 +179,21 @@ fn a_failure_receipt_lands_as_a_failed_set(cx: &mut TestAppContext) {
     submit_and_run(&runtime, &spawner, "run-2", "select * from nope");
     let pumped = cx.update(|_window, cx| pump.borrow_mut().pump(cx));
 
-    assert_eq!(pumped.recorded, 1, "{pumped:?}");
-    assert_eq!(store.borrow().set_count(&doc()), 1);
-    let entry = store.borrow().active(&doc()).cloned().expect("失败也要有条目");
-    assert!(entry.failed(), "失败条目必须自报失败");
-    assert_eq!(entry.error.as_deref(), Some("表不存在"));
+    assert_eq!(pumped.recorded, 0, "失败不进结果集槽：{pumped:?}");
+    assert_eq!(pumped.captured, 1, "失败转消息卡：{pumped:?}");
+    assert_eq!(pumped.notified, 1, "消息区仍要刷新：{pumped:?}");
+    assert_eq!(store.borrow().set_count(&doc()), 0);
+    let card = store
+        .borrow()
+        .output(&doc())
+        .cloned()
+        .expect("错误正文留在消息卡");
+    assert!(matches!(card.outcome, Outcome::Error(reason) if reason == "表不存在"));
 }
 
-/// 失败回流（N5-3）：失败除了入槽，还要交出一份"哪份文档 / 为什么"，供宿主弹全局通知
+/// 失败回流（N5-3）：失败即使不占结果槽，也要交出一份"哪份文档 / 为什么"，供失败回流使用
 ///
-/// 断言两条：①回流口拿到的是信封里的原文与正确文档；②没设回流口时只入槽、不报错
+/// 断言两条：①回流口拿到的是信封里的原文与正确文档；②没设回流口时不报错
 /// （`report` 返回 0）——装配点漏设不该让执行链路崩掉。
 #[gpui_kit::test]
 fn a_failure_is_reported_back_for_a_global_notification(cx: &mut TestAppContext) {
@@ -204,9 +209,10 @@ fn a_failure_is_reported_back_for_a_global_notification(cx: &mut TestAppContext)
 
     submit_and_run(&runtime, &spawner, "run-3", "select * from nope");
 
-    // 没设回流口：入槽照旧，回流 0 条（不 panic、不吞事件）
+    // 没设回流口：消息卡照旧生成，回流 0 条（不 panic、不吞事件）
     let pumped = cx.update(|cx| pump.borrow_mut().pump(cx));
-    assert_eq!(pumped.recorded, 1, "{pumped:?}");
+    assert_eq!(pumped.captured, 1, "{pumped:?}");
+    assert_eq!(pumped.recorded, 0, "失败不占结果槽：{pumped:?}");
     assert_eq!(pumped.failures.len(), 1, "{pumped:?}");
     let reported = cx.update(|cx| pump.borrow().report(&pumped.failures, cx));
     assert_eq!(reported, 0, "没设回流口时不该报出去");

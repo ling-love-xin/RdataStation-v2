@@ -31,6 +31,17 @@
 > 目录口径的权威文档是 `project-directory-layout.md`（含 `ensure_layout` 的 10 个预建目录与全等断言）。
 > 本节只做索引：`queries/`、`project_metadata/`、`meta/`、`.rds/` 都是**已退役**目录，出现即视为脏数据被清理。
 
+### 1.1 `analytics.duckdb` 的 schema 边界
+
+| schema | 内容 | 数据对象面板 |
+| --- | --- | --- |
+| `main` | 用户通过「进入分析引擎」确认的持久表、项目自建表 | 显示 |
+| `rds_archive` | 表型资产本体 | 显示 |
+| `mock` / `mock_<场景名>` | mock 场景生成结构 | 按真实对象显示 |
+| `rds_internal` | DuckDB 迁移账本、`query_results` 缓存、旧 `analytics` 记录、`insight_*` 洞察正文 | 整体隐藏 |
+
+> 2026-12-26 起，DuckDB 原生项目库由 `project_analysis/004_internal_schema.sql` 把框架表从 `main` 复制迁移到 `rds_internal`。旧 SQLite 存储后端不支持 schema，迁移会跳过；面板清单对其 `main` 下的框架保留表名做兜底过滤。框架表仍可通过全限定 SQL 显式查询，隐藏只针对对象浏览面。
+
 ## 2. `project.db`（SQLite，项目级）
 
 由 `project_meta/` 迁移（001→022）创建。核心表如下。

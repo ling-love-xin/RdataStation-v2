@@ -1,19 +1,16 @@
-// 责任: 执行通道的门控与"写源库"拦截——三档的可用性与判据，纯逻辑（不碰 GPUI、不连库）。
+// 责任: 执行通道的可用性展示——三档能不能选、菜单/状态栏怎么说，纯逻辑（不碰 GPUI、不连库）。
 //
 // 与 `editor_model::channel::ExecChannel` 的分工：
-//   - 枚举与能力边界（能不能写 / 有没有事务）在 model，**只有一份**；
-//   - 本文件回答"此刻这三档能不能选、为什么不能选"（宿主注入的快照）与"这条语句能不能发"。
+//   - 枚举与能力边界（网格写回 / 事务）在 exec-channel，**只有一份**；
+//   - 本文件回答"此刻这三档能不能选、为什么不能选"（宿主注入的快照）。
 //
 // 口径：
-//   - 写源库判据**只写一处**：`writes_source_object`。通道闸与项目只读闸共用它；
-//     改判据就两边一起改，不存在"菜单说可写、执行器说不可写"。
-//   - 认不出语句类型就**放行**：那是驱动该报的错，编辑器不越位替它拒绝。
+//   - SQL 语句**不做类型前置拦截**：分析档里的本地写合法，外部源只读由引擎/驱动报错。
 //   - 源库档**永远可切**：切通道是"声明执行发往哪一档"，不是执行本身。连接没起来时只提示、
 //     不置灰——否则用户会被锁在联邦档里回不来。
 //   - `本地加速 / 联邦` 是否可用**不猜**：宿主没接通道能力时如实是"尚未接入"，不是可用。
 
 use editor_model::channel::ExecChannel;
-use rds_sql::{SqlDialect, SqlEngine, SqlStatementType};
 
 /// 一个通道的可用性（门控结果）
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +77,8 @@ pub struct ChannelMenuItem {
     pub label: String,
     pub channel: ExecChannel,
     pub available: bool,
+    /// 不可用原因。不进菜单行文案，由工具栏当前档的 tooltip 承载。
+    pub reason: Option<String>,
     /// 是不是当前选中的通道（菜单里打勾）
     pub current: bool,
 }
@@ -96,14 +95,20 @@ pub fn menu_items(
     ExecChannel::ALL
         .into_iter()
         .map(|channel| {
+            let item_availability = availability.for_channel(channel);
             let available = match channel {
                 ExecChannel::Source => true,
-                other => availability.for_channel(other).available,
+                _ => item_availability.available,
+            };
+            let reason = match channel {
+                ExecChannel::Source => None,
+                _ => item_availability.reason.filter(|_| !available),
             };
             ChannelMenuItem {
                 label: channel.label().to_string(),
                 channel,
                 available,
+                reason,
                 current: channel == current,
             }
         })
@@ -112,10 +117,11 @@ pub fn menu_items(
 
 /// 状态栏那一段文案（`通道 源库`）
 ///
-/// 非源库档带上**只读**两个字（能力边界）；不写"快照"——加速档读的也是实时数据。
+/// 非源库档带上**外部源只读**提示（挂进来的源库不能写；本地 `rds_tmp` / 项目库可写，
+/// 引擎报错为准）；不写"快照"——加速档读的也是实时数据。
 pub fn status_text(channel: ExecChannel) -> String {
     if channel.runs_locally() {
-        format!("通道 {}（源库只读）", channel.label())
+        format!("通道 {}（外部源只读）", channel.label())
     } else {
         format!("通道 {}", channel.label())
     }
@@ -140,28 +146,3 @@ pub fn refresh_item_label(current: ExecChannel) -> Option<&'static str> {
         .then_some("重新挂载源库（刷新表清单）")
 }
 
-/// 这条语句作用在**源库对象**上吗（写语句 / DDL）
-///
-/// 通道闸与项目只读闸共用这一个判据。用引擎的语句类型（Ansi 方言足以区分 DML/DDL）；
-/// 认不出类型就放行——那是驱动该报的错。
-pub fn writes_source_object(sql: &str) -> bool {
-    let (kind, _) = SqlEngine::parse_and_route(sql, SqlDialect::Ansi);
-    matches!(
-        kind,
-        SqlStatementType::Insert
-            | SqlStatementType::Update
-            | SqlStatementType::Delete
-            | SqlStatementType::Ddl
-    )
-}
-
-/// 这条语句在指定通道上允许执行吗（不允许就给可读原因）
-pub fn statement_allowed(channel: ExecChannel, sql: &str) -> Result<(), String> {
-    if channel.allows_source_writes() {
-        return Ok(());
-    }
-    if writes_source_object(sql) {
-        return Err(channel.write_refusal_reason());
-    }
-    Ok(())
-}

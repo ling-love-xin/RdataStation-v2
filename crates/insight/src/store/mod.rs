@@ -365,8 +365,9 @@ mod tests {
             let handle = handle.acquire().await.expect("DuckDB 句柄");
             let mut guard = handle.lock().await;
             let conn = guard.as_mut().expect("DuckDB 连接");
+            let table = ProjectDatabaseManager::framework_table(conn, "insight_column_snapshots");
             conn.execute_batch(&format!(
-                "UPDATE insight_column_snapshots
+                "UPDATE {table}
                  SET created_at = CURRENT_TIMESTAMP - INTERVAL {days} DAY"
             ))
             .expect("回填正文时间");

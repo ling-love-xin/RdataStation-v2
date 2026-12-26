@@ -1979,5 +1979,18 @@
   "还没有打开项目：连接侧策略属于项目，不存在全局状态。": "No project open: connection-side policy is project-scoped; there is no global state.",
   "还没有文件。用户连接里 INSTALL 一个扩展后，它会落在这个目录。": "No files yet. After INSTALLing an extension in a user connection, it lands in this directory.",
   "默认白名单（首次修改后写入）": "Default allowlist (written after the first change)",
-  "（无用途说明）": "(No description)"
+  "（无用途说明）": "(No description)",
+  "INSTALL 映射为扩展安装；LOAD / UNLOAD 写入项目策略白名单；其余 SQL 预填到 SQL 编辑器，不在此直接执行。": "INSTALL maps to extension install; LOAD / UNLOAD write the project policy allowlist; other SQL is prefilled into the SQL editor and is not executed here.",
+  "SQL 入口": "SQL Entry",
+  "用 SQL 管理扩展：安装、加载或查询扩展能力": "Manage extensions with SQL: install, load, or query extension capabilities",
+  "用 SQL 编辑器打开": "Open in SQL editor",
+  "请先输入要执行的 SQL": "Enter SQL to execute first",
+  "已提交安装：{}。进度与结果见下方清单与通知。": "Install submitted: {}. Progress and result are shown in the list and notices below.",
+  "「{}」不在图形化能力清单（当前支持 6 项）。请用「用 SQL 编辑器打开」在编辑器中执行 INSTALL。": "'{}' is not in the graphical capability list (6 items currently supported). Use 'Open in SQL editor' to run INSTALL there.",
+  "已提交项目策略：允许 {}。白名单用于建连自动加载，不等于当前会话立即 LOAD；如需立即生效请在 SQL 编辑器执行 LOAD。": "Project policy update submitted: allow {}. The allowlist drives auto-load on connection; it does not LOAD the extension in the current session immediately. Run LOAD in the SQL editor to take effect now.",
+  "已提交项目策略：停用 {}。这会把它移出项目白名单，不会卸载已安装文件，也不会断开当前会话。": "Project policy update submitted: disable {}. This removes it from the project allowlist; it does not uninstall files or disconnect the current session.",
+  "SQL 编辑器尚未装配，请先从主界面打开 SQL 编辑器后重试。": "The SQL editor is not wired yet. Open the SQL editor from the main window and try again.",
+  "已在 SQL 编辑器打开（仅预填，未自动执行），可在编辑器中运行。": "Opened in the SQL editor (prefilled only, not auto-run); run it there.",
+  "已在 SQL 编辑器打开；当前未选中连接，文档为只读，请在编辑器中选择连接后再运行。": "Opened in the SQL editor; no connection is selected, so the document is read-only. Choose a connection in the editor before running.",
+  "打开 SQL 编辑器失败：{}": "Failed to open the SQL editor: {}"
 }

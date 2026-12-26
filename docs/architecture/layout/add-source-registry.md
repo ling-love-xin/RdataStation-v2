@@ -466,9 +466,10 @@ Rust 导入（`crates/store/src/persistence/legacy_import.rs`），进项目时�
 
 **凭据页签**（`analysis_credentials`）：`名称 / 类型 / scope / 掩码后的主键 / 被 ATTACH 引用数 / 删`；表单由 `SecretProfile` 渲染，`mask` 键为密码框。云凭据那一行额外标注「会话内已生效」，删的时候提示"删掉后按该 scope 的路径读取会失败"。
 
-**面板源层**（`data_objects`，2026-12-20 定）：`analysis_attach_sources` **逐行**一棵，
-外加一条 `analytics` 底座行；行主文本 = `alias`，副文本 = `display_name`；图标三态
-（亮 = 已挂载，暗 = 未挂载，红 = 上次挂载失败，失败原话挂在该节点 `note`）。
+**面板源层 / 文件源根**（`data_objects`，2026-12-20 定；2026-12-26 扩到文件源）：`analysis_attach_sources` **逐行**一棵，
+外加一条 `analytics` 底座行；行主文本 = `alias`，副文本 = `display_name`。`Source` / `Catalog` / `FileSource`
+挂载根共用图标三态：亮 = 已挂载，暗 = 普通未挂载，红 = 上次挂载或文件源清点失败；失败原话挂在节点 `error` / 展开层。
+数据对象树不再显示「已挂载」「文件源」等行内 pill。
 
 **四段容器**（源 / 表 / 文件 / 云，2026-12-21 定）：草稿箱式，段头常驻、展开吃 `flex_1`
 并各自滚动、收起 `flex_none`。**唯一例外：源段永不沉底**——它钉在工具栏下面第一段，

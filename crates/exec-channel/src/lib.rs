@@ -8,7 +8,10 @@
 //
 // 口径（原型 §5.7）：
 // - 三档**互斥**，默认源库；通道是"执行发往哪一档"的声明，不是执行本身。
-// - 能力边界：源库档可写源库对象 / 有事务；加速与联邦是只读挂载（写被拒、无事务）。
+// - SQL 语句不做类型前置拦截：加速 / 联邦档里的本地写（`rds_tmp` / `analytics.main`）
+//   本来就合法，外部源是否只读由引擎挂载与驱动报错回答；编辑器不替引擎猜哪句能写。
+// - 仍保留的通道差异是**结果网格的可视化写回**与**事务**：只有源库档有明确的源库
+//   写回 / 提交语义（[`ExecChannel::allows_grid_commit`]、[`ExecChannel::allows_transactions`]）。
 // - 数据新鲜度**不属于**通道语义：加速档读的也是源库实时数据（`ATTACH` 不是复制）；
 //   会变的只有表清单（`ATTACH` 时定型），所以状态栏不写"快照"。
 
@@ -57,8 +60,12 @@ impl ExecChannel {
         if self.runs_locally() { "分析" } else { "源库" }
     }
 
-    /// 作用源库对象的写语句 / DDL 允许吗（本地副本只读）
-    pub const fn allows_source_writes(self) -> bool {
+    /// 结果网格的可视化写回（格子编辑 → UPDATE/INSERT 绑定语句）允许吗
+    ///
+    /// 这**不是** SQL 编辑器能不能执行写语句的判据：分析档里手写 DDL/DML 不做前置拦截，
+    /// 能否执行由 DuckDB / 驱动回答。这里只回答「网格写回 + 变更集 + 写后重读」这一整套
+    /// 源库事务交互是否成立——只有源库直连档有。
+    pub const fn allows_grid_commit(self) -> bool {
         matches!(self, Self::Source)
     }
 
@@ -67,17 +74,9 @@ impl ExecChannel {
         matches!(self, Self::Source)
     }
 
-    /// 语句是不是在本机引擎（DuckDB）上跑（决定能力边界，不决定数据新鲜度）
+    /// 语句是不是在本机引擎（DuckDB）上跑（决定执行面，不决定数据新鲜度）
     pub const fn runs_locally(self) -> bool {
         !matches!(self, Self::Source)
-    }
-
-    /// 拒绝写语句时的完整理由
-    ///
-    /// 特意不写"源库是只读挂载的"：那对 Oracle 这类扫描器不支持 `READ_ONLY` 的连接不成立——
-    /// 对用户的结论一样（写不进去），但机制不同（会话层拒），文案不能说比实现更具体。
-    pub fn write_refusal_reason(self) -> String {
-        format!("{}通道不能写源库（外部源只读），请切回源库再试", self.label())
     }
 
     /// 从持久化短码还原（认不出回源库——不假装记住了别的）

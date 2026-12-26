@@ -23,14 +23,16 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use engine::duckdb::extensions::{
-    ConnectionPolicyView, ExtensionActivity, ExtensionDrift, ExtensionEntry, ExtensionState,
-    recent_activity,
+    ConnectionPolicyView, ExtensionAbility, ExtensionActivity, ExtensionDrift, ExtensionEntry,
+    ExtensionState, recent_activity,
 };
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::description_list::DescriptionList;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{
+    Input, InputEvent, InputState, Textarea, TextareaState,
+};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -50,6 +52,7 @@ use crate::panels::extensions::{
 };
 use crate::panels::EngineExtensionSummary;
 use crate::panels::PluginManagerPanel;
+use crate::panels::Shared;
 use crate::ui;
 
 /// 状态栏 chip 的四态文案（纯函数：只有它进单测，render 只负责摆放）。
@@ -115,11 +118,19 @@ pub(crate) fn new_slot() -> CapabilitiesWindowSlot {
 /// 对方的写入结果。
 pub(crate) fn open(
     manager: Entity<PluginManagerPanel>,
+    shared: Shared,
+    main_window: AnyWindowHandle,
     slot: &CapabilitiesWindowSlot,
     _window: &mut Window,
     cx: &mut App,
 ) {
-    if let Some((handle, view)) = slot.borrow().clone() {
+    // 先把槽位内容取成 owned 值再进 `if let`：若直接把 `slot.borrow().clone()` 写在 scrutinee 里，
+    // `borrow()` 产生的 `Ref` 临时借用会被延长到整个 `if let` 块结束，块内清理分支再 `borrow_mut()`
+    // 就会运行时 panic「RefCell already borrowed」。关窗后重开时视图已 drop、探活失败，必走该清理
+    // 分支，panic 又落在窗口事件的 cannot-unwind 边界上导致进程 abort（表现为「点能力按钮卡死」）。
+    // 与 `cred_manager::open_cred_manager` 的先 `let existing` 写法保持一致。
+    let existing = slot.borrow().clone();
+    if let Some((handle, view)) = existing {
         let alive = view.upgrade().is_some()
             && handle
                 .update(cx, |_, window, _| window.activate_window())
@@ -144,7 +155,15 @@ pub(crate) fn open(
         Rc::new(RefCell::new(None));
     let view_slot_in = view_slot.clone();
     let open = cx.open_window(options, move |window, cx| {
-        let view = cx.new(|cx| EngineCapabilitiesWindow::new(manager.clone(), window, cx));
+        let view = cx.new(|cx| {
+            EngineCapabilitiesWindow::new(
+                manager.clone(),
+                shared.clone(),
+                main_window.clone(),
+                window,
+                cx,
+            )
+        });
         // 独立窗口同样是应用窗口：材质跟用户设置走，不开后门。
         settings::SettingsService::apply_window_material(window, cx);
         *view_slot_in.borrow_mut() = Some(view.clone());
@@ -345,8 +364,98 @@ fn list_range(viewport_width: Pixels) -> std::ops::Range<Pixels> {
 }
 
 /// 窗口本体：只做「取数 → 选一项 → 给动作」，写状态全在插件管理页实体上。
+/// SQL 入口面板的本地反馈（原型阶段不接执行通道，仅做空输入校验与接线提示）。
+#[derive(Clone)]
+enum SqlNotice {
+    Info(String),
+    Error(String),
+}
+
+/// 标题栏 SQL 入口「应用」的分流结果（纯词法识别；入口本身绝不裸送 SQL 到分析引擎）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SqlEntryAction {
+    /// `INSTALL <name> [FROM community]`：映射到图形化安装（仅能力清单内的扩展）。
+    Install { name: String },
+    /// `LOAD` / `UNLOAD <name>`：写项目策略白名单（`allowed` = true/false）。
+    SetPolicy { name: String, allowed: bool },
+    /// 其余 SQL（SELECT / PRAGMA / 多语句 / 无法识别的管理语句）：预填进 SQL 编辑器，由用户在那里运行。
+    OpenInEditor,
+}
+
+/// 去掉扩展名标识符外层的引号 / 反引号与首尾空白（`"postgres_scanner"` → `postgres_scanner`）。
+fn normalize_extension_name(raw: &str) -> String {
+    raw.trim()
+        .trim_matches(|c| c == '"' || c == '`' || c == '\'')
+        .trim()
+        .to_string()
+}
+
+/// 只按首关键字做零依赖分类：管理类（INSTALL/LOAD/UNLOAD）提取扩展名映射图形动作，
+/// 其余一律转 SQL 编辑器。刻意不做完整 SQL 解析——这里只决定「走哪个已有动作」，不执行。
+fn classify_sql_entry(sql: &str) -> SqlEntryAction {
+    let trimmed = sql.trim();
+    if trimmed.is_empty() {
+        return SqlEntryAction::OpenInEditor;
+    }
+    // 多语句不做首条映射：忽略后续语句会静默丢操作，统一交给编辑器。
+    let statement_count = trimmed.split(';').filter(|s| !s.trim().is_empty()).count();
+    if statement_count > 1 {
+        return SqlEntryAction::OpenInEditor;
+    }
+    let first_statement = trimmed.split(';').next().unwrap_or(trimmed);
+    let mut tokens = first_statement.split_whitespace();
+    let Some(keyword) = tokens.next() else {
+        return SqlEntryAction::OpenInEditor;
+    };
+    match keyword.to_ascii_uppercase().as_str() {
+        "INSTALL" => {
+            // 语法：INSTALL [IF NOT EXISTS] <name> [FROM <repository>]。
+            let mut name: Option<String> = None;
+            for token in tokens {
+                let upper = token.to_ascii_uppercase();
+                if upper == "FROM" {
+                    break;
+                }
+                if matches!(upper.as_str(), "IF" | "NOT" | "EXISTS") {
+                    continue;
+                }
+                name = Some(normalize_extension_name(token));
+                break;
+            }
+            match name.filter(|n| !n.is_empty()) {
+                Some(name) => SqlEntryAction::Install { name },
+                None => SqlEntryAction::OpenInEditor,
+            }
+        }
+        "LOAD" => match tokens
+            .next()
+            .map(normalize_extension_name)
+            .filter(|n| !n.is_empty())
+        {
+            Some(name) => SqlEntryAction::SetPolicy { name, allowed: true },
+            None => SqlEntryAction::OpenInEditor,
+        },
+        "UNLOAD" => match tokens
+            .next()
+            .map(normalize_extension_name)
+            .filter(|n| !n.is_empty())
+        {
+            Some(name) => SqlEntryAction::SetPolicy {
+                name,
+                allowed: false,
+            },
+            None => SqlEntryAction::OpenInEditor,
+        },
+        _ => SqlEntryAction::OpenInEditor,
+    }
+}
+
 pub(crate) struct EngineCapabilitiesWindow {
     manager: Entity<PluginManagerPanel>,
+    /// 共享状态：取编辑器网关（SQL 跳转）与当前选中连接（跳转绑定）。
+    shared: Shared,
+    /// 主窗口句柄：编辑器 Dock 挂在主窗，能力窗是独立窗口，SQL 跳转必须投递回主窗执行。
+    main_window: AnyWindowHandle,
     /// 面板 `cx.notify()` → 本窗口重绘（持有即生效，drop 即退订）
     _observe: Subscription,
     /// 窗口重新激活 → 留痕重读（同上，持有即生效）
@@ -377,11 +486,17 @@ pub(crate) struct EngineCapabilitiesWindow {
     activity_asked: usize,
     /// 取的条数已取满 = 可能还有更早的（决定「查看全部」出不出现）
     activity_more: bool,
+    /// 标题栏「SQL 入口」面板里的多行 SQL（原型阶段仅本地持有，不接执行）
+    sql_query: Entity<TextareaState>,
+    /// SQL 入口面板的内联反馈（接线前的占位提示 / 空输入校验）
+    sql_notice: Option<SqlNotice>,
 }
 
 impl EngineCapabilitiesWindow {
     fn new(
         manager: Entity<PluginManagerPanel>,
+        shared: Shared,
+        main_window: AnyWindowHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -412,6 +527,12 @@ impl EngineCapabilitiesWindow {
                 }
             },
         );
+        // 标题栏 SQL 入口：多行输入，预填一段管理 SQL 示例（点「应用」按 A 方案分流，不裸送引擎）。
+        let sql_query = cx.new(|cx| {
+            TextareaState::new(window, cx).default_value(
+                "-- 扩展管理 SQL：INSTALL 映射为安装，LOAD / UNLOAD 写入项目策略；其余 SQL 转到 SQL 编辑器。\nSELECT * FROM duckdb_extensions();",
+            )
+        });
         // 面板每次 `cx.notify()` 都看一眼：清单重读过了就同步留痕（换选中项也走这条路）。
         let _observe = cx.observe(&manager, |this, _, cx| {
             this.sync_activity(cx);
@@ -431,6 +552,8 @@ impl EngineCapabilitiesWindow {
         manager.update(cx, |panel, cx| panel.load_extensions(cx));
         Self {
             manager,
+            shared,
+            main_window,
             _observe,
             _activation,
             query,
@@ -449,6 +572,8 @@ impl EngineCapabilitiesWindow {
             activity_limit: ACTIVITY_ROWS,
             activity_asked: 0,
             activity_more: false,
+            sql_query,
+            sql_notice: None,
         }
     }
 
@@ -623,7 +748,8 @@ impl Render for EngineCapabilitiesWindow {
         // 标题栏走统一形态（图标 + 标题 + 副标题 + 项目标题栏高度），与窗口名同源。
         let header = WindowTitleBar::new(TITLE)
             .icon(IconName::Boxes)
-            .subtitle(tr("DuckDB 引擎扩展 · 官方目录"));
+            .subtitle(tr("DuckDB 引擎扩展 · 官方目录"))
+            .right(self.render_sql_entry(cx));
 
         // 第二行（仅官方）：五档状态筛选，带各档计数
         let mut filter_tabs = TabBar::new("capabilities-filter")
@@ -1915,6 +2041,306 @@ impl EngineCapabilitiesWindow {
             .child(switch.tooltip(tooltip))
             .into_any_element()
     }
+
+    /// 标题栏右侧「SQL 入口」：贴按钮下方的紧凑执行面板（UI 原型，后端尚未接线）。
+    ///
+    /// 布局只有两段：上方多行 SQL，底部「应用 / 用 SQL 编辑器打开」。
+    /// 既定 A 方案：`INSTALL/LOAD` 先解析成扩展名，再走 `install_ability` /
+    /// 项目 policy（不裸送分析写闸门）；`SELECT * FROM duckdb_extensions()` 等
+    /// 只读语句走普通执行通道。原型阶段两个动作只写本地反馈，不碰执行链路，
+    /// 以免与 SQL 执行链路的在途改动耦合。
+    fn render_sql_entry(&self, cx: &mut Context<Self>) -> AnyElement {
+        let sql_query = self.sql_query.clone();
+        let entity = cx.entity();
+        let notice = self.sql_notice.clone();
+
+        Popover::new("capabilities-sql-popover")
+            .anchor(Anchor::TopRight)
+            .overlay_closable(true)
+            .trigger(
+                Button::new("capabilities-sql-entry")
+                    .ghost()
+                    .with_size(Size::XSmall)
+                    .label(SharedString::from(tr("SQL 入口")))
+                    .tooltip(tr("用 SQL 管理扩展：安装、加载或查询扩展能力")),
+            )
+            .content(move |_state, _window, cx| {
+                let theme = cx.theme().clone();
+                let notice = notice.clone();
+                let sql_query = sql_query.clone();
+                let entity = entity.clone();
+
+                let apply_entity = entity.clone();
+                let open_entity = entity.clone();
+
+                div()
+                    .id("capabilities-sql-panel")
+                    .w(rems(34.0))
+                    .v_flex()
+                    .gap_2()
+                    .p_3()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.colors.muted_foreground)
+                            .child(tr(
+                                "INSTALL 映射为扩展安装；LOAD / UNLOAD 写入项目策略白名单；其余 SQL 预填到 SQL 编辑器，不在此直接执行。",
+                            )),
+                    )
+                    .child(Textarea::new(&sql_query).h(rems(9.0)))
+                    .when_some(notice, |this, notice| {
+                        let color = match &notice {
+                            SqlNotice::Info(_) => theme.colors.info,
+                            SqlNotice::Error(_) => theme.colors.danger,
+                        };
+                        let text = match &notice {
+                            SqlNotice::Info(text) | SqlNotice::Error(text) => text.as_str(),
+                        };
+                        this.child(
+                            div()
+                                .text_xs()
+                                .text_color(color)
+                                .child(SharedString::from(text.to_string())),
+                        )
+                    })
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new("capabilities-sql-apply")
+                                    .primary()
+                                    .with_size(Size::XSmall)
+                                    .label(SharedString::from(tr("应用")))
+                                    .on_click(move |_event, _window, app| {
+                                        let target = apply_entity.clone();
+                                        // 先在窗口实体内取 SQL、完成分类并克隆出副作用所需数据；
+                                        // manager 更新 / 开编辑器放到 update 闭包外——open_query 要
+                                        // `&mut Window`，且不能在同一实体的 update 闭包内重入。
+                                        let prepared = target.update(app, |this, cx| {
+                                            let sql = this
+                                                .sql_query
+                                                .read(cx)
+                                                .value()
+                                                .trim()
+                                                .to_string();
+                                            if sql.is_empty() {
+                                                this.sql_notice = Some(SqlNotice::Error(tr(
+                                                    "请先输入要执行的 SQL",
+                                                )
+                                                .to_string()));
+                                                cx.notify();
+                                                return None;
+                                            }
+                                            let action = classify_sql_entry(&sql);
+                                            let conn =
+                                                this.shared.selected_connection().map(|item| item.id);
+                                            Some((
+                                                sql,
+                                                action,
+                                                conn,
+                                                this.shared.clone(),
+                                                this.manager.clone(),
+                                                this.main_window.clone(),
+                                            ))
+                                        });
+                                        let Some((
+                                            sql,
+                                            action,
+                                            conn,
+                                            shared,
+                                            manager,
+                                            main_window,
+                                        )) = prepared
+                                        else {
+                                            return;
+                                        };
+                                        match action {
+                                            SqlEntryAction::Install { name } => {
+                                                // 只有能力清单内的 6 项有图形化安装通道；其余引导去编辑器。
+                                                let known = ExtensionAbility::ALL
+                                                    .iter()
+                                                    .copied()
+                                                    .find(|ability| ability.extension() == name);
+                                                match known {
+                                                    Some(ability) => {
+                                                        manager.update(app, |panel, cx| {
+                                                            panel.install_ability(
+                                                                ability.extension(),
+                                                                false,
+                                                                cx,
+                                                            );
+                                                        });
+                                                        write_sql_notice(
+                                                            &target,
+                                                            app,
+                                                            SqlNotice::Info(tr_fmt(
+                                                                "已提交安装：{}。进度与结果见下方清单与通知。",
+                                                                &[&name],
+                                                            )),
+                                                        );
+                                                    }
+                                                    None => write_sql_notice(
+                                                        &target,
+                                                        app,
+                                                        SqlNotice::Error(tr_fmt(
+                                                            "「{}」不在图形化能力清单（当前支持 6 项）。请用「用 SQL 编辑器打开」在编辑器中执行 INSTALL。",
+                                                            &[&name],
+                                                        )),
+                                                    ),
+                                                }
+                                            }
+                                            SqlEntryAction::SetPolicy { name, allowed } => {
+                                                manager.update(app, |panel, cx| {
+                                                    panel.set_ability(name.clone(), allowed, cx);
+                                                });
+                                                let message = if allowed {
+                                                    tr_fmt(
+                                                        "已提交项目策略：允许 {}。白名单用于建连自动加载，不等于当前会话立即 LOAD；如需立即生效请在 SQL 编辑器执行 LOAD。",
+                                                        &[&name],
+                                                    )
+                                                } else {
+                                                    tr_fmt(
+                                                        "已提交项目策略：停用 {}。这会把它移出项目白名单，不会卸载已安装文件，也不会断开当前会话。",
+                                                        &[&name],
+                                                    )
+                                                };
+                                                write_sql_notice(
+                                                    &target,
+                                                    app,
+                                                    SqlNotice::Info(message),
+                                                );
+                                            }
+                                            SqlEntryAction::OpenInEditor => {
+                                                open_sql_in_editor(
+                                                    &shared,
+                                                    &main_window,
+                                                    &sql,
+                                                    conn.as_deref(),
+                                                    &target,
+                                                    app,
+                                                );
+                                            }
+                                        }
+                                    }),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                Button::new("capabilities-sql-open-editor")
+                                    .ghost()
+                                    .with_size(Size::XSmall)
+                                    .label(SharedString::from(tr("用 SQL 编辑器打开")))
+                                    .on_click(move |_event, _window, app| {
+                                        let target = open_entity.clone();
+                                        let prepared = target.update(app, |this, cx| {
+                                            let sql = this
+                                                .sql_query
+                                                .read(cx)
+                                                .value()
+                                                .trim()
+                                                .to_string();
+                                            if sql.is_empty() {
+                                                this.sql_notice = Some(SqlNotice::Error(tr(
+                                                    "请先输入要执行的 SQL",
+                                                )
+                                                .to_string()));
+                                                cx.notify();
+                                                return None;
+                                            }
+                                            let conn =
+                                                this.shared.selected_connection().map(|item| item.id);
+                                            Some((
+                                                sql,
+                                                conn,
+                                                this.shared.clone(),
+                                                this.main_window.clone(),
+                                            ))
+                                        });
+                                        if let Some((sql, conn, shared, main_window)) = prepared {
+                                            open_sql_in_editor(
+                                                &shared,
+                                                &main_window,
+                                                &sql,
+                                                conn.as_deref(),
+                                                &target,
+                                                app,
+                                            );
+                                        }
+                                    }),
+                            ),
+                    )
+                    .into_any_element()
+            })
+            .into_any_element()
+    }
+}
+
+/// 写回 SQL 入口内联提示并请求重绘。
+///
+/// 供按钮回调在 `target.update` 闭包外调用，避免在同一实体更新过程中重入。
+fn write_sql_notice(
+    target: &Entity<EngineCapabilitiesWindow>,
+    app: &mut App,
+    notice: SqlNotice,
+) {
+    target.update(app, |this, cx| {
+        this.sql_notice = Some(notice);
+        cx.notify();
+    });
+}
+
+/// 把一条 SQL 预填进主 SQL 编辑器（`run = false`，不自动执行），并把结果写回本窗提示。
+///
+/// 编辑器 Dock 与编辑器内核都挂在**主窗口**，而能力窗是独立窗口，因此必须经 `main_window`
+/// 句柄把 `open_query` 投递回主窗执行（与 `view/workspace.rs::wire_project_home` 同一跨窗模式），
+/// 不能把能力窗的 `&mut Window` 传给主窗 Dock。`conn = None` 时 `open_query` 会开一份未绑定
+/// 连接的只读文档，这里同步告知用户。
+fn open_sql_in_editor(
+    shared: &Shared,
+    main_window: &AnyWindowHandle,
+    sql: &str,
+    conn: Option<&str>,
+    target: &Entity<EngineCapabilitiesWindow>,
+    app: &mut App,
+) {
+    let Some(gateway) = shared.editor_gateway() else {
+        write_sql_notice(
+            target,
+            app,
+            SqlNotice::Error(tr("SQL 编辑器尚未装配，请先从主界面打开 SQL 编辑器后重试。").to_string()),
+        );
+        return;
+    };
+    let outcome = main_window.update(app, |_root, main_window, cx| {
+        gateway.open_query(sql, false, conn, main_window, cx)
+    });
+    match outcome {
+        Ok(Ok(_doc)) => {
+            let message = if conn.is_some() {
+                tr("已在 SQL 编辑器打开（仅预填，未自动执行），可在编辑器中运行。")
+            } else {
+                tr("已在 SQL 编辑器打开；当前未选中连接，文档为只读，请在编辑器中选择连接后再运行。")
+            };
+            write_sql_notice(target, app, SqlNotice::Info(message.to_string()));
+        }
+        Ok(Err(error)) => write_sql_notice(
+            target,
+            app,
+            SqlNotice::Error(tr_fmt("打开 SQL 编辑器失败：{}", &[&error])),
+        ),
+        Err(window_error) => {
+            let detail = window_error.to_string();
+            write_sql_notice(
+                target,
+                app,
+                SqlNotice::Error(tr_fmt(
+                    "主窗口不可用，无法打开 SQL 编辑器：{}",
+                    &[&detail],
+                )),
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1922,8 +2348,9 @@ mod tests {
     // 不用 `use super::*`：外层把 `gpui_kit::*` 引进来了，其中也有一个 `test`
     // 属性宏，glob 过来会把标准 `#[test]` 遮住。
     use super::{
-        ACTIVITY_ALL, ACTIVITY_ROWS, CapFilter, activity_action_label, chip_text, clip_activity,
-        list_range, list_width, passes, short_time, state_label,
+        ACTIVITY_ALL, ACTIVITY_ROWS, CapFilter, SqlEntryAction, activity_action_label,
+        chip_text, classify_sql_entry, clip_activity, list_range, list_width,
+        normalize_extension_name, passes, short_time, state_label,
     };
     use crate::panels::EngineExtensionSummary;
     use engine::duckdb::extensions::{ExtensionActivity, ExtensionEntry, ExtensionState};
@@ -2107,5 +2534,71 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(!clip_activity(&mut all, ACTIVITY_ALL));
         assert_eq!(all.len(), ACTIVITY_ALL);
+    }
+
+    #[test]
+    fn sql_entry_classifies_management_keywords() {
+        // INSTALL：跳过 IF NOT EXISTS、提取名字、忽略 FROM community 仓库子句与尾分号
+        assert_eq!(
+            classify_sql_entry("INSTALL postgres_scanner;"),
+            SqlEntryAction::Install {
+                name: "postgres_scanner".to_string()
+            }
+        );
+        assert_eq!(
+            classify_sql_entry("install if not exists oracle_scanner from community"),
+            SqlEntryAction::Install {
+                name: "oracle_scanner".to_string()
+            }
+        );
+        assert_eq!(
+            classify_sql_entry("INSTALL \"excel\""),
+            SqlEntryAction::Install {
+                name: "excel".to_string()
+            }
+        );
+        // LOAD / UNLOAD 映射项目策略开 / 关
+        assert_eq!(
+            classify_sql_entry("LOAD excel"),
+            SqlEntryAction::SetPolicy {
+                name: "excel".to_string(),
+                allowed: true
+            }
+        );
+        assert_eq!(
+            classify_sql_entry("UNLOAD mysql_scanner;"),
+            SqlEntryAction::SetPolicy {
+                name: "mysql_scanner".to_string(),
+                allowed: false
+            }
+        );
+    }
+
+    #[test]
+    fn sql_entry_routes_other_sql_to_editor() {
+        // 只读查询 / PRAGMA / 空串 / 多语句 / 缺扩展名的 INSTALL 都不在小面板执行，统一转编辑器。
+        for sql in [
+            "SELECT * FROM duckdb_extensions();",
+            "PRAGMA database_list;",
+            "WITH x AS (SELECT 1) SELECT * FROM x",
+            "",
+            "SELECT 1; SELECT 2;",
+            "INSTALL",
+        ] {
+            assert_eq!(
+                classify_sql_entry(sql),
+                SqlEntryAction::OpenInEditor,
+                "应转编辑器：{sql:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn extension_name_is_trimmed_of_quotes_and_space() {
+        assert_eq!(
+            normalize_extension_name("  `postgres_scanner` "),
+            "postgres_scanner"
+        );
+        assert_eq!(normalize_extension_name("'excel'"), "excel");
     }
 }

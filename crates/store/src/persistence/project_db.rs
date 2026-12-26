@@ -297,13 +297,14 @@ impl ProjectSqlitePool {
         // 这里只做诊断：TRUNCATE 之后 WAL 还有内容，说明仍有别的连接在写，值得记一笔。
         let wal_path = format!("{}-wal", self.db_path.display());
         if let Ok(meta) = std::fs::metadata(&wal_path)
-            && meta.len() > 0 {
-                tracing::warn!(
-                    path = %wal_path,
-                    bytes = meta.len(),
-                    "关闭后 WAL 仍有内容（可能被其它连接占用），保留文件交由 SQLite 下次恢复"
-                );
-            }
+            && meta.len() > 0
+        {
+            tracing::warn!(
+                path = %wal_path,
+                bytes = meta.len(),
+                "关闭后 WAL 仍有内容（可能被其它连接占用），保留文件交由 SQLite 下次恢复"
+            );
+        }
 
         tracing::info!(db_path = %self.db_path.display(), "SQLite pool closed");
     }
@@ -325,10 +326,7 @@ impl ProjectDuckdbConnection {
     /// 根连接由 `shared::duckdb_root` 独占；这里只持一条 `USE analytics` 的克隆，
     /// 不再对 `analytics.duckdb` 另开文件连接（否则同进程第二连接必撞
     /// `File is already open ... same PID`）。
-    pub(crate) fn from_handle(
-        conn: Arc<Mutex<Option<DuckConnection>>>,
-        db_path: PathBuf,
-    ) -> Self {
+    pub(crate) fn from_handle(conn: Arc<Mutex<Option<DuckConnection>>>, db_path: PathBuf) -> Self {
         Self { conn, db_path }
     }
 
@@ -344,11 +342,12 @@ impl ProjectDuckdbConnection {
     pub async fn new(db_path: PathBuf) -> Result<Self, CoreError> {
         // 确保父目录存在
         if let Some(parent) = db_path.parent()
-            && parent.as_os_str() != "" {
-                tokio::fs::create_dir_all(parent).await.map_err(|e| {
-                    io_error("create_dir", &parent.to_string_lossy(), &e.to_string())
-                })?;
-            }
+            && parent.as_os_str() != ""
+        {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| io_error("create_dir", &parent.to_string_lossy(), &e.to_string()))?;
+        }
 
         let conn = Self::open_conn(&db_path).await?;
 
@@ -463,13 +462,15 @@ impl ProjectDatabaseManager {
             .collect())
     }
 
-    /// 项目分析库里的**全部**对象（`(schema, table)`，排除系统 schema）。
+    /// 项目分析库里的**用户可见**对象（`(schema, table)`，排除系统与框架内部对象）。
     ///
     /// 与 [`Self::list_analysis_tables`] 同一套根连接规则（不开第二条连接 / 缺文件空清单 /
     /// 换项目报错）；差别只在**不去掉 schema、也不过滤 schema 名单**：
     /// - `rds_archive`（资产本体）与 `main`（结果集落库 / 自建）之外，
     ///   `mock`、`mock_场景名` 等场景 schema 也必须出现，否则面板的 `analytics` 子树会缺段；
-    /// - 系统 schema（`information_schema` / `pg_catalog`）不是用户对象，排除。
+    /// - 系统 schema（`information_schema` / `pg_catalog`）不是用户对象，排除；
+    /// - `rds_internal` 是迁移账本、查询缓存和洞察正文等框架表，整体排除；
+    /// - 旧 SQLite 存储后端不支持迁移到独立 schema，框架表仍在 `main`，按保留表名兜底排除。
     pub fn list_analysis_objects(project_root: &Path) -> Result<Vec<AnalysisObject>, String> {
         let db_path = Self::analysis_db_path(project_root);
         if !db_path.is_file() {
@@ -493,7 +494,18 @@ impl ProjectDatabaseManager {
             .prepare(
                 "SELECT table_schema, table_name FROM information_schema.tables \
                  WHERE table_catalog = ?1 \
-                   AND table_schema NOT IN ('information_schema', 'pg_catalog') \
+                   AND table_schema NOT IN ('information_schema', 'pg_catalog', 'rds_internal') \
+                   AND NOT (
+                       table_schema = 'main'
+                       AND table_name IN (
+                           'schema_version',
+                           'query_results',
+                           'analytics',
+                           'insight_column_snapshots',
+                           'insight_table_reports',
+                           'insight_schema_reports'
+                       )
+                   ) \
                  ORDER BY 1, 2",
             )
             .map_err(|error| format!("读项目分析库表清单失败：{error}"))?;
@@ -509,6 +521,24 @@ impl ProjectDatabaseManager {
             .map_err(|error| format!("读项目分析库表清单失败：{error}"))
     }
 
+    /// 框架表所在 schema。
+    ///
+    /// DuckDB 原生库由 004 迁移收敛到 [`crate::migration::duckdb::INTERNAL_SCHEMA`]；
+    /// 旧 SQLite 存储后端不支持 schema，仍使用 `main`。领域 SQL 必须经此拼限定名，
+    /// 不能把 `rds_internal` 写死，否则旧格式项目的洞察读写会找不到表。
+    pub fn framework_schema(conn: &duckdb::Connection) -> &'static str {
+        if crate::migration::duckdb::is_native_backend(conn) {
+            crate::migration::duckdb::INTERNAL_SCHEMA
+        } else {
+            "main"
+        }
+    }
+
+    /// 拼出框架表的安全限定名。表名均来自代码内常量，不接受用户输入。
+    pub fn framework_table(conn: &duckdb::Connection, table: &str) -> String {
+        format!("{}.{table}", Self::framework_schema(conn))
+    }
+
     /// 借项目分析库的**会话句柄**跑一段工作（`USE analytics` 已切好，连接归进程根持有）。
     ///
     /// 与 [`Self::list_analysis_tables`] 同一套规则，这里是它的通用形态：
@@ -522,9 +552,9 @@ impl ProjectDatabaseManager {
     ) -> Result<T, String> {
         let root = match shared::duckdb_root::current() {
             Some(root) if root.is_file_backed() => {
-                let same = root.project_path().is_some_and(|open| {
-                    shared::duckdb_root::same_project_path(&open, db_path)
-                });
+                let same = root
+                    .project_path()
+                    .is_some_and(|open| shared::duckdb_root::same_project_path(&open, db_path));
                 if !same {
                     return Err("分析实例还挂在别的项目上（切项目要先关闭再打开）".to_string());
                 }
@@ -594,12 +624,11 @@ impl ProjectDatabaseManager {
         } else {
             // 生产路径：项目库挂在 `shared::duckdb_root` 的进程根连接上，
             // 这里只拿一条 `USE analytics` 的会话克隆，不再对文件另开连接。
-            let root = shared::duckdb_root::ensure_write(Some(&duckdb_path))
-                .map_err(|error| {
-                    CoreError::common(CommonError::General(format!(
-                        "建立 DuckDB 根连接失败：{error}"
-                    )))
-                })?;
+            let root = shared::duckdb_root::ensure_write(Some(&duckdb_path)).map_err(|error| {
+                CoreError::common(CommonError::General(format!(
+                    "建立 DuckDB 根连接失败：{error}"
+                )))
+            })?;
             let handle = root
                 .handle(shared::duckdb_root::PROJECT_ALIAS)
                 .map_err(|error| {
@@ -1026,11 +1055,7 @@ mod tests {
         drop(guard); // 放锁后，spawn 出去的归还应完成
         tokio::time::sleep(tokio::time::Duration::from_millis(60)).await;
 
-        assert_eq!(
-            pool.pool.lock().await.len(),
-            1,
-            "池锁竞争下也不能丢连接"
-        );
+        assert_eq!(pool.pool.lock().await.len(), 1, "池锁竞争下也不能丢连接");
     }
 
     /// `close()` 过去会 remove_file 掉 `-wal` / `-shm`：WAL 里可能还有已提交但没 checkpoint
@@ -1041,7 +1066,9 @@ mod tests {
         let project_path = test_temp_dir("close_wal");
         let _ = std::fs::remove_dir_all(&project_path);
         let db_path = project_path.join(".RSmeta").join("project.db");
-        let pool = ProjectSqlitePool::new(db_path.clone(), 1).await.expect("建池");
+        let pool = ProjectSqlitePool::new(db_path.clone(), 1)
+            .await
+            .expect("建池");
         {
             let conn = pool.acquire().await.expect("取连接");
             conn.inner()
@@ -1060,10 +1087,7 @@ mod tests {
         let wal_had_bytes = std::fs::metadata(&wal)
             .map(|meta| meta.len() > 0)
             .unwrap_or(false);
-        assert!(
-            wal_had_bytes,
-            "前置条件：另一个连接还开着时 WAL 应仍有内容"
-        );
+        assert!(wal_had_bytes, "前置条件：另一个连接还开着时 WAL 应仍有内容");
 
         pool.close().await;
 

@@ -11,19 +11,27 @@ use rds_editor_ui::chrome::toolbar_right::{self, ChannelOption};
 use rds_editor_ui::chrome::ExecCandidate;
 
 #[test]
-fn no_binding_hides_the_channel_but_still_offers_the_connection_slot() {
-    // 未绑定：通道不谈（"在哪跑"无从谈起），连接格反而**必须还在**——
+fn no_binding_keeps_the_channel_and_still_offers_the_connection_slot() {
+    // 未绑定：通道是执行意图，仍要常驻并允许切回源库；连接格也**必须还在**——
     // 它是这份文档就地绑定的唯一入口（启动那份空白 SQL、没选连接的新建查询、直接开的 .sql 都属这档）。
     // schema 格同样在，但只能写「选择数据库」：没有连接就没有"哪条库的 schema"
+    let options = vec![ChannelOption {
+        label: "源库".to_string(),
+        channel: ExecChannel::Source,
+        available: true,
+        reason: None,
+    }];
     let cluster = toolbar_right::build(
         None,
         Some(ExecChannel::Source),
         Some("sales"),
         Some("business"),
         ReadOnly::NONE,
-        Vec::new(),
+        options,
     );
-    assert!(cluster.channel().is_none(), "没有执行器就不谈在哪跑");
+    let channel = cluster.channel().expect("未绑定连接也保留通道格");
+    assert_eq!(channel.text(), "源库");
+    assert!(cluster.channel_switchable(), "源库菜单项可用时必须能打开菜单");
     assert!(!cluster.connection_bound(), "未绑定就该说自己未绑定");
     assert_eq!(cluster.connection().text(), "选择连接");
     assert_eq!(
@@ -316,16 +324,19 @@ fn the_channel_slot_becomes_a_dropdown_only_when_something_is_reachable() {
             label: "源库".to_string(),
             channel: ExecChannel::Source,
             available: true,
+            reason: None,
         },
         ChannelOption {
             label: "本地加速".to_string(),
             channel: ExecChannel::Accelerated,
             available: false,
+            reason: Some("先绑定连接".to_string()),
         },
         ChannelOption {
             label: "联邦".to_string(),
             channel: ExecChannel::Federated,
             available: false,
+            reason: Some("暂无联邦源".to_string()),
         },
     ];
     let live = toolbar_right::build(
@@ -378,12 +389,49 @@ fn the_channel_slot_becomes_a_dropdown_only_when_something_is_reachable() {
             label: "源库".to_string(),
             channel: ExecChannel::Source,
             available: true,
+            reason: None,
         }],
     );
-    assert!(detached.channel().is_none(), "没有执行器就不摆通道格");
+    assert_eq!(
+        detached.channel().expect("未绑定执行器仍保留通道格").text(),
+        "源库"
+    );
+    assert_eq!(detached.channel_menu().len(), 1, "通道菜单不依赖执行器存在");
+}
+
+#[test]
+fn an_unavailable_current_channel_exposes_its_reason_in_the_tooltip() {
+    let target = ExecTarget::Connection(ConnRef::new("conn-1"));
+    let cluster = toolbar_right::build(
+        Some(&target),
+        Some(ExecChannel::Accelerated),
+        None,
+        None,
+        ReadOnly::NONE,
+        vec![
+            ChannelOption {
+                label: "源库".to_string(),
+                channel: ExecChannel::Source,
+                available: true,
+                reason: None,
+            },
+            ChannelOption {
+                label: "本地加速".to_string(),
+                channel: ExecChannel::Accelerated,
+                available: false,
+                reason: Some("连接未登记分析源".to_string()),
+            },
+        ],
+    );
+
+    let tooltip = cluster.channel_tooltip().expect("通道格有提示");
     assert!(
-        detached.channel_menu().is_empty(),
-        "没有执行器时菜单也一并丢掉"
+        tooltip.contains("当前通道暂不可用"),
+        "tooltip 应说明当前档不可用：{tooltip}"
+    );
+    assert!(
+        tooltip.contains("连接未登记分析源"),
+        "当前档不可用时应把宿主原因传给 tooltip：{tooltip}"
     );
 }
 

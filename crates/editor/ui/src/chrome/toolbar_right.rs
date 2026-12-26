@@ -26,6 +26,8 @@ pub struct ChannelOption {
     pub channel: ExecChannel,
     /// 这一档现在能不能切过去（后端没注册就是 `false`，点击被忽略而不是假装切了）
     pub available: bool,
+    /// 不可用原因（不进菜单行；当前档不可用时拼进通道格 tooltip）
+    pub reason: Option<String>,
 }
 
 /// 格子里文字最多占多少字（超出以「…」收尾，全文只留进 tooltip）
@@ -139,6 +141,32 @@ impl RightCluster {
             ExecChannel::Source => SOURCE_HINT,
             ExecChannel::Accelerated => ACCEL_HINT,
             ExecChannel::Federated => FEDERATED_HINT,
+        })
+    }
+
+    /// 当前通道被宿主判定为不可用时的具体原因。
+    ///
+    /// 菜单行按用户裁决不挂长说明；但当前档可能是文档恢复出来的旧档位，此时通道格仍要常驻，
+    /// 原因通过 tooltip 暴露，避免只看到一个置灰标签却不知道怎么恢复。
+    pub fn channel_unavailable_reason(&self) -> Option<&str> {
+        let kind = self.channel_kind?;
+        let option = self
+            .channel_menu
+            .iter()
+            .find(|option| option.channel == kind)?;
+        if option.available {
+            None
+        } else {
+            option.reason.as_deref()
+        }
+    }
+
+    /// 通道格 tooltip：常驻口径后追加当前档不可用原因。
+    pub fn channel_tooltip(&self) -> Option<String> {
+        let hint = self.channel_hint()?;
+        Some(match self.channel_unavailable_reason() {
+            Some(reason) => format!("{hint}\n当前通道暂不可用：{reason}"),
+            None => hint.to_string(),
         })
     }
 
@@ -303,10 +331,9 @@ impl RightCluster {
 
 /// 从会话快照算右对齐簇
 ///
-/// - `exec`：当前绑定的执行目标（`None` = 未绑定：连接格仍占位写「选择连接」，通道格不摆，
+/// - `exec`：当前绑定的执行目标（`None` = 未绑定：连接格仍占位写「选择连接」，
 ///   schema 格写「选择数据库」）；
-/// - `channel`：执行通道（与 `exec` 同时在场才显示；联邦档例外——它跑在分析引擎上，
-///   没有文档绑定的连接也要摆，不然切进联邦就出不来）；
+/// - `channel`：执行通道（只要会话给出当前档就常驻；未绑定连接时源库档仍可展示和切回）；
 /// - `schema`：文档绑定的 schema（`None` = 用连接默认，此时格子里只写库名）；
 /// - `database`：绑定连接的库名（`public@库` 的后半段；`None` = 连接没配库）；
 /// - `lock`：只读锁四维快照（按钮按下态与能否点都由它决定）；
@@ -322,20 +349,14 @@ pub fn build(
     // 空白串当没绑：上游 `SessionView::with_schema` 已归一，这里是纯函数自护
     let schema = normalize(schema);
     let database = normalize(database);
-    // 联邦档跑在分析引擎上，与"这份文档绑了哪条连接"无关：即使没有执行器也要摆通道格，
-    // 否则进了联邦就再没有入口切回源库 / 加速。其余档仍要求有执行器（"在哪跑"无从谈起）。
-    let channel_slot = match (exec, channel) {
-        (Some(_), Some(channel)) => Some(Slot::new(
+    // 通道是执行意图，不是已建连状态：未选择连接时也要常驻，用户才能在新 SQL / 丢失绑定的
+    // 文档上先切档位，再通过连接格补绑定。源库档的实际建连错误留到执行时回报。
+    let channel_slot = channel.map(|channel| {
+        Slot::new(
             channel.label().to_string(),
             format!("执行通道：{}", channel.label()),
-        )),
-        (None, Some(ExecChannel::Federated)) => Some(Slot::new(
-            ExecChannel::Federated.label().to_string(),
-            format!("执行通道：{}", ExecChannel::Federated.label()),
-        )),
-        _ => None,
-    };
-    // 没有执行器就不摆通道格，菜单也一并丢掉（免得留一串点了没落点的项）
+        )
+    });
     let (channel_kind, channel_menu) = match channel_slot {
         Some(_) => (channel, channel_menu),
         None => (None, Vec::new()),
@@ -516,10 +537,13 @@ mod tests {
         }
     }
 
-    /// 三档的常驻说明各一份（`ⓘ` 悬停文案）；没绑定连接时只有联邦档还能出通道格
+    /// 三档的常驻说明各一份（`ⓘ` 悬停文案）；未绑定连接时通道格仍常驻
     #[test]
     fn channel_hint_covers_three_channels() {
-        assert!(cluster(ExecChannel::Source).channel_hint().is_none(), "无执行器不摆通道格");
+        assert_eq!(
+            cluster(ExecChannel::Source).channel_hint(),
+            Some(SOURCE_HINT)
+        );
         assert_eq!(
             bound_cluster(ExecChannel::Source).channel_hint(),
             Some(SOURCE_HINT)

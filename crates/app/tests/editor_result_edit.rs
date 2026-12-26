@@ -575,9 +575,9 @@ fn a_failed_refresh_keeps_the_result_and_marks_the_committed_cells_stale() {
     assert!(input.conflict.is_empty(), "也不是冲突（写是成功的）");
 }
 
-/// 【K9b 反面】没有「已提交」存量的失败仍然照常落槽——那才是真的没结果可保。
+/// 【K9b 反面】没有「已提交」存量的失败也不覆盖旧网格：错误走消息卡，旧结果保留。
 #[test]
-fn a_failed_replace_without_committed_cells_still_lands_as_a_failure() {
+fn a_failed_replace_without_committed_cells_keeps_the_grid_and_shows_a_message() {
     let mut store = EditorResultStore::new();
     let mut entry = entry_of(envelope(ExecChannel::Source)).expect("表格回执能转成条目");
     entry.key_columns = Some(vec!["id".to_string()]);
@@ -590,12 +590,18 @@ fn a_failed_replace_without_committed_cells_still_lands_as_a_failure() {
     assert!(
         matches!(
             recorded,
-            rds_app::editor_result_store::Recorded::Failure { sets: 1, active: 0 }
+            rds_app::editor_result_store::Recorded::Output { .. }
         ),
         "{recorded:?}"
     );
     assert!(
-        store.store().active(&doc()).is_some_and(|item| item.failed()),
-        "没有可保的成果时，失败按原口径占一格错误卡"
+        store.store().active(&doc()).is_some_and(|item| !item.failed()),
+        "失败不覆盖上一次成功网格"
+    );
+    let card = store.output(&doc()).expect("错误正文留在消息卡");
+    assert!(
+        matches!(&card.outcome, Outcome::Error(reason) if reason.contains("表不存在")),
+        "{:?}",
+        card.outcome
     );
 }

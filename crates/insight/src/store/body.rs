@@ -23,9 +23,17 @@ use uuid::Uuid;
 use shared::error::{CommonError, CoreError, StorageError};
 
 use crate::model::types::ColumnInsightFull;
-use engine::persistence::project_db::ProjectDuckdbConnection;
+use engine::persistence::project_db::{ProjectDatabaseManager, ProjectDuckdbConnection};
 
 const MAX_VERSIONS_PER_COLUMN: usize = 100;
+
+const COLUMN_SNAPSHOTS_TABLE: &str = "insight_column_snapshots";
+const TABLE_REPORTS_TABLE: &str = "insight_table_reports";
+const SCHEMA_REPORTS_TABLE: &str = "insight_schema_reports";
+
+fn framework_table(conn: &duckdb::Connection, table: &str) -> String {
+    ProjectDatabaseManager::framework_table(conn, table)
+}
 
 // ==================== 列洞察快照存储 ====================
 
@@ -70,9 +78,12 @@ impl InsightColumnStore {
             ))
         })?;
 
+        let table = framework_table(conn, COLUMN_SNAPSHOTS_TABLE);
         conn.execute(
-            "INSERT INTO insight_column_snapshots (snapshot_id, column_name, data_type, stats_json, version_id, parent_version_id, checksum, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
+            &format!(
+                "INSERT INTO {table} (snapshot_id, column_name, data_type, stats_json, version_id, parent_version_id, checksum, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)"
+            ),
             duckdb::params![
                 &snapshot_id,
                 &column_name,
@@ -103,11 +114,18 @@ impl InsightColumnStore {
             ))
         })?;
 
-        let result: Option<String> = conn.query_row(
-            "SELECT stats_json FROM insight_column_snapshots WHERE column_name = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
-            duckdb::params![column_name],
-            |row| row.get(0),
-        ).ok().flatten();
+        let table = framework_table(conn, COLUMN_SNAPSHOTS_TABLE);
+        let result: Option<String> = conn
+            .query_row(
+                &format!(
+                    "SELECT stats_json FROM {table} \
+                 WHERE column_name = ? ORDER BY created_at DESC, rowid DESC LIMIT 1"
+                ),
+                duckdb::params![column_name],
+                |row| row.get(0),
+            )
+            .ok()
+            .flatten();
 
         match result {
             Some(json) => {
@@ -137,12 +155,15 @@ impl InsightColumnStore {
         })?;
 
         let limit_val = limit.unwrap_or(20) as i64;
+        let table = framework_table(conn, COLUMN_SNAPSHOTS_TABLE);
         let mut stmt = conn.prepare(
             // `created_at` 是 TIMESTAMP：duckdb-rs 不能把 Timestamp 列直接读成 String，
             // 故在 SQL 侧显式 CAST。不这样做的话行级读取会报错，而错误一旦被
             // 下游 `filter_map(|r| r.ok())` 吞掉，历史列表会**静默返回空**。
-            "SELECT snapshot_id, column_name, data_type, stats_json, version_id, parent_version_id, checksum, CAST(created_at AS VARCHAR)
-             FROM insight_column_snapshots WHERE column_name = ? ORDER BY created_at DESC, rowid DESC LIMIT ?"
+            &format!(
+                "SELECT snapshot_id, column_name, data_type, stats_json, version_id, parent_version_id, checksum, CAST(created_at AS VARCHAR)
+                 FROM {table} WHERE column_name = ? ORDER BY created_at DESC, rowid DESC LIMIT ?"
+            )
         ).map_err(|e| CoreError::storage(StorageError::Persistence {
             store: "duckdb".to_string(),
             operation: "get_insight_history".to_string(),
@@ -195,9 +216,10 @@ impl InsightColumnStore {
             ))
         })?;
 
+        let table = framework_table(conn, COLUMN_SNAPSHOTS_TABLE);
         let result: Option<String> = conn
             .query_row(
-                "SELECT stats_json FROM insight_column_snapshots WHERE version_id = ?",
+                &format!("SELECT stats_json FROM {table} WHERE version_id = ?"),
                 duckdb::params![version_id],
                 |row| row.get(0),
             )
@@ -227,8 +249,9 @@ impl InsightColumnStore {
             ))
         })?;
 
+        let table = framework_table(conn, COLUMN_SNAPSHOTS_TABLE);
         conn.execute(
-            "DELETE FROM insight_column_snapshots WHERE snapshot_id = ?",
+            &format!("DELETE FROM {table} WHERE snapshot_id = ?"),
             duckdb::params![snapshot_id],
         )
         .map_err(|e| {
@@ -254,9 +277,10 @@ impl InsightColumnStore {
             ))
         })?;
 
+        let table = framework_table(conn, COLUMN_SNAPSHOTS_TABLE);
         let count: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM insight_column_snapshots WHERE column_name = ?",
+                &format!("SELECT COUNT(*) FROM {table} WHERE column_name = ?"),
                 duckdb::params![column_name],
                 |row| row.get(0),
             )
@@ -285,11 +309,14 @@ impl InsightColumnStore {
             ))
         })?;
 
+        let table = framework_table(conn, COLUMN_SNAPSHOTS_TABLE);
         conn.execute(
-            "DELETE FROM insight_column_snapshots WHERE snapshot_id IN (
-                SELECT snapshot_id FROM insight_column_snapshots
-                WHERE column_name = ? ORDER BY created_at ASC LIMIT ?
-            )",
+            &format!(
+                "DELETE FROM {table} WHERE snapshot_id IN (
+                    SELECT snapshot_id FROM {table}
+                    WHERE column_name = ? ORDER BY created_at ASC LIMIT ?
+                )"
+            ),
             duckdb::params![column_name, count as i64],
         )
         .map_err(|e| {
@@ -319,10 +346,11 @@ impl InsightColumnStore {
         // （实测报 `Parser Error: syntax error at or near "?"`——这段代码自迁入以来
         // 一次也没跑通过，是「清理旧快照」这条路径的首个真调用才发现）。
         // 插入的只能是 `i64`（不是字符串），没有注入面。
+        let table = framework_table(conn, COLUMN_SNAPSHOTS_TABLE);
         let deleted = conn
             .execute(
                 &format!(
-                    "DELETE FROM insight_column_snapshots
+                    "DELETE FROM {table}
                      WHERE created_at < (CURRENT_TIMESTAMP - INTERVAL {days} DAY)"
                 ),
                 [],
@@ -348,15 +376,16 @@ impl InsightColumnStore {
             ))
         })?;
 
+        let table = framework_table(conn, COLUMN_SNAPSHOTS_TABLE);
         let total_count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM insight_column_snapshots", [], |row| {
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
                 row.get(0)
             })
             .unwrap_or(0);
 
         let unique_columns: i64 = conn
             .query_row(
-                "SELECT COUNT(DISTINCT column_name) FROM insight_column_snapshots",
+                &format!("SELECT COUNT(DISTINCT column_name) FROM {table}"),
                 [],
                 |row| row.get(0),
             )
@@ -364,7 +393,7 @@ impl InsightColumnStore {
 
         let total_size_approx: f64 = conn
             .query_row(
-                "SELECT COALESCE(SUM(LENGTH(stats_json)), 0)::DOUBLE FROM insight_column_snapshots",
+                &format!("SELECT COALESCE(SUM(LENGTH(stats_json)), 0)::DOUBLE FROM {table}"),
                 [],
                 |row| row.get(0),
             )
@@ -435,20 +464,25 @@ impl InsightTableReportStore {
         let conn = guard.as_mut().ok_or_else(|| {
             CoreError::common(CommonError::General("DuckDB connection is closed".into()))
         })?;
+        let table = framework_table(conn, TABLE_REPORTS_TABLE);
         conn.execute(
-            "CREATE TABLE IF NOT EXISTS insight_table_reports \
-             (table_name TEXT PRIMARY KEY, report_json TEXT, saved_at TEXT)",
+            &format!(
+                "CREATE TABLE IF NOT EXISTS {table} \
+                 (table_name TEXT PRIMARY KEY, report_json TEXT, saved_at TEXT)"
+            ),
             [],
         )
         .map_err(|e| {
             CoreError::storage(StorageError::write(
-                "insight_table_reports",
-                format!("Failed to create insight_table_reports: {}", e),
+                TABLE_REPORTS_TABLE,
+                format!("Failed to create {TABLE_REPORTS_TABLE}: {}", e),
             ))
         })?;
         conn.execute(
-            "INSERT OR REPLACE INTO insight_table_reports \
-             (table_name, report_json, saved_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
+            &format!(
+                "INSERT OR REPLACE INTO {table} \
+                 (table_name, report_json, saved_at) VALUES (?, ?, CURRENT_TIMESTAMP)"
+            ),
             duckdb::params![table_name, report_json],
         )
         .map_err(|e| {
@@ -466,9 +500,10 @@ impl InsightTableReportStore {
         let conn = guard.as_mut().ok_or_else(|| {
             CoreError::common(CommonError::General("DuckDB connection is closed".into()))
         })?;
+        let table = framework_table(conn, TABLE_REPORTS_TABLE);
         let result: Option<String> = conn
             .query_row(
-                "SELECT report_json FROM insight_table_reports WHERE table_name = ?",
+                &format!("SELECT report_json FROM {table} WHERE table_name = ?"),
                 duckdb::params![table_name],
                 |row| row.get(0),
             )
@@ -499,20 +534,25 @@ impl InsightSchemaReportStore {
         let conn = guard.as_mut().ok_or_else(|| {
             CoreError::common(CommonError::General("DuckDB connection is closed".into()))
         })?;
+        let table = framework_table(conn, SCHEMA_REPORTS_TABLE);
         conn.execute(
-            "CREATE TABLE IF NOT EXISTS insight_schema_reports \
-             (schema_name TEXT PRIMARY KEY, report_json TEXT, saved_at TEXT)",
+            &format!(
+                "CREATE TABLE IF NOT EXISTS {table} \
+                 (schema_name TEXT PRIMARY KEY, report_json TEXT, saved_at TEXT)"
+            ),
             [],
         )
         .map_err(|e| {
             CoreError::storage(StorageError::write(
-                "insight_schema_reports",
-                format!("Failed to create insight_schema_reports: {}", e),
+                SCHEMA_REPORTS_TABLE,
+                format!("Failed to create {SCHEMA_REPORTS_TABLE}: {}", e),
             ))
         })?;
         conn.execute(
-            "INSERT OR REPLACE INTO insight_schema_reports \
-             (schema_name, report_json, saved_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
+            &format!(
+                "INSERT OR REPLACE INTO {table} \
+                 (schema_name, report_json, saved_at) VALUES (?, ?, CURRENT_TIMESTAMP)"
+            ),
             duckdb::params![schema_name, report_json],
         )
         .map_err(|e| {
@@ -533,9 +573,10 @@ impl InsightSchemaReportStore {
         let conn = guard.as_mut().ok_or_else(|| {
             CoreError::common(CommonError::General("DuckDB connection is closed".into()))
         })?;
+        let table = framework_table(conn, SCHEMA_REPORTS_TABLE);
         let result: Option<String> = conn
             .query_row(
-                "SELECT report_json FROM insight_schema_reports WHERE schema_name = ?",
+                &format!("SELECT report_json FROM {table} WHERE schema_name = ?"),
                 duckdb::params![schema_name],
                 |row| row.get(0),
             )

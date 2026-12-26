@@ -82,10 +82,22 @@ fn a_table_receipt_lands_in_the_document_slot() {
     assert!(!entry.failed(), "表格不是失败");
 }
 
-/// 失败回执也占一份结果（标签条标红、正文是错误卡），连接与通道随之保留
+/// 主查询失败不占结果槽、不覆盖旧网格：只留一张错误消息卡（对齐 DBeaver）
 #[test]
-fn a_failure_receipt_lands_as_a_flagged_slot() {
+fn a_failure_receipt_becomes_a_message_card_without_a_new_slot() {
     let mut host = EditorResultStore::new();
+    let ok = Envelope::new(
+        "doc-1",
+        "h-0",
+        Some(3),
+        table(vec![row(1, "a", None)], false),
+    )
+    .with_meta(meta("select ok", Placement::Replace));
+    assert_eq!(
+        host.record(ok).0,
+        Recorded::Table { sets: 1, active: 0 }
+    );
+
     let envelope = Envelope::new(
         "doc-1",
         "h-1",
@@ -96,13 +108,29 @@ fn a_failure_receipt_lands_as_a_flagged_slot() {
 
     assert_eq!(
         host.record(envelope).0,
-        Recorded::Failure { sets: 1, active: 0 }
+        Recorded::Output {
+            kind: editor_model::result::ResultKind::Error
+        }
     );
-    let entry = host.active(&document("doc-1")).expect("失败也有条目");
-    assert!(entry.failed(), "失败要能被标签条标红");
-    assert!(!entry.has_grid(), "失败没有网格");
+    assert_eq!(host.set_count(&document("doc-1")), 1, "失败不新增结果标签");
+    let entry = host.active(&document("doc-1")).expect("旧成功网格保留");
+    assert!(!entry.failed(), "旧条目仍是成功网格，不被失败覆盖");
+    assert_eq!(entry.sql, "select ok");
     assert_eq!(entry.connection.as_deref(), Some("conn-a"));
-    assert!(entry.summary().contains("boom"), "{}", entry.summary());
+
+    let card = host
+        .output(&document("doc-1"))
+        .expect("错误正文留在消息卡上");
+    assert!(
+        matches!(&card.outcome, Outcome::Error(reason) if reason.contains("boom")),
+        "{:?}",
+        card.outcome
+    );
+    assert_eq!(
+        host.latest(&document("doc-1")),
+        Some(Latest::Card),
+        "当前展示切到消息卡；旧网格仍可从结果标签切回"
+    );
 }
 
 /// 流 / 富输出 / 提示 / 取消一律不占槽：连空槽都不建，但留成一张卡片快照（3-4a 的数据源）

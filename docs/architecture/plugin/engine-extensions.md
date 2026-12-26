@@ -1109,3 +1109,94 @@ cargo test -p rds-engine --test extension_activity_read     ok. 1 passed（6 段
 cargo test -p rds-workbench -p rds-shared --lib             ok. 344 / 102
 cargo test -p rds-workbench --test ui_contract              ok. 10 passed
 ```
+### 16.14 官方/社区双 Tab、动作两层与项目策略标签区（2026-12-26，提交 `dbd1985c`）
+
+本节对应「能力扩展」窗口在 §16.1–16.13 之后的一次信息架构调整，代码以 `engine_capabilities.rs` / `plugin_manager/extensions.rs` 为准。
+
+**来源主 Tab（`SourceTab`，`engine_capabilities.rs:241`）**
+
+- `官方`：数据来自 `duckdb_extensions()`（实测 32 项），Tab 标题带条目数；下方保留五档状态筛选、搜索、刷新（后两者只对官方目录有意义）。
+- `社区`：**不抓社区全量目录**（没有权威的离线清单），只给两类内容：
+  1. 已核实外链：DuckDB 社区扩展清单 `https://www.duckdb.org/community_extensions/list_of_extensions` 与仓库 `https://github.com/duckdb/community-extensions`；
+  2. 官方快照里 `source == "community"` 的已知项（如 `oracle_scanner`），卡片可「在官方目录中查看」（切回官方 Tab、清筛选并选中该项，见 `reveal_community_entry` 一类入口）。
+- 社区说明明确：社区扩展由社区成员贡献、与 DuckDB 同权限运行，仅在信任来源时安装；安装语法 `INSTALL <名> FROM community`，装后回官方 Tab 刷新。DuckDB 2.0 对 Intel Mac（`osx_amd64`）社区构建标 Deprecated 是**平台构建降级，不是机制下线**，文案不得写成「2.0 已废弃社区扩展」。
+
+**动作两层**
+
+- 清单行内只放最常用的快捷动作（如安装），完整动作（安装/重装、认领、校验、移出确认、应用与项目）收在右侧详情区，避免左栏变成按钮墙；所有动作仍回调 `PluginManagerPanel`，窗口不持第二份状态（沿用 §16.5）。
+
+**项目策略标签区（`render_policy_chips`，`engine_capabilities.rs:1491`）**
+
+- 已允许的能力以标签（chip）列出，可删除（等价 `set_ability(name, false)`）；空态提示「点右侧『添加』从官方目录选择」。
+- 「+ 添加」Popover（`:1628`）搜索官方目录、点选即加入策略，可连续添加；已在 allow 中的项不重复出现。
+- 策略真值仍是项目文件 `<项目>\.RSmeta\duckdb\engine_extensions.policy`（见 §16.10），标签区只是它的可视化编辑面，不另存状态。
+
+### 16.15 标题栏「SQL 入口」：A 方案已接线（2026-12-26，未提交）
+
+标题栏右侧（`WindowTitleBar::right`，实现 `render_sql_entry`，行号随编辑漂移、以符号为准）挂了一个 `Popover`（`capabilities-sql-popover`，右上锚定、宽 34rem）：上方说明、中间多行 `Textarea`（`sql_query: Entity<TextareaState>`，预填 `SELECT * FROM duckdb_extensions();` 示例）、下方「应用」「用 SQL 编辑器打开」两个按钮，本地反馈用 `SqlNotice::{Info,Error}`。
+
+> 现状：两个按钮**已按下方 A 方案接通**（管理类映射图形动作、其余跳 SQL 编辑器），不再是原型；改动随工作树未提交（与 §16.16 的修复在同一文件），真机点验与提交待用户确认。
+
+已认可的 **A 方案**（后端接线时照此实现，勿裸送 SQL 给引擎）：
+
+1. **`INSTALL` / `LOAD` / `UNLOAD` 等管理类语句不直接执行**：现状闸门 `rds_sql::guard::write_report` 是**归档快照（`rds_archive`）写范围判定**，但它的命令分类把 `LOAD` / `INSTALL`（含 `INSTALL ... FROM community`）归入 `unclassifiable`（`guard.rs:162-171`，测试 `unclassifiable_commands_are_denied` :308-317 明确「用户 SQL 里出现这两个词就是绕 policy，一律拒」），由分析会话调用方按角色拒绝；能力窗这里不依赖该归档闸门，而是自己做**词法首关键字识别**后映射到既有图形动作：
+   - `INSTALL <name> [FROM community]` → `PluginManagerPanel::install_ability(&'static str, reinstall, cx)`；该方法只在 `ExtensionAbility::ALL`（6 项：`excel` / `encodings` / `mysql_scanner` / `postgres_scanner` / `sqlite_scanner` / `oracle_scanner`）里按真名匹配，`repository()` 决定官方 / `community`（`oracle_scanner` 走 community）。其余官方目录项（`avro`、`json` 等）仍不开放图形化安装，引导走 SQL 编辑器。
+   - `LOAD <name>` / `UNLOAD <name>` → `set_ability(name, allowed, cx)` 写项目策略（任意合法名，`policy_busy` 串行；注意 busy 时当前是静默 return，快速连点会吞第二次，属已知小缺陷）。
+2. **语义不等价，文案必须讲清**：DuckDB 的 `LOAD` 是**当前连接会话级**加载；`set_ability` 写的是**项目策略白名单**（配合「用户连接建连自动加载」开关，在建连时按白名单 LOAD，见 §7.5.1）。把 `LOAD x` 映射成「允许 x」不等于在当前会话立即加载，notice 要说明落点。
+3. **只读查询（`SELECT` / `PRAGMA` 等）不在小 Popover 内出结果**（没有结果集区域）：统一走「用 SQL 编辑器打开」，预填 SQL 并跳到主 SQL 编辑器、**不自动执行**，由用户在编辑器里运行并看结果集。
+4. **编辑器跳转走现成的 `EditorGateway::open_query`**（`editor_seam.rs:282`，签名 `open_query(sql: &str, run: bool, conn: Option<&str>, window: &mut Window, cx: &mut App) -> Result<DocKey, String>`；`run=false` 即预填但不自动执行）。插座是 `Shared` 持有的 `GatewaySlot`（`editor_seam.rs:499`，装配期由 `rds-app` 注入实现，实现见 `crates/app/src/editor_gateway.rs:2390` 与 `editor_adapter.rs:1063`）。`EditorBridge`（`panels/shared.rs:63`、`panels/mod.rs:657`）只管连接对话框两个闭包，**不要**往那里加 SQL 跳转；`EditorPanel`（`panels/editor.rs`）只是连接对话框 / 分析表的薄面板，不持有 SQL 编辑体。能力窗当前只注入了 `manager: Entity<PluginManagerPanel>`（`engine_capabilities.rs:364`，而 `PluginManagerPanel` 结构体不持 `Shared`）；但 `Shared` 已提供 `editor_gateway()` / `install_editor_gateway()`（`editor_seam.rs:1059-1080` 测试，`workspace.rs`、`lifecycle.rs` 多处调用），所以只需在 `open()` / `EngineCapabilitiesWindow::new` 增注入一份可 Clone 的 `Shared`（由 `workspace.rs` 开窗闭包传入），再 `shared.editor_gateway()` 取口，不必新增槽位。注意 `open_query` 注释明确 `conn=None` 是「未绑定，文档只读」；能力窗属项目级引擎上下文，落地前需确认是传当前连接 id 还是接受未绑定只读（见待决策）。
+5. 解析方式：`INSTALL/LOAD/UNLOAD` 只需首关键字 + 名字，优先**零依赖词法前缀分类**（`trim_start` + `split_whitespace`，纯函数 + 单测），与 `guard.rs` 的 `classify_command` 同思路；若以后要支持多语句逐条分流，再评估引入 `rds-sql` 的 `split_statements`（`crates/workbench/Cargo.toml` 当前只依赖 `engine`，直接用需加 `sql.workspace = true`）。不要手写完整 SQL 解析器。
+
+**落地实现（2026-12-26，代码以磁盘为准）**
+
+- 依赖注入：`engine_capabilities::open(manager, shared, main_window, slot, window, cx)` 与 `EngineCapabilitiesWindow::new(manager, shared, main_window, ..)` 注入一份可 Clone 的 `Shared` 与一个主窗 `AnyWindowHandle`；`view/workspace.rs` 在 `init_workspace` 装配期用 `let main_window_handle = window.window_handle();` 捕获主窗句柄，与 `shared_for_ext = shared.clone()` 一并 move 进开窗闭包。未新增网关槽位，直接用 `Shared::editor_gateway()`。
+- 纯函数分类器：`SqlEntryAction::{Install{name}, SetPolicy{name,allowed}, OpenInEditor}` + `classify_sql_entry(&str)` / `normalize_extension_name(&str)`（与 `SqlNotice` 同区）。规则：空串 / 多语句（按 `;` 分段 >1）/ 非管理首关键字 / 缺名字的 `INSTALL` 一律 `OpenInEditor`；`INSTALL [IF NOT EXISTS] <name> [FROM repo]` 取名字（跳过 `IF/NOT/EXISTS`，遇 `FROM` 停，去引号）；`LOAD` / `UNLOAD <name>` 映射策略开 / 关。
+- 「应用」分流（按钮回调在 `target.update` 内只取 SQL、分类并克隆上下文，副作用放 update 外——`open_query` 需 `&mut Window`，且避免在同一实体 update 闭包内重入）：
+  - `Install`：先在 `ExtensionAbility::ALL` 按 `extension()` 匹配，命中则 `manager.update` 调 `install_ability(ability.extension(), false, cx)`；未命中（如 `avro` / `json` 等非 6 项）回错误 notice 引导走编辑器，不裸送 `INSTALL`。
+  - `SetPolicy`：`manager.update` 调 `set_ability(name, allowed, cx)`；notice 明确「项目策略白名单 / 建连 auto-load ≠ 当前会话立即 LOAD」，停用也说明不卸载文件、不断开当前会话。
+  - `OpenInEditor`：与「用 SQL 编辑器打开」共用出口 `open_sql_in_editor`（小 Popover 不执行任何 SQL，故非管理语句统一跳转，而不仅是 SELECT）。
+- 编辑器跳转（**跨窗投递**）：`open_sql_in_editor(shared, main_window, sql, conn, target, app)` 先取网关，再经 `main_window.update(app, |_root, main_window, cx| gateway.open_query(sql, false, conn, main_window, cx))` 把调用投回**主窗口**执行（与 `view/workspace.rs::wire_project_home` 同一模式：编辑器内核 `EditorView::new` / `EditorResultHost::new` 与主窗 DockArea 的 `add_panel_view` / `select_panel` 都吃传入的 `&mut Window`，若把能力窗的 `Window` 直接传入会挂错宿主 / 面板不前置）。能力窗是独立窗口，其按钮回调里的 `window` 不用于网关调用；`main_window.update` 外层 `Err`（主窗已关闭）与内层 `Err`（`open_query` 业务失败）分别给中文 notice。`conn` 取 `Shared::selected_connection().map(|c| c.id)`，**取不到时传 `None`**（`open_query` 语义 = 未绑定只读文档）并在 notice 提示「未选中连接、文档只读」；网关未装配也有中文 notice。
+- 反馈与 i18n：新增 8 条 notice 模板（`tr_fmt` 的 `{}` 顺序槽）+ 1 条顶部说明，删除两个「UI 原型」键；`zh.json` / `en.json` 各 1994 键、键集合与 `{}` 占位数量对齐。
+- 验证：`cargo check -p rds-workbench` 零 warning / 零 error；`cargo test -p rds-workbench --lib engine_capabilities` 13 passed（含新增 `sql_entry_classifies_management_keywords` / `sql_entry_routes_other_sql_to_editor` / `extension_name_is_trimmed_of_quotes_and_space` 3 例）；`cargo test -p rds-shared --lib i18n` ok。跨窗投递修正后复检：`cargo check -p rds-workbench` 仍零 warning / error（`.rds/tmp/check-crosswindow.txt`），`engine_capabilities` 13 passed（`.rds/tmp/test-crosswindow.txt`）。真机点验（安装 / 策略 / 跳转后编辑器是否在**主窗**正确挂载并前置 / 未绑定只读 / 关窗重开）与提交待用户确认；当前工作树混有并行会话的 store / insight WIP，未做 `git add -A`。
+- 待确认口径：`conn` 默认「当前选中连接，取不到则 `None` + 只读提示」是实现方采用的兜底（上文第 4 点的待决策项）；若产品上希望能力窗始终绑定分析引擎连接，再改连接来源。
+
+### 16.16 关窗后再点「能力」卡死：`RefCell already borrowed`（2026-12-26，未提交修复）
+
+**现象（用户后台 cmd 截图）**：关闭「能力扩展」窗口后再点状态栏 chip，主线程 panic：
+
+```text
+thread 'rds-app-main' panicked at crates/workbench/src/components/engine_capabilities.rs:129:15:
+RefCell already borrowed
+panic in a function that cannot unwind
+```
+
+随后在 cannot-unwind 边界 abort，表现为窗口 / 主界面「卡死」；其他同构独立窗口（密钥、加源）正常。截图列号 `15` 对应 `slot.borrow_mut()` 调用点（行号与当前 HEAD 差 3 行，是构建版本注释漂移，列一致）。
+
+**根因（以代码 + 最小复现为准）**：`open()` 原写法把 `slot.borrow().clone()` 直接放在 `if let` scrutinee：
+
+```rust
+if let Some((handle, view)) = slot.borrow().clone() { // `Ref` 临时借用延长到整个 if 块
+    // ...
+    *slot.borrow_mut() = None;                       // 块内再可变借用 → panic
+}
+```
+
+`if let` scrutinee 中 `borrow()` 产生的 `Ref` 临时值生命周期被延长到整个块；而窗口关闭时 slot **没有主动清理**（无 `Drop`、无 `App::on_window_closed`），关窗后再点时旧 `(handle, weak)` 仍在、视图已 drop，探活 `alive=false` 必走清理分支的 `borrow_mut()`，与仍存活的共享借用冲突。panic 落在点击事件的窗口过程边界，跨 FFI 不能 unwind → abort。
+
+**框架侧排除**：gpui-fast 0.1.22（本地 registry 源码）`App::update_window_erased`（`app.rs:3552`）在同一次 `cx.update` 内取出窗口、执行回调并在 `trail` 中对 `removed` 窗口执行 `windows.remove` + 触发关闭回调 + drop 视图；窗口已删后 `AnyWindowHandle::update` 经 `update_window_id` 返回 `Err("window not found")`（`app.rs:2638`），**不 panic、不阻塞**。因此不是框架死锁，是应用层借用问题。
+
+**修复**：先把槽位内容取成 owned 值再进 `if let`，与 `cred_manager.rs:42`、`add_source/window.rs:76` 的正确写法一致：
+
+```rust
+let existing = slot.borrow().clone();
+if let Some((handle, view)) = existing {
+    // ...
+}
+```
+
+验证：最小 Rust 复现（`if let ... = cell.borrow().clone()` 内 `borrow_mut`）运行时 `panicked ... RefCell already borrowed`（exit 101），先 `let existing` 版本 exit 0；`cargo check -p rds-workbench` 增量 `Finished`、`EXIT=0`，该文件零告警。真机开关 / 连点复验待用户进行。
+
+**遗留加固（本次未做，待点头）**：
+
+1. 关窗时按 `WindowId` 主动清 slot（视图 `Drop` 或全局 `App::on_window_closed`；采用前确认 `SingleSubscriberSet::insert` 不会顶替他人订阅），不再只靠下次点击惰性探活；
+2. 开窗加 opening 占位 / 防重入，避免快速连点或「开窗在途即关窗」时两个 `cx.open_window` 任务竞争写同一 slot（当前为双重 spawn：`open_window` 自身一个 Task，外层再 `spawn` 等 `open.await` 回写）。

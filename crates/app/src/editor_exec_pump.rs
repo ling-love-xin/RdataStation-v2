@@ -254,7 +254,7 @@ impl ExecPump {
                     }
                     let document = envelope.document().clone();
                     // 失败原因先取：record 消费信封后不可再借（一条短文本，非全量复制）
-                    let failure_reason = match envelope.outcome() {
+                    let mut failure_reason = match envelope.outcome() {
                         Outcome::Error(reason) => Some(reason.clone()),
                         _ => None,
                     };
@@ -277,7 +277,7 @@ impl ExecPump {
                         Recorded::Output { kind } => {
                             !matches!(kind, ResultKind::Error | ResultKind::Cancelled)
                         }
-                        Recorded::Failure { .. } | Recorded::Skipped => false,
+                        Recorded::Skipped => false,
                         // 【K9b】重读失败：旧结果保住了，但"写进去了却没读回来核对"这件事
                         // 对用户是坏消息（值可能已过期），按失败报
                         Recorded::RefreshStale { .. } => false,
@@ -285,22 +285,22 @@ impl ExecPump {
                     let mut refresh_after_commit = false;
                     match recorded {
                         Recorded::Skipped => pumped.skipped += 1,
-                        Recorded::Output { .. } => pumped.captured += 1,
+                        Recorded::Output { kind } => {
+                            pumped.captured += 1;
+                            // 主查询失败已转为消息卡（不占结果槽）；失败原文仍进 failures，
+                            // 供失败回流 / 诊断日志使用。取消不算失败。
+                            if matches!(kind, ResultKind::Error) {
+                                if let Some(reason) = failure_reason.take() {
+                                    pumped.failures.push(Failure {
+                                        document: document.clone(),
+                                        reason,
+                                    });
+                                }
+                            }
+                        }
                         Recorded::Table { sets, .. } => {
                             pumped.recorded += 1;
                             self.note_result_sets(&document, sets, &mut pumped);
-                        }
-                        Recorded::Failure { sets, .. } => {
-                            pumped.recorded += 1;
-                            self.note_result_sets(&document, sets, &mut pumped);
-                            // 失败原因取自信封本体（结果区那张错误卡也用同一段原文）：
-                            // 泵不重写文案，也不把"取段失败"之类的保留分支算进失败。
-                            if let Some(reason) = failure_reason {
-                                pumped.failures.push(Failure {
-                                    document: document.clone(),
-                                    reason,
-                                });
-                            }
                         }
                         Recorded::Commit { ok, marked } => {
                             pumped.committed += 1;

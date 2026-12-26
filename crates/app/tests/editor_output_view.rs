@@ -253,7 +253,7 @@ fn a_table_receipt_fills_the_read_only_grid(cx: &mut TestAppContext) {
     assert_eq!(rows, 1, "网格里必须有那一行（不是只有状态行）");
 }
 
-/// 失败：进结果槽但网格为空 → 画错误卡（danger 档），不是一张空网格。
+/// 失败：不占结果槽，转消息卡 → 画错误正文（danger 档），不是一张空网格。
 #[gpui_kit::test]
 fn a_failure_receipt_becomes_an_error_card(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
@@ -269,10 +269,11 @@ fn a_failure_receipt_becomes_an_error_card(cx: &mut TestAppContext) {
 
     submit_and_run(&runtime, &spawner, "run-4", "print(x)");
     let pumped = cx.update(|cx| pump.borrow_mut().pump(cx));
-    assert_eq!(pumped.recorded, 1, "失败占一格：{pumped:?}");
+    assert_eq!(pumped.recorded, 0, "失败不占结果槽：{pumped:?}");
+    assert_eq!(pumped.captured, 1, "失败转消息卡：{pumped:?}");
 
     let snapshot = cx.update(|cx| host.read(cx).snapshot().clone());
-    assert!(snapshot.failed, "失败档要按 danger 画：{snapshot:?}");
+    assert!(snapshot.failed, "失败消息要按 danger 画：{snapshot:?}");
     assert!(!snapshot.has_table, "失败没有网格可看");
     assert_eq!(snapshot.kind, Some(ResultKind::Error));
     assert_eq!(

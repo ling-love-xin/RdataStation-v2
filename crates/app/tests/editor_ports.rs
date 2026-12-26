@@ -735,52 +735,6 @@ fn exec_channel_registers_all_three_chains_and_runs_one_query_end_to_end() {
     }
 }
 
-#[test]
-fn exec_channel_reports_the_write_refusal_when_the_channel_does_not_allow_source_writes() {
-    use editor_model::channel::ExecChannel;
-    use editor_model::contract::exec::ExecRequest;
-    use editor_model::ids::{ConnRef, DocumentId};
-    use editor_model::lang::registry::SQL;
-    use editor_model::result::Outcome;
-    use editor_model::session::ExecTarget;
-    use rds_app::editor_ports::exec::{assemble_exec, SCRIPT_TIMEOUT_MS};
-
-    let exec = assemble_exec(std::sync::Arc::new(EchoGateway), ExecChannel::Accelerated, SCRIPT_TIMEOUT_MS)
-        .expect("执行通道要能装配");
-    let service = exec.service();
-    let request = ExecRequest::new(
-        DocumentId::new("doc-exec"),
-        "cell-2",
-        ExecTarget::Connection(ConnRef::new("conn-1")),
-        SQL,
-        "delete from t",
-    );
-    service.submit(request).expect("通道闸是执行期的判断，不是提交期的");
-
-    // 同上：要的是**终态**事件（`Started` 可能先到，`envelope()` 只有终态才有）
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    let event = loop {
-        if let Some(event) = service.drain().into_iter().find(|e| e.envelope().is_some()) {
-            break event;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "执行通道五秒内没有交回终态事件"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    };
-    let editor_model::contract::exec::ExecEvent::Finished { envelope, .. } = &event else {
-        panic!("期望 Finished，实际 {event:?}");
-    };
-    // 加速档不许写源库：端口根本没被调到，原因就是通道闸那句话
-    match envelope.outcome() {
-        Outcome::Error(message) => {
-            assert_eq!(message, &ExecChannel::Accelerated.write_refusal_reason().to_string())
-        }
-        other => panic!("期望错误，实际 {other:?}"),
-    }
-}
-
 /// 【C6e】引擎执行产出 → 回执：表之外的两项伴随事实只做搬运——
 /// 审计徽标问引擎的成品文案，影响行数照抄驱动报的数（没报就是 `None`，不编 0）。
 #[test]

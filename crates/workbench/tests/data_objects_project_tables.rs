@@ -62,6 +62,38 @@ async fn tables_are_listed_through_the_project_handle_not_a_second_connection() 
         "临时表在 memory 里，不属于项目库：{tables:?}"
     );
 
+    let objects =
+        ProjectDatabaseManager::list_analysis_objects(&root).expect("带 schema 的对象清单要读得到");
+    assert!(
+        objects.iter().all(|object| object.schema != "rds_internal"),
+        "框架内部 schema 不能出现在数据对象清单：{objects:?}"
+    );
+    assert!(
+        objects
+            .iter()
+            .any(|object| object.schema == "main" && object.name == "项目自建"),
+        "main 下的用户表必须保留：{objects:?}"
+    );
+    assert!(
+        objects
+            .iter()
+            .any(|object| { object.schema == "rds_archive" && object.name == "arc_快照" }),
+        "rds_archive 下的资产表必须保留：{objects:?}"
+    );
+    for framework_table in [
+        "schema_version",
+        "query_results",
+        "analytics",
+        "insight_column_snapshots",
+        "insight_table_reports",
+        "insight_schema_reports",
+    ] {
+        assert!(
+            !objects.iter().any(|object| object.name == framework_table),
+            "框架表 {framework_table} 不能出现在用户对象清单：{objects:?}"
+        );
+    }
+
     // 顺带钉住根因：别人再 open 一条（哪怕只读）都开不出来
     let db_path = ProjectDatabaseManager::analysis_db_path(&root);
     let read_only = duckdb::Config::default()

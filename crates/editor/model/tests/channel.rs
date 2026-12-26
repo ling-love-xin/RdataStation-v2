@@ -1,14 +1,15 @@
-// 责任: 执行通道三档的能力边界（写源库 / 事务 / 本机跑）与短码往返。
+// 责任: 执行通道三档的能力边界（网格写回 / 事务 / 本机跑）与短码往返。
 
 use rds_editor_model::channel::ExecChannel;
 
 #[test]
 fn capabilities_match_the_prototype() {
-    assert!(ExecChannel::Source.allows_source_writes());
+    assert!(ExecChannel::Source.allows_grid_commit());
     assert!(ExecChannel::Source.allows_transactions());
     assert!(!ExecChannel::Source.runs_locally());
     for channel in [ExecChannel::Accelerated, ExecChannel::Federated] {
-        assert!(!channel.allows_source_writes(), "{} 不能写源库", channel.label());
+        // 网格可视化写回 / 源库事务只在源库档；手写 SQL 不做类型拦截，不在此列
+        assert!(!channel.allows_grid_commit(), "{} 不承接网格写回", channel.label());
         assert!(!channel.allows_transactions());
         assert!(channel.runs_locally(), "这两档的语句在 DuckDB 上跑");
     }
@@ -32,14 +33,4 @@ fn origin_is_the_two_value_projection_and_badge_keeps_the_three_tiers() {
     assert_eq!(ExecChannel::Source.badge(), "源库");
     assert_eq!(ExecChannel::Accelerated.badge(), "加速");
     assert_eq!(ExecChannel::Federated.badge(), "联邦");
-}
-
-#[test]
-fn write_refusal_names_the_channel_and_the_way_out() {
-    let reason = ExecChannel::Federated.write_refusal_reason();
-    assert!(reason.contains("联邦"), "{reason}");
-    assert!(reason.contains("不能写源库"), "{reason}");
-    assert!(reason.contains("请切回源库"), "{reason}");
-    // 不写"只读挂载"：Oracle 这类扫描器不支持的连接是会话层拒，文案不能说得比实现更具体
-    assert!(!reason.contains("挂载"), "{reason}");
 }
