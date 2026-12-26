@@ -43,6 +43,9 @@ tokio.workspace = true
 # 原生对话框（`rfd`）不放这里：它会把 `windows-sys` 0.61 的巨量 feature 拉进 services
 # 编译面（本机实测 rustc 内存不足），弹框属宿主交互，留给 M5 `app/editor_adapter`。
 encoding_rs.workspace = true
+# 无 BOM 且严格 UTF-8 失败时判"到底是哪一档"（Shift-JIS / Big5 / EUC-KR / windows-1252…）。
+# 只在 `fs/encoding.rs::guess_encoding` 里用；转码仍全部走 encoding_rs。
+chardetng.workspace = true
 
 [dev-dependencies]
 # 无：JSON 断言复用上面的 serde_json

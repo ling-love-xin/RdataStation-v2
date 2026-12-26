@@ -32,7 +32,7 @@
 | i18n 词表 | zh **1981** / en **1981**，键集合差集 0 | `crates/shared/locales/*.json` |
 | 上游 1.1.0 | GitHub `v1.1.0` 已在；crates.io 仅 `gpui-base` / `gpui-component` 发到 1.1.0 | recon §2 |
 | 目录遍历 | `read_dir` **111 处 / 57 文件**，无 `walkdir`、无 `ignore` | `rg` |
-| 编码 | `encoding_rs` 已接（`editor/services/src/fs/encoding.rs`），无 `chardetng` | 同上 |
+| 编码 | `encoding_rs` + **`chardetng 0.1.17` 已接**（2026-12-26），唯一实现在 `editor/services/src/fs/encoding.rs`（BOM → 严格 UTF-8 → chardetng 三道约束 → GBK 兜底） | 该文件头注释 + [`editor/editor-architecture.md`](architecture/editor/editor-architecture.md) §5.8 |
 | 构建 profile | `[profile.dev]`（`debug = "line-tables-only"`）+ `dev.package."*"`（`debug = false`）+ **`[profile.release]`：`opt-level=2` / `lto="thin"` / `codegen-units=1`**（2026-12-26） | 根 `Cargo.toml` `[profile.*]` 段 |
 | 发布产物 | exe **127.74 MiB**（thin+cu1 配方实测）；冷构建 **2041 s**（`-j 2`） | [`release/release-profile.md`](architecture/release/release-profile.md) §3 |
 
@@ -62,7 +62,7 @@
 
 | # | 事项 | 依据 / 现状 | 预估 | 依赖 |
 |---|---|---|---|---|
-| 4 | 测试 + 目视验证 | **编译全绿，含真链接**：`cargo check --workspace --all-targets` exit 0、0 warning；合并后又在干净 worktree 补了真链接验证——`cargo build -j 2 -p rds-app --bin rds-app` 与 `cargo test -j 2 -p rds-app --no-run` 均 exit 0、0 warning（2026-12-26）。期间发现并修掉 1.1.0 引爆的 `CVT1100 资源重复`：`gpui-fast-windows` 在 `windows-manifest` 下自嵌 `MANIFEST/1`，宿主 `build.rs` 的 `set_manifest_file` 又嵌一份 → 已回归"宿主只嵌 icon"，根因与证据见 [`gpui-kit-1.1.0-upgrade-report.md`](architecture/dependencies/gpui-kit-1.1.0-upgrade-report.md) §10。仍待做：全量 `cargo test` **执行**用例（编译已通，未跑）+ `ui-todo.md` §五 的 8 项 V-* 目视（作者本人） | 1 天 | 3 |
+| 4 | 测试 + 目视验证 | **编译全绿，含真链接**：`cargo check --workspace --all-targets` exit 0、0 warning；合并后又在干净 worktree 补了真链接验证——`cargo build -j 2 -p rds-app --bin rds-app` 与 `cargo test -j 2 -p rds-app --no-run` 均 exit 0、0 warning（2026-12-26）。期间发现并修掉 1.1.0 引爆的 `CVT1100 资源重复`：`gpui-fast-windows` 在 `windows-manifest` 下自嵌 `MANIFEST/1`，宿主 `build.rs` 的 `set_manifest_file` 又嵌一份 → 已回归"宿主只嵌 icon"，根因与证据见 [`gpui-kit-1.1.0-upgrade-report.md`](architecture/dependencies/gpui-kit-1.1.0-upgrade-report.md) §10。仍待做：全 workspace 一次跑齐（**2026-12-26 已分两批执行**：`-p rds-editor-model -p rds-editor-services` 616 passed / 0 failed；`-p rds-app` 除 1 条**既有失败**全绿，该失败见 §5.1）+ `ui-todo.md` §五 的 8 项 V-* 目视（作者本人） | 1 天 | 3 |
 | 5 | 升级后释放 1.1.0 新能力 | **已逐项核实完毕，无功能缺口**：详见 [`gpui-kit-1.1.0-capability-adoption.md`](architecture/dependencies/gpui-kit-1.1.0-capability-adoption.md)。结果集选区/复制早已按 DBeaver 矩形模型自建（`grid/selection.rs` + `grid/delegate.rs:586/608/640/694/742`），**不该**改开 `TableState::multiple`（任意行集合语义，会与 delegate 铺色双轨）；`TabBar::on_reorder` 已接；`set_bottom_dock_spans_sides` 按 DBeaver 形态不做；`TabVariant::Folder` 属视觉决策；剩两项可选质量项（`begin/end_undo_group`、`accessibility_id`） | 按需 | 4 |
 
 ### 3.3 P2 · 工程基线（一项一支）
@@ -72,7 +72,7 @@
 | 12 | 补 `[profile.release]` 与 dev 依赖 `opt-level` | **release 已落地（2026-12-26）**：`opt-level=2` + `lto="thin"` + `codegen-units=1`，本机实测 exe **150.87 → 127.74 MiB（−15.3%）**、冷构建 **2454 → 2041 s（−16.8%）**；`panic=abort` 因 5 处 `catch_unwind` 作业隔离**否决**、`strip` 因 Windows 产物无 `.debug` 节且发布包不含 PDB **零收益**、`fat` 只再瘦 3.6% 却多花 19.6% 时间故不取。三档实测表与逐项理由见 [`release/release-profile.md`](architecture/release/release-profile.md)。**未做**：`dev.package."*" opt-level=2`（会让日常 dev 依赖重建变慢，等 #13 数据再定）、运行时 A/C 档同场景基准（并入 #13） | 0.5 天 + 实测 |
 | 13 | 性能预算 + 自动化 bench | 卡顿根因**已审过**（[`stability-and-capability-release-triage.md`](architecture/ui/stability-and-capability-release-triage.md)：UI 线程 `block_on`、每操作新建 runtime）。本项只把已定位项变成可回归基线，不重新归因 | 2–3 天 |
 | 14 | 目录遍历改 `ignore` | 现状 `read_dir` 111 处 / 57 文件，无 `ignore` 依赖；`content_search`、`insight` 索引、`analytics_resource` 清扫都在自己写递归 | 0.5–1 天 |
-| 15 | 编码探测补 `chardetng` | `encoding_rs` 已接，但无自动猜测；非 UTF-8 且无 BOM 的文件走不到正确解码 | 1 天 |
+| 15 | 编码探测补 `chardetng` | **已落地（2026-12-26）**：`chardetng 0.1.17` 进 workspace；顺手收敛掉一处**重复实现**并修掉一个真 bug——`app/src/editor_ports/files.rs` 原自带 `detect_and_decode`/`encode_for_disk`，其 UTF-16 保存用 `encoding_rs::UTF_16LE.encode()`，而 WHATWG 规定 UTF-16 的**输出编码是 UTF-8**，那条路径写出的是"标称 UTF-16 的 UTF-8"（存一次就改掉用户文件编码）。现在换算是唯一实现，宿主只委托。判定链与三条硬约束见 [`editor/editor-architecture.md`](architecture/editor/editor-architecture.md) §5.8。**注意**：`chardetng` 在短样本上会"自信判错"（实测 GBK 中文被判 ISO-8859-5），故加了"多字节 CJK 直接采纳 / 单字节须 GBK 非法才采纳"两道先验，用例见 `tests/fs_encoding.rs` | 1 天 |
 | 10 | `tr("…")` 覆盖守卫 | **已在 [`i18n.md`](architecture/ui/i18n.md) 登记为「第十四批（待做）：合流后 main 新代码的覆盖」**，缺口数字见该文 §4。本文不复制；要做的只是把它自动化成 CI 守卫 | 1 天 |
 | 11 | 「跟随系统语言」 | **已在 [`i18n.md`](architecture/ui/i18n.md) §6 登记（两套系统都不检测 OS 语言，首启一律中文）** | 0.5 天 |
 | 17 | 设计规范补强 | `design-spec.md` 已有 16 章（含 WCAG AA 对比度、动效、图标档位、审计清单），**比预估小得多**。只补对标 Plinth 后仍缺的四项：对比度分级（正文 AAA / 次要 AA 的判定线）、同心圆角 `R_outer = R_inner + pad`、动效降级（`reduce_motion` 等价物）、交付前视觉自检流程 | 0.5–1 天 |
@@ -114,9 +114,15 @@ D3 ──> 8 / 9 / 22
 | 12 | `cargo build --release` 前后各测一次冷启 / 包体积，数字写回本文件 §1 |
 | 13 | 有可复跑的 bench 命令 + 一条 CI/脚本门禁；数值落盘，不靠体感 |
 | 14 | 遍历行为有测试：`.gitignore` 命中的目录不进结果；`target/` 不进索引 |
-| 15 | 至少一个 GBK 无 BOM 样例文件被正确解码，有测试 |
+| 15 | 至少一个 GBK 无 BOM 样例文件被正确解码，有测试 · **已满足**：`tests/fs_encoding.rs` 的 `non_utf8_bytes_fall_back_to_gbk`、`gbk_cjk_beats_confident_single_byte_guess`，以及 `tests/fs_persist.rs` 的 `read_with_forces_the_requested_encoding`（GBK 字节落盘 → 读回原文） |
 | 10 | CI 里 `cargo test` 有一条用例：代码中所有 `tr("…")` 字面量都在 `en.json` 里 |
 | 17 | 新增四条规则都能在渲染代码里找到对应实现或明确豁免 |
+
+### 5.1 测试基线的已知失败（2026-12-26 现查）
+
+| 用例 | 现象 | 归因与证据 |
+|---|---|---|
+| `rds-app --test editor_exec_pump` · `a_table_receipt_lands_and_notifies_the_registered_host` | `gpui-fast 0.1.24` `elements/div.rs:648` 的 `debug_assert!` 报 `calling on_drag more than once on the same element is not supported` | **既有失败，与编码改动无关**：把我的改动 `git stash` 后重跑该 target，同样 1 failed / 10 passed。疑为编辑器结果宿主渲染路径对同一 `div` 两次 `on_drag`（`gpui-fast` 0.1.24 起该调用严格化）。待修，不进 #15 范围 |
 
 ## 6. 明确不做（省得再讨论一遍）
 

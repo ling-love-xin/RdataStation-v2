@@ -50,6 +50,8 @@ tokio.workspace = true
 serde_json = { workspace = true }
 # 文件端口：BOM / UTF-8 / GBK 嗅探与解码（口径同旧 editor support::encoding）
 encoding_rs.workspace = true
+# 无 BOM 且非 UTF-8 时判定到底是哪一档（Shift-JIS / Big5 / EUC-KR / Windows-1252…）
+chardetng.workspace = true
 # 元数据端口：导航侧 L2 缓存（`database::cache::NavCache`，表/列真源）
 database.workspace = true
 # 执行桥：引擎 `QueryResult` → 编辑器 `TableData`（`shared::models`）

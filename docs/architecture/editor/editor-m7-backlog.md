@@ -632,7 +632,7 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 | 颜色 | 整条 muted，只有危险 / 警告 / 成功上色 | `tone_color` 的 `Normal` 由 `foreground` 改为 `muted_foreground` |
 | 收缩 | 文本那一格单行省略 | 省略号给左区**第一个**纯文案段（文档身份），不是最后一个（旧栈的"文本格"就是身份格） |
 
-**未落的右段交互控件**（EOL / 编码 / 缩进菜单 / 编辑模式 / 不可见字符 / 空白开关 / 中断）依赖新栈内核尚无的写口（`SaveFormat` / 编码写回 / `TabSize` 写回 / 中断信号），`status_bar.rs` 与 `view/status.rs` 的文件头注释已写明缺口，不摆空壳入口。
+**未落的右段交互控件**（EOL / 编码 / 缩进菜单 / 编辑模式 / 不可见字符 / 空白开关 / 中断）依赖新栈内核尚无的写口（`TabSize` 写回 / 中断信号；编码与换行写口**已有**——`FileFormat` + `editor_services::fs::write_text`，2026-12-26 收敛），`status_bar.rs` 与 `view/status.rs` 的文件头注释已写明缺口，不摆空壳入口。
 
 **② 「血缘 / 资源 / 转译」免连接（事实核查 + 回归钉住）**
 

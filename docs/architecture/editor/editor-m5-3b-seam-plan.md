@@ -103,7 +103,7 @@ pub trait EditorGateway {
 | 口 | 实现 | 真数据源 | 已知缺口 |
 | --- | --- | --- | --- |
 | `ConnectionPort` | `WorkbenchConnections`（`crates/app/src/editor_ports/connections.rs`） | `Shared.connections` 快照；建连走 `nav_runtime::connect_entry(id, project_root)` | 无（建连后回写快照 `connected`，与导航同口径） |
-| `FilePort` | `DiskFiles`（`files.rs`） | 磁盘；`read` = BOM → 严格 UTF-8 → GBK，`write` = 同目录临时文件 + `rename` | **保存统一 UTF-8 无 BOM**：GBK 打开的文件保存后转码（旧实现按文档级 `SaveFormat` 回写原编码）；要补需把编码进 `DocSpec`/`Doc`（A 类） |
+| `FilePort` | `DiskFiles`（`files.rs`） | 磁盘；**2026-12-26 起只委托** `editor_services::fs`（`read_text` = BOM → 严格 UTF-8 → chardetng → GBK 兜底，`write_text` = 同目录临时文件 + `sync_all` + `replace_file`） | 无（原缺口"保存统一 UTF-8 无 BOM、GBK 文件保存后转码"已消解：现在按文档 `FileFormat` 原样回写，宿主不再自带判定） |
 | `ProjectPort` | `WorkbenchProject`（`project.rs`） | `shared.project_root()`；只读位读 `project_ui.borrow().read_only` | 无 |
 
 口径改写（**冻结面追认偏离第 7 条**）：七个端口 trait 去掉 `Send + Sync`——宿主 `Shared` 是 `Rc`/`RefCell`，services 本就以 `Rc<dyn EnvPort>` / `Rc<dyn ProjectPort>` / `Rc<dyn HistoryPort>` 持有；唯一真实跨线程点是 `ConnectionExecutor` 的 `is_connected` 门控，改为**上移提交侧**（`EditorAdapter::run_all` 新增 `RunError::NotConnected`），`ConnectionExecutor::new` 不再收 `connections`。

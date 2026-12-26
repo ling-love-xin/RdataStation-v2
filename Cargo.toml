@@ -234,6 +234,9 @@ lsp-types = { version = "0.97.0", features = ["proposed"] }
 anyhow = "1.0"
 # 文本编码转码（editor 2c：磁盘字节 ↔ 内核 Unicode）；已在锁里（其他依赖传递带入），无需新增编译
 encoding_rs = "0.8.44"
+# 编码猜测（backlog #15）：只在「无 BOM 且严格 UTF-8 解不通」时用来判定到底是哪一档，
+# 不做第二套转码实现——转码仍全部走 `encoding_rs`。
+chardetng = "0.1.17"
 rusqlite = { version = "0.40", features = ["bundled", "chrono", "serde_json", "column_decltype"] }
 # MySQL / PostgreSQL 的 **sqlx 轨不在本工作区**（D3，2026-11-12 整体剥离成 sidecar 插件）：
 # 版本、features、`Cargo.lock` 都由插件自己钉（`tools/plugin-drivers/sqlx-rust/Cargo.toml`），

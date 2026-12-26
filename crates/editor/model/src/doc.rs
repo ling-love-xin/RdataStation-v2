@@ -8,21 +8,34 @@ use crate::ids::DocumentId;
 
 /// 磁盘编码（只做标签；真正的字节 ↔ Unicode 转码在 `editor-services::fs::encoding`）
 ///
-/// 候选集对齐 VSCode 的常用档：UTF-8 / UTF-8 BOM / GBK / UTF-16 LE / UTF-16 BE。
-/// 这五个是状态栏编码选择器与 `Reopen with Encoding` / `Save with Encoding` 的全部候选
-/// （[`Encoding::ALL`] 是唯一顺序来源，界面不要另排一套）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+/// 核心档对齐 VSCode 的常用集：UTF-8 / UTF-8 BOM / GBK / UTF-16 LE / UTF-16 BE
+/// （[`Encoding::ALL`] 是状态栏选择器的候选顺序，也是唯一顺序来源，界面不要另排一套）。
+///
+/// [`Encoding::Other`] 是**检测结果**的落点，不进菜单：打开「无 BOM 且不是 UTF-8」的文件时
+/// 由 `chardetng` 判定真实编码（Shift-JIS / Big5 / EUC-KR / windows-1252 …），
+/// 状态栏照实显示、保存照实回写，而不是一律当 GBK 解出乱码再按 GBK 存坏。
+/// 里面存的是 encoding_rs 的**规范名**（`Encoding::name()`，如 `Shift_JIS`），
+/// 转码层用 `encoding_rs::Encoding::for_label` 反查；不在这里引 encoding_rs，
+/// 契约层只带标签。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Encoding {
-    #[default]
     Utf8,
     Utf8Bom,
     Gbk,
     Utf16Le,
     Utf16Be,
+    /// 检测出来的非核心档（存 encoding_rs 规范名）
+    Other(&'static str),
+}
+
+impl Default for Encoding {
+    fn default() -> Self {
+        Self::Utf8
+    }
 }
 
 impl Encoding {
-    /// 编码选择器的候选顺序（VSCode 常见集）
+    /// 编码选择器的候选顺序（VSCode 常见集；`Other` 由检测产生，不进菜单）
     pub const ALL: [Encoding; 5] = [
         Encoding::Utf8,
         Encoding::Utf8Bom,
@@ -38,6 +51,7 @@ impl Encoding {
             Encoding::Gbk => "GBK",
             Encoding::Utf16Le => "UTF-16 LE",
             Encoding::Utf16Be => "UTF-16 BE",
+            Encoding::Other(name) => name,
         }
     }
 }

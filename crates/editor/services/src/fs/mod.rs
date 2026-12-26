@@ -14,7 +14,12 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-pub use encoding::{decode_bytes, encode, LineEnding, SaveFormat, TextEncoding};
+// 编码 / 换行的类型只在契约层定义一处（`editor-model`），本层不另立一套：
+// 2026-12-26 之前这里有一份平行的 `TextEncoding` / `LineEnding` / `SaveFormat`，
+// 与宿主 `app/editor_ports/files.rs` 用的 `Encoding` / `Newline` / `FileFormat` 各说各话，
+// 同一份文件过两侧时会做两遍判定（其中一处还把 UTF-16 存成 UTF-8）。现在只 re-export。
+pub use editor_model::doc::{Encoding, FileFormat, Newline};
+pub use encoding::{decode_as, decode_bytes, detect_newline, encode, normalize_newlines, Unmappable};
 
 /// 落盘/取盘失败（都带路径：错误提示要能指出是哪个文件）
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +27,8 @@ pub enum FsError {
     Io { path: PathBuf, message: String },
     /// 目标路径没有文件名（`c:\` 之类），无法命名临时文件
     NoFileName { path: PathBuf },
+    /// 正文含目标编码无法表示的字符（保存前拦住，不写成 `?`）
+    Unmappable { label: &'static str },
 }
 
 impl fmt::Display for FsError {
@@ -31,6 +38,7 @@ impl fmt::Display for FsError {
             Self::NoFileName { path } => {
                 write!(f, "{}：这不是一个文件路径", path.display())
             }
+            Self::Unmappable { label } => write!(f, "{label}：正文含该编码无法表示的字符，未保存"),
         }
     }
 }
@@ -41,17 +49,28 @@ impl std::error::Error for FsError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedText {
     pub text: String,
-    pub format: SaveFormat,
+    pub format: FileFormat,
 }
 
-/// 读文本（BOM / 非 UTF-8 按 `encoding::decode_bytes` 兜底），并判定换行
+/// 读文本（BOM / 非 UTF-8 按 `encoding::decode_bytes` 兜底含 chardetng 判定），并判定换行
 pub fn read_text(path: &Path) -> Result<LoadedText, FsError> {
     let bytes = read_bytes(path)?;
     let (text, encoding) = decode_bytes(&bytes);
-    let eol = LineEnding::detect(&text);
+    let newline = detect_newline(&text);
     Ok(LoadedText {
         text,
-        format: SaveFormat { encoding, eol },
+        format: FileFormat::new(encoding, newline),
+    })
+}
+
+/// 按指定编码强制读（`Reopen with Encoding`：解出乱码也是用户的明确选择）
+pub fn read_text_with(path: &Path, encoding: Encoding) -> Result<LoadedText, FsError> {
+    let bytes = read_bytes(path)?;
+    let text = decode_as(&bytes, encoding);
+    let newline = detect_newline(&text);
+    Ok(LoadedText {
+        text,
+        format: FileFormat::new(encoding, newline),
     })
 }
 
@@ -64,8 +83,10 @@ pub fn read_bytes(path: &Path) -> Result<Vec<u8>, FsError> {
 ///
 /// 安全策略：新内容先完整落到「同目录临时文件」，成功后才替换目标。因此写一半失败
 /// （磁盘满 / 权限 / 断电）不会破坏原文件；临时文件同目录才能保证 `rename` 是同一文件系统。
-pub fn write_text(path: &Path, content: &str, format: SaveFormat) -> Result<(), FsError> {
-    let bytes = encode(content, format);
+pub fn write_text(path: &Path, content: &str, format: FileFormat) -> Result<(), FsError> {
+    let bytes = encode(content, format).map_err(|error| FsError::Unmappable {
+        label: error.label,
+    })?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
     }

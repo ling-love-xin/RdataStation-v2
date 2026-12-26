@@ -348,6 +348,25 @@ Ctrl+S   → 写盘（文件型）或写 .rdsnote（笔记型）→ baseline 更
 恢复     → 启动读快照（内容 + 光标 + 滚动）→ 用户确认后回填（**不可只恢复文件名，V1 的坑**）
 ```
 
+**文件编码与换行（2026-12-26 收敛为唯一实现）**
+
+| 层 | 位置 | 职责 |
+|---|---|---|
+| 类型契约 | `editor/model/src/doc.rs` | `Encoding`（UTF-8 / UTF-8 BOM / GBK / UTF-16 LE / UTF-16 BE + `Other(&'static str)` 承接检测出的档）、`Newline`（LF / CRLF）、`FileFormat{encoding, newline}` |
+| 唯一换算实现 | `editor/services/src/fs/encoding.rs` | `decode_bytes` / `decode_as` / `encode` / `detect_newline` / `normalize_newlines` |
+| 读盘写盘 | `editor/services/src/fs/mod.rs` | `read_text` / `read_text_with` / `write_text` / `mtime` 比较 |
+| 宿主 | `app/src/editor_ports/files.rs` | **只委托**，不再自带判定 |
+
+判定链（`decode_bytes`）：BOM（UTF-8 / UTF-16 LE / UTF-16 BE）→ 严格 UTF-8 能解则 UTF-8 → `chardetng` 猜，按三道约束收敛 → 兜底 GBK。收敛规则：① 不"明显胜出"时不改判（短文本保持 GBK，行为不倒退）；② 判出多字节 CJK（GBK / gb18030 / Big5 / Shift_JIS / EUC-JP / EUC-KR）直接采纳；③ 判出单字节编码（ISO-8859-x / windows-125x / KOI8 …）时，只有字节流**无法**按 GBK 完整解码才采纳（实测反例：短 GBK 中文会被自信判成 ISO-8859-5 西里尔，解出 `select 'ЦРОД' from ±н;`；而法语 windows-1252 文本里 `é` 后接 ASCII 逗号 → GBK 尾部非法，仍能正确采纳西文判定）。
+
+三条硬约束（都有测试守着，见 `editor/services/tests/{fs_encoding,fs_persist}.rs`）：
+
+- **UTF-16 一律带 BOM 写，且手写 `encode_utf16`**：`encoding_rs::UTF_16LE.encode()` 按 WHATWG 的**输出编码是 UTF-8**，用它写出来是"标称 UTF-16 的 UTF-8"——存一次就把用户文件编码改掉（历史 bug，已修）。
+- **不可映射字符拒绝保存**（`FsError::Unmappable`），不静默写成 `?`；失败时不动原文件。
+- **往返字节等价**：GBK + CRLF 文件原样再存一次，字节必须逐字相同。
+
+编码影响面：状态栏编码选择器（`status_pickers`）遍历 `Encoding::ALL`，`Other` 不进菜单、只在检测到时显示并原样回写。
+
 ### 5.9 筛选下发源库（重查）
 
 ```
@@ -430,7 +449,7 @@ Ctrl+S   → 写盘（文件型）或写 .rdsnote（笔记型）→ baseline 更
 | D10 | 补全走 **`database::MetadataService` 实时内省 + 会话级缓存** | V2 已有实时内省（异步）；`minicatalogs` 是空占位，不能作为数据源 | 无连接时无 schema 补全（降级为关键字/函数） |
 | D11 | **不引入 LSP 作为内部协议** | 编辑器是单进程内 Rust，LSP 只会带来序列化与进程开销；LSP 只在将来接外部语言服务时当适配层 | 需自建补全/诊断数据结构（成本可控） |
 | D12 | SQL 高亮改用 **sqlglot tokenizer**（`engine::sql::highlight` 产出「字节区间 + 类别」），**不引入 tree-sitter** | sqlglot 已在依赖里且自带 `tokens`（含注释与行列位）；高亮只需词法层，不必新增 grammar 包/highlights 查询/构建产物；**写不完的 SQL 也能着色**（语法树会失败，词法不会） | 词法失败（未闭合字符串）→ 返回空、退化为无高亮；函数名靠“标识符后跟 `(`”启发式；类型名用常见表兜底 |
-| D12 补记（2026-12-01 刀 1） | **范围只限 SQL**：SQL 主语种仍走 sqlglot 词法，不交给 tree-sitter；**非 SQL 语言**（Python 等）改走组件 `SyntaxHighlighter`（`tree-sitter-python`），`tree-sitter-sql` 只作 SQL > 1 MB 的兜底 | 见 `dependencies/core-packages-2026-12-01-upgrade-assessment.md` §5.9 / §5.12，实现头注释 `crates/editor/ui/src/body/ts_highlight.rs` |
+| D12 补记（2026-12-01 刀 1） | **范围只限 SQL**：SQL 主语种仍走 sqlglot 词法，不交给 tree-sitter；**非 SQL 语言**（Python 等）改走组件 `SyntaxHighlighter`（`tree-sitter-python`），`tree-sitter-sql` 只作 SQL > 1 MB 的兜底 | 见 `dependencies/core-packages-2026-12-01-upgrade-assessment.md` §5.9 / §5.12，实现头注释 `crates/editor/ui/src/body/ts_highlight.rs` | 非 SQL 语言多一条 grammar 依赖（`tree-sitter-python`）；SQL 侧两套词法并存需在能力表登记边界 |
 | D13 | 多文档标签条**优先用 Dock 自带能力**（`Panel::{title, title_suffix, closable}`） | 避免重造标签条（V1 自绘 35px 标签条 + 溢出菜单 + 拖拽排序，约 300 行） | 关闭拦截钩子待查证（若不可行 → 退回自绘，见 §12 #1） |
 | D14 | Analysis 的 `Session` **预留内核类型维度**，第一期只实现 SQL | SQL 的"内核"已有 90%（连接 + DuckDB 会话 + 临时表 + 取消/超时/上限） | 抽象若做错会牵动单元执行接口（故先只做 SQL 实现 + 接口固化） |
 | D15 | 单元与输出**只存引用 + 预览**（DuckDB 临时表） | 与 M1「查询后分析」主线一致，避免内存与 `.rdsnote` 膨胀 | 需处理临时表生命周期与"输出已失效"的呈现 |
@@ -710,8 +729,8 @@ Ctrl+S   → 写盘（文件型）或写 .rdsnote（笔记型）→ baseline 更
 | --- | --- | --- |
 | **结果集就地编辑 / 写回** | ✅ **已落地（2026-10-12，Phase 2a）**：`changes.rs` + `editability.rs` + `store.rs` + `execution.rs` + `view/results/grid.rs` + 宿主 `editor_exec.rs::commit_changes`；双击编辑 / 变更集 / 单事务批量提交 / 冲突回执，见 `editor-impl-taskbook.md` §1。**未做（二期）**：新增 / 删除行、列类型化编辑器、值预览弹层。**另未做**：M4 独立的「源表分页浏览面板」与驱动能力位 `table_editor`（字典仍 `Stage::NotBuilt`、驱动未声明，见 `../driver-capability-matrix.md` §3.3 / §7 #13）——当前写回能力只作用于查询结果集，不经驱动能力位门控 | `editor-impl-taskbook.md` §1 · 本文件 §3.6 / §6 D23 |
 | **schema 绑定持久化 / 真影响执行**（T2c-1 余项） | ✅ **已落地（2026-10-13，T2c-1 验收收尾）**：面包屑切 schema 真改文档绑定并跨会话持久化（T2c-6）；执行链逐执行携带文档 schema（`QueryRunner` 五方法加 `schema` → `SqlExecuteOptions.schema` → 引擎发语句前在同一连接上应用会话上下文：PG `SET search_path` / MySQL `USE` / DuckDB `USE`，SQLite 无此概念；事务内作为首条语句），未限定表名真落到所选 schema。边界：加速/联邦档与未知驱动不接（见任务书 T2c-1 补记） | `editor-impl-taskbook.md` §3 T2c-1 补记 |
-| **列编辑（多光标）** | ✅ **已落地（2026-10-13，T2c-3 收尾）**：vendor 补丁公开 gpui-base 0.7.1 多光标原语（`add_cursor_above|below` 改 pub + 新增 `add_cursor_above_line/below_line`/`cursor_count`/`collapse_cursors`，`vendor/gpui-base`）；状态栏行｜列入口真开列编辑（多光标 + 「N 光标」徽标），行编辑在文本变更时强制收拢单光标。**鼠标框选也已收口（2026-10-14，补记 2）**：内核本已支持 Alt+Shift 拖选，本次再公开 `select_columnar_block`（`build_columnar_selection` 的直调包装）+ 面板 `select_columnar_block_for_test` + 窗口用例；真实鼠标 Alt+Shift 拖拽路径仍由内核 `on_mouse_down`/`on_drag_move` 驱动 | `editor-impl-taskbook.md` §3 T2c-3 补记 2 |
-| **编码 / 换行重设** | ✅ **已落地（2026-10-14，T2c-4 补记 2c）**：内核永是 Unicode（统一 UTF-8 + `\n`），差异收敛到 IO 层——新 `encoding.rs`（`TextEncoding` 5 档 / `LineEnding` / `SaveFormat` 文档级保存契约）+ 新 `hidden.rs`（隐藏字符区间）；重设菜单点亮（编码 5 项 / 换行 2 项 / 缩进 4 项 + 「显示」组空白/隐藏字符）；编码/换行**不随会话持久化**（打开时按字节重新检测），文档级 `SaveFormat` 只在会话内是保存契约；含不可见字符显示（空白字符内核 `set_show_whitespaces` + 隐藏字符 `RangeDecoration` 标注，不做符号替换）。见 `editor-impl-taskbook.md` §3 T2c-4 补记 2c | `editor-impl-taskbook.md` §3 T2c-4 / §6 #4（已定） |
+| **列编辑（多光标）** | ✅ **已落地（2026-10-13，T2c-3 收尾）**：vendor 补丁公开 gpui-base 0.7.1 多光标原语（`add_cursor_above` / `add_cursor_below` 改 pub + 新增 `add_cursor_above_line/below_line`/`cursor_count`/`collapse_cursors`，`vendor/gpui-base`）；状态栏行｜列入口真开列编辑（多光标 + 「N 光标」徽标），行编辑在文本变更时强制收拢单光标。**鼠标框选也已收口（2026-10-14，补记 2）**：内核本已支持 Alt+Shift 拖选，本次再公开 `select_columnar_block`（`build_columnar_selection` 的直调包装）+ 面板 `select_columnar_block_for_test` + 窗口用例；真实鼠标 Alt+Shift 拖拽路径仍由内核 `on_mouse_down`/`on_drag_move` 驱动 | `editor-impl-taskbook.md` §3 T2c-3 补记 2 |
+| **编码 / 换行重设** | ✅ **已落地（2026-10-14，T2c-4 补记 2c；2026-12-26 收敛为唯一实现）**：内核永是 Unicode（统一 UTF-8 + `\n`），差异收敛到 IO 层——`Encoding`（核心五档 + `Other` 承接检测档）/ `Newline` / `FileFormat` 定义在契约层 `editor/model/src/doc.rs`，换算只有 `editor/services/src/fs/encoding.rs` 一份（`chardetng` 探测 + BOM + UTF-16 手写编码），`hidden.rs` 管隐藏字符区间；重设菜单点亮（编码 5 项 / 换行 2 项 / 缩进 4 项 + 「显示」组空白/隐藏字符）；编码/换行**不随会话持久化**（打开时按字节重新检测），文档级 `FileFormat` 只在会话内是保存契约；含不可见字符显示（空白字符内核 `set_show_whitespaces` + 隐藏字符 `RangeDecoration` 标注，不做符号替换）。判定链与三条硬约束见 §5.8 | `editor-impl-taskbook.md` §3 T2c-4 / §6 #4（已定）；本文 §5.8 |
 | **T2c-6 面板布局持久化** | ✅ **已落地（2026-10-13）**：工具栏自定义布局（顺序/可见性/分组/折叠）+ schema 绑定 + 缩进（宽/制表符）跨会话持久化——`toolbar.rs` encode/decode + `session.rs` 四字段 + `editor_contexts` 四列 + 恢复校验（布局坏数据回默认 / schema 不在列表回退连接默认），见任务书 T2c-6 完成记录 | `editor-impl-taskbook.md` §3 |
 | **2b 通用模式**（`EditorMode::Text → General` 更名 + 环境切换 + 外部解释器脚本执行） / **2d 分析模式骨架**（Cell / Output / Session + 内联输出 + `.rdsnote`） | ✅ **均已落地（2026-10-13）**：2b 四提交（更名 T2b-1 + 环境模型/选择器/脚本执行/输出卡片 T2b-2~6 + 管理环境 modal + 工作台真机接线）；2d 三提交（数据层 `cell.rs`/`session.rs` + 视图 `view/analysis.rs` + `.rdsnote` 落盘往返）。rds-editor 579 passed。见 `editor-impl-taskbook.md` §2 T2b 完成记录 / §4 T2d 完成记录 | `editor-impl-taskbook.md` §2 / §4 |
 | 值预览弹层 / **值查看器**；右键「为 JSON」「为 INSERT」 | ✅ **已落地（2026-10-22，#29+#31）**：「为 JSON」「为 INSERT」= #29（行/选区右键，导出字面量共用一套规则）；值查看器 = #31（右键「查看完整值」→ 模态弹层，列/行/值 + 复制按钮，复制不关弹层；宿主钩子只给 `&mut App`，经 `self.window.update` 转手弹层，headless 下转手拿不到窗口是测试环境限制，窗口级验收走同一弹层实现的 `open_value_preview_with_window`，钩子路径验「目标记录 + 失败留可读原因」） | `crates/editor/src/lib.rs` ⬜ · `editor-dev-plan.md` §0 2026-09-20 ⬜ 余 |
@@ -746,7 +765,7 @@ Ctrl+S   → 写盘（文件型）或写 .rdsnote（笔记型）→ baseline 更
 | 6 | 编辑器独立 crate | 独立 `crates/editor` / 先留在 workbench | **独立**（§3.2 判定四条成立） | Phase 0 结构 |
 | 7 | 大文件分块加载 | 纳入 1a / 推到 1b 后 | 推到 1b 后 | 1a 范围 |
 | 8 | 面包屑 | 保留（V1 有） / 去掉 | **去掉**，路径进状态栏 | 1a UI |
-| 9 | 🟡→✅ | 只读拦截强度 | 写语句一律拒绝 / 可确认放行 | **默认确认放行，强只读模式拒绝**（两档可在连接策略里选） | 1b 语义 |
+| 9 | 只读拦截强度（🟡→✅） | 写语句一律拒绝 / 可确认放行 | **默认确认放行，强只读模式拒绝**（两档可在连接策略里选） | 1b 语义 |
 | 9b | ✅ | **落地的那一档（2026-09-18）**：**项目锁 = 强只读** → `INSERT` / `UPDATE` / `DELETE` / DDL 在提交前就被拒（`ProjectPort` + `view/host.rs::project_write_check`，判据与通道闸共用 `channel::writes_source_object`），读语句照跑；“提醒后放行”那档随连接策略（B1 余项）一起做 | `editor/src/project.rs` + `workbench/src/services/editor_project.rs` | 单测 346 / 96（✅） |
 | 10 | 崩溃恢复默认行为 | 自动恢复 / 询问后恢复 | **询问后恢复**（V1 有横幅的传统） | 1b 收尾 |
 | 11 | 加速 / 联邦通道遇写语句 | 直接拒绝 / 允许但仅落本地副本 | **直接拒绝源库写**（INSERT / UPDATE / DELETE / 作用源表的 DDL）+ 提示切回源库；**允许本地临时对象**（`CREATE TEMP TABLE` / 临时视图 = 会话变量，不落源库） | 1b 语义、结果徽标与历史标记 |

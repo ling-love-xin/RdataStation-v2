@@ -1,10 +1,10 @@
-// 责任: 断言落盘与取盘的真实行为——往返、编码保留、缺文件报路径、覆盖不留残渣、外部修改检测。
-//       每个用例自带独立临时目录（互不干扰），跑完尽力清理。
+// 责任: 断言落盘与取盘的真实行为——往返、编码保留、缺文件报路径、覆盖不留残渣、外部修改检测、
+//       强制按指定编码重读、不可表示字符拒绝写。每个用例自带独立临时目录（互不干扰），跑完尽力清理。
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use rds_editor_services::fs::{self, FsError, LineEnding, SaveFormat, TextEncoding};
+use rds_editor_services::fs::{self, Encoding, FileFormat, FsError, Newline};
 
 fn temp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -33,12 +33,12 @@ fn names(dir: &Path) -> Vec<String> {
 fn read_write_round_trips_utf8_and_reports_format() {
     let dir = temp_dir("roundtrip");
     let path = dir.join("query.sql");
-    fs::write_text(&path, "select '中文' as x;", SaveFormat::default()).expect("写盘");
+    fs::write_text(&path, "select '中文' as x;", FileFormat::default()).expect("写盘");
 
     let loaded = fs::read_text(&path).expect("读盘");
     assert_eq!(loaded.text, "select '中文' as x;");
-    assert_eq!(loaded.format.encoding, TextEncoding::Utf8);
-    assert_eq!(loaded.format.eol, LineEnding::Lf);
+    assert_eq!(loaded.format.encoding, Encoding::Utf8);
+    assert_eq!(loaded.format.newline, Newline::Lf);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -46,15 +46,12 @@ fn read_write_round_trips_utf8_and_reports_format() {
 fn saving_keeps_the_detected_encoding_and_eol() {
     let dir = temp_dir("keep-format");
     let path = dir.join("gbk_crlf.sql");
-    let format = SaveFormat {
-        encoding: TextEncoding::Gbk,
-        eol: LineEnding::Crlf,
-    };
+    let format = FileFormat::new(Encoding::Gbk, Newline::Crlf);
     fs::write_text(&path, "中\r\n文", format).expect("写盘");
 
     let loaded = fs::read_text(&path).expect("读盘");
-    assert_eq!(loaded.format.encoding, TextEncoding::Gbk, "GBK 文件不能被悄悄改存成 UTF-8");
-    assert_eq!(loaded.format.eol, LineEnding::Crlf);
+    assert_eq!(loaded.format.encoding, Encoding::Gbk, "GBK 文件不能被悄悄改存成 UTF-8");
+    assert_eq!(loaded.format.newline, Newline::Crlf);
 
     // 原样再存一次：字节必须逐字相同（否则每次保存都在改文件）
     let first = fs::read_bytes(&path).expect("读字节");
@@ -81,7 +78,7 @@ fn missing_file_error_names_the_path() {
 fn writing_creates_missing_parent_directories() {
     let dir = temp_dir("parents");
     let path = dir.join("deep").join("nested").join("a.sql");
-    fs::write_text(&path, "select 1", SaveFormat::default()).expect("写盘");
+    fs::write_text(&path, "select 1", FileFormat::default()).expect("写盘");
     assert_eq!(fs::read_text(&path).expect("读盘").text, "select 1");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -90,8 +87,8 @@ fn writing_creates_missing_parent_directories() {
 fn overwriting_leaves_no_temp_or_backup_files() {
     let dir = temp_dir("clean");
     let path = dir.join("a.sql");
-    fs::write_text(&path, "first", SaveFormat::default()).expect("首次写");
-    fs::write_text(&path, "second", SaveFormat::default()).expect("覆盖写");
+    fs::write_text(&path, "first", FileFormat::default()).expect("首次写");
+    fs::write_text(&path, "second", FileFormat::default()).expect("覆盖写");
     assert_eq!(fs::read_text(&path).expect("读盘").text, "second");
     assert_eq!(
         names(&dir),
@@ -105,7 +102,7 @@ fn overwriting_leaves_no_temp_or_backup_files() {
 fn external_modification_is_detected_by_mtime_and_absence() {
     let dir = temp_dir("external");
     let path = dir.join("a.sql");
-    fs::write_text(&path, "select 1", SaveFormat::default()).expect("写盘");
+    fs::write_text(&path, "select 1", FileFormat::default()).expect("写盘");
 
     let recorded = fs::modified_time(&path).expect("mtime");
     assert!(!fs::external_modified(&path, recorded), "刚写的不算外部改过");
@@ -122,15 +119,12 @@ fn external_modification_is_detected_by_mtime_and_absence() {
 fn bom_is_stripped_on_read_but_remembered() {
     let dir = temp_dir("bom");
     let path = dir.join("bom.sql");
-    let format = SaveFormat {
-        encoding: TextEncoding::Utf8Bom,
-        eol: LineEnding::Crlf,
-    };
+    let format = FileFormat::new(Encoding::Utf8Bom, Newline::Crlf);
     fs::write_text(&path, "select 1", format).expect("写盘");
 
     let loaded = fs::read_text(&path).expect("读盘");
     assert_eq!(loaded.text, "select 1", "BOM 不能进内核文本");
-    assert_eq!(loaded.format.encoding, TextEncoding::Utf8Bom);
+    assert_eq!(loaded.format.encoding, Encoding::Utf8Bom);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -138,9 +132,46 @@ fn bom_is_stripped_on_read_but_remembered() {
 fn empty_file_reads_as_empty_utf8() {
     let dir = temp_dir("empty");
     let path = dir.join("empty.sql");
-    fs::write_text(&path, "", SaveFormat::default()).expect("写空文件");
+    fs::write_text(&path, "", FileFormat::default()).expect("写空文件");
     let loaded = fs::read_text(&path).expect("读盘");
     assert_eq!(loaded.text, "");
-    assert_eq!(loaded.format.encoding, TextEncoding::Utf8);
+    assert_eq!(loaded.format.encoding, Encoding::Utf8);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn read_with_forces_the_requested_encoding() {
+    let dir = temp_dir("read-with");
+    let path = dir.join("gbk.sql");
+    let (gbk, _, _) = encoding_rs::GBK.encode("select '中文';");
+    std::fs::write(&path, &gbk).expect("写 GBK 字节");
+
+    // 按 GBK 强制读 → 原文
+    let loaded = fs::read_text_with(&path, Encoding::Gbk).expect("读盘");
+    assert_eq!(loaded.text, "select '中文';");
+    assert_eq!(loaded.format.encoding, Encoding::Gbk);
+    assert_eq!(loaded.format.newline, Newline::Lf);
+
+    // 按 UTF-8 强制读 → 乱码但格式标签照用户的明确选择，不 panic、不回落成 GBK
+    let forced = fs::read_text_with(&path, Encoding::Utf8).expect("读盘");
+    assert_ne!(forced.text, "select '中文';");
+    assert_eq!(forced.format.encoding, Encoding::Utf8);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unmappable_text_is_refused_before_touching_disk() {
+    let dir = temp_dir("unmappable");
+    let path = dir.join("a.sql");
+    fs::write_text(&path, "original", FileFormat::default()).expect("先写一份正常内容");
+    let before = fs::read_bytes(&path).expect("读字节");
+
+    let error = fs::write_text(&path, "😀", FileFormat::new(Encoding::Gbk, Newline::Lf))
+        .expect_err("GBK 写不了补充平面字符");
+    match error {
+        FsError::Unmappable { label } => assert_eq!(label, "GBK"),
+        other => panic!("应为 Unmappable：{other:?}"),
+    }
+    assert_eq!(fs::read_bytes(&path).expect("读字节"), before, "失败不能动原文件");
     let _ = std::fs::remove_dir_all(&dir);
 }
