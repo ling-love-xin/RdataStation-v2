@@ -37,7 +37,8 @@ use std::path::{Path, PathBuf};
 /// (相对仓库根的路径, 未登记命中数)
 ///
 /// 数值口径：该文件内 `tr("…")` / `tr_fmt("…")` 字面量中**不在 `en.json` 里的条数**。
-/// 生成方式见 `docs/architecture/ui/i18n.md` §五「静态守卫」一节的复算脚本口径。
+/// 重算：`$env:RDS_I18N_BASELINE_DUMP=1; cargo test -p rds-ui-guard --test i18n_tr_coverage -- --nocapture`
+/// 会打印可直接粘贴的整表 —— 别拿外部脚本另算一遍，口径只能有一份。
 const BASELINE: &[(&str, usize)] = &[
     ("crates/analytics_resource/src/detail_view/actions.rs", 11),
     ("crates/analytics_resource/src/dialogs/origin_chain.rs", 2),
@@ -293,6 +294,15 @@ fn workspace_tr_literals_are_registered() {
         per_file.len(),
         BASELINE.iter().map(|(_, n)| n).sum::<usize>()
     );
+
+    // 重算基线时用它，别拿外部脚本另算一遍 —— 口径只能有一份。
+    //   `$env:RDS_I18N_BASELINE_DUMP=1; cargo test -p rds-ui-guard --test i18n_tr_coverage -- --nocapture`
+    if std::env::var_os("RDS_I18N_BASELINE_DUMP").is_some() {
+        eprintln!("---- 按文件未登记计数（可直接粘进 BASELINE）----");
+        for (rel, n) in &per_file {
+            eprintln!("    (\"{rel}\", {n}),");
+        }
+    }
 }
 
 #[test]
