@@ -31,6 +31,7 @@
 | `sqlx-driver-extraction-plan.md` | **sqlx 驱动抽为插件**：边界与共享代码切分、驱动 id 与迁移策略、协议缺口、分刀计划 | 动手抽 sqlx 前必读 |
 | `driver-operation-audit-plan.md` | **操作留痕与可查看**：`driver_operations` 表、写入点清单、查询历史补 `driver_id`、查看入口 | 改插件/驱动生命周期、补审计时 |
 | `engine-extensions.md` | **引擎扩展（DuckDB）管理面**：状态栏「引擎能力」入口、清单/偏差/动作/审计四块、危险动作清单、落地四刀；含「两张表真机 0 行」的前置探针结论 | 动 DuckDB 扩展装/卸/校验，或接 `inventory()` / `verify()` / `reconcile_extension()` 时 |
+| `plugin-security-model-v1.md` | **安全模型 v1 设计稿**：四轨能力真相 / 现有五道防线 / 五个缺口（含 tar symlink 被 `fs::copy` 跟随读取的实证）/ 六条硬规则 H1–H6 / 威胁模型 / 验收用例 C1–C6 | 改安装·解压·校验逻辑前；做插件发布流程时 |
 | `prototype/*.html` | **可交互形态稿**（七张，含插件入口与引擎扩展窗口） | 评审界面时；索引见 `prototype/README.md` |
 
 `../ui/`、`../theme/`、`../layout/` 仍是**视觉与尺寸的权威**；本文档集不定义新的视觉原语。
