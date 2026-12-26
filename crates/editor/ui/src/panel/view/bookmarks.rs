@@ -312,10 +312,10 @@ impl EditorView {
             window,
             cx,
             rows,
-            // 双击跳转：关窗后定位到那一行（首列）
+            // 双击跳转：关窗后定位到那一行（首列），该行有说明就把说明钉在 gutter 上
             move |line, window, cx| {
                 jump.update(cx, |this, this_cx| {
-                    this.reveal(line.saturating_sub(1), 0, window, this_cx);
+                    this.jump_to_bookmark(line.saturating_sub(1), window, this_cx);
                 });
             },
             // 编辑说明：复用单行说明输入框（预填现有说明由它自己读面板状态）
@@ -331,6 +331,19 @@ impl EditorView {
                 });
             },
         );
+    }
+
+    /// 跳到书签行（**0 起**）：定位到首列，并在该行有说明时把说明钉在 gutter 上
+    ///
+    /// 书签管理器双击与 `F8` / `Shift+F8` 共用这一条。钉住（内核 `set_gutter_note_pin`）
+    /// 解决的是"跳过去之后不知道为什么这行被标了书签"：指针一动不动也能看见说明，
+    /// 一移开就交还给 hover 说明。
+    pub(crate) fn jump_to_bookmark(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let has_note = self.panel().state().bookmark_note(line).is_some();
+        self.reveal(line, 0, window, cx);
+        self.body().update(cx, |body, body_cx| {
+            body.set_gutter_note_pin(has_note.then_some(line), body_cx)
+        });
     }
 
     /// 摘掉某行（**0 起**）书签并同步 gutter + 落盘；那一行没有书签时不动
@@ -394,7 +407,7 @@ impl EditorView {
                 };
                 // 无书签 = 本次无可跳目标：不报错（命令谓词已管可点性），如实报"做完"
                 if let Some(target) = target {
-                    self.reveal(target, 0, window, cx);
+                    self.jump_to_bookmark(target, window, cx);
                 }
             }
             // 说明弹窗：模型（`dialogs::bookmark_note`）管校验与定稿，本层管挂窗与提交

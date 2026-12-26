@@ -55,6 +55,30 @@
 | `input/base/element.rs` | 1 | imports 合并（我们的 `time::Duration` + 上游 `web_time::Instant`） |
 | `tab/tab.rs` | 1 | 直接取上游（上游已含 `mut self` + `caller_corners()` / `inner_corners`） |
 
+### 3.1 gutter / 书签两态（2026-12-27 追加）
+
+上表按「三方合并的冲突点」记，不等于私有 patch 的全集——gutter 这一族是**新增代码**而不是冲突，
+所以没出现在表里。2026-12-27 追加的两处改动登记如下（`input/base/` 两文件）：
+
+| 位置 | 改动 | 为什么 |
+| --- | --- | --- |
+| `state.rs::shows_gutter_column` | 代码编辑器**只认** `gutter_marker_column`，不看 `gutter_markers` 是否为空；非代码编辑器保持上游「有标记才出列」 | 上游原式 `if !gutter_markers.is_empty() { return true }` 让列宽随内容变：加第一个书签时文本区右移 `GUTTER_MARKER_HITBOX_WIDTH`(18px)，删到零又跳回。VS Code 的 glyph margin 只有两态 |
+| `state.rs::set_gutter_marker_column` | doc 重写：默认**关**（对齐 `editor.glyphMargin`）、两态语义、非代码编辑器不受此开关影响 | 原 doc 还写「默认开」，与设置项默认值脱节 |
+| `element.rs::layout_gutter_markers` | 早退判据 `markers.is_empty() && column_width == 0` → `column_width == 0` | 列宽 0 时即使有标记也不画（书签走应用下发的行级装饰条带），免得字形挤到行号上 |
+
+同族但本次**未改**的旧 patch（0.9.0 起累积，属新增代码）：`gutter_markers` / `GutterMarker` /
+`GutterMarkerKind` / `gutter_marker_column`、`gutter_note_pin` + `set_gutter_note_pin` +
+`on_mouse_move` 开头清 pin、`gutter_hover_note_since` + `set_gutter_hover_row`、
+`toggle_fold_at_row` / `unfold_row` / `folded_count` / `fold_candidate_count`。
+**这张清单是「已知在用的」，不是与 pristine 1.1.0 逐行 diff 得到的全集**——做下次升级时仍需按
+0.13.0 报告的 §4.1 文件集重新比对，不要把这节当权威清单。
+
+顺带记两条上游原生、我们**主动不接**的 gutter API（避免下次又当成缺口去手搓）：
+
+- `set_gutter_side(Side)`（`state.rs:16888`）：给双侧 diff 的左栏做镜像，我们现在没有双侧 diff；
+- `set_gutter_order([...])`（`state.rs:16905`）：默认 `[FoldIcons, LineNumbers, Icons, Decorations]`
+  （from the text outward）视觉上正好等于 VS Code 的三段，不需要动。
+
 ## 4. 被上游吸收、本次删除的私有 patch
 
 这三处 0.13.0 时代是**我们自建**，1.1.0 上游原生具备，按「能用原生就用原生」删掉了：
@@ -64,6 +88,13 @@
 | `SkinShared::tab_bar_variant`（字段 + getter）+ `DockArea::set_tab_bar_variant` | `SkinShared::tab_variant` / `tab_variant()` / `DockArea::set_tab_variant()` / `panel_style()` / `set_panel_style()` | 私有扩展整段删除，调用点改 `set_tab_variant` |
 | `TabBar::on_reorder`（字段 + builder，拖拽重排） | 上游原生 `TabBar::on_reorder` + `reorder_to` / `drops_after` | 私有副本删除，保留上游实现 |
 | `Tab` 上的 `mut self` / 圆角处理 | 上游已具备 | 取上游 |
+
+> **2026-12-27 回归补记**：三方合并后 `component::TabBar` 仍残留旧拖拽桥下发（`tab.reorder = ...`），
+> 与上游 1.1.0 的 `attach_drag_reorder` 在同一个 Tab 上各注册一次 `on_drag`，debug/test 构建会触发
+> `calling on_drag more than once on the same element is not supported`。已删除 `component::Tab`
+> 的 `reorder` 字段、标签文案克隆和渲染期 `base::Tab::on_reorder` 桥；确认主仓与 vendor 内没有其他调用方后，
+> `base::Tab::on_reorder`、`TabReorder` 和 `TabDragGhost` 也一并删除。标签拖拽统一使用
+> `component::TabBar` 的 `on_reorder` / `attach_drag_reorder`，不要恢复底层私有拖拽桥。
 
 > 设置项本身没变：`appearance.tab_bar_variant` 仍是 **RDS 自有**键名，只是下发给 kit 的 API 换了名字。
 

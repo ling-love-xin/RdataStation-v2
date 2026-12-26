@@ -800,6 +800,16 @@ impl EditorBody {
             .update(cx, |state, cx| state.set_gutter_marker_column(show, cx));
     }
 
+    /// 把某行（**0 起**）的 gutter 说明钉住常显（`None` 清除）；指针一动内核就让位给 hover 说明
+    ///
+    /// 用途是"跳转落地后立刻看到这行写了什么"：书签管理器双击、`F8` / `Shift+F8` 都把
+    /// 落点行钉上，用户不必再把鼠标移到行号栏。内核 `set_gutter_markers` 一变就自动作废
+    /// pin（说明被改 / 被删时不会留下一条过期气泡）。
+    pub fn set_gutter_note_pin(&mut self, line: Option<usize>, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, cx| state.set_gutter_note_pin(line, cx));
+    }
+
     // ---------------------------------------------------------------- 折叠命令
     //
     // 折叠**候选**与**折叠态**都在内核里（`model::fold::spans` 算候选 → 内核 `fold_map`

@@ -516,6 +516,27 @@ RSCode（`rokartur/rscode`，GPUI 重写 VS Code）作参照：它也没把这�
 设置为关时首推即相等而早退，内核永远停在 `true`，零书签照样留 18px 空列——这正是本次改默认值时踩到的
 陷阱，注释已写在代码里。
 
+**第二轮（2026-12-27，同一天）：改成两态，消掉宽度抖动**。用户口径补充「不要有抖动」。
+缘由：只把默认值翻成 `false` 时，`shows_gutter_column()` 仍是上游原式
+`if !gutter_markers.is_empty() { return true }` —— 于是列宽随**内容**变：加第一个书签那一帧
+文本区右移 18px，删到零书签又跳回。VS Code 的 glyph margin 只有两态，不会因为内容抖。
+
+改法（vendor，两文件三处）：
+
+| 位置 | 改动 |
+| --- | --- |
+| `state.rs::shows_gutter_column` | 代码编辑器**只认开关** `gutter_marker_column`，不看 `gutter_markers` 是否为空；非代码编辑器保持上游「有标记才出列」 |
+| `state.rs::set_gutter_marker_column` | doc 重写：默认关、两态语义、非代码编辑器不受影响 |
+| `element.rs::layout_gutter_markers` | 早退判据由 `markers.is_empty() && column_width == 0` 收紧为 `column_width == 0`——列宽 0 时即使有标记也不画，免得把字形挤到行号上 |
+
+**代价（明确记录，不是副作用可以忽略）**：关档下书签**不再有字形与悬停气泡**，只剩应用下发的
+行级装饰条带（`set_bookmarks` 的 accent 竖条，宽 3px）与书签管理器列表。开档仍是完整能力
+（恒 18px、零书签也能悬停加）。这一条是「不抖动」与「既有书签照旧显示」的互斥取舍：列宽要么恒占、
+要么恒不占，没有第三种。用户选定不抖动。
+
+设置项的两个默认值此刻都对：`default_bookmark_column() == false`（50px 恒定）、
+`BookmarkOptions::default().always_column == true`（缓存初值，与内核出厂一致，保证首推能生效）。
+
 ### 15.8 分析模式逐单元补全（15.1 第 4 条已修）
 
 **问题本体是「能力位空转」**：`Capabilities::for_mode(Analysis)` 的 `completion` 一直是 `true`
@@ -658,6 +679,24 @@ RSCode（`rokartur/rscode`，GPUI 重写 VS Code）作参照：它也没把这�
 独立一项」的两点都已落地：跨帧记忆放进了 state（`gutter_hover_note_since`），到点那一帧靠
 `window.request_animation_frame()` 推进。**内核单测跑不了的老结论已被推翻**——vendor 不在
 workspace members 但可以复制成独立副本跑（口径见 §15.13）。
+
+**回归补记（2026-12-27）：迁移到 `rds-editor-ui` 后调用方丢失，已重建**。
+
+实证：「跳转后自动弹说明」在旧栈是 `crates/editor/src/view/host/bookmarks.rs::jump_to_line`
+里调 `set_gutter_note_pin`。该文件在编辑器重构中已不存在；全 `crates/` 检索
+`set_gutter_note_pin` / `note_pin` **零命中**——vendor 的字段、setter、`on_mouse_move` 清 pin
+三处都还在，只有应用层不再调用，于是能力静默失效（bookmarks 双击与 `F8` 落地都不再弹说明）。
+
+重建：
+
+| 位置 | 改动 |
+| --- | --- |
+| `crates/editor/ui/src/body/mod.rs` | 新 `set_gutter_note_pin(line: Option<usize>)`，转发内核 `set_gutter_note_pin` |
+| `crates/editor/ui/src/panel/view/bookmarks.rs` | 新 `jump_to_bookmark(line, window, cx)`：先算 `bookmark_note(line).is_some()`（判据用面板状态的说明表，比旧栈的 `label != 行号` 更直接），再 `reveal` + 钉 pin；书签管理器双击与 `nav.next/prev-bookmark` 两处都改走它 |
+| `crates/editor/ui/tests/panel_view.rs` | 新用例 `bookmark_navigation_pins_the_note_of_the_target_line`：行 2 带说明、行 4 只有书签 → 跳 2 得 `(2, Some(2))`、跳 4 得 `(4, None)` |
+
+为什么加断言：这条能力已经静默丢过一次，没有测试钉住，下一次重构还会再丢一次。
+`gutter_note_pin()` 是内核 `pub` 读取器，测试直接读它，不依赖布局。
 
 ### 15.11 文档漂移逐条处置（2026-11-08，闭合 §15.2 五条 + 顺手两条）
 

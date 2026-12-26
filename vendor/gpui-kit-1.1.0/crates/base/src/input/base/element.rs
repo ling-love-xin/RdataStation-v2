@@ -4098,8 +4098,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         window: &mut Window,
         cx: &mut App,
     ) -> GutterMarkerLayout {
-        // 列是否存在由 state 决定（代码编辑器默认常显，零标记也留一列；
-        // 设置可关回「有标记才出列」）。
+        // 列是否存在只由 state 的开关决定（代码编辑器两态：恒留 / 恒不留），
+        // 与 markers 是否为空无关——否则加减书签会让文本区横向跳 18px。
         let has_column = self.state.read(cx).shows_gutter_column();
         let marker_column_x = origin_x;
         let top = bounds.origin.y + last_layout.visible_top;
@@ -4131,9 +4131,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         };
 
         let state = self.state.read(cx);
-        // 列不存在（宽度 0）才早退：标记为空但列常显时仍要登记行映射，
+        // 零宽列直接早退：列被关掉时即使有标记也不画（书签靠应用下发的行级条带标示），
+        // 免得把字形挤到行号上方。列开着但标记为空时仍要登记行映射，
         // 否则空行既不出悬停淡书签、也不上报点击（列就成了摆设）。
-        if state.gutter_markers.is_empty() && layout.column_width == px(0.) {
+        if layout.column_width == px(0.) {
             return layout;
         }
         layout.markers = state

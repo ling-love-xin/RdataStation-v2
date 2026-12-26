@@ -17119,12 +17119,14 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.gutter_hover_note_since
     }
 
-    /// 设置代码编辑器是否常显书签列（默认开）。
+    /// 设置代码编辑器是否常显书签列（默认**关**，对齐 VS Code 的 `editor.glyphMargin`）。
     ///
-    /// 开（默认）：代码编辑器即使零标记也留出一列——空行悬停出淡书签提示、点击即加
-    /// 书签/说明，与 VS Code 的 glyph margin 同口径。关：回到「有标记才出列」，零书签
-    /// 不留宽；已有书签照旧显示（不会因关开关而看不见已有书签）。
-    /// 非代码编辑器模式不受此开关影响：永远只在有标记时出列。
+    /// 【项目私有 patch】两态语义：列宽只由这个开关决定，**不随标记内容变化**——
+    /// 这是"加/删书签时文本区不横向跳"的前提。
+    /// - 开：代码编辑器恒定留一列，零标记也留（空行悬停出淡书签提示、点击即加书签/说明）；
+    /// - 关：代码编辑器恒定不留（即使已有书签）。书签仍由行级装饰条带（应用下发的
+    ///   gutter decorations）标出，说明在书签管理器里看。
+    /// 非代码编辑器模式不受此开关影响：仍然只在有标记时出列。
     pub fn set_gutter_marker_column(&mut self, show: bool, cx: &mut Context<Self>) {
         if self.gutter_marker_column == show {
             return;
@@ -17135,12 +17137,15 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     /// 本帧行号栏是否要为标记留一列（元素层布局用）。
     ///
-    /// 有标记时任何模式都出列；零标记时只有「代码编辑器 + 开关开」才留空列。
+    /// 【项目私有 patch】代码编辑器只认 [`Self::gutter_marker_column`]，不看
+    /// `gutter_markers` 是否为空——上游原式是「有标记就出列」，那会在加第一个书签的
+    /// 那一帧让整块文本横跳 `GUTTER_MARKER_HITBOX_WIDTH`(18px)，删到零书签又跳回来。
+    /// 非代码编辑器保持上游语义（有标记才出列）。
     pub(crate) fn shows_gutter_column(&self) -> bool {
-        if !self.gutter_markers.is_empty() {
-            return true;
+        if matches!(self.mode, LayoutMode::CodeEditor { .. }) {
+            return self.gutter_marker_column;
         }
-        self.gutter_marker_column && matches!(self.mode, LayoutMode::CodeEditor { .. })
+        !self.gutter_markers.is_empty()
     }
 
     /// 当前行号栏标记（按 `(line, kind)` 升序）。

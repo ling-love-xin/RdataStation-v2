@@ -575,6 +575,63 @@ fn bookmark_navigation_cycles_and_reveals_the_target_line(cx: &mut TestAppContex
     assert_eq!(hop(cx), 2, "继续向前");
 }
 
+/// 跳转落地后把**有说明**的那一行的说明钉在 gutter 上（内核 `set_gutter_note_pin`）
+///
+/// 为什么钉这条：这条能力 2026-11-08 在旧栈交付过（backlog §15.10），迁到 `rds-editor-ui`
+/// 后调用方丢了——vendor 的 `set_gutter_note_pin` 与「指针一动即让位」都还在，只有应用层
+/// 不再调用。没有这层断言，下次重构还会悄悄丢一次。
+#[gpui_kit::test]
+fn bookmark_navigation_pins_the_note_of_the_target_line(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let text = "SELECT 1;\nSELECT 2;\nSELECT 3;\nSELECT 4;\nSELECT 5;\n";
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(false, false), &SQL_PROFILE, text, window, cx)
+    });
+    draw(cx);
+
+    // 行 2 带说明、行 4 只有书签；光标回行 0
+    cx.update(|_window, cx| {
+        view.update(cx, |view, _cx| {
+            view.panel_mut().state_mut().toggle_bookmark(2);
+            view.panel_mut()
+                .state_mut()
+                .set_bookmark_note(2, Some("结算口径".to_string()));
+            view.panel_mut().state_mut().toggle_bookmark(4);
+        });
+    });
+    cx.update(|_window, cx| {
+        view.update(cx, |view, view_cx| {
+            let state = view.body().read(view_cx).state().clone();
+            state.update(view_cx, |state, inner| state.set_selected_range(0..1, inner));
+        });
+    });
+
+    let pin_after_next = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|window, cx| {
+            let landing = view.update(cx, |view, view_cx| {
+                view.handle("nav.next-bookmark", window, view_cx)
+            });
+            assert_eq!(landing, Landing::Done);
+        });
+        cx.update(|_window, cx| {
+            let body = view.read(cx).body().read(cx);
+            let pin = body.state().read(cx).gutter_note_pin();
+            (view.read(cx).cursor_position(cx).0, pin)
+        })
+    };
+
+    assert_eq!(
+        pin_after_next(cx),
+        (2, Some(2)),
+        "跳到带说明的书签行：说明要被钉住（指针不动也看得见）"
+    );
+    assert_eq!(
+        pin_after_next(cx),
+        (4, None),
+        "跳到没有说明的书签行：不 pin，避免留一个空气泡"
+    );
+}
+
 #[gpui_kit::test]
 fn a_keystroke_reaches_the_new_stack_through_the_action_type(cx: &mut TestAppContext) {
     use gpui_kit::KeyBinding;
