@@ -76,8 +76,6 @@ pub fn surface(theme: &Theme) -> Hsla {
 /// 多选勾选框边长（12px）：工作集与场景集同一形态。
 pub const PICK_BOX_SIZE: f32 = 12.0;
 
-/// 多选勾选框圆角（2px）：方框而非圆点——它表达的是「可勾」而不是「状态」。
-pub const PICK_BOX_RADIUS: f32 = 2.0;
 
 /// 关系行的左缩进（18px）：`↳ orders.user_id → users.id` 挂在表行下方。
 pub const RELATION_INDENT: f32 = 18.0;
@@ -103,7 +101,7 @@ pub fn pick_box(checked: bool, theme: &Theme) -> Div {
     div()
         .flex_none()
         .size(px(PICK_BOX_SIZE))
-        .rounded(px(PICK_BOX_RADIUS))
+        .rounded(theme.radius_tokens().sm)
         .border_1()
         .border_color(if checked {
             theme.colors.primary
@@ -251,11 +249,11 @@ fn data_type_tone(theme: &Theme, t: &ColumnDataType) -> Hsla {
 /// 此前一律 `Tag::outline()`：描边 chip 在卡片里几乎看不见，13 种类型的分族色
 /// 被稀释没了——色相分族的设计等于白做。tint 才有存在感，又不像实心块那样
 /// 在一排卡片里吵（实心块 13 种色相会把卡片的正文压过去）。
-fn chip(tone: Hsla, label: impl Into<SharedString>) -> Div {
+fn chip(theme: &Theme, tone: Hsla, label: impl Into<SharedString>) -> Div {
     div()
         .flex_none()
         .px_1()
-        .rounded(px(3.))
+        .rounded(theme.radius_tokens().sm)
         .border_1()
         .border_color(tone.opacity(0.28))
         .bg(tone.opacity(0.14))
@@ -266,7 +264,7 @@ fn chip(tone: Hsla, label: impl Into<SharedString>) -> Div {
 
 /// 数据类型 chip（卡片里列名旁的注解，不是卡片的主内容）。
 pub fn data_type_tag(theme: &Theme, t: &ColumnDataType) -> Div {
-    chip(data_type_tone(theme, t), column_type_label(t))
+    chip(theme, data_type_tone(theme, t), column_type_label(t))
 }
 
 /// 置信度 chip：high=成功色（推断可信）/ manual=灰（人手定的，不是"可信度高"）/ low=灰。
@@ -277,7 +275,7 @@ pub fn confidence_tag(theme: &Theme, confidence: &str) -> Div {
         "manual" => (theme.colors.muted_foreground, "manual"),
         _ => (theme.colors.muted_foreground, "low"),
     };
-    chip(tone, label)
+    chip(theme, tone, label)
 }
 
 /// 卡片标题行的主文字（列名 / 表名）：中号 + 半粗 + 可截断。

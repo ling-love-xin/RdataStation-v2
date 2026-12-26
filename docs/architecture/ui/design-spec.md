@@ -700,24 +700,27 @@ R_inner = max(0, R_outer − padding)
 容易算出「内角比外角大」的反例。**交付时把 `R_outer / padding / R_inner` 三个数写进 PR 描述**，
 不写数值的「看着还行」不算通过。
 
-### 17.3 现存偏离（已逐处核值，均为「未收口」，非豁免）
+### 17.3 收口记录（2026-12-27 全部改完）
 
-全仓自定义圆角 6 处 + `rounded_lg` 1 处。**注意单位不统一**：`rems(x)` × 16 = px，裸 `px()` 直接是 px。
+全仓自定义圆角 6 处已统一换 `theme.radius_tokens().sm`，`rounded_lg` 1 处判定无违规、保留。
+**注意单位**：`rems(x)` × 16 = px，裸 `px()` 直接是 px——这是当初数值写成魔法数字的根源。
 
-| 落点 | 代码 | 实际值 | 判定 |
+| 落点（真实路径） | 原代码 | 原值 | 现状 |
 | --- | --- | --- | --- |
-| `workbench_shell/.../connection_dialog/.../pages/identity.rs:301` | `rounded(rems(GAP_SM))` | 4px | 偏离：数值等于 **A 套 `rounded_sm`**，但写成裸值、**不随主题 `radius` 派生** |
-| `.../connection_dialog/.../header.rs:46` | 同上 | 4px | 同上 |
-| `.../connection_dialog/.../header.rs:118` | 同上 | 4px | 同上 |
-| `.../draft_list.rs:210` | `rounded(rems(DIALOG_CHIP_RADIUS))` | 2px | 偏离：不派生，且不在任何一套档位里 |
-| `mock/src/mock_view/style.rs:106` | `px(PICK_BOX_RADIUS)` = `2.0` | 2px | 偏离：不派生，且不在任何一套档位里 |
-| `mock/src/mock_view/style.rs:258` | `rounded(px(3.))` | 3px | 偏离：数值恰等于 **B 套 `sm` 默认值**（`radius/2`），但写成裸值；换 `rounded(theme.radius_tokens().sm)` 零视觉变化 |
-| `workbench/src/quick_open/palette/render.rs:151` | `.rounded_lg()` + `.p_3()`(12px) | 8px 外（A 套固定档） | 无嵌套违规：内层 `input_row` 自身无圆角，`List` 行圆角（6px，主题 `radius` 或 Tailwind `md`）≤ 外框 8px，成立。注意外层用的是 A 套，主题改 `radius.lg` 它不跟 |
+| `crates/connection_dialog/src/components/connection_dialog/pages/identity.rs:301` | `rounded(rems(GAP_SM))` | 4px | ✅ `rounded(theme.radius_tokens().sm)` → 3px |
+| `.../connection_dialog/header.rs:46` | 同上 | 4px | ✅ 同上 |
+| `.../connection_dialog/header.rs:118` | 同上 | 4px | ✅ 同上 |
+| `.../connection_dialog/draft_list.rs:210` | `rounded(rems(crate::ui::DIALOG_CHIP_RADIUS))` | 2px | ✅ `rounded(cx.theme().radius_tokens().sm)` → 3px；`workbench_shell/src/ui.rs` 的 `DIALOG_CHIP_RADIUS` 已无引用，一并删除 |
+| `crates/mock/src/mock_view/style.rs:106` | `rounded(px(PICK_BOX_RADIUS))` | 2px | ✅ `rounded(theme.radius_tokens().sm)` → 3px；`PICK_BOX_RADIUS` 常量删除（`pick_box` 本来就有 `theme` 形参） |
+| `crates/mock/src/mock_view/style.rs:258` | `rounded(px(3.))` | 3px | ✅ 零视觉变化；`chip()` 新增 `theme: &Theme` 形参（两个调用方都已有 theme） |
+| `crates/workbench/src/quick_open/palette/render.rs:151` | `.rounded_lg()` + `.p_3()`(12px) | 8px（A 套固定档） | **保留**：内层 `input_row` 自身无圆角，`List` 行圆角 6px ≤ 外框 8px，无嵌套违规。外层用 A 套，主题改 `radius.lg` 它不跟——登记为已知，不在本次范围 |
 
-**收口路径**（不在本次 #17 范围内动手，登记在 `docs/backlog.md` #23）：这 6 处的 2/3/4px 都是「小元素微圆角」，
-语义上对应 B 套的 `sm`（`radius/2`，默认 **3px**）。统一换成
-`rounded(theme.radius_tokens().sm)` 后：4px → 3px（-1px）、2px → 3px（+1px）、3px → 3px（不变），
-视觉差可忽略；收益是**主题调 `radius` 时它们跟着变**。
+**视觉差账**：4px → 3px（−1px）3 处、2px → 3px（+1px）2 处、3px → 3px（不变）1 处。收益是**主题调 `radius` 时这 6 处跟着变**。
+
+**API 事实（本次核过）**：`Theme::radius_tokens()` 是 gpui-kit 的 **pub** 方法
+（`vendor/gpui-kit-1.1.0/crates/component/src/theme/mod.rs:606`），返回 `RadiusTokens`
+（`vendor/.../crates/base/src/theme_tokens.rs:112`）；`sm = self.radius / 2.`（默认 `radius = 6px` → `sm = 3px`）。
+此前全仓一次也没调用过它——`radius` / `radius_lg` 用得多，`radius_tokens()` 从没接头。
 
 > 注意别顺手换成 `.rounded_sm()`：那是 A 套固定 4px（`rems(0.25)`），**不跟主题**，换完仍是一条断链（§17.1）。
 > 也别用 `rounded(rems(0.25))` 去「凑」——那是把魔法数字换成另一种单位表达。

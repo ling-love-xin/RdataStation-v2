@@ -298,7 +298,7 @@ pub(crate) fn identity_group_ui<H: 'static>(p: IdentityFields<'_, H>) -> Div {
                     .h(rems(1.75))
                     .pl_2()
                     .pr_1()
-                    .rounded(rems(GAP_SM))
+                    .rounded(theme.radius_tokens().sm)
                     .border_1()
                     .border_color(theme.colors.border)
                     .bg(theme.colors.popover)

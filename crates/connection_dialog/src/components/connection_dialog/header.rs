@@ -43,7 +43,7 @@ fn identity_chip(theme: &Theme, children: impl IntoElement) -> Div {
         .gap_1()
         .h(rems(1.75))
         .px_2()
-        .rounded(rems(GAP_SM))
+        .rounded(theme.radius_tokens().sm)
         .border_1()
         .border_color(theme.colors.border)
         .bg(theme.colors.popover)
@@ -115,7 +115,7 @@ pub(crate) fn header_ui(p: Header<'_>) -> Div {
             .justify_center()
             .w(rems(BADGE_W))
             .h(rems(BADGE_H))
-            .rounded(rems(GAP_SM))
+            .rounded(theme.radius_tokens().sm)
             .border_1()
             .text_xs();
         match &type_badge {

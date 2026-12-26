@@ -207,7 +207,7 @@ impl<H: 'static> ListDelegate for DraftListDelegate<H> {
                                 div()
                                     .flex_shrink_0()
                                     .px_1()
-                                    .rounded(rems(crate::ui::DIALOG_CHIP_RADIUS))
+                                    .rounded(cx.theme().radius_tokens().sm)
                                     .border_1()
                                     .border_color(cx.theme().colors.border)
                                     .text_color(cx.theme().colors.muted_foreground)
