@@ -203,13 +203,15 @@ pub(crate) fn decrypt_with_layers(
         });
     }
 
-    if let Some(pk) = project_key {
-        if let Ok(plaintext) = crypto::decrypt_password_with_keys(&[pk], encrypted) {
-            return Ok(ProjectPlaintext {
-                plaintext,
-                used_project_key: true,
-            });
-        }
+    // let-chain 形式（edition 2024）：`pk` 在第二条件里被借用，不能写成
+    // `if let (Some(pk), Ok(p)) = (project_key, decrypt(&[pk], …))` 的两元元组。
+    if let Some(pk) = project_key
+        && let Ok(plaintext) = crypto::decrypt_password_with_keys(&[pk], encrypted)
+    {
+        return Ok(ProjectPlaintext {
+            plaintext,
+            used_project_key: true,
+        });
     }
 
     match crypto::decrypt_password_with_keys(legacy_keys, encrypted) {
