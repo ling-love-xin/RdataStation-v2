@@ -121,6 +121,10 @@ wasm 轨源码（`crates/plugin/src/wasm/{mod,extism,api}.rs`，约 12.5 KB）**
 | 全仓编译 | `cargo check --workspace` | **exit 0，0 warning** |
 | 全仓 + examples/tests 编译 | `cargo check --workspace --all-targets` | **exit 0，0 warning**（6m56s；examples 与 test 目标全过） |
 | 格式 | `rustfmt --check`（4 个改动文件） | 通过 |
+| 真链接（bin） | worktree `cargo build -j 2 -p rds-app --bin rds-app` | **exit 0**，0 warning（修 §10 的 CVT1100 之后） |
+| 真链接（test 目标） | worktree `cargo test -j 2 -p rds-app --no-run` | **exit 0**，0 warning |
+
+`cargo check` 不链接，链接期缺陷查不出来；上表最后两行是合并后补做的真链接验证，过程与根因见 §10。
 
 worktree 里跑编译的两个环境坑（脚本/CI 复用时会再撞）：
 
@@ -132,8 +136,8 @@ worktree 里跑编译的两个环境坑（脚本/CI 复用时会再撞）：
 
 ## 9. 未验证 / 遗留
 
-- **未跑 `cargo test`**（全仓 5000+ 用例、默认串行，耗时长）：编译层到 `--all-targets` 为止，
-  用例未执行。
+- **未跑 `cargo test` 用例**（全仓 5000+ 用例、默认串行，耗时长）：编译层已到 `--all-targets` 的 check，
+  合并后又补了 `cargo test -p rds-app --no-run` 的真链接（绿，见 §8），但**用例仍未执行**。
 - **未做真机 UI 冒烟**：dock 关闭按钮（hover 浮出 / 关闭前询问）、tab 状态槽、右键菜单、
   hide-dock ✕、标签条最大宽度、结果集表格 `cell_at_point` 几何——这些只在类型层通过。
 - vendor 树是 LF，仓库开启了 `core.autocrlf`，`git add` 时按 CRLF 归一化（2957 条 warning）。
@@ -145,7 +149,59 @@ worktree 里跑编译的两个环境坑（脚本/CI 复用时会再撞）：
 - vendor 内的 `【项目私有 patch】` 注释头保留原样（它们是 patch 台账的行内索引），
   若后续改成只看本文档，需要一次性清理。
 
-## 10. 相关文档
+## 10. 升级引爆的构建缺陷：`CVT1100` 资源重复（已修）
+
+**症状**：合进 main 后，`cargo build` 与 `cargo test --no-run` 在**链接期**全线失败：
+
+```text
+CVTRES : fatal error CVT1100: 资源重复。类型: MANIFEST，名称: 1，语言: 0x0409
+LINK : fatal error LNK1123: 转换到 COFF 期间失败: 文件无效或损坏
+```
+
+**根因**：同一个 exe 里出现两份 `MANIFEST/1`。
+
+| 来源 | 何时嵌入 |
+| --- | --- |
+| `gpui-fast-windows 0.1.24` 的 `build.rs` | `feature = "windows-manifest"` 且**非** `windows-manifest-provided-by-host` 时，用 `embed-resource` 把 `resources/gpui.rc`（`MANIFEST/1` + 图标）编进依赖链 |
+| 宿主 `crates/app/build.rs` | 2026-12-06 单引擎切换时新增的 `set_manifest_file("assets/windows/app.manifest")` |
+
+`cargo metadata` 实测 `gpui-fast-windows` 的激活 features =
+`['d3d11','default','headless-renderer','test-support','windows-manifest']`，**没有**
+`windows-manifest-provided-by-host`，所以它自己就嵌了一份清单。而
+`vendor/gpui-kit-1.1.0/crates/kit/Cargo.toml` 只让 `gpui-pre` feature 转发
+`gpui-fast-platform?/windows-manifest-provided-by-host`，**`gpui-fast` feature 不转发**；
+上游根 manifest 注释（`vendor/gpui-kit-1.1.0/Cargo.toml:40-42`）也明写"只靠 Fast 的应用应由
+Fast 自己嵌清单"。即 2026-12-06 那次 `set_manifest_file` 的前提，在 1.1.0 下不成立。
+
+**排查中试过但无效的两条路**（勿重复）：
+
+1. `res.compile_for("rds-app")` —— 改成 `cargo:rustc-link-arg-bin`，bin 目标同样吃到两条，仍 `CVT1100`；
+2. `println!("cargo:rustc-link-arg=/MANIFEST:NO")` —— 关掉 link.exe 的自动清单后**仍** `CVT1100`，
+   说明撞的不是自动清单，而是两份显式资源。
+
+**修法**：`crates/app/build.rs` 回归"只嵌 icon"——保留 `set_icon`，删掉 `set_manifest_file` /
+`set_manifest` 与 `/MANIFEST:NO`，文件头注释固化根因与历史。图标仍由 `winresource` 以
+`ICON` + `GROUP_ICON` 资源 ID=1 嵌入（GPUI 的 Windows 平台从当前模块资源 ID=1 取窗口/任务栏图标），
+清单由 `gpui-fast-windows` 提供。
+
+**验证**（干净 worktree：`cb028f06` + 改后 `build.rs`）：
+
+| 项 | 结果 |
+| --- | --- |
+| `cargo build -j 2 -p rds-app --bin rds-app` | **exit 0**，0 warning，`CVT1100` / `LNK1123` 未再现 |
+| `cargo test -j 2 -p rds-app --no-run` | **exit 0**，0 warning（原先炸的就是这些 test 目标） |
+| 清单是否仍在 exe 内 | 是：exe 内含 `PerMonitorV2` / `SegmentHeap` / `Microsoft.Windows.Common-Controls` 明文，来自 `gpui-fast-windows` |
+| 图标是否仍在 exe 内 | 是：`assets/icons/icon.ico` 的 7 个图像块（16/24/32/48/64/128/256）**7/7** 逐字节出现在 exe 中 |
+
+**为什么现在才炸**：`cargo check` 不链接。0.13.0 → 1.1.0 的验证只做到 `--all-targets` 的 check，
+链接期缺陷因此被推迟到合并后才暴露；本次已在 worktree 补上真链接验证（见 §8 末两行）。
+
+`assets/windows/app.manifest` 保留不删：`crates/mock/examples/mock_preview.rs:14` 的
+`/MANIFESTINPUT` 示例路径仍指向它；其内容与 `gpui-fast-windows/resources/gpui.manifest.xml`
+**逐字相同**，将来若改回"宿主提供清单"（在 `gpui-fast` feature 上转发
+`windows-manifest-provided-by-host`）可直接接回。
+
+## 11. 相关文档
 
 - `gpui-kit-0.13.0-upgrade-report.md`（上一代，§4.1 是补丁台账的权威清单）
 - `gpui-kit-1.0.0-upgrade-rehearsal.md`（1.0.0 预演，未合入）

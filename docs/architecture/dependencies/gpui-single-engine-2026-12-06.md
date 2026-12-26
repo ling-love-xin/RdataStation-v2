@@ -39,8 +39,24 @@ accesskit 0.25.2 ← accesskit_consumer 0.39.2 ← accesskit_windows 0.35.2
 | 文件 | 改动 |
 |---|---|
 | `Cargo.toml` | `gpui-kit` 增加 `default-features = false`，显式补回 `component` / `assets` / `x11` / `web-threads`（保留原有 `gpui-fast` 与四个 tree-sitter feature） |
-| `crates/app/build.rs` | 新增 `set_manifest_file(assets/windows/app.manifest)`；注释改写为单引擎口径 |
+| `crates/app/build.rs` | ~~新增 `set_manifest_file(assets/windows/app.manifest)`~~ **已于 2026-12-26 撤回（见下方勘误）**；注释改写为单引擎口径 |
 | `assets/windows/app.manifest` | 新增。内容逐字取自 `gpui-pre 0.3.15` 的 `resources/windows/gpui.manifest.xml` |
+
+### 勘误（2026-12-26，gpui-kit 1.1.0）
+
+本节下面"清单必须由宿主提供"的结论**在当前 vendor 下不成立**，`build.rs` 的
+`set_manifest_file` 已撤回，宿主只嵌 icon。实测：
+
+- `vendor/gpui-kit-1.1.0/crates/kit/Cargo.toml` 里只有 `gpui-pre` feature 转发
+  `gpui-fast-platform?/windows-manifest-provided-by-host`，**`gpui-fast` feature 不转发**；
+  上游根 manifest 注释（`vendor/gpui-kit-1.1.0/Cargo.toml:40-42`）也明写"只靠 Fast 的应用应由 Fast 自己嵌清单"。
+- 于是 `gpui-fast-windows 0.1.24` 在 `windows-manifest` 下自嵌 `MANIFEST/1`，与宿主那份同名同 id
+  → 链接期 `CVTRES: fatal error CVT1100` + `LINK: fatal error LNK1123`（`cargo build` 与
+  `cargo test --no-run` 全炸）。
+- 处置与真链接验证证据见
+  [`gpui-kit-1.1.0-upgrade-report.md`](gpui-kit-1.1.0-upgrade-report.md) §10。
+
+下面这段留作 2026-12-06 当时的事实记录。
 
 清单必须由宿主提供的原因：`gpui-kit` 的 `gpui-fast` feature 给 `gpui-fast` 开的是
 `windows-manifest-provided-by-host`，`gpui-fast` 因此不自嵌清单；原先清单由

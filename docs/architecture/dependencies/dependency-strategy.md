@@ -106,7 +106,7 @@ duckdb = { workspace = true, features = ["extra"] }      # 需要额外 feature 
   - 家族同版本 0.9.0（`gpui-kit` / `gpui-base` / `gpui-component` / `gpui-kit-assets`）；`gpui-pre` 0.3.10 → **`=0.3.11`**、`gpui-fast` 0.1.12 → 0.1.13
   - `gpui-base` / `gpui-component` 整目录换 0.9.0 发布包源码后**私有 patch 逐条重打**（11 个文件）；上游 0.9.0 仍无 `add_cursor_above_line` / `add_cursor_below_line` / `collapse_cursors` / `select_columnar_block`，这 4 个符号不能指望上游
   - `git apply` 在本机不可用（发布包行尾与 patch 上下文行不匹配，13 个 hunk 全 reject），改为锚点字符串替换（每条先断言出现次数），全过程见 `docs/architecture/ui/gpui-kit-0.9.0-upgrade-report.md` §3
-  - `gpui-fast` 是**换渲染内核**：`gpui-fast*` 与 `gpui-pre*` 两套核心同编（构建时间/磁盘各多一份，二进制不双份）；`gpui-fast` 走 `windows-manifest-provided-by-host`（自己不自嵌清单），但依赖图里 `gpui-pre` 的默认 feature `windows-manifest` 已经嵌了一份 ID=1 清单（内容含 PerMonitorV2 / SegmentHeap / comctl32 v6 / asInvoker），应用侧再嵌会 `CVT1100` 资源重复 → `LNK1123`；因此 `crates/app/build.rs` 保持只嵌 icon，并注释说明何时才需要自嵌
+  - `gpui-fast` 是**换渲染内核**：`gpui-fast*` 与 `gpui-pre*` 两套核心同编（构建时间/磁盘各多一份，二进制不双份）；`gpui-fast` 走 `windows-manifest-provided-by-host`（自己不自嵌清单），但依赖图里 `gpui-pre` 的默认 feature `windows-manifest` 已经嵌了一份 ID=1 清单（内容含 PerMonitorV2 / SegmentHeap / comctl32 v6 / asInvoker），应用侧再嵌会 `CVT1100` 资源重复 → `LNK1123`；因此 `crates/app/build.rs` 保持只嵌 icon，并注释说明何时才需要自嵌（**1.1.0 复核，2026-12-26**：`gpui-kit` 的 `gpui-fast` feature **不**转发 `windows-manifest-provided-by-host`，`gpui-fast-windows` 回归自嵌清单，2026-12-06 补的 `set_manifest_file` 已撤回，结论不变——宿主只嵌 icon；证据见 [`gpui-kit-1.1.0-upgrade-report.md`](gpui-kit-1.1.0-upgrade-report.md) §10）
   - 验证：`cargo check` 三级 + 开 `gpui-fast` 后再全量 check 均 0 error 0 warning，**项目侧零代码改动**（断裂面全被 vendor patch 吸收）；运行时（IME 组字 / 多光标 / 折叠 / 拖拽 / a11y / 滚动性能）未验
 
 - **patch 级批次**（2026-11-08，分支 `chore/deps-patch-batch-2026-11`）：一次性升 12 个补丁版本，**项目侧零代码改动**
