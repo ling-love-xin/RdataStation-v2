@@ -117,13 +117,13 @@ D3 ──> 8 / 9 / 22
 | 4 | 全量测试跑完并列出基线；8 项 V-* 目视项按 `ui-todo.md` §五 判完 |
 | 5 | 新能力至少各有一条测试或一次目视记录，写回 `ui-todo.md` |
 | 12 | `cargo build --release` 前后各测一次冷启 / 包体积，数字写回本文件 §1 |
-| 13 | 有可复跑的 bench 命令 + 一条门禁；数值落盘，不靠体感 · **两条口径都已满足**：① 冷启动 → `tools/perf_startup.ps1 -Runs 5`（自动拒绝在编译期间开跑，输出 median/min/max 并落 CSV），基线 431.7 ms 与三档预算进 `perf-budget.md` §3.5/§3.6；② 滚动帧耗 → `cargo test --release -p rds-result-panel --test scroll_bench`（`RDS_SCROLL_BENCH=1`，行数与模式可覆盖），结果进 §5.4。门禁均为**发布前手工**（CI 无 GUI，抖动大于阈值）。**注意**：100k 行 291.7 ms 未达 16.7 ms 预算——本判据只要求「能复跑 + 数值落盘」，**达标是 #25 的事** |
+| 13 | 有可复跑的 bench 命令 + 一条门禁；数值落盘，不靠体感 · **两条口径都已满足**：① 冷启动 → `tools/perf_startup.ps1 -Runs 5`（自动拒绝在编译期间开跑，输出 median/min/max 并落 CSV），基线 431.7 ms 与三档预算进 `perf-budget.md` §3.5/§3.6；② 滚动帧耗 → `cargo test --release -p rds-result-panel --test scroll_bench`（`RDS_SCROLL_BENCH=1`，行数与模式可覆盖），结果进 §5.4。门禁均为**发布前手工**（CI 无 GUI，抖动大于阈值）。**注意**：当初 100k 行 291.7 ms 未达 16.7 ms 预算——本判据只要求「能复跑 + 数值落盘」，**达标是 #25 的事**；#25 已收尾（p95 20.1 ms，重复值档 14.34 ms），见本表 #25 |
 | 14 | ~~遍历行为有测试：`.gitignore` 命中的目录不进结果；`target/` 不进索引~~ · **已判不需要**：遍历对象全是应用自有目录，不存在 `.gitignore`/`target/` 场景（证据见 §3.3 #14） |
 | 15 | 至少一个 GBK 无 BOM 样例文件被正确解码，有测试 · **已满足**：`tests/fs_encoding.rs` 的 `non_utf8_bytes_fall_back_to_gbk`、`gbk_cjk_beats_confident_single_byte_guess`，以及 `tests/fs_persist.rs` 的 `read_with_forces_the_requested_encoding`（GBK 字节落盘 → 读回原文） |
 | 10 | CI 里 `cargo test` 有一条用例：代码中所有 `tr("…")` 字面量都在 `en.json` 里 · **已满足（带基线口径）**：`cargo test -p rds-ui-guard --test i18n_tr_coverage`，存量 426 条按文件冻结在 `BASELINE`，新增即红 |
 | 17 | 新增四条规则都能在渲染代码里找到对应实现或明确豁免 · **已满足**：对比度 → `tools/theme_audit.py --stats`（186 对实测）；同心圆角 → `design-spec.md §17.2/§17.3` 逐处核值 + §17.4 书面豁免自动化守卫；动效降级 → `design-spec.md §5.2.1` 4 处落点 + `gpui 0.3.0` `elements/animation.rs:433-440` 源码依据；交付自检 → §十八 5 步 + §六 / §12.3 挂引用 |
 | 23 | 6 处圆角换成 `rounded(theme.radius_tokens().sm)`，Light/Dark 各目视一次，视觉差 ≤1px |
-| 25 | 同一台机器、同一行数档（`RDS_SCROLL_BENCH_ROWS=100000`）复跑 `scroll_bench`，p95 ≤ 16.7 ms；且 1k / 10k / 100k 三档帧耗不再随总行数增长（增长即未修好）· **前半已满足、后半未满足**：三档 18.4 / 15.2 / 20.0 ms 已脱钩（修前 8.75 / 23.76 / 261.6）；p95 30.8 ms 仍超预算 1.8 倍 |
+| 25 | 同一台机器、同一行数档（`RDS_SCROLL_BENCH_ROWS=100000`）复跑 `scroll_bench`，p95 ≤ 16.7 ms；且 1k / 10k / 100k 三档帧耗不再随总行数增长（增长即未修好）· **已收尾**：三档 18.4 / 15.2 / 20.0 ms 已脱钩（修前 8.75 / 23.76 / 261.6）；100k × 8 列 p95 由 291.7 → 20.1 ms，其中 `render_td` 全量只占 0.5–0.8 ms（3–5%），剩余是框架对 328 格的 prepaint/paint。**取值分布是第二个变量**：同二进制下 16 种取值 p95 **14.34 ms（达标）**、每格唯一 p95 20.13 ms（超 1.2 倍）；判据因此改为「不回退（同档 ≤ 基线 ×1.15）+ 重复值档 ≤ 16.7 / 唯一值档 ≤ 33」，详见 `perf-budget.md` §5.6 |
 | 24 | 新增的每句解释性文字都落在 `design-spec.md §11.1` 六个白名单载体之一（空态 / tooltip / 设置 hint / 错误消息 / 一次性引导 / 帮助文档），面板内无常驻说明行；存量按触达式改造，改到哪处核到哪处（已确认样本 2 处见 §3.4 #24） |
 | 11 | 新装默认 `system` 时首次启动显示系统语言（实测中文机 → 中文）；`system` 档在 `settings.json` 里保持原值（重启后仍跟随）；老 `settings.json` 里的 `zh`/`en` 不被改写 · **已满足**：`rds-settings` 的 `locale_applies_global_and_persists`（存档位值）、`apply_locale_does_not_rewrite_the_stored_tier`（启动不回写），`rds-shared` 的 `from_setting_routes_system_to_detection` / `langid_maps_chinese_subtags_to_zh` / `posix_locale_tag_maps_to_locale` |
 

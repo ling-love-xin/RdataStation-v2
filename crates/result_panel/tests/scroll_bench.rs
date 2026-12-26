@@ -59,16 +59,31 @@ const FRAMES: usize = 60;
 /// 每帧滚多少行：40 行 ≈ 两屏——比真实滚轮快，压的是"每帧都要重排一大段"的最坏路径。
 const STEP: usize = 40;
 
+/// 读一个 usize 型环境变量开关（未设 / 非法 → `None`）。
+fn env_usize(name: &str) -> Option<usize> {
+    std::env::var(name).ok().and_then(|v| v.parse().ok())
+}
+
 fn grid_with_rows(rows: usize, cols: usize) -> ResultGridDelegate {
+    // 唯一值口径（默认）：每行每列文本都不同 → gpui 的文本整形缓存全 miss，是**悲观**边界。
+    // `RDS_SCROLL_BENCH_DUP=<n>` 只保留 n 种取值 → 模拟真实表里重复度高的数据，用来量
+    // 「整形缓存命中」能省多少（见 `perf-budget.md` §5.6）。
+    let dup = env_usize("RDS_SCROLL_BENCH_DUP");
     let columns: Vec<String> = (0..cols).map(|c| format!("col_{c}")).collect();
-    // 单元格文本长度贴近真实：数字 / 日期 / 短文本混合，不是单字符占位
+    // 单元格文本长度贴近真实：数字 / 日期 / 短文本混合，不是单字符占位。
+    // 全部补齐到定长：这样 `RDS_SCROLL_BENCH_DUP` 的前后对照只差"值是否重复"，
+    // 不掺"文本变短"这个混淆项（文本长度直接决定整形成本）。
     let body: Vec<Vec<String>> = (0..rows)
         .map(|r| {
+            let v = match dup {
+                Some(n) if n > 0 => r % n,
+                _ => r,
+            };
             (0..cols)
                 .map(|c| match c % 4 {
-                    0 => format!("{r}"),
-                    1 => format!("2026-12-{:02} 09:{:02}:{:02}", r % 28 + 1, r % 60, c),
-                    2 => format!("row-{r}-{c}"),
+                    0 => format!("{v:05}"),
+                    1 => format!("2026-12-{:02} 09:{:02}:{:02}", v % 28 + 1, v % 60, c),
+                    2 => format!("row-{v:05}-{c}"),
                     _ => "NULL".to_string(),
                 })
                 .collect()
@@ -240,15 +255,21 @@ fn scrolling_100k_rows_keeps_the_frame_budget(cx: &mut gpui_kit::TestAppContext)
         );
     }
 
-    let p50 = percentile(&samples, 50);    let p95 = percentile(&samples, 95);
+    let p50 = percentile(&samples, 50);
+    let p95 = percentile(&samples, 95);
     let max = samples.iter().cloned().fold(f64::MIN, f64::max);
     let min = samples.iter().cloned().fold(f64::MAX, f64::min);
     let mean = samples.iter().sum::<f64>() / samples.len() as f64;
 
+    let dup = env_usize("RDS_SCROLL_BENCH_DUP");
     eprintln!(
-        "[scroll-bench] mode={mode} rows={rows} cols={cols} frames={FRAMES} step={STEP} \
+        "[scroll-bench] mode={mode} rows={rows} cols={cols} dup={} frames={FRAMES} step={STEP} \
          viewport=1200x{view_height} build={build_ms:.1}ms  \
-         p50={p50:.2}ms p95={p95:.2}ms max={max:.2}ms min={min:.2}ms mean={mean:.2}ms"
+         p50={p50:.2}ms p95={p95:.2}ms max={max:.2}ms min={min:.2}ms mean={mean:.2}ms",
+        match dup {
+            Some(n) => n.to_string(),
+            None => "off".to_string(),
+        }
     );
     eprintln!(
         "[scroll-bench] 判据：p95 ≤ 16.7 ms（60 fps）。这是基准不是门禁——回退要在发布说明里写原因。"
