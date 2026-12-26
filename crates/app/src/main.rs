@@ -15,6 +15,7 @@
 //! （安装目录），`RDS_HOME` 可覆盖；日志见 `docs/architecture/runtime/logging.md`。
 
 use std::collections::HashSet;
+use std::sync::OnceLock;
 
 use analytics_resource::commands::{
     CheckoutSelected, ClearSearch, DeleteSelected, FocusSearch, OpenSelected, RenameSelected,
@@ -47,7 +48,49 @@ const APP_IDENTIFIER: &str = "com.rdatastation.rds";
 /// 系统通知里显示的应用名
 const APP_NAME: &str = "RdataStation";
 
+// ---------------------------------------------------------------------------
+// 冷启动埋点（性能基线 P2 #13 第一刀）
+//
+// 口径：**进程起始 → 主窗口首帧渲染完成**。gpui 没有启动计时能力
+// （`FrameTimingCollector` 只测 `Window::draw` 的单帧成本，不含进程启动与装配），
+// 所以这一处只能自建，但它只是埋点，不是第二套实现。
+//
+// 只读不算：`RDS_PERF_TRACE=1` 才打，正常启动零开销（一次 `OnceLock` 读）。
+// 用法与基线数值见 `docs/architecture/release/perf-budget.md`。
+// ---------------------------------------------------------------------------
+
+/// 进程起始时刻：`main` 的第一条语句写入，之后只读。
+static PERF_START: OnceLock<std::time::Instant> = OnceLock::new();
+
+/// `RDS_PERF_TRACE` 开关（`1` / `true` 开，其余关）。
+fn perf_trace_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("RDS_PERF_TRACE")
+            .map(|v| {
+                let v = v.trim().to_ascii_lowercase();
+                v == "1" || v == "true" || v == "yes"
+            })
+            .unwrap_or(false)
+    })
+}
+
+/// 打一条埋点：`[perf] <key>=<毫秒>`。从 [`PERF_START`] 起算。
+fn perf_mark(key: &str) {
+    if !perf_trace_enabled() {
+        return;
+    }
+    if let Some(start) = PERF_START.get() {
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        // eprintln 而不是 tracing：埋点必须出现在 stdout 重定向里，
+        // 且不能依赖日志级别 / 日志库就绪（启动早期的点就在它之前）。
+        eprintln!("[perf] {key}={ms:.1}");
+    }
+}
+
 fn main() {
+    // 第一行：任何初始化之前取起点（埋点基准，不参与业务）。
+    let _ = PERF_START.set(std::time::Instant::now());
     // 0. Windows 控制台输出代码页切到 UTF-8（cp65001）：tracing stderr / eprintln! 的
     //    中文日志不再按系统 ANSI（cp936）渲染成乱码（文件与库层本就是 UTF-8，不受影响）。
     //    仅影响交互式控制台显示；重定向到文件 / 管道时 Rust 直接写 UTF-8 字节，无副作用。
@@ -596,6 +639,12 @@ fn open_main_window(cx: &mut App) {
         window.set_rem_size(px(SettingsService::font_size(cx)));
         // 窗口材质（Mica / Mica Alt）：必须在建窗回调里设，建完再设会先出一帧不透明底。
         SettingsService::apply_window_material(window, cx);
+        // 性能埋点：本窗首帧渲染完成的那一刻（`on_next_frame` 的语义正是
+        // "当前帧渲染之后"）。挂在建窗回调里 = 注册在首帧上。
+        // 用 `window.on_next_frame`（gpui 0.3.0 `window.rs:3369`），不自建帧循环。
+        if perf_trace_enabled() {
+            window.on_next_frame(|_, _| perf_mark("startup_first_frame_ms"));
+        }
         // 跟随系统外观：`system` 模式下系统明暗变化即时跟随。
         // 订阅由下方 spawn 任务保活（Subscription drop 即取消）；回调只
         // 在 `system` 时生效，显式模式不受系统外观影响。
@@ -642,6 +691,9 @@ fn open_main_window(cx: &mut App) {
             eprintln!("[app] 打开主窗口失败: {err}");
             std::process::exit(1);
         }
+        // 窗口句柄就绪（首帧尚未绘制）：与 `startup_first_frame_ms` 配对看，
+        // 差值即"装配已完成、等第一帧"的那段。
+        perf_mark("startup_window_opened_ms");
     })
     .detach();
 }
