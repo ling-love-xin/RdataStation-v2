@@ -210,10 +210,6 @@ impl MockPanel {
             if let Some(reason) = name_error {
                 body = body.child(error_line(theme, reason));
             }
-            body = body.child(card_note(
-                theme,
-                tr("场景名同时是落库时的 schema 名：不能为空、不能与别的场景重名。注释只存在项目库里——DuckDB 不支持给 schema 加注释，落库时不写。"),
-            ));
 
             // 本场景的表：一行一张 + 移出（只摘引用，表还在工作集里）
             let mut member_block = div().v_flex().gap_1();

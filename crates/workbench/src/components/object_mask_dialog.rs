@@ -148,6 +148,9 @@ pub fn open_object_mask_dialog(
                     Switch::new("object-mask-use-regex")
                         .checked(*use_regex.borrow())
                         .label(tr("按正则匹配"))
+                        .tooltip(tr(
+                            "关 = 每行一条 glob（* / ?）；开 = 每行一条正则（(?i) 大小写不敏感）。两种模式都只作用于对象名（表 / 视图 / 例程 / 序列 / 触发器），不影响库 / schema 层级。",
+                        ))
                         .on_click({
                             let use_regex = use_regex.clone();
                             let include_input = include_input.clone();
@@ -169,12 +172,6 @@ pub fn open_object_mask_dialog(
                             }
                         }),
                 ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.colors.muted_foreground)
-                    .child(tr("规则只作用于对象名（表 / 视图 / 例程 / 序列 / 触发器），不影响库 / schema 层级。")),
             );
         dialog
             .title(title.clone())
