@@ -251,11 +251,20 @@ impl Node {
         !self.children.is_empty()
     }
 
-    /// 行首是否保留展开槽。
+    /// 行首是否显示展开箭头。
     ///
-    /// 空 schema / 未挂载源此刻没有子行，但仍是逻辑容器；不能因为快照为空就把它降成叶子，
-    /// 否则用户既看不到箭头，也看不到“未挂载 / 暂无对象”的展开说明。
+    /// 已挂载的 catalog / schema / 文件源即使暂时没有子行，也仍是可展开容器（展开后显示空态）；
+    /// 但未挂载的源 / 文件源根与导航栏里未连接的连接根一致，不提供对象树展开，避免伪造子层。
+    /// 挂载失败原因由行副标题、状态色、tooltip 和右键操作承担。
     pub fn expandable(&self) -> bool {
+        if matches!(
+            self.kind,
+            NodeKind::Source | NodeKind::Catalog | NodeKind::FileSource
+        ) && !self.mounted
+        {
+            return false;
+        }
+
         !self.children.is_empty()
             || matches!(
                 self.kind,
@@ -2013,6 +2022,7 @@ mod tests {
             never_node.error.is_none(),
             "只是没挂 / 待重新挂载不算失败，图标走未挂载态"
         );
+        assert!(!never_node.expandable(), "未挂载文件源不展开空对象树");
         // 清点失败也不许说成"源没了"：原因原样带出来
         let mut broken = sample();
         broken.file_source_error = Some("另一个程序正在使用此文件".to_string());
@@ -2043,6 +2053,10 @@ mod tests {
                 .is_some_and(|error| error.contains("另一个程序正在使用此文件")),
             "清点失败要成为文件源节点的第三态错误：{:?}",
             unreadable_node.error
+        );
+        assert!(
+            !unreadable_node.expandable(),
+            "失败且未挂载时不展开，原因留在行上"
         );
         assert_eq!(file_source_schema("filesrc:src_sales"), Some("src_sales"));
         assert_eq!(file_source_schema("conn:C_1"), None);
@@ -2788,6 +2802,10 @@ mod tests {
         let node = super::assemble_node(row, &c);
         assert_eq!(node.error.as_deref(), Some("扩展未安装"));
         assert!(node.children.is_empty(), "未挂载不给展开");
+        assert!(
+            !node.expandable(),
+            "未挂载源与未连接连接根一致，不显示展开箭头"
+        );
     }
 
     /// 同一个别名被两条文档会话各挂一次 → 面板仍只有**一行**（行身份是别名，不是会话）。

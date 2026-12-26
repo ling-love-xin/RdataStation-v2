@@ -350,6 +350,8 @@ impl DataObjectsTab {
             .size(rems(ui::ICON_SIZE_SM))
             .flex_none()
             .text_color(icon_color);
+        // 未挂载根不再展开错误区；失败原话挂在行 tooltip 上，右键菜单仍提供挂载 / 编辑。
+        let error_tooltip = node.error.clone().filter(|text| !text.trim().is_empty());
 
         let key = node.key.clone();
         let name = node.name.clone();
@@ -448,6 +450,9 @@ impl DataObjectsTab {
                     cx.notify();
                 });
             });
+        if let Some(tip) = error_tooltip {
+            row = row.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
+        }
 
         // 行内不再挂身份小标（2026-12-26 用户口径）：身份靠图标、名字、注释位与右侧
         // 统计/类型表达；归属细节进右键属性窗。
