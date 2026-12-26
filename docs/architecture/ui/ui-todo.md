@@ -45,6 +45,9 @@
 > 断言读不到真实画面（详见该报告 §7 / §9）。
 >
 > 跑法：`target\debug\rds-app.exe` 起应用，**重点走编辑器模块**（书签 / 折叠）与四个对话框位。
+> 编辑器这几项要**两档各走一遍**：设置 → 编辑器 →「书签列」开 / 关（默认关）。关档是 VS Code
+> `editor.glyphMargin=false` 的对齐形态，书签只留条带与管理器；开档（恒 18px，两态不抖）才有
+> 字形、悬停气泡与跳转钉说明。
 > 全部通过 → 本节整表删除（同时删掉报告 §12.9 里对应的"未做"说明），不留悬空条目；
 > 任一项不过 → 把现象记到表里的「结果」列，再按归属分派（gpui-fast 观察层 / 内核移植 / 业务侧）。
 
@@ -55,9 +58,9 @@
 | ⬜ | V-3 | 导航树虚拟列表行真的画出 | 数据导航树滚动/展开：对象行逐行可见，不出现"有高度但空白"的条带 | `nav_view::tests::nav_tree_rows_are_laid_out_by_the_virtual_list` |
 | ⬜ | V-4 | 列类型不匹配警示行可见 | 打开列编辑对话框并造出类型冲突：警示行出现且文案可读（不是高度占了但没字） | `rds-analytics-resource` 的 `column_dialog_shows_type_mismatch_warning` |
 | ⬜ | V-5 | 标题栏折叠后正文可还原 | 连接对话框点标题行折叠 → 正文收起；再点一次 → 正文完整回来 | `header_interaction::clicking_the_title_row_collapses_and_restores` |
-| ⬜ | V-6 | 书签图标在行号栏最左侧 | 有书签的行：书签图标贴在 gutter 最左，行号整体右移一列；无书签的编辑器行号栏宽度不变、不吞行号点击 | `element.rs` 的 `GutterMarkerLayout.column_width`、`marker_column_x = origin_x` |
-| ⬜ | V-7 | 有说明的折叠行：箭头常显 + 下方一道横线 | 带说明的折叠行箭头**常显**（不受 hover 影响），箭头下方 9×1.5 的横线可见；无说明的可折叠行仍只在 hover / 当前行 / 已折叠时显箭头 | `GUTTER_FOLD_NOTE_UNDERLINE_WIDTH 9` / `HEIGHT 1.5`、`FoldIconLayout.fold_note_rows` |
-| ⬜ | V-8 | 书签悬停说明气泡 | 指针停在有说明的书签行 → 该行下方、书签列右侧浮出淡色气泡（长文本截断带 `…`）；设置里关掉 `editor.bookmark_hover_note` 后气泡不再出现 | `bookmark_hover_note_setting_off_strips_note`（自动化已绿，视觉未验） |
+| ⬜ | V-6 | 书签图标在行号栏最左侧 | **两档都要走**（设置 → 编辑器 → 书签列）。**开档**：有书签的行图标贴 gutter 最左、行号整体右移一列。**关档（默认）**：列宽恒为 0，行号区不随书签增减移动（加/删书签时文本区不得横向跳），书签只剩行级 accent 条带（`set_bookmarks` 3px）与书签管理器，行号点击不被吞 | `element.rs` 的 `GutterMarkerLayout.column_width`、`marker_column_x = origin_x`；两态语义见 `editor-backlog.md` §15.7 |
+| ⬜ | V-7 | 有说明的折叠行：箭头常显 + 下方一道横线 | 带说明的折叠行箭头**常显**（不受 hover 影响），箭头下方 9×1.5 的横线可见；无说明的可折叠行仍只在 hover / 当前行 / 已折叠时显箭头。**关档下横线也要在**：它画在折叠列、不占书签列宽度（`4632a08f` 把它的收集提到早退之前） | `GUTTER_FOLD_NOTE_UNDERLINE_WIDTH 9` / `HEIGHT 1.5`、`FoldIconLayout.fold_note_rows`、`GutterMarkerLayout.fold_notes` |
+| ⬜ | V-8 | 书签悬停说明气泡 | **开档**下指针停在有说明的书签行 → 该行下方、书签列右侧浮出淡色气泡（长文本截断带 `…`）；设置里关掉 `editor.bookmark_hover_note` 后气泡不再出现。**关档下没有气泡**：气泡的 note 取自 `layout.markers`，而零宽列早退时不登记 markers；书签管理器「跳转」钉住的说明（`set_gutter_note_pin`）同理只在开档可见 | `bookmark_hover_note_setting_off_strips_note`（自动化已绿，视觉未验）、`bookmark_navigation_pins_the_note_of_the_target_line` |
 
 **已由自动化覆盖、不需要肉眼重复的部分**：书签投影 / 单击切换 / Shift 弹说明三条用例已绿
 （`bookmarks_project_into_gutter_markers`、`gutter_click_toggles_bookmark_and_shift_opens_note`、
@@ -77,7 +80,7 @@
 | 状态 | 编号 | 检查项 | 通过判据 | 关联证据 |
 |---|---|---|---|---|
 | ⬜ | W-1 | 导航树面板拖窄后能否横滚 | 面板拖到 ~320px：右对齐列是否还能横向滚动看到；若无横向滚动条出现，记下"接受新语义" | §11.6-4、`nav_view::tests::tree_vertical_wheel_does_not_drift_the_horizontal_shell`（`#[ignore]`） |
-| ⬜ | W-2 | gutter 书签图标与折叠箭头重叠时的 z 序 | 同一行既有书签又有折叠箭头：两者都不被遮，点击热区不互抢 | `element.rs::paint_gutter_markers`（在 `paint_fold_icons` 之后） |
-| ⬜ | W-3 | 折叠行占位符与书签列的行高对齐 | 折叠行占位符（`FoldPlaceholderRenderer`）与书签列同时出现时，行高一致、不出现 1px 错位 | 上游 0.10.0 新增折叠占位渲染 |
+| ⬜ | W-2 | gutter 书签图标与折叠箭头重叠时的 z 序 | **开档**下同一行既有书签又有折叠箭头：两者都不被遮，点击热区不互抢（书签列在 `paint_fold_icons` 之后绘制） | `element.rs::paint_gutter_markers` |
+| ⬜ | W-3 | 折叠行占位符与书签列的行高对齐 | **开档**下折叠行占位符（`FoldPlaceholderRenderer`）与书签列同时出现时，行高一致、不出现 1px 错位；关档下退化为验「占位符与行号列对齐」 | 上游 0.10.0 新增折叠占位渲染 |
 | ⬜ | W-4 | `list.highlight.foreground` 未配值的观感 | 列表高亮行前景色走上游默认色，RDS Light/Dark 下都读得清、不与选中底色打架 | `python tools/theme_audit.py` 报「已定义 140 / 141」；§11.6-2 |
 | ⬜ | W-5 | 0.10.0 后编辑器光标 / 选区无回归 | 中文输入法组字、双击/三击选词、列块选择（我们私有 patch 的 `select_columnar_block`）表现与 0.9.0 一致 | §11.7、`vendor/gpui-base` patch 三方合并结果 |

@@ -338,6 +338,10 @@ impl EditorView {
     /// 书签管理器双击与 `F8` / `Shift+F8` 共用这一条。钉住（内核 `set_gutter_note_pin`）
     /// 解决的是"跳过去之后不知道为什么这行被标了书签"：指针一动不动也能看见说明，
     /// 一移开就交还给 hover 说明。
+    /// 跳到某行（**0 起**）并钉住它那条说明：指针一动 pin 即失效，属「刚跳过来」的一次性提示。
+    /// **只有书签列开着（`editor.bookmark_column` = 开）才看得见**——气泡的 note 取自
+    /// `GutterMarkerLayout.markers`，零宽列早退时内核不登记 markers；关档下这一步仍是空操作，
+    /// 不会报错，也不会留下悬空状态。
     pub(crate) fn jump_to_bookmark(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
         let has_note = self.panel().state().bookmark_note(line).is_some();
         self.reveal(line, 0, window, cx);
