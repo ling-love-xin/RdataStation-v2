@@ -273,7 +273,13 @@ impl PluginInstaller {
         Ok(dest)
     }
 
-    /// 解压 TAR.GZ 包（flate2 + tar 0.4；`Archive::unpack` 自带路径穿越防护）
+    /// 解压 TAR.GZ 包（flate2 + tar 0.4）。
+    ///
+    /// **不用** `Archive::unpack`：它只拦「*经*符号链接往解压目录外写」（tar-rs 的
+    /// `validate_inside_dst`），链接条目本身照建、且可以指向解压目录之外；随后的
+    /// `copy_dir` 用 `std::fs::copy` 复制时会**跟随**链接读，等于把宿主文件内容搬进
+    /// 插件目录（`plugin-security-model-v1.md` G1）。所以这里逐条目解压，只接受普通
+    /// 文件与目录，链接 / 设备 / FIFO 条目直接拒整包。
     fn extract_tar_gz(&self, tar_path: &Path) -> Result<PathBuf, CoreError> {
         let file = std::fs::File::open(tar_path).map_err(|e| {
             CoreError::common(CommonError::general(format!(
@@ -286,14 +292,58 @@ impl PluginInstaller {
 
         let dest = self.temp_extract_dir(tar_path)?;
 
-        // tar 0.4 的 unpack 默认拒绝 `..` / 绝对路径 / 链接逃逸
-        archive.unpack(&dest).map_err(|e| {
+        let entries = archive.entries().map_err(|e| {
             let _ = std::fs::remove_dir_all(&dest);
             CoreError::common(CommonError::general(format!(
-                "Failed to extract tar.gz: {}",
+                "Failed to read tar.gz entries: {}",
                 e
             )))
         })?;
+
+        for entry in entries {
+            let mut entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    let _ = std::fs::remove_dir_all(&dest);
+                    return Err(CoreError::common(CommonError::general(format!(
+                        "Failed to read tar entry: {}",
+                        e
+                    ))));
+                }
+            };
+
+            let kind = entry.header().entry_type();
+            if !(kind.is_file() || kind.is_dir()) {
+                let name = entry
+                    .path()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|_| "<条目路径不可读>".to_string());
+                let _ = std::fs::remove_dir_all(&dest);
+                return Err(CoreError::common(CommonError::general(format!(
+                    "压缩包内含不安全的条目（{kind:?}）：{name}。插件包只允许普通文件与目录，\
+                     符号链接 / 硬链接 / 设备 / FIFO 一律拒绝"
+                ))));
+            }
+
+            // `unpack_in` 自身仍做一次 `validate_inside_dst`（拦 `..` 与经链接外写）；
+            // 它返回 `false` 表示「父路径是链接、条目被跳过」——同样按不安全处理。
+            match entry.unpack_in(&dest) {
+                Ok(true) => {}
+                Ok(false) => {
+                    let _ = std::fs::remove_dir_all(&dest);
+                    return Err(CoreError::common(CommonError::general(
+                        "压缩包条目落在符号链接目录下，已拒绝".to_string(),
+                    )));
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_dir_all(&dest);
+                    return Err(CoreError::common(CommonError::general(format!(
+                        "Failed to extract tar.gz: {}",
+                        e
+                    ))));
+                }
+            }
+        }
 
         Ok(dest)
     }
@@ -459,6 +509,18 @@ impl PluginInstaller {
         for entry in std::fs::read_dir(source)? {
             let entry = entry?;
             let file_type = entry.file_type()?;
+            // 符号链接一律拒绝：`std::fs::copy` 会跟随链接读，等于把链接目标的内容
+            // 复制进插件目录（`plugin-security-model-v1.md` G1 / H3）。`file_type()`
+            // 是不跟随链接的（等价 `symlink_metadata`），拿到的就是链接自身。
+            if file_type.is_symlink() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "插件目录内含符号链接，已拒绝：{}",
+                        entry.path().display()
+                    ),
+                ));
+            }
             let name = entry.file_name();
             let Some(name) = name.to_str() else {
                 // 非 UTF-8 文件名不在白名单的判断范围内：照原样复制，不猜。
@@ -820,6 +882,120 @@ executable = "target/agent"
         assert!(!install.join(".git").exists());
         assert!(!install.join("node_modules").exists());
         assert!(!install.join(".DS_Store").exists());
+    }
+
+    /// 造一个 tar.gz：`files` 是普通文件，`links` 是 (条目名, 链接目标, 类型)。
+    ///
+    /// 只写条目头，不需要在磁盘上真的建链接——这样 Windows 上也能跑，
+    /// 而解压侧看到的仍是真实的 Symlink / Link 条目。
+    fn build_tar_gz(
+        path: &Path,
+        files: &[(&str, &str)],
+        links: &[(&str, &str, tar::EntryType)],
+    ) {
+        let file = std::fs::File::create(path).unwrap();
+        let gz = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+        let mut builder = tar::Builder::new(gz);
+
+        for (name, body) in files {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(body.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, name, body.as_bytes())
+                .unwrap();
+        }
+
+        for (name, target, kind) in links {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(*kind);
+            header.set_size(0);
+            header.set_mode(0o777);
+            header.set_link_name(target).unwrap();
+            header.set_cksum();
+            builder
+                .append_data(&mut header, name, std::io::empty())
+                .unwrap();
+        }
+
+        builder.into_inner().unwrap().finish().unwrap();
+    }
+
+    /// 符号链接条目必须拒整包：tar-rs 的 `unpack` 会照建链接（可以指向解压目录外），
+    /// 而 `copy_dir` 的 `fs::copy` 会跟随链接读，把宿主文件内容搬进插件目录
+    /// （`plugin-security-model-v1.md` G1 / H2）。
+    #[test]
+    fn tar_symlink_entry_is_rejected() {
+        let dir = TempDir::new("tar-symlink");
+        let pkg = dir.path().join("evil.tar.gz");
+        build_tar_gz(
+            &pkg,
+            &[("plugin.toml", MANIFEST)],
+            &[("evil", "/etc/passwd", tar::EntryType::Symlink)],
+        );
+
+        let installer = PluginInstaller::new(dir.path().join("install"));
+        let err = installer.extract_tar_gz(&pkg).unwrap_err();
+        let text = format!("{err}");
+        assert!(
+            text.contains("符号链接") && text.contains("evil"),
+            "应拒绝链接条目并报出条目名：{text}"
+        );
+    }
+
+    /// 硬链接同理（H2 把链接类条目一起拒，不区分软硬）。
+    #[test]
+    fn tar_hard_link_entry_is_rejected() {
+        let dir = TempDir::new("tar-hardlink");
+        let pkg = dir.path().join("evil-hard.tar.gz");
+        build_tar_gz(
+            &pkg,
+            &[("plugin.toml", MANIFEST)],
+            &[("evil-hard", "plugin.toml", tar::EntryType::Link)],
+        );
+
+        let installer = PluginInstaller::new(dir.path().join("install"));
+        let err = installer.extract_tar_gz(&pkg).unwrap_err();
+        let text = format!("{err}");
+        assert!(text.contains("evil-hard"), "{text}");
+    }
+
+    /// 只含普通文件与目录的包必须照常解压——改造不能把正常路径一起挡掉。
+    #[test]
+    fn tar_with_only_files_still_extracts() {
+        let dir = TempDir::new("tar-plain");
+        let pkg = dir.path().join("plain.tar.gz");
+        build_tar_gz(
+            &pkg,
+            &[("pkg/plugin.toml", MANIFEST), ("pkg/bin/agent", "binary")],
+            &[],
+        );
+
+        let installer = PluginInstaller::new(dir.path().join("install"));
+        let dest = installer.extract_tar_gz(&pkg).unwrap();
+        assert!(dest.join("pkg/plugin.toml").is_file());
+        assert!(dest.join("pkg/bin/agent").is_file());
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    /// 复制阶段的第二道闸（H3）：源目录里已经存在符号链接时（热插拔直接拷进
+    /// `plugins/` 的路径没有压缩包这一层），也必须拒绝而不是跟随读取。
+    ///
+    /// 只在 unix 跑：Windows 建符号链接要开发者模式 / 管理员，测试机不保证。
+    #[cfg(unix)]
+    #[test]
+    fn copy_dir_rejects_symlink() {
+        let dir = TempDir::new("copy-symlink");
+        let source = dir.path().join("package");
+        write(&source, "plugin.toml", MANIFEST);
+        std::os::unix::fs::symlink("/etc/passwd", source.join("evil")).unwrap();
+
+        let install = dir.path().join("install");
+        let installer = PluginInstaller::new(install.clone());
+        let err = installer.copy_plugin(&source, &install).unwrap_err();
+        let text = format!("{err}");
+        assert!(text.contains("符号链接") && text.contains("evil"), "{text}");
     }
 
     /// 覆盖安装必须整目录替换：删除旧目录失败被吞掉再复制，会把旧版本独有

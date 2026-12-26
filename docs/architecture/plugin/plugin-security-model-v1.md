@@ -1,6 +1,7 @@
 # 插件 v1 安全模型设计稿
 
-> 状态：**设计稿（2026-12-27，backlog #19）· 未实现**——本文描述的行为代码里一条都没有。
+> 状态：**设计稿（2026-12-27，backlog #19）· 部分实现**——H2（拒链接条目）与 H3（复制阶段拒绝符号链接）
+> 已落地（2026-12-27），其余 H1 / H4 / H5 / H6 仍是纸面规则。
 > 关联：`plugin-architecture.md`（四轨与后端）、`plugin-layout.md` §3/§7（目录与清单白名单）、
 > `plugin-dev-plan.md` §4.6.1（四轨权限语义）、`permission.rs` 模块注释。
 >
@@ -34,7 +35,7 @@
 
 ## 3. 缺口（2026-12-27 实测，附证据位置）
 
-### G1 tar 的符号链接会被创建，复制阶段还会跟随读取（**高**）
+### G1 tar 的符号链接会被创建，复制阶段还会跟随读取（**高**）→ 已修（H2 + H3，2026-12-27）
 
 - tar-rs 0.4.46 的 `unpack_in` 只拦「**经** symlink 往 dst 外写」：写文件前 `canonicalize` 父目录，
   不 starts_with dst 就报错（`entry.rs:924-948`）。它**不拦 symlink 本身指向外部**——链接条目照建
@@ -72,8 +73,8 @@ tar 走 `unpack` 同样没有。一个几百 KB 的压缩包就能在写入阶�
 | # | 规则 | 落地位置 | 验收用例（§6） |
 | --- | --- | --- | --- |
 | **H1** | **解压预算**：条目 ≤ 4096、单文件 ≤ 64 MiB、解压总量 ≤ 256 MiB。超限**整体拒绝**，不做部分安装。计数在读流里做，写盘前就判断（zip 用 `entry.size()`；tar 用累计已写字节） | `installer::extract_zip` / `extract_tar_gz` | C3 |
-| **H2** | **链接条目一律拒绝**：tar 的 `Symlink` / `Link`（硬链接）/ 设备与 FIFO 条目 → 拒整包并给出条目名。理由见 G1，而不是"少支持一种格式" | `installer::extract_tar_gz`（改为逐条目 `entries()` 而非 `unpack`） | C1、C2 |
-| **H3** | **复制阶段双保险**：`copy_dir` 用 `symlink_metadata()` 判类型，遇到链接直接报错中止（不只依赖 H2；热插拔"直接拷进 plugins 目录"的路径没有压缩包这一层） | `installer::copy_dir` | C1 |
+| **H2** ✅ | **链接条目一律拒绝**：tar 的 `Symlink` / `Link`（硬链接）/ 设备与 FIFO 条目 → 拒整包并给出条目名。理由见 G1，而不是"少支持一种格式" | 已落地：`installer::extract_tar_gz` 改为逐条目 `entries()` + `unpack_in`，只收 `is_file()` / `is_dir()` | C1、C2 |
+| **H3** ✅ | **复制阶段双保险**：`copy_dir` 用 `symlink_metadata()` 判类型，遇到链接直接报错中止（不只依赖 H2；热插拔"直接拷进 plugins 目录"的路径没有压缩包这一层） | 已落地：`installer::copy_dir` 用 `DirEntry::file_type().is_symlink()` 先拒 | C1 |
 | **H4** | **完整性分档**：有 `checksums.json` 则**必须**通过（现状）；缺失时安装**可以**继续，但插件标记 `trust_level = untrusted`，UI 在每个入口显式提示，且 untrusted 插件默认不随项目打开而自动启动 | `checksums.rs`（新增 `integrity` 判定）、`Plugin` 表新增列（迁移） | C4、C5 |
 | **H5** | **信任动作显式化**：安装对话框必须同时显示「字节是否校验通过」「来源（本地文件路径 / 未来的签名者）」与一句明确说明「sidecar 插件运行时拥有与宿主相同的权限，下列权限项仅作提示」 | `plugin_manager_ui` 安装页 | 目视（`ui-todo.md` 加一条） |
 | **H6** | **路径读取只走 `layout`**：任何新清单字段只要会读文件，先过 `layout` 的同一套白名单，禁止在别处 `join` 后直接打开 | `layout.rs` + 评审清单 | C6（回归） |
@@ -95,8 +96,8 @@ tar 走 `unpack` 同样没有。一个几百 KB 的压缩包就能在写入阶�
 
 | 编号 | 用例 | 通过判据 |
 | --- | --- | --- |
-| C1 | tar.gz 含 `evil -> ../../outside.txt` 符号链接 | 安装失败，错误里带条目名；安装根目录**无新增条目** |
-| C2 | tar.gz 含硬链接与 FIFO 条目 | 同上 |
+| C1 ✅ | tar.gz 含 `evil -> ../../outside.txt` 符号链接 | 安装失败，错误里带条目名；安装根目录**无新增条目**。测试：`tar_symlink_entry_is_rejected` |
+| C2 ✅（硬链接）| tar.gz 含硬链接与 FIFO 条目 | 同上。测试：`tar_hard_link_entry_is_rejected`（FIFO 走同一条 `!is_file() && !is_dir()` 分支，未单独立用例） |
 | C3 | zip 声明 10 GB（高压缩比嵌套） | 在写入 256 MiB 前中止，temp 目录被清理 |
 | C4 | 缺 `checksums.json` 的包 | 装成功、`trust_level = untrusted`、UI 有提示 |
 | C5 | `checksums.json` 漏列入口文件 / 哈希对不上 | 拒装（现状已拒，用作回归） |
