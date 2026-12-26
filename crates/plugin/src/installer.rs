@@ -25,15 +25,52 @@ pub enum PluginPackageFormat {
     Directory,
 }
 
+/// 解压预算（`plugin-security-model-v1.md` H1）
+///
+/// 防的是「几百 KB 的压缩包在写入阶段把磁盘写满」。三档都是**硬上限**：超了就拒整包，
+/// 不做部分安装。数值是默认值，不是协议的一部分——将来放进设置项也是按次确认。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ExtractLimits {
+    /// 条目数上限
+    pub max_entries: usize,
+    /// 单条目解压后字节上限
+    pub max_entry_bytes: u64,
+    /// 整包解压后总字节上限
+    pub max_total_bytes: u64,
+}
+
+impl Default for ExtractLimits {
+    fn default() -> Self {
+        Self {
+            max_entries: 4096,
+            max_entry_bytes: 64 * 1024 * 1024,
+            max_total_bytes: 256 * 1024 * 1024,
+        }
+    }
+}
+
 /// 插件包安装器
 pub struct PluginInstaller {
     install_dir: PathBuf,
+    limits: ExtractLimits,
 }
 
 impl PluginInstaller {
     /// 创建新的安装器
     pub fn new(install_dir: PathBuf) -> Self {
-        Self { install_dir }
+        Self {
+            install_dir,
+            limits: ExtractLimits::default(),
+        }
+    }
+
+    /// 只给测试用：把解压预算压到很小，验证超限路径不需要造几百 MB 的包。
+    #[cfg(test)]
+    fn with_limits(install_dir: PathBuf, limits: ExtractLimits) -> Self {
+        Self {
+            install_dir,
+            limits,
+        }
     }
 
     /// 从文件路径检测插件包格式
@@ -225,6 +262,18 @@ impl PluginInstaller {
 
         let dest = self.temp_extract_dir(zip_path)?;
 
+        // H1 解压预算（先看条目数，再在写入时按**实际**字节计数——`entry.size()` 来自
+        // central directory，可以撒谎，所以不能只信它）。
+        if archive.len() > self.limits.max_entries {
+            let _ = std::fs::remove_dir_all(&dest);
+            return Err(CoreError::common(CommonError::general(format!(
+                "压缩包条目过多（{} > {}），已拒绝",
+                archive.len(),
+                self.limits.max_entries
+            ))));
+        }
+        let mut total_bytes: u64 = 0;
+
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i).map_err(|e| {
                 CoreError::common(CommonError::general(format!(
@@ -261,12 +310,30 @@ impl PluginInstaller {
                         e
                     )))
                 })?;
-                std::io::copy(&mut entry, &mut out_file).map_err(|e| {
+                // 写入本身受预算约束：`take` 的容量取「单条目上限」与「整包剩余额度」
+                // 的较小者，多写 1 字节用于判定是否越界。
+                let budget_left = self
+                    .limits
+                    .max_total_bytes
+                    .saturating_sub(total_bytes);
+                let cap = self.limits.max_entry_bytes.min(budget_left) + 1;
+                let mut limited = std::io::Read::take(&mut entry, cap);
+                let written = std::io::copy(&mut limited, &mut out_file).map_err(|e| {
                     CoreError::common(CommonError::general(format!(
                         "Failed to extract entry: {}",
                         e
                     )))
                 })?;
+                if written >= cap {
+                    let _ = std::fs::remove_dir_all(&dest);
+                    return Err(CoreError::common(CommonError::general(format!(
+                        "压缩包解压超过预算（单条目 ≤ {} 字节、总量 ≤ {} 字节）：{}",
+                        self.limits.max_entry_bytes,
+                        self.limits.max_total_bytes,
+                        out_path.display()
+                    ))));
+                }
+                total_bytes += written;
             }
         }
 
@@ -300,9 +367,13 @@ impl PluginInstaller {
             )))
         })?;
 
+        // H1 解压预算。tar 头的 `size` 决定解析器读多少字节，撒谎只会让后续条目错位
+        // 失败（不会像 zip 那样「声明 1 KB、实际解出 1 GB」），所以按头上限累计即可。
+        let mut entry_count: usize = 0;
+        let mut total_bytes: u64 = 0;
+
         for entry in entries {
-            let mut entry = match entry {
-                Ok(entry) => entry,
+            let mut entry = match entry {                Ok(entry) => entry,
                 Err(e) => {
                     let _ = std::fs::remove_dir_all(&dest);
                     return Err(CoreError::common(CommonError::general(format!(
@@ -322,6 +393,31 @@ impl PluginInstaller {
                 return Err(CoreError::common(CommonError::general(format!(
                     "压缩包内含不安全的条目（{kind:?}）：{name}。插件包只允许普通文件与目录，\
                      符号链接 / 硬链接 / 设备 / FIFO 一律拒绝"
+                ))));
+            }
+
+            entry_count += 1;
+            if entry_count > self.limits.max_entries {
+                let _ = std::fs::remove_dir_all(&dest);
+                return Err(CoreError::common(CommonError::general(format!(
+                    "压缩包条目过多（超过 {}），已拒绝",
+                    self.limits.max_entries
+                ))));
+            }
+            let size = entry.size();
+            if size > self.limits.max_entry_bytes {
+                let _ = std::fs::remove_dir_all(&dest);
+                return Err(CoreError::common(CommonError::general(format!(
+                    "压缩包单条目过大（{size} > {} 字节），已拒绝",
+                    self.limits.max_entry_bytes
+                ))));
+            }
+            total_bytes = total_bytes.saturating_add(size);
+            if total_bytes > self.limits.max_total_bytes {
+                let _ = std::fs::remove_dir_all(&dest);
+                return Err(CoreError::common(CommonError::general(format!(
+                    "压缩包解压后总量过大（超过 {} 字节），已拒绝",
+                    self.limits.max_total_bytes
                 ))));
             }
 
@@ -977,6 +1073,84 @@ executable = "target/agent"
         assert!(dest.join("pkg/plugin.toml").is_file());
         assert!(dest.join("pkg/bin/agent").is_file());
         let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    /// 造一个 zip（只写普通文件条目）。
+    fn build_zip(path: &Path, files: &[(&str, &str)]) {
+        use std::io::Write;
+        let file = std::fs::File::create(path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::FileOptions::default();
+        for (name, body) in files {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    /// H1：条目数超限必须拒整包（zip 炸弹的第一种形态：海量小条目）。
+    #[test]
+    fn zip_with_too_many_entries_is_rejected() {
+        let dir = TempDir::new("zip-entries");
+        let pkg = dir.path().join("many.zip");
+        build_zip(
+            &pkg,
+            &[("a", "1"), ("b", "2"), ("c", "3"), ("d", "4")],
+        );
+
+        let limits = ExtractLimits {
+            max_entries: 3,
+            ..ExtractLimits::default()
+        };
+        let installer = PluginInstaller::with_limits(dir.path().join("install"), limits);
+        let err = installer.extract_zip(&pkg).unwrap_err();
+        let text = format!("{err}");
+        assert!(text.contains("条目过多"), "{text}");
+    }
+
+    /// H1：单条目解压后超限必须拒，且不会把整条写完再判（`take` 在写入侧就截断）。
+    #[test]
+    fn zip_entry_over_budget_is_rejected() {
+        let dir = TempDir::new("zip-entry");
+        let pkg = dir.path().join("big.zip");
+        build_zip(&pkg, &[("big", "0123456789abcdefghij")]);
+
+        let limits = ExtractLimits {
+            max_entry_bytes: 8,
+            ..ExtractLimits::default()
+        };
+        let installer = PluginInstaller::with_limits(dir.path().join("install"), limits);
+        let err = installer.extract_zip(&pkg).unwrap_err();
+        let text = format!("{err}");
+        assert!(text.contains("超过预算"), "{text}");
+    }
+
+    /// H1：tar 侧同样受预算约束（单条目与整包两种）。
+    #[test]
+    fn tar_over_budget_is_rejected() {
+        let dir = TempDir::new("tar-budget");
+
+        // 单条目超限
+        let single = dir.path().join("single.tar.gz");
+        build_tar_gz(&single, &[("a", "0123456789abcdefghij")], &[]);
+        let limits = ExtractLimits {
+            max_entry_bytes: 8,
+            ..ExtractLimits::default()
+        };
+        let installer = PluginInstaller::with_limits(dir.path().join("install"), limits);
+        let err = installer.extract_tar_gz(&single).unwrap_err();
+        assert!(format!("{err}").contains("单条目过大"), "{err}");
+
+        // 整包超限（两个 12 字节条目，总量上限 16）
+        let total = dir.path().join("total.tar.gz");
+        build_tar_gz(&total, &[("a", "012345678901"), ("b", "012345678901")], &[]);
+        let limits = ExtractLimits {
+            max_total_bytes: 16,
+            ..ExtractLimits::default()
+        };
+        let installer = PluginInstaller::with_limits(dir.path().join("install2"), limits);
+        let err = installer.extract_tar_gz(&total).unwrap_err();
+        assert!(format!("{err}").contains("总量过大"), "{err}");
     }
 
     /// 复制阶段的第二道闸（H3）：源目录里已经存在符号链接时（热插拔直接拷进

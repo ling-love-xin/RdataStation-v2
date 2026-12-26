@@ -1,7 +1,7 @@
 # 插件 v1 安全模型设计稿
 
-> 状态：**设计稿（2026-12-27，backlog #19）· 部分实现**——H2（拒链接条目）与 H3（复制阶段拒绝符号链接）
-> 已落地（2026-12-27），其余 H1 / H4 / H5 / H6 仍是纸面规则。
+> 状态：**设计稿（2026-12-27，backlog #19）· 部分实现**——H1（解压预算）、H2（拒链接条目）、
+> H3（复制阶段拒绝符号链接）已落地（2026-12-27），其余 H4 / H5 / H6 仍是纸面规则。
 > 关联：`plugin-architecture.md`（四轨与后端）、`plugin-layout.md` §3/§7（目录与清单白名单）、
 > `plugin-dev-plan.md` §4.6.1（四轨权限语义）、`permission.rs` 模块注释。
 >
@@ -47,7 +47,7 @@
 - **zip 侧反而安全**：我们只 `File::create` + `io::copy`，不还原链接标志（`installer.rs:258-269`）。
   将来别"改进"成还原符号链接，那会把 zip 也拖进来。
 
-### G2 没有解压上限（**中**）
+### G2 没有解压上限（**中**）→ 已修（H1，2026-12-27）
 
 `extract_zip` 逐条目写盘，条目数、单文件大小、解压总量都没有预算（`installer.rs:228-271`）；
 tar 走 `unpack` 同样没有。一个几百 KB 的压缩包就能在写入阶段把磁盘写满（temp 落在 `%TEMP%` 或 `.rds/tmp`），
@@ -72,7 +72,7 @@ tar 走 `unpack` 同样没有。一个几百 KB 的压缩包就能在写入阶�
 
 | # | 规则 | 落地位置 | 验收用例（§6） |
 | --- | --- | --- | --- |
-| **H1** | **解压预算**：条目 ≤ 4096、单文件 ≤ 64 MiB、解压总量 ≤ 256 MiB。超限**整体拒绝**，不做部分安装。计数在读流里做，写盘前就判断（zip 用 `entry.size()`；tar 用累计已写字节） | `installer::extract_zip` / `extract_tar_gz` | C3 |
+| **H1** ✅ | **解压预算**：条目 ≤ 4096、单文件 ≤ 64 MiB、解压总量 ≤ 256 MiB。超限**整体拒绝**，不做部分安装 | 已落地：`ExtractLimits`（默认值，测试可注入小值）。zip 在**实际写入侧**用 `Read::take` 截断并计数——`entry.size()` 来自 central directory 可撒谎；tar 按头 `size` 累计（头 size 决定解析读取量，撒谎只会错位失败） | C3 |
 | **H2** ✅ | **链接条目一律拒绝**：tar 的 `Symlink` / `Link`（硬链接）/ 设备与 FIFO 条目 → 拒整包并给出条目名。理由见 G1，而不是"少支持一种格式" | 已落地：`installer::extract_tar_gz` 改为逐条目 `entries()` + `unpack_in`，只收 `is_file()` / `is_dir()` | C1、C2 |
 | **H3** ✅ | **复制阶段双保险**：`copy_dir` 用 `symlink_metadata()` 判类型，遇到链接直接报错中止（不只依赖 H2；热插拔"直接拷进 plugins 目录"的路径没有压缩包这一层） | 已落地：`installer::copy_dir` 用 `DirEntry::file_type().is_symlink()` 先拒 | C1 |
 | **H4** | **完整性分档**：有 `checksums.json` 则**必须**通过（现状）；缺失时安装**可以**继续，但插件标记 `trust_level = untrusted`，UI 在每个入口显式提示，且 untrusted 插件默认不随项目打开而自动启动 | `checksums.rs`（新增 `integrity` 判定）、`Plugin` 表新增列（迁移） | C4、C5 |
@@ -98,7 +98,7 @@ tar 走 `unpack` 同样没有。一个几百 KB 的压缩包就能在写入阶�
 | --- | --- | --- |
 | C1 ✅ | tar.gz 含 `evil -> ../../outside.txt` 符号链接 | 安装失败，错误里带条目名；安装根目录**无新增条目**。测试：`tar_symlink_entry_is_rejected` |
 | C2 ✅（硬链接）| tar.gz 含硬链接与 FIFO 条目 | 同上。测试：`tar_hard_link_entry_is_rejected`（FIFO 走同一条 `!is_file() && !is_dir()` 分支，未单独立用例） |
-| C3 | zip 声明 10 GB（高压缩比嵌套） | 在写入 256 MiB 前中止，temp 目录被清理 |
+| C3 ✅ | zip 声明 10 GB（高压缩比嵌套） | 在写入 256 MiB 前中止，temp 目录被清理。测试用小预算覆盖同一路径：`zip_with_too_many_entries_is_rejected`、`zip_entry_over_budget_is_rejected`、`tar_over_budget_is_rejected` |
 | C4 | 缺 `checksums.json` 的包 | 装成功、`trust_level = untrusted`、UI 有提示 |
 | C5 | `checksums.json` 漏列入口文件 / 哈希对不上 | 拒装（现状已拒，用作回归） |
 | C6 | 清单 `entry = "../x.wasm"` | 拒装（现状已拒，用作回归） |
