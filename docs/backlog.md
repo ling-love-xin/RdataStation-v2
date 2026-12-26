@@ -23,7 +23,8 @@
 
 | 项 | 值 | 怎么测的 |
 |---|---|---|
-| 工作区分支 | `main` @ `1b38b494` | `git log` |
+| 工作区分支 | `main` | `git log` |
+| 取样点 | 下列数字的取样 commit：`20b9429c`（本索引建立时，`main` 的代码 HEAD） | `git log` |
 | 工作区包数 | **37**（`crates/*` 33 + `crates/editor/*` 4） | `cargo metadata --no-deps` |
 | 锁定包数 | **1206** | `Cargo.lock` 中 `name =` 计数 |
 | 包 license | **37/37 = MIT**，口径单点在 `[workspace.package]` | 同上 |
