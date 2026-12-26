@@ -119,6 +119,7 @@ wasm 轨源码（`crates/plugin/src/wasm/{mod,extism,api}.rs`，约 12.5 KB）**
 | 依赖解析 | `cargo metadata` | 通过（extism 移出后） |
 | 组件层编译 | `cargo check -p gpui-component` | 通过，0 warning |
 | 全仓编译 | `cargo check --workspace` | **exit 0，0 warning** |
+| 全仓 + examples/tests 编译 | `cargo check --workspace --all-targets` | **exit 0，0 warning**（6m56s；examples 与 test 目标全过） |
 | 格式 | `rustfmt --check`（4 个改动文件） | 通过 |
 
 worktree 里跑编译的两个环境坑（脚本/CI 复用时会再撞）：
@@ -131,9 +132,13 @@ worktree 里跑编译的两个环境坑（脚本/CI 复用时会再撞）：
 
 ## 9. 未验证 / 遗留
 
-- **未跑 `cargo test`**（全仓 5000+ 用例、默认串行，耗时长）：本次只到编译层。
+- **未跑 `cargo test`**（全仓 5000+ 用例、默认串行，耗时长）：编译层到 `--all-targets` 为止，
+  用例未执行。
 - **未做真机 UI 冒烟**：dock 关闭按钮（hover 浮出 / 关闭前询问）、tab 状态槽、右键菜单、
   hide-dock ✕、标签条最大宽度、结果集表格 `cell_at_point` 几何——这些只在类型层通过。
+- vendor 树是 LF，仓库开启了 `core.autocrlf`，`git add` 时按 CRLF 归一化（2957 条 warning）。
+  真要让 vendor 保持 LF 原样，可后续加 `.gitattributes`（`vendor/gpui-kit-1.1.0/** -text`），
+  本次未动以免扩大改动面。
 - `gpui-fast` 0.1.23 → 0.1.24 未逐条 diff（上游未给细粒度 changelog）。
 - `windows` / `windows-sys` 多版本集合与 main **完全一致**（`0.57.0/0.61.3/0.62.2`、
   `0.48.0/0.52.0/0.61.2`），本次升级**没有**引入 0.62 回归。
