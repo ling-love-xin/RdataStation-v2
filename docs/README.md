@@ -9,6 +9,7 @@ docs/
 ├── README.md                    # 本文件（总览）
 ├── CHANGELOG.md                 # 版本变更记录
 ├── project-progress.md          # 项目进度与计划
+├── backlog.md                   # 跨领域工程待办索引（优先级 / 依赖 / 验收口径）
 ├── architecture/                # 架构设计（核心文档）
 │   ├── audits/                  # 审计程序与各类审计报告
 │   ├── dependencies/            # 依赖台账：核心包升级评估、私有 patch、重复依赖
@@ -70,6 +71,9 @@ docs/
 ### 6. 竞品分析（`analysis/`）
 - 竞品深度调研（不入库）
 - 参考项目：navop / zqlz / dbflux / dbui / sqlab / DBeaver / DataGrip
+
+### 7. 工程待办（`backlog.md`）
+- [`backlog.md`](backlog.md) - 跨领域待办总入口：优先级、依赖图、每项验收口径；只索引，不复制各领域台账正文
 
 ## 文档约定
 
