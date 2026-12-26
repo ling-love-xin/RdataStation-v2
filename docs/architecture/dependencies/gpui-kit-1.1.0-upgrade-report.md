@@ -123,6 +123,7 @@ wasm 轨源码（`crates/plugin/src/wasm/{mod,extism,api}.rs`，约 12.5 KB）**
 | 格式 | `rustfmt --check`（4 个改动文件） | 通过 |
 | 真链接（bin） | worktree `cargo build -j 2 -p rds-app --bin rds-app` | **exit 0**，0 warning（修 §10 的 CVT1100 之后） |
 | 真链接（test 目标） | worktree `cargo test -j 2 -p rds-app --no-run` | **exit 0**，0 warning |
+| 真链接（全 workspace 全 test 目标） | worktree `cargo test -j 2 --workspace --no-run` | **exit 0**，0 warning（38 个 crate 的 test 可执行文件全部产出，`CVT1100`/`LNK1123` 零命中） |
 
 `cargo check` 不链接，链接期缺陷查不出来；上表最后两行是合并后补做的真链接验证，过程与根因见 §10。
 
@@ -190,11 +191,12 @@ Fast 自己嵌清单"。即 2026-12-06 那次 `set_manifest_file` 的前提，�
 | --- | --- |
 | `cargo build -j 2 -p rds-app --bin rds-app` | **exit 0**，0 warning，`CVT1100` / `LNK1123` 未再现 |
 | `cargo test -j 2 -p rds-app --no-run` | **exit 0**，0 warning（原先炸的就是这些 test 目标） |
+| `cargo test -j 2 --workspace --no-run` | **exit 0**，0 warning（38 个 crate 的 test 目标全链接，`CVT1100`/`LNK1123` 零命中） |
 | 清单是否仍在 exe 内 | 是：exe 内含 `PerMonitorV2` / `SegmentHeap` / `Microsoft.Windows.Common-Controls` 明文，来自 `gpui-fast-windows` |
 | 图标是否仍在 exe 内 | 是：`assets/icons/icon.ico` 的 7 个图像块（16/24/32/48/64/128/256）**7/7** 逐字节出现在 exe 中 |
 
 **为什么现在才炸**：`cargo check` 不链接。0.13.0 → 1.1.0 的验证只做到 `--all-targets` 的 check，
-链接期缺陷因此被推迟到合并后才暴露；本次已在 worktree 补上真链接验证（见 §8 末两行）。
+链接期缺陷因此被推迟到合并后才暴露；本次已在 worktree 补上真链接验证（见 §8 末三行）。
 
 `assets/windows/app.manifest` 保留不删：`crates/mock/examples/mock_preview.rs:14` 的
 `/MANIFESTINPUT` 示例路径仍指向它；其内容与 `gpui-fast-windows/resources/gpui.manifest.xml`
