@@ -11,7 +11,7 @@ pub struct Editor {
     /// 文本下发给内核，只画图标不弹提示。
     #[serde(default = "default_bookmark_hover_note")]
     pub bookmark_hover_note: bool,
-    /// 代码编辑器是否常显书签列（默认开）。
+    /// 代码编辑器是否常显书签列（默认**关**，对齐 VS Code `editor.glyphMargin` 默认 false）。
     /// 开：即使零书签也留出一列（空行悬停出淡书签、点击即加）；关：回到「有书签才出列」，
     /// 零书签不留宽，已有书签照旧显示。即时生效：编辑器 render 权威同步点同步内核
     /// `set_gutter_marker_column`。
@@ -124,9 +124,12 @@ fn default_bookmark_hover_note() -> bool {
     true
 }
 
-/// 书签列常显默认开（与 VS Code 的 glyph margin 同口径：空行也能悬停加书签）
+/// 书签列常显默认关（对齐 VS Code 的 `editor.glyphMargin` 默认 false）
 fn default_bookmark_column() -> bool {
-    true
+    // 对齐 VS Code 的 `editor.glyphMargin` 默认（false）：零书签不留宽，有书签才出列。
+    // 加/摘书签另有三条入口（工具栏 ToggleBookmark、快捷键、正文右键「切换书签」），
+    // 不依赖这一列常显——VS Code 同样如此。
+    false
 }
 
 /// 折叠默认开（2026-10-27：能力表置回 true 后，开关只控制是否显示，不关掉能力）

@@ -474,6 +474,24 @@ headless 经验：正文编辑要走 `editor.read(cx).focus_handle(cx)` + `focus
 常显效果靠人工验收：打开任一 `.sql`（无书签）与「查看数据」文档，行号左侧应有一列空白槽，
 悬停出淡书签、点一下即加书签；设置页关掉「常显书签列」后，那列在零书签时消失。
 
+**后续变更（2026-12-27）：默认值翻转为关（对齐 VS Code）**。用户反馈行号区观感「区域过大」，
+口径改为只对齐 VS Code，不再对齐 DBeaver。VS Code 的行号区结构是
+`[glyph margin] [line numbers] [line decorations(折叠箭头在内)] [text]`，其中
+`editor.glyphMargin` 默认 `false`（`lineNumbersMinChars = 3`、`lineDecorationsWidth = 26`）。
+我们的书签列对应的正是 glyph margin，因此把 `default_bookmark_column()` 由 `true` 改为 `false`、
+登记项 `default_json` 由 `"true"` 改 `"false"`。
+
+宽度账（gpui-kit 1.1.0，`base/src/input/base/element.rs:2255` `layout_line_numbers`）：
+`line_number_width + LINE_NUMBER_RIGHT_MARGIN(6) + FOLD_ICON_HITBOX_WIDTH(18, is_folding) +
+GUTTER_MARKER_HITBOX_WIDTH(18, shows_gutter_column) + gutter_decorations_width(3)`，
+三位行号下为 `23 + 6 + 18 + 18 + 3 ≈ 68px`；关掉书签列后 ≈ 50px，与 VS Code 的 49–50px 齐平。
+上表的「默认 `true`」与 441 行起的五处链路描述属当时实施记录，链路本身不变，仅默认值变化。
+
+对齐后仍与 VS Code 有差距的一点：折叠箭头 `element.rs:2961` 的条件是
+`!is_hovered && !is_current_line && !is_folded && !has_note` 即 `continue`——只在悬停行号槽 / 当前行 /
+已折叠行 / 带折叠说明的行显示，与 VS Code 一致（VSCode 同样是 hover 才显）。若现场「看不到折叠符号」
+发生在 hover 行号区时，则不是原生语义而是 hover 命中问题，需另查 gutter hitbox。
+
 ### 15.8 分析模式逐单元补全（15.1 第 4 条已修）
 
 **问题本体是「能力位空转」**：`Capabilities::for_mode(Analysis)` 的 `completion` 一直是 `true`
