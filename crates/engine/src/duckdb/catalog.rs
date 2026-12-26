@@ -86,9 +86,9 @@ pub fn snapshot() -> Vec<CatalogInfo> {
             };
             for mounted in session.mounted_sources() {
                 let state = match &mounted.state {
-                    super::federation::registry::MountState::Ready { tables, .. } => CatalogState::Ready {
-                        tables: *tables,
-                    },
+                    super::federation::registry::MountState::Ready { tables, .. } => {
+                        CatalogState::Ready { tables: *tables }
+                    }
                     super::federation::registry::MountState::Failed(reason) => {
                         CatalogState::Failed(reason.clone())
                     }
@@ -181,10 +181,11 @@ fn merge(
     match map.get_mut(&alias) {
         Some(existing) => {
             if let Some(holder) = holder
-                && !existing.holders.contains(&holder) {
-                    existing.holders.push(holder);
-                    existing.holders.sort();
-                }
+                && !existing.holders.contains(&holder)
+            {
+                existing.holders.push(holder);
+                existing.holders.sort();
+            }
         }
         None => {
             map.insert(
@@ -315,6 +316,38 @@ pub struct CatalogObject {
     pub sql: Option<String>,
     pub temporary: bool,
     pub columns: Vec<CatalogColumn>,
+}
+
+/// 每个 catalog 当前可见的 schema 名（含暂时没有表 / 视图的空 schema）。
+///
+/// 树不能只从表 / 视图反推 schema：新建但还没建表的 `main`、`mock_*` 或源库空 schema
+/// 会因为没有子节点而丢失展开箭头。系统 schema 的过滤由面板按产品口径处理，引擎只回原始事实。
+pub fn schema_names_by_database() -> BTreeMap<String, Vec<String>> {
+    with_instance_connection(|conn| {
+        let mut statement = conn
+            .prepare(
+                "SELECT database_name, schema_name \
+                 FROM duckdb_schemas() \
+                 ORDER BY database_name, schema_name",
+            )
+            .map_err(|error| format!("列不出实例上的 schema：{error}"))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|error| format!("列不出实例上的 schema：{error}"))?;
+
+        let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for row in rows.filter_map(Result::ok) {
+            let (database, schema) = row;
+            let schemas = out.entry(database).or_default();
+            if !schemas.contains(&schema) {
+                schemas.push(schema);
+            }
+        }
+        Ok(out)
+    })
+    .unwrap_or_default()
 }
 
 /// 每个 catalog 的 `schema → 表 / 视图（含列）`（一次全量读）。
@@ -449,7 +482,7 @@ fn with_instance_connection<T>(
 #[cfg(test)]
 mod tests {
     // 安全模式：精确导入，不通配
-    use super::{merge, CatalogHolder, CatalogInfo, CatalogOrigin, CatalogState};
+    use super::{CatalogHolder, CatalogInfo, CatalogOrigin, CatalogState, merge};
     use std::collections::BTreeMap;
 
     fn network(conn_id: &str) -> CatalogOrigin {

@@ -206,6 +206,7 @@ pub struct GroupHeader {
     leading: Option<AnyElement>,
     label_icon: Option<AnyElement>,
     label_suffix: Option<AnyElement>,
+    label_hint: Option<AnyElement>,
     label_editor: Option<AnyElement>,
     hover_bg: Option<Rgba>,
     trailing: Vec<AnyElement>,
@@ -226,6 +227,7 @@ impl GroupHeader {
             leading: None,
             label_icon: None,
             label_suffix: None,
+            label_hint: None,
             label_editor: None,
             hover_bg: None,
             trailing: Vec::new(),
@@ -285,6 +287,13 @@ impl GroupHeader {
         self
     }
 
+    /// 紧跟组名的短提示（与计数槽分开，避免 `count()` 覆盖调用方组合内容）。
+    #[must_use]
+    pub fn label_hint(mut self, hint: impl IntoElement) -> Self {
+        self.label_hint = Some(hint.into_any_element());
+        self
+    }
+
     /// 组名**原位编辑**：`el` 顶替组名占住同一格（导航分组重命名用输入框）。
     #[must_use]
     pub fn label_editor(mut self, el: impl IntoElement) -> Self {
@@ -310,10 +319,7 @@ impl GroupHeader {
 
     /// 点击折叠 / 展开。
     #[must_use]
-    pub fn on_click(
-        mut self,
-        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Box::new(f));
         self
     }
@@ -364,7 +370,19 @@ impl RenderOnce for GroupHeader {
                         .when_some(self.label_max_width, |d, w| d.max_w(rems(w)))
                         .child(self.label),
                 )
-                // 计数紧跟组名、不贴弹簧：行 gap_1 + GROUP_COUNT_GAP ≈ 两个字宽。
+                // 短提示紧跟标题，允许收缩省略；完整说明由调用方挂在 tooltip 上。
+                .when_some(self.label_hint, |d, hint| {
+                    d.child(
+                        div()
+                            .min_w_0()
+                            .flex_shrink(1.0)
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .pl(rems(ui::GROUP_COUNT_GAP))
+                            .child(hint),
+                    )
+                })
+                // 计数紧跟标题 / 提示，不贴弹簧。
                 .when_some(self.label_suffix, |d, suffix| {
                     d.child(
                         div()

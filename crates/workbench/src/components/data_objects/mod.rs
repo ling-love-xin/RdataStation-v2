@@ -1,4 +1,4 @@
-﻿//! 数据对象清单：所有可参与分析的对象，归一成一份可排序、可分组的行模型。
+//! 数据对象清单：所有可参与分析的对象，归一成一份可排序、可分组的行模型。
 //!
 //! 面板（右侧 Dock）与对话框（`source_picker`）读**同一份取数**，只是呈现不同：
 //! 面板常驻、行上带「通道 + 状态」，对话框是一次性的模态树。这里只做**归一**，
@@ -16,7 +16,7 @@
 //! **最新版本**；要用旧版本数据得先在资产管理里回退。所以资产行**不给版本选择**
 //! 控件，只在行上标 `v{n}`，让用户知道自己读的是哪一版。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::panels::Shared;
 
@@ -140,10 +140,7 @@ impl ObjectFacts {
                 .filter(|comment| !comment.trim().is_empty()),
             estimated_rows: object.estimated_size,
             column_count: Some(object.column_count),
-            definition_sql: object
-                .sql
-                .clone()
-                .filter(|sql| !sql.trim().is_empty()),
+            definition_sql: object.sql.clone().filter(|sql| !sql.trim().is_empty()),
             requires: Vec::new(),
         }
     }
@@ -174,7 +171,7 @@ pub struct Node {
     /// 节点行数据；`Section` / `Catalog` / `Schema` 这类纯容器为 `None`。
     pub object: Option<Object>,
     /// 行内**最右**那一格：统计（catalog `N 个 schema`、schema `N 张表`、表 `N 行 · N 列`、
-    /// 视图 `N 列`）或列的数据类型。取不到就留空——不写 `0` / `—` 冒充「有数据」。
+    /// 视图 `N 列`）或列的数据类型。行数等运行时统计取不到时留空；schema / 表数来自目录快照，`0` 是真实值。
     pub stat: String,
     /// 同一行的原始事实（属性窗用；`stat` 是给人看的一串字，这里是可逐条列的值）。
     pub facts: ObjectFacts,
@@ -188,11 +185,7 @@ pub struct Node {
 
 impl Node {
     /// 构造本地内联节点（`loaded = true`，无子节点）。
-    pub fn leaf(
-        object: Object,
-        kind: NodeKind,
-        children: Vec<Node>,
-    ) -> Self {
+    pub fn leaf(object: Object, kind: NodeKind, children: Vec<Node>) -> Self {
         let mounted = object.mounted;
         let group = object.group;
         let key = object.key.clone();
@@ -253,9 +246,25 @@ impl Node {
         Self::leaf(object, kind, Vec::new())
     }
 
-    /// 节点上是否有可展开的子节点。
+    /// 当前是否真的有子节点。
     pub fn has_children(&self) -> bool {
         !self.children.is_empty()
+    }
+
+    /// 行首是否保留展开槽。
+    ///
+    /// 空 schema / 未挂载源此刻没有子行，但仍是逻辑容器；不能因为快照为空就把它降成叶子，
+    /// 否则用户既看不到箭头，也看不到“未挂载 / 暂无对象”的展开说明。
+    pub fn expandable(&self) -> bool {
+        !self.children.is_empty()
+            || matches!(
+                self.kind,
+                NodeKind::Source
+                    | NodeKind::Catalog
+                    | NodeKind::Schema
+                    | NodeKind::FileSource
+                    | NodeKind::Folder
+            )
     }
 
     /// 按 key 递归找子节点（含自身），返回可变引用。
@@ -263,7 +272,9 @@ impl Node {
         if self.key == key {
             return Some(self);
         }
-        self.children.iter_mut().find_map(|child| child.find_mut(key))
+        self.children
+            .iter_mut()
+            .find_map(|child| child.find_mut(key))
     }
 
     /// 递归清点整棵树里的叶子行（含自身；容器不计）。供计数 / 取样回查复用。
@@ -447,8 +458,10 @@ pub struct Collected {
     pub attached_aliases: Vec<String>,
     /// 每个 catalog 的 `schema → 表 / 视图（含列）`（一次全量读）：源 / 表 / 文件三段
     /// 的子树直接内联，**列跟着对象一起下来**（`duckdb_columns()` 同一次 collect 读完）。
-    pub catalog_objects:
-        std::collections::BTreeMap<String, Vec<engine::duckdb::catalog::CatalogObject>>,
+    pub catalog_objects: BTreeMap<String, Vec<engine::duckdb::catalog::CatalogObject>>,
+    /// 每个 catalog 的 schema 名单（含空 schema）；与 [`Self::catalog_objects`] 分开，
+    /// 避免没有表的 schema 在树上失去展开位。
+    pub catalog_schemas: BTreeMap<String, Vec<String>>,
     /// 表段的**记录驱动**名单（`analysis_table_sources`）：一行一张临时表的配方。
     ///
     /// 「表在不在」由 `catalog_objects`（`memory.rds_tmp`）判，不在这一份里——两份各管一件事：
@@ -477,7 +490,8 @@ impl Collected {
             file_source_objects: Vec::new(),
             file_source_error: None,
             attached_aliases: Vec::new(),
-            catalog_objects: std::collections::BTreeMap::new(),
+            catalog_objects: BTreeMap::new(),
+            catalog_schemas: BTreeMap::new(),
             mount_failures: Vec::new(),
         }
     }
@@ -738,7 +752,10 @@ pub fn tree(collected: &Collected) -> Vec<Node> {
                 Vec::new(),
                 false,
             )],
-            _ => rows.into_iter().map(|row| assemble_node(row, collected)).collect(),
+            _ => rows
+                .into_iter()
+                .map(|row| assemble_node(row, collected))
+                .collect(),
         };
         sections.push(Node::container(
             format!("section:{:?}", group),
@@ -779,13 +796,20 @@ fn relation_stat(object: &engine::duckdb::catalog::CatalogObject) -> String {
     }
 }
 
+/// 面板可见的用户 schema：系统目录与框架内部 schema 不占对象树节点。
+fn visible_schema_name(schema: &str) -> bool {
+    !matches!(schema, "information_schema" | "pg_catalog" | "rds_internal")
+        && !schema.starts_with("pg_temp")
+}
+
 /// schema 行的最右统计：`N 张表`（只数基表；有视图时再带 `M 个视图`）。
 ///
-/// 「表」这一格说的是表，就别把视图混进来充数——视图单独报，用户一眼能分清两类对象。
+/// schema 名单来自 `duckdb_schemas()`，所以 0 是真实清点结果；空 schema 也显示 `0 张表`，
+/// 同时保留展开箭头。视图不混进表数。
 fn schema_stat(tables: usize, views: usize) -> String {
     match (tables, views) {
-        (0, 0) => String::new(),
-        (0, views) => format!("{views} 个视图"),
+        (0, 0) => "0 张表".to_string(),
+        (0, views) => format!("0 张表 · {views} 个视图"),
         (tables, 0) => format!("{tables} 张表"),
         (tables, views) => format!("{tables} 张表 · {views} 个视图"),
     }
@@ -851,8 +875,8 @@ fn assemble_node(object: Object, collected: &Collected) -> Node {
         return assemble_file_source_node(object, collected);
     }
     let kind = leaf_kind(&object);
-    // 表段（`rds_tmp` 里的结果集 / 载入表）：列就在实例里，`memory.rds_tmp."名"` 定位。
-    // 未落表的查询产物根本不进这一段，所以这里出现的对象一律是已加载的。
+    // 表段由 `analysis_table_sources` 登记驱动：未落表的查询产物不进这一段；
+    // 已登记但重启后尚未重载的行仍会出现，只是 `mounted=false`，列快照也为空。
     if object.group == Group::Table {
         let name = object.name.clone();
         let mounted = object.mounted;
@@ -874,16 +898,27 @@ fn assemble_node(object: Object, collected: &Collected) -> Node {
         );
         let stat = meta.map(relation_stat).unwrap_or_default();
         let mut facts = meta.map(ObjectFacts::of).unwrap_or_default();
-        // 配方依赖（重载前按它把源挂回去 / 改名删除前反查）：只有表段能从登记行拿到
-        facts.requires = collected
+        let source_row = collected
             .table_sources
             .iter()
-            .find(|row| row.table_name == name)
+            .find(|row| row.table_name == name);
+        // 配方依赖（重载前按它把源挂回去 / 改名删除前反查）：只有表段能从登记行拿到
+        facts.requires = source_row
             .map(|row| engine::duckdb::temp_table::requires::parse(&row.requires_json))
             .unwrap_or_default();
-        return Node::leaf(object, kind, columns)
+        let mut node = Node::leaf(object, kind, columns)
             .with_stat(stat)
             .with_facts(facts);
+        // 未加载是中性态；只有配方执行失败才给错误色。
+        node.loaded = mounted;
+        if !mounted
+            && let Some(error) = source_row
+                .and_then(|row| row.last_error.as_ref())
+                .filter(|text| !text.trim().is_empty())
+        {
+            node.error = Some(format!("加载失败：{error}"));
+        }
+        return node;
     }
     // 其余（资产叶子、文件源外的文件行、未挂载候选）：叶子，没有下一层。
     Node::leaf_only(object, kind)
@@ -902,6 +937,7 @@ fn assemble_catalog_node(object: Object, alias: String, collected: &Collected) -
     let parent_key = object.key.clone();
     let mut node = Node::leaf_only(object, NodeKind::Source);
     if !mounted {
+        node.loaded = false;
         node.error = collected
             .mount_failures
             .iter()
@@ -949,9 +985,21 @@ fn assemble_catalog_node(object: Object, alias: String, collected: &Collected) -
             .or_default()
             .push((catalog_object, row));
     }
-    let mut children: Vec<Node> = buckets
+    // 空 schema 没有表 / 视图行，但仍要保留 schema 节点和展开箭头：
+    // 名单以 duckdb_schemas() 为准，再并入对象快照里出现过的 schema（兼容元数据竞态）。
+    let schema_names: BTreeSet<String> = collected
+        .catalog_schemas
+        .get(&alias)
         .into_iter()
-        .map(|(schema, rows)| {
+        .flatten()
+        .filter(|schema| visible_schema_name(schema))
+        .cloned()
+        .chain(buckets.keys().cloned())
+        .collect();
+    let mut children: Vec<Node> = schema_names
+        .into_iter()
+        .map(|schema| {
+            let rows = buckets.remove(&schema).unwrap_or_default();
             // schema 行的最右格：按桶里的实数清点（表 / 视图分开报）
             let views = rows
                 .iter()
@@ -1013,7 +1061,8 @@ fn leaf_kind(object: &Object) -> NodeKind {
         Group::Source => NodeKind::Source,
         Group::Table => NodeKind::Table,
         Group::File => NodeKind::File,
-        Group::Cloud => NodeKind::Cloud,    }
+        Group::Cloud => NodeKind::Cloud,
+    }
 }
 
 /// 在 catalog 快照里找一个对象：`(catalog 别名, schema, 候选名)` 三段定位。
@@ -1027,9 +1076,9 @@ fn catalog_object<'a>(
     names: &[&str],
 ) -> Option<&'a engine::duckdb::catalog::CatalogObject> {
     collected.catalog_objects.get(alias).and_then(|objects| {
-        objects.iter().find(|object| {
-            object.schema == schema && names.iter().any(|name| object.name == *name)
-        })
+        objects
+            .iter()
+            .find(|object| object.schema == schema && names.iter().any(|name| object.name == *name))
     })
 }
 
@@ -1080,9 +1129,19 @@ fn assemble_analytics_node(object: Object, collected: &Collected) -> Node {
     for (schema, row) in kids {
         schemas.entry(schema).or_default().push(row);
     }
-    let mut children: Vec<Node> = schemas
+    let schema_names: BTreeSet<String> = collected
+        .catalog_schemas
+        .get(alias)
         .into_iter()
-        .map(|(schema, rows)| {
+        .flatten()
+        .filter(|schema| visible_schema_name(schema))
+        .cloned()
+        .chain(schemas.keys().cloned())
+        .collect();
+    let mut children: Vec<Node> = schema_names
+        .into_iter()
+        .map(|schema| {
+            let rows = schemas.remove(&schema).unwrap_or_default();
             let leaves = rows
                 .into_iter()
                 .map(|mut row| {
@@ -1114,7 +1173,10 @@ fn assemble_analytics_node(object: Object, collected: &Collected) -> Node {
                     // 项目库里也可能有视图（用户自己在分析引擎里建的）：形态认快照，
                     // 快照里没有这张表（资产本体不在 / 没开项目）就按表处理。
                     let is_view = meta.is_some_and(|object| {
-                        matches!(object.kind, engine::duckdb::catalog::CatalogObjectKind::View)
+                        matches!(
+                            object.kind,
+                            engine::duckdb::catalog::CatalogObjectKind::View
+                        )
                     });
                     let stat = meta.map(relation_stat).unwrap_or_default();
                     let facts = meta.map(ObjectFacts::of).unwrap_or_default();
@@ -1141,7 +1203,15 @@ fn assemble_analytics_node(object: Object, collected: &Collected) -> Node {
         })
         .collect();
     children.sort_by(|a, b| a.name.cmp(&b.name));
-    Node::leaf(object, NodeKind::Source, children)
+    let schema_count = children.len();
+    let mut node = Node::leaf(object, NodeKind::Source, children)
+        .with_stat(format!("{schema_count} 个 schema"));
+    // 项目库读取失败时不能伪装成“空分析库”：保留错误并让根节点仍可展开看到原因。
+    if let Some(error) = collected.tables_error.as_ref() {
+        node.loaded = false;
+        node.error = Some(format!("项目分析库清单读取失败：{error}"));
+    }
+    node
 }
 
 /// 文件源节点：下一层直接是「表 / 视图」两组（复用 `file_source_children`，**不垫 schema 层**——
@@ -1205,6 +1275,7 @@ fn assemble_file_source_node(object: Object, collected: &Collected) -> Node {
     // 清点文件源登记本身失败（区别于「schema 还没挂载」）：图标第三态走红，
     // 展开后的空层也给同一句原因。普通未挂载不标 error，只按 muted 处理。
     if !object.mounted {
+        node.loaded = false;
         if let Some(error) = &collected.file_source_error {
             node.error = Some(format!("会话库读不到：{error}"));
         }
@@ -1363,7 +1434,6 @@ pub fn reg_alias(key: &str) -> Option<&str> {
     key.strip_prefix("reg:")
         .filter(|alias| !alias.is_empty() && !alias.contains('|'))
 }
-
 
 /// 文件源行的下一层：**直接是表 / 视图**（规格 §7：一源一 schema，不再垫 schema 层）。
 ///
@@ -1729,14 +1799,18 @@ pub fn collect(shared: &Shared) -> Collected {
                 let Some(session) = instance.session(&info.id) else {
                     continue;
                 };
-                if !engine::duckdb::instance::AnalysisInstance::is_analysis_session(&info, &session) {
+                if !engine::duckdb::instance::AnalysisInstance::is_analysis_session(&info, &session)
+                {
                     continue;
                 }
                 let primary = session.primary_alias();
                 for mounted in session.mounted_sources() {
                     let alias = mounted.alias().to_string();
                     let (note, failed) = match &mounted.state {
-                        engine::duckdb::federation::registry::MountState::Ready { tables, note } => {
+                        engine::duckdb::federation::registry::MountState::Ready {
+                            tables,
+                            note,
+                        } => {
                             let role = if primary.as_deref() == Some(alias.as_str()) {
                                 "主源"
                             } else {
@@ -1745,10 +1819,9 @@ pub fn collect(shared: &Shared) -> Collected {
                             // 降级说明（客户端库参数回退）必须露出来：参数悄悄不生效
                             // 比直接挂不上更难查
                             match note {
-                                Some(extra) => (
-                                    format!("{} 张表 · {} · {}", tables, role, extra),
-                                    None,
-                                ),
+                                Some(extra) => {
+                                    (format!("{} 张表 · {} · {}", tables, role, extra), None)
+                                }
                                 None => (format!("{} 张表 · {}", tables, role), None),
                             }
                         }
@@ -1802,6 +1875,7 @@ pub fn collect(shared: &Shared) -> Collected {
     // 都读不到就给空——空表示"一个都没挂上"，不会被误当成"挂好了"。
     let attached_aliases = engine::duckdb::catalog::attached_aliases();
     let catalog_objects = engine::duckdb::catalog::objects_by_schema();
+    let catalog_schemas = engine::duckdb::catalog::schema_names_by_database();
     let mount_failures = project
         .as_ref()
         .and_then(|p| engine::persistence::analysis_sources::open_in_project(&p.root).ok())
@@ -1827,6 +1901,7 @@ pub fn collect(shared: &Shared) -> Collected {
         file_source_error,
         attached_aliases,
         catalog_objects,
+        catalog_schemas,
         mount_failures,
     }
 }
@@ -1835,9 +1910,9 @@ pub fn collect(shared: &Shared) -> Collected {
 mod tests {
     // 刻意不用 `use super::*`：会把 gpui 的 `test` 属性宏带进作用域。
     use super::{
-        analytics_children, assemble_file_source_node, file_source_children,
-        file_source_schema, objects, reg_alias, AnalysisTableRow, AssetRow, Collected, ConnRow,
-        Group, Object, SessionSource,
+        AnalysisTableRow, AssetRow, Collected, ConnRow, Group, Object, SessionSource,
+        analytics_children, analytics_key, assemble_analytics_node, assemble_file_source_node,
+        assemble_node, file_source_children, file_source_schema, objects, reg_alias,
     };
     use super::{asset_sql_ref, is_parquet_ref};
     use engine::persistence::analysis_sources::{AnalysisSourceKind, AnalysisSourceRow};
@@ -1891,7 +1966,10 @@ mod tests {
             .expect("视图行");
         assert!(view.is_view(), "orders_2026 是普通视图");
         assert!(view.note.contains("实时"), "{}", view.note);
-        assert_eq!(view.sql_ref.as_deref(), Some("\"src_sales\".\"orders_2026\""));
+        assert_eq!(
+            view.sql_ref.as_deref(),
+            Some("\"src_sales\".\"orders_2026\"")
+        );
         let table = leaves
             .iter()
             .find(|leaf| leaf.name == "customers")
@@ -1944,7 +2022,11 @@ mod tests {
             .find(|row| row.key == "filesrc:src_sales")
             .expect("文件源行");
         // 清点失败 ≠ 源没了：错误原话原样落副标题；产物仍在则挂载事实照旧
-        assert!(row.note.contains("另一个程序正在使用此文件"), "{}", row.note);
+        assert!(
+            row.note.contains("另一个程序正在使用此文件"),
+            "{}",
+            row.note
+        );
         // 生产路径里清点失败时快照为空（行未挂载）：节点要带 error 走红态
         let mut unreadable = sample();
         unreadable.file_source_objects.clear();
@@ -1975,7 +2057,8 @@ mod tests {
         engine::persistence::analysis_table_sources::TableSourceRow::new(name, "", kind, sql)
     }
 
-    fn registered_row(id: &str, name: &str, conn: Option<&str>, alias: &str) -> AnalysisSourceRow {        AnalysisSourceRow {
+    fn registered_row(id: &str, name: &str, conn: Option<&str>, alias: &str) -> AnalysisSourceRow {
+        AnalysisSourceRow {
             id: id.to_string(),
             name: name.to_string(),
             kind: AnalysisSourceKind::Conn,
@@ -1992,7 +2075,9 @@ mod tests {
         if node.name == name {
             return Some(node);
         }
-        node.children.iter().find_map(|child| find_named(child, name))
+        node.children
+            .iter()
+            .find_map(|child| find_named(child, name))
     }
 
     fn sample() -> Collected {
@@ -2124,77 +2209,88 @@ mod tests {
             file_source_error: None,
             // 源层事实：`mysql_src` 此刻挂着（登记行 + 会话事实同一份），表清单内联一棵子树
             attached_aliases: vec!["mysql_src".into(), "analytics".into()],
-            catalog_objects: std::collections::BTreeMap::from([(
-                "mysql_src".to_string(),
-                vec![
-                    engine::duckdb::catalog::CatalogObject {
-                        schema: "shop".into(),
-                        name: "orders".into(),
-                        kind: engine::duckdb::catalog::CatalogObjectKind::Table,
-                        comment: None,
-                        estimated_size: None,
-                        column_count: 2,
-                        sql: None,
-                        temporary: false,
-                        columns: vec![
-                            engine::duckdb::catalog::CatalogColumn {
-                                name: "id".into(),
-                                data_type: "INTEGER".into(),
-                                nullable: false,
-                                default: None,
-                                comment: None,
-                            },
-                            engine::duckdb::catalog::CatalogColumn {
-                                name: "amount".into(),
-                                data_type: "DECIMAL(12,2)".into(),
-                                nullable: true,
-                                default: None,
-                                comment: None,
-                            },
-                        ],
-                    },
-                    engine::duckdb::catalog::CatalogObject {
-                        schema: "shop".into(),
-                        name: "customers".into(),
-                        kind: engine::duckdb::catalog::CatalogObjectKind::Table,
-                        comment: None,
-                        estimated_size: None,
-                        column_count: 0,
-                        sql: None,
-                        temporary: false,
-                        columns: Vec::new(),
-                    },
-                ],
-            ),
-            // 表段的两张临时表此刻都真在 `memory.rds_tmp` 里（三态里的"已加载"）
-            (
-                engine::analysis::materialize::MATERIALIZE_CATALOG.to_string(),
-                vec![
-                    engine::duckdb::catalog::CatalogObject {
-                        schema: engine::duckdb::temp_table::temp_schema::SHARED_TEMP_SCHEMA.into(),
-                        name: "tmp_q_结果_3".into(),
-                        kind: engine::duckdb::catalog::CatalogObjectKind::Table,
-                        comment: None,
-                        estimated_size: None,
-                        column_count: 0,
-                        sql: None,
-                        temporary: true,
-                        columns: Vec::new(),
-                    },
-                    engine::duckdb::catalog::CatalogObject {
-                        schema: engine::duckdb::temp_table::temp_schema::SHARED_TEMP_SCHEMA.into(),
-                        name: "tmp_l_orders_shop_20261124120000_ab12cd34".into(),
-                        kind: engine::duckdb::catalog::CatalogObjectKind::Table,
-                        comment: None,
-                        estimated_size: None,
-                        column_count: 0,
-                        sql: None,
-                        temporary: true,
-                        columns: Vec::new(),
-                    },
-                ],
-            ),
-        ]),
+            catalog_objects: std::collections::BTreeMap::from([
+                (
+                    "mysql_src".to_string(),
+                    vec![
+                        engine::duckdb::catalog::CatalogObject {
+                            schema: "shop".into(),
+                            name: "orders".into(),
+                            kind: engine::duckdb::catalog::CatalogObjectKind::Table,
+                            comment: None,
+                            estimated_size: None,
+                            column_count: 2,
+                            sql: None,
+                            temporary: false,
+                            columns: vec![
+                                engine::duckdb::catalog::CatalogColumn {
+                                    name: "id".into(),
+                                    data_type: "INTEGER".into(),
+                                    nullable: false,
+                                    default: None,
+                                    comment: None,
+                                },
+                                engine::duckdb::catalog::CatalogColumn {
+                                    name: "amount".into(),
+                                    data_type: "DECIMAL(12,2)".into(),
+                                    nullable: true,
+                                    default: None,
+                                    comment: None,
+                                },
+                            ],
+                        },
+                        engine::duckdb::catalog::CatalogObject {
+                            schema: "shop".into(),
+                            name: "customers".into(),
+                            kind: engine::duckdb::catalog::CatalogObjectKind::Table,
+                            comment: None,
+                            estimated_size: None,
+                            column_count: 0,
+                            sql: None,
+                            temporary: false,
+                            columns: Vec::new(),
+                        },
+                    ],
+                ),
+                // 表段的两张临时表此刻都真在 `memory.rds_tmp` 里（三态里的"已加载"）
+                (
+                    engine::analysis::materialize::MATERIALIZE_CATALOG.to_string(),
+                    vec![
+                        engine::duckdb::catalog::CatalogObject {
+                            schema: engine::duckdb::temp_table::temp_schema::SHARED_TEMP_SCHEMA
+                                .into(),
+                            name: "tmp_q_结果_3".into(),
+                            kind: engine::duckdb::catalog::CatalogObjectKind::Table,
+                            comment: None,
+                            estimated_size: None,
+                            column_count: 0,
+                            sql: None,
+                            temporary: true,
+                            columns: Vec::new(),
+                        },
+                        engine::duckdb::catalog::CatalogObject {
+                            schema: engine::duckdb::temp_table::temp_schema::SHARED_TEMP_SCHEMA
+                                .into(),
+                            name: "tmp_l_orders_shop_20261124120000_ab12cd34".into(),
+                            kind: engine::duckdb::catalog::CatalogObjectKind::Table,
+                            comment: None,
+                            estimated_size: None,
+                            column_count: 0,
+                            sql: None,
+                            temporary: true,
+                            columns: Vec::new(),
+                        },
+                    ],
+                ),
+            ]),
+            catalog_schemas: std::collections::BTreeMap::from([
+                ("mysql_src".to_string(), vec!["shop".to_string()]),
+                (
+                    "analytics".to_string(),
+                    vec!["main".to_string(), "mock_场景A".to_string()],
+                ),
+                ("memory".to_string(), vec!["rds_tmp".to_string()]),
+            ]),
             mount_failures: Vec::new(),
         }
     }
@@ -2356,7 +2452,11 @@ mod tests {
             .find(|row| row.key == "asset:arp_2")
             .expect("资产行要在 analytics 节点下");
         assert!(asset.key.starts_with("asset:"), "资产行键：{}", asset.key);
-        assert!(asset.note.contains("只读"), "只读写在副标题：{}", asset.note);
+        assert!(
+            asset.note.contains("只读"),
+            "只读写在副标题：{}",
+            asset.note
+        );
         // 表段只剩会话级临时表：分析库的表一张都不在平铺清单里
         let flat = objects(&c);
         assert!(
@@ -2365,6 +2465,61 @@ mod tests {
                 .all(|o| o.key.starts_with("result:") || o.key.starts_with("load:")),
             "表段只该有结果集 / 载入：{flat:?}"
         );
+    }
+
+    /// 空 schema 也必须保留展开位：schema 名单来自 `duckdb_schemas()`，不能只从非空表桶反推。
+    #[test]
+    fn empty_analytics_schema_remains_expandable() {
+        let mut c = Collected::empty();
+        c.project_open = true;
+        c.attached_aliases.push("analytics".to_string());
+        c.catalog_schemas.insert(
+            "analytics".to_string(),
+            vec![
+                "main".to_string(),
+                "rds_internal".to_string(),
+                "information_schema".to_string(),
+            ],
+        );
+
+        let root = Object {
+            key: analytics_key(),
+            name: "analytics".to_string(),
+            note: String::new(),
+            group: Group::Source,
+            view: false,
+            mounted: true,
+            sql_ref: None,
+        };
+        let analytics = assemble_analytics_node(root, &c);
+        assert_eq!(analytics.stat, "1 个 schema");
+        assert_eq!(analytics.children.len(), 1, "框架 / 系统 schema 不进面板");
+        let main = &analytics.children[0];
+        assert_eq!(main.name, "main");
+        assert!(main.expandable(), "空 schema 仍保留箭头与展开层");
+        assert_eq!(main.stat, "0 张表");
+    }
+
+    /// 表源未加载且有上次执行错误时，错误要传到树节点，供行图标走红态。
+    #[test]
+    fn failed_table_source_carries_node_error() {
+        let mut c = Collected::empty();
+        c.project_open = true;
+        let mut row = table_source_row(
+            "broken_result",
+            engine::persistence::analysis_table_sources::TableSourceKind::Result,
+            "SELECT * FROM missing_source.orders",
+        );
+        row.last_error = Some("源没挂上".to_string());
+        c.table_sources = vec![row];
+
+        let object = objects(&c)
+            .into_iter()
+            .find(|row| row.key == "result:broken_result")
+            .expect("表层登记行");
+        let node = assemble_node(object, &c);
+        assert!(!node.mounted);
+        assert_eq!(node.error.as_deref(), Some("加载失败：源没挂上"));
     }
 
     /// 资产身份用 `resource_id`，不用名字。
@@ -2583,11 +2738,17 @@ mod tests {
         // 库文件是 catalog：`别名.schema.表` 才查得到，行上不给
         assert_eq!(by("fileview:f_warehouse").sql_ref, None);
         // 源库连接行、结果集都按各自口径
-        assert_eq!(by("reg:mysql_src").sql_ref, None, "源行只给别名：叶子才拼 <别名>.<schema>.<表>");
-        assert!(by("result:tmp_q_结果_3")
-            .sql_ref
-            .as_deref()
-            .is_some_and(|s| s.starts_with('"')));
+        assert_eq!(
+            by("reg:mysql_src").sql_ref,
+            None,
+            "源行只给别名：叶子才拼 <别名>.<schema>.<表>"
+        );
+        assert!(
+            by("result:tmp_q_结果_3")
+                .sql_ref
+                .as_deref()
+                .is_some_and(|s| s.starts_with('"'))
+        );
     }
 
     /// 临时结果集是会话级对象：落在表段，挂载事实为真。
@@ -2596,7 +2757,11 @@ mod tests {
         let rows = objects(&sample());
         let result = rows.iter().find(|o| o.key.starts_with("result:")).unwrap();
         assert_eq!(result.group, Group::Table, "临时表落在表段，不单独成段");
-        assert!(result.key.starts_with("result:"), "结果集身份在 key：{}", result.key);
+        assert!(
+            result.key.starts_with("result:"),
+            "结果集身份在 key：{}",
+            result.key
+        );
         assert!(result.mounted, "进程单例里的表是已挂载事实");
     }
 
@@ -2759,14 +2924,20 @@ mod tests {
         let rows = objects(&c);
         let by = |name: &str| {
             rows.iter()
-                .find(|row| row.key == format!("result:{name}") || row.key == format!("load:{name}"))
+                .find(|row| {
+                    row.key == format!("result:{name}") || row.key == format!("load:{name}")
+                })
                 .cloned()
                 .expect("表段行")
         };
 
         let loaded = by("tmp_q_在");
         assert!(loaded.mounted, "表在 `memory.rds_tmp` 里就是亮的");
-        assert!(loaded.key.starts_with("result:"), "结果集身份在 key：{}", loaded.key);
+        assert!(
+            loaded.key.starts_with("result:"),
+            "结果集身份在 key：{}",
+            loaded.key
+        );
 
         let missing = by("tmp_q_不在");
         assert!(!missing.mounted, "表不在：图标暗、引用类动作不开放");
@@ -2941,7 +3112,8 @@ mod tests {
         assert!(asset.mounted, "本体表在，挂载事实为真");
 
         // 表没了（被删 / 换了项目）：行留着、挂载事实记为未挂载
-        c.analysis_tables.retain(|row| row.name != "arp_客户画像_v2");
+        c.analysis_tables
+            .retain(|row| row.name != "arp_客户画像_v2");
         let stale = analytics_asset(&c);
         assert!(!stale.mounted, "本体表不在了 = 未挂载");
 
@@ -2958,7 +3130,9 @@ mod tests {
         // 本体行来自进程全局底座清单（宿主开项目时 `set_bases`）；测试内注入一条保证确定性。
         engine::duckdb::federation::session::set_bases(vec![
             engine::duckdb::federation::session::BaseMount {
-                alias: super::analytics_key().trim_start_matches("base:").to_string(),
+                alias: super::analytics_key()
+                    .trim_start_matches("base:")
+                    .to_string(),
                 path: "D:/data/project.duckdb".into(),
             },
         ]);
@@ -3011,7 +3185,11 @@ mod tests {
         assert_eq!(db_file.children.len(), 1, "一个 schema");
         assert_eq!(db_file.children[0].name, "main");
         let folder = &db_file.children[0].children[0];
-        assert_eq!(folder.kind, super::NodeKind::Folder, "schema 下先是类别文件夹");
+        assert_eq!(
+            folder.kind,
+            super::NodeKind::Folder,
+            "schema 下先是类别文件夹"
+        );
         assert_eq!(folder.name, "表");
         assert_eq!(folder.children[0].name, "daily");
 
@@ -3158,7 +3336,10 @@ mod tests {
         );
         assert_eq!(orders.stat, "1234 行 · 2 列");
         let view = find_named(shop, "big_orders").expect("视图叶子");
-        assert_eq!(view.object.as_ref().map(|o| o.note.as_str()), Some("大额订单"));
+        assert_eq!(
+            view.object.as_ref().map(|o| o.note.as_str()),
+            Some("大额订单")
+        );
         // 视图没有行数可估：只报列
         assert_eq!(view.stat, "3 列");
 
@@ -3247,7 +3428,6 @@ mod tests {
         );
         assert!(!customers.has_children(), "无列的叶子不可展开");
     }
-
 }
 
 #[cfg(test)]

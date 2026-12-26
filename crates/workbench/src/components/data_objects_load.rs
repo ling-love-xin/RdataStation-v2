@@ -191,17 +191,12 @@ fn offer_enable_ability(
         let project_root = project_root.clone();
         let extension = extension.clone();
 
-        let content = div()
-            .v_flex()
-            .w_full()
-            .gap_2()
-            .child(body.clone())
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child("启用只写当前项目的开关，不动扩展文件本身；下载仍由扩展管理面负责。"),
-            );
+        let content = div().v_flex().w_full().gap_2().child(body.clone()).child(
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child("启用只写当前项目的开关，不动扩展文件本身；下载仍由扩展管理面负责。"),
+        );
 
         let cancel = Button::new("ability-gate-cancel")
             .label("先不启用")
@@ -320,18 +315,85 @@ fn mount_attach_row(shared: &Shared, alias: &str) -> Result<String, String> {
     )
     .inspect_err(|reason| {
         // 失败原话落库：源层图标第三态（红）读的就是它，面板重启后也还看得见
-        let _ = mount_state::mark_failed(
-            &conn,
-            mount_state::OwnerKind::Attach,
-            &row.id,
-            reason,
-        );
+        let _ = mount_state::mark_failed(&conn, mount_state::OwnerKind::Attach, &row.id, reason);
     })?;
     let fingerprint =
         engine::duckdb::federation::replay::fingerprint(&row, pair.as_ref().map(|(cred, _)| cred));
     mount_state::mark_mounted(&conn, mount_state::OwnerKind::Attach, &row.id, &fingerprint)
         .map_err(|error| format!("刷新挂载现状失败：{error}"))?;
     Ok(format!("「{mounted}」已挂上"))
+}
+
+/// 源行右键「编辑登记」：按别名找到稳定登记 id，再打开单源表单。
+///
+/// 顶部工具栏的大入口保留完整向导；面板行内编辑不是新增向导，必须直接落到这一行的表单。
+pub fn open_source_editor_by_alias(
+    shared: &Shared,
+    alias: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let id = (|| -> Result<Option<String>, String> {
+        let root = shared
+            .project_root()
+            .ok_or_else(|| "还没有打开项目：源登记在项目库里".to_string())?;
+        let conn = engine::persistence::analysis_sources::open_in_project(&root)
+            .map_err(|error| format!("打开项目库失败：{error}"))?;
+        Ok(engine::persistence::attach_sources::list(&conn)
+            .map_err(|error| format!("读登记失败：{error}"))?
+            .into_iter()
+            .find(|row| row.alias == alias)
+            .map(|row| row.id))
+    })();
+
+    match id {
+        Ok(Some(id)) => {
+            crate::components::add_source::source_form_window::open_source_form(
+                shared.clone(),
+                Some(id),
+                window,
+                cx,
+            );
+        }
+        Ok(None) => shared.say_error(format!("登记表里没有别名「{alias}」（可能刚被删）"), cx),
+        Err(reason) => shared.say_error(reason, cx),
+    }
+}
+
+/// 文件源行右键「编辑源配置」：按 schema 反查文件源登记 id，再打开单文件源表单。
+pub fn open_file_editor_by_schema(
+    shared: &Shared,
+    schema: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let id = (|| -> Result<Option<String>, String> {
+        let root = shared
+            .project_root()
+            .ok_or_else(|| "还没有打开项目：文件源登记在项目库里".to_string())?;
+        let rows = engine::persistence::analysis_file_sources::list_in_project(&root)
+            .map_err(|error| format!("读文件源登记失败：{error}"))?;
+        Ok(rows
+            .into_iter()
+            .find(|row| row.schema_name == schema)
+            .map(|row| row.id))
+    })();
+
+    match id {
+        Ok(Some(id)) => {
+            crate::components::add_source::file_form_window::open_file_form_detached(
+                shared.clone(),
+                Some(id),
+                window,
+                cx,
+            );
+        }
+        Ok(None) => shared.say_error(
+            format!("文件源「{schema}」还没有可编辑的登记行；内置源可先使用重命名。"),
+            cx,
+        ),
+        Err(reason) => shared.say_error(reason, cx),
+    }
 }
 
 /// 源层右键「卸载」：`DETACH` + 归还临时 secret，登记行不动。
@@ -349,8 +411,9 @@ pub fn unmount_attach_source(shared: &Shared, alias: &str, cx: &mut App) {
             .find(|row| row.alias == alias)
             .ok_or_else(|| format!("登记表里没有别名「{alias}」"))?;
         let cred = match row.cred_id.as_deref() {
-            Some(id) => credentials::find(&conn, id)
-                .map_err(|error| format!("读凭据失败：{error}"))?,
+            Some(id) => {
+                credentials::find(&conn, id).map_err(|error| format!("读凭据失败：{error}"))?
+            }
             None => None,
         };
         engine::duckdb::federation::attach_mount::unmount_row(
@@ -384,8 +447,9 @@ pub fn deregister_attach_source(shared: &Shared, alias: &str, cx: &mut App) {
             .find(|row| row.alias == alias)
             .ok_or_else(|| format!("登记表里没有别名「{alias}」"))?;
         let cred = match row.cred_id.as_deref() {
-            Some(id) => credentials::find(&conn, id)
-                .map_err(|error| format!("读凭据失败：{error}"))?,
+            Some(id) => {
+                credentials::find(&conn, id).map_err(|error| format!("读凭据失败：{error}"))?
+            }
             None => None,
         };
         engine::duckdb::federation::attach_mount::unmount_row(
@@ -393,8 +457,7 @@ pub fn deregister_attach_source(shared: &Shared, alias: &str, cx: &mut App) {
             &row.alias,
             cred.as_ref(),
         )?;
-        attach_sources::delete(&conn, &row.id)
-            .map_err(|error| format!("删登记失败：{error}"))?;
+        attach_sources::delete(&conn, &row.id).map_err(|error| format!("删登记失败：{error}"))?;
         let _ = mount_state::forget(&conn, mount_state::OwnerKind::Attach, &row.id);
         Ok(format!("已删除登记「{alias}」"))
     })();
@@ -547,7 +610,10 @@ pub fn reload_table_source(shared: &Shared, name: &str, cx: &mut App) {
             let engine::duckdb::temp_table::requires::RecipeDep::Catalog { catalog } = dep else {
                 continue;
             };
-            if attached.iter().any(|alias| alias.eq_ignore_ascii_case(catalog)) {
+            if attached
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(catalog))
+            {
                 continue;
             }
             let conn_id = registry_rows
@@ -572,14 +638,17 @@ pub fn reload_table_source(shared: &Shared, name: &str, cx: &mut App) {
         // 判据与词汇表同源：有 `analysis_table_sources` 记录 **且** 此刻真在 `rds_tmp` 里。
         // 不递归重载（会成环 / 雪崩），只在失败原话里点名。
         let in_rds_tmp = engine::duckdb::catalog::temp_table_names();
-        let present: Vec<String> = engine::persistence::analysis_table_sources::list_in_project(
-            &project,
-        )
-        .unwrap_or_default()
-        .into_iter()
-        .map(|row| row.table_name)
-        .filter(|table| in_rds_tmp.iter().any(|name| name.eq_ignore_ascii_case(table)))
-        .collect();
+        let present: Vec<String> =
+            engine::persistence::analysis_table_sources::list_in_project(&project)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|row| row.table_name)
+                .filter(|table| {
+                    in_rds_tmp
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case(table))
+                })
+                .collect();
         let missing_temps: Vec<String> = deps
             .iter()
             .filter_map(|dep| match dep {
@@ -669,22 +738,19 @@ pub fn reload_table_source(shared: &Shared, name: &str, cx: &mut App) {
 ///
 /// 表名是表层展示与 SQL 引用一致的裸名：改名后登记表与实例册同步换名，面板按新名列出。
 /// 保留名 / 占用名由引擎拒绝并回原话；`current` 缺实例时给错误回执。
-pub fn open_rename_temp_dialog(
-    shared: &Shared,
-    current: &str,
-    window: &mut Window,
-    cx: &mut App,
-) {
+pub fn open_rename_temp_dialog(shared: &Shared, current: &str, window: &mut Window, cx: &mut App) {
     use gpui_kit::base::StyledExt as _;
+    use gpui_kit::component::ActiveTheme as _;
     use gpui_kit::component::button::Button;
     use gpui_kit::component::dialog::DialogFooter;
     use gpui_kit::component::input::{Input, InputState};
-    use gpui_kit::component::ActiveTheme as _;
     use gpui_kit::prelude::FluentBuilder as _;
     use gpui_kit::{AppContext as _, ParentElement as _, Styled as _, div};
 
     let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("新表名"));
-    name_input.update(cx, |state, cx| state.set_value(current.to_string(), window, cx));
+    name_input.update(cx, |state, cx| {
+        state.set_value(current.to_string(), window, cx)
+    });
     // 影响面在**开窗这一刻**算好（事件路径允许读库）：改名不改写别人的配方，
     // 只把「谁依赖它」说清楚，让用户自己决定改不改那些配方。
     let dependents = temp_dependents(shared, current);
@@ -708,7 +774,8 @@ pub fn open_rename_temp_dialog(
                     // 记录驱动的表名同步换（配方不动）：只 DROP/ALTER 不换登记，
                     // 面板会按旧名列出"未加载"，而库里已经是新名了
                     if let Some(project) = shared.project_root()
-                        && let Ok(conn) = engine::persistence::analysis_table_sources::open_in_project(&project)
+                        && let Ok(conn) =
+                            engine::persistence::analysis_table_sources::open_in_project(&project)
                     {
                         let _ = engine::persistence::analysis_table_sources::rename(
                             &conn, &current, &new_name,
@@ -781,7 +848,6 @@ pub fn open_rename_temp_dialog(
             .on_cancel(|_, _, _| true)
     });
 }
-
 
 /// 「有值即登记」的落点（用户口径 2026-11-26）：连接开关有值 = 它能被 DuckDB 直连，
 /// 项目登记表里就必须有它（同期把别名写回 `connections.analysis_alias`，两侧同一笔事务）；
@@ -946,10 +1012,10 @@ pub fn open_rename_catalog_dialog(
     cx: &mut App,
 ) {
     use gpui_kit::base::StyledExt as _;
+    use gpui_kit::component::ActiveTheme as _;
     use gpui_kit::component::button::Button;
     use gpui_kit::component::dialog::DialogFooter;
     use gpui_kit::component::input::{Input, InputState};
-    use gpui_kit::component::ActiveTheme as _;
     use gpui_kit::prelude::FluentBuilder as _;
     use gpui_kit::{AppContext as _, ParentElement as _, Styled as _, div};
 
@@ -961,8 +1027,9 @@ pub fn open_rename_catalog_dialog(
         );
         return;
     };
-    let name_input =
-        cx.new(|cx| InputState::new(window, cx).placeholder("新的 catalog 名（字母 / 数字 / 下划线）"));
+    let name_input = cx.new(|cx| {
+        InputState::new(window, cx).placeholder("新的 catalog 名（字母 / 数字 / 下划线）")
+    });
     name_input.update(cx, |state, cx| state.set_value(current.clone(), window, cx));
 
     let shared_owned = shared.clone();
@@ -978,7 +1045,10 @@ pub fn open_rename_catalog_dialog(
             match rename_catalog(&shared, &conn, &wanted) {
                 Ok(alias) => {
                     *error_slot.borrow_mut() = None;
-                    shared.say(format!("已改名为 {alias}（登记已更新，实例上当场生效）"), cx);
+                    shared.say(
+                        format!("已改名为 {alias}（登记已更新，实例上当场生效）"),
+                        cx,
+                    );
                     refresh(&shared, cx);
                     true
                 }
@@ -1053,15 +1123,17 @@ pub fn open_rename_file_source_dialog(
     cx: &mut App,
 ) {
     use gpui_kit::base::StyledExt as _;
+    use gpui_kit::component::ActiveTheme as _;
     use gpui_kit::component::button::Button;
     use gpui_kit::component::dialog::DialogFooter;
     use gpui_kit::component::input::{Input, InputState};
-    use gpui_kit::component::ActiveTheme as _;
     use gpui_kit::prelude::FluentBuilder as _;
     use gpui_kit::{AppContext as _, ParentElement as _, Styled as _, div};
 
     let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("新的显示名"));
-    name_input.update(cx, |state, cx| state.set_value(current.to_string(), window, cx));
+    name_input.update(cx, |state, cx| {
+        state.set_value(current.to_string(), window, cx)
+    });
 
     let shared_owned = shared.clone();
     let schema_owned = schema.to_string();
@@ -1074,7 +1146,8 @@ pub fn open_rename_file_source_dialog(
         move |cx: &mut App| -> bool {
             let wanted = input.read(cx).value().trim().to_string();
             let Some(root) = shared.project_root() else {
-                *error_slot.borrow_mut() = Some("还没有打开项目：内置源的名字存在项目里".to_string());
+                *error_slot.borrow_mut() =
+                    Some("还没有打开项目：内置源的名字存在项目里".to_string());
                 return false;
             };
             match crate::services::builtin_sources::rename(&root, &schema, &wanted) {
@@ -1106,13 +1179,10 @@ pub fn open_rename_file_source_dialog(
                     .v_flex()
                     .w_full()
                     .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child("只改面板上叫它什么：schema（`project` / `global`）与 \
-                                   已经挂出来的视图都不变，SQL 里写的限定名照旧。"),
-                    )
+                    .child(div().text_xs().text_color(muted).child(
+                        "只改面板上叫它什么：schema（`project` / `global`）与 \
+                                   已经挂出来的视图都不变，SQL 里写的限定名照旧。",
+                    ))
                     .child(Input::new(&name_input))
                     .when_some(error, |el, reason| {
                         el.child(
@@ -1174,8 +1244,8 @@ fn rename_catalog(shared: &Shared, conn_id: &str, new_alias: &str) -> Result<Str
             row
         });
     if let Some(row) = attached_row.as_ref() {
-        let written = engine::persistence::attach_sources::update(&db, row)
-            .map_err(|e| e.to_string())?;
+        let written =
+            engine::persistence::attach_sources::update(&db, row).map_err(|e| e.to_string())?;
         if !written {
             return Err(format!("登记行不存在，改名失败：{old}"));
         }
@@ -1210,4 +1280,3 @@ fn rename_catalog(shared: &Shared, conn_id: &str, new_alias: &str) -> Result<Str
     let _ = analysis_sources::publish_project(&root);
     Ok(wanted.to_string())
 }
-

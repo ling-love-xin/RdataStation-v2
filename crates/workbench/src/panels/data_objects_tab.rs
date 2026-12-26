@@ -1,4 +1,4 @@
-﻿//! 「数据对象」右 dock tab：DuckDB 分析实例目录事实的递归画像，与左侧数据导航栏同一套
+//! 「数据对象」右 dock tab：DuckDB 分析实例目录事实的递归画像，与左侧数据导航栏同一套
 //! 目录树画法（段标题 → 容器 → 叶子，缩进分层，折叠 / 展开）。
 //!
 //! 取数在**事件路径**（构造 / 刷新）跑一次并写进 `Shared::data_objects`，渲染只读缓存——
@@ -19,12 +19,11 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::dock::PanelEvent as BasePanelEvent;
 use gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel, PanelControl};
-use gpui_kit::component::empty::{
-    Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle,
-};
+use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use shared::i18n::tr;
@@ -266,7 +265,10 @@ impl DataObjectsTab {
     fn node_visible(node: &data_objects::Node, query: &str) -> bool {
         query.is_empty()
             || node.name.to_lowercase().contains(query)
-            || node.children.iter().any(|child| Self::node_visible(child, query))
+            || node
+                .children
+                .iter()
+                .any(|child| Self::node_visible(child, query))
     }
 
     /// 画单个树节点：容器（本体 / catalog / schema / 文件源）带展开指示，叶子带身份小标。
@@ -280,7 +282,7 @@ impl DataObjectsTab {
     ) -> Stateful<Div> {
         let colors = cx.theme().colors;
         let object = node.object.clone();
-        let is_container = node.has_children();
+        let is_container = node.expandable();
         // 文件夹（表 / 视图组）默认展开：组只是归位，不该再点一次才看见东西。
         // 其它层默认收起，`expanded` 里存的是「被切换过的 key」，两种默认态共用这一份状态。
         let toggled = self.expanded.contains(&node.key);
@@ -291,20 +293,21 @@ impl DataObjectsTab {
         };
         let selected = self.selected_key.as_deref() == Some(node.key.as_str());
         let muted = colors.muted_foreground;
-        // 图标颜色 = 挂载三态（2026-12-26 扩到文件源 / catalog 底座）：
-        // 亮 = 已挂载、暗 = 未挂载、红 = 上次挂载或清点失败。
+        // 图标颜色 = 状态三态：绿 = 已挂载 / 已加载，灰 = 未挂载 / 未加载，红 = 失败。
         // 「挂没挂」只认 DuckDB 事实（`node.mounted`，源自 `collected.attached_aliases`），
-        // 失败原话在 `node.error` 上。表 / 视图 / 列等叶子维持中性色，类别靠形状。
-        let mount_root = matches!(
+        // 失败原话在 `node.error` 上。源库内部表 / 视图 / 列维持中性色，类别靠形状；
+        // 表层登记行本身是加载状态载体，因此与挂载根使用同一组状态色。
+        let status_node = matches!(
             node.kind,
             data_objects::NodeKind::Source
                 | data_objects::NodeKind::Catalog
                 | data_objects::NodeKind::FileSource
-        );
+        ) || (node.group == data_objects::Group::Table
+            && node.kind == data_objects::NodeKind::Table);
         let icon_color = if node.error.is_some() {
             colors.danger
-        } else if mount_root && node.mounted {
-            colors.primary
+        } else if status_node && node.mounted {
+            colors.success
         } else {
             muted
         };
@@ -312,13 +315,23 @@ impl DataObjectsTab {
         // 类别形状与导航一致：源/库=database，schema=folder-tree，文件源=folder，文件=file-spreadsheet，
         // 表=table，视图=eye；资产路径取自 gpui-kit-assets 全量 Lucide（与 `nav_icon` 同法）。
         let icon_path: &'static str = match node.kind {
-            data_objects::NodeKind::Source | data_objects::NodeKind::Catalog => "icons/database.svg",
+            data_objects::NodeKind::Source | data_objects::NodeKind::Catalog => {
+                "icons/database.svg"
+            }
             data_objects::NodeKind::Schema => "icons/folder-tree.svg",
             data_objects::NodeKind::Folder => {
-                if open { "icons/folder-open.svg" } else { "icons/folder.svg" }
+                if open {
+                    "icons/folder-open.svg"
+                } else {
+                    "icons/folder.svg"
+                }
             }
             data_objects::NodeKind::FileSource => {
-                if open { "icons/folder-open.svg" } else { "icons/folder.svg" }
+                if open {
+                    "icons/folder-open.svg"
+                } else {
+                    "icons/folder.svg"
+                }
             }
             data_objects::NodeKind::File => "icons/file-spreadsheet.svg",
             data_objects::NodeKind::Cloud => "icons/cloud.svg",
@@ -443,13 +456,7 @@ impl DataObjectsTab {
         // 取不到就整格不画（不写 0 / — 冒充有数据）。
         row = row.child(div().flex_1());
         if !stat.is_empty() {
-            row = row.child(
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(stat),
-            );
+            row = row.child(div().flex_none().text_xs().text_color(muted).child(stat));
         }
 
         // 列子节点（已加载对象的字段层）：菜单与「复制列清单」都按它们生成
@@ -473,22 +480,18 @@ impl DataObjectsTab {
         let mut list = list.child(row.into_any_element());
 
         if is_container && open {
-            // 未挂载 / 不在快照里的行展开后是空层：有原因就亮原因，没有就什么都不画
-            if !node.loaded {
-                if let Some(error) = &node.error {
-                    list = list.child(self.node_notice(depth, error, colors.danger));
-                }
-            } else if let Some(error) = &node.error {
+            if let Some(error) = &node.error {
                 list = list.child(self.node_notice(depth, error, colors.danger));
+            } else if !node.loaded {
+                let hint = match node.kind {
+                    data_objects::NodeKind::FileSource => "文件源未挂载或尚未生成对象",
+                    _ => "源未挂载",
+                };
+                list = list.child(self.node_notice(depth, hint, muted));
+            } else if node.children.is_empty() {
+                list = list.child(self.node_notice(depth, "暂无表或视图", muted));
             } else {
-                list = self.render_tree_nodes(
-                    &node.children,
-                    depth + 1,
-                    list,
-                    entity,
-                    cx,
-                    "",
-                );
+                list = self.render_tree_nodes(&node.children, depth + 1, list, entity, cx, "");
             }
         }
         list
@@ -564,11 +567,15 @@ impl DataObjectsTab {
                 .clone()
                 .filter(|r| !r.trim().is_empty() && obj.mounted && !is_column)
             {
-                menu = with_reference_actions(menu, &shared, &name, &reference, in_project_analytics);
+                menu =
+                    with_reference_actions(menu, &shared, &name, &reference, in_project_analytics);
             }
 
             // 未登记表：归档为表资产（只写登记，不搬数据）
-            if let (false, Some(table)) = (is_column, obj.key.strip_prefix("project:").map(str::to_string)) {
+            if let (false, Some(table)) = (
+                is_column,
+                obj.key.strip_prefix("project:").map(str::to_string),
+            ) {
                 let s = shared.clone();
                 let label = name.clone();
                 menu = menu.item(PopupMenuItem::new(tr("归档为表资产")).on_click(
@@ -594,13 +601,11 @@ impl DataObjectsTab {
             {
                 let s = shared.clone();
                 let tname = table.clone();
-                menu = menu.item(PopupMenuItem::new(tr("重新加载")).on_click(
-                    move |_, _, cx| {
-                        crate::components::data_objects_load::reload_table_source(
-                            &s, &tname, cx,
-                        );
-                    },
-                ));
+                menu = menu.item(
+                    PopupMenuItem::new(tr("重新加载")).on_click(move |_, _, cx| {
+                        crate::components::data_objects_load::reload_table_source(&s, &tname, cx);
+                    }),
+                );
             }
             if !is_column
                 && obj.mounted
@@ -712,11 +717,28 @@ impl DataObjectsTab {
                 let s = shared.clone();
                 let schema = schema.to_string();
                 let current = name.clone();
-                menu = menu.item(PopupMenuItem::new(tr("重命名…")).on_click(move |_, window, cx| {
-                    crate::components::data_objects_load::open_rename_file_source_dialog(
-                        &s, &schema, &current, window, cx,
-                    );
-                }));
+                menu = menu.item(PopupMenuItem::new(tr("重命名…")).on_click(
+                    move |_, window, cx| {
+                        crate::components::data_objects_load::open_rename_file_source_dialog(
+                            &s, &schema, &current, window, cx,
+                        );
+                    },
+                ));
+            }
+
+            // 用户文件源：行内编辑直接开该 schema 对应的单源表单。
+            if let Some(schema) = data_objects::file_source_schema(&obj.key)
+                .filter(|schema| !matches!(*schema, "project" | "global"))
+            {
+                let s = shared.clone();
+                let schema = schema.to_string();
+                menu = menu.item(PopupMenuItem::new(tr("编辑文件源…")).on_click(
+                    move |_, window, cx| {
+                        crate::components::data_objects_load::open_file_editor_by_schema(
+                            &s, &schema, window, cx,
+                        );
+                    },
+                ));
             }
 
             // 文件源：移除（删 schema + 登记行），破坏性先确认
@@ -767,11 +789,17 @@ impl DataObjectsTab {
                     }));
                 }
 
-                // 改登记：开「加源」窗口的登记表页（行内可改，别名/参数/凭据都在那一页）
+                // 行内编辑只开这一条登记的表单；完整加源向导只保留在面板顶部工具栏。
                 let s = shared.clone();
+                let edit_alias = alias.clone();
                 menu = menu.item(PopupMenuItem::new(tr("编辑登记…")).on_click(
                     move |_, window, cx| {
-                        crate::components::add_source::open_add_source(s.clone(), window, cx);
+                        crate::components::data_objects_load::open_source_editor_by_alias(
+                            &s,
+                            &edit_alias,
+                            window,
+                            cx,
+                        );
                     },
                 ));
 
@@ -815,17 +843,23 @@ impl DataObjectsTab {
                     // 已挂载连接：catalog 别名可改名
                     let s = shared.clone();
                     let cid = conn_id.to_string();
-                    menu = menu.item(PopupMenuItem::new(tr("重命名…")).on_click(move |_, window, cx| {
-                        crate::components::data_objects_load::open_rename_catalog_dialog(
-                            &s, &cid, window, cx,
-                        );
-                    }));
+                    menu = menu.item(PopupMenuItem::new(tr("重命名…")).on_click(
+                        move |_, window, cx| {
+                            crate::components::data_objects_load::open_rename_catalog_dialog(
+                                &s, &cid, window, cx,
+                            );
+                        },
+                    ));
                 } else {
                     let s = shared.clone();
                     let cid = conn_id.to_string();
-                    menu = menu.item(PopupMenuItem::new(tr("挂载")).on_click(move |_, window, cx| {
-                        crate::components::data_objects_load::mount_network_source(&s, &cid, cx, window);
-                    }));
+                    menu = menu.item(PopupMenuItem::new(tr("挂载")).on_click(
+                        move |_, window, cx| {
+                            crate::components::data_objects_load::mount_network_source(
+                                &s, &cid, cx, window,
+                            );
+                        },
+                    ));
                 }
 
                 // 源根「删除」：卸载并摘除登记行（拍板 B），连接记录本身保留；破坏性先确认。
@@ -1084,10 +1118,9 @@ impl DataObjectsTab {
         // 只有在"源段之后的段全都收起"时，才在源段**后面**放弹性占位，
         // 让表 / 文件 / 云一起沉到底部。上一版把占位放在所有段之前，
         // 源段跟着被推到底，收起态一屏里就剩几条线贴着下缘。
-        let others_expanded = self
-            .tree
-            .iter()
-            .any(|section| section.group != Group::Source && !self.collapsed.contains(&section.group));
+        let others_expanded = self.tree.iter().any(|section| {
+            section.group != Group::Source && !self.collapsed.contains(&section.group)
+        });
 
         for section in &self.tree {
             let group = section.group;
@@ -1184,26 +1217,32 @@ impl DataObjectsTab {
                 );
             }
 
-            // 表组 / 文件源组的常驻 `ⓘ`（用户裁决 2026-12-22）：这两段的表都在**内存库**
-            // 里，而内存库在面板上不单独露面（表层看不到 schema），手写 SQL 时要靠这句
-            // 提示才想得起来写全限定名。悬停常驻，不随通道变。
+            // 表组 / 文件源组的位置提示紧跟段标题（用户裁决 2026-12-26）：
+            // 短名常驻，完整全限定名说明放在 tooltip；不再把 ⓘ 推到段头最右侧。
             if matches!(group, Group::Table | Group::File) {
-                let (id, hint) = match group {
+                let (id, short, hint) = match group {
                     Group::Table => (
                         "data-objects-group-hint-table",
-                        tr("结果集 / 载入的表都在内存库：写全限定名 memory.rds_tmp.<表>（复制 · 插入 · 拖拽已给全名）"),
+                        "memory.rds_tmp",
+                        tr(
+                            "结果集 / 载入的表都在内存库：写全限定名 memory.rds_tmp.<表>（复制 · 插入 · 拖拽已给全名）",
+                        ),
                     ),
                     _ => (
                         "data-objects-group-hint-file",
-                        tr("文件源的表在内存库的 src_<名> schema：写全限定名 memory.<schema>.<表>（复制 · 插入 · 拖拽已给全名）"),
+                        "memory.src_*",
+                        tr(
+                            "文件源的表在内存库的 src_<名> schema：写全限定名 memory.<schema>.<表>（复制 · 插入 · 拖拽已给全名）",
+                        ),
                     ),
                 };
-                header = header.trailing(
-                    Button::new(id)
-                        .ghost()
-                        .xsmall()
-                        .icon(gpui_kit::assets::IconName::Info)
-                        .tooltip(hint),
+                header = header.label_hint(
+                    div()
+                        .id(SharedString::from(id))
+                        .text_xs()
+                        .text_color(colors.muted_foreground)
+                        .child(short)
+                        .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx)),
                 );
             }
 
@@ -1259,21 +1298,25 @@ impl DataObjectsTab {
                             move || format!("data-objects-section-collapsible-{title}")
                         })
                         .child(
-                            Collapsible::new().open(!collapsed).v_flex().w_full().min_h_0().when(
-                                !collapsed,
-                                |s| s.flex_1(),
-                            ).when(collapsed, |s| s.flex_none()).content(
-                                div()
-                                    .w_full()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .debug_selector({
-                                        let title = group.title();
-                                        move || format!("data-objects-section-scroll-{title}")
-                                    })
-                                    .overflow_y_scrollbar()
-                                    .child(body),
-                            ),
+                            Collapsible::new()
+                                .open(!collapsed)
+                                .v_flex()
+                                .w_full()
+                                .min_h_0()
+                                .when(!collapsed, |s| s.flex_1())
+                                .when(collapsed, |s| s.flex_none())
+                                .content(
+                                    div()
+                                        .w_full()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .debug_selector({
+                                            let title = group.title();
+                                            move || format!("data-objects-section-scroll-{title}")
+                                        })
+                                        .overflow_y_scrollbar()
+                                        .child(body),
+                                ),
                         ),
                 );
             list = list.child(container);
@@ -1295,16 +1338,17 @@ impl DataObjectsTab {
         // 把剩余高度全吃了）。`total` 只用来做状态栏的"几个对象"。
         let has_rows = self.tree.iter().any(|section| !section.children.is_empty());
         if !has_rows {
-            list = list.child(
-                Empty::new().header(
-                    EmptyHeader::new()
-                        .media(EmptyMedia::new())
-                        .title(EmptyTitle::new().child(tr("还没有可用的数据对象")))
-                        .description(EmptyDescription::new().child(
-                            "先连一个数据源，或跑一次查询；产出与载入的表都会落在这里。",
-                        )),
-                ),
-            );
+            list =
+                list.child(
+                    Empty::new().header(
+                        EmptyHeader::new()
+                            .media(EmptyMedia::new())
+                            .title(EmptyTitle::new().child(tr("还没有可用的数据对象")))
+                            .description(EmptyDescription::new().child(
+                                "先连一个数据源，或跑一次查询；产出与载入的表都会落在这里。",
+                            )),
+                    ),
+                );
         }
 
         // 外层不再滚动：滚动权已在各段 body 上（两层滚动会让滚轮"卡"在错误的那一层）。
@@ -1387,7 +1431,6 @@ impl DataObjectsTab {
     }
 }
 
-
 /// 「在编辑器打开 / 洞察（看数据） / 作为 Mock 结构来源 / 导出… / 存到草稿…」。
 ///
 /// 这五个动作只依赖**引用名**（`sql_ref`）：平铺行（结果集 / 文件 / 全局快照）与
@@ -1442,7 +1485,9 @@ fn with_reference_actions(
         menu = menu.item(
             PopupMenuItem::new(tr("作为 Mock 结构来源")).on_click(move |_, _, cx| {
                 crate::components::result_set_actions::open_mock_from_analytics(
-                    &mock, &mock_table, cx,
+                    &mock,
+                    &mock_table,
+                    cx,
                 );
             }),
         );
@@ -1467,8 +1512,8 @@ fn with_reference_actions(
         let draft = shared.clone();
         let draft_ref = reference.to_string();
         let draft_label = label.to_string();
-        menu = menu.item(PopupMenuItem::new("存到草稿…").on_click(
-            move |_, window, cx| {
+        menu = menu.item(
+            PopupMenuItem::new("存到草稿…").on_click(move |_, window, cx| {
                 crate::components::export_dialog::open_export_dialog(
                     draft.clone(),
                     draft_label.clone(),
@@ -1477,12 +1522,11 @@ fn with_reference_actions(
                     window,
                     cx,
                 );
-            },
-        ));
+            }),
+        );
     }
     menu
 }
-
 
 impl EventEmitter<BasePanelEvent> for DataObjectsTab {}
 
@@ -1591,4 +1635,3 @@ impl ComponentPanel for DataObjectsTab {
         menu
     }
 }
-
