@@ -158,6 +158,14 @@ worktree 里跑编译的两个环境坑（脚本/CI 复用时会再撞）：
   `vendor/*/crates/component/src/theme/schema.rs` 探测（多 vendor 并存时取版本字典序靠后者），
   修后该 target 实跑 **6 passed**，反证主题资产键名与 1.1.0 schema 一致、升级没留脏键。
   **教训**：任何按字符串拼 vendor 路径的脚本/守卫，都要在升级 checklist 里列一条"跑一遍守卫"。
+- **同款问题在 `tools/` 两个 Python 脚本里也有一份（已修，2026-12-26）**：
+  `tools/theme_audit.py`（`SCHEMA` L14 与 `REGISTRY` L223）和 `tools/gen_theme_keys.py`（`SCHEMA` L11）
+  同样写死 `vendor/gpui-component/src/...`（0.13.0 布局），1.1.0 之后 `python tools/theme_audit.py`
+  直接 `FileNotFoundError` 崩溃。后果比守卫轻（脚本报错看得见），但影响面是 **UI 设计规范 §8.1 唯一的
+  对比度校验口径**，等于对比度检查停摆一整轮。已改为同一套 `ROOT.glob("vendor/*/crates/component/...")`
+  探测（多 vendor 取字典序靠后者，空则 `SystemExit` 指向本节），并给 `theme_audit.py` 加 `--stats`
+  （输出全口径对比度分布，`design-spec.md §8.1` 的数字引它）。
+  **结论**：这条教训的适用面不止 Rust 守卫——凡是从仓库根拼 `vendor/<包名>/...` 的地方都要探测。
 
 ## 10. 升级引爆的构建缺陷：`CVT1100` 资源重复（已修）
 

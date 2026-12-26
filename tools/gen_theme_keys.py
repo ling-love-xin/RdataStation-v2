@@ -8,8 +8,22 @@ import pathlib
 import re
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SCHEMA = ROOT / "vendor/gpui-component/src/theme/schema.rs"
+
+
+def _vendor_file(rel: str) -> pathlib.Path:
+    """按相对路径在 `vendor/*/` 下找文件（vendor 目录名带版本，不能写死）。
+
+    与 `tools/theme_audit.py` 同一口径：多个 vendor 取字典序靠后者。
+    """
+    hits = sorted(ROOT.glob(f"vendor/*/{rel}"))
+    if not hits:
+        raise SystemExit(f"找不到 vendor/*/{rel}（vendor 布局又变了？先核对 vendor 目录名）")
+    return hits[-1]
+
+
+SCHEMA = _vendor_file("crates/component/src/theme/schema.rs")
 OUT = ROOT / "assets/themes/theme-keys.json"
+SCHEMA_REL = SCHEMA.relative_to(ROOT).as_posix()
 
 src = SCHEMA.read_text(encoding="utf-8")
 start = src.index("pub struct ThemeConfigColors {")
@@ -40,10 +54,10 @@ for line in body.split("\n"):
 keys = sorted(set(keys))
 payload = {
     "$comment": (
-        "由 tools/gen_theme_keys.py 从 vendor/gpui-component/src/theme/schema.rs 生成，请勿手改。"
+        f"由 tools/gen_theme_keys.py 从 {SCHEMA_REL} 生成，请勿手改。"
         "主题 JSON 的 colors 里出现本清单之外的键会被 serde 忽略并静默回退默认色。"
     ),
-    "source": "vendor/gpui-component/src/theme/schema.rs (pub struct ThemeConfigColors)",
+    "source": f"{SCHEMA_REL} (pub struct ThemeConfigColors)",
     "count": len(keys),
     "keys": keys,
 }

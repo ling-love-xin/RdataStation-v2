@@ -126,6 +126,51 @@
 - 手搓 `request_animation_frame`（用 gpui-kit 的 `Animation` / `with_animation`）
 - 超过 300ms 的入场动画（会让用户觉得慢）
 
+#### 5.2.1 系统「减少动态效果」降级（强制）
+
+用户开了系统级「减少动画」（Windows：设置 → 无障碍 → 视觉效果 → 动画效果；macOS：辅助功能 → 显示 →
+减少动态效果；Linux：XDG portal `org.freedesktop.appearance` 的 `reduced-motion`），
+则**一切动效必须静止**，且不得继续排帧（省电、防晕动）。
+
+**已自动继承，不要自己探测**：`gpui_kit::init(cx)` → `gpui_base::init(cx)`
+（`vendor/gpui-kit-1.1.0/crates/component/src/lib.rs:148-154`；平台探测在
+`vendor/gpui-kit-1.1.0/crates/base/src/reduce_motion.rs`，Windows 走 `SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION)`）
+读系统偏好并写入 `cx.reduce_motion()`。`crates/app/src/main.rs` 已调 `gpui_kit::init(cx)`，
+**不要在业务层再调 `set_reduce_motion`**。
+
+**降级行为由框架给，但语义要你自己设计**。依据是上游 gpui crate（`Cargo.lock` 锁 `gpui 0.3.0`，
+不在 vendor 内，源码在 `%CARGO_HOME%/registry/src/*/gpui-0.3.0/src/elements/animation.rs:433-440`）：
+
+| 你的动画 | `reduce_motion` 下拿到的 `delta` | 结果 |
+| --- | --- | --- |
+| `Animation::new(d)`（一次性 / oneshot） | **1.0**，并 `done = true` | 直接呈现终态，无需处理 |
+| `.repeat()`（循环） | **0.0**，并 `done = true` | **停在 `delta = 0` 的那一帧**，且不再排帧 |
+
+所以 `.repeat()` 的取值函数**必须让 `delta = 0` 就是「正常静止态」**。反例：
+`|el, d| el.opacity(0.3 + d * 0.7)` —— 降级后整个元素停在 30% 透明，看起来像禁用；
+正确写法 `|el, d| el.opacity(1.0 - d * 0.5)`（`delta = 0` → 1.0）。
+
+需要「非 0 才是稳态」时，显式短路，别指望框架：
+
+```rust
+let still = cx.reduce_motion();
+with_animation("id", Animation::new(ms).repeat(), move |el, d| {
+    el.opacity(if still { 1.0 } else { 0.3 + d * 0.7 })
+})
+```
+
+**现役 4 处自建动效的降级落点**（改它们时对照这张表，别破坏）：
+
+| 落点 | 类型 | 降级方式 |
+| --- | --- | --- |
+| `crates/database/src/nav_view/rows.rs:685` | 连接徽标呼吸（`.repeat()` + bounce） | 依赖 `delta = 0`，bounce 首尾同值 → 落在全不透明 |
+| `crates/database/src/nav_view/rows.rs:1321` | 同上（另一处徽标） | 同上 |
+| `crates/mock/src/mock_view/progress.rs:122` | sheen 扫光（`.repeat()`） | 显式 `!cx.reduce_motion()` 关掉（`:99` / `:157`） |
+| `crates/insight/src/workspace/helpers.rs:301` | 取样呼吸圆点（`.repeat()`） | 依赖 `delta = 0`，`1.0 - d * 0.5` → 1.0 |
+
+**验收**：Windows 上把「动画效果」关闭后，重连数据库 / 打开 Mock 生成 / 发起画像取样，
+三段动效应全部静止在正常外观，且任务管理器里 CPU 不出现后台忙转（无排帧）。
+
 ---
 
 ## 六、设计审计 Checklist
@@ -157,6 +202,13 @@
 - [ ] 选中态有明确视觉标识？
 - [ ] disabled 态有明确视觉变化？
 
+### 视觉基线（§8.1 / §17 / §5.2.1 / §十八）
+- [ ] `python tools/theme_audit.py` 跑过，0 个 FAIL？（碰了 muted / table.head / background 要贴前后数字）
+- [ ] 圆角全用语义档？嵌套处报了 `R_outer / padding / R_inner` 三个数？
+- [ ] 关掉系统「动画效果」后，本次动效静止在正常外观且不再排帧？
+- [ ] Light / Dark 双主题各看过一次？
+- [ ] 窗口拖到 1024×640 无裁切？
+
 ---
 
 ## 七、常见反模式（禁止）
@@ -166,20 +218,60 @@
 3. **视觉噪声**：一屏之内 5 个以上"高亮"元素，不知道该看哪个
 4. **交互反馈缺失**：列表项 hover 没反应，选中态和普通态一样
 5. **组件不一致**：同样是"工具栏"，左边 32px 右边 36px
+6. **圆角写死**：`rounded(px(6.))` / `rounded(rems(0.25))` 这类裸值；想跟主题就用
+   `rounded(theme.radius_tokens().sm|md|lg)`，想用 Tailwind 固定档就直接 `.rounded_md()` 并注明，见 §17.1
 
 ---
 
 ## 八、可访问性规范
 
-### 8.1 对比度（WCAG AA）
+### 8.1 对比度（分级：AA 底线 / AAA 目标）
 
-- 正文文字对比度 ≥ 4.5:1
-- 大文字（18px+ 或 14px Semibold）对比度 ≥ 3:1
-- 交互元素（按钮、输入框）对比度 ≥ 3:1
+不是所有文字都追 AAA，但**任何文字不得低于 AA**。分级的判据是「这段文字用户要不要连续读」，
+不是「字号大小」（字号只决定 AA 的门槛是 4.5 还是 3.0）。
 
-**检查方法**：
-- `foreground` on `background`：必须 ≥ 4.5:1
-- `muted_foreground` on `background`：必须 ≥ 4.5:1（不能太淡）
+| 级 | 用途 | 门槛 | 现役落点 |
+| --- | --- | --- | --- |
+| **AAA（目标）** | 长时间连续阅读的正文：结果网格单元格、编辑器正文、详细说明段落 | **≥ 7:1** | `foreground` on `background`：RDS Light **12.63** / RDS Dark **10.26**；`popover.foreground` on `popover.background`：**12.63** / **10.15** |
+| **AA（底线，不可破）** | 次要但必须可读：`muted_foreground` 辅助文字、表头、`group_box` 标题、`description_list` 标签 | **≥ 4.5:1** | `muted.foreground` on `background`：**5.10** / **4.77**；`table.head.foreground`：**5.83** / **4.73**；`sidebar.foreground`：**5.83** / **11.06** |
+| **AA 大文字** | ≥18px 或 ≥14px Semibold 的标题 | ≥ 3:1 | 标题走 `foreground`，实际远超 |
+| **非文本** | 边框、图标、focus ring、图表轴线 | ≥ 3:1 | 现役最低一对 **3.11**（`editor.line_number` on `editor.background`，按非文本门槛 3.0 判） |
+
+**为什么 AAA 只给正文**：现役 186 对实测里 86 对低于 7:1，其中绝大多数是按钮/徽标的有色底
+（语义色底本来就该在 4.5 附近，压到 7 就得把品牌色改深，得不偿失）。把 AAA 只压给正文，
+规则才是「现在满足、以后能守」的；一刀切 7:1 会立刻产出一张没人处理的失败表。
+
+**余量警告（改动前必读）**：全口径 186 对里余量最小的几对（`python tools/theme_audit.py --stats` 实测）：
+
+| 对 | 值 | 余量 |
+| --- | --- | --- |
+| `syntax enum / type / variant` on `editor.background`（Light） | 4.59 | **+0.09** |
+| `muted.foreground` on `status_bar.background`（Light） | 4.60 | **+0.10** |
+| `table.head.foreground` on `table.head.background`（Dark） | 4.73 | +0.23 |
+| `muted.foreground` on `background`（Dark） | 4.77 | +0.27 |
+
+任何调整 `muted_foreground` / `table.head.*` / `status_bar.background` / 语法配色 / `background`
+的改动，**必须重跑审计并贴出改动前后的数字**，不许靠肉眼判断——上述四对的余量都在 0.3 以内，
+一次「顺手调浅一点」就能跌破 AA。
+
+**检查方法**（唯一口径，别另写脚本）：
+
+```powershell
+python tools/theme_audit.py            # 报告模式：逐对打印比值 + 不达标汇总
+python tools/theme_audit.py --stats    # 追加全口径分布（对数 / min / max / <7:1 对数 / 余量最小的 5 对）
+python tools/theme_audit.py --strict   # 有任一 < AA 时退出码 1（CI 用）
+python tools/theme_audit.py --theme assets/themes/packs/qinghua/theme.json   # 审主题包
+```
+
+- 本文引用的所有比值都出自 `--stats` 这一次跑，口径 = 主题字段 PAIRS + 产品角色 + 语法着色（2026-12-26 实测
+  **186** 对，Light / Dark 各 93）。
+
+- 脚本从 `vendor/*/crates/component/src/theme/schema.rs` 取合法键（vendor 目录名带版本，探测而非写死；
+  1.1.0 升级后它曾因写死旧路径直接崩掉一轮，同 `ui_guard` 守卫那次的成因，见
+  [`dependencies/gpui-kit-1.1.0-upgrade-report.md`](../dependencies/gpui-kit-1.1.0-upgrade-report.md) §9）。
+- 产品语义 token（`assets/themes/product-tokens.json` 的 12 个角色）不在 schema 的 143 键内，
+  脚本单独校验，别漏。
+- 新加一对要校验的颜色组合，**加进脚本的 `PAIRS`**，写着色代码注释里不算检查。
 
 ### 8.2 键盘可达性
 
@@ -331,12 +423,13 @@ impeccable 专门检测 AI 生成的 UI 特征，我们也加进去：
 
 ### 12.3 polish（打磨）
 
-发布前最后一遍：
+发布前最后一遍（口径见 §十八，这里是抽查清单）：
 
 - [ ] 所有间距统一？
 - [ ] 所有组件样式统一？
-- [ ] 动效一致？
-- [ ] 对比度达标？
+- [ ] 动效一致，且关掉系统「动画效果」后静止态正常（§5.2.1）？
+- [ ] 对比度跑了 `python tools/theme_audit.py` 且 0 FAIL（§8.1）？
+- [ ] 圆角全走语义档、嵌套满足 `R_inner = max(0, R_outer − padding)`（§17）？
 
 ### 12.4 harden（加固）
 
@@ -467,6 +560,7 @@ impeccable 专门检测 AI 生成的 UI 特征，我们也加进去：
 | 左 Dock | 200px |
 | 右 Dock | 200px |
 | 活动栏 | 48px（不可再缩） |
+| 主窗口 | **未设** `window_min_size`（`crates/app` / `crates/workbench` 主窗均未调；仅设置窗 760×520、SQL 翻译窗 760×560 等子窗设了）。实际下限由上面三项推导：200 + 200 + 48 + 中央内容 |
 
 ### 15.2 缩小时的行为
 
@@ -503,3 +597,111 @@ impeccable 专门检测 AI 生成的 UI 特征，我们也加进去：
 - 红色背景（`danger` 10% 透明度）
 - 左侧红色竖条
 - 错误消息 + 「重试」按钮
+
+---
+
+## 十七、圆角与同心圆角
+
+### 17.1 两套圆角来源，别混用
+
+仓库里能拿到圆角的方法有**两套**，长得几乎一样，语义完全不同：
+
+| 来源 | API | 值 | 跟主题 `radius` 走？ |
+| --- | --- | --- | --- |
+| **A. Tailwind 固定档**（gpui 宏） | `.rounded_sm()` / `.rounded_md()` / `.rounded_lg()` / `.rounded_xl()` / `.rounded_2xl()` / `.rounded_3xl()` / `.rounded_full()` | 写死 **4 / 6 / 8 / 12 / 16 / 24 / 9999 px**（`gpui-macros 0.3.0` `src/styles.rs:1240-1274`，`rems(0.25/0.375/0.5/0.75/1/1.5)` + `px(9999.)`） | **不跟** |
+| **B. 主题语义档**（gpui-kit） | `theme.radius_tokens()` 取 `none/sm/md/lg/xl/full` 后 `.rounded(r)`；另有 `theme.radius_2xl()/3xl()/4xl()` 方法 | `none 0 / sm radius/2 / md radius / lg radius.lg / xl radius*2 / full 9999`（`vendor/gpui-kit-1.1.0/crates/component/src/theme/mod.rs:606-614`；默认 `radius = 6`、`radius.lg = 8`） | **跟**（`radius` 为 0 时 `full` 归 0） |
+
+**默认值恰好相同**（`rounded_md` 6px = `radius` 6、`rounded_lg` 8px = `radius.lg` 8），所以肉眼与截图都看不出差别——
+这正是最容易踩的坑：**你以为在跟主题，其实写死了。**
+
+**选法**：
+
+1. **优先用组件库组件**（`Button` / `Input` / `Dialog` / `List` / `Tab`…）——它们内部已按主题取圆角，不需要你碰。
+2. 自建元素确需圆角且**希望跟随主题**（面板、卡片、浮层外壳）→ 用 **B**：
+   ```rust
+   let r = theme.radius_tokens().lg;    // Pixels，随 radius.lg
+   div().rounded(r)
+   ```
+3. 只是要一个「标准小圆角」且**不在乎主题联动**（一次性的 chip、色块）→ 可以用 **A**，
+   但要在代码里写清是固定档，别当成语义档。
+4. **禁止** `rounded(px(3.))` / `rounded(rems(0.125))` 这类裸数字——换单位也是写死，且不在上表任何一档里。
+
+**为什么强调 B**：主题里把 `radius` 调小（或设 0）本该让整仓一起收方，A 这套完全不动，会留下
+一批「圆得很固执」的元素。项目现在 6 处自定义圆角全是裸值（见 §17.3），主题联动实际是断的。
+
+### 17.2 同心圆角公式
+
+嵌套容器（外层有 `padding`，内层有圆角）必须满足：
+
+```
+R_inner = max(0, R_outer − padding)
+```
+
+即**内角永远不大于外角减去间距**。违反时内层圆角会「鼓」出外层轮廓，
+视觉上像两块错位贴片——肉眼能看出但很难说清，所以按数值判。
+
+| 情形 | 判定 |
+| --- | --- |
+| `R_outer = 8`，`padding = 12` | `R_inner` 应为 `max(0, 8 − 12) = 0`；内层若还带 6 的圆角即违规，改贴边或缩小 padding |
+| `R_outer = 8`，`padding = 4`，`R_inner = 6` | **违规**：`6 > 8 − 4 = 4`，内角鼓出外层，应为 4 |
+| `R_outer = 12`，`padding = 4`，`R_inner = 8` | 合法：`8 = 12 − 4`，完全同心 |
+| `R_outer = 8`，`padding = 0`，`R_inner = 8` | 合法：同半径无缝，视作单一轮廓 |
+| `R_outer = 8`，`padding = 4`，`R_inner = 0` | 合法：内层无圆角永远安全 |
+
+**注意**：组件库内部的 `Input` / `List` 行自带 `theme.radius`，所以外层若用 `lg` + 小 padding，
+容易算出「内角比外角大」的反例。**交付时把 `R_outer / padding / R_inner` 三个数写进 PR 描述**，
+不写数值的「看着还行」不算通过。
+
+### 17.3 现存偏离（已逐处核值，均为「未收口」，非豁免）
+
+全仓自定义圆角 6 处 + `rounded_lg` 1 处。**注意单位不统一**：`rems(x)` × 16 = px，裸 `px()` 直接是 px。
+
+| 落点 | 代码 | 实际值 | 判定 |
+| --- | --- | --- | --- |
+| `workbench_shell/.../connection_dialog/.../pages/identity.rs:301` | `rounded(rems(GAP_SM))` | 4px | 偏离：数值等于 **A 套 `rounded_sm`**，但写成裸值、**不随主题 `radius` 派生** |
+| `.../connection_dialog/.../header.rs:46` | 同上 | 4px | 同上 |
+| `.../connection_dialog/.../header.rs:118` | 同上 | 4px | 同上 |
+| `.../draft_list.rs:210` | `rounded(rems(DIALOG_CHIP_RADIUS))` | 2px | 偏离：不派生，且不在任何一套档位里 |
+| `mock/src/mock_view/style.rs:106` | `px(PICK_BOX_RADIUS)` = `2.0` | 2px | 偏离：不派生，且不在任何一套档位里 |
+| `mock/src/mock_view/style.rs:258` | `rounded(px(3.))` | 3px | 偏离：数值恰等于 **B 套 `sm` 默认值**（`radius/2`），但写成裸值；换 `rounded(theme.radius_tokens().sm)` 零视觉变化 |
+| `workbench/src/quick_open/palette/render.rs:151` | `.rounded_lg()` + `.p_3()`(12px) | 8px 外（A 套固定档） | 无嵌套违规：内层 `input_row` 自身无圆角，`List` 行圆角（6px，主题 `radius` 或 Tailwind `md`）≤ 外框 8px，成立。注意外层用的是 A 套，主题改 `radius.lg` 它不跟 |
+
+**收口路径**（不在本次 #17 范围内动手，登记在 `docs/backlog.md` #23）：这 6 处的 2/3/4px 都是「小元素微圆角」，
+语义上对应 B 套的 `sm`（`radius/2`，默认 **3px**）。统一换成
+`rounded(theme.radius_tokens().sm)` 后：4px → 3px（-1px）、2px → 3px（+1px）、3px → 3px（不变），
+视觉差可忽略；收益是**主题调 `radius` 时它们跟着变**。
+
+> 注意别顺手换成 `.rounded_sm()`：那是 A 套固定 4px（`rems(0.25)`），**不跟主题**，换完仍是一条断链（§17.1）。
+> 也别用 `rounded(rems(0.25))` 去「凑」——那是把魔法数字换成另一种单位表达。
+
+### 17.4 为什么不做自动化守卫（明确豁免）
+
+判「同心」必须重建 DOM 嵌套树并求 padding 累加，而 padding 来自 `p_3` / `px(12.)` / 主题 token / 父级 `gap`
+四种来源，静态扫字符串误报率远超收益；再加上 §17.1 的两套圆角来源只能靠 API 名区分语义，
+守卫还得判定「这个 `rounded` 到底想不想跟主题」，无法只靠字面值。
+
+**结论：规范 + 交付时报三个数 + 目视承担**，不引入易误报的门禁。
+这是**明确豁免**（登记在此，不是遗漏）；若将来出现真实的同心违规事故，再考虑只在
+「新增 `rounded_lg()` 外壳 + 内层自定义圆角」这一窄场景做定点检查。
+
+---
+
+## 十八、交付前视觉自检流程
+
+UI 改动声称「完成」前，按顺序跑完 5 步，**每步的产出要贴进 PR / 提交说明**：
+
+1. **算对比度**：`python tools/theme_audit.py`，确认 0 个 FAIL；若碰了 `muted_foreground` /
+   `table.head.*` / `status_bar.background` / 语法配色 / `background`，贴出改动前后的数字
+   （最紧一对余量只有 **+0.09**，见 §8.1 余量表）。
+2. **报圆角三个数**：`R_outer / padding / R_inner`，按 §17.2 判一次。
+3. **关系统动画再走一遍**：Windows 设置 → 无障碍 → 视觉效果 → 关闭「动画效果」，
+   重放本次涉及的所有动效，确认静止态是正常外观且不再排帧（§5.2.1）。
+   自建 `.repeat()` 动效若为新增，必须在这一步实测。
+4. **双主题过一遍**：RDS Light / RDS Dark 各看一次本次改动的界面
+   （右下角主题切换，或设置 → 外观）。标注「只看了 Dark」不算通过。
+5. **最小窗口过一遍**：把窗口拖到很窄很矮（例如 900×600）。主窗口没有设 `window_min_size`（§15.1 末行），
+   真实下限由左 Dock 200 + 右 Dock 200 + 活动栏 48 + 中央内容推导。确认该尺寸下
+   左右 Dock 收在自己的下限、活动栏不变 48px、没有出现不该有的横向滚动条。
+
+任一步做不到（例如无 Light 主题截图环境），在交付说明里**写明未做与原因**，
+不许沉默通过。

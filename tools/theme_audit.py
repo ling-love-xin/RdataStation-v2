@@ -11,7 +11,25 @@ import json, re, pathlib
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SCHEMA = ROOT / "vendor/gpui-component/src/theme/schema.rs"
+
+
+def _vendor_file(rel: str) -> pathlib.Path:
+    """按相对路径在 `vendor/*/` 下找文件。
+
+    vendor 目录名带版本（`vendor/gpui-kit-1.1.0/`），写死会在每次升级后静默失效——
+    2026-12-26 的 1.1.0 升级就把它打断过（`FileNotFoundError`，而文档还让人跑它）。
+    多个 vendor 共存时取字典序靠后者，与 `crates/ui_guard` 的 `theme_schema_path()` 同口径。
+    """
+    hits = sorted(ROOT.glob(f"vendor/*/{rel}"))
+    if not hits:
+        raise SystemExit(
+            f"找不到 vendor/*/{rel}（vendor 布局又变了？见 "
+            "docs/architecture/dependencies/gpui-kit-1.1.0-upgrade-report.md §9）"
+        )
+    return hits[-1]
+
+
+SCHEMA = _vendor_file("crates/component/src/theme/schema.rs")
 DEFAULT_THEME = ROOT / "assets/themes/rds-theme.json"
 DEFAULT_PRODUCT = ROOT / "assets/themes/product-tokens.json"
 
@@ -22,6 +40,11 @@ _parser.add_argument(
     help="产品 token JSON 路径（默认现役；指定 --theme 时默认取该文件同目录的 product-tokens.json）",
 )
 _parser.add_argument("--strict", action="store_true", help="有不达标项时退出码 1")
+_parser.add_argument(
+    "--stats",
+    action="store_true",
+    help="额外打印对比度分布（对数 / 最小 / 最大 / <7:1 对数），design-spec §8.1 引用此口径",
+)
 _args = _parser.parse_args()
 
 THEME = pathlib.Path(_args.theme) if _args.theme else DEFAULT_THEME
@@ -130,7 +153,7 @@ PAIRS = [
     ("info.foreground", "info.active.background", 4.5),
     # 侧栏/状态栏/链接/描述列表
     ("sidebar.primary.foreground", "sidebar.primary.background", 4.5),
-    # StatusBar 组件硬编码文字色 = muted_foreground（vendor/gpui-component/src/status_bar.rs:95）
+    # StatusBar 组件硬编码文字色 = muted_foreground（vendor `crates/component/src/status_bar.rs:95`）
     ("muted.foreground", "status_bar.background", 4.5),
     ("link", "background", 4.5),
     ("link.hover", "background", 4.5),
@@ -143,6 +166,7 @@ PAIRS = [
 
 print("\n\n=== 对比度实测 (WCAG) ===")
 problems = []
+measured = []  # (kind, fg, bg, ratio, need) —— --stats 的全口径分布（主题字段 + 产品角色 + 语法着色）
 for mode, theme in MODES:
     c = theme["colors"]
     print(f"\n--- {theme['name']} ({mode}) ---")
@@ -151,6 +175,7 @@ for mode, theme in MODES:
             print(f"  {fg:32s} on {bg:28s}  [缺 token，走 gpui-kit 默认]")
             continue
         r = ratio(c[fg], c[bg])
+        measured.append((mode, fg, bg, r, need))
         flag = "OK " if r >= need else "FAIL"
         if r < need:
             problems.append((theme["name"], fg, bg, round(r, 2), need))
@@ -204,6 +229,7 @@ for mode, theme in MODES:
             print(f"  [缺 token] {fg} on {bg}  （{why}）")
             continue
         r = ratio(merged[fg], merged[bg])
+        measured.append((f"{mode}/role", fg, bg, r, need))
         flag = "OK " if r >= need else "FAIL"
         if r < need:
             pproblems.append((theme["name"], fg, bg, round(r, 2), need, why))
@@ -220,7 +246,7 @@ if not pproblems:
 #
 # 背景：SyntaxColors 是具名结构体，写未知键会被 serde **静默丢弃**（与 colors 同款陷阱）；
 # 点号名（`keyword.return`）会回退到前缀，但没有前缀可退的名字会**完全不上色**。
-REGISTRY = ROOT / "vendor/gpui-component/src/highlighter/registry.rs"
+REGISTRY = _vendor_file("crates/component/src/highlighter/registry.rs")
 reg = REGISTRY.read_text(encoding="utf-8")
 m = re.search(
     r"pub\(super\) const HIGHLIGHT_NAMES: \[&str; \d+\] = \[(.*?)\];", reg, re.S
@@ -260,6 +286,7 @@ for mode, theme in MODES:
         r = ratio(c, editor_bg)
         # 注释是刻意的低对比语义，按大文字/图形档 3:1 判定，其余按正文 4.5:1
         need = 3.0 if k.startswith("comment") else 4.5
+        measured.append((f"{mode}/syntax", k, "editor.background", r, need))
         flag = "OK " if r >= need else "FAIL"
         if r < need:
             hl_problems.append((name, k, f"{r:.2f}:1 < {need}", editor_bg))
@@ -273,6 +300,7 @@ for mode, theme in MODES:
     ):
         if fg in hl and bg in hl:
             r = ratio(hl[fg], hl[bg])
+            measured.append((f"{mode}/editor", fg, bg, r, need))
             flag = "OK " if r >= need else "FAIL"
             if r < need:
                 hl_problems.append((name, fg, f"{r:.2f}:1 < {need}", hl[bg]))
@@ -287,5 +315,24 @@ if not hl_problems:
 # 7) 退出码：默认只报告（历史行为不变）；--strict 时把“有任何不达标”变成失败。
 total = len(problems) + len(pproblems) + len(hl_problems)
 print(f"\n=== 总览 ===\n  主题对照 {len(problems)} 不达标 · 产品 token {len(pproblems)} · 语法 {len(hl_problems)}")
+
+if _args.stats:
+    print("\n=== 对比度分布（--stats · design-spec §8.1 引用的口径）===")
+    if not measured:
+        print("  无数据")
+    else:
+        rs = [m[3] for m in measured]
+        below7 = [m for m in measured if m[3] < 7.0]
+        kinds = {}
+        for m in measured:
+            kinds[m[0].split("/")[0]] = kinds.get(m[0].split("/")[0], 0) + 1
+        print(
+            f"  全口径对数 {len(rs)}  min {min(rs):.2f}:1  max {max(rs):.2f}:1  <7:1 共 {len(below7)} 对"
+        )
+        print("  分源：" + "  ".join(f"{k} {v}" for k, v in sorted(kinds.items())))
+        print("  贴近门槛（余量最小的 5 对 —— 这些是「一改就要重跑审计」的对象）:")
+        for kind, fg, bg, r, need in sorted(measured, key=lambda m: m[3] - m[4])[:5]:
+            print(f"    {kind:12s} {r:5.2f}:1 (需 {need}) 余量 {r - need:+.2f}  {fg} on {bg}")
+
 if _args.strict and total:
     sys.exit(1)
