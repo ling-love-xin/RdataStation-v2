@@ -58,6 +58,11 @@ Release 正文取 `docs/release/notes/<标签名>.md`（手写，口径见 `docs
 ## 4. 维护者操作步骤
 
 ```bash
+# 0. 发布前性能门禁（warm 文件缓存，released exe）
+#    cargo build --release -p rds-app --bin rds-app -j 2
+#    pwsh -File tools/perf_startup.ps1 -Runs 5
+#    判据：median ≤ 500 ms（cold 首轮 ≤ 1100 ms）；回退就在发布说明里写明原因
+#    口径与基线见 perf-budget.md §3.5/§3.6
 # 1. 版本号对齐（不一致会**直接红掉 preflight**，不是 warning）
 #    改根 Cargo.toml 的 [workspace.package] version
 # 2. 写发布说明：docs/release/notes/<标签名>.md
