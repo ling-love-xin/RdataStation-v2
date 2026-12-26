@@ -22,7 +22,7 @@ use crate::dialogs::bookmark_note;
 
 use super::{EditorView, EditorViewEvent};
 
-/// 书签 gutter 的两档开关（宿主按设置推；默认值与本项目设置项默认一致）
+/// 书签 gutter 的两档开关（宿主按设置推；`Default` 是缓存初值，取内核出厂值，见下）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BookmarkOptions {
     /// 指针停在书签行时弹说明（设置 `editor.bookmark_hover_note`）
@@ -35,6 +35,11 @@ impl Default for BookmarkOptions {
     fn default() -> Self {
         Self {
             hover_note: true,
+            // **缓存初值，不是设置默认值**：必须等于内核 `EditorState` 的出厂值
+            // `gutter_marker_column: true`（gpui-base `input/base/state.rs`）。
+            // `set_bookmark_options` 是「值变了才推」，若这里跟着设置项写 false，
+            // 设置为关时首推即相等而早退，内核永远停在 true（零书签照样留 18px 空列）。
+            // 设置项 `editor.bookmark_column` 的默认值是 false（对齐 VS Code glyph margin）。
             always_column: true,
         }
     }
