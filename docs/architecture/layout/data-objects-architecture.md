@@ -132,9 +132,9 @@
 
 | 段 | 数据源 | 现状 |
 |---|---|---|
-| 源 | `session::bases()`（只有 `analytics` 底座，常驻不可卸）+ `analysis_attach_sources` 每行一个 `reg:<alias>` | 挂载根状态色：成功绿 / 失败红 / 未挂载中性灰；`mounted` 取 `attached_aliases`（实例事实），失败原话取 `mount_state`；展开 = schema → 表/视图 → 列，全取自快照；空 schema 与未挂载根保留展开槽 |
+| 源 | `session::bases()`（只有 `analytics` 底座，常驻不可卸）+ `analysis_attach_sources` 每行一个 `reg:<alias>` | 挂载根状态色：成功绿 / 失败红 / 未挂载中性灰；`mounted` 取 `attached_aliases`（实例事实），失败原话取 `mount_state`；已挂载根展开 = schema → 表/视图 → 列，全取自快照，空 schema 显示空态；未挂载 / 未连接的外部源根不显示展开箭头，挂载动作与失败原因走行尾、右键、副标题和 tooltip |
 | 表 | 只有 `memory.rds_tmp`：记录驱动（`result:` / `load:` 两条来自 `analysis_table_sources`） | 分析库的表**不**进这一段；行内不挂身份 pill，身份由 `result:` / `load:` key、图标、注释和统计承载；已加载为绿色，未加载为中性灰，`last_error` 为红色 |
-| 文件 | 内置 `project` / `global` + `analysis_file_sources` 各行（`filesrc:<schema>`） | 行 = schema（`memory.<schema>`），下一层直接是表/视图（**不垫 schema 层**）、再下一层列；文件源根使用同一状态色；**只出文件源**，文件型资产 / `cas:<sha>` 快照不进面板（2026-12-23） |
+| 文件 | 内置 `project` / `global` + `analysis_file_sources` 各行（`filesrc:<schema>`） | 已挂载行 = schema（`memory.<schema>`），下一层直接是表/视图（**不垫 schema 层**）、再下一层列；未挂载文件源不展开，文件源根使用同一状态色；**只出文件源**，文件型资产 / `cas:<sha>` 快照不进面板（2026-12-23） |
 | 云 | 一条「后期支持」占位 | 无表 |
 
 ### 5.1 只有两条过滤（已实现）
