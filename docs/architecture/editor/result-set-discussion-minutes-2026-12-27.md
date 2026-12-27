@@ -503,3 +503,10 @@ SELECT 'right_only' AS side, * FROM (
 - **口径补充（用户拍板，覆盖此前「store 最后一份保留」的实现设想）**：普通结果页 ✕ 随时可关，**包括最后一个**；关即销毁该页视图实体 / 订阅 / 按页队列与该份 `ResultStore` 数据，允许关到 0 页空态（下半区不占位、仅留编辑区）。关光后重跑在空槽列表上新建 `SetId` 并全新建页，不做保留重挂。洞察 / 分析 / 对比等增值能力需要留存的数据，由这些功能自身的物化 / 临时表生命周期负责，不挂结果页保留。
 - 实体策略按 13.5 第 4 条策略 A 落地：每个打开的结果页保留一个活 `Entity<ResultPanel>`；Dock ✕ 的 `on_removed` 只写与 Host 共享的 `Rc<RefCell<Vec<SlotId>>>` 队列，Host 在 `render` / `refresh` 开头统一回收，规避在 Dock / Host 更新事件栈内重入 Host 实体；程序化关闭（旧 `CloseSet` 动作 / 菜单 / 测试）走同步摘除 + 回收，保证动作 drain 返回即一致。
 - 验证：`cargo check -p rds-app` 0 warning；`rds-result-panel store` 85 passed、`editor_workspace` 14 passed、`editor_result` lib 37 passed；集成 `editor_result_view` 31 passed，唯一红为刀 4 存量 `a_failed_entry_projects_an_error_card_without_grid`（left 0/right 1，基线同红），新增「关光 → 空态 → 重跑新 SetId 重建」「Dock ✕ 队列 flush 幂等」两个窗口测试。
+
+### 13.8 落地更新（2026-12-28，刀 3b-2b-4 重跑落位口径 A）
+
+- **口径落地**：普通运行（执行 / 执行当前语句 / 执行选区 / 执行全部）默认 `Replace` 复用当前结果页（`SetId` 不变、内容 reset，0 页空态时 store 在空槽上自建第一份）；活动页被钉住时重跑自动 `NewSet` 新开，保护用户保留的结果。显式「追加结果页」（`run.execute-new-set`）、`EXPLAIN`、批量执行每条、外部脚本固定 `NewSet`；刷新 / 筛选 / 提交回读等原地操作仍 `Replace`，取段 `Append`、分析 `Analysis` 不变。
+- **决策位置**：从旧的命令级静态 `RunCommand::placement()`（全量 `NewSet`，2026-10-27 旧口径）改为发起边界 `RunCommand::resolve_placement(active_pinned)`；网关 `Entry::run_command` 提交前读钉住态。**实现修正**：最终直接读 `Entry.store`（与回执泵 / 结果宿主共享的 `ResultStore`，`Weak` upgrade），没有经 `panels` 表读 Host——命令在编辑器视图 `fire` 回调内进入，`EditorView` 正处于 update 借用，经 Host 反读 `editor.read()` 会重入 panic（首轮集成测试 10 连红）；纯数据 store 可在提交边界安全读取。批处理续跑 `advance_batch` 仍每条固定 `NewSet`。
+- **验证**：`cargo check -p rds-app --tests` 0 warning；`editor_run` 15、`editor_gateway` 91、`editor_adapter` 29、`editor_result` lib 37 全 passed；`editor_result_view` 31 passed / 1 failed，唯一红仍是刀 4 基线 `a_failed_entry_projects_an_error_card_without_grid`。顺带修复 `editor_gateway` 集成测试 `attach_result_io` 漏传第 5 参 `insight_result_set_slot()` 的基线编译破损（该 target 此前未编译）。
+- **遗留（刀 3c 收口）**：`WorkspaceSlots` 的 `pinned / set_pinned / on_run / RunDecision` 是刀 1 预留、当前无生产调用的平行决策；落位以 `ResultStore` 活动份 pinned 为唯一权威，未采用 `on_run`。迁移页签右键菜单与 `TabBar::on_reorder` 时再决定接线到 Dock 槽位或随旧 `sets.rs` 删除，避免双轨长期并存。

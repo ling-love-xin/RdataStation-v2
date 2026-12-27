@@ -52,27 +52,36 @@ impl RunCommand {
         }
     }
 
-    /// 这份结论落进结果区的哪一档
+    /// 发起边界的最终落位（刀 3b-2b-4，口径 A，对齐 DBeaver 重跑语义）。
     ///
-    /// 执行类命令一律 `NewSet`：每次执行看的是新结果（旧实现 2026-10-27 口径），
-    /// 不覆盖上一条的历史——用户要比对两条 SQL 才看得见差别。
+    /// 普通运行（[`Self::Execute`] / [`Self::ExecuteCurrent`] / [`Self::ExecuteSelection`] /
+    /// [`Self::ExecuteAll`]）默认 `Replace` 复用当前结果页（`SetId` 不变、内容 reset；
+    /// 0 页空态时 store 在空槽列表上自建第一份）；仅当活动结果页被钉住时自动 `NewSet`，
+    /// 避免覆盖用户刻意保留的那份结果。
     ///
-    /// 注意 `ExecuteNewSet` 在这里**不是多余的**：它是工具栏目录里的独立一项
-    /// （`ToolbarItemId::ExecNewSet`），取段口径与主执行一致；本仓执行类已固定新结果集，
-    /// 所以两项行为相同——差别要等到主执行改回「覆盖当前结果」才出现，那是另一个决定。
+    /// 显式 / 派生新页命令恒为 `NewSet`，不看钉住态：
+    /// - [`Self::ExecuteNewSet`]：工具栏 / 右键「追加结果页」，用户明确要新页；
+    /// - [`Self::Explain`]：执行计划要与上一条普通结果并排比对，覆盖反而难读；
+    /// - [`Self::ExecuteBatch`]：整篇切句逐条提交，每条各占一个结果集（批通道内固定）；
+    /// - [`Self::Script`]：外部解释器通道，保留独立结果。
     ///
-    /// `Explain` 同样落新结果集：「执行计划」摆出来是给人看估算值（代价 / 行数 / 访问路径），
-    /// 与上一条普通结果并排比对才有用，覆盖掉它反而更难读。
-    pub fn placement(self) -> Placement {
+    /// `active_pinned` 由网关经结果宿主读 `ResultStore` 活动份的钉住态；无结果宿主
+    /// （headless 测试 / 首跑前面板尚未挂载 / 0 页空态）时传 `false`，按默认替换处理。
+    pub fn resolve_placement(self, active_pinned: bool) -> Placement {
         match self {
+            Self::ExecuteNewSet | Self::Explain | Self::ExecuteBatch | Self::Script => {
+                Placement::NewSet
+            }
             Self::Execute
             | Self::ExecuteCurrent
             | Self::ExecuteSelection
-            | Self::ExecuteNewSet
-            | Self::ExecuteBatch
-            | Self::ExecuteAll
-            | Self::Explain
-            | Self::Script => Placement::NewSet,
+            | Self::ExecuteAll => {
+                if active_pinned {
+                    Placement::NewSet
+                } else {
+                    Placement::Replace
+                }
+            }
         }
     }
 
@@ -303,7 +312,55 @@ mod tests {
     fn explain_tags_round_trip() {
         assert_eq!(RunCommand::parse("run.explain"), Some(RunCommand::Explain));
         assert_eq!(RunCommand::Explain.tag(), "run.explain");
-        assert_eq!(RunCommand::Explain.placement(), Placement::NewSet);
+        // EXPLAIN 是派生新页命令，无论活动页是否钉住都新开（与普通运行的替换默认不同）。
+        assert_eq!(
+            RunCommand::Explain.resolve_placement(false),
+            Placement::NewSet
+        );
+        assert_eq!(
+            RunCommand::Explain.resolve_placement(true),
+            Placement::NewSet
+        );
+    }
+
+    #[test]
+    fn run_placement_follows_replace_default_and_pin_or_explicit_new_set() {
+        // 普通运行：未钉住替换当前页；活动页钉住时重跑自动新开，保护保留结果。
+        for command in [
+            RunCommand::Execute,
+            RunCommand::ExecuteCurrent,
+            RunCommand::ExecuteSelection,
+            RunCommand::ExecuteAll,
+        ] {
+            assert_eq!(
+                command.resolve_placement(false),
+                Placement::Replace,
+                "{command:?} 未钉住时默认替换"
+            );
+            assert_eq!(
+                command.resolve_placement(true),
+                Placement::NewSet,
+                "{command:?} 钉住时新开"
+            );
+        }
+        // 显式追加 / 计划 / 批处理 / 脚本：恒新开，不看钉住态。
+        for command in [
+            RunCommand::ExecuteNewSet,
+            RunCommand::Explain,
+            RunCommand::ExecuteBatch,
+            RunCommand::Script,
+        ] {
+            assert_eq!(
+                command.resolve_placement(false),
+                Placement::NewSet,
+                "{command:?} 固定新页"
+            );
+            assert_eq!(
+                command.resolve_placement(true),
+                Placement::NewSet,
+                "{command:?} 钉住不改变固定新页"
+            );
+        }
     }
 
     #[test]

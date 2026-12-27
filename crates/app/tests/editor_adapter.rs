@@ -915,7 +915,11 @@ fn run_cell_submits_the_cell_under_the_cursor_with_a_cell_handle() {
     assert_eq!(request.code(), "print(2)\n", "提交的是格体，不含 `# %%` 分隔行");
     assert_eq!(request.lang().as_str(), "python");
     assert_eq!(request.target().label(), "内核 ks:python", "内核由端口解析，适配器不认识注册表");
-    assert_eq!(request.placement(), Placement::NewSet, "格执行与主执行同口径（新结果集）");
+    assert_eq!(
+        request.placement(),
+        Placement::NewSet,
+        "分析 / 笔记本格执行固定新结果集，不随 SQL 主执行的 Replace 默认"
+    );
 }
 
 /// 四类拒绝各有各的理由，且一条都不许进队列。

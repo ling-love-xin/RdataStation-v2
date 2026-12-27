@@ -263,7 +263,7 @@ pub fn sync_input(
 struct ResultPageState {
     /// 工作区槽位身份（与 `WorkspaceSlots` / `WorkspaceDock` 的映射一致）。
     slot: SlotId,
-    /// 该页绑定的结果存储稳定身份；回执落地后回填，2a 单页阶段为 `None`。
+    /// 该页绑定的结果存储稳定身份；回执落地对账后回填，尚未认领结果的占位页为 `None`。
     set_id: Option<SetId>,
     /// 结果面板内核（表格 / 右栏 / 状态栏）。
     panel: Entity<ResultPanel>,
@@ -290,7 +290,7 @@ pub struct EditorResultHost {
     pub(crate) editor: Entity<EditorView>,
     /// 结果存储（按 `DocumentId` 分槽；本实体只读投影，写入方是执行通道，见 3-3）。
     pub(crate) store: Rc<RefCell<EditorResultStore>>,
-    /// 各结果页活状态，按槽位身份索引（刀 3b-2a 仅一个固定槽，2b 起多页增删）。
+    /// 各结果页活状态，按槽位身份索引；多页的增 / 删 / 切换都只改本表。
     pages: HashMap<SlotId, ResultPageState>,
     /// 结果区高度（rem）：拖到哪记到哪，重开沿用（内存档 + 全局设置回写）。
     pub(crate) height: Rc<Cell<f32>>,
@@ -1356,21 +1356,24 @@ impl EditorResultHost {
             .map(|(slot, _)| *slot)
     }
 
-    /// 当前活动结果页的活状态（`slots.active_id` 必在 `pages` 中）。
+    /// 当前活动结果页的活状态。
+    ///
+    /// 仅在确认存在活动页时调用：`render` / `refresh` 已在 `pages.is_empty()` 时走空态提前
+    /// 返回，0 页空态的队列 drain 走 [`Self::drain_active_queue`] 空安全口，不能在空态调用本方法。
     fn active_page(&self) -> &ResultPageState {
         let slot = self
             .slots
             .active_id()
-            .expect("活动结果槽必须存在（单页阶段由构造保证）");
+            .expect("活动结果槽必须存在（调用方须先过 0 页空态守卫）");
         self.pages.get(&slot).expect("活动结果页必须存在")
     }
 
-    /// 当前活动结果页的可变活状态。
+    /// 当前活动结果页的可变活状态；调用前提同 [`Self::active_page`]。
     fn active_page_mut(&mut self) -> &mut ResultPageState {
         let slot = self
             .slots
             .active_id()
-            .expect("活动结果槽必须存在（单页阶段由构造保证）");
+            .expect("活动结果槽必须存在（调用方须先过 0 页空态守卫）");
         self.pages.get_mut(&slot).expect("活动结果页必须存在")
     }
 

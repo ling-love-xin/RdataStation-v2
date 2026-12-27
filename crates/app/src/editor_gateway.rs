@@ -3773,10 +3773,16 @@ impl Entry {
             };
             target.code = planned;
         }
+        // 落位口径 A（刀 3b-2b-4）：普通运行默认 Replace 复用当前页，活动页钉住才自动新开；
+        // 显式「追加结果页」/ EXPLAIN / 批处理 / 脚本由命令自身固定 NewSet（见
+        // `RunCommand::resolve_placement`）。钉住态在提交边界经结果宿主读 store，避免回执后
+        // 再跑一套槽位决策造成双轨。
+        let active_pinned = self.active_result_pinned(id);
+        let placement = kind.resolve_placement(active_pinned);
         let outcome = self
             .adapter
             .borrow_mut()
-            .run_with(id, &target.code, kind.placement());
+            .run_with(id, &target.code, placement);
         match outcome {
             Ok(outcome) => {
                 self.track_inflight(id, outcome.handle.key());
@@ -3796,6 +3802,24 @@ impl Entry {
                 Ran::Failed(error)
             }
         }
+    }
+
+    /// 活动结果份是否被钉住（供发起边界决定普通重跑是替换当前页还是新开一页）。
+    ///
+    /// 直接读网关与回执泵 / 结果宿主共享的同一份 [`EditorResultStore`]，不读 GPUI 实体：
+    /// 命令从编辑器视图的 `fire` 回调进入时该视图正处于 update 借用中，经 Host 反读
+    /// `EditorView` 会触发重入 panic；store 是纯数据，可在提交边界安全读取。无活动份
+    /// （首跑 / 0 页空态）时返回 `false`，落位回退默认 `Replace`，store 会在空槽上自建第一份。
+    fn active_result_pinned(&self, id: &DocumentId) -> bool {
+        // `Entry.store` 是 Weak（避免与外壳 / 回执泵形成循环持有）；store 已释放时按未钉住处理。
+        let Some(store) = self.store.upgrade() else {
+            return false;
+        };
+        let store = store.borrow();
+        let Some(index) = store.store().active_index(id) else {
+            return false;
+        };
+        store.store().is_pinned(id, index)
     }
 
     /// 这份文档绑定的连接方言（未绑连接 / 非 SQL 通道 → `None`）

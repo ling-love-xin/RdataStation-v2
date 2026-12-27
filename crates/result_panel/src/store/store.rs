@@ -234,9 +234,9 @@ impl ResultStore {
                     slot.active = 0;
                 }
             },
-            // 追加一份新的，并**切到新结果集**（2026-10-27：用户要「每次执行一个 tab 且看
-            // 最新结果」；原实现「选中项不动」导致执行后看不到新结果——观感像『一个 tab
-            // 容纳了好多结果』。原型 §4.4「别动用户在看的」就此让位给「每次执行看新结果」）
+            // 追加一份新的并切到它。`NewSet` 已不是普通执行的默认落位（刀 3b-2b-4 起普通
+            // 运行走 `Replace`）；本分支服务显式「追加结果页」、钉住页重跑、批处理每条、
+            // EXPLAIN 与分析派生等「必须并排保留」的路径。
             ResultPlacement::NewSet => {
                 slot.slots
                     .push(SetSlot::new(new_set_id, entry, FactState::from_fact(fact)));
@@ -1124,9 +1124,7 @@ mod tests {
         assert_eq!(active.columns, ["n".to_string(), "m".to_string()]);
     }
 
-    /// 新结果集落位：追加一份，用户在看的旧那份**仍然选中**（原型 §4.4）
-    /// 追加一份新结果后**切到它**（2026-10-27：每次执行 = 一个新 tab，执行后看最新结果；
-    /// 原「选中项不动」让执行后看不到新结果，观感像『一个 tab 容纳了好多结果』）
+    /// `NewSet` 落位：追加一份新结果并切到它（显式追加 / 钉住重跑 / 批处理 / 计划 / 分析）。
     #[test]
     fn a_new_set_becomes_selected() {
         let mut store = ResultStore::new();

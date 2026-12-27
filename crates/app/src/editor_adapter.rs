@@ -594,10 +594,11 @@ impl EditorAdapter {
     /// 与 [`Self::run_all`] 的差别只在"代码从哪来"：闸序与提交完全同一条（不能因为
     /// 入口换了就少判一道连接 / 只读 / 空文本）。
     ///
-    /// 主执行口径：**每次执行 = 新结果集**（`NewSet`），与旧实现 2026-10-27 的用词一致；
-    /// 取段 / 刷新这类"同一条 SQL 的新一段"另走 [`Self::run_with`]。
+    /// 无钉住上下文的便捷口，落位默认 `Replace`（刀 3b-2b-4 口径 A：普通运行复用当前页；
+    /// 首跑时空槽由 store 自建第一份）。需要按活动页钉住态决定、或显式新开 / 追加的发起
+    /// 边界走 [`Self::run_with`] 并显式给 [`Placement`]（网关 `RunCommand::resolve_placement`）。
     pub fn run(&mut self, id: &DocumentId, code: &str) -> Result<RunOutcome, RunError> {
-        self.run_with(id, code, Placement::NewSet)
+        self.run_with(id, code, Placement::Replace)
     }
 
     /// 同上，落位由调用方给（`Append` = 接在选中结果后面；`Replace` = 原槽重查）

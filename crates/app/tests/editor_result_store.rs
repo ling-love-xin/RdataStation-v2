@@ -263,7 +263,7 @@ fn a_grouping_receipt_never_touches_the_result_slots() {
     assert_eq!(host.set_count(&document("doc-1")), 1, "失败也不建槽");
 }
 
-/// 新开一份（`NewSet`）：追加成第二个标签并选中它（"每次执行看新结果"）
+/// `NewSet` 落位：追加成第二个标签并选中它（显式追加 / 钉住重跑 / 批处理 / 计划 / 分析）。
 #[test]
 fn a_new_set_lands_as_a_second_tab_and_gets_selected() {
     let mut host = EditorResultStore::new();

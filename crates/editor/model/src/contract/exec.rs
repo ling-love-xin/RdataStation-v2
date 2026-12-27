@@ -132,7 +132,8 @@ impl ExecRequest {
         self.schema.as_deref()
     }
 
-    /// 落位（`NewSet` = 每次执行看新结果，`Append` = 接在选中那份后面）
+    /// 落位（`Replace` = 复用当前活动份，普通运行默认；`NewSet` = 新开一份；
+    /// `Append` = 接在选中那份后面；详见 [`crate::result::Placement`]）
     pub fn with_placement(mut self, placement: Placement) -> Self {
         self.placement = placement;
         self

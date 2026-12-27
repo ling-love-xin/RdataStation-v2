@@ -2838,8 +2838,8 @@ fn executing_takes_the_statement_under_the_caret_not_the_whole_document(cx: &mut
     assert_eq!(request.code(), "select 1", "光标在文首，跑第一条");
     assert_eq!(
         request.placement(),
-        editor_model::result::Placement::NewSet,
-        "每次执行看新结果"
+        editor_model::result::Placement::Replace,
+        "普通运行默认替换当前结果页（口径 A）；无结果宿主时等同首跑，空槽自建第一份"
     );
     assert_eq!(request.document().as_str(), key.as_str(), "归属不能错");
 
@@ -2866,7 +2866,11 @@ fn execute_all_takes_the_whole_document(cx: &mut TestAppContext) {
 
     let request = last_submitted(&exec);
     assert_eq!(request.code(), "select 1;\nselect 2;", "整篇，不丢语句");
-    assert_eq!(request.placement(), editor_model::result::Placement::NewSet);
+    assert_eq!(
+        request.placement(),
+        editor_model::result::Placement::Replace,
+        "执行全部同属普通运行：默认替换当前页（钉住才新开）"
+    );
 }
 
 // ---------- 刀 D-4：分析模式的「全部运行」按 `# %%` 逐格排程 ----------
@@ -3301,7 +3305,11 @@ fn the_explicit_selection_command_takes_only_the_selection(cx: &mut TestAppConte
 
     let request = last_submitted(&exec);
     assert_eq!(request.code(), "select 1;\nselect 2;", "选区就是提交内容");
-    assert_eq!(request.placement(), editor_model::result::Placement::NewSet);
+    assert_eq!(
+        request.placement(),
+        editor_model::result::Placement::Replace,
+        "执行选区同属普通运行：默认替换当前页"
+    );
     assert_eq!(exec.submitted.lock().expect("锁没坏").len(), 1, "只提交一条");
 }
 
@@ -3324,10 +3332,16 @@ fn execute_current_ignores_the_selection_and_runs_the_caret_statement(cx: &mut T
         "夹具前提：主执行走选区"
     );
     press(&gateway, &key, "run.execute-current", cx);
+    let current = last_submitted(&exec);
     assert_eq!(
-        last_submitted(&exec).code(),
+        current.code(),
         "select 2",
         "光标在文末（选区尾端）：只跑光标那条语句，选区不参与"
+    );
+    assert_eq!(
+        current.placement(),
+        editor_model::result::Placement::Replace,
+        "执行当前语句同属普通运行：默认替换当前页"
     );
 }
 
@@ -3367,7 +3381,7 @@ fn execute_new_set_uses_the_main_target_and_lands_in_a_new_set(cx: &mut TestAppC
     assert_eq!(
         request.placement(),
         editor_model::result::Placement::NewSet,
-        "落新结果集"
+        "显式「追加结果页」恒新开，不看活动页是否钉住"
     );
     assert_eq!(request.document().as_str(), key.as_str(), "归属不能错");
 }
@@ -4418,6 +4432,7 @@ fn export_command_walks_the_result_export_chain(cx: &mut TestAppContext) {
         workbench::editor_seam::export_dir_slot(),
         workbench::editor_seam::reveal_object_slot(),
         workbench::editor_seam::engine_table_slot(),
+        workbench::editor_seam::insight_result_set_slot(),
     );
 
     let key = cx.update(|window, cx| {
