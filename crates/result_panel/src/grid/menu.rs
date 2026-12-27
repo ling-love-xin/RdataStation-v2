@@ -176,8 +176,7 @@ pub enum ContextAction {
     /// 再由用户选临时表（`rds_tmp`）还是持久表（`analytics.main`）。
     /// 与 `AnalyzeResultSet` 的区别是**去向**：那个是洞察取样，这个是让结果能被写 SQL 复用。
     EnterEngine,
-    /// 【筛选】此列按给定值过滤（**本地列级筛选**，不动源库——与「按值筛选」的
-    /// 全局词不同：它限定在这一个数据列上）
+    /// 【筛选】此列按给定值生成列条件；由宿主折成 SQL 条件并重查源库。
     FilterColumnValue { column: usize, value: String },
     /// 【筛选】清除此列的列级筛选（数据恢复显示）
     ClearColumnFilter { column: usize },
@@ -353,10 +352,9 @@ pub struct ContextTarget {
     /// 【布局段】筛选条当前是否显示（DBeaver `resultset.show.filterPanel` 的勾选态）
     pub show_filter_panel: bool,
 }
-/// 行号槽（`#` 列）右键的项（**纯函数**）：DBeaver 的 `ROW_HEADER` 落点只挂「复制行号」
+/// 行号槽右键的复制组（**纯函数**）：DBeaver 的 `ROW_HEADER` 落点提供「复制行号」
 /// （`ResultSetViewer.java:3162-3164`；handler `ResultSetHandlerMain.java:377-396`）。
-/// 本仓同口径：行号不是数据，列级动作（筛选 / 排序 / 冻结 / 统计）对它都不成立，
-/// 所以这个落点只有这一项。
+/// 行冻结是本仓在行号槽追加的布局动作，由 [`row_freeze_menu_items`] 单独构造。
 ///
 /// 文案把要拷的号写进去（`复制行号「3」`）：一眼能核对是不是那一行，
 /// 与列头「复制列名「…」」同一写法。
@@ -404,8 +402,8 @@ pub fn row_freeze_menu_items(row: usize, frozen_rows: usize) -> Vec<ContextMenuI
 }
 /// 右键菜单的项（**纯函数**：有什么、叫什么都在这里定，界面只负责画）
 ///
-/// 原型 §5.5 的右键入口：按值筛选（写进筛选框、默认本地）· 复制（此值 / 此列 / 整行）·
-/// 冻结 / 取消冻结（原生 `Column.fixed`）·【M8】洞察此列。
+/// 原型 §5.5 的右键入口：按值筛选（交宿主生成 WHERE 并重查）· 复制（此值 / 此列 / 整行）·
+/// 冻结 / 隐藏等列布局动作 ·【M8】洞察此列。
 ///
 /// `target.insight` = 【M8】这份结果能不能洞察（宿主接了端口 + 这份结果可取样，见
 /// `ResultEntry::can_insight_column`）——**能力没有就不摆入口**。
@@ -1006,7 +1004,7 @@ pub(crate) fn column_copy_items(target: &ContextTarget) -> Vec<ContextMenuItem> 
     ]
 }
 
-/// 列头菜单的**列布局段**（本仓增强：冻结 / 隐藏 / 显示全部列 / 列统计 / 洞察）
+/// 列头菜单的**列布局段**（本仓增强：左右固定、左前缀冻结、单列/区间隐藏、显示全部列、列统计、洞察）
 ///
 /// 真值列头右键里没有这些（冻结与隐藏走 `fillColumnViewMenu` 之外的工具栏 / 偏好），
 /// 本仓把它们保留在单独一组，避免与真值的「筛选 / 排序」子菜单混在一起。
@@ -1062,7 +1060,7 @@ pub fn column_menu_items(target: &ContextTarget) -> Vec<ContextMenuItem> {
 }
 /// 左栏「列浏览器」清单行右键菜单的项（**纯函数**；对齐 DBeaver 元数据面板清单右键口径：
 /// 清单不承担排序下发 / 筛选 / 洞察——那些属于列头与单元格，清单只暴露列级本地动作）：
-/// 复制此列 · 冻结 / 解冻 · 隐藏此列 · 列统计 · 显示全部列（有隐藏列才摆）· 取消排序（生效才摆）。
+/// 复制此列 · 左右固定/前缀冻结 · 单列与区间隐藏 · 列统计 · 显示全部列（有隐藏列才摆）· 取消排序（生效才摆）。
 ///
 /// 与列头菜单共用 [`ContextTarget`] 同一份数据语义；排序 / 筛选 / 洞察 / 值与行相关动作
 /// 在清单入口不生成（`target.insight` / `column_values` / `column_filter_active` 留空即可）。
@@ -1184,9 +1182,8 @@ pub(crate) fn context_menu(
     if row >= delegate.view_len() {
         return menu;
     }
-    // 【DBeaver 对齐】行号槽落点只给「复制行号」（`ROW_HEADER` → `CMD_COPY_ROW_NAMES`，
-    // `ResultSetViewer.java:3162-3164`）：行号不是数据，列级动作对它不成立。这里是独立的
-    // 早退路径，不进 [`context_menu_items`]——那个纯函数回答的是「这一格数据能干什么」。
+    // 行号槽走独立早退路径：复制行号 + 行冻结；不进入数据格的 [`context_menu_items`]。
+    // 行号不是数据，筛选、排序、列统计等数据列动作对它不成立。
     if ResultGridDelegate::is_row_number(col) {
         let number = delegate.cell(row, col);
         let freeze_items = row_freeze_menu_items(row, delegate.frozen_rows());

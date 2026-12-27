@@ -2662,10 +2662,10 @@ fn column_menu_offers_copying_the_column_name() {
     );
 }
 
-/// 【DBeaver 对齐】行号槽右键只有「复制行号」（`ROW_HEADER` → `CMD_COPY_ROW_NAMES`，
+/// 行号槽复制组提供「复制行号」（`ROW_HEADER` → `CMD_COPY_ROW_NAMES`，
 /// `ResultSetViewer.java:3162-3164`；handler `ResultSetHandlerMain.java:377-396` 取
-/// `getVisualNumber() + 1`）：文案带要拷的号、载荷就是那串显示行号；
-/// 行号不是数据，数据列的动作（筛选 / 排序 / 冻结 / 统计）在这里一个都不摆。
+/// `getVisualNumber() + 1`）：文案带要拷的号、载荷就是那串显示行号。
+/// 行冻结由单独的 `row_freeze_menu_items` 构造；数据列动作不进入行号复制组。
 #[test]
 fn row_number_menu_offers_copying_the_visible_row_number() {
     let items = row_number_menu_items("3");

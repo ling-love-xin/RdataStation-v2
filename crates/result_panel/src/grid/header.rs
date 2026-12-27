@@ -520,10 +520,8 @@ pub(crate) fn render_th(
         // `ResultSetViewer.java:3224-3234`）；`None` 时列头也不摆
         panels: delegate.panels_menu_builder.clone(),
     };
-    // ① 下拉三角内容：平铺（真值 `showColumnMenu` 就是「排序 + 筛选」平铺；
-    // 本仓在此之上还带列级增强项：复制此列 / 冻结 / 隐藏 / 列统计 / 显示全部 / 洞察）
-    // ① 下拉三角内容：平铺（真值 `showColumnMenu` 就是「排序 + 筛选」平铺；
-    // 本仓在此之上还带列级增强项：复制此列 / 冻结 / 隐藏 / 列统计 / 显示全部 / 洞察）
+    // 下拉三角内容按「排序 + 筛选 + 复制 + 列布局 + 筛选设置」平铺；
+    // 列布局包含边缘固定、前缀冻结、单列/区间隐藏、列统计、显示全部和洞察。
     //
     // 【性能 #25】两项都**不在每帧算**：`column_values` 是 O(列长) 的去重扫（遇重复值列
     // ——比如整列 NULL——会扫满全表才够 `COLUMN_FILTER_VALUE_LIMIT`），而 `flat_items` /
