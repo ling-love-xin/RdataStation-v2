@@ -6,6 +6,7 @@ use super::next_right_edge_state;
 use super::sidebar_width_anim;
 use super::tabs::StatExtras;
 use super::tabs::stat_value;
+use super::tabs::stats_scope_notice;
 use super::tabs::value_payload;
 use crate::column_browser::filter_browser_columns;
 use crate::grid::stats::ColumnStats;
@@ -841,6 +842,22 @@ fn stats_defaults_are_the_dbeaver_default_set_in_display_order() {
     assert_eq!(StatsMode::Text.toggled(), StatsMode::Numeric);
 }
 
+#[test]
+fn stats_scope_notice_distinguishes_selection_partial_and_fetched_result() {
+    let selection = stats_scope_notice(true, true);
+    assert!(selection.contains("选区"));
+    assert!(selection.contains("未抓取"));
+
+    let partial = stats_scope_notice(true, false);
+    assert!(partial.contains("已加载或已缓存"));
+    assert!(partial.contains("尚未抓取"));
+    assert!(partial.contains("并非源库实时全表聚合"));
+
+    let complete = stats_scope_notice(false, false);
+    assert!(complete.contains("已获取到结果面板"));
+    assert!(complete.contains("并非源库实时聚合"));
+}
+
 /// 【结果集 #296 / 所有权 A 刀】列序是**视图映射**：设置显示序不搬数据矩阵，
 /// 数据永远按逻辑序，`data_column` / `view_column_indices` 负责换算。
 #[test]
@@ -1309,6 +1326,7 @@ fn stats_tab_renders_toolbar_header_and_rows(cx: &mut gpui_kit::TestAppContext) 
     for id in [
         "editor-result-stats-tab",
         "editor-result-stats-toolbar",
+        "editor-result-stats-scope",
         "editor-result-stats-header",
         "editor-result-stat-add",
         "editor-result-stat-reset",

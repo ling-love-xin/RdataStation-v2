@@ -129,6 +129,33 @@ pub(crate) fn stats_copy_all_text(entries: &[(StatsItem, String)]) -> String {
         .join("\n")
 }
 
+/// 计算页统计范围提示。
+///
+/// 面板统计的是当前已获取并进入结果面板的数据（显示值或事实缓存），不是源库实时
+/// 全表聚合；选区聚合时进一步收窄到选区对应的已加载行。
+pub(crate) fn stats_scope_notice(has_more: bool, selection: bool) -> &'static str {
+    if selection {
+        return "统计范围：当前选区对应的已加载数据；未抓取的源库数据不参与计算。";
+    }
+    if has_more {
+        "统计范围：当前已加载或已缓存的结果片段；尚未抓取的数据不参与，并非源库实时全表聚合。"
+    } else {
+        "统计范围：当前已获取到结果面板的数据；统计在本地按显示值或事实缓存计算，并非源库实时聚合。"
+    }
+}
+
+/// 计算页范围提示条：只承载一句低权重说明，不使用弹窗打断查看统计。
+pub(crate) fn render_stats_scope_notice(message: &str, muted: Hsla) -> AnyElement {
+    div()
+        .px_2()
+        .py_1()
+        .text_xs()
+        .text_color(muted)
+        .debug_selector(|| "editor-result-stats-scope".to_string())
+        .child(SharedString::from(message.to_string()))
+        .into_any_element()
+}
+
 /// 【计算页】右键菜单条目（`PopupMenu` 内部不可读，所以清单抽成纯函数 + 单测）。
 ///
 /// 对齐 `AggregateColumnsPanel` 的右键菜单（`:106-116`）：
@@ -661,6 +688,8 @@ impl ResultPanel {
         let muted = theme.colors.muted_foreground;
         let grid = self.grid.read(cx);
         let delegate = grid.delegate();
+        let has_more = self.status.as_ref().is_some_and(|status| status.has_more);
+        let scope_notice = stats_scope_notice(has_more, false);
         let Some(data_col) = self.inspect_column(delegate) else {
             // 空态也保留页内工具条（五页同形，见 `empty_page`）
             return self.empty_page(
@@ -712,6 +741,7 @@ impl ResultPanel {
             // （`ResultSetViewer.java:1337-1374` 的 `ToolBarManager(SWT.RIGHT)`），
             // 本页把「＋ / Reset / 口径」收进这里（标题在左，动作在右，两列布局）
             .child(self.stats_toolbar(&name, cx))
+            .child(render_stats_scope_notice(scope_notice, muted))
             // 表头：对齐 DBeaver Calc 的 Tree 两个列头（Function / Value）
             .child(
                 div()
@@ -824,6 +854,8 @@ impl ResultPanel {
     ) -> AnyElement {
         let theme = cx.theme();
         let muted = theme.colors.muted_foreground;
+        let has_more = self.status.as_ref().is_some_and(|status| status.has_more);
+        let scope_notice = stats_scope_notice(has_more, true);
         // 选区给的是**视图列**（`CellRange::data_columns()` 已去掉行号槽），统计要的是
         // **数据列**：经 `data_column_checked` 反查（列可重排、可隐藏，不能当作 `col - 1`
         // 直接换算；越界 / 隐藏的视图列在这里被过滤掉）
@@ -891,6 +923,7 @@ impl ResultPanel {
             .debug_selector(|| "editor-result-stats-tab".to_string())
             // 工具条与单列页同形（＋ / − / Reset / 分隔 / 分组 / 口径），标题给分组口径
             .child(self.stats_toolbar("选中区", cx))
+            .child(render_stats_scope_notice(scope_notice, muted))
             .child(
                 div()
                     .h_flex()
