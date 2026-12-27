@@ -370,6 +370,80 @@ impl EditorResultHost {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // 槽位纯模型与内层 Dock 是 Host 级容器：首屏开一个结果槽，后续回执新开 / 关闭
+        // 都在同一组容器上增删（刀 3b-2b）。
+        let mut slots = WorkspaceSlots::default();
+        let result_slot = slots
+            .open_result("结果")
+            .expect("空工作区的首个结果槽必然可开（远低于 20 个软上限）");
+        let mut workspace = WorkspaceDock::new(window, cx);
+
+        // 结果区高度与分栏拖拽状态是 Host 级（不随结果页增删），先于建页准备。
+        let split_state = cx.new(|_| ResizableState::default());
+        let height = Rc::new(Cell::new(
+            settings::SettingsService::result_panel_height_rem(cx)
+                .unwrap_or(DEFAULT_RESULT_HEIGHT_REM)
+                .clamp(RESULT_MIN_HEIGHT, RESULT_MAX_HEIGHT),
+        ));
+        let height_for_resize = height.clone();
+        let _split_sub = cx.subscribe(
+            &split_state,
+            move |_host, state, _event: &ResizablePanelEvent, cx| {
+                let font_size = cx.theme().font_size;
+                if font_size <= Pixels::ZERO {
+                    return;
+                }
+                let Some(size) = state.read(cx).sizes().last().copied() else {
+                    return;
+                };
+                let rem = size / font_size;
+                height_for_resize.set(rem);
+                settings::SettingsService::set_result_panel_height_rem(rem, cx);
+            },
+        );
+
+        let page_state = Self::build_page(store.clone(), result_slot, "结果", window, cx);
+        workspace.attach_page(result_slot, page_state.page.clone(), window, cx);
+        let mut pages = HashMap::new();
+        pages.insert(result_slot, page_state);
+
+        Self {
+            editor,
+            store,
+            pages,
+            height,
+            split_state,
+            _split_sub,
+            workspace,
+            slots,
+            exec_sink: None,
+            edit_inputs: EditInputs::default(),
+            key_probe: None,
+            export_path: None,
+            export_dir: None,
+            reveal_object: None,
+            engine_table: None,
+            insight_result_set: None,
+            fetching: Rc::new(RefCell::new(HashSet::new())),
+            analysis_task: None,
+            analysis_pause: None,
+            pause_shown: None,
+            pause_defer_queued: false,
+        }
+    }
+
+    /// 构造一个结果页的完整活状态（见 [`ResultPageState`]）：两张网格、动作队列、
+    /// 结果面板内核、Dock 页适配器、列头 / 编辑 / 右键钩子与面板订阅。
+    ///
+    /// 只造页、**不挂** [`WorkspaceDock`]、不插 `pages`：调用方拿到后自行 `attach_page`
+    /// 与入表，使首屏单页与回执新开多页共用同一条装配路径（刀 3b-2b-2）。
+    fn build_page(
+        store: Rc<RefCell<EditorResultStore>>,
+        slot: SlotId,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> ResultPageState {
         let main_grid =
             new_table_state(ResultGridDelegate::empty("执行查询后在此显示结果"), window, cx);
         let group_grid = new_table_state(ResultGridDelegate::empty("分组视图"), window, cx);
@@ -382,20 +456,11 @@ impl EditorResultHost {
         });
         queue.set_panel(panel.downgrade());
 
-        // 刀3a（方案 A）：结果区下半改由内层 DockArea 承载，先挂单个结果页（包装同一 panel）。
         // 关闭 ResultPanel 内嵌旧 sets 标签条，避免与 Dock 页签双层并存；旧条代码刀3c 再删。
-        // 单页阶段结果页 closable=false：Dock 摘除后的槽位 / 存储 / 下半显隐清理在刀3b/刀5 接通。
-        //
-        // 刀3b-2b-1：首个结果槽身份由纯模型 `WorkspaceSlots` 分配（不再硬编码 from_raw(1)），
-        // 与 Dock 映射、`pages` 表共用同一个 `SlotId`；此时仍只有一页，多页增删在后续小步接通。
-        let mut slots = WorkspaceSlots::default();
-        let result_slot = slots
-            .open_result("结果")
-            .expect("空工作区的首个结果槽必然可开（远低于 20 个软上限）");
-        let result_page = cx.new(|_cx| ResultPagePanel::new(panel.clone(), "结果", false));
+        // 页适配器暂不可关：Dock ✕ 对应的槽位 / 存储 / 下半显隐清理在刀 3b-2b-3 接通后再开放。
+        let result_page =
+            cx.new(|_cx| ResultPagePanel::new(panel.clone(), title.to_string(), false));
         panel.update(cx, |panel, _cx| panel.set_embedded_tabs_visible(false));
-        let mut workspace = WorkspaceDock::new(window, cx);
-        workspace.attach_page(result_slot, result_page.clone(), window, cx);
 
         // 【K6】列头菜单「按「X」升 / 降序」**下发源库**：拼 ORDER BY 重跑并替换当前结果
         // （offset 归零、作用于全量结果，不是已抓的这 500 行本地重排）
@@ -630,40 +695,8 @@ impl EditorResultHost {
             }
         });
 
-        // 【结果区高度持久化】高度初值从全局设置取（缺失回落出厂值），拖拽收尾写回。
-        //
-        // 为什么要自持 `Entity<ResizableState>` 而不让 group 用 `use_keyed_state`：
-        // `Resized` 只在 `done_resizing`（鼠标松开，`resizable/panel.rs:509-519` 的
-        // mouse-up 分支）发一次，拿不到 handle 就订不上；`on_resize` 是每帧回调，
-        // 在它里面直接写盘会把设置持久化打成高频写。
-        let split_state = cx.new(|_| ResizableState::default());
-        // 会话里已有值就用它，没有才回落到「与组件常量同源」的出厂值。
-        let height = Rc::new(Cell::new(
-            settings::SettingsService::result_panel_height_rem(cx)
-                .unwrap_or(DEFAULT_RESULT_HEIGHT_REM)
-                .clamp(RESULT_MIN_HEIGHT, RESULT_MAX_HEIGHT),
-        ));
-        let height_for_resize = height.clone();
-        let _split_sub = cx.subscribe(
-            &split_state,
-            move |_host, state, _event: &ResizablePanelEvent, cx| {
-                let font_size = cx.theme().font_size;
-                // 除零保护：量到 0 的字号没法把像素折算成 rem
-                if font_size <= Pixels::ZERO {
-                    return;
-                }
-                let Some(size) = state.read(cx).sizes().last().copied() else {
-                    return;
-                };
-                let rem = size / font_size;
-                height_for_resize.set(rem);
-                settings::SettingsService::set_result_panel_height_rem(rem, cx);
-            },
-        );
-
-        // 刀3b-2a：单页也走统一的页状态表，后续 2b 多页只需增删本表与 Dock 映射。
-        let page_state = ResultPageState {
-            slot: result_slot,
+        ResultPageState {
+            slot,
             set_id: None,
             panel,
             page: result_page,
@@ -672,32 +705,6 @@ impl EditorResultHost {
             queue,
             _panel_sub: sub,
             edit_target,
-        };
-        let mut pages = HashMap::new();
-        pages.insert(result_slot, page_state);
-
-        Self {
-            editor,
-            store,
-            pages,
-            height,
-            split_state,
-            _split_sub,
-            workspace,
-            slots,
-            exec_sink: None,
-            edit_inputs: EditInputs::default(),
-            key_probe: None,
-            export_path: None,
-            export_dir: None,
-            reveal_object: None,
-            engine_table: None,
-            insight_result_set: None,
-            fetching: Rc::new(RefCell::new(HashSet::new())),
-            analysis_task: None,
-            analysis_pause: None,
-            pause_shown: None,
-            pause_defer_queued: false,
         }
     }
 
