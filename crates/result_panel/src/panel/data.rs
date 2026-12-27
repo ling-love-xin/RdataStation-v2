@@ -484,8 +484,8 @@ pub struct ResultPanel {
     pub(crate) state_history: Vec<String>,
     /// 【状态历史】当前位置（`state_history` 下标）；空历史时为 0（无意义但省掉 `Option`）
     pub(crate) history_pos: usize,
-    /// 【1.2】筛选框运行生成的 wrapped SQL（`select * from (原SQL) where …`）；
-    /// 执行完成后写入，右栏「执行SQL」页签展示（只读 + 复制）。空 = 页签空态。
+    /// 筛选框运行生成的 wrapped SQL（`select * from (原SQL) where …`）；
+    /// 展示在筛选条展开区，支持查看全文与复制。`None` = 尚未生成过筛选查询。
     pub(crate) exec_sql: Option<String>,
     pub(crate) result_is_analysis: bool,
     /// 【自动刷新】刷新钮箭头菜单记下的开启态（DBeaver `AutoRefreshControl.autoRefreshEnabled`，

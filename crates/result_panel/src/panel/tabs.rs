@@ -1,4 +1,4 @@
-//! 页签域（`panel/` 第六块）：值详情 / 统计 / 分组 / 引用 / 执行 SQL 各右栏页签。
+//! 页签域（`panel/` 第六块）：值详情 / 统计 / 分组 / 引用等右栏页签。
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
@@ -118,8 +118,8 @@ pub(crate) fn group_column_menu_label(
 
 /// 【计算页】「复制全部」文本（纯函数）。
 ///
-/// 对齐 DBeaver `AggregateColumnsPanel.CopyAllAction`（`:471-495`）的**非分组口径**：
-/// 逐行 `函数=值`、`\n` 分隔（分组口径是树缩进，本仓没有分组聚合，见 §8.87）。
+/// 对齐 DBeaver `AggregateColumnsPanel.CopyAllAction`（`:471-495`）的单列统计口径：
+/// 逐行 `函数=值`、`\n` 分隔；按选区多列分组渲染时由分组视图自行组织复制内容。
 /// 空集合返回空串——调用点按 DBeaver 同款「空文本不写剪贴板」处理。
 pub(crate) fn stats_copy_all_text(entries: &[(StatsItem, String)]) -> String {
     entries
@@ -1322,12 +1322,10 @@ impl ResultPanel {
             .into_any_element()
     }
 
-    /// 【右栏】分组页（DBeaver「分组」）：按一组列本地 groupby 计数。
-    ///
-    /// 【R3】分组键列 = 工具条下拉里勾选的列集合（空 = 网格选中格优先、清单选中列兜底）；
-    /// 支持多列组合、排序口径（按值 / 按计数）与「仅重复」筛选。大表口径是下发
-    /// GROUP BY 重查（见 §8.8），本地页只服务中小结果集的即时分组。
     /// 【右栏】分组页（DBeaver「分组」）——**页内嵌结果集**。
+    ///
+    /// 分组键列 = 工具条下拉里勾选的列集合（空 = 网格选中格优先、清单选中列兜底）；
+    /// 排序口径（按值 / 按计数）与「仅重复」等条件随分组查询或结果查看器排序生效。
     ///
     /// 对齐 DBeaver `GroupingResultsContainer.java:61-73`：那一页里嵌着一整个
     /// `ResultSetViewer`（`:64-70` 覆写 `refreshWithFilter` 记 currentFilter），

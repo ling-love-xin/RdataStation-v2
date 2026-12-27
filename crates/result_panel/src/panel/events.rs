@@ -868,7 +868,7 @@ impl ResultPanel {
             .update(cx, |state, inner| state.set_value(text, window, inner));
     }
 
-    /// 【右栏】标签页切换（列浏览器 / 值详情 / 计算 / 分组 / 引用 / 执行SQL）。
+    /// 【右栏】标签页切换（列浏览器 / 值详情 / 计算 / 分组 / 引用）。
     /// 右栏收起时切页签会自动展开（DBeaver 口径：右缘竖条点图标即展开对应面板）。
     /// 目标页若已被关闭，会先按规范序重新启用它（点得到就等于开得回来）。
     pub fn set_right_tab(&mut self, tab: RightTab, cx: &mut Context<Self>) {
@@ -3202,7 +3202,7 @@ impl ResultPanel {
         self.segment_rows
     }
 
-    /// 【1.2】筛选框运行生成的 wrapped SQL（右栏「执行SQL」页签；`None` = 未运行过）
+    /// 筛选框运行生成的 wrapped SQL（展示在筛选条展开区；`None` = 未运行过）
     pub fn exec_sql(&self) -> Option<&str> {
         self.exec_sql.as_deref()
     }

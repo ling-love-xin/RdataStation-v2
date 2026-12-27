@@ -440,7 +440,7 @@ impl ResultPanel {
         let toolbar_actions = vec![ddl_action];
 
         // 页签内容区：宽度 / 边框 / 背景由右栏外壳统一控制，这里只排上下四段
-        // 【2026-11-17 对齐】页内工具条与值 / 计算 / 分组 / 执行SQL 四页同形
+        // 【2026-11-17 对齐】页内工具条与其他右栏页同形
         // （`panel_toolbar`：28px + 底边一条 HAIRLINE，标题在左、动作在右）。
         // 此前这一页手写了一条 24px 无分隔线的标题行，与其它页差 4px 且少了分隔线——
         // 切页时正文起点会跳。
@@ -484,15 +484,12 @@ impl ResultPanel {
             .into_any_element()
     }
 
-    /// 【侧栏】右栏：对齐 DBeaver Data Editor 右侧辅助区，四页签——
-    /// 列浏览器（metadata）/ 值详情（数值查看器）/ 计算（列统计）/ 分组（顺序对齐 DBeaver）。
+    /// 【侧栏】右栏：对齐 DBeaver Data Editor 右侧辅助区，包含列浏览器、值详情、计算、
+    /// 分组和引用五个页签。
     ///
-    /// 页签用 kit `TabBar`（不手搓）；切页走队列交宿主 `set_right_tab`。
-    /// 「引用」页留 backlog（见 result-panel.md §8.12）。计算页是纯函数
-    /// （`column_stats`，不引 polars——见 result-panel.md §8.8）；分组页 D14 起改执行
-    /// `GROUP BY` 重查（不再本地分组）；
-    /// 每次渲染按当前可见行现算（中小结果集可接受）；**大表下这里会每帧全量算**，
-    /// 缓存聚合结果、或把聚合下推成服务端 GROUP BY 查询，属后续优化项（记在文档）。
+    /// 页签用 kit `TabBar`（不手搓）；切页走队列交宿主 `set_right_tab`。计算页基于当前
+    /// 已加载数据和事实缓存做本地统计；分组页 D14 起由宿主下发 `GROUP BY` 重查，页内承载
+    /// 分组结果网格，`GroupSort` 只作用于查询结果的查看器排序。
     pub(crate) fn render_right_sidebar(&self, cx: &App) -> AnyElement {
         let theme = cx.theme();
         // 【R5 面板最大化】不变量：`panel_maximized ⇒ show_value_sidebar`
@@ -647,9 +644,8 @@ impl ResultPanel {
             // 【2026-11-17 右栏对齐】外壳必须是 flex 列：页签条固定 24px，页内容吃满剩余高。
             // 此前这里是块级 `div()`，各页自己的 `flex_1()` 全部失效——内容高度由内容撑：
             // 长列表不产生滚动（外层 `overflow_hidden` 直接把底部裁掉）、空态不垂直居中、
-            // 切页时内容起点在「24 / 28 / 0」三种头高之间跳（列浏览器用临时 24px 标题行、
-            // 值/计算/分组/执行SQL 用 28px 页内工具条、引用页没有头）。改成列后，
-            // 五页统一为「24px 页签条 + 28px 页内工具条 + 剩余内容」，切页不再跳动。
+            // 切页时内容起点曾在不同头高之间跳动；改成列布局后，
+            // 各页统一为「24px 页签条 + 28px 页内工具条 + 剩余内容」，切页不再跳动。
             .v_flex()
             .overflow_hidden()
             .bg(theme.colors.sidebar)
@@ -806,8 +802,8 @@ impl ResultPanel {
         .into_any_element()
     }
 
-    /// 【2026-10-28 微调】右缘竖条：页签快捷图标区（列浏览器 / 值详情 / 计算 / 分组 /
-    /// 引用 / 执行SQL），点击切页签（右栏收起时自动展开，见 [`Self::set_right_tab`]），
+    /// 右缘竖条：页签快捷图标区（列浏览器 / 值详情 / 计算 / 分组 / 引用），
+    /// 点击切页签（右栏收起时自动展开，见 [`Self::set_right_tab`]），
     /// 当前页签高亮。开合开关**已移到状态栏右端**（`right_switch` 三态：收起 / 窄展开 /
     /// 宽展开），竖条顶部不再挂开关。
     /// - 常驻固定宽度（与左缘竖条一致 `RESULT_VERTICAL_BAR_WIDTH`）；可见性由

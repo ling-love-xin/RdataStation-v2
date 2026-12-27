@@ -288,9 +288,8 @@ impl ResultPanel {
         // 本仓按用户要求使用固定宽度，避免 SQL 长短变化挤压 WHERE 输入框；
         // 超长时组件内部裁切，完整 SQL 仍可点击查看。
         //
-        // 完整 SQL 仍只走 `editor-result-sql-dialog`（单击弹出），与 DBeaver 单击弹 SQL 浮层
-        // （`createObjectPanel:728-772`）同口径；双击打开 SQL 编辑器的能力本仓没有对应物
-        // （右栏「执行 SQL」页签是只读回显，登记在 §44）。
+        // 完整 SQL 仍可通过筛选条展开区的 SQL 弹层查看，与 DBeaver 单击弹 SQL 浮层
+        // （`createObjectPanel:728-772`）同口径；双击打开 SQL 编辑器的能力本仓没有对应物。
         //
         // 【DBeaver 对齐 2026-11-25】单击的**载体**换成非模态浮层：DBeaver 单击走
         // `ActiveObjectPanel.showObjectInfoPopup`（`:942-984`）造 `SWT.ON_TOP | SWT.RESIZE`

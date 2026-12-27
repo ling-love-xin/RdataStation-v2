@@ -2896,10 +2896,9 @@ fn status_settings_gear_opens_the_result_panel_preferences(cx: &mut gpui_kit::Te
     );
 }
 
-/// 【R1】右栏页内工具条形态统一：值详情 / 分组 / 执行SQL 三页各一条 28px 工具条，
-/// 动作只挂已有能力（值详情=复制当前值 + 保存至文件（对齐 DBeaver
-/// `ContentValueManager.contributeContentActions`）、执行SQL=复制 SQL、分组无动作——DBeaver 的
-/// `ReferencesPanel.contributeActions` 也是空实现，故引用页维持空态）。
+/// 【R1】右栏页内工具条形态统一：值详情 / 分组等页各有一条 28px 工具条，
+/// 动作只挂已有能力（值详情=复制当前值 + 保存至文件，对齐 DBeaver
+/// `ContentValueManager.contributeContentActions`；分组动作由分组页自身承载）。
 #[gpui_kit::test]
 fn right_panel_pages_share_the_toolbar_shape(cx: &mut gpui_kit::TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;

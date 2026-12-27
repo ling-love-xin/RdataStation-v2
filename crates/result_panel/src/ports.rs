@@ -927,11 +927,11 @@ impl FindOption {
 /// 【R3 分组页】分组结果排序口径（对齐 DBeaver 分组面板的排序配置）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GroupSort {
-    /// 不排序：保持分组**首次出现**的顺序（视图行序扫描出来的插入序）。
+    /// 不额外做查看器排序：保留分组查询返回并灌入页内网格的当前顺序。
     ///
     /// 对齐 DBeaver `ChangeSortingAction.NONE = ""`（`RS_GROUPING_DEFAULT_SORTING`
-    /// 的「不排序」档）：那边不设 ORDER BY，于是结果就是数据源返回的分组顺序。
-    /// 本仓 D14 起分组页改成执行 `GROUP BY` 重查，首现序即源库返回的行序。
+    /// 的「不排序」档）：分组 SQL 不附加查看器侧重排；若 SQL 自身有 `ORDER BY`，
+    /// 仍以数据库返回顺序为准。
     None,
     /// 按分组键字典序升序（默认；未排序的首现顺序也接近这个直觉）
     #[default]
@@ -1022,16 +1022,16 @@ pub enum RightTab {
     /// 数值查看器：选中格完整值（DBeaver `value-view`，**唯一 `default="true"`** 的页）
     #[default]
     Value,
-    /// 计算：选中列的 count / null / min / max / avg / sum（纯函数，不引 polars）
+    /// 计算：基于当前已加载数据展示 count / null / min / max / avg / sum 等统计
     /// （DBeaver `column-aggregate`）
     Stats,
     /// 列浏览器：搜索框 + 列清单 + 底部元数据明细（DBeaver `results-metadata` / `MetaDataPanel`；
     /// 本仓把「可见 / 冻结」的行内操作与底部明细加在这一页上）
     Browser,
-    /// 分组：按一列本地 groupby 计数（纯函数；DBeaver 大表口径是下发 GROUP BY）
+    /// 分组：宿主按当前分组键下发 `GROUP BY` 查询，页内网格承载返回结果
     /// （DBeaver `results-grouping`）
     Group,
-    /// 引用：外键引用查看（选中列被哪些表引用；backlog 空态）（DBeaver `results-references`）
+    /// 引用：外键引用查看（DBeaver `results-references`）
     Reference,
 }
 
