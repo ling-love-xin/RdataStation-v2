@@ -2067,6 +2067,12 @@ fn plan_tree(
     );
 }
 
+/// 递归把一个 pane 树摊平成容器计划。
+///
+/// 8 个参数是三方合并的定局：上游 1.1.0 的 `emptiable` / `visible` 两个缝线，加上我们
+/// 的 `placement`（dock 停靠位）与既有的 `collapsed` / `locked`，任一都只能作为上下文
+/// 传下去（没有可归属的结构体），拆 `struct PlanContext` 只会把同一个签名换个地方写。
+#[allow(clippy::too_many_arguments)]
 fn plan_node(
     node: &PaneNode,
     placement: DockPlacement,

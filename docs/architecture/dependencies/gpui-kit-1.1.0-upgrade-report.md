@@ -65,10 +65,13 @@
 | --- | --- | --- |
 | `state.rs::shows_gutter_column` | 代码编辑器**只认** `gutter_marker_column`，不看 `gutter_markers` 是否为空；非代码编辑器保持上游「有标记才出列」 | 上游原式 `if !gutter_markers.is_empty() { return true }` 让列宽随内容变：加第一个书签时文本区右移 `GUTTER_MARKER_HITBOX_WIDTH`(18px)，删到零又跳回。VS Code 的 glyph margin 只有两态 |
 | `state.rs::set_gutter_marker_column` | doc 重写：默认**关**（对齐 `editor.glyphMargin`）、两态语义、非代码编辑器不受此开关影响 | 原 doc 还写「默认开」，与设置项默认值脱节 |
+| `state.rs` 初始化（2026-12-27 改） | `gutter_marker_column` 初值 `true` → `false`；字段 doc / `set_gutter_marker_column` / `set_gutter_markers` 三处注释同步为「默认不留、由应用按设置显式开启」 | 上游 `input::element::tests` 的 4 条 gutter 几何用例按「行号 + 折叠列」算 `text_origin`，初值 `true` 让零标记时凭空多算 `GUTTER_MARKER_HITBOX_WIDTH`(18px)：实测 `left: 48px` vs `right: 30px`、`left: 24px` vs `right: 6px`，四条全红（`text_origin_offset_tracks_rendered_gutter_and_scrolling` / `gutter_typography_updates_wrapping_scrollbars_and_pointer_coordinates` / `a_click_lands_on_the_fold_icon_or_the_line_number_in_every_gutter` / `the_text_keeps_clear_of_the_whole_track_of_a_scrollbar_on_the_left`）。改初值**不改产品行为**：产品侧本就由设置 `editor.bookmark_column`（默认 `false`，对齐 `editor.glyphMargin`）驱动、建面板时显式推 `set_gutter_marker_column` |
 | `element.rs::layout_gutter_markers` | 早退判据 `markers.is_empty() && column_width == 0` → `column_width == 0` | 列宽 0 时即使有标记也不画（书签走应用下发的行级装饰条带），免得字形挤到行号上 |
 | `element.rs::layout_gutter_markers` | 折叠说明下划线（`layout.fold_notes`）的收集提到早退**之前**，早退只跳过行映射与字形 | 下划线画在折叠列、不占书签列宽度。早退放前面会把「带说明的折叠行」的下划线一起砍掉——箭头常显还在（`fold_note_rows` 由 `layout_fold_icons` 独立收集），横线没了，能力就残缺一半 |
 | `state.rs::FoldControls` + `set_fold_controls` / `fold_controls`（2026-12-27 增） | 新增公开枚举与读写口（`Always` / `MouseOver` / `Never`），落 `fold_controls` 字段 | 对齐 VS Code `editor.showFoldingControls` 三档；上游只有「悬停或当前行」一档，没有对外开关 |
 | `element.rs::paint_fold_icons`（2026-12-27 改） | 绘制判据接 `FoldControls`：`Always` 恒显、`MouseOver` 保持原条件、`Never` 直接早退（连 hover 重绘都不登记） | 只改绘制，不动列宽与折叠能力；`Never` 时省掉无意义的 mouse-move 订阅 |
+| `element.rs:4259` 折叠说明气泡（2026-12-27 修） | `window.text_style().clone()` → 直接借 `&TextStyle` | vendor 的 `[workspace.lints.clippy]` 是 `redundant_clone = "deny"`，这行是我们的 gutter-note 补丁引入的多余 clone，`cargo clippy -p gpui-base` 直接报 error |
+| `dock/dock_area.rs::plan_node`（2026-12-27 修） | 补 `#[allow(clippy::too_many_arguments)]` + doc 说明 8 参来源 | 8 参是三方合并定局（上游 `emptiable`/`visible` + 我们的 `placement` + `collapsed`/`locked`/`out`），商品侧 workspace 早已 allow 这条 lint，vendor 侧没 allow 所以报 8/7 |
 
 同族但本次**未改**的旧 patch（0.9.0 起累积，属新增代码）：`gutter_markers` / `GutterMarker` /
 `GutterMarkerKind` / `gutter_marker_column`、`gutter_note_pin` + `set_gutter_note_pin` +

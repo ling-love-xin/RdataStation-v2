@@ -4256,7 +4256,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     window.request_animation_frame();
                     return layout;
                 }
-                let text_style = window.text_style().clone();
+                let text_style = window.text_style();
                 let font_size = text_style.font_size.to_pixels(window.rem_size());
                 // Truncate by a conservative per-character width so a long note
                 // never grows past the cap; the ellipsis marks the cut.

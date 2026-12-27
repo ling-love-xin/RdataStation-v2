@@ -694,10 +694,16 @@ pub struct InputBaseState<M: InputModeKind> {
     ///
     /// 内核只负责画与点击上报；语义由应用决定（见 [`InputEvent::GutterMarkerClick`]）。
     pub(super) gutter_markers: Vec<GutterMarker>,
-    /// 代码编辑器是否常显书签列（默认开，`set_gutter_marker_column` 改）。
+    /// 代码编辑器是否常显书签列（默认关，`set_gutter_marker_column` 改）。
     ///
     /// 开：代码编辑器即使零标记也留出一列（空行悬停出淡书签、点击即加标记）；
-    /// 关：回到「有标记才出列」——零标记不留宽，已有标记照旧显示。
+    /// 关：恒定不留（即使已有标记），书签仍由行级装饰条带（应用下发的 gutter
+    /// decorations）标出。
+    ///
+    /// 【项目私有 patch】默认关而不是开：上游内核不预设产品策略，且零标记时多出的
+    /// `GUTTER_MARKER_HITBOX_WIDTH`(18px) 会让 `text_origin` 偏离「行号 + 折叠列」
+    /// 的上游口径（`input::element::tests` 的 gutter 几何用例按此断言）。是否需要
+    /// 常显由应用按设置调 [`Self::set_gutter_marker_column`] 显式决定。
     pub(super) gutter_marker_column: bool,
     /// 跳转 pin：应用最近一次「跳到某行」的行（buffer 0 基）。
     ///
@@ -1287,7 +1293,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             mask_pattern_set: false,
             editor_style: InputEditorStyle::default(),
             gutter_markers: Vec::new(),
-            gutter_marker_column: true,
+            gutter_marker_column: false,
             gutter_note_pin: None,
             gutter_hover_note_since: None,
             fold_controls: FoldControls::MouseOver,
@@ -17084,7 +17090,8 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// 替换行号栏（gutter）标记。
     ///
     /// 标记按 `(line, kind)` 排序去重后保存；内容不变时不重绘。空列表表示不画；
-    /// 是否为标记留宽由 [`Self::set_gutter_marker_column`] 决定（代码编辑器默认常显）。
+    /// 是否为标记留宽由 [`Self::set_gutter_marker_column`] 决定（代码编辑器默认不留，
+    /// 由应用按设置开启）。
     ///
     /// 同一行可以给多条：`Bookmark` / `BookmarkNote` 画在行号右侧的书签列，
     /// `FoldNote` 只有在该行是折叠候选时才会画到折叠箭头旁（判据在内核）。
