@@ -206,3 +206,60 @@ EditorResultHost（app，外层 Dock 面板 + Tab 会话聚合根，panel_name �
 2. **分支与时机**：纪要第 13 节已在 `fc22b234` 入库；`feat/doc-result-workspace` 已切出并推进刀 1/刀 2；并行的 `a5a13e68`（result_panel 重构）与 backlog docs 提交已在分支 / main 上，按第 7 节协调，不代提交他人 WIP。
 3. **输出日志上限**：环形 500 条、可清空、不持久化（`DEFAULT_OUTPUT_CAPACITY`，后续再做设置项）。
 4. **结果页软上限**：每文档 20 页（`MAX_RESULT_SLOTS`），超出提示整理，不做自动淘汰。
+
+---
+
+## 9. 刀 3a 完成记录、刀 3b 拆步与标题栏统一增补（2026-12-27 晚）
+
+### 9.1 刀 3a 已提交并真机验收通过
+
+- `150dc610`：新增 `crates/app/src/editor_result_page.rs` 的 `ResultPagePanel`（包 `Entity<ResultPanel>` 的 dock 适配器，转发 `BasePanel`/组件 `Panel`/`EventEmitter`/`Focusable`/`Render`）；`ResultPanel` 补 `pub fn focus_handle()`。
+- `1a23b1a4`：Host 下半由直接渲染 `ResultPanel` 改为嵌入 `WorkspaceDock`（单页 `closable=false`）；`ResultPanel` 加 `embedded_tabs_visible` 开关（默认 `true`，独立预览/单测不变），宿主用 Dock 时关闭旧 `sets` 条渲染，消除双层页签；`sets.rs` 代码与动作保留到刀 3c。
+- 验证：`cargo check -p rds-app` 通过；`editor_workspace` lib 13、`editor_workspace_dock` 1、`editor_result_view` 28 过 1 红、`editor_result_style` 1、`editor_result_row_ops` 9、`editor_exec_pump` 11 通过。唯一红 `a_failed_entry_projects_an_error_card_without_grid` 已用 `git stash` 回 HEAD 基线复现同样失败（left 0/right 1），确认存量红、归刀 4 重写，**不在刀 3 删测试**。
+- 用户真机 `cargo run -p rds-app` 验收：「基本没有问题」（2026-12-27 晚，dev 全量编译约 12 分钟，增量快）。
+
+### 9.2 刀 3b 拆步（多槽活实体，保持每步可编译可测）
+
+- **3b-1 多页状态表与映射**：Host 从单例 `panel/main_grid/group_grid/queue` 改为 `HashMap<SlotId, ResultPageState>`，每页持有 `Entity<ResultPanel>` + `ResultPagePanel` + 该页 `ResultActionQueue` + 主/分组 `TableState` + 面板订阅 + 绑定的 store `usize` index；维护 `SlotId ↔ store index ↔ PanelId` 映射；`resync/drain_actions/flush_actions/facts_for/apply_write/on_envelope` 按「活动槽 / 回执目标槽」路由，`edit_target` 指针随活动页更新。先不接 Dock 多页 UI 也可编译测。
+- **3b-2 替换/钉住/追加与多页挂载**：接入 `WorkspaceSlots::on_run/open_result/activate/close/set_pinned`；`Recorded::Table{active}` 与 `RunDecision` 对齐（默认替换活动未钉住页，钉住或无页则新开）；Dock 逐页 `attach_page`，开放 `closable`，接面板 `on_removed`/Dock ✕ → `WorkspaceSlots::close` + `WorkspaceDock::forget_slot` + 释放该页状态；关闭活动页由模型选相邻页并 `select_slot`。
+- **3b-3 页签菜单与重排**：用组件层 `Panel::tab_context_menu`（vendor `component/src/dock/panel.rs:189`，私有 patch 钩子）迁移旧 `sets.rs` 右键动作（分析 / 进入分析引擎 / 重命名 / 钉住 / 关闭 / 新结果页），`title_suffix`/`tab_prefix` 承载钉住与失败状态；拖拽重排用上游原生 `TabBar::on_reorder` 与 `DockArea::set_tab_variant`（`component/src/dock/mod.rs:311`），不自建。完成后刀 3c 删 `result_panel/src/sets.rs` 与 `panel/render.rs` 旧 tabs 构造及专属测试，保留 `panel/tabs.rs`（右栏页签域）。
+
+### 9.3 标题栏 / 标签栏统一与弱边框（用户 2026-12-27 增补，范围待确认）
+
+实测区分三类，不能混为一谈：
+
+1. **文档/面板级标签条（用户抱怨「多个打开分不清边界」的主体）**：
+   - 主窗外层 Dock：`crates/workbench/src/view/workspace.rs:727` `DockSkin::dock_area("workspace",..)`，页签变体由 `crates/workbench/src/view/actions.rs:21 apply_tab_bar_settings` → `skin.set_tab_variant`（设置项 `settings/model/appearance.rs` 的 `tab_bar_variant`）；左右侧栏、编辑器、结果宿主都在外层 Dock。
+   - 编辑器文件标签条即外层 Dock 原生 tab（`result_panel/src/sets.rs:306`、`ui.rs:98` 注释佐证 `TabBar::new("tab-bar")` 默认 size）。
+   - 结果区内层 Dock 页签：刀 3 新增（`editor_workspace/dock.rs`），刀 3b/3c 继续统一。
+   - 结果集右栏页签：`result_panel/src/panel/sidebars.rs:439` `TabBar::new("editor-result-right-tabs")`（保留）。
+   - 洞察工作区页签：`crates/insight/src/workspace/tab_strip.rs:26`、`rel.rs:22`、`eda.rs:18`、`drill.rs:196` 等。
+2. **控件级分段 TabBar（筛选/模式切换，不是标题栏，不套标题边框）**：连接对话框、设置、属性、插件管理、能力扩展、mock、通知、搜索、SQL 翻译/解释等约 30 处 `TabBar::new`，保持组件分段语义。
+3. **独立窗口标题栏**：已有统一件 `crates/workbench_shell/src/window_title.rs::WindowTitleBar`（44px、`title_bar` 底、`TitleBar` 自带底部 hairline、任务栏名同源守卫）；需另行核查 `sql_translate.rs` / `sql_explain_window.rs` / `sql_lineage_window.rs` 等是否全部迁到该件。
+
+**边框现状债（实测）**：`colors.border`、`colors.border_variant`、`ui::HAIRLINE`、`border_b_1()`、`border_b(HAIRLINE)` 多种写法混用；`crates/workbench_shell/src/panel_toolbar.rs:6` 头注已自认「分隔线有的用 `border_b_1` 有的用 `border_b(HAIRLINE)`」；`product_tokens.rs:191 result_header_border` 是面板头边框产品 token（回退 `colors.border`）。
+
+**统一原则（建议）**：
+
+- 优先用 gpui-kit 原生 Dock 页签皮肤与主题 token（`title_bar` / `title_bar_border` / `border` / `border_variant`），不手搓标签分隔；先查 vendor `DockSkin`/`TabVariant`/`tab_panel.rs` 与主题键确认可配置项，再决定是否需要私有 patch。
+- 「弱边框显示边界」拆成两个可独立验收的视觉点：① 标签项之间的弱分隔/间距 + 激活态底色或指示（解决「多个标题分不清」）；② 标题/标签条底部一条 1px 弱分隔（解决「标题栏与内容粘连」）。
+- 控件级分段 TabBar 不套面板标题栏边框，避免语义混淆；独立窗口沿用 `WindowTitleBar`。
+- 建议切分：**结果工作区（内层 Dock + 结果右栏）随刀 3b/3c 先落地统一规范并真机验收**；主窗外层 Dock 页签（编辑器/左右侧栏）与洞察页签的全局统一另开一刀（候选刀 7），避免夹在结果区重写里扩大回归面；全局边框 token 收敛（`border` vs `border_variant` vs `HAIRLINE`）单独小提交，不与功能重构混杂。
+- 范围确认：2026-12-27 晚就「标题栏统一范围」发起选择（结果区先行 / 全局一次统一 / 只补弱边框），用户暂离未答；按推荐 **A 结果区先行** 推进，全局项保留为候选刀 7，用户回来可改。
+
+### 9.4 刀 3b-1 开工前耦合点核查（2026-12-27 晚，行号随编辑漂移，以磁盘为准）
+
+`EditorResultHost` 当前是**单例深度耦合**，多页化必须逐处按页路由，不能只加 HashMap：
+
+- 单例字段（`editor_result_view.rs` struct 约 `:262-345`）：`panel: Entity<ResultPanel>`、`main_grid/group_grid: Entity<TableState<..>>`、`queue: ResultActionQueue`、`_panel_sub`、`edit_target: Rc<RefCell<Option<(DocumentId,usize)>>>`、刀3a 的 `workspace/result_page/result_slot`。
+- `new`（约 `:353-671`）：建单 panel/两 grid/queue，`set_grids`/`queue.set_panel`，随后约 200 行把排序、列筛选、编辑提交、本地行、分析、查看值、按值筛选、列统计等钩子闭包捕获到**这一份** grid/panel/queue（约 `:380-609`）；`_panel_sub` 只 observe 单 panel（`:605`）。
+- 直接读单例的方法：`resync`（`:891`，`panel.sync` + `edit_target` + 主键探测）、`refresh`（`:885`）、`drain_actions`/`flush_actions`（`:1000`/`:1021`，`self.panel` 置取数态）、`on_envelope`（`:1089`）、`facts_for`（`:1100`，读 `self.panel`）、`active_connection_dialect`（`:1136`，读 `store.active`）、`commit_draft`（`:1154`，读 `store.active/active_index`）、`apply_write`（`:1188`，写 `self.panel`）、`apply_group_reply`（`:837`，写 `self.panel` 分组页）、`reapply_result_style`（`:822`）、`has_content`（`:972`）、访问器 `panel()`/`grids()`/`queue()`（`:977`/`:987`/`:982`）；render 下半 `:1314-1348` 用 `self.panel.has_content()` 决定分栏并嵌 `workspace.area()`。
+- 动作队列：`ResultActionQueue`（`result_panel/src/ports.rs:1269`）内部 `set_panel(WeakEntity<ResultPanel>)` 单绑定，`request/drain`（`:1292`/`:1305`）；每页一个 queue 后，Host 需逐页 drain 或在页级聚合，注意 `queue.set_panel` 只认一个 panel。
+
+**3b-1 实施策略（保持每步可编译可测）**：
+
+1. 先核实 `result_panel/src/store.rs` 的 `ResultStore` 按文档 `Vec<ResultEntry>` 的 `usize` index 在 `push(Replace/NewSet)`/`CloseSet` 下是否稳定；index 会漂移则让条目带稳定 id，`SlotId` 只做 UI 身份，工作区映射层维护 `SlotId ↔ store 稳定键/index`，不要把可变下标当身份。
+2. 抽 `ResultPageState`（`slot: SlotId`、`store_index`、`panel`、`page: Entity<ResultPagePanel>`、`queue`、`main_grid`、`group_grid`、`_panel_sub`）与 `build_page(...)` 工厂，把 `new` 中页级 grid/panel/queue/钩子内聚进去；Host 持 `HashMap<SlotId, ResultPageState>` + `active_slot: SlotId`，保留 `panel()/grids()/queue()` 指向**活动页**的内部访问器以最小化外部与测试改动（这是路由重构手段，不是旧 `sets.rs` 兼容层；刀 3c 删旧壳时一并清理）。
+3. `resync` 按活动页投影；回执 `Recorded::Table{active}` 与 `WorkspaceSlots::on_run` 决策在 3b-2 接通（替换/新开），3b-1 可先保持单页行为不变、仅把结构改为表 + 单活动页，确保 `cargo check` 与现有测试全绿后再做多页。
+4. 测试：`crates/app/tests/editor_result_view.rs` 28 例多直接构造 Host 并断言单 `panel()/grids()/queue()`，用活动页访问器保持其可用；唯一存量红 `a_failed_entry_projects_an_error_card_without_grid` 仍归刀 4，不在 3b 顺手改。
+5. 环境：预览 `rds-app` 已停；编译一律 `$env:CARGO_BUILD_JOBS='1'` + 精确 `cargo test -p rds-app --lib <filter>` / `--test <name>`，避开并行 linked worktree 的 cargo，防止 OOM。
