@@ -160,6 +160,73 @@ impl ResultGridDelegate {
         &self.columns
     }
 
+    /// Ctrl/Cmd 点击列头时增删一个字段选择；返回点击后是否处于选中态。
+    pub fn toggle_header_column(&mut self, data_col: usize) -> bool {
+        if data_col >= self.columns.len() {
+            return false;
+        }
+        match self.header_columns.binary_search(&data_col) {
+            Ok(pos) => {
+                self.header_columns.remove(pos);
+                false
+            }
+            Err(pos) => {
+                self.header_columns.insert(pos, data_col);
+                true
+            }
+        }
+    }
+
+    /// 替换 Ctrl/Cmd 列头多选集合（测试 / 宿主状态同步用）。
+    pub fn set_header_columns(&mut self, columns: Vec<usize>) {
+        self.header_columns = columns;
+        self.header_columns.retain(|col| *col < self.columns.len());
+        self.header_columns.sort_unstable();
+        self.header_columns.dedup();
+    }
+
+    /// 清空 Ctrl/Cmd 列头多选集合。
+    pub fn clear_header_columns(&mut self) {
+        self.header_columns.clear();
+    }
+
+    /// 当前 Ctrl/Cmd 选中的数据列（按数据列号升序）。
+    pub fn header_columns(&self) -> &[usize] {
+        &self.header_columns
+    }
+
+    /// 列头是否在 Ctrl/Cmd 多选集合中。
+    pub fn is_header_column_selected(&self, data_col: usize) -> bool {
+        self.header_columns.binary_search(&data_col).is_ok()
+    }
+
+    /// 复制字段名时的列选择优先级：Ctrl 多选集合 → 当前焦点列 → 全部可见列。
+    ///
+    /// 多选集合按当前显示序输出，并排除已隐藏列；隐藏是在选中后发生时不复制不可见字段。
+    pub fn copy_name_columns(&self, current_data_col: Option<usize>) -> Vec<usize> {
+        let visible = self.view_column_indices();
+        if !self.header_columns.is_empty() {
+            return visible
+                .into_iter()
+                .filter(|col| self.header_columns.binary_search(col).is_ok())
+                .collect();
+        }
+        if let Some(col) = current_data_col
+            && visible.contains(&col)
+        {
+            return vec![col];
+        }
+        visible
+    }
+
+    /// 同 [`Self::copy_name_columns`]，直接返回字段名。
+    pub fn copy_column_names_for(&self, current_data_col: Option<usize>) -> Vec<String> {
+        self.copy_name_columns(current_data_col)
+            .into_iter()
+            .filter_map(|col| self.columns.get(col).cloned())
+            .collect()
+    }
+
     /// 每列类型（与 [`Self::columns`] 同序；空 = 这份结果没带类型）
     pub fn column_types(&self) -> &[Option<ColumnType>] {
         &self.column_types

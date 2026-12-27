@@ -447,6 +447,10 @@ pub struct ResultGridDelegate {
     /// DBeaver 的选区是 `Set<GridPos>` + 锚点（`LightGrid.java:1590-1662`、`:2674-2790`）；
     /// 本仓只做「单个矩形」这一档，`anchor`/`focus` 就是全部真值（见 [`CellRange`]）。
     pub(crate) cell_range: Option<CellRange>,
+    /// Ctrl/Cmd 点击列头维护的字段多选集合（**数据列序**，按数据列号升序去重）。
+    ///
+    /// 它只服务“复制字段名”等列头批量动作，不与单元格矩形选区混用；普通列头点击会清空。
+    pub(crate) header_columns: Vec<usize>,
 }
 impl ResultGridDelegate {
     /// 空网格：只带一句空态说明
@@ -657,6 +661,8 @@ impl ResultGridDelegate {
             self.click_cell(0, 0, extend);
             return;
         }
+        // 普通 / Shift 列头点击回到矩形列选区；Ctrl/Cmd 多选在表头事件层截获，不会走到这里。
+        self.header_columns.clear();
         let anchor_col = if extend {
             self.cell_range.map_or(col, |range| range.anchor.1)
         } else {
@@ -913,6 +919,7 @@ impl ResultGridDelegate {
         // 【D10】换了一批数据，矩形选区的旧坐标不再指向同一批格（DBeaver 重新取数
         // 也会清 `selectedCells`），连同整行镜像一起复位
         self.cell_range = None;
+        self.header_columns.clear();
         self.selected_row = None;
         // 【结果集 #296】新结果 = 新一批列：显示序先回到逻辑序；持久化列序由面板在
         // `set_data` 之后紧跟 `set_display_order` 立映射（这里只负责"旧映射作废"）
@@ -1027,6 +1034,7 @@ impl ResultGridDelegate {
         self.transpose_row = RowRef::Data(0);
         self.context_cell = None;
         self.selected_row = None;
+        self.header_columns.clear();
         self.editing = None;
         self.dirty.clear();
         self.conflict.clear();
@@ -1671,6 +1679,7 @@ impl ResultGridDelegate {
         // 【D10】选区跟着作废：换结果集后旧坐标指向的是别的行（DBeaver 的
         // `clearGrouping` / 重新取数都会把选区的 `selectedCells` 清掉）
         self.cell_range = None;
+        self.header_columns.clear();
         self.selected_row = None;
         // 【行号槽宽】新结果集有自己的行数区间，上一份量出来的宽度不带过来
         self.row_number_width = None;

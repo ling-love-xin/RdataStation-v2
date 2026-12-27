@@ -3203,6 +3203,45 @@ fn column_layout_snapshots_round_trip_by_name() {
     assert_eq!(grid.frozen_column_snapshot(), vec!["blob".to_string()]);
 }
 
+#[test]
+fn ctrl_header_selection_drives_copy_names_and_normal_click_clears_it() {
+    let mut grid = ResultGridDelegate::default();
+    grid.set_data(
+        vec!["a".to_string(), "b".to_string(), "c".to_string()],
+        vec![vec!["1".to_string(), "2".to_string(), "3".to_string()]],
+    );
+
+    assert!(grid.toggle_header_column(2));
+    assert!(grid.toggle_header_column(0));
+    assert!(!grid.toggle_header_column(2));
+    assert_eq!(grid.header_columns(), vec![0]);
+    grid.toggle_header_column(2);
+
+    // 多选集合优先于当前焦点列，并按当前显示序（默认数据列序）输出。
+    assert_eq!(
+        grid.copy_column_names_for(Some(1)),
+        vec!["a".to_string(), "c".to_string()]
+    );
+
+    // 隐藏后复制范围只保留当前可见的中选列。
+    grid.hide_column(2);
+    assert_eq!(grid.copy_column_names_for(Some(1)), vec!["a".to_string()]);
+    grid.show_column(2);
+
+    // 普通列头点击回到单列矩形选区，并清空 Ctrl/Cmd 多选集合。
+    grid.click_col(2, false);
+    assert!(grid.header_columns().is_empty());
+    assert_eq!(grid.copy_column_names_for(Some(1)), vec!["b".to_string()]);
+
+    // 换结果后旧列下标不能继续作为字段多选。
+    grid.toggle_header_column(1);
+    grid.set_data(
+        vec!["x".to_string(), "y".to_string()],
+        vec![vec!["1".to_string(), "2".to_string()]],
+    );
+    assert!(grid.header_columns().is_empty());
+}
+
 /// 【列布局落盘】回填整列全隐藏的旧快照：仍守「至少 1 列可见」（与交互路径同一份底线）
 #[test]
 fn apply_hidden_columns_still_keeps_one_visible_column() {

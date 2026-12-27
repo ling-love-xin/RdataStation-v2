@@ -214,6 +214,8 @@ pub(crate) fn render_th(
     // 对应 DBeaver 的 `getHeaderBorder(element)`（同一色画列右边界与底边，
     // `GridColumnRenderer.java:106-108`）。先取出来：后面构造列头菜单要用 `cx` 的可变借用。
     let header_sep = cx.theme().colors.border;
+    let header_multi_selected = column != usize::MAX && delegate.is_header_column_selected(column);
+    let header_multi_bg = cx.theme().list_active;
 
     // 【焦点列 2026-11-27】真值焦点列表头格画四边框（`GridColumnRenderer.java:96-104`）。
     // 焦点列 = 选区**当前格**所在列：读 delegate 自持的 `CellRange::cursor()`（含行号槽的
@@ -511,6 +513,7 @@ pub(crate) fn render_th(
         insight_column: delegate.on_insight_column.clone(),
         column_filter: delegate.on_column_filter.clone(),
         column_name: name.clone(),
+        column_index: column,
         // `面板▸`：与数据格右键共用同一份注入构造器（真值三个落点共用 `fillPanelsMenu()`，
         // `ResultSetViewer.java:3224-3234`）；`None` 时列头也不摆
         panels: delegate.panels_menu_builder.clone(),
@@ -605,6 +608,16 @@ pub(crate) fn render_th(
     let hover_bg = cx.theme().tokens.table_active;
     let head = head
         .id(("editor-result-th", col_ix))
+        .when(header_multi_selected, |this| this.bg(header_multi_bg))
+        .on_click(cx.listener(move |table, event: &ClickEvent, _window, cx| {
+            if column == usize::MAX || !event.modifiers().secondary(cx) {
+                return;
+            }
+            // 截住冒泡：Ctrl/Cmd 点击只维护字段多选，不触发 kit 的单列排序或列选区。
+            cx.stop_propagation();
+            table.delegate_mut().toggle_header_column(column);
+            cx.notify();
+        }))
         .hover(move |this| this.bg(hover_bg))
         .tooltip(move |window, cx| {
             let (title, meta) =

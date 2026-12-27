@@ -2867,20 +2867,11 @@ impl ResultPanel {
     ) -> Result<crate::copy_names::CopyColumnNamesOutcome, String> {
         let picked: Vec<String> = {
             let delegate = self.grid.read(cx).delegate();
-            let names = delegate.columns();
             let from_cell = self
                 .selection_pos
                 .filter(|(_, col_ix)| *col_ix > 0)
                 .and_then(|(_, col_ix)| delegate.data_column_checked(col_ix - 1));
-            match from_cell {
-                Some(col) => names.get(col).cloned().into_iter().collect(),
-                None => names
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, _)| !delegate.is_hidden_column(*index))
-                    .map(|(_, name)| name.clone())
-                    .collect(),
-            }
+            delegate.copy_column_names_for(from_cell)
         };
         self.copy_names_for(picked, window, cx)
     }

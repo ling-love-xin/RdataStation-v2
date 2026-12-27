@@ -111,6 +111,8 @@ pub(crate) struct ColumnMenuHooks {
     pub column_filter: Option<ColumnFilterHook>,
     /// 列名（复制列名 / 统计标题 / 无障碍标签用）
     pub column_name: String,
+    /// 当前列的数据列下标；Ctrl/Cmd 多选存在时用于决定复制范围。
+    pub column_index: usize,
     /// `面板▸` 的构造器（与数据格右键同一份 `PanelsMenuBuilder`）；`None` = 面板没接线，
     /// 对应真值 `FEATURE_PANELS` 未开 → 不摆空壳子菜单（`ResultSetViewer.java:3225`）
     pub panels: Option<crate::grid::PanelsMenuBuilder>,
@@ -139,10 +141,28 @@ pub(crate) fn apply_item(
         ContextAction::CopyColumnName => {
             // 【DBeaver 对齐】列头「复制列名」：DBeaver 侧走 `getQuotedIdentifier`（按方言加引号，
             // `ResultSetHandlerMain.java:367-371`），本仓网格不持有方言（结果可能来自联邦 / 计算列），
-            // 复制**裸名**；需要引号时由用户自己加。
-            let text = hooks.column_name.clone();
+            // 复制**裸名**；需要引号时由用户自己加。Ctrl/Cmd 已多选列头时，右键任一中选列复制整组。
+            let table = hooks.table.clone();
+            let queue = hooks.layout_queue.clone();
+            let fallback = hooks.column_name.clone();
+            let column_index = hooks.column_index;
             menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, app| {
-                app.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                let names = table
+                    .read(app)
+                    .delegate()
+                    .copy_column_names_for(Some(column_index));
+                if names.len() > 1 {
+                    if let Some(queue) = &queue {
+                        queue.request(ResultRequest::CopyColumnNames { names }, app);
+                        return;
+                    }
+                }
+                let text = if names.is_empty() {
+                    fallback.clone()
+                } else {
+                    names.join("\n")
+                };
+                app.write_to_clipboard(ClipboardItem::new_string(text));
             }));
         }
         ContextAction::CopyColumn(column) => {
