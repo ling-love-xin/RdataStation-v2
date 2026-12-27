@@ -199,22 +199,33 @@ fn an_analysis_receipt_lands_a_new_set_badged_analysis() {
     assert_eq!(entry.channel, ExecChannel::Source, "落位不变，通道仍为源库");
 }
 
-/// 失败条目：标签标红、正文是错误卡、没有网格、不能复制。
+/// 失败回执（刀 4 新合同）：不进结果槽、不投影网格 / 结果内错误卡，原文追加到按文档日志。
+///
+/// 旧的 `toolbar.failed` + `error_card` 投影只服务“`ResultStore` 内存在 failed 条目”的链路；
+/// 主查询失败现在由 `EditorResultStore::record` 写累积 `OutputLog`，由日志页承载（刀 4b）。
 #[test]
-fn a_failed_entry_projects_an_error_card_without_grid() {
+fn a_failed_entry_goes_to_output_log_without_a_grid() {
     let store = landed(&[failed_envelope()]);
+
     let input = sync_input(&doc(), store.store(), &EditInputs::default());
-
-    // 失败态由工具栏失败标记 + 错误卡承载（旧标签条红标已随刀3c 删除）。
-    assert!(input.toolbar.as_ref().map(|t| t.failed).unwrap_or(false));
-
+    assert!(input.toolbar.is_none(), "失败不占结果工具栏");
     assert!(input.grid.is_none(), "失败没有网格");
+    assert!(
+        input.error_card.is_none(),
+        "主失败改走日志页，不再投影结果内错误卡"
+    );
     assert!(!input.can_copy);
     assert!(input.export_ctx.is_none());
+    assert!(input.sql.is_none(), "无活动结果条目，不投影 SQL");
 
-    let card = input.error_card.as_ref().expect("失败必须给错误卡");
-    assert_eq!(card.message, "表不存在");
-    assert_eq!(input.sql.as_deref(), Some("select * from nope"));
+    let log = store.output_log(&doc()).expect("失败要建输出日志");
+    let entry = log.iter().last().expect("至少一条错误日志");
+    assert_eq!(
+        entry.level,
+        rds_app::editor_workspace::OutputLevel::Error
+    );
+    assert!(entry.text.contains("表不存在"), "日志保留错误原文：{}", entry.text);
+    assert_eq!(log.last_error_seq(), Some(entry.seq));
 }
 
 /// 追加结果集：两份结果、活动索引跟着走，置顶位如实进标签。

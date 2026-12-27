@@ -94,6 +94,15 @@ impl AuxKind {
     }
 }
 
+/// 失败回执到达时，日志页的打开 / 切换策略（刀 4 折中口径，纯决策，不碰 GPUI 与存储）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureRoute {
+    /// 正在看结果网格：不抢切页，仅让日志页签亮未读错误徽标（日志仍追加，由用户点开）。
+    AlertLogOnly,
+    /// 没有可见结果网格（空态，或活动页是日志 / 单元输出等辅助页）：自动打开日志页并切过去。
+    OpenLog,
+}
+
 /// 一个页签的纯状态；`active` 与 [`WorkspaceSlots::active`] 保持同步，供渲染直接读取。
 #[derive(Debug, Clone)]
 pub struct SlotState {
@@ -227,6 +236,15 @@ impl WorkspaceSlots {
     /// 当前活动页的种类（无页签时 `None`）；宿主据此做失败是否抢切日志的纯策略判定。
     pub fn active_kind(&self) -> Option<SlotKind> {
         self.active.and_then(|id| self.slots.get(&id).map(|s| s.kind))
+    }
+
+    /// 失败回执的切页策略：活动页是结果网格时只告警、不抢切；其余情况（无活动页 / 辅助页）
+    /// 自动打开并切换到日志页。是否真的建页、亮徽标由 app 宿主执行，本方法只给决策。
+    pub fn failure_route(&self) -> FailureRoute {
+        match self.active_kind() {
+            Some(SlotKind::Result) => FailureRoute::AlertLogOnly,
+            _ => FailureRoute::OpenLog,
+        }
     }
 
     /// 某类辅助页当前打开的槽 id；已关闭（或从未打开）时为 `None`。
@@ -388,6 +406,34 @@ mod tests {
 
         ws.activate(log).unwrap();
         assert_eq!(ws.active_kind(), Some(SlotKind::Log));
+    }
+
+    #[test]
+    fn failure_route_depends_on_active_page() {
+        let mut ws = WorkspaceSlots::default();
+        // 空态：自动开日志。
+        assert_eq!(ws.failure_route(), FailureRoute::OpenLog);
+
+        let log = ws.ensure_aux(AuxKind::Log); // 空时激活日志
+        assert_eq!(
+            ws.failure_route(),
+            FailureRoute::OpenLog,
+            "停在日志页也走打开（幂等激活同一页）"
+        );
+
+        ws.open_result("R").unwrap();
+        assert_eq!(
+            ws.failure_route(),
+            FailureRoute::AlertLogOnly,
+            "正在看结果网格时不抢切，仅亮错误徽标"
+        );
+
+        ws.activate(log).unwrap();
+        assert_eq!(
+            ws.failure_route(),
+            FailureRoute::OpenLog,
+            "切回辅助页后恢复自动打开"
+        );
     }
 
     #[test]

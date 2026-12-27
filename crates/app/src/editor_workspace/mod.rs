@@ -19,5 +19,6 @@ pub use output_log::{
     DEFAULT_OUTPUT_CAPACITY, LogSource, OutputEntry, OutputLevel, OutputLog,
 };
 pub use slot::{
-    AuxKind, MAX_RESULT_SLOTS, SlotError, SlotId, SlotKind, SlotState, WorkspaceSlots,
+    AuxKind, FailureRoute, MAX_RESULT_SLOTS, SlotError, SlotId, SlotKind, SlotState,
+    WorkspaceSlots,
 };
