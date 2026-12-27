@@ -118,6 +118,10 @@
 > 形状是 `Fn(EngineTableAsk, &mut Window, &mut App)`——`rds-app` 的结果区把已建好的 `rds_tmp`
 > 表名与配方递上来，写 `analysis_table_sources` 与刷面板都在工作台侧；`EngineTableAsk` 只有数据、
 > 不带 UI 类型，不破门禁 ②。
+> 2026-12-27 补登记第六个 `insight_result_set_slot`：结果集右键「洞察」的整表取样口，与
+> `engine_table_slot` **同构但更窄**——形状是 `Fn(String, String, &mut Window, &mut App)`（临时表名 +
+> 展示名），`rds-app` 的 `install_insight_result_set` 装配期放入；不弹命名 / 持久化对话框，也不把
+> 临时表注册进数据对象面板，工作台只以它为取样来源开洞察面板。`None` = 未装配（菜单项如实报“未接入口”）。
 > 同批补登记的 `open_config_center_at` 是配置中心的**深链**：与 `open_config_center` 分两路——
 > 定位要带档案名（连接对话框「编辑此档案」），「管理」按钮只需要落域。
 >
