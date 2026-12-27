@@ -26,8 +26,8 @@
 //! 只有单元测试在调）。键位没有「置灰」这一态（第 69 批口径），不可用时统一写一句
 //! `notice`，而不是静默。
 
-use gpui_kit::*;
 use gpui_kit::WeakEntity;
+use gpui_kit::*;
 
 use super::data::ResultPanel;
 use crate::grid::{
@@ -114,10 +114,9 @@ pub(crate) fn wire(mut el: Div, weak: &WeakEntity<ResultPanel>) -> Div {
     // 7. `CTRL+D` —— 把上一行的值填进当前行
     el = wire_action!(el, weak, CopyRowValuesFromAbove, |this, cx| {
         match this.row_target_state(cx).row {
-            Some(row) => {
-                this.queue
-                    .request(ResultRequest::CopyRowValuesFrom { row, above: true }, cx)
-            }
+            Some(row) => this
+                .queue
+                .request(ResultRequest::CopyRowValuesFrom { row, above: true }, cx),
             None => this.set_notice(Some("先在网格里选中一行".to_string()), cx),
         }
     });
@@ -125,10 +124,9 @@ pub(crate) fn wire(mut el: Div, weak: &WeakEntity<ResultPanel>) -> Div {
     // 8. `CTRL+ALT+D` —— 把下一行的值填进当前行
     el = wire_action!(el, weak, CopyRowValuesFromBelow, |this, cx| {
         match this.row_target_state(cx).row {
-            Some(row) => {
-                this.queue
-                    .request(ResultRequest::CopyRowValuesFrom { row, above: false }, cx)
-            }
+            Some(row) => this
+                .queue
+                .request(ResultRequest::CopyRowValuesFrom { row, above: false }, cx),
             None => this.set_notice(Some("先在网格里选中一行".to_string()), cx),
         }
     });

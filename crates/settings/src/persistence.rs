@@ -173,7 +173,9 @@ pub fn save_settings_to(path: &std::path::Path, settings: &Settings) -> Result<(
         .unwrap_or(0);
     let tmp = dir.join(format!(
         "{}.{}.{}.tmp",
-        path.file_name().and_then(|n| n.to_str()).unwrap_or("settings.json"),
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("settings.json"),
         std::process::id(),
         stamp
     ));
@@ -192,14 +194,13 @@ pub fn save_settings_to(path: &std::path::Path, settings: &Settings) -> Result<(
         .map(|()| {
             // 备份上一次的好文件；备份失败不阻断保存（没有备份也比不保存强）。
             if path.exists()
-                && let Err(e) = std::fs::copy(path, backup_path(path)) {
-                    eprintln!("[settings] 写备份失败（已跳过）：{e}");
-                }
-            
+                && let Err(e) = std::fs::copy(path, backup_path(path))
+            {
+                eprintln!("[settings] 写备份失败（已跳过）：{e}");
+            }
         })
         .and_then(|()| {
-            std::fs::rename(&tmp, path)
-                .map_err(|e| format!("未能写入 {}：{e}", path.display()))
+            std::fs::rename(&tmp, path).map_err(|e| format!("未能写入 {}：{e}", path.display()))
         });
 
     if let Err(error) = write_tmp {
@@ -304,10 +305,8 @@ mod tests {
 
     /// 每次保存的文件路径（各用例独立目录，避免互相干扰）。
     fn temp_settings_path(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "rds_settings_persist_{}_{tag}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("rds_settings_persist_{}_{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("建目录");
         dir.join("settings.json")
@@ -342,10 +341,8 @@ mod tests {
             "{ \"appearance\": {",
             "加载不得改写坏文件"
         );
-        let loaded_value =
-            serde_json::to_value(&loaded).expect("序列化加载结果");
-        let backup_value: serde_json::Value =
-            serde_json::from_str(&good).expect("解析备份内容");
+        let loaded_value = serde_json::to_value(&loaded).expect("序列化加载结果");
+        let backup_value: serde_json::Value = serde_json::from_str(&good).expect("解析备份内容");
         assert_eq!(
             loaded_value, backup_value,
             "坏主文件必须回落到备份的值，而不是静默默认"

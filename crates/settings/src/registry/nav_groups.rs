@@ -31,14 +31,8 @@
 /// 名字里的「资产」指归档出来的资产，不是数据源资源库。
 pub const NAV_GROUPS: &[(&str, &[&str])] = &[
     ("界面", &["appearance", "layout"]),
-    (
-        "编辑器与 SQL",
-        &["editor", "sql_analysis", "sql_format"],
-    ),
-    (
-        "结果与分析",
-        &["result_panel", "insight", "resources"],
-    ),
+    ("编辑器与 SQL", &["editor", "sql_analysis", "sql_format"]),
+    ("结果与分析", &["result_panel", "insight", "resources"]),
     ("数据源", &["navigator", "connection", "projects"]),
     ("系统", &["notifications", "startup", "logging"]),
 ];
@@ -141,10 +135,7 @@ mod tests {
                 .filter(|(_, members)| members.contains(&id))
                 .map(|(label, _)| *label)
                 .collect();
-            assert!(
-                owners.len() <= 1,
-                "节 {id} 同时出现在多个组：{owners:?}"
-            );
+            assert!(owners.len() <= 1, "节 {id} 同时出现在多个组：{owners:?}");
         }
     }
 
@@ -175,10 +166,7 @@ mod tests {
     fn resource_sections_do_not_collide_with_registry() {
         let known: Vec<&str> = registry::sections().into_iter().map(|(id, _)| id).collect();
         for (id, _) in RESOURCE_SECTIONS {
-            assert!(
-                !known.contains(id),
-                "资源叶 {id} 与登记表某节 id 撞车"
-            );
+            assert!(!known.contains(id), "资源叶 {id} 与登记表某节 id 撞车");
         }
     }
 }

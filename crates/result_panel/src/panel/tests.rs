@@ -4,8 +4,8 @@ use super::clamp_right_sidebar_height;
 use super::clamp_right_sidebar_width;
 use super::next_right_edge_state;
 use super::sidebar_width_anim;
-use super::tabs::stat_value;
 use super::tabs::StatExtras;
+use super::tabs::stat_value;
 use super::tabs::value_payload;
 use crate::column_browser::filter_browser_columns;
 use crate::grid::stats::ColumnStats;
@@ -130,10 +130,7 @@ fn resize_request_clamps_width_and_suspends_the_open_animation(cx: &mut gpui_kit
             );
             // 点开关（三态轮转一次）：开合补间恢复
             p.toggle_value_sidebar(cx);
-            assert!(
-                !p.right_sidebar_dragging,
-                "点开关后应恢复 160ms 开合补间"
-            );
+            assert!(!p.right_sidebar_dragging, "点开关后应恢复 160ms 开合补间");
         });
     });
 }
@@ -411,7 +408,8 @@ fn the_top_filter_bar_drives_the_column_list(cx: &mut gpui_kit::TestAppContext) 
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
     assert!(
-        cx.debug_bounds("editor-result-col-browser-filter").is_some(),
+        cx.debug_bounds("editor-result-col-browser-filter")
+            .is_some(),
         "列浏览器页顶必须有 DBeaver 的 filterPanel（「筛选：」+ 搜索框）"
     );
 
@@ -473,26 +471,31 @@ fn right_tab_index_maps_to_the_five_panel_tabs() {
 /// `presentationSettings.enabledPanelIds`：关一页只移除这一页（其余仍在），
 /// 关当前页则落到规范序的下一剩页；关到空集收起右栏；重开按规范序插回并置为当前。
 #[gpui_kit::test]
-fn close_right_tab_drops_one_page_and_reopen_restores_order(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn close_right_tab_drops_one_page_and_reopen_restores_order(cx: &mut gpui_kit::TestAppContext) {
     use super::events::{neighbor_after_close, right_tabs};
 
     // 纯函数：关掉规范序中间那页 → 落到紧随其后的剩页；关最后一页 → 落到最后一个剩页
     // （规范序 §55 = Value → Stats → Browser → Group → Reference）
     let all = right_tabs();
-    let without_stats: Vec<RightTab> =
-        all.iter().copied().filter(|t| *t != RightTab::Stats).collect();
-    assert_eq!(neighbor_after_close(&without_stats, RightTab::Stats), RightTab::Browser);
+    let without_stats: Vec<RightTab> = all
+        .iter()
+        .copied()
+        .filter(|t| *t != RightTab::Stats)
+        .collect();
+    assert_eq!(
+        neighbor_after_close(&without_stats, RightTab::Stats),
+        RightTab::Browser
+    );
     let only_tail = [RightTab::Browser, RightTab::Value];
-    assert_eq!(neighbor_after_close(&only_tail, RightTab::Reference), RightTab::Value);
+    assert_eq!(
+        neighbor_after_close(&only_tail, RightTab::Reference),
+        RightTab::Value
+    );
 
     // 面板态：先把出厂的单页集合铺成五页（本用例要看「关一页、其余还在」）
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
-    cx.update(|_, app| {
-        panel.update(app, |p, cx| p.set_open_tabs_initial(&RightTab::ALL, cx))
-    });
+    cx.update(|_, app| panel.update(app, |p, cx| p.set_open_tabs_initial(&RightTab::ALL, cx)));
     assert_eq!(
         panel.read_with(cx, |p, _| p.open_tabs().to_vec()),
         RightTab::ALL.to_vec(),
@@ -500,9 +503,7 @@ fn close_right_tab_drops_one_page_and_reopen_restores_order(
     );
 
     // 关「计算」页（当前页是出厂默认的值详情 → 当前页不变，只少一项）
-    cx.update(|_, app| {
-        panel.update(app, |p, cx| p.close_right_tab(RightTab::Stats, cx))
-    });
+    cx.update(|_, app| panel.update(app, |p, cx| p.close_right_tab(RightTab::Stats, cx)));
     let open = panel.read_with(cx, |p, _| p.open_tabs().to_vec());
     assert_eq!(open.len(), 4);
     assert!(!open.contains(&RightTab::Stats));
@@ -524,9 +525,7 @@ fn close_right_tab_drops_one_page_and_reopen_restores_order(
     // 重开「计算」页：按规范序插入后**被 MRU 挪到首位**
     // （真值 `setMRUVisible(true)`，`ResultSetViewer.java:364`：重开 = `activatePanel`，
     // 该页成为选中页，MRU 显示下它排到最前）
-    cx.update(|_, app| {
-        panel.update(app, |p, cx| p.open_right_tab(RightTab::Stats, cx))
-    });
+    cx.update(|_, app| panel.update(app, |p, cx| p.open_right_tab(RightTab::Stats, cx)));
     let open = panel.read_with(cx, |p, _| p.open_tabs().to_vec());
     assert_eq!(
         open,
@@ -603,14 +602,10 @@ fn toggling_the_sidebar_keeps_a_custom_tab_set(cx: &mut gpui_kit::TestAppContext
     let (panel, cx) = panel_harness(cx);
 
     // 先把出厂的单页集合铺成五页（本用例要看「关一页、其余不动」）
-    cx.update(|_, app| {
-        panel.update(app, |p, cx| p.set_open_tabs_initial(&RightTab::ALL, cx))
-    });
+    cx.update(|_, app| panel.update(app, |p, cx| p.set_open_tabs_initial(&RightTab::ALL, cx)));
 
     // 关掉「列浏览器」→ 四页
-    cx.update(|_, app| {
-        panel.update(app, |p, cx| p.close_right_tab(RightTab::Browser, cx))
-    });
+    cx.update(|_, app| panel.update(app, |p, cx| p.close_right_tab(RightTab::Browser, cx)));
     let custom = panel.read_with(cx, |p, _| p.open_tabs().to_vec());
     assert_eq!(custom.len(), 4);
 
@@ -674,12 +669,13 @@ fn stat_context_menu_mirrors_the_toolbar_actions() {
         entries.last(),
         Some(StatMenuEntry::ToggleMode(StatsMode::Text))
     ));
-    assert_eq!(
-        stat_menu_label(entries.last().unwrap()),
-        "改为按字符串聚合"
-    );
+    assert_eq!(stat_menu_label(entries.last().unwrap()), "改为按字符串聚合");
     // 恢复默认仍在（DBeaver ResetFunctionsAction）
-    assert!(entries.iter().any(|entry| matches!(entry, StatMenuEntry::Reset)));
+    assert!(
+        entries
+            .iter()
+            .any(|entry| matches!(entry, StatMenuEntry::Reset))
+    );
 
     // 九项全启用 → 没有「添加」段，也就没有那条悬空分隔线
     let entries = stat_menu_entries(&StatsItem::ALL, StatsMode::Text);
@@ -694,10 +690,7 @@ fn stat_context_menu_mirrors_the_toolbar_actions() {
         .filter(|entry| matches!(entry, StatMenuEntry::Separator))
         .count();
     assert_eq!(separators, 2, "复制段后一条、恢复默认后一条");
-    assert_eq!(
-        stat_menu_label(entries.last().unwrap()),
-        "改为按数值聚合"
-    );
+    assert_eq!(stat_menu_label(entries.last().unwrap()), "改为按数值聚合");
 }
 
 /// 【R2 计算页】单项取值：口径决定 Min/Max 的比较方式，Avg/Sum/Median 只在数值口径出值，
@@ -774,7 +767,12 @@ fn stat_value_covers_distinct_median_and_mode() {
         mode: Some("x".to_string()),
     };
     assert_eq!(
-        stat_value(StatsItem::CountDistinct, &stats, &extras, StatsMode::Numeric),
+        stat_value(
+            StatsItem::CountDistinct,
+            &stats,
+            &extras,
+            StatsMode::Numeric
+        ),
         "42"
     );
     assert_eq!(
@@ -951,7 +949,6 @@ fn text_paths_follow_the_display_order() {
     assert_eq!(tsv, "b\ta\n2\t1", "整份复制跟随显示序");
     assert_eq!(rows, 1);
 }
-
 
 /// 【2026-10-29】结果集 UI 渲染断言（gpui-kit 测试框架 `TestAppContext` /
 /// `TestWindowExt` / `VisualTestContext::debug_bounds`）：渲染**真实面板**（非纯函数），
@@ -1193,7 +1190,10 @@ fn fetch_all_confirm_renders_only_while_open(cx: &mut gpui_kit::TestAppContext) 
     let visible = |id: &'static str, cx: &mut gpui_kit::VisualTestContext| -> bool {
         cx.debug_bounds(id).is_some()
     };
-    assert!(!visible("editor-result-fetch-all-confirm-card", cx), "出厂不弹");
+    assert!(
+        !visible("editor-result-fetch-all-confirm-card", cx),
+        "出厂不弹"
+    );
     assert!(
         !cx.update(|_w, app| panel.read(app).fetch_all_confirm_state()),
         "状态行也不该是开着的"
@@ -1245,8 +1245,8 @@ fn fetch_all_confirm_renders_only_while_open(cx: &mut gpui_kit::TestAppContext) 
 /// 此用例即红。
 #[gpui_kit::test]
 fn stats_tab_renders_toolbar_header_and_rows(cx: &mut gpui_kit::TestAppContext) {
-    use gpui_kit::component::table::TableState;
     use gpui_kit::component::Root;
+    use gpui_kit::component::table::TableState;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, ElementId, Entity, IntoElement, Render, SharedString};
 
@@ -1282,7 +1282,7 @@ fn stats_tab_renders_toolbar_header_and_rows(cx: &mut gpui_kit::TestAppContext) 
         let grid: Entity<TableState<crate::grid::ResultGridDelegate>> =
             cx.new(|cx| TableState::new(delegate, window, cx));
         panel.update(cx, |p, cx| {
-            p.set_grids(grid, None, None, window, cx);
+            p.set_grids(grid, None, window, cx);
             // 列浏览器清单选中第 2 列（amount）→ 计算页作用列
             p.selected_col = Some(1);
             // 本用例要验「六行都画得出来」，出厂默认只有一项 → 先置全六项
@@ -1352,10 +1352,7 @@ fn stats_tab_renders_toolbar_header_and_rows(cx: &mut gpui_kit::TestAppContext) 
             .size
             .height,
     );
-    assert!(
-        (row_h - 20.0).abs() < 0.5,
-        "统计行应 20px，实际 {row_h}px"
-    );
+    assert!((row_h - 20.0).abs() < 0.5, "统计行应 20px，实际 {row_h}px");
 
     // 3) 行为闭环：停用 Min → 该行消失；Reset → 回到**默认集**（只剩「非空」），
     //    被停用的 Min 与其余非默认项都不回来（对齐 DBeaver `ResetFunctionsAction`
@@ -1396,8 +1393,8 @@ fn stats_tab_renders_toolbar_header_and_rows(cx: &mut gpui_kit::TestAppContext) 
 /// - 分组开启后按选区覆盖的列各出一组、只算选区行区间（`:221-262`）。
 #[gpui_kit::test]
 fn stats_group_by_splits_selected_columns_and_rows(cx: &mut gpui_kit::TestAppContext) {
-    use gpui_kit::component::table::TableState;
     use gpui_kit::component::Root;
+    use gpui_kit::component::table::TableState;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, ElementId, Entity, IntoElement, Render, SharedString};
 
@@ -1434,7 +1431,7 @@ fn stats_group_by_splits_selected_columns_and_rows(cx: &mut gpui_kit::TestAppCon
         let grid: Entity<TableState<crate::grid::ResultGridDelegate>> =
             cx.new(|cx| TableState::new(delegate, window, cx));
         panel.update(cx, |p, cx| {
-            p.set_grids(grid, None, None, window, cx);
+            p.set_grids(grid, None, window, cx);
             // 作用列 = 第 2 列（amount）；只留「非空」一项，断言好算
             p.selected_col = Some(1);
             p.stats_items = vec![StatsItem::Count];
@@ -1556,7 +1553,11 @@ fn group_rows_arrange_by_value_or_count_on_the_client() {
 
     // 按值：键列字典序（末列计数不参与比较）
     let order = arrange_group_order(&rows, GroupSort::Value);
-    assert_eq!(order, vec![1, 0, 2], "返回值 = 新第 i 行取自旧第几行（位图按它搬）");
+    assert_eq!(
+        order,
+        vec![1, 0, 2],
+        "返回值 = 新第 i 行取自旧第几行（位图按它搬）"
+    );
     assert_eq!(
         rows.reorder(&order).matrix_text(),
         vec![
@@ -1614,9 +1615,7 @@ fn group_rows_sort_numeric_and_decimal_keys_by_value() {
 /// 【D14 分组页】分组页正文改成**页内嵌结果集**（列头由网格按查询列画）：
 /// 渲染断言是「工具条的重查按钮在」——那一页现在靠它触发 `GROUP BY` 重查。
 #[gpui_kit::test]
-fn group_tab_shows_a_header_row_with_count_star(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn group_tab_shows_a_header_row_with_count_star(cx: &mut gpui_kit::TestAppContext) {
     // 渲染：显式选一个分组键 → 分组页常驻工具条，且「重查」按钮在（D14）
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
@@ -1643,9 +1642,7 @@ fn group_tab_shows_a_header_row_with_count_star(
 /// 对齐 DBeaver `GroupingResultsContainer`：那一页里嵌着一整个 `ResultSetViewer`
 /// （`:61-73`），分组结果只喂它（`rebuildGrouping:249-265`）。
 #[gpui_kit::test]
-fn the_group_tab_runs_and_shows_a_embedded_result_set(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn the_group_tab_runs_and_shows_a_embedded_result_set(cx: &mut gpui_kit::TestAppContext) {
     use crate::ports::ResultRequest;
 
     cx.update(gpui_kit::init);
@@ -1714,9 +1711,7 @@ fn the_group_tab_runs_and_shows_a_embedded_result_set(
 /// 【C8f】分组页网格也按真值判空：回执位图随投影进页内网格，且换排序口径时
 /// 位图与行同一套置换（错位的话「某个分组的 NULL」会挂到隔壁分组头上）。
 #[gpui_kit::test]
-fn the_group_grid_keeps_the_null_bitmap_aligned_across_resorts(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn the_group_grid_keeps_the_null_bitmap_aligned_across_resorts(cx: &mut gpui_kit::TestAppContext) {
     use crate::ports::GroupSort;
 
     cx.update(gpui_kit::init);
@@ -1759,9 +1754,7 @@ fn the_group_grid_keeps_the_null_bitmap_aligned_across_resorts(
     assert!(!b_is_null, "文本 b 不是空值");
 
     // 换成按计数降序：'b'（2）排到第 1 行，真 NULL 组（1）沉到第 2 行
-    cx.update(|_, app| {
-        panel.update(app, |p, cx| p.set_group_sort(GroupSort::CountDesc, cx))
-    });
+    cx.update(|_, app| panel.update(app, |p, cx| p.set_group_sort(GroupSort::CountDesc, cx)));
     let (b_first, b_is_null, null_second) = cx.update(|_, app| {
         let grid = panel.read(app).group_grid.clone().expect("分组网格");
         let grid = grid.read(app);
@@ -1789,11 +1782,20 @@ fn moving_group_column_reorders_the_group_keys(cx: &mut gpui_kit::TestAppContext
     let mut keys = vec![3usize, 7, 9];
     assert!(move_group_column_in_place(&mut keys, 7, -1));
     assert_eq!(keys, vec![7, 3, 9], "上移一位应与前一项交换");
-    assert!(!move_group_column_in_place(&mut keys, 7, -1), "已在首位不能再上移");
+    assert!(
+        !move_group_column_in_place(&mut keys, 7, -1),
+        "已在首位不能再上移"
+    );
     assert!(move_group_column_in_place(&mut keys, 3, 1));
     assert_eq!(keys, vec![7, 9, 3], "下移一位应与后一项交换");
-    assert!(!move_group_column_in_place(&mut keys, 3, 1), "已在末位不能再下移");
-    assert!(!move_group_column_in_place(&mut keys, 42, -1), "不在分组键里应无动作");
+    assert!(
+        !move_group_column_in_place(&mut keys, 3, 1),
+        "已在末位不能再下移"
+    );
+    assert!(
+        !move_group_column_in_place(&mut keys, 42, -1),
+        "不在分组键里应无动作"
+    );
 
     // 可用性：无选中 / 不在键里 / 已到边界 → 不可用
     assert!(!can_move_group_column(&keys, None, -1));
@@ -1812,7 +1814,10 @@ fn moving_group_column_reorders_the_group_keys(cx: &mut gpui_kit::TestAppContext
             p.toggle_group_column(2, cx);
         })
     });
-    assert_eq!(cx.update(|_, app| panel.read(app).group_columns.clone()), vec![0, 2]);
+    assert_eq!(
+        cx.update(|_, app| panel.read(app).group_columns.clone()),
+        vec![0, 2]
+    );
     cx.update(|_, app| panel.update(app, |p, cx| p.move_group_column(2, -1, cx)));
     assert_eq!(
         cx.update(|_, app| panel.read(app).group_columns.clone()),
@@ -1821,7 +1826,10 @@ fn moving_group_column_reorders_the_group_keys(cx: &mut gpui_kit::TestAppContext
     );
     // 到边界后再移：状态不变（也不该触发无谓重绘）
     cx.update(|_, app| panel.update(app, |p, cx| p.move_group_column(2, -1, cx)));
-    assert_eq!(cx.update(|_, app| panel.read(app).group_columns.clone()), vec![2, 0]);
+    assert_eq!(
+        cx.update(|_, app| panel.read(app).group_columns.clone()),
+        vec![2, 0]
+    );
 }
 
 /// 【R3 分组页】列下拉的项文字：已勾选的列要带位次，未勾选的保持列名。
@@ -1837,20 +1845,29 @@ fn group_column_menu_label_marks_only_selected_columns() {
     assert_eq!(group_column_menu_label(&keys, 3, "id"), "1. id");
     assert_eq!(group_column_menu_label(&keys, 7, "name"), "2. name");
     assert_eq!(group_column_menu_label(&keys, 9, "amount"), "3. amount");
-    assert_eq!(group_column_menu_label(&keys, 5, "extra"), "extra", "未勾选不加位次");
-    assert_eq!(group_column_menu_label(&[], 5, "extra"), "extra", "空集合全部保持原名");
+    assert_eq!(
+        group_column_menu_label(&keys, 5, "extra"),
+        "extra",
+        "未勾选不加位次"
+    );
+    assert_eq!(
+        group_column_menu_label(&[], 5, "extra"),
+        "extra",
+        "空集合全部保持原名"
+    );
 
     // 顺序变了位次跟着变（上移后 9 变成第 2 位）
     let reordered = [3usize, 9, 7];
-    assert_eq!(group_column_menu_label(&reordered, 9, "amount"), "2. amount");
+    assert_eq!(
+        group_column_menu_label(&reordered, 9, "amount"),
+        "2. amount"
+    );
     assert_eq!(group_column_menu_label(&reordered, 7, "name"), "3. name");
 }
 
 /// 【R3 分组页】工具条的上移 / 下移按钮真的把请求入队（渲染路径 + 可用性门）。
 #[gpui_kit::test]
-fn group_move_buttons_queue_the_request_for_the_selected_column(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn group_move_buttons_queue_the_request_for_the_selected_column(cx: &mut gpui_kit::TestAppContext) {
     use crate::ports::ResultRequest;
 
     cx.update(gpui_kit::init);
@@ -1881,7 +1898,10 @@ fn group_move_buttons_queue_the_request_for_the_selected_column(
     assert!(
         queued.iter().any(|request| matches!(
             request,
-            ResultRequest::MoveGroupColumn { column: 2, delta: -1 }
+            ResultRequest::MoveGroupColumn {
+                column: 2,
+                delta: -1
+            }
         )),
         "上移按钮应以「选中列 + delta=-1」入队：{queued:?}"
     );
@@ -1916,15 +1936,16 @@ fn clear_group_columns_drops_explicit_selection(cx: &mut gpui_kit::TestAppContex
 
     // 幂等：空集合再清空不改变状态（对应 DBeaver 动作在空集合时不可用）
     cx.update(|_, app| panel.update(app, |p, cx| p.clear_group_columns(cx)));
-    assert!(cx.update(|_, app| panel.read(app).group_columns.clone()).is_empty());
+    assert!(
+        cx.update(|_, app| panel.read(app).group_columns.clone())
+            .is_empty()
+    );
 }
 
 /// 【值页空态】形态对齐 DBeaver `ValueViewerPanel.createContents:89-106`：空态是**两行**
 /// （选值提示 + 收起面板提示），且页内工具条仍在（五页同形）。
 #[gpui_kit::test]
-fn value_page_empty_state_shows_two_hint_lines_with_toolbar(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn value_page_empty_state_shows_two_hint_lines_with_toolbar(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
 
@@ -1966,16 +1987,11 @@ fn value_page_empty_state_shows_two_hint_lines_with_toolbar(
 /// 改挂在清单行右键菜单上（`MetaDataPanel.fillCustomActions:234-252` 的同一处口径：
 /// 操作对象是清单的结构化选中项），不再挤在工具条里。
 #[gpui_kit::test]
-fn column_browser_toolbar_keeps_only_the_ddl_action(
-    cx: &mut gpui_kit::TestAppContext,
-) {
-    use crate::column_browser::{batch_menu_items, filter_browser_columns, ColumnBatchAction};
+fn column_browser_toolbar_keeps_only_the_ddl_action(cx: &mut gpui_kit::TestAppContext) {
+    use crate::column_browser::{ColumnBatchAction, batch_menu_items, filter_browser_columns};
 
     // 纯函数：批量项只在「右键列属于多选集合」时出现，标签带集合规模
-    assert!(
-        batch_menu_items(&[], 0).is_empty(),
-        "空集合不该有批量项"
-    );
+    assert!(batch_menu_items(&[], 0).is_empty(), "空集合不该有批量项");
     assert!(
         batch_menu_items(&[1, 3], 0).is_empty(),
         "右键列不在集合里时，菜单退回单列菜单"
@@ -1986,10 +2002,7 @@ fn column_browser_toolbar_keeps_only_the_ddl_action(
     assert_eq!(items[1].0, ColumnBatchAction::ShowSelected);
     assert_eq!(items[2].0, ColumnBatchAction::ClearSelection);
     for (_, label) in &items {
-        assert!(
-            label.contains("2 列"),
-            "标签要带集合规模，实际 {label}"
-        );
+        assert!(label.contains("2 列"), "标签要带集合规模，实际 {label}");
     }
     // 过滤函数不受影响（清单仍按搜索词映射行号）
     assert_eq!(
@@ -2044,9 +2057,7 @@ fn column_browser_toolbar_keeps_only_the_ddl_action(
 /// 插水平分隔线；全仓只有 `ValueViewerPanel.java:171-173` 为 `true`，其余继承
 /// `ResultSetPanelBase.java:26-28` 的 `false`。
 #[gpui_kit::test]
-fn panel_toolbar_puts_actions_left_and_view_menu_right(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn panel_toolbar_puts_actions_left_and_view_menu_right(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
 
@@ -2129,17 +2140,12 @@ fn panel_toolbar_puts_actions_left_and_view_menu_right(
 /// 【分组页持久化】宿主注入的两项偏好：排序口径 id 与「仅重复」开关都要落到面板状态；
 /// 未知 id 按出厂 `value`（与设置服务归一同一口径），重复注入同值不重复 notify。
 #[gpui_kit::test]
-fn group_prefs_initial_round_trip_and_unknown_sort_falls_back(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn group_prefs_initial_round_trip_and_unknown_sort_falls_back(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
 
     // 面板出厂态：按值 + 不只显示重复
-    assert_eq!(
-        cx.update(|_, app| panel.read(app).group_sort_id()),
-        "value"
-    );
+    assert_eq!(cx.update(|_, app| panel.read(app).group_sort_id()), "value");
     assert!(!cx.update(|_, app| panel.read(app).group_duplicates_only_value()));
 
     // 注入用户上次的口径：按计数降序 + 仅重复
@@ -2189,8 +2195,8 @@ fn panel_harness(
     gpui_kit::Entity<super::ResultPanel>,
     &mut gpui_kit::VisualTestContext,
 ) {
-    use gpui_kit::component::table::TableState;
     use gpui_kit::component::Root;
+    use gpui_kit::component::table::TableState;
     use gpui_kit::{AppContext as _, Entity, IntoElement, Render};
 
     struct PanelHost {
@@ -2231,7 +2237,7 @@ fn panel_harness(
             )
         });
         panel.update(cx, |p, cx| {
-            p.set_grids(grid, None, Some(group_grid), window, cx);
+            p.set_grids(grid, Some(group_grid), window, cx);
             p.selected_col = Some(1);
         });
         *slot_in.borrow_mut() = Some(panel.clone());
@@ -2249,9 +2255,7 @@ fn panel_harness(
 /// 断言前先用哨兵值抹掉 `set_selected_cell` 自带的 `SelectCell` 副作用，
 /// 否则「事件到底发没发」会被上面那次选中掩盖。
 #[gpui_kit::test]
-fn begin_edit_cell_emits_the_double_click_only_for_data_cells(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn begin_edit_cell_emits_the_double_click_only_for_data_cells(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
     let grid = cx.update(|_, app| panel.read(app).grid.clone());
@@ -2448,9 +2452,10 @@ fn delete_row_button_is_disabled_on_a_deleted_row(cx: &mut gpui_kit::TestAppCont
     // 两行底层数据 + 把第 2 行（底层行 1）标记删除
     cx.update(|_, app| {
         grid.update(app, |state, cx| {
-            state
-                .delegate_mut()
-                .set_data(vec!["id".to_string()], vec![vec!["1".to_string()], vec!["2".to_string()]]);
+            state.delegate_mut().set_data(
+                vec!["id".to_string()],
+                vec![vec!["1".to_string()], vec!["2".to_string()]],
+            );
             let mut local = crate::rowset::LocalRowSet::new();
             local.mark_deleted(1);
             state.delegate_mut().set_local_snapshot(Some(local));
@@ -2757,9 +2762,7 @@ fn column_browser_toolbar_queues_the_generate_ddl_request(cx: &mut gpui_kit::Tes
     cx.update(gpui_kit::init);
     let (panel, vcx) = panel_harness(cx);
     // 出厂只启用「值详情」（§55），本用例要列浏览器页内的钮 → 先切过去
-    vcx.update(|_, app| {
-        panel.update(app, |p, cx| p.set_right_tab(RightTab::Browser, cx))
-    });
+    vcx.update(|_, app| panel.update(app, |p, cx| p.set_right_tab(RightTab::Browser, cx)));
     vcx.update(|window, cx| window.draw(cx).clear(cx));
 
     let button = vcx
@@ -2841,9 +2844,7 @@ fn generate_ddl_dialog_shows_sql_or_an_explanation(cx: &mut gpui_kit::TestAppCon
 /// `ResultSetViewer.java:5402-5418`）：有状态行时必摆，点它只推
 /// `OpenResultPanelSettings`（面板不认识 settings crate，由宿主派发打开设置的动作）。
 #[gpui_kit::test]
-fn status_settings_gear_opens_the_result_panel_preferences(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn status_settings_gear_opens_the_result_panel_preferences(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
     cx.update(|_window, app| {
@@ -2869,9 +2870,10 @@ fn status_settings_gear_opens_the_result_panel_preferences(
 
     let queued = cx.update(|_, app| panel.read(app).queue.drain());
     assert!(
-        queued
-            .iter()
-            .any(|request| matches!(request, crate::ports::ResultRequest::OpenResultPanelSettings)),
+        queued.iter().any(|request| matches!(
+            request,
+            crate::ports::ResultRequest::OpenResultPanelSettings
+        )),
         "点齿轮应入队「打开结果集设置」：{queued:?}，齿轮 {gear:?}"
     );
 }
@@ -2888,9 +2890,7 @@ fn right_panel_pages_share_the_toolbar_shape(cx: &mut gpui_kit::TestAppContext) 
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
     // 出厂只启用「值详情」（§55）；本用例从列浏览器页开始量，先切过去（切页即登记）
-    cx.update(|_, app| {
-        panel.update(app, |p, cx| p.set_right_tab(RightTab::Browser, cx))
-    });
+    cx.update(|_, app| panel.update(app, |p, cx| p.set_right_tab(RightTab::Browser, cx)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
     let visible = |id: &'static str, cx: &mut gpui_kit::VisualTestContext| -> bool {
@@ -2949,9 +2949,7 @@ fn right_panel_pages_share_the_toolbar_shape(cx: &mut gpui_kit::TestAppContext) 
     );
 
     // 2) 分组：工具条 + 四个动作（列下拉 / 排序 / 仅重复 / 清空分组列）
-    cx.update(|_, app| {
-        panel.update(app, |p, cx| p.set_right_tab(RightTab::Group, cx))
-    });
+    cx.update(|_, app| panel.update(app, |p, cx| p.set_right_tab(RightTab::Group, cx)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
     for id in [
         "editor-result-group-toolbar",
@@ -2967,9 +2965,7 @@ fn right_panel_pages_share_the_toolbar_shape(cx: &mut gpui_kit::TestAppContext) 
     //    形态断言见 `executed_sql_shows_in_the_filter_expand_bar`。
 
     // 4) 引用：此前整页只有空态、没有工具条 → 切到本页正文会顶到页签条下方
-    cx.update(|_, app| {
-        panel.update(app, |p, cx| p.set_right_tab(RightTab::Reference, cx))
-    });
+    cx.update(|_, app| panel.update(app, |p, cx| p.set_right_tab(RightTab::Reference, cx)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
         visible("editor-result-reference-toolbar", cx),
@@ -2994,9 +2990,7 @@ fn right_panel_pages_share_the_toolbar_shape(cx: &mut gpui_kit::TestAppContext) 
         visible("editor-result-value-toolbar", cx),
         "值详情空态（未选中单元格）也应保留工具条"
     );
-    cx.update(|_, app| {
-        panel.update(app, |p, cx| p.set_right_tab(RightTab::Stats, cx))
-    });
+    cx.update(|_, app| panel.update(app, |p, cx| p.set_right_tab(RightTab::Stats, cx)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
         visible("editor-result-stats-toolbar", cx),
@@ -3004,9 +2998,7 @@ fn right_panel_pages_share_the_toolbar_shape(cx: &mut gpui_kit::TestAppContext) 
     );
 
     // 6) 分组页空态：工具条常驻（分组列下拉是唯一的选列入口，不能随空态消失）
-    cx.update(|_, app| {
-        panel.update(app, |p, cx| p.set_right_tab(RightTab::Group, cx))
-    });
+    cx.update(|_, app| panel.update(app, |p, cx| p.set_right_tab(RightTab::Group, cx)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
         visible("editor-result-group-columns", cx),
@@ -3058,9 +3050,7 @@ fn right_panel_pages_share_the_toolbar_shape(cx: &mut gpui_kit::TestAppContext) 
 
     // 8) 归一化后为空（全文只有注释）→ 不摆这一格
     //    （DBeaver 会用 `DEFAULT_QUERY_TEXT` 兜底，本仓口径是「没有的东西不摆占位」）
-    cx.update(|_, app| {
-        panel.update(app, |p, _| p.result_sql = Some("-- 只有注释".to_string()))
-    });
+    cx.update(|_, app| panel.update(app, |p, _| p.result_sql = Some("-- 只有注释".to_string())));
     cx.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
@@ -3103,11 +3093,7 @@ fn multi_selection_toggles_with_ctrl_and_replaces_without() {
 fn copy_column_names_collects_the_selection_in_data_order() {
     use crate::column_browser::column_names_for_copy;
 
-    let columns = vec![
-        "id".to_string(),
-        "name".to_string(),
-        "amount".to_string(),
-    ];
+    let columns = vec!["id".to_string(), "name".to_string(), "amount".to_string()];
 
     // 单选：右键那一列不在集合里（或集合是空）→ 只拷它自己
     assert_eq!(column_names_for_copy(&columns, &[], 1), vec!["name"]);
@@ -3211,13 +3197,10 @@ fn identical_column_projection_keeps_the_browser_selection(cx: &mut gpui_kit::Te
 /// 工具条常驻的第一颗动作就是它——这里钉住入口存在。
 #[gpui_kit::test]
 fn column_browser_toolbar_offers_generate_ddl(cx: &mut gpui_kit::TestAppContext) {
-
     cx.update(gpui_kit::init);
     // 出厂只启用「值详情」（§55）；列浏览器是下面这颗钮所在的页，先切过去
     let (panel, cx) = panel_harness(cx);
-    cx.update(|_, app| {
-        panel.update(app, |p, cx| p.set_right_tab(RightTab::Browser, cx))
-    });
+    cx.update(|_, app| panel.update(app, |p, cx| p.set_right_tab(RightTab::Browser, cx)));
 
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
@@ -3234,7 +3217,10 @@ fn count_rows_action_is_gated_by_data_and_analysis_tier() {
     use crate::panel::events::{count_rows_available, count_rows_tooltip};
 
     assert!(count_rows_available(true, false), "有数据且普通结果 → 可点");
-    assert!(!count_rows_available(false, false), "没有数据 → 置灰（DBeaver hasData）");
+    assert!(
+        !count_rows_available(false, false),
+        "没有数据 → 置灰（DBeaver hasData）"
+    );
     assert!(
         !count_rows_available(true, true),
         "本地分析结果 → 置灰（临时表不在，重跑原 SQL 必错）"
@@ -3257,7 +3243,6 @@ fn count_rows_action_is_gated_by_data_and_analysis_tier() {
 
 #[gpui_kit::test]
 fn status_bar_offers_a_count_rows_action(cx: &mut gpui_kit::TestAppContext) {
-
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
     // 状态行只在有 `status`（或执行信息）时才摆：测试壳默认没注入，这里补一条
@@ -3292,13 +3277,10 @@ fn status_bar_offers_a_count_rows_action(cx: &mut gpui_kit::TestAppContext) {
 
 #[gpui_kit::test]
 fn column_browser_draws_the_comment_line_below_the_name(cx: &mut gpui_kit::TestAppContext) {
-
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
     // 出厂只启用「值详情」（§55），列浏览器的注释行要这一页可见 → 先切过去
-    cx.update(|_, app| {
-        panel.update(app, |p, cx| p.set_right_tab(RightTab::Browser, cx))
-    });
+    cx.update(|_, app| panel.update(app, |p, cx| p.set_right_tab(RightTab::Browser, cx)));
     // 只有第一列（id）有注释，第二列（amount）没有 → 第二行应该只出现一次
     cx.update(|_, app| {
         panel.update(app, |p, cx| {
@@ -3351,7 +3333,6 @@ fn column_browser_draws_the_comment_line_below_the_name(cx: &mut gpui_kit::TestA
 /// 最大化时**网格整块不渲染**，右栏独占区域；再切回网格回来。
 #[gpui_kit::test]
 fn maximize_panel_hides_the_grid_and_keeps_the_sidebar(cx: &mut gpui_kit::TestAppContext) {
-
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
 
@@ -3452,12 +3433,25 @@ fn right_tab_ids_round_trip() {
 
     assert_eq!(RightTab::ALL.len(), 5);
     for (index, tab) in RightTab::ALL.into_iter().enumerate() {
-        assert_eq!(RightTab::parse(tab.id()), Some(tab), "{} 的 id 应可回读", tab.id());
+        assert_eq!(
+            RightTab::parse(tab.id()),
+            Some(tab),
+            "{} 的 id 应可回读",
+            tab.id()
+        );
         // 规范序与 id 表逐项对齐（顺序变了说明两边有一处没同步）
         assert!(index < RightTab::ALL.len());
     }
-    assert_eq!(RightTab::parse(" STATS "), Some(RightTab::Stats), "大小写与空白应容忍");
-    assert_eq!(RightTab::parse("nope"), None, "未知 id 必须返回 None（不猜页）");
+    assert_eq!(
+        RightTab::parse(" STATS "),
+        Some(RightTab::Stats),
+        "大小写与空白应容忍"
+    );
+    assert_eq!(
+        RightTab::parse("nope"),
+        None,
+        "未知 id 必须返回 None（不猜页）"
+    );
     assert_eq!(RightTab::parse(""), None);
 }
 
@@ -3473,10 +3467,7 @@ fn open_tabs_initial_normalizes_and_keeps_defaults(cx: &mut gpui_kit::TestAppCon
     // 乱序 + 重复 + 未知：只剩三页，且按规范序排
     cx.update(|_, app| {
         panel.update(app, |p, cx| {
-            p.set_open_tabs_initial(
-                &[RightTab::Group, RightTab::Browser, RightTab::Group],
-                cx,
-            )
+            p.set_open_tabs_initial(&[RightTab::Group, RightTab::Browser, RightTab::Group], cx)
         })
     });
     assert_eq!(
@@ -3510,7 +3501,10 @@ fn view_menu_page_item_closes_only_when_the_bar_is_open() {
     use super::events::page_item_closes;
 
     assert!(page_item_closes(true, true), "勾着且整栏可见 → closePanel");
-    assert!(!page_item_closes(true, false), "未勾 → activatePanel（打开并切过去）");
+    assert!(
+        !page_item_closes(true, false),
+        "未勾 → activatePanel（打开并切过去）"
+    );
     assert!(
         !page_item_closes(false, true),
         "勾着但整栏收起 → 也走 activatePanel（顺带展开）"
@@ -3563,7 +3557,10 @@ fn clicking_an_edge_tab_toggles_that_page(cx: &mut gpui_kit::TestAppContext) {
     let switched =
         cx.update(|_, app| panel.update(app, |p, cx| p.toggle_right_tab(RightTab::Value, cx)));
     assert!(switched);
-    assert_eq!(cx.update(|_, app| panel.read(app).right_tab), RightTab::Value);
+    assert_eq!(
+        cx.update(|_, app| panel.read(app).right_tab),
+        RightTab::Value
+    );
     assert!(cx.update(|_, app| panel.read(app).open_tabs().contains(&RightTab::Value)));
 
     // 整栏收起（总开关）后点同一页：`isPanelsVisible` 为假 → 走 activate 分支（展开 + 切页），
@@ -3574,7 +3571,10 @@ fn clicking_an_edge_tab_toggles_that_page(cx: &mut gpui_kit::TestAppContext) {
         cx.update(|_, app| panel.update(app, |p, cx| p.toggle_right_tab(RightTab::Value, cx)));
     assert!(switched, "收起态点击应展开并切到该页");
     assert!(cx.update(|_, app| panel.read(app).panels_visible()));
-    assert_eq!(cx.update(|_, app| panel.read(app).right_tab), RightTab::Value);
+    assert_eq!(
+        cx.update(|_, app| panel.read(app).right_tab),
+        RightTab::Value
+    );
 }
 
 /// 【页签条】每页签**内侧**那颗 ×（对齐 DBeaver `CTabItem(SWT.CLOSE)`）：
@@ -3684,10 +3684,7 @@ fn right_tab_close_selectors_are_distinct() {
     .collect();
     for (ix, selector) in selectors.iter().enumerate() {
         assert!(
-            selectors
-                .iter()
-                .skip(ix + 1)
-                .all(|other| other != selector),
+            selectors.iter().skip(ix + 1).all(|other| other != selector),
             "选择器重复：{selector}"
         );
     }
@@ -3727,7 +3724,10 @@ fn closing_the_last_edge_tab_collapses_the_bar(cx: &mut gpui_kit::TestAppContext
         cx.update(|_, app| panel.update(app, |p, cx| p.toggle_right_tab(RightTab::Stats, cx)));
     assert!(switched);
     assert!(cx.update(|_, app| panel.read(app).panels_visible()));
-    assert_eq!(cx.update(|_, app| panel.read(app).right_tab), RightTab::Stats);
+    assert_eq!(
+        cx.update(|_, app| panel.read(app).right_tab),
+        RightTab::Stats
+    );
 }
 
 /// 【页签重排 2026-11-24】`move_right_tab` 只搬 `open_tabs` 的元素顺序
@@ -3739,9 +3739,7 @@ fn moving_a_right_tab_reorders_only_the_strip(cx: &mut gpui_kit::TestAppContext)
     let (panel, cx) = panel_harness(cx);
 
     // 铺满五页（出厂只启用值详情，§55）：本用例要五个页签才谈得上重排
-    cx.update(|_, app| {
-        panel.update(app, |p, cx| p.set_open_tabs_initial(&RightTab::ALL, cx))
-    });
+    cx.update(|_, app| panel.update(app, |p, cx| p.set_open_tabs_initial(&RightTab::ALL, cx)));
     let before = panel.read_with(cx, |p, _| p.open_tabs().to_vec());
     assert_eq!(before.len(), 5, "前提：五页全开");
 
@@ -3756,7 +3754,10 @@ fn moving_a_right_tab_reorders_only_the_strip(cx: &mut gpui_kit::TestAppContext)
     // 当前页不被重排影响；越界 = no-op
     let current_before = cx.update(|_, app| panel.read(app).right_tab);
     cx.update(|_, app| panel.update(app, |p, cx| p.move_right_tab(0, 9, cx)));
-    assert_eq!(cx.update(|_, app| panel.read(app).right_tab), current_before);
+    assert_eq!(
+        cx.update(|_, app| panel.read(app).right_tab),
+        current_before
+    );
     assert_eq!(
         panel.read_with(cx, |p, _| p.open_tabs().len()),
         5,
@@ -3773,19 +3774,21 @@ fn edge_bar_reopens_a_closed_page(cx: &mut gpui_kit::TestAppContext) {
     let (panel, cx) = panel_harness(cx);
 
     // 铺满五页（出厂只启用值详情，§55）后关掉「计算」页
-    cx.update(|_, app| {
-        panel.update(app, |p, cx| p.set_open_tabs_initial(&RightTab::ALL, cx))
-    });
+    cx.update(|_, app| panel.update(app, |p, cx| p.set_open_tabs_initial(&RightTab::ALL, cx)));
     cx.update(|_, app| panel.update(app, |p, cx| p.close_right_tab(RightTab::Stats, cx)));
     assert!(!cx.update(|_, app| panel.read(app).open_tabs().contains(&RightTab::Stats)));
 
-    let switched = cx.update(|_, app| panel.update(app, |p, cx| p.toggle_right_tab(RightTab::Stats, cx)));
+    let switched =
+        cx.update(|_, app| panel.update(app, |p, cx| p.toggle_right_tab(RightTab::Stats, cx)));
     assert!(switched);
     assert!(
         cx.update(|_, app| panel.read(app).open_tabs().contains(&RightTab::Stats)),
         "点竖条应把被关掉的页重新启用"
     );
-    assert_eq!(cx.update(|_, app| panel.read(app).right_tab), RightTab::Stats);
+    assert_eq!(
+        cx.update(|_, app| panel.read(app).right_tab),
+        RightTab::Stats
+    );
     // 重新启用时按规范序插入，随后被 MRU 挪到首位
     // （真值 `setMRUVisible(true)`，`ResultSetViewer.java:364`：`activatePanel` 的页排最前）
     assert_eq!(
@@ -3810,13 +3813,15 @@ fn edge_bar_reopens_a_closed_page(cx: &mut gpui_kit::TestAppContext) {
 /// 「面板已关（竖条也没了）但右栏被最大化强行挂满整块」的自相矛盾。
 #[gpui_kit::test]
 fn maximize_yields_to_the_panels_master_switch(cx: &mut gpui_kit::TestAppContext) {
-
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
 
     // 1) 面板关着时点最大化 → 先把面板展开，再进入最大化（否则整块区域空白）
     cx.update(|_, app| panel.update(app, |p, cx| p.set_panels_visible(false, cx)));
-    assert!(!cx.update(|_, app| panel.read(app).panels_visible()), "基线：面板已关");
+    assert!(
+        !cx.update(|_, app| panel.read(app).panels_visible()),
+        "基线：面板已关"
+    );
     cx.update(|_, app| panel.update(app, |p, cx| p.toggle_panel_maximize(cx)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
@@ -3893,7 +3898,6 @@ fn remove_group_column_guards_the_last_key() {
 /// 排序口径的语义差异见 §8.83。移除钮的可用性由纯函数钉，这里只验它真的画出来。
 #[gpui_kit::test]
 fn group_toolbar_offers_the_remove_column_action(cx: &mut gpui_kit::TestAppContext) {
-
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
     cx.update(|_, app| {
@@ -3928,7 +3932,11 @@ fn segment_rows_parse_accepts_positive_only() {
     assert_eq!(parse_segment_rows("200"), Some(200));
     assert_eq!(parse_segment_rows(" 1000 "), Some(1000), "首尾空白忽略");
     assert_eq!(parse_segment_rows("1"), Some(1));
-    assert_eq!(parse_segment_rows("0"), None, "0 无效（DBeaver 只在 >0 时写偏好）");
+    assert_eq!(
+        parse_segment_rows("0"),
+        None,
+        "0 无效（DBeaver 只在 >0 时写偏好）"
+    );
     assert_eq!(parse_segment_rows("-5"), None, "负数无效");
     assert_eq!(parse_segment_rows("abc"), None, "非数字无效");
     assert_eq!(parse_segment_rows(""), None, "空串无效");
@@ -3945,12 +3953,27 @@ fn segment_rows_blur_restores_the_effective_value() {
     use super::events::segment_rows_blur_display;
 
     // 非法文本（敲了没回车 / 敲了 0）：回填成当前生效值
-    assert_eq!(segment_rows_blur_display("abc", 1000), Some("1000".to_string()));
-    assert_eq!(segment_rows_blur_display("0", 1000), Some("1000".to_string()));
-    assert_eq!(segment_rows_blur_display("", 1000), Some("1000".to_string()));
-    assert_eq!(segment_rows_blur_display("-5", 1000), Some("1000".to_string()));
+    assert_eq!(
+        segment_rows_blur_display("abc", 1000),
+        Some("1000".to_string())
+    );
+    assert_eq!(
+        segment_rows_blur_display("0", 1000),
+        Some("1000".to_string())
+    );
+    assert_eq!(
+        segment_rows_blur_display("", 1000),
+        Some("1000".to_string())
+    );
+    assert_eq!(
+        segment_rows_blur_display("-5", 1000),
+        Some("1000".to_string())
+    );
     // 未提交的合法值（输入框还没来得及规范化）：同样按生效值收口
-    assert_eq!(segment_rows_blur_display("200", 1000), Some("1000".to_string()));
+    assert_eq!(
+        segment_rows_blur_display("200", 1000),
+        Some("1000".to_string())
+    );
     // 已是生效值（含用户敲的首尾空白）：不动
     assert_eq!(segment_rows_blur_display("1000", 1000), None);
     assert_eq!(segment_rows_blur_display(" 1000 ", 1000), None);
@@ -3982,7 +4005,6 @@ fn set_segment_rows_clamps_to_the_minimum(cx: &mut gpui_kit::TestAppContext) {
 /// 【R6 段大小】状态行真的摆出「段」输入框（面板注入 InputState 后才有该元素）。
 #[gpui_kit::test]
 fn status_row_shows_the_segment_size_input(cx: &mut gpui_kit::TestAppContext) {
-
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
     // 状态行只在「有 status / 有影响行数 / 失败 / 有耗时」时出现（`render.rs` 的
@@ -4013,9 +4035,7 @@ fn status_row_shows_the_segment_size_input(cx: &mut gpui_kit::TestAppContext) {
 fn set_segment_rows_initial_puts_the_value_in_the_box(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
-    cx.update(|window, app| {
-        panel.update(app, |p, cx| p.set_segment_rows_initial(500, window, cx))
-    });
+    cx.update(|window, app| panel.update(app, |p, cx| p.set_segment_rows_initial(500, window, cx)));
 
     assert_eq!(cx.update(|_, app| panel.read(app).segment_rows()), 500);
     let text = cx.update(|_, app| {
@@ -4082,7 +4102,6 @@ fn value_save_is_gated_by_null_truth_not_by_cell_text() {
 /// `value_can_save_to_file` 同口径置灰覆盖。
 #[gpui_kit::test]
 fn value_toolbar_offers_open_in_external_app(cx: &mut gpui_kit::TestAppContext) {
-
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
     // 出厂默认页是列浏览器；本用例要验值页工具条（空态是另一条渲染分支，没有这几颗动作）
@@ -4095,7 +4114,8 @@ fn value_toolbar_offers_open_in_external_app(cx: &mut gpui_kit::TestAppContext) 
 
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
-        cx.debug_bounds("editor-result-value-open-external").is_some(),
+        cx.debug_bounds("editor-result-value-open-external")
+            .is_some(),
         "值页工具条应有「在外部程序中打开」"
     );
     assert!(
@@ -4136,7 +4156,11 @@ fn blob_value_payload_writes_inline_bytes_only() {
 
     let small = cell::BlobRef::new(vec![1, 2, 3]);
     let payload = blob_payload(&small, 0, 2).expect("≤1 MiB 应有落盘载荷");
-    assert_eq!(payload.bytes, vec![1, 2, 3], "写的是真字节，不是「(3 字节)」");
+    assert_eq!(
+        payload.bytes,
+        vec![1, 2, 3],
+        "写的是真字节，不是「(3 字节)」"
+    );
     assert_eq!(payload.default_name, "value_r1_c2.bin");
 
     let len_only = cell::BlobRef::from_len(cell::BLOB_INLINE_LIMIT + 1);
@@ -4365,9 +4389,7 @@ fn filter_history_dedupes_caps_and_replays(cx: &mut gpui_kit::TestAppContext) {
 
     // 从历史里选一条：回填输入框 + 立即应用 + **收回浮层**
     // （DBeaver 三个入口都先 `closeHistoryPopup()`，`ResultSetFilterPanel.java:1251-1271`）
-    cx.update(|_window, cx| {
-        panel.update(cx, |panel, cx| panel.set_filter_history_popup(true, cx))
-    });
+    cx.update(|_window, cx| panel.update(cx, |panel, cx| panel.set_filter_history_popup(true, cx)));
     assert!(
         cx.update(|_window, app| panel.read(app).filter_history_popup_open),
         "`set_filter_history_popup(true)` 应把浮层标成展开"
@@ -4384,12 +4406,7 @@ fn filter_history_dedupes_caps_and_replays(cx: &mut gpui_kit::TestAppContext) {
     let replayed = cx.update(|_window, app| {
         (
             panel.read(app).filter_text.clone(),
-            panel
-                .read(app)
-                .filter_input
-                .read(app)
-                .value()
-                .to_string(),
+            panel.read(app).filter_input.read(app).value().to_string(),
             grid.read(app).delegate().view_total(),
         )
     });
@@ -4536,7 +4553,11 @@ fn find_filter_narrows_rows_and_stacks_with_the_other_filters() {
     delegate.set_find_filter(Some("alpha".to_string()), FindCriteria::default());
     let before = rows(&delegate);
     delegate.set_find_filter(Some("ALPHA".to_string()), FindCriteria::default());
-    assert_eq!(rows(&delegate), before, "不区分大小写时换大小写不改变行集合");
+    assert_eq!(
+        rows(&delegate),
+        before,
+        "不区分大小写时换大小写不改变行集合"
+    );
 }
 
 /// 【结果内查找 2026-11-20 第 38 批】三口径（大小写 / 正则 / 全词）真的参与匹配：
@@ -4571,13 +4592,33 @@ fn find_criteria_case_regex_whole_word_narrow_the_filter() {
             ..plain
         },
     );
-    assert_eq!(rows(&delegate), 1, "区分大小写：只剩 Alpha（ALPHABET 里没有带小写尾巴的串）");
+    assert_eq!(
+        rows(&delegate),
+        1,
+        "区分大小写：只剩 Alpha（ALPHABET 里没有带小写尾巴的串）"
+    );
 
     // 正则：不勾时 `^al` 是字面量（没人含这个串）；勾上按锚点解释 → 2 行
-    delegate.set_find_filter(Some("^al".to_string()), FindCriteria { case_sensitive: true, ..plain });
+    delegate.set_find_filter(
+        Some("^al".to_string()),
+        FindCriteria {
+            case_sensitive: true,
+            ..plain
+        },
+    );
     assert_eq!(rows(&delegate), 0, "未勾正则时 `^al` 按字面比较");
-    delegate.set_find_filter(Some("^al".to_string()), FindCriteria { regex: true, ..plain });
-    assert_eq!(rows(&delegate), 2, "勾上正则 + 大小写不敏感：Alpha / ALPHABET");
+    delegate.set_find_filter(
+        Some("^al".to_string()),
+        FindCriteria {
+            regex: true,
+            ..plain
+        },
+    );
+    assert_eq!(
+        rows(&delegate),
+        2,
+        "勾上正则 + 大小写不敏感：Alpha / ALPHABET"
+    );
 
     // 全词：`gam` 不是 gamma 的全词（词尾还在字母里），`gamma` 才是
     delegate.set_find_filter(
@@ -4607,7 +4648,14 @@ fn find_criteria_case_regex_whole_word_narrow_the_filter() {
     );
     assert_eq!(rows(&delegate), 0, "非法正则按零命中处理");
     assert_eq!(
-        delegate.find_next("[", FindCriteria { regex: true, ..plain }, None),
+        delegate.find_next(
+            "[",
+            FindCriteria {
+                regex: true,
+                ..plain
+            },
+            None
+        ),
         None,
         "非法正则也不产出命中位置"
     );
@@ -4642,7 +4690,11 @@ fn closing_the_find_bar_drops_the_matching_filter_but_keeps_the_query(
             panel.read(app).find_hits,
         )
     });
-    assert_eq!(open.0.as_deref(), Some("1"), "勾上后词应进 delegate 的查找过滤");
+    assert_eq!(
+        open.0.as_deref(),
+        Some("1"),
+        "勾上后词应进 delegate 的查找过滤"
+    );
     assert_eq!(open.1, 1, "网格应只剩命中那一行");
     assert!(open.2, "`find_filter_only` 应为真");
     assert_eq!(
@@ -4693,10 +4745,9 @@ fn find_bar_only_matching_checkbox_queues_the_toggle(cx: &mut gpui_kit::TestAppC
 
     let queued = cx.update(|_, app| panel.read(app).queue.drain());
     assert!(
-        queued.iter().any(|request| matches!(
-            request,
-            ResultRequest::SetFindFilterOnly(true)
-        )),
+        queued
+            .iter()
+            .any(|request| matches!(request, ResultRequest::SetFindFilterOnly(true))),
         "勾选框应以「开启」入队：{queued:?}"
     );
 }
@@ -4720,10 +4771,7 @@ fn find_bar_criteria_buttons_queue_their_option(cx: &mut gpui_kit::TestAppContex
         "editor-result-find-case-wrap",
         "editor-result-find-word-wrap",
     ] {
-        assert!(
-            cx.debug_bounds(id).is_some(),
-            "查找栏应有 {id} 口径按钮"
-        );
+        assert!(cx.debug_bounds(id).is_some(), "查找栏应有 {id} 口径按钮");
     }
 
     let wrap = cx
@@ -4763,7 +4811,11 @@ fn find_bar_criteria_buttons_queue_their_option(cx: &mut gpui_kit::TestAppContex
             panel.read(app).find_criteria.whole_word,
         )
     });
-    assert_eq!(after, (true, false), "勾正则应把全词取消（DBeaver 的 isAvailable 联动）");
+    assert_eq!(
+        after,
+        (true, false),
+        "勾正则应把全词取消（DBeaver 的 isAvailable 联动）"
+    );
 
     // 正则勾上后全词那颗应被禁用（渲染层的 disabled 由 criteria 推导，这里只钉状态）
     assert!(cx.update(|_, app| panel.read(app).find_criteria.regex));
@@ -4841,7 +4893,11 @@ fn find_query_change_while_filtering_waits_for_the_250ms_debounce(
         let d = grid.read(app).delegate();
         (d.find_filter().map(str::to_string), d.view_total())
     });
-    assert_eq!(filter.as_deref(), Some("1"), "防抖未到点：delegate 里还是旧词");
+    assert_eq!(
+        filter.as_deref(),
+        Some("1"),
+        "防抖未到点：delegate 里还是旧词"
+    );
     assert_eq!(rows, 1, "防抖未到点：行集合还没换");
 
     // 推过 250ms → 新词生效
@@ -5042,8 +5098,7 @@ fn left_bar_puts_presentation_group_on_top_and_record_mode_at_the_bottom(
     let top_of = |id: &str, cx: &mut gpui_kit::VisualTestContext| -> Option<f32> {
         cx.update(|window, _| {
             window
-                .try_find(ElementId::Name(SharedString::from(id.to_string()))
-                    as ElementId)
+                .try_find(ElementId::Name(SharedString::from(id.to_string())) as ElementId)
                 .map(|snap| f32::from(snap.bounds().top()))
         })
     };
@@ -5075,9 +5130,7 @@ fn left_bar_puts_presentation_group_on_top_and_record_mode_at_the_bottom(
 /// 旧条件 `hasFilters() || hasOrdering() || 词非空` 已被注释掉）⇒ 一旦结果就绪恒可用。
 /// 本仓照此：位置常驻、不看筛选词。
 #[gpui_kit::test]
-fn filter_clear_button_is_always_present_and_never_gated(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn filter_clear_button_is_always_present_and_never_gated(cx: &mut gpui_kit::TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{ElementId, SharedString};
 
@@ -5139,11 +5192,7 @@ fn the_erase_menu_always_offers_the_full_clear() {
     );
     assert_eq!(
         super::events::erase_menu_labels("x", 2, 0),
-        vec![
-            "删除所有过滤 / 排序",
-            "显示全部列",
-            "重置所有筛选与列设置"
-        ],
+        vec!["删除所有过滤 / 排序", "显示全部列", "重置所有筛选与列设置"],
         "有隐藏列时补「显示全部列」（hasHiddenAttributes 口径，顺序固定：全清在前），
          并因「除第一项外还有别的」补「重置所有设置」"
     );
@@ -5251,7 +5300,12 @@ fn state_history_dedupes_steps_and_drops_the_forward_branch(cx: &mut gpui_kit::T
     note(cx, Some("select 3"));
     let (len, pos, can_back, can_forward) = cx.update(|_, app| {
         let p = panel.read(app);
-        (p.history_len(), p.history_pos(), p.history_can_back(), p.history_can_forward())
+        (
+            p.history_len(),
+            p.history_pos(),
+            p.history_can_back(),
+            p.history_can_forward(),
+        )
     });
     assert_eq!((len, pos), (3, 2));
     assert!(can_back && !can_forward, "在末位：该能后退不能前进");
@@ -5275,7 +5329,8 @@ fn state_history_dedupes_steps_and_drops_the_forward_branch(cx: &mut gpui_kit::T
 
     // 从中间（B）走一条新路 D：C 的前向历史作废，历史变 A / B / D
     note(cx, Some("select 4"));
-    let (len, pos) = cx.update(|_, app| (panel.read(app).history_len(), panel.read(app).history_pos()));
+    let (len, pos) =
+        cx.update(|_, app| (panel.read(app).history_len(), panel.read(app).history_pos()));
     assert_eq!((len, pos), (3, 2), "新状态应截断前向再追加");
     assert_eq!(
         cx.update(|_, app| panel.read(app).history_target(-1)),
@@ -5289,7 +5344,8 @@ fn state_history_dedupes_steps_and_drops_the_forward_branch(cx: &mut gpui_kit::T
     );
     // 回到 A（去重：不追加、只挪位置）
     note(cx, Some("select 1"));
-    let (len, pos) = cx.update(|_, app| (panel.read(app).history_len(), panel.read(app).history_pos()));
+    let (len, pos) =
+        cx.update(|_, app| (panel.read(app).history_len(), panel.read(app).history_pos()));
     assert_eq!((len, pos), (3, 0), "重复状态只挪位置，不追加");
 }
 
@@ -5436,7 +5492,11 @@ fn right_panel_view_menu_lists_pages_then_the_two_toggles(cx: &mut gpui_kit::Tes
         ],
         "面板勾选项的顺序应与竖条 / 页签同一份（规范序 = DBeaver 扩展注册序，§55）"
     );
-    assert_eq!(items.len(), 10, "五页 + 分隔 + 最大化 + 分隔 + 面板开关 + 布局方向");
+    assert_eq!(
+        items.len(),
+        10,
+        "五页 + 分隔 + 最大化 + 分隔 + 面板开关 + 布局方向"
+    );
     assert_eq!(items[5], super::events::PanelViewItem::Separator);
     assert_eq!(items[6], super::events::PanelViewItem::MaximizeToggle);
     assert_eq!(items[7], super::events::PanelViewItem::Separator);
@@ -5473,8 +5533,14 @@ fn right_panel_view_menu_lists_pages_then_the_two_toggles(cx: &mut gpui_kit::Tes
         "面板收起时报「展开」"
     );
     let layout = super::events::PanelViewItem::LayoutToggle;
-    assert_eq!(label(layout, true, false, false), "切换为竖排布局（上下分栏）");
-    assert_eq!(label(layout, true, true, false), "切换为横排布局（左右分栏）");
+    assert_eq!(
+        label(layout, true, false, false),
+        "切换为竖排布局（上下分栏）"
+    );
+    assert_eq!(
+        label(layout, true, true, false),
+        "切换为横排布局（左右分栏）"
+    );
     assert_eq!(
         label(super::events::PanelViewItem::Separator, true, false, false),
         ""
@@ -5524,9 +5590,7 @@ fn right_panel_tab_strip_lists_all_panels_and_click_switches(cx: &mut gpui_kit::
     let (panel, cx) = panel_harness(cx);
 
     // 铺满五页（出厂只启用「值详情」，§55）：本用例要点「五个页签都在这一行里」
-    cx.update(|_, app| {
-        panel.update(app, |p, cx| p.set_open_tabs_initial(&RightTab::ALL, cx))
-    });
+    cx.update(|_, app| panel.update(app, |p, cx| p.set_open_tabs_initial(&RightTab::ALL, cx)));
 
     // 当前页 = 引用（切页后 MRU 把它挪到首格）
     cx.update(|_, app| panel.update(app, |p, cx| p.set_right_tab(RightTab::Reference, cx)));
@@ -5658,10 +5722,16 @@ fn status_row_groups_follow_dbeaver_create_status_bar_order(cx: &mut gpui_kit::T
         panic!("状态栏应有 {ids:?} 之一");
     };
 
-    let refresh = left_of_either(cx, &["editor-result-refresh", "editor-result-action-RotateCw"]);
+    let refresh = left_of_either(
+        cx,
+        &["editor-result-refresh", "editor-result-action-RotateCw"],
+    );
     let page_first = left_of(cx, "editor-result-page-first");
     let page_last = left_of(cx, "editor-result-page-last");
-    let export = left_of_either(cx, &["editor-result-export", "editor-result-action-Download"]);
+    let export = left_of_either(
+        cx,
+        &["editor-result-export", "editor-result-action-Download"],
+    );
     let preferences = left_of(cx, "editor-result-status-preferences");
     // 段大小框挂在**外层 div 的 `debug_selector`** 上（`Input` 是 RenderOnce，内部 id
     // 进不了 `try_find`）——与 `status_row_shows_the_segment_size_input` 同一口径，
@@ -5759,14 +5829,12 @@ fn filter_settings_columns_tab_projects_the_grid_column_state(cx: &mut gpui_kit:
     );
 
     // 隐藏第 1 列（走与列浏览器同一通道的批量接口），投影应立刻变 false
-    cx.update(|_window, app| {
-        panel.update(app, |p, cx| p.set_columns_hidden(vec![0], true, cx))
-    });
+    cx.update(|_window, app| panel.update(app, |p, cx| p.set_columns_hidden(vec![0], true, cx)));
     let rows = panel.read_with(cx, |p, app| p.column_constraint_rows(app));
     assert!(!rows[0].visible, "隐藏后 id 列应显示为不可见：{rows:?}");
     assert!(rows[1].visible, "另一列不该被牵连：{rows:?}");
 
-    // 冻结第 2 列（直接改 delegate，与列头菜单 ToggleFreeze 同一条路）
+    // 冻结到第 2 列会形成连续前缀；即使第 1 列当前隐藏，它仍属于完整列序中的冻结前缀。
     cx.update(|_window, app| {
         let grid = panel.read(app).grid.clone();
         grid.update(app, |state, app| {
@@ -5776,12 +5844,10 @@ fn filter_settings_columns_tab_projects_the_grid_column_state(cx: &mut gpui_kit:
     });
     let rows = panel.read_with(cx, |p, app| p.column_constraint_rows(app));
     assert!(rows[1].frozen, "冻结后 amount 列应显示为已冻结：{rows:?}");
-    assert!(!rows[0].frozen, "id 列不该被冻结：{rows:?}");
+    assert!(rows[0].frozen, "隐藏的 id 列仍属于冻结前缀：{rows:?}");
 
     // 工具条「重置列布局」：显示全部 + 取消全部冻结
-    cx.update(|_window, app| {
-        panel.update(app, |p, cx| p.reset_column_layout(cx))
-    });
+    cx.update(|_window, app| panel.update(app, |p, cx| p.reset_column_layout(cx)));
     let rows = panel.read_with(cx, |p, app| p.column_constraint_rows(app));
     assert!(
         rows.iter().all(|row| row.visible && !row.frozen),
@@ -5793,7 +5859,9 @@ fn filter_settings_columns_tab_projects_the_grid_column_state(cx: &mut gpui_kit:
     cx.update(|_window, app| {
         let grid = panel.read(app).grid.clone();
         grid.update(app, |state, app| {
-            state.delegate_mut().set_column_filter(Some((1, "> 100".to_string())));
+            state
+                .delegate_mut()
+                .set_column_filter(Some((1, "> 100".to_string())));
             state.delegate_mut().apply_sort(Some((1, true)));
             state.refresh(app);
         });
@@ -5809,9 +5877,7 @@ fn filter_settings_columns_tab_projects_the_grid_column_state(cx: &mut gpui_kit:
     assert_eq!(rows[0].sort, None, "id 列不该有排序：{rows:?}");
 
     // 工具条「全部不显示」：逐列 hide 有「至少留 1 列可见」底线，故只留一列
-    cx.update(|_window, app| {
-        panel.update(app, |p, cx| p.hide_all_columns(cx))
-    });
+    cx.update(|_window, app| panel.update(app, |p, cx| p.hide_all_columns(cx)));
     let rows = panel.read_with(cx, |p, app| p.column_constraint_rows(app));
     assert_eq!(
         rows.iter().filter(|row| row.visible).count(),
@@ -5820,9 +5886,7 @@ fn filter_settings_columns_tab_projects_the_grid_column_state(cx: &mut gpui_kit:
     );
 
     // 工具条「全部显示」：回满
-    cx.update(|_window, app| {
-        panel.update(app, |p, cx| p.show_all_columns(cx))
-    });
+    cx.update(|_window, app| panel.update(app, |p, cx| p.show_all_columns(cx)));
     let rows = panel.read_with(cx, |p, app| p.column_constraint_rows(app));
     assert!(
         rows.iter().all(|row| row.visible),
@@ -5854,7 +5918,11 @@ fn filter_settings_columns_tab_projects_the_grid_column_state(cx: &mut gpui_kit:
         })
     });
     let order = panel.read_with(cx, |p, app| p.grid.read(app).delegate().display_order());
-    assert_eq!(order, vec!["amount".to_string(), "id".to_string()], "重复移顶不该乱序");
+    assert_eq!(
+        order,
+        vec!["amount".to_string(), "id".to_string()],
+        "重复移顶不该乱序"
+    );
 
     // 移底：回到数据序
     cx.update(|_window, app| {
@@ -5863,12 +5931,14 @@ fn filter_settings_columns_tab_projects_the_grid_column_state(cx: &mut gpui_kit:
         })
     });
     let order = panel.read_with(cx, |p, app| p.grid.read(app).delegate().display_order());
-    assert_eq!(order, vec!["id".to_string(), "amount".to_string()], "移底后回数据序");
+    assert_eq!(
+        order,
+        vec!["id".to_string(), "amount".to_string()],
+        "移底后回数据序"
+    );
 
     // 按列名排序：amount / id
-    cx.update(|_window, app| {
-        panel.update(app, |p, cx| p.sort_columns_by_name(cx))
-    });
+    cx.update(|_window, app| panel.update(app, |p, cx| p.sort_columns_by_name(cx)));
     let order = panel.read_with(cx, |p, app| p.grid.read(app).delegate().display_order());
     assert_eq!(
         order,
@@ -5877,11 +5947,13 @@ fn filter_settings_columns_tab_projects_the_grid_column_state(cx: &mut gpui_kit:
     );
 
     // 重置：列序回数据序
-    cx.update(|_window, app| {
-        panel.update(app, |p, cx| p.reset_column_layout(cx))
-    });
+    cx.update(|_window, app| panel.update(app, |p, cx| p.reset_column_layout(cx)));
     let order = panel.read_with(cx, |p, app| p.grid.read(app).delegate().display_order());
-    assert_eq!(order, vec!["id".to_string(), "amount".to_string()], "重置后回数据序");
+    assert_eq!(
+        order,
+        vec!["id".to_string(), "amount".to_string()],
+        "重置后回数据序"
+    );
 }
 
 /// 【筛选设置 · 列约束表】列序 = DBeaver `FilterSettingsDialog.addColumn` 的顺序：
@@ -5945,7 +6017,8 @@ fn filter_settings_open_close_and_apply_carry_the_draft(cx: &mut gpui_kit::TestA
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
-        cx.debug_bounds("editor-result-filter-settings-card").is_some(),
+        cx.debug_bounds("editor-result-filter-settings-card")
+            .is_some(),
         "打开后应渲染筛选设置浮层"
     );
     assert!(
@@ -5957,7 +6030,8 @@ fn filter_settings_open_close_and_apply_carry_the_draft(cx: &mut gpui_kit::TestA
     cx.update(|window, app| panel.update(app, |p, cx| p.close_filter_settings(window, cx)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
-        cx.debug_bounds("editor-result-filter-settings-card").is_none(),
+        cx.debug_bounds("editor-result-filter-settings-card")
+            .is_none(),
         "关闭后浮层不该还挂着"
     );
 
@@ -5985,7 +6059,8 @@ fn filter_settings_open_close_and_apply_carry_the_draft(cx: &mut gpui_kit::TestA
     }
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
-        cx.debug_bounds("editor-result-filter-settings-card").is_none(),
+        cx.debug_bounds("editor-result-filter-settings-card")
+            .is_none(),
         "应用之后浮层应关闭"
     );
 }
@@ -6326,9 +6401,15 @@ fn saving_the_filter_setting_records_the_current_filter(cx: &mut gpui_kit::TestA
     let saved = cx
         .update(|_window, app| panel.read(app).saved_filter_setting().cloned())
         .expect("点「保存过滤器设置」后应留下存档");
-    assert_eq!(saved.sql, "select * from orders", "存档要记住它属于哪条 SQL");
+    assert_eq!(
+        saved.sql, "select * from orders",
+        "存档要记住它属于哪条 SQL"
+    );
     assert_eq!(saved.filter, "amount > 100", "存的是当前生效的筛选词");
-    assert_eq!(saved.order, "amount desc", "自定义排序一并进存档（DBeaver 存整份 filter）");
+    assert_eq!(
+        saved.order, "amount desc",
+        "自定义排序一并进存档（DBeaver 存整份 filter）"
+    );
 
     // 重置：只清存档，当前筛选原样还在（DBeaver 同样只删配置项）
     cx.update(|_window, app| panel.update(app, |p, cx| p.reset_filter_setting(cx)));
@@ -6466,9 +6547,7 @@ fn saved_filter_setting_round_trips_through_the_session_codec() {
 /// 【筛选存档落盘】恢复会话只**注入**存档、不套用：词要等下一次 `sync` 且 SQL 对得上
 /// 才进筛选框（与 DBeaver「打开这张表的结果才 `restoreDataFilter`」同口径）。
 #[gpui_kit::test]
-fn restoring_the_saved_filter_injects_it_without_applying(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn restoring_the_saved_filter_injects_it_without_applying(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
     cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -6530,6 +6609,7 @@ fn sync_input_with_sql(sql: &str) -> crate::panel::ResultSyncInput {
             nulls: ::shared::NullBits::Unknown,
             table: None,
             annotations: vec![None, None],
+            server_sort: None,
             fact: None,
             local: None,
         }),
@@ -6545,9 +6625,7 @@ fn sync_input_with_sql(sql: &str) -> crate::panel::ResultSyncInput {
 /// (visibility, etc.)」）⇒ 隐藏列照样保留。这也是清除钮的主点击动作
 /// （`EraseItemListener.executeDefaultAction:1549-1551`）。
 #[gpui_kit::test]
-fn clearing_all_filters_drops_ordering_but_keeps_hidden_columns(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn clearing_all_filters_drops_ordering_but_keeps_hidden_columns(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
     cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -6673,9 +6751,7 @@ fn presentation_focus_target_follows_the_presentation(cx: &mut gpui_kit::TestApp
 /// 【第 75 批】跳列解析的三段顺序（DBeaver `askForColumnToGo:815-849`）：
 /// 先按名字（大小写不敏感）→ 再按 1 基序号 → 都不中才报「未知列名」。
 #[gpui_kit::test]
-fn goto_column_target_matches_its_name_then_its_one_based_index(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn goto_column_target_matches_its_name_then_its_one_based_index(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
 
@@ -6688,7 +6764,11 @@ fn goto_column_target_matches_its_name_then_its_one_based_index(
             Ok(1),
             "列名不区分大小写（上游用 name.toUpperCase() 建映射）"
         );
-        assert_eq!(panel.goto_column_target(" id ", app), Ok(0), "两端空白要吃掉");
+        assert_eq!(
+            panel.goto_column_target(" id ", app),
+            Ok(0),
+            "两端空白要吃掉"
+        );
         assert_eq!(panel.goto_column_target("2", app), Ok(1), "序号从 1 起");
         assert_eq!(panel.goto_column_target("1", app), Ok(0));
         assert!(
@@ -6699,10 +6779,7 @@ fn goto_column_target_matches_its_name_then_its_one_based_index(
             panel.goto_column_target("nope", app).is_err(),
             "未知列名要报错"
         );
-        assert!(
-            panel.goto_column_target("", app).is_err(),
-            "空输入要报错"
-        );
+        assert!(panel.goto_column_target("", app).is_err(), "空输入要报错");
     });
 }
 
@@ -6739,13 +6816,18 @@ fn the_goto_column_overlay_jumps_and_keeps_the_current_row(cx: &mut gpui_kit::Te
 
     // 输列名「amount」（第 2 个数据列 → 组件列 2）并提交
     cx.update(|window, app| {
-        panel.update(app, |p, cx| p.set_goto_column_text_for_test("amount", window, cx));
+        panel.update(app, |p, cx| {
+            p.set_goto_column_text_for_test("amount", window, cx)
+        });
     });
     cx.update(|window, app| panel.update(app, |p, cx| p.submit_goto_column(window, cx)));
 
     let (selected, open) = cx.update(|_w, app| {
         let p = panel.read(app);
-        (p.grid.read(app).selected_cell(), p.goto_column_for_test(app))
+        (
+            p.grid.read(app).selected_cell(),
+            p.goto_column_for_test(app),
+        )
     });
     assert_eq!(
         selected,
@@ -6769,16 +6851,16 @@ fn the_goto_column_overlay_jumps_and_keeps_the_current_row(cx: &mut gpui_kit::Te
 ///
 /// 【弹层迁移刀 4】层挪到窗口级 `Dialog`：断言补 `has_active_dialog`，遮罩选择器改断 `-card`。
 #[gpui_kit::test]
-fn an_unknown_column_keeps_the_overlay_open_with_the_reason(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn an_unknown_column_keeps_the_overlay_open_with_the_reason(cx: &mut gpui_kit::TestAppContext) {
     use gpui_kit::component::WindowExt as _;
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
 
     cx.update(|window, app| panel.update(app, |p, cx| p.open_goto_column(window, cx)));
     cx.update(|window, app| {
-        panel.update(app, |p, cx| p.set_goto_column_text_for_test("nope", window, cx));
+        panel.update(app, |p, cx| {
+            p.set_goto_column_text_for_test("nope", window, cx)
+        });
     });
     cx.update(|window, app| panel.update(app, |p, cx| p.submit_goto_column(window, cx)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -6798,11 +6880,16 @@ fn an_unknown_column_keeps_the_overlay_open_with_the_reason(
 
     // 改成合法序号再提交：这次成功并收层
     cx.update(|window, app| {
-        panel.update(app, |p, cx| p.set_goto_column_text_for_test("2", window, cx));
+        panel.update(app, |p, cx| {
+            p.set_goto_column_text_for_test("2", window, cx)
+        });
     });
     cx.update(|window, app| panel.update(app, |p, cx| p.submit_goto_column(window, cx)));
     assert!(!cx.update(|_w, app| panel.read(app).goto_column_for_test(app)));
-    assert!(!cx.update(|window, cx| window.has_active_dialog(cx)), "成功后层要收");
+    assert!(
+        !cx.update(|window, cx| window.has_active_dialog(cx)),
+        "成功后层要收"
+    );
 }
 
 /// 【第 76 批】`CTRL+ALT+C` 选列（DBeaver `CMD_SELECT_COLUMNS`，
@@ -6823,12 +6910,8 @@ fn select_column_goes_to_the_column_under_the_current_cell(cx: &mut gpui_kit::Te
         cx.update(|_w, app| panel.update(app, |p, cx| p.select_current_column(cx))),
         "有当前数据格时选列要成立"
     );
-    let (component_col, data_col) = cx.update(|_w, app| {
-        (
-            grid.read(app).selected_col(),
-            panel.read(app).selected_col,
-        )
-    });
+    let (component_col, data_col) =
+        cx.update(|_w, app| (grid.read(app).selected_col(), panel.read(app).selected_col));
     assert_eq!(
         component_col,
         Some(1),
@@ -6842,12 +6925,8 @@ fn select_column_goes_to_the_column_under_the_current_cell(cx: &mut gpui_kit::Te
         cx.update(|_w, app| panel.update(app, |p, cx| p.select_current_column(cx))),
         "换到第 2 列后照样成立"
     );
-    let (component_col, data_col) = cx.update(|_w, app| {
-        (
-            grid.read(app).selected_col(),
-            panel.read(app).selected_col,
-        )
-    });
+    let (component_col, data_col) =
+        cx.update(|_w, app| (grid.read(app).selected_col(), panel.read(app).selected_col));
     assert_eq!(component_col, Some(2));
     assert_eq!(data_col, Some(1));
 
@@ -6917,7 +6996,10 @@ fn select_row_marks_the_row_and_the_status_line(cx: &mut gpui_kit::TestAppContex
     cx.update(|_w, app| panel.update(app, |p, _cx| p.editable = true));
     let target = cx.update(|_w, app| panel.read(app).row_target_state(app));
     assert_eq!(target.row, Some(1), "0 基视图行");
-    assert!(target.actions.copy && target.actions.delete, "整行选中后行级三钮可用");
+    assert!(
+        target.actions.copy && target.actions.delete,
+        "整行选中后行级三钮可用"
+    );
 
     // 没有当前格
     cx.update(|_w, app| panel.update(app, |p, _cx| p.selection_pos = None));
@@ -7003,14 +7085,18 @@ fn hiding_the_current_column_takes_it_out_of_the_view(cx: &mut gpui_kit::TestApp
     // 组件列 2 = 数据列 1（`b`）
     cx.update(|_w, app| grid.update(app, |state, cx| state.set_selected_cell(0, 2, cx)));
     assert_eq!(
-        cx.update(|_w, app| panel.read(app).grid.read(app).delegate().visible_column_count()),
+        cx.update(|_w, app| panel
+            .read(app)
+            .grid
+            .read(app)
+            .delegate()
+            .visible_column_count()),
         3,
         "三列都可见"
     );
 
-    let result = cx.update(|window, app| {
-        panel.update(app, |p, cx| p.hide_current_column(window, cx))
-    });
+    let result =
+        cx.update(|window, app| panel.update(app, |p, cx| p.hide_current_column(window, cx)));
     assert!(result.is_ok(), "有当前列且不止一列时可隐藏：{result:?}");
 
     let after = cx.update(|_w, app| {
@@ -7045,7 +7131,12 @@ fn hiding_the_last_visible_column_is_refused(cx: &mut gpui_kit::TestAppContext) 
     // 先把 amount 藏掉，只剩 id
     cx.update(|_w, app| panel.update(app, |p, cx| p.set_columns_hidden(vec![1], true, cx)));
     assert_eq!(
-        cx.update(|_w, app| panel.read(app).grid.read(app).delegate().visible_column_count()),
+        cx.update(|_w, app| panel
+            .read(app)
+            .grid
+            .read(app)
+            .delegate()
+            .visible_column_count()),
         1,
         "先藏到只剩一列"
     );
@@ -7055,13 +7146,17 @@ fn hiding_the_last_visible_column_is_refused(cx: &mut gpui_kit::TestAppContext) 
         let grid = panel.read(app).grid.clone();
         grid.update(app, |state, cx| state.set_selected_cell(0, 1, cx))
     });
-    let result = cx.update(|window, app| {
-        panel.update(app, |p, cx| p.hide_current_column(window, cx))
-    });
+    let result =
+        cx.update(|window, app| panel.update(app, |p, cx| p.hide_current_column(window, cx)));
     let reason = result.err().unwrap_or_default();
     assert!(reason.contains("最后一列"), "要说明原因，实际是：{reason}");
     assert_eq!(
-        cx.update(|_w, app| panel.read(app).grid.read(app).delegate().visible_column_count()),
+        cx.update(|_w, app| panel
+            .read(app)
+            .grid
+            .read(app)
+            .delegate()
+            .visible_column_count()),
         1,
         "底线守住：仍有一列可见"
     );
@@ -7092,7 +7187,8 @@ fn copying_column_names_uses_the_current_cell_then_every_visible_column(
         None,
         "前提：harness 出厂没有当前格"
     );
-    let outcome = cx.update(|window, app| panel.update(app, |p, cx| p.copy_column_names(window, cx)));
+    let outcome =
+        cx.update(|window, app| panel.update(app, |p, cx| p.copy_column_names(window, cx)));
     assert_eq!(
         outcome,
         Ok(crate::copy_names::CopyColumnNamesOutcome::Options(2)),
@@ -7127,7 +7223,8 @@ fn copying_column_names_uses_the_current_cell_then_every_visible_column(
         grid.update(app, |state, cx| state.set_selected_cell(0, 2, cx));
         panel.update(app, |p, cx| p.set_selection_pos(Some((0, 2)), window, cx));
     });
-    let outcome = cx.update(|window, app| panel.update(app, |p, cx| p.copy_column_names(window, cx)));
+    let outcome =
+        cx.update(|window, app| panel.update(app, |p, cx| p.copy_column_names(window, cx)));
     assert_eq!(
         outcome,
         Ok(crate::copy_names::CopyColumnNamesOutcome::Copied(1)),
@@ -7137,7 +7234,8 @@ fn copying_column_names_uses_the_current_cell_then_every_visible_column(
 
     // ③ 那一列被藏掉 → 当前格不在可见列上，退回全部可见列（现在只剩一列 → 仍直拷）
     cx.update(|_w, app| panel.update(app, |p, cx| p.set_columns_hidden(vec![1], true, cx)));
-    let outcome = cx.update(|window, app| panel.update(app, |p, cx| p.copy_column_names(window, cx)));
+    let outcome =
+        cx.update(|window, app| panel.update(app, |p, cx| p.copy_column_names(window, cx)));
     assert_eq!(
         outcome,
         Ok(crate::copy_names::CopyColumnNamesOutcome::Copied(1)),
@@ -7155,11 +7253,14 @@ fn copying_column_names_is_refused_without_columns(cx: &mut gpui_kit::TestAppCon
     cx.update(|_w, app| {
         let grid = panel.read(app).grid.clone();
         grid.update(app, |state, cx| {
-            state.delegate_mut().set_data(Vec::new(), Vec::<Vec<String>>::new());
+            state
+                .delegate_mut()
+                .set_data(Vec::new(), Vec::<Vec<String>>::new());
             state.refresh(cx);
         });
     });
-    let result = cx.update(|window, app| panel.update(app, |p, cx| p.copy_column_names(window, cx)));
+    let result =
+        cx.update(|window, app| panel.update(app, |p, cx| p.copy_column_names(window, cx)));
     let reason = result.err().unwrap_or_default();
     assert!(
         reason.contains("没有可复制的列"),
@@ -7185,9 +7286,8 @@ fn hiding_the_rightmost_column_clears_the_current_cell(cx: &mut gpui_kit::TestAp
         "前提：当前格在最右一列"
     );
 
-    let result = cx.update(|window, app| {
-        panel.update(app, |p, cx| p.hide_current_column(window, cx))
-    });
+    let result =
+        cx.update(|window, app| panel.update(app, |p, cx| p.hide_current_column(window, cx)));
     assert!(result.is_ok(), "可以藏：{result:?}");
     cx.run_until_parked();
 
@@ -7202,9 +7302,7 @@ fn hiding_the_rightmost_column_clears_the_current_cell(cx: &mut gpui_kit::TestAp
 /// 事件走生产入口（组件 `on_cell_click` 发 `CellClicked` 后再发 `SelectCell`），
 /// 这里直接 emit 同一对事件，覆盖「面板订阅 → delegate → render_td 哨兵」整条链。
 #[gpui_kit::test]
-fn shift_click_extends_a_rectangular_cell_range_and_paints_it(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn shift_click_extends_a_rectangular_cell_range_and_paints_it(cx: &mut gpui_kit::TestAppContext) {
     use gpui_kit::Modifiers;
 
     cx.update(gpui_kit::init);
@@ -7231,7 +7329,10 @@ fn shift_click_extends_a_rectangular_cell_range_and_paints_it(
     // 第一次点 (0,1)（第 1 个数据列）：单格选区
     click(0, 1, false, cx);
     let range = cx.update(|_, app| {
-        grid.read(app).delegate().cell_range().expect("点过就有选区")
+        grid.read(app)
+            .delegate()
+            .cell_range()
+            .expect("点过就有选区")
     });
     assert_eq!(range.anchor, (0, 1), "无修饰键点击立锚点");
     assert_eq!(range.focus, (0, 1), "单格：焦点就是锚点");
@@ -7239,7 +7340,10 @@ fn shift_click_extends_a_rectangular_cell_range_and_paints_it(
     // Shift 点 (1,2)：锚点不动，终点换到该格 → 2×2 矩形
     click(1, 2, true, cx);
     let range = cx.update(|_, app| {
-        grid.read(app).delegate().cell_range().expect("Shift 后仍有选区")
+        grid.read(app)
+            .delegate()
+            .cell_range()
+            .expect("Shift 后仍有选区")
     });
     assert_eq!(range.anchor, (0, 1), "Shift 不移动锚点");
     assert_eq!(range.focus, (1, 2), "Shift 只移动焦点");
@@ -7311,17 +7415,15 @@ fn dragging_inside_the_grid_extends_the_cell_range(cx: &mut gpui_kit::TestAppCon
     // 用组件自己的布局快照算目标坐标（与 `drag_select_to` 内部同一份 geometry）：
     // 第 2 行中心、第 2 个数据列中心
     let geometry = cx.update(|_, app| grid.read(app).debug_hit_geometry(app));
-    assert!(
-        geometry.row_height > 0.0,
-        "行高必须大于 0：{geometry:?}"
-    );
+    assert!(geometry.row_height > 0.0, "行高必须大于 0：{geometry:?}");
     assert!(
         geometry.body_top > 0.0 && geometry.body_top < 200.0,
         "表头高异常：{geometry:?}"
     );
     assert!(geometry.rows_count >= 2, "行数不足：{geometry:?}");
     assert_eq!(geometry.col_widths.len(), 3, "列数不符：{geometry:?}");
-    let target_x = geometry.left_fixed_width + geometry.col_widths[1] + geometry.col_widths[2] / 2.0;
+    let target_x =
+        geometry.left_fixed_width + geometry.col_widths[1] + geometry.col_widths[2] / 2.0;
     let target_y = geometry.body_top + geometry.row_height * 1.5;
     // 先自证换算式：目标点必须落在 (1,2)，否则下面的断言失败原因会指错地方
     assert_eq!(
@@ -7364,9 +7466,7 @@ fn dragging_inside_the_grid_extends_the_cell_range(cx: &mut gpui_kit::TestAppCon
 /// 本仓 `on_drag` 是渲染期挂的，按下那一帧起点格还不是选中态 → 由首个 `DragMove`
 /// 调 `begin_drag_at` 补一次「无修饰点击」把锚点立到起点格，再走 `drag_select_to`。
 #[gpui_kit::test]
-fn dragging_from_an_unselected_cell_anchors_there_first(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn dragging_from_an_unselected_cell_anchors_there_first(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
     let grid = cx.update(|_, app| panel.read(app).grid.clone());
@@ -7390,7 +7490,10 @@ fn dragging_from_an_unselected_cell_anchors_there_first(
     });
     cx.run_until_parked();
     let range = cx.update(|_, app| {
-        grid.read(app).delegate().cell_range().expect("点过就有选区")
+        grid.read(app)
+            .delegate()
+            .cell_range()
+            .expect("点过就有选区")
     });
     assert_eq!(range.anchor, (0, 1), "旧锚点在 (0,1)");
 
@@ -7400,7 +7503,10 @@ fn dragging_from_an_unselected_cell_anchors_there_first(
     });
     cx.run_until_parked();
     let range = cx.update(|_, app| {
-        grid.read(app).delegate().cell_range().expect("起点格已立锚点")
+        grid.read(app)
+            .delegate()
+            .cell_range()
+            .expect("起点格已立锚点")
     });
     assert_eq!(range.anchor, (1, 2), "起点格成为新锚点");
     assert_eq!(range.focus, (1, 2), "刚起拖时焦点就是起点格");
@@ -7431,7 +7537,10 @@ fn dragging_from_an_unselected_cell_anchors_there_first(
     cx.run_until_parked();
 
     let range = cx.update(|_, app| {
-        grid.read(app).delegate().cell_range().expect("拖过就有矩形")
+        grid.read(app)
+            .delegate()
+            .cell_range()
+            .expect("拖过就有矩形")
     });
     assert_eq!(range.anchor, (1, 2), "拖拽不移动锚点");
     assert_eq!(range.focus, (0, 1), "焦点跟着 hover 格走");
@@ -7447,9 +7556,7 @@ fn dragging_from_an_unselected_cell_anchors_there_first(
 /// 状态行三项按 `SelectionExt` 口径（`ResultSetStatListener.java:80-92`）：
 /// 行数 1、列数 2（两个数据列）、格数 2。
 #[gpui_kit::test]
-fn clicking_the_row_number_slot_selects_the_whole_row(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn clicking_the_row_number_slot_selects_the_whole_row(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
     let grid = cx.update(|_, app| panel.read(app).grid.clone());
@@ -7467,7 +7574,10 @@ fn clicking_the_row_number_slot_selects_the_whole_row(
     cx.run_until_parked();
 
     let range = cx.update(|_, app| {
-        grid.read(app).delegate().cell_range().expect("点过就有选区")
+        grid.read(app)
+            .delegate()
+            .cell_range()
+            .expect("点过就有选区")
     });
     assert_eq!(range.rows(), (1, 1), "只选点中的那一行");
     assert_eq!(range.cols(), (0, 2), "整行：从行号槽铺到末列");
@@ -7631,9 +7741,7 @@ fn auto_refresh_config_dialog_applies_interval_and_enables(cx: &mut gpui_kit::Te
     );
 
     // 3) 确定：关闭浮层 + 按新间隔开启（真值 OK 分支 `:188-191`）
-    cx.update(|window, app| {
-        panel.update(app, |p, cx| p.apply_auto_refresh_settings(window, cx))
-    });
+    cx.update(|window, app| panel.update(app, |p, cx| p.apply_auto_refresh_settings(window, cx)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert_eq!(
         panel.read_with(cx, |p, _| p.auto_refresh_config_state()),
@@ -7673,9 +7781,7 @@ fn auto_refresh_config_cancel_and_invalid_input_keep_interval(cx: &mut gpui_kit:
         let input = panel.read(app).auto_refresh_interval_input.clone();
         input.update(app, |state, cx| state.set_value("30", window, cx));
     });
-    cx.update(|window, app| {
-        panel.update(app, |p, cx| p.close_auto_refresh_config(window, cx))
-    });
+    cx.update(|window, app| panel.update(app, |p, cx| p.close_auto_refresh_config(window, cx)));
     assert_eq!(panel.read_with(cx, |p, _| p.auto_refresh_interval_secs), 0);
     assert!(!panel.read_with(cx, |p, _| p.auto_refresh_enabled));
 
@@ -7685,9 +7791,7 @@ fn auto_refresh_config_cancel_and_invalid_input_keep_interval(cx: &mut gpui_kit:
         let input = panel.read(app).auto_refresh_interval_input.clone();
         input.update(app, |state, cx| state.set_value("abc", window, cx));
     });
-    cx.update(|window, app| {
-        panel.update(app, |p, cx| p.apply_auto_refresh_settings(window, cx))
-    });
+    cx.update(|window, app| panel.update(app, |p, cx| p.apply_auto_refresh_settings(window, cx)));
     assert_eq!(
         panel.read_with(cx, |p, _| p.auto_refresh_interval_secs),
         0,
@@ -7709,7 +7813,8 @@ fn copy_names_options_cancel_leaves_clipboard_and_settings_untouched(
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
 
-    let outcome = cx.update(|window, app| panel.update(app, |p, cx| p.copy_column_names(window, cx)));
+    let outcome =
+        cx.update(|window, app| panel.update(app, |p, cx| p.copy_column_names(window, cx)));
     assert_eq!(
         outcome,
         Ok(crate::copy_names::CopyColumnNamesOutcome::Options(2)),
@@ -7749,9 +7854,7 @@ fn copy_names_options_cancel_leaves_clipboard_and_settings_untouched(
 /// 面板按真值 `CommonUtils.unescapeDisplayString`（`CopyConfigDialog.okPressed:178-180`）
 /// 还原成控制字符再落样式；「确定」按该样式拼文本。
 #[gpui_kit::test]
-fn copy_names_options_field_values_arrive_as_display_literals(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn copy_names_options_field_values_arrive_as_display_literals(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
     let _ = cx.update(|window, app| panel.update(app, |p, cx| p.copy_column_names(window, cx)));
@@ -7785,7 +7888,6 @@ fn copy_names_options_field_values_arrive_as_display_literals(
         "「确定」把还原后的值写进记忆"
     );
 }
-
 
 /// 【键位桥】`crates/app/src/editor_keys.rs` 给结果集绑的 29 条 `grid::*` action
 /// 此前**全仓没有 `.on_action`**（处理链随旧宿主 `EditorHostPanel` 删除，键位表按
@@ -7920,10 +8022,7 @@ fn column_stats_entry_pins_the_page_to_the_named_column(cx: &mut gpui_kit::TestA
     });
     cx.update(|_, app| {
         let p = panel.read(app);
-        assert!(
-            p.stats_column_override.is_none(),
-            "改选格后不再钉住显式列"
-        );
+        assert!(p.stats_column_override.is_none(), "改选格后不再钉住显式列");
         let grid = p.grid.read(app);
         assert_eq!(p.inspect_column(grid.delegate()), Some(0));
     });
@@ -7940,13 +8039,13 @@ fn auto_refresh_stops_after_a_failed_projection(cx: &mut gpui_kit::TestAppContex
 
     // 失败投影：只有错误卡片，没有网格（与宿主失败回执同形）
     let failed = || super::ResultSyncInput {
-            empty: "查询失败".to_string(),
-            error_card: Some(crate::error_card::ErrorCard {
-                message: "连接被拒绝".to_string(),
-                location: None,
-            }),
-            ..Default::default()
-        };
+        empty: "查询失败".to_string(),
+        error_card: Some(crate::error_card::ErrorCard {
+            message: "连接被拒绝".to_string(),
+            location: None,
+        }),
+        ..Default::default()
+    };
 
     // 出厂「错误时停止」是勾着的（`RefreshSettings.java:27`），这里只开表
     cx.update(|_, app| {

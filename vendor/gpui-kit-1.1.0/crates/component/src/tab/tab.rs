@@ -1,9 +1,9 @@
 use std::{rc::Rc, time::Duration};
 
 use crate::animation::{Lerp, ease_in_out_cubic};
-use crate::{ActiveTheme, Icon, IconName, Selectable, Sizable, Size, StyledExt, h_flex};
 use crate::menu::{ContextMenuExt, PopupMenu};
 use crate::tooltip::ComponentTooltip;
+use crate::{ActiveTheme, Icon, IconName, Selectable, Sizable, Size, StyledExt, h_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Background, ClickEvent, Edges, ElementId, Hsla,
@@ -590,8 +590,6 @@ pub struct Tab {
     /// 的 `tabItem.setToolTipText(toolTip)`），所以这里补上同一套机制：
     /// 默认空 = 行为与上游一致，只有调用方显式 `tooltip(..)` 才会挂。
     tooltip: ComponentTooltip,
-    /// 【项目私有 patch】拖拽重排回调（由 [`super::TabBar::on_reorder`] 统一下发到每个标签）。
-    pub(super) reorder: Option<Rc<dyn Fn(usize, usize, &mut Window, &mut App) + 'static>>,
 }
 
 impl From<&'static str> for Tab {
@@ -649,7 +647,6 @@ impl Default for Tab {
             on_click: None,
             on_context_menu: None,
             tooltip: ComponentTooltip::default(),
-            reorder: None,
         }
     }
 }
@@ -887,8 +884,6 @@ impl RenderOnce for Tab {
         let folder = self.variant == TabVariant::Folder;
         let metrics = FolderTabMetrics::new(self.size, cx);
         let has_prefix = self.prefix.is_some();
-        // 【项目私有 patch】拖拽重排要用到标签文案（`self.label` 后面会被 label 分支 move）
-        let reorder_label = self.label.clone();
 
         let segmented_indicator_active =
             self.variant == TabVariant::Segmented && self.indicator_active;
@@ -1015,7 +1010,8 @@ impl RenderOnce for Tab {
         };
 
         let ring = cx.theme().ring;
-        let tab_element = self.base
+        let tab_element = self
+            .base
             .id(self.ix)
             .selected(self.selected)
             .disabled(self.disabled)
@@ -1173,18 +1169,6 @@ impl RenderOnce for Tab {
         // 【项目私有 patch】悬停提示：与其他组件同一套 `ComponentTooltip`（自带入场动效、
         // 延迟与减弱动效适配），未设置时原样返回、零开销。
         let tab_element = self.tooltip.apply(tab_element);
-        // 【项目私有 patch】拖拽重排：把「我是第几个 + 我叫什么 + 落到别处要通知谁」
-        // 交给 base 层的 `on_reorder`（base 负责拖拽载荷与落点判定）。
-        let tab_element = match self.reorder {
-            Some(handler) => {
-                let ix = self.ix;
-                let label = reorder_label.unwrap_or_default();
-                tab_element.on_reorder(ix, label, move |from, to, window, cx| {
-                    handler(from, to, window, cx)
-                })
-            }
-            None => tab_element,
-        };
         // 【项目私有 patch】右键菜单：context_menu 返回 ContextMenu 包装，嵌在 when_some
         // 里类型不匹配（闭包需返回 T）。链结束后包住整个元素；无菜单时原样返回。
         if let Some(builder) = self.on_context_menu.clone() {

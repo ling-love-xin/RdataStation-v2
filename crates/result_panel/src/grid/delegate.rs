@@ -219,9 +219,7 @@ pub struct ResultGridDelegate {
     /// 只影响表头 tooltip（来源表 / 来源列 / 注释 / 类型 / 可空 / 默认值）；没报时与今天完全一致。
     /// 由面板在 `set_data` **之后**同一次同步里给（见 [`ResultGridDelegate::set_column_annotations`]）。
     pub(crate) column_annotations: Vec<Option<ColumnAnnotation>>,
-    /// 【DBeaver 对齐】列头第二行画什么（三档，出厂 `Nothing`；列名下方小字）。
-    /// 由面板在构造 / 设置变更时同步过来；非 `Nothing` 时表头抬成两行
-    /// （列名 + 附加行）。
+    /// 列头附加信息档位；由面板在构造 / 设置变更时同步，按行数抬高表头。
     pub(crate) column_header_extra: ColumnHeaderExtra,
     /// 【选中统计】三项开关的镜像（对齐 DBeaver `resultset.show.selected.*`）。
     ///
@@ -274,8 +272,20 @@ pub struct ResultGridDelegate {
     /// 口径与查找定位同一份实现（[`super::text::FindMatcher`]），三层筛选
     /// （全局 / 列级 / 查找）叠加取交集。
     pub(crate) find_filter: Option<FindFilter>,
-    /// 【B15】本地排序（列下标按**数据列**算，`0` = 第一数据列；`None` = 原顺序）
+    /// 本地视图排序（列下标按**数据列**算，`0` = 第一数据列；`None` = 原顺序）。
+    ///
+    /// 生产主网格的列排序走源库重查，不使用这份本地行重排；它保留给本地数据视图和既有
+    /// 纯函数测试。表头展示态优先读 [`Self::server_sort`]。
     pub(crate) sort: Option<(usize, bool /* 降序 */)>,
+    /// 源库 `ORDER BY` 重查成功后回填的服务端排序展示态（数据列下标，是否降序）。
+    ///
+    /// 这份状态只驱动表头图标和列约束投影，绝不能再对当前已加载页做一次本地排序。
+    pub(crate) server_sort: Option<(usize, bool /* 降序 */)>,
+    /// 已发起源库排序、等待下一份数据替换时按列名恢复的一次性状态。
+    ///
+    /// 执行契约尚未回传 `Pushdown::SortedDown`，因此由排序点击路径暂存；`set_data` /
+    /// `set_source` 消费一次。排序失败不会换数据，旧图标保持不变，也不会污染再之后的查询。
+    pub(crate) pending_server_sort: Option<(String, bool /* 降序 */)>,
     /// 【文本视图】TSV 缓存：指纹命中直接复用，避免大结果集每次渲染全量重拼
     /// （bench：50k×8 一次拼 ~120ms，动画期间每帧重拼会卡住 UI——"点击文本
     /// 半天才出来"的根因）。指纹覆盖影响文本的所有输入（视图行数 / 列数 /
@@ -285,8 +295,10 @@ pub struct ResultGridDelegate {
     /// 【B14】最近右键的单元格（视图行号，列下标含行号槽）——组件库没给访问器，
     /// 所以在 `render_td` 上自己记（事件从最内层开始派发，不会丢）
     pub(crate) context_cell: Option<(usize, usize)>,
-    /// 【B15】冻结的数据列（原生 `Column.fixed`：横向滚动时钉在左侧）
+    /// 冻结前缀中的数据列（含当前隐藏但仍属于前缀的列；可见列必须形成连续左前缀）。
     pub(crate) frozen: Vec<usize>,
+    /// 顶部冻结行数（gpui-kit 只支持 leading rows；`0` 表示不冻结行）。
+    pub(crate) frozen_rows: usize,
     /// 【P2】隐藏的数据列（**数据列序**；显示时跳过它们。只影响视图列序，数据一行不动）
     pub(crate) hidden: Vec<usize>,
     /// 【P1-5】会话内列宽记忆：按**列名**记（隐藏列 / 列序变化后回填仍对得上），
@@ -605,17 +617,16 @@ impl ResultGridDelegate {
             });
             return;
         }
-        if extend
-            && let Some(range) = self.cell_range {
-                self.cell_range = Some(CellRange {
-                    anchor: range.anchor,
-                    focus: (row, col),
-                    // Shift 扩展不挪当前格（DBeaver `:3154-3156` 只在非 Shift 时更新
-                    // `focusColumn/focusItem`），沿用原 cursor。
-                    cursor: range.cursor,
-                });
-                return;
-            }
+        if extend && let Some(range) = self.cell_range {
+            self.cell_range = Some(CellRange {
+                anchor: range.anchor,
+                focus: (row, col),
+                // Shift 扩展不挪当前格（DBeaver `:3154-3156` 只在非 Shift 时更新
+                // `focusColumn/focusItem`），沿用原 cursor。
+                cursor: range.cursor,
+            });
+            return;
+        }
         self.cell_range = Some(CellRange::single((row, col)));
     }
 
@@ -870,7 +881,7 @@ impl ResultGridDelegate {
     /// 网格不拥有真值，也不负责持久化。
     ///
     /// 【所有权 C2 刀】同一份数据（修订号 + 列形状都没变）再进来时**直接返回**：切签、固定、
-    /// 切对比栏这类"内容没变的同步"不会重灌行、也不会把 sort / filter / 列宽 / 隐藏 / 冻结拆掉
+    /// 切标签后再切回这类"内容没变的同步"不会重灌行、也不会把 sort / filter / 列宽 / 隐藏 / 冻结拆掉
     /// 再回填。
     /// 【所有权 C3 刀】不再在入口物化整份文本矩阵：`Rows` 原样接住，显示文本逐格按需取
     /// （`text_cow` / `grid_text_cow`）。
@@ -908,9 +919,17 @@ impl ResultGridDelegate {
         self.display_order = self.columns.clone();
         // 【列序】显示序换了名字集合 → 折算缓存必须重建（`data_column` 读它）
         self.rebuild_column_order();
+        let pending_server_sort = self.pending_server_sort.take();
         self.empty_text = "查询返回 0 行".to_string();
-        // 换了一份结果，旧的排序与筛选不该跟过来（列都可能不是同一批）
+        // 换了一份结果，旧的排序与筛选不该跟过来（列都可能不是同一批）。
+        // 服务端排序默认随旧结果清空；若本次数据正是排序重查的回执，则按暂存列名恢复。
         self.sort = None;
+        self.server_sort = pending_server_sort.and_then(|(column, descending)| {
+            self.columns
+                .iter()
+                .position(|name| name == &column)
+                .map(|index| (index, descending))
+        });
         // 冻结也一样：列都换了一批，钉子留在旧列号上没有意义
         self.frozen.clear();
         // 【P2】隐藏列同理：换结果 = 换一批列，旧的隐藏清单不再成立
@@ -986,14 +1005,22 @@ impl ResultGridDelegate {
         self.columns = columns;
         self.display_order = self.columns.clone();
         self.rebuild_column_order();
+        let pending_server_sort = self.pending_server_sort.take();
         self.rows = Rows::empty();
         self.window.invalidate();
         self.placeholder_row = false;
         self.data_revision = source.revision();
         self.source = Some(source);
-        // 与 `set_data` 同一套"换了一批数据"的复位：列序 / 排序 / 筛选 / 选中 / 类型全作废
+        // 与 `set_data` 同一套"换了一批数据"的复位：列序 / 排序 / 筛选 / 选中 / 类型全作废。
         self.sort = None;
+        self.server_sort = pending_server_sort.and_then(|(column, descending)| {
+            self.columns
+                .iter()
+                .position(|name| name == &column)
+                .map(|index| (index, descending))
+        });
         self.frozen.clear();
+        self.frozen_rows = 0;
         self.hidden.clear();
         self.column_widths.clear();
         self.transposed = false;
@@ -1060,14 +1087,20 @@ impl ResultGridDelegate {
     }
 
     /// 【D1a-4】按数据行号取一格（拥有）
-    pub(crate) fn data_cell_value(&self, data_row: usize, column: usize) -> Option<cell::CellValue> {
+    pub(crate) fn data_cell_value(
+        &self,
+        data_row: usize,
+        column: usize,
+    ) -> Option<cell::CellValue> {
         self.data_cell(data_row, column).cloned()
     }
 
     /// 【D1a-4】复制 / 导出口径文本（拥有；边界与快捷路径用）
     pub(crate) fn data_text_at(&self, data_row: usize, column: usize) -> Option<String> {
         match &self.source {
-            Some(_) => self.data_cell(data_row, column).map(cell::CellValue::as_text),
+            Some(_) => self
+                .data_cell(data_row, column)
+                .map(cell::CellValue::as_text),
             None => self.rows.text_at(data_row, column),
         }
     }
@@ -1125,9 +1158,7 @@ impl ResultGridDelegate {
             return false;
         };
         let column = self.data_column(col_ix - 1);
-        let text = self
-            .row_cell_text(view_row, col_ix)
-            .unwrap_or_default();
+        let text = self.row_cell_text(view_row, col_ix).unwrap_or_default();
         self.is_null(data_row, column, text.as_ref())
     }
 
@@ -1148,14 +1179,13 @@ impl ResultGridDelegate {
         self.column_annotations = annotations;
     }
 
-    /// 【DBeaver 对齐】设置页改「列头附加内容」时同步：三档决定列头第二行画
-    /// 注释 / 类型名 / 什么都不画。
+    /// 设置页改「列头附加内容」时同步：决定列头绘制 0、1 或 2 行附加信息。
     /// 不随 `set_data` 清掉——这是面板视图偏好，不是这份结果自己的元数据。
     pub fn set_column_header_extra(&mut self, extra: ColumnHeaderExtra) {
         self.column_header_extra = extra;
     }
 
-    /// 当前列头附加内容档位（`header.rs` 据此选第二行文本）。
+    /// 当前列头附加内容档位（`header.rs` 据此生成附加行）。
     pub fn column_header_extra(&self) -> ColumnHeaderExtra {
         self.column_header_extra
     }
@@ -1223,26 +1253,18 @@ impl ResultGridDelegate {
         !self.filter_panel_hidden
     }
 
-    /// 表头带该多高（**恒返回 `Some`**：单行 28 / 两行 50）。
+    /// 表头带高度：无附加行 28px、单附加行 50px、类型+注释双附加行 72px。
     ///
-    /// 真值 `GridColumn.getHeaderHeight`（`:196-208`）：
-    /// `topMargin(6) + fontMetrics.getHeight(16) + bottomMargin(6)` = 28，两行时再加一组
-    /// `topMargin + fontHeight` = 50。本仓把这两个数固定成常量
-    /// （[`crate::ui::RESULT_HEADER_ROW_HEIGHT`] / [`crate::ui::RESULT_HEADER_COMMENT_ROW_HEIGHT`]）。
-    ///
-    /// 为什么单行也必须显式给：表体行高改成真值公式（20px，见
-    /// [`crate::ui::RESULT_TABLE_SIZE`]）后，组件的「未设置即等同表体行高」会让单行表头
-    /// 掉到 20px——比真值矮 8px。
-    ///
-    /// 两行档的口径不变：「列头附加内容」（注释 / 类型名）非 `Nothing` 时才抬
-    /// （2026-11-08「字段被遮挡」那一族问题的常量兜底）。
+    /// 即使无附加行也显式给高，避免 gpui-kit 回退到表体行高后压缩列名区。
+    /// 附加行数量由 [`ColumnHeaderExtra::extra_line_count`] 决定；`type_and_comment`
+    /// 模式会为缺失的类型或注释保留灰色占位行，因此各列高度一致。
     ///
     /// 由宿主在渲染表格时读给 `DataTable::header_row_height`（`grid/status.rs`）。
     pub(crate) fn header_row_height(&self) -> Option<Pixels> {
-        Some(if self.column_header_extra.shows_extra_line() {
-            crate::ui::RESULT_HEADER_COMMENT_ROW_HEIGHT
-        } else {
-            crate::ui::RESULT_HEADER_ROW_HEIGHT
+        Some(match self.column_header_extra.extra_line_count() {
+            0 => crate::ui::RESULT_HEADER_ROW_HEIGHT,
+            1 => crate::ui::RESULT_HEADER_COMMENT_ROW_HEIGHT,
+            _ => crate::ui::RESULT_HEADER_TYPE_COMMENT_ROWS_HEIGHT,
         })
     }
 
@@ -1289,7 +1311,8 @@ impl ResultGridDelegate {
     pub fn apply_column_width_snapshot(&mut self, widths: &[(String, f32)]) {
         for (name, width) in widths {
             if self.columns.iter().any(|column| column == name) {
-                self.column_widths.insert(name.clone(), gpui_kit::px(*width));
+                self.column_widths
+                    .insert(name.clone(), gpui_kit::px(*width));
             }
         }
     }
@@ -1317,25 +1340,29 @@ impl ResultGridDelegate {
         }
     }
 
-    /// 【列布局落盘】当前冻结列快照（**列名**，口径同 [`Self::hidden_column_snapshot`]）
+    /// 【列布局落盘】当前冻结前缀快照（按显示序输出**列名**，口径同隐藏列快照）。
     pub fn frozen_column_snapshot(&self) -> Vec<String> {
-        self.frozen
+        self.order_cache
             .iter()
+            .filter(|data_col| self.frozen.contains(data_col))
             .filter_map(|data_col| self.columns.get(*data_col).cloned())
             .collect()
     }
 
-    /// 【列布局落盘】按列名回填冻结列（`set_data` 之后调：它会清空冻结清单）。
+    /// 【列布局落盘】按列名回填冻结前缀（`set_data` 之后调：它会清空冻结清单）。
     ///
-    /// 冻结是集合语义（不是顺序），重复列名只钉一次；找不到的列名静默跳过。
+    /// 持久化保存的是前缀列名；重复列名只钉一次，找不到的列名静默跳过。显示序由
+    /// `set_display_order` 先恢复，因此这里按名字收集后再按当前显示序裁成连续前缀。
     pub fn apply_frozen_columns(&mut self, names: &[String]) {
+        self.frozen.clear();
         for name in names {
             if let Some(data_col) = self.columns.iter().position(|column| column == name)
-                && !self.frozen.contains(&data_col) {
-                    self.frozen.push(data_col);
-                }
+                && !self.frozen.contains(&data_col)
+            {
+                self.frozen.push(data_col);
+            }
         }
-        self.frozen.sort_unstable();
+        self.normalize_frozen_prefix();
     }
 
     /// 【筛选条 ✕ 箭头菜单】取消所有冻结列（DBeaver「重置所有 pins」的对应物：
@@ -1468,10 +1495,14 @@ impl ResultGridDelegate {
             text
         } else {
             // 更深一层：父条目必须还展开着（父收着就没有挂点），值取父条目里那个元素
-            let Some(parent) = self.find_expansion(data_row, column, &path[..path.len() - 1]) else {
+            let Some(parent) = self.find_expansion(data_row, column, &path[..path.len() - 1])
+            else {
                 return false;
             };
-            let Some(text) = self.expanded_arrays[parent].values.get(path[path.len() - 1]) else {
+            let Some(text) = self.expanded_arrays[parent]
+                .values
+                .get(path[path.len() - 1])
+            else {
                 return false;
             };
             text.clone()
@@ -1526,18 +1557,16 @@ impl ResultGridDelegate {
             .map(|view_col| self.data_column(view_col))
             .filter(|column| self.column_kind(column + 1) == crate::store::ColumnKind::Array)
             .filter(|column| {
-                self.rows
-                    .text_cow(data_row, *column)
-                    .is_some_and(|text| {
-                        !matches!(
-                            super::array_cell::array_cell_display(
-                                crate::store::ColumnKind::Array,
-                                text.as_ref(),
-                                false
-                            ),
-                            super::array_cell::ArrayCellDisplay::Plain
-                        )
-                    })
+                self.rows.text_cow(data_row, *column).is_some_and(|text| {
+                    !matches!(
+                        super::array_cell::array_cell_display(
+                            crate::store::ColumnKind::Array,
+                            text.as_ref(),
+                            false
+                        ),
+                        super::array_cell::ArrayCellDisplay::Plain
+                    )
+                })
             })
             .collect()
     }
@@ -1633,6 +1662,12 @@ impl ResultGridDelegate {
         // 【P2-4】转置行身份复位（空结果里没有可竖排的行）
         self.transposed = false;
         self.transpose_row = RowRef::Data(0);
+        // 空结果/失败卡不再等待排序回执，暂存排序与图标一起作废。
+        self.sort = None;
+        self.server_sort = None;
+        self.pending_server_sort = None;
+        self.frozen.clear();
+        self.frozen_rows = 0;
         // 【D10】选区跟着作废：换结果集后旧坐标指向的是别的行（DBeaver 的
         // `clearGrouping` / 重新取数都会把选区的 `selectedCells` 清掉）
         self.cell_range = None;
@@ -1812,7 +1847,11 @@ impl ResultGridDelegate {
                 .source
                 .as_ref()
                 .and_then(RowSource::spill)
-                .and_then(|spill| spill.distinct_values(column, COLUMN_FILTER_VALUE_LIMIT).ok())
+                .and_then(|spill| {
+                    spill
+                        .distinct_values(column, COLUMN_FILTER_VALUE_LIMIT)
+                        .ok()
+                })
                 .unwrap_or_default();
         }
         super::menu::column_distinct_values_of(&self.rows, column, COLUMN_FILTER_VALUE_LIMIT)

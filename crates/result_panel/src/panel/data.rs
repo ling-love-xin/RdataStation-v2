@@ -6,7 +6,7 @@
 //!
 //! ## 动作接线（Shared 事件队列，彻底解耦）
 //!
-//! - 依赖编辑器的动作（切结果集 / 并排对比 / 提交 / 撤销 / 复制 / 刷新 / 取段 / 导出 /
+//! - 依赖编辑器的动作（切结果集 / 提交 / 撤销 / 复制 / 刷新 / 取段 / 导出 /
 //!   分析 / 错误卡定位复制 / 下发源库重查）→ [`crate::ports::ResultActionQueue::push`]，
 //!   编辑器在事件路径 `drain` 后分派到既有动作方法。
 //! - 纯视图层动作（本地筛选输入 / 清除 / 转置开关 / 转置行导航 / 筛选统计回填）→ 面板
@@ -124,11 +124,13 @@ pub struct GridPayload {
     pub column_types: Vec<Option<crate::store::ColumnType>>,
     pub table: Option<String>,
     pub annotations: Vec<Option<ColumnAnnotation>>,
+    /// 源库排序下推成功后的列名与方向；`None` 表示当前投影没有服务端排序标记。
+    pub server_sort: Option<(String, bool)>,
     /// 【B5】事实帧只读句柄（`None` = 无事实档 / 表档已释放 batches 回退矩阵口径）。
     /// 与类型 / 注释同口径：在 `set_data` 之后由 `set_fact` 注入。
     pub fact: Option<Arc<FactFrame>>,
     /// 【#28】本地叠加层快照（本地行 + 删除标记；`None` = 纯底层结果集）。
-    /// 与事实帧同口径时序：在 `set_data` 之后由 `set_local_snapshot` 注入；对比栏不传。
+    /// 与事实帧同口径时序：在 `set_data` 之后由 `set_local_snapshot` 注入；分组页不传。
     pub local: Option<crate::rowset::LocalRowSet>,
 }
 
@@ -229,8 +231,6 @@ pub struct ResultPanel {
     pub(crate) weak_self: WeakEntity<ResultPanel>,
     /// 主网格（编辑器构造期创建并注入钩子，面板只持有并渲染 / 投影）
     pub(crate) grid: Entity<TableState<ResultGridDelegate>>,
-    /// 对比栏网格（对比模式才渲染；数据由编辑器 `sync_compare_grid` 拷入）
-    pub(crate) compare_grid: Option<Entity<TableState<ResultGridDelegate>>>,
     /// 动作队列（渲染期 `push`；编辑器事件路径 `drain` 分派）
     pub(crate) queue: ResultActionQueue,
 
@@ -246,7 +246,6 @@ pub struct ResultPanel {
     pub(crate) script_card: Option<ScriptCard>,
     pub(crate) transposed: bool,
     pub(crate) transpose_row: usize,
-    pub(crate) compare_mode: bool,
     /// 【2026-10-28 微调】SQL 预览**弹出窗口**开关：点击工具栏 SQL 文本框置 true，
     /// render 根挂浮层（遮罩 + 居中卡片 + 只读 Textarea）。**不用 kit Dialog**：
     /// `Dialog::new` 需 `&mut App`，而本面板 render 是 `&App`（host 手动调
@@ -309,6 +308,10 @@ pub struct ResultPanel {
     /// （`DataEditorsPreferencesInitializer.java:67`）；宿主构造期注入偏好，
     /// 之后数据格右键 layout 段的「显示过滤器面板」可切换并落盘。
     pub(crate) show_filter_panel: bool,
+    /// 是否允许展示并触发分析 / 洞察 / 集合对比等引擎能力。
+    ///
+    /// 这是用户设置的视图镜像；宿主分派动作时仍需再次校验，不能只依赖按钮禁用。
+    pub(crate) engine_features_enabled: bool,
     /// 【侧栏】左侧栏（网格 / 文本 / 记录竖条）开关；默认开（对齐 DBeaver 左缘
     /// 竖条常驻），状态栏左端开关可收起（完全收起 = 不占宽度）。
     pub(crate) show_left_sidebar: bool,
@@ -380,7 +383,7 @@ pub struct ResultPanel {
     pub(crate) column_order: Vec<String>,
     /// 【列浏览器】清单当前选中列（**数据列序**，与隐藏 / 冻结同一套下标空间）。
     /// 清单单击写入；网格选中格经 `selection_pos` 反推同步；新结果集 / 切标签 /
-    /// 对比模式重置为 `None`（渲染兜底第一可见列）。清单选中 ≠ 网格焦点。
+    /// 切换结果集时重置为 `None`（渲染兜底第一可见列）。清单选中 ≠ 网格焦点。
     pub(crate) selected_col: Option<usize>,
     /// 【P2-3】列浏览器多选集合（数据列序，升序）= delegate 集合的镜像：
     /// 选集权威在 [`crate::column_browser::ColumnBrowserDelegate`]（`List` 只给
@@ -455,7 +458,7 @@ pub struct ResultPanel {
     /// 【R3 分组页】仅重复：只保留行数 > 1 的分组
     pub(crate) group_duplicates_only: bool,
     /// 【D14 分组页】页内嵌的结果集（对齐 DBeaver `GroupingResultsContainer.java:61-73`：
-    /// 那一页里嵌着一整个 `ResultSetViewer`）。宿主在构造期建好交进来（与对比栏网格
+    /// 那一页里嵌着一整个 `ResultSetViewer`）。宿主在构造期建好交进来（与主网格
     /// 同一条 [`Self::set_grids`] 通道），回执泵按 [`crate::store::ResultPlacement::Grouping`]
     /// 把 `GROUP BY` 重查的结果写进它——**不进结果标签条**，主结果集不受影响。
     pub(crate) group_grid: Option<Entity<TableState<ResultGridDelegate>>>,
@@ -473,11 +476,6 @@ pub struct ResultPanel {
         // 【C8f】原始投影的 NULL 真值位图（排序口径切换时与行一起重排）
         ::shared::NullBits,
     )>,
-    /// 【并排对比】对比栏的投影（编辑器 `sync_compare_grid` 时经
-    /// [`Self::set_compare_projection`] 写入；render 期只读）
-    pub(crate) compare_active: usize,
-    pub(crate) compare_toolbar: Option<ResultToolbar>,
-    pub(crate) compare_status: Option<ResultStatus>,
     pub(crate) result_sql: Option<String>,
     /// 【状态历史】本面板见过的「结果状态」快照：每份被同步进来的结果 SQL 一条
     /// （对齐 DBeaver `HistoryStateItem` 里的 `dataContainer` + `filter`，本仓口径 ①：
@@ -638,9 +636,7 @@ pub struct ResultPanel {
     pub(crate) renaming: Option<usize>,
     /// 【C1】重命名输入框实体（懒创建：第一次进重命名态时建；重命名态关闭后保留实体复用）
     pub(crate) renaming_input: Option<Entity<InputState>>,
-    /// 【DBeaver 对齐】列头附加内容三档（`nothing` / `description` / `data_type`）：
-    /// 面板侧权威值，构造与设置变更时由 host 推 [`super::ResultPanel::set_column_header_extra`]；
-    /// setter 同时写进网格 delegate，列头据此画第二行。
+    /// 列头附加信息档位；面板侧保存权威值，并同步给网格 delegate 渲染。
     pub(crate) column_header_extra: workbench_shell::result_style::ColumnHeaderExtra,
     /// 【视觉自研】网格斑马线开关（面板侧权威值，出厂 `true`）：构造与设置变更时由 host
     /// 推 [`super::ResultPanel::set_grid_appearance`]；setter 同时写进网格 delegate，

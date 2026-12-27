@@ -91,9 +91,7 @@ impl RenderOnce for WindowTitleBar {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.colors.foreground)
-                    .when_some(self.icon, |this, icon| {
-                        this.child(Icon::new(icon).size_4())
-                    })
+                    .when_some(self.icon, |this, icon| this.child(Icon::new(icon).size_4()))
                     .child(self.title)
                     .when_some(self.subtitle, |this, subtitle| {
                         this.child(
@@ -109,7 +107,14 @@ impl RenderOnce for WindowTitleBar {
             );
         if let Some(right) = self.right {
             // 固定宽、不参与标题伸缩：`TitleBar` 内部 `justify_between`，两块分居两端。
-            bar = bar.child(div().h_flex().flex_none().items_center().pr_2().child(right));
+            bar = bar.child(
+                div()
+                    .h_flex()
+                    .flex_none()
+                    .items_center()
+                    .pr_2()
+                    .child(right),
+            );
         }
         bar
     }

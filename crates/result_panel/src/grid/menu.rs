@@ -1,10 +1,10 @@
 //! 菜单域（`grid/` 第五块）：右键 / 列头 / 列浏览器三组菜单项（纯函数）+ 列去重
 //! 取值 + `TableDelegate::context_menu`（网格最近右键单元格 → 菜单动作回钩子）。
 
-use shared::i18n::tr;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::table::TableState;
 use gpui_kit::*;
+use shared::i18n::tr;
 
 use super::delegate::ResultGridDelegate;
 use super::edit::can_edit_cell;
@@ -143,8 +143,12 @@ pub enum ContextAction {
     CopyRowJson(usize),
     /// 【A9】复制整行为 INSERT（表名猜得到才摆这一项；值 / 标识符与导出档同口径）
     CopyRowInsert(usize),
-    /// 冻结 / 取消冻结这一**数据列**
+    /// 冻结到这一**数据列**所在的左前缀，或在边界列再次点击时取消冻结。
     ToggleFreeze(usize),
+    /// 冻结到指定视图行（载荷为冻结行数，1 基）。
+    FreezeRowsThrough(usize),
+    /// 取消顶部行冻结。
+    UnfreezeRows,
     /// 【P2】隐藏这一**数据列**（从视图列里去掉；数据不动）
     HideColumn(usize),
     /// 【P2】把隐藏的列全部放回来（显示全部列）
@@ -285,8 +289,10 @@ pub struct ContextTarget {
     pub row: usize,
     /// 这一列在视图里的取值个数（复制此列的文案要写明会拷走多少）
     pub rows: usize,
-    /// 这一列冻结了吗（文案随它反向）
+    /// 这一列是否位于冻结前缀中（只用于勾选/状态；菜单文案以 `freeze_label` 为准）
     pub frozen: bool,
+    /// 冻结动作的完整菜单文案；由 delegate 按连续前缀位置生成。
+    pub freeze_label: String,
     /// 【P2】当前隐藏了多少列（>0 时菜单摆「显示全部列」）
     pub hidden_columns: usize,
     /// 【M8】这份结果能不能洞察（宿主接了端口 + 这份结果可取样）
@@ -347,6 +353,26 @@ pub fn row_number_menu_items(row_number: &str) -> Vec<ContextMenuItem> {
         separator_before: false,
         disabled: false,
     }]
+}
+
+/// 行号槽的冻结动作：gpui-kit 只支持顶部连续行，因此语义是“冻结到当前行”。
+pub(crate) fn row_freeze_menu_item(row: usize, frozen_rows: usize) -> ContextMenuItem {
+    let is_boundary = frozen_rows > 0 && row + 1 == frozen_rows;
+    if is_boundary {
+        ContextMenuItem {
+            label: format!("取消冻结前 {frozen_rows} 行"),
+            action: ContextAction::UnfreezeRows,
+            separator_before: true,
+            disabled: false,
+        }
+    } else {
+        ContextMenuItem {
+            label: format!("冻结至第 {} 行", row + 1),
+            action: ContextAction::FreezeRowsThrough(row + 1),
+            separator_before: true,
+            disabled: false,
+        }
+    }
 }
 /// 右键菜单的项（**纯函数**：有什么、叫什么都在这里定，界面只负责画）
 ///
@@ -888,10 +914,12 @@ pub(crate) fn column_layout_items(target: &ContextTarget) -> Vec<ContextMenuItem
     let column_name = target.column_name.as_str();
     let mut items = vec![
         ContextMenuItem {
-            label: if target.frozen {
-                "取消冻结此列".to_string()
+            label: if !target.freeze_label.is_empty() {
+                target.freeze_label.clone()
+            } else if target.frozen {
+                "调整冻结前缀".to_string()
             } else {
-                format!("冻结「{column_name}」")
+                format!("冻结至「{column_name}」")
             },
             action: ContextAction::ToggleFreeze(target.column),
             separator_before: false,
@@ -975,10 +1003,12 @@ pub fn column_browser_menu_items(target: &ContextTarget) -> Vec<ContextMenuItem>
             disabled: false,
         },
         ContextMenuItem {
-            label: if target.frozen {
-                "取消冻结此列".to_string()
+            label: if !target.freeze_label.is_empty() {
+                target.freeze_label.clone()
+            } else if target.frozen {
+                "调整冻结前缀".to_string()
             } else {
-                format!("冻结「{column_name}」")
+                format!("冻结至「{column_name}」")
             },
             action: ContextAction::ToggleFreeze(target.column),
             separator_before: false,
@@ -1023,12 +1053,13 @@ pub fn column_distinct_values(rows: &[Vec<String>], column: usize, limit: usize)
     let mut seen: Vec<String> = Vec::new();
     for row in rows {
         if let Some(value) = row.get(column)
-            && !seen.iter().any(|v| v == value) {
-                seen.push(value.clone());
-                if seen.len() >= limit {
-                    break;
-                }
+            && !seen.iter().any(|v| v == value)
+        {
+            seen.push(value.clone());
+            if seen.len() >= limit {
+                break;
             }
+        }
     }
     seen
 }
@@ -1092,17 +1123,52 @@ pub(crate) fn context_menu(
     // 早退路径，不进 [`context_menu_items`]——那个纯函数回答的是「这一格数据能干什么」。
     if ResultGridDelegate::is_row_number(col) {
         let number = delegate.cell(row, col);
+        let freeze_item = row_freeze_menu_item(row, delegate.frozen_rows());
         let mut menu = menu;
-        for item in row_number_menu_items(&number) {
+        for item in row_number_menu_items(&number)
+            .into_iter()
+            .chain(std::iter::once(freeze_item))
+        {
             if item.separator_before {
                 menu = menu.separator();
             }
-            if let ContextAction::CopyRowNumber(text) = item.action {
-                menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                    move |_, _window, app| {
-                        app.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                    },
-                ));
+            match item.action {
+                ContextAction::CopyRowNumber(text) => {
+                    menu = shade(
+                        menu,
+                        item.disabled,
+                        PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
+                            app.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        }),
+                    );
+                }
+                ContextAction::FreezeRowsThrough(count) => {
+                    let table = cx.entity().clone();
+                    menu = shade(
+                        menu,
+                        item.disabled,
+                        PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
+                            table.update(app, |state, cx| {
+                                state.delegate_mut().set_frozen_rows(count);
+                                state.set_frozen_rows(count, cx);
+                            });
+                        }),
+                    );
+                }
+                ContextAction::UnfreezeRows => {
+                    let table = cx.entity().clone();
+                    menu = shade(
+                        menu,
+                        item.disabled,
+                        PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
+                            table.update(app, |state, cx| {
+                                state.delegate_mut().unfreeze_rows();
+                                state.set_frozen_rows(0, cx);
+                            });
+                        }),
+                    );
+                }
+                _ => {}
             }
         }
         return menu;
@@ -1124,6 +1190,7 @@ pub(crate) fn context_menu(
         row,
         rows: delegate.view_len(),
         frozen: delegate.is_frozen(column),
+        freeze_label: delegate.freeze_menu_label(column, &column_name),
         hidden_columns: delegate.hidden.len(),
         insight: insight_available,
         // 【结果集二次分析】整表入口独立判定（钩子在 + 有行；不要求绑定连接）
@@ -1165,11 +1232,13 @@ pub(crate) fn context_menu(
                     // 分支内克隆副本给闭包（外部的 column_name 后续分支还要用）；
                     // 闭包是 Fn（可多次调用）：取值必须 clone，不能 move 捕获
                     let column_name = column_name.clone();
-                    menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                        move |_, _window, app| {
+                    menu = shade(
+                        menu,
+                        item.disabled,
+                        PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                             hook(value.clone(), column_name.clone(), column, row, app)
-                        },
-                    ));
+                        }),
+                    );
                 }
             }
             ContextAction::FilterByValue(needle) => {
@@ -1177,7 +1246,9 @@ pub(crate) fn context_menu(
                 // 列下标一起交出去：宿主按「单列条件」拼 WHERE 下发源库
                 // （对齐 DBeaver「Filter by value」，见 `FilterValueHook` 类型注释）
                 if let Some(hook) = delegate.on_filter_value.clone() {
-                    menu = shade(menu, item.disabled, 
+                    menu = shade(
+                        menu,
+                        item.disabled,
                         PopupMenuItem::new(item.label)
                             .on_click(move |_, _window, app| hook(column, &needle, app)),
                     );
@@ -1186,64 +1257,78 @@ pub(crate) fn context_menu(
             ContextAction::SortDown { column, descending } => {
                 // 与「按值筛选」同口径：没接钩子就不摆这一项
                 if let Some(hook) = delegate.on_sort_down.clone() {
-                    menu = shade(menu, item.disabled, 
+                    menu = shade(
+                        menu,
+                        item.disabled,
                         PopupMenuItem::new(item.label)
                             .on_click(move |_, _window, app| hook(&column, descending, app)),
                     );
                 }
             }
             ContextAction::CopyValue(copied) => {
-                menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                    move |_, _window, app| {
+                menu = shade(
+                    menu,
+                    item.disabled,
+                    PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                         app.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-                    },
-                ));
+                    }),
+                );
             }
             ContextAction::CopyValueJson(copied) => {
                 // 【A9】值 JSON 在菜单构造时拼好（`NULL` → null；与导出档同口径）
                 let text = crate::export::value_to_json(&copied);
-                menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                    move |_, _window, app| {
+                menu = shade(
+                    menu,
+                    item.disabled,
+                    PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                         app.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                    },
-                ));
+                    }),
+                );
             }
             ContextAction::CopyRowJson(row) => {
                 // 【A9】整行 JSON（视图行序，与「复制整行（TSV）」同口径）
                 let text = delegate.row_json_text(row);
-                menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                    move |_, _window, app| {
+                menu = shade(
+                    menu,
+                    item.disabled,
+                    PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                         app.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                    },
-                ));
+                    }),
+                );
             }
             ContextAction::CopyRowInsert(row) => {
                 // 【A9】整行 INSERT（表名已由面板同步；拼好的语句带上）
                 let text = delegate.row_insert_text(row);
-                menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                    move |_, _window, app| {
+                menu = shade(
+                    menu,
+                    item.disabled,
+                    PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                         app.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                    },
-                ));
+                    }),
+                );
             }
             ContextAction::CopyColumn(column) => {
                 // 文案先拼好再交给点击回调：菜单项活到的比这一次 `context_menu` 调用长，
                 // 而“当时那一列是什么”只有现在知道。取值走**视图行序**（看着的才是拷走的）
                 let text = delegate.column_text(column);
-                menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                    move |_, _window, app| {
+                menu = shade(
+                    menu,
+                    item.disabled,
+                    PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                         app.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                    },
-                ));
+                    }),
+                );
             }
             ContextAction::CopyRow(row) => {
                 // 同上：拼好的 TSV 带上（整行 = 各列制表符分隔，粘进表格直接分列）
                 let text = delegate.row_text(row);
-                menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                    move |_, _window, app| {
+                menu = shade(
+                    menu,
+                    item.disabled,
+                    PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                         app.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                    },
-                ));
+                    }),
+                );
             }
             ContextAction::ToggleFreeze(column) => {
                 // 冻结是**表格自己的事**（改的是 `Column.fixed`），不需要面板：
@@ -1251,8 +1336,10 @@ pub(crate) fn context_menu(
                 // 【列布局落盘】改完交回「该存了」：宿主那边先取面板快照再存会话
                 let table = cx.entity().clone();
                 let queue = delegate.action_queue.clone();
-                menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                    move |_, _window, app| {
+                menu = shade(
+                    menu,
+                    item.disabled,
+                    PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                         table.update(app, |state, cx| {
                             state.delegate_mut().toggle_freeze(column);
                             state.refresh(cx);
@@ -1260,15 +1347,16 @@ pub(crate) fn context_menu(
                         if let Some(queue) = &queue {
                             queue.request(ResultRequest::ColumnLayoutChanged, app);
                         }
-                    },
-                ));
+                    }),
+                );
             }
             ContextAction::AnalyzeResultSet => {
                 // 同「洞察此列」：没接钩子（宿主没接二次分析出口）就不摆这一项
                 if let Some(hook) = delegate.on_analyze_result_set.clone() {
-                    menu = shade(menu, item.disabled, 
-                        PopupMenuItem::new(item.label)
-                            .on_click(move |_, _window, app| hook(app)),
+                    menu = shade(
+                        menu,
+                        item.disabled,
+                        PopupMenuItem::new(item.label).on_click(move |_, _window, app| hook(app)),
                     );
                 }
             }
@@ -1276,15 +1364,21 @@ pub(crate) fn context_menu(
                 // 开窗要 `&mut Window`（菜单点击只拿得到 `&mut App`）：入队，宿主在
                 // `render` 的排空里带着窗口处理——与分析那几项同一条路。
                 if let Some(queue) = delegate.action_queue.clone() {
-                    menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                        move |_, _window, app| queue.request(ResultRequest::EnterEngine, app),
-                    ));
+                    menu = shade(
+                        menu,
+                        item.disabled,
+                        PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
+                            queue.request(ResultRequest::EnterEngine, app)
+                        }),
+                    );
                 }
             }
             ContextAction::InsightColumn { column } => {
                 // 同「按值筛选」：没接钩子（宿主没接洞察端口）就不摆这一项
                 if let Some(hook) = delegate.on_insight_column.clone() {
-                    menu = shade(menu, item.disabled, 
+                    menu = shade(
+                        menu,
+                        item.disabled,
                         PopupMenuItem::new(item.label)
                             .on_click(move |_, _window, app| hook(&column, app)),
                     );
@@ -1295,7 +1389,9 @@ pub(crate) fn context_menu(
                 if let Some(hook) = delegate.on_column_stats.clone() {
                     let name = delegate.columns.get(column).cloned().unwrap_or_default();
                     let text = stats_lines(&delegate.column_stats_matrix(column)).join("\n");
-                    menu = shade(menu, item.disabled, 
+                    menu = shade(
+                        menu,
+                        item.disabled,
                         PopupMenuItem::new(item.label)
                             .on_click(move |_, _window, app| hook(name.clone(), text.clone(), app)),
                     );
@@ -1307,8 +1403,10 @@ pub(crate) fn context_menu(
                 // 【列布局落盘】改完交回「该存了」（口径同冻结）
                 let table = cx.entity().clone();
                 let queue = delegate.action_queue.clone();
-                menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                    move |_, _window, app| {
+                menu = shade(
+                    menu,
+                    item.disabled,
+                    PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                         table.update(app, |state, cx| {
                             state.delegate_mut().hide_column(column);
                             state.refresh(cx);
@@ -1316,14 +1414,16 @@ pub(crate) fn context_menu(
                         if let Some(queue) = &queue {
                             queue.request(ResultRequest::ColumnLayoutChanged, app);
                         }
-                    },
-                ));
+                    }),
+                );
             }
             ContextAction::ShowAllColumns => {
                 let table = cx.entity().clone();
                 let queue = delegate.action_queue.clone();
-                menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                    move |_, _window, app| {
+                menu = shade(
+                    menu,
+                    item.disabled,
+                    PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                         table.update(app, |state, cx| {
                             state.delegate_mut().show_all_columns();
                             state.refresh(cx);
@@ -1331,20 +1431,22 @@ pub(crate) fn context_menu(
                         if let Some(queue) = &queue {
                             queue.request(ResultRequest::ColumnLayoutChanged, app);
                         }
-                    },
-                ));
+                    }),
+                );
             }
             ContextAction::ClearSort => {
                 // 取消排序 = 回用户原句重跑（【K6】不在本地回原顺序：本地顺序本来就不是源库顺序）
                 let table = cx.entity().clone();
-                menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                    move |_, _window, app| {
+                menu = shade(
+                    menu,
+                    item.disabled,
+                    PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                         table.update(app, |state, cx| {
                             state.delegate().request_sort(None, cx);
                             cx.notify();
                         });
-                    },
-                ));
+                    }),
+                );
             }
             // 【第 61 批】右键「修改单元格」：把右键落点坐标折成**组件列**（+1 补行号槽）
             // 后交回宿主，走与双击同一条 `TableEvent::DoubleClickedCell` 链路。
@@ -1353,11 +1455,16 @@ pub(crate) fn context_menu(
             ContextAction::EditCell { row, column } => {
                 if let Some(hook) = delegate.on_row_action.clone() {
                     let col = column + 1;
-                    menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                        move |_, _window, app| {
-                            hook(crate::ports::ResultRequest::BeginEditCellAt { row, col }, app);
-                        },
-                    ));
+                    menu = shade(
+                        menu,
+                        item.disabled,
+                        PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
+                            hook(
+                                crate::ports::ResultRequest::BeginEditCellAt { row, col },
+                                app,
+                            );
+                        }),
+                    );
                 }
             }
             // 【N2】「置为 NULL」与「修改单元格」同一条队列：网格不持变更集真值，
@@ -1365,11 +1472,13 @@ pub(crate) fn context_menu(
             ContextAction::SetCellNull { row, column } => {
                 if let Some(hook) = delegate.on_row_action.clone() {
                     let col = column + 1;
-                    menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                        move |_, _window, app| {
+                    menu = shade(
+                        menu,
+                        item.disabled,
+                        PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                             hook(crate::ports::ResultRequest::SetCellNull { row, col }, app);
-                        },
-                    ));
+                        }),
+                    );
                 }
             }
             // 【第 67 批】「重置单元格」：网格不持变更集真值（那是 store 的权威），
@@ -1382,54 +1491,64 @@ pub(crate) fn context_menu(
                     // `column` 是数据列下标（`ContextTarget::column` 已折掉行号槽），
                     // 请求里的 `col` 是组件列 ⇒ 出菜单时 +1（与 `EditCell` 同法）
                     let col = column + 1;
-                    menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                        move |_, _window, app| {
+                    menu = shade(
+                        menu,
+                        item.disabled,
+                        PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                             hook(crate::ports::ResultRequest::ResetCell { row, col }, app);
-                        },
-                    ));
+                        }),
+                    );
                 }
             }
             // 【#28-B3】行级动作：网格不持本地行真值，打包成请求交回宿主分派；
             // 没接钩子（只读结果集）时菜单项已被 `context_menu_items` 收起，这里兜底忽略。
             ContextAction::InsertRowBelow(row) => {
                 if let Some(hook) = delegate.on_row_action.clone() {
-                    menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                        move |_, _window, app| {
+                    menu = shade(
+                        menu,
+                        item.disabled,
+                        PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                             hook(crate::ports::ResultRequest::InsertRowBelow(Some(row)), app);
-                        },
-                    ));
+                        }),
+                    );
                 }
             }
             ContextAction::DuplicateRow(row) => {
                 if let Some(hook) = delegate.on_row_action.clone() {
-                    menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                        move |_, _window, app| {
+                    menu = shade(
+                        menu,
+                        item.disabled,
+                        PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                             hook(crate::ports::ResultRequest::DuplicateRow(row), app);
-                        },
-                    ));
+                        }),
+                    );
                 }
             }
             ContextAction::DeleteRow(row) => {
                 if let Some(hook) = delegate.on_row_action.clone() {
-                    menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                        move |_, _window, app| {
+                    menu = shade(
+                        menu,
+                        item.disabled,
+                        PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                             hook(crate::ports::ResultRequest::DeleteRow(row), app);
-                        },
-                    ));
+                        }),
+                    );
                 }
             }
             // 【第 55 批】「从上一行 / 下一行复制」：逐格改写现有行，走同一条行级动作钩子
             // 交回宿主（底层行落变更集、本地行落快照）；没接钩子的只读网格不摆。
             ContextAction::CopyRowValuesFrom { row, above } => {
                 if let Some(hook) = delegate.on_row_action.clone() {
-                    menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                        move |_, _window, app| {
+                    menu = shade(
+                        menu,
+                        item.disabled,
+                        PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                             hook(
                                 crate::ports::ResultRequest::CopyRowValuesFrom { row, above },
                                 app,
                             );
-                        },
-                    ));
+                        }),
+                    );
                 }
             }
             // 列级筛选只属于列头菜单（右键的「按值筛选」是全局词）：右键收到即忽略
@@ -1439,11 +1558,13 @@ pub(crate) fn context_menu(
             // CHECK 型开关 `ToggleFind` 的语义分开，见 `ports.rs` 两变体的注释）。
             ContextAction::OpenFind => {
                 if let Some(queue) = delegate.action_queue.clone() {
-                    menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                        move |_, _window, app| {
+                    menu = shade(
+                        menu,
+                        item.disabled,
+                        PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                             queue.request(ResultRequest::OpenFind, app);
-                        },
-                    ));
+                        }),
+                    );
                 }
             }
             // 【DBeaver 对齐】筛选段尾部四项（`fillFiltersMenu:3926-3932`）：DBeaver 的
@@ -1453,92 +1574,113 @@ pub(crate) fn context_menu(
             // 交回面板（与列头菜单 `grid/header.rs` 发同一组请求）。
             ContextAction::SaveFilterSetting => {
                 if let Some(queue) = delegate.action_queue.clone() {
-                    menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                        move |_, _window, app| {
+                    menu = shade(
+                        menu,
+                        item.disabled,
+                        PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                             queue.request(ResultRequest::SaveFilterSetting, app);
-                        },
-                    ));
+                        }),
+                    );
                 }
             }
             ContextAction::ResetFilterSetting => {
                 if let Some(queue) = delegate.action_queue.clone() {
-                    menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                        move |_, _window, app| {
+                    menu = shade(
+                        menu,
+                        item.disabled,
+                        PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                             queue.request(ResultRequest::ResetFilterSetting, app);
-                        },
-                    ));
+                        }),
+                    );
                 }
             }
             ContextAction::ClearAllFilters => {
                 if let Some(queue) = delegate.action_queue.clone() {
-                    menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                        move |_, _window, app| {
+                    menu = shade(
+                        menu,
+                        item.disabled,
+                        PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                             queue.request(ResultRequest::ClearFilterAndOrdering, app);
-                        },
-                    ));
+                        }),
+                    );
                 }
             }
             ContextAction::OpenFilterSettings => {
                 if let Some(queue) = delegate.action_queue.clone() {
-                    menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                        move |_, _window, app| {
+                    menu = shade(
+                        menu,
+                        item.disabled,
+                        PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                             queue.request(ResultRequest::OpenFilterSettings, app);
-                        },
-                    ));
+                        }),
+                    );
                 }
             }
             // 「复制列名」只属于列浏览器清单（它要多选集合，网格右键没有这个概念）
             ContextAction::CopyColumnNames => {}
             // 列头的「复制列名」也只属于列头：右键的「复制此列」复制的是**取值**，不是名字
             ContextAction::CopyColumnName => {}
-            // 行号槽的「复制行号」走本函数开头的独立早退路径，这里只做穷尽占位
+            // 行号槽的「复制行号 / 冻结行」走本函数开头的独立早退路径，这里只做穷尽占位。
             ContextAction::CopyRowNumber(_) => {}
+            ContextAction::FreezeRowsThrough(_) | ContextAction::UnfreezeRows => {}
             // 【选中统计】三项开关是**面板状态**（状态行由面板画），网格只把意图交回宿主：
             // 宿主改面板状态 + 落盘偏好 → 状态行重画。没有行动队列（独立网格）就不摆。
             ContextAction::ToggleSelectionStat { kind, on } => {
                 if let Some(queue) = delegate.action_queue.clone() {
-                    menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                        move |_, _window, app| {
+                    menu = shade(
+                        menu,
+                        item.disabled,
+                        PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                             queue.request(ResultRequest::ToggleSelectionStat { kind, on }, app);
-                        },
-                    ));
+                        }),
+                    );
                 }
             }
             // 【布局段】记录模式 / 切换表示 / 显式切档：全是**面板状态**（呈现方式由面板
             // 决定、记录视图由面板转置），网格只交回请求；没有队列（独立网格）就不摆。
             ContextAction::ToggleRecordMode => {
                 if let Some(queue) = delegate.action_queue.clone() {
-                    menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                        move |_, _window, app| queue.request(ResultRequest::ToggleTranspose, app),
-                    ));
+                    menu = shade(
+                        menu,
+                        item.disabled,
+                        PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
+                            queue.request(ResultRequest::ToggleTranspose, app)
+                        }),
+                    );
                 }
             }
             ContextAction::CyclePresentation => {
                 if let Some(queue) = delegate.action_queue.clone() {
-                    menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                        move |_, _window, app| {
+                    menu = shade(
+                        menu,
+                        item.disabled,
+                        PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                             queue.request(ResultRequest::CyclePresentation, app)
-                        },
-                    ));
+                        }),
+                    );
                 }
             }
             ContextAction::SetPresentation(presentation) => {
                 if let Some(queue) = delegate.action_queue.clone() {
-                    menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                        move |_, _window, app| {
+                    menu = shade(
+                        menu,
+                        item.disabled,
+                        PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                             queue.request(ResultRequest::SetPresentation(presentation), app)
-                        },
-                    ));
+                        }),
+                    );
                 }
             }
             // 【布局段·筛选条】显隐同样是面板态：网格只交回请求，面板收掉展开态后重画
             ContextAction::ToggleFilterPanel { open } => {
                 if let Some(queue) = delegate.action_queue.clone() {
-                    menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
-                        move |_, _window, app| {
+                    menu = shade(
+                        menu,
+                        item.disabled,
+                        PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                             queue.request(ResultRequest::ToggleFilterPanel { open }, app)
-                        },
-                    ));
+                        }),
+                    );
                 }
             }
         }
@@ -1571,8 +1713,9 @@ pub(crate) fn append_panels_submenu(
     // `PopupMenu::build` 造子菜单实体（vendor `popup_menu.rs:372-378`）；父菜单不需要这里接
     // ——vendor 在 `PopupMenu::render:1574-1590` 给「只有菜单值、没有 Context」这条路径补
     // `parent_menu`，注释里点名的正是 table delegate 的 `context_menu`。
-    let submenu = PopupMenu::build(window, cx, move |menu, window, cx| builder(menu, window, cx));
-    menu.separator().item(
-        PopupMenuItem::submenu("面板", submenu).icon(gpui_kit::assets::IconName::PanelRight),
-    )
+    let submenu = PopupMenu::build(window, cx, move |menu, window, cx| {
+        builder(menu, window, cx)
+    });
+    menu.separator()
+        .item(PopupMenuItem::submenu("面板", submenu).icon(gpui_kit::assets::IconName::PanelRight))
 }

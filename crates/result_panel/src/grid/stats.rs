@@ -292,7 +292,10 @@ pub fn mode_of_with(values: &[String], null_flags: Option<&[bool]>) -> Option<St
     // 严格大于才替换：并列时保留首现更早的那个（确定性口径）
     let mut best: Option<(String, usize)> = None;
     for (value, count) in counts {
-        if best.as_ref().is_none_or(|(_, best_count)| count > *best_count) {
+        if best
+            .as_ref()
+            .is_none_or(|(_, best_count)| count > *best_count)
+        {
             best = Some((value, count));
         }
     }

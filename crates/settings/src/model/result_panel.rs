@@ -21,7 +21,6 @@ pub(crate) fn publish_fetch_all(value: bool) {
     FETCH_ALL.store(value, Ordering::Relaxed);
 }
 
-
 /// 带类型导出 / IronCalc 快照）在 B 批接通消费，渲染与文本导出不读本偏好。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResultPanel {
@@ -29,11 +28,9 @@ pub struct ResultPanel {
     /// `table`（强制表档；B 批接通后直灌常驻表，A 批未接通时按降级档处理）。
     #[serde(default = "default_result_fact_storage")]
     pub fact_storage: FactStoragePref,
-    /// 【DBeaver 对齐】列头第二行画什么（三档，出厂 `nothing`）：
-    /// `nothing` 不画 / `description` 画字段注释 / `data_type` 画完整类型名
-    /// （对齐 `ResultSetPreferences.RESULT_SET_COLUMN_HEADER_EXTRA` 的三档
-    /// `ColumnHeaderExtraContent`，判定在 `SpreadsheetPresentation.java:3422-3436`）。
-    /// 第二行文字截短、悬停看全；该档文字为空时不占位。
+    /// 列头附加信息档位：`nothing` / `description` / `data_type` / `type_and_comment`。
+    /// `type_and_comment` 为 RdataStation 扩展，类型与注释各占一行；空值显示灰色占位。
+    /// 文字截短、悬停看全。
     #[serde(default)]
     pub column_header_extra: workbench_shell::result_style::ColumnHeaderExtra,
     /// 【DBeaver 对齐】列头是否显示类型徽标（123/Aa/◷/✓/01 浅底符号）。
@@ -89,6 +86,13 @@ pub struct ResultPanel {
     /// `fillLayoutMenu:3589-3592` 的 `ToggleFilterPanelAction`）。
     #[serde(default = "default_true")]
     pub show_filter_panel: bool,
+    /// 是否允许结果集按需进入本地分析引擎（分析落表、洞察取样等显式动作）。
+    ///
+    /// 默认开启；关闭后顶部分析 / 洞察 / 对比入口禁用，且不得在结果同步或渲染阶段
+    /// 自动把结果写入分析库。该开关只控制用户显式触发的引擎能力，不影响普通查询、
+    /// 分页取数、筛选重查、导出和本地展示。
+    #[serde(default = "default_true")]
+    pub allow_engine_features: bool,
     /// 【R5 对齐 DBeaver `viewerSash.setWeights`】结果集右栏（页签侧栏）宽度，单位 px
     /// （基准字号 16px 下的像素；实际按界面字号同比例缩放）。
     ///
@@ -244,8 +248,8 @@ impl Default for ResultPanel {
     fn default() -> Self {
         Self {
             fact_storage: default_result_fact_storage(),
-            // 列头附加内容出厂 `nothing`（对齐 `DataEditorsPreferencesInitializer.java:80`）
-            column_header_extra: workbench_shell::result_style::ColumnHeaderExtra::Nothing,
+            // 列头默认同时展示类型与注释；旧配置中显式保存的 nothing/description/data_type 保持不变。
+            column_header_extra: workbench_shell::result_style::ColumnHeaderExtra::Both,
             show_type_badge: true,
             loop_selection: true,
             select_on_modifier_click: true,
@@ -261,6 +265,8 @@ impl Default for ResultPanel {
             selection_stat_cells: false,
             // 筛选条出厂显示（对齐 `DataEditorsPreferencesInitializer.java:67`）
             show_filter_panel: true,
+            // 引擎类入口默认允许；只有用户显式点击后才物化数据。
+            allow_engine_features: true,
             // 右栏宽度出厂值 = `result_panel::ui::RESULT_SIDEBAR_RIGHT_WIDTH`（20rem @16px）
             sidebar_width: default_result_sidebar_width(),
             // 结果区高度出厂值 = `result_panel::ui::RESULT_PANE_HEIGHT`（20rem @16px = 320px）

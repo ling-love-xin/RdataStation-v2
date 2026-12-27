@@ -24,11 +24,7 @@ pub fn install_sql_analysis_sink(sink: fn(bool, bool, bool)) {
 }
 
 fn notify_sql_analysis(prefs: SqlAnalysis) {
-    if let Some(sink) = SQL_ANALYSIS_SINK
-        .read()
-        .ok()
-        .and_then(|guard| *guard)
-    {
+    if let Some(sink) = SQL_ANALYSIS_SINK.read().ok().and_then(|guard| *guard) {
         sink(
             prefs.semantic_diagnostics,
             prefs.predicate_pushdown,

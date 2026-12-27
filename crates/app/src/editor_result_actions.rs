@@ -7,7 +7,7 @@
 //   - 面板自己就能做的（筛选 / 查找 / 呈现 / 右栏 / 统计 / 分组 / 重命名 / 列浏览 / 编辑态）→
 //     `panel.update(...)`；其中要 `&mut Window` 的（回填输入框、交焦点、开浮层）直接传本函数的 window，
 //     旧宿主是经 `self.window.update(...)` 转手，本宿主在 `render` 里本来就有 `&mut Window`，少一层。
-//   - 存储态（切结果集 / 并排 / 钉住 / 关闭 / 重排 / 改名）→ `store_mut()` 后重投影。
+//   - 存储态（切结果集 / 钉住 / 关闭 / 重排 / 改名）→ `store_mut()` 后重投影。
 //   - 网格态（列显隐 / 冻结 / 重置）→ 三张 `TableState` 的 delegate。
 //   - 落盘（段大小 / 选中统计 / 筛选面板 / 统计项 / 分组偏好 / 右栏页签 / 右栏宽 / 隐藏状态命令）→
 //     `settings::SettingsService`；无全局 `Settings` 时静默跳过（headless 用例不该写真用户目录）。
@@ -31,6 +31,13 @@ use crate::editor_result_view::EditorResultHost;
 /// 【S9c】「取全量再分析」需要的现场（源库档 + 还有未取行时才有）。
 ///
 /// 全部从**当前活动那份结果**上取，不另选：分析对象就是它（与既有分析入口同口径）。
+#[derive(Debug, Clone)]
+struct EngineMaterialization {
+    sql: String,
+    label: String,
+    staging: String,
+}
+
 #[derive(Debug, Clone)]
 struct FullOffer {
     /// 已抓到的行数（询问框文案「只用已抓 N 行」用）
@@ -84,54 +91,10 @@ impl EditorResultHost {
     ) -> Option<ResultRequest> {
         let document = self.document(cx);
         match request {
-            // ---------- 结果集：切 / 并排 / 钉住 / 关 / 重排 / 改名（存储态）----------
+            // ---------- 结果集：切 / 钉住 / 关 / 重排 / 改名（存储态）----------
             ResultRequest::SelectSet(index) => {
                 let changed = self.store_mut().store_mut().select(&document, index);
                 if changed {
-                    self.resync(cx);
-                }
-                None
-            }
-            ResultRequest::SelectCompare(index) => {
-                // 右栏标签点选：换对比对象（点当前对比项 = 取消对比），旧宿主同口径。
-                let changed = self.store_mut().store_mut().toggle_compare(&document, index);
-                if changed {
-                    self.resync(cx);
-                }
-                None
-            }
-            ResultRequest::ToggleCompareMode => {
-                // 旧宿主 `toggle_compare_mode`（grid.rs:453-490）三步都在这：
-                // ① 面板翻开关；② 开且还没有对比对象 → 自动选「除主选中外最近一份」；
-                // ③ 关 → 清对比选中（右栏下次开再重选）。
-                self.panel.update(cx, |p, cx| p.toggle_compare_mode(cx));
-                let compare_mode = self.panel.read(cx).compare_mode();
-                if compare_mode {
-                    let needs_default = {
-                        let store = self.store.borrow();
-                        store.store().compare_index(&document).is_none()
-                            && store.store().set_count(&document) >= 2
-                    };
-                    if needs_default {
-                        let fallback = {
-                            let store = self.store.borrow();
-                            let active = store.store().active_index(&document).unwrap_or(0);
-                            let count = store.store().set_count(&document);
-                            (0..count).rev().find(|index| *index != active)
-                        };
-                        if let Some(index) = fallback {
-                            self.store_mut().store_mut().select_compare(&document, index);
-                        }
-                    }
-                    self.resync(cx);
-                } else {
-                    let index = {
-                        let store = self.store.borrow();
-                        store.store().compare_index(&document)
-                    };
-                    if let Some(index) = index {
-                        self.store_mut().store_mut().toggle_compare(&document, index);
-                    }
                     self.resync(cx);
                 }
                 None
@@ -1000,7 +963,31 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::EnterEngine => {
-                self.open_enter_engine(window, cx);
+                if !self.engine_features_allowed(cx) {
+                    self.notify_engine_disabled_by_setting(cx);
+                } else {
+                    self.open_enter_engine(window, cx);
+                }
+                None
+            }
+            ResultRequest::RequestInsightResultSet => {
+                if !self.engine_features_allowed(cx) {
+                    self.notify_engine_disabled_by_setting(cx);
+                } else {
+                    self.open_result_insight(window, cx);
+                }
+                None
+            }
+            ResultRequest::CompareComingSoon => {
+                if !self.engine_features_allowed(cx) {
+                    self.notify_engine_disabled_by_setting(cx);
+                } else {
+                    self.panel.update(cx, |panel, cx| {
+                        panel.set_notice(Some(
+                            "结果集集合对比窗口将在后续版本开放；当前版本不会进入旧的双栏对比模式。".to_string(),
+                        ), cx);
+                    });
+                }
                 None
             }
 
@@ -1170,33 +1157,41 @@ impl EditorResultHost {
         });
     }
 
-    /// 【进入分析引擎】把当前结果送进工作台那个窗口（表名 + 注释 + 临时 / 持久两档）。
-    ///
-    /// 分工（用户口径 2026-12-23）：窗口与两档去处都在工作台（表源登记在项目库里、落地后
-    /// 要刷数据对象面板）；宿主只做**前置一步**——把这份结果灌成一张 `rds_tmp` 表，
-    /// 交给窗口去改名。数据不过第二次 Rust：直灌就是这一份行。
-    ///
-    /// 源库档还没取完时**拒绝**：落一张只含已取段的表会让人以为拿到了全量。
-    fn open_enter_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(port) = self.engine_table.clone() else {
-            self.panel.update(cx, |panel, cx| {
-                panel.set_notice(Some("未接入「进入分析引擎」入口".to_string()), cx)
-            });
-            return;
-        };
+    /// 设置开关是分析 / 洞察 / 对比的统一防御闸；按钮禁用只是第一层。
+    fn engine_features_allowed(&self, cx: &App) -> bool {
+        settings::SettingsService::get(cx)
+            .result_panel
+            .allow_engine_features
+    }
+
+    fn notify_engine_disabled_by_setting(&mut self, cx: &mut Context<Self>) {
+        self.panel.update(cx, |panel, cx| {
+            panel.set_notice(Some(
+                "结果集分析引擎能力已关闭；可在设置中开启「允许结果集进入分析引擎」。"
+                    .to_string(),
+            ), cx);
+        });
+    }
+
+    /// 把当前已完整取得的结果物化为系统临时表，供命名落表或洞察取样复用。
+    fn materialize_current_for_engine(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Result<EngineMaterialization, String> {
         let document = self.document(cx);
-        let prepared: Result<(result_panel::analysis::AnalysisRequest, String, Option<String>), String> = {
+        let prepared: Result<
+            (result_panel::analysis::AnalysisRequest, String, Option<String>),
+            String,
+        > = {
             let store = self.store.borrow();
             let Some(entry) = store.active(&document) else {
-                self.panel.update(cx, |panel, cx| {
-                    panel.set_notice(Some("没有可送进分析引擎的结果".to_string()), cx)
-                });
-                return;
+                return Err("没有可送进分析引擎的结果".to_string());
             };
             if !entry.has_grid() || entry.failed() {
                 Err("这份结果没有可取的行".to_string())
             } else if entry.has_more && entry.channel == ExecChannel::Source {
-                Err("这份结果还没取完：先「取全部」再进入分析引擎（否则落的只是一段）".to_string())
+                Err("这份结果还没取完：先「获取全部数据」再进入分析引擎（否则落的只是一段）"
+                    .to_string())
             } else {
                 let index = store.store().active_index(&document).unwrap_or(0);
                 result_panel::analysis::request_for(
@@ -1210,15 +1205,7 @@ impl EditorResultHost {
                 .map_err(|error| format!("读取结果集失败：{error}"))
             }
         };
-        let (request, sql, title) = match prepared {
-            Ok(prepared) => prepared,
-            Err(reason) => {
-                self.panel
-                    .update(cx, |panel, cx| panel.set_notice(Some(reason), cx));
-                return;
-            }
-        };
-        // 默认名：结果集标题；没有标题就按槽位序号（与导出建议名同一条回退）
+        let (request, sql, title) = prepared?;
         let label = {
             let index = self
                 .store
@@ -1229,25 +1216,67 @@ impl EditorResultHost {
             title.unwrap_or_else(|| format!("结果集{}", index + 1))
         };
         let staging = crate::editor_result_analysis::staging_table_name(&label);
-        if let Err(reason) = crate::editor_result_analysis::materialize_named(&request, &staging) {
+        crate::editor_result_analysis::materialize_named(&request, &staging).map_err(
+            |reason| format!("灌入本地表失败：{reason}"),
+        )?;
+        Ok(EngineMaterialization {
+            sql,
+            label,
+            staging,
+        })
+    }
+
+    /// 【进入分析引擎】把当前结果送进工作台命名表窗口（临时表 / 持久表、表名与注释）。
+    fn open_enter_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(port) = self.engine_table.clone() else {
             self.panel.update(cx, |panel, cx| {
-                panel.set_notice(Some(format!("灌入本地表失败：{reason}")), cx)
+                panel.set_notice(Some("未接入「进入分析引擎」入口".to_string()), cx)
             });
             return;
-        }
+        };
+        let materialized = match self.materialize_current_for_engine(cx) {
+            Ok(materialized) => materialized,
+            Err(reason) => {
+                self.panel
+                    .update(cx, |panel, cx| panel.set_notice(Some(reason), cx));
+                return;
+            }
+        };
         port(
             workbench::components::engine_table_dialog::EngineTableAsk {
-                label,
+                label: materialized.label.clone(),
                 kind: engine::persistence::analysis_table_sources::TableSourceKind::Result,
-                formula: sql,
+                formula: materialized.sql,
                 seed: workbench::components::engine_table_dialog::EngineTableSeed::Table {
-                    table: staging,
+                    table: materialized.staging,
                     consume: true,
                 },
             },
             window,
             cx,
         );
+    }
+
+    /// 【结果集洞察】完整结果先落系统临时表，再交给工作台洞察取样链。
+    ///
+    /// 这里不打开命名表对话框，也不把它登记成数据对象面板中的普通表源；临时表只作为
+    /// 洞察侧取样来源。源库仍有未取完分段时拒绝，避免把局部结果误当成完整洞察样本。
+    fn open_result_insight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(port) = self.insight_result_set.clone() else {
+            self.panel.update(cx, |panel, cx| {
+                panel.set_notice(Some("未接入结果集洞察入口".to_string()), cx)
+            });
+            return;
+        };
+        let materialized = match self.materialize_current_for_engine(cx) {
+            Ok(materialized) => materialized,
+            Err(reason) => {
+                self.panel
+                    .update(cx, |panel, cx| panel.set_notice(Some(reason), cx));
+                return;
+            }
+        };
+        port(materialized.staging, materialized.label, window, cx);
     }
 
     /// 【M7 刀 10】跑一条分析 SQL：物化当前结果 → 进程内 DuckDB 执行 → 后台回来落新集。

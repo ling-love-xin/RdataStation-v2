@@ -36,7 +36,7 @@ use result_panel::grid::{
 use result_panel::panel::{ExportCtx, GridPayload, ResultPanel, ResultSyncInput};
 use result_panel::ports::{ResultActionQueue, ResultRequest, RightTab, StatusCommand};
 use result_panel::sets::ResultSetTab;
-use result_panel::store::{CountState, ResultStore};
+use result_panel::store::{CountState, Pushdown, ResultStore};
 use result_panel::ui::{RESULT_MAX_HEIGHT, RESULT_MIN_HEIGHT, RESULT_PANE_HEIGHT};
 
 use crate::editor_result::entry_of;
@@ -168,6 +168,12 @@ pub fn sync_input(
         } else {
             vec![None; item.columns.len()]
         },
+        server_sort: item.pushdown.as_ref().and_then(|pushdown| match pushdown {
+            Pushdown::SortedDown { column, descending } => {
+                Some((column.clone(), *descending))
+            }
+            Pushdown::Filtered { .. } => None,
+        }),
         fact: None,
         local: None,
     });
@@ -262,8 +268,6 @@ pub struct EditorResultHost {
     pub(crate) store: Rc<RefCell<EditorResultStore>>,
     /// 主网格（`TableState` 只能由宿主建：面板拿不到 `Window` 来建表格状态）。
     pub(crate) main_grid: Entity<TableState<ResultGridDelegate>>,
-    /// 并排对比网格（面板按需挂第二个，宿主先建好）。
-    pub(crate) compare_grid: Entity<TableState<ResultGridDelegate>>,
     /// 分组网格（同上）。
     pub(crate) group_grid: Entity<TableState<ResultGridDelegate>>,
     /// 结果区高度（rem）：拖到哪记到哪，重开沿用（内存档 + 全局设置回写）。
@@ -304,6 +308,9 @@ pub struct EditorResultHost {
     /// 「进入分析引擎」口（结果集右键）：工作台开窗收表名 / 注释，两档去处（临时 / 持久）。
     /// `None` = 未装配 → 菜单项不出现，宿主如实报「未接进入口」。
     pub(crate) engine_table: Option<workbench::editor_seam::EngineTablePort>,
+    /// 结果集整表洞察口；`None` 时按钮给出未装配反馈。
+    pub(crate) insight_result_set:
+        Option<workbench::editor_seam::InsightResultSetPort>,
     /// 【取数在途】哪些文档正有一份取数（`FetchMore` / `FetchAll`）在跑——**取数的唯一在途真相**。
     ///
     /// 为什么是集合而不是一个 bool：宿主服务「当前活动文档」，但执行是异步的，
@@ -343,19 +350,12 @@ impl EditorResultHost {
     ) -> Self {
         let main_grid =
             new_table_state(ResultGridDelegate::empty("执行查询后在此显示结果"), window, cx);
-        let compare_grid = new_table_state(ResultGridDelegate::empty("并排对比"), window, cx);
         let group_grid = new_table_state(ResultGridDelegate::empty("分组视图"), window, cx);
 
         let queue = ResultActionQueue::new();
         let panel = cx.new(|cx| ResultPanel::new(window, cx, queue.clone()));
         panel.update(cx, |panel, cx| {
-            panel.set_grids(
-                main_grid.clone(),
-                Some(compare_grid.clone()),
-                Some(group_grid.clone()),
-                window,
-                cx,
-            );
+            panel.set_grids(main_grid.clone(), Some(group_grid.clone()), window, cx);
             Self::apply_settings(panel, window, cx);
         });
         queue.set_panel(panel.downgrade());
@@ -628,7 +628,6 @@ impl EditorResultHost {
             queue,
             store,
             main_grid,
-            compare_grid,
             group_grid,
             height,
             split_state,
@@ -642,6 +641,7 @@ impl EditorResultHost {
             export_dir: None,
             reveal_object: None,
             engine_table: None,
+            insight_result_set: None,
             fetching: Rc::new(RefCell::new(HashSet::new())),
             analysis_task: None,
             analysis_pause: None,
@@ -720,6 +720,15 @@ impl EditorResultHost {
         self
     }
 
+    /// 装结果集整表洞察口。
+    pub fn with_insight_result_set(
+        mut self,
+        insight_result_set: Option<workbench::editor_seam::InsightResultSetPort>,
+    ) -> Self {
+        self.insight_result_set = insight_result_set;
+        self
+    }
+
     /// 运行时可变的那批结果集偏好（M7 F-1）：列头附加 / 类型样式 / 侧栏宽 / 状态栏显隐 /
     /// 选区统计 / 筛选栏开关。
     ///
@@ -744,6 +753,7 @@ impl EditorResultHost {
             cells: settings.result_panel.selection_stat_cells,
         };
         let show_filter_panel = settings.result_panel.show_filter_panel;
+        let engine_features_enabled = settings.result_panel.allow_engine_features;
         // 【视觉自研】网格外观三项：斑马 / 竖线 / 密度（渲染处每帧读 delegate，改完重绘即生效）
         let grid_zebra = settings.result_panel.grid_zebra;
         let grid_rules = settings.result_panel.grid_rules;
@@ -755,6 +765,7 @@ impl EditorResultHost {
         panel.set_hidden_status_commands(hidden_commands, cx);
         panel.set_selection_stat_prefs(stat_prefs, cx);
         panel.set_show_filter_panel(show_filter_panel, cx);
+        panel.set_engine_features_enabled(engine_features_enabled, cx);
         panel.set_grid_appearance(grid_zebra, grid_rules, grid_density, cx);
     }
 
@@ -884,8 +895,6 @@ impl EditorResultHost {
         let has_result = self.store.borrow().store().active(&document).is_some();
         self.editor
             .update(cx, |view, view_cx| view.set_has_result(has_result, view_cx));
-        // 结果变化（替换 / 追加 / 选中切换）后，对比栏网格跟着同步（旧宿主同口径）。
-        self.sync_compare_grid(cx);
         // 【进入分析引擎】入口的开关跟着端口走：端口在本宿主构造后才接上（装配时序），
         // 所以每次重投影顺手推一位，网格右键菜单不多留一条点了只报错的项。
         let engine_ready = self.engine_table.is_some();
@@ -922,62 +931,6 @@ impl EditorResultHost {
             .set_key_columns(document, active, Some(keys));
     }
 
-    /// 把对比选中那份结果拷进对比栏网格（只读对照：不接编辑 / 取段 / 筛选 / 洞察）。
-    ///
-    /// 面板的 `sync` 只投影主栏；对比栏数据源在 `ResultStore`，只能由宿主拷，再经
-    /// `set_compare_projection` 把选中下标交回面板（右栏标签选中态）。
-    pub fn sync_compare_grid(&mut self, cx: &mut Context<Self>) {
-        let document = self.document(cx);
-        let payload = {
-            let store = self.store.borrow();
-            store.store().compare_entry(&document).map(|entry| {
-                (
-                    entry.has_grid(),
-                    entry.columns.clone(),
-                    entry.source().clone(),
-                    entry.nulls.clone(),
-                    entry.column_types.clone(),
-                    entry.column_annotations.clone(),
-                )
-            })
-        };
-        self.compare_grid.update(cx, |state, cx| {
-            match payload {
-                Some((true, columns, source, nulls, types, annotations)) => {
-                    // 【D1a-2c】对比栏与主网格同一读口：内存档整份灌，落表档只交表句柄 + 窗口
-                    match source {
-                        result_panel::store::RowSource::Memory(rows) => {
-                            state.delegate_mut().set_data(columns, rows)
-                        }
-                        spill => state.delegate_mut().set_source(spill, columns),
-                    }
-                    // 位图必须跟着数据走：typed 行里字面 "NULL" 是 `Text`，不给位图会被
-                    // 历史文本判据误当成 SQL NULL（对比栏是只读，只影响判空显示 / 详情）。
-                    state.delegate_mut().set_nulls(nulls);
-                    state.delegate_mut().set_column_types(types);
-                    state.delegate_mut().set_column_annotations(annotations);
-                    // 对比栏只读：编辑 / 取段 / 洞察的语义都归主栏。
-                    state.delegate_mut().set_editable(false);
-                    state.delegate_mut().set_has_more(false);
-                    state.delegate_mut().set_loading_more(false);
-                    state.delegate_mut().set_insight_available(false);
-                }
-                // 对比条目还没有网格数据（未执行 / 已失效）：空态提示，不假装有内容。
-                Some((false, _, _, _, _, _)) | None => {
-                    state.delegate_mut().clear("未选择对比结果")
-                }
-            }
-            state.refresh(cx);
-        });
-        let compare_active = {
-            let store = self.store.borrow();
-            store.store().compare_index(&document).unwrap_or(0)
-        };
-        self.panel.update(cx, |panel, _cx| {
-            panel.set_compare_projection(compare_active, None, None)
-        });
-    }
-
     /// 当前活动文档（面板与存储共用一份 `DocumentId`）。
     pub fn document(&self, cx: &App) -> DocumentId {
         self.editor.read(cx).document_id().clone()
@@ -988,7 +941,7 @@ impl EditorResultHost {
         &self.editor
     }
 
-    /// 结果存储可变视图：分派表里「切结果集 / 并排 / 钉住 / 关闭 / 重排 / 改名」直接改它。
+    /// 结果存储可变视图：分派表里「切结果集 / 钉住 / 关闭 / 重排 / 改名」直接改它。
     pub fn store_mut(&mut self) -> std::cell::RefMut<'_, EditorResultStore> {
         self.store.borrow_mut()
     }
@@ -1010,22 +963,21 @@ impl EditorResultHost {
         &self.queue
     }
 
-    /// 三张网格句柄（主 / 对比 / 分组）。
+    /// 两张网格句柄（主 / 分组）。
     pub fn grids(
         &self,
     ) -> (
         &Entity<TableState<ResultGridDelegate>>,
         &Entity<TableState<ResultGridDelegate>>,
-        &Entity<TableState<ResultGridDelegate>>,
     ) {
-        (&self.main_grid, &self.compare_grid, &self.group_grid)
+        (&self.main_grid, &self.group_grid)
     }
 
     /// 把队列里的面板请求取出来分派，返回**未落地**的请求。
     ///
     /// SQL 结果区需要落地的动作分三类：
     /// 1. 纯面板态（自动刷新配置 / 复制列名选项）——本切片当场做完，闭环；
-    /// 2. 要编辑器动作（切页签 / 并排 / 导出 / 取段 / 提交 / 洞察）——3-4b-2 接 `EditorView`
+    /// 2. 要编辑器动作（切页签 / 导出 / 取段 / 提交 / 洞察）——3-4b-2 接 `EditorView`
     ///    命令出口与洞察端口；
     /// 3. 要执行通道（刷新 / 下发源库重查）——3-5 接执行接线。
     ///

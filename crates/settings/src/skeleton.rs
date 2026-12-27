@@ -169,16 +169,15 @@ pub fn build(
         let item = match panel {
             Some(panel) => fields::panel_item_with_notify(panel, notify.clone()),
             None => {
-                let placeholder: crate::settings_page::PanelRender =
-                    Rc::new(|_window, cx| {
-                        div()
-                            .w_full()
-                            .p_4()
-                            .text_sm()
-                            .text_color(cx.theme().colors.muted_foreground)
-                            .child(tr("资源面板尚未装配（首次渲染后可用）"))
-                            .into_any_element()
-                    });
+                let placeholder: crate::settings_page::PanelRender = Rc::new(|_window, cx| {
+                    div()
+                        .w_full()
+                        .p_4()
+                        .text_sm()
+                        .text_color(cx.theme().colors.muted_foreground)
+                        .child(tr("资源面板尚未装配（首次渲染后可用）"))
+                        .into_any_element()
+                });
                 fields::panel_item(placeholder)
             }
         };
@@ -243,9 +242,9 @@ fn page_description(section: &str) -> Option<&'static str> {
         "startup" => Some("启动时显示的模块"),
         "auth" => Some("认证档案：新建、编辑与引用计数"),
         "network" => Some("网络链路：SSH 隧道 / 代理 / SSL / 代理链，按类型填不同字段"),
-        "env" => Some(
-            "连接环境（dev / staging 等分组）与其安全策略：写操作确认、schema 白 / 黑名单",
-        ),
+        "env" => {
+            Some("连接环境（dev / staging 等分组）与其安全策略：写操作确认、schema 白 / 黑名单")
+        }
         "vault" => Some("加密档三档（机器绑定 / 系统凭据 / 主密码）与切档重加密"),
         _ => None,
     }

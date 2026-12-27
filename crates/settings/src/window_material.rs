@@ -98,7 +98,9 @@ mod tests {
     fn value_domain_is_closed() {
         assert_eq!(DEFAULT_CODE, "off", "默认档必须是关闭");
         assert!(
-            BUILTIN_MATERIALS.iter().any(|(code, _)| *code == DEFAULT_CODE),
+            BUILTIN_MATERIALS
+                .iter()
+                .any(|(code, _)| *code == DEFAULT_CODE),
             "默认值必须在值域内（否则「恢复默认」落到档位之外）"
         );
         for (code, label) in BUILTIN_MATERIALS {
@@ -118,7 +120,10 @@ mod tests {
         assert!(!WindowMaterial::Off.is_enabled());
         for material in [WindowMaterial::Mica, WindowMaterial::MicaAlt] {
             let alpha = material.shell_alpha().expect("启用档必须给 alpha");
-            assert!(alpha > 0.0 && alpha < 1.0, "{material:?} 的 alpha 越界: {alpha}");
+            assert!(
+                alpha > 0.0 && alpha < 1.0,
+                "{material:?} 的 alpha 越界: {alpha}"
+            );
             assert!(material.is_enabled());
         }
     }

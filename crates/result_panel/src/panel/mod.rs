@@ -28,7 +28,9 @@ pub(crate) mod tabs;
 mod tests;
 
 // —— 对外 pub 面（editor 侧 use result_panel::panel::{ExportCtx, GridPayload, ResultPanel, ResultSyncInput}）——
-pub use data::{AnalysisItem, ExportCtx, GridPayload, ResultPanel, ResultSyncInput, SavedFilterSetting};
+pub use data::{
+    AnalysisItem, ExportCtx, GridPayload, ResultPanel, ResultSyncInput, SavedFilterSetting,
+};
 
 /// 【第 60 批】面板级键位上下文：挂在面板根元素上（`render` 根 div 的 `.key_context`）。
 ///

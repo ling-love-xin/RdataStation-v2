@@ -429,7 +429,9 @@ impl ResultPanel {
             .small()
             .icon(IconName::FileCode)
             .label(tr("生成 DDL"))
-            .tooltip(tr("按结果集列生成建表 DDL（对齐 DBeaver Metadata 面板的 Generate DDL）"))
+            .tooltip(tr(
+                "按结果集列生成建表 DDL（对齐 DBeaver Metadata 面板的 Generate DDL）",
+            ))
             .debug_selector(|| "editor-result-generate-ddl".to_string())
             .on_click(move |_, _window, app| {
                 ddl_queue.request(ResultRequest::GenerateResultSetDdl, app);
@@ -529,7 +531,9 @@ impl ResultPanel {
                     .id(gpui::ElementId::Name(
                         crate::panel::events::tab_close_selector(tab).into(),
                     ))
-                    .debug_selector(move || crate::panel::events::tab_close_selector(tab).to_string())
+                    .debug_selector(move || {
+                        crate::panel::events::tab_close_selector(tab).to_string()
+                    })
                     .flex_none()
                     .cursor_pointer()
                     .rounded_sm()
@@ -584,7 +588,10 @@ impl ResultPanel {
             // 页签没法点，只能横向滚轮——不显眼）
             .menu(true)
             .on_click(move |index, _window, app| {
-                tab_queue.request(ResultRequest::SetRightTab(tab_at_strip_index(&strip, *index)), app);
+                tab_queue.request(
+                    ResultRequest::SetRightTab(tab_at_strip_index(&strip, *index)),
+                    app,
+                );
             })
             // 【页签重排 2026-11-24】对齐 DBeaver `TabFolderReorder(panelFolder)`
             // （`ResultSetViewer.java:360`）：组件侧 `TabBar::on_reorder` 已支持
@@ -714,8 +721,7 @@ impl ResultPanel {
                             .hover(move |style| style.bg(hover_bg))
                             .child(Icon::new(IconName::Minimize).size_3().text_color(tint))
                             .on_click(move |_, _window, app| {
-                                minimize_queue
-                                    .request(ResultRequest::SetPanelsVisible(false), app);
+                                minimize_queue.request(ResultRequest::SetPanelsVisible(false), app);
                             })
                     }),
             )
@@ -777,9 +783,8 @@ impl ResultPanel {
             // 拖拽起始：把按下时的指针坐标写进窗口级元素状态，作为增量口径的基准
             // （`MouseMoveEvent` 没有 `previous_position`，只能自己记上一次位置）。
             let start = if vertical { position.y } else { position.x };
-            let last = window.use_keyed_state(state_key, cx, move |_, _| {
-                std::cell::Cell::new(start)
-            });
+            let last =
+                window.use_keyed_state(state_key, cx, move |_, _| std::cell::Cell::new(start));
             last.update(cx, |cell, _| cell.set(start));
             cx.new(|_| *drag)
         })
@@ -789,8 +794,7 @@ impl ResultPanel {
             } else {
                 event.event.position.x
             };
-            let last =
-                window.use_keyed_state(state_key, app, |_, _| std::cell::Cell::new(pos));
+            let last = window.use_keyed_state(state_key, app, |_, _| std::cell::Cell::new(pos));
             let prev = last.read(app).get();
             last.update(app, |cell, _| cell.set(pos));
             // `Pixels::as_f32`：本帧与上一帧沿分栏法线的位移（像素）
@@ -965,25 +969,25 @@ impl ResultPanel {
                 )
                 .into_any_element()
         });
-        let preview =
-            (executed.is_none() && !self.filter_text.trim().is_empty() && self.result_sql.is_some())
-                .then(|| {
-                let sql = self.result_sql.clone().unwrap_or_default();
-                let word = self.filter_text.trim();
-                let wrapped = engine::sql::rewrite_with_where(&sql, word)
-                    .map(|rewritten| rewritten.sql)
-                    .unwrap_or_else(|_| format!("select * from ({sql}) as rds_filtered where {word}"));
-                // 截断按**字节**上限、且不切进多字节字符（列名/中文标识符很常见）：
-                // 原来写的是 `&wrapped[..80]`，第 80 字节落在汉字中间就 panic（§26.5-3）。
-                let preview_text: SharedString =
-                    crate::grid::text::clip_bytes(&wrapped, 80).into();
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .text_color(theme.colors.muted_foreground)
-                    .child(preview_text)
-            });
+        let preview = (executed.is_none()
+            && !self.filter_text.trim().is_empty()
+            && self.result_sql.is_some())
+        .then(|| {
+            let sql = self.result_sql.clone().unwrap_or_default();
+            let word = self.filter_text.trim();
+            let wrapped = engine::sql::rewrite_with_where(&sql, word)
+                .map(|rewritten| rewritten.sql)
+                .unwrap_or_else(|_| format!("select * from ({sql}) as rds_filtered where {word}"));
+            // 截断按**字节**上限、且不切进多字节字符（列名/中文标识符很常见）：
+            // 原来写的是 `&wrapped[..80]`，第 80 字节落在汉字中间就 panic（§26.5-3）。
+            let preview_text: SharedString = crate::grid::text::clip_bytes(&wrapped, 80).into();
+            div()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .text_color(theme.colors.muted_foreground)
+                .child(preview_text)
+        });
         div()
             .h_flex()
             .items_center()
@@ -1051,7 +1055,9 @@ impl ResultPanel {
                             .icon(IconName::Play)
                             .disabled(!can_run)
                             .debug_selector(|| "editor-result-filter-expand-run".to_string())
-                            .tooltip(tr("用 select * from (原SQL) where 词 重查（替换当前结果集）"))
+                            .tooltip(tr(
+                                "用 select * from (原SQL) where 词 重查（替换当前结果集）",
+                            ))
                             .on_click(move |_, _window, app| {
                                 run_queue.request(ResultRequest::RunFilterAsQuery, app);
                             })

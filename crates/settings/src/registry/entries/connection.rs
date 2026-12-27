@@ -44,8 +44,7 @@ pub fn entries() -> Vec<SettingSpec> {
             default_json: "true",
             effect: SettingEffect::NextUse,
             entry: SettingEntry::Page,
-            consumer:
-                "connection_dialog/src/services/connection_service/runtime.rs::apply_lan_tls_default",
+            consumer: "connection_dialog/src/services/connection_service/runtime.rs::apply_lan_tls_default",
             composite: false,
             disabled: false,
         },

@@ -105,8 +105,10 @@ impl TableDelegate for ResultGridDelegate {
         } else {
             tr
         };
-        crate::grid::calls::RENDER_TR_NANOS
-            .fetch_add(started.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        crate::grid::calls::RENDER_TR_NANOS.fetch_add(
+            started.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         row
     }
 
@@ -157,8 +159,10 @@ impl TableDelegate for ResultGridDelegate {
         crate::grid::calls::RENDER_TD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let started = std::time::Instant::now();
         let cell = crate::grid::cell::render_td(self, row_ix, col_ix, window, cx);
-        crate::grid::calls::RENDER_TD_NANOS
-            .fetch_add(started.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        crate::grid::calls::RENDER_TD_NANOS.fetch_add(
+            started.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         cell
     }
 
@@ -227,12 +231,15 @@ impl TableDelegate for ResultGridDelegate {
         if from >= self.display_order.len() || to >= self.display_order.len() {
             return;
         }
+        let frozen_count = self.frozen.len();
         let moved = self.display_order.remove(from);
         self.display_order.insert(to, moved);
         // 【列序】拖拽改了显示序 → 折算缓存跟上（否则下一次 `refresh` 重建
         // `col_groups` 时会退回隐藏列序，把用户刚拖出来的顺序抹掉、且表头与
         // 单元格错位——这是本批修掉的既有隐患）
         self.rebuild_column_order();
+        // 固定列是左侧连续几何前缀；拖列后保留冻结数量，而不是保留可能已离散的列身份。
+        self.retain_frozen_prefix_count(frozen_count);
     }
 
     /// 【B15/K6】列头点击排序：组件库已在它那边循环 `Default → Descending → Ascending`，
@@ -259,6 +266,7 @@ impl TableDelegate for ResultGridDelegate {
             ColumnSort::Ascending => Some((column, false)),
             ColumnSort::Descending => Some((column, true)),
         };
+        self.arm_server_sort_request(next);
         self.request_sort(next, cx);
         cx.notify();
     }
@@ -373,16 +381,14 @@ impl TableDelegate for ResultGridDelegate {
             // 一次自适应就能吃掉半屏。上限档位与算术见 `ui::RESULT_COLUMN_MAX_WIDTH`。
             .max_width(ui::RESULT_COLUMN_MAX_WIDTH)
             .paddings(cell_paddings())
-            // 【排序图标 2026-11-27】**故意不设 `sort`**：组件 `render_sort_icon`
-            // （`vendor/gpui-component/src/table/state.rs:2087-2131`）画的是 12px 的 Lucide
-            // 「一实一虚双 chevron」，而真值是 16px 的「单支带杆箭头」（三态各一张 SVG）。
-            // 组件没有图标字段也没有对应 builder，delegate 也改不了那个独立 slot，
-            // 所以这里关掉组件槽（`sort: None` → `render_sort_icon` 早退返回 `None`），
-            // 由 `grid/header.rs` 自绘真值图标（`grid/sort_icon.rs` 内嵌 SVG）。
-            // 排序态本身仍在 delegate 自持（`sort_mark` / `apply_sort`），点击入口是自绘图标
-            // 与两条列头菜单；真值点列名只选整列（`on_col_head_click` 同样只 `set_selected_col`）。
-            // 【B15】冻结列用原生 `fixed_left`（横向滚动钉在左侧；行号槽一直是钉住的）
-            .when(self.is_frozen(index), |column| column.fixed_left())
+            // 不启用 kit 列定义自带的排序 slot：它的图标固定追加在 delegate 自定义表头之后，
+            // 会落到列菜单右侧，且点击循环与“源库 ORDER BY 重查”不一致。表头内使用 kit 默认
+            // 图标并把点击转成 ResultRequest；排序展示态由 `sort_mark` 统一读取。
+            // 冻结列使用原生 `fixed_left`；只有可见连续前缀中的列才设置，避免 kit
+            // 把离散固定列误当成 `0..fixed_cols_count` 前缀而产生几何重叠。
+            .when(self.is_visible_frozen(col_ix - 1), |column| {
+                column.fixed_left()
+            })
     }
     fn render_empty(
         &mut self,

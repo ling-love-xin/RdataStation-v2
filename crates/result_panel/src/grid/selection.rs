@@ -193,7 +193,7 @@ pub fn selection_counts(range: Option<&CellRange>) -> (usize, usize, usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{selection_counts, CellRange};
+    use super::{CellRange, selection_counts};
 
     #[test]
     fn a_range_normalizes_rows_and_columns_from_either_corner() {
@@ -268,7 +268,7 @@ mod tests {
     /// 两侧固定列不随滚动移动、越界收拢到边界。
     #[test]
     fn the_table_hit_test_maps_a_drag_point_to_its_cell() {
-        use gpui_kit::component::table::{cell_at_point, CellHitGeometry};
+        use gpui_kit::component::table::{CellHitGeometry, cell_at_point};
 
         // 列 0 = 行号槽（左固定 40）、列 1/2 = 数据列（各 80）、列 3 = 右固定列 60
         let geometry = CellHitGeometry {

@@ -1,6 +1,6 @@
 //! 结果集集合（`ResultStore`）与逐文档结果槽——自 store.rs 拆分（2026-10-29）
 //!
-//! 本模块承载结果集列表的集合语义（入槽 / 淘汰 / 追加 / 选中 / 对比）；每份结果集
+//! 本模块承载结果集列表的集合语义（入槽 / 淘汰 / 追加 / 选中 / 排序）；每份结果集
 //! 内聚为 [`SetSlot`] 槽位（2026-11-05 自七个平行数组收敛：条目 + 变更集 / 编辑历史 /
 //! 本地叠加层 / 行级历史 / 事实档 / 钉住标记一次落位、一次作废，错位由编译器排除）。
 //! 条目与列类型见 `entry`，事实档载体见 `fact`。
@@ -127,7 +127,7 @@ impl SetSlot {
     }
 }
 
-/// 一份文档的结果集（槽位列表 + 选中项 + 对比项）
+/// 一份文档的结果集（槽位列表 + 当前选中项）
 #[derive(Debug)]
 struct DocumentResults {
     document: DocumentId,
@@ -135,12 +135,6 @@ struct DocumentResults {
     slots: Vec<SetSlot>,
     /// 当前选中的结果集下标（始终指向 `slots` 中的有效位置；`slots` 非空时必有）
     active: usize,
-    /// 【并排对比】对比选中的结果集下标（`None` = 未开对比；`Some` ≠ `active` 恒成立）
-    ///
-    /// 对比模式把 `active` 与 `compare` 两份结果并排渲染。切换 `active` 时若切到
-    /// `compare` 本身（自己对比自己没有意义），对比项自动清空；`compare` 指向的那份
-    /// 被淘汰时也自动清空（它不在了，对比无从谈起）。
-    compare: Option<usize>,
 }
 
 /// 结果集集合（按文档）
@@ -185,7 +179,6 @@ impl ResultStore {
                     document,
                     slots: Vec::new(),
                     active: 0,
-                    compare: None,
                 });
                 self.documents.last_mut().expect("刚插入")
             }
@@ -196,7 +189,8 @@ impl ResultStore {
             ResultPlacement::Replace => match slot.slots.get_mut(slot.active) {
                 Some(current) => current.reset_with(entry, FactState::from_fact(fact)),
                 None => {
-                    slot.slots.push(SetSlot::new(entry, FactState::from_fact(fact)));
+                    slot.slots
+                        .push(SetSlot::new(entry, FactState::from_fact(fact)));
                     slot.active = 0;
                 }
             },
@@ -204,7 +198,8 @@ impl ResultStore {
             // 最新结果」；原实现「选中项不动」导致执行后看不到新结果——观感像『一个 tab
             // 容纳了好多结果』。原型 §4.4「别动用户在看的」就此让位给「每次执行看新结果」）
             ResultPlacement::NewSet => {
-                slot.slots.push(SetSlot::new(entry, FactState::from_fact(fact)));
+                slot.slots
+                    .push(SetSlot::new(entry, FactState::from_fact(fact)));
                 slot.active = slot.slots.len() - 1;
             }
             // 【B5b】接在选中那份后面（取下一段）：列形状不一致时落成一份新结果
@@ -244,7 +239,8 @@ impl ResultStore {
                 } else if let Some(current) = slot.slots.get_mut(slot.active) {
                     current.reset_with(entry, FactState::from_fact(fact));
                 } else {
-                    slot.slots.push(SetSlot::new(entry, FactState::from_fact(fact)));
+                    slot.slots
+                        .push(SetSlot::new(entry, FactState::from_fact(fact)));
                     slot.active = 0;
                 }
             }
@@ -256,7 +252,9 @@ impl ResultStore {
 
     /// 按文档找结果槽（私有；所有访问器的公共前置）
     fn slot(&self, document: &DocumentId) -> Option<&DocumentResults> {
-        self.documents.iter().find(|slot| &slot.document == document)
+        self.documents
+            .iter()
+            .find(|slot| &slot.document == document)
     }
 
     /// 按文档找结果槽（可变）
@@ -439,55 +437,7 @@ impl ResultStore {
             return false;
         }
         slot.active = index;
-        // 【并排对比】切到对比项本身 = 自己对比自己，对比失效
-        if slot.compare == Some(index) {
-            slot.compare = None;
-        }
         true
-    }
-
-    /// 【并排对比】当前对比选中的下标（`None` = 未开对比；与 `active` 恒不同）
-    pub fn compare_index(&self, document: &DocumentId) -> Option<usize> {
-        self.slot(document).and_then(|slot| slot.compare)
-    }
-
-    /// 【并排对比】对比选中的那份结果（并排渲染读它；未开对比 = `None`）
-    pub fn compare_entry(&self, document: &DocumentId) -> Option<&ResultEntry> {
-        self.slot(document)
-            .and_then(|slot| slot.compare.and_then(|index| slot.slots.get(index)))
-            .map(|s| &s.entry)
-    }
-
-    /// 【并排对比】把第 `index` 份结果设为对比项（标签条「设为对比」；返回是否真的改了）
-    ///
-    /// 约束：不能是 `active` 本身（自己对比自己没有意义）、下标必须有效。
-    /// 同一份结果集作为对比项**没有先决条件**——失败 / 写语句的结果也可并排对照
-    /// （错误信息并排看也是对比的一部分），不摆网格与否由渲染层各自决定。
-    pub fn select_compare(&mut self, document: &DocumentId, index: usize) -> bool {
-        let Some(slot) = self.slot_mut(document) else {
-            return false;
-        };
-        if index >= slot.slots.len() || index == slot.active {
-            return false;
-        }
-        slot.compare = Some(index);
-        true
-    }
-
-    /// 【并排对比】点同一份 = 取消对比（标签条再次点击；返回是否真的清掉了）
-    pub fn toggle_compare(&mut self, document: &DocumentId, index: usize) -> bool {
-        let Some(slot) = self.slot_mut(document) else {
-            return false;
-        };
-        if slot.compare == Some(index) {
-            slot.compare = None;
-            return true;
-        }
-        if index < slot.slots.len() && index != slot.active {
-            slot.compare = Some(index);
-            return true;
-        }
-        false
     }
 
     /// 【C1】重命名结果集标签（会话级，不落盘）。
@@ -567,8 +517,7 @@ impl ResultStore {
     ///   有效槽位、面板四行骨架按“有结果”装配）都不成立；DBeaver 关掉最后一个结果页
     ///   会留下空白页，我们选择“留一份、由新查询覆盖”，这是与它的一处有意偏离）。
     ///
-    /// 索引修正：关掉的正是 `active` 时顺位落到同一位置（末尾删则退到新的最后一项）；
-    /// `compare` 指向被删项时对比随之取消。
+    /// 索引修正：关掉的正是 `active` 时顺位落到同一位置（末尾删则退到新的最后一项）。
     ///
     /// 钉住态不阻止关闭：钉住表示「用户显式保留」，但用户主动点了关闭就是明确不要这份了。
     pub fn remove_set(&mut self, document: &DocumentId, index: usize) -> bool {
@@ -584,11 +533,6 @@ impl ResultStore {
         } else if index == slot.active {
             slot.active = slot.active.min(slot.slots.len() - 1);
         }
-        match slot.compare {
-            Some(compare) if compare == index => slot.compare = None,
-            Some(compare) if compare > index => slot.compare = Some(compare - 1),
-            other => slot.compare = other,
-        }
         true
     }
 
@@ -600,8 +544,7 @@ impl ResultStore {
     ///
     /// 返回是否真的移动了：文档不存在 / 越界 / 拖回原位一律 `false`（不制造无意义的重排）。
     ///
-    /// `active` 与 `compare` 都按「同一个换位置换」重映射，所以两者原本不同的话
-    /// （不变式 `compare ≠ active`）移动后仍然不同。
+    /// `active` 按「同一个换位置换」重映射。
     pub fn move_set(&mut self, document: &DocumentId, from: usize, to: usize) -> bool {
         let Some(slot) = self.slot_mut(document) else {
             return false;
@@ -613,7 +556,6 @@ impl ResultStore {
         let moved = slot.slots.remove(from);
         slot.slots.insert(to, moved);
         slot.active = reorder_index(slot.active, from, to);
-        slot.compare = slot.compare.map(|compare| reorder_index(compare, from, to));
         true
     }
 
@@ -766,8 +708,7 @@ impl ResultStore {
 /// 其余各项的位移（`Vec::remove` + `Vec::insert` 的真实语义）。
 ///
 /// 三个分支：自己搬到新位置；落在 (from, to] 区间内向前挤一位；落在 [to, from)
-/// 区间内向后挪一位；区间外不动。用同一个函数重算 `active` 与 `compare`，
-/// 保证两者的相对顺序与槽位保持一致。
+/// 区间内向后挪一位；区间外不动。`active` 用该函数跟随槽位重映射。
 fn reorder_index(index: usize, from: usize, to: usize) -> usize {
     if index == from {
         to
@@ -983,7 +924,8 @@ mod tests {
 
         let mut second = entry("doc-1", "select n from t", 0);
         second.columns = vec!["n".to_string()];
-        second.source = RowSource::memory(vec![vec!["3".to_string()], vec!["4".to_string()]].into());
+        second.source =
+            RowSource::memory(vec![vec!["3".to_string()], vec!["4".to_string()]].into());
         second.elapsed_ms = 3;
         second.has_more = false;
         store.push(second, ResultPlacement::Append, None);
@@ -1161,81 +1103,6 @@ mod tests {
         );
     }
 
-    // ===== 【并排对比】对比选中 =====
-
-    /// 对比项与选中项恒不同：设成 active 本身被拒、取消后能再设
-    #[test]
-    fn compare_cannot_be_the_active_set_itself() {
-        let mut store = ResultStore::new();
-        let document = DocumentId::new("doc-1");
-        store.push(
-            entry("doc-1", "select 1", 1),
-            ResultPlacement::Replace,
-            None,
-        );
-        store.push(entry("doc-1", "select 2", 2), ResultPlacement::NewSet, None);
-        // 2026-10-27：NewSet 追加后 active = 最新（index 1）
-        assert_eq!(store.active_index(&document), Some(1));
-
-        assert!(
-            !store.select_compare(&document, 1),
-            "active（1）不能当自己的对比项"
-        );
-        assert_eq!(store.compare_index(&document), None);
-
-        assert!(store.select_compare(&document, 0), "另一份可以做对比项");
-        assert_eq!(store.compare_index(&document), Some(0));
-        assert!(store.compare_entry(&document).is_some());
-    }
-
-    /// 切换选中到对比项本身 → 对比自动清空（自己对比自己没有意义）
-    #[test]
-    fn selecting_the_compare_set_clears_compare() {
-        let mut store = ResultStore::new();
-        let document = DocumentId::new("doc-1");
-        store.push(
-            entry("doc-1", "select 1", 1),
-            ResultPlacement::Replace,
-            None,
-        );
-        store.push(entry("doc-1", "select 2", 2), ResultPlacement::NewSet, None);
-        // active = 1（select 2）；选第 0 份做对比
-        assert!(store.select_compare(&document, 0));
-
-        assert!(store.select(&document, 0), "切到对比项本身");
-        assert_eq!(store.compare_index(&document), None, "自己对比自己失效");
-
-        assert!(store.select(&document, 1), "切回主选中");
-        assert!(store.select_compare(&document, 0), "还能再设回来");
-    }
-
-    /// 再点同一份 = 取消对比（toggle 语义）；点别的份 = 换对比项
-    #[test]
-    fn toggle_compare_switches_or_clears() {
-        let mut store = ResultStore::new();
-        let document = DocumentId::new("doc-1");
-        store.push(
-            entry("doc-1", "select 1", 1),
-            ResultPlacement::Replace,
-            None,
-        );
-        store.push(entry("doc-1", "select 2", 2), ResultPlacement::NewSet, None);
-        store.push(entry("doc-1", "select 3", 3), ResultPlacement::NewSet, None);
-        // active = 2（select 3，最新）；选非 active 的份做对比
-        assert_eq!(store.active_index(&document), Some(2));
-
-        assert!(
-            store.toggle_compare(&document, 1),
-            "第一次点 = 设上（非 active）"
-        );
-        assert_eq!(store.compare_index(&document), Some(1));
-        assert!(store.toggle_compare(&document, 1), "再点同一份 = 取消");
-        assert_eq!(store.compare_index(&document), None);
-        assert!(store.toggle_compare(&document, 0), "点别的份 = 换成它");
-        assert_eq!(store.compare_index(&document), Some(0));
-        assert!(!store.toggle_compare(&document, 99), "越界不改");
-    }
-
     // ===== 【DBeaver 对齐】标签上的关闭按钮：移除单个结果集 =====
 
     /// 关掉选中项之前的一份：选中下标跟着前移，看的是原来那份（不会跳到别的结果）
@@ -1287,32 +1154,6 @@ mod tests {
         assert_eq!(active_sql(&store, "doc-1"), Some("select 1".to_string()));
     }
 
-    /// 对比项：关掉的正是它 → 取消对比；关在它之前 → 对比下标跟着前移
-    #[test]
-    fn closing_a_set_clears_or_rewinds_compare() {
-        let mut store = ResultStore::new();
-        let document = DocumentId::new("doc-1");
-        store.push(
-            entry("doc-1", "select 1", 1),
-            ResultPlacement::Replace,
-            None,
-        );
-        store.push(entry("doc-1", "select 2", 2), ResultPlacement::NewSet, None);
-        store.push(entry("doc-1", "select 3", 3), ResultPlacement::NewSet, None);
-        // active = 2；对比第 0 份
-        assert!(store.select_compare(&document, 0));
-
-        assert!(store.remove_set(&document, 1), "关掉对比项之后的一份");
-        assert_eq!(
-            store.compare_index(&document),
-            Some(0),
-            "对比项在删除点之前，不受影响"
-        );
-
-        assert!(store.remove_set(&document, 0), "关掉对比项本身");
-        assert_eq!(store.compare_index(&document), None, "对比对象不在了就清掉");
-    }
-
     /// 只剩最后一份 / 下标越界都不删：面板不允许出现“没有任何结果集”的状态
     #[test]
     fn closing_never_empties_the_slot_list() {
@@ -1329,7 +1170,10 @@ mod tests {
         store.push(entry("doc-1", "select 2", 2), ResultPlacement::NewSet, None);
         assert!(!store.remove_set(&document, 99), "越界不改");
         assert_eq!(store.set_count(&document), 2);
-        assert!(!store.remove_set(&DocumentId::new("doc-missing"), 0), "文档不存在");
+        assert!(
+            !store.remove_set(&DocumentId::new("doc-missing"), 0),
+            "文档不存在"
+        );
     }
 
     // ===== 【DBeaver 对齐】标签拖拽重排 =====
@@ -1384,22 +1228,6 @@ mod tests {
             "原本在第 2 位的 select 3 前移一位"
         );
         assert_eq!(active_sql(&store, "doc-1"), Some("select 3".to_string()));
-    }
-
-    /// 对比项与选中项都按同一个换位置换重映射，且仍不相等（不变式不破）
-    #[test]
-    fn reordering_remaps_the_compare_index() {
-        let (mut store, document) = three_sets();
-        // active = 2（select 3），对比第 0 份（select 1）
-        assert!(store.select_compare(&document, 0));
-        assert!(store.move_set(&document, 0, 1), "对比项从前排挪到中间");
-        assert_eq!(sqls(&store, "doc-1"), ["select 2", "select 1", "select 3"]);
-        assert_eq!(store.compare_index(&document), Some(1), "对比项跟着走");
-        assert_eq!(
-            store.active_index(&document),
-            Some(2),
-            "另一侧不受影响（在 from 之后）"
-        );
     }
 
     /// 拖回原位 / 越界 / 文档不存在都不改（不制造无意义的“重排成功”）

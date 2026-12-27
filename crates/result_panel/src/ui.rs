@@ -129,6 +129,12 @@ pub const RESULT_SEGMENT_ROWS_MIN: usize = 1;
 /// **结果集重命名输入框**用（`panel/render.rs` 的重命名条）。
 pub const RESULT_FILTER_WIDTH: f32 = 11.25;
 
+/// 筛选条来源 SQL 入口的固定宽度（16rem = 256px）。
+///
+/// 用户明确要求该格不随 SQL 文本长短改变宽度，避免挤压后面的 WHERE 输入框；
+/// 超长文本在按钮内部硬裁切，完整 SQL 仍可点击查看。
+pub const RESULT_SQL_SOURCE_WIDTH: f32 = 16.0;
+
 /// 结果网格列宽（128px；`Column::width` 只收 `Pixels`，故这里不做 rem 换算）
 pub const RESULT_COLUMN_WIDTH: Pixels = px(128.);
 
@@ -299,22 +305,11 @@ pub const RESULT_FIT_HEADER_GAP: Pixels = px(3.);
 /// 改图标尺寸时两处一起改。
 pub const RESULT_FIT_HEADER_ICON: Pixels = px(12.);
 
-/// 列宽自适应：表头格右侧**恒定占位**合计（61px）
+/// 列宽自适应：表头格右侧**恒定占位**合计（57px）。
 ///
-/// 逐项（左→右，均取自渲染实物，2026-11-27 复核；表体行高改 20 后右偏移 4 → 8，见
-/// [`RESULT_TABLE_SIZE`]）：
-/// 12 = 我们自己的左右内距（`RESULT_CELL_PADDING_X` 单侧 6 ×2；此前漏算，导致双击自适应
-///      算出的列宽比实际需要窄 12px，长列名照样被省略号吃掉）；
-/// 16 = 自绘排序图标槽（[`RESULT_HEADER_SORT_SLOT`]，真值 `SORT_WIDTH`）；
-/// 3  = 列名↔排序图标（[`RESULT_HEADER_ICON_SPACING`]）；
-/// 3  = 排序图标↔三角槽（同上）；
-/// 19 = 三角槽（[`RESULT_HEADER_TRIANGLE_SLOT`]，真值 16 图标 + 3 间距）；
-/// 8  = 组件 `render_th` 的 `.pr(offset_pr)`（`table/state.rs:2171-2176`：
-///      `offset_pr = table_cell_padding().right - paddings.right`；表体档已是
-///      `Size::Size` → `table_cell_padding().right = 8`）。
-///
-/// 有列筛选（漏斗图标）时再 + 一个 gap，见 `grid::fit::header_width`。
-pub const RESULT_FIT_HEADER_CHROME: Pixels = px(61.);
+/// 逐项：左右内距 12、kit 默认排序图标 12、两个间距 3+3、列菜单槽 19、
+/// 组件表头右偏移 8。有列筛选漏斗时再 + 一个 gap。
+pub const RESULT_FIT_HEADER_CHROME: Pixels = px(57.);
 
 /// 列宽自适应：不挂排序图标 / 三角菜单的表头格，只剩「两侧内距 + 组件右偏移」（20px = 12 + 8）
 ///
@@ -322,7 +317,6 @@ pub const RESULT_FIT_HEADER_CHROME: Pixels = px(61.);
 /// 只有外层 `px(RESULT_CELL_PADDING_X)` 与组件 `.pr(offset_pr)`（8px，见
 /// [`RESULT_FIT_HEADER_CHROME`]）。
 pub const RESULT_FIT_HEADER_SIDES: Pixels = px(20.);
-
 
 /// 列宽自适应：类型 badge 的 `px_1` 左右合计
 pub const RESULT_FIT_BADGE_PADDING: Pixels = px(8.);
@@ -357,10 +351,10 @@ pub const JSON_TREE_ARROW_WIDTH: f32 = 0.8;
 /// 上下无内距，见 `grid/header.rs`）= 28，列名（`text_xs`）垂直居中。
 pub const RESULT_HEADER_ROW_HEIGHT: Pixels = px(28.);
 
-/// 表头带抬到「两行」时的高度（50px）
+/// 表头带含一行附加信息时的高度（50px）。
 ///
-/// **只有「注释开关 / 类型名第二行」这一档才用**（`ResultGridDelegate::header_row_height`）；
-/// 单行走 [`RESULT_HEADER_ROW_HEIGHT`]。
+/// 注释或类型名单独展示时使用；无附加行走 [`RESULT_HEADER_ROW_HEIGHT`]，
+/// 类型和注释同时展示走 [`RESULT_HEADER_TYPE_COMMENT_ROWS_HEIGHT`]。
 ///
 /// 为什么是 50：真值在两行（列组/附加行）时是 `height + topMargin + fontHeight`
 /// （`GridColumn.getHeaderHeight:208`）= 28 + 6 + 16 = **50**。组件按
@@ -370,6 +364,9 @@ pub const RESULT_HEADER_ROW_HEIGHT: Pixels = px(28.);
 /// 历史：原值 40（两行各 18px）是按「组件 26 档减 padding 4」推的；表体与表头都改成真值
 /// 公式后不再成立。
 pub const RESULT_HEADER_COMMENT_ROW_HEIGHT: Pixels = px(50.);
+
+/// 表头同时展示“类型 + 注释”两行附加信息时的高度（72px = 28 + 22×2）。
+pub const RESULT_HEADER_TYPE_COMMENT_ROWS_HEIGHT: Pixels = px(72.);
 
 /// 表头**类型小标签**的字号倍率（0.6875rem = 11px）
 ///
@@ -391,15 +388,8 @@ pub const RESULT_HEADER_TYPE_FONT_SIZE: f32 = 0.6875;
 /// `grid/tests.rs` 的 `header_column_menu_is_always_visible_beside_the_name` 用真实布局宽兜底。
 pub const RESULT_HEADER_TRIANGLE_SLOT: Pixels = px(19.);
 
-/// 列头排序三态图标的槽宽（16px = 真值 `SORT_WIDTH`）
-///
-/// 真值 `GridColumnRenderer.getSortControlBounds()`（`:61-63`）返回 `IMAGE_DESC.getBounds()`，
-/// 三张图标都是 16×16（`icons/misc/sort_{unknown,increase,decrease}.svg` 的 `viewBox`）；
-/// `paintSort`（`:175-183`）把它画在三角槽左侧、两者之间留 `IMAGE_SPACING = 3`。
-///
-/// 本仓在 `grid/header.rs` 自绘（`grid/sort_icon.rs` 内嵌真值 SVG），
-/// `grid/fit.rs` 的自适应宽读同一个常量——两处不同源会让双击自适应出来的列宽差几个像素。
-pub const RESULT_HEADER_SORT_SLOT: Pixels = px(16.);
+/// 列头排序图标的计量宽度（gpui-kit `Icon::size_3()` = 12px）。
+pub const RESULT_HEADER_SORT_SLOT: Pixels = px(12.);
 
 /// 列头内各元素之间的间距（3px = 真值 `GridColumnRenderer.IMAGE_SPACING`）
 ///

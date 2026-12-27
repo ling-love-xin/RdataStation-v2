@@ -6,8 +6,7 @@ use std::collections::BTreeMap;
 ///
 /// 默认值口径见 `toolbar_layout` 的注释——空串 = 出厂布局，因此「默认」不靠某个
 /// `default_*` 函数，而是靠草稿箱面板解不出布局时回 `factory_layout()`。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[derive(Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Scratchpad {
     /// 工具栏按钮配置：键 = 按钮稳定标识（`search`/`new_file`/`new_folder`/
     /// `reference`/`import`/`sort`/`refresh`）；值 = 显示/隐藏 + 左/右位置。
@@ -23,7 +22,6 @@ pub struct Scratchpad {
     #[serde(default)]
     pub toolbar_layout: String,
 }
-
 
 /// 单个工具栏按钮的配置（旧 ⋯ 菜单的值形态；**只读**，仅用于一次性迁移到 `toolbar_layout`）。
 #[derive(Debug, Clone, Serialize, Deserialize)]

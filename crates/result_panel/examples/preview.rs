@@ -13,24 +13,26 @@
 //! ```
 //!
 //! 宿主职责的占位：真实宿主会把 [`ResultActionQueue`] 里的动作分派给执行引擎（重查 /
-//! 取段 / 导出 / 打开设置…）。预览里没有引擎，只 drain 后打到 stderr —— 这样能确认
-//! 「按钮点得动、请求真的入队」，但数据不会变。
+//! 取段 / 导出 / 打开设置…）。预览没有执行引擎，这类请求只打到 stderr；纯面板视图状态
+//! （右栏页签、侧栏开合、布局方向、最大化/还原）则在本文件直接落地，保证肉眼验收链路可用。
 
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Root;
-use gpui_kit::component::TitleBar;
 use gpui_kit::component::table::TableState;
 // 与 lib 内同范式：glob 引入 `div` / 尺寸助手 / `AnyView` 等（非测试模块，不会与
 // `#[gpui_kit::test]` 的宏冲突）
 use gpui_kit::*;
-use rds_result_panel::grid::{
-    ResultGridDelegate, ResultStatus, ResultToolbar, SelectionStatPrefs,
-};
+use rds_result_panel::grid::{ResultGridDelegate, ResultStatus, ResultToolbar, SelectionStatPrefs};
 use rds_result_panel::panel::{ExportCtx, GridPayload, ResultPanel, ResultSyncInput};
-use rds_result_panel::store::RowSource;
 use rds_result_panel::ports::{ResultActionQueue, ResultRequest};
 use rds_result_panel::sets::ResultSetTab;
 use rds_result_panel::store::ColumnType;
+use rds_result_panel::store::RowSource;
 use workbench_shell::model::ExecChannel;
+use workbench_shell::window_title::{WindowTitleBar, window_options};
+
+const PREVIEW_TITLE: &str = "RdataStation · 结果集预览";
 
 /// 预览窗口的宿主：只做两件事——把面板渲染出来、把面板发出的动作从队列里取走。
 struct PreviewHost {
@@ -41,7 +43,11 @@ struct PreviewHost {
 }
 
 impl PreviewHost {
-    fn new(panel: Entity<ResultPanel>, queue: ResultActionQueue, cx: &mut gpui_kit::Context<Self>) -> Self {
+    fn new(
+        panel: Entity<ResultPanel>,
+        queue: ResultActionQueue,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> Self {
         // 真实宿主在同一处 drain + 分派；预览里只对「纯 UI 态」的请求做本地落地。
         //
         // 分工（2026-11-25 调整）：
@@ -63,7 +69,11 @@ impl PreviewHost {
 }
 
 impl Render for PreviewHost {
-    fn render(&mut self, window: &mut Window, cx: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+    fn render(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> impl IntoElement {
         // drain + 分派（见 `Self::new` 的分工注释）
         let actions = self.queue.drain();
         for action in &actions {
@@ -98,9 +108,9 @@ impl Render for PreviewHost {
                 // 【复制列名】清单多选集合 + 「选项」浮层两出口（真值 `CopyConfigDialog`）
                 ResultRequest::CopyColumnNames { names } => {
                     let names = names.clone();
-                    let _ = self.panel.update(cx, |p, cx| {
-                        p.copy_column_names_from_list(names, window, cx)
-                    });
+                    let _ = self
+                        .panel
+                        .update(cx, |p, cx| p.copy_column_names_from_list(names, window, cx));
                 }
                 ResultRequest::ApplyCopyNamesOptions => {
                     self.panel
@@ -110,14 +120,102 @@ impl Render for PreviewHost {
                     self.panel
                         .update(cx, |p, cx| p.close_copy_names_options(window, cx));
                 }
+                ResultRequest::SetRightTab(tab) => {
+                    self.panel.update(cx, |p, cx| p.set_right_tab(*tab, cx));
+                }
+                ResultRequest::ToggleRightTab(tab) => {
+                    self.panel.update(cx, |p, cx| p.toggle_right_tab(*tab, cx));
+                }
+                ResultRequest::CloseRightTab(tab) => {
+                    self.panel.update(cx, |p, cx| p.close_right_tab(*tab, cx));
+                }
+                ResultRequest::MoveRightTab { from, to } => {
+                    self.panel
+                        .update(cx, |p, cx| p.move_right_tab(*from, *to, cx));
+                }
+                ResultRequest::OpenRightTab(tab) => {
+                    self.panel.update(cx, |p, cx| p.open_right_tab(*tab, cx));
+                }
+                ResultRequest::ToggleValueSidebar => {
+                    self.panel.update(cx, |p, cx| p.toggle_value_sidebar(cx));
+                }
+                ResultRequest::SetPanelsVisible(visible) => {
+                    self.panel
+                        .update(cx, |p, cx| p.set_panels_visible(*visible, cx));
+                }
+                ResultRequest::ToggleLeftSidebar => {
+                    self.panel.update(cx, |p, cx| p.toggle_left_sidebar(cx));
+                }
+                ResultRequest::ResizeRightSidebar(delta) => {
+                    self.panel
+                        .update(cx, |p, cx| p.resize_right_sidebar(*delta as f32, cx));
+                }
+                ResultRequest::EndResizeRightSidebar => {
+                    // 预览不接设置持久化；只需结束拖拽态并触发重绘。
+                    self.panel
+                        .update(cx, |p, cx| p.end_right_sidebar_resize(cx));
+                }
+                ResultRequest::ToggleVerticalLayout => {
+                    self.panel.update(cx, |p, cx| p.toggle_vertical_layout(cx));
+                }
+                ResultRequest::TogglePanelMaximize => {
+                    self.panel.update(cx, |p, cx| p.toggle_panel_maximize(cx));
+                }
+                ResultRequest::ToggleTranspose => {
+                    self.panel.update(cx, |p, cx| p.toggle_transpose(cx));
+                }
+                ResultRequest::ToggleFilterExpand => {
+                    self.panel.update(cx, |p, cx| p.toggle_filter_expand(cx));
+                }
+                ResultRequest::EnterEngine => {
+                    self.panel.update(cx, |p, cx| {
+                        p.set_notice(
+                            Some(
+                                "预览未接项目分析库；生产环境会打开命名表与注释对话框。"
+                                    .to_string(),
+                            ),
+                            cx,
+                        );
+                    });
+                }
+                ResultRequest::RequestInsightResultSet => {
+                    self.panel.update(cx, |p, cx| {
+                        p.set_notice(
+                            Some(
+                                "预览未接洞察工作台；生产环境会先写入 rds_tmp 取样表再打开洞察。"
+                                    .to_string(),
+                            ),
+                            cx,
+                        );
+                    });
+                }
+                ResultRequest::CompareComingSoon => {
+                    self.panel.update(cx, |p, cx| {
+                        p.set_notice(
+                            Some(
+                                "集合对比窗口将在后续版本提供；当前不进入旧双栏模式。".to_string(),
+                            ),
+                            cx,
+                        );
+                    });
+                }
                 _ => {}
             }
         }
         if !actions.is_empty() {
             eprintln!("[preview] 宿主收到 {} 个动作：{actions:?}", actions.len());
         }
-        // `ResultPanel` 没有标准 `Render`（自定义 `render(&self, cx)`，宿主手动调）
-        self.panel.read(cx).render(cx)
+        let background = cx.theme().colors.background;
+        // `ResultPanel` 没有标准 `Render`（自定义 `render(&self, cx)`，宿主手动调）。
+        // 预览根仍要挂真实窗口标题栏：`TitleBar` 负责拖拽、双击缩放和 Windows 窗口按钮，
+        // 否则 `TitleBar::window_options()` 隐藏系统标题栏后窗口会没有可管理的标题区域。
+        let panel = self.panel.read(cx).render(cx);
+        div()
+            .size_full()
+            .v_flex()
+            .bg(background)
+            .child(WindowTitleBar::new(PREVIEW_TITLE))
+            .child(div().flex_1().min_h_0().child(panel))
     }
 }
 
@@ -166,6 +264,7 @@ fn demo_payload() -> GridPayload {
         ],
         table: Some("public.orders".to_string()),
         annotations: vec![None; 8],
+        server_sort: Some(("id".to_string(), false)),
         // 事实帧 / 本地叠加层属可选加速档，预览不摆
         fact: None,
         local: None,
@@ -326,11 +425,15 @@ fn run_preview() {
             // 不设会一直停在 fallback `en`，中文界面里蹦出 "No data"，故一并同步。
             shared::i18n::set_locale(shared::i18n::Locale::Zh);
             gpui_kit::component::set_locale(shared::i18n::Locale::Zh.component_code());
-            // 主题：`gpui_kit::init` 已装默认主题；明暗跟随系统外观（预览不接设置服务）
-            let mut options = TitleBar::window_options();
-            if let Some(titlebar) = options.titlebar.as_mut() {
-                titlebar.title = Some("RdataStation · 结果集预览".into());
-            }
+            // 主题：`gpui_kit::init` 已装默认主题；明暗跟随系统外观（预览不接设置服务）。
+            // 初始尺寸给足结果集四行骨架；最小尺寸防止标题栏/筛选条被压到不可操作。
+            let mut options = window_options(PREVIEW_TITLE);
+            options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1280.), px(820.)),
+                cx,
+            )));
+            options.window_min_size = Some(size(px(960.), px(600.)));
             let stage = stage();
             eprintln!("[preview] stage={stage}");
             // 0.13：`open_window` 返回 `Task<Result<WindowHandle>>`，预览窗不持句柄，
@@ -359,7 +462,10 @@ fn run_preview() {
                         );
                     }
                     panel.update(cx, |p, cx| {
-                        p.set_grids(grid, None, Some(group_grid), window, cx);
+                        p.set_grids(grid.clone(), Some(group_grid), window, cx);
+                        grid.update(cx, |state, _cx| {
+                            state.delegate_mut().set_enter_engine_ready(true);
+                        });
                         p.sync(cx, input);
                         // 选中统计三项出厂全关（DBeaver 默认），预览打开「行数 + 单元格数」
                         // 以便看到状态栏那一段的排布
@@ -383,12 +489,14 @@ fn run_preview() {
                     // 预览出厂没有当前格 → 拿全部 8 个可见列 → 多列 → 打开「选项」浮层
                     // （单列不弹；想验单列可在网格里点一格再用键位）。
                     if stage == 5 {
-                        let outcome =
-                            panel.update(cx, |p, cx| p.copy_column_names(window, cx));
+                        let outcome = panel.update(cx, |p, cx| p.copy_column_names(window, cx));
                         eprintln!("[preview] copy_column_names -> {outcome:?}");
                     }
                     if stage == 2 {
-                        cx.new(|_| PanelOnly { panel: panel.clone() }).into()
+                        cx.new(|_| PanelOnly {
+                            panel: panel.clone(),
+                        })
+                        .into()
                     } else {
                         let host = cx.new(|cx| PreviewHost::new(panel, queue, cx));
                         host.into()

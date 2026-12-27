@@ -27,8 +27,7 @@ pub(crate) const COPY_NAMES_ROW_DELIMITER_LABEL: &str = "行分隔符";
 pub(crate) const COPY_NAMES_QUOTE_LABEL: &str = "引号字符";
 /// 提示行（真值 `copy_special_hint_for_hotkey`；快捷键是 `CMD_COPY_SPECIAL_LAST` 的键位描述，
 /// 本仓没有「重复上次复制特殊」命令，按真值文案固定显示 Ctrl+Alt+Shift+C）
-pub(crate) const COPY_NAMES_HOTKEY_HINT: &str =
-    "将来在此设置下可以使用快捷键：Ctrl+Alt+Shift+C";
+pub(crate) const COPY_NAMES_HOTKEY_HINT: &str = "将来在此设置下可以使用快捷键：Ctrl+Alt+Shift+C";
 
 /// 列分隔符候选（真值 `ResultSetHandlerCopySpecial.java:154`）
 pub(crate) const COLUMN_DELIMITER_CANDIDATES: [&str; 3] = ["\t", ";", ","];

@@ -443,13 +443,22 @@ mod tests {
     #[test]
     fn describe_says_both_sides_and_mode() {
         let s = sampling(Some(120_000), Some(10_000), Some("自动"), Some(7), false);
-        assert_eq!(s.describe(), "源 120,000 行 → 样本 10,000 行 · 自动 · 种子 7");
+        assert_eq!(
+            s.describe(),
+            "源 120,000 行 → 样本 10,000 行 · 自动 · 种子 7"
+        );
     }
 
     #[test]
     fn describe_marks_truncation() {
         // 「就到这里」/ 撞硬上限：样本不代表全量，这一条必须留在历史里
-        let s = sampling(Some(210_000), Some(180_000), Some("50 MB 处停下"), None, true);
+        let s = sampling(
+            Some(210_000),
+            Some(180_000),
+            Some("50 MB 处停下"),
+            None,
+            true,
+        );
         assert_eq!(
             s.describe(),
             "源 210,000 行 → 样本 180,000 行 · 50 MB 处停下 · 已截断"

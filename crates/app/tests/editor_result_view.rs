@@ -587,61 +587,6 @@ fn a_key_probe_backfills_the_row_key_and_unlocks_editing(cx: &mut TestAppContext
     assert!(input.editable, "回填之后源库档结果变成可编辑");
 }
 
-/// 并排对比：开开关自动补一个对比对象并把数据拷进对比栏；关开关清对比选中。
-#[gpui_kit::test]
-fn compare_mode_picks_a_default_set_and_clears_it_on_toggle_off(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let store = Rc::new(RefCell::new(EditorResultStore::new()));
-    store
-        .borrow_mut()
-        .record(table_envelope("select 1", Placement::Replace));
-    store
-        .borrow_mut()
-        .record(table_envelope("select 2", Placement::NewSet));
-    let store_in = store.clone();
-    let (host, cx) = cx.add_window_view(move |window, cx| {
-        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
-        EditorResultHost::new(editor, store_in, window, cx)
-    });
-
-    cx.update(|window, cx| {
-        host.update(cx, |host, cx| host.refresh(window, cx));
-        host.update(cx, |host, _| host.queue().push(ResultRequest::ToggleCompareMode));
-        let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
-        assert!(rest.is_empty());
-    });
-
-    cx.update(|_window, cx| {
-        let host = host.read(cx);
-        assert!(host.panel().read(cx).compare_mode(), "开关要真的翻起来");
-        assert_eq!(
-            store.borrow().store().compare_index(&doc()),
-            Some(0),
-            "开着却没有对比对象时自动选「除主选中外最近一份」（主选中是 1）"
-        );
-        assert_eq!(
-            host.grids().1.read(cx).delegate().columns().len(),
-            2,
-            "对比栏要被拷上数据，不能开在一个空右栏上"
-        );
-    });
-
-    // 关掉：右栏消失、对比选中清空，下次开重新选。
-    cx.update(|window, cx| {
-        host.update(cx, |host, _| host.queue().push(ResultRequest::ToggleCompareMode));
-        let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
-        assert!(rest.is_empty());
-    });
-    cx.update(|_window, cx| {
-        assert!(!host.read(cx).panel().read(cx).compare_mode());
-        assert_eq!(
-            store.borrow().store().compare_index(&doc()),
-            None,
-            "关对比要清掉对比选中"
-        );
-    });
-}
-
 /// 导出（M7-3-4b-2b-2）：宿主自己落盘——选路径口给到哪就写到哪，写完不回队列；
 /// 没装端口时不写文件、不假装成功（只给一句「未接入」）。
 #[gpui_kit::test]

@@ -44,13 +44,13 @@ use crate::persistence::{
 pub use workbench_shell::product_tokens;
 
 // 设置服务骨架与读写臂在 `service`；以下 re-export 保持 `settings::*` 公共路径不变。
-pub use service::{SettingsService, value_by_key};
-pub use service::{install_insight_memory_limit_sink, install_log_level_sink};
-pub use service::install_insight_statement_timeout_sink;
 pub use service::install_insight_max_temp_size_sink;
+pub use service::install_insight_statement_timeout_sink;
 pub use service::install_sql_analysis_sink;
 pub use service::install_sql_format_preview;
 pub use service::install_theme_pack_sink;
+pub use service::{SettingsService, value_by_key};
+pub use service::{install_insight_memory_limit_sink, install_log_level_sink};
 
 #[allow(unused_imports)]
 use crate::model::{
@@ -312,7 +312,10 @@ mod tests {
             gpui_kit::init(cx);
             SettingsService::init(cx);
             // 默认档：跟随系统（新装 settings 里没有 locale 键 → 模型默认 "system"）。
-            assert_eq!(SettingsService::locale(cx), shared::i18n::Locale::detect_system());
+            assert_eq!(
+                SettingsService::locale(cx),
+                shared::i18n::Locale::detect_system()
+            );
             match shared::i18n::Locale::detect_system() {
                 shared::i18n::Locale::Zh => {
                     assert_eq!(shared::i18n::tr("数据源"), "数据源")
@@ -330,7 +333,10 @@ mod tests {
             assert_eq!(load_settings_from(&path).appearance.locale, "en");
             // 「跟随系统」档：解析成探测结果，但落盘仍是 "system"（不回写解析结果）。
             SettingsService::set_locale(shared::i18n::SETTING_SYSTEM, None, cx);
-            assert_eq!(SettingsService::locale(cx), shared::i18n::Locale::detect_system());
+            assert_eq!(
+                SettingsService::locale(cx),
+                shared::i18n::Locale::detect_system()
+            );
             save_settings_to(&path, &SettingsService::snapshot(cx)).expect("写盘");
             assert_eq!(
                 load_settings_from(&path).appearance.locale,

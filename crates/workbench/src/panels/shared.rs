@@ -372,6 +372,8 @@ pub struct Shared {
     /// `rds-app` 的结果区把「已建好的 `rds_tmp` 表 + 配方」递进来开窗。
     /// `None` = 未装配（菜单项如实报“未接进入口”）。
     pub engine_table_slot: crate::editor_seam::EngineTableSlot,
+    /// 结果集整表洞察口（完整结果写入临时表后打开洞察取样）。
+    pub insight_result_set_slot: crate::editor_seam::InsightResultSetSlot,
     /// 文档元数据检查器（属性面板扩组的读取器）：由 `rds-app` 装配期放入，
     /// 工作台只当"路径 → 分组"的一段读取器；`None` = 未装配（属性面板只画文件系统那几行）。
     pub doc_meta: crate::editor_seam::MetaInspectorSlot,
@@ -597,6 +599,7 @@ impl Shared {
             export_dir_slot: crate::editor_seam::export_dir_slot(),
             reveal_object_slot: crate::editor_seam::reveal_object_slot(),
             engine_table_slot: crate::editor_seam::engine_table_slot(),
+            insight_result_set_slot: crate::editor_seam::insight_result_set_slot(),
             doc_meta: crate::editor_seam::meta_slot(),
             history_panel: crate::editor_seam::history_slot(),
             result_style_slot: crate::editor_seam::result_style_slot(),
@@ -845,6 +848,19 @@ impl Shared {
     /// 取结果区「进入分析引擎」口（未装配时为 `None`：菜单项如实报“未接进入口”）。
     pub fn engine_table(&self) -> Option<crate::editor_seam::EngineTablePort> {
         crate::editor_seam::engine_table(&self.engine_table_slot)
+    }
+
+    /// 装配期放入结果集整表洞察口。
+    pub fn install_insight_result_set(
+        &self,
+        port: crate::editor_seam::InsightResultSetPort,
+    ) {
+        *self.insight_result_set_slot.borrow_mut() = Some(port);
+    }
+
+    /// 取结果集整表洞察口。
+    pub fn insight_result_set(&self) -> Option<crate::editor_seam::InsightResultSetPort> {
+        crate::editor_seam::insight_result_set(&self.insight_result_set_slot)
     }
 
     /// 装配期放入结果区导出选路径口（`WorkbenchView` 在首帧装配时调用；重复安装 = 替换）。

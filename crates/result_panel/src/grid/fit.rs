@@ -15,6 +15,7 @@ use gpui_kit::*;
 
 use super::cell::{blob_summary, cell_display_text, clip_cell_display};
 use super::delegate::{CELL_DISPLAY_LIMIT, ResultGridDelegate};
+use super::header::column_header_extra_lines;
 use crate::store::ColumnKind;
 use crate::ui::{
     RESULT_FIT_BADGE_PADDING as BADGE_H_PADDING, RESULT_FIT_CELL_PADDING as CELL_H_PADDING,
@@ -80,12 +81,10 @@ pub(crate) fn fit_column(
     Some(header.max(cells))
 }
 
-/// 表头块宽：badge + 列名 + 筛选图标 + 排序图标 + 三角槽，加上它们之间的 `gap`
+/// 表头块宽：badge + 列名 + 筛选图标 + 排序图标 + 三角槽，加上它们之间的 `gap`。
 ///
-/// 与 [`crate::grid::header::render_th`] 同一份构成。排序图标 2026-11-27 改回**自绘**
-/// （`grid/sort_icon.rs` 内嵌真值 SVG，16px），不再是组件的 12px 槽；右侧固定件合计见
-/// `ui::RESULT_FIT_HEADER_CHROME` 的逐项注释。列头菜单（三角槽）是**流内常显**的
-/// `DropdownButton`（19px），必须计入——漏算就会让双击自适应出来的列宽挤掉列名。
+/// 与 [`crate::grid::header::render_th`] 同一份构成；右侧固定件合计见
+/// `ui::RESULT_FIT_HEADER_CHROME`。列头菜单是流内常显的 `DropdownButton`，必须计入。
 fn header_width(
     delegate: &ResultGridDelegate,
     col_ix: usize,
@@ -123,18 +122,34 @@ fn header_width(
         widths.push(HEADER_ICON);
     }
     let gaps = HEADER_GAP * widths.len().saturating_sub(1) as f32;
-    let content = widths.into_iter().fold(Pixels::ZERO, |sum, width| sum + width) + gaps;
+    let content = widths
+        .into_iter()
+        .fold(Pixels::ZERO, |sum, width| sum + width)
+        + gaps;
     // 右侧 / 两侧的固定占位（见 `ui::RESULT_FIT_HEADER_CHROME`）：
     // - 数据列：左右内距 + 排序图标槽 + 两处间距 + 三角槽 + 组件右偏移；
     // - 转置列：只有左右内距 + 组件右偏移；
     // - 有筛选漏斗时，漏斗与排序图标之间还有一个 gap（`widths` 里的 gap 只覆盖了它前面那对）。
-    if delegate.transposed {
+    let main_width = if delegate.transposed {
         content + HEADER_SIDES
     } else {
-        content
-            + HEADER_CHROME
-            + if has_filter { HEADER_GAP } else { Pixels::ZERO }
+        content + HEADER_CHROME + if has_filter { HEADER_GAP } else { Pixels::ZERO }
+    };
+
+    if delegate.transposed {
+        return main_width;
     }
+
+    // 类型/注释附加行没有排序图标和菜单槽，但仍有左右内距与组件右偏移；
+    // 双击自适应需把较长的完整类型名或注释计入，否则会被截断却无法通过自适应展开。
+    let annotation = delegate.column_annotations.get(column).cloned().flatten();
+    let extra_width =
+        column_header_extra_lines(delegate.column_header_extra(), annotation.as_ref())
+            .into_iter()
+            .map(|line| measure(window, &line.text, font, color, font_size) + HEADER_SIDES)
+            .fold(Pixels::ZERO, Pixels::max);
+
+    main_width.max(extra_width)
 }
 
 /// 单元格块宽：前 [`FIT_SAMPLE_ROWS`] 个视图行里最宽的**展示串**，加单元格内边距
@@ -171,11 +186,7 @@ fn cells_width(
         let Some(shown) = shown else {
             continue;
         };
-        let font = if kind.is_monospace() {
-            mono_font
-        } else {
-            font
-        };
+        let font = if kind.is_monospace() { mono_font } else { font };
         widest = widest.max(measure(window, &shown, font, color, font_size));
     }
     widest + CELL_H_PADDING

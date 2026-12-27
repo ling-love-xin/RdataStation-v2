@@ -274,6 +274,8 @@ pub enum Slot {
     ResultPanelSelectionStatCells,
     /// 【DBeaver 对齐 `resultset.show.filterPanel`】是否显示筛选条（出厂开）。
     ResultPanelShowFilterPanel,
+    /// 是否允许结果集显式进入分析引擎（分析落表 / 洞察取样；出厂开）。
+    ResultPanelAllowEngineFeatures,
     /// 【R5 对齐 DBeaver `setWeights`】结果集右栏（页签侧栏）宽度（px，192~640）。
     ResultPanelSidebarWidth,
     /// 【结果区高度持久化】编辑页结果区初始高度（rem，7~48；拖拽分栏后自动写回）。
@@ -441,6 +443,7 @@ pub fn slot_for(key: &str) -> Option<Slot> {
         "result_panel.selection_stat_columns" => Slot::ResultPanelSelectionStatColumns,
         "result_panel.selection_stat_cells" => Slot::ResultPanelSelectionStatCells,
         "result_panel.show_filter_panel" => Slot::ResultPanelShowFilterPanel,
+        "result_panel.allow_engine_features" => Slot::ResultPanelAllowEngineFeatures,
         "result_panel.sidebar_width" => Slot::ResultPanelSidebarWidth,
         "result_panel.height_rem" => Slot::ResultPanelHeight,
         "result_panel.segment_rows" => Slot::ResultPanelSegmentRows,
@@ -578,7 +581,8 @@ pub fn slot_kind(slot: Slot) -> KindTag {
         | Slot::ResultPanelSelectionStatRows
         | Slot::ResultPanelSelectionStatColumns
         | Slot::ResultPanelSelectionStatCells
-        | Slot::ResultPanelShowFilterPanel => KindTag::Bool,
+        | Slot::ResultPanelShowFilterPanel
+        | Slot::ResultPanelAllowEngineFeatures => KindTag::Bool,
         Slot::ResultPanelSidebarWidth | Slot::ResultPanelSegmentRows => KindTag::Number,
         // 【结果区高度持久化】rem 数值（拖拽分栏后写回；不进设置页，属操作现场那类）。
         Slot::ResultPanelHeight => KindTag::Number,
@@ -645,9 +649,9 @@ pub fn slot_kind(slot: Slot) -> KindTag {
         | Slot::SqlFormatCommaStyle
         | Slot::SqlFormatClauseStyle
         | Slot::SqlFormatNewLineKind => KindTag::Enum,
-        Slot::SqlFormatIndentWidth
-        | Slot::SqlFormatBlankLines
-        | Slot::SqlFormatLineWidth => KindTag::Number,
+        Slot::SqlFormatIndentWidth | Slot::SqlFormatBlankLines | Slot::SqlFormatLineWidth => {
+            KindTag::Number
+        }
         Slot::SqlFormatOnSave => KindTag::Bool,
         Slot::SqlFormatNormalizeOperators => KindTag::Bool,
         Slot::SqlFormatIgnoreNodeText | Slot::SqlFormatIgnoreFileText => KindTag::Text,

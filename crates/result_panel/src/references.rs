@@ -73,7 +73,10 @@ fn is_foreign_key_constraint(constraint_type: &str) -> bool {
 ///
 /// 结果按下标顺序排一遍（目标表 → 约束名 → 本表列）：DBeaver 按实体遍历序、不排序，
 /// 这里排序是为了同一份数据每次渲染顺序稳定（否则面板会随加载批次跳动）。
-pub fn keys_from_constraints(constraints: &[ConstraintDetail], visible: &[String]) -> Vec<ReferenceKey> {
+pub fn keys_from_constraints(
+    constraints: &[ConstraintDetail],
+    visible: &[String],
+) -> Vec<ReferenceKey> {
     let mut keys: Vec<ReferenceKey> = Vec::new();
     for constraint in constraints {
         if !is_foreign_key_constraint(&constraint.constraint_type) {
@@ -90,11 +93,11 @@ pub fn keys_from_constraints(constraints: &[ConstraintDetail], visible: &[String
         if constraint.column_names.is_empty() {
             continue;
         }
-        if !constraint
-            .column_names
-            .iter()
-            .all(|column| visible.iter().any(|visible| visible.eq_ignore_ascii_case(column)))
-        {
+        if !constraint.column_names.iter().all(|column| {
+            visible
+                .iter()
+                .any(|visible| visible.eq_ignore_ascii_case(column))
+        }) {
             continue;
         }
         keys.push(ReferenceKey {
@@ -267,7 +270,10 @@ pub fn reference_rows_sql(key: &ReferenceKey, values: &[ReferenceValue]) -> Opti
             clauses.push(format!("{target} = {literal}"));
         }
     }
-    Some(format!("SELECT * FROM {table} WHERE {}", clauses.join(" AND ")))
+    Some(format!(
+        "SELECT * FROM {table} WHERE {}",
+        clauses.join(" AND ")
+    ))
 }
 
 #[cfg(test)]
@@ -300,16 +306,31 @@ mod tests {
 
     #[test]
     fn keys_keep_only_foreign_keys_whose_columns_are_all_visible() {
-        let visible: Vec<String> = ["id", "customer_id"].iter().map(|c| c.to_string()).collect();
+        let visible: Vec<String> = ["id", "customer_id"]
+            .iter()
+            .map(|c| c.to_string())
+            .collect();
         let constraints = vec![
             // 合格：外键 + 目标表 + 列都在结果里
-            constraint("fk_customer", "FOREIGN KEY", &["customer_id"], Some("customers"), &["id"]),
+            constraint(
+                "fk_customer",
+                "FOREIGN KEY",
+                &["customer_id"],
+                Some("customers"),
+                &["id"],
+            ),
             // 主键：不是外键
             constraint("pk_orders", "PRIMARY KEY", &["id"], None, &[]),
             // 外键但驱动没报目标表：给不出可展示的键
             constraint("fk_unknown", "FOREIGN KEY", &["customer_id"], None, &[]),
             // 外键但引用了结果里没有的列：DBeaver 的过滤条件不过（`:298`）
-            constraint("fk_shipping", "FOREIGN KEY", &["ship_address_id"], Some("addresses"), &["id"]),
+            constraint(
+                "fk_shipping",
+                "FOREIGN KEY",
+                &["ship_address_id"],
+                Some("addresses"),
+                &["id"],
+            ),
         ];
         let keys = keys_from_constraints(&constraints, &visible);
         assert_eq!(keys.len(), 1, "只应留下 customer_id 那一条：{keys:?}");
@@ -370,7 +391,11 @@ mod tests {
             constraint: String::new(),
             ..key
         };
-        assert_eq!(key_label(&unnamed), "customers", "没约束名时退回只显示目标表");
+        assert_eq!(
+            key_label(&unnamed),
+            "customers",
+            "没约束名时退回只显示目标表"
+        );
     }
 
     #[test]
@@ -455,10 +480,18 @@ mod tests {
             "数值列上不是数字的值不能裸拼（会产出坏 SQL）"
         );
 
-        assert_eq!(sql_literal("true", Some("boolean")), "'true'", "布尔按字符串，各库都能隐式转换");
+        assert_eq!(
+            sql_literal("true", Some("boolean")),
+            "'true'",
+            "布尔按字符串，各库都能隐式转换"
+        );
         assert_eq!(sql_literal("2026-11-18", Some("date")), "'2026-11-18'");
         assert_eq!(sql_literal("O'Brien", None), "'O''Brien'", "单引号双写");
-        assert_eq!(sql_literal(" 7 ", Some("bigint")), "7", "裸拼时去掉两端空白");
+        assert_eq!(
+            sql_literal(" 7 ", Some("bigint")),
+            "7",
+            "裸拼时去掉两端空白"
+        );
     }
 
     /// 引用行 SQL：单列 / 多列 / NULL 走 `IS NULL` / 缺目标列或值数量不符时拒绝生成。
@@ -502,7 +535,10 @@ mod tests {
             target_columns: Vec::new(),
             ..key.clone()
         };
-        assert_eq!(reference_rows_sql(&unknown, &[value("customer_id", "7", None)]), None);
+        assert_eq!(
+            reference_rows_sql(&unknown, &[value("customer_id", "7", None)]),
+            None
+        );
 
         // 值数量与参与列不符（调用方少取了一列）：宁可不生成
         assert_eq!(
@@ -516,6 +552,9 @@ mod tests {
             table: String::new(),
             ..key
         };
-        assert_eq!(reference_rows_sql(&no_table, &[value("customer_id", "7", None)]), None);
+        assert_eq!(
+            reference_rows_sql(&no_table, &[value("customer_id", "7", None)]),
+            None
+        );
     }
 }

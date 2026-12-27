@@ -28,8 +28,7 @@ pub fn encode_typed(
     key: Option<&RowKey>,
 ) -> String {
     let mut buffer = Vec::new();
-    encode_typed_to(entry, format, table, key, &mut buffer)
-        .expect("写 Vec<u8> 不会失败");
+    encode_typed_to(entry, format, table, key, &mut buffer).expect("写 Vec<u8> 不会失败");
     String::from_utf8(buffer).expect("编码器只写 UTF-8")
 }
 
@@ -47,9 +46,9 @@ pub fn encode_typed_to(
 ) -> io::Result<()> {
     // 【D1a-2c】边界物化：内存档是页共享 clone（不搬字节），落表档把整表读回一次
     // （导出本来就要扫全量做类型推断 / 逐格编码；流式改写见 D1a-2c 的后续刀）。
-    let rows = entry.materialized_rows().map_err(|error| {
-        io::Error::other(format!("读取结果集失败：{error}"))
-    })?;
+    let rows = entry
+        .materialized_rows()
+        .map_err(|error| io::Error::other(format!("读取结果集失败：{error}")))?;
     let rows = RowSet::typed(&rows, &entry.nulls, None);
     encode_with_to(entry, format, table, key, &rows, out)
 }
@@ -105,8 +104,16 @@ enum RowSet<'a> {
 }
 
 impl<'a> RowSet<'a> {
-    fn text(rows: &'a [Vec<String>], bits: &'a shared::nulls::NullBits, row_ixs: Option<&'a [usize]>) -> Self {
-        Self::Text { rows, bits, row_ixs }
+    fn text(
+        rows: &'a [Vec<String>],
+        bits: &'a shared::nulls::NullBits,
+        row_ixs: Option<&'a [usize]>,
+    ) -> Self {
+        Self::Text {
+            rows,
+            bits,
+            row_ixs,
+        }
     }
 
     fn typed(
@@ -114,7 +121,11 @@ impl<'a> RowSet<'a> {
         bits: &'a shared::nulls::NullBits,
         row_ixs: Option<&'a [usize]>,
     ) -> Self {
-        Self::Typed { rows, bits, row_ixs }
+        Self::Typed {
+            rows,
+            bits,
+            row_ixs,
+        }
     }
 
     fn len(&self) -> usize {
@@ -136,7 +147,9 @@ impl<'a> RowSet<'a> {
                 .and_then(|row| row.get(column))
                 .map(|cell| Cow::Borrowed(cell.as_str())),
             Self::Typed { rows, row_ixs, .. } => {
-                let row = row_ixs.and_then(|ixs| ixs.get(index).copied()).unwrap_or(index);
+                let row = row_ixs
+                    .and_then(|ixs| ixs.get(index).copied())
+                    .unwrap_or(index);
                 rows.text_cow(row, column)
             }
         }
@@ -145,8 +158,14 @@ impl<'a> RowSet<'a> {
     /// 这一格是不是 NULL（typed 先认 `CellValue::Null`；非 Null 格再问位图，未知才退回文本判据）
     fn is_null(&self, index: usize, column: usize, cell: Option<&str>) -> bool {
         match self {
-            Self::Typed { rows, bits, row_ixs } => {
-                let row = row_ixs.and_then(|ixs| ixs.get(index).copied()).unwrap_or(index);
+            Self::Typed {
+                rows,
+                bits,
+                row_ixs,
+            } => {
+                let row = row_ixs
+                    .and_then(|ixs| ixs.get(index).copied())
+                    .unwrap_or(index);
                 match rows.cell(row, column) {
                     Some(::cell::CellValue::Null) => true,
                     // 行比列短（分段抓取的边界）：缺格确实没有值可写
@@ -199,8 +218,7 @@ fn encode_with(
     rows: &RowSet<'_>,
 ) -> String {
     let mut buffer = Vec::new();
-    encode_with_to(entry, format, table, key, rows, &mut buffer)
-        .expect("写 Vec<u8> 不会失败");
+    encode_with_to(entry, format, table, key, rows, &mut buffer).expect("写 Vec<u8> 不会失败");
     String::from_utf8(buffer).expect("编码器只写 UTF-8")
 }
 
@@ -270,9 +288,7 @@ fn encode_csv_to(columns: &[String], rows: &RowSet<'_>, out: &mut dyn Write) -> 
                 out.write_all(b",")?;
             }
             let cell = rows.cell(index, column);
-            out.write_all(
-                csv_field_with_truth(rows, index, column, cell.as_deref()).as_bytes(),
-            )?;
+            out.write_all(csv_field_with_truth(rows, index, column, cell.as_deref()).as_bytes())?;
         }
     }
     Ok(())
@@ -333,7 +349,10 @@ fn encode_json_to(columns: &[String], rows: &RowSet<'_>, out: &mut dyn Write) ->
                 out,
                 "\n    {}: {}",
                 json_string(column),
-                json_value(cell.as_deref(), rows.is_null(index, col_ix, cell.as_deref()))
+                json_value(
+                    cell.as_deref(),
+                    rows.is_null(index, col_ix, cell.as_deref())
+                )
             )?;
         }
         out.write_all(b"\n  }")?;
@@ -487,7 +506,10 @@ fn encode_insert_to(
             let values = (0..entry.columns.len())
                 .map(|col_ix| {
                     let cell = rows.cell(index, col_ix);
-                    cell_literal(cell.as_deref(), rows.is_null(index, col_ix, cell.as_deref()))
+                    cell_literal(
+                        cell.as_deref(),
+                        rows.is_null(index, col_ix, cell.as_deref()),
+                    )
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
@@ -837,7 +859,10 @@ mod tests {
         )
         .with_nulls(::shared::NullBits::from_values(&[
             vec![Value::Text("1".to_string()), Value::Null],
-            vec![Value::Text("2".to_string()), Value::Text("NULL".to_string())],
+            vec![
+                Value::Text("2".to_string()),
+                Value::Text("NULL".to_string()),
+            ],
             vec![Value::Text("3".to_string()), Value::Text(String::new())],
         ]));
         let text = encode(&entry, ExportFormat::Csv, "orders");
@@ -884,8 +909,8 @@ mod tests {
     #[test]
     fn literal_null_text_survives_export_when_the_bitmap_says_it_is_a_string() {
         use super::encode_rows_at;
-        use shared::nulls::NullBits;
         use shared::Value;
+        use shared::nulls::NullBits;
 
         let entry = entry(&["id", "note"], &[&["1", "NULL"], &["2", "NULL"]]).with_nulls(
             NullBits::from_values(&[
@@ -927,7 +952,13 @@ mod tests {
         );
         // WHERE（全列）：`IS NULL` 只给真 NULL，字符串走 `= 'NULL'`
         assert_eq!(
-            encode_where(&entry, None, &entry.rows_for_test().matrix_text(), &entry.nulls, None),
+            encode_where(
+                &entry,
+                None,
+                &entry.rows_for_test().matrix_text(),
+                &entry.nulls,
+                None
+            ),
             "WHERE\n  (id = 1 AND note IS NULL)\n  OR (id = 2 AND note = 'NULL');\n"
         );
 
@@ -1034,7 +1065,14 @@ mod tests {
         assert_eq!(encode(&failed, ExportFormat::SqlUpdates, "t"), "");
         assert_eq!(encode(&failed, ExportFormat::WhereClause, "t"), "");
         assert_eq!(
-            encode_updates(&failed, "t", &RowKey::single("id"), &[], &failed.nulls, None),
+            encode_updates(
+                &failed,
+                "t",
+                &RowKey::single("id"),
+                &[],
+                &failed.nulls,
+                None
+            ),
             ""
         );
         assert_eq!(encode_where(&failed, None, &[], &failed.nulls, None), "");
@@ -1113,7 +1151,13 @@ mod tests {
         );
         // 无键的 WHERE：条件列 = **全部列**，每行一个括号
         assert_eq!(
-            encode_where(&entry, None, &entry.rows_for_test().matrix_text(), &entry.nulls, None),
+            encode_where(
+                &entry,
+                None,
+                &entry.rows_for_test().matrix_text(),
+                &entry.nulls,
+                None
+            ),
             "WHERE\n  (id = 1 AND name = 'o''brien' AND ok = TRUE AND note IS NULL)\n  \
              OR (id = 2.5 AND name = '中文' AND ok = FALSE AND note = -1e3);\n",
             "`= NULL` 永远不成立，要写 `IS NULL`"
@@ -1145,7 +1189,14 @@ mod tests {
         );
         let key = RowKey::new(["tenant", "id"]).expect("两列复合键");
         assert_eq!(
-            encode_updates(&entry, "orders", &key, &entry.rows_for_test().matrix_text(), &entry.nulls, None),
+            encode_updates(
+                &entry,
+                "orders",
+                &key,
+                &entry.rows_for_test().matrix_text(),
+                &entry.nulls,
+                None
+            ),
             "-- 无法生成：1 行的键值是 NULL（定位不到一行），已跳过\n\
              UPDATE orders SET name = 'x' WHERE tenant = 'a' AND id = 1;\n\
              UPDATE orders SET name = 'z' WHERE tenant = 'b' AND id = 3;\n",
@@ -1158,7 +1209,14 @@ mod tests {
     fn sql_text_format_refusals_say_why() {
         let grid = entry(&["id", "name"], &[&["1", "x"]]);
         assert_eq!(
-            encode_updates(&grid, "orders", &RowKey::single("oid"), &grid.rows_for_test().matrix_text(), &grid.nulls, None),
+            encode_updates(
+                &grid,
+                "orders",
+                &RowKey::single("oid"),
+                &grid.rows_for_test().matrix_text(),
+                &grid.nulls,
+                None
+            ),
             "-- 无法生成：键列 oid 不在结果列里（列名要按结果集里的原样给）\n",
             "键列不在结果里：不静默降级成“拿第一列当键”"
         );
@@ -1295,7 +1353,13 @@ mod tests {
             "有键时 SQL Updates 真的出得来"
         );
         assert_eq!(
-            encode_rows_with_key(&grid, ExportFormat::SqlUpdates, "orders", None, &grid.rows_for_test().matrix_text()),
+            encode_rows_with_key(
+                &grid,
+                ExportFormat::SqlUpdates,
+                "orders",
+                None,
+                &grid.rows_for_test().matrix_text()
+            ),
             encode(&grid, ExportFormat::SqlUpdates, "orders"),
             "没键时回绝的口径与 `encode_rows` 一致"
         );
@@ -1306,7 +1370,13 @@ mod tests {
             ExportFormat::WhereClause,
         ] {
             assert_eq!(
-                encode_rows_with_key(&grid, format, "orders", Some(&key), &grid.rows_for_test().matrix_text()),
+                encode_rows_with_key(
+                    &grid,
+                    format,
+                    "orders",
+                    Some(&key),
+                    &grid.rows_for_test().matrix_text()
+                ),
                 encode(&grid, format, "orders"),
                 "{} 不受键影响",
                 format.label()

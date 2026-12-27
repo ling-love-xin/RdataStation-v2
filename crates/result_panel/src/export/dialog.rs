@@ -45,7 +45,10 @@ pub enum ExportDialogError {
     /// 还没选保存位置
     NoPath,
     /// 路径扩展名与当前格式对不上（目录形态不查这一条）
-    ExtensionMismatch { expected: &'static str, found: String },
+    ExtensionMismatch {
+        expected: &'static str,
+        found: String,
+    },
     /// 列分隔符为空：`DELIMITER ''` 在 DuckDB 里直接报错
     EmptyDelimiter,
     /// 分区列里混进了空列名
@@ -350,9 +353,7 @@ pub fn format_keyword(format: ExportFormat) -> &'static str {
 #[cfg(test)]
 mod tests {
     // 安全模式：显式列举（避免与 gpui-kit 测试宏冲突）
-    use super::{
-        DIALOG_FORMATS, ExportDialog, ExportDialogError, PathKind, format_keyword,
-    };
+    use super::{DIALOG_FORMATS, ExportDialog, ExportDialogError, PathKind, format_keyword};
     use crate::export::ExportFormat;
     use crate::export::options::{
         CollisionPolicy, ParquetCompression, ParquetVersion, TextCompression,
@@ -398,7 +399,11 @@ mod tests {
             ExportFormat::SqlUpdates,
             ExportFormat::WhereClause,
         ] {
-            assert!(!dialog.set_format(format), "{} 不该有参数页签", format.label());
+            assert!(
+                !dialog.set_format(format),
+                "{} 不该有参数页签",
+                format.label()
+            );
         }
         assert_eq!(DIALOG_FORMATS.len(), 4);
     }
@@ -472,10 +477,7 @@ mod tests {
         // 目录形态没有扩展名这回事
         dialog.common_mut().partition_by = vec!["year".to_string()];
         dialog.set_path(Some(std::path::PathBuf::from("out")));
-        assert!(
-            dialog.validate().is_ok(),
-            "分区导出是目录，不该按扩展名拦"
-        );
+        assert!(dialog.validate().is_ok(), "分区导出是目录，不该按扩展名拦");
 
         // 单文件：分隔符为空要拦（DELIMITER '' 必报错）
         let mut csv = ExportDialog::new(ExportFormat::Csv);

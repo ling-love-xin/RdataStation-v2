@@ -308,7 +308,11 @@ pub fn sql_format_preview() -> SettingItem {
                     .font_family(theme.mono_font_family.clone())
                     .text_size(theme.mono_font_size)
                     .children(body.lines().map(|line| {
-                        div().child(if line.is_empty() { " ".to_string() } else { line.to_string() })
+                        div().child(if line.is_empty() {
+                            " ".to_string()
+                        } else {
+                            line.to_string()
+                        })
                     })),
             )
     })

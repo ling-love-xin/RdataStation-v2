@@ -400,7 +400,10 @@ impl SettingsService {
     ///
     /// 读出来的值一定是两档之一：落盘写入已收窄值域，旧配置缺失走 serde 默认。
     pub fn object_double_click(cx: &App) -> String {
-        cx.global::<Settings>().navigator.object_double_click.clone()
+        cx.global::<Settings>()
+            .navigator
+            .object_double_click
+            .clone()
     }
     /// 设置并持久化对象双击行为。
     pub fn set_object_double_click(behavior: String, cx: &mut App) {
@@ -415,7 +418,10 @@ impl SettingsService {
     }
     /// 对象双击落页（`"properties"` / `"data"`；等价 DBeaver `NAVIGATOR_DEFAULT_EDITOR_PAGE`）。
     pub fn default_editor_page(cx: &App) -> String {
-        cx.global::<Settings>().navigator.default_editor_page.clone()
+        cx.global::<Settings>()
+            .navigator
+            .default_editor_page
+            .clone()
     }
     /// 设置并持久化对象双击落页。
     pub fn set_default_editor_page(page: String, cx: &mut App) {

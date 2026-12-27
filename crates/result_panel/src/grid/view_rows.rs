@@ -9,8 +9,8 @@ use super::text::{FindMatcher, cell_matches};
 use crate::ports::FindCriteria;
 use crate::rowset::{LocalRow, RowRef};
 use crate::store::{ColumnKind, ColumnType, RowSource};
-use cell::CellValue;
 use ::shared::string::tsv_cell;
+use cell::CellValue;
 use gpui_kit::component::table::ColumnSort;
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -275,10 +275,11 @@ impl ResultGridDelegate {
         let mut used = vec![false; self.columns.len()];
         for name in &self.display_order {
             if let Some(index) = self.columns.iter().position(|c| c == name)
-                && !used[index] {
-                    used[index] = true;
-                    cache.push(index);
-                }
+                && !used[index]
+            {
+                used[index] = true;
+                cache.push(index);
+            }
         }
         for (index, taken) in used.iter().enumerate() {
             if !taken {
@@ -350,15 +351,96 @@ impl ResultGridDelegate {
         self.rebuild_column_order();
     }
 
-    /// 【B15】冻结 / 取消冻结（切换；返回切换后的状态）
+    /// 把冻结集合收敛成当前显示序上的连续前缀（隐藏列仍计入完整列序）。
+    pub(crate) fn normalize_frozen_prefix(&mut self) {
+        let prefix_len = self
+            .order_cache
+            .iter()
+            .take_while(|data_col| self.frozen.contains(data_col))
+            .count();
+        self.frozen = self.order_cache[..prefix_len].to_vec();
+    }
+
+    /// 列拖拽后按原冻结数量保留新的左前缀；冻结是几何位置，不跟随被拖走的列身份。
+    pub(crate) fn retain_frozen_prefix_count(&mut self, count: usize) {
+        if count == 0 || self.order_cache.is_empty() {
+            self.frozen.clear();
+            return;
+        }
+        let count = count.min(self.order_cache.len());
+        self.frozen = self.order_cache[..count].to_vec();
+    }
+
+    /// 可见列上的冻结前缀长度；gpui-kit 只支持连续左固定列，不能固定任意离散列。
+    pub fn frozen_visible_prefix_len(&self) -> usize {
+        self.view_column_indices()
+            .iter()
+            .take_while(|data_col| self.frozen.contains(data_col))
+            .count()
+    }
+
+    /// 组件视图列（不含行号槽）是否位于冻结前缀内。
+    pub fn is_visible_frozen(&self, view_col: usize) -> bool {
+        view_col < self.frozen_visible_prefix_len()
+    }
+
+    /// 列头/列浏览器菜单文案：非边界列的“冻结”会把前缀收敛到该列，不能假装只切换这一列。
+    pub fn freeze_menu_label(&self, column: usize, column_name: &str) -> String {
+        let Some(view_col) = self.view_column(column) else {
+            return format!("冻结至「{column_name}」");
+        };
+        let prefix_len = self.frozen_visible_prefix_len();
+        if prefix_len > 0 && view_col + 1 == prefix_len {
+            "取消左侧冻结".to_string()
+        } else {
+            format!("冻结至「{column_name}」")
+        }
+    }
+
+    /// 冻结到指定数据列在完整显示序中的位置；再次点击当前前缀末列则取消全部冻结。
+    ///
+    /// 返回该动作后目标列是否仍在冻结前缀中。
     pub fn toggle_freeze(&mut self, column: usize) -> bool {
-        if let Some(at) = self.frozen.iter().position(|frozen| *frozen == column) {
-            self.frozen.remove(at);
+        let Some(position) = self
+            .order_cache
+            .iter()
+            .position(|data_col| *data_col == column)
+        else {
+            return false;
+        };
+        let prefix_len = self
+            .order_cache
+            .iter()
+            .take_while(|data_col| self.frozen.contains(data_col))
+            .count();
+        let is_prefix_end = self.frozen.contains(&column) && position + 1 == prefix_len;
+        if is_prefix_end {
+            self.frozen.clear();
             false
         } else {
-            self.frozen.push(column);
+            self.frozen = self.order_cache[..=position].to_vec();
             true
         }
+    }
+
+    /// 当前顶部冻结行数。
+    pub fn frozen_rows(&self) -> usize {
+        self.frozen_rows
+    }
+
+    /// 设置顶部冻结行数（自动收敛到当前视图行数）。
+    pub fn set_frozen_rows(&mut self, count: usize) {
+        self.frozen_rows = count.min(self.view_len());
+    }
+
+    /// 冻结到第 `row + 1` 个视图行。
+    pub fn freeze_rows_through(&mut self, row: usize) {
+        self.set_frozen_rows(row.saturating_add(1));
+    }
+
+    /// 取消顶部行冻结。
+    pub fn unfreeze_rows(&mut self) {
+        self.frozen_rows = 0;
     }
 
     /// 【B15】设置本地筛选词（空 = 不筛）；只改视图行序，不重查
@@ -392,9 +474,7 @@ impl ResultGridDelegate {
 
     /// 【结果内查找】当前临时过滤词（`None` = 不过滤）
     pub fn find_filter(&self) -> Option<&str> {
-        self.find_filter
-            .as_ref()
-            .map(|find| find.needle.as_str())
+        self.find_filter.as_ref().map(|find| find.needle.as_str())
     }
 
     /// 【B15】筛选后的行（导出跟随筛选：原型 §5.5 的口径）
@@ -489,9 +569,10 @@ impl ResultGridDelegate {
             sort: self.sort,
         };
         if let Some((cached_fp, text)) = &*self.text_cache.borrow()
-            && cached_fp == &fp {
-                return text.clone();
-            }
+            && cached_fp == &fp
+        {
+            return text.clone();
+        }
         let text = self.compute_text_presentation();
         *self.text_cache.borrow_mut() = Some((fp, text.clone()));
         text
@@ -594,13 +675,42 @@ impl ResultGridDelegate {
         (lines.join("\n"), count)
     }
 
-    /// 【B15】当前排序（数据列下标，是否降序）
+    /// 当前表头排序状态（数据列下标，是否降序）。
+    ///
+    /// 源库排序重查完成后优先返回服务端状态；否则回退到本地视图排序。
     pub fn sort_state(&self) -> Option<(usize, bool)> {
-        self.sort
+        self.server_sort.or(self.sort)
     }
 
-    /// 【B15】应用本地排序（`None` = 回原顺序）；组件库的列头点击最终走到这里
+    /// 按列名回填源库排序状态；列已不存在时清空，避免图标指到另一列。
+    ///
+    /// 这是纯展示态：行顺序已经由源库 `ORDER BY` 决定，这里不能再触发本地排序。
+    pub fn apply_server_sort_name(&mut self, column: &str, descending: bool) {
+        let index = self.columns.iter().position(|name| name == column);
+        self.server_sort = index.map(|index| (index, descending));
+    }
+
+    /// 清空服务端排序展示态。
+    pub fn clear_server_sort(&mut self) {
+        self.server_sort = None;
+    }
+
+    /// 排序请求已发出：按数据列名暂存，等下一份结果替换时恢复图标。
+    ///
+    /// `sort = None` 表示取消排序；取消成功后 `set_data` 自身会清空旧状态，因此不需要暂存。
+    pub fn arm_server_sort_request(&mut self, sort: Option<(usize, bool)>) {
+        self.pending_server_sort = sort.and_then(|(index, descending)| {
+            self.columns
+                .get(index)
+                .cloned()
+                .map(|column| (column, descending))
+        });
+    }
+
+    /// 【B15】应用本地排序（`None` = 回原顺序）；本地数据视图使用。
     pub fn apply_sort(&mut self, sort: Option<(usize, bool)>) {
+        // 显式本地排序与服务端排序是两种互斥的数据顺序；本地重排时不能继续显示旧源库图标。
+        self.server_sort = None;
         self.sort = sort;
         self.rebuild_view_rows();
     }
@@ -643,7 +753,9 @@ impl ResultGridDelegate {
             .map(|find| FindMatcher::new(find.criteria, &find.needle));
         let mut data: Vec<usize> = match &self.source {
             // 【D1a-3d】落表档：筛选 / 排序下推到本地 spill 表，不把全量行搬回 Rust
-            Some(source) if source.is_spilled() => self.spill_view_data(&filter, find_matcher.as_ref()),
+            Some(source) if source.is_spilled() => {
+                self.spill_view_data(&filter, find_matcher.as_ref())
+            }
             _ => (0..self.data_len())
                 .filter(|ix| {
                     !self.local.as_ref().is_some_and(|set| set.is_deleted(*ix))
@@ -657,18 +769,19 @@ impl ResultGridDelegate {
         };
         // 落表档的排序已在 SQL 侧完成（`row_ids_ordered`），这里不再比较
         if !self.source.as_ref().is_some_and(RowSource::is_spilled)
-            && let Some((column, descending)) = self.sort {
-                // 稳定排序：同值时按原顺序（用数据行号做 tie-break，与快排的不稳定性无关）
-                data.sort_by(|left, right| {
-                    let ordering = self.compare_rows(*left, *right, column);
-                    let ordering = if descending {
-                        ordering.reverse()
-                    } else {
-                        ordering
-                    };
-                    ordering.then(left.cmp(right))
-                });
-            }
+            && let Some((column, descending)) = self.sort
+        {
+            // 稳定排序：同值时按原顺序（用数据行号做 tie-break，与快排的不稳定性无关）
+            data.sort_by(|left, right| {
+                let ordering = self.compare_rows(*left, *right, column);
+                let ordering = if descending {
+                    ordering.reverse()
+                } else {
+                    ordering
+                };
+                ordering.then(left.cmp(right))
+            });
+        }
         let mut view: Vec<RowRef> = data.into_iter().map(RowRef::Data).collect();
         // 本地行：命中筛选才出现，不参与排序，按登记序追加在底层区段末尾
         if let Some(local) = &self.local {
@@ -729,12 +842,11 @@ impl ResultGridDelegate {
         if let Some((column, descending)) = self.sort {
             // 列号越界（如结果换了列）就放弃下推，至少不产出错序
             if column < spill.column_count() {
-                let ordered = spill.row_ids_ordered(column, descending).unwrap_or_default();
+                let ordered = spill
+                    .row_ids_ordered(column, descending)
+                    .unwrap_or_default();
                 let keep: HashSet<usize> = ids.into_iter().collect();
-                ids = ordered
-                    .into_iter()
-                    .filter(|ix| keep.contains(ix))
-                    .collect();
+                ids = ordered.into_iter().filter(|ix| keep.contains(ix)).collect();
             }
         }
         ids
@@ -777,9 +889,7 @@ impl ResultGridDelegate {
                 .filter(|(_, expansion)| expansion.row == row && expansion.path.is_empty())
                 .map(|(key, _)| key)
                 .collect();
-            tops.sort_by_key(|key| {
-                self.expanded_arrays[*key].column
-            });
+            tops.sort_by_key(|key| self.expanded_arrays[*key].column);
             let mut sub_index = 0usize;
             for key in tops {
                 let count = self.expanded_arrays[key].values.len();
@@ -971,7 +1081,7 @@ impl ResultGridDelegate {
     ///
     /// `Default` = 可排但未排（组件库画的是“上下箭头”图标）；当前排序列才给升/降。
     pub(crate) fn sort_mark(&self, index: usize) -> ColumnSort {
-        match self.sort {
+        match self.sort_state() {
             Some((column, true)) if column == index => ColumnSort::Descending,
             Some((column, false)) if column == index => ColumnSort::Ascending,
             _ => ColumnSort::Default,
@@ -1167,7 +1277,10 @@ impl ResultGridDelegate {
 ///
 /// 两边都像数字就按**数值**比（`1, 2, 10` 不该排成 `1, 10, 2`——展示文本是字符串，
 /// 但用户看的是数）；否则按字符串比。`None`（缺列）排在最后。
-pub(crate) fn compare_cells(left: Option<&CellValue>, right: Option<&CellValue>) -> std::cmp::Ordering {
+pub(crate) fn compare_cells(
+    left: Option<&CellValue>,
+    right: Option<&CellValue>,
+) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     let (Some(left), Some(right)) = (left, right) else {
         return match (left.is_some(), right.is_some()) {

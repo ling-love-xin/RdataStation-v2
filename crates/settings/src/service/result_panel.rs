@@ -164,6 +164,16 @@ pub(crate) fn apply_slot(
             }
             persist(&cx.global::<Settings>().clone());
         }
+        Slot::ResultPanelAllowEngineFeatures => {
+            let Some(on) = value.as_bool() else {
+                return false;
+            };
+            {
+                let settings = cx.global_mut::<Settings>();
+                settings.result_panel.allow_engine_features = on;
+            }
+            persist(&cx.global::<Settings>().clone());
+        }
         Slot::ResultPanelSegmentRows => {
             // 【R6】一段行数：数值项，`< 1` 直接拒绝（对齐
             // `ResultSetPreferences.MIN_SEGMENT_SIZE = 1`；面板侧输入框已按同口径过滤，
@@ -711,12 +721,7 @@ impl crate::service::SettingsService {
     /// 【选中统计】一次写状态栏三项开关（右键菜单三项切换后由宿主落盘）。
     ///
     /// 合并成一次调用：改一个开关不该触发三次写盘。三项与现值全同则不写。
-    pub fn set_result_panel_selection_stats(
-        rows: bool,
-        columns: bool,
-        cells: bool,
-        cx: &mut App,
-    ) {
+    pub fn set_result_panel_selection_stats(rows: bool, columns: bool, cells: bool, cx: &mut App) {
         let current = {
             let s = cx.global::<Settings>();
             (
@@ -747,6 +752,18 @@ impl crate::service::SettingsService {
         {
             let settings = cx.global_mut::<Settings>();
             settings.result_panel.show_filter_panel = on;
+        }
+        persist(&cx.global::<Settings>().clone());
+    }
+
+    /// 写「允许结果集进入分析引擎」开关；与现值相同则不写盘。
+    pub fn set_result_panel_allow_engine_features(on: bool, cx: &mut App) {
+        if cx.global::<Settings>().result_panel.allow_engine_features == on {
+            return;
+        }
+        {
+            let settings = cx.global_mut::<Settings>();
+            settings.result_panel.allow_engine_features = on;
         }
         persist(&cx.global::<Settings>().clone());
     }

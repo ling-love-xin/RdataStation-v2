@@ -98,10 +98,13 @@ mod tests {
     /// 升级不能把当时开着的勿扰静默丢掉（那会让通知突然又弹出来）。
     #[test]
     fn legacy_do_not_disturb_migrates_to_silent_in_app() {
-        let n: Notifications = serde_json::from_str(r#"{"do_not_disturb": true}"#)
-            .expect("旧配置应能解析");
+        let n: Notifications =
+            serde_json::from_str(r#"{"do_not_disturb": true}"#).expect("旧配置应能解析");
         assert!(n.silent_in_app, "旧的勿扰至少应保住「不弹」这一半");
-        assert!(!n.silent_system, "同一个键读不到第二个字段，系统通知回到默认");
+        assert!(
+            !n.silent_system,
+            "同一个键读不到第二个字段，系统通知回到默认"
+        );
         // 其余字段仍取默认
         assert_eq!(n.success_autohide_secs, 3);
         assert_eq!(n.info_autohide_secs, 3);

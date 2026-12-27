@@ -734,8 +734,9 @@ impl RenderOnce for TabBar {
             tab.indicator_ready = indicator_ready;
             tab.indicator_epoch = indicator_epoch;
             tab.hovered = hovered_ix == Some(ix);
-            // 【项目私有 patch】拖拽重排：整条标签条的回调下发给每个标签
-            tab.reorder = self.on_reorder.clone();
+            // 拖拽重排由下方 `attach_drag_reorder` 统一注册。不要再恢复旧的
+            // component Tab → base Tab 私有桥：两条路径会在同一个元素上各注册一次
+            // `on_drag`，gpui-fast debug 构建会直接 panic。
             tab.separator = self.variant == TabVariant::Folder
                 && ix + 1 < num_tabs
                 && !has_shape(ix)

@@ -58,10 +58,7 @@ pub fn cell_at_point(x: f32, y: f32, g: &CellHitGeometry) -> Option<(usize, usiz
     let col = if col_start > 0 && x < g.left_fixed_width {
         // 左固定区：从列 0 起累积，不受 scroll_x 影响
         index_in_range(g, 0, col_start, x)
-    } else if g.right_fixed_width > 0.0
-        && col_end < cols
-        && x >= g.width - g.right_fixed_width
-    {
+    } else if g.right_fixed_width > 0.0 && col_end < cols && x >= g.width - g.right_fixed_width {
         // 右固定区：贴容器右缘
         let x_right = x - (g.width - g.right_fixed_width);
         index_in_range(g, col_end, cols, x_right)
@@ -93,7 +90,7 @@ fn index_in_range(g: &CellHitGeometry, start: usize, end: usize, x: f32) -> usiz
 
 #[cfg(test)]
 mod tests {
-    use super::{cell_at_point, CellHitGeometry};
+    use super::{CellHitGeometry, cell_at_point};
 
     fn base() -> CellHitGeometry {
         CellHitGeometry {

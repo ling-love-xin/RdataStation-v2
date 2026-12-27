@@ -486,7 +486,10 @@ mod tests {
 
         assert!(set.is_deleted(2), "已提交删除的行仍然不显示");
         assert!(set.is_deleted(5), "未提交删除的行同样不显示");
-        assert!(!set.deleted_rows().contains(&2), "已提交的不再拼进 DELETE，避免重复写");
+        assert!(
+            !set.deleted_rows().contains(&2),
+            "已提交的不再拼进 DELETE，避免重复写"
+        );
         assert!(set.deleted_rows().contains(&5));
         assert_eq!(set.deleted_count(), 1, "待提交只剩一行 → 状态栏不显脏");
         assert_eq!(set.committed_deleted_count(), 1);

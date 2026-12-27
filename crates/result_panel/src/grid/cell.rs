@@ -324,8 +324,7 @@ pub(crate) fn render_td(
             move |_: &MouseDownEvent, window: &mut Window, app: &mut App| {
                 let changed = table.update(app, |state, cx| {
                     let delegate = state.delegate_mut();
-                    let Some(crate::rowset::RowRef::Data(data_row)) =
-                        delegate.reference_of(row_ix)
+                    let Some(crate::rowset::RowRef::Data(data_row)) = delegate.reference_of(row_ix)
                     else {
                         return false;
                     };
@@ -555,9 +554,7 @@ pub(crate) fn render_td(
         .when_some(local_bg, |cell, bg| cell.bg(bg))
         // 【T2a-3】脏格（未提交变更）：DBeaver `cell.modified.background` 同角色底色
         //（产品 token `result.cell.modified.background`；资产缺失回退旧口径 warning 16%）
-        .when(delegate.is_dirty(row_ix, col_ix), |cell| {
-            cell.bg(dirty_bg)
-        })
+        .when(delegate.is_dirty(row_ix, col_ix), |cell| cell.bg(dirty_bg))
         // 【T2a-6】冲突格（提交没写进去）：DBeaver `cell.error.background` 同角色底色，
         // 与脏格区分——优先级高于脏格（冲突格先被标过 dirty 的可能性存在：同一格再编辑
         // 后提交，两段底色会叠）；产品 token `result.cell.error.background`，
@@ -568,9 +565,7 @@ pub(crate) fn render_td(
         // 【K9b】「可能已过期」格（写回成功、重读失败）：第三种底色，与脏格（黄）/
         // 冲突（红）都区分开——写是成功的，只是没核对上；用户不用做决定，重跑一次就消。
         // 产品 token `result.cell.stale.background`，资产缺失回退 info 16%。
-        .when(delegate.is_stale(row_ix, col_ix), |cell| {
-            cell.bg(stale_bg)
-        })
+        .when(delegate.is_stale(row_ix, col_ix), |cell| cell.bg(stale_bg))
         // 【D10】矩形选区覆盖层（与组件画焦点格那层同构：绝对铺满 + 同槽半透明色）。
         // 用覆盖层而不是 `.bg()`：类型样式底色 / 本地行底色 / 脏格色都要透出来——
         // DBeaver 的选中也是叠在格子底色**之上**画的，不是替换底色。
@@ -861,7 +856,12 @@ pub(crate) fn array_tree_items(text: &str) -> Option<Vec<TreeItem>> {
                     TreeItem::new(path.to_string(), format!("{key} 数组 [{}]", inner.len()))
                         .expanded(depth < 2);
                 for (i, child) in inner.iter().take(ARRAY_TREE_CHILD_LIMIT).enumerate() {
-                    node = node.child(build(child, &i.to_string(), &format!("{path}[{i}]"), depth + 1));
+                    node = node.child(build(
+                        child,
+                        &i.to_string(),
+                        &format!("{path}[{i}]"),
+                        depth + 1,
+                    ));
                 }
                 if inner.len() > ARRAY_TREE_CHILD_LIMIT {
                     node = node.child(TreeItem::new(
@@ -876,7 +876,8 @@ pub(crate) fn array_tree_items(text: &str) -> Option<Vec<TreeItem>> {
     }
 
     let items = crate::store::parse_pg_array_literal(text)?;
-    let mut root = TreeItem::new("$".to_string(), format!("$ 数组 [{}]", items.len())).expanded(true);
+    let mut root =
+        TreeItem::new("$".to_string(), format!("$ 数组 [{}]", items.len())).expanded(true);
     for (i, item) in items.iter().take(ARRAY_TREE_CHILD_LIMIT).enumerate() {
         root = root.child(build(item, &i.to_string(), &format!("$[{i}]"), 1));
     }

@@ -6,41 +6,43 @@ use crate::grid::cell::{
     clip_cell_display, detect_image_format, hex_lines, image_format_of, json_tree_items,
     pretty_json_display,
 };
-use crate::grid::header::{column_header_extra_text, header_tooltip_lines};
+use crate::grid::header::{
+    column_header_extra_lines, column_header_extra_text, header_tooltip_lines,
+};
 use crate::grid::stats::{
     column_stats_with, distinct_count, distinct_count_with, fmt_grouped, fmt_stat_num, median_of,
     median_of_with, mode_of, mode_of_with, text_minmax, text_minmax_with,
 };
-use crate::grid::status::{
-    ResultControls, format_integer_cell, render_status_row, render_toolbar,
-};
 use crate::grid::status::{FIRST_PAGER_ACTION, FIRST_SYSTEM_ACTION};
-use crate::grid::text::{cell_matches, clip_bytes, find_in_cell, normalize_query_preview, preview_of};
+use crate::grid::status::{ResultControls, format_integer_cell, render_status_row, render_toolbar};
+use crate::grid::text::{
+    cell_matches, clip_bytes, find_in_cell, normalize_query_preview, preview_of,
+};
 use crate::grid::view_rows::compare_cells;
-use crate::ports::{FindCriteria, Presentation};
-use gpui_kit::ImageFormat;
 use crate::grid::{
     CELL_DISPLAY_LIMIT, ContextAction, ContextTarget, GridSelection, ResultGridDelegate,
-    ResultMatch, ResultStatus, ResultToolbar, SelectionStatKind, SelectionStatPrefs,
-    can_edit_cell, column_browser_menu_items, column_distinct_values, column_menu_items,
-    column_stats, column_stats_from_values, context_menu_items, duration_text,
-    filter_panel_menu_item, filter_settings_menu_items, filters_menu_items, format_cell_text,
-    format_cell_text_with, layout_presentation_menu_items, reset_cell_applicable, row_action_state,
-    row_number_menu_items, row_target_state, selection_stat_menu_items, selection_statistics,
-    stats_lines, status_action_placeholders, status_segments, thousands, validate_edit_value,
+    ResultMatch, ResultStatus, ResultToolbar, SelectionStatKind, SelectionStatPrefs, can_edit_cell,
+    column_browser_menu_items, column_distinct_values, column_menu_items, column_stats,
+    column_stats_from_values, context_menu_items, duration_text, filter_panel_menu_item,
+    filter_settings_menu_items, filters_menu_items, format_cell_text, format_cell_text_with,
+    layout_presentation_menu_items, reset_cell_applicable, row_action_state, row_number_menu_items,
+    row_target_state, selection_stat_menu_items, selection_statistics, stats_lines,
+    status_action_placeholders, status_segments, thousands, validate_edit_value,
 };
+use crate::ports::{FindCriteria, Presentation};
 use crate::rowset::{LocalRow, LocalRowSet, RowRef};
 use crate::store::{ColumnKind, ColumnType};
 use ::shared::{CurrentTier, FactFrame};
-use cell::CellValue;
 use arrow::array::{ArrayRef, Decimal128Array, Int64Array, StringArray};
 use arrow::datatypes::{Field, Schema};
 use arrow::record_batch::RecordBatch;
+use cell::CellValue;
 use gpui_kit::App;
+use gpui_kit::ImageFormat;
 use gpui_kit::TextAlign;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::table::{ColumnSort, TableDelegate as _};
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::table::{ColumnSort, TableDelegate as _};
 use gpui_kit::{AppContext as _, ParentElement as _, Styled as _};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -99,6 +101,7 @@ fn target(value: &str, name: &str, column: usize) -> ContextTarget {
         row: 0,
         rows: 2,
         frozen: false,
+        freeze_label: String::new(),
         hidden_columns: 0,
         insight: false,
         analyze: false,
@@ -536,11 +539,21 @@ fn context_menu_row_actions_gate_on_editable_and_deleted() {
         .expect("可编辑结果集要摆删除行");
     let from_above = items
         .iter()
-        .find(|item| matches!(item.action, ContextAction::CopyRowValuesFrom { above: true, .. }))
+        .find(|item| {
+            matches!(
+                item.action,
+                ContextAction::CopyRowValuesFrom { above: true, .. }
+            )
+        })
         .expect("可编辑结果集要摆「从上一行复制」");
     let from_below = items
         .iter()
-        .find(|item| matches!(item.action, ContextAction::CopyRowValuesFrom { above: false, .. }))
+        .find(|item| {
+            matches!(
+                item.action,
+                ContextAction::CopyRowValuesFrom { above: false, .. }
+            )
+        })
         .expect("可编辑结果集要摆「从下一行复制」");
     assert_eq!(insert.action, ContextAction::InsertRowBelow(0));
     assert_eq!(duplicate.action, ContextAction::DuplicateRow(0));
@@ -602,10 +615,12 @@ fn context_menu_row_actions_gate_on_editable_and_deleted() {
         .expect("排序段至少有一项");
     let last_sort = items
         .iter()
-        .rposition(|item| matches!(
-            item.action,
-            ContextAction::SortDown { .. } | ContextAction::ClearSort
-        ))
+        .rposition(|item| {
+            matches!(
+                item.action,
+                ContextAction::SortDown { .. } | ContextAction::ClearSort
+            )
+        })
         .expect("排序段至少有一项");
     assert!(last_copy < first_sort, "排序段排在复制段之后");
     assert!(
@@ -795,7 +810,10 @@ fn reset_cell_item_appears_only_when_dirty_or_deleted() {
         ContextAction::ResetCell { row: 0, column: 1 },
         "落点与「修改单元格」同一格（`column` 是数据列下标，出菜单时 +1）"
     );
-    assert_eq!(reset.label, "重置单元格", "文案对仗「修改单元格」（§9.24 口径）");
+    assert_eq!(
+        reset.label, "重置单元格",
+        "文案对仗「修改单元格」（§9.24 口径）"
+    );
     assert!(!reset.separator_before, "与「修改单元格」同组，不插分隔线");
     assert!(!reset.disabled, "条件成立的项就是可点的");
 
@@ -808,7 +826,10 @@ fn reset_cell_item_appears_only_when_dirty_or_deleted() {
         .iter()
         .find(|item| matches!(item.action, ContextAction::ResetCell { .. }))
         .expect("已删行要摆「重置单元格」");
-    assert!(!reset.disabled, "已删行的「重置单元格」可点（它正是恢复通道）");
+    assert!(
+        !reset.disabled,
+        "已删行的「重置单元格」可点（它正是恢复通道）"
+    );
 
     // 记录视图（只读呈现）：编辑段整段不摆，自然也没有重置
     let mut record = target("orders", "name", 1);
@@ -983,7 +1004,10 @@ fn context_menu_only_offers_insight_when_available() {
         with.len() - ix,
         9,
         "洞察项起算应只剩它自己 + 呈现方式组 4 项 + 三颗统计 + 筛选条显隐：{:?}",
-        with[ix..].iter().map(|i| i.label.as_str()).collect::<Vec<_>>()
+        with[ix..]
+            .iter()
+            .map(|i| i.label.as_str())
+            .collect::<Vec<_>>()
     );
 }
 
@@ -1043,10 +1067,7 @@ fn query_preview_strips_comments_and_folds_whitespace() {
         "select ab from t"
     );
     // 未闭合块注释原样保留（空白照样折叠）
-    assert_eq!(
-        normalize_query_preview("select /* x\n  y"),
-        "select /* x y"
-    );
+    assert_eq!(normalize_query_preview("select /* x\n  y"), "select /* x y");
     // 空白折叠 + 去首尾
     assert_eq!(
         normalize_query_preview("  select\t\r\n  a   b  "),
@@ -1169,7 +1190,10 @@ fn row_copy_prefers_the_null_bitmap_over_the_cell_text() {
     ]));
     grid.set_result_table(Some("orders".to_string()));
 
-    assert_eq!(grid.row_json_text(0), "{\n  \"id\": \"1\",\n  \"name\": null\n}");
+    assert_eq!(
+        grid.row_json_text(0),
+        "{\n  \"id\": \"1\",\n  \"name\": null\n}"
+    );
     assert_eq!(
         grid.row_json_text(1),
         "{\n  \"id\": \"2\",\n  \"name\": \"NULL\"\n}",
@@ -1206,14 +1230,16 @@ fn set_data_drops_the_previous_null_bitmap() {
 fn freezing_columns_toggles_and_resets_with_data() {
     let mut grid = grid();
     assert!(!grid.is_frozen(0));
-    assert!(grid.toggle_freeze(0), "第一次是冻结");
+    assert!(grid.toggle_freeze(0), "第一次冻结到首列");
     assert!(grid.is_frozen(0));
-    assert!(grid.toggle_freeze(1));
-    assert!(!grid.toggle_freeze(0), "再切一次是取消");
-    assert!(!grid.is_frozen(0) && grid.is_frozen(1));
+    assert!(grid.toggle_freeze(1), "冻结第二列时补齐连续前缀");
+    assert!(grid.is_frozen(0) && grid.is_frozen(1));
+    assert_eq!(grid.frozen_visible_prefix_len(), 2);
+    assert!(!grid.toggle_freeze(1), "再次点击前缀末列取消全部冻结");
+    assert!(!grid.is_frozen(0) && !grid.is_frozen(1));
 
     grid.set_data(vec!["a".to_string()], vec![vec!["1".to_string()]]);
-    assert!(!grid.is_frozen(1), "换了一份结果：冻结不跟过来");
+    assert!(!grid.is_frozen(0), "换了一份结果：冻结不跟过来");
 }
 
 /// 【B15】筛选只改视图行序：命中那些行还在原位，行号跟的是视图
@@ -1344,7 +1370,10 @@ fn decimal_text_sorting_is_exact_beyond_f64_precision() {
     );
     // 小数位逐位、右侧补零
     assert_eq!(
-        compare_cells(Some(&text_cell("0.123456789012345678901")), Some(&text_cell("0.123456789012345678902"))),
+        compare_cells(
+            Some(&text_cell("0.123456789012345678901")),
+            Some(&text_cell("0.123456789012345678902"))
+        ),
         Ordering::Less
     );
     // 非纯十进制（指数 / 千分位）仍走旧的 f64 / 文本口径，不被误判
@@ -1656,24 +1685,27 @@ fn finding_backwards_and_counting_matches_mirror_forward() {
         2,
         "第三个格 `orders_archive` 也命中（子串口径），`#` 槽不参与"
     );
-    assert_eq!(grid.count_find_matches("   ", FindCriteria::default()), 0, "空词一个也不算");
+    assert_eq!(
+        grid.count_find_matches("   ", FindCriteria::default()),
+        0,
+        "空词一个也不算"
+    );
 
     // 反向：从末尾往回走，最后绕回最后一条
     assert_eq!(
-        grid.find_prev("orders", FindCriteria::default(), None).map(|hit| (hit.row, hit.col)),
+        grid.find_prev("orders", FindCriteria::default(), None)
+            .map(|hit| (hit.row, hit.col)),
         Some((2, 2)),
         "没给起点时反向从末尾开始"
     );
     assert_eq!(
-        grid
-            .find_prev("orders", FindCriteria::default(), Some((2, 2)))
+        grid.find_prev("orders", FindCriteria::default(), Some((2, 2)))
             .map(|hit| (hit.row, hit.col)),
         Some((0, 2)),
         "从上一处往前：中间行不命中，回到第 0 行"
     );
     assert_eq!(
-        grid
-            .find_prev("orders", FindCriteria::default(), Some((0, 2)))
+        grid.find_prev("orders", FindCriteria::default(), Some((0, 2)))
             .map(|hit| (hit.row, hit.col)),
         Some((2, 2)),
         "到头绕回末尾"
@@ -1682,7 +1714,11 @@ fn finding_backwards_and_counting_matches_mirror_forward() {
 
     // 筛选后只数看得见的行：`orders` 那两行里只剩一行还能看见
     grid.set_filter("users");
-    assert_eq!(grid.count_find_matches("orders", FindCriteria::default()), 0, "看不见的行不计命中");
+    assert_eq!(
+        grid.count_find_matches("orders", FindCriteria::default()),
+        0,
+        "看不见的行不计命中"
+    );
     assert_eq!(grid.count_find_matches("users", FindCriteria::default()), 1);
 }
 
@@ -1700,12 +1736,14 @@ fn finding_in_the_result_walks_the_visible_rows_and_wraps() {
         "第一处命中的是**数据列**（行号槽不是数据）"
     );
     assert_eq!(
-        grid.find_next("orders", FindCriteria::default(), Some((0, 2))).map(|hit| hit.row),
+        grid.find_next("orders", FindCriteria::default(), Some((0, 2)))
+            .map(|hit| hit.row),
         Some(2),
         "从上一处继续：中间那行的第二列（users）不命中，继续往后找"
     );
     assert_eq!(
-        grid.find_next("orders", FindCriteria::default(), Some((2, 2))).map(|hit| hit.row),
+        grid.find_next("orders", FindCriteria::default(), Some((2, 2)))
+            .map(|hit| hit.row),
         Some(0),
         "找不到就绕回开头（表是圆的）"
     );
@@ -1720,7 +1758,11 @@ fn finding_in_the_result_walks_the_visible_rows_and_wraps() {
         })
     );
     assert_eq!(grid.find_next("nope", FindCriteria::default(), None), None);
-    assert_eq!(grid.find_next("   ", FindCriteria::default(), None), None, "空词不找任何东西");
+    assert_eq!(
+        grid.find_next("   ", FindCriteria::default(), None),
+        None,
+        "空词不找任何东西"
+    );
 
     // 含非 ASCII 的格：命中但不给格内区间（宿主退化成整格高亮）
     let chinese = grid_with(&[&["1", "订单_2026"]]);
@@ -1735,8 +1777,15 @@ fn finding_in_the_result_walks_the_visible_rows_and_wraps() {
 
     // 筛选之后只找**看得见的行**（找到看不见的行等于没找到）
     grid.set_filter("users");
-    assert_eq!(grid.find_next("orders", FindCriteria::default(), None), None);
-    assert_eq!(grid.find_next("users", FindCriteria::default(), None).map(|hit| hit.row), Some(0));
+    assert_eq!(
+        grid.find_next("orders", FindCriteria::default(), None),
+        None
+    );
+    assert_eq!(
+        grid.find_next("users", FindCriteria::default(), None)
+            .map(|hit| hit.row),
+        Some(0)
+    );
 }
 
 /// 【B15】换一份结果：排序跟不过来（列都可能不是同一批），筛选词留着（用户还在找同样的东西）
@@ -1779,11 +1828,9 @@ fn clearing_drops_previous_rows() {
     assert!(grid.columns_for_test().is_empty());
 }
 
-/// 【排序 2026-11-27】排序图标改自绘后，`column()` **不再**向组件声明 `sort`
+/// 表头排序图标由业务表头渲染，`column()` 不启用 kit 自带的追加排序 slot。
 ///
-/// 组件槽（12px Lucide 双 chevron）与真值（16px 单支带杆箭头三态）不是同一个图形，
-/// `Column` 也没有图标字段，所以组件那条路整条关掉（`sort: None` → `render_sort_icon` 早退）。
-/// 排序态仍由 delegate 自持：`sort_mark` 按当前排序给升/降/未排，`apply_sort` 改真值。
+/// 这样可以保留“筛选图标 → 排序图标 → 列菜单”的顺序，并把点击转成源库排序请求。
 #[gpui_kit::test]
 fn sorting_state_lives_in_the_delegate_not_in_component_columns(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::init);
@@ -1791,7 +1838,11 @@ fn sorting_state_lives_in_the_delegate_not_in_component_columns(cx: &mut gpui_ki
     cx.update(|cx: &mut App| {
         // 所有列（含数据列）都不声明 `sort`：组件因此不画它那个 12px 槽
         assert_eq!(grid.column(0, cx).sort, None, "行号槽不是数据列");
-        assert_eq!(grid.column(1, cx).sort, None, "数据列改自绘，不再声明组件 sort");
+        assert_eq!(
+            grid.column(1, cx).sort,
+            None,
+            "数据列改自绘，不再声明组件 sort"
+        );
         assert_eq!(grid.column(2, cx).sort, None);
     });
     // 排序态在 delegate：未排 → 升 → 降 → 清空
@@ -1803,6 +1854,43 @@ fn sorting_state_lives_in_the_delegate_not_in_component_columns(cx: &mut gpui_ki
     assert_eq!(grid.sort_mark(0), ColumnSort::Descending, "降序");
     grid.apply_sort(None);
     assert_eq!(grid.sort_mark(0), ColumnSort::Default, "清空");
+}
+
+#[test]
+fn server_sort_marks_header_without_reordering_loaded_rows() {
+    let mut grid = grid_with(&[&["2", "b"], &["1", "a"]]);
+    let original = grid.visible_rows();
+
+    grid.apply_server_sort_name("name", true);
+
+    assert_eq!(grid.sort_state(), Some((1, true)));
+    assert_eq!(grid.sort_mark(1), ColumnSort::Descending);
+    assert_eq!(
+        grid.visible_rows(),
+        original,
+        "服务端排序只回填图标，不能再本地重排已加载页"
+    );
+
+    grid.apply_server_sort_name("missing", false);
+    assert_eq!(grid.sort_state(), None, "结果列变化后未知列不能保留旧下标");
+}
+
+#[test]
+fn pending_server_sort_is_consumed_by_replacement_data() {
+    let mut grid = grid_with(&[&["2", "b"], &["1", "a"]]);
+    grid.arm_server_sort_request(Some((1, false)));
+
+    grid.set_data(
+        vec!["id".to_string(), "name".to_string()],
+        vec![vec!["1".to_string(), "a".to_string()]],
+    );
+
+    assert_eq!(grid.sort_state(), Some((1, false)));
+    assert_eq!(grid.sort_mark(1), ColumnSort::Ascending);
+    assert_eq!(
+        grid.pending_server_sort, None,
+        "暂存状态只能消费一次，不能污染之后的无关同步"
+    );
 }
 
 /// 【P1-5】拖过的列宽按列名记进 delegate，重建表头（`column()` 重取）时恢复；
@@ -2169,6 +2257,7 @@ fn column_menu_is_the_column_level_subset() {
         row: 3,
         rows: 12,
         frozen: false,
+        freeze_label: String::new(),
         hidden_columns: 0,
         insight: false,
         analyze: false,
@@ -2194,7 +2283,7 @@ fn column_menu_is_the_column_level_subset() {
     assert!(labels.contains(&"按「id」升序"));
     assert!(labels.contains(&"按「id」降序"));
     assert!(labels.contains(&"复制此列（12 个取值）"));
-    assert!(labels.contains(&"冻结「id」"));
+    assert!(labels.contains(&"冻结至「id」"));
     assert!(labels.contains(&"隐藏「id」"));
     assert!(labels.contains(&"列统计「id」"));
     // 值与行动作不属于列头
@@ -2220,6 +2309,7 @@ fn column_menu_ends_with_the_four_filter_commands() {
         row: 0,
         rows: 12,
         frozen: false,
+        freeze_label: String::new(),
         hidden_columns: 0,
         insight: false,
         analyze: false,
@@ -2297,7 +2387,7 @@ fn column_browser_menu_is_local_column_subset() {
         "这一项的动作是纯 Clipboard 语义，不依赖宿主钩子"
     );
     assert!(labels.contains(&"复制此列（2 个取值）"));
-    assert!(labels.contains(&"冻结「id」"));
+    assert!(labels.contains(&"冻结至「id」"));
     assert!(labels.contains(&"隐藏「id」"));
     assert!(labels.contains(&"列统计「id」"));
     // 不摆排序下发 / 值筛选 / 洞察 / 值与行动作
@@ -2317,13 +2407,15 @@ fn column_browser_menu_is_local_column_subset() {
 
 /// 清单菜单条件项：排序生效 → 取消排序；有隐藏列 → 显示全部列；冻结中 → 文案反向。
 #[test]
-fn column_browser_menu_shows_conditional_items() {    let mut target = target("", "name", 2);
+fn column_browser_menu_shows_conditional_items() {
+    let mut target = target("", "name", 2);
     target.frozen = true;
+    target.freeze_label = "取消左侧冻结".to_string();
     target.hidden_columns = 2;
     target.sort_active = true;
     let items = column_browser_menu_items(&target);
     let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
-    assert!(labels.contains(&"取消冻结此列"));
+    assert!(labels.contains(&"取消左侧冻结"));
     assert!(labels.contains(&"显示全部列"));
     assert!(labels.contains(&"取消排序「name」"));
 }
@@ -2374,10 +2466,7 @@ fn context_menu_shows_analyze_result_set_only_when_available() {
         .find(|i| i.label.contains("进入分析引擎"))
         .expect("有入口时要摆这一项");
     assert_eq!(persist_item.label, "进入分析引擎…（2 行）");
-    assert!(matches!(
-        persist_item.action,
-        ContextAction::EnterEngine
-    ));
+    assert!(matches!(persist_item.action, ContextAction::EnterEngine));
 
     // 列头 / 清单菜单只做列级动作：整表入口不出现在这两处
     let head = column_menu_items(&t);
@@ -2402,7 +2491,7 @@ fn column_browser_menu_actions_map_to_local_column_actions() {
         ContextAction::CopyColumn(3)
     ));
     assert!(matches!(
-        by_label["冻结「name」"],
+        by_label["冻结至「name」"],
         ContextAction::ToggleFreeze(3)
     ));
     assert!(matches!(
@@ -2426,6 +2515,7 @@ fn column_menu_shows_conditional_items() {
         row: 0,
         rows: 5,
         frozen: true,
+        freeze_label: "取消左侧冻结".to_string(),
         hidden_columns: 2,
         insight: true,
         analyze: false,
@@ -2450,7 +2540,7 @@ fn column_menu_shows_conditional_items() {
     let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
     assert!(labels.contains(&"显示全部列"));
     assert!(labels.contains(&"洞察「name」这一列"));
-    assert!(labels.contains(&"取消冻结此列"));
+    assert!(labels.contains(&"取消左侧冻结"));
     // 表名只喂给 INSERT（右键项）；列头菜单不含它
     assert!(!labels.iter().any(|l| l.contains("INSERT")));
 }
@@ -2481,9 +2571,10 @@ fn column_menu_offers_copying_the_column_name() {
 
     // 单元格右键不摆（DBeaver 的 DATA 落点只有 EDIT_COPY，没有复制列名）
     let ctx = context_menu_items(&target);
-    assert!(!ctx
-        .iter()
-        .any(|i| matches!(i.action, ContextAction::CopyColumnName)));
+    assert!(
+        !ctx.iter()
+            .any(|i| matches!(i.action, ContextAction::CopyColumnName))
+    );
 }
 
 /// 【DBeaver 对齐】行号槽右键只有「复制行号」（`ROW_HEADER` → `CMD_COPY_ROW_NAMES`，
@@ -2502,9 +2593,10 @@ fn row_number_menu_offers_copying_the_visible_row_number() {
     );
     // 单元格右键的纯函数不产出这一项（它只属于行号落点）
     let ctx = context_menu_items(&target("v", "status", 1));
-    assert!(!ctx
-        .iter()
-        .any(|i| matches!(i.action, ContextAction::CopyRowNumber(_))));
+    assert!(
+        !ctx.iter()
+            .any(|i| matches!(i.action, ContextAction::CopyRowNumber(_)))
+    );
 }
 
 /// 列头菜单筛选段：值列表（去重取值，按出现顺序）平铺成「按值筛选「值」」项，
@@ -2518,6 +2610,7 @@ fn column_menu_lists_distinct_values_and_clear_only_when_active() {
         row: 0,
         rows: 9,
         frozen: false,
+        freeze_label: String::new(),
         hidden_columns: 0,
         insight: false,
         analyze: false,
@@ -2801,7 +2894,13 @@ fn overlong_values_skip_pretty_and_clip_original() {
 
     // 短 JSON 仍美化（行为不变）
     assert_eq!(
-        cell_display_text(r#"{"a":1}"#, ColumnKind::Json, false, &TypeStylePrefs::default()).as_ref(),
+        cell_display_text(
+            r#"{"a":1}"#,
+            ColumnKind::Json,
+            false,
+            &TypeStylePrefs::default()
+        )
+        .as_ref(),
         "{\n  \"a\": 1\n}"
     );
     // 超长 JSON：不解析，原文零拷贝借出（无 pretty 缩进）
@@ -2815,7 +2914,12 @@ fn overlong_values_skip_pretty_and_clip_original() {
     // 非 JSON 超长文本同样跳过格式化（原文借出）
     let long_text = "plain ".repeat(CELL_DISPLAY_LIMIT);
     assert!(matches!(
-        cell_display_text(&long_text, ColumnKind::Text, false, &TypeStylePrefs::default()),
+        cell_display_text(
+            &long_text,
+            ColumnKind::Text,
+            false,
+            &TypeStylePrefs::default()
+        ),
         Cow::Borrowed(_)
     ));
 }
@@ -2835,7 +2939,10 @@ fn cell_display_text_takes_null_from_the_bitmap_not_the_text() {
         "NULL",
         "字符串 'NULL' 不该被换成 NULL 占位"
     );
-    assert_eq!(format_cell_text_with(ColumnKind::Text, "NULL", true, &prefs), "—");
+    assert_eq!(
+        format_cell_text_with(ColumnKind::Text, "NULL", true, &prefs),
+        "—"
+    );
     // `cell_display_text` 同一条路（渲染走它）
     assert_eq!(
         cell_display_text("NULL", ColumnKind::Text, false, &prefs).as_ref(),
@@ -2880,7 +2987,10 @@ fn cell_is_null_maps_view_coordinates_back_to_the_bitmap() {
 
     // 隐藏 id 列 → name 变成视图第 1 列（数据列仍是 1）
     grid.apply_hidden_columns(&["id".to_string()]);
-    assert!(grid.cell_is_null(1, 1, "NULL"), "隐藏 id 后 name 落到视图列 1");
+    assert!(
+        grid.cell_is_null(1, 1, "NULL"),
+        "隐藏 id 后 name 落到视图列 1"
+    );
     assert!(
         !grid.cell_is_null(0, 1, "NULL"),
         "视图首行（数据第 2 行）仍是字符串"
@@ -2920,16 +3030,8 @@ fn integer_cell_values_get_thousands_separators_others_stay_raw() {
 fn display_order_drives_the_view_column_mapping() {
     let mut grid = ResultGridDelegate::default();
     grid.set_data(
-        vec![
-            "id".to_string(),
-            "name".to_string(),
-            "amount".to_string(),
-        ],
-        vec![vec![
-            "1".to_string(),
-            "alice".to_string(),
-            "12".to_string(),
-        ]],
+        vec!["id".to_string(), "name".to_string(), "amount".to_string()],
+        vec![vec!["1".to_string(), "alice".to_string(), "12".to_string()]],
     );
 
     // 默认：显示序 = 数据序
@@ -3059,19 +3161,31 @@ fn column_layout_snapshots_round_trip_by_name() {
     let mut grid = ResultGridDelegate::default();
     grid.set_data(
         vec!["id".to_string(), "name".to_string(), "blob".to_string()],
-        vec![vec!["1".to_string(), "alice".to_string(), "aabb".to_string()]],
+        vec![vec![
+            "1".to_string(),
+            "alice".to_string(),
+            "aabb".to_string(),
+        ]],
     );
     grid.hide_column(1);
     grid.toggle_freeze(2);
 
-    // 快照是列名，不是下标（下标会随列序重排而失效）
+    // 快照是列名，不是下标（下标会随列序重排而失效）。冻结到 blob 会补齐完整显示前缀，
+    // 包括当前隐藏的 name；隐藏列不参与可见几何，但取消隐藏后仍应属于同一前缀。
     assert_eq!(grid.hidden_column_snapshot(), vec!["name".to_string()]);
-    assert_eq!(grid.frozen_column_snapshot(), vec!["blob".to_string()]);
+    assert_eq!(
+        grid.frozen_column_snapshot(),
+        vec!["id".to_string(), "name".to_string(), "blob".to_string()]
+    );
 
     // 新结果把列序倒过来（模拟持久化列序重排）：set_data 清空两张清单
     grid.set_data(
         vec!["blob".to_string(), "name".to_string(), "id".to_string()],
-        vec![vec!["aabb".to_string(), "alice".to_string(), "1".to_string()]],
+        vec![vec![
+            "aabb".to_string(),
+            "alice".to_string(),
+            "1".to_string(),
+        ]],
     );
     assert_eq!(grid.visible_column_count(), 3, "set_data 后回到全部可见");
     assert_eq!(grid.hidden_count(), 0);
@@ -3232,18 +3346,29 @@ fn column_stats_prefers_the_null_bitmap_over_the_cell_text() {
     // 真值档：第 1 行是字符串、第 2 行是真 NULL、第 3 行是数字
     let stats = column_stats_with(&rows, 0, &[false, true, false]);
     assert_eq!((stats.count, stats.nulls), (2, 1));
-    assert_eq!(stats.min, Some(7.0), "字符串 'NULL' 不参与数值统计，数字 7 参与");
+    assert_eq!(
+        stats.min,
+        Some(7.0),
+        "字符串 'NULL' 不参与数值统计，数字 7 参与"
+    );
     assert_eq!(stats.max, Some(7.0));
 
     let values: Vec<String> = rows.iter().map(|row| row[0].clone()).collect();
     let flags = [false, true, false];
-    assert_eq!(distinct_count_with(&values, Some(&flags)), 2, "'NULL' 与 '7' 是两个值");
+    assert_eq!(
+        distinct_count_with(&values, Some(&flags)),
+        2,
+        "'NULL' 与 '7' 是两个值"
+    );
     assert_eq!(
         text_minmax_with(&values, Some(&flags)),
         (Some("7".to_string()), Some("NULL".to_string())),
         "字符串 'NULL' 参与字典序极值，真 NULL 不进"
     );
-    assert!(mode_of_with(&values, Some(&flags)).is_some(), "字符串 'NULL' 可以是众数");
+    assert!(
+        mode_of_with(&values, Some(&flags)).is_some(),
+        "字符串 'NULL' 可以是众数"
+    );
     // 只跳过真 NULL 之后，数值样本仍是 7
     assert_eq!(median_of_with(&values, Some(&flags)), Some(7.0));
 }
@@ -3263,12 +3388,20 @@ fn delegate_column_stats_reads_the_bitmap_on_both_paths() {
         ],
     ]));
     let column = grid.column_stats_for(0);
-    assert_eq!((column.count, column.nulls), (1, 1), "第 1 行是字符串，第 2 行是真 NULL");
+    assert_eq!(
+        (column.count, column.nulls),
+        (1, 1),
+        "第 1 行是字符串，第 2 行是真 NULL"
+    );
     let matrix = grid.column_stats_matrix(0);
     assert_eq!((matrix.count, matrix.nulls), (1, 1), "矩阵档同一口径");
     // 位图清空后（换结果集 / 数据重设）退回文本判据——诚实降级
     grid.set_nulls(::shared::NullBits::Unknown);
-    assert_eq!(grid.column_stats_matrix(0).nulls, 2, "没有真值时按旧文本判据");
+    assert_eq!(
+        grid.column_stats_matrix(0).nulls,
+        2,
+        "没有真值时按旧文本判据"
+    );
 }
 
 /// 【P2-3】展示行：数值给全，纯文本列只给计数两行
@@ -3333,7 +3466,11 @@ fn distinct_count_skips_null_and_counts_text_values() {
         "1.0".to_string(),
     ];
     assert_eq!(distinct_count(&values), 4, "a / b / 1 / 1.0");
-    assert_eq!(distinct_count(&["NULL".to_string()]), 0, "全 NULL = 0 个不同值");
+    assert_eq!(
+        distinct_count(&["NULL".to_string()]),
+        0,
+        "全 NULL = 0 个不同值"
+    );
     assert_eq!(distinct_count(&[] as &[String]), 0);
 }
 
@@ -3341,9 +3478,19 @@ fn distinct_count_skips_null_and_counts_text_values() {
 /// 没有数值样本 = None（渲染层出 —）
 #[test]
 fn median_of_uses_sorted_numeric_samples() {
-    let odd = vec!["3".to_string(), "1".to_string(), "NULL".to_string(), "2".to_string()];
+    let odd = vec![
+        "3".to_string(),
+        "1".to_string(),
+        "NULL".to_string(),
+        "2".to_string(),
+    ];
     assert_eq!(median_of(&odd), Some(2.0));
-    let even = vec!["4".to_string(), "1".to_string(), "3".to_string(), "2".to_string()];
+    let even = vec![
+        "4".to_string(),
+        "1".to_string(),
+        "3".to_string(),
+        "2".to_string(),
+    ];
     assert_eq!(median_of(&even), Some(2.5));
     // 文本样本不参与；全是文本 = None
     assert_eq!(median_of(&["apple".to_string(), "zebra".to_string()]), None);
@@ -3363,7 +3510,11 @@ fn mode_of_picks_most_frequent_value_and_breaks_ties_by_first_occurrence() {
         "NULL".to_string(),
         "a".to_string(),
     ];
-    assert_eq!(mode_of(&values).as_deref(), Some("b"), "b 与 a 都是 2 次，b 先出现");
+    assert_eq!(
+        mode_of(&values).as_deref(),
+        Some("b"),
+        "b 与 a 都是 2 次，b 先出现"
+    );
     let clear_winner = vec!["x".to_string(), "y".to_string(), "y".to_string()];
     assert_eq!(mode_of(&clear_winner).as_deref(), Some("y"));
     assert_eq!(mode_of(&["NULL".to_string()]), None);
@@ -3378,11 +3529,7 @@ fn mode_of_picks_most_frequent_value_and_breaks_ties_by_first_occurrence() {
 #[test]
 fn mode_of_with_counts_the_null_text_and_the_real_null_separately() {
     // ① 真 NULL 在前、字符串 'NULL' 在其后：字符串仍应可以成为众数。
-    let values = vec![
-        "NULL".to_string(),
-        "NULL".to_string(),
-        "x".to_string(),
-    ];
+    let values = vec!["NULL".to_string(), "NULL".to_string(), "x".to_string()];
     let flags = [true, false, false];
     assert_eq!(
         mode_of_with(&values, Some(&flags)).as_deref(),
@@ -3405,7 +3552,10 @@ fn mode_of_with_counts_the_null_text_and_the_real_null_separately() {
     );
 
     // ③ 全真 NULL → 没有众数；无真值档回退旧文本判据（"NULL" 视为空）。
-    assert_eq!(mode_of_with(&values[..], Some(&[true, true, true, true])), None);
+    assert_eq!(
+        mode_of_with(&values[..], Some(&[true, true, true, true])),
+        None
+    );
     assert_eq!(mode_of(&["NULL".to_string(), "NULL".to_string()]), None);
 }
 
@@ -3470,7 +3620,11 @@ fn transpose_shows_one_row_as_field_value_pairs() {
     // 三行 = 三个可见字段
     assert_eq!(grid.transpose_columns(), vec![0, 1, 2]);
     assert_eq!(grid.transpose_cell(0, 1).as_deref(), Some("id"));
-    assert_eq!(grid.transpose_cell(0, 2).as_deref(), Some("2"), "第 2 行的 id 值");
+    assert_eq!(
+        grid.transpose_cell(0, 2).as_deref(),
+        Some("2"),
+        "第 2 行的 id 值"
+    );
     assert_eq!(grid.transpose_cell(1, 1).as_deref(), Some("name"));
     assert_eq!(grid.transpose_cell(1, 2).as_deref(), Some("bob"));
     assert_eq!(grid.transpose_cell(2, 2).as_deref(), Some("ccdd"));
@@ -3685,12 +3839,9 @@ fn boolean_edit_commits_through_the_same_channel() {
     // 数据列 1（组件列 2，name）标成 boolean；列 0 不带类型
     grid.set_column_types(vec![None, Some(ColumnType::parse("boolean"))]);
 
-    let seen = Rc::new(std::cell::RefCell::new(Vec::<(
-        usize,
-        usize,
-        String,
-        String,
-    )>::new()));
+    let seen = Rc::new(std::cell::RefCell::new(
+        Vec::<(usize, usize, String, String)>::new(),
+    ));
     let seen_for_hook = seen.clone();
     grid.set_commit_edit_hook(Rc::new(move |row, col, orig, edited| {
         seen_for_hook.borrow_mut().push((row, col, orig, edited));
@@ -3722,7 +3873,11 @@ fn transpose_reads_local_row_cells_when_anchored_to_local() {
     grid.set_transposed(true, 1);
     assert_eq!(grid.transpose_row(), RowRef::Local(1));
     assert_eq!(grid.transpose_cell(0, 1).as_deref(), Some("id"));
-    assert_eq!(grid.transpose_cell(0, 2).as_deref(), Some("9"), "本地行 id 列快照值");
+    assert_eq!(
+        grid.transpose_cell(0, 2).as_deref(),
+        Some("9"),
+        "本地行 id 列快照值"
+    );
     assert_eq!(grid.transpose_cell(1, 2).as_deref(), Some("zoe"));
 }
 
@@ -4100,9 +4255,10 @@ fn typed_rows_render_and_sort_without_a_text_matrix() {
 #[test]
 fn edit_overlay_wins_over_base_rows_without_mutating_them() {
     use crate::store::Rows;
-    let rows = Rows::from_matrix(vec![
-        vec![CellValue::Text("old".to_string()), CellValue::Text("keep".to_string())],
-    ]);
+    let rows = Rows::from_matrix(vec![vec![
+        CellValue::Text("old".to_string()),
+        CellValue::Text("keep".to_string()),
+    ]]);
     let mut grid = ResultGridDelegate::default();
     grid.set_data(vec!["a".to_string(), "b".to_string()], rows);
 
@@ -4113,7 +4269,10 @@ fn edit_overlay_wins_over_base_rows_without_mutating_them() {
 
     assert_eq!(grid.cell(0, 1), "new", "改后的值盖在基座之上");
     assert_eq!(grid.cell(0, 2), "", "overlay 置 NULL 的复制口径是空串");
-    assert!(grid.cell_is_null(0, 2, &grid.cell(0, 2)), "overlay NULL 是真 NULL");
+    assert!(
+        grid.cell_is_null(0, 2, &grid.cell(0, 2)),
+        "overlay NULL 是真 NULL"
+    );
     // 基座没被改：行缓冲里仍是旧值 / 原值
     assert!(matches!(grid.rows.cell(0, 0), Some(CellValue::Text(v)) if v == "old"));
     assert!(matches!(grid.rows.cell(0, 1), Some(CellValue::Text(v)) if v == "keep"));
@@ -4217,10 +4376,7 @@ fn fit_column_follows_content_and_caps_the_sample(cx: &mut gpui_kit::TestAppCont
         "长内容列应更宽：narrow={narrow_w:?} wide={wide_w:?}"
     );
     // 至少包住单元格左右内边距（只算内容宽的实现会小于这个值）
-    assert!(
-        narrow_w >= px(16.),
-        "列宽应含单元格内边距：{narrow_w:?}"
-    );
+    assert!(narrow_w >= px(16.), "列宽应含单元格内边距：{narrow_w:?}");
 
     // 3) 采样上限：第 FIT_SAMPLE_ROWS+1 行的超长值不参与——否则宽度会到几千像素
     let mut many = ResultGridDelegate::empty("尚未执行");
@@ -4238,12 +4394,8 @@ fn fit_column_follows_content_and_caps_the_sample(cx: &mut gpui_kit::TestAppCont
 
 /// 【排序图标槽】自适应宽度必须给表头右侧的固定件留够（`ui::RESULT_FIT_HEADER_CHROME`）
 ///
-/// 右侧固定件 = 左右内距 12 + 自绘排序图标槽 16 + 两处间距 3+3 + 三角槽 19 + 组件右偏移 4。
-/// 列名足够长时表头块宽压过单元格块宽，量出的宽度就该**恰好等于「列名 + 该常量」**——
-/// 漏算任何一项，双击自适应出来的列宽都会把列名挤成省略号。
-///
-/// 2026-11-27 由 20 改为 57：此前只算了组件的 16px 排序槽与 4px 右偏移，漏掉了三角菜单槽
-/// （19px，2026-11-26 改常显后**真的占宽**）、两处 3px 间距和表头自己的 12px 左右内距。
+/// 右侧固定件 = 左右内距 12 + kit 排序图标 12 + 两处间距 3+3 + 菜单槽 19 + 组件右偏移 8。
+/// 列名足够长时，自适应宽度应等于“列名宽 + 该常量”。
 #[gpui_kit::test]
 fn autofit_reserves_the_header_chrome(cx: &mut gpui_kit::TestAppContext) {
     use crate::ui::RESULT_FIT_HEADER_CHROME;
@@ -4275,10 +4427,7 @@ fn autofit_reserves_the_header_chrome(cx: &mut gpui_kit::TestAppContext) {
     });
 
     // 前提：列名长到表头压过单元格（否则这条等式不成立）
-    assert!(
-        fitted > px(80.),
-        "列名这么长时表头应主导宽度：{fitted:?}"
-    );
+    assert!(fitted > px(80.), "列名这么长时表头应主导宽度：{fitted:?}");
     assert_eq!(
         fitted,
         name_w + RESULT_FIT_HEADER_CHROME,
@@ -4298,7 +4447,10 @@ fn default_column_width_follows_type_until_the_user_drags(cx: &mut gpui_kit::Tes
         (ColumnKind::Float, crate::ui::RESULT_COLUMN_WIDTH_NUMERIC),
         (ColumnKind::Decimal, crate::ui::RESULT_COLUMN_WIDTH_NUMERIC),
         (ColumnKind::Boolean, crate::ui::RESULT_COLUMN_WIDTH_BOOLEAN),
-        (ColumnKind::Timestamp, crate::ui::RESULT_COLUMN_WIDTH_TIMESTAMP),
+        (
+            ColumnKind::Timestamp,
+            crate::ui::RESULT_COLUMN_WIDTH_TIMESTAMP,
+        ),
         (ColumnKind::Date, crate::ui::RESULT_COLUMN_WIDTH_DATE_TIME),
         (ColumnKind::Time, crate::ui::RESULT_COLUMN_WIDTH_DATE_TIME),
         (ColumnKind::Uuid, crate::ui::RESULT_COLUMN_WIDTH_UUID),
@@ -4512,9 +4664,7 @@ fn header_main_row_keeps_a_readable_height(cx: &mut gpui_kit::TestAppContext) {
 /// 专属哨兵，取不到它说明 `render_tr` 没被调用（或表根本没渲染出来）——那样这个槽就是
 /// 空转，颜色改了一整轮却不上屏。颜色覆盖链的源码依据见 `table_impl.rs::render_tr` 注释。
 #[gpui_kit::test]
-fn odd_rows_paint_the_stripe_from_the_delegate_row_container(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn odd_rows_paint_the_stripe_from_the_delegate_row_container(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::init);
     let (_, vcx) = cx.add_window_view(|window, cx| HeaderHarness {
         state: cx.new(|cx| gpui_kit::component::table::TableState::new(grid(), window, cx)),
@@ -4665,8 +4815,9 @@ fn row_number_gutter_paints_the_header_background() {
 fn comment_header_row_gets_room_for_two_lines(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::init);
 
-    // 1) 纯逻辑：单行 28、两行 50，两档都必须给值
+    // 1) 纯逻辑：单行 28、两行 50、类型+注释三行 72。
     let mut plain = grid();
+    plain.set_column_header_extra(ColumnHeaderExtra::Nothing);
     assert_eq!(
         plain.header_row_height(),
         Some(crate::ui::RESULT_HEADER_ROW_HEIGHT),
@@ -4677,6 +4828,12 @@ fn comment_header_row_gets_room_for_two_lines(cx: &mut gpui_kit::TestAppContext)
         plain.header_row_height(),
         Some(crate::ui::RESULT_HEADER_COMMENT_ROW_HEIGHT),
         "注释开启后表头是两行，必须给两行高度"
+    );
+    plain.set_column_header_extra(ColumnHeaderExtra::Both);
+    assert_eq!(
+        plain.header_row_height(),
+        Some(crate::ui::RESULT_HEADER_TYPE_COMMENT_ROWS_HEIGHT),
+        "类型和注释同时展示时表头是三行，必须给三行高度"
     );
 
     // 2) 几何：真渲染两帧后两行都上屏、且不重叠
@@ -4691,11 +4848,12 @@ fn comment_header_row_gets_room_for_two_lines(cx: &mut gpui_kit::TestAppContext)
     let (_, vcx) = cx.add_window_view(|window, cx| HeaderHarness {
         state: cx.new(|cx| {
             let mut state = gpui_kit::component::table::TableState::new(grid(), window, cx);
-            state.delegate_mut().set_column_header_extra(ColumnHeaderExtra::Description);
-            state.delegate_mut().set_column_annotations(vec![
-                Some(annotation.clone()),
-                Some(annotation),
-            ]);
+            state
+                .delegate_mut()
+                .set_column_header_extra(ColumnHeaderExtra::Description);
+            state
+                .delegate_mut()
+                .set_column_annotations(vec![Some(annotation.clone()), Some(annotation)]);
             state
         }),
     });
@@ -4709,7 +4867,7 @@ fn comment_header_row_gets_room_for_two_lines(cx: &mut gpui_kit::TestAppContext)
         .debug_bounds("editor-result-th-main-1")
         .expect("表头主行应有 debug 几何");
     let extra = vcx
-        .debug_bounds("editor-result-th-extra-1")
+        .debug_bounds("editor-result-th-extra-1-0-comment")
         .expect("附加内容档开着、列有对应文本时第二行必须上屏（被裁的形态下这里取不到）");
     assert!(
         main.size.height >= gpui_kit::px(14.),
@@ -4781,6 +4939,31 @@ fn column_header_extra_picks_comment_or_type_name() {
         None,
         "整份结果没报列注解时任何档都不画"
     );
+
+    let both = column_header_extra_lines(ColumnHeaderExtra::Both, Some(&annotation));
+    assert_eq!(both.len(), 2, "类型和注释固定占两行");
+    assert_eq!(both[0].kind, "type");
+    assert_eq!(both[0].text, "NUMERIC");
+    assert!(!both[0].placeholder);
+    assert_eq!(both[1].kind, "comment");
+    assert_eq!(both[1].text, "总额");
+    assert!(!both[1].placeholder);
+
+    let missing = column_header_extra_lines(ColumnHeaderExtra::Both, Some(&blank));
+    assert_eq!(missing.len(), 2);
+    assert!(
+        missing
+            .iter()
+            .all(|line| line.placeholder && line.text == "—")
+    );
+
+    let absent = column_header_extra_lines(ColumnHeaderExtra::Both, None);
+    assert_eq!(
+        absent.len(),
+        2,
+        "没有列注解时也保留两行占位，避免列间基线错位"
+    );
+    assert!(absent.iter().all(|line| line.placeholder));
 }
 
 /// 【列头 drop_down 常显 + 占槽 2026-11-26】真值列头右端是 `UIIcon.DROP_DOWN` **常显**图标
@@ -4794,9 +4977,7 @@ fn column_header_extra_picks_comment_or_type_name() {
 /// 【排序图标 2026-11-27】同一帧再量自绘的三态图标（`editor-result-sort-icon-{col}`）：
 /// 方 16px、夹在列名与三角槽之间（真值 `paintSort` 在三角槽左侧、两者隔 `IMAGE_SPACING`）。
 #[gpui_kit::test]
-fn header_column_menu_is_always_visible_beside_the_name(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn header_column_menu_is_always_visible_beside_the_name(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::init);
     let (_, vcx) = cx.add_window_view(|window, cx| HeaderHarness {
         state: cx.new(|cx| gpui_kit::component::table::TableState::new(grid(), window, cx)),
@@ -4841,16 +5022,16 @@ fn header_column_menu_is_always_visible_beside_the_name(
         menu.origin.x + gpui_kit::px(4.) >= name.origin.x + name.size.width,
         "三角压到了列名上：menu={menu:?} name={name:?}"
     );
-    // 【排序图标】真值 16×16（`SORT_WIDTH = IMAGE_DESC.width`），未排时也常显（`SORT_UNKNOWN`）
+    // 排序图标使用 gpui-kit 默认图标尺寸（12px），未排序时也常显。
     assert!(
         sort.size.width >= crate::ui::RESULT_HEADER_SORT_SLOT - gpui_kit::px(1.)
             && sort.size.width <= crate::ui::RESULT_HEADER_SORT_SLOT + gpui_kit::px(1.),
-        "排序图标槽不是 16px（真值 `SORT_WIDTH`）：sort={sort:?}"
+        "排序图标宽度不符合 kit size_3：sort={sort:?}"
     );
     assert!(
         sort.size.height >= crate::ui::RESULT_HEADER_SORT_SLOT - gpui_kit::px(1.)
             && sort.size.height <= crate::ui::RESULT_HEADER_SORT_SLOT + gpui_kit::px(1.),
-        "排序图标不是正方形 16px：sort={sort:?}"
+        "排序图标不是预期正方形：sort={sort:?}"
     );
     // 位置：列名右侧 → 排序图标 → 三角槽（真值同样从右往左是 filter、sort、列名）
     assert!(
@@ -4996,9 +5177,7 @@ fn cells_stretch_to_the_column_boundary_for_grid_lines(cx: &mut gpui_kit::TestAp
 /// `shape_line` 的宽度恒 0——所以这里顺手把这条事实也钉住（`required_*` 恒返 48），
 /// 免得以后有人误以为「渲染用例已经覆盖了真实测宽」。真实字号下的宽度只能真机验。
 #[gpui_kit::test]
-fn row_number_gutter_grows_for_longer_labels_and_never_shrinks(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn row_number_gutter_grows_for_longer_labels_and_never_shrinks(cx: &mut gpui_kit::TestAppContext) {
     use gpui_kit::px;
 
     cx.update(gpui_kit::init);
@@ -5042,7 +5221,9 @@ fn row_number_gutter_grows_for_longer_labels_and_never_shrinks(
     );
 
     // —— 2. headless 量宽恒为下限（NoopTextSystem，见文档注释）
-    let owned: Vec<Vec<String>> = (1..=200).map(|i| vec![i.to_string(), "v".to_string()]).collect();
+    let owned: Vec<Vec<String>> = (1..=200)
+        .map(|i| vec![i.to_string(), "v".to_string()])
+        .collect();
     let refs: Vec<Vec<&str>> = owned
         .iter()
         .map(|row| row.iter().map(String::as_str).collect())
@@ -5080,7 +5261,9 @@ fn row_number_gutter_grows_for_longer_labels_and_never_shrinks(
     );
     let shrank = vcx.update(|_, cx| {
         state.update(cx, |state, _| {
-            state.delegate_mut().note_row_number_width(crate::ui::RESULT_ROW_NUMBER_WIDTH)
+            state
+                .delegate_mut()
+                .note_row_number_width(crate::ui::RESULT_ROW_NUMBER_WIDTH)
         })
     });
     assert!(!shrank, "量到更窄的行号不该缩回 48（真值只在变大时改）");
@@ -5169,7 +5352,7 @@ fn nested_child_rows_indent_the_row_number_by_level(cx: &mut gpui_kit::TestAppCo
 fn right_clicking_the_row_number_cell_records_it_as_the_menu_target(
     cx: &mut gpui_kit::TestAppContext,
 ) {
-    use gpui_kit::{MouseButton, Modifiers};
+    use gpui_kit::{Modifiers, MouseButton};
 
     cx.update(gpui_kit::init);
     let (harness, vcx) = cx.add_window_view(|window, cx| HeaderHarness {
@@ -5192,14 +5375,8 @@ fn right_clicking_the_row_number_cell_records_it_as_the_menu_target(
     vcx.simulate_mouse_move(rowno.center(), MouseButton::Right, Modifiers::default());
     vcx.simulate_mouse_down(rowno.center(), MouseButton::Right, Modifiers::default());
 
-    let recorded = vcx.update(|_window, cx| {
-        harness
-            .read(cx)
-            .state
-            .read(cx)
-            .delegate()
-            .context_cell
-    });
+    let recorded =
+        vcx.update(|_window, cx| harness.read(cx).state.read(cx).delegate().context_cell);
     assert_eq!(
         recorded,
         Some((0, 0)),
@@ -5277,7 +5454,10 @@ fn status_config_items_follow_dbeaver_toolbar_order_and_defaults() {
     let items = status_config_items(&hidden);
     assert_eq!(items.len(), StatusCommand::ALL.len(), "每个命令一项");
     assert_eq!(
-        items.iter().map(|(command, _, _)| *command).collect::<Vec<_>>(),
+        items
+            .iter()
+            .map(|(command, _, _)| *command)
+            .collect::<Vec<_>>(),
         StatusCommand::ALL.to_vec(),
         "菜单顺序与 DBeaver 工具条命令顺序一致"
     );
@@ -5323,27 +5503,37 @@ fn status_command_ids_round_trip_and_parse_the_persisted_list() {
         let id = command.id();
         assert!(!id.is_empty(), "{command:?} 的 id 不能为空");
         assert!(ids.insert(id), "id 重复：{id}");
-        assert_eq!(StatusCommand::from_id(id), Some(command), "{id} 应能反查回 {command:?}");
+        assert_eq!(
+            StatusCommand::from_id(id),
+            Some(command),
+            "{id} 应能反查回 {command:?}"
+        );
     }
     assert_eq!(StatusCommand::from_id("no-such-command"), None);
 
     // 解析：容忍空格 / 空项 / 未知 id，大小写按落盘口径（小写）
     let parsed = StatusCommand::parse_hidden_list(" undo , , redo ,no-such-command");
-    let expected: BTreeSet<StatusCommand> =
-        [StatusCommand::Undo, StatusCommand::Redo].into_iter().collect();
+    let expected: BTreeSet<StatusCommand> = [StatusCommand::Undo, StatusCommand::Redo]
+        .into_iter()
+        .collect();
     assert_eq!(parsed, expected, "未知 id 与空项应被忽略");
     assert_eq!(
         StatusCommand::parse_hidden_list("undo,redo"),
-        [StatusCommand::Undo, StatusCommand::Redo].into_iter().collect(),
+        [StatusCommand::Undo, StatusCommand::Redo]
+            .into_iter()
+            .collect(),
         "出厂文本 `undo,redo` = 撤销 + 重做"
     );
     assert!(StatusCommand::parse_hidden_list("").is_empty());
 
     // 序列化：顺序跟 ALL（与用户勾选顺序无关），空集合 → 空串
-    let mut reversed: BTreeSet<StatusCommand> =
-        [StatusCommand::Refresh, StatusCommand::Undo, StatusCommand::Commit]
-            .into_iter()
-            .collect();
+    let mut reversed: BTreeSet<StatusCommand> = [
+        StatusCommand::Refresh,
+        StatusCommand::Undo,
+        StatusCommand::Commit,
+    ]
+    .into_iter()
+    .collect();
     assert_eq!(
         StatusCommand::hidden_list_text(&reversed),
         "commit,undo,refresh",
@@ -5778,7 +5968,10 @@ fn filter_panel_menu_item_flags_visibility_and_flips_on_click() {
     let shown = target("x", "id", 1);
     let item = filter_panel_menu_item(&shown);
     assert_eq!(item.label, "✓ 显示过滤器面板");
-    assert_eq!(item.action, ContextAction::ToggleFilterPanel { open: false });
+    assert_eq!(
+        item.action,
+        ContextAction::ToggleFilterPanel { open: false }
+    );
     assert!(item.separator_before, "DBeaver 在这项前面有一条 Separator");
 
     let mut hidden = target("x", "id", 1);
@@ -5927,8 +6120,14 @@ fn context_menu_sections_follow_fill_context_menu_order() {
     let delete_row = index(ContextAction::DeleteRow(0));
     let freeze = index(ContextAction::ToggleFreeze(1));
 
-    assert!(last_copy < save_filter, "filters 段在复制段之后（`:3166-3177`）");
-    assert!(save_filter < first_sort, "order 段在 filters 之后（`:3179-3187`）");
+    assert!(
+        last_copy < save_filter,
+        "filters 段在复制段之后（`:3166-3177`）"
+    );
+    assert!(
+        save_filter < first_sort,
+        "order 段在 filters 之后（`:3179-3187`）"
+    );
     assert!(
         last_sort < insert_row && last_sort < delete_row,
         "edit 行级动作在 order 之后（`:3197-3218`）"
@@ -5940,7 +6139,10 @@ fn context_menu_sections_follow_fill_context_menu_order() {
 
     // 分隔线：filters 首项、edit 首项、视图段首项各一条；order 内部与 filters→order 之间没有
     let save_item = &items[save_filter];
-    assert!(save_item.separator_before, "filters 段前一条 Separator（`:3166`）");
+    assert!(
+        save_item.separator_before,
+        "filters 段前一条 Separator（`:3166`）"
+    );
     assert!(
         !items[first_sort].separator_before,
         "order 段紧跟 filters，无前导分隔线（两个子菜单相邻）"
@@ -6011,7 +6213,11 @@ fn clicking_the_row_number_slot_covers_the_whole_row() {
     assert_eq!(range.data_cells_count(), 2, "整行 = 1 行 × 2 数据列");
     // 【D10-9】矩形铺满整行，但**当前格**另置在首个数据列（DBeaver 点行头后
     // `focusColumn = getColumn(new Point(rowHeaderWidth + 1, e.y))`，`LightGrid.java:3140-3145`）
-    assert_eq!(range.cursor(), (0, 1), "当前格钉首个数据列，而不是矩形的末列");
+    assert_eq!(
+        range.cursor(),
+        (0, 1),
+        "当前格钉首个数据列，而不是矩形的末列"
+    );
     assert_eq!(grid.range_focus(), Some((0, 1)), "渲染读的也是 cursor");
 
     // Shift 点行号槽：锚点行不动、列仍全宽（DBeaver `:3128-3129` 的整行区间）
@@ -6020,7 +6226,11 @@ fn clicking_the_row_number_slot_covers_the_whole_row() {
     assert_eq!(range.rows(), (0, 1));
     assert_eq!(range.cols(), (0, 2));
     assert_eq!(range.data_cells_count(), 4);
-    assert_eq!(range.cursor(), (0, 1), "Shift 扩选不挪当前格（DBeaver `:3140`）");
+    assert_eq!(
+        range.cursor(),
+        (0, 1),
+        "Shift 扩选不挪当前格（DBeaver `:3140`）"
+    );
 
     // 【D10-9】Shift 扩完之后再普通点一次行号槽：当前格跟着新行走
     grid.click_cell(1, 0, false);
@@ -6081,7 +6291,10 @@ fn clicking_a_column_header_selects_the_whole_column() {
     assert!(no_columns.cell_range().is_none(), "没有列 → 不选");
 
     let mut no_rows = ResultGridDelegate::empty("尚未执行");
-    no_rows.set_data(vec!["id".to_string(), "name".to_string()], Vec::<Vec<String>>::new());
+    no_rows.set_data(
+        vec!["id".to_string(), "name".to_string()],
+        Vec::<Vec<String>>::new(),
+    );
     no_rows.click_col(1, false);
     assert!(no_rows.cell_range().is_none(), "只有空态占位行 → 不选");
 }
@@ -6156,10 +6369,7 @@ fn selecting_all_cells_covers_every_row_and_column() {
     assert!(no_columns.cell_range().is_none());
 
     let mut no_rows = ResultGridDelegate::empty("尚未执行");
-    no_rows.set_data(
-        vec!["id".to_string()],
-        Vec::<Vec<String>>::new(),
-    );
+    no_rows.set_data(vec!["id".to_string()], Vec::<Vec<String>>::new());
     assert!(!no_rows.select_all_cells(0), "没有行 → 不选");
     assert!(no_rows.cell_range().is_none());
 }
@@ -6261,7 +6471,12 @@ fn arrow_keys_walk_the_focus_cell_and_clamp_at_the_edges() {
 
     // Home / End：列钉两端；行端只有「Ctrl 或只有一列数据」时才跟
     assert_eq!(
-        grid.step_focus(GridKeyStep::Home { row_to_start: false }, false),
+        grid.step_focus(
+            GridKeyStep::Home {
+                row_to_start: false
+            },
+            false
+        ),
         Some((0, 1)),
         "Home 只挪列（行端要 Ctrl）"
     );
@@ -6309,7 +6524,7 @@ fn arrow_keys_walk_the_focus_cell_and_clamp_at_the_edges() {
 /// 起点；PageDown 跳到 `getBottomIndex()`，已在末行前一格时取下一页终点；两处列都不动。
 #[gpui_kit::test]
 fn page_keys_target_the_viewport_edge_and_clamp_at_the_data_ends() {
-    use super::selection::{page_target, GridKeyStep, PageDir};
+    use super::selection::{GridKeyStep, PageDir, page_target};
 
     // 视口事实：首行 5、容量 4（第 5~8 行完整可见，末行 = 8）
     assert_eq!(
@@ -6507,7 +6722,10 @@ fn array_toggle_collapses_back() {
     let mut grid = array_grid();
     assert!(grid.toggle_array_expand(0, 1, &[]));
     assert_eq!(grid.view_len(), 6);
-    assert!(!grid.toggle_array_expand(0, 1, &[]), "已展开 → 收起，返回 false");
+    assert!(
+        !grid.toggle_array_expand(0, 1, &[]),
+        "已展开 → 收起，返回 false"
+    );
     assert!(!grid.is_array_expanded(0, 1, &[]));
     assert_eq!(grid.view_len(), 3);
     assert_eq!(grid.row_label(1), "2");
@@ -6623,10 +6841,7 @@ fn classify_value_sends_array_columns_to_the_collection_tree() {
     );
     assert_eq!(classify_value(ColumnKind::Array, "NULL"), ViewerMode::Text);
     // 非数组列的 `{a,b}` 仍然按 JSON 形态判定（老口径不动）
-    assert_eq!(
-        classify_value(ColumnKind::Text, "{a,b}"),
-        ViewerMode::Json
-    );
+    assert_eq!(classify_value(ColumnKind::Text, "{a,b}"), ViewerMode::Json);
 }
 
 /// 集合树：顶层一项 `$ 数组 [N]`，逐元素子项带下标
@@ -6688,7 +6903,10 @@ fn array_expansion_collapses_when_switching_to_text_view() {
     assert!(grid.toggle_array_expand(0, 1, &[]));
     assert_eq!(grid.view_len(), 6);
     grid.set_presentation_view(crate::ports::Presentation::Text);
-    assert!(!grid.is_array_expanded(0, 1, &[]), "文本视图不铺子行，顺手收起");
+    assert!(
+        !grid.is_array_expanded(0, 1, &[]),
+        "文本视图不铺子行，顺手收起"
+    );
     assert_eq!(grid.view_len(), 3);
 }
 
@@ -6698,11 +6916,7 @@ fn array_expansion_collapses_when_switching_to_text_view() {
 fn two_array_grid() -> ResultGridDelegate {
     let mut grid = ResultGridDelegate::empty("尚未执行");
     grid.set_data(
-        vec![
-            "id".to_string(),
-            "tags".to_string(),
-            "labels".to_string(),
-        ],
+        vec!["id".to_string(), "tags".to_string(), "labels".to_string()],
         vec![
             vec![
                 "1".to_string(),
@@ -6747,7 +6961,10 @@ fn row_level_toggle_expands_every_array_column_and_collapses_back() {
     // 2 数据行 + (2 + 2) 子行
     assert_eq!(grid.view_len(), 6);
 
-    assert!(grid.toggle_row_array_expand(0), "全展开状态下再点 = 全部收起");
+    assert!(
+        grid.toggle_row_array_expand(0),
+        "全展开状态下再点 = 全部收起"
+    );
     assert!(!grid.is_array_expanded(0, 1, &[]));
     assert!(!grid.is_array_expanded(0, 2, &[]));
     assert_eq!(grid.row_expander_glyph(0), Some("▶"));
@@ -6827,24 +7044,30 @@ fn column_header_plan_splits_into_filter_sort_and_column_ops() {
         ..target("", "amount", 2)
     };
     let plan = super::column_menu::column_menu_plan(&sorted);
-    assert!(plan.groups[1]
-        .items
-        .iter()
-        .any(|item| matches!(item.action, ContextAction::ClearSort)));
+    assert!(
+        plan.groups[1]
+            .items
+            .iter()
+            .any(|item| matches!(item.action, ContextAction::ClearSort))
+    );
     // 列操作组（本仓增强）：复制此列 / 冻结 / 隐藏 / 显示全部 / 列统计都在
     let ops = &plan.groups[2].items;
-    assert!(ops
-        .iter()
-        .any(|item| matches!(item.action, ContextAction::CopyColumn(2))));
-    assert!(ops
-        .iter()
-        .any(|item| matches!(item.action, ContextAction::HideColumn(2))));
-    assert!(ops
-        .iter()
-        .any(|item| matches!(item.action, ContextAction::ToggleFreeze(2))));
-    assert!(ops
-        .iter()
-        .any(|item| matches!(item.action, ContextAction::ColumnStats { column: 2 })));
+    assert!(
+        ops.iter()
+            .any(|item| matches!(item.action, ContextAction::CopyColumn(2)))
+    );
+    assert!(
+        ops.iter()
+            .any(|item| matches!(item.action, ContextAction::HideColumn(2)))
+    );
+    assert!(
+        ops.iter()
+            .any(|item| matches!(item.action, ContextAction::ToggleFreeze(2)))
+    );
+    assert!(
+        ops.iter()
+            .any(|item| matches!(item.action, ContextAction::ColumnStats { column: 2 }))
+    );
 }
 
 /// 「筛选」组：列里有不同值时才有按值筛选的项；没有值时仍保留 `fillFiltersMenu`
@@ -6872,10 +7095,10 @@ fn column_header_plan_puts_value_filters_into_filter_group() {
         ..target("", "name", 1)
     };
     let plan = super::column_menu::column_menu_plan(&t);
-    assert!(plan.groups[0]
-        .items
-        .iter()
-        .any(|item| matches!(item.action, ContextAction::FilterColumnValue { column: 1, .. })));
+    assert!(plan.groups[0].items.iter().any(|item| matches!(
+        item.action,
+        ContextAction::FilterColumnValue { column: 1, .. }
+    )));
 }
 
 /// 列头计划不带**单元格级**动作（预览 / 复制值 / 复制整行）：那些只在数据格右键出现
@@ -6911,10 +7134,17 @@ fn grid_appearance_defaults_and_updates() {
     use workbench_shell::result_style::GridDensity;
 
     let mut grid = ResultGridDelegate::default();
-    assert!(grid.grid_zebra(), "斑马出厂开（去掉竖线后是唯一的行级线索）");
+    assert!(
+        grid.grid_zebra(),
+        "斑马出厂开（去掉竖线后是唯一的行级线索）"
+    );
     assert!(grid.grid_rules(), "竖线出厂开（= 引入开关前的现状）");
     assert_eq!(grid.grid_density(), GridDensity::Normal, "密度出厂标准档");
-    assert_eq!(grid.grid_density().row_height(), 20., "标准档 = 引入前的行高");
+    assert_eq!(
+        grid.grid_density().row_height(),
+        20.,
+        "标准档 = 引入前的行高"
+    );
 
     grid.set_grid_appearance(false, false, GridDensity::Compact);
     assert!(!grid.grid_zebra());
@@ -6952,7 +7182,12 @@ fn spilled_grid_reads_only_through_the_window() {
     let spill =
         ResultSpill::create(&columns, &types, "spilled-grid-window", "test").expect("建落表");
     let batch: Vec<Vec<serde_json::Value>> = (0..600)
-        .map(|ix| vec![serde_json::json!(ix as i64), serde_json::json!(format!("row-{ix}"))])
+        .map(|ix| {
+            vec![
+                serde_json::json!(ix as i64),
+                serde_json::json!(format!("row-{ix}")),
+            ]
+        })
         .collect();
     spill.append(&batch).expect("追加");
 
@@ -6971,7 +7206,10 @@ fn spilled_grid_reads_only_through_the_window() {
     assert_eq!(grid.view_len(), 600);
     // 窗口内：文本 / typed / 整行三条读口都取得到
     assert_eq!(grid.data_text_at(120, 1).as_deref(), Some("row-120"));
-    assert_eq!(grid.data_cell_value(500, 0), Some(cell::CellValue::Int(500)));
+    assert_eq!(
+        grid.data_cell_value(500, 0),
+        Some(cell::CellValue::Int(500))
+    );
     assert_eq!(
         grid.data_row_text(120).as_deref(),
         Some(&["120".to_string(), "row-120".to_string()][..])
@@ -6992,18 +7230,13 @@ fn spilled_grid_sort_and_filter_are_pushed_down() {
     use crate::store::RowSource;
     use engine::analysis::result_set::ResultSpill;
 
-    let columns = vec![
-        "id".to_string(),
-        "name".to_string(),
-        "score".to_string(),
-    ];
+    let columns = vec!["id".to_string(), "name".to_string(), "score".to_string()];
     let types = vec![
         "BIGINT".to_string(),
         "VARCHAR".to_string(),
         "DOUBLE".to_string(),
     ];
-    let spill =
-        ResultSpill::create(&columns, &types, "spilled-grid-sort", "test").expect("建落表");
+    let spill = ResultSpill::create(&columns, &types, "spilled-grid-sort", "test").expect("建落表");
     let batch: Vec<Vec<serde_json::Value>> = (0..600)
         .map(|ix| {
             vec![
@@ -7052,4 +7285,3 @@ fn spilled_grid_sort_and_filter_are_pushed_down() {
     assert_eq!(grid.data_row(0), Some(199), "row-1 里最大 id 是 199");
     assert_eq!(grid.data_row(110), Some(1));
 }
-

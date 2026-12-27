@@ -81,9 +81,7 @@ fn generic_type(kind: ColumnKind) -> Option<&'static str> {
 /// 3. 表名与列名同为空白（调用方本不该传，属于防御）。
 pub fn create_table_ddl(table: &str, columns: &[DdlColumn]) -> DdlOutcome {
     if columns.is_empty() {
-        return DdlOutcome::Unavailable(
-            "结果集还没有列，无法生成 DDL".to_string(),
-        );
+        return DdlOutcome::Unavailable("结果集还没有列，无法生成 DDL".to_string());
     }
     let table = table.trim();
     if table.is_empty() {
@@ -151,10 +149,7 @@ pub fn create_table_ddl(table: &str, columns: &[DdlColumn]) -> DdlOutcome {
 /// 列的「可生成类型名」：驱动口径优先，否则按值族推断（`inferred = true`）。
 ///
 /// 放在这里而不是调用方：推断规则只有一份，面板只负责取素材。
-pub fn resolve_type(
-    driver_type: Option<&str>,
-    kind: ColumnKind,
-) -> Option<(String, bool)> {
+pub fn resolve_type(driver_type: Option<&str>, kind: ColumnKind) -> Option<(String, bool)> {
     if let Some(name) = driver_type.map(str::trim).filter(|text| !text.is_empty()) {
         return Some((name.to_string(), false));
     }
@@ -180,7 +175,10 @@ mod tests {
     fn generates_one_line_per_column() {
         let outcome = create_table_ddl(
             "orders",
-            &[column("id", Some("INTEGER")), column("amount", Some("NUMERIC(10,2)"))],
+            &[
+                column("id", Some("INTEGER")),
+                column("amount", Some("NUMERIC(10,2)")),
+            ],
         );
         let DdlOutcome::Sql(sql) = outcome else {
             panic!("两列都有类型，应该出 SQL：{outcome:?}");
@@ -262,7 +260,10 @@ mod tests {
             resolve_type(Some(""), ColumnKind::Text),
             Some(("TEXT".to_string(), true))
         );
-        assert_eq!(resolve_type(None, ColumnKind::Decimal), Some(("DECIMAL".to_string(), true)));
+        assert_eq!(
+            resolve_type(None, ColumnKind::Decimal),
+            Some(("DECIMAL".to_string(), true))
+        );
         assert_eq!(resolve_type(None, ColumnKind::Unknown), None);
     }
 }

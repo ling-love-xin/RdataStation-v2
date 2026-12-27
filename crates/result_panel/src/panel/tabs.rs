@@ -1,12 +1,11 @@
 //! 页签域（`panel/` 第六块）：值详情 / 统计 / 分组 / 引用 / 执行 SQL 各右栏页签。
 
-use shared::i18n::tr;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
 use gpui_kit::component::empty::Empty;
-use gpui_kit::component::Selectable as _;
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -17,12 +16,13 @@ use gpui_kit::component::tree::tree;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use shared::i18n::tr;
 
 // 【B5】事实帧只读句柄随网格投影进 delegate（列式统计 / 原生数值排序交互派生时读取）
 
 use super::data::ResultPanel;
 use super::events::{
-    page_needs_separator, panel_view_item_label, panel_view_menu_items, PanelViewItem,
+    PanelViewItem, page_needs_separator, panel_view_item_label, panel_view_menu_items,
 };
 use crate::grid::cell::{
     HEX_DUMP_BYTES_PER_LINE, ViewerMode, classify_value, hex_lines, hex_to_bytes,
@@ -83,7 +83,10 @@ pub(crate) fn move_group_column_in_place(
     column: usize,
     delta: i8,
 ) -> bool {
-    let Some(index) = group_columns.iter().position(|existing| *existing == column) else {
+    let Some(index) = group_columns
+        .iter()
+        .position(|existing| *existing == column)
+    else {
         return false;
     };
     let target = index as i64 + delta as i64;
@@ -104,7 +107,10 @@ pub(crate) fn group_column_menu_label(
     column: usize,
     name: &str,
 ) -> String {
-    match group_columns.iter().position(|existing| *existing == column) {
+    match group_columns
+        .iter()
+        .position(|existing| *existing == column)
+    {
         Some(index) => format!("{}. {}", index + 1, name),
         None => name.to_string(),
     }
@@ -191,12 +197,7 @@ pub(crate) fn stat_menu_label(entry: &StatMenuEntry) -> String {
 ///
 /// 默认文件名只给「行列号 + 扩展名」（1 基行号与列号），不带列名：列名可能含文件系统
 /// 非法字符（`/` `:` `*` 等）与超长中文，清洗规则会引出一整套平台差异，不如不拼。
-pub(crate) fn value_payload(
-    kind: ColumnKind,
-    value: &str,
-    row: usize,
-    col: usize,
-) -> ValuePayload {
+pub(crate) fn value_payload(kind: ColumnKind, value: &str, row: usize, col: usize) -> ValuePayload {
     let (bytes, ext) = match classify_value(kind, value) {
         // 图片格式名（PNG / JPEG / GIF / WebP）直接当扩展名（小写），与字节内容一致
         ViewerMode::Image { format, .. } => (hex_to_bytes(value), format.to_ascii_lowercase()),
@@ -416,9 +417,10 @@ impl ResultPanel {
         let grid = self.grid.read(cx);
         let delegate = grid.delegate();
         if let Some(cell::CellValue::Bytes(blob)) = delegate.cell_value(row, col)
-            && blob.inline().is_some() {
-                return Some(blob.to_hex());
-            }
+            && blob.inline().is_some()
+        {
+            return Some(blob.to_hex());
+        }
         Some(delegate.cell_text(row, col, cx))
     }
 
@@ -444,9 +446,10 @@ impl ResultPanel {
         };
         // BLOB 的文本口径只有「(N 字节)」；内联字节在 typed 值里，优先按真字节落盘
         if let Some(cell::CellValue::Bytes(blob)) = delegate.cell_value(row, col)
-            && let Some(payload) = blob_payload(&blob, row, col) {
-                return Some(payload);
-            }
+            && let Some(payload) = blob_payload(&blob, row, col)
+        {
+            return Some(payload);
+        }
         Some(value_payload(kind, &value, row, col))
     }
 
@@ -670,12 +673,13 @@ impl ResultPanel {
         };
         // 【D11】分组开关 + 选区覆盖列 → 按列分组（单列也走该渲染，列标题行语义一致）
         if self.stats_group_by
-            && let Some(range) = delegate.cell_range() {
-                let cols = range.data_columns();
-                if !cols.is_empty() {
-                    return self.render_stats_grouped(delegate, &cols, range.rows(), cx);
-                }
+            && let Some(range) = delegate.cell_range()
+        {
+            let cols = range.data_columns();
+            if !cols.is_empty() {
+                return self.render_stats_grouped(delegate, &cols, range.rows(), cx);
             }
+        }
         let name = delegate
             .columns()
             .get(data_col)
@@ -757,7 +761,10 @@ impl ResultPanel {
         // 整列取值：字符串口径的极值要它，去重计数 / 中位数 / 众数也要它
         // （数值口径的 min/max/avg/sum 走事实档列式统计，不必物化矩阵）
         let need_values = matches!(self.stats_mode, StatsMode::Text)
-            || self.stats_items.iter().any(|item| item.needs_column_values());
+            || self
+                .stats_items
+                .iter()
+                .any(|item| item.needs_column_values());
         // 【C8d2】值与 NULL 真值同一趟取（选区 / 整列两条路径都带位图）：
         // 字符串 `"NULL"` 计入值、真 NULL 才计空值——与 `column_stats` 显示口径一致
         let (values, null_flags): (Option<Vec<String>>, Option<Vec<bool>>) = match rows {
@@ -851,7 +858,13 @@ impl ResultPanel {
                     .border_b(ui::HAIRLINE)
                     .border_color(theme.colors.border)
                     .debug_selector(move || group_id.clone())
-                    .child(div().flex_1().min_w_0().text_ellipsis().child(SharedString::from(name)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .child(SharedString::from(name)),
+                    )
                     .into_any_element(),
             );
             let entries = self.stats_entries_for_column(delegate, *col, Some(region));
@@ -949,9 +962,7 @@ impl ResultPanel {
             .text_xs()
             .debug_selector(move || debug_id.to_string());
         if separator {
-            row = row
-                .border_b(ui::HAIRLINE)
-                .border_color(theme.colors.border);
+            row = row.border_b(ui::HAIRLINE).border_color(theme.colors.border);
         }
         row.child(
             div()
@@ -1089,7 +1100,9 @@ impl ResultPanel {
                 .label(if text_mode { "字符串" } else { "数值" })
                 .selected(text_mode)
                 .toggled(text_mode)
-                .tooltip(tr("聚合口径：数值时最小/最大值按数值比较；字符串时按字典序（文本列也给极值）"))
+                .tooltip(tr(
+                    "聚合口径：数值时最小/最大值按数值比较；字符串时按字典序（文本列也给极值）",
+                ))
                 .on_click(move |_, _window, app| {
                     queue.request(
                         ResultRequest::SetStatsMode(if text_mode {
@@ -1167,13 +1180,7 @@ impl ResultPanel {
     /// 【R7 对齐右键菜单】行上挂 `AggregateColumnsPanel` 的右键菜单（`:106-116`）：
     /// 复制值 / 复制全部 / 分隔 / 与工具条同款动作（本仓只摆「恢复默认统计项」，
     /// 添加在工具条 ＋ 里、分组聚合不适用，理由见 `result-panel.md` §8.40.4 第 2/3 条）。
-    fn stat_row(
-        &self,
-        item: StatsItem,
-        value: &str,
-        copy_all: String,
-        cx: &App,
-    ) -> AnyElement {
+    fn stat_row(&self, item: StatsItem, value: &str, copy_all: String, cx: &App) -> AnyElement {
         let muted = cx.theme().colors.muted_foreground;
         let queue = self.queue.clone();
         let row_id = format!("editor-result-stat-row-{:?}", item);
@@ -1360,13 +1367,11 @@ impl ResultPanel {
                         let checked = selected.contains(&column);
                         // 已勾选的项标出分组位次（顺序即层级；见 group_column_menu_label）
                         let label = group_column_menu_label(&selected, column, name);
-                        menu = menu.item(
-                            PopupMenuItem::new(label)
-                                .checked(checked)
-                                .on_click(move |_, _window, app| {
-                                    queue.request(ResultRequest::ToggleGroupColumn(column), app);
-                                }),
-                        );
+                        menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(
+                            move |_, _window, app| {
+                                queue.request(ResultRequest::ToggleGroupColumn(column), app);
+                            },
+                        ));
                     }
                     menu
                 })
@@ -1413,8 +1418,18 @@ impl ResultPanel {
         // 且 headless 下能用窗口用例钉住「顺序变 = 层级变」。
         let selected = self.selected_col;
         let [move_up, move_down] = [
-            (-1i8, IconName::ChevronUp, "上移分组列", "editor-result-group-move-up"),
-            (1i8, IconName::ChevronDown, "下移分组列", "editor-result-group-move-down"),
+            (
+                -1i8,
+                IconName::ChevronUp,
+                "上移分组列",
+                "editor-result-group-move-up",
+            ),
+            (
+                1i8,
+                IconName::ChevronDown,
+                "下移分组列",
+                "editor-result-group-move-down",
+            ),
         ]
         .map(|(delta, icon, tip, id)| {
             let queue = self.queue.clone();
@@ -1593,9 +1608,7 @@ impl ResultPanel {
             crate::references::ReferencesState::Loading => {
                 self.sidebar_empty(crate::references::ReferencesState::LOADING, cx)
             }
-            crate::references::ReferencesState::Failed(message) => {
-                self.sidebar_empty(message, cx)
-            }
+            crate::references::ReferencesState::Failed(message) => self.sidebar_empty(message, cx),
             crate::references::ReferencesState::Loaded(keys) if keys.is_empty() => {
                 self.sidebar_empty(crate::references::ReferencesState::NO_REFERENCES, cx)
             }
@@ -1667,16 +1680,11 @@ impl ResultPanel {
                     let index = *index;
                     let checked = *checked;
                     let text = text.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(text)
-                            .checked(checked)
-                            .on_click(move |_, _window, app| {
-                                queue.request(
-                                    ResultRequest::SetActiveReference(Some(index)),
-                                    app,
-                                );
-                            }),
-                    );
+                    menu = menu.item(PopupMenuItem::new(text).checked(checked).on_click(
+                        move |_, _window, app| {
+                            queue.request(ResultRequest::SetActiveReference(Some(index)), app);
+                        },
+                    ));
                 }
                 menu
             });
@@ -1886,10 +1894,7 @@ pub(crate) fn value_can_save_to_file(col_ix: usize, is_null: bool) -> bool {
 /// [`compare_cells`](crate::grid::view_rows::compare_cells)——数值按数值比（DECIMAL 文本
 /// 也精确比）、NULL 排最前，与用户在主网格看到的顺序一致；旧实现拼 `as_grid_text` 再
 /// 按字典序比，`10` / `2` 一类键会排错。
-pub(crate) fn arrange_group_order(
-    rows: &crate::store::Rows,
-    sort: GroupSort,
-) -> Vec<usize> {
+pub(crate) fn arrange_group_order(rows: &crate::store::Rows, sort: GroupSort) -> Vec<usize> {
     use crate::grid::view_rows::compare_cells;
     use std::cmp::Ordering;
 
@@ -1935,7 +1940,7 @@ pub(crate) fn arrange_group_order(
 // 【右栏】页签下标 → 枚举（TabBar 回调用；与 `RightTab` 定义顺序一致——
 // Browser=0 / Value=1 / Stats=2 / Group=3 / Reference=4，
 // 对齐 DBeaver 右侧页签顺序）
-// 
+//
 // 【2026-11-18】顺序与映射已收成单一来源 `events::right_tabs`（页签条 / 视图菜单 /
 // 竖条共用），本文件不再各写一份 match。
 
@@ -2029,10 +2034,7 @@ pub(crate) fn stat_value(
                 fmt_stat(extras.median)
             }
         }
-        StatsItem::Mode => extras
-            .mode
-            .clone()
-            .unwrap_or_else(|| "—".to_string()),
+        StatsItem::Mode => extras.mode.clone().unwrap_or_else(|| "—".to_string()),
         StatsItem::Avg | StatsItem::Sum => {
             if matches!(mode, StatsMode::Text) {
                 "—".to_string()
@@ -2147,4 +2149,3 @@ pub(super) fn fill_panel_view_menu(
     }
     menu
 }
-

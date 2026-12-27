@@ -18,7 +18,7 @@
 //! - 非法字面量：真值侧值本身是 `DBDCollection` 对象（不存在"不是数组"的可能），本仓值
 //!   是驱动给的文本，解析失败就按普通文本画（`Plain`）。
 
-use crate::store::{parse_pg_array_literal, ArrayItem, ColumnKind};
+use crate::store::{ArrayItem, ColumnKind, parse_pg_array_literal};
 
 /// 收起态三角（真值 `UIIcon.TREE_EXPAND`）
 pub(crate) const ARRAY_COLLAPSED_GLYPH: &str = "▶";

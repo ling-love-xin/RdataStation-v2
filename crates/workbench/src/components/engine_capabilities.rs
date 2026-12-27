@@ -6,9 +6,10 @@
 //!
 //! ```text
 //! 标题栏
-//! 工具行（过滤 / 搜索 / 刷新）
-//! [清单（默认 60%，可拖 40%~78%） | 详情（路径 / 指纹 / 偏差 / 动作）]
-//! 状态栏（清单摘要 · 本项目策略摘要 · 用户连接自动加载）
+//! 工具行（来源 Tab / 过滤 / 搜索 / 刷新）
+//! [左栏：清单（默认 46%，可拖 36%~62%）+ 选中项操作条（文件动作 / 策略开关 / 卸载确认）+ 项目策略 |
+//!  右栏：只读详情（概览 / 文件与校验 / 最近活动，空值折叠）]
+//! 状态栏（清单摘要 · 用户连接自动加载）
 //! ```
 //!
 //! 为什么和插件管理页那份 `render_extensions_body` 不共用一套行渲染：那一份是**治理视角**
@@ -30,15 +31,16 @@ use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::description_list::DescriptionList;
+use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::input::{
     Input, InputEvent, InputState, Textarea, TextareaState,
 };
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::separator::Separator;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Root, Sizable as _, Size, Theme};
@@ -79,22 +81,20 @@ pub(crate) fn chip_text(summary: EngineExtensionSummary) -> String {
 /// `workbench_shell::window_title`。改名时只改这里。
 const TITLE: &str = "能力扩展";
 
-/// 窗口初始尺寸：左清单 600 + 右详情 400，够把「路径 + 指纹 + 动作」一行放平。
-const WINDOW_WIDTH: f32 = 1000.0;
-const WINDOW_HEIGHT: f32 = 620.0;
-/// 最小尺寸：再窄左清单就摆不下「名字 + 状态 + 动作」三列。
-const WINDOW_MIN_WIDTH: f32 = 860.0;
-const WINDOW_MIN_HEIGHT: f32 = 520.0;
-/// 左清单默认占宽（用户口径：五分之三），拖动范围 40%~78%。
-const LIST_SHARE: f32 = 0.60;
-const LIST_SHARE_MIN: f32 = 0.40;
-const LIST_SHARE_MAX: f32 = 0.78;
-/// 详情栏标签列宽（rem）：`签名指纹` 四个字要放得下。
+/// 窗口初始尺寸：左栏（清单 + 选中项操作 + 项目策略）与右栏纯详情都要放得下。
+const WINDOW_WIDTH: f32 = 1120.0;
+const WINDOW_HEIGHT: f32 = 740.0;
+/// 最小尺寸：再窄左栏的「清单 + 操作条 + 策略」会互相挤压。
+const WINDOW_MIN_WIDTH: f32 = 920.0;
+const WINDOW_MIN_HEIGHT: f32 = 600.0;
+/// 左清单默认占宽（2026-12-26 布局改版：操作与策略收进左栏，清单让到约 46%），拖动范围 36%~62%。
+const LIST_SHARE: f32 = 0.46;
+const LIST_SHARE_MIN: f32 = 0.36;
+const LIST_SHARE_MAX: f32 = 0.62;
+/// 详情栏标签列宽（rem）：`签名公钥指纹` 六个字要放得下。
 const DETAIL_LABEL_WIDTH: f32 = 7.5;
 /// 搜索框宽度（rem）：够看清 `postgres_scanner`，又不至于把工具行挤走。
 const SEARCH_WIDTH: f32 = 15.0;
-/// 详情栏的下方动作区高度上限（rem）：确认条出现时不把信息挤没。
-const ACTION_AREA_MAX_HEIGHT: f32 = 9.0;
 /// 详情里「最近活动」默认展示几条：够看出「刚装的 / 上次校验失败」就停。
 const ACTIVITY_ROWS: usize = 6;
 /// 「查看全部」一次取多少条（与 `recent_activity` 的上限一致）。
@@ -832,7 +832,8 @@ impl Render for EngineCapabilitiesWindow {
         // 左清单：一行一项（名字 / 状态 / 来源），点一行换右边详情。
         let mut list = div()
             .id("capabilities-list")
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .overflow_y_scrollbar()
             .v_flex()
             .py_1();
@@ -857,14 +858,14 @@ impl Render for EngineCapabilitiesWindow {
         }
         for entry in &visible {
             let is_selected = selected_name.as_deref() == Some(entry.name.as_str());
-            list = list.child(self.render_list_row(entry, is_selected, &theme, cx));
+            list = list.child(self.render_list_row(entry, is_selected, &snapshot, &theme, cx));
         }
 
-        // 右详情：信息 + 动作。
-        let detail = match selected_name
+        // 右详情：纯只读信息（安装 / 卸载 / 策略等动作收进左侧选中行内展开区）。
+        let selected_entry: Option<(&str, &ExtensionEntry)> = selected_name
             .as_deref()
-            .and_then(|name| snapshot.entry(name).map(|entry| (name, entry)))
-        {
+            .and_then(|name| snapshot.entry(name).map(|entry| (name, entry)));
+        let detail = match selected_entry {
             Some((name, entry)) => self.render_detail(name, entry, &snapshot, &theme, cx),
             None => div()
                 .size_full()
@@ -874,6 +875,17 @@ impl Render for EngineCapabilitiesWindow {
                 .child(tr("左侧选一项，查看它在这台机器与本项目里的真实状态。"))
                 .into_any_element(),
         };
+
+        // ③ 项目策略层：chip 流（× 删除）+「+ 添加」Popover；固定在左栏底部。
+        let policy_band = self.render_policy_chips(&snapshot, &theme);
+
+        // 左栏 = 清单（选中行内展开动作）+ 底部项目策略区，两块纵向排布。
+        let left_pane = div()
+            .size_full()
+            .min_h_0()
+            .v_flex()
+            .child(list)
+            .child(policy_band);
 
         let viewport_width = window.viewport_size().width;
         let body: AnyElement = if is_official {
@@ -886,7 +898,7 @@ impl Render for EngineCapabilitiesWindow {
                             resizable_panel()
                                 .size(list_width(viewport_width))
                                 .size_range(list_range(viewport_width))
-                                .child(list),
+                                .child(left_pane),
                         )
                         .child(resizable_panel().child(detail)),
                 )
@@ -898,9 +910,6 @@ impl Render for EngineCapabilitiesWindow {
                 .child(self.render_community_view(&snapshot, &theme, cx))
                 .into_any_element()
         };
-
-        // ③ 项目策略层：chip 流（× 删除）+「+ 添加」Popover；路径降级为右侧小字
-        let policy_band = self.render_policy_chips(&snapshot, &theme);
 
         // 状态栏：清单摘要（左） / 用户连接开关（右）
         let mut status = StatusBar::new()
@@ -973,274 +982,132 @@ impl Render for EngineCapabilitiesWindow {
                     .text_color(theme.colors.warning)
                     .child(SharedString::from(note.clone()))
             }))
-            .child(policy_band)
             .child(status)
     }
 }
 
 impl EngineCapabilitiesWindow {
-    /// 清单一行：名字 + 状态 + 来源（`来源` 只在不是官方时显示，避免每行同质）
+    /// 清单一行：主行（名字 + 来源 + 状态徽标）；选中且有偏差时，偏差在第二行展示，不再与名称挤同一行。
     fn render_list_row(
         &self,
         entry: &ExtensionEntry,
         selected: bool,
+        snapshot: &Snapshot,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let state = entry.state();
-        let tone = match state {
-            ExtensionState::Drift => theme.colors.danger,
-            ExtensionState::Installed | ExtensionState::BuiltIn => theme.colors.success,
-            ExtensionState::NotInstalled => theme.colors.muted_foreground,
-        };
         let name = entry.name.clone();
+        // 状态徽标统一走 `state_badge`（gpui-kit Tag，组件优先）。
+        let state_tag = Self::state_badge(state);
+        let drift_line = if selected {
+            entry.drift.as_ref().map(|drift| {
+                div()
+                    .mt_1()
+                    .text_xs()
+                    .text_color(theme.colors.danger)
+                    .text_ellipsis()
+                    .child(SharedString::from(drift.label()))
+            })
+        } else {
+            None
+        };
+
+        // 外层只负责整行底色与纵向布局，**不绑点击**；选中回调只挂在主行上。
+        // 这样选中行内展开的动作按钮是主行的兄弟节点而非子节点，点击不会冒泡到
+        // “重新选中并清空 pending_discard”，卸载二次确认条不会刚展开就被清掉。
         let mut row = div()
             .id(SharedString::from(format!("cap-row-{}", entry.name)))
-            .h_flex()
-            .items_center()
-            .gap_2()
+            .v_flex()
             .px_3()
             .py_1()
-            .cursor_pointer()
             .hover(|this| this.bg(theme.colors.secondary))
-            .when(selected, |this| this.bg(theme.colors.secondary))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_ellipsis()
-                    .child(SharedString::from(entry.name.clone())),
-            )
-            .when(entry.source != "official" && !entry.built_in, |this| {
-                this.child(
+            .when(selected, |this| this.bg(theme.colors.secondary));
+
+        row = row.child(
+            div()
+                .id(SharedString::from(format!("cap-row-main-{}", entry.name)))
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.selected = Some(name.clone());
+                    // 换选中项要把上一项的确认态丢掉：确认条只对当前这一项有意义。
+                    this.pending_discard = None;
+                    // 留痕跟着选中项走（首次点开也在这里取，不等清单重读）
+                    this.sync_activity(cx);
+                    cx.notify();
+                }))
+                .child(
                     div()
-                        .flex_none()
-                        .text_xs()
-                        .text_color(theme.colors.muted_foreground)
-                        .child(SharedString::from(source_label(&entry.source))),
+                        .flex_1()
+                        .min_w_0()
+                        .text_ellipsis()
+                        .child(SharedString::from(entry.name.clone())),
                 )
-            })
-            .child(
-                div()
-                    .flex_none()
-                    .w(rems(4.5))
-                    .text_right()
-                    .text_xs()
-                    .text_color(tone)
-                    .child(state_label(state)),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.selected = Some(name.clone());
-                // 换选中项要把上一项的确认态丢掉：确认条只对当前这一项有意义。
-                this.pending_discard = None;
-                // 留痕跟着选中项走（首次点开也在这里取，不等清单重读）
-                this.sync_activity(cx);
-                cx.notify();
-            }));
-        // 偏差一句话只在选中的那一行提示（每行都挂 tooltip 会把列表变成噪声）
-        if selected
-            && let Some(drift) = entry.drift.as_ref()
-        {
-            row = row.child(
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(tone)
-                    .child(SharedString::from(drift.label())),
-            );
+                .when(entry.source != "official" && !entry.built_in, |this| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(theme.colors.muted_foreground)
+                            .child(SharedString::from(source_label(&entry.source))),
+                    )
+                })
+                .child(state_tag),
+        );
+
+        if let Some(line) = drift_line {
+            row = row.child(line);
         }
+
+        // 选中项在本行内展开动作区（文件动作 + 项目策略开关 + 卸载确认），
+        // 不再在左栏底部另占一条固定操作条，把高度还给清单。
+        if selected {
+            row = row.child(self.render_inline_actions(entry, snapshot, theme, cx));
+        }
+
         row.into_any_element()
     }
 
-    /// 右详情：名称 / 状态 / 事实清单 / 偏差 / 动作 / 确认条
-    fn render_detail(
+    /// 状态徽标：四态到 gpui-kit Tag 变体的唯一映射点（列表行 / 操作条 / 详情头共用）。
+    fn state_badge(state: ExtensionState) -> Tag {
+        let tag = match state {
+            ExtensionState::Drift => Tag::danger().small().rounded_full(),
+            ExtensionState::Installed => Tag::success().small().rounded_full(),
+            ExtensionState::BuiltIn => Tag::info().small().rounded_full(),
+            ExtensionState::NotInstalled => Tag::secondary().small().rounded_full(),
+        };
+        tag.child(SharedString::from(state_label(state)))
+    }
+
+    /// 选中行内展开的动作区：「扩展文件」动作 + 「项目策略」开关 + 卸载二次确认。
+    ///
+    /// 2026-12-26 二次改版：动作从左栏底部固定操作条移入清单选中行内（见
+    /// `render_list_row`），左栏底部只留项目策略标签区，把高度还给清单；右栏纯只读。
+    /// 动作语义仍分两层——① 动磁盘扩展目录；② 只改本项目 allow 清单，不碰文件。
+    fn render_inline_actions(
         &self,
-        name: &str,
         entry: &ExtensionEntry,
         snapshot: &Snapshot,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let name = entry.name.as_str();
         let ability = ability_of(name);
-        // 项目策略态直接读 snapshot.policy_allow（完整 allow，不限 6 个能力枚举），
-        // 不再用只覆盖能力枚举的 `policy_of` 行。
-
-        let mut facts = DescriptionList::vertical()
-            .label_width(rems(DETAIL_LABEL_WIDTH))
-            .bordered(false);
-        facts = facts.item(tr("状态"), state_label(entry.state()), 1);
-        if let Some(description) = entry.description.clone() {
-            facts = facts.item(tr("用途"), description, 1);
-        }
-        facts = facts.item(tr("来源"), source_label(&entry.source).to_string(), 1);
-        facts = facts.item(tr("内核版本"), entry.kernel_version.clone(), 1);
-        facts = facts.item(tr("平台"), entry.platform.clone(), 1);
-        if let Some(version) = entry.extension_version.clone() {
-            facts = facts.item(tr("扩展版本"), version, 1);
-        }
-        if let Some(mode) = entry.install_mode.clone() {
-            facts = facts.item(tr("安装方式"), mode, 1);
-        }
-        if let Some(from) = entry.installed_from.clone() {
-            facts = facts.item(tr("安装来源"), from, 1);
-        }
-        facts = facts.item(tr("大小"), format_size(entry.size_bytes), 1);
-        facts = facts.item(
-            tr("路径"),
-            entry
-                .install_path
-                .clone()
-                .unwrap_or_else(|| "—".to_string()),
-            1,
-        );
-        // `sha256` 与「签名公钥指纹」不是一回事：前者是这份字节，后者是签名者身份。
-        if let Some(sha256) = entry.sha256.clone() {
-            facts = facts.item(tr("文件校验和"), sha256, 1);
-        }
-        if let Some(fingerprint) = entry.signature_key_fingerprint.clone() {
-            facts = facts.item(tr("签名公钥指纹"), fingerprint, 1);
-        }
-
-        let mut info = div().v_flex().gap_2().child(facts);
-        if let Some(drift) = entry.drift.as_ref() {
-            let tone = match drift_tone(drift) {
-                DriftTone::Danger => theme.colors.danger,
-                DriftTone::Warning => theme.colors.warning,
-            };
-            info = info.child(
-                div()
-                    .text_xs()
-                    .text_color(tone)
-                    .child(SharedString::from(drift.label())),
-            );
-        }
-        if let Some(error) = entry.last_error.clone() {
-            info = info.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.colors.danger)
-                    .child(SharedString::from(error)),
-            );
-        }
-        if let Some(error) = snapshot.policy_error.clone() {
-            info = info.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.colors.danger)
-                    .child(SharedString::from(error)),
-            );
-        }
-
-        // ④ 留痕：这张表（`extension_operations`）一直有数据，但此前没有任何界面读它。
-        // 只读最近几条——回答说「刚刚这次装/移/校验成了没、为什么失败」。
-        if self.activity_for.as_deref() == Some(name) {
-            info = info
-                .child(Separator::horizontal())
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.colors.muted_foreground)
-                        .child(tr("最近活动")),
-                );
-            if self.activity_busy {
-                info = info.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.colors.muted_foreground)
-                        .child(tr("读取留痕…")),
-                );
-            } else if let Some(error) = self.activity_error.clone() {
-                info = info.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.colors.danger)
-                        .child(SharedString::from(error)),
-                );
-            } else if self.activity.is_empty() {
-                info = info.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.colors.muted_foreground)
-                        .child(tr("还没有留痕（安装 / 建连加载 / 校验 / 认领 / 移出 / 项目开关都会记一行）")),
-                );
-            } else {
-                for row in &self.activity {
-                    let result_tone = if row.is_failure() {
-                        theme.colors.danger
-                    } else {
-                        theme.colors.muted_foreground
-                    };
-                    info = info.child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .w(rems(5.5))
-                                    .text_xs()
-                                    .text_color(theme.colors.muted_foreground)
-                                    .child(SharedString::from(short_time(&row.at).to_string())),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .w(rems(3.5))
-                                    .text_xs()
-                                    .child(SharedString::from(
-                                        activity_action_label(&row.action).to_string(),
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .w(rems(2.0))
-                                    .text_xs()
-                                    .text_color(result_tone)
-                                    .child(if row.is_failure() {
-                                        tr("失败")
-                                    } else {
-                                        tr("成功")
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_ellipsis()
-                                    .text_xs()
-                                    .text_color(result_tone)
-                                    .child(SharedString::from(
-                                        row.reason
-                                            .clone()
-                                            .unwrap_or_else(|| row.actor.clone()),
-                                    )),
-                            ),
-                    );
-                }
-                // 取满 6 条才提示「还有更早的」：恰好 6 条时不摆一个点下去没变化的按钮
-                if self.activity_more {
-                    info = info.child(
-                        Button::new("capabilities-activity-all")
-                            .ghost()
-                            .label(SharedString::from(tr_fmt(
-                                "查看全部（最近 {} 条）",
-                                &[&ACTIVITY_ALL.to_string()],
-                            )))
-                            .with_size(Size::XSmall)
-                            .on_click(cx.listener(|this, _, _, cx| this.show_all_activity(cx))),
-                    );
-                }
-            }
-        }
-
-        // 动作区（钉在详情底部，和上面的事实区各滚各的）分两层，语义不能混：
-        // ① 扩展文件：动磁盘扩展目录（安装 / 校验 / 登记 / 移出）；
-        // ② 项目策略：只改本项目 allow 清单（应用 / 移出），不碰磁盘文件。
-        let mut actions = div().v_flex().gap_2();
-        let busy = snapshot.loading || snapshot.busy.as_deref() == Some(name);
         let ext_name = name.to_string();
+        let busy = snapshot.loading || snapshot.busy.as_deref() == Some(name);
+
+        // 行内容器：与主行之间一条细分隔线，随清单一起滚动，不做固定高度裁切。
+        let mut bar = div()
+            .id("capabilities-action-bar")
+            .v_flex()
+            .gap_1()
+            .mt_1()
+            .pt_1()
+            .border_t(ui::HAIRLINE)
+            .border_color(theme.colors.border);
 
         // ── 第一层：扩展文件 ─────────────────────────────────────────────
         let mut file_row = div().h_flex().flex_wrap().items_center().gap_2();
@@ -1367,21 +1234,10 @@ impl EngineCapabilitiesWindow {
             );
         }
         if has_file_actions {
-            actions = actions.child(
-                div()
-                    .v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.colors.muted_foreground)
-                            .child(tr("扩展文件")),
-                    )
-                    .child(file_row),
-            );
+            bar = bar.child(file_row);
         }
 
-        // ── 第二层：项目策略（应用 / 移除），数据源是完整 allow，不限 6 个能力项 ──
+        // ── 第二层：项目策略（Switch 应用 / 关闭），数据源是完整 allow，不限 6 个能力项 ──
         let policy_applied = snapshot
             .policy_allow
             .iter()
@@ -1396,69 +1252,47 @@ impl EngineCapabilitiesWindow {
         };
         let policy_manager = self.manager.clone();
         let policy_ext = ext_name.clone();
-        let policy_button = if policy_applied {
-            Button::new("capabilities-policy-remove")
-                .ghost()
-                .label(SharedString::from(tr("移出项目策略")))
-                .with_size(Size::XSmall)
-                .disabled(policy_busy)
-                .tooltip(tr("从本项目允许的扩展清单中移除（不删除磁盘文件）"))
-                .on_click(move |_, _, app| {
-                    let ext = policy_ext.clone();
-                    policy_manager.update(app, |panel, cx| panel.set_ability(ext, false, cx));
-                })
-        } else {
-            Button::new("capabilities-policy-apply")
-                .primary()
-                .label(SharedString::from(tr("应用到项目")))
-                .with_size(Size::XSmall)
-                .disabled(policy_busy)
-                .tooltip(tr("加入本项目的扩展允许清单（写入项目策略文件，不安装扩展文件）"))
-                .on_click(move |_, _, app| {
-                    let ext = policy_ext.clone();
-                    policy_manager.update(app, |panel, cx| panel.set_ability(ext, true, cx));
-                })
-        };
-        actions = actions.child(
+        let policy_switch = Switch::new(SharedString::from("capabilities-policy-switch"))
+            .checked(policy_applied)
+            .with_size(Size::XSmall)
+            .disabled(policy_busy)
+            .on_click(move |on, _, app| {
+                let wanted = *on;
+                let manager = policy_manager.clone();
+                let ext = policy_ext.clone();
+                manager.update(app, |panel, cx| panel.set_ability(ext, wanted, cx));
+            });
+        bar = bar.child(
             div()
-                .v_flex()
-                .gap_1()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.colors.muted_foreground)
-                        .child(tr("项目策略")),
-                )
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .child(policy_switch)
+                .child(div().text_xs().child(tr("应用到项目")))
+                .child(div().flex_1())
                 .child(
                     div()
                         .h_flex()
                         .items_center()
-                        .gap_2()
+                        .gap_1()
+                        .child(div().size_2().rounded_full().bg(policy_tone))
                         .child(
                             div()
-                                .h_flex()
-                                .items_center()
-                                .gap_1()
-                                .child(div().size_2().rounded_full().bg(policy_tone))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(policy_tone)
-                                        .child(policy_status),
-                                ),
-                        )
-                        .child(policy_button),
+                                .text_xs()
+                                .text_color(theme.colors.foreground)
+                                .child(policy_status),
+                        ),
                 ),
         );
-        // 移出确认条：四要素（路径 / 不可逆 / 失效时机 / 恢复代价）一次说清（§14.4）
-        let mut confirm: Option<AnyElement> = None;
+
+        // 卸载确认条：四要素（路径 / 不可逆 / 失效时机 / 恢复代价）一次说清（§14.4）。
         if self.pending_discard.as_deref() == Some(name) {
             let path = entry
                 .install_path
                 .clone()
                 .unwrap_or_else(|| tr("（清单里没有记路径）").to_string());
             let confirm_name = entry.name.clone();
-            confirm = Some(
+            bar = bar.child(
                 div()
                     .v_flex()
                     .gap_1()
@@ -1525,60 +1359,345 @@ impl EngineCapabilitiesWindow {
                                         cx.notify();
                                     })),
                             ),
-                    )
-                    .into_any_element(),
+                    ),
             );
         }
 
-        // 底部动作区：动作行 + 确认条。钉在详情底部，超过 9rem 自己滚——
-        // 不能把整块信息一起塞进这条 144px 的滚动条里（否则 620px 高的窗口里
-        // 事实清单只剩一条缝可见）。
-        // 策略层恒在（任何条目都可应用 / 移出），footer 恒有动作区；confirm 仅删除二次确认时出现。
-        let footer = div()
-            .v_flex()
+        bar.into_any_element()
+    }
+
+    /// 右详情（只读）：头部 + 概览 / 文件与校验 / 最近活动三张分组卡片；写操作在左栏操作条。
+    fn render_detail(
+        &self,
+        name: &str,
+        entry: &ExtensionEntry,
+        snapshot: &Snapshot,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ability = ability_of(name);
+        let state = entry.state();
+
+        // ── 头部：名称 + 能力标签 + 状态徽标 ────────────────────────────
+        let header = div()
+            .flex_none()
+            .h_flex()
+            .items_center()
             .gap_2()
-            .when_some(confirm, |this, confirm| this.child(confirm))
-            .child(actions);
+            .px_3()
+            .pt_3()
+            .pb_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .text_ellipsis()
+                    .child(SharedString::from(name.to_string())),
+            )
+            .when_some(ability, |this, ability| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(theme.colors.muted_foreground)
+                        .child(SharedString::from(ability.label())),
+                )
+            })
+            .child(Self::state_badge(state));
+
+        // ── 概览：空值折叠，未安装项不再占一排「—」 ───────────────────
+        // 单列横排键值行（label 固定宽、value 占整行）：长用途在整行宽度内换行，
+        // 不用默认三列网格，避免长文本被压进 1/3 窄列互相挤压。
+        let mut overview = DescriptionList::horizontal()
+            .columns(1)
+            .label_width(rems(DETAIL_LABEL_WIDTH))
+            .bordered(false);
+        overview = overview.item(tr("状态"), state_label(state), 1);
+        overview = overview.item(tr("来源"), source_label(&entry.source).to_string(), 1);
+        if let Some(description) = entry.description.as_ref().filter(|s| !s.is_empty()) {
+            overview = overview.item(tr("用途"), description.clone(), 1);
+        }
+        if !entry.kernel_version.is_empty() {
+            overview = overview.item(tr("内核版本"), entry.kernel_version.clone(), 1);
+        }
+        if !entry.platform.is_empty() {
+            overview = overview.item(tr("平台"), entry.platform.clone(), 1);
+        }
+        if let Some(version) = entry.extension_version.as_ref().filter(|s| !s.is_empty()) {
+            overview = overview.item(tr("扩展版本"), version.clone(), 1);
+        }
+        if let Some(mode) = entry.install_mode.as_ref().filter(|s| !s.is_empty()) {
+            overview = overview.item(tr("安装方式"), mode.clone(), 1);
+        }
+        if let Some(from) = entry.installed_from.as_ref().filter(|s| !s.is_empty()) {
+            overview = overview.item(tr("安装来源"), from.clone(), 1);
+        }
+        let overview_card = GroupBox::new()
+            .outline()
+            .title(SharedString::from(tr("概览")))
+            .child(overview);
+
+        // ── 文件与校验：全部为空时给一句说明，而不是一排「—」 ──────────
+        // 同样单列整行：安装路径 / sha256 / 指纹都是长串，必须给足整行宽度。
+        let mut file_facts = DescriptionList::horizontal()
+            .columns(1)
+            .label_width(rems(DETAIL_LABEL_WIDTH))
+            .bordered(false);
+        let mut has_file_facts = false;
+        if let Some(bytes) = entry.size_bytes.filter(|b| *b > 0) {
+            file_facts = file_facts.item(tr("大小"), format_size(Some(bytes)), 1);
+            has_file_facts = true;
+        }
+        if let Some(path) = entry.install_path.as_ref().filter(|s| !s.is_empty()) {
+            file_facts = file_facts.item(tr("路径"), path.clone(), 1);
+            has_file_facts = true;
+        }
+        if let Some(sha256) = entry.sha256.as_ref().filter(|s| !s.is_empty()) {
+            // `sha256` 与「签名公钥指纹」不是一回事：前者是这份字节，后者是签名者身份。
+            file_facts = file_facts.item(tr("文件校验和"), sha256.clone(), 1);
+            has_file_facts = true;
+        }
+        if let Some(fingerprint) = entry
+            .signature_key_fingerprint
+            .as_ref()
+            .filter(|s| !s.is_empty())
+        {
+            file_facts = file_facts.item(tr("签名公钥指纹"), fingerprint.clone(), 1);
+            has_file_facts = true;
+        }
+        let file_card = GroupBox::new()
+            .outline()
+            .title(SharedString::from(tr("文件与校验")))
+            .child(if has_file_facts {
+                file_facts.into_any_element()
+            } else {
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(tr("尚未在本机落盘，没有文件、大小与校验信息。"))
+                    .into_any_element()
+            });
+
+        // ── 偏差 / 错误告警条：语义色只给描边与圆点，正文用前景色 ────────
+        let mut banners = div().v_flex().gap_2();
+        let mut has_banner = false;
+        if let Some(drift) = entry.drift.as_ref() {
+            let tone = match drift_tone(drift) {
+                DriftTone::Danger => theme.colors.danger,
+                DriftTone::Warning => theme.colors.warning,
+            };
+            banners = banners.child(
+                div()
+                    .h_flex()
+                    .items_start()
+                    .gap_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(tone)
+                    .px_2()
+                    .py_1()
+                    .child(div().flex_none().mt_1().size_2().rounded_full().bg(tone))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(theme.colors.foreground)
+                            .child(SharedString::from(drift.label())),
+                    ),
+            );
+            has_banner = true;
+        }
+        if let Some(error) = entry.last_error.as_ref() {
+            banners = banners.child(
+                div()
+                    .h_flex()
+                    .items_start()
+                    .gap_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.colors.danger)
+                    .px_2()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex_none()
+                            .mt_1()
+                            .size_2()
+                            .rounded_full()
+                            .bg(theme.colors.danger),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(theme.colors.foreground)
+                            .child(SharedString::from(error.clone())),
+                    ),
+            );
+            has_banner = true;
+        }
+        if let Some(error) = snapshot.policy_error.as_ref() {
+            banners = banners.child(
+                div()
+                    .h_flex()
+                    .items_start()
+                    .gap_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.colors.danger)
+                    .px_2()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex_none()
+                            .mt_1()
+                            .size_2()
+                            .rounded_full()
+                            .bg(theme.colors.danger),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(theme.colors.foreground)
+                            .child(SharedString::from(error.clone())),
+                    ),
+            );
+            has_banner = true;
+        }
+
+        // ── 最近活动：这张表（`extension_operations`）一直有数据，回答「刚刚那次成没成」 ──
+        let mut activity_body = div().v_flex().gap_1();
+        if self.activity_for.as_deref() != Some(name) {
+            activity_body = activity_body.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(tr("读取留痕…")),
+            );
+        } else if self.activity_busy {
+            activity_body = activity_body.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(tr("读取留痕…")),
+            );
+        } else if let Some(error) = self.activity_error.as_ref() {
+            activity_body = activity_body.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.danger)
+                    .child(SharedString::from(error.clone())),
+            );
+        } else if self.activity.is_empty() {
+            activity_body = activity_body.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(tr("还没有留痕（安装 / 建连加载 / 校验 / 认领 / 移出 / 项目开关都会记一行）")),
+            );
+        } else {
+            for row in &self.activity {
+                let result_tone = if row.is_failure() {
+                    theme.colors.danger
+                } else {
+                    theme.colors.muted_foreground
+                };
+                activity_body = activity_body.child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(rems(5.5))
+                                .text_xs()
+                                .text_color(theme.colors.muted_foreground)
+                                .child(SharedString::from(short_time(&row.at).to_string())),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(rems(3.5))
+                                .text_xs()
+                                .child(SharedString::from(
+                                    activity_action_label(&row.action).to_string(),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(rems(2.0))
+                                .text_xs()
+                                .text_color(result_tone)
+                                .child(if row.is_failure() {
+                                    tr("失败")
+                                } else {
+                                    tr("成功")
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_ellipsis()
+                                .text_xs()
+                                .text_color(result_tone)
+                                .child(SharedString::from(
+                                    row.reason
+                                        .clone()
+                                        .unwrap_or_else(|| row.actor.clone()),
+                                )),
+                        ),
+                );
+            }
+            // 取满 6 条才提示「还有更早的」：恰好 6 条时不摆一个点下去没变化的按钮
+            if self.activity_more {
+                activity_body = activity_body.child(
+                    Button::new("capabilities-activity-all")
+                        .ghost()
+                        .label(SharedString::from(tr_fmt(
+                            "查看全部（最近 {} 条）",
+                            &[&ACTIVITY_ALL.to_string()],
+                        )))
+                        .with_size(Size::XSmall)
+                        .on_click(cx.listener(|this, _, _, cx| this.show_all_activity(cx))),
+                );
+            }
+        }
+        let activity_card = GroupBox::new()
+            .outline()
+            .title(SharedString::from(tr("最近活动")))
+            .child(activity_body);
+
+        let scroll = div()
+            .id("capabilities-detail-facts")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .child(
+                div()
+                    .v_flex()
+                    .gap_3()
+                    .p_3()
+                    .pt_0()
+                    .when(has_banner, |this| this.child(banners))
+                    .child(overview_card)
+                    .child(file_card)
+                    .child(activity_card),
+            );
 
         div()
             .id("capabilities-detail")
             .size_full()
             .v_flex()
-            .gap_2()
-            .p_3()
-            .child(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().text_sm().child(SharedString::from(name.to_string())))
-                    .when_some(ability, |this, ability| {
-                        this.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.colors.muted_foreground)
-                                .child(SharedString::from(ability.label())),
-                        )
-                    }),
-            )
-            .child(Separator::horizontal())
-            // 事实区：占满剩余高度，自己滚（12 行信息放不进一条缝）
-            .child(
-                div()
-                    .id("capabilities-detail-facts")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
-                    .child(info),
-            )
-            .child(
-                div()
-                    .id("capabilities-detail-actions")
-                    .flex_none()
-                    .max_h(rems(ACTION_AREA_MAX_HEIGHT))
-                    .overflow_y_scrollbar()
-                    .child(footer),
-            )
+            .child(header)
+            .child(scroll)
             .into_any_element()
     }
 
@@ -1645,16 +1764,9 @@ impl EngineCapabilitiesWindow {
             snapshot.policy_allow.clone(),
         );
 
-        // 右侧：落盘状态 + 策略文件路径（空间不足省略号）
+        // 路径单独占一行（左栏窄，同行会把文件名挤掉）：只放路径，落盘状态放标题行右侧短标签。
         let meta = match snapshot.policy_path.as_ref() {
-            Some(path) => {
-                let prefix = if snapshot.policy_persisted {
-                    tr("策略文件")
-                } else {
-                    tr("默认白名单（首次修改后写入）")
-                };
-                format!("{}：{}", prefix, path.display())
-            }
+            Some(path) => path.display().to_string(),
             None => tr("没有打开项目：项目策略跟着项目走").to_string(),
         };
 
@@ -1684,20 +1796,37 @@ impl EngineCapabilitiesWindow {
                     .child(div().flex_1())
                     .child(
                         div()
-                            .max_w(rems(22.0))
                             .text_xs()
-                            .text_ellipsis()
                             .text_color(theme.colors.muted_foreground)
-                            .child(SharedString::from(meta)),
+                            .child(if snapshot.policy_persisted {
+                                tr("已落盘")
+                            } else {
+                                tr("默认白名单")
+                            }),
                     ),
             )
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
+                    .text_xs()
+                    .text_ellipsis()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(SharedString::from(meta)),
+            )
+            .child(
+                div()
                     .h_flex()
-                    .flex_wrap()
-                    .items_center()
+                    .items_start()
                     .gap_1()
-                    .child(chips)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .max_h(rems(5.5))
+                            .overflow_y_scrollbar()
+                            .child(chips),
+                    )
                     .child(add_popover),
             );
 
@@ -2454,12 +2583,12 @@ mod tests {
     }
 
     #[test]
-    fn list_starts_at_sixty_percent_and_drags_within_bounds() {
+    fn list_starts_at_46_percent_and_drags_within_bounds() {
         let viewport = px(1000.0);
-        assert_eq!(f32::from(list_width(viewport)), 600.0);
+        assert_eq!(f32::from(list_width(viewport)), 460.0);
         let range = list_range(viewport);
-        assert_eq!(f32::from(range.start), 400.0);
-        assert_eq!(f32::from(range.end), 780.0);
+        assert_eq!(f32::from(range.start), 360.0);
+        assert_eq!(f32::from(range.end), 620.0);
     }
 
     #[test]

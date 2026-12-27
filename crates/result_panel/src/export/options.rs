@@ -630,9 +630,9 @@ impl ExportOptions {
             ExportFormat::Json => Self::Json(JsonOptions::default()),
             ExportFormat::Xlsx => Self::Xlsx(XlsxOptions::default()),
             // SQL 语句类：没有文件参数
-            ExportFormat::Insert
-            | ExportFormat::SqlUpdates
-            | ExportFormat::WhereClause => Self::None,
+            ExportFormat::Insert | ExportFormat::SqlUpdates | ExportFormat::WhereClause => {
+                Self::None
+            }
         }
     }
 
@@ -735,10 +735,15 @@ mod tests {
         };
         let fragment = zstd.copy_fragment();
         assert!(fragment.contains(&"COMPRESSION 'zstd'".to_string()));
-        assert!(fragment.contains(&"COMPRESSION_LEVEL 22".to_string()), "越界要夹住");
+        assert!(
+            fragment.contains(&"COMPRESSION_LEVEL 22".to_string()),
+            "越界要夹住"
+        );
         assert!(fragment.contains(&"PARQUET_VERSION 'V2'".to_string()));
         assert!(
-            !fragment.iter().any(|part| part.starts_with("ROW_GROUP_SIZE")),
+            !fragment
+                .iter()
+                .any(|part| part.starts_with("ROW_GROUP_SIZE")),
             "0 行一组没有意义，不写"
         );
     }
@@ -769,7 +774,8 @@ mod tests {
             ..CsvOptions::default()
         };
         assert!(
-            base.copy_fragment().contains(&"NEW_LINE E'\\x1e'".to_string()),
+            base.copy_fragment()
+                .contains(&"NEW_LINE E'\\x1e'".to_string()),
             "NEW_LINE 必须是转义串：{:?}",
             base.copy_fragment()
         );
@@ -834,7 +840,9 @@ mod tests {
         assert!(fragment.contains(&"ROW_GROUP_SIZE_BYTES '2MB'".to_string()));
         assert!(fragment.contains(&"ROW_GROUPS_PER_FILE 8".to_string()));
         assert!(
-            !fragment.iter().any(|p| p.starts_with("DATA_PAGE_SIZE_LIMIT")),
+            !fragment
+                .iter()
+                .any(|p| p.starts_with("DATA_PAGE_SIZE_LIMIT")),
             "0 字节的数据页没有意义，不写"
         );
         assert!(
@@ -881,7 +889,10 @@ mod tests {
     #[test]
     fn collision_policy_is_exclusive() {
         for (policy, expected) in [
-            (CollisionPolicy::OverwriteOrIgnore, "OVERWRITE_OR_IGNORE true"),
+            (
+                CollisionPolicy::OverwriteOrIgnore,
+                "OVERWRITE_OR_IGNORE true",
+            ),
             (CollisionPolicy::OverwriteAll, "OVERWRITE true"),
             (CollisionPolicy::Append, "APPEND true"),
         ] {
@@ -890,7 +901,12 @@ mod tests {
                 ..CommonOptions::default()
             };
             let fragment = common.copy_fragment();
-            assert_eq!(fragment, vec![expected.to_string()], "{} 只能出一个开关", policy.label());
+            assert_eq!(
+                fragment,
+                vec![expected.to_string()],
+                "{} 只能出一个开关",
+                policy.label()
+            );
         }
         assert!(CommonOptions::default().copy_fragment().is_empty());
     }
@@ -930,7 +946,11 @@ mod tests {
             ExportFormat::WhereClause,
         ] {
             let options = ExportOptions::for_format(format);
-            assert!(!options.accepts_options(), "{} 不该弹参数窗", format.label());
+            assert!(
+                !options.accepts_options(),
+                "{} 不该弹参数窗",
+                format.label()
+            );
             assert!(options.copy_fragment().is_empty());
         }
         for format in [

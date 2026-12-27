@@ -456,38 +456,39 @@ impl TypeStylePrefs {
     }
 }
 
-/// 列名下方第二行画什么（对齐 DBeaver `ResultSetPreferences.ColumnHeaderExtraContent`）。
+/// 列名下方附加信息的显示档位。
 ///
-/// DBeaver 该偏好是**三档**、出厂 `NOTHING`（`PrefPageResultSetPresentation.java:145-147`
-/// 与 `DataEditorsPreferencesInitializer.java:80`）；旧的布尔偏好
-/// `RESULT_SET_SHOW_DESCRIPTION` 只在枚举键为空时作向后兼容回退
-/// （`SpreadsheetPresentation.java:974-987`）。
-///
-/// 本仓直接以三档落盘，不做旧 `result_panel.show_column_comments` 的迁移：
-/// 旧值 `false`（出厂）语义等同 [`ColumnHeaderExtra::Nothing`]，`true` 等同
-/// [`ColumnHeaderExtra::Description`]，但旧键只有两档、表达不出 `DataType`
-/// 这一档，保留双键只会留下一个永远读不到第三档的影子开关。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// 前三档对齐 DBeaver `ResultSetPreferences.ColumnHeaderExtraContent`；[`Self::Both`]
+/// 是 RdataStation 自研扩展：类型与注释各占一行，空值仍保留灰色占位，避免不同列的
+/// 第二行有无造成表头视觉错位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ColumnHeaderExtra {
-    /// 不画第二行（出厂档）。DBeaver 侧 `getDescription` 直接返回 `null`
+    /// 不画附加行。DBeaver 侧 `getDescription` 直接返回 `null`
     /// （`SpreadsheetPresentation.java:3425-3427`）。
-    #[default]
     Nothing,
     /// 画字段注释：`DBDAttributeBinding.getDescription()`（`:3432`）。
     Description,
-    /// 画完整类型名：`DBUtils.getFullTypeName(...)`（`:3430`），主键列前缀 `PK `
-    /// （`:992-996` 用 `rowIdentifier.getUniqueKey().getConstraintType() ==
-    /// PRIMARY_KEY` 判定）——本仓缺主键标记，见文档 §45 的差异登记。
+    /// 画完整类型名：`DBUtils.getFullTypeName(...)`（`:3430`）。
     DataType,
+    /// 同时画类型行与注释行；缺失值显示灰色占位符。
+    #[serde(rename = "type_and_comment")]
+    Both,
+}
+
+impl Default for ColumnHeaderExtra {
+    fn default() -> Self {
+        Self::Both
+    }
 }
 
 impl ColumnHeaderExtra {
-    /// 三档全量（设置页下拉与测试用）。
-    pub const ALL: [ColumnHeaderExtra; 3] = [
+    /// 全部档位（设置页下拉与测试用）。
+    pub const ALL: [ColumnHeaderExtra; 4] = [
         ColumnHeaderExtra::Nothing,
         ColumnHeaderExtra::Description,
         ColumnHeaderExtra::DataType,
+        ColumnHeaderExtra::Both,
     ];
 
     /// 落盘 / 设置项取值（与 `SettingKind::Enum` 的键一致）。
@@ -496,6 +497,7 @@ impl ColumnHeaderExtra {
             Self::Nothing => "nothing",
             Self::Description => "description",
             Self::DataType => "data_type",
+            Self::Both => "type_and_comment",
         }
     }
 
@@ -505,13 +507,23 @@ impl ColumnHeaderExtra {
             "nothing" => Some(Self::Nothing),
             "description" => Some(Self::Description),
             "data_type" => Some(Self::DataType),
+            "type_and_comment" => Some(Self::Both),
             _ => None,
         }
     }
 
-    /// 是否要画第二行（表头高度据此抬成两行）。
+    /// 附加信息行数（表头高度据此从一行抬到两行或三行）。
+    pub fn extra_line_count(self) -> usize {
+        match self {
+            Self::Nothing => 0,
+            Self::Description | Self::DataType => 1,
+            Self::Both => 2,
+        }
+    }
+
+    /// 是否至少有一行附加信息。
     pub fn shows_extra_line(self) -> bool {
-        !matches!(self, Self::Nothing)
+        self.extra_line_count() > 0
     }
 }
 
@@ -535,7 +547,11 @@ pub enum GridDensity {
 
 impl GridDensity {
     /// 三档全量（设置页下拉与测试用）。
-    pub const ALL: [GridDensity; 3] = [GridDensity::Compact, GridDensity::Normal, GridDensity::Roomy];
+    pub const ALL: [GridDensity; 3] = [
+        GridDensity::Compact,
+        GridDensity::Normal,
+        GridDensity::Roomy,
+    ];
 
     /// 落盘 / 设置项取值（与 `SettingKind::Enum` 的键一致）。
     pub fn as_str(self) -> &'static str {

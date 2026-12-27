@@ -1,8 +1,7 @@
-//! 表头渲染域（`grid/` 第八块）：`TableDelegate::render_th`（截断 + 悬停全文 +
-//! 类型小标签 + 筛选图标 + **排序三态图标** + 列头菜单）+ 表头 tooltip 分块文案。
-//! 排序图标**自绘**（`grid/sort_icon.rs` 内嵌 DBeaver 真值 SVG）：组件那个 12px 双 chevron
-//! 槽既不匹配真值图形也没有定制入口，见 `table_impl::column()` 里「故意不设 `sort`」那段。
-//! 焦点列额外画四边框（`focus_border_overlay`，真值 `GridColumnRenderer.java:96-104`）。
+//! 表头渲染域：`TableDelegate::render_th`（截断 + 悬停全文 + 类型小标签 + 筛选图标 +
+//! 排序三态图标 + 列头菜单）与表头 tooltip 分块文案。
+//! 排序使用 gpui-kit 默认图标；点击仍走源库排序重查，详见 `table_impl::column()`。
+//! 焦点列额外画四边框。
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
@@ -11,14 +10,12 @@ use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{ButtonVariants as _, DropdownButton};
 use gpui_kit::component::menu::ContextMenuExt as _;
-use gpui_kit::component::table::TableState;
+use gpui_kit::component::table::{ColumnSort, TableState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::column_menu::{
-    ColumnMenuHooks, build_flat_menu, build_plan_menu, column_menu_plan,
-};
+use super::column_menu::{ColumnMenuHooks, build_flat_menu, build_plan_menu, column_menu_plan};
 use super::delegate::ResultGridDelegate;
 use super::menu::{ContextTarget, column_menu_items};
 use crate::rowset::RowRef;
@@ -72,25 +69,85 @@ pub(crate) fn header_tooltip_lines(
     (title, meta)
 }
 
-/// 列头第二行该画的文本（`columnHeaderExtra` × 列注解）。
+/// 列头附加行的渲染模型。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HeaderExtraLine {
+    /// 调试选择器使用的稳定行类别（`type` / `comment`）。
+    pub kind: &'static str,
+    /// 实际显示文本；缺失值时为占位符。
+    pub text: String,
+    /// 是否为“无元数据”占位行。
+    pub placeholder: bool,
+}
+
+const EMPTY_HEADER_METADATA_PLACEHOLDER: &str = "—";
+
+/// 单列需要渲染的附加信息行。
 ///
-/// 对齐 DBeaver `SpreadsheetPresentation.java:3422-3436` 的 `getDescription`：
-/// - `Nothing` → 不画（该处 `return null`）；
-/// - `Description` → 字段注释（`attributeBinding.getDescription()`）；
-/// - `DataType` → 完整类型名（`columnTypeDescriptions` = `DBUtils.getFullTypeName`）。
-///
-/// 空 / 纯空白的文本按「没有」处理（DBeaver 侧 `null` 与空串在渲染上都是不占位）。
+/// `Description` / `DataType` 保持 DBeaver 行为：空值不生成行；`Both` 是自研双行档，
+/// 类型和注释位置固定，缺失值用灰色 `—` 占位，避免各列第二行有无造成竖向分隔错位。
+pub(crate) fn column_header_extra_lines(
+    extra: ColumnHeaderExtra,
+    annotation: Option<&ColumnAnnotation>,
+) -> Vec<HeaderExtraLine> {
+    let clean = |value: Option<&str>| {
+        value
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    };
+    let type_text = annotation.and_then(|a| clean(a.data_type.as_deref()));
+    let comment_text = annotation.and_then(|a| clean(a.comment.as_deref()));
+
+    match extra {
+        ColumnHeaderExtra::Nothing => Vec::new(),
+        ColumnHeaderExtra::Description => comment_text
+            .map(|text| HeaderExtraLine {
+                kind: "comment",
+                text,
+                placeholder: false,
+            })
+            .into_iter()
+            .collect(),
+        ColumnHeaderExtra::DataType => type_text
+            .map(|text| HeaderExtraLine {
+                kind: "type",
+                text,
+                placeholder: false,
+            })
+            .into_iter()
+            .collect(),
+        ColumnHeaderExtra::Both => {
+            let type_missing = type_text.is_none();
+            let comment_missing = comment_text.is_none();
+            vec![
+                HeaderExtraLine {
+                    kind: "type",
+                    text: type_text
+                        .unwrap_or_else(|| EMPTY_HEADER_METADATA_PLACEHOLDER.to_string()),
+                    placeholder: type_missing,
+                },
+                HeaderExtraLine {
+                    kind: "comment",
+                    text: comment_text
+                        .unwrap_or_else(|| EMPTY_HEADER_METADATA_PLACEHOLDER.to_string()),
+                    placeholder: comment_missing,
+                },
+            ]
+        }
+    }
+}
+
+/// 单列附加信息的第一行非占位文本；供旧测试和只需单行语义的调用方使用。
+#[cfg(test)]
 pub(crate) fn column_header_extra_text(
     extra: ColumnHeaderExtra,
     annotation: Option<&ColumnAnnotation>,
 ) -> Option<String> {
-    let text = match extra {
-        ColumnHeaderExtra::Nothing => return None,
-        ColumnHeaderExtra::Description => annotation?.comment.as_deref(),
-        ColumnHeaderExtra::DataType => annotation?.data_type.as_deref(),
-    };
-    text.filter(|text| !text.trim().is_empty())
-        .map(str::to_string)
+    column_header_extra_lines(extra, annotation)
+        .into_iter()
+        .find(|line| !line.placeholder)
+        .map(|line| line.text)
 }
 /// 焦点列表头格的四边框（真值 `GridColumnRenderer.java:96-104`，
 /// `PAINT_COLUMN_FOCUS_BORDER = true`，四边全画）。
@@ -203,49 +260,45 @@ pub(crate) fn render_th(
             .child(SharedString::from(sym))
     });
 
-    // 【B1】列名主行：类型 badge + 列名(flex_1) + 筛选图标 + 排序三态 + 三角菜单
+    // 列名主行：类型 badge + 列名(flex_1) + 筛选图标 + 排序三态 + 三角菜单。
     //
-    // 【排序图标 2026-11-27】**改回自绘**：此前（2026-11-18）为去掉不可点的假指示器，
-    // 交给组件 `render_sort_icon`（`table/state.rs:2087-2131`）。复核真值后确认那条路
-    // 画的是 12px 的 Lucide「一实一虚双 chevron」，而真值是 16px「单支带杆箭头」三态
-    // （`GridColumnRenderer.java:43-50`、`:212-226`，三张 SVG 见 `grid/sort_icon.rs`），
-    // 且组件没有图标字段 / builder 可换。现在组件槽已关（`column()` 不设 `sort`），
-    // 这里自绘真值图标并挂点击（真值 `LightGrid.java:3404-3414` 点排序图标 →
-    // `Event_ChangeSort` → `changeSorting` → `toggleSortOrder`，即升→降→清空）。
-    // 元素间距取真值 `IMAGE_SPACING = 3`（此前 `gap_1()` 是 4）。
+    // 排序图标使用 gpui-kit 默认图标，但保留业务自己的点击槽：主结果网格是源库排序重查，
+    // 不能走 kit 只重排当前已加载行的 `perform_sort`；同时图标必须位于筛选与列菜单之间。
     let sort_control = if ResultGridDelegate::is_row_number(col_ix) || delegate.transposed {
-        // 行号槽 / 转置视图没有列级排序（真值同样只对 `isElementSupportsSort` 的列画）
         None
     } else {
         let sort = delegate.sort_mark(column);
+        let icon = match sort {
+            ColumnSort::Ascending => IconName::SortAscending,
+            ColumnSort::Descending => IconName::SortDescending,
+            ColumnSort::Default => IconName::ChevronsUpDown,
+        };
         Some(
             div()
                 .id(("editor-result-col-sort", col_ix))
                 .debug_selector(move || format!("editor-result-sort-icon-{col_ix}"))
                 .flex_none()
-                // 【光标】真值把排序箭头当可点控件：`LightGrid.java:449`
-                // `sortCursor = getSystemCursor(SWT.CURSOR_HAND)`，`:2081-2088` 鼠标进到
-                // `isOverSortArrow` 区域就 `setCursor(sortCursor)`，移出恢复默认箭头。
-                // 这里不用 `Button` 换手形：`Button` 的 root 是 `cursor_default`
-                // （`vendor button/button.rs:677-687`，只有 link / text 变体才
-                // `cursor_pointer`），且按钮会带自己的 padding / 焦点线，16px 槽会被撑开。
                 .cursor_pointer()
-                // 截住冒泡：组件列头 `on_click` 会选整列，点排序图标不该顺带选列
-                // （真值这两个事件也是分开的：`Event_ChangeSort` vs 列头按下）
+                .when(matches!(sort, ColumnSort::Default), |this| {
+                    this.opacity(0.55)
+                })
+                .hover(|this| {
+                    this.bg(cx.theme().tokens.secondary)
+                        .rounded(cx.theme().radius / 2.)
+                })
+                // 截住冒泡：组件列头 `on_click` 会选整列，点排序图标不该顺带选列。
                 .on_click(cx.listener(move |table, _, _, cx| {
                     cx.stop_propagation();
-                    // 真值 `toggleSortOrder`（`SpreadsheetPresentation.java:1567-1579`）：
-                    // 未排 → 升 → 降 → 清空
                     let next = match table.delegate().sort_state() {
                         Some((sorted, false)) if sorted == column => Some((column, true)),
                         Some((sorted, true)) if sorted == column => None,
                         _ => Some((column, false)),
                     };
-                    // 【K6】排序交给宿主下发源库（不在本地重排视图）
+                    table.delegate_mut().arm_server_sort_request(next);
                     table.delegate().request_sort(next, cx);
                     cx.notify();
                 }))
-                .child(super::sort_icon::sort_icon(sort)),
+                .child(Icon::new(icon).size_3().text_color(muted)),
         )
     };
     let main_row = div()
@@ -286,20 +339,13 @@ pub(crate) fn render_th(
         // 排序三态（真值 16px，见上方 `sort_control` 的取值）
         .when_some(sort_control, |row, sort| row.child(sort));
 
-    // 【DBeaver 对齐】列头附加第二行：`columnHeaderExtra` 三档决定画什么——
-    // `Nothing` 不画 / `Description` 画字段注释 / `DataType` 画完整类型名
-    // （`SpreadsheetPresentation.java:3422-3436` 的 `getDescription`）。
-    // 文字为空（没报注释 / 没报类型）的列不占位，与该处返回 `null` 一致。
-    // 两行要装得下，表头高由 `ResultGridDelegate::header_row_height()` 抬到
-    // `RESULT_HEADER_COMMENT_ROW_HEIGHT`（50）；真值公式见 `GridColumn.getHeaderHeight`
-    // ——单行 = 6+16+6 = 28（`RESULT_HEADER_ROW_HEIGHT`），两行再加一组 = 50。
-    // 没抬之前这行会被组件的 `overflow_hidden` 裁掉。
-    let extra_text = if ResultGridDelegate::is_row_number(col_ix) || delegate.transposed {
-        // 行号槽没有列注解；转置视图的类型是混合的（DBeaver 侧转置列同样不挂
-        // `DBDAttributeBinding`，`getDescription` 返回 null）
-        None
+    // 列头附加行：单档模式最多一行；“类型和注释”模式固定两行，空值也保留灰色占位，
+    // 使各列的类型/注释基线和竖向分隔保持对齐。表头高度由 delegate 按行数统一抬高。
+    let extra_lines = if ResultGridDelegate::is_row_number(col_ix) || delegate.transposed {
+        // 行号槽没有列注解；转置视图的类型是混合的，不挂原始列注解。
+        Vec::new()
     } else {
-        column_header_extra_text(
+        column_header_extra_lines(
             delegate.column_header_extra(),
             delegate
                 .column_annotations
@@ -309,17 +355,26 @@ pub(crate) fn render_th(
                 .as_ref(),
         )
     };
-    let extra_line = extra_text.map(|text| {
-        div()
-            .w_full()
-            .min_w_0()
-            .truncate()
-            .text_xs()
-            .text_color(muted)
-            // 给用例读「第二行真的上屏了」：表头没抬高时这一行会被组件裁掉
-            .debug_selector(move || format!("editor-result-th-extra-{col_ix}"))
-            .child(SharedString::from(text))
-    });
+    let render_extra_lines = |lines: Vec<HeaderExtraLine>| {
+        lines
+            .into_iter()
+            .enumerate()
+            .map(|(line_ix, line)| {
+                let selector_kind = line.kind;
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(muted)
+                    .debug_selector(move || {
+                        format!("editor-result-th-extra-{col_ix}-{line_ix}-{selector_kind}")
+                    })
+                    .child(SharedString::from(line.text))
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>()
+    };
 
     // 【D10-3】行号槽表头格（组件第 0 列）= DBeaver 的「左上交角」：点一下全选所有格
     // （`LightGrid.java:3174-3184` → `selectAllCellsInternal` `:4272-4296`）。
@@ -389,7 +444,7 @@ pub(crate) fn render_th(
             })
             .debug_selector(move || format!("editor-result-th-{col_ix}"))
             .child(main_row)
-            .when_some(extra_line, |head, line| head.child(line))
+            .children(render_extra_lines(extra_lines.clone()))
             .when_some(
                 is_focused.then(|| focus_border_overlay(col_ix, focus_border)),
                 |head, overlay| head.child(overlay),
@@ -408,6 +463,11 @@ pub(crate) fn render_th(
         row: 0,
         rows: delegate.view_len(),
         frozen: delegate.is_frozen(column),
+        freeze_label: if column == usize::MAX {
+            String::new()
+        } else {
+            delegate.freeze_menu_label(column, &name)
+        },
         hidden_columns: delegate.hidden.len(),
         insight: delegate.insight_available(),
         // 列头菜单只做列级动作：整表「分析此结果集」不在这一组（见 `column_menu_items`）
@@ -534,7 +594,7 @@ pub(crate) fn render_th(
         // 的「表头右端真点击」随即取不到坐标（`editor-result-th-1` 恒为 None）。
         .debug_selector(move || format!("editor-result-th-{col_ix}"))
         .child(main_row)
-        .when_some(extra_line, |head, line| head.child(line));
+        .children(render_extra_lines(extra_lines));
     // 【列头右键】挂在整个表头格上：`ContextMenu` 在**冒泡**阶段 `stop_propagation`
     // （`vendor/gpui-component/src/menu/context_menu.rs:404-410`），内层先命中 →
     // 压掉 `table-inner` 的数据行菜单，右键落进列头就只出列头菜单。

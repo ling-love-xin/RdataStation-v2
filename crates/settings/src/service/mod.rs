@@ -30,9 +30,9 @@ mod sql_format;
 mod startup;
 
 // 副作用出口 sink 的 re-export：lib.rs 据此保持 `settings::install_*` 公共路径不变。
+pub use insight::install_insight_max_temp_size_sink;
 pub use insight::install_insight_memory_limit_sink;
 pub use insight::install_insight_statement_timeout_sink;
-pub use insight::install_insight_max_temp_size_sink;
 pub use logging::install_log_level_sink;
 pub use sql_analysis::install_sql_analysis_sink;
 // SQL 格式化设置页的实时预览出口（格式化计算由装配层注入，本 crate 不依赖 engine）。
@@ -107,9 +107,7 @@ pub fn value_by_key(settings: &Settings, key: &str) -> Option<SettingValue> {
         }
         Slot::EditorDefaultEncoding => SettingValue::Text(settings.editor.default_encoding.clone()),
         // 空串 = 没有默认（与 `apply_slot` 的空串写入同一口径）
-        Slot::EditorToolbarDefault => {
-            SettingValue::Text(settings.editor.toolbar_default.clone())
-        }
+        Slot::EditorToolbarDefault => SettingValue::Text(settings.editor.toolbar_default.clone()),
         Slot::NavigatorSourceShortCode => SettingValue::Bool(settings.navigator.source_short_code),
         Slot::NavigatorShowTags => SettingValue::Bool(settings.navigator.show_tags),
         Slot::NavigatorShowScope => SettingValue::Bool(settings.navigator.show_scope),
@@ -178,7 +176,9 @@ pub fn value_by_key(settings: &Settings, key: &str) -> Option<SettingValue> {
         Slot::InsightStatementTimeoutMs => {
             SettingValue::Number(settings.insight.statement_timeout_ms as f64)
         }
-        Slot::InsightMaxTempSizeGb => SettingValue::Number(settings.insight.max_temp_size_gb as f64),
+        Slot::InsightMaxTempSizeGb => {
+            SettingValue::Number(settings.insight.max_temp_size_gb as f64)
+        }
         Slot::InsightFetchBudgetMb => SettingValue::Number(settings.insight.fetch_budget_mb as f64),
         Slot::InsightAutoFullMaxRows => {
             SettingValue::Number(settings.insight.auto_full_max_rows as f64)
@@ -193,29 +193,17 @@ pub fn value_by_key(settings: &Settings, key: &str) -> Option<SettingValue> {
             SettingValue::Bool(settings.sql_analysis.predicate_pushdown)
         }
         Slot::SqlAnalysisHoverScope => SettingValue::Bool(settings.sql_analysis.hover_scope),
-        Slot::SqlFormatKeywordCase => {
-            SettingValue::Text(settings.sql_format.keyword_case.clone())
-        }
-        Slot::SqlFormatIndentChar => {
-            SettingValue::Text(settings.sql_format.indent_char.clone())
-        }
-        Slot::SqlFormatIndentWidth => {
-            SettingValue::Number(settings.sql_format.indent_width as f64)
-        }
-        Slot::SqlFormatCommaStyle => {
-            SettingValue::Text(settings.sql_format.comma_style.clone())
-        }
+        Slot::SqlFormatKeywordCase => SettingValue::Text(settings.sql_format.keyword_case.clone()),
+        Slot::SqlFormatIndentChar => SettingValue::Text(settings.sql_format.indent_char.clone()),
+        Slot::SqlFormatIndentWidth => SettingValue::Number(settings.sql_format.indent_width as f64),
+        Slot::SqlFormatCommaStyle => SettingValue::Text(settings.sql_format.comma_style.clone()),
         Slot::SqlFormatBlankLines => {
             SettingValue::Number(settings.sql_format.blank_lines_between as f64)
         }
         Slot::SqlFormatOnSave => SettingValue::Bool(settings.sql_format.format_on_save),
         Slot::SqlFormatLineWidth => SettingValue::Number(settings.sql_format.line_width as f64),
-        Slot::SqlFormatClauseStyle => {
-            SettingValue::Text(settings.sql_format.clause_style.clone())
-        }
-        Slot::SqlFormatNewLineKind => {
-            SettingValue::Text(settings.sql_format.new_line_kind.clone())
-        }
+        Slot::SqlFormatClauseStyle => SettingValue::Text(settings.sql_format.clause_style.clone()),
+        Slot::SqlFormatNewLineKind => SettingValue::Text(settings.sql_format.new_line_kind.clone()),
         Slot::SqlFormatIgnoreNodeText => {
             SettingValue::Text(settings.sql_format.ignore_node_comment_text.clone())
         }
@@ -229,7 +217,11 @@ pub fn value_by_key(settings: &Settings, key: &str) -> Option<SettingValue> {
             SettingValue::Text(settings.result_panel.fact_storage.as_str().to_string())
         }
         Slot::ResultPanelColumnHeaderExtra => SettingValue::Text(
-            settings.result_panel.column_header_extra.as_str().to_string(),
+            settings
+                .result_panel
+                .column_header_extra
+                .as_str()
+                .to_string(),
         ),
         Slot::ResultPanelShowTypeBadge => SettingValue::Bool(settings.result_panel.show_type_badge),
         Slot::ResultPanelLoopSelection => SettingValue::Bool(settings.result_panel.loop_selection),
@@ -259,14 +251,15 @@ pub fn value_by_key(settings: &Settings, key: &str) -> Option<SettingValue> {
         Slot::ResultPanelShowFilterPanel => {
             SettingValue::Bool(settings.result_panel.show_filter_panel)
         }
+        Slot::ResultPanelAllowEngineFeatures => {
+            SettingValue::Bool(settings.result_panel.allow_engine_features)
+        }
         // 【R5】结果集右栏宽度（px）
         Slot::ResultPanelSidebarWidth => {
             SettingValue::Number(settings.result_panel.sidebar_width as f64)
         }
         // 【结果区高度持久化】rem 数值
-        Slot::ResultPanelHeight => {
-            SettingValue::Number(settings.result_panel.height_rem as f64)
-        }
+        Slot::ResultPanelHeight => SettingValue::Number(settings.result_panel.height_rem as f64),
         // 【R6】一段行数（对齐 DBeaver `resultSetSize` / `RESULT_SET_MAX_ROWS`）
         Slot::ResultPanelSegmentRows => {
             SettingValue::Number(settings.result_panel.segment_rows as f64)
@@ -286,17 +279,13 @@ pub fn value_by_key(settings: &Settings, key: &str) -> Option<SettingValue> {
             SettingValue::Text(settings.result_panel.stats_items.clone())
         }
         // 【分组页持久化】排序口径 id（`none` / `value` / `countdesc`）
-        Slot::ResultPanelGroupSort => {
-            SettingValue::Text(settings.result_panel.group_sort.clone())
-        }
+        Slot::ResultPanelGroupSort => SettingValue::Text(settings.result_panel.group_sort.clone()),
         // 【分组页持久化】「仅重复」开关
         Slot::ResultPanelGroupDuplicatesOnly => {
             SettingValue::Bool(settings.result_panel.group_duplicates_only)
         }
         // 【右栏页签持久化】启用页 id 列表
-        Slot::ResultPanelOpenTabs => {
-            SettingValue::Text(settings.result_panel.open_tabs.clone())
-        }
+        Slot::ResultPanelOpenTabs => SettingValue::Text(settings.result_panel.open_tabs.clone()),
         // 【类型样式】13 项枚举：落盘值 → 设置页显示
         Slot::ResultPanelNumberFormat => {
             SettingValue::Text(settings.result_panel.number_format.as_str().to_string())
@@ -368,9 +357,7 @@ pub fn value_by_key(settings: &Settings, key: &str) -> Option<SettingValue> {
             SettingValue::Text(settings.result_panel.font_blob.as_str().to_string())
         }
         Slot::LayoutLocked => SettingValue::Bool(settings.layout.locked),
-        Slot::LayoutDashboardEnabled => {
-            SettingValue::Bool(settings.layout.dashboard_enabled)
-        }
+        Slot::LayoutDashboardEnabled => SettingValue::Bool(settings.layout.dashboard_enabled),
         Slot::LayoutLeftSidebarWidth => {
             SettingValue::Number(settings.layout.left_sidebar_width as f64)
         }
@@ -573,15 +560,12 @@ impl SettingsService {
             | Slot::ResultPanelFontBool
             | Slot::ResultPanelFontBlob
             | Slot::ResultPanelShowFilterPanel
-            | Slot::ResultPanelConfirmFetchAll => {
-                result_panel::apply_slot(slot, value, window, cx)
-            }
+            | Slot::ResultPanelAllowEngineFeatures
+            | Slot::ResultPanelConfirmFetchAll => result_panel::apply_slot(slot, value, window, cx),
             Slot::LayoutLocked
             | Slot::LayoutDashboardEnabled
             | Slot::LayoutLeftSidebarWidth
-            | Slot::LayoutRightSidebarWidth => {
-                layout::apply_slot(slot, value, window, cx)
-            }
+            | Slot::LayoutRightSidebarWidth => layout::apply_slot(slot, value, window, cx),
             Slot::NotificationSuccessAutohideSecs
             | Slot::NotificationInfoAutohideSecs
             | Slot::NotificationWarningAutohideSecs

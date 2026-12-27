@@ -247,6 +247,8 @@ pub struct ResultIoSlots {
     pub reveal_object: workbench::editor_seam::RevealObjectSlot,
     /// 「进入分析引擎」→ 工作台开窗（表名 + 注释 + 临时 / 持久两档）
     pub engine_table: workbench::editor_seam::EngineTableSlot,
+    /// 结果集整表洞察 → 工作台打开洞察取样面板。
+    pub insight_result_set: workbench::editor_seam::InsightResultSetSlot,
 }
 
 /// 诊断链路要的两个端口
@@ -423,12 +425,14 @@ impl AppEditorGateway {
         export_dir: workbench::editor_seam::ExportDirSlot,
         reveal_object: RevealObjectSlot,
         engine_table: workbench::editor_seam::EngineTableSlot,
+        insight_result_set: workbench::editor_seam::InsightResultSetSlot,
     ) {
         *self.result_io.borrow_mut() = Some(ResultIoSlots {
             export_path,
             export_dir,
             reveal_object,
             engine_table,
+            insight_result_set,
         });
     }
 
@@ -438,6 +442,7 @@ impl AppEditorGateway {
         Option<workbench::editor_seam::ExportDirPort>,
         Option<workbench::editor_seam::RevealObjectPort>,
         Option<workbench::editor_seam::EngineTablePort>,
+        Option<workbench::editor_seam::InsightResultSetPort>,
     ) {
         match self.result_io.borrow().as_ref() {
             Some(slots) => (
@@ -445,8 +450,9 @@ impl AppEditorGateway {
                 slots.export_dir.borrow().clone(),
                 slots.reveal_object.borrow().clone(),
                 slots.engine_table.borrow().clone(),
+                slots.insight_result_set.borrow().clone(),
             ),
-            None => (None, None, None, None),
+            None => (None, None, None, None, None),
         }
     }
 
@@ -1843,7 +1849,13 @@ impl AppEditorGateway {
             // 结果区三条 I/O 口（导出选路径 / 导出选目录 / 导航定位）：建宿主时从插座取一次。
             // 装配时序：install 先挂插座、工作台首帧再注入端口，文档通常在这之后才打开；
             // 这份来早了（端口还没注入）就是 `None`，宿主如实报「未接入」而不是猜默认。
-            let (export_path, export_dir, reveal_object, engine_table) = self.result_io_ports();
+            let (
+                export_path,
+                export_dir,
+                reveal_object,
+                engine_table,
+                insight_result_set,
+            ) = self.result_io_ports();
             let host = cx.new(|host_cx| {
                 EditorResultHost::new(entity.clone(), store, window, host_cx)
                     .with_exec_sink(Rc::new(
@@ -1874,6 +1886,7 @@ impl AppEditorGateway {
                     .with_result_io(export_path, reveal_object)
                     .with_export_dir(export_dir)
                     .with_engine_table(engine_table)
+                    .with_insight_result_set(insight_result_set)
                     // 编辑判据（M6a-3-6-4）：项目锁 / 文档只读从端口与视图取；
                     // 连接只读按旧 `read_only_flags`（`editor_body.rs:187-196`）口径折成项目锁——
                     // 旧 `ReadOnly{editor,connection}` 的 connection 维在生产代码里没有独立写入点

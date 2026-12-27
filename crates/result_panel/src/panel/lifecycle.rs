@@ -3,8 +3,8 @@
 use std::cell::RefCell;
 
 use gpui_kit::base::TreeState;
-use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::list::ListState;
 use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::*;
@@ -15,7 +15,7 @@ use super::data::{ResultPanel, ResultSyncInput};
 /// 【筛选设置 · 存档】套用判据（纯函数，事件域定义、投影路径复用）
 use super::events::saved_filter_applies;
 use crate::column_browser::ColumnBrowserDelegate;
-use crate::grid::{self as result_grid, ResultGridDelegate, ResultStatus, ResultToolbar};
+use crate::grid::{self as result_grid, ResultGridDelegate};
 use crate::ports::{Presentation, ResultActionQueue, ResultRequest, RightTab};
 /// 【类型样式】全局偏好聚合（shell 层：settings 持久化与渲染消费共用）。
 use workbench_shell::result_style::TypeStylePrefs;
@@ -223,11 +223,10 @@ impl ResultPanel {
             window,
             |this, _state, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.submit_goto_column(window, cx),
-                InputEvent::Change
-                    if this.goto_column_error.is_some() => {
-                        this.goto_column_error = None;
-                        cx.notify();
-                    }
+                InputEvent::Change if this.goto_column_error.is_some() => {
+                    this.goto_column_error = None;
+                    cx.notify();
+                }
                 _ => {}
             },
         );
@@ -260,9 +259,8 @@ impl ResultPanel {
             )
             .searchable(false)
         });
-        let browser_filter_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("筛选列名 / 类型 / 注释…")
-        });
+        let browser_filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("筛选列名 / 类型 / 注释…"));
         let _browser_filter_sub = Some(cx.subscribe_in(
             &browser_filter_input,
             window,
@@ -328,7 +326,6 @@ impl ResultPanel {
             weak_self,
             grid,
             json_tree,
-            compare_grid: None,
             queue,
             tabs: Vec::new(),
             tabs_scroll: ScrollHandle::default(),
@@ -340,7 +337,6 @@ impl ResultPanel {
             script_card: None,
             transposed: false,
             transpose_row: 0,
-            compare_mode: false,
             show_left_sidebar: true,
             show_value_sidebar: true,
             // 【工具栏配置】默认隐藏集合 = DBeaver 的三项 `defaultVisibility="false"`
@@ -382,6 +378,8 @@ impl ResultPanel {
             // 【筛选条显隐】出厂显示（对齐 `DataEditorsPreferencesInitializer.java:67`）；
             // 宿主构造期用 `set_show_filter_panel` 注入用户偏好
             show_filter_panel: true,
+            // 宿主构造期用 `set_engine_features_enabled` 注入用户设置
+            engine_features_enabled: true,
             selection_pos: None,
             // 【P2-1】值查看器 hex 页号（纯视图态，换选中格复位）
             hex_page: 0,
@@ -473,9 +471,6 @@ impl ResultPanel {
             // 面板接管后编辑器按本值下发 limit）
             segment_rows: crate::ui::RESULT_SEGMENT_ROWS_DEFAULT,
             right_sidebar_height: px(crate::ui::RESULT_SIDEBAR_RIGHT_HEIGHT * 16.0),
-            compare_active: 0,
-            compare_toolbar: None,
-            compare_status: None,
             result_sql: None,
             state_history: Vec::new(),
             history_pos: 0,
@@ -505,8 +500,8 @@ impl ResultPanel {
             pushdown: false,
             renaming: None,
             renaming_input: None,
-            // 列头附加内容出厂「无」（host 构造时按全局偏好覆盖）
-            column_header_extra: workbench_shell::result_style::ColumnHeaderExtra::Nothing,
+            // 独立预览默认展示类型和注释；真实宿主构造时按全局设置覆盖。
+            column_header_extra: workbench_shell::result_style::ColumnHeaderExtra::Both,
             // 【视觉自研】网格外观出厂值：斑马开、密度标准档（= 引入前的 20px 行高）；
             // host 构造时按全局偏好覆盖
             grid_zebra: true,
@@ -584,9 +579,7 @@ impl ResultPanel {
                         .cell_range()
                         .map(|range| range.cursor())
                     {
-                        Some((range_row, range_col))
-                            if range_row == *row_ix && range_col >= 1 =>
-                        {
+                        Some((range_row, range_col)) if range_row == *row_ix && range_col >= 1 => {
                             (*row_ix, range_col)
                         }
                         _ => (*row_ix, *col_ix),
@@ -719,7 +712,8 @@ impl ResultPanel {
         self.set_selected_cell(Some(cell_text), cx);
         self.set_selected_row(None, cx);
         self.set_selection_pos(Some((row, col)), window, cx);
-        self.queue.request(ResultRequest::StepFocus { step, extend }, cx);
+        self.queue
+            .request(ResultRequest::StepFocus { step, extend }, cx);
         Some((row, col))
     }
 
@@ -731,13 +725,11 @@ impl ResultPanel {
     pub fn set_grids(
         &mut self,
         grid: Entity<TableState<ResultGridDelegate>>,
-        compare_grid: Option<Entity<TableState<ResultGridDelegate>>>,
         group_grid: Option<Entity<TableState<ResultGridDelegate>>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.grid = grid;
-        self.compare_grid = compare_grid;
         self.group_grid = group_grid;
         // 【列布局落盘】把动作队列注入两个网格：列头菜单 / 列头右键的隐藏、冻结是在
         // UI 回调里直接改 delegate 的，改完经队列交回宿主——宿主先取面板快照再存会话。
@@ -746,12 +738,11 @@ impl ResultPanel {
         grid.update(cx, |state, _cx| {
             state.delegate_mut().set_action_queue(queue.clone())
         });
-        if let Some(compare) = self.compare_grid.clone() {
-            compare.update(cx, |state, _cx| state.delegate_mut().set_action_queue(queue.clone()));
-        }
         // 【D14 分组页】内嵌结果集同样接动作队列：它也要列头菜单 / 隐藏 / 冻结
         if let Some(group) = self.group_grid.clone() {
-            group.update(cx, |state, _cx| state.delegate_mut().set_action_queue(queue));
+            group.update(cx, |state, _cx| {
+                state.delegate_mut().set_action_queue(queue)
+            });
         }
         // 【右栏菜单】单元格右键「面板」子菜单（真值第三挂载点 `:3231-3233`）：
         // 条目集合与页签区右键 / 面板视图菜单同源（`fillPanelsMenu()`），勾选态与点击
@@ -788,18 +779,9 @@ impl ResultPanel {
                 .delegate_mut()
                 .set_panels_menu_builder(panels_builder.clone())
         });
-        if let Some(compare) = self.compare_grid.clone() {
-            compare.update(cx, |state, _cx| {
-                state
-                    .delegate_mut()
-                    .set_panels_menu_builder(panels_builder.clone())
-            });
-        }
         if let Some(group) = self.group_grid.clone() {
             group.update(cx, |state, _cx| {
-                state
-                    .delegate_mut()
-                    .set_panels_menu_builder(panels_builder)
+                state.delegate_mut().set_panels_menu_builder(panels_builder)
             });
         }
         // 【订阅重挂】把网格事件订阅换到新网格上（旧句柄随赋值解订，不留两条）
@@ -818,7 +800,7 @@ impl ResultPanel {
     /// 对齐 DBeaver：分组结果的载体是内嵌 viewer 的 data/filter
     /// （`GroupingResultsContainer.rebuildGrouping:249-265` 只动 `groupingViewer`），
     /// 所以这里只碰 `group_grid`，不碰主网格、不进结果标签条。
-    /// 与对比栏同口径——只读：分组结果是查询产物，编辑 / 取段 / 洞察的语义都不在这一页。
+    /// 分组页保持只读：分组结果是查询产物，编辑 / 取段 / 洞察的语义都不在这一页。
     pub fn set_group_projection(
         &mut self,
         columns: Vec<String>,
@@ -908,7 +890,12 @@ impl ResultPanel {
     }
 
     /// 【D14 分组页】分组查询失败：内嵌结果集清空并摆原因（不清主网格）
-    pub fn clear_group_projection(&mut self, reason: &str, sql: Option<String>, cx: &mut Context<Self>) {
+    pub fn clear_group_projection(
+        &mut self,
+        reason: &str,
+        sql: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.group_query = sql;
         self.group_snapshot = None;
         let Some(grid) = self.group_grid.clone() else {
@@ -919,18 +906,6 @@ impl ResultPanel {
             state.refresh(cx);
         });
         cx.notify();
-    }
-
-    /// 对比栏投影（编辑器 `sync_compare_grid` 时调用；与主栏投影同口径，只读）
-    pub fn set_compare_projection(
-        &mut self,
-        active: usize,
-        toolbar: Option<ResultToolbar>,
-        status: Option<ResultStatus>,
-    ) {
-        self.compare_active = active;
-        self.compare_toolbar = toolbar;
-        self.compare_status = status;
     }
 
     /// 动作队列（编辑器订阅处理时读；渲染期不读）
@@ -994,7 +969,9 @@ impl ResultPanel {
                     // 【C8c】NULL 真值：与数据同一列序（视图只是映射，位图不需要跟着搬）
                     state.delegate_mut().set_nulls(payload.nulls);
                     // 列序视图化：`display_order` 只改映射；未知列名跳过、未列出列按数据序补末尾
-                    state.delegate_mut().set_display_order(self.column_order.clone());
+                    state
+                        .delegate_mut()
+                        .set_display_order(self.column_order.clone());
                     // 【P1-3】持久化列宽**在 set_data（清空列宽表）之后**回填：按列名对，
                     // 对不上的列跳过（结果换了表 / 列名变了就回默认档）
                     let widths = self.column_widths.clone();
@@ -1013,6 +990,13 @@ impl ResultPanel {
                     state
                         .delegate_mut()
                         .set_column_annotations(payload.annotations);
+                    // 若宿主带回了权威排序状态则覆盖点击暂存；否则保留 set_data 对一次性
+                    // 排序请求的恢复结果。行序已由源库 ORDER BY 决定，不能再本地重排。
+                    if let Some((column, descending)) = payload.server_sort {
+                        state
+                            .delegate_mut()
+                            .apply_server_sort_name(&column, descending);
+                    }
                     // 【B5】事实帧同理（set_data 会清掉旧的）；交互派生时才读取，render 不解析
                     state.delegate_mut().set_fact(payload.fact);
                     // 【#28】本地叠加层同理（set_data 会清掉旧的）；未接行级动作时为 None
@@ -1047,11 +1031,12 @@ impl ResultPanel {
         // 只恢复**筛选词**；存档里的自定义排序不自动套用——排序必须重查数据库才有意义，
         // 那是用户的显式动作（打开筛选设置 → 应用），自动套用等于替用户下发查询。
         if let Some(saved) = self.saved_filter.clone()
-            && saved_filter_applies(&saved, self.result_sql.as_deref(), &self.filter_text) {
-                self.filter_text = saved.filter.clone();
-                self.apply_filter_inner(cx, false);
-                self.filter_backfill = Some(saved.filter);
-            }
+            && saved_filter_applies(&saved, self.result_sql.as_deref(), &self.filter_text)
+        {
+            self.filter_text = saved.filter.clone();
+            self.apply_filter_inner(cx, false);
+            self.filter_backfill = Some(saved.filter);
+        }
 
         // 【列浏览器】清单数据跟随网格投影重灌（换结果集 / 刷新 / 取段都走到这里；
         // 搜索词**跨结果保留**的既有口径不变——`set_data` 只换投影，不清搜索框）。
@@ -1090,8 +1075,7 @@ impl ResultPanel {
                     .collect();
                 list.delegate_mut()
                     .set_data(columns, type_names, hidden, comments);
-                list.delegate_mut()
-                    .set_selected_columns(mirrored_selection);
+                list.delegate_mut().set_selected_columns(mirrored_selection);
             });
         }
 

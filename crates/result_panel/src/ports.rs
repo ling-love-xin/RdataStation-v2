@@ -42,10 +42,6 @@ pub enum PageTarget {
 pub enum ResultRequest {
     /// 结果集标签条切选中（下标 = 标签顺序）
     SelectSet(usize),
-    /// 对比栏标签条切选中（下标 = 标签顺序；点当前选中 = 取消对比）
-    SelectCompare(usize),
-    /// 工具栏「并排对比」开关（开 / 关）
-    ToggleCompareMode,
     /// 工具栏「转置视图」开关（开 / 关）
     ToggleTranspose,
     /// 转置视图「上一行」导航
@@ -237,19 +233,27 @@ pub enum ResultRequest {
     /// （空 = 不自定义，沿用原查询的 ORDER BY）。宿主按两者重查替换当前结果集
     /// （对齐 DBeaver `FilterSettingsDialog` 的 Custom 页签：
     /// `whereText` / `orderText` → `setWhere` / `setOrder`，`:435/493-500`）。
-    ApplyFilterSettings { where_text: String, order_text: String },
+    ApplyFilterSettings {
+        where_text: String,
+        order_text: String,
+    },
     /// 批量提交待提交变更
     CommitPending,
     /// 批量撤销待提交变更
     RollbackPending,
     /// 分析菜单项（对已抓行跑聚合 SQL）
-    Analysis { sql: String },    /// 分析菜单「自定义」项（弹输入框，模板预填）
+    Analysis { sql: String },
+    /// 分析菜单「自定义」项（弹输入框，模板预填）
     AnalysisCustom,
     /// 【进入分析引擎】结果区右键「进入分析引擎…」：宿主开窗——表名 + 注释 + 两档去处
     /// （临时表 `rds_tmp` / 持久表 `analytics.main`）。
     ///
     /// 为什么要入队：开窗要 `&mut Window`，而菜单点击只拿得到 `&mut App`（同 [`Self::Analysis`]）。
     EnterEngine,
+    /// 顶部「洞察」：宿主负责全量取数 / 写入 `rds_tmp` 隐藏来源并打开洞察取数流程。
+    RequestInsightResultSet,
+    /// 顶部「对比」：集合对比窗口尚未实现，由宿主给出明确提示；不得进入旧双栏模式。
+    CompareComingSoon,
     /// 复制当前结果（TSV）
     CopyTsv,
     /// 复制来源 SQL（工具栏最左侧 SQL 预览点击）
@@ -596,10 +600,7 @@ pub enum ResultRequest {
     /// 【R3 分组页】把分组键里某一列上移 / 下移一位（`delta` = -1 上移 / +1 下移）。
     /// 分组键顺序 = 分组嵌套顺序，改顺序 = 改层级（对齐 DBeaver
     /// `GroupingColumnsContainer.moveColumns:126-152`，那边是拖拽，本仓是工具条按钮）
-    MoveGroupColumn {
-        column: usize,
-        delta: i8,
-    },
+    MoveGroupColumn { column: usize, delta: i8 },
     /// 【R3 分组页】分组结果排序口径（按值 / 按计数）
     SetGroupSort(GroupSort),
     /// 【R3 分组页】「仅重复」：只保留行数 > 1 的分组（对齐 DBeaver 分组面板同名选项）
@@ -660,9 +661,7 @@ pub enum ResultRequest {
     /// 【复制列名】列浏览器清单的多选集合（列名由清单在渲染期算好——只有那一刻拿得到
     /// 多选集合与列序）。面板收到后与 `ALT+SHIFT+C` 走**同一条分流**：单列直拷、
     /// 多列开「选项」对话框（真值 `ResultSetHandlerMain.java:351` 的 `attrs.size() > 1`）。
-    CopyColumnNames {
-        names: Vec<String>,
-    },
+    CopyColumnNames { names: Vec<String> },
     /// 【复制列名】选项对话框「确定」：读三行输入框（显示串 → `unescape` 还原）→ 用列分隔符
     /// 拼文本 → 写剪贴板 → 关闭，并记忆样式
     /// （真值 `CopyConfigDialog.okPressed:177-186` 落 `DialogSettings`；本仓只记忆在面板）
@@ -802,7 +801,8 @@ impl StatsItem {
 /// 对齐 DBeaver `AggregateColumnsPanel.loadSettings`（`:129-155`）：那边把
 /// `enabledFunctions` 按 `index` 顺序逐个 `FunctionsRegistry` 查回函数；本仓九项固定，
 /// 查不到的一律丢掉（升级 / 手改配置里的未知 id 不应该把整页搞坏）。
-pub fn stats_items_from_ids(text: &str) -> Vec<StatsItem> {    let mut items: Vec<StatsItem> = Vec::new();
+pub fn stats_items_from_ids(text: &str) -> Vec<StatsItem> {
+    let mut items: Vec<StatsItem> = Vec::new();
     for part in text.split(',') {
         let Some(item) = StatsItem::parse(part) else {
             continue;

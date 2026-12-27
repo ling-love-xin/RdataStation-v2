@@ -682,6 +682,17 @@ impl WorkbenchView {
                     );
                 },
             ));
+            let shared_for_insight = shared.clone();
+            shared.install_insight_result_set(Rc::new(
+                move |table, label, _window, cx| {
+                    crate::components::result_set_actions::open_insight_table(
+                        &shared_for_insight,
+                        &table,
+                        &label,
+                        cx,
+                    );
+                },
+            ));
         }
         // 草稿箱命令端口（编辑区「全部替换」需要草稿箱轮询在跑）。
         crate::panels::install_scratchpad_bridge(&shared, sidebar.clone());

@@ -365,11 +365,7 @@ mod tests {
     #[test]
     fn duckdb_formats_are_marked_and_not_encoded_locally() {
         let entry = entry(&["id"], &[&["1"]]);
-        for format in [
-            ExportFormat::Csv,
-            ExportFormat::Parquet,
-            ExportFormat::Xlsx,
-        ] {
+        for format in [ExportFormat::Csv, ExportFormat::Parquet, ExportFormat::Xlsx] {
             assert!(format.is_duckdb_backed(), "{} 要走 DuckDB", format.label());
             assert_eq!(
                 default_file_name(Some("SELECT * FROM orders"), 1, format),

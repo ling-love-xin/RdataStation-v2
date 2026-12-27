@@ -1,6 +1,5 @@
 //! 弹窗域（`panel/` 第五块）：结果集六个浮层全部走窗口级 `Dialog`（`WindowExt::open_dialog`）。
 
-use shared::i18n::tr;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
@@ -14,6 +13,7 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::toolbar::Toolbar;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::*;
+use shared::i18n::tr;
 
 // 【B5】事实帧只读句柄随网格投影进 delegate（列式统计 / 原生数值排序交互派生时读取）
 
@@ -75,9 +75,7 @@ impl ResultPanel {
                                 .text_color(theme.colors.muted_foreground)
                                 .text_ellipsis()
                                 .overflow_hidden()
-                                .debug_selector(|| {
-                                    "editor-result-sql-dialog-lineage".to_string()
-                                })
+                                .debug_selector(|| "editor-result-sql-dialog-lineage".to_string())
                                 .child(text)
                         })),
                 )
@@ -309,9 +307,13 @@ impl ResultPanel {
             let go_queue = go_queue.clone();
             let theme = cx.theme();
             // 行数是实时读数：builder 每帧重建，不能把开窗那一刻的旧值搬进来
-            let rows = panel
-                .upgrade()
-                .and_then(|panel| panel.read(cx).status.as_ref().map(|status| status.total_rows));
+            let rows = panel.upgrade().and_then(|panel| {
+                panel
+                    .read(cx)
+                    .status
+                    .as_ref()
+                    .map(|status| status.total_rows)
+            });
             dialog
                 .title(
                     div()
@@ -336,9 +338,11 @@ impl ResultPanel {
                                 .debug_selector(|| {
                                     "editor-result-fetch-all-confirm-body".to_string()
                                 })
-                                .child(div().text_sm().child(tr(
-                                    "读取结果集中的所有行会花费大量时间和内存。",
-                                )))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .child(tr("读取结果集中的所有行会花费大量时间和内存。")),
+                                )
                                 .child(div().text_sm().child(tr("确定要获取所有行吗？")))
                                 .children(rows.map(|rows| {
                                     div()
@@ -357,24 +361,25 @@ impl ResultPanel {
                                 // 只在本帧记账，写盘在「继续」那一下（取消 = 没勾过）。
                                 .child({
                                     let panel = panel.clone();
-                                    let ticked = panel
-                                        .upgrade()
-                                        .is_some_and(|panel| panel.read(cx).fetch_all_confirm_dont_ask);
+                                    let ticked = panel.upgrade().is_some_and(|panel| {
+                                        panel.read(cx).fetch_all_confirm_dont_ask
+                                    });
                                     Checkbox::new(ElementId::Name(SharedString::from(
                                         "editor-result-fetch-all-confirm-dont-ask",
                                     )))
-                                        .checked(ticked)
-                                        .label(tr("以后不再询问"))
-                                        .on_click(move |checked, _window, app| {
+                                    .checked(ticked)
+                                    .label(tr("以后不再询问"))
+                                    .on_click(
+                                        move |checked, _window, app| {
                                             if let Some(panel) = panel.upgrade() {
                                                 let checked = *checked;
                                                 panel.update(app, |panel, cx| {
-                                                    panel.set_fetch_all_confirm_dont_ask(
-                                                        checked, cx,
-                                                    )
+                                                    panel
+                                                        .set_fetch_all_confirm_dont_ask(checked, cx)
                                                 });
                                             }
-                                        })
+                                        },
+                                    )
                                 }),
                         )
                         .child(
@@ -402,10 +407,8 @@ impl ResultPanel {
                                             "editor-result-fetch-all-cancel".to_string()
                                         })
                                         .on_click(move |_, _window, app| {
-                                            cancel_queue.request(
-                                                ResultRequest::CloseFetchAllConfirm,
-                                                app,
-                                            );
+                                            cancel_queue
+                                                .request(ResultRequest::CloseFetchAllConfirm, app);
                                         }),
                                 )
                                 .child({
@@ -418,22 +421,21 @@ impl ResultPanel {
                                         .label(tr("继续"))
                                         .debug_selector(|| "editor-result-fetch-all-go".to_string())
                                         .on_click(move |_, _window, app| {
-                                            let dont_ask = go_panel
-                                                .upgrade()
-                                                .is_some_and(|panel| {
+                                            let dont_ask =
+                                                go_panel.upgrade().is_some_and(|panel| {
                                                     panel.read(app).fetch_all_confirm_dont_ask
                                                 });
                                             if dont_ask {
                                                 go_queue.request(
-                                                    ResultRequest::SetFetchAllConfirm { ask: false },
+                                                    ResultRequest::SetFetchAllConfirm {
+                                                        ask: false,
+                                                    },
                                                     app,
                                                 );
                                             }
                                             // 「继续」= 确认并关框（DBeaver 按 `YES` 后对话框自行收）
-                                            go_queue.request(
-                                                ResultRequest::CloseFetchAllConfirm,
-                                                app,
-                                            );
+                                            go_queue
+                                                .request(ResultRequest::CloseFetchAllConfirm, app);
                                             go_queue.request(ResultRequest::FetchAll, app);
                                         })
                                 }),
@@ -716,7 +718,11 @@ impl ResultPanel {
                 format!("将复制 {count} 个列名（分隔符 {delimiter_preview}）")
             };
             dialog
-                .title(div().text_sm().child(crate::copy_names::COPY_NAMES_OPTIONS_TITLE))
+                .title(
+                    div()
+                        .text_sm()
+                        .child(crate::copy_names::COPY_NAMES_OPTIONS_TITLE),
+                )
                 // 宽度保原值（原卡片 420px，组件默认 448px）
                 .w(px(crate::ui::RESULT_COPY_NAMES_WIDTH * 16.0))
                 .overlay_closable(false)
@@ -780,10 +786,8 @@ impl ResultPanel {
                                             "editor-result-copy-names-cancel".to_string()
                                         })
                                         .on_click(move |_, _window, app| {
-                                            close_queue.request(
-                                                ResultRequest::CloseCopyNamesOptions,
-                                                app,
-                                            );
+                                            close_queue
+                                                .request(ResultRequest::CloseCopyNamesOptions, app);
                                         }),
                                 )
                                 .child(
@@ -795,10 +799,8 @@ impl ResultPanel {
                                             "editor-result-copy-names-apply".to_string()
                                         })
                                         .on_click(move |_, _window, app| {
-                                            apply_queue.request(
-                                                ResultRequest::ApplyCopyNamesOptions,
-                                                app,
-                                            );
+                                            apply_queue
+                                                .request(ResultRequest::ApplyCopyNamesOptions, app);
                                         }),
                                 ),
                         ),
@@ -832,13 +834,7 @@ impl ResultPanel {
             .h_flex()
             .items_center()
             .gap_2()
-            .child(
-                div()
-                    .w(rems(6.))
-                    .flex_none()
-                    .text_sm()
-                    .child(label),
-            )
+            .child(div().w(rems(6.)).flex_none().text_sm().child(label))
             .child(
                 div()
                     .flex_1()
@@ -856,14 +852,11 @@ impl ResultPanel {
                         let shown = crate::copy_names::escape_display_string(candidate);
                         let input = menu_input.clone();
                         let value = shown.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(shown).on_click(move |_, window, app| {
+                        menu =
+                            menu.item(PopupMenuItem::new(shown).on_click(move |_, window, app| {
                                 let value = value.clone();
-                                input.update(app, |state, cx| {
-                                    state.set_value(value, window, cx)
-                                });
-                            }),
-                        );
+                                input.update(app, |state, cx| state.set_value(value, window, cx));
+                            }));
                     }
                     menu
                 }),
@@ -1027,10 +1020,8 @@ impl ResultPanel {
                                             "editor-result-filter-settings-cancel".to_string()
                                         })
                                         .on_click(move |_, _window, app| {
-                                            close_queue.request(
-                                                ResultRequest::CloseFilterSettings,
-                                                app,
-                                            );
+                                            close_queue
+                                                .request(ResultRequest::CloseFilterSettings, app);
                                         }),
                                 )
                                 .child(
@@ -1043,10 +1034,8 @@ impl ResultPanel {
                                             "editor-result-filter-settings-apply".to_string()
                                         })
                                         .on_click(move |_, _window, app| {
-                                            apply_queue.request(
-                                                ResultRequest::CommitFilterSettings,
-                                                app,
-                                            );
+                                            apply_queue
+                                                .request(ResultRequest::CommitFilterSettings, app);
                                         }),
                                 ),
                         ),
@@ -1194,15 +1183,16 @@ impl ResultPanel {
         let criteria_width = rems(9.);
         let sort_width = rems(2.);
 
-        let mut list = div().v_flex().gap_1().max_h(rems(18.)).overflow_y_scrollbar();
+        let mut list = div()
+            .v_flex()
+            .gap_1()
+            .max_h(rems(18.))
+            .overflow_y_scrollbar();
         for (index, row) in rows.iter().enumerate() {
             let name = row.name.clone();
             let visible = row.visible;
             let frozen = row.frozen;
-            let criteria = row
-                .criteria
-                .clone()
-                .unwrap_or_else(|| "—".to_string());
+            let criteria = row.criteria.clone().unwrap_or_else(|| "—".to_string());
             let criteria_set = row.criteria.is_some();
             let sort_mark = match row.sort {
                 Some(true) => "↓",
@@ -1213,9 +1203,9 @@ impl ResultPanel {
             // 可见：勾上 = 在网格里显示（隐藏列改 delegate，至少留 1 列可见由它兜底）
             let grid_vis = grid.clone();
             let queue_vis = layout_queue.clone();
-            let vis_box = Checkbox::new(ElementId::Name(
-                SharedString::from(format!("editor-result-filter-settings-vis-{index}")),
-            ))
+            let vis_box = Checkbox::new(ElementId::Name(SharedString::from(format!(
+                "editor-result-filter-settings-vis-{index}"
+            ))))
             .checked(visible)
             .accessibility_label(format!("{name} 可见"))
             .on_click(move |_checked, _window, app| {
@@ -1230,9 +1220,9 @@ impl ResultPanel {
             // 固定：冻结列（集合语义，同列头菜单的 `ToggleFreeze`）
             let grid_pin = grid.clone();
             let queue_pin = layout_queue.clone();
-            let pin_box = Checkbox::new(ElementId::Name(
-                SharedString::from(format!("editor-result-filter-settings-pin-{index}")),
-            ))
+            let pin_box = Checkbox::new(ElementId::Name(SharedString::from(format!(
+                "editor-result-filter-settings-pin-{index}"
+            ))))
             .checked(frozen)
             .accessibility_label(format!("{name} 冻结"))
             .on_click(move |_checked, _window, app| {

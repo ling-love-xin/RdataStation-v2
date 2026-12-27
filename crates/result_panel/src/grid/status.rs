@@ -219,13 +219,15 @@ pub(crate) const FIRST_SYSTEM_ACTION: usize = 12;
 /// 与状态栏的 `StatusControls` 同口径：文案交给可穷举的纯函数，控件交给面板。
 #[derive(Default)]
 pub struct ResultControls {
-    /// 【B15】本地筛选框（原型 §5.5：只作用于视图层，不重查）
+    /// 顶部筛选复合体（SQL 来源、筛选输入、显式执行与历史入口）。
+    ///
+    /// 输入防抖默认先更新网格 delegate 的本地过滤视图；用户显式点执行 / 按 Enter 时
+    /// 由 `RunFilterAsQuery` 包一层查询重查源库。旧宿主 `pushdown` 协议仍在，但当前 UI
+    /// 没有开启入口；不能把输入路径简单理解成“永不重查”。
     pub filter: Option<AnyElement>,
     /// 【侧栏】右侧辅助栏开关（面板构造：翻转 `show_value_sidebar`；列浏览器 / 值详情 /
     /// 计算 / 分组共用这一栏、页签切换）
     pub value_sidebar: Option<AnyElement>,
-    /// 【并排对比】对比模式开关（两份以上结果时才给；开启后结果区双栏并排）
-    pub compare: Option<AnyElement>,
     /// 【T2a-7】批量提交/回滚对（有待提交变更才给；参考 DBeaver 的提交/回滚对）
     pub commit: Option<AnyElement>,
     /// 【B15】本地分析（下拉：计数 / 逐列分组计数；数据是桥接过来的行）
@@ -310,20 +312,18 @@ impl Default for ResultPane {
     }
 }
 
-/// 【DBeaver 对齐】渲染工具栏（横跨整个顶部）
+/// 渲染结果集顶部筛选条。
 ///
-/// 从 `result_grid::render` 里抽出来，放到最顶部——用户反馈「工具栏遮挡了结果集的字段」。
-/// 2026-10-28 重构（组件统一化 §3）：
-/// - 右段纯按钮序列 → `toolbar::Toolbar` 组件（统一容器 + a11y；按钮已是标准 Button /
-///   DropdownButton，经 `.contents()` 挂入，保留各自 ghost/small 外观）
-/// - 左段 = 本地筛选（复合体：第 1 格「显示 SQL」+ 展开 + 输入 + 运行 + 清除，
-///   由面板自己拼好；工具栏只当容器）
-/// - 【1.3 对齐】下发源库 / 注释两个开关也收进右段 Toolbar（统一容器管高度与
-///   基线，避免开关默认档与按钮小号高度不一致导致的错位）；DBeaver 对齐后两者
-///   已改成图标 toggle（按钮本体在 `panel/render.rs` 构造，这里只负责容器分组）
-/// - 执行信息（行数/耗时/失败/血缘/连接…）**不在工具栏**：移入状态栏（见
-///   `render_status_row` 的 `memory` / `affected_rows` 参数）——用户口径：执行信息归结果集状态栏
-/// - 导出 / 刷新同样移入状态栏（左动作组系统段），工具栏不再摆
+/// 从 `result_grid::render` 抽出并放到网格上方，避免工具条遮挡结果列。当前结构对应
+/// DBeaver 外层两列 composite：
+/// - 左段 `filter` 是带边框的筛选复合体（SQL 来源、展开、输入、运行、历史等），
+///   由 `panel/render.rs` 构造；本函数只负责两列布局与表面色。
+/// - 右段 `tools` 是框外命令条；面板侧使用 gpui-kit 1.1.0 的
+///   `gpui_kit::component::toolbar::Toolbar` 承载标准 `Button` / `DropdownButton`，
+///   分隔线等非尺寸元素通过 `content` 挂入。
+///
+/// 执行信息（行数 / 耗时 / 失败 / 血缘 / 连接等）以及导出、刷新、取数、分页等动作
+/// 位于底部状态行，不在本筛选条中。
 pub fn render_toolbar(
     filter: Option<AnyElement>,
     // 【DBeaver 对齐 2026-11-25】框外工具条（`ResultSetFilterPanel.filterToolbar`）。
@@ -479,8 +479,10 @@ pub fn new_table_state(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<TableState<ResultGridDelegate>> {
+    let frozen_rows = delegate.frozen_rows();
     cx.new(|cx| {
         TableState::new(delegate, window, cx)
+            .frozen_rows(frozen_rows)
             .col_resizable(true)
             .row_selectable(true)
             .cell_selectable(true)
@@ -495,12 +497,12 @@ pub fn new_table_state(
             .col_selectable(true) // 选中整列
             .loop_selection(true) // 键盘导航循环选择
             .select_on_modifier_click(true) // Ctrl+点击多选
-            // 注：斑马线**不**在 `new_table_state` 里配。`DataTable` 每帧把自己那套
-            // options 灌进 `TableState`（`table/data_table.rs:224`），所以 `stripe` /
-            // 行高档的生效点在渲染处（本文件下面 `DataTable::new(state).stripe(true)`
-            // 与 `.with_size(...)`）；`TableState::new` 时给的 options 会被覆盖。
-            // 订正（2026-12-01）：先前把 stripe 记成「默认 false 尚未接」是错的，
-            // 本仓从渲染侧一直在开。
+        // 注：斑马线**不**在 `new_table_state` 里配。`DataTable` 每帧把自己那套
+        // options 灌进 `TableState`（`table/data_table.rs:224`），所以 `stripe` /
+        // 行高档的生效点在渲染处（本文件下面 `DataTable::new(state).stripe(true)`
+        // 与 `.with_size(...)`）；`TableState::new` 时给的 options 会被覆盖。
+        // 订正（2026-12-01）：先前把 stripe 记成「默认 false 尚未接」是错的，
+        // 本仓从渲染侧一直在开。
     })
 }
 
@@ -543,7 +545,7 @@ pub fn render(
         .min_h_0()
         // 测试按选择器断言“结果区在不在、多高”：分栏是结构，不是装饰
         .debug_selector(move || pane_selector.to_string())
-        // 表头带高度由 delegate 恒给（单行 28 / 两行 50，真值 `GridColumn.getHeaderHeight`）；
+        // 表头带高度由 delegate 按附加行数给出（28 / 50 / 72）；
         // 见 `ResultGridDelegate::header_row_height`
         // ⑤ 结果集标签条（原型里在工具栏上面）
         .children(tabs)
@@ -586,8 +588,7 @@ pub fn render(
                     // 组件默认档 32px（原型稿写的 22px、组件默认 32、旧实现 26 三个数都不一致，
                     // 见常量注释）
                     .child(
-                        // 表头带高由 delegate 恒给：单行 28 / 两行（注释或类型名小字）50，
-                        // 真值 `GridColumn.getHeaderHeight:196-208`
+                        // 表头带高由 delegate 按附加行数给出：28 / 50 / 72。
                         DataTable::new(state)
                             // 【视觉自研】斑马 / 密度走设置项（`result_panel.grid_zebra` /
                             // `result_panel.grid_density`），不再写死。密度三档
@@ -603,7 +604,9 @@ pub fn render(
                             // 【组件释放】关掉弹性回弹：桌面端末尾继续滚不做 overscroll 惯性，
                             // 行不会因回弹位移造成「错行」错觉（本仓网格是高密度行，位移很显眼）。
                             .scroll_bounce(false)
-                            .with_size(gpui_kit::component::Size::Size(px(grid_density.row_height())))
+                            .with_size(gpui_kit::component::Size::Size(px(
+                                grid_density.row_height()
+                            )))
                             .when_some(
                                 state.read(cx).delegate().header_row_height(),
                                 |table, header_height| table.header_row_height(header_height),
@@ -799,15 +802,22 @@ pub fn render_status_row(
                 .unwrap_or_else(|| placeholder_btn(placeholders[FIRST_PAGER_ACTION + 3])),
         );
     }
-    let fetch_page = shown(StatusCommand::FetchPage).then_some(controls.more).flatten();
-    let fetch_all = shown(StatusCommand::FetchAll).then_some(controls.fetch_all).flatten();
+    let fetch_page = shown(StatusCommand::FetchPage)
+        .then_some(controls.more)
+        .flatten();
+    let fetch_all = shown(StatusCommand::FetchAll)
+        .then_some(controls.fetch_all)
+        .flatten();
     // 系统段拆成两颗、各归其位（真值组序见 `createStatusBar0`）：刷新是**最左第一组**
     // （`rsToolbar` 的 `populateRefreshButton`，`ResultSetViewer.java:2059-2074`），导出走的是
     // 行导航之后的「添加 / 导出」组（`TOOLBAR_EXPORT_CONTRIBUTION_ID` + `TOOLBAR_GROUP_ADDITIONS`
     // + `TOOLBAR_CONTRIBUTION_ID`，`:2098-2111`）——此前合成一「系统段」摆在末尾，与真值不符
     let refresh_placeholder = (IconName::RotateCw, "刷新（重跑当前 SQL）");
-    let refresh_op = shown(StatusCommand::Refresh)
-        .then(|| controls.refresh.unwrap_or_else(|| placeholder_btn(refresh_placeholder)));
+    let refresh_op = shown(StatusCommand::Refresh).then(|| {
+        controls
+            .refresh
+            .unwrap_or_else(|| placeholder_btn(refresh_placeholder))
+    });
     let export_op = shown(StatusCommand::Export).then(|| {
         controls
             .export
@@ -912,17 +922,20 @@ pub fn render_status_row(
         // `FetchFacts` 生成）：摆在中段只读位之后，**不占**右段「内存 / 耗时 / 条数」三项。
         // 此前这个字段写进去没人渲染（`truncation_notice` / `fetch_more_hint` 均无调用点），
         // 于是「结果不完整」只在数据层成立、界面一声不响 —— 这里补上显示。
-        .when_some(status.and_then(|s| s.truncated_hint.clone()), |row, note| {
-            row.child(
-                div()
-                    .flex_none()
-                    .max_w(rems(12.0))
-                    .truncate()
-                    .text_color(muted)
-                    .debug_selector(|| "editor-result-fetch-note".to_string())
-                    .child(SharedString::from(note)),
-            )
-        })
+        .when_some(
+            status.and_then(|s| s.truncated_hint.clone()),
+            |row, note| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .max_w(rems(12.0))
+                        .truncate()
+                        .text_color(muted)
+                        .debug_selector(|| "editor-result-fetch-note".to_string())
+                        .child(SharedString::from(note)),
+                )
+            },
+        )
         // 【D1a-2c2】落表降级（磁盘满 / 扩展缺失）也摆这一区：数据完整、只是一直占内存，
         // 文案由宿主带「大结果未落盘」前缀，与截断提示分开挂选择器便于断言。
         .when_some(status.and_then(|s| s.spill_hint.clone()), |row, note| {

@@ -56,9 +56,10 @@ impl ResultGridDelegate {
         let column = self.data_column(col_ix - 1);
         // 【所有权 C4】编辑 overlay 里"置为 NULL"的格子：真值以 overlay 为准（基座不动）
         if let Some(RowRef::Data(data_ix)) = self.row_ref(row_ix)
-            && let Some(edit) = self.edits.get(&(data_ix, column)) {
-                return edit.is_none();
-            }
+            && let Some(edit) = self.edits.get(&(data_ix, column))
+        {
+            return edit.is_none();
+        }
         match self.row_ref(row_ix) {
             Some(RowRef::Data(data_ix)) => self.nulls.is_null(data_ix, column, text),
             _ => text == ::shared::NULL_TEXT,
@@ -242,7 +243,8 @@ impl ResultGridDelegate {
     /// 只给**已抓到的行**、不重查源库（与 mock 预览「复制此列」同一口径）：
     /// 一份十万行的结果整列就是十万个值，粘到哪里都不好用——真要全列就导出。
     /// 列浏览器清单「复制此列」与右键菜单共用这份文本。
-    pub fn column_text(&self, column: usize) -> String {        let mut text = String::new();
+    pub fn column_text(&self, column: usize) -> String {
+        let mut text = String::new();
         let mut first = true;
         for view_ix in 0..self.view_len() {
             let Some(reference) = self.row_ref(view_ix) else {
@@ -381,9 +383,10 @@ impl ResultGridDelegate {
             .is_some_and(|set| set.deleted_count() > 0);
         if !has_deleted
             && let Some(frame) = self.fact.as_ref()
-                && let Some(fact_stats) = frame.column_stats(column) {
-                    return stats_from_fact(fact_stats);
-                }
+            && let Some(fact_stats) = frame.column_stats(column)
+        {
+            return stats_from_fact(fact_stats);
+        }
         // 【C8d2】回退档也要真值：字符串 `"NULL"` 不是空值（值与位图同一趟取，锁住行对齐）
         let (values, flags) = self.column_values_with_null(column);
         column_stats_from_values_with(&values, Some(&flags))
@@ -458,9 +461,9 @@ impl ResultGridDelegate {
                 .local
                 .as_ref()
                 .is_some_and(|set| set.is_deleted(data_ix))
-            {
-                return String::new();
-            }
+        {
+            return String::new();
+        }
         tsv_row(&self.visible_row_values(reference))
     }
 
@@ -491,9 +494,10 @@ impl ResultGridDelegate {
                 let mut cells: Vec<String> = vec![String::new(); visible.len()];
                 if let Some(expansion) = self.expanded_arrays.get(key)
                     && let Some(position) = visible.iter().position(|d| *d == expansion.column)
-                        && let Some(value) = expansion.values.get(index) {
-                            cells[position] = value.clone();
-                        }
+                    && let Some(value) = expansion.values.get(index)
+                {
+                    cells[position] = value.clone();
+                }
                 cells
             }
         }
@@ -507,10 +511,7 @@ impl ResultGridDelegate {
         self.view_column_indices()
             .into_iter()
             .map(|d| {
-                let text = self
-                    .rows
-                    .text_cow(data_ix, d)
-                    .unwrap_or(Cow::Borrowed(""));
+                let text = self.rows.text_cow(data_ix, d).unwrap_or(Cow::Borrowed(""));
                 self.nulls.is_null(data_ix, d, text.as_ref())
             })
             .collect()
@@ -535,9 +536,9 @@ impl ResultGridDelegate {
                 .local
                 .as_ref()
                 .is_some_and(|set| set.is_deleted(data_ix))
-            {
-                return String::new();
-            }
+        {
+            return String::new();
+        }
         // 【C8c】真值随 delegate 走：底层行有真值位图就逐列算（隐藏列不参与，与列序同源）；
         // 本地行没有真值来源，退回文本判据（`None`）
         let flags = match reference {
@@ -727,12 +728,15 @@ pub(crate) fn normalize_query_preview(sql: &str) -> String {
             break;
         }
         // ① 块注释：只删配对的。未配对时走普通字符路径（Java 那段正则同样匹配不上、原文保留）
-        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*'
-            && let Some(rel) = sql[i + 2..].find("*/") {
-                // `replaceAll` 不补空格：`a/*x*/b` → `ab`
-                i = i + 2 + rel + 2;
-                continue;
-            }
+        if bytes[i] == b'/'
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'*'
+            && let Some(rel) = sql[i + 2..].find("*/")
+        {
+            // `replaceAll` 不补空格：`a/*x*/b` → `ab`
+            i = i + 2 + rel + 2;
+            continue;
+        }
         // ② 行注释：`--` 后至少一个字符才删到行尾（行尾直接是 `--` 时整行不动）
         if bytes[i] == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
             let line_end = sql[i..].find('\n').map_or(bytes.len(), |rel| i + rel);
@@ -880,11 +884,7 @@ fn compile_find_pattern(needle: &str, criteria: FindCriteria) -> Option<regex::R
         if needle.chars().next().is_some_and(|c| c.is_alphanumeric()) {
             pattern = format!("\\b{pattern}");
         }
-        if needle
-            .chars()
-            .last()
-            .is_some_and(|c| c.is_alphanumeric())
-        {
+        if needle.chars().last().is_some_and(|c| c.is_alphanumeric()) {
             pattern = format!("{pattern}\\b");
         }
     }
@@ -893,4 +893,3 @@ fn compile_find_pattern(needle: &str, criteria: FindCriteria) -> Option<regex::R
         .build()
         .ok()
 }
-

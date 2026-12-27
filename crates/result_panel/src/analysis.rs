@@ -23,9 +23,9 @@
 //! 菜单**只摆真能跑、且结果可预期**的项：计数、逐列分组计数。更复杂的需求属于“自己写 SQL”
 //! （切片二的自定义分析 SQL），而不是在这里猜用户想算什么。
 
-use shared::i18n::tr;
 use crate::store::ResultEntry;
 use ::shared::{FactFrame, StoragePref};
+use shared::i18n::tr;
 use std::sync::Arc;
 
 /// 一次分析请求：分析 SQL + 桥接原料（`{table}` 会被执行器替换成临时表名）
@@ -83,7 +83,7 @@ impl AnalysisRequest {
 }
 
 // 桥接行数口径：**全量，不设上限**（保留此常量只为给调用方一个明确的「无上限」标记）。
-// 
+//
 // 早期这里有一道上限（20,000 行，超过就截断并在结果里说明「另有 N 行未参与」）。
 // 2026-11-16 的裁决：**只有洞察允许采样**（洞察本就是「看一眼分布」，采样是它的语义）；
 // **分析与联邦都不许丢数据**——分析是「对这份结果做统计」，少几万行就不再是同一份结果；
@@ -220,11 +220,11 @@ fn quote_identifier(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     // 安全模式：**不通配导入**
+    use super::tr;
     use super::{
         AnalysisItem, CUSTOM_DEFAULT_SQL, custom_hint, is_runnable, menu_items, request_for,
         request_for_item,
     };
-    use super::tr;
     use crate::store::ResultEntry;
     use ::shared::{FactFrame, StoragePref};
     use std::sync::Arc;
@@ -247,11 +247,10 @@ mod tests {
     /// 降级档桥接的判空只能看位，不能再看文本（字符串 `'NULL'` 不是空值）。
     #[test]
     fn analysis_request_carries_the_null_bitmap_from_the_entry() {
-        let entry = entry(&["v"], &[&["NULL"], &["NULL"]])
-            .with_nulls(::shared::NullBits::Exact {
-                cols: 1,
-                bits: Arc::from(vec![false, true]),
-            });
+        let entry = entry(&["v"], &[&["NULL"], &["NULL"]]).with_nulls(::shared::NullBits::Exact {
+            cols: 1,
+            bits: Arc::from(vec![false, true]),
+        });
         let request = request_for(
             &entry,
             "SELECT count(*) FROM {table}".to_string(),
@@ -279,12 +278,17 @@ mod tests {
     /// `numeric(38,10)` / `date` 才不会又退回 VARCHAR（类型事实不能在这一层丢掉）。
     #[test]
     fn analysis_request_carries_the_declared_column_types() {
-        let entry = entry(&["amount", "day", "tag"], &[&["1", "2026-12-22", "a"]]).with_column_types(&[
-            "numeric(38,10)".to_string(),
-            "date".to_string(),
-            String::new(),
-        ]);
-        assert_eq!(entry.column_types.len(), 3, "三条列都占位（空名 = 驱动报了但认不出/没报）");
+        let entry = entry(&["amount", "day", "tag"], &[&["1", "2026-12-22", "a"]])
+            .with_column_types(&[
+                "numeric(38,10)".to_string(),
+                "date".to_string(),
+                String::new(),
+            ]);
+        assert_eq!(
+            entry.column_types.len(),
+            3,
+            "三条列都占位（空名 = 驱动报了但认不出/没报）"
+        );
         let request = request_for(
             &entry,
             "SELECT count(*) FROM {table}".to_string(),
@@ -305,7 +309,9 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_offers_count_and_per_column_grouping() {        let items = menu_items(&entry(&["id", "tag"], &[&["1", "a"]]));        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    fn the_menu_offers_count_and_per_column_grouping() {
+        let items = menu_items(&entry(&["id", "tag"], &[&["1", "a"]]));
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(
             labels,
             vec!["计数行数", "按「id」分组计数", "按「tag」分组计数"]

@@ -1816,13 +1816,7 @@ where
     ///
     /// 与 [`Self::handle_select_cells_drag`] 分开，是为了让几何换算能脱离 GPUI 的
     /// 拖拽状态机被验证（测试里直接喂坐标即可）。
-    pub fn drag_select_to(
-        &mut self,
-        x: Pixels,
-        y: Pixels,
-        width: Pixels,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn drag_select_to(&mut self, x: Pixels, y: Pixels, width: Pixels, cx: &mut Context<Self>) {
         if !self.cell_selectable {
             return;
         }

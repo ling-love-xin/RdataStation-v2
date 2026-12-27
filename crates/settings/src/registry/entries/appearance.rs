@@ -74,11 +74,7 @@ pub fn entries() -> Vec<SettingSpec> {
             label: "界面语言",
             hint: "跟随系统：按系统界面语言决定（中文系统→中文，其余→英文），每次启动重探；也可固定为中文 / English（未登记词回退中文）",
             hint_inline: false,
-            kind: SettingKind::Enum(&[
-                ("system", "跟随系统"),
-                ("zh", "中文"),
-                ("en", "English"),
-            ]),
+            kind: SettingKind::Enum(&[("system", "跟随系统"), ("zh", "中文"), ("en", "English")]),
             presets: &[],
             default_json: "\"system\"",
             effect: SettingEffect::Immediate,

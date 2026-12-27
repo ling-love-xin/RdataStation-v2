@@ -17,7 +17,7 @@ use cell::CellValue;
 use engine::analysis::result_set::ResultSpill;
 use shared::error::CoreError;
 
-use super::rows::{Row, Rows, PAGE_ROWS};
+use super::rows::{PAGE_ROWS, Row, Rows};
 
 /// 一个窗口持有多少行（与分页粒度同值：500 行 × 20 列 ≈ 0.3 MB）
 pub const WINDOW_ROWS: usize = PAGE_ROWS;
@@ -224,9 +224,7 @@ impl RowSource {
         let take = len.min(self.len() - start);
         match self {
             Self::Memory(rows) => Ok(rows.window(start, take)),
-            Self::Spill { spill, .. } => Ok(spill
-                .window_typed(start, take)?
-                .into_iter().collect()),
+            Self::Spill { spill, .. } => Ok(spill.window_typed(start, take)?.into_iter().collect()),
         }
     }
 
@@ -353,10 +351,7 @@ impl RowSource {
                 .iter()
                 .map(|id| rows.row(*id).map(<[CellValue]>::to_vec))
                 .collect()),
-            Self::Spill { spill, .. } => Ok(spill
-                .rows_at_typed(ids)?
-                .into_iter()
-                .collect()),
+            Self::Spill { spill, .. } => Ok(spill.rows_at_typed(ids)?.into_iter().collect()),
         }
     }
 }
@@ -470,7 +465,9 @@ impl WindowCache {
 
     /// 按数据行号取一行切片（`&self`）
     pub fn row(&self, data_ix: usize) -> Option<&[CellValue]> {
-        self.rows.get(data_ix.checked_sub(self.start)?).map(Vec::as_slice)
+        self.rows
+            .get(data_ix.checked_sub(self.start)?)
+            .map(Vec::as_slice)
     }
 
     /// 数据换代 / 结果集被替换时清空
@@ -511,14 +508,18 @@ mod tests {
             .iter()
             .map(|ty| (*ty).to_string())
             .collect();
-        let spill = ResultSpill::create(&columns, &types, "row-source-test", "test")
-            .expect("建落表");
+        let spill =
+            ResultSpill::create(&columns, &types, "row-source-test", "test").expect("建落表");
         let chunk: Vec<Vec<serde_json::Value>> = (0..total)
             .map(|ix| {
                 vec![
                     json!(ix as i64),
                     json!(format!("row-{ix}")),
-                    if ix % 7 == 0 { serde_json::Value::Null } else { json!(ix as f64 / 2.0) },
+                    if ix % 7 == 0 {
+                        serde_json::Value::Null
+                    } else {
+                        json!(ix as f64 / 2.0)
+                    },
                 ]
             })
             .collect();
@@ -593,7 +594,10 @@ mod tests {
             memory.rows_at(&ids).expect("内存按 id 取")
         );
         let spilled = source.rows_at(&ids).expect("落表按 id 取");
-        assert_eq!(spilled[0].as_ref().map(|r| &r[0]), Some(&CellValue::Int(599)));
+        assert_eq!(
+            spilled[0].as_ref().map(|r| &r[0]),
+            Some(&CellValue::Int(599))
+        );
         assert!(spilled[3].is_none(), "越界 id 必须是 None");
     }
 
@@ -622,13 +626,8 @@ mod tests {
             .collect();
 
         // 120 行 × 3 列 × 32 B = 11520 B；阈值给 1 MiB → 内存档
-        let (source, reason) = RowSource::for_entry_with_limit(
-            rows_of(120),
-            &columns,
-            &types,
-            "test",
-            1024 * 1024,
-        );
+        let (source, reason) =
+            RowSource::for_entry_with_limit(rows_of(120), &columns, &types, "test", 1024 * 1024);
         assert!(!source.is_spilled());
         assert_eq!(reason, None);
         assert_eq!(source.memory_rows().map(Rows::len), Some(120));
@@ -651,15 +650,17 @@ mod tests {
         }
 
         // 估算为 0（没有列）时永远不落表：宁可内存，也不建一张无名表
-        let (source, reason) =
-            RowSource::for_entry_with_limit(rows_of(5), &[], &[], "test", 0);
+        let (source, reason) = RowSource::for_entry_with_limit(rows_of(5), &[], &[], "test", 0);
         assert_eq!(source.len(), 5);
         assert_eq!(reason, None);
         assert!(!source.is_spilled());
 
         // 落表失败必须回退并带回降级原因（空列名建表本就会失败：没有列可建）
         let error = RowSource::spill_rows(&rows_of(5), &[], &[], "test").expect_err("空列失败");
-        assert!(error.contains("未落盘"), "降级文案要能被状态栏直接用：{error}");
+        assert!(
+            error.contains("未落盘"),
+            "降级文案要能被状态栏直接用：{error}"
+        );
         assert_eq!(error, "大结果未落盘：没有列可建表");
     }
 
@@ -681,10 +682,12 @@ mod tests {
             .into();
         // 10 格 × 32 = 320 B 底座；短文本堆 10 B → 330；长文本堆 300 B → 620
         let limit = 500;
-        let (source, reason) = RowSource::for_entry_with_limit(short, &columns, &types, "test", limit);
+        let (source, reason) =
+            RowSource::for_entry_with_limit(short, &columns, &types, "test", limit);
         assert!(!source.is_spilled(), "短文本没到阈值");
         assert_eq!(reason, None);
-        let (source, reason) = RowSource::for_entry_with_limit(long, &columns, &types, "test", limit);
+        let (source, reason) =
+            RowSource::for_entry_with_limit(long, &columns, &types, "test", limit);
         assert!(
             source.is_spilled(),
             "长文本的超额堆字节必须计入（旧口径只有 320 B，会判成没超）"
@@ -778,7 +781,10 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("读列类型");
-        assert_eq!(data_type, "DECIMAL(10,7)", "精度必须由值定，不许用默认 (18,3)");
+        assert_eq!(
+            data_type, "DECIMAL(10,7)",
+            "精度必须由值定，不许用默认 (18,3)"
+        );
 
         // 值：七位小数一位不丢（默认 (18,3) 时这里会变成 12.346）
         let total: String = guard

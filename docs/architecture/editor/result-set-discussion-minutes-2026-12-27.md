@@ -1,0 +1,371 @@
+# 结果集模块讨论纪要（2026-12-27）
+
+> 状态：**排序图标/状态恢复、左侧冻结前缀、前 N 行冻结、类型+注释双行表头已落地并通过包级测试；对比窗口、右栏深化与失败回执投影仍待继续**。
+> 本文件是讨论台账，不是已冻结的实现方案；标注「待核查」的代码事实以落地前重新检索为准，标注「待拍板」的条目不得在未确认前直接实现。
+
+## 0. 元信息
+
+| 项 | 内容 |
+|---|---|
+| 讨论日期 | 2026-12-27（延续 2026-12 月多轮结果集讨论） |
+| 范围 | 结果集数据内核与导出边界、分析引擎开关与按需物化、右栏/洞察/计算/列浏览器、集合对比窗口、对比能力 crate 抽离、结果集工具栏 |
+| 主要代码区 | `crates/result_panel`、`crates/app`、`crates/engine`、`crates/database`、`crates/insight`、`crates/analytics_resource`、`crates/editor`、`crates/workbench`、`crates/workbench_shell` |
+| 关联文档 | `result-panel.md`、`result-set-ownership-design.md`、`result-buffer-single-copy-design.md`、`paging-and-fidelity-plan.md`、`result-panel-right-panel-tabs.md`、`../analytics_resource/analytics-resource-version-diff-plan.md`、`../dependencies/duckdb-2.0.1-upgrade-report.md`、`../dependencies/gpui-kit-1.1.0-upgrade-report.md` |
+| 外部依据 | DuckDB 2.0 集合操作文档：<https://duckdb.org.cn/docs/2.0/sql/query_syntax/setops> |
+
+### 0.1 版本事实校准
+
+- 分析内核实际引擎为 **DuckDB 2.0.1**。
+- `Cargo.toml` 中 `duckdb = "=1.20001.0"` 是 duckdb-rs 绑定版本；映射规则为第二段 `20001` → 引擎 `2.0.1`。
+- 动态库位于 `third_party/duckdb/2.0.1/`，Arrow 随 DuckDB 升级到 60.x；不得再依据 crate 版本号推断引擎为 1.2.x。
+- UI 组件基线为 **gpui-kit 1.1.0**，以 `vendor/gpui-kit-1.1.0/crates/base` 与 `vendor/gpui-kit-1.1.0/crates/component` 源码为准；写 GPUI 视图前必须重读 `.agents/skills/gpui-kit-dev/SKILL.md`。
+
+---
+
+## 1. 讨论结论总览
+
+| 编号 | 主题 | 结论 / 当前倾向 | 状态 |
+|---|---|---|---|
+| D1 | 导出 OOM 边界 | 二进制格式走 DuckDB `COPY` 且大结果可零搬运；文本类导出仍可能整表物化，是残留缺口 | 已核查，待排期 |
+| D2 | 「全部结果集落库」 | 自动 spill 有阈值与 owner 门槛，不等同于分析预落库；异常全量落表来源未定位 | 待核查 |
+| D3 | 分析引擎总开关 | 设置 `result_panel.allow_engine_features` 默认开启；关闭后分析、洞察、对比入口禁用，动作分派再做一次防御校验 | 第一批已接线；保护性 spill/导出仍不与该开关绑定 |
+| D4 | 按需物化纪律 | 只有用户实际点击分析/洞察/对比等功能时才准备关系；禁止每个结果集自动建功能表 | 已确认 |
+| D5 | 无项目门禁 | 「无项目状态无法打开引擎类模块」；是否包含普通查询/导出/保护性 spill 待澄清 | 待拍板 |
+| D6 | 按值筛选/排除 | 点击候选值后折成筛选条件并下发源库 `WHERE` 重查；不是本地过滤 | 已确认，过期注释待修 |
+| D7 | 分组与计算口径 | 分组已下推 `GROUP BY`；计算页必须提示统计范围只是当前已加载/事实/选区数据 | 方向确认，文案与 spill 口径待核查 |
+| D8 | 洞察改造 | 「列洞察」改为「洞察」页，内含引擎开关；开启后走取数弹窗；列洞察留右栏，表洞察跳独立窗口 | 结果集整表洞察的第一批宿主 seam 已接；右栏改名/开关与表洞察独立窗口仍待深化 |
+| D9 | 列浏览器 | 取消上下 master-detail，改为单张表格；行序与显隐跟随主结果集；元数据列自身可移动/调宽/显隐 | 已确认 |
+| D10 | 右栏形态 | 不整体迁移到可停靠 DockArea；优先使用 gpui-kit 原生 Tab/Resizable/Collapsible/DataTable，视觉走自研皮肤 | 已确认 |
+| D11 | 结果集对比模型 | 不做主键字段级 diff，不把文本 Diff 组件作为结构化结果主体；使用 DuckDB `UNION/INTERSECT/EXCEPT` 集合运算 | 已确认 |
+| D12 | 对比窗口形态 | 弹出**独立真实 OS 窗口**，不是结果 tab 或模态弹窗；第一版只允许两个结果集 | 已确认 |
+| D13 | 对比复用范围 | 同一对比内核未来复用于数据对象面板的表/视图节点；当前导航树尚无对比入口 | 方向确认，跨源策略待拍板 |
+| D14 | 对比能力 crate | 倾向抽无 GPUI、不持有连接的 `compare-core`，窗口由壳层装配；也可单 crate 或暂缓抽离 | 待拍板 |
+| D15 | 结果集工具栏 | 顶部筛选条固定 SQL 来源宽度、WHERE 标签，并加入分析/洞察/对比三个图标按钮；旧双栏对比入口和状态已删除 | 第一批已落地；展开筛选条是否同步 WHERE 标签待确认 |
+| D16 | 集合对比默认值 | 建议默认 `ALL`、按位置对齐并做同名校验、结果先用轻量只读网格 | 建议，待最终确认 |
+
+---
+
+## 2. 数据内核、导出与落库边界
+
+### 2.1 导出通道的 OOM 结论
+
+已核查的实现分布在 `crates/app/src/editor_result_io.rs`、`crates/result_panel/src/export/`、`crates/engine/src/services/execution_service.rs` 与 DuckDB 管理代码。
+
+- **CSV / JSON / Parquet / XLSX**：优先走 DuckDB `COPY`；若结果已有 spill 表，可直接 `COPY (SELECT * FROM spill_table)`，避免把大表读回 Rust 堆。
+- 无现成表时按批次转 JSON/临时表再 `COPY`，临时表结束后删除；DuckDB 自身受 `memory_limit` 与临时目录约束，可溢写磁盘。
+- **残留缺口**：INSERT 脚本、SQL UPDATE 语句、WHERE 条件子句等文本导出，即使底层已 spill，仍可能经 `materialized_rows()` 整表读回 Rust 后再写文件；写盘使用 `BufWriter` 只解决文件写入缓冲，不消除编码前的整表物化。
+- 只读 SQL 在未抓全时可通过 `refetch_full` / `FetchDirective::everything()` 重查源库；写语句不允许重跑，`has_more` 时只能以已抓取行为界并明确提示。
+- 其他非 OOM 风险仍包括磁盘空间、超大单行/BLOB、XLSX 行数上限与额外内存、源库重查压力、导出暂无取消等。
+
+### 2.2 自动 spill 与「全部落库」异常
+
+- 大结果自动落 DuckDB 是内存安全保护：执行层按 Arrow 实测字节与行宽估算，对照阈值决定是否 spill；面板侧 `RowSource::append` / `ResultEntry::try_spill` 还有第二道水位。
+- 自动 spill 有 owner、是否 Arrow 列式载荷、批次是否为空、是否超阈值等门槛，并非所有小结果都会落表。
+- 设置中的「事实数据存放方式」（自动水位 / 强制内存 / 强制表档）控制的是**事实帧的性能载体**，不等同于「为洞察、对比、分析预建功能表」。
+- 用户观察到的「结果集全部落库」尚未定位。后续核查必须基于真实证据：
+  1. 实际表名前缀（`tmp_q_`、`tmp_i_`、`tmp_m_`、`tmp_p_`、`tmp_l_` 等）与登记 owner；
+  2. 对应设置值与是否存在「强制表档」；
+  3. 调用栈来自自动 spill、Arrow 直灌、二次分析，还是导出分批临时表；
+  4. 不能仅凭表前缀或一次观察归因。
+
+### 2.3 分析引擎开关与按需物化
+
+产品边界：
+
+1. 设置中提供分析引擎总开关，**默认开启**。
+2. 关闭后，分析、洞察、集合对比等依赖 DuckDB 分析能力的入口应禁用或明确说明不可用。
+3. 开关关闭是否同时禁用保护性 spill、DuckDB 导出、驱动自身 DuckDB 连接，属于待确认项；建议这些数据存取/导出能力不与「分析增值功能」简单同关。
+4. 无打开项目时，引擎类模块不可用；但普通 SQL 执行、分页、导出等是否受「无项目门禁」限制，需要用户明确。
+5. **禁止每个结果集自动创建分析功能表。** 只有用户点击具体功能后才按以下顺序准备关系：
+   - 已有 spill/物理关系：直接引用，零搬运；
+   - 仅内存批次：按需物化为该功能的临时关系；
+   - 需要完整数据但未抓全：提示并执行取全部/源库重查；
+   - 洞察采样：走取样弹窗与 `tmp_i_` 生命周期，不默认全量落库。
+6. 功能临时表应使用独立前缀（如对比使用 `tmp_cmp_`），登记 TTL、数量上限、孤儿清理与关闭窗口时的删除责任；源结果 spill 表的生命周期归结果集，对比窗口关闭不得误删。
+
+### 2.4 第一批落地记录（2026-12-27）
+
+- 新增设置键 `result_panel.allow_engine_features`，默认 `true`；设置页位于「数据与显示」，运行时通过 `EditorResultHost::apply_runtime_settings` 同步到已打开面板。
+- 顶部筛选条新增「分析」「洞察」「对比」三个 ghost 图标按钮；关闭开关、无项目/引擎端口或主网格不可进入引擎时，按钮禁用并给出对应 tooltip/通知。
+- 「分析」先要求命名物化：临时表/持久表、表名和注释由既有 `EngineTableAsk` 收集，持久表进入项目分析库 `main`，临时表进入 `rds_tmp`；只有用户确认后才写表。
+- 「洞察」生成 staging 关系并通过 `InsightResultSetPort` 交给洞察工作台；当前近似满足「不弹命名表登记、不在数据对象树主动登记」，但是否在元数据/对象树层完全隐藏仍需验证。
+- 「对比」本轮只显示后续集合对比窗口即将提供的通知；旧双栏对比代码已删除，不恢复旧 `compare_index/select_compare/toggle_compare` 状态。
+- 当前物化仍要求活动结果已经抓全（`!has_more`）。获取全部完成后自动续跑分析/洞察的一次性意图尚未实现，不能把分段数据冒充完整结果。
+
+---
+
+## 3. 结果面板交互口径
+
+### 3.1 筛选、分组与计算
+
+- **按值筛选 / 排除**：候选值点击后经 `FilterColumnValue`、列筛选 hook、`ResultRequest::FilterColumn` 折成列筛选条件，最终下发源库重查。候选值列表在 spill 档可通过 `GROUP BY/DISTINCT` 下推生成，内存档只扫描当前已加载行；这是候选值生成成本，不是筛选动作本地化。
+- `grid/menu.rs` 等位置「本地列级筛选，不动源库」的注释与实际链路相反，应作为过期注释修正。
+- **分组**：`RunGroupingQuery` 将原查询包成派生表后执行 `GROUP BY`，结果进入分组页；「本地 groupby 纯函数」类注释已过期。
+- **计算页**：当前统计可能来自选区显示值、Arrow 列统计或当前物化值，口径随数据载体变化。必须在界面明确提示「统计基于当前已加载/事实/选区数据，而非未抓取的完整源结果」；spill 窗口下是否覆盖全表或仅当前页，需在实现前核实并让文案与真实范围一致。
+
+### 3.2 洞察页改造
+
+已确认的产品形态：
+
+- 原「列洞察」入口/页签改名为「**洞察**」。
+- 洞察页内放置分析引擎开关；开关关闭时不提供取样与画像执行。
+- 用户触发洞察后，先打开取数/采样配置弹窗（自动、全量、行数、百分比、顺序前 N、随机采样、列选择、WHERE、seed 等），再展示列画像。
+- 列洞察放在右侧栏洞察页；表洞察不在右栏展开，而是跳转到独立洞察窗口/工作区。
+
+现状与风险：
+
+- `result_panel` 内存在 `RequestInsightColumn`、`InsightColumnHook`、菜单文案等请求形状，但宿主注入与真实分派不完整，`insight_available` 被置为 false，属于断链。
+- `crates/insight` 已有较完整的探查弹窗、列卡和画像模型；`crates/workbench` 也存在 `open_insight_column`、`open_insight_source_table`、`open_insight_source_column` 等宿主能力。
+- 接线前必须确认当前实际运行的是 `app` 壳还是 `workbench/workbench_shell` 壳，避免向未运行的一套壳重复接线。
+- 2026-12-27 第一批只接通 SQL 编辑器宿主到 Workbench 洞察工作台的整表取样入口；右栏页签名、洞察开关和表洞察独立窗口跳转尚未完成，不能把该入口视为完整洞察改造。
+
+### 3.3 列浏览器
+
+- 取消当前上下两段 master-detail（列表 + 固定底部明细），改为一张元数据表格承载。
+- 表格数据行的**顺序与显隐状态跟随主结果集逻辑列序**，包括被隐藏的列；隐藏列保留并以置灰等方式表达，而不是从浏览器数据中删除。
+- 浏览器自身的元数据列（名称、类型、可空、默认值、注释、来源等）允许拖拽换序、调整宽度、显隐并持久化；这与「数据列行顺序跟随主网格」是两层顺序，不能混为一个拖拽模型。
+- 实现前需确认主网格提供的是包含隐藏列的完整逻辑列序，而非仅可见列。
+
+### 3.4 右栏与 UI 组件边界
+
+- 不把结果集右栏整体迁移为可停靠 DockArea；当前五页签、三态开合与宽度拖拽不需要完整 dock 布局树。
+- 优先使用 gpui-kit 1.1.0 已有组件：`TabBar`、`Resizable`、`Collapsible`、`DataTable`、`DescriptionList` 等；视觉皮肤继续走 RdataStation 自研方案，只对齐 DBeaver 的功能与交互，不复制其视觉。
+- 新增自建 UI 前仍执行项目「第一铁律」：查 vendor 组件、查仓内已有实现；确需自建时按 AGENTS 要求登记。
+
+---
+
+## 4. 结果集集合对比窗口
+
+## 4.1 已否决路线
+
+- **不使用 gpui-kit 文本 Diff 组件作为结构化结果集对比主体**：其输入是 unified/patch 文本，最小模型是文本行；CSV 化会受列序、换行、NULL/空串、数字与时间格式影响，也不能按主键识别字段更新。
+- **不把 `duck_diff` 社区扩展作为硬依赖**：扩展与 DuckDB 版本、平台、联网安装和 Windows 构建环境绑定；其主键 diff 输出契约可作为未来设计参考。
+- **第一版不做主键级字段 before/after diff**；无主键时无法可靠识别同一实体的更新。
+- **不做三个及以上结果集对比**，第一版固定 A/B 两份。
+- 不把对比结果做成可编辑源表；对比产物是本地只读关系。
+
+## 4.2 DuckDB 2.0 集合操作矩阵
+
+文档确认的原生形式如下。不带 `ALL` 为集合语义并去重；带 `ALL` 为包/多重集语义。
+
+| 操作 | 去重形式 | `ALL` 形式 | 对称性 / 说明 |
+|---|---|---|---|
+| 并集 | `A UNION B` | `A UNION ALL B` | 对称；ALL 保留重复行 |
+| 交集 | `A INTERSECT B` | `A INTERSECT ALL B` | 对称；ALL 按两侧重复次数取较小份数 |
+| 左差集 | `A EXCEPT B` | `A EXCEPT ALL B` | 不对称；仅输出左侧关系，可交换 A/B |
+
+派生的「两侧独有」可由两条差集组合，并在外层增加来源标记：
+
+```sql
+SELECT 'left_only' AS side, * FROM (
+    SELECT ... FROM A
+    EXCEPT ALL
+    SELECT ... FROM B
+)
+UNION ALL
+SELECT 'right_only' AS side, * FROM (
+    SELECT ... FROM B
+    EXCEPT ALL
+    SELECT ... FROM A
+);
+```
+
+注意：`side` 等标记列只能加在差集外层；若直接加入参与集合运算的两侧投影，会改变比较列并导致语义错误。
+
+### 4.3 列对齐
+
+| 模式 | 状态 | 行为 |
+|---|---|---|
+| 按位置 | 文档确认的传统默认 | 列数相同，按位置配对；必要时隐式类型转换，失败则报错；结果列名取第一个查询 |
+| 按名称 | `UNION [ALL] BY NAME` 已确认 | 按列名配对，不要求列数相同；单侧缺失列在另一侧填 `NULL` |
+| `EXCEPT/INTERSECT BY NAME` | **待真机验证** | 指定文档页未明确展开；若 2.0.1 不支持，改写为按公共列名显式 `SELECT`，缺失列 `CAST(NULL AS 类型)` |
+| 手动映射/CAST | 应用层兜底 | 允许删列、调序、指定目标类型，生成显式投影，避免依赖不可控隐式转换 |
+
+### 4.4 必须告知用户的语义
+
+1. 比较单位是整行，不是主键实体；某行一个字段更新会表现为「旧行仅左、新行仅右」。
+2. 无 `ALL` 的 `EXCEPT` 只判断行值是否存在于右侧，不关心重复次数；`EXCEPT ALL` 才按多重集份数相减。
+3. 集合运算中所有比较列均为 `NULL` 的两行按相等处理。
+4. `EXCEPT` 不对称，需要提供交换 A/B 与双向差异视图。
+5. 混合集合操作存在优先级；第一版每次只执行一个二元操作，两侧用括号包裹，不暴露混合优先级设计。
+6. `ORDER BY`、`LIMIT/OFFSET` 作用于整个集合结果；生成总数包装查询时必须保留正确层级。
+
+## 4.5 独立窗口形态
+
+- 使用独立 OS 窗口，复用仓内现有 `cx.open_window(WindowOptions, …)` 与 `workbench_shell::window_title::{window_options, WindowTitleBar}`；血缘、SQL 转译预览、设置等已有独立窗口先例。
+- 窗口不是结果面板 tab，也不是模态 Dialog；第一版不要求与主窗口 dock 布局融合。
+- 窗口建议包含：
+  1. A/B 来源选择器、交换按钮、来源行数与数据范围徽标；
+  2. 操作选择：六类原生操作 + 「两侧独有」派生项；
+  3. 列对齐：按位置 / 按名称 / 手动映射与类型 CAST；
+  4. SQL 只读预览；
+  5. 执行、取消、错误展示；
+  6. 行数摘要：A、B、结果、左独有、右独有、共有等（按操作类型展示）；
+  7. 只读分页结果网格，支持复制；不提供源库编辑、筛选下推、刷新重跑；
+  8. 未取全时提示范围受限，并提供「取全部后对比」。
+- 窗口状态、主题、实体句柄、关闭清理和临时表删除责任需要在实现设计中明确。
+
+## 4.6 数据对象面板复用
+
+- `crates/database/src/nav_view/` 当前没有表/视图数据对比入口，也没有已确认的多选对比槽。
+- 未来在数据对象面板的连接、库、Schema、表/视图等层级中，选择两个关系进入同一对比窗口。
+- 导航树多选改造成本未评估；若首版需要快速落地，可采用「加入对比槽 A/B」的右键动作，而不是先改造整棵树的多选模型。
+- 跨数据源边界待拍板：
+  - 首版仅支持结果集与 DuckDB 可直接访问/ATTACH/扫描的关系；
+  - 或同源同构下推源库集合 SQL，跨源时按需取样/拉取并落 DuckDB；
+  - 或统一将所选关系物化到 DuckDB 后比较（实现统一，但大表传输与磁盘成本高）。
+
+---
+
+## 5. diff / 对比能力现状与 crate 抽离
+
+### 5.1 现有资产
+
+| 位置 | 职责 | 主要限制 |
+|---|---|---|
+| `crates/editor/model/src/diff.rs` | 纯文本差异输入、行模型、LCS/hunk 计算 | 属于编辑器契约层，当前只服务文本 |
+| `crates/editor/ui/src/results/diff.rs` | 文本差异展示模型与 GPUI 视图，含上下文、统计和展示上限 | 面向 SQL/草稿/版本文本 |
+| `crates/analytics_resource/src/table_asset/diff.rs` | 表资产版本对比：schema 统计、双向 `EXCEPT ALL`、生成 unified patch | 绑定 `duckdb::Connection`、版本 manifest/snapshot；差异行有 200 行展示上限，输出是 patch 文本而非可分页网格 |
+| `crates/result_panel` 旧并排双栏 | 曾有两个结果集双栏只读展示；本轮已删除其请求、状态、投影、菜单和测试 | 不再作为对比方向；未来集合对比使用独立窗口与 DuckDB 集合操作 |
+| `crates/insight/src/workspace/compare/` | 洞察画像/多表统计对比 | 不是行集合差异 |
+| gpui-kit 1.1.0 `component/src/diff/` | 面向 unified/patch 的文本差异组件 | 输入为 patch 文本，不适合结构化行集合 |
+
+此外，`crates/scratchpad` 中存在与编辑器 `DiffLine` 同名同义的差异行模型，属于可收敛的重复类型。
+
+### 5.2 倾向方案
+
+推荐采用「纯内核 + 壳层窗口」的两层组织：
+
+1. **`compare-core`（名称可再定）**
+   - 不依赖 GPUI，不持有具体 `duckdb::Connection`；
+   - 文本差异模型与 hunk 类型（迁入或 re-export，并收敛 scratchpad 重复模型）；
+   - 集合操作枚举、列对齐规划、显式投影/CAST、count/分页/排序 SQL 生成；
+   - 对比摘要、截断策略、来源描述与错误模型；
+   - 若后续做结构对比，再加入 schema/DDL 差异模型。
+2. **对比窗口与结果网格适配**
+   - 第一阶段放在 `app` 或 `workbench` 壳层装配，复用独立窗口、主题、通知和执行服务；
+   - `result_panel`、`database` 只通过请求、hook 或宿主事件打开对比，不反向依赖窗口实现，避免循环依赖；
+   - 窗口网格可先使用轻量只读表格，不把编辑、筛选、行操作等完整结果网格钩子全部拖入独立窗口。
+3. `analytics_resource::table_asset::diff` 第一阶段可不迁移；等集合 SQL、列映射和摘要逻辑出现真实重复后，再回收为 `compare-core` 的消费者，避免一次性改动版本链路。
+
+备选方案：
+
+- 单个 `compare` crate 同时包含内核与 GPUI 窗口：crate 数量少，但纯模型复用会被 UI/引擎依赖污染。
+- 暂不抽 crate，先在结果集实现窗口：落地最快，但数据对象面板接入时可能二次迁移。
+
+---
+
+## 6. 结果集工具栏
+
+### 6.1 顶部筛选条第一批口径
+
+- SQL 来源 chip 使用固定宽度 `RESULT_SQL_SOURCE_WIDTH = 16.0rem`，避免 SQL 文本长短变化挤压 WHERE 输入框。
+- 普通筛选态在 WHERE 输入框前显示不收缩的 `WHERE` 标签；历史按钮后用竖分隔线隔离引擎动作组。
+- 引擎动作组依次为：
+  - 分析：`ChartColumn`，selector `editor-result-engine-analysis`；
+  - 洞察：`Lightbulb`，selector `editor-result-engine-insight`；
+  - 对比：`GitCompare`，selector `editor-result-engine-compare`。
+- 三按钮同时受用户开关和引擎可用条件约束；展开态筛选条是否也显示 WHERE 标签尚未最终确认。
+
+### 6.2 实现约束
+
+- 工具栏由 `ResultToolbar` 数据驱动，主面板渲染入口在 `crates/result_panel/src/panel/render.rs`。
+- 仓内已有 `toolbar-layout`、`toolbar-ui` 通用 crate，以及结果面板自身的工具栏项显隐配置。
+- 新增或调整按钮需要同步：动作/请求枚举、面板事件、宿主分派、图标、禁用/在途状态、显隐配置与持久化。
+- 旧「并排对比」工具栏和标签右键菜单已删除；未来集合对比是独立窗口，不再复用双栏工具栏。
+
+---
+
+## 7. 历史挂起项
+
+- 取数/获取全部图标化、获取全部确认可关闭、在途闸门等已在主线提交，仍需实机 GUI 验收。
+- 行操作注入、错误定位到行、滚动到底自动续取、持久化/列洞察等死链的接入或删除尚未完全收口。
+- 行数统计策略、自动全量阈值、写语句不可重跑、导出范围提示等仍需统一 UI 口径。
+- 计算页、列浏览器、右栏页签的改造在开工前需重新核对当前代码与持久化结构。
+- 是否将本纪要或后续正式设计同步到 `result-panel.md` 主文档、`editor/README.md` 索引，尚未决定。
+
+---
+
+## 8. 建议推进顺序
+
+1. 用户确认第 9 节开放问题，尤其是 Q1–Q6。
+2. 形成正式实现设计：对比来源抽象、SQL 生成与分页、临时表生命周期、窗口状态与跨壳入口。
+3. 重读 `.agents/skills/gpui-kit-dev/SKILL.md`，核对 gpui-kit 1.1.0 窗口、表格、工具栏与主题 API。
+4. 建议实现顺序：
+   1. `compare-core` 集合 SQL/列映射/摘要模型与单元测试；
+   2. 独立对比窗口与只读结果展示；
+   3. 结果集 A/B 选择与按需物化接线；
+   4. 数据对象面板表/视图入口；
+   5. 列浏览器单表化、洞察页与计算口径提示等右栏改造；
+   6. 工具栏按最终清单调整。
+5. 每个阶段单独验证 SQL 语义、计数、分页、NULL/重复行、未取全提示与临时表清理，再进入下一阶段。
+
+---
+
+## 9. 待拍板问题清单
+
+- **Q1 数据对象面板对比内容**：仅数据行集合对比；仅结构/DDL 对比；还是数据与结构分期都做（当前建议：数据先行）。
+- **Q2 跨源执行边界**：首版同引擎/可扫描关系；同源下推 + 跨源按需物化；还是统一落 DuckDB。
+- **Q3 crate 形态**：`compare-core` + 壳层窗口（建议）；单 `compare` crate；或先在结果集落地后再抽。
+- **Q4 集合对比默认值**：是否默认 `ALL`、按位置 + 同名校验、轻量只读网格。
+- **Q5 分析开关与门禁范围**：关闭分析引擎后，保护性 spill、DuckDB 导出、普通查询是否保留；无项目时具体禁用哪些模块。
+- **Q6 洞察主壳与跳转**：当前运行主线是 `app` 还是 `workbench`；表洞察独立窗口由哪条宿主通道打开。
+- **Q7 工具栏清单**：需要调整的具体按钮、顺序、图标与「集合对比」入口位置。
+- **Q8 列浏览器持久化**：元数据列布局是按全局、连接类型还是结果集列结构指纹保存。
+- **Q9 文档去向**：本纪要保留在 `docs/architecture/editor/`，还是后续合并进 `result-panel.md` / `editor-backlog.md`。
+
+---
+
+## 10. 2026-12-27 落地验证记录
+
+### 10.1 已验证
+
+- `cargo test -p rds-result-panel --lib`：604 passed / 0 failed。
+- `cargo test -p rds-app --test editor_result_view --no-run`：测试目标编译通过。
+- `cargo check -p rds-result-panel --example result-panel-preview`：通过。
+- 预览真实 OS 窗口已启动：进程 `result-panel-preview`，标题 `RdataStation · 结果集预览`，窗口响应正常。预览不接真实数据库、设置持久化、项目分析库、洞察工作台或生产宿主物化，只能验证布局、图标、禁用/启用外观和本地 notice。
+
+### 10.2 未闭合
+
+1. `editor_result_view::a_failed_entry_projects_an_error_card_without_grid` 仍失败：旧测试要求失败占一个结果标签并直接从失败 `ResultEntry` 投影；现行 `EditorResultStore::record` 则把主查询失败写入 `outputs/Latest::Card`、不占结果槽。`EditorResultHost::resync` 尚未把 `outputs/latest` 投影给 `ResultPanel`，且 `Captured` 未保存失败 SQL。继续修改前需要确认「失败是否保留/切换旧成功结果标签」的最终交互，不能直接删测试。
+2. 分段结果点击分析/洞察时只提示先获取全部；获取全部完成后自动续跑物化尚未实现。
+3. `EngineTableAsk` 的临时表/持久表、注释、`rds_tmp` 与项目分析库 `main` 的实际 SQL、完成后对象树刷新尚未在本轮重新读码和真机验证。
+4. 洞察 staging 表对数据对象面板的隐藏尚未在元数据注册/对象树层验证。
+5. 右侧栏「计算」范围提示、列浏览器单表格化、列顺序/隐藏/拖动、gpui-kit 原生侧栏面板替换、表洞察独立窗口跳转仍未完成。
+6. 集合对比独立窗口、`compare-core` 纯内核和数据对象面板复用入口仍处于设计阶段；顶部「对比」当前只提示即将提供。
+
+---
+
+## 11. 2026-12-27 晚些时候：排序、冻结与双行表头收口
+
+### 11.1 排序状态与图标
+
+- 保留业务侧「升序 → 降序 → 清空」点击循环和源库重查链路，不启用 gpui-kit 列定义自带的排序事件接管。
+- 排序图标改用 gpui-kit 默认 `SortAscending`、`SortDescending`、`ChevronsUpDown`，尺寸为 12px；旧自绘 `sort_icon.rs` 已无模块引用，但文件删除需单独确认，当前仍保留在磁盘。
+- 新增一次性 `pending_server_sort: Option<(String, bool)>`：点击排序时按列名 arm，下一份结果数据替换后按新列名解析并消费；排序失败不替换数据，因此旧排序图标保留。
+- `GridPayload.server_sort` 与宿主 `Pushdown` 权威映射仍保留；但 `Pushdown::from_job`、执行回执和 `SqlRun` 排序元数据尚未完全接通，因此当前主要依赖结果面板 crate 内的 pending 恢复态。
+
+### 11.2 冻结列与冻结行
+
+- gpui-kit 1.1.0 的左侧固定列要求连续前缀，右侧固定列要求连续后缀；离散冻结列在列移动、隐藏和拖拽后会破坏几何约束。
+- `frozen` 仍按数据列身份和列名持久化，但运行时解释为完整显示序（包含隐藏列）上的左侧连续前缀；渲染固定判断使用可见前缀长度。
+- 列拖拽后按原冻结数量保留新的左前缀，而不是让冻结身份跟随被拖走的列。
+- 菜单文案收敛为「冻结至『列名』」和「取消左侧冻结」；隐藏列也属于完整前缀，因此不使用可能与可见列计数混淆的「前 N 列」。
+- 行号槽右键菜单新增「冻结至第 N 行 / 取消冻结前 N 行」。gpui-kit 只支持顶部 leading frozen rows，不支持任意中间区间或 Excel 式冻结到任意滚动位置。
+- 行冻结目前是会话内状态，不随列冻结名持久化；换数据源、清空、分页追加、排序/筛选重查、切换结果标签和 spill source 时保留还是清空，仍需产品口径与 kit `TableState` 同步核验。
+
+### 11.3 类型与注释双行表头
+
+- `ColumnHeaderExtra` 从三档扩展为四档：`nothing`、`description`、`data_type`、`type_and_comment`；Rust 默认值和独立预览初始值均为 `type_and_comment`。
+- `type_and_comment` 模式下类型在上、注释在下；某列缺少类型或注释时显示灰色 `—` 占位行，避免各列因附加行数不同产生基线和竖向分隔错位。
+- 表头高度按附加行数计算：无附加行 28px、单行附加信息 50px、类型+注释双行 72px。
+- 双击列宽自适应同时计量列名、类型和注释文本；排序槽按 kit 实际 12px 图标计量，表头固定 chrome 调整为 57px。
+- 设置页位于「数据与显示」，枚举注册默认 JSON 为 `"type_and_comment"`。旧配置文件中已显式保存的 `nothing`、`description` 或 `data_type` 不会因 Rust 默认值变化而自动迁移；是否迁移旧显式值仍待确认。
+
+### 11.4 本轮验证
+
+- `cargo test -p rds-result-panel --lib`：606 passed / 0 failed。
+- `cargo test -p rds-settings -p rds-workbench-shell`：settings 65 passed、workbench-shell 17 passed。
+- `cargo check -p rds-app`：通过；非测试构建中 `column_header_extra_text` 仅因测试调用产生 dead-code warning，测试构建会使用该兼容函数。
+- 已执行 `cargo fmt -p rds-result-panel -p rds-settings -p rds-workbench-shell`。该命令同时规范化了三个包内此前未格式化的既有改动，提交前必须按文件定向审查，不能整体 `git add .`。
+- 独立预览命令：`cargo run -p rds-result-panel --example result-panel-preview`。预览不接真实数据库、设置持久化、项目分析库、洞察 Workbench 或生产宿主物化；冻结几何、双行截断、tooltip 和列拖拽仍需真实窗口人工复验。

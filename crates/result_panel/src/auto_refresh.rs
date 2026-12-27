@@ -66,7 +66,11 @@ pub struct AutoRefreshEntry {
 /// 与 DBeaver `RefreshSettings.refreshInterval` 的默认值一致，`RefreshSettings.java:26`）。
 /// `hint` = 菜单末尾那条**禁用提示**（真值 `:247-256`：`setHintSupplier` 给的文案非空才加，
 /// 且前面再补一条分隔线；注释说明它兼作"防误触下坠"的下沿填充）。
-pub fn menu_entries(enabled: bool, interval_secs: u32, hint: Option<&str>) -> Vec<AutoRefreshEntry> {
+pub fn menu_entries(
+    enabled: bool,
+    interval_secs: u32,
+    hint: Option<&str>,
+) -> Vec<AutoRefreshEntry> {
     let mut entries = vec![
         AutoRefreshEntry {
             label: tr("自定义...").to_string(),
@@ -225,7 +229,13 @@ mod tests {
         assert!(last.separator_before, "hint 前面要补一条分隔线");
         assert!(!last.checked);
         // 空串 / 纯空白按「没 hint」处理（真值 `CommonUtils.isEmpty` 同口径）
-        assert_eq!(menu_entries(true, 10, Some("   ")).len(), 2 + AUTO_REFRESH_DEFAULTS.len());
-        assert_eq!(menu_entries(true, 10, None).len(), 2 + AUTO_REFRESH_DEFAULTS.len());
+        assert_eq!(
+            menu_entries(true, 10, Some("   ")).len(),
+            2 + AUTO_REFRESH_DEFAULTS.len()
+        );
+        assert_eq!(
+            menu_entries(true, 10, None).len(),
+            2 + AUTO_REFRESH_DEFAULTS.len()
+        );
     }
 }

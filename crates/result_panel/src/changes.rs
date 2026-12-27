@@ -679,7 +679,8 @@ pub fn commit_updates_cells(
                 guards.push(format!("{column} IS NULL"));
                 guard_templates.push(format!("{exec_column} IS NULL"));
             } else {
-                let (literal, placeholder, value) = bound_cell(original, false, change.column, bind);
+                let (literal, placeholder, value) =
+                    bound_cell(original, false, change.column, bind);
                 guards.push(format!("{column} = {literal}"));
                 guard_templates.push(format!("{exec_column} = {placeholder}"));
                 guard_params.push(value);
@@ -975,7 +976,10 @@ pub fn commit_deletes_cells(
         }
         lines.push(format!("DELETE FROM {target} WHERE {predicate};"));
         statements.push(BoundStatement {
-            sql: format!("DELETE FROM {exec_target} WHERE {}", template_parts.join(" AND ")),
+            sql: format!(
+                "DELETE FROM {exec_target} WHERE {}",
+                template_parts.join(" AND ")
+            ),
             params,
         });
         per_line.push(*row);
@@ -1128,7 +1132,11 @@ mod tests {
         let key = RowKey::single("id");
         let columns = vec!["id".to_string(), "name".to_string(), "note".to_string()];
         // note 列的展示文本是 "NULL"，但位图说它是真 NULL
-        let rows = vec![vec!["1".to_string(), "苹果".to_string(), "NULL".to_string()]];
+        let rows = vec![vec![
+            "1".to_string(),
+            "苹果".to_string(),
+            "NULL".to_string(),
+        ]];
         let nulls = ::shared::NullBits::from_values(&[vec![
             Value::Int(1),
             Value::Text("苹果".to_string()),
@@ -1179,9 +1187,16 @@ mod tests {
         set.upsert(change(0, 2, "3.5", "3.0"));
         set.upsert(change(1, 1, "香蕉", "香蕉(特价)"));
         let by_row = set.pending_by_row();
-        let updates =
-            commit_updates_cells("fruit", &key, &columns, &rows, None, &by_row, &BindColumns::plain())
-                .unwrap();
+        let updates = commit_updates_cells(
+            "fruit",
+            &key,
+            &columns,
+            &rows,
+            None,
+            &by_row,
+            &BindColumns::plain(),
+        )
+        .unwrap();
         assert!(
             updates
                 .sql
@@ -1208,20 +1223,27 @@ mod tests {
         ];
         let nulls = ::shared::NullBits::from_values(&[
             vec![Value::Null, Value::Text("甲".to_string())],
-            vec![Value::Text("NULL".to_string()), Value::Text("乙".to_string())],
+            vec![
+                Value::Text("NULL".to_string()),
+                Value::Text("乙".to_string()),
+            ],
         ]);
         let mut set = ChangeSet::new();
         set.upsert(change(0, 1, "甲", "甲2"));
         set.upsert(change(1, 1, "乙", "乙2"));
         let by_row = set.pending_by_row();
-        let updates = commit_updates_rows("t", &key, &columns, &rows, Some(&nulls), &by_row).unwrap();
+        let updates =
+            commit_updates_rows("t", &key, &columns, &rows, Some(&nulls), &by_row).unwrap();
         assert_eq!(updates.skipped, 1, "只有真 NULL 的键被跳过");
         assert!(
             updates.sql.contains("WHERE id = 'NULL' AND name = '乙';"),
             "字符串 'NULL' 作为键值要带引号：{}",
             updates.sql
         );
-        assert!(!updates.sql.contains("id = NULL"), "不许把字符串写成裸关键字");
+        assert!(
+            !updates.sql.contains("id = NULL"),
+            "不许把字符串写成裸关键字"
+        );
         assert_eq!(updates.per_line, vec![(1, vec![1])], "只剩第 2 行");
     }
 
@@ -1255,7 +1277,10 @@ mod tests {
             "文本 NULL 按字面写：{}",
             updates.sql
         );
-        assert!(!literal.peek(0, 1).unwrap().edited_null, "文本 NULL 不是置空");
+        assert!(
+            !literal.peek(0, 1).unwrap().edited_null,
+            "文本 NULL 不是置空"
+        );
 
         // ③ 显式置空入口同样写裸 NULL
         let mut explicit = ChangeSet::new();
@@ -1428,7 +1453,8 @@ mod tests {
                 vec!["9".to_string(), "O'Brien".to_string(), "4.5".to_string()],
             ),
         ];
-        let inserts = commit_inserts_rows("fruit", &columns, &locals, &BindColumns::plain()).unwrap();
+        let inserts =
+            commit_inserts_rows("fruit", &columns, &locals, &BindColumns::plain()).unwrap();
         assert_eq!(inserts.skipped, 0);
         // 只带填过的列：空串格留给数据库的默认值
         assert!(
@@ -1438,9 +1464,9 @@ mod tests {
         );
         // 单引号双写；数字原样
         assert!(
-            inserts.sql.contains(
-                "INSERT INTO fruit (id, name, price) VALUES (9, 'O''Brien', 4.5);"
-            )
+            inserts
+                .sql
+                .contains("INSERT INTO fruit (id, name, price) VALUES (9, 'O''Brien', 4.5);")
         );
         assert_eq!(inserts.per_line, vec![1, 2], "按本地行 id 记，不按行号");
     }
@@ -1469,8 +1495,8 @@ mod tests {
 
     #[test]
     fn commit_inserts_rows_refuses_without_local_rows() {
-        let err = commit_inserts_rows("t", &["id".to_string()], &[], &BindColumns::plain())
-            .unwrap_err();
+        let err =
+            commit_inserts_rows("t", &["id".to_string()], &[], &BindColumns::plain()).unwrap_err();
         assert!(err.contains("没有待插入的本地行"));
     }
 
@@ -1522,15 +1548,16 @@ mod tests {
         let rows = crate::store::Rows::from_matrix(vec![
             vec![CellValue::Int(1), CellValue::Text("甲".to_string())],
             vec![CellValue::Null, CellValue::Text("乙".to_string())],
-            vec![CellValue::Text("NULL".to_string()), CellValue::Text("丙".to_string())],
+            vec![
+                CellValue::Text("NULL".to_string()),
+                CellValue::Text("丙".to_string()),
+            ],
         ]);
         let deleted = BTreeSet::from([0usize, 1usize, 2usize]);
         // 第 2 行键是真 NULL；第 3 行键是字面字符串 "NULL"（位图说不是 NULL）
         let nulls = ::shared::NullBits::Exact {
             cols: 2,
-            bits: std::sync::Arc::from(vec![
-                false, false, true, false, false, false,
-            ]),
+            bits: std::sync::Arc::from(vec![false, false, true, false, false, false]),
         };
         let deletes = commit_deletes_cells(
             "t",
@@ -1575,10 +1602,7 @@ mod tests {
     fn commit_updates_statements_bind_values_instead_of_inlining_them() {
         let key = RowKey::single("id");
         let columns = vec!["id".to_string(), "flag".to_string()];
-        let rows = crate::store::Rows::from_text(vec![vec![
-            "1".to_string(),
-            "false".to_string(),
-        ]]);
+        let rows = crate::store::Rows::from_text(vec![vec!["1".to_string(), "false".to_string()]]);
         let mut set = ChangeSet::new();
         set.upsert(change(0, 1, "false", "true"));
         let by_row = set.pending_by_row();
@@ -1634,10 +1658,7 @@ mod tests {
     fn commit_updates_pg_style_casts_placeholders_by_declared_type() {
         let key = RowKey::single("id");
         let columns = vec!["id".to_string(), "price".to_string()];
-        let rows = crate::store::Rows::from_text(vec![vec![
-            "1".to_string(),
-            "1.500".to_string(),
-        ]]);
+        let rows = crate::store::Rows::from_text(vec![vec!["1".to_string(), "1.500".to_string()]]);
         let mut set = ChangeSet::new();
         set.upsert(change(0, 1, "1.500", "2.500"));
         let by_row = set.pending_by_row();
@@ -1701,10 +1722,20 @@ mod tests {
         let key = RowKey::single("id");
         let rows = crate::store::Rows::from_text(vec![vec!["1".to_string(), "甲".to_string()]]);
         let deleted = BTreeSet::from([0usize]);
-        let deletes =
-            commit_deletes_cells("t", &key, &columns, &rows, None, &deleted, &BindColumns::plain())
-                .unwrap();
-        assert_eq!(deletes.statements[0].sql, "DELETE FROM \"t\" WHERE \"id\" = ?");
+        let deletes = commit_deletes_cells(
+            "t",
+            &key,
+            &columns,
+            &rows,
+            None,
+            &deleted,
+            &BindColumns::plain(),
+        )
+        .unwrap();
+        assert_eq!(
+            deletes.statements[0].sql,
+            "DELETE FROM \"t\" WHERE \"id\" = ?"
+        );
         assert_eq!(
             deletes.statements[0].params,
             vec![CellValue::Text("1".to_string())]
@@ -1716,10 +1747,7 @@ mod tests {
     #[test]
     fn commit_exec_templates_quote_identifiers_by_dialect() {
         let key = RowKey::single("id");
-        let rows = crate::store::Rows::from_text(vec![vec![
-            "1".to_string(),
-            "old".to_string(),
-        ]]);
+        let rows = crate::store::Rows::from_text(vec![vec!["1".to_string(), "old".to_string()]]);
 
         // ① MySQL 档：表名与列名全用反引号——`order` 是保留字，裸写在 MySQL 上直接语法错
         let columns = vec!["id".to_string(), "order".to_string()];
@@ -1778,10 +1806,7 @@ mod tests {
             inserts.statements[0].sql,
             "INSERT INTO `t` (`id`, `select`) VALUES (?, ?)"
         );
-        let rows2 = crate::store::Rows::from_text(vec![vec![
-            "9".to_string(),
-            "x".to_string(),
-        ]]);
+        let rows2 = crate::store::Rows::from_text(vec![vec!["9".to_string(), "x".to_string()]]);
         let deletes = commit_deletes_cells(
             "t",
             &key,
@@ -1792,9 +1817,6 @@ mod tests {
             &BindColumns::plain().with_quote(QuoteStyle::Backtick),
         )
         .unwrap();
-        assert_eq!(
-            deletes.statements[0].sql,
-            "DELETE FROM `t` WHERE `id` = ?"
-        );
+        assert_eq!(deletes.statements[0].sql, "DELETE FROM `t` WHERE `id` = ?");
     }
 }

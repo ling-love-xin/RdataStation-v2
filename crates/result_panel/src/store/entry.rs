@@ -573,10 +573,7 @@ impl ResultEntry {
         // 落表档：单行窗口取一格（不整表读回）；判据与内存档同一套
         match self.cell_value(row, col) {
             Some(CellValue::Null) => true,
-            Some(value) => {
-                self.nulls
-                    .is_null(row, col, value.as_grid_text().as_str())
-            }
+            Some(value) => self.nulls.is_null(row, col, value.as_grid_text().as_str()),
             None => false,
         }
     }
@@ -714,10 +711,7 @@ impl ResultEntry {
         } else {
             Vec::new()
         };
-        match self
-            .source
-            .append(rows, &self.columns, &types, owner)
-        {
+        match self.source.append(rows, &self.columns, &types, owner) {
             Ok(None) => {}
             // 想切档但没切成：**行已经在内存档里了**，照常合并 NULL / 推进 `has_more`，
             // 只把原因记到状态栏可读的位置（不能 return，否则新段的 NULL 位图会丢）
@@ -751,16 +745,17 @@ impl ResultEntry {
                 bits: added,
             },
         ) = (&self.nulls, &added)
-            && left_cols == added_cols {
-                let mut bits = Vec::with_capacity(left.len() + added.len());
-                bits.extend_from_slice(left);
-                bits.extend_from_slice(added);
-                self.nulls = NullBits::Exact {
-                    cols: *left_cols,
-                    bits: Arc::from(bits),
-                };
-                return;
-            }
+            && left_cols == added_cols
+        {
+            let mut bits = Vec::with_capacity(left.len() + added.len());
+            bits.extend_from_slice(left);
+            bits.extend_from_slice(added);
+            self.nulls = NullBits::Exact {
+                cols: *left_cols,
+                bits: Arc::from(bits),
+            };
+            return;
+        }
         // 旧位图 Unknown（历史文本回执）或列形状对不上：以当前整份为准重扫一次
         // （落表档要整表读回，只在这次追加的形状对不上时发生——正常路径走上面的位拼接）
         self.nulls = match self.source.materialize() {
@@ -802,7 +797,11 @@ impl ResultEntry {
     }
 
     /// 取 `[start, start+len)` 的拥有副本（两档一致；越界截断）
-    pub fn window(&self, start: usize, len: usize) -> Result<Vec<super::rows::Row>, ::shared::error::CoreError> {
+    pub fn window(
+        &self,
+        start: usize,
+        len: usize,
+    ) -> Result<Vec<super::rows::Row>, ::shared::error::CoreError> {
         self.source.window(start, len)
     }
 
@@ -831,7 +830,9 @@ impl ResultEntry {
     pub fn grid_text_at(&self, row: usize, column: usize) -> Option<String> {
         match self.source.memory_rows() {
             Some(rows) => rows.grid_text_at(row, column),
-            None => self.cell_value(row, column).map(|value| value.as_grid_text()),
+            None => self
+                .cell_value(row, column)
+                .map(|value| value.as_grid_text()),
         }
     }
 
@@ -884,7 +885,8 @@ impl ResultEntry {
             return;
         };
         let types = self.spill_types();
-        let (source, reason) = RowSource::for_entry_with_limit(rows, &self.columns, &types, owner, limit);
+        let (source, reason) =
+            RowSource::for_entry_with_limit(rows, &self.columns, &types, owner, limit);
         self.source = source;
         self.spill_degraded = reason;
     }
@@ -1051,7 +1053,8 @@ mod tests {
             assert_eq!(entry.window(1, 1).expect("窗口读取").len(), 1);
         }
     }
-    fn entry(document: &str, sql: &str, rows: usize) -> ResultEntry {        ResultEntry::success(
+    fn entry(document: &str, sql: &str, rows: usize) -> ResultEntry {
+        ResultEntry::success(
             DocumentId::new(document),
             sql.to_string(),
             12,
@@ -1117,7 +1120,8 @@ mod tests {
 
     /// 【T2a-2】`row_key`：主键列里只留**结果真选中的列**；没探测 / 键列不在结果里 = `None`
     #[test]
-    fn row_key_keeps_only_present_key_columns() {        let mut entry = entry("doc-1", "select id, name from orders", 1);
+    fn row_key_keeps_only_present_key_columns() {
+        let mut entry = entry("doc-1", "select id, name from orders", 1);
         entry.columns = vec!["id".to_string(), "name".to_string()];
 
         // 未探测（构造默认）：没有行定位依据 → None（判据 NoRowKey 置只读）

@@ -2,17 +2,17 @@
 
 use std::sync::Arc;
 
+use gpui_kit::Focusable as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::table::{TableDelegate as _, TableEvent, TableState};
-use gpui_kit::Focusable as _;
 use gpui_kit::*;
 
 // 【B5】事实帧只读句柄随网格投影进 delegate（列式统计 / 原生数值排序交互派生时读取）
 
-use super::data::{ResultPanel, SavedFilterSetting, FILTER_HISTORY_LIMIT};
+use super::data::{FILTER_HISTORY_LIMIT, ResultPanel, SavedFilterSetting};
 use super::sidebars::next_right_edge_state;
 use crate::error_card::ErrorCard;
 use crate::grid::cell::{
@@ -469,8 +469,9 @@ impl ResultPanel {
         if col == 0 || self.transposed {
             return;
         }
-        self.grid
-            .update(cx, |_state, cx| cx.emit(TableEvent::DoubleClickedCell(row, col)));
+        self.grid.update(cx, |_state, cx| {
+            cx.emit(TableEvent::DoubleClickedCell(row, col))
+        });
     }
 
     /// 【B15】应用筛选的公共实现；`requeue=false` 时不触发「下发源库」重查入队
@@ -549,7 +550,10 @@ impl ResultPanel {
         cx.notify();
     }
 
-    /// 【B14】下发源库开关翻转（状态面板内改；开着且有词时重查入队）
+    /// 旧 `SetPushdown` 宿主协议入口：开启且已有筛选词时额外入队 `PushdownFilter`。
+    ///
+    /// 当前结果集顶部没有对应开关，生产路径仅由 app 层协议处理调用；保留给宿主设置、
+    /// 快捷键或后续重新接线，删除时需同步移除 app 执行链与相关测试。
     pub fn set_pushdown(&mut self, open: bool) {
         self.pushdown = open;
         if open && !self.filter_text.trim().is_empty() {
@@ -567,9 +571,10 @@ impl ResultPanel {
         // 没有选中行时保持 transpose_row 不变（默认 0）。
         if open
             && let Some(status) = &self.status
-                && let Some(selected) = status.selected_row {
-                    self.transpose_row = selected;
-                }
+            && let Some(selected) = status.selected_row
+        {
+            self.transpose_row = selected;
+        }
         let row = self.transpose_row;
         let grid = self.grid.clone();
         grid.update(cx, |state, cx| {
@@ -590,13 +595,6 @@ impl ResultPanel {
             state.delegate_mut().set_transpose_row(next);
             state.refresh(cx);
         });
-        cx.notify();
-    }
-
-    /// 【并排对比】对比模式开关（编辑器 `ToggleCompareMode` 分派回来调；翻转后
-    /// 对比栏投影由编辑器 `sync_compare_grid` 续写——数据源在 ResultStore）
-    pub fn toggle_compare_mode(&mut self, cx: &mut Context<Self>) {
-        self.compare_mode = !self.compare_mode;
         cx.notify();
     }
 
@@ -643,7 +641,8 @@ impl ResultPanel {
     /// DBeaver 在无更多数据时是静默 `return`（`ResultSetViewer:4384`），本仓键位层
     /// 统一走「不可用留提示」（第 69 批口径），所以这里也不额外拦。
     pub fn request_next_segment(&mut self, cx: &mut Context<Self>) {
-        self.queue.request(crate::ports::ResultRequest::FetchMore, cx);
+        self.queue
+            .request(crate::ports::ResultRequest::FetchMore, cx);
     }
 
     /// 【取数在途】宿主在「取数请求真提交出去」那一帧把这一位置真（回执落地后清回）。
@@ -817,7 +816,13 @@ impl ResultPanel {
                 _ => return Err(format!("未知列名：{text}")),
             },
         };
-        if self.grid.read(cx).delegate().view_column(data_col).is_none() {
+        if self
+            .grid
+            .read(cx)
+            .delegate()
+            .view_column(data_col)
+            .is_none()
+        {
             let name = columns[data_col].clone();
             return Err(format!("「{name}」已隐藏，先在列浏览器里取消隐藏"));
         }
@@ -890,14 +895,12 @@ impl ResultPanel {
     /// 只改页签条的显示顺序，不写 `right_tab`（当前页由调用方写）；不在集合里 / 已在首位
     /// → 无操作。
     fn move_tab_to_front(&mut self, tab: RightTab) {
-        if let Some(pos) = self
-            .open_tabs
-            .iter()
-            .position(|existing| *existing == tab)
-            && pos > 0 {
-                self.open_tabs.remove(pos);
-                self.open_tabs.insert(0, tab);
-            }
+        if let Some(pos) = self.open_tabs.iter().position(|existing| *existing == tab)
+            && pos > 0
+        {
+            self.open_tabs.remove(pos);
+            self.open_tabs.insert(0, tab);
+        }
     }
 
     /// 【右栏】把某页登记进已启用集合（已存在则不动），按**规范序**插入。
@@ -1063,7 +1066,11 @@ impl ResultPanel {
         };
         if keys_len == 0 {
             self.active_reference = None;
-        } else if self.active_reference.map(|index| index >= keys_len).unwrap_or(true) {
+        } else if self
+            .active_reference
+            .map(|index| index >= keys_len)
+            .unwrap_or(true)
+        {
             self.active_reference = Some(0);
         }
         if !same_state {
@@ -1093,9 +1100,7 @@ impl ResultPanel {
     /// 【引用页】当前选中的引用键（render 与「打开目标对象」都读它）
     pub fn active_reference_key(&self) -> Option<&crate::references::ReferenceKey> {
         match &self.references {
-            crate::references::ReferencesState::Loaded(keys) => {
-                keys.get(self.active_reference?)
-            }
+            crate::references::ReferencesState::Loaded(keys) => keys.get(self.active_reference?),
             _ => None,
         }
     }
@@ -1109,10 +1114,7 @@ impl ResultPanel {
     /// 可见列 = delegate 的列减去面板记的隐藏列，**并且**只留来自该来源表的列：
     /// 结果里夹着计算列时，那些列不属于任何实体，DBeaver 的
     /// `entityAttributes.containsAll(attributes)` 也不会拿它们放行。
-    pub fn reference_source(
-        &self,
-        cx: &App,
-    ) -> Option<(String, String, Vec<String>)> {
+    pub fn reference_source(&self, cx: &App) -> Option<(String, String, Vec<String>)> {
         let grid = self.grid.read(cx);
         let delegate = grid.delegate();
         let columns = delegate.columns().to_vec();
@@ -1155,10 +1157,7 @@ impl ResultPanel {
     pub fn begin_references_load(&mut self, cx: &mut Context<Self>) {
         let Some((schema, table, visible_columns)) = self.reference_source(cx) else {
             // 没有单一来源表：没有可读的约束，直接落在「无引用」
-            self.set_references(
-                crate::references::ReferencesState::Loaded(Vec::new()),
-                cx,
-            );
+            self.set_references(crate::references::ReferencesState::Loaded(Vec::new()), cx);
             return;
         };
         self.set_references(crate::references::ReferencesState::Loading, cx);
@@ -1496,7 +1495,8 @@ impl ResultPanel {
     /// `refreshData` 结束后调，`:4312` / `:5689` / `:4747`），本仓是从上一次触发起算的
     /// 固定周期；差异登记在 `result-panel.md` §9.68。
     pub fn set_auto_refresh(&mut self, enabled: bool, interval_secs: u32, cx: &mut Context<Self>) {
-        if self.auto_refresh_enabled == enabled && self.auto_refresh_interval_secs == interval_secs {
+        if self.auto_refresh_enabled == enabled && self.auto_refresh_interval_secs == interval_secs
+        {
             return;
         }
         self.auto_refresh_enabled = enabled;
@@ -1509,7 +1509,12 @@ impl ResultPanel {
     ///
     /// 代际先递增：无论开、关、换间隔，旧任务的下一次 tick 都会因代际不符而退出，
     /// 因此不会出现「旧间隔任务和新间隔任务同时刷」。
-    fn reschedule_auto_refresh(&mut self, enabled: bool, interval_secs: u32, cx: &mut Context<Self>) {
+    fn reschedule_auto_refresh(
+        &mut self,
+        enabled: bool,
+        interval_secs: u32,
+        cx: &mut Context<Self>,
+    ) {
         self.auto_refresh_epoch = self.auto_refresh_epoch.wrapping_add(1);
         if !enabled || interval_secs == 0 {
             return;
@@ -1517,19 +1522,21 @@ impl ResultPanel {
         let epoch = self.auto_refresh_epoch;
         let weak = cx.entity().downgrade();
         let period = std::time::Duration::from_secs(u64::from(interval_secs));
-        let task = cx.spawn(async move |_, cx| loop {
-            cx.background_executor().timer(period).await;
-            let keep = weak
-                .update(cx, |panel, cx| {
-                    if panel.auto_refresh_epoch != epoch || !panel.auto_refresh_enabled {
-                        return false;
-                    }
-                    panel.queue.request(ResultRequest::Refresh, cx);
-                    true
-                })
-                .unwrap_or(false);
-            if !keep {
-                break;
+        let task = cx.spawn(async move |_, cx| {
+            loop {
+                cx.background_executor().timer(period).await;
+                let keep = weak
+                    .update(cx, |panel, cx| {
+                        if panel.auto_refresh_epoch != epoch || !panel.auto_refresh_enabled {
+                            return false;
+                        }
+                        panel.queue.request(ResultRequest::Refresh, cx);
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
             }
         });
         task.detach();
@@ -1593,9 +1600,13 @@ impl ResultPanel {
     /// 本仓用普通输入框，按「非法输入不生效」兜底；但照真值**照样开启**
     /// （`enableAutoRefresh(true)` 是无条件动作）。
     pub fn apply_auto_refresh_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.auto_refresh_interval_input.read(cx).value().to_string();
-        let interval =
-            crate::auto_refresh::parse_interval_secs(&text).unwrap_or(self.auto_refresh_interval_secs);
+        let text = self
+            .auto_refresh_interval_input
+            .read(cx)
+            .value()
+            .to_string();
+        let interval = crate::auto_refresh::parse_interval_secs(&text)
+            .unwrap_or(self.auto_refresh_interval_secs);
         // 【弹层迁移刀 3】确定 = 关层 + 应用：先收标志再关窗（与 close_auto_refresh_config 同口径）
         if self.auto_refresh_dialog_open {
             self.auto_refresh_dialog_open = false;
@@ -1609,7 +1620,10 @@ impl ResultPanel {
 
     /// 对话框态快照（渲染浮层用）：`(是否开着, 错误时停止)`
     pub fn auto_refresh_config_state(&self) -> (bool, bool) {
-        (self.auto_refresh_dialog_open, self.auto_refresh_stop_on_error)
+        (
+            self.auto_refresh_dialog_open,
+            self.auto_refresh_stop_on_error,
+        )
     }
 
     /// 【第 72 批】打开「获取全部数据」确认浮层
@@ -1683,60 +1697,60 @@ impl ResultPanel {
         let (table, ddl_columns) = {
             let grid = self.grid.read(cx);
             let delegate = grid.delegate();
-        let columns = delegate.columns().to_vec();
-        let types = delegate.column_types().to_vec();
-        let annotations = delegate.column_annotations().to_vec();
+            let columns = delegate.columns().to_vec();
+            let types = delegate.column_types().to_vec();
+            let annotations = delegate.column_annotations().to_vec();
 
-        // 表名：所有「有来源表」的列指向同一张表才用它的裸名，否则占位
-        let source_tables: Vec<&str> = annotations
-            .iter()
-            .filter_map(|annotation| annotation.as_ref()?.source_table.as_deref())
-            .collect();
-        let table = match source_tables.first() {
-            Some(first) if source_tables.iter().all(|table| *table == *first) => first
-                .rsplit('.')
-                .next()
-                .unwrap_or(*first)
-                .to_string(),
-            _ => "new_table".to_string(),
-        };
-
-        let ddl_columns: Vec<crate::ddl::DdlColumn> = columns
-            .iter()
-            .enumerate()
-            .map(|(data_col, name)| {
-                let annotation = annotations.get(data_col).cloned().flatten();
-                let kind = types
-                    .get(data_col)
-                    .cloned()
-                    .flatten()
-                    .map(|ty| ty.kind)
-                    .unwrap_or_default();
-                // 驱动口径优先：注解里的 data_type（NavCache）→ 渲染层 ColumnType.name
-                let driver_type = annotation
-                    .as_ref()
-                    .and_then(|annotation| annotation.data_type.as_deref())
-                    .or_else(|| {
-                        types
-                            .get(data_col)
-                            .and_then(|ty| ty.as_ref())
-                            .map(|ty| ty.name.as_str())
-                    });
-                let (type_name, inferred) = match crate::ddl::resolve_type(driver_type, kind) {
-                    Some((name, inferred)) => (Some(name), inferred),
-                    None => (None, false),
-                };
-                crate::ddl::DdlColumn {
-                    name: name.clone(),
-                    type_name,
-                    inferred,
-                    nullable: annotation.as_ref().and_then(|annotation| annotation.nullable),
-                    default_value: annotation
-                        .as_ref()
-                        .and_then(|annotation| annotation.default_value.clone()),
+            // 表名：所有「有来源表」的列指向同一张表才用它的裸名，否则占位
+            let source_tables: Vec<&str> = annotations
+                .iter()
+                .filter_map(|annotation| annotation.as_ref()?.source_table.as_deref())
+                .collect();
+            let table = match source_tables.first() {
+                Some(first) if source_tables.iter().all(|table| *table == *first) => {
+                    first.rsplit('.').next().unwrap_or(*first).to_string()
                 }
-            })
-            .collect();
+                _ => "new_table".to_string(),
+            };
+
+            let ddl_columns: Vec<crate::ddl::DdlColumn> = columns
+                .iter()
+                .enumerate()
+                .map(|(data_col, name)| {
+                    let annotation = annotations.get(data_col).cloned().flatten();
+                    let kind = types
+                        .get(data_col)
+                        .cloned()
+                        .flatten()
+                        .map(|ty| ty.kind)
+                        .unwrap_or_default();
+                    // 驱动口径优先：注解里的 data_type（NavCache）→ 渲染层 ColumnType.name
+                    let driver_type = annotation
+                        .as_ref()
+                        .and_then(|annotation| annotation.data_type.as_deref())
+                        .or_else(|| {
+                            types
+                                .get(data_col)
+                                .and_then(|ty| ty.as_ref())
+                                .map(|ty| ty.name.as_str())
+                        });
+                    let (type_name, inferred) = match crate::ddl::resolve_type(driver_type, kind) {
+                        Some((name, inferred)) => (Some(name), inferred),
+                        None => (None, false),
+                    };
+                    crate::ddl::DdlColumn {
+                        name: name.clone(),
+                        type_name,
+                        inferred,
+                        nullable: annotation
+                            .as_ref()
+                            .and_then(|annotation| annotation.nullable),
+                        default_value: annotation
+                            .as_ref()
+                            .and_then(|annotation| annotation.default_value.clone()),
+                    }
+                })
+                .collect();
             (table, ddl_columns)
         };
 
@@ -1868,12 +1882,7 @@ impl ResultPanel {
     /// 应用：读出排序草稿 → 入队 [`ResultRequest::ApplyFilterSettings`]
     /// （WHERE 取筛选框当前文本，重查由宿主完成——面板不持有执行能力）
     pub fn apply_filter_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let order = self
-            .filter_order_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
+        let order = self.filter_order_input.read(cx).value().trim().to_string();
         self.filter_order = order.clone();
         self.filter_settings_open = false;
         // 【弹层迁移刀 6】应用即关层（标志已先收，`on_close` 不会重复处理）
@@ -1997,7 +2006,9 @@ impl ResultPanel {
             .filter_map(|annotation| annotation.as_ref()?.source_table.as_deref())
             .collect();
         match tables.first() {
-            Some(first) if tables.iter().all(|table| *table == *first) => Some((*first).to_string()),
+            Some(first) if tables.iter().all(|table| *table == *first) => {
+                Some((*first).to_string())
+            }
             _ => None,
         }
     }
@@ -2171,7 +2182,9 @@ impl ResultPanel {
         self.segment_rows = rows;
         // `set_value` 内部临时 `emit_events = false`：不会把注入当成用户输入再入队一次
         let input = self.segment_input.clone();
-        input.update(cx, |state, cx| state.set_value(rows.to_string(), window, cx));
+        input.update(cx, |state, cx| {
+            state.set_value(rows.to_string(), window, cx)
+        });
         cx.notify();
     }
 
@@ -2179,8 +2192,7 @@ impl ResultPanel {
     /// 复用 `clamp_right_sidebar_width`（`dx = 0` 时它就是"夹取当前值"），
     /// 保证与拖拽路径同一套上下限，不在这里再写一份常量比较。
     pub fn set_right_sidebar_width_px(&mut self, width_px: f32, cx: &mut Context<Self>) {
-        self.right_sidebar_width =
-            super::sidebars::clamp_right_sidebar_width(px(width_px), 0.);
+        self.right_sidebar_width = super::sidebars::clamp_right_sidebar_width(px(width_px), 0.);
         cx.notify();
     }
 
@@ -2244,10 +2256,7 @@ impl ResultPanel {
         cx.notify();
     }
 
-    /// 【DBeaver 对齐】同步「列头附加内容」三档（注释 / 类型名 / 无）。
-    ///
-    /// 与 [`Self::set_type_style`] 同一条分工：面板留一份权威值、同时写进网格 delegate，
-    /// 并让网格重绘（列头第二行与表头高度都读 delegate 的那份）。
+    /// 同步列头附加信息档位，并让网格按新行数重绘。
     pub fn set_column_header_extra(
         &mut self,
         extra: workbench_shell::result_style::ColumnHeaderExtra,
@@ -2292,13 +2301,7 @@ impl ResultPanel {
     }
 
     /// 当前网格外观（宿主落盘 / 面板内读用；出厂三项 `true, true, Normal`）。
-    pub fn grid_appearance(
-        &self,
-    ) -> (
-        bool,
-        bool,
-        workbench_shell::result_style::GridDensity,
-    ) {
+    pub fn grid_appearance(&self) -> (bool, bool, workbench_shell::result_style::GridDensity) {
         (self.grid_zebra, self.grid_rules, self.grid_density)
     }
 
@@ -2378,25 +2381,26 @@ impl ResultPanel {
         // 【P2-1】换了格（或清选）→ hex 转储回第 1 页，不把上一格翻到的页号带过去
         self.hex_page = 0;
         if let Some((_row, col)) = pos
-            && col > 0 {
-                let delegate = self.grid.read(cx).delegate();
-                if !delegate.is_transposed() {
-                    let data_col = delegate.data_column(col - 1);
-                    self.selected_col = Some(data_col);
-                    // 同步清单高亮：把面板权威的选中列换算成 List 过滤后行号，
-                    // 驱动 kit List 内部 selected_index（过滤掉该列时无对应行 → 不清高亮）
-                    let browser = self.browser_list.clone();
-                    browser.update(cx, |list, cx| {
-                        let ix = list
-                            .delegate()
-                            .matched()
-                            .iter()
-                            .position(|&c| c == data_col)
-                            .map(IndexPath::new);
-                        list.set_selected_index(ix, window, cx);
-                    });
-                }
+            && col > 0
+        {
+            let delegate = self.grid.read(cx).delegate();
+            if !delegate.is_transposed() {
+                let data_col = delegate.data_column(col - 1);
+                self.selected_col = Some(data_col);
+                // 同步清单高亮：把面板权威的选中列换算成 List 过滤后行号，
+                // 驱动 kit List 内部 selected_index（过滤掉该列时无对应行 → 不清高亮）
+                let browser = self.browser_list.clone();
+                browser.update(cx, |list, cx| {
+                    let ix = list
+                        .delegate()
+                        .matched()
+                        .iter()
+                        .position(|&c| c == data_col)
+                        .map(IndexPath::new);
+                    list.set_selected_index(ix, window, cx);
+                });
             }
+        }
         cx.notify();
     }
 
@@ -2526,7 +2530,11 @@ impl ResultPanel {
     /// 本仓的「选中项」= 网格当前选中格所在列（`selected_col`，数据列序）；没有选中格
     /// 或该列被隐藏时不动作（与 DBeaver 按钮默认 `setEnabled(false)` 同口径）。
     /// `target = Some(0)` 移顶、`Some(last)` 移底、`None` 按 `step` 上移 / 下移一列。
-    pub fn move_selected_column(&mut self, direction: crate::ports::ColumnMove, cx: &mut Context<Self>) {
+    pub fn move_selected_column(
+        &mut self,
+        direction: crate::ports::ColumnMove,
+        cx: &mut Context<Self>,
+    ) {
         let Some(data) = self.selected_col else {
             return;
         };
@@ -2924,15 +2932,10 @@ impl ResultPanel {
     ///
     /// 真值 `CopyConfigDialog` 构造时从 `DialogSettings("CopyGridNamesOptionsDialog")`
     /// 读三项塞进 `Combo`（`:132-140`），口径一致。
-    pub(crate) fn fill_copy_names_inputs(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn fill_copy_names_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for field in crate::copy_names::CopyNamesField::ALL {
-            let shown = crate::copy_names::escape_display_string(
-                field.value(&self.copy_names_settings),
-            );
+            let shown =
+                crate::copy_names::escape_display_string(field.value(&self.copy_names_settings));
             let input = self.copy_names_inputs[field.index()].clone();
             input.update(cx, |state, cx| state.set_value(shown, window, cx));
         }
@@ -2959,8 +2962,7 @@ impl ResultPanel {
                 crate::copy_names::unescape_display_string(&shown),
             );
         }
-        let text =
-            crate::copy_names::join_column_names(&dialog.names, &settings.column_delimiter);
+        let text = crate::copy_names::join_column_names(&dialog.names, &settings.column_delimiter);
         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
         self.copy_names_settings = settings;
         if window.has_active_dialog(cx) {
@@ -3044,7 +3046,7 @@ impl ResultPanel {
     }
 
     /// 【P1 接线】按列名打开列统计（右键 / 列菜单的统计钩子只给列名）。
-    /// 列名不存在（例如对比页的列不在主结果里）→ 不动，保持原页。
+    /// 列名不存在（例如分组页的列不在主结果里）→ 不动，保持原页。
     pub fn open_column_stats_by_name(&mut self, name: &str, cx: &mut Context<Self>) {
         let data_col = self
             .grid
@@ -3068,16 +3070,18 @@ impl ResultPanel {
         // 【P1 接线】显式入口（右键「列统计」）钉住的列：右键不改网格选中，
         // 只靠下面两个「最近点在哪」的来源会显示成上一个焦点格的列
         if let Some(col) = self.stats_column_override
-            && col < delegate.columns().len() {
-                return Some(col);
-            }
+            && col < delegate.columns().len()
+        {
+            return Some(col);
+        }
         if let Some((_, col)) = self.selection_pos
-            && col > 0 {
-                let view_col = col - 1;
-                if view_col < delegate.columns().len() {
-                    return Some(delegate.data_column(view_col));
-                }
+            && col > 0
+        {
+            let view_col = col - 1;
+            if view_col < delegate.columns().len() {
+                return Some(delegate.data_column(view_col));
             }
+        }
         self.selected_col
             .filter(|c| *c < delegate.columns().len() && !delegate.is_hidden_column(*c))
     }
@@ -3143,11 +3147,6 @@ impl ResultPanel {
         self.toolbar.is_some() || self.script_card.is_some() || self.error_card.is_some()
     }
 
-    /// 对比模式是否开启
-    pub fn compare_mode(&self) -> bool {
-        self.compare_mode
-    }
-
     /// 当前选中结果集下标
     pub fn active(&self) -> usize {
         self.active
@@ -3175,8 +3174,8 @@ impl ResultPanel {
             .as_ref()
             .and_then(|status| status.selected_row)
             .map(|row| row.saturating_sub(1));
-        let row_deleted = selected_view_row
-            .is_some_and(|row| self.grid.read(cx).delegate().is_deleted_row(row));
+        let row_deleted =
+            selected_view_row.is_some_and(|row| self.grid.read(cx).delegate().is_deleted_row(row));
         crate::grid::row_target_state(self.editable, selected_view_row, row_deleted)
     }
 
@@ -3273,8 +3272,9 @@ impl ResultPanel {
             return;
         }
         self.selection_stat_prefs = prefs;
-        self.grid
-            .update(cx, |state, _cx| state.delegate_mut().set_selection_stat_prefs(prefs));
+        self.grid.update(cx, |state, _cx| {
+            state.delegate_mut().set_selection_stat_prefs(prefs)
+        });
         cx.notify();
     }
 
@@ -3303,8 +3303,9 @@ impl ResultPanel {
         *target = on;
         // 网格镜像同步：菜单下次打开要标对「✓」
         let prefs = self.selection_stat_prefs;
-        self.grid
-            .update(cx, |state, _cx| state.delegate_mut().set_selection_stat_prefs(prefs));
+        self.grid.update(cx, |state, _cx| {
+            state.delegate_mut().set_selection_stat_prefs(prefs)
+        });
         cx.notify();
     }
 
@@ -3323,6 +3324,20 @@ impl ResultPanel {
     /// 【筛选条显隐】当前是否显示筛选条（宿主落盘设置时读它）。
     pub fn show_filter_panel(&self) -> bool {
         self.show_filter_panel
+    }
+
+    /// 同步“允许结果集进入分析引擎”设置；只影响入口可用态，不触发数据物化。
+    pub fn set_engine_features_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.engine_features_enabled == enabled {
+            return;
+        }
+        self.engine_features_enabled = enabled;
+        cx.notify();
+    }
+
+    /// 引擎类入口当前是否允许展示为可操作状态。
+    pub fn engine_features_enabled(&self) -> bool {
+        self.engine_features_enabled
     }
 
     /// 【筛选条显隐】切换（数据格右键 layout 段经队列回调；对齐 DBeaver
@@ -3361,11 +3376,6 @@ impl ResultPanel {
     /// 主网格实体（编辑器 / 测试读选中行、数据行数等）
     pub fn grid(&self) -> &Entity<TableState<ResultGridDelegate>> {
         &self.grid
-    }
-
-    /// 对比栏网格实体（`None` = 没建）
-    pub fn compare_grid(&self) -> Option<&Entity<TableState<ResultGridDelegate>>> {
-        self.compare_grid.as_ref()
     }
 
     /// 筛选词（测试断言）
@@ -3577,7 +3587,9 @@ pub(crate) fn page_needs_separator(tab: RightTab) -> bool {
 ///
 /// 【页签条】已启用集合内某页的下标（`TabBar::selected_index` 用；不在集合里 → 0）。
 pub(crate) fn strip_index(open: &[RightTab], tab: RightTab) -> usize {
-    open.iter().position(|existing| *existing == tab).unwrap_or(0)
+    open.iter()
+        .position(|existing| *existing == tab)
+        .unwrap_or(0)
 }
 
 /// 【页签条】下标 → 已启用集合内的页（`TabBar::on_click` 回调用；越界兜底默认页）。
@@ -3633,10 +3645,7 @@ pub(crate) fn neighbor_after_close(remaining: &[RightTab], closed: RightTab) -> 
 /// 「视图菜单」条目清单（顺序照 `fillPanelsMenu:1559-1588`）：
 /// 五页 → 分隔 → 最大化 → 分隔 → 面板总开关 → 布局方向
 pub(crate) fn panel_view_menu_items() -> Vec<PanelViewItem> {
-    let mut items: Vec<PanelViewItem> = right_tabs()
-        .into_iter()
-        .map(PanelViewItem::Page)
-        .collect();
+    let mut items: Vec<PanelViewItem> = right_tabs().into_iter().map(PanelViewItem::Page).collect();
     items.push(PanelViewItem::Separator);
     // `CMD_TOGGLE_MAXIMIZE` 在原版里紧跟第一条分隔线（`:1578`），`CMD_ACTIVATE_PANELS` 之后
     // 还有一条分隔线（`:1582`）再放「面板总开关 / 布局方向」——本仓没有 actiave-panels 端口，
@@ -3706,9 +3715,7 @@ pub(crate) fn count_rows_available(has_data: bool, is_analysis: bool) -> bool {
 /// 【计算行数】提示文案（纯函数）：分析结果讲「为什么不能算」，其余讲「点了会怎样」。
 pub(crate) fn count_rows_tooltip(is_analysis: bool, computed: bool) -> &'static str {
     match (is_analysis, computed) {
-        (true, _) => {
-            "分析结果是当时那份已抓行算出来的，没有可重算的源查询——总行数就是这里的行数"
-        }
+        (true, _) => "分析结果是当时那份已抓行算出来的，没有可重算的源查询——总行数就是这里的行数",
         (false, true) => "总行数（对原 SQL 跑 count(*)）：点一下重新计算",
         (false, false) => "计算行数（对原 SQL 跑 count(*)，不产生新结果集）",
     }

@@ -3,9 +3,9 @@
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Selectable as _;
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::date_picker::{DatePicker, DatePickerState};
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::table::TableState;
 use gpui_kit::component::tooltip::Tooltip;
@@ -190,9 +190,9 @@ impl ResultGridDelegate {
                 .local
                 .as_ref()
                 .is_some_and(|set| set.is_deleted(data_ix))
-            {
-                return false;
-            }
+        {
+            return false;
+        }
         let column = self.data_column(col_ix - 1);
         let original = self
             .row_cell_text(view_row, col_ix)
@@ -234,10 +234,11 @@ impl ResultGridDelegate {
             .and_then(|t| t.as_ref())
             .map(|t| t.kind);
         if let Some(kind) = kind
-            && let Some(message) = validate_edit_value(kind, &edit.value) {
-                self.editing.as_mut().unwrap().error = Some(message);
-                return false;
-            }
+            && let Some(message) = validate_edit_value(kind, &edit.value)
+        {
+            self.editing.as_mut().unwrap().error = Some(message);
+            return false;
+        }
         let Some(edit) = self.editing.take() else {
             return false;
         };
@@ -252,9 +253,10 @@ impl ResultGridDelegate {
             // 不进 ChangeSet、不进格级 / 行级撤销栈（#28-B4 拍板口径）
             RowRef::Local(local_id) => {
                 if edit.original != edit.value
-                    && let Some(hook) = &self.on_commit_local_edit {
-                        hook(local_id, edit.column, edit.value);
-                    }
+                    && let Some(hook) = &self.on_commit_local_edit
+                {
+                    hook(local_id, edit.column, edit.value);
+                }
             }
             // 【刀3】数组子行不可编辑（`begin_edit` 已拦；这里兜底丢弃，不写任何地方）
             RowRef::ArrayChild { .. } => {}
@@ -383,30 +385,31 @@ impl ResultGridDelegate {
         // 值仍是 `YYYY-MM-DD` 字符串（宿主订阅 `DatePickerEvent::Change` → `commit_edit_as`），
         // 不引入新的值类型，变更集 / 校验 / 脏格通道原样。宿主没注入日历实体就退回 `Input`。
         if self.column_kind(col_ix) == ColumnKind::Date
-            && let Some(calendar) = self.edit_calendar.clone() {
-                let theme = cx.theme();
-                let edit_bg = if self.row_is_local(row_ix) {
-                    product_tokens::get(cx).result_local_row_background(theme)
-                } else {
-                    theme.colors.background
-                };
-                return div()
-                    .id(format!("editor-result-edit-cell-{row_ix}-{col_ix}"))
-                    .size_full()
-                    .h_full()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .bg(edit_bg)
-                    .child(
-                        DatePicker::new(&calendar)
-                            .w_full()
-                            // 控件档与表体行高解耦：`Size::Size` 会让控件按 `size * 0.875`
-                            // 反推字号（`sizing.rs:245-252`），日期文字会从 12px 变成 17.5px
-                            .with_size(crate::ui::RESULT_TABLE_INPUT_SIZE),
-                    )
-                    .into_any_element();
-            }
+            && let Some(calendar) = self.edit_calendar.clone()
+        {
+            let theme = cx.theme();
+            let edit_bg = if self.row_is_local(row_ix) {
+                product_tokens::get(cx).result_local_row_background(theme)
+            } else {
+                theme.colors.background
+            };
+            return div()
+                .id(format!("editor-result-edit-cell-{row_ix}-{col_ix}"))
+                .size_full()
+                .h_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .bg(edit_bg)
+                .child(
+                    DatePicker::new(&calendar)
+                        .w_full()
+                        // 控件档与表体行高解耦：`Size::Size` 会让控件按 `size * 0.875`
+                        // 反推字号（`sizing.rs:245-252`），日期文字会从 12px 变成 17.5px
+                        .with_size(crate::ui::RESULT_TABLE_INPUT_SIZE),
+                )
+                .into_any_element();
+        }
         let state = self.edit_input.clone().expect("宿主必注入编辑框实体");
         // 幂等一次性：首次渲染时同步初值（`set_value` **不发** `InputEvent::Change`，
         // 不会把“用户改了才做”的副作用重跑一遍）。

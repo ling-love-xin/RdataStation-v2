@@ -30,7 +30,6 @@
 //! 会覆盖 item 的 `.selected()`），面板侧 `selected_col` 只作为「选中了哪个数据列」的
 //! 语义权威（明细 / 计算分组兜底 / 网格反推），两处通过 host 事件路径同步。
 
-use shared::i18n::tr;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::IndexPath;
@@ -41,6 +40,7 @@ use gpui_kit::component::table::TableState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use shared::i18n::tr;
 
 use crate::grid::{self as result_grid, ResultGridDelegate};
 use crate::ports::{ResultActionQueue, ResultRequest};
@@ -227,6 +227,7 @@ impl ListDelegate for ColumnBrowserDelegate {
             row: 0,
             rows: delegate.view_len(),
             frozen,
+            freeze_label: delegate.freeze_menu_label(data_col, &name),
             hidden_columns: delegate.hidden_count(),
             insight: false,
             // 列浏览器清单只做列级动作（整表入口不在这一处）
@@ -339,7 +340,9 @@ impl ListDelegate for ColumnBrowserDelegate {
                                         return;
                                     }
                                     queue_copy.request(
-                                        ResultRequest::CopyColumnNames { names: names.clone() },
+                                        ResultRequest::CopyColumnNames {
+                                            names: names.clone(),
+                                        },
                                         app,
                                     );
                                 },
@@ -494,8 +497,7 @@ impl ListDelegate for ColumnBrowserDelegate {
             let next = next_multi_selection(&self.selected_set, data_col, secondary);
             if next != self.selected_set {
                 self.selected_set = next.clone();
-                self.queue
-                    .push(ResultRequest::ColumnSelectionChanged(next));
+                self.queue.push(ResultRequest::ColumnSelectionChanged(next));
             }
         }
         cx.notify();
@@ -534,9 +536,18 @@ pub(crate) fn batch_menu_items(
     }
     let n = selected.len();
     vec![
-        (ColumnBatchAction::HideSelected, format!("隐藏所选（{n} 列）")),
-        (ColumnBatchAction::ShowSelected, format!("显示所选（{n} 列）")),
-        (ColumnBatchAction::ClearSelection, format!("清空选择（{n} 列）")),
+        (
+            ColumnBatchAction::HideSelected,
+            format!("隐藏所选（{n} 列）"),
+        ),
+        (
+            ColumnBatchAction::ShowSelected,
+            format!("显示所选（{n} 列）"),
+        ),
+        (
+            ColumnBatchAction::ClearSelection,
+            format!("清空选择（{n} 列）"),
+        ),
     ]
 }
 

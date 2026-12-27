@@ -74,7 +74,6 @@ pub(crate) mod fit;
 pub(crate) mod header;
 pub(crate) mod menu;
 pub(crate) mod selection;
-pub(crate) mod sort_icon;
 pub(crate) mod stats;
 pub(crate) mod status;
 pub(crate) mod table_impl;
@@ -262,7 +261,6 @@ pub type PanelsMenuBuilder = std::rc::Rc<
 >;
 
 pub use cell::{format_cell_text, format_cell_text_with};
-pub use selection::{page_target, selection_counts, CellRange, GridKeyStep, PageDir};
 pub use delegate::{
     CELL_DISPLAY_LIMIT, COLUMN_FILTER_VALUE_LIMIT, CellEdit, ColumnFilterHook, ColumnStatsHook,
     CommitEditHook, CommitLocalEditHook, FilterValueHook, InsightColumnHook, LoadMoreHook,
@@ -270,13 +268,16 @@ pub use delegate::{
 };
 pub use edit::{can_edit_cell, validate_edit_value};
 pub use menu::{
-    ContextAction, ContextMenuItem, ContextTarget, RowActionState, RowTargetState, SelectionStatKind,
-    column_browser_menu_items, column_distinct_values, column_menu_items, context_menu_items,
-    filter_panel_menu_item, filter_settings_menu_items, filters_menu_items,
+    ContextAction, ContextMenuItem, ContextTarget, RowActionState, RowTargetState,
+    SelectionStatKind, column_browser_menu_items, column_distinct_values, column_menu_items,
+    context_menu_items, filter_panel_menu_item, filter_settings_menu_items, filters_menu_items,
     layout_presentation_menu_items, reset_cell_applicable, row_action_state, row_number_menu_items,
     row_target_state, selection_stat_menu_items,
 };
-pub use stats::{ColumnStats, column_stats, column_stats_from_values, stats_from_fact, stats_lines};
+pub use selection::{CellRange, GridKeyStep, PageDir, page_target, selection_counts};
+pub use stats::{
+    ColumnStats, column_stats, column_stats_from_values, stats_from_fact, stats_lines,
+};
 pub use status::{
     ResultControls, ResultPane, ResultStatus, ResultToolbar, SelectionStatPrefs, bytes_text,
     duration_text, new_table_state, render, render_status_row, render_toolbar,

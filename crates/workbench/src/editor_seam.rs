@@ -594,6 +594,25 @@ pub fn engine_table(slot: &EngineTableSlot) -> Option<EngineTablePort> {
     slot.borrow().clone()
 }
 
+/// 结果区「整表洞察」口：宿主已把完整结果写入临时表后，把表名和展示名交给工作台。
+///
+/// 与 [`EngineTablePort`] 分开：洞察不弹命名 / 持久化对话框，也不应在数据对象面板中
+/// 注册成普通用户表；工作台只负责以该临时表为取样来源打开洞察面板。
+pub type InsightResultSetPort = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
+
+/// 整表洞察口插座。
+pub type InsightResultSetSlot = Rc<RefCell<Option<InsightResultSetPort>>>;
+
+/// 空插座。
+pub fn insight_result_set_slot() -> InsightResultSetSlot {
+    Rc::new(RefCell::new(None))
+}
+
+/// 从插座取整表洞察口。
+pub fn insight_result_set(slot: &InsightResultSetSlot) -> Option<InsightResultSetPort> {
+    slot.borrow().clone()
+}
+
 /// 结果区「导航定位」口：把引擎对象在导航树里定位出来（DBeaver `refs_open_target` 的等价物）。
 ///
 /// 为什么不在编辑器端口七槽里：它只服务结果集引用页的一个按钮，读者不在

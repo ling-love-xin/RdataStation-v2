@@ -130,9 +130,10 @@ pub(crate) fn apply_item(
     match item.action {
         ContextAction::SortDown { column, descending } => {
             if let Some(hook) = hooks.sort_down.clone() {
-                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, app| {
-                    hook(&column, descending, app)
-                }));
+                menu = menu.item(
+                    PopupMenuItem::new(label)
+                        .on_click(move |_, _window, app| hook(&column, descending, app)),
+                );
             }
         }
         ContextAction::CopyColumnName => {
@@ -140,68 +141,58 @@ pub(crate) fn apply_item(
             // `ResultSetHandlerMain.java:367-371`），本仓网格不持有方言（结果可能来自联邦 / 计算列），
             // 复制**裸名**；需要引号时由用户自己加。
             let text = hooks.column_name.clone();
-            menu = menu.item(PopupMenuItem::new(label).on_click(
-                move |_, _window, app| {
-                    app.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                },
-            ));
+            menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, app| {
+                app.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            }));
         }
         ContextAction::CopyColumn(column) => {
             // 【性能 #25】整列文本 O(行数)：只能在点击时算，不能进 `render_th`
             // —— 每帧每列算一遍 = 全表单元格数 × 每帧，100k×8 时单帧 260 ms 全部来自这里。
             let table = hooks.table.clone();
-            menu = menu.item(PopupMenuItem::new(label).on_click(
-                move |_, _window, app| {
-                    let text = table.read(app).delegate().column_text(column);
-                    app.write_to_clipboard(ClipboardItem::new_string(text));
-                },
-            ));
+            menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, app| {
+                let text = table.read(app).delegate().column_text(column);
+                app.write_to_clipboard(ClipboardItem::new_string(text));
+            }));
         }
         ContextAction::ToggleFreeze(column) => {
             // 冻结是**表格自己的事**（改 `Column.fixed`）：点击在独立事件里，可安全更新它
             let table = hooks.table.clone();
             let queue = hooks.layout_queue.clone();
-            menu = menu.item(PopupMenuItem::new(label).on_click(
-                move |_, _window, app| {
-                    table.update(app, |state, cx| {
-                        state.delegate_mut().toggle_freeze(column);
-                        state.refresh(cx);
-                    });
-                    if let Some(queue) = &queue {
-                        queue.request(ResultRequest::ColumnLayoutChanged, app);
-                    }
-                },
-            ));
+            menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, app| {
+                table.update(app, |state, cx| {
+                    state.delegate_mut().toggle_freeze(column);
+                    state.refresh(cx);
+                });
+                if let Some(queue) = &queue {
+                    queue.request(ResultRequest::ColumnLayoutChanged, app);
+                }
+            }));
         }
         ContextAction::HideColumn(column) => {
             let table = hooks.table.clone();
             let queue = hooks.layout_queue.clone();
-            menu = menu.item(PopupMenuItem::new(label).on_click(
-                move |_, _window, app| {
-                    table.update(app, |state, cx| {
-                        state.delegate_mut().hide_column(column);
-                        state.refresh(cx);
-                    });
-                    if let Some(queue) = &queue {
-                        queue.request(ResultRequest::ColumnLayoutChanged, app);
-                    }
-                },
-            ));
+            menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, app| {
+                table.update(app, |state, cx| {
+                    state.delegate_mut().hide_column(column);
+                    state.refresh(cx);
+                });
+                if let Some(queue) = &queue {
+                    queue.request(ResultRequest::ColumnLayoutChanged, app);
+                }
+            }));
         }
         ContextAction::ShowAllColumns => {
             let table = hooks.table.clone();
             let queue = hooks.layout_queue.clone();
-            menu = menu.item(PopupMenuItem::new(label).on_click(
-                move |_, _window, app| {
-                    table.update(app, |state, cx| {
-                        state.delegate_mut().show_all_columns();
-                        state.refresh(cx);
-                    });
-                    if let Some(queue) = &queue {
-                        queue.request(ResultRequest::ColumnLayoutChanged, app);
-                    }
-                },
-            ));
+            menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, app| {
+                table.update(app, |state, cx| {
+                    state.delegate_mut().show_all_columns();
+                    state.refresh(cx);
+                });
+                if let Some(queue) = &queue {
+                    queue.request(ResultRequest::ColumnLayoutChanged, app);
+                }
+            }));
         }
         ContextAction::ColumnStats { column } => {
             // 统计是**网格自己算**（纯遍历），弹层由宿主开。
@@ -209,93 +200,81 @@ pub(crate) fn apply_item(
             if let Some(hook) = hooks.column_stats.clone() {
                 let name = hooks.column_name.clone();
                 let table = hooks.table.clone();
-                menu = menu.item(PopupMenuItem::new(label).on_click(
-                    move |_, _window, app| {
-                        let stats = table.read(app).delegate().column_stats_matrix(column);
-                        let text = super::stats_lines(&stats).join("\n");
-                        hook(name.clone(), text, app)
-                    },
-                ));
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, app| {
+                    let stats = table.read(app).delegate().column_stats_matrix(column);
+                    let text = super::stats_lines(&stats).join("\n");
+                    hook(name.clone(), text, app)
+                }));
             }
         }
         ContextAction::InsightColumn { column } => {
             if let Some(hook) = hooks.insight_column.clone() {
-                menu = menu.item(PopupMenuItem::new(label).on_click(
-                    move |_, _window, app| hook(&column, app),
-                ));
+                menu = menu.item(
+                    PopupMenuItem::new(label).on_click(move |_, _window, app| hook(&column, app)),
+                );
             }
         }
         ContextAction::FilterColumnValue { column, value } => {
             if let Some(hook) = hooks.column_filter.clone() {
-                menu = menu.item(PopupMenuItem::new(label).on_click(
-                    move |_, _window, app| hook(column, &value, app),
-                ));
+                menu = menu.item(
+                    PopupMenuItem::new(label)
+                        .on_click(move |_, _window, app| hook(column, &value, app)),
+                );
             }
         }
         ContextAction::ClearColumnFilter { column } => {
             // 清除走同一钩子：值传空串（面板端约定「空 = 清除」）
             if let Some(hook) = hooks.column_filter.clone() {
-                menu = menu.item(PopupMenuItem::new(label).on_click(
-                    move |_, _window, app| hook(column, "", app),
-                ));
+                menu = menu.item(
+                    PopupMenuItem::new(label)
+                        .on_click(move |_, _window, app| hook(column, "", app)),
+                );
             }
         }
         ContextAction::ClearSort => {
             let table = hooks.table.clone();
-            menu = menu.item(PopupMenuItem::new(label).on_click(
-                move |_, _window, app| {
-                    // 【K6】取消排序 = 回原句重跑（本地回原顺序是假象：本地顺序不是源库顺序）
-                    table.update(app, |state, cx| {
-                        state.delegate().request_sort(None, cx);
-                        cx.notify();
-                    });
-                },
-            ));
+            menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, app| {
+                // 【K6】取消排序 = 回原句重跑（本地回原顺序是假象：本地顺序不是源库顺序）
+                table.update(app, |state, cx| {
+                    state.delegate().request_sort(None, cx);
+                    cx.notify();
+                });
+            }));
         }
         ContextAction::OpenFind => {
             if let Some(queue) = hooks.filter_queue.clone() {
-                menu = menu.item(PopupMenuItem::new(label).on_click(
-                    move |_, _window, app| {
-                        queue.request(ResultRequest::OpenFind, app);
-                    },
-                ));
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, app| {
+                    queue.request(ResultRequest::OpenFind, app);
+                }));
             }
         }
         // 【DBeaver 对齐】`fillFiltersMenu` 尾部四项（`ResultSetViewer.java:3926-3932`）
         ContextAction::SaveFilterSetting => {
             if let Some(queue) = hooks.filter_queue.clone() {
-                menu = menu.item(PopupMenuItem::new(label).on_click(
-                    move |_, _window, app| {
-                        queue.request(ResultRequest::SaveFilterSetting, app);
-                    },
-                ));
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, app| {
+                    queue.request(ResultRequest::SaveFilterSetting, app);
+                }));
             }
         }
         ContextAction::ResetFilterSetting => {
             if let Some(queue) = hooks.filter_queue.clone() {
-                menu = menu.item(PopupMenuItem::new(label).on_click(
-                    move |_, _window, app| {
-                        queue.request(ResultRequest::ResetFilterSetting, app);
-                    },
-                ));
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, app| {
+                    queue.request(ResultRequest::ResetFilterSetting, app);
+                }));
             }
         }
         ContextAction::ClearAllFilters => {
             if let Some(queue) = hooks.filter_queue.clone() {
-                menu = menu.item(PopupMenuItem::new(label).on_click(
-                    move |_, _window, app| {
-                        queue.request(ResultRequest::ClearFilterAndOrdering, app);
-                    },
-                ));
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, app| {
+                    queue.request(ResultRequest::ClearFilterAndOrdering, app);
+                }));
             }
         }
         ContextAction::OpenFilterSettings => {
             if let Some(queue) = hooks.filter_queue.clone() {
-                menu = menu.item(PopupMenuItem::new(label).on_click(
-                    move |_, _window, app| {
-                        queue.request(ResultRequest::OpenFilterSettings, app);
-                    },
-                ));
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, app| {
+                    queue.request(ResultRequest::OpenFilterSettings, app);
+                }));
             }
         }
         _ => {
@@ -334,12 +313,18 @@ pub(crate) fn build_plan_menu(
         let hooks = hooks.clone();
         let items = group.items;
         let icon = group.icon.map(Icon::new);
-        menu = menu.submenu_with_icon(icon, group.label, window, cx, move |mut sub, _window, _cx| {
-            for item in items.clone() {
-                sub = apply_item(sub, item, &hooks);
-            }
-            sub
-        });
+        menu = menu.submenu_with_icon(
+            icon,
+            group.label,
+            window,
+            cx,
+            move |mut sub, _window, _cx| {
+                for item in items.clone() {
+                    sub = apply_item(sub, item, &hooks);
+                }
+                sub
+            },
+        );
     }
     if !panels_placed {
         // 组被跳空（或 `panels_at` 落在末位之后）时仍要摆：真值的面板段不挂在任何组里
@@ -365,7 +350,9 @@ fn append_panels(
     };
     // `PopupMenu::build` 造子菜单实体；父菜单由 render 侧的 `parent_menu` 补齐，与
     // `menu::append_panels_submenu` 走同一条路径（vendor `popup_menu.rs:1574-1590`）。
-    let submenu = PopupMenu::build(window, cx, move |menu, window, cx| builder(menu, window, cx));
+    let submenu = PopupMenu::build(window, cx, move |menu, window, cx| {
+        builder(menu, window, cx)
+    });
     menu.separator()
         .item(PopupMenuItem::submenu("面板", submenu).icon(IconName::PanelRight))
 }

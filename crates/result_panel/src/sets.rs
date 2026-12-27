@@ -40,8 +40,7 @@ fn tab_group_name(index: usize) -> SharedString {
     SharedString::from(format!("editor-result-tab-{index}"))
 }
 
-
-/// 【C1】标签条每个 tab 的「⋯」菜单动作回调（宿主侧传入；对比栏传 `None` = 不画菜单按钮）
+/// 【C1】标签条每个 tab 的「⋯」菜单动作回调（宿主侧传入；只读内嵌网格可传 `None`）
 #[derive(Default, Clone)]
 pub struct TabActions {
     /// 用户点了「重命名」：宿主进入重命名输入态（弹输入框），输入确认后再发 RenameSet
@@ -50,10 +49,10 @@ pub struct TabActions {
     /// （签名带 `&mut App`：按钮点击经 [`ResultActionQueue::request`] 立即通知面板 → 宿主 drain）
     pub on_toggle_pin: Option<Rc<dyn Fn(usize, &mut App) + 'static>>,
     /// 【DBeaver 对齐】用户点了标签上的关闭按钮：宿主从 store 移除该结果集
-    /// （`None` = 不画关闭按钮，对比栏就是这种）
+    /// （`None` = 不画关闭按钮，只读内嵌网格使用这种形态）
     pub on_close: Option<Rc<dyn Fn(usize, &mut App) + 'static>>,
     /// 【DBeaver 对齐】标签拖拽重排：`(被拖的下标, 落点下标)`
-    /// （`None` = 标签不可拖，对比栏就是这种）
+    /// （`None` = 标签不可拖，只读内嵌网格使用这种形态）
     pub on_reorder: Option<Rc<dyn Fn(usize, usize, &mut Window, &mut App) + 'static>>,
     /// 【T8 标签右键】「分析这份结果集…」：宿主侧开 08 对话框
     /// （只有当前激活的那份可分析——分析对象是网格里这份结果）
@@ -62,8 +61,6 @@ pub struct TabActions {
     ///
     /// 与网格右键同一条请求（`ResultRequest::EnterEngine`）；`None` = 没装入口，不画该项。
     pub on_enter_engine: Option<Rc<dyn Fn(usize, &mut Window, &mut App) + 'static>>,
-    /// 【T8 标签右键】「并排对比 · <标签>」：把第 index 份设为对比对象
-    pub on_compare: Option<Rc<dyn Fn(usize, &mut App) + 'static>>,
 }
 
 /// 一个结果集标签的展示数据（**纯计算**：渲染路径不临时算这些）
@@ -147,7 +144,7 @@ pub fn tabs(sets: &[&ResultEntry], current: ExecChannel, pinned: &[bool]) -> Vec
 /// `scroll_handle`：结果集标签会随查询累积增多（溢出），由宿主实体持有并传给
 /// TabBar（`track_scroll` 让点击标签滚入视野；`menu(true)` 溢出时收敛为「更多」菜单）。
 ///
-/// `actions`：tab 上的「⋯」菜单与钉住按钮回调；对比栏传 [`TabActions::default()`]
+/// `actions`：tab 上的「⋯」菜单与钉住按钮回调；只读内嵌网格可传 [`TabActions::default()`]
 /// （不画 ⋯ 按钮、不画钉住图标）。
 pub fn render(
     tabs: &[ResultSetTab],
@@ -211,9 +208,7 @@ pub fn render(
                 .debug_selector(|| format!("editor-result-tab-prefix-{index}"))
                 .child(
                     // 类型图标（视觉识别用；与徽标文案分工：图标给一眼定位，文字给准确归类）
-                    Icon::default()
-                        .path(RESULT_SET_ICON)
-                        .with_size(Size::Small),
+                    Icon::default().path(RESULT_SET_ICON).with_size(Size::Small),
                 );
             // 【C3 状态在左 + 占位恒定】失败点固定 12px 槽：干净也占位、失败只换内容，
             // 结果由"成功"翻成"失败"时标签宽度不抖（对齐 Zed 的固定 start slot 做法）。
@@ -252,16 +247,8 @@ pub fn render(
             if !entry_tab.sql.is_empty() {
                 tab_el = tab_el.tooltip(SharedString::from(entry_tab.sql.clone()));
             }
-            // 【T8 2026-11-24】标签右键菜单：标签上只剩关闭 ×，其余动作都在这里。
-            // 扁平结构（不套子菜单）：分析在上面（只有当前激活那份可分析），
-            // 中间是「并排对比 · <其它结果标签>」逐项，下面是重命名 / 钉住 / 关闭。
+            // 标签右键菜单：分析 / 进入分析引擎，下面是重命名 / 钉住 / 关闭。
             let menu_actions = actions.clone();
-            let others: Vec<(usize, String)> = tabs
-                .iter()
-                .enumerate()
-                .filter(|(other, _)| *other != index)
-                .map(|(other, tab)| (other, tab.label.clone()))
-                .collect();
             let is_active = index == active;
             let pinned_here = entry_tab.pinned;
             // 【上游优先】`Tab` 自己就带 `on_context_menu` 构建器（vendor 私有 patch，
@@ -269,39 +256,23 @@ pub fn render(
             // 不需要 `&mut Context<PopupMenu>`（子菜单那条路跨 crate 不可达，见 §21）。
             // 用这条路的另一个好处：`Tab` 仍是 `Tab`，能直接进 `TabBar::children`
             // （`children` 只吃 `Into<Tab>`，`.context_menu()` 会把它变成别的元素类型）。
-            
+
             tab_el.on_context_menu(move |mut menu, _window, _cx| {
-                if is_active
-                    && let Some(on_analyze) = menu_actions.on_analyze.clone() {
-                        menu = menu.item(
-                            PopupMenuItem::new("分析这份结果集…").on_click(move |_, w, a| {
-                                on_analyze(index, w, a);
-                            }),
-                        );
-                    }
+                if is_active && let Some(on_analyze) = menu_actions.on_analyze.clone() {
+                    menu = menu.item(PopupMenuItem::new("分析这份结果集…").on_click(
+                        move |_, w, a| {
+                            on_analyze(index, w, a);
+                        },
+                    ));
+                }
                 // 「进入分析引擎…」紧挨着分析：同一条结果、两种去处（原地跑 SQL / 落成表源）
-                if is_active
-                    && let Some(on_enter_engine) = menu_actions.on_enter_engine.clone() {
-                        menu = menu.item(
-                            PopupMenuItem::new("进入分析引擎…").on_click(move |_, w, a| {
-                                on_enter_engine(index, w, a);
-                            }),
-                        );
-                    }
-                if let Some(on_compare) = menu_actions.on_compare.clone()
-                    && !others.is_empty() {
-                        menu = menu.separator();
-                        for (other_index, label) in others.iter().cloned() {
-                            let on_compare = on_compare.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(format!("并排对比 · {label}")).on_click(
-                                    move |_, _, a| {
-                                        on_compare(other_index, a);
-                                    },
-                                ),
-                            );
-                        }
-                    }
+                if is_active && let Some(on_enter_engine) = menu_actions.on_enter_engine.clone() {
+                    menu = menu.item(PopupMenuItem::new("进入分析引擎…").on_click(
+                        move |_, w, a| {
+                            on_enter_engine(index, w, a);
+                        },
+                    ));
+                }
                 menu = menu.separator();
                 if let Some(on_rename) = menu_actions.on_rename.clone() {
                     menu = menu.item(PopupMenuItem::new("重命名…").on_click(move |_, w, a| {
@@ -309,17 +280,21 @@ pub fn render(
                     }));
                 }
                 if let Some(on_toggle_pin) = menu_actions.on_toggle_pin.clone() {
-                    let label = if pinned_here { "取消钉住" } else { "钉住" };
+                    let label = if pinned_here {
+                        "取消钉住"
+                    } else {
+                        "钉住"
+                    };
                     menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, a| {
                         on_toggle_pin(index, a);
                     }));
                 }
                 if let Some(on_close) = menu_actions.on_close.clone() {
-                    menu = menu.separator().item(
-                        PopupMenuItem::new("关闭").on_click(move |_, _, a| {
+                    menu = menu.separator().item(PopupMenuItem::new("关闭").on_click(
+                        move |_, _, a| {
                             on_close(index, a);
-                        }),
-                    );
+                        },
+                    ));
                 }
                 menu
             })
@@ -353,11 +328,11 @@ pub fn render(
 #[cfg(test)]
 mod tests {
     // 安全模式：**不通配导入**
-    use super::{render, tabs, ResultSetTab, TabActions};
+    use super::{ResultSetTab, TabActions, render, tabs};
     use crate::store::ResultEntry;
     use gpui_kit::{
-        div, AssetSource as _, Context, IntoElement, ParentElement as _, Render, ScrollHandle,
-        Styled as _, Window,
+        AssetSource as _, Context, IntoElement, ParentElement as _, Render, ScrollHandle,
+        Styled as _, Window, div,
     };
     use workbench_shell::model::{DocumentId, ExecChannel};
 
@@ -388,16 +363,14 @@ mod tests {
 
     impl Render for TabsHarness {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .w_full()
-                .child(render(
-                    &self.tabs,
-                    0,
-                    |_, _, _| {},
-                    self.actions.clone(),
-                    cx,
-                    &self.scroll,
-                ))
+            div().w_full().child(render(
+                &self.tabs,
+                0,
+                |_, _, _| {},
+                self.actions.clone(),
+                cx,
+                &self.scroll,
+            ))
         }
     }
 
@@ -517,10 +490,7 @@ mod tests {
     /// 多行 SQL 也原样保留（不能在投影这一层折叠成一行——提示里要看到原文）。
     #[test]
     fn tabs_keep_the_source_sql_for_the_tooltip() {
-        let sets = [
-            ok("select 1 from t"),
-            ok("select 2\nfrom t\nwhere x > 1"),
-        ];
+        let sets = [ok("select 1 from t"), ok("select 2\nfrom t\nwhere x > 1")];
         let rendered = tabs(&refs(&sets), ExecChannel::Source, &[]);
         assert_eq!(rendered[0].sql, "select 1 from t");
         assert_eq!(
@@ -540,9 +510,8 @@ mod tests {
     fn tab_strip_matches_the_editor_dock_tab_height(cx: &mut gpui_kit::TestAppContext) {
         cx.update(gpui_kit::init);
         let sets = [ok("select 1"), ok("select 2")];
-        let (_, vcx) = cx.add_window_view(|_, _| {
-            TabsHarness::new(tabs(&refs(&sets), ExecChannel::Source, &[]))
-        });
+        let (_, vcx) = cx
+            .add_window_view(|_, _| TabsHarness::new(tabs(&refs(&sets), ExecChannel::Source, &[])));
         // 首帧只排位置，第二帧才是稳定几何
         vcx.update(|window, cx| {
             window.draw(cx).clear(cx);
@@ -582,7 +551,7 @@ mod tests {
 
     /// 【DBeaver 对齐】每个 tab 都带关闭按钮（对应 `resultsTab.setShowClose(true)`）
     ///
-    /// 没传 `on_close` 时不画（对比栏就是这种：那栏的结果不能关）；传了就有，
+    /// 没传 `on_close` 时不画（只读内嵌网格的结果不能关）；传了就有，
     /// 且按钮是真实占位的（24×24 的小按钮），不是零宽空壳。
     #[gpui_kit::test]
     fn tabs_carry_a_close_button_only_when_the_host_wires_it(cx: &mut gpui_kit::TestAppContext) {
@@ -590,9 +559,8 @@ mod tests {
         let sets = [ok("select 1"), ok("select 2")];
 
         // ① 没有 on_close：不画关闭按钮
-        let (_, vcx) = cx.add_window_view(|_, _| {
-            TabsHarness::new(tabs(&refs(&sets), ExecChannel::Source, &[]))
-        });
+        let (_, vcx) = cx
+            .add_window_view(|_, _| TabsHarness::new(tabs(&refs(&sets), ExecChannel::Source, &[])));
         vcx.update(|window, cx| {
             window.draw(cx).clear(cx);
         });
@@ -636,10 +604,7 @@ mod tests {
         });
 
         // `debug_bounds` 只吃 `&'static str`，所以按字面量逐个量（本用例两个 tab）
-        for selector in [
-            "editor-result-tab-close-0",
-            "editor-result-tab-close-1",
-        ] {
+        for selector in ["editor-result-tab-close-0", "editor-result-tab-close-1"] {
             let bounds = vcx
                 .debug_bounds(selector)
                 .unwrap_or_else(|| panic!("每个 tab 都应有关闭按钮：{selector} 没登记"));

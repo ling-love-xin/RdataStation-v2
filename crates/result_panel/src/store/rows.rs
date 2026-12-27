@@ -2,7 +2,7 @@
 //!
 //! 为什么不是 `Vec<Vec<String>>`：
 //!
-//! - 一份结果在"权威 → 对比栏 → 分组页 → 洞察"之间要用同一批数据，值语义容器只能靠克隆，
+//! - 一份结果在"权威存储 → 主网格 → 分组页 → 洞察"之间要用同一批数据，值语义容器只能靠克隆，
 //!   每次同步都是整集复制（见 `docs/architecture/editor/result-set-ownership-design.md`）；
 //! - 追加是**一页一页**来的（每段 500 行），分页让追加只推入一页指针（页内一个字节不动）；
 //! - 快照 = `Rows::clone()`：外层 `Arc<Vec<Arc<[Row]>>>` 一次引用计数 +1，**O(1)**，
@@ -13,8 +13,8 @@
 //! 用 [`Rows::matrix_text`] / [`Rows::row_text`] 显式取。
 
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use cell::CellValue;
 
@@ -214,12 +214,14 @@ impl Rows {
     ///
     /// 渲染每帧逐格取文本，走的都是这条——文本格零分配，数值格只分配这一格的短串。
     pub fn grid_text_cow(&self, row: usize, column: usize) -> Option<Cow<'_, str>> {
-        self.row(row).and_then(|cells| cell::row_cell_grid_text_cow(cells, column))
+        self.row(row)
+            .and_then(|cells| cell::row_cell_grid_text_cow(cells, column))
     }
 
     /// 一格的复制 / 导出口径文本（借用版）
     pub fn text_cow(&self, row: usize, column: usize) -> Option<Cow<'_, str>> {
-        self.row(row).and_then(|cells| cell::row_cell_text_cow(cells, column))
+        self.row(row)
+            .and_then(|cells| cell::row_cell_text_cow(cells, column))
     }
 
     /// 一行按复制 / 导出口径物化（**边界**：导出 / 剪贴板 / 洞察端口）
@@ -230,7 +232,9 @@ impl Rows {
 
     /// 整份矩阵按复制 / 导出口径物化（**边界**）
     pub fn matrix_text(&self) -> Vec<Vec<String>> {
-        self.iter().map(|row| row.iter().map(CellValue::as_text).collect()).collect()
+        self.iter()
+            .map(|row| row.iter().map(CellValue::as_text).collect())
+            .collect()
     }
 
     /// 逐格 NULL 真值（从 typed 载体读；**字面字符串 `"NULL"` 不算 NULL**）。
@@ -274,9 +278,9 @@ impl Rows {
             return;
         }
         let added = rows.len();
-        self.estimate = rows
-            .iter()
-            .fold(self.estimate, |sum, row| sum.saturating_add(row_estimate_bytes(row)));
+        self.estimate = rows.iter().fold(self.estimate, |sum, row| {
+            sum.saturating_add(row_estimate_bytes(row))
+        });
         let pages = Arc::make_mut(&mut self.pages);
         let starts = Arc::make_mut(&mut self.starts);
         starts.push(self.len);
@@ -353,7 +357,11 @@ impl Rows {
             return None;
         }
         // 最后一个 `starts[i] <= index` 的页
-        Some(self.starts.partition_point(|start| *start <= index).saturating_sub(1))
+        Some(
+            self.starts
+                .partition_point(|start| *start <= index)
+                .saturating_sub(1),
+        )
     }
 }
 
@@ -451,11 +459,7 @@ mod tests {
 
         assert!(edited.set_cell(PAGE_ROWS, 0, text("x")));
         assert_eq!(edited.grid_text_at(PAGE_ROWS, 0).as_deref(), Some("x"));
-        assert_eq!(
-            edited.page_ptr(0),
-            snapshot.page_ptr(0),
-            "没动的页仍共享"
-        );
+        assert_eq!(edited.page_ptr(0), snapshot.page_ptr(0), "没动的页仍共享");
         assert_ne!(edited.page_ptr(1), snapshot.page_ptr(1), "被改的页换成新页");
         assert_eq!(
             snapshot.grid_text_at(PAGE_ROWS, 0).as_deref(),
@@ -494,13 +498,29 @@ mod tests {
         ]]);
 
         assert_eq!(buffer.grid_text_at(0, 0).as_deref(), Some("NULL"));
-        assert_eq!(buffer.text_at(0, 0).as_deref(), Some(""), "导出口径 NULL = 空字段");
+        assert_eq!(
+            buffer.text_at(0, 0).as_deref(),
+            Some(""),
+            "导出口径 NULL = 空字段"
+        );
         assert_eq!(buffer.text_at(0, 1).as_deref(), Some("42"));
         assert_eq!(buffer.text_at(0, 2).as_deref(), Some("1.0"));
-        assert_eq!(buffer.text_at(0, 3).as_deref(), Some("NULL"), "字面 NULL 原样");
+        assert_eq!(
+            buffer.text_at(0, 3).as_deref(),
+            Some("NULL"),
+            "字面 NULL 原样"
+        );
 
         let matrix = buffer.matrix_text();
-        assert_eq!(matrix, vec![vec!["".to_string(), "42".to_string(), "1.0".to_string(), "NULL".to_string()]]);
+        assert_eq!(
+            matrix,
+            vec![vec![
+                "".to_string(),
+                "42".to_string(),
+                "1.0".to_string(),
+                "NULL".to_string()
+            ]]
+        );
     }
 
     /// 拥有值读口：只取一格、一段；边界截断，且不改动任何页
@@ -587,8 +607,9 @@ mod tests {
         let inline = Rows::from_matrix(vec![vec![CellValue::Bytes(BlobRef::new(vec![7u8; 10]))]]);
         assert_eq!(inline.estimated_bytes(), CELL_ESTIMATE_BYTES + 10);
 
-        let len_only =
-            Rows::from_matrix(vec![vec![CellValue::Bytes(BlobRef::from_len(5 * 1024 * 1024))]]);
+        let len_only = Rows::from_matrix(vec![vec![CellValue::Bytes(BlobRef::from_len(
+            5 * 1024 * 1024,
+        ))]]);
         assert_eq!(
             len_only.estimated_bytes(),
             CELL_ESTIMATE_BYTES,
