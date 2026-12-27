@@ -46,7 +46,7 @@ use crate::editor_result_exec::{
 };
 use crate::editor_result_page::ResultPagePanel;
 use crate::editor_result_store::EditorResultStore;
-use crate::editor_workspace::{SlotId, WorkspaceDock};
+use crate::editor_workspace::{SlotId, WorkspaceDock, WorkspaceSlots};
 
 /// 结果区高度出厂值（单位 rem，沿用旧宿主 `result_height` 口径：rem × `font_size`）。
 ///
@@ -291,9 +291,7 @@ pub struct EditorResultHost {
     /// 结果存储（按 `DocumentId` 分槽；本实体只读投影，写入方是执行通道，见 3-3）。
     pub(crate) store: Rc<RefCell<EditorResultStore>>,
     /// 各结果页活状态，按槽位身份索引（刀 3b-2a 仅一个固定槽，2b 起多页增删）。
-    pub(crate) pages: HashMap<SlotId, ResultPageState>,
-    /// 当前活动结果页槽位（`pages` 中必存在）；`panel()/queue()/grids()` 均转发到它。
-    pub(crate) active_slot: SlotId,
+    pages: HashMap<SlotId, ResultPageState>,
     /// 结果区高度（rem）：拖到哪记到哪，重开沿用（内存档 + 全局设置回写）。
     pub(crate) height: Rc<Cell<f32>>,
     /// 垂直分栏的状态实体（自行持有而非交给 `use_keyed_state`）：只有拿到 handle
@@ -305,6 +303,9 @@ pub struct EditorResultHost {
     pub(crate) _split_sub: Subscription,
     /// 内层结果工作区 Dock（刀3）：承载结果页与（刀4）累积输出页，纯内存、不接布局持久化。
     pub(crate) workspace: WorkspaceDock,
+    /// 工作区槽位纯模型（顺序 / 活动 / 钉住 / 重跑决策），是活动槽的唯一权威；
+    /// 与 `workspace` 的 Dock 映射、`pages` 的活状态按同一个 `SlotId` 对应。
+    slots: WorkspaceSlots,
     /// 执行类请求的出口（3-4b-2b）：分派表原样交回的请求从这里出宿主，交给网关翻译 + 提交。
     ///
     /// 为什么让宿主持一个闭包而不直接持网关：宿主在栈里比网关「低」，结果区不该知道
@@ -384,7 +385,13 @@ impl EditorResultHost {
         // 刀3a（方案 A）：结果区下半改由内层 DockArea 承载，先挂单个结果页（包装同一 panel）。
         // 关闭 ResultPanel 内嵌旧 sets 标签条，避免与 Dock 页签双层并存；旧条代码刀3c 再删。
         // 单页阶段结果页 closable=false：Dock 摘除后的槽位 / 存储 / 下半显隐清理在刀3b/刀5 接通。
-        let result_slot = SlotId::from_raw(1);
+        //
+        // 刀3b-2b-1：首个结果槽身份由纯模型 `WorkspaceSlots` 分配（不再硬编码 from_raw(1)），
+        // 与 Dock 映射、`pages` 表共用同一个 `SlotId`；此时仍只有一页，多页增删在后续小步接通。
+        let mut slots = WorkspaceSlots::default();
+        let result_slot = slots
+            .open_result("结果")
+            .expect("空工作区的首个结果槽必然可开（远低于 20 个软上限）");
         let result_page = cx.new(|_cx| ResultPagePanel::new(panel.clone(), "结果", false));
         panel.update(cx, |panel, _cx| panel.set_embedded_tabs_visible(false));
         let mut workspace = WorkspaceDock::new(window, cx);
@@ -673,11 +680,11 @@ impl EditorResultHost {
             editor,
             store,
             pages,
-            active_slot: result_slot,
             height,
             split_state,
             _split_sub,
             workspace,
+            slots,
             exec_sink: None,
             edit_inputs: EditInputs::default(),
             key_probe: None,
@@ -915,11 +922,23 @@ impl EditorResultHost {
     pub fn resync(&mut self, cx: &mut Context<Self>) {
         let document = self.document(cx);
         // 先把「当前槽位」写进提交钩子能读到的指针：钩子在 delegate 内部被调，拿不到 `App`。
-        let active = {
+        // 同时取活动结果的稳定身份回填到活动页（2b-1 单页投影：页与 store active 对齐；
+        // 2b-2 多页后改为按 SetId 找页 / 建页的对账，不再无条件覆盖页绑定）。
+        let (active, active_set_id) = {
             let store = self.store.borrow();
-            store.store().active_index(&document).unwrap_or(0)
+            let result_store = store.store();
+            (
+                result_store.active_index(&document).unwrap_or(0),
+                result_store.active_set_id(&document),
+            )
         };
-        *self.active_page_mut().edit_target.borrow_mut() = Some((document.clone(), active));
+        {
+            let page = self.active_page_mut();
+            *page.edit_target.borrow_mut() = Some((document.clone(), active));
+            if let Some(set_id) = active_set_id {
+                page.set_id = Some(set_id);
+            }
+        }
         // 行定位探测（M6a-3-6-3）：放在投影之前——探到了先回填存储，这一次投影就能
         // 看到「可编辑」；探不到（缓存未命中 / 表无主键 / 抽不出表）就是没有键，投影照旧只读。
         self.probe_row_key(&document, active);
@@ -997,15 +1016,21 @@ impl EditorResultHost {
         self.panel().read(cx).has_content()
     }
 
-    /// 当前活动结果页的活状态（`active_slot` 必在 `pages` 中）。
+    /// 当前活动结果页的活状态（`slots.active_id` 必在 `pages` 中）。
     fn active_page(&self) -> &ResultPageState {
-        let slot = self.active_slot;
+        let slot = self
+            .slots
+            .active_id()
+            .expect("活动结果槽必须存在（单页阶段由构造保证）");
         self.pages.get(&slot).expect("活动结果页必须存在")
     }
 
     /// 当前活动结果页的可变活状态。
     fn active_page_mut(&mut self) -> &mut ResultPageState {
-        let slot = self.active_slot;
+        let slot = self
+            .slots
+            .active_id()
+            .expect("活动结果槽必须存在（单页阶段由构造保证）");
         self.pages.get_mut(&slot).expect("活动结果页必须存在")
     }
 
