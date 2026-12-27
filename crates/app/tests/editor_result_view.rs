@@ -456,6 +456,9 @@ fn panel_requests_land_and_execution_ones_are_handed_back(cx: &mut TestAppContex
                 enabled: true,
                 interval_secs: 30,
             });
+            host.queue().push(ResultRequest::CopyColumnNames {
+                names: vec!["id".to_string()],
+            });
         });
         let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
 

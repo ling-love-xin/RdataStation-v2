@@ -973,82 +973,17 @@ impl EditorResultHost {
         (&self.main_grid, &self.group_grid)
     }
 
-    /// 把队列里的面板请求取出来分派，返回**未落地**的请求。
+    /// 取出队列中的请求并交给统一分派表，返回未落地的执行类请求。
     ///
-    /// SQL 结果区需要落地的动作分三类：
-    /// 1. 纯面板态（自动刷新配置 / 复制列名选项）——本切片当场做完，闭环；
-    /// 2. 要编辑器动作（切页签 / 导出 / 取段 / 提交 / 洞察）——3-4b-2 接 `EditorView`
-    ///    命令出口与洞察端口；
-    /// 3. 要执行通道（刷新 / 下发源库重查）——3-5 接执行接线。
-    ///
-    /// 本切片只完成第 1 类；其余**不丢弃**，原样返回给调用方。丢弃会让「点了没反应」
-    /// 变成「点了悄悄没反应」，更难查——留痕比静默好。
+    /// 面板态、编辑器动作和执行通道都只在 `dispatch_requests` / `dispatch_one` 中维护一份
+    /// 映射，避免在队列入口和分派表重复处理同一请求。
     pub fn drain_actions(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<ResultRequest> {
         let requests = self.queue.drain();
-        let mut handled = 0usize;
-        let mut rest = Vec::with_capacity(requests.len());
-        for request in requests {
-            match request {
-                // 【1】自动刷新菜单：只改面板态（真机里定时重跑也在面板侧）。
-                ResultRequest::SetAutoRefresh {
-                    enabled,
-                    interval_secs,
-                } => {
-                    self.panel
-                        .update(cx, |p, cx| p.set_auto_refresh(enabled, interval_secs, cx));
-                    handled += 1;
-                }
-                // 「自定义...」：配置对话框（窗口级 `Dialog`，要 window 回填输入框 + 交焦点）。
-                ResultRequest::ConfigureAutoRefresh => {
-                    self.panel
-                        .update(cx, |p, cx| p.open_auto_refresh_config(window, cx));
-                    handled += 1;
-                }
-                ResultRequest::SetAutoRefreshStopOnError(on) => {
-                    self.panel
-                        .update(cx, |p, cx| p.set_auto_refresh_stop_on_error(on, cx));
-                    handled += 1;
-                }
-                ResultRequest::ApplyAutoRefreshSettings => {
-                    self.panel
-                        .update(cx, |p, cx| p.apply_auto_refresh_settings(window, cx));
-                    handled += 1;
-                }
-                ResultRequest::CloseAutoRefreshConfig => {
-                    self.panel
-                        .update(cx, |p, cx| p.close_auto_refresh_config(window, cx));
-                    handled += 1;
-                }
-                // 【1】复制列名：清单多选集合 + 「选项」浮层两出口。
-                ResultRequest::CopyColumnNames { names } => {
-                    let _ = self
-                        .panel
-                        .update(cx, |p, cx| p.copy_column_names_from_list(names, window, cx));
-                    handled += 1;
-                }
-                ResultRequest::ApplyCopyNamesOptions => {
-                    self.panel
-                        .update(cx, |p, cx| p.apply_copy_names_options(window, cx));
-                    handled += 1;
-                }
-                ResultRequest::CloseCopyNamesOptions => {
-                    self.panel
-                        .update(cx, |p, cx| p.close_copy_names_options(window, cx));
-                    handled += 1;
-                }
-                // 【2】【3】留给后续切片，见上方注释。
-                other => rest.push(other),
-            }
-        }
-        if handled > 0 {
-            cx.notify();
-        }
-        // 3-4b-2a 起：其余请求交分派表（`editor_result_actions.rs`），执行类原样返回。
-        self.dispatch_requests(rest, window, cx)
+        self.dispatch_requests(requests, window, cx)
     }
 
     /// 把一条面板请求投进队列（与面板自己 `queue.request` 等价）。
