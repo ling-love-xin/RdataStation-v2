@@ -1,7 +1,8 @@
 # 插件 v1 安全模型设计稿
 
 > 状态：**设计稿（2026-12-27，backlog #19）· 部分实现**——H1（解压预算）、H2（拒链接条目）、
-> H3（复制阶段拒绝符号链接）已落地（2026-12-27），其余 H4 / H5 / H6 仍是纸面规则。
+> H3（复制阶段拒绝符号链接）、H6（路径只走 `layout` + 全字段回归用例）已落地（2026-12-27），
+> 其余 H4 / H5 仍是纸面规则。
 > 关联：`plugin-architecture.md`（四轨与后端）、`plugin-layout.md` §3/§7（目录与清单白名单）、
 > `plugin-dev-plan.md` §4.6.1（四轨权限语义）、`permission.rs` 模块注释。
 >
@@ -77,7 +78,7 @@ tar 走 `unpack` 同样没有。一个几百 KB 的压缩包就能在写入阶�
 | **H3** ✅ | **复制阶段双保险**：`copy_dir` 用 `symlink_metadata()` 判类型，遇到链接直接报错中止（不只依赖 H2；热插拔"直接拷进 plugins 目录"的路径没有压缩包这一层） | 已落地：`installer::copy_dir` 用 `DirEntry::file_type().is_symlink()` 先拒 | C1 |
 | **H4** | **完整性分档**：有 `checksums.json` 则**必须**通过（现状）；缺失时安装**可以**继续，但插件标记 `trust_level = untrusted`，UI 在每个入口显式提示，且 untrusted 插件默认不随项目打开而自动启动 | `checksums.rs`（新增 `integrity` 判定）、`Plugin` 表新增列（迁移） | C4、C5 |
 | **H5** | **信任动作显式化**：安装对话框必须同时显示「字节是否校验通过」「来源（本地文件路径 / 未来的签名者）」与一句明确说明「sidecar 插件运行时拥有与宿主相同的权限，下列权限项仅作提示」 | `plugin_manager_ui` 安装页 | 目视（`ui-todo.md` 加一条） |
-| **H6** | **路径读取只走 `layout`**：任何新清单字段只要会读文件，先过 `layout` 的同一套白名单，禁止在别处 `join` 后直接打开 | `layout.rs` + 评审清单 | C6（回归） |
+| **H6** ✅ | **路径读取只走 `layout`**：任何新清单字段只要会读文件，先过 `layout` 的同一套白名单，禁止在别处 `join` 后直接打开 | 已落地形态：`manifest::validate_asset_paths` 把「指文件」的五个字段（`plugin.icon` / `capabilities.wasm.entry` / `capabilities.frontend.entry` / `contributes.drivers[].connection_schema` / `backend.executable`）统一过 `layout::validate_relative_path`；回归用例 `every_manifest_path_field_rejects_escaping_the_plugin_dir` 逐字段填 `../` 断言被拒且报错带字段名。**新增路径字段时把该字段加进这张用例表** | C6（回归） |
 
 **H1 的数值是默认值，不是信仰**：可在设置里放宽，但放宽必须逐次确认（不做"永久允许任意大小"的开关）。
 
@@ -101,7 +102,7 @@ tar 走 `unpack` 同样没有。一个几百 KB 的压缩包就能在写入阶�
 | C3 ✅ | zip 声明 10 GB（高压缩比嵌套） | 在写入 256 MiB 前中止，temp 目录被清理。测试用小预算覆盖同一路径：`zip_with_too_many_entries_is_rejected`、`zip_entry_over_budget_is_rejected`、`tar_over_budget_is_rejected` |
 | C4 | 缺 `checksums.json` 的包 | 装成功、`trust_level = untrusted`、UI 有提示 |
 | C5 | `checksums.json` 漏列入口文件 / 哈希对不上 | 拒装（现状已拒，用作回归） |
-| C6 | 清单 `entry = "../x.wasm"` | 拒装（现状已拒，用作回归） |
+| C6 ✅ | 清单 `entry = "../x.wasm"` | 拒装（现状已拒，用作回归）。测试：`crates/plugin/src/manifest.rs::every_manifest_path_field_rejects_escaping_the_plugin_dir`（同时覆盖 `plugin.icon` / `frontend.entry` / `drivers[].connection_schema`）+ `backend_executable_may_not_escape_the_plugin_dir` |
 
 ## 7. 明确不做（以及为什么）
 

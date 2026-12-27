@@ -1700,6 +1700,111 @@ executable = "../evil.exe"
         assert!(manifest.validate().is_err(), "逃出插件目录的执行文件应被拒");
     }
 
+    /// H6 / C6 回归：清单里**每一个**「指文件」的字段都要过同一道白名单。
+    ///
+    /// `backend.executable` 由上一条覆盖；这条钉住另外四个 —— `plugin.icon` /
+    /// `capabilities.wasm.entry` / `capabilities.frontend.entry` /
+    /// `contributes.drivers[].connection_schema`。它们都会被宿主拼进插件目录，写 `../`
+    /// 就能读到目录外（`plugin-security-model-v1.md` H6：路径读取只走 `layout`）。
+    /// **新增路径字段时请加进这张表**：漏一个等于在别处 `join` 之后直接开文件。
+    #[test]
+    fn every_manifest_path_field_rejects_escaping_the_plugin_dir() {
+        let cases: [(&str, &str); 4] = [
+            (
+                "plugin.icon",
+                r#"
+[plugin]
+id = "com.example.paths"
+name = "Paths"
+version = "1.0.0"
+publisher = "x"
+icon = "../evil.png"
+
+[plugin.engines]
+rdatastation = ">=0.1"
+
+[backend]
+kind = "wasm"
+
+[capabilities.wasm]
+entry = "plugin.wasm"
+"#,
+            ),
+            (
+                "capabilities.wasm.entry",
+                r#"
+[plugin]
+id = "com.example.paths"
+name = "Paths"
+version = "1.0.0"
+publisher = "x"
+
+[plugin.engines]
+rdatastation = ">=0.1"
+
+[backend]
+kind = "wasm"
+
+[capabilities.wasm]
+entry = "../evil.wasm"
+"#,
+            ),
+            (
+                "capabilities.frontend.entry",
+                r#"
+[plugin]
+id = "com.example.paths"
+name = "Paths"
+version = "1.0.0"
+publisher = "x"
+
+[plugin.engines]
+rdatastation = ">=0.1"
+
+[capabilities.frontend]
+entry = "../evil.js"
+"#,
+            ),
+            (
+                "contributes.drivers[].connection_schema",
+                r#"
+[plugin]
+id = "com.example.paths"
+name = "Paths"
+version = "1.0.0"
+publisher = "x"
+
+[plugin.engines]
+rdatastation = ">=0.1"
+
+[backend]
+kind = "wasm"
+
+[capabilities.wasm]
+entry = "plugin.wasm"
+
+[[contributes.drivers]]
+id = "pathsdb"
+display_name = "Paths DB"
+connection_schema = "../evil.json"
+"#,
+            ),
+        ];
+
+        for (field, body) in cases {
+            let manifest: PluginManifest = toml::from_str(body)
+                .unwrap_or_else(|e| panic!("{field} 的用例 TOML 应当能解析：{e}"));
+            let Err(err) = manifest.validate() else {
+                panic!("{field} 写 `../` 应当被拒");
+            };
+            let text = err.to_string();
+            assert!(
+                text.contains(field),
+                "{field} 的报错要指明字段，实际：{text}"
+            );
+        }
+    }
+
     #[test]
     fn wasm_backend_requires_capabilities_wasm_until_p3() {
         let missing_entry: PluginManifest = toml::from_str(
