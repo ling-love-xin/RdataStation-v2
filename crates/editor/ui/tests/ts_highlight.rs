@@ -99,7 +99,16 @@ fn rust_and_markdown_sources_are_highlighted() {
     let md_text = "# 标题\n\n正文 `code` 强调\n";
     let rope: Rope = md_text.into();
     let mut md = TreeSitterHighlighter::new("markdown");
-    assert!(md.sync_text(&rope), "markdown 也应在预算内解析完");
+    let started = std::time::Instant::now();
+    let first = md.sync_text(&rope);
+    let first_elapsed = started.elapsed();
+    eprintln!("markdown 首帧解析耗时 = {first_elapsed:?}（首帧预算 8 ms，之后每帧 2 ms）");
+    assert!(
+        first,
+        "markdown 首帧（block 树 + inline 注入层）应在首帧预算内解析完，实测 {first_elapsed:?}"
+    );
+    // 首帧宽预算只花一次：拿到树之后的同步回到 2 ms 档（复用树、只重算变更范围），不该退化
+    assert!(md.sync_text(&rope), "已有树之后的同步应仍在预算内完成");
     let runs = md.styles(&(0..md_text.len()), &Probe::default());
     assert_covers(&runs, 0..md_text.len());
     assert!(

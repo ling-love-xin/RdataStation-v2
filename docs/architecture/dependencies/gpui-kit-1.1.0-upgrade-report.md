@@ -204,6 +204,15 @@ worktree 里跑编译的两个环境坑（脚本/CI 复用时会再撞）：
   探测（多 vendor 取字典序靠后者，空则 `SystemExit` 指向本节），并给 `theme_audit.py` 加 `--stats`
   （输出全口径对比度分布，`design-spec.md §8.1` 的数字引它）。
   **结论**：这条教训的适用面不止 Rust 守卫——凡是从仓库根拼 `vendor/<包名>/...` 的地方都要探测。
+- **markdown 行内样式在 1.1.0 下整段丢失（已修，2026-12-27）**：1.1.0 把 markdown 拆成 block 树 +
+  `markdown_inline` **注入层双树**，而 `SyntaxHighlighter::update` 的返回值是「注入层是否在**剩余**
+  预算内完成」（`剩余 = timeout − 主树耗时`）。我们的适配器（`crates/editor/ui/src/body/ts_highlight.rs`）
+  给的是 2 ms 总预算 → 剩余趋零 → 注入层必然超时，行内强调 / 行内代码永远不出样式；更糟的是超时
+  路径会把**空树**写回 `self.tree`，下一帧也不重试。`crates/editor/ui/tests/ts_highlight.rs::
+  rust_and_markdown_sources_are_highlighted` 写于 2026-12-03（0.13.0 时代），从 1.1.0 起一直红。
+  已改为「**还没有树时** 8 ms、拿到树之后回到 2 ms」，实测 markdown 首帧 **2.7–2.9 ms**；
+  台账见 `core-packages-2026-12-01-upgrade-assessment.md` 的 R2 行。**教训**：读上游签名要把
+  返回值的语义一起读，`update` 的 `bool` 不是「主树成功」。
 
 ## 10. 升级引爆的构建缺陷：`CVT1100` 资源重复（已修）
 

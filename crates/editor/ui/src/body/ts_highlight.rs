@@ -31,6 +31,24 @@ use super::FoldSpec;
 /// 同步 parse 预算（与上游 `SYNC_PARSE_TIMEOUT` 同档：2 ms）
 pub const SYNC_PARSE_TIMEOUT: Duration = Duration::from_millis(2);
 
+/// 首帧预算（还没有树时）：带注入语法的语言要给宽一次。
+///
+/// `SyntaxHighlighter::update` 的返回值是「注入层是否在**剩余**预算内完成」，而
+/// `剩余 = timeout - 主树耗时`。markdown 是 block 树 + `markdown_inline` 注入层的双树
+/// 语言，2 ms 总预算下剩余趋零 → 注入层必超时 → 只有 block 层样式、行内强调/代码永远
+/// 不亮（且 `update` 返回 false，超时路径还把空树写回 `self.tree`，下一帧也不会重试）。
+///
+/// 上游对这条路的口径是「首帧同步 parse、超 256 KB 才转后台」，后台回填要
+/// `injection_parse_data` / `apply_background_tree`（都是 `pub(crate)`，外部不可用）。
+/// 我们的等价做法：**只在还没有树时**给一次宽预算，拿到树之后回到 2 ms ——
+/// 打开文件的首帧有一次一次性成本，之后的编辑不阻塞输入。
+///
+/// 8 ms 的取法：`crates/editor/ui/tests/ts_highlight.rs` 实测 markdown 首帧
+/// （block + inline 两层）约 **2.9 ms**，8 ms 留一次帧内余量（16.7 ms 预算的一半以内）；
+/// 超大 markdown 超时则按老路保旧树、下一帧继续（`parsed_once` 仍为 false，仍给 8 ms），
+/// 单帧仍不越界。
+pub const FIRST_PARSE_TIMEOUT: Duration = Duration::from_millis(8);
+
 /// tree-sitter 着色器（一个文档一个，随正文实体存活）
 pub struct TreeSitterHighlighter {
     inner: SyntaxHighlighter,
@@ -39,6 +57,8 @@ pub struct TreeSitterHighlighter {
     fold: FoldSpec,
     /// 最近一次 parse 是否在预算内完成（false = 树是旧的，样式沿用上次）
     fresh: bool,
+    /// 是否已经成功 parse 过一次（决定这一次用首帧预算还是 2 ms 预算）
+    parsed_once: bool,
 }
 
 impl TreeSitterHighlighter {
@@ -52,6 +72,7 @@ impl TreeSitterHighlighter {
             lang: lang.into(),
             fold: fold.into(),
             fresh: false,
+            parsed_once: false,
         }
     }
 
@@ -59,7 +80,13 @@ impl TreeSitterHighlighter {
     ///
     /// 返回是否在预算内 parse 完（false = 树是旧的，样式沿用上次结果）
     pub fn sync_text(&mut self, text: &Rope) -> bool {
-        self.fresh = self.inner.update(None, text, Some(SYNC_PARSE_TIMEOUT));
+        let budget = if self.parsed_once {
+            SYNC_PARSE_TIMEOUT
+        } else {
+            FIRST_PARSE_TIMEOUT
+        };
+        self.fresh = self.inner.update(None, text, Some(budget));
+        self.parsed_once |= self.fresh;
         self.fresh
     }
 

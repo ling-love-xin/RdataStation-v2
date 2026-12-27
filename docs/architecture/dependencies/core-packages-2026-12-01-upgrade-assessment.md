@@ -493,9 +493,9 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 | 能力 | 档 | 做法 |
 |---|---|---|
 | `tree-sitter` / `tree-sitter-python` / `tree-sitter-sql` feature | **R1 ✅ 已落地（刀 1）** | 根 `Cargo.toml` 的 `gpui-kit` features 加三项，**不碰** `tree-sitter-languages` 全家桶（30+ grammar 全编）。`wasm_stub` 不再编。断言：`crates/editor/ui/tests/ts_highlight.rs::python_source_is_highlighted`（真拿到 keyword/function 词汇名，不是 inert 空跑） |
-| 非 SQL 着色适配器（`crates/editor/ui/src/body/ts_highlight.rs`） | **R2 ✅ 已落地（刀 1）** | 上游 `TreeSitterInputHighlighter` 与 `input_highlighter_factory()` 均 `pub(crate)`（`highlighter/mod.rs:14`）；自建薄适配器只吃 `SyntaxHighlighter` 的 `new` / `update` / `styles` 三个公开口。**复核触发**：上游公开 factory 即改为直接用 |
+| 非 SQL 着色适配器（`crates/editor/ui/src/body/ts_highlight.rs`） | **R2 ✅ 已落地（刀 1）** | 上游 `TreeSitterInputHighlighter` 与 `input_highlighter_factory()` 均 `pub(crate)`（`highlighter/mod.rs:14`）；自建薄适配器只吃 `SyntaxHighlighter` 的 `new` / `update` / `styles` 三个公开口。**复核触发**：上游公开 factory 即改为直接用。**1.1.0 追加（2026-12-27）**：`update` 的返回值语义是「注入层是否在**剩余**预算内完成」，`剩余 = timeout − 主树耗时`；1.1.0 起 markdown 走 block + `markdown_inline` 注入双树，2 ms 总预算下剩余趋零 → 注入层必然超时，行内强调 / 行内代码永远不亮（该路径返回 `false`，还把空树写回 `self.tree`，下一帧不会重试）；上游的后台回填链 `injection_parse_data` / `apply_background_tree` 仍是 `pub(crate)`，外部够不到。适配器改为「**还没有树时**给 8 ms、拿到树之后回到 2 ms」（实测 markdown 首帧 2.7–2.9 ms），断言仍是 `ts_highlight.rs::rust_and_markdown_sources_are_highlighted` |
 | 样式"完整覆盖"收口（`fill_runs`） | **R2 ✅ 已落地（刀 1）** | 上游 `unique_styles` 裁重叠但不保证两头贴边，内核契约要求完整覆盖；ui 侧统一补 `HighlightStyle::default()`。断言：`fill_runs_pads_gaps_and_keeps_styles` / `fill_runs_drops_overlap` |
-| 后台异步 parse（150 ms debounce） | **R2（未释放）** | 依赖 `parse_input_bytes` / `apply_background_tree` / `compute_injection_layers`（全 `pub(crate)`）；现状退成 2 ms 限时同步 parse，超时保留旧树（着色停在上次成功结果）。**复核触发**：上游公开增量 / 后台口 |
+| 后台异步 parse（150 ms debounce） | **R2（未释放）** | 依赖 `parse_input_bytes` / `apply_background_tree` / `compute_injection_layers`（全 `pub(crate)`）；现状退成限时同步 parse（**首帧 8 ms / 拿到树之后 2 ms**，见上一行 1.1.0 追加），超时保留旧树（着色停在上次成功结果）。**复核触发**：上游公开增量 / 后台口 |
 | tree-sitter 折叠（`extract_fold_ranges`） | **R2（未释放）** | `extract_fold_ranges` / `_in_range` 是 `pub(crate)`；折叠仍走 model 层 `fold::ranges`（纯文本启发）。**复核触发**：上游公开即释放 |
 | SQL 交给 tree-sitter | **R3** | 用户拍板"SQL 是核心模块"：SQL 走自研词法器，`tree-sitter-sql` 只做 >1 MB 兜底（词法对超阈值文本返回空 = 整篇不上色）。**复核触发**：词法在方言书写差异上被 `tree-sitter-sequel` 反超 |
 
