@@ -1,0 +1,208 @@
+# 文档作用域结果工作区 · 实施清单（2026-12-27）
+
+> 依据：`result-set-discussion-minutes-2026-12-27.md` 第 13 节（D17–D21，定稿提交 `fc22b234`）+ 2026-12-27 讨论拍板。
+> 本文件是**施工清单与核查记录**，不是新的产品方案；产品口径以纪要第 13 节和本文件第 1 节为准。
+> 最近更新：2026-12-27 19:15（刀 2 已提交 `27b2fa2b`）。Git 现场以第 7 节为准，提交前需重新 `git status` / `git log` 核验（存在并行 worktree）。
+> **行号警告**：第 2 节的源码行号基于 `a5a13e68`（result_panel 列浏览器重构）之前的旧提交，该提交已大改 `result_panel`；刀 3 动刀前必须重读磁盘现状，不得按旧行号定位。
+
+---
+
+## 1. 已拍板口径（不再重复讨论）
+
+1. **一个编辑器 Tab = 一个 `DocumentId` = 一个会话/工作区聚合根**。文档记录关联模式（通用 / SQL / 分析）、连接会话绑定（数据库会话 / LSP；连接本体全局，Tab 只持会话绑定，关 Tab 不断全局连接）、文件元数据。
+2. 纵向结构固定为：**工具栏 — 编辑区 — 编辑器状态栏 — 文档结果区**。`EditorView`（含前三段）保留不动；重做的是下半「文档结果区」。
+3. 文档结果区内部用**真 gpui-kit 内层 `DockArea`** 承载多个结果页 + 一个累积输出页；第一版只保证中央区多页签的切换 / 关闭 / 可选重排，不承诺左右下 Dock 放置与跨 DockArea 拖放。
+4. **物理分离、完整重写、不留旧设计与兼容双轨**：旧的结果集内嵌 TabBar（`result_panel/src/sets.rs` 那层）由内层 Dock 页签取代；两套 Host（SQL 的 `EditorResultHost` 与非 SQL 的 `EditorOutputHost`）合一。**表格内核（网格 / 筛选 / 右栏 / 状态栏 / 导出 / 编辑 / 分析 / 数据槽 / 列偏好）保留，不重写。**
+5. **实体策略 A**：每个打开的结果页保留一个活对象（`Entity<ResultPanel>` 及该页表格状态），手动关闭才释放；不做自动 LRU 淘汰，内存靠既有行预算 / spill 与页数量保护。
+6. **重跑语义对齐 DBeaver**：默认替换当前活动结果页；**钉住的结果页重跑自动新开**，并在页签右键 / 结果工具栏提供显式「新结果页」入口（两者都要）。
+7. **失败 / 输出采用方案甲**：单一累积「输出」页，消息 / 错误 / 非表格回执都追加进日志（错误红色、失败自动切换定位），旧成功结果页保留；不设独立错误 Tab。分析文档的 cells 卡片栈作为输出页的一种内容形态。
+8. **执行中关 Tab 选 A**：弹确认（取消并关闭 / 继续等待）；先核实驱动取消能力，不支持时明确提示「关闭 UI 不保证源库查询立即停止」；第一版不做后台保留查询。
+9. **持久化边界**：内层工作区是 Tab 存活期内存态，**不接 `PanelRegistry` 持久化、不 `dump/load` 布局**，关 Tab 即销毁；**保留列偏好**（列宽 / 冻结 / 显隐等既有设置与存档通道），只砍工作区布局存档。
+10. 通用文档统一进同一容器：SQL = 结果页 + 输出页；分析 / 可运行文本 = 输出页（cells 卡片栈 + 日志）；纯文本无可运行项不挂载结果区。
+11. 本期不做：OS detach / 独立窗口、右栏全局 Dock 化、引入 dockspace 作为主依赖、结果集自动全量落库、工作区布局跨重启恢复。
+
+---
+
+## 2. 现状核查（2026-12-27 实测，本地 vendor 1.1.0；行号待刀 3 重读）
+
+### 2.1 宿主与渲染
+
+- `crates/app/src/editor_result_view.rs`
+  - `EditorResultHost`（旧 struct 约 `:260`，`new` 约 `:345`）同时实现外层全局 Dock 的 `BasePanel`（约 `:1199`，`panel_name()` 固定 `"editor"`，注释说明换名会丢持久化分组——**外层面板名保持 `"editor"` 不变**）与组件层 `Panel`（约 `:1223`，标题 / 脏点 / zoom 委托 `EditorView`）。
+  - `render`（约 `:1261`）当前用 `v_resizable("editor-result-split")` 组合：上 `edit_area`（`Entity<EditorView>`，约 `:1287-1294`），下**单个** `self.panel: Entity<ResultPanel>`（约 `:1288`、`:1304-1315`）；`has_content()` 为假时不挂分割（约 `:1295`、`:1324-1326`）。分割高度 `height: Rc<Cell<f32>>`（rem，约 `:274`）与 `split_state`（约 `:278`）为文档内存态，保留。
+  - 宿主还持有：`queue: ResultActionQueue`、`store: Rc<RefCell<EditorResultStore>>`、`main_grid/group_grid`、`exec_sink`、`edit_inputs`、各 IO / 引擎 / 洞察端口、`fetching` 在途集合、分析任务与暂停卡状态（约 `:260-337`）。
+- `crates/app/src/editor_output_view.rs`：`EditorOutputHost`（旧 struct 约 `:159`，`new` 约 `:185`，`resync` 约 `:323`，`BasePanel` 约 `:644`、组件 `Panel` 约 `:665`、`Render` 约 `:700`）承载非 SQL 文档；含 `OutputSnapshot`（约 `:56`）、`CellCard`（约 `:86`）与 `with_cells`（约 `:251`，接 `CellOutputs`）。**合并时迁移其渲染与 cells 接线，不删能力。**
+- `crates/app/src/editor_gateway.rs`
+  - 创建分支（旧约 `:1829-1932`）：`is_sql` 建 `EditorResultHost` 入 `self.panels`（约 `:1860-1903`）并 `outputs.remove`；否则 `panels.remove`，`has_output` 时建 `EditorOutputHost` 入 `self.outputs`（约 `:1921-1928`），再否则移除（约 `:1929-1931`）。**两张 HashMap 二选一，是合一的主要改动点。**
+  - 外层挂载 `mount`（旧约 `:2367`），约 `:2392` 注释提示 `add_panel_view` 不查重（同文档挂两次会生两个节点），约 `:2397` `area.add_panel_view(panel, Center, None, window, cx)`。
+  - 关闭链路：`close_inner`（旧约 `:576`）、`unmount`（旧约 `:627`）、`close`（旧约 `:2552`）。
+
+### 2.2 数据槽与输出
+
+- `crates/app/src/editor_result_store.rs`
+  - `EditorResultStore`（旧约 `:119-127`）：`store: ResultStore`（result_panel 多结果槽）、`outputs: HashMap<DocumentId, Captured>`（**每文档仅最后一条、覆盖写**，约 `:122`）、`last: HashMap<DocumentId, Latest>`、`commit`。
+  - `record`（旧约 `:144-229`）语义：`Grouping/Count/NoSet` 不落槽；非表格非错误回执写 `outputs` 卡（约 `:165-172`）；Append 失败 `Skipped`（约 `:176-178`）；K9b 写回重读失败转 `RefreshStale`（约 `:183-198`）；**主查询失败不占结果槽、落 `outputs` 卡、旧网格保留**（约 `:200-210`）；表格 `store.push`（约 `:220`），成功后清 `outputs`（约 `:225`）。
+  - 访问器：`clear`（约 `:340`）、`output`（约 `:355`）、`latest`（约 `:360`）、`active`（约 `:375`）。
+  - `DocumentId` 来源：`editor_model::ids::DocumentId`（约 `:22`）。
+- 现状断链（必须随方案甲修复，**不得直接删测试**）：`editor_result_view.rs` 的 `resync`（旧约 `:871-905`）只同步 `store.store()` 与 `panel.sync`，未投影 `store.output()/latest()`；红测试 `a_failed_entry_projects_an_error_card_without_grid` 与现行「失败落卡、旧网格保留」语义不一致。按方案甲重写该测试为「失败追加到累积输出页 + 旧结果页保留 + 自动切输出页」。
+
+### 2.3 旧结果标签条（待删的「壳」）
+
+- `crates/result_panel/src/sets.rs`：`editor-result-sets` `TabBar`（旧约 `:304-313`，Medium / `track_scroll` / `menu` / `selected_index` / `on_click` / 可选 `on_reorder`），每个 tab 含类型图标、失败点、钉住图标（约 `:204-238`）、右键菜单（分析 / 进入分析引擎 / 重命名 / 钉住 / 关闭，约 `:260-300`），外层 `editor-result-tabs` 容器（约 `:320-325`）。
+- 调用点：`crates/result_panel/src/panel/render.rs` 构造 tabs（旧约 `:108-166`，`result_sets::render` 约 `:154`），动作经 `self.queue` 发 `ResultRequest::{SelectSet,CloseSet,MoveSet,TogglePin,BeginRename,CommitRename,CancelRename,EnterEngine}`。
+- **删除原则**：标签 UI 与 `TabActions/ResultSetTab` 中仅服务旧条的部分在动作迁移完成后删除；右键菜单的业务动作（分析、引擎、重命名、钉住、关闭、重排）必须迁移到内层 Dock 页签菜单 / 工作区命令，不得随 UI 一起丢失。`store/` 数据槽与 `panel/` 内核保留。
+- 注意：`a5a13e68` 已对 `result_panel` 做列浏览器重构（column_browser / sidebars / tabs / events / lifecycle / data / mod / ports / ui / grid / tests），刀 3 先 `git show a5a13e68 --stat` 再读磁盘现状。
+
+### 2.4 DockArea 嵌套 API（已读本地 vendor 1.1.0，刀 2 已按此落地并测试通过）
+
+- 构造（生产范本 `crates/workbench/src/view/workspace.rs:727` 起）：
+  `let (area, skin) = DockSkin::dock_area("workspace", Some(1), window, cx);`
+  随后 `skin.set_close_button_visible(true, cx)`、`skin.set_toggle_button_visible(false, cx)`；`area.update(cx, |a, window, cx| a.set_center(DockLayout::tabs().panel_view(handle, cx), window, cx))`，激活用 `area.select_panel(id, window, cx)`。
+- 实体与 API（`vendor/gpui-kit-1.1.0/crates/base/src/dock/dock_area.rs`）：
+  - `DockArea::new(id, version, window, cx)`（约 `:131`）内部仅 `PanelRegistry::init(cx)`。
+  - `add_panel::<P: Panel>(Entity<P>, Placement, size, window, cx)`（约 `:498`）/ `add_panel_view(Arc<dyn PanelView>, …)`（约 `:516`）；同 `PanelId` 同区去重并选中、跨区走 `move_panel`（约 `:537-560`），**不会重复注册**；`remove_panel::<P>(Entity<P>, …)`（约 `:590`）；按 `PanelId` 的 `remove_panel_id` 为 crate 私有，故容器移除必须由调用方传具体 `Entity<P>`；`select_panel(PanelId,…)`（约 `:684`）、`panel(PanelId)->Option<&Arc<dyn PanelView>>`（约 `:253`）、`is_empty(DockPlacement,cx)`（测试已用）。
+  - `DockArea` 自身 `impl Render`，`Entity<DockArea>` 可像 `Entity<EditorView>` 一样嵌入 Host 下半区。
+- 纯内存：`PanelRegistry` 只是进程内「按 panel_name 重建面板」的 builder 全局表（`dock/registry.rs`，`init` 仅 `set_global`，不写盘）；**不调用 `register_panel`、不调用 `dump/load` 即无布局持久化**，满足第 1 节第 9 条。
+- 面板契约：`Panel`（`dock/panel.rs:21`，`EventEmitter<PanelEvent> + Render + Focusable + panel_name`，含 `closable/zoomable/set_active/on_added_to/on_removed/dump` 默认实现）；`PanelView` 是对象安全句柄（约 `:98`），`Entity<T: Panel>` 有 blanket impl（约 `:134`）。组件层 `gpui_kit::component::dock` re-export `BasePanel`、`PanelView`、`DockArea/DockPlacement/DockSkin/DockLayout/panel_handle`（`component/src/dock/mod.rs:36-61`）；`panel_handle::<P: component::Panel>(Entity<P>) -> Arc<dyn base::PanelView>`（约 `:393`）。
+- **适配缺口（刀 3/4）**：`ResultPanel` 与输出视图目前未实现 dock `Panel`；需在 app 层写薄适配器（参照 `EditorResultHost` 自身的 `BasePanel/ComponentPanel` impl），转发标题 / 关闭 / 激活 / 移除 / 焦点；不改表格内核去实现 dock trait。
+- 第一版不承诺跨 DockArea 拖拽与 OS 拖出；内层 zoom 先隐藏（皮肤关闭或 `zoom_control` 返回 `None`），避免覆盖编辑器状态栏（纪要 13.2-2），容器内最大化作为后续。
+
+### 2.5 分层与门禁
+
+- `crates/editor/` 现有 4 个子包：`model` / `runtime` / `ui` / `services`。`rds-editor-ui`（`crates/editor/ui/Cargo.toml`）门禁②只允许 `editor_model / toolbar-ui / gpui-kit / syntect / two-face`，**不得依赖 result_panel / runtime / services / 驱动**。
+- 硬约束方向（`crates/result_panel/Cargo.toml`）：**editor → result_panel → engine / gpui-kit / workbench_shell；result_panel 绝不反向依赖 editor**。
+- 门禁 `tools/editor-gates.ps1` 为七条**纯静态扫描**（`pwsh -File tools/editor-gates.ps1`，退出码 0/1）：②之二全仓扫 `Cargo.toml`（除 `rds-app` 外禁依赖 `editor_*`）；②之三全仓扫 `use editor_*::`（仅豁免 `crates/app/*` 与 editor 四包目录）；⑦责任头 / 规模只扫 editor 四包。**W2 落在 `crates/app/src/editor_workspace/`，不新增 Cargo 包，是门禁明确豁免的 app 消费侧，不触发新包依赖登记与⑦规模扫描。**
+- CI（`.github/workflows/ci.yml`）跑 `cargo clippy-all -j 2`（Linux+Windows）、tests job 仅非 UI crate 白名单（不含 `rds-app` / `result-panel` / `editor-*` / `workbench`）与 `ui_guard`；**CI 不跑 `editor-gates.ps1`、不跑 `cargo fmt --check`、告警不设 `-D warnings`**。
+- 本地工具链固定 **rustc/cargo/rustfmt 1.100.0 stable**（`rust-toolchain.toml`，含 rustfmt/clippy），仓库无 `rustfmt.toml`。当前 `cargo fmt -p rds-app -- --check` 报约 **699 个存量文件**差异（旧版 rustfmt 风格与 1.100 默认格式漂移，连已提交的刀 1 文件也在其中）；**不得全量 `cargo fmt -p rds-app`**，只对本特性新增 / 修改文件用 `rustfmt --edition 2024` 限定格式化（刀 2 已对 `editor_workspace/` 5 文件执行，`--check` 通过；`output_log.rs` 无改动）。统一全仓 fmt 留待独立提交，不夹带进本特性。
+
+---
+
+## 3. 目标结构与实际落点（W2，已拍板并落地刀 1/刀 2）
+
+**最终落点为 W2：不新建 cargo 子包，工作区作为 `rds-app` 内模块 `crates/app/src/editor_workspace/`。** 早期 W1「新建 `crates/editor/workspace/`（`rds-editor-workspace`）子包 + `ports.rs` 依赖倒置」方案**未实施、不做双轨**；W2 接线最短且处于门禁豁免的 app 消费侧，可直接装配 gpui-kit `DockArea` 并与宿主 / `ResultPanel` 实体协作。
+
+```
+EditorResultHost（app，外层 Dock 面板 + Tab 会话聚合根，panel_name 仍为 "editor"）
+├─ EditorView（工具栏 / 编辑区 / 编辑器状态栏，不动）
+├─ 上下 Resizable 分割（高度内存态，保留）
+└─ WorkspaceDock（app 模块 editor_workspace/dock.rs，内层真 DockArea）
+    ├─ ResultPage  ×N（刀3：app 适配器包 Entity<ResultPanel>，每页绑一个 SlotId）
+    └─ OutputPage  ×1（刀4：app 适配器，日志 + 分析 cells 卡片栈）
+```
+
+**已落地文件（feat 分支）：**
+
+| 文件 | 职责 | 状态 |
+| --- | --- | --- |
+| `crates/app/src/editor_workspace/slot.rs` | `SlotId`（单调不透明 ID，不用下标做身份）、`SlotKind::{Result,Output}`、`SlotState`、`RunDecision::{Replace,Open}`、`SlotError`、`WorkspaceSlots`（含 `MAX_RESULT_SLOTS=20`）与纯决策函数；含单测 | 刀 1 `7823ef79` |
+| `crates/app/src/editor_workspace/output_log.rs` | `OutputLevel`、`OutputEntry`、`OutputLog`（`VecDeque` 环形，`DEFAULT_OUTPUT_CAPACITY=500`）、`last_error_seq`；含单测 | 刀 1 `7823ef79` |
+| `crates/app/src/editor_workspace/dock.rs` | `WorkspaceDock`（普通结构，非 Entity）：持有 `Entity<DockArea>` 与 `SlotId↔PanelId` 双向映射；`new/area/len/is_empty/contains_slot/panel_id/slot_of_panel/slots/attach_page/select_slot/remove_page/forget_slot` | 刀 2 `27b2fa2b` |
+| `crates/app/src/editor_workspace/mod.rs` | 模块门面、文档与 re-export（`WorkspaceDock`、槽位与日志类型） | 刀 1/刀 2 |
+| `crates/app/tests/editor_workspace_dock.rs` | headless 集成测试 `dock_attaches_selects_and_removes_pages`（最小 `ProbePage` 实现 dock `Panel` + 组件 `Panel`） | 刀 2 `27b2fa2b` |
+| `crates/app/src/lib.rs` | `pub mod editor_workspace;`（app lib 顶部有 `#![allow(dead_code)]`，未接线项不阻塞编译） | 刀 1 |
+
+**刀 3/刀 4 待新增的 app 层适配器（不在 `editor_workspace/` 内堆砌宿主逻辑）：**
+
+- `ResultPagePanel` / `OutputPagePanel`：实现 dock `Panel`（+ 组件层标题），分别持有 `Entity<ResultPanel>` 与输出视图（迁移 `EditorOutputHost` 的 `OutputSnapshot/CellCard` 渲染与 `CellOutputs` 接线）。
+- `EditorResultHost` 保留为唯一外层 Host：持有 `WorkspaceDock`、`EditorResultStore`、执行泵 / 端口 / 订阅；render 下半由单个 `ResultPanel` 换成 `WorkspaceDock`；`EditorOutputHost` 取消独立外层身份，能力并入 `OutputPagePanel`。
+- `editor_gateway.rs`：`panels` 与 `outputs` 合并为 `HashMap<DocumentId, Entity<EditorResultHost>>`；按 `DocPreset`（SQL / Analysis / Text）决定初始页集合；`mount/unmount/close` 走统一生命周期。
+- `EditorResultStore`：`outputs` 覆盖卡改为向 `OutputLog` 追加（或由 workspace 持有日志、store 只发回执事件——刀 4 落地时按订阅拓扑二选一，优先让 store 保持纯数据、workspace / 输出页负责投影）。
+
+---
+
+## 4. 关键语义与接线
+
+### 4.1 槽模型与多活实体（策略 A）
+
+- 数据槽仍集中在 `ResultStore`（按 `DocumentId`，内部 `usize` index）；新 `SlotId` 与 store index 之间由工作区维护映射，避免用下标当 UI 身份。
+- 现状「1 文档 1 个 `ResultPanel` + 内部多 set 标签」改为「1 文档 N 个结果页实体，每页一个 `ResultPanel`，绑定一个 `SlotId`」。
+- 现状 Host 级单例的 `main_grid/group_grid`、`ResultActionQueue`、`_panel_sub` 要按页归属：
+  - 每页自建该页 `TableState`（网格）与面板订阅；`ResultActionQueue` 可每页一个，Host/workspace 统一 drain 后经既有 `exec_sink`（旧 `editor_result_view.rs:290`、gateway 旧 `:1862`）提交；若 `ResultRequest` 未带槽位标识，需扩展载荷携带 `DocumentId + SlotId`（内核小改，非兼容层）。
+  - `resync` 从「同步整个 store + active index」改为「按当前活动页 / 回执槽分发投影」；切页时同步该页槽数据与滚动 / 选中 / 右栏状态（实体保活天然保留）。
+- 页数量保护：不做自动 LRU；设每文档结果页软上限（`MAX_RESULT_SLOTS=20`），超出提示先关闭或钉住整理，避免无界实体与内存。
+
+### 4.2 重跑 / 钉住 / 追加
+
+- 默认 `Replace`：新表格回执替换当前活动结果页对应槽（沿用 `ResultStore::push` 的 Replace 语义与 K9b stale 保护）。
+- 当前活动页 `pinned=true` 时，重跑不覆盖，走 `NewSet` 新开一页并激活；钉住状态存于 `SlotState`（替代旧 `entry_tab.pinned`，`sets.rs` 旧 `:230`）。
+- 显式「新结果页」：页签右键菜单 + 结果工具栏入口，手动新增空结果页 / 绑定下一次执行；动作迁移自旧 `sets.rs:277-298` 与 `ResultRequest`。
+
+### 4.3 输出页（方案甲）
+
+- 单一 `Output` 槽，日志累积：主查询失败、非表格回执（影响行数 / 提示 / 取消）、续取错误等追加为条目；失败条目级别 error 且自动激活 Output 页并定位最新一条；旧成功结果页不关闭（store 现有语义已保证，补齐 UI 投影）。
+- 分析 / 可运行文本文档：Output 页主体为 cells 卡片栈（迁移 `editor_output_view.rs` + `editor_cell_outputs.rs`），日志区可作为页内次级分区；纯文本无 runnable 不挂载工作区。
+- 日志可清空（页签菜单 / 工具栏），环形上限 500 条（`DEFAULT_OUTPUT_CAPACITY`）；不持久化。
+
+### 4.4 关闭 Tab（确认 A）
+
+- 关闭链路 `editor_gateway.rs::close_inner/unmount/close` 接入运行中判定：结合 `EditorResultHost.fetching`（旧 `:323`）与执行泵 / 提交句柄判断是否有在途查询。
+- 有在途：用窗口 `open_dialog` 弹确认（遵循 gpui-kit skill 的 Root / dialog 挂载口径），「取消并关闭」走取消 + 销毁，「继续等待」留在 Tab。
+- 取消能力先核实 `exec-channel` / `driver` 与 `editor_exec_pump.rs`；不支持取消时对话框文案明确「关闭 UI 不保证源库查询立即停止」。
+- 确认关闭后顺序：取消 / detach 执行泵订阅 → `WorkspaceDock` 移除全部页（触发 `on_removed`、释放页实体与订阅；Dock 标签 ✕ 路径由 `forget_slot` 回收映射）→ `EditorResultStore::clear(document)`（旧 `:340`）→ 移除 gateway host 表项与一次性意图 / 回调，保证弱引用回执不写入已销毁文档。
+
+---
+
+## 5. 切片顺序（每刀保持可编译、可测，再进下一刀）
+
+- **刀 0 · 基点与门禁 —— 已完成**：处置工作树 WIP；切 `feat/doc-result-workspace`；核查 `tools/editor-gates.ps1` 七条静态扫描与 CI 口径；确认 W2 落点可规避②之二/之三与⑦扫描。
+- **刀 1 · 纯模型 —— 已完成 `7823ef79`**：`slot.rs` / `output_log.rs` 与纯函数单测（替换 / 钉住 / 追加 / 关闭 / 上限 / 失败入日志决策）。`cargo test -p rds-app --lib editor_workspace` **13 passed**。
+- **刀 2 · 容器 Spike 固化 —— 已完成 `27b2fa2b`**：`WorkspaceDock` + `DockSkin` 装配；headless 集成测试验证挂载 / 幂等 / 双向映射 / 选中 / 摘除 / 空态，`cargo test -p rds-app --test editor_workspace_dock` **1 passed**（rustfmt 限定格式化后复跑仍通过）；纯内存无 registry 写入，`Entity<DockArea>` 可嵌入。
+- **刀 3 · 结果页接通（最大，可再拆 3a/3b/3c）—— 未开始**
+  - 3a：`ResultPagePanel` 适配器包现有 `ResultPanel`；Host 下半换成 `WorkspaceDock`，单页跑通查询 / 筛选 / 导出 / 右栏 / 状态栏。
+  - 3b：多槽多活实体、`SlotId` 映射、替换 / 钉住 / 追加、页签菜单与重排。
+  - 3c：删除旧 `sets.rs` TabBar 与 `panel/render.rs` 旧 tabs 构造，动作全部迁移后再删模块及其测试；`ResultRequest` 按需带槽位。**动作迁移完成后才删，不得随 UI 一起丢业务动作。**
+- **刀 4 · 输出页与 Host 合一 —— 未开始**：`OutputPagePanel` 迁移日志 + cells；`outputs` 改累积日志；失败自动切页；gateway 合并两张 Host 表；按 preset 决定初始页。
+- **刀 5 · 生命周期 —— 未开始**：关 Tab 确认与取消核实；unmount / close 释放顺序；分割高度内存态保留；切 Tab 隔离滚动 / 选中 / 右栏 / 日志。
+- **刀 6 · 测试、清理、真机、文档 —— 未开始**：重写红测试并补宿主级用例；本特性文件 `cargo fmt` / clippy / 相关测试全绿（全仓存量 fmt 漂移单独处理，不夹带）；真机验收（第 6 节）；回写纪要第 13 节状态与架构文档；本地提交并合回 `main`（**不 push**，push 需明确授权）。
+
+---
+
+## 6. 测试与验收
+
+### 6.1 自动化（headless，遵循 gpui-kit skill 窗口测试口径）
+
+- 纯模型：替换 / 钉住新开 / 显式新增 / 关闭 / 槽上限；输出日志追加、环形淘汰、清空、失败级别与自动激活决策。（刀 1 已覆盖 13 例。）
+- 容器：多页 add / select / remove、同 PanelId 不重复挂载、关闭回调、纯内存（不触发 registry 持久化）。（刀 2 已覆盖 1 例主路径；关闭回调与纯内存断言在刀 3 补宿主级用例时加强。）
+- 宿主级（`crates/app/tests/editor_gateway.rs` 现有 DockArea 测试骨架，旧约 `:1251` 起 `a_panel_can_be_mounted_into_a_real_dock`、`:1451` 关闭移除 Tab）：
+  1. 一次执行产生主结果：新增 / 替换槽与活动页正确；
+  2. 钉住后重跑新开、未钉住默认替换；显式新结果页；
+  3. 主查询失败：追加输出页错误条目、旧结果页保留、自动切输出页（**重写** `a_failed_entry_projects_an_error_card_without_grid`，不删除）；
+  4. 输出累积多条且上限淘汰；
+  5. 关闭文档后旧回执 / 弱引用不复活 UI，订阅与实体释放；
+  6. 关 Tab 有在途查询时弹确认（取消 / 继续两分支）；
+  7. 切 Tab 后各文档结果页、滚动、选中、右栏、日志相互隔离；
+  8. 分割布局不覆盖编辑器状态栏（几何断言）；
+  9. 列偏好（列宽 / 冻结 / 显隐）在重开文档后仍按既有通道恢复，工作区布局不恢复。
+
+### 6.2 真机验收（用户执行，助手不占用虚拟桌面）
+
+`cargo run -p rds-app`（环境变量见 `.cargo/config.toml`；启动前停旧 `rds-app` 进程，勿并发 cargo）。用 `.rds` 测试项目（PG / MySQL / SQLite，PG 密码 `postgresql`）逐项验：
+
+- SQL：查询出结果、重跑替换、钉住后重跑新开、多结果页切换 / 关闭 / 右键菜单 / 拖拽重排；
+- 失败 SQL：输出页红色错误、旧网格仍在、自动定位；影响行数 / 提示进输出页；
+- 分析 / 通用文档：cells 卡片栈与日志；纯文本无结果区；
+- 切 Tab 隔离；关 Tab 确认（含执行中）；列偏好保留；重启后工作区不恢复；
+- 10 万行结果集滚动帧耗与多结果页内存观察（既有性能基线：滚动 3 秒帧耗、冷启动首帧）。
+
+---
+
+## 7. Git 现场与协作注意（2026-12-27 19:15 实测，写操作前重新核验）
+
+- 主 worktree：`D:\RdataStation\RDS\RdataStation-v2`，当前分支 `feat/doc-result-workspace`，HEAD `27b2fa2b`（刀 2）。
+- feat 提交链（新→旧）：
+  `27b2fa2b` 刀 2 容器 → `9aec57f1` docs(backlog) 存量记录更正 → `7823ef79` 刀 1 纯模型 → `a5a13e68` refactor(result-panel) 列浏览器重构（并行会话）→ `fc22b234` 纪要第 13 节定稿（merge-base）。
+- **linked worktree**：`D:\RdataStation\RDS\rds-main-rel` 检出 `main`，HEAD `68820942`，`main` 本地领先 `origin/main` 87 个提交（未 push）。`68820942` 与 feat 上的 `9aec57f1` 是**同一处 `docs/backlog.md` 改动在两个分支的等价提交（hash 不同，作者 / 时间 / 内容一致）**，merge-base 为 `fc22b234`。
+- 合回 `main`（刀 6）注意：
+  1. `main` 正被另一 worktree 检出，主 worktree 不能直接 `git checkout main`（Git 会拒绝）；需在 `rds-main-rel` worktree 操作，或先协调移除该 worktree；
+  2. feat 与 main 各有一个等价 backlog 提交（`9aec57f1` / `68820942`），合并 / rebase 时由 Git 识别 patch 等价，若出现重复提交或冲突，先只读核查再处理，不强行 reset；
+  3. 本特性**尚未 push**；`push` 与合 main 均需用户明确授权（用户偏好：本仓库默认直接在 main 提交，本次重构是明确授权的 feat 分支例外，完成后本地合回 main）。
+- 并行会话可能仍在同一仓库 / worktree 操作；任何 `git add/commit/branch -f/reset` 前重新 `git status -sb`、`git branch -vv`、确认无 `.git/index.lock`，只 `git add` 本刀明确路径，不夹带他人 WIP。
+
+---
+
+## 8. 已确认的默认值（原待确认项均已拍板）
+
+1. **落点 W2**：不新建 `rds-editor-workspace` 子包，容器与纯规则在 `crates/app/src/editor_workspace/`，app 层做实体适配器与执行接线；W1 子包方案废弃不双轨。
+2. **分支与时机**：纪要第 13 节已在 `fc22b234` 入库；`feat/doc-result-workspace` 已切出并推进刀 1/刀 2；并行的 `a5a13e68`（result_panel 重构）与 backlog docs 提交已在分支 / main 上，按第 7 节协调，不代提交他人 WIP。
+3. **输出日志上限**：环形 500 条、可清空、不持久化（`DEFAULT_OUTPUT_CAPACITY`，后续再做设置项）。
+4. **结果页软上限**：每文档 20 页（`MAX_RESULT_SLOTS`），超出提示整理，不做自动淘汰。
