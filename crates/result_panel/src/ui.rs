@@ -430,7 +430,7 @@ pub const RESULT_SIDEBAR_RIGHT_MAX_WIDTH: f32 = 40.0;
 /// 本仓横竖两个方向各用 px 尺寸，默认高取结果区约三分之一。
 pub const RESULT_SIDEBAR_RIGHT_HEIGHT: f32 = 15.0;
 
-/// 【R5 布局方向切换】竖排时右栏高度下限（8rem = 128px）：再矮页内工具条与明细区
+/// 【R5 布局方向切换】竖排时右栏高度下限（8rem = 128px）：再矮页内工具条与表格
 /// 就放不下，与宽度下限（12rem）同一个收口思路。
 pub const RESULT_SIDEBAR_RIGHT_MIN_HEIGHT: f32 = 8.0;
 
@@ -452,10 +452,6 @@ pub const RESULT_SQL_DIALOG_WIDTH: f32 = 42.5;
 /// 加一行提示与页脚（预览串 + 取消 / 确定），比跳列宽、比筛选设置窄。
 pub const RESULT_COPY_NAMES_WIDTH: f32 = 26.25;
 
-/// 右栏「计算 / 列浏览器明细」键值行的**标签列宽**（4.5rem = 72px）：
-/// 「最小值 / 来源表 / 默认值」这类最长约四个字，72px 放下不挤值列
+/// 右栏计算页键值行的标签列宽（4.5rem = 72px）：
+/// 「最小值 / 空值数」这类标签可在固定宽度内对齐，不挤压值列。
 pub const RESULT_SIDEBAR_KV_LABEL_WIDTH: f32 = 4.5;
-
-/// 列浏览器页签底部元数据明细区高（7.75rem = 标题行 1.5 + 五行键值；超出内部滚动，
-/// 不给清单挤占无限滚动空间）
-pub const RESULT_BROWSER_DETAIL_HEIGHT: f32 = 7.75;

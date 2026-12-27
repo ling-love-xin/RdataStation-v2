@@ -25,7 +25,6 @@ use std::sync::Arc;
 
 use gpui_kit::base::TreeState;
 use gpui_kit::component::input::{InputState, TextareaState};
-use gpui_kit::component::list::ListState;
 use gpui_kit::component::table::TableState;
 use gpui_kit::*;
 
@@ -385,25 +384,16 @@ pub struct ResultPanel {
     /// 清单单击写入；网格选中格经 `selection_pos` 反推同步；新结果集 / 切标签 /
     /// 切换结果集时重置为 `None`（渲染兜底第一可见列）。清单选中 ≠ 网格焦点。
     pub(crate) selected_col: Option<usize>,
-    /// 【P2-3】列浏览器多选集合（数据列序，升序）= delegate 集合的镜像：
-    /// 选集权威在 [`crate::column_browser::ColumnBrowserDelegate`]（`List` 只给
-    /// `confirm(secondary)`），面板存一份用于标题行「已选 N 列」与批量按钮。
+    /// 【P2-3】列浏览器多选集合（数据列序，升序）；面板镜像用于标题与批量动作。
     pub(crate) multi_selected: Vec<usize>,
-    /// 【列浏览器】清单 List 实体（kit `list::{ListState, ListDelegate}` 承载；
-    /// 选中高亮由 List 内部 `selected_index` 管理）。
-    ///
-    /// 【搜索框外置】DBeaver 的过滤框不在表里，而是页顶 `filterPanel` 的一格
-    /// （`MetaDataPanel.java:81-89`：`GridLayout(2 列)` = Label「筛选：」+ `Text`），
-    /// 所以本仓 `List` 不再开内置搜索（`searchable(false)`），改用面板自持的
-    /// [`Self::browser_filter_input`] 驱动 `ListState::set_query`。原口径「搜索框在内置里」
-    /// 是 §25 取证时的形态，D2 对齐后作废。
-    pub(crate) browser_list: Entity<ListState<ColumnBrowserDelegate>>,
-    /// 【列浏览器·筛选框】页顶 `filterPanel` 的输入框（常驻实体：`InputState::new` 需要
-    /// `&mut Window`，构造期建好）。`InputEvent::Change` → `browser_list.set_query`，
-    /// `Esc` → 清空（对齐 `MetaDataPanel.java:87-98` 的 KeyListener）。
+    /// 列浏览器单表状态；行是结果集数据列，元数据列可拖动和调宽。
+    pub(crate) browser_table: Entity<TableState<ColumnBrowserDelegate>>,
+    /// 列浏览器筛选输入框。
     pub(crate) browser_filter_input: Entity<InputState>,
-    /// 上述筛选框的订阅（只持有；`Change` → `set_query`）
+    /// 筛选输入订阅。
     pub(crate) _browser_filter_sub: Option<Subscription>,
+    /// 表格选择、双击等事件订阅。
+    pub(crate) _browser_table_sub: Option<Subscription>,
     /// 【呈现】显示方式（DBeaver 左栏「显示方式」）：网格 / 文本。面板级持续——
     /// 切结果集不重置（用户选择的是「怎么看结果」，不是某份结果的属性）。
     pub(crate) presentation: Presentation,

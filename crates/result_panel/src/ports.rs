@@ -1013,8 +1013,8 @@ impl Presentation {
 /// 本仓页与 DBeaver 面板的对应：
 /// - [`RightTab::Value`] ↔ `value-view`（`ValueViewerPanel`）
 /// - [`RightTab::Stats`] ↔ `column-aggregate`（`AggregateColumnsPanel`）
-/// - [`RightTab::Browser`] ↔ `results-metadata`（`MetaDataPanel`；本仓在此页上加了列可见/冻结
-///   的行内操作与底部明细，属本仓增强）
+/// - [`RightTab::Browser`] ↔ `results-metadata`（`MetaDataPanel`；本仓用单表格承载列名、
+///   类型、注释和可见性，并在行内提供冻结/隐藏操作，属本仓增强）
 /// - [`RightTab::Group`] ↔ `results-grouping`（`GroupingPanel`）
 /// - [`RightTab::Reference`] ↔ `results-references`（`ReferencesPanel`）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1025,8 +1025,8 @@ pub enum RightTab {
     /// 计算：基于当前已加载数据展示 count / null / min / max / avg / sum 等统计
     /// （DBeaver `column-aggregate`）
     Stats,
-    /// 列浏览器：搜索框 + 列清单 + 底部元数据明细（DBeaver `results-metadata` / `MetaDataPanel`；
-    /// 本仓把「可见 / 冻结」的行内操作与底部明细加在这一页上）
+    /// 列浏览器：搜索框 + 单表格列清单（DBeaver `results-metadata` / `MetaDataPanel`；
+    /// 本仓把类型、注释、可见性和冻结/隐藏行内操作放在同一张表中）
     Browser,
     /// 分组：宿主按当前分组键下发 `GROUP BY` 查询，页内网格承载返回结果
     /// （DBeaver `results-grouping`）

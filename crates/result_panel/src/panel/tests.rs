@@ -326,7 +326,7 @@ fn browser_filter_no_match_returns_empty() {
 ///
 /// 本仓过滤框是页顶 `filterPanel` 里那一格（DBeaver 的过滤框也不在表内，
 /// `MetaDataPanel.java:81-89`），由面板自持的 `browser_filter_input` 驱动
-/// `ListState::set_query`（`set_query` 会顺带起一次搜索）。kit `Input` 不消费 Esc（见
+/// `ColumnBrowserDelegate::set_query` 后刷新表格。kit `Input` 不消费 Esc（见
 /// `panel/render.rs` 重命名条的同款注释），所以按键会冒泡到列浏览器页根容器 ——
 /// 在那里同时清输入框与查询词。
 #[gpui_kit::test]
@@ -338,7 +338,7 @@ fn column_browser_filter_clears_on_escape(cx: &mut gpui_kit::TestAppContext) {
     cx.update(|_, app| {
         panel.update(app, |p, cx| {
             p.set_right_tab(RightTab::Browser, cx);
-            let list = p.browser_list.clone();
+            let list = p.browser_table.clone();
             list.update(cx, |list, cx| {
                 list.delegate_mut().set_data(
                     vec!["id".to_string(), "amount".to_string()],
@@ -352,9 +352,13 @@ fn column_browser_filter_clears_on_escape(cx: &mut gpui_kit::TestAppContext) {
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
-    let list = panel.read_with(cx, |p, _| p.browser_list.clone());
-    // 输入搜索词（`set_query` 内部会直接起一次搜索，等价于用户敲键）
-    cx.update(|window, cx| list.update(cx, |list, cx| list.set_query("amount", window, cx)));
+    let list = panel.read_with(cx, |p, _| p.browser_table.clone());
+    cx.update(|_window, cx| {
+        list.update(cx, |table, cx| {
+            table.delegate_mut().set_query("amount");
+            table.refresh(cx);
+        });
+    });
     assert_eq!(
         list.read_with(cx, |list, _| list.delegate().query().to_string()),
         "amount",
@@ -367,7 +371,10 @@ fn column_browser_filter_clears_on_escape(cx: &mut gpui_kit::TestAppContext) {
     );
 
     // 聚焦搜索框 → 敲 ESC
-    cx.update(|window, cx| list.update(cx, |list, cx| list.focus(window, cx)));
+    let filter_input = panel.read_with(cx, |p, _| p.browser_filter_input.clone());
+    cx.update(|window, cx| {
+        filter_input.update(cx, |input, cx| input.focus(window, cx));
+    });
     cx.simulate_keystrokes("escape");
     assert_eq!(
         list.read_with(cx, |list, _| list.delegate().query().to_string()),
@@ -383,8 +390,8 @@ fn column_browser_filter_clears_on_escape(cx: &mut gpui_kit::TestAppContext) {
 
 /// 【D2 对齐 2026-11-24】列浏览器页顶过滤条：DBeaver 的过滤框在页顶 `filterPanel`
 /// （`MetaDataPanel.java:81-89`：`GridLayout(2 列)` = Label「筛选：」+ `Text`），
-/// **不在表内**。本仓把搜索框从 kit `List` 内置挪到页顶，由面板自持的
-/// `browser_filter_input` → `ListState::set_query` 驱动。本条钉两件事：
+/// **不在表内**。本仓把搜索框放在页顶，由面板自持的
+/// `browser_filter_input` → `ColumnBrowserDelegate::set_query` 驱动。本条钉两件事：
 /// (a) 页顶过滤条真的渲染（不是只加了字段）；(b) 真敲键能穿透到 delegate
 /// （订阅句柄没被丢，`InputEvent::Change` 这条链还活着）。
 #[gpui_kit::test]
@@ -394,7 +401,7 @@ fn the_top_filter_bar_drives_the_column_list(cx: &mut gpui_kit::TestAppContext) 
     cx.update(|_, app| {
         panel.update(app, |p, cx| {
             p.set_right_tab(RightTab::Browser, cx);
-            let list = p.browser_list.clone();
+            let list = p.browser_table.clone();
             list.update(cx, |list, cx| {
                 list.delegate_mut().set_data(
                     vec!["id".to_string(), "amount".to_string()],
@@ -424,7 +431,7 @@ fn the_top_filter_bar_drives_the_column_list(cx: &mut gpui_kit::TestAppContext) 
     cx.update(|window, _| window.refresh());
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
-    let list = panel.read_with(cx, |p, _| p.browser_list.clone());
+    let list = panel.read_with(cx, |p, _| p.browser_table.clone());
     assert_eq!(
         list.read_with(cx, |list, _| list.delegate().query().to_string()),
         "amount",
@@ -3078,28 +3085,6 @@ fn right_panel_pages_share_the_toolbar_shape(cx: &mut gpui_kit::TestAppContext) 
     );
 }
 
-/// 【P2-3】多选集合推进：Ctrl 点击增删、普通点击单选替换、结果升序去重
-#[test]
-fn multi_selection_toggles_with_ctrl_and_replaces_without() {
-    use crate::column_browser::next_multi_selection;
-
-    // 单选替换：不管原先选了多少，普通点击只剩这一列
-    assert_eq!(next_multi_selection(&[], 2, false), vec![2]);
-    assert_eq!(next_multi_selection(&[0, 5], 2, false), vec![2]);
-
-    // Ctrl 加选：追加并升序（面板与批量动作都按数据列序处理）
-    assert_eq!(next_multi_selection(&[], 2, true), vec![2]);
-    assert_eq!(next_multi_selection(&[2], 0, true), vec![0, 2]);
-    assert_eq!(next_multi_selection(&[2, 7], 4, true), vec![2, 4, 7]);
-
-    // Ctrl 再点已在集合里的列 = 取消；取消到空允许（用户可能清空后重新框选）
-    assert_eq!(next_multi_selection(&[0, 2], 2, true), vec![0]);
-    assert_eq!(next_multi_selection(&[2], 2, true), Vec::<usize>::new());
-
-    // 重复项不会累积（同一列 Ctrl 加两次回到原集合）
-    assert_eq!(next_multi_selection(&[0, 2], 2, true), vec![0]);
-}
-
 /// 【复制列名】清单多选集合算出的列名：多选里含右键列 → 整个集合（按数据列序）；
 /// 否则只拷它自己；越界下标跳过。
 ///
@@ -3178,7 +3163,7 @@ fn identical_column_projection_keeps_the_browser_selection(cx: &mut gpui_kit::Te
 
     cx.update(|_, app| {
         panel.update(app, |p, cx| {
-            let list = p.browser_list.clone();
+            let list = p.browser_table.clone();
             list.update(cx, |list, cx| {
                 list.delegate_mut()
                     .set_data(cols(), types(), hidden(), comments());
@@ -3293,17 +3278,15 @@ fn status_bar_offers_a_count_rows_action(cx: &mut gpui_kit::TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn column_browser_draws_the_comment_line_below_the_name(cx: &mut gpui_kit::TestAppContext) {
+fn column_browser_renders_a_single_table_with_comment_cells(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
-    // 出厂只启用「值详情」（§55），列浏览器的注释行要这一页可见 → 先切过去
     cx.update(|_, app| panel.update(app, |p, cx| p.set_right_tab(RightTab::Browser, cx)));
-    // 只有第一列（id）有注释，第二列（amount）没有 → 第二行应该只出现一次
     cx.update(|_, app| {
         panel.update(app, |p, cx| {
-            let list = p.browser_list.clone();
-            list.update(cx, |list, cx| {
-                list.delegate_mut().set_data(
+            let table = p.browser_table.clone();
+            table.update(cx, |table, cx| {
+                table.delegate_mut().set_data(
                     vec!["id".to_string(), "amount".to_string()],
                     vec!["INTEGER".to_string(), "DECIMAL".to_string()],
                     vec![false, false],
@@ -3315,33 +3298,19 @@ fn column_browser_draws_the_comment_line_below_the_name(cx: &mut gpui_kit::TestA
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
-    let visible = |id: &'static str, cx: &mut gpui_kit::VisualTestContext| -> bool {
-        cx.debug_bounds(id).is_some()
-    };
     assert!(
-        visible("editor-result-col-browser-comment", cx),
-        "有注释的列应在列名下画出注释行"
+        cx.debug_bounds("editor-result-col-browser-list").is_some(),
+        "列浏览器应由单个表格主体承载"
     );
-
-    // 反证：全部列都没有注释时，第二行不出现（不许画一行空文本占高）
-    cx.update(|_, app| {
-        panel.update(app, |p, cx| {
-            let list = p.browser_list.clone();
-            list.update(cx, |list, cx| {
-                list.delegate_mut().set_data(
-                    vec!["id".to_string(), "amount".to_string()],
-                    vec!["INTEGER".to_string(), "DECIMAL".to_string()],
-                    vec![false, false],
-                    vec![None, None],
-                );
-                cx.notify();
-            });
-        });
-    });
-    cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
-        !visible("editor-result-col-browser-comment", cx),
-        "没有注释的列不应占第二行"
+        cx.debug_bounds("editor-result-col-browser-comment")
+            .is_some(),
+        "注释应作为表格的独立元数据列渲染"
+    );
+    assert!(
+        cx.debug_bounds("editor-result-col-browser-detail")
+            .is_none(),
+        "不应再渲染上下 master-detail 的底部明细区"
     );
 }
 

@@ -218,8 +218,8 @@ actions!(
         ToggleReferencePanel,
         /// 【第 83 批】`CTRL+ALT+F4`：显示 / 隐藏「列浏览器」页——上游这一页叫
         /// `results-metadata`（`plugin.xml:1105-1107`），本仓列浏览器即 metadata 面板
-        /// （`ports.rs:846` 的注释：「列浏览器：搜索框 + 列清单 + 底部元数据明细……
-        /// 对齐 DBeaver metadata 面板」；`events.rs:3002` 也把 `results-metadata` 记为
+        /// （`RightTab::Browser` 的注释：「列浏览器：搜索框 + 单表格列清单……
+        /// 对齐 DBeaver metadata 面板」；`events.rs` 也把 `results-metadata` 记为
         /// 「ResultSet metadata description」）
         ToggleBrowserPanel,
         /// 【第 83 批】`CTRL+ALT+F5`：显示 / 隐藏「分组」页（`panelId=results-grouping`，

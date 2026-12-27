@@ -1975,33 +1975,6 @@ pub(crate) fn arrange_group_order(rows: &crate::store::Rows, sort: GroupSort) ->
 // 【2026-11-18】顺序与映射已收成单一来源 `events::right_tabs`（页签条 / 视图菜单 /
 // 竖条共用），本文件不再各写一份 match。
 
-/// 【右栏】键值行（计算页 / 列浏览器明细共用）：左标签右值，值超长截断防挤
-pub(crate) fn kv_row(label: &str, value: &str, cx: &App) -> AnyElement {
-    let muted = cx.theme().colors.muted_foreground;
-    div()
-        .h_flex()
-        .items_center()
-        .gap_1()
-        .px_2()
-        .h_5()
-        .text_xs()
-        .child(
-            div()
-                .w(rems(ui::RESULT_SIDEBAR_KV_LABEL_WIDTH))
-                .flex_none()
-                .text_color(muted)
-                .child(SharedString::from(label)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_ellipsis()
-                .child(SharedString::from(value)),
-        )
-        .into_any_element()
-}
-
 /// 【右栏】统计值格式化：无数值样本 = —；有值走千分位（对齐 DBeaver Calc 的
 /// `###,###,###,###,###,##0.###`，见 [`fmt_grouped`]）
 pub(crate) fn fmt_stat(value: Option<f64>) -> String {

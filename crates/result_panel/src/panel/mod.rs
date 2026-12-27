@@ -1,4 +1,4 @@
-//! 结果面板实体（`ResultPanel`）——`panel.rs`（3338 行）目录拆分后的门面。
+//! 结果面板实体（`ResultPanel`）——按职责拆分后的 `panel/` 目录门面。
 //!
 //! 拆分（2026-10-29）：一个巨型 `impl ResultPanel` 块按域切成多个 `impl` 块——
 //! Rust 允许同一 struct 多 impl 块，跨文件私有方法以 `pub(crate)` 暴露；
@@ -13,7 +13,7 @@
 //! - `keymap`：键位桥（`crates/app` 绑的 `grid::*` action → 面板入口）
 //! - `sidebars`：文本视图 / 竖条 / 列浏览器 / 右栏 / 右缘 / 展开筛选条渲染
 //! - `dialog`：SQL 预览弹层渲染
-//! - `tabs`：右栏各页签渲染 + 顶层辅助（`kv_row` / `fmt_stat` / `right_tab_from_index`）
+//! - `tabs`：右栏各页签渲染 + 顶层辅助（`fmt_stat` / `right_tab_from_index`）
 //! - `tests`：全量单元测试（窗口测试仿 host.rs 包一层 `Render` 实体）
 
 pub(crate) mod data;

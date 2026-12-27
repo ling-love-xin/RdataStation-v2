@@ -13,11 +13,11 @@ use gpui_kit::base::animation::{EffectTransition, ease_in_out_cubic};
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, Textarea};
-use gpui_kit::component::list::List;
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::table::DataTable;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -30,7 +30,7 @@ use super::events::{
     record_view_tooltip, right_tab_description, right_tab_icon, right_tab_label, right_tabs,
     strip_index, tab_at_strip_index,
 };
-use super::tabs::{fill_panel_view_menu, kv_row};
+use super::tabs::fill_panel_view_menu;
 use crate::ports::{Presentation, ResultRequest, RightTab};
 use crate::ui;
 
@@ -234,111 +234,13 @@ impl ResultPanel {
     /// - 下方：预留面板切换图标位置（图表/统计等，backlog）
     ///
     /// 宽度与左缘竖条一致；背景 sidebar；按钮 ghost 小尺寸。
-    /// 【右栏·列浏览器页签】（对齐 DBeaver metadata 面板）：顶部搜索框（kit List 内置）+
-    /// 中部列清单（kit List）+ 底部元数据明细，整体作为右栏「列浏览器」页签内容。
-    ///
-    /// - 搜索：列名 / 类型名 / 注释忽略大小写包含匹配（List 内置搜索框 → `perform_search`）；
-    ///   隐藏列保留在清单（置灰斜体）。
-    /// - 清单：单击选中列（List `confirm` → 网格列高亮联动），双击定位到该列首行；
-    ///   行尾眼睛 = 切换隐藏（单击眼睛不改变选中列）；冻结 / 排序 / 统计 / 复制 / 显示全部
-    ///   走右键菜单（清单行上不摆图钉 / 排序箭头 / 拖拽手柄，见拍板口径）。
-    /// - 明细：只读 `selected_col`（越界 / 被隐藏时兜底第一可见列）。
+    /// 列浏览器页签：外置筛选条 + 单表格。表格行顺序跟随主结果列序，隐藏列置灰保留；
+    /// 列名、类型、注释和可见性由原生表格列承载，元数据列自身可拖动和调宽。
     pub(crate) fn render_browser_tab(&self, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let muted = theme.colors.muted_foreground;
-        let grid = self.grid.read(cx);
-        let delegate = grid.delegate();
-        let columns = delegate.columns().to_vec();
-        let types = delegate.column_types().to_vec();
-        let annotations = delegate.column_annotations().to_vec();
-        let type_names: Vec<String> = types
-            .iter()
-            .map(|t| t.as_ref().map(|t| t.name.clone()).unwrap_or_default())
-            .collect();
-
-        // 明细兜底：当前选中列越界 / 被隐藏时退回第一可见列；一份结果无可见列 = None
-        let detail_col = self
-            .selected_col
-            .filter(|c| *c < columns.len() && !delegate.is_hidden_column(*c))
-            .or_else(|| (0..columns.len()).find(|c| !delegate.is_hidden_column(*c)));
-
-        // 明细素材在 read 期间一次取好（标题 + 键值行）；渲染闭包不持有 delegate 借用
-        let detail: Option<(String, Vec<(String, String)>)> = detail_col.and_then(|data_col| {
-            // 【修复】中间态：columns 非空但 type_names 为空时越界——加边界检查
-            if data_col >= columns.len() || data_col >= type_names.len() {
-                return None;
-            }
-            let name = columns[data_col].clone();
-            let type_name = type_names[data_col].clone();
-            let title = if type_name.is_empty() {
-                name.clone()
-            } else {
-                format!("{name} · {type_name}")
-            };
-            let mut items: Vec<(String, String)> = vec![
-                (
-                    "可见".into(),
-                    if delegate.is_hidden_column(data_col) {
-                        "隐藏".to_string()
-                    } else {
-                        "显示".to_string()
-                    },
-                ),
-                (
-                    "冻结".into(),
-                    if delegate.is_frozen(data_col) {
-                        "是".to_string()
-                    } else {
-                        "否".to_string()
-                    },
-                ),
-            ];
-            if let Some(annotation) = annotations.get(data_col).cloned().flatten() {
-                if let Some(table) = annotation.source_table {
-                    items.push(("来源表".into(), table));
-                }
-                if let Some(source) = annotation.source_column {
-                    items.push(("来源列".into(), source));
-                }
-                if let Some(comment) = annotation.comment {
-                    items.push(("注释".into(), comment));
-                }
-                if let Some(data_type) = annotation.data_type {
-                    items.push(("驱动类型".into(), data_type));
-                }
-                if let Some(nullable) = annotation.nullable {
-                    items.push((
-                        "可空".into(),
-                        if nullable { "是".into() } else { "否".into() },
-                    ));
-                }
-                if let Some(default_value) = annotation.default_value {
-                    items.push(("默认值".into(), default_value));
-                }
-            }
-            Some((title, items))
-        });
-
-        // 清单：kit List（搜索框内置 + 键盘导航 + 滚动条）；行内容 / 眼睛 / 右键菜单 /
-        // 双击定位逻辑全在 [`crate::column_browser::ColumnBrowserDelegate`]（render 期
-        // 只读实体挂元素，List 内部 prepare 时由 delegate 现算过滤结果）
-        let browser = self.browser_list.clone();
-        // 【2026-10-28 微调】表头行：与 List 行（列名 flex_1 / 类型 flex_none / 眼睛操作列）
-        // 同 padding（px_3/py_1/gap_x_1 = kit ListItem 行内边距）对齐，列浏览器呈现
-        // "表格 + 内嵌操作行"形态（行渲染仍在 delegate，眼睛即行内操作）。
-        let table_head = div()
-            .h_flex()
-            .items_center()
-            .gap_x_1()
-            .px_3()
-            .py_1()
-            .border_b(ui::HAIRLINE)
-            .text_xs()
-            .text_color(muted)
-            .child(div().flex_1().min_w_0().child(tr("列名")))
-            .child(div().flex_none().child(tr("类型")))
-            .child(div().flex_none().child(""))
-            .into_any_element();
+        let columns = self.grid.read(cx).delegate().columns().to_vec();
+        let browser = self.browser_table.clone();
         // 【D2 对齐 2026-11-24】页顶过滤条 = DBeaver `MetaDataPanel.java:81-89` 的
         // `filterPanel`：`GridLayout(2 列)`，「筛选：」Label 在左、`Text` 搜索框在右；
         // 匹配口径只有列名/类型/注释的包含匹配（`:178-183`，本仓
@@ -353,7 +255,7 @@ impl ResultPanel {
         // （`gpui-base` 的 `input/base/state.rs` 临时关 `emit_events`），所以清空后必须
         // 显式 `set_query("")`，不能指望订阅替我们跑一次搜索。
         let filter_for_esc = self.browser_filter_input.clone();
-        let browser_for_esc = self.browser_list.clone();
+        let browser_for_esc = self.browser_table.clone();
         let filter_panel: AnyElement = div()
             .h_flex()
             .items_center()
@@ -378,45 +280,12 @@ impl ResultPanel {
             )
             .into_any_element();
 
-        let list_body: AnyElement = div()
+        let table_body: AnyElement = div()
             .flex_1()
             .min_h_0()
             .debug_selector(|| "editor-result-col-browser-list".to_string())
-            .child(
-                List::new(&browser)
-                    .with_size(Size::Small)
-                    .scrollbar_visible(true)
-                    .flex_1()
-                    .min_h_0(),
-            )
+            .child(DataTable::new(&browser).with_size(Size::Small).stripe(true))
             .into_any_element();
-
-        let detail_body: AnyElement = match detail {
-            Some((title, items)) => div()
-                .v_flex()
-                .h_full()
-                .debug_selector(|| "editor-result-col-browser-detail".to_string())
-                .child(
-                    div()
-                        .px_2()
-                        .h(rems(ui::RESULT_STATUS_BAR_HEIGHT))
-                        .h_flex()
-                        .items_center()
-                        .text_xs()
-                        .text_color(muted)
-                        .text_ellipsis()
-                        .child(SharedString::from(title)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scrollbar()
-                        .children(items.into_iter().map(|(k, v)| kv_row(&k, &v, cx))),
-                )
-                .into_any_element(),
-            None => self.sidebar_empty("暂无列", cx),
-        };
 
         // 【多选动作的位置】对齐 DBeaver：`MetaDataPanel.contributeActions:204-215` 的
         // 页内工具条**只贡献一条**「生成 DDL」；多选的操作（拷列名 / 冻结 / 隐藏 …）
@@ -466,21 +335,12 @@ impl ResultPanel {
                 filter_for_esc.update(app, |input, cx| {
                     input.set_value("", &mut *window, cx);
                 });
-                browser_for_esc.update(app, |list, cx| {
-                    list.set_query("", &mut *window, cx);
+                browser_for_esc.update(app, |table, cx| {
+                    table.delegate_mut().set_query("");
+                    table.refresh(cx);
                 });
             })
-            .child(table_head)
-            .child(list_body)
-            .child(
-                div()
-                    .border_t(ui::HAIRLINE)
-                    .h(rems(ui::RESULT_BROWSER_DETAIL_HEIGHT))
-                    .flex_none()
-                    .v_flex()
-                    .min_h_0()
-                    .child(detail_body),
-            )
+            .child(table_body)
             .into_any_element()
     }
 

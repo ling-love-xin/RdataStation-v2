@@ -5,7 +5,6 @@ use std::cell::RefCell;
 use gpui_kit::base::TreeState;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
-use gpui_kit::component::list::ListState;
 use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::*;
 
@@ -242,33 +241,40 @@ impl ResultPanel {
         // 保证面板级键位（`Ctrl+反引号`）仍有 dispatch path（见 `panel::RESULT_PANEL_CONTEXT`）
         let focus_handle = cx.focus_handle();
 
-        // 【列浏览器】清单 List（kit 组件承载：键盘导航 / 滚动条内置；
-        // 搜索框按 DBeaver 的形态外置到页顶 filterPanel，见下）：
-        // delegate 只持投影，数据由 `sync` 灌入；占位网格句柄先借用，`set_grids`
-        // 替换网格后 `sync` 会重灌（构造后到接线前不会渲染，见 grid 占位注释）
-        // 【列浏览器·筛选框外置】DBeaver 的过滤框是页顶 `filterPanel` 里的一格
-        // （`MetaDataPanel.java:81-89`：`GridLayout(2 列)` = Label「筛选：」+ `Text`），
-        // 不在表格内部；所以 List 关掉内置搜索，改由面板自持的
-        // `browser_filter_input` 驱动 `ListState::set_query`（`set_query` 内部会直接
-        // 起一次搜索，不依赖 `searchable`）。
-        let browser_list = cx.new(|cx| {
-            ListState::new(
+        // 列浏览器单表：行跟随主结果列序，元数据列由原生 Table 承载拖动、调宽和多选。
+        let browser_table = cx.new(|cx| {
+            TableState::new(
                 ColumnBrowserDelegate::new(queue.clone(), grid.clone()),
                 window,
                 cx,
             )
-            .searchable(false)
+            .row_header(false)
+            .row_selectable(true)
+            .cell_selectable(false)
+            .col_selectable(false)
+            .col_resizable(true)
+            .col_movable(true)
+            .multiple(true)
+            .select_on_modifier_click(true)
         });
+        let _browser_table_sub = Some(cx.subscribe_in(
+            &browser_table,
+            window,
+            |this, _table, event: &TableEvent, window, cx| {
+                this.handle_browser_table_event(event, window, cx);
+            },
+        ));
         let browser_filter_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("筛选列名 / 类型 / 注释…"));
         let _browser_filter_sub = Some(cx.subscribe_in(
             &browser_filter_input,
             window,
-            |this, input: &Entity<InputState>, event: &InputEvent, window, cx| {
+            |this, input: &Entity<InputState>, event: &InputEvent, _window, cx| {
                 if matches!(event, InputEvent::Change) {
                     let text = input.read(cx).value().to_string();
-                    this.browser_list.update(cx, |list, cx| {
-                        list.set_query(&text, window, cx);
+                    this.browser_table.update(cx, |table, cx| {
+                        table.delegate_mut().set_query(&text);
+                        table.refresh(cx);
                     });
                 }
             },
@@ -397,9 +403,10 @@ impl ResultPanel {
             stats_column_override: None,
             // 【P2-3】多选集合镜像（delegate 经 `ColumnSelectionChanged` 回传）
             multi_selected: Vec::new(),
-            browser_list,
+            browser_table,
             browser_filter_input,
             _browser_filter_sub,
+            _browser_table_sub,
             row_count_input,
             _row_count_sub: Some(row_count_sub),
             segment_input,
@@ -1038,13 +1045,7 @@ impl ResultPanel {
             self.filter_backfill = Some(saved.filter);
         }
 
-        // 【列浏览器】清单数据跟随网格投影重灌（换结果集 / 刷新 / 取段都走到这里；
-        // 搜索词**跨结果保留**的既有口径不变——`set_data` 只换投影，不清搜索框）。
-        // List 内部选中高亮（selected_index）没有窗口句柄可在这里复位，换结果后
-        // 可能残留旧行高亮，用户点击 / 搜索 / 网格反推后即纠正（记录在案）。
-        // 【P2-3】多选集合镜像：换投影后先剔除越界列号（旧结果集的同号列不能继续命中），
-        // 再把面板镜像回灌给 delegate——`set_data` 会清空 delegate 侧集合，二者要重新对齐，
-        // 否则刷新一次（同一份结果重灌）就把用户的多选丢了。
+        // 列浏览器数据跟随网格投影重灌；搜索词跨结果保留，无实质投影变化时不打断选择。
         let mirrored_selection = {
             let column_count = self.grid.read(cx).delegate().columns().len();
             self.multi_selected.retain(|c| *c < column_count);
@@ -1052,13 +1053,10 @@ impl ResultPanel {
         };
         {
             let grid = self.grid.clone();
-            let browser = self.browser_list.clone();
-            browser.update(cx, |list, cx| {
-                // 先换真实网格再灌投影：构造期 delegate 持有的是占位网格（面板建好
-                // 表状态前 ListState 就要先建），右键动作（冻结/隐藏/显示全部/清排序）
-                // 直接 update 网格，不换会落在空数据上（功能回归）
-                list.delegate_mut().set_grid(grid.clone());
-                let delegate = grid.read(&*cx).delegate();
+            let browser = self.browser_table.clone();
+            browser.update(cx, |table, cx| {
+                table.delegate_mut().set_grid(grid.clone());
+                let delegate = grid.read(cx).delegate();
                 let columns = delegate.columns().to_vec();
                 let type_names: Vec<String> = delegate
                     .column_types()
@@ -1073,9 +1071,17 @@ impl ResultPanel {
                     .iter()
                     .map(|a| a.as_ref().and_then(|a| a.comment.clone()))
                     .collect();
-                list.delegate_mut()
+                table
+                    .delegate_mut()
                     .set_data(columns, type_names, hidden, comments);
-                list.delegate_mut().set_selected_columns(mirrored_selection);
+                table
+                    .delegate_mut()
+                    .set_selected_columns(mirrored_selection.clone());
+                let rows = table.delegate().view_rows_for_data(&mirrored_selection);
+                table.delegate_mut().begin_external_sync();
+                table.set_selected_rows(rows, cx);
+                table.delegate_mut().end_external_sync();
+                table.refresh(cx);
             });
         }
 

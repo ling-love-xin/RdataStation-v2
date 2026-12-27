@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use gpui_kit::Focusable as _;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::IndexPath;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::table::{TableDelegate as _, TableEvent, TableState};
@@ -2368,11 +2367,11 @@ impl ResultPanel {
     /// `None`）。值详情只跟随**格**选中——选整行时不投影单格。
     ///
     /// 同时把选中格反推成**数据列序**写入 [`Self::selected_col`]，驱动右栏列浏览器
-    /// 清单高亮与底部明细；选行 / 清选 / 转置视图 / 行号槽列时不反推（保持清单当前选中）。
+    /// 表格行高亮；选行 / 清选 / 转置视图 / 行号槽列时不反推（保持表格当前选中）。
     pub fn set_selection_pos(
         &mut self,
         pos: Option<(usize, usize)>,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.selection_pos = pos;
@@ -2387,17 +2386,19 @@ impl ResultPanel {
             if !delegate.is_transposed() {
                 let data_col = delegate.data_column(col - 1);
                 self.selected_col = Some(data_col);
-                // 同步清单高亮：把面板权威的选中列换算成 List 过滤后行号，
-                // 驱动 kit List 内部 selected_index（过滤掉该列时无对应行 → 不清高亮）
-                let browser = self.browser_list.clone();
-                browser.update(cx, |list, cx| {
-                    let ix = list
+                // 同步表格选中行；该同步触发的 SelectRow 是回声，不再下发选中请求。
+                let browser = self.browser_table.clone();
+                browser.update(cx, |table, cx| {
+                    let row = table
                         .delegate()
                         .matched()
                         .iter()
-                        .position(|&c| c == data_col)
-                        .map(IndexPath::new);
-                    list.set_selected_index(ix, window, cx);
+                        .position(|&c| c == data_col);
+                    if let Some(row) = row {
+                        table.delegate_mut().begin_external_sync();
+                        table.set_selected_row(row, cx);
+                        table.delegate_mut().end_external_sync();
+                    }
                 });
             }
         }
@@ -2658,9 +2659,12 @@ impl ResultPanel {
             return;
         }
         self.multi_selected.clear();
-        let browser = self.browser_list.clone();
-        browser.update(cx, |list, cx| {
-            list.delegate_mut().set_selected_columns(Vec::new());
+        let browser = self.browser_table.clone();
+        browser.update(cx, |table, cx| {
+            table.delegate_mut().set_selected_columns(Vec::new());
+            table.delegate_mut().begin_external_sync();
+            table.set_selected_rows(Vec::<usize>::new(), cx);
+            table.delegate_mut().end_external_sync();
             cx.notify();
         });
         cx.notify();
@@ -2999,12 +3003,49 @@ impl ResultPanel {
         cx.notify();
     }
 
-    /// 【列浏览器】清空搜索词（搜索框 ✕ / ESC 入口；`window` 转手给 List 内置
-    /// 搜索框，与 `clear_filter` 同口径）
-    pub fn clear_column_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let browser = self.browser_list.clone();
-        browser.update(cx, |list, cx| list.set_query("", window, cx));
+    /// 清空列浏览器搜索词。
+    pub fn clear_column_search(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let browser = self.browser_table.clone();
+        browser.update(cx, |table, cx| {
+            table.delegate_mut().set_query("");
+            table.refresh(cx);
+        });
         cx.notify();
+    }
+
+    /// 列浏览器原生表格事件：单选 / Ctrl、Shift 多选和双击定位。
+    pub(crate) fn handle_browser_table_event(
+        &mut self,
+        event: &TableEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let queue = self.queue.clone();
+        let browser = self.browser_table.clone();
+        match event {
+            TableEvent::SelectRow(view_row) => {
+                let view_row = *view_row;
+                browser.update(cx, |table, cx| {
+                    if table.delegate().is_external_sync() {
+                        return;
+                    }
+                    let primary = table.delegate().matched().get(view_row).copied();
+                    let rows = table.selected_rows(cx);
+                    let columns = table.delegate().data_columns_for_view_rows(&rows);
+                    if let Some(primary) = primary {
+                        queue.request(ResultRequest::SelectColumn(primary), cx);
+                    }
+                    table.delegate_mut().set_selected_columns(columns.clone());
+                    queue.request(ResultRequest::ColumnSelectionChanged(columns), cx);
+                });
+            }
+            TableEvent::DoubleClickedRow(row) => {
+                if let Some(data_col) = browser.read(cx).delegate().matched().get(*row).copied() {
+                    queue.request(ResultRequest::LocateColumn(data_col), cx);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// 【P1 接线】「查看完整值」：把某格交给值详情页（右键菜单钩子的落地实现）。
