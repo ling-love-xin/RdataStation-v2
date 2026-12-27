@@ -306,6 +306,10 @@ pub struct EditorResultHost {
     /// 工作区槽位纯模型（顺序 / 活动 / 钉住 / 重跑决策），是活动槽的唯一权威；
     /// 与 `workspace` 的 Dock 映射、`pages` 的活状态按同一个 `SlotId` 对应。
     slots: WorkspaceSlots,
+    /// 回执对账发现需要新建 Dock 页、但回执路径只有 `&mut App` 没有 `Window`、无法构造
+    /// 表格 / 面板实体时，暂存待装配的 `SetId`；`render` 开头（有 `Window`）由
+    /// [`Self::materialize_pending_pages`] 消费。去重追加，避免同一结果集重复建页。
+    pending_new_set: Vec<SetId>,
     /// 执行类请求的出口（3-4b-2b）：分派表原样交回的请求从这里出宿主，交给网关翻译 + 提交。
     ///
     /// 为什么让宿主持一个闭包而不直接持网关：宿主在栈里比网关「低」，结果区不该知道
@@ -402,7 +406,17 @@ impl EditorResultHost {
             },
         );
 
-        let page_state = Self::build_page(store.clone(), result_slot, "结果", window, cx);
+        // 宿主实体在 `cx.new(|cx| Host::new(..))` 闭包内已分配，可取自身弱引用交给页适配器，
+        // 供 Dock 切页回调转发；此时宿主尚未构造完成，弱引用只在后续事件中 upgrade，安全。
+        let host_weak = cx.entity().downgrade();
+        let page_state = Self::build_page(
+            store.clone(),
+            result_slot,
+            "结果",
+            host_weak,
+            window,
+            cx,
+        );
         workspace.attach_page(result_slot, page_state.page.clone(), window, cx);
         let mut pages = HashMap::new();
         pages.insert(result_slot, page_state);
@@ -416,6 +430,7 @@ impl EditorResultHost {
             _split_sub,
             workspace,
             slots,
+            pending_new_set: Vec::new(),
             exec_sink: None,
             edit_inputs: EditInputs::default(),
             key_probe: None,
@@ -441,6 +456,7 @@ impl EditorResultHost {
         store: Rc<RefCell<EditorResultStore>>,
         slot: SlotId,
         title: &str,
+        host: WeakEntity<Self>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> ResultPageState {
@@ -458,8 +474,13 @@ impl EditorResultHost {
 
         // 关闭 ResultPanel 内嵌旧 sets 标签条，避免与 Dock 页签双层并存；旧条代码刀3c 再删。
         // 页适配器暂不可关：Dock ✕ 对应的槽位 / 存储 / 下半显隐清理在刀 3b-2b-3 接通后再开放。
-        let result_page =
-            cx.new(|_cx| ResultPagePanel::new(panel.clone(), title.to_string(), false));
+        // 闭包需 owned 的 host/slot/标题，而 panel 在闭包后还要继续装配，故先备齐副本再 move。
+        let page_panel = panel.clone();
+        let page_host = host.clone();
+        let page_title = title.to_string();
+        let result_page = cx.new(move |_cx| {
+            ResultPagePanel::new(page_panel, page_title, false, page_host, slot)
+        });
         panel.update(cx, |panel, _cx| panel.set_embedded_tabs_visible(false));
 
         // 【K6】列头菜单「按「X」升 / 降序」**下发源库**：拼 ORDER BY 重跑并替换当前结果
@@ -917,38 +938,211 @@ impl EditorResultHost {
         }
     }
 
-    /// 事件路径的同步入口：重算投影并灌进面板。    ///
+    /// 事件路径的同步入口：重算投影并灌进面板。
+    ///
     /// 何时被调：执行回执落进 `EditorResultStore` 之后、切文档之后、面板动作改变了结果集之后
     /// （3-5 接在 `EditorView` 的回执落点）。**不在** `render` 里调。
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 显式刷新 / 测试入口同样完成「对账 → 装配新页 → 投影」，与真实回执路径同口径。
+        self.reconcile_after_record(cx);
+        self.materialize_pending_pages(window, cx);
         self.resync(cx);
         window.refresh();
     }
 
-    /// 无 `Window` 版同步（动作分派内部用：切结果集 / 钉住 / 关槽之后要立刻重投影）。
+    /// 回执落库后，让内层 Dock 页集合与 `ResultStore` 当前活动 `SetId` 对齐（纯数据，
+    /// 不构造 GPUI 实体、不需要 `Window`）。
+    ///
+    /// 1. 已有页绑定该 `SetId` → 激活对应槽位（普通 Replace 复用 / 切回旧结果）；
+    /// 2. 存在尚未绑定的首跑占位页 → 由它认领该 `SetId` 并刷新页签标题；
+    /// 3. 全新 `SetId`（显式 NewSet 等）→ 登记到 [`Self::pending_new_set`]，由
+    ///    [`Self::materialize_pending_pages`] 在有 `Window` 的 render 路径建页。
+    ///
+    /// 数据真相唯一是 `ResultStore` 的 `SetId`；这里不另跑一套 `WorkspaceSlots::on_run`
+    /// 落位决策（落位由发起边界的 placement 决定，见计划 §9.5 口径 A）。
+    fn reconcile_after_record(&mut self, cx: &mut Context<Self>) {
+        let document = self.document(cx);
+        let Some(set_id) = self.store.borrow().store().active_set_id(&document) else {
+            // 失败 / 输出类回执不占结果槽（见 `EditorResultStore::record`），保持现有页。
+            return;
+        };
+
+        // 1) 已绑定页：激活对应槽位。
+        if let Some(slot) = self
+            .pages
+            .iter()
+            .find(|(_, page)| page.set_id == Some(set_id))
+            .map(|(slot, _)| *slot)
+        {
+            let _ = self.slots.activate(slot);
+            return;
+        }
+
+        // 2) 首跑占位页（构造时建、尚未绑定 SetId）认领。先取出页实体句柄，结束对
+        //    `pages` 的可变借用后再 update 页适配器，避免借用冲突。
+        if let Some(slot) = self
+            .pages
+            .iter()
+            .find(|(_, page)| page.set_id.is_none())
+            .map(|(slot, _)| *slot)
+        {
+            let label = self.label_for_set(&document, set_id);
+            let page_entity = {
+                let Some(page) = self.pages.get_mut(&slot) else {
+                    return;
+                };
+                page.set_id = Some(set_id);
+                page.page.clone()
+            };
+            if let Some(label) = label {
+                page_entity.update(cx, |panel, panel_cx| {
+                    panel.set_tab_name(label, panel_cx);
+                });
+            }
+            let _ = self.slots.activate(slot);
+            return;
+        }
+
+        // 3) 全新结果集：排队等 render 装配（去重，避免同一 SetId 重复建页）。
+        if !self.pending_new_set.contains(&set_id) {
+            self.pending_new_set.push(set_id);
+        }
+    }
+
+    /// 读某 `SetId` 对应结果的页签标题（自定义名优先，否则「结果 N」）；存储中已不存在返回 `None`。
+    fn label_for_set(&self, document: &DocumentId, set_id: SetId) -> Option<String> {
+        let store = self.store.borrow();
+        let result_store = store.store();
+        let index = result_store.index_of_set_id(document, set_id)?;
+        let custom = result_store
+            .sets(document)
+            .get(index)
+            .and_then(|entry| entry.title.clone());
+        Some(tab_label(custom.as_deref(), index))
+    }
+
+    /// 把回执阶段登记的新结果集装配成真实 Dock 页（仅在有 `Window` 的 render / refresh 调用）。
+    ///
+    /// 每个待建 `SetId`：分配槽位 → `build_page` 造完整活状态 → `WorkspaceDock.attach_page`
+    /// 挂载 → 插入 `pages` 并绑定 `SetId` → 激活。`slots.open_result` 先切活动槽，故必须在
+    /// 同一轮里立刻把页插入 `pages`，保证 `active_page()` 不会遇到「活动槽无页」的中间态。
+    fn materialize_pending_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pending = std::mem::take(&mut self.pending_new_set);
+        if pending.is_empty() {
+            return;
+        }
+        let document = self.document(cx);
+        for set_id in pending {
+            // 双检：对账后可能已被其它路径绑定。
+            if self.pages.values().any(|page| page.set_id == Some(set_id)) {
+                continue;
+            }
+
+            let title = {
+                let store = self.store.borrow();
+                let result_store = store.store();
+                match result_store.index_of_set_id(&document, set_id) {
+                    Some(index) => {
+                        let custom = result_store
+                            .sets(&document)
+                            .get(index)
+                            .and_then(|entry| entry.title.clone());
+                        tab_label(custom.as_deref(), index)
+                    }
+                    // 回执后存储里查不到（极端的关闭 / 清理竞态）：仍建一个占位页，标题用缺省。
+                    None => "结果".to_string(),
+                }
+            };
+
+            let slot = match self.slots.open_result(title.clone()) {
+                Ok(slot) => slot,
+                Err(error) => {
+                    tracing::warn!(?error, "结果页达到软上限，跳过新建 Dock 页");
+                    continue;
+                }
+            };
+
+            let host_weak = cx.entity().downgrade();
+            let page_state =
+                Self::build_page(self.store.clone(), slot, &title, host_weak, window, cx);
+            self.workspace
+                .attach_page(slot, page_state.page.clone(), window, cx);
+            self.pages.insert(slot, page_state);
+            if let Some(page) = self.pages.get_mut(&slot) {
+                page.set_id = Some(set_id);
+            }
+            let _ = self.slots.activate(slot);
+        }
+    }
+
+    /// Dock 页签被切为活动页时由 [`ResultPagePanel::set_active`] 转发（只在成为活动页时）。
+    ///
+    /// 对齐三件事：槽位纯模型活动态、`ResultStore` 活动下标（按该页绑定的 `SetId` 翻译）、
+    /// 面板投影。**不**反向调用 `WorkspaceDock::select_slot`——Dock 已把该页切到前台，
+    /// 反向选页会在 Dock 事件分发中重入 `DockArea`。该页动作队列由下一帧 `render` 的
+    /// `flush_actions` 按活动页统一 drain（Host 只 drain 活动页队列）。
+    pub(crate) fn on_dock_page_activated(
+        &mut self,
+        slot: SlotId,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let _ = self.slots.activate(slot);
+
+        let document = self.document(cx);
+        if let Some(set_id) = self.pages.get(&slot).and_then(|page| page.set_id) {
+            let index = self
+                .store
+                .borrow()
+                .store()
+                .index_of_set_id(&document, set_id);
+            if let Some(index) = index {
+                self.store_mut().store_mut().select(&document, index);
+            }
+        }
+
+        // 切页是视图导航：只重投影，不跑主键探测等落库副作用（探测归回执 / 动作事件路径）。
+        self.resync_view(cx);
+        cx.notify();
+    }
+
+    /// 事件 / 动作路径同步（回执、显式刷新、切结果集 / 钉住 / 关槽之后立刻重投影）。
+    ///
+    /// 与 [`Self::resync_view`] 的区别：本入口允许跑主键探测等「落库侧」副作用——探测的
+    /// 权威时机是回执事件路径（见 `a_key_probe_backfills_the_row_key_and_unlocks_editing`）；
+    /// 纯 Dock 切页只做视图导航，走 [`Self::resync_view`]，避免宿主挂载 / 首帧的首次激活
+    /// 在显式刷新之前提前回填键列。
     pub fn resync(&mut self, cx: &mut Context<Self>) {
+        self.resync_inner(cx, true);
+    }
+
+    /// Dock 切页后的纯视图投影：对齐活动槽 / 存储下标后重绘，**不**触发主键探测等落库副作用。
+    pub(crate) fn resync_view(&mut self, cx: &mut Context<Self>) {
+        self.resync_inner(cx, false);
+    }
+
+    fn resync_inner(&mut self, cx: &mut Context<Self>, run_probe: bool) {
         let document = self.document(cx);
         // 先把「当前槽位」写进提交钩子能读到的指针：钩子在 delegate 内部被调，拿不到 `App`。
-        // 同时取活动结果的稳定身份回填到活动页（2b-1 单页投影：页与 store active 对齐；
-        // 2b-2 多页后改为按 SetId 找页 / 建页的对账，不再无条件覆盖页绑定）。
-        let (active, active_set_id) = {
-            let store = self.store.borrow();
-            let result_store = store.store();
-            (
-                result_store.active_index(&document).unwrap_or(0),
-                result_store.active_set_id(&document),
-            )
-        };
+        // 活动下标只用于编辑 / 探测等按 index 的既有访问；页与 SetId 的绑定由
+        // `reconcile_after_record` / `on_dock_page_activated` 维护，这里不再无条件回填——
+        // 否则用户切到旧结果页后，一次 resync 会把 store 的新活动 SetId 错绑到当前页。
+        let active = self
+            .store
+            .borrow()
+            .store()
+            .active_index(&document)
+            .unwrap_or(0);
         {
             let page = self.active_page_mut();
             *page.edit_target.borrow_mut() = Some((document.clone(), active));
-            if let Some(set_id) = active_set_id {
-                page.set_id = Some(set_id);
-            }
         }
         // 行定位探测（M6a-3-6-3）：放在投影之前——探到了先回填存储，这一次投影就能
         // 看到「可编辑」；探不到（缓存未命中 / 表无主键 / 抽不出表）就是没有键，投影照旧只读。
-        self.probe_row_key(&document, active);
+        // 仅事件 / 动作路径（`run_probe=true`）执行；Dock 切页投影不重复探测。
+        if run_probe {
+            self.probe_row_key(&document, active);
+        }
         let input = {
             let store = self.store.borrow();
             sync_input(&document, store.store(), &self.edit_inputs)
@@ -1021,6 +1215,13 @@ impl EditorResultHost {
     /// 判据取面板自己的 `has_content`（旧宿主同口径），不看存储——存储里可能有已清空的槽。
     pub fn has_content(&self, cx: &App) -> bool {
         self.panel().read(cx).has_content()
+    }
+
+    /// 已装配进内层 Dock 的结果页活状态数量（与 `WorkspaceSlots.result_count` 对应）。
+    ///
+    /// 供窗口级测试断言「回执对账 → 建页 / 复用页」，不触发任何投影或实体更新。
+    pub fn result_page_count(&self) -> usize {
+        self.pages.len()
     }
 
     /// 当前活动结果页的活状态（`slots.active_id` 必在 `pages` 中）。
@@ -1172,6 +1373,9 @@ impl EditorResultHost {
                 fetching.remove(document);
             }
         }
+        // 回执已落入 store：先按最终 active_set_id 对账页集合（激活 / 认领 / 登记新建），
+        // 再投影；登记的新页实体由随后的 render 装配。
+        self.reconcile_after_record(cx);
         self.resync(cx);
     }
 
@@ -1359,6 +1563,15 @@ impl ComponentPanel for EditorResultHost {
 
 impl Render for EditorResultHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 回执路径（`on_envelope`）没有 `Window`，新页实体延迟到这里装配；必须在
+        // `flush_actions` / `active_page()` 访问之前完成，避免活动槽暂无页的中间态。
+        let had_pending = !self.pending_new_set.is_empty();
+        self.materialize_pending_pages(window, cx);
+        if had_pending {
+            // 新页已激活，立即投影一次，避免首帧空白网格。
+            self.resync(cx);
+        }
+
         // 面板动作在 render 里 drain：其中几条要 `&mut Window`，而面板把请求压进的是
         // 无 `Window` 的队列（`ResultActionQueue::push`），只能在这里兑现。
         let leftover = self.flush_actions(window, cx);

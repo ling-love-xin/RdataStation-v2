@@ -297,6 +297,92 @@ fn the_result_area_appears_once_a_receipt_lands(cx: &mut TestAppContext) {
     });
 }
 
+/// 刀3b-2b-2b：NewSet 回执经对账装配第二张 Dock 页；普通 Replace 复用当前页（SetId 不变），
+/// 不重复建页。覆盖「占位页认领 → pending 新 SetId → materialize 建页 → 分支①命中复用」。
+#[gpui_kit::test]
+fn a_new_set_materializes_a_second_page_and_replace_reuses_it(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let store_in = store.clone();
+    let (host, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        EditorResultHost::new(editor, store_in, window, cx)
+    });
+
+    // 首跑 Replace：宿主构造时只有一个未绑定 SetId 的占位页，回执后由它认领。
+    store
+        .borrow_mut()
+        .record(table_envelope("select 1", Placement::Replace));
+    cx.update(|window, cx| {
+        host.update(cx, |host, cx| host.refresh(window, cx));
+    });
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    cx.update(|_window, cx| {
+        assert_eq!(host.read(cx).result_page_count(), 1, "首跑认领唯一占位页");
+    });
+    let first_set_id = store
+        .borrow()
+        .store()
+        .active_set_id(&doc())
+        .expect("首份结果有 SetId");
+
+    // 显式追加 NewSet：存储新增一份并切活动，宿主对账登记 pending，refresh 装配第二页。
+    store
+        .borrow_mut()
+        .record(table_envelope("select 2", Placement::NewSet));
+    cx.update(|window, cx| {
+        host.update(cx, |host, cx| host.refresh(window, cx));
+    });
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    let second_set_id = store
+        .borrow()
+        .store()
+        .active_set_id(&doc())
+        .expect("第二份结果有 SetId");
+    assert_ne!(first_set_id, second_set_id, "NewSet 必须分配新 SetId");
+    cx.update(|_window, cx| {
+        assert_eq!(
+            host.read(cx).result_page_count(),
+            2,
+            "NewSet 要装配第二张 Dock 页"
+        );
+    });
+    assert_eq!(store.borrow().store().set_count(&doc()), 2);
+    assert_eq!(store.borrow().store().active_index(&doc()), Some(1));
+
+    // 再跑普通 Replace（活动仍是第二份）：reset 保留 SetId，对账命中已绑定页，不新建。
+    store
+        .borrow_mut()
+        .record(table_envelope("select 2b", Placement::Replace));
+    cx.update(|window, cx| {
+        host.update(cx, |host, cx| host.refresh(window, cx));
+    });
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    cx.update(|_window, cx| {
+        assert_eq!(
+            host.read(cx).result_page_count(),
+            2,
+            "Replace 复用当前结果页，不得再建页"
+        );
+    });
+    assert_eq!(
+        store.borrow().store().set_count(&doc()),
+        2,
+        "Replace 不增加结果集"
+    );
+    assert_eq!(
+        store.borrow().store().active_set_id(&doc()),
+        Some(second_set_id),
+        "Replace 沿用当前 SetId"
+    );
+}
+
 /// 「取全部」第一跳（刀 1b）：宿主按 `can_fetch_more` 决定弹确认浮层还是回一句
 /// 「已经取完了」——两条都不进执行队列（真执行是浮层点「继续」后的 `FetchAll`）。
 ///
