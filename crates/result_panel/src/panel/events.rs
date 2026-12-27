@@ -2640,6 +2640,9 @@ impl ResultPanel {
                 delegate.frozen_column_snapshot(),
             )
         };
+        // 边缘固定会程序化移动列序；复用拖拽后的同一条列序快照/事件通道。
+        self.snapshot_column_order(cx);
+
         let changed = hidden != self.column_hidden || frozen != self.column_frozen;
         self.column_hidden = hidden;
         self.column_frozen = frozen;

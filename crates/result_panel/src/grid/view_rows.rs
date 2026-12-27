@@ -139,6 +139,7 @@ impl ResultGridDelegate {
     pub fn reset_column_layout(&mut self) {
         self.hidden.clear();
         self.frozen.clear();
+        self.frozen_right.clear();
         self.reset_display_order();
     }
 
@@ -418,27 +419,45 @@ impl ResultGridDelegate {
         self.rebuild_column_order();
     }
 
-    /// 把冻结集合收敛成当前显示序上的连续前缀（隐藏列仍计入完整列序）。
-    pub(crate) fn normalize_frozen_prefix(&mut self) {
-        let prefix_len = self
+    /// 把左、右固定集合收敛成当前完整显示序上的连续前缀和后缀（隐藏列仍计入完整列序）。
+    pub(crate) fn normalize_frozen_sides(&mut self) {
+        let left_len = self
             .order_cache
             .iter()
             .take_while(|data_col| self.frozen.contains(data_col))
             .count();
-        self.frozen = self.order_cache[..prefix_len].to_vec();
+        self.frozen = self.order_cache[..left_len].to_vec();
+
+        let available = self.order_cache.len().saturating_sub(left_len);
+        let right_len = self
+            .order_cache
+            .iter()
+            .rev()
+            .take(available)
+            .take_while(|data_col| self.frozen_right.contains(data_col))
+            .count();
+        let right_start = self.order_cache.len() - right_len;
+        self.frozen_right = self.order_cache[right_start..].to_vec();
     }
 
-    /// 列拖拽后按原冻结数量保留新的左前缀；冻结是几何位置，不跟随被拖走的列身份。
-    pub(crate) fn retain_frozen_prefix_count(&mut self, count: usize) {
-        if count == 0 || self.order_cache.is_empty() {
+    /// 列拖拽后按原左/右固定列数量保留几何组；固定是显示位置，不跟随被拖走的列身份。
+    pub(crate) fn retain_frozen_counts(&mut self, left_count: usize, right_count: usize) {
+        let total = self.order_cache.len();
+        if total == 0 {
             self.frozen.clear();
+            self.frozen_right.clear();
             return;
         }
-        let count = count.min(self.order_cache.len());
-        self.frozen = self.order_cache[..count].to_vec();
+
+        let left_count = left_count.min(total);
+        self.frozen = self.order_cache[..left_count].to_vec();
+
+        let right_count = right_count.min(total - left_count);
+        let right_start = total - right_count;
+        self.frozen_right = self.order_cache[right_start..].to_vec();
     }
 
-    /// 可见列上的冻结前缀长度；gpui-kit 只支持连续左固定列，不能固定任意离散列。
+    /// 可见列上的左固定前缀长度；gpui-kit 要求左固定列连续位于表格前部。
     pub fn frozen_visible_prefix_len(&self) -> usize {
         self.view_column_indices()
             .iter()
@@ -446,12 +465,54 @@ impl ResultGridDelegate {
             .count()
     }
 
-    /// 组件视图列（不含行号槽）是否位于冻结前缀内。
+    /// 可见列上的右固定后缀长度；gpui-kit 要求右固定列连续位于表格后部。
+    pub fn frozen_visible_suffix_len(&self) -> usize {
+        self.view_column_indices()
+            .iter()
+            .rev()
+            .take_while(|data_col| self.frozen_right.contains(data_col))
+            .count()
+    }
+
+    /// 组件视图列（不含行号槽）是否位于左固定前缀内。
     pub fn is_visible_frozen(&self, view_col: usize) -> bool {
         view_col < self.frozen_visible_prefix_len()
     }
 
-    /// 列头/列浏览器菜单文案：非边界列的“冻结”会把前缀收敛到该列，不能假装只切换这一列。
+    /// 组件视图列（不含行号槽）是否位于右固定后缀内。
+    pub fn is_visible_frozen_right(&self, view_col: usize) -> bool {
+        let visible_count = self.view_column_indices().len();
+        let right_len = self.frozen_visible_suffix_len();
+        right_len > 0 && view_col >= visible_count - right_len
+    }
+
+    /// 当前列是否属于右固定组。
+    pub fn is_right_frozen(&self, column: usize) -> bool {
+        self.frozen_right.contains(&column)
+    }
+
+    /// “冻结至此列”是否会与右固定后缀相交。相交时禁止静默改写用户已经摆好的右组。
+    pub fn can_freeze_through(&self, column: usize) -> bool {
+        let Some(position) = self
+            .order_cache
+            .iter()
+            .position(|data_col| *data_col == column)
+        else {
+            return false;
+        };
+        if self.frozen_right.is_empty() {
+            return true;
+        }
+        let right_len = self
+            .order_cache
+            .iter()
+            .rev()
+            .take_while(|data_col| self.frozen_right.contains(data_col))
+            .count();
+        position + 1 < self.order_cache.len() - right_len
+    }
+
+    /// 列头/列浏览器菜单中“冻结至此列”的文案；到达左前缀边界时给出取消动作。
     pub fn freeze_menu_label(&self, column: usize, column_name: &str) -> String {
         let Some(view_col) = self.view_column(column) else {
             return format!("冻结至「{column_name}」");
@@ -464,9 +525,71 @@ impl ResultGridDelegate {
         }
     }
 
-    /// 冻结到指定数据列在完整显示序中的位置；再次点击当前前缀末列则取消全部冻结。
+    /// 把当前列移动并加入左/右边缘固定组。取消固定时不恢复原位置：移动后的顺序就是用户布局。
+    pub fn pin_column_to_edge(&mut self, column: usize, right: bool) -> bool {
+        let Some(position) = self
+            .order_cache
+            .iter()
+            .position(|data_col| *data_col == column)
+        else {
+            return false;
+        };
+
+        let mut order = self.order_cache.clone();
+        order.remove(position);
+        let group = if right {
+            &self.frozen_right
+        } else {
+            &self.frozen
+        };
+        let anchor = order.iter().rposition(|data_col| group.contains(data_col));
+        let insert_at = match anchor {
+            Some(index) => index + 1,
+            None if right => order.len(),
+            None => 0,
+        };
+        order.insert(insert_at, column);
+
+        self.order_cache = order;
+        self.display_order = self
+            .order_cache
+            .iter()
+            .filter_map(|data_col| self.columns.get(*data_col).cloned())
+            .collect();
+
+        self.frozen.retain(|data_col| *data_col != column);
+        self.frozen_right.retain(|data_col| *data_col != column);
+        if right {
+            self.frozen_right.push(column);
+        } else {
+            self.frozen.push(column);
+        }
+        self.normalize_frozen_sides();
+        true
+    }
+
+    /// 清空右固定组，但保留当前列序。
+    pub fn unfreeze_right_columns(&mut self) -> bool {
+        if self.frozen_right.is_empty() {
+            return false;
+        }
+        self.frozen_right.clear();
+        true
+    }
+
+    /// 列设置弹窗的勾选入口：右组是连续后缀，取消其中任意一列都按“取消右固定组”处理；
+    /// 左前缀仍沿用“冻结至此列 / 边界取消”的语义。
+    pub fn toggle_column_frozen(&mut self, column: usize) -> bool {
+        if self.is_right_frozen(column) {
+            self.unfreeze_right_columns();
+            return false;
+        }
+        self.toggle_freeze(column)
+    }
+
+    /// 冻结到指定数据列在完整显示序中的位置；再次点击当前左前缀末列则取消左固定。
     ///
-    /// 返回该动作后目标列是否仍在冻结前缀中。
+    /// 若目标前缀会覆盖右固定后缀，则不改动状态并返回 `false`；调用方应禁用该入口。
     pub fn toggle_freeze(&mut self, column: usize) -> bool {
         let Some(position) = self
             .order_cache
@@ -475,6 +598,10 @@ impl ResultGridDelegate {
         else {
             return false;
         };
+        if !self.can_freeze_through(column) {
+            return self.is_frozen(column);
+        }
+
         let prefix_len = self
             .order_cache
             .iter()
@@ -486,6 +613,7 @@ impl ResultGridDelegate {
             false
         } else {
             self.frozen = self.order_cache[..=position].to_vec();
+            self.normalize_frozen_sides();
             true
         }
     }

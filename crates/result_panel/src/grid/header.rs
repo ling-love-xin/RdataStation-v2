@@ -470,6 +470,8 @@ pub(crate) fn render_th(
         } else {
             delegate.freeze_menu_label(column, &name)
         },
+        right_frozen: column != usize::MAX && delegate.is_right_frozen(column),
+        freeze_prefix_allowed: column != usize::MAX && delegate.can_freeze_through(column),
         hidden_columns: delegate.hidden.len(),
         insight: delegate.insight_available(),
         // 列头菜单只做列级动作：整表「分析此结果集」不在这一组（见 `column_menu_items`）

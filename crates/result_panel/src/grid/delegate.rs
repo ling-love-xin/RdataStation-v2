@@ -295,8 +295,10 @@ pub struct ResultGridDelegate {
     /// 【B14】最近右键的单元格（视图行号，列下标含行号槽）——组件库没给访问器，
     /// 所以在 `render_td` 上自己记（事件从最内层开始派发，不会丢）
     pub(crate) context_cell: Option<(usize, usize)>,
-    /// 冻结前缀中的数据列（含当前隐藏但仍属于前缀的列；可见列必须形成连续左前缀）。
+    /// 左固定前缀中的数据列（含当前隐藏但仍属于前缀的列；可见列必须形成连续左前缀）。
     pub(crate) frozen: Vec<usize>,
+    /// 右固定后缀中的数据列（含隐藏列；可见列必须形成连续右后缀）。
+    pub(crate) frozen_right: Vec<usize>,
     /// 顶部冻结行数（gpui-kit 只支持 leading rows；`0` 表示不冻结行）。
     pub(crate) frozen_rows: usize,
     /// 【P2】隐藏的数据列（**数据列序**；显示时跳过它们。只影响视图列序，数据一行不动）
@@ -939,6 +941,7 @@ impl ResultGridDelegate {
         });
         // 冻结也一样：列都换了一批，钉子留在旧列号上没有意义
         self.frozen.clear();
+        self.frozen_right.clear();
         // 【P2】隐藏列同理：换结果 = 换一批列，旧的隐藏清单不再成立
         self.hidden.clear();
         // 【P1-5】列宽按列名记：新结果列集合变了，旧宽度不成立（与隐藏 / 冻结同口径）
@@ -1027,6 +1030,7 @@ impl ResultGridDelegate {
                 .map(|index| (index, descending))
         });
         self.frozen.clear();
+        self.frozen_right.clear();
         self.frozen_rows = 0;
         self.hidden.clear();
         self.column_widths.clear();
@@ -1348,11 +1352,20 @@ impl ResultGridDelegate {
         }
     }
 
-    /// 【列布局落盘】当前冻结前缀快照（按显示序输出**列名**，口径同隐藏列快照）。
+    /// 当前左固定前缀快照（按显示序输出**列名**，口径同隐藏列快照）。
     pub fn frozen_column_snapshot(&self) -> Vec<String> {
         self.order_cache
             .iter()
             .filter(|data_col| self.frozen.contains(data_col))
+            .filter_map(|data_col| self.columns.get(*data_col).cloned())
+            .collect()
+    }
+
+    /// 当前右固定后缀快照（按显示序输出**列名**）。
+    pub fn frozen_right_column_snapshot(&self) -> Vec<String> {
+        self.order_cache
+            .iter()
+            .filter(|data_col| self.frozen_right.contains(data_col))
             .filter_map(|data_col| self.columns.get(*data_col).cloned())
             .collect()
     }
@@ -1370,17 +1383,17 @@ impl ResultGridDelegate {
                 self.frozen.push(data_col);
             }
         }
-        self.normalize_frozen_prefix();
+        self.normalize_frozen_sides();
     }
 
-    /// 【筛选条 ✕ 箭头菜单】取消所有冻结列（DBeaver「重置所有 pins」的对应物：
-    /// 逐约束 `removeOption(ATTR_OPTION_PINNED)`，`FilterResetAllPinsAction.java:34-44`）。
-    /// 返回是否真的动过——调用方据此决定要不要刷新 / 落盘。
+    /// 【筛选条 ✕ 箭头菜单】取消所有左/右固定列（DBeaver「重置所有 pins」的对应物）。
+    /// 返回是否真的动过——调用方据此决定要不要刷新。
     pub fn unfreeze_all_columns(&mut self) -> bool {
-        if self.frozen.is_empty() {
+        if self.frozen.is_empty() && self.frozen_right.is_empty() {
             return false;
         }
         self.frozen.clear();
+        self.frozen_right.clear();
         true
     }
 
@@ -1675,6 +1688,7 @@ impl ResultGridDelegate {
         self.server_sort = None;
         self.pending_server_sort = None;
         self.frozen.clear();
+        self.frozen_right.clear();
         self.frozen_rows = 0;
         // 【D10】选区跟着作废：换结果集后旧坐标指向的是别的行（DBeaver 的
         // `clearGrouping` / 重新取数都会把选区的 `selectedCells` 清掉）
@@ -1820,9 +1834,9 @@ impl ResultGridDelegate {
         }
     }
 
-    /// 【B15】这一数据列冻结了吗
+    /// 【B15】这一数据列是否属于任一侧固定组。
     pub fn is_frozen(&self, column: usize) -> bool {
-        self.frozen.contains(&column)
+        self.frozen.contains(&column) || self.frozen_right.contains(&column)
     }
 
     /// 【筛选】这一数据列当前有没有列级筛选生效（列头菜单据此摆「清除此列筛选」）

@@ -231,15 +231,16 @@ impl TableDelegate for ResultGridDelegate {
         if from >= self.display_order.len() || to >= self.display_order.len() {
             return;
         }
-        let frozen_count = self.frozen.len();
+        let left_count = self.frozen.len();
+        let right_count = self.frozen_right.len();
         let moved = self.display_order.remove(from);
         self.display_order.insert(to, moved);
         // 【列序】拖拽改了显示序 → 折算缓存跟上（否则下一次 `refresh` 重建
         // `col_groups` 时会退回隐藏列序，把用户刚拖出来的顺序抹掉、且表头与
         // 单元格错位——这是本批修掉的既有隐患）
         self.rebuild_column_order();
-        // 固定列是左侧连续几何前缀；拖列后保留冻结数量，而不是保留可能已离散的列身份。
-        self.retain_frozen_prefix_count(frozen_count);
+        // 固定列是左前缀/右后缀几何组；拖列后保留两侧数量，而不是保留可能已离散的列身份。
+        self.retain_frozen_counts(left_count, right_count);
     }
 
     /// 【B15/K6】列头点击排序：组件库已在它那边循环 `Default → Descending → Ascending`，
@@ -384,10 +385,13 @@ impl TableDelegate for ResultGridDelegate {
             // 不启用 kit 列定义自带的排序 slot：它的图标固定追加在 delegate 自定义表头之后，
             // 会落到列菜单右侧，且点击循环与“源库 ORDER BY 重查”不一致。表头内使用 kit 默认
             // 图标并把点击转成 ResultRequest；排序展示态由 `sort_mark` 统一读取。
-            // 冻结列使用原生 `fixed_left`；只有可见连续前缀中的列才设置，避免 kit
-            // 把离散固定列误当成 `0..fixed_cols_count` 前缀而产生几何重叠。
+            // 固定列使用原生 left/right fixed；只有连续左前缀/右后缀才设置，避免 kit
+            // 把离散固定列误当成固定组而产生几何重叠。
             .when(self.is_visible_frozen(col_ix - 1), |column| {
                 column.fixed_left()
+            })
+            .when(self.is_visible_frozen_right(col_ix - 1), |column| {
+                column.fixed_right()
             })
     }
     fn render_empty(

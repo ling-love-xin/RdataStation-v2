@@ -228,6 +228,8 @@ impl ListDelegate for ColumnBrowserDelegate {
             rows: delegate.view_len(),
             frozen,
             freeze_label: delegate.freeze_menu_label(data_col, &name),
+            right_frozen: delegate.is_right_frozen(data_col),
+            freeze_prefix_allowed: delegate.can_freeze_through(data_col),
             hidden_columns: delegate.hidden_count(),
             insight: false,
             // 列浏览器清单只做列级动作（整表入口不在这一处）
@@ -363,6 +365,37 @@ impl ListDelegate for ColumnBrowserDelegate {
                                 move |_, _window, app| {
                                     grid_entity.update(app, |state, cx| {
                                         state.delegate_mut().toggle_freeze(column);
+                                        state.refresh(cx);
+                                    });
+                                    queue.request(ResultRequest::ColumnLayoutChanged, app);
+                                },
+                            ));
+                        }
+                        result_grid::ContextAction::PinColumnLeft(column)
+                        | result_grid::ContextAction::PinColumnRight(column) => {
+                            let right = matches!(
+                                item.action,
+                                result_grid::ContextAction::PinColumnRight(_)
+                            );
+                            let grid_entity = grid_entity.clone();
+                            let queue = layout_queue.clone();
+                            menu = menu.item(PopupMenuItem::new(item.label).on_click(
+                                move |_, _window, app| {
+                                    grid_entity.update(app, |state, cx| {
+                                        state.delegate_mut().pin_column_to_edge(column, right);
+                                        state.refresh(cx);
+                                    });
+                                    queue.request(ResultRequest::ColumnLayoutChanged, app);
+                                },
+                            ));
+                        }
+                        result_grid::ContextAction::UnfreezeRightColumns => {
+                            let grid_entity = grid_entity.clone();
+                            let queue = layout_queue.clone();
+                            menu = menu.item(PopupMenuItem::new(item.label).on_click(
+                                move |_, _window, app| {
+                                    grid_entity.update(app, |state, cx| {
+                                        state.delegate_mut().unfreeze_right_columns();
                                         state.refresh(cx);
                                     });
                                     queue.request(ResultRequest::ColumnLayoutChanged, app);

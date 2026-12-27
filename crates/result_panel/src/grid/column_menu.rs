@@ -188,6 +188,33 @@ pub(crate) fn apply_item(
                 }
             }));
         }
+        ContextAction::PinColumnLeft(column) | ContextAction::PinColumnRight(column) => {
+            let right = matches!(item.action, ContextAction::PinColumnRight(_));
+            let table = hooks.table.clone();
+            let queue = hooks.layout_queue.clone();
+            menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, app| {
+                table.update(app, |state, cx| {
+                    state.delegate_mut().pin_column_to_edge(column, right);
+                    state.refresh(cx);
+                });
+                if let Some(queue) = &queue {
+                    queue.request(ResultRequest::ColumnLayoutChanged, app);
+                }
+            }));
+        }
+        ContextAction::UnfreezeRightColumns => {
+            let table = hooks.table.clone();
+            let queue = hooks.layout_queue.clone();
+            menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, app| {
+                table.update(app, |state, cx| {
+                    state.delegate_mut().unfreeze_right_columns();
+                    state.refresh(cx);
+                });
+                if let Some(queue) = &queue {
+                    queue.request(ResultRequest::ColumnLayoutChanged, app);
+                }
+            }));
+        }
         ContextAction::HideColumn(column) => {
             let table = hooks.table.clone();
             let queue = hooks.layout_queue.clone();

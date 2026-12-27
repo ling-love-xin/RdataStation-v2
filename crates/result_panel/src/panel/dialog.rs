@@ -1217,17 +1217,17 @@ impl ResultPanel {
                 queue_vis.request(ResultRequest::ColumnLayoutChanged, app);
             });
 
-            // 固定：冻结列（集合语义，同列头菜单的 `ToggleFreeze`）
+            // 固定：左前缀沿用“冻结至此列”，右后缀按连续组整体取消。
             let grid_pin = grid.clone();
             let queue_pin = layout_queue.clone();
             let pin_box = Checkbox::new(ElementId::Name(SharedString::from(format!(
                 "editor-result-filter-settings-pin-{index}"
             ))))
             .checked(frozen)
-            .accessibility_label(format!("{name} 冻结"))
+            .accessibility_label(format!("{name} 固定"))
             .on_click(move |_checked, _window, app| {
                 grid_pin.update(app, |state, cx| {
-                    state.delegate_mut().toggle_freeze(index);
+                    state.delegate_mut().toggle_column_frozen(index);
                     state.refresh(cx);
                 });
                 queue_pin.request(ResultRequest::ColumnLayoutChanged, app);

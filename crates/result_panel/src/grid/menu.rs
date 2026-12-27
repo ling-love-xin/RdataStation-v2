@@ -143,8 +143,14 @@ pub enum ContextAction {
     CopyRowJson(usize),
     /// 【A9】复制整行为 INSERT（表名猜得到才摆这一项；值 / 标识符与导出档同口径）
     CopyRowInsert(usize),
-    /// 冻结到这一**数据列**所在的左前缀，或在边界列再次点击时取消冻结。
+    /// 冻结到这一**数据列**所在的左前缀，或在边界列再次点击时取消左冻结。
     ToggleFreeze(usize),
+    /// 把当前列移动并固定到左边缘连续组的末尾。
+    PinColumnLeft(usize),
+    /// 把当前列移动并固定到右边缘连续组的末尾。
+    PinColumnRight(usize),
+    /// 取消右固定组（不恢复列移动前的位置）。
+    UnfreezeRightColumns,
     /// 冻结到指定视图行（载荷为冻结行数，1 基）。
     FreezeRowsThrough(usize),
     /// 取消顶部行冻结。
@@ -291,8 +297,12 @@ pub struct ContextTarget {
     pub rows: usize,
     /// 这一列是否位于冻结前缀中（只用于勾选/状态；菜单文案以 `freeze_label` 为准）
     pub frozen: bool,
-    /// 冻结动作的完整菜单文案；由 delegate 按连续前缀位置生成。
+    /// 左前缀冻结动作的完整菜单文案；由 delegate 按连续前缀位置生成。
     pub freeze_label: String,
+    /// 当前右键列是否属于右固定后缀。
+    pub right_frozen: bool,
+    /// “冻结至此列”是否允许；与右固定后缀相交时为 false。
+    pub freeze_prefix_allowed: bool,
     /// 【P2】当前隐藏了多少列（>0 时菜单摆「显示全部列」）
     pub hidden_columns: usize,
     /// 【M8】这份结果能不能洞察（宿主接了端口 + 这份结果可取样）
@@ -591,19 +601,9 @@ pub fn context_menu_items(target: &ContextTarget) -> Vec<ContextMenuItem> {
             disabled: false,
         });
     }
-    // 【DBeaver 对齐】列级视图动作段（冻结 / 隐藏 / 统计）：对应 DBeaver 在 edit 之后
-    // `add(new Separator())`（`:3219`）再挂的 view 子菜单（`:3237-3243`），所以本仓整组
-    // 带一条前导分隔线。
-    items.push(ContextMenuItem {
-        label: if target.frozen {
-            "取消冻结此列".to_string()
-        } else {
-            format!("冻结「{column_name}」")
-        },
-        action: ContextAction::ToggleFreeze(target.column),
-        separator_before: true,
-        disabled: false,
-    });
+    // 【DBeaver 对齐】列级视图动作段（边缘固定 / 冻结前缀 / 隐藏 / 统计）：对应 DBeaver
+    // 在 edit 之后 `add(new Separator())`（`:3219`）再挂的 view 子菜单。
+    items.extend(column_freeze_items(target, true));
     items.push(ContextMenuItem {
         label: format!("隐藏「{column_name}」"),
         action: ContextAction::HideColumn(target.column),
@@ -885,6 +885,68 @@ pub(crate) fn column_filter_value_items(target: &ContextTarget) -> Vec<ContextMe
     items
 }
 
+/// 列固定动作：移动到左/右边缘组、冻结至此列、取消右组。
+///
+/// `leading_separator` 由入口决定：数据格右键把这一组放在行编辑动作之后，需要前导分隔线；
+/// 列头/列浏览器的独立布局组本身已经是一个菜单分组，不再额外画线。
+pub(crate) fn column_freeze_items(
+    target: &ContextTarget,
+    leading_separator: bool,
+) -> Vec<ContextMenuItem> {
+    let column_name = target.column_name.as_str();
+    let left_frozen = target.frozen && !target.right_frozen;
+    let prefix_label = if target.freeze_prefix_allowed {
+        if !target.freeze_label.is_empty() {
+            target.freeze_label.clone()
+        } else if left_frozen {
+            "调整左侧冻结".to_string()
+        } else {
+            format!("冻结至「{column_name}」")
+        }
+    } else {
+        format!("冻结至「{column_name}」（请先取消右侧冻结）")
+    };
+
+    let mut items = vec![
+        ContextMenuItem {
+            label: if left_frozen {
+                format!("「{column_name}」已在左侧固定组")
+            } else {
+                format!("固定到左侧「{column_name}」")
+            },
+            action: ContextAction::PinColumnLeft(target.column),
+            separator_before: leading_separator,
+            disabled: left_frozen,
+        },
+        ContextMenuItem {
+            label: if target.right_frozen {
+                format!("「{column_name}」已在右侧固定组")
+            } else {
+                format!("固定到右侧「{column_name}」")
+            },
+            action: ContextAction::PinColumnRight(target.column),
+            separator_before: false,
+            disabled: target.right_frozen,
+        },
+        ContextMenuItem {
+            label: prefix_label,
+            action: ContextAction::ToggleFreeze(target.column),
+            separator_before: false,
+            disabled: !target.freeze_prefix_allowed,
+        },
+    ];
+
+    if target.right_frozen {
+        items.push(ContextMenuItem {
+            label: "取消右侧固定".to_string(),
+            action: ContextAction::UnfreezeRightColumns,
+            separator_before: false,
+            disabled: false,
+        });
+    }
+    items
+}
+
 /// 列头菜单的**复制段**：复制列名 + 复制此列取值
 ///
 /// 真值 `ResultSetViewer.java:3151-3161` 只给 `COLUMN_HEADER` 落点挂 `CMD_COPY_COLUMN_NAMES`
@@ -912,34 +974,21 @@ pub(crate) fn column_copy_items(target: &ContextTarget) -> Vec<ContextMenuItem> 
 /// 本仓把它们保留在单独一组，避免与真值的「筛选 / 排序」子菜单混在一起。
 pub(crate) fn column_layout_items(target: &ContextTarget) -> Vec<ContextMenuItem> {
     let column_name = target.column_name.as_str();
-    let mut items = vec![
-        ContextMenuItem {
-            label: if !target.freeze_label.is_empty() {
-                target.freeze_label.clone()
-            } else if target.frozen {
-                "调整冻结前缀".to_string()
-            } else {
-                format!("冻结至「{column_name}」")
-            },
-            action: ContextAction::ToggleFreeze(target.column),
-            separator_before: false,
-            disabled: false,
+    let mut items = column_freeze_items(target, false);
+    items.push(ContextMenuItem {
+        label: format!("隐藏「{column_name}」"),
+        action: ContextAction::HideColumn(target.column),
+        separator_before: false,
+        disabled: false,
+    });
+    items.push(ContextMenuItem {
+        label: format!("列统计「{column_name}」"),
+        action: ContextAction::ColumnStats {
+            column: target.column,
         },
-        ContextMenuItem {
-            label: format!("隐藏「{column_name}」"),
-            action: ContextAction::HideColumn(target.column),
-            separator_before: false,
-            disabled: false,
-        },
-        ContextMenuItem {
-            label: format!("列统计「{column_name}」"),
-            action: ContextAction::ColumnStats {
-                column: target.column,
-            },
-            separator_before: false,
-            disabled: false,
-        },
-    ];
+        separator_before: false,
+        disabled: false,
+    });
     if target.hidden_columns > 0 {
         items.push(ContextMenuItem {
             label: tr("显示全部列").to_string(),
@@ -1002,33 +1051,22 @@ pub fn column_browser_menu_items(target: &ContextTarget) -> Vec<ContextMenuItem>
             separator_before: false,
             disabled: false,
         },
-        ContextMenuItem {
-            label: if !target.freeze_label.is_empty() {
-                target.freeze_label.clone()
-            } else if target.frozen {
-                "调整冻结前缀".to_string()
-            } else {
-                format!("冻结至「{column_name}」")
-            },
-            action: ContextAction::ToggleFreeze(target.column),
-            separator_before: false,
-            disabled: false,
-        },
-        ContextMenuItem {
-            label: format!("隐藏「{column_name}」"),
-            action: ContextAction::HideColumn(target.column),
-            separator_before: false,
-            disabled: false,
-        },
-        ContextMenuItem {
-            label: format!("列统计「{column_name}」"),
-            action: ContextAction::ColumnStats {
-                column: target.column,
-            },
-            separator_before: false,
-            disabled: false,
-        },
     ];
+    items.extend(column_freeze_items(target, false));
+    items.push(ContextMenuItem {
+        label: format!("隐藏「{column_name}」"),
+        action: ContextAction::HideColumn(target.column),
+        separator_before: false,
+        disabled: false,
+    });
+    items.push(ContextMenuItem {
+        label: format!("列统计「{column_name}」"),
+        action: ContextAction::ColumnStats {
+            column: target.column,
+        },
+        separator_before: false,
+        disabled: false,
+    });
     if target.sort_active {
         items.push(ContextMenuItem {
             label: format!("取消排序「{column_name}」"),
@@ -1191,6 +1229,8 @@ pub(crate) fn context_menu(
         rows: delegate.view_len(),
         frozen: delegate.is_frozen(column),
         freeze_label: delegate.freeze_menu_label(column, &column_name),
+        right_frozen: delegate.is_right_frozen(column),
+        freeze_prefix_allowed: delegate.can_freeze_through(column),
         hidden_columns: delegate.hidden.len(),
         insight: insight_available,
         // 【结果集二次分析】整表入口独立判定（钩子在 + 有行；不要求绑定连接）
@@ -1342,6 +1382,41 @@ pub(crate) fn context_menu(
                     PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                         table.update(app, |state, cx| {
                             state.delegate_mut().toggle_freeze(column);
+                            state.refresh(cx);
+                        });
+                        if let Some(queue) = &queue {
+                            queue.request(ResultRequest::ColumnLayoutChanged, app);
+                        }
+                    }),
+                );
+            }
+            ContextAction::PinColumnLeft(column) | ContextAction::PinColumnRight(column) => {
+                let right = matches!(item.action, ContextAction::PinColumnRight(_));
+                let table = cx.entity().clone();
+                let queue = delegate.action_queue.clone();
+                menu = shade(
+                    menu,
+                    item.disabled,
+                    PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
+                        table.update(app, |state, cx| {
+                            state.delegate_mut().pin_column_to_edge(column, right);
+                            state.refresh(cx);
+                        });
+                        if let Some(queue) = &queue {
+                            queue.request(ResultRequest::ColumnLayoutChanged, app);
+                        }
+                    }),
+                );
+            }
+            ContextAction::UnfreezeRightColumns => {
+                let table = cx.entity().clone();
+                let queue = delegate.action_queue.clone();
+                menu = shade(
+                    menu,
+                    item.disabled,
+                    PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
+                        table.update(app, |state, cx| {
+                            state.delegate_mut().unfreeze_right_columns();
                             state.refresh(cx);
                         });
                         if let Some(queue) = &queue {

@@ -102,6 +102,8 @@ fn target(value: &str, name: &str, column: usize) -> ContextTarget {
         rows: 2,
         frozen: false,
         freeze_label: String::new(),
+        right_frozen: false,
+        freeze_prefix_allowed: true,
         hidden_columns: 0,
         insight: false,
         analyze: false,
@@ -366,7 +368,9 @@ fn context_menu_offers_filter_copy_and_freeze() {
             "编辑筛选设置…",
             "按「name」升序",
             "按「name」降序",
-            "冻结「name」",
+            "固定到左侧「name」",
+            "固定到右侧「name」",
+            "冻结至「name」",
             "隐藏「name」",
             "列统计「name」",
             // 【布局段】呈现方式组（记录 / 切换表示 / 网格·文本）+ 选中统计三颗，
@@ -445,14 +449,16 @@ fn context_menu_offers_filter_copy_and_freeze() {
         items[14].separator_before,
         "列级视图段（冻结起）与上方行级动作段之间要有一条分隔线（DBeaver `:3219` 的 Separator）"
     );
-    assert_eq!(items[14].action, ContextAction::ToggleFreeze(1));
+    assert_eq!(items[14].action, ContextAction::PinColumnLeft(1));
+    assert_eq!(items[15].action, ContextAction::PinColumnRight(1));
+    assert_eq!(items[16].action, ContextAction::ToggleFreeze(1));
     assert_eq!(
-        items[15].action,
+        items[17].action,
         ContextAction::HideColumn(1),
-        "【P2】隐藏此列跟在冻结后（都是列级动作）"
+        "【P2】隐藏此列跟在固定动作后（都是列级动作）"
     );
     assert_eq!(
-        items[16].action,
+        items[18].action,
         ContextAction::ColumnStats { column: 1 },
         "【P2-3】列统计与隐藏同组"
     );
@@ -465,15 +471,16 @@ fn context_menu_offers_filter_copy_and_freeze() {
 
     let mut done = target.clone();
     done.frozen = true;
+    done.freeze_label = "取消左侧冻结".to_string();
     let items = context_menu_items(&done);
-    assert_eq!(items[14].label, "取消冻结此列", "已冻结时给的是反向动作");
+    assert_eq!(items[16].label, "取消左侧冻结", "左前缀边界给的是取消动作");
 
     // 【P2】隐藏了列才出现「显示全部列」
     let mut hidden = target.clone();
     hidden.hidden_columns = 2;
     let items = context_menu_items(&hidden);
     assert_eq!(
-        items[17].action,
+        items[19].action,
         ContextAction::ShowAllColumns,
         "隐藏非空时给恢复入口（排在「列统计」之后）"
     );
@@ -1240,6 +1247,66 @@ fn freezing_columns_toggles_and_resets_with_data() {
 
     grid.set_data(vec!["a".to_string()], vec![vec!["1".to_string()]]);
     assert!(!grid.is_frozen(0), "换了一份结果：冻结不跟过来");
+}
+
+#[test]
+fn edge_pins_move_columns_into_contiguous_groups_and_unfreeze_keeps_order() {
+    let mut grid = ResultGridDelegate::empty("尚未执行");
+    grid.set_data(
+        vec![
+            "a".to_string(),
+            "b".to_string(),
+            "c".to_string(),
+            "d".to_string(),
+        ],
+        vec![vec![
+            "1".to_string(),
+            "2".to_string(),
+            "3".to_string(),
+            "4".to_string(),
+        ]],
+    );
+
+    assert!(grid.pin_column_to_edge(2, true));
+    assert_eq!(grid.view_column_indices(), vec![0, 1, 3, 2]);
+    assert_eq!(grid.frozen_right_column_snapshot(), vec!["c".to_string()]);
+    assert_eq!(grid.frozen_visible_suffix_len(), 1);
+
+    assert!(grid.pin_column_to_edge(1, true));
+    assert_eq!(grid.view_column_indices(), vec![0, 3, 2, 1]);
+    assert_eq!(
+        grid.frozen_right_column_snapshot(),
+        vec!["c".to_string(), "b".to_string()]
+    );
+    assert_eq!(grid.frozen_visible_suffix_len(), 2);
+    assert!(grid.is_visible_frozen_right(2));
+    assert!(grid.is_visible_frozen_right(3));
+
+    assert!(grid.pin_column_to_edge(3, false));
+    assert_eq!(grid.view_column_indices(), vec![3, 0, 2, 1]);
+    assert_eq!(grid.frozen_column_snapshot(), vec!["d".to_string()]);
+    assert_eq!(grid.frozen_visible_prefix_len(), 1);
+
+    assert!(!grid.can_freeze_through(0), "左前缀不能覆盖右后缀");
+    let left_before = grid.frozen_column_snapshot();
+    assert!(!grid.toggle_freeze(0), "冲突时不扩展左前缀");
+    assert_eq!(grid.frozen_column_snapshot(), left_before);
+
+    assert!(grid.unfreeze_right_columns());
+    assert_eq!(
+        grid.view_column_indices(),
+        vec![3, 0, 2, 1],
+        "取消固定不恢复原位置"
+    );
+    assert!(grid.frozen_right_column_snapshot().is_empty());
+    assert_eq!(grid.frozen_column_snapshot(), vec!["d".to_string()]);
+
+    assert!(grid.can_freeze_through(0));
+    assert!(grid.toggle_freeze(0));
+    assert_eq!(
+        grid.frozen_column_snapshot(),
+        vec!["d".to_string(), "a".to_string()]
+    );
 }
 
 /// 【B15】筛选只改视图行序：命中那些行还在原位，行号跟的是视图
@@ -2258,6 +2325,8 @@ fn column_menu_is_the_column_level_subset() {
         rows: 12,
         frozen: false,
         freeze_label: String::new(),
+        right_frozen: false,
+        freeze_prefix_allowed: true,
         hidden_columns: 0,
         insight: false,
         analyze: false,
@@ -2310,6 +2379,8 @@ fn column_menu_ends_with_the_four_filter_commands() {
         rows: 12,
         frozen: false,
         freeze_label: String::new(),
+        right_frozen: false,
+        freeze_prefix_allowed: true,
         hidden_columns: 0,
         insight: false,
         analyze: false,
@@ -2516,6 +2587,8 @@ fn column_menu_shows_conditional_items() {
         rows: 5,
         frozen: true,
         freeze_label: "取消左侧冻结".to_string(),
+        right_frozen: false,
+        freeze_prefix_allowed: true,
         hidden_columns: 2,
         insight: true,
         analyze: false,
@@ -2611,6 +2684,8 @@ fn column_menu_lists_distinct_values_and_clear_only_when_active() {
         rows: 9,
         frozen: false,
         freeze_label: String::new(),
+        right_frozen: false,
+        freeze_prefix_allowed: true,
         hidden_columns: 0,
         insight: false,
         analyze: false,
@@ -6157,7 +6232,7 @@ fn context_menu_sections_follow_fill_context_menu_order() {
         .expect("排序段至少有一项");
     let insert_row = index(ContextAction::InsertRowBelow(0));
     let delete_row = index(ContextAction::DeleteRow(0));
-    let freeze = index(ContextAction::ToggleFreeze(1));
+    let freeze = index(ContextAction::PinColumnLeft(1));
 
     assert!(
         last_copy < save_filter,
