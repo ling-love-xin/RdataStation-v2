@@ -1621,11 +1621,16 @@ fn menu_render_is_wide_enough_and_separators_are_not_items(cx: &mut TestAppConte
         .iter()
         .filter(|s| s.role() == Some(gpui_kit::Role::MenuItem))
         .collect();
-    // 只读说明行 + 新建 / 打开 / 项目中心 / 重命名 / 显示位置 / 取消归档 / 关闭 = 8 行。
+    // 只读说明行走 `PopupMenuItem::label`——说明行不是命令，kit 1.1.0 起它不带 MenuItem
+    // 角色，所以这里只剩 7 条真命令（两条分隔线同样不算菜单项）。
     assert_eq!(
         items.len(),
-        8,
-        "菜单行数应等于规格条数（两条分隔线不算菜单项）"
+        7,
+        "菜单行数应等于命令条数（说明行与两条分隔线都不算菜单项）"
+    );
+    assert!(
+        rows.iter().any(|s| s.label() == Some("只读：写操作不可用")),
+        "只读说明行仍要在无障碍树里（只是不占菜单项角色）"
     );
     assert!(
         items.iter().all(|s| s.label().is_some()),
@@ -1634,7 +1639,6 @@ fn menu_render_is_wide_enough_and_separators_are_not_items(cx: &mut TestAppConte
 
     let labels: Vec<&str> = items.iter().filter_map(|s| s.label()).collect();
     for expected in [
-        "只读：写操作不可用",
         "新建项目…",
         "打开现有目录…",
         "项目中心…",
@@ -1663,8 +1667,8 @@ fn menu_render_is_wide_enough_and_separators_are_not_items(cx: &mut TestAppConte
         );
     }
 
-    // 禁用态进无障碍树（只读说明行 + 重命名 + 取消归档）。
-    for label in ["只读：写操作不可用", "重命名…", "取消归档"] {
+    // 禁用态进无障碍树（重命名 + 取消归档；只读说明行不是菜单项，单独在上面断言存在）。
+    for label in ["重命名…", "取消归档"] {
         let row = items
             .iter()
             .find(|s| s.label() == Some(label))

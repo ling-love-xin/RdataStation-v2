@@ -446,17 +446,18 @@ fn outline_section_collapses_from_its_whole_title_row(cx: &mut TestAppContext) {
     assert!(visible(cx, "conn-sec-body-conn"), "展开时正文应可见");
     let expanded_bottom = next_row_bottom(cx);
 
-    // 收起：状态 + 几何（spring 收敛后正文被夹成不可见、后面的分组上移）。
+    // 收起：状态 + 几何（spring 收敛后正文不再绘制，后面的分组上移）。
     cx.update(|_, _| dialog.toggle_section("conn"));
     settle_reveal(cx);
     assert!(is_collapsed(cx, "conn"), "收起后状态应为折叠");
+    assert!(!visible(cx, "conn-sec-body-conn"), "收起后正文应不可见");
+    // 完全收起 = 揭示进度归 0，`MotionReveal` 连 prepaint 都跳过，内容体在观测里
+    // 直接查不到（不是夹成 0 高）——收起因此不付布局 / 绘制成本；展开可逆由下面覆盖。
     assert!(
-        !visible(cx, "conn-sec-body-conn"),
-        "收起后正文应被揭示进度夹成不可见"
-    );
-    assert!(
-        snap(cx, "conn-sec-body-conn").bounds().size.width > gpui_kit::Pixels::default(),
-        "收起只是夹高度：正文仍挂载（宽度还在），而不是被删掉重建"
+        cx.update(|window, _| window
+            .try_find(ElementId::Name(SharedString::from("conn-sec-body-conn")))
+            .is_none()),
+        "完全收起后内容体不再挂载（MotionReveal 跳过 prepaint），而不是只被夹成 0 高"
     );
     let folded_bottom = next_row_bottom(cx);
     assert!(
