@@ -20,6 +20,12 @@ use crate::ports::{Presentation, ResultActionQueue, ResultRequest, RightTab};
 use workbench_shell::result_style::TypeStylePrefs;
 
 impl ResultPanel {
+    /// 面板根焦点句柄：供 app 层内层 Dock 的结果页适配器转发 [`Focusable`]，
+    /// 让 Dock 页签激活后键盘焦点仍落在面板（网格 / 面板级键位）上，而不是适配器空壳。
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+
     /// 构造空面板：建筛选输入框（含 300ms 防抖订阅）。
     ///
     /// 网格实体由编辑器构造期创建（钩子注入依赖 editor 动作），经 [`Self::set_grids`]
