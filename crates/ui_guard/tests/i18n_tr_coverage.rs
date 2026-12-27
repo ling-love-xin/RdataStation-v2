@@ -105,7 +105,7 @@ const BASELINE: &[(&str, usize)] = &[
     ("crates/insight/src/workspace/probe_dialog.rs", 3),
     ("crates/mock/src/mock_view/detail/column_dialog.rs", 3),
     ("crates/mock/src/mock_view/detail/render.rs", 8),
-    ("crates/mock/src/mock_view/panel/dialogs.rs", 14),
+    ("crates/mock/src/mock_view/panel/dialogs.rs", 13),
     ("crates/mock/src/mock_view/panel/mod.rs", 1),
     ("crates/mock/src/mock_view/panel/sinks.rs", 2),
     ("crates/mock/src/mock_view/panel/view/central.rs", 10),
@@ -136,10 +136,10 @@ const BASELINE: &[(&str, usize)] = &[
     // 5 = i18n 自测**故意**用未登记词（`tr("未登记词")`、`tr_fmt("未登记的模板 {} 与 {}")`
     // 等），用来验证「未登记 → 回退中文」这条路径。它们永远不该进词表，故留在基线。
     ("crates/shared/src/i18n.rs", 5),
-    ("crates/workbench/src/components/add_source/dialog.rs", 103),
+    ("crates/workbench/src/components/add_source/dialog.rs", 97),
     (
         "crates/workbench/src/components/add_source/file_form_window.rs",
-        13,
+        12,
     ),
     (
         "crates/workbench/src/components/add_source/registry_host.rs",
@@ -151,7 +151,7 @@ const BASELINE: &[(&str, usize)] = &[
     ),
     (
         "crates/workbench/src/components/add_source/source_form_window.rs",
-        23,
+        21,
     ),
     ("crates/workbench/src/components/add_source/window.rs", 22),
     ("crates/workbench/src/components/cred_manager.rs", 11),
@@ -168,7 +168,6 @@ const BASELINE: &[(&str, usize)] = &[
     ("crates/workbench/src/unlock.rs", 7),
     ("crates/workbench/src/view/actions.rs", 2),
     ("crates/workbench/src/view/dock.rs", 1),
-    ("crates/workbench/src/view/status.rs", 2),
 ];
 
 fn repo_root() -> PathBuf {

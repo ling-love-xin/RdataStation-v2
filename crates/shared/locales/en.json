@@ -1993,5 +1993,8 @@
   "SQL 编辑器尚未装配，请先从主界面打开 SQL 编辑器后重试。": "The SQL editor is not wired yet. Open the SQL editor from the main window and try again.",
   "已在 SQL 编辑器打开（仅预填，未自动执行），可在编辑器中运行。": "Opened in the SQL editor (prefilled only, not auto-run); run it there.",
   "已在 SQL 编辑器打开；当前未选中连接，文档为只读，请在编辑器中选择连接后再运行。": "Opened in the SQL editor; no connection is selected, so the document is read-only. Choose a connection in the editor before running.",
-  "打开 SQL 编辑器失败：{}": "Failed to open the SQL editor: {}"
+  "打开 SQL 编辑器失败：{}": "Failed to open the SQL editor: {}",
+  "‹ 返回列表": "‹ Back to list",
+  "增加秘密": "Add secret",
+  "主窗口不可用，无法打开 SQL 编辑器：{}": "Main window unavailable; cannot open the SQL editor: {}"
 }
