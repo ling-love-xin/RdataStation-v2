@@ -238,11 +238,15 @@ impl WorkspaceSlots {
         self.active.and_then(|id| self.slots.get(&id).map(|s| s.kind))
     }
 
-    /// 失败回执的切页策略：活动页是结果网格时只告警、不抢切；其余情况（无活动页 / 辅助页）
-    /// 自动打开并切换到日志页。是否真的建页、亮徽标由 app 宿主执行，本方法只给决策。
-    pub fn failure_route(&self) -> FailureRoute {
-        match self.active_kind() {
-            Some(SlotKind::Result) => FailureRoute::AlertLogOnly,
+    /// 失败回执的切页策略：活动页是**有内容的**结果网格时只告警、不抢切；其余情况
+    /// （无活动页 / 辅助页 / 活动结果页仍是无内容空占位）自动打开并切换到日志页。
+    /// 是否真的建页、亮徽标由 app 宿主执行，本方法只给决策。
+    ///
+    /// `active_result_has_content` 由宿主按活动结果页 `ResultPanel::has_content` 传入：
+    /// 首屏空占位结果槽虽在 [`SlotKind::Result`] 种类上，但没有可见网格，按「无可见结果网格」处理。
+    pub fn failure_route(&self, active_result_has_content: bool) -> FailureRoute {
+        match (self.active_kind(), active_result_has_content) {
+            (Some(SlotKind::Result), true) => FailureRoute::AlertLogOnly,
             _ => FailureRoute::OpenLog,
         }
     }
@@ -409,28 +413,35 @@ mod tests {
     }
 
     #[test]
-    fn failure_route_depends_on_active_page() {
+    fn failure_route_depends_on_active_page_and_content() {
         let mut ws = WorkspaceSlots::default();
         // 空态：自动开日志。
-        assert_eq!(ws.failure_route(), FailureRoute::OpenLog);
+        assert_eq!(ws.failure_route(false), FailureRoute::OpenLog);
 
         let log = ws.ensure_aux(AuxKind::Log); // 空时激活日志
         assert_eq!(
-            ws.failure_route(),
+            ws.failure_route(false),
             FailureRoute::OpenLog,
             "停在日志页也走打开（幂等激活同一页）"
         );
 
         ws.open_result("R").unwrap();
+        // 活动结果槽但仍是无内容空占位：没有可见网格，按空态自动开日志。
         assert_eq!(
-            ws.failure_route(),
+            ws.failure_route(false),
+            FailureRoute::OpenLog,
+            "空占位结果页不算正在看网格"
+        );
+        // 活动结果页已有网格内容：不抢切，仅亮错误徽标。
+        assert_eq!(
+            ws.failure_route(true),
             FailureRoute::AlertLogOnly,
             "正在看结果网格时不抢切，仅亮错误徽标"
         );
 
         ws.activate(log).unwrap();
         assert_eq!(
-            ws.failure_route(),
+            ws.failure_route(false),
             FailureRoute::OpenLog,
             "切回辅助页后恢复自动打开"
         );
