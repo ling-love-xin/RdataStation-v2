@@ -1356,6 +1356,48 @@ impl EditorResultHost {
             .map(|(slot, _)| *slot)
     }
 
+    /// 按 Dock 槽位找该页绑定结果集的当前存储下标（`SetId` 翻译，删除 / 重排后不漂移）。
+    pub(crate) fn page_store_index(&self, slot: SlotId, cx: &App) -> Option<usize> {
+        let document = self.document(cx);
+        let set_id = self.pages.get(&slot).and_then(|page| page.set_id)?;
+        self.store
+            .borrow()
+            .store()
+            .index_of_set_id(&document, set_id)
+    }
+
+    /// 页签右键菜单的只读快照：钉住态与该页「分析 / 进入引擎」入口可用性。
+    ///
+    /// 菜单在 `ResultPagePanel::tab_context_menu` 构建时调用，只读取、不写状态；
+    /// 网格可用性以该页自己的 `ResultPanel` 代理为准（每页一个活实体，不读活动页）。
+    pub(crate) fn page_menu_state(
+        &self,
+        slot: SlotId,
+        cx: &App,
+    ) -> crate::editor_result_page::PageMenuState {
+        let document = self.document(cx);
+        let Some(page) = self.pages.get(&slot) else {
+            return Default::default();
+        };
+        let set_id = page.set_id;
+        let pinned = {
+            let store = self.store.borrow();
+            set_id
+                .and_then(|id| store.store().index_of_set_id(&document, id))
+                .is_some_and(|index| store.store().is_pinned(&document, index))
+        };
+
+        let panel = page.panel.read(cx);
+        let grid = panel.grid().read(cx);
+        let delegate = grid.delegate();
+        crate::editor_result_page::PageMenuState {
+            has_set: set_id.is_some(),
+            pinned,
+            can_analyze: delegate.analyze_result_set_available(),
+            engine_ready: delegate.enter_engine_available(),
+        }
+    }
+
     /// 当前活动结果页的活状态。
     ///
     /// 仅在确认存在活动页时调用：`render` / `refresh` 已在 `pages.is_empty()` 时走空态提前

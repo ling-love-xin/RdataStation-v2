@@ -17,6 +17,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::component::dock::{BasePanel, Panel as DockPanel, PanelEvent};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, SharedString,
     WeakEntity, Window,
@@ -25,6 +26,80 @@ use result_panel::panel::ResultPanel;
 
 use crate::editor_result_view::EditorResultHost;
 use crate::editor_workspace::SlotId;
+
+/// 结果页签右键菜单的只读展示快照（Host 从槽位 / 存储 / 该页网格投影，菜单构建不写状态）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PageMenuState {
+    /// 该页已绑定结果集稳定身份；无 `SetId` 的占位页不显示数据动作。
+    pub has_set: bool,
+    /// 该份结果是否被用户钉住（决定菜单文案与页签图钉）。
+    pub pinned: bool,
+    /// 该页网格的「分析这份结果集…」入口可用（钩子在 + 视图有行）。
+    pub can_analyze: bool,
+    /// 该页网格的「进入分析引擎…」入口可用（宿主装口 + 视图有行）。
+    pub engine_ready: bool,
+}
+
+/// 页签右键菜单动作；点击后交 Host 按被右键的 [`SlotId`] 派发，复用既有 `ResultRequest` 链路。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PageMenuAction {
+    Analyze,
+    EnterEngine,
+    Rename,
+    TogglePin,
+}
+
+/// 一条菜单项的纯展示规格（渲染层只按规格挂事件，菜单结构可单测）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PageMenuEntry {
+    pub action: PageMenuAction,
+    pub label: String,
+    pub enabled: bool,
+    /// 在该项之前插入分隔线（把「分析 / 引擎」组与「重命名 / 钉住」组分开）。
+    pub separator_before: bool,
+}
+
+/// 由快照推导菜单条目（纯函数）：不可用的分析 / 引擎入口直接不出现，对齐旧 sets 条口径。
+pub(crate) fn page_menu_entries(state: PageMenuState) -> Vec<PageMenuEntry> {
+    if !state.has_set {
+        return Vec::new();
+    }
+    let mut entries = Vec::new();
+    if state.can_analyze {
+        entries.push(PageMenuEntry {
+            action: PageMenuAction::Analyze,
+            label: "分析这份结果集…".to_string(),
+            enabled: true,
+            separator_before: false,
+        });
+    }
+    if state.engine_ready {
+        entries.push(PageMenuEntry {
+            action: PageMenuAction::EnterEngine,
+            label: "进入分析引擎…".to_string(),
+            enabled: true,
+            separator_before: false,
+        });
+    }
+    // 重命名 / 钉住对任何已落库结果页可用；若上方有分析组，先插一条分隔。
+    entries.push(PageMenuEntry {
+        action: PageMenuAction::Rename,
+        label: "重命名…".to_string(),
+        enabled: true,
+        separator_before: !entries.is_empty(),
+    });
+    entries.push(PageMenuEntry {
+        action: PageMenuAction::TogglePin,
+        label: if state.pinned {
+            "取消钉住".to_string()
+        } else {
+            "钉住".to_string()
+        },
+        enabled: true,
+        separator_before: false,
+    });
+    entries
+}
 
 /// 内层 Dock 中的一个结果页：持有表格内核实体并转发 dock 面板契约。
 pub struct ResultPagePanel {
@@ -126,6 +201,49 @@ impl DockPanel for ResultPagePanel {
     fn tab_name(&self, _cx: &App) -> Option<SharedString> {
         Some(self.tab_name.clone())
     }
+
+    /// 页签右键的对象级动作（分析 / 进入分析引擎 / 重命名 / 钉住）。
+    ///
+    /// Dock 原生菜单会在本钩子返回后自动补分隔线与「缩放 / 关闭 / 关闭其他 / 关闭全部」，
+    /// 因此这里不重复提供关闭项。菜单构建只只读 Host 快照；点击时才 `host.update` 派发，
+    /// 避免在面板更新栈内同步改 Host。无宿主（裸面板 / 测试）时不追加业务项。
+    fn tab_context_menu(
+        &mut self,
+        menu: PopupMenu,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PopupMenu {
+        let Some(host) = self.host.upgrade() else {
+            return menu;
+        };
+        let slot = self.slot;
+        let state = {
+            let host_ref = host.read(cx);
+            host_ref.page_menu_state(slot, cx)
+        };
+        let entries = page_menu_entries(state);
+        if entries.is_empty() {
+            return menu;
+        }
+
+        let mut menu = menu;
+        for entry in entries {
+            if entry.separator_before {
+                menu = menu.separator();
+            }
+            let host = host.clone();
+            let action = entry.action;
+            let label = entry.label;
+            menu = menu.item(
+                PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    let _ = host.update(cx, |host, cx| {
+                        host.run_page_menu_action(slot, action, window, cx);
+                    });
+                }),
+            );
+        }
+        menu
+    }
 }
 
 impl EventEmitter<PanelEvent> for ResultPagePanel {}
@@ -141,5 +259,81 @@ impl Render for ResultPagePanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // 转发到 ResultPanel 的自定义纯读渲染（返回 AnyElement，本身即 IntoElement）。
         self.panel.read(cx).render(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(has_set: bool) -> PageMenuState {
+        PageMenuState {
+            has_set,
+            pinned: false,
+            can_analyze: false,
+            engine_ready: false,
+        }
+    }
+
+    #[test]
+    fn empty_when_page_has_no_set() {
+        assert!(page_menu_entries(state(false)).is_empty());
+    }
+
+    #[test]
+    fn rename_and_pin_only_without_analysis_entries() {
+        let entries = page_menu_entries(state(true));
+        assert_eq!(
+            entries.iter().map(|e| e.action).collect::<Vec<_>>(),
+            vec![PageMenuAction::Rename, PageMenuAction::TogglePin]
+        );
+        // 分析 / 引擎组缺失时，重命名是第一项，不应在菜单顶部插分隔。
+        assert!(!entries[0].separator_before);
+        assert_eq!(entries[1].label, "钉住");
+    }
+
+    #[test]
+    fn full_menu_order_separator_and_pin_label() {
+        let mut s = state(true);
+        s.can_analyze = true;
+        s.engine_ready = true;
+        let entries = page_menu_entries(s);
+        assert_eq!(
+            entries.iter().map(|e| e.action).collect::<Vec<_>>(),
+            vec![
+                PageMenuAction::Analyze,
+                PageMenuAction::EnterEngine,
+                PageMenuAction::Rename,
+                PageMenuAction::TogglePin,
+            ]
+        );
+        assert!(!entries[0].separator_before);
+        assert!(!entries[1].separator_before);
+        assert!(entries[2].separator_before, "重命名前分隔分析组");
+        assert!(!entries[3].separator_before);
+    }
+
+    #[test]
+    fn pinned_flips_toggle_label() {
+        let mut s = state(true);
+        s.pinned = true;
+        let entries = page_menu_entries(s);
+        assert_eq!(entries.last().unwrap().label, "取消钉住");
+    }
+
+    #[test]
+    fn engine_only_still_separates_before_rename() {
+        let mut s = state(true);
+        s.engine_ready = true;
+        let entries = page_menu_entries(s);
+        assert_eq!(
+            entries.iter().map(|e| e.action).collect::<Vec<_>>(),
+            vec![
+                PageMenuAction::EnterEngine,
+                PageMenuAction::Rename,
+                PageMenuAction::TogglePin,
+            ]
+        );
+        assert!(entries[1].separator_before);
     }
 }

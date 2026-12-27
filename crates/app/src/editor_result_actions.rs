@@ -86,6 +86,42 @@ impl EditorResultHost {
         unlanded
     }
 
+    /// Dock 结果页签右键菜单入口：先把 Dock 前台与存储活动态切到被右键的槽位，
+    /// 再复用 [`Self::dispatch_one`] 走既有请求链路（钉住 / 重命名 / 分析 / 进入引擎）。
+    ///
+    /// 反向 `select_slot` 触发的面板 `set_active` 是下一 tick 的边沿通知，不会在本
+    /// Host 更新栈内重入；这里随后同步做一次模型对齐，保证紧接着的分派按目标页生效。
+    pub(crate) fn run_page_menu_action(
+        &mut self,
+        slot: crate::editor_workspace::SlotId,
+        action: crate::editor_result_page::PageMenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace.select_slot(slot, window, cx);
+        self.on_dock_page_activated(slot, window, cx);
+
+        let index = self.page_store_index(slot, cx);
+        match action {
+            crate::editor_result_page::PageMenuAction::TogglePin => {
+                if let Some(index) = index {
+                    let _ = self.dispatch_one(ResultRequest::TogglePin(index), window, cx);
+                }
+            }
+            crate::editor_result_page::PageMenuAction::Rename => {
+                if let Some(index) = index {
+                    let _ = self.dispatch_one(ResultRequest::BeginRename(index), window, cx);
+                }
+            }
+            crate::editor_result_page::PageMenuAction::Analyze => {
+                let _ = self.dispatch_one(ResultRequest::AnalysisCustom, window, cx);
+            }
+            crate::editor_result_page::PageMenuAction::EnterEngine => {
+                let _ = self.dispatch_one(ResultRequest::EnterEngine, window, cx);
+            }
+        }
+    }
+
     /// 单条分派：`None` = 已落地；`Some(request)` = 执行类，原样交回 3-4b-2b / 3-5。
     ///
     /// 交回时必须保证参数**不丢**（含 `String` / 索引），所以返回整条请求而不是 `bool`。
