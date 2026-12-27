@@ -461,7 +461,7 @@ impl TypeStylePrefs {
 /// 前三档对齐 DBeaver `ResultSetPreferences.ColumnHeaderExtraContent`；[`Self::Both`]
 /// 是 RdataStation 自研扩展：类型与注释各占一行，空值仍保留灰色占位，避免不同列的
 /// 第二行有无造成表头视觉错位。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ColumnHeaderExtra {
     /// 不画附加行。DBeaver 侧 `getDescription` 直接返回 `null`
@@ -472,14 +472,12 @@ pub enum ColumnHeaderExtra {
     /// 画完整类型名：`DBUtils.getFullTypeName(...)`（`:3430`）。
     DataType,
     /// 同时画类型行与注释行；缺失值显示灰色占位符。
+    ///
+    /// 也是 `Default`：它是唯一「两行都给」的档，缺省不选最窄档是为了让新列
+    /// 一眼能看出类型，空值有灰色占位（与 DBeaver 默认 `NOTHING` 有意不同）。
+    #[default]
     #[serde(rename = "type_and_comment")]
     Both,
-}
-
-impl Default for ColumnHeaderExtra {
-    fn default() -> Self {
-        Self::Both
-    }
 }
 
 impl ColumnHeaderExtra {
