@@ -404,8 +404,23 @@ pub(crate) fn encrypt_network_config_vault(
 /// 读取后解密 `config` 里的敏感键（与 [`encrypt_network_config`] 对称）。
 ///
 /// 明文旧值（未带 `AES:`）原样返回，兼容升级前写入的档案。
+///
+/// **只适用于全局库**。从项目库（`<root>/.RSmeta/project.db`）读出的档案是项目 DEK
+/// 加密的，这里用全局钥集解不开（敏感键会带着 `AES:` 前缀原样留下），要用
+/// [`decrypt_network_config_for_conn`] 按连接所属域解密。
 pub fn decrypt_network_config(config: &str) -> Result<String, CoreError> {
     decrypt_network_config_vault(config, &CredentialVault::Global)
+}
+
+/// 按**连接所属钥匙域**解密网络档案 `config`（项目库连接走项目 DEK，回退全局钥集）。
+///
+/// 直查 SQL 的调用方（如 `connection_dialog` 解析 `P_net_*` 档案）拿不到
+/// `CredentialVault`，但拿得到 `conn`，必须用这个入口，否则项目钥密文解不开。
+pub fn decrypt_network_config_for_conn(
+    conn: &Connection,
+    config: &str,
+) -> Result<String, CoreError> {
+    decrypt_network_config_vault(config, &CredentialVault::for_conn(conn))
 }
 
 /// 按指定钥匙域解密；项目域自动回退全局钥集（旧密文懒迁移）。

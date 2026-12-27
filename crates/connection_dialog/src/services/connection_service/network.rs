@@ -242,7 +242,8 @@ fn project_query_two_layer(
 ///
 /// 这是**直查 SQL**（绕过 `network_store` 的读路径），所以必须自己解密 `config`：
 /// 网络档案的 `password` / `passphrase` 落库时已加密（§14 #34），不解密会让隧道拿
-/// `AES:…` 当密码用。
+/// `AES:…` 当密码用。项目库的密文由项目 DEK 加密，必须按连接所属钥匙域解密
+/// （`decrypt_network_config_for_conn`），用全局域入口解不开项目钥密文。
 fn project_query_network_config_with_auth(
     db_path: &std::path::Path,
     net_id: &str,
@@ -260,8 +261,9 @@ fn project_query_network_config_with_auth(
             },
         )
         .map_err(|e| e.to_string())?;
-    let config = engine::persistence::network_store::decrypt_network_config(&config)
-        .map_err(|e| e.to_string())?;
+    let config =
+        engine::persistence::network_store::decrypt_network_config_for_conn(&conn, &config)
+            .map_err(|e| e.to_string())?;
     Ok((network_type, config, auth_config_id))
 }
 
