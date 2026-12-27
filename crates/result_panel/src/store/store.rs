@@ -51,6 +51,31 @@ pub enum CountState {
     Failed(String),
 }
 
+/// 一份结果集槽位的**稳定身份**（与 `Vec` 下标解耦）。
+///
+/// `usize` 下标只是「当前展示顺序」的位置：[`ResultStore::remove_set`] /
+/// [`ResultStore::move_set`] 会让后续下标整体漂移，不能作为多页 Dock 槽位与存储之间的
+/// 身份。`SetId` 在槽位创建时分配、随槽位存活：
+/// - `Replace` / `Append` 命中同一槽位做 `reset_with` 时**保持不变**（同一页内容刷新）；
+/// - `NewSet` 新建槽位时分配新 id；
+/// - 删除 / 重排只移除或移动槽位，其余槽位 id 不变。
+///
+/// 分配器在 [`ResultStore`] 顶层单调递增，跨文档全局唯一（不要求连续）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SetId(u64);
+
+impl SetId {
+    /// 裸值（测试断言 / 跨层映射用；生产路径由存储分配）
+    pub fn raw(self) -> u64 {
+        self.0
+    }
+
+    /// 从裸值构造（仅用于测试或将来的持久化还原）
+    pub fn from_raw(value: u64) -> Self {
+        Self(value)
+    }
+}
+
 /// 一份结果集的槽位：条目 + 与它同生命周期的全部伴生状态（2026-11-05 自七个平行数组收敛）
 ///
 /// 原先 `sets` / `changes` / `histories` / `locals` / `row_histories` / `facts` / `pinned`
@@ -62,6 +87,8 @@ pub enum CountState {
 /// （与 [`FactState`] 同一取舍，见 `fact.rs`）；槽位整体 push / replace / remove。
 #[derive(Debug)]
 struct SetSlot {
+    /// 稳定身份（创建时由 [`ResultStore`] 分配；`reset_with` 保留，删除 / 重排随槽移动）
+    id: SetId,
     /// 结果条目（列 / 行 / 血缘 / 落位原料）
     entry: ResultEntry,
     /// 【T2a-3】**未提交变更**（格级三态；选中项切换不清空——用户切标签看别的结果，
@@ -88,9 +115,10 @@ struct SetSlot {
 }
 
 impl SetSlot {
-    /// 新槽位：条目 + 事实档落位，伴生状态全新（新结果是新数据）
-    fn new(entry: ResultEntry, fact: FactState) -> Self {
+    /// 新槽位：稳定身份 + 条目 + 事实档落位，伴生状态全新（新结果是新数据）
+    fn new(id: SetId, entry: ResultEntry, fact: FactState) -> Self {
         Self {
+            id,
             entry,
             changes: ChangeSet::new(),
             history: EditHistory::new(),
@@ -141,11 +169,19 @@ struct DocumentResults {
 #[derive(Debug, Default)]
 pub struct ResultStore {
     documents: Vec<DocumentResults>,
+    /// 下一个 [`SetId`] 裸值（从 1 开始，0 保留为无效）；单调递增、跨文档全局唯一。
+    next_set_id: u64,
 }
 
 impl ResultStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 分配一个新的稳定槽位身份（仅在确实要新建槽位时由 `push` 调用）。
+    fn allocate_set_id(&mut self) -> SetId {
+        self.next_set_id = self.next_set_id.saturating_add(1);
+        SetId(self.next_set_id)
     }
 
     /// 记录一条结果（落位见 [`ResultPlacement`]）
@@ -168,6 +204,10 @@ impl ResultStore {
         if placement == ResultPlacement::Grouping {
             return;
         }
+        // 预分配本次可能新建槽位的稳定身份：放在借用 `documents` 之前，避免与 `slot`
+        // 的可变借用冲突。`Replace` 命中既有槽位走 `reset_with` 时该号空转——id 只要求
+        // 唯一、不要求连续，空号无害。
+        let new_set_id = self.allocate_set_id();
         let slot = match self
             .documents
             .iter_mut()
@@ -190,7 +230,7 @@ impl ResultStore {
                 Some(current) => current.reset_with(entry, FactState::from_fact(fact)),
                 None => {
                     slot.slots
-                        .push(SetSlot::new(entry, FactState::from_fact(fact)));
+                        .push(SetSlot::new(new_set_id, entry, FactState::from_fact(fact)));
                     slot.active = 0;
                 }
             },
@@ -199,7 +239,7 @@ impl ResultStore {
             // 容纳了好多结果』。原型 §4.4「别动用户在看的」就此让位给「每次执行看新结果」）
             ResultPlacement::NewSet => {
                 slot.slots
-                    .push(SetSlot::new(entry, FactState::from_fact(fact)));
+                    .push(SetSlot::new(new_set_id, entry, FactState::from_fact(fact)));
                 slot.active = slot.slots.len() - 1;
             }
             // 【B5b】接在选中那份后面（取下一段）：列形状不一致时落成一份新结果
@@ -240,7 +280,7 @@ impl ResultStore {
                     current.reset_with(entry, FactState::from_fact(fact));
                 } else {
                     slot.slots
-                        .push(SetSlot::new(entry, FactState::from_fact(fact)));
+                        .push(SetSlot::new(new_set_id, entry, FactState::from_fact(fact)));
                     slot.active = 0;
                 }
             }
@@ -299,6 +339,36 @@ impl ResultStore {
         self.slot(document)
             .filter(|slot| !slot.slots.is_empty())
             .map(|slot| slot.active)
+    }
+
+    /// 某文档第 `index` 份结果的稳定身份（下标 → id；越界 / 无文档 = `None`）。
+    pub fn set_id_at(&self, document: &DocumentId, index: usize) -> Option<SetId> {
+        self.slot(document)
+            .and_then(|slot| slot.slots.get(index))
+            .map(|s| s.id)
+    }
+
+    /// 某文档当前选中结果的稳定身份（与 [`Self::active_index`] 同槽；空文档 = `None`）。
+    pub fn active_set_id(&self, document: &DocumentId) -> Option<SetId> {
+        self.slot(document)
+            .and_then(|slot| slot.slots.get(slot.active))
+            .map(|s| s.id)
+    }
+
+    /// 稳定身份 → 当前展示下标（删除 / 重排后用它重新定位；id 不存在 = `None`）。
+    ///
+    /// 多页 Dock 持有 [`SetId`] 作为数据身份，每次读写前用本方法翻译成当前 `usize`
+    /// 下标，再走既有按 index 的访问器——下标会随删除 / 重排漂移，id 不会。
+    pub fn index_of_set_id(&self, document: &DocumentId, id: SetId) -> Option<usize> {
+        self.slot(document)
+            .and_then(|slot| slot.slots.iter().position(|s| s.id == id))
+    }
+
+    /// 某文档全部结果的稳定身份（按当前展示顺序；与 [`Self::sets`] 同序，无文档为空）。
+    pub fn set_ids(&self, document: &DocumentId) -> Vec<SetId> {
+        self.slot(document)
+            .map(|slot| slot.slots.iter().map(|s| s.id).collect())
+            .unwrap_or_default()
     }
 
     /// 【CountRows】记下第 `index` 份结果的「实际总行数」
@@ -724,7 +794,7 @@ fn reorder_index(index: usize, from: usize, to: usize) -> usize {
 #[cfg(test)]
 mod tests {
     // 安全模式：显式列举（避免与 gpui-kit 测试宏冲突）
-    use super::ResultStore;
+    use super::{ResultStore, SetId};
     use crate::store::{
         ColumnKind, FactState, RESULT_SET_SOFT_LIMIT, ResultEntry, ResultPlacement, RowSource,
     };
@@ -870,6 +940,97 @@ mod tests {
         );
         assert_eq!(store.len(), 2);
         assert_eq!(active_sql(&store, "doc-2"), Some("select 2".to_string()));
+    }
+
+    /// 【刀3b-1】稳定 `SetId`：Replace 原地保留同一槽位身份，NewSet 新增且旧 id 不变。
+    #[test]
+    fn set_ids_are_stable_across_replace_and_new_set() {
+        let mut store = ResultStore::new();
+        let document = DocumentId::new("doc-id");
+
+        store.push(entry("doc-id", "select 1", 1), ResultPlacement::Replace, None);
+        let first = store.active_set_id(&document).expect("首份有 id");
+        assert_eq!(store.set_id_at(&document, 0), Some(first));
+        assert_eq!(store.index_of_set_id(&document, first), Some(0));
+
+        // 同槽 Replace（刷新 / 重跑）：槽位身份不变（reset_with 保留 id）
+        store.push(entry("doc-id", "select 2", 2), ResultPlacement::Replace, None);
+        assert_eq!(store.active_set_id(&document), Some(first));
+        assert_eq!(store.set_count(&document), 1);
+
+        // NewSet：新增一份，旧 id 不变，新 id 不同且活动指向新份
+        store.push(entry("doc-id", "select 3", 3), ResultPlacement::NewSet, None);
+        let second = store.active_set_id(&document).expect("新份有 id");
+        assert_ne!(second, first, "新结果集分配新 id");
+        assert_eq!(store.set_count(&document), 2);
+        assert_eq!(store.set_id_at(&document, 0), Some(first));
+        assert_eq!(store.set_id_at(&document, 1), Some(second));
+        assert_eq!(store.index_of_set_id(&document, first), Some(0));
+        assert_eq!(store.index_of_set_id(&document, second), Some(1));
+    }
+
+    /// 【刀3b-1】删除 / 重排后 id 随槽移动，id→下标翻译更新，其他槽 id 不串。
+    #[test]
+    fn set_ids_follow_slots_through_remove_and_move() {
+        let mut store = ResultStore::new();
+        let document = DocumentId::new("doc-move");
+        for sql in ["a", "b", "c"] {
+            store.push(entry("doc-move", sql, 1), ResultPlacement::NewSet, None);
+        }
+        let ids = store.set_ids(&document);
+        assert_eq!(ids.len(), 3);
+        let (a, b, c) = (ids[0], ids[1], ids[2]);
+        assert_eq!(store.active_set_id(&document), Some(c));
+
+        // 删除中间的 b：a/c 保留，c 前移，活动（c）随之下移一位
+        assert!(store.remove_set(&document, 1));
+        assert_eq!(store.set_ids(&document), vec![a, c]);
+        assert_eq!(store.index_of_set_id(&document, a), Some(0));
+        assert_eq!(store.index_of_set_id(&document, c), Some(1));
+        assert_eq!(store.index_of_set_id(&document, b), None, "被删 id 查不到");
+        assert_eq!(store.active_set_id(&document), Some(c));
+
+        // 再开 d：[a, c, d]，活动 d
+        store.push(entry("doc-move", "d", 1), ResultPlacement::NewSet, None);
+        let d = store.active_set_id(&document).expect("d 有 id");
+        assert_eq!(store.set_ids(&document), vec![a, c, d]);
+
+        // 把 a 从 0 拖到末尾 2：id 随槽移动，位置翻译更新
+        assert!(store.move_set(&document, 0, 2));
+        assert_eq!(store.set_ids(&document), vec![c, d, a]);
+        assert_eq!(store.index_of_set_id(&document, c), Some(0));
+        assert_eq!(store.index_of_set_id(&document, d), Some(1));
+        assert_eq!(store.index_of_set_id(&document, a), Some(2));
+
+        // 删除活动槽 d（现 index=1）：active 顺位到同位置（末位 a）
+        assert!(store.remove_set(&document, 1));
+        assert_eq!(store.set_ids(&document), vec![c, a]);
+        assert_eq!(store.index_of_set_id(&document, d), None);
+        assert_eq!(store.active_set_id(&document), Some(a));
+    }
+
+    /// 【刀3b-1】id 跨文档全局唯一；文档隔离查询返回空 / None。
+    #[test]
+    fn set_ids_are_unique_across_documents_and_isolated() {
+        let mut store = ResultStore::new();
+        store.push(entry("doc-x", "select 1", 1), ResultPlacement::Replace, None);
+        store.push(entry("doc-y", "select 1", 1), ResultPlacement::Replace, None);
+        let x = store.active_set_id(&DocumentId::new("doc-x")).unwrap();
+        let y = store.active_set_id(&DocumentId::new("doc-y")).unwrap();
+        assert_ne!(x, y);
+        assert_eq!(
+            store.index_of_set_id(&DocumentId::new("doc-x"), y),
+            None,
+            "别的文档的 id 在本文档查不到"
+        );
+        assert_eq!(
+            store.set_ids(&DocumentId::new("missing")),
+            Vec::<SetId>::new()
+        );
+        assert_eq!(
+            store.active_set_id(&DocumentId::new("missing")),
+            None
+        );
     }
 
     #[test]

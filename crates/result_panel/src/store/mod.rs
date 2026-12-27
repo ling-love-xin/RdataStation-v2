@@ -60,4 +60,4 @@ pub use entry::{
 pub use fact::FactState;
 pub use rows::{PAGE_ROWS, Row, Rows};
 pub use source::{RowSource, WINDOW_ROWS, WindowCache};
-pub use store::{CountState, ResultStore};
+pub use store::{CountState, ResultStore, SetId};
