@@ -402,14 +402,38 @@ impl ListDelegate for ColumnBrowserDelegate {
                                 },
                             ));
                         }
-                        result_grid::ContextAction::HideColumn(column) => {
+                        hide_action @ (result_grid::ContextAction::HideColumn(column)
+                        | result_grid::ContextAction::HideColumnsLeftThrough(
+                            column,
+                        )
+                        | result_grid::ContextAction::HideColumnsRightThrough(
+                            column,
+                        )) => {
+                            let edge = match hide_action {
+                                result_grid::ContextAction::HideColumn(_) => None,
+                                result_grid::ContextAction::HideColumnsLeftThrough(_) => Some(true),
+                                result_grid::ContextAction::HideColumnsRightThrough(_) => {
+                                    Some(false)
+                                }
+                                _ => None,
+                            };
                             let grid_entity = grid_entity.clone();
                             let queue = layout_queue.clone();
                             menu = menu.item(PopupMenuItem::new(item.label).on_click(
                                 move |_, _window, app| {
-                                    grid_entity.update(app, |state, cx| {
-                                        state.delegate_mut().hide_column(column);
-                                        state.refresh(cx);
+                                    grid_entity.update(app, |state, cx| match edge {
+                                        None => {
+                                            state.delegate_mut().hide_column(column);
+                                            state.refresh(cx);
+                                        }
+                                        Some(from_left) => {
+                                            if state
+                                                .delegate_mut()
+                                                .hide_columns_to_edge(column, from_left)
+                                            {
+                                                state.refresh(cx);
+                                            }
+                                        }
                                     });
                                     queue.request(ResultRequest::ColumnLayoutChanged, app);
                                 },

@@ -215,13 +215,28 @@ pub(crate) fn apply_item(
                 }
             }));
         }
-        ContextAction::HideColumn(column) => {
+        hide_action @ (ContextAction::HideColumn(column)
+        | ContextAction::HideColumnsLeftThrough(column)
+        | ContextAction::HideColumnsRightThrough(column)) => {
+            let edge = match hide_action {
+                ContextAction::HideColumn(_) => None,
+                ContextAction::HideColumnsLeftThrough(_) => Some(true),
+                ContextAction::HideColumnsRightThrough(_) => Some(false),
+                _ => None,
+            };
             let table = hooks.table.clone();
             let queue = hooks.layout_queue.clone();
             menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, app| {
-                table.update(app, |state, cx| {
-                    state.delegate_mut().hide_column(column);
-                    state.refresh(cx);
+                table.update(app, |state, cx| match edge {
+                    None => {
+                        state.delegate_mut().hide_column(column);
+                        state.refresh(cx);
+                    }
+                    Some(from_left) => {
+                        if state.delegate_mut().hide_columns_to_edge(column, from_left) {
+                            state.refresh(cx);
+                        }
+                    }
                 });
                 if let Some(queue) = &queue {
                     queue.request(ResultRequest::ColumnLayoutChanged, app);

@@ -157,6 +157,10 @@ pub enum ContextAction {
     UnfreezeRows,
     /// 【P2】隐藏这一**数据列**（从视图列里去掉；数据不动）
     HideColumn(usize),
+    /// 按当前显示序，从左缘隐藏到目标列。
+    HideColumnsLeftThrough(usize),
+    /// 按当前显示序，从目标列隐藏到右缘。
+    HideColumnsRightThrough(usize),
     /// 【P2】把隐藏的列全部放回来（显示全部列）
     ShowAllColumns,
     /// 【P2-3】这一**数据列**的统计（count / null / min / max / avg / sum）
@@ -604,12 +608,7 @@ pub fn context_menu_items(target: &ContextTarget) -> Vec<ContextMenuItem> {
     // 【DBeaver 对齐】列级视图动作段（边缘固定 / 冻结前缀 / 隐藏 / 统计）：对应 DBeaver
     // 在 edit 之后 `add(new Separator())`（`:3219`）再挂的 view 子菜单。
     items.extend(column_freeze_items(target, true));
-    items.push(ContextMenuItem {
-        label: format!("隐藏「{column_name}」"),
-        action: ContextAction::HideColumn(target.column),
-        separator_before: false,
-        disabled: false,
-    });
+    items.extend(column_hide_items(target));
     items.push(ContextMenuItem {
         label: format!("列统计「{column_name}」"),
         action: ContextAction::ColumnStats {
@@ -947,6 +946,31 @@ pub(crate) fn column_freeze_items(
     items
 }
 
+/// 列隐藏动作：单列隐藏 + 按当前显示序向左右边缘批量隐藏。
+pub(crate) fn column_hide_items(target: &ContextTarget) -> Vec<ContextMenuItem> {
+    let column_name = target.column_name.as_str();
+    vec![
+        ContextMenuItem {
+            label: format!("隐藏「{column_name}」"),
+            action: ContextAction::HideColumn(target.column),
+            separator_before: false,
+            disabled: false,
+        },
+        ContextMenuItem {
+            label: format!("从左到右隐藏至「{column_name}」"),
+            action: ContextAction::HideColumnsLeftThrough(target.column),
+            separator_before: false,
+            disabled: false,
+        },
+        ContextMenuItem {
+            label: format!("从右到左隐藏至「{column_name}」"),
+            action: ContextAction::HideColumnsRightThrough(target.column),
+            separator_before: false,
+            disabled: false,
+        },
+    ]
+}
+
 /// 列头菜单的**复制段**：复制列名 + 复制此列取值
 ///
 /// 真值 `ResultSetViewer.java:3151-3161` 只给 `COLUMN_HEADER` 落点挂 `CMD_COPY_COLUMN_NAMES`
@@ -975,12 +999,7 @@ pub(crate) fn column_copy_items(target: &ContextTarget) -> Vec<ContextMenuItem> 
 pub(crate) fn column_layout_items(target: &ContextTarget) -> Vec<ContextMenuItem> {
     let column_name = target.column_name.as_str();
     let mut items = column_freeze_items(target, false);
-    items.push(ContextMenuItem {
-        label: format!("隐藏「{column_name}」"),
-        action: ContextAction::HideColumn(target.column),
-        separator_before: false,
-        disabled: false,
-    });
+    items.extend(column_hide_items(target));
     items.push(ContextMenuItem {
         label: format!("列统计「{column_name}」"),
         action: ContextAction::ColumnStats {
@@ -1053,12 +1072,7 @@ pub fn column_browser_menu_items(target: &ContextTarget) -> Vec<ContextMenuItem>
         },
     ];
     items.extend(column_freeze_items(target, false));
-    items.push(ContextMenuItem {
-        label: format!("隐藏「{column_name}」"),
-        action: ContextAction::HideColumn(target.column),
-        separator_before: false,
-        disabled: false,
-    });
+    items.extend(column_hide_items(target));
     items.push(ContextMenuItem {
         label: format!("列统计「{column_name}」"),
         action: ContextAction::ColumnStats {
@@ -1472,10 +1486,15 @@ pub(crate) fn context_menu(
                     );
                 }
             }
-            ContextAction::HideColumn(column) => {
-                // 隐藏是**表格自己的事**（改视图列序），与冻结同一条路：点击在独立事件里，
-                // 可以安全地更新 delegate 并重建列组
-                // 【列布局落盘】改完交回「该存了」（口径同冻结）
+            hide_action @ (ContextAction::HideColumn(column)
+            | ContextAction::HideColumnsLeftThrough(column)
+            | ContextAction::HideColumnsRightThrough(column)) => {
+                let edge = match hide_action {
+                    ContextAction::HideColumn(_) => None,
+                    ContextAction::HideColumnsLeftThrough(_) => Some(true),
+                    ContextAction::HideColumnsRightThrough(_) => Some(false),
+                    _ => None,
+                };
                 let table = cx.entity().clone();
                 let queue = delegate.action_queue.clone();
                 menu = shade(
@@ -1483,8 +1502,18 @@ pub(crate) fn context_menu(
                     item.disabled,
                     PopupMenuItem::new(item.label).on_click(move |_, _window, app| {
                         table.update(app, |state, cx| {
-                            state.delegate_mut().hide_column(column);
-                            state.refresh(cx);
+                            let changed = match edge {
+                                None => {
+                                    state.delegate_mut().hide_column(column);
+                                    true
+                                }
+                                Some(from_left) => {
+                                    state.delegate_mut().hide_columns_to_edge(column, from_left)
+                                }
+                            };
+                            if changed {
+                                state.refresh(cx);
+                            }
                         });
                         if let Some(queue) = &queue {
                             queue.request(ResultRequest::ColumnLayoutChanged, app);

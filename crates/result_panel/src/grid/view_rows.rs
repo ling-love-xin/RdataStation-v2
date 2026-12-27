@@ -156,6 +156,46 @@ impl ResultGridDelegate {
         }
     }
 
+    /// 区间隐藏：按当前显示序，从左缘隐藏到 `column`，或从 `column` 隐藏到右缘。
+    ///
+    /// 只改隐藏集合，不移动列序；区间内原本已隐藏的列保持隐藏。若该区间会吞掉最后
+    /// 一个可见列，则整次动作拒绝，避免出现没有数据列的表格。
+    pub fn hide_columns_to_edge(&mut self, column: usize, from_left: bool) -> bool {
+        let Some(position) = self
+            .order_cache
+            .iter()
+            .position(|data_col| *data_col == column)
+        else {
+            return false;
+        };
+        let range = if from_left {
+            &self.order_cache[..=position]
+        } else {
+            &self.order_cache[position..]
+        };
+        let visible_outside = self
+            .order_cache
+            .iter()
+            .filter(|data_col| !self.is_hidden_column(**data_col))
+            .filter(|data_col| !range.contains(data_col))
+            .count();
+        if visible_outside == 0 {
+            return false;
+        }
+
+        let mut changed = false;
+        for data_col in range {
+            if !self.is_hidden_column(*data_col) {
+                self.hidden.push(*data_col);
+                changed = true;
+            }
+        }
+        if changed {
+            self.hidden.sort_unstable();
+        }
+        changed
+    }
+
     /// 列名（**数据列序**；侧栏列结构列表读它，借读不拷）
     pub fn columns(&self) -> &[String] {
         &self.columns

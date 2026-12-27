@@ -372,6 +372,8 @@ fn context_menu_offers_filter_copy_and_freeze() {
             "固定到右侧「name」",
             "冻结至「name」",
             "隐藏「name」",
+            "从左到右隐藏至「name」",
+            "从右到左隐藏至「name」",
             "列统计「name」",
             // 【布局段】呈现方式组（记录 / 切换表示 / 网格·文本）+ 选中统计三颗，
             // 两段顺序照 `ResultSetViewer.fillLayoutMenu:3549-3597`（本仓无子菜单，见 §9.33）
@@ -459,6 +461,16 @@ fn context_menu_offers_filter_copy_and_freeze() {
     );
     assert_eq!(
         items[18].action,
+        ContextAction::HideColumnsLeftThrough(1),
+        "区间隐藏左向动作跟在单列隐藏后"
+    );
+    assert_eq!(
+        items[19].action,
+        ContextAction::HideColumnsRightThrough(1),
+        "区间隐藏右向动作跟在左向动作后"
+    );
+    assert_eq!(
+        items[20].action,
         ContextAction::ColumnStats { column: 1 },
         "【P2-3】列统计与隐藏同组"
     );
@@ -480,7 +492,7 @@ fn context_menu_offers_filter_copy_and_freeze() {
     hidden.hidden_columns = 2;
     let items = context_menu_items(&hidden);
     assert_eq!(
-        items[19].action,
+        items[21].action,
         ContextAction::ShowAllColumns,
         "隐藏非空时给恢复入口（排在「列统计」之后）"
     );
@@ -3713,6 +3725,49 @@ fn hiding_stops_before_the_last_column() {
     assert_eq!(grid.hidden.len(), 1, "只剩 1 列时再藏被拒绝");
     grid.show_all_columns();
     assert!(grid.hidden.is_empty(), "显示全部列清空隐藏清单");
+}
+
+#[test]
+fn edge_range_hide_uses_display_order_and_keeps_one_visible_column() {
+    let mut grid = ResultGridDelegate::default();
+    grid.set_data(
+        vec![
+            "a".to_string(),
+            "b".to_string(),
+            "c".to_string(),
+            "d".to_string(),
+        ],
+        vec![vec![
+            "1".to_string(),
+            "2".to_string(),
+            "3".to_string(),
+            "4".to_string(),
+        ]],
+    );
+    grid.hide_column(1);
+
+    assert!(grid.hide_columns_to_edge(2, true));
+    assert_eq!(grid.hidden, vec![0, 1, 2]);
+    assert_eq!(grid.view_column_indices(), vec![3], "区间隐藏不移动列序");
+
+    grid.show_all_columns();
+    assert!(grid.hide_columns_to_edge(1, false));
+    assert_eq!(grid.hidden, vec![1, 2, 3]);
+    assert_eq!(grid.view_column_indices(), vec![0]);
+
+    grid.show_all_columns();
+    assert!(
+        !grid.hide_columns_to_edge(3, true),
+        "会隐藏全部可见列的左区间必须整次拒绝"
+    );
+    assert!(grid.hidden.is_empty());
+
+    grid.pin_column_to_edge(2, true);
+    assert_eq!(grid.order_cache, vec![0, 1, 3, 2]);
+    assert!(grid.hide_columns_to_edge(3, true));
+    assert_eq!(grid.hidden, vec![0, 1, 3]);
+    assert_eq!(grid.order_cache, vec![0, 1, 3, 2], "隐藏不改变显示顺序");
+    assert_eq!(grid.view_column_indices(), vec![2]);
 }
 
 /// 【P2-4】单行转置：选中行竖排成「# / 字段 / 值」，行导航夹取，
