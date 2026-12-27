@@ -377,6 +377,21 @@ mod tests {
     }
 
     #[test]
+    fn closing_all_results_without_output_leaves_no_active_slot() {
+        let mut ws = WorkspaceSlots::default();
+        let a = ws.open_result("A").unwrap();
+        let b = ws.open_result("B").unwrap();
+        ws.close(b).unwrap();
+        assert_eq!(ws.active_id(), Some(a));
+
+        // 没有输出槽时关光全部结果：活动槽与最近结果都为空（宿主据此渲染 0 页空态）。
+        ws.close(a).unwrap();
+        assert_eq!(ws.result_count(), 0);
+        assert_eq!(ws.active_id(), None);
+        assert_eq!(ws.last_result_id(), None);
+    }
+
+    #[test]
     fn close_missing_and_pin_rename_validation() {
         let mut ws = WorkspaceSlots::default();
         let out = ws.ensure_output();

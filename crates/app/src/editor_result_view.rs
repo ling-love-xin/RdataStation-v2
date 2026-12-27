@@ -310,6 +310,11 @@ pub struct EditorResultHost {
     /// 表格 / 面板实体时，暂存待装配的 `SetId`；`render` 开头（有 `Window`）由
     /// [`Self::materialize_pending_pages`] 消费。去重追加，避免同一结果集重复建页。
     pending_new_set: Vec<SetId>,
+    /// Dock 页 `on_removed` 信号队列（与每个 [`ResultPagePanel`] 共享同一 `Rc<RefCell<..>>`）。
+    ///
+    /// 面板在 Dock 摘除回调里只写这个队列（不回调 Host 实体，避免在 Host 更新闭包内重入），
+    /// Host 在 `render` / `refresh` 开头由 [`Self::flush_removed_pages`] 统一回收。
+    removed_slots: Rc<RefCell<Vec<SlotId>>>,
     /// 执行类请求的出口（3-4b-2b）：分派表原样交回的请求从这里出宿主，交给网关翻译 + 提交。
     ///
     /// 为什么让宿主持一个闭包而不直接持网关：宿主在栈里比网关「低」，结果区不该知道
@@ -381,6 +386,8 @@ impl EditorResultHost {
             .open_result("结果")
             .expect("空工作区的首个结果槽必然可开（远低于 20 个软上限）");
         let mut workspace = WorkspaceDock::new(window, cx);
+        // 与每个结果页适配器共享的 Dock 移除信号队列（见字段注释）。
+        let removed_slots = Rc::new(RefCell::new(Vec::new()));
 
         // 结果区高度与分栏拖拽状态是 Host 级（不随结果页增删），先于建页准备。
         let split_state = cx.new(|_| ResizableState::default());
@@ -414,6 +421,7 @@ impl EditorResultHost {
             result_slot,
             "结果",
             host_weak,
+            removed_slots.clone(),
             window,
             cx,
         );
@@ -431,6 +439,7 @@ impl EditorResultHost {
             workspace,
             slots,
             pending_new_set: Vec::new(),
+            removed_slots,
             exec_sink: None,
             edit_inputs: EditInputs::default(),
             key_probe: None,
@@ -457,6 +466,7 @@ impl EditorResultHost {
         slot: SlotId,
         title: &str,
         host: WeakEntity<Self>,
+        removed_slots: Rc<RefCell<Vec<SlotId>>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> ResultPageState {
@@ -473,13 +483,21 @@ impl EditorResultHost {
         queue.set_panel(panel.downgrade());
 
         // 关闭 ResultPanel 内嵌旧 sets 标签条，避免与 Dock 页签双层并存；旧条代码刀3c 再删。
-        // 页适配器暂不可关：Dock ✕ 对应的槽位 / 存储 / 下半显隐清理在刀 3b-2b-3 接通后再开放。
-        // 闭包需 owned 的 host/slot/标题，而 panel 在闭包后还要继续装配，故先备齐副本再 move。
+        // 结果页 ✕ 开放：Dock 摘除信号经 removed_slots 队列回传 Host 统一回收（刀3b-2b-3）。
+        // 闭包需 owned 的 host/slot/标题/队列，而 panel 在闭包后还要继续装配，故先备齐副本再 move。
         let page_panel = panel.clone();
         let page_host = host.clone();
+        let page_removed_slots = removed_slots.clone();
         let page_title = title.to_string();
         let result_page = cx.new(move |_cx| {
-            ResultPagePanel::new(page_panel, page_title, false, page_host, slot)
+            ResultPagePanel::new(
+                page_panel,
+                page_title,
+                true,
+                page_host,
+                slot,
+                page_removed_slots,
+            )
         });
         panel.update(cx, |panel, _cx| panel.set_embedded_tabs_visible(false));
 
@@ -943,6 +961,8 @@ impl EditorResultHost {
     /// 何时被调：执行回执落进 `EditorResultStore` 之后、切文档之后、面板动作改变了结果集之后
     /// （3-5 接在 `EditorView` 的回执落点）。**不在** `render` 里调。
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 先回收 Dock 已摘除的页（真机 ✕ 队列；程序化关闭通常已同步回收，幂等）。
+        self.flush_removed_pages(cx);
         // 显式刷新 / 测试入口同样完成「对账 → 装配新页 → 投影」，与真实回执路径同口径。
         self.reconcile_after_record(cx);
         self.materialize_pending_pages(window, cx);
@@ -1063,8 +1083,15 @@ impl EditorResultHost {
             };
 
             let host_weak = cx.entity().downgrade();
-            let page_state =
-                Self::build_page(self.store.clone(), slot, &title, host_weak, window, cx);
+            let page_state = Self::build_page(
+                self.store.clone(),
+                slot,
+                &title,
+                host_weak,
+                self.removed_slots.clone(),
+                window,
+                cx,
+            );
             self.workspace
                 .attach_page(slot, page_state.page.clone(), window, cx);
             self.pages.insert(slot, page_state);
@@ -1106,6 +1133,88 @@ impl EditorResultHost {
         cx.notify();
     }
 
+    /// 消费 Dock 面板 `on_removed` 入队的槽位（真机点 ✕ / 关闭全部 / 布局重置），统一回收。
+    ///
+    /// 只在 `render` / `refresh` 开头调用：此时 Dock 事件栈已结束，可以安全 drop 页实体。
+    /// 队列来自与 [`ResultPagePanel`] 共享的 `Rc<RefCell<..>>`，所以即便在 Host 更新闭包内
+    /// 程序化 `remove_panel` 同步触发 `on_removed`，也只是写队列、不会重入 Host 实体。
+    fn flush_removed_pages(&mut self, cx: &mut Context<Self>) {
+        let removed = std::mem::take(&mut *self.removed_slots.borrow_mut());
+        for slot in removed {
+            self.destroy_page(slot, cx);
+        }
+    }
+
+    /// 销毁一个结果页的 Host 侧全部状态（幂等）。
+    ///
+    /// 两种来源汇合于此：
+    /// - Dock ✕：Dock 已自行摘除面板，这里只清 Dock 映射 / 槽位模型 / store / `pages`；
+    /// - 程序化关闭（[`Self::close_page_programmatic`] / 旧 `CloseSet` 动作）：调用方先
+    ///   `WorkspaceDock::remove_page` 让 Dock 摘除，再调本方法；`on_removed` 残留队列由下一次
+    ///   [`Self::flush_removed_pages`] 幂等跳过。
+    fn destroy_page(&mut self, slot: SlotId, cx: &mut Context<Self>) {
+        // 取出活状态后，`page` 在本函数结束时 drop（含页适配器 / 面板 / 网格 / 订阅 / 队列）。
+        let page = self.pages.remove(&slot);
+        // Dock 映射：✕ 路径 Dock 不通知我们清 map；程序化路径 remove_page 已 unmap，forget 幂等。
+        self.workspace.forget_slot(slot);
+        // 槽位纯模型：关活动槽会自动选相邻；槽位已关（重复信号）则忽略 NotFound。
+        let _ = self.slots.close(slot);
+        // 数据按该页绑定的稳定 SetId 精确删除，不依赖可能已漂移的活动下标。
+        if let Some(page) = &page
+            && let Some(set_id) = page.set_id
+        {
+            let document = self.document(cx);
+            // 先把下标取成 owned：`store.borrow()` 的 Ref 不能跨下面的 `store_mut()` 存活（E0502）。
+            let index = self
+                .store
+                .borrow()
+                .store()
+                .index_of_set_id(&document, set_id);
+            if let Some(index) = index {
+                self.store_mut().store_mut().remove_set(&document, index);
+            }
+        }
+    }
+
+    /// 程序化关闭当前活动结果页（旧 `CloseSet` 动作 / 未来右键菜单 / 窗口测试入口）。
+    ///
+    /// 先让 Dock 摘除面板（其 `on_removed` 只写共享队列，不重入 Host），再同步销毁 Host 侧
+    /// 状态，使动作分派返回后页数 / 存储立即一致；真机 ✕ 走队列 +
+    /// [`Self::flush_removed_pages`] 的异步回收。
+    pub fn close_active_result_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(slot) = self.slots.active_id() {
+            self.close_page_programmatic(slot, window, cx);
+        }
+    }
+
+    /// 按槽位程序化关闭：Dock 摘除 + 同步 Host 侧回收 + 重投影。
+    pub(crate) fn close_page_programmatic(
+        &mut self,
+        slot: SlotId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(page) = self.pages.get(&slot).map(|page| page.page.clone()) {
+            self.workspace.remove_page(slot, page, window, cx);
+        }
+        self.destroy_page(slot, cx);
+        // 关光走空守卫清编辑器「有结果」位；仍有相邻页则投影到新活动页（slots.close 已选相邻）。
+        self.resync(cx);
+    }
+
+    /// 测试辅助：模拟真机 Dock ✕ 已摘除面板后 `on_removed` 把活动槽写入共享队列。
+    ///
+    /// 随后调 [`Self::refresh`]（开头 flush）或等下一帧 `render` 完成回收；不经过真实 Dock
+    /// 点击，因此只验证 Host 的队列消费与销毁逻辑。
+    pub fn mark_active_page_removed_for_test(&self) {
+        if let Some(slot) = self.slots.active_id() {
+            let mut queue = self.removed_slots.borrow_mut();
+            if !queue.contains(&slot) {
+                queue.push(slot);
+            }
+        }
+    }
+
     /// 事件 / 动作路径同步（回执、显式刷新、切结果集 / 钉住 / 关槽之后立刻重投影）。
     ///
     /// 与 [`Self::resync_view`] 的区别：本入口允许跑主键探测等「落库侧」副作用——探测的
@@ -1122,6 +1231,14 @@ impl EditorResultHost {
     }
 
     fn resync_inner(&mut self, cx: &mut Context<Self>, run_probe: bool) {
+        // 0 页空态（最后一页被关光）：没有活动面板可投影，只清编辑器「有结果」位。
+        // 关光后重跑的新页由 render / refresh 的 materialize 装配，随后会再走一次 resync。
+        if self.pages.is_empty() {
+            self.editor
+                .update(cx, |view, view_cx| view.set_has_result(false, view_cx));
+            cx.notify();
+            return;
+        }
         let document = self.document(cx);
         // 先把「当前槽位」写进提交钩子能读到的指针：钩子在 delegate 内部被调，拿不到 `App`。
         // 活动下标只用于编辑 / 探测等按 index 的既有访问；页与 SetId 的绑定由
@@ -1212,9 +1329,16 @@ impl EditorResultHost {
 
     /// 结果区是否有内容（决定分栏第二个 panel 挂不挂：没内容时不占位）。
     ///
-    /// 判据取面板自己的 `has_content`（旧宿主同口径），不看存储——存储里可能有已清空的槽。
+    /// 判据取活动页面板自己的 `has_content`（旧宿主同口径），不看存储——存储里可能有已清空的槽；
+    /// 0 页空态 / 无活动页直接为 `false`（不能走 [`Self::panel`] 的 expect）。
     pub fn has_content(&self, cx: &App) -> bool {
-        self.panel().read(cx).has_content()
+        let Some(slot) = self.slots.active_id() else {
+            return false;
+        };
+        let Some(page) = self.pages.get(&slot) else {
+            return false;
+        };
+        page.panel.read(cx).has_content()
     }
 
     /// 已装配进内层 Dock 的结果页活状态数量（与 `WorkspaceSlots.result_count` 对应）。
@@ -1222,6 +1346,14 @@ impl EditorResultHost {
     /// 供窗口级测试断言「回执对账 → 建页 / 复用页」，不触发任何投影或实体更新。
     pub fn result_page_count(&self) -> usize {
         self.pages.len()
+    }
+
+    /// 按结果集稳定 `SetId` 找当前活页槽位（供动作分派的 `CloseSet` 定位要摘除的 Dock 页）。
+    pub(crate) fn slot_for_set_id(&self, set_id: SetId) -> Option<SlotId> {
+        self.pages
+            .iter()
+            .find(|(_, page)| page.set_id == Some(set_id))
+            .map(|(slot, _)| *slot)
     }
 
     /// 当前活动结果页的活状态（`slots.active_id` 必在 `pages` 中）。
@@ -1250,6 +1382,20 @@ impl EditorResultHost {
     /// 动作队列句柄（测试里用来断言 drain 前后队列状态）。
     pub fn queue(&self) -> &ResultActionQueue {
         &self.active_page().queue
+    }
+
+    /// 取出当前活动页队列里的请求；0 页空态 / 活动槽无页时返回空 Vec（不 expect）。
+    ///
+    /// 供动作分派循环在「关闭最后一页」之后继续 drain 时使用：此时 `pages` 已空，
+    /// 不能走 [`Self::queue`] 的活动页 expect。
+    pub(crate) fn drain_active_queue(&mut self) -> Vec<ResultRequest> {
+        let Some(slot) = self.slots.active_id() else {
+            return Vec::new();
+        };
+        let Some(page) = self.pages.get_mut(&slot) else {
+            return Vec::new();
+        };
+        page.queue.drain()
     }
 
     /// 两张网格句柄（主 / 分组）。
@@ -1282,7 +1428,8 @@ impl EditorResultHost {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<ResultRequest> {
-        let requests = self.queue().drain();
+        // 0 页空态下入口也可能被调用（如关光后同一帧的收尾），用空安全 drain。
+        let requests = self.drain_active_queue();
         self.dispatch_requests(requests, window, cx)
     }
 
@@ -1563,6 +1710,10 @@ impl ComponentPanel for EditorResultHost {
 
 impl Render for EditorResultHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 0) 先回收 Dock 已摘除的页（真机 ✕ / 关闭全部的 `on_removed` 队列；程序化关闭通常已
+        //    同步回收，这里对残留信号幂等再消费一次）。
+        self.flush_removed_pages(cx);
+
         // 回执路径（`on_envelope`）没有 `Window`，新页实体延迟到这里装配；必须在
         // `flush_actions` / `active_page()` 访问之前完成，避免活动槽暂无页的中间态。
         let had_pending = !self.pending_new_set.is_empty();
@@ -1570,6 +1721,28 @@ impl Render for EditorResultHost {
         if had_pending {
             // 新页已激活，立即投影一次，避免首帧空白网格。
             self.resync(cx);
+        }
+
+        let font_size = cx.theme().font_size;
+        let editor = self.editor.clone().into_any_element();
+
+        let edit_area = div()
+            .size_full()
+            .min_h_0()
+            .debug_selector(|| "editor-sql-code-area".to_string())
+            .child(editor);
+
+        // 0 页空态（最后一页被关光）：不 drain 按页动作队列、不挂内层 Dock、不渲染下半区，
+        // 只保留编辑区；重跑产生新 pending 页后下一帧 materialize 全新建页。
+        // 先 resync 一次清编辑器「有结果」位（空守卫只做这件事），与上方 had_pending 同口径。
+        if self.pages.is_empty() {
+            self.resync(cx);
+            return div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .min_h_0()
+                .child(div().flex_1().min_h_0().flex().flex_col().child(edit_area));
         }
 
         // 面板动作在 render 里 drain：其中几条要 `&mut Window`，而面板把请求压进的是
@@ -1595,14 +1768,6 @@ impl Render for EditorResultHost {
             });
         }
 
-        let font_size = cx.theme().font_size;
-        let editor = self.editor.clone().into_any_element();
-
-        let edit_area = div()
-            .size_full()
-            .min_h_0()
-            .debug_selector(|| "editor-sql-code-area".to_string())
-            .child(editor);
         let split = if self.panel().read(cx).has_content() {
             // 刀3a：下半由内层 DockArea 承载（结果页适配器转发 ResultPanel 渲染），
             // 不再在 Host 里直接渲染单个面板。

@@ -497,3 +497,9 @@ SELECT 'right_only' AS side, * FROM (
 - 不把编辑器 Tab 弹出独立窗口作为本期承诺。
 - 不在未完成兼容 Spike 前引入 `dockspace` 作为主布局依赖。
 - 不以“结果 Dock 化”为理由恢复每个结果集自动全量落库；分析、洞察、对比仍遵守用户主动触发和按需物化边界。
+
+### 13.7 落地更新（2026-12-28，刀 3b-2b-3 关闭生命周期）
+
+- **口径补充（用户拍板，覆盖此前「store 最后一份保留」的实现设想）**：普通结果页 ✕ 随时可关，**包括最后一个**；关即销毁该页视图实体 / 订阅 / 按页队列与该份 `ResultStore` 数据，允许关到 0 页空态（下半区不占位、仅留编辑区）。关光后重跑在空槽列表上新建 `SetId` 并全新建页，不做保留重挂。洞察 / 分析 / 对比等增值能力需要留存的数据，由这些功能自身的物化 / 临时表生命周期负责，不挂结果页保留。
+- 实体策略按 13.5 第 4 条策略 A 落地：每个打开的结果页保留一个活 `Entity<ResultPanel>`；Dock ✕ 的 `on_removed` 只写与 Host 共享的 `Rc<RefCell<Vec<SlotId>>>` 队列，Host 在 `render` / `refresh` 开头统一回收，规避在 Dock / Host 更新事件栈内重入 Host 实体；程序化关闭（旧 `CloseSet` 动作 / 菜单 / 测试）走同步摘除 + 回收，保证动作 drain 返回即一致。
+- 验证：`cargo check -p rds-app` 0 warning；`rds-result-panel store` 85 passed、`editor_workspace` 14 passed、`editor_result` lib 37 passed；集成 `editor_result_view` 31 passed，唯一红为刀 4 存量 `a_failed_entry_projects_an_error_card_without_grid`（left 0/right 1，基线同红），新增「关光 → 空态 → 重跑新 SetId 重建」「Dock ✕ 队列 flush 幂等」两个窗口测试。

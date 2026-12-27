@@ -383,6 +383,125 @@ fn a_new_set_materializes_a_second_page_and_replace_reuses_it(cx: &mut TestAppCo
     );
 }
 
+/// 刀3b-2b-3：关掉最后一个结果页即销毁该份数据并进入 0 页空态（下半区不占位）；
+/// 关光后重跑在空 store 上分配新 SetId 全新建页，不做「最后一份保留 / 重挂旧页」。
+#[gpui_kit::test]
+fn closing_the_only_page_empties_workspace_and_rerun_rebuilds(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let store_in = store.clone();
+    let (host, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        EditorResultHost::new(editor, store_in, window, cx)
+    });
+
+    store
+        .borrow_mut()
+        .record(table_envelope("select 1", Placement::Replace));
+    cx.update(|window, cx| {
+        host.update(cx, |host, cx| host.refresh(window, cx));
+    });
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    cx.update(|_window, cx| assert_eq!(host.read(cx).result_page_count(), 1));
+    let first_set = store
+        .borrow()
+        .store()
+        .active_set_id(&doc())
+        .expect("首份结果有 SetId");
+
+    // 程序化关闭活动页（等价旧 CloseSet 动作 / 菜单关闭）：同步摘除 Dock 页并回收全部状态。
+    cx.update(|window, cx| {
+        host.update(cx, |host, cx| host.close_active_result_page(window, cx));
+    });
+    // 再画一帧：残留的 on_removed 队列被 render 幂等消费，空态只保留编辑区。
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    cx.update(|_window, cx| {
+        assert_eq!(host.read(cx).result_page_count(), 0, "关光后无活页");
+        assert!(!host.read(cx).has_content(cx), "0 页空态结果区不占位");
+    });
+    assert_eq!(store.borrow().store().set_count(&doc()), 0, "关页即删该份数据");
+    assert_eq!(store.borrow().store().active_set_id(&doc()), None);
+
+    // 关光后重跑：空槽列表上新建一份并分配新 SetId，经 pending → materialize 重建唯一页。
+    store
+        .borrow_mut()
+        .record(table_envelope("select 2", Placement::Replace));
+    cx.update(|window, cx| {
+        host.update(cx, |host, cx| host.refresh(window, cx));
+    });
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    let second_set = store
+        .borrow()
+        .store()
+        .active_set_id(&doc())
+        .expect("重跑后的新结果有 SetId");
+    assert_ne!(first_set, second_set, "关光后重跑必须分配新 SetId，不保留旧份");
+    cx.update(|_window, cx| {
+        assert_eq!(host.read(cx).result_page_count(), 1, "重跑全新建页");
+        assert!(host.read(cx).has_content(cx), "新页有内容，结果区重新占位");
+    });
+    assert_eq!(store.borrow().store().set_count(&doc()), 1);
+}
+
+/// 刀3b-2b-3：真机 Dock ✕ 只把槽位写入共享移除队列，Host 在 refresh/render 开头 flush 回收；
+/// 重复 flush（含程序化关闭残留信号）必须幂等，不 panic、不重复删存储。
+#[gpui_kit::test]
+fn dock_removed_signal_flushes_page_and_is_idempotent(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let store_in = store.clone();
+    let (host, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        EditorResultHost::new(editor, store_in, window, cx)
+    });
+
+    store
+        .borrow_mut()
+        .record(table_envelope("select 1", Placement::Replace));
+    cx.update(|window, cx| {
+        host.update(cx, |host, cx| host.refresh(window, cx));
+    });
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    cx.update(|_window, cx| assert_eq!(host.read(cx).result_page_count(), 1));
+
+    // 模拟 ResultPagePanel::on_removed 写入共享队列（真实 ✕ 时 Dock 已自行摘除面板）。
+    cx.update(|_window, cx| {
+        host.update(cx, |host, _cx| host.mark_active_page_removed_for_test());
+    });
+    // refresh 开头 flush 完成 Host 侧回收（pages / 槽位 / store）。
+    cx.update(|window, cx| {
+        host.update(cx, |host, cx| host.refresh(window, cx));
+    });
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    cx.update(|_window, cx| {
+        assert_eq!(host.read(cx).result_page_count(), 0);
+        assert!(!host.read(cx).has_content(cx));
+    });
+    assert_eq!(store.borrow().store().set_count(&doc()), 0);
+
+    // 队列已空 / 残留信号重复消费：再 refresh + draw 不 panic，状态保持空。
+    cx.update(|window, cx| {
+        host.update(cx, |host, cx| host.refresh(window, cx));
+    });
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    cx.update(|_window, cx| {
+        assert_eq!(host.read(cx).result_page_count(), 0);
+        assert!(!host.read(cx).has_content(cx));
+    });
+}
+
 /// 「取全部」第一跳（刀 1b）：宿主按 `can_fetch_more` 决定弹确认浮层还是回一句
 /// 「已经取完了」——两条都不进执行队列（真执行是浮层点「继续」后的 `FetchAll`）。
 ///

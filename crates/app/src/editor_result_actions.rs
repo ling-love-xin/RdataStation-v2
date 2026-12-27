@@ -70,9 +70,15 @@ impl EditorResultHost {
                     None => landed += 1,
                     Some(back) => unlanded.push(back),
                 }
+                // 关闭最后一页后已无活动页：本批剩余请求失去承载页，随页销毁丢弃，
+                // 不能继续 dispatch_one（切 / 钉 / 改名等分支会 expect 活动页）。
+                if self.result_page_count() == 0 {
+                    break;
+                }
             }
-            // 面板在处理中可能又压了新的请求进来（同旧宿主的 while 循环口径）。
-            pending = self.queue().drain();
+            // 面板在处理中可能又压了新的请求进来（同旧宿主的 while 循环口径）；
+            // 0 页空态时 drain_active_queue 返回空，不触发活动页 expect。
+            pending = self.drain_active_queue();
         }
         if landed > 0 {
             cx.notify();
@@ -105,8 +111,21 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::CloseSet(index) => {
-                self.store_mut().store_mut().remove_set(&document, index);
-                self.resync(cx);
+                // 优先关闭该下标对应的活 Dock 页：Dock 摘除 + 同步销毁页实体 / 订阅 / 按页队列
+                // 与 store 数据，保证动作 drain 返回后页数与存储立即一致（集成测试同步断言依赖此点）。
+                // 没有活页（纯存储投影 / headless 未建页）时回退直接删 store，保留存储级语义。
+                let set_id = self
+                    .store
+                    .borrow()
+                    .store()
+                    .set_id_at(&document, index);
+                let live_slot = set_id.and_then(|set_id| self.slot_for_set_id(set_id));
+                if let Some(slot) = live_slot {
+                    self.close_page_programmatic(slot, window, cx);
+                } else {
+                    self.store_mut().store_mut().remove_set(&document, index);
+                    self.resync(cx);
+                }
                 None
             }
             ResultRequest::MoveSet { from, to } => {

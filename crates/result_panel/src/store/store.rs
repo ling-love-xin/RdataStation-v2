@@ -161,7 +161,7 @@ struct DocumentResults {
     document: DocumentId,
     /// 结果集槽位（按产生顺序；每份槽位内聚条目与全部伴生状态）
     slots: Vec<SetSlot>,
-    /// 当前选中的结果集下标（始终指向 `slots` 中的有效位置；`slots` 非空时必有）
+    /// 当前选中的结果集下标（`slots` 非空时指向有效位置；删空后归零，读侧以 `slots` 是否为空为准）
     active: usize,
 }
 
@@ -578,27 +578,32 @@ impl ResultStore {
             .unwrap_or_default()
     }
 
-    /// 【DBeaver 对齐】关闭第 `index` 份结果集（标签上的关闭按钮）——从槽位移除，
-    /// 条目与全部伴生状态（变更集 / 编辑历史 / 本地行 / 行级历史 / 事实档）一并丢弃。
+    /// 关闭第 `index` 份结果集（结果页签 ✕ / 右键关闭）——从槽位移除，条目与全部伴生状态
+    /// （变更集 / 编辑历史 / 本地行 / 行级历史 / 事实档）一并丢弃。
     ///
-    /// 返回是否真的删了：
-    /// - 文档不存在 / 下标越界 = `false`（防御投影错位）；
-    /// - **只剩最后一份时不删**（`slots` 允许为空的假设在整个下游（`active` 恒指向
-    ///   有效槽位、面板四行骨架按“有结果”装配）都不成立；DBeaver 关掉最后一个结果页
-    ///   会留下空白页，我们选择“留一份、由新查询覆盖”，这是与它的一处有意偏离）。
+    /// 口径（2b-3 用户拍板）：**允许删到空，包括最后一份**。普通结果页关闭即销毁该份数据，
+    /// 不做「最后一份保留」；删空后 [`Self::active`] / [`Self::active_index`] /
+    /// [`Self::active_set_id`] 均返回 `None`（读侧统一用 `get` / `is_empty` 防护），重跑时
+    /// `push` 的 Replace 分支会在空槽列表上新建一份并分配新 [`SetId`]。洞察 / 分析 / 对比等
+    /// 增值能力需要留存的数据，由这些功能自身的物化 / 临时表生命周期负责，不依赖本方法留底。
     ///
-    /// 索引修正：关掉的正是 `active` 时顺位落到同一位置（末尾删则退到新的最后一项）。
+    /// 返回是否真的删了：文档不存在 / 下标越界 = `false`（防御投影错位）。
+    ///
+    /// 索引修正：关掉的正是 `active` 时顺位落到同一位置（末尾删则退到新的最后一项）；
+    /// 删空时把 `active` 归零（空 `vec` 上该值无意义，仅保持为合法小整数）。
     ///
     /// 钉住态不阻止关闭：钉住表示「用户显式保留」，但用户主动点了关闭就是明确不要这份了。
     pub fn remove_set(&mut self, document: &DocumentId, index: usize) -> bool {
         let Some(slot) = self.slot_mut(document) else {
             return false;
         };
-        if index >= slot.slots.len() || slot.slots.len() <= 1 {
+        if index >= slot.slots.len() {
             return false;
         }
         slot.slots.remove(index);
-        if index < slot.active {
+        if slot.slots.is_empty() {
+            slot.active = 0;
+        } else if index < slot.active {
             slot.active -= 1;
         } else if index == slot.active {
             slot.active = slot.active.min(slot.slots.len() - 1);
@@ -1315,9 +1320,9 @@ mod tests {
         assert_eq!(active_sql(&store, "doc-1"), Some("select 1".to_string()));
     }
 
-    /// 只剩最后一份 / 下标越界都不删：面板不允许出现“没有任何结果集”的状态
+    /// 最后一份也允许关闭：删空后活动访问器全部为 `None`；删空后再删 / 越界 / 缺文档均拒绝。
     #[test]
-    fn closing_never_empties_the_slot_list() {
+    fn closing_the_last_set_empties_the_slot_list() {
         let mut store = ResultStore::new();
         let document = DocumentId::new("doc-1");
         store.push(
@@ -1325,12 +1330,17 @@ mod tests {
             ResultPlacement::Replace,
             None,
         );
-        assert!(!store.remove_set(&document, 0), "只剩一份时不删");
         assert_eq!(store.set_count(&document), 1);
+        assert!(store.remove_set(&document, 0), "最后一份也允许关闭");
+        assert_eq!(store.set_count(&document), 0);
+        assert_eq!(store.active_index(&document), None);
+        assert_eq!(store.active_set_id(&document), None);
+        assert!(store.active(&document).is_none());
+        assert!(!store.remove_set(&document, 0), "空列表下标越界");
 
         store.push(entry("doc-1", "select 2", 2), ResultPlacement::NewSet, None);
         assert!(!store.remove_set(&document, 99), "越界不改");
-        assert_eq!(store.set_count(&document), 2);
+        assert_eq!(store.set_count(&document), 1);
         assert!(
             !store.remove_set(&DocumentId::new("doc-missing"), 0),
             "文档不存在"

@@ -544,9 +544,10 @@ pub enum ResultRequest {
     ColumnLayoutChanged,
     /// 【C1】切换第 `index` 份结果集的钉住态（钉住不被 FIFO 淘汰；会话级）。
     TogglePin(usize),
-    /// 【DBeaver 对齐】关闭第 `index` 份结果集（标签上的关闭按钮）：宿主从 store 移除
-    /// 该槽位（条目与变更集 / 历史 / 事实档一并丢弃）。只剩一份时 store 拒绝删除
-    /// （`remove_set` 的口径，见其注释——与 DBeaver「关掉后留空白页」是一处有意偏离）。
+    /// 【DBeaver 对齐】关闭第 `index` 份结果集（标签上的关闭按钮）：宿主先摘除对应 Dock 页
+    /// （释放视图实体 / 订阅 / 按页队列），再从 store 移除该槽位（条目与变更集 / 历史 /
+    /// 事实档一并丢弃）。允许关到 0 页空态；洞察 / 分析 / 对比自有数据由各自模块留存，
+    /// 不靠结果页关闭时保留最后一份。
     CloseSet(usize),
     /// 【DBeaver 对齐】拖动标签重排：把第 `from` 份结果集搬到第 `to` 位
     /// （对应 `SQLEditor.java:1518` 的 `TabFolderReorder`；槽位整份搬，选中项跟着走）。
