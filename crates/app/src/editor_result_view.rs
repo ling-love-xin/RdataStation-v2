@@ -35,7 +35,6 @@ use result_panel::grid::{
 };
 use result_panel::panel::{ExportCtx, GridPayload, ResultPanel, ResultSyncInput};
 use result_panel::ports::{ResultActionQueue, ResultRequest, RightTab, StatusCommand};
-use result_panel::sets::ResultSetTab;
 use result_panel::store::{CountState, Pushdown, ResultStore, SetId};
 use result_panel::ui::{RESULT_MAX_HEIGHT, RESULT_MIN_HEIGHT, RESULT_PANE_HEIGHT};
 
@@ -62,7 +61,7 @@ const DEFAULT_RESULT_HEIGHT_REM: f32 = RESULT_PANE_HEIGHT;
 const EMPTY_HINT: &str = "尚未执行——按 Ctrl+Enter 执行当前语句";
 
 /// 标签条缺省标题：旧宿主同款 `结果 N`（1 基）。
-fn tab_label(title: Option<&str>, index: usize) -> String {
+pub(crate) fn tab_label(title: Option<&str>, index: usize) -> String {
     match title {
         Some(text) if !text.is_empty() => text.to_string(),
         _ => format!("结果 {}", index + 1),
@@ -81,7 +80,6 @@ pub fn sync_input(
     store: &ResultStore,
     inputs: &EditInputs,
 ) -> ResultSyncInput {
-    let sets = store.sets(document);
     let active = store.active_index(document).unwrap_or(0);
     let entry = store.active(document);
     // 【CountRows】这份结果的实际总行数（用户点过「统计行数」才有）：工具栏据此把
@@ -138,20 +136,6 @@ pub fn sync_input(
         || store
             .row_history(document, active)
             .is_some_and(|stack| stack.can_redo());
-
-    let tabs: Vec<ResultSetTab> = sets
-        .iter()
-        .enumerate()
-        .map(|(index, item)| ResultSetTab {
-            label: tab_label(item.title.as_deref(), index),
-            failed: item.failed(),
-            channel: item.channel,
-            analysis: item.analysis,
-            stale: false,
-            pinned: store.is_pinned(document, index),
-            sql: item.sql.clone(),
-        })
-        .collect();
 
     let has_grid = entry.map(|item| item.has_grid()).unwrap_or(false);
     let row_count = entry.map(|item| item.row_count()).unwrap_or(0);
@@ -224,7 +208,6 @@ pub fn sync_input(
     });
 
     ResultSyncInput {
-        tabs,
         active,
         notice: count_notice,
         toolbar,
@@ -499,7 +482,6 @@ impl EditorResultHost {
                 page_removed_slots,
             )
         });
-        panel.update(cx, |panel, _cx| panel.set_embedded_tabs_visible(false));
 
         // 【K6】列头菜单「按「X」升 / 降序」**下发源库**：拼 ORDER BY 重跑并替换当前结果
         // （offset 归零、作用于全量结果，不是已抓的这 500 行本地重排）
@@ -1903,5 +1885,21 @@ pub fn fetch_note(item: &result_panel::store::ResultEntry) -> Option<String> {
         // 原文案「服务端游标 · 跨页稳定」会让人以为跨页有快照保证，已不成立。
         FetchConsistency::Stable => Some("单次取完 · 无跨页".to_string()),
         FetchConsistency::Unknown => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tab_label;
+
+    #[test]
+    fn tab_label_falls_back_to_one_based_index() {
+        assert_eq!(tab_label(None, 0), "结果 1");
+        assert_eq!(tab_label(Some(""), 2), "结果 3", "空白自定义名回退缺省标题");
+    }
+
+    #[test]
+    fn tab_label_prefers_non_empty_custom_title() {
+        assert_eq!(tab_label(Some("月度汇总"), 0), "月度汇总");
     }
 }

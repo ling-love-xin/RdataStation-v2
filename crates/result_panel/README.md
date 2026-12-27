@@ -21,7 +21,6 @@ rds-editor  ──依赖──>  rds-result-panel  ──依赖──>  rds-engi
 | `changes` | 单元格未提交变更集（脏格 / 冲突格 / 批量提交状态） |
 | `export` | 结果导出（菜单项纯函数 / 默认表名 / RowKey / 导出执行） |
 | `grid` | 结果网格视图：`ResultGridDelegate`（TableDelegate）、`ResultToolbar` / `ResultStatus` / `ResultControls` / `ResultPane`、`result_grid::render`、右键/筛选/排序/取段/转置/洞察钩子、`RESULT_GRID_CONTEXT` |
-| `sets` | 结果集标签条（`ResultSetTab` 纯函数 + TabBar 渲染） |
 | `error_card` | 执行失败卡片 |
 | `script_card` | 脚本输出卡片 |
 | `analysis` | 本地分析菜单（纯模型：菜单项 / 请求构造 / SQL 标识符引用；`result_entry` 留在 editor 侧） |
@@ -30,7 +29,7 @@ rds-editor  ──依赖──>  rds-result-panel  ──依赖──>  rds-engi
 
 ## 测试
 
-- `cargo test -p rds-result-panel --lib`：111 passed（grid 46 / store 21 / export / sets / changes / status / analysis）
+- `cargo test -p rds-result-panel --lib`：grid / store / export / changes / status / analysis 等模块单测（多结果页签由 app 宿主内层 Dock 承载，本 crate 不再含旧内嵌标签条）
 - editor 侧回归：`cargo test -p rds-editor --lib`（585 passed；结果域测试随本 crate 迁出）
 - 编译/测试前设 `$env:RUST_MIN_STACK='268435456'`
 

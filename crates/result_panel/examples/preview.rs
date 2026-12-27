@@ -26,10 +26,8 @@ use gpui_kit::*;
 use rds_result_panel::grid::{ResultGridDelegate, ResultStatus, ResultToolbar, SelectionStatPrefs};
 use rds_result_panel::panel::{ExportCtx, GridPayload, ResultPanel, ResultSyncInput};
 use rds_result_panel::ports::{ResultActionQueue, ResultRequest};
-use rds_result_panel::sets::ResultSetTab;
 use rds_result_panel::store::ColumnType;
 use rds_result_panel::store::RowSource;
-use workbench_shell::model::ExecChannel;
 use workbench_shell::window_title::{WindowTitleBar, window_options};
 
 const PREVIEW_TITLE: &str = "RdataStation · 结果集预览";
@@ -275,26 +273,6 @@ fn demo_payload() -> GridPayload {
 fn demo_input() -> ResultSyncInput {
     let sql = "select id, customer, amount, created_at, tags, attrs, events, payload from public.orders order by id".to_string();
     ResultSyncInput {
-        tabs: vec![
-            ResultSetTab {
-                label: "结果 1".to_string(),
-                failed: false,
-                channel: ExecChannel::Source,
-                analysis: false,
-                stale: false,
-                pinned: false,
-                sql: sql.clone(),
-            },
-            ResultSetTab {
-                label: "结果 2".to_string(),
-                failed: false,
-                channel: ExecChannel::Accelerated,
-                analysis: false,
-                stale: true,
-                pinned: true,
-                sql: "select count(*) from public.orders".to_string(),
-            },
-        ],
         active: 0,
         notice: Some("预览窗口：数据是造的，动作用不到执行引擎（只打印到控制台）".to_string()),
         toolbar: Some(ResultToolbar {

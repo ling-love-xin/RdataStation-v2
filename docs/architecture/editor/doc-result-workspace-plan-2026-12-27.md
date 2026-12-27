@@ -124,7 +124,7 @@ EditorResultHost（app，外层 Dock 面板 + Tab 会话聚合根，panel_name �
 ### 4.2 重跑 / 钉住 / 追加
 
 - 默认 `Replace`：新表格回执替换当前活动结果页对应槽（沿用 `ResultStore::push` 的 Replace 语义与 K9b stale 保护）。
-- 当前活动页 `pinned=true` 时，重跑不覆盖，走 `NewSet` 新开一页并激活；钉住状态存于 `SlotState`（替代旧 `entry_tab.pinned`，`sets.rs` 旧 `:230`）。
+- 当前活动页钉住时，重跑不覆盖，走 `NewSet` 新开一页并激活。**权威口径（刀 3c 修正）**：钉住状态存于 `ResultStore` 的 `SetSlot.pinned`（`is_pinned` 读取），由发起边界 `RunCommand::resolve_placement` 决策（见 9.4 / 纪要 13.8）；`WorkspaceSlots` 只维护槽位结构与活动页，不保存钉住标记（刀 3c 已删 `SlotState.pinned` / `on_run` / `RunDecision` 双轨）。
 - 显式「新结果页」：页签右键菜单 + 结果工具栏入口，手动新增空结果页 / 绑定下一次执行；动作迁移自旧 `sets.rs:277-298` 与 `ResultRequest`。
 
 ### 4.3 输出页（方案甲）
@@ -147,7 +147,7 @@ EditorResultHost（app，外层 Dock 面板 + Tab 会话聚合根，panel_name �
 - **刀 0 · 基点与门禁 —— 已完成**：处置工作树 WIP；切 `feat/doc-result-workspace`；核查 `tools/editor-gates.ps1` 七条静态扫描与 CI 口径；确认 W2 落点可规避②之二/之三与⑦扫描。
 - **刀 1 · 纯模型 —— 已完成 `7823ef79`**：`slot.rs` / `output_log.rs` 与纯函数单测（替换 / 钉住 / 追加 / 关闭 / 上限 / 失败入日志决策）。`cargo test -p rds-app --lib editor_workspace` **13 passed**。
 - **刀 2 · 容器 Spike 固化 —— 已完成 `27b2fa2b`**：`WorkspaceDock` + `DockSkin` 装配；headless 集成测试验证挂载 / 幂等 / 双向映射 / 选中 / 摘除 / 空态，`cargo test -p rds-app --test editor_workspace_dock` **1 passed**（rustfmt 限定格式化后复跑仍通过）；纯内存无 registry 写入，`Entity<DockArea>` 可嵌入。
-- **刀 3 · 结果页接通（最大，可再拆 3a/3b/3c）—— 未开始**
+- **刀 3 · 结果页接通（最大，可再拆 3a/3b/3c）—— 3a / 3b / 3c 已完成（见 9.1 / 9.2 / 9.5）**
   - 3a：`ResultPagePanel` 适配器包现有 `ResultPanel`；Host 下半换成 `WorkspaceDock`，单页跑通查询 / 筛选 / 导出 / 右栏 / 状态栏。
   - 3b：多槽多活实体、`SlotId` 映射、替换 / 钉住 / 追加、页签菜单与重排。
   - 3c：删除旧 `sets.rs` TabBar 与 `panel/render.rs` 旧 tabs 构造，动作全部迁移后再删模块及其测试；`ResultRequest` 按需带槽位。**动作迁移完成后才删，不得随 UI 一起丢业务动作。**
@@ -303,3 +303,11 @@ EditorResultHost（app，外层 Dock 面板 + Tab 会话聚合根，panel_name �
 - **3b-3 页签菜单与重排**：按 9.2 原计划把 `sets.rs` 右键动作迁到 `Panel::tab_context_menu`，接原生 `TabBar::on_reorder`；刀 3c 删旧 `sets.rs` 与 `panel/render.rs` 旧 tabs 构造及专属测试，保留 `panel/tabs.rs`（右栏页签域）。
 
 **验证口径（防 OOM，沿用 9.4-5）**：`$env:CARGO_BUILD_JOBS='1'`；先 `cargo check -p rds-app`（或 `cargo test -p rds-app --lib --no-run` 编译测试 target），再精确 `cargo test -p rds-app --lib <filter>` 与 `cargo test -p rds-result-panel --lib`；**不要**裸跑 `cargo test -p rds-app`（会编译全部集成 target 并 OOM）。存量红 `a_failed_entry_projects_an_error_card_without_grid` 仍归刀 4，不在 3b 改。
+
+### 9.5 刀 3c 完成记录（2026-12-28，删旧 sets 壳 + 收口双轨；详见纪要 13.9）
+
+- 已删除 `result_panel/src/sets.rs` 与 `ResultSyncInput.tabs` / `ResultPanel` 内嵌标签字段、`panel/render.rs` 旧 tabs 构造、`ResultRequest::MoveSet` 接线；重命名条独立化，`BeginRename` 由 Host 预填标题。右栏 `panel/tabs.rs` 保留。
+- **重排口径 A（修正 9.2 / 9.3 与 3b-3 的 `TabBar::on_reorder` 设想）**：vendor 1.1.0 Dock 原生页签拖拽仅为视觉布局态、不对外发顺序事件；不回写 store / slots，身份走 `SetId`，保留 `ResultStore::move_set` 内核备用。
+- **双轨收口**：删 `WorkspaceSlots` 的 `pinned / set_pinned / on_run / rename / last_result / RunDecision / InvalidState`；钉住权威归 `ResultStore.SetSlot.pinned`。
+- 验证：`cargo check -p rds-app --tests` 0 warning；`rds-result-panel --lib` 603、`rds-app --lib` 134、`editor_gateway` 91、`editor_adapter` 29 passed；`editor_result_view` 31 passed / 1 刀 4 基线红。
+- 遗留：Dock 页签的失败 / 分析 / 钉住视觉徽标与错误卡投影归刀 4；本特性文件 fmt / clippy 与真机验收归刀 6。

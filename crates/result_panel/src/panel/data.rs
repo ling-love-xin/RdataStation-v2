@@ -39,7 +39,6 @@ use crate::ports::{
     FilterSettingsTab, GroupSort, Presentation, ResultActionQueue, RightTab, StatsItem, StatsMode,
 };
 use crate::script_card::ScriptCard;
-use crate::sets::ResultSetTab;
 use workbench_shell::model::ColumnAnnotation;
 /// 【类型样式】全局偏好聚合（shell 层：settings 持久化与渲染消费共用）。
 use workbench_shell::result_style::TypeStylePrefs;
@@ -156,8 +155,6 @@ pub struct ExportCtx {
 /// 一次投影的全部判据（编辑器事件路径算好传入，面板只写状态）
 #[derive(Debug, Clone, Default)]
 pub struct ResultSyncInput {
-    /// 结果集标签（标签条；两份以上才画）
-    pub tabs: Vec<ResultSetTab>,
     /// 当前选中的结果集下标
     pub active: usize,
     /// 顶部提示行（切通道后「旧结果来自 X」）
@@ -233,17 +230,8 @@ pub struct ResultPanel {
     /// 动作队列（渲染期 `push`；编辑器事件路径 `drain` 分派）
     pub(crate) queue: ResultActionQueue,
 
-    /// 投影状态（来自 [`ResultSyncInput`]，render 是纯读路径不再重算）
-    pub(crate) tabs: Vec<ResultSetTab>,
-    /// 标签条滚动句柄（标签随查询累积增多，传给 TabBar `track_scroll` 保持跨帧滚动）
-    pub(crate) tabs_scroll: ScrollHandle,
+    /// 当前选中结果集下标（投影状态，来自 [`ResultSyncInput`]；面板级通用状态）。
     pub(crate) active: usize,
-    /// 是否渲染面板内嵌的旧多结果集标签条（`sets.rs`）。
-    ///
-    /// 默认 `true`：result_panel 独立预览与既有单测保持原样；app 宿主改用内层 Dock 页签承载
-    /// 多结果后由 `EditorResultHost` 关闭（刀3a 方案 A）。旧条代码在右键动作迁移到 Dock 页签
-    /// 菜单、测试改绿后的刀3c 统一删除，在此之前仅关闭渲染、不删动作。
-    pub(crate) embedded_tabs_visible: bool,
     pub(crate) notice: Option<String>,
     pub(crate) toolbar: Option<ResultToolbar>,
     pub(crate) status: Option<ResultStatus>,

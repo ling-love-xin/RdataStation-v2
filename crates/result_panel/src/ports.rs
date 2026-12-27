@@ -549,9 +549,6 @@ pub enum ResultRequest {
     /// 事实档一并丢弃）。允许关到 0 页空态；洞察 / 分析 / 对比自有数据由各自模块留存，
     /// 不靠结果页关闭时保留最后一份。
     CloseSet(usize),
-    /// 【DBeaver 对齐】拖动标签重排：把第 `from` 份结果集搬到第 `to` 位
-    /// （对应 `SQLEditor.java:1518` 的 `TabFolderReorder`；槽位整份搬，选中项跟着走）。
-    MoveSet { from: usize, to: usize },
     /// 【Metadata · 生成 DDL】按当前结果集的列生成建表 DDL 并弹预览浮层
     /// （对齐 DBeaver Metadata 面板工具条的 `generate.ddl.by.resultSet`，
     /// `MetaDataPanel.java:203-215` → `SQLGeneratorHandlerResultSetDDL`）。

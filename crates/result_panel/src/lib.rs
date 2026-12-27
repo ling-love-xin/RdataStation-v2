@@ -39,7 +39,6 @@ pub mod ports;
 pub mod references;
 pub mod rowset;
 pub mod script_card;
-pub mod sets;
 pub mod status;
 pub mod store;
 pub mod ui;

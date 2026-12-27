@@ -164,11 +164,6 @@ impl EditorResultHost {
                 }
                 None
             }
-            ResultRequest::MoveSet { from, to } => {
-                self.store_mut().store_mut().move_set(&document, from, to);
-                self.resync(cx);
-                None
-            }
             ResultRequest::RenameSet(index, title) => {
                 self.store_mut().store_mut().set_title(&document, index, title);
                 self.resync(cx);
@@ -529,8 +524,18 @@ impl EditorResultHost {
 
             // ---------- 标签重命名态（要 window 建/回填输入框）----------
             ResultRequest::BeginRename(index) => {
+                // 预填当前标题（自定义名优先，否则「结果 N」）；面板不再持有旧标签投影。
+                let prefill = {
+                    let store = self.store.borrow();
+                    let custom = store
+                        .store()
+                        .sets(&document)
+                        .get(index)
+                        .and_then(|entry| entry.title.clone());
+                    crate::editor_result_view::tab_label(custom.as_deref(), index)
+                };
                 self.panel()
-                    .update(cx, |p, cx| p.begin_rename(index, window, cx));
+                    .update(cx, |p, cx| p.begin_rename(index, prefill, window, cx));
                 None
             }
             ResultRequest::CommitRename => {

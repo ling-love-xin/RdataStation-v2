@@ -34,7 +34,6 @@ use crate::export;
 use crate::grid::{self as result_grid, ResultToolbar, RowTargetState};
 use crate::ports::{FindOption, PageTarget, Presentation, ResultActionQueue, ResultRequest};
 use crate::script_card::{self};
-use crate::sets::{self as result_sets};
 use crate::ui;
 
 /// 构造筛选工具条上的标准图标按钮：XSmall ghost 外观、tooltip 与同名调试选择器。
@@ -105,128 +104,57 @@ impl ResultPanel {
         });
         // 【DBeaver 对齐】工具栏最左侧显示 SQL 预览（tooltip 看全文）
         toolbar.sql = self.result_sql.clone();
-        // 【原型对齐】结果集标签条始终显示（即使只有 1 个结果集）：
-        // 单个结果集时也显示名称（用户可重命名），对齐 DBeaver 口径。
-        // 刀3a 方案 A：宿主用内层 Dock 页签承载多结果时关闭这套内嵌旧标签条，避免双层标签；
-        // 开关默认 true，独立预览 / 单测行为不变。旧条代码与动作在刀3c 迁移完成后删除。
-        let tabs = (self.embedded_tabs_visible && !self.tabs.is_empty()).then(|| {
-            let queue_pick = self.queue.clone();
-            let queue_rename = self.queue.clone();
-            let queue_pin = self.queue.clone();
-            let queue_close = self.queue.clone();
-            let queue_move = self.queue.clone();
-            let queue_engine = self.queue.clone();
-            let grid_analyze = self.grid.clone();
-            // 「进入分析引擎…」判据与网格右键一致：宿主装了入口端口、且这一屏有行
-            let engine_ready = self.grid.read(cx).delegate().enter_engine_available();
-            let actions = result_sets::TabActions {
-                // 「⋯」按钮：进入重命名态（事件路径；request 立即通知面板 → 宿主 drain）
-                on_rename: Some(std::rc::Rc::new(move |index, _w, app| {
-                    queue_rename.request(ResultRequest::BeginRename(index), app);
-                })),
-                on_toggle_pin: Some(std::rc::Rc::new(move |index, app| {
-                    queue_pin.request(ResultRequest::TogglePin(index), app);
-                })),
-                // 【DBeaver 对齐】标签上的关闭按钮：移除该结果集（宿主 drain 后调 store）
-                on_close: Some(std::rc::Rc::new(move |index, app| {
-                    queue_close.request(ResultRequest::CloseSet(index), app);
-                })),
-                // 【DBeaver 对齐】拖拽重排：把拖起的第 from 份搬到第 to 位
-                on_reorder: Some(std::rc::Rc::new(move |from, to, _w, app| {
-                    queue_move.request(ResultRequest::MoveSet { from, to }, app);
-                })),
-                // 【T8 标签右键】分析：取委托里的 hook 执行（与网格右键同一入口，进 08 对话框）
-                on_analyze: Some(std::rc::Rc::new(move |_index, _w, app| {
-                    let hook = grid_analyze
-                        .read(app)
-                        .delegate()
-                        .on_analyze_result_set
-                        .clone();
-                    if let Some(hook) = hook {
-                        hook(app);
-                    }
-                })),
-                // 「进入分析引擎…」：与网格右键同一条请求，宿主开窗口
-                on_enter_engine: engine_ready.then(|| {
-                    std::rc::Rc::new(move |_index: usize, _w: &mut Window, app: &mut App| {
-                        queue_engine.request(ResultRequest::EnterEngine, app);
-                    }) as std::rc::Rc<dyn Fn(usize, &mut Window, &mut App)>
-                }),
-            };
-            result_sets::render(
-                &self.tabs,
-                self.active,
-                move |index, _window, app| {
-                    let index = *index;
-                    queue_pick.request(ResultRequest::SelectSet(index), app);
-                },
-                actions,
-                cx,
-                &self.tabs_scroll,
-            )
-            .into_any_element()
-        });
-
-        // 【C1】重命名态：tab 条下方插入一个输入框条（输入框 + ✓ 提交 + ✕ 取消）
+        // 【C1】重命名态：面板顶部插入一个输入框条（输入框 + ✓ 提交 + ✕ 取消）。
+        // 多结果页签由宿主内层 Dock 承载，旧内嵌结果集标签条（sets.rs）已随刀3c 删除。
         // 【2026-10-28 微调】输入框聚焦时 Enter 提交 / Esc 取消（§8.14 已知遗留补齐）。
         // kit Input 不消费 Enter/Esc（input.rs 无 key_down 挂载），事件沿 Bubble 冒泡到
         // 本容器（div.on_key_down 在 Bubble 阶段触发）；走队列端口（CommitRename /
         // CancelRename 变体已存在），与 ✓/✕ 按钮同口径。
-        let tabs = match (tabs, self.renaming) {
-            (Some(tabs_el), Some(_index)) => {
-                let input = self.renaming_input.clone();
-                let queue_confirm = self.queue.clone();
-                let queue_cancel = self.queue.clone();
-                let queue_enter = self.queue.clone();
-                let queue_esc = self.queue.clone();
-                Some(
+        let rename_bar = self.renaming.map(|_index| {
+            let input = self.renaming_input.clone();
+            let queue_confirm = self.queue.clone();
+            let queue_cancel = self.queue.clone();
+            let queue_enter = self.queue.clone();
+            let queue_esc = self.queue.clone();
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .py_1()
+                .debug_selector(|| "editor-result-rename-bar".to_string())
+                .on_key_down(move |event, _window, app| {
+                    if event.keystroke.key == "enter" {
+                        queue_enter.request(ResultRequest::CommitRename, app);
+                    } else if event.keystroke.key == "escape" {
+                        queue_esc.request(ResultRequest::CancelRename, app);
+                    }
+                })
+                .child(
                     div()
-                        .v_flex()
-                        .child(tabs_el)
-                        .child(
-                            div()
-                                .h_flex()
-                                .items_center()
-                                .gap_1()
-                                .px_2()
-                                .py_1()
-                                .debug_selector(|| "editor-result-rename-bar".to_string())
-                                .on_key_down(move |event, _window, app| {
-                                    if event.keystroke.key == "enter" {
-                                        queue_enter.request(ResultRequest::CommitRename, app);
-                                    } else if event.keystroke.key == "escape" {
-                                        queue_esc.request(ResultRequest::CancelRename, app);
-                                    }
-                                })
-                                .child(
-                                    div()
-                                        .w(rems(ui::RESULT_FILTER_WIDTH))
-                                        .children(input.as_ref().map(Input::new)),
-                                )
-                                .child(
-                                    Button::new("editor-result-rename-confirm")
-                                        .ghost()
-                                        .small()
-                                        .icon(IconName::Check)
-                                        .on_click(move |_e, _w, app| {
-                                            queue_confirm.request(ResultRequest::CommitRename, app);
-                                        }),
-                                )
-                                .child(
-                                    Button::new("editor-result-rename-cancel")
-                                        .ghost()
-                                        .small()
-                                        .icon(IconName::Close)
-                                        .on_click(move |_e, _w, app| {
-                                            queue_cancel.request(ResultRequest::CancelRename, app);
-                                        }),
-                                ),
-                        )
-                        .into_any_element(),
+                        .w(rems(ui::RESULT_FILTER_WIDTH))
+                        .children(input.as_ref().map(Input::new)),
                 )
-            }
-            (tabs, _) => tabs,
-        };
+                .child(
+                    Button::new("editor-result-rename-confirm")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Check)
+                        .on_click(move |_e, _w, app| {
+                            queue_confirm.request(ResultRequest::CommitRename, app);
+                        }),
+                )
+                .child(
+                    Button::new("editor-result-rename-cancel")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Close)
+                        .on_click(move |_e, _w, app| {
+                            queue_cancel.request(ResultRequest::CancelRename, app);
+                        }),
+                )
+                .into_any_element()
+        });
 
         // 【呈现】文本视图（DBeaver「显示方式 → 文本」）：主区换成 TSV 纯文本
         // （可选中复制）；标签条保留（可切结果集）；侧栏让位（无选中格语义——
@@ -1829,8 +1757,8 @@ impl ResultPanel {
                 end_resize_queue.request(ResultRequest::EndResizeRightSidebar, app);
             })
         })
-        // 第一行：结果集标签条（跨全宽；含 C1 重命名条）
-        .children(tabs)
+        // 第一行：C1 重命名条（仅重命名态出现；多结果页签由内层 Dock 承载）
+        .children(rename_bar)
         // 第二行：工具栏（跨全宽）
         .child(toolbar_el)
         // 【1.2】筛选展开条：点击筛选组展开按钮后，工具栏下方顶宽输入框 + ▶ + ✕

@@ -119,7 +119,6 @@ fn an_empty_store_projects_an_empty_surface() {
     let store = ResultStore::new();
     let input = sync_input(&doc(), &store, &EditInputs::default());
 
-    assert!(input.tabs.is_empty(), "没有结果就没有标签条");
     assert!(input.grid.is_none(), "没有结果就不该有网格");
     assert!(input.toolbar.is_none(), "没有结论就不摆工具栏");
     assert!(input.status.is_none());
@@ -136,12 +135,14 @@ fn a_table_entry_fills_tabs_toolbar_grid_and_export() {
     let store = landed(&[table_envelope("select id, name from t", Placement::Replace)]);
     let input = sync_input(&doc(), store.store(), &EditInputs::default());
 
-    assert_eq!(input.tabs.len(), 1);
-    assert_eq!(input.tabs[0].label, "结果 1", "缺省标题按 1 基序号");
-    assert!(!input.tabs[0].failed);
-    assert_eq!(input.tabs[0].channel, ExecChannel::Source);
-    assert_eq!(input.tabs[0].sql, "select id, name from t");
     assert_eq!(input.active, 0);
+
+    // 旧内嵌标签条投影（label / failed / channel / sql）已随刀3c 删除，页签改由内层 Dock
+    // 承载；权威内核事实直接在 store 条目上钉住，标题纯函数在 app 内联单测覆盖。
+    let entry = store.store().active(&doc()).expect("落了一份");
+    assert!(!entry.failed(), "成功条目不是失败态");
+    assert_eq!(entry.channel, ExecChannel::Source);
+    assert_eq!(entry.sql, "select id, name from t");
 
     assert_eq!(input.toolbar.as_ref().map(|t| t.rows), Some(Some(2)));
     assert_eq!(input.toolbar.as_ref().and_then(|t| t.elapsed_ms), Some(120));
@@ -179,10 +180,11 @@ fn a_table_entry_fills_tabs_toolbar_grid_and_export() {
     assert!(!input.insight_available, "洞察端口 3-4b-2 才接");
 }
 
-/// 【刀 10】二次分析的回执：落成新的一份、条目带 `analysis` 标记、标签徽标说「分析」。
+/// 【刀 10】二次分析的回执：落成新的一份、条目带 `analysis` 标记。
 ///
-/// 为什么徽标要单独钉：分析结果的 `channel` 是 `Source`（进程内 DuckDB 没有自己的通道档），
-/// 直接按通道画徽标会说「源库」——那是错的（数据根本没回源库跑），而且切通道后会被判「旧」。
+/// 旧标签条的「分析」徽标已随刀3c 删除（页签由内层 Dock 承载）；权威事实是条目上的
+/// `analysis` 标记——分析结果 `channel` 仍是 `Source`（进程内 DuckDB 没有独立通道档），
+/// 刷新 / 取段等动作据 `analysis` 拒绝，不能只看通道。
 #[test]
 fn an_analysis_receipt_lands_a_new_set_badged_analysis() {
     let store = landed(&[table_envelope(
@@ -190,19 +192,11 @@ fn an_analysis_receipt_lands_a_new_set_badged_analysis() {
         Placement::Analysis,
     )]);
     let input = sync_input(&doc(), store.store(), &EditInputs::default());
-
-    assert_eq!(input.tabs.len(), 1, "分析结果落成新的一份");
-    assert!(input.tabs[0].analysis, "标签要知道这是分析产物");
-    assert_eq!(
-        input.tabs[0].badge(),
-        "分析",
-        "徽标只说来源二值：源库 / 分析（不许说「源库」，也不再单说「本地」）"
-    );
-    assert!(!input.tabs[0].stale, "分析对象是快照，不属于「切通道标旧」");
+    assert!(input.grid.is_some(), "分析结果仍投影成网格");
 
     let entry = store.store().active(&doc()).expect("落了一份");
     assert!(entry.analysis, "条目必须带标记：刷新 / 取段要拒");
-    assert_eq!(entry.channel, ExecChannel::Source, "落位不变，只是徽标口径另算");
+    assert_eq!(entry.channel, ExecChannel::Source, "落位不变，通道仍为源库");
 }
 
 /// 失败条目：标签标红、正文是错误卡、没有网格、不能复制。
@@ -211,8 +205,7 @@ fn a_failed_entry_projects_an_error_card_without_grid() {
     let store = landed(&[failed_envelope()]);
     let input = sync_input(&doc(), store.store(), &EditInputs::default());
 
-    assert_eq!(input.tabs.len(), 1);
-    assert!(input.tabs[0].failed, "失败要在标签条上看得出来");
+    // 失败态由工具栏失败标记 + 错误卡承载（旧标签条红标已随刀3c 删除）。
     assert!(input.toolbar.as_ref().map(|t| t.failed).unwrap_or(false));
 
     assert!(input.grid.is_none(), "失败没有网格");
@@ -232,12 +225,13 @@ fn a_second_set_keeps_two_tabs_and_reports_the_active_one() {
     store.store_mut().toggle_pin(&doc(), 0);
 
     let input = sync_input(&doc(), store.store(), &EditInputs::default());
-    assert_eq!(input.tabs.len(), 2);
-    assert_eq!(input.tabs[0].sql, "select 1");
-    assert_eq!(input.tabs[1].sql, "select 2");
+    let sets = store.store().sets(&doc());
+    assert_eq!(sets.len(), 2, "两份结果都在权威存储里");
+    assert_eq!(sets[0].sql, "select 1");
+    assert_eq!(sets[1].sql, "select 2");
     assert_eq!(input.active, 1, "新开的结果成为活动项");
-    assert!(input.tabs[0].pinned);
-    assert!(!input.tabs[1].pinned);
+    assert!(store.store().is_pinned(&doc(), 0), "第一份被钉住");
+    assert!(!store.store().is_pinned(&doc(), 1));
     assert_eq!(input.sql.as_deref(), Some("select 2"), "投影跟活动项走");
 }
 
@@ -1085,7 +1079,7 @@ fn a_count_reply_lands_on_the_same_result_without_a_new_tab() {
     ]);
     let input = sync_input(&doc(), store.store(), &EditInputs::default());
 
-    assert_eq!(input.tabs.len(), 1, "计数不该多出一个结果集标签");
+    assert_eq!(store.store().sets(&doc()).len(), 1, "计数回执不落新结果集");
     assert_eq!(
         input.toolbar.as_ref().and_then(|t| t.actual_rows),
         Some(12_345),
@@ -1114,7 +1108,7 @@ fn a_failed_count_reports_the_reason_in_the_notice() {
     ]);
     let input = sync_input(&doc(), store.store(), &EditInputs::default());
 
-    assert_eq!(input.tabs.len(), 1, "失败回执同样不该多出标签");
+    assert_eq!(store.store().sets(&doc()).len(), 1, "失败计数回执不落新结果集");
     assert_eq!(
         input.notice.as_deref(),
         Some("统计行数失败：权限不足"),

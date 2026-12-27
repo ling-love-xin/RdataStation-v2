@@ -22,7 +22,6 @@ use crate::ports::{
     FindOption, GroupSort, Presentation, ResultRequest, RightTab, StatsItem, StatsMode,
 };
 use crate::script_card::ScriptCard;
-use crate::sets::ResultSetTab;
 use crate::store::ColumnKind;
 /// 【类型样式】全局偏好聚合（shell 层：settings 持久化与渲染消费共用）。
 use workbench_shell::result_style::TypeStylePrefs;
@@ -2203,16 +2202,17 @@ impl ResultPanel {
         cx.notify();
     }
 
-    /// 【C1】进入第 `index` 份结果集 tab 的重命名态（预填当前 label；会话级）。
+    /// 【C1】进入第 `index` 份结果集的重命名态（`prefill` 由宿主从存储投影传入；会话级）。
     ///
     /// 输入框实体懒创建：第一次进时建，后续复用。提交走 [`Self::commit_rename`]，
     /// 取消走 [`Self::cancel_rename`]（都由面板渲染的 ✓/✕ 按钮触发）。
-    pub fn begin_rename(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index >= self.tabs.len() {
-            return;
-        }
-        // 预填当前 label（自定义标题或自动序号都显示出来供改）
-        let prefill = self.tabs[index].label.clone();
+    pub fn begin_rename(
+        &mut self,
+        index: usize,
+        prefill: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.renaming_input.is_none() {
             let input = cx.new(|cx| {
                 let mut state = InputState::new(window, cx);
@@ -3391,11 +3391,6 @@ impl ResultPanel {
     pub fn set_notice(&mut self, text: Option<String>, cx: &mut Context<Self>) {
         self.notice = text;
         cx.notify();
-    }
-
-    /// 结果集标签（测试断言标签条内容）
-    pub fn tabs(&self) -> &[ResultSetTab] {
-        &self.tabs
     }
 
     /// 错误卡片（`None` = 这次成功）

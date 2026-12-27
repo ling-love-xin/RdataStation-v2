@@ -571,13 +571,6 @@ impl ResultStore {
             .unwrap_or(false)
     }
 
-    /// 【C1】整份文档的钉住标记（与 [`Self::sets`] 同序；投影给 [`crate::sets::tabs`] 用）
-    pub fn pinned(&self, document: &DocumentId) -> Vec<bool> {
-        self.slot(document)
-            .map(|slot| slot.slots.iter().map(|s| s.pinned).collect())
-            .unwrap_or_default()
-    }
-
     /// 关闭第 `index` 份结果集（结果页签 ✕ / 右键关闭）——从槽位移除，条目与全部伴生状态
     /// （变更集 / 编辑历史 / 本地行 / 行级历史 / 事实档）一并丢弃。
     ///
