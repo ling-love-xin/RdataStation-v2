@@ -127,17 +127,24 @@ D3 ──> 8 / 9 / 22
 | 24 | 新增的每句解释性文字都落在 `design-spec.md §11.1` 六个白名单载体之一（空态 / tooltip / 设置 hint / 错误消息 / 一次性引导 / 帮助文档），面板内无常驻说明行；存量按触达式改造，改到哪处核到哪处（2 处已知样本已改造，见 §3.4 #24） |
 | 11 | 新装默认 `system` 时首次启动显示系统语言（实测中文机 → 中文）；`system` 档在 `settings.json` 里保持原值（重启后仍跟随）；老 `settings.json` 里的 `zh`/`en` 不被改写 · **已满足**：`rds-settings` 的 `locale_applies_global_and_persists`（存档位值）、`apply_locale_does_not_rewrite_the_stored_tier`（启动不回写），`rds-shared` 的 `from_setting_routes_system_to_detection` / `langid_maps_chinese_subtags_to_zh` / `posix_locale_tag_maps_to_locale` |
 
-### 5.1 测试基线的已知失败（2026-12-26 现查）
+### 5.1 测试基线的已知失败
 
-| 用例 | 现象 | 归因与证据 |
+**2026-12-27 复验：下表两条均已转绿，当前无已知失败。** 复跑命令与结果（`-j 1`，`RUST_TEST_THREADS=1`）：
+
+- `cargo test -p rds-connection-dialog --lib clicking_the_title_row_collapses_and_restores` → **1 passed / 0 failed（0.14 s）**
+- `cargo test -p rds-app --test editor_exec_pump a_table_receipt_lands_and_notifies_the_registered_host` → **1 passed / 0 failed（0.39 s）**
+
+两条当初都做过 `git stash` 对照，确认是本轮之前就红的历史失败；下方原文保留作归因档案，不再代表现状。
+
+| 用例 | 现象（历史） | 归因与证据 |
 |---|---|---|
-| `rds-app --test editor_exec_pump` · `a_table_receipt_lands_and_notifies_the_registered_host` | `gpui-fast 0.1.24` `elements/div.rs:648` 的 `debug_assert!` 报 `calling on_drag more than once on the same element is not supported` | **既有失败，与编码改动无关**：把我的改动 `git stash` 后重跑该 target，同样 1 failed / 10 passed。疑为编辑器结果宿主渲染路径对同一 `div` 两次 `on_drag`（`gpui-fast` 0.1.24 起该调用严格化）。待修，不进 #15 范围 |
-| `rds-connection-dialog --lib` · `header_interaction::clicking_the_title_row_collapses_and_restores` | `vendor/gpui-kit-1.1.0/crates/kit/src/test.rs:142` 报 `missing ElementId Name("conn-sec-body-probe") in scope []`，注册路径里只有 `Collapsible` 两层 | **既有失败，与 #23 圆角收口无关**（2026-12-27 对照）：把该次改动的 5 个文件 `git stash` 后单跑这条，同样 1 failed（0.12s）、同一句 panic。属工具侧问题——正文探针没有进入观察路径（与 V-1 同类，但 V-1 是 `debug_bounds`、这条是 `observation::find`）。这条也是 `ui-todo.md` V-5 的关联证据，所以 V-5 的「待目视」目前建立在一条红灯上，修它之前 V-5 只能靠肉眼 |
+| `rds-app --test editor_exec_pump` · `a_table_receipt_lands_and_notifies_the_registered_host` | `gpui-fast 0.1.24` `elements/div.rs:648` 的 `debug_assert!` 报 `calling on_drag more than once on the same element is not supported` | **既有失败，与编码改动无关**：把我的改动 `git stash` 后重跑该 target，同样 1 failed / 10 passed。疑为编辑器结果宿主渲染路径对同一 `div` 两次 `on_drag`（`gpui-fast` 0.1.24 起该调用严格化）。**2026-12-27 已绿**（见上） |
+| `rds-connection-dialog --lib` · `header_interaction::clicking_the_title_row_collapses_and_restores` | `vendor/gpui-kit-1.1.0/crates/kit/src/test.rs:142` 报 `missing ElementId Name("conn-sec-body-probe") in scope []`，注册路径里只有 `Collapsible` 两层 | **既有失败，与 #23 圆角收口无关**（2026-12-27 对照）：把该次改动的 5 个文件 `git stash` 后单跑这条，同样 1 failed（0.12s）、同一句 panic。属工具侧问题——正文探针没有进入观察路径（与 V-1 同类，但 V-1 是 `debug_bounds`、这条是 `observation::find`）。这条也是 `ui-todo.md` V-5 的关联证据，所以 V-5 的「待目视」目前建立在一条红灯上，修它之前 V-5 只能靠肉眼 · **2026-12-27 已转绿**：把正文探针从 `observation::find` 改走 prepaint 观测（自动断言已绿，186 passed），V-5 现在只剩「完整回来不闪」的目视确认 |
 
 ### 5.2 `cargo clippy -D warnings` 存量债
 
 **2026-12-27 复验：`rds-editor-model` / `rds-store` / `rds-workbench --lib` 三个包逐包复验，
-只剩 `engine_capabilities.rs` 的 4 条（作者本人在改的文件）+ `gpui-base` 的 3 个 unused import。**
+只剩 `engine_capabilities.rs` 的 4 条（作者本人在改的文件）；`gpui-base` 日间已清到 exit 0。**
 
 已清（2026-12-27）：
 
@@ -147,23 +154,24 @@ D3 ──> 8 / 9 / 22
 | `crates/store/src/persistence/project_audit.rs`（124 / 138 / 165 / 284） | `collapsible_if` | 4 | 改 let-chain（`if let Some(x) = … && cond`） |
 | `crates/store/src/persistence/project_migrate.rs`（77 / 124 / 184） | `collapsible_if` | 3 | 同上；`184` 是本次复验新出现的（原登记只有 77 / 124） |
 | `crates/workbench/src/view/workspace.rs`（943 / 949） | `clone_on_copy` | 2 | `AnyWindowHandle` 是 `Copy`，去掉 `.clone()` 并内联中间别名 |
+| `vendor/gpui-kit-1.1.0/crates/base/src/tabs.rs`（原 4:22 / 4:65 / 7:5） | `unused_import`（`AppContext` / `Context` / `Render`） | 3 | 私有 patch `TabReorder` / `TabDragGhost` 删除后留下的未用 import。**2026-12-27 复验已清**：文件头现在只 import 实际用到的项，`cargo clippy -p gpui-base` exit 0 零告警 |
 
 未清（等作者本人收尾）：
 
 | 位置 | lint | 数量 | 为什么不动 |
 |---|---|---|---|
-| `crates/workbench/src/components/engine_capabilities.rs`（162 / 1575 / 2274 / 2386） | `clone_on_copy` ×3、`if_same_then_else` ×1 | 4 | 该文件有作者在改内容（约 891 行未提交），清理前先确认工作区状态 |
-| `vendor/gpui-kit-1.1.0/crates/base/src/tabs.rs`（4:22 / 4:65 / 7:5） | `unused_import`（`AppContext` / `Context` / `Render`） | 3 | 私有 patch `TabReorder` / `TabDragGhost`（82 行）删除后留下的未用 import；删除动作不是本项做的，待其收尾一并清 |
+| `crates/workbench/src/components/engine_capabilities.rs`（162 / 1575 / 2274 / 2386） | `clone_on_copy` ×3、`if_same_then_else` ×1 | 4 | **2026-12-27 复验仍在**（`cargo clippy -j 1 -p rds-workbench --lib -- -D warnings` → 4 errors，exit 101）。该文件有作者在改内容，清理前先确认工作区状态 |
 
 - 已清 1 条（更早）：`crates/shared/src/project_vault.rs::decrypt_with_layers` 的 `collapsible_if` 改 let-chain（P2 #11 顺带）。
 - 验证口径：`cargo clippy -j 1 -p <pkg> --all-targets -- -D warnings` 逐包 exit 0 才算清完；本机 `-j 2` 会 rustc OOM，必须 `-j 1`。
 
 ### 5.3 `cargo fmt --check` 存量债（2026-12-26 现查，未清理）
 
-**2026-12-27 复核：范围比原判断大得多 —— `cargo fmt --check` 报 1013 个文件不通过。**
+**2026-12-27 复验（`cargo fmt --all -- --check`，exit 1）：953 个文件 / 4661 处 diff 不通过**，分布 `crates` 950 + `vendor` 3（vendor 是独立 workspace，`--all` 仍被 path 依赖带进来）。
 不是零散债，而是全仓基本没跑过 rustfmt（`edition = "2024"` + 长行风格与默认 100 列不一致）。
 这不是靠「单开一刀」能收的活，需要一次全仓 `cargo fmt` 提交，且在 `.github/workflows/ci.yml`
-加 `cargo fmt --check` 门禁防止回退。
+加 `cargo fmt --check` 门禁防止回退。**同日核对 `ci.yml` 三个 job 的 step 列表：没有任何 fmt 步骤**，
+`clippy-all` 也只是 `clippy --workspace --all-targets`（无 `-D warnings`），所以这批格式差异目前不挡 CI。
 
 原记录（`crates/app/src/{main.rs,assets.rs}` 三处）只是最先撞见的三处，已并入上面的大口径：
 
