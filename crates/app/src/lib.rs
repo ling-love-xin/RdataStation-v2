@@ -12,6 +12,7 @@ pub mod editor_install;
 pub mod editor_keys;
 pub mod editor_meta_view;
 pub mod editor_exec_pump;
+pub mod editor_output_log_panel;
 pub mod editor_output_view;
 pub mod editor_ports;
 pub mod editor_result;
