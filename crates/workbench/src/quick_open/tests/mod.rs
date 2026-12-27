@@ -5,7 +5,8 @@
 //! 置 `Shared::quick_open` → `on_opened` → 真按键（`simulate_keystrokes`）→
 //! 浮层 render → 委托 → 宿主端口。
 //!
-//! 用例分组：[`palette`]（输入 / 选中 / 确认 / 遮罩 / 门槛 / 搜索回填）、
+//! 用例分组：[`palette`]（输入 / 选中 / 确认 / 遮罩 / ⌥↵ 双通道）、
+//! [`search`]（门槛 / 同词换档重发 / 过期批次 / 档位 chip）、
 //! [`goto`]（Goto 档三例）、[`host`]（文件源端到端）。
 //!
 //! 注意：**不通配导入**（`use gpui_kit::*` / `use super::*` 会把 gpui 的 `test` 宏带进来，
@@ -27,6 +28,7 @@ use crate::view::ConnectionItem;
 mod goto;
 mod host;
 mod palette;
+mod search;
 
 /// 哑宿主端口：只记录被执行的动作，不碰工作台。
 struct StubHost {

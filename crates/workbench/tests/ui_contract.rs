@@ -1377,6 +1377,10 @@ fn quick_open_files_stay_within_size_budget() {
             include_str!("../src/quick_open/tests/palette.rs"),
         ),
         (
+            "tests/search.rs",
+            include_str!("../src/quick_open/tests/search.rs"),
+        ),
+        (
             "tests/goto.rs",
             include_str!("../src/quick_open/tests/goto.rs"),
         ),
