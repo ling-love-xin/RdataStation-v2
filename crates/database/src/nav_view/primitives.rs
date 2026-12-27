@@ -7,12 +7,12 @@
 //! 可见性：搬出的项加 `pub(super)`（= 在 `crate::nav_view` 及其子孙模块可见），
 //! 根模块用 `use self::primitives::*;` 收回来，**调用点一字未改**。
 
-use shared::i18n::tr;
 use super::*;
 use crate::nav::capability::NavOp;
 use crate::nav::family_profile;
 use crate::nav_host::ObjectMaskRule;
 use regex::Regex;
+use shared::i18n::tr;
 
 /// 解析搜索框文本：拆出 `scope:` / `type:` / `driver:` / `tag:` token，其余为自由文本。
 ///
@@ -629,9 +629,10 @@ pub(super) fn nav_primary_scope(
 ) -> Option<String> {
     let groups_of = membership.get(conn_id)?;
     if let Some(p) = primary_explicit.get(conn_id)
-        && groups_of.iter().any(|g| g == p) {
-            return Some(p.clone());
-        }
+        && groups_of.iter().any(|g| g == p)
+    {
+        return Some(p.clone());
+    }
     groups_of.first().cloned()
 }
 
@@ -1003,13 +1004,17 @@ pub(super) fn nav_object_masked(
     name: &str,
 ) -> bool {
     if let Some(r) = per_conn
-        && r.is_active() && !nav_mask_passes(r, name) {
-            return true;
-        }
+        && r.is_active()
+        && !nav_mask_passes(r, name)
+    {
+        return true;
+    }
     if let Some(r) = global
-        && r.is_active() && !nav_mask_passes(r, name) {
-            return true;
-        }
+        && r.is_active()
+        && !nav_mask_passes(r, name)
+    {
+        return true;
+    }
     false
 }
 
@@ -1391,9 +1396,9 @@ pub(super) fn nav_row_height(
     let base = match row {
         NavRow::GroupHeader { .. } => ui::ROW_HEIGHT_COMPACT,
         NavRow::Connection { .. } | NavRow::Reference { .. } => ui::NAV_ROW_CONNECTION,
-        NavRow::Tree { .. }
-        | NavRow::SearchHit { .. }
-        | NavRow::Placeholder { .. } => ui::NAV_ROW_TREE,
+        NavRow::Tree { .. } | NavRow::SearchHit { .. } | NavRow::Placeholder { .. } => {
+            ui::NAV_ROW_TREE
+        }
     };
     let mut height = tree::RowHeight::new(base);
     match row {
@@ -1459,12 +1464,12 @@ mod tests {
     use super::{
         NavHitBadgeRole, PUMP_BATCH_ORDER, StagedOp, batches_present, comment_subline_text,
         compile_mask, folder_count_label, format_data_length, format_row_estimate,
-        host_subline_text, key_in_subtree, mask_passes, nav_glob_match,
-        nav_highlight_segments, nav_hit_source_badge, nav_mask_passes, nav_node_matches,
-        nav_object_masked, nav_snippet_segments, nav_tag_palette_index, placeholder_decision,
-        placeholder_message, prune_expanded, prune_subtree_keys, selected_key_in_subtree,
-        size_badge_text, staged_action_label, staged_commit_summary, staged_dialog_copy,
-        staged_menu_label, staged_qualified_name,
+        host_subline_text, key_in_subtree, mask_passes, nav_glob_match, nav_highlight_segments,
+        nav_hit_source_badge, nav_mask_passes, nav_node_matches, nav_object_masked,
+        nav_snippet_segments, nav_tag_palette_index, placeholder_decision, placeholder_message,
+        prune_expanded, prune_subtree_keys, selected_key_in_subtree, size_badge_text,
+        staged_action_label, staged_commit_summary, staged_dialog_copy, staged_menu_label,
+        staged_qualified_name,
     };
     use crate::model::{NavFolder, NavNode, NavNodeKind, NavPath, ObjectKind};
     use crate::nav::capability::NavOp;

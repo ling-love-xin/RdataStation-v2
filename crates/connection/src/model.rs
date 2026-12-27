@@ -612,15 +612,11 @@ mod tests {
             ConnectionScope::Project.hint(),
             "项目 → 保存至当前项目 project.db（P_xxx）"
         );
-
     }
 
     #[test]
     fn test_scope_serde_roundtrip() {
-        for scope in [
-            ConnectionScope::Global,
-            ConnectionScope::Project,
-        ] {
+        for scope in [ConnectionScope::Global, ConnectionScope::Project] {
             let json = serde_json::to_string(&scope).unwrap();
             let back: ConnectionScope = serde_json::from_str(&json).unwrap();
             assert_eq!(back, scope);
@@ -782,7 +778,8 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&after).unwrap();
         assert!(value["session"].get("default_schema").is_none());
         assert_eq!(
-            value["session"]["pre_query_sql"], "SET statement_timeout = '30s'"
+            value["session"]["pre_query_sql"],
+            "SET statement_timeout = '30s'"
         );
 
         // 往返：解析回来值一致，且空白串归一成「未设」

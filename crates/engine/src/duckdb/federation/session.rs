@@ -209,8 +209,7 @@ impl FederatedSession {
                 })
         })?;
         // 重挂走会话自己的挂载实现（L2 的 Secret 在这里重建，记账也由它写回）
-        self.session
-            .mount_sources(std::slice::from_ref(&source))?;
+        self.session.mount_sources(std::slice::from_ref(&source))?;
         // 重挂之后主源要 `USE` 回去（否则未限定名会解析到 memory 上）
         if was_primary {
             let ready = self
@@ -276,9 +275,7 @@ impl FederatedSession {
             return Err(format!("源 {} 已经在会话里了", source.alias));
         }
 
-        let mounted = self
-            .session
-            .mount_sources(std::slice::from_ref(&source))?;
+        let mounted = self.session.mount_sources(std::slice::from_ref(&source))?;
         match mounted.first().map(|entry| &entry.state) {
             Some(MountState::Failed(reason)) => Err(reason.clone()),
             _ => Ok(()),
@@ -320,7 +317,6 @@ impl FederatedSession {
             .elapsed()
             .unwrap_or(std::time::Duration::ZERO)
     }
-
 }
 
 /// 写 L2 源的判据（**纯函数**：不碰连接，测试直接喂清单）
@@ -402,7 +398,9 @@ static BASES: Lazy<Mutex<Vec<BaseMount>>> = Lazy::new(|| Mutex::new(Vec::new()))
 /// 只改配置，**不动已建会话**：下一次 [`ensure_session`] 会因指纹变化重建会话
 /// （与「源清单变了就重建」同一口径——切项目后旧的 `analytics` 一定不能留着）。
 pub fn set_bases(bases: Vec<BaseMount>) {
-    let mut current = BASES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut current = BASES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     *current = bases;
 }
 
@@ -416,7 +414,9 @@ pub fn bases() -> Vec<BaseMount> {
 
 /// 当前底座指纹（顺序无关）：并进会话指纹，切项目就重建会话
 pub fn bases_fingerprint() -> String {
-    let bases = BASES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let bases = BASES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut parts: Vec<String> = bases
         .iter()
         .map(|base| format!("{}|{}", base.alias, base.path))
@@ -539,8 +539,11 @@ fn attach_source(conn: &Connection, source: &FederatedSource) -> MountState {
                     }
                     Err(second) => {
                         // 两跳都失败：报第二跳（更接近真因），并补可执行的下一步
-                        let reason =
-                            explain_attach_failure(&source.alias, &second, &source.connection_string);
+                        let reason = explain_attach_failure(
+                            &source.alias,
+                            &second,
+                            &source.connection_string,
+                        );
                         return MountState::Failed(reason);
                     }
                 }
@@ -623,8 +626,7 @@ fn scrub_error(connection_string: &str, text: String) -> String {
 }
 
 /// DuckDB 对「只读挂载上的写」回的就是这句内部话（不含 `read_only` 字样）
-const DUCKDB_PREPARE_NO_ROWS: &str =
-    "statements that do not produce result sets cannot be run";
+const DUCKDB_PREPARE_NO_ROWS: &str = "statements that do not produce result sets cannot be run";
 
 /// 只读挂载拒写 → 一句用户能看懂的话（原文保留，便于排查）
 ///
@@ -837,8 +839,8 @@ pub fn refresh_source(owner: &str, alias: &str) -> Result<(), String> {
 /// 返回**逐源结果**：失败的源如实带原因（不吞、不合并成一句“部分失败”）。
 /// 把外部文件加载进某个联邦会话（面板「加源」的文件分支走这里）
 pub fn add_file_view(owner: &str, path: &str, alias: &str) -> Result<(), String> {
-    let session = session_for(owner)
-        .ok_or_else(|| "还没有联邦会话：先切到联邦执行一次查询".to_string())?;
+    let session =
+        session_for(owner).ok_or_else(|| "还没有联邦会话：先切到联邦执行一次查询".to_string())?;
     session.add_file_view(path, alias)
 }
 
@@ -908,8 +910,8 @@ fn snapshot_of(session: &AnalysisSession) -> SessionSnapshot {
 mod tests {
     // 安全模式：**不通配导入**
     use super::{
-        BaseMount, FederatedSession, PROJECT_BASE_ALIAS, attach_failure_hint,
-        file_view_sql, read_only_write_hint, set_bases, write_refusal,
+        BaseMount, FederatedSession, PROJECT_BASE_ALIAS, attach_failure_hint, file_view_sql,
+        read_only_write_hint, set_bases, write_refusal,
     };
     use crate::duckdb::federation::registry::{FederatedSource, MountState, MountedSource};
     use std::sync::Arc;
@@ -927,9 +929,7 @@ mod tests {
             std::time::Duration::from_secs(10),
         )?;
         let session = instance.open_session("doc", "测试")?;
-        Ok(Arc::new(FederatedSession::open(
-            session, sources, primary,
-        )?))
+        Ok(Arc::new(FederatedSession::open(session, sources, primary)?))
     }
 
     fn open_for_test(
@@ -982,7 +982,10 @@ mod tests {
         let session = open_for_test("single_source", &[source], None);
 
         let tables = session.list_tables("alpha").expect("列源里的表");
-        let items = tables.iter().find(|t| t.name == "items").expect("有 items 表");
+        let items = tables
+            .iter()
+            .find(|t| t.name == "items")
+            .expect("有 items 表");
         assert!(!items.is_view);
         // duckdb 文件源是三段名（两段名只有 L2 源，见 AccelKind::two_segment_names）
         assert_eq!(items.schema, "main");
@@ -1013,10 +1016,26 @@ mod tests {
 
     #[test]
     fn the_reader_follows_the_extension() {
-        assert!(file_view_sql("/tmp/a.csv", "f").expect("csv").contains("read_csv_auto"));
-        assert!(file_view_sql("/tmp/a.parquet", "f").expect("parquet").contains("read_parquet"));
-        assert!(file_view_sql("/tmp/a.json", "f").expect("json").contains("read_json_auto"));
-        assert!(file_view_sql("/tmp/a.xlsx", "f").expect("excel").contains("read_xlsx"));
+        assert!(
+            file_view_sql("/tmp/a.csv", "f")
+                .expect("csv")
+                .contains("read_csv_auto")
+        );
+        assert!(
+            file_view_sql("/tmp/a.parquet", "f")
+                .expect("parquet")
+                .contains("read_parquet")
+        );
+        assert!(
+            file_view_sql("/tmp/a.json", "f")
+                .expect("json")
+                .contains("read_json_auto")
+        );
+        assert!(
+            file_view_sql("/tmp/a.xlsx", "f")
+                .expect("excel")
+                .contains("read_xlsx")
+        );
     }
 
     #[test]
@@ -1057,7 +1076,9 @@ mod tests {
     #[test]
     fn bases_are_mounted_with_the_session_and_fingerprinted() {
         static BASE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = BASE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = BASE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
 
         let dir = workdir("bases");
         let project_db = dir.join("analytics.duckdb");
@@ -1294,7 +1315,11 @@ mod tests {
         assert!(!hint.contains("u:p@"), "{hint}");
 
         // 认不出的原因只加源名，不硬套提示（猜原因比不解释更坏）
-        let plain = attach_failure_hint("pg1", "IO Error: Connection refused", "postgres://u:p@h:5432/w");
+        let plain = attach_failure_hint(
+            "pg1",
+            "IO Error: Connection refused",
+            "postgres://u:p@h:5432/w",
+        );
         assert_eq!(plain, "源 pg1：IO Error: Connection refused", "{plain}");
     }
 
@@ -1307,16 +1332,21 @@ mod tests {
             .expect("只读源上的写该被翻译");
         assert!(hint.contains("READ_ONLY"), "{hint}");
         assert!(hint.contains("只能读"), "{hint}");
-        assert!(hint.contains("statements that do not produce result sets"), "原文要留着：{hint}");
+        assert!(
+            hint.contains("statements that do not produce result sets"),
+            "原文要留着：{hint}"
+        );
 
         // 读语句不背这个锅
         assert!(read_only_write_hint("SELECT * FROM src.main.t", raw).is_none());
         // 别的错误一个字都不改（猜原因比不解释更坏）
-        assert!(read_only_write_hint(
-            "CREATE TABLE src.main.t (a INTEGER)",
-            "Parser Error: syntax error at or near \"FROM\""
-        )
-        .is_none());
+        assert!(
+            read_only_write_hint(
+                "CREATE TABLE src.main.t (a INTEGER)",
+                "Parser Error: syntax error at or near \"FROM\""
+            )
+            .is_none()
+        );
     }
 
     /// 造一个“已挂上”的条目（只给判定用，不连任何库）
@@ -1416,7 +1446,9 @@ mod tests {
         );
 
         // 加速档 / 进程面即使挂着源也不算：它们不占源段，只在连接行写「已挂载」
-        let accel = instance.session_for_conn("C_label_accel").expect("加速会话");
+        let accel = instance
+            .session_for_conn("C_label_accel")
+            .expect("加速会话");
         accel.mount_sources(&[beta]).expect("挂源");
         let accel_info = instance
             .sessions()

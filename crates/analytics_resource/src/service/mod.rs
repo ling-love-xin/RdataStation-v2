@@ -14,9 +14,7 @@ use tokio::sync::broadcast;
 
 use shared::error::{CoreError, StorageError};
 
-use crate::model::{
-    ArchiveKind, ChangeReason, PayloadMode, ResourcesChanged, TimelineEventKind,
-};
+use crate::model::{ArchiveKind, ChangeReason, PayloadMode, ResourcesChanged, TimelineEventKind};
 use crate::payload::PayloadStore;
 use crate::{AnalyticsResource, AnalyticsResourceStore};
 
@@ -95,9 +93,9 @@ impl ArchiveService {
                 .store
                 .add_resource_to_folder(resource_id, folder_id)
                 .await
-            {
-                notes.push(format!("分组未归入：{error}"));
-            }
+        {
+            notes.push(format!("分组未归入：{error}"));
+        }
 
         notes
     }

@@ -47,7 +47,10 @@ pub fn detail_rows(detail: &ArchiveDetail) -> Vec<(String, Vec<(&'static str, St
     // 「来源」区的「源路径」回答）。相对路径是相对 `resources/` 的，直接摆一个 `reports/x.csv`
     // 看不出从哪算起，所以拼上 `resources/` 让它对**项目根**成立。
     if let Some(path) = detail.payload_rel_path.as_deref() {
-        basic.push((PAYLOAD_PATH_LABEL, format!("{}/{path}", crate::payload::RESOURCES_DIR_NAME)));
+        basic.push((
+            PAYLOAD_PATH_LABEL,
+            format!("{}/{path}", crate::payload::RESOURCES_DIR_NAME),
+        ));
     }
     // 表型资产的真身在分析库里的表名：不摆它，详情里就只写着一句“分析库表”，
     // 想拿这个表名去写 SQL 只能回列表复制（行尾有复制按钮）。

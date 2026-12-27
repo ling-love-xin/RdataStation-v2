@@ -18,8 +18,8 @@
 use std::ops::Range;
 
 use rds_sql::{
-    split_statements, translate_time_format, unsupported_for_target, FormatOptions, SqlDialect,
-    SqlEngine,
+    FormatOptions, SqlDialect, SqlEngine, split_statements, translate_time_format,
+    unsupported_for_target,
 };
 
 use super::metadata::dialect_for_driver;

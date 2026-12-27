@@ -67,7 +67,9 @@ pub fn build_timeline_rows(
 
 fn hash_detail(hash: Option<&str>) -> String {
     match hash {
-        Some(value) if !value.is_empty() => format!("内容指纹 {}", crate::detail_view::short_hash(Some(value))),
+        Some(value) if !value.is_empty() => {
+            format!("内容指纹 {}", crate::detail_view::short_hash(Some(value)))
+        }
         _ => "无内容指纹（旧行）".to_string(),
     }
 }
@@ -77,7 +79,11 @@ fn event_detail(event: &TimelineEvent) -> String {
     if let Some(version) = event.version {
         parts.push(format!("v{version}"));
     }
-    if let Some(hash) = event.content_hash.as_deref().filter(|value| !value.is_empty()) {
+    if let Some(hash) = event
+        .content_hash
+        .as_deref()
+        .filter(|value| !value.is_empty())
+    {
         parts.push(crate::detail_view::short_hash(Some(hash)));
     }
     if let Some(detail) = event.detail.as_deref().filter(|value| !value.is_empty()) {

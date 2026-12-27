@@ -1,8 +1,8 @@
 //! 中间工作页工具栏（刷新 / 取样↔全量 / 导出 + 目标切换 + 内存占用读数）。
 
-use shared::i18n::tr;
 use super::*;
 use crate::insight_view::InsightScope;
+use shared::i18n::tr;
 
 impl super::InsightWorkspacePanel {
     /// 工具栏（D66 对齐原型）：刷新 / 取样↔全量切换 / 导出 + 分隔线 + 目标切换菜单 + 当前目标 chip。
@@ -36,7 +36,9 @@ impl super::InsightWorkspacePanel {
                     Some(SharedString::from(format!("来源 {}", source.label())))
                 }
                 // 多源：报当前标签页那一份的来源（切换按钮不显示表名已是既有口径）
-                InsightTarget::SourceTables { sources, active, .. } => sources
+                InsightTarget::SourceTables {
+                    sources, active, ..
+                } => sources
                     .get(*active)
                     .map(|s| SharedString::from(format!("来源 {}", s.label()))),
                 _ => None,
@@ -190,13 +192,13 @@ impl super::InsightWorkspacePanel {
                             menu = menu.separator();
                         }
                         let open_compare = entity_owned.clone();
-                        menu.item(
-                            PopupMenuItem::new(tr("打开多表对比…")).on_click(move |_, _, app| {
+                        menu.item(PopupMenuItem::new(tr("打开多表对比…")).on_click(
+                            move |_, _, app| {
                                 open_compare.update(app, |panel, cx| {
                                     panel.set_mode(WorkspaceMode::Compare, cx);
                                 });
-                            }),
-                        )
+                            },
+                        ))
                     })
             });
         if self.view.read(cx).status_usage {

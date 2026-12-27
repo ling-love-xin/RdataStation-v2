@@ -52,23 +52,23 @@ pub mod export_jobs;
 pub use connection_dialog::services::driver_service;
 /// 编辑器文档的系统文件对话框（打开 / 另存为）——工作台自有实现，不依赖编辑器 crate
 pub mod editor_file_dialogs;
+/// 文件源「加源 → 文件源」的装 / 卸通道（worker 线程 + 按任务号认领的回执）
+pub mod file_source_jobs;
 pub mod mock_generator;
 pub mod mock_jobs;
 pub mod nav_runtime;
-/// 项目分析库写连接 + 「归档为表资产」通道（见模块头；落库已由「进入分析引擎」窗口同步做）
-pub mod persist_jobs;
-/// 文件源「加源 → 文件源」的装 / 卸通道（worker 线程 + 按任务号认领的回执）
-pub mod file_source_jobs;
 /// 工作台「业务数据概览」计数（连接 / 项目元数据 / 洞察画像 / 分析库表；见 panels/overview.rs）
 pub mod overview;
+/// 项目分析库写连接 + 「归档为表资产」通道（见模块头；落库已由「进入分析引擎」窗口同步做）
+pub mod persist_jobs;
 /// 插件 SSH 隧道的配置源（S5c）：把 `ssh_connection_id` 接到现有网络档案解析，
 /// 并在启动时注入 `plugin::set_ssh_tunnel`（见模块头"装配口径"）
 pub mod plugin_tunnel;
 pub mod project_session;
-/// 示例项目演示资产种子（刀 D2）：`resources/` 文件档 + 分析库表档，走真实归档链路
-pub mod sample_seed;
 pub mod query_export;
 pub mod query_history;
+/// 示例项目演示资产种子（刀 D2）：`resources/` 文件档 + 分析库表档，走真实归档链路
+pub mod sample_seed;
 pub use analytics_resource::jobs as resource_jobs;
 pub mod scratchpad_meta;
 pub use connection_dialog::services::secret_integration;

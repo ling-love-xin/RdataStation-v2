@@ -151,16 +151,9 @@ pub fn record_action_best_effort(
 }
 
 /// 策略留痕的行形状（纯函数，便于单测断言口径）
-fn policy_operation(
-    project_root: &Path,
-    extension: &str,
-    allowed: bool,
-) -> ExtensionOperation {
-    let mut op = ExtensionOperation::ok(
-        "ui",
-        if allowed { "policy_on" } else { "policy_off" },
-    )
-    .extension(extension);
+fn policy_operation(project_root: &Path, extension: &str, allowed: bool) -> ExtensionOperation {
+    let mut op = ExtensionOperation::ok("ui", if allowed { "policy_on" } else { "policy_off" })
+        .extension(extension);
     op.scope = "project".to_string();
     op.project_id = Some(project_root.to_string_lossy().to_string());
     op.reason = Some(
@@ -228,7 +221,10 @@ mod tests {
             "reason 要指出改的是哪份策略文件"
         );
         assert!(
-            on.project_id.as_deref().unwrap_or_default().contains("demo"),
+            on.project_id
+                .as_deref()
+                .unwrap_or_default()
+                .contains("demo"),
             "project_id 要能落到具体项目"
         );
 

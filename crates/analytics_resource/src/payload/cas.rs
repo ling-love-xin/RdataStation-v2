@@ -21,8 +21,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use shared::error::{CoreError, StorageError};
 
-use super::manifest::{canonical_file_meta, FileManifest};
 use super::PayloadStore;
+use super::manifest::{FileManifest, canonical_file_meta};
 
 const CAS_DIR_NAME: &str = "cas";
 const BLOBS_DIR: &str = "blobs";
@@ -172,10 +172,7 @@ impl CasStore {
     }
 
     /// 入库文件元数据，返回 `(hash, size)`；没有元数据时由调用方传 `None`。
-    pub async fn put_file_meta(
-        &self,
-        meta: &file_meta::FileMeta,
-    ) -> Result<CasObject, CoreError> {
+    pub async fn put_file_meta(&self, meta: &file_meta::FileMeta) -> Result<CasObject, CoreError> {
         let bytes = canonical_file_meta(meta)?;
         self.put_bytes(&bytes).await
     }
@@ -217,7 +214,11 @@ impl CasStore {
             if !source_blob.is_file() {
                 return Err(cas_err(
                     "import_manifest",
-                    format!("源 CAS 缺少对象 {}（{}）", entry.hash, source_blob.display()),
+                    format!(
+                        "源 CAS 缺少对象 {}（{}）",
+                        entry.hash,
+                        source_blob.display()
+                    ),
                 ));
             }
             let object = self.put_file(&source_blob).await?;
@@ -246,7 +247,10 @@ impl CasStore {
         if manifest.root_hash != manifest_id {
             return Err(cas_err(
                 "read_manifest",
-                format!("manifest id 与 root hash 不一致：{manifest_id} / {}", manifest.root_hash),
+                format!(
+                    "manifest id 与 root hash 不一致：{manifest_id} / {}",
+                    manifest.root_hash
+                ),
             ));
         }
         Ok(manifest)
@@ -478,7 +482,9 @@ impl CasStore {
                 };
                 for file in files.flatten() {
                     let path = file.path();
-                    let Some(hash) = path.file_name().map(|name| name.to_string_lossy().to_string())
+                    let Some(hash) = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().to_string())
                     else {
                         continue;
                     };
@@ -684,13 +690,15 @@ mod tests {
         let meta_obj = cas.put_file_meta(&meta).await.unwrap();
         let mut manifest =
             FileManifest::single_file("a.csv", content.hash.clone(), content.size, None);
-        manifest.entries.push(super::super::manifest::ManifestEntry {
-            path: ".a.csv.meta.json".into(),
-            kind: ManifestEntryKind::FileMeta,
-            hash: meta_obj.hash.clone(),
-            size: meta_obj.size,
-            executable: false,
-        });
+        manifest
+            .entries
+            .push(super::super::manifest::ManifestEntry {
+                path: ".a.csv.meta.json".into(),
+                kind: ManifestEntryKind::FileMeta,
+                hash: meta_obj.hash.clone(),
+                size: meta_obj.size,
+                executable: false,
+            });
         manifest = FileManifest::from_entries(manifest.entries).unwrap();
         let id = cas.put_manifest(&manifest).await.unwrap();
         let loaded = cas.read_manifest(&id).await.unwrap();
@@ -708,8 +716,7 @@ mod tests {
         std_fs::write(&source, b"good").unwrap();
         let cas = CasStore::new(dir.path());
         let content = cas.put_file(&source).await.unwrap();
-        let manifest =
-            FileManifest::single_file("a.csv", content.hash.clone(), content.size, None);
+        let manifest = FileManifest::single_file("a.csv", content.hash.clone(), content.size, None);
         let blob = cas.blob_path(&content.hash).unwrap();
         std_fs::write(&blob, b"bad").unwrap();
         let dest = dir.path().join("out.csv");
@@ -725,8 +732,7 @@ mod tests {
         std_fs::write(&source, b"good").unwrap();
         let cas = CasStore::new(dir.path());
         let content = cas.put_file(&source).await.unwrap();
-        let manifest =
-            FileManifest::single_file("a.csv", content.hash.clone(), content.size, None);
+        let manifest = FileManifest::single_file("a.csv", content.hash.clone(), content.size, None);
         let dest = dir.path().join("out.csv");
         std_fs::write(&dest, b"exists").unwrap();
         assert!(cas.materialize_content(&manifest, &dest).await.is_err());

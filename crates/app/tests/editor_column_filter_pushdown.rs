@@ -6,7 +6,7 @@
 use editor_model::contract::exec::FetchDirective;
 use editor_model::ids::DocumentId;
 use editor_model::result::Placement;
-use rds_app::editor_result_exec::{plan, PanelFacts, Plan};
+use rds_app::editor_result_exec::{PanelFacts, Plan, plan};
 use result_panel::ports::ResultRequest;
 use result_panel::store::ResultEntry;
 
@@ -38,15 +38,31 @@ fn column_filter_is_pushed_down_as_a_single_column_condition() {
     };
     match plan(&request, Some(&item), &facts(Some("postgres"))) {
         Plan::Run(run) => {
-            assert!(run.sql.contains("rds_filtered"), "按下发口径包一层：{}", run.sql);
-            assert!(run.sql.contains("LIKE '%ali%'"), "单列 LIKE 条件：{}", run.sql);
-            assert!(run.sql.contains("CAST("), "数字列也要能筛，走文本化：{}", run.sql);
+            assert!(
+                run.sql.contains("rds_filtered"),
+                "按下发口径包一层：{}",
+                run.sql
+            );
+            assert!(
+                run.sql.contains("LIKE '%ali%'"),
+                "单列 LIKE 条件：{}",
+                run.sql
+            );
+            assert!(
+                run.sql.contains("CAST("),
+                "数字列也要能筛，走文本化：{}",
+                run.sql
+            );
             assert!(
                 !run.sql.contains(" OR "),
                 "只筛这一列，不是关键词那套每列 OR：{}",
                 run.sql
             );
-            assert_eq!(run.placement, Placement::Replace, "列筛选是原位换掉当前结果");
+            assert_eq!(
+                run.placement,
+                Placement::Replace,
+                "列筛选是原位换掉当前结果"
+            );
             assert_eq!(run.connection.as_deref(), Some("c1"));
             assert_eq!(run.fetch, FetchDirective::default(), "offset 归零");
             assert!(run.show_sql, "语句要摊到「执行SQL」页签");

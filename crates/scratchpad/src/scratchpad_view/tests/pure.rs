@@ -3,12 +3,11 @@
 //! 窗口级交互（真点击、真轮询）不在这一层，见 `scratchpad-user-guide.md` §9 验收清单。
 
 use super::super::{
-    DiffLineKind, ScratchpadSearchMode, ScratchpadSearchView,
-    ScratchpadSort, ScratchpadTemplate, archive_targets, flatten_scratchpad,
-    join_scratchpad_rel, scratchpad_apply_template_ext, scratchpad_diff_marker,
-    scratchpad_entry_matches, scratchpad_paste_target_of, scratchpad_shows_dirty_dot,
-    scratchpad_size_label, scratchpad_sort_entries, scratchpad_split_name,
-    search_view_from_payload,
+    DiffLineKind, ScratchpadSearchMode, ScratchpadSearchView, ScratchpadSort, ScratchpadTemplate,
+    archive_targets, flatten_scratchpad, join_scratchpad_rel, scratchpad_apply_template_ext,
+    scratchpad_diff_marker, scratchpad_entry_matches, scratchpad_paste_target_of,
+    scratchpad_shows_dirty_dot, scratchpad_size_label, scratchpad_sort_entries,
+    scratchpad_split_name, search_view_from_payload,
 };
 use super::support::{file, folder};
 use crate::jobs::SearchPayload;
@@ -315,6 +314,3 @@ fn search_payload_maps_into_view() {
 // 这里用 gpui 测试窗口 + 最小宿主（`TestHost`）把「渲染 / 选中 / 打开端口 /
 // 只读拒绝」变成可回归的自动化断言。交互走真动作方法（`pub(super)`），不模拟点击。
 // 不使用 `use gpui_kit::*` 通配导入（会把 `test` 属性宏带入作用域，见 editor 同款注释）。
-
-
-

@@ -6,14 +6,14 @@
 
 use std::ops::Range;
 
-use editor_model::command::{by_id, COMMANDS};
+use editor_model::command::{COMMANDS, by_id};
 use editor_model::edit::toggle_line_comment;
 use editor_model::ids::CommandId;
 use editor_model::lang::registry::{PLAIN_PROFILE, SQL_PROFILE};
 use gpui_kit::Action as _;
 use rds_editor_ui::body::edit_commands::{
-    allowed, comment_plan, route, route_of, unrouted_commands, KernelAction, Refusal, Route,
-    TextAction,
+    KernelAction, Refusal, Route, TextAction, allowed, comment_plan, route, route_of,
+    unrouted_commands,
 };
 use rds_editor_ui::{commands, panel::HANDLED};
 
@@ -84,7 +84,10 @@ fn unknown_tag_has_no_route() {
         None,
         "命令表里查不到就没有落点"
     );
-    assert_eq!(by_id(CommandId::new("editor.execute")).map(|s| s.action.tag()), Some("run.execute"));
+    assert_eq!(
+        by_id(CommandId::new("editor.execute")).map(|s| s.action.tag()),
+        Some("run.execute")
+    );
 }
 
 #[test]
@@ -125,7 +128,10 @@ fn read_only_refuses_mutating_routes_only() {
         Err(Refusal::ReadOnly)
     );
     assert_eq!(allowed(Route::Kernel(KernelAction::Copy), true), Ok(()));
-    assert_eq!(allowed(Route::Kernel(KernelAction::SelectAll), true), Ok(()));
+    assert_eq!(
+        allowed(Route::Kernel(KernelAction::SelectAll), true),
+        Ok(())
+    );
     assert_eq!(allowed(Route::Panel, true), Ok(()), "书签在只读态也能用");
     assert_eq!(
         allowed(Route::Host, true),
@@ -170,17 +176,17 @@ fn comment_plan_marks_the_whole_block_for_the_caller() {
     assert_eq!(plan.selection, 0..plan.block.len(), "落回选区=被改的块");
     assert_eq!(plan.block, "-- a", "前缀加空格，保持缩进");
     let cursor_only: Range<usize> = 0..0;
-    assert!(comment_plan(&SQL_PROFILE, text, cursor_only).is_some(), "零宽选区按行处理");
+    assert!(
+        comment_plan(&SQL_PROFILE, text, cursor_only).is_some(),
+        "零宽选区按行处理"
+    );
 }
 
 #[test]
 fn doc_actions_close_over_the_handler_table_both_ways() {
     // ① 每个声明的动作，标签必须有人接、且有落点
     for tag in commands::ALL {
-        assert!(
-            HANDLED.contains(tag),
-            "动作声明的标签没有处理器: {tag}"
-        );
+        assert!(HANDLED.contains(tag), "动作声明的标签没有处理器: {tag}");
         assert!(route(tag).is_some(), "动作声明的标签没有落点: {tag}");
     }
     // 33 = 原有 17 条 + F-4a 补的四条（执行当前语句 / 执行选区 / 新结果集 / 历史）

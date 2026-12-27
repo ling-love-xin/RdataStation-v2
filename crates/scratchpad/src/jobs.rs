@@ -1,4 +1,4 @@
-﻿//! 草稿箱后台任务（加载 / 导入与粘贴 / 清空回收站 / 内容搜索与替换）。
+//! 草稿箱后台任务（加载 / 导入与粘贴 / 清空回收站 / 内容搜索与替换）。
 //!
 //! 为什么需要：草稿箱有两类操作会明显拖慢 UI——① render 要读盘（首次进入、操作后重载、
 //! 展开文件夹）；② 搬运字节或遍历全树的操作（导入、复制粘贴、清空回收站、全文搜索、
@@ -28,9 +28,9 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, OnceLock};
 
 use crate::{
-    DiffResult, ExternalReferenceStatus, FlatFile, ReplacePlan, ReplaceRequest,
-    ScratchpadBookmarkRow, ScratchpadEntry, ScratchpadStore, SearchMatch, TrashEntry,
-    REPLACE_PLAN_MAX_FILES,
+    DiffResult, ExternalReferenceStatus, FlatFile, REPLACE_PLAN_MAX_FILES, ReplacePlan,
+    ReplaceRequest, ScratchpadBookmarkRow, ScratchpadEntry, ScratchpadStore, SearchMatch,
+    TrashEntry,
 };
 
 /// 模块根加载结果（回传主线程）。
@@ -183,9 +183,7 @@ enum Job {
         target: String,
     },
     /// 书签管理面：扫描草稿目录全部文件的 sidecar 书签（含便签）。
-    LoadBookmarks {
-        project_root: PathBuf,
-    },
+    LoadBookmarks { project_root: PathBuf },
     /// 清空项目级回收站。
     EmptyTrash { project_root: PathBuf },
     /// 内容搜索（结果回填到中央编辑区）。
@@ -1024,7 +1022,11 @@ pub fn enqueue_replace_plan(project_root: &Path, request: ReplaceRequest) {
 }
 
 /// 提交批量替换的**执行**（`stamps` = 预览时刻的内容指纹；对不上就跳过该文件）。
-pub fn enqueue_replace_all(project_root: &Path, request: ReplaceRequest, stamps: Vec<(String, u64)>) {
+pub fn enqueue_replace_all(
+    project_root: &Path,
+    request: ReplaceRequest,
+    stamps: Vec<(String, u64)>,
+) {
     shared().pending_ops.fetch_add(1, Ordering::SeqCst);
     let _ = shared().tx.send(Job::ReplaceAll {
         project_root: project_root.to_path_buf(),

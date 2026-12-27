@@ -21,7 +21,7 @@
 //!
 //! 测试构建的数据根由 `paths/test-support` 隔离到进程专属临时目录，不碰产品数据。
 
-use rds_engine::duckdb::extensions::{record_policy_change, recent_activity};
+use rds_engine::duckdb::extensions::{recent_activity, record_policy_change};
 use rds_engine::persistence::extension_store::{
     DuckdbExtensionRow, ExtensionOperation, list_extensions, record_operation, upsert_extension,
 };
@@ -45,9 +45,7 @@ fn recent_activity_reads_back_policy_change_and_alias_rows() {
     // 运行时只为初始化活着；落库/读库都在它之外（见文件头「为什么是 #[test]」）
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
     runtime
-        .block_on(async {
-            rds_engine::migration::initialize_global_system().await
-        })
+        .block_on(async { rds_engine::migration::initialize_global_system().await })
         .expect("全局系统库初始化（测试数据根已隔离，不碰产品数据）");
 
     let project = std::env::temp_dir().join(format!("rds-ext-activity-{}", std::process::id()));
@@ -96,7 +94,10 @@ fn recent_activity_reads_back_policy_change_and_alias_rows() {
 
     // ④ 「窗口里点安装」的真实形状：没有 tokio 上下文 → `record_best_effort` 走同步降级，
     //    动作行照样必须落库（否则用户点了安装，留痕里一片空白）
-    let file = std::env::temp_dir().join(format!("rds-ext-sync-{}.duckdb_extension", std::process::id()));
+    let file = std::env::temp_dir().join(format!(
+        "rds-ext-sync-{}.duckdb_extension",
+        std::process::id()
+    ));
     std::fs::write(&file, b"probe").expect("写探针文件");
     let loaded = rds_engine::duckdb::extensions::LoadedExtension {
         name: "probe_sync_ext".to_string(),
@@ -155,7 +156,12 @@ fn recent_activity_reads_back_policy_change_and_alias_rows() {
         // 陪跑行：注销 ghost 不能把它带走
         upsert_extension(
             conn,
-            &DuckdbExtensionRow::installed("bystander_probe", "v2.0.1", "windows_amd64", "official"),
+            &DuckdbExtensionRow::installed(
+                "bystander_probe",
+                "v2.0.1",
+                "windows_amd64",
+                "official",
+            ),
         )
         .expect("造一条陪跑登记");
     });
@@ -194,9 +200,11 @@ fn recent_activity_reads_back_policy_change_and_alias_rows() {
         "注销登记本身必须留一行 forget：{forget_rows:?}"
     );
     assert!(
-        forget_rows
-            .iter()
-            .any(|row| row.reason.as_deref().unwrap_or_default().contains("磁盘未改动")),
+        forget_rows.iter().any(|row| row
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("磁盘未改动")),
         "reason 要写清「只删登记、没碰磁盘」：{forget_rows:?}"
     );
 }

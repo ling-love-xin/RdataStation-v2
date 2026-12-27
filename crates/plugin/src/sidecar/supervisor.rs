@@ -1279,7 +1279,10 @@ concurrency = "serial"
                 .expect("原生 sidecar 不应要求解释器")
                 .expect("sidecar 形态应当有部署信息");
         assert!(
-            deployment.command.program.ends_with("bin/win-x64/agent.exe"),
+            deployment
+                .command
+                .program
+                .ends_with("bin/win-x64/agent.exe"),
             "program 应保持插件自带可执行文件，而不是解释器路径"
         );
         assert!(deployment.runtime_note.is_none());

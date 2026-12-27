@@ -1,7 +1,7 @@
 //! 样本域渲染：样本区 / 字段选择 / 取样进度 / 列画像宽版。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 impl super::InsightWorkspacePanel {
     /// 样本区（原型 .sample-section）：前 5 行表格（列名 + 文本化值）。
@@ -434,12 +434,7 @@ impl super::InsightWorkspacePanel {
                     )
                     // D6：口径被兜底 / 被自动判定时把话说在前面（不静默改变样本行数）
                     .when_some(notice, |this, text| {
-                        this.child(
-                            div()
-                                .text_xs()
-                                .text_color(colors.warning)
-                                .child(text),
-                        )
+                        this.child(div().text_xs().text_color(colors.warning).child(text))
                     }),
             )
         } else {

@@ -52,9 +52,9 @@ use gpui_kit::component::{ActiveTheme, Root, Theme, ThemeRegistry};
 use gpui_kit::*;
 
 use rds_mock::mock_view::{
-    DetailTarget, MockColumnSpec, MockDetailView, MockGenInfo, MockHost,
-    MockJobDone, MockJobKind, MockJobPhase, MockJobProgress, MockJobState, MockPanel, MockPreview,
-    MockTableConfig, SchemaRequest, SchemaSource, flatten_preview,
+    DetailTarget, MockColumnSpec, MockDetailView, MockGenInfo, MockHost, MockJobDone, MockJobKind,
+    MockJobPhase, MockJobProgress, MockJobState, MockPanel, MockPreview, MockTableConfig,
+    SchemaRequest, SchemaSource, flatten_preview,
 };
 use rds_mock::{ColumnDef, MockConfig, MockEngine, MockExportFormat, sanitize_identifier};
 

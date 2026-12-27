@@ -93,17 +93,13 @@ impl MockPanel {
         );
         PanelToolbar::new("mock-panel-head")
             .left(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.colors.foreground)
-                            .child(tr("Mock 数据")),
-                    ),
+                div().h_flex().items_center().gap_2().child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.colors.foreground)
+                        .child(tr("Mock 数据")),
+                ),
             )
             .right(card_note(&theme, scale))
             .into_any_element()
@@ -126,11 +122,7 @@ impl MockPanel {
             format!("{} {}", visible, tr("张表"))
         };
         if !self.picked_tables.is_empty() {
-            text.push_str(&format!(
-                " · {} {}",
-                tr("已选"),
-                self.picked_tables.len()
-            ));
+            text.push_str(&format!(" · {} {}", tr("已选"), self.picked_tables.len()));
         }
         if !self.picked_scenes.is_empty() {
             text.push_str(&format!(
@@ -219,15 +211,7 @@ fn section_frame(
                                 .min_h_0()
                                 .debug_selector(move || format!("mock-section-scroll-{key}"))
                                 .overflow_y_scrollbar()
-                                .child(
-                                    div()
-                                        .v_flex()
-                                        .w_full()
-                                        .gap_2()
-                                        .px_2()
-                                        .py_2()
-                                        .child(body),
-                                ),
+                                .child(div().v_flex().w_full().gap_2().px_2().py_2().child(body)),
                         ),
                 ),
         )

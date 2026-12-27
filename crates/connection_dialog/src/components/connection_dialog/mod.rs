@@ -39,7 +39,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::list::{List, ListState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 // 两列行的可拖动分栏：拖拽带 / 指针形状 / 握柄外观全部由组件给（决策 #134）。
-use gpui_kit::component::resizable::{h_resizable, resizable_panel, ResizableState};
+use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel};
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
 // Tab 条 / 分段控件 / 开关：gpui-kit 0.7.1 组件（`Sizable` 提供 `.with_size(Size::…)`）。
 use gpui_kit::component::switch::Switch;
@@ -114,10 +114,7 @@ pub const GROUP_NONE_LABEL: &str = "未分组";
 /// **第二列**是 `scope_from_label` 认的语义值，与 `SCOPE_LABELS` 同源、不翻译——
 /// 一旦把它 i18n 掉，`仅项目` 就解析不出来了（解析依赖字面值）。
 fn scope_seg_labels() -> [(&'static str, &'static str); 2] {
-    [
-        (tr("全局"), SCOPE_LABELS[0]),
-        (tr("项目"), SCOPE_LABELS[1]),
-    ]
+    [(tr("全局"), SCOPE_LABELS[0]), (tr("项目"), SCOPE_LABELS[1])]
 }
 /// 能力矩阵为空时的提示（驱动未声明任何能力）。
 const CAP_EMPTY_HINT: &str = "该驱动未声明任何能力（drivers.capabilities 为空）";
@@ -151,23 +148,23 @@ mod staging;
 mod state;
 mod type_tree;
 
+pub use draft_list::DraftListDelegate;
 pub(crate) use footer::*;
 pub(crate) use header::*;
-pub(crate) use panels::*;
-pub(crate) use result_row::*;
-pub(crate) use save_fingerprint::*;
-pub(crate) use side_panel::*;
-pub use draft_list::DraftListDelegate;
 pub(crate) use helpers::*;
 pub(crate) use managers::*;
 pub(crate) use nav_tree::NavTreeDelegate;
 pub(crate) use pages::*;
-pub(crate) use reconnect::*;
+pub(crate) use panels::*;
 pub use project_picker::{
     PROJECT_NEW_LABEL, PROJECT_NONE_LABEL, PROJECT_OPEN_LABEL, ProjectItem, ProjectItemKind,
 };
-pub use staging::{ConnectionDraft, DraftNetRef};
+pub(crate) use reconnect::*;
+pub(crate) use result_row::*;
+pub(crate) use save_fingerprint::*;
+pub(crate) use side_panel::*;
 pub(crate) use staging::saved_scope_short;
+pub use staging::{ConnectionDraft, DraftNetRef};
 pub use type_tree::TypeTreeDelegate;
 pub(crate) use type_tree::{TYPE_CATEGORIES, category_section_key};
 
@@ -647,8 +644,7 @@ pub struct ConnectionDialogState<H: 'static> {
     pub(crate) driver_derived: Rc<RefCell<DriverDerived>>,
     /// 驱动「来源 + 最近同步」（D8d）：`driver id → DriverSource`，来自 `driver_operations`
     /// 的 `declare_sync` 最新行。与驱动目录一起在 `refresh_meta` 里读一次，render 只读它。
-    pub(crate) driver_sources:
-        Rc<RefCell<std::collections::HashMap<String, DriverSource>>>,
+    pub(crate) driver_sources: Rc<RefCell<std::collections::HashMap<String, DriverSource>>>,
     /// 编辑回读时**未能当场定位**的驱动值（记录的 `db_type` / `driver_id`）。
     ///
     /// `open` → `load_for_edit` 发生在驱动目录加载（首帧 `refresh_meta`）**之前**，

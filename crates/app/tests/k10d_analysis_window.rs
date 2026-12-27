@@ -22,8 +22,8 @@ use editor_model::channel::ExecChannel;
 use editor_model::contract::exec::FetchDirective;
 use editor_model::result::CellValue;
 use editor_services::sql::analysis::{AnalysisGateway, AnalysisRequest};
-use rds_app::editor_ports::analysis::WorkbenchAnalysis;
 use engine::services::sql_service::DEFAULT_FETCH_ROWS;
+use rds_app::editor_ports::analysis::WorkbenchAnalysis;
 
 /// 跑一次分析通道（联邦档：无登记主源时落 `memory`）
 fn run_with(sql: &str, fetch: FetchDirective) -> editor_services::sql::executor::QueryOutcome {

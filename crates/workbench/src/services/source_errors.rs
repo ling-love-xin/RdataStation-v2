@@ -115,7 +115,13 @@ impl SourceFailure {
         if has(&["already attached", "already exists", "别名", "已存在"]) {
             return Self::Alias;
         }
-        if has(&["parser error", "binder error", "catalog error", "syntax", "语法"]) {
+        if has(&[
+            "parser error",
+            "binder error",
+            "catalog error",
+            "syntax",
+            "语法",
+        ]) {
             return Self::Syntax;
         }
         Self::Unknown
@@ -168,7 +174,10 @@ mod tests {
 
     #[test]
     fn asset_permission_syntax_alias_unknown() {
-        assert_eq!(SourceFailure::of("manifest 里没有这次版本"), SourceFailure::Asset);
+        assert_eq!(
+            SourceFailure::of("manifest 里没有这次版本"),
+            SourceFailure::Asset
+        );
         assert_eq!(
             SourceFailure::of("Permission denied (os error 5)"),
             SourceFailure::Permission
@@ -186,8 +195,14 @@ mod tests {
 
     #[test]
     fn explain_keeps_the_original_text_after_the_hint() {
-        let line = super::explain("加源失败（文件 CSV）", "IO Error: No such file or directory");
+        let line = super::explain(
+            "加源失败（文件 CSV）",
+            "IO Error: No such file or directory",
+        );
         assert!(line.starts_with("加源失败（文件 CSV） · 路径（"), "{line}");
-        assert!(line.ends_with("IO Error: No such file or directory"), "{line}");
+        assert!(
+            line.ends_with("IO Error: No such file or directory"),
+            "{line}"
+        );
     }
 }

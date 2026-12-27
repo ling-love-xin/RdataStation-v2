@@ -1,5 +1,5 @@
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 impl InsightView {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -87,9 +87,10 @@ impl InsightView {
             .collect();
         for entry in &self.insight_set {
             if let Some(name) = entry.temp_table.as_deref()
-                && !incoming.contains(name) {
-                    manager.unprotect(name);
-                }
+                && !incoming.contains(name)
+            {
+                manager.unprotect(name);
+            }
         }
         for name in entries
             .iter()
@@ -257,7 +258,11 @@ impl InsightView {
     }
 
     /// 切目标 + 发当前 Tab 取数请求（确认窗口 / 已登记目标 / 临时表目标共用）。
-    pub(crate) fn apply_target_and_request(&mut self, target: InsightTarget, cx: &mut Context<Self>) {
+    pub(crate) fn apply_target_and_request(
+        &mut self,
+        target: InsightTarget,
+        cx: &mut Context<Self>,
+    ) {
         self.tab = target.default_tab();
         self.target = Some(target);
         self.data = PanelData::default();
@@ -571,8 +576,7 @@ impl InsightView {
                 });
             }
             None => {
-                self.loading_note =
-                    Some("正在取样并建分析临时表（大表可能需要一些时间）…".into());
+                self.loading_note = Some("正在取样并建分析临时表（大表可能需要一些时间）…".into());
                 cx.emit(InsightEvent::ProfileRequested {
                     target: next,
                     config,
@@ -584,7 +588,10 @@ impl InsightView {
 
     /// 多源目标的当前下标（非多源为 `None`）。
     pub fn active_source(&self) -> Option<usize> {
-        self.target.as_ref().and_then(|t| t.multi_sources()).map(|(_, i)| i)
+        self.target
+            .as_ref()
+            .and_then(|t| t.multi_sources())
+            .map(|(_, i)| i)
     }
 
     /// 多源目标的来源清单（非多源为空）。
@@ -627,27 +634,29 @@ impl InsightView {
         self.active_task = task;
         if started && !self.task_tick_running {
             self.task_tick_running = true;
-            cx.spawn(async move |this, cx| loop {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(150))
-                    .await;
-                let alive = this
-                    .update(cx, |this, cx| {
-                        let alive = this
-                            .active_task
-                            .as_ref()
-                            .is_some_and(|task| !task.state().is_terminal());
-                        if alive {
-                            cx.notify();
-                        } else {
-                            // 句柄仍由 jobs 清（它要保留完成态给任务窗口），这里只退订轮询
-                            this.task_tick_running = false;
-                        }
-                        alive
-                    })
-                    .unwrap_or(false);
-                if !alive {
-                    break;
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(150))
+                        .await;
+                    let alive = this
+                        .update(cx, |this, cx| {
+                            let alive = this
+                                .active_task
+                                .as_ref()
+                                .is_some_and(|task| !task.state().is_terminal());
+                            if alive {
+                                cx.notify();
+                            } else {
+                                // 句柄仍由 jobs 清（它要保留完成态给任务窗口），这里只退订轮询
+                                this.task_tick_running = false;
+                            }
+                            alive
+                        })
+                        .unwrap_or(false);
+                    if !alive {
+                        break;
+                    }
                 }
             })
             .detach();
@@ -1243,10 +1252,12 @@ impl InsightView {
                     config: None,
                 }),
             },
-            PanelTab::MultiColumn => self.data.sample_table(&target).map(|temp_table| InsightEvent::MultiColumnRequested {
+            PanelTab::MultiColumn => self.data.sample_table(&target).map(|temp_table| {
+                InsightEvent::MultiColumnRequested {
                     temp_table: temp_table.to_string(),
                     table_name: target.table_name(),
-                }),
+                }
+            }),
             PanelTab::Schema => match &target {
                 InsightTarget::Schema {
                     conn_id,
@@ -1350,7 +1361,12 @@ impl InsightView {
     }
 
     /// ⟳ 的 Action 入口（与面板头按钮同一条路径）
-    pub(crate) fn on_refresh(&mut self, _: &InsightRefresh, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_refresh(
+        &mut self,
+        _: &InsightRefresh,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.reload(cx);
     }
 
@@ -1362,4 +1378,3 @@ impl InsightView {
         cx.notify();
     }
 }
-

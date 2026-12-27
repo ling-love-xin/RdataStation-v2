@@ -204,9 +204,7 @@ pub fn plan_builtin(
                 });
             }
             if items.is_empty() {
-                return Err(format!(
-                    "没有可建的产物（`{schema}` 里没有读到结构化资产）"
-                ));
+                return Err(format!("没有可建的产物（`{schema}` 里没有读到结构化资产）"));
             }
         }
     }
@@ -298,7 +296,10 @@ mod tests {
         ];
         let (sql, items) = plan_builtin("project", &assets, BuiltinScope::Latest).expect("计划");
         assert_eq!(
-            items.iter().map(|item| item.table.as_str()).collect::<Vec<_>>(),
+            items
+                .iter()
+                .map(|item| item.table.as_str())
+                .collect::<Vec<_>>(),
             vec!["P_月度经营", "P_orders"]
         );
         // 只取最新版：v2 在 SQL 里，v1 不在
@@ -347,7 +348,11 @@ mod tests {
     fn same_name_assets_are_merged_and_deduped_by_version() {
         let merged = merge_same_name(vec![
             asset("a.csv", GroupKind::Csv, &[(r"D:\p\a.csv", 2)]),
-            asset("a.csv", GroupKind::Csv, &[(r"D:\p\a_v1.csv", 1), (r"D:\p\a.csv", 2)]),
+            asset(
+                "a.csv",
+                GroupKind::Csv,
+                &[(r"D:\p\a_v1.csv", 1), (r"D:\p\a.csv", 2)],
+            ),
         ]);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].files.len(), 2);
@@ -356,7 +361,10 @@ mod tests {
 
     #[test]
     fn scope_round_trips_and_falls_back_to_latest() {
-        assert_eq!(BuiltinScope::from_str("all_versions"), BuiltinScope::AllVersions);
+        assert_eq!(
+            BuiltinScope::from_str("all_versions"),
+            BuiltinScope::AllVersions
+        );
         assert_eq!(BuiltinScope::from_str("merge_all"), BuiltinScope::MergeAll);
         assert_eq!(BuiltinScope::from_str("nonsense"), BuiltinScope::Latest);
         assert_eq!(BuiltinScope::default(), BuiltinScope::Latest);

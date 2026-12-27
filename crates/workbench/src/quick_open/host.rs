@@ -145,8 +145,12 @@ impl WorkbenchView {
             Action::RevealMetadata(object) => {
                 // 与「打开左面板」同一口径（切到数据源 + 展开），再把请求交给导航面板：
                 // 展开链路与选中都在那边做，工作台不重复一份“树长什么样”。
-                self.shared.active_left.set(crate::view::LeftPanel::Database);
-                self.shared.left_mode.set(crate::view::SidebarMode::Expanded);
+                self.shared
+                    .active_left
+                    .set(crate::view::LeftPanel::Database);
+                self.shared
+                    .left_mode
+                    .set(crate::view::SidebarMode::Expanded);
                 self.shared.request_reveal(object);
             }
             Action::OpenLeftPanel(panel) => {
@@ -159,7 +163,9 @@ impl WorkbenchView {
                     }
                 }
                 self.shared.active_left.set(panel);
-                self.shared.left_mode.set(crate::view::SidebarMode::Expanded);
+                self.shared
+                    .left_mode
+                    .set(crate::view::SidebarMode::Expanded);
                 if panel == crate::view::LeftPanel::Resources {
                     // 与活动栏点击同一口径：激活即取一次列表（M6）。
                     self.request_resources_refresh(cx);

@@ -190,6 +190,6 @@ mod status;
 mod workspace;
 
 pub(crate) use status::restore_snapshot;
-pub use status::{lsp_status_chip, toggle_hidden_mode, LspBlock};
+pub use status::{LspBlock, lsp_status_chip, toggle_hidden_mode};
 /// 清单指纹：泵与面板之间只传递「会不会过期」，不传导内容
 pub(crate) use workspace::DataObjectsSignature;

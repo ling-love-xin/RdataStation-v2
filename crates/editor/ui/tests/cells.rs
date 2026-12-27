@@ -9,8 +9,8 @@
 // 纪律同 `panel_language.rs`：`#[gpui_kit::test]` 下不通配导入，实体访问包在 `cx.update` 里。
 
 use editor_model::ids::DocumentId;
-use editor_model::spec::mode::Mode;
 use editor_model::spec::Shape;
+use editor_model::spec::mode::Mode;
 use gpui_kit::TestAppContext;
 use rds_editor_ui::chrome::status_bar::{SegmentAction, Slot};
 use rds_editor_ui::panel::{DocView, EditorPanel, EditorView, SessionView};
@@ -20,7 +20,8 @@ use editor_model::lang::registry::AUTO_PROFILE;
 use editor_model::session::BackendKind;
 
 /// 三格：第 1 格有标题、第 2 格标了语言、第 3 格是裸分隔行之后
-const THREE_CELLS: &str = "# %% 装载\nimport pandas as pd\nprint(1)\n# %% [sql]\nSELECT 1;\n# %%\nprint(2)\n";
+const THREE_CELLS: &str =
+    "# %% 装载\nimport pandas as pd\nprint(1)\n# %% [sql]\nSELECT 1;\n# %%\nprint(2)\n";
 
 fn panel(shape: Shape, title: &str) -> EditorPanel {
     EditorPanel::new(
@@ -35,7 +36,13 @@ fn panel(shape: Shape, title: &str) -> EditorPanel {
 fn cells_shape_splits_the_text_and_reports_the_position(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(panel(Shape::Cells, "a.rdsnote"), &AUTO_PROFILE, THREE_CELLS, window, cx)
+        EditorView::new(
+            panel(Shape::Cells, "a.rdsnote"),
+            &AUTO_PROFILE,
+            THREE_CELLS,
+            window,
+            cx,
+        )
     });
 
     cx.update(|_window, cx| {
@@ -55,9 +62,7 @@ fn cells_shape_splits_the_text_and_reports_the_position(cx: &mut TestAppContext)
             .iter()
             .position(|segment| segment.text == "单元格")
             .expect("形状段必须说「单元格」");
-        let count = segments
-            .get(shape_at + 1)
-            .expect("格计数紧跟形状段");
+        let count = segments.get(shape_at + 1).expect("格计数紧跟形状段");
         assert_eq!(count.text, "1/3", "开局光标在第 1 格");
         assert_eq!(count.action, Some(SegmentAction::NextCell));
     });
@@ -67,7 +72,13 @@ fn cells_shape_splits_the_text_and_reports_the_position(cx: &mut TestAppContext)
 fn single_shape_never_reports_a_cell_count(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(panel(Shape::Single, "a.txt"), &AUTO_PROFILE, THREE_CELLS, window, cx)
+        EditorView::new(
+            panel(Shape::Single, "a.txt"),
+            &AUTO_PROFILE,
+            THREE_CELLS,
+            window,
+            cx,
+        )
     });
 
     cx.update(|_window, cx| {
@@ -90,7 +101,13 @@ fn single_shape_never_reports_a_cell_count(cx: &mut TestAppContext) {
 fn next_cell_lands_on_the_head_of_each_cell_and_wraps(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(panel(Shape::Cells, "a.rdsnote"), &AUTO_PROFILE, THREE_CELLS, window, cx)
+        EditorView::new(
+            panel(Shape::Cells, "a.rdsnote"),
+            &AUTO_PROFILE,
+            THREE_CELLS,
+            window,
+            cx,
+        )
     });
 
     let heads: Vec<usize> = cx.update(|_window, cx| {
@@ -120,7 +137,11 @@ fn next_cell_lands_on_the_head_of_each_cell_and_wraps(cx: &mut TestAppContext) {
             assert!(view.next_cell(cx));
             assert_eq!(view.body().read(cx).cursor_offsets(cx)[0], heads[2]);
             assert!(view.next_cell(cx));
-            assert_eq!(view.body().read(cx).cursor_offsets(cx)[0], heads[0], "末格绕回首格");
+            assert_eq!(
+                view.body().read(cx).cursor_offsets(cx)[0],
+                heads[0],
+                "末格绕回首格"
+            );
             assert_eq!(view.cell_position(cx), Some((1, 3)));
             // 上一格同样绕：首格往回是末格
             assert!(view.prev_cell(cx));
@@ -135,7 +156,13 @@ fn cell_jump_actions_move_the_cursor(cx: &mut TestAppContext) {
     // 否则键位（`crates/app/src/editor_keys.rs` 的 `ctrl-alt-pagedown/up`）按下去没人接。
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(panel(Shape::Cells, "a.rdsnote"), &AUTO_PROFILE, THREE_CELLS, window, cx)
+        EditorView::new(
+            panel(Shape::Cells, "a.rdsnote"),
+            &AUTO_PROFILE,
+            THREE_CELLS,
+            window,
+            cx,
+        )
     });
 
     // `on_action` 挂在面板根元素上，动作只沿焦点链冒泡——先把焦点落到根（真实路径：光标在正文里）
@@ -172,7 +199,13 @@ fn cell_jump_action_is_a_no_op_outside_analysis_mode(cx: &mut TestAppContext) {
     // 单文档形态没有格：动作到了也只当没发生（不 panic、不改光标位置）
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(panel(Shape::Single, "a.txt"), &AUTO_PROFILE, THREE_CELLS, window, cx)
+        EditorView::new(
+            panel(Shape::Single, "a.txt"),
+            &AUTO_PROFILE,
+            THREE_CELLS,
+            window,
+            cx,
+        )
     });
     cx.update(|window, cx| {
         let handle = view.read(cx).focus();
@@ -192,7 +225,13 @@ fn cell_jump_action_is_a_no_op_outside_analysis_mode(cx: &mut TestAppContext) {
 fn switching_into_analysis_mode_builds_the_cells(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(panel(Shape::Single, "a.py"), &AUTO_PROFILE, THREE_CELLS, window, cx)
+        EditorView::new(
+            panel(Shape::Single, "a.py"),
+            &AUTO_PROFILE,
+            THREE_CELLS,
+            window,
+            cx,
+        )
     });
 
     cx.update(|_window, cx| {
@@ -213,7 +252,13 @@ fn switching_into_analysis_mode_builds_the_cells(cx: &mut TestAppContext) {
 fn replacing_the_text_rescans_the_cells(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(panel(Shape::Cells, "a.rdsnote"), &AUTO_PROFILE, "print(1)\n", window, cx)
+        EditorView::new(
+            panel(Shape::Cells, "a.rdsnote"),
+            &AUTO_PROFILE,
+            "print(1)\n",
+            window,
+            cx,
+        )
     });
 
     cx.update(|_window, cx| {

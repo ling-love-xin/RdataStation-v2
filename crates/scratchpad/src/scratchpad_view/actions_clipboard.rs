@@ -3,9 +3,8 @@
 //! Split out of `actions.rs` (W5) - pure move, behavior unchanged;
 //! 渲染期零 I/O 的纪律沿用原模块（见 scratchpad-architecture.md §13.1 K1c）。
 
-use shared::i18n::tr;
 use super::*;
-
+use shared::i18n::tr;
 
 impl ScratchpadView {
     /// 把当前选中项放入剪贴板（剪切 / 复制）。
@@ -42,7 +41,8 @@ impl ScratchpadView {
         }
         // M1：只读打开时禁止写入草稿。
         if self.host.read_only() {
-            self.host.notice(tr("只读模式：不允许粘贴草稿").to_string(), cx);
+            self.host
+                .notice(tr("只读模式：不允许粘贴草稿").to_string(), cx);
             cx.notify();
             return;
         }

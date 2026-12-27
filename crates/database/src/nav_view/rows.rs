@@ -11,7 +11,7 @@ use super::StagedOp;
 use super::*;
 use crate::nav::action_registry;
 use crate::nav::actions::{ActionGroup, NavActionId};
-use crate::nav::capability::{family_ops, nav_node_object_kind, NavOp};
+use crate::nav::capability::{NavOp, family_ops, nav_node_object_kind};
 use crate::nav_jobs::JobPriority;
 use gpui_kit::component::badge::Badge;
 use shared::i18n::tr;
@@ -361,15 +361,12 @@ impl NavView {
             .iter()
             .map(|c| (c.id.clone(), ranked.get(c.id.as_str()).copied()))
             .collect();
-        let ungrouped: Vec<&ConnectionItem> = nav_order_members(
-            &stored,
-            |id| {
-                by_id
-                    .get(id)
-                    .map(|c| c.name.clone())
-                    .unwrap_or_else(|| id.to_string())
-            },
-        )
+        let ungrouped: Vec<&ConnectionItem> = nav_order_members(&stored, |id| {
+            by_id
+                .get(id)
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| id.to_string())
+        })
         .iter()
         .filter_map(|id| by_id.get(id.as_str()).copied())
         .collect();
@@ -2345,23 +2342,29 @@ this.host.open_right_panel(RightPanel::Insight, cx);
                 s.bg(selected_bg).child(tree::active_bar(active_border))
             })
             .when(!selected, move |s| s.hover(move |s| s.bg(hover)))
-            .child(nav_disclosure(&n_key, node.has_children, tree_open, muted, {
-                let entity = cx.entity();
-                let conn_id = n_conn_id.clone();
-                let key = n_key.clone();
-                let path = n_path.clone();
-                move |_window, app| {
-                    let Some(path) = path.clone() else {
-                        return;
-                    };
-                    let conn_id = conn_id.clone();
-                    let key = key.clone();
-                    entity.update(app, |this, cx| {
-                        this.toggle_nav_node(&conn_id, &key, path, cx);
-                        cx.notify();
-                    });
-                }
-            }))
+            .child(nav_disclosure(
+                &n_key,
+                node.has_children,
+                tree_open,
+                muted,
+                {
+                    let entity = cx.entity();
+                    let conn_id = n_conn_id.clone();
+                    let key = n_key.clone();
+                    let path = n_path.clone();
+                    move |_window, app| {
+                        let Some(path) = path.clone() else {
+                            return;
+                        };
+                        let conn_id = conn_id.clone();
+                        let key = key.clone();
+                        entity.update(app, |this, cx| {
+                            this.toggle_nav_node(&conn_id, &key, path, cx);
+                            cx.notify();
+                        });
+                    }
+                },
+            ))
             .child(nav_icon(kind_icon, ui::ICON_SIZE_SM, icon_color));
 
         // 行内重命名（S4-④）：F2 置位后本行标题替换为输入框（Enter 提交 / 关闭时销毁，
@@ -2433,10 +2436,9 @@ this.host.open_right_panel(RightPanel::Insight, cx);
             });
         }
         // 需求④ 注释副标随总开关显隐；需求② 再受「注释副标」子开关单独门控。
-        if show_inline_comment
-            && let Some(comment) = comment_subline {
-                row = row.when(show_stats, |row| row.child(comment));
-            }
+        if show_inline_comment && let Some(comment) = comment_subline {
+            row = row.when(show_stats, |row| row.child(comment));
+        }
         // B6 通用待提交徽标：命中 staged 清单的对象（表 / 视图 / 序列统一走此段，不并入
         // Table 专用 badges 向量——后者只承担分区 / 继承 / ≈N / 大小统计，职责分离；§4.9）。
         if staged_hit {
@@ -2490,10 +2492,9 @@ this.host.open_right_panel(RightPanel::Insight, cx);
                 }
             }
             // 需求② 大小徽标子开关：关时不显大小徽标。
-            if show_inline_size
-                && let Some(text) = size_badge_text(inline, node.data_length) {
-                    badges.push(text);
-                }
+            if show_inline_size && let Some(text) = size_badge_text(inline, node.data_length) {
+                badges.push(text);
+            }
             if !badges.is_empty() {
                 row = row.child(
                     div()
@@ -2544,8 +2545,7 @@ this.host.open_right_panel(RightPanel::Insight, cx);
                 focus.focus(window, app);
                 // 双击判定走自己的时间窗口（平台的 click_count 在客户区恒为 1）。
                 let dbl_key = n_key.clone();
-                let is_double =
-                    entity.update(app, |this, _| this.take_row_double_click(&dbl_key));
+                let is_double = entity.update(app, |this, _| this.take_row_double_click(&dbl_key));
                 let sel_key = n_key.clone();
                 entity.update(app, |this, cx| {
                     this.set_nav_selected(Some(sel_key.clone()), cx);
@@ -2723,21 +2723,19 @@ this.host.open_right_panel(RightPanel::Insight, cx);
                                     tr(d.label)
                                 };
                                 let run = sql.is_some();
-                                Some(
-                                    PopupMenuItem::new(label)
-                                        .disabled(!entry.enabled)
-                                        .on_click(move |_, _, app| {
-                                            // B11：宿主开文档并聚焦；表 / 视图带 `run` 立即执行
-                                            host.open_query(
-                                                QueryRequest {
-                                                    conn_id: Some(cid.clone()),
-                                                    sql: sql.clone().unwrap_or_default(),
-                                                    run,
-                                                },
-                                                app,
-                                            );
-                                        }),
-                                )
+                                Some(PopupMenuItem::new(label).disabled(!entry.enabled).on_click(
+                                    move |_, _, app| {
+                                        // B11：宿主开文档并聚焦；表 / 视图带 `run` 立即执行
+                                        host.open_query(
+                                            QueryRequest {
+                                                conn_id: Some(cid.clone()),
+                                                sql: sql.clone().unwrap_or_default(),
+                                                run,
+                                            },
+                                            app,
+                                        );
+                                    },
+                                ))
                             }
                             NavActionId::InsightPanel => {
                                 let e = entity.clone();
@@ -3344,10 +3342,7 @@ this.host.open_right_panel(RightPanel::Insight, cx);
 ///
 /// 语义：同一个 key、距上次点击 ≤ 500ms（Windows 默认双击间隔）= 第二击。
 /// 判成第二击后清空记录，三击不再算一次双击。
-pub(super) fn row_double_click(
-    slot: &mut Option<(String, std::time::Instant)>,
-    key: &str,
-) -> bool {
+pub(super) fn row_double_click(slot: &mut Option<(String, std::time::Instant)>, key: &str) -> bool {
     const DOUBLE_CLICK_WINDOW: std::time::Duration = std::time::Duration::from_millis(500);
     let now = std::time::Instant::now();
     let is_double = matches!(

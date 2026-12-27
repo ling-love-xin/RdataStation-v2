@@ -50,7 +50,11 @@ fn saving_keeps_the_detected_encoding_and_eol() {
     fs::write_text(&path, "中\r\n文", format).expect("写盘");
 
     let loaded = fs::read_text(&path).expect("读盘");
-    assert_eq!(loaded.format.encoding, Encoding::Gbk, "GBK 文件不能被悄悄改存成 UTF-8");
+    assert_eq!(
+        loaded.format.encoding,
+        Encoding::Gbk,
+        "GBK 文件不能被悄悄改存成 UTF-8"
+    );
     assert_eq!(loaded.format.newline, Newline::Crlf);
 
     // 原样再存一次：字节必须逐字相同（否则每次保存都在改文件）
@@ -105,13 +109,22 @@ fn external_modification_is_detected_by_mtime_and_absence() {
     fs::write_text(&path, "select 1", FileFormat::default()).expect("写盘");
 
     let recorded = fs::modified_time(&path).expect("mtime");
-    assert!(!fs::external_modified(&path, recorded), "刚写的不算外部改过");
+    assert!(
+        !fs::external_modified(&path, recorded),
+        "刚写的不算外部改过"
+    );
 
     let very_old = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
-    assert!(fs::external_modified(&path, very_old), "更早的记录点 → 外部改过");
+    assert!(
+        fs::external_modified(&path, very_old),
+        "更早的记录点 → 外部改过"
+    );
 
     std::fs::remove_file(&path).expect("删除");
-    assert!(fs::external_modified(&path, recorded), "文件消失也算外部变化");
+    assert!(
+        fs::external_modified(&path, recorded),
+        "文件消失也算外部变化"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -172,6 +185,10 @@ fn unmappable_text_is_refused_before_touching_disk() {
         FsError::Unmappable { label } => assert_eq!(label, "GBK"),
         other => panic!("应为 Unmappable：{other:?}"),
     }
-    assert_eq!(fs::read_bytes(&path).expect("读字节"), before, "失败不能动原文件");
+    assert_eq!(
+        fs::read_bytes(&path).expect("读字节"),
+        before,
+        "失败不能动原文件"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

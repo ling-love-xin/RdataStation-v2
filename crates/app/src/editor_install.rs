@@ -17,13 +17,13 @@ use editor_model::channel::ExecChannel;
 use editor_services::sql::analysis::AnalysisGateway;
 use workbench::panels::Shared;
 
+use crate::editor_adapter::EditorAdapter;
 use crate::editor_exec_pump::ExecPump;
 use crate::editor_gateway::AppEditorGateway;
 use crate::editor_ports::{
-    assemble_exec_with_kernels, assemble_with_kernels, WorkbenchAnalysis, WorkbenchKernels,
-    WorkbenchMeta, WorkbenchSqlGateway,
+    WorkbenchAnalysis, WorkbenchKernels, WorkbenchMeta, WorkbenchSqlGateway,
+    assemble_exec_with_kernels, assemble_with_kernels,
 };
-use crate::editor_adapter::EditorAdapter;
 
 /// 执行通道常驻句柄（进程内只允许一份：再装一份会让两套 runtime 各自持有半条链）
 static EXEC: OnceLock<crate::editor_ports::WorkbenchExec> = OnceLock::new();
@@ -85,18 +85,12 @@ pub fn install(shared: &Shared, process_timeout_ms: u64) -> Result<(), String> {
     // 诊断链路（M7 F-6c）：目录快照 + 连接方言由网关直接读两个端口——诊断不是
     // "打开 / 执行"的必需端口，所以不塞进 `Ports` 七槽（门禁钉的是七槽）；
     // `ports` 在适配器与网关之间共享同一份 `Arc`，两处读到的是同一套连接与元数据。
-    gateway.attach_diagnostics(
-        Arc::clone(&ports.connection),
-        Arc::clone(&ports.metadata),
-    );
+    gateway.attach_diagnostics(Arc::clone(&ports.connection), Arc::clone(&ports.metadata));
     // 通道开关（C1）：工具栏下拉 → `sql.channel` → 这里 → 执行器的门控与结果信封
     gateway.attach_channel(channel_switch);
     // 回执泵与网关共用同一份结果存储：执行入口登记宿主、泵取回执、宿主投影，
     // 三处读的必须是同一个 `EditorResultStore`，否则结果会落到没人看的那一份。
-    let pump = Rc::new(RefCell::new(ExecPump::new(
-        service,
-        gateway.result_store(),
-    )));
+    let pump = Rc::new(RefCell::new(ExecPump::new(service, gateway.result_store())));
     gateway.attach_pump(Rc::clone(&pump));
     // 文档命令口（刀 B-1b）：面板的宿主类命令（`doc.save` / `doc.save-as` / `doc.open` /
     // `panel.close`）在本网关只转交，落点在工作台（文件对话框 / 活动文档 / 未保存确认）。
@@ -164,39 +158,40 @@ pub fn install(shared: &Shared, process_timeout_ms: u64) -> Result<(), String> {
     // 网关持有泵、泵若要强持有网关就是 Rc 环。
     {
         let weak_gateway = Rc::downgrade(&gateway);
-        pump.borrow_mut().set_success_sink(Rc::new(move |documents, _cx| {
-            let Some(gateway) = weak_gateway.upgrade() else {
-                return;
-            };
-            for document in documents {
-                gateway.push_execution_succeeded(document);
-            }
-        }));
+        pump.borrow_mut()
+            .set_success_sink(Rc::new(move |documents, _cx| {
+                let Some(gateway) = weak_gateway.upgrade() else {
+                    return;
+                };
+                for document in documents {
+                    gateway.push_execution_succeeded(document);
+                }
+            }));
     }
     // 审计回流（C6e）：回执泵把每条终态信封的审计徽标交过来，网关写进该文档的状态栏。
     // 同样用弱引用捕获网关（泵被网关持有，强持有就是 Rc 环）。
     {
         let weak_gateway = Rc::downgrade(&gateway);
-        pump.borrow_mut().set_audit_sink(Rc::new(move |document, audit, cx| {
-            let Some(gateway) = weak_gateway.upgrade() else {
-                return;
-            };
-            gateway.push_audit(document, audit, cx);
-        }));
+        pump.borrow_mut()
+            .set_audit_sink(Rc::new(move |document, audit, cx| {
+                let Some(gateway) = weak_gateway.upgrade() else {
+                    return;
+                };
+                gateway.push_audit(document, audit, cx);
+            }));
     }
     // 批量执行续跑（M7-F-4 `ExecBatch`）+ 逐格「全部运行」（刀 D-4）：每条终态信封到账后由泵问
     // 网关"这条文档还有下一条吗"。三样事实随问一起递（句柄认格号、种类与原文认成败）。
     // 同样用弱引用捕获网关（泵被网关持有，强持有就是 Rc 环）。
     {
         let weak_gateway = Rc::downgrade(&gateway);
-        pump.borrow_mut().set_advance_sink(Rc::new(
-            move |document, handle, kind, reason| {
+        pump.borrow_mut()
+            .set_advance_sink(Rc::new(move |document, handle, kind, reason| {
                 let Some(gateway) = weak_gateway.upgrade() else {
                     return;
                 };
                 gateway.advance_batch_queue(document, handle, kind, reason);
-            },
-        ));
+            }));
     }
     let socket: Rc<dyn workbench::editor_seam::EditorGateway> = gateway;
     shared.install_editor_gateway(socket);

@@ -341,7 +341,10 @@ impl ProbeDialogState {
     /// 的通道（后台线程拿不到 `App` 全局），所以确认时就把默认值具体化进配置。
     // `to_` 表示「转成配置」，且必须 `&mut self`（解析会写行内提示），不适用按引用取值的约定。
     #[allow(clippy::wrong_self_convention)]
-    pub(crate) fn to_config(&mut self, default_budget_mb: i64) -> Option<crate::model::ProbeConfig> {
+    pub(crate) fn to_config(
+        &mut self,
+        default_budget_mb: i64,
+    ) -> Option<crate::model::ProbeConfig> {
         let amount = match self.amount_mode {
             ProbeAmountMode::Auto => crate::model::ProbeAmount::Auto,
             ProbeAmountMode::Full => crate::model::ProbeAmount::Full,
@@ -567,7 +570,6 @@ impl InsightScope {
 
 impl EventEmitter<InsightEvent> for InsightView {}
 
-
-pub mod state;
-pub mod render;
 pub mod probe;
+pub mod render;
+pub mod state;

@@ -278,7 +278,11 @@ impl rds_sql::TableCatalog for Catalog {
     }
 
     fn qualified_name_of(&self, table: &str) -> Option<String> {
-        if let Some(object) = self.objects.iter().find(|object| object.qualified() == table) {
+        if let Some(object) = self
+            .objects
+            .iter()
+            .find(|object| object.qualified() == table)
+        {
             return Some(object.qualified());
         }
         let mut hit: Option<&TableMeta> = None;

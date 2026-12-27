@@ -97,9 +97,8 @@ async fn load_project_versions(job: &VersionsJob) -> Result<VersionRows, String>
         .list_file_asset_versions(&job.resource_id)
         .await
         .map_err(|e| format!("读取文件版本索引失败：{e}"))?;
-    let is_table =
-        crate::ArchiveKind::resolve(&current.kind, current.analytics_table.as_deref())
-            == crate::ArchiveKind::AnalyticsTable;
+    let is_table = crate::ArchiveKind::resolve(&current.kind, current.analytics_table.as_deref())
+        == crate::ArchiveKind::AnalyticsTable;
     let table_versions = if is_table {
         service
             .store()
@@ -111,23 +110,24 @@ async fn load_project_versions(job: &VersionsJob) -> Result<VersionRows, String>
     };
     // 表型资产的本体是项目分析库里的一张表（不是文件）：没有 `file_rel_path`，
     // 不能因为“路径为空”就把当前版本标成「内容缺失」。
-    let payload_ok = if crate::ArchiveKind::resolve(&current.kind, current.analytics_table.as_deref())
-        == crate::ArchiveKind::AnalyticsTable
-    {
-        true
-    } else {
-        current
-            .file_rel_path
-            .as_deref()
-            .map(|rel| {
-                service
-                    .payload()
-                    .resolve(rel)
-                    .map(|path| path.is_file())
-                    .unwrap_or(false)
-            })
-            .unwrap_or(false)
-    };
+    let payload_ok =
+        if crate::ArchiveKind::resolve(&current.kind, current.analytics_table.as_deref())
+            == crate::ArchiveKind::AnalyticsTable
+        {
+            true
+        } else {
+            current
+                .file_rel_path
+                .as_deref()
+                .map(|rel| {
+                    service
+                        .payload()
+                        .resolve(rel)
+                        .map(|path| path.is_file())
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false)
+        };
 
     // 履历事件与版本行一起在工作线程上取（渲染期零 I/O）。
     // 老库没有事件表时不能让整个对话框打不开：履历为空仍可看版本，只是没有动作记录。
@@ -220,9 +220,8 @@ async fn load_global_versions(job: &VersionsJob) -> Result<VersionRows, String> 
     let current = crate::global::get_global_resource(&store, &job.resource_id)
         .map_err(|error| format!("读取全局资产失败：{error}"))?
         .ok_or_else(|| format!("全局资产 {} 不存在或已删除", job.resource_id))?;
-    let is_table =
-        ArchiveKind::resolve(&current.kind, current.analytics_table.as_deref())
-            == ArchiveKind::AnalyticsTable;
+    let is_table = ArchiveKind::resolve(&current.kind, current.analytics_table.as_deref())
+        == ArchiveKind::AnalyticsTable;
     let table_versions = if is_table {
         store
             .global_table_versions(&current.id)
@@ -242,13 +241,7 @@ async fn load_global_versions(job: &VersionsJob) -> Result<VersionRows, String> 
         seed: VersionDialogSeed {
             name: current.name.clone(),
             current_version: current.version,
-            rows: build_version_rows(
-                &current,
-                &[],
-                &file_versions,
-                &table_versions,
-                true,
-            ),
+            rows: build_version_rows(&current, &[], &file_versions, &table_versions, true),
             // 全局库没有项目侧标签 / 分组 / 履历事件；空时间线不会让对话框打不开。
             timeline: Vec::new(),
         },
@@ -267,9 +260,7 @@ pub(crate) async fn load_version_diff(job: &VersionDiffJob) -> Result<VersionDif
     }
 }
 
-async fn load_project_version_diff(
-    job: &VersionDiffJob,
-) -> Result<VersionDiffRows, String> {
+async fn load_project_version_diff(job: &VersionDiffJob) -> Result<VersionDiffRows, String> {
     let (service, manager) = open_service_with_manager(job.project_root.clone()).await?;
     let current = service
         .store()
@@ -379,9 +370,7 @@ async fn load_project_version_diff(
 }
 
 /// 全局侧版本对比：表读全局快照 + 全局 DuckDB；文件读全局 CAS 的 manifest 内容。
-async fn load_global_version_diff(
-    job: &VersionDiffJob,
-) -> Result<VersionDiffRows, String> {
+async fn load_global_version_diff(job: &VersionDiffJob) -> Result<VersionDiffRows, String> {
     let store = crate::global::GlobalInstanceStore::production()
         .await
         .map_err(|error| format!("全局实例未初始化，无法对比全局版本：{error}"))?;
@@ -527,9 +516,7 @@ async fn read_manifest_text(
         .version_file(resource_id, version)
         .await
         .map_err(|e| format!("读取历史 manifest 失败：{e}"))?
-        .ok_or_else(|| {
-            format!("v{version} 没有 manifest（旧文件资产不再支持对比），无法对比")
-        })?;
+        .ok_or_else(|| format!("v{version} 没有 manifest（旧文件资产不再支持对比），无法对比"))?;
     read_text_file(&path)
 }
 
@@ -544,7 +531,13 @@ fn diff_text_too_large(old_text: &str, new_text: &str) -> bool {
 /// 两版文本 → unified patch（头部带 `a/{name}@{旧版本}` / `b/{name}@{新版本}`，上下各 3 行）。
 ///
 /// 纯函数：不碰文件系统、不查库，diff 对话框拿到的就是这段文本（`DiffFile::parse` 再解析）。
-fn unified_patch(name: &str, old_version: i32, new_version: i32, old_text: &str, new_text: &str) -> String {
+fn unified_patch(
+    name: &str,
+    old_version: i32,
+    new_version: i32,
+    old_text: &str,
+    new_text: &str,
+) -> String {
     TextDiff::from_lines(old_text, new_text)
         .unified_diff()
         .context_radius(3)
@@ -755,9 +748,21 @@ mod tests {
     /// 任意两版都按版本号排成旧→新：点选顺序不影响 diff 方向。
     #[test]
     fn diff_sides_orders_versions_regardless_of_click_order() {
-        assert_eq!(diff_sides(5, Some(2), 9).unwrap(), (2, 5), "先点新版再点旧版");
-        assert_eq!(diff_sides(2, Some(5), 9).unwrap(), (2, 5), "先点旧版再点新版");
-        assert_eq!(diff_sides(4, None, 7).unwrap(), (4, 7), "不设基准 = 与当前比");
+        assert_eq!(
+            diff_sides(5, Some(2), 9).unwrap(),
+            (2, 5),
+            "先点新版再点旧版"
+        );
+        assert_eq!(
+            diff_sides(2, Some(5), 9).unwrap(),
+            (2, 5),
+            "先点旧版再点新版"
+        );
+        assert_eq!(
+            diff_sides(4, None, 7).unwrap(),
+            (4, 7),
+            "不设基准 = 与当前比"
+        );
     }
 
     /// 同一版不弹 diff；Shift+点当前选中行也走这条。
@@ -793,7 +798,10 @@ mod tests {
         new = new.replace("line 10\n", "line 10 changed\n");
         let patch = unified_patch("x.sql", 1, 2, &old, &new);
         assert!(patch.contains(" line 7\n"), "第 10 行前第 3 行在上下文里");
-        assert!(!patch.contains(" line 6\n"), "再往前就被裁掉（不是全文件展开）");
+        assert!(
+            !patch.contains(" line 6\n"),
+            "再往前就被裁掉（不是全文件展开）"
+        );
         assert!(patch.contains(" line 13\n"), "第 10 行后第 3 行在上下文里");
         assert!(!patch.contains(" line 14\n"), "再往后就被裁掉");
         assert!(patch.contains("-line 10\n"), "被删的那一行");

@@ -241,12 +241,7 @@ pub enum Continuation {
 }
 
 /// 续取的落法判定（纯函数：`supports_window` 来自驱动能力位，不读全局状态）
-fn continuation_plan(
-    supports_window: bool,
-    sql: &str,
-    offset: usize,
-    page: usize,
-) -> Continuation {
+fn continuation_plan(supports_window: bool, sql: &str, offset: usize, page: usize) -> Continuation {
     match window_segment(sql, page, offset) {
         Some(window) if supports_window => Continuation::Windowed(window),
         // 包得出来但方言不认：**不**发那条必然语法错误的 SQL，退回客户端跳行。
@@ -344,9 +339,14 @@ fn has_row_lock_clause(sql: &str) -> bool {
         .collect::<Vec<_>>()
         .join(" ")
         .to_ascii_uppercase();
-    ["FOR UPDATE", "FOR SHARE", "FOR NO KEY UPDATE", "FOR KEY SHARE"]
-        .iter()
-        .any(|clause| normalized.contains(clause))
+    [
+        "FOR UPDATE",
+        "FOR SHARE",
+        "FOR NO KEY UPDATE",
+        "FOR KEY SHARE",
+    ]
+    .iter()
+    .any(|clause| normalized.contains(clause))
 }
 
 /// 把「相对窗口 SQL」的错误结论还原成「相对用户原句」的
@@ -504,11 +504,7 @@ impl SqlService {
 
     /// 【T2c-1】该连接上一次应用过的会话 schema（`None` = 从未绑定 / 已恢复默认）
     fn applied_schema(&self, conn_key: &str) -> Option<String> {
-        self.session_schemas
-            .lock()
-            .ok()?
-            .get(conn_key)
-            .cloned()
+        self.session_schemas.lock().ok()?.get(conn_key).cloned()
     }
 
     /// 【T2c-1】记下/清除「该连接已应用的会话 schema」
@@ -768,13 +764,9 @@ impl SqlService {
                 .and_then(|session| session.conn().cloned());
             match cached {
                 Some(db) => db,
-                None => self
-                    .manager
-                    .get_connection(&tx_key)
-                    .await
-                    .ok_or_else(|| {
-                        CoreError::connection(shared::error::ConnectionError::NoActiveConnection)
-                    })?,
+                None => self.manager.get_connection(&tx_key).await.ok_or_else(|| {
+                    CoreError::connection(shared::error::ConnectionError::NoActiveConnection)
+                })?,
             }
         } else if let Some(session_id) = options.session_id.as_deref() {
             // 【K11b-1】编辑器会话走**它自己那条**物理连接（惰性建，第一次执行才开）。
@@ -837,9 +829,9 @@ impl SqlService {
             // 解绑：会话状态会残留，只有**曾经绑过**才需要发一句恢复默认
             None if applied_schema.is_some() => {
                 match self.manager.get_connection_info(&tx_key).await {
-                    Some(info) => crate::driver::utils::default_schema_reset_sql(
-                        &info.db_type, &info.url,
-                    ),
+                    Some(info) => {
+                        crate::driver::utils::default_schema_reset_sql(&info.db_type, &info.url)
+                    }
                     None => {
                         tracing::warn!(
                             conn = %tx_key,
@@ -946,7 +938,9 @@ impl SqlService {
         } else {
             Some(policies.row_cap(DEFAULT_FETCH_ROWS) as u64)
         };
-        let query_result: Result<(QueryResult, Option<Applied>), CoreError> = if in_transaction || auto_begin {
+        let query_result: Result<(QueryResult, Option<Applied>), CoreError> = if in_transaction
+            || auto_begin
+        {
             // 【K4】事务内取数：事务对象只有 `query`，**没有** `execute_paged`（`Transaction`
             // trait 上就没有这个方法），所以事务里无法按页取。若不处理，`SELECT * FROM 大表`
             // 在事务里就是整体物化——首屏等全量。
@@ -971,11 +965,12 @@ impl SqlService {
             // （1295）——由 `MySqlTransaction::query` 的文本协议路由兜底。应用失败如实报错
             // （不假装 schema 已生效）。
             if let Some(context) = schema_context.as_deref()
-                && let Some(result) = self.manager.query_in_transaction(&owner_key, context).await {
-                    result?;
-                    // 上下文真落上了才记：失败时不记，下次还会再发
-                    self.remember_schema(&tx_key, desired_schema);
-                }
+                && let Some(result) = self.manager.query_in_transaction(&owner_key, context).await
+            {
+                result?;
+                // 上下文真落上了才记：失败时不记，下次还会再发
+                self.remember_schema(&tx_key, desired_schema);
+            }
             // 【B4 余项】事务内语句的超时：驱动 `Transaction` trait 只有 query/commit/rollback
             // 没有取消口（run_plain 的 CancellationToken 进不了事务对象），所以超时用
             // `tokio::time::timeout` 兜——到点放弃等待并**断开重连**该物理连接（连接一断，
@@ -1035,11 +1030,16 @@ impl SqlService {
                     (r, fact)
                 }),
                 // 竞态兜底：刚判过还有、这会儿被别处提交/回滚了 → 回落普通路径
-                TransactionBounded::NoTransaction => {
-                    run_plain(&self.manager, &db, tx_sql, params.clone(), effective_timeout, &conn_key)
-                        .await
-                        .map(|r| (r, None))
-                }
+                TransactionBounded::NoTransaction => run_plain(
+                    &self.manager,
+                    &db,
+                    tx_sql,
+                    params.clone(),
+                    effective_timeout,
+                    &conn_key,
+                )
+                .await
+                .map(|r| (r, None)),
                 TransactionBounded::TimedOut(timeout_ms) => {
                     tracing::warn!(
                         conn_id = %tx_key,
@@ -1089,9 +1089,7 @@ impl SqlService {
                     }
                     Err(CoreError::database(DatabaseError::Query {
                         sql: sql.to_string(),
-                        reason: format!(
-                            "{CANCELLED_BY_CLIENT_REASON}（事务已回滚，未写入）"
-                        ),
+                        reason: format!("{CANCELLED_BY_CLIENT_REASON}（事务已回滚，未写入）"),
                         position: None,
                         location: None,
                     }))
@@ -1264,9 +1262,16 @@ impl SqlService {
                     (r, Some(a))
                 })
             } else {
-                run_plain(&self.manager, &db, sql, params.clone(), effective_timeout, &conn_key)
-                    .await
-                    .map(|r| (r, None))
+                run_plain(
+                    &self.manager,
+                    &db,
+                    sql,
+                    params.clone(),
+                    effective_timeout,
+                    &conn_key,
+                )
+                .await
+                .map(|r| (r, None))
             }
         };
 
@@ -1326,7 +1331,13 @@ impl SqlService {
                 None => DEFAULT_CONN_KEY,
             };
             let _ = query_cache
-                .set_scoped(connection_id, cache_schema.as_deref(), sql, result.clone(), None)
+                .set_scoped(
+                    connection_id,
+                    cache_schema.as_deref(),
+                    sql,
+                    result.clone(),
+                    None,
+                )
                 .await;
         }
 
@@ -1896,15 +1907,14 @@ async fn run_plain(
     let result = if !params.is_empty() {
         let bound = db.query_with_params(sql, params);
         match timeout_ms {
-            Some(timeout_ms) => match tokio::time::timeout(
-                tokio::time::Duration::from_millis(timeout_ms),
-                bound,
-            )
-            .await
-            {
-                Ok(inner) => inner,
-                Err(_elapsed) => Err(query_timeout_error(sql, timeout_ms)),
-            },
+            Some(timeout_ms) => {
+                match tokio::time::timeout(tokio::time::Duration::from_millis(timeout_ms), bound)
+                    .await
+                {
+                    Ok(inner) => inner,
+                    Err(_elapsed) => Err(query_timeout_error(sql, timeout_ms)),
+                }
+            }
             None => bound.await,
         }
     } else if let Some(timeout_ms) = timeout_ms {
@@ -1973,11 +1983,8 @@ async fn run_plain_paged(
         }
     };
     let outcome = if let Some(timeout_ms) = timeout_ms {
-        match tokio::time::timeout(
-            tokio::time::Duration::from_millis(timeout_ms),
-            fetch_future,
-        )
-        .await
+        match tokio::time::timeout(tokio::time::Duration::from_millis(timeout_ms), fetch_future)
+            .await
         {
             Ok(inner_result) => inner_result,
             Err(_elapsed) => {
@@ -2118,9 +2125,7 @@ mod tests {
             .create_connection_with_registry(config)
             .await
             .expect("sqlite 建连");
-        db.query("CREATE TABLE t (n INTEGER)")
-            .await
-            .expect("建表");
+        db.query("CREATE TABLE t (n INTEGER)").await.expect("建表");
         db.query(
             "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 600) \
              INSERT INTO t SELECT x FROM c",
@@ -2171,7 +2176,6 @@ mod tests {
         use crate::driver::fetch::{Consistency, Exhausted, LimitImpl};
         use crate::{AutoDriverRegistrar, DriverConnectionConfig};
 
-
         AutoDriverRegistrar::register_builtin_drivers();
         let manager = Arc::new(ConnectionManager::new());
         let path = paths::temp_dir().join("engine-tx-window-test.db");
@@ -2215,7 +2219,11 @@ mod tests {
         );
         let applied = first.applied.expect("事务内也要知道「还有没有下一页」");
         assert!(applied.truncated, "1200 行的表首屏之后还有，必须如实说");
-        assert_eq!(applied.exhausted, Exhausted::Unknown, "没取到底，不能说取完了");
+        assert_eq!(
+            applied.exhausted,
+            Exhausted::Unknown,
+            "没取到底，不能说取完了"
+        );
         assert_eq!(
             applied.limit,
             LimitImpl::None,
@@ -2356,9 +2364,7 @@ mod tests {
             .create_connection_with_registry(config)
             .await
             .expect("sqlite 建连");
-        db.query("CREATE TABLE t (n INTEGER)")
-            .await
-            .expect("建表");
+        db.query("CREATE TABLE t (n INTEGER)").await.expect("建表");
         db.query(
             "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 600) \
              INSERT INTO t SELECT x FROM c",
@@ -2404,7 +2410,10 @@ mod tests {
         match continuation_plan(true, sql, 500, 100) {
             Continuation::Windowed(window) => {
                 let wrapped = &window.sql;
-                assert!(wrapped.contains("LIMIT 100"), "窗口必须带 LIMIT 100：{wrapped}");
+                assert!(
+                    wrapped.contains("LIMIT 100"),
+                    "窗口必须带 LIMIT 100：{wrapped}"
+                );
                 assert!(
                     wrapped.contains("OFFSET 500"),
                     "窗口必须带 OFFSET 500：{wrapped}"
@@ -2458,9 +2467,7 @@ mod tests {
             .create_connection_with_registry(config)
             .await
             .expect("sqlite 建连");
-        db.query("CREATE TABLE t (n INTEGER)")
-            .await
-            .expect("建表");
+        db.query("CREATE TABLE t (n INTEGER)").await.expect("建表");
         db.query(
             "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 600) \
              INSERT INTO t SELECT x FROM c",
@@ -2577,12 +2584,8 @@ mod tests {
         );
 
         // 内层（括号里）的 ORDER BY 不是顶层子句，不该被搬出去
-        let nested = window_sql(
-            "SELECT * FROM (SELECT n FROM t ORDER BY n) x",
-            500,
-            0,
-        )
-        .expect("能分段");
+        let nested =
+            window_sql("SELECT * FROM (SELECT n FROM t ORDER BY n) x", 500, 0).expect("能分段");
         assert!(
             nested.contains("(SELECT n FROM t ORDER BY n) x\n) AS rds_segment LIMIT 500 OFFSET 0"),
             "括号内的 ORDER BY 不属于顶层，必须原样留在里面：{nested}"
@@ -2606,7 +2609,10 @@ mod tests {
             "SELECT n FROM t LIMIT 10",
             "SELECT n FROM t ORDER BY n LIMIT 10 OFFSET 20",
         ] {
-            assert!(window_sql(sql, 500, 0).is_none(), "自带 LIMIT 不该套窗口：{sql}");
+            assert!(
+                window_sql(sql, 500, 0).is_none(),
+                "自带 LIMIT 不该套窗口：{sql}"
+            );
         }
         // 续取落法随之变成"整取 + 客户端切"（不是重复第 1 页）
         assert!(matches!(
@@ -2963,12 +2969,14 @@ mod tests {
     #[test]
     fn audit_mark_badge_is_none_until_something_was_written() {
         assert!(AuditMark::default().badge().is_none());
-        assert!(AuditMark {
-            written: false,
-            environment: Some("prod".into()),
-        }
-        .badge()
-        .is_none());
+        assert!(
+            AuditMark {
+                written: false,
+                environment: Some("prod".into()),
+            }
+            .badge()
+            .is_none()
+        );
     }
 
     #[test]

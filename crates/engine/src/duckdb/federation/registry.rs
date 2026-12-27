@@ -17,7 +17,7 @@
 //! 挂载与执行在 [`super::session`]；连接与凭据在连接体系；持久化的"哪些连接用作联邦源"
 //! 是宿主侧的事（第一期后半接）。
 
-use super::super::accel::{normalize_file_path, normalize_scheme, quote_literal, AccelKind};
+use super::super::accel::{AccelKind, normalize_file_path, normalize_scheme, quote_literal};
 
 /// 别名里不能用的名字：DuckDB 自己的 catalog、加速档的固定别名，以及**最容易被当成
 /// 连接名的 SQL 关键字**（`left` / `order` / `table` …——真机踩到过：`ATTACH … AS left`
@@ -349,8 +349,7 @@ impl FederatedSource {
     /// 只对 L1 网络型有值：文件型（sqlite / duckdb）是裸路径，路径里的 `?` 不是参数；
     /// L2（Oracle）的 `ATTACH` 目标是 Secret 名，连接串不进语句。
     pub fn client_params(&self) -> Vec<String> {
-        if self.secret.is_some() || !matches!(self.kind, AccelKind::MySql | AccelKind::PostgreSql)
-        {
+        if self.secret.is_some() || !matches!(self.kind, AccelKind::MySql | AccelKind::PostgreSql) {
             return Vec::new();
         }
         let Some((_, query)) = self.connection_string.split_once('?') else {
@@ -376,7 +375,10 @@ impl FederatedSource {
             .unwrap_or(self.connection_string.as_str());
         let literal = quote_literal(base);
         Some(match self.kind.attach_type() {
-            Some(kind) => format!("ATTACH {literal} AS {} (TYPE {kind}, READ_ONLY)", self.alias),
+            Some(kind) => format!(
+                "ATTACH {literal} AS {} (TYPE {kind}, READ_ONLY)",
+                self.alias
+            ),
             None => format!("ATTACH {literal} AS {} (READ_ONLY)", self.alias),
         })
     }
@@ -490,10 +492,7 @@ pub enum MountState {
     ///
     /// `note`：挂载过程中的**降级说明**（当前只有一类——客户端库参数没被扫描器接受、
     /// 已回退成不带参数的挂载）。界面必须显示出来：参数悄悄不生效比直接失败更难查。
-    Ready {
-        tables: usize,
-        note: Option<String>,
-    },
+    Ready { tables: usize, note: Option<String> },
     /// 挂不上 / 挂了又掉（原话在这里，不翻译不改写）
     Failed(String),
 }
@@ -539,8 +538,8 @@ impl SessionSnapshot {
 mod tests {
     // 安全模式：**不通配导入**
     use super::{
-        default_alias, oracle_secret_from_url, sanitize_alias, unique_alias, validate_alias,
-        FederatedSource,
+        FederatedSource, default_alias, oracle_secret_from_url, sanitize_alias, unique_alias,
+        validate_alias,
     };
 
     #[test]
@@ -787,8 +786,8 @@ mod tests {
         assert!(sqlite.attach_sql_without_client_params().is_none());
 
         // L2 的 ATTACH 目标是 Secret 名，连接串不进语句 → 也不参与回退
-        let oracle = FederatedSource::new("C4", "ora", "oracle", "oracle://u:p@h:1521/S")
-            .expect("L2 源");
+        let oracle =
+            FederatedSource::new("C4", "ora", "oracle", "oracle://u:p@h:1521/S").expect("L2 源");
         assert!(oracle.client_params().is_empty());
         assert!(oracle.attach_sql_without_client_params().is_none());
     }

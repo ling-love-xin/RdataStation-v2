@@ -107,11 +107,16 @@ pub async fn fetch_source_segments(
             // 取数语句是拼好的整段 SQL，无参数（K8a 的绑定通道只服务写回）
             params: None,
         };
-        let part = service.execute(Some(conn_id.to_string()), sql, opts).await?;
+        let part = service
+            .execute(Some(conn_id.to_string()), sql, opts)
+            .await?;
         let seg_rows = part.result.total_rows() as u64;
         // `applied` 缺省（占位驱动 / 无 fetch 通道）按「什么都没说」读：不给假答案
         let stop = part.applied.map(|a| a.stop).unwrap_or(StopReason::Unstated);
-        let exhausted = part.applied.map(|a| a.exhausted).unwrap_or(Exhausted::Unknown);
+        let exhausted = part
+            .applied
+            .map(|a| a.exhausted)
+            .unwrap_or(Exhausted::Unknown);
 
         match accumulated.as_mut() {
             Some(acc) => acc.absorb(part.result),
@@ -141,10 +146,11 @@ pub async fn fetch_source_segments(
         };
 
         task.ask(
-            AwaitInput::new(format!("源库扫描已超过传输预算，还要继续吗？（{label}）"))
-                .with_note(format!(
+            AwaitInput::new(format!("源库扫描已超过传输预算，还要继续吗？（{label}）")).with_note(
+                format!(
                     "已取 {start} 行。继续拉完可能较慢并占更多内存；就到这里则用已取部分继续。"
-                )),
+                ),
+            ),
         );
         let decision = loop {
             if task.is_cancelled() {

@@ -13,7 +13,7 @@
 // 视图侧必须写成 `rems(常量)`；写成 `px(常量)` 会把高度锁成固定像素、不随字号缩放。
 // 唯一例外是描边 [`CHROME_BORDER`]：物理 1px，按设计就不缩放。
 
-use gpui_kit::{px, Pixels};
+use gpui_kit::{Pixels, px};
 
 pub mod align_panel;
 pub mod dialect_picker;

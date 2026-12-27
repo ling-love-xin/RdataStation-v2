@@ -45,7 +45,10 @@ fn duration_and_rows_text_are_the_real_numbers() {
     assert_eq!(duration_text(0), "0 ms");
     assert_eq!(duration_text(999), "999 ms");
     assert_eq!(duration_text(1_200), "1.2 s");
-    assert_eq!(rows_text(Some(1204), None).as_deref(), Some("返回 1,204 行"));
+    assert_eq!(
+        rows_text(Some(1204), None).as_deref(),
+        Some("返回 1,204 行")
+    );
     assert_eq!(rows_text(None, Some(3)).as_deref(), Some("影响 3 行"));
     assert_eq!(
         rows_text(Some(1), Some(3)).as_deref(),
@@ -155,7 +158,10 @@ fn failed_items_carry_the_reason() {
         "失败原因不能丢：{failed}"
     );
     // 列表第二行也要带原因（旧 `history_meta` 就是这个口径：预览变红不解释，原因在 meta 末尾）
-    assert_eq!(failed.meta(), "刚刚 · 12 ms · 返回 1,204 行 · MYSQL · no such column: nope");
+    assert_eq!(
+        failed.meta(),
+        "刚刚 · 12 ms · 返回 1,204 行 · MYSQL · no such column: nope"
+    );
     assert!(!item().failed());
 }
 
@@ -164,7 +170,10 @@ fn query_treats_blank_keywords_as_absent() {
     assert!(HistoryQuery::default().is_empty());
     assert_eq!(HistoryQuery::default().with_keyword("   ").keyword, None);
     assert_eq!(
-        HistoryQuery::default().with_keyword("  select  ").keyword.as_deref(),
+        HistoryQuery::default()
+            .with_keyword("  select  ")
+            .keyword
+            .as_deref(),
         Some("select"),
         "两侧空白去掉：拿带空白的串去匹配一条都查不出来"
     );

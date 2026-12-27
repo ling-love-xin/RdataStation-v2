@@ -43,10 +43,7 @@ pub enum Stop {
     /// 用户点了中断
     Cancelled,
     /// 某一格失败且策略是"遇错即停"
-    Failed {
-        cell: String,
-        reason: String,
-    },
+    Failed { cell: String, reason: String },
 }
 
 impl Stop {

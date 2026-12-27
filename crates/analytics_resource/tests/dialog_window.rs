@@ -18,6 +18,7 @@ use gpui_kit::{
     Window, div,
 };
 
+use rds_analytics_resource::PayloadMode;
 use rds_analytics_resource::dialogs::archive::{
     ArchiveConflict, ArchiveDialogResult, ArchiveDialogSeed, build_inputs,
     open_archive_dialog_with, submit_archive,
@@ -46,14 +47,12 @@ use rds_analytics_resource::dialogs::version::{
     VersionDialogSeed, VersionDialogState, VersionRow, open_version_dialog_with,
 };
 use rds_analytics_resource::resource_view::GroupOption;
-use rds_analytics_resource::PayloadMode;
 
 /// 窗口根：组件库的 `Root`（`open_dialog` 依赖它；0.7.1 起 dialog 层由 Root 自动挂载）。
 struct DialogHarness;
 
 impl Render for DialogHarness {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        
         div().size_full()
     }
 }

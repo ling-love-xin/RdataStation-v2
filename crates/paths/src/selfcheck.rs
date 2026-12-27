@@ -260,7 +260,8 @@ pub fn scan_home(home: &Path) -> Vec<Finding> {
             rule: Rule::LegacyLayout,
             path: legacy_meta,
             action: Action::Delete,
-            detail: "数据根下的 .RSmeta 属旧布局，文档元数据已迁到 data/system/doc-meta".to_string(),
+            detail: "数据根下的 .RSmeta 属旧布局，文档元数据已迁到 data/system/doc-meta"
+                .to_string(),
             relocate_to: None,
         });
     }
@@ -281,7 +282,11 @@ pub fn scan_home(home: &Path) -> Vec<Finding> {
     }
 
     // I1：`logs/` 根下散落的 `panic-*.log`（刀 F 起统一进 `logs/panic/`）。
-    collect_panic_logs_at_root(&home.join("logs"), &home.join("logs").join("panic"), &mut out);
+    collect_panic_logs_at_root(
+        &home.join("logs"),
+        &home.join("logs").join("panic"),
+        &mut out,
+    );
 
     // I2：全局缓存目录里出现项目连接（`P_`）。
     collect_foreign(
@@ -419,7 +424,11 @@ pub fn scan_tmp_stale(tmp: &Path, now: SystemTime, max_age: Duration) -> Vec<Fin
 /// 代价远大于收益。加上"没有 `.RSmeta`"这条，真项目（一定有 `.RSmeta`）不可能被误杀。
 pub fn looks_like_data_root(dir: &Path) -> bool {
     dir.join(SETTINGS_REL).is_file()
-        && dir.join(DATA_DIR_NAME).join("system").join("global.db").is_file()
+        && dir
+            .join(DATA_DIR_NAME)
+            .join("system")
+            .join("global.db")
+            .is_file()
         && !dir.join(META_DIR_NAME).is_dir()
 }
 
@@ -516,11 +525,17 @@ mod tests {
         std::fs::write(home.join(LEGACY_MARKER_FILE), "{}").unwrap();
         std::fs::write(home.join("logs").join("panic-123.log"), "stack").unwrap();
         // 已经归位的那一份不该再被报。
-        std::fs::write(home.join("logs").join("panic").join("panic-456.log"), "stack").unwrap();
+        std::fs::write(
+            home.join("logs").join("panic").join("panic-456.log"),
+            "stack",
+        )
+        .unwrap();
 
         let findings = scan_home(&home);
         assert!(
-            findings.iter().any(|f| f.path.ends_with(LEGACY_MARKER_FILE)),
+            findings
+                .iter()
+                .any(|f| f.path.ends_with(LEGACY_MARKER_FILE)),
             "旧迁移标记应命中"
         );
         assert!(
@@ -538,7 +553,12 @@ mod tests {
     #[test]
     fn clean_project_reports_nothing() {
         let root = temp_root("clean");
-        for dir in [".RSmeta/metadata/conn", "resources", "data", "scratchpad/mock"] {
+        for dir in [
+            ".RSmeta/metadata/conn",
+            "resources",
+            "data",
+            "scratchpad/mock",
+        ] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
         std::fs::write(root.join("README.md"), "用户文件").unwrap();
@@ -551,7 +571,11 @@ mod tests {
     #[test]
     fn legacy_dirs_are_reported() {
         let root = temp_root("legacy");
-        for dir in [".rds/data", "meta/connection_metadata", ".RSmeta/project_metadata"] {
+        for dir in [
+            ".rds/data",
+            "meta/connection_metadata",
+            ".RSmeta/project_metadata",
+        ] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
         let findings = scan_project(&root);
@@ -602,7 +626,10 @@ mod tests {
         std::fs::write(root.join("data").join("system").join("global.db"), "sqlite").unwrap();
 
         let findings = scan_project(&root);
-        let misuse: Vec<_> = findings.iter().filter(|f| f.rule == Rule::RootMisuse).collect();
+        let misuse: Vec<_> = findings
+            .iter()
+            .filter(|f| f.rule == Rule::RootMisuse)
+            .collect();
         assert_eq!(misuse.len(), 2, "{findings:?}");
         assert!(
             misuse.iter().all(|f| f.action == Action::RefuseStart),
@@ -621,7 +648,10 @@ mod tests {
         std::fs::write(root.join("README.md"), "用户文件").unwrap();
 
         let findings = scan_project(&root);
-        let misuse: Vec<_> = findings.iter().filter(|f| f.rule == Rule::RootMisuse).collect();
+        let misuse: Vec<_> = findings
+            .iter()
+            .filter(|f| f.rule == Rule::RootMisuse)
+            .collect();
         assert_eq!(misuse.len(), 1, "{findings:?}");
         assert_eq!(misuse[0].action, Action::Manual, "单条特征只报不动");
 
@@ -629,7 +659,10 @@ mod tests {
         std::fs::create_dir_all(root.join("config")).unwrap();
         std::fs::write(root.join("config").join("settings.json"), "{}").unwrap();
         std::fs::create_dir_all(root.join(META_DIR_NAME)).unwrap();
-        assert!(!looks_like_data_root(&root), "有 .RSmeta 的是项目，不是数据根");
+        assert!(
+            !looks_like_data_root(&root),
+            "有 .RSmeta 的是项目，不是数据根"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -736,9 +769,7 @@ mod tests {
             "散文件应命中 I5"
         );
         assert!(
-            !findings
-                .iter()
-                .any(|f| f.path.ends_with("encryption-salt")),
+            !findings.iter().any(|f| f.path.ends_with("encryption-salt")),
             "加密身份文件应豁免"
         );
         assert!(

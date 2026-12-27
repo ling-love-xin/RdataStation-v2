@@ -125,11 +125,7 @@ pub fn plan(capabilities: &InputContextMenuCapabilities, alignable: bool) -> Vec
         Kind::Cut,
         editable && capabilities.is_copyable(),
     ));
-    rows.push(item(
-        labels.copy,
-        Kind::Copy,
-        capabilities.is_copyable(),
-    ));
+    rows.push(item(labels.copy, Kind::Copy, capabilities.is_copyable()));
     rows.push(item(labels.paste, Kind::Paste, editable));
     rows.push(Row::Separator);
     rows.push(item(labels.select_all, Kind::SelectAll, enabled));
@@ -232,7 +228,8 @@ mod tests {
     }
 
     fn has_kind(rows: &[Row], kind: Kind) -> bool {
-        rows.iter().any(|row| matches!(row, Row::Item(entry) if entry.kind == kind))
+        rows.iter()
+            .any(|row| matches!(row, Row::Item(entry) if entry.kind == kind))
     }
 
     #[test]
@@ -328,7 +325,11 @@ mod tests {
         let rows = plan(&caps, false);
         assert!(!has_kind(&rows, Kind::GoToDefinition));
         assert!(!has_kind(&rows, Kind::ToggleCodeActions));
-        assert_eq!(labels_of(&rows).len(), 11, "非代码编辑器：六项里少两项 + 书签三项 + 对齐四项");
+        assert_eq!(
+            labels_of(&rows).len(),
+            11,
+            "非代码编辑器：六项里少两项 + 书签三项 + 对齐四项"
+        );
     }
 
     #[test]

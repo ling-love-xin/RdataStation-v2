@@ -15,17 +15,15 @@ use std::rc::Rc;
 
 use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::empty::{
-    Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle,
-};
+use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::toolbar::{Toolbar, ToolbarGroup};
 use gpui_kit::component::{Sizable as _, Theme};
 use gpui_kit::{
-    div, px, rems, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    Styled as _, Window,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
+    Window, div, px, rems,
 };
 use shared::i18n::tr;
 
@@ -256,7 +254,11 @@ fn empty_block(title: &'static str, hint: &'static str) -> impl IntoElement {
     )
 }
 
-fn sources_table(model: &RegistryModel, theme: &Theme, actions: RegistryActions) -> impl IntoElement {
+fn sources_table(
+    model: &RegistryModel,
+    theme: &Theme,
+    actions: RegistryActions,
+) -> impl IntoElement {
     let views = model.source_views();
     let head = div()
         .h_flex()
@@ -300,9 +302,7 @@ fn sources_table(model: &RegistryModel, theme: &Theme, actions: RegistryActions)
             Button::new(SharedString::from(format!("reg-unmount-{id}")))
                 .xsmall()
                 .label(tr("卸载"))
-                .on_click(move |_event, window, cx| {
-                    (actions.on_unmount_source)(&id, window, cx)
-                })
+                .on_click(move |_event, window, cx| (actions.on_unmount_source)(&id, window, cx))
         } else {
             let actions = actions.clone();
             let id = id.clone();
@@ -378,12 +378,18 @@ fn sources_table(model: &RegistryModel, theme: &Theme, actions: RegistryActions)
                 None,
             )));
         row = row.child(cell_text(
-            view.cred_label.clone().unwrap_or_else(|| tr("不挂凭据").to_string()),
+            view.cred_label
+                .clone()
+                .unwrap_or_else(|| tr("不挂凭据").to_string()),
             theme,
             Some(COL_CRED),
         ));
         row = row.child(match state_tag(&view.state) {
-            Some(tag) => div().w(rems(COL_STATE)).flex_none().child(tag).into_any_element(),
+            Some(tag) => div()
+                .w(rems(COL_STATE))
+                .flex_none()
+                .child(tag)
+                .into_any_element(),
             None => div()
                 .w(rems(COL_STATE))
                 .flex_none()
@@ -427,12 +433,10 @@ fn cloud_placeholder(theme: &Theme) -> impl IntoElement {
         .border_1()
         .border_color(theme.colors.border)
         .bg(theme.colors.list)
-        .child(
-            div().flex_1().min_h_0().p_4().child(empty_block(
-                "云：等待后期实现",
-                "云凭据按 scope 在会话里自动命中，本面板暂不登记云源；云凭据本身在「秘密」tab 维护。",
-            )),
-        )
+        .child(div().flex_1().min_h_0().p_4().child(empty_block(
+            "云：等待后期实现",
+            "云凭据按 scope 在会话里自动命中，本面板暂不登记云源；云凭据本身在「秘密」tab 维护。",
+        )))
 }
 
 /// 文件源表：一行 = `analysis_file_sources` 一行（一个 `src_<slug>` schema 的来源）。
@@ -507,7 +511,12 @@ fn files_table(model: &RegistryModel, theme: &Theme, actions: RegistryActions) -
                 .bg(theme.colors.background)
                 .child(cell_text(file.display_name.clone(), theme, Some(COL_ALIAS)))
                 .child(cell_text(file.schema_name.clone(), theme, Some(COL_ALIAS)))
-                .child(div().flex_1().min_w_0().child(cell_text(roots, theme, None)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(cell_text(roots, theme, None)),
+                )
                 .child(cell_text(
                     file.table_count.to_string(),
                     theme,
@@ -541,7 +550,11 @@ fn files_table(model: &RegistryModel, theme: &Theme, actions: RegistryActions) -
 ///
 /// 与表层同一个口径：一条记录一行，表在不在只由 DuckDB 判；表不在时改名无从下手
 /// （库里没有这个名字可 `ALTER`），所以只留「重新加载」与「删除」。
-fn tables_table(model: &RegistryModel, theme: &Theme, actions: RegistryActions) -> impl IntoElement {
+fn tables_table(
+    model: &RegistryModel,
+    theme: &Theme,
+    actions: RegistryActions,
+) -> impl IntoElement {
     let views = model.table_views();
     let head = div()
         .h_flex()
@@ -568,8 +581,7 @@ fn tables_table(model: &RegistryModel, theme: &Theme, actions: RegistryActions) 
     }
     for view in views {
         let name = view.row.table_name.clone();
-        let (name_reload, name_rename, name_delete) =
-            (name.clone(), name.clone(), name.clone());
+        let (name_reload, name_rename, name_delete) = (name.clone(), name.clone(), name.clone());
         let actions_reload = actions.clone();
         let actions_rename = actions.clone();
         let actions_delete = actions.clone();
@@ -585,11 +597,20 @@ fn tables_table(model: &RegistryModel, theme: &Theme, actions: RegistryActions) 
             .clone()
             .unwrap_or_else(|| "—".to_string());
         let state_tag = if mounted {
-            Tag::secondary().small().rounded_full().child(SharedString::from(tr("已加载")))
+            Tag::secondary()
+                .small()
+                .rounded_full()
+                .child(SharedString::from(tr("已加载")))
         } else if view.row.last_error.is_some() {
-            Tag::danger().small().rounded_full().child(SharedString::from(tr("加载失败")))
+            Tag::danger()
+                .small()
+                .rounded_full()
+                .child(SharedString::from(tr("加载失败")))
         } else {
-            Tag::warning().small().rounded_full().child(SharedString::from(tr("未加载")))
+            Tag::warning()
+                .small()
+                .rounded_full()
+                .child(SharedString::from(tr("未加载")))
         };
 
         let ops = div()
@@ -640,12 +661,7 @@ fn tables_table(model: &RegistryModel, theme: &Theme, actions: RegistryActions) 
                 .child(cell_text(name, theme, Some(COL_ALIAS)))
                 .child(div().flex_1().min_w_0().child(cell_text(note, theme, None)))
                 .child(cell_text(view.row.kind.label(), theme, Some(COL_TYPE)))
-                .child(
-                    div()
-                        .w(rems(COL_STATE))
-                        .flex_none()
-                        .child(state_tag),
-                )
+                .child(div().w(rems(COL_STATE)).flex_none().child(state_tag))
                 .child(cell_text(last_error, theme, Some(COL_ALIAS)))
                 .child(ops),
         );
@@ -675,7 +691,11 @@ fn tables_table(model: &RegistryModel, theme: &Theme, actions: RegistryActions) 
 ///
 /// 表格形态只有这一份：登记页的「凭据」tab 与独立窗口画的是同一张表，
 /// 改了一处两处都变（别在窗口里再手搓一张"长得差不多"的表）。
-pub fn creds_table(model: &RegistryModel, theme: &Theme, actions: RegistryActions) -> impl IntoElement {
+pub fn creds_table(
+    model: &RegistryModel,
+    theme: &Theme,
+    actions: RegistryActions,
+) -> impl IntoElement {
     let views = model.cred_views();
     let head = div()
         .h_flex()
@@ -769,9 +789,22 @@ pub fn creds_table(model: &RegistryModel, theme: &Theme, actions: RegistryAction
             .py_1()
             .rounded_md()
             .bg(theme.colors.background)
-            .child(cell_text(view.cred.display_name.clone(), theme, Some(COL_ALIAS)))
-            .child(cell_text(view.cred.secret_type.clone(), theme, Some(COL_TYPE)))
-            .child(div().flex_1().min_w_0().child(cell_text(scope, theme, None)))
+            .child(cell_text(
+                view.cred.display_name.clone(),
+                theme,
+                Some(COL_ALIAS),
+            ))
+            .child(cell_text(
+                view.cred.secret_type.clone(),
+                theme,
+                Some(COL_TYPE),
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(cell_text(scope, theme, None)),
+            )
             .child(div().w(rems(COL_KIND)).flex_none().child(refs))
             .child(ops);
         rows = rows.child(row);

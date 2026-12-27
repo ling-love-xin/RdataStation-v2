@@ -15,10 +15,10 @@ use editor_model::ids::DocumentId;
 use editor_model::lang::registry::{SQL, SQL_PROFILE};
 use editor_model::session::BackendKind;
 use editor_model::spec::{DocSpec, Shape};
-use gpui_kit::{App, AppContext as _, Entity, Focusable as _, Subscription, TestAppContext, Window};
-use rds_editor_ui::panel::{
-    DocView, EditorPanel, EditorView, EditorViewEvent, SessionView,
+use gpui_kit::{
+    App, AppContext as _, Entity, Focusable as _, Subscription, TestAppContext, Window,
 };
+use rds_editor_ui::panel::{DocView, EditorPanel, EditorView, EditorViewEvent, SessionView};
 
 fn sql_panel() -> EditorPanel {
     EditorPanel::new(
@@ -131,9 +131,8 @@ fn a_programmatic_write_does_not_report_status_changed(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn an_execution_failure_carries_the_document_and_the_reason(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(sql_panel(), &SQL_PROFILE, "", window, cx)
-    });
+    let (view, cx) =
+        cx.add_window_view(|window, cx| EditorView::new(sql_panel(), &SQL_PROFILE, "", window, cx));
     let (seen, _recorder, _sub) = cx.update(|window, cx| collect(&view, window, cx));
 
     cx.update(|_window, cx| {
@@ -156,9 +155,8 @@ fn an_execution_failure_carries_the_document_and_the_reason(cx: &mut TestAppCont
 #[gpui_kit::test]
 fn switching_to_federated_reports_activation_and_updates_the_channel(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(sql_panel(), &SQL_PROFILE, "", window, cx)
-    });
+    let (view, cx) =
+        cx.add_window_view(|window, cx| EditorView::new(sql_panel(), &SQL_PROFILE, "", window, cx));
     let (seen, _recorder, _sub) = cx.update(|window, cx| collect(&view, window, cx));
 
     cx.update(|_window, cx| {
@@ -198,9 +196,8 @@ fn switching_to_federated_reports_activation_and_updates_the_channel(cx: &mut Te
 #[gpui_kit::test]
 fn a_session_restore_ends_with_one_status_change(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(sql_panel(), &SQL_PROFILE, "", window, cx)
-    });
+    let (view, cx) =
+        cx.add_window_view(|window, cx| EditorView::new(sql_panel(), &SQL_PROFILE, "", window, cx));
     let (seen, _recorder, _sub) = cx.update(|window, cx| collect(&view, window, cx));
 
     let snapshot = editor_model::recovery::SavedDoc {

@@ -3,7 +3,7 @@
 
 use rds_editor_ui::dialogs::{
     bookmark_manager::{self, Row},
-    bookmark_note::{self, Note, Problem, MAX_CHARS},
+    bookmark_note::{self, MAX_CHARS, Note, Problem},
     export_result::{self, Export, Format, Invalid},
     function_manual::{self, Entry},
 };
@@ -21,7 +21,11 @@ fn entries() -> Vec<Entry> {
 fn manual_filters_by_prefix_before_substring() {
     let manual = function_manual::build(&entries(), "ro");
     assert_eq!(
-        manual.items().iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+        manual
+            .items()
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect::<Vec<_>>(),
         vec!["round", "row_number"],
         "前缀命中在前，同档按名字升序"
     );
@@ -32,7 +36,11 @@ fn manual_filters_by_prefix_before_substring() {
 fn manual_matches_substring_and_ignores_case() {
     let manual = function_manual::build(&entries(), "OAL");
     assert_eq!(
-        manual.items().iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+        manual
+            .items()
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect::<Vec<_>>(),
         vec!["coalesce"]
     );
     assert!(function_manual::build(&entries(), "zzz").is_empty());
@@ -42,7 +50,11 @@ fn manual_matches_substring_and_ignores_case() {
 fn manual_empty_query_lists_everything_sorted() {
     let manual = function_manual::build(&entries(), "  ");
     assert_eq!(
-        manual.items().iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+        manual
+            .items()
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect::<Vec<_>>(),
         vec!["coalesce", "count", "round", "row_number"]
     );
     assert!(!manual.truncated());
@@ -59,7 +71,10 @@ fn manual_selection_wraps_and_clamps() {
     assert_eq!(manual.selected(), 0);
     manual.select(999);
     assert_eq!(manual.selected(), len - 1, "选中越界夹到末行");
-    assert_eq!(manual.confirm(), Some(manual.items()[len - 1].insert_text.as_str()));
+    assert_eq!(
+        manual.confirm(),
+        Some(manual.items()[len - 1].insert_text.as_str())
+    );
 }
 
 #[test]
@@ -80,7 +95,11 @@ fn note_tracks_changes_and_hides_noops() {
     assert_eq!(note.apply(), None, "无改动不写盘");
     note.set_draft("  为什么收起  ");
     assert!(note.is_changed());
-    assert_eq!(note.apply().as_deref(), Some("  为什么收起"), "只去尾空白，不动前导");
+    assert_eq!(
+        note.apply().as_deref(),
+        Some("  为什么收起"),
+        "只去尾空白，不动前导"
+    );
 }
 
 #[test]
@@ -100,11 +119,24 @@ fn note_rejects_long_text_without_silent_truncation() {
 #[test]
 fn manager_filters_by_line_and_label_without_case() {
     let rows = vec![
-        Row { line: 3, label: Some("为什么收起 Subquery".into()) },
-        Row { line: 12, label: None },
-        Row { line: 130, label: Some("待确认".into()) },
+        Row {
+            line: 3,
+            label: Some("为什么收起 Subquery".into()),
+        },
+        Row {
+            line: 12,
+            label: None,
+        },
+        Row {
+            line: 130,
+            label: Some("待确认".into()),
+        },
     ];
-    assert_eq!(bookmark_manager::filtered(&rows, ""), rows, "空查询原样返回");
+    assert_eq!(
+        bookmark_manager::filtered(&rows, ""),
+        rows,
+        "空查询原样返回"
+    );
     assert_eq!(
         bookmark_manager::filtered(&rows, "   "),
         rows,
@@ -134,10 +166,17 @@ fn manager_truncates_long_labels_by_chars() {
     assert_eq!(bookmark_manager::truncate_label("短说明", 8), "短说明");
     let long = "字".repeat(bookmark_manager::MAX_LABEL_CHARS + 4);
     let shown = bookmark_manager::truncate_label(&long, bookmark_manager::MAX_LABEL_CHARS);
-    assert_eq!(shown.chars().count(), bookmark_manager::MAX_LABEL_CHARS + 1, "截断后补一个省略号");
+    assert_eq!(
+        shown.chars().count(),
+        bookmark_manager::MAX_LABEL_CHARS + 1,
+        "截断后补一个省略号"
+    );
     assert!(shown.ends_with('…'));
     // 按字符而非字节：中文 4 字上限截 4 字，不是截出 1 个多字节残片
-    assert_eq!(bookmark_manager::truncate_label("一二三四五", 4), "一二三四…");
+    assert_eq!(
+        bookmark_manager::truncate_label("一二三四五", 4),
+        "一二三四…"
+    );
 }
 
 #[test]
@@ -159,7 +198,11 @@ fn export_appends_missing_extension_and_rejects_mismatch() {
     export.set_path("out");
     assert_eq!(export.validate().as_deref(), Ok("out.csv"));
     export.set_path("out.CSV");
-    assert_eq!(export.validate().as_deref(), Ok("out.CSV"), "扩展名大小写不敏感");
+    assert_eq!(
+        export.validate().as_deref(),
+        Ok("out.CSV"),
+        "扩展名大小写不敏感"
+    );
     export.set_path("out.json");
     assert_eq!(
         export.validate(),

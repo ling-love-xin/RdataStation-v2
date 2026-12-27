@@ -165,8 +165,13 @@ impl EditorResultStore {
         if !is_error && !matches!(envelope.outcome(), Outcome::Table(_)) {
             let (document, elapsed_ms, outcome, _) = envelope.into_parts();
             let kind = outcome.kind();
-            self.outputs
-                .insert(document.clone(), Captured { outcome, elapsed_ms });
+            self.outputs.insert(
+                document.clone(),
+                Captured {
+                    outcome,
+                    elapsed_ms,
+                },
+            );
             self.last.insert(document, Latest::Card);
             return (Recorded::Output { kind }, None);
         }
@@ -203,8 +208,13 @@ impl EditorResultStore {
         if is_error {
             let (document, elapsed_ms, outcome, _) = envelope.into_parts();
             let kind = outcome.kind();
-            self.outputs
-                .insert(document.clone(), Captured { outcome, elapsed_ms });
+            self.outputs.insert(
+                document.clone(),
+                Captured {
+                    outcome,
+                    elapsed_ms,
+                },
+            );
             self.last.insert(document, Latest::Card);
             return (Recorded::Output { kind }, None);
         }
@@ -310,7 +320,10 @@ impl EditorResultStore {
             });
         // 变更集不在（结果被替换 / 关闭）时标记落不下：如实报 `marked = false`
         if marked {
-            marked = self.store.change_set(&document, in_flight.set_index).is_some();
+            marked = self
+                .store
+                .change_set(&document, in_flight.set_index)
+                .is_some();
         }
         // 新增行（M7-2）：写进库了就从叠加层摘掉——留在叠加层会在**下次提交时再插一遍**，
         // 而库里那一行要等重查才会以数据行回来（摘掉后短暂"少一行"，比重复插入安全）。

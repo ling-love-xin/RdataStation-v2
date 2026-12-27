@@ -75,7 +75,11 @@ fn a_table_receipt_lands_in_the_document_slot() {
         Some("NULL"),
         "NULL 落字面，与真空串区分"
     );
-    assert_eq!(entry.grid_text_at(1, 2).as_deref(), Some(""), "真空串保持空串");
+    assert_eq!(
+        entry.grid_text_at(1, 2).as_deref(),
+        Some(""),
+        "真空串保持空串"
+    );
     assert_eq!(entry.connection.as_deref(), Some("conn-a"));
     assert_eq!(entry.channel, ExecChannel::Accelerated);
     assert!(!entry.truncated);
@@ -93,10 +97,7 @@ fn a_failure_receipt_becomes_a_message_card_without_a_new_slot() {
         table(vec![row(1, "a", None)], false),
     )
     .with_meta(meta("select ok", Placement::Replace));
-    assert_eq!(
-        host.record(ok).0,
-        Recorded::Table { sets: 1, active: 0 }
-    );
+    assert_eq!(host.record(ok).0, Recorded::Table { sets: 1, active: 0 });
 
     let envelope = Envelope::new(
         "doc-1",
@@ -153,7 +154,10 @@ fn non_table_outcomes_become_cards_without_taking_a_slot() {
             "第 {index} 种非表格形态要留卡片（不是悄悄跳过）"
         );
         let document = document(&id);
-        assert!(host.output(&document).is_some(), "第 {index} 种：卡片正文要留得下来");
+        assert!(
+            host.output(&document).is_some(),
+            "第 {index} 种：卡片正文要留得下来"
+        );
         assert_eq!(
             host.latest(&document),
             Some(Latest::Card),
@@ -167,8 +171,13 @@ fn non_table_outcomes_become_cards_without_taking_a_slot() {
 #[test]
 fn documents_are_isolated_and_close_only_drops_its_own_results() {
     let mut host = EditorResultStore::new();
-    let first = Envelope::new("doc-1", "h", Some(254), table(vec![row(1, "a", None)], false))
-        .with_meta(meta("select 1", Placement::Replace));
+    let first = Envelope::new(
+        "doc-1",
+        "h",
+        Some(254),
+        table(vec![row(1, "a", None)], false),
+    )
+    .with_meta(meta("select 1", Placement::Replace));
     let second = Envelope::new(
         "doc-1",
         "h",
@@ -176,8 +185,13 @@ fn documents_are_isolated_and_close_only_drops_its_own_results() {
         table(vec![row(2, "b", None), row(3, "c", None)], false),
     )
     .with_meta(meta("select 2", Placement::Replace));
-    let other = Envelope::new("doc-2", "h", Some(10), table(vec![row(9, "z", None)], false))
-        .with_meta(meta("select 9", Placement::Replace));
+    let other = Envelope::new(
+        "doc-2",
+        "h",
+        Some(10),
+        table(vec![row(9, "z", None)], false),
+    )
+    .with_meta(meta("select 9", Placement::Replace));
 
     host.record(first);
     host.record(second);
@@ -200,10 +214,18 @@ fn documents_are_isolated_and_close_only_drops_its_own_results() {
 #[test]
 fn a_failed_append_keeps_the_rows_already_captured() {
     let mut host = EditorResultStore::new();
-    let first = Envelope::new("doc-1", "h", Some(12), table(vec![row(1, "a", None)], false))
-        .with_meta(meta("select * from big", Placement::Replace));
+    let first = Envelope::new(
+        "doc-1",
+        "h",
+        Some(12),
+        table(vec![row(1, "a", None)], false),
+    )
+    .with_meta(meta("select * from big", Placement::Replace));
     host.record(first);
-    assert_eq!(host.active(&document("doc-1")).expect("有结果").row_count(), 1);
+    assert_eq!(
+        host.active(&document("doc-1")).expect("有结果").row_count(),
+        1
+    );
 
     let failed_segment = Envelope::new(
         "doc-1",
@@ -234,8 +256,16 @@ fn a_grouping_receipt_never_touches_the_result_slots() {
         .with_meta(meta("select id, name, note from t", Placement::Replace));
     host.record(main);
 
-    let grouped = Envelope::new("doc-1", "h", Some(21), table(vec![row(2, "a", None)], false))
-        .with_meta(meta("select name, count(*) from (...)", Placement::Grouping));
+    let grouped = Envelope::new(
+        "doc-1",
+        "h",
+        Some(21),
+        table(vec![row(2, "a", None)], false),
+    )
+    .with_meta(meta(
+        "select name, count(*) from (...)",
+        Placement::Grouping,
+    ));
     assert_eq!(
         host.record(grouped).0,
         Recorded::Grouped { ok: true },
@@ -254,7 +284,10 @@ fn a_grouping_receipt_never_touches_the_result_slots() {
         Some(4),
         Outcome::Error("分组重查超时".to_string()),
     )
-    .with_meta(meta("select name, count(*) from (...)", Placement::Grouping));
+    .with_meta(meta(
+        "select name, count(*) from (...)",
+        Placement::Grouping,
+    ));
     assert_eq!(
         host.record(failed).0,
         Recorded::Grouped { ok: false },
@@ -273,12 +306,18 @@ fn a_new_set_lands_as_a_second_tab_and_gets_selected() {
         .with_meta(meta("select 2", Placement::NewSet));
 
     host.record(first);
-    assert_eq!(host.record(second).0, Recorded::Table { sets: 2, active: 1 });
+    assert_eq!(
+        host.record(second).0,
+        Recorded::Table { sets: 2, active: 1 }
+    );
     assert_eq!(host.set_count(&document("doc-1")), 2);
     assert_eq!(
         host.store().active_index(&document("doc-1")),
         Some(1),
         "新结果被选中"
     );
-    assert_eq!(host.active(&document("doc-1")).expect("有结果").sql, "select 2");
+    assert_eq!(
+        host.active(&document("doc-1")).expect("有结果").sql,
+        "select 2"
+    );
 }

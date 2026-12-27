@@ -135,7 +135,9 @@ pub fn item(
     checked: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> PopupMenuItem {
-    PopupMenuItem::new(label).checked(checked).on_click(on_click)
+    PopupMenuItem::new(label)
+        .checked(checked)
+        .on_click(on_click)
 }
 
 /// 只读事实面板：标题 + 一句说明 + `DescriptionList`（两张只读详情共用这一壳）。

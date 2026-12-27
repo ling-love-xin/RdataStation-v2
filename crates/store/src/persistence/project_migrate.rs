@@ -18,7 +18,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use serde_json::Value;
 
 use shared::crypto;
@@ -136,9 +136,7 @@ fn migrate_blob_table(
         match project_vault::encrypt_for_project(root, &plain) {
             Ok(new_cipher) => {
                 if let Err(e) = conn.execute(&update_sql, params![new_cipher, id]) {
-                    report
-                        .errors
-                        .push(format!("{table}/{id}: 更新失败：{e}"));
+                    report.errors.push(format!("{table}/{id}: 更新失败：{e}"));
                 } else {
                     report.updated_rows += 1;
                     report.migrated_fields += 1;
@@ -282,21 +280,17 @@ fn migrate_json_table(
             continue;
         }
 
-        let (changed, migrated, unreadable) =
-            transform_json(&mut value, root, pk, legacy)?;
+        let (changed, migrated, unreadable) = transform_json(&mut value, root, pk, legacy)?;
         report.skipped_unreadable += unreadable;
 
         if !changed {
             continue;
         }
 
-        let serialized = serde_json::to_string(&value).map_err(|e| {
-            store_err("serialize_migrate_json", format!("{table}/{id}: {e}"))
-        })?;
+        let serialized = serde_json::to_string(&value)
+            .map_err(|e| store_err("serialize_migrate_json", format!("{table}/{id}: {e}")))?;
         if let Err(e) = conn.execute(&update_sql, params![serialized, id]) {
-            report
-                .errors
-                .push(format!("{table}/{id}: 更新失败：{e}"));
+            report.errors.push(format!("{table}/{id}: 更新失败：{e}"));
         } else {
             report.updated_rows += 1;
             report.migrated_fields += migrated;
@@ -328,9 +322,7 @@ pub fn migrate_project_secrets(
     };
 
     // 显式迁移允许按需创建项目钥匙（encrypt_for_project 内部 ensure）。
-    let pk = project_vault::read_project_key(&root)
-        .ok()
-        .flatten();
+    let pk = project_vault::read_project_key(&root).ok().flatten();
 
     let mut legacy = crypto::global_decryption_keys();
     legacy.extend_from_slice(extra_keys);
@@ -411,10 +403,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let p = std::env::temp_dir().join(format!(
-            "rds_migrate_{tag}_{}_{nanos}",
-            std::process::id()
-        ));
+        let p =
+            std::env::temp_dir().join(format!("rds_migrate_{tag}_{}_{nanos}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         p
     }
@@ -426,8 +416,7 @@ mod tests {
         let old_key = [7u8; 32];
 
         // 旧钥裸密文（连接）。
-        let legacy_conn_ct =
-            crypto::encrypt_password_with_key(&old_key, "legacy-conn-pw").unwrap();
+        let legacy_conn_ct = crypto::encrypt_password_with_key(&old_key, "legacy-conn-pw").unwrap();
         conn.execute(
             "INSERT INTO connections VALUES ('c1','旧连接',?1)",
             params![legacy_conn_ct],
@@ -450,8 +439,7 @@ mod tests {
         .unwrap();
 
         // 旧钥 AES: JSON 字段（网络配置）。
-        let legacy_json_ct =
-            crypto::encrypt_password_with_key(&old_key, "legacy-net-pw").unwrap();
+        let legacy_json_ct = crypto::encrypt_password_with_key(&old_key, "legacy-net-pw").unwrap();
         conn.execute(
             "INSERT INTO network_configs VALUES ('n1', ?1)",
             params![format!(r#"{{"password":"AES:{legacy_json_ct}"}}"#)],

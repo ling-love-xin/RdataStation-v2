@@ -172,9 +172,10 @@ pub fn write_meta(file_path: &Path, meta: &FileMeta) -> Result<(), MetaError> {
 /// 父目录不存在时自动创建（自定义目录首次写入必需）。
 pub fn write_meta_at(meta_path: &Path, meta: &FileMeta) -> Result<(), MetaError> {
     if let Some(parent) = meta_path.parent()
-        && !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
     let content = serde_json::to_string_pretty(meta)?;
     std::fs::write(meta_path, content)?;
     Ok(())

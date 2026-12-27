@@ -87,7 +87,9 @@ impl SignatureHelpView {
 
     /// 当前该显示的那条（下标越界退回第一条，与 `SignatureHelp::active` 同口径）
     pub fn current(&self) -> Option<&SignatureView> {
-        self.views.get(self.active_signature).or_else(|| self.views.first())
+        self.views
+            .get(self.active_signature)
+            .or_else(|| self.views.first())
     }
 
     pub fn active_signature(&self) -> usize {
@@ -104,7 +106,8 @@ impl SignatureHelpView {
     /// 切到上一条候选（绕回）
     pub fn prev(&mut self) {
         if self.views.len() > 1 {
-            self.active_signature = (self.active_signature + self.views.len() - 1) % self.views.len();
+            self.active_signature =
+                (self.active_signature + self.views.len() - 1) % self.views.len();
         }
     }
 

@@ -41,18 +41,18 @@ pub(crate) mod store;
 pub(crate) mod ui;
 
 pub mod global;
-pub(crate) mod view_model;
 pub mod resource_host;
 pub mod table_asset;
+pub(crate) mod view_model;
 
 pub use indexer::{IndexIssue, IndexRepair, IndexScanReport};
 pub use model::*;
 pub use service::ArchiveService;
+pub use store::AnalyticsResourceStore;
 pub use store::rows::{
     AnalyticsFolder, AnalyticsResource, AnalyticsTag, CreateFolderRequest, CreateTagRequest,
     ResourceVersion,
 };
-pub use store::AnalyticsResourceStore;
 
 /// 历史版本的只读内容文件（`None` = 该版本没有 manifest）。
 ///

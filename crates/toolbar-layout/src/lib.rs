@@ -136,7 +136,10 @@ impl<I: ToolbarItem> Group<I> {
 
     /// 组内第一个可见项（`DropdownButton` 左半显示它；全隐藏 → `None`，整组不渲染）
     pub fn first_visible(&self) -> Option<I> {
-        self.items.iter().find(|item| item.visible).map(|item| item.id)
+        self.items
+            .iter()
+            .find(|item| item.visible)
+            .map(|item| item.id)
     }
 
     /// 组内可见项数量（1 = 退化成普通按钮，0 = 整组不渲染）
@@ -525,11 +528,14 @@ impl<I: ToolbarItem> Layout<I> {
     /// 节点在某槽里的下标（独立项必须在顶层序列里，组内项不算）
     fn node_index(&self, node: NodeRef<I>) -> Option<(Side, usize)> {
         for side in [Side::Primary, Side::Secondary] {
-            let pos = self.nodes(side).iter().position(|current| match (current, node) {
-                (Node::Item(item), NodeRef::Item(id)) => item.id == id,
-                (Node::Group(group), NodeRef::Group(group_id)) => group.id == group_id,
-                _ => false,
-            });
+            let pos = self
+                .nodes(side)
+                .iter()
+                .position(|current| match (current, node) {
+                    (Node::Item(item), NodeRef::Item(id)) => item.id == id,
+                    (Node::Group(group), NodeRef::Group(group_id)) => group.id == group_id,
+                    _ => false,
+                });
             if let Some(pos) = pos {
                 return Some((side, pos));
             }
@@ -752,10 +758,7 @@ impl<I: ToolbarItem> Layout<I> {
         if primary.is_empty() && secondary.is_empty() {
             return None;
         }
-        let mut layout = Self {
-            primary,
-            secondary,
-        };
+        let mut layout = Self { primary, secondary };
         layout.fill_missing(&mut seen);
         // 手改串 / 旧串里的 `{…}` 若含必须占格的项，按平铺读 —— 不留点不开的菜单项
         layout.normalize_render();
@@ -777,15 +780,10 @@ impl<I: ToolbarItem> Layout<I> {
         let mut next_id: GroupId = 0;
         let primary = decode_legacy_slots(primary_part, &mut seen, &mut next_id)?;
         let secondary = match secondary_part {
-            Some(part) if !part.is_empty() => {
-                decode_legacy_slots(part, &mut seen, &mut next_id)?
-            }
+            Some(part) if !part.is_empty() => decode_legacy_slots(part, &mut seen, &mut next_id)?,
             _ => Vec::new(),
         };
-        let mut layout = Self {
-            primary,
-            secondary,
-        };
+        let mut layout = Self { primary, secondary };
 
         // 旧折叠段记的是"组头"（组内第一项）：只有命中某组首项才标折叠。
         // 按"任意成员"命中会把移过项的组误折叠，脏键一律丢弃。
@@ -1004,7 +1002,7 @@ fn decode_legacy_slots<I: ToolbarItem>(
 #[cfg(test)]
 mod tests {
     use super::{
-        catalog_is_complete, Edge, GroupRender, Layout, Node, NodeRef, Side, Step, ToolbarItem,
+        Edge, GroupRender, Layout, Node, NodeRef, Side, Step, ToolbarItem, catalog_is_complete,
     };
 
     // 不用 `use super::*`：测试模块只显式列举依赖，避免把宏带进作用域。
@@ -1065,7 +1063,11 @@ mod tests {
         }
 
         fn default_groups() -> &'static [&'static [Self]] {
-            &[&[Self::A, Self::B, Self::C], &[Self::D, Self::E], &[Self::F]]
+            &[
+                &[Self::A, Self::B, Self::C],
+                &[Self::D, Self::E],
+                &[Self::F],
+            ]
         }
     }
 
@@ -1109,7 +1111,10 @@ mod tests {
         layout.toggle_collapsed(first);
         let code = layout.encode();
         assert!(code.contains("~B"), "隐藏项要带 ~ 前缀: {code}");
-        assert!(code.contains("^{"), "收拢组要带 ^ 前缀（形态与收拢正交）: {code}");
+        assert!(
+            code.contains("^{"),
+            "收拢组要带 ^ 前缀（形态与收拢正交）: {code}"
+        );
         let decoded = Layout::<TestItem>::decode(&code).expect("应当能解回");
         assert!(!decoded.is_visible(TestItem::B));
         assert!(decoded.is_collapsed(decoded.groups(Side::Primary)[0].id));
@@ -1234,36 +1239,35 @@ mod tests {
     }
 
     /// 跨槽的组 id 必须唯一：`flip_side` / `move_node` 都按 `GroupId` 定位，两槽各自从 0
-/// 编号会让「副槽第 0 组」与「主槽第 0 组」撞号，换区搬错组（草稿箱左 6 右 2 的实战翻车点）。
-#[test]
-fn group_ids_are_unique_across_both_slots() {
-    // 主槽那组含 F（必须自占一格），所以写平铺：本用例只查跨槽编号，别让形态纠正掺进来
-    let decoded =
-        Layout::<TestItem>::decode("v3:[A,B,E,F];{C,D}").expect("两槽各一组应当能解");
-    let primary = decoded.groups(Side::Primary)[0].id;
-    let secondary = decoded.groups(Side::Secondary)[0].id;
-    assert_ne!(primary, secondary, "跨槽不得重号");
+    /// 编号会让「副槽第 0 组」与「主槽第 0 组」撞号，换区搬错组（草稿箱左 6 右 2 的实战翻车点）。
+    #[test]
+    fn group_ids_are_unique_across_both_slots() {
+        // 主槽那组含 F（必须自占一格），所以写平铺：本用例只查跨槽编号，别让形态纠正掺进来
+        let decoded = Layout::<TestItem>::decode("v3:[A,B,E,F];{C,D}").expect("两槽各一组应当能解");
+        let primary = decoded.groups(Side::Primary)[0].id;
+        let secondary = decoded.groups(Side::Secondary)[0].id;
+        assert_ne!(primary, secondary, "跨槽不得重号");
 
-    // 换区搬的是副槽那一组，主槽那组原地不动
-    let mut layout = decoded;
-    assert!(layout.flip_side(NodeRef::Group(secondary)));
-    assert_eq!(layout.nodes(Side::Primary).len(), 2, "主槽变两组");
-    assert!(layout.nodes(Side::Secondary).is_empty(), "副槽搬空");
-    assert_eq!(
-        layout.group_by_id(primary).map(|group| group.items.len()),
-        Some(4),
-        "主槽原组内容不受影响"
-    );
-    assert_eq!(
-        layout.group_by_id(secondary).map(|group| group.items.len()),
-        Some(2),
-        "搬过去的组内容不变"
-    );
-    assert_eq!(layout.encode(), "v3:[A,B,E,F]|{C,D}");
-}
+        // 换区搬的是副槽那一组，主槽那组原地不动
+        let mut layout = decoded;
+        assert!(layout.flip_side(NodeRef::Group(secondary)));
+        assert_eq!(layout.nodes(Side::Primary).len(), 2, "主槽变两组");
+        assert!(layout.nodes(Side::Secondary).is_empty(), "副槽搬空");
+        assert_eq!(
+            layout.group_by_id(primary).map(|group| group.items.len()),
+            Some(4),
+            "主槽原组内容不受影响"
+        );
+        assert_eq!(
+            layout.group_by_id(secondary).map(|group| group.items.len()),
+            Some(2),
+            "搬过去的组内容不变"
+        );
+        assert_eq!(layout.encode(), "v3:[A,B,E,F]|{C,D}");
+    }
 
-#[test]
-fn legacy_code_migrates_each_pipe_segment_to_a_group() {
+    #[test]
+    fn legacy_code_migrates_each_pipe_segment_to_a_group() {
         // 旧格式：A,B 一组 | C,D 一组；E,F 无竖线 → 同一组
         let decoded = Layout::<TestItem>::decode("A,B,|,~C,D,|,E,F").expect("旧串要能解");
         assert_eq!(decoded.group_count(), 3);
@@ -1313,7 +1317,10 @@ fn legacy_code_migrates_each_pipe_segment_to_a_group() {
         let mut layout = Layout::<TestItem>::default_layout();
         assert!(!layout.set_visible(TestItem::A, false), "A 不可隐藏");
         assert!(layout.set_visible(TestItem::B, false));
-        assert!(!layout.set_visible(TestItem::B, false), "状态没变返回 false");
+        assert!(
+            !layout.set_visible(TestItem::B, false),
+            "状态没变返回 false"
+        );
     }
 
     #[test]
@@ -1321,13 +1328,16 @@ fn legacy_code_migrates_each_pipe_segment_to_a_group() {
         let mut layout = Layout::<TestItem>::default_layout();
         let first = group_ids(&layout)[0];
         assert!(layout.move_item(first, TestItem::C, Step::Prev));
-        assert_eq!(
-            layout.group_by_id(first).unwrap().items[1].id,
-            TestItem::C
+        assert_eq!(layout.group_by_id(first).unwrap().items[1].id, TestItem::C);
+        assert!(
+            !layout.move_item(first, TestItem::A, Step::Prev),
+            "已在首位"
         );
-        assert!(!layout.move_item(first, TestItem::A, Step::Prev), "已在首位");
         assert!(layout.move_item(first, TestItem::A, Step::Next));
-        assert!(!layout.move_item(first, TestItem::B, Step::Next), "已在末位");
+        assert!(
+            !layout.move_item(first, TestItem::B, Step::Next),
+            "已在末位"
+        );
     }
 
     #[test]
@@ -1336,7 +1346,10 @@ fn legacy_code_migrates_each_pipe_segment_to_a_group() {
         let first = group_ids(&layout)[0];
         assert!(layout.move_item_to(first, TestItem::C, Edge::First));
         assert_eq!(layout.group_by_id(first).unwrap().items[0].id, TestItem::C);
-        assert!(!layout.move_item_to(first, TestItem::C, Edge::First), "已在首位");
+        assert!(
+            !layout.move_item_to(first, TestItem::C, Edge::First),
+            "已在首位"
+        );
         assert!(layout.move_item_to(first, TestItem::A, Edge::Last));
         assert_eq!(layout.group_by_id(first).unwrap().items[2].id, TestItem::A);
     }
@@ -1472,18 +1485,21 @@ fn legacy_code_migrates_each_pipe_segment_to_a_group() {
     fn node_ref_of_item_resolves_group() {
         let layout = Layout::<TestItem>::default_layout();
         let first = group_ids(&layout)[0];
-        assert_eq!(layout.node_of_item(TestItem::B), Some(NodeRef::Group(first)));
         assert_eq!(
-            layout.group_of_item(TestItem::B),
-            Some((first, 1))
+            layout.node_of_item(TestItem::B),
+            Some(NodeRef::Group(first))
         );
+        assert_eq!(layout.group_of_item(TestItem::B), Some((first, 1)));
     }
 
     #[test]
     fn standalone_item_is_a_node() {
         let layout = Layout::<TestItem>::decode("v2:A|{B,C,D,E,F}").expect("手工串");
         assert!(matches!(layout.nodes(Side::Primary)[0], Node::Item(_)));
-        assert_eq!(layout.node_of_item(TestItem::A), Some(NodeRef::Item(TestItem::A)));
+        assert_eq!(
+            layout.node_of_item(TestItem::A),
+            Some(NodeRef::Item(TestItem::A))
+        );
         assert!(layout.group_of_item(TestItem::A).is_none());
     }
 }

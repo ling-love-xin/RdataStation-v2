@@ -3,14 +3,14 @@
 
 use std::sync::{Arc, Mutex};
 
-use editor_model::contract::exec::{ExecEvent, ExecHandle, ExecRequest, ExecService};
 use editor_model::contract::BoxFuture;
+use editor_model::contract::exec::{ExecEvent, ExecHandle, ExecRequest, ExecService};
 use editor_model::ids::{ConnRef, DocumentId};
 use editor_model::lang::registry;
 use editor_model::result::{Outcome, ResultKind};
 use editor_model::session::{BackendKind, ExecTarget};
 
-use rds_editor_runtime::exec::{ExecRuntime, Spawner, DEFAULT_MAX_PARALLEL};
+use rds_editor_runtime::exec::{DEFAULT_MAX_PARALLEL, ExecRuntime, Spawner};
 use rds_editor_runtime::testing::FakeBackend;
 
 fn noop_waker() -> std::task::Waker {
@@ -163,10 +163,34 @@ fn 计划里的排队数按同文档真实挡路条数给出() {
     let spawner = ManualSpawner::default();
     let runtime = runtime(&spawner);
 
-    assert_eq!(runtime.submit(request("doc-a", "c1")).unwrap().queued_ahead(), 0);
-    assert_eq!(runtime.submit(request("doc-a", "c2")).unwrap().queued_ahead(), 1);
-    assert_eq!(runtime.submit(request("doc-a", "c3")).unwrap().queued_ahead(), 2);
-    assert_eq!(runtime.submit(request("doc-b", "b1")).unwrap().queued_ahead(), 0);
+    assert_eq!(
+        runtime
+            .submit(request("doc-a", "c1"))
+            .unwrap()
+            .queued_ahead(),
+        0
+    );
+    assert_eq!(
+        runtime
+            .submit(request("doc-a", "c2"))
+            .unwrap()
+            .queued_ahead(),
+        1
+    );
+    assert_eq!(
+        runtime
+            .submit(request("doc-a", "c3"))
+            .unwrap()
+            .queued_ahead(),
+        2
+    );
+    assert_eq!(
+        runtime
+            .submit(request("doc-b", "b1"))
+            .unwrap()
+            .queued_ahead(),
+        0
+    );
 }
 
 #[test]
@@ -201,7 +225,11 @@ fn 取消排队中的一条_它不会启动且补一条已取消终态() {
         poll_to_end(future);
     }
     let started = started_handles(&runtime.drain());
-    assert_eq!(started, vec!["c1"], "c1 跑完后接的应是 c3，而不是被撤掉的 c2");
+    assert_eq!(
+        started,
+        vec!["c1"],
+        "c1 跑完后接的应是 c3，而不是被撤掉的 c2"
+    );
 
     let futures = spawner.take();
     for future in futures {
@@ -266,7 +294,10 @@ fn 在跑的取消仍以后端受理为准_终态是已取消() {
     let waker = noop_waker();
     let mut context = std::task::Context::from_waker(&waker);
     let mut future = futures.into_iter().next().unwrap();
-    assert!(future.as_mut().poll(&mut context).is_pending(), "等取消的后端不会一次跑完");
+    assert!(
+        future.as_mut().poll(&mut context).is_pending(),
+        "等取消的后端不会一次跑完"
+    );
 
     let handle = ExecHandle::new(DocumentId::new("doc-a"), "c1".to_string());
     assert!(runtime.cancel(&handle), "后端受理了就该返回 true");

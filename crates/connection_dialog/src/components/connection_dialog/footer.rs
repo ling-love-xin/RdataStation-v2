@@ -151,34 +151,30 @@ pub(crate) fn footer_ui<H: 'static>(p: Footer<'_, H>) -> Div {
     }
 
     // 右侧动作：新建态 = 取消 / 保存 / 保存并退出；编辑态 = 取消 / 应用。
-    let mut actions = div()
-        .h_flex()
-        .items_center()
-        .gap_2()
-        .child(
-            Button::new("cancel-connection")
-                .label(tr("取消"))
-                .tooltip(if mode == FooterMode::Edit {
-                    tr("关闭对话框（Esc）：本次修改不保存")
-                } else {
-                    tr("关闭对话框（Esc）：草稿会保留")
-                })
-                .on_click({
-                    let shared = shared.clone();
-                    let state = state.clone();
-                    move |_, window, app| {
-                        // 新建态关闭前写回当前草稿（暂存列表不丢失，原型设计 §2.2 规则 5）；
-                        // 编辑态没有草稿概念，直接关（`capture_draft` 在编辑态本来就是 no-op，
-                        // 这里显式跳过是为了让语义写在代码里，而不是靠另一处守卫兜住）。
-                        if mode == FooterMode::Create {
-                            state.staging_flush(app);
-                        }
-                        window.close_dialog(app);
-                        // 宿主重绘：层才会从元素树移除（Root 的 notify 到不了子视图）
-                        shared.dialog_redraw(app);
+    let mut actions = div().h_flex().items_center().gap_2().child(
+        Button::new("cancel-connection")
+            .label(tr("取消"))
+            .tooltip(if mode == FooterMode::Edit {
+                tr("关闭对话框（Esc）：本次修改不保存")
+            } else {
+                tr("关闭对话框（Esc）：草稿会保留")
+            })
+            .on_click({
+                let shared = shared.clone();
+                let state = state.clone();
+                move |_, window, app| {
+                    // 新建态关闭前写回当前草稿（暂存列表不丢失，原型设计 §2.2 规则 5）；
+                    // 编辑态没有草稿概念，直接关（`capture_draft` 在编辑态本来就是 no-op，
+                    // 这里显式跳过是为了让语义写在代码里，而不是靠另一处守卫兜住）。
+                    if mode == FooterMode::Create {
+                        state.staging_flush(app);
                     }
-                }),
-        );
+                    window.close_dialog(app);
+                    // 宿主重绘：层才会从元素树移除（Root 的 notify 到不了子视图）
+                    shared.dialog_redraw(app);
+                }
+            }),
+    );
 
     if mode == FooterMode::Create {
         actions = actions.child(
@@ -241,28 +237,24 @@ pub(crate) fn footer_ui<H: 'static>(p: Footer<'_, H>) -> Div {
             .gap_2()
             .w_full()
             .child(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Button::new("test-connection")
-                            .secondary()
-                            .label(tr("测试连接"))
-                            .loading(busy == BusyOp::Test)
-                            .disabled(busy != BusyOp::None || prompting)
-                            .tooltip_with_action(
-                                tr("测试连接（不改动已保存的配置）"),
-                                &TestConnection,
-                                Some("connection-dialog"),
-                            )
-                            .on_click({
-                                let do_test = do_test.clone();
-                                move |_, window, app| {
-                                    do_test(window, app);
-                                }
-                            }),
-                    )
+                div().h_flex().items_center().gap_2().child(
+                    Button::new("test-connection")
+                        .secondary()
+                        .label(tr("测试连接"))
+                        .loading(busy == BusyOp::Test)
+                        .disabled(busy != BusyOp::None || prompting)
+                        .tooltip_with_action(
+                            tr("测试连接（不改动已保存的配置）"),
+                            &TestConnection,
+                            Some("connection-dialog"),
+                        )
+                        .on_click({
+                            let do_test = do_test.clone();
+                            move |_, window, app| {
+                                do_test(window, app);
+                            }
+                        }),
+                ),
             )
             .child(actions),
     )

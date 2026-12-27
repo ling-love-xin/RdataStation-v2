@@ -160,11 +160,20 @@ pub fn build(items: &[ModelItem], typed: &str) -> CompletionView {
         left.0
             .cmp(&right.0)
             .then(left.1.cmp(&right.1))
-            .then_with(|| left.3.label.to_lowercase().cmp(&right.3.label.to_lowercase()))
+            .then_with(|| {
+                left.3
+                    .label
+                    .to_lowercase()
+                    .cmp(&right.3.label.to_lowercase())
+            })
     });
     let is_incomplete = items.len() > MAX_VISIBLE;
     let mut view = CompletionView {
-        items: kept.into_iter().take(MAX_VISIBLE).map(|(_, _, _, item)| item).collect(),
+        items: kept
+            .into_iter()
+            .take(MAX_VISIBLE)
+            .map(|(_, _, _, item)| item)
+            .collect(),
         selected: 0,
         is_incomplete,
     };

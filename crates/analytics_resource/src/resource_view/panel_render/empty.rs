@@ -1,7 +1,7 @@
 //! 列表区与空态：列表、加载骨架、空库、无匹配。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 impl ResourcesPanel {
     /// 列表主体：`List`（虚拟化 + 组件化的 hover / 选中 / 键盘漫游）。

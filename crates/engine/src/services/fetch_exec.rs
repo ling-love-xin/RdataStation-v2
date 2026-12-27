@@ -169,10 +169,7 @@ fn limits_for(cap: Option<u64>, fetched: u64) -> FetchLimits {
         None => FIRST_PAGE,
     };
     let page = match cap {
-        Some(limit) => limit
-            .saturating_sub(fetched)
-            .min(u64::from(PAGE))
-            .max(1) as u32,
+        Some(limit) => limit.saturating_sub(fetched).min(u64::from(PAGE)).max(1) as u32,
         None => PAGE,
     };
     FetchLimits {
@@ -373,7 +370,11 @@ async fn run(
     let applied = Applied {
         limit: last.limit,
         truncated: has_more,
-        exhausted: if has_more { Exhausted::No } else { Exhausted::Yes },
+        exhausted: if has_more {
+            Exhausted::No
+        } else {
+            Exhausted::Yes
+        },
         scanned_hint: Some(scanned),
         consistency,
         stop: if has_more {
@@ -399,9 +400,10 @@ async fn run(
     // 保险：页档与 cap 不整除时（环境策略给的任意值）多取的行在这里切掉。
     // 「取全部」（cap=None）不做这一步——那正是它要的东西。
     if let Some(limit) = cap
-        && result.total_rows() as u64 > limit {
-            result.truncate(limit as usize);
-        }
+        && result.total_rows() as u64 > limit
+    {
+        result.truncate(limit as usize);
+    }
 
     Ok(FetchOutcome {
         result,
@@ -422,9 +424,7 @@ mod tests {
     async fn db_with_rows(n: u32) -> DynDatabase {
         let conn = rusqlite::Connection::open_in_memory().expect("打开内存 SQLite");
         let db = SqliteDatabase::from_connection(conn);
-        db.query("CREATE TABLE t (n INTEGER)")
-            .await
-            .expect("建表");
+        db.query("CREATE TABLE t (n INTEGER)").await.expect("建表");
         let sql = format!(
             "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < {n}) \
              INSERT INTO t SELECT x FROM c"
@@ -445,7 +445,11 @@ mod tests {
         assert_eq!(outcome.pages, 2, "500 + 20 两页");
         assert!(outcome.applied.truncated, "表里还有 80 行没取");
         assert_eq!(outcome.applied.exhausted, Exhausted::No);
-        assert_eq!(outcome.result.columns, vec!["n".to_string()], "表头来自第一页");
+        assert_eq!(
+            outcome.result.columns,
+            vec!["n".to_string()],
+            "表头来自第一页"
+        );
     }
 
     /// 「取全部」行闸门：用窄预算替身验证闸门本身（不等 100 万行进测试）。
@@ -526,9 +530,14 @@ mod tests {
     #[tokio::test]
     async fn natural_end_does_not_report_more() {
         let db = db_with_rows(500).await;
-        let outcome = fetch(&db, "SELECT n FROM t", Some(10_000), CancellationToken::new())
-            .await
-            .expect("分页取数");
+        let outcome = fetch(
+            &db,
+            "SELECT n FROM t",
+            Some(10_000),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("分页取数");
 
         assert_eq!(outcome.result.total_rows(), 500);
         assert_eq!(outcome.pages, 1);
@@ -579,7 +588,10 @@ mod tests {
         let error = fetch(&db, "SELECT n FROM t", Some(10_000), cancel)
             .await
             .expect_err("已取消必须报错");
-        assert!(error.to_string().contains("cancelled"), "错误要能说明是取消");
+        assert!(
+            error.to_string().contains("cancelled"),
+            "错误要能说明是取消"
+        );
     }
 
     /// D4 分段累计：从第 500 行之后继续取一段，返回的**只有新取的行**（100），

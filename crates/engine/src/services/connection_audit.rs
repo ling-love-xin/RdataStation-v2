@@ -49,7 +49,11 @@ impl CredentialSource {
     /// （迁移期双轨），此时真正生效的是引用（见 `factory::strip_inline_credentials`），
     /// 审计必须按生效的那条记，否则会把"已迁移"误报成"还在送明文"。
     pub fn of_config(config: &DriverConnectionConfig) -> Self {
-        if config.auth_ref.as_deref().is_some_and(|r| !r.trim().is_empty()) {
+        if config
+            .auth_ref
+            .as_deref()
+            .is_some_and(|r| !r.trim().is_empty())
+        {
             return Self::Reference;
         }
         let url_has_secret = config
@@ -63,7 +67,6 @@ impl CredentialSource {
         }
     }
 }
-
 
 /// 连接生命周期事件。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,7 +146,10 @@ pub fn build_conn_audit_record(conn_id: &str, event: &ConnectionAuditEvent) -> L
         LogLevel::Info
     };
     let mut fields = serde_json::Map::new();
-    fields.insert("conn".into(), serde_json::Value::String(conn_id.to_string()));
+    fields.insert(
+        "conn".into(),
+        serde_json::Value::String(conn_id.to_string()),
+    );
     fields.insert(
         "event".into(),
         serde_json::Value::String(event.name().to_string()),
@@ -242,21 +248,27 @@ mod tests {
 
     #[test]
     fn only_reconnect_exhaustion_is_a_warning() {
-        assert!(!ConnectionAuditEvent::Opened {
-            credential: CredentialSource::Inline
-        }
-        .is_warning());
+        assert!(
+            !ConnectionAuditEvent::Opened {
+                credential: CredentialSource::Inline
+            }
+            .is_warning()
+        );
         assert!(!ConnectionAuditEvent::Closed.is_warning());
-        assert!(!ConnectionAuditEvent::Reopened {
-            attempts: 1,
-            driver: "d".into()
-        }
-        .is_warning());
-        assert!(ConnectionAuditEvent::ConnectFailed {
-            attempts: 4,
-            driver: "d".into()
-        }
-        .is_warning());
+        assert!(
+            !ConnectionAuditEvent::Reopened {
+                attempts: 1,
+                driver: "d".into()
+            }
+            .is_warning()
+        );
+        assert!(
+            ConnectionAuditEvent::ConnectFailed {
+                attempts: 4,
+                driver: "d".into()
+            }
+            .is_warning()
+        );
     }
 
     #[test]
@@ -367,7 +379,10 @@ mod tests {
 
         config.password = None;
         config.url_override = Some("postgres://u:s3cret@h:5432/db".into());
-        assert_eq!(CredentialSource::of_config(&config), CredentialSource::Inline);
+        assert_eq!(
+            CredentialSource::of_config(&config),
+            CredentialSource::Inline
+        );
 
         config.url_override = Some("postgres://h:5432/db".into());
         assert_eq!(

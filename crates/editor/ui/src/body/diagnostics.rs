@@ -23,7 +23,12 @@ pub struct Diag {
 }
 
 impl Diag {
-    pub fn new(start: usize, end: usize, level: DiagnosticLevel, message: impl Into<String>) -> Self {
+    pub fn new(
+        start: usize,
+        end: usize,
+        level: DiagnosticLevel,
+        message: impl Into<String>,
+    ) -> Self {
         Self {
             start,
             end,

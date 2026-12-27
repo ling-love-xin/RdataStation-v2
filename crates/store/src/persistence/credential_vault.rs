@@ -66,11 +66,13 @@ impl CredentialVault {
 pub(crate) fn project_root_from_conn(conn: &Connection) -> Option<PathBuf> {
     let mut stmt = conn.prepare("PRAGMA database_list").ok()?;
     // 列：seq(0), name(1), file(2)。只认 main，避免 ATTACH 的库被误判。
-    let mut rows = stmt.query_map([], |row| {
-        let name: String = row.get(1)?;
-        let file: String = row.get(2)?;
-        Ok((name, file))
-    }).ok()?;
+    let mut rows = stmt
+        .query_map([], |row| {
+            let name: String = row.get(1)?;
+            let file: String = row.get(2)?;
+            Ok((name, file))
+        })
+        .ok()?;
 
     let main_file = rows.find_map(|r| {
         let (name, file) = r.ok()?;
@@ -96,8 +98,14 @@ mod tests {
     fn recognizes_rsmeta_project_db() {
         let p = Path::new("/data/A1/.RSmeta/project.db");
         let meta = p.parent().unwrap();
-        assert_eq!(meta.file_name().and_then(|n| n.to_str()), Some(META_DIR_NAME));
-        assert_eq!(p.file_name().and_then(|n| n.to_str()), Some(PROJECT_DB_FILE));
+        assert_eq!(
+            meta.file_name().and_then(|n| n.to_str()),
+            Some(META_DIR_NAME)
+        );
+        assert_eq!(
+            p.file_name().and_then(|n| n.to_str()),
+            Some(PROJECT_DB_FILE)
+        );
         assert_eq!(meta.parent().unwrap(), Path::new("/data/A1"));
     }
 

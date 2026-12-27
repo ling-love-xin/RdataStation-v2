@@ -8,12 +8,10 @@ use shared::error::{CommonError, CoreError};
 
 use super::*;
 use crate::model::types::{
-    ColumnInsightFull, ColumnStats, ColumnStatsDetail, DateTimeStats,
-    NumericStats, TextFrequency, TextStats,
+    ColumnInsightFull, ColumnStats, ColumnStatsDetail, DateTimeStats, NumericStats, TextFrequency,
+    TextStats,
 };
-use crate::model::{
-    is_array_type, is_binary_type, is_datetime_type, is_numeric_type,
-};
+use crate::model::{is_array_type, is_binary_type, is_datetime_type, is_numeric_type};
 
 /// 列画像全量结果：类型专属统计 + 样本值 + （数值列的）直方图。
 ///
@@ -313,7 +311,8 @@ fn compute_numeric_stats(
             let min_v = require("min")?;
             let max_v = require("max")?;
             let stddev_v = extract_opt("stddev");
-            let is_extreme = super::extremes::detect_extremes(min_v, max_v, stddev_v.unwrap_or(0.0));
+            let is_extreme =
+                super::extremes::detect_extremes(min_v, max_v, stddev_v.unwrap_or(0.0));
 
             Ok(ColumnStatsDetail::Numeric(NumericStats {
                 min: min_v,

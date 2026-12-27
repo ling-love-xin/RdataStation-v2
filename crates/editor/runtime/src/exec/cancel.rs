@@ -6,8 +6,8 @@
 // 与后端的关系：后端拿到的是自己的取消机制（连接中断 / 内核 interrupt / 杀进程树），
 // 令牌只保证"编排侧知道用户按了取消"，两者不由令牌互相代替。
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 一次执行的取消位
 #[derive(Debug, Clone, Default)]
@@ -98,4 +98,3 @@ pub struct Timeout {
     pub after: std::time::Duration,
     pub alarm: Arc<Alarm>,
 }
-

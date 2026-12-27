@@ -41,9 +41,7 @@ pub fn scan(draft: &Draft) -> ScanReport {
     };
     let roots = dedupe_roots(&draft.roots, &mut report.issues);
     if roots.is_empty() {
-        report
-            .issues
-            .push(Issue::error("还没有选择目录或文件"));
+        report.issues.push(Issue::error("还没有选择目录或文件"));
         return report;
     }
 
@@ -291,11 +289,7 @@ fn push_skipped(report: &mut ScanReport, skipped: SkippedFile) {
         "另有超过 {} 条被跳过的文件未逐条列出（多为非数据文件）",
         MAX_SKIPPED_ROWS
     );
-    if !report
-        .issues
-        .iter()
-        .any(|issue| issue.message == note)
-    {
+    if !report.issues.iter().any(|issue| issue.message == note) {
         report.issues.push(Issue::info(note));
     }
 }
@@ -365,10 +359,7 @@ fn sniff_delimited(group: &GroupDraft, issues: &mut Vec<Issue>) {
                 let columns = count_columns(&line, Path::new(&file.path));
                 counts.push((file.path.clone(), columns));
             }
-            Ok(None) => issues.push(Issue::warn(format!(
-                "首行为空（无表头？）：{}",
-                file.path
-            ))),
+            Ok(None) => issues.push(Issue::warn(format!("首行为空（无表头？）：{}", file.path))),
             Err(Error::NotUtf8) => bad_encoding += 1,
             Err(Error::Io(message)) => issues.push(Issue::warn(format!(
                 "读不了表头，已跳过预检：{}（{message}）",
@@ -583,7 +574,8 @@ mod tests {
             report
                 .skipped
                 .iter()
-                .any(|skipped| skipped.path.ends_with("notes.md") && skipped.reason.contains("非数据")),
+                .any(|skipped| skipped.path.ends_with("notes.md")
+                    && skipped.reason.contains("非数据")),
             "非数据要进 skipped: {:?}",
             report.skipped
         );
@@ -680,10 +672,12 @@ mod tests {
         draft.roots = vec!["Z:\\definitely\\not\\here".to_string()];
         let report = scan(&draft);
         assert!(report.groups.is_empty());
-        assert!(report
-            .issues
-            .iter()
-            .any(|issue| issue.level == IssueLevel::Error));
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|issue| issue.level == IssueLevel::Error)
+        );
     }
 
     #[test]
@@ -700,7 +694,10 @@ mod tests {
             .join(" | ");
         assert!(text.contains("s3 协议"), "要指名协议：{text}");
         assert!(text.contains("s3 类型的秘密"), "要指名该建哪类秘密：{text}");
-        assert!(!text.contains("换机"), "别再让用户以为是自己搬了目录：{text}");
+        assert!(
+            !text.contains("换机"),
+            "别再让用户以为是自己搬了目录：{text}"
+        );
     }
 
     #[test]

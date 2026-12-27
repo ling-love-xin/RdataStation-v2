@@ -12,8 +12,8 @@ use std::sync::Mutex;
 use gpui_kit::base::input::{HighlightStyleResolver, InputHighlighter};
 use gpui_kit::component::input::Rope;
 // 不通配导入：`gpui_kit::*` 会把 `gpui::test` 属性宏带进来，与内置 `#[test]` 互相展开到递归上限
-use gpui_kit::{hsla, HighlightStyle};
-use rds_editor_ui::body::{fill_runs, TreeSitterHighlighter};
+use gpui_kit::{HighlightStyle, hsla};
+use rds_editor_ui::body::{TreeSitterHighlighter, fill_runs};
 
 /// 记录被问到的词汇名，并给一个"看得见"的样式（颜色非空 = 这一段真被上色）
 #[derive(Default)]
@@ -24,7 +24,10 @@ struct Probe {
 impl HighlightStyleResolver for Probe {
     fn style(&self, name: &str) -> Option<HighlightStyle> {
         self.names.lock().unwrap().push(name.to_owned());
-        Some(HighlightStyle { color: Some(hsla(0.0, 1.0, 0.5, 1.0)), ..Default::default() })
+        Some(HighlightStyle {
+            color: Some(hsla(0.0, 1.0, 0.5, 1.0)),
+            ..Default::default()
+        })
     }
 }
 
@@ -41,7 +44,13 @@ fn assert_covers(runs: &[(Range<usize>, HighlightStyle)], range: Range<usize>) {
 
 #[test]
 fn fill_runs_pads_gaps_and_keeps_styles() {
-    let runs = vec![(3..5, HighlightStyle { color: Some(hsla(0.0, 1.0, 0.5, 1.0)), ..Default::default() })];
+    let runs = vec![(
+        3..5,
+        HighlightStyle {
+            color: Some(hsla(0.0, 1.0, 0.5, 1.0)),
+            ..Default::default()
+        },
+    )];
     let out = fill_runs(runs, &(0..10));
     assert_covers(&out, 0..10);
     assert_eq!(out.len(), 3, "前后两段空洞都要补默认样式");
@@ -52,7 +61,10 @@ fn fill_runs_pads_gaps_and_keeps_styles() {
 
 #[test]
 fn fill_runs_drops_overlap() {
-    let style = || HighlightStyle { color: Some(hsla(0.0, 1.0, 0.5, 1.0)), ..Default::default() };
+    let style = || HighlightStyle {
+        color: Some(hsla(0.0, 1.0, 0.5, 1.0)),
+        ..Default::default()
+    };
     let out = fill_runs(vec![(0..6, style()), (4..9, style())], &(0..10));
     assert_covers(&out, 0..10);
     assert_eq!(out.len(), 3, "重叠部分不重复写：0..6 / 6..9 / 9..10");
@@ -72,7 +84,9 @@ fn python_source_is_highlighted() {
 
     let names = probe.names.lock().unwrap();
     assert!(
-        names.iter().any(|name| name.contains("keyword") || name.contains("function")),
+        names
+            .iter()
+            .any(|name| name.contains("keyword") || name.contains("function")),
         "Python 关键字应被 tree-sitter 认出来，实际问到的词汇名: {names:?}"
     );
 }
@@ -91,7 +105,9 @@ fn rust_and_markdown_sources_are_highlighted() {
     assert_covers(&runs, 0..rust_text.len());
     let names = probe.names.lock().unwrap();
     assert!(
-        names.iter().any(|name| name.contains("keyword") || name.contains("function")),
+        names
+            .iter()
+            .any(|name| name.contains("keyword") || name.contains("function")),
         "Rust 关键字应被 tree-sitter 认出来，实际问到的词汇名: {names:?}"
     );
     drop(names);

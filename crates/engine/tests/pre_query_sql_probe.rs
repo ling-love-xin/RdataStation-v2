@@ -89,7 +89,11 @@ async fn run(conn_id: &str, service: &SqlService, manager: &Arc<ConnectionManage
             .unwrap_or_else(|err| panic!("`{sql}` 失败：{err}"));
     }
     let counted = service
-        .execute(conn.clone(), "SELECT COUNT(*) AS n FROM pre_log", opts(false))
+        .execute(
+            conn.clone(),
+            "SELECT COUNT(*) AS n FROM pre_log",
+            opts(false),
+        )
         .await
         .expect("数日志");
     assert_eq!(
@@ -129,7 +133,11 @@ async fn run(conn_id: &str, service: &SqlService, manager: &Arc<ConnectionManage
         .await
         .expect("清空查询前 SQL 后应完全正常");
     let after_clear = service
-        .execute(conn.clone(), "SELECT COUNT(*) AS n FROM pre_log", opts(false))
+        .execute(
+            conn.clone(),
+            "SELECT COUNT(*) AS n FROM pre_log",
+            opts(false),
+        )
         .await
         .expect("数日志");
     assert_eq!(

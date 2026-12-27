@@ -200,9 +200,12 @@ impl WorkbenchView {
                                         tab.update(cx, |tab, cx| tab.refresh(cx));
                                     }
                                 }
-                                ArchiveTableOutcome::Failed { label, reason } => this
-                                    .shared
-                                    .say_error(format!("「{label}」归档为表资产失败：{reason}"), cx),
+                                ArchiveTableOutcome::Failed { label, reason } => {
+                                    this.shared.say_error(
+                                        format!("「{label}」归档为表资产失败：{reason}"),
+                                        cx,
+                                    )
+                                }
                             }
                         }
                     })
@@ -322,11 +325,7 @@ impl WorkbenchView {
     ///
     /// 关闭态（`layout.dashboard_enabled` = false）由状态栏不渲染 chip 入口保证不触发；
     /// 面板概览取数自持，不依赖本方法反复调用。
-    pub(super) fn ensure_dashboard_panel(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn ensure_dashboard_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // 取出即清空：同一次 chip 点击不在后续帧重复入队。
         self.shared.open_dashboard_request.replace(false);
         if let Some(panel) = self
@@ -602,16 +601,14 @@ impl WorkbenchView {
         self.right_insight_tab =
             Some(cx.new(|cx| InsightPanelTab::new(shared.clone(), insight_entity, cx)));
         self.right_mock_tab = Some(cx.new(|cx| MockPanelTab::new(shared.clone(), mock_entity, cx)));
-        self.right_history_tab =
-            Some(cx.new(|cx| HistoryPanelTab::new(shared.clone(), cx)));
+        self.right_history_tab = Some(cx.new(|cx| HistoryPanelTab::new(shared.clone(), cx)));
         self.right_archive_tab = Some(cx.new(|cx| ArchivePanel::new(shared.clone(), cx)));
         // 数据对象面板：构造时取一次清单（事件路径），渲染只读 `Shared::data_objects`
         self.right_data_objects_tab =
             Some(cx.new(|cx| crate::panels::DataObjectsTab::new(shared.clone(), cx)));
         // 审计面板（C6f）：视图实体由右栏构造期创建，这里只套 dock 壳
-        self.right_audit_tab = Some(cx.new(|cx| {
-            crate::panels::AuditPanelTab::new(shared.clone(), audit_entity, cx)
-        }));
+        self.right_audit_tab =
+            Some(cx.new(|cx| crate::panels::AuditPanelTab::new(shared.clone(), audit_entity, cx)));
         // B12：旧“编辑区”的 SQL 框已删；M1 的未保存草稿拦截改看**编辑器的未命名文档**
         // （见 `components/project_host.rs` 的 `EditorBridge`），不再需要 `Shared::editor_clear`。
         // S2：编辑区命令端口——导航 / 草稿箱改调这里，不再直写 `Shared` 的请求字段
@@ -672,27 +669,23 @@ impl WorkbenchView {
             // 「进入分析引擎」口：窗口在这里（表源登记在项目库里、落地后要刷数据对象面板）。
             // 结果区只递料（已在 `rds_tmp` 的表 + 配方），两档去处与改名都在对话框里。
             let shared_for_engine = shared.clone();
-            shared.install_engine_table(Rc::new(
-                move |ask, window, cx| {
-                    crate::components::engine_table_dialog::open_engine_table_dialog(
-                        &shared_for_engine,
-                        ask,
-                        window,
-                        cx,
-                    );
-                },
-            ));
+            shared.install_engine_table(Rc::new(move |ask, window, cx| {
+                crate::components::engine_table_dialog::open_engine_table_dialog(
+                    &shared_for_engine,
+                    ask,
+                    window,
+                    cx,
+                );
+            }));
             let shared_for_insight = shared.clone();
-            shared.install_insight_result_set(Rc::new(
-                move |table, label, _window, cx| {
-                    crate::components::result_set_actions::open_insight_table(
-                        &shared_for_insight,
-                        &table,
-                        &label,
-                        cx,
-                    );
-                },
-            ));
+            shared.install_insight_result_set(Rc::new(move |table, label, _window, cx| {
+                crate::components::result_set_actions::open_insight_table(
+                    &shared_for_insight,
+                    &table,
+                    &label,
+                    cx,
+                );
+            }));
         }
         // 草稿箱命令端口（编辑区「全部替换」需要草稿箱轮询在跑）。
         crate::panels::install_scratchpad_bridge(&shared, sidebar.clone());
@@ -752,10 +745,11 @@ impl WorkbenchView {
                         }
                     }
                     DockPlacement::Right
-                        if this.shared.right_mode.get() != SidebarMode::Collapsed => {
-                            this.shared.right_mode.set(SidebarMode::Collapsed);
-                            cx.notify();
-                        }
+                        if this.shared.right_mode.get() != SidebarMode::Collapsed =>
+                    {
+                        this.shared.right_mode.set(SidebarMode::Collapsed);
+                        cx.notify();
+                    }
                     _ => {}
                 }
             },
@@ -844,10 +838,18 @@ impl WorkbenchView {
         if self.project_host().session.borrow().is_none() {
             area.update(cx, |area, cx| area.select_panel(picker_id, window, cx));
             // 无项目：欢迎页在前台，文档面板照样挂在组里（切到项目后第一个 tab 就是文档）
-            if let Some(key) = self.shared.editor_gateway().and_then(|gateway| gateway.active()) {
+            if let Some(key) = self
+                .shared
+                .editor_gateway()
+                .and_then(|gateway| gateway.active())
+            {
                 self.show_document(key, window, cx);
             }
-        } else if let Some(key) = self.shared.editor_gateway().and_then(|gateway| gateway.active()) {
+        } else if let Some(key) = self
+            .shared
+            .editor_gateway()
+            .and_then(|gateway| gateway.active())
+        {
             // 有项目：文档在前台（`mount` 自带 `select_panel`）
             self.show_document(key, window, cx);
         }
@@ -1001,13 +1003,7 @@ impl WorkbenchView {
                     if !held {
                         let handle = panel_handle(panel.clone());
                         area.update(cx, |area, cx| {
-                            area.add_panel_view(
-                                handle,
-                                DockPlacement::Center,
-                                None,
-                                window,
-                                cx,
-                            );
+                            area.add_panel_view(handle, DockPlacement::Center, None, window, cx);
                         });
                     }
                     crate::panels::focus_config_center_tab(&panel, window, cx);
@@ -1017,17 +1013,15 @@ impl WorkbenchView {
                 let present = present_cc.clone();
                 let shared = shared_for_cc.clone();
                 let panel = panel_for_open.clone();
-                Some(Rc::new(
-                    move |kind, window: &mut Window, cx: &mut App| {
-                        let project_root = shared
-                            .current_project()
-                            .map(|p| p.root.to_string_lossy().to_string());
-                        panel.update(cx, |panel, cx| {
-                            panel.show_domain(kind, project_root, window, cx);
-                        });
-                        present(window, cx);
-                    },
-                ))
+                Some(Rc::new(move |kind, window: &mut Window, cx: &mut App| {
+                    let project_root = shared
+                        .current_project()
+                        .map(|p| p.root.to_string_lossy().to_string());
+                    panel.update(cx, |panel, cx| {
+                        panel.show_domain(kind, project_root, window, cx);
+                    });
+                    present(window, cx);
+                }))
             };
             *shared.open_config_center_at.borrow_mut() = Some(Rc::new(
                 move |kind, name: String, window: &mut Window, cx: &mut App| {
@@ -1104,9 +1098,10 @@ impl WorkbenchView {
             let right_for_archive = self.right_archive_tab.clone();
             self._archive_subscription = Some(cx.observe(&panel, move |_, _, cx| {
                 if shared_for_archive.active_right.get() == RightPanel::Archive
-                    && let Some(archive) = right_for_archive.clone() {
-                        archive.update(cx, |_, cx| cx.notify());
-                    }
+                    && let Some(archive) = right_for_archive.clone()
+                {
+                    archive.update(cx, |_, cx| cx.notify());
+                }
             }));
         }
         self.area = Some(area);
@@ -1159,7 +1154,11 @@ impl WorkbenchView {
     /// 直接返回（`DockArea::select_panel` 首行就是 `placement_of_panel` 取不到即返回），
     /// 所以切换时这条请求是无害的空转——加判断反而可能在 root 尚未刷新的那一帧
     /// 把真正的「关项目」也跳掉。
-    pub(crate) fn apply_pending_picker_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn apply_pending_picker_focus(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !std::mem::take(&mut self.focus_picker_pending) {
             return;
         }

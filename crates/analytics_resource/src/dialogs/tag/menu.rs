@@ -1,7 +1,7 @@
 //! 标签行尾「⋯」菜单：重命名与删除。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 pub(super) fn tag_menu(
     state: TagDialogState,
@@ -10,52 +10,44 @@ pub(super) fn tag_menu(
     tag_name: String,
     can_edit: bool,
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu {
-                move |menu: PopupMenu, _window: &mut Window, _cx: &mut Context<PopupMenu>| {
-                    let rename_dispatch = {
-                        let state = state.clone();
-                        let on_action = on_action.clone();
-                        let tag_id = tag_id.clone();
-                        let tag_name = tag_name.clone();
-                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                            if !can_edit {
-                                return;
-                            }
-                            // 输入实体在开窗前建好（builder 是 `Fn`，见模块头注释）。
-                            let input = cx.new(|cx| {
-                                InputState::new(window, cx).placeholder(tr("标签名"))
-                            });
-                            let value = tag_name.clone();
-                            input.update(cx, |input, cx| input.set_value(value, window, cx));
-                            let state = state.clone();
-                            let on_action = on_action.clone();
-                            let tag_id = tag_id.clone();
-                            open_tag_rename_dialog(
-                                window,
-                                cx,
-                                tag_id,
-                                input,
-                                move |id, name, window, cx| {
-                                    state.set_busy(true);
-                                    state.set_note(Some("正在重命名…".to_string()));
-                                    on_action(TagDialogEvent::RenameTag { id, name }, window, cx);
-                                },
-                            );
-                        }
-                    };
-                    let delete_dispatch = {
-                        let state = state.clone();
-                        let on_action = on_action.clone();
-                        let tag_id = tag_id.clone();
-                        let tag_name = tag_name.clone();
-                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                            if !can_edit {
-                                return;
-                            }
-                            let state = state.clone();
-                            let on_action = on_action.clone();
-                            let tag_id = tag_id.clone();
-                            let name = tag_name.clone();
-                            window.open_alert_dialog(cx, move |alert, _window, _cx| {
+    move |menu: PopupMenu, _window: &mut Window, _cx: &mut Context<PopupMenu>| {
+        let rename_dispatch = {
+            let state = state.clone();
+            let on_action = on_action.clone();
+            let tag_id = tag_id.clone();
+            let tag_name = tag_name.clone();
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                if !can_edit {
+                    return;
+                }
+                // 输入实体在开窗前建好（builder 是 `Fn`，见模块头注释）。
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("标签名")));
+                let value = tag_name.clone();
+                input.update(cx, |input, cx| input.set_value(value, window, cx));
+                let state = state.clone();
+                let on_action = on_action.clone();
+                let tag_id = tag_id.clone();
+                open_tag_rename_dialog(window, cx, tag_id, input, move |id, name, window, cx| {
+                    state.set_busy(true);
+                    state.set_note(Some("正在重命名…".to_string()));
+                    on_action(TagDialogEvent::RenameTag { id, name }, window, cx);
+                });
+            }
+        };
+        let delete_dispatch = {
+            let state = state.clone();
+            let on_action = on_action.clone();
+            let tag_id = tag_id.clone();
+            let tag_name = tag_name.clone();
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                if !can_edit {
+                    return;
+                }
+                let state = state.clone();
+                let on_action = on_action.clone();
+                let tag_id = tag_id.clone();
+                let name = tag_name.clone();
+                window.open_alert_dialog(cx, move |alert, _window, _cx| {
                                 let state = state.clone();
                                 let on_action = on_action.clone();
                                 let tag_id = tag_id.clone();
@@ -82,16 +74,12 @@ pub(super) fn tag_menu(
                                         true
                                     })
                             });
-                        }
-                    };
-                    let mut menu = menu;
-                    menu = menu.item(
-                        PopupMenuItem::new(tr("重命名…")).on_click(rename_dispatch),
-                    );
-                    // 删除是危险项：排在后面，点进去还有一次带危险按钮的确认
-                    menu = menu.item(
-                        PopupMenuItem::new(tr("删除")).on_click(delete_dispatch),
-                    );
-                    menu
-                }
+            }
+        };
+        let mut menu = menu;
+        menu = menu.item(PopupMenuItem::new(tr("重命名…")).on_click(rename_dispatch));
+        // 删除是危险项：排在后面，点进去还有一次带危险按钮的确认
+        menu = menu.item(PopupMenuItem::new(tr("删除")).on_click(delete_dispatch));
+        menu
+    }
 }

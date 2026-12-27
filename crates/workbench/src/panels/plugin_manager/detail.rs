@@ -1,6 +1,5 @@
 //! 插件管理页右侧详情栏（基本信息 / 贡献点 / 运行状态 / 危险区）。
 
-use shared::i18n::tr;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -10,6 +9,7 @@ use gpui_kit::component::separator::Separator;
 use gpui_kit::component::{ActiveTheme, Sizable, Size, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use shared::i18n::tr;
 
 use plugin::wasm::PluginState;
 

@@ -60,7 +60,10 @@ async fn run(conn_id: &String, service: SqlService, manager: Arc<ConnectionManag
     let count_sql = "SELECT COUNT(*) AS n FROM a6_t";
 
     // 准备：表 + 1 行
-    for sql in ["CREATE TABLE a6_t (id INT)", "INSERT INTO a6_t (id) VALUES (1)"] {
+    for sql in [
+        "CREATE TABLE a6_t (id INT)",
+        "INSERT INTO a6_t (id) VALUES (1)",
+    ] {
         service
             .execute(Some(conn_id.to_string()), sql, opts(false))
             .await
@@ -175,7 +178,12 @@ fn cache_is_never_stale_after_writes_and_never_leaks_out_of_transactions() {
     // 没有超时就会把测试进程挂到天荒地老（本机已经踩过一次）。
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         runtime.block_on(async {
-            match tokio::time::timeout(std::time::Duration::from_secs(60), run(&conn_id, service, manager.clone())).await {
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(60),
+                run(&conn_id, service, manager.clone()),
+            )
+            .await
+            {
                 Ok(()) => {}
                 Err(_) => panic!("60s 未跑完：某一步卡死（最可能是事务态下 ping / 等排他锁）"),
             }

@@ -36,7 +36,12 @@ impl super::super::super::InsightWorkspacePanel {
     /// `dist_visual`：Stats 右栏 / Dist 区 / 折叠行 mini 三处可能同帧共存
     /// （Collapsible 收起后内容保持挂载），Progress id 只按「列」区分会重复
     /// 注册 → Duplicate a11y node id panic（2026-11-06 真机闪退根因防御）。
-    pub(crate) fn type_mini_chart(&self, col: &TableColumnView, variant: &str, theme: &Theme) -> Div {
+    pub(crate) fn type_mini_chart(
+        &self,
+        col: &TableColumnView,
+        variant: &str,
+        theme: &Theme,
+    ) -> Div {
         match &col.stats_detail {
             Some(crate::model::types::ColumnStatsDetail::Numeric(_)) => {
                 match col.histogram.as_ref() {

@@ -5,7 +5,6 @@
 
 use super::*;
 
-
 impl ScratchpadView {
     /// 请求在中央编辑器中打开草稿文件（双击 / Enter / 右键「打开」共用）。
     ///
@@ -44,7 +43,8 @@ impl ScratchpadView {
         if paths.is_empty() {
             return;
         }
-        let paths: Vec<std::path::PathBuf> = paths.into_iter().map(std::path::PathBuf::from).collect();
+        let paths: Vec<std::path::PathBuf> =
+            paths.into_iter().map(std::path::PathBuf::from).collect();
         self.host.archive_drafts(paths, window, cx);
         self.host.notify_host(cx);
         cx.notify();

@@ -21,9 +21,6 @@ pub fn rows(stat: &SelectionStat) -> Vec<(&'static str, String)> {
         ),
         ("行数", format!("{} 行", stat.lines)),
         ("字符数", format!("{} 字符", stat.chars)),
-        (
-            "最长一行",
-            format!("{} 字符", stat.longest_line_chars),
-        ),
+        ("最长一行", format!("{} 字符", stat.longest_line_chars)),
     ]
 }

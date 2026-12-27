@@ -82,10 +82,6 @@ impl Badge {
     /// 展示文案（空文字返回 `None`，调用方据此不画）
     pub fn label(&self) -> Option<&str> {
         let text = self.text.trim();
-        if text.is_empty() {
-            None
-        } else {
-            Some(text)
-        }
+        if text.is_empty() { None } else { Some(text) }
     }
 }

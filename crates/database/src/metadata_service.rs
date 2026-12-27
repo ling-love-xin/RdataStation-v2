@@ -176,7 +176,10 @@ impl MetadataService {
     }
 
     /// 当前连接的解算后策略（连接级 `policy_overrides` 优先于环境；未绑定环境 = 全放行）。
-    async fn policies_for(&self, conn_id: &str) -> engine::services::policy_guard::ResolvedPolicies {
+    async fn policies_for(
+        &self,
+        conn_id: &str,
+    ) -> engine::services::policy_guard::ResolvedPolicies {
         let info = self.manager.get_connection_info(&conn_id.to_string()).await;
         engine::services::policy_guard::resolve_for_connection(
             info.as_ref().and_then(|i| i.environment_id.as_deref()),
@@ -245,7 +248,8 @@ impl MetadataService {
             return Ok(vec![]);
         }
         let db = self.database_for(conn_id, catalog).await?;
-        db.list_columns_batch(catalog, schema_arg(schema), tables).await
+        db.list_columns_batch(catalog, schema_arg(schema), tables)
+            .await
     }
 
     pub async fn list_indexes(
@@ -273,7 +277,8 @@ impl MetadataService {
         if let Some(browser) = db.as_metadata_browser() {
             return browser.get_constraints(catalog, schema, table).await;
         }
-        db.list_constraints(catalog, schema_arg(schema), table).await
+        db.list_constraints(catalog, schema_arg(schema), table)
+            .await
     }
 
     /// 表汇总（索引个数 / 行数估计）。驱动没这条通道时返回 `None`，调用方回退明细计数。
@@ -386,7 +391,6 @@ impl MetadataService {
         db.get_table_ddl(catalog, schema_arg(schema), table).await
     }
 }
-
 
 #[cfg(test)]
 mod schema_arg_tests {

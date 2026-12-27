@@ -9,9 +9,9 @@
 use std::rc::Rc;
 
 use gpui_kit::base::{Disableable, StyledExt};
+use gpui_kit::component::Theme;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::Theme;
 use gpui_kit::*;
 
 use engine::services::vault_service::{self, VaultStatus};

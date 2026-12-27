@@ -115,7 +115,9 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::RenameSet(index, title) => {
-                self.store_mut().store_mut().set_title(&document, index, title);
+                self.store_mut()
+                    .store_mut()
+                    .set_title(&document, index, title);
                 self.resync(cx);
                 None
             }
@@ -134,7 +136,8 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::SetPresentation(presentation) => {
-                self.panel.update(cx, |p, cx| p.set_presentation(presentation, cx));
+                self.panel
+                    .update(cx, |p, cx| p.set_presentation(presentation, cx));
                 self.focus_after_presentation_switch(window, cx);
                 None
             }
@@ -159,7 +162,8 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::MoveRightTab { from, to } => {
-                self.panel.update(cx, |p, cx| p.move_right_tab(from, to, cx));
+                self.panel
+                    .update(cx, |p, cx| p.move_right_tab(from, to, cx));
                 self.persist_open_tabs(cx);
                 None
             }
@@ -173,7 +177,8 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::SetPanelsVisible(visible) => {
-                self.panel.update(cx, |p, cx| p.set_panels_visible(visible, cx));
+                self.panel
+                    .update(cx, |p, cx| p.set_panels_visible(visible, cx));
                 None
             }
             ResultRequest::ToggleLeftSidebar => {
@@ -181,7 +186,8 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::ResizeRightSidebar(dx) => {
-                self.panel.update(cx, |p, cx| p.resize_right_sidebar(dx as f32, cx));
+                self.panel
+                    .update(cx, |p, cx| p.resize_right_sidebar(dx as f32, cx));
                 None
             }
             ResultRequest::EndResizeRightSidebar => {
@@ -191,7 +197,10 @@ impl EditorResultHost {
                     .update(cx, |p, cx| p.end_right_sidebar_resize(cx));
                 if let Some(width) = width {
                     self.with_settings(cx, |cx| {
-                        settings::SettingsService::set_result_panel_sidebar_width(width.as_f32(), cx)
+                        settings::SettingsService::set_result_panel_sidebar_width(
+                            width.as_f32(),
+                            cx,
+                        )
                     });
                 }
                 None
@@ -215,7 +224,8 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::ClearFilterAndOrdering => {
-                self.panel.update(cx, |p, cx| p.clear_filter_and_ordering(window, cx));
+                self.panel
+                    .update(cx, |p, cx| p.clear_filter_and_ordering(window, cx));
                 None
             }
             ResultRequest::ApplyFilter(value) => {
@@ -233,16 +243,19 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::OpenFilterSettings => {
-                self.panel.update(cx, |p, cx| p.open_filter_settings(window, cx));
+                self.panel
+                    .update(cx, |p, cx| p.open_filter_settings(window, cx));
                 None
             }
             ResultRequest::CloseFilterSettings => {
-                self.panel.update(cx, |p, cx| p.close_filter_settings(window, cx));
+                self.panel
+                    .update(cx, |p, cx| p.close_filter_settings(window, cx));
                 None
             }
             ResultRequest::CommitFilterSettings => {
                 // 「应用」只入队无参请求：读输入框值要 `&mut Context`，面板自己读并入队带参那条。
-                self.panel.update(cx, |p, cx| p.apply_filter_settings(window, cx));
+                self.panel
+                    .update(cx, |p, cx| p.apply_filter_settings(window, cx));
                 None
             }
             ResultRequest::SaveFilterSetting => {
@@ -259,7 +272,8 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::ToggleFilterPanel { open } => {
-                self.panel.update(cx, |p, cx| p.toggle_filter_panel(open, cx));
+                self.panel
+                    .update(cx, |p, cx| p.toggle_filter_panel(open, cx));
                 self.persist_show_filter_panel(cx);
                 None
             }
@@ -290,7 +304,8 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::SetFindFilterOnly(on) => {
-                self.panel.update(cx, |p, cx| p.set_find_filter_only(on, cx));
+                self.panel
+                    .update(cx, |p, cx| p.set_find_filter_only(on, cx));
                 None
             }
             ResultRequest::SetFindInteractiveFilter(enabled) => {
@@ -299,7 +314,8 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::SetFindOption(option, on) => {
-                self.panel.update(cx, |p, cx| p.set_find_option(option, on, cx));
+                self.panel
+                    .update(cx, |p, cx| p.set_find_option(option, on, cx));
                 None
             }
 
@@ -361,7 +377,8 @@ impl EditorResultHost {
             }
             ResultRequest::ResetAllFilterSettings => {
                 // 对齐 `FilterResetAllSettingsAction.run`：清筛选 → 显示全部列 → 解冻全部。
-                self.panel.update(cx, |p, cx| p.clear_filter_and_ordering(window, cx));
+                self.panel
+                    .update(cx, |p, cx| p.clear_filter_and_ordering(window, cx));
                 self.main_grid.update(cx, |table, cx| {
                     let delegate = table.delegate_mut();
                     delegate.show_all_columns();
@@ -381,7 +398,8 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::ColumnSelectionChanged(columns) => {
-                self.panel.update(cx, |p, cx| p.set_multi_selected(columns, cx));
+                self.panel
+                    .update(cx, |p, cx| p.set_multi_selected(columns, cx));
                 None
             }
             ResultRequest::ClearColumnSelection => {
@@ -393,7 +411,8 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::ClearColumnSearch => {
-                self.panel.update(cx, |p, cx| p.clear_column_search(window, cx));
+                self.panel
+                    .update(cx, |p, cx| p.clear_column_search(window, cx));
                 None
             }
 
@@ -413,11 +432,13 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::SubmitGotoColumn => {
-                self.panel.update(cx, |p, cx| p.submit_goto_column(window, cx));
+                self.panel
+                    .update(cx, |p, cx| p.submit_goto_column(window, cx));
                 None
             }
             ResultRequest::CloseGotoColumn => {
-                self.panel.update(cx, |p, cx| p.close_goto_column(window, cx));
+                self.panel
+                    .update(cx, |p, cx| p.close_goto_column(window, cx));
                 None
             }
             ResultRequest::CloseFetchAllConfirm => {
@@ -446,7 +467,9 @@ impl EditorResultHost {
             ResultRequest::AskFetchAll => {
                 let more = {
                     let store = self.store.borrow();
-                    store.active(&document).is_some_and(|entry| entry.can_fetch_more())
+                    store
+                        .active(&document)
+                        .is_some_and(|entry| entry.can_fetch_more())
                 };
                 if !more {
                     self.panel.update(cx, |p, cx| {
@@ -516,7 +539,8 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::ToggleGroupColumn(column) => {
-                self.panel.update(cx, |p, cx| p.toggle_group_column(column, cx));
+                self.panel
+                    .update(cx, |p, cx| p.toggle_group_column(column, cx));
                 None
             }
             ResultRequest::MoveGroupColumn { column, delta } => {
@@ -556,14 +580,18 @@ impl EditorResultHost {
                 let prefs = self.panel.read(cx).selection_stat_prefs();
                 self.with_settings(cx, |cx| {
                     settings::SettingsService::set_result_panel_selection_stats(
-                        prefs.rows, prefs.columns, prefs.cells, cx,
+                        prefs.rows,
+                        prefs.columns,
+                        prefs.cells,
+                        cx,
                     )
                 });
                 None
             }
             ResultRequest::SetStatusCommandVisible { command, visible } => {
-                self.panel
-                    .update(cx, |p, cx| p.set_status_command_visible(command, visible, cx));
+                self.panel.update(cx, |p, cx| {
+                    p.set_status_command_visible(command, visible, cx)
+                });
                 let hidden = self.panel.read(cx).hidden_status_commands().clone();
                 let text = StatusCommand::hidden_list_text(&hidden);
                 self.with_settings(cx, |cx| {
@@ -578,7 +606,8 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::CloseSqlDialog => {
-                self.panel.update(cx, |p, cx| p.close_sql_dialog(window, cx));
+                self.panel
+                    .update(cx, |p, cx| p.close_sql_dialog(window, cx));
                 None
             }
             ResultRequest::GenerateResultSetDdl => {
@@ -624,8 +653,9 @@ impl EditorResultHost {
                 // 旧宿主 `copy_active_result`（copy.rs:25-44）连提示一起给：空则说一句，成则报行数。
                 let (tsv, rows) = self.main_grid.read(cx).delegate().active_result_tsv();
                 if rows == 0 {
-                    self.panel
-                        .update(cx, |p, cx| p.set_notice(Some("没有可复制的结果集".into()), cx));
+                    self.panel.update(cx, |p, cx| {
+                        p.set_notice(Some("没有可复制的结果集".into()), cx)
+                    });
                 } else {
                     cx.write_to_clipboard(ClipboardItem::new_string(tsv));
                     self.panel.update(cx, |p, cx| {
@@ -657,7 +687,8 @@ impl EditorResultHost {
 
             // ---------- 引用页的纯面板态（取外键 / 开目标 属执行与导航，交回）----------
             ResultRequest::SetActiveReference(index) => {
-                self.panel.update(cx, |p, cx| p.set_active_reference(index, cx));
+                self.panel
+                    .update(cx, |p, cx| p.set_active_reference(index, cx));
                 None
             }
 
@@ -744,7 +775,12 @@ impl EditorResultHost {
                 let reference = self.main_grid.read(cx).delegate().reference_of(row);
                 let applied = reference.is_some_and(|reference| {
                     let mut store = self.store_mut();
-                    crate::editor_result_edit::reset_cell(store.store_mut(), &document, reference, col)
+                    crate::editor_result_edit::reset_cell(
+                        store.store_mut(),
+                        &document,
+                        reference,
+                        col,
+                    )
                 });
                 if applied {
                     self.resync(cx);
@@ -918,10 +954,7 @@ impl EditorResultHost {
             // `settings::commands::OpenResultPanelSettings` 的 handler，那里负责开设置窗口并
             // 定位到「结果集」节）。宿主在这里只把动作压进窗口，不自己开窗。
             ResultRequest::OpenResultPanelSettings => {
-                window.dispatch_action(
-                    Box::new(settings::commands::OpenResultPanelSettings),
-                    cx,
-                );
+                window.dispatch_action(Box::new(settings::commands::OpenResultPanelSettings), cx);
                 None
             }
 
@@ -1166,10 +1199,13 @@ impl EditorResultHost {
 
     fn notify_engine_disabled_by_setting(&mut self, cx: &mut Context<Self>) {
         self.panel.update(cx, |panel, cx| {
-            panel.set_notice(Some(
-                "结果集分析引擎能力已关闭；可在设置中开启「允许结果集进入分析引擎」。"
-                    .to_string(),
-            ), cx);
+            panel.set_notice(
+                Some(
+                    "结果集分析引擎能力已关闭；可在设置中开启「允许结果集进入分析引擎」。"
+                        .to_string(),
+                ),
+                cx,
+            );
         });
     }
 
@@ -1180,7 +1216,11 @@ impl EditorResultHost {
     ) -> Result<EngineMaterialization, String> {
         let document = self.document(cx);
         let prepared: Result<
-            (result_panel::analysis::AnalysisRequest, String, Option<String>),
+            (
+                result_panel::analysis::AnalysisRequest,
+                String,
+                Option<String>,
+            ),
             String,
         > = {
             let store = self.store.borrow();
@@ -1190,8 +1230,10 @@ impl EditorResultHost {
             if !entry.has_grid() || entry.failed() {
                 Err("这份结果没有可取的行".to_string())
             } else if entry.has_more && entry.channel == ExecChannel::Source {
-                Err("这份结果还没取完：先「获取全部数据」再进入分析引擎（否则落的只是一段）"
-                    .to_string())
+                Err(
+                    "这份结果还没取完：先「获取全部数据」再进入分析引擎（否则落的只是一段）"
+                        .to_string(),
+                )
             } else {
                 let index = store.store().active_index(&document).unwrap_or(0);
                 result_panel::analysis::request_for(
@@ -1216,9 +1258,8 @@ impl EditorResultHost {
             title.unwrap_or_else(|| format!("结果集{}", index + 1))
         };
         let staging = crate::editor_result_analysis::staging_table_name(&label);
-        crate::editor_result_analysis::materialize_named(&request, &staging).map_err(
-            |reason| format!("灌入本地表失败：{reason}"),
-        )?;
+        crate::editor_result_analysis::materialize_named(&request, &staging)
+            .map_err(|reason| format!("灌入本地表失败：{reason}"))?;
         Ok(EngineMaterialization {
             sql,
             label,
@@ -1317,8 +1358,9 @@ impl EditorResultHost {
                 return;
             }
         };
-        self.panel
-            .update(cx, |panel, cx| panel.set_notice(Some("分析中…".to_string()), cx));
+        self.panel.update(cx, |panel, cx| {
+            panel.set_notice(Some("分析中…".to_string()), cx)
+        });
 
         // 【S9】挂既有任务层（`shared::task`）：宿主同时只跑一条分析——
         // 结果按原槽位回挂，两条抢同一槽位没有意义，所以新发起先取消旧的那条。
@@ -1337,7 +1379,9 @@ impl EditorResultHost {
             let outcome = executor
                 .spawn(async move { crate::editor_result_analysis::run(&request, &task) })
                 .await;
-            let _ = this.update(cx, |host, cx| host.analysis_done(document, sql, outcome, false, cx));
+            let _ = this.update(cx, |host, cx| {
+                host.analysis_done(document, sql, outcome, false, cx)
+            });
         })
         .detach();
     }
@@ -1412,7 +1456,9 @@ impl EditorResultHost {
                     crate::editor_result_analysis::run_source_full_blocking(request, task)
                 })
                 .await;
-            let _ = this.update(cx, |host, cx| host.analysis_done(document, sql, outcome, true, cx));
+            let _ = this.update(cx, |host, cx| {
+                host.analysis_done(document, sql, outcome, true, cx)
+            });
         })
         .detach();
         self.watch_analysis_pause(cx);
@@ -1517,8 +1563,17 @@ impl EditorResultHost {
                         .w_full()
                         .min_w(rems(34.0))
                         .gap_2()
-                        .child(div().text_sm().child(SharedString::from(ask.question.clone())))
-                        .child(div().text_xs().text_color(muted).child(SharedString::from(note)))
+                        .child(
+                            div()
+                                .text_sm()
+                                .child(SharedString::from(ask.question.clone())),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(SharedString::from(note)),
+                        )
                         .child(
                             div()
                                 .h_flex()
@@ -1668,11 +1723,16 @@ fn open_full_offer_dialog(
                 .w_full()
                 .min_w(rems(34.0))
                 .gap_2()
-                .child(div().text_xs().text_color(muted).child(SharedString::from(format!(
-                    "这份结果还有没取回的行（当前已抓 {rows} 行）。\
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(SharedString::from(format!(
+                            "这份结果还有没取回的行（当前已抓 {rows} 行）。\
                      取全量会重新跑一遍源库那条 SQL、把全部行取回再分析——\
                      覆盖完整，但行多时要等，期间可在提示条看到进度。"
-                ))))
+                        ))),
+                )
                 .child(
                     div()
                         .h_flex()

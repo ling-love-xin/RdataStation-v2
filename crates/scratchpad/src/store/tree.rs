@@ -7,14 +7,13 @@ use std::path::{Path, PathBuf};
 use tokio::fs;
 
 use crate::models::{
-    AnalyzableFile, BookmarkScope, FlatFile, ScratchpadBookmarkRow,
-    ScratchpadEntry, ScratchpadEntryKind, ScratchpadResponse,
+    AnalyzableFile, BookmarkScope, FlatFile, ScratchpadBookmarkRow, ScratchpadEntry,
+    ScratchpadEntryKind, ScratchpadResponse,
 };
 use shared::error::{CoreError, StorageError};
 
-
-use super::*;
 use super::entries::*;
+use super::*;
 
 impl ScratchpadStore {
     /// 执行回执 → 要回写的草稿（只保留模块目录内的文件），`(相对路径, 连接 id)`。
@@ -248,8 +247,8 @@ impl ScratchpadStore {
             };
             let relative_path = relative.to_string_lossy().replace('\\', "/");
             // 书签与草稿箱其他元数据同源：只读 `.RSmeta/scratchpad/meta/` 的集中 sidecar。
-            let meta = file_meta::read_meta_at(&self.sidecar_path(&relative_path))
-                .unwrap_or_default();
+            let meta =
+                file_meta::read_meta_at(&self.sidecar_path(&relative_path)).unwrap_or_default();
             for bookmark in &meta.bookmarks {
                 rows.push(ScratchpadBookmarkRow {
                     relative_path: relative_path.clone(),

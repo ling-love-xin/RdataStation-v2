@@ -363,7 +363,11 @@ impl LineageWindow {
             &sql_lineage_cards::Metrics::zoomed(cx, 1.0),
             &self.offsets,
         );
-        let sidebar = if self.sidebar { self.sidebar_width } else { 0.0 };
+        let sidebar = if self.sidebar {
+            self.sidebar_width
+        } else {
+            0.0
+        };
         let avail_w = (f32::from(viewport.width) - sidebar - 72.0).max(240.0);
         let avail_h = (f32::from(viewport.height) - 220.0).max(180.0);
         let zoom = (avail_w / full.width.max(1.0)).min(avail_h / full.height.max(1.0));
@@ -382,7 +386,8 @@ impl LineageWindow {
             Some(grab) if grab.index == card => {
                 let dx = f32::from(position.x) - f32::from(grab.from.x);
                 let dy = f32::from(position.y) - f32::from(grab.from.y);
-                self.offsets.insert(card, (grab.base.0 + dx, grab.base.1 + dy));
+                self.offsets
+                    .insert(card, (grab.base.0 + dx, grab.base.1 + dy));
             }
             _ => {
                 let base = self.offsets.get(&card).copied().unwrap_or((0.0, 0.0));
@@ -488,18 +493,15 @@ impl Render for LineageWindow {
                     choice.line, choice.kind, choice.preview, target
                 );
                 rows = rows.child(
-                    Button::new(SharedString::from(format!(
-                        "lineage-stmt-{}",
-                        choice.index
-                    )))
-                    .with_variant(ButtonVariant::Ghost)
-                    .small()
-                    .w_full()
-                    .label(SharedString::from(label))
-                    .on_click(cx.listener(move |this, _, _window, cx| {
-                        this.pick_statement(choice.index);
-                        cx.notify();
-                    })),
+                    Button::new(SharedString::from(format!("lineage-stmt-{}", choice.index)))
+                        .with_variant(ButtonVariant::Ghost)
+                        .small()
+                        .w_full()
+                        .label(SharedString::from(label))
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            this.pick_statement(choice.index);
+                            cx.notify();
+                        })),
                 );
             }
             root = root.child(rows);
@@ -509,22 +511,23 @@ impl Render for LineageWindow {
         let mut body = div().h_flex().items_stretch().flex_1().min_h_0().w_full();
 
         if let Some(canvas) = self.canvas.clone() {
-            let layout = sql_lineage_cards::layout_with(&canvas, &self.open, &metrics, &self.offsets);
+            let layout =
+                sql_lineage_cards::layout_with(&canvas, &self.open, &metrics, &self.offsets);
             // 绘制层要的是 `Fn(usize, &mut Window, &mut App)`；listener 收的是引用，这里适配一层
             let toggle_listener = cx.listener(|this, card: &usize, _window, cx| {
                 this.toggle_card(*card);
                 cx.notify();
             });
-            let on_toggle =
-                move |card: usize, window: &mut Window, cx: &mut App| toggle_listener(&card, window, cx);
+            let on_toggle = move |card: usize, window: &mut Window, cx: &mut App| {
+                toggle_listener(&card, window, cx)
+            };
             let pick_listener = cx.listener(|this, picked: &(usize, usize), _window, cx| {
                 this.pick_field(picked.0, picked.1);
                 cx.notify();
             });
-            let on_pick =
-                move |card: usize, field: usize, window: &mut Window, cx: &mut App| {
-                    pick_listener(&(card, field), window, cx)
-                };
+            let on_pick = move |card: usize, field: usize, window: &mut Window, cx: &mut App| {
+                pick_listener(&(card, field), window, cx)
+            };
             let board = sql_lineage_cards::render(
                 &canvas,
                 &layout,
@@ -771,11 +774,7 @@ impl LineageWindow {
     /// 右侧链条栏：`InputGroup`（搜索 + 字段单选）+ 链条树
     ///
     /// 栏内独立滚动，不跟画板联动：画板滚到哪不影响「这一列怎么来的」。
-    fn render_sidebar(
-        &self,
-        mono: &SharedString,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_sidebar(&self, mono: &SharedString, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let colors = theme.colors;
         let muted = colors.muted_foreground;
@@ -783,21 +782,19 @@ impl LineageWindow {
         let fields = self.result_fields(&query);
         let current = self.picked_name();
 
-        let drag = resize_handle::<SidebarResize, DragGhost>(
-            "lineage-sidebar-resize",
-            Axis::Horizontal,
-        )
-        .inside(HandleEdge::Leading)
-        .on_drag(SidebarResize, |_, _, _, cx| cx.new(|_| DragGhost))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this: &mut Self, event: &MouseDownEvent, _window, _cx| {
-                this.drag = Some(SidebarDrag {
-                    x: f32::from(event.position.x),
-                    width: this.sidebar_width,
-                });
-            }),
-        );
+        let drag =
+            resize_handle::<SidebarResize, DragGhost>("lineage-sidebar-resize", Axis::Horizontal)
+                .inside(HandleEdge::Leading)
+                .on_drag(SidebarResize, |_, _, _, cx| cx.new(|_| DragGhost))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this: &mut Self, event: &MouseDownEvent, _window, _cx| {
+                        this.drag = Some(SidebarDrag {
+                            x: f32::from(event.position.x),
+                            width: this.sidebar_width,
+                        });
+                    }),
+                );
 
         // 头：标题 + 跳数 + 收起
         let hops = self.chain.as_ref().map(|chain| chain.hops).unwrap_or(0);
@@ -948,24 +945,16 @@ impl LineageWindow {
                 }
             }
             (None, Some(_)) => {
-                chain_block = chain_block.child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(SharedString::from(
-                            "这一列没有可追的上游（字面量 / 纯函数结果 / 目录里还缺这张表的列）",
-                        )),
-                );
+                chain_block =
+                    chain_block.child(div().text_xs().text_color(muted).child(SharedString::from(
+                        "这一列没有可追的上游（字面量 / 纯函数结果 / 目录里还缺这张表的列）",
+                    )));
             }
             (None, None) => {
-                chain_block = chain_block.child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(SharedString::from(
-                            "点画板上的字段，或从上面挑一个结果集字段：这里显示它由哪些列算出来",
-                        )),
-                );
+                chain_block =
+                    chain_block.child(div().text_xs().text_color(muted).child(SharedString::from(
+                        "点画板上的字段，或从上面挑一个结果集字段：这里显示它由哪些列算出来",
+                    )));
             }
         }
 
@@ -986,15 +975,9 @@ impl LineageWindow {
                     .child(head)
                     .child(search)
                     .when_some(fields, |column, (_, matched, total)| {
-                        column.child(
-                            div()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(SharedString::from(format!(
-                                    "匹配 {} / 共 {total} 个字段",
-                                    matched.len()
-                                ))),
-                        )
+                        column.child(div().text_xs().text_color(muted).child(SharedString::from(
+                            format!("匹配 {} / 共 {total} 个字段", matched.len()),
+                        )))
                     })
                     .child(
                         div()

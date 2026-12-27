@@ -1,7 +1,7 @@
 //! 提示条：通知、索引问题、撤销归档与状态栏。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 impl ResourcesPanel {
     pub(super) fn render_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

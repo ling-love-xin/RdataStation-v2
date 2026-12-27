@@ -43,10 +43,9 @@ impl EditorView {
         let rules = IndentRules::new(current.tab_size(), hard_tabs);
         let text = self.text(cx);
         let converted = rules.convert(&text);
-        if converted != text
-            && !self.replace_text_keeping_undo(converted, window, cx) {
-                return false;
-            }
+        if converted != text && !self.replace_text_keeping_undo(converted, window, cx) {
+            return false;
+        }
         self.set_indent(rules, cx);
         true
     }

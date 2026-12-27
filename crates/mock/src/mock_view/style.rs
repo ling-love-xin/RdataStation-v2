@@ -70,12 +70,8 @@ pub fn surface(theme: &Theme) -> Hsla {
     theme.colors.muted
 }
 
-
-
-
 /// 多选勾选框边长（12px）：工作集与场景集同一形态。
 pub const PICK_BOX_SIZE: f32 = 12.0;
-
 
 /// 关系行的左缩进（18px）：`↳ orders.user_id → users.id` 挂在表行下方。
 pub const RELATION_INDENT: f32 = 18.0;
@@ -397,7 +393,6 @@ pub fn dropdown_button(id: impl Into<SharedString>, label: impl Into<SharedStrin
         .label(label.into())
         .dropdown_caret(true)
 }
-
 
 /// 图标按钮（小号 + 无框 + 统一 tooltip 延迟）。
 ///

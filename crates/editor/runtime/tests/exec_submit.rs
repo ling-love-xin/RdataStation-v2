@@ -3,8 +3,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use editor_model::contract::exec::{ExecEvent, ExecHandle, ExecRequest, ExecService};
 use editor_model::contract::BoxFuture;
+use editor_model::contract::exec::{ExecEvent, ExecHandle, ExecRequest, ExecService};
 use editor_model::ids::{ConnRef, DocumentId};
 use editor_model::lang::registry;
 use editor_model::result::Outcome;
@@ -49,13 +49,18 @@ impl ManualSpawner {
     fn spawner(&self) -> Arc<Spawner> {
         let queue = Arc::clone(&self.queue);
         Arc::new(move |future: BoxFuture<'static, ()>| {
-            let mut guard = queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = queue
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             guard.push(future);
         })
     }
 
     fn take(&self) -> Vec<BoxFuture<'static, ()>> {
-        let mut guard = self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         std::mem::take(&mut *guard)
     }
 }
@@ -199,7 +204,9 @@ fn the_same_handle_cannot_run_twice_at_once() {
     );
     let runtime = ExecRuntime::new(spawner.spawner()).with_backend(fake);
 
-    runtime.submit(sql_request("dup", "select 1")).expect("第一条");
+    runtime
+        .submit(sql_request("dup", "select 1"))
+        .expect("第一条");
     let error = runtime
         .submit(sql_request("dup", "select 2"))
         .expect_err("同一 handle 不能并发两条");
@@ -224,7 +231,9 @@ fn cancel_reaches_the_backend_and_ends_as_cancelled() {
     );
     let runtime = ExecRuntime::new(spawner.spawner()).with_backend(fake.clone());
 
-    runtime.submit(sql_request("long", "select pg_sleep(10)")).expect("提交");
+    runtime
+        .submit(sql_request("long", "select pg_sleep(10)"))
+        .expect("提交");
     let futures = spawner.take();
     assert!(runtime.cancel(&handle("long")), "后端受理取消应返回 true");
     assert_eq!(fake.cancels(), 1);
@@ -248,9 +257,14 @@ fn cancel_is_not_promised_when_the_backend_refuses() {
     );
     let runtime = ExecRuntime::new(spawner.spawner()).with_backend(fake.clone());
 
-    runtime.submit(sql_request("stuck", "select 1")).expect("提交");
+    runtime
+        .submit(sql_request("stuck", "select 1"))
+        .expect("提交");
     let mut futures = spawner.take();
-    assert!(!runtime.cancel(&handle("stuck")), "后端拒绝时如实返回 false");
+    assert!(
+        !runtime.cancel(&handle("stuck")),
+        "后端拒绝时如实返回 false"
+    );
     assert_eq!(fake.cancels(), 1, "拒绝也要让后端知道用户按了取消");
     assert!(!fake.was_cancelled(), "拒绝受理就不能假装置了取消位");
 
@@ -259,14 +273,19 @@ fn cancel_is_not_promised_when_the_backend_refuses() {
     let events = runtime.drain();
     let envelope = events[1].envelope().expect("终态");
     assert_eq!(envelope.kind().label(), "提示");
-    assert!(!runtime.cancel(&handle("unknown")), "没在跑的 handle 不受理");
+    assert!(
+        !runtime.cancel(&handle("unknown")),
+        "没在跑的 handle 不受理"
+    );
 }
 
 #[test]
 fn registered_lists_what_the_host_wired_up() {
     let spawner = ManualSpawner::default();
-    let process: Arc<FakeBackend> =
-        Arc::new(FakeBackend::new(BackendKind::Process, Outcome::Message("p".into())));
+    let process: Arc<FakeBackend> = Arc::new(FakeBackend::new(
+        BackendKind::Process,
+        Outcome::Message("p".into()),
+    ));
     let connection: Arc<FakeBackend> = Arc::new(FakeBackend::new(
         BackendKind::Connection,
         Outcome::Message("c".into()),
@@ -278,5 +297,8 @@ fn registered_lists_what_the_host_wired_up() {
     assert_eq!(kinds.len(), 2);
     assert!(kinds.contains(&BackendKind::Connection));
     assert!(kinds.contains(&BackendKind::Process));
-    assert!(!kinds.contains(&BackendKind::Kernel), "没装配的内核不该在表里");
+    assert!(
+        !kinds.contains(&BackendKind::Kernel),
+        "没装配的内核不该在表里"
+    );
 }

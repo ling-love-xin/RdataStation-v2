@@ -127,7 +127,10 @@ impl FileManifest {
         if recomputed != self.root_hash {
             return Err(manifest_err(
                 "validate",
-                format!("manifest root hash 不一致：声明 {}，实算 {recomputed}", self.root_hash),
+                format!(
+                    "manifest root hash 不一致：声明 {}，实算 {recomputed}",
+                    self.root_hash
+                ),
             ));
         }
         let content = self

@@ -200,7 +200,10 @@ fn selecting_type_scopes_driver_options_to_short_names(cx: &mut TestAppContext) 
             .unwrap_or_default()
             .to_string()
     });
-    assert_eq!(sel, "Official · 内置", "按驱动 id 定位后应显示对应实现的标签");
+    assert_eq!(
+        sel, "Official · 内置",
+        "按驱动 id 定位后应显示对应实现的标签"
+    );
 
     // 跨类型同名短名（sqlx）不歧义：类型作用域优先。
     cx.update(|window, cx| {

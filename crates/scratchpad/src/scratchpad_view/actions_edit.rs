@@ -3,9 +3,8 @@
 //! Split out of `actions.rs` (W5) - pure move, behavior unchanged;
 //! 渲染期零 I/O 的纪律沿用原模块（见 scratchpad-architecture.md §13.1 K1c）。
 
-use shared::i18n::tr;
 use super::*;
-
+use shared::i18n::tr;
 
 impl ScratchpadView {
     /// 开始内联编辑（新建 / 重命名）。
@@ -17,7 +16,8 @@ impl ScratchpadView {
     ) {
         // M1：只读打开时禁止新建/重命名草稿。
         if self.host.read_only() {
-            self.host.notice(tr("只读模式：不允许修改草稿").to_string(), cx);
+            self.host
+                .notice(tr("只读模式：不允许修改草稿").to_string(), cx);
             cx.notify();
             return;
         }
@@ -94,7 +94,8 @@ impl ScratchpadView {
         };
         // M1：只读打开时禁止提交草稿修改。
         if self.host.read_only() {
-            self.host.notice(tr("只读模式：不允许修改草稿").to_string(), cx);
+            self.host
+                .notice(tr("只读模式：不允许修改草稿").to_string(), cx);
             cx.notify();
             return;
         }
@@ -181,7 +182,8 @@ impl ScratchpadView {
     pub(super) fn delete_scratchpad_selection(&mut self, cx: &mut Context<Self>) {
         // M1：只读打开时禁止删除草稿。
         if self.host.read_only() {
-            self.host.notice(tr("只读模式：不允许删除草稿").to_string(), cx);
+            self.host
+                .notice(tr("只读模式：不允许删除草稿").to_string(), cx);
             cx.notify();
             return;
         }

@@ -81,7 +81,8 @@ fn without_an_owner_nothing_is_spilled() {
 }
 
 #[test]
-fn within_threshold_behaviour_is_unchanged() {    let mut ran = executed(10);
+fn within_threshold_behaviour_is_unchanged() {
+    let mut ran = executed(10);
     let spill = spill_if_large(&mut ran, "doc-k5", usize::MAX).expect("判定不该失败");
     assert!(spill.is_none(), "阈值内不该落表");
     let projected = outcome(ran, None).expect("回执翻译失败");
@@ -138,8 +139,8 @@ fn entry_of_adopts_the_spilled_table_instead_of_copying_rows() {
     let table = TableData::new(columns, Vec::new(), false)
         .expect("空行不会破坏行宽")
         .with_reported_rows(3_000);
-    let envelope = Envelope::new("doc-k5", "run-k5", Some(5), Outcome::Table(table)).with_meta(
-        ExecMeta {
+    let envelope =
+        Envelope::new("doc-k5", "run-k5", Some(5), Outcome::Table(table)).with_meta(ExecMeta {
             sql: "select * from big".to_string(),
             connection: None,
             channel: Default::default(),
@@ -151,8 +152,7 @@ fn entry_of_adopts_the_spilled_table_instead_of_copying_rows() {
                 table: "tmp_q_k5_entry_adopt".to_string(),
                 rows: 3_000,
             }),
-        },
-    );
+        });
 
     let entry = entry_of(envelope).expect("落表回执应当成条目");
     assert_eq!(entry.row_count(), 3_000, "行数照报，不能显示 0 行");

@@ -10,8 +10,8 @@
 //! 分栏顺序固定，不随状态变化——「表身份 / 列 / 预览」在空表、生成中、生成后三种状态下
 //! 位置一致，用户不必重新找。出口栏不进分栏：它是这张表的**动作**，不该被拖窄。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 impl Render for MockDetailView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -125,10 +125,9 @@ impl Render for MockDetailView {
                     .gap_2()
                     .w_full()
                     .child(title_hover)
-                    .child(
-                        self.panel
-                            .update(cx, |panel, cx| panel.render_preview_limit_menu(&tab_key, cx)),
-                    ),
+                    .child(self.panel.update(cx, |panel, cx| {
+                        panel.render_preview_limit_menu(&tab_key, cx)
+                    })),
             );
         }
 
@@ -153,7 +152,10 @@ impl Render for MockDetailView {
         } else {
             // 空态：原因 + 下一步（不是一行灰字，预览段是三段里最大的一块）
             let (title, desc): (&'static str, SharedString) = if generated.is_some() {
-                (tr("预览为空"), SharedString::from(tr("这张表没有可显示的行")))
+                (
+                    tr("预览为空"),
+                    SharedString::from(tr("这张表没有可显示的行")),
+                )
             } else if dropped {
                 (
                     tr("结果已随项目切换作废"),
@@ -192,40 +194,48 @@ impl Render for MockDetailView {
                             .media(
                                 EmptyMedia::new()
                                     .with_variant(EmptyMediaVariant::Icon)
-                                    .child(Icon::new(IconName::Inbox).size(rems(ui::PANEL_ICON_SIZE))),
+                                    .child(
+                                        Icon::new(IconName::Inbox).size(rems(ui::PANEL_ICON_SIZE)),
+                                    ),
                             )
                             .title(EmptyTitle::new().child(title))
                             .description(EmptyDescription::new().child(desc)),
                     )
                     // 只有「还没生成」才给生成按钮：有结果但空行时再给一个「生成」会像是能强迫出数据
                     .when(!dropped && generated.is_none(), |this| {
-                        this.content(EmptyContent::new().child(
-                            div()
-                                .debug_selector(move || format!("mock-preview-generate-{sel_key}"))
-                                .child(
-                                    button(
-                                        format!("mock-preview-generate-{tab_key}"),
-                                        tr("生成"),
-                                        ActionKind::Main,
-                                    )
-                                    .disabled(running)
-                                    .on_click(move |_, _window, app| {
-                                        panel_entity.update(app, |panel, cx| {
-                                            panel.focus_config(id);
-                                            panel.run_generate(cx);
-                                        });
-                                    }),
-                                ),
-                        ))
+                        this.content(
+                            EmptyContent::new().child(
+                                div()
+                                    .debug_selector(move || {
+                                        format!("mock-preview-generate-{sel_key}")
+                                    })
+                                    .child(
+                                        button(
+                                            format!("mock-preview-generate-{tab_key}"),
+                                            tr("生成"),
+                                            ActionKind::Main,
+                                        )
+                                        .disabled(running)
+                                        .on_click(
+                                            move |_, _window, app| {
+                                                panel_entity.update(app, |panel, cx| {
+                                                    panel.focus_config(id);
+                                                    panel.run_generate(cx);
+                                                });
+                                            },
+                                        ),
+                                    ),
+                            ),
+                        )
                     })
                     .min_h(rems(ui::PREVIEW_MIN_HEIGHT)),
             );
         }
 
         // 段 ⑤ 出口栏（固定底部，不进分栏）
-        let sink_block = self.panel.update(cx, |panel, cx| {
-            panel.render_sink_bar(id, &tab_key, cx)
-        });
+        let sink_block = self
+            .panel
+            .update(cx, |panel, cx| panel.render_sink_bar(id, &tab_key, cx));
 
         // 三段可拖分栏：表身份 / 列 / 预览，各自独立滚动（列多、预览虚拟化，各滚各的）。
         // 拖到哪记到哪：第 3 段是预览（`sizes()[2]`），换算回 rem 存面板字段，跨 tab 沿用。
@@ -255,18 +265,14 @@ impl Render for MockDetailView {
                     // basis 0：高度完全由 flex 分配（默认 basis=auto 会让列一多就把预览段推出视口）
                     .flex_basis(ui::FLEX_BASIS_ZERO)
                     .child(
-                        div()
-                            .size_full()
-                            .min_h_0()
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .size_full()
-                                    .min_h_0()
-                                    .p_3()
-                                    .overflow_y_scrollbar()
-                                    .child(columns_block),
-                            ),
+                        div().size_full().min_h_0().overflow_hidden().child(
+                            div()
+                                .size_full()
+                                .min_h_0()
+                                .p_3()
+                                .overflow_y_scrollbar()
+                                .child(columns_block),
+                        ),
                     ),
             )
             .child(

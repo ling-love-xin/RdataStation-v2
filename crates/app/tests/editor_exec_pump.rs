@@ -14,9 +14,7 @@ use editor_model::contract::exec::{ExecEvent, ExecHandle, ExecPlan, ExecRequest,
 use editor_model::contract::{BoxFuture, ContractError};
 use editor_model::ids::{ConnRef, DocumentId};
 use editor_model::lang::registry::{SQL, SQL_PROFILE};
-use editor_model::result::{
-    CellValue, Column, Envelope, ExecMeta, Outcome, Placement, TableData,
-};
+use editor_model::result::{CellValue, Column, Envelope, ExecMeta, Outcome, Placement, TableData};
 use editor_model::session::{BackendKind, ExecTarget};
 use editor_model::spec::Shape;
 use editor_runtime::exec::{ExecRuntime, Spawner};
@@ -54,13 +52,18 @@ impl ManualSpawner {
     fn spawner(&self) -> Arc<Spawner> {
         let queue = Arc::clone(&self.queue);
         Arc::new(move |future: BoxFuture<'static, ()>| {
-            let mut guard = queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = queue
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             guard.push(future);
         })
     }
 
     fn take(&self) -> Vec<BoxFuture<'static, ()>> {
-        let mut guard = self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         std::mem::take(&mut *guard)
     }
 }
@@ -152,7 +155,11 @@ fn a_table_receipt_lands_and_notifies_the_registered_host(cx: &mut TestAppContex
     assert_eq!(pumped.recorded, 1, "表格必须落进结果集：{pumped:?}");
     assert_eq!(pumped.skipped, 0, "{pumped:?}");
     assert_eq!(pumped.notified, 1, "登记的宿主必须被通知一次：{pumped:?}");
-    assert_eq!(store.borrow().set_count(&doc()), 1, "结果集条数是唯一的落库判据");
+    assert_eq!(
+        store.borrow().set_count(&doc()),
+        1,
+        "结果集条数是唯一的落库判据"
+    );
     assert!(!runtime.is_busy(), "跑完之后通道不再忙");
 }
 
@@ -218,10 +225,11 @@ fn a_failure_is_reported_back_for_a_global_notification(cx: &mut TestAppContext)
     assert_eq!(reported, 0, "没设回流口时不该报出去");
 
     // 设上回流口：同一批失败原样交出
-    pump.borrow_mut()
-        .set_failure_sink(Rc::new(move |failures: &[Failure], _cx: &mut gpui_kit::App| {
+    pump.borrow_mut().set_failure_sink(Rc::new(
+        move |failures: &[Failure], _cx: &mut gpui_kit::App| {
             seen_in.borrow_mut().extend(failures.iter().cloned());
-        }));
+        },
+    ));
     let reported = cx.update(|cx| pump.borrow().report(&pumped.failures, cx));
     assert_eq!(reported, 1, "设了口就该交出 1 条");
     let seen = seen.borrow();
@@ -261,7 +269,10 @@ fn a_receipt_without_a_table_or_failure_lands_nowhere_but_still_notifies(cx: &mu
     assert_eq!(pumped.recorded, 0, "{pumped:?}");
     assert_eq!(pumped.captured, 1, "提示要留成卡片快照：{pumped:?}");
     assert_eq!(pumped.skipped, 0, "{pumped:?}");
-    assert_eq!(pumped.notified, 1, "终态一律通知（提示 / 取消也要在结果区露面）：{pumped:?}");
+    assert_eq!(
+        pumped.notified, 1,
+        "终态一律通知（提示 / 取消也要在结果区露面）：{pumped:?}"
+    );
     assert_eq!(store.borrow().set_count(&doc()), 0);
     assert!(
         store.borrow().output(&doc()).is_some(),
@@ -302,13 +313,20 @@ fn registering_the_same_document_twice_keeps_only_the_last_host(cx: &mut TestApp
         EditorResultHost::new(editor, store_in, window, cx)
     });
     let pump = Rc::new(RefCell::new({
-        let mut pump = ExecPump::new(Arc::new(NoService) as Arc<dyn ExecService>, Rc::clone(&store));
+        let mut pump = ExecPump::new(
+            Arc::new(NoService) as Arc<dyn ExecService>,
+            Rc::clone(&store),
+        );
         pump.register(doc(), host.downgrade());
         pump.register(doc(), host.downgrade());
         pump
     }));
 
-    assert_eq!(pump.borrow().documents(), vec![doc()], "重复登记必须收敛成一条");
+    assert_eq!(
+        pump.borrow().documents(),
+        vec![doc()],
+        "重复登记必须收敛成一条"
+    );
 }
 
 /// 空通道：泵取不到事件、不通知、不忙——空闲时不误报。
@@ -436,7 +454,11 @@ fn a_commit_request_reaches_the_sink_with_an_update_draft(cx: &mut TestAppContex
         "UPDATE 文本要带来源表与定位键：{}",
         draft.sql
     );
-    assert_eq!(draft.in_flight.per_line, vec![(0, vec![1])], "逐条行映射要能回投冲突");
+    assert_eq!(
+        draft.in_flight.per_line,
+        vec![(0, vec![1])],
+        "逐条行映射要能回投冲突"
+    );
     assert_eq!(draft.in_flight.set_index, 0);
     assert!(
         store.borrow().commit_in_flight().is_none(),
@@ -470,7 +492,9 @@ fn every_receipt_hands_its_audit_badge_to_the_sink_and_the_view_shows_it(cx: &mu
         );
         // 回流口里直接把徽标写进面板（装配点经网关做同一件事，这里不装整套网关）
         pump.set_audit_sink(Rc::new(move |document, audit, cx| {
-            seen_in.borrow_mut().push((document.clone(), audit.map(str::to_string)));
+            seen_in
+                .borrow_mut()
+                .push((document.clone(), audit.map(str::to_string)));
             if let Some(view) = editor_in.upgrade() {
                 view.update(cx, |view, view_cx| {
                     view.set_audit(audit.map(str::to_string), view_cx)
@@ -524,8 +548,15 @@ fn every_receipt_asks_the_advance_sink_whether_another_statement_is_queued(
         );
         pump.set_advance_sink(Rc::new(move |document, handle, kind, reason| {
             // 三样事实都要递到：句柄认格号、种类与原文认成败（逐格「全部运行」靠它们推进）
-            assert!(handle.starts_with("run-"), "句柄原样递出去（收到 {handle}）");
-            assert_ne!(kind, editor_model::result::ResultKind::Error, "这两条都是表格回执");
+            assert!(
+                handle.starts_with("run-"),
+                "句柄原样递出去（收到 {handle}）"
+            );
+            assert_ne!(
+                kind,
+                editor_model::result::ResultKind::Error,
+                "这两条都是表格回执"
+            );
             assert!(reason.is_empty(), "没有失败原文：{reason}");
             seen_in.borrow_mut().push(document.clone());
         }));
@@ -568,8 +599,13 @@ fn cell_events_fill_the_cell_ledger_and_plain_handles_stay_out(cx: &mut TestAppC
             chunk: StreamChunk::new(Stream::Stdout, "world\n"),
         },
         ExecEvent::Finished {
-            envelope: Envelope::new(doc().as_str(), "cell-1-1", Some(7), Outcome::Message("ok".into()))
-                .with_meta(ExecMeta::default()),
+            envelope: Envelope::new(
+                doc().as_str(),
+                "cell-1-1",
+                Some(7),
+                Outcome::Message("ok".into()),
+            )
+            .with_meta(ExecMeta::default()),
         },
         // 单文档执行：不该在格账里留痕
         ExecEvent::Started {
@@ -588,7 +624,10 @@ fn cell_events_fill_the_cell_ledger_and_plain_handles_stay_out(cx: &mut TestAppC
     assert_eq!(pumped.started, 2, "{pumped:?}");
     assert_eq!(pumped.chunks, 2, "{pumped:?}");
     assert_eq!(pumped.finished, 1, "{pumped:?}");
-    assert_eq!(pumped.cells, 4, "格账只记 cell- 句柄的三条路（1 受理 + 2 段 + 1 终态）：{pumped:?}");
+    assert_eq!(
+        pumped.cells, 4,
+        "格账只记 cell- 句柄的三条路（1 受理 + 2 段 + 1 终态）：{pumped:?}"
+    );
 
     let cells = pump.borrow().cells().clone();
     let cards = cells.borrow();

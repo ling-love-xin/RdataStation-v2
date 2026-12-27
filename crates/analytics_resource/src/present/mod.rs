@@ -12,7 +12,9 @@ pub(crate) use chrono::{DateTime, Utc};
 pub(crate) use engine::persistence::trash::{TrashEntry, TrashKind};
 
 pub(crate) use crate::AnalyticsResource;
-pub(crate) use crate::detail_view::{ArchiveDetail, ArchiveTagChip, DetailGroupOption, DetailVersionLine};
+pub(crate) use crate::detail_view::{
+    ArchiveDetail, ArchiveTagChip, DetailGroupOption, DetailVersionLine,
+};
 pub(crate) use crate::dialogs::index_repair::{RepairGroup, RepairRow};
 pub(crate) use crate::dialogs::trash::TrashRow;
 pub(crate) use crate::dialogs::version::VersionRow;
@@ -22,7 +24,9 @@ pub(crate) use crate::model::{
 };
 pub(crate) use crate::payload::RESOURCES_DIR_NAME;
 pub(crate) use crate::preview::Preview;
-pub(crate) use crate::resource_view::{ArchiveCounts, ArchiveRow, GroupOption, ResourcesSnapshot, TagOption};
+pub(crate) use crate::resource_view::{
+    ArchiveCounts, ArchiveRow, GroupOption, ResourcesSnapshot, TagOption,
+};
 
 /// 按资源的标签映射：`resource_id → 标签行`（来自 `AnalyticsResourceStore::tags_by_resource`，
 /// 一次查完；逐行查会把一次刷新变成 N+1 次查询）。
@@ -40,36 +44,39 @@ pub type PreviewMap = std::collections::HashMap<String, Preview>;
 pub type VersionCounts = std::collections::HashMap<String, i64>;
 
 /// 按资源的最近版本映射：`resource_id → 最近 N 条`（来自 `recent_versions_by_resource`）。
-pub type RecentVersions = std::collections::HashMap<String, Vec<crate::store::rows::ResourceVersion>>;
+pub type RecentVersions =
+    std::collections::HashMap<String, Vec<crate::store::rows::ResourceVersion>>;
 
 /// 详情「版本」区最多列几条明细（原型 §3.1：最近 3 条 + 「查看全部…」）。
 ///
 /// 取数与渲染共用这一处：改这里的数，SQL 的 top-N 与面板列几行一起变。
 pub const DETAIL_RECENT_VERSIONS: usize = 3;
 
+mod detail;
 /// 大小文案：按 1024 进制分档，`< 1 KB` 用字节（避免出现 `0.0 KB` 这种没信息量的值）。
 mod format;
 mod origin_chain;
-mod trash;
-mod rows;
-mod detail;
-mod versions;
-mod timeline;
 mod repair;
+mod rows;
 mod snapshot;
+mod timeline;
+mod trash;
+mod versions;
 
-pub use self::format::{format_size, format_scale, format_relative_time, format_timestamp, tail_for};
-pub use self::trash::{
-    build_trash_snapshot, entity_trash_row, global_trash_row, registry_trash_rows, FolderMemberships,
-    GLOBAL_TRASH_ID_PREFIX,
-};
-pub use self::rows::{SnapshotInputs, to_row, tag_options};
 pub use self::detail::{DetailExtras, to_detail};
-pub use self::origin_chain::{build_origin_chain, OriginChain};
-pub use self::versions::{build_version_rows};
-pub use self::timeline::{build_timeline_rows};
-pub use self::repair::{build_repair_rows};
-pub use self::snapshot::{build_snapshot};
+pub use self::format::{
+    format_relative_time, format_scale, format_size, format_timestamp, tail_for,
+};
+pub use self::origin_chain::{OriginChain, build_origin_chain};
+pub use self::repair::build_repair_rows;
+pub use self::rows::{SnapshotInputs, tag_options, to_row};
+pub use self::snapshot::build_snapshot;
+pub use self::timeline::build_timeline_rows;
+pub use self::trash::{
+    FolderMemberships, GLOBAL_TRASH_ID_PREFIX, build_trash_snapshot, entity_trash_row,
+    global_trash_row, registry_trash_rows,
+};
+pub use self::versions::build_version_rows;
 
 /// 业务断言 → 可搜文本（小写）：只进搜索匹配面，**不显示**在行上。
 ///

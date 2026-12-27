@@ -113,8 +113,7 @@ async fn run_archive_with_service(job: &ArchiveJob, service: &ArchiveService) ->
         match service.store().lease_by_dest(dest_rel).await {
             Ok(Some(lease)) if lease.base_scope == "global" => {
                 if let Some(name) = lease.resource_id.strip_prefix(crate::GLOBAL_PREFIX) {
-                    request.binding.promoted_from =
-                        Some(format!("{}{name}", crate::GLOBAL_PREFIX));
+                    request.binding.promoted_from = Some(format!("{}{name}", crate::GLOBAL_PREFIX));
                     checkout_global_name = Some(name.to_string());
                 }
             }
@@ -135,31 +134,40 @@ async fn run_archive_with_service(job: &ArchiveJob, service: &ArchiveService) ->
                 && let Err(error) = service
                     .set_assertion(&outcome.resource_id, assertion.clone())
                     .await
-                {
-                    tracing::warn!(
-                        error = %error,
-                        resource_id = %outcome.resource_id,
-                        "业务断言写入失败（归档本身已成功）"
-                    );
-                    notes.push(format!("业务断言未保存：{error}（可在归档后补填）"));
-                }
+            {
+                tracing::warn!(
+                    error = %error,
+                    resource_id = %outcome.resource_id,
+                    "业务断言写入失败（归档本身已成功）"
+                );
+                notes.push(format!("业务断言未保存：{error}（可在归档后补填）"));
+            }
             // 结案取回凭据：只有真的生成了新版本才记「取回 → 升版」，幂等返回不算。
             // 写失败不撤销已成功的归档，但打日志——否则时间线会缺一条回溯链。
             if outcome.created_new_version
-                && let Some(dest) = receipt_dest.as_deref() {
-                    match service.store().consume_checkout(dest, outcome.version).await {
-                        Ok(()) => notes.push("已按取回凭据回到原存档升版，资产履历可回溯".to_string()),
-                        Err(error) => {
-                            tracing::warn!(error = %error, "取回凭据结案失败（归档已成功）")
-                        }
+                && let Some(dest) = receipt_dest.as_deref()
+            {
+                match service
+                    .store()
+                    .consume_checkout(dest, outcome.version)
+                    .await
+                {
+                    Ok(()) => notes.push("已按取回凭据回到原存档升版，资产履历可回溯".to_string()),
+                    Err(error) => {
+                        tracing::warn!(error = %error, "取回凭据结案失败（归档已成功）")
                     }
                 }
+            }
             // 全局文件取回后归档：草稿已经变成项目资产，按 dest 反查 `base_scope=global`
             // 的项目租约，把项目侧与全局侧一起结清；否则这笔取回会永久占住 active。
             if let Some(dest_rel) = checkout_dest_rel.as_deref() {
                 match service.store().lease_by_dest(dest_rel).await {
                     Ok(Some(lease)) if lease.base_scope == "global" => {
-                        match service.store().consume_lease(&lease.lease_id, outcome.version).await {
+                        match service
+                            .store()
+                            .consume_lease(&lease.lease_id, outcome.version)
+                            .await
+                        {
                             Ok(()) => {
                                 let name = checkout_global_name.as_deref();
                                 if let Some(name) = name {
@@ -199,14 +207,11 @@ async fn run_archive_with_service(job: &ArchiveJob, service: &ArchiveService) ->
             }
             // 首次归档才给撤销凭据：再归档的"撤销"是版本回退（服务层也会挡），不在这条路上。
             // 用**反查之后**的 request 判定，否则凭凭据升版也会错误地给出撤销入口。
-            let undo = request
-                .existing_resource_id
-                .is_none()
-                .then(|| ArchiveUndo {
-                    resource_id: outcome.resource_id.clone(),
-                    name: name.clone(),
-                    source_path: job.request.source_path.clone(),
-                });
+            let undo = request.existing_resource_id.is_none().then(|| ArchiveUndo {
+                resource_id: outcome.resource_id.clone(),
+                name: name.clone(),
+                source_path: job.request.source_path.clone(),
+            });
             OpOutcome::Archived {
                 resource_id: outcome.resource_id.clone(),
                 name,
@@ -262,18 +267,17 @@ async fn run_checkout_with_service(job: &CheckoutJob, service: &ArchiveService) 
             if let Some(meta) = &outcome.file_meta
                 && let Some(sidecar) =
                     scratchpad_sidecar_path(&job.project_root, &outcome.dest_path)
+            {
+                let meta = meta.clone();
+                if let Err(error) =
+                    tokio::task::spawn_blocking(move || file_meta::write_meta_at(&sidecar, &meta))
+                        .await
+                        .map_err(|error| error.to_string())
+                        .and_then(|result| result.map_err(|error| error.to_string()))
                 {
-                    let meta = meta.clone();
-                    if let Err(error) = tokio::task::spawn_blocking(move || {
-                        file_meta::write_meta_at(&sidecar, &meta)
-                    })
-                    .await
-                    .map_err(|error| error.to_string())
-                    .and_then(|result| result.map_err(|error| error.to_string()))
-                    {
-                        tracing::warn!(error = %error, "取回后写草稿元数据失败（文件本体已取回）");
-                    }
+                    tracing::warn!(error = %error, "取回后写草稿元数据失败（文件本体已取回）");
                 }
+            }
             OpOutcome::CheckedOut {
                 dest: outcome.dest_path,
                 version: outcome.version,
@@ -343,9 +347,10 @@ fn scratchpad_sidecar_path(
     let relative = dest.strip_prefix(layout.scratchpad_dir()).ok()?;
     let mut out = layout.scratchpad_sidecar_root();
     if let Some(parent) = relative.parent()
-        && !parent.as_os_str().is_empty() {
-            out = out.join(parent);
-        }
+        && !parent.as_os_str().is_empty()
+    {
+        out = out.join(parent);
+    }
     let name = relative.file_name()?.to_string_lossy();
     Some(out.join(format!("{name}.meta.json")))
 }

@@ -46,16 +46,14 @@ pub fn reachable_shas(db_paths: &[PathBuf]) -> Result<HashSet<String>, CoreError
         if !path.is_file() {
             continue;
         }
-        let conn = rusqlite::Connection::open_with_flags(
-            path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .map_err(|error| {
-            asset_err(
-                "sweep_open_db",
-                format!("打开 {} 失败：{error}", path.display()),
-            )
-        })?;
+        let conn =
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|error| {
+                    asset_err(
+                        "sweep_open_db",
+                        format!("打开 {} 失败：{error}", path.display()),
+                    )
+                })?;
         let exists: bool = conn
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='table_snapshots'",
@@ -180,7 +178,12 @@ mod tests {
         let report = cas.sweep(&HashSet::new(), false).expect("sweep");
         assert!(report.skipped, "没扫到库时必须整体跳过");
         assert!(report.removed.is_empty());
-        assert_eq!(std::fs::read_dir(dir.join("cas").join("tables")).unwrap().count(), 1);
+        assert_eq!(
+            std::fs::read_dir(dir.join("cas").join("tables"))
+                .unwrap()
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -236,8 +239,7 @@ mod tests {
             .expect("insert table form");
         }
 
-        let reachable =
-            reachable_shas(&[project, global]).expect("collect reachable");
+        let reachable = reachable_shas(&[project, global]).expect("collect reachable");
         assert_eq!(reachable.len(), 2, "两个库各一条 parquet 引用");
         assert!(!reachable.contains("arc_x"), "表形态不参与 CAS 可达集");
     }

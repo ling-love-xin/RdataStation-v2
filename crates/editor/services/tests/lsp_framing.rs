@@ -1,6 +1,6 @@
 // 责任: LSP 帧编解码的单测（完整帧 / 多帧 / 半帧 / 续喂 / 畸形头 / 超限）。
 
-use rds_editor_services::lsp::framing::{encode, parse, FrameError, Frame, MAX_BODY_BYTES};
+use rds_editor_services::lsp::framing::{Frame, FrameError, MAX_BODY_BYTES, encode, parse};
 
 fn frame_of(id: &str) -> (Vec<u8>, Frame) {
     let body = format!(r#"{{"jsonrpc":"2.0","id":{id}}}"#).into_bytes();
@@ -119,7 +119,9 @@ fn header_name_is_case_insensitive() {
 
 #[test]
 fn extra_headers_are_ignored() {
-    let mut buffer = b"Content-Type: application/vscode-jsonrpc; charset=utf-8\r\nContent-Length: 2\r\n\r\n".to_vec();
+    let mut buffer =
+        b"Content-Type: application/vscode-jsonrpc; charset=utf-8\r\nContent-Length: 2\r\n\r\n"
+            .to_vec();
     buffer.extend_from_slice(b"{}");
     let (frames, _) = parse(&buffer, MAX_BODY_BYTES).expect("多余头不影响");
     assert_eq!(frames.len(), 1);

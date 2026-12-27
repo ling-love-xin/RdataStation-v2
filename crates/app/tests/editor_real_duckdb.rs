@@ -50,32 +50,28 @@ fn a_real_duckdb_multi_row_query_keeps_both_rows() {
 }
 
 /// 建真连接 → 装配真执行面 → 提交 → 等到 `Finished` → 断言是表格。
-fn run_real_duckdb(
-    sql: &str,
-) -> (String, editor_model::result::TableData) {
+fn run_real_duckdb(sql: &str) -> (String, editor_model::result::TableData) {
     // 内置驱动（含 DuckDbDriverFactory）要先注册，否则 `create_connection_with_registry`
     // 的 `DriverRegistry::resolve_with_report` 直接报 DriverNotFound。
     engine::driver::AutoDriverRegistrar::auto_register();
 
     let runtime = tokio::runtime::Runtime::new().expect("测试 runtime");
-    let conn_id = runtime
-        .block_on(async {
-            let mut config = engine::driver::DriverConnectionConfig::new("duckdb");
-            config.name = Some("M7-F-10 真库覆盖".to_string());
-            // `:memory:` 每次都是独立库：不与其它测试抢同一个 DuckDB 文件句柄
-            // （Windows 上同一文件同进程只允许 1 个连接）。
-            config.database = Some(":memory:".to_string());
-            engine::connection_manager::get_connection_manager()
-                .create_connection_with_registry(config)
-                .await
-                .expect("建 DuckDB 连接")
-                .0
-        });
+    let conn_id = runtime.block_on(async {
+        let mut config = engine::driver::DriverConnectionConfig::new("duckdb");
+        config.name = Some("M7-F-10 真库覆盖".to_string());
+        // `:memory:` 每次都是独立库：不与其它测试抢同一个 DuckDB 文件句柄
+        // （Windows 上同一文件同进程只允许 1 个连接）。
+        config.database = Some(":memory:".to_string());
+        engine::connection_manager::get_connection_manager()
+            .create_connection_with_registry(config)
+            .await
+            .expect("建 DuckDB 连接")
+            .0
+    });
     drop(runtime);
 
     let gateway = WorkbenchSqlGateway::new().expect("装配 SQL 网关");
-    let exec = assemble_exec(Arc::new(gateway), ExecChannel::Source, 60_000)
-        .expect("装配执行面");
+    let exec = assemble_exec(Arc::new(gateway), ExecChannel::Source, 60_000).expect("装配执行面");
     let service = exec.service();
 
     // 【K11b-1】执行器按「文档 id = 会话 id」取独占连接，会话没登记就报 [CONN_NO_ACTIVE]。

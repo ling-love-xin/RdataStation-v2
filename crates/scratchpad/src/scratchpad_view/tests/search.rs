@@ -6,9 +6,7 @@ use std::rc::Rc;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{App, TestAppContext};
 
-use super::super::{
-    ScratchpadSearchMode, ScratchpadSearchView,
-};
+use super::super::{ScratchpadSearchMode, ScratchpadSearchView};
 use super::support::*;
 use crate::ScratchpadView;
 use crate::scratchpad_view::primitives::scratchpad_type_icon;

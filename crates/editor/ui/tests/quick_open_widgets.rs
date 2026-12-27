@@ -1,11 +1,11 @@
 // 责任: quick_open 与 widgets 的 L1 断言——分组与高亮三段、截断计数、空结果文案；省略号（尾部 /
 // 路径中部，按字符）、计数文案、标签空文字不画。
 
-use editor_model::lang::quick_open::{rank_candidates, Candidate, Query};
+use editor_model::lang::quick_open::{Candidate, Query, rank_candidates};
 
 use rds_editor_ui::chrome::status_bar::Tone;
 use rds_editor_ui::quick_open;
-use rds_editor_ui::widgets::{count_label, ellipsis, ellipsis_path, Badge};
+use rds_editor_ui::widgets::{Badge, count_label, ellipsis, ellipsis_path};
 
 fn candidates() -> Vec<Candidate> {
     vec![
@@ -25,7 +25,10 @@ fn panel_groups_by_first_appearance() {
     let query = Query::parse("session");
     let results = rank_candidates(&list, &query, 50);
     let panel = quick_open::build(&results, &query);
-    assert_eq!(panel.groups[0].name, "符号", "前缀档的 `Session` 排在文件之前");
+    assert_eq!(
+        panel.groups[0].name, "符号",
+        "前缀档的 `Session` 排在文件之前"
+    );
     assert_eq!(panel.groups.len(), 2, "命中的是符号与两个文件两个组");
     assert_eq!(panel.groups[1].name, "文件");
     assert_eq!(panel.row_count(), results.len());
@@ -94,7 +97,11 @@ fn ellipsis_counts_chars_not_bytes() {
     assert_eq!(ellipsis("查询", 5), "查询");
     assert_eq!(ellipsis("abcdef", 3), "abc…");
     assert_eq!(ellipsis("abcdef", 0), "…");
-    assert_eq!(ellipsis("中文标题超长", 2), "中文…", "按字符截，不切半个汉字");
+    assert_eq!(
+        ellipsis("中文标题超长", 2),
+        "中文…",
+        "按字符截，不切半个汉字"
+    );
 }
 
 #[test]

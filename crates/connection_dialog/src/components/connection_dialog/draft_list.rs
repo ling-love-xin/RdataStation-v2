@@ -255,11 +255,13 @@ impl<H: 'static> ListDelegate for DraftListDelegate<H> {
         // ↑↓ 即**切换条目**（与容器级 `DraftPrev` / `DraftNext` 同一语义：原型 §2.2 规则 6）。
         // 渲染期同步来的同一行不重复动作（否则会写回表单 → 触发下一轮同步）。
         if let Some(ix) = ix
-            && ix.row != self.dialog.draft_cursor.get() && ix.row < self.len {
-                self.dialog.staging_select(ix.row, window, cx);
-                self.shared.dialog_redraw(cx);
-                self.entity.update(cx, |_, cx| cx.notify());
-            }
+            && ix.row != self.dialog.draft_cursor.get()
+            && ix.row < self.len
+        {
+            self.dialog.staging_select(ix.row, window, cx);
+            self.shared.dialog_redraw(cx);
+            self.entity.update(cx, |_, cx| cx.notify());
+        }
     }
 
     fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<ListState<Self>>) {

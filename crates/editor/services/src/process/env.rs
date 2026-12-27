@@ -188,12 +188,9 @@ impl EnvCatalog {
             let picked = kernel_first
                 .and_then(|command| probe(&command).map(|version| (command, version)))
                 .or_else(|| {
-                    builtin
-                        .candidates
-                        .iter()
-                        .find_map(|command| {
-                            probe(command).map(|version| ((*command).to_string(), version))
-                        })
+                    builtin.candidates.iter().find_map(|command| {
+                        probe(command).map(|version| ((*command).to_string(), version))
+                    })
                 });
             let command = picked
                 .as_ref()
@@ -363,7 +360,11 @@ impl EnvCatalog {
         } else {
             self.resolved.remove(&record.id);
         }
-        match self.records.iter_mut().find(|existing| existing.id == record.id) {
+        match self
+            .records
+            .iter_mut()
+            .find(|existing| existing.id == record.id)
+        {
             Some(existing) => *existing = record,
             None => self.records.push(record),
         }

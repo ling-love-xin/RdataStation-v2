@@ -267,7 +267,11 @@ fn persist_job_reports_the_name_clash() {
             assert!(landed.is_empty(), "{landed:?}");
             assert_eq!(failed.len(), 1, "{failed:?}");
             assert_eq!(failed[0].0, "mock.t_job_taken");
-            assert!(failed[0].1.contains("已有表 t_job_taken"), "{}", failed[0].1);
+            assert!(
+                failed[0].1.contains("已有表 t_job_taken"),
+                "{}",
+                failed[0].1
+            );
             assert!(
                 !failed[0].1.contains("追加"),
                 "追加已删除，不该出现在提示里: {}",
@@ -301,12 +305,8 @@ fn persist_job_replace_rebuilds_instead_of_appending() {
     let info = generate_and_take(&big, &db);
     let mut item = land(info);
     item.mode = LandMode::Replace;
-    mock_jobs::start(
-        &big,
-        MockJobKind::PersistBatch(vec![item]),
-        &paths(&db),
-    )
-    .expect("提交覆盖任务");
+    mock_jobs::start(&big, MockJobKind::PersistBatch(vec![item]), &paths(&db))
+        .expect("提交覆盖任务");
     let done = wait_done(Duration::from_secs(180)).expect("覆盖应成功");
     match done {
         MockJobDone::PersistedAll { landed, failed } => {
@@ -573,12 +573,8 @@ fn persist_batch_lands_every_table_and_reports_conflicts() {
     assert_eq!(count_rows(&db, MOCK_SCHEMA, "t_batch_b"), 5);
 
     let items = infos.into_iter().map(land).collect::<Vec<_>>();
-    mock_jobs::start(
-        &drafts[0],
-        MockJobKind::PersistBatch(items),
-        &paths(&db),
-    )
-    .expect("提交批量落库");
+    mock_jobs::start(&drafts[0], MockJobKind::PersistBatch(items), &paths(&db))
+        .expect("提交批量落库");
     let done = wait_done(Duration::from_secs(300)).expect("批量落库应成功收尾");
     match done {
         MockJobDone::PersistedAll { landed, failed } => {
@@ -599,7 +595,11 @@ fn persist_batch_lands_every_table_and_reports_conflicts() {
 
     // 成功的真的落进了库（且既有数据没被覆盖）
     assert_eq!(count_rows(&db, MOCK_SCHEMA, "t_batch_a"), 10);
-    assert_eq!(count_rows(&db, MOCK_SCHEMA, "t_batch_b"), 5, "同名那张保持原样");
+    assert_eq!(
+        count_rows(&db, MOCK_SCHEMA, "t_batch_b"),
+        5,
+        "同名那张保持原样"
+    );
     assert_eq!(count_rows(&db, MOCK_SCHEMA, "t_batch_c"), 30);
 
     let _ = std::fs::remove_dir_all(&dir);

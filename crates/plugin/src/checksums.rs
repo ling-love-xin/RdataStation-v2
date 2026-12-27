@@ -169,11 +169,7 @@ pub fn verify_package(manifest: &PluginManifest, plugin_dir: &Path) -> Result<()
 
     // 插件目录**之外**的随包件（`[backend] driver_jars` 这类）：只认绝对路径的文件。
     // 目录不直接列哈希（没有"目录哈希"这回事），要求把里面每个文件单独列出来。
-    let listed_externals: Vec<PathBuf> = raw
-        .external_files
-        .keys()
-        .map(PathBuf::from)
-        .collect();
+    let listed_externals: Vec<PathBuf> = raw.external_files.keys().map(PathBuf::from).collect();
     for (declared, expected) in &raw.external_files {
         let path = PathBuf::from(declared);
         if !path.is_absolute() {
@@ -207,27 +203,34 @@ pub fn verify_package(manifest: &PluginManifest, plugin_dir: &Path) -> Result<()
     // 声明了 `external_files` 就必须覆盖完整：少列一个，那句"完整性"就是假的。
     // 没声明（旧包 / 开发目录）不做这个要求——只有清单声明了外部依赖的老包不该因此装不上。
     if !raw.external_files.is_empty()
-        && let Some(backend) = &manifest.backend {
-            for declared in &backend.driver_jars {
-                let path = PathBuf::from(declared);
-                if path.is_file() {
-                    if !listed_externals.iter().any(|listed| same_file(listed, &path)) {
-                        problems.push(format!(
+        && let Some(backend) = &manifest.backend
+    {
+        for declared in &backend.driver_jars {
+            let path = PathBuf::from(declared);
+            if path.is_file() {
+                if !listed_externals
+                    .iter()
+                    .any(|listed| same_file(listed, &path))
+                {
+                    problems.push(format!(
                             "缺少外部校验项：{declared}（driver_jars 声明的外部 jar 必须列进 external_files）"
                         ));
-                    }
-                } else if path.is_dir() {
-                    for file in walk_files(&path, false)? {
-                        if !listed_externals.iter().any(|listed| same_file(listed, &file)) {
-                            problems.push(format!(
-                                "缺少外部校验项：{}（driver_jars 声明的目录下每个文件都要列出来）",
-                                file.display()
-                            ));
-                        }
+                }
+            } else if path.is_dir() {
+                for file in walk_files(&path, false)? {
+                    if !listed_externals
+                        .iter()
+                        .any(|listed| same_file(listed, &file))
+                    {
+                        problems.push(format!(
+                            "缺少外部校验项：{}（driver_jars 声明的目录下每个文件都要列出来）",
+                            file.display()
+                        ));
                     }
                 }
             }
         }
+    }
 
     if problems.is_empty() {
         return Ok(());
@@ -249,11 +252,12 @@ pub(crate) fn required_entries(
     let mut required = vec!["plugin.toml".to_string()];
 
     if let Some(backend) = &manifest.backend
-        && matches!(backend.kind, BackendKind::Sidecar | BackendKind::Script) {
-            let declared = backend.executable.as_deref().unwrap_or_default();
-            let resolved = layout::resolve_executable(plugin_dir, "backend.executable", declared)?;
-            required.push(relative_key(plugin_dir, &resolved)?);
-        }
+        && matches!(backend.kind, BackendKind::Sidecar | BackendKind::Script)
+    {
+        let declared = backend.executable.as_deref().unwrap_or_default();
+        let resolved = layout::resolve_executable(plugin_dir, "backend.executable", declared)?;
+        required.push(relative_key(plugin_dir, &resolved)?);
+    }
 
     if let Some(wasm) = &manifest.capabilities.wasm {
         let resolved = layout::resolve_asset(plugin_dir, "capabilities.wasm.entry", &wasm.entry)?;
@@ -344,9 +348,9 @@ fn walk_files(dir: &Path, skip_dev_residue: bool) -> Result<Vec<PathBuf>, CoreEr
                 checksum_error(format!("读取目录 {} 的目录项失败：{e}", current.display()))
             })?;
             let path = entry.path();
-            let file_type = entry.file_type().map_err(|e| {
-                checksum_error(format!("读取 {} 的类型失败：{e}", path.display()))
-            })?;
+            let file_type = entry
+                .file_type()
+                .map_err(|e| checksum_error(format!("读取 {} 的类型失败：{e}", path.display())))?;
             if skip_dev_residue {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
@@ -372,10 +376,7 @@ fn walk_files(dir: &Path, skip_dev_residue: bool) -> Result<Vec<PathBuf>, CoreEr
 /// 递归展开）。外部路径不存在直接报错——生成一份「列了不存在」的文件等于给校验埋雷。
 ///
 /// 打包流程里调这个函数，产物原样写进插件目录根即可。
-pub fn generate_package(
-    manifest: &PluginManifest,
-    plugin_dir: &Path,
-) -> Result<String, CoreError> {
+pub fn generate_package(manifest: &PluginManifest, plugin_dir: &Path) -> Result<String, CoreError> {
     let mut files = std::collections::BTreeMap::new();
     for file in walk_files(plugin_dir, true)? {
         let relative = file.strip_prefix(plugin_dir).map_err(|_| {
@@ -843,7 +844,11 @@ driver_jars = [{list}]
     fn rejects_nested_dev_residue_entries() {
         let dir = TempDir::new("nested-residue");
         write(dir.path(), "plugin.toml", "stub");
-        write(dir.path(), "lib/__pycache__/mod.cpython-313.pyc", "bytecode");
+        write(
+            dir.path(),
+            "lib/__pycache__/mod.cpython-313.pyc",
+            "bytecode",
+        );
         write_checksums(
             dir.path(),
             serde_json::json!({

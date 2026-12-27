@@ -21,17 +21,17 @@ use editor_model::ids::DocumentId;
 use editor_model::result::{Envelope, Outcome, ResultKind};
 use editor_ui::panel::EditorView;
 use gpui_kit::base::dock::{Panel as BasePanel, PanelEvent as BasePanelEvent};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::dock::{Panel as ComponentPanel, PanelControl};
 use gpui_kit::component::resizable::{
-    resizable_panel, v_resizable, ResizablePanelEvent, ResizableState,
+    ResizablePanelEvent, ResizableState, resizable_panel, v_resizable,
 };
 use gpui_kit::component::table::TableState;
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 use result_panel::changes::CellChange;
 use result_panel::error_card::ErrorCard;
 use result_panel::grid::{
-    new_table_state, ResultGridDelegate, ResultStatus, ResultToolbar, SelectionStatPrefs,
+    ResultGridDelegate, ResultStatus, ResultToolbar, SelectionStatPrefs, new_table_state,
 };
 use result_panel::panel::{ExportCtx, GridPayload, ResultPanel, ResultSyncInput};
 use result_panel::ports::{ResultActionQueue, ResultRequest, RightTab, StatusCommand};
@@ -40,9 +40,9 @@ use result_panel::store::{CountState, Pushdown, ResultStore};
 use result_panel::ui::{RESULT_MAX_HEIGHT, RESULT_MIN_HEIGHT, RESULT_PANE_HEIGHT};
 
 use crate::editor_result::entry_of;
-use crate::editor_result_edit::{probe_key_columns, result_editable, EditInputs};
+use crate::editor_result_edit::{EditInputs, probe_key_columns, result_editable};
 use crate::editor_result_exec::{
-    build_commit, CommitDraft, ExecSink, PanelFacts, PanelWrite, Reply,
+    CommitDraft, ExecSink, PanelFacts, PanelWrite, Reply, build_commit,
 };
 use crate::editor_result_store::EditorResultStore;
 
@@ -155,28 +155,28 @@ pub fn sync_input(
     let row_count = entry.map(|item| item.row_count()).unwrap_or(0);
     let sql = entry.map(|item| item.sql.clone());
 
-    let grid = entry.filter(|item| item.has_grid()).map(|item| GridPayload {
-        columns: item.columns.clone(),
-        source: item.source().clone(),
-        // 单元格的「真 NULL」随网格走（main 侧 C8c 加的第 5 项）：网格画 NULL、导出/写回
-        // 判 NULL 都读这一份位图，不再按文本猜
-        nulls: item.nulls.clone(),
-        column_types: item.column_types.clone(),
-        table: None,
-        annotations: if item.column_annotations.len() == item.columns.len() {
-            item.column_annotations.clone()
-        } else {
-            vec![None; item.columns.len()]
-        },
-        server_sort: item.pushdown.as_ref().and_then(|pushdown| match pushdown {
-            Pushdown::SortedDown { column, descending } => {
-                Some((column.clone(), *descending))
-            }
-            Pushdown::Filtered { .. } => None,
-        }),
-        fact: None,
-        local: None,
-    });
+    let grid = entry
+        .filter(|item| item.has_grid())
+        .map(|item| GridPayload {
+            columns: item.columns.clone(),
+            source: item.source().clone(),
+            // 单元格的「真 NULL」随网格走（main 侧 C8c 加的第 5 项）：网格画 NULL、导出/写回
+            // 判 NULL 都读这一份位图，不再按文本猜
+            nulls: item.nulls.clone(),
+            column_types: item.column_types.clone(),
+            table: None,
+            annotations: if item.column_annotations.len() == item.columns.len() {
+                item.column_annotations.clone()
+            } else {
+                vec![None; item.columns.len()]
+            },
+            server_sort: item.pushdown.as_ref().and_then(|pushdown| match pushdown {
+                Pushdown::SortedDown { column, descending } => Some((column.clone(), *descending)),
+                Pushdown::Filtered { .. } => None,
+            }),
+            fact: None,
+            local: None,
+        });
 
     let toolbar = entry.map(|item| ResultToolbar {
         rows: Some(row_count),
@@ -309,8 +309,7 @@ pub struct EditorResultHost {
     /// `None` = 未装配 → 菜单项不出现，宿主如实报「未接进入口」。
     pub(crate) engine_table: Option<workbench::editor_seam::EngineTablePort>,
     /// 结果集整表洞察口；`None` 时按钮给出未装配反馈。
-    pub(crate) insight_result_set:
-        Option<workbench::editor_seam::InsightResultSetPort>,
+    pub(crate) insight_result_set: Option<workbench::editor_seam::InsightResultSetPort>,
     /// 【取数在途】哪些文档正有一份取数（`FetchMore` / `FetchAll`）在跑——**取数的唯一在途真相**。
     ///
     /// 为什么是集合而不是一个 bool：宿主服务「当前活动文档」，但执行是异步的，
@@ -348,8 +347,11 @@ impl EditorResultHost {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let main_grid =
-            new_table_state(ResultGridDelegate::empty("执行查询后在此显示结果"), window, cx);
+        let main_grid = new_table_state(
+            ResultGridDelegate::empty("执行查询后在此显示结果"),
+            window,
+            cx,
+        );
         let group_grid = new_table_state(ResultGridDelegate::empty("分组视图"), window, cx);
 
         let queue = ResultActionQueue::new();
@@ -449,9 +451,8 @@ impl EditorResultHost {
             let store_for_edit = store.clone();
             let target_for_edit = edit_target.clone();
             main_grid.update(cx, |state, _cx| {
-                state
-                    .delegate_mut()
-                    .set_commit_edit_hook(Rc::new(move |row, column, original, edited| {
+                state.delegate_mut().set_commit_edit_hook(Rc::new(
+                    move |row, column, original, edited| {
                         let Some((document, active)) = target_for_edit.borrow().clone() else {
                             return;
                         };
@@ -474,11 +475,15 @@ impl EditorResultHost {
                             });
                         // 值真的变了才记一步历史：改回原值不是新编辑，不入栈（标准撤销语义）
                         if changed {
-                            store.store_mut().mutate_history(&document, active, |history| {
-                                history.push(CellChange::pending(row, column, original, edited));
-                            });
+                            store
+                                .store_mut()
+                                .mutate_history(&document, active, |history| {
+                                    history
+                                        .push(CellChange::pending(row, column, original, edited));
+                                });
                         }
-                    }));
+                    },
+                ));
             });
         }
         {
@@ -491,15 +496,17 @@ impl EditorResultHost {
                             return;
                         };
                         // 本地行格编辑只落本地行快照：不进变更集、不进撤销栈（旧拍板口径）
-                        store_for_local
-                            .borrow_mut()
-                            .store_mut()
-                            .mutate_local_rows(&document, active, |set| {
+                        store_for_local.borrow_mut().store_mut().mutate_local_rows(
+                            &document,
+                            active,
+                            |set| {
                                 if let Some(row) = set.local_row_mut(local_id)
-                                    && let Some(cell) = row.cells.get_mut(column) {
-                                        *cell = edited;
-                                    }
-                            });
+                                    && let Some(cell) = row.cells.get_mut(column)
+                                {
+                                    *cell = edited;
+                                }
+                            },
+                        );
                     },
                 ));
             });
@@ -526,11 +533,11 @@ impl EditorResultHost {
         {
             let queue_for_preview = queue.clone();
             main_grid.update(cx, |state, _cx| {
-                state
-                    .delegate_mut()
-                    .set_preview_value_hook(Rc::new(move |_value, _name, col, row, app| {
+                state.delegate_mut().set_preview_value_hook(Rc::new(
+                    move |_value, _name, col, row, app| {
                         queue_for_preview.request(ResultRequest::InspectCell { row, col }, app);
-                    }));
+                    },
+                ));
             });
         }
 
@@ -677,10 +684,7 @@ impl EditorResultHost {
     /// 装行定位探测（M6a-3-6-3）：网关用 `Ports::metadata` 装配，测试可给假端口。
     ///
     /// 探测结果是**只补缺**的：条目已有键就不再探（`ResultStore::set_key_columns` 同口径）。
-    pub fn with_key_probe(
-        mut self,
-        probe: Rc<dyn Fn(&str, &str) -> Option<Vec<String>>>,
-    ) -> Self {
+    pub fn with_key_probe(mut self, probe: Rc<dyn Fn(&str, &str) -> Option<Vec<String>>>) -> Self {
         self.key_probe = Some(probe);
         self
     }
@@ -1032,10 +1036,7 @@ impl EditorResultHost {
             match reply {
                 // 回执里的面板回写由宿主落地（出口只交"要干什么"）。
                 Reply::Submitted(writes) => {
-                    if matches!(
-                        request,
-                        ResultRequest::FetchMore | ResultRequest::FetchAll
-                    ) {
+                    if matches!(request, ResultRequest::FetchMore | ResultRequest::FetchAll) {
                         started_fetch = true;
                     }
                     for write in writes {
@@ -1168,13 +1169,16 @@ impl EditorResultHost {
     pub(crate) fn apply_write(&mut self, write: PanelWrite, cx: &mut Context<Self>) {
         match write {
             PanelWrite::Notice(text) => {
-                self.panel.update(cx, |panel, cx| panel.set_notice(Some(text), cx));
+                self.panel
+                    .update(cx, |panel, cx| panel.set_notice(Some(text), cx));
             }
             PanelWrite::ExecSql(sql) => {
-                self.panel.update(cx, |panel, cx| panel.set_exec_sql(Some(sql), cx));
+                self.panel
+                    .update(cx, |panel, cx| panel.set_exec_sql(Some(sql), cx));
             }
             PanelWrite::HistoryPos(position) => {
-                self.panel.update(cx, |panel, cx| panel.set_history_pos(position, cx));
+                self.panel
+                    .update(cx, |panel, cx| panel.set_history_pos(position, cx));
             }
         }
     }
@@ -1210,8 +1214,9 @@ impl BasePanel for EditorResultHost {
 
     /// 成为当前标签 → 焦点交给正文内核（不是结果面板：先能打字）
     fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor
-            .update(cx, |view, cx| BasePanel::set_active(view, active, window, cx));
+        self.editor.update(cx, |view, cx| {
+            BasePanel::set_active(view, active, window, cx)
+        });
     }
 
     fn on_removed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1353,7 +1358,9 @@ pub fn fetch_note(item: &result_panel::store::ResultEntry) -> Option<String> {
         // 先看**为什么停**（行数闸门 / 内存闸门 / 页上限各自该给不同的下一步），
         // 看不出原因时才退回「停在哪一层」的说法。
         let why = match facts.stop {
-            FetchStop::RowBudget => "取全部到行数上限（1,000,000 行）——加筛选条件或减少列".to_string(),
+            FetchStop::RowBudget => {
+                "取全部到行数上限（1,000,000 行）——加筛选条件或减少列".to_string()
+            }
             FetchStop::ByteBudget => {
                 "取全部到内存上限（约 256 MiB，估算）——该落盘或改用表档".to_string()
             }

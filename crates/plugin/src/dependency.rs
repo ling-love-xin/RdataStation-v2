@@ -138,17 +138,18 @@ impl DependencyManager {
                 // 此前只处理一层、不递归子依赖）
                 if let Some(plugin) = existing.last()
                     && let Some(mj) = &plugin.manifest_json
-                        && let Ok(sub_manifest) = serde_json::from_str::<PluginManifest>(mj) {
-                            self.resolve_deps_inner(
-                                &sub_manifest.dependencies,
-                                to_install,
-                                existing,
-                                missing,
-                                visited,
-                                recursion_stack,
-                            )
-                            .await?;
-                        }
+                    && let Ok(sub_manifest) = serde_json::from_str::<PluginManifest>(mj)
+                {
+                    self.resolve_deps_inner(
+                        &sub_manifest.dependencies,
+                        to_install,
+                        existing,
+                        missing,
+                        visited,
+                        recursion_stack,
+                    )
+                    .await?;
+                }
 
                 recursion_stack.remove(&dep.id);
             }
@@ -227,19 +228,20 @@ impl DependencyManager {
         let mut queue = vec![plugin];
         while let Some(current) = queue.pop() {
             if let Some(mj) = &current.manifest_json
-                && let Ok(manifest) = serde_json::from_str::<PluginManifest>(mj) {
-                    for dep in &manifest.dependencies {
-                        if visited.insert(dep.id.clone())
-                            && let Some(dep_plugin) = self
-                                .db_manager
-                                .get_plugin_by_code_version(&dep.id, &dep.version)
-                                .await?
-                            {
-                                chain.push(dep.id.clone());
-                                queue.push(dep_plugin);
-                            }
+                && let Ok(manifest) = serde_json::from_str::<PluginManifest>(mj)
+            {
+                for dep in &manifest.dependencies {
+                    if visited.insert(dep.id.clone())
+                        && let Some(dep_plugin) = self
+                            .db_manager
+                            .get_plugin_by_code_version(&dep.id, &dep.version)
+                            .await?
+                    {
+                        chain.push(dep.id.clone());
+                        queue.push(dep_plugin);
                     }
                 }
+            }
         }
 
         Ok(chain)

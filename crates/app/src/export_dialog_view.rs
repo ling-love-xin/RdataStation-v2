@@ -20,8 +20,8 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, WindowExt as _}
 use gpui_kit::*;
 
 use result_panel::export::{
-    CollisionPolicy, DIALOG_FORMATS, ExportDialog, ExportFormat, ExportSettings, ParquetCompression,
-    ParquetVersion, TextCompression, UtcAdjust, format_keyword,
+    CollisionPolicy, DIALOG_FORMATS, ExportDialog, ExportFormat, ExportSettings,
+    ParquetCompression, ParquetVersion, TextCompression, UtcAdjust, format_keyword,
 };
 
 /// 确认后交回宿主的动作（取走即执行一次）
@@ -213,9 +213,7 @@ impl ExportDialogView {
                 self.dialog.parquet_mut().dictionary_size_limit = text.trim().parse::<u64>().ok()
             }
             // 这两个是表达式级参数（`{i: 42}` / `{'k': 'v'}`），原样拼进选项表，不做二次解析
-            FieldId::ParquetFieldIds => {
-                self.dialog.parquet_mut().field_ids = some_if_present(text)
-            }
+            FieldId::ParquetFieldIds => self.dialog.parquet_mut().field_ids = some_if_present(text),
             FieldId::ParquetKvMetadata => {
                 self.dialog.parquet_mut().kv_metadata = some_if_present(text)
             }
@@ -299,12 +297,7 @@ impl ExportDialogView {
                 .dictionary_size_limit
                 .map(|value| value.to_string())
                 .unwrap_or_default(),
-            FieldId::ParquetFieldIds => self
-                .dialog
-                .parquet()
-                .field_ids
-                .clone()
-                .unwrap_or_default(),
+            FieldId::ParquetFieldIds => self.dialog.parquet().field_ids.clone().unwrap_or_default(),
             FieldId::ParquetKvMetadata => self
                 .dialog
                 .parquet()
@@ -335,9 +328,7 @@ impl ExportDialogView {
                 .partition_path
                 .clone()
                 .unwrap_or_default(),
-            FieldId::CommonOrderBy => {
-                self.dialog.common().order_by.clone().unwrap_or_default()
-            }
+            FieldId::CommonOrderBy => self.dialog.common().order_by.clone().unwrap_or_default(),
             FieldId::CommonFileExtension => self
                 .dialog
                 .common()
@@ -365,10 +356,7 @@ impl ExportDialogView {
     /// 确认：收回输入 → 校验参数 → 取走执行动作
     ///
     /// 返回 `None` = 校验没过（内联提示已写好、已重绘）。
-    fn take_confirm(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Option<(ExportSettings, ConfirmHandler)> {
+    fn take_confirm(&mut self, cx: &mut Context<Self>) -> Option<(ExportSettings, ConfirmHandler)> {
         self.collect_all(cx);
         if let Err(error) = self.dialog.validate_options() {
             self.error = Some(error.message());
@@ -460,7 +448,11 @@ impl ExportDialogView {
         Button::new("export-more")
             .with_variant(ButtonVariant::Ghost)
             .small()
-            .label(if open { "收起更多参数" } else { "更多参数" })
+            .label(if open {
+                "收起更多参数"
+            } else {
+                "更多参数"
+            })
             .on_click({
                 let view = cx.entity();
                 move |_, _window, cx| {
@@ -479,8 +471,15 @@ impl ExportDialogView {
         current: TextCompression,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        div().h_flex().gap_1().children(
-            [TextCompression::None, TextCompression::Gzip, TextCompression::Zstd]
+        div()
+            .h_flex()
+            .gap_1()
+            .children(
+                [
+                    TextCompression::None,
+                    TextCompression::Gzip,
+                    TextCompression::Zstd,
+                ]
                 .into_iter()
                 .map(|value| {
                     let view = cx.entity();
@@ -499,9 +498,7 @@ impl ExportDialogView {
                     .on_click(move |_, _window, cx| {
                         view.update(cx, |view, cx| {
                             match target {
-                                CompressionTarget::Csv => {
-                                    view.dialog.csv_mut().compression = value
-                                }
+                                CompressionTarget::Csv => view.dialog.csv_mut().compression = value,
                                 CompressionTarget::Json => {
                                     view.dialog.json_mut().compression = value
                                 }
@@ -510,8 +507,8 @@ impl ExportDialogView {
                         });
                     })
                 }),
-        )
-        .into_any_element()
+            )
+            .into_any_element()
     }
 
     /// 三态开关（不传 / 是 / 否）
@@ -1142,19 +1139,16 @@ impl Render for ExportDialogView {
         let preview = self.dialog.preview("结果集");
         let theme = cx.theme();
 
-        let preview_block = div()
-            .v_flex()
-            .gap_1()
-            .child(
-                div()
-                    .p_2()
-                    .rounded_md()
-                    .bg(theme.colors.list)
-                    .text_xs()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_color(theme.colors.muted_foreground)
-                    .child(SharedString::from(preview)),
-            );
+        let preview_block = div().v_flex().gap_1().child(
+            div()
+                .p_2()
+                .rounded_md()
+                .bg(theme.colors.list)
+                .text_xs()
+                .font_family(theme.mono_font_family.clone())
+                .text_color(theme.colors.muted_foreground)
+                .child(SharedString::from(preview)),
+        );
 
         let error_block = self.error.as_ref().map(|error| {
             div()

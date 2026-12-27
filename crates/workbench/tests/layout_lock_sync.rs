@@ -57,8 +57,5 @@ fn layout_lock_setting_reaches_shared_on_the_next_frame(cx: &mut TestAppContext)
         window.draw(cx).clear(cx);
     });
     let unlocked = cx.update(|_, cx| view.read(cx).shared().layout_locked.get());
-    assert!(
-        !unlocked,
-        "设置改成不锁之后，下一帧必须同步回 Shared"
-    );
+    assert!(!unlocked, "设置改成不锁之后，下一帧必须同步回 Shared");
 }

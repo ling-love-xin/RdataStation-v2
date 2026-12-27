@@ -47,7 +47,10 @@ pub fn submit_install(
             let (note, ok) = match outcome {
                 Ok(note) => (note, true),
                 Err(reason) => (
-                    crate::services::source_errors::explain(&format!("加源失败（{label}）"), &reason),
+                    crate::services::source_errors::explain(
+                        &format!("加源失败（{label}）"),
+                        &reason,
+                    ),
                     false,
                 ),
             };
@@ -79,7 +82,10 @@ pub fn submit_install_sql(
             let (note, ok) = match outcome {
                 Ok(note) => (note, true),
                 Err(reason) => (
-                    crate::services::source_errors::explain(&format!("加源失败（{label}）"), &reason),
+                    crate::services::source_errors::explain(
+                        &format!("加源失败（{label}）"),
+                        &reason,
+                    ),
                     false,
                 ),
             };
@@ -122,14 +128,18 @@ pub fn submit_remove(
 
 /// 取走某个任务号的回执（没有就 `None`）。取走即出队：回执只播一次。
 pub fn take_for(job: u64) -> Option<(String, bool)> {
-    let mut outcomes = OUTCOMES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut outcomes = OUTCOMES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let index = outcomes.iter().position(|(id, _, _)| *id == job)?;
     let (_, note, ok) = outcomes.remove(index);
     Some((note, ok))
 }
 
 fn push(job: u64, note: String, ok: bool) {
-    let mut outcomes = OUTCOMES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut outcomes = OUTCOMES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     outcomes.push((job, note, ok));
 }
 
@@ -140,7 +150,6 @@ fn display_label(draft: &Draft) -> String {
         draft.name.clone()
     }
 }
-
 
 /// 真活儿：装 schema → 写登记。返回给人看的回执。
 pub fn install(
@@ -175,12 +184,19 @@ fn finish(
     replace: bool,
     existing_id: Option<&str>,
 ) -> Result<String, String> {
-    let options_json = serde_json::to_string(draft)
-        .map_err(|error| format!("选项序列化失败：{error}"))?;
+    let options_json =
+        serde_json::to_string(draft).map_err(|error| format!("选项序列化失败：{error}"))?;
     let table_count = objects.len() as i64;
     let label = display_label(draft);
 
-    let registered = register(project_root, draft, &options_json, sql, table_count, existing_id);
+    let registered = register(
+        project_root,
+        draft,
+        &options_json,
+        sql,
+        table_count,
+        existing_id,
+    );
     let note = match registered {
         Ok(()) => format!(
             "已挂载到会话库 `{}`：{table_count} 张对象（{} 个文件，退出即失）",
@@ -320,7 +336,10 @@ mod tests {
         draft.schema = "src_logs".to_string();
         draft.groups = vec![GroupDraft::new(
             GroupKind::Text,
-            vec![SourceFile { path: r"D:\logs\a.log".to_string(), size: 10 }],
+            vec![SourceFile {
+                path: r"D:\logs\a.log".to_string(),
+                size: 10,
+            }],
         )];
         assert_eq!(display_label(&draft), "日志");
         assert_eq!(draft.effective_groups().count(), 1);

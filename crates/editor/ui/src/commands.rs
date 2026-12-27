@@ -129,7 +129,6 @@ pub struct AlignSelection {
 #[action(namespace = editor_ui, no_json)]
 pub struct AlignCustom;
 
-
 /// 本层声明的全部动作标签（顺序 = 声明顺序）
 ///
 /// 作用：让"声明的动作"与"命令分派表"闭合（`tests/panel_view.rs` 断言双向包含），

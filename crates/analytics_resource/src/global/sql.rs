@@ -40,9 +40,7 @@ impl GlobalInstanceStore {
     ) -> Result<T, CoreError> {
         let mut guard = project.0.lock().await;
         let conn = guard.as_mut().ok_or_else(|| {
-            CoreError::common(CommonError::General(
-                "项目 DuckDB 连接已关闭".to_string(),
-            ))
+            CoreError::common(CommonError::General("项目 DuckDB 连接已关闭".to_string()))
         })?;
         f(conn)
     }
@@ -198,7 +196,8 @@ impl GlobalInstanceStore {
     ) -> Result<(Option<i32>, Option<i32>), CoreError> {
         let raw = name.strip_prefix("rds_archive.").unwrap_or(name);
         // 登记列对 parquet 形态给的是 `cas:<sha256>`；直接按它数，不用再查 head。
-        if let Some(sha256) = raw.strip_prefix(crate::store::table_asset::SnapshotStorage::CAS_REF_PREFIX)
+        if let Some(sha256) =
+            raw.strip_prefix(crate::store::table_asset::SnapshotStorage::CAS_REF_PREFIX)
         {
             let read_expr = crate::table_asset::parquet::system_table_cas()?.read_expr(sha256)?;
             return stats_of_expr(&read_expr);
@@ -228,7 +227,9 @@ fn stats_of_expr(source: &str) -> Result<(Option<i32>, Option<i32>), CoreError> 
     let conn = duckdb::Connection::open_in_memory()
         .map_err(|e| duckdb_err("open_in_memory", &e.to_string()))?;
     let rows: i64 = conn
-        .query_row(&format!("SELECT count(*) FROM {source};"), [], |row| row.get(0))
+        .query_row(&format!("SELECT count(*) FROM {source};"), [], |row| {
+            row.get(0)
+        })
         .map_err(|e| duckdb_err("query_count", &e.to_string()))?;
     let columns = conn
         .prepare(&format!("DESCRIBE SELECT * FROM {source};"))

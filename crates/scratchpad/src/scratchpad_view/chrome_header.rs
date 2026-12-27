@@ -2,8 +2,8 @@
 //
 //! 由 `chrome.rs` 拆分而来（W5）：纯搬迁，行为与职责边界未变。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable;
@@ -23,7 +23,12 @@ impl<'a> ScratchpadChrome<'a> {
     /// 分组标题行（「草稿(N)」/「外部引用(N)」共用：紧凑高度 + 弱文字 + 计数）。
     /// 注：分组标题当前由行渲染内联实现，本方法暂无调用方 → 预留。
     #[allow(dead_code)]
-    pub(super) fn scratchpad_group_header(&self, label: &str, count: usize, cx: &mut Context<ScratchpadView>) -> Div {
+    pub(super) fn scratchpad_group_header(
+        &self,
+        label: &str,
+        count: usize,
+        cx: &mut Context<ScratchpadView>,
+    ) -> Div {
         let muted = cx.theme().colors.muted_foreground;
         div()
             .h_flex()
@@ -47,14 +52,21 @@ impl<'a> ScratchpadChrome<'a> {
     /// 行点击 = 打开该草稿并跳到书签行（复用搜索命中的跳行端口，span 置 `None`
     /// 只落光标不选区）。单文件书签操作在编辑器（`Ctrl+Shift+B` / `F8`）；归档侧
     /// 是只读引用查看，不走这条链路。
-    pub(super) fn render_scratchpad_bookmarks_section(&self, cx: &mut Context<ScratchpadView>) -> Div {
+    pub(super) fn render_scratchpad_bookmarks_section(
+        &self,
+        cx: &mut Context<ScratchpadView>,
+    ) -> Div {
         let theme = cx.theme();
         let muted = theme.colors.muted_foreground;
         let hover_bg = theme.colors.list_hover;
         let entity = cx.entity();
         let (expanded, loading, rows) = {
             let view = self.scratchpad.borrow();
-            (view.bookmarks_expanded, view.bookmarks_loading, view.bookmarks.clone())
+            (
+                view.bookmarks_expanded,
+                view.bookmarks_loading,
+                view.bookmarks.clone(),
+            )
         };
         // 展开即触发惰性扫描（与根加载同款「只入队 + 起轮询」；render 纯读约束下
         // 的既有例外——入队本身无 I/O）。
@@ -71,7 +83,9 @@ impl<'a> ScratchpadChrome<'a> {
         let bookmarks_head = GroupHeader::new("sp-bookmarks-head", tr("书签"))
             .debug_selector("sp-bookmarks-head")
             .expanded(expanded)
-            .label_icon(Icon::new(gpui_kit::assets::IconName::Bookmark).size(rems(ui::ICON_SIZE_SM)))
+            .label_icon(
+                Icon::new(gpui_kit::assets::IconName::Bookmark).size(rems(ui::ICON_SIZE_SM)),
+            )
             // 计数是**纯文本紧跟组名**（2026-11-25 用户口径：不要胶囊 / 徽标组件）。
             .count(rows.len(), muted)
             .on_click(toggle);
@@ -88,16 +102,9 @@ impl<'a> ScratchpadChrome<'a> {
                     .child(tr("扫描书签中…")),
             );
         } else if rows.is_empty() {
-            list = list.child(
-                div()
-                    .px_1p5()
-                    .py_1()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(tr(
-                        "暂无书签（编辑器 Ctrl+Shift+B 添加；草稿箱与项目文件的书签都列在这里）",
-                    )),
-            );
+            list = list.child(div().px_1p5().py_1().text_xs().text_color(muted).child(tr(
+                "暂无书签（编辑器 Ctrl+Shift+B 添加；草稿箱与项目文件的书签都列在这里）",
+            )));
         } else {
             for row in &rows {
                 let host = self.host.clone();
@@ -132,12 +139,7 @@ impl<'a> ScratchpadChrome<'a> {
                         .px_1p5()
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .child(name_line),
-                        )
+                        .child(div().flex_none().text_xs().child(name_line))
                         .child(
                             div()
                                 .flex_1()
@@ -163,19 +165,16 @@ impl<'a> ScratchpadChrome<'a> {
             .when(!expanded, |s| s.flex_none())
             .child(bookmarks_head)
             .child(
-                Collapsible::new()
-                    .open(expanded)
-                    .h_full()
-                    .content(
-                        div()
-                            .w_full()
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scrollbar()
-                            .px_1()
-                            .pb_1()
-                            .child(list),
-                    ),
+                Collapsible::new().open(expanded).h_full().content(
+                    div()
+                        .w_full()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scrollbar()
+                        .px_1()
+                        .pb_1()
+                        .child(list),
+                ),
             )
     }
 

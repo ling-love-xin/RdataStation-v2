@@ -1,6 +1,6 @@
 // 责任: editor-model 的 L1 单测（文本几何：行索引、行列互转、行内容边界、块选区、选区规范化）。
 
-use rds_editor_model::text::{columnar_ranges, normalize, LineCol, LineIndex, TextRange};
+use rds_editor_model::text::{LineCol, LineIndex, TextRange, columnar_ranges, normalize};
 
 fn idx(text: &str) -> LineIndex {
     LineIndex::new(text)
@@ -46,7 +46,11 @@ fn offset_to_line_col_counts_chars_not_bytes() {
     // "郑州" 各 3 字节，'\n' 在 6
     assert_eq!(index.offset_to_line_col(text, 0), LineCol::new(0, 0));
     assert_eq!(index.offset_to_line_col(text, 3), LineCol::new(0, 1));
-    assert_eq!(index.offset_to_line_col(text, 6), LineCol::new(0, 2), "换行符处仍是第一行行尾");
+    assert_eq!(
+        index.offset_to_line_col(text, 6),
+        LineCol::new(0, 2),
+        "换行符处仍是第一行行尾"
+    );
     assert_eq!(index.offset_to_line_col(text, 7), LineCol::new(1, 0));
     assert_eq!(index.offset_to_line_col(text, 8), LineCol::new(1, 1));
     // 越界偏移夹到文末（"abc" 三个字符 → 列 3）
@@ -73,8 +77,16 @@ fn column_beyond_line_end_clamps() {
     let index = idx(text);
     // 第一行只有 2 个字符，列 9 夹到行尾
     assert_eq!(index.line_col_to_offset(text, LineCol::new(0, 9)), Some(2));
-    assert_eq!(index.line_col_to_offset(text, LineCol::new(1, 4)), Some(7), "文本总长 7");
-    assert_eq!(index.line_col_to_offset(text, LineCol::new(2, 0)), None, "行号越界是 None");
+    assert_eq!(
+        index.line_col_to_offset(text, LineCol::new(1, 4)),
+        Some(7),
+        "文本总长 7"
+    );
+    assert_eq!(
+        index.line_col_to_offset(text, LineCol::new(2, 0)),
+        None,
+        "行号越界是 None"
+    );
 }
 
 #[test]
@@ -86,7 +98,7 @@ fn columnar_block_produces_one_piece_per_line() {
     assert_eq!(
         pieces,
         vec![
-            TextRange::new(1, 3),  // 第 0 行 "bc"
+            TextRange::new(1, 3), // 第 0 行 "bc"
             // 第 1 行 "a" 长度 1，起始列 1 已到行尾 → 不产出
             TextRange::new(8, 10), // 第 2 行 "bc"（行起点 7）
         ]
@@ -108,7 +120,10 @@ fn columnar_block_is_block_order_independent() {
 fn columnar_block_zero_width_or_out_of_range_is_empty() {
     let text = "abcd\nwxyz";
     let index = idx(text);
-    assert!(columnar_ranges(&index, text, LineCol::new(0, 2), LineCol::new(1, 2)).is_empty(), "零宽块不产出区间");
+    assert!(
+        columnar_ranges(&index, text, LineCol::new(0, 2), LineCol::new(1, 2)).is_empty(),
+        "零宽块不产出区间"
+    );
     assert!(
         columnar_ranges(&index, text, LineCol::new(0, 9), LineCol::new(1, 99)).is_empty(),
         "整块都在所有行之外时不产出"
@@ -125,18 +140,22 @@ fn columnar_block_handles_cjk_and_crlf() {
     let index = idx(text);
     // 取第 0 行的第 1 个字符（"州"），列范围 1..2
     let pieces = columnar_ranges(&index, text, LineCol::new(0, 1), LineCol::new(0, 2));
-    assert_eq!(pieces, vec![TextRange::new(3, 6)], "汉字按字符计列，CRLF 不被吞掉");
+    assert_eq!(
+        pieces,
+        vec![TextRange::new(3, 6)],
+        "汉字按字符计列，CRLF 不被吞掉"
+    );
 }
 
 #[test]
 fn normalize_drops_empty_sorts_and_merges() {
     let ranges = vec![
-        TextRange::new(5, 5),   // 空 → 丢
+        TextRange::new(5, 5), // 空 → 丢
         TextRange::new(3, 6),
         TextRange::new(0, 2),
-        TextRange::new(2, 4),   // 与 [0,2) 相接 → 合并
-        TextRange::new(5, 9),   // 与 [0,4) 不相接；与 [3,6) 重叠 → 合并成 [3,9)
-        TextRange::new(9, 9),   // 空 → 丢
+        TextRange::new(2, 4), // 与 [0,2) 相接 → 合并
+        TextRange::new(5, 9), // 与 [0,4) 不相接；与 [3,6) 重叠 → 合并成 [3,9)
+        TextRange::new(9, 9), // 空 → 丢
     ];
     assert_eq!(
         normalize(ranges),

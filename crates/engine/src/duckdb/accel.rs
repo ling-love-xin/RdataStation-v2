@@ -448,7 +448,10 @@ pub fn extension_state(kind: AccelKind) -> Result<(), String> {
 }
 
 /// 加速源 → 挂载用的 `FederatedSource`（别名由调用方给：加速档要按源唯一）
-fn federated_source(source: &AccelSource, alias: &str) -> super::federation::registry::FederatedSource {
+fn federated_source(
+    source: &AccelSource,
+    alias: &str,
+) -> super::federation::registry::FederatedSource {
     super::federation::registry::FederatedSource {
         conn_id: source.conn_id.clone(),
         alias: alias.to_string(),
@@ -491,9 +494,10 @@ pub fn ensure_on_instance_as(
     let mounted = session.mount_sources(&[federated_source(source, &alias)])?;
     // 挂不上就是这条源不能用：当场说清，而不是等查询报"表不存在"
     if let Some(entry) = mounted.first()
-        && let MountState::Failed(reason) = &entry.state {
-            return Err(reason.clone());
-        }
+        && let MountState::Failed(reason) = &entry.state
+    {
+        return Err(reason.clone());
+    }
     // 未限定名落在这一条源上（与旧加速档的 `USE rds_src` 同一语义），
     // `use_catalog` 同时把 `memory.rds_tmp` 钉回 `search_path`——切换之后临时表还在。
     session.use_catalog(&alias)?;
@@ -528,7 +532,11 @@ pub fn remount_on_instance(source: &AccelSource, owner: &str) -> Result<String, 
         }
     })?;
     let mounted = session.mount_sources(&[federated_source(source, &alias)])?;
-    if let Some(super::federation::registry::MountedSource { state: super::federation::registry::MountState::Failed(reason), .. }) = mounted.first() {
+    if let Some(super::federation::registry::MountedSource {
+        state: super::federation::registry::MountState::Failed(reason),
+        ..
+    }) = mounted.first()
+    {
         return Err(reason.clone());
     }
     session.use_catalog(&alias)?;
@@ -551,10 +559,9 @@ pub(crate) fn ensure_extension(conn: &Connection, kind: AccelKind) -> Result<(),
     // 1) 策略层——这个项目启用了吗？没启用就当场拒，绝不去联网 INSTALL
     //    （否则「项目禁用 PG」会变成「只要挂一次源，全局就多装一个扩展」）；
     // 2) 能力层——本机有没有？没有才 INSTALL（字节落系统目录，全局一份）。
-    if let Err(denied) = super::extensions::project_gate(
-        shared::duckdb_root::current_project().as_deref(),
-        ability,
-    ) {
+    if let Err(denied) =
+        super::extensions::project_gate(shared::duckdb_root::current_project().as_deref(), ability)
+    {
         let reason = denied.message();
         if let Ok(mut failures) = EXTENSION_FAILURES.lock() {
             failures.insert(kind, reason.clone());
@@ -612,11 +619,7 @@ pub(crate) fn list_mounted_tables(
             // L2：表挂进 main，引用写两段（真机台账）；schema 名不进限定名
             format!("{alias_part}.{}", quote_ident(name))
         } else {
-            format!(
-                "{alias_part}.{}.{}",
-                quote_ident(schema),
-                quote_ident(name)
-            )
+            format!("{alias_part}.{}.{}", quote_ident(schema), quote_ident(name))
         }
     };
 
@@ -681,7 +684,6 @@ fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-
 fn query_error(sql: &str, error: &duckdb::Error) -> CoreError {
     CoreError::database(shared::error::DatabaseError::query(sql, error.to_string()))
 }
@@ -689,9 +691,7 @@ fn query_error(sql: &str, error: &duckdb::Error) -> CoreError {
 #[cfg(test)]
 mod tests {
     // 安全模式：**不通配导入**
-    use super::{
-        AccelKind, AccelSource, SOURCE_ALIAS, extension_state, normalize_file_path,
-    };
+    use super::{AccelKind, AccelSource, SOURCE_ALIAS, extension_state, normalize_file_path};
     use crate::duckdb::federation::registry::MountState;
     use crate::duckdb::instance::{AnalysisInstance, AnalysisSession};
     use duckdb::Connection;
@@ -702,14 +702,12 @@ mod tests {
         tag: &str,
         source: &AccelSource,
     ) -> (Arc<AnalysisInstance>, Arc<AnalysisSession>, String) {
-        let instance = AnalysisInstance::open_tagged(tag, std::time::Duration::from_secs(30))
-            .expect("开实例");
+        let instance =
+            AnalysisInstance::open_tagged(tag, std::time::Duration::from_secs(30)).expect("开实例");
         let alias = instance
             .reserve_alias(SOURCE_ALIAS, &source.conn_id, source.kind)
             .expect("取别名");
-        let session = instance
-            .session_for_conn(&source.conn_id)
-            .expect("取会话");
+        let session = instance.session_for_conn(&source.conn_id).expect("取会话");
         let mounted = session
             .mount_sources(&[super::federated_source(source, &alias)])
             .expect("挂载");
@@ -860,11 +858,16 @@ mod tests {
         let tables = instance
             .list_mounted_tables_for_conn("C_owners")
             .expect("列源里的表");
-        let orders = tables.iter().find(|t| t.name == "orders").expect("有 orders 表");
+        let orders = tables
+            .iter()
+            .find(|t| t.name == "orders")
+            .expect("有 orders 表");
         assert!(!orders.is_view);
         // 限定名按挂载别名给三段（DuckDB 文件源不是两段名），粘进 SQL 要真能查
         assert!(
-            orders.qualified.starts_with(&format!("\"{SOURCE_ALIAS}\".")),
+            orders
+                .qualified
+                .starts_with(&format!("\"{SOURCE_ALIAS}\".")),
             "限定名应带挂载别名：{}",
             orders.qualified
         );
@@ -954,7 +957,9 @@ mod tests {
             "2"
         );
         assert!(
-            session.run(&format!("SELECT * FROM {alias}.orders")).is_ok(),
+            session
+                .run(&format!("SELECT * FROM {alias}.orders"))
+                .is_ok(),
             "限定名（别名）也要能走"
         );
         // 重挂不重建连接：会话里的临时表还在
@@ -972,11 +977,7 @@ mod tests {
             .expect("再挂一次");
         session.use_catalog(&alias).expect("USE");
         assert_eq!(
-            session
-                .run("SELECT x FROM keep")
-                .unwrap()
-                .to_rows()[0][0]
-                .to_string(),
+            session.run("SELECT x FROM keep").unwrap().to_rows()[0][0].to_string(),
             "7",
             "重挂不该把会话里的临时表弄丢"
         );
@@ -1032,8 +1033,9 @@ mod tests {
             kind: AccelKind::DuckDb,
             connection_string: "Z:/definitely/missing.duckdb".to_string(),
         };
-        let instance = AnalysisInstance::open_tagged("t_accel_missing", std::time::Duration::from_secs(30))
-            .expect("开实例");
+        let instance =
+            AnalysisInstance::open_tagged("t_accel_missing", std::time::Duration::from_secs(30))
+                .expect("开实例");
         let alias = instance
             .reserve_alias(SOURCE_ALIAS, &source.conn_id, source.kind)
             .expect("取别名");

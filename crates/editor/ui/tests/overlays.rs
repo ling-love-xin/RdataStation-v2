@@ -7,12 +7,12 @@
 use editor_model::contract::lsp::{
     CompletionItem as ModelItem, CompletionKind, LspPosition, Signature, SignatureHelp,
 };
-use rds_editor_ui::body::completion::{build, Match, MAX_VISIBLE};
+use rds_editor_ui::body::completion::{MAX_VISIBLE, Match, build};
 use rds_editor_ui::body::decorations::{
-    Decorations, DiagnosticLevel, Kind, Layer, OutOfOrder, ORDER,
+    Decorations, DiagnosticLevel, Kind, Layer, ORDER, OutOfOrder,
 };
-use rds_editor_ui::body::diagnostics::{at, normalize, offset_of, summary, to_decorations, Diag};
-use rds_editor_ui::body::signature::{from_help, SignatureView};
+use rds_editor_ui::body::diagnostics::{Diag, at, normalize, offset_of, summary, to_decorations};
+use rds_editor_ui::body::signature::{SignatureView, from_help};
 
 fn item(label: &str, insert: &str, kind: CompletionKind) -> ModelItem {
     ModelItem::new(label, "", insert, kind)
@@ -29,7 +29,11 @@ fn completion_orders_by_match_quality_then_kind() {
         item("mycolumn", "mycolumn", CompletionKind::Column),
     ];
     let view = build(&items, "col");
-    let labels: Vec<&str> = view.items().iter().map(|item| item.label.as_str()).collect();
+    let labels: Vec<&str> = view
+        .items()
+        .iter()
+        .map(|item| item.label.as_str())
+        .collect();
     assert_eq!(labels[0], "col", "完全相同排最前");
     assert_eq!(labels[1], "column_x", "同为前缀时列名优先");
     assert_eq!(labels[2], "mycolumn", "包含在后");
@@ -63,7 +67,13 @@ fn completion_drops_unusable_items() {
 #[test]
 fn completion_caps_the_list_and_reports_incomplete() {
     let items: Vec<ModelItem> = (0..20)
-        .map(|index| item(&format!("c{index:02}"), &format!("c{index:02}"), CompletionKind::Column))
+        .map(|index| {
+            item(
+                &format!("c{index:02}"),
+                &format!("c{index:02}"),
+                CompletionKind::Column,
+            )
+        })
         .collect();
     let view = build(&items, "");
     assert_eq!(view.items().len(), MAX_VISIBLE);
@@ -110,11 +120,21 @@ fn signature(label: &str, params: &[&str]) -> Signature {
 
 #[test]
 fn signature_segments_land_on_the_real_parameters() {
-    let view = SignatureView::new(&signature("concat(a TEXT, b TEXT)", &["a TEXT", "b TEXT"]), 1);
+    let view = SignatureView::new(
+        &signature("concat(a TEXT, b TEXT)", &["a TEXT", "b TEXT"]),
+        1,
+    );
     assert_eq!(view.segments.len(), 2);
-    let active = view.segments.iter().find(|segment| segment.index == 1).expect("有第二个参数");
+    let active = view
+        .segments
+        .iter()
+        .find(|segment| segment.index == 1)
+        .expect("有第二个参数");
     assert!(active.contains(active.start));
-    assert!(!view.is_active_at(view.segments[0].start), "第一个参数不是当前高亮");
+    assert!(
+        !view.is_active_at(view.segments[0].start),
+        "第一个参数不是当前高亮"
+    );
     assert_eq!(view.active_text().map(|text| text.trim()), Some("b TEXT"));
 }
 
@@ -153,7 +173,11 @@ fn signature_help_filters_blank_and_clamps_active() {
     view.next();
     assert_eq!(view.active_signature(), 1);
     view.shift_param(3);
-    assert_eq!(view.current().and_then(|current| current.active), Some(0), "参数下标夹住");
+    assert_eq!(
+        view.current().and_then(|current| current.active),
+        Some(0),
+        "参数下标夹住"
+    );
 }
 
 // ---------------------------------------------------------------- 诊断
@@ -215,7 +239,13 @@ fn diagnostics_install_into_the_diagnostics_layer_only() {
     })
     .expect("脏区可以单独装");
     let error = to_decorations(&items, &mut late).expect_err("诊断不能压在脏区之后");
-    assert_eq!(error, OutOfOrder { last: Layer::Dirty, pushed: Layer::Diagnostics });
+    assert_eq!(
+        error,
+        OutOfOrder {
+            last: Layer::Dirty,
+            pushed: Layer::Diagnostics
+        }
+    );
     assert_eq!(ORDER.len(), 5);
 }
 
@@ -230,7 +260,15 @@ fn diagnostics_summary_counts_by_level() {
     ];
     let items = normalize(items, 10);
     let totals = summary(&items);
-    assert_eq!((totals.errors, totals.warnings, totals.others, totals.total()), (2, 1, 2, 5));
+    assert_eq!(
+        (
+            totals.errors,
+            totals.warnings,
+            totals.others,
+            totals.total()
+        ),
+        (2, 1, 2, 5)
+    );
     assert_eq!(
         totals.label().as_deref(),
         Some("2 个错误 · 1 个警告 · 2 条提示")
@@ -250,7 +288,10 @@ fn diagnostics_at_offset_prefers_the_heaviest() {
     );
     assert_eq!(at(&items, 5).map(|item| item.message.as_str()), Some("e"));
     assert_eq!(at(&items, 2).map(|item| item.message.as_str()), Some("w"));
-    assert_eq!(at(&items, 9).map(|item| item.message.as_str()), Some("point"));
+    assert_eq!(
+        at(&items, 9).map(|item| item.message.as_str()),
+        Some("point")
+    );
     assert_eq!(at(&items, 20), None, "超出所有区间");
 }
 
@@ -260,6 +301,14 @@ fn diagnostics_offset_of_maps_line_and_character() {
     assert_eq!(offset_of(text, LspPosition::new(0, 0)), 0);
     assert_eq!(offset_of(text, LspPosition::new(1, 0)), 10);
     assert_eq!(offset_of(text, LspPosition::new(1, 4)), 14);
-    assert_eq!(offset_of(text, LspPosition::new(9, 0)), text.len(), "行越界给文末");
-    assert_eq!(offset_of(text, LspPosition::new(0, 99)), 9, "列越界夹到行尾");
+    assert_eq!(
+        offset_of(text, LspPosition::new(9, 0)),
+        text.len(),
+        "行越界给文末"
+    );
+    assert_eq!(
+        offset_of(text, LspPosition::new(0, 99)),
+        9,
+        "列越界夹到行尾"
+    );
 }

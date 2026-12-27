@@ -163,7 +163,10 @@ fn dump_secrets(conn: &duckdb::Connection, tag: &str) {
     let mut stmt = match conn.prepare("SELECT * FROM duckdb_secrets()") {
         Ok(stmt) => stmt,
         Err(error) => {
-            eprintln!("⚠️ {tag}：查不了 duckdb_secrets()：{}", first_line(&error.to_string()));
+            eprintln!(
+                "⚠️ {tag}：查不了 duckdb_secrets()：{}",
+                first_line(&error.to_string())
+            );
             return;
         }
     };
@@ -232,7 +235,9 @@ fn probe_secret_scope_and_storage() {
         try_sql(
             &conn,
             "CREATE PERSISTENT SECRET",
-            &format!("CREATE PERSISTENT SECRET s_persist (TYPE MYSQL, HOST 'h', PORT 3306, USER 'u', PASSWORD '{PW_PERSIST}', DATABASE 'd')"),
+            &format!(
+                "CREATE PERSISTENT SECRET s_persist (TYPE MYSQL, HOST 'h', PORT 3306, USER 'u', PASSWORD '{PW_PERSIST}', DATABASE 'd')"
+            ),
         );
         dump_secrets(&conn, "本连接");
     } else {
@@ -397,7 +402,10 @@ fn pg_stub() -> (u16, mpsc::Receiver<Option<String>>) {
             body = next;
         }
         if version_of(&body) != 196608 {
-            eprintln!("⚠️ 假服务端：不像 Postgres 启动包（版本码 {}）", version_of(&body));
+            eprintln!(
+                "⚠️ 假服务端：不像 Postgres 启动包（版本码 {}）",
+                version_of(&body)
+            );
             send_none(&tx);
             return;
         }
@@ -851,7 +859,9 @@ fn probe_mysql_scanner_consumes_secret() {
         drop(conn);
     }
 
-    let control = captured[2].clone().expect("对照组必须拿到认证响应，否则探针失效");
+    let control = captured[2]
+        .clone()
+        .expect("对照组必须拿到认证响应，否则探针失效");
 
     // 附加：ATTACH 里显式点名 Secret
     for option in ["SECRET", "SECRET_NAME"] {

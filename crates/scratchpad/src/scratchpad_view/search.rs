@@ -6,14 +6,14 @@
 //! [`content_search::view`]（用户点名 2026-10-10 抽 crate，命令面板可复用）；
 //! 草稿箱只负责把后端结果组装成 [`content_search::view::SearchView`]（见 `search_view_from_payload`）。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 use super::primitives::scratchpad_absolute_time;
 use content_search::view::{SearchHit, SearchView};
+use gpui_kit::component::Size;
 use gpui_kit::component::description_list::{DescriptionList, DescriptionText};
 use gpui_kit::component::hover_card::HoverCard;
-use gpui_kit::component::Size;
 
 /// 冲突 Diff 面板的载荷（草稿箱经宿主端口投给中央编辑区）。
 ///

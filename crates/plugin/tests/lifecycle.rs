@@ -508,7 +508,10 @@ async fn payload_change_restarts_plugin_without_asking_for_reload() {
     write_plugin(&dir.0, "com.example.payload", "v1");
     manager.scan_and_diff_plugins().await.unwrap();
     assert_eq!(
-        manager.get_loaded_plugin("com.example.payload").unwrap().status,
+        manager
+            .get_loaded_plugin("com.example.payload")
+            .unwrap()
+            .status,
         LoadStatus::Active
     );
 
@@ -524,7 +527,10 @@ async fn payload_change_restarts_plugin_without_asking_for_reload() {
     assert!(manager.pending_reloads().is_empty());
     // 重启 = 停用 + 激活，终态必须是 Active（不能停在 Loaded 装成「已启动」）
     assert_eq!(
-        manager.get_loaded_plugin("com.example.payload").unwrap().status,
+        manager
+            .get_loaded_plugin("com.example.payload")
+            .unwrap()
+            .status,
         LoadStatus::Active
     );
 

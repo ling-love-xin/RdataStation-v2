@@ -1,4 +1,4 @@
-﻿//! 表资产快照闭环：显式归档、版本恢复、checkout 到工作表、再归档。
+//! 表资产快照闭环：显式归档、版本恢复、checkout 到工作表、再归档。
 //!
 //! 分工：
 //! - 本模块负责 DuckDB 物理动作（DESCRIBE / 指纹 / CTAS / DROP）与编排；
@@ -14,18 +14,18 @@
 
 use std::sync::Arc;
 
-use engine::persistence::project_db::ProjectDuckdbConnection;
 use engine::persistence::ProjectDatabaseManager;
+use engine::persistence::project_db::ProjectDuckdbConnection;
 use shared::error::{CommonError, CoreError, StorageError};
 
 use crate::model::{ArchiveBinding, ArchiveKind, NewArchiveInput, PayloadMode, TimelineEventKind};
+use crate::store::AnalyticsResourceStore;
 use crate::store::table_asset::{
     NewTableSnapshot, NewTableVersion, SnapshotInstance, SnapshotState, TableCheckoutLease,
     TableSnapshot,
 };
-use crate::store::AnalyticsResourceStore;
 use crate::table_asset::manifest::{
-    snapshot_table_name, work_table_name, DataFingerprint, TableColumn, TableManifest, TableSchema,
+    DataFingerprint, TableColumn, TableManifest, TableSchema, snapshot_table_name, work_table_name,
 };
 use crate::table_asset::parquet::system_table_cas;
 
@@ -163,7 +163,13 @@ pub async fn archive_table(
                 // 冻结 = 在项目库里建一张 `rds_archive.arc_<snapshot>` 只读快照：
                 // 本体跟着项目文件走，拷走项目目录就能带走资产（不依赖系统 CAS）。
                 let physical_table = snapshot_table_name(&snapshot_id);
-                copy_table(conn, &source_schema, &source_table, "rds_archive", &physical_table)?;
+                copy_table(
+                    conn,
+                    &source_schema,
+                    &source_table,
+                    "rds_archive",
+                    &physical_table,
+                )?;
                 NewTableSnapshot::physical(
                     snapshot_id,
                     SnapshotInstance::Project,
@@ -184,13 +190,16 @@ pub async fn archive_table(
     let outcome = async {
         match existing {
             Some(current) => {
-                let head = store.table_asset_version(&current.id, current.version).await?;
+                let head = store
+                    .table_asset_version(&current.id, current.version)
+                    .await?;
                 let same_as_head = head
                     .as_ref()
                     .map(|version| version.manifest_id == manifest.manifest_id)
                     .unwrap_or(false);
                 if same_as_head
-                    && current.analytics_table.as_deref() == Some(snapshot.analytics_table_ref().as_str())
+                    && current.analytics_table.as_deref()
+                        == Some(snapshot.analytics_table_ref().as_str())
                 {
                     // 这条路径提前返回，不会走到函数尾部的消费；源表的消费在这里就地做，
                     // 守卫传**快照落点**（表形态 `arc_<snapshot>`、parquet 形态 sha256），
@@ -625,9 +634,12 @@ pub async fn consume_table_checkout(
     };
 
     if unchanged {
-        store.consume_table_lease(&lease.lease_id, current.version).await?;
-        let work_dropped =
-            drop_table(duckdb, &lease.work_schema, &lease.work_table).await.is_ok();
+        store
+            .consume_table_lease(&lease.lease_id, current.version)
+            .await?;
+        let work_dropped = drop_table(duckdb, &lease.work_schema, &lease.work_table)
+            .await
+            .is_ok();
         return Ok(TableConsumeOutcome {
             resource_id: current.id,
             version: current.version,
@@ -775,8 +787,11 @@ pub fn manifest_for_source(
 
 /// 物理表是否存在（当前 catalog 内）。
 pub fn table_exists(conn: &duckdb::Connection, schema: &str, table: &str) -> bool {
-    conn.prepare(&format!("SELECT * FROM {} LIMIT 0", qualified_name(schema, table)))
-        .is_ok()
+    conn.prepare(&format!(
+        "SELECT * FROM {} LIMIT 0",
+        qualified_name(schema, table)
+    ))
+    .is_ok()
 }
 
 /// 快照在**本机**是否真有数据：表形态查 catalog，parquet 形态查 CAS blob。
@@ -862,11 +877,7 @@ async fn drop_table(
     .map_err(|error| db_err("drop_table", error))
 }
 
-async fn drop_table_best_effort(
-    duckdb: &Arc<ProjectDuckdbConnection>,
-    schema: &str,
-    table: &str,
-) {
+async fn drop_table_best_effort(duckdb: &Arc<ProjectDuckdbConnection>, schema: &str, table: &str) {
     if let Err(error) = drop_table(duckdb, schema, table).await {
         tracing::warn!(schema, table, error = %error, "清理物理表失败");
     }
@@ -1045,9 +1056,13 @@ mod tests {
             "CREATE TABLE main.orders_v2 AS SELECT 1::BIGINT AS id, 'b'::VARCHAR AS side;",
         )
         .await;
-        let error = archive_table(&env.store, &env.duckdb, &archive_request("订单", "orders_v2"))
-            .await
-            .expect_err("同名但未指定 asset_id 必须拒绝");
+        let error = archive_table(
+            &env.store,
+            &env.duckdb,
+            &archive_request("订单", "orders_v2"),
+        )
+        .await
+        .expect_err("同名但未指定 asset_id 必须拒绝");
         assert!(
             error.to_string().contains("asset_id"),
             "错误要告诉调用方显式指定资产 id，实际：{error}"
@@ -1089,18 +1104,19 @@ mod tests {
         )
         .await;
         {
-            let conn = env.manager.sqlite_pool().acquire().await.expect("sqlite conn");
+            let conn = env
+                .manager
+                .sqlite_pool()
+                .acquire()
+                .await
+                .expect("sqlite conn");
             conn.inner()
                 .expect("sqlite inner")
                 .execute(
                     "INSERT INTO table_asset_versions \
                      (asset_id, version, snapshot_id, manifest_id, parent_version, created_at) \
                      VALUES (?1, 2, ?2, ?3, 1, '2026-11-27T00:00:00Z')",
-                    rusqlite::params![
-                        &first.resource_id,
-                        &first.snapshot_id,
-                        &first.manifest_id,
-                    ],
+                    rusqlite::params![&first.resource_id, &first.snapshot_id, &first.manifest_id,],
                 )
                 .expect("seed conflicting v2 row");
         }
@@ -1147,9 +1163,13 @@ mod tests {
             "CREATE TABLE main.orders AS SELECT 1::BIGINT AS id;",
         )
         .await;
-        let v1 = archive_table(&env.store, &env.duckdb, &archive_request("同内容再归档", "orders"))
-            .await
-            .expect("archive v1");
+        let v1 = archive_table(
+            &env.store,
+            &env.duckdb,
+            &archive_request("同内容再归档", "orders"),
+        )
+        .await
+        .expect("archive v1");
         assert!(v1.source_consumed, "首次归档必须消费源表");
         assert!(
             !exists(&env.duckdb, "main", "orders").await,
@@ -1192,9 +1212,13 @@ mod tests {
             "CREATE TABLE main.orders AS SELECT 1::BIGINT AS id;",
         )
         .await;
-        let v1 = archive_table(&env.store, &env.duckdb, &archive_request("缺表回退", "orders"))
-            .await
-            .expect("archive v1");
+        let v1 = archive_table(
+            &env.store,
+            &env.duckdb,
+            &archive_request("缺表回退", "orders"),
+        )
+        .await
+        .expect("archive v1");
         exec(
             &env.duckdb,
             "CREATE TABLE main.orders AS SELECT 2::BIGINT AS id;",
@@ -1252,9 +1276,13 @@ mod tests {
             "CREATE TABLE main.orders AS SELECT 1::BIGINT AS id;",
         )
         .await;
-        let v1 = archive_table(&env.store, &env.duckdb, &archive_request("缺表回退2", "orders"))
-            .await
-            .expect("archive v1");
+        let v1 = archive_table(
+            &env.store,
+            &env.duckdb,
+            &archive_request("缺表回退2", "orders"),
+        )
+        .await
+        .expect("archive v1");
         exec(
             &env.duckdb,
             "CREATE TABLE main.orders AS SELECT 2::BIGINT AS id;",
@@ -1308,9 +1336,13 @@ mod tests {
             "CREATE TABLE main.orders AS SELECT 1::BIGINT AS id;",
         )
         .await;
-        let archived = archive_table(&env.store, &env.duckdb, &archive_request("缺表检出", "orders"))
-            .await
-            .expect("archive");
+        let archived = archive_table(
+            &env.store,
+            &env.duckdb,
+            &archive_request("缺表检出", "orders"),
+        )
+        .await
+        .expect("archive");
         drop_snapshot_table(&env, &archived.snapshot_id).await;
 
         let error = checkout_table_asset(&env.store, &env.duckdb, &archived.resource_id)
@@ -1340,9 +1372,13 @@ mod tests {
         )
         .await;
 
-        let outcome = archive_table(&env.store, &env.duckdb, &archive_request("订单快照", "orders"))
-            .await
-            .expect("archive");
+        let outcome = archive_table(
+            &env.store,
+            &env.duckdb,
+            &archive_request("订单快照", "orders"),
+        )
+        .await
+        .expect("archive");
 
         assert_eq!(outcome.version, 1);
         assert!(outcome.source_consumed, "显式归档消费源表");
@@ -1368,10 +1404,7 @@ mod tests {
             Some(snapshot_table.as_str()),
             "项目侧登记列写物理快照表名，不写 cas: 前缀"
         );
-        assert!(
-            !exists(&env.duckdb, "main", "orders").await,
-            "源表已被消费"
-        );
+        assert!(!exists(&env.duckdb, "main", "orders").await, "源表已被消费");
         assert_eq!(
             query_count(
                 &env.duckdb,
@@ -1444,12 +1477,13 @@ mod tests {
         assert_eq!(consumed.version, 2);
         assert!(consumed.created_new_version);
         assert!(consumed.work_dropped);
-        assert!(env
-            .store
-            .active_table_lease(&archived.resource_id)
-            .await
-            .expect("lease")
-            .is_none());
+        assert!(
+            env.store
+                .active_table_lease(&archived.resource_id)
+                .await
+                .expect("lease")
+                .is_none()
+        );
 
         let abandoned = checkout_table_asset(&env.store, &env.duckdb, &archived.resource_id)
             .await
@@ -1457,12 +1491,7 @@ mod tests {
         abandon_table_checkout(&env.store, &env.duckdb, &archived.resource_id)
             .await
             .expect("abandon");
-        assert!(!exists(
-            &env.duckdb,
-            &abandoned.work_schema,
-            &abandoned.work_table
-        )
-        .await);
+        assert!(!exists(&env.duckdb, &abandoned.work_schema, &abandoned.work_table).await);
 
         let restored = restore_table_asset_version(&env.store, &archived.resource_id, 1)
             .await
@@ -1488,7 +1517,10 @@ mod tests {
             .await
             .expect("versions");
         assert_eq!(versions.len(), 3, "v1/v2/v3 都保留");
-        assert_eq!(versions[2].manifest_id, versions[0].manifest_id, "恢复共享 v1 manifest");
+        assert_eq!(
+            versions[2].manifest_id, versions[0].manifest_id,
+            "恢复共享 v1 manifest"
+        );
         cleanup(env);
     }
 
@@ -1497,11 +1529,7 @@ mod tests {
     /// 这是刀 2 要验的核心路径：读取面必须按 `storage` 分派，而不是去 `rds_archive`
     /// 里找 `cas.<sha>` 这种根本不存在的表。
     async fn commit_parquet_version(env: &Env, asset_id: &str, sha256: &str) -> i32 {
-        let current = env
-            .store
-            .get_resource_by_id(asset_id)
-            .await
-            .expect("row");
+        let current = env.store.get_resource_by_id(asset_id).await.expect("row");
         let head = env
             .store
             .table_asset_version(asset_id, current.version)
@@ -1649,7 +1677,11 @@ mod tests {
             .await
             .expect("snapshot")
             .expect("snapshot row");
-        assert_eq!(snapshot.state, SnapshotState::Missing, "缺 blob 要落 missing");
+        assert_eq!(
+            snapshot.state,
+            SnapshotState::Missing,
+            "缺 blob 要落 missing"
+        );
         cleanup(env);
     }
 }

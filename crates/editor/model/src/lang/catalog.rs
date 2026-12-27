@@ -22,9 +22,7 @@
 use crate::fold::FoldPlan;
 use crate::ids::LangId;
 use crate::indent::IndentRules;
-use crate::lang::{
-    CommentSyntax, HighlightPlan, LangProfile, LspPolicy,
-};
+use crate::lang::{CommentSyntax, HighlightPlan, LangProfile, LspPolicy};
 
 pub const YAML: LangId = LangId::new("yaml");
 pub const TOML: LangId = LangId::new("toml");
@@ -68,7 +66,9 @@ pub const YAML_PROFILE: LangProfile = LangProfile {
     id: YAML,
     label: "YAML",
     extensions: &["yaml", "yml"],
-    highlight: HighlightPlan::Syntect { syntax: Some("YAML") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("YAML"),
+    },
     indent: IndentRules::spaces_2(),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -81,7 +81,9 @@ pub const TOML_PROFILE: LangProfile = LangProfile {
     id: TOML,
     label: "TOML",
     extensions: &["toml"],
-    highlight: HighlightPlan::Syntect { syntax: Some("TOML") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("TOML"),
+    },
     indent: IndentRules::spaces_2(),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -96,7 +98,9 @@ pub const INI_PROFILE: LangProfile = LangProfile {
     id: INI,
     label: "INI",
     extensions: &["ini", "cfg", "inf"],
-    highlight: HighlightPlan::Syntect { syntax: Some("INI") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("INI"),
+    },
     indent: IndentRules::spaces_2(),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -109,7 +113,9 @@ pub const PROPERTIES_PROFILE: LangProfile = LangProfile {
     id: PROPERTIES,
     label: "Properties",
     extensions: &["properties"],
-    highlight: HighlightPlan::Syntect { syntax: Some("Java Properties") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("Java Properties"),
+    },
     indent: IndentRules::spaces_2(),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -122,7 +128,9 @@ pub const XML_PROFILE: LangProfile = LangProfile {
     id: XML,
     label: "XML",
     extensions: &["xml", "xsd", "xslt", "svg", "xaml", "rss"],
-    highlight: HighlightPlan::Syntect { syntax: Some("XML") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("XML"),
+    },
     indent: IndentRules::spaces_2(),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -135,7 +143,9 @@ pub const HTML_PROFILE: LangProfile = LangProfile {
     id: HTML,
     label: "HTML",
     extensions: &["html", "htm", "xhtml"],
-    highlight: HighlightPlan::Syntect { syntax: Some("HTML") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("HTML"),
+    },
     indent: IndentRules::spaces_2(),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -149,7 +159,9 @@ pub const CSS_PROFILE: LangProfile = LangProfile {
     id: CSS,
     label: "CSS",
     extensions: &["css"],
-    highlight: HighlightPlan::Syntect { syntax: Some("CSS") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("CSS"),
+    },
     indent: IndentRules::spaces_2(),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -162,7 +174,9 @@ pub const SCSS_PROFILE: LangProfile = LangProfile {
     id: SCSS,
     label: "SCSS",
     extensions: &["scss"],
-    highlight: HighlightPlan::Syntect { syntax: Some("SCSS") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("SCSS"),
+    },
     indent: IndentRules::spaces_2(),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -176,7 +190,9 @@ pub const JAVASCRIPT_PROFILE: LangProfile = LangProfile {
     id: JAVASCRIPT,
     label: "JavaScript",
     extensions: &["js", "mjs", "cjs"],
-    highlight: HighlightPlan::Syntect { syntax: Some("JavaScript") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("JavaScript"),
+    },
     indent: IndentRules::spaces_2(),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -189,7 +205,9 @@ pub const TYPESCRIPT_PROFILE: LangProfile = LangProfile {
     id: TYPESCRIPT,
     label: "TypeScript",
     extensions: &["ts", "mts", "cts"],
-    highlight: HighlightPlan::Syntect { syntax: Some("TypeScript") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("TypeScript"),
+    },
     indent: IndentRules::spaces_2(),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -203,7 +221,9 @@ pub const TSX_PROFILE: LangProfile = LangProfile {
     id: TSX,
     label: "TSX",
     extensions: &["tsx"],
-    highlight: HighlightPlan::Syntect { syntax: Some("TypeScriptReact") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("TypeScriptReact"),
+    },
     indent: IndentRules::spaces_2(),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -216,7 +236,9 @@ pub const SHELL_PROFILE: LangProfile = LangProfile {
     id: SHELL,
     label: "Shell",
     extensions: &["sh", "bash", "zsh"],
-    highlight: HighlightPlan::Syntect { syntax: Some("Bourne Again Shell (bash)") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("Bourne Again Shell (bash)"),
+    },
     indent: IndentRules::spaces_2(),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -230,7 +252,9 @@ pub const BATCH_PROFILE: LangProfile = LangProfile {
     id: BATCH,
     label: "Batch",
     extensions: &["bat", "cmd"],
-    highlight: HighlightPlan::Syntect { syntax: Some("Batch File") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("Batch File"),
+    },
     indent: IndentRules::spaces_2(),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -245,7 +269,9 @@ pub const DOCKERFILE_PROFILE: LangProfile = LangProfile {
     id: DOCKERFILE,
     label: "Dockerfile",
     extensions: &["dockerfile", "containerfile"],
-    highlight: HighlightPlan::Syntect { syntax: Some("Dockerfile") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("Dockerfile"),
+    },
     indent: IndentRules::spaces_2(),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -259,7 +285,9 @@ pub const MAKEFILE_PROFILE: LangProfile = LangProfile {
     id: MAKEFILE,
     label: "Makefile",
     extensions: &["makefile", "mk", "make"],
-    highlight: HighlightPlan::Syntect { syntax: Some("Makefile") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("Makefile"),
+    },
     indent: IndentRules::tabs(),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -273,7 +301,9 @@ pub const DIFF_PROFILE: LangProfile = LangProfile {
     id: DIFF,
     label: "Diff",
     extensions: &["diff", "patch"],
-    highlight: HighlightPlan::Syntect { syntax: Some("Diff") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("Diff"),
+    },
     indent: IndentRules::spaces_2(),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -300,7 +330,9 @@ pub const JAVA_PROFILE: LangProfile = LangProfile {
     id: JAVA,
     label: "Java",
     extensions: &["java"],
-    highlight: HighlightPlan::Syntect { syntax: Some("Java") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("Java"),
+    },
     indent: IndentRules::new(4, false),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -313,7 +345,9 @@ pub const KOTLIN_PROFILE: LangProfile = LangProfile {
     id: KOTLIN,
     label: "Kotlin",
     extensions: &["kt", "kts"],
-    highlight: HighlightPlan::Syntect { syntax: Some("Kotlin") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("Kotlin"),
+    },
     indent: IndentRules::new(4, false),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -339,7 +373,9 @@ pub const CPP_PROFILE: LangProfile = LangProfile {
     id: CPP,
     label: "C++",
     extensions: &["cpp", "cc", "cxx", "c++", "hpp", "hh", "hxx"],
-    highlight: HighlightPlan::Syntect { syntax: Some("C++") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("C++"),
+    },
     indent: IndentRules::new(4, false),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -365,7 +401,9 @@ pub const PHP_PROFILE: LangProfile = LangProfile {
     id: PHP,
     label: "PHP",
     extensions: &["php"],
-    highlight: HighlightPlan::Syntect { syntax: Some("PHP") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("PHP"),
+    },
     indent: IndentRules::new(4, false),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -378,7 +416,9 @@ pub const RUBY_PROFILE: LangProfile = LangProfile {
     id: RUBY,
     label: "Ruby",
     extensions: &["rb"],
-    highlight: HighlightPlan::Syntect { syntax: Some("Ruby") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("Ruby"),
+    },
     indent: IndentRules::spaces_2(),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -391,7 +431,9 @@ pub const LUA_PROFILE: LangProfile = LangProfile {
     id: LUA,
     label: "Lua",
     extensions: &["lua"],
-    highlight: HighlightPlan::Syntect { syntax: Some("Lua") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("Lua"),
+    },
     indent: IndentRules::spaces_2(),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -404,7 +446,9 @@ pub const SCALA_PROFILE: LangProfile = LangProfile {
     id: SCALA,
     label: "Scala",
     extensions: &["scala", "sc"],
-    highlight: HighlightPlan::Syntect { syntax: Some("Scala") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("Scala"),
+    },
     indent: IndentRules::spaces_2(),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -417,7 +461,9 @@ pub const SWIFT_PROFILE: LangProfile = LangProfile {
     id: SWIFT,
     label: "Swift",
     extensions: &["swift"],
-    highlight: HighlightPlan::Syntect { syntax: Some("Swift") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("Swift"),
+    },
     indent: IndentRules::new(4, false),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -443,7 +489,9 @@ pub const GRAPHQL_PROFILE: LangProfile = LangProfile {
     id: GRAPHQL,
     label: "GraphQL",
     extensions: &["graphql", "gql"],
-    highlight: HighlightPlan::Syntect { syntax: Some("GraphQL") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("GraphQL"),
+    },
     indent: IndentRules::spaces_2(),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -456,7 +504,9 @@ pub const PROTOBUF_PROFILE: LangProfile = LangProfile {
     id: PROTOBUF,
     label: "Protobuf",
     extensions: &["proto"],
-    highlight: HighlightPlan::Syntect { syntax: Some("Protocol Buffer") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("Protocol Buffer"),
+    },
     indent: IndentRules::spaces_2(),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -469,7 +519,9 @@ pub const TERRAFORM_PROFILE: LangProfile = LangProfile {
     id: TERRAFORM,
     label: "Terraform",
     extensions: &["tf", "tfvars", "hcl"],
-    highlight: HighlightPlan::Syntect { syntax: Some("Terraform") },
+    highlight: HighlightPlan::Syntect {
+        syntax: Some("Terraform"),
+    },
     indent: IndentRules::spaces_2(),
     completion: &[],
     lsp: LspPolicy::Off,

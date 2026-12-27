@@ -145,4 +145,3 @@ pub fn refresh_item_label(current: ExecChannel) -> Option<&'static str> {
         .runs_locally()
         .then_some("重新挂载源库（刷新表清单）")
 }
-

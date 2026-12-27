@@ -233,12 +233,9 @@ pub fn open_visible_databases_dialog(
                     )
                     .child(list),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(tr("取消勾选 = 树里隐藏（含系统对象）；确定后立即生效并重载该连接。")),
-            )
+            .child(div().text_xs().text_color(muted).child(tr(
+                "取消勾选 = 树里隐藏（含系统对象）；确定后立即生效并重载该连接。",
+            )))
             .footer(
                 DialogFooter::new()
                     .child(Button::new("vis-apply").label(tr("确定")).on_click({

@@ -113,11 +113,10 @@ impl MockPanel {
         let work = cx.background_executor().spawn(async move {
             // 项目库的打开与读写要 tokio 运行时（GPUI 后台线程不带）：`core_history::drive` 自己进一个
             match task {
-                HistoryTask::List => core_history::drive(core_history::list(
-                    &root,
-                    core_history::HISTORY_LIMIT,
-                ))
-                .map(HistoryReply::Listed),
+                HistoryTask::List => {
+                    core_history::drive(core_history::list(&root, core_history::HISTORY_LIMIT))
+                        .map(HistoryReply::Listed)
+                }
                 HistoryTask::Delete(id) => core_history::drive(core_history::delete(
                     &root,
                     &id,

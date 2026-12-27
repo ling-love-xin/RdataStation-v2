@@ -18,13 +18,13 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use rds_connection_dialog::components::connection_dialog::ManagerKind;
-use rds_connection_dialog::host::ConnectionDialogHost;
-use rds_connection_dialog::ConnectionDialogState;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::{ActiveTheme as _, Root, TitleBar};
 use gpui_kit::*;
 use project::ui::OpenProject;
+use rds_connection_dialog::ConnectionDialogState;
+use rds_connection_dialog::components::connection_dialog::ManagerKind;
+use rds_connection_dialog::host::ConnectionDialogHost;
 use workbench_shell::model::ConnectionItem;
 
 /// 宿主能力的最小实现：面板要的是「重绘 + 当前项目 + 两个项目入口 + 保存后副作用」。

@@ -2,7 +2,6 @@
 
 use super::*;
 
-
 impl GeneratorLibraryState {
     /// 按 base 当前选中重建参数行（身份变化由 `Confirm` 订阅驱动；旧输入不保留——
     /// 换生成器 = 换参数集，沿用旧值反而误导）。
@@ -76,7 +75,13 @@ impl GeneratorLibraryState {
     }
 
     /// 标量参数 Change：校验值合法性（值存在输入框里，`patched_config` 现读现 patch）。
-    pub(crate) fn commit_scalar(&mut self, key: &str, text: &str, kind: ParamKind, cx: &mut Context<Self>) {
+    pub(crate) fn commit_scalar(
+        &mut self,
+        key: &str,
+        text: &str,
+        kind: ParamKind,
+        cx: &mut Context<Self>,
+    ) {
         let Some(draft) = self.create.as_mut() else {
             return;
         };

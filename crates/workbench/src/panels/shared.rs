@@ -851,10 +851,7 @@ impl Shared {
     }
 
     /// 装配期放入结果集整表洞察口。
-    pub fn install_insight_result_set(
-        &self,
-        port: crate::editor_seam::InsightResultSetPort,
-    ) {
+    pub fn install_insight_result_set(&self, port: crate::editor_seam::InsightResultSetPort) {
         *self.insight_result_set_slot.borrow_mut() = Some(port);
     }
 
@@ -922,10 +919,7 @@ impl Shared {
     ///
     /// 项目根现取现传：实现方拿它决定本机层落项目内还是应用数据根，
     /// 不持有 `Shared`（否则插座成环）。
-    pub fn doc_meta_groups(
-        &self,
-        path: &std::path::Path,
-    ) -> Vec<shared::doc_meta_view::MetaGroup> {
+    pub fn doc_meta_groups(&self, path: &std::path::Path) -> Vec<shared::doc_meta_view::MetaGroup> {
         let root = self.project_root();
         self.doc_meta
             .borrow()

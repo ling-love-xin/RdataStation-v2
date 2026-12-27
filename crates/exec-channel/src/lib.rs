@@ -57,7 +57,11 @@ impl ExecChannel {
     /// 都跑在本机 DuckDB 上（[`Self::runs_locally`]），在用户的判断里是同一件事：分析。
     /// 把三档名字印在标签上等于逼用户先学我们的架构分层，那是状态栏该说的话。
     pub const fn origin(self) -> &'static str {
-        if self.runs_locally() { "分析" } else { "源库" }
+        if self.runs_locally() {
+            "分析"
+        } else {
+            "源库"
+        }
     }
 
     /// 结果网格的可视化写回（格子编辑 → UPDATE/INSERT 绑定语句）允许吗

@@ -7,9 +7,7 @@
 
 use std::path::Path;
 
-use analytics_resource::model::{
-    ArchiveBinding, ArchiveKind, ArchiveRequest, PayloadMode,
-};
+use analytics_resource::model::{ArchiveBinding, ArchiveKind, ArchiveRequest, PayloadMode};
 use gpui_kit::App;
 
 use crate::panels::Shared;
@@ -276,7 +274,10 @@ mod tests {
     fn placement_keeps_the_file_name_and_uses_the_stem_as_label() {
         assert_eq!(
             snapshot_placement("/data/orders_2026.csv"),
-            Some(("files/orders_2026.csv".to_string(), "orders_2026".to_string()))
+            Some((
+                "files/orders_2026.csv".to_string(),
+                "orders_2026".to_string()
+            ))
         );
         // 中文名照搬，不折成 `f_file`（那是视图名的口径，不是资产显示名）
         assert_eq!(

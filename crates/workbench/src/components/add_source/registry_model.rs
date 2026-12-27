@@ -14,8 +14,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use engine::duckdb::federation::replay::{judge, RowState};
 use engine::duckdb::federation::registry::validate_alias;
+use engine::duckdb::federation::replay::{RowState, judge};
 use engine::persistence::analysis_file_sources::FileSourceRow;
 use engine::persistence::analysis_table_sources::TableSourceRow;
 use engine::persistence::attach_sources::{AttachSourceRow, CONN_KINDS, DATA_TYPES};
@@ -162,7 +162,11 @@ impl RegistryModel {
     }
 
     /// 表源登记（宿主 `load` 时灌进来，模型不碰 DuckDB）。
-    pub fn set_tables(&mut self, tables: Vec<TableSourceRow>, present: std::collections::HashSet<String>) {
+    pub fn set_tables(
+        &mut self,
+        tables: Vec<TableSourceRow>,
+        present: std::collections::HashSet<String>,
+    ) {
         self.tables = tables;
         self.table_present = present;
     }
@@ -195,10 +199,7 @@ impl RegistryModel {
         self.rows
             .iter()
             .map(|row| {
-                let cred = row
-                    .cred_id
-                    .as_deref()
-                    .and_then(|id| self.cred(id));
+                let cred = row.cred_id.as_deref().and_then(|id| self.cred(id));
                 let taken: Vec<String> = self
                     .rows
                     .iter()
@@ -520,12 +521,8 @@ mod tests {
     fn table_tab_marks_present_only_what_the_host_saw() {
         let mut model = RegistryModel::new();
         model.set_tab(RegTab::Tables);
-        let loaded = TableSourceRow::new(
-            "tmp_q_在",
-            "订单明细",
-            TableSourceKind::Result,
-            "SELECT 1",
-        );
+        let loaded =
+            TableSourceRow::new("tmp_q_在", "订单明细", TableSourceKind::Result, "SELECT 1");
         let mut missing = TableSourceRow::new(
             "tmp_l_orders",
             "",
@@ -560,7 +557,9 @@ mod tests {
         bad.data_type = "mssql".to_string();
         assert!(model.put_source(bad).is_err());
         // 库文件挂凭据
-        model.put_cred(cred("cred_1", "商城", "postgres", None), &pg_fields()).unwrap();
+        model
+            .put_cred(cred("cred_1", "商城", "postgres", None), &pg_fields())
+            .unwrap();
         let mut file = source("src_5", "lake");
         file.data_type = "duckdb".to_string();
         file.conn_kind = "dbfile".to_string();
@@ -576,7 +575,12 @@ mod tests {
         let mut state = MountStateRow::empty(OwnerKind::Attach, "src_1");
         state.mounted = true;
         state.fingerprint = Some("old".to_string());
-        model.load(model.rows().to_vec(), Vec::new(), model.creds().to_vec(), vec![state]);
+        model.load(
+            model.rows().to_vec(),
+            Vec::new(),
+            model.creds().to_vec(),
+            vec![state],
+        );
         let view = &model.source_views()[0];
         assert_eq!(view.state, RowState::NeedRemark, "指纹对不上 = 需重挂");
 
@@ -675,16 +679,21 @@ mod tests {
     fn credential_fields_follow_the_profile() {
         let mut model = RegistryModel::new();
         let err = model
-            .put_cred(cred("cred_1", "商城", "postgres", None), &fields(&[("host", "h")]))
+            .put_cred(
+                cred("cred_1", "商城", "postgres", None),
+                &fields(&[("host", "h")]),
+            )
             .unwrap_err();
         assert!(err.contains("缺"), "缺 user / password 要说清：{err}");
         // 全空一律拒（未知档案也兜得住）
-        assert!(model
-            .put_cred(
-                cred("cred_x", "自定", "mycorp", Some("https://x/")),
-                &fields(&[])
-            )
-            .is_err());
+        assert!(
+            model
+                .put_cred(
+                    cred("cred_x", "自定", "mycorp", Some("https://x/")),
+                    &fields(&[])
+                )
+                .is_err()
+        );
         // 未知类型没有必填项：给一点内容就过（未知类型按云类处理，scope 必填）
         model
             .put_cred(

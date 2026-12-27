@@ -1,7 +1,7 @@
+use crate::insight_engine;
 use crate::model::types::ColumnInsightFull;
 use crate::model::{ColumnProfileView, SampleSource, TableProfileView};
 use crate::store::{InsightMetaStore, InsightStorage};
-use crate::insight_engine;
 use shared::error::{CommonError, CoreError};
 
 /// 源取样的默认行数上限（`ProbeConfig::sample_default` 的 `RowCount` 基数）。
@@ -104,11 +104,8 @@ pub async fn sample_source_to_analysis_table_awaiting(
             // Parquet 直接走元数据；换来的是「自动档 / 百分比下限」不必猜大小。
             let rows = count_rows_in_session(&handle, &scan_sql)?;
             let (sql, notice) = engine_sample_select(&scan_sql_wrapped(&scan_sql), config, rows);
-            let table = engine::analysis::materialize::materialize_sample(
-                &handle,
-                "source_sample",
-                &sql,
-            )?;
+            let table =
+                engine::analysis::materialize::materialize_sample(&handle, "source_sample", &sql)?;
             // 文件 / 引擎内的数据本来就在本地，没有「传输截断」这回事（truncated = false）
             let sampling = crate::store::SnapshotSampling {
                 source_rows: Some(rows),
@@ -129,7 +126,10 @@ pub async fn sample_source_to_analysis_table_awaiting(
 
 /// 把扫描 SQL 包成子查询，好让计数与取样都对着同一份「已投影 + 已过滤」的输入。
 fn scan_sql_wrapped(scan_sql: &str) -> String {
-    format!("({}) AS rds_engine_scan", scan_sql.trim().trim_end_matches(';'))
+    format!(
+        "({}) AS rds_engine_scan",
+        scan_sql.trim().trim_end_matches(';')
+    )
 }
 
 /// 数「这条 SELECT 有多少行」（引擎内执行，不是回源库 `COUNT(*)`）。
@@ -176,7 +176,10 @@ pub async fn sample_set_to_analysis_tables(
     // [`sample_federated_sources`]，而不是悄悄退回逐源——用户打开了开关，就不该看到
     // 他不知道的降级。
     let channel = set.channel();
-    if matches!(channel, engine::analysis::channel::AnalysisChannel::Federated { .. }) {
+    if matches!(
+        channel,
+        engine::analysis::channel::AnalysisChannel::Federated { .. }
+    ) {
         return Err(CoreError::common(CommonError::General(format!(
             "联邦档取样要先由宿主提供挂载清单（{} 个来源）：请走 sample_federated_sources；\
              这条逐源入口只适用于源库 / 内存库档",
@@ -274,23 +277,20 @@ pub async fn sample_federated_sources(
     for entry in &entries {
         // 复用单源那套取数口径（限 / 过滤 / 列投影 / 采样都在这里，不另写一份）
         let shape = SampleSource::on_duckdb(entry.sql.clone(), entry.label.clone());
-        let scan_sql = build_source_scan_sql(&shape, config.filter.as_deref(), config.column_subset());
+        let scan_sql =
+            build_source_scan_sql(&shape, config.filter.as_deref(), config.column_subset());
         // 联邦档同样要按真实行数定口径（D6）：这条计数会在**远端**跑一次，
         // 代价是每个源多一次扫描；换来的是「自动档 / 百分比下限」与单源一致。
         let rows = count_rows_in_session(&session, &scan_sql)?;
-        let (sql, _notice) =
-            engine_sample_select(&scan_sql_wrapped(&scan_sql), config, rows);
-        let in_session = engine::analysis::materialize::materialize_sample(
-            &session,
-            &entry.label,
-            &sql,
-        )
-        .map_err(|e| {
-            CoreError::common(CommonError::General(format!(
-                "联邦会话里取样「{}」失败：{e}",
-                entry.label
-            )))
-        })?;
+        let (sql, _notice) = engine_sample_select(&scan_sql_wrapped(&scan_sql), config, rows);
+        let in_session =
+            engine::analysis::materialize::materialize_sample(&session, &entry.label, &sql)
+                .map_err(|e| {
+                    CoreError::common(CommonError::General(format!(
+                        "联邦会话里取样「{}」失败：{e}",
+                        entry.label
+                    )))
+                })?;
         let table = engine::analysis::materialize::move_sample_to_process_db(
             &session,
             &in_session,
@@ -487,9 +487,16 @@ fn count_rows_on(conn: &duckdb::Connection, table: &str) -> Result<u64, CoreErro
 }
 
 /// 构造「从扫描表取样」的 SELECT：`SELECT * FROM <扫描表><采样修饰>`（D6 口径）。
-fn engine_sample_select(qualified_scan: &str, config: &crate::model::ProbeConfig, rows: u64) -> (String, Option<String>) {
+fn engine_sample_select(
+    qualified_scan: &str,
+    config: &crate::model::ProbeConfig,
+    rows: u64,
+) -> (String, Option<String>) {
     let plan = plan_engine_sample(config, rows);
-    (format!("SELECT * FROM {qualified_scan}{}", plan.clause), plan.notice)
+    (
+        format!("SELECT * FROM {qualified_scan}{}", plan.clause),
+        plan.notice,
+    )
 }
 
 /// 列投影片段（C4）：子集列转 `"a", "b"`（双引号内引号翻倍转义）；空 / None = `*`。
@@ -803,7 +810,10 @@ mod tests {
 
         // 全列（默认口径）= SELECT *
         let sql = build_source_scan_sql(&source, None, None);
-        assert!(sql.starts_with("SELECT * FROM"), "无子集应保持 SELECT *：{sql}");
+        assert!(
+            sql.starts_with("SELECT * FROM"),
+            "无子集应保持 SELECT *：{sql}"
+        );
     }
 
     /// C4：WHERE 过滤包内层先过滤，再投影（R1 的延伸）。
@@ -875,12 +885,22 @@ mod tests {
         assert!(big.notice.is_some(), "自动档取了大表样本必须给提示");
 
         assert_eq!(
-            clause(with(ProbeAmount::RowCount(5), ProbeSampleMode::Head, None, 1_000)),
+            clause(with(
+                ProbeAmount::RowCount(5),
+                ProbeSampleMode::Head,
+                None,
+                1_000
+            )),
             " LIMIT 5",
             "顺序档 = 确定的前 N 行"
         );
         assert_eq!(
-            clause(with(ProbeAmount::RowCount(5), ProbeSampleMode::Head, None, 3)),
+            clause(with(
+                ProbeAmount::RowCount(5),
+                ProbeSampleMode::Head,
+                None,
+                3
+            )),
             "",
             "请求行数已覆盖全表：退化成全量，不留无意义的 LIMIT"
         );
@@ -933,7 +953,10 @@ mod tests {
             &config(ProbeAmount::Percent(5.0), ProbeColumns::All, None, None),
             1_000,
         );
-        assert_eq!(plan.clause, format!(" USING SAMPLE {PERCENT_MIN_ROWS} ROWS"));
+        assert_eq!(
+            plan.clause,
+            format!(" USING SAMPLE {PERCENT_MIN_ROWS} ROWS")
+        );
         assert!(
             plan.notice.as_deref().is_some_and(|n| n.contains("100 行")),
             "下限兜底必须明示，不能静默改样本大小：{plan:?}"
@@ -1002,12 +1025,7 @@ mod tests {
         );
         let landed = sample_set_to_analysis_tables(
             &set,
-            &config(
-                ProbeAmount::RowCount(10),
-                ProbeColumns::All,
-                None,
-                None,
-            ),
+            &config(ProbeAmount::RowCount(10), ProbeColumns::All, None, None),
         )
         .await
         .expect("多源取样");
@@ -1059,7 +1077,10 @@ mod tests {
         )
         .await
         .expect_err("逐源入口不处理联邦档");
-        assert!(err.to_string().contains("sample_federated_sources"), "{err}");
+        assert!(
+            err.to_string().contains("sample_federated_sources"),
+            "{err}"
+        );
 
         // 单源 + 开关：刀11a（2026-11-27）起**也升级**——`from_toggle` 门槛由 ≥2 放到 ≥1，
         // 「点联邦就挂底座」不再看源数量；与 engine 侧

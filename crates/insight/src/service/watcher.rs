@@ -310,7 +310,11 @@ template = "SELECT 2"
 
         // 重写同样内容（模拟编辑器保存）不应改变指纹
         std::fs::write(&file, RULE_A).expect("rewrite same");
-        assert_eq!(rules_fingerprint(std::slice::from_ref(&dir)), fp1, "同样内容不算变化");
+        assert_eq!(
+            rules_fingerprint(std::slice::from_ref(&dir)),
+            fp1,
+            "同样内容不算变化"
+        );
 
         // 改内容 → 变
         std::fs::write(&file, RULE_B).expect("modify");
@@ -319,7 +323,11 @@ template = "SELECT 2"
 
         // 文件改名（内容同）→ 变（路径参与指纹）
         std::fs::rename(&file, dir.join("b.rule.toml")).expect("rename");
-        assert_ne!(rules_fingerprint(std::slice::from_ref(&dir)), fp2, "路径参与指纹");
+        assert_ne!(
+            rules_fingerprint(std::slice::from_ref(&dir)),
+            fp2,
+            "路径参与指纹"
+        );
 
         // 删除 → 变
         let before_delete = rules_fingerprint(std::slice::from_ref(&dir));

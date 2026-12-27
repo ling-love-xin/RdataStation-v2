@@ -1,7 +1,7 @@
 //! 异常提示条与「源已变更」条（都不进索引状态统计）。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 pub(super) fn render_banners(
     detail: &ArchiveDetail,
@@ -30,18 +30,13 @@ pub(super) fn render_banners(
     // 已被废弃，两种状态混成一条会让用户误判资产还能不能引用。
     let (effect_label, effect_color) = match detail.lifecycle {
         crate::model::Lifecycle::Draft => ("", tone_color.muted_foreground),
-        crate::model::Lifecycle::Certified => (
-            "正式资产：已通过确认，可作为依据引用",
-            tone_color.success,
-        ),
-        crate::model::Lifecycle::Deprecated => (
-            "已废弃：结论不再适用，仅保留追溯",
-            tone_color.danger,
-        ),
-        crate::model::Lifecycle::Superseded => (
-            "已被取代：请改用更新版本",
-            tone_color.warning,
-        ),
+        crate::model::Lifecycle::Certified => {
+            ("正式资产：已通过确认，可作为依据引用", tone_color.success)
+        }
+        crate::model::Lifecycle::Deprecated => {
+            ("已废弃：结论不再适用，仅保留追溯", tone_color.danger)
+        }
+        crate::model::Lifecycle::Superseded => ("已被取代：请改用更新版本", tone_color.warning),
     };
     if !effect_label.is_empty() {
         out.push(

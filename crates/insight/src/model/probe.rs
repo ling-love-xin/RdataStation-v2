@@ -241,7 +241,10 @@ mod tests {
         assert_eq!((d.full_max_rows, d.sample_rows), (50_000, 10_000));
 
         let custom = SampleLimits::from_settings(200_000, 20_000);
-        assert_eq!((custom.full_max_rows, custom.sample_rows), (200_000, 20_000));
+        assert_eq!(
+            (custom.full_max_rows, custom.sample_rows),
+            (200_000, 20_000)
+        );
 
         let broken = SampleLimits::from_settings(0, -5);
         assert_eq!(broken, d, "0 / 负数按默认档兜底，不把取数卡死");

@@ -13,11 +13,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::base::{Disableable as _, StyledExt};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::v_virtual_list;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{ActiveTheme, Sizable as _};
 use gpui_kit::*;
 
@@ -25,11 +25,13 @@ use workbench_shell::ui;
 
 use crate::panels::Shared;
 
-use super::db::{db_rows, ConnBrief};
-use super::group::{grouped, SourceGroup};
+use super::db::{ConnBrief, db_rows};
+use super::group::{SourceGroup, grouped};
 use super::load::{collect_analysis_tables, collect_drafts, load_db_layer};
 use super::node::{NodeId, NodeKind, Row, TempScope};
-use super::render::{needs_virtual_list, render_rows, row_element, virtual_viewport_rem, RowAction};
+use super::render::{
+    RowAction, needs_virtual_list, render_rows, row_element, virtual_viewport_rem,
+};
 use super::rows::{
     analysis_table_rows, draft_rows, external_row, group_id_row, insight_sample_rows,
     result_set_rows, visible_analysis_tables,
@@ -726,7 +728,9 @@ fn open_with_conns(
     if note.is_none() && config.kinds.contains(&SourceKind::ResultSet) && result_sets.is_empty() {
         note = Some("还没有结果集：先跑一次查询，结果集会作为临时表出现在这里".to_string());
     }
-    if note.is_none() && config.kinds.contains(&SourceKind::InsightSample) && insight_samples.is_empty()
+    if note.is_none()
+        && config.kinds.contains(&SourceKind::InsightSample)
+        && insight_samples.is_empty()
     {
         note = Some("还没有洞察产物：先做一次洞察取样，样本表会出现在这里".to_string());
     }

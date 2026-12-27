@@ -222,13 +222,13 @@ pub fn parse_audit_record(rec: &LogRecord) -> Option<AuditEventView> {
         // 插件通道的主体是插件 id（`plugin = %self.plugin_id`），不是连接
         "plugin",
     ]
-        .iter()
-        .find_map(|k| fields_lookup(rec.fields.as_deref(), k))
-        .or_else(|| {
-            // 直写通道把主体放在 message 的方括号头（`[P_conn] event=…`）；
-            // 但语句通道的方括号头是 outcome，所以只在「头不是已知事件名」时采用。
-            bracket_head(&rec.message).filter(|h| !h.eq_ignore_ascii_case(&event))
-        });
+    .iter()
+    .find_map(|k| fields_lookup(rec.fields.as_deref(), k))
+    .or_else(|| {
+        // 直写通道把主体放在 message 的方括号头（`[P_conn] event=…`）；
+        // 但语句通道的方括号头是 outcome，所以只在「头不是已知事件名」时采用。
+        bracket_head(&rec.message).filter(|h| !h.eq_ignore_ascii_case(&event))
+    });
 
     let detail = if bucket == AuditBucket::Plugin {
         plugin_detail(rec).unwrap_or_else(|| rec.message.clone())
@@ -246,9 +246,7 @@ pub fn parse_audit_record(rec: &LogRecord) -> Option<AuditEventView> {
         .filter(|c| !c.trim().is_empty());
 
     let is_alert = matches!(rec.level, LogLevel::Warn | LogLevel::Error)
-        || ALERT_EVENTS
-            .iter()
-            .any(|e| e.eq_ignore_ascii_case(&event));
+        || ALERT_EVENTS.iter().any(|e| e.eq_ignore_ascii_case(&event));
 
     Some(AuditEventView {
         bucket,
@@ -419,8 +417,7 @@ mod tests {
         assert_eq!(ev.event, "plugin_secret", "没有 event 字段时以通道名为事件");
         assert_eq!(ev.subject.as_deref(), Some("com.example.ext"));
         assert_eq!(
-            ev.detail,
-            "reference=kss://auth/a1/password bytes=4",
+            ev.detail, "reference=kss://auth/a1/password bytes=4",
             "面板要能看出取走了哪一条、多大"
         );
         assert!(!ev.is_alert, "解析到凭据本身不是拦截事件");
@@ -471,8 +468,15 @@ mod tests {
             fields_lookup(Some(f), "event").as_deref(),
             Some("forward.reused")
         );
-        assert!(fields_lookup(Some(f), "detail").unwrap().contains("holders=2"));
-        assert_eq!(fields_lookup(Some(f), "event"), fields_lookup(Some(f), "event"));
+        assert!(
+            fields_lookup(Some(f), "detail")
+                .unwrap()
+                .contains("holders=2")
+        );
+        assert_eq!(
+            fields_lookup(Some(f), "event"),
+            fields_lookup(Some(f), "event")
+        );
     }
 
     #[test]
@@ -482,7 +486,10 @@ mod tests {
             Some("reopened")
         );
         assert_eq!(event_from_message("[P_x] 没有事件").as_deref(), None);
-        assert_eq!(bracket_head("[denied] env=prod SELECT 1").as_deref(), Some("denied"));
+        assert_eq!(
+            bracket_head("[denied] env=prod SELECT 1").as_deref(),
+            Some("denied")
+        );
         assert_eq!(bracket_head("没有方括号").as_deref(), None);
     }
 
@@ -546,7 +553,10 @@ mod tests {
             "[denied] SELECT 1",
             Some(r#"{"conn":"P_a","outcome":"denied"}"#),
         );
-        assert_eq!(parse_audit_record(&stmt).unwrap().conn.as_deref(), Some("P_a"));
+        assert_eq!(
+            parse_audit_record(&stmt).unwrap().conn.as_deref(),
+            Some("P_a")
+        );
 
         // 隧道事件：只有会话引用，没有结构化 conn → 主体能显示，但不可定位
         let tunnel = rec(
@@ -700,7 +710,10 @@ mod tests {
                 "必须能被落库格式解析：{stamp}"
             );
         }
-        assert!(week < hour, "更早的时间戳在字符串序上更小：{week} vs {hour}");
+        assert!(
+            week < hour,
+            "更早的时间戳在字符串序上更小：{week} vs {hour}"
+        );
     }
 
     /// 审计库没接线（单测进程就是这种状态）→ 版本无从判断，必须是 `None`

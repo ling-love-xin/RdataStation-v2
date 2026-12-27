@@ -35,7 +35,11 @@ pub struct TemplateRow {
 }
 
 impl TemplateRow {
-    pub fn new(name: impl Into<String>, content: impl Into<String>, category: impl Into<String>) -> Self {
+    pub fn new(
+        name: impl Into<String>,
+        content: impl Into<String>,
+        category: impl Into<String>,
+    ) -> Self {
         Self {
             name: name.into(),
             content: content.into(),
@@ -146,7 +150,7 @@ pub fn render(view: &EditorView, entity: Entity<EditorView>) -> AnyElement {
 mod tests {
     // 不用 `use super::*`：本文件 glob 导入了 `gpui_kit::*`，其中 `test` 是 gpui 的
     // 属性宏（`#[gpui::test]` 的短名），会把 `#[test]` 解析成它、展开到递归上限。
-    use super::{placeholder_range, TemplateRow};
+    use super::{TemplateRow, placeholder_range};
 
     #[test]
     fn a_plain_ascii_template_selects_the_placeholder() {
@@ -162,7 +166,11 @@ mod tests {
         assert_eq!(range, Some((30, 37)), "中文前缀按字符计数，不是字节");
         if let Some((start, end)) = range {
             assert_eq!(
-                content.chars().skip(start).take(end - start).collect::<String>(),
+                content
+                    .chars()
+                    .skip(start)
+                    .take(end - start)
+                    .collect::<String>(),
                 "{table}"
             );
         }
@@ -175,8 +183,10 @@ mod tests {
 
     #[test]
     fn rows_keep_the_host_order_and_fields() {
-        let rows = [TemplateRow::new("查询所有记录", "SELECT * FROM {table};", "查询"),
-            TemplateRow::new("删除记录", "DELETE FROM {table};", "维护")];
+        let rows = [
+            TemplateRow::new("查询所有记录", "SELECT * FROM {table};", "查询"),
+            TemplateRow::new("删除记录", "DELETE FROM {table};", "维护"),
+        ];
         assert_eq!(rows[0].category, "查询");
         assert_eq!(rows[1].name, "删除记录");
     }

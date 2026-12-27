@@ -1,9 +1,9 @@
 // ==================== 配置面板（右 Dock） ====================
 
 // 继承父模块（mock_view）的全部 use 绑定
-use shared::i18n::tr;
 use super::*;
 use crate::history as core_history;
+use shared::i18n::tr;
 
 // 任务计时（ETA）：墙钟只在视图侧读，见 `MockJobWatch::started_at`
 use std::time::{Duration, Instant};
@@ -172,7 +172,8 @@ pub struct MockPanel {
     /// 「落库撞名」确认对话框的状态（`None` = 没开）
     pub(crate) land_pick: Rc<RefCell<Option<LandPick>>>,
     /// 场景落库时被跳过的空场景（回执里要说明「选了却没落」的原因，落完即清）
-    pub(crate) scene_skip_note: Option<String>,    /// 场景编辑对话框上一次保存被挡下的原因（对话框里红字显示）
+    pub(crate) scene_skip_note: Option<String>,
+    /// 场景编辑对话框上一次保存被挡下的原因（对话框里红字显示）
     pub(crate) scene_name_error: Option<String>,
     /// 导入结构对话框：选中的连接（`None` = 未选）
     import_conn: Rc<RefCell<Option<String>>>,
@@ -546,7 +547,9 @@ impl MockPanel {
     ///
     /// 工作集为空时给兜底那份——读路径永不 panic；要写请用 [`Self::draft_mut`]。
     pub fn draft(&self) -> &MockTableConfig {
-        self.current_table().map(|t| &t.config).unwrap_or(&self.blank)
+        self.current_table()
+            .map(|t| &t.config)
+            .unwrap_or(&self.blank)
     }
 
     /// 当前表配置的可写引用。
@@ -576,10 +579,7 @@ impl MockPanel {
         if self.table(id).is_none() {
             return &mut self.blank;
         }
-        &mut self
-            .table_mut(id)
-            .expect("上面刚判过存在")
-            .config
+        &mut self.table_mut(id).expect("上面刚判过存在").config
     }
 
     /// 面板里**全部**表的轻量快照（测试断言「工作集有几张表 · 各自叫什么」用）。
@@ -655,7 +655,9 @@ impl MockPanel {
     /// 由 `ensure_inputs_for` 挂的订阅写回配置，与用户手打完全同一条路径。
     #[cfg(test)]
     pub(crate) fn table_input_of(&self, id: u64) -> Option<Entity<InputState>> {
-        self.config_inputs.get(&id).map(|inputs| inputs.table.clone())
+        self.config_inputs
+            .get(&id)
+            .map(|inputs| inputs.table.clone())
     }
 
     /// 全部有结果的表（测试断言「每张表各认自己那份结果」用）
@@ -741,8 +743,7 @@ impl MockPanel {
     /// 判定本身是纯函数 [`row_progress_of`]，这里只负责把「是不是任务目标」算出来。
     pub fn row_progress(&self, table: &str, index: usize) -> Option<RowProgress> {
         let job = self.job.as_ref()?;
-        let is_target = self.current_table().map(|t| t.config.table_name.as_str())
-            == Some(table);
+        let is_target = self.current_table().map(|t| t.config.table_name.as_str()) == Some(table);
         row_progress_of(job.kind.by_table(), job.progress, index, is_target)
     }
 
@@ -753,16 +754,19 @@ impl MockPanel {
 
     // ==================== 事件路径入口 ====================
 
-
     // 项目已切换：作废与旧项目绑定的生成结果与出口反馈（`cleared` = 宿主刚清掉的临时表数）。
-    // 
+    //
     // 为什么必须作废：宿主在切项目时删掉了本进程的 mock 临时表（内存库是进程级单例，
     // 不切项目就会一直在），`gen_info` 里的临时表名已经指向不存在的表——留着它，
     // 用户下一次点「导出 / 落库」只会拿到一个难懂的「表不存在」。
-    // 
+    //
 
-
-    pub(crate) fn ensure_inputs_for(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn ensure_inputs_for(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.config_inputs.contains_key(&id) {
             let config = self.config_for(id);
             let initial_name = config.table_name.clone();

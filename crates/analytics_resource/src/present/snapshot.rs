@@ -57,7 +57,10 @@ pub fn build_snapshot(inputs: SnapshotInputs<'_>) -> ResourcesSnapshot {
         // 项目表资产的版本链只认 `table_asset_versions`；资源版本表不写表快照。
         // 表型有链时用链长算历史数，避免详情说“0 个历史版本”却又能打开版本列表。
         let project_table_versions = if row.kind == ArchiveKind::AnalyticsTable {
-            table_versions.get(&resource.id).cloned().unwrap_or_default()
+            table_versions
+                .get(&resource.id)
+                .cloned()
+                .unwrap_or_default()
         } else {
             Vec::new()
         };

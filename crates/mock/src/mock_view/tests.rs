@@ -23,21 +23,21 @@ use gpui_kit::{
 use super::{
     DetailTarget, HistoryReply, JobRowScope, LandItem, LandMode, MockColumnSpec, MockDetailView,
     MockGenInfo, MockHost, MockJobDone, MockJobKind, MockJobPhase, MockJobProgress, MockJobState,
-    MockPanel, MockPreview, MockRunOptions, MockTableConfig, RowProgress,
-    ScenarioRelation, SchemaRequest, SchemaSource, TableStatus, builtin_presets, eta_from_unit_ms,
-    eta_text, eta_text_compact, focus_detail_tab, param_text, parse_percent_ratio, parse_rows,
-    parse_seed, patch_param, preset_by_id, row_progress_of, search_generators, smooth_unit_ms,
+    MockPanel, MockPreview, MockRunOptions, MockTableConfig, RowProgress, ScenarioRelation,
+    SchemaRequest, SchemaSource, TableStatus, builtin_presets, eta_from_unit_ms, eta_text,
+    eta_text_compact, focus_detail_tab, param_text, parse_percent_ratio, parse_rows, parse_seed,
+    patch_param, preset_by_id, row_progress_of, search_generators, smooth_unit_ms,
     summarize_params, validate_table_name,
 };
 use crate::commands::GenerateMock;
 use crate::generator_catalog::{self, GeneratorCategory, ParamKind};
 use crate::history;
-use crate::persistence::WorksetSnapshot;
 use crate::models::{
     ColumnDataType, ColumnDef, ColumnDependency, GeneratorConfig, Locale, MockExportFormat,
     ScenarioTemplate, TemplateTable,
 };
 use crate::persistence::MockRunLog;
+use crate::persistence::WorksetSnapshot;
 use crate::schema_map::ColumnMapper;
 
 // ==================== 纯逻辑（无窗口） ====================
@@ -910,7 +910,7 @@ impl Render for Harness {
     ) -> impl IntoElement {
         // 横向 flex + 撑满交叉轴：块级 div 包裹时 detail 的高度是「内容高」，
         // 三段分栏在里面没有可分配空间，预览会被推到视口外（真实宿主的 tab 内容区是有界的）
-        
+
         div()
             .size_full()
             .flex()
@@ -963,9 +963,7 @@ fn multiple_detail_tabs_do_not_collide_a11y_ids(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(move |window, cx| {
         let panel = cx.new(|cx| MockPanel::new(test_host(&rec), cx));
         let draft = cx.new(|cx| MockDetailView::new(panel.clone(), DetailTarget::Table(1), cx));
-        let table = cx.new(|cx| {
-            MockDetailView::new(panel.clone(), DetailTarget::Table(2), cx)
-        });
+        let table = cx.new(|cx| MockDetailView::new(panel.clone(), DetailTarget::Table(2), cx));
         *slot_in.borrow_mut() = Some((panel.clone(), draft.clone(), table.clone()));
         let harness = cx.new(|_cx| TwinHarness { draft, table });
         Root::new(harness, window, cx)
@@ -1731,11 +1729,7 @@ fn preview_sort_requeries_and_falls_back_when_the_sample_changes(cx: &mut TestAp
     });
     panel.update(cx, |panel, _cx| {
         assert!(panel.preview_for(&table).expect("有结果").1.is_some());
-        panel
-            .current_run_mut()
-            .expect("当前表有结果")
-            .preview
-            .rows = vec![vec!["9".to_string()]];
+        panel.current_run_mut().expect("当前表有结果").preview.rows = vec![vec!["9".to_string()]];
         let (preview, sort) = panel.preview_for(&table).expect("有结果");
         assert!(
             sort.is_none(),
@@ -2256,7 +2250,6 @@ fn generate_key_submits_on_the_table_tab(cx: &mut TestAppContext) {
         Some(MockJobKind::Generate)
     ));
     poll_job(cx, &panel);
-
 }
 
 #[gpui_kit::test]
@@ -2343,7 +2336,10 @@ fn persist_lands_into_mock_schema_and_asks_on_conflict(cx: &mut TestAppContext) 
     panel.update(cx, |panel, cx| {
         let pick = panel.persist_table(cx).expect("同名已存在：应交出撞名现场");
         assert_eq!(pick.conflicts.len(), 1);
-        assert_eq!(pick.conflicts[0].schema, "mock", "工作集落库固定进 mock schema");
+        assert_eq!(
+            pick.conflicts[0].schema, "mock",
+            "工作集落库固定进 mock schema"
+        );
         assert_eq!(pick.conflicts[0].original, "mock_data");
         assert_eq!(pick.items[0].schema, "mock");
     });
@@ -2522,8 +2518,14 @@ fn each_table_gets_its_own_detail_tab(cx: &mut TestAppContext) {
     let (orders, items) = panel.update(cx, |panel, cx| {
         panel.apply_scene_template(toy_scenario(), cx);
         (
-            panel.table_by_name("orders").map(|t| t.id).expect("orders 入工作集"),
-            panel.table_by_name("items").map(|t| t.id).expect("items 入工作集"),
+            panel
+                .table_by_name("orders")
+                .map(|t| t.id)
+                .expect("orders 入工作集"),
+            panel
+                .table_by_name("items")
+                .map(|t| t.id)
+                .expect("items 入工作集"),
         )
     });
 
@@ -3202,9 +3204,7 @@ fn persist_job_runs_in_background_and_keeps_preview(cx: &mut TestAppContext) {
         );
         assert!(panel.gen_info().is_some(), "写入期间预览仍在");
         assert!(
-            panel
-                .outcome()
-                .is_some_and(|o| o.contains("写入 mock 中")),
+            panel.outcome().is_some_and(|o| o.contains("写入 mock 中")),
             "{:?}",
             panel.outcome()
         );
@@ -3650,7 +3650,10 @@ fn history_without_project_reports_a_readable_reason(cx: &mut TestAppContext) {
             "{:?}",
             panel.history_error
         );
-        assert!(panel.history_loaded, "读过一次就该置位（哪怕读的是一句原因）");
+        assert!(
+            panel.history_loaded,
+            "读过一次就该置位（哪怕读的是一句原因）"
+        );
     });
 }
 
@@ -3662,7 +3665,10 @@ fn history_reply_fills_the_list(cx: &mut TestAppContext) {
     let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
 
     panel.update(cx, |panel, cx| {
-        panel.accept_history(listed(vec![run_log("a", "success"), run_log("b", "failed")]), cx);
+        panel.accept_history(
+            listed(vec![run_log("a", "success"), run_log("b", "failed")]),
+            cx,
+        );
     });
 
     panel.update(cx, |panel, _cx| {
@@ -3950,7 +3956,9 @@ fn scenario_generation_fills_one_result_per_table(cx: &mut TestAppContext) {
     let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
 
     // 表配置里一列都没有：场景自带的列定义，不该被表配置拦住
-    let (scene, _) = panel.update(cx, |panel, cx| panel.apply_scene_template(toy_scenario(), cx));
+    let (scene, _) = panel.update(cx, |panel, cx| {
+        panel.apply_scene_template(toy_scenario(), cx)
+    });
     panel.update(cx, |panel, cx| {
         panel.toggle_pick_scene(scene);
         panel.generate_picked_scenes(cx);
@@ -4287,7 +4295,10 @@ fn applying_a_scenario_template_does_not_generate(cx: &mut TestAppContext) {
             "场景里就是模板那四张"
         );
         // 关系是派生视图：扫列上的 dependency（不另存清单）
-        let ids = panel.scene(scene).map(|s| s.tables.clone()).unwrap_or_default();
+        let ids = panel
+            .scene(scene)
+            .map(|s| s.tables.clone())
+            .unwrap_or_default();
         let labels: Vec<String> = panel
             .relations_among(&ids)
             .iter()
@@ -4321,7 +4332,10 @@ fn applying_a_scenario_template_does_not_generate(cx: &mut TestAppContext) {
             "同名的四张表被复用，工作集不多出表"
         );
         assert!(
-            !panel.config_rows().iter().any(|(_, name, ..)| name.ends_with("_2")),
+            !panel
+                .config_rows()
+                .iter()
+                .any(|(_, name, ..)| name.ends_with("_2")),
             "复用不会造出 users_2 这种副本：{:?}",
             panel.config_rows()
         );
@@ -4363,7 +4377,9 @@ fn the_workset_keeps_status_and_progress_in_one_place(cx: &mut TestAppContext) {
     });
 
     // 场景生成：进度归右栏（`Collection`），关系挂在**子表**行下
-    let (scene, _) = panel.update(cx, |panel, cx| panel.apply_scene_template(toy_scenario(), cx));
+    let (scene, _) = panel.update(cx, |panel, cx| {
+        panel.apply_scene_template(toy_scenario(), cx)
+    });
     panel.update(cx, |panel, cx| {
         panel.toggle_pick_scene(scene);
         panel.generate_picked_scenes(cx);
@@ -4636,7 +4652,9 @@ fn landing_picked_scenes_skips_the_empty_ones(cx: &mut TestAppContext) {
 
     let (scene_a, empty) = panel.update(cx, |panel, cx| {
         let (a, _) = panel.apply_scene_template(toy_scenario(), cx);
-        let empty = panel.create_scene("还没排表", Vec::new(), cx).expect("空场景");
+        let empty = panel
+            .create_scene("还没排表", Vec::new(), cx)
+            .expect("空场景");
         (a, empty)
     });
 
@@ -4705,7 +4723,9 @@ fn an_existing_table_can_be_added_to_a_scene(cx: &mut TestAppContext) {
     let rec = recorder();
     let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
 
-    let (scene, added) = panel.update(cx, |panel, cx| panel.apply_scene_template(toy_scenario(), cx));
+    let (scene, added) = panel.update(cx, |panel, cx| {
+        panel.apply_scene_template(toy_scenario(), cx)
+    });
     assert_eq!(added, 3);
 
     // 工作集里自己调一张表：行数 / 种子 / 语言是**表级**参数
@@ -4722,12 +4742,22 @@ fn an_existing_table_can_be_added_to_a_scene(cx: &mut TestAppContext) {
     draw(cx);
 
     panel.update(cx, |panel, _cx| {
-        assert_eq!(panel.table_list().len(), 5, "首帧那张空表 + 模板三张 + invoices");
-        assert_eq!(panel.scene(scene).expect("场景").tables.len(), 3, "还没进场景");
+        assert_eq!(
+            panel.table_list().len(),
+            5,
+            "首帧那张空表 + 模板三张 + invoices"
+        );
+        assert_eq!(
+            panel.scene(scene).expect("场景").tables.len(),
+            3,
+            "还没进场景"
+        );
     });
 
     // 加进场景
-    panel.update(cx, |panel, cx| panel.add_tables_to_scene(scene, &[invoices], cx));
+    panel.update(cx, |panel, cx| {
+        panel.add_tables_to_scene(scene, &[invoices], cx)
+    });
     draw(cx);
 
     panel.update(cx, |panel, _cx| {
@@ -4745,7 +4775,9 @@ fn an_existing_table_can_be_added_to_a_scene(cx: &mut TestAppContext) {
     });
 
     // 同一张表加两次不重复入册
-    panel.update(cx, |panel, cx| panel.add_tables_to_scene(scene, &[invoices], cx));
+    panel.update(cx, |panel, cx| {
+        panel.add_tables_to_scene(scene, &[invoices], cx)
+    });
     panel.update(cx, |panel, _cx| {
         assert_eq!(panel.scene(scene).expect("场景").tables.len(), 4);
     });
@@ -4777,7 +4809,9 @@ fn deleting_a_table_clears_the_references_pointing_at_it(cx: &mut TestAppContext
     let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
 
     // toy：`orders.user_id → users.id`（orders 的出边）与 `items.order_id → orders.id`（指向 orders 的入边）
-    let (scene, _) = panel.update(cx, |panel, cx| panel.apply_scene_template(toy_scenario(), cx));
+    let (scene, _) = panel.update(cx, |panel, cx| {
+        panel.apply_scene_template(toy_scenario(), cx)
+    });
     let orders = panel.update(cx, |panel, _cx| {
         panel.table_by_name("orders").expect("orders").id
     });
@@ -4843,7 +4877,9 @@ fn renaming_a_table_retargets_the_references_pointing_at_it(cx: &mut TestAppCont
     let rec = recorder();
     let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
 
-    let (scene_id, added) = panel.update(cx, |panel, cx| panel.apply_scene_template(toy_scenario(), cx));
+    let (scene_id, added) = panel.update(cx, |panel, cx| {
+        panel.apply_scene_template(toy_scenario(), cx)
+    });
     assert_eq!(added, 3, "玩具场景三张表");
     draw(cx);
 
@@ -4906,7 +4942,9 @@ fn changing_one_table_row_count_leaves_the_others_alone(cx: &mut TestAppContext)
     let rec = recorder();
     let (panel, _detail, cx) = open_harness(cx, test_host(&rec));
 
-    panel.update(cx, |panel, cx| panel.apply_scene_template(toy_scenario(), cx));
+    panel.update(cx, |panel, cx| {
+        panel.apply_scene_template(toy_scenario(), cx)
+    });
     draw(cx);
 
     let orders = panel.update(cx, |panel, _cx| {
@@ -4929,7 +4967,11 @@ fn changing_one_table_row_count_leaves_the_others_alone(cx: &mut TestAppContext)
             250,
             "别的表行数不动"
         );
-        assert_eq!(panel.table_list().len(), 4, "表数不动（1 张空表 + 场景三张）");
+        assert_eq!(
+            panel.table_list().len(),
+            4,
+            "表数不动（1 张空表 + 场景三张）"
+        );
     });
 }
 
@@ -5915,10 +5957,14 @@ fn new_table_opens_its_own_tab_and_keeps_the_previous_one(cx: &mut TestAppContex
     // 点「＋」：再加一张表
     cx.update(|window, cx| {
         let id = panel.update(cx, |panel, cx| panel.new_table(cx));
-        panel.update(cx, |panel, cx| panel.open_table_detail_by_id(id, window, cx));
+        panel.update(cx, |panel, cx| {
+            panel.open_table_detail_by_id(id, window, cx)
+        });
     });
 
-    let second_id = panel.read_with(cx, |panel, _cx| panel.config_id()).expect("应切到新表");
+    let second_id = panel
+        .read_with(cx, |panel, _cx| panel.config_id())
+        .expect("应切到新表");
     assert_ne!(second_id, first_id, "「＋」应换到新表");
     assert_eq!(
         rec.opened_targets.borrow().clone(),
@@ -6105,7 +6151,9 @@ fn column_reference_is_dirty_until_reverted_and_applies_to_the_column(cx: &mut T
         panel.draft().columns[0].id
     });
     cx.update(|window, cx| {
-        detail.update(cx, |view, cx| view.open_column_dialog(column_id, window, cx));
+        detail.update(cx, |view, cx| {
+            view.open_column_dialog(column_id, window, cx)
+        });
         window.draw(cx).clear(cx);
     });
 
@@ -6118,7 +6166,9 @@ fn column_reference_is_dirty_until_reverted_and_applies_to_the_column(cx: &mut T
 
     let reference = ColumnDependency::referenced(&parent, "id");
     cx.update(|_window, cx| {
-        detail.update(cx, |view, cx| view.set_column_reference(Some(reference.clone()), cx));
+        detail.update(cx, |view, cx| {
+            view.set_column_reference(Some(reference.clone()), cx)
+        });
     });
     assert!(dirty(cx), "设了引用应视为有未应用修改");
     let in_draft = detail.read_with(cx, |view, _cx| {
@@ -6134,7 +6184,9 @@ fn column_reference_is_dirty_until_reverted_and_applies_to_the_column(cx: &mut T
 
     // 再设一次并应用：走 collect → apply_column 同一条写回路径
     cx.update(|_window, cx| {
-        detail.update(cx, |view, cx| view.set_column_reference(Some(reference.clone()), cx));
+        detail.update(cx, |view, cx| {
+            view.set_column_reference(Some(reference.clone()), cx)
+        });
     });
     cx.update(|_window, cx| {
         let edited = detail

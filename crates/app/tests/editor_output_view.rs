@@ -8,8 +8,8 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use editor_model::command::SpecView;
-use editor_model::contract::exec::{ExecRequest, ExecService};
 use editor_model::contract::BoxFuture;
+use editor_model::contract::exec::{ExecRequest, ExecService};
 use editor_model::ids::{ConnRef, DocumentId};
 use editor_model::lang::registry::{PYTHON, PYTHON_PROFILE};
 use editor_model::result::{
@@ -52,13 +52,18 @@ impl ManualSpawner {
     fn spawner(&self) -> Arc<Spawner> {
         let queue = Arc::clone(&self.queue);
         Arc::new(move |future: BoxFuture<'static, ()>| {
-            let mut guard = queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = queue
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             guard.push(future);
         })
     }
 
     fn take(&self) -> Vec<BoxFuture<'static, ()>> {
-        let mut guard = self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         std::mem::take(&mut *guard)
     }
 }
@@ -182,7 +187,10 @@ fn a_stream_receipt_turns_into_a_text_card(cx: &mut TestAppContext) {
     ));
     let (host, cx) = boot(cx, Rc::clone(&store));
     let pump = Rc::new(RefCell::new({
-        let mut pump = ExecPump::new(Arc::clone(&runtime) as Arc<dyn ExecService>, Rc::clone(&store));
+        let mut pump = ExecPump::new(
+            Arc::clone(&runtime) as Arc<dyn ExecService>,
+            Rc::clone(&store),
+        );
         pump.register_plain(doc(), host.downgrade());
         pump
     }));
@@ -197,8 +205,16 @@ fn a_stream_receipt_turns_into_a_text_card(cx: &mut TestAppContext) {
     assert_eq!(snapshot.kind, Some(ResultKind::Stream));
     assert!(!snapshot.failed);
     let lines = snapshot.lines.expect("卡片必须有正文");
-    assert_eq!(lines.lines(), ["hello", "err│warn"], "stdout / stderr 都要露面");
-    assert!(snapshot.note.contains("段输出"), "状态行取 `Outcome::summary`：{}", snapshot.note);
+    assert_eq!(
+        lines.lines(),
+        ["hello", "err│warn"],
+        "stdout / stderr 都要露面"
+    );
+    assert!(
+        snapshot.note.contains("段输出"),
+        "状态行取 `Outcome::summary`：{}",
+        snapshot.note
+    );
 }
 
 /// 空流（跑完了没说话）也要显式给一行"（无输出）"，不能装作没跑。
@@ -206,10 +222,16 @@ fn a_stream_receipt_turns_into_a_text_card(cx: &mut TestAppContext) {
 fn an_empty_stream_says_no_output_instead_of_showing_nothing(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
-    let (runtime, spawner) = channel(FakeBackend::new(BackendKind::Connection, Outcome::Stream(vec![])));
+    let (runtime, spawner) = channel(FakeBackend::new(
+        BackendKind::Connection,
+        Outcome::Stream(vec![]),
+    ));
     let (host, cx) = boot(cx, Rc::clone(&store));
     let pump = Rc::new(RefCell::new({
-        let mut pump = ExecPump::new(Arc::clone(&runtime) as Arc<dyn ExecService>, Rc::clone(&store));
+        let mut pump = ExecPump::new(
+            Arc::clone(&runtime) as Arc<dyn ExecService>,
+            Rc::clone(&store),
+        );
         pump.register_plain(doc(), host.downgrade());
         pump
     }));
@@ -231,10 +253,16 @@ fn an_empty_stream_says_no_output_instead_of_showing_nothing(cx: &mut TestAppCon
 fn a_table_receipt_fills_the_read_only_grid(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
-    let (runtime, spawner) = channel(FakeBackend::new(BackendKind::Connection, Outcome::Table(table())));
+    let (runtime, spawner) = channel(FakeBackend::new(
+        BackendKind::Connection,
+        Outcome::Table(table()),
+    ));
     let (host, cx) = boot(cx, Rc::clone(&store));
     let pump = Rc::new(RefCell::new({
-        let mut pump = ExecPump::new(Arc::clone(&runtime) as Arc<dyn ExecService>, Rc::clone(&store));
+        let mut pump = ExecPump::new(
+            Arc::clone(&runtime) as Arc<dyn ExecService>,
+            Rc::clone(&store),
+        );
         pump.register_plain(doc(), host.downgrade());
         pump
     }));
@@ -245,7 +273,10 @@ fn a_table_receipt_fills_the_read_only_grid(cx: &mut TestAppContext) {
 
     let (snapshot, rows) = cx.update(|cx| {
         let host = host.read(cx);
-        (host.snapshot().clone(), host.grid().read(cx).delegate().row_count_for_test())
+        (
+            host.snapshot().clone(),
+            host.grid().read(cx).delegate().row_count_for_test(),
+        )
     });
     assert!(snapshot.has_table, "表格档要看网格：{snapshot:?}");
     assert_eq!(snapshot.kind, Some(ResultKind::Table));
@@ -258,11 +289,16 @@ fn a_table_receipt_fills_the_read_only_grid(cx: &mut TestAppContext) {
 fn a_failure_receipt_becomes_an_error_card(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
-    let (runtime, spawner) =
-        channel(FakeBackend::failing(BackendKind::Connection, "NameError: x 未定义"));
+    let (runtime, spawner) = channel(FakeBackend::failing(
+        BackendKind::Connection,
+        "NameError: x 未定义",
+    ));
     let (host, cx) = boot(cx, Rc::clone(&store));
     let pump = Rc::new(RefCell::new({
-        let mut pump = ExecPump::new(Arc::clone(&runtime) as Arc<dyn ExecService>, Rc::clone(&store));
+        let mut pump = ExecPump::new(
+            Arc::clone(&runtime) as Arc<dyn ExecService>,
+            Rc::clone(&store),
+        );
         pump.register_plain(doc(), host.downgrade());
         pump
     }));
@@ -287,10 +323,16 @@ fn a_failure_receipt_becomes_an_error_card(cx: &mut TestAppContext) {
 fn a_cancelled_receipt_is_not_reported_as_a_failure(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
-    let (runtime, spawner) = channel(FakeBackend::new(BackendKind::Connection, Outcome::Cancelled));
+    let (runtime, spawner) = channel(FakeBackend::new(
+        BackendKind::Connection,
+        Outcome::Cancelled,
+    ));
     let (host, cx) = boot(cx, Rc::clone(&store));
     let pump = Rc::new(RefCell::new({
-        let mut pump = ExecPump::new(Arc::clone(&runtime) as Arc<dyn ExecService>, Rc::clone(&store));
+        let mut pump = ExecPump::new(
+            Arc::clone(&runtime) as Arc<dyn ExecService>,
+            Rc::clone(&store),
+        );
         pump.register_plain(doc(), host.downgrade());
         pump
     }));
@@ -311,11 +353,17 @@ fn a_rich_receipt_shows_its_mime_and_a_placeholder(cx: &mut TestAppContext) {
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     let (runtime, spawner) = channel(FakeBackend::new(
         BackendKind::Connection,
-        Outcome::Rich(vec![RichOutput::new("text/plain", RichData::Text("hi".to_string()))]),
+        Outcome::Rich(vec![RichOutput::new(
+            "text/plain",
+            RichData::Text("hi".to_string()),
+        )]),
     ));
     let (host, cx) = boot(cx, Rc::clone(&store));
     let pump = Rc::new(RefCell::new({
-        let mut pump = ExecPump::new(Arc::clone(&runtime) as Arc<dyn ExecService>, Rc::clone(&store));
+        let mut pump = ExecPump::new(
+            Arc::clone(&runtime) as Arc<dyn ExecService>,
+            Rc::clone(&store),
+        );
         pump.register_plain(doc(), host.downgrade());
         pump
     }));
@@ -343,9 +391,14 @@ fn the_latest_receipt_decides_between_grid_and_card(cx: &mut TestAppContext) {
 
     // 1) 先一条表格
     cx.update(|cx| {
-        store.borrow_mut().record(
-            editor_model::result::Envelope::new(doc().as_str(), "run-7a", Some(12), Outcome::Table(table())),
-        );
+        store
+            .borrow_mut()
+            .record(editor_model::result::Envelope::new(
+                doc().as_str(),
+                "run-7a",
+                Some(12),
+                Outcome::Table(table()),
+            ));
         host.update(cx, |host, cx| host.resync(cx));
     });
     let snapshot = cx.update(|cx| host.read(cx).snapshot().clone());
@@ -353,29 +406,43 @@ fn the_latest_receipt_decides_between_grid_and_card(cx: &mut TestAppContext) {
 
     // 2) 再来一条提示：当前样子是卡片，但结果槽没被抹掉
     cx.update(|cx| {
-        store.borrow_mut().record(editor_model::result::Envelope::new(
-            doc().as_str(),
-            "run-7b",
-            None,
-            Outcome::Message("影响 0 行".to_string()),
-        ));
+        store
+            .borrow_mut()
+            .record(editor_model::result::Envelope::new(
+                doc().as_str(),
+                "run-7b",
+                None,
+                Outcome::Message("影响 0 行".to_string()),
+            ));
         host.update(cx, |host, cx| host.resync(cx));
     });
     let snapshot = cx.update(|cx| host.read(cx).snapshot().clone());
     assert!(!snapshot.has_table, "提示之后网格不该再露头：{snapshot:?}");
     assert_eq!(snapshot.kind, Some(ResultKind::Message));
     assert_eq!(snapshot.note, "影响 0 行");
-    assert_eq!(store.borrow().set_count(&doc()), 1, "提示不该抹掉上次的网格数据");
+    assert_eq!(
+        store.borrow().set_count(&doc()),
+        1,
+        "提示不该抹掉上次的网格数据"
+    );
 
     // 3) 再跑一条表格：翻回网格
     cx.update(|cx| {
-        store.borrow_mut().record(
-            editor_model::result::Envelope::new(doc().as_str(), "run-7c", Some(7), Outcome::Table(table())),
-        );
+        store
+            .borrow_mut()
+            .record(editor_model::result::Envelope::new(
+                doc().as_str(),
+                "run-7c",
+                Some(7),
+                Outcome::Table(table()),
+            ));
         host.update(cx, |host, cx| host.resync(cx));
     });
     let snapshot = cx.update(|cx| host.read(cx).snapshot().clone());
-    assert!(snapshot.has_table, "新表格必须重新占住当前样子：{snapshot:?}");
+    assert!(
+        snapshot.has_table,
+        "新表格必须重新占住当前样子：{snapshot:?}"
+    );
 }
 
 /// 未登记的输出宿主不影响落库：存储照收，只是没人可通知（与泵的「没宿主照样落」同口径）。
@@ -429,16 +496,18 @@ fn sorting_by_a_column_reorders_the_read_only_grid_locally(cx: &mut TestAppConte
     let (host, cx) = boot(cx, Rc::clone(&store));
 
     cx.update(|cx| {
-        store.borrow_mut().record(editor_model::result::Envelope::new(
-            doc().as_str(),
-            "run-9",
-            None,
-            Outcome::Table(table_of(vec![
-                vec![CellValue::Int(3), CellValue::Text("cid".to_string())],
-                vec![CellValue::Int(1), CellValue::Text("ali".to_string())],
-                vec![CellValue::Int(2), CellValue::Text("bob".to_string())],
-            ])),
-        ));
+        store
+            .borrow_mut()
+            .record(editor_model::result::Envelope::new(
+                doc().as_str(),
+                "run-9",
+                None,
+                Outcome::Table(table_of(vec![
+                    vec![CellValue::Int(3), CellValue::Text("cid".to_string())],
+                    vec![CellValue::Int(1), CellValue::Text("ali".to_string())],
+                    vec![CellValue::Int(2), CellValue::Text("bob".to_string())],
+                ])),
+            ));
         host.update(cx, |host, cx| host.resync(cx));
     });
     assert_eq!(visible_ids(&host, cx).join(","), "3,1,2", "入库按原序");
@@ -454,12 +523,20 @@ fn sorting_by_a_column_reorders_the_read_only_grid_locally(cx: &mut TestAppConte
         let delegate = host.read(cx).grid().read(cx).delegate();
         (delegate.sort_state(), delegate.row_count_for_test())
     });
-    assert_eq!(sort, Some((0, false)), "排序态落在 id 列（数据列 0）且是升序");
+    assert_eq!(
+        sort,
+        Some((0, false)),
+        "排序态落在 id 列（数据列 0）且是升序"
+    );
     assert_eq!(rows, 3, "本地排序不动数据：基准行数还是 3");
 
     // 列名查不到：保持当前顺序与排序态，不 panic、不静默改序
     cx.update(|cx| host.update(cx, |host, cx| host.sort_by_column("nope", true, cx)));
-    assert_eq!(visible_ids(&host, cx).join(","), "1,2,3", "未知列名不该改视图行序");
+    assert_eq!(
+        visible_ids(&host, cx).join(","),
+        "1,2,3",
+        "未知列名不该改视图行序"
+    );
     let sort = cx.update(|cx| host.read(cx).grid().read(cx).delegate().sort_state());
     assert_eq!(sort, Some((0, false)), "未知列名不该替换掉当前排序");
 }
@@ -472,22 +549,28 @@ fn filtering_a_column_narrows_the_read_only_grid_locally(cx: &mut TestAppContext
     let (host, cx) = boot(cx, Rc::clone(&store));
 
     cx.update(|cx| {
-        store.borrow_mut().record(editor_model::result::Envelope::new(
-            doc().as_str(),
-            "run-10",
-            None,
-            Outcome::Table(table_of(vec![
-                vec![CellValue::Int(3), CellValue::Text("cid".to_string())],
-                vec![CellValue::Int(1), CellValue::Text("ali".to_string())],
-                vec![CellValue::Int(2), CellValue::Text("bob".to_string())],
-            ])),
-        ));
+        store
+            .borrow_mut()
+            .record(editor_model::result::Envelope::new(
+                doc().as_str(),
+                "run-10",
+                None,
+                Outcome::Table(table_of(vec![
+                    vec![CellValue::Int(3), CellValue::Text("cid".to_string())],
+                    vec![CellValue::Int(1), CellValue::Text("ali".to_string())],
+                    vec![CellValue::Int(2), CellValue::Text("bob".to_string())],
+                ])),
+            ));
         host.update(cx, |host, cx| host.resync(cx));
     });
 
     // name 是数据列 1
     cx.update(|cx| host.update(cx, |host, cx| host.filter_column(1, "ali", cx)));
-    assert_eq!(visible_ids(&host, cx), vec!["1".to_string()], "只剩命中 ali 的那一行");
+    assert_eq!(
+        visible_ids(&host, cx),
+        vec!["1".to_string()],
+        "只剩命中 ali 的那一行"
+    );
 
     let (len, filter, rows) = cx.update(|cx| {
         let delegate = host.read(cx).grid().read(cx).delegate();
@@ -558,17 +641,17 @@ fn cells_mode_stacks_one_card_per_cell(cx: &mut TestAppContext) {
     let cells_in = Rc::clone(&cells);
     let store_in = Rc::clone(&store);
     let (host, cx) = cx.add_window_view(move |window, cx| {
-            let editor = cx.new(|cx| {
-                EditorView::new(
-                    cells_panel(),
-                    &PYTHON_PROFILE,
-                    "# %% [python]\nprint(1)",
-                    window,
-                    cx,
-                )
-            });
-            EditorOutputHost::new(editor, store_in, window, cx).with_cells(cells_in)
+        let editor = cx.new(|cx| {
+            EditorView::new(
+                cells_panel(),
+                &PYTHON_PROFILE,
+                "# %% [python]\nprint(1)",
+                window,
+                cx,
+            )
         });
+        EditorOutputHost::new(editor, store_in, window, cx).with_cells(cells_in)
+    });
     cx.update(|_window, cx| host.update(cx, |host, cx| host.resync(cx)));
 
     let cards = cx.update(|_window, cx| host.read(cx).cards().to_vec());
@@ -603,10 +686,9 @@ fn cells_mode_stacks_one_card_per_cell(cx: &mut TestAppContext) {
     let fresh = Rc::new(RefCell::new(CellOutputs::new()));
     let store_two = Rc::new(RefCell::new(EditorResultStore::new()));
     let (empty_host, cx) = cx.add_window_view(move |window, cx| {
-            let editor =
-                cx.new(|cx| EditorView::new(cells_panel(), &PYTHON_PROFILE, "", window, cx));
-            EditorOutputHost::new(editor, store_two, window, cx).with_cells(fresh)
-        });
+        let editor = cx.new(|cx| EditorView::new(cells_panel(), &PYTHON_PROFILE, "", window, cx));
+        EditorOutputHost::new(editor, store_two, window, cx).with_cells(fresh)
+    });
     cx.update(|_window, cx| empty_host.update(cx, |host, cx| host.resync(cx)));
     assert!(
         cx.update(|_window, cx| empty_host.read(cx).cards().is_empty()),
@@ -637,10 +719,9 @@ fn editing_a_cell_marks_its_output_stale(cx: &mut TestAppContext) {
     let cells_in = Rc::clone(&cells);
     let store_in = Rc::clone(&store);
     let (host, cx) = cx.add_window_view(move |window, cx| {
-            let editor =
-                cx.new(|cx| EditorView::new(cells_panel(), &PYTHON_PROFILE, text, window, cx));
-            EditorOutputHost::new(editor, store_in, window, cx).with_cells(cells_in)
-        });
+        let editor = cx.new(|cx| EditorView::new(cells_panel(), &PYTHON_PROFILE, text, window, cx));
+        EditorOutputHost::new(editor, store_in, window, cx).with_cells(cells_in)
+    });
     cx.update(|_window, cx| host.update(cx, |host, cx| host.resync(cx)));
     assert!(
         cx.update(|_window, cx| !host.read(cx).cards()[0].stale),
@@ -692,9 +773,8 @@ fn a_running_cell_is_reported_in_the_status_bar(cx: &mut TestAppContext) {
     let cells_in = Rc::clone(&cells);
     let store_in = Rc::clone(&store);
     let (host, cx) = cx.add_window_view(move |window, cx| {
-        let editor = cx.new(|cx| {
-            EditorView::new(cells_panel(), &PYTHON_PROFILE, "# %%\na = 1\n", window, cx)
-        });
+        let editor = cx
+            .new(|cx| EditorView::new(cells_panel(), &PYTHON_PROFILE, "# %%\na = 1\n", window, cx));
         EditorOutputHost::new(editor, store_in, window, cx).with_cells(cells_in)
     });
 
@@ -703,7 +783,11 @@ fn a_running_cell_is_reported_in_the_status_bar(cx: &mut TestAppContext) {
     cx.update(|_window, cx| host.update(cx, |host, cx| host.resync(cx)));
     let left = cx
         .update(|_window, cx| {
-            host.read(cx).editor().read(cx).status(cx).text_for(editor_ui::chrome::status_bar::Slot::Left)
+            host.read(cx)
+                .editor()
+                .read(cx)
+                .status(cx)
+                .text_for(editor_ui::chrome::status_bar::Slot::Left)
         })
         .expect("左段总有文档身份");
     assert!(left.contains("第 1 格执行中"), "左段 = {left}");
@@ -718,7 +802,11 @@ fn a_running_cell_is_reported_in_the_status_bar(cx: &mut TestAppContext) {
     cx.update(|_window, cx| host.update(cx, |host, cx| host.resync(cx)));
     let left = cx
         .update(|_window, cx| {
-            host.read(cx).editor().read(cx).status(cx).text_for(editor_ui::chrome::status_bar::Slot::Left)
+            host.read(cx)
+                .editor()
+                .read(cx)
+                .status(cx)
+                .text_for(editor_ui::chrome::status_bar::Slot::Left)
         })
         .expect("左段总有文档身份");
     assert!(!left.contains("执行中"), "左段 = {left}");
@@ -841,10 +929,9 @@ fn cells_cards_default_open_and_fold_writes_back(cx: &mut TestAppContext) {
     let cells_in = Rc::clone(&cells);
     let store_in = Rc::clone(&store);
     let (host, cx) = cx.add_window_view(move |window, cx| {
-            let editor =
-                cx.new(|cx| EditorView::new(cells_panel(), &PYTHON_PROFILE, "", window, cx));
-            EditorOutputHost::new(editor, store_in, window, cx).with_cells(cells_in)
-        });
+        let editor = cx.new(|cx| EditorView::new(cells_panel(), &PYTHON_PROFILE, "", window, cx));
+        EditorOutputHost::new(editor, store_in, window, cx).with_cells(cells_in)
+    });
     cx.update(|_window, cx| host.update(cx, |host, cx| host.resync(cx)));
 
     let handles = cx.update(|_window, cx| {
@@ -856,8 +943,9 @@ fn cells_cards_default_open_and_fold_writes_back(cx: &mut TestAppContext) {
     });
     assert_eq!(handles.len(), 2, "两格两卡：{handles:?}");
     assert!(
-        cx.update(|_window, cx| host.read(cx).is_open(&handles[0])
-            && host.read(cx).is_open(&handles[1])),
+        cx.update(
+            |_window, cx| host.read(cx).is_open(&handles[0]) && host.read(cx).is_open(&handles[1])
+        ),
         "新到的卡默认展开（折叠动作不该埋掉刚跑完的输出）"
     );
 

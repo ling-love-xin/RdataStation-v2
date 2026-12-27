@@ -30,7 +30,7 @@
 
 use shared::error::{CommonError, CoreError};
 
-use crate::duckdb::temp_table::{generate_unique_name, TempTableSource};
+use crate::duckdb::temp_table::{TempTableSource, generate_unique_name};
 
 use super::kernel::SessionHandle;
 
@@ -124,12 +124,8 @@ pub fn materialize_sample(
         // 它的连接就是实例里那条 `process` 会话的连接，和源同处一个 catalog。
         SessionHandle::Instance { session, label } if *label == "process" => session
             .with_connection(|conn| {
-                crate::duckdb::temp_table::create_analysis_temp_table_as(
-                    conn,
-                    select,
-                    description,
-                )
-                .map_err(|error| error.to_string())
+                crate::duckdb::temp_table::create_analysis_temp_table_as(conn, select, description)
+                    .map_err(|error| error.to_string())
             })
             .map_err(invalid),
         _ => {
@@ -158,11 +154,12 @@ pub fn move_sample_to_process_db(
     description: &str,
 ) -> Result<String, CoreError> {
     if let SessionHandle::Instance { label, .. } = handle
-        && *label == "process" {
-            return Err(invalid(
-                "这张表已经在进程面上：无需搬运（直接按裸名使用即可）".to_string(),
-            ));
-        }
+        && *label == "process"
+    {
+        return Err(invalid(
+            "这张表已经在进程面上：无需搬运（直接按裸名使用即可）".to_string(),
+        ));
+    }
     if !handle.has_session() {
         return Err(invalid(
             "源库直连档没有 DuckDB 会话：无从搬运（取样应走驱动拉数）".to_string(),
@@ -177,7 +174,10 @@ pub fn move_sample_to_process_db(
     // 所以路径统一成正斜杠（Windows 上也认），单引号按 SQL 口径翻倍。
     let unique = uuid::Uuid::new_v4().simple().to_string();
     let parquet = std::env::temp_dir().join(format!("rds_sample_{}.parquet", &unique[..12]));
-    let literal = parquet.to_string_lossy().replace('\\', "/").replace('\'', "''");
+    let literal = parquet
+        .to_string_lossy()
+        .replace('\\', "/")
+        .replace('\'', "''");
 
     handle
         .run(&format!(
@@ -248,7 +248,10 @@ pub fn load_qualified_from_session(
     }
     let unique = uuid::Uuid::new_v4().simple().to_string();
     let parquet = std::env::temp_dir().join(format!("rds_load_{}.parquet", &unique[..12]));
-    let literal = parquet.to_string_lossy().replace('\\', "/").replace('\'', "''");
+    let literal = parquet
+        .to_string_lossy()
+        .replace('\\', "/")
+        .replace('\'', "''");
     // 中转文件在会话侧写、单例侧读：路径字面量同上一条，统一正斜杠 + 引号翻倍
     let copy = format!("COPY (SELECT * FROM {qualified}) TO '{literal}' (FORMAT PARQUET)");
     if let Err(error) = run(&copy) {
@@ -309,7 +312,10 @@ pub fn archive_select_into(
     }
     let unique = uuid::Uuid::new_v4().simple().to_string();
     let parquet = std::env::temp_dir().join(format!("rds_archive_{}.parquet", &unique[..12]));
-    let literal = parquet.to_string_lossy().replace('\\', "/").replace('\'', "''");
+    let literal = parquet
+        .to_string_lossy()
+        .replace('\\', "/")
+        .replace('\'', "''");
 
     let copy = format!("COPY ({select}) TO '{literal}' (FORMAT PARQUET)");
     if let Err(error) = run(&copy) {
@@ -373,18 +379,23 @@ pub fn drop_materialized(handle: &SessionHandle, qualified: &str) -> Result<(), 
     }
     // 进程面：走登记版删除，否则登记表会与库里实际张数对不上（K16 ④ 的计数信号就失真）
     if let SessionHandle::Instance { session, label } = handle
-        && *label == "process" {
-            return session
-                .with_connection(|conn| match owner.as_deref() {
-                    Some(o) if o == TempTableSource::Load.default_owner() =>
-                        crate::duckdb::temp_table::drop_loaded_temp_table(conn, name),
-                    Some(o) if o == TempTableSource::Query.default_owner() =>
-                        crate::duckdb::temp_table::drop_query_temp_table(conn, name),
+        && *label == "process"
+    {
+        return session
+            .with_connection(|conn| {
+                match owner.as_deref() {
+                    Some(o) if o == TempTableSource::Load.default_owner() => {
+                        crate::duckdb::temp_table::drop_loaded_temp_table(conn, name)
+                    }
+                    Some(o) if o == TempTableSource::Query.default_owner() => {
+                        crate::duckdb::temp_table::drop_query_temp_table(conn, name)
+                    }
                     _ => crate::duckdb::temp_table::drop_analysis_temp_table(conn, name),
                 }
-                .map_err(|error| error.to_string()))
-                .map_err(invalid);
-        }
+                .map_err(|error| error.to_string())
+            })
+            .map_err(invalid);
+    }
     handle.run(&format!(
         "DROP TABLE IF EXISTS {MATERIALIZE_CATALOG}.{name}"
     ))?;
@@ -397,8 +408,8 @@ fn invalid(message: String) -> CoreError {
 
 #[cfg(test)]
 mod tests {
-    use super::{drop_materialized, materialize_in_session, materialize_sample, sample_table_name};
     use super::TempTableSource;
+    use super::{drop_materialized, materialize_in_session, materialize_sample, sample_table_name};
     use crate::analysis::kernel::SessionHandle;
 
     #[test]
@@ -447,11 +458,17 @@ mod tests {
         let handle = crate::analysis::kernel::open(&plan, &Default::default()).unwrap();
         let table = materialize_sample(&handle, "source_sample", "select 1 as a").expect("物化");
         assert!(table.starts_with("tmp_i_"), "实际 {table}");
-        let result = handle.run(&format!("select count(*) from {table}")).expect("查");
+        let result = handle
+            .run(&format!("select count(*) from {table}"))
+            .expect("查");
         assert_eq!(result.total_rows(), 1);
         // 删除要走登记版：删完再查应报「表不存在」
         drop_materialized(&handle, &table).expect("删除");
-        assert!(handle.run(&format!("select count(*) from {table}")).is_err());
+        assert!(
+            handle
+                .run(&format!("select count(*) from {table}"))
+                .is_err()
+        );
     }
 
     #[test]
@@ -478,9 +495,11 @@ mod tests {
         );
         let handle = crate::analysis::result_set::open_for_result_set("载入测试").expect("取单例");
         drop_materialized(&handle, &landing).expect("删除");
-        assert!(!crate::analysis::result_set::list_loaded_tables()
-            .expect("列载入表")
-            .contains(&landing));
+        assert!(
+            !crate::analysis::result_set::list_loaded_tables()
+                .expect("列载入表")
+                .contains(&landing)
+        );
     }
 
     #[test]
@@ -530,13 +549,9 @@ mod tests {
                 ))
             })
         };
-        let rows = super::archive_select_into(
-            "SELECT * FROM main.shop_orders",
-            "shop_orders",
-            run,
-            &dest,
-        )
-        .expect("归档");
+        let rows =
+            super::archive_select_into("SELECT * FROM main.shop_orders", "shop_orders", run, &dest)
+                .expect("归档");
         assert_eq!(rows, 2, "行数要如实回报");
 
         let again =

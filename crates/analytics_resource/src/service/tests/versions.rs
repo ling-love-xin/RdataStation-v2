@@ -281,21 +281,29 @@ async fn t124_diff_compares_any_two_manifest_versions() {
     assert_eq!((v1_v3.seed.old_version, v1_v3.seed.new_version), (1, 3));
     assert!(v1_v3.seed.patch.contains("-select 1;"));
     assert!(v1_v3.seed.patch.contains("+select 3;"));
-    assert!(!v1_v3.seed.patch.contains("select 2;"), "中间版本不该混进来");
+    assert!(
+        !v1_v3.seed.patch.contains("select 2;"),
+        "中间版本不该混进来"
+    );
 
     // v1 ↔ v2：两侧都走 manifest（新侧不是当前版本）。
     let v1_v2 = load_version_diff(&diff(2, Some(1))).await.expect("v1↔v2");
     assert_eq!((v1_v2.seed.old_version, v1_v2.seed.new_version), (1, 2));
     assert!(v1_v2.seed.patch.contains("+select 2;"));
-    assert!(!v1_v2.seed.patch.contains("select 3;"), "当前版本不该混进来");
+    assert!(
+        !v1_v2.seed.patch.contains("select 3;"),
+        "当前版本不该混进来"
+    );
 
     // 反着点（先点 v3 再拿 v1 当基准）也排成 v1 → v3。
     let reversed = load_version_diff(&diff(1, Some(3))).await.expect("v3↔v1");
-    assert_eq!((reversed.seed.old_version, reversed.seed.new_version), (1, 3));
+    assert_eq!(
+        (reversed.seed.old_version, reversed.seed.new_version),
+        (1, 3)
+    );
 
     // Windows 上库还开着就删不掉目录；先放掉 service / manager，再清临时项目。
     drop(service);
     drop(manager);
     let _ = fs::remove_dir_all(&dir).await;
 }
-

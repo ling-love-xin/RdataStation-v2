@@ -1665,7 +1665,6 @@ fn cleanup_asks_first_and_reports_in_payload(cx: &mut TestAppContext) {
             _window: &mut Window,
             _cx: &mut gpui_kit::Context<Self>,
         ) -> impl IntoElement {
-            
             div().size_full().child(self.panel.clone())
         }
     }
@@ -1836,7 +1835,9 @@ fn switching_source_tabs_reuses_the_sample_it_already_has(cx: &mut TestAppContex
     );
 
     // 第二页也取到样本了；再切回第一页：直接用它的表，不再发源请求
-    cx.update(|_window, cx| view.update(cx, |view, cx| view.set_source_sample_at(1, "tmp_i_b", cx)));
+    cx.update(|_window, cx| {
+        view.update(cx, |view, cx| view.set_source_sample_at(1, "tmp_i_b", cx))
+    });
     events.take();
     cx.update(|_window, cx| view.update(cx, |view, cx| view.select_source(0, cx)));
     assert!(
@@ -1862,7 +1863,6 @@ fn switching_source_tabs_reuses_the_sample_it_already_has(cx: &mut TestAppContex
         events.borrow()
     );
 }
-
 
 /// 全量统计是**两段式**：`request_full` 只发确认请求，不切 scope / 不发画像请求；
 /// 宿主确认后调 `confirm_full` 才真正切换（取消 = 什么都不做）。
@@ -1965,8 +1965,16 @@ fn apply_insight_prefs_updates_fields(cx: &mut TestAppContext) {
         assert!(view.status_usage);
         assert_eq!(view.work_set_limit, 30);
         assert_eq!(view.fetch_budget_mb, 50, "传输预算默认 50 MB");
-        assert_eq!(view.sample_limits().full_max_rows, 50_000, "自动档小表上限默认 5 万");
-        assert_eq!(view.sample_limits().sample_rows, 10_000, "自动档采样行数默认 1 万");
+        assert_eq!(
+            view.sample_limits().full_max_rows,
+            50_000,
+            "自动档小表上限默认 5 万"
+        );
+        assert_eq!(
+            view.sample_limits().sample_rows,
+            10_000,
+            "自动档采样行数默认 1 万"
+        );
     });
     // 宿主装配时用真实设置覆盖
     cx.update(|_window, cx| {
@@ -1983,10 +1991,15 @@ fn apply_insight_prefs_updates_fields(cx: &mut TestAppContext) {
     });
     // 越界值按合法区间夹住（设置页已限额，这里兜底转发路径）
     cx.update(|_window, cx| {
-        view.update(cx, |view, cx| view.apply_insight_prefs(true, 30, 0, 0, -1, cx));
+        view.update(cx, |view, cx| {
+            view.apply_insight_prefs(true, 30, 0, 0, -1, cx)
+        });
     });
     view.read_with(cx, |view, _| {
-        assert_eq!(view.fetch_budget_mb, 1, "0 按 1 MB 兜底，不会变成「永不暂停」");
+        assert_eq!(
+            view.fetch_budget_mb, 1,
+            "0 按 1 MB 兜底，不会变成「永不暂停」"
+        );
         assert_eq!(
             view.sample_limits().full_max_rows,
             50_000,

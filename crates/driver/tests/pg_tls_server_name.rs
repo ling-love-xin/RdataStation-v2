@@ -87,8 +87,7 @@ async fn without_override_verify_full_rejects_the_rewritten_dial_host() {
 
     // 旧行为：证书名 = 连接串 host（127.0.0.1），而证书是 db.prod.example.com 的 → 必须被拒。
     // 这条失败是**证据**：证明上面那条测试的成功确实来自 server_name 覆盖，而不是校验没生效。
-    let result =
-        PostgresNativeDatabase::new_with_tls_server_name(&env.url, Some(&req), None).await;
+    let result = PostgresNativeDatabase::new_with_tls_server_name(&env.url, Some(&req), None).await;
     match result {
         Ok(_) => panic!(
             "不带 server_name 时 verify-full 竟连上了 —— 说明主机名校验没生效，\
@@ -123,16 +122,15 @@ async fn injected_ssl_vocabulary_matches_the_implementation_that_actually_connec
     rds_driver::AutoDriverRegistrar::register_builtin_drivers();
     let (report, _) = rds_driver::DriverRegistry::resolve_with_report("postgres")
         .expect("内置 PG 实现应当接得住族 id");
-    assert_eq!(report.resolved, "postgres_native", "族回退结论变了要先改这条测试");
+    assert_eq!(
+        report.resolved, "postgres_native",
+        "族回退结论变了要先改这条测试"
+    );
 
     // 1) 用**族 id**注入：sqlx 词汇（verify-full）—— tokio-postgres 读到即拒绝。
-    let with_family_vocabulary = connection::url_params::append_ssl_params(
-        &bare_url,
-        "postgres",
-        req.mode,
-        &req.ssl,
-    )
-    .expect("族 id 注入");
+    let with_family_vocabulary =
+        connection::url_params::append_ssl_params(&bare_url, "postgres", req.mode, &req.ssl)
+            .expect("族 id 注入");
     assert!(
         with_family_vocabulary.contains("sslmode=verify-full"),
         "族 id 应当（错误地）落到 sqlx 词汇上：{with_family_vocabulary}"
@@ -150,13 +148,9 @@ async fn injected_ssl_vocabulary_matches_the_implementation_that_actually_connec
     );
 
     // 2) 用**实际实现 id**注入：tokio-postgres 词汇（require）—— 能连上。
-    let with_impl_vocabulary = connection::url_params::append_ssl_params(
-        &bare_url,
-        &report.resolved,
-        req.mode,
-        &req.ssl,
-    )
-    .expect("实现 id 注入");
+    let with_impl_vocabulary =
+        connection::url_params::append_ssl_params(&bare_url, &report.resolved, req.mode, &req.ssl)
+            .expect("实现 id 注入");
     assert!(
         with_impl_vocabulary.contains("sslmode=require"),
         "verify 档在 native 口径上只能退到 require：{with_impl_vocabulary}"
@@ -168,9 +162,7 @@ async fn injected_ssl_vocabulary_matches_the_implementation_that_actually_connec
         Some(&env.server_name),
     )
     .await
-    .unwrap_or_else(|e| {
-        panic!("实现 id 词汇注入后必须能连上（{with_impl_vocabulary}）：{e}")
-    });
+    .unwrap_or_else(|e| panic!("实现 id 词汇注入后必须能连上（{with_impl_vocabulary}）：{e}"));
     let rows = db.query("SELECT 1").await.expect("查询可用").to_rows();
     assert_eq!(rows.len(), 1);
 }

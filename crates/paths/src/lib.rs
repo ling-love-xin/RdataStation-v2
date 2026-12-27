@@ -311,9 +311,9 @@ fn looks_like_assets(dir: &Path) -> bool {
     }
     std::fs::read_dir(&themes)
         .map(|entries| {
-            entries.flatten().any(|entry| {
-                entry.path().extension().and_then(|ext| ext.to_str()) == Some("json")
-            })
+            entries
+                .flatten()
+                .any(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("json"))
         })
         .unwrap_or(false)
 }

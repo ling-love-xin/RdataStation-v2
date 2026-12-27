@@ -3,8 +3,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use editor_model::contract::exec::{ExecEvent, ExecHandle, ExecRequest, ExecService};
 use editor_model::contract::BoxFuture;
+use editor_model::contract::exec::{ExecEvent, ExecHandle, ExecRequest, ExecService};
 use editor_model::ids::{ConnRef, DocumentId};
 use editor_model::lang::registry;
 use editor_model::result::{Outcome, ResultKind};
@@ -107,7 +107,10 @@ fn handle(document: &str, handle: &str) -> ExecHandle {
 }
 
 fn stream_backend() -> Arc<FakeBackend> {
-    Arc::new(FakeBackend::new(BackendKind::Connection, Outcome::Message("ok".to_string())))
+    Arc::new(FakeBackend::new(
+        BackendKind::Connection,
+        Outcome::Message("ok".to_string()),
+    ))
 }
 
 fn finished_handles(events: &[ExecEvent]) -> Vec<String> {
@@ -233,8 +236,10 @@ fn matrix_timeout_fires_the_alarm_and_ends_cancelled_with_a_cause() {
 #[test]
 fn matrix_backend_failure_still_produces_a_terminal_error() {
     let driver = Driver::default();
-    let runtime = ExecRuntime::new(driver.spawner())
-        .with_backend(Arc::new(FakeBackend::failing(BackendKind::Connection, "驱动挂了")));
+    let runtime = ExecRuntime::new(driver.spawner()).with_backend(Arc::new(FakeBackend::failing(
+        BackendKind::Connection,
+        "驱动挂了",
+    )));
 
     runtime.submit(request("doc", "c1")).expect("受理");
     driver.settle();
@@ -254,17 +259,16 @@ fn matrix_backend_failure_still_produces_a_terminal_error() {
 fn matrix_first_chunk_arrives_before_finished() {
     let driver = Driver::default();
     let backend = Arc::new(
-        FakeBackend::new(BackendKind::Connection, Outcome::Message(String::new()))
-            .streaming(vec![
-                editor_model::result::StreamChunk::new(
-                    editor_model::result::Stream::Stdout,
-                    "第一行\n",
-                ),
-                editor_model::result::StreamChunk::new(
-                    editor_model::result::Stream::Stdout,
-                    "第二行\n",
-                ),
-            ]),
+        FakeBackend::new(BackendKind::Connection, Outcome::Message(String::new())).streaming(vec![
+            editor_model::result::StreamChunk::new(
+                editor_model::result::Stream::Stdout,
+                "第一行\n",
+            ),
+            editor_model::result::StreamChunk::new(
+                editor_model::result::Stream::Stdout,
+                "第二行\n",
+            ),
+        ]),
     );
     let runtime = ExecRuntime::new(driver.spawner()).with_backend(backend);
 
@@ -287,8 +291,10 @@ fn matrix_first_chunk_arrives_before_finished() {
 #[test]
 fn matrix_batch_keeps_going_after_a_failure() {
     let driver = Driver::default();
-    let runtime = ExecRuntime::new(driver.spawner())
-        .with_backend(Arc::new(FakeBackend::failing(BackendKind::Connection, "第一格炸了")));
+    let runtime = ExecRuntime::new(driver.spawner()).with_backend(Arc::new(FakeBackend::failing(
+        BackendKind::Connection,
+        "第一格炸了",
+    )));
     let mut runner = NotebookRunner::new(
         BatchPolicy::ContinueOnError,
         vec![

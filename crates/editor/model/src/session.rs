@@ -208,13 +208,15 @@ impl SessionBind {
             BackendKind::Connection | BackendKind::Process => {
                 matches!(presentation, Presentation::Dock | Presentation::File)
             }
-            BackendKind::Kernel => matches!(
-                presentation,
-                Presentation::Dock | Presentation::Inline
-            ),
+            BackendKind::Kernel => {
+                matches!(presentation, Presentation::Dock | Presentation::Inline)
+            }
         };
         if !allowed {
-            return Err(BindError::IllegalPresentation { exec: kind, presentation });
+            return Err(BindError::IllegalPresentation {
+                exec: kind,
+                presentation,
+            });
         }
         Ok(Self { exec, presentation })
     }

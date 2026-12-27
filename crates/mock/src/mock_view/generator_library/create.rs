@@ -1,7 +1,7 @@
 //! 精调层表单：自定义生成器的创建/编辑对话框渲染。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 /// 精调层表单：名称 + 类型（锁定/可选）+ 业务组（锁定/可选）+ 基础生成器 + 参数区 + 样例。
 pub(crate) fn render_create(
@@ -141,8 +141,7 @@ pub(crate) fn render_create(
                                 let fields = draft
                                     .effective_config(cx)
                                     .map(|config| {
-                                        generator_catalog::spec_of(&config)
-                                            .params.to_vec()
+                                        generator_catalog::spec_of(&config).params.to_vec()
                                     })
                                     .unwrap_or_default();
                                 fields
@@ -192,9 +191,10 @@ pub(crate) fn render_create(
                                                                     key: pk,
                                                                     value: v,
                                                                 } = p
-                                                                    && *pk == key2 {
-                                                                        *v = checked;
-                                                                    }
+                                                                    && *pk == key2
+                                                                {
+                                                                    *v = checked;
+                                                                }
                                                             }
                                                         }
                                                         s.refresh_preview(cx);

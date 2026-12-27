@@ -28,8 +28,8 @@ use editor_model::ids::DocumentId;
 use editor_model::result::Placement;
 use gpui_kit::{App, Window};
 use result_panel::changes::{
-    commit_deletes_cells, commit_inserts_rows, commit_updates_cells, BindColumns, CastStyle,
-    ChangeSet, QuoteStyle,
+    BindColumns, CastStyle, ChangeSet, QuoteStyle, commit_deletes_cells, commit_inserts_rows,
+    commit_updates_cells,
 };
 use result_panel::export::table_from_sql;
 use result_panel::ports::ResultRequest;
@@ -214,9 +214,10 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
                 connection: entry.connection.clone(),
                 history_pos: None,
                 show_sql: false,
-                notice: entry.pushdown.as_ref().map(|_| {
-                    "已按原查询重跑（筛选下发形态的重查随执行通道扩展）".to_string()
-                }),
+                notice: entry
+                    .pushdown
+                    .as_ref()
+                    .map(|_| "已按原查询重跑（筛选下发形态的重查随执行通道扩展）".to_string()),
                 fetch: FetchDirective::default(),
             })
         }
@@ -242,9 +243,9 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
                     history_pos: None,
                     // 计数语句不摊进「执行SQL」页签：用户没写过这句，摆上去会让人以为自己执行了它
                     show_sql: false,
-                    notice: rewritten.dropped_limit.map(|limit| {
-                        format!("已去掉原查询的 {limit}（数总行数不能被上限截断）")
-                    }),
+                    notice: rewritten
+                        .dropped_limit
+                        .map(|limit| format!("已去掉原查询的 {limit}（数总行数不能被上限截断）")),
                     fetch: FetchDirective::default(),
                 }),
                 Err(reason) => Plan::Refused(format!("这条查询数不了行数（{reason}）")),
@@ -460,10 +461,7 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
             if name.is_empty() {
                 return Plan::Refused("这一列没有名字，排不了序".to_string());
             }
-            let Some(group_sql) = facts
-                .group_sql
-                .clone()
-                .filter(|sql| !sql.trim().is_empty())
+            let Some(group_sql) = facts.group_sql.clone().filter(|sql| !sql.trim().is_empty())
             else {
                 return Plan::Refused("分组页没有可重跑的分组语句".to_string());
             };
@@ -711,7 +709,9 @@ pub fn build_commit(
     let table = table_from_sql(&entry.sql).ok_or_else(|| {
         "这份结果的 SQL 抽不出来源表名，无法生成写回语句（先按表查询取结果）".to_string()
     })?;
-    let deleted = locals.map(|set| set.deleted_rows().clone()).unwrap_or_default();
+    let deleted = locals
+        .map(|set| set.deleted_rows().clone())
+        .unwrap_or_default();
     let pending = changes
         .map(|changes| changes.pending_by_row())
         .unwrap_or_default()

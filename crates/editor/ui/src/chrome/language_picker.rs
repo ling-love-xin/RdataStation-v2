@@ -58,7 +58,9 @@ pub fn missing_tree_sitter_profiles() -> Vec<&'static str> {
     let registry = LangRegistry::new();
     Language::all()
         .map(|language| language.name())
-        .filter(|name| *name != "text" && *name != "markdown_inline" && registry.resolve(name).is_none())
+        .filter(|name| {
+            *name != "text" && *name != "markdown_inline" && registry.resolve(name).is_none()
+        })
         .collect()
 }
 

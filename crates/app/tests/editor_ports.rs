@@ -7,8 +7,8 @@ use std::cell::RefCell;
 use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use editor_model::contract::svc::{
     ColumnInfo, ConnectionPort, EnvInfo, EnvPort, FilePort, HistoryEntry, HistoryPort, KernelInfo,
@@ -18,12 +18,12 @@ use editor_model::doc::{Encoding, FileFormat};
 use rds_app::editor_ports::connections::WorkbenchConnections;
 use rds_app::editor_ports::env::WorkbenchEnv;
 use rds_app::editor_ports::files::DiskFiles;
-use rds_app::editor_ports::history::{project as project_history, WorkbenchHistory};
+use rds_app::editor_ports::history::{WorkbenchHistory, project as project_history};
 use rds_app::editor_ports::kernel::WorkbenchKernels;
 use rds_app::editor_ports::metadata::WorkbenchMetadata;
 use rds_app::editor_ports::project::WorkbenchProject;
-use workbench_shell::model::ConnectionItem;
 use workbench::panels::Shared;
+use workbench_shell::model::ConnectionItem;
 
 // ---- 夹具 -----------------------------------------------------------------------------------
 
@@ -93,7 +93,8 @@ fn ensure_connected_skips_the_channel_when_snapshot_says_connected() {
     let port = WorkbenchConnections::with_connect(
         shared,
         Rc::new(move |id, root| {
-            seen.borrow_mut().push((id.to_string(), root.map(str::to_string)));
+            seen.borrow_mut()
+                .push((id.to_string(), root.map(str::to_string)));
             Ok(())
         }),
     );
@@ -106,10 +107,7 @@ fn ensure_connected_skips_the_channel_when_snapshot_says_connected() {
 fn ensure_connected_goes_through_the_channel_and_writes_back() {
     let dir = temp_dir("root");
     let shared = Shared::new();
-    *shared.project.borrow_mut() = Some(project::ui::OpenProject::new(
-        dir.clone(),
-        "演示项目",
-    ));
+    *shared.project.borrow_mut() = Some(project::ui::OpenProject::new(dir.clone(), "演示项目"));
     *shared.connections.borrow_mut() = vec![item("c2", "远端", "mysql", false)];
 
     let calls = Rc::new(RefCell::new(Vec::new()));
@@ -117,7 +115,8 @@ fn ensure_connected_goes_through_the_channel_and_writes_back() {
     let port = WorkbenchConnections::with_connect(
         shared.clone(),
         Rc::new(move |id, root| {
-            seen.borrow_mut().push((id.to_string(), root.map(str::to_string)));
+            seen.borrow_mut()
+                .push((id.to_string(), root.map(str::to_string)));
             Ok(())
         }),
     );
@@ -199,10 +198,7 @@ fn write_replaces_an_existing_target_without_leaving_temp_files() {
     DiskFiles
         .write(&path_text, "SELECT 2", FileFormat::default())
         .expect("覆盖写入");
-    assert_eq!(
-        DiskFiles.read(&path_text).expect("读回").text,
-        "SELECT 2"
-    );
+    assert_eq!(DiskFiles.read(&path_text).expect("读回").text, "SELECT 2");
 
     let leftovers: Vec<_> = fs::read_dir(&dir)
         .expect("列目录")
@@ -221,7 +217,11 @@ fn read_handles_bom_and_falls_back_to_gbk() {
     fs::write(&utf8_bom, b"\xEF\xBB\xBFSELECT 1").expect("写 BOM");
     let loaded = DiskFiles.read(&utf8_bom.to_string_lossy()).expect("读 BOM");
     assert_eq!(loaded.text, "SELECT 1");
-    assert_eq!(loaded.format.encoding, Encoding::Utf8Bom, "BOM 要识别成 UTF-8 BOM");
+    assert_eq!(
+        loaded.format.encoding,
+        Encoding::Utf8Bom,
+        "BOM 要识别成 UTF-8 BOM"
+    );
 
     let utf16 = dir.join("utf16.sql");
     let mut bytes = vec![0xFFu8, 0xFE];
@@ -233,7 +233,11 @@ fn read_handles_bom_and_falls_back_to_gbk() {
         .read(&utf16.to_string_lossy())
         .expect("读 UTF-16LE");
     assert_eq!(loaded.text, "中文");
-    assert_eq!(loaded.format.encoding, Encoding::Utf16Le, "FF FE 要识别成 UTF-16 LE");
+    assert_eq!(
+        loaded.format.encoding,
+        Encoding::Utf16Le,
+        "FF FE 要识别成 UTF-16 LE"
+    );
 
     let gbk = dir.join("gbk.sql");
     let source = "-- 注释\nSELECT '中文'";
@@ -241,7 +245,11 @@ fn read_handles_bom_and_falls_back_to_gbk() {
     fs::write(&gbk, encoded.as_ref()).expect("写 GBK");
     let loaded = DiskFiles.read(&gbk.to_string_lossy()).expect("读 GBK");
     assert_eq!(loaded.text, source);
-    assert_eq!(loaded.format.encoding, Encoding::Gbk, "非法 UTF-8 要回落到 GBK");
+    assert_eq!(
+        loaded.format.encoding,
+        Encoding::Gbk,
+        "非法 UTF-8 要回落到 GBK"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -277,10 +285,7 @@ fn project_reports_root_and_lock_from_the_workbench() {
     assert!(!port.read_only());
 
     *shared.project.borrow_mut() = Some(project::ui::OpenProject::new(dir.clone(), "p"));
-    assert_eq!(
-        port.root().as_deref(),
-        Some(dir.to_string_lossy().as_ref())
-    );
+    assert_eq!(port.root().as_deref(), Some(dir.to_string_lossy().as_ref()));
     assert!(port.is_open());
 
     shared.project_ui.borrow_mut().read_only = true;
@@ -326,7 +331,10 @@ fn seed_nav_cache(root: &str, conn: &str) {
     cache.put_columns(
         sid,
         "orders",
-        &[column("id", "bigint", false, true), column("note", "text", true, false)],
+        &[
+            column("id", "bigint", false, true),
+            column("note", "text", true, false),
+        ],
     );
 }
 
@@ -360,21 +368,40 @@ fn metadata_tables_and_columns_come_from_the_nav_cache() {
     assert_eq!(
         tables,
         vec![
-            TableInfo { schema: Some("public".to_string()), name: "orders".to_string() },
-            TableInfo { schema: Some("public".to_string()), name: "users".to_string() },
+            TableInfo {
+                schema: Some("public".to_string()),
+                name: "orders".to_string()
+            },
+            TableInfo {
+                schema: Some("public".to_string()),
+                name: "users".to_string()
+            },
         ]
     );
 
     // 按 schema 过滤：analytics 里没有对象 → 空
     assert!(wait_until(|| port.tables("c1", Some("analytics"))).is_empty());
 
-    let orders = TableInfo { schema: Some("public".to_string()), name: "orders".to_string() };
+    let orders = TableInfo {
+        schema: Some("public".to_string()),
+        name: "orders".to_string(),
+    };
     let columns = wait_until(|| port.columns("c1", &orders));
     assert_eq!(
         columns,
         vec![
-            ColumnInfo { name: "id".to_string(), type_name: "bigint".to_string(), nullable: false, primary_key: true },
-            ColumnInfo { name: "note".to_string(), type_name: "text".to_string(), nullable: true, primary_key: false },
+            ColumnInfo {
+                name: "id".to_string(),
+                type_name: "bigint".to_string(),
+                nullable: false,
+                primary_key: true
+            },
+            ColumnInfo {
+                name: "note".to_string(),
+                type_name: "text".to_string(),
+                nullable: true,
+                primary_key: false
+            },
         ]
     );
 
@@ -436,7 +463,11 @@ fn history_port_delegates_reads_and_writes_to_the_hooks() {
     let port = WorkbenchHistory::with_hooks(
         Arc::new(move |limit| {
             seen_read.borrow_mut().push(limit);
-            vec![HistoryEntry { title: "SELECT 1".to_string(), code: "SELECT 1".to_string(), at_ms: 5 }]
+            vec![HistoryEntry {
+                title: "SELECT 1".to_string(),
+                code: "SELECT 1".to_string(),
+                at_ms: 5,
+            }]
         }),
         Arc::new(move |entry| {
             seen_write.borrow_mut().push(entry.code.clone());
@@ -449,7 +480,11 @@ fn history_port_delegates_reads_and_writes_to_the_hooks() {
     assert_eq!(entries.len(), 1);
 
     // `record` 在契约上不返回错误：写失败不该 panic（面板侧另有重试/提示口）
-    port.record(HistoryEntry { title: "x".to_string(), code: "SELECT 2".to_string(), at_ms: 6 });
+    port.record(HistoryEntry {
+        title: "x".to_string(),
+        code: "SELECT 2".to_string(),
+        at_ms: 6,
+    });
     assert_eq!(recorded.borrow().as_slice(), &["SELECT 2".to_string()]);
 }
 
@@ -459,34 +494,36 @@ fn history_port_hands_the_panel_query_straight_to_the_storage() {
     let seen_page = Rc::clone(&seen);
     let favorites = Rc::new(RefCell::new(Vec::new()));
     let favorites_hook = Rc::clone(&favorites);
-    let port = WorkbenchHistory::with_hooks(
-        Arc::new(|_| Vec::new()),
-        Arc::new(|_| Ok(())),
-    )
-    .with_panel_hooks(
-        Arc::new(move |query: &editor_model::history::HistoryQuery, limit, offset| {
-            seen_page
-                .borrow_mut()
-                .push((query.db_type.clone(), query.success, limit, offset));
-            Ok(Vec::new())
-        }),
-        Arc::new(|id| {
+    let port = WorkbenchHistory::with_hooks(Arc::new(|_| Vec::new()), Arc::new(|_| Ok(())))
+        .with_panel_hooks(
+            Arc::new(
+                move |query: &editor_model::history::HistoryQuery, limit, offset| {
+                    seen_page.borrow_mut().push((
+                        query.db_type.clone(),
+                        query.success,
+                        limit,
+                        offset,
+                    ));
+                    Ok(Vec::new())
+                },
+            ),
+            Arc::new(|id| {
+                if id == "rec-1" {
+                    Ok(())
+                } else {
+                    Err(editor_model::contract::ContractError::new("没有这条记录"))
+                }
+            }),
+            Arc::new(|| Err(editor_model::contract::ContractError::new("历史文件不可写"))),
+        )
+        .with_favorite_hook(Arc::new(move |id, on| {
+            favorites_hook.borrow_mut().push((id.to_string(), on));
             if id == "rec-1" {
                 Ok(())
             } else {
                 Err(editor_model::contract::ContractError::new("没有这条记录"))
             }
-        }),
-        Arc::new(|| Err(editor_model::contract::ContractError::new("历史文件不可写"))),
-    )
-    .with_favorite_hook(Arc::new(move |id, on| {
-        favorites_hook.borrow_mut().push((id.to_string(), on));
-        if id == "rec-1" {
-            Ok(())
-        } else {
-            Err(editor_model::contract::ContractError::new("没有这条记录"))
-        }
-    }));
+        }));
 
     // 条件原样透传：面板只翻页 / 换筛选，不做二次加工
     let query = editor_model::history::HistoryQuery {
@@ -519,8 +556,20 @@ fn history_port_hands_the_panel_query_straight_to_the_storage() {
 #[test]
 fn env_port_lists_the_given_snapshot_and_refuses_to_guess_unknown_ids() {
     let port = WorkbenchEnv::with_envs(vec![
-        EnvInfo { id: "python".to_string(), label: "Python".to_string(), kind: "python".to_string(), command: "py".to_string(), installed: true },
-        EnvInfo { id: "rscript".to_string(), label: "R".to_string(), kind: "rscript".to_string(), command: "Rscript".to_string(), installed: false },
+        EnvInfo {
+            id: "python".to_string(),
+            label: "Python".to_string(),
+            kind: "python".to_string(),
+            command: "py".to_string(),
+            installed: true,
+        },
+        EnvInfo {
+            id: "rscript".to_string(),
+            label: "R".to_string(),
+            kind: "rscript".to_string(),
+            command: "Rscript".to_string(),
+            installed: false,
+        },
     ]);
 
     assert_eq!(port.list().len(), 2);
@@ -533,21 +582,36 @@ fn env_port_lists_the_given_snapshot_and_refuses_to_guess_unknown_ids() {
 
 #[test]
 fn env_probe_treats_a_missing_command_as_not_installed() {
-    assert!(!rds_app::editor_ports::env::probe_version("rds-surely-missing-binary-xyz"));
+    assert!(!rds_app::editor_ports::env::probe_version(
+        "rds-surely-missing-binary-xyz"
+    ));
 }
 
 // ---- 内核端口 ---------------------------------------------------------------------------------
 
-fn spec(id: &str, label: &str, language: rds_kernel::KernelLanguage, ready: bool) -> rds_kernel::KernelSpec {
+fn spec(
+    id: &str,
+    label: &str,
+    language: rds_kernel::KernelLanguage,
+    ready: bool,
+) -> rds_kernel::KernelSpec {
     rds_kernel::KernelSpec {
         id: id.to_string(),
         display_name: label.to_string(),
         language,
         command: "python".to_string(),
         ready,
-        note: if ready { None } else { Some("未安装 ipykernel") },
+        note: if ready {
+            None
+        } else {
+            Some("未安装 ipykernel")
+        },
         launch: rds_kernel::KernelLaunch {
-            argv: vec!["python".to_string(), "-m".to_string(), "ipykernel_launcher".to_string()],
+            argv: vec![
+                "python".to_string(),
+                "-m".to_string(),
+                "ipykernel_launcher".to_string(),
+            ],
             env: Vec::new(),
             interrupt_mode: rds_kernel::KernelInterruptMode::Message,
         },
@@ -557,25 +621,54 @@ fn spec(id: &str, label: &str, language: rds_kernel::KernelLanguage, ready: bool
 #[test]
 fn kernel_port_reports_only_ready_kernels_with_language_keys() {
     let port = WorkbenchKernels::with_specs(vec![
-        spec("ks:python3", "Python 3.12", rds_kernel::KernelLanguage::Python, true),
+        spec(
+            "ks:python3",
+            "Python 3.12",
+            rds_kernel::KernelLanguage::Python,
+            true,
+        ),
         spec("ks:ir", "IRkernel", rds_kernel::KernelLanguage::R, true),
-        spec("ks:julia", "Julia 1.10", rds_kernel::KernelLanguage::Julia, false),
+        spec(
+            "ks:julia",
+            "Julia 1.10",
+            rds_kernel::KernelLanguage::Julia,
+            false,
+        ),
     ]);
 
     assert_eq!(
         port.list(),
         vec![
-            KernelInfo { id: "ks:python3".to_string(), label: "Python 3.12".to_string(), language: "python".to_string() },
-            KernelInfo { id: "ks:ir".to_string(), label: "IRkernel".to_string(), language: "r".to_string() },
+            KernelInfo {
+                id: "ks:python3".to_string(),
+                label: "Python 3.12".to_string(),
+                language: "python".to_string()
+            },
+            KernelInfo {
+                id: "ks:ir".to_string(),
+                label: "IRkernel".to_string(),
+                language: "r".to_string()
+            },
         ]
     );
 }
 
 #[test]
 fn kernel_restart_is_refused_with_a_readable_reason_until_sessions_exist() {
-    let port = WorkbenchKernels::with_specs(vec![spec("ks:python3", "Python 3.12", rds_kernel::KernelLanguage::Python, true)]);
-    let error = port.restart("ks:python3").expect_err("本版没有内核会话，重启如实拒绝");
-    assert!(error.message().contains("内核"), "原因要说人话：{}", error.message());
+    let port = WorkbenchKernels::with_specs(vec![spec(
+        "ks:python3",
+        "Python 3.12",
+        rds_kernel::KernelLanguage::Python,
+        true,
+    )]);
+    let error = port
+        .restart("ks:python3")
+        .expect_err("本版没有内核会话，重启如实拒绝");
+    assert!(
+        error.message().contains("内核"),
+        "原因要说人话：{}",
+        error.message()
+    );
     assert!(!error.is_retryable(), "重试也不会成功，别让界面自动重试");
 }
 
@@ -601,17 +694,36 @@ fn sql_bridge_maps_engine_values_to_cells_and_pads_missing_column_types() {
     result.columns = vec!["id".to_string(), "note".to_string()];
     // 只给一列类型：第二列按空串（不在翻译层编类型名）
     result.column_types = vec!["Int64".to_string()];
-    result.payload = shared::models::QueryPayload::Rows(vec![vec![Value::Int(7), Value::Null], vec![Value::Int(8), Value::Bytes(vec![1, 2, 3])]]);
+    result.payload = shared::models::QueryPayload::Rows(vec![
+        vec![Value::Int(7), Value::Null],
+        vec![Value::Int(8), Value::Bytes(vec![1, 2, 3])],
+    ]);
 
     let data = table(result, true).expect("列宽一致");
     assert!(data.truncated());
-    let columns: Vec<_> = data.columns().iter().map(|c| (c.name().to_string(), c.type_name().to_string())).collect();
-    assert_eq!(columns, vec![("id".to_string(), "Int64".to_string()), ("note".to_string(), String::new())]);
+    let columns: Vec<_> = data
+        .columns()
+        .iter()
+        .map(|c| (c.name().to_string(), c.type_name().to_string()))
+        .collect();
+    assert_eq!(
+        columns,
+        vec![
+            ("id".to_string(), "Int64".to_string()),
+            ("note".to_string(), String::new())
+        ]
+    );
 
     // NULL 与空串必须分得开；二进制只留长度
     assert_eq!(cell(Value::Null), editor_model::result::CellValue::Null);
-    assert_eq!(cell(Value::Text(String::new())), editor_model::result::CellValue::Text(String::new()));
-    assert_eq!(cell(Value::Bytes(vec![1, 2, 3])), editor_model::result::CellValue::Bytes(editor_model::result::BlobRef::new(vec![1, 2, 3])));
+    assert_eq!(
+        cell(Value::Text(String::new())),
+        editor_model::result::CellValue::Text(String::new())
+    );
+    assert_eq!(
+        cell(Value::Bytes(vec![1, 2, 3])),
+        editor_model::result::CellValue::Bytes(editor_model::result::BlobRef::new(vec![1, 2, 3]))
+    );
 }
 
 #[test]
@@ -623,7 +735,11 @@ fn sql_bridge_moves_text_values_without_copying_the_string_buffer() {
     let before = text.as_ptr();
     match cell(Value::Text(text)) {
         editor_model::result::CellValue::Text(after) => {
-            assert_eq!(after.as_ptr(), before, "文本值应 move，不得 clone 出第二份堆缓冲");
+            assert_eq!(
+                after.as_ptr(),
+                before,
+                "文本值应 move，不得 clone 出第二份堆缓冲"
+            );
             assert_eq!(after, "一段足够长、必然在堆上分配的文本".repeat(4));
         }
         other => panic!("文本值应保持 Text 变体，实际：{other:?}"),
@@ -642,7 +758,11 @@ fn sql_bridge_refuses_a_row_whose_width_does_not_match_the_columns() {
     result.payload = shared::models::QueryPayload::Rows(vec![vec![Value::Int(1)]]);
 
     let error = table(result, false).expect_err("行宽不符要报错");
-    assert!(error.message().contains('列') || error.message().contains("column"), "{}", error.message());
+    assert!(
+        error.message().contains('列') || error.message().contains("column"),
+        "{}",
+        error.message()
+    );
 }
 // ---- 执行通道 ---------------------------------------------------------------------------------
 
@@ -657,7 +777,9 @@ impl editor_services::sql::executor::SqlGateway for EchoGateway {
     ) -> Result<editor_model::result::TableData, editor_model::contract::ContractError> {
         let table = editor_model::result::TableData::new(
             vec![editor_model::result::Column::new("echo", "Text")],
-            vec![vec![editor_model::result::CellValue::Text(format!("{conn_id}|{sql}"))]],
+            vec![vec![editor_model::result::CellValue::Text(format!(
+                "{conn_id}|{sql}"
+            ))]],
             false,
         )
         .map_err(|shape| editor_model::contract::ContractError::new(shape.to_string()))?;
@@ -673,10 +795,14 @@ fn exec_channel_registers_all_three_chains_and_runs_one_query_end_to_end() {
     use editor_model::lang::registry::SQL;
     use editor_model::result::Outcome;
     use editor_model::session::{BackendKind, ExecTarget};
-    use rds_app::editor_ports::exec::{assemble_exec, SCRIPT_TIMEOUT_MS};
+    use rds_app::editor_ports::exec::{SCRIPT_TIMEOUT_MS, assemble_exec};
 
-    let exec = assemble_exec(std::sync::Arc::new(EchoGateway), ExecChannel::Source, SCRIPT_TIMEOUT_MS)
-        .expect("执行通道要能装配");
+    let exec = assemble_exec(
+        std::sync::Arc::new(EchoGateway),
+        ExecChannel::Source,
+        SCRIPT_TIMEOUT_MS,
+    )
+    .expect("执行通道要能装配");
     // 装配自检：两类后端都得在（缺一类就是启动日志里的错）
     assert_eq!(
         exec.registered(),
@@ -749,16 +875,19 @@ fn the_engine_outcome_carries_affected_rows_and_the_audit_badge_as_is() {
     result.payload = shared::models::QueryPayload::Rows(vec![vec![Value::Int(7)]]);
     result.affected_rows = Some(3);
 
-    let audited = outcome(SqlExecuteResult {
-        result: result.clone(),
-        elapsed_ms: 12,
-        truncated: false,
-        audit: AuditMark {
-            written: true,
-            environment: Some("prod".to_string()),
+    let audited = outcome(
+        SqlExecuteResult {
+            result: result.clone(),
+            elapsed_ms: 12,
+            truncated: false,
+            audit: AuditMark {
+                written: true,
+                environment: Some("prod".to_string()),
+            },
+            applied: None,
         },
-        applied: None,
-    }, None)
+        None,
+    )
     .expect("行宽一致");
     assert_eq!(audited.affected_rows, Some(3), "驱动报了就带回");
     assert_eq!(
@@ -769,25 +898,31 @@ fn the_engine_outcome_carries_affected_rows_and_the_audit_badge_as_is() {
     assert_eq!(audited.table.rows().len(), 1);
 
     // 没写审计（档位没开 / 缓存命中）：没有徽标，不凭空说「已记入审计」
-    let plain = outcome(SqlExecuteResult {
-        result: result.clone(),
-        elapsed_ms: 12,
-        truncated: false,
-        audit: AuditMark::default(),
-        applied: None,
-    }, None)
+    let plain = outcome(
+        SqlExecuteResult {
+            result: result.clone(),
+            elapsed_ms: 12,
+            truncated: false,
+            audit: AuditMark::default(),
+            applied: None,
+        },
+        None,
+    )
     .expect("行宽一致");
     assert_eq!(plain.audit, None);
 
     // 驱动没报影响行数：缺省，不编 0
     result.affected_rows = None;
-    let unreported = outcome(SqlExecuteResult {
-        result,
-        elapsed_ms: 12,
-        truncated: true,
-        audit: AuditMark::default(),
-        applied: None,
-    }, None)
+    let unreported = outcome(
+        SqlExecuteResult {
+            result,
+            elapsed_ms: 12,
+            truncated: true,
+            audit: AuditMark::default(),
+            applied: None,
+        },
+        None,
+    )
     .expect("行宽一致");
     assert_eq!(unreported.affected_rows, None);
     assert!(unreported.table.truncated(), "截断标记照搬引擎");

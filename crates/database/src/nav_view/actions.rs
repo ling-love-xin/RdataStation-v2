@@ -3,11 +3,11 @@
 //! 与渲染模块的边界：本模块几乎不画东西，只改状态并 `cx.notify()`；
 //! 渲染期只读的纪律（render 内不做 I/O）在 `chrome.rs` / `rows.rs` 的注释里。
 
-use shared::i18n::tr;
 use super::*;
 use super::{EnqueueOutcome, PreparedCommit, PreparedStaged, StagedOp};
 use crate::nav::capability::{NavOp, property_kind_to_object_kind};
 use crate::nav_jobs::JobPriority;
+use shared::i18n::tr;
 
 /// 单条待提交动作的后台执行结果（批量提交收口时回 UI 线程批量回写状态机用；仅本模块内部）。
 struct StagedCommitOutcome {
@@ -905,8 +905,10 @@ impl NavView {
         {
             let mut view = self.nav.borrow_mut();
             view.reveal = None;
-            view.reveal_note =
-                Some(format!("未在索引里找到「{}」（可能索引尚未重建）", target.name));
+            view.reveal_note = Some(format!(
+                "未在索引里找到「{}」（可能索引尚未重建）",
+                target.name
+            ));
         }
         cx.notify();
     }
@@ -914,9 +916,10 @@ impl NavView {
     /// 启动加载结果轮询（已有存活任务时不重复启动）。
     pub(super) fn ensure_nav_pump(&self, cx: &mut Context<Self>) {
         if let Some(task) = self.nav_pump.borrow().as_ref()
-            && !task.is_ready() {
-                return;
-            }
+            && !task.is_ready()
+        {
+            return;
+        }
         let weak = cx.entity().downgrade();
         let executor = cx.background_executor().clone();
         let task = cx.spawn(async move |_this, cx| {
@@ -1332,9 +1335,9 @@ impl NavView {
                         if let NavNodeKind::Table { row_estimate } = &mut node.kind
                             && let Some((_, est)) =
                                 r.estimates.iter().find(|(n, _)| n == &node.name)
-                            {
-                                *row_estimate = *est;
-                            }
+                        {
+                            *row_estimate = *est;
+                        }
                         // D12 表大小：与行估计同一批次、同一表名匹配口径回填节点级
                         // `data_length`；`None` = 本次未给，徽标安静消失。
                         if let Some((_, size)) = r.sizes.iter().find(|(n, _)| n == &node.name) {
@@ -1636,16 +1639,13 @@ impl NavView {
             })
             .map(|c| (c.id.clone(), ranked.get(c.id.as_str()).copied()))
             .collect();
-        nav_order_members(
-            &stored,
-            |id| {
-                conns
-                    .iter()
-                    .find(|c| c.id == id)
-                    .map(|c| c.name.clone())
-                    .unwrap_or_else(|| id.to_string())
-            },
-        )
+        nav_order_members(&stored, |id| {
+            conns
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| id.to_string())
+        })
     }
 
     /// 拖拽落点动作：把连接移到 `scope_id` 容器的指定位置。
@@ -1829,10 +1829,9 @@ impl NavView {
         // 组内顺序与未分组容器同一规则：手动序号优先，其余按名称（不看最近使用）。
         for group in &groups {
             let stored = crate::nav_store::list_group_members_detailed(root.as_deref(), &group.id);
-            let ids = nav_order_members(
-                &stored,
-                |id| names.get(id).cloned().unwrap_or_else(|| id.to_string()),
-            );
+            let ids = nav_order_members(&stored, |id| {
+                names.get(id).cloned().unwrap_or_else(|| id.to_string())
+            });
             for cid in &ids {
                 membership
                     .entry(cid.clone())
@@ -1904,9 +1903,7 @@ impl NavView {
         let already =
             self.host.is_connected(conn_id) || self.nav.borrow().connected.contains(conn_id);
         tracing::info!(conn_id = %conn_id, already, "【探针】already 判定");
-        if !already
-            && let Some(reason) = self.prompt_missing_credential(conn_id)
-        {
+        if !already && let Some(reason) = self.prompt_missing_credential(conn_id) {
             // 缺密码不是连接错误：不派建连（否则必然 1045），直接把补凭据的入口摆到眼前。
             self.host.notice(reason, cx);
             self.host.edit_connection(conn_id, window, cx);
@@ -1978,9 +1975,10 @@ impl NavView {
     /// 结束后再重绘一次（让「预热中」指示消失）。
     pub(super) fn ensure_warm_poll(&mut self, cx: &mut Context<Self>) {
         if let Some(task) = &self.warm_poll
-            && !task.is_ready() {
-                return;
-            }
+            && !task.is_ready()
+        {
+            return;
+        }
         let weak = cx.entity().downgrade();
         let executor = cx.background_executor().clone();
         let task = cx.spawn(async move |_this, cx| {
@@ -2150,11 +2148,13 @@ impl NavView {
             return None;
         };
         let Some(prop) = item.property.clone() else {
-            self.host.notice(tr("当前选中项不支持该操作").to_string(), cx);
+            self.host
+                .notice(tr("当前选中项不支持该操作").to_string(), cx);
             return None;
         };
         let Some(kind) = property_kind_to_object_kind(prop.kind) else {
-            self.host.notice(tr("当前选中项不支持该操作").to_string(), cx);
+            self.host
+                .notice(tr("当前选中项不支持该操作").to_string(), cx);
             return None;
         };
         if !self.host.is_connected(&item.conn_id) {
@@ -2174,7 +2174,8 @@ impl NavView {
             .unwrap_or_default();
         let qualified = nav_qualified_name(&prop, &driver);
         let Some((title, description, ok_text)) = staged_dialog_copy(op, kind, &qualified) else {
-            self.host.notice(tr("当前对象类型不支持该操作").to_string(), cx);
+            self.host
+                .notice(tr("当前对象类型不支持该操作").to_string(), cx);
             return None;
         };
         let staged = StagedOp {
@@ -2334,6 +2335,7 @@ impl NavView {
                 host.notice(staged_commit_summary(ok, &failed), cx);
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 }

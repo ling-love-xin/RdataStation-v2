@@ -24,7 +24,9 @@ use rds_sql::SqlDialect;
 
 fn catalog() -> Catalog {
     let mut catalog = Catalog::new();
-    catalog.objects.push(TableMeta::new(Some("public"), "orders"));
+    catalog
+        .objects
+        .push(TableMeta::new(Some("public"), "orders"));
     catalog
 }
 
@@ -65,7 +67,13 @@ fn wiring(view: &Entity<EditorView>, cx: &mut gpui_kit::VisualTestContext) -> (b
 fn a_dialect_with_catalog_and_sink_installs_both_slots(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(panel(), &registry::SQL_PROFILE, "select * from orders", window, cx)
+        EditorView::new(
+            panel(),
+            &registry::SQL_PROFILE,
+            "select * from orders",
+            window,
+            cx,
+        )
     });
 
     cx.update(|_, cx| {
@@ -89,7 +97,13 @@ fn a_dialect_with_catalog_and_sink_installs_both_slots(cx: &mut TestAppContext) 
 fn without_a_sink_neither_slot_is_installed(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(panel(), &registry::SQL_PROFILE, "select * from orders", window, cx)
+        EditorView::new(
+            panel(),
+            &registry::SQL_PROFILE,
+            "select * from orders",
+            window,
+            cx,
+        )
     });
 
     // 目录有、落点没有（宿主没接导航定位口）→ 跳转两槽不许装：点了没反应的下划线比没有更糟。
@@ -104,7 +118,13 @@ fn without_a_sink_neither_slot_is_installed(cx: &mut TestAppContext) {
 fn switching_the_dialect_away_clears_both_slots(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(panel(), &registry::SQL_PROFILE, "select * from orders", window, cx)
+        EditorView::new(
+            panel(),
+            &registry::SQL_PROFILE,
+            "select * from orders",
+            window,
+            cx,
+        )
     });
 
     cx.update(|_, cx| {

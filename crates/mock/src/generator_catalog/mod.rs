@@ -115,10 +115,8 @@ pub struct GeneratorSpec {
     pub params: &'static [ParamField],
 }
 
-
 // 规格常量子模块
 mod specs;
-
 
 // ==================== 查询入口 ====================
 

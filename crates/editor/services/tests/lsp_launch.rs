@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use editor_model::lang::{LspFallback, LspLaunch, LspPolicy};
 use rds_editor_services::lsp::launch::{
-    decide, find_program, plan_for, LaunchDecision, LaunchError, RestartPolicy,
+    LaunchDecision, LaunchError, RestartPolicy, decide, find_program, plan_for,
 };
 
 const JEDI: LspLaunch = LspLaunch {
@@ -78,7 +78,8 @@ fn without_fallback_restarts_keep_the_primary() {
 fn probe_finds_program_in_path_with_pathext() {
     let dir = scratch_dir("hit");
     std::fs::write(dir.join("tool.exe"), b"").expect("写探测目标");
-    let found = find_program("tool", dir.to_string_lossy().as_ref(), ".EXE;.CMD").expect("应当找到");
+    let found =
+        find_program("tool", dir.to_string_lossy().as_ref(), ".EXE;.CMD").expect("应当找到");
     assert_eq!(found, dir.join("tool.exe"), "PATHEXT 大小写不敏感");
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -86,7 +87,8 @@ fn probe_finds_program_in_path_with_pathext() {
 #[test]
 fn probe_reports_missing_program_by_name() {
     let dir = scratch_dir("miss");
-    let error = find_program("no-such-python-lsp", dir.to_string_lossy().as_ref(), ".EXE").expect_err("应当找不到");
+    let error = find_program("no-such-python-lsp", dir.to_string_lossy().as_ref(), ".EXE")
+        .expect_err("应当找不到");
     match error {
         LaunchError::NotFound { program } => assert_eq!(program, "no-such-python-lsp"),
         other => panic!("应当是 NotFound，得到 {other:?}"),
@@ -99,8 +101,12 @@ fn probe_does_not_fuzzy_match_a_python_file() {
     // 现状实测口径：只认同名可执行文件，不猜 `jedi_language_server.py`
     let dir = scratch_dir("fuzzy");
     std::fs::write(dir.join("jedi_language_server.py"), b"").expect("写干扰文件");
-    let error = find_program("jedi-language-server", dir.to_string_lossy().as_ref(), ".EXE")
-        .expect_err("不能把 .py 当成程序");
+    let error = find_program(
+        "jedi-language-server",
+        dir.to_string_lossy().as_ref(),
+        ".EXE",
+    )
+    .expect_err("不能把 .py 当成程序");
     assert!(matches!(error, LaunchError::NotFound { .. }));
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -115,7 +121,10 @@ fn literal_path_is_checked_as_is() {
 
     let missing = dir.join("nope.exe");
     let error = find_program(missing.to_string_lossy().as_ref(), "", ".EXE").expect_err("不存在");
-    assert!(matches!(error, LaunchError::NotFound { .. }), "带目录时按字面判断，不补扩展名");
+    assert!(
+        matches!(error, LaunchError::NotFound { .. }),
+        "带目录时按字面判断，不补扩展名"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 

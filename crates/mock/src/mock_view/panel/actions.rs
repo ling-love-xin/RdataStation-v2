@@ -93,10 +93,7 @@ impl MockPanel {
     pub fn preset_from_source(&mut self, request: SchemaRequest, cx: &mut Context<Self>) {
         match self.host.import_columns(&request) {
             Ok(columns) => {
-                let origin = format!(
-                    "{}.{}.{}",
-                    request.catalog, request.schema, request.table
-                );
+                let origin = format!("{}.{}.{}", request.catalog, request.schema, request.table);
                 self.preset_from_columns(request.table, columns, &origin, cx);
             }
             Err(e) => {
@@ -133,7 +130,13 @@ impl MockPanel {
             config.table_name = name.clone();
             config.columns = columns;
         }
-        let max_id = self.config_for(id).columns.iter().map(|c| c.id).max().unwrap_or(0);
+        let max_id = self
+            .config_for(id)
+            .columns
+            .iter()
+            .map(|c| c.id)
+            .max()
+            .unwrap_or(0);
         if max_id >= self.next_id {
             self.next_id = max_id + 1;
         }

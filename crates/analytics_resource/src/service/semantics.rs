@@ -44,13 +44,7 @@ impl ArchiveService {
     ) -> Result<(), CoreError> {
         let resource = self.store.get_resource_by_id(resource_id).await?;
         self.store
-            .set_lifecycle_with_event(
-                resource_id,
-                resource.version,
-                state,
-                superseded_by,
-                detail,
-            )
+            .set_lifecycle_with_event(resource_id, resource.version, state, superseded_by, detail)
             .await?;
         self.emit(ChangeReason::Updated, Some(resource_id.to_string()));
         Ok(())

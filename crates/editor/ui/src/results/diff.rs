@@ -6,7 +6,7 @@
 //   - 本层只决定"先看哪几块、一行怎么摆"：行号按侧分开（删除行只有左号、新增行只有右号）；
 //   - 超过上限时截断并置 `truncated`，块数不完整也要说出来（不能让人以为只有这些差异）。
 
-use editor_model::diff::{hunks, DiffInput, DiffLine, DiffLineKind};
+use editor_model::diff::{DiffInput, DiffLine, DiffLineKind, hunks};
 
 /// 整段展示行上限（含块表头；带 `DIFF_` 前缀：与笔记本输出的 `OUTPUT_MAX_LINES` 不是一回事）
 pub const DIFF_MAX_LINES: usize = 600;
@@ -120,7 +120,11 @@ pub fn view(input: &DiffInput, context: usize, max_lines: usize) -> View {
     let lines = input.lines();
     let stats = stats_of(&lines);
     let identical = input.is_identical();
-    let limit = if max_lines == 0 { DIFF_MAX_LINES } else { max_lines };
+    let limit = if max_lines == 0 {
+        DIFF_MAX_LINES
+    } else {
+        max_lines
+    };
 
     let mut view_hunks: Vec<HunkView> = Vec::new();
     let mut budget = limit;

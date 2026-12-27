@@ -6,7 +6,6 @@
 //! 对比方向固定为「选中 → 最新」：最新一版不可点（没有更新的版本可比）。行上的方向标记
 //! **不预设好坏**（方向 ≠ 好坏：空值率升就是坏，行数升通常不是）。
 
-use shared::i18n::tr;
 use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::description_list::{DescriptionItem, DescriptionList, DescriptionText};
@@ -14,6 +13,7 @@ use gpui_kit::component::list::ListItem;
 use gpui_kit::component::tag::{Tag, TagVariant};
 use gpui_kit::component::{Icon, IconName, Sizable as _, Size, Theme};
 use gpui_kit::*;
+use shared::i18n::tr;
 
 use super::{muted_line, section_title};
 use crate::insight_view::InsightView;

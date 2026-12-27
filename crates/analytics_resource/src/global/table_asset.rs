@@ -49,8 +49,9 @@ impl GlobalTableVersionRow {
     /// 路径在**打开时**由本机 CAS 根拼，绝不落进视图或定义 SQL——换机器后绝对路径就失效了。
     pub(super) fn read_expr(&self) -> Result<String, CoreError> {
         match self.storage {
-            SnapshotStorage::Parquet => crate::table_asset::parquet::system_table_cas()?
-                .read_expr(&self.physical_table),
+            SnapshotStorage::Parquet => {
+                crate::table_asset::parquet::system_table_cas()?.read_expr(&self.physical_table)
+            }
             SnapshotStorage::Table => Err(CoreError::common(CommonError::General(format!(
                 "全局快照 {} 是表形态的存量版本（全局分析库已退役），不可读取",
                 self.physical_table
@@ -65,8 +66,9 @@ impl GlobalTableVersionRow {
     /// 而不是拿一个必报 Catalog Error 的表名去查。
     pub(super) fn present(&self) -> Result<bool, CoreError> {
         match self.storage {
-            SnapshotStorage::Parquet => Ok(crate::table_asset::parquet::system_table_cas()?
-                .has(&self.physical_table)),
+            SnapshotStorage::Parquet => {
+                Ok(crate::table_asset::parquet::system_table_cas()?.has(&self.physical_table))
+            }
             SnapshotStorage::Table => Ok(false),
         }
     }

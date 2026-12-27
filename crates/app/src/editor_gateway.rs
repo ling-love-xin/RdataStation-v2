@@ -33,44 +33,45 @@ use editor_model::result::{Placement, ResultKind};
 
 use crate::editor_ports::WorkbenchSessions;
 use crate::sql_supply::install_sql_supply;
-use editor_model::lang::registry::{LangRegistry, PLAIN_PROFILE};
 use editor_model::lang::LangProfile;
+use editor_model::lang::registry::{LangRegistry, PLAIN_PROFILE};
 use editor_model::session::{ExecTarget, Presentation, SessionBind};
 use editor_model::spec::DocSpec;
 use editor_model::spec::mode::Mode;
 use editor_services::sql::channel::menu_items;
 use editor_services::sql::completion::{CatalogCache, Lookup};
-use editor_services::sql::diagnostics::{diagnose_catalog, DiagLevel as SqlDiagLevel};
+use editor_services::sql::diagnostics::{DiagLevel as SqlDiagLevel, diagnose_catalog};
 use editor_services::sql::executor::ChannelSwitch;
-use editor_services::sql::metadata::{catalog_from_port, Catalog};
+use editor_services::sql::metadata::{Catalog, catalog_from_port};
 use editor_services::sql::scope::{self, RunScope, RunTarget};
 use editor_ui::body::decorations::DiagnosticLevel;
-use editor_ui::chrome::toolbar_right::ChannelOption;
-use editor_ui::chrome::DialectChoice;
 use editor_ui::body::diagnostics::Diag;
+use editor_ui::chrome::DialectChoice;
 use editor_ui::chrome::status_bar::backend_label;
+use editor_ui::chrome::toolbar_right::ChannelOption;
 use editor_ui::panel::{
     DocView, EditorPanel, EditorView, EditorViewEvent, HostCommand, HostCommandArgs, SessionView,
 };
-use gpui_kit::component::dock::{panel_handle, DockArea, DockPlacement};
-use gpui_kit::{
-    App, AppContext as _, Entity, IntoElement as _, Subscription, WeakEntity, Window,
-};
+use gpui_kit::component::dock::{DockArea, DockPlacement, panel_handle};
+use gpui_kit::{App, AppContext as _, Entity, IntoElement as _, Subscription, WeakEntity, Window};
 use workbench::editor_seam::{
     DocCommandSlot, DocKey, DocPreset, DocTier, DocumentFace, EditorGateway, EditorSignal,
     EditorSignalSeat, ExportPathSlot, OpenedDoc, PanelFactory, RevealObjectSlot, SaveProblem,
 };
 
-use crate::editor_adapter::{append_sql, DocumentText, EditorAdapter, How, OpenRequest, RunError, SaveError};
+use crate::editor_adapter::{
+    DocumentText, EditorAdapter, How, OpenRequest, RunError, SaveError, append_sql,
+};
 use crate::editor_cell_outputs::CellOutputs;
 use crate::editor_exec_pump::ExecPump;
 use crate::editor_output_view::EditorOutputHost;
 use crate::editor_result_edit::EditInputs;
-use crate::editor_result_exec::{active_entry, plan, PanelFacts, PanelWrite, Plan, Reply};
+use crate::editor_result_exec::{PanelFacts, PanelWrite, Plan, Reply, active_entry, plan};
 use crate::editor_result_store::EditorResultStore;
 use crate::editor_result_view::EditorResultHost;
 use crate::editor_run::{
-    cell_at, cell_run_id, cell_run_index, executable_cells, explain_code, target_for, Ran, RunCommand,
+    Ran, RunCommand, cell_at, cell_run_id, cell_run_index, executable_cells, explain_code,
+    target_for,
 };
 use editor_runtime::exec::policy::{BatchAction, BatchPolicy};
 use editor_runtime::notebook::{NotebookRunner, RunCell};
@@ -280,10 +281,7 @@ impl AppEditorGateway {
     ///
     /// 为什么由网关持、而不是塞进 `Ports`：`Ports` 的七槽数被门禁断言钉住，
     /// 而元数据口不属于"打开 / 执行"必需的那七个。
-    pub fn new_with_meta(
-        adapter: EditorAdapter,
-        meta: Option<Rc<dyn MetaPort>>,
-    ) -> Rc<Self> {
+    pub fn new_with_meta(adapter: EditorAdapter, meta: Option<Rc<dyn MetaPort>>) -> Rc<Self> {
         let adapter = Rc::new(RefCell::new(adapter));
         let views = Rc::new(RefCell::new(HashMap::new()));
         let panels = Rc::new(RefCell::new(HashMap::new()));
@@ -360,7 +358,10 @@ impl AppEditorGateway {
         connection: Arc<dyn ConnectionPort>,
         metadata: Arc<dyn MetadataPort>,
     ) {
-        *self.diag_ports.borrow_mut() = Some(DiagPorts { connection, metadata });
+        *self.diag_ports.borrow_mut() = Some(DiagPorts {
+            connection,
+            metadata,
+        });
     }
 
     /// 接上执行通道开关（`editor_install` 装配后调用一次）
@@ -437,7 +438,9 @@ impl AppEditorGateway {
     }
 
     /// 当前三条端口（插座里还没注入时给 `None`：宿主会如实报「未接入」）
-    fn result_io_ports(&self) -> (
+    fn result_io_ports(
+        &self,
+    ) -> (
         Option<workbench::editor_seam::ExportPathPort>,
         Option<workbench::editor_seam::ExportDirPort>,
         Option<workbench::editor_seam::RevealObjectPort>,
@@ -537,8 +540,7 @@ impl AppEditorGateway {
     /// 先克隆一遍句柄再 `update`：`panels` 的 `RefCell` 不能跨越实体更新持有——宿主在
     /// 重灌期间的回调可能反过来读这张表（`BorrowMutError`）。
     pub fn reapply_result_style(&self, cx: &mut App) {
-        let hosts: Vec<Entity<EditorResultHost>> =
-            self.panels.borrow().values().cloned().collect();
+        let hosts: Vec<Entity<EditorResultHost>> = self.panels.borrow().values().cloned().collect();
         for host in hosts {
             host.update(cx, |host, cx| host.reapply_result_style(cx));
         }
@@ -566,7 +568,9 @@ impl AppEditorGateway {
         let Some(view) = view else {
             return;
         };
-        view.update(cx, |view, view_cx| view.set_audit(audit.map(str::to_string), view_cx));
+        view.update(cx, |view, view_cx| {
+            view.set_audit(audit.map(str::to_string), view_cx)
+        });
     }
 
     /// 关一份文档的两档（`discard = true` 是用户已确认「不保存」，不看脏标）。
@@ -590,10 +594,7 @@ impl AppEditorGateway {
                 .map(|doc| doc.is_dirty())
                 .unwrap_or(false);
             if dirty {
-                return Err(format!(
-                    "文档有未保存改动，先保存再关闭：{}",
-                    key.as_str()
-                ));
+                return Err(format!("文档有未保存改动，先保存再关闭：{}", key.as_str()));
             }
         }
         // 关闭是这份文档在本机"用到这里"的最后机会（只读文档拿不到 path 就不写）
@@ -667,7 +668,10 @@ impl AppEditorGateway {
         };
         let target = path.display().to_string();
         let Ok(snapshot) = meta.snapshot(&target) else {
-            tracing::debug!(document = id.as_str(), "editor: 语言覆盖跳过（便携层读失败）");
+            tracing::debug!(
+                document = id.as_str(),
+                "editor: 语言覆盖跳过（便携层读失败）"
+            );
             return;
         };
         let Some(name) = snapshot.portable.language.as_deref() else {
@@ -712,7 +716,10 @@ impl AppEditorGateway {
         };
         let target = path.display().to_string();
         let Ok(snapshot) = meta.snapshot(&target) else {
-            tracing::debug!(document = id.as_str(), "editor: 模式覆盖跳过（便携层读失败）");
+            tracing::debug!(
+                document = id.as_str(),
+                "editor: 模式覆盖跳过（便携层读失败）"
+            );
             return;
         };
         let Some(key) = snapshot.portable.mode.as_deref() else {
@@ -772,7 +779,11 @@ impl AppEditorGateway {
         // 跳转定义要导航定位口：递插座句柄，跳的那一刻再读（工作台首帧才注入端口）
         let jump_ports = Rc::clone(&self.result_io);
         let sub = cx.subscribe(view, move |_view, event: &EditorViewEvent, cx| {
-            let EditorViewEvent::LanguageChanged { document: changed, lang } = event else {
+            let EditorViewEvent::LanguageChanged {
+                document: changed,
+                lang,
+            } = event
+            else {
                 return;
             };
             if changed != &document {
@@ -785,24 +796,25 @@ impl AppEditorGateway {
             };
             if *lang == LangId::new("sql") {
                 if let Some(entry) = weak_entry.upgrade()
-                    && let Some(choice) = entry.open_dialect(&document) {
-                        // 供给层跟语言一起换：切回 sql 要按新方言重建 provider
-                        let supply = rds_sql::SqlDialect::from_name(&choice.slug);
-                        install_sql_supply(
-                            &view,
-                            supply.as_ref(),
-                            Some(completion_source(weak_entry.clone(), &document)),
-                            Some(jump_sink(
-                                weak_entry.clone(),
-                                &document,
-                                Rc::clone(&jump_ports),
-                            )),
-                            cx,
-                        );
-                        view.update(cx, |view, view_cx| {
-                            view.set_dialect(choice, view_cx);
-                        });
-                    }
+                    && let Some(choice) = entry.open_dialect(&document)
+                {
+                    // 供给层跟语言一起换：切回 sql 要按新方言重建 provider
+                    let supply = rds_sql::SqlDialect::from_name(&choice.slug);
+                    install_sql_supply(
+                        &view,
+                        supply.as_ref(),
+                        Some(completion_source(weak_entry.clone(), &document)),
+                        Some(jump_sink(
+                            weak_entry.clone(),
+                            &document,
+                            Rc::clone(&jump_ports),
+                        )),
+                        cx,
+                    );
+                    view.update(cx, |view, view_cx| {
+                        view.set_dialect(choice, view_cx);
+                    });
+                }
             } else {
                 // 切走 sql：provider 卸掉，内核不再对任何标识符弹「来源」
                 install_sql_supply(&view, None, None, None, cx);
@@ -824,7 +836,10 @@ impl AppEditorGateway {
             };
             let target = path.display().to_string();
             let Ok(snapshot) = meta.snapshot(&target) else {
-                tracing::debug!(document = document.as_str(), "editor: 语言落盘跳过（便携层读失败）");
+                tracing::debug!(
+                    document = document.as_str(),
+                    "editor: 语言落盘跳过（便携层读失败）"
+                );
                 return;
             };
             let mut portable = snapshot.portable;
@@ -896,7 +911,10 @@ impl AppEditorGateway {
             };
             let target = path.display().to_string();
             let Ok(snapshot) = meta.snapshot(&target) else {
-                tracing::debug!(document = document.as_str(), "editor: 方言落盘跳过（便携层读失败）");
+                tracing::debug!(
+                    document = document.as_str(),
+                    "editor: 方言落盘跳过（便携层读失败）"
+                );
                 return;
             };
             let mut portable = snapshot.portable;
@@ -951,7 +969,10 @@ impl AppEditorGateway {
             };
             let target = path.display().to_string();
             let Ok(snapshot) = meta.snapshot(&target) else {
-                tracing::debug!(document = document.as_str(), "editor: 书签落盘跳过（便携层读失败）");
+                tracing::debug!(
+                    document = document.as_str(),
+                    "editor: 书签落盘跳过（便携层读失败）"
+                );
                 return;
             };
             let mut portable = snapshot.portable;
@@ -1028,7 +1049,10 @@ impl AppEditorGateway {
             return;
         };
         let Ok(snapshot) = meta.snapshot(&path.display().to_string()) else {
-            tracing::debug!(document = id.as_str(), "editor: 书签恢复跳过（便携层读失败）");
+            tracing::debug!(
+                document = id.as_str(),
+                "editor: 书签恢复跳过（便携层读失败）"
+            );
             return;
         };
         if snapshot.portable.bookmarks.is_empty() {
@@ -1066,7 +1090,10 @@ impl AppEditorGateway {
             return;
         };
         let Ok(snapshot) = meta.snapshot(&path.display().to_string()) else {
-            tracing::debug!(document = id.as_str(), "editor: 折叠态恢复跳过（本机层读失败）");
+            tracing::debug!(
+                document = id.as_str(),
+                "editor: 折叠态恢复跳过（本机层读失败）"
+            );
             return;
         };
         let spans: Vec<(usize, usize)> = snapshot
@@ -1103,13 +1130,18 @@ impl AppEditorGateway {
             return;
         };
         let Ok(snapshot) = meta.snapshot(&path.display().to_string()) else {
-            tracing::debug!(document = id.as_str(), "editor: schema 恢复跳过（本机层读失败）");
+            tracing::debug!(
+                document = id.as_str(),
+                "editor: schema 恢复跳过（本机层读失败）"
+            );
             return;
         };
         let Some(schema) = snapshot.local.schema else {
             return;
         };
-        self.adapter.borrow_mut().set_schema(id, Some(schema.clone()));
+        self.adapter
+            .borrow_mut()
+            .set_schema(id, Some(schema.clone()));
         view.update(cx, |view, view_cx| view.set_schema(Some(schema), view_cx));
     }
 
@@ -1203,10 +1235,7 @@ impl AppEditorGateway {
                 view.bind_session(session, view_cx);
                 if let Some(label) = missing {
                     // 文案按共识给的样例：说清"上次是哪条"，让人知道该重选而不是以为坏了
-                    view.report_failure(
-                        format!("上次是 {label}，当前不可用，请重选连接"),
-                        view_cx,
-                    );
+                    view.report_failure(format!("上次是 {label}，当前不可用，请重选连接"), view_cx);
                 }
             });
         });
@@ -1271,7 +1300,10 @@ impl AppEditorGateway {
         } else {
             folded
                 .into_iter()
-                .map(|(start_line, end_line)| FoldSpan { start_line, end_line })
+                .map(|(start_line, end_line)| FoldSpan {
+                    start_line,
+                    end_line,
+                })
                 .collect()
         };
         // schema 绑定（本机层）：与光标 / 折叠同一时机写一次。它是"这台机器上这份文件习惯
@@ -1420,10 +1452,7 @@ impl AppEditorGateway {
         let (spec, path, connection) = {
             let adapter = self.adapter.borrow();
             let spec = adapter.spec(&id).unwrap_or(SQL_SPEC);
-            let path = adapter
-                .store()
-                .get(&id)
-                .and_then(|doc| doc.path().cloned());
+            let path = adapter.store().get(&id).and_then(|doc| doc.path().cloned());
             let connection = adapter.binding(&id).and_then(|bind| match bind.exec() {
                 Some(ExecTarget::Connection(conn)) => Some(conn.as_str().to_string()),
                 _ => None,
@@ -1477,7 +1506,12 @@ impl AppEditorGateway {
     }
 
     /// 适配器执行期间的文本端口：读现有视图，写先记账（窗口在适配器返回之后才拿得到）
-    fn open(&self, request: OpenRequest, window: &mut Window, cx: &mut App) -> Result<DocKey, String> {
+    fn open(
+        &self,
+        request: OpenRequest,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<DocKey, String> {
         Ok(self.open_and_report(request, window, cx)?.0)
     }
 
@@ -1695,48 +1729,55 @@ impl AppEditorGateway {
                     }
                     adapter.borrow_mut().mark_changed(id);
                 })
-                .with_command_sink(move |command: HostCommand, window: &mut Window, cx: &mut App| {
-                    let Some(entry) = entry.upgrade() else {
-                        tracing::debug!(tag = command.tag, "editor: 命令出口已失去归属，丢弃");
-                        return;
-                    };
-                    let tag = command.tag;
-                    let ran = entry.run_command(command, &command_id, window, cx);
-                    tracing::debug!(tag, document = command_id.as_str(), ?ran, "editor: 命令出口落地");
-                    // 执行链的**唯一 info 级锚点**：以前这条链只到 debug，出事时日志里什么都查不到，
-                    // 只能靠猜是"没提交"还是"提交了没人收"。
-                    match &ran {
-                        Ran::Submitted { scope, notified } => tracing::info!(
-                            tag,
-                            document = command_id.as_str(),
-                            ?scope,
-                            notified,
-                            "editor: 执行已提交到通道"
-                        ),
-                        Ran::Refused | Ran::NoDocument | Ran::Unrouted => tracing::info!(
+                .with_command_sink(
+                    move |command: HostCommand, window: &mut Window, cx: &mut App| {
+                        let Some(entry) = entry.upgrade() else {
+                            tracing::debug!(tag = command.tag, "editor: 命令出口已失去归属，丢弃");
+                            return;
+                        };
+                        let tag = command.tag;
+                        let ran = entry.run_command(command, &command_id, window, cx);
+                        tracing::debug!(
                             tag,
                             document = command_id.as_str(),
                             ?ran,
-                            "editor: 执行没有落地"
-                        ),
-                        _ => {}
-                    }
-                    // 每一档非"已提交且有结果区"的结局都必须让人看见：以前只有 `Ran::Failed` 有出口，
-                    // 其余几档只落一条 debug trace，用户点下去毫无反应，只能判断成"功能坏了"。
-                    // 这个 sink 由视图自己的 `update` 同步进来，不能再同步 update 视图（会撞
-                    // "already being updated"）——排到本帧之后，再交给视图转成 `ExecutionFailed`。
-                    let Some(reason) = outcome_notice(tag, &ran) else {
-                        return;
-                    };
-                    let views = Rc::clone(&notice_views);
-                    let id = command_id.clone();
-                    window.defer(cx, move |_window, cx| {
-                        let Some(view) = views.borrow().get(&id).cloned() else {
+                            "editor: 命令出口落地"
+                        );
+                        // 执行链的**唯一 info 级锚点**：以前这条链只到 debug，出事时日志里什么都查不到，
+                        // 只能靠猜是"没提交"还是"提交了没人收"。
+                        match &ran {
+                            Ran::Submitted { scope, notified } => tracing::info!(
+                                tag,
+                                document = command_id.as_str(),
+                                ?scope,
+                                notified,
+                                "editor: 执行已提交到通道"
+                            ),
+                            Ran::Refused | Ran::NoDocument | Ran::Unrouted => tracing::info!(
+                                tag,
+                                document = command_id.as_str(),
+                                ?ran,
+                                "editor: 执行没有落地"
+                            ),
+                            _ => {}
+                        }
+                        // 每一档非"已提交且有结果区"的结局都必须让人看见：以前只有 `Ran::Failed` 有出口，
+                        // 其余几档只落一条 debug trace，用户点下去毫无反应，只能判断成"功能坏了"。
+                        // 这个 sink 由视图自己的 `update` 同步进来，不能再同步 update 视图（会撞
+                        // "already being updated"）——排到本帧之后，再交给视图转成 `ExecutionFailed`。
+                        let Some(reason) = outcome_notice(tag, &ran) else {
                             return;
                         };
-                        view.update(cx, |view, view_cx| view.report_failure(reason, view_cx));
-                    });
-                });
+                        let views = Rc::clone(&notice_views);
+                        let id = command_id.clone();
+                        window.defer(cx, move |_window, cx| {
+                            let Some(view) = views.borrow().get(&id).cloned() else {
+                                return;
+                            };
+                            view.update(cx, |view, view_cx| view.report_failure(reason, view_cx));
+                        });
+                    },
+                );
             // 模板表由宿主注入（编辑器 UI 不依赖 store）：读不到库就给空表，
             // 工具栏那一格置灰，编辑本身不受影响
             view.set_templates(template_rows(), view_cx);
@@ -1836,8 +1877,7 @@ impl AppEditorGateway {
             let metadata = self.adapter.borrow().ports().metadata.clone();
             let key_probe: Rc<dyn Fn(&str, &str) -> Option<Vec<String>>> =
                 Rc::new(move |conn: &str, table: &str| {
-                    let columns =
-                        metadata.columns(conn, &TableInfo::new(None, table.to_string()));
+                    let columns = metadata.columns(conn, &TableInfo::new(None, table.to_string()));
                     let keys: Vec<String> = columns
                         .into_iter()
                         .filter(|column| column.primary_key)
@@ -1850,13 +1890,8 @@ impl AppEditorGateway {
             // 结果区三条 I/O 口（导出选路径 / 导出选目录 / 导航定位）：建宿主时从插座取一次。
             // 装配时序：install 先挂插座、工作台首帧再注入端口，文档通常在这之后才打开；
             // 这份来早了（端口还没注入）就是 `None`，宿主如实报「未接入」而不是猜默认。
-            let (
-                export_path,
-                export_dir,
-                reveal_object,
-                engine_table,
-                insight_result_set,
-            ) = self.result_io_ports();
+            let (export_path, export_dir, reveal_object, engine_table, insight_result_set) =
+                self.result_io_ports();
             let host = cx.new(|host_cx| {
                 EditorResultHost::new(entity.clone(), store, window, host_cx)
                     .with_exec_sink(Rc::new(
@@ -1870,9 +1905,8 @@ impl AppEditorGateway {
                             pairs
                                 .into_iter()
                                 .map(|(request, facts)| {
-                                    let reply = entry.run_result_request(
-                                        &request, &facts, &host_id, window, cx,
-                                    );
+                                    let reply = entry
+                                        .run_result_request(&request, &facts, &host_id, window, cx);
                                     tracing::debug!(
                                         document = host_id.as_str(),
                                         ?reply,
@@ -1955,7 +1989,9 @@ fn session_view(
 
 /// 执行器当前的档（没有开关 = 老装配，按源库报）
 fn current_channel(switch: Option<&ChannelSwitch>) -> ExecChannel {
-    switch.map(ChannelSwitch::get).unwrap_or(ExecChannel::Source)
+    switch
+        .map(ChannelSwitch::get)
+        .unwrap_or(ExecChannel::Source)
 }
 
 /// 工具栏连接下拉的候选（宿主判定：清单来自 `ConnectionPort::list`，可用性 = 当前已连接）
@@ -2093,7 +2129,12 @@ fn resolve_rebind(
         .as_ref()
         .and_then(|pinned| pinned.fingerprint.as_ref())
         .map(|fingerprint| fingerprint.label.clone())
-        .or_else(|| binding.declared.as_ref().map(|declared| declared.label.clone()));
+        .or_else(|| {
+            binding
+                .declared
+                .as_ref()
+                .map(|declared| declared.label.clone())
+        });
     match label {
         Some(label) => Rebind::Missing(label),
         None => Rebind::Unknown,
@@ -2107,9 +2148,10 @@ fn match_connection(
 ) -> Option<String> {
     let pool = connection.list();
     if let Some(pinned) = binding.pinned.as_ref()
-        && pool.iter().any(|row| row.id == pinned.id) {
-            return Some(pinned.id.clone());
-        }
+        && pool.iter().any(|row| row.id == pinned.id)
+    {
+        return Some(pinned.id.clone());
+    }
     let wanted = binding
         .pinned
         .as_ref()
@@ -2465,14 +2507,21 @@ impl EditorGateway for AppEditorGateway {
             .get(&id_of(key))
             .cloned()
             .ok_or_else(|| format!("这份文档还没有面板：{}", key.as_str()))?;
-        entity.update(cx, |view, view_cx| view.reveal(line, column, window, view_cx));
+        entity.update(cx, |view, view_cx| {
+            view.reveal(line, column, window, view_cx)
+        });
         Ok(())
     }
 
-    fn save_as(&self, key: &DocKey, path: &std::path::Path, cx: &mut App) -> Result<(), SaveProblem> {
-        let body = self.text_of(key, cx).ok_or_else(|| {
-            SaveProblem::Other(format!("这份文档还没有面板：{}", key.as_str()))
-        })?;
+    fn save_as(
+        &self,
+        key: &DocKey,
+        path: &std::path::Path,
+        cx: &mut App,
+    ) -> Result<(), SaveProblem> {
+        let body = self
+            .text_of(key, cx)
+            .ok_or_else(|| SaveProblem::Other(format!("这份文档还没有面板：{}", key.as_str())))?;
         self.adapter
             .borrow_mut()
             .save_as(&id_of(key), path.to_path_buf(), &body)
@@ -2499,9 +2548,9 @@ impl EditorGateway for AppEditorGateway {
     /// 与 `save_as` 同一条脏标翻回路径：成功后视图的"未保存"必须在同帧消失，
     /// 否则用户看着脏标还在、下一次 `close` 又被拒。
     fn save(&self, key: &DocKey, cx: &mut App) -> Result<std::path::PathBuf, SaveProblem> {
-        let body = self.text_of(key, cx).ok_or_else(|| {
-            SaveProblem::Other(format!("这份文档还没有面板：{}", key.as_str()))
-        })?;
+        let body = self
+            .text_of(key, cx)
+            .ok_or_else(|| SaveProblem::Other(format!("这份文档还没有面板：{}", key.as_str())))?;
         let path = self
             .adapter
             .borrow_mut()
@@ -2549,21 +2598,11 @@ impl EditorGateway for AppEditorGateway {
         Ok(())
     }
 
-    fn close(
-        &self,
-        key: &DocKey,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<(), String> {
+    fn close(&self, key: &DocKey, window: &mut Window, cx: &mut App) -> Result<(), String> {
         self.close_inner(key, window, cx, false)
     }
 
-    fn discard(
-        &self,
-        key: &DocKey,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<(), String> {
+    fn discard(&self, key: &DocKey, window: &mut Window, cx: &mut App) -> Result<(), String> {
         self.close_inner(key, window, cx, true)
     }
 
@@ -2586,10 +2625,12 @@ impl EditorGateway for AppEditorGateway {
                     EditorViewEvent::FederatedChannelActivated => {
                         EditorSignal::FederatedChannelActivated(doc_key.clone())
                     }
-                    EditorViewEvent::ExecutionFailed { reason, .. } => EditorSignal::ExecutionFailed {
-                        document: doc_key.clone(),
-                        reason: reason.clone(),
-                    },
+                    EditorViewEvent::ExecutionFailed { reason, .. } => {
+                        EditorSignal::ExecutionFailed {
+                            document: doc_key.clone(),
+                            reason: reason.clone(),
+                        }
+                    }
                     // 语言落盘由面板建好时的 `subscribe_language` 直接接住（适配器 + 便携层），
                     // 不走工作台通道：工作台不认识语言，也不该为了元数据再绕一圈
                     EditorViewEvent::LanguageChanged { .. } => return,
@@ -2797,7 +2838,10 @@ fn jump_sink(
 fn split_qualified(qualified: &str) -> (String, String) {
     match qualified.rsplit_once('.') {
         Some((prefix, table)) => {
-            let schema = prefix.rsplit_once('.').map(|(_, schema)| schema).unwrap_or(prefix);
+            let schema = prefix
+                .rsplit_once('.')
+                .map(|(_, schema)| schema)
+                .unwrap_or(prefix);
             (schema.to_string(), table.to_string())
         }
         None => (String::new(), qualified.to_string()),
@@ -2945,22 +2989,26 @@ impl Entry {
         let stopped_batch = self.batch.borrow_mut().remove(id).is_some();
         let stopped_schedule = {
             let mut runs = self.notebook.borrow_mut();
-            runs.remove(id)
-                .map(|mut run| run.runner.cancel())
-                .is_some()
+            runs.remove(id).map(|mut run| run.runner.cancel()).is_some()
         };
-        if stopped_schedule
-            && let Some(ledger) = self.ledger()
-        {
+        if stopped_schedule && let Some(ledger) = self.ledger() {
             ledger.borrow_mut().finish_run(id, true);
         }
         // ② 在飞的那条：句柄表里没有 = 没有提交出去（或刚结束）
         let Some(handle) = self.inflight.borrow().get(id).cloned() else {
             if stopped_schedule || stopped_batch {
-                tracing::info!(tag, document = id.as_str(), "editor: 已停排程（当前那条已结束）");
+                tracing::info!(
+                    tag,
+                    document = id.as_str(),
+                    "editor: 已停排程（当前那条已结束）"
+                );
                 return Ran::Delegated;
             }
-            tracing::info!(tag, document = id.as_str(), "editor: 停止执行被拒（没有在跑的执行）");
+            tracing::info!(
+                tag,
+                document = id.as_str(),
+                "editor: 停止执行被拒（没有在跑的执行）"
+            );
             return Ran::Refused;
         };
         let accepted = self
@@ -2980,11 +3028,7 @@ impl Entry {
             return Ran::Delegated;
         }
         // 不受理：按后端说清是哪种"停不下来"，不要一句笼统的"失败"
-        let backend = self
-            .adapter
-            .borrow()
-            .binding(id)
-            .map(|bind| bind.backend());
+        let backend = self.adapter.borrow().binding(id).map(|bind| bind.backend());
         let reason = match backend {
             Some(editor_model::session::BackendKind::Kernel) => {
                 "内核上的执行停不下来（Windows 内核只能重启，不能中断）；它会跑完这一格"
@@ -3029,9 +3073,7 @@ impl Entry {
             return Ran::NoDocument;
         };
         let next = !self.stop_on_error(id);
-        self.stop_on_error
-            .borrow_mut()
-            .insert(id.clone(), next);
+        self.stop_on_error.borrow_mut().insert(id.clone(), next);
         window.defer(cx, move |_window, cx| {
             view.update(cx, |view, view_cx| {
                 view.set_stop_on_error(next, view_cx);
@@ -3132,10 +3174,7 @@ impl Entry {
         // SQL 静态分析（刀 7）：不进 `run.*` / 文档命令链路——services 算完，宿主直接开只读对话框。
         // 必须在 `RunCommand::parse` 之前拦：这两条 tag 既不是 `run.*`，也不是宿主文档命令
         // （落到 `doc_commands` 端口只会得到"未接线"）。
-        if matches!(
-            command.tag,
-            "sql.resources" | "sql.lineage" | "sql.explain"
-        ) {
+        if matches!(command.tag, "sql.resources" | "sql.lineage" | "sql.explain") {
             let dialect = self.dialect_of(id);
             match command.tag {
                 "sql.resources" => {
@@ -3238,14 +3277,16 @@ impl Entry {
             {
                 let target = path.display().to_string();
                 if let Ok(snapshot) = meta.snapshot(&target) {
-                    let fingerprint = ports.connection.identity(&conn_id).map(|identity| {
-                        ConnFingerprint {
-                            dialect: identity.dialect,
-                            endpoint_digest: identity.endpoint_digest,
-                            database: identity.database,
-                            label: info.name.clone(),
-                        }
-                    });
+                    let fingerprint =
+                        ports
+                            .connection
+                            .identity(&conn_id)
+                            .map(|identity| ConnFingerprint {
+                                dialect: identity.dialect,
+                                endpoint_digest: identity.endpoint_digest,
+                                database: identity.database,
+                                label: info.name.clone(),
+                            });
                     let next = Some(BindingIntent {
                         declared: fingerprint.clone(),
                         pinned: Some(Pinned {
@@ -3272,11 +3313,8 @@ impl Entry {
             // 事务按**会话**记账（K11c）：换绑定后问这个文档自己的事务位
             let in_tx = ports.connection.in_transaction(id.as_str());
             let channel = current_channel(self.channel_switch.borrow().as_ref());
-            let channel_options = channel_options_for(
-                &bind,
-                Some(&ports),
-                self.channel_switch.borrow().as_ref(),
-            );
+            let channel_options =
+                channel_options_for(&bind, Some(&ports), self.channel_switch.borrow().as_ref());
             let session = session_view(&bind, connection_dialect, in_tx)
                 .with_channel(channel)
                 .with_channel_options(channel_options)
@@ -3381,8 +3419,7 @@ impl Entry {
                     .identity(&conn)
                     .and_then(|identity| identity.database);
                 let candidates = ports.connection.schemas(&conn, database.as_deref());
-                if !candidates.is_empty() && !candidates.iter().any(|candidate| candidate == name)
-                {
+                if !candidates.is_empty() && !candidates.iter().any(|candidate| candidate == name) {
                     return Ran::Failed(RunError::Submit(format!(
                         "「{name}」不在这条连接的 schema 清单里，请先在导航里刷新后重试"
                     )));
@@ -3639,10 +3676,7 @@ impl Entry {
             window.defer(cx, move |window, cx| {
                 view.update(cx, |view, view_cx| {
                     if changed && !view.replace_text_keeping_undo(text, window, view_cx) {
-                        view.report_failure(
-                            "这份文档是只读的，不能格式化".to_string(),
-                            view_cx,
-                        );
+                        view.report_failure("这份文档是只读的，不能格式化".to_string(), view_cx);
                         return;
                     }
                     if changed {
@@ -3901,7 +3935,7 @@ impl Entry {
                             None => {
                                 return Reply::Refused(
                                     "这份结果没记连接，会话也没绑定执行器".to_string(),
-                                )
+                                );
                             }
                         }
                     }
@@ -3954,7 +3988,7 @@ impl Entry {
                             None => {
                                 return Reply::Refused(
                                     "这份结果没记连接，会话也没绑定执行器".to_string(),
-                                )
+                                );
                             }
                         }
                     }
@@ -3968,10 +4002,13 @@ impl Entry {
                 {
                     return Reply::Refused("已有一批变更在提交中，等回执回来再提交".to_string());
                 }
-                let outcome = self
-                    .adapter
-                    .borrow_mut()
-                    .run_commit(id, target, &run.sql, run.placement, statements);
+                let outcome = self.adapter.borrow_mut().run_commit(
+                    id,
+                    target,
+                    &run.sql,
+                    run.placement,
+                    statements,
+                );
                 match outcome {
                     Ok(_) => {
                         // 先登记在途，再排泵：回执可能在下一帧就取到
@@ -4312,14 +4349,10 @@ impl Entry {
     ///
     /// 取第 `index` 格的正文指纹：切格判据只有 `cell_scan` 一份，本层不重扫、不改文本。
     /// 泵没装（老装配 / 测试里的无泵档）就什么也不做——没有账可记。
-    fn intend_cell_fingerprint(
-        &self,
-        id: &DocumentId,
-        index: usize,
-        text: &str,
-        handle: &str,
-    ) {
-        let Some(fingerprint) = crate::editor_cell_outputs::fingerprints(text).get(index).copied()
+    fn intend_cell_fingerprint(&self, id: &DocumentId, index: usize, text: &str, handle: &str) {
+        let Some(fingerprint) = crate::editor_cell_outputs::fingerprints(text)
+            .get(index)
+            .copied()
         else {
             return;
         };
@@ -4342,7 +4375,8 @@ impl Entry {
             return true;
         }
         if let Some(host) = plain_host {
-            pump.borrow_mut().register_plain(id.clone(), host.downgrade());
+            pump.borrow_mut()
+                .register_plain(id.clone(), host.downgrade());
             ExecPump::schedule(pump, window);
             return true;
         }
@@ -4352,7 +4386,7 @@ impl Entry {
 
 #[cfg(test)]
 mod outcome_notice_tests {
-    use super::{outcome_notice, Ran, RunError, RunScope};
+    use super::{Ran, RunError, RunScope, outcome_notice};
 
     /// 四档"静默结局"必须各有各的说法：不能都塌成一句，也不能默默无闻
     #[test]
@@ -4433,15 +4467,21 @@ mod session_scope_tests {
     #[test]
     fn project_prefix_matches_only_its_own_tree() {
         let root = comparable_path_prefix(std::path::Path::new(r"D:\data\A1\A1"));
-        assert!(comparable_path(std::path::Path::new(r"D:\data\A1\A1\scratchpad\a.sql")).starts_with(&root));
-        assert!(!comparable_path(std::path::Path::new(r"D:\data\A2\A2\scratchpad\a.sql")).starts_with(&root));
+        assert!(
+            comparable_path(std::path::Path::new(r"D:\data\A1\A1\scratchpad\a.sql"))
+                .starts_with(&root)
+        );
+        assert!(
+            !comparable_path(std::path::Path::new(r"D:\data\A2\A2\scratchpad\a.sql"))
+                .starts_with(&root)
+        );
         assert!(!comparable_path(std::path::Path::new(r"D:\data\A1\A1x\a.sql")).starts_with(&root));
     }
 }
 
 #[cfg(test)]
 mod save_problem_tests {
-    use super::{save_problem, SaveError};
+    use super::{SaveError, save_problem};
     use editor_model::contract::ContractError;
     use editor_model::ids::DocumentId;
     use editor_model::store::StoreError;
@@ -4575,7 +4615,11 @@ mod channel_option_tests {
     fn unbound_sql_document_still_gets_a_switchable_source_channel() {
         let options = channel_options_for(&SessionBind::readonly(), None, None);
 
-        assert_eq!(options.len(), 3, "三档都要下发，由 UI 决定置灰而不是整块消失");
+        assert_eq!(
+            options.len(),
+            3,
+            "三档都要下发，由 UI 决定置灰而不是整块消失"
+        );
         let source = options
             .iter()
             .find(|option| option.channel == ExecChannel::Source)

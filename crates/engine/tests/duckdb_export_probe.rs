@@ -109,8 +109,14 @@ fn window_read_latency_on_half_million_rows() {
 
     let queries = [
         ("offset 0", "SELECT * FROM probe_wide LIMIT 500 OFFSET 0"),
-        ("offset 250k", "SELECT * FROM probe_wide LIMIT 500 OFFSET 250000"),
-        ("offset 499k", "SELECT * FROM probe_wide LIMIT 500 OFFSET 499500"),
+        (
+            "offset 250k",
+            "SELECT * FROM probe_wide LIMIT 500 OFFSET 250000",
+        ),
+        (
+            "offset 499k",
+            "SELECT * FROM probe_wide LIMIT 500 OFFSET 499500",
+        ),
         (
             "rowid 250k",
             "SELECT * FROM probe_wide WHERE rowid >= 250000 AND rowid < 250500",
@@ -121,12 +127,17 @@ fn window_read_latency_on_half_million_rows() {
         ),
     ];
     // 预热一次，别把首次 prepare 记到第一档
-    let _ = DuckDbService::query_duckdb(&mut conn, "SELECT * FROM probe_wide LIMIT 500").expect("预热");
+    let _ =
+        DuckDbService::query_duckdb(&mut conn, "SELECT * FROM probe_wide LIMIT 500").expect("预热");
 
     for (label, sql) in queries {
         let start = std::time::Instant::now();
         let (_, rows) = DuckDbService::query_duckdb(&mut conn, sql).expect("窗口读");
-        println!("{label}：{} 行 / {} µs", rows.len(), start.elapsed().as_micros());
+        println!(
+            "{label}：{} 行 / {} µs",
+            rows.len(),
+            start.elapsed().as_micros()
+        );
     }
 
     let _ = conn.execute_batch("DROP TABLE probe_wide");

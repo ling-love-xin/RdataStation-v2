@@ -21,7 +21,6 @@
 //! });
 //! ```
 
-use shared::i18n::tr;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::{
@@ -30,6 +29,7 @@ use gpui_kit::component::dialog::{
 use gpui_kit::{
     App, ClickEvent, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px,
 };
+use shared::i18n::tr;
 
 /// 标准对话框内容区。
 ///

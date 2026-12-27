@@ -10,9 +10,9 @@
 // （模板选择器在 `chrome/template_picker.rs`，右簇内容在 `chrome/toolbar_right.rs`），
 // 这里留的是"把它们摆成一条"的装配代码，拆开就没有独立语义了。
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::toolbar::{Toolbar, ToolbarGroup};
@@ -448,15 +448,13 @@ impl EditorView {
                         // 「用连接默认」：schema 回 `None`（连接自己的默认 search_path / 当前库）
                         let reset = menu_current.is_none();
                         let reset_entity = menu_entity.clone();
-                        menu.item(
-                            PopupMenuItem::new("用连接默认")
-                                .checked(reset)
-                                .on_click(move |_, window, cx| {
-                                    reset_entity.update(cx, |this, this_cx| {
-                                        this.request_schema(None, window, this_cx);
-                                    });
-                                }),
-                        )
+                        menu.item(PopupMenuItem::new("用连接默认").checked(reset).on_click(
+                            move |_, window, cx| {
+                                reset_entity.update(cx, |this, this_cx| {
+                                    this.request_schema(None, window, this_cx);
+                                });
+                            },
+                        ))
                     }),
             );
         } else {
@@ -514,8 +512,8 @@ impl EditorView {
         });
         // 通用文档 / 分析单元外壳不使用 SQL 三通道；SQL 模式下通道是执行意图，
         // 未绑定连接也常驻，避免新 SQL 或丢失绑定的文档无法切回源库。
-        let channel = (self.mode() == editor_model::spec::mode::Mode::Sql)
-            .then(|| session.channel());
+        let channel =
+            (self.mode() == editor_model::spec::mode::Mode::Sql).then(|| session.channel());
         toolbar_right::build(
             session.exec(),
             channel,

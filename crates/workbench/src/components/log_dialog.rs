@@ -198,7 +198,8 @@ fn fetch(state: Rc<RefCell<LogView>>, keyword: String, cx: &mut App) {
 /// 打开日志查看对话框（入口：设置页「日志 → 查看日志…」）。
 pub fn open_log_dialog(window: &mut Window, cx: &mut App) {
     let state: Rc<RefCell<LogView>> = Rc::new(RefCell::new(LogView::default()));
-    let keyword_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("按消息 / 模块过滤…")));
+    let keyword_input =
+        cx.new(|cx| InputState::new(window, cx).placeholder(tr("按消息 / 模块过滤…")));
     // 打开即取一次（最新 500 条、不过滤）：用户点开就想看到东西。
     fetch(state.clone(), String::new(), cx);
 
@@ -238,16 +239,19 @@ pub fn open_log_dialog(window: &mut Window, cx: &mut App) {
         }
         let state_refresh = state_build.clone();
         let input_refresh = input_build.clone();
-        head =
-            head.child(div().flex_1().min_w_0().child(Input::new(&input_build)))
-                .child(Button::new("log-refresh").small().label(tr("刷新")).on_click(
-                    move |_, _, app| {
+        head = head
+            .child(div().flex_1().min_w_0().child(Input::new(&input_build)))
+            .child(
+                Button::new("log-refresh")
+                    .small()
+                    .label(tr("刷新"))
+                    .on_click(move |_, _, app| {
                         // 关键字的读取点**只在这里**：输入框变化不重查库
                         // （订阅输入事件会变成每次击键重查，代价与收益不成比例）。
                         let keyword = input_refresh.read(app).value().trim().to_string();
                         fetch(state_refresh.clone(), keyword, app);
-                    },
-                ));
+                    }),
+            );
 
         // ── 体：记录列表（最新在前，超出滚动） ──────────────────────
         let mut body = div()
@@ -337,19 +341,21 @@ pub fn open_log_dialog(window: &mut Window, cx: &mut App) {
             )
             .footer(
                 DialogFooter::new()
-                    .child(Button::new("log-open-dir").label(tr("打开日志目录")).on_click(
-                        |_, _, app| {
-                            let dir = paths::log_dir();
-                            if let Err(e) = std::fs::create_dir_all(&dir) {
-                                eprintln!("[logs] 创建日志目录失败 {}: {e}", dir.display());
-                                return;
-                            }
-                            if let Err(e) = opener::open(&dir) {
-                                eprintln!("[logs] 打开日志目录失败 {}: {e}", dir.display());
-                            }
-                            let _ = app;
-                        },
-                    ))
+                    .child(
+                        Button::new("log-open-dir")
+                            .label(tr("打开日志目录"))
+                            .on_click(|_, _, app| {
+                                let dir = paths::log_dir();
+                                if let Err(e) = std::fs::create_dir_all(&dir) {
+                                    eprintln!("[logs] 创建日志目录失败 {}: {e}", dir.display());
+                                    return;
+                                }
+                                if let Err(e) = opener::open(&dir) {
+                                    eprintln!("[logs] 打开日志目录失败 {}: {e}", dir.display());
+                                }
+                                let _ = app;
+                            }),
+                    )
                     .child(
                         Button::new("log-close")
                             .label(tr("关闭"))

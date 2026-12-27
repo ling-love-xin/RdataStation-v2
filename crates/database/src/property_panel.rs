@@ -9,7 +9,6 @@
 //! - 未注册 provider 的对象类型回退通用展示（fallback）。
 //!   视图形态为编辑区右侧停靠面板（`workbench/panels/editor.rs`）。
 
-use shared::i18n::{tr, tr_dyn};
 use crate::metadata_service::MetadataService;
 use crate::model::{NavSource, PropertyRef};
 use crate::property_providers::gates::MetadataGates;
@@ -21,6 +20,7 @@ use property::{
     PropertyTable, PropertyTargetRef, ProviderInput, ProviderStats, TableDataPage,
 };
 use shared::error::CoreError;
+use shared::i18n::{tr, tr_dyn};
 
 /// 骨架一次取数的结果：值 + 失败原因。
 ///
@@ -34,10 +34,7 @@ struct Fetched<T> {
 
 impl<T> Fetched<T> {
     fn ok(value: T) -> Self {
-        Self {
-            value,
-            error: None,
-        }
+        Self { value, error: None }
     }
 }
 
@@ -206,7 +203,8 @@ pub async fn load_properties(
     let mut columns: Vec<engine::driver::traits::ColumnDetail> = Vec::new();
     // 失败不再 `.unwrap_or_default()`：错误要进分区原因（置灰），不是变成「0 条」。
     let mut indexes: Fetched<Vec<engine::driver::traits::IndexDetail>> = Fetched::default();
-    let mut constraints: Fetched<Vec<engine::driver::traits::ConstraintDetail>> = Fetched::default();
+    let mut constraints: Fetched<Vec<engine::driver::traits::ConstraintDetail>> =
+        Fetched::default();
     let mut column_detail: Option<engine::driver::traits::ColumnDetail> = None;
     let mut routine_source: Fetched<Option<String>> = Fetched::default();
     let mut ddl_text: Fetched<Option<String>> = Fetched::default();
@@ -297,20 +295,21 @@ pub async fn load_properties(
         _ => {}
     }
     if let Some(req) = data_req
-        && matches!(ref_.kind, PropertyKind::Table | PropertyKind::View) {
-            data = Some(
-                table_data::load_table_data(
-                    metadata,
-                    &ref_.conn_id,
-                    &catalog,
-                    &schema,
-                    &ref_.name,
-                    driver,
-                    req,
-                )
-                .await?,
-            );
-        }
+        && matches!(ref_.kind, PropertyKind::Table | PropertyKind::View)
+    {
+        data = Some(
+            table_data::load_table_data(
+                metadata,
+                &ref_.conn_id,
+                &catalog,
+                &schema,
+                &ref_.name,
+                driver,
+                req,
+            )
+            .await?,
+        );
+    }
 
     // ── ② 属性源分派（新增数据库 = 注册 provider，本文件不改） ──────────────
     // 分派键 = **数据库类型 id**（`drivers.type_id`，如 `postgresql`）；`driver`
@@ -346,55 +345,63 @@ pub async fn load_properties(
         }
         counts.push(("url", info.url));
         if let Some(v) = info.description
-            && !v.is_empty() {
-                counts.push(("description", v));
-            }
+            && !v.is_empty()
+        {
+            counts.push(("description", v));
+        }
         if let Some(v) = info.auth_method.as_deref()
-            && !v.is_empty() {
-                counts.push(("auth_method", v.to_string()));
-            }
+            && !v.is_empty()
+        {
+            counts.push(("auth_method", v.to_string()));
+        }
         if let Some(v) = info.auth_config_id.as_deref()
-            && !v.is_empty() {
-                counts.push(("auth_ref", v.to_string()));
-            }
+            && !v.is_empty()
+        {
+            counts.push(("auth_ref", v.to_string()));
+        }
         if let Some(v) = info.environment_id.as_deref()
-            && !v.is_empty() {
-                counts.push(("env_ref", v.to_string()));
-            }
+            && !v.is_empty()
+        {
+            counts.push(("env_ref", v.to_string()));
+        }
         if let Some(v) = info.network_config_id.as_deref()
-            && !v.is_empty() {
-                counts.push(("network_ref", v.to_string()));
-            }
+            && !v.is_empty()
+        {
+            counts.push(("network_ref", v.to_string()));
+        }
         // P0-3 深化（2026-10-25）：分节显示名称 / 类型 / 策略覆盖，而非裸引用 ID——
         // 经全局管理器单例解析（未初始化 / 查无档案时降级为 ID 行，不失败）。
         if let Some(global) = engine::migration::global_init::get_global_db_manager() {
             if let Some(id) = info.auth_config_id.as_deref()
-                && let Ok(Some(a)) = global.get_auth_config(id).await {
-                    counts.push((
-                        "auth_name",
-                        a.name.clone().unwrap_or_else(|| id.to_string()),
-                    ));
-                    if !a.auth_type.is_empty() {
-                        counts.push(("auth_type", a.auth_type.clone()));
-                    }
+                && let Ok(Some(a)) = global.get_auth_config(id).await
+            {
+                counts.push((
+                    "auth_name",
+                    a.name.clone().unwrap_or_else(|| id.to_string()),
+                ));
+                if !a.auth_type.is_empty() {
+                    counts.push(("auth_type", a.auth_type.clone()));
                 }
+            }
             if let Some(id) = info.network_config_id.as_deref()
-                && let Ok(Some(n)) = global.get_network_config(id).await {
-                    counts.push((
-                        "network_name",
-                        n.name.clone().unwrap_or_else(|| id.to_string()),
-                    ));
-                    if !n.network_type.is_empty() {
-                        counts.push(("network_type", n.network_type.clone()));
-                    }
+                && let Ok(Some(n)) = global.get_network_config(id).await
+            {
+                counts.push((
+                    "network_name",
+                    n.name.clone().unwrap_or_else(|| id.to_string()),
+                ));
+                if !n.network_type.is_empty() {
+                    counts.push(("network_type", n.network_type.clone()));
                 }
+            }
             if let Some(id) = info.environment_id.as_deref() {
                 if let Ok(Some(e)) = global.get_environment(id).await {
                     counts.push(("env_name", e.name.clone()));
                     if let Some(c) = e.color.as_deref()
-                        && !c.is_empty() {
-                            counts.push(("env_color", c.to_string()));
-                        }
+                        && !c.is_empty()
+                    {
+                        counts.push(("env_color", c.to_string()));
+                    }
                 }
                 if let Ok(policies) = global.list_environment_policies(id).await {
                     let enabled: Vec<String> = policies
@@ -524,11 +531,9 @@ pub async fn load_properties(
                 availability: cat.availability,
             }),
             // 骨架判定「驱动给不出」→ 覆盖为置灰，原因用驱动/通道口径。
-            SectionFill::Unavailable(reason) => sections.push(PropertySection::unsupported(
-                cat.id,
-                out.label,
-                reason,
-            )),
+            SectionFill::Unavailable(reason) => {
+                sections.push(PropertySection::unsupported(cat.id, out.label, reason))
+            }
         }
     }
 
@@ -572,13 +577,22 @@ fn sections_of(
         ),
         PageId::Indexes => Some(indexes_section(indexes, gates)),
         PageId::Constraints => Some(constraints_section(constraints, gates)),
-        PageId::Ddl => {
-            ddl_section(kind, qualified, columns, indexes, constraints, ddl_text, gates)
-        }
+        PageId::Ddl => ddl_section(
+            kind,
+            qualified,
+            columns,
+            indexes,
+            constraints,
+            ddl_text,
+            gates,
+        ),
         PageId::Source => {
             if let Some(reason) = gates.routine_source.reason() {
                 // 例程源码属"驱动给不出"（SQLite/DuckDB 没有例程对象；插件未实现）。
-                return outcome("源码".to_string(), SectionFill::Unavailable(reason.to_string()));
+                return outcome(
+                    "源码".to_string(),
+                    SectionFill::Unavailable(reason.to_string()),
+                );
             }
             match (&routine_source.value, &routine_source.error) {
                 (Some(text), _) => outcome(
@@ -676,12 +690,8 @@ fn ddl_section(
         } else {
             &[]
         };
-        let composed = crate::sql_gen::create_table_ddl(
-            qualified,
-            columns,
-            &constraints.value,
-            idx,
-        );
+        let composed =
+            crate::sql_gen::create_table_ddl(qualified, columns, &constraints.value, idx);
         return Some(SectionOutcome {
             label: tr("DDL（合成）").to_string(),
             fill: SectionFill::Content(text_table("DDL", &composed)),
@@ -718,9 +728,10 @@ fn fallback_properties(
         PropertyKind::Connection => {
             properties.push(row("名称", conn_label));
             if let Some(t) = db_type
-                && !t.is_empty() {
-                    properties.push(row("数据库类型", t));
-                }
+                && !t.is_empty()
+            {
+                properties.push(row("数据库类型", t));
+            }
             properties.push(row("归属域", source));
             properties.push(row("驱动", driver));
         }
@@ -1175,9 +1186,8 @@ mod tests {
     /// 声明了但取数报错（如 sidecar 通道缺口）→ 置灰 + 底层原因，不吞成空表。
     #[test]
     fn indexes_section_reports_fetch_error() {
-        let idx = Fetched::<Vec<engine::driver::traits::IndexDetail>>::failed(
-            "不支持的索引/约束明细",
-        );
+        let idx =
+            Fetched::<Vec<engine::driver::traits::IndexDetail>>::failed("不支持的索引/约束明细");
         let out = super::indexes_section(&idx, &MetadataGates::all_supported());
         match out.fill {
             super::SectionFill::Unavailable(reason) => {

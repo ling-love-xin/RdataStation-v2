@@ -83,9 +83,8 @@ pub fn export_table(conn: &Connection, table: &str, path: &str) -> Result<Export
         quoted_path,
         format.options()
     );
-    conn.execute_batch(&sql).map_err(|error| {
-        CoreError::common(CommonError::General(format!("导出失败：{error}")))
-    })?;
+    conn.execute_batch(&sql)
+        .map_err(|error| CoreError::common(CommonError::General(format!("导出失败：{error}"))))?;
     Ok(format)
 }
 
@@ -115,9 +114,8 @@ pub fn export_from_expr(
         quoted_path,
         format.options()
     );
-    conn.execute_batch(&sql).map_err(|error| {
-        CoreError::common(CommonError::General(format!("导出失败：{error}")))
-    })?;
+    conn.execute_batch(&sql)
+        .map_err(|error| CoreError::common(CommonError::General(format!("导出失败：{error}"))))?;
     Ok(format)
 }
 
@@ -152,7 +150,10 @@ mod tests {
 
     #[test]
     fn only_three_formats_are_accepted() {
-        assert_eq!(ExportFormat::from_path("D:/out/a.CSV"), Some(ExportFormat::Csv));
+        assert_eq!(
+            ExportFormat::from_path("D:/out/a.CSV"),
+            Some(ExportFormat::Csv)
+        );
         assert_eq!(
             ExportFormat::from_path("a.parquet"),
             Some(ExportFormat::Parquet)
@@ -184,7 +185,9 @@ mod tests {
                 ExportFormat::Json => format!("read_json_auto('{}')", path.replace('\'', "''")),
             };
             let count: i64 = conn
-                .query_row(&format!("SELECT count(*) FROM {reader}"), [], |row| row.get(0))
+                .query_row(&format!("SELECT count(*) FROM {reader}"), [], |row| {
+                    row.get(0)
+                })
                 .expect("读回来");
             assert_eq!(count, 3, "{name} 应当能读回同样的 3 行");
         }

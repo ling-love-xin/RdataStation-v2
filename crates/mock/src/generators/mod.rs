@@ -1,7 +1,7 @@
 use fake::RngExt;
 // 辅助函数子模块
-mod numeric;
 mod datetime;
+mod numeric;
 mod text;
 
 // 生成器用例（拆目录时从原单文件的内联 `mod tests` 提出来，必须在这里声明回来，
@@ -10,12 +10,12 @@ mod text;
 mod tests;
 
 // 导入辅助函数
-use numeric::*;
 use datetime::*;
+use numeric::*;
 use text::*;
 
 // 对外 re-export
-pub(crate) use datetime::{parse_hour_minutes, DEFAULT_DATETIME_MIN, DEFAULT_DATETIME_MAX};
+pub(crate) use datetime::{DEFAULT_DATETIME_MAX, DEFAULT_DATETIME_MIN, parse_hour_minutes};
 
 use fake::rand::rngs::StdRng;
 use fake::{Fake, Faker};

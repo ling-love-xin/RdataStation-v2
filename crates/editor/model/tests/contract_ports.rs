@@ -1,10 +1,10 @@
 // 责任: editor-model 的 L1 单测（宿主能力端口：DTO 语义与七个 trait 的 trait object 可用性）。
 
+use rds_editor_model::contract::ContractError;
 use rds_editor_model::contract::svc::{
     ColumnInfo, ConnectionInfo, ConnectionPort, EnvInfo, EnvPort, FilePort, HistoryEntry,
     HistoryPort, KernelInfo, KernelPort, LoadedText, MetadataPort, ProjectPort, TableInfo,
 };
-use rds_editor_model::contract::ContractError;
 use rds_editor_model::doc::FileFormat;
 use rds_editor_model::history::{HistoryItem, HistoryQuery};
 
@@ -190,7 +190,10 @@ fn ports_are_usable_as_trait_objects() {
     assert_eq!(connections.list().len(), 1);
     assert!(!connections.is_connected("pg"), "伪装实现没连上");
     assert!(connections.ensure_connected("pg").is_ok());
-    assert!(connections.ensure_connected("x").is_err(), "未知连接必须报错");
+    assert!(
+        connections.ensure_connected("x").is_err(),
+        "未知连接必须报错"
+    );
     assert_eq!(metadata.tables("pg", None)[0].qualified(), "public.orders");
     assert!(metadata.columns("pg", &TableInfo::new(None, "t"))[0].primary_key);
     assert!(files.exists("a.sql"));
@@ -208,12 +211,16 @@ fn ports_are_usable_as_trait_objects() {
     };
     let page = history.page(&query, 10, 0).expect("分页不该失败");
     assert_eq!(page.len(), 1);
-    assert_eq!(page[0].source_text.as_deref(), Some("MYSQL"), "条件要透到实现方");
-    assert!(history.page(&query, 0, 0).unwrap().is_empty(), "limit 0 就是不要");
-    assert!(history.remove("rec-1").is_ok());
-    assert!(
-        history.remove("").is_err(),
-        "缺 id 必须报错，不能静默成功"
+    assert_eq!(
+        page[0].source_text.as_deref(),
+        Some("MYSQL"),
+        "条件要透到实现方"
     );
+    assert!(
+        history.page(&query, 0, 0).unwrap().is_empty(),
+        "limit 0 就是不要"
+    );
+    assert!(history.remove("rec-1").is_ok());
+    assert!(history.remove("").is_err(), "缺 id 必须报错，不能静默成功");
     assert!(history.clear().is_ok());
 }

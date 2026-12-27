@@ -190,9 +190,9 @@ impl RightCluster {
             None => "内存".to_string(),
         };
         let sources_tooltip = match primary {
-            Some(alias) => format!(
-                "主源：{alias}（+ 内存 memory）；跨源查询请写全限定 catalog.schema.table"
-            ),
+            Some(alias) => {
+                format!("主源：{alias}（+ 内存 memory）；跨源查询请写全限定 catalog.schema.table")
+            }
             None => "未设主源：联邦只有内存库（结果集 memory.rds_tmp / 文件源 memory.<schema>）"
                 .to_string(),
         };
@@ -519,11 +519,7 @@ mod tests {
     #[test]
     fn federated_projection_without_primary_and_other_channels_untouched() {
         let no_primary = cluster(ExecChannel::Federated).with_federated(None);
-        assert_eq!(
-            no_primary.schema().text(),
-            "内存",
-            "没有主源时联邦只有内存"
-        );
+        assert_eq!(no_primary.schema().text(), "内存", "没有主源时联邦只有内存");
 
         for channel in [ExecChannel::Source, ExecChannel::Accelerated] {
             let c = bound_cluster(channel).with_federated(Some("mysql_src"));

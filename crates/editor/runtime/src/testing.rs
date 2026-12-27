@@ -1,4 +1,4 @@
-﻿// 责任: 测试用假后端——L2 矩阵的驱动件（可配可用性 / 结果 / 失败 / 取消受理 / 让出次数）。
+// 责任: 测试用假后端——L2 矩阵的驱动件（可配可用性 / 结果 / 失败 / 取消受理 / 让出次数）。
 //
 // 为什么放在 lib 而不是 `#[cfg(test)]`：集成测试（`tests/*.rs`）看不到 cfg(test) 里的项，
 // 而 M3-8 的矩阵要反复造不同形状的后端。它不是生产实现：没有 IO、不碰连接，只在测试与
@@ -131,9 +131,7 @@ impl ExecBackend for FakeBackend {
                 tokio::task::yield_now().await;
             }
             if let Some(cell) = &self.retain_sink {
-                *cell
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(sink);
+                *cell.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(sink);
             }
             if let Some(error) = &self.failure {
                 return Err(error.clone());

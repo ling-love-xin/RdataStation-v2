@@ -24,9 +24,9 @@ impl ResourcesPanel {
             .iter()
             .map(|group| group.id.clone())
             .collect();
-        self.filter.groups.retain(|id| {
-            id == crate::filter::GROUP_UNGROUPED || alive_groups.contains(id)
-        });
+        self.filter
+            .groups
+            .retain(|id| id == crate::filter::GROUP_UNGROUPED || alive_groups.contains(id));
         self.refresh_view_rows(cx);
         cx.notify();
     }

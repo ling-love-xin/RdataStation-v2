@@ -11,8 +11,8 @@ use editor_model::lang::registry::SQL_PROFILE;
 use editor_model::session::BackendKind;
 use editor_model::spec::Shape;
 use gpui_kit::TestAppContext;
-use rds_editor_ui::body::decorations::{DiagnosticLevel, Layer};
 use rds_editor_ui::body::Diag;
+use rds_editor_ui::body::decorations::{DiagnosticLevel, Layer};
 use rds_editor_ui::chrome::status_bar::Slot;
 use rds_editor_ui::panel::{DocView, EditorPanel, EditorView, SessionView};
 
@@ -49,8 +49,14 @@ fn diagnostics_reach_the_kernel_and_the_status_bar(cx: &mut TestAppContext) {
     cx.update(|_window, cx| {
         let view = view.read(cx);
         let summary = view.diagnostic_summary(cx);
-        assert_eq!((summary.errors, summary.warnings, summary.others), (1, 1, 0));
-        let right = view.status(cx).text_for(Slot::Right).expect("右段有诊断文案");
+        assert_eq!(
+            (summary.errors, summary.warnings, summary.others),
+            (1, 1, 0)
+        );
+        let right = view
+            .status(cx)
+            .text_for(Slot::Right)
+            .expect("右段有诊断文案");
         assert!(
             right.contains("1 个错误") && right.contains("1 个警告"),
             "状态栏右段漏了诊断数：{right}"
@@ -103,8 +109,14 @@ fn replacing_the_text_drops_the_stale_diagnostics(cx: &mut TestAppContext) {
 
     cx.update(|_window, cx| {
         let view = view.read(cx);
-        assert!(view.body().read(cx).diagnostics().is_empty(), "视图副本没清");
-        assert!(view.diagnostic_summary(cx).is_empty(), "状态栏还挂着旧诊断数");
+        assert!(
+            view.body().read(cx).diagnostics().is_empty(),
+            "视图副本没清"
+        );
+        assert!(
+            view.diagnostic_summary(cx).is_empty(),
+            "状态栏还挂着旧诊断数"
+        );
         let state = view.body().read(cx).state().clone();
         let state = state.read(cx);
         assert_eq!(
@@ -139,6 +151,10 @@ fn out_of_range_diagnostics_are_clamped_not_panicking(cx: &mut TestAppContext) {
         assert_eq!((kept[0].start, kept[0].end), (10, 10), "夹到 10 字节的文末");
         let state = view.body().read(cx).state().clone();
         let state = state.read(cx);
-        assert_eq!(state.diagnostics().expect("集合还在").len(), 1, "内核也收下了这条");
+        assert_eq!(
+            state.diagnostics().expect("集合还在").len(),
+            1,
+            "内核也收下了这条"
+        );
     });
 }

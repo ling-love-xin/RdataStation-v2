@@ -14,8 +14,8 @@ use shared::i18n::{tr, tr_fmt};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::Disableable as _;
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::link::Link;
 use gpui_kit::component::switch::Switch;
@@ -31,8 +31,8 @@ use engine::duckdb::extensions::{
     reinstall_to_extensions_dir, revoke_connection_extension, set_connection_auto_load, verify,
 };
 
-use crate::ui;
 use crate::panels::shared::EngineExtensionSummary;
+use crate::ui;
 
 /// 状态栏 chip 的摘要：跑一次 [`inventory`] 再折成四个数。
 ///
@@ -337,7 +337,8 @@ impl super::PluginManagerPanel {
                 drop(state);
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     pub(crate) fn show_extensions(&self) -> bool {
@@ -400,7 +401,8 @@ impl super::PluginManagerPanel {
                 drop(state);
                 this.load_extensions(cx);
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// 开关「用户连接建连时自动加载本项目白名单里的扩展」
@@ -447,14 +449,20 @@ impl super::PluginManagerPanel {
                 drop(state);
                 this.load_extensions(cx);
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// 允许 / 撤销一个连接侧扩展（白名单 + 指纹一起动）
     ///
     /// 指纹由 engine 侧按**当下**字节算，界面不传：列表里那行显示的可能已经旧了，
     /// 而这份策略的全部意义就是「登记的就是现在这份字节」。
-    pub(crate) fn set_connection_extension(&self, name: String, allow: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_connection_extension(
+        &self,
+        name: String,
+        allow: bool,
+        cx: &mut Context<Self>,
+    ) {
         let board: Rc<RefCell<ExtensionBoard>> = self.extensions.clone();
         {
             let mut state = board.borrow_mut();
@@ -500,7 +508,8 @@ impl super::PluginManagerPanel {
                 drop(state);
                 this.load_extensions(cx);
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// 装（或重装）一个连接侧扩展
@@ -542,7 +551,8 @@ impl super::PluginManagerPanel {
                 drop(state);
                 this.load_extensions(cx);
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// 装 / 重装一个引擎扩展（联网动作，只在用户点的时候跑）
@@ -592,7 +602,8 @@ impl super::PluginManagerPanel {
                 drop(state);
                 this.load_extensions(cx);
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// 认领一个「没登记过」的扩展（登记进 `duckdb_extensions`，来源记本地文件）
@@ -698,7 +709,8 @@ impl super::PluginManagerPanel {
                 drop(state);
                 this.load_extensions(cx);
             });
-        }).detach();
+        })
+        .detach();
     }
 }
 
@@ -747,7 +759,7 @@ pub(super) fn render_extensions(
         .child(
             div()
                 .text_color(theme.colors.muted_foreground)
-                .child(summary_line(&board.inventory))
+                .child(summary_line(&board.inventory)),
         )
         .child(div().flex_1())
         .child(
@@ -792,212 +804,190 @@ pub(crate) fn render_extensions_body(
 ) -> Div {
     let board = this.extensions.borrow();
     let mut body = div()
+        .v_flex()
+        .gap_1()
+        .px_4()
+        .py_2()
+        .border_b(ui::HAIRLINE)
+        .border_color(theme.colors.border)
+        .text_xs();
+
+    if let Some(error) = board.error.clone() {
+        body = body.child(
+            div()
+                .text_color(theme.colors.danger)
+                .child(format!("引擎扩展清单读取失败：{error}")),
+        );
+    }
+    // 处置结果：成功走 success，失败走 danger——不能都染成同一个颜色
+    if let Some((ok, text)) = board.notice.clone() {
+        body = body.child(
+            div()
+                .text_color(if ok {
+                    theme.colors.success
+                } else {
+                    theme.colors.danger
+                })
+                .child(SharedString::from(text)),
+        );
+    }
+    for note in board.inventory.notes.clone() {
+        body = body.child(div().text_color(theme.colors.warning).child(note));
+    }
+
+    if board.inventory.entries.is_empty() {
+        body = body.child(div().text_color(theme.colors.muted_foreground).child(
+            "用到 XLSX 导出或 MySQL / PostgreSQL / SQLite / Oracle 联邦查询时，\
+                         会自动装所需扩展并登记。",
+        ));
+    } else {
+        let (abilities, live, catalog) = partition_entries(&board.inventory.entries);
+
+        // ① 能力行：RDS 真会调用的那 5 个，三态都在这（内置 / 已装 / 未安装）
+        if !abilities.is_empty() {
+            body = body.child(section_label(theme, tr("能力扩展（RDS 直接调用）")));
+            for entry in abilities {
+                let confirming = board.pending_discard.as_deref() == Some(entry.name.as_str());
+                let busy = board.busy.as_deref() == Some(entry.name.as_str());
+                body = body.child(render_extension_row(
+                    entry, theme, &manager, confirming, busy,
+                ));
+            }
+        }
+
+        // ② 其它已装的（含需要处理的偏差）：装了就摆出来，别藏在「目录」里
+        if !live.is_empty() {
+            body = body.child(section_label(theme, tr("其它已装扩展")));
+            for entry in live {
+                let confirming = board.pending_discard.as_deref() == Some(entry.name.as_str());
+                let busy = board.busy.as_deref() == Some(entry.name.as_str());
+                body = body.child(render_extension_row(
+                    entry, theme, &manager, confirming, busy,
+                ));
+            }
+        }
+
+        // ③ 官方目录里还没装的：只是「引擎能做什么」的说明书，默认折叠
+        //    （32 项全摊开会把策略层挤到屏幕外）
+        if !catalog.is_empty() {
+            let count = catalog.len();
+            if board.show_catalog {
+                body = body.child(section_label(
+                    theme,
+                    tr_fmt("官方目录（未装 {} 项）", &[&count]),
+                ));
+                body = body.child(div().text_color(theme.colors.muted_foreground).child(tr(
+                    "这一区只是 DuckDB 自带的官方目录：RDS 只装配上面的 5 项能力，\
+                                 其余装了也不会被加载（策略门只放行能力表）。",
+                )));
+                for entry in catalog {
+                    body = body.child(render_catalog_row(entry, theme));
+                }
+            } else {
+                let toggle_manager = manager.clone();
+                body = body.child(
+                    Button::new("ext-catalog-toggle")
+                        .ghost()
+                        .label(SharedString::from(tr_fmt(
+                            "展开官方目录（另有 {} 项未装）",
+                            &[&count],
+                        )))
+                        .with_size(Size::XSmall)
+                        .tooltip(tr("DuckDB 2.0.1 官方扩展清单；RDS 不接管这一批的装配"))
+                        .on_click(move |_, _, app| {
+                            toggle_manager.update(app, |this, cx| {
+                                this.toggle_catalog(cx);
+                            });
+                        }),
+                );
+            }
+        }
+    }
+
+    // 社区扩展：不抓目录、不逐项列出（476 个、无 JSON 索引），只把人送到官方社区页。
+    // 能力表里的社区项（oracle_scanner）照样能装——安装按钮走 `INSTALL … FROM community`。
+    body = body.child(
+        div()
+            .h_flex()
+            .items_center()
+            .gap_1()
+            .mt_1()
+            .flex_wrap()
+            .text_color(theme.colors.muted_foreground)
+            .child(tr(
+                "社区目录（476 个）不在这里全列；RDS 只放行能力表里的扩展。全部见",
+            ))
+            .child(
+                Link::new("ext-community-link")
+                    .href("https://duckdb.org/community_extensions/")
+                    .child(tr("duckdb.org/community_extensions")),
+            ),
+    );
+    // 策略层（本项目允不允许）：与上面那份清单是**两个问题**，所以先分隔再说清
+    body = body.child(
+        div()
+            .mt_2()
+            .pt_2()
+            .border_t(ui::HAIRLINE)
+            .border_color(theme.colors.border)
             .v_flex()
             .gap_1()
-            .px_4()
-            .py_2()
-            .border_b(ui::HAIRLINE)
-            .border_color(theme.colors.border)
-            .text_xs();
-
-        if let Some(error) = board.error.clone() {
-            body = body.child(
+            .child(
                 div()
-                    .text_color(theme.colors.danger)
-                    .child(format!("引擎扩展清单读取失败：{error}")),
-            );
-        }
-        // 处置结果：成功走 success，失败走 danger——不能都染成同一个颜色
-        if let Some((ok, text)) = board.notice.clone() {
-            body = body.child(
-                div()
-                    .text_color(if ok {
-                        theme.colors.success
-                    } else {
-                        theme.colors.danger
-                    })
-                    .child(SharedString::from(text)),
-            );
-        }
-        for note in board.inventory.notes.clone() {
-            body = body.child(
-                div()
-                    .text_color(theme.colors.warning)
-                    .child(note),
-            );
-        }
-
-        if board.inventory.entries.is_empty() {
-            body = body.child(
+                    .text_color(theme.colors.foreground)
+                    .child(tr("本项目允许哪些能力")),
+            )
+            .child(
                 div()
                     .text_color(theme.colors.muted_foreground)
-                    .child(
-                        "用到 XLSX 导出或 MySQL / PostgreSQL / SQLite / Oracle 联邦查询时，\
-                         会自动装所需扩展并登记。",
-                    ),
-            );
-        } else {
-            let (abilities, live, catalog) = partition_entries(&board.inventory.entries);
+                    .child(tr("上面那份是「本机有没有」；这里是「本项目允不允许」。\
+                             关掉的项即使装着也不会被加载，重新打开即可恢复。")),
+            ),
+    );
 
-            // ① 能力行：RDS 真会调用的那 5 个，三态都在这（内置 / 已装 / 未安装）
-            if !abilities.is_empty() {
-                body = body.child(section_label(theme, tr("能力扩展（RDS 直接调用）")));
-                for entry in abilities {
-                    let confirming = board.pending_discard.as_deref() == Some(entry.name.as_str());
-                    let busy = board.busy.as_deref() == Some(entry.name.as_str());
-                    body = body.child(render_extension_row(
-                        entry,
-                        theme,
-                        &manager,
-                        confirming,
-                        busy,
-                    ));
-                }
-            }
-
-            // ② 其它已装的（含需要处理的偏差）：装了就摆出来，别藏在「目录」里
-            if !live.is_empty() {
-                body = body.child(section_label(theme, tr("其它已装扩展")));
-                for entry in live {
-                    let confirming = board.pending_discard.as_deref() == Some(entry.name.as_str());
-                    let busy = board.busy.as_deref() == Some(entry.name.as_str());
-                    body = body.child(render_extension_row(
-                        entry,
-                        theme,
-                        &manager,
-                        confirming,
-                        busy,
-                    ));
-                }
-            }
-
-            // ③ 官方目录里还没装的：只是「引擎能做什么」的说明书，默认折叠
-            //    （32 项全摊开会把策略层挤到屏幕外）
-            if !catalog.is_empty() {
-                let count = catalog.len();
-                if board.show_catalog {
-                    body = body.child(section_label(
-                        theme,
-                        tr_fmt("官方目录（未装 {} 项）", &[&count]),
-                    ));
-                    body = body.child(
-                        div()
-                            .text_color(theme.colors.muted_foreground)
-                            .child(tr(
-                                "这一区只是 DuckDB 自带的官方目录：RDS 只装配上面的 5 项能力，\
-                                 其余装了也不会被加载（策略门只放行能力表）。",
-                            )),
-                    );
-                    for entry in catalog {
-                        body = body.child(render_catalog_row(entry, theme));
-                    }
+    if let Some(error) = board.policy_error.clone() {
+        body = body.child(
+            div()
+                .text_color(theme.colors.danger)
+                .child(SharedString::from(error)),
+        );
+    }
+    if let Some((ok, text)) = board.policy_notice.clone() {
+        body = body.child(
+            div()
+                .text_color(if ok {
+                    theme.colors.success
                 } else {
-                    let toggle_manager = manager.clone();
-                    body = body.child(
-                        Button::new("ext-catalog-toggle")
-                            .ghost()
-                            .label(SharedString::from(tr_fmt(
-                                "展开官方目录（另有 {} 项未装）",
-                                &[&count],
-                            )))
-                            .with_size(Size::XSmall)
-                            .tooltip(tr("DuckDB 2.0.1 官方扩展清单；RDS 不接管这一批的装配"))
-                            .on_click(move |_, _, app| {
-                                toggle_manager.update(app, |this, cx| {
-                                    this.toggle_catalog(cx);
-                                });
-                            }),
-                    );
-                }
-            }
-        }
-
-        // 社区扩展：不抓目录、不逐项列出（476 个、无 JSON 索引），只把人送到官方社区页。
-        // 能力表里的社区项（oracle_scanner）照样能装——安装按钮走 `INSTALL … FROM community`。
+                    theme.colors.danger
+                })
+                .child(SharedString::from(text)),
+        );
+    }
+    if board.policy.is_empty() && board.policy_error.is_none() {
         body = body.child(
             div()
-                .h_flex()
-                .items_center()
-                .gap_1()
-                .mt_1()
-                .flex_wrap()
                 .text_color(theme.colors.muted_foreground)
-                .child(tr(
-                    "社区目录（476 个）不在这里全列；RDS 只放行能力表里的扩展。全部见",
-                ))
-                .child(
-                    Link::new("ext-community-link")
-                        .href("https://duckdb.org/community_extensions/")
-                        .child(tr("duckdb.org/community_extensions")),
-                ),
+                .child(tr("还没有打开项目：能力开关属于项目，不存在全局状态。")),
         );
-        // 策略层（本项目允不允许）：与上面那份清单是**两个问题**，所以先分隔再说清
-        body = body.child(
-            div()
-                .mt_2()
-                .pt_2()
-                .border_t(ui::HAIRLINE)
-                .border_color(theme.colors.border)
-                .v_flex()
-                .gap_1()
-                .child(
-                    div()
-                        .text_color(theme.colors.foreground)
-                        .child(tr("本项目允许哪些能力")),
-                )
-                .child(
-                    div()
-                        .text_color(theme.colors.muted_foreground)
-                        .child(tr(
-                            "上面那份是「本机有没有」；这里是「本项目允不允许」。\
-                             关掉的项即使装着也不会被加载，重新打开即可恢复。",
-                        )),
-                ),
-        );
+    }
+    for row in board.policy.iter() {
+        let busy = board.policy_busy.as_deref() == Some(row.extension);
+        body = body.child(render_ability_row(row, theme, &manager, busy));
+    }
 
-        if let Some(error) = board.policy_error.clone() {
-            body = body.child(
-                div()
-                    .text_color(theme.colors.danger)
-                    .child(SharedString::from(error)),
-            );
-        }
-        if let Some((ok, text)) = board.policy_notice.clone() {
-            body = body.child(
-                div()
-                    .text_color(if ok {
-                        theme.colors.success
-                    } else {
-                        theme.colors.danger
-                    })
-                    .child(SharedString::from(text)),
-            );
-        }
-        if board.policy.is_empty() && board.policy_error.is_none() {
-            body = body.child(
-                div()
-                    .text_color(theme.colors.muted_foreground)
-                    .child(tr("还没有打开项目：能力开关属于项目，不存在全局状态。")),
-            );
-        }
-        for row in board.policy.iter() {
-            let busy = board.policy_busy.as_deref() == Some(row.extension);
-            body = body.child(render_ability_row(row, theme, &manager, busy));
-        }
-
-        // 连接侧（用户自己的 DuckDB 连接）：另一份 policy，与上面两份问题都不同——
-        // 上面是「分析库能不能挂某个源」，这里是「用户连接建连时自动 LOAD 什么」。
-        body = body.child(render_connection_policy(
-            board.connection.as_ref(),
-            &board.connection_files,
-            board.connection_error.as_deref(),
-            board.connection_notice.clone(),
-            board.connection_busy,
-            board.connection_file_busy.as_deref(),
-            theme,
-            &manager,
-        ));
-        body
+    // 连接侧（用户自己的 DuckDB 连接）：另一份 policy，与上面两份问题都不同——
+    // 上面是「分析库能不能挂某个源」，这里是「用户连接建连时自动 LOAD 什么」。
+    body = body.child(render_connection_policy(
+        board.connection.as_ref(),
+        &board.connection_files,
+        board.connection_error.as_deref(),
+        board.connection_notice.clone(),
+        board.connection_busy,
+        board.connection_file_busy.as_deref(),
+        theme,
+        &manager,
+    ));
+    body
 }
 
 /// 一行「本项目允许这个能力吗」：左侧能力文案 + 扩展名，右侧受控开关
@@ -1101,10 +1091,8 @@ fn render_connection_policy(
         .child(
             div()
                 .text_color(theme.colors.muted_foreground)
-                .child(tr(
-                    "用户自己的 DuckDB 连接，扩展与凭据都落在本项目目录里。\
-                     这里只控制「建连时自动加载什么」；默认关闭，且要求指纹已登记。",
-                )),
+                .child(tr("用户自己的 DuckDB 连接，扩展与凭据都落在本项目目录里。\
+                     这里只控制「建连时自动加载什么」；默认关闭，且要求指纹已登记。")),
         );
 
     if let Some(error) = error {
@@ -1157,10 +1145,7 @@ fn render_connection_policy(
         format!("白名单：{}", view.allow.join("、"))
     };
     let fingerprint_line = if view.require_sha256 {
-        format!(
-            "已登记指纹 {} 个，指纹不符的一律不加载",
-            view.registered
-        )
+        format!("已登记指纹 {} 个，指纹不符的一律不加载", view.registered)
     } else {
         format!("已登记指纹 {} 个，但指纹校验被关掉了", view.registered)
     };
@@ -1290,17 +1275,11 @@ fn render_connection_file_row(
     let (status, tone) = if busy {
         ("处理中…".to_string(), theme.colors.muted_foreground)
     } else if !file.present() {
-        (
-            "文件不在扩展目录".to_string(),
-            theme.colors.warning,
-        )
+        ("文件不在扩展目录".to_string(), theme.colors.warning)
     } else if file.allowed && file.fingerprint_ok() {
         ("已允许（指纹一致）".to_string(), theme.colors.success)
     } else if file.allowed {
-        (
-            "已允许，但指纹不符".to_string(),
-            theme.colors.warning,
-        )
+        ("已允许，但指纹不符".to_string(), theme.colors.warning)
     } else {
         ("未允许".to_string(), theme.colors.muted_foreground)
     };
@@ -1316,7 +1295,9 @@ fn render_connection_file_row(
     .ghost()
     .label(tr(install_label))
     .with_size(Size::XSmall)
-    .tooltip(tr("从 DuckDB 扩展仓库下载到本项目扩展目录（需要联网）；装完要重新「允许」"))
+    .tooltip(tr(
+        "从 DuckDB 扩展仓库下载到本项目扩展目录（需要联网）；装完要重新「允许」",
+    ))
     .disabled(busy);
     let install = if busy {
         install
@@ -1357,11 +1338,7 @@ fn render_connection_file_row(
                 .child(SharedString::from(fingerprint)),
         )
         .child(div().flex_1().min_w_0())
-        .child(
-            div()
-                .text_color(tone)
-                .child(SharedString::from(status)),
-        )
+        .child(div().text_color(tone).child(SharedString::from(status)))
         .child(install)
         .child(button)
 }
@@ -1379,18 +1356,16 @@ fn render_install_button(
         .find(|ability| ability.extension() == name)
         .map(|ability| ability.extension())
         .unwrap_or("");
-    let button = Button::new(SharedString::from(format!(
-        "ext-install-{name}"
-    )))
-    .ghost()
-    .label(tr(if reinstall { "重装" } else { "安装" }))
-    .with_size(Size::XSmall)
-    .tooltip(tr(if reinstall {
-        "重新从 DuckDB 扩展源下载这一份并覆盖旧文件（需要联网）"
-    } else {
-        "从 DuckDB 扩展源下载到扩展目录（需要联网）"
-    }))
-    .disabled(busy || extension.is_empty());
+    let button = Button::new(SharedString::from(format!("ext-install-{name}")))
+        .ghost()
+        .label(tr(if reinstall { "重装" } else { "安装" }))
+        .with_size(Size::XSmall)
+        .tooltip(tr(if reinstall {
+            "重新从 DuckDB 扩展源下载这一份并覆盖旧文件（需要联网）"
+        } else {
+            "从 DuckDB 扩展源下载到扩展目录（需要联网）"
+        }))
+        .disabled(busy || extension.is_empty());
     if busy || extension.is_empty() {
         return button;
     }
@@ -1514,9 +1489,14 @@ fn render_extension_row(
                 .text_color(theme.colors.muted_foreground)
                 .child(SharedString::from(format_size(entry.size_bytes))),
         )
-        .child(div().flex_1().min_w_0().text_color(status_color).text_ellipsis().child(
-            SharedString::from(status_text),
-        ));
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_color(status_color)
+                .text_ellipsis()
+                .child(SharedString::from(status_text)),
+        );
 
     if let Some(error) = entry.last_error.clone() {
         row = row.child(
@@ -1559,9 +1539,8 @@ fn render_extension_row(
                     .tooltip(tr("承认这个文件就是我要的：登记进表并记下指纹"))
                     .on_click(move |_, _, app| {
                         let name = adopt_name.clone();
-                        adopt_manager.update(app, |this, cx| {
-                            this.adopt_extension(name.clone(), cx)
-                        });
+                        adopt_manager
+                            .update(app, |this, cx| this.adopt_extension(name.clone(), cx));
                     }),
             );
 
@@ -1581,9 +1560,8 @@ fn render_extension_row(
                         let name = discard_name.clone();
                         discard_manager.update(app, |this, cx| {
                             // 两次点击分两个方法：第一次只置标记，第二次才删文件
-                            let already_armed =
-                                this.extensions.borrow().pending_discard.as_deref()
-                                    == Some(name.as_str());
+                            let already_armed = this.extensions.borrow().pending_discard.as_deref()
+                                == Some(name.as_str());
                             if already_armed {
                                 this.confirm_discard(name.clone(), cx);
                             } else {
@@ -1707,9 +1685,8 @@ mod tests {
             entry("mysql_scanner", Some(ExtensionDrift::UnregisteredOnDisk)),
         ];
         let (abilities, live, catalog) = partition_entries(&entries);
-        let names = |rows: &[&ExtensionEntry]| {
-            rows.iter().map(|e| e.name.clone()).collect::<Vec<_>>()
-        };
+        let names =
+            |rows: &[&ExtensionEntry]| rows.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
         assert_eq!(names(&abilities), vec!["mysql_scanner", "excel"]);
         assert_eq!(names(&live), vec!["httpfs"]);
         assert_eq!(names(&catalog), vec!["spatial"]);
@@ -1724,7 +1701,10 @@ mod tests {
     fn ability_lookup_only_knows_the_five() {
         assert!(ability_of("mysql_scanner").is_some(), "能力表用的是真名");
         assert!(ability_of("mysql").is_none(), "别名不该再出现在清单里");
-        assert!(ability_of("spatial").is_none(), "官方目录里的其它项不是我们的能力");
+        assert!(
+            ability_of("spatial").is_none(),
+            "官方目录里的其它项不是我们的能力"
+        );
     }
 
     #[test]

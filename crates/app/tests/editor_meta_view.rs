@@ -101,13 +101,26 @@ fn a_file_without_editor_metadata_only_reports_where_metadata_would_live() {
 
     assert_eq!(groups.len(), 1, "没有内容就不该画空组");
     let origin = group_like(&groups, "来源").expect("来源组始终给出");
-    assert!(value_of(origin, "便携 sidecar").expect("有路径").contains("尚未生成"));
-    assert!(value_of(origin, "本机缓存").expect("有路径").contains("尚未生成"));
-    assert_eq!(value_of(origin, "版本").expect("有版本"), "schema_version 2");
-    assert!(origin
-        .rows
-        .iter()
-        .all(|row| row.origin == MetaOrigin::Derived));
+    assert!(
+        value_of(origin, "便携 sidecar")
+            .expect("有路径")
+            .contains("尚未生成")
+    );
+    assert!(
+        value_of(origin, "本机缓存")
+            .expect("有路径")
+            .contains("尚未生成")
+    );
+    assert_eq!(
+        value_of(origin, "版本").expect("有版本"),
+        "schema_version 2"
+    );
+    assert!(
+        origin
+            .rows
+            .iter()
+            .all(|row| row.origin == MetaOrigin::Derived)
+    );
 }
 
 // ---- 文档 / 绑定 / 声明 ----------------------------------------------------------------------
@@ -143,7 +156,11 @@ fn portable_metadata_becomes_document_and_binding_groups() {
     );
 
     let origin = group_like(&groups, "来源").expect("来源组");
-    assert!(value_of(origin, "便携 sidecar").expect("有路径").contains("存在"));
+    assert!(
+        value_of(origin, "便携 sidecar")
+            .expect("有路径")
+            .contains("存在")
+    );
 }
 
 #[test]
@@ -161,10 +178,12 @@ fn in_file_declarations_are_read_from_the_head_comment_block() {
     let declared = group_like(&groups, "文件内声明").expect("有声明就该有组");
     assert_eq!(value_of(declared, "连接"), Some("pg-prod"));
     assert_eq!(value_of(declared, "环境"), Some("py39"));
-    assert!(declared
-        .rows
-        .iter()
-        .all(|row| row.origin == MetaOrigin::Portable));
+    assert!(
+        declared
+            .rows
+            .iter()
+            .all(|row| row.origin == MetaOrigin::Portable)
+    );
 }
 
 #[test]
@@ -219,13 +238,19 @@ fn local_memory_reports_last_connection_cursor_and_layout() {
     assert_eq!(value_of(memory, "执行模式"), Some("current"));
     assert_eq!(value_of(memory, "上次执行行"), Some("第 2 行"));
     assert_eq!(value_of(memory, "schema"), Some("public"));
-    assert!(memory
-        .rows
-        .iter()
-        .all(|row| row.origin == MetaOrigin::Local));
+    assert!(
+        memory
+            .rows
+            .iter()
+            .all(|row| row.origin == MetaOrigin::Local)
+    );
 
     let origin = group_like(&groups, "来源").expect("来源组");
-    assert!(value_of(origin, "本机缓存").expect("有路径").contains("存在"));
+    assert!(
+        value_of(origin, "本机缓存")
+            .expect("有路径")
+            .contains("存在")
+    );
 }
 
 #[test]

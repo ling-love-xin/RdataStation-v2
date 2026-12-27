@@ -274,10 +274,7 @@ pub fn timetz_to_text(bytes: &[u8]) -> Result<String, String> {
     let abs = micros.unsigned_abs();
     let (secs, micro) = (abs / 1_000_000, abs % 1_000_000);
     let (h, m, s) = (secs / 3600, (secs / 60) % 60, secs % 60);
-    let mut text = format!(
-        "{}{h:02}:{m:02}:{s:02}",
-        if micros < 0 { "-" } else { "" }
-    );
+    let mut text = format!("{}{h:02}:{m:02}:{s:02}", if micros < 0 { "-" } else { "" });
     if micro > 0 {
         text.push('.');
         text.push_str(format!("{micro:06}").trim_end_matches('0'));
@@ -535,7 +532,9 @@ mod tests {
     fn timetz_decodes_time_and_offset() {
         let mut bytes = Vec::new();
         // 12:34:56.123456 东八区
-        bytes.extend_from_slice(&((12 * 3600 + 34 * 60 + 56) as i64 * 1_000_000 + 123_456).to_be_bytes());
+        bytes.extend_from_slice(
+            &((12 * 3600 + 34 * 60 + 56) as i64 * 1_000_000 + 123_456).to_be_bytes(),
+        );
         bytes.extend_from_slice(&(-28_800i32).to_be_bytes());
         assert_eq!(timetz_to_text(&bytes).unwrap(), "12:34:56.123456+08");
 

@@ -107,7 +107,11 @@ pub fn build(entries: &[Entry], query: &str) -> Manual {
     }
     matched.sort_by(|a, b| {
         a.0.cmp(&b.0)
-            .then_with(|| a.2.name.to_ascii_lowercase().cmp(&b.2.name.to_ascii_lowercase()))
+            .then_with(|| {
+                a.2.name
+                    .to_ascii_lowercase()
+                    .cmp(&b.2.name.to_ascii_lowercase())
+            })
             .then_with(|| a.1.cmp(&b.1))
     });
     let truncated = matched.len() > MAX_RESULTS;

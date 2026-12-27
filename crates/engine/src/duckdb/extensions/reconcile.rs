@@ -140,15 +140,16 @@ fn apply_impl(action: ReconcileAction, name: &str) -> Result<ReconcileOutcome, S
         .entries
         .iter()
         .find(|entry| entry.name == name)
-        .ok_or_else(|| {
-            format!("清单里已经没有 {name} 了，请刷新后重试（可能刚被外部改动）")
-        })?;
+        .ok_or_else(|| format!("清单里已经没有 {name} 了，请刷新后重试（可能刚被外部改动）"))?;
 
     // 只处置被点名的这两种偏差：别的状态各有各的处置方式，误操作代价不对称
     let required = action.requires();
     if entry.drift.as_ref() != Some(&required) {
         let (state, advice) = match action {
-            ReconcileAction::Forget => ("文件还在，或本来就没登记过".to_string(), "能重装的话请先重装；文件在的请用移出"),
+            ReconcileAction::Forget => (
+                "文件还在，或本来就没登记过".to_string(),
+                "能重装的话请先重装；文件在的请用移出",
+            ),
             _ => (
                 format!("{} 当前不是「没登记」状态", entry.name),
                 "请先刷新看它的实际偏差",
@@ -176,8 +177,8 @@ fn apply_impl(action: ReconcileAction, name: &str) -> Result<ReconcileOutcome, S
 fn adopt(entry: &ExtensionEntry, path: &str) -> Result<ReconcileOutcome, String> {
     let file = PathBuf::from(path);
     // 认领要算指纹：这是「这批文件」离开「来路不明」的唯一凭据
-    let (sha256, size_bytes) = super::sha256_of(&file)
-        .map_err(|error| format!("读 {} 失败：{error}", file.display()))?;
+    let (sha256, size_bytes) =
+        super::sha256_of(&file).map_err(|error| format!("读 {} 失败：{error}", file.display()))?;
 
     let mut row = DuckdbExtensionRow::installed(
         &entry.name,
@@ -204,10 +205,7 @@ fn adopt(entry: &ExtensionEntry, path: &str) -> Result<ReconcileOutcome, String>
     Ok(ReconcileOutcome {
         name: entry.name.clone(),
         action: ReconcileAction::Adopt,
-        message: format!(
-            "已登记 {}（来源记为「本地文件」，指纹已记录）",
-            entry.name
-        ),
+        message: format!("已登记 {}（来源记为「本地文件」，指纹已记录）", entry.name),
     })
 }
 
@@ -247,8 +245,9 @@ fn discard(entry: &ExtensionEntry, path: &str) -> Result<ReconcileOutcome, Strin
 /// 主事实是「登记已经没了」，留痕是记录它——所以留痕写失败只 `warn!`，不把注销说成失败
 /// （与 `discard` 相反：那里主事实是删文件，写不进留痕要报出来）。
 fn forget(entry: &ExtensionEntry) -> Result<ReconcileOutcome, String> {
-    let removed = with_global_conn!(|conn| delete_extension(conn, &entry.name)
-        .map_err(|error| error.to_string()))?;
+    let removed = with_global_conn!(
+        |conn| delete_extension(conn, &entry.name).map_err(|error| error.to_string())
+    )?;
     if removed == 0 {
         return Err(format!(
             "{} 已经没有登记行（可能刚被别的路径注销），请刷新",
@@ -295,10 +294,7 @@ fn ensure_within_extensions_dir(path: &Path) -> Result<PathBuf, String> {
         .canonicalize()
         .map_err(|error| format!("文件不存在或不可读：{error}"))?;
     if !actual.starts_with(&root) {
-        return Err(format!(
-            "拒绝删除扩展目录之外的文件：{}",
-            actual.display()
-        ));
+        return Err(format!("拒绝删除扩展目录之外的文件：{}", actual.display()));
     }
     Ok(actual)
 }

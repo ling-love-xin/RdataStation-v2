@@ -17,6 +17,7 @@ use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel, PanelEvent, TabGroup};
+use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle};
 use gpui_kit::component::form::{Field, Form};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -25,7 +26,6 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme, Sizable as _, Size, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle};
 use gpui_kit::*;
 
 use super::Shared;
@@ -166,9 +166,10 @@ impl PropertyHostPanel {
     /// 启动属性结果轮询（已有存活任务时不重复启动）。
     fn ensure_props_pump(&self, cx: &mut Context<Self>) {
         if let Some(task) = self.props_pump.borrow().as_ref()
-            && !task.is_ready() {
-                return;
-            }
+            && !task.is_ready()
+        {
+            return;
+        }
         let weak = cx.entity().downgrade();
         let executor = cx.background_executor().clone();
         let task = cx.spawn(async move |_this, cx| {
@@ -415,7 +416,11 @@ impl PropertyHostPanel {
         } else {
             String::new()
         };
-        let base = if !title.is_empty() { title } else { "属性".to_string() };
+        let base = if !title.is_empty() {
+            title
+        } else {
+            "属性".to_string()
+        };
         if dirty { format!("*{}", base) } else { base }
     }
 }

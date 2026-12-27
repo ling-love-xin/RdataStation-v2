@@ -8,7 +8,6 @@ use chrono::Utc;
 
 use shared::error::{CoreError, StorageError};
 
-
 use super::*;
 
 impl ScratchpadStore {
@@ -22,7 +21,10 @@ impl ScratchpadStore {
     pub(super) fn resolve_path(&self, relative_path: &str) -> Result<PathBuf, CoreError> {
         self.resolve_path_impl(relative_path, true)
     }
-    pub(super) fn resolve_path_maybe_missing(&self, relative_path: &str) -> Result<PathBuf, CoreError> {
+    pub(super) fn resolve_path_maybe_missing(
+        &self,
+        relative_path: &str,
+    ) -> Result<PathBuf, CoreError> {
         self.resolve_path_impl(relative_path, false)
     }
     pub(super) fn resolve_path_impl(

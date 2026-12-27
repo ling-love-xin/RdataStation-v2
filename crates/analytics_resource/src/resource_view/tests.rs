@@ -293,7 +293,10 @@ fn rename_needs_a_single_writable_project_row() {
     assert!(!can_rename(&ctx), "只读项目不给改");
     let mut ctx = ActionContext::project_row();
     ctx.scope = RowScope::Global;
-    assert!(!can_rename(&ctx), "全局登记不归本项目管（旧判据在这里漏了）");
+    assert!(
+        !can_rename(&ctx),
+        "全局登记不归本项目管（旧判据在这里漏了）"
+    );
 }
 
 /// 默认分组那一项的文案随状态翻转（同一个入口兼备“设”与“取消”）。
@@ -401,7 +404,11 @@ fn view_stats_only_for_data_sources_that_can_be_sampled() {
     assert!(can_view_stats(&file(Some("assets/blob.data"), true)));
     assert!(!can_view_stats(&file(None, true)), "没有本体路径取不到数");
     // 缺失的行：本体不在，取不到数（即便能力事实为真）。
-    let mut missing = detail(ArchiveKind::File, ArchiveStatus::Missing, Some("orders.csv"));
+    let mut missing = detail(
+        ArchiveKind::File,
+        ArchiveStatus::Missing,
+        Some("orders.csv"),
+    );
     missing.duckdb_readable = true;
     assert!(!can_view_stats(&missing));
 

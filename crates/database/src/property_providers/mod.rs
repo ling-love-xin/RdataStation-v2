@@ -16,11 +16,11 @@ pub mod mysql;
 pub mod pg;
 pub mod sqlite;
 
-use shared::i18n::tr;
 use property::{
     ObjectOverview, OverviewCard, OverviewStatus, PageId, PropertyRow, PropertySection,
     PropertyTable, PropertyTargetRef, PropertyValueKind, ProviderInput, ProviderRegistry,
 };
+use shared::i18n::tr;
 use std::sync::OnceLock;
 
 /// 全局属性源注册表（首次访问时注册全部内置数据库类型 provider）。
@@ -101,27 +101,32 @@ pub(crate) fn qualified_name(t: &PropertyTargetRef) -> String {
 pub(crate) fn connection_base_rows(input: &ProviderInput, driver_label: &str) -> Vec<PropertyRow> {
     let mut rows = vec![row("名称", input.conn_label)];
     if let Some(t) = input.db_type
-        && !t.is_empty() {
-            rows.push(row("数据库类型", t));
-        }
+        && !t.is_empty()
+    {
+        rows.push(row("数据库类型", t));
+    }
     rows.push(row("归属域", &input.target.source));
     rows.push(row("驱动", driver_label));
     if let Some(v) = input.count("version")
-        && !v.is_empty() {
-            rows.push(row("版本", v));
-        }
+        && !v.is_empty()
+    {
+        rows.push(row("版本", v));
+    }
     if let Some(v) = input.count("path")
-        && !v.is_empty() {
-            rows.push(row("文件路径", v));
-        }
+        && !v.is_empty()
+    {
+        rows.push(row("文件路径", v));
+    }
     if let Some(v) = input.count("url")
-        && !v.is_empty() {
-            rows.push(row("连接串", v));
-        }
+        && !v.is_empty()
+    {
+        rows.push(row("连接串", v));
+    }
     if let Some(v) = input.count("description")
-        && !v.is_empty() {
-            rows.push(row("描述", v));
-        }
+        && !v.is_empty()
+    {
+        rows.push(row("描述", v));
+    }
     rows
 }
 
@@ -188,50 +193,57 @@ pub(crate) fn connection_meta_sections(input: &ProviderInput) -> Vec<PropertySec
     if input.count("auth_method").is_some() || input.count("auth_ref").is_some() {
         let mut rows: Vec<Vec<String>> = Vec::new();
         if let Some(m) = input.count("auth_method")
-            && !m.is_empty() {
-                rows.push(vec!["认证方法".into(), m.to_string()]);
-            }
+            && !m.is_empty()
+        {
+            rows.push(vec!["认证方法".into(), m.to_string()]);
+        }
         if let Some(r) = input.count("auth_ref")
-            && !r.is_empty() {
-                rows.push(vec![
-                    "引用档案".into(),
-                    input.count("auth_name").unwrap_or(r).to_string(),
-                ]);
-            }
+            && !r.is_empty()
+        {
+            rows.push(vec![
+                "引用档案".into(),
+                input.count("auth_name").unwrap_or(r).to_string(),
+            ]);
+        }
         v.push(kv_section(PageId::Auth, "认证", rows));
     }
     // 网络：档案名 + 类型。
     if let Some(r) = input.count("network_ref")
-        && !r.is_empty() {
-            let mut rows: Vec<Vec<String>> = Vec::new();
-            rows.push(vec![
-                "网络档案".into(),
-                input.count("network_name").unwrap_or(r).to_string(),
-            ]);
-            if let Some(t) = input.count("network_type")
-                && !t.is_empty() {
-                    rows.push(vec!["网络类型".into(), t.to_string()]);
-                }
-            v.push(kv_section(PageId::Network, "网络", rows));
+        && !r.is_empty()
+    {
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        rows.push(vec![
+            "网络档案".into(),
+            input.count("network_name").unwrap_or(r).to_string(),
+        ]);
+        if let Some(t) = input.count("network_type")
+            && !t.is_empty()
+        {
+            rows.push(vec!["网络类型".into(), t.to_string()]);
         }
+        v.push(kv_section(PageId::Network, "网络", rows));
+    }
     // 环境：名称 + 标识色 + 策略覆盖标记。
     if let Some(r) = input.count("env_ref")
-        && !r.is_empty() {
-            let mut rows: Vec<Vec<String>> = Vec::new();
-            rows.push(vec![
-                "环境名称".into(),
-                input.count("env_name").unwrap_or(r).to_string(),
-            ]);
-            if let Some(c) = input.count("env_color")
-                && !c.is_empty() {
-                    rows.push(vec!["标识色".into(), c.to_string()]);
-                }
-            if let Some(p) = input.count("env_policies")
-                && !p.is_empty() {
-                    rows.push(vec!["策略覆盖".into(), p.to_string()]);
-                }
-            v.push(kv_section(PageId::Environment, "环境", rows));
+        && !r.is_empty()
+    {
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        rows.push(vec![
+            "环境名称".into(),
+            input.count("env_name").unwrap_or(r).to_string(),
+        ]);
+        if let Some(c) = input.count("env_color")
+            && !c.is_empty()
+        {
+            rows.push(vec!["标识色".into(), c.to_string()]);
         }
+        if let Some(p) = input.count("env_policies")
+            && !p.is_empty()
+        {
+            rows.push(vec!["策略覆盖".into(), p.to_string()]);
+        }
+        v.push(kv_section(PageId::Environment, "环境", rows));
+    }
     v
 }
 
@@ -304,7 +316,8 @@ fn section_list(caps: &CapSet, decls: &[(&'static str, PageId)]) -> Vec<Property
 #[derive(Debug, Clone, Default)]
 pub struct CapSet {
     map: std::collections::HashMap<PageId, bool>,
-}impl CapSet {
+}
+impl CapSet {
     fn set(mut self, id: PageId, enabled: bool) -> Self {
         self.map.insert(id, enabled);
         self

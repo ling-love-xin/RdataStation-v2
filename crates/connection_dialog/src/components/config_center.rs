@@ -14,8 +14,8 @@ use gpui_kit::*;
 
 use super::config_center_vault::VaultView;
 use super::connection_dialog::{
-    begin_edit_item, manager_panel_ui, manager_workspace, prepare_manager_domain, ManagerKind,
-    ManagerWorkspace,
+    ManagerKind, ManagerWorkspace, begin_edit_item, manager_panel_ui, manager_workspace,
+    prepare_manager_domain,
 };
 use shared::i18n::tr;
 
@@ -99,13 +99,7 @@ impl ConfigCenterPage {
     ///
     /// 同名条目不存在时只切域 + 把搜索词设成该名称：列表会显示「一条都没有」，
     /// 用户看得到档案已被删掉，而不是被悄悄带到一张空的编辑表单。
-    pub fn switch_at(
-        &self,
-        kind: ManagerKind,
-        name: &str,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    pub fn switch_at(&self, kind: ManagerKind, name: &str, window: &mut Window, cx: &mut App) {
         self.switch(kind, window, cx);
         self.remember_count(kind);
         let exists = self.mgr.borrow().items.iter().any(|i| i.name == name);

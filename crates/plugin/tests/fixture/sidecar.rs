@@ -165,10 +165,11 @@ fn main() {
         match read_frame(&mut input) {
             Ok(Some((KIND_JSON, payload))) => {
                 if let Some(frames) = handle(&fixture, &payload)
-                    && let Err(e) = fixture.send(&frames) {
-                        eprintln!("fixture: 写帧失败 {e}");
-                        return;
-                    }
+                    && let Err(e) = fixture.send(&frames)
+                {
+                    eprintln!("fixture: 写帧失败 {e}");
+                    return;
+                }
             }
             Ok(Some((kind, _))) => {
                 eprintln!("fixture: 只认 JSON 帧，收到 kind=0x{kind:02x}");
@@ -484,9 +485,9 @@ fn execute(fixture: &Fixture, id: Value, params: &Value) -> Option<Vec<OutFrame>
     // 这是"引用制到底有没有把明文交出去"的唯一观测面。
     if sql.contains("fixture.session") {
         let seen = fixture.session_seen.lock().expect("会话参数锁中毒").clone();
-        return Some(vec![
-            OutFrame::json(build_page_with_session(1, Some(&sql), seen.as_deref()).json_reply(id)),
-        ]);
+        return Some(vec![OutFrame::json(
+            build_page_with_session(1, Some(&sql), seen.as_deref()).json_reply(id),
+        )]);
     }
 
     // `select rows=<n>` → 造 n 行；其他 `select …` → 一行回声

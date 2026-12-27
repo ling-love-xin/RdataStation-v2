@@ -84,8 +84,8 @@ fn probe_federation_across_mysql_and_sqlite() {
     let analysis_session = instance
         .open_session("fed_probe", "联邦探针")
         .expect("开会话");
-    let session = FederatedSession::open(analysis_session, &sources, Some("mysql_src"))
-        .expect("建联邦会话");
+    let session =
+        FederatedSession::open(analysis_session, &sources, Some("mysql_src")).expect("建联邦会话");
     let snapshot = session.snapshot();
 
     // 1. 多源挂载：两个真源可用 + 一个坏源带原话保留

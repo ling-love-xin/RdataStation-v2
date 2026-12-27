@@ -4,12 +4,12 @@
 //! 「评估全表」逐列串行（避免撞后端并发上限），进度一列列回填；已经算出来的列明细
 //! 不清空（清空会让面板闪一下空白）。本视图只呈现事实统计，不合成质量总分或等级。
 
-use shared::i18n::tr;
 use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Icon, IconName, Sizable as _, Size, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use shared::i18n::tr;
 
 use super::ratio_bar;
 use crate::insight_view::InsightView;
@@ -155,7 +155,9 @@ impl InsightView {
             div()
                 .text_xs()
                 .text_color(colors.muted_foreground)
-                .child(tr("行数与缺失率基于全量统计；样本值为前 5 行，直方图至少 10 行")),
+                .child(tr(
+                    "行数与缺失率基于全量统计；样本值为前 5 行，直方图至少 10 行",
+                )),
         )
     }
 }
@@ -180,7 +182,11 @@ fn table_header_row(theme: &Theme) -> Div {
                 .text_ellipsis()
                 .child(tr("类型")),
         )
-        .child(div().w(rems(ui::INSIGHT_TABLE_FLAG_WIDTH)).child(tr("可空")))
+        .child(
+            div()
+                .w(rems(ui::INSIGHT_TABLE_FLAG_WIDTH))
+                .child(tr("可空")),
+        )
         .child(
             div()
                 .w(rems(ui::INSIGHT_TABLE_NULL_RATE_WIDTH))

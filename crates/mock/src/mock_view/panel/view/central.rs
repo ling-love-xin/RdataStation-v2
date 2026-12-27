@@ -11,8 +11,8 @@
 //!
 //! 段 ④（列清单本体）与段 ⑥（数据预览表）分别在 `detail/fields.rs`、`detail/render.rs`。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 impl MockPanel {
     /// 段 ① + ②：这张表的身份（表名）与量（行数 / 种子 / 语言）。
@@ -70,14 +70,12 @@ impl MockPanel {
                     let panel = panel.clone();
                     let label = locale_label(locale);
                     let chosen = locale.clone();
-                    menu = menu.item(PopupMenuItem::new(label).on_click(
-                        move |_, _window, app| {
-                            let chosen = chosen.clone();
-                            panel.update(app, |panel, cx| {
-                                panel.set_locale(locale_id, chosen, cx);
-                            });
-                        },
-                    ));
+                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, app| {
+                        let chosen = chosen.clone();
+                        panel.update(app, |panel, cx| {
+                            panel.set_locale(locale_id, chosen, cx);
+                        });
+                    }));
                 }
                 menu
             }),
@@ -145,11 +143,19 @@ impl MockPanel {
     /// 预览段的「前 N 行」档（`PREVIEW_LIMIT_CHOICES` 是唯一档位清单）。
     ///
     /// 档位超过生成时的取样行数就要重查临时表（`set_preview_limit` 自己判断）。
-    pub(crate) fn render_preview_limit_menu(&mut self, tab_key: &str, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_preview_limit_menu(
+        &mut self,
+        tab_key: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let current = self.preview_limit;
         let panel = cx.entity();
-        div().child(dropdown_button(format!("mock-preview-limit-{tab_key}"), format!("前 {current} 行")).dropdown_menu(
-            move |menu, _window, _cx| {
+        div().child(
+            dropdown_button(
+                format!("mock-preview-limit-{tab_key}"),
+                format!("前 {current} 行"),
+            )
+            .dropdown_menu(move |menu, _window, _cx| {
                 let mut menu = menu;
                 for choice in PREVIEW_LIMIT_CHOICES {
                     let panel = panel.clone();
@@ -160,8 +166,8 @@ impl MockPanel {
                     }));
                 }
                 menu
-            },
-        ))
+            }),
+        )
     }
 
     /// 新列名（`col`、`col_2`…）：同表内不重名，用户随即会改。
@@ -386,25 +392,22 @@ impl MockPanel {
 
         let draft_panel = panel.clone();
         bar = bar.child(
-            dropdown_button(
-                format!("mock-scratchpad-{id}-{tab_key}"),
-                tr("存草稿箱"),
-            )
-            .disabled(!sinks_ready || running)
-            .dropdown_menu(move |menu, _window, _cx| {
-                let mut menu = menu;
-                for (label, format) in FILE_FORMATS {
-                    let panel = draft_panel.clone();
-                    let format = format.clone();
-                    menu = menu.item(PopupMenuItem::new(label).on_click(
-                        move |_, _window, app| {
-                            let format = format.clone();
-                            panel.update(app, |panel, cx| panel.save_scratchpad(&format, cx));
-                        },
-                    ));
-                }
-                menu
-            }),
+            dropdown_button(format!("mock-scratchpad-{id}-{tab_key}"), tr("存草稿箱"))
+                .disabled(!sinks_ready || running)
+                .dropdown_menu(move |menu, _window, _cx| {
+                    let mut menu = menu;
+                    for (label, format) in FILE_FORMATS {
+                        let panel = draft_panel.clone();
+                        let format = format.clone();
+                        menu = menu.item(PopupMenuItem::new(label).on_click(
+                            move |_, _window, app| {
+                                let format = format.clone();
+                                panel.update(app, |panel, cx| panel.save_scratchpad(&format, cx));
+                            },
+                        ));
+                    }
+                    menu
+                }),
         );
 
         bar = bar.child(div().flex_1().min_w_0());
@@ -415,7 +418,11 @@ impl MockPanel {
             bar = bar.child(
                 button(
                     format!("mock-cancel-{id}-{tab_key}"),
-                    if cancel { tr("正在取消…") } else { tr("取消") },
+                    if cancel {
+                        tr("正在取消…")
+                    } else {
+                        tr("取消")
+                    },
                     ActionKind::Quiet,
                 )
                 .disabled(cancel)

@@ -110,7 +110,11 @@ async fn mysql_matrix_decimal_keeps_exact_digits() {
     );
 
     let (_, v) = probe(&db, "SELECT CAST('1' AS DECIMAL(18,4)) AS v").await;
-    assert_eq!(v, text("1.0000"), "scale 尾零必须保留（改前给的是 Float(1)）");
+    assert_eq!(
+        v,
+        text("1.0000"),
+        "scale 尾零必须保留（改前给的是 Float(1)）"
+    );
 }
 
 #[tokio::test]
@@ -126,14 +130,25 @@ async fn mysql_matrix_binary_stays_binary() {
         ty, "varbinary",
         "K5b：二进制族靠字符集（63）判，不许报成 varchar"
     );
-    assert_eq!(v, Value::Bytes(vec![0x00, 0xff]), "改前被洗成 \"\\0\\ufffd\"");
+    assert_eq!(
+        v,
+        Value::Bytes(vec![0x00, 0xff]),
+        "改前被洗成 \"\\0\\ufffd\""
+    );
 
     // `CAST(… AS BINARY(4))` 在协议里报的仍是 `VAR_STRING` + 二进制字符集（定长信息在
     // `column_length`，类型常量里没有），所以这里如实报 `varbinary`——**真假**不由我们编造。
     // 真表里 `BINARY(4)` 列是 `MYSQL_TYPE_STRING`，那时才报 `binary`。
     let (ty, v) = probe(&db, "SELECT CAST(UNHEX('00FF') AS BINARY(4)) AS v").await;
-    assert_eq!(ty, "varbinary", "二进制身份不能丢（`varbinary` 与 `binary` 都算二进制）");
-    assert_eq!(v, Value::Bytes(vec![0x00, 0xff, 0x00, 0x00]), "定长 BINARY 的补零要留");
+    assert_eq!(
+        ty, "varbinary",
+        "二进制身份不能丢（`varbinary` 与 `binary` 都算二进制）"
+    );
+    assert_eq!(
+        v,
+        Value::Bytes(vec![0x00, 0xff, 0x00, 0x00]),
+        "定长 BINARY 的补零要留"
+    );
 
     // `b'1010'` 字面量在协议里也是 `VAR_STRING` + 二进制字符集（真 `BIT(n)` 列才是 `bit`）。
     // 断言点仍是"位串不许被当文本"：只要落进二进制族就对了。
@@ -150,8 +165,16 @@ async fn mysql_matrix_time_and_text() {
     };
     let db = MySqlNativeDatabase::new(&url).await.expect("连接 MySQL");
 
-    let (_, v) = probe(&db, "SELECT CAST('2024-01-01 12:34:56.123456' AS DATETIME(6)) AS v").await;
-    assert_eq!(v, text("2024-01-01 12:34:56.123456"), "DATETIME(6) 微秒不许截断");
+    let (_, v) = probe(
+        &db,
+        "SELECT CAST('2024-01-01 12:34:56.123456' AS DATETIME(6)) AS v",
+    )
+    .await;
+    assert_eq!(
+        v,
+        text("2024-01-01 12:34:56.123456"),
+        "DATETIME(6) 微秒不许截断"
+    );
 
     let (_, v) = probe(&db, "SELECT CAST('12:34:56.123456' AS TIME(6)) AS v").await;
     assert_eq!(v, text("12:34:56.123456"));
@@ -189,7 +212,10 @@ async fn pg_matrix_numbers_keep_precision() {
     let db = PostgresNativeDatabase::new(&url).await.expect("连接 PG");
 
     let (ty, v) = probe(&db, "SELECT 9223372036854775807::bigint AS v").await;
-    assert_eq!(ty, "int8", "K5b 后报 PG 原话（`pg_type.typname`），不是 Arrow 的 INT64");
+    assert_eq!(
+        ty, "int8",
+        "K5b 后报 PG 原话（`pg_type.typname`），不是 Arrow 的 INT64"
+    );
     assert_eq!(v, Value::Int(i64::MAX));
 
     // 60 位 NUMERIC：远超 i64 / f64，只有文本能保
@@ -198,7 +224,10 @@ async fn pg_matrix_numbers_keep_precision() {
         "SELECT 123456789012345678901234567890123456789012345678901234567890::numeric AS v",
     )
     .await;
-    assert_eq!(ty, "numeric", "60 位 `numeric` 报原话：下游才知道这是精确小数不是文本");
+    assert_eq!(
+        ty, "numeric",
+        "60 位 `numeric` 报原话：下游才知道这是精确小数不是文本"
+    );
     assert_eq!(
         v,
         text("123456789012345678901234567890123456789012345678901234567890")
@@ -210,7 +239,11 @@ async fn pg_matrix_numbers_keep_precision() {
         "SELECT 1234567890123456789012345678.0123456789::numeric(38,10) AS v",
     )
     .await;
-    assert_eq!(v, text("1234567890123456789012345678.0123456789"), "scale 与 38 位整数全保");
+    assert_eq!(
+        v,
+        text("1234567890123456789012345678.0123456789"),
+        "scale 与 38 位整数全保"
+    );
 
     let (ty, v) = probe(&db, "SELECT 1.5::float4 AS v").await;
     assert_eq!(ty, "float4", "PG 原话：单精度是 `float4`");
@@ -232,8 +265,16 @@ async fn pg_matrix_time_family_and_binary() {
     let (_, v) = probe(&db, "SELECT '2024-01-01 12:34:56.123456'::timestamp AS v").await;
     assert_eq!(v, text("2024-01-01 12:34:56.123456"), "PG 时间戳微秒 6 位");
 
-    let (_, v) = probe(&db, "SELECT '2024-01-01 12:34:56.123456+00'::timestamptz AS v").await;
-    assert_eq!(v, text("2024-01-01 12:34:56.123456+00"), "带时区必须保留偏移");
+    let (_, v) = probe(
+        &db,
+        "SELECT '2024-01-01 12:34:56.123456+00'::timestamptz AS v",
+    )
+    .await;
+    assert_eq!(
+        v,
+        text("2024-01-01 12:34:56.123456+00"),
+        "带时区必须保留偏移"
+    );
 
     let (_, v) = probe(&db, "SELECT '2024-01-01'::date AS v").await;
     assert_eq!(v, text("2024-01-01"));
@@ -254,7 +295,11 @@ async fn pg_matrix_text_family_values() {
     };
     let db = PostgresNativeDatabase::new(&url).await.expect("连接 PG");
 
-    let (_, v) = probe(&db, "SELECT '12345678-1234-1234-1234-123456789012'::uuid AS v").await;
+    let (_, v) = probe(
+        &db,
+        "SELECT '12345678-1234-1234-1234-123456789012'::uuid AS v",
+    )
+    .await;
     assert_eq!(v, text("12345678-1234-1234-1234-123456789012"));
 
     let (_, v) = probe(&db, "SELECT '{\"a\":1}'::jsonb AS v").await;

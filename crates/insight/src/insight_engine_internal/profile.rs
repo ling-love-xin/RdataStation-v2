@@ -3,8 +3,8 @@
 use shared::error::{CommonError, CoreError};
 
 use super::*;
-use crate::model::types::{TableColumnMeta, TableProfile};
 use crate::model::ColumnStatBrief;
+use crate::model::types::{TableColumnMeta, TableProfile};
 
 /// 临时表画像（表探查（Tab「表」）的数据源）：DuckDB 内省列元数据 + 行数。
 ///

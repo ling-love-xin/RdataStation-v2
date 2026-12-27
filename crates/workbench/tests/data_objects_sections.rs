@@ -11,12 +11,12 @@
 //! 为什么会写这条：上一版号称改成了草稿箱式分组，实机上四段还是各占一小截、
 //! 段头不沉底——只看代码看不出来，只有量矩形能钉住。
 
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::Root;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::base::StyledExt as _;
 use gpui_kit::{
-    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div,
+    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, Styled as _, TestAppContext, VisualTestContext, Window, div,
 };
 
 use rds_workbench::components::data_objects::Group;
@@ -113,11 +113,9 @@ fn expanded_section_takes_the_rest_and_collapsed_ones_sink_to_bottom(_cx: &mut T
     );
 
     // 源段吃满：分配区 = 工具条与状态栏之间的列表区，减去另外三段段头
-    let (frame_top, frame_bottom) =
-        bounds(cx, "data-objects-list-frame").expect("列表区有高度");
-    let collapsed_total = (table_bottom - table_top)
-        + (cloud_top - file_top)
-        + (cloud_bottom - cloud_top);
+    let (frame_top, frame_bottom) = bounds(cx, "data-objects-list-frame").expect("列表区有高度");
+    let collapsed_total =
+        (table_bottom - table_top) + (cloud_top - file_top) + (cloud_bottom - cloud_top);
     let expected = frame_bottom - frame_top - collapsed_total;
     assert!(
         (source_bottom - source_top - expected).abs() <= 2.0,
@@ -163,8 +161,7 @@ fn collapsed_source_stays_on_top_while_the_rest_sink(_cx: &mut TestAppContext) {
         window.draw(cx).clear(cx);
     });
 
-    let (frame_top, frame_bottom) =
-        bounds(cx, "data-objects-list-frame").expect("列表区有高度");
+    let (frame_top, frame_bottom) = bounds(cx, "data-objects-list-frame").expect("列表区有高度");
     let (source_top, source_bottom) = section(cx, Group::Source);
     let (table_top, _table_bottom) = section(cx, Group::Table);
     let (cloud_top, cloud_bottom) = section(cx, Group::Cloud);
@@ -205,8 +202,14 @@ fn dump_section_rects(_cx: &mut TestAppContext) {
             bottom - top
         );
         for (label, id) in [
-            ("collapsible", format!("data-objects-section-collapsible-{}", group.title())),
-            ("scroll", format!("data-objects-section-scroll-{}", group.title())),
+            (
+                "collapsible",
+                format!("data-objects-section-collapsible-{}", group.title()),
+            ),
+            (
+                "scroll",
+                format!("data-objects-section-scroll-{}", group.title()),
+            ),
         ] {
             eprintln!("   {label} => {:?}", bounds(cx, &id));
         }
@@ -379,4 +382,3 @@ fn collapsible_chain_grows(_cx: &mut TestAppContext) {
         scroll_bottom - scroll_top
     );
 }
-

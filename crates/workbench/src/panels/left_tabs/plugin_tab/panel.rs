@@ -74,7 +74,8 @@ impl PluginPanel {
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
-        }).detach();
+        })
+        .detach();
     }
 
     /// 只读快照：中央插件管理页与左 Dock 共用同一份会话清单，
@@ -162,7 +163,8 @@ impl PluginPanel {
             if updated.is_err() {
                 tracing::warn!("插件面板清单回写失败：面板实体已销毁");
             }
-        }).detach();
+        })
+        .detach();
     }
 
     /// 手动刷新：先把插件声明的驱动行重新同步进 `global.db`，再重读清单。
@@ -191,7 +193,8 @@ impl PluginPanel {
                 this.progress.replace(None);
                 this.refresh_plugins(cx, true);
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// 重试一个加载失败的插件（错误行上的「重试」）。
@@ -237,7 +240,8 @@ impl PluginPanel {
                 };
                 this.refresh_plugins(cx, false);
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// 启停插件（`enable_plugin` / `disable_plugin` 依赖 tokio 上下文：DB 异步锁 +
@@ -306,7 +310,8 @@ impl PluginPanel {
                 };
                 this.refresh_plugins(cx, false);
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// 批量启停：对当前清单里符合状态的插件逐个执行 `enable_plugin` / `disable_plugin`。
@@ -409,7 +414,8 @@ impl PluginPanel {
                 }
                 this.refresh_plugins(cx, false);
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// 批量重试所有出错插件：用于「停掉冲突方后，另一个仍停在 Error」的场景。
@@ -480,7 +486,8 @@ impl PluginPanel {
                 }
                 this.refresh_plugins(cx, false);
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// 卸载插件（磁盘删除，保留 `plugin-data` 用户数据）。
@@ -525,7 +532,8 @@ impl PluginPanel {
                 };
                 this.refresh_plugins(cx, false);
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// 按当前字节重算某个已安装插件的 `checksums.json`。
@@ -581,7 +589,8 @@ impl PluginPanel {
                 };
                 this.refresh_plugins(cx, false);
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// 选一个插件包文件（`.zip` / `.tar.gz`）安装。
@@ -648,7 +657,8 @@ impl PluginPanel {
                 };
                 this.refresh_plugins(cx, false);
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// 安装 / 导入插件包。解包、校验、复制都是磁盘操作（大包可达数十 MB）：
@@ -708,7 +718,8 @@ impl PluginPanel {
                 };
                 this.refresh_plugins(cx, false);
             });
-        }).detach();
+        })
+        .detach();
     }
 }
 

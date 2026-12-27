@@ -35,10 +35,10 @@ use super::manifest::{
 };
 use crate::sidecar::factory::register_sidecar_drivers;
 use crate::sidecar::supervisor::SidecarSupervisor;
-use engine::persistence::driver_operation_store::DriverOperation;
 #[cfg(feature = "wasm")]
 use crate::wasm::ExtismPluginManager;
 use crate::wasm::{PluginMetadata, PluginState, PluginType};
+use engine::persistence::driver_operation_store::DriverOperation;
 
 /// 插件形态（三轨）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -408,7 +408,10 @@ fn manifest_side(manifest_path: &Path) -> (String, Vec<String>) {
     match crate::manifest::ManifestParser::parse(manifest_path) {
         Ok(parsed) => (
             parsed.plugin.version.clone(),
-            parsed.backend.map(|backend| backend.driver_jars).unwrap_or_default(),
+            parsed
+                .backend
+                .map(|backend| backend.driver_jars)
+                .unwrap_or_default(),
         ),
         Err(_) => (String::new(), Vec::new()),
     }
@@ -462,7 +465,13 @@ fn payload_fingerprint(dir: &Path, extra_paths: &[String]) -> u64 {
     }
 
     /// `prefix` 让外部路径的文件与目录内文件不会撞名（`ext:<路径>#`）
-    fn walk(dir: &Path, root: &Path, prefix: &str, out: &mut Vec<(String, u64, u128)>, depth: usize) {
+    fn walk(
+        dir: &Path,
+        root: &Path,
+        prefix: &str,
+        out: &mut Vec<(String, u64, u128)>,
+        depth: usize,
+    ) {
         // 深度兜底：插件包约定是浅目录，异常深的树（被人塞了 node_modules 之类）
         // 不必每 5 秒全部 stat 一遍
         if depth > 6 {
@@ -495,9 +504,7 @@ fn payload_fingerprint(dir: &Path, extra_paths: &[String]) -> u64 {
         match std::fs::metadata(path) {
             // 目录（清单允许写 `/drivers/mysql` 这种目录）→ 递归计入其中每个文件，
             // 否则「往目录里加/换一个 jar」也检测不到
-            Ok(meta) if meta.is_dir() => {
-                walk(path, path, &format!("ext:{raw}#"), &mut files, 0)
-            }
+            Ok(meta) if meta.is_dir() => walk(path, path, &format!("ext:{raw}#"), &mut files, 0),
             Ok(meta) => files.push((format!("ext:{raw}"), meta.len(), mtime_nanos(&meta))),
             // 不存在的也记一条：这样「后来才放进去」的 jar 也能被认出来。
             // 注意部署期本就要求路径存在（不存在报可读错误），这里只是兜底。
@@ -593,10 +600,11 @@ impl PluginManager {
     }
 
     /// 当前凭据申请设施（未装配 = `None`）。
-    pub fn credential_prompt(
-        &self,
-    ) -> Option<Arc<dyn crate::sidecar::host::HostCredentialPrompt>> {
-        self.credential_prompt.read().ok().and_then(|slot| slot.clone())
+    pub fn credential_prompt(&self) -> Option<Arc<dyn crate::sidecar::host::HostCredentialPrompt>> {
+        self.credential_prompt
+            .read()
+            .ok()
+            .and_then(|slot| slot.clone())
     }
 
     /// 装配通知设施（`host.notify`）。未装配 = 插件得到可读的 `Unsupported`。
@@ -808,9 +816,10 @@ impl PluginManager {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir()
-                && let Ok(plugin) = self.load_plugin_from_dir(&path).await {
-                    loaded.push(plugin);
-                }
+                && let Ok(plugin) = self.load_plugin_from_dir(&path).await
+            {
+                loaded.push(plugin);
+            }
         }
 
         Ok(loaded)
@@ -1055,16 +1064,17 @@ impl PluginManager {
             .get(id)
             .map(|p| p.manifest.clone());
         if let Some(manifest) = manifest
-            && let Err(e) = self.ensure_dependencies_ready(&manifest).await {
-                let mut map = self
-                    .loaded_plugins
-                    .write()
-                    .map_err(|_| lock_err("loaded_plugins"))?;
-                if let Some(p) = map.get_mut(id) {
-                    p.status = LoadStatus::ActivationFailed(e.to_string());
-                }
-                return Err(e);
+            && let Err(e) = self.ensure_dependencies_ready(&manifest).await
+        {
+            let mut map = self
+                .loaded_plugins
+                .write()
+                .map_err(|_| lock_err("loaded_plugins"))?;
+            if let Some(p) = map.get_mut(id) {
+                p.status = LoadStatus::ActivationFailed(e.to_string());
             }
+            return Err(e);
+        }
 
         // 状态机：先置 Activating，结果回填 Active / ActivationFailed
         {
@@ -1817,17 +1827,19 @@ impl PluginManager {
                 // 刚登记的行保持停用，不能留下「已启用但从未激活」的假状态。
                 if newly_registered
                     && let Some(db) = engine::migration::get_global_db_manager()
-                        && let Err(db_err) = db.update_plugin_enabled_by_code(&id, false).await {
-                            tracing::warn!(plugin_id = %id, error = %db_err, "撤回热插拔启用失败");
-                        }
+                    && let Err(db_err) = db.update_plugin_enabled_by_code(&id, false).await
+                {
+                    tracing::warn!(plugin_id = %id, error = %db_err, "撤回热插拔启用失败");
+                }
                 tracing::warn!(plugin_id = %id, error = %e, "热插拔激活失败");
                 continue;
             }
             if newly_registered
                 && let Some(db) = engine::migration::get_global_db_manager()
-                    && let Err(e) = db.update_plugin_enabled_by_code(&id, true).await {
-                        tracing::warn!(plugin_id = %id, error = %e, "补登记转启用失败");
-                    }
+                && let Err(e) = db.update_plugin_enabled_by_code(&id, true).await
+            {
+                tracing::warn!(plugin_id = %id, error = %e, "补登记转启用失败");
+            }
             if let Err(e) = self.activate_plugin(&id).await {
                 tracing::warn!(plugin_id = %id, error = %e, "热插拔激活失败");
             }
@@ -1843,9 +1855,10 @@ impl PluginManager {
                 .read()
                 .map_err(|_| lock_err("plugin_index"))?
                 .contains_key(id)
-                && let Err(e) = self.unload_plugin(id).await {
-                    tracing::warn!(plugin_id = %id, error = %e, "热插拔卸载失败");
-                }
+                && let Err(e) = self.unload_plugin(id).await
+            {
+                tracing::warn!(plugin_id = %id, error = %e, "热插拔卸载失败");
+            }
             self.needs_reload
                 .write()
                 .map_err(|_| lock_err("needs_reload"))?
@@ -2146,8 +2159,7 @@ impl PluginManager {
     /// 宿主不去写用户的工作区。
     pub async fn regenerate_checksums(&self, id: &str) -> Result<ChecksumTally, CoreError> {
         let result = self.regenerate_checksums_inner(id).await;
-        crate::operation_audit::record_result("ui", "recompute_checksums", id, &result, None)
-            .await;
+        crate::operation_audit::record_result("ui", "recompute_checksums", id, &result, None).await;
         result
     }
 
@@ -2193,9 +2205,21 @@ impl PluginManager {
         // 【诊断】面板显示「全部 0」时先用这条区分「数据侧空」与「UI 侧空」：
         // 形态索引与已加载清单必须同长；只在其中一侧有时就是加载路径漏登记。
         tracing::info!(
-            index_len = self.plugin_index.read().map(|i| i.len()).unwrap_or(usize::MAX),
-            loaded_len = self.loaded_plugins.read().map(|l| l.len()).unwrap_or(usize::MAX),
-            failed_len = self.failed_loads.read().map(|f| f.len()).unwrap_or(usize::MAX),
+            index_len = self
+                .plugin_index
+                .read()
+                .map(|i| i.len())
+                .unwrap_or(usize::MAX),
+            loaded_len = self
+                .loaded_plugins
+                .read()
+                .map(|l| l.len())
+                .unwrap_or(usize::MAX),
+            failed_len = self
+                .failed_loads
+                .read()
+                .map(|f| f.len())
+                .unwrap_or(usize::MAX),
             "list_plugins 快照：形态索引 / 已加载 / 加载失败"
         );
 
@@ -2595,8 +2619,8 @@ mod tests {
 
     impl TempDir {
         fn new(tag: &str) -> Self {
-            let dir = std::env::temp_dir()
-                .join(format!("rds-payload-fp-{tag}-{}", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("rds-payload-fp-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)
@@ -2863,7 +2887,11 @@ entry = "ui/index.html"
         assert_ne!(empty, one, "外部目录出现后指纹要变");
 
         write(&ext.join("mysql-connector.jar"), "a-longer");
-        assert_ne!(one, payload_fingerprint(&dir.0, &jars), "目录内文件换掉要变");
+        assert_ne!(
+            one,
+            payload_fingerprint(&dir.0, &jars),
+            "目录内文件换掉要变"
+        );
 
         write(&ext.join("extra.jar"), "b");
         assert_ne!(

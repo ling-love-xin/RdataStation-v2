@@ -8,8 +8,8 @@
 use base64::Engine as _;
 use editor_model::contract::ContractError;
 use editor_model::result::{RichData, RichOutput, Stream, StreamChunk};
-use jupyter_protocol::messaging::JupyterMessage;
 use jupyter_protocol::Media;
+use jupyter_protocol::messaging::JupyterMessage;
 use rds_kernel::KernelInterruptMode;
 use serde_json::Value;
 
@@ -143,11 +143,21 @@ fn convert(item: &jupyter_protocol::MediaType, mime: &str) -> Option<RichOutput>
         jupyter_protocol::MediaType::Png(text)
         | jupyter_protocol::MediaType::Jpeg(text)
         | jupyter_protocol::MediaType::Gif(text) => decode_image(mime, text),
-        jupyter_protocol::MediaType::Svg(text) => Some(RichOutput::new(mime, RichData::Text(text.clone()))),
-        jupyter_protocol::MediaType::Html(text) => Some(RichOutput::new(mime, RichData::Text(text.clone()))),
-        jupyter_protocol::MediaType::Markdown(text) => Some(RichOutput::new(mime, RichData::Text(text.clone()))),
-        jupyter_protocol::MediaType::Latex(text) => Some(RichOutput::new(mime, RichData::Text(text.clone()))),
-        jupyter_protocol::MediaType::Plain(text) => Some(RichOutput::new(mime, RichData::Text(text.clone()))),
+        jupyter_protocol::MediaType::Svg(text) => {
+            Some(RichOutput::new(mime, RichData::Text(text.clone())))
+        }
+        jupyter_protocol::MediaType::Html(text) => {
+            Some(RichOutput::new(mime, RichData::Text(text.clone())))
+        }
+        jupyter_protocol::MediaType::Markdown(text) => {
+            Some(RichOutput::new(mime, RichData::Text(text.clone())))
+        }
+        jupyter_protocol::MediaType::Latex(text) => {
+            Some(RichOutput::new(mime, RichData::Text(text.clone())))
+        }
+        jupyter_protocol::MediaType::Plain(text) => {
+            Some(RichOutput::new(mime, RichData::Text(text.clone())))
+        }
         jupyter_protocol::MediaType::Json(value) => json_output(mime, value),
         jupyter_protocol::MediaType::GeoJson(value) => json_output(mime, value),
         jupyter_protocol::MediaType::Plotly(value) => json_output(mime, value),

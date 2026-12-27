@@ -12,9 +12,7 @@ async fn seed_table_asset(
 ) -> crate::AnalyticsResource {
     use crate::model::{ArchiveBinding, ArchiveKind, NewArchiveInput, PayloadMode};
     use crate::store::table_asset::{NewTableSnapshot, SnapshotInstance};
-    use crate::table_asset::manifest::{
-        DataFingerprint, TableColumn, TableManifest, TableSchema,
-    };
+    use crate::table_asset::manifest::{DataFingerprint, TableColumn, TableManifest, TableSchema};
 
     let input = NewArchiveInput {
         resource_type: "analysis".to_string(),
@@ -37,8 +35,8 @@ async fn seed_table_asset(
         },
         scope: "project".to_string(),
     };
-    let schema = TableSchema::new(vec![TableColumn::new("id", "INTEGER", true, None, 0)])
-        .expect("schema");
+    let schema =
+        TableSchema::new(vec![TableColumn::new("id", "INTEGER", true, None, 0)]).expect("schema");
     let data = DataFingerprint::new(1, 1, "1", "1", Some("1".to_string()), Some("1".to_string()));
     let manifest = TableManifest::build(&schema, &data).expect("manifest");
     let snapshot = NewTableSnapshot::physical(
@@ -71,7 +69,10 @@ async fn t198_restore_refuses_a_name_taken_after_trash() {
     let second = write_draft(&dir, "second.sql", b"select 2;").await;
     let mut req = archive_req(&second, "reports/second.sql", None);
     req.name = "共同报表".to_string();
-    let new = service.archive(req).await.expect("archive new with reused name");
+    let new = service
+        .archive(req)
+        .await
+        .expect("archive new with reused name");
 
     let error = service
         .restore_archive_from_trash(&trashed[0].trash_id)
@@ -178,7 +179,9 @@ async fn t129_file_asset_trashes_and_restores_without_auto_unlock() {
         .await
         .expect("文件资产直接进回收站");
     assert!(
-        trashed.iter().any(|entry| entry.resource_id == archived.resource_id),
+        trashed
+            .iter()
+            .any(|entry| entry.resource_id == archived.resource_id),
         "回收站回执要包含这条文件资产"
     );
     assert!(
@@ -243,10 +246,13 @@ async fn t158_purge_clears_versions_semantics_refs_but_keeps_history() {
     );
 
     service
-        .set_assertion(&first.resource_id, crate::model::ArchiveAssertion {
-            metric_name: Some("日活".to_string()),
-            ..Default::default()
-        })
+        .set_assertion(
+            &first.resource_id,
+            crate::model::ArchiveAssertion {
+                metric_name: Some("日活".to_string()),
+                ..Default::default()
+            },
+        )
         .await
         .expect("assertion");
     service
@@ -287,18 +293,22 @@ async fn t158_purge_clears_versions_semantics_refs_but_keeps_history() {
             .is_err(),
         "登记行应已删除"
     );
-    assert!(service
-        .store()
-        .get_resource_versions(&first.resource_id)
-        .await
-        .expect("versions")
-        .is_empty());
-    assert!(service
-        .store()
-        .get_refs(&first.resource_id)
-        .await
-        .expect("refs")
-        .is_empty());
+    assert!(
+        service
+            .store()
+            .get_resource_versions(&first.resource_id)
+            .await
+            .expect("versions")
+            .is_empty()
+    );
+    assert!(
+        service
+            .store()
+            .get_refs(&first.resource_id)
+            .await
+            .expect("refs")
+            .is_empty()
+    );
     assert!(
         !service
             .store()
@@ -353,7 +363,9 @@ async fn table_asset_trash_cycles_the_registry_only() {
         .expect("表型应能移入回收站（只软删登记）")
         .remove(0);
     assert!(
-        entry.trash_id.starts_with(crate::model::TRASH_ID_TABLE_PREFIX),
+        entry
+            .trash_id
+            .starts_with(crate::model::TRASH_ID_TABLE_PREFIX),
         "表型条目要用 tbl: 前缀，实际：{}",
         entry.trash_id
     );

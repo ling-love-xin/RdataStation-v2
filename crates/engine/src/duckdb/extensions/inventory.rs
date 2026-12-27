@@ -52,9 +52,7 @@ impl ExtensionDrift {
             Self::KernelMismatch {
                 registered,
                 running,
-            } => format!(
-                "登记的是 {registered}，现在是 {running}——升级后需要重装"
-            ),
+            } => format!("登记的是 {registered}，现在是 {running}——升级后需要重装"),
             Self::NotReportedByDuckdb => {
                 "文件在，但 DuckDB 没认出它（目录或版本不匹配）".to_string()
             }
@@ -212,7 +210,8 @@ pub fn inventory() -> Result<ExtensionInventory, String> {
 /// `FromSql`，读不出 `Vec<String>`；别名映射我们自己有（`rds_store::duckdb_names`），
 /// 不为它把 SQL 改成 `CAST(... AS VARCHAR)` 再手写解析。
 fn query_reported() -> Result<Vec<ReportedExtension>, String> {
-    let conn = Connection::open_in_memory().map_err(|error| format!("开临时内存连接失败：{error}"))?;
+    let conn =
+        Connection::open_in_memory().map_err(|error| format!("开临时内存连接失败：{error}"))?;
     crate::duckdb::DuckDBManager::configure_connection(&conn)
         .map_err(|error| format!("配置临时连接失败：{error}"))?;
 
@@ -278,9 +277,7 @@ fn walk(dir: &std::path::Path, depth: usize, out: &mut Vec<DiskExtension>) {
             .unwrap_or_else(|| ("unknown".to_string(), "unknown".to_string()));
         out.push(DiskExtension {
             name: stem.to_string(),
-            size_bytes: std::fs::metadata(&path)
-                .ok()
-                .map(|meta| meta.len() as i64),
+            size_bytes: std::fs::metadata(&path).ok().map(|meta| meta.len() as i64),
             path: path.to_string_lossy().to_string(),
             kernel_version,
             platform,
@@ -371,12 +368,21 @@ fn assemble(
                     || row.install_path.as_deref() == Some("(BUILT-IN)")
             });
 
-            let drift = judge(reg.is_some(), on_disk, is_reported || built_in, reg, reported_kernel.as_deref());
+            let drift = judge(
+                reg.is_some(),
+                on_disk,
+                is_reported || built_in,
+                reg,
+                reported_kernel.as_deref(),
+            );
 
             // 来源优先级：登记表（我们亲手装的，记的是当时的事实）> 内核自报的 installed_from
             let source = reg
                 .map(|row| row.source.clone())
-                .or_else(|| rep.and_then(|row| row.installed_from.as_deref()).map(source_of))
+                .or_else(|| {
+                    rep.and_then(|row| row.installed_from.as_deref())
+                        .map(source_of)
+                })
                 .unwrap_or_else(|| "unknown".to_string());
 
             ExtensionEntry {
@@ -538,11 +544,7 @@ mod tests {
 
     #[test]
     fn registered_but_file_gone_is_the_worst_case() {
-        let entries = assemble(
-            vec![],
-            &[],
-            &[registered("excel", "v1.1.5", "official")],
-        );
+        let entries = assemble(vec![], &[], &[registered("excel", "v1.1.5", "official")]);
         assert_eq!(
             entries[0].drift,
             Some(ExtensionDrift::RegisteredMissingOnDisk)
@@ -580,15 +582,15 @@ mod tests {
         let mut rep = reported("mysql", "v1.1.5");
         rep.installed_from = None; // 内核也不知道它从哪来
         let entries = assemble(vec![rep], &[disk("mysql", "v1.1.5")], &[]);
-        assert_eq!(
-            entries[0].drift,
-            Some(ExtensionDrift::UnregisteredOnDisk)
-        );
+        assert_eq!(entries[0].drift, Some(ExtensionDrift::UnregisteredOnDisk));
         assert_eq!(
             entries[0].name, "mysql_scanner",
             "别名必须归一到真名，否则与磁盘文件名对不上"
         );
-        assert_eq!(entries[0].source, "unknown", "没登记就不知道来源，不能默认 official");
+        assert_eq!(
+            entries[0].source, "unknown",
+            "没登记就不知道来源，不能默认 official"
+        );
     }
 
     /// 2026-12-19 的假报警：登记写别名、磁盘/内核写真名 → 曾裂成两行并误判「文件丢了」
@@ -608,7 +610,11 @@ mod tests {
     /// 官方目录里列着、但没装：不能算「能用」，也不能算偏差
     #[test]
     fn catalog_only_row_is_not_installed() {
-        let entries = assemble(vec![catalog_only("spatial", "Geospatial extension")], &[], &[]);
+        let entries = assemble(
+            vec![catalog_only("spatial", "Geospatial extension")],
+            &[],
+            &[],
+        );
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].state(), ExtensionState::NotInstalled);
         assert!(!entries[0].is_installed());

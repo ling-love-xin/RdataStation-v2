@@ -57,7 +57,12 @@ pub struct InlayHint {
 
 impl InlayHint {
     pub fn new(offset: usize, text: impl Into<String>, kind: InlayKind) -> Self {
-        Self { offset, text: text.into(), kind, padding: true }
+        Self {
+            offset,
+            text: text.into(),
+            kind,
+            padding: true,
+        }
     }
 
     pub fn without_padding(mut self) -> Self {
@@ -94,7 +99,9 @@ pub fn apply(decorations: &mut Decorations, hints: &[InlayHint]) -> Result<(), O
             layer: Layer::Inlay,
             start: hint.offset,
             end: hint.offset,
-            kind: Kind::Inlay { text: hint.text.clone() },
+            kind: Kind::Inlay {
+                text: hint.text.clone(),
+            },
         })?;
     }
     Ok(())

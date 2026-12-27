@@ -133,12 +133,10 @@ async fn run_nav_property_chain(driver: &str) {
         std::process::id()
     ));
     let _ = std::fs::create_dir_all(&dir);
-    let manager_meta = engine::persistence::global_db::GlobalDatabaseManager::new(
-        dir.join("global.db"),
-        2,
-    )
-    .await
-    .expect("init global db");
+    let manager_meta =
+        engine::persistence::global_db::GlobalDatabaseManager::new(dir.join("global.db"), 2)
+            .await
+            .expect("init global db");
     let manager_meta: &'static _ = Box::leak(Box::new(manager_meta));
     let ds_service = DataSourceService::new(manager_meta)
         // Secret 目录隔离：不注入就会写进运行者真实系统目录。

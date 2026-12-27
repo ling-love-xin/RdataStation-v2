@@ -105,9 +105,7 @@ pub fn open_translate(
             eprintln!("[translate] 打开方言转换窗口失败: {err}");
             let _ = owner.update(cx, |_, window, cx| {
                 window.push_notification(
-                    gpui_kit::component::notification::Notification::error(
-                        "无法打开方言转换窗口",
-                    ),
+                    gpui_kit::component::notification::Notification::error("无法打开方言转换窗口"),
                     cx,
                 );
             });
@@ -497,7 +495,11 @@ impl TranslateWindow {
                 let applied = editor.update(cx, |view, view_cx| {
                     view.apply_translation_in_range((start, end), &expected, text, window, view_cx)
                 });
-                if applied { Ok(()) } else { Err("写入被拒：文档只读") }
+                if applied {
+                    Ok(())
+                } else {
+                    Err("写入被拒：文档只读")
+                }
             }
             None => {
                 let editor = self.editor.clone();
@@ -505,7 +507,11 @@ impl TranslateWindow {
                 let applied = editor.update(cx, |view, view_cx| {
                     view.apply_translation(text, commit, window, view_cx)
                 });
-                if applied { Ok(()) } else { Err("写入被拒：文档只读") }
+                if applied {
+                    Ok(())
+                } else {
+                    Err("写入被拒：文档只读")
+                }
             }
         }
     }
@@ -558,31 +564,28 @@ impl TranslateWindow {
             .child(
                 // 观测锚点挂在包一层的 div 上（`Button` 自己的 prepaint 不是 hitbox，
                 // 进不了 kit 的观测表）；点这个 id 的中心也照样命中里面的按钮
-                div()
-                    .id("translate-apply-slot")
-                    .test_support()
-                    .child(
-                        Button::new("translate-apply")
-                            .with_variant(ButtonVariant::Primary)
-                            .small()
-                            .label(self.apply_label())
-                            .disabled(!can_apply)
-                            .tooltip("把右边的转译结果写回编辑器（一次撤销即可回退）")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                match this.write_back(window, cx) {
-                                    // 写回先于关窗：`apply_translation` 可能推进通知
-                                    Ok(()) => window.remove_window(),
-                                    Err(reason) => {
-                                        window.push_notification(
-                                            gpui_kit::component::notification::Notification::error(
-                                                reason,
-                                            ),
-                                            cx,
-                                        );
-                                    }
+                div().id("translate-apply-slot").test_support().child(
+                    Button::new("translate-apply")
+                        .with_variant(ButtonVariant::Primary)
+                        .small()
+                        .label(self.apply_label())
+                        .disabled(!can_apply)
+                        .tooltip("把右边的转译结果写回编辑器（一次撤销即可回退）")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            match this.write_back(window, cx) {
+                                // 写回先于关窗：`apply_translation` 可能推进通知
+                                Ok(()) => window.remove_window(),
+                                Err(reason) => {
+                                    window.push_notification(
+                                        gpui_kit::component::notification::Notification::error(
+                                            reason,
+                                        ),
+                                        cx,
+                                    );
                                 }
-                            })),
-                    ),
+                            }
+                        })),
+                ),
             )
     }
 
@@ -632,11 +635,7 @@ impl TranslateWindow {
     }
 
     /// 原文对比：组件 diff（并排 / 统一可切），两侧一致时说明原因
-    fn render_diff(
-        &self,
-        mono: &SharedString,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_diff(&self, mono: &SharedString, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let colors = theme.colors;
         let muted = colors.muted_foreground;
@@ -842,12 +841,7 @@ impl TranslateWindow {
                 }
             }
             None => {
-                rows = rows.child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child("没有可回执的语句"),
-                );
+                rows = rows.child(div().text_xs().text_color(muted).child("没有可回执的语句"));
             }
         }
 
@@ -874,19 +868,15 @@ impl TranslateWindow {
                             .text_color(colors.foreground)
                             .child("管道回执"),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(SharedString::from(format!(
+                    .child(div().flex_none().text_xs().text_color(muted).child(
+                        SharedString::from(format!(
                                 "{} 步 · {}",
                                 self.active_statement().map_or(0, |s| s.steps.len()),
                                 self.active_statement()
                                     .map(|s| trace_status_label(s.status))
                                     .unwrap_or("—")
-                            ))),
-                    ),
+                            )),
+                    )),
             )
             .child(
                 div()
@@ -1058,57 +1048,45 @@ impl TranslateWindow {
             table = table.child(row);
         }
         if self.statements.is_empty() {
-            table = table.child(
-                div()
-                    .py_1()
-                    .text_xs()
-                    .text_color(muted)
-                    .child("没有语句"),
-            );
+            table = table.child(div().py_1().text_xs().text_color(muted).child("没有语句"));
         }
         table.into_any_element()
     }
 
     /// 变更台账：全窗 AST 级改动（按语句分组）
-    fn render_ledger(
-        &self,
-        mono: &SharedString,
-        theme: &gpui_kit::component::Theme,
-    ) -> AnyElement {
+    fn render_ledger(&self, mono: &SharedString, theme: &gpui_kit::component::Theme) -> AnyElement {
         let colors = theme.colors;
         let muted = colors.muted_foreground;
 
         let mut list = div().v_flex().w_full().gap_2();
         for (index, statement) in self.statements.iter().enumerate() {
             let mut group = div().v_flex().w_full().gap_0p5();
-            group = group.child(
-                div()
-                    .h_flex()
-                    .w_full()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(colors.foreground)
-                            .child(SharedString::from(format!(
-                                "#{} · 第 {} 行",
-                                index + 1,
-                                statement.line + 1
-                            ))),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(SharedString::from(format!(
+            group =
+                group.child(
+                    div()
+                        .h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(colors.foreground)
+                                .child(SharedString::from(format!(
+                                    "#{} · 第 {} 行",
+                                    index + 1,
+                                    statement.line + 1
+                                ))),
+                        )
+                        .child(div().text_xs().text_color(muted).child(SharedString::from(
+                            format!(
                                 "{} 处结构改动 · {}",
                                 statement.structural_changes(),
                                 trace_status_label(statement.status)
-                            ))),
-                    ),
-            );
+                            ),
+                        ))),
+                );
             let structural: Vec<_> = statement
                 .changes
                 .iter()
@@ -1154,12 +1132,7 @@ impl TranslateWindow {
             list = list.child(group);
         }
         if self.statements.is_empty() {
-            list = list.child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child("没有语句"),
-            );
+            list = list.child(div().text_xs().text_color(muted).child("没有语句"));
         }
         list.into_any_element()
     }
@@ -1324,8 +1297,9 @@ mod tests {
         let editor_slot: std::rc::Rc<std::cell::RefCell<Option<gpui_kit::Entity<EditorView>>>> =
             std::rc::Rc::new(std::cell::RefCell::new(None));
         let slot_in = editor_slot.clone();
-        let window_slot: std::rc::Rc<std::cell::RefCell<Option<gpui_kit::Entity<TranslateWindow>>>> =
-            std::rc::Rc::new(std::cell::RefCell::new(None));
+        let window_slot: std::rc::Rc<
+            std::cell::RefCell<Option<gpui_kit::Entity<TranslateWindow>>>,
+        > = std::rc::Rc::new(std::cell::RefCell::new(None));
         let window_in = window_slot.clone();
         let (_harness, cx) = cx.add_window_view(move |window, cx| {
             let editor = cx.new(|cx| {

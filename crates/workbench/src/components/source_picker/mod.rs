@@ -402,20 +402,16 @@ mod tests {
     #[test]
     fn toggle_is_replace_in_single_mode_and_add_remove_in_multi_mode() {
         let kinds: &'static [SourceKind] = &[SourceKind::Analysis];
-        let mut single =
-            PickerState::new(kinds, false, vec![], vec![], vec![], vec![], vec![]);
+        let mut single = PickerState::new(kinds, false, vec![], vec![], vec![], vec![], vec![]);
         single.toggle(
-            NodeId::AnalysisTable {
-                table: "a".into(),
-            },
+            NodeId::AnalysisTable { table: "a".into() },
             Picked::Analysis("a".into()),
         );
         single.toggle(NodeId::Path("b".into()), Picked::Analysis("b".into()));
         assert_eq!(single.picked_all(), vec![Picked::Analysis("b".into())]);
         assert_eq!(single.selected_label().as_deref(), Some("b"));
 
-        let mut multi =
-            PickerState::new(kinds, true, vec![], vec![], vec![], vec![], vec![]);
+        let mut multi = PickerState::new(kinds, true, vec![], vec![], vec![], vec![], vec![]);
         let a = NodeId::Path("a".into());
         let b = NodeId::Path("b".into());
         multi.toggle(a.clone(), Picked::Analysis("a".into()));

@@ -27,8 +27,8 @@ use std::sync::Mutex;
 
 use duckdb::Connection;
 
-use shared::error::{CoreError, CommonError};
 use rds_store::persistence::credentials::{CredentialRow, SecretKeys};
+use shared::error::{CommonError, CoreError};
 
 /// 建 secret 用的 SQL（纯函数，便于单测；**含口令，不要打日志**）。
 ///
@@ -173,7 +173,12 @@ impl SecretRuntime {
 
     // ---------- 与执行器解耦的内部实现（单测用假执行器，不依赖扩展） ----------
 
-    fn acquire_with<F>(&self, exec: &mut F, cred: &CredentialRow, keys: &SecretKeys) -> Result<String, CoreError>
+    fn acquire_with<F>(
+        &self,
+        exec: &mut F,
+        cred: &CredentialRow,
+        keys: &SecretKeys,
+    ) -> Result<String, CoreError>
     where
         F: FnMut(&str) -> Result<(), CoreError>,
     {
@@ -186,7 +191,11 @@ impl SecretRuntime {
         exec(&create_secret_sql(&name, cred, keys))?;
         book.insert(
             cred.id.clone(),
-            Built { name: name.clone(), refs: 1, cloud: cred.is_cloud() },
+            Built {
+                name: name.clone(),
+                refs: 1,
+                cloud: cred.is_cloud(),
+            },
         );
         Ok(name)
     }
@@ -208,7 +217,11 @@ impl SecretRuntime {
         exec(&create_secret_sql(&name, cred, keys))?;
         book.insert(
             cred.id.clone(),
-            Built { name: name.clone(), refs: 0, cloud: true },
+            Built {
+                name: name.clone(),
+                refs: 0,
+                cloud: true,
+            },
         );
         Ok(name)
     }
@@ -260,7 +273,14 @@ impl SecretRuntime {
         };
         exec(&format!("DROP SECRET IF EXISTS {name}"))?;
         exec(&create_secret_sql(&name, cred, keys))?;
-        book.insert(cred.id.clone(), Built { name: name.clone(), refs, cloud });
+        book.insert(
+            cred.id.clone(),
+            Built {
+                name: name.clone(),
+                refs,
+                cloud,
+            },
+        );
         Ok(name)
     }
 
@@ -275,7 +295,9 @@ impl SecretRuntime {
             match exec(&format!("DROP SECRET IF EXISTS {name}")) {
                 Ok(()) => dropped += 1,
                 // 关停阶段不因为一条拆不掉就中断：临时 secret 反正随实例消失
-                Err(error) => tracing::warn!(secret = %name, error = %error, "关闭时拆 secret 失败"),
+                Err(error) => {
+                    tracing::warn!(secret = %name, error = %error, "关闭时拆 secret 失败")
+                }
             }
         }
         book.clear();
@@ -290,9 +312,8 @@ impl SecretRuntime {
 }
 
 fn exec(conn: &Connection, sql: &str) -> Result<(), CoreError> {
-    conn.execute_batch(sql).map_err(|e| {
-        CoreError::common(CommonError::General(format!("执行 secret 语句失败：{e}")))
-    })
+    conn.execute_batch(sql)
+        .map_err(|e| CoreError::common(CommonError::General(format!("执行 secret 语句失败：{e}"))))
 }
 
 #[cfg(test)]
@@ -323,7 +344,10 @@ mod tests {
     }
 
     /// 记录执行了什么，不连真 DuckDB（secret 类型要靠扩展，单测不该依赖它）。
-    fn recorder() -> (impl FnMut(&str) -> Result<(), CoreError>, std::rc::Rc<std::cell::RefCell<Vec<String>>>) {
+    fn recorder() -> (
+        impl FnMut(&str) -> Result<(), CoreError>,
+        std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    ) {
         let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let sink = log.clone();
         let f = move |sql: &str| {
@@ -347,7 +371,10 @@ mod tests {
             ],
         );
         let sql = create_secret_sql("rds_ab12cd34", &c, &k);
-        assert!(sql.starts_with("CREATE OR REPLACE TEMPORARY SECRET rds_ab12cd34 ("), "{sql}");
+        assert!(
+            sql.starts_with("CREATE OR REPLACE TEMPORARY SECRET rds_ab12cd34 ("),
+            "{sql}"
+        );
         assert!(sql.contains("PORT 5432"), "端口要裸数字：{sql}");
         assert!(sql.contains("USER 'o''brien'"), "单引号要转义：{sql}");
         assert!(!sql.contains("PERSISTENT"), "绝不允许持久 secret：{sql}");
@@ -357,10 +384,20 @@ mod tests {
     #[test]
     fn cloud_scope_is_emitted() {
         let c = cred("cred_ff00ff00", "s3", Some("s3://lake/"));
-        let k = keys("s3", &[("key_id", "AKIA"), ("secret", "shh"), ("region", "cn-north-1")]);
+        let k = keys(
+            "s3",
+            &[
+                ("key_id", "AKIA"),
+                ("secret", "shh"),
+                ("region", "cn-north-1"),
+            ],
+        );
         let sql = create_secret_sql("rds_ff00ff00", &c, &k);
         assert!(sql.contains("TYPE s3"), "{sql}");
-        assert!(sql.contains("SCOPE 's3://lake/'"), "云类必须带 scope：{sql}");
+        assert!(
+            sql.contains("SCOPE 's3://lake/'"),
+            "云类必须带 scope：{sql}"
+        );
     }
 
     #[test]
@@ -376,8 +413,14 @@ mod tests {
         assert_eq!(log.borrow().len(), 1, "第二次 acquire 不该重发 CREATE");
         assert_eq!(rt.refs("cred_ab12cd34"), 2);
 
-        assert!(!rt.release_with(&mut exec, "cred_ab12cd34").unwrap(), "还有一处引用");
-        assert!(rt.release_with(&mut exec, "cred_ab12cd34").unwrap(), "归零要删");
+        assert!(
+            !rt.release_with(&mut exec, "cred_ab12cd34").unwrap(),
+            "还有一处引用"
+        );
+        assert!(
+            rt.release_with(&mut exec, "cred_ab12cd34").unwrap(),
+            "归零要删"
+        );
         assert!(log.borrow().last().unwrap().contains("DROP SECRET"));
         assert!(!rt.is_built("cred_ab12cd34"));
     }
@@ -392,7 +435,10 @@ mod tests {
         rt.ensure_session_with(&mut exec, &c, &k).unwrap();
         rt.ensure_session_with(&mut exec, &c, &k).unwrap();
         assert_eq!(log.borrow().len(), 1, "会话内只建一次");
-        assert!(!rt.release_with(&mut exec, "cred_ff00ff00").unwrap(), "云凭据不随卸载拆");
+        assert!(
+            !rt.release_with(&mut exec, "cred_ff00ff00").unwrap(),
+            "云凭据不随卸载拆"
+        );
         assert!(rt.is_built("cred_ff00ff00"));
         assert!(rt.drop_with(&mut exec, "cred_ff00ff00").unwrap());
         assert!(!rt.is_built("cred_ff00ff00"));
@@ -410,7 +456,9 @@ mod tests {
         let sent = log.borrow();
         assert!(sent.iter().any(|s| s.contains("DROP SECRET")));
         assert_eq!(
-            sent.iter().filter(|s| s.starts_with("CREATE OR REPLACE TEMPORARY")).count(),
+            sent.iter()
+                .filter(|s| s.starts_with("CREATE OR REPLACE TEMPORARY"))
+                .count(),
             2
         );
     }
@@ -421,8 +469,10 @@ mod tests {
         let a = cred("cred_aaaaaaaa", "postgres", None);
         let b = cred("cred_bbbbbbbb", "s3", Some("s3://b/"));
         let (mut exec, _log) = recorder();
-        rt.acquire_with(&mut exec, &a, &keys("postgres", &[("host", "h")])).unwrap();
-        rt.ensure_session_with(&mut exec, &b, &keys("s3", &[("secret", "s")])).unwrap();
+        rt.acquire_with(&mut exec, &a, &keys("postgres", &[("host", "h")]))
+            .unwrap();
+        rt.ensure_session_with(&mut exec, &b, &keys("s3", &[("secret", "s")]))
+            .unwrap();
         assert_eq!(rt.drop_all_with(&mut exec).unwrap(), 2);
         assert!(!rt.is_built("cred_aaaaaaaa"));
         assert!(!rt.is_built("cred_bbbbbbbb"));

@@ -107,10 +107,7 @@ fn mark_failed(
 /// 取某条凭据解开的身份键（给 UI 复用：挂之前先拿口令）。
 ///
 /// 必须传凭据所在的项目库连接：项目 DEK 优先、旧全局钥回退。
-pub fn keys_of(
-    conn: &rusqlite::Connection,
-    cred: &CredentialRow,
-) -> Result<SecretKeys, String> {
+pub fn keys_of(conn: &rusqlite::Connection, cred: &CredentialRow) -> Result<SecretKeys, String> {
     credentials::decode_keys_for_conn(&cred.keys_enc, conn)
         .map_err(|_| "凭据解不开（换过机器 / 换过数据目录的密钥），需要重填".to_string())
 }

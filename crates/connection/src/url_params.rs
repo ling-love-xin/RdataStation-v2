@@ -283,13 +283,13 @@ pub fn inject_chain_ssl_params(
                     .ca_cert_path
                     .as_deref()
                     .filter(|v| !v.trim().is_empty())
-                {
-                    tracing::warn!(
-                        target: "chain",
-                        ca = ca,
-                        "填了 CA 证书但未勾选「校验服务器证书」：该 CA 不会生效（只加密、不校验）"
-                    );
-                }
+            {
+                tracing::warn!(
+                    target: "chain",
+                    ca = ca,
+                    "填了 CA 证书但未勾选「校验服务器证书」：该 CA 不会生效（只加密、不校验）"
+                );
+            }
             let mode = SslMode::from_ssl_config(ssl_config);
             return append_ssl_params(url, driver, mode, ssl_config);
         }
@@ -650,13 +650,14 @@ pub fn append_ssl_params(
 
     // 原生驱动的证书文件不在 URL 里表达（见函数头注释）：这里只提醒，不算失败。
     if matches!(driver, "mysql_native" | "postgres_native")
-        && let Some(what) = first_cert_path(ssl_config) {
-            tracing::debug!(
-                driver = %driver,
-                field = what,
-                "证书路径不在 URL 中表达，由驱动从 TlsRequest 落到 TLS 连接器"
-            );
-        }
+        && let Some(what) = first_cert_path(ssl_config)
+    {
+        tracing::debug!(
+            driver = %driver,
+            field = what,
+            "证书路径不在 URL 中表达，由驱动从 TlsRequest 落到 TLS 连接器"
+        );
+    }
 
     if params.is_empty() {
         return Ok(url.to_string());
@@ -727,9 +728,10 @@ pub fn matches_no_proxy(host: &str, rules: &[String]) -> bool {
             return true;
         }
         if let Some(suffix) = rule.strip_prefix('.')
-            && (host_lower == suffix || host_lower.ends_with(&format!(".{}", suffix))) {
-                return true;
-            }
+            && (host_lower == suffix || host_lower.ends_with(&format!(".{}", suffix)))
+        {
+            return true;
+        }
     }
     false
 }
@@ -795,7 +797,11 @@ mod tests {
         // 旧实现见 `@` 就整体跳过，密码永远进不去 → 口令认证连接报
         // "password missing"（真机：密码框已填仍失败）。
         assert_eq!(
-            merge_credentials("postgres_native://postgres@h:5432/postgres", "postgres", "postgresql"),
+            merge_credentials(
+                "postgres_native://postgres@h:5432/postgres",
+                "postgres",
+                "postgresql"
+            ),
             "postgres_native://postgres:postgresql@h:5432/postgres"
         );
         // 表单用户名留空时，沿用 URL 里已有的用户名。

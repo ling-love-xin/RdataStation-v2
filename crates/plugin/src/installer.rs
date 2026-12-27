@@ -152,10 +152,11 @@ impl PluginInstaller {
         let mut was_active = false;
         if final_install_path.exists()
             && let Some(manager) = get_plugin_manager()
-                && let Some(loaded) = manager.get_loaded_plugin(&manifest.plugin.id) {
-                    was_active = loaded.status == crate::manager::LoadStatus::Active;
-                    manager.deactivate_plugin(&manifest.plugin.id).await?;
-                }
+            && let Some(loaded) = manager.get_loaded_plugin(&manifest.plugin.id)
+        {
+            was_active = loaded.status == crate::manager::LoadStatus::Active;
+            manager.deactivate_plugin(&manifest.plugin.id).await?;
+        }
 
         let outcome: Result<Plugin, CoreError> = async {
             // 4.1 先复制到暂存目录，再整体换入：复制过程可能持续数秒，热插拔每 5s 扫一次
@@ -204,27 +205,29 @@ impl PluginInstaller {
         .await;
 
         // 失败恢复：老插件本来就跑着，安装没成功就不该把它留在停用态。
-        if outcome.is_err() && was_active
-            && let Some(manager) = get_plugin_manager() {
-                match manager.load_plugin_from_dir(&final_install_path).await {
-                    Ok(_) => {
-                        if let Err(e) = manager.activate_plugin(&manifest.plugin.id).await {
-                            tracing::warn!(
-                                plugin = %manifest.plugin.id,
-                                error = %e,
-                                "覆盖安装失败后恢复旧插件运行失败"
-                            );
-                        }
-                    }
-                    Err(e) => {
+        if outcome.is_err()
+            && was_active
+            && let Some(manager) = get_plugin_manager()
+        {
+            match manager.load_plugin_from_dir(&final_install_path).await {
+                Ok(_) => {
+                    if let Err(e) = manager.activate_plugin(&manifest.plugin.id).await {
                         tracing::warn!(
                             plugin = %manifest.plugin.id,
                             error = %e,
-                            "覆盖安装失败后重新加载旧插件失败（目录可能已被替换）"
+                            "覆盖安装失败后恢复旧插件运行失败"
                         );
                     }
                 }
+                Err(e) => {
+                    tracing::warn!(
+                        plugin = %manifest.plugin.id,
+                        error = %e,
+                        "覆盖安装失败后重新加载旧插件失败（目录可能已被替换）"
+                    );
+                }
             }
+        }
 
         outcome
     }
@@ -312,10 +315,7 @@ impl PluginInstaller {
                 })?;
                 // 写入本身受预算约束：`take` 的容量取「单条目上限」与「整包剩余额度」
                 // 的较小者，多写 1 字节用于判定是否越界。
-                let budget_left = self
-                    .limits
-                    .max_total_bytes
-                    .saturating_sub(total_bytes);
+                let budget_left = self.limits.max_total_bytes.saturating_sub(total_bytes);
                 let cap = self.limits.max_entry_bytes.min(budget_left) + 1;
                 let mut limited = std::io::Read::take(&mut entry, cap);
                 let written = std::io::copy(&mut limited, &mut out_file).map_err(|e| {
@@ -373,7 +373,8 @@ impl PluginInstaller {
         let mut total_bytes: u64 = 0;
 
         for entry in entries {
-            let mut entry = match entry {                Ok(entry) => entry,
+            let mut entry = match entry {
+                Ok(entry) => entry,
                 Err(e) => {
                     let _ = std::fs::remove_dir_all(&dest);
                     return Err(CoreError::common(CommonError::general(format!(
@@ -611,10 +612,7 @@ impl PluginInstaller {
             if file_type.is_symlink() {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
-                    format!(
-                        "插件目录内含符号链接，已拒绝：{}",
-                        entry.path().display()
-                    ),
+                    format!("插件目录内含符号链接，已拒绝：{}", entry.path().display()),
                 ));
             }
             let name = entry.file_name();
@@ -742,8 +740,14 @@ pub async fn install_from_path(package_path: &Path) -> Result<Plugin, CoreError>
                 serde_json::to_string(&plugin.code).unwrap_or_else(|_| "\"\"".into()),
                 serde_json::to_string(&plugin.version).unwrap_or_else(|_| "\"\"".into())
             );
-            crate::operation_audit::record_result("ui", "install", &plugin.code, &result, Some(after))
-                .await;
+            crate::operation_audit::record_result(
+                "ui",
+                "install",
+                &plugin.code,
+                &result,
+                Some(after),
+            )
+            .await;
         }
         Err(_) => {
             // 失败时拿不到插件 code（包可能都没解开）：用包文件名当标识，别写空
@@ -798,12 +802,13 @@ pub fn prepare_install(
     })?;
 
     if let (Ok(source), Ok(root)) = (package_path.canonicalize(), install_root.canonicalize())
-        && source.starts_with(&root) {
-            return Err(CoreError::common(CommonError::general(format!(
-                "选中的路径已是插件安装目录，不能作为导入源: {}",
-                package_path.display()
-            ))));
-        }
+        && source.starts_with(&root)
+    {
+        return Err(CoreError::common(CommonError::general(format!(
+            "选中的路径已是插件安装目录，不能作为导入源: {}",
+            package_path.display()
+        ))));
+    }
 
     Ok(format)
 }
@@ -984,11 +989,7 @@ executable = "target/agent"
     ///
     /// 只写条目头，不需要在磁盘上真的建链接——这样 Windows 上也能跑，
     /// 而解压侧看到的仍是真实的 Symlink / Link 条目。
-    fn build_tar_gz(
-        path: &Path,
-        files: &[(&str, &str)],
-        links: &[(&str, &str, tar::EntryType)],
-    ) {
+    fn build_tar_gz(path: &Path, files: &[(&str, &str)], links: &[(&str, &str, tar::EntryType)]) {
         let file = std::fs::File::create(path).unwrap();
         let gz = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
         let mut builder = tar::Builder::new(gz);
@@ -1093,10 +1094,7 @@ executable = "target/agent"
     fn zip_with_too_many_entries_is_rejected() {
         let dir = TempDir::new("zip-entries");
         let pkg = dir.path().join("many.zip");
-        build_zip(
-            &pkg,
-            &[("a", "1"), ("b", "2"), ("c", "3"), ("d", "4")],
-        );
+        build_zip(&pkg, &[("a", "1"), ("b", "2"), ("c", "3"), ("d", "4")]);
 
         let limits = ExtractLimits {
             max_entries: 3,

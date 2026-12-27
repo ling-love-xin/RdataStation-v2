@@ -138,11 +138,7 @@ impl PropertySection {
     }
 
     /// 置灰分区：原因写「驱动 / 通道」层面的限制，不写「暂无数据」。
-    pub fn unsupported(
-        id: PageId,
-        label: impl Into<String>,
-        reason: impl Into<String>,
-    ) -> Self {
+    pub fn unsupported(id: PageId, label: impl Into<String>, reason: impl Into<String>) -> Self {
         Self {
             id,
             label: label.into(),

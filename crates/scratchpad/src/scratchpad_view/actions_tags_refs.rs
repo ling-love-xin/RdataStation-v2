@@ -3,9 +3,8 @@
 //! Split out of `actions.rs` (W5) - pure move, behavior unchanged;
 //! 渲染期零 I/O 的纪律沿用原模块（见 scratchpad-architecture.md §13.1 K1c）。
 
-use shared::i18n::tr;
 use super::*;
-
+use shared::i18n::tr;
 
 impl ScratchpadView {
     /// 打开标签编辑弹窗（右键「标签…」）：懒建新建输入框，记录目标条目相对路径。
@@ -17,11 +16,13 @@ impl ScratchpadView {
     ) {
         // 标签写项目库属写操作，只读模式拒绝。
         if self.host.read_only() {
-            self.host.notice(tr("只读模式：不能修改标签").to_string(), cx);
+            self.host
+                .notice(tr("只读模式：不能修改标签").to_string(), cx);
             return;
         }
         if self.scratchpad.borrow().tag_new_input.is_none() {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("新标签名，点添加")));
+            let input =
+                cx.new(|cx| InputState::new(window, cx).placeholder(tr("新标签名，点添加")));
             self.scratchpad.borrow_mut().tag_new_input = Some(input);
         }
         self.scratchpad.borrow_mut().tag_dialog = Some(rel_path.to_string());
@@ -193,7 +194,8 @@ impl ScratchpadView {
         cx: &mut Context<Self>,
     ) {
         if self.host.read_only() {
-            self.host.notice(tr("只读模式：不允许修改引用").to_string(), cx);
+            self.host
+                .notice(tr("只读模式：不允许修改引用").to_string(), cx);
             cx.notify();
             return;
         }
@@ -207,13 +209,12 @@ impl ScratchpadView {
         window
             .spawn(cx, async move |cx| {
                 if let Ok(Ok(Some(paths))) = receiver.await
-                    && let Some(path) = paths.into_iter().next() {
-                        let _ = cx.update(|_window, cx| {
-                            entity.update(cx, |this, cx| {
-                                this.apply_scratchpad_relink(alias, path, cx)
-                            });
-                        });
-                    }
+                    && let Some(path) = paths.into_iter().next()
+                {
+                    let _ = cx.update(|_window, cx| {
+                        entity.update(cx, |this, cx| this.apply_scratchpad_relink(alias, path, cx));
+                    });
+                }
             })
             .detach();
     }
@@ -248,7 +249,11 @@ impl ScratchpadView {
     ///
     /// 只切展开态并（首次）入队一层读取；**不做递归预读**——引用可能是盘符根，
     /// 递归会把整棵树拖进内存，而这里只是「看一眼目录里有什么」。
-    pub(super) fn toggle_scratchpad_ref_dir(&mut self, dir: std::path::PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn toggle_scratchpad_ref_dir(
+        &mut self,
+        dir: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
         let collapsed = {
             let mut v = self.scratchpad.borrow_mut();
             if v.ref_dirs_expanded.remove(&dir) {

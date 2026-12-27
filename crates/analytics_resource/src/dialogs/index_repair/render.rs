@@ -1,7 +1,7 @@
 //! 索引修复对话框的渲染件：问题条目行。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 /// 一行待修复项：标题 / 副文案 / （指纹对照）+ 行内动作。
 pub(super) fn repair_line(
@@ -212,4 +212,3 @@ pub(super) fn repair_line(
 
     line
 }
-

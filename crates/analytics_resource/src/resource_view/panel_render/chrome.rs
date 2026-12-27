@@ -1,7 +1,7 @@
 //! 面板头与工具条：搜索、筛选、排序与命令按钮。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 impl ResourcesPanel {
     pub(super) fn render_header(&self, _cx: &mut Context<Self>) -> AnyElement {

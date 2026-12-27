@@ -15,7 +15,7 @@
 //! 迁移：`crates/store/migrations/project_meta/057_analysis_table_sources.sql`；
 //! [`ensure_tables`] 作回退修复（迁移没跑也能读写，与 `analysis_file_sources` 同一做法）。
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -118,7 +118,8 @@ pub fn list_in_project(project_root: &std::path::Path) -> Result<Vec<TableSource
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let conn = Connection::open(&path).map_err(|e| storage_err("open_project_db", e.to_string()))?;
+    let conn =
+        Connection::open(&path).map_err(|e| storage_err("open_project_db", e.to_string()))?;
     list(&conn)
 }
 
@@ -154,7 +155,10 @@ pub fn list(conn: &Connection) -> Result<Vec<TableSourceRow>, CoreError> {
 }
 
 /// 按表名取一条（面板按表名反查注释 / 依赖）。
-pub fn find_by_name(conn: &Connection, table_name: &str) -> Result<Option<TableSourceRow>, CoreError> {
+pub fn find_by_name(
+    conn: &Connection,
+    table_name: &str,
+) -> Result<Option<TableSourceRow>, CoreError> {
     ensure_tables(conn)?;
     conn.query_row(
         "SELECT id, table_name, comment, kind, sql_text, requires_json, auto_alias,
@@ -323,7 +327,8 @@ mod tests {
         let stamp = list(&conn).expect("读").remove(0).created_at;
 
         // 撞名：换配方与类型，id 保留
-        let mut second = TableSourceRow::new("tmp_q_1", "覆盖后的注释", TableSourceKind::Load, "SELECT 2");
+        let mut second =
+            TableSourceRow::new("tmp_q_1", "覆盖后的注释", TableSourceKind::Load, "SELECT 2");
         second.id = "另一个 id".to_string();
         second.last_error = Some("上次失败了".to_string());
         upsert(&conn, &second).expect("覆盖");
@@ -345,7 +350,9 @@ mod tests {
         upsert(&conn, &row("tmp_q_2", "SELECT 2")).expect("写");
 
         assert!(rename(&conn, "tmp_q_1", "tmp_q_9").expect("改名"));
-        let moved = find_by_name(&conn, "tmp_q_9").expect("读").expect("改名后还在");
+        let moved = find_by_name(&conn, "tmp_q_9")
+            .expect("读")
+            .expect("改名后还在");
         assert_eq!(moved.sql_text, "SELECT 1", "配方冻结");
         assert!(find_by_name(&conn, "tmp_q_1").expect("读").is_none());
 
@@ -367,11 +374,13 @@ mod tests {
             Some("文件被占用")
         );
         set_error(&conn, "tmp_q_1", None).expect("清失败");
-        assert!(find_by_name(&conn, "tmp_q_1")
-            .expect("读")
-            .expect("行")
-            .last_error
-            .is_none());
+        assert!(
+            find_by_name(&conn, "tmp_q_1")
+                .expect("读")
+                .expect("行")
+                .last_error
+                .is_none()
+        );
     }
 
     #[test]
@@ -380,6 +389,9 @@ mod tests {
         upsert(&conn, &row("tmp_q_1", "SELECT 1")).expect("写");
         assert!(delete(&conn, "tmp_q_1").expect("删"));
         assert!(list(&conn).expect("读").is_empty());
-        assert!(!delete(&conn, "tmp_q_1").expect("再删不报错"), "没这行就是 false");
+        assert!(
+            !delete(&conn, "tmp_q_1").expect("再删不报错"),
+            "没这行就是 false"
+        );
     }
 }

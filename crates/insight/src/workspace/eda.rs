@@ -1,7 +1,7 @@
 //! EDA 主域渲染：报告 Tab（列分布 / 缺失矩阵）与列卡各分区。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 // 完整 Lucide 图标目录在 `gpui_kit::assets::IconName`（component 版只是保留子集，
 // 没有 Braces）；别名避免与 `super::*` 带来的 component 版同名冲突
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};

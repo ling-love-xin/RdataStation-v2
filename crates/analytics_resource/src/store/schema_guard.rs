@@ -35,11 +35,13 @@ impl AnalyticsResourceStore {
         let conn = self.get_conn().await?;
         conn.inner()?
             .execute_batch(M6_TABLES_SQL)
-            .map_err(|error| CoreError::storage(StorageError::Persistence {
-                store: "analytics_resource_schema".to_string(),
-                operation: "ensure_m6_tables".to_string(),
-                reason: error.to_string(),
-            }))?;
+            .map_err(|error| {
+                CoreError::storage(StorageError::Persistence {
+                    store: "analytics_resource_schema".to_string(),
+                    operation: "ensure_m6_tables".to_string(),
+                    reason: error.to_string(),
+                })
+            })?;
         Ok(())
     }
 }

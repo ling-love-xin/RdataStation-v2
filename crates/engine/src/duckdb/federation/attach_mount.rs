@@ -33,7 +33,10 @@ pub fn mount_row(
     let spec_input = cred.map(|(cred, keys)| {
         (
             cred.secret_name(),
-            keys.fields.get("password").cloned().filter(|p| !p.is_empty()),
+            keys.fields
+                .get("password")
+                .cloned()
+                .filter(|p| !p.is_empty()),
         )
     });
     let spec = AttachSpec::from_row(row, spec_input)?;
@@ -112,21 +115,11 @@ pub fn mount_connection(owner: &str, label: &str, conn_id: &str) -> Result<Strin
         Ok(alias) => {
             // 挂上了就记下来：面板图标三态（亮 / 暗 / 红）靠这一格立刻反映
             let print = super::replay::fingerprint(&row, pair.map(|(cred, _)| cred));
-            let _ = mount_state::mark_mounted(
-                &db,
-                mount_state::OwnerKind::Attach,
-                &row.id,
-                &print,
-            );
+            let _ = mount_state::mark_mounted(&db, mount_state::OwnerKind::Attach, &row.id, &print);
             Ok(alias)
         }
         Err(reason) => {
-            let _ = mount_state::mark_failed(
-                &db,
-                mount_state::OwnerKind::Attach,
-                &row.id,
-                &reason,
-            );
+            let _ = mount_state::mark_failed(&db, mount_state::OwnerKind::Attach, &row.id, &reason);
             Err(reason)
         }
     }

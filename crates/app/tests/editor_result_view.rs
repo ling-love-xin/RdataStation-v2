@@ -15,11 +15,11 @@ use editor_model::result::{CellValue, Column, Envelope, ExecMeta, Outcome, Place
 use editor_model::session::BackendKind;
 use editor_model::spec::Shape;
 use editor_ui::panel::{DocView, EditorPanel, EditorView, SessionView};
-use gpui_kit::TestAppContext;
 use gpui_kit::AppContext as _;
+use gpui_kit::TestAppContext;
 use rds_app::editor_result_edit::EditInputs;
 use rds_app::editor_result_store::EditorResultStore;
-use rds_app::editor_result_view::{fetch_note, sync_input, EditorResultHost};
+use rds_app::editor_result_view::{EditorResultHost, fetch_note, sync_input};
 use result_panel::ports::{PageTarget, ResultRequest};
 use result_panel::store::{ResultEntry, ResultPlacement, ResultStore};
 
@@ -202,7 +202,11 @@ fn an_analysis_receipt_lands_a_new_set_badged_analysis() {
 
     let entry = store.store().active(&doc()).expect("落了一份");
     assert!(entry.analysis, "条目必须带标记：刷新 / 取段要拒");
-    assert_eq!(entry.channel, ExecChannel::Source, "落位不变，只是徽标口径另算");
+    assert_eq!(
+        entry.channel,
+        ExecChannel::Source,
+        "落位不变，只是徽标口径另算"
+    );
 }
 
 /// 失败条目：标签标红、正文是错误卡、没有网格、不能复制。
@@ -345,7 +349,9 @@ fn ask_fetch_all_is_intercepted_by_the_host_not_the_executor(cx: &mut TestAppCon
         Root::new(host, window, cx)
     });
     let host2 = host_slot2.borrow().clone().expect("宿主已创建");
-    drained.borrow_mut().record(table_envelope("select 2", Placement::Replace));
+    drained
+        .borrow_mut()
+        .record(table_envelope("select 2", Placement::Replace));
     cx2.update(|window, cx| {
         host2.update(cx, |host, _| host.queue().push(ResultRequest::AskFetchAll));
         let rest = host2.update(cx, |host, cx| host.drain_actions(window, cx));
@@ -365,9 +371,7 @@ fn ask_fetch_all_is_intercepted_by_the_host_not_the_executor(cx: &mut TestAppCon
 /// 【刀 10】右键「分析这份结果集…」的出口确实在宿主里：网格钩子装上了，
 /// `AnalysisCustom` 进队列后被宿主就地开框（不交回执行层）；没有可分析的行时回一句提示。
 #[gpui_kit::test]
-fn the_analyze_result_set_hook_is_installed_and_intercepted_by_the_host(
-    cx: &mut TestAppContext,
-) {
+fn the_analyze_result_set_hook_is_installed_and_intercepted_by_the_host(cx: &mut TestAppContext) {
     use gpui_kit::component::Root;
 
     cx.update(gpui_kit::init);
@@ -399,9 +403,14 @@ fn the_analyze_result_set_hook_is_installed_and_intercepted_by_the_host(
             "网格要装「分析此结果集」钩子——没装的话右键菜单项根本不出现"
         );
 
-        host.update(cx, |host, _| host.queue().push(ResultRequest::AnalysisCustom));
+        host.update(cx, |host, _| {
+            host.queue().push(ResultRequest::AnalysisCustom)
+        });
         let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
-        assert!(rest.is_empty(), "AnalysisCustom 在宿主就地开框，不交回执行层");
+        assert!(
+            rest.is_empty(),
+            "AnalysisCustom 在宿主就地开框，不交回执行层"
+        );
         let notice = host.read(cx).panel().read(cx).notice();
         assert!(notice.is_none(), "有可分析的行时不回提示，得到 {notice:?}");
     });
@@ -409,7 +418,8 @@ fn the_analyze_result_set_hook_is_installed_and_intercepted_by_the_host(
     // 空结果（没有行）→ 不开框，回一句能解释原因的话
     let empty = Rc::new(RefCell::new(EditorResultStore::new()));
     let empty_in = empty.clone();
-    let slot2: Rc<RefCell<Option<gpui_kit::Entity<EditorResultHost>>>> = Rc::new(RefCell::new(None));
+    let slot2: Rc<RefCell<Option<gpui_kit::Entity<EditorResultHost>>>> =
+        Rc::new(RefCell::new(None));
     let slot2_in = slot2.clone();
     let (_root2, cx2) = cx.add_window_view(move |window, cx| {
         let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
@@ -419,7 +429,9 @@ fn the_analyze_result_set_hook_is_installed_and_intercepted_by_the_host(
     });
     let host2 = slot2.borrow().clone().expect("宿主已创建");
     cx2.update(|window, cx| {
-        host2.update(cx, |host, _| host.queue().push(ResultRequest::AnalysisCustom));
+        host2.update(cx, |host, _| {
+            host.queue().push(ResultRequest::AnalysisCustom)
+        });
         let rest = host2.update(cx, |host, cx| host.drain_actions(window, cx));
         assert!(rest.is_empty(), "没有结果时同样不交回执行层");
         let notice = host2.read(cx).panel().read(cx).notice();
@@ -507,7 +519,8 @@ fn set_requests_rewrite_the_store_and_reproject(cx: &mut TestAppContext) {
         host.update(cx, |host, _| {
             host.queue().push(ResultRequest::SelectSet(0));
             host.queue().push(ResultRequest::TogglePin(1));
-            host.queue().push(ResultRequest::RenameSet(1, Some("第二份".into())));
+            host.queue()
+                .push(ResultRequest::RenameSet(1, Some("第二份".into())));
         });
         let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
         assert!(rest.is_empty(), "结果集类动作全部可落地");
@@ -520,7 +533,10 @@ fn set_requests_rewrite_the_store_and_reproject(cx: &mut TestAppContext) {
             Some(0),
             "切选中要真的改活动项"
         );
-        assert!(store.borrow().store().is_pinned(&doc(), 1), "钉住要落到存储");
+        assert!(
+            store.borrow().store().is_pinned(&doc(), 1),
+            "钉住要落到存储"
+        );
         assert!(host.panel().read(cx).has_content(), "重投影之后结果区仍在");
     });
 
@@ -612,10 +628,12 @@ fn export_writes_through_the_injected_picker_and_stays_landed(cx: &mut TestAppCo
     let (host, cx) = cx.add_window_view(move |window, cx| {
         let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
         EditorResultHost::new(editor, store_in, window, cx).with_result_io(
-            Some(Rc::new(move |stem: &str, _extension: &str, _window, _cx| {
-                *picked_stem_in.borrow_mut() = Some(stem.to_string());
-                Some(target_for_picker.clone())
-            })),
+            Some(Rc::new(
+                move |stem: &str, _extension: &str, _window, _cx| {
+                    *picked_stem_in.borrow_mut() = Some(stem.to_string());
+                    Some(target_for_picker.clone())
+                },
+            )),
             None,
         )
     });
@@ -726,7 +744,9 @@ fn go_row_and_go_page_land_on_the_grid(cx: &mut TestAppContext) {
             PageTarget::Next,
             PageTarget::Last,
         ] {
-            host.update(cx, |host, _| host.queue().push(ResultRequest::GoPage(target)));
+            host.update(cx, |host, _| {
+                host.queue().push(ResultRequest::GoPage(target))
+            });
             let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
             assert!(rest.is_empty(), "{target:?} 不该交回执行层");
         }
@@ -766,7 +786,9 @@ fn save_value_writes_the_selected_cell_through_the_picker(cx: &mut TestAppContex
         // 选中第 1 行第 2 数据列（`col = 0` 是行号槽，列下标从这里起算：1 = id、2 = name）
         host.update(cx, |host, cx| {
             let panel = host.panel().clone();
-            panel.update(cx, |panel, cx| panel.set_selection_pos(Some((0, 2)), window, cx));
+            panel.update(cx, |panel, cx| {
+                panel.set_selection_pos(Some((0, 2)), window, cx)
+            });
         });
         host.update(cx, |host, _| host.queue().push(ResultRequest::SaveValue));
         let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
@@ -809,7 +831,9 @@ fn value_actions_report_missing_selection(cx: &mut TestAppContext) {
             "{notice:?}"
         );
 
-        host.update(cx, |host, _| host.queue().push(ResultRequest::OpenValueExternally));
+        host.update(cx, |host, _| {
+            host.queue().push(ResultRequest::OpenValueExternally)
+        });
         let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
         assert!(rest.is_empty());
         let notice = host.read(cx).panel().read(cx).notice().map(str::to_string);
@@ -851,7 +875,9 @@ fn column_visibility_reaches_the_grid_delegate(cx: &mut TestAppContext) {
         });
         assert!(hidden, "隐藏要落到网格 delegate，不只是面板");
 
-        host.update(cx, |host, _| host.queue().push(ResultRequest::ShowAllColumns));
+        host.update(cx, |host, _| {
+            host.queue().push(ResultRequest::ShowAllColumns)
+        });
         let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
         assert!(rest.is_empty());
         let still_hidden = host.update(cx, |host, cx| {
@@ -981,8 +1007,7 @@ fn the_value_filter_and_stats_hooks_are_installed_and_landed(cx: &mut TestAppCon
     cx.update(gpui_kit::init);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     let store_in = store.clone();
-    let slot: Rc<RefCell<Option<gpui_kit::Entity<EditorResultHost>>>> =
-        Rc::new(RefCell::new(None));
+    let slot: Rc<RefCell<Option<gpui_kit::Entity<EditorResultHost>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
     let (_root, cx) = cx.add_window_view(move |window, cx| {
         let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
@@ -999,13 +1024,17 @@ fn the_value_filter_and_stats_hooks_are_installed_and_landed(cx: &mut TestAppCon
         host.update(cx, |host, cx| host.refresh(window, cx));
         let grid = host.read(cx).grids().0.clone();
         let delegate = grid.read(cx).delegate();
-        assert!(delegate.has_preview_value_hook(), "「查看完整值」钩子要装上");
+        assert!(
+            delegate.has_preview_value_hook(),
+            "「查看完整值」钩子要装上"
+        );
         assert!(delegate.has_filter_value_hook(), "「按值筛选」钩子要装上");
         assert!(delegate.has_column_stats_hook(), "「列统计」钩子要装上");
 
         // 钩子 → 队列 → 宿主带窗口落地：值详情页换到（视图行 0，组件列 1 = id）
         host.update(cx, |host, _| {
-            host.queue().push(ResultRequest::InspectCell { row: 0, col: 1 })
+            host.queue()
+                .push(ResultRequest::InspectCell { row: 0, col: 1 })
         });
         let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
         assert!(rest.is_empty(), "InspectCell 在宿主就地落地，不交回执行层");
@@ -1039,9 +1068,16 @@ fn the_value_filter_and_stats_hooks_are_installed_and_landed(cx: &mut TestAppCon
 use editor_model::result::{FetchConsistency, FetchFacts, FetchLimit, FetchStop};
 
 fn note_entry(truncated: bool, has_more: bool, fetch: FetchFacts) -> ResultEntry {
-    ResultEntry::success(doc(), "select 1".into(), 12, truncated, vec!["id".into()], vec![])
-        .with_has_more(has_more)
-        .with_fetch(fetch)
+    ResultEntry::success(
+        doc(),
+        "select 1".into(),
+        12,
+        truncated,
+        vec!["id".into()],
+        vec![],
+    )
+    .with_has_more(has_more)
+    .with_fetch(fetch)
 }
 
 /// 客户端停：必须明说"服务端可能已扫全表"，不能让用户以为省了钱。

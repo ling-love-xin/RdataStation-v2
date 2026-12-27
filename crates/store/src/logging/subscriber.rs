@@ -416,13 +416,14 @@ pub fn cleanup_log_files(log_dir: &Path, retention_days: u32, max_dir_bytes: u64
         if let Ok(file_date) = chrono::NaiveDate::parse_from_str(date_str, "%Y-%m-%d") {
             let file_datetime = file_date.and_hms_opt(0, 0, 0).map(|d| d.and_utc());
             if let Some(file_dt) = file_datetime
-                && file_dt < cutoff {
-                    if let Err(e) = std::fs::remove_file(&path) {
-                        tracing::warn!("Failed to remove old log file {}: {}", path.display(), e);
-                    } else {
-                        tracing::info!("Removed old log file: {}", path.display());
-                    }
+                && file_dt < cutoff
+            {
+                if let Err(e) = std::fs::remove_file(&path) {
+                    tracing::warn!("Failed to remove old log file {}: {}", path.display(), e);
+                } else {
+                    tracing::info!("Removed old log file: {}", path.display());
                 }
+            }
         }
     }
 

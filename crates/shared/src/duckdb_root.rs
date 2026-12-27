@@ -91,11 +91,7 @@ pub fn ensure_write(project: Option<&Path>) -> Result<Arc<DuckDbRoot>, String> {
 
 /// 当前根连接（没有就是 `None`；**不做 I/O**）。
 pub fn current() -> Option<Arc<DuckDbRoot>> {
-    slot()
-        .lock()
-        .ok()?
-        .as_ref()
-        .map(|root| root.clone())
+    slot().lock().ok()?.as_ref().map(|root| root.clone())
 }
 
 /// 当前根挂在哪个项目库文件上（没有根 / 无项目内存根都是 `None`；不做 I/O）。
@@ -160,9 +156,8 @@ impl DuckDbRoot {
                         format!("建项目分析库目录 {} 失败：{error}", parent.display())
                     })?;
                 }
-                let conn = Connection::open(path).map_err(|error| {
-                    format!("开项目分析库 {} 失败：{error}", path.display())
-                })?;
+                let conn = Connection::open(path)
+                    .map_err(|error| format!("开项目分析库 {} 失败：{error}", path.display()))?;
                 attach_memory(&conn)?;
                 Ok(Self {
                     state: Mutex::new(RootState {
@@ -342,8 +337,14 @@ mod tests {
         assert_eq!(current, PROJECT_ALIAS);
         // 文件根不自带内存库：`memory` 必须由根连接显式挂上（`memory.rds_tmp` 全靠它）。
         let names = database_names(&control);
-        assert!(names.contains(&MEMORY_ALIAS.to_string()), "库清单里要有 memory：{names:?}");
-        assert!(names.contains(&PROJECT_ALIAS.to_string()), "库清单里要有 analytics：{names:?}");
+        assert!(
+            names.contains(&MEMORY_ALIAS.to_string()),
+            "库清单里要有 memory：{names:?}"
+        );
+        assert!(
+            names.contains(&PROJECT_ALIAS.to_string()),
+            "库清单里要有 analytics：{names:?}"
+        );
 
         let project_handle = host.handle(PROJECT_ALIAS).expect("项目句柄");
         project_handle
@@ -352,11 +353,9 @@ mod tests {
         assert!(project.is_file(), "根就是文件根，库文件必须落盘");
 
         let count: i64 = control
-            .query_row(
-                "SELECT count(*) FROM analytics.project_probe",
-                [],
-                |row| row.get(0),
-            )
+            .query_row("SELECT count(*) FROM analytics.project_probe", [], |row| {
+                row.get(0)
+            })
             .expect("从根连接读项目表");
         assert_eq!(count, 1);
 
@@ -402,11 +401,9 @@ mod tests {
         let count: i64 = host
             .control()
             .expect("控制连接")
-            .query_row(
-                "SELECT count(*) FROM analytics.only_in_first",
-                [],
-                |row| row.get(0),
-            )
+            .query_row("SELECT count(*) FROM analytics.only_in_first", [], |row| {
+                row.get(0)
+            })
             .expect("读回第一个项目的表");
         assert_eq!(count, 1);
         drop(host);
@@ -420,7 +417,10 @@ mod tests {
         assert!(!host.is_file_backed());
         let control = host.control().expect("控制连接");
         let names = database_names(&control);
-        assert!(names.contains(&MEMORY_ALIAS.to_string()), "库清单里要有 memory：{names:?}");
+        assert!(
+            names.contains(&MEMORY_ALIAS.to_string()),
+            "库清单里要有 memory：{names:?}"
+        );
         drop(control);
         drop(host);
         reset();

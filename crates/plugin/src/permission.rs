@@ -458,7 +458,10 @@ fn register_builtin_permissions(permissions: &mut HashMap<String, Permission>) {
     // 运行时的把关在 `HostApiHandler`，这里只是登记与展示（`is_gating()` 为 false，
     // 与 sidecar 轨其它项一致，不重复拦一道）。
     for (id, desc) in [
-        ("secrets.read", "读取宿主凭据（只给引用，取值走 host.secret.resolve）"),
+        (
+            "secrets.read",
+            "读取宿主凭据（只给引用，取值走 host.secret.resolve）",
+        ),
         ("notifications.show", "在宿主界面弹通知"),
         ("storage.read", "读取宿主分配的插件 KV"),
         ("storage.write", "写入宿主分配的插件 KV"),

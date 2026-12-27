@@ -25,7 +25,11 @@ fn chinese_is_one_utf16_unit_but_three_bytes() {
     let offset = position_to_offset(&index, text, LspPosition::new(0, 2)).expect("合法位置");
     assert_eq!(offset, 6, "两个汉字 = 6 字节");
     assert_eq!(offset_to_position(&index, text, 6), LspPosition::new(0, 2));
-    assert_eq!(line_utf16_len(&index, text, 0), Some(3), "三个汉字 = 3 个单元");
+    assert_eq!(
+        line_utf16_len(&index, text, 0),
+        Some(3),
+        "三个汉字 = 3 个单元"
+    );
 }
 
 #[test]
@@ -35,10 +39,16 @@ fn emoji_is_two_units_one_char() {
     // 🙂 占 UTF-16 的 1..3，之后 b 在 3
     let offset = position_to_offset(&index, text, LspPosition::new(0, 3)).expect("b 的位置");
     assert_eq!(&text[offset..], "b");
-    assert_eq!(offset_to_position(&index, text, offset), LspPosition::new(0, 3));
+    assert_eq!(
+        offset_to_position(&index, text, offset),
+        LspPosition::new(0, 3)
+    );
 
     // 落在代理对中间（2）没有对应字符边界：返回 None，不猜半字
-    assert_eq!(position_to_offset(&index, text, LspPosition::new(0, 2)), None);
+    assert_eq!(
+        position_to_offset(&index, text, LspPosition::new(0, 2)),
+        None
+    );
 }
 
 #[test]
@@ -61,7 +71,10 @@ fn crlf_line_end_excludes_the_carriage_return() {
 fn line_out_of_range_is_none_not_last_line() {
     let text = "a\nb";
     let index = LineIndex::new(text);
-    assert_eq!(position_to_offset(&index, text, LspPosition::new(5, 0)), None);
+    assert_eq!(
+        position_to_offset(&index, text, LspPosition::new(5, 0)),
+        None
+    );
     assert_eq!(line_utf16_len(&index, text, 5), None);
 }
 
@@ -100,5 +113,9 @@ fn selection_spanning_lines_maps_each_endpoint() {
     let index = LineIndex::new(text);
     let (start, end) = range_to_positions(&index, text, 0, text.len());
     assert_eq!(start, LspPosition::new(0, 0));
-    assert_eq!(end, LspPosition::new(2, 3), "末行 3 个汉字 = 3 个 UTF-16 单元");
+    assert_eq!(
+        end,
+        LspPosition::new(2, 3),
+        "末行 3 个汉字 = 3 个 UTF-16 单元"
+    );
 }

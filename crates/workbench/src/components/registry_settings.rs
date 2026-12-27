@@ -15,16 +15,16 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::assets::IconName;
 use gpui_kit::component::Root;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::*;
 use shared::i18n::tr;
 use workbench_shell::window_title::WindowTitleBar;
 
-use super::add_source::{registry_host, registry_view, RegTab, RegistryModel};
+use super::add_source::{RegTab, RegistryModel, registry_host, registry_view};
 use crate::panels::Shared;
 
 /// 窗口标题：任务栏名与窗口内标题同源（`workbench_shell::window_title`）。
@@ -63,12 +63,7 @@ pub struct RegistrySettingsWindow {
 }
 
 impl RegistrySettingsWindow {
-    fn new(
-        origin: Shared,
-        tab: RegTab,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(origin: Shared, tab: RegTab, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let registry = Rc::new(RefCell::new(RegistryModel::new()));
         registry.borrow_mut().set_tab(tab);
         registry_host::load(&origin, &registry);

@@ -179,7 +179,9 @@ fn run_job(job: &Job) -> Result<MockJobDone, String> {
                 set_tables_progress(index, total);
                 match mock_generator::persist_table_at(db, &item.info, &item.schema, item.mode) {
                     // 键带上 schema：同名表落在不同 schema 里是两张表，回执要分得开
-                    Ok(rows) => landed.push((format!("{}.{}", item.schema, item.info.table_name), rows)),
+                    Ok(rows) => {
+                        landed.push((format!("{}.{}", item.schema, item.info.table_name), rows))
+                    }
                     Err(e) => failed.push((format!("{}.{}", item.schema, item.info.table_name), e)),
                 }
             }

@@ -14,9 +14,9 @@ mod preview_table;
 pub(crate) use preview_table::PreviewTableDelegate;
 mod render;
 pub(crate) use render::PreviewSnapshot;
+mod column_edit;
 mod fields;
 mod params;
-mod column_edit;
 
 const SAMPLE_PREVIEW_SEED: u64 = 20261030;
 
@@ -372,7 +372,6 @@ impl MockDetailView {
     pub fn panel(&self) -> &Entity<MockPanel> {
         &self.panel
     }
-
 }
 // ==================== 中央 tab 的面板协议 ====================
 

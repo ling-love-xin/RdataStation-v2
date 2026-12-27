@@ -2,10 +2,7 @@
 //
 //! Split out of `store.rs` (W5) - pure move, behavior unchanged.
 
-
-
 use shared::error::{CoreError, StorageError};
-
 
 use super::*;
 

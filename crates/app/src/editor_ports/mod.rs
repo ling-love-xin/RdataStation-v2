@@ -35,14 +35,16 @@ pub use analysis::WorkbenchAnalysis;
 pub use channels::channel_availability;
 pub use connections::WorkbenchConnections;
 pub use env::WorkbenchEnv;
-pub use exec::{assemble_exec, assemble_exec_with, assemble_exec_with_kernels, WorkbenchExec, SCRIPT_TIMEOUT_MS};
+pub use exec::{
+    SCRIPT_TIMEOUT_MS, WorkbenchExec, assemble_exec, assemble_exec_with, assemble_exec_with_kernels,
+};
 pub use files::DiskFiles;
 pub use history::WorkbenchHistory;
 pub use kernel::WorkbenchKernels;
 pub use meta::WorkbenchMeta;
 pub use metadata::WorkbenchMetadata;
 pub use project::WorkbenchProject;
-pub use session::{project_id_of, WorkbenchSessions};
+pub use session::{WorkbenchSessions, project_id_of};
 pub use sql::WorkbenchSqlGateway;
 
 use std::sync::Arc;

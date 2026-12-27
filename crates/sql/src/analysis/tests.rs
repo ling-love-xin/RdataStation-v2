@@ -150,16 +150,25 @@ fn plan_rejects_ddl() {
 /// 面板要画树，光有 mermaid 不够：结构必须能被读出来，且依赖永远指向更早的算子
 #[test]
 fn a_plan_graph_exposes_steps_and_backward_dependencies() {
-    let graph = plan_graph("SELECT a, SUM(b) AS s FROM t WHERE a > 1 GROUP BY a ORDER BY s DESC", SqlDialect::Ansi)
-        .expect("计划应可算");
-    assert!(graph.steps.len() >= 3, "至少 Scan / Aggregate / Sort：{graph:?}");
+    let graph = plan_graph(
+        "SELECT a, SUM(b) AS s FROM t WHERE a > 1 GROUP BY a ORDER BY s DESC",
+        SqlDialect::Ansi,
+    )
+    .expect("计划应可算");
+    assert!(
+        graph.steps.len() >= 3,
+        "至少 Scan / Aggregate / Sort：{graph:?}"
+    );
     assert_eq!(
         graph.root,
         graph.steps.len() - 1,
         "根算子就是拓扑序最后一个"
     );
     for step in &graph.steps {
-        assert_eq!(step.id, graph.steps.iter().position(|s| s.id == step.id).unwrap());
+        assert_eq!(
+            step.id,
+            graph.steps.iter().position(|s| s.id == step.id).unwrap()
+        );
         assert!(!step.kind.is_empty(), "算子类型不能空");
         for dep in &step.dependencies {
             assert!(*dep < step.id, "依赖只能指向更早的算子：{step:?}");
@@ -177,8 +186,8 @@ fn a_plan_graph_exposes_steps_and_backward_dependencies() {
 
 #[test]
 fn a_plan_graph_rejects_ddl_too() {
-    let error = plan_graph("CREATE TABLE t (id INT)", SqlDialect::Ansi)
-        .expect_err("DDL 没有算子图");
+    let error =
+        plan_graph("CREATE TABLE t (id INT)", SqlDialect::Ansi).expect_err("DDL 没有算子图");
     assert!(!error.is_empty(), "错误信息要能贴给用户看");
 }
 
@@ -249,10 +258,11 @@ impl TableCatalog for CountingCatalog {
 
 #[test]
 fn catalog_is_asked_only_for_tables_in_the_sql() {
-    let rows: Vec<(String, Vec<(String, String)>)> = ["orders", "customers", "products", "unused_a", "unused_b"]
-        .into_iter()
-        .map(|name| (name.to_string(), users()))
-        .collect();
+    let rows: Vec<(String, Vec<(String, String)>)> =
+        ["orders", "customers", "products", "unused_a", "unused_b"]
+            .into_iter()
+            .map(|name| (name.to_string(), users()))
+            .collect();
     let catalog = CountingCatalog {
         rows,
         asked: std::cell::Cell::new(0),
@@ -581,10 +591,7 @@ fn the_output_node_keeps_its_projection_expression() {
     let root = &lineage.nodes[0];
     assert_eq!(root.kind, ColumnNodeKind::Output);
     assert_eq!(root.alias.as_deref(), Some("band"), "别名要留下");
-    let expression = root
-        .expression
-        .as_deref()
-        .expect("输出列应带表达式文本");
+    let expression = root.expression.as_deref().expect("输出列应带表达式文本");
     assert!(expression.starts_with("CASE WHEN"), "实际: {expression}");
     assert!(expression.ends_with("END"), "实际: {expression}");
 }
@@ -597,7 +604,11 @@ fn a_plain_column_projection_has_no_alias() {
     let root = &lineage.nodes[0];
     assert_eq!(root.name, "a");
     assert!(root.alias.is_none(), "没有 AS 就没有别名");
-    assert_eq!(root.expression.as_deref(), Some("t.a"), "裸列也要留表达式文本");
+    assert_eq!(
+        root.expression.as_deref(),
+        Some("t.a"),
+        "裸列也要留表达式文本"
+    );
 }
 
 /// CTE / 子查询来源只打 `derived` 标记，绝不冒充基表名
@@ -638,7 +649,11 @@ fn a_derived_source_is_marked_instead_of_renamed() {
 
     normalize_sources(&mut lineage, &scope, &SliceCatalog(&[]));
 
-    assert_eq!(lineage.nodes[1].source.as_deref(), Some("t"), "名字保持 CTE 名");
+    assert_eq!(
+        lineage.nodes[1].source.as_deref(),
+        Some("t"),
+        "名字保持 CTE 名"
+    );
     assert!(lineage.nodes[1].derived, "必须标成派生来源");
     let mermaid = lineage.to_mermaid();
     assert!(
@@ -646,8 +661,6 @@ fn a_derived_source_is_marked_instead_of_renamed() {
         "派生来源的标签要说明是 CTE 而不是表：{mermaid}"
     );
 }
-
-
 
 /// 会话目录（`TableCatalog`）能给出限定名，血缘就该按限定名标来源
 struct QualifiedCatalog;

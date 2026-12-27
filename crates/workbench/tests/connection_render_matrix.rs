@@ -21,8 +21,8 @@ use std::rc::Rc;
 use gpui_kit::component::Root;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    div, App, AppContext as _, Context, ElementId, Entity, IntoElement, ParentElement, Render,
-    SharedString, Styled as _, TestAppContext, VisualTestContext, Window,
+    App, AppContext as _, Context, ElementId, Entity, IntoElement, ParentElement, Render,
+    SharedString, Styled as _, TestAppContext, VisualTestContext, Window, div,
 };
 
 use rds_workbench::components::connection_dialog::{
@@ -218,7 +218,8 @@ fn dialog_state_matrix_renders_on_degraded_path(cx: &mut TestAppContext) {
         "侧栏宽不得超过行宽的 2/5（侧栏 {:?} / 行 {:?}）",
         side.size.width,
         row.size.width
-    );    let result = snap(cx, "conn-result-row").bounds();
+    );
+    let result = snap(cx, "conn-result-row").bounds();
     assert_eq!(
         side.size.height, row.size.height,
         "侧栏应填满行高（而不是按内容自适应）"

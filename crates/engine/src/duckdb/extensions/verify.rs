@@ -93,8 +93,8 @@ fn verify_impl(name: &str) -> Result<VerifyOutcome, String> {
         .as_deref()
         .ok_or_else(|| format!("拿不到 {name} 的文件路径，无法校验"))?;
 
-    let (current_sha256, size_bytes) = super::sha256_of(Path::new(path))
-        .map_err(|error| format!("读 {} 失败：{error}", path))?;
+    let (current_sha256, size_bytes) =
+        super::sha256_of(Path::new(path)).map_err(|error| format!("读 {} 失败：{error}", path))?;
 
     // 先取旧行：`upsert_extension` 是全列覆盖，不先读出其余列会被抹成空
     let mut row = with_global_conn!(|conn| {
@@ -123,11 +123,11 @@ fn verify_impl(name: &str) -> Result<VerifyOutcome, String> {
                 short(&current_sha256)
             ),
         ),
-        VerifyVerdict::Seeded | VerifyVerdict::Matched => {
-            ExtensionOperation::ok("ui", "verify")
-        }
+        VerifyVerdict::Seeded | VerifyVerdict::Matched => ExtensionOperation::ok("ui", "verify"),
     };
-    op = op.extension(name).build(&entry.kernel_version, &entry.platform);
+    op = op
+        .extension(name)
+        .build(&entry.kernel_version, &entry.platform);
     op.before_json = registered_sha256
         .as_ref()
         .map(|sha| format!("{{\"sha256\":\"{sha}\"}}"));
@@ -141,20 +141,18 @@ fn verify_impl(name: &str) -> Result<VerifyOutcome, String> {
     })?;
 
     let message = match verdict {
-        VerifyVerdict::Matched => format!(
-            "{name}：文件内容与登记一致（{}）",
-            short(&current_sha256)
-        ),
+        VerifyVerdict::Matched => {
+            format!("{name}：文件内容与登记一致（{}）", short(&current_sha256))
+        }
         VerifyVerdict::Changed => format!(
             "{name}：文件内容与上次登记不同——登记的是 {}，现在是 {}。已按现状更新指纹，\
              这次不同已记进留痕（不代表文件有问题，同名重新编译也会这样）",
             short(registered_sha256.as_deref().unwrap_or_default()),
             short(&current_sha256)
         ),
-        VerifyVerdict::Seeded => format!(
-            "{name}：原先没有指纹，已补上（{}）",
-            short(&current_sha256)
-        ),
+        VerifyVerdict::Seeded => {
+            format!("{name}：原先没有指纹，已补上（{}）", short(&current_sha256))
+        }
     };
 
     Ok(VerifyOutcome {

@@ -182,9 +182,10 @@ impl Render for WorkbenchView {
                 request.reveal,
                 window,
                 cx,
-            ) {
-                self.shared.say_error(format!("打开文件失败: {e}"), cx);
-            }
+            )
+        {
+            self.shared.say_error(format!("打开文件失败: {e}"), cx);
+        }
         // B11：导航的「打开查询」请求（在 SQL 编辑器中打开 / 查看数据 / 生成 SQL / 拖拽）。
         // 入队方拿不到 `Window`，消费点在宿主 render（与上一块同一口径）。
         if let Some(request) = self.shared.take_query_request() {

@@ -1,7 +1,7 @@
 //! 预览表格委托：预览结果集的列 / 行 / 排序 / 右键菜单。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 pub(crate) struct PreviewTableDelegate {
     /// 面板实体（右键排序与表头排序都要把「这一列 + 方向」交给它去重查）
@@ -375,11 +375,11 @@ impl TableDelegate for PreviewTableDelegate {
             }
         }
         if let Some(value) = self.context_text(row_ix) {
-            menu = menu.item(
-                PopupMenuItem::new(tr("复制此值")).on_click(move |_, _window, app| {
+            menu = menu.item(PopupMenuItem::new(tr("复制此值")).on_click(
+                move |_, _window, app| {
                     app.write_to_clipboard(gpui_kit::ClipboardItem::new_string(value.clone()));
-                }),
-            );
+                },
+            ));
         }
         // 整列：取样窗口内的全部取值（一行一个，逐格已按 TSV 转义）——粘进表格就是一列
         if let Some(index) = self.context_col(row_ix) {

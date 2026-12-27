@@ -67,7 +67,8 @@ impl SampleSource {
         Ok(Self::on_duckdb(
             format!("SELECT * FROM {reader}('{escaped}')"),
             label,
-        ))    }
+        ))
+    }
 
     /// 来源描述（面板副标题与快照 `entity_source` 用它）。
     pub fn label(&self) -> &str {
@@ -208,7 +209,9 @@ impl InsightTarget {
     pub fn with_active_source(&self, index: usize) -> Option<Self> {
         match self {
             InsightTarget::SourceTables {
-                sources, table_name, ..
+                sources,
+                table_name,
+                ..
             } if index < sources.len() => Some(InsightTarget::SourceTables {
                 sources: sources.clone(),
                 active: index,
@@ -249,7 +252,9 @@ impl InsightTarget {
             InsightTarget::Table { table_name, .. }
             | InsightTarget::SourceTable { table_name, .. } => table_name.clone(),
             // 多源：标题给「当前这一份」的来源名，第几份由 detail 报
-            InsightTarget::SourceTables { sources, active, .. } => sources
+            InsightTarget::SourceTables {
+                sources, active, ..
+            } => sources
                 .get(*active)
                 .map(|s| s.label().to_string())
                 .unwrap_or_default(),
@@ -320,7 +325,9 @@ impl InsightTarget {
         match self {
             InsightTarget::SourceColumn { source, .. }
             | InsightTarget::SourceTable { source, .. } => Some(source),
-            InsightTarget::SourceTables { sources, active, .. } => sources.get(*active),
+            InsightTarget::SourceTables {
+                sources, active, ..
+            } => sources.get(*active),
             _ => None,
         }
     }

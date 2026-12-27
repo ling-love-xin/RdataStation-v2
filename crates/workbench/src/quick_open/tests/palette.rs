@@ -281,7 +281,11 @@ fn same_word_mode_change_researches(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("abc");
     let (searching, sent, fulltext) = cx.update(|_window, cx| {
         let palette = harness.read(cx).palette.read(cx);
-        (palette.searching(), palette.sent_query(), palette.sent_fulltext())
+        (
+            palette.searching(),
+            palette.sent_query(),
+            palette.sent_fulltext(),
+        )
     });
     assert!(searching, "三字符应进入「搜索中」");
     assert_eq!(sent.as_deref(), Some("abc"));
@@ -297,7 +301,11 @@ fn same_word_mode_change_researches(cx: &mut TestAppContext) {
     });
     let (searching, sent, fulltext) = cx.update(|_window, cx| {
         let palette = harness.read(cx).palette.read(cx);
-        (palette.searching(), palette.sent_query(), palette.sent_fulltext())
+        (
+            palette.searching(),
+            palette.sent_query(),
+            palette.sent_fulltext(),
+        )
     });
     assert_eq!(sent.as_deref(), Some("abc"), "词没变");
     assert_eq!(
@@ -326,10 +334,7 @@ fn searching_resets_when_word_drops_below_threshold(cx: &mut TestAppContext) {
         let palette = harness.read(cx).palette.read(cx);
         (palette.searching(), palette.sent_query())
     });
-    assert!(
-        !searching,
-        "退格回单字符：没有可等的批次，提示要收掉（D5）"
-    );
+    assert!(!searching, "退格回单字符：没有可等的批次，提示要收掉（D5）");
     assert_eq!(
         sent.as_deref(),
         Some("sa"),

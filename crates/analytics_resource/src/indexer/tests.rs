@@ -141,18 +141,21 @@ async fn t208_structured_file_with_manifest_still_checks_bytes() {
         ],
         row_count: Some(1),
     });
-    let id = service.archive(req).await.expect("archive structured").resource_id;
+    let id = service
+        .archive(req)
+        .await
+        .expect("archive structured")
+        .resource_id;
 
-    let payload = service
-        .payload()
-        .resources_dir()
-        .join("structured.csv");
+    let payload = service.payload().resources_dir().join("structured.csv");
     service
         .payload()
         .set_readonly(&payload, false)
         .await
         .expect("clear readonly");
-    fs::write(&payload, b"a,b\n1,3\n").await.expect("edit payload");
+    fs::write(&payload, b"a,b\n1,3\n")
+        .await
+        .expect("edit payload");
 
     let report = repair.scan().await.expect("scan");
     assert_eq!(

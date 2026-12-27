@@ -96,11 +96,18 @@ mod tests {
     #[test]
     fn only_docs_with_a_path_become_targets() {
         let faces = vec![
-            face("doc:p1", Some("C:/proj/.RSmeta/scratchpad/q.sql"), Some("P_1")),
+            face(
+                "doc:p1",
+                Some("C:/proj/.RSmeta/scratchpad/q.sql"),
+                Some("P_1"),
+            ),
             face("doc:untitled", None, Some("P_9")),
         ];
         assert_eq!(
-            targets_among(&[DocKey::new("doc:p1"), DocKey::new("doc:untitled")], &faces),
+            targets_among(
+                &[DocKey::new("doc:p1"), DocKey::new("doc:untitled")],
+                &faces
+            ),
             vec![(
                 std::path::PathBuf::from("C:/proj/.RSmeta/scratchpad/q.sql"),
                 Some("P_1".to_string())

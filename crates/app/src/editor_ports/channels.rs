@@ -35,9 +35,10 @@ impl Facts {
             .map(str::to_string);
         let mut federated_sources = registered.len();
         if let Some(conn) = binding.as_deref()
-            && !registered.iter().any(|(id, _)| id == conn) {
-                federated_sources += 1;
-            }
+            && !registered.iter().any(|(id, _)| id == conn)
+        {
+            federated_sources += 1;
+        }
         Self {
             registered: binding
                 .as_deref()
@@ -97,7 +98,7 @@ fn federated_of(facts: &Facts) -> ChannelAvailability {
 
 #[cfg(test)]
 mod tests {
-    use super::{accelerated_of, decide, federated_of, Facts};
+    use super::{Facts, accelerated_of, decide, federated_of};
 
     fn bound_to(registered: bool, driver: &str) -> Facts {
         Facts {
@@ -114,8 +115,18 @@ mod tests {
         let set = decide(&facts);
         assert!(!set.accelerated.available);
         assert!(!set.federated.available);
-        assert!(set.accelerated.reason.as_deref().is_some_and(|r| r.contains("绑定")));
-        assert!(set.federated.reason.as_deref().is_some_and(|r| r.contains("联邦源")));
+        assert!(
+            set.accelerated
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.contains("绑定"))
+        );
+        assert!(
+            set.federated
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.contains("联邦源"))
+        );
     }
 
     #[test]
@@ -124,7 +135,10 @@ mod tests {
         let availability = accelerated_of(&bound_to(false, "mysql_native"));
         assert!(!availability.available);
         assert!(
-            availability.reason.as_deref().is_some_and(|r| r.contains("分析源")),
+            availability
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.contains("分析源")),
             "{availability:?}"
         );
         assert!(accelerated_of(&bound_to(true, "mysql_native")).available);
@@ -135,14 +149,24 @@ mod tests {
         // 引擎的 `local_accel_support` 才是唯一判据：这里只转述它的拒绝，不自己列黑名单
         let availability = accelerated_of(&bound_to(true, "oracle_19c"));
         assert!(!availability.available);
-        assert!(availability.reason.as_deref().is_some_and(|r| r.contains("Secret")));
+        assert!(
+            availability
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.contains("Secret"))
+        );
     }
 
     #[test]
     fn accel_refuses_unknown_driver() {
         let availability = accelerated_of(&bound_to(true, "weird_db"));
         assert!(!availability.available);
-        assert!(availability.reason.as_deref().is_some_and(|r| r.contains("weird_db")));
+        assert!(
+            availability
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.contains("weird_db"))
+        );
     }
 
     #[test]

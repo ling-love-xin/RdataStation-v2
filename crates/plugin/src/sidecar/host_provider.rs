@@ -37,12 +37,11 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::sidecar::host::{
-    HostApiError, HostApiProvider, HostCredentialPrompt, HostNotifier, HostSshTunnel, LogLevel,
-    LogParams, NotifyParams, NotifyResult, RequestCredentialParams, RequestCredentialResult,
-    ResolveSecretParams, ResolveSecretResult, SshCloseTunnelParams, SshOpenTunnelParams,
-    SshOpenTunnelResult, StorageGetParams, StorageGetResult, StorageSetParams,
     HOST_NOTIFY, HOST_REQUEST_CREDENTIAL, HOST_SECRET_RESOLVE, HOST_SSH_CLOSE_TUNNEL,
-    HOST_SSH_OPEN_TUNNEL,
+    HOST_SSH_OPEN_TUNNEL, HostApiError, HostApiProvider, HostCredentialPrompt, HostNotifier,
+    HostSshTunnel, LogLevel, LogParams, NotifyParams, NotifyResult, RequestCredentialParams,
+    RequestCredentialResult, ResolveSecretParams, ResolveSecretResult, SshCloseTunnelParams,
+    SshOpenTunnelParams, SshOpenTunnelResult, StorageGetParams, StorageGetResult, StorageSetParams,
 };
 use crate::sidecar::secret_store::{SecretStore, SecretStoreError};
 
@@ -492,10 +491,11 @@ impl PluginKvStore {
         })?;
         // 过期：删掉再当不存在（懒清理，不留死数据）
         if let Some(at) = entry.expires_at
-            && now >= at {
-                let _ = std::fs::remove_file(&path);
-                return Ok(StorageGetResult::default());
-            }
+            && now >= at
+        {
+            let _ = std::fs::remove_file(&path);
+            return Ok(StorageGetResult::default());
+        }
         Ok(StorageGetResult {
             value: Some(entry.value),
         })
@@ -523,14 +523,12 @@ impl PluginKvStore {
             })?;
         }
         // `ttl_secs = 0` 与 `None` 同义（永久）：写下去立刻过期不是"零秒后删"该有的语义
-        let expires_at = ttl_secs
-            .filter(|ttl| *ttl > 0)
-            .map(|ttl| {
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() + u64::from(ttl))
-                    .unwrap_or(0)
-            });
+        let expires_at = ttl_secs.filter(|ttl| *ttl > 0).map(|ttl| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() + u64::from(ttl))
+                .unwrap_or(0)
+        });
         let entry = KvEntry {
             value: value.clone(),
             expires_at,
@@ -613,7 +611,10 @@ mod tests {
         let m = cap_log_module(&long_module);
         assert!(m.is_truncated());
         assert_eq!(
-            m.as_str().strip_suffix(TRUNCATION_MARK).unwrap_or_default().len(),
+            m.as_str()
+                .strip_suffix(TRUNCATION_MARK)
+                .unwrap_or_default()
+                .len(),
             MAX_LOG_MODULE_CHARS
         );
 
@@ -634,9 +635,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let mut p = DefaultHostProvider {
             plugin_id: "com.example.ext".into(),
-            store: PluginKvStore {
-                base: dir.clone(),
-            },
+            store: PluginKvStore { base: dir.clone() },
             secrets: None,
             ssh_tunnel: None,
             credential_prompt: None,
@@ -748,7 +747,10 @@ mod tests {
             .as_secs();
         // 哪怕是现在 + 一年，也还在
         assert_eq!(
-            store.get_at("forever", "ns", now + 365 * 24 * 3600).unwrap().value,
+            store
+                .get_at("forever", "ns", now + 365 * 24 * 3600)
+                .unwrap()
+                .value,
             Some(json!("v"))
         );
         // 与不传 ttl 的记录同形状（expires_at 都不写）
@@ -769,7 +771,10 @@ mod tests {
             .set("big", &json!(huge), "ns", None)
             .expect_err("超过上限必须拒");
         assert!(matches!(err, HostApiError::Rejected { .. }), "{err:?}");
-        assert!(!dir.join("ns").join("big.json").exists(), "拒了就不该留文件");
+        assert!(
+            !dir.join("ns").join("big.json").exists(),
+            "拒了就不该留文件"
+        );
         // 没有残留临时文件（失败发生在写盘之前）
         let leftovers: Vec<_> = std::fs::read_dir(&dir)
             .map(|rd| {
@@ -891,7 +896,9 @@ mod tests {
         let store = store_in(&dir);
         let value = json!({"token": "abc", "n": 42});
         let bytes = store.set("k", &value, "ns", None).unwrap();
-        let on_disk = std::fs::metadata(dir.join("ns").join("k.json")).unwrap().len();
+        let on_disk = std::fs::metadata(dir.join("ns").join("k.json"))
+            .unwrap()
+            .len();
         assert_eq!(bytes, on_disk, "审计 bytes 必须等于磁盘文件大小");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -961,8 +968,7 @@ mod tests {
             }
         }
 
-        let mut p =
-            DefaultHostProvider::new("com.example.ext").with_secret_store(Arc::new(Mock));
+        let mut p = DefaultHostProvider::new("com.example.ext").with_secret_store(Arc::new(Mock));
         let got = p
             .resolve_secret(&ResolveSecretParams {
                 secret_ref: SecretRef::new("kss://auth/a1/password"),
@@ -998,7 +1004,10 @@ mod tests {
         };
         let capped = cap_notify_params(&params);
 
-        assert_eq!(capped.title.chars().count(), MAX_NOTIFY_TITLE_CHARS + TRUNCATION_MARK.chars().count());
+        assert_eq!(
+            capped.title.chars().count(),
+            MAX_NOTIFY_TITLE_CHARS + TRUNCATION_MARK.chars().count()
+        );
         assert!(capped.title.ends_with(TRUNCATION_MARK));
         assert_eq!(
             capped.body.chars().count(),
@@ -1057,10 +1066,12 @@ mod tests {
         }
         impl HostNotifier for Mock {
             fn notify(&self, params: &NotifyParams) -> Result<NotifyResult, HostApiError> {
-                self.seen
-                    .lock()
-                    .unwrap()
-                    .push(format!("{:?}|{}|{}", params.level, params.title, params.actions.len()));
+                self.seen.lock().unwrap().push(format!(
+                    "{:?}|{}|{}",
+                    params.level,
+                    params.title,
+                    params.actions.len()
+                ));
                 Ok(NotifyResult {
                     clicked: Some("open-log".into()),
                 })
@@ -1129,10 +1140,11 @@ mod tests {
                 &self,
                 params: &RequestCredentialParams,
             ) -> Result<RequestCredentialResult, HostApiError> {
-                self.calls
-                    .lock()
-                    .unwrap()
-                    .push(format!("{}|{}", params.kind, params.save_as.clone().unwrap_or_default()));
+                self.calls.lock().unwrap().push(format!(
+                    "{}|{}",
+                    params.kind,
+                    params.save_as.clone().unwrap_or_default()
+                ));
                 Ok(RequestCredentialResult {
                     secret_ref: SecretRef::new("kss://auth/a1/password"),
                     remembered: true,
@@ -1159,14 +1171,12 @@ mod tests {
                 retry_count: None,
             })
             .unwrap_err();
-        assert!(
-            matches!(err, HostApiError::InvalidParams { .. }),
-            "{err:?}"
-        );
+        assert!(matches!(err, HostApiError::InvalidParams { .. }), "{err:?}");
         assert_eq!(mock.calls.lock().unwrap().len(), 1, "空 kind 不应触发提示");
     }
 
-    fn open_params() -> SshOpenTunnelParams {        SshOpenTunnelParams {
+    fn open_params() -> SshOpenTunnelParams {
+        SshOpenTunnelParams {
             ssh_connection_id: "ssh-prod".into(),
             remote_host: "127.0.0.1".into(),
             remote_port: 5432,

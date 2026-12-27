@@ -1,7 +1,7 @@
 //! 标签分区、别名行与内容预览分区。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 /// 标签分区：chips（每个带 ×）+ 「＋ 标签」。
 ///
@@ -10,15 +10,25 @@ use super::*;
 ///
 /// chip 用 gpui-kit `tag::Tag`（规格 §7.2 UI 统一；Small 档字号/内距最接近原自绘 chip），
 /// 关闭入口组合 `Button::ghost` 内嵌（0.7.1 `Tag` 无内置 ×，决策 D5）。
-pub(crate) fn render_tag_section(detail: &ArchiveDetail, actions: Option<&DetailActions>, cx: &App) -> Div {
+pub(crate) fn render_tag_section(
+    detail: &ArchiveDetail,
+    actions: Option<&DetailActions>,
+    cx: &App,
+) -> Div {
     let muted = cx.theme().colors.muted_foreground;
     // 判据走 [`crate::model::can_edit_tags`]（与右键菜单同一份）：全局行没有项目标签归属，
     // 旧判据只看项目只读，于是全局行详情也能摘标签。
-    let can_edit = actions.is_some_and(|a| crate::model::can_edit_tags(&detail.action_context(a.read_only, 1)));
+    let can_edit = actions
+        .is_some_and(|a| crate::model::can_edit_tags(&detail.action_context(a.read_only, 1)));
 
     let mut chips = div().h_flex().w_full().flex_wrap().items_center().gap_1();
     if detail.tags.is_empty() {
-        chips = chips.child(div().text_xs().text_color(muted).child(tr("（还没有标签）")));
+        chips = chips.child(
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child(tr("（还没有标签）")),
+        );
     }
     for chip in &detail.tags {
         let mut line = Tag::secondary()
@@ -27,30 +37,31 @@ pub(crate) fn render_tag_section(detail: &ArchiveDetail, actions: Option<&Detail
             .gap_1()
             .child(chip.name.clone());
         if let Some(actions) = actions
-            && can_edit {
-                // × = 去掉这个标签（不再要一次确认：重新打上只需两步）。
-                // 语义按钮（不是自绘 div）：自带 hover / 焦点 / 键盘，且命中区有 20px 下限。
-                let host = actions.host.clone();
-                // 闭包是 `Fn` 且比 `detail` 活得久：每枚 chip 各拷一份带走。
-                let detail = detail.clone();
-                let tag_id = chip.id.clone();
-                let remove_id = format!("archive-tag-remove-{}", chip.id);
-                line = line.child(
-                    Button::new(SharedString::from(remove_id))
-                        .ghost()
-                        .xsmall()
-                        .debug_selector({
-                            let id = chip.id.clone();
-                            move || format!("archive-tag-remove-{id}")
-                        })
-                        .label("×")
-                        .text_color(muted)
-                        .tooltip(tr("从这个存档上摘掉这个标签"))
-                        .on_click(move |_, window, cx| {
-                            host.request_remove_tag(&detail, &tag_id, window, cx)
-                        }),
-                );
-            }
+            && can_edit
+        {
+            // × = 去掉这个标签（不再要一次确认：重新打上只需两步）。
+            // 语义按钮（不是自绘 div）：自带 hover / 焦点 / 键盘，且命中区有 20px 下限。
+            let host = actions.host.clone();
+            // 闭包是 `Fn` 且比 `detail` 活得久：每枚 chip 各拷一份带走。
+            let detail = detail.clone();
+            let tag_id = chip.id.clone();
+            let remove_id = format!("archive-tag-remove-{}", chip.id);
+            line = line.child(
+                Button::new(SharedString::from(remove_id))
+                    .ghost()
+                    .xsmall()
+                    .debug_selector({
+                        let id = chip.id.clone();
+                        move || format!("archive-tag-remove-{id}")
+                    })
+                    .label("×")
+                    .text_color(muted)
+                    .tooltip(tr("从这个存档上摘掉这个标签"))
+                    .on_click(move |_, window, cx| {
+                        host.request_remove_tag(&detail, &tag_id, window, cx)
+                    }),
+            );
+        }
         chips = chips.child(line);
     }
 
@@ -104,7 +115,11 @@ pub(crate) fn render_tag_section(detail: &ArchiveDetail, actions: Option<&Detail
 ///
 /// 判据走 [`can_rename`]（与右键菜单、`F2` 同一份）：全局行与只读项目都不给入口——
 /// 旧判据只看项目只读，于是**全局行详情的名字也能点**，点下去必然失败。
-pub(crate) fn name_link(detail: &ArchiveDetail, actions: Option<&DetailActions>, foreground: Hsla) -> Div {
+pub(crate) fn name_link(
+    detail: &ArchiveDetail,
+    actions: Option<&DetailActions>,
+    foreground: Hsla,
+) -> Div {
     let base = div()
         .min_w_0()
         .text_sm()

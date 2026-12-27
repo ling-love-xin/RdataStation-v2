@@ -81,7 +81,11 @@ fn status_bar_names_the_document_language(cx: &mut TestAppContext) {
     draw(cx);
 
     cx.update(|_window, cx| {
-        let right = view.read(cx).status(cx).text_for(Slot::Right).unwrap_or_default();
+        let right = view
+            .read(cx)
+            .status(cx)
+            .text_for(Slot::Right)
+            .unwrap_or_default();
         assert!(right.contains("Python"), "右段必须点名当前语言：{right}");
     });
 }
@@ -98,7 +102,11 @@ fn the_toolbar_right_cluster_shows_the_binding_and_toggles_a_user_lock(cx: &mut 
     });
     draw(cx);
 
-    for id in ["editor-toolbar-channel", "editor-toolbar-connection", "editor-ro-lock"] {
+    for id in [
+        "editor-toolbar-channel",
+        "editor-toolbar-connection",
+        "editor-ro-lock",
+    ] {
         assert!(
             cx.debug_bounds(id).is_some(),
             "工具栏右簇缺 `{id}`（三格必须真画出来，不能只停留在内容模型）"
@@ -131,7 +139,10 @@ fn the_toolbar_right_cluster_shows_the_binding_and_toggles_a_user_lock(cx: &mut 
         "只读开关应留在分组框外（框只圈执行落点三格）：{lock:?} vs {group:?}"
     );
     // 定制入口仍在最右：右簇是加在滚区与它之间的，不是替代
-    assert!(cx.debug_bounds("editor-toolbar-customize").is_some(), "定制入口必须仍在最右");
+    assert!(
+        cx.debug_bounds("editor-toolbar-customize").is_some(),
+        "定制入口必须仍在最右"
+    );
 
     cx.update(|_window, cx| {
         assert!(!view.read(cx).user_locked(), "默认可编辑");
@@ -154,7 +165,11 @@ fn the_toolbar_right_cluster_shows_the_binding_and_toggles_a_user_lock(cx: &mut 
         assert!(cluster.locked(), "用户手动只读 → 锁按钮按下");
         assert!(cluster.user_lock(), "按下原因是 user 这一维");
         assert_eq!(cluster.lock_tooltip(), "只读（点击切回编辑）");
-        let right = view.read(cx).status(cx).text_for(Slot::Right).unwrap_or_default();
+        let right = view
+            .read(cx)
+            .status(cx)
+            .text_for(Slot::Right)
+            .unwrap_or_default();
         assert!(!right.contains("只读"), "状态栏不得重复只读事实：{right}");
     });
 
@@ -167,7 +182,11 @@ fn the_toolbar_right_cluster_shows_the_binding_and_toggles_a_user_lock(cx: &mut 
         assert!(!view.read(cx).user_locked());
         assert!(!view.read(cx).body().read(cx).read_only());
         assert!(!view.read(cx).right_cluster().locked(), "解锁后锁按钮抬起");
-        let left = view.read(cx).status(cx).text_for(Slot::Left).unwrap_or_default();
+        let left = view
+            .read(cx)
+            .status(cx)
+            .text_for(Slot::Left)
+            .unwrap_or_default();
         assert!(!left.contains("只读"), "解锁后不得留残留：{left}");
     });
 }
@@ -191,15 +210,23 @@ fn a_pushed_lock_snapshot_keeps_the_user_lock_and_still_announces_the_stronger_c
     });
     // 宿主再推一份「只有项目锁」的快照（快照里不带 user 维）
     cx.update(|_window, cx| {
-        view.update(cx, |view, cx| view.set_lock(ReadOnly::NONE.with_project(true), cx));
+        view.update(cx, |view, cx| {
+            view.set_lock(ReadOnly::NONE.with_project(true), cx)
+        });
     });
     draw(cx);
     cx.update(|_window, cx| {
-        assert!(view.read(cx).user_locked(), "宿主快照不得清掉用户自己的开关");
+        assert!(
+            view.read(cx).user_locked(),
+            "宿主快照不得清掉用户自己的开关"
+        );
         let cluster = view.read(cx).right_cluster();
         assert!(cluster.user_lock(), "用户那一维还在（按下态里带着它）");
         assert!(cluster.locked(), "两维同时锁着 → 锁按钮仍然按下");
-        assert!(!cluster.lock_clickable(), "项目锁在，用户点它解不了锁，必须置灰");
+        assert!(
+            !cluster.lock_clickable(),
+            "项目锁在，用户点它解不了锁，必须置灰"
+        );
         assert!(
             cluster.lock_tooltip().contains("项目只读模式"),
             "更强的成因先说项目：{}",
@@ -217,9 +244,16 @@ fn a_pushed_lock_snapshot_keeps_the_user_lock_and_still_announces_the_stronger_c
         assert!(view.read(cx).body().read(cx).read_only(), "仍然只读");
         let cluster = view.read(cx).right_cluster();
         assert!(cluster.user_lock(), "回到用户自己那一维");
-        assert!(cluster.lock_clickable(), "只剩 user 一维时用户可以解，按钮可点");
+        assert!(
+            cluster.lock_clickable(),
+            "只剩 user 一维时用户可以解，按钮可点"
+        );
         assert_eq!(cluster.lock_tooltip(), "只读（点击切回编辑）");
-        let right = view.read(cx).status(cx).text_for(Slot::Right).unwrap_or_default();
+        let right = view
+            .read(cx)
+            .status(cx)
+            .text_for(Slot::Right)
+            .unwrap_or_default();
         assert!(!right.contains("只读"), "状态栏仍然不重复只读事实：{right}");
     });
 }
@@ -264,9 +298,14 @@ fn has_selection_predicate_follows_the_kernel_selection(cx: &mut TestAppContext)
 #[gpui_kit::test]
 fn an_unbound_document_keeps_the_connection_slot_on_the_toolbar(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let panel = unbound_panel(vec![ExecCandidate::for_connection("conn-1", "销售库", true)]);
-    let (view, cx) = cx
-        .add_window_view(|window, cx| EditorView::new(panel, &SQL_PROFILE, "select 1;", window, cx));
+    let panel = unbound_panel(vec![ExecCandidate::for_connection(
+        "conn-1",
+        "销售库",
+        true,
+    )]);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(panel, &SQL_PROFILE, "select 1;", window, cx)
+    });
     draw(cx);
 
     assert!(
@@ -300,9 +339,9 @@ fn an_unbound_document_keeps_the_connection_slot_on_the_toolbar(cx: &mut TestApp
 /// 那正是"点名字与点 ▾ 没有任何区别"的成因。
 #[gpui_kit::test]
 fn the_connection_cell_left_half_opens_the_picker_dialog(cx: &mut TestAppContext) {
+    use gpui_kit::AppContext as _;
     use gpui_kit::component::Root;
     use gpui_kit::component::WindowExt as _;
-    use gpui_kit::AppContext as _;
     use rds_editor_ui::panel::{HostCommand, HostCommandArgs};
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -320,7 +359,11 @@ fn the_connection_cell_left_half_opens_the_picker_dialog(cx: &mut TestAppContext
             fired.borrow_mut().push((command.tag, command.args.clone()));
         }
     };
-    let panel = unbound_panel(vec![ExecCandidate::for_connection("conn-1", "销售库", true)]);
+    let panel = unbound_panel(vec![ExecCandidate::for_connection(
+        "conn-1",
+        "销售库",
+        true,
+    )]);
     let (_root, cx) = cx.add_window_view(move |window, cx| {
         let view = cx.new(|cx| {
             EditorView::new(panel, &SQL_PROFILE, "select 1;", window, cx).with_command_sink(sink)
@@ -380,7 +423,11 @@ fn toolbar_sections_keep_the_group_id_when_a_segment_disappears(cx: &mut TestApp
         })
     };
 
-    assert_eq!(groups(cx), (0..9).collect::<Vec<u32>>(), "默认布局 9 段，段带组 id 0..8");
+    assert_eq!(
+        groups(cx),
+        (0..9).collect::<Vec<u32>>(),
+        "默认布局 9 段，段带组 id 0..8"
+    );
 
     // 藏掉第 0 组（切换书签 + 函数手册）：组内无可见项 → 整段跳过
     for id in [ToolbarItemId::ToggleBookmark, ToolbarItemId::FunctionManual] {
@@ -490,4 +537,3 @@ fn asking_for_a_split_group_with_the_template_entry_is_refused(cx: &mut TestAppC
         "形态必须留在平铺，模板选择器才在树上"
     );
 }
-

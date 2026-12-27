@@ -99,8 +99,14 @@ mod tests {
             SqlDialect::Duckdb,
         );
         assert_eq!(state.kind, SqlPanelKind::Resources);
-        assert_eq!(state.rows[0], editor_model::sql_panel::PanelRow::new("表", "shop.orders"));
-        assert_eq!(state.rows[1], editor_model::sql_panel::PanelRow::new("CTE", "totals"));
+        assert_eq!(
+            state.rows[0],
+            editor_model::sql_panel::PanelRow::new("表", "shop.orders")
+        );
+        assert_eq!(
+            state.rows[1],
+            editor_model::sql_panel::PanelRow::new("CTE", "totals")
+        );
         assert!(
             labels(&state)
                 .iter()

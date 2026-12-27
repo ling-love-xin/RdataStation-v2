@@ -144,8 +144,8 @@ mod win {
 
     use windows_sys::Win32::Foundation::GlobalFree;
     use windows_sys::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-        SetClipboardData,
+        CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable,
+        OpenClipboard, SetClipboardData,
     };
     use windows_sys::Win32::System::Memory::{
         GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -171,11 +171,7 @@ mod win {
                 if !handle.is_null() {
                     let target = GlobalLock(handle);
                     if !target.is_null() {
-                        ptr::copy_nonoverlapping(
-                            bytes.as_ptr(),
-                            target as *mut u8,
-                            bytes.len(),
-                        );
+                        ptr::copy_nonoverlapping(bytes.as_ptr(), target as *mut u8, bytes.len());
                         GlobalUnlock(handle);
                         if !SetClipboardData(CF_HDROP, handle).is_null() {
                             ok = true;

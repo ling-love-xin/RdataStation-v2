@@ -379,20 +379,15 @@ impl<H: 'static> ConnectionDialogState<H> {
         }
         // 项目根自动预填，项目作用域无需手输；已填值（如编辑回读）不覆盖。
         if let Some(root) = session_root
-            && self.project_path.read(cx).value().trim().is_empty() {
-                self.project_path
-                    .update(cx, |s, cx| s.set_value(root, window, cx));
-            }
+            && self.project_path.read(cx).value().trim().is_empty()
+        {
+            self.project_path
+                .update(cx, |s, cx| s.set_value(root, window, cx));
+        }
         let state = Rc::clone(self);
         let shared_for_build = shared.clone();
         window.open_dialog(cx, move |dialog, window, cx| {
-            let panel = state.panel_ui(
-                entity.clone(),
-                shared_for_build.clone(),
-                false,
-                window,
-                cx,
-            );
+            let panel = state.panel_ui(entity.clone(), shared_for_build.clone(), false, window, cx);
             let state_close = Rc::clone(&state);
             let shared_close = shared_for_build.clone();
             dialog
@@ -436,7 +431,7 @@ impl<H: 'static> ConnectionDialogState<H> {
     /// 加底部动作条。逐帧调用（dialog builder 与窗口化预览共用）。
     ///
     /// `fill`：`true` = 窗口根视图（两列行吃 `flex_1` 铺满）；`false` = dialog（行高钉死，
-/// 保证切 Tab / 增删草稿不改变面板高度）。
+    /// 保证切 Tab / 增删草稿不改变面板高度）。
     fn panel_ui(
         self: &Rc<Self>,
         entity: Entity<H>,
@@ -593,18 +588,27 @@ impl<H: 'static> ConnectionDialogState<H> {
             // 项目里发起，所以项目下拉默认就有值、显示当前项目名，点开仍是下拉可改选；
             // 不再出现「选择项目…」空占位。编辑回读已预填的路径优先，不被覆盖。
             if self.project_path.read(cx).value().trim().is_empty()
-                && let Some(p) = shared.current_project() {
-                    let root = p.root.to_string_lossy().to_string();
-                    self.project_path
-                        .update(cx, |s, cx| s.set_value(root, window, cx));
-                }
+                && let Some(p) = shared.current_project()
+            {
+                let root = p.root.to_string_lossy().to_string();
+                self.project_path
+                    .update(cx, |s, cx| s.set_value(root, window, cx));
+            }
             // 项目根已预填时同步项目栏显示（编辑回读路径优先于会话默认值）。
             let prefilled = self.project_path.read(cx).value().to_string();
             self.sync_project_selection(&prefilled, window, cx);
             // 作用域 = 全局：项目不参与落库 → 清空下拉选中值，控件显示「全局」占位。
-            let scope_now = scope_label_or_default(&self.scope.read(cx).selected_value().map(|v| v.to_string()).unwrap_or_default());
+            let scope_now = scope_label_or_default(
+                &self
+                    .scope
+                    .read(cx)
+                    .selected_value()
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
+            );
             if !scope_from_label(&scope_now).includes_project() {
-                self.project_sel.update(cx, |s, cx| s.set_selected_index(None, window, cx));
+                self.project_sel
+                    .update(cx, |s, cx| s.set_selected_index(None, window, cx));
             }
             // 拉取一次元数据（认证/网络/环境引用选项 + 类型 / 驱动目录）。
             self.refresh_meta(window, cx);
@@ -689,18 +693,18 @@ impl<H: 'static> ConnectionDialogState<H> {
             let includes_project = scope_from_label(&scope_sel).includes_project();
             // 项目下拉 → 路径输入同步（render 为权威同步点，兜底）：选中普通项目时写回路径，
             // 保存与作用域预检统一读路径输入（单一数据源）；「＋ 新增项目」由确认订阅处理。
-            if includes_project
-                && let Some(label) = project_sel.read(cx).selected_value().cloned() {
-                    let path = project_options
-                        .borrow()
-                        .iter()
-                        .find(|(l, _)| l.as_str() == label.as_ref())
-                        .map(|(_, p)| p.clone())
-                        .unwrap_or_default();
-                    if !path.is_empty() && project_path.read(cx).value().trim() != path {
-                        project_path.update(cx, |s, cx| s.set_value(path.clone(), window, cx));
-                    }
+            if includes_project && let Some(label) = project_sel.read(cx).selected_value().cloned()
+            {
+                let path = project_options
+                    .borrow()
+                    .iter()
+                    .find(|(l, _)| l.as_str() == label.as_ref())
+                    .map(|(_, p)| p.clone())
+                    .unwrap_or_default();
+                if !path.is_empty() && project_path.read(cx).value().trim() != path {
+                    project_path.update(cx, |s, cx| s.set_value(path.clone(), window, cx));
                 }
+            }
             // ---- 当前驱动 / 类型同步（render 为权威同步点）----
             // 放在 `cx.theme()` 之前：地址占位需要 `url.update(cx, …)`（可变借用），
             // 而 `theme` 持有 `cx` 的不可变借用（两者不能并存）。
@@ -781,12 +785,10 @@ impl<H: 'static> ConnectionDialogState<H> {
                     })
                     .unwrap_or_default();
                 list.update(cx, |st, cx| {
-                    if st.delegate_mut().sync(
-                        &drafts_now,
-                        cursor_now,
-                        &live_fp.0,
-                        &live_fp.1,
-                    ) {
+                    if st
+                        .delegate_mut()
+                        .sync(&drafts_now, cursor_now, &live_fp.0, &live_fp.1)
+                    {
                         let ix = st.delegate().selected_path();
                         st.set_selected_index(ix, window, cx);
                         cx.notify();
@@ -805,8 +807,7 @@ impl<H: 'static> ConnectionDialogState<H> {
                     if now == written {
                         // 未被用户改过（仍是上次写入的默认值）→ 可重填
                         if let Some(d) = &current_driver {
-                            let defaults =
-                                driver_property_defaults(d.driver_properties.as_deref());
+                            let defaults = driver_property_defaults(d.driver_properties.as_deref());
                             if defaults != now {
                                 *props.borrow_mut() = defaults.clone();
                             }
@@ -836,7 +837,9 @@ impl<H: 'static> ConnectionDialogState<H> {
             let want_address_ph = if is_file_db {
                 address_field(&form_fields)
                     .and_then(|f| f.placeholder.clone())
-                    .unwrap_or_else(|| address_placeholder(current_driver.as_ref(), &selected_type_id))
+                    .unwrap_or_else(|| {
+                        address_placeholder(current_driver.as_ref(), &selected_type_id)
+                    })
             } else {
                 address_placeholder(current_driver.as_ref(), &selected_type_id)
             };
@@ -868,10 +871,11 @@ impl<H: 'static> ConnectionDialogState<H> {
                     // URI → 字段：只在串真的变了时解析；不完整 / 不可解析的分量保持原值。
                     let same_as_last = *state.uri_parsed_for.borrow() == url_now;
                     if !same_as_last && !url_now.trim().is_empty() {
-                        let (h, p, d) = crate::services::data_source_service::parse_url_host_port_db(
-                            &driver_id_fields,
-                            &url_now,
-                        );
+                        let (h, p, d) =
+                            crate::services::data_source_service::parse_url_host_port_db(
+                                &driver_id_fields,
+                                &url_now,
+                            );
                         if let Some(h) = h {
                             set_input_value(&host_input, h, window, cx);
                         }
@@ -891,10 +895,11 @@ impl<H: 'static> ConnectionDialogState<H> {
                         Some((d, u)) if d == &driver_id_fields && u == &url_now
                     );
                     if !already_synced && !url_now.trim().is_empty() {
-                        let (h, p, d) = crate::services::data_source_service::parse_url_host_port_db(
-                            &driver_id_fields,
-                            &url_now,
-                        );
+                        let (h, p, d) =
+                            crate::services::data_source_service::parse_url_host_port_db(
+                                &driver_id_fields,
+                                &url_now,
+                            );
                         set_input_value(&host_input, h.unwrap_or_default(), window, cx);
                         // URL 没带端口时用驱动声明的默认端口：切类型后不会残留上一种库的端口
                         // （实例：MySQL 草稿切 Oracle，端口仍显示 3306）。
@@ -934,9 +939,8 @@ impl<H: 'static> ConnectionDialogState<H> {
 
             // 两列行的分栏状态（可拖动侧栏；实体要在 `cx.theme()` 之前取——`theme` 借住 `cx`，
             // 之后再 `&mut cx` 拿实体会撞借用检查）。
-            let split_state = window.use_keyed_state("conn-body-split", cx, |_, _| {
-                ResizableState::default()
-            });
+            let split_state =
+                window.use_keyed_state("conn-body-split", cx, |_, _| ResizableState::default());
 
             // ---- 外壳分派 + 编辑态左树的列表 ----
             // 新建态保持页签（用户 2026-12-07 裁定），编辑态换成左树；判定只在 `shell_for` 一处。
@@ -989,9 +993,7 @@ impl<H: 'static> ConnectionDialogState<H> {
             // 后续一律按"有改动"处理——宁可多写一次，也不静默丢改动。
             if editing_now && current_driver.is_some() {
                 let need_baseline = self.save_baseline.borrow().is_none();
-                if need_baseline
-                    && let Some(input) = self.collect_current(cx)
-                {
+                if need_baseline && let Some(input) = self.collect_current(cx) {
                     *self.save_baseline.borrow_mut() = Some(save_fingerprint(&input));
                 }
             }
@@ -1007,44 +1009,50 @@ impl<H: 'static> ConnectionDialogState<H> {
                 DialogShell::LeftTree => legacy_tab_of(active_node_now),
                 DialogShell::Tabs => normalize_tab_index(active_tab.get(), is_file_db),
             };
-            let tab_bar = match shell {
-                DialogShell::LeftTree => None,
-                DialogShell::Tabs => {
-                    let tab_selected = visible_tab_index(&tab_defs, tab_ix_now);
-                    Some(div().border_b_1().border_color(theme.colors.border).child(
-                        TabBar::new("conn-tabs")
-                            .underline()
-                            .with_size(Size::Small)
-                            .selected_index(tab_selected)
-                            // 标题（常规/网络/高级）本身只有两个字，`underline` 变体左右的
-                            // inner padding 是 0，标签之间只剩 TabBar 的 12px 间隔 → 显得挤。
-                            // 每个页签自己补 12px 左右内距（下划线随之变宽），不改组件实现。
-                            .children(
-                                tab_defs
-                                    .iter()
-                                    .map(|(label, _)| Tab::new().label(*label).px(rems(GAP_LG))),
-                            )
-                            .on_click({
-                                let defs = tab_defs.clone();
-                                let active_tab = active_tab.clone();
-                                let entity = entity.clone();
-                                move |ix, _window, app| {
-                                    if let Some((_, tab_ix)) = defs.get(*ix) {
-                                        active_tab.set(*tab_ix);
-                                        entity.update(app, |_, cx| cx.notify());
-                                    }
-                                }
-                            }),
-                    ))
-                }
-            };
+            let tab_bar =
+                match shell {
+                    DialogShell::LeftTree => None,
+                    DialogShell::Tabs => {
+                        let tab_selected = visible_tab_index(&tab_defs, tab_ix_now);
+                        Some(
+                            div().border_b_1().border_color(theme.colors.border).child(
+                                TabBar::new("conn-tabs")
+                                    .underline()
+                                    .with_size(Size::Small)
+                                    .selected_index(tab_selected)
+                                    // 标题（常规/网络/高级）本身只有两个字，`underline` 变体左右的
+                                    // inner padding 是 0，标签之间只剩 TabBar 的 12px 间隔 → 显得挤。
+                                    // 每个页签自己补 12px 左右内距（下划线随之变宽），不改组件实现。
+                                    .children(tab_defs.iter().map(|(label, _)| {
+                                        Tab::new().label(*label).px(rems(GAP_LG))
+                                    }))
+                                    .on_click({
+                                        let defs = tab_defs.clone();
+                                        let active_tab = active_tab.clone();
+                                        let entity = entity.clone();
+                                        move |ix, _window, app| {
+                                            if let Some((_, tab_ix)) = defs.get(*ix) {
+                                                active_tab.set(*tab_ix);
+                                                entity.update(app, |_, cx| cx.notify());
+                                            }
+                                        }
+                                    }),
+                            ),
+                        )
+                    }
+                };
 
             // ---- 单列分组大纲：共用的分组构造器（常规与高级 Tab 同一套排版）----
             // 分组标题行 = 折叠手柄；折叠态存 `collapsed_sections`（纯 UI 偏好）。
             let make_section = {
                 let state = state.clone();
                 let entity = entity.clone();
-                move |id: &'static str, icon: Icon, color: Hsla, title: &str, body: AnyElement| -> Div {
+                move |id: &'static str,
+                      icon: Icon,
+                      color: Hsla,
+                      title: &str,
+                      body: AnyElement|
+                      -> Div {
                     let collapsed = state.section_collapsed(id);
                     let state_click = state.clone();
                     let entity_click = entity.clone();
@@ -1073,7 +1081,12 @@ impl<H: 'static> ConnectionDialogState<H> {
                 .as_ref()
                 .map(|d| driver_source_text(state.driver_source(&d.id).as_ref()));
             let capability_panel = || {
-                capability_panel_ui(&derived, current_driver.as_ref(), source_text.clone(), theme)
+                capability_panel_ui(
+                    &derived,
+                    current_driver.as_ref(),
+                    source_text.clone(),
+                    theme,
+                )
             };
             // 驱动属性面板（同上）：key-value 动态增删 + 每行「去向」标注。
             let driver_props_panel = || {
@@ -1258,7 +1271,11 @@ impl<H: 'static> ConnectionDialogState<H> {
                         .w_full()
                         .v_flex()
                         .gap(rems(GAP_MD))
-                        .child(driver_props_page_ui(driver_props_panel(), theme, &make_section))
+                        .child(driver_props_page_ui(
+                            driver_props_panel(),
+                            theme,
+                            &make_section,
+                        ))
                         .child(general_page(cx)),
                     _ => connection_page(cx),
                 },
@@ -1353,20 +1370,42 @@ impl<H: 'static> ConnectionDialogState<H> {
                 let driver = driver.clone();
                 let result = result.clone();
                 let state = ConnectionDialogState::<H>::cloned_state(
-                    name.clone(), url.clone(), user.clone(), pass.clone(), driver.clone(),
-                    remark.clone(), auth_method.clone(), auth_ref.clone(), network_ref.clone(), state.network_refs.clone(), env.clone(),
-                    auth_list.clone(), network_list.clone(), env_list.clone(),
-                    save_credentials.clone(), show_system_objects.clone(),
-                    show_all_databases.clone(), oracle_naming.clone(), ssl_enabled.clone(),
-                    cache_path.clone(), session_schema.clone(), session_keepalive.clone(),
+                    name.clone(),
+                    url.clone(),
+                    user.clone(),
+                    pass.clone(),
+                    driver.clone(),
+                    remark.clone(),
+                    auth_method.clone(),
+                    auth_ref.clone(),
+                    network_ref.clone(),
+                    state.network_refs.clone(),
+                    env.clone(),
+                    auth_list.clone(),
+                    network_list.clone(),
+                    env_list.clone(),
+                    save_credentials.clone(),
+                    show_system_objects.clone(),
+                    show_all_databases.clone(),
+                    oracle_naming.clone(),
+                    ssl_enabled.clone(),
+                    cache_path.clone(),
+                    session_schema.clone(),
+                    session_keepalive.clone(),
                     session_pre_query.clone(),
                     session_bootstrap.clone(),
                     session_bootstrap_ignore_errors.clone(),
                     error_connect_ms.clone(),
                     props.clone(),
-                    scope.clone(), ssl_mode.clone(), ssl_ca.clone(),
-                    ssl_cert.clone(), ssl_key.clone(), sec_overrides.clone(),
-                    drivers_list.clone(), selected_type.clone(), tags_input.clone(),
+                    scope.clone(),
+                    ssl_mode.clone(),
+                    ssl_ca.clone(),
+                    ssl_cert.clone(),
+                    ssl_key.clone(),
+                    sec_overrides.clone(),
+                    drivers_list.clone(),
+                    selected_type.clone(),
+                    tags_input.clone(),
                 );
                 let entity = entity.clone();
                 let project_path = project_path.clone();
@@ -1408,8 +1447,9 @@ impl<H: 'static> ConnectionDialogState<H> {
                             set_result_ok(
                                 &result,
                                 false,
-                                blocker_message(list.as_slice())
-                                    .unwrap_or_else(|| tr("请填写名称、驱动与连接 URL").to_string()),
+                                blocker_message(list.as_slice()).unwrap_or_else(|| {
+                                    tr("请填写名称、驱动与连接 URL").to_string()
+                                }),
                             );
                         }
                         entity.update(app, |_, cx| cx.notify());
@@ -1418,7 +1458,11 @@ impl<H: 'static> ConnectionDialogState<H> {
                     let project_root = {
                         let v = project_path.read(app).value().to_string();
                         let v = v.trim();
-                        if v.is_empty() { None } else { Some(v.to_string()) }
+                        if v.is_empty() {
+                            None
+                        } else {
+                            Some(v.to_string())
+                        }
                     };
                     busy.set(BusyOp::Test);
                     set_result(&result, ResultLevel::Info, tr("测试中…"));
@@ -1524,7 +1568,9 @@ impl<H: 'static> ConnectionDialogState<H> {
                     set_result(
                         &result,
                         ResultLevel::Info,
-                        format!("已暂存「{label}」，并新建空草稿（可继续填写下一条；保存并退出时统一提交）"),
+                        format!(
+                            "已暂存「{label}」，并新建空草稿（可继续填写下一条；保存并退出时统一提交）"
+                        ),
                     );
                     shared.dialog_redraw(app);
                     entity.update(app, |_, cx| cx.notify());
@@ -1535,20 +1581,42 @@ impl<H: 'static> ConnectionDialogState<H> {
             let do_batch_commit: Rc<dyn Fn(&mut Window, &mut App)> = {
                 let dialog = Rc::clone(&state);
                 let state = ConnectionDialogState::<H>::cloned_state(
-                    name.clone(), url.clone(), user.clone(), pass.clone(), driver.clone(),
-                    remark.clone(), auth_method.clone(), auth_ref.clone(), network_ref.clone(), dialog.network_refs.clone(), env.clone(),
-                    auth_list.clone(), network_list.clone(), env_list.clone(),
-                    save_credentials.clone(), show_system_objects.clone(),
-                    show_all_databases.clone(), oracle_naming.clone(), ssl_enabled.clone(),
-                    cache_path.clone(), session_schema.clone(), session_keepalive.clone(),
+                    name.clone(),
+                    url.clone(),
+                    user.clone(),
+                    pass.clone(),
+                    driver.clone(),
+                    remark.clone(),
+                    auth_method.clone(),
+                    auth_ref.clone(),
+                    network_ref.clone(),
+                    dialog.network_refs.clone(),
+                    env.clone(),
+                    auth_list.clone(),
+                    network_list.clone(),
+                    env_list.clone(),
+                    save_credentials.clone(),
+                    show_system_objects.clone(),
+                    show_all_databases.clone(),
+                    oracle_naming.clone(),
+                    ssl_enabled.clone(),
+                    cache_path.clone(),
+                    session_schema.clone(),
+                    session_keepalive.clone(),
                     session_pre_query.clone(),
                     session_bootstrap.clone(),
                     session_bootstrap_ignore_errors.clone(),
                     error_connect_ms.clone(),
                     props.clone(),
-                    scope.clone(), ssl_mode.clone(), ssl_ca.clone(),
-                    ssl_cert.clone(), ssl_key.clone(), sec_overrides.clone(),
-                    drivers_list.clone(), selected_type.clone(), tags_input.clone(),
+                    scope.clone(),
+                    ssl_mode.clone(),
+                    ssl_ca.clone(),
+                    ssl_cert.clone(),
+                    ssl_key.clone(),
+                    sec_overrides.clone(),
+                    drivers_list.clone(),
+                    selected_type.clone(),
+                    tags_input.clone(),
                 );
                 let name = name.clone();
                 let url = url.clone();
@@ -1571,11 +1639,11 @@ impl<H: 'static> ConnectionDialogState<H> {
                     }
                     // 1) 收集待提交条目：编辑中的连接（表单实时 collect）＋ 草稿箱全部条目。
                     let mut pending: Vec<(
-                        Option<usize>,   // 草稿箱下标（编辑条目为 None，不在草稿箱）
-                        Option<String>,  // saved_id（Some = update；None = save）
+                        Option<usize>,  // 草稿箱下标（编辑条目为 None，不在草稿箱）
+                        Option<String>, // saved_id（Some = update；None = save）
                         DataSourceSaveInput,
-                        Option<String>,  // 落库目标项目路径（编辑条目用表单，草稿用各自快照）
-                        Vec<String>,     // 分组 id
+                        Option<String>, // 落库目标项目路径（编辑条目用表单，草稿用各自快照）
+                        Vec<String>,    // 分组 id
                     )> = Vec::new();
                     // 刀 9b：编辑条目被判「没改动」（只有这一条有基线；草稿箱条目每次都是新建）。
                     let mut edit_unchanged = false;
@@ -1645,11 +1713,15 @@ impl<H: 'static> ConnectionDialogState<H> {
                     // 位置必须在 `staging_flush` **之前**：第一遍在这里就返回，草稿只会在第二遍刷一次，
                     // 否则重入时会把同一份表单刷两遍进草稿箱。
                     if let Some(cid) = &editing {
-                        let will_write = pending
-                            .iter()
-                            .any(|(idx, id, _, _, _)| idx.is_none() && id.as_deref() == Some(cid.as_str()));
+                        let will_write = pending.iter().any(|(idx, id, _, _, _)| {
+                            idx.is_none() && id.as_deref() == Some(cid.as_str())
+                        });
                         let answered = *dialog.reconnect_decision.borrow();
-                        if needs_reconnect_prompt(will_write, answered, shared.is_connection_open(cid)) {
+                        if needs_reconnect_prompt(
+                            will_write,
+                            answered,
+                            shared.is_connection_open(cid),
+                        ) {
                             let shown = name.read(app).value().to_string();
                             let shown = if shown.trim().is_empty() {
                                 cid.clone()
@@ -1732,9 +1804,9 @@ impl<H: 'static> ConnectionDialogState<H> {
                     let total = pending.len();
                     // 刀 9b：作答「保存并重连」且这条连接确实进了 pending 才带 id 进续体。
                     let wrote_this_connection = editing.as_ref().is_some_and(|cid| {
-                        pending
-                            .iter()
-                            .any(|(idx, id, _, _, _)| idx.is_none() && id.as_deref() == Some(cid.as_str()))
+                        pending.iter().any(|(idx, id, _, _, _)| {
+                            idx.is_none() && id.as_deref() == Some(cid.as_str())
+                        })
                     });
                     let reconnect_id = if should_reconnect(
                         *dialog.reconnect_decision.borrow(),
@@ -1745,8 +1817,7 @@ impl<H: 'static> ConnectionDialogState<H> {
                         None
                     };
                     // 列表刷新用**当前会话项目根**（保存落点由各条目 project_path 决定，可不同）。
-                    let session_root = shared.current_project()
-                        .map(|p| p.root.clone());
+                    let session_root = shared.current_project().map(|p| p.root.clone());
                     busy.set(BusyOp::Save);
                     set_result(
                         &result,
@@ -1964,103 +2035,100 @@ impl<H: 'static> ConnectionDialogState<H> {
             };
 
             let mut body = div()
-                        .id("conn-body-row")
-                        // 测试快照：两列行的几何基准（行高恒定 = 切 Tab / 增删草稿不改变对话框高度；
-                        // 右列各子项必须装在这一行里）。
-                        .test_support()
-                        .h_flex()
-                        .items_stretch()
-                        .gap_4()
-                        // 快捷键 context：绑定在 app 层（Ctrl+Enter 保存 / Ctrl+T 测试 / ↑↓ 切换条目）。
-                        // 焦点在输入框内时，Input 处理键后 `Enter` 会 propagate 到此兜底。
-                        .key_context("connection-dialog")
-                        .on_action({
-                            // Ctrl+Enter 的语义随态走：新建态 = 暂存一条（继续填下一条），
-                            // 编辑态 = 直接应用这一条（编辑态没有草稿可暂存）。
-                            let do_stage = do_stage.clone();
-                            let do_commit = do_batch_commit.clone();
-                            let editing_for_key = editing_id.clone();
-                            move |_: &SaveConnection, window, app| {
-                                if editing_for_key.borrow().is_some() {
-                                    do_commit(window, app);
-                                } else {
-                                    do_stage(window, app);
-                                }
+                .id("conn-body-row")
+                // 测试快照：两列行的几何基准（行高恒定 = 切 Tab / 增删草稿不改变对话框高度；
+                // 右列各子项必须装在这一行里）。
+                .test_support()
+                .h_flex()
+                .items_stretch()
+                .gap_4()
+                // 快捷键 context：绑定在 app 层（Ctrl+Enter 保存 / Ctrl+T 测试 / ↑↓ 切换条目）。
+                // 焦点在输入框内时，Input 处理键后 `Enter` 会 propagate 到此兜底。
+                .key_context("connection-dialog")
+                .on_action({
+                    // Ctrl+Enter 的语义随态走：新建态 = 暂存一条（继续填下一条），
+                    // 编辑态 = 直接应用这一条（编辑态没有草稿可暂存）。
+                    let do_stage = do_stage.clone();
+                    let do_commit = do_batch_commit.clone();
+                    let editing_for_key = editing_id.clone();
+                    move |_: &SaveConnection, window, app| {
+                        if editing_for_key.borrow().is_some() {
+                            do_commit(window, app);
+                        } else {
+                            do_stage(window, app);
+                        }
+                    }
+                })
+                .on_action({
+                    let do_test = do_test.clone();
+                    move |_: &TestConnection, window, app| {
+                        do_test(window, app);
+                    }
+                })
+                .on_action({
+                    let state = state.clone();
+                    let shared = shared.clone();
+                    move |_: &DraftPrev, window, app| {
+                        let cur = state.draft_cursor.get();
+                        if cur > 0 {
+                            state.staging_select(cur - 1, window, app);
+                            shared.dialog_redraw(app);
+                        }
+                    }
+                })
+                .on_action({
+                    let state = state.clone();
+                    let shared = shared.clone();
+                    move |_: &DraftNext, window, app| {
+                        let cur = state.draft_cursor.get();
+                        let len = state.drafts.borrow().len();
+                        if cur + 1 < len {
+                            state.staging_select(cur + 1, window, app);
+                            shared.dialog_redraw(app);
+                        }
+                    }
+                })
+                // 单行 Input 在 Enter 时不拦截而是 emit + propagate（gpui-base 行为）：
+                // 此处只接管 secondary（Ctrl+Enter）作保存，普通 Enter 不处理。
+                .on_action({
+                    let do_stage = do_stage.clone();
+                    let do_commit = do_batch_commit.clone();
+                    let editing_for_enter = editing_id.clone();
+                    let driver_filter = driver_filter.clone();
+                    let types_for_key = types_list.clone();
+                    let drivers_for_key = drivers_list.clone();
+                    let state_for_key = state.clone();
+                    let entity_for_key = entity.clone();
+                    let shared_for_key = shared.clone();
+                    move |action: &InputEnter, window, app| {
+                        if action.secondary {
+                            // 与 Ctrl+Enter 同一口径：新建态暂存、编辑态应用。
+                            if editing_for_enter.borrow().is_some() {
+                                do_commit(window, app);
+                            } else {
+                                do_stage(window, app);
                             }
-                        })
-                        .on_action({
-                            let do_test = do_test.clone();
-                            move |_: &TestConnection, window, app| {
-                                do_test(window, app);
-                            }
-                        })
-                        .on_action({
-                            let state = state.clone();
-                            let shared = shared.clone();
-                            move |_: &DraftPrev, window, app| {
-                                let cur = state.draft_cursor.get();
-                                if cur > 0 {
-                                    state.staging_select(cur - 1, window, app);
-                                    shared.dialog_redraw(app);
-                                }
-                            }
-                        })
-                        .on_action({
-                            let state = state.clone();
-                            let shared = shared.clone();
-                            move |_: &DraftNext, window, app| {
-                                let cur = state.draft_cursor.get();
-                                let len = state.drafts.borrow().len();
-                                if cur + 1 < len {
-                                    state.staging_select(cur + 1, window, app);
-                                    shared.dialog_redraw(app);
-                                }
-                            }
-                        })
-                        // 单行 Input 在 Enter 时不拦截而是 emit + propagate（gpui-base 行为）：
-                        // 此处只接管 secondary（Ctrl+Enter）作保存，普通 Enter 不处理。
-                        .on_action({
-                            let do_stage = do_stage.clone();
-                            let do_commit = do_batch_commit.clone();
-                            let editing_for_enter = editing_id.clone();
-                            let driver_filter = driver_filter.clone();
-                            let types_for_key = types_list.clone();
-                            let drivers_for_key = drivers_list.clone();
-                            let state_for_key = state.clone();
-                            let entity_for_key = entity.clone();
-                            let shared_for_key = shared.clone();
-                            move |action: &InputEnter, window, app| {
-                                if action.secondary {
-                                    // 与 Ctrl+Enter 同一口径：新建态暂存、编辑态应用。
-                                    if editing_for_enter.borrow().is_some() {
-                                        do_commit(window, app);
-                                    } else {
-                                        do_stage(window, app);
-                                    }
-                                    return;
-                                }
-                                // 搜索框里回车 = 选中第一个匹配的类型：
-                                // 类型树行是自绘可点行（Tab 到不了），这是**键盘可达的选型路径**。
-                                // 只在焦点确实在搜索框时生效（Input 的 Enter 会冒泡到本容器，
-                                // 其它输入框里的回车不该改选型）。
-                                let filter_presentation = driver_filter.read(app).presentation();
-                                if !filter_presentation.focus_handle().is_focused(window) {
-                                    return;
-                                }
-                                let filter = driver_filter.read(app).value().to_string();
-                                let types = types_for_key.borrow().clone();
-                                let drivers = drivers_for_key.borrow().clone();
-                                if let Some(type_id) =
-                                    first_selectable_type(&types, &drivers, &filter)
-                                {
-                                    // `select_type` 自带「无可用驱动不切换 + 结果行给原因」的守卫。
-                                    state_for_key.select_type(&type_id, window, app);
-                                    entity_for_key.update(app, |_, cx| cx.notify());
-                                    shared_for_key.dialog_redraw(app);
-                                }
-                            }
-                        })
-                        ;
+                            return;
+                        }
+                        // 搜索框里回车 = 选中第一个匹配的类型：
+                        // 类型树行是自绘可点行（Tab 到不了），这是**键盘可达的选型路径**。
+                        // 只在焦点确实在搜索框时生效（Input 的 Enter 会冒泡到本容器，
+                        // 其它输入框里的回车不该改选型）。
+                        let filter_presentation = driver_filter.read(app).presentation();
+                        if !filter_presentation.focus_handle().is_focused(window) {
+                            return;
+                        }
+                        let filter = driver_filter.read(app).value().to_string();
+                        let types = types_for_key.borrow().clone();
+                        let drivers = drivers_for_key.borrow().clone();
+                        if let Some(type_id) = first_selectable_type(&types, &drivers, &filter) {
+                            // `select_type` 自带「无可用驱动不切换 + 结果行给原因」的守卫。
+                            state_for_key.select_type(&type_id, window, app);
+                            entity_for_key.update(app, |_, cx| cx.notify());
+                            shared_for_key.dialog_redraw(app);
+                        }
+                    }
+                });
 
             // 两列行的高度：dialog 模式钉死行高（切 Tab / 增删草稿不改变面板高度），
             // 窗口模式吃 `flex_1` 铺满。行高 = `dialog_row_height(...)`（设计基准之外
@@ -2080,10 +2148,8 @@ impl<H: 'static> ConnectionDialogState<H> {
             // 宽度状态挂在窗口的 keyed state 上：同一窗口里关掉再开对话框，仍记得用户拖到的宽度。
             // 拖动范围见 `side_panel_width_range`（下限 8rem、上限 = 两列行宽的 2/5），
             // 上限取**实测行宽**而不是写死像素，窄窗口下不会出现「侧栏吃掉一半」。
-            let side_range = side_panel_width_range(
-                theme.font_size,
-                split_state.read(cx).container_size(),
-            );
+            let side_range =
+                side_panel_width_range(theme.font_size, split_state.read(cx).container_size());
             let side_width = theme.font_size * crate::ui::DIALOG_SIDEBAR_WIDTH;
 
             // 右列：Header + （页签壳）Tab 条 定高，内容区 `flex_1` 吃剩余高度

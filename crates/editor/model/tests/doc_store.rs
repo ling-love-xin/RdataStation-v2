@@ -7,10 +7,7 @@ use rds_editor_model::ids::DocumentId;
 use rds_editor_model::store::{DocumentStore, OpenOutcome, StoreError};
 
 fn doc(id: &str, path: Option<&str>) -> Doc {
-    Doc::new(
-        DocumentId::new(id),
-        path.map(PathBuf::from),
-    )
+    Doc::new(DocumentId::new(id), path.map(PathBuf::from))
 }
 
 #[test]
@@ -20,7 +17,12 @@ fn open_activates_the_document() {
     assert_eq!(s.open(doc("a", Some("a.sql"))), OpenOutcome::Opened);
     assert_eq!(s.len(), 1);
     assert_eq!(s.active_id().map(|i| i.as_str()), Some("a"));
-    assert_eq!(s.active().and_then(|d| d.path()).map(|p| p.to_string_lossy().to_string()), Some("a.sql".into()));
+    assert_eq!(
+        s.active()
+            .and_then(|d| d.path())
+            .map(|p| p.to_string_lossy().to_string()),
+        Some("a.sql".into())
+    );
 }
 
 #[test]
@@ -29,10 +31,16 @@ fn reopen_same_id_does_not_overwrite() {
     s.open(doc("a", Some("a.sql")));
     s.touch(&DocumentId::new("a")).unwrap();
     // 第二次打开同一 id：只激活，不能把刚改过的 rev 抹掉
-    assert_eq!(s.open(doc("a", Some("elsewhere.sql"))), OpenOutcome::AlreadyOpen);
+    assert_eq!(
+        s.open(doc("a", Some("elsewhere.sql"))),
+        OpenOutcome::AlreadyOpen
+    );
     let d = s.get(&DocumentId::new("a")).unwrap();
     assert_eq!(d.rev(), 1);
-    assert_eq!(d.path().map(|p| p.to_string_lossy().to_string()), Some("a.sql".into()));
+    assert_eq!(
+        d.path().map(|p| p.to_string_lossy().to_string()),
+        Some("a.sql".into())
+    );
 }
 
 #[test]
@@ -115,7 +123,10 @@ fn save_as_keeps_identity() {
     assert_eq!(s.active_id().map(|i| i.as_str()), Some("a"));
     assert_eq!(s.get(&id).unwrap().rev(), 1);
     assert_eq!(
-        s.get(&id).unwrap().path().map(|p| p.to_string_lossy().to_string()),
+        s.get(&id)
+            .unwrap()
+            .path()
+            .map(|p| p.to_string_lossy().to_string()),
         Some("new.sql".into())
     );
     assert!(s.contains(&id));
@@ -125,10 +136,19 @@ fn save_as_keeps_identity() {
 fn unknown_document_is_an_explicit_error() {
     let mut s = DocumentStore::new();
     let id = DocumentId::new("absent");
-    assert!(matches!(s.activate(&id), Err(StoreError::UnknownDocument(_))));
+    assert!(matches!(
+        s.activate(&id),
+        Err(StoreError::UnknownDocument(_))
+    ));
     assert!(matches!(s.touch(&id), Err(StoreError::UnknownDocument(_))));
-    assert!(matches!(s.mark_saved(&id), Err(StoreError::UnknownDocument(_))));
-    assert!(matches!(s.save_as(&id, PathBuf::from("x")), Err(StoreError::UnknownDocument(_))));
+    assert!(matches!(
+        s.mark_saved(&id),
+        Err(StoreError::UnknownDocument(_))
+    ));
+    assert!(matches!(
+        s.save_as(&id, PathBuf::from("x")),
+        Err(StoreError::UnknownDocument(_))
+    ));
     assert!(matches!(s.close(&id), Err(StoreError::UnknownDocument(_))));
 }
 

@@ -232,7 +232,8 @@ impl MockStore {
             })
             .map_err(|e| storage_err("mock_table_columns", "query", e.to_string()))?;
         for row in rows {
-            let column = row.map_err(|e| storage_err("mock_table_columns", "row", e.to_string()))?;
+            let column =
+                row.map_err(|e| storage_err("mock_table_columns", "row", e.to_string()))?;
             if let Some(table) = tables.iter_mut().find(|t| t.id == column.table_id) {
                 table.columns.push(column);
             }
@@ -268,7 +269,10 @@ impl MockStore {
             .map_err(|e| storage_err("mock_scene_tables", "prepare", e.to_string()))?;
         let rows = link_stmt
             .query_map([], |row| {
-                Ok((row.get::<_, String>("scene_id")?, row.get::<_, String>("table_id")?))
+                Ok((
+                    row.get::<_, String>("scene_id")?,
+                    row.get::<_, String>("table_id")?,
+                ))
             })
             .map_err(|e| storage_err("mock_scene_tables", "query", e.to_string()))?;
         for row in rows {
@@ -569,18 +573,17 @@ impl MockStore {
         let conn = self.get_conn().await?;
         let inner = conn.inner()?;
         inner
-            .execute("DELETE FROM mock_run_log WHERE id = ?1", rusqlite::params![id])
+            .execute(
+                "DELETE FROM mock_run_log WHERE id = ?1",
+                rusqlite::params![id],
+            )
             .map_err(|e| storage_err("mock_run_log", "delete", e.to_string()))?;
         Ok(())
     }
 }
 
 /// 删掉 `table` 里 id 不在 `ids` 中的行（`ids` 为空 = 整表清空）。
-fn prune(
-    tx: &rusqlite::Transaction<'_>,
-    table: &str,
-    ids: &[String],
-) -> Result<(), CoreError> {
+fn prune(tx: &rusqlite::Transaction<'_>, table: &str, ids: &[String]) -> Result<(), CoreError> {
     if ids.is_empty() {
         tx.execute(&format!("DELETE FROM {table}"), [])
             .map_err(|e| storage_err(table, "prune_all", e.to_string()))?;

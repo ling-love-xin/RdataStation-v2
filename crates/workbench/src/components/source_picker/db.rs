@@ -26,8 +26,8 @@
 
 use std::collections::HashMap;
 
-use super::node::{NodeId, NodeKind, Row};
 use super::TableCandidate;
+use super::node::{NodeId, NodeKind, Row};
 
 /// 已加载的子行缓存：父节点 → 子行。
 ///
@@ -271,7 +271,10 @@ mod tests {
     fn schema_rows_sit_at_depth_two() {
         let rows = schema_rows("c1", "analytics", &["public".into(), "sales".into()], 2);
         assert_eq!(rows.len(), 2);
-        assert!(rows.iter().all(|r| r.depth == 2 && r.kind == NodeKind::Folder));
+        assert!(
+            rows.iter()
+                .all(|r| r.depth == 2 && r.kind == NodeKind::Folder)
+        );
     }
 
     #[test]
@@ -291,7 +294,10 @@ mod tests {
         );
         let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(labels, vec!["sales · orders", "public · orders"]);
-        assert_ne!(rows[0].id, rows[1].id, "同名表分属两个 schema，身份不能相同");
+        assert_ne!(
+            rows[0].id, rows[1].id,
+            "同名表分属两个 schema，身份不能相同"
+        );
         assert!(rows.iter().all(|r| r.depth == 3 && r.is_confirmable()));
     }
 
@@ -324,13 +330,7 @@ mod tests {
                 catalog: "analytics".into(),
                 schema: "sales".into(),
             },
-            table_rows(
-                "c1",
-                "analytics",
-                "sales",
-                &[table("sales", "orders")],
-                3,
-            ),
+            table_rows("c1", "analytics", "sales", &[table("sales", "orders")], 3),
         );
         let rows = db_rows(&[brief("c1", "本地 PG")], &cache);
         let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();

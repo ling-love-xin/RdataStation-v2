@@ -61,9 +61,9 @@ impl FileTier {
         match self {
             Self::Normal => None,
             Self::Large => Some("大文件：已关闭打字期诊断，高亮按行数自行降级"),
-            Self::Huge => {
-                Some("超大文件（≥200 MiB）：未加载内容以免占用内存；请用外部工具查看，或截取片段后再打开")
-            }
+            Self::Huge => Some(
+                "超大文件（≥200 MiB）：未加载内容以免占用内存；请用外部工具查看，或截取片段后再打开",
+            ),
         }
     }
 
@@ -124,7 +124,11 @@ impl CapabilityPlan {
 
     /// 一项都不开时面板只做"显示纯文本"，可以据此跳过整条装饰流水线
     pub const fn is_none(self) -> bool {
-        !self.highlight && !self.folding && !self.completion && !self.diagnostics && !self.statements
+        !self.highlight
+            && !self.folding
+            && !self.completion
+            && !self.diagnostics
+            && !self.statements
     }
 }
 

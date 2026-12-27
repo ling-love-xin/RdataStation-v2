@@ -84,9 +84,7 @@ async fn mysql_native_reports_read_only() {
         return;
     };
     println!("\n=== MySQL（官方原生驱动）===");
-    let db = MySqlNativeDatabase::new(&url)
-        .await
-        .expect("连接 MySQL");
+    let db = MySqlNativeDatabase::new(&url).await.expect("连接 MySQL");
     assert_read_only(&db, "mysql_native", "SELECT 1").await;
     assert_read_only(&db, "mysql_native", "SHOW TABLES").await;
 }

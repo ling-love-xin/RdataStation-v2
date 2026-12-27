@@ -93,7 +93,9 @@ impl IndentRules {
             } else {
                 line
             };
-            let indent_end = body.find(|c: char| c != ' ' && c != '\t').unwrap_or(body.len());
+            let indent_end = body
+                .find(|c: char| c != ' ' && c != '\t')
+                .unwrap_or(body.len());
             let (indent, rest) = body.split_at(indent_end);
             let width = indent
                 .chars()

@@ -15,13 +15,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::assets::IconName;
 use gpui_kit::component::{Root, Sizable as _};
 use gpui_kit::*;
 use shared::i18n::tr;
@@ -99,7 +99,11 @@ impl SourceFormWindow {
             shared
                 .project_root()
                 .and_then(|root| engine::persistence::analysis_sources::open_in_project(&root).ok())
-                .and_then(|conn| engine::persistence::attach_sources::find(&conn, id).ok().flatten())
+                .and_then(|conn| {
+                    engine::persistence::attach_sources::find(&conn, id)
+                        .ok()
+                        .flatten()
+                })
         });
 
         // 下拉里的凭据：读项目库（读不到就给空表，表单仍可用）
@@ -114,17 +118,26 @@ impl SourceFormWindow {
             })
             .unwrap_or_default();
 
-        let alias = cx.new(|cx| InputState::new(window, cx).placeholder(tr("别名（ASCII，ATTACH 后的名字）")));
-        let display = cx.new(|cx| InputState::new(window, cx).placeholder(tr("显示名（面板上看到的；空 = 用别名）")));
+        let alias = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("别名（ASCII，ATTACH 后的名字）"))
+        });
+        let display = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("显示名（面板上看到的；空 = 用别名）"))
+        });
         let data_type = cx.new(|cx| InputState::new(window, cx).placeholder(tr("类型")));
         let conn_kind = cx.new(|cx| InputState::new(window, cx).placeholder(tr("接入形态")));
         let before = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(tr("AS 之前原文：路径 / DSN / 键值（如 host=… port=… user=…）"))
+            InputState::new(window, cx).placeholder(tr(
+                "AS 之前原文：路径 / DSN / 键值（如 host=… port=… user=…）",
+            ))
         });
-        let after = cx.new(|cx| InputState::new(window, cx).placeholder(tr(r#"AS 之后选项 JSON，如 {"read_only":true}"#)));
+        let after = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(tr(r#"AS 之后选项 JSON，如 {"read_only":true}"#))
+        });
 
-        let (alias_seed, display_seed, type_seed, kind_seed, before_seed, after_seed) = match &base {
+        let (alias_seed, display_seed, type_seed, kind_seed, before_seed, after_seed) = match &base
+        {
             Some(row) => (
                 row.alias.clone(),
                 row.display_name.clone(),
@@ -156,18 +169,23 @@ impl SourceFormWindow {
         // 预览要跟着输入走：每个输入框的 `Change` 都让本视图重画一次
         let mut subscriptions = Vec::new();
         for input in [&alias, &display, &data_type, &conn_kind, &before, &after] {
-            subscriptions.push(cx.subscribe(input, |this: &mut Self, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-                let _ = this;
-            }));
+            subscriptions.push(cx.subscribe(
+                input,
+                |this: &mut Self, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                    let _ = this;
+                },
+            ));
         }
 
         Self {
             view: cx.entity().downgrade(),
             shared,
-            cred_id: Rc::new(RefCell::new(base.as_ref().and_then(|row| row.cred_id.clone()))),
+            cred_id: Rc::new(RefCell::new(
+                base.as_ref().and_then(|row| row.cred_id.clone()),
+            )),
             base,
             alias,
             display,
@@ -194,7 +212,11 @@ impl SourceFormWindow {
                 row.attach_before = read(&self.before);
                 row.attach_after = {
                     let after = read(&self.after);
-                    if after.is_empty() { "{}".to_string() } else { after }
+                    if after.is_empty() {
+                        "{}".to_string()
+                    } else {
+                        after
+                    }
                 };
                 row.cred_id = self.cred_id.borrow().clone();
                 row
@@ -210,7 +232,11 @@ impl SourceFormWindow {
                 row.attach_before = read(&self.before);
                 row.attach_after = {
                     let after = read(&self.after);
-                    if after.is_empty() { "{}".to_string() } else { after }
+                    if after.is_empty() {
+                        "{}".to_string()
+                    } else {
+                        after
+                    }
                 };
                 row.cred_id = self.cred_id.borrow().clone();
                 row
@@ -360,12 +386,7 @@ impl Render for SourceFormWindow {
         let row = self.draft_row(cx);
         let (sql, problems) = self.preview(&row);
 
-        let label = |text: &'static str| {
-            div()
-                .text_xs()
-                .text_color(muted)
-                .child(tr(text))
-        };
+        let label = |text: &'static str| div().text_xs().text_color(muted).child(tr(text));
 
         let type_pick = {
             let input = self.data_type.clone();
@@ -380,7 +401,8 @@ impl Render for SourceFormWindow {
                         let input = input.clone();
                         menu = menu.item(PopupMenuItem::new(data_type).on_click(
                             move |_, window, cx| {
-                                input.update(cx, |state, cx| state.set_value(data_type, window, cx));
+                                input
+                                    .update(cx, |state, cx| state.set_value(data_type, window, cx));
                             },
                         ));
                     }
@@ -403,11 +425,10 @@ impl Render for SourceFormWindow {
                         } else {
                             "连接（postgres / mysql / oracle …）"
                         };
-                        menu = menu.item(PopupMenuItem::new(text).on_click(
-                            move |_, window, cx| {
+                        menu =
+                            menu.item(PopupMenuItem::new(text).on_click(move |_, window, cx| {
                                 input.update(cx, |state, cx| state.set_value(kind, window, cx));
-                            },
-                        ));
+                            }));
                     }
                     menu
                 })
@@ -426,26 +447,24 @@ impl Render for SourceFormWindow {
                     {
                         let selection = selection.clone();
                         let icon = icon.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(tr("不挂凭据")).on_click(move |_, _, cx| {
+                        menu = menu.item(PopupMenuItem::new(tr("不挂凭据")).on_click(
+                            move |_, _, cx| {
                                 *selection.borrow_mut() = None;
                                 let _ = icon.update(cx, |_, cx| cx.notify());
-                            }),
-                        );
+                            },
+                        ));
                     }
                     for (id, name) in &creds {
                         let selection = selection.clone();
                         let icon = icon.clone();
                         let id = id.clone();
                         let name = name.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(SharedString::from(name)).on_click(
-                                move |_, _, cx| {
-                                    *selection.borrow_mut() = Some(id.clone());
-                                    let _ = icon.update(cx, |_, cx| cx.notify());
-                                },
-                            ),
-                        );
+                        menu = menu.item(PopupMenuItem::new(SharedString::from(name)).on_click(
+                            move |_, _, cx| {
+                                *selection.borrow_mut() = Some(id.clone());
+                                let _ = icon.update(cx, |_, cx| cx.notify());
+                            },
+                        ));
                     }
                     menu
                 })
@@ -459,26 +478,34 @@ impl Render for SourceFormWindow {
             .child(label("别名").child(Input::new(&self.alias).small()))
             .child(label("显示名").child(Input::new(&self.display).small()))
             .child(
-                label("类型")
-                    .child(
-                        div()
-                            .h_flex()
-                            .w_full()
-                            .gap_1()
-                            .child(div().flex_1().min_w(px(0.0)).child(Input::new(&self.data_type).small()))
-                            .child(type_pick),
-                    ),
+                label("类型").child(
+                    div()
+                        .h_flex()
+                        .w_full()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .child(Input::new(&self.data_type).small()),
+                        )
+                        .child(type_pick),
+                ),
             )
             .child(
-                label("接入形态")
-                    .child(
-                        div()
-                            .h_flex()
-                            .w_full()
-                            .gap_1()
-                            .child(div().flex_1().min_w(px(0.0)).child(Input::new(&self.conn_kind).small()))
-                            .child(kind_pick),
-                    ),
+                label("接入形态").child(
+                    div()
+                        .h_flex()
+                        .w_full()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .child(Input::new(&self.conn_kind).small()),
+                        )
+                        .child(kind_pick),
+                ),
             )
             .child(label("AS 之前（原文）").child(Input::new(&self.before).small()))
             .child(label("AS 之后（选项 JSON）").child(Input::new(&self.after).small()))
@@ -499,37 +526,26 @@ impl Render for SourceFormWindow {
                             )
                             .child(cred_pick),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(tr("口令只以 pwd 存在 keys_enc；挂载时现拼临时 secret，不落库")),
-                    ),
+                    .child(div().text_xs().text_color(muted).child(tr(
+                        "口令只以 pwd 存在 keys_enc；挂载时现拼临时 secret，不落库",
+                    ))),
             )
             .child(
                 label("来源连接（只读）").child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(SharedString::from(
-                            row.conn_id
-                                .clone()
-                                .unwrap_or_else(|| tr("（手写行：没有连接记录）").to_string()),
-                        )),
+                    div().text_xs().text_color(muted).child(SharedString::from(
+                        row.conn_id
+                            .clone()
+                            .unwrap_or_else(|| tr("（手写行：没有连接记录）").to_string()),
+                    )),
                 ),
             )
-            .child(
-                label("启用").child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(SharedString::from(if row.enabled {
-                            tr("启用：进项目时自动挂载").to_string()
-                        } else {
-                            tr("停用：登记保留，不自动挂").to_string()
-                        })),
-                ),
-            );
+            .child(label("启用").child(div().text_xs().text_color(muted).child(
+                SharedString::from(if row.enabled {
+                    tr("启用：进项目时自动挂载").to_string()
+                } else {
+                    tr("停用：登记保留，不自动挂").to_string()
+                }),
+            )));
 
         let mut problems_el = div().v_flex().w_full().gap_1();
         if problems.is_empty() {
@@ -634,31 +650,25 @@ impl Render for SourceFormWindow {
                 .subtitle(tr("一行 = 一条 ATTACH：面板源层的每个节点就是这一行")),
             )
             .child(
-                div()
-                    .v_flex()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .px_4()
-                    .py_3()
-                    .child(
-                        div()
-                            .h_flex()
-                            .w_full()
-                            .flex_1()
-                            .min_h(px(0.0))
-                            .gap_4()
-                            .child(
-                                div()
-                                    .id("src-form-fields")
-                                    .v_flex()
-                                    .w(rems(26.0))
-                                    .flex_none()
-                                    .min_h_0()
-                                    .overflow_y_scrollbar()
-                                    .child(form),
-                            )
-                            .child(preview_panel),
-                    ),
+                div().v_flex().flex_1().min_h(px(0.0)).px_4().py_3().child(
+                    div()
+                        .h_flex()
+                        .w_full()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .gap_4()
+                        .child(
+                            div()
+                                .id("src-form-fields")
+                                .v_flex()
+                                .w(rems(26.0))
+                                .flex_none()
+                                .min_h_0()
+                                .overflow_y_scrollbar()
+                                .child(form),
+                        )
+                        .child(preview_panel),
+                ),
             )
             .child(footer)
     }

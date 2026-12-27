@@ -75,9 +75,7 @@ pub fn analysis_table_rows(depth: u8, tables: &[String]) -> Vec<Row> {
         .iter()
         .map(|t| {
             Row::new(
-                NodeId::AnalysisTable {
-                    table: t.clone(),
-                },
+                NodeId::AnalysisTable { table: t.clone() },
                 depth,
                 NodeKind::Table,
                 t.clone(),

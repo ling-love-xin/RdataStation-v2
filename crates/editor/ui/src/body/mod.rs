@@ -23,25 +23,27 @@ pub mod signature;
 pub mod syntect_highlight;
 pub mod ts_highlight;
 
-pub use colsel::{is_multi_line, normalize_offsets, BlockSelect};
-pub use completion::{build as build_completion, CompletionView, Item as CompletionViewItem, Match};
-pub use decorations::{
-    Decoration, Decorations, DiagnosticLevel, Kind as DecorationKind, Layer, OutOfOrder, ORDER,
+pub use colsel::{BlockSelect, is_multi_line, normalize_offsets};
+pub use completion::{
+    CompletionView, Item as CompletionViewItem, Match, build as build_completion,
 };
-pub use diagnostics::{at as diag_at, normalize as normalize_diags, Diag, Summary as DiagSummary};
+pub use decorations::{
+    Decoration, Decorations, DiagnosticLevel, Kind as DecorationKind, Layer, ORDER, OutOfOrder,
+};
+pub use diagnostics::{Diag, Summary as DiagSummary, at as diag_at, normalize as normalize_diags};
 pub use edit_commands::{
-    allowed, comment_plan, KernelAction, Refusal, Route, TextAction, ViewAction,
+    KernelAction, Refusal, Route, TextAction, ViewAction, allowed, comment_plan,
 };
 pub use edit_prefs::EditPrefs;
 pub use fold::{
-    FoldOptions, FoldSpec, fold_controls_from_setting,
-    ranges as fold_ranges, ranges_for_lang as fold_ranges_for_lang,
+    FoldOptions, FoldSpec, fold_controls_from_setting, ranges as fold_ranges,
+    ranges_for_lang as fold_ranges_for_lang,
 };
-pub use highlight::{plan_spans, sql_spans, LexHighlighter, Span, SqlDialect, TokenClass};
-pub use inlay::{normalize as normalize_inlay, visible_in as visible_inlay, InlayHint, InlayKind};
-pub use syntect_highlight::{SyntectHighlighter, SYNTECT_SYNC_MAX_BYTES};
-pub use ts_highlight::{fill_runs, TreeSitterHighlighter, SYNC_PARSE_TIMEOUT};
-pub use signature::{from_help as signature_help, ParamSegment, SignatureHelpView, SignatureView};
+pub use highlight::{LexHighlighter, Span, SqlDialect, TokenClass, plan_spans, sql_spans};
+pub use inlay::{InlayHint, InlayKind, normalize as normalize_inlay, visible_in as visible_inlay};
+pub use signature::{ParamSegment, SignatureHelpView, SignatureView, from_help as signature_help};
+pub use syntect_highlight::{SYNTECT_SYNC_MAX_BYTES, SyntectHighlighter};
+pub use ts_highlight::{SYNC_PARSE_TIMEOUT, TreeSitterHighlighter, fill_runs};
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -55,8 +57,8 @@ use gpui_kit::base::input::{
     GutterDecorationCollection, InputEdit, InputHighlighter, InputHighlighterFactory,
     RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, RopeExt as _, TabSize,
 };
-use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, Rope};
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, Rope};
 use gpui_kit::*;
 
 /// 选区统计（0 基行列；状态栏与选区详情弹窗共用这一份，不各自再扫一遍）
@@ -300,7 +302,10 @@ impl EditorBody {
         let gutter = state.update(cx, |state, cx| {
             state.set_gutter_decorations_width(px(3.), cx);
             state.set_tab_size(
-                TabSize { tab_size: indent.tab_size(), hard_tabs: indent.hard_tabs() },
+                TabSize {
+                    tab_size: indent.tab_size(),
+                    hard_tabs: indent.hard_tabs(),
+                },
                 cx,
             );
             state.create_gutter_decorations_collection(Vec::new(), cx)
@@ -453,9 +458,15 @@ impl EditorBody {
     ///
     /// **会清撤销栈**：这是"装载一份新文本"的口径（打开文件 / 换语言重载）。用户动作要能
     /// 一次撤销回来的整篇替换走 [`Self::replace_text`]。
-    pub fn set_text(&mut self, text: impl Into<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_text(
+        &mut self,
+        text: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let text = text.into();
-        self.state.update(cx, |state, cx| state.set_value(text, window, cx));
+        self.state
+            .update(cx, |state, cx| state.set_value(text, window, cx));
         self.reset_diagnostics(cx);
         // 整篇换文本不走 `InputEvent::Change`，隐藏字符区间（字节偏移）必须在这里重算
         if self.invisible.is_some() {
@@ -468,7 +479,12 @@ impl EditorBody {
     ///
     /// 与 [`Self::set_text`] 的差别只有内核 API（`replace_all` 而不是 `set_value`）；诊断清理
     /// 同一处，避免两条路径对"旧波浪线还画不画"给出两种答案。
-    pub fn replace_text(&mut self, text: impl Into<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn replace_text(
+        &mut self,
+        text: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let text = text.into();
         self.state
             .update(cx, |state, cx| state.replace_all(text, window, cx));
@@ -689,7 +705,10 @@ impl EditorBody {
         self.indent = indent;
         self.state.update(cx, |state, inner| {
             state.set_tab_size(
-                TabSize { tab_size: indent.tab_size(), hard_tabs: indent.hard_tabs() },
+                TabSize {
+                    tab_size: indent.tab_size(),
+                    hard_tabs: indent.hard_tabs(),
+                },
                 inner,
             );
         });
@@ -707,8 +726,9 @@ impl EditorBody {
     /// 光标再落选区（内核 `set_cursor_position` 会清掉选区，顺序反了选区就没了——旧
     /// `restore_session` 也是这个次序）。
     pub fn select_range(&mut self, start: usize, end: usize, cx: &mut Context<Self>) {
-        self.state
-            .update(cx, |state, inner| state.set_selected_range(start..end, inner));
+        self.state.update(cx, |state, inner| {
+            state.set_selected_range(start..end, inner)
+        });
         cx.notify();
     }
 
@@ -746,7 +766,11 @@ impl EditorBody {
                     let start = rope.line_start_offset(*line);
                     let end = rope.line_end_offset(*line);
                     // 空行：撑到 1 字节；末行无内容时夹到文末（此时确实没有可画的行高）
-                    let end = if end > start { end } else { (start + 1).min(rope.len()) };
+                    let end = if end > start {
+                        end
+                    } else {
+                        (start + 1).min(rope.len())
+                    };
                     start..end
                 })
                 .collect()
@@ -792,7 +816,12 @@ impl EditorBody {
                     } else {
                         GutterMarkerKind::Bookmark
                     },
-                    note: if hover_note { label.unwrap_or_default() } else { "" }.into(),
+                    note: if hover_note {
+                        label.unwrap_or_default()
+                    } else {
+                        ""
+                    }
+                    .into(),
                 }
             })
             .collect();
@@ -845,8 +874,7 @@ impl EditorBody {
         let Some(row) = self.cursor_row(cx) else {
             return false;
         };
-        self.state
-            .update(cx, |state, cx| state.unfold_row(row, cx))
+        self.state.update(cx, |state, cx| state.unfold_row(row, cx))
     }
 
     /// 全部折叠 / 全部展开；返回按候选处理的块数（`0` = 这份文档没有可折的块）
@@ -897,7 +925,12 @@ impl EditorBody {
     }
 
     /// 框选一块（列编辑入口；判据在 `colsel`，矩形换算在内核）
-    pub fn select_block(&mut self, start: usize, end: usize, cx: &mut Context<Self>) -> BlockSelect {
+    pub fn select_block(
+        &mut self,
+        start: usize,
+        end: usize,
+        cx: &mut Context<Self>,
+    ) -> BlockSelect {
         self.state
             .update(cx, |state, cx| colsel::select_block(state, start, end, cx))
     }
@@ -916,16 +949,18 @@ impl EditorBody {
     /// `column_anchor` 负责，本层不算列宽）
     pub fn add_cursor_above(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_kit::base::input::AddCursorAbove;
-        self.state
-            .update(cx, |state, cx| state.add_cursor_above(&AddCursorAbove, window, cx));
+        self.state.update(cx, |state, cx| {
+            state.add_cursor_above(&AddCursorAbove, window, cx)
+        });
         cx.notify();
     }
 
     /// 向下加一个同列光标（`Ctrl+Alt+↓`）
     pub fn add_cursor_below(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_kit::base::input::AddCursorBelow;
-        self.state
-            .update(cx, |state, cx| state.add_cursor_below(&AddCursorBelow, window, cx));
+        self.state.update(cx, |state, cx| {
+            state.add_cursor_below(&AddCursorBelow, window, cx)
+        });
         cx.notify();
     }
 
@@ -934,7 +969,8 @@ impl EditorBody {
     /// 与内核的差别只有一点：Esc 只在还有额外光标时才动手，这里无条件调用——
     /// 单光标时调用是空操作，不需要调用方先判。
     pub fn collapse_cursors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, cx| state.collapse_cursors(window, cx));
+        self.state
+            .update(cx, |state, cx| state.collapse_cursors(window, cx));
         cx.notify();
     }
 
@@ -971,7 +1007,10 @@ impl EditorBody {
         if end > rope.len() {
             return None;
         }
-        let positions = (state.position_for_offset(start), state.position_for_offset(end));
+        let positions = (
+            state.position_for_offset(start),
+            state.position_for_offset(end),
+        );
         let (start_pos, end_pos) = positions;
         let start_line = start_pos.line as usize;
         let end_line = end_pos.line as usize;
@@ -1021,7 +1060,6 @@ impl EditorBody {
         self.state.read(cx).text().lines_len() as u64
     }
 
-
     /// 当前光标所在的行列（**0 起**，软换行/折叠下由内核换算；状态栏与测试的读口）
     pub fn cursor_position(&self, cx: &App) -> Position {
         self.state.read(cx).cursor_position()
@@ -1040,13 +1078,20 @@ impl EditorBody {
     ///
     /// 注意：首次出帧前内核还没有布局，滚动会落空（光标仍然落对）——延后一帧由
     /// [`crate::panel::EditorView::reveal`] 负责。
-    pub fn reveal(&mut self, line: usize, column: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn reveal(
+        &mut self,
+        line: usize,
+        column: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let position = Position {
             line: u32::try_from(line).unwrap_or(u32::MAX),
             character: u32::try_from(column).unwrap_or(u32::MAX),
         };
-        self.state
-            .update(cx, |state, cx| state.set_cursor_position(position, window, cx));
+        self.state.update(cx, |state, cx| {
+            state.set_cursor_position(position, window, cx)
+        });
     }
 
     /// 行注释开关（`Ctrl+/`）：按落点表在本地算规则，再走内核 `replace` 保留撤销栈
@@ -1174,21 +1219,18 @@ impl Render for EditorBody {
         // 的完整清单（内容模型在 `body::context_menu`；这里只带当拍的判据进去）。
         let state = self.state.clone();
         let alignable = self.align_readiness(cx);
-        div()
-            .size_full()
-            .min_h_0()
-            .child(
-                Editor::new(&self.state)
-                    .appearance(false)
-                    .bordered(false)
-                    .readonly(self.read_only)
-                    .size_full()
-                    .context_menu(move |menu, _window, cx| {
-                        let capabilities = state.read(cx).context_menu_capabilities();
-                        let rows = context_menu::plan(&capabilities, alignable);
-                        context_menu::render(menu, rows)
-                    }),
-            )
+        div().size_full().min_h_0().child(
+            Editor::new(&self.state)
+                .appearance(false)
+                .bordered(false)
+                .readonly(self.read_only)
+                .size_full()
+                .context_menu(move |menu, _window, cx| {
+                    let capabilities = state.read(cx).context_menu_capabilities();
+                    let rows = context_menu::plan(&capabilities, alignable);
+                    context_menu::render(menu, rows)
+                }),
+        )
     }
 }
 

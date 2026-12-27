@@ -24,9 +24,10 @@ use analytics_resource::commands::{
 use gpui_kit::component::{Root, Theme, ThemeRegistry};
 use gpui_kit::*;
 use insight::commands::InsightRefresh;
+use settings::SettingsService;
 use settings::commands::{CloseSettings, FocusSettingsSearch, OpenSettings, ToggleThemeMode};
 use settings::model::AppearanceMode;
-use settings::SettingsService;
+use workbench::WorkbenchView;
 use workbench::commands::{
     CloseProject, DraftNext, DraftPrev, FocusNavSearch, GenerateMock, NavClearSearch, NavCollapse,
     NavCommitStaged, NavDeleteToStaged, NavDown, NavEnd, NavExpand, NavHome, NavOpenProperties,
@@ -35,7 +36,6 @@ use workbench::commands::{
     ScratchpadNewFile, ScratchpadOpen, ScratchpadPaste, ScratchpadRename, ScratchpadSelectAll,
     ScratchpadUp, SwitchProject, TestConnection, ToggleQuickGoto, ToggleQuickOpen,
 };
-use workbench::WorkbenchView;
 
 mod assets;
 mod theme_pack;

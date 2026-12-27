@@ -201,10 +201,12 @@ impl CellFile {
     pub fn from_cell(cell: &Cell) -> Result<Self, NoteError> {
         let execution_source = match cell.spec.exec_override() {
             None => None,
-            Some(ExecTarget::Connection(c)) => Some(ExecSourceFile::Connection(c.as_str().to_string())),
+            Some(ExecTarget::Connection(c)) => {
+                Some(ExecSourceFile::Connection(c.as_str().to_string()))
+            }
             Some(ExecTarget::Kernel(k)) => Some(ExecSourceFile::Kernel(k.as_str().to_string())),
             Some(ExecTarget::Process(_)) => {
-                return Err(NoteError::ProcessNotPersistable(cell.id.to_string()))
+                return Err(NoteError::ProcessNotPersistable(cell.id.to_string()));
             }
         };
         Ok(Self {
@@ -224,8 +226,12 @@ impl CellFile {
         let mut spec = CellSpec::new(lang);
         if let Some(source) = self.execution_source {
             spec = match source {
-                ExecSourceFile::Connection(id) => spec.with_override(ExecTarget::Connection(ConnRef::new(id))),
-                ExecSourceFile::Kernel(id) => spec.with_override(ExecTarget::Kernel(KernelRef::new(id))),
+                ExecSourceFile::Connection(id) => {
+                    spec.with_override(ExecTarget::Connection(ConnRef::new(id)))
+                }
+                ExecSourceFile::Kernel(id) => {
+                    spec.with_override(ExecTarget::Kernel(KernelRef::new(id)))
+                }
             };
         }
         Ok(Cell::new(self.id, spec, self.body))
@@ -284,7 +290,12 @@ pub fn parse(text: &str) -> Result<NotebookFile, NoteError> {
             .into_iter()
             .map(|cell| CellFile {
                 id: cell.id,
-                language: if cell.kind == "sql" { "sql" } else { "markdown" }.to_string(),
+                language: if cell.kind == "sql" {
+                    "sql"
+                } else {
+                    "markdown"
+                }
+                .to_string(),
                 execution_source: None,
                 body: cell.body,
             })

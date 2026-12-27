@@ -1,5 +1,5 @@
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 impl PropertyHostPanel {
     /// 「数据」页签：只读结果网格（行号 + 列名 + 单元格，NULL 置灰）+ 分页 / 排序。

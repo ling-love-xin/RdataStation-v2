@@ -69,9 +69,10 @@ impl EditorView {
     ) {
         self.set_status_popup(StatusPopup::Align, true, window, cx);
         if let Some(message) = error
-            && let Some(form) = self.align_form() {
-                form.update(cx, |form, cx| form.set_error(message, cx));
-            }
+            && let Some(form) = self.align_form()
+        {
+            form.update(cx, |form, cx| form.set_error(message, cx));
+        }
     }
 }
 
@@ -90,9 +91,7 @@ pub(super) fn with_align_actions(root: Div, cx: &Context<EditorView>) -> Div {
             }
         }),
     )
-    .on_action(
-        cx.listener(|this, _: &commands::AlignCustom, window, cx| {
-            this.open_align_panel(None, window, cx);
-        }),
-    )
+    .on_action(cx.listener(|this, _: &commands::AlignCustom, window, cx| {
+        this.open_align_panel(None, window, cx);
+    }))
 }

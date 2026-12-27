@@ -11,7 +11,7 @@
 use editor_model::contract::exec::FetchDirective;
 use editor_model::ids::DocumentId;
 use editor_model::result::Placement;
-use rds_app::editor_result_exec::{plan, PanelFacts, Plan, SqlRun};
+use rds_app::editor_result_exec::{PanelFacts, Plan, SqlRun, plan};
 use result_panel::ports::ResultRequest;
 use result_panel::store::ResultEntry;
 
@@ -54,7 +54,9 @@ fn refresh_after_commit_reruns_the_original_sql() {
         "offset 归零：写回可能改了行位置，停在旧 offset 会错位"
     );
     assert!(
-        run.notice.as_deref().is_some_and(|note| note.contains("写回")),
+        run.notice
+            .as_deref()
+            .is_some_and(|note| note.contains("写回")),
         "要说明这份结果是写回后重读的"
     );
 }

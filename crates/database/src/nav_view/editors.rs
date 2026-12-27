@@ -9,9 +9,9 @@
 //! 标签编辑器也不在行内：2026-11-08 撤掉连接行尾 `+` / `✎` 后，行内标签面板失去入口，
 //! 整条链路已删除；打标签走右键「打标签…」Popover（对象级勾选）。
 
+use super::*;
 use gpui_kit::component::dialog::DialogFooter;
 use shared::i18n::tr;
-use super::*;
 
 impl NavView {
     /// 右键「移动到分组…」弹窗：分组清单（当前归属打勾）+「未分组」+「新建分组…」。
@@ -170,13 +170,16 @@ impl NavView {
                             let root = root_inner.clone();
                             let mut err: Option<String> = None;
                             for g in &groups_inner {
-                                if let Err(e) =
-                                    crate::nav_store::remove_from_group(root.as_deref(), &g.id, &cid)
-                                {
+                                if let Err(e) = crate::nav_store::remove_from_group(
+                                    root.as_deref(),
+                                    &g.id,
+                                    &cid,
+                                ) {
                                     err = Some(e);
                                 }
                             }
-                            if let Err(e) = crate::nav_store::clear_primary_group(root.as_deref(), &cid)
+                            if let Err(e) =
+                                crate::nav_store::clear_primary_group(root.as_deref(), &cid)
                             {
                                 err = Some(e);
                             }
@@ -225,7 +228,8 @@ impl NavView {
                         Rc::new(move |gid, name, desc, app| {
                             let cid = cid.clone();
                             e.update(app, |this, cx| {
-                                let Some(new_gid) = this.save_group_form(gid, name, desc, cx) else {
+                                let Some(new_gid) = this.save_group_form(gid, name, desc, cx)
+                                else {
                                     return;
                                 };
                                 let root = this.host.project_root();
@@ -555,6 +559,7 @@ impl NavView {
                     host.notice(format!("重命名失败: {e}"), cx);
                 }
             });
-        }).detach();
+        })
+        .detach();
     }
 }

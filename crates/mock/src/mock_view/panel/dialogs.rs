@@ -22,7 +22,9 @@ impl MockPanel {
             .and_then(|id| self.sources.iter().find(|s| s.conn_id == id).cloned());
         let catalog = self
             .import_catalog
-            .get_or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder(tr("数据库"))))
+            .get_or_insert_with(|| {
+                cx.new(|cx| InputState::new(window, cx).placeholder(tr("数据库")))
+            })
             .clone();
         let schema = self
             .import_schema
@@ -170,7 +172,9 @@ impl MockPanel {
         self.scene_name_error = None;
         let input = self
             .scene_name_input
-            .get_or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder(tr("场景名"))))
+            .get_or_insert_with(|| {
+                cx.new(|cx| InputState::new(window, cx).placeholder(tr("场景名")))
+            })
             .clone();
         input.update(cx, |state, cx| state.set_value(initial, window, cx));
         let comment_input = self
@@ -186,10 +190,17 @@ impl MockPanel {
             let theme = cx.theme();
             let (members, candidates, gaps, name_error) = {
                 let panel = panel.read(cx);
-                let member_ids = panel.scene(id).map(|scene| scene.tables.clone()).unwrap_or_default();
+                let member_ids = panel
+                    .scene(id)
+                    .map(|scene| scene.tables.clone())
+                    .unwrap_or_default();
                 let members: Vec<(u64, String)> = member_ids
                     .iter()
-                    .filter_map(|tid| panel.table(*tid).map(|t| (*tid, t.config.table_name.clone())))
+                    .filter_map(|tid| {
+                        panel
+                            .table(*tid)
+                            .map(|t| (*tid, t.config.table_name.clone()))
+                    })
                     .collect();
                 let candidates: Vec<(u64, String)> = panel
                     .tables
@@ -215,7 +226,10 @@ impl MockPanel {
             let mut member_block = div().v_flex().gap_1();
             member_block = member_block.child(card_note(
                 theme,
-                format!("本场景的表（{}）：移出只摘引用，表留在工作集", members.len()),
+                format!(
+                    "本场景的表（{}）：移出只摘引用，表留在工作集",
+                    members.len()
+                ),
             ));
             for (tid, name) in &members {
                 let panel_remove = panel.clone();
@@ -280,12 +294,14 @@ impl MockPanel {
                                     tr("加入"),
                                     ActionKind::Soft,
                                 )
-                                .on_click(move |_, _window, app| {
-                                    panel_add.update(app, |panel, cx| {
-                                        panel.add_tables_to_scene(id, &[tid], cx);
-                                        cx.notify();
-                                    });
-                                }),
+                                .on_click(
+                                    move |_, _window, app| {
+                                        panel_add.update(app, |panel, cx| {
+                                            panel.add_tables_to_scene(id, &[tid], cx);
+                                            cx.notify();
+                                        });
+                                    },
+                                ),
                             ),
                     );
                 }
@@ -306,63 +322,60 @@ impl MockPanel {
             let input_save = input.clone();
             let comment_save = comment_input.clone();
             let panel_del = panel.clone();
-            dialog
-                .title(tr("编辑场景"))
-                .child(body)
-                .footer(
-                    DialogFooter::new()
-                        .child(
-                            button(
-                                format!("mock-scene-del-{id}"),
-                                tr("删除场景"),
-                                ActionKind::Quiet,
-                            )
-                            .on_click(move |_, window, app| {
-                                panel_del.update(app, |panel, cx| {
-                                    panel.delete_scene(id, cx);
-                                });
-                                window.close_dialog(app);
-                            }),
+            dialog.title(tr("编辑场景")).child(body).footer(
+                DialogFooter::new()
+                    .child(
+                        button(
+                            format!("mock-scene-del-{id}"),
+                            tr("删除场景"),
+                            ActionKind::Quiet,
                         )
-                        .child(
-                            button(
-                                format!("mock-scene-close-{id}"),
-                                tr("关闭"),
-                                ActionKind::Soft,
-                            )
-                            .on_click(move |_, window, app| {
-                                window.close_dialog(app);
-                            }),
+                        .on_click(move |_, window, app| {
+                            panel_del.update(app, |panel, cx| {
+                                panel.delete_scene(id, cx);
+                            });
+                            window.close_dialog(app);
+                        }),
+                    )
+                    .child(
+                        button(
+                            format!("mock-scene-close-{id}"),
+                            tr("关闭"),
+                            ActionKind::Soft,
                         )
-                        .child(
-                            button(
-                                format!("mock-scene-save-{id}"),
-                                tr("保存"),
-                                ActionKind::Main,
-                            )
-                            .on_click(move |_, window, app| {
-                                let name = input_save.read(app).value().to_string();
-                                let comment = comment_save.read(app).value().to_string();
-                                let saved = panel_save.update(app, |panel, cx| {
-                                    match panel.rename_scene(id, &name, &comment, cx) {
-                                        Ok(()) => {
-                                            panel.scene_name_error = None;
-                                            true
-                                        }
-                                        // 空名 / 撞名都留在这里：关掉对话框用户就不知道名字没改上
-                                        Err(reason) => {
-                                            panel.scene_name_error = Some(reason);
-                                            cx.notify();
-                                            false
-                                        }
+                        .on_click(move |_, window, app| {
+                            window.close_dialog(app);
+                        }),
+                    )
+                    .child(
+                        button(
+                            format!("mock-scene-save-{id}"),
+                            tr("保存"),
+                            ActionKind::Main,
+                        )
+                        .on_click(move |_, window, app| {
+                            let name = input_save.read(app).value().to_string();
+                            let comment = comment_save.read(app).value().to_string();
+                            let saved = panel_save.update(app, |panel, cx| {
+                                match panel.rename_scene(id, &name, &comment, cx) {
+                                    Ok(()) => {
+                                        panel.scene_name_error = None;
+                                        true
                                     }
-                                });
-                                if saved {
-                                    window.close_dialog(app);
+                                    // 空名 / 撞名都留在这里：关掉对话框用户就不知道名字没改上
+                                    Err(reason) => {
+                                        panel.scene_name_error = Some(reason);
+                                        cx.notify();
+                                        false
+                                    }
                                 }
-                            }),
-                        ),
-                )
+                            });
+                            if saved {
+                                window.close_dialog(app);
+                            }
+                        }),
+                    ),
+            )
         });
     }
 }
@@ -395,7 +408,11 @@ impl MockPanel {
         window.open_dialog(cx, move |dialog, _window, cx| {
             let theme = cx.theme();
             let guard = slot.borrow();
-            let mut body = div().v_flex().gap_2().max_h(rems(20.)).overflow_y_scrollbar();
+            let mut body = div()
+                .v_flex()
+                .gap_2()
+                .max_h(rems(20.))
+                .overflow_y_scrollbar();
             if let Some(land) = guard.as_ref() {
                 body = body.child(card_note(
                     theme,
@@ -409,22 +426,16 @@ impl MockPanel {
                 let inputs = land.inputs.borrow().clone();
                 for (index, conflict) in land.conflicts.iter().enumerate() {
                     let replace = replace_flags.get(index).copied().unwrap_or(false);
-                    let mut row = row_card(theme)
-                        .v_flex()
-                        .gap_1()
-                        .w_full()
-                        .child(
+                    let mut row =
+                        row_card(theme).v_flex().gap_1().w_full().child(
                             div()
                                 .h_flex()
                                 .items_center()
                                 .gap_2()
                                 .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_sm()
-                                        .text_ellipsis()
-                                        .child(format!("{}.{}", conflict.schema, conflict.original)),
+                                    div().flex_1().min_w_0().text_sm().text_ellipsis().child(
+                                        format!("{}.{}", conflict.schema, conflict.original),
+                                    ),
                                 )
                                 .child(card_note(
                                     theme,

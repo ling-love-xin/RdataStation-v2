@@ -94,7 +94,14 @@ pub enum SegmentAction {
 
 impl Segment {
     pub fn new(slot: Slot, text: impl Into<String>, tone: Tone) -> Self {
-        Self { slot, text: text.into(), tone, action: None, icon: None, chip: false }
+        Self {
+            slot,
+            text: text.into(),
+            tone,
+            action: None,
+            icon: None,
+            chip: false,
+        }
     }
 
     /// 标成可点段（与文案同格：文字仍是模型给的，控件只换承载方式）
@@ -342,16 +349,28 @@ pub fn build(input: &Input) -> StatusBarModel {
         segments.push(Segment::new(
             Slot::Left,
             input.tier.label().to_string(),
-            if input.tier.read_only() { Tone::Warning } else { Tone::Muted },
+            if input.tier.read_only() {
+                Tone::Warning
+            } else {
+                Tone::Muted
+            },
         ));
     }
-    segments.push(Segment::new(Slot::Left, shape_label(input.shape).to_string(), Tone::Muted));
+    segments.push(Segment::new(
+        Slot::Left,
+        shape_label(input.shape).to_string(),
+        Tone::Muted,
+    ));
     if let Some(cells) = input.cells {
         // 形状之后的 `2/7`：点一下跳到下一格（末格绕回）。格数是一篇文本按 `# %%`
         // 现切出来的，不是存储事实，所以只报数字、不加"共"字
         segments.push(
-            Segment::new(Slot::Left, format!("{}/{}", cells.index, cells.total), Tone::Muted)
-                .with_action(SegmentAction::NextCell),
+            Segment::new(
+                Slot::Left,
+                format!("{}/{}", cells.index, cells.total),
+                Tone::Muted,
+            )
+            .with_action(SegmentAction::NextCell),
         );
         if let Some(running) = cells.running {
             // 进行中如实点名是哪一格（光标可能在别处）：不写"执行中…"糊过去
@@ -373,7 +392,11 @@ pub fn build(input: &Input) -> StatusBarModel {
             segments.push(Segment::new(
                 Slot::Left,
                 text,
-                if run.stopped { Tone::Warning } else { Tone::Info },
+                if run.stopped {
+                    Tone::Warning
+                } else {
+                    Tone::Info
+                },
             ));
         }
     }
@@ -387,9 +410,7 @@ pub fn build(input: &Input) -> StatusBarModel {
     }
     if let Some(prod) = input.badges.prod {
         // 生产环境标记：旧栈是紧跟方言的危险色 chip（「这个引擎 + 这是生产库」连起来读）
-        segments.push(
-            Segment::new(Slot::Left, prod.to_string(), Tone::Danger).with_chip(),
-        );
+        segments.push(Segment::new(Slot::Left, prod.to_string(), Tone::Danger).with_chip());
     }
     if let (Some(document), Some(connection)) = (input.dialect, input.connection_dialect) {
         // 文档写法与连接方言不一致：执行仍按连接方言（方言切换只改解析口径，不改执行），
@@ -411,25 +432,39 @@ pub fn build(input: &Input) -> StatusBarModel {
     // 中：执行器 + 语言服务
     match input.exec {
         None => segments.push(Segment::new(Slot::Center, "未绑定执行器", Tone::Muted)),
-        Some(kind) => {
-            segments.push(Segment::new(Slot::Center, backend_label(kind).to_string(), Tone::Normal))
-        }
+        Some(kind) => segments.push(Segment::new(
+            Slot::Center,
+            backend_label(kind).to_string(),
+            Tone::Normal,
+        )),
     }
     if let Some(channel) = input.channel {
         // 通道与执行器并列显示：同一句话里"在哪跑"和"跑什么引擎"是两件事；
         // 网格写回 / 事务能力随通道不同（`allows_grid_commit`），不能只藏在菜单里
-        segments.push(Segment::new(Slot::Center, channel.label().to_string(), Tone::Normal));
+        segments.push(Segment::new(
+            Slot::Center,
+            channel.label().to_string(),
+            Tone::Normal,
+        ));
     }
     if let Some(schema) = input.schema {
         // schema 决定未限定名解析到哪、补全看哪份目录；`None` = 用连接默认，此时不显示
         // （显示"连接默认"会把"没有库"和"用默认库"混成一件事）
-        segments.push(Segment::new(Slot::Center, format!("schema {schema}"), Tone::Muted));
+        segments.push(Segment::new(
+            Slot::Center,
+            format!("schema {schema}"),
+            Tone::Muted,
+        ));
     }
     if let Some(label) = input.lsp {
         segments.push(Segment::new(
             Slot::Center,
             label.to_string(),
-            if input.lsp_ready { Tone::Normal } else { Tone::Muted },
+            if input.lsp_ready {
+                Tone::Normal
+            } else {
+                Tone::Muted
+            },
         ));
     }
     if let Some(badge) = input.audit {
@@ -466,7 +501,11 @@ pub fn build(input: &Input) -> StatusBarModel {
             .with_action(SegmentAction::SelectionStat),
         );
     }
-    if input.selection.is_some_and(|selection| selection.lines >= 2) && !locked {
+    if input
+        .selection
+        .is_some_and(|selection| selection.lines >= 2)
+        && !locked
+    {
         // 选中 ≥2 行才摆：对齐的对象是"多行"，单行 / 无选区时没有可对齐的东西
         // （与「N 光标」只在多光标时出现同口径）。锁住时不摆——点了也只会被拒，
         // 摆一个永远灰的入口是把"能不能用"变成猜。
@@ -508,8 +547,12 @@ pub fn build(input: &Input) -> StatusBarModel {
         // 多光标徽标：真实光标数，单光标不占位。可点（VSCode 的列选择/多光标没有状态栏入口，
         // 我们这一格是唯一能看见"现在有几个光标"的地方，所以让它顺带当入口）
         segments.push(
-            Segment::new(Slot::Right, format!("{} 光标", input.selections), Tone::Muted)
-                .with_action(SegmentAction::CursorStat),
+            Segment::new(
+                Slot::Right,
+                format!("{} 光标", input.selections),
+                Tone::Muted,
+            )
+            .with_action(SegmentAction::CursorStat),
         );
     }
     if let Some(language) = input.language {
@@ -522,16 +565,17 @@ pub fn build(input: &Input) -> StatusBarModel {
         );
     }
     if let Some(summary) = input.diagnostics
-        && let Some(label) = summary.label() {
-            let tone = if summary.errors > 0 {
-                Tone::Danger
-            } else if summary.warnings > 0 {
-                Tone::Warning
-            } else {
-                Tone::Muted
-            };
-            segments.push(Segment::new(Slot::Right, label, tone));
-        }
+        && let Some(label) = summary.label()
+    {
+        let tone = if summary.errors > 0 {
+            Tone::Danger
+        } else if summary.warnings > 0 {
+            Tone::Warning
+        } else {
+            Tone::Muted
+        };
+        segments.push(Segment::new(Slot::Right, label, tone));
+    }
     // 不可见字符：常驻一格（没有它就没入口——旧栈把这个开关藏在「重置」下拉里，
     // 新栈没有那个下拉）。文案只有「关 / 空白 / 已标 n/9 / 全部」几种，判据在 `Invisibles::label`；
     // 表面是一枚 ¶ 图标（`Pilcrow`），文案只给 a11y / tooltip / 测试。
@@ -540,7 +584,11 @@ pub fn build(input: &Input) -> StatusBarModel {
         Segment::new(
             Slot::Right,
             input.invisibles.label(),
-            if input.invisibles.any() { Tone::Normal } else { Tone::Muted },
+            if input.invisibles.any() {
+                Tone::Normal
+            } else {
+                Tone::Muted
+            },
         )
         .with_action(SegmentAction::PickWhitespace),
     );
@@ -562,7 +610,8 @@ pub fn human_size(bytes: u64) -> String {
 }
 
 /// 文档形状在状态栏的展示名
-pub fn shape_label(shape: Shape) -> &'static str {    match shape {
+pub fn shape_label(shape: Shape) -> &'static str {
+    match shape {
         Shape::Single => "单文档",
         Shape::Cells => "单元格",
     }

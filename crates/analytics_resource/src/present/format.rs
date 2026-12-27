@@ -81,9 +81,7 @@ pub fn format_timestamp(when: DateTime<Utc>) -> String {
 pub fn tail_for(resource: &AnalyticsResource, kind: ArchiveKind, now: DateTime<Utc>) -> String {
     let detail = match kind {
         ArchiveKind::File => format_size(resource.file_size),
-        ArchiveKind::AnalyticsTable => {
-            format_scale(resource.row_count, resource.column_count)
-        }
+        ArchiveKind::AnalyticsTable => format_scale(resource.row_count, resource.column_count),
         // 引用型没有可校验的指纹与体积：明说"无指纹"，而不是留空让人以为"还没算"。
         // 全局引用（`origin_kind='global'`）改说"全局引用 · 全局 vN"，别让用户以为
         // 这是普通远端引用；`name` 本身已经是全局本名，行标题不必再拼。

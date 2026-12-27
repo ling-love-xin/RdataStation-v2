@@ -1,8 +1,8 @@
 //! 版本对话框：打开入口与行/动作条的装配。
 
-use shared::i18n::tr;
-use super::*;
 use super::render::{action_bar, header_line, timeline_section, version_line, version_rail};
+use super::*;
+use shared::i18n::tr;
 
 /// 打开版本历史对话框（宿主入口）。
 ///
@@ -35,7 +35,7 @@ pub fn open_version_dialog_with(
     }
     let on_action: Rc<dyn Fn(VersionAction, &mut Window, &mut App)> = Rc::new(on_action);
     let on_close: Rc<dyn Fn(&mut App)> = Rc::new(on_close);
-    
+
     let name = seed.name.clone();
     let current_version = seed.current_version;
     // 履历是纯展示数据：闭包外 clone 一份，render 期不碰数据库（渲染零 I/O）。
@@ -77,35 +77,31 @@ pub fn open_version_dialog_with(
             );
         }
 
-        let mut body = div()
-            .v_flex()
-            .w_full()
-            .gap_2()
-            .child(
-                div()
-                    .h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
+        let mut body = div().v_flex().w_full().gap_2().child(
+            div()
+                .h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_xs()
+                        .text_ellipsis()
+                        .text_color(theme.colors.muted_foreground)
+                        .child(format!("共 {} 个版本", rows.len())),
+                )
+                .when_some(note, |bar, note| {
+                    bar.child(
                         div()
-                            .min_w_0()
+                            .flex_none()
                             .text_xs()
-                            .text_ellipsis()
-                            .text_color(theme.colors.muted_foreground)
-                            .child(format!("共 {} 个版本", rows.len())),
+                            .text_color(theme.colors.warning)
+                            .child(note),
                     )
-                    .when_some(note, |bar, note| {
-                        bar.child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .text_color(theme.colors.warning)
-                                .child(note),
-                        )
-                    }),
-            );
+                }),
+        );
 
         // 版本轨道（横排，进度条式）：宽容器里先把“有哪几版、我在第几版”摆出来，
         // 点节点与点表格行是同一个选中状态；表格仍是逐列明细。
@@ -172,4 +168,3 @@ pub fn open_version_dialog_with(
             .on_cancel(|_, _, _| true)
     });
 }
-

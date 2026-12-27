@@ -24,8 +24,7 @@ const SQLITE_SLOW_SQL: &str = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT
                                SELECT sum(x * x) FROM c";
 /// DuckDB 递归 CTE 是向量化流水，2e9 行只要 ~270ms（探针实测），撑不住取消窗口；
 /// 换成无法被基数优化折叠的交叉积聚合。
-const DUCKDB_SLOW_SQL: &str =
-    "SELECT sum(a.range + b.range) FROM range(50000) a, range(50000) b";
+const DUCKDB_SLOW_SQL: &str = "SELECT sum(a.range + b.range) FROM range(50000) a, range(50000) b";
 
 /// 复查窗口必须比慢语句的剩余时间短得多，否则"没中断但语句自己跑完了"也会通过。
 const RECOVERY_WINDOW: Duration = Duration::from_millis(1500);

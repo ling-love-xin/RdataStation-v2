@@ -63,7 +63,11 @@ impl Row {
     }
 
     /// 不可选的候选项（缺稳定键，或宿主明确标了不可用）
-    pub fn disabled(id: impl Into<String>, label: impl Into<String>, detail: Option<String>) -> Self {
+    pub fn disabled(
+        id: impl Into<String>,
+        label: impl Into<String>,
+        detail: Option<String>,
+    ) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
@@ -135,7 +139,9 @@ pub fn open(
                     .py_1()
                     .border_b_1()
                     .border_color(border)
-                    .when(!row.bound, move |this| this.hover(move |this| this.bg(hover)))
+                    .when(!row.bound, move |this| {
+                        this.hover(move |this| this.bg(hover))
+                    })
                     .when(bound, move |this| this.bg(primary.opacity(0.12)))
                     .child(
                         // 勾选列：当前绑定的那一行才有勾，其余留同宽空位（对齐不跳）
@@ -190,6 +196,9 @@ pub fn open(
             .label("关闭")
             .on_click(|_, window, cx| window.close_dialog(cx));
 
-        dialog.title(title).child(body).footer(DialogFooter::new().child(close))
+        dialog
+            .title(title)
+            .child(body)
+            .footer(DialogFooter::new().child(close))
     });
 }

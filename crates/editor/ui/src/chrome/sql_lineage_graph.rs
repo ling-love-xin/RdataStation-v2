@@ -122,7 +122,8 @@ pub fn layout(graph: &LineageGraphView, metrics: &Metrics) -> Layout {
         let top = (height - column_height) / 2.0;
         for (row, index) in ordered.iter().enumerate() {
             boxes[*index] = NodeBox {
-                x: metrics.padding + (max_depth - depth) as f32 * (metrics.card_width + metrics.h_gap),
+                x: metrics.padding
+                    + (max_depth - depth) as f32 * (metrics.card_width + metrics.h_gap),
                 y: top + row as f32 * (metrics.card_height + metrics.v_gap),
                 width: metrics.card_width,
                 height: metrics.card_height,
@@ -282,7 +283,12 @@ pub fn render(graph: &LineageGraphView, layout: &Layout, cx: &App) -> impl IntoE
 }
 
 /// 一张节点卡片（绝对定位到矩形；两行：名字 + 类别说明）
-fn node_card(index: usize, node: &LineageNodeView, node_box: &NodeBox, cx: &App) -> impl IntoElement {
+fn node_card(
+    index: usize,
+    node: &LineageNodeView,
+    node_box: &NodeBox,
+    cx: &App,
+) -> impl IntoElement {
     let theme = cx.theme();
     let accent = match node.kind {
         LineageKind::Output => theme.colors.primary,
@@ -330,7 +336,11 @@ fn node_card(index: usize, node: &LineageNodeView, node_box: &NodeBox, cx: &App)
 ///
 /// `PathBuilder` 在当前 vendor 里没有 `dash_array`，所以自己把折线切成小段直线再逐段描边：
 /// 段数只与边长成正比，血缘图的边都很短，成本可以忽略。
-pub(crate) fn dash_polyline(points: &[(f32, f32)], on: f32, off: f32) -> Vec<((f32, f32), (f32, f32))> {
+pub(crate) fn dash_polyline(
+    points: &[(f32, f32)],
+    on: f32,
+    off: f32,
+) -> Vec<((f32, f32), (f32, f32))> {
     let mut segments = Vec::new();
     if points.len() < 2 || on <= 0.0 {
         return segments;
@@ -414,7 +424,9 @@ fn arrow_points(points: &[(f32, f32)]) -> Option<[(f32, f32); 3]> {
 #[cfg(test)]
 mod tests {
     use super::{Layout, Metrics, NodeBox, dash_polyline, layout};
-    use editor_model::sql_panel::{LineageEdgeView, LineageGraphView, LineageKind, LineageNodeView};
+    use editor_model::sql_panel::{
+        LineageEdgeView, LineageGraphView, LineageKind, LineageNodeView,
+    };
 
     fn node(label: &str, kind: LineageKind) -> LineageNodeView {
         LineageNodeView {
@@ -462,7 +474,10 @@ mod tests {
         // 三行同高居中：单行每列都垂直居中
         let center = height / 2.0;
         for node_box in &boxes {
-            assert!((node_box.y + node_box.height / 2.0 - center).abs() < 0.5, "{node_box:?}");
+            assert!(
+                (node_box.y + node_box.height / 2.0 - center).abs() < 0.5,
+                "{node_box:?}"
+            );
         }
     }
 
@@ -523,13 +538,21 @@ mod tests {
         use super::arrow_points;
 
         // 父在右、子在左：最后一跳是从 x=100 走到 x=60，箭头应朝左
-        let Some([left_wing, tip, right_wing]) = arrow_points(&[(100.0, 50.0), (60.0, 50.0)]) else {
+        let Some([left_wing, tip, right_wing]) = arrow_points(&[(100.0, 50.0), (60.0, 50.0)])
+        else {
             panic!("非退化段必须产出箭头");
         };
         assert_eq!(tip, (60.0, 50.0), "尖端就是连线终点");
-        assert!((left_wing.0 - 66.0).abs() < 0.01, "两翼回退 6px：{}", left_wing.0);
+        assert!(
+            (left_wing.0 - 66.0).abs() < 0.01,
+            "两翼回退 6px：{}",
+            left_wing.0
+        );
         assert!((right_wing.0 - 66.0).abs() < 0.01);
-        assert!((left_wing.1 - 46.0).abs() < 0.01 && (right_wing.1 - 54.0).abs() < 0.01, "上下各张开 4px");
+        assert!(
+            (left_wing.1 - 46.0).abs() < 0.01 && (right_wing.1 - 54.0).abs() < 0.01,
+            "上下各张开 4px"
+        );
         assert_eq!(left_wing.1 + right_wing.1, 100.0, "两翼关于连线对称");
 
         // 退化段（两点重合）不画箭头
@@ -545,7 +568,11 @@ mod tests {
             .iter()
             .map(|(start, end)| (start.0, end.0))
             .collect();
-        assert_eq!(spans, vec![(0.0, 6.0), (10.0, 16.0)], "两段实线，中间等宽留空");
+        assert_eq!(
+            spans,
+            vec![(0.0, 6.0), (10.0, 16.0)],
+            "两段实线，中间等宽留空"
+        );
 
         // 折线跨顶点（横 → 竖）：段数按总长算，不因转角而丢掉最后一段
         let bent = dash_polyline(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)], 6.0, 4.0);
@@ -554,7 +581,10 @@ mod tests {
             .iter()
             .map(|(start, end)| ((end.0 - start.0).powi(2) + (end.1 - start.1).powi(2)).sqrt())
             .sum();
-        assert!((total - 12.0).abs() < 1.5, "20 长的线按 6/10 节奏画约 12：{total}");
+        assert!(
+            (total - 12.0).abs() < 1.5,
+            "20 长的线按 6/10 节奏画约 12：{total}"
+        );
 
         // 退化输入：不足两点 / 节距为零 → 不画
         assert!(dash_polyline(&[(0.0, 0.0)], 6.0, 4.0).is_empty());

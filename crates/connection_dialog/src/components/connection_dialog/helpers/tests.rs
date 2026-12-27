@@ -1,29 +1,32 @@
-﻿// 注意：不通配导入（`super::*` 会把 gpui 的 `test` 宏带入作用域）。
+// 注意：不通配导入（`super::*` 会把 gpui 的 `test` 宏带入作用域）。
 use super::{
-    address_field, address_label, address_placeholder, app_level_capabilities, auth_config_values,
-    auth_field_specs, build_auth_config_json, build_network_config_json, capability_rows,
-    create_new_db_file, default_new_scope, dialog_row_height, dialog_tab_defs,
-    dialog_width, driver_auth_types, driver_capabilities, driver_form_fields, driver_kind_label,
-    driver_menu_label, driver_short_name, driver_source_text, driver_sources_from_rows,
-    enabled_drivers_of_type, field_spec, find_driver_by_value, first_selectable_type, header_label_id,
-    is_secret_field, network_config_values, network_field_specs, new_db_file_suggested_name,
-    normalize_tab_index, plugin_short_code, policy_summary, policy_type_from_label,
-    policy_type_label, property_note, result_needs_detail, save_blocker,
-    scope_from_label, staging_display_type_id, strip_file_db_noise, tags_from_json, tags_to_json,
-    tr, type_badge, type_has_driver, type_matches_filter, url_from_fields, url_template_example,
-    visible_tab_index, DriverDerived, DriverSource,
+    ConnMode, DriverExtra, OracleNaming, driver_extra, driver_options_from_json,
+    driver_options_json,
 };
-use super::{driver_extra, driver_options_from_json, driver_options_json, ConnMode, DriverExtra, OracleNaming};
 use super::{
-    auth_ref_entries, net_rows_chain, network_ref_entries, network_route_view, resource_kind_type,
-    NetRowView, RefEntry,
+    DriverDerived, DriverSource, address_field, address_label, address_placeholder,
+    app_level_capabilities, auth_config_values, auth_field_specs, build_auth_config_json,
+    build_network_config_json, capability_rows, create_new_db_file, default_new_scope,
+    dialog_row_height, dialog_tab_defs, dialog_width, driver_auth_types, driver_capabilities,
+    driver_form_fields, driver_kind_label, driver_menu_label, driver_short_name,
+    driver_source_text, driver_sources_from_rows, enabled_drivers_of_type, field_spec,
+    find_driver_by_value, first_selectable_type, header_label_id, is_secret_field,
+    network_config_values, network_field_specs, new_db_file_suggested_name, normalize_tab_index,
+    plugin_short_code, policy_summary, policy_type_from_label, policy_type_label, property_note,
+    result_needs_detail, save_blocker, scope_from_label, staging_display_type_id,
+    strip_file_db_noise, tags_from_json, tags_to_json, tr, type_badge, type_has_driver,
+    type_matches_filter, url_from_fields, url_template_example, visible_tab_index,
 };
-use engine::persistence::auth_store::AuthConfig;
-use engine::persistence::network_store::NetworkConfig;
+use super::{
+    NetRowView, RefEntry, auth_ref_entries, net_rows_chain, network_ref_entries,
+    network_route_view, resource_kind_type,
+};
 use connection::model::ConnectionScope;
 use connection::model::DataSourceSaveInput;
+use engine::persistence::auth_store::AuthConfig;
 use engine::persistence::driver_operation_store::{DriverOperation, DriverOperationRow};
 use engine::persistence::driver_store::{DataSourceType, Driver};
+use engine::persistence::network_store::NetworkConfig;
 
 fn driver(id: &str, type_id: &str, name: &str, enabled: bool) -> Driver {
     Driver {
@@ -463,7 +466,10 @@ fn batch_success_message_never_carries_a_connection_id() {
     assert!(msg.contains("暂存草稿箱已清空"), "{msg}");
     // 降级分支（分组未同步）同样只报条数。
     let degrade = format!("已保存 {} 条连接（{} 条分组未同步）", 3, 1);
-    assert!(!degrade.contains("G_") && !degrade.contains("P_"), "{degrade}");
+    assert!(
+        !degrade.contains("G_") && !degrade.contains("P_"),
+        "{degrade}"
+    );
     // 折叠判据对齐：短摘要本身不触发「详情」折叠。
     assert!(!result_needs_detail(&msg));
 }
@@ -1240,8 +1246,8 @@ mod header_interaction {
     use gpui_kit::component::ActiveTheme as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        div, point, rems, Context, ElementId, IntoElement, ParentElement, Render, SharedString,
-        Styled as _, TestAppContext, VisualTestContext, WeakEntity, Window,
+        Context, ElementId, IntoElement, ParentElement, Render, SharedString, Styled as _,
+        TestAppContext, VisualTestContext, WeakEntity, Window, div, point, rems,
     };
 
     use super::super::{lucide, outline_section};
@@ -1380,7 +1386,10 @@ mod header_interaction {
 fn tag_chip_text_roundtrip_dedupes_and_trims() {
     // 芯片编辑与保存共用同一口径：中英文逗号、空白、重复项都要在这里收敛。
     let tags = super::parse_tags(" 生产, 生产 ，研发,, 测试 ");
-    assert_eq!(tags, vec!["生产".to_string(), "研发".to_string(), "测试".to_string()]);
+    assert_eq!(
+        tags,
+        vec!["生产".to_string(), "研发".to_string(), "测试".to_string()]
+    );
     assert_eq!(super::join_tags(&tags), "生产, 研发, 测试");
     assert_eq!(super::parse_tags(""), Vec::<String>::new());
 }
@@ -1412,7 +1421,10 @@ fn driver_extra_follows_the_type_id_not_the_driver_id() {
         driver_extra("postgres"),
         Some(DriverExtra::ShowAllDatabases)
     );
-    assert_eq!(driver_extra("PostgreSQL"), Some(DriverExtra::ShowAllDatabases));
+    assert_eq!(
+        driver_extra("PostgreSQL"),
+        Some(DriverExtra::ShowAllDatabases)
+    );
     assert_eq!(driver_extra("oracle"), Some(DriverExtra::OracleNaming));
     assert_eq!(driver_extra("mysql"), None);
 }
@@ -1422,7 +1434,10 @@ fn driver_options_json_only_carries_the_type_specific_key() {
     // PG：只写 show_all_databases（给 Oracle 的键是噪声）。
     let pg = driver_options_json("postgres", true, OracleNaming::Sid).unwrap();
     let v: serde_json::Value = serde_json::from_str(&pg).unwrap();
-    assert_eq!(v.get("show_all_databases").and_then(|b| b.as_bool()), Some(true));
+    assert_eq!(
+        v.get("show_all_databases").and_then(|b| b.as_bool()),
+        Some(true)
+    );
     assert!(v.get("oracle_naming").is_none());
 
     // Oracle：只写 oracle_naming。
@@ -1534,10 +1549,7 @@ fn network_ref_entries_lead_with_direct_option_and_carry_type() {
         created_at: "2026-11-01 00:00:00".into(),
         updated_at: "2026-11-30 10:00:00".into(),
     };
-    let list = vec![
-        mk("n1", Some("公司跳板"), "ssh"),
-        mk("n2", None, "chain"),
-    ];
+    let list = vec![mk("n1", Some("公司跳板"), "ssh"), mk("n2", None, "chain")];
     let entries = network_ref_entries(&list);
     // 首行是「不引用（直连）」：值 = 空串 = 清空引用（网络页不引用档案是合法态）。
     assert_eq!(entries.len(), 3);

@@ -403,9 +403,7 @@ pub(crate) fn connection_page_ui<H: 'static>(p: ConnectionPage<'_, H>, cx: &App)
                             .segmented()
                             .with_size(Size::Small)
                             .selected_index(selected)
-                            .children(
-                                OracleNaming::LABELS.iter().map(|l| Tab::new().label(tr(l))),
-                            )
+                            .children(OracleNaming::LABELS.iter().map(|l| Tab::new().label(tr(l))))
                             .on_click(move |ix, _window, app| {
                                 cell.set(if *ix == 1 {
                                     OracleNaming::Sid
@@ -506,42 +504,37 @@ pub(crate) fn connection_page_ui<H: 'static>(p: ConnectionPage<'_, H>, cx: &App)
                 )
                 // 引用显示框：值 = 当前引用的认证档案名；没引用时占位说明「走下方凭据」。
                 // 点开是「选择认证档案」模态（540px 卡片：搜索 + 类型 chips + 行 + 说明 + 底部按钮）。
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(rems(0.))
-                        .child(ref_field_ui(
-                            RefField {
-                                // 条目源现算一份（认证目录是几十条量级，克隆可接受）；render 仍纯读。
-                                items: Rc::new(auth_ref_entries(&state.auth_list.borrow())),
-                                filter: Rc::clone(&state.auth_ref_kind),
-                                selected: auth_ref_id.clone(),
-                                selected_name: auth_ref_selected.as_ref().map(|n| n.to_string()),
-                                labels: RefModalLabels::auth(),
-                                placeholder: "未引用（用下方凭据）",
-                                disabled: form_disabled,
-                                on_pick: {
-                                    let state = Rc::clone(&state);
-                                    let shared = Rc::clone(&shared);
-                                    Rc::new(move |id: Option<String>, window, cx| {
-                                        state.apply_auth_ref_pick(
-                                            id.as_deref().unwrap_or(""),
-                                            &shared,
-                                            window,
-                                            cx,
-                                        );
-                                    })
-                                },
-                                on_new: {
-                                    let shared = Rc::clone(&shared);
-                                    Rc::new(move |window, app| {
-                                        shared.show_config_center(ManagerKind::Auth, window, app);
-                                    })
-                                },
-                            },
-                            cx,
-                        )),
-                ),
+                .child(div().flex_1().min_w(rems(0.)).child(ref_field_ui(
+                    RefField {
+                        // 条目源现算一份（认证目录是几十条量级，克隆可接受）；render 仍纯读。
+                        items: Rc::new(auth_ref_entries(&state.auth_list.borrow())),
+                        filter: Rc::clone(&state.auth_ref_kind),
+                        selected: auth_ref_id.clone(),
+                        selected_name: auth_ref_selected.as_ref().map(|n| n.to_string()),
+                        labels: RefModalLabels::auth(),
+                        placeholder: "未引用（用下方凭据）",
+                        disabled: form_disabled,
+                        on_pick: {
+                            let state = Rc::clone(&state);
+                            let shared = Rc::clone(&shared);
+                            Rc::new(move |id: Option<String>, window, cx| {
+                                state.apply_auth_ref_pick(
+                                    id.as_deref().unwrap_or(""),
+                                    &shared,
+                                    window,
+                                    cx,
+                                );
+                            })
+                        },
+                        on_new: {
+                            let shared = Rc::clone(&shared);
+                            Rc::new(move |window, app| {
+                                shared.show_config_center(ManagerKind::Auth, window, app);
+                            })
+                        },
+                    },
+                    cx,
+                ))),
         )
     };
     // 认证卡＝一个 Form：认证方式 +（引用说明 / 用户名·密码 / 方法说明）+ 保存开关。
@@ -685,7 +678,6 @@ pub(crate) fn connection_page_ui<H: 'static>(p: ConnectionPage<'_, H>, cx: &App)
         )
     };
 
-
     // 首次使用引导（#29）：仅在“未选类型 + 名称/地址都还空”时出现，选完类型即自动消失
     // （不占老手版面）；文案只陈述可执行动作与快捷键，不引外链。
     let onboarding = {
@@ -735,17 +727,15 @@ pub(crate) fn connection_page_ui<H: 'static>(p: ConnectionPage<'_, H>, cx: &App)
         // 身份在页面最上（用户 2026-12-08 裁定）：名称 / 备注 / 作用域 / 驱动 / 项目 / 分组 / 标签。
         // 两态共用，Header 只显示只读身份条。
         // 外层 `debug_selector` 是窗口级测试锚点：证明「身份这一节长在页面里」，两态都该有。
-        outline = outline.child(
-            div()
-                .debug_selector(|| "conn-identity".to_string())
-                .child(make_section(
-                    "identity",
-                    lucide("icons/user-round.svg"),
-                    theme.colors.primary,
-                    tr("身份"),
-                    identity_group_ui(identity).into_any_element(),
-                )),
-        );
+        outline = outline.child(div().debug_selector(|| "conn-identity".to_string()).child(
+            make_section(
+                "identity",
+                lucide("icons/user-round.svg"),
+                theme.colors.primary,
+                tr("身份"),
+                identity_group_ui(identity).into_any_element(),
+            ),
+        ));
     }
     outline = outline.child(make_section(
         "conn",
@@ -792,7 +782,7 @@ pub(crate) fn connection_page_ui<H: 'static>(p: ConnectionPage<'_, H>, cx: &App)
 
 #[cfg(test)]
 mod tests {
-    use super::{connection_page_sections, ConnectionPageSection};
+    use super::{ConnectionPageSection, connection_page_sections};
     use ConnectionPageSection::{Auth, Connection, Identity, Security};
 
     #[test]

@@ -21,7 +21,11 @@ fn picker_puts_bound_first_then_available_then_unavailable() {
     ];
     let model = executor_picker::build(&candidates, Some("连接 conn-1"));
     assert_eq!(
-        model.rows().iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
+        model
+            .rows()
+            .iter()
+            .map(|r| r.label.as_str())
+            .collect::<Vec<_>>(),
         vec!["连接 conn-1", "内核 k-1", "python"]
     );
     assert!(model.rows()[0].bound);
@@ -42,7 +46,11 @@ fn picker_marks_only_one_bound_row() {
         cand(BackendKind::Connection, "同名", true),
     ];
     let model = executor_picker::build(&candidates, Some("同名"));
-    assert_eq!(model.rows().iter().filter(|r| r.bound).count(), 1, "一份绑定不得标两次");
+    assert_eq!(
+        model.rows().iter().filter(|r| r.bound).count(),
+        1,
+        "一份绑定不得标两次"
+    );
 }
 
 #[test]
@@ -52,7 +60,10 @@ fn picker_reports_empty_and_unavailable_states() {
     assert_eq!(empty.note(), Some("没有可选的执行器"));
 
     let unavailable = executor_picker::build(
-        &[cand(BackendKind::Process, "python", false), cand(BackendKind::Kernel, "k", false)],
+        &[
+            cand(BackendKind::Process, "python", false),
+            cand(BackendKind::Kernel, "k", false),
+        ],
         None,
     );
     // 全离线也**不再**出"当前没有可用执行器"：离线连接照样能选（选中即建连，见工具栏连接格），
@@ -84,7 +95,8 @@ fn picker_marks_bound_by_stable_id_even_if_the_label_changed() {
 }
 
 #[test]
-fn picker_truncates_to_max_rows() {    let many: Vec<Candidate> = (0..(MAX_ROWS + 3))
+fn picker_truncates_to_max_rows() {
+    let many: Vec<Candidate> = (0..(MAX_ROWS + 3))
         .map(|i| cand(BackendKind::Connection, &format!("conn-{i}"), true))
         .collect();
     let model = executor_picker::build(&many, None);
@@ -102,7 +114,11 @@ fn indicator_translates_off_and_starting() {
     assert_eq!(off.caps, None);
 
     let starting = lsp_indicator::describe(&LspStatus::Starting);
-    assert_eq!(starting.tone, Tone::Warning, "启动中不是错误，但也不该显示成就绪");
+    assert_eq!(
+        starting.tone,
+        Tone::Warning,
+        "启动中不是错误，但也不该显示成就绪"
+    );
     assert_eq!(starting.text, "语言服务启动中");
 }
 

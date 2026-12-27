@@ -20,11 +20,11 @@
 //   - 目录为空 = 调用方没有元数据（未绑定连接 / 缓存未载）→ 语义层静默跳过，宁缺毋滥。
 
 use rds_sql::{
-    diagnose as semantic_diagnose, highlight_spans, split_statements, CatalogTable, HighlightSpan,
-    SqlDialect, TokenClass,
+    CatalogTable, HighlightSpan, SqlDialect, TokenClass, diagnose as semantic_diagnose,
+    highlight_spans, split_statements,
 };
 
-use super::metadata::{dialect_for_driver, Catalog};
+use super::metadata::{Catalog, dialect_for_driver};
 
 /// 超过这个字节数不做打字期扫描（沿用旧 `language_service::SCAN_MAX_BYTES`）
 pub const SCAN_MAX_BYTES: usize = 1_000_000;
@@ -99,9 +99,10 @@ pub fn diagnose_text(
     found.extend(paren_diagnostics(text));
     // 整篇扫不动：词法层只说「扫不动」，说不出是哪儿——那正是下面这条要补的那点信息
     if highlight_spans(text).is_empty()
-        && let Some(one) = unterminated_diagnostic(text) {
-            found.push(one);
-        }
+        && let Some(one) = unterminated_diagnostic(text)
+    {
+        found.push(one);
+    }
 
     // 语义层：有目录才做（未知表 / 未知列）。空目录的退化在 `rds_sql::diagnose` 内部同口径。
     if semantic && !tables.is_empty() {
@@ -197,15 +198,14 @@ fn paren_diagnostic(sql: &str, spans: &[HighlightSpan], base: usize) -> Option<S
         }
         match span.text(sql) {
             "(" => open.push((span.start, span.end)),
-            ")"
-                if open.pop().is_none() => {
-                    return Some(SqlDiag::new(
-                        "stray-close-paren",
-                        "这个「)」没有配对的「(」",
-                        base + span.start,
-                        base + span.end,
-                    ));
-                }
+            ")" if open.pop().is_none() => {
+                return Some(SqlDiag::new(
+                    "stray-close-paren",
+                    "这个「)」没有配对的「(」",
+                    base + span.start,
+                    base + span.end,
+                ));
+            }
             _ => {}
         }
     }

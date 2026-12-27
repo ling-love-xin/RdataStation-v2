@@ -140,7 +140,8 @@ pub struct ConnectionManager {
     /// 2. 取消只能按 `conn_id` 定位，无法只停一个请求。
     ///
     /// 现在键是请求标识（`{conn_id}#{seq}`），值是 `(所属连接, 令牌)`。
-    cancel_tokens: tokio::sync::RwLock<HashMap<String, (ConnId, tokio_util::sync::CancellationToken)>>,
+    cancel_tokens:
+        tokio::sync::RwLock<HashMap<String, (ConnId, tokio_util::sync::CancellationToken)>>,
     /// 请求序号：请求标识的后半段，只用于区分同一连接上的多次执行。
     request_seq: std::sync::atomic::AtomicU64,
     /// 【B4】活动事务：每个连接至多一个。
@@ -833,11 +834,7 @@ impl ConnectionManager {
     /// 会话事务必须走这里：`db` 是会话独占的那条连接（`ensure_session_connection` 给出的），
     /// `key` 是 `s:<文档 id>`。拿 `conn_id` 去 `get_or_reconnect` 会开到共享连接上——
     /// 结果就是"tab 开了事务，却管别人连接上的事"。
-    pub async fn begin_transaction_on(
-        &self,
-        key: &str,
-        db: DynDatabase,
-    ) -> Result<(), CoreError> {
+    pub async fn begin_transaction_on(&self, key: &str, db: DynDatabase) -> Result<(), CoreError> {
         let mut transactions = self.transactions.lock().await;
         if transactions.contains_key(key) {
             return Err(transaction_error(

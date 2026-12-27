@@ -2,8 +2,8 @@
 //!
 //! 自 `view.rs` 拆分（行为不变）。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 /// 状态栏的 Mock 任务指示（有任务在跑时才给）：`◐ Mock 生成中 40%`（出口类任务给阶段名）
 /// 与一个可取消任务尾部的「取消」。
@@ -182,18 +182,12 @@ pub(super) fn render_lsp_manager(cx: &mut App) -> AnyElement {
             .child(div().text_sm().child(tr("语言服务（LSP）"))),
     );
     body = body.child(div().text_sm().child(label));
-    body = body.child(
-        div()
-            .text_xs()
-            .text_color(muted)
-            .child(tr("Python 语言服务（jedi-language-server）尚未接入本版编辑器面板。")),
-    );
-    body = body.child(
-        div()
-            .text_xs()
-            .text_color(muted)
-            .child(tr("SQL 模式不使用外部语言服务：诊断由本地目录判据承担，打字期实时。")),
-    );
+    body = body.child(div().text_xs().text_color(muted).child(tr(
+        "Python 语言服务（jedi-language-server）尚未接入本版编辑器面板。",
+    )));
+    body = body.child(div().text_xs().text_color(muted).child(tr(
+        "SQL 模式不使用外部语言服务：诊断由本地目录判据承担，打字期实时。",
+    )));
     body.into_any_element()
 }
 

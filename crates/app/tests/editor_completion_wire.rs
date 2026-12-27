@@ -25,20 +25,23 @@ use rds_sql::SqlDialect;
 /// 一份最小的目录：两张表、三列
 fn catalog() -> Catalog {
     let mut catalog = Catalog::new();
-    catalog.objects.push(TableMeta::new(Some("public"), "orders"));
-    catalog.objects.push(TableMeta::new(Some("public"), "users"));
     catalog
-        .columns
-        .insert("public.orders".to_string(), vec![
+        .objects
+        .push(TableMeta::new(Some("public"), "orders"));
+    catalog
+        .objects
+        .push(TableMeta::new(Some("public"), "users"));
+    catalog.columns.insert(
+        "public.orders".to_string(),
+        vec![
             ColumnMeta::new("id", "int4").primary_key(true),
             ColumnMeta::new("total", "numeric"),
-        ]);
-    catalog
-        .columns
-        .insert("public.users".to_string(), vec![ColumnMeta::new(
-            "email",
-            "text",
-        )]);
+        ],
+    );
+    catalog.columns.insert(
+        "public.users".to_string(),
+        vec![ColumnMeta::new("email", "text")],
+    );
     catalog
 }
 
@@ -55,7 +58,11 @@ fn panel() -> EditorPanel {
 fn menu(
     cx: &mut gpui_kit::VisualTestContext,
     view: &Entity<EditorView>,
-) -> (bool, String, Vec<(String, Option<lsp_types::CompletionItemKind>)>) {
+) -> (
+    bool,
+    String,
+    Vec<(String, Option<lsp_types::CompletionItemKind>)>,
+) {
     cx.update(|_, cx| {
         let state: Entity<EditorState> = view.read(cx).editor_state(cx);
         let state = state.read(cx);
@@ -132,7 +139,13 @@ fn a_catalog_source_opens_the_completion_menu_with_tables(cx: &mut TestAppContex
 fn a_qualified_dot_completes_that_tables_columns(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(panel(), &SQL_PROFILE, "select * from public.orders.", window, cx)
+        EditorView::new(
+            panel(),
+            &SQL_PROFILE,
+            "select * from public.orders.",
+            window,
+            cx,
+        )
     });
 
     let source: CatalogSource = Rc::new(|| Some(catalog()));

@@ -24,8 +24,9 @@
 use std::path::{Path, PathBuf};
 
 use analytics_resource::{
-    table_asset::{archive_table_at, ArchiveTableRequest},
-    AnalyticsResourceStore, ArchiveBinding, ArchiveKind, ArchiveRequest, ArchiveService, PayloadMode,
+    AnalyticsResourceStore, ArchiveBinding, ArchiveKind, ArchiveRequest, ArchiveService,
+    PayloadMode,
+    table_asset::{ArchiveTableRequest, archive_table_at},
 };
 use engine::persistence::project_db::ProjectDatabaseManager;
 
@@ -322,8 +323,16 @@ mod tests {
 
         // 幂等：再跑一遍不新增资产、不报错
         seed(&root).expect("重复种子应成功");
-        assert_eq!(alive_asset_count(&root, SEED_FILE_NAME), 1, "文件档被重复登记");
-        assert_eq!(alive_asset_count(&root, SEED_TABLE_NAME), 1, "表档被重复登记");
+        assert_eq!(
+            alive_asset_count(&root, SEED_FILE_NAME),
+            1,
+            "文件档被重复登记"
+        );
+        assert_eq!(
+            alive_asset_count(&root, SEED_TABLE_NAME),
+            1,
+            "表档被重复登记"
+        );
     }
 
     /// 直接读 `project.db` 数资产存活行（不走 store，避免用被测代码给被测代码作证）。

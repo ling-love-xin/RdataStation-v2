@@ -26,10 +26,7 @@ fn ensure_singleton() -> PathBuf {
             std::fs::create_dir_all(&dir).expect("create temp dir");
             let rt = tokio::runtime::Runtime::new().expect("runtime");
             let manager = rt
-                .block_on(GlobalDatabaseManager::new(
-                    dir.join("global.db"),
-                    2,
-                ))
+                .block_on(GlobalDatabaseManager::new(dir.join("global.db"), 2))
                 .expect("init global db");
             engine::migration::install_global_db_manager(manager).expect("inject singleton");
             // 运行时常驻：避免连接池依赖的后台上下文随初始化结束被取消。
@@ -107,10 +104,7 @@ fn singleton_reinstall_is_rejected() {
     let dir = ensure_singleton();
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     let another = rt
-        .block_on(GlobalDatabaseManager::new(
-            dir.join("global2.db"),
-            2,
-        ))
+        .block_on(GlobalDatabaseManager::new(dir.join("global2.db"), 2))
         .expect("init second db");
     let reinstall = engine::migration::install_global_db_manager(another);
     assert!(reinstall.is_err(), "重复注入应被拒绝");

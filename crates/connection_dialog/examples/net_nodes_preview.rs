@@ -454,10 +454,7 @@ fn form_base(theme: &Theme) -> Form {
 }
 
 fn group_title(text: &'static str) -> Div {
-    div()
-        .text_xs()
-        .font_weight(FontWeight::MEDIUM)
-        .child(text)
+    div().text_xs().font_weight(FontWeight::MEDIUM).child(text)
 }
 
 // ───────────────────────────── 新增弹窗 ─────────────────────────────
@@ -515,7 +512,12 @@ fn add_dialog(
                     ),
             ))
             .child(frow(&theme, "用户名", Input::new(&v.fields.user)));
-        body = body.child(GroupBox::new().id("grp-conn").title(group_title("连接")).child(conn));
+        body = body.child(
+            GroupBox::new()
+                .id("grp-conn")
+                .title(group_title("连接"))
+                .child(conn),
+        );
 
         let auth_bar = TabBar::new("draft-auth")
             .segmented()
@@ -535,7 +537,8 @@ fn add_dialog(
                 }
             });
 
-        let mut auth_form = form_base(&theme).child(Field::new().label_indent(false).child(auth_bar));
+        let mut auth_form =
+            form_base(&theme).child(Field::new().label_indent(false).child(auth_bar));
         match auth {
             AuthMode::Password => {
                 auth_form = auth_form.child(frow(
@@ -545,7 +548,12 @@ fn add_dialog(
                         .h_flex()
                         .gap_2()
                         .w_full()
-                        .child(div().flex_1().min_w_0().child(Input::new(&v.fields.password)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&v.fields.password)),
+                        )
                         .child(
                             Checkbox::new("draft-save-pass")
                                 .checked(v.draft_keep_password)
@@ -570,8 +578,18 @@ fn add_dialog(
                             .h_flex()
                             .gap_2()
                             .w_full()
-                            .child(div().flex_1().min_w_0().child(Input::new(&v.fields.key_path)))
-                            .child(Button::new("draft-key-browse").secondary().xsmall().label("浏览")),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&v.fields.key_path)),
+                            )
+                            .child(
+                                Button::new("draft-key-browse")
+                                    .secondary()
+                                    .xsmall()
+                                    .label("浏览"),
+                            ),
                     ))
                     .child(frow(&theme, "口令", Input::new(&v.fields.passphrase)));
             }
@@ -583,7 +601,12 @@ fn add_dialog(
                         .h_flex()
                         .gap_2()
                         .w_full()
-                        .child(div().flex_1().min_w_0().child(Input::new(&v.fields.agent_sock)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&v.fields.agent_sock)),
+                        )
                         .child(
                             Button::new("draft-agent-browse")
                                 .secondary()
@@ -608,7 +631,12 @@ fn add_dialog(
                     .h_flex()
                     .gap_2()
                     .w_full()
-                    .child(div().flex_1().min_w_0().child(Input::new(&v.fields.local_host)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&v.fields.local_host)),
+                    )
                     .child(
                         div()
                             .w(rems(5.))
@@ -623,7 +651,12 @@ fn add_dialog(
                     .h_flex()
                     .gap_2()
                     .w_full()
-                    .child(div().flex_1().min_w_0().child(Input::new(&v.fields.remote_host)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&v.fields.remote_host)),
+                    )
                     .child(
                         div()
                             .w(rems(5.))
@@ -652,21 +685,19 @@ fn add_dialog(
                     ),
             ))
             .child(
-                Field::new()
-                    .label_indent(true)
-                    .child(
-                        Checkbox::new("draft-skip-hostkey")
-                            .checked(v.draft_skip_hostkey)
-                            .label("跳过主机指纹校验（内网退路；默认 TOFU）")
-                            .on_click({
-                                let view = view.clone();
-                                move |checked: &bool, _, app| {
-                                    let want = *checked;
-                                    view.update(app, |v, _| v.draft_skip_hostkey = want);
-                                    app.refresh_windows();
-                                }
-                            }),
-                    ),
+                Field::new().label_indent(true).child(
+                    Checkbox::new("draft-skip-hostkey")
+                        .checked(v.draft_skip_hostkey)
+                        .label("跳过主机指纹校验（内网退路；默认 TOFU）")
+                        .on_click({
+                            let view = view.clone();
+                            move |checked: &bool, _, app| {
+                                let want = *checked;
+                                view.update(app, |v, _| v.draft_skip_hostkey = want);
+                                app.refresh_windows();
+                            }
+                        }),
+                ),
             );
         body = body.child(
             GroupBox::new()
@@ -900,7 +931,11 @@ fn ref_dialog(
                 .label(format!(
                     "{}    {}    {}",
                     title,
-                    if archive.is_chain { "多跳链" } else { "单跳" },
+                    if archive.is_chain {
+                        "多跳链"
+                    } else {
+                        "单跳"
+                    },
                     archive.summary
                 ))
                 .on_click({
@@ -965,42 +1000,37 @@ fn ref_dialog(
                 .child("选一条接入末尾；行内开关是连接级，不影响其它引用这条档案的连接。"),
         );
 
-    dialog
-        .title("引用已有节点")
-        .w(px(640.))
-        .child(body)
-        .footer(
-            DialogFooter::new()
-                .child(
-                    Button::new("pick-cancel")
-                        .label("取消")
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
-                )
-                .child(
-                    Button::new("pick-add")
-                        .label("接入")
-                        .disabled(picked.is_none())
-                        .on_click({
-                            let view = view.clone();
-                            move |_, window, cx| {
-                                let t = view.read(cx).pick_title;
-                                if let Some(title) = t {
-                                    view.update(cx, |v, _| {
-                                        if let Some(a) = saved_archives()
-                                            .into_iter()
-                                            .find(|a| a.title == title)
-                                        {
-                                            v.push_ref(&a);
-                                        }
-                                        v.pick_title = None;
-                                    });
-                                }
-                                window.close_dialog(cx);
-                                cx.refresh_windows();
+    dialog.title("引用已有节点").w(px(640.)).child(body).footer(
+        DialogFooter::new()
+            .child(
+                Button::new("pick-cancel")
+                    .label("取消")
+                    .on_click(|_, window, cx| window.close_dialog(cx)),
+            )
+            .child(
+                Button::new("pick-add")
+                    .label("接入")
+                    .disabled(picked.is_none())
+                    .on_click({
+                        let view = view.clone();
+                        move |_, window, cx| {
+                            let t = view.read(cx).pick_title;
+                            if let Some(title) = t {
+                                view.update(cx, |v, _| {
+                                    if let Some(a) =
+                                        saved_archives().into_iter().find(|a| a.title == title)
+                                    {
+                                        v.push_ref(&a);
+                                    }
+                                    v.pick_title = None;
+                                });
                             }
-                        }),
-                ),
-        )
+                            window.close_dialog(cx);
+                            cx.refresh_windows();
+                        }
+                    }),
+            ),
+    )
 }
 
 // ───────────────────────────── 渲染 ─────────────────────────────
@@ -1239,12 +1269,10 @@ impl Render for NetNodesPrototype {
             .items_start()
             .gap_3()
             .w_full()
-            .child(
-                div().flex_1().min_w_0().child(section_header(
-                    "节点",
-                    "一行 = 一跳；行是「对已保存档案的引用」，新增 / 引用都在右上入口走弹窗",
-                )),
-            )
+            .child(div().flex_1().min_w_0().child(section_header(
+                "节点",
+                "一行 = 一跳；行是「对已保存档案的引用」，新增 / 引用都在右上入口走弹窗",
+            )))
             .child(node_tools);
 
         // ---- 节点列表 ----
@@ -1705,7 +1733,10 @@ fn run_preview() {
             let opened = cx.open_window(options, |window, cx| {
                 let view = cx.new(|cx| NetNodesPrototype::new(window, cx));
                 // 截图辅助：无鼠标注入时也能把弹窗摆出来评审（不影响正常交互路径）。
-                match std::env::var("RDS_PROTO_DIALOG").unwrap_or_default().as_str() {
+                match std::env::var("RDS_PROTO_DIALOG")
+                    .unwrap_or_default()
+                    .as_str()
+                {
                     "add" => {
                         let v = view.clone();
                         window.open_dialog(cx, move |dialog, window, cx| {

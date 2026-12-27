@@ -1,9 +1,8 @@
 //! 草稿树行高：普通视图与真实侧栏尺寸（320×860）下不得高度坍塌。
 //!
 
+use gpui_kit::AppContext as _;
 use gpui_kit::{Pixels, TestAppContext};
-use gpui_kit::{
-    AppContext as _, };
 
 use super::support::*;
 use crate::ScratchpadView;

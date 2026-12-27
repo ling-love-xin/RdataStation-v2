@@ -160,7 +160,9 @@ mod tests {
     /// 行估计已接上 `duckdb_tables().estimated_size`；表体积仍不支持（目录没有字节统计）。
     #[test]
     fn row_estimate_uses_duckdb_tables_and_size_stays_unsupported() {
-        let sql = DuckdbDialect.row_estimate_sql("s1").expect("DuckDB 有行估计");
+        let sql = DuckdbDialect
+            .row_estimate_sql("s1")
+            .expect("DuckDB 有行估计");
         assert!(sql.contains("duckdb_tables()"), "{sql}");
         assert!(sql.contains("estimated_size"), "{sql}");
         assert!(sql.contains("schema_name = 's1'"), "{sql}");
@@ -192,7 +194,8 @@ mod tests {
         );
         // main 与 None 保持裸名（现状口径不变）
         assert_eq!(
-            d.drop_sql(ObjectKind::Table, Some("main"), "t", None).unwrap(),
+            d.drop_sql(ObjectKind::Table, Some("main"), "t", None)
+                .unwrap(),
             "DROP TABLE \"t\""
         );
         assert_eq!(

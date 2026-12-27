@@ -1050,14 +1050,14 @@ async fn g016_version_table_pruning_keeps_current_and_says_why() {
         .expect("count versions");
     assert_eq!(version_rows, 2, "当前 + 最近 1 份历史版本行");
     for (_, table) in &before {
-    assert!(
-        env.store
+        assert!(
+            env.store
                 .table_exists(table.as_deref().expect("表名"))
-            .await
-            .expect("exists"),
+                .await
+                .expect("exists"),
             "裁剪只删版本行，物理快照交给 GC：{:?}",
             table
-    );
+        );
     }
 
     // 当前版本还能分发。
@@ -1292,10 +1292,7 @@ async fn g028b_restore_global_refuses_a_name_taken_after_trash() {
         ))
         .await
         .expect("publish old");
-    env.store
-        .trash_global("冲突资产")
-        .await
-        .expect("trash old");
+    env.store.trash_global("冲突资产").await.expect("trash old");
 
     // 旧条目进回收站后同名重新可用：再发布一条同名全局资产是合法的。
     let rel = "global/conflict_v2.csv";
@@ -1739,8 +1736,8 @@ async fn g021_reference_asset_and_solidify_selected_version() {
     assert_eq!(origin_kind.as_deref(), Some("global"));
     assert!(
         origin_ref
-        .as_deref()
-        .unwrap_or("")
+            .as_deref()
+            .unwrap_or("")
             .contains("\"version\":1")
     );
     assert_eq!(version, 1);
@@ -2368,7 +2365,7 @@ async fn g092_global_checkout_creates_lease_and_blocks_purge() {
     assert_eq!(out.content_hash.len(), 64);
     assert!(
         env.project_root
-        .join("scratchpad/global/data.csv")
+            .join("scratchpad/global/data.csv")
             .is_file()
     );
     let lease = project
@@ -2396,7 +2393,7 @@ async fn g092_global_checkout_creates_lease_and_blocks_purge() {
     );
     assert!(
         !env.project_root
-        .join("scratchpad/global/data-2.csv")
+            .join("scratchpad/global/data-2.csv")
             .exists()
     );
 
@@ -2569,7 +2566,7 @@ async fn g093_fork_reuses_manifest_without_moving_head() {
     assert!(row.1.is_none());
     assert!(
         env.dir
-        .join("global/resources/global/fork_child.csv")
+            .join("global/resources/global/fork_child.csv")
             .is_file()
     );
 

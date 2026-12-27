@@ -19,8 +19,8 @@ use gpui_kit::component::separator::Separator;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::*;
 
-use crate::chrome::status_popup::StatusPopup;
 use crate::chrome::STATUS_POPUP_WIDTH;
+use crate::chrome::status_popup::StatusPopup;
 use crate::panel::EditorView;
 
 /// 面板预填的分隔符（最常见的一档：`KEY = VALUE` / `别名 AS 列` / CSV 的 `,`）
@@ -142,34 +142,33 @@ impl Render for AlignForm {
             "先在正文里选中至少两行（每行至少有一处这个分隔符）".to_string()
         };
 
-        let mut panel = div()
-            .id("align-panel")
-            .v_flex()
-            .gap_2()
-            .w(rems(STATUS_POPUP_WIDTH))
-            .child(div().text_sm().child("按分隔符对齐"))
-            .child(div().text_xs().text_color(muted).child(hint))
-            .child(Separator::horizontal())
-            .child(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.separator)))
-                    .child(
-                        Button::new("align-apply")
-                            .with_variant(ButtonVariant::Primary)
-                            .small()
-                            .label("对齐")
-                            .on_click(cx.listener(|form, _, window, cx| form.apply(window, cx))),
-                    ),
-            )
-            .child(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .children(PRESETS.iter().enumerate().map(|(index, separator)| {
+        let mut panel =
+            div()
+                .id("align-panel")
+                .v_flex()
+                .gap_2()
+                .w(rems(STATUS_POPUP_WIDTH))
+                .child(div().text_sm().child("按分隔符对齐"))
+                .child(div().text_xs().text_color(muted).child(hint))
+                .child(Separator::horizontal())
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().child(Input::new(&self.separator)))
+                        .child(
+                            Button::new("align-apply")
+                                .with_variant(ButtonVariant::Primary)
+                                .small()
+                                .label("对齐")
+                                .on_click(
+                                    cx.listener(|form, _, window, cx| form.apply(window, cx)),
+                                ),
+                        ),
+                )
+                .child(div().h_flex().items_center().gap_2().children(
+                    PRESETS.iter().enumerate().map(|(index, separator)| {
                         let separator = *separator;
                         Button::new(format!("align-preset-{index}"))
                             .with_variant(ButtonVariant::Ghost)
@@ -178,8 +177,8 @@ impl Render for AlignForm {
                             .on_click(cx.listener(move |form, _, window, cx| {
                                 form.apply_preset(separator, window, cx);
                             }))
-                    })),
-            );
+                    }),
+                ));
 
         if let Some(error) = &self.error {
             panel = panel.child(div().text_xs().text_color(danger).child(error.clone()));

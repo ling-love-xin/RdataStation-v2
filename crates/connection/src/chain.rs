@@ -20,8 +20,8 @@ use crate::config::{
 use crate::connector::{
     self, SshSessionHandle, TunnelGuard, connect_ssh_session, open_ssh_forward,
 };
-use crate::layer::{plan_for_method_lenient, LayerPlan};
-use crate::session_key::{ssh_session_key, SessionKey};
+use crate::layer::{LayerPlan, plan_for_method_lenient};
+use crate::session_key::{SessionKey, ssh_session_key};
 use crate::url_params;
 
 /// 一条隧道（一个本地监听端口）的租约。
@@ -489,7 +489,9 @@ impl TunnelAuditEvent {
                 remote,
                 port,
             } => match session {
-                Some(session) => format!("conn={conn_id} session={session} remote={remote} port={port}"),
+                Some(session) => {
+                    format!("conn={conn_id} session={session} remote={remote} port={port}")
+                }
                 None => format!("conn={conn_id} remote={remote} port={port}"),
             },
             Self::ForwardReused {
@@ -605,7 +607,6 @@ impl TunnelPool {
 
     /// 取一条活着的同 key 代理隧道（引用数 +1）；没有活的返回 `None` 并清理死条目。
     pub fn acquire_proxy(&self, key: &ProxyShareKey) -> Option<TunnelLease> {
-
         let mut proxies = self.lock_proxies();
         match proxies.get(key).and_then(Weak::upgrade) {
             Some(inner) => {
@@ -706,8 +707,7 @@ impl TunnelPool {
                 let Some(inner) = weak.upgrade() else {
                     return false;
                 };
-                let keep =
-                    now.saturating_sub(inner.last_used.load(Ordering::Relaxed)) < idle_secs;
+                let keep = now.saturating_sub(inner.last_used.load(Ordering::Relaxed)) < idle_secs;
                 if !keep {
                     forwards += 1;
                 }
@@ -722,8 +722,8 @@ impl TunnelPool {
                 let Some(session) = weak.upgrade() else {
                     return false;
                 };
-                let keep = now.saturating_sub(session.last_used.load(Ordering::Relaxed))
-                    < idle_secs;
+                let keep =
+                    now.saturating_sub(session.last_used.load(Ordering::Relaxed)) < idle_secs;
                 if !keep {
                     sessions += 1;
                 }
@@ -738,8 +738,7 @@ impl TunnelPool {
                 let Some(inner) = weak.upgrade() else {
                     return false;
                 };
-                let keep =
-                    now.saturating_sub(inner.last_used.load(Ordering::Relaxed)) < idle_secs;
+                let keep = now.saturating_sub(inner.last_used.load(Ordering::Relaxed)) < idle_secs;
                 if !keep {
                     proxies += 1;
                 }
@@ -768,7 +767,9 @@ impl TunnelPool {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn lock_sessions(&self) -> std::sync::MutexGuard<'_, HashMap<SessionKey, Weak<SharedSshSession>>> {
+    fn lock_sessions(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<SessionKey, Weak<SharedSshSession>>> {
         self.sessions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -783,7 +784,6 @@ impl TunnelPool {
 pub struct TunnelRegistry {
     tunnels: Arc<tokio::sync::Mutex<HashMap<String, Vec<TunnelLease>>>>,
 }
-
 
 impl TunnelRegistry {
     pub fn new() -> Self {
@@ -864,20 +864,20 @@ pub async fn apply_network_method(
                 .and_then(|pool| TunnelShareKey::for_ssh(ssh_config, None).map(|key| (pool, key)));
 
             if let Some((pool, key)) = &share
-                && let Some(existing) = pool.acquire(key) {
-                    let local_port = existing.port();
-                    let rewritten =
-                        url_params::rewrite_url_host_port(url, "127.0.0.1", local_port)?;
-                    TunnelAuditEvent::ForwardReused {
-                        conn_id: conn_id.to_string(),
-                        session: key.session().to_string(),
-                        remote: key.remote(),
-                        port: local_port,
-                        holders: existing.ref_count(),
-                    }
-                    .emit();
-                    return Ok((rewritten, vec![existing]));
+                && let Some(existing) = pool.acquire(key)
+            {
+                let local_port = existing.port();
+                let rewritten = url_params::rewrite_url_host_port(url, "127.0.0.1", local_port)?;
+                TunnelAuditEvent::ForwardReused {
+                    conn_id: conn_id.to_string(),
+                    session: key.session().to_string(),
+                    remote: key.remote(),
+                    port: local_port,
+                    holders: existing.ref_count(),
                 }
+                .emit();
+                return Ok((rewritten, vec![existing]));
+            }
 
             let (guard, shared_session) = create_ssh_tunnel_port(ssh_config, None, pool).await?;
             let local_port = guard.port();
@@ -1043,17 +1043,18 @@ pub async fn open_ssh_forward_for(
         pool.and_then(|pool| TunnelShareKey::for_ssh(&effective, None).map(|key| (pool, key)));
 
     if let Some((pool, key)) = &share
-        && let Some(existing) = pool.acquire(key) {
-            TunnelAuditEvent::ForwardReused {
-                conn_id: conn_id.to_string(),
-                session: key.session().to_string(),
-                remote: key.remote(),
-                port: existing.port(),
-                holders: existing.ref_count(),
-            }
-            .emit();
-            return Ok(existing);
+        && let Some(existing) = pool.acquire(key)
+    {
+        TunnelAuditEvent::ForwardReused {
+            conn_id: conn_id.to_string(),
+            session: key.session().to_string(),
+            remote: key.remote(),
+            port: existing.port(),
+            holders: existing.ref_count(),
         }
+        .emit();
+        return Ok(existing);
+    }
 
     let (guard, shared_session) = create_ssh_tunnel_port(&effective, None, pool).await?;
     let local_port = guard.port();
@@ -1546,9 +1547,7 @@ mod tests {
     #[tokio::test]
     async fn a_lease_owned_by_one_connection_is_not_shared_in_s2() {
         let registry = TunnelRegistry::new();
-        registry
-            .insert("G_conn_a", vec![dummy_lease("a1")])
-            .await;
+        registry.insert("G_conn_a", vec![dummy_lease("a1")]).await;
         let taken = registry.take("G_conn_a").await;
         assert_eq!(taken.len(), 1);
         assert_eq!(
@@ -1859,7 +1858,6 @@ mod tests {
         assert!(second.is_same_tunnel(&acquired));
     }
 
-
     #[tokio::test]
     async fn apply_ssl_with_mysql_dialect() {
         // 驱动分派：mysql（sqlx）用大写 + ssl-ca
@@ -2036,10 +2034,9 @@ mod tests {
 
         // 目标不同就不是同一条链路：端口必须重新分配
         let other = "postgres://other.example.com:5432/app";
-        let (_, l3) =
-            apply_network_method(other, &Some(proxy), "G_c", "postgres", Some(&pool))
-                .await
-                .expect("不同目标的代理隧道");
+        let (_, l3) = apply_network_method(other, &Some(proxy), "G_c", "postgres", Some(&pool))
+            .await
+            .expect("不同目标的代理隧道");
         assert_ne!(l3[0].port(), 0);
         assert_eq!(pool.proxy_count(), 1, "不同目标各占一条");
     }

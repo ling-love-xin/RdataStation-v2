@@ -28,18 +28,18 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use editor_model::result::{Outcome, ResultKind, Stream, StreamChunk};
-use editor_ui::notebook::{render_output, OutputLines};
+use editor_ui::notebook::{OutputLines, render_output};
 use editor_ui::panel::{EditorView, EditorViewEvent};
-use gpui_kit::base::dock::{Panel as BasePanel, PanelEvent as BasePanelEvent};
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::dock::{Panel as BasePanel, PanelEvent as BasePanelEvent};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::accordion::Accordion;
 use gpui_kit::component::dock::{Panel as ComponentPanel, PanelControl};
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::table::{DataTable, TableState};
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
-use result_panel::grid::{new_table_state, ResultGridDelegate};
+use result_panel::grid::{ResultGridDelegate, new_table_state};
 use result_panel::ui::{RESULT_MAX_HEIGHT, RESULT_MIN_HEIGHT, RESULT_PANE_HEIGHT};
 
 use crate::editor_cell_outputs::{CellOutput, CellOutputs, CellState};
@@ -331,11 +331,7 @@ impl EditorOutputHost {
                     .into_iter()
                     .map(CellCard::of)
                     .collect();
-                (
-                    cards,
-                    ledger.running(&document),
-                    ledger.run(&document),
-                )
+                (cards, ledger.running(&document), ledger.run(&document))
             };
             self.cards = cards;
             // 状态栏「第 N 格执行中」：判据在格账，编辑器只负责显示——所以每拍都推一次
@@ -348,7 +344,8 @@ impl EditorOutputHost {
                 total: run.total,
                 stopped: run.stopped,
             });
-            self.editor.update(cx, |view, cx| view.set_cells_run(run, cx));
+            self.editor
+                .update(cx, |view, cx| view.set_cells_run(run, cx));
             cx.notify();
             return;
         }
@@ -535,12 +532,10 @@ impl EditorOutputHost {
                 .text_xs()
                 .text_color(header_tone)
                 .child(card.header.clone())
-                .children(card.stale.then(|| {
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child("· 旧结果")
-                }));
+                .children(
+                    card.stale
+                        .then(|| div().text_xs().text_color(muted).child("· 旧结果")),
+                );
             let body = match &card.lines {
                 Some(lines) if !lines.is_empty() => div()
                     .v_flex()
@@ -551,15 +546,13 @@ impl EditorOutputHost {
             };
             let mono = mono.clone();
             accordion = accordion.item(move |item| {
-                item.title(header)
-                    .open(open)
-                    .child(
-                        div()
-                            .font_family(mono)
-                            .text_size(mono_size)
-                            .text_color(tone)
-                            .child(body),
-                    )
+                item.title(header).open(open).child(
+                    div()
+                        .font_family(mono)
+                        .text_size(mono_size)
+                        .text_color(tone)
+                        .child(body),
+                )
             });
         }
 
@@ -652,8 +645,9 @@ impl BasePanel for EditorOutputHost {
     }
 
     fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor
-            .update(cx, |view, cx| BasePanel::set_active(view, active, window, cx));
+        self.editor.update(cx, |view, cx| {
+            BasePanel::set_active(view, active, window, cx)
+        });
     }
 
     fn on_removed(&mut self, window: &mut Window, cx: &mut Context<Self>) {

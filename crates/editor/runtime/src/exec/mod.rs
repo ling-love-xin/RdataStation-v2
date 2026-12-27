@@ -12,7 +12,9 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, RwLock};
 
-use editor_model::contract::exec::{ExecBackend, ExecEvent, ExecHandle, ExecPlan, ExecRequest, ExecService};
+use editor_model::contract::exec::{
+    ExecBackend, ExecEvent, ExecHandle, ExecPlan, ExecRequest, ExecService,
+};
 use editor_model::contract::{BoxFuture, ContractError};
 use editor_model::ids::DocumentId;
 use editor_model::session::BackendKind;
@@ -258,5 +260,7 @@ pub(crate) fn pump(inner: &Arc<Inner>) {
 
 /// 互斥锁的唯一取法：被毒化（某线程 panic）时取回内部数据继续，不把 UI 一起拖崩
 pub(crate) fn lock(state: &Arc<Mutex<State>>) -> std::sync::MutexGuard<'_, State> {
-    state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }

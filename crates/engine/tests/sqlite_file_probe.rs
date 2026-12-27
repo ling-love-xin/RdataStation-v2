@@ -40,7 +40,9 @@ fn has_sqlite_extension(root: &Path) -> bool {
             } else if path
                 .file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("sqlite_scanner") && name.ends_with(".duckdb_extension"))
+                .is_some_and(|name| {
+                    name.starts_with("sqlite_scanner") && name.ends_with(".duckdb_extension")
+                })
             {
                 return true;
             }
@@ -98,9 +100,12 @@ fn sqlite_file_source_mounts_and_is_queryable() {
         file.to_str().expect("路径"),
     )
     .expect("组装 SQLite 文件源");
-    let session =
-        FederatedSession::open(analysis_session, std::slice::from_ref(&source), Some("legacy_src"))
-            .expect("建联邦会话");
+    let session = FederatedSession::open(
+        analysis_session,
+        std::slice::from_ref(&source),
+        Some("legacy_src"),
+    )
+    .expect("建联邦会话");
 
     // 1. 挂载状态：真的 Ready，而不是「失败但被静默跳过」
     let snapshot = session.snapshot();

@@ -35,7 +35,9 @@ async fn pg_pool_status_reflects_real_occupancy() {
         eprintln!("跳过：未设置 RDS_TEST_PG_URL");
         return;
     };
-    let db = PostgresNativeDatabase::new(&url).await.expect("连接测试 PG");
+    let db = PostgresNativeDatabase::new(&url)
+        .await
+        .expect("连接测试 PG");
 
     // 空闲：连接在手里且没人占用 → idle 1 / active 0
     db.query("SELECT 1").await.expect("warmup");
@@ -65,7 +67,11 @@ async fn mysql_pool_status_comes_from_pool_metrics() {
         eprintln!("跳过：未设置 RDS_TEST_MYSQL_URL");
         return;
     };
-    let db = Arc::new(MySqlNativeDatabase::new(&url).await.expect("连接测试 MySQL"));
+    let db = Arc::new(
+        MySqlNativeDatabase::new(&url)
+            .await
+            .expect("连接测试 MySQL"),
+    );
 
     // 空闲：至少一条真实连接回到池里，活跃 0（旧实现这里恒为 0/0，且 size 报 10）
     db.query("SELECT 1").await.expect("warmup");

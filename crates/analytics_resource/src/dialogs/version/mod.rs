@@ -27,7 +27,6 @@ pub(crate) use crate::ui;
 /// 不静默截断，也不为这个对话框手搓虚拟化（行数真成问题时再上 `List`）。
 pub const MAX_VERSION_ROWS: usize = 50;
 
-
 /// 打开对话框所需的全部信息（宿主在取数线程上备好）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VersionDialogSeed {
@@ -55,10 +54,7 @@ pub enum VersionAction {
     ///
     /// `against=None` = 与当前版本比；`Some(v)` = 与 Shift+点选的基准版本比。两版由后端按
     /// 版本号排成旧→新，点选顺序不影响 diff 方向。
-    Diff {
-        version: i32,
-        against: Option<i32>,
-    },
+    Diff { version: i32, against: Option<i32> },
     /// 用这一版的内容做一次分析（只读查看：把该版本内容挂成分析视图，本体与版本都不动）。
     ///
     /// 铁律 D17：历史版本不进数据对象清单平铺，要看旧数据就走这个二级入口。
@@ -125,15 +121,17 @@ impl VersionDialogState {
         // 延续到整个块，块内再 `borrow_mut` 就是“RefCell already borrowed”（已踩）。
         let selected = *self.selected.borrow();
         if let Some(selected) = selected
-            && !rows.iter().any(|row| row.version == selected) {
-                *self.selected.borrow_mut() = None;
-            }
+            && !rows.iter().any(|row| row.version == selected)
+        {
+            *self.selected.borrow_mut() = None;
+        }
         // 基准行不在新列表里就清掉：否则动作栏会拿一个不存在的版本去对比。
         let diff_base = *self.diff_base.borrow();
         if let Some(base) = diff_base
-            && !rows.iter().any(|row| row.version == base) {
-                *self.diff_base.borrow_mut() = None;
-            }
+            && !rows.iter().any(|row| row.version == base)
+        {
+            *self.diff_base.borrow_mut() = None;
+        }
         *self.rows.borrow_mut() = rows;
     }
 

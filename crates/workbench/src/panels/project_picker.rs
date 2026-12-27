@@ -14,7 +14,6 @@
 //!   标题栏「回家」入口置 `welcome_forced` 后可重新唤出；
 //! - 不可关闭（`closable() = false`）——这是无项目时打开项目的持久入口。
 
-use shared::i18n::tr;
 use gpui_kit::EventEmitter;
 use gpui_kit::assets::IconName as CatalogIcon;
 use gpui_kit::base::StyledExt;
@@ -23,6 +22,7 @@ use gpui_kit::component::dock::PanelEvent as BasePanelEvent;
 use gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel};
 use gpui_kit::component::{ActiveTheme, Icon, IconName};
 use gpui_kit::*;
+use shared::i18n::tr;
 
 /// 项目选择器（最近 / 全部 / 已移除 + 新建 / 打开），作为中央 tab 组的常驻面板。
 pub struct ProjectPickerPanel {

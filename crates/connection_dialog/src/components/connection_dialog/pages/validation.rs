@@ -101,7 +101,7 @@ pub(crate) fn has_missing_at(list: &[Missing], node: EditorNode) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{blocker_message, has_missing_at, missing_list, EditorNode};
+    use super::{EditorNode, blocker_message, has_missing_at, missing_list};
 
     #[test]
     fn missing_list_keeps_legacy_order_and_wording() {
@@ -162,7 +162,10 @@ mod tests {
     fn has_missing_at_only_matches_listed_nodes() {
         let all = missing_list(true, "postgres", "", "jdbc:x", false, false, false);
         assert!(has_missing_at(&all, EditorNode::Connection));
-        assert!(!has_missing_at(&all, EditorNode::Network), "网络通道没有缺口");
+        assert!(
+            !has_missing_at(&all, EditorNode::Network),
+            "网络通道没有缺口"
+        );
         assert!(!has_missing_at(&all, EditorNode::Errors));
     }
 }

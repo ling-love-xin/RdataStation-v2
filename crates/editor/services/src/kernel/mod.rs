@@ -18,8 +18,10 @@ use rds_kernel::{
 };
 
 pub use backend::KernelBackend;
-pub use protocol::{InterruptPlan, MIME_RANK, TurnEnd, error_text, interrupt_plan, parse_message,
-    message_value, on_windows, rich_outputs, stream_chunk};
+pub use protocol::{
+    InterruptPlan, MIME_RANK, TurnEnd, error_text, interrupt_plan, message_value, on_windows,
+    parse_message, rich_outputs, stream_chunk,
+};
 
 /// 单元语言 → 内核语言（SQL / Markdown 不跑内核）
 ///
@@ -85,29 +87,34 @@ pub fn resolve_kernel(
 
     if let Some(default_id) = session_default
         && let Some(spec) = specs.iter().find(|spec| spec.id == default_id)
-            && ready(spec) {
-                return Ok(spec.clone());
-            }
+        && ready(spec)
+    {
+        return Ok(spec.clone());
+    }
 
-    specs.iter().find(|spec| ready(spec)).cloned().ok_or_else(|| {
-        let notes: Vec<String> = specs
-            .iter()
-            .filter(|spec| spec.language == kernel_language)
-            .map(|spec| match spec.note {
-                Some(note) => format!("{}：{note}", spec.display_name),
-                None => spec.display_name.clone(),
-            })
-            .collect();
-        let language = kernel_language.label();
-        if notes.is_empty() {
-            ContractError::new(format!("本机没有检测到 {language} 解释器"))
-        } else {
-            ContractError::new(format!(
-                "本机没有可用的 {language} 内核：{}",
-                notes.join("；")
-            ))
-        }
-    })
+    specs
+        .iter()
+        .find(|spec| ready(spec))
+        .cloned()
+        .ok_or_else(|| {
+            let notes: Vec<String> = specs
+                .iter()
+                .filter(|spec| spec.language == kernel_language)
+                .map(|spec| match spec.note {
+                    Some(note) => format!("{}：{note}", spec.display_name),
+                    None => spec.display_name.clone(),
+                })
+                .collect();
+            let language = kernel_language.label();
+            if notes.is_empty() {
+                ContractError::new(format!("本机没有检测到 {language} 解释器"))
+            } else {
+                ContractError::new(format!(
+                    "本机没有可用的 {language} 内核：{}",
+                    notes.join("；")
+                ))
+            }
+        })
 }
 
 /// 一个已启动的内核（包 `rds_kernel::KernelSession`）
@@ -177,9 +184,7 @@ impl KernelClient {
     }
 
     /// 取走事件流（只能取一次）
-    pub fn take_events(
-        &mut self,
-    ) -> tokio::sync::mpsc::UnboundedReceiver<KernelEventEnvelope> {
+    pub fn take_events(&mut self) -> tokio::sync::mpsc::UnboundedReceiver<KernelEventEnvelope> {
         self.session.take_events()
     }
 }

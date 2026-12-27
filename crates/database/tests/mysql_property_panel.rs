@@ -111,11 +111,9 @@ async fn mysql_property_panel_reads_real_metadata() {
         db.query(&format!("CREATE INDEX i_b ON {DB}.t (b)"))
             .await
             .expect("建索引");
-        db.query(&format!(
-            "CREATE VIEW {DB}.v AS SELECT a, b FROM {DB}.t"
-        ))
-        .await
-        .expect("建视图");
+        db.query(&format!("CREATE VIEW {DB}.v AS SELECT a, b FROM {DB}.t"))
+            .await
+            .expect("建视图");
     }
 
     // ① 表：MySQL 有 `SHOW CREATE TABLE`，声明里有 `meta_ddl_source` → 标签必须是源版
@@ -131,7 +129,14 @@ async fn mysql_property_panel_reads_real_metadata() {
     .await
     .expect("面板取数成功");
 
-    eprintln!("sections = {:?}", table.sections.iter().map(|s| s.label.clone()).collect::<Vec<_>>());
+    eprintln!(
+        "sections = {:?}",
+        table
+            .sections
+            .iter()
+            .map(|s| s.label.clone())
+            .collect::<Vec<_>>()
+    );
 
     let ddl = section(&table, "DDL").expect("表必须有 DDL 分区");
     assert_eq!(
@@ -147,10 +152,9 @@ async fn mysql_property_panel_reads_real_metadata() {
     assert!(
         // MySQL 的 `SHOW CREATE TABLE` **不带库名前缀**（真机实测就是 ``CREATE TABLE `t` (``），
         // 所以这里只钉表名，不钉 db 名。
-        ddl.table
-            .rows
+        ddl.table.rows.iter().any(|r| r
             .iter()
-            .any(|r| r.iter().any(|c| c.contains("CREATE TABLE") && c.contains('t'))),
+            .any(|c| c.contains("CREATE TABLE") && c.contains('t'))),
         "源版 DDL 里必须有 CREATE TABLE 与表名：{:?}",
         ddl.table.rows
     );
@@ -196,7 +200,13 @@ async fn mysql_property_panel_reads_real_metadata() {
     .await
     .expect("面板取数成功");
 
-    eprintln!("view sections = {:?}", view.sections.iter().map(|s| s.label.clone()).collect::<Vec<_>>());
+    eprintln!(
+        "view sections = {:?}",
+        view.sections
+            .iter()
+            .map(|s| s.label.clone())
+            .collect::<Vec<_>>()
+    );
 
     let view_ddl = section(&view, "DDL").expect("视图必须有 DDL 分区");
     assert_eq!(

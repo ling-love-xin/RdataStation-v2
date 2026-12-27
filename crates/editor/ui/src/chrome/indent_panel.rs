@@ -156,19 +156,21 @@ impl Render for IndentForm {
                     .h_flex()
                     .items_center()
                     .gap_2()
-                    .child(form_button("indent-spaces", "空格", !current.hard_tabs()).on_click(
-                        cx.listener(|form, _, _window, cx| form.set_hard_tabs(false, cx)),
-                    ))
-                    .child(form_button("indent-tabs", "制表符", current.hard_tabs()).on_click(
-                        cx.listener(|form, _, _window, cx| form.set_hard_tabs(true, cx)),
-                    )),
+                    .child(
+                        form_button("indent-spaces", "空格", !current.hard_tabs()).on_click(
+                            cx.listener(|form, _, _window, cx| form.set_hard_tabs(false, cx)),
+                        ),
+                    )
+                    .child(
+                        form_button("indent-tabs", "制表符", current.hard_tabs()).on_click(
+                            cx.listener(|form, _, _window, cx| form.set_hard_tabs(true, cx)),
+                        ),
+                    ),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(format!("当前：{}", crate::chrome::status_pickers::indent_label(current))),
-            )
+            .child(div().text_xs().text_color(muted).child(format!(
+                "当前：{}",
+                crate::chrome::status_pickers::indent_label(current)
+            )))
             .child(Separator::horizontal())
             .child(
                 div()
@@ -181,35 +183,38 @@ impl Render for IndentForm {
                             .with_variant(ButtonVariant::Ghost)
                             .small()
                             .label("应用")
-                            .on_click(cx.listener(|form, _, window, cx| form.apply_width(window, cx))),
+                            .on_click(
+                                cx.listener(|form, _, window, cx| form.apply_width(window, cx)),
+                            ),
                     ),
             );
 
-        panel = panel.child(
-            div()
-                .h_flex()
-                .items_center()
-                .gap_2()
-                .children(INDENT_QUICK.iter().map(|size| {
-                    let size = *size;
-                    let target = target.clone();
-                    Button::new(format!("indent-quick-{size}"))
-                        .with_variant(ButtonVariant::Ghost)
-                        .small()
-                        .label(size.to_string())
-                        .on_click(cx.listener(move |form, _, _window, cx| {
-                            target.update(cx, |view, view_cx| {
-                                let hard_tabs = view.indent(view_cx).hard_tabs();
-                                view.set_indent(IndentRules::new(size, hard_tabs), view_cx);
-                            });
-                            form.error = None;
-                            cx.notify();
-                        }))
-                })),
-        );
+        panel = panel.child(div().h_flex().items_center().gap_2().children(
+            INDENT_QUICK.iter().map(|size| {
+                let size = *size;
+                let target = target.clone();
+                Button::new(format!("indent-quick-{size}"))
+                    .with_variant(ButtonVariant::Ghost)
+                    .small()
+                    .label(size.to_string())
+                    .on_click(cx.listener(move |form, _, _window, cx| {
+                        target.update(cx, |view, view_cx| {
+                            let hard_tabs = view.indent(view_cx).hard_tabs();
+                            view.set_indent(IndentRules::new(size, hard_tabs), view_cx);
+                        });
+                        form.error = None;
+                        cx.notify();
+                    }))
+            }),
+        ));
 
         if let Some(error) = &self.error {
-            panel = panel.child(div().text_xs().text_color(theme.colors.danger).child(error.clone()));
+            panel = panel.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.danger)
+                    .child(error.clone()),
+            );
         }
 
         panel

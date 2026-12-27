@@ -36,7 +36,7 @@ use duckdb::{Connection, InterruptHandle};
 
 use super::accel::run_sql_on;
 use super::manager::DuckDBManager;
-use super::temp_table::temp_schema::{ensure_shared_schema, SHARED_MAIN_PATH, SHARED_TEMP_PATH};
+use super::temp_table::temp_schema::{SHARED_MAIN_PATH, SHARED_TEMP_PATH, ensure_shared_schema};
 use shared::error::CoreError;
 
 /// 实例级共享临时结果所在的 schema（跨会话可见，手动清理）。
@@ -468,7 +468,10 @@ impl AnalysisInstance {
         // 刀 5：分析引擎的 Secret 落**项目**目录（`<项目>/.RSmeta/secrets/engine`），
         // 扩展目录仍是系统级（字节共用一份，能力由 `engine_extensions.policy` 管）。
         // 无项目（内存根）没有项目目录可放，退回系统级默认。
-        match project.as_deref().and_then(shared::duckdb_root::project_root_of) {
+        match project
+            .as_deref()
+            .and_then(shared::duckdb_root::project_root_of)
+        {
             Some(root_dir) => rds_store::duckdb_config::configure(
                 &conn,
                 rds_store::duckdb_config::DuckDbScope::Engine { project: &root_dir },
@@ -486,9 +489,7 @@ impl AnalysisInstance {
             .as_deref()
             .and_then(shared::duckdb_root::project_root_of);
         if let Some(dir) = project_dir.as_deref() {
-            for (extension, outcome) in
-                super::extensions::load_by_engine_policy(&conn, dir)
-            {
+            for (extension, outcome) in super::extensions::load_by_engine_policy(&conn, dir) {
                 if let Err(reason) = outcome {
                     tracing::warn!(extension = %extension, reason = %reason, "引擎扩展未加载（该能力本轮不可用）");
                 }
@@ -577,11 +578,14 @@ impl AnalysisInstance {
             .find(|base| base.alias == super::federation::session::PROJECT_BASE_ALIAS)
             .map(|base| std::path::PathBuf::from(&base.path));
         let swapped = match (shared::duckdb_root::current_project(), project.as_deref()) {
-            (Some(current), Some(target)) => !shared::duckdb_root::same_project_path(&current, target),
+            (Some(current), Some(target)) => {
+                !shared::duckdb_root::same_project_path(&current, target)
+            }
             _ => false,
         };
         if swapped {
-            let reason = "分析引擎的根是项目库文件，换项目必须拆实例重建（refresh_bases 不再就地换根）";
+            let reason =
+                "分析引擎的根是项目库文件，换项目必须拆实例重建（refresh_bases 不再就地换根）";
             return bases
                 .into_iter()
                 .map(|base| (base.alias, Err(reason.to_string())))
@@ -742,9 +746,10 @@ impl AnalysisInstance {
                 .map_err(|_| "实例状态锁被污染".to_string())?;
             if let Some(id) = state.owners.get(owner)
                 && let Some(session) = state.sessions.get(id)
-                    && session.is_open() {
-                        return Ok(session.clone());
-                    }
+                && session.is_open()
+            {
+                return Ok(session.clone());
+            }
         }
         let session = self.open_session_with_role(owner, label, role)?;
         if let Ok(mut state) = self.state.lock() {
@@ -1020,14 +1025,15 @@ impl AnalysisInstance {
             }
             session.forget_mounted(&alias);
             if session.primary_alias().as_deref() == Some(alias.as_str())
-                && let Err(reason) = session.reset_search_path() {
-                    tracing::warn!(
-                        alias = %alias,
-                        session = %session.id(),
-                        reason = %reason,
-                        "卸载后会话默认路径没能重建（该会话后续查询可能落到 memory）"
-                    );
-                }
+                && let Err(reason) = session.reset_search_path()
+            {
+                tracing::warn!(
+                    alias = %alias,
+                    session = %session.id(),
+                    reason = %reason,
+                    "卸载后会话默认路径没能重建（该会话后续查询可能落到 memory）"
+                );
+            }
         }
         Ok(true)
     }
@@ -1104,10 +1110,13 @@ impl AnalysisInstance {
             let _ = conn.execute_batch("USE memory");
             conn.execute_batch(&format!("DETACH {old}"))
                 .map_err(|error| format!("卸下旧名 {old} 失败：{error}"))?;
-            let mounted = super::federation::session::mount_into(conn, std::slice::from_ref(source))?;
+            let mounted =
+                super::federation::session::mount_into(conn, std::slice::from_ref(source))?;
             match mounted.first().map(|entry| &entry.state) {
                 Some(super::federation::registry::MountState::Ready { .. }) => Ok(()),
-                Some(super::federation::registry::MountState::Failed(reason)) => Err(reason.clone()),
+                Some(super::federation::registry::MountState::Failed(reason)) => {
+                    Err(reason.clone())
+                }
                 None => Err("换名重挂没有回执".to_string()),
             }
         };
@@ -1385,9 +1394,7 @@ impl AnalysisInstance {
             .or_else(|| name.strip_prefix(&format!("{SHARED_TEMP_SCHEMA}.")))
             .unwrap_or(name);
         let quoted = bare.replace('"', "\"\"");
-        self.run_control(&format!(
-            "TRUNCATE TABLE {SHARED_TEMP_PATH}.\"{quoted}\""
-        ))
+        self.run_control(&format!("TRUNCATE TABLE {SHARED_TEMP_PATH}.\"{quoted}\""))
     }
 
     /// 把一件表层临时结果改名为 `new_name`，并同步全局登记表与实例登记册。
@@ -1410,16 +1417,15 @@ impl AnalysisInstance {
             return Err("新表名不能为空".to_string());
         }
         if RESERVED_ALIASES.contains(&cleaned.as_str()) {
-            return Err(format!("名字 `{cleaned}` 是底座 / 系统 catalog 的名字，换一个"));
+            return Err(format!(
+                "名字 `{cleaned}` 是底座 / 系统 catalog 的名字，换一个"
+            ));
         }
         if cleaned == bare_old {
             return Ok(cleaned);
         }
         // 占用校验：实例登记册在册、或全局登记表已被占用，都不让位
-        let taken_by_instance = self
-            .temps()
-            .iter()
-            .any(|entry| entry.name == cleaned);
+        let taken_by_instance = self.temps().iter().any(|entry| entry.name == cleaned);
         let taken_by_registry = DuckDBManager::temp_table_manager()
             .owner_of(&cleaned)
             .is_some();
@@ -1701,10 +1707,8 @@ impl AnalysisSession {
         sql: &str,
         description: &str,
     ) -> Result<CreatedTempTable, CoreError> {
-        let table = crate::duckdb::generate_unique_name(
-            crate::duckdb::TempTableSource::Query,
-            description,
-        );
+        let table =
+            crate::duckdb::generate_unique_name(crate::duckdb::TempTableSource::Query, description);
         self.ctas_into_temp_table(table, sql, description)
     }
 
@@ -1934,10 +1938,8 @@ impl AnalysisSession {
         // 两条语句必须同一次 `execute_batch`：`USE` 成功而 `SET` 没跟上，会话就停在
         // "主源切了、临时表却看不见"的半截状态。
         let sql = format!("USE {alias}; SET search_path = '{alias}.main,{SHARED_TEMP_PATH}'");
-        let outcome = self.with_connection(|conn| {
-            conn.execute_batch(&sql)
-                .map_err(|error| error.to_string())
-        });
+        let outcome = self
+            .with_connection(|conn| conn.execute_batch(&sql).map_err(|error| error.to_string()));
         match outcome {
             Ok(()) => {
                 // 内部切库是引擎自己的动作（联邦主源切别名）；切成功才记：
@@ -1971,8 +1973,7 @@ impl AnalysisSession {
             Some(alias) if valid_alias(alias) => {
                 let sql = format!("SET search_path = '{alias}.main,{SHARED_TEMP_PATH}'");
                 let outcome = self.with_connection(|conn| {
-                    conn.execute_batch(&sql)
-                        .map_err(|error| error.to_string())
+                    conn.execute_batch(&sql).map_err(|error| error.to_string())
                 });
                 if outcome.is_ok() {
                     return Ok(());
@@ -2078,17 +2079,17 @@ fn spawn_watchdog(
     let started = Instant::now();
     Some(thread::spawn(move || {
         loop {
-        if done.load(Ordering::SeqCst) {
-            return;
-        }
-        let elapsed = started.elapsed();
-        if elapsed >= timeout {
-            timed_out.store(true, Ordering::SeqCst);
-            interrupt.interrupt();
-            return;
-        }
-        let remaining = timeout - elapsed;
-        thread::sleep(remaining.min(Duration::from_millis(20)));
+            if done.load(Ordering::SeqCst) {
+                return;
+            }
+            let elapsed = started.elapsed();
+            if elapsed >= timeout {
+                timed_out.store(true, Ordering::SeqCst);
+                interrupt.interrupt();
+                return;
+            }
+            let remaining = timeout - elapsed;
+            thread::sleep(remaining.min(Duration::from_millis(20)));
         }
     }))
 }
@@ -2290,10 +2291,7 @@ mod tests {
         instance.truncate_temp("truncated_1").expect("清空");
 
         let seen = left
-            .run_with_timeout(
-                "SELECT * FROM rds_tmp.truncated_1",
-                Duration::from_secs(3),
-            )
+            .run_with_timeout("SELECT * FROM rds_tmp.truncated_1", Duration::from_secs(3))
             .expect("清空后仍可读");
         assert_eq!(seen.total_rows(), 0, "清空后表留结构、无行");
         assert_eq!(instance.temps().len(), 1, "清空不销登记");
@@ -2339,10 +2337,16 @@ mod tests {
 
         // 全局登记表 owner 跟着保留
         assert_eq!(
-            DuckDBManager::temp_table_manager().owner_of("new_name").as_deref(),
+            DuckDBManager::temp_table_manager()
+                .owner_of("new_name")
+                .as_deref(),
             Some("process")
         );
-        assert!(DuckDBManager::temp_table_manager().owner_of("old_name").is_none());
+        assert!(
+            DuckDBManager::temp_table_manager()
+                .owner_of("old_name")
+                .is_none()
+        );
 
         // 保留名拒绝
         let reserved = instance.rename_temp("new_name", "analytics");
@@ -2419,13 +2423,9 @@ mod tests {
 
         let instance = instance("t_retain");
         let session = instance.open_session("doc-a", "编辑器").expect("开会话");
-        let source = FederatedSource::new(
-            "conn-a",
-            "fed_a",
-            "duckdb",
-            path.to_str().expect("路径"),
-        )
-        .expect("造源");
+        let source =
+            FederatedSource::new("conn-a", "fed_a", "duckdb", path.to_str().expect("路径"))
+                .expect("造源");
         session.mount_sources(&[source]).expect("挂源");
         assert_eq!(session.mounted_sources().len(), 1);
 
@@ -2457,13 +2457,9 @@ mod tests {
 
         let instance = instance("t_unmount");
         let session = instance.open_session("doc-a", "编辑器").expect("开会话");
-        let source = FederatedSource::new(
-            "conn-a",
-            "fed_a",
-            "duckdb",
-            path.to_str().expect("路径"),
-        )
-        .expect("造源");
+        let source =
+            FederatedSource::new("conn-a", "fed_a", "duckdb", path.to_str().expect("路径"))
+                .expect("造源");
         session.mount_sources(&[source]).expect("挂源");
         session.use_catalog("fed_a").expect("设主源");
         assert_eq!(session.primary_alias().as_deref(), Some("fed_a"));
@@ -2481,9 +2477,11 @@ mod tests {
         );
 
         // 该文档会话自己来卸：它自己的会话不算持有者 → 放行
-        assert!(instance
-            .unmount_conn("conn-a", Some("doc-a"))
-            .expect("自己的会话发起要放行"));
+        assert!(
+            instance
+                .unmount_conn("conn-a", Some("doc-a"))
+                .expect("自己的会话发起要放行")
+        );
         assert_eq!(session.primary_alias(), None, "主源记录该清掉");
         assert!(
             session.mounted_sources().is_empty(),
@@ -2528,12 +2526,15 @@ mod tests {
 
         let instance = instance("t_rename");
         // 加速档自己的会话（`accel:<conn_id>`）：它是这条源真正的持有者，不算"别的文档在用"
-        let session = instance.open_session("accel:conn-a", "本地加速").expect("开会话");
+        let session = instance
+            .open_session("accel:conn-a", "本地加速")
+            .expect("开会话");
         let source = FederatedSource::new("conn-a", "old_src", "duckdb", &path_text).expect("造源");
         assert!(session.mount_sources(&[source]).expect("挂源")[0].is_ready());
         session.use_catalog("old_src").expect("设主源");
 
-        let renamed = FederatedSource::new("conn-a", "new_src", "duckdb", &path_text).expect("造新源");
+        let renamed =
+            FederatedSource::new("conn-a", "new_src", "duckdb", &path_text).expect("造新源");
         assert_eq!(
             instance.rename_conn_alias(&renamed).expect("换名"),
             Some("new_src".to_string())
@@ -2560,13 +2561,18 @@ mod tests {
         assert_eq!(rows.total_rows(), 3);
 
         // 保留名 / 被别的源占着的名字：都在动 SQL 之前拒，实例保持原样
-        let reserved = FederatedSource::new("conn-a", "analytics", "duckdb", &path_text).expect("造源");
-        let refusal = instance.rename_conn_alias(&reserved).expect_err("底座名要拒");
+        let reserved =
+            FederatedSource::new("conn-a", "analytics", "duckdb", &path_text).expect("造源");
+        let refusal = instance
+            .rename_conn_alias(&reserved)
+            .expect_err("底座名要拒");
         assert!(refusal.contains("底座"), "{refusal}");
         let other = FederatedSource::new("conn-b", "taken", "duckdb", &path_text).expect("造源");
         assert!(session.mount_sources(&[other]).expect("挂 conn-b")[0].is_ready());
         let conflict = FederatedSource::new("conn-a", "taken", "duckdb", &path_text).expect("造源");
-        let refusal = instance.rename_conn_alias(&conflict).expect_err("被占用的名字要拒");
+        let refusal = instance
+            .rename_conn_alias(&conflict)
+            .expect_err("被占用的名字要拒");
         assert!(refusal.contains("conn-b"), "要点名占用者：{refusal}");
         assert_eq!(
             instance.alias_for_conn("conn-a").as_deref(),
@@ -2656,13 +2662,19 @@ mod tests {
         assert_eq!(instance.drop_temps_of("doc-a").expect("收 A 一批"), 1);
         assert!(
             session
-                .run_with_timeout("SELECT count(*) FROM rds_tmp.tmp_q_a", Duration::from_secs(3))
+                .run_with_timeout(
+                    "SELECT count(*) FROM rds_tmp.tmp_q_a",
+                    Duration::from_secs(3)
+                )
                 .is_err(),
             "A 的表该没了"
         );
         assert!(
             session
-                .run_with_timeout("SELECT count(*) FROM rds_tmp.tmp_q_b", Duration::from_secs(3))
+                .run_with_timeout(
+                    "SELECT count(*) FROM rds_tmp.tmp_q_b",
+                    Duration::from_secs(3)
+                )
                 .is_ok(),
             "B 的表不该被牵连"
         );
@@ -2729,7 +2741,10 @@ mod tests {
         );
 
         // 面板按连接 id 查挂载事实：冲突失败的那个不该有映射
-        assert_eq!(instance.alias_for_conn("conn-1").as_deref(), Some("mysql_src"));
+        assert_eq!(
+            instance.alias_for_conn("conn-1").as_deref(),
+            Some("mysql_src")
+        );
         assert_eq!(instance.alias_for_conn("conn-2"), None, "拒绝后不得留映射");
         assert_eq!(instance.alias_for_conn("conn-9"), None);
 
@@ -2942,7 +2957,10 @@ mod tests {
             let _guard = RunningSqlGuard::enter(&slot, "SELECT 1");
             let held = slot.lock().expect("锁").clone().expect("置位");
             assert_eq!(held.sql, "SELECT 1");
-            assert!(held.started_at_ms > 0, "要记开始时刻，面板才算得出现在跑了多久");
+            assert!(
+                held.started_at_ms > 0,
+                "要记开始时刻，面板才算得出现在跑了多久"
+            );
         }
         assert!(
             slot.lock().expect("锁").is_none(),
@@ -2978,7 +2996,9 @@ mod tests {
     #[test]
     fn run_into_temp_table_named_keeps_the_user_name_and_overwrites() {
         let instance = instance("t_named");
-        let session = instance.open_session("doc-named", "表层重载").expect("开会话");
+        let session = instance
+            .open_session("doc-named", "表层重载")
+            .expect("开会话");
 
         let first = session
             .run_into_temp_table_named("SELECT 1 AS n", "orders_副本")
@@ -3008,7 +3028,9 @@ mod tests {
     #[test]
     fn run_into_temp_table_keeps_the_rows_in_the_engine() {
         let instance = instance("t_k10c");
-        let session = instance.open_session("doc-k10c", "编辑器 K10C").expect("开会话");
+        let session = instance
+            .open_session("doc-k10c", "编辑器 K10C")
+            .expect("开会话");
 
         let created = session
             .run_into_temp_table(
@@ -3052,13 +3074,18 @@ mod tests {
             )
             .expect("列 Query 档")
         };
-        assert!(listed.contains(&created.table), "建表后必须登记：{listed:?}");
+        assert!(
+            listed.contains(&created.table),
+            "建表后必须登记：{listed:?}"
+        );
 
         // 失败的一刀不留半成品：库里不该多出第二张 analysis_ 表
         let failed = session.run_into_temp_table("SELECT * FROM no_such_table", "analysis");
         assert!(failed.is_err(), "坏 SQL 必须失败");
         let count = session
-            .run("SELECT count(*) FROM information_schema.tables WHERE table_name LIKE 'analysis_%'")
+            .run(
+                "SELECT count(*) FROM information_schema.tables WHERE table_name LIKE 'analysis_%'",
+            )
             .expect("数表");
         let (_, _, rows) = count.into_parts();
         assert_eq!(

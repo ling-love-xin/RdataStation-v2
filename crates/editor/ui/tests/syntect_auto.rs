@@ -13,9 +13,9 @@ use std::sync::Mutex;
 use gpui_kit::base::input::{HighlightStyleResolver, InputHighlighter};
 use gpui_kit::component::input::Rope;
 // 不通配导入：`gpui_kit::*` 会把 `gpui::test` 属性宏带进来，与内置 `#[test]` 互相展开到递归上限
-use gpui_kit::{hsla, HighlightStyle};
 use editor_model::fold::FoldPlan;
-use rds_editor_ui::body::{SyntectHighlighter, SYNTECT_SYNC_MAX_BYTES};
+use gpui_kit::{HighlightStyle, hsla};
+use rds_editor_ui::body::{SYNTECT_SYNC_MAX_BYTES, SyntectHighlighter};
 
 /// 记录被问到的词汇名，并给一个"看得见"的样式（颜色非空 = 这一段真被上色）
 #[derive(Default)]
@@ -26,7 +26,10 @@ struct Probe {
 impl HighlightStyleResolver for Probe {
     fn style(&self, name: &str) -> Option<HighlightStyle> {
         self.names.lock().unwrap().push(name.to_owned());
-        Some(HighlightStyle { color: Some(hsla(0.0, 1.0, 0.5, 1.0)), ..Default::default() })
+        Some(HighlightStyle {
+            color: Some(hsla(0.0, 1.0, 0.5, 1.0)),
+            ..Default::default()
+        })
     }
 }
 
@@ -44,7 +47,8 @@ fn assert_covers(runs: &[(Range<usize>, HighlightStyle)], range: Range<usize>) {
 fn toml_is_found_by_file_name_and_gets_styles() {
     let text = "# 注释\nname = \"demo\"\nport = 8080\n";
     let rope: Rope = text.into();
-    let mut hl = SyntectHighlighter::for_name("config.toml", FoldPlan::INDENT).expect("TOML 语法必须在语法集里");
+    let mut hl = SyntectHighlighter::for_name("config.toml", FoldPlan::INDENT)
+        .expect("TOML 语法必须在语法集里");
     assert_eq!(hl.syntax_name(), "TOML", "按文件名查到的是 TOML 那门语法");
     assert_eq!(hl.language().to_string(), "TOML");
     hl.sync_text(&rope);
@@ -60,7 +64,9 @@ fn toml_is_found_by_file_name_and_gets_styles() {
         "TOML 的注释应被认出来，实际问到的词汇名: {names:?}"
     );
     assert!(
-        names.iter().any(|name| name == "string" || name == "keyword"),
+        names
+            .iter()
+            .any(|name| name == "string" || name == "keyword"),
         "键值对的字符串 / 关键字至少一段要上色，实际: {names:?}"
     );
 }
@@ -85,7 +91,8 @@ fn oversized_text_is_left_uncolored() {
         text.push_str("k = \"v\"\n");
     }
     let rope: Rope = text.clone().into();
-    let mut hl = SyntectHighlighter::for_name("config.toml", FoldPlan::INDENT).expect("TOML 语法必须在语法集里");
+    let mut hl = SyntectHighlighter::for_name("config.toml", FoldPlan::INDENT)
+        .expect("TOML 语法必须在语法集里");
     hl.sync_text(&rope);
 
     let runs = hl.styles(&(0..text.len()), &Probe::default());
@@ -109,7 +116,11 @@ fn sync_parse_cost_curve() {
         let rope: Rope = text.clone().into();
         let started = std::time::Instant::now();
         hl.sync_text(&rope);
-        eprintln!("syntect 同步解析 {} KiB → {:?}", text.len() / 1024, started.elapsed());
+        eprintln!(
+            "syntect 同步解析 {} KiB → {:?}",
+            text.len() / 1024,
+            started.elapsed()
+        );
     }
 }
 
@@ -137,8 +148,8 @@ fn yaml_and_ini_are_also_recognized() {
 /// 加一档档案就得在这里被核到，凭记忆编一个名字会红。
 #[test]
 fn every_profile_syntax_name_exists_in_the_syntax_set() {
-    use editor_model::lang::registry::LangRegistry;
     use editor_model::lang::HighlightPlan;
+    use editor_model::lang::registry::LangRegistry;
 
     let registry = LangRegistry::new();
     let mut checked = Vec::new();
@@ -156,12 +167,13 @@ fn every_profile_syntax_name_exists_in_the_syntax_set() {
             );
             continue;
         };
-        let highlighter = SyntectHighlighter::for_syntax(name, FoldPlan::INDENT).unwrap_or_else(|| {
-            panic!(
-                "档案 {} 的语法名 `{name}` 在 two-face 语法集里查不到",
-                profile.label
-            )
-        });
+        let highlighter =
+            SyntectHighlighter::for_syntax(name, FoldPlan::INDENT).unwrap_or_else(|| {
+                panic!(
+                    "档案 {} 的语法名 `{name}` 在 two-face 语法集里查不到",
+                    profile.label
+                )
+            });
         assert_eq!(
             highlighter.syntax_name(),
             name,
@@ -170,7 +182,11 @@ fn every_profile_syntax_name_exists_in_the_syntax_set() {
         );
         checked.push(name);
     }
-    assert!(checked.len() >= 30, "长尾档案至少 30 档，实际 {}", checked.len());
+    assert!(
+        checked.len() >= 30,
+        "长尾档案至少 30 档，实际 {}",
+        checked.len()
+    );
 }
 
 /// 显式选语言时**与文件名无关**：`notes.txt` 按名字查是 Plain Text（不建着色器），
@@ -184,7 +200,8 @@ fn explicit_language_beats_the_file_name() {
 
     let text = "name: demo\nport: 8080\n# c\n";
     let rope: Rope = text.into();
-    let mut hl = SyntectHighlighter::for_syntax("YAML", FoldPlan::INDENT).expect("YAML 语法必须在语法集里");
+    let mut hl =
+        SyntectHighlighter::for_syntax("YAML", FoldPlan::INDENT).expect("YAML 语法必须在语法集里");
     assert_eq!(hl.syntax_name(), "YAML");
     hl.sync_text(&rope);
 

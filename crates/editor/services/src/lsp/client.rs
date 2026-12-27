@@ -14,7 +14,7 @@
 //   我们答不出的请求（例如 workspace edit），表现为功能"半死"。
 
 use editor_model::contract::lsp::LspPosition;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// JSON-RPC 版本字面串（每个消息都必须带）
 pub const JSONRPC_VERSION: &str = "2.0";
@@ -140,7 +140,8 @@ impl std::error::Error for ProtocolError {}
 /// 解析一条正文（来自 `framing::Frame::body`）
 pub fn parse_incoming(body: &[u8]) -> Result<Incoming, ProtocolError> {
     let text = std::str::from_utf8(body).map_err(|err| ProtocolError::Json(err.to_string()))?;
-    let value: Value = serde_json::from_str(text).map_err(|err| ProtocolError::Json(err.to_string()))?;
+    let value: Value =
+        serde_json::from_str(text).map_err(|err| ProtocolError::Json(err.to_string()))?;
     let object = value.as_object().ok_or(ProtocolError::NotObject)?;
     if object.get("jsonrpc").and_then(Value::as_str) != Some(JSONRPC_VERSION) {
         return Err(ProtocolError::BadVersion);
@@ -186,12 +187,10 @@ pub fn parse_incoming(body: &[u8]) -> Result<Incoming, ProtocolError> {
 }
 
 /// 请求 id 生成器（单调递增；`shutdown` 之后不再发放）
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[derive(Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct IdGen {
     next: i64,
 }
-
 
 impl IdGen {
     pub fn next_id(&mut self) -> i64 {

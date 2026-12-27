@@ -67,9 +67,21 @@ fn build_groups(
 fn document_group(snapshot: &DocSnapshot) -> Option<MetaGroup> {
     let meta = &snapshot.portable;
     let mut group = MetaGroup::new("文档（随文件）");
-    group.push("语言", meta.language.clone().unwrap_or_default(), MetaOrigin::Portable);
-    group.push("编码", meta.encoding.clone().unwrap_or_default(), MetaOrigin::Portable);
-    group.push("换行", meta.newline.clone().unwrap_or_default(), MetaOrigin::Portable);
+    group.push(
+        "语言",
+        meta.language.clone().unwrap_or_default(),
+        MetaOrigin::Portable,
+    );
+    group.push(
+        "编码",
+        meta.encoding.clone().unwrap_or_default(),
+        MetaOrigin::Portable,
+    );
+    group.push(
+        "换行",
+        meta.newline.clone().unwrap_or_default(),
+        MetaOrigin::Portable,
+    );
     if let Some(size) = meta.tab_size {
         let value = if meta.hard_tabs.unwrap_or(false) {
             format!("制表符（宽 {size}）")
@@ -90,8 +102,16 @@ fn document_group(snapshot: &DocSnapshot) -> Option<MetaGroup> {
             } else {
                 bookmark.label.clone()
             };
-            let anchored = if bookmark.anchor.is_empty() { "" } else { "（有锚点）" };
-            group.push(label, format!("第 {} 行{anchored}", bookmark.line), MetaOrigin::Portable);
+            let anchored = if bookmark.anchor.is_empty() {
+                ""
+            } else {
+                "（有锚点）"
+            };
+            group.push(
+                label,
+                format!("第 {} 行{anchored}", bookmark.line),
+                MetaOrigin::Portable,
+            );
         }
     }
     (!group.is_empty()).then_some(group)
@@ -120,7 +140,11 @@ fn declaration_group(declarations: &Declarations) -> Option<MetaGroup> {
         declarations.connection.clone().unwrap_or_default(),
         MetaOrigin::Portable,
     );
-    group.push("环境", declarations.env.clone().unwrap_or_default(), MetaOrigin::Portable);
+    group.push(
+        "环境",
+        declarations.env.clone().unwrap_or_default(),
+        MetaOrigin::Portable,
+    );
     (!group.is_empty()).then_some(group)
 }
 
@@ -161,7 +185,11 @@ fn memory_group(snapshot: &DocSnapshot) -> Option<MetaGroup> {
         );
     }
     if !local.view.folds.is_empty() {
-        group.push("折叠", format!("{} 段", local.view.folds.len()), MetaOrigin::Local);
+        group.push(
+            "折叠",
+            format!("{} 段", local.view.folds.len()),
+            MetaOrigin::Local,
+        );
     }
     if let Some(font_size) = local.view.font_size {
         group.push("字号", format!("{font_size}"), MetaOrigin::Local);
@@ -172,9 +200,17 @@ fn memory_group(snapshot: &DocSnapshot) -> Option<MetaGroup> {
         MetaOrigin::Local,
     );
     if let Some(line) = local.last_line {
-        group.push("上次执行行", format!("第 {} 行", line + 1), MetaOrigin::Local);
+        group.push(
+            "上次执行行",
+            format!("第 {} 行", line + 1),
+            MetaOrigin::Local,
+        );
     }
-    group.push("schema", local.schema.clone().unwrap_or_default(), MetaOrigin::Local);
+    group.push(
+        "schema",
+        local.schema.clone().unwrap_or_default(),
+        MetaOrigin::Local,
+    );
     if !local.result.is_empty() {
         let layout = &local.result;
         let mut parts = Vec::new();
@@ -227,12 +263,19 @@ fn fingerprint_text(fingerprint: &editor_model::meta::types::ConnFingerprint) ->
     if database.is_empty() {
         format!("{}（{}）", fingerprint.label, fingerprint.dialect)
     } else {
-        format!("{}（{}/{}）", fingerprint.label, fingerprint.dialect, database)
+        format!(
+            "{}（{}/{}）",
+            fingerprint.label, fingerprint.dialect, database
+        )
     }
 }
 
 fn exists_mark(path: &Path) -> &'static str {
-    if path.exists() { "（存在）" } else { "（尚未生成）" }
+    if path.exists() {
+        "（存在）"
+    } else {
+        "（尚未生成）"
+    }
 }
 
 /// 文件头声明（只读前 4 KiB；不是 UTF-8 的文件按 lossy 解，解析器只认注释行文本）。

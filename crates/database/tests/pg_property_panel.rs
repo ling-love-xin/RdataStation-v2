@@ -90,7 +90,10 @@ async fn pg_property_panel_reads_real_metadata() {
     let metadata = MetadataService::new(manager.clone());
 
     {
-        let db = manager.get_connection(&"prop-probe".to_string()).await.expect("连接还在");
+        let db = manager
+            .get_connection(&"prop-probe".to_string())
+            .await
+            .expect("连接还在");
         db.query(&format!("DROP SCHEMA IF EXISTS {SCHEMA} CASCADE"))
             .await
             .expect("清残留 schema");
@@ -126,9 +129,16 @@ async fn pg_property_panel_reads_real_metadata() {
     .expect("面板取数成功");
 
     let ddl = section(&table, "DDL").expect("表必须有 DDL 分区");
-    assert_eq!(ddl.availability, property::model::Availability::Available, "PG 表 DDL 由合成器兜底，不该置灰");
+    assert_eq!(
+        ddl.availability,
+        property::model::Availability::Available,
+        "PG 表 DDL 由合成器兜底，不该置灰"
+    );
     assert!(
-        ddl.table.rows.iter().any(|r| r.iter().any(|c| c.contains("CREATE TABLE"))),
+        ddl.table
+            .rows
+            .iter()
+            .any(|r| r.iter().any(|c| c.contains("CREATE TABLE"))),
         "合成 DDL 里必须有 CREATE TABLE：{:?}",
         ddl.table.rows
     );
@@ -191,7 +201,10 @@ async fn pg_property_panel_reads_real_metadata() {
     );
 
     {
-        let db = manager.get_connection(&"prop-probe".to_string()).await.expect("连接还在");
+        let db = manager
+            .get_connection(&"prop-probe".to_string())
+            .await
+            .expect("连接还在");
         db.query(&format!("DROP SCHEMA {SCHEMA} CASCADE"))
             .await
             .expect("清理 schema");

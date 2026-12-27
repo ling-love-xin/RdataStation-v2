@@ -16,7 +16,9 @@ use tokio_util::sync::CancellationToken;
 const SLOW_SQL: &str = "SELECT SLEEP(6)";
 
 fn test_url() -> Option<String> {
-    std::env::var("RDS_TEST_MYSQL_URL").ok().filter(|u| !u.trim().is_empty())
+    std::env::var("RDS_TEST_MYSQL_URL")
+        .ok()
+        .filter(|u| !u.trim().is_empty())
 }
 
 /// 数一数服务端上还有几条我们在跑的慢语句（排除观察语句自己）。
@@ -44,7 +46,9 @@ async fn mysql_cancel_kills_the_statement_on_the_server() {
         return;
     };
 
-    let db = MySqlNativeDatabase::new(&url).await.expect("连接测试 MySQL");
+    let db = MySqlNativeDatabase::new(&url)
+        .await
+        .expect("连接测试 MySQL");
 
     let token = CancellationToken::new();
     let trigger = token.clone();

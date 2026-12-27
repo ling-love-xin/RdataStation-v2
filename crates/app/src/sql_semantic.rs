@@ -26,7 +26,7 @@ use gpui_kit::base::input::RopeExt;
 use gpui_kit::component::input::{DocumentRangeSemanticTokensProvider, Rope};
 use gpui_kit::{App, Task, Window};
 use lsp_types::{SemanticToken, SemanticTokenType, SemanticTokens, SemanticTokensLegend};
-use rds_sql::{highlight_spans, TokenClass};
+use rds_sql::{TokenClass, highlight_spans};
 
 use crate::sql_completion::CatalogSource;
 
@@ -184,11 +184,16 @@ mod tests {
 
     fn catalog() -> Catalog {
         let mut catalog = Catalog::new();
-        catalog.objects.push(TableMeta::new(Some("public"), "orders"));
-        catalog.columns.insert("public.orders".to_string(), vec![
-            ColumnMeta::new("id", "int4"),
-            ColumnMeta::new("total", "numeric"),
-        ]);
+        catalog
+            .objects
+            .push(TableMeta::new(Some("public"), "orders"));
+        catalog.columns.insert(
+            "public.orders".to_string(),
+            vec![
+                ColumnMeta::new("id", "int4"),
+                ColumnMeta::new("total", "numeric"),
+            ],
+        );
         catalog
     }
 
@@ -238,10 +243,10 @@ mod tests {
     #[test]
     fn a_catalog_column_is_colored_as_a_property() {
         // `total` 在 7..12，`orders` 在 18..24
-        assert_eq!(decoded("select total from orders"), vec![
-            (0, 7, 5, COLUMN),
-            (0, 18, 6, TABLE),
-        ]);
+        assert_eq!(
+            decoded("select total from orders"),
+            vec![(0, 7, 5, COLUMN), (0, 18, 6, TABLE),]
+        );
     }
 
     #[test]
@@ -253,10 +258,10 @@ mod tests {
     #[test]
     fn unknown_identifiers_stay_uncolored() {
         // 别名 `o` 不命中；`id` 是目录里的列 → 命中（这就是语义高亮该有的样子）
-        assert_eq!(decoded("select o.id from orders o"), vec![
-            (0, 9, 2, COLUMN),
-            (0, 17, 6, TABLE),
-        ]);
+        assert_eq!(
+            decoded("select o.id from orders o"),
+            vec![(0, 9, 2, COLUMN), (0, 17, 6, TABLE),]
+        );
         // 拼错的表名 / CTE 名：目录里没有 → 一条 token 都不给，不猜
         assert!(decoded("select * from ordrs").is_empty());
         assert!(decoded("with recent as (select 1) select * from recent").is_empty());

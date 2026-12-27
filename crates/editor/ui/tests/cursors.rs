@@ -60,8 +60,8 @@ fn cursors_reach_the_kernel_and_the_segment_follows(cx: &mut TestAppContext) {
     let slot: Rc<RefCell<Option<gpui_kit::Entity<EditorView>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
     let (_root, visual) = cx.add_window_view(move |window, cx| {
-        use gpui_kit::component::Root;
         use gpui_kit::AppContext as _;
+        use gpui_kit::component::Root;
         let view = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, TEXT, window, cx));
         *slot_in.borrow_mut() = Some(view.clone());
         Root::new(view, window, cx)
@@ -69,7 +69,10 @@ fn cursors_reach_the_kernel_and_the_segment_follows(cx: &mut TestAppContext) {
     draw(visual);
     let view = slot.borrow().clone().expect("视图已建");
 
-    assert_eq!(visual.update(|_window, cx| view.read(cx).cursor_count(cx)), 1);
+    assert_eq!(
+        visual.update(|_window, cx| view.read(cx).cursor_count(cx)),
+        1
+    );
     assert!(cursor_segment(&slot, visual).is_none(), "单光标不摆这一段");
 
     // 向下加一个：走内核 `AddCursorBelow`（`Ctrl+Alt+↓` 的同一入口）
@@ -95,15 +98,24 @@ fn cursors_reach_the_kernel_and_the_segment_follows(cx: &mut TestAppContext) {
         view.update(cx, |view, view_cx| view.add_cursor_below(window, view_cx));
     });
     draw(visual);
-    assert_eq!(visual.update(|_window, cx| view.read(cx).cursor_count(cx)), 3);
+    assert_eq!(
+        visual.update(|_window, cx| view.read(cx).cursor_count(cx)),
+        3
+    );
 
     // 只留一个：`Esc` 的同一路径
     visual.update(|window, cx| {
         view.update(cx, |view, view_cx| view.collapse_cursors(window, view_cx));
     });
     draw(visual);
-    assert_eq!(visual.update(|_window, cx| view.read(cx).cursor_count(cx)), 1);
-    assert!(cursor_segment(&slot, visual).is_none(), "塌缩后这一段必须消失");
+    assert_eq!(
+        visual.update(|_window, cx| view.read(cx).cursor_count(cx)),
+        1
+    );
+    assert!(
+        cursor_segment(&slot, visual).is_none(),
+        "塌缩后这一段必须消失"
+    );
     assert!(
         visual.debug_bounds("editor-cursors").is_none(),
         "塌缩后入口不该留在界面上"
@@ -117,8 +129,8 @@ fn columnar_block_covers_every_row(cx: &mut TestAppContext) {
     let slot: Rc<RefCell<Option<gpui_kit::Entity<EditorView>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
     let (_root, visual) = cx.add_window_view(move |window, cx| {
-        use gpui_kit::component::Root;
         use gpui_kit::AppContext as _;
+        use gpui_kit::component::Root;
         let view = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, TEXT, window, cx));
         *slot_in.borrow_mut() = Some(view.clone());
         Root::new(view, window, cx)
@@ -127,8 +139,8 @@ fn columnar_block_covers_every_row(cx: &mut TestAppContext) {
     let view = slot.borrow().clone().expect("视图已建");
 
     // 单个光标在 (0,0)，框 (0,1)..(2,1)：跨三行的块 → 内核按显示行各给一条选区
-    let outcome =
-        visual.update(|_window, cx| view.update(cx, |view, view_cx| view.select_block(1, 9, view_cx)));
+    let outcome = visual
+        .update(|_window, cx| view.update(cx, |view, view_cx| view.select_block(1, 9, view_cx)));
     assert_eq!(outcome, BlockSelect::Applied { start: 1, end: 9 });
     draw(visual);
     assert_eq!(
@@ -138,8 +150,8 @@ fn columnar_block_covers_every_row(cx: &mut TestAppContext) {
     );
 
     // 换个两行的块（第二行到第三行）：光标数跟着选区的行数走
-    let two_rows =
-        visual.update(|_window, cx| view.update(cx, |view, view_cx| view.select_block(5, 9, view_cx)));
+    let two_rows = visual
+        .update(|_window, cx| view.update(cx, |view, view_cx| view.select_block(5, 9, view_cx)));
     assert_eq!(two_rows, BlockSelect::Applied { start: 5, end: 9 });
     draw(visual);
     assert_eq!(

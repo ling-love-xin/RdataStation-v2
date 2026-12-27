@@ -158,9 +158,8 @@ impl<H: 'static> ConnectionDialogState<H> {
             }),
             project_path,
             tags_input: cx.new(|cx| InputState::new(window, cx)),
-            tag_entry: cx.new(|cx| {
-                InputState::new(window, cx).placeholder(tr("输入标签，回车添加"))
-            }),
+            tag_entry: cx
+                .new(|cx| InputState::new(window, cx).placeholder(tr("输入标签，回车添加"))),
             tag_suggestions: Rc::new(RefCell::new(Vec::new())),
             groups: Rc::new(RefCell::new(Vec::new())),
             group_checks: Rc::new(RefCell::new(Vec::new())),
@@ -552,11 +551,7 @@ impl<H: 'static> ConnectionDialogState<H> {
         };
         let root = {
             let v = self.project_path.read(cx).value().to_string();
-            if v.trim().is_empty() {
-                None
-            } else {
-                Some(v)
-            }
+            if v.trim().is_empty() { None } else { Some(v) }
         };
         let ids = vec![id.to_string()];
         let counts = rt.block_on(service.count_references_batch(field, &ids, root.as_deref()));
@@ -726,9 +721,11 @@ impl<H: 'static> ConnectionDialogState<H> {
                             hop_ids = service.chain_hop_ids(&c.id).await.unwrap_or_default();
                         }
                         let detail = match c.name.as_deref() {
-                            Some(name) => {
-                                service.network_config_detail_by_name(name).await.ok().flatten()
-                            }
+                            Some(name) => service
+                                .network_config_detail_by_name(name)
+                                .await
+                                .ok()
+                                .flatten(),
                             None => None,
                         };
                         let full = match detail {
@@ -843,9 +840,7 @@ impl<H: 'static> ConnectionDialogState<H> {
                             NetTestState::Ok(outcome.elapsed_ms)
                         } else {
                             NetTestState::Err(
-                                outcome
-                                    .error
-                                    .unwrap_or_else(|| tr("未知错误").to_string()),
+                                outcome.error.unwrap_or_else(|| tr("未知错误").to_string()),
                             )
                         },
                     );
@@ -948,8 +943,9 @@ impl<H: 'static> ConnectionDialogState<H> {
             .map(|g| SharedString::from(g.name.clone()))
             .collect();
         items.push(SharedString::from(GROUP_NONE_LABEL));
-        self.group_sel
-            .update(cx, |s, cx| s.set_items(SearchableVec::new(items), window, cx));
+        self.group_sel.update(cx, |s, cx| {
+            s.set_items(SearchableVec::new(items), window, cx)
+        });
         self.sync_group_selection(window, cx);
     }
 
@@ -1171,9 +1167,10 @@ impl<H: 'static> ConnectionDialogState<H> {
             .cloned();
         // 换类型 = 换协议：旧 URI 的 scheme / 端口 / 库名都属于上一种库，先清掉再套新默认值。
         if previous_type != type_id
-            && let Some(driver) = first_driver.as_ref() {
-                self.reset_stale_endpoint(driver, window, cx);
-            }
+            && let Some(driver) = first_driver.as_ref()
+        {
+            self.reset_stale_endpoint(driver, window, cx);
+        }
         // 规则 1（决策 #110）：新建文件型连接时地址默认 = 当前项目根（地址=本项目）。
         // 仅文件型（SQLite / DuckDB）适用——网络型的 URI 没有「本项目」语义；已填值不覆盖。
         if crate::services::data_source_service::is_file_db_driver(type_id)
@@ -1308,11 +1305,12 @@ impl<H: 'static> ConnectionDialogState<H> {
         let mut hit = self.resolve_driver(value);
         // 旧草稿 / 仅给驱动值时类型可能为空：命中后补全类型并重建选项，保证下拉可显示。
         if let Some(d) = &hit
-            && self.selected_type.borrow().is_empty() {
-                *self.selected_type.borrow_mut() = d.type_id.clone();
-                self.refresh_driver_items(window, cx);
-                hit = self.resolve_driver(value).or(hit);
-            }
+            && self.selected_type.borrow().is_empty()
+        {
+            *self.selected_type.borrow_mut() = d.type_id.clone();
+            self.refresh_driver_items(window, cx);
+            hit = self.resolve_driver(value).or(hit);
+        }
         match &hit {
             Some(d) => {
                 let short = driver_menu_label(d);
@@ -1427,12 +1425,13 @@ impl<H: 'static> ConnectionDialogState<H> {
         // 引用选择：名称已存在于下拉选项中则选中（选项在 refresh_meta 后已就绪）。
         if let Some(aid) = &ds.auth_config_id
             && let Some(a) = self.auth_list.borrow().iter().find(|a| &a.id == aid)
-                && let Some(n) = &a.name {
-                    let n = n.clone();
-                    self.auth_ref.update(cx, |s, cx| {
-                        s.set_selected_value(&SharedString::from(n), window, cx)
-                    });
-                }
+            && let Some(n) = &a.name
+        {
+            let n = n.clone();
+            self.auth_ref.update(cx, |s, cx| {
+                s.set_selected_value(&SharedString::from(n), window, cx)
+            });
+        }
         // 决策 #136：只认 `network_refs`；为空即直连（不回退旧单值列，不做迁移）。
         {
             let rows = parse_saved_network_refs(ds.network_refs.as_deref());
@@ -1468,12 +1467,13 @@ impl<H: 'static> ConnectionDialogState<H> {
             self.refresh_network_rows(cx);
         }
         if let Some(eid) = &ds.environment_id
-            && let Some(e) = self.env_list.borrow().iter().find(|e| &e.id == eid) {
-                let n = e.name.clone();
-                self.env.update(cx, |s, cx| {
-                    s.set_selected_value(&SharedString::from(n), window, cx)
-                });
-            }
+            && let Some(e) = self.env_list.borrow().iter().find(|e| &e.id == eid)
+        {
+            let n = e.name.clone();
+            self.env.update(cx, |s, cx| {
+                s.set_selected_value(&SharedString::from(n), window, cx)
+            });
+        }
 
         // 驱动属性（JSON → key-value 列表）。
         // **不造默认值**（§15）：库里没有就留空，由 render 的同步点按**驱动声明**填
@@ -1482,9 +1482,9 @@ impl<H: 'static> ConnectionDialogState<H> {
         if let Some(props_json) = &ds.driver_properties
             && let Ok(map) =
                 serde_json::from_str::<std::collections::BTreeMap<String, String>>(props_json)
-            {
-                *self.props.borrow_mut() = map.into_iter().collect();
-            }
+        {
+            *self.props.borrow_mut() = map.into_iter().collect();
+        }
         // 刀 6：会话页的保活秒数从同一份 `props` 回读（单向：props → 输入框；
         // 保存时以会话页输入为准覆盖该键，见 `ClonedDialogState::collect`）。
         let keepalive_saved = self
@@ -1513,85 +1513,88 @@ impl<H: 'static> ConnectionDialogState<H> {
             .update(cx, |s, cx| s.set_value(String::new(), window, cx));
         self.session_bootstrap_ignore_errors.set(false);
         if let Some(adv) = &ds.advanced_options
-            && let Ok(v) = serde_json::from_str::<serde_json::Value>(adv) {
-                if let Some(ssl) = v.get("ssl").and_then(|c| c.as_object()) {
-                    if let Some(mode) = ssl.get("mode").and_then(|m| m.as_str()) {
-                        let mode = mode.to_string();
-                        self.ssl_mode.update(cx, |s, cx| {
-                            s.set_selected_value(&SharedString::from(mode), window, cx)
-                        });
-                    }
-                    if let Some(ca) = ssl.get("ca").and_then(|m| m.as_str()) {
-                        let ca = ca.to_string();
-                        self.ssl_ca.update(cx, |s, cx| s.set_value(ca, window, cx));
-                    }
-                    if let Some(cert) = ssl.get("cert").and_then(|m| m.as_str()) {
-                        let cert = cert.to_string();
-                        self.ssl_cert
-                            .update(cx, |s, cx| s.set_value(cert, window, cx));
-                    }
-                    if let Some(key) = ssl.get("key").and_then(|m| m.as_str()) {
-                        let key = key.to_string();
-                        self.ssl_key
-                            .update(cx, |s, cx| s.set_value(key, window, cx));
-                    }
-                    // 有 ssl 覆盖（模式或任一证书）→ 卡片置开；纯 `disable` 视同没配。
-                    let mode_on = ssl
-                        .get("mode")
-                        .and_then(|m| m.as_str())
-                        .map(|m| !m.is_empty() && m != "disable")
-                        .unwrap_or(false);
-                    let cert_on = ["ca", "cert", "key"].iter().any(|k| {
-                        ssl.get(*k)
-                            .and_then(|x| x.as_str())
-                            .map(|s| !s.trim().is_empty())
-                            .unwrap_or(false)
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(adv)
+        {
+            if let Some(ssl) = v.get("ssl").and_then(|c| c.as_object()) {
+                if let Some(mode) = ssl.get("mode").and_then(|m| m.as_str()) {
+                    let mode = mode.to_string();
+                    self.ssl_mode.update(cx, |s, cx| {
+                        s.set_selected_value(&SharedString::from(mode), window, cx)
                     });
-                    self.ssl_enabled.set(mode_on || cert_on);
                 }
-                if let Some(overrides) = v.get("policy_overrides").and_then(|c| c.as_array()) {
-                    // 存的是策略类型（environment_policies.policy_type）；旧版本存的 6 项布尔键
-                    // （read_only / no_ddl …）已不匹配现有策略清单，忽略即可（不报错）。
-                    let keys: Vec<String> = overrides
-                        .iter()
-                        .filter_map(|o| o.as_str().map(|s| s.to_string()))
-                        .collect();
-                    *self.policy_override_keys.borrow_mut() = keys;
+                if let Some(ca) = ssl.get("ca").and_then(|m| m.as_str()) {
+                    let ca = ca.to_string();
+                    self.ssl_ca.update(cx, |s, cx| s.set_value(ca, window, cx));
                 }
-                // P1 导航设置（2026-10-25）：回读连接级导航偏好（缺失回退默认 = 隐藏系统对象）。
-                let nav = connection::model::NavigatorSettings::from_advanced_options(Some(adv));
-                self.show_system_objects.set(nav.show_system_objects);
-                // 刀 6：会话初始化的默认 schema 回读（缺省即空 = 不下发语句）。
-                let session = connection::model::SessionSettings::from_advanced_options(Some(adv));
-                if let Some(schema) = session.default_schema {
-                    self.session_schema
-                        .update(cx, |s, cx| s.set_value(schema, window, cx));
+                if let Some(cert) = ssl.get("cert").and_then(|m| m.as_str()) {
+                    let cert = cert.to_string();
+                    self.ssl_cert
+                        .update(cx, |s, cx| s.set_value(cert, window, cx));
                 }
-                // 刀 13：查询前 SQL 回读（缺省即空 = 不注入；上面已先清空，这里只填有值的）。
-                if let Some(pre) = session.pre_query_sql.clone() {
-                    self.session_pre_query
-                        .update(cx, |s, cx| s.set_value(pre, window, cx));
+                if let Some(key) = ssl.get("key").and_then(|m| m.as_str()) {
+                    let key = key.to_string();
+                    self.ssl_key
+                        .update(cx, |s, cx| s.set_value(key, window, cx));
                 }
-                // 刀 14：Bootstrap SQL 与「忽略 SQL 错误」回读（缺省即空 / 关）。
-                if let Some(bootstrap) = session.bootstrap_sql.clone() {
-                    self.session_bootstrap
-                        .update(cx, |s, cx| s.set_value(bootstrap, window, cx));
-                }
-                self.session_bootstrap_ignore_errors
-                    .set(session.bootstrap_ignore_errors);
-                // 刀 8：错误和超时的建连超时覆盖回读（缺省即空 = 继承全局）。
-                // 这里**无条件**写回（含清空）：编辑态从 A 连接切到 B 连接时，
-                // 输入框里不能残留 A 的覆盖值，否则保存会把 A 的超时写到 B 身上。
-                let timeouts =
-                    connection::model::TimeoutSettings::from_advanced_options(Some(adv));
-                self.error_connect_ms.update(cx, |s, cx| {
-                    s.set_value(
-                        timeouts.connect_ms.map(|v| v.to_string()).unwrap_or_default(),
-                        window,
-                        cx,
-                    )
+                // 有 ssl 覆盖（模式或任一证书）→ 卡片置开；纯 `disable` 视同没配。
+                let mode_on = ssl
+                    .get("mode")
+                    .and_then(|m| m.as_str())
+                    .map(|m| !m.is_empty() && m != "disable")
+                    .unwrap_or(false);
+                let cert_on = ["ca", "cert", "key"].iter().any(|k| {
+                    ssl.get(*k)
+                        .and_then(|x| x.as_str())
+                        .map(|s| !s.trim().is_empty())
+                        .unwrap_or(false)
                 });
+                self.ssl_enabled.set(mode_on || cert_on);
             }
+            if let Some(overrides) = v.get("policy_overrides").and_then(|c| c.as_array()) {
+                // 存的是策略类型（environment_policies.policy_type）；旧版本存的 6 项布尔键
+                // （read_only / no_ddl …）已不匹配现有策略清单，忽略即可（不报错）。
+                let keys: Vec<String> = overrides
+                    .iter()
+                    .filter_map(|o| o.as_str().map(|s| s.to_string()))
+                    .collect();
+                *self.policy_override_keys.borrow_mut() = keys;
+            }
+            // P1 导航设置（2026-10-25）：回读连接级导航偏好（缺失回退默认 = 隐藏系统对象）。
+            let nav = connection::model::NavigatorSettings::from_advanced_options(Some(adv));
+            self.show_system_objects.set(nav.show_system_objects);
+            // 刀 6：会话初始化的默认 schema 回读（缺省即空 = 不下发语句）。
+            let session = connection::model::SessionSettings::from_advanced_options(Some(adv));
+            if let Some(schema) = session.default_schema {
+                self.session_schema
+                    .update(cx, |s, cx| s.set_value(schema, window, cx));
+            }
+            // 刀 13：查询前 SQL 回读（缺省即空 = 不注入；上面已先清空，这里只填有值的）。
+            if let Some(pre) = session.pre_query_sql.clone() {
+                self.session_pre_query
+                    .update(cx, |s, cx| s.set_value(pre, window, cx));
+            }
+            // 刀 14：Bootstrap SQL 与「忽略 SQL 错误」回读（缺省即空 / 关）。
+            if let Some(bootstrap) = session.bootstrap_sql.clone() {
+                self.session_bootstrap
+                    .update(cx, |s, cx| s.set_value(bootstrap, window, cx));
+            }
+            self.session_bootstrap_ignore_errors
+                .set(session.bootstrap_ignore_errors);
+            // 刀 8：错误和超时的建连超时覆盖回读（缺省即空 = 继承全局）。
+            // 这里**无条件**写回（含清空）：编辑态从 A 连接切到 B 连接时，
+            // 输入框里不能残留 A 的覆盖值，否则保存会把 A 的超时写到 B 身上。
+            let timeouts = connection::model::TimeoutSettings::from_advanced_options(Some(adv));
+            self.error_connect_ms.update(cx, |s, cx| {
+                s.set_value(
+                    timeouts
+                        .connect_ms
+                        .map(|v| v.to_string())
+                        .unwrap_or_default(),
+                    window,
+                    cx,
+                )
+            });
+        }
 
         // 连接 options（第四行驱动附加项）：PG「显示所有数据库」/ Oracle「服务名·SID」。
         // 两个键互不干扰，缺失即默认值（改回默认也算一次真实修改，这里只读不改）。
@@ -1853,11 +1856,7 @@ impl ClonedDialogState {
         };
         let password = {
             let v = pass.read(cx).value().to_string();
-            if v.is_empty() {
-                None
-            } else {
-                Some(v)
-            }
+            if v.is_empty() { None } else { Some(v) }
         };
         let auth_config_id = self
             .auth_ref
@@ -1882,8 +1881,7 @@ impl ClonedDialogState {
                 .map(|v| v.to_string())
                 .filter(|n| !n.is_empty());
             let mut current = self.network_refs.borrow_mut();
-            if current.is_empty()
-                || selected.as_deref() != current.first().map(|r| r.name.as_str())
+            if current.is_empty() || selected.as_deref() != current.first().map(|r| r.name.as_str())
             {
                 *current = match selected {
                     Some(name) => {
@@ -1968,7 +1966,11 @@ impl ClonedDialogState {
                     .any(|m| m == "ssl")
             })
             .unwrap_or(false);
-        if driver_declares_ssl && self.ssl_enabled.get() && !ssl_mode.is_empty() && ssl_mode != "disable" {
+        if driver_declares_ssl
+            && self.ssl_enabled.get()
+            && !ssl_mode.is_empty()
+            && ssl_mode != "disable"
+        {
             let mut ssl = serde_json::Map::new();
             ssl.insert("mode".into(), serde_json::json!(ssl_mode));
             let ca = self.ssl_ca.read(cx).value().to_string();
@@ -2036,7 +2038,8 @@ impl ClonedDialogState {
             } else {
                 None
             };
-            session.bootstrap_ignore_errors = self.session_bootstrap_ignore_errors.get() && bootstrap_set;
+            session.bootstrap_ignore_errors =
+                self.session_bootstrap_ignore_errors.get() && bootstrap_set;
             if let Some(next) = session.apply_to_advanced_options(Some(&raw)) {
                 adv = serde_json::from_str::<serde_json::Value>(&next)
                     .ok()
@@ -2098,11 +2101,7 @@ impl ClonedDialogState {
                     .cloned()
                     .unwrap_or_default()
                     .to_string();
-                if v.trim().is_empty() {
-                    None
-                } else {
-                    Some(v)
-                }
+                if v.trim().is_empty() { None } else { Some(v) }
             },
             network_config_id: None,
             // 刀 3：有序引用成为唯一落库形态（旧单值列不再写入）。
@@ -2112,7 +2111,10 @@ impl ClonedDialogState {
             // 第四行驱动附加项 → 连接 `options` JSON（用户 2026-11-30：只做 UI + 落 options，
             // 后端消费行为——PG 列全部库 / Oracle SID 连串——下一轮再接）。
             options: driver_options_json(
-                selected_driver.as_ref().map(|d| d.type_id.as_str()).unwrap_or(""),
+                selected_driver
+                    .as_ref()
+                    .map(|d| d.type_id.as_str())
+                    .unwrap_or(""),
                 self.show_all_databases.get(),
                 self.oracle_naming.get(),
             ),
@@ -2197,7 +2199,8 @@ impl ClonedDialogState {
                     .any(|m| m == "ssl")
             })
             .unwrap_or(false);
-        if driver_declares_ssl && d.ssl_enabled && !d.ssl_mode.is_empty() && d.ssl_mode != "disable" {
+        if driver_declares_ssl && d.ssl_enabled && !d.ssl_mode.is_empty() && d.ssl_mode != "disable"
+        {
             let mut ssl = serde_json::Map::new();
             ssl.insert("mode".into(), serde_json::json!(d.ssl_mode));
             if !d.ssl_ca.trim().is_empty() {
@@ -2317,11 +2320,7 @@ impl ClonedDialogState {
             driver_properties,
             advanced_options,
             // 第四行驱动附加项（与表单路径同一组装口径；类型取草稿里的库类型 id）。
-            options: driver_options_json(
-                &d.type_id,
-                d.show_all_databases,
-                d.oracle_naming,
-            ),
+            options: driver_options_json(&d.type_id, d.show_all_databases, d.oracle_naming),
             save_password: Some(d.save_credentials),
             schema_name: None,
             metadata_path: if d.cache_path.trim().is_empty() {
@@ -2416,9 +2415,9 @@ fn apply_file_pick<H: 'static>(
 mod tests {
     // 不通配导入（`super::*` 会把 gpui 的 `test` 宏带入作用域）；需用到的类型显式引入。
     use super::{
-        network_refs_json, parse_saved_network_refs, url_matches_driver_template, AuthConfig,
-        ConnectionDialogState, ConnectionDraft, ConnectionScope, Driver, DraftNetRef, Environment,
-        NetworkConfig, ResultLevel,
+        AuthConfig, ConnectionDialogState, ConnectionDraft, ConnectionScope, DraftNetRef, Driver,
+        Environment, NetworkConfig, ResultLevel, network_refs_json, parse_saved_network_refs,
+        url_matches_driver_template,
     };
     use std::path::PathBuf;
     use std::rc::Rc;
@@ -2427,7 +2426,7 @@ mod tests {
     use engine::migration::install_global_db_manager;
     use engine::persistence::global_db::GlobalDatabaseManager;
     use gpui_kit::{
-        div, IntoElement, Render, Styled as _, TestAppContext, VisualTestContext, Window,
+        IntoElement, Render, Styled as _, TestAppContext, VisualTestContext, Window, div,
     };
 
     struct Host;
@@ -2721,134 +2720,149 @@ mod tests {
         let mut draft_ssl_off = draft.clone();
         draft_ssl_off.ssl_enabled = false;
         let input_ssl_off = cl.draft_to_save_input(&draft_ssl_off).expect("应可提交");
-        let adv_off = input_ssl_off.advanced_options.as_deref().unwrap_or_default();
+        let adv_off = input_ssl_off
+            .advanced_options
+            .as_deref()
+            .unwrap_or_default();
         assert!(!adv_off.contains("\"ssl\""), "{adv_off}");
     }
 
     /// 刀 6：会话初始化两字段的落库口径 —— 默认 schema 进 `advanced_options.session`，
-        /// 保活进 `driver_properties.keepalives_idle`（与驱动属性页同一份表，不另存）。
-        #[gpui_kit::test]
-        fn draft_to_save_input_writes_session_settings(cx: &mut TestAppContext) {
-            cx.update(gpui_kit::init);
-            let (_, cx) = cx.add_window_view(|_, _cx| Host);
-            let cx: &mut VisualTestContext = cx;
-            let cl = dialog(cx);
+    /// 保活进 `driver_properties.keepalives_idle`（与驱动属性页同一份表，不另存）。
+    #[gpui_kit::test]
+    fn draft_to_save_input_writes_session_settings(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _cx| Host);
+        let cx: &mut VisualTestContext = cx;
+        let cl = dialog(cx);
 
-            let draft = ConnectionDraft {
-                name: "会话设置".into(),
-                driver_id: "postgres".into(),
-                url: "postgres://db:5432/app".into(),
-                session_schema: "sales".into(),
-                session_keepalive: "30".into(),
-                session_pre_query: "SET statement_timeout = '30s'".into(),
-                props: vec![("sslmode".into(), "require".into())],
-                ..ConnectionDraft::empty()
-            };
-            let input = cl.draft_to_save_input(&draft).expect("应可提交");
-            let adv = input.advanced_options.as_deref().unwrap_or_default();
-            assert!(
-                adv.contains("\"session\"") && adv.contains("\"default_schema\":\"sales\""),
-                "{adv}"
-            );
-            // 刀 13：查询前 SQL 也要真的落库（它和 default_schema 同住 `session` 子对象）
-            assert!(
-                adv.contains("\"pre_query_sql\":\"SET statement_timeout = '30s'\""),
-                "{adv}"
-            );
-            let props = input.driver_properties.as_deref().unwrap_or_default();
-            assert!(
-                props.contains("\"keepalives_idle\":\"30\""),
-                "保活必须写成下划线键（驼峰会让 tokio-postgres 连不上）：{props}"
-            );
-            assert!(props.contains("\"sslmode\":\"require\""), "原有键不被清掉：{props}");
+        let draft = ConnectionDraft {
+            name: "会话设置".into(),
+            driver_id: "postgres".into(),
+            url: "postgres://db:5432/app".into(),
+            session_schema: "sales".into(),
+            session_keepalive: "30".into(),
+            session_pre_query: "SET statement_timeout = '30s'".into(),
+            props: vec![("sslmode".into(), "require".into())],
+            ..ConnectionDraft::empty()
+        };
+        let input = cl.draft_to_save_input(&draft).expect("应可提交");
+        let adv = input.advanced_options.as_deref().unwrap_or_default();
+        assert!(
+            adv.contains("\"session\"") && adv.contains("\"default_schema\":\"sales\""),
+            "{adv}"
+        );
+        // 刀 13：查询前 SQL 也要真的落库（它和 default_schema 同住 `session` 子对象）
+        assert!(
+            adv.contains("\"pre_query_sql\":\"SET statement_timeout = '30s'\""),
+            "{adv}"
+        );
+        let props = input.driver_properties.as_deref().unwrap_or_default();
+        assert!(
+            props.contains("\"keepalives_idle\":\"30\""),
+            "保活必须写成下划线键（驼峰会让 tokio-postgres 连不上）：{props}"
+        );
+        assert!(
+            props.contains("\"sslmode\":\"require\""),
+            "原有键不被清掉：{props}"
+        );
 
-            // 清空默认 schema → `session` 键被移除而不是写 null；保活留空 → 不覆盖已有键。
-            let mut cleared = draft.clone();
-            cleared.session_schema = "  ".into();
-            cleared.session_keepalive = String::new();
-            cleared.session_pre_query = String::new();
-            let input_cleared = cl.draft_to_save_input(&cleared).expect("应可提交");
-            let adv_cleared = input_cleared.advanced_options.as_deref().unwrap_or_default();
-            assert!(!adv_cleared.contains("\"session\""), "{adv_cleared}");
-            assert!(
-                adv_cleared.contains("\"navigator\""),
-                "其它键仍保留：{adv_cleared}"
-            );
-            let props_cleared = input_cleared.driver_properties.as_deref().unwrap_or_default();
-            assert!(!props_cleared.contains("keepalives_idle"), "{props_cleared}");
+        // 清空默认 schema → `session` 键被移除而不是写 null；保活留空 → 不覆盖已有键。
+        let mut cleared = draft.clone();
+        cleared.session_schema = "  ".into();
+        cleared.session_keepalive = String::new();
+        cleared.session_pre_query = String::new();
+        let input_cleared = cl.draft_to_save_input(&cleared).expect("应可提交");
+        let adv_cleared = input_cleared
+            .advanced_options
+            .as_deref()
+            .unwrap_or_default();
+        assert!(!adv_cleared.contains("\"session\""), "{adv_cleared}");
+        assert!(
+            adv_cleared.contains("\"navigator\""),
+            "其它键仍保留：{adv_cleared}"
+        );
+        let props_cleared = input_cleared
+            .driver_properties
+            .as_deref()
+            .unwrap_or_default();
+        assert!(
+            !props_cleared.contains("keepalives_idle"),
+            "{props_cleared}"
+        );
 
-            // 刀 13：只清 schema、保留查询前 SQL —— `session` 键必须在，
-            // 且 pre_query 不能被连带抹掉（那是"保存一次就静默丢配置"的头号原因）。
-            let mut only_pre = draft.clone();
-            only_pre.session_schema = "  ".into();
-            let input_only_pre = cl.draft_to_save_input(&only_pre).expect("应可提交");
-            let adv_only_pre = input_only_pre
-                .advanced_options
-                .as_deref()
-                .unwrap_or_default();
-            assert!(
-                !adv_only_pre.contains("default_schema"),
-                "schema 已清空：{adv_only_pre}"
-            );
-            assert!(
-                adv_only_pre.contains("\"pre_query_sql\":\"SET statement_timeout = '30s'\""),
-                "查询前 SQL 不能被 schema 清空连带删掉：{adv_only_pre}"
-            );
+        // 刀 13：只清 schema、保留查询前 SQL —— `session` 键必须在，
+        // 且 pre_query 不能被连带抹掉（那是"保存一次就静默丢配置"的头号原因）。
+        let mut only_pre = draft.clone();
+        only_pre.session_schema = "  ".into();
+        let input_only_pre = cl.draft_to_save_input(&only_pre).expect("应可提交");
+        let adv_only_pre = input_only_pre
+            .advanced_options
+            .as_deref()
+            .unwrap_or_default();
+        assert!(
+            !adv_only_pre.contains("default_schema"),
+            "schema 已清空：{adv_only_pre}"
+        );
+        assert!(
+            adv_only_pre.contains("\"pre_query_sql\":\"SET statement_timeout = '30s'\""),
+            "查询前 SQL 不能被 schema 清空连带删掉：{adv_only_pre}"
+        );
 
-            // 多行必须原样保留（JSON 里是转义换行 `\n`）；压成一行会让 `--` 注释吃掉后面的语句。
-            let mut multiline = draft.clone();
-            multiline.session_pre_query = "SET a = 1;\nSET b = 2;".into();
-            let input_multi = cl.draft_to_save_input(&multiline).expect("应可提交");
-            let adv_multi = input_multi.advanced_options.as_deref().unwrap_or_default();
-            assert!(
-                adv_multi.contains("SET a = 1;\\nSET b = 2;"),
-                "多行查询前 SQL 必须保留换行：{adv_multi}"
-            );
+        // 多行必须原样保留（JSON 里是转义换行 `\n`）；压成一行会让 `--` 注释吃掉后面的语句。
+        let mut multiline = draft.clone();
+        multiline.session_pre_query = "SET a = 1;\nSET b = 2;".into();
+        let input_multi = cl.draft_to_save_input(&multiline).expect("应可提交");
+        let adv_multi = input_multi.advanced_options.as_deref().unwrap_or_default();
+        assert!(
+            adv_multi.contains("SET a = 1;\\nSET b = 2;"),
+            "多行查询前 SQL 必须保留换行：{adv_multi}"
+        );
 
-            // 非数字保活：不写库（写进去就是一条会让连接失败的驱动属性）。
-            let mut junk = draft.clone();
-            junk.session_keepalive = "30s".into();
-            let input_junk = cl.draft_to_save_input(&junk).expect("应可提交");
-            let props_junk = input_junk.driver_properties.as_deref().unwrap_or_default();
-            assert!(!props_junk.contains("keepalives_idle"), "{props_junk}");
+        // 非数字保活：不写库（写进去就是一条会让连接失败的驱动属性）。
+        let mut junk = draft.clone();
+        junk.session_keepalive = "30s".into();
+        let input_junk = cl.draft_to_save_input(&junk).expect("应可提交");
+        let props_junk = input_junk.driver_properties.as_deref().unwrap_or_default();
+        assert!(!props_junk.contains("keepalives_idle"), "{props_junk}");
 
-            // 刀 14：草稿里的 Bootstrap 也必须真的落库，且与查询前 SQL 各占一个键；
-            // 「忽略 SQL 错误」随它一起落，没配 SQL 时不许留下孤零零的 true。
-            let mut boot = draft.clone();
-            boot.session_bootstrap = "SET TIME ZONE 'UTC'".into();
-            boot.session_bootstrap_ignore_errors = true;
-            let input_boot = cl.draft_to_save_input(&boot).expect("应可提交");
-            let adv_boot = input_boot.advanced_options.as_deref().unwrap_or_default();
-            assert!(
-                adv_boot.contains("\"bootstrap_sql\":\"SET TIME ZONE 'UTC'\""),
-                "Bootstrap 必须落库：{adv_boot}"
-            );
-            assert!(
-                adv_boot.contains("\"bootstrap_ignore_errors\":true"),
-                "忽略开关随 Bootstrap 落库：{adv_boot}"
-            );
-            assert!(
-                adv_boot.contains("\"pre_query_sql\""),
-                "两者互不影响：{adv_boot}"
-            );
+        // 刀 14：草稿里的 Bootstrap 也必须真的落库，且与查询前 SQL 各占一个键；
+        // 「忽略 SQL 错误」随它一起落，没配 SQL 时不许留下孤零零的 true。
+        let mut boot = draft.clone();
+        boot.session_bootstrap = "SET TIME ZONE 'UTC'".into();
+        boot.session_bootstrap_ignore_errors = true;
+        let input_boot = cl.draft_to_save_input(&boot).expect("应可提交");
+        let adv_boot = input_boot.advanced_options.as_deref().unwrap_or_default();
+        assert!(
+            adv_boot.contains("\"bootstrap_sql\":\"SET TIME ZONE 'UTC'\""),
+            "Bootstrap 必须落库：{adv_boot}"
+        );
+        assert!(
+            adv_boot.contains("\"bootstrap_ignore_errors\":true"),
+            "忽略开关随 Bootstrap 落库：{adv_boot}"
+        );
+        assert!(
+            adv_boot.contains("\"pre_query_sql\""),
+            "两者互不影响：{adv_boot}"
+        );
 
-            let mut boot_cleared = draft.clone();
-            boot_cleared.session_bootstrap = "   ".into();
-            boot_cleared.session_bootstrap_ignore_errors = true;
-            let input_boot_cleared = cl.draft_to_save_input(&boot_cleared).expect("应可提交");
-            let adv_boot_cleared = input_boot_cleared
-                .advanced_options
-                .as_deref()
-                .unwrap_or_default();
-            assert!(
-                !adv_boot_cleared.contains("bootstrap"),
-                "没配 SQL 就不该留下开关：{adv_boot_cleared}"
-            );
-        }
+        let mut boot_cleared = draft.clone();
+        boot_cleared.session_bootstrap = "   ".into();
+        boot_cleared.session_bootstrap_ignore_errors = true;
+        let input_boot_cleared = cl.draft_to_save_input(&boot_cleared).expect("应可提交");
+        let adv_boot_cleared = input_boot_cleared
+            .advanced_options
+            .as_deref()
+            .unwrap_or_default();
+        assert!(
+            !adv_boot_cleared.contains("bootstrap"),
+            "没配 SQL 就不该留下开关：{adv_boot_cleared}"
+        );
+    }
 
-        /// 文件型（sqlite）：残留凭据 / 引用一律清噪，不落库。
-        #[gpui_kit::test]
-        fn draft_to_save_input_strips_file_db_noise(cx: &mut TestAppContext) {
+    /// 文件型（sqlite）：残留凭据 / 引用一律清噪，不落库。
+    #[gpui_kit::test]
+    fn draft_to_save_input_strips_file_db_noise(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let (_, cx) = cx.add_window_view(|_, _cx| Host);
         let cx: &mut VisualTestContext = cx;
@@ -2978,10 +2992,7 @@ mod tests {
                 std::fs::create_dir_all(&dir).expect("create temp dir");
                 let rt = tokio::runtime::Runtime::new().expect("runtime");
                 let manager = rt
-                    .block_on(GlobalDatabaseManager::new(
-                        dir.join("global.db"),
-                        2,
-                    ))
+                    .block_on(GlobalDatabaseManager::new(dir.join("global.db"), 2))
                     .expect("init global db");
                 // 已有注入（其他测试）时忽略：全局单例进程内唯一。
                 let _ = install_global_db_manager(manager);
@@ -3029,7 +3040,8 @@ mod tests {
 
     /// 空名早退：不建组、不改目录（名称输入为空时直接返回）。
     #[gpui_kit::test]
-    fn submit_group_new_empty_name_is_noop(cx: &mut TestAppContext) {        cx.update(gpui_kit::init);
+    fn submit_group_new_empty_name_is_noop(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
         let (_, cx) = cx.add_window_view(|_, _cx| Host);
         let cx: &mut VisualTestContext = cx;
         let dialog =
@@ -3057,9 +3069,7 @@ mod tests {
             ];
         });
         // 选「测试」→ 只剩它勾着。
-        cx.update(|_, _cx| {
-            dialog.handle_group_confirm(Some(&gpui::SharedString::from("测试")))
-        });
+        cx.update(|_, _cx| dialog.handle_group_confirm(Some(&gpui::SharedString::from("测试"))));
         let after_pick = cx.update(|_, _cx| {
             dialog
                 .group_checks

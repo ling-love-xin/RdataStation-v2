@@ -3,9 +3,8 @@
 //! Split out of `actions.rs` (W5) - pure move, behavior unchanged;
 //! 渲染期零 I/O 的纪律沿用原模块（见 scratchpad-architecture.md §13.1 K1c）。
 
-use shared::i18n::tr;
 use super::*;
-
+use shared::i18n::tr;
 
 impl ScratchpadView {
     /// 请求重载草稿箱（渲染与事件路径共用）：**只入队 + 起轮询，不做 I/O**。
@@ -101,9 +100,10 @@ impl ScratchpadView {
     /// 同一拍里若结果面板还开着，还会用同一套查询/开关重跑一次搜索（K4）。
     pub(super) fn ensure_scratchpad_watch_poll(&self, cx: &mut Context<Self>) {
         if let Some(task) = self.scratchpad_watch_poll.borrow().as_ref()
-            && !task.is_ready() {
-                return;
-            }
+            && !task.is_ready()
+        {
+            return;
+        }
         let weak = cx.entity().downgrade();
         let executor = cx.background_executor().clone();
         let task = cx.spawn(async move |_this, cx| {
@@ -170,34 +170,35 @@ impl ScratchpadView {
                     // 结果面板若还开着，顺带重跑一次搜索：外部改动后旧的命中列表已是快照。
                     let pending_search = this.active_search.clone();
                     if let Some((query, is_regex, case_sensitive)) = pending_search
-                        && let Some(root) = this.host.project_root() {
-                            let read = |i: &Option<Entity<InputState>>, cx: &mut Context<Self>| {
-                                i.as_ref()
-                                    .map(|e| e.read(cx).value().trim().to_string())
-                                    .filter(|s| !s.is_empty())
-                            };
-                            let (include, exclude) = {
-                                let v = this.scratchpad.borrow();
-                                (
-                                    read(&v.search_include_input, cx),
-                                    read(&v.search_exclude_input, cx),
-                                )
-                            };
-                            let whole_word = {
-                                let v = this.scratchpad.borrow();
-                                v.search_word
-                            };
-                            scratchpad_jobs::enqueue_search(
-                                &root,
-                                &query,
-                                case_sensitive,
-                                is_regex,
-                                whole_word,
-                                include,
-                                exclude,
-                            );
-                            this.ensure_scratchpad_pump(cx);
-                        }
+                        && let Some(root) = this.host.project_root()
+                    {
+                        let read = |i: &Option<Entity<InputState>>, cx: &mut Context<Self>| {
+                            i.as_ref()
+                                .map(|e| e.read(cx).value().trim().to_string())
+                                .filter(|s| !s.is_empty())
+                        };
+                        let (include, exclude) = {
+                            let v = this.scratchpad.borrow();
+                            (
+                                read(&v.search_include_input, cx),
+                                read(&v.search_exclude_input, cx),
+                            )
+                        };
+                        let whole_word = {
+                            let v = this.scratchpad.borrow();
+                            v.search_word
+                        };
+                        scratchpad_jobs::enqueue_search(
+                            &root,
+                            &query,
+                            case_sensitive,
+                            is_regex,
+                            whole_word,
+                            include,
+                            exclude,
+                        );
+                        this.ensure_scratchpad_pump(cx);
+                    }
                     true
                 });
                 match action {
@@ -216,9 +217,10 @@ impl ScratchpadView {
     /// 启动草稿箱加载结果轮询（已有存活任务时不重复启动）。
     pub fn ensure_scratchpad_pump(&self, cx: &mut Context<Self>) {
         if let Some(task) = self.scratchpad_pump.borrow().as_ref()
-            && !task.is_ready() {
-                return;
-            }
+            && !task.is_ready()
+        {
+            return;
+        }
         let weak = cx.entity().downgrade();
         let executor = cx.background_executor().clone();
         let task = cx.spawn(async move |_this, cx| {
@@ -293,11 +295,8 @@ impl ScratchpadView {
                         // 或改了个路径，它旧键下的节点与展开态在这里一并作废（不让缓存随
                         // 增删引用无限长）。**不整体清空**——文件操作会频繁触发重载，
                         // 清空等于把用户刚展开的分支反复折回去。
-                        let ref_roots: Vec<_> = view
-                            .external_refs
-                            .iter()
-                            .map(|r| r.path.clone())
-                            .collect();
+                        let ref_roots: Vec<_> =
+                            view.external_refs.iter().map(|r| r.path.clone()).collect();
                         view.ref_dir_nodes
                             .retain(|dir, _| ref_roots.iter().any(|root| dir.starts_with(root)));
                         view.ref_dirs_expanded
@@ -529,7 +528,7 @@ impl ScratchpadView {
                         Ok(rows) => view.bookmarks = rows,
                         Err(e) => error = Some(format!("书签扫描失败: {e}")),
                     }
-                },
+                }
             }
         }
 

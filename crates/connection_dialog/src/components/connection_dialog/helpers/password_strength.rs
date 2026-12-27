@@ -97,7 +97,7 @@ pub(crate) fn password_strength_meter(theme: &Theme, value: &str) -> Option<Div>
 #[cfg(test)]
 mod password_strength_tests {
     // 不通配导入：`use super::*` 会把 gpui 的 `test` 宏带进作用域。
-    use super::{password_strength, PasswordStrength};
+    use super::{PasswordStrength, password_strength};
 
     #[test]
     fn empty_or_blank_is_none() {
@@ -113,7 +113,10 @@ mod password_strength_tests {
             password_strength("abcdefghijkl"),
             Some(PasswordStrength::Weak)
         );
-        assert_eq!(password_strength("!@#$%^&*()"), Some(PasswordStrength::Weak));
+        assert_eq!(
+            password_strength("!@#$%^&*()"),
+            Some(PasswordStrength::Weak)
+        );
     }
 
     #[test]

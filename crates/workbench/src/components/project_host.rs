@@ -344,7 +344,10 @@ fn clear_file_views() {
 fn rebuild_analysis_engine() {
     let had_instance = engine::duckdb::instance::drop_instance();
     shared::duckdb_root::reset();
-    tracing::info!(had_instance, "分析引擎已随项目切换拆除（根 = 项目库文件，下次使用时重建）");
+    tracing::info!(
+        had_instance,
+        "分析引擎已随项目切换拆除（根 = 项目库文件，下次使用时重建）"
+    );
 }
 
 /// 打开项目后的宿主刷新：连接列表、选中项、导航缓存与结果归属都归零，
@@ -394,8 +397,8 @@ mod tests {
         DocKey, DocumentFace, EditorGateway, EditorSignalSeat, OpenedDoc, PanelFactory, SaveProblem,
     };
     use gpui_kit::TestAppContext;
-    use gpui_kit::{App, Entity, Window};
     use gpui_kit::component::dock::DockArea;
+    use gpui_kit::{App, Entity, Window};
     use mock::mock_view::{MockColumnSpec, MockRunOptions, MockTableConfig};
     use mock::models::{ColumnDataType, ColumnDef, GeneratorConfig, Locale};
     use std::path::{Path, PathBuf};
@@ -435,8 +438,8 @@ mod tests {
     fn project_switch_clears_mock_temp_tables(cx: &mut TestAppContext) {
         let shared = Shared::with_connections(Vec::new(), None);
         // 纯生成不碰库：临时表落在进程级内存库上，本用例只关心它被清掉
-        let info = crate::services::mock_generator::generate_at(&draft("t_switch"))
-            .expect("生成应当成功");
+        let info =
+            crate::services::mock_generator::generate_at(&draft("t_switch")).expect("生成应当成功");
         assert!(
             mock::MockEngine::temp_tables()
                 .expect("列临时表")
@@ -485,10 +488,7 @@ mod tests {
         )
         .expect("建表");
         // Query 档去前缀命名：`result_<时间戳>_<随机>`，身份靠登记表 owner（process）识别。
-        assert!(
-            table.starts_with("result_"),
-            "命名口径（D54）：{table}"
-        );
+        assert!(table.starts_with("result_"), "命名口径（D54）：{table}");
         assert!(
             live_query_temp_tables().contains(&table),
             "前置条件：临时表应当已建好"
@@ -660,21 +660,11 @@ mod tests {
             Err(SaveProblem::Other("用例不存盘".to_string()))
         }
 
-        fn reload(
-            &self,
-            _key: &DocKey,
-            _window: &mut Window,
-            _cx: &mut App,
-        ) -> Result<(), String> {
+        fn reload(&self, _key: &DocKey, _window: &mut Window, _cx: &mut App) -> Result<(), String> {
             Err("用例不重载".to_string())
         }
 
-        fn close(
-            &self,
-            _key: &DocKey,
-            _window: &mut Window,
-            _cx: &mut App,
-        ) -> Result<(), String> {
+        fn close(&self, _key: &DocKey, _window: &mut Window, _cx: &mut App) -> Result<(), String> {
             Ok(())
         }
 
@@ -762,7 +752,11 @@ mod tests {
     fn the_active_seam_query_is_what_gets_saved(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let seam = SeamGateway {
-                faces: vec![face("doc-1", true), face("doc-2", true), face("doc-3", true)],
+                faces: vec![
+                    face("doc-1", true),
+                    face("doc-2", true),
+                    face("doc-3", true),
+                ],
                 contents: vec![
                     ("doc-1".to_string(), "select 1;".to_string()),
                     ("doc-2".to_string(), "select 2;".to_string()),

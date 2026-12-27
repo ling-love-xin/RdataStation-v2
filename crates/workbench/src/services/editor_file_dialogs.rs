@@ -15,7 +15,10 @@ use std::path::{Path, PathBuf};
 
 /// 文件对话框的可选类型（与旧 `editor_files::FILTERS` 同值）
 const FILTERS: &[(&str, &[&str])] = &[
-    ("SQL 脚本", &["sql", "mysql", "pgsql", "psql", "ddl", "tsql"]),
+    (
+        "SQL 脚本",
+        &["sql", "mysql", "pgsql", "psql", "ddl", "tsql"],
+    ),
     ("分析笔记", &["rdsnote", "sqlnote"]),
     ("文本与数据", &["txt", "md", "json", "csv", "log"]),
 ];

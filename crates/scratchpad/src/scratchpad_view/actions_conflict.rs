@@ -3,9 +3,8 @@
 //! Split out of `actions.rs` (W5) - pure move, behavior unchanged;
 //! 渲染期零 I/O 的纪律沿用原模块（见 scratchpad-architecture.md §13.1 K1c）。
 
-use shared::i18n::tr;
 use super::*;
-
+use shared::i18n::tr;
 
 impl ScratchpadView {
     /// C-4：外部改动之后，把「编辑器里有未保存修改」的草稿标成冲突，并在后台算内容差异。
@@ -142,14 +141,11 @@ impl ScratchpadView {
         // （preferred_connection = 显式绑定优先、其次最近执行），填的是**连接 ID**；
         // 展示名由宿主在弹窗渲染时翻译（本 crate 不依赖 connection，下拉只在宿主手里）。
         // 右键是事件路径，一次小 JSON 读按 K1c 保持同步；任何一步失败退化为「无绑定」。
-        let db_connection = self
-            .scratchpad_store()
-            .ok()
-            .and_then(|(store, rt)| {
-                rt.block_on(store.file_meta(&relative))
-                    .ok()
-                    .and_then(|meta| meta.preferred_connection().map(str::to_string))
-            });
+        let db_connection = self.scratchpad_store().ok().and_then(|(store, rt)| {
+            rt.block_on(store.file_meta(&relative))
+                .ok()
+                .and_then(|meta| meta.preferred_connection().map(str::to_string))
+        });
         // 文档级元数据（编辑器写入的两层）：宿主经接缝读，草稿箱只拿"组"来画。
         // 与上面 sidecar 的 `preferred_connection` 是两份信息：这里给的是完整分组
         // （便携层 / 本机层 / 现算），那边的单值留给既有那行「数据库连接」。

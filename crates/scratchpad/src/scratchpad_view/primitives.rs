@@ -322,19 +322,19 @@ pub(super) fn scratchpad_content_hit_count_cached(
     }
 
     if let Ok(map) = cache.try_borrow()
-        && let Some(hit) = map.get(&key) {
-            return *hit;
-        }
+        && let Some(hit) = map.get(&key)
+    {
+        return *hit;
+    }
     // 拿不到借用（理论上不该发生：render 不禁嵌套借用）或缓存未命中 → 老实算一次。
     let count = scratchpad_content_hit_count(path, needle, regex, case_sensitive);
     // 未取到文件元信息时指纹恒为初值，这种键不可靠，不进缓存。
-    if fingerprinted
-        && let Ok(mut map) = cache.try_borrow_mut() {
-            if map.len() >= CONTENT_HIT_CACHE_MAX {
-                map.clear();
-            }
-            map.insert(key, count);
+    if fingerprinted && let Ok(mut map) = cache.try_borrow_mut() {
+        if map.len() >= CONTENT_HIT_CACHE_MAX {
+            map.clear();
         }
+        map.insert(key, count);
+    }
     count
 }
 

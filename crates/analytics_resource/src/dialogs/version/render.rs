@@ -1,7 +1,7 @@
 //! 版本对话框的渲染件：版本轨道、表头、版本行、动作条。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 /// 横排轨道最多摆多少个节点（再多就糊成一团，尾部提示“更早 N 版见下表”）。
 const RAIL_MAX_NODES: usize = 12;
@@ -191,12 +191,7 @@ pub(super) fn version_rail(
 ) -> Div {
     let colors = theme.colors;
     // 行是降序（当前在前）；轨道按时间从左往右读，所以取最新的一批再倒过来。
-    let shown: Vec<VersionRow> = rows
-        .iter()
-        .take(RAIL_MAX_NODES)
-        .rev()
-        .cloned()
-        .collect();
+    let shown: Vec<VersionRow> = rows.iter().take(RAIL_MAX_NODES).rev().cloned().collect();
     let hidden = rows.len().saturating_sub(shown.len());
     let mut rail = div().h_flex().w_full().items_center().gap_1();
     for (index, row) in shown.iter().enumerate() {
@@ -394,14 +389,7 @@ pub(super) fn action_bar(
         let against = base.map(|base| base.version);
         move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             state.set_selected(Some(version));
-            on_action(
-                VersionAction::Diff {
-                    version,
-                    against,
-                },
-                window,
-                cx,
-            );
+            on_action(VersionAction::Diff { version, against }, window, cx);
         }
     };
     // 分析不置忙、不开回执：它只是把这一版挂成视图（与对比同属查看；版本对话框保持打开）。

@@ -778,7 +778,10 @@ mod execute_paged_default_tests {
     use shared::models::QueryResult;
 
     use super::*;
-    use crate::fetch::{Applied, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan, Flow, LimitImpl, Page, PageRows, PageSink};
+    use crate::fetch::{
+        Applied, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan, Flow, LimitImpl, Page,
+        PageRows, PageSink,
+    };
 
     struct StubDb {
         result: QueryResult,
@@ -848,9 +851,7 @@ mod execute_paged_default_tests {
 
     fn typed_result(rows: usize) -> QueryResult {
         let schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int64, false)]));
-        let values = Arc::new(Int64Array::from(
-            (0..rows as i64).collect::<Vec<i64>>(),
-        ));
+        let values = Arc::new(Int64Array::from((0..rows as i64).collect::<Vec<i64>>()));
         let batch = RecordBatch::try_new(schema, vec![values]).expect("构造批次");
         QueryResult::from_batches(vec!["n".to_string()], vec![batch])
     }
@@ -890,7 +891,11 @@ mod execute_paged_default_tests {
             .expect("默认实现不应失败");
 
         assert!(sink.pushes.is_empty(), "被叫停就不该推");
-        assert_eq!(applied.exhausted, Exhausted::Unknown, "没查 = 不知道有没有更多");
+        assert_eq!(
+            applied.exhausted,
+            Exhausted::Unknown,
+            "没查 = 不知道有没有更多"
+        );
         assert_eq!(applied.scanned_hint, None, "没扫就不能编一个数");
     }
 

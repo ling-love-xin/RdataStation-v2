@@ -26,8 +26,8 @@ use super::Shared;
 
 mod pure;
 pub use pure::{
-    event_line, AuditPageView, AuditPort, AuditRequest, AuditRowView, AuditState, BucketTab,
-    LevelFloor, TimeWindow,
+    AuditPageView, AuditPort, AuditRequest, AuditRowView, AuditState, BucketTab, LevelFloor,
+    TimeWindow, event_line,
 };
 
 /// 等级下限 → 库侧 `level_min`（`All` = 不过滤）。
@@ -150,7 +150,11 @@ impl AuditView {
     }
 
     /// 懒建筛选输入框：Enter 才提交过滤（逐字不查库，见 `AuditState::set_keyword_input`）
-    fn ensure_search_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+    fn ensure_search_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
         if let Some(input) = &self.search_input {
             return input.clone();
         }
@@ -161,21 +165,18 @@ impl AuditView {
         let sub = cx.subscribe_in(
             &input,
             window,
-            move |this: &mut Self, _input, event: &InputEvent, _window, cx| {
-                match event {
-                    InputEvent::Change => {
-                        if let Some(input) = this.search_input.as_ref() {
-                            let value = input.read(cx).value().to_string();
-                            this.state.set_keyword_input(&value);
-                            cx.notify();
-                        }
+            move |this: &mut Self, _input, event: &InputEvent, _window, cx| match event {
+                InputEvent::Change => {
+                    if let Some(input) = this.search_input.as_ref() {
+                        let value = input.read(cx).value().to_string();
+                        this.state.set_keyword_input(&value);
+                        cx.notify();
                     }
-                    InputEvent::PressEnter { .. }
-                        if this.state.apply_keyword(this.port.as_ref()) => {
-                            cx.notify();
-                        }
-                    _ => {}
                 }
+                InputEvent::PressEnter { .. } if this.state.apply_keyword(this.port.as_ref()) => {
+                    cx.notify();
+                }
+                _ => {}
             },
         );
         self.search_input = Some(input.clone());
@@ -568,7 +569,11 @@ impl Render for AuditView {
                 if !is_expanded {
                     label = label.text_ellipsis();
                 }
-                row_elements.push(label.child(SharedString::from(row.text.clone())).into_any_element());
+                row_elements.push(
+                    label
+                        .child(SharedString::from(row.text.clone()))
+                        .into_any_element(),
+                );
                 if is_expanded {
                     // 记到连接的这条事件：给一个「在导航中定位」的出口
                     // （看到 `P_x` 被拒，下一步就是去看那个连接是什么）。
@@ -584,18 +589,24 @@ impl Render for AuditView {
                                 .gap_1()
                                 .px(rems(workbench_shell::ui::PANEL_PADDING))
                                 .child(
-                                    Button::new(SharedString::from(format!("audit-reveal-{index}")))
-                                        .ghost()
-                                        .small()
-                                        .debug_selector({
-                                            let i = index;
-                                            move || format!("audit-reveal-{i}")
-                                        })
-                                        .label(tr("在导航中定位"))
-                                        .on_click(move |_, _window, app| {
+                                    Button::new(SharedString::from(format!(
+                                        "audit-reveal-{index}"
+                                    )))
+                                    .ghost()
+                                    .small()
+                                    .debug_selector({
+                                        let i = index;
+                                        move || format!("audit-reveal-{i}")
+                                    })
+                                    .label(tr("在导航中定位"))
+                                    .on_click(
+                                        move |_, _window, app| {
                                             let conn = conn.clone();
-                                            entity.update(app, |view, cx| view.reveal_conn(&conn, cx));
-                                        }),
+                                            entity.update(app, |view, cx| {
+                                                view.reveal_conn(&conn, cx)
+                                            });
+                                        },
+                                    ),
                                 )
                                 .child(
                                     Button::new(SharedString::from(format!(
@@ -608,12 +619,14 @@ impl Render for AuditView {
                                         move || format!("audit-conn-filter-{i}")
                                     })
                                     .label(tr("只看此连接"))
-                                    .on_click(move |_, window, app| {
-                                        let conn = filter_conn.clone();
-                                        filter_entity.update(app, |view, cx| {
-                                            view.filter_conn(&conn, window, cx)
-                                        });
-                                    }),
+                                    .on_click(
+                                        move |_, window, app| {
+                                            let conn = filter_conn.clone();
+                                            filter_entity.update(app, |view, cx| {
+                                                view.filter_conn(&conn, window, cx)
+                                            });
+                                        },
+                                    ),
                                 )
                                 .into_any_element(),
                         );

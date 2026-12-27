@@ -79,7 +79,7 @@ pub(crate) fn fingerprint_unchanged(baseline: Option<&str>, current: &str) -> bo
 #[cfg(test)]
 mod tests {
     // `DataSourceSaveInput` / `ConnectionScope` 由 `super::*` 带进来（父模块的 `use` 对子模块可见）。
-    use super::{fingerprint_unchanged, save_fingerprint, ConnectionScope, DataSourceSaveInput};
+    use super::{ConnectionScope, DataSourceSaveInput, fingerprint_unchanged, save_fingerprint};
 
     /// 一份"每个字段都非默认"的样本：只有全字段有值，改任一字段才都能看出来。
     fn base() -> DataSourceSaveInput {
@@ -111,7 +111,11 @@ mod tests {
     fn fingerprint_is_stable_for_same_input() {
         let a = base();
         let b = base();
-        assert_eq!(save_fingerprint(&a), save_fingerprint(&b), "同内容必须同指纹");
+        assert_eq!(
+            save_fingerprint(&a),
+            save_fingerprint(&b),
+            "同内容必须同指纹"
+        );
     }
 
     /// 逐字段改一次，指纹必须变。这条测试就是"漏字段"的拦截网：
@@ -135,9 +139,15 @@ mod tests {
         push("scope", &|m| m.scope = ConnectionScope::Project);
         push("description", &|m| m.description = Some("d2".to_string()));
         push("driver_id", &|m| m.driver_id = Some("drv2".to_string()));
-        push("environment_id", &|m| m.environment_id = Some("env2".to_string()));
-        push("auth_config_id", &|m| m.auth_config_id = Some("auth2".to_string()));
-        push("auth_method", &|m| m.auth_method = Some("ssh_key".to_string()));
+        push("environment_id", &|m| {
+            m.environment_id = Some("env2".to_string())
+        });
+        push("auth_config_id", &|m| {
+            m.auth_config_id = Some("auth2".to_string())
+        });
+        push("auth_method", &|m| {
+            m.auth_method = Some("ssh_key".to_string())
+        });
         push("network_config_id", &|m| m.network_config_id = None);
         push("network_refs", &|m| m.network_refs = None);
         push("driver_properties", &|m| {

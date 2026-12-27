@@ -2,8 +2,8 @@
 //       超时与取消、以及「子进程树被杀」（Windows 专用，其它平台自动跳过）。
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use editor_model::session::RunSpec;
@@ -32,7 +32,10 @@ fn split_chunks_never_breaks_a_character() {
     let chunks = process::split_chunks(text, 4);
     assert_eq!(chunks.concat(), text);
     for chunk in &chunks {
-        assert!(chunk.len() <= 4 || chunk.chars().count() == 1, "块: {chunk}");
+        assert!(
+            chunk.len() <= 4 || chunk.chars().count() == 1,
+            "块: {chunk}"
+        );
     }
 }
 
@@ -78,7 +81,11 @@ async fn exit_code_is_reported_as_is() {
         .expect("spawn cmd");
     assert_eq!(outcome.exit_code, Some(3));
     assert!(!outcome.succeeded());
-    assert!(outcome.summary().contains("退出码 3"), "{}", outcome.summary());
+    assert!(
+        outcome.summary().contains("退出码 3"),
+        "{}",
+        outcome.summary()
+    );
 }
 
 #[cfg(windows)]
@@ -87,8 +94,16 @@ async fn stderr_is_kept_apart_from_stdout() {
     let outcome = process::run(&cmd("echo oops 1>&2"), "", 5_000, None)
         .await
         .expect("spawn cmd");
-    assert!(outcome.stderr.contains("oops"), "stderr: {:?}", outcome.stderr);
-    assert!(!outcome.stdout.contains("oops"), "stdout: {:?}", outcome.stdout);
+    assert!(
+        outcome.stderr.contains("oops"),
+        "stderr: {:?}",
+        outcome.stderr
+    );
+    assert!(
+        !outcome.stdout.contains("oops"),
+        "stdout: {:?}",
+        outcome.stdout
+    );
 }
 
 #[cfg(windows)]
@@ -127,7 +142,11 @@ async fn cancel_probe_stops_the_child() {
     setter.join().expect("setter");
     assert!(outcome.cancelled, "{}", outcome.summary());
     assert!(!outcome.timed_out);
-    assert!(outcome.duration_ms < 5_000, "取消太慢: {} ms", outcome.duration_ms);
+    assert!(
+        outcome.duration_ms < 5_000,
+        "取消太慢: {} ms",
+        outcome.duration_ms
+    );
     assert!(outcome.kill.expect("取消必须留下终止结论").succeeded);
 }
 

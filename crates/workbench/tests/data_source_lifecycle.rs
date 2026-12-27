@@ -37,10 +37,7 @@ fn make_service(dir: &Path) -> DataSourceService {
 fn make_service_with_db(dir: &Path) -> (&'static GlobalDatabaseManager, DataSourceService) {
     let rt = runtime();
     let manager = rt
-        .block_on(GlobalDatabaseManager::new(
-            dir.join("global.db"),
-            2,
-        ))
+        .block_on(GlobalDatabaseManager::new(dir.join("global.db"), 2))
         .expect("init global db");
     let manager: &'static GlobalDatabaseManager = Box::leak(Box::new(manager));
     let service = DataSourceService::new(manager)
@@ -353,10 +350,7 @@ fn project_side_secret_lands_in_engine_secret_dir_not_project() {
         Some(&engine_secret_dir),
     )
     .expect("reopen engine secret dir");
-    assert!(
-        mgr.list().expect("list").is_empty(),
-        "引擎 Secret 应被移除"
-    );
+    assert!(mgr.list().expect("list").is_empty(), "引擎 Secret 应被移除");
     drop(mgr);
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -440,7 +434,11 @@ fn global_scope_is_reusable_without_project_copy() {
     let service = make_service(&dir);
     let rt = runtime();
 
-    let mut i = input("shared_pg", "postgres", "postgres://u:p@127.0.0.1:5432/shareddb");
+    let mut i = input(
+        "shared_pg",
+        "postgres",
+        "postgres://u:p@127.0.0.1:5432/shareddb",
+    );
     i.scope = ConnectionScope::Global;
     i.username = Some("carol".into());
     i.password = Some("pw".into());

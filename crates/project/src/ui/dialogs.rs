@@ -3,8 +3,8 @@
 //! 校验提示（`location_hint` / `folder_hint` / `target_preview`）与其缓存（`memo_hint`）
 //! 也在这里：它们是对话框的行内提示，判据与提交同源。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 // ==================== 语义对话框 ====================
 

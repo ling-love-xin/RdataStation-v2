@@ -526,13 +526,13 @@ impl ArchiveService {
                     .payload
                     .copy_in(undo.source_path.as_path(), &rel_path)
                     .await
-                {
-                    tracing::error!(
-                        error = %rollback,
-                        rel = %rel_path,
-                        "撤销回滚失败：副本未恢复，需经索引修复处理"
-                    );
-                }
+            {
+                tracing::error!(
+                    error = %rollback,
+                    rel = %rel_path,
+                    "撤销回滚失败：副本未恢复，需经索引修复处理"
+                );
+            }
             return Err(error);
         }
 
@@ -601,9 +601,7 @@ impl ArchiveService {
         })
         .await
         .map_err(|e| {
-            CoreError::common(CommonError::General(format!(
-                "表型还原预检任务失败：{e}"
-            )))
+            CoreError::common(CommonError::General(format!("表型还原预检任务失败：{e}")))
         })?
     }
 }

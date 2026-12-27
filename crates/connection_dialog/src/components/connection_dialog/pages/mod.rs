@@ -232,7 +232,9 @@ pub(crate) fn legacy_tab_of(node: EditorNode) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{legacy_tab_of, nav_label, nav_nodes, node_of_legacy_tab, shell_for, DialogShell, EditorNode};
+    use super::{
+        DialogShell, EditorNode, legacy_tab_of, nav_label, nav_nodes, node_of_legacy_tab, shell_for,
+    };
     use crate::components::connection_dialog::helpers::{normalize_tab_index, visible_tab_index};
 
     /// 静态守卫：`pages/` 里每个 `tr("…")` / `tr_fmt("…")` 字面量都必须进词表。
@@ -272,7 +274,9 @@ mod tests {
                     while let Some(at) = line[from..].find(call) {
                         let abs = from + at;
                         let start = abs + call.len();
-                        let Some(len) = line[start..].find('"') else { break };
+                        let Some(len) = line[start..].find('"') else {
+                            break;
+                        };
                         // 前一个字符必须是边界：`push_str("…")` 里也含 `str("`，
                         // 不判边界就会把普通分隔符当成待翻译文案。
                         let prev = line[..abs].chars().next_back();
@@ -306,7 +310,11 @@ mod tests {
     #[test]
     fn shell_follows_editing_state() {
         assert_eq!(shell_for(true), DialogShell::LeftTree, "编辑态用左树");
-        assert_eq!(shell_for(false), DialogShell::Tabs, "新建态保持页签（用户 2026-12-07 裁定）");
+        assert_eq!(
+            shell_for(false),
+            DialogShell::Tabs,
+            "新建态保持页签（用户 2026-12-07 裁定）"
+        );
     }
 
     #[test]
@@ -409,11 +417,31 @@ mod tests {
 
     #[test]
     fn legacy_tab_indices_map_to_nodes() {
-        assert_eq!(node_of_legacy_tab(0), EditorNode::Connection, "常规 → 连接设置");
-        assert_eq!(node_of_legacy_tab(1), EditorNode::Network, "网络 → 网络通道");
-        assert_eq!(node_of_legacy_tab(2), EditorNode::General, "旧「能力」→ 常规");
-        assert_eq!(node_of_legacy_tab(3), EditorNode::DriverProps, "驱动属性 → 驱动属性");
-        assert_eq!(node_of_legacy_tab(4), EditorNode::DriverProps, "旧「高级」→ 驱动属性");
+        assert_eq!(
+            node_of_legacy_tab(0),
+            EditorNode::Connection,
+            "常规 → 连接设置"
+        );
+        assert_eq!(
+            node_of_legacy_tab(1),
+            EditorNode::Network,
+            "网络 → 网络通道"
+        );
+        assert_eq!(
+            node_of_legacy_tab(2),
+            EditorNode::General,
+            "旧「能力」→ 常规"
+        );
+        assert_eq!(
+            node_of_legacy_tab(3),
+            EditorNode::DriverProps,
+            "驱动属性 → 驱动属性"
+        );
+        assert_eq!(
+            node_of_legacy_tab(4),
+            EditorNode::DriverProps,
+            "旧「高级」→ 驱动属性"
+        );
     }
 
     #[test]
@@ -448,7 +476,10 @@ mod tests {
             EditorNode::Errors,
         ] {
             assert_eq!(legacy_tab_of(node), 4);
-            assert_eq!(node_of_legacy_tab(legacy_tab_of(node)), EditorNode::DriverProps);
+            assert_eq!(
+                node_of_legacy_tab(legacy_tab_of(node)),
+                EditorNode::DriverProps
+            );
         }
     }
 
@@ -491,7 +522,11 @@ mod tests {
             assert_eq!(sub.parent(), EditorNode::Connection);
             assert!(sub.is_subnode());
         }
-        for top in [EditorNode::General, EditorNode::Metadata, EditorNode::Errors] {
+        for top in [
+            EditorNode::General,
+            EditorNode::Metadata,
+            EditorNode::Errors,
+        ] {
             assert_eq!(top.parent(), top);
             assert!(!top.is_subnode());
         }

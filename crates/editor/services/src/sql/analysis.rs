@@ -12,8 +12,8 @@
 // 零列结果的消息化在执行器统一处理，本接缝只搬运 `QueryOutcome`。
 
 use editor_model::channel::ExecChannel;
-use editor_model::contract::exec::FetchDirective;
 use editor_model::contract::ContractError;
+use editor_model::contract::exec::FetchDirective;
 
 use super::executor::QueryOutcome;
 

@@ -45,7 +45,15 @@ fn plugin_dir(package_id: &str) -> PathBuf {
 /// 从 `drivers` 表读一行（id, driver_kind, enabled, default_port, name, auth, config_schema）。
 async fn read_driver_row(
     id: &str,
-) -> Option<(String, String, bool, Option<i64>, String, Option<String>, String)> {
+) -> Option<(
+    String,
+    String,
+    bool,
+    Option<i64>,
+    String,
+    Option<String>,
+    String,
+)> {
     use engine::persistence::driver_store::Driver;
 
     let db = engine::migration::get_global_db_manager().expect("全局库应当已初始化");
@@ -74,7 +82,9 @@ async fn rust_drivers_activate_and_land_enabled_in_the_drivers_table() {
     let mssql_dir = plugin_dir("rds.driver.mssql-rust");
 
     if !oracle_dir.join("plugin.toml").exists() || !mssql_dir.join("plugin.toml").exists() {
-        eprintln!("两个 Rust 插件包未安装（先跑 tools\\plugin-drivers 的 build/install），跳过本用例");
+        eprintln!(
+            "两个 Rust 插件包未安装（先跑 tools\\plugin-drivers 的 build/install），跳过本用例"
+        );
         return;
     }
 
@@ -102,7 +112,10 @@ async fn rust_drivers_activate_and_land_enabled_in_the_drivers_table() {
         .await
         .expect("激活后 drivers 表应当有 oracle 行");
     assert_eq!(oracle.1, "sidecar", "oracle 行应归插件所有");
-    assert!(oracle.2, "Oracle 插件已激活，行必须 enabled=1（否则下拉不显示）");
+    assert!(
+        oracle.2,
+        "Oracle 插件已激活，行必须 enabled=1（否则下拉不显示）"
+    );
     assert_eq!(oracle.3, Some(1521));
     assert_eq!(oracle.4, "Oracle Database", "显示名不应带 (Rust) 后缀");
     assert_eq!(
@@ -130,9 +143,7 @@ async fn rust_drivers_activate_and_land_enabled_in_the_drivers_table() {
         .deactivate_plugin("rds.driver.oracle-rust")
         .await
         .expect("停用应当成功");
-    let oracle_off = read_driver_row("oracle")
-        .await
-        .expect("停用后行不应被删掉");
+    let oracle_off = read_driver_row("oracle").await.expect("停用后行不应被删掉");
     assert!(!oracle_off.2, "停用插件后 oracle 行应当 enabled=0");
 
     // 启动路径复现：宿主 `init_plugin_manager` 只建目录，真正的首轮加载/激活
@@ -164,7 +175,9 @@ async fn oracle_plugin_serves_a_real_query() {
         return;
     };
     let Some(params) = oracle_params(&url) else {
-        eprintln!("跳过：RDS_TEST_ORACLE_URL 解析失败（期望 oracle://user:pass@host:port/service）");
+        eprintln!(
+            "跳过：RDS_TEST_ORACLE_URL 解析失败（期望 oracle://user:pass@host:port/service）"
+        );
         return;
     };
 
@@ -197,7 +210,10 @@ async fn oracle_plugin_serves_a_real_query() {
         )
         .await
         .unwrap_or_else(|e| panic!("真实会话打不开：{e}"));
-    assert!(matches!(opened, SessionOpened::Live { .. }), "会话应当直接开好：{opened:?}");
+    assert!(
+        matches!(opened, SessionOpened::Live { .. }),
+        "会话应当直接开好：{opened:?}"
+    );
 
     let (rows, columns) = {
         let driver = SessionDriver::new(
@@ -205,7 +221,10 @@ async fn oracle_plugin_serves_a_real_query() {
             session_id,
         );
         let page = driver
-            .execute(&QueryRequest::new("real-oracle-1", "select 1 as n from dual"))
+            .execute(&QueryRequest::new(
+                "real-oracle-1",
+                "select 1 as n from dual",
+            ))
             .await
             .unwrap_or_else(|e| panic!("真库查询失败：{e}"));
         (page.rows_here(), page.columns.len())
@@ -214,7 +233,8 @@ async fn oracle_plugin_serves_a_real_query() {
     assert_eq!(rows, 1, "真库查询应当回一行");
 
     let _ = sup.close_session(session_id, Instant::now()).await;
-    sup.shutdown_all(Instant::now(), Duration::from_secs(10)).await;
+    sup.shutdown_all(Instant::now(), Duration::from_secs(10))
+        .await;
 }
 
 /// 真机链路（SQL Server）：与 Oracle 用例同一套宿主路径，凭据到位后一条命令验收。
@@ -261,7 +281,10 @@ async fn mssql_plugin_serves_a_real_query() {
         )
         .await
         .unwrap_or_else(|e| panic!("真实会话打不开：{e}"));
-    assert!(matches!(opened, SessionOpened::Live { .. }), "会话应当直接开好：{opened:?}");
+    assert!(
+        matches!(opened, SessionOpened::Live { .. }),
+        "会话应当直接开好：{opened:?}"
+    );
 
     let (rows, columns) = {
         let driver = SessionDriver::new(
@@ -278,7 +301,8 @@ async fn mssql_plugin_serves_a_real_query() {
     assert_eq!(rows, 1, "真库查询应当回一行");
 
     let _ = sup.close_session(session_id, Instant::now()).await;
-    sup.shutdown_all(Instant::now(), Duration::from_secs(10)).await;
+    sup.shutdown_all(Instant::now(), Duration::from_secs(10))
+        .await;
 }
 
 /// `oracle://user:pass@host:port/service` → `session.open` 参数。
@@ -316,4 +340,3 @@ fn mssql_params(url: &str) -> Option<Value> {
         "connect_timeout": 10,
     }))
 }
-

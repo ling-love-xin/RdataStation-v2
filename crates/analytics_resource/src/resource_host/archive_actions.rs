@@ -1,8 +1,8 @@
 //! 归档请求：草稿箱批量归档、草稿行点名归档与系统文件归档。
 
-use shared::i18n::tr;
 use super::*;
 use crate::dialogs::archive::ArchiveDialogResult;
+use shared::i18n::tr;
 
 /// 面板头 `＋▾` 第一项：把草稿箱里**全部**可归档文件摆进挑选对话框（默认一条不勾）。
 pub(super) fn request_archive_from_drafts(host: &ResourceHost, window: &mut Window, cx: &mut App) {
@@ -63,10 +63,7 @@ pub(super) fn request_archive_drafts(
     let known_groups = host.known_groups(cx);
     let default_group = host.default_group_for_archive(cx);
     match picked.as_slice() {
-        [] => host.notice(
-            "资产库：这些草稿已不在草稿箱里（可能刚被移走或删除）",
-            cx,
-        ),
+        [] => host.notice("资产库：这些草稿已不在草稿箱里（可能刚被移走或删除）", cx),
         // 一条：直接进完整的归档确认（能改显示名、能看到"目标被占则改名到哪"）。
         [draft] => open_archive_for_draft(
             &root,
@@ -330,7 +327,14 @@ pub(super) fn request_archive_from_file(host: &ResourceHost, window: &mut Window
             group_id: result.group_id,
             existing_resource_id: None,
         };
-        submit_archive(&root, read_only, request, result.assertion.clone(), &backend, cx);
+        submit_archive(
+            &root,
+            read_only,
+            request,
+            result.assertion.clone(),
+            &backend,
+            cx,
+        );
     });
 }
 
@@ -428,7 +432,10 @@ mod tests {
         assert_eq!(request.alias.as_deref(), Some("日活"));
         assert_eq!(request.tags, vec!["财务".to_string()]);
         assert_eq!(request.payload_mode, PayloadMode::Copy);
-        assert_eq!(request.rel_path, "reports/dau_report-2.sql", "用已避让的落点");
+        assert_eq!(
+            request.rel_path, "reports/dau_report-2.sql",
+            "用已避让的落点"
+        );
         assert_eq!(request.kind, ArchiveKind::File);
         assert_eq!(
             request.binding.promoted_from.as_deref(),

@@ -76,15 +76,17 @@ pub(crate) fn network_page_ui<H: 'static>(
             .border_1()
             .border_color(theme.colors.border)
             .bg(theme.colors.popover)
-            .child(div().flex_shrink_0().child(
-                div()
-                    .px_1()
-                    .rounded(theme.radius)
-                    .bg(theme.colors.muted)
-                    .text_xs()
-                    .text_color(theme.colors.foreground)
-                    .child(hop.kind),
-            ))
+            .child(
+                div().flex_shrink_0().child(
+                    div()
+                        .px_1()
+                        .rounded(theme.radius)
+                        .bg(theme.colors.muted)
+                        .text_xs()
+                        .text_color(theme.colors.foreground)
+                        .child(hop.kind),
+                ),
+            )
             .child(
                 div()
                     .min_w(rems(0.))
@@ -157,9 +159,9 @@ pub(crate) fn network_page_ui<H: 'static>(
                 .text_xs()
                 .text_color(theme.colors.muted_foreground)
                 .child(tr_fmt(
-                        "还有 {} 跳",
-                        &[&(chain_hops.len() - MAX_HOPS_IN_PATH)],
-                    )),
+                    "还有 {} 跳",
+                    &[&(chain_hops.len() - MAX_HOPS_IN_PATH)],
+                )),
         );
     }
     if route_broken {
@@ -234,7 +236,9 @@ pub(crate) fn network_page_ui<H: 'static>(
     let chain_test = state.net_test_state("");
     let (chain_line, chain_color) = match chain_test.as_ref() {
         None => (tr("整链未测").to_string(), theme.colors.muted_foreground),
-        Some(NetTestState::Running) => (tr("整链测试中…").to_string(), theme.colors.muted_foreground),
+        Some(NetTestState::Running) => {
+            (tr("整链测试中…").to_string(), theme.colors.muted_foreground)
+        }
         Some(NetTestState::Ok(ms)) => (
             tr_fmt("✔ 整链通：链路到目标端口 {} ms", &[&ms]),
             theme.colors.success,
@@ -286,42 +290,37 @@ pub(crate) fn network_page_ui<H: 'static>(
         .items_center()
         .gap_2()
         .w_full()
-        .child(
-            div()
-                .flex_1()
-                .min_w(rems(0.))
-                .child(ref_field_ui(
-                    RefField {
-                        items: Rc::new(network_ref_entries(&state.network_list.borrow())),
-                        filter: Rc::clone(&state.network_ref_kind),
-                        // 行模型是「追加」而不是「替换」：始终不高亮已有选中。
-                        selected: None,
-                        selected_name: None,
-                        labels: RefModalLabels::network(),
-                        placeholder: "＋ 引用已有节点",
-                        disabled: false,
-                        on_pick: {
-                            let state = Rc::clone(state);
-                            let shared = Rc::clone(&shared_click);
-                            Rc::new(move |id: Option<String>, window, cx| {
-                                state.apply_network_ref_pick(
-                                    id.as_deref().unwrap_or(""),
-                                    &shared,
-                                    window,
-                                    cx,
-                                );
-                            })
-                        },
-                        on_new: {
-                            let shared = Rc::clone(&shared_click);
-                            Rc::new(move |window, app| {
-                                shared.show_config_center(ManagerKind::Network, window, app);
-                            })
-                        },
-                    },
-                    cx,
-                )),
-        )
+        .child(div().flex_1().min_w(rems(0.)).child(ref_field_ui(
+            RefField {
+                items: Rc::new(network_ref_entries(&state.network_list.borrow())),
+                filter: Rc::clone(&state.network_ref_kind),
+                // 行模型是「追加」而不是「替换」：始终不高亮已有选中。
+                selected: None,
+                selected_name: None,
+                labels: RefModalLabels::network(),
+                placeholder: "＋ 引用已有节点",
+                disabled: false,
+                on_pick: {
+                    let state = Rc::clone(state);
+                    let shared = Rc::clone(&shared_click);
+                    Rc::new(move |id: Option<String>, window, cx| {
+                        state.apply_network_ref_pick(
+                            id.as_deref().unwrap_or(""),
+                            &shared,
+                            window,
+                            cx,
+                        );
+                    })
+                },
+                on_new: {
+                    let shared = Rc::clone(&shared_click);
+                    Rc::new(move |window, app| {
+                        shared.show_config_center(ManagerKind::Network, window, app);
+                    })
+                },
+            },
+            cx,
+        )))
         .child({
             let shared = Rc::clone(&shared_click);
             Button::new("net-manage-archives")
@@ -334,11 +333,7 @@ pub(crate) fn network_page_ui<H: 'static>(
                 })
         });
 
-    let mut node_body = div()
-        .v_flex()
-        .gap(rems(GAP_SM))
-        .w_full()
-        .child(tools);
+    let mut node_body = div().v_flex().gap(rems(GAP_SM)).w_full().child(tools);
 
     if rows.is_empty() {
         node_body = node_body.child(hint_line(
@@ -362,7 +357,9 @@ pub(crate) fn network_page_ui<H: 'static>(
             (Some(r), _) if r.error.is_some() => tr("配置无法解析").to_string(),
             (Some(_), false) => tr("已停用").to_string(),
             (Some(r), true) if r.hops.is_empty() => r.exit_text.clone(),
-            (Some(r), true) if r.hops.len() == 1 => format!("{} · {}", r.hops[0].kind, r.hops[0].target),
+            (Some(r), true) if r.hops.len() == 1 => {
+                format!("{} · {}", r.hops[0].kind, r.hops[0].target)
+            }
             (Some(r), true) => {
                 let kinds: Vec<&str> = r.hops.iter().map(|h| h.kind).collect();
                 tr_fmt("{} 跳 · {}", &[&r.hops.len(), &kinds.join(" → ")])
@@ -588,9 +585,7 @@ pub(crate) fn network_page_ui<H: 'static>(
                                         let shared = Rc::clone(&shared_click);
                                         let chain_id = chain_id.clone();
                                         move |_, _, app| {
-                                            state.move_chain_hop(
-                                                &chain_id, hi, -1, &shared, app,
-                                            );
+                                            state.move_chain_hop(&chain_id, hi, -1, &shared, app);
                                         }
                                     }),
                             )
@@ -735,15 +730,16 @@ pub(crate) fn network_page_ui<H: 'static>(
                         .child(tip)
                 });
             if let Some((bad_chain, msg)) = state.net_chain_edit_error.borrow().as_ref()
-                && bad_chain == &id {
-                    body = body.child(
-                        div()
-                            .pl(rems(3.5))
-                            .text_xs()
-                            .text_color(theme.colors.danger)
-                            .child(tr_fmt("改跳失败：{}", &[&msg])),
-                    );
-                }
+                && bad_chain == &id
+            {
+                body = body.child(
+                    div()
+                        .pl(rems(3.5))
+                        .text_xs()
+                        .text_color(theme.colors.danger)
+                        .child(tr_fmt("改跳失败：{}", &[&msg])),
+                );
+            }
         }
 
         node_body = node_body.child(body);
@@ -795,7 +791,8 @@ pub(crate) fn network_page_ui<H: 'static>(
                     .text_xs()
                     .text_color(tls_color)
                     .child(if tls_on {
-                        tr("端点加密（不改路由）· 固定在末尾 · 由档案或「连接安全」启用").to_string()
+                        tr("端点加密（不改路由）· 固定在末尾 · 由档案或「连接安全」启用")
+                            .to_string()
                     } else {
                         tr("端点加密（不改路由）· 未启用（在 常规 › 连接安全 配置）").to_string()
                     }),
@@ -830,7 +827,9 @@ pub(crate) fn network_page_ui<H: 'static>(
                     div()
                         .text_xs()
                         .text_color(theme.colors.muted_foreground)
-                        .child(tr("行是「对已保存档案的引用」，增删改序只影响这条连接，不改档案本身")),
+                        .child(tr(
+                            "行是「对已保存档案的引用」，增删改序只影响这条连接，不改档案本身",
+                        )),
                 ),
         )
 }

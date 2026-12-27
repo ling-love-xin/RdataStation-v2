@@ -335,9 +335,10 @@ async fn project_name_taken(
 
     // 3. resources 文件存在（脚本档；路径固定，不随显示名变化）。
     if let Some(rel) = rel_path
-        && project_root.join("resources").join(rel).is_file() {
-            return Ok(Some(ConflictField::File));
-        }
+        && project_root.join("resources").join(rel).is_file()
+    {
+        return Ok(Some(ConflictField::File));
+    }
     Ok(None)
 }
 

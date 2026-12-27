@@ -17,25 +17,23 @@ use std::rc::Rc;
 
 use editor_model::command::SpecView;
 use editor_model::ids::{DocumentId, LangId};
-use editor_model::lang::registry::LangRegistry;
 use editor_model::lang::LangProfile;
+use editor_model::lang::registry::LangRegistry;
 use editor_model::readonly::ReadOnly;
 use editor_model::spec::mode::Mode;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::alert::Alert;
-use gpui_kit::component::input::EditorState;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::alert::Alert;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::EditorState;
 use gpui_kit::*;
 
-use crate::body::{edit_commands, EditorBody, Refusal, Route, TextAction, ViewAction, BodyEvent};
-use crate::chrome::{
-    template_picker, toolbar, toolbar_customize, DialectChoice, TemplateRow,
-};
+use crate::body::{BodyEvent, EditorBody, Refusal, Route, TextAction, ViewAction, edit_commands};
+use crate::chrome::{DialectChoice, TemplateRow, template_picker, toolbar, toolbar_customize};
 use crate::commands;
-use crate::panel::{dispatch, EditorPanel};
+use crate::panel::{EditorPanel, dispatch};
 
 /// 状态栏这一屏的 View 侧装配（`status()` / 三段摆放）——拆出去只为过规模上限
 mod status;
@@ -174,7 +172,6 @@ pub enum Landing {
     Refused(Refusal),
 }
 
-
 /// 变更出口：用户改动文档后把 `DocumentId` 交给宿主（脏标唯一权威在宿主的文档存储，
 /// 视图只翻自己的面板快照，不同步落盘、不进 I/O）
 pub type ChangeSink = Rc<dyn Fn(&DocumentId, &mut Window, &mut App)>;
@@ -207,10 +204,7 @@ pub enum EditorViewEvent {
     ///
     /// 语言是宿主要落盘的事实（便携层 `DocMeta.language`）：事件把语言一并带出，
     /// 宿主不必回来再问一次；落盘失败不影响本会话已经切好的渲染（语言只决定"怎么读"）。
-    LanguageChanged {
-        document: DocumentId,
-        lang: LangId,
-    },
+    LanguageChanged { document: DocumentId, lang: LangId },
     /// 用户换了运行期模式（刀 4：通用 / SQL / 分析）。
     ///
     /// 模式只说明"外壳该长什么样"；**执行绑定怎么动**是宿主的事：切到 SQL 要按便携层
@@ -218,10 +212,7 @@ pub enum EditorViewEvent {
     /// 所以事件只带模式，不带连接 id——宿主自己去连接池匹配，面板不查池。
     ///
     /// 按 A 口径（共识 §7 待定项默认）模式**不落盘**：本会话切过的形态，重开按扩展名回原样。
-    ModeChanged {
-        document: DocumentId,
-        mode: Mode,
-    },
+    ModeChanged { document: DocumentId, mode: Mode },
     /// 用户换了文档方言（A2：语言 `sql` 下的写法，如 `postgres` → `athena`）。
     ///
     /// 方言是宿主要落盘的事实（便携层 `DocMeta.dialect`）；本会话的解析口径与状态栏
@@ -243,9 +234,7 @@ pub enum EditorViewEvent {
     /// 默认值是**跨文档的**事实（新开文档按它出生、「重置」回到它），只有宿主知道存到哪
     /// （设置库）；所以面板只把编码串抛出去，写不写得进设置库由宿主负责、写失败用通知说明。
     /// 事件不带 `document`：存的是全局默认，不是这一份文档的偏好。
-    ToolbarDefaultRequested {
-        code: String,
-    },
+    ToolbarDefaultRequested { code: String },
 }
 
 /// 文档面板的渲染态
@@ -302,7 +291,8 @@ impl EditorView {
         if panel.spec().shape == editor_model::spec::Shape::Cells {
             cells.refresh(&text);
         }
-        let body = cx.new(|cx| EditorBody::new(text, profile, panel.title(), read_only, window, cx));
+        let body =
+            cx.new(|cx| EditorBody::new(text, profile, panel.title(), read_only, window, cx));
         // 脏标回流：内核「用户改了」→ 面板快照翻脏 + 通知宿主（宿主写文档存储）
         let _body_sub = cx.subscribe_in(&body, window, |this, _body, event, window, cx| {
             // 书签列点击（glyph margin）：旧栈口径——单击翻转、Shift+单击写说明。
@@ -453,7 +443,11 @@ impl EditorView {
         if self.panel.session().in_transaction() == in_transaction {
             return false;
         }
-        let session = self.panel.session().clone().with_in_transaction(in_transaction);
+        let session = self
+            .panel
+            .session()
+            .clone()
+            .with_in_transaction(in_transaction);
         self.panel.bind_session(session);
         cx.emit(EditorViewEvent::StatusChanged);
         cx.notify();
@@ -655,8 +649,14 @@ impl EditorView {
     ///
     /// 清撤销栈（"装载一份新文本"）；用户动作（格式化 / 方言转译确认）走
     /// [`Self::replace_text_keeping_undo`]。
-    pub fn set_text(&mut self, text: impl Into<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.body.update(cx, |body, cx| body.set_text(text, window, cx));
+    pub fn set_text(
+        &mut self,
+        text: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.body
+            .update(cx, |body, cx| body.set_text(text, window, cx));
         // 程序化写入不发 `BodyEvent::Changed`（内核有意如此）：分格要在这里自己重扫
         self.refresh_cells(cx);
         // 这里**不发** `StatusChanged`：程序化整篇写入不是"用户改了状态栏要重读的事"
@@ -688,7 +688,8 @@ impl EditorView {
 
     /// 换一批诊断（宿主泵算好之后**唯一**落地口：波浪线与状态栏摘要同时换）
     pub fn set_diagnostics(&mut self, diags: Vec<crate::body::Diag>, cx: &mut Context<Self>) {
-        self.body.update(cx, |body, body_cx| body.set_diagnostics(diags, body_cx));
+        self.body
+            .update(cx, |body, body_cx| body.set_diagnostics(diags, body_cx));
         // 状态栏右段显示诊断数：状态变了要通知宿主（与 `set_channel` / `set_indent` 同一信号）
         cx.emit(EditorViewEvent::StatusChanged);
         cx.notify();
@@ -700,8 +701,13 @@ impl EditorView {
     }
 
     /// 改缩进宽度 / 制表符（设置页与会话恢复共用的唯一入口，正文是落点）
-    pub fn set_indent(&mut self, indent: editor_model::indent::IndentRules, cx: &mut Context<Self>) {
-        self.body.update(cx, |body, body_cx| body.set_indent(indent, body_cx));
+    pub fn set_indent(
+        &mut self,
+        indent: editor_model::indent::IndentRules,
+        cx: &mut Context<Self>,
+    ) {
+        self.body
+            .update(cx, |body, body_cx| body.set_indent(indent, body_cx));
         cx.emit(EditorViewEvent::StatusChanged);
         cx.notify();
     }
@@ -716,7 +722,11 @@ impl EditorView {
     /// 面板只负责把当前通道说清楚——状态栏显示、会话落盘都从这一份读。
     /// 切到**联邦**时额外发 `FederatedChannelActivated`（宿主据此展开右侧数据对象）；
     /// 其余切换只发 `StatusChanged`。
-    pub fn set_channel(&mut self, channel: editor_model::channel::ExecChannel, cx: &mut Context<Self>) {
+    pub fn set_channel(
+        &mut self,
+        channel: editor_model::channel::ExecChannel,
+        cx: &mut Context<Self>,
+    ) {
         self.panel.set_channel(channel);
         if channel == editor_model::channel::ExecChannel::Federated {
             cx.emit(EditorViewEvent::FederatedChannelActivated);
@@ -749,17 +759,26 @@ impl EditorView {
     ///
     /// 定位与滚动全在内核（`EditorBody::reveal`）。首帧之前内核还没有布局，滚动会落空：
     /// 那时光标先落对，同一次定位再排到"本帧渲染之后"跑一遍，把目标行真正滚进视口。
-    pub fn reveal(&mut self, line: usize, column: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn reveal(
+        &mut self,
+        line: usize,
+        column: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let had_layout = self.body.read(cx).has_layout(cx);
-        self.body
-            .update(cx, |body, body_cx| body.reveal(line, column, window, body_cx));
+        self.body.update(cx, |body, body_cx| {
+            body.reveal(line, column, window, body_cx)
+        });
         cx.notify();
         if had_layout {
             return;
         }
         let body = self.body.clone();
         window.on_next_frame(move |window, cx| {
-            body.update(cx, |body, body_cx| body.reveal(line, column, window, body_cx));
+            body.update(cx, |body, body_cx| {
+                body.reveal(line, column, window, body_cx)
+            });
         });
     }
 
@@ -768,7 +787,6 @@ impl EditorView {
         let position = self.body.read(cx).cursor_position(cx);
         (position.line as usize, position.character as usize)
     }
-
 
     /// 文档绑定 schema 回写（`None` = 用连接默认）——与通道同理，切换要重算补全目录与
     /// 未限定名解析，属宿主；面板只负责说清楚绑的是哪一个。
@@ -784,12 +802,7 @@ impl EditorView {
     /// `SET search_path`、MySQL 要 `USE`、SQLite / DuckDB 只改绑定；这条语句只能由宿主
     /// 沿连接端口下发。ui 自己改 `SessionView.schema` 只会让格子里写着 `sales`、会话仍在
     /// `public` 上解析未限定名（与 `request_channel` 同一条口径）。
-    pub fn request_schema(
-        &mut self,
-        schema: Option<String>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    pub fn request_schema(&mut self, schema: Option<String>, window: &mut Window, cx: &mut App) {
         self.fire_args(
             "session.schema",
             Some(HostCommandArgs::Schema(schema)),
@@ -837,9 +850,9 @@ impl EditorView {
                 }
             }
             Route::Kernel(action) => {
-                let outcome =
-                    self.body
-                        .update(cx, |body, body_cx| body.perform(action, window, body_cx));
+                let outcome = self
+                    .body
+                    .update(cx, |body, body_cx| body.perform(action, window, body_cx));
                 match outcome {
                     Ok(()) => Landing::Done,
                     Err(refusal) => Landing::Refused(refusal),
@@ -854,10 +867,18 @@ impl EditorView {
                     match tag {
                         // 跳格 / 折叠（刀 D-10）：都只动视图态，不碰文本、不进宿主；
                         // 没有可跳/可折的目标时内核如实返回 `false`，不报错也不假装做过。
-                        "nav.next-cell" => { self.next_cell(cx); Landing::Done }
-                        "nav.prev-cell" => { self.prev_cell(cx); Landing::Done }
-                        "view.fold-toggle" | "view.fold-unfold" | "view.fold-all" | "view.unfold-all" => {
-                            self.body.update(cx, |body, body_cx| body.fold_by_tag(tag, body_cx));
+                        "nav.next-cell" => {
+                            self.next_cell(cx);
+                            Landing::Done
+                        }
+                        "nav.prev-cell" => {
+                            self.prev_cell(cx);
+                            Landing::Done
+                        }
+                        "view.fold-toggle" | "view.fold-unfold" | "view.fold-all"
+                        | "view.unfold-all" => {
+                            self.body
+                                .update(cx, |body, body_cx| body.fold_by_tag(tag, body_cx));
                             Landing::Done
                         }
                         _ => Landing::Unwired,
@@ -1003,7 +1024,8 @@ impl EditorView {
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // §19.2 谓词输入：`BodyEvent` 没有"选区变了"这一条，而工具栏每帧重建命令表，就在这一刻现算同步
-        self.panel.set_has_selection(self.body.read(cx).selection_offsets(cx).is_some());
+        self.panel
+            .set_has_selection(self.body.read(cx).selection_offsets(cx).is_some());
         let model = self.toolbar(cx);
         let cluster = self.right_cluster();
         let status = self.status(cx);
@@ -1092,21 +1114,29 @@ impl Render for EditorView {
         let root = root.on_action(cx.listener(|this, _: &commands::SaveDocument, window, cx| {
             this.handle(commands::SaveDocument::TAG, window, cx);
         }));
-        let root = root.on_action(cx.listener(|this, _: &commands::SaveDocumentAs, window, cx| {
-            this.handle(commands::SaveDocumentAs::TAG, window, cx);
-        }));
+        let root = root.on_action(
+            cx.listener(|this, _: &commands::SaveDocumentAs, window, cx| {
+                this.handle(commands::SaveDocumentAs::TAG, window, cx);
+            }),
+        );
         let root = root.on_action(cx.listener(|this, _: &commands::OpenDocument, window, cx| {
             this.handle(commands::OpenDocument::TAG, window, cx);
         }));
-        let root = root.on_action(cx.listener(|this, _: &commands::CloseDocument, window, cx| {
-            this.handle(commands::CloseDocument::TAG, window, cx);
-        }));
-        let root = root.on_action(cx.listener(|this, _: &commands::ToggleComment, window, cx| {
-            this.handle(commands::ToggleComment::TAG, window, cx);
-        }));
-        let root = root.on_action(cx.listener(|this, _: &commands::FormatDocument, window, cx| {
-            this.handle(commands::FormatDocument::TAG, window, cx);
-        }));
+        let root = root.on_action(
+            cx.listener(|this, _: &commands::CloseDocument, window, cx| {
+                this.handle(commands::CloseDocument::TAG, window, cx);
+            }),
+        );
+        let root = root.on_action(
+            cx.listener(|this, _: &commands::ToggleComment, window, cx| {
+                this.handle(commands::ToggleComment::TAG, window, cx);
+            }),
+        );
+        let root = root.on_action(
+            cx.listener(|this, _: &commands::FormatDocument, window, cx| {
+                this.handle(commands::FormatDocument::TAG, window, cx);
+            }),
+        );
         let root = root.on_action(cx.listener(|this, _: &commands::ExecuteSql, window, cx| {
             this.handle(commands::ExecuteSql::TAG, window, cx);
         }));
@@ -1116,24 +1146,34 @@ impl Render for EditorView {
         let root = root.on_action(cx.listener(|this, _: &commands::RunScript, window, cx| {
             this.handle(commands::RunScript::TAG, window, cx);
         }));
-        let root = root.on_action(cx.listener(|this, _: &commands::StopExecution, window, cx| {
-            this.handle(commands::StopExecution::TAG, window, cx);
-        }));
+        let root = root.on_action(
+            cx.listener(|this, _: &commands::StopExecution, window, cx| {
+                this.handle(commands::StopExecution::TAG, window, cx);
+            }),
+        );
         let root = root.on_action(cx.listener(|this, _: &commands::StopOnError, window, cx| {
             this.handle(commands::StopOnError::TAG, window, cx);
         }));
-        let root = root.on_action(cx.listener(|this, _: &commands::TriggerCompletion, window, cx| {
-            this.handle(commands::TriggerCompletion::TAG, window, cx);
-        }));
-        let root = root.on_action(cx.listener(|this, _: &commands::SignatureHelp, window, cx| {
-            this.handle(commands::SignatureHelp::TAG, window, cx);
-        }));
-        let root = root.on_action(cx.listener(|this, _: &commands::FunctionManual, window, cx| {
-            this.handle(commands::FunctionManual::TAG, window, cx);
-        }));
-        let root = root.on_action(cx.listener(|this, _: &commands::ToggleBookmark, window, cx| {
-            this.handle(commands::ToggleBookmark::TAG, window, cx);
-        }));
+        let root = root.on_action(cx.listener(
+            |this, _: &commands::TriggerCompletion, window, cx| {
+                this.handle(commands::TriggerCompletion::TAG, window, cx);
+            },
+        ));
+        let root = root.on_action(
+            cx.listener(|this, _: &commands::SignatureHelp, window, cx| {
+                this.handle(commands::SignatureHelp::TAG, window, cx);
+            }),
+        );
+        let root = root.on_action(
+            cx.listener(|this, _: &commands::FunctionManual, window, cx| {
+                this.handle(commands::FunctionManual::TAG, window, cx);
+            }),
+        );
+        let root = root.on_action(
+            cx.listener(|this, _: &commands::ToggleBookmark, window, cx| {
+                this.handle(commands::ToggleBookmark::TAG, window, cx);
+            }),
+        );
         let root = root.on_action(cx.listener(|this, _: &commands::NextBookmark, window, cx| {
             this.handle(commands::NextBookmark::TAG, window, cx);
         }));
@@ -1143,10 +1183,11 @@ impl Render for EditorView {
         let root = root.on_action(cx.listener(|this, _: &commands::BookmarkNote, window, cx| {
             this.handle(commands::BookmarkNote::TAG, window, cx);
         }));
-        let root =
-            root.on_action(cx.listener(|this, _: &commands::BookmarkManager, window, cx| {
+        let root = root.on_action(cx.listener(
+            |this, _: &commands::BookmarkManager, window, cx| {
                 this.handle(commands::BookmarkManager::TAG, window, cx);
-            }));
+            },
+        ));
         let root = root.on_action(cx.listener(|this, _: &commands::NextCell, window, cx| {
             this.handle(commands::NextCell::TAG, window, cx);
         }));
@@ -1160,18 +1201,24 @@ impl Render for EditorView {
         // 正文右键菜单的两条对齐动作（没有键位，只从菜单进来；见 `view::align`）
         let root = align::with_align_actions(root, cx);
 
-        root.child(
-            self.toolbar_frame(&model, &cluster, customize, cx, theme, entity.clone(), scroll_handle),
+        root.child(self.toolbar_frame(
+            &model,
+            &cluster,
+            customize,
+            cx,
+            theme,
+            entity.clone(),
+            scroll_handle,
+        ))
+        .children(tier_banner)
+        .child(content)
+        .child(
+            div()
+                .id("editor-status-frame")
+                .test_support()
+                .border_t_1()
+                .border_color(theme.colors.border)
+                .child(bar),
         )
-            .children(tier_banner)
-            .child(content)
-            .child(
-                div()
-                    .id("editor-status-frame")
-                    .test_support()
-                    .border_t_1()
-                    .border_color(theme.colors.border)
-                    .child(bar),
-            )
     }
 }

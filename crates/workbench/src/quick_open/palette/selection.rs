@@ -4,8 +4,8 @@
 //! 镜像期（[`mirror_selection`]）以 `begin_host_sync` / `end_host_sync` 守卫
 //! 屏蔽组件回调回写，避免「更新正在被更新的实体」。
 
-use gpui_kit::component::list::ListState;
 use gpui_kit::component::IndexPath;
+use gpui_kit::component::list::ListState;
 use gpui_kit::*;
 
 use crate::quick_open::delegate::QuickOpenDelegate;
@@ -23,7 +23,12 @@ impl QuickOpenPalette {
     }
 
     /// ↑↓：在结果上漫游（焦点在输入框，键盘由本视图接住）。
-    pub(super) fn move_selection(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn move_selection(
+        &mut self,
+        delta: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(list) = self.list.clone() else {
             return;
         };

@@ -2,18 +2,14 @@
 //
 //! Split out of `store.rs` (W5) - pure move, behavior unchanged.
 
-
 use chrono::Utc;
 
-use crate::models::{
-    ScratchpadEntry, ScratchpadEntryKind,
-};
+use crate::models::{ScratchpadEntry, ScratchpadEntryKind};
 use engine::persistence::trash::{TrashEntry, TrashKind};
 use shared::error::CoreError;
 
-
-use super::*;
 use super::path_ops::*;
+use super::*;
 
 impl ScratchpadStore {
     /// 列出**草稿箱的**回收站条目。

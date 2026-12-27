@@ -154,7 +154,10 @@ fn recompute_checksums_prompt_says_it_endorses_the_current_bytes() {
     let text = recompute_checksums_description("Oracle JDBC", "rds.driver.oracle");
     assert!(text.contains("Oracle JDBC"), "{text}");
     assert!(text.contains("rds.driver.oracle"), "{text}");
-    assert!(text.contains("checksums.json"), "要说清动的是哪个文件：{text}");
+    assert!(
+        text.contains("checksums.json"),
+        "要说清动的是哪个文件：{text}"
+    );
     assert!(
         text.contains("不会再报") && text.contains("哈希"),
         "必须写明「之后不再报哈希不符」：{text}"

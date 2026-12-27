@@ -209,7 +209,10 @@ pub fn map_infos_with_env(
 
 /// 单条映射：`connected` 初始为 false，由 `fill_connected` 填充运行时状态；
 /// `is_active` 语义见 `connection_item_from_info`。
-pub fn connection_item_from_info(c: GlobalConnectionInfo, environment: Option<String>) -> ConnectionItem {
+pub fn connection_item_from_info(
+    c: GlobalConnectionInfo,
+    environment: Option<String>,
+) -> ConnectionItem {
     ConnectionItem {
         id: c.id,
         name: c.name,

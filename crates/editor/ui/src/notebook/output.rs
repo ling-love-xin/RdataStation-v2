@@ -51,7 +51,11 @@ pub fn render(outcome: &Outcome) -> Lines {
         Outcome::Message(text) => cap_tail(vec![text.trim_end().to_string()], 0),
         Outcome::Error(text) => {
             let text = text.trim();
-            let text = if text.is_empty() { "（无错误信息）" } else { text };
+            let text = if text.is_empty() {
+                "（无错误信息）"
+            } else {
+                text
+            };
             Lines {
                 lines: vec![format!("[错误] {text}")],
                 truncated: false,
@@ -85,7 +89,11 @@ fn render_table(table: &editor_model::result::TableData) -> Lines {
 
     let shown_rows = table.row_count().min(MAX_TABLE_ROWS);
     for row in table.rows().iter().take(shown_rows) {
-        let mut cells: Vec<String> = row.iter().take(shown_columns).map(|cell| cell.as_text()).collect();
+        let mut cells: Vec<String> = row
+            .iter()
+            .take(shown_columns)
+            .map(|cell| cell.as_text())
+            .collect();
         if row.len() > shown_columns {
             cells.push("…".to_string());
         }
@@ -93,7 +101,10 @@ fn render_table(table: &editor_model::result::TableData) -> Lines {
     }
     let mut truncated = false;
     if table.row_count() > shown_rows {
-        lines.push(format!("… 另有 {} 行未显示", table.row_count() - shown_rows));
+        lines.push(format!(
+            "… 另有 {} 行未显示",
+            table.row_count() - shown_rows
+        ));
         truncated = true;
     }
     if table.column_count() > shown_columns {

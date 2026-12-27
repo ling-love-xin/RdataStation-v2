@@ -74,7 +74,11 @@ async fn sqlite_matrix_storage_classes_and_affinity() {
 
     // REAL：小数不被截断（f64 最短往返）
     let real = single(&db, "SELECT 0.1 + 0.2").await;
-    assert_eq!(real, Value::Float(0.1f64 + 0.2f64), "浮点按 f64 原样，不做十进制粉饰");
+    assert_eq!(
+        real,
+        Value::Float(0.1f64 + 0.2f64),
+        "浮点按 f64 原样，不做十进制粉饰"
+    );
 
     // TEXT 与 BLOB 靠前缀区分：x'..' 是 BLOB
     let blob = single(&db, "SELECT x'00ff'").await;
@@ -101,8 +105,11 @@ async fn duckdb_matrix_decimal_and_wide_integers() {
     let db = duckdb_db();
 
     // DECIMAL(38,10)：38 位精度、10 位小数——接近 Arrow Decimal128 的上限
-    let dec = single(&db, "SELECT CAST('1234567890123456789012345678.0123456789' AS DECIMAL(38,10))")
-        .await;
+    let dec = single(
+        &db,
+        "SELECT CAST('1234567890123456789012345678.0123456789' AS DECIMAL(38,10))",
+    )
+    .await;
     assert_eq!(
         dec,
         Value::Text("1234567890123456789012345678.0123456789".into()),
@@ -119,8 +126,11 @@ async fn duckdb_matrix_decimal_and_wide_integers() {
     );
 
     // HUGEINT（i128）
-    let huge = single(&db, "SELECT CAST(170141183460469231731687303715884105727 AS HUGEINT)")
-        .await;
+    let huge = single(
+        &db,
+        "SELECT CAST(170141183460469231731687303715884105727 AS HUGEINT)",
+    )
+    .await;
     assert_eq!(
         huge,
         Value::Text("170141183460469231731687303715884105727".into()),
@@ -140,7 +150,11 @@ async fn duckdb_matrix_time_family() {
     assert_eq!(date, Value::Text("2024-01-01".into()));
 
     let ts = single(&db, "SELECT TIMESTAMP '2024-01-01 12:34:56.123456'").await;
-    assert_eq!(ts, Value::Text("2024-01-01 12:34:56.123456".into()), "微秒 6 位不许截成 3 位");
+    assert_eq!(
+        ts,
+        Value::Text("2024-01-01 12:34:56.123456".into()),
+        "微秒 6 位不许截成 3 位"
+    );
 
     let tz = single(&db, "SELECT TIMESTAMPTZ '2024-01-01 12:34:56+00'").await;
     assert!(
@@ -149,7 +163,11 @@ async fn duckdb_matrix_time_family() {
     );
 
     let time = single(&db, "SELECT TIME '12:34:56.123456'").await;
-    assert_eq!(time, Value::Text("12:34:56.123456".into()), "TIME 微秒 6 位");
+    assert_eq!(
+        time,
+        Value::Text("12:34:56.123456".into()),
+        "TIME 微秒 6 位"
+    );
 
     let ns = single(&db, "SELECT TIMESTAMP_NS '2024-01-01 00:00:00.123456789'").await;
     assert_eq!(
@@ -160,20 +178,28 @@ async fn duckdb_matrix_time_family() {
 }
 
 #[tokio::test]
-async fn duckdb_matrix_json_uuid_and_list() {    let db = duckdb_db();
+async fn duckdb_matrix_json_uuid_and_list() {
+    let db = duckdb_db();
 
     let json = single(&db, "SELECT CAST('{\"a\":1}' AS JSON)").await;
     assert_eq!(json, Value::Text("{\"a\":1}".into()), "JSON 原样");
 
-    let uuid = single(&db, "SELECT CAST('12345678-1234-1234-1234-123456789012' AS UUID)")
-        .await;
+    let uuid = single(
+        &db,
+        "SELECT CAST('12345678-1234-1234-1234-123456789012' AS UUID)",
+    )
+    .await;
     assert_eq!(
         uuid,
         Value::Text("12345678-1234-1234-1234-123456789012".into())
     );
 
     let list = single(&db, "SELECT [1, 2, 3]").await;
-    assert_eq!(list, Value::Text("[1, 2, 3]".into()), "LIST 兜底成文本（不静默变 NULL）");
+    assert_eq!(
+        list,
+        Value::Text("[1, 2, 3]".into()),
+        "LIST 兜底成文本（不静默变 NULL）"
+    );
 
     let blob = single(&db, "SELECT CAST('\\x00\\xFF' AS BLOB)").await;
     assert_eq!(blob, Value::Bytes(vec![0x00, 0xff]), "BLOB 保持字节");
@@ -187,8 +213,15 @@ async fn duckdb_matrix_json_uuid_and_list() {    let db = duckdb_db();
 async fn duckdb_matrix_column_types_do_not_degrade() {
     let db = duckdb_db();
 
-    let ts = db.query("SELECT TIMESTAMP '2024-01-01 12:34:56'").await.expect("ts");
-    assert_eq!(ts.column_types, vec!["TIMESTAMP".to_string()], "TIMESTAMP 不许退 VARCHAR");
+    let ts = db
+        .query("SELECT TIMESTAMP '2024-01-01 12:34:56'")
+        .await
+        .expect("ts");
+    assert_eq!(
+        ts.column_types,
+        vec!["TIMESTAMP".to_string()],
+        "TIMESTAMP 不许退 VARCHAR"
+    );
 
     let ns = db
         .query("SELECT TIMESTAMP_NS '2024-01-01 00:00:00.123456789'")
@@ -203,7 +236,10 @@ async fn duckdb_matrix_column_types_do_not_degrade() {
     assert_eq!(time.column_types, vec!["TIME".to_string()]);
 
     // 不越界的无符号整数仍是整数档。
-    let small = db.query("SELECT CAST(42 AS UBIGINT)").await.expect("ubigint small");
+    let small = db
+        .query("SELECT CAST(42 AS UBIGINT)")
+        .await
+        .expect("ubigint small");
     assert_eq!(small.column_types, vec!["INT64".to_string()]);
 
     // 越界才转文本；DECIMAL 已知降级成文本（值保真），这里如实锁住现状。
@@ -222,4 +258,3 @@ async fn duckdb_matrix_column_types_do_not_degrade() {
         "DECIMAL 落文本是已知降级（`duckdb::types::Decimal` 无访问器），改动这里要同步改文档"
     );
 }
-

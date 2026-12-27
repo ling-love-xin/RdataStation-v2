@@ -1,8 +1,8 @@
 //! 回收站取数、动作执行与动作后重取。
 
 use super::*;
-use crate::present::GLOBAL_TRASH_ID_PREFIX;
 use crate::global::GlobalInstanceStore;
+use crate::present::GLOBAL_TRASH_ID_PREFIX;
 
 /// 取回收站条目 → 对话框种子（工作线程上执行）。
 ///
@@ -35,20 +35,20 @@ pub(crate) async fn load_trash(job: &TrashListJob) -> Result<TrashDialogSeed, St
         entries.iter().filter_map(entity_trash_row).collect();
     // 全局回收站条目并入同一个清单：回收站只有一个入口，用户不该为了找一条
     // 全局表再换一个对话框。读取失败只降级（项目条目照常列出）。
-    let global: Vec<(DateTime<Utc>, TrashRow)> = match crate::global::GlobalInstanceStore::production().await
-    {
-        Ok(store) => match store.list_global_trash() {
-            Ok(entries) => entries.iter().map(global_trash_row).collect(),
+    let global: Vec<(DateTime<Utc>, TrashRow)> =
+        match crate::global::GlobalInstanceStore::production().await {
+            Ok(store) => match store.list_global_trash() {
+                Ok(entries) => entries.iter().map(global_trash_row).collect(),
+                Err(error) => {
+                    tracing::warn!(error = %error, "读取全局回收站条目失败");
+                    Vec::new()
+                }
+            },
             Err(error) => {
-                tracing::warn!(error = %error, "读取全局回收站条目失败");
+                tracing::warn!(error = %error, "打开全局实例失败，全局回收站条目不列出");
                 Vec::new()
             }
-        },
-        Err(error) => {
-            tracing::warn!(error = %error, "打开全局实例失败，全局回收站条目不列出");
-            Vec::new()
-        }
-    };
+        };
     let mut rows: Vec<(DateTime<Utc>, TrashRow)> =
         Vec::with_capacity(entity.len() + reference.len() + global.len());
     rows.extend(entity);
@@ -194,4 +194,3 @@ pub(crate) async fn run_trash_action(job: &TrashActionJob) -> OpOutcome {
 pub(crate) async fn reload_trash_after(project_root: PathBuf) -> Result<TrashDialogSeed, String> {
     load_trash(&TrashListJob { project_root }).await
 }
-

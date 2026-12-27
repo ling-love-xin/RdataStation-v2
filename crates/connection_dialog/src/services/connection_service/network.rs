@@ -1,4 +1,4 @@
-﻿//! 网络方式解析：网络档案（network_config_id）→ `ConnectionMethod` 协议链。
+//! 网络方式解析：网络档案（network_config_id）→ `ConnectionMethod` 协议链。
 //!
 //! 从 `connection_service.rs` 拆出（P1 结构拆分）：只负责「档案 → 连接方式」的
 //! 解析与认证注入；连接生命周期（建连/关闭/探测/指纹）在 `runtime.rs`。
@@ -116,7 +116,6 @@ pub async fn resolve_network_method_with_project(
     network_config_id: Option<&str>,
     project_path: Option<&str>,
 ) -> Result<Option<ConnectionMethod>, CoreError> {
-
     let Some(net_id) = network_config_id else {
         return Ok(None);
     };
@@ -156,43 +155,45 @@ pub async fn resolve_network_method_with_project(
         // 两层模型优先：资源 / 链命中即用（链在这里展开成旧格式 hop 数组）。
         if let Ok(conn) = gdb.sqlite_pool().acquire().await
             && let Ok(inner) = conn.inner()
-                && let Some((t, cfg, auth)) = two_layer_lookup(inner, net_id) {
-                    return parse_network_config_json(&t, &cfg, auth.as_deref(), None).await;
-                }
+            && let Some((t, cfg, auth)) = two_layer_lookup(inner, net_id)
+        {
+            return parse_network_config_json(&t, &cfg, auth.as_deref(), None).await;
+        }
         if let Ok(nets) = gdb.list_network_configs(None).await
-            && let Some(net) = nets.iter().find(|n| n.id == net_id) {
-                return parse_network_config_json(
-                    &net.network_type,
-                    &net.config,
-                    net.auth_config_id.as_deref(),
-                    None,
-                )
-                .await;
-            }
+            && let Some(net) = nets.iter().find(|n| n.id == net_id)
+        {
+            return parse_network_config_json(
+                &net.network_type,
+                &net.config,
+                net.auth_config_id.as_deref(),
+                None,
+            )
+            .await;
+        }
     }
 
     // ===== 向后兼容：无前缀时也查项目 DB =====
     if !net_id.starts_with("G_")
-        && let Some(pp) = project_path {
-            let db_path = paths::ProjectPaths::new(pp).project_db();
-            if db_path.exists() {
-                if let Some((t, cfg, auth)) = project_query_two_layer(&db_path, net_id) {
-                    return parse_network_config_json(&t, &cfg, auth.as_deref(), project_path)
-                        .await;
-                }
-                if let Ok((network_type, config_str, auth_config_id)) =
-                    project_query_network_config_with_auth(&db_path, net_id)
-                {
-                    return parse_network_config_json(
-                        &network_type,
-                        &config_str,
-                        auth_config_id.as_deref(),
-                        project_path,
-                    )
-                    .await;
-                }
+        && let Some(pp) = project_path
+    {
+        let db_path = paths::ProjectPaths::new(pp).project_db();
+        if db_path.exists() {
+            if let Some((t, cfg, auth)) = project_query_two_layer(&db_path, net_id) {
+                return parse_network_config_json(&t, &cfg, auth.as_deref(), project_path).await;
+            }
+            if let Ok((network_type, config_str, auth_config_id)) =
+                project_query_network_config_with_auth(&db_path, net_id)
+            {
+                return parse_network_config_json(
+                    &network_type,
+                    &config_str,
+                    auth_config_id.as_deref(),
+                    project_path,
+                )
+                .await;
             }
         }
+    }
 
     tracing::warn!(net_id = %net_id, "未找到网络配置");
     Ok(None)
@@ -296,9 +297,9 @@ pub async fn parse_network_config_json(
             if let Some(auth_id) = auth_config_id
                 && let Some(auth_data) =
                     load_auth_data_from_db_for_network(auth_id, project_path).await?
-                {
-                    ssh_config = inject_ssh_auth_from_auth_data(ssh_config, &auth_data);
-                }
+            {
+                ssh_config = inject_ssh_auth_from_auth_data(ssh_config, &auth_data);
+            }
 
             Ok(Some(ConnectionMethod::Ssh(ssh_config)))
         }
@@ -316,9 +317,9 @@ pub async fn parse_network_config_json(
             if let Some(auth_id) = auth_config_id
                 && let Some(auth_data) =
                     load_auth_data_from_db_for_network(auth_id, project_path).await?
-                {
-                    proxy_config = inject_proxy_auth_from_auth_data(proxy_config, &auth_data);
-                }
+            {
+                proxy_config = inject_proxy_auth_from_auth_data(proxy_config, &auth_data);
+            }
 
             if kind.starts_with("socks") {
                 Ok(Some(ConnectionMethod::SocksProxy(proxy_config)))
@@ -407,7 +408,8 @@ pub async fn test_network_refs(
             return fail(tr_dyn(&format!("隧道端点无法解析：{e}")).to_string());
         }
     };
-    let result = tokio::time::timeout(NET_TEST_TIMEOUT, tokio::net::TcpStream::connect(&addr)).await;
+    let result =
+        tokio::time::timeout(NET_TEST_TIMEOUT, tokio::net::TcpStream::connect(&addr)).await;
     // 测试结束立刻关隧道（不留在池里）。
     drop(guards);
     match result {
@@ -437,24 +439,24 @@ async fn load_auth_data_from_db_for_network(
 ) -> Result<Option<String>, CoreError> {
     // 优先从全局数据库读取
     if let Some(gdb) = engine::migration::get_global_db_manager()
-        && let Ok(Some(auth_config)) = gdb.get_auth_config(auth_config_id).await {
-            let auth_data =
-                engine::persistence::auth_store::decrypt_auth_data(&auth_config.auth_data)?;
-            return Ok(Some(auth_data));
-        }
+        && let Ok(Some(auth_config)) = gdb.get_auth_config(auth_config_id).await
+    {
+        let auth_data = engine::persistence::auth_store::decrypt_auth_data(&auth_config.auth_data)?;
+        return Ok(Some(auth_data));
+    }
 
     // 全局未找到，尝试从项目数据库读取（项目级网络认证配置）
     if let Some(pp) = project_path {
         let db_path = paths::ProjectPaths::new(pp).project_db();
         if db_path.exists()
             && let Ok(conn) = rusqlite::Connection::open(&db_path)
-                && let Ok(Some(auth_config)) =
-                    engine::persistence::auth_store::get_auth_config(&conn, auth_config_id)
-                {
-                    let auth_data =
-                        engine::persistence::auth_store::decrypt_auth_data(&auth_config.auth_data)?;
-                    return Ok(Some(auth_data));
-                }
+            && let Ok(Some(auth_config)) =
+                engine::persistence::auth_store::get_auth_config(&conn, auth_config_id)
+        {
+            let auth_data =
+                engine::persistence::auth_store::decrypt_auth_data(&auth_config.auth_data)?;
+            return Ok(Some(auth_data));
+        }
     }
 
     Ok(None)
@@ -477,33 +479,36 @@ fn inject_ssh_auth_from_auth_data(
 
     // 优先使用 auth_data 中的 username
     if let Some(username) = obj.get("username").and_then(|v| v.as_str())
-        && !username.is_empty() {
-            ssh_config.username = username.to_string();
-        }
+        && !username.is_empty()
+    {
+        ssh_config.username = username.to_string();
+    }
 
     // 根据常见的 SSH 认证类型注入认证
     // 首先尝试私钥认证
     if let Some(key_path) = obj.get("keyPath").and_then(|v| v.as_str())
-        && !key_path.is_empty() {
-            let passphrase = obj
-                .get("passphrase")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            ssh_config.auth = connection::config::SshAuth::PrivateKey {
-                key_path: key_path.to_string(),
-                passphrase,
-            };
-            return ssh_config;
-        }
+        && !key_path.is_empty()
+    {
+        let passphrase = obj
+            .get("passphrase")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        ssh_config.auth = connection::config::SshAuth::PrivateKey {
+            key_path: key_path.to_string(),
+            passphrase,
+        };
+        return ssh_config;
+    }
 
     // 然后尝试密码认证
     if let Some(password) = obj.get("password").and_then(|v| v.as_str())
-        && !password.is_empty() {
-            ssh_config.auth = connection::config::SshAuth::Password {
-                password: password.to_string(),
-            };
-            return ssh_config;
-        }
+        && !password.is_empty()
+    {
+        ssh_config.auth = connection::config::SshAuth::Password {
+            password: password.to_string(),
+        };
+        return ssh_config;
+    }
 
     ssh_config
 }
@@ -528,12 +533,14 @@ fn inject_proxy_auth_from_auth_data(
     let password = obj.get("password").and_then(|v| v.as_str());
 
     if let (Some(u), Some(p)) = (username, password)
-        && !u.is_empty() && !p.is_empty() {
-            proxy_config.auth = Some(connection::config::ProxyAuth {
-                username: u.to_string(),
-                password: p.to_string(),
-            });
-        }
+        && !u.is_empty()
+        && !p.is_empty()
+    {
+        proxy_config.auth = Some(connection::config::ProxyAuth {
+            username: u.to_string(),
+            password: p.to_string(),
+        });
+    }
 
     proxy_config
 }
@@ -703,8 +710,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_network_refs_requires_target_url() {
-        let out = test_network_refs(Some(r#"[{"node_id":"NR_x"}]"#), None, "", "postgres", "t")
-            .await;
+        let out =
+            test_network_refs(Some(r#"[{"node_id":"NR_x"}]"#), None, "", "postgres", "t").await;
         assert!(!out.ok);
         assert!(
             out.error.as_deref().unwrap_or("").contains("连接地址"),
@@ -716,11 +723,18 @@ mod tests {
     #[tokio::test]
     async fn test_network_refs_without_enabled_rows_reports_direct() {
         // refs 为空 = 直连，没有链路可测：直接给结论，不去建隧道。
-        for raw in [None, Some("[]"), Some(r#"[{"node_id":"NR_x","enabled":false}]"#)] {
+        for raw in [
+            None,
+            Some("[]"),
+            Some(r#"[{"node_id":"NR_x","enabled":false}]"#),
+        ] {
             let out = test_network_refs(raw, None, "postgres://h:5432/db", "postgres", "t").await;
             assert!(!out.ok, "{raw:?} 不该通过");
             assert!(
-                out.error.as_deref().unwrap_or("").contains("没有启用的节点"),
+                out.error
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("没有启用的节点"),
                 "{raw:?} → {:?}",
                 out.error
             );

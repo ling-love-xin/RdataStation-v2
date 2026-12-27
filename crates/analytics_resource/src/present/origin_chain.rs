@@ -9,8 +9,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::model::{ORIGIN_KIND_GLOBAL, ORIGIN_KIND_PROJECT};
 use crate::detail_view::ArchiveDetail;
+use crate::model::{ORIGIN_KIND_GLOBAL, ORIGIN_KIND_PROJECT};
 
 /// 最多往上追几跳：链条正常只有 A → 全局 → B 两跳；给 8 跳是给导入 / 再分发留余量，
 /// 同时把环与脏数据挡在有限步内。
@@ -85,7 +85,9 @@ pub fn build_origin_chain(
     }
 
     if note.is_none() && current.origin_kind.is_some() {
-        note = Some(format!("只展示最近 {MAX_CHAIN_HOPS} 跳（更早的来源未继续展开）"));
+        note = Some(format!(
+            "只展示最近 {MAX_CHAIN_HOPS} 跳（更早的来源未继续展开）"
+        ));
     }
 
     OriginChain { nodes, note }
@@ -210,7 +212,13 @@ mod tests {
         assert_eq!(chain.nodes.len(), 2);
         assert!(!chain.nodes[1].resolved);
         assert!(chain.nodes[1].label.contains("arg_missing"));
-        assert!(chain.note.as_deref().unwrap_or_default().contains("不在当前快照"));
+        assert!(
+            chain
+                .note
+                .as_deref()
+                .unwrap_or_default()
+                .contains("不在当前快照")
+        );
     }
 
     #[test]

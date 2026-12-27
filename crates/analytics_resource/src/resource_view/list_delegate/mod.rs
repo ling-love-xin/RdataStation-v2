@@ -139,7 +139,6 @@ impl ArchiveListDelegate {
     }
 }
 
-
 impl ListDelegate for ArchiveListDelegate {
     type Item = ListItem;
 
@@ -211,7 +210,9 @@ impl ListDelegate for ArchiveListDelegate {
         let ctx = open_detail
             .as_ref()
             .map(|detail| detail.action_context(read_only, multi_count))
-            .unwrap_or_else(|| ActionContext::from_row(row.scope, row.status, read_only, multi_count));
+            .unwrap_or_else(|| {
+                ActionContext::from_row(row.scope, row.status, read_only, multi_count)
+            });
         // 逐项判据（变量名带 `_row` 后缀：避免遮蔽同名判定函数，下面还有调用）。
         let can_open_row = can_open(&ctx);
         // 「查看统计」按种类判（`can_view_stats` 要本体路径与连接信息，比只判状态细）。
@@ -269,9 +270,10 @@ impl ListDelegate for ArchiveListDelegate {
                 let id = click_id.clone();
                 let _ = panel.update(cx, |panel, cx| panel.handle_row_click(&id, click, cx));
                 if click == RowClick::Open
-                    && let Some(detail) = click_detail.as_ref() {
-                        host.request_open(detail, window, cx);
-                    }
+                    && let Some(detail) = click_detail.as_ref()
+                {
+                    host.request_open(detail, window, cx);
+                }
             }
         };
 

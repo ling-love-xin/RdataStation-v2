@@ -51,5 +51,9 @@ fn connection_target_with_empty_code_is_still_rejected() {
         "   ",
     );
     let error = runtime.submit(request).expect_err("空语句必须拒绝");
-    assert!(error.message().contains("没有可执行内容"), "{}", error.message());
+    assert!(
+        error.message().contains("没有可执行内容"),
+        "{}",
+        error.message()
+    );
 }

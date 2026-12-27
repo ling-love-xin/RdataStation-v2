@@ -66,15 +66,15 @@ pub fn build_connection_url_scoped(
     };
 
     // `Some("")` 不能等同于 `None`：空串会拼出 `postgres://user@:5432/db`，
-// tokio-postgres 报 "both host and hostaddr are missing"（Display 只剩
-// "invalid configuration"）。地址缺失是**待补的输入**，直接说清楚是哪条连接。
-let host = match ds.host.as_deref() {
-    Some(h) if h.trim().is_empty() => {
-        return Err(format!("连接「{}」缺少主机地址（host 为空）", ds.name))
-    }
-    Some(h) => h.trim().to_string(),
-    None => "127.0.0.1".to_string(),
-};
+    // tokio-postgres 报 "both host and hostaddr are missing"（Display 只剩
+    // "invalid configuration"）。地址缺失是**待补的输入**，直接说清楚是哪条连接。
+    let host = match ds.host.as_deref() {
+        Some(h) if h.trim().is_empty() => {
+            return Err(format!("连接「{}」缺少主机地址（host 为空）", ds.name));
+        }
+        Some(h) => h.trim().to_string(),
+        None => "127.0.0.1".to_string(),
+    };
     let port = ds.port.map(|p| format!(":{p}")).unwrap_or_default();
     let database = ds.database.clone().unwrap_or_default();
     let cred = match (ds.username.as_deref(), password.as_deref()) {
@@ -141,10 +141,11 @@ pub fn extract_credentials_from_url(url: &str) -> (Option<String>, Option<String
 /// 这个给**真的不想把口令交出去**的场合（`user@host`）。
 pub fn strip_password_from_url(url: &str) -> String {
     if let Some((prefix, auth, tail)) = split_authority(url)
-        && let Some(colon_pos) = auth.find(':') {
-            let username = &auth[..colon_pos];
-            return format!("{}{}{}", prefix, username, tail);
-        }
+        && let Some(colon_pos) = auth.find(':')
+    {
+        let username = &auth[..colon_pos];
+        return format!("{}{}{}", prefix, username, tail);
+    }
     url.to_string()
 }
 
@@ -266,10 +267,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .expect("clock")
             .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "rds-url-vault-{}-{nanos}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("rds-url-vault-{}-{nanos}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
 
         // 项目 DEK 加密的口令：项目作用域可解。
@@ -295,8 +294,7 @@ mod tests {
         let mut ld = ds("mysql", Some("h"), Some(3306), Some("db"));
         ld.username = Some("u".to_string());
         ld.password_encrypted = Some(legacy_enc);
-        let legacy_url =
-            build_connection_url_scoped(&ld, Some(&root)).expect("旧全局钥回退解密");
+        let legacy_url = build_connection_url_scoped(&ld, Some(&root)).expect("旧全局钥回退解密");
         assert!(
             legacy_url.starts_with("mysql://u:legacy-pw@"),
             "旧全局口令应回退解开：{legacy_url}"

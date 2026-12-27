@@ -186,8 +186,9 @@ impl WorkbenchContextStore {
                 return Err(CoreError::storage(StorageError::Persistence {
                     store: "sqlite".to_string(),
                     operation: "init_editor_contexts_table".to_string(),
-                    reason: "editor_contexts 缺少 project_id：旧版库不再兼容，请删除 global.db 后重开"
-                        .to_string(),
+                    reason:
+                        "editor_contexts 缺少 project_id：旧版库不再兼容，请删除 global.db 后重开"
+                            .to_string(),
                 }));
             }
 
@@ -962,7 +963,9 @@ mod tests {
             .expect("save");
         let mut updated = context("doc.sql", "text");
         updated.content = "select 2;".to_string();
-        store.save_editor_context("p1", &updated).expect("save again");
+        store
+            .save_editor_context("p1", &updated)
+            .expect("save again");
 
         let loaded = store
             .load_editor_context("p1", "doc.sql")
@@ -970,7 +973,10 @@ mod tests {
             .expect("存在");
         assert_eq!(loaded.mode, "text");
         assert_eq!(loaded.content, "select 2;");
-        assert_eq!(store.load_editor_context("p1", "nope.sql").expect("load"), None);
+        assert_eq!(
+            store.load_editor_context("p1", "nope.sql").expect("load"),
+            None
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1057,7 +1063,10 @@ mod tests {
         let (dir, db) = temp_db("latest");
         let store = open_store(&db);
         assert!(
-            store.load_latest_editor_context("p1").expect("load").is_none(),
+            store
+                .load_latest_editor_context("p1")
+                .expect("load")
+                .is_none(),
             "空库没有可恢复的会话"
         );
 

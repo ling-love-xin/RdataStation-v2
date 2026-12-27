@@ -242,10 +242,7 @@ mod tests {
             column: Some("total".to_string()),
         };
         let uri = target_uri(&object);
-        assert_eq!(
-            uri,
-            "rds://object/column/public.orders?column=total"
-        );
+        assert_eq!(uri, "rds://object/column/public.orders?column=total");
         assert_eq!(parse_target(&uri), Some(object));
     }
 
@@ -275,9 +272,9 @@ mod tests {
             "https://example.com/public.orders",
             "file:///tmp/query.sql",
             "rds://other/table/public.orders",
-            "rds://object/table",          // 少了表名
-            "rds://object/view/public.v",  // 类别不在两种之内
-            "rds://object/table/a%2",      // 转义残缺
+            "rds://object/table",         // 少了表名
+            "rds://object/view/public.v", // 类别不在两种之内
+            "rds://object/table/a%2",     // 转义残缺
         ] {
             assert!(parse_target(raw).is_none(), "不该接管 {raw}");
         }
@@ -312,19 +309,23 @@ mod tests {
     /// 一份最小目录：`public.orders(id, total)` + `public.users(email)`
     fn catalog() -> Catalog {
         let mut catalog = Catalog::new();
-        catalog.objects.push(TableMeta::new(Some("public"), "orders"));
-        catalog.objects.push(TableMeta::new(Some("public"), "users"));
         catalog
-            .columns
-            .insert("public.orders".to_string(), vec![
+            .objects
+            .push(TableMeta::new(Some("public"), "orders"));
+        catalog
+            .objects
+            .push(TableMeta::new(Some("public"), "users"));
+        catalog.columns.insert(
+            "public.orders".to_string(),
+            vec![
                 ColumnMeta::new("id", "int4"),
                 ColumnMeta::new("total", "numeric"),
-            ]);
-        catalog
-            .columns
-            .insert("public.users".to_string(), vec![ColumnMeta::new(
-                "email", "text",
-            )]);
+            ],
+        );
+        catalog.columns.insert(
+            "public.users".to_string(),
+            vec![ColumnMeta::new("email", "text")],
+        );
         catalog
     }
 

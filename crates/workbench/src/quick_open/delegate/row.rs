@@ -1,8 +1,8 @@
 //! 行内容渲染：标题命中高亮、内容档 snippet、why 与次级动作徽章。
 
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::list::ListItem;
 use gpui_kit::component::Theme;
+use gpui_kit::component::list::ListItem;
 use gpui_kit::*;
 
 use crate::quick_open::model::{Mode, Row, markup_segments, match_span};

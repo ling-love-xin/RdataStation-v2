@@ -41,7 +41,11 @@ impl RefEntry {
 /// 可见行：类型筛选（`None` = 全部）之上再走关键词。
 ///
 /// 哨兵行（`kind` 为空）不受类型筛选影响，否则用户会把「走本机填写 / 直连」筛掉。
-pub(crate) fn filter_rows(items: &[RefEntry], kind_filter: Option<&str>, query: &str) -> Vec<usize> {
+pub(crate) fn filter_rows(
+    items: &[RefEntry],
+    kind_filter: Option<&str>,
+    query: &str,
+) -> Vec<usize> {
     items
         .iter()
         .enumerate()
@@ -75,18 +79,20 @@ pub(crate) fn auth_ref_entries(list: &[AuthConfig]) -> Vec<RefEntry> {
         kind: String::new(),
         note: String::new(),
     }];
-    entries.extend(list.iter().map(|a| RefEntry {
-        id: a.id.clone(),
-        name: a
-            .name
-            .clone()
-            .unwrap_or_else(|| tr("未命名档案").to_string()),
-        kind: auth_kind_label(&a.auth_type).to_string(),
-        note: a
-            .updated_at
-            .get(0..10)
-            .map(|s| s.to_string())
-            .unwrap_or_default(),
+    entries.extend(list.iter().map(|a| {
+        RefEntry {
+            id: a.id.clone(),
+            name: a
+                .name
+                .clone()
+                .unwrap_or_else(|| tr("未命名档案").to_string()),
+            kind: auth_kind_label(&a.auth_type).to_string(),
+            note: a
+                .updated_at
+                .get(0..10)
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
+        }
     }));
     entries
 }
@@ -115,18 +121,20 @@ pub(crate) fn network_ref_entries(list: &[NetworkConfig]) -> Vec<RefEntry> {
         kind: String::new(),
         note: String::new(),
     }];
-    entries.extend(list.iter().map(|n| RefEntry {
-        id: n.id.clone(),
-        name: n
-            .name
-            .clone()
-            .unwrap_or_else(|| tr("未命名档案").to_string()),
-        kind: network_kind_label(&n.network_type).to_string(),
-        note: n
-            .updated_at
-            .get(0..10)
-            .map(|s| s.to_string())
-            .unwrap_or_default(),
+    entries.extend(list.iter().map(|n| {
+        RefEntry {
+            id: n.id.clone(),
+            name: n
+                .name
+                .clone()
+                .unwrap_or_else(|| tr("未命名档案").to_string()),
+            kind: network_kind_label(&n.network_type).to_string(),
+            note: n
+                .updated_at
+                .get(0..10)
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
+        }
     }));
     entries
 }
@@ -277,7 +285,9 @@ pub(crate) fn ref_field_ui(field: RefField, cx: &App) -> AnyElement {
         .child(lucide("icons/chevron-down.svg").size_3());
     if field.disabled {
         // 只读态：不改底色（改底色会误读成「可用」），只收掉点击态。
-        return row.text_color(theme.colors.muted_foreground).into_any_element();
+        return row
+            .text_color(theme.colors.muted_foreground)
+            .into_any_element();
     }
     let modal_items = Rc::clone(&field.items);
     let modal_filter = Rc::clone(&field.filter);
@@ -407,18 +417,19 @@ impl RefModal {
             s.set_placeholder(tr(placeholder), window, cx);
             s
         });
-        let _search_sub = cx.subscribe_in(&search, window, |this, _, ev: &InputEvent, window, cx| {
-            match ev {
-                // 搜索词变了：行集合变了，原高亮位置失去意义。
-                InputEvent::Change => {
-                    this.highlight = None;
-                    cx.notify();
+        let _search_sub =
+            cx.subscribe_in(&search, window, |this, _, ev: &InputEvent, window, cx| {
+                match ev {
+                    // 搜索词变了：行集合变了，原高亮位置失去意义。
+                    InputEvent::Change => {
+                        this.highlight = None;
+                        cx.notify();
+                    }
+                    // 回车：确认当前高亮行（没有高亮时确认第一行，与「点一行即生效」同一路径）。
+                    InputEvent::PressEnter { .. } => this.pick_highlighted(window, cx),
+                    _ => {}
                 }
-                // 回车：确认当前高亮行（没有高亮时确认第一行，与「点一行即生效」同一路径）。
-                InputEvent::PressEnter { .. } => this.pick_highlighted(window, cx),
-                _ => {}
-            }
-        });
+            });
         Self {
             items,
             filter,
@@ -633,7 +644,7 @@ impl Render for RefModal {
 
 #[cfg(test)]
 mod ref_picker_tests {
-    use super::{filter_rows, next_highlight, ref_kind_chips, RefEntry};
+    use super::{RefEntry, filter_rows, next_highlight, ref_kind_chips};
 
     fn entry(id: &str, kind: &str) -> RefEntry {
         RefEntry {

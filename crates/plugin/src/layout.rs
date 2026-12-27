@@ -180,9 +180,10 @@ pub fn resolve_executable(
     let relative = validate_relative_path(field, declared)?;
 
     if let Some(variant) = platform_variant(&relative, &current_platform())
-        && let Some(found) = existing_file(&plugin_dir.join(&variant)) {
-            return Ok(found);
-        }
+        && let Some(found) = existing_file(&plugin_dir.join(&variant))
+    {
+        return Ok(found);
+    }
 
     let base = plugin_dir.join(&relative);
     Ok(existing_file(&base).unwrap_or(base))
@@ -219,16 +220,17 @@ pub fn check_declared_entries(
     let mut missing: Vec<String> = Vec::new();
 
     if let Some(backend) = &manifest.backend
-        && matches!(backend.kind, BackendKind::Sidecar | BackendKind::Script) {
-            let declared = backend.executable.as_deref().unwrap_or_default();
-            let resolved = resolve_executable(plugin_dir, "backend.executable", declared)?;
-            if !resolved.is_file() {
-                missing.push(format!(
-                    "backend.executable = {declared}（解析为 {}）",
-                    resolved.display()
-                ));
-            }
+        && matches!(backend.kind, BackendKind::Sidecar | BackendKind::Script)
+    {
+        let declared = backend.executable.as_deref().unwrap_or_default();
+        let resolved = resolve_executable(plugin_dir, "backend.executable", declared)?;
+        if !resolved.is_file() {
+            missing.push(format!(
+                "backend.executable = {declared}（解析为 {}）",
+                resolved.display()
+            ));
         }
+    }
 
     if let Some(wasm) = &manifest.capabilities.wasm {
         let resolved = resolve_asset(plugin_dir, "capabilities.wasm.entry", &wasm.entry)?;

@@ -20,8 +20,8 @@
 //! 所以本类型在构造时捕获 `Handle`，`open/close` 里用 `handle.block_on` 驱动 async
 //! 建隧道——这是 tokio 允许的唯一合法姿势（在 worker 线程上 block_on 会 panic）。
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use connection::chain::open_ssh_forward_for;
@@ -29,8 +29,8 @@ use connection::config::SshConfig;
 use engine::connection_manager::ConnectionManager;
 
 use super::host::{
-    HostApiError, HostSshTunnel, SshCloseTunnelParams, SshOpenTunnelParams, SshOpenTunnelResult,
-    HOST_SSH_OPEN_TUNNEL,
+    HOST_SSH_OPEN_TUNNEL, HostApiError, HostSshTunnel, SshCloseTunnelParams, SshOpenTunnelParams,
+    SshOpenTunnelResult,
 };
 
 /// `ssh_connection_id` → 可用的 SSH 配置（由装配方注入）。
@@ -114,15 +114,15 @@ impl HostSshTunnel for PluginTunnelHost {
         // 指定端口与复用天然冲突；固定端口还带来越权监听风险。
         if params.local_port.is_some() {
             return Err(HostApiError::Rejected {
-                detail: "暂不支持指定 local_port：本地端口由宿主按共享语义分配"
-                    .to_string(),
+                detail: "暂不支持指定 local_port：本地端口由宿主按共享语义分配".to_string(),
             });
         }
-        let ssh_config = self.source.resolve(&params.ssh_connection_id).map_err(|detail| {
-            HostApiError::Rejected {
+        let ssh_config = self
+            .source
+            .resolve(&params.ssh_connection_id)
+            .map_err(|detail| HostApiError::Rejected {
                 detail: format!("SSH 连接 {} 不可用：{detail}", params.ssh_connection_id),
-            }
-        })?;
+            })?;
 
         let session_ref = self.session_ref(&params.ssh_connection_id);
         let lease = self

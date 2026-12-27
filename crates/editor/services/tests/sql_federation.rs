@@ -34,7 +34,10 @@ fn snapshot_of(failed: Option<(&str, &str)>) -> SessionSnapshot {
                     note: None,
                 },
             };
-            MountedSource { source: entry, state }
+            MountedSource {
+                source: entry,
+                state,
+            }
         })
         .collect();
     SessionSnapshot {

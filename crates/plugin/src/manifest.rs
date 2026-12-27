@@ -1370,17 +1370,10 @@ executable = "bin/agent"
             .unwrap_or_default();
         assert_eq!(mode, CredentialMode::Inline, "未声明时不该是 ref");
 
-        let with_ref = format!(
-            "{base}\n[capabilities.driver]\ncredentials = \"ref\"\n"
-        );
+        let with_ref = format!("{base}\n[capabilities.driver]\ncredentials = \"ref\"\n");
         let manifest: PluginManifest = toml::from_str(&with_ref).unwrap();
         assert_eq!(
-            manifest
-                .capabilities
-                .driver
-                .as_ref()
-                .unwrap()
-                .credentials,
+            manifest.capabilities.driver.as_ref().unwrap().credentials,
             CredentialMode::Ref
         );
     }

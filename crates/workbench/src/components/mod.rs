@@ -20,10 +20,10 @@ pub mod dialog_helpers;
 pub mod engine_capabilities;
 /// 分析引擎健康度面板（底栏「分析引擎」入口 → 底部 Sheet；只读快照 + 资源限制 + 会话处置）
 pub mod engine_health;
-/// 数据对象文件段的动作宿主（外部文件 → 归档成快照，铁律 D 组）
-pub mod file_actions;
 /// 数据对象「导出」窗口（目的地 / 格式 / 文件名一次问清；格式不再是工具栏状态）
 pub mod export_dialog;
+/// 数据对象文件段的动作宿主（外部文件 → 归档成快照，铁律 D 组）
+pub mod file_actions;
 pub mod group_form_dialog;
 pub mod group_manager_dialog;
 pub mod insight_actions;
@@ -31,9 +31,9 @@ pub mod insight_new_dialog;
 pub mod log_dialog;
 pub mod mock_host;
 pub mod nav_host;
+pub mod object_mask_dialog;
 /// 数据对象「属性」窗口（身份键 / 通道 / 寿命 / 列结构；右键入口）
 pub mod object_props;
-pub mod object_mask_dialog;
 pub mod project_host;
 /// 数据源设置窗口（源 / 文件 / 云 / 秘密 四 tab 的登记行 CRUD）
 pub mod registry_settings;

@@ -13,7 +13,9 @@
 //!   目录删不掉……都写清原因）。
 //! - `actor`：用户从界面点的写 `ui`；运行时 / 热插拔循环写 `runtime`。
 
-use engine::persistence::driver_operation_store::{DriverOperation, record_operation, table_exists};
+use engine::persistence::driver_operation_store::{
+    DriverOperation, record_operation, table_exists,
+};
 
 /// 写一行插件操作留痕（失败只告警）
 pub(crate) async fn record(op: DriverOperation) {
@@ -94,9 +96,7 @@ mod tests {
     /// 顺带把迁移 030 走一遍：表要能从 `include_dir!` 装载的迁移建出来。
     #[tokio::test]
     async fn recorded_operations_land_in_the_table() {
-        use engine::persistence::driver_operation_store::{
-            DriverOperationFilter, list_operations,
-        };
+        use engine::persistence::driver_operation_store::{DriverOperationFilter, list_operations};
 
         // 数据根由 `paths` 的 test-support 隔离，不写产品目录
         if engine::migration::initialize_global_system().await.is_err() {

@@ -302,9 +302,11 @@ pub fn open_cache_dialog(window: &mut Window, cx: &mut App, shared: &Shared) {
                                     days_ago(e.last_used_at)
                                 )),
                         )
-                        .child(div().text_color(theme.colors.muted_foreground).child(human_size(
-                                e.file_size,
-                            ))),
+                        .child(
+                            div()
+                                .text_color(theme.colors.muted_foreground)
+                                .child(human_size(e.file_size)),
+                        ),
                 );
             }
         }

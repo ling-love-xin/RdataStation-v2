@@ -57,8 +57,7 @@ impl CacheDomain {
             });
         }
         Ok(Self {
-            root: crate::persistence::get_system_dir()?
-                .join(paths::project::METADATA_DIR_NAME),
+            root: crate::persistence::get_system_dir()?.join(paths::project::METADATA_DIR_NAME),
             scope: CacheScope::Global,
         })
     }
@@ -265,7 +264,9 @@ pub fn release(conn_id: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
-fn row_to_entry(scope: CacheScope) -> impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<CacheIndexEntry> {
+fn row_to_entry(
+    scope: CacheScope,
+) -> impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<CacheIndexEntry> {
     move |row| {
         Ok(CacheIndexEntry {
             fingerprint: row.get(0)?,
@@ -327,9 +328,7 @@ pub struct OrphanCacheEntry {
 }
 
 /// 本域孤儿缓存条目列表（含文件路径与大小）。
-pub fn list_orphan_cache_entries(
-    domain: &CacheDomain,
-) -> Result<Vec<OrphanCacheEntry>, CoreError> {
+pub fn list_orphan_cache_entries(domain: &CacheDomain) -> Result<Vec<OrphanCacheEntry>, CoreError> {
     let dir = domain.payload_dir();
     Ok(orphans(domain)?
         .into_iter()
@@ -358,7 +357,10 @@ pub fn cleanup_orphan_cache_files(domain: &CacheDomain) -> Result<usize, CoreErr
         match std::fs::remove_file(&e.file_path) {
             Ok(()) => removed += 1,
             Err(err) => {
-                tracing::warn!("[cache-index] 孤儿缓存文件删除失败 {:?}: {err}", e.file_path)
+                tracing::warn!(
+                    "[cache-index] 孤儿缓存文件删除失败 {:?}: {err}",
+                    e.file_path
+                )
             }
         }
     }

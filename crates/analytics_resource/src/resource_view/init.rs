@@ -1,7 +1,7 @@
 //! 面板构造：宿主、搜索框与列表的惰性装配。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 impl ResourcesPanel {
     pub const PANEL_NAME: &'static str = "analytics_resource";

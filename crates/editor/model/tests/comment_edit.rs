@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use rds_editor_model::edit::{toggle_line_comment, CommentEdit};
+use rds_editor_model::edit::{CommentEdit, toggle_line_comment};
 use rds_editor_model::lang::CommentSyntax;
 
 fn at(text: &str, selection: Range<usize>) -> CommentEdit {

@@ -4,12 +4,12 @@
 //! 行高计算、以及**每一种行的渲染**（含搜索结果行）都在 `rows.rs`；
 //! 本模块只留结果区的**标题行**（“搜索中 / 无命中 / 共几条”）。
 
-use shared::i18n::tr;
 use super::PreparedStaged;
 use super::*;
 use crate::nav::capability::NavOp;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::separator::Separator;
+use shared::i18n::tr;
 
 // 面板顶部工具栏的统一容器（高度 / 内距 / 分隔线 / 左右槽都归它）。
 use workbench_shell::panel_toolbar::PanelToolbar;
@@ -125,7 +125,8 @@ impl NavView {
                         .find(|c| c.id == *conn_id)
                         .map(|c| c.name.clone())
                         .unwrap_or_else(|| conn_id.clone());
-                    let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("新连接名称")));
+                    let input =
+                        cx.new(|cx| InputState::new(window, cx).placeholder(tr("新连接名称")));
                     input.update(cx, |s, cx| s.set_value(format!("{base} 副本"), window, cx));
                     let sub = cx.subscribe_in(
                         &input,
@@ -187,13 +188,14 @@ impl NavView {
         // 「重命名分组」那一帧的焦点请求：输入框建好后把焦点交给它并全选，
         // 用户可以直接键入覆盖原名（点不进去 = 之前那个「不可选中的透明框」）。
         if self.nav_group_focus_pending
-            && let Some(input) = self.nav_group_input.clone() {
-                self.nav_group_focus_pending = false;
-                let len = input.read(cx).value().len();
-                let handle = input.read(cx).focus_handle(cx);
-                handle.focus(window, cx);
-                input.update(cx, |s, cx| s.set_selected_range(0..len, cx));
-            }
+            && let Some(input) = self.nav_group_input.clone()
+        {
+            self.nav_group_focus_pending = false;
+            let len = input.read(cx).value().len();
+            let handle = input.read(cx).focus_handle(cx);
+            handle.focus(window, cx);
+            input.update(cx, |s, cx| s.set_selected_range(0..len, cx));
+        }
 
         // 树对象内联重命名输入框（S4-④）：F2 置位时按当前名预填，提交 / 取消时销毁。
         let object_rename_for = self.nav.borrow().object_rename_for.clone();
@@ -878,9 +880,10 @@ impl NavView {
         self.sync_nav_order();
         // 跨帧的滚动意图（定位）到这里才能兑现：行集合刚刚才包含目标。
         if let Some(key) = self.nav_pending_scroll.clone()
-            && self.nav_scroll_to_key(&key) {
-                self.nav_pending_scroll = None;
-            }
+            && self.nav_scroll_to_key(&key)
+        {
+            self.nav_pending_scroll = None;
+        }
         let body = self.render_nav_body(window, cx);
 
         // 搜索行：输入框 + 「筛选」图标弹层（类型 / 驱动 / 标签；归属域由上方 chips 承担）。
@@ -1201,11 +1204,9 @@ impl NavView {
                         }
                         body = body.child(div().h_px().w_full().bg(border));
                         // 语法速查
-                        body = body.child(
-                            div()
-                                .text_color(muted)
-                                .child(tr("语法速查：^ 开头 · $ 结尾 · .* 任意字符 · | 或 · () 分组")),
-                        );
+                        body = body.child(div().text_color(muted).child(tr(
+                            "语法速查：^ 开头 · $ 结尾 · .* 任意字符 · | 或 · () 分组",
+                        )));
                         body
                     }
                 });
@@ -1452,9 +1453,10 @@ impl NavView {
                 move |ev, _window, app| {
                     let key = ev.keystroke.key.chars().next();
                     if let Some(ch) = key
-                        && ch.is_alphabetic() {
-                            entity.update(app, |this, cx| this.nav_jump_prefix(ch, cx));
-                        }
+                        && ch.is_alphabetic()
+                    {
+                        entity.update(app, |this, cx| this.nav_jump_prefix(ch, cx));
+                    }
                 }
             })
             .on_action({

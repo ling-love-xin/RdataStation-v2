@@ -2,8 +2,8 @@
 //
 //! 由 `chrome.rs` 拆分而来（W5）：纯搬迁，行为与职责边界未变。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 use gpui_kit::component::Sizable;
 use gpui_kit::component::collapsible::Collapsible;
@@ -222,5 +222,4 @@ impl<'a> ScratchpadChrome<'a> {
 
         drafts
     }
-
 }

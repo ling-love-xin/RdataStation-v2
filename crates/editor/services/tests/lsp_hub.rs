@@ -5,7 +5,7 @@ use editor_model::ids::LangId;
 use editor_model::lang::registry;
 use editor_model::lang::{LspFallback, LspLaunch, LspPolicy};
 use rds_editor_services::lsp::launch::RestartPolicy;
-use rds_editor_services::lsp::{degradation_reason, LspHub, RetryDecision, StartDecision, Trigger};
+use rds_editor_services::lsp::{LspHub, RetryDecision, StartDecision, Trigger, degradation_reason};
 
 const PYTHON: LangId = registry::PYTHON;
 const SQL: LangId = registry::SQL;
@@ -49,7 +49,11 @@ fn off_policy_leaves_the_pool_off() {
         hub.doc_opened(PYTHON, "file:///a.py", LspPolicy::Off, Trigger::Autostart),
         StartDecision::Disabled
     );
-    assert_eq!(hub.status(PYTHON), LspStatus::Off, "Off 是正常状态，不是 Degraded");
+    assert_eq!(
+        hub.status(PYTHON),
+        LspStatus::Off,
+        "Off 是正常状态，不是 Degraded"
+    );
     assert!(!hub.can_serve("file:///a.py"));
 }
 
@@ -63,13 +67,21 @@ fn autostart_off_waits_for_the_user() {
     assert_eq!(hub.status(PYTHON), LspStatus::Off);
     // 用户手点：同一套策略就该起
     let decision = hub.request_start(PYTHON, manual_policy(), Trigger::Manual);
-    assert!(matches!(decision, StartDecision::Launch(_)), "得到 {decision:?}");
+    assert!(
+        matches!(decision, StartDecision::Launch(_)),
+        "得到 {decision:?}"
+    );
 }
 
 #[test]
 fn start_is_idempotent_while_starting_or_ready() {
     let mut hub = LspHub::default();
-    let first = hub.doc_opened(PYTHON, "file:///a.py", autostart_policy(), Trigger::Autostart);
+    let first = hub.doc_opened(
+        PYTHON,
+        "file:///a.py",
+        autostart_policy(),
+        Trigger::Autostart,
+    );
     let plan = match first {
         StartDecision::Launch(plan) => plan,
         other => panic!("应当是 Launch，得到 {other:?}"),
@@ -88,7 +100,12 @@ fn start_is_idempotent_while_starting_or_ready() {
 #[test]
 fn ready_carries_caps_and_clears_the_round() {
     let mut hub = LspHub::default();
-    hub.doc_opened(PYTHON, "file:///a.py", autostart_policy(), Trigger::Autostart);
+    hub.doc_opened(
+        PYTHON,
+        "file:///a.py",
+        autostart_policy(),
+        Trigger::Autostart,
+    );
     hub.on_ready(PYTHON, CAPS);
 
     assert_eq!(hub.status(PYTHON), LspStatus::Ready(CAPS));
@@ -109,16 +126,29 @@ fn ready_carries_caps_and_clears_the_round() {
 #[test]
 fn ready_with_no_capabilities_is_not_usable() {
     let mut hub = LspHub::default();
-    hub.doc_opened(PYTHON, "file:///a.py", autostart_policy(), Trigger::Autostart);
+    hub.doc_opened(
+        PYTHON,
+        "file:///a.py",
+        autostart_policy(),
+        Trigger::Autostart,
+    );
     hub.on_ready(PYTHON, ServerCaps::NONE);
     assert_eq!(hub.status(PYTHON), LspStatus::Ready(ServerCaps::NONE));
-    assert!(!hub.can_serve("file:///a.py"), "Ready 但一项能力都没有：按钮照样置灰");
+    assert!(
+        !hub.can_serve("file:///a.py"),
+        "Ready 但一项能力都没有：按钮照样置灰"
+    );
 }
 
 #[test]
 fn first_launch_failure_switches_to_fallback_immediately() {
     let mut hub = LspHub::default();
-    hub.doc_opened(PYTHON, "file:///a.py", autostart_policy(), Trigger::Autostart);
+    hub.doc_opened(
+        PYTHON,
+        "file:///a.py",
+        autostart_policy(),
+        Trigger::Autostart,
+    );
     let decision = hub.on_launch_failed(PYTHON, &JEDI, "找不到 jedi-language-server");
     match decision {
         RetryDecision::Retry { plan, delay_ms } => {
@@ -139,10 +169,18 @@ fn restart_budget_exhausts_into_degraded_with_reason() {
         base_delay_ms: 10,
         max_delay_ms: 40,
     });
-    hub.doc_opened(PYTHON, "file:///a.py", autostart_policy(), Trigger::Autostart);
+    hub.doc_opened(
+        PYTHON,
+        "file:///a.py",
+        autostart_policy(),
+        Trigger::Autostart,
+    );
 
     // 第一次失败：换回退
-    assert!(matches!(hub.on_launch_failed(PYTHON, &JEDI, "起不来"), RetryDecision::Retry { delay_ms: 0, .. }));
+    assert!(matches!(
+        hub.on_launch_failed(PYTHON, &JEDI, "起不来"),
+        RetryDecision::Retry { delay_ms: 0, .. }
+    ));
     // 第二次失败：第一次重启，等 10ms
     match hub.on_launch_failed(PYTHON, &JEDI, "还是起不来") {
         RetryDecision::Retry { delay_ms, .. } => assert_eq!(delay_ms, 10),
@@ -170,7 +208,12 @@ fn exhausted_pool_does_not_autostart_but_manual_click_retries() {
         base_delay_ms: 10,
         max_delay_ms: 10,
     });
-    hub.doc_opened(PYTHON, "file:///a.py", autostart_policy(), Trigger::Autostart);
+    hub.doc_opened(
+        PYTHON,
+        "file:///a.py",
+        autostart_policy(),
+        Trigger::Autostart,
+    );
     // 第一次失败换回退（不消耗重启预算）；第二次失败才开始计退避；第三次耗尽
     hub.on_launch_failed(PYTHON, &JEDI, "失败一次");
     hub.on_launch_failed(PYTHON, &JEDI, "失败两次");
@@ -181,18 +224,30 @@ fn exhausted_pool_does_not_autostart_but_manual_click_retries() {
         StartDecision::Exhausted(reason) => assert!(reason.contains("失败三次")),
         other => panic!("自动触发应当 Exhausted，得到 {other:?}"),
     }
-    assert!(matches!(
-        hub.request_start(PYTHON, autostart_policy(), Trigger::Manual),
-        StartDecision::Launch(_)
-    ), "用户手点给新一轮");
+    assert!(
+        matches!(
+            hub.request_start(PYTHON, autostart_policy(), Trigger::Manual),
+            StartDecision::Launch(_)
+        ),
+        "用户手点给新一轮"
+    );
 }
 
 #[test]
 fn events_are_claimed_by_document_uri() {
     let mut hub = LspHub::default();
-    hub.doc_opened(PYTHON, "cell://note-1/0", autostart_policy(), Trigger::Autostart);
+    hub.doc_opened(
+        PYTHON,
+        "cell://note-1/0",
+        autostart_policy(),
+        Trigger::Autostart,
+    );
     assert_eq!(hub.owner_of("cell://note-1/0"), Some(PYTHON));
-    assert_eq!(hub.owner_of("file:///other.py"), None, "没登记的 uri 不认领");
+    assert_eq!(
+        hub.owner_of("file:///other.py"),
+        None,
+        "没登记的 uri 不认领"
+    );
 
     hub.on_ready(PYTHON, CAPS);
     assert!(hub.can_serve("cell://note-1/0"));
@@ -201,8 +256,18 @@ fn events_are_claimed_by_document_uri() {
 #[test]
 fn closing_the_last_document_returns_off() {
     let mut hub = LspHub::default();
-    hub.doc_opened(PYTHON, "file:///a.py", autostart_policy(), Trigger::Autostart);
-    hub.doc_opened(PYTHON, "file:///b.py", autostart_policy(), Trigger::Autostart);
+    hub.doc_opened(
+        PYTHON,
+        "file:///a.py",
+        autostart_policy(),
+        Trigger::Autostart,
+    );
+    hub.doc_opened(
+        PYTHON,
+        "file:///b.py",
+        autostart_policy(),
+        Trigger::Autostart,
+    );
     hub.on_ready(PYTHON, CAPS);
 
     assert_eq!(hub.open_docs(PYTHON), 2);
@@ -210,7 +275,11 @@ fn closing_the_last_document_returns_off() {
     assert!(!hub.stop_if_idle(PYTHON), "还有 b.py，不能停");
     assert_eq!(hub.doc_closed("file:///b.py"), Some(PYTHON));
     assert!(hub.stop_if_idle(PYTHON), "最后一格关掉就该停");
-    assert_eq!(hub.status(PYTHON), LspStatus::Off, "回去是 Off，不是 Degraded");
+    assert_eq!(
+        hub.status(PYTHON),
+        LspStatus::Off,
+        "回去是 Off，不是 Degraded"
+    );
     assert_eq!(hub.owner_of("file:///b.py"), None);
 }
 
@@ -219,7 +288,12 @@ fn opening_the_same_uri_under_another_language_moves_the_claim() {
     let mut hub = LspHub::default();
     hub.doc_opened(SQL, "untitled://1", LspPolicy::Off, Trigger::Autostart);
     assert_eq!(hub.owner_of("untitled://1"), Some(SQL));
-    hub.doc_opened(PYTHON, "untitled://1", autostart_policy(), Trigger::Autostart);
+    hub.doc_opened(
+        PYTHON,
+        "untitled://1",
+        autostart_policy(),
+        Trigger::Autostart,
+    );
     assert_eq!(hub.owner_of("untitled://1"), Some(PYTHON));
     assert_eq!(hub.open_docs(SQL), 0, "旧语言不该还记着它");
 }
@@ -228,13 +302,27 @@ fn opening_the_same_uri_under_another_language_moves_the_claim() {
 fn indicators_are_sorted_and_labeled_once() {
     let mut hub = LspHub::default();
     hub.doc_opened(SQL, "untitled://sql", LspPolicy::Off, Trigger::Manual);
-    hub.doc_opened(PYTHON, "file:///a.py", autostart_policy(), Trigger::Autostart);
+    hub.doc_opened(
+        PYTHON,
+        "file:///a.py",
+        autostart_policy(),
+        Trigger::Autostart,
+    );
     hub.on_ready(PYTHON, CAPS);
-    hub.doc_opened(registry::MARKDOWN, "untitled://md", LspPolicy::Off, Trigger::Manual);
+    hub.doc_opened(
+        registry::MARKDOWN,
+        "untitled://md",
+        LspPolicy::Off,
+        Trigger::Manual,
+    );
 
     let indicators = hub.indicators();
     let langs: Vec<&str> = indicators.iter().map(|(lang, _)| lang.as_str()).collect();
-    assert_eq!(langs, vec!["markdown", "python", "sql"], "按 LangId 稳定排序");
+    assert_eq!(
+        langs,
+        vec!["markdown", "python", "sql"],
+        "按 LangId 稳定排序"
+    );
     assert_eq!(indicators[1].1, "就绪");
 }
 

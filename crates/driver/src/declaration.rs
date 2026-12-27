@@ -189,7 +189,14 @@ pub fn upsert_all(
                 let op = DriverOperation::ok("runtime", "declare_sync")
                     .driver(d.id.clone())
                     .after(after_json);
-                record_audit(conn, if let Some(b) = before_json { op.before(b) } else { op })?;
+                record_audit(
+                    conn,
+                    if let Some(b) = before_json {
+                        op.before(b)
+                    } else {
+                        op
+                    },
+                )?;
                 report.recorded += 1;
             }
             // 能力键单独再记一行：能力面变了是**用户可见**的（属性模块会跟着置灰/放开）。
@@ -211,7 +218,10 @@ pub fn upsert_all(
 }
 
 /// 同步前把每行状态读一遍：留痕的 `before` 必须是**真读到的旧值**，不能编。
-fn snapshot_before(conn: &Connection, decls: &[DriverDeclaration]) -> Result<std::collections::HashMap<String, DeclSnapshot>, CoreError> {
+fn snapshot_before(
+    conn: &Connection,
+    decls: &[DriverDeclaration],
+) -> Result<std::collections::HashMap<String, DeclSnapshot>, CoreError> {
     let mut map = std::collections::HashMap::new();
     for d in decls {
         if let Some(snapshot) = DeclSnapshot::read(conn, &d.id)? {
@@ -343,7 +353,10 @@ impl DeclSnapshot {
     }
 
     fn capabilities_json(&self) -> String {
-        format!("{{\"capabilities\": {}}}", json_or_string(&self.capabilities))
+        format!(
+            "{{\"capabilities\": {}}}",
+            json_or_string(&self.capabilities)
+        )
     }
 
     /// 差异摘要（只放可读字段：**不放 config_schema 全文**，那会把行撑成几 KB）
@@ -727,7 +740,12 @@ mod tests {
             assert!(row.operation.after_json.is_some());
         }
         assert!(
-            rows.iter().all(|r| r.operation.after_json.as_deref().unwrap_or("").contains("\"changed\"")),
+            rows.iter().all(|r| r
+                .operation
+                .after_json
+                .as_deref()
+                .unwrap_or("")
+                .contains("\"changed\"")),
             "差异摘要要写清哪些列变了"
         );
     }
@@ -751,7 +769,10 @@ mod tests {
             .expect("sqlite");
         changed.capabilities = "[\"transactions\",\"meta_ddl_compose\"]".to_string();
         let report = upsert_all(&conn, &[changed]).expect("capability upsert");
-        assert!(report.recorded >= 2, "declare_sync + capability_change 各一行：{report:?}");
+        assert!(
+            report.recorded >= 2,
+            "declare_sync + capability_change 各一行：{report:?}"
+        );
 
         let cap_rows = list_operations(
             &conn,
@@ -765,18 +786,27 @@ mod tests {
         let row = &cap_rows[0];
         assert_eq!(row.operation.driver_id.as_deref(), Some("sqlite"));
         assert!(
-            row.operation.before_json.as_deref().unwrap_or("").contains("transactions"),
+            row.operation
+                .before_json
+                .as_deref()
+                .unwrap_or("")
+                .contains("transactions"),
             "要有改动前的能力位：{:?}",
             row.operation.before_json
         );
         assert!(
-            row.operation.after_json.as_deref().unwrap_or("").contains("meta_ddl_compose"),
+            row.operation
+                .after_json
+                .as_deref()
+                .unwrap_or("")
+                .contains("meta_ddl_compose"),
             "要有改动后的能力位：{:?}",
             row.operation.after_json
         );
     }
 
-    fn declarations() -> Vec<DriverDeclaration> {        crate::AutoDriverRegistrar::register_builtin_drivers();
+    fn declarations() -> Vec<DriverDeclaration> {
+        crate::AutoDriverRegistrar::register_builtin_drivers();
         DriverDeclaration::all()
     }
 
@@ -839,8 +869,14 @@ mod tests {
 
         let second = upsert_all(&conn, &decls).expect("second upsert");
         // `recorded` 首跑与二跑**按设计不同**（留痕只记真变化），其余字段必须一致
-        assert_eq!(second.written, first.written, "第二次写入行数应与第一次一致（幂等）");
-        assert_eq!(second.skipped, first.skipped, "第二次跳过集合应与第一次一致");
+        assert_eq!(
+            second.written, first.written,
+            "第二次写入行数应与第一次一致（幂等）"
+        );
+        assert_eq!(
+            second.skipped, first.skipped,
+            "第二次跳过集合应与第一次一致"
+        );
         assert_eq!(
             count("SELECT COUNT(*) FROM drivers"),
             rows_after_first,
@@ -1040,7 +1076,8 @@ mod tests {
         // 有下拉选项的驱动：`options[].values` 要带上，否则选项就丢了。
         // （D3 之后带 Select 选项的内置驱动只剩 sqlite 的「打开模式」——mysql 的 ssl-mode
         //  下拉随 sqlx 实现一起进了插件清单。）
-        let json: Value = serde_json::from_str(&config_schema_json(&sqlite_driver())).expect("json");
+        let json: Value =
+            serde_json::from_str(&config_schema_json(&sqlite_driver())).expect("json");
         let values = json["options"][0]["values"]
             .as_array()
             .expect("select 的 values");

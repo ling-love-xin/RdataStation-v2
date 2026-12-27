@@ -101,7 +101,9 @@ fn collect_rows(project_root: Option<&std::path::Path>) -> (Vec<TagRow>, usize, 
 
     // project 域定义（未打开项目时无）
     if let Some(root) = project_root
-        && let Ok(store) = tag::TagTable::open_project(root) { match store.list_tags() {
+        && let Ok(store) = tag::TagTable::open_project(root)
+    {
+        match store.list_tags() {
             Ok(tags) => {
                 let mut list: Vec<TagRow> = tags
                     .into_iter()
@@ -120,7 +122,8 @@ fn collect_rows(project_root: Option<&std::path::Path>) -> (Vec<TagRow>, usize, 
                 rows.extend(list);
             }
             Err(e) => err = Some(format!("读取项目标签失败：{e}")),
-        } }
+        }
+    }
 
     let empty = rows.iter().filter(|r| r.count == 0).count();
     (rows, empty, err)
@@ -566,35 +569,35 @@ pub fn open_tag_manager_dialog(window: &mut Window, cx: &mut App, shared: &Share
 
         // 清理空标签（固定行，不随列表滚动；引用数为 0 时禁用）
         let cleanup_row = div()
-                .h_flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    Button::new("tag-mgr-cleanup")
-                        .ghost()
-                        .label(format!("清理 {empty_count} 个空标签"))
-                        .disabled(empty_count == 0)
-                        .on_click({
-                            let rows = rows_build.clone();
-                            let error = error_build.clone();
-                            let shared = shared_build.clone();
-                            move |_, window, app| {
-                                confirm_cleanup(
-                                    window,
-                                    app,
-                                    shared.clone(),
-                                    rows.clone(),
-                                    error.clone(),
-                                );
-                            }
-                        }),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.colors.muted_foreground)
-                        .child(tr("空标签 = 没有被任何连接 / 资源 / 草稿引用的标签定义")),
-                );
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .child(
+                Button::new("tag-mgr-cleanup")
+                    .ghost()
+                    .label(format!("清理 {empty_count} 个空标签"))
+                    .disabled(empty_count == 0)
+                    .on_click({
+                        let rows = rows_build.clone();
+                        let error = error_build.clone();
+                        let shared = shared_build.clone();
+                        move |_, window, app| {
+                            confirm_cleanup(
+                                window,
+                                app,
+                                shared.clone(),
+                                rows.clone(),
+                                error.clone(),
+                            );
+                        }
+                    }),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(tr("空标签 = 没有被任何连接 / 资源 / 草稿引用的标签定义")),
+            );
 
         dialog
             .title(tr("管理标签"))

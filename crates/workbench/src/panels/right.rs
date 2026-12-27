@@ -287,13 +287,13 @@ impl RightSidebarPanel {
                             .text_color(fg)
                             .child(object.name.clone()),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .flex_none()
-                            .text_color(state_color)
-                            .child(if object.mounted { "已挂载" } else { "未挂载" }),
-                    ),
+                    .child(div().text_xs().flex_none().text_color(state_color).child(
+                        if object.mounted {
+                            "已挂载"
+                        } else {
+                            "未挂载"
+                        },
+                    )),
             );
         }
         if objects.is_empty() {

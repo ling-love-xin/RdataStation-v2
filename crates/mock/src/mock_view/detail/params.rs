@@ -67,12 +67,12 @@ impl MockDetailView {
                             if let Some(draft) = view.draft.as_mut()
                                 && let Some(patched) =
                                     patch_param(&draft.def.generator, &key_for_closure, &text, kind)
-                                {
-                                    draft.def.generator = patched;
-                                    draft.confidence = "manual".to_string();
-                                    draft.sample_value.clear();
-                                    changed = true;
-                                }
+                            {
+                                draft.def.generator = patched;
+                                draft.confidence = "manual".to_string();
+                                draft.sample_value.clear();
+                                changed = true;
+                            }
                             if changed {
                                 // 参数变化 → 样例预览同步刷新（事件路径，不在 render 做）
                                 view.refresh_sample_preview(cx);

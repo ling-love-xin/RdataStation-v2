@@ -245,7 +245,8 @@ pub fn get_table_eda_bundle(temp_table: &str) -> Result<TableEdaBundle, CoreErro
         .iter()
         .map(|c| c.column_name.clone())
         .collect();
-    let column_summary = super::profile::compute_table_column_summary_on(&conn, temp_table, &column_names).ok();
+    let column_summary =
+        super::profile::compute_table_column_summary_on(&conn, temp_table, &column_names).ok();
     let dup_rows = super::profile::compute_dup_rows_on(&conn, temp_table).ok();
     let sample = get_temp_table_sample_on(&conn, temp_table).ok();
     Ok(TableEdaBundle {

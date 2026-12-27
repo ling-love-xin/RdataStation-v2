@@ -49,9 +49,7 @@ fn a_settings_change_reaches_an_open_result_panel(cx: &mut TestAppContext) {
         EditorResultHost::new(editor, store_in, window, cx)
     });
 
-    let before = cx.update(|_window, cx| {
-        host.read(cx).panel().read(cx).column_header_extra()
-    });
+    let before = cx.update(|_window, cx| host.read(cx).panel().read(cx).column_header_extra());
     assert_eq!(before, ColumnHeaderExtra::Nothing, "构造时按全局设置上屏");
 
     // 用户改设置（已落盘），**不重开文档**——只调重应用口。
@@ -62,9 +60,7 @@ fn a_settings_change_reaches_an_open_result_panel(cx: &mut TestAppContext) {
     });
     cx.update(|_window, cx| host.update(cx, |host, cx| host.reapply_result_style(cx)));
 
-    let after = cx.update(|_window, cx| {
-        host.read(cx).panel().read(cx).column_header_extra()
-    });
+    let after = cx.update(|_window, cx| host.read(cx).panel().read(cx).column_header_extra());
     assert_eq!(
         after,
         ColumnHeaderExtra::Description,

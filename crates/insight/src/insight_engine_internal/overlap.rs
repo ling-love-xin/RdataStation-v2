@@ -15,7 +15,8 @@ fn temp_table_column_types(
 ) -> Result<HashMap<String, String>, CoreError> {
     let sql = "SELECT column_name, data_type FROM information_schema.columns \
          WHERE table_catalog IN ('memory', 'temp') AND table_schema = 'main' AND table_name = ? \
-         ORDER BY ordinal_position".to_string();
+         ORDER BY ordinal_position"
+        .to_string();
     let mut stmt = conn
         .prepare(&sql)
         .map_err(|e| CoreError::common(CommonError::General(format!("DuckDB error: {e}"))))?;

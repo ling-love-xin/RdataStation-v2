@@ -1,10 +1,8 @@
 //! 工具栏：⋯ 更多设置、左右分组分离、动作条自然宽、最窄侧栏容量天花板、按钮目录。
 //!
 
+use gpui_kit::{AppContext as _, px};
 use gpui_kit::{Pixels, TestAppContext};
-use gpui_kit::{
-    AppContext as _, px,
-};
 
 use super::super::ToolbarButtonKey;
 use super::support::*;
@@ -56,10 +54,7 @@ fn toolbar_more_toggles_visibility_and_reset(cx: &mut TestAppContext) {
                 ToolbarButtonKey::Open,
                 ToolbarButtonKey::Reference,
             ] {
-                view.scratchpad
-                    .borrow_mut()
-                    .toolbar
-                    .set_visible(key, false);
+                view.scratchpad.borrow_mut().toolbar.set_visible(key, false);
             }
             cx.notify();
         });
@@ -221,7 +216,9 @@ fn toolbar_action_row_keeps_natural_width(cx: &mut TestAppContext) {
         });
         cx2.update(|window, cx| window.draw(cx).clear(cx));
         let left = cx2.debug_bounds("sp-toolbar-left").expect("左分组必须渲染");
-        let right = cx2.debug_bounds("sp-toolbar-right").expect("右分组必须渲染");
+        let right = cx2
+            .debug_bounds("sp-toolbar-right")
+            .expect("右分组必须渲染");
         (
             left.size.width,
             left.origin.x + left.size.width,
@@ -277,7 +274,9 @@ fn toolbar_action_row_keeps_natural_width(cx: &mut TestAppContext) {
 /// 文字/下拉，必须先抬 `LEFT_DOCK_MIN`，否则立刻叠压。此用例把这个天花板钉住：
 /// 谁动了按钮尺寸/间距/数量，先在这里红。
 #[gpui_kit::test]
-fn toolbar_fits_the_narrowest_dock_width_even_with_all_buttons_on_one_side(cx: &mut TestAppContext) {
+fn toolbar_fits_the_narrowest_dock_width_even_with_all_buttons_on_one_side(
+    cx: &mut TestAppContext,
+) {
     cx.update(gpui_kit::init);
     // 256 = workbench_shell::ui::LEFT_DOCK_MIN（16rem）× 16px；12 = PANEL_TOOLBAR_PADDING；4 = gap_1。
     const NARROWEST: f32 = 256.0;
@@ -310,10 +309,7 @@ fn toolbar_fits_the_narrowest_dock_width_even_with_all_buttons_on_one_side(cx: &
         });
         cx2.update(|window, cx| window.draw(cx).clear(cx));
         let span = |b: gpui_kit::Bounds<gpui_kit::Pixels>| {
-            (
-                f32::from(b.origin.x),
-                f32::from(b.origin.x + b.size.width),
-            )
+            (f32::from(b.origin.x), f32::from(b.origin.x + b.size.width))
         };
         let left = cx2.debug_bounds("sp-toolbar-left").map(span);
         let right = cx2.debug_bounds("sp-toolbar-right").map(span);
@@ -401,7 +397,14 @@ fn toolbar_button_catalog_covers_open_file() {
     assert_eq!(
         order,
         vec![
-            "search", "new_file", "new_folder", "reference", "import", "open", "sort", "refresh"
+            "search",
+            "new_file",
+            "new_folder",
+            "reference",
+            "import",
+            "open",
+            "sort",
+            "refresh"
         ]
     );
 }

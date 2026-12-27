@@ -72,7 +72,10 @@ pub enum Kind {
     /// inlay 虚文本（不参与光标与撤销，M4-3 落位）
     Inlay { text: String },
     /// 诊断
-    Diagnostic { level: DiagnosticLevel, message: String },
+    Diagnostic {
+        level: DiagnosticLevel,
+        message: String,
+    },
     /// 脏区
     Dirty,
 }
@@ -109,10 +112,14 @@ impl Decorations {
     pub fn push(&mut self, decoration: Decoration) -> Result<(), OutOfOrder> {
         let order = decoration.layer.order();
         if let Some(last) = self.last_order
-            && order < last {
-                let last_layer = ORDER[last];
-                return Err(OutOfOrder { last: last_layer, pushed: decoration.layer });
-            }
+            && order < last
+        {
+            let last_layer = ORDER[last];
+            return Err(OutOfOrder {
+                last: last_layer,
+                pushed: decoration.layer,
+            });
+        }
         self.last_order = Some(order);
         self.items.push(decoration);
         Ok(())
@@ -133,7 +140,10 @@ impl Decorations {
 
     /// 某一层的全部装饰
     pub fn of_layer(&self, layer: Layer) -> Vec<&Decoration> {
-        self.items.iter().filter(|item| item.layer == layer).collect()
+        self.items
+            .iter()
+            .filter(|item| item.layer == layer)
+            .collect()
     }
 
     /// 出现在集合里的层（按层序）
@@ -159,17 +169,31 @@ impl Decorations {
         for item in &self.items {
             let order = item.layer.order();
             if order < prev_order {
-                return Err(format!("层序倒退: {} → {}", ORDER[prev_order].label(), item.layer.label()));
+                return Err(format!(
+                    "层序倒退: {} → {}",
+                    ORDER[prev_order].label(),
+                    item.layer.label()
+                ));
             }
             if current_layer != Some(item.layer) {
                 current_layer = Some(item.layer);
                 first_in_layer = true;
             }
             if !first_in_layer && item.start < prev_start {
-                return Err(format!("同层区间倒序: {} @{} < {}", item.layer.label(), item.start, prev_start));
+                return Err(format!(
+                    "同层区间倒序: {} @{} < {}",
+                    item.layer.label(),
+                    item.start,
+                    prev_start
+                ));
             }
             if item.start > item.end {
-                return Err(format!("区间反向: {} {}..{}", item.layer.label(), item.start, item.end));
+                return Err(format!(
+                    "区间反向: {} {}..{}",
+                    item.layer.label(),
+                    item.start,
+                    item.end
+                ));
             }
             prev_order = order;
             prev_start = item.start;

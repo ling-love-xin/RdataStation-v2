@@ -4,7 +4,7 @@
 use engine::duckdb::accel::AccelKind;
 use engine::duckdb::federation::registry::{FederatedSource, MountState, MountedSource};
 use rds_editor_services::sql::completion::{
-    merge_mounted, CatalogCache, Commit, Lookup, TemplateSet, TemplateSnippet, CACHE_TTL_MS,
+    CACHE_TTL_MS, CatalogCache, Commit, Lookup, TemplateSet, TemplateSnippet, merge_mounted,
 };
 use rds_editor_services::sql::metadata::{Catalog, CatalogBuilder, ColumnMeta, TableMeta};
 
@@ -39,8 +39,15 @@ fn missing_and_expired_are_both_misses() {
     assert!(cache.lookup("c1", 1000).needs_load());
 
     let generation = cache.begin_load("c1", 1000).expect("未载过就必须开载");
-    assert_eq!(cache.commit("c1", generation, catalog_with("t", "id"), 1000), Commit::Accepted);
-    assert_eq!(cache.generation_of("c1"), Some(generation), "快照记得自己是哪一代");
+    assert_eq!(
+        cache.commit("c1", generation, catalog_with("t", "id"), 1000),
+        Commit::Accepted
+    );
+    assert_eq!(
+        cache.generation_of("c1"),
+        Some(generation),
+        "快照记得自己是哪一代"
+    );
     assert!(matches!(cache.lookup("c1", 1000), Lookup::Fresh(_)));
 
     // TTL 边界：恰好 TTL 内仍新鲜，多 1ms 就过期
@@ -94,8 +101,14 @@ fn higher_generation_wins() {
     let fresh = cache.begin_load("c1", 0).expect("失效后可重开");
     assert_ne!(stale, fresh);
 
-    assert_eq!(cache.commit("c1", stale, catalog_with("old", "id"), 0), Commit::Superseded);
-    assert_eq!(cache.commit("c1", fresh, catalog_with("new", "id"), 0), Commit::Accepted);
+    assert_eq!(
+        cache.commit("c1", stale, catalog_with("old", "id"), 0),
+        Commit::Superseded
+    );
+    assert_eq!(
+        cache.commit("c1", fresh, catalog_with("new", "id"), 0),
+        Commit::Accepted
+    );
     match cache.lookup("c1", 0) {
         Lookup::Fresh(catalog) => assert_eq!(catalog.objects[0].name, "new"),
         other => panic!("应当交付新快照，得到 {other:?}"),
@@ -122,10 +135,17 @@ fn merge_mounted_prefixes_alias_for_three_part_sources() {
     assert!(merge_mounted(&mut target, &entry, Some(&source)));
 
     assert!(
-        target.objects.iter().any(|o| o.qualified() == "pg.public.orders"),
+        target
+            .objects
+            .iter()
+            .any(|o| o.qualified() == "pg.public.orders"),
         "L1 源保留三段名，只加别名前缀"
     );
-    assert_eq!(target.columns_of("pg.public.orders").len(), 1, "列键同样加前缀");
+    assert_eq!(
+        target.columns_of("pg.public.orders").len(),
+        1,
+        "列键同样加前缀"
+    );
 }
 
 #[test]
@@ -135,7 +155,11 @@ fn merge_mounted_keeps_two_part_names_for_secret_sources() {
     let entry = mounted("c3", "ora", AccelKind::Oracle);
 
     assert!(merge_mounted(&mut target, &entry, Some(&source)));
-    assert_eq!(target.objects[0].qualified(), "ora.employees", "Oracle 只两段");
+    assert_eq!(
+        target.objects[0].qualified(),
+        "ora.employees",
+        "Oracle 只两段"
+    );
 }
 
 #[test]
@@ -144,7 +168,10 @@ fn merge_mounted_skips_until_source_catalog_is_loaded() {
     let entry = mounted("c2", "pg", AccelKind::PostgreSql);
     let before = target.clone();
 
-    assert!(!merge_mounted(&mut target, &entry, None), "源目录没载好就不并");
+    assert!(
+        !merge_mounted(&mut target, &entry, None),
+        "源目录没载好就不并"
+    );
     assert_eq!(target, before, "没并成功就不能改动目标目录");
 }
 

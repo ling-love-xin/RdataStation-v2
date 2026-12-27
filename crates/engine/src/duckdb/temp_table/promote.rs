@@ -58,10 +58,11 @@ pub fn write_temp_table_to_file_db(
         return Err(invalid("源临时表与目标表名都不能为空".to_string()));
     }
     if let Some(parent) = db_path.parent()
-        && !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| invalid(format!("建目标库目录失败（{}）: {e}", parent.display())))?;
-        }
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| invalid(format!("建目标库目录失败（{}）: {e}", parent.display())))?;
+    }
 
     let singleton = DuckDbService::get_or_create_duckdb()?;
     let conn = singleton
@@ -169,7 +170,7 @@ pub fn write_shared_temp_to_project(
 
 #[cfg(test)]
 mod tests {
-    use super::{promote_with_conn, write_shared_temp_to_project, PromoteMode};
+    use super::{PromoteMode, promote_with_conn, write_shared_temp_to_project};
 
     use duckdb::Connection;
 
@@ -272,13 +273,15 @@ mod tests {
             .expect("读 note");
         assert_eq!(note, "a'b");
 
-        assert!(write_shared_temp_to_project(
-            &root,
-            "tmp_q_orders",
-            "orders_persisted",
-            PromoteMode::Create
-        )
-        .is_err());
+        assert!(
+            write_shared_temp_to_project(
+                &root,
+                "tmp_q_orders",
+                "orders_persisted",
+                PromoteMode::Create
+            )
+            .is_err()
+        );
         assert_eq!(
             write_shared_temp_to_project(
                 &root,

@@ -32,12 +32,11 @@ use super::{
     location_hint, memo_hint, meta_line, meta_tree_rows, more_menu, open_create_dialog,
     open_delete_dialog, open_folder_dialog, open_lock_busy_dialog, parse_search, pick_directory,
     prepare_unsaved, project_card, project_menu_entries, refresh_picker_async,
-    render_current_settings, render_picker, request_close,
-    request_create_project, request_open, request_open_folder, request_switch,
-    request_version_delete, save_project_info, set_default_connection, set_sort, set_status_filter,
-    set_tab, settings_status_text, snapshot_description, sort_menu_entries,
-    status_filter_menu_entries, status_label, submit_create, submit_open_folder, switch_now,
-    toggle_archive, toggle_pin, visible_items,
+    render_current_settings, render_picker, request_close, request_create_project, request_open,
+    request_open_folder, request_switch, request_version_delete, save_project_info,
+    set_default_connection, set_sort, set_status_filter, set_tab, settings_status_text,
+    snapshot_description, sort_menu_entries, status_filter_menu_entries, status_label,
+    submit_create, submit_open_folder, switch_now, toggle_archive, toggle_pin, visible_items,
 };
 use crate::service::ProjectSummary;
 
@@ -642,13 +641,13 @@ fn picker_write_drops_result_after_tab_change(cx: &mut TestAppContext) {
     host.state.borrow_mut().picker.tab = PickerTab::All;
 
     // 用「Recent 的结果」写入：当前 Tab 已是 All，应作废。
-    let wrote = crate::ui::picker::write_picker(
-        &host,
-        PickerTab::Recent,
-        Ok(Vec::<ProjectSummary>::new()),
-    );
+    let wrote =
+        crate::ui::picker::write_picker(&host, PickerTab::Recent, Ok(Vec::<ProjectSummary>::new()));
     assert!(!wrote, "Tab 已切走，这份结果应作废");
-    assert!(!host.state.borrow().picker.loaded, "作废的结果不该标成已加载");
+    assert!(
+        !host.state.borrow().picker.loaded,
+        "作废的结果不该标成已加载"
+    );
 
     // 同 Tab 的结果照写。
     let wrote =
@@ -1623,7 +1622,11 @@ fn menu_render_is_wide_enough_and_separators_are_not_items(cx: &mut TestAppConte
         .filter(|s| s.role() == Some(gpui_kit::Role::MenuItem))
         .collect();
     // 只读说明行 + 新建 / 打开 / 项目中心 / 重命名 / 显示位置 / 取消归档 / 关闭 = 8 行。
-    assert_eq!(items.len(), 8, "菜单行数应等于规格条数（两条分隔线不算菜单项）");
+    assert_eq!(
+        items.len(),
+        8,
+        "菜单行数应等于规格条数（两条分隔线不算菜单项）"
+    );
     assert!(
         items.iter().all(|s| s.label().is_some()),
         "每条菜单项都要有名字；无名字的 2px 项就是被暴露成菜单项的分隔线"
@@ -1640,16 +1643,21 @@ fn menu_render_is_wide_enough_and_separators_are_not_items(cx: &mut TestAppConte
         "取消归档",
         "关闭项目",
     ] {
-        assert!(labels.contains(&expected), "菜单缺少「{expected}」：{labels:?}");
+        assert!(
+            labels.contains(&expected),
+            "菜单缺少「{expected}」：{labels:?}"
+        );
     }
-    assert!(!labels.contains(&"项目设置…"), "「项目设置…」与「项目中心…」同目的地，应已删除");
+    assert!(
+        !labels.contains(&"项目设置…"),
+        "「项目设置…」与「项目中心…」同目的地，应已删除"
+    );
 
     // 不能画到菜单外：每条菜单项的水平边界都在菜单边界里。
     for s in &items {
         let b = s.bounds();
         assert!(
-            b.left() >= menu_bounds.left() - px(0.5)
-                && b.right() <= menu_bounds.right() + px(0.5),
+            b.left() >= menu_bounds.left() - px(0.5) && b.right() <= menu_bounds.right() + px(0.5),
             "菜单项 {:?} 越出菜单边界：{b:?} vs {menu_bounds:?}",
             s.label()
         );

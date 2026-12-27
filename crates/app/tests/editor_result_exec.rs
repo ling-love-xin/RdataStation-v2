@@ -12,7 +12,7 @@
 
 use editor_model::ids::DocumentId;
 use editor_model::result::Placement;
-use rds_app::editor_result_exec::{plan, PanelFacts, Plan};
+use rds_app::editor_result_exec::{PanelFacts, Plan, plan};
 use result_panel::ports::ResultRequest;
 use result_panel::store::ResultEntry;
 
@@ -55,8 +55,11 @@ fn run(plan: Plan) -> (String, Placement, Option<String>, Option<usize>, bool) {
 #[test]
 fn refresh_reruns_original_sql_on_its_own_connection() {
     let item = entry("select 1", Some("c1"));
-    let (sql, placement, connection, position, show_sql) =
-        run(plan(&ResultRequest::Refresh, Some(&item), &PanelFacts::default()));
+    let (sql, placement, connection, position, show_sql) = run(plan(
+        &ResultRequest::Refresh,
+        Some(&item),
+        &PanelFacts::default(),
+    ));
     assert_eq!(sql, "select 1");
     assert_eq!(placement, Placement::Replace, "刷新是原位换掉当前结果");
     assert_eq!(connection.as_deref(), Some("c1"), "重查按条目记的连接");
@@ -67,7 +70,10 @@ fn refresh_reruns_original_sql_on_its_own_connection() {
 #[test]
 fn refresh_without_result_is_refused() {
     let refused = plan(&ResultRequest::Refresh, None, &PanelFacts::default());
-    assert!(matches!(refused, Plan::Refused(_)), "没有结果集就没有可重跑的东西");
+    assert!(
+        matches!(refused, Plan::Refused(_)),
+        "没有结果集就没有可重跑的东西"
+    );
 }
 
 #[test]
@@ -83,20 +89,33 @@ fn refresh_of_analysis_result_is_refused() {
 #[test]
 fn run_filter_wraps_original_sql_with_condition() {
     let item = entry("select 1", Some("c1"));
-    let (sql, placement, connection, _, show_sql) =
-        run(plan(&ResultRequest::RunFilterAsQuery, Some(&item), &filter("a > 0")));
+    let (sql, placement, connection, _, show_sql) = run(plan(
+        &ResultRequest::RunFilterAsQuery,
+        Some(&item),
+        &filter("a > 0"),
+    ));
     assert!(sql.contains("WHERE a > 0"), "条件进 WHERE：{sql}");
     assert!(sql.contains("select 1"), "原查询必须还在：{sql}");
     assert_eq!(placement, Placement::Replace);
     assert_eq!(connection.as_deref(), Some("c1"));
-    assert!(show_sql, "改写后的语句要摊到「执行SQL」页签，用户得能看见下发了什么");
+    assert!(
+        show_sql,
+        "改写后的语句要摊到「执行SQL」页签，用户得能看见下发了什么"
+    );
 }
 
 #[test]
 fn run_filter_with_empty_text_is_refused() {
     let item = entry("select 1", Some("c1"));
-    let refused = plan(&ResultRequest::RunFilterAsQuery, Some(&item), &filter("   "));
-    assert!(matches!(refused, Plan::Refused(_)), "空白条件不提交（会变成全表重跑）");
+    let refused = plan(
+        &ResultRequest::RunFilterAsQuery,
+        Some(&item),
+        &filter("   "),
+    );
+    assert!(
+        matches!(refused, Plan::Refused(_)),
+        "空白条件不提交（会变成全表重跑）"
+    );
 }
 
 #[test]
@@ -133,7 +152,10 @@ fn apply_filter_settings_without_order_keeps_original_shape() {
     };
     let (sql, ..) = run(plan(&request, Some(&item), &PanelFacts::default()));
     assert!(sql.contains("WHERE a > 0"));
-    assert!(!sql.contains("ORDER BY b"), "空白排序不该被当成一条 ORDER BY：{sql}");
+    assert!(
+        !sql.contains("ORDER BY b"),
+        "空白排序不该被当成一条 ORDER BY：{sql}"
+    );
 }
 
 #[test]
@@ -158,8 +180,11 @@ fn navigate_history_reruns_target_state_and_reports_position() {
         history: Some((0, "select 2".to_string())),
         ..PanelFacts::default()
     };
-    let (sql, placement, connection, position, show_sql) =
-        run(plan(&ResultRequest::NavigateHistory(-1), Some(&item), &facts));
+    let (sql, placement, connection, position, show_sql) = run(plan(
+        &ResultRequest::NavigateHistory(-1),
+        Some(&item),
+        &facts,
+    ));
     assert_eq!(sql, "select 2", "后退 = 重跑那一格的 SQL");
     assert_eq!(placement, Placement::Replace);
     assert_eq!(connection.as_deref(), Some("c1"));
@@ -170,7 +195,11 @@ fn navigate_history_reruns_target_state_and_reports_position() {
 #[test]
 fn navigate_history_without_target_is_refused() {
     let item = entry("select 1", Some("c1"));
-    let refused = plan(&ResultRequest::NavigateHistory(-1), Some(&item), &PanelFacts::default());
+    let refused = plan(
+        &ResultRequest::NavigateHistory(-1),
+        Some(&item),
+        &PanelFacts::default(),
+    );
     assert!(matches!(refused, Plan::Refused(_)), "到头了就不提交");
 }
 
@@ -181,8 +210,11 @@ fn navigate_history_to_position_uses_that_state() {
         history_at: Some("select 3".to_string()),
         ..PanelFacts::default()
     };
-    let (sql, _, _, position, _) =
-        run(plan(&ResultRequest::NavigateHistoryTo(2), Some(&item), &facts));
+    let (sql, _, _, position, _) = run(plan(
+        &ResultRequest::NavigateHistoryTo(2),
+        Some(&item),
+        &facts,
+    ));
     assert_eq!(sql, "select 3");
     assert_eq!(position, Some(2));
 }
@@ -253,7 +285,11 @@ fn pushdown_expands_each_column_into_a_like_and_opens_a_new_set() {
         "SELECT * FROM (\nselect a from t\n) AS rds_filtered\nWHERE (CAST(a AS CHAR) LIKE '%7%' ESCAPE '!')",
         "MySQL 侧 CAST 目标是 CHAR，不是 TEXT；原查询被包成子查询（列名据此保持原样）"
     );
-    assert_eq!(placement, Placement::NewSet, "下发产生新结果集，不替换当前结果");
+    assert_eq!(
+        placement,
+        Placement::NewSet,
+        "下发产生新结果集，不替换当前结果"
+    );
     assert_eq!(connection.as_deref(), Some("c1"));
     assert!(show_sql, "改写后的语句要让用户看得见");
 }
@@ -267,7 +303,11 @@ fn pushdown_cast_type_follows_the_dialect() {
     for dialect in ["postgres", "duckdb", "sqlite", "ansi"] {
         assert_eq!(filter_cast_type(dialect), Some("TEXT"), "{dialect} 用 TEXT");
     }
-    assert_eq!(filter_cast_type("foxpro"), None, "认不出的方言不许猜一个类型");
+    assert_eq!(
+        filter_cast_type("foxpro"),
+        None,
+        "认不出的方言不许猜一个类型"
+    );
 }
 
 #[test]
@@ -283,7 +323,10 @@ fn pushdown_without_dialect_is_refused() {
         Plan::Refused(text) => text,
         other => panic!("期望拒绝，得到 {other:?}"),
     };
-    assert!(refusal.contains("方言"), "拒绝文案要说清是方言读不到：{refusal}");
+    assert!(
+        refusal.contains("方言"),
+        "拒绝文案要说清是方言读不到：{refusal}"
+    );
 }
 
 #[test]
@@ -303,7 +346,10 @@ fn pushdown_with_unknown_dialect_is_refused_not_guessed() {
         Plan::Refused(text) => text,
         other => panic!("期望拒绝，得到 {other:?}"),
     };
-    assert!(refusal.contains("foxpro"), "拒绝文案要点名是哪个方言：{refusal}");
+    assert!(
+        refusal.contains("foxpro"),
+        "拒绝文案要点名是哪个方言：{refusal}"
+    );
 }
 
 #[test]
@@ -330,19 +376,25 @@ fn pushdown_with_empty_needle_is_refused() {
 #[test]
 fn fetch_more_appends_the_next_page_from_loaded_rows() {
     // 续取 = 原查询 + `after_row`(已加载行数) + `Append`（新段 move 并入当前那份）
-    let item = entry("select 1", Some("c1"))
-        .with_has_more(true); // 报过「还有一段」才许续取
-    match plan(&ResultRequest::FetchMore, Some(&item), &PanelFacts::default()) {
+    let item = entry("select 1", Some("c1")).with_has_more(true); // 报过「还有一段」才许续取
+    match plan(
+        &ResultRequest::FetchMore,
+        Some(&item),
+        &PanelFacts::default(),
+    ) {
         Plan::Run(run) => {
             assert_eq!(run.sql, "select 1", "续取跑的就是原查询");
             assert_eq!(run.placement, Placement::Append, "新段接在当前那份后面");
             assert_eq!(
-                run.fetch.after_row, Some(1),
+                run.fetch.after_row,
+                Some(1),
                 "after_row = 已加载行数（测试条目只有 1 行）"
             );
             assert!(!run.fetch.all, "取下一段不是取全部");
             assert_eq!(run.connection.as_deref(), Some("c1"));
-            let notice = run.notice.expect("窗口重跑的取舍要如实说，不能装作游标稳定");
+            let notice = run
+                .notice
+                .expect("窗口重跑的取舍要如实说，不能装作游标稳定");
             assert!(notice.contains("ORDER BY"), "{notice}");
         }
         other => panic!("期望可以提交，得到 {other:?}"),
@@ -353,7 +405,11 @@ fn fetch_more_appends_the_next_page_from_loaded_rows() {
 fn fetch_more_without_more_is_refused_not_rerun() {
     // 没有下一段还按按钮：拒绝并说清，不白跑一遍窗口
     let item = entry("select 1", Some("c1")); // has_more 缺省 false
-    let refusal = match plan(&ResultRequest::FetchMore, Some(&item), &PanelFacts::default()) {
+    let refusal = match plan(
+        &ResultRequest::FetchMore,
+        Some(&item),
+        &PanelFacts::default(),
+    ) {
         Plan::Refused(text) => text,
         other => panic!("期望拒绝，得到 {other:?}"),
     };
@@ -367,7 +423,11 @@ fn fetch_more_of_analysis_result_is_refused() {
         .with_analysis(true)
         .with_has_more(true);
     assert!(matches!(
-        plan(&ResultRequest::FetchMore, Some(&item), &PanelFacts::default()),
+        plan(
+            &ResultRequest::FetchMore,
+            Some(&item),
+            &PanelFacts::default()
+        ),
         Plan::Refused(_)
     ));
 }
@@ -377,11 +437,16 @@ fn fetch_all_reruns_everything_and_replaces_the_slot() {
     // 取全部 = 从头取到底 + `Replace`：引擎口径是「取全部时 after_row 作废」，
     // 接在已加载段后面（Append）会整段重行——落位必须是原位换掉
     let item = entry("select 1", Some("c1")).with_has_more(true);
-    match plan(&ResultRequest::FetchAll, Some(&item), &PanelFacts::default()) {
+    match plan(
+        &ResultRequest::FetchAll,
+        Some(&item),
+        &PanelFacts::default(),
+    ) {
         Plan::Run(run) => {
             assert_eq!(run.sql, "select 1");
             assert_eq!(
-                run.placement, Placement::Replace,
+                run.placement,
+                Placement::Replace,
                 "取全部从第 0 行取到底，Append 会整段重行"
             );
             assert!(run.fetch.all);
@@ -398,7 +463,11 @@ fn ask_fetch_all_is_left_to_the_host_not_the_translator() {
     // 就算漏到翻译层，诚实结局也是交回，而不是替用户决定取全部
     let item = entry("select 1", Some("c1"));
     assert_eq!(
-        plan(&ResultRequest::AskFetchAll, Some(&item), &PanelFacts::default()),
+        plan(
+            &ResultRequest::AskFetchAll,
+            Some(&item),
+            &PanelFacts::default()
+        ),
         Plan::Unrouted,
         "AskFetchAll 属宿主确认流程，不在翻译层"
     );
@@ -411,7 +480,11 @@ fn row_count_runs_a_count_query_without_touching_the_slot() {
     // 已接（M7 缺口 `CountRows`）：包成 `SELECT COUNT(*)` 下发，落位 `Count`——
     // 原结果必须留着，用户要的只是「一共多少行」，不是一份新结果
     let item = entry("select * from orders ORDER BY id LIMIT 100", Some("c1"));
-    match plan(&ResultRequest::CountRows, Some(&item), &PanelFacts::default()) {
+    match plan(
+        &ResultRequest::CountRows,
+        Some(&item),
+        &PanelFacts::default(),
+    ) {
         Plan::Run(run) => {
             assert_eq!(
                 run.sql, "SELECT COUNT(*) FROM (\nselect * from orders\n) rds_count",
@@ -424,7 +497,9 @@ fn row_count_runs_a_count_query_without_touching_the_slot() {
                 !run.show_sql,
                 "计数语句是自动生成的，摊到「执行SQL」页签会让人以为自己执行了它"
             );
-            let notice = run.notice.expect("去掉了 LIMIT 要说明，否则数字变大无从解释");
+            let notice = run
+                .notice
+                .expect("去掉了 LIMIT 要说明，否则数字变大无从解释");
             assert!(notice.contains("LIMIT 100"), "{notice}");
         }
         other => panic!("期望可以提交，得到 {other:?}"),
@@ -444,7 +519,11 @@ fn row_count_of_analysis_result_is_refused() {
     // 分析结果是当时那份已抓行算出来的：它的 SQL 数不到源表总行数，如实拒绝
     let item = entry("select 1", Some("c1")).with_analysis(true);
     assert!(matches!(
-        plan(&ResultRequest::CountRows, Some(&item), &PanelFacts::default()),
+        plan(
+            &ResultRequest::CountRows,
+            Some(&item),
+            &PanelFacts::default()
+        ),
         Plan::Refused(_)
     ));
 }
@@ -453,7 +532,10 @@ fn row_count_of_analysis_result_is_refused() {
 fn grouping_runs_a_group_query_and_keeps_the_main_result() {
     // 已接（M7 缺口 `RunGroupingQuery`）：分组落 `Grouping` 档——表不进结果槽，
     // 由执行泵交给面板「分组」页的内嵌网格（DBeaver `GroupingResultsContainer` 同口径）
-    let item = entry("select id, name from users ORDER BY id LIMIT 100", Some("c1"));
+    let item = entry(
+        "select id, name from users ORDER BY id LIMIT 100",
+        Some("c1"),
+    );
     match plan(
         &ResultRequest::RunGroupingQuery {
             columns: vec!["name".to_string()],
@@ -471,11 +553,10 @@ fn grouping_runs_a_group_query_and_keeps_the_main_result() {
             );
             assert_eq!(run.placement, Placement::Grouping, "分组结果不顶主结果");
             assert_eq!(run.connection.as_deref(), Some("c1"));
-            assert!(
-                !run.show_sql,
-                "分组语句是替用户拼的，不摊到「执行SQL」页签"
-            );
-            let notice = run.notice.expect("去掉的 LIMIT 要说明，否则分组数变小无从解释");
+            assert!(!run.show_sql, "分组语句是替用户拼的，不摊到「执行SQL」页签");
+            let notice = run
+                .notice
+                .expect("去掉的 LIMIT 要说明，否则分组数变小无从解释");
             assert!(notice.contains("LIMIT 100"), "{notice}");
         }
         other => panic!("期望可以提交，得到 {other:?}"),

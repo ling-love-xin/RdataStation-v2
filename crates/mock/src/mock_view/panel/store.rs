@@ -117,16 +117,15 @@ impl MockPanel {
     fn start_save_pump(&mut self, cx: &mut Context<Self>) {
         let weak = cx.entity().downgrade();
         let executor = cx.background_executor().clone();
-        self._pump = Some(cx.spawn(async move |_this, cx| loop {
-            executor
-                .timer(std::time::Duration::from_millis(SAVE_TICK_MS))
-                .await;
-            // 面板已关闭：`update` 失败即退出循环
-            if weak
-                .update(cx, |panel, cx| panel.tick_save(cx))
-                .is_err()
-            {
-                return;
+        self._pump = Some(cx.spawn(async move |_this, cx| {
+            loop {
+                executor
+                    .timer(std::time::Duration::from_millis(SAVE_TICK_MS))
+                    .await;
+                // 面板已关闭：`update` 失败即退出循环
+                if weak.update(cx, |panel, cx| panel.tick_save(cx)).is_err() {
+                    return;
+                }
             }
         }));
     }
@@ -269,12 +268,10 @@ impl MockPanel {
                                 nullable_ratio: column.null_ratio,
                                 unique: column.is_unique,
                                 dependency: match (column.ref_table, column.ref_column) {
-                                    (Some(ref_table), Some(ref_column)) => {
-                                        Some(ColumnDependency {
-                                            ref_table,
-                                            ref_column,
-                                        })
-                                    }
+                                    (Some(ref_table), Some(ref_column)) => Some(ColumnDependency {
+                                        ref_table,
+                                        ref_column,
+                                    }),
                                     _ => None,
                                 },
                             },
@@ -352,9 +349,8 @@ impl MockPanel {
         if fresh {
             // 用户模板退场后，示例改由「场景 + 表」承载：不替用户塞表，只指路
             // （示例一旦落进库就是普通设计态，被自动塞进来反而像「我没建过这些」）
-            self.outcome = Some(
-                "空工作集：可从「＋ 场景」里挑一套内置模板，表会一起加进来".to_string(),
-            );
+            self.outcome =
+                Some("空工作集：可从「＋ 场景」里挑一套内置模板，表会一起加进来".to_string());
         }
         self.current = self.tables.first().map(|table| table.id);
         self.config_inputs.clear();

@@ -179,9 +179,7 @@ impl TimeWindow {
     }
 
     pub fn from_label(label: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|window| window.label() == label)
+        Self::ALL.into_iter().find(|window| window.label() == label)
     }
 }
 
@@ -556,7 +554,10 @@ impl AuditState {
     ///
     /// 越界 / 该行没记到连接 → `None`（入口就该摆不出来，而不是点了没反应）。
     pub fn conn_at(&self, index: usize) -> Option<&str> {
-        self.data.rows.get(index).and_then(|row| row.conn.as_deref())
+        self.data
+            .rows
+            .get(index)
+            .and_then(|row| row.conn.as_deref())
     }
 
     /// 切桶：回到第 1 页再读；切到当前桶是空转（不重复读盘）
@@ -733,8 +734,8 @@ mod tests {
     /// 「插件」桶同样走精确列表：插件取凭据的审计必须能在面板里看到。
     #[test]
     fn plugin_tab_requests_the_five_plugin_channels() {
-        let request =
-            engine::services::audit_read::AuditQuery::new(BucketTab::Plugin.bucket()).to_log_query();
+        let request = engine::services::audit_read::AuditQuery::new(BucketTab::Plugin.bucket())
+            .to_log_query();
         assert_eq!(request.target, None);
         assert_eq!(
             request.targets,
@@ -788,7 +789,10 @@ mod tests {
     #[test]
     fn event_line_keeps_facts_and_drops_empty_parts() {
         let line = event_line(&ev("WARN", "denied", Some("P_a"), "select * from ssn"));
-        assert!(line.starts_with("11-29 03:12:45  WARN  denied  P_a"), "{line}");
+        assert!(
+            line.starts_with("11-29 03:12:45  WARN  denied  P_a"),
+            "{line}"
+        );
         assert!(line.contains("select * from ssn"), "{line}");
 
         let bare = event_line(&ev("INFO", "allowed", None, "   "));
@@ -961,7 +965,11 @@ mod tests {
     #[test]
     fn manual_refresh_clears_the_new_event_hint() {
         let port = FakePort::with_version(
-            vec![Ok(page(120, 1, 3)), Ok(page(120, 2, 3)), Ok(page(121, 2, 3))],
+            vec![
+                Ok(page(120, 1, 3)),
+                Ok(page(120, 2, 3)),
+                Ok(page(121, 2, 3)),
+            ],
             7,
         );
         let mut state = AuditState::default();
@@ -1074,7 +1082,10 @@ mod tests {
         state.refresh(&port);
         state.set_keyword_input("denied");
         state.apply_keyword(&port);
-        assert!(state.pager_text().contains("筛选「denied」"), "分页行要说明筛了什么");
+        assert!(
+            state.pager_text().contains("筛选「denied」"),
+            "分页行要说明筛了什么"
+        );
         assert_eq!(state.empty_text(), "没有匹配「denied」的审计事件");
 
         assert!(state.clear_keyword(&port));
@@ -1082,17 +1093,15 @@ mod tests {
         assert_eq!(state.applied_keyword(), "");
         assert_eq!(port.seen.borrow()[2].keyword, None);
         assert!(!state.pager_text().contains("筛选"));
-        assert_eq!(
-            state.empty_text(),
-            "暂无审计事件——按当前口径没写过记录"
-        );
+        assert_eq!(state.empty_text(), "暂无审计事件——按当前口径没写过记录");
         // 本来就没过滤：清空是空转
         assert!(!state.clear_keyword(&port));
         assert_eq!(port.seen.borrow().len(), 3);
     }
 
     #[test]
-    fn bucket_switch_keeps_the_active_filter() {        let port = FakePort::new(vec![
+    fn bucket_switch_keeps_the_active_filter() {
+        let port = FakePort::new(vec![
             Ok(page(120, 1, 3)),
             Ok(page(4, 1, 1)),
             Ok(page(7, 1, 1)),
@@ -1218,7 +1227,11 @@ mod tests {
 
         assert!(state.filter_conn("  P_a  ", &port), "空格要 trim 后提交");
         assert_eq!(state.applied_keyword(), "P_a");
-        assert_eq!(state.keyword_input(), "P_a", "输入框也要同步（否则清空按钮不可见）");
+        assert_eq!(
+            state.keyword_input(),
+            "P_a",
+            "输入框也要同步（否则清空按钮不可见）"
+        );
         assert_eq!(state.page, 1, "换筛选回第 1 页");
         let request = port.seen.borrow().last().cloned().unwrap();
         assert_eq!(request.keyword.as_deref(), Some("P_a"));

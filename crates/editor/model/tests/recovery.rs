@@ -10,7 +10,9 @@ use rds_editor_model::toolbar::{ToolbarItemId, ToolbarLayout};
 
 fn doc(path: Option<&str>) -> SavedDoc {
     SavedDoc {
-        key: path.map(|raw| SavedDoc::key_of(&PathBuf::from(raw))).unwrap_or_default(),
+        key: path
+            .map(|raw| SavedDoc::key_of(&PathBuf::from(raw)))
+            .unwrap_or_default(),
         path: path.map(PathBuf::from),
         spec: DocSpec::single(LangId::new("sql")),
         channel: ExecChannel::Source,
@@ -51,12 +53,18 @@ fn every_documented_reason_alone_keeps_the_snapshot() {
             Box::new(|d: &mut SavedDoc| d.content = " x".to_string()),
         ),
         ("光标不在 0", Box::new(|d: &mut SavedDoc| d.cursor = 1)),
-        ("有选区", Box::new(|d: &mut SavedDoc| d.selection = Some((0, 0)))),
+        (
+            "有选区",
+            Box::new(|d: &mut SavedDoc| d.selection = Some((0, 0))),
+        ),
         (
             "绑了 schema",
             Box::new(|d: &mut SavedDoc| d.schema = Some("public".to_string())),
         ),
-        ("缩进显式非默认", Box::new(|d: &mut SavedDoc| d.tab_size = Some(4))),
+        (
+            "缩进显式非默认",
+            Box::new(|d: &mut SavedDoc| d.tab_size = Some(4)),
+        ),
     ];
 
     for (reason, apply) in reasons {

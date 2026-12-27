@@ -119,7 +119,9 @@ fn parse_after(json: &str) -> Result<BTreeMap<String, String>, String> {
             serde_json::Value::Number(n) => n.to_string(),
             serde_json::Value::Null => continue,
             other => {
-                return Err(format!("AS 后选项 {key} 只能是字符串 / 数字 / 布尔：{other}"))
+                return Err(format!(
+                    "AS 后选项 {key} 只能是字符串 / 数字 / 布尔：{other}"
+                ));
             }
         };
         out.insert(upper, rendered);
@@ -286,14 +288,14 @@ mod tests {
 
         // 5. duckdb 库文件：不带 TYPE
         let sql = build(&spec("duckdb", "dbfile", "D:/data/warehouse.duckdb", "{}")).unwrap();
-        assert_eq!(
-            sql,
-            "ATTACH 'D:/data/warehouse.duckdb' AS shop (READ_ONLY)"
-        );
+        assert_eq!(sql, "ATTACH 'D:/data/warehouse.duckdb' AS shop (READ_ONLY)");
 
         // 6. sqlite 库文件：带 TYPE sqlite
         let sql = build(&spec("sqlite", "dbfile", "D:/data/a.sqlite", "{}")).unwrap();
-        assert_eq!(sql, "ATTACH 'D:/data/a.sqlite' AS shop (TYPE sqlite, READ_ONLY)");
+        assert_eq!(
+            sql,
+            "ATTACH 'D:/data/a.sqlite' AS shop (TYPE sqlite, READ_ONLY)"
+        );
 
         // 7. oracle：TYPE oracle_scanner，且不补 READ_ONLY
         let sql = build(&spec("oracle", "conn", "", "{}").with_secret("rds_deadbeef")).unwrap();

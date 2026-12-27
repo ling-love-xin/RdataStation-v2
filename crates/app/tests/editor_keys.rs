@@ -39,7 +39,11 @@ fn the_same_key_may_serve_different_contexts() {
         .filter(|(keys, _)| *keys == "ctrl-s")
         .map(|(_, context)| *context)
         .collect();
-    assert_eq!(ctrl_s.len(), 2, "`ctrl-s` 应同时服务编辑器（保存）与网格（提交）");
+    assert_eq!(
+        ctrl_s.len(),
+        2,
+        "`ctrl-s` 应同时服务编辑器（保存）与网格（提交）"
+    );
     assert_ne!(ctrl_s[0], ctrl_s[1], "两个 context 必须不同");
 }
 

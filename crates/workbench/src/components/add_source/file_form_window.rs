@@ -8,12 +8,12 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::assets::IconName;
 use gpui_kit::component::{Root, Sizable as _};
 use gpui_kit::*;
 use shared::i18n::tr;
@@ -100,12 +100,16 @@ impl FileFormWindow {
             .and_then(|id| model.borrow().file(&id).cloned())
             .or_else(|| edit_id.clone().and_then(|id| load_row(&shared, &id)));
 
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder(tr("显示名（文件层节点名）")));
-        let schema = cx.new(|cx| InputState::new(window, cx).placeholder(tr("schema（ASCII，如 src_sales）")));
+        let name =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("显示名（文件层节点名）")));
+        let schema = cx
+            .new(|cx| InputState::new(window, cx).placeholder(tr("schema（ASCII，如 src_sales）")));
         let roots = cx.new(|cx| {
             TextareaState::new(window, cx).placeholder(tr("根路径，一行一条（目录或文件）"))
         });
-        let options = cx.new(|cx| TextareaState::new(window, cx).placeholder(tr("选项 JSON，如 {\"recursive\":true}")));
+        let options = cx.new(|cx| {
+            TextareaState::new(window, cx).placeholder(tr("选项 JSON，如 {\"recursive\":true}"))
+        });
 
         let (name_seed, schema_seed, roots_seed, options_seed) = match &base {
             Some(row) => (
@@ -114,7 +118,12 @@ impl FileFormWindow {
                 row.roots.join("\n"),
                 row.options_json.clone(),
             ),
-            None => (String::new(), String::new(), String::new(), "{}".to_string()),
+            None => (
+                String::new(),
+                String::new(),
+                String::new(),
+                "{}".to_string(),
+            ),
         };
         name.update(cx, |state, cx| state.set_value(name_seed, window, cx));
         schema.update(cx, |state, cx| state.set_value(schema_seed, window, cx));
@@ -125,11 +134,13 @@ impl FileFormWindow {
 
         let mut subscriptions = Vec::new();
         for input in [&name, &schema] {
-            subscriptions.push(cx.subscribe(input, |_: &mut Self, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }));
+            subscriptions.push(
+                cx.subscribe(input, |_: &mut Self, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                }),
+            );
         }
         Self {
             view: cx.entity().downgrade(),
@@ -160,7 +171,11 @@ impl FileFormWindow {
             .collect();
         let options = {
             let options = self.options.read(cx).value().trim().to_string();
-            if options.is_empty() { "{}".to_string() } else { options }
+            if options.is_empty() {
+                "{}".to_string()
+            } else {
+                options
+            }
         };
 
         match &self.base {
@@ -206,9 +221,7 @@ impl FileFormWindow {
                         )
                         .map_err(|error| format!("写文件源失败：{error}"))?;
                         let roots_hit = engine::persistence::analysis_file_sources::set_roots(
-                            &conn,
-                            &row.id,
-                            &row.roots,
+                            &conn, &row.id, &row.roots,
                         )
                         .map_err(|error| format!("写根路径失败：{error}"))?;
                         if !hit || !roots_hit {
@@ -269,7 +282,12 @@ impl Render for FileFormWindow {
         let editing = self.base.is_some();
         let row = self.draft_row(cx);
 
-        let sql = if self.base.as_ref().map(|base| !base.sql_text.trim().is_empty()) == Some(true) {
+        let sql = if self
+            .base
+            .as_ref()
+            .map(|base| !base.sql_text.trim().is_empty())
+            == Some(true)
+        {
             self.base
                 .as_ref()
                 .map(|base| base.sql_text.clone())
@@ -292,12 +310,9 @@ impl Render for FileFormWindow {
                         .v_flex()
                         .gap_1()
                         .child(Input::new(&self.schema).small().disabled(editing))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(tr("一个文件源 = 一个 src_<slug> schema；建好后不改（要换就重建）")),
-                        ),
+                        .child(div().text_xs().text_color(muted).child(tr(
+                            "一个文件源 = 一个 src_<slug> schema；建好后不改（要换就重建）",
+                        ))),
                 ),
             )
             .child(

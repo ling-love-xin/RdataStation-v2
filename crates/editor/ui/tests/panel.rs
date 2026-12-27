@@ -11,8 +11,8 @@ use editor_model::lang::registry::{PLAIN, PYTHON};
 use editor_model::session::BackendKind;
 use editor_model::spec::Shape;
 use rds_editor_ui::panel::{
-    action_of, entries, handled_action, DocView, EditorPanel, Phase, RevTrace, SessionView,
-    DEFAULT_RESULT_HEIGHT, HANDLED, MIN_RESULT_HEIGHT,
+    DEFAULT_RESULT_HEIGHT, DocView, EditorPanel, HANDLED, MIN_RESULT_HEIGHT, Phase, RevTrace,
+    SessionView, action_of, entries, handled_action,
 };
 
 // ---------------------------------------------------------------- 夹具
@@ -226,8 +226,14 @@ fn 工具栏顺序等于命令表工具栏顺序() {
     // `ToolbarLayout`**（M7-F-4 主体，见 `tests/chrome.rs` 的布局口径用例），这里只管
     // "按位置过滤时顺序仍取命令表顺序、不二次排序"。
     let panel = editable_panel();
-    let expected: Vec<&str> = command::placed(Place::Toolbar).map(|s| s.id.as_str()).collect();
-    let got: Vec<&str> = panel.entries(Place::Toolbar).iter().map(|e| e.spec.id.as_str()).collect();
+    let expected: Vec<&str> = command::placed(Place::Toolbar)
+        .map(|s| s.id.as_str())
+        .collect();
+    let got: Vec<&str> = panel
+        .entries(Place::Toolbar)
+        .iter()
+        .map(|e| e.spec.id.as_str())
+        .collect();
     assert_eq!(got, expected);
     assert_eq!(panel.entry_count(Place::Toolbar), expected.len());
     // 三个位置共用同一张表：菜单是全集，另外两个位置都含在它里面
@@ -247,7 +253,11 @@ fn 可编辑未改动时有执行器的位面() {
     // 该语言不能按进程跑：运行脚本灰
     assert!(!find_enabled(&panel, Place::Toolbar, "editor.run-script"));
     // 没有结果：导出灰
-    assert!(!find_enabled(&panel, Place::Toolbar, "editor.export-result"));
+    assert!(!find_enabled(
+        &panel,
+        Place::Toolbar,
+        "editor.export-result"
+    ));
 }
 
 #[test]
@@ -263,15 +273,25 @@ fn 脏与非脏只影响保存() {
 fn 只读把编辑与执行类命令全部熄掉() {
     let read_only = panel_with(
         single_python(),
-        DocView::new("只读文本", 1).with_read_only(true).with_dirty(true),
+        DocView::new("只读文本", 1)
+            .with_read_only(true)
+            .with_dirty(true),
         SessionView::read_only(),
     );
     assert!(!find_enabled(&read_only, Place::Toolbar, "editor.save"));
     assert!(!find_enabled(&read_only, Place::Toolbar, "editor.save-as"));
-    assert!(!find_enabled(&read_only, Place::Toolbar, "editor.toggle-comment"));
+    assert!(!find_enabled(
+        &read_only,
+        Place::Toolbar,
+        "editor.toggle-comment"
+    ));
     assert!(!find_enabled(&read_only, Place::Toolbar, "editor.format"));
     assert!(!find_enabled(&read_only, Place::Toolbar, "editor.execute"));
-    assert!(!find_enabled(&read_only, Place::Toolbar, "editor.run-script"));
+    assert!(!find_enabled(
+        &read_only,
+        Place::Toolbar,
+        "editor.run-script"
+    ));
     // 打开 / 关闭不依赖文档状态
     assert!(find_enabled(&read_only, Place::Toolbar, "editor.open"));
     assert!(find_enabled(&read_only, Place::Menu, "editor.close"));
@@ -300,15 +320,27 @@ fn 语言服务开关与就绪位共同决定签名帮助() {
         autostart: true,
     });
     assert!(panel.lsp_switchable());
-    assert!(!find_enabled(&panel, Place::Palette, "editor.signature-help"));
+    assert!(!find_enabled(
+        &panel,
+        Place::Palette,
+        "editor.signature-help"
+    ));
     panel.set_lsp_ready(true);
     assert!(panel.lsp_active());
-    assert!(find_enabled(&panel, Place::Palette, "editor.signature-help"));
+    assert!(find_enabled(
+        &panel,
+        Place::Palette,
+        "editor.signature-help"
+    ));
     // 用户关掉之后：就绪位还在，但命令必须消失
     assert!(!panel.toggle_lsp());
     assert!(!panel.lsp_active());
     assert!(panel.lsp_ready());
-    assert!(!find_enabled(&panel, Place::Palette, "editor.signature-help"));
+    assert!(!find_enabled(
+        &panel,
+        Place::Palette,
+        "editor.signature-help"
+    ));
 
     // 内置引擎（SQL）：语言服务恒在、没有开关，签名帮助也不该出现（内置引擎不给签名）
     let mut builtin = editable_panel();
@@ -318,7 +350,11 @@ fn 语言服务开关与就绪位共同决定签名帮助() {
     assert!(!builtin.lsp_switchable(), "内置引擎没有开关");
     assert!(builtin.toggle_lsp(), "切不动：仍是开着的");
     assert!(!builtin.lsp_active(), "内置引擎没有外部服务的就绪态");
-    assert!(!find_enabled(&builtin, Place::Palette, "editor.signature-help"));
+    assert!(!find_enabled(
+        &builtin,
+        Place::Palette,
+        "editor.signature-help"
+    ));
     assert!(!find_enabled(&builtin, Place::Toolbar, "editor.toggle-lsp"));
 
     // 没有语言服务（Off）：状态栏不摆那一格，也不摆开关
@@ -370,7 +406,9 @@ fn 命令表里每条动作都有处理器且没有多余标签() {
     // 反向：HANDLED 里不许有命令表之外的标签（避免"声明了但没人问"的死条目）
     for tag in HANDLED {
         assert!(
-            command::COMMANDS.iter().any(|spec| spec.action.tag() == *tag),
+            command::COMMANDS
+                .iter()
+                .any(|spec| spec.action.tag() == *tag),
             "ui 声明了动作 {tag}，命令表里却没有对应命令"
         );
     }

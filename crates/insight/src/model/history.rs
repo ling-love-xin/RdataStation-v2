@@ -395,7 +395,10 @@ impl HistoryView {
     ///
     /// 为什么分开挂而不是塞进 `from_entries`：正文（列表）与元数据（采样身份）分属两个库，
     /// 元数据读失败时列表仍应可用——那种情况下这几行就只是没有身份说明，不是列表报错。
-    pub fn attach_sampling(&mut self, sampling_by_version: &std::collections::HashMap<String, String>) {
+    pub fn attach_sampling(
+        &mut self,
+        sampling_by_version: &std::collections::HashMap<String, String>,
+    ) {
         for entry in &mut self.entries {
             if let Some(text) = sampling_by_version.get(&entry.version_id)
                 && !text.is_empty()

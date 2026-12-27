@@ -234,10 +234,7 @@ fn salt_missing_error() -> CoreError {
 }
 
 /// 用**显式钥集**解密（切档重加密时用：旧钥集合由调用方固定下来再逐条改写）。
-pub fn decrypt_password_with_keys(
-    keys: &[[u8; 32]],
-    encrypted: &str,
-) -> Result<String, CoreError> {
+pub fn decrypt_password_with_keys(keys: &[[u8; 32]], encrypted: &str) -> Result<String, CoreError> {
     let combined = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encrypted)
         .map_err(|e| {
             CoreError::common(CommonError::Internal(format!("Base64 decode error: {}", e)))

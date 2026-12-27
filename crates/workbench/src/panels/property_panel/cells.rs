@@ -1,5 +1,5 @@
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 impl PropertyHostPanel {
     pub(crate) fn render_property_cell(
@@ -105,14 +105,15 @@ impl PropertyHostPanel {
                               _window,
                               cx| {
                             if let SelectEvent::Confirm(Some(value)) = event
-                                && let Some(target) = panel.property_target.borrow().clone() {
-                                    panel.run_property_edit(
-                                        target,
-                                        row_id.clone(),
-                                        value.to_string(),
-                                        cx,
-                                    );
-                                }
+                                && let Some(target) = panel.property_target.borrow().clone()
+                            {
+                                panel.run_property_edit(
+                                    target,
+                                    row_id.clone(),
+                                    value.to_string(),
+                                    cx,
+                                );
+                            }
                         },
                     );
                     self.select_subs.borrow_mut().push(sub);

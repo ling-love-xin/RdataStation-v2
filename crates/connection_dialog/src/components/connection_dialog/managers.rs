@@ -556,634 +556,686 @@ pub(crate) fn manager_panel_ui(
     // 网络字段占位随类型同步：必须在 `cx.theme()` 之前写（占位写入需要 `&mut cx`，
     // 而 theme 持有 `cx` 的不可变借用）；只在类型变化时写，`set_placeholder` 会 notify。
     if kind.is_network() {
-            let m0 = mgr.borrow();
-            let ty = m0
-                .new_type
-                .read(cx)
-                .selected_value()
-                .cloned()
-                .unwrap_or_default()
-                .to_string();
-            if m0.net_specs_for.borrow().as_str() != ty {
-                for spec in network_field_specs(&ty) {
-                    if let Some(input) = net_input_entity(&m0, spec.key) {
-                        let ph = spec.placeholder;
-                        input.update(cx, |s, cx| s.set_placeholder(ph, window, cx));
-                    }
+        let m0 = mgr.borrow();
+        let ty = m0
+            .new_type
+            .read(cx)
+            .selected_value()
+            .cloned()
+            .unwrap_or_default()
+            .to_string();
+        if m0.net_specs_for.borrow().as_str() != ty {
+            for spec in network_field_specs(&ty) {
+                if let Some(input) = net_input_entity(&m0, spec.key) {
+                    let ph = spec.placeholder;
+                    input.update(cx, |s, cx| s.set_placeholder(ph, window, cx));
                 }
             }
         }
-        let theme = cx.theme();
-        let m = mgr.borrow();
-        let form_open = m.form_open;
-        // 搜索 + 类型筛选：只过滤显示（`items` / 引用计数 / 删除仍走全量）。
-        let raw_query = m.filter_text.read(cx).value().trim().to_string();
-        let type_filter = m.type_filter.clone();
-        let visible_items: Vec<ManagerItem> = m
-            .items
-            .iter()
-            .filter(|it| item_visible(it, &raw_query, type_filter.as_deref()))
-            .cloned()
-            .collect();
+    }
+    let theme = cx.theme();
+    let m = mgr.borrow();
+    let form_open = m.form_open;
+    // 搜索 + 类型筛选：只过滤显示（`items` / 引用计数 / 删除仍走全量）。
+    let raw_query = m.filter_text.read(cx).value().trim().to_string();
+    let type_filter = m.type_filter.clone();
+    let visible_items: Vec<ManagerItem> = m
+        .items
+        .iter()
+        .filter(|it| item_visible(it, &raw_query, type_filter.as_deref()))
+        .cloned()
+        .collect();
 
-        // 列表行（表单打开时这段仍需构建判据，但容器里不挂——见函数末尾的组装）。
-        let mut rows = div().v_flex().gap_1();
-        if !form_open {
-            let mgr_new = mgr.clone();
-            let notify_new = notify.clone();
-            let count = if raw_query.is_empty() {
-                format!("{}（{} 条）", manager_kind_label(kind), m.items.len())
-            } else {
-                format!(
-                    "{}（{} / {} 条）",
-                    manager_kind_label(kind),
-                    visible_items.len(),
-                    m.items.len()
+    // 列表行（表单打开时这段仍需构建判据，但容器里不挂——见函数末尾的组装）。
+    let mut rows = div().v_flex().gap_1();
+    if !form_open {
+        let mgr_new = mgr.clone();
+        let notify_new = notify.clone();
+        let count = if raw_query.is_empty() {
+            format!("{}（{} 条）", manager_kind_label(kind), m.items.len())
+        } else {
+            format!(
+                "{}（{} / {} 条）",
+                manager_kind_label(kind),
+                visible_items.len(),
+                m.items.len()
+            )
+        };
+        rows = rows.child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .pb_1()
+                .child(
+                    div()
+                        .flex_1()
+                        .text_sm()
+                        .font_weight(FontWeight::BOLD)
+                        .child(count),
                 )
+                .child(
+                    Input::new(&m.filter_text)
+                        .w(cx.theme().font_size * crate::ui::DIALOG_NAME_INPUT_WIDTH),
+                )
+                .child(Button::new("mgr-new").primary().label(tr("新建")).on_click(
+                    move |_, window, app| {
+                        let mut m = mgr_new.borrow_mut();
+                        m.form_open = true;
+                        m.editing = None;
+                        m.msg = None;
+                        m.new_name.update(app, |s, cx| s.set_value("", window, cx));
+                        m.new_data.update(app, |s, cx| s.set_value("", window, cx));
+                        clear_net_values(&m, window, app);
+                        drop(m);
+                        notify_new(app);
+                    },
+                )),
+        );
+        // 类型筛选 chips（只在有类型列的域出现）：再点一次当前类型 = 回到「全部」。
+        // 放在空态之前：筛出 0 条时仍然看得到 chips，否则用户没法把筛选撤回来。
+        if kind.has_type_column() && !m.items.is_empty() {
+            let mut types: Vec<String> = Vec::new();
+            for it in &m.items {
+                if !it.tpe.is_empty() && !types.iter().any(|t| t == &it.tpe) {
+                    types.push(it.tpe.clone());
+                }
+            }
+            let current = m.type_filter.clone();
+            let mut chips = div().h_flex().items_center().gap_1().pb_1();
+            let mgr_all = mgr.clone();
+            let notify_all = notify.clone();
+            let mut all_btn = Button::new("mgr-type-all").label(tr("全部"));
+            all_btn = if current.is_none() {
+                all_btn.secondary()
+            } else {
+                all_btn.ghost()
             };
-            rows = rows.child(
+            chips = chips.child(all_btn.on_click(move |_, _window, app| {
+                mgr_all.borrow_mut().type_filter = None;
+                notify_all(app);
+            }));
+            for (ti, tpe) in types.iter().enumerate() {
+                let mgr_chip = mgr.clone();
+                let notify_chip = notify.clone();
+                let active = current.as_deref() == Some(tpe.as_str());
+                let tpe_for = tpe.clone();
+                let mut chip = Button::new(format!("mgr-type-{ti}")).label(tpe.clone());
+                chip = if active {
+                    chip.secondary()
+                } else {
+                    chip.ghost()
+                };
+                chips = chips.child(chip.on_click(move |_, _window, app| {
+                    let mut m = mgr_chip.borrow_mut();
+                    m.type_filter = if active { None } else { Some(tpe_for.clone()) };
+                    drop(m);
+                    notify_chip(app);
+                }));
+            }
+            rows = rows.child(chips);
+        }
+    }
+    if visible_items.is_empty() {
+        // 空态走 kit 的 `Empty`（标题 + 说明两槽，自带居中与留白），不再是一条手搓灰字。
+        let (title, desc) = if !raw_query.is_empty() {
+            (
+                tr("没搜到匹配项").to_string(),
+                format!("没搜到「{raw_query}」：换个关键词再试"),
+            )
+        } else if type_filter.is_some() {
+            (
+                tr("该类型下暂无配置").to_string(),
+                tr("点上方「全部」撤销类型筛选").to_string(),
+            )
+        } else {
+            (
+                tr("暂无配置").to_string(),
+                tr("点右上「新建」建一条").to_string(),
+            )
+        };
+        rows = rows.child(
+            Empty::new().header(
+                EmptyHeader::new()
+                    .title(EmptyTitle::new().child(title))
+                    .description(EmptyDescription::new().child(desc)),
+            ),
+        );
+    }
+    for (i, item) in visible_items.into_iter().enumerate() {
+        let item = item.clone();
+        let idx = i;
+        let mut row = div()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.colors.border)
+            .px_2()
+            .py_1()
+            .child(div().text_sm().flex_1().child(item.name.clone()));
+        // 类型列（认证 / 网络有类型键；环境域列表不显示假类型）。
+        if !item.tpe.is_empty() {
+            row = row.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(item.tpe.clone()),
+            );
+        }
+        // 被引用计数（原型 §3.6）：被引用时删除会被拦下，先在这里告知数量。
+        if item.refs > 0 {
+            row = row.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(format!("被引用 {}", item.refs)),
+            );
+        }
+        if kind.is_env() {
+            row = row.child(
+                Button::new(format!("mgr-policy-{idx}"))
+                    .secondary()
+                    .label(tr("策略"))
+                    .on_click({
+                        let item = item.clone();
+                        let mgr = mgr.clone();
+                        let notify = notify.clone();
+                        move |_, _window, app| {
+                            let mut m = mgr.borrow_mut();
+                            m.policy_env = Some(item.name.clone());
+                            m.policy_editing = None;
+                            m.policy_enabled.set(true);
+                            // 策略面板挂在列表态：先把表单收起来，避免两态互相压。
+                            m.form_open = false;
+                            drop(m);
+                            refresh_policy_items(&item.name, &mgr, app);
+                            let mut m = mgr.borrow_mut();
+                            m.msg = Some(format!("环境「{}」策略管理", item.name));
+                            drop(m);
+                            notify(app);
+                        }
+                    }),
+            );
+        }
+        rows = rows.child(
+            row.child(
+                Button::new(format!("mgr-edit-{idx}"))
+                    .secondary()
+                    .label(tr("编辑"))
+                    .on_click({
+                        let item = item.clone();
+                        let mgr = mgr.clone();
+                        let notify = notify.clone();
+                        move |_, window, app| {
+                            begin_edit_item(kind, &mgr, &item.name, window, app);
+                            notify(app);
+                        }
+                    }),
+            )
+            .child(
+                Button::new(format!("mgr-del-{idx}"))
+                    .secondary()
+                    .label(tr("删除"))
+                    .on_click({
+                        let item = item.clone();
+                        let mgr = mgr.clone();
+                        let notify = notify.clone();
+                        move |_, _window, app| {
+                            let project_root = mgr.borrow().project_root.clone();
+                            let deleted =
+                                delete_manager_item(kind, &item.name, project_root.as_deref());
+                            let mut m = mgr.borrow_mut();
+                            m.msg = Some(deleted.clone());
+                            drop(m);
+                            if deleted.starts_with("已删除") || deleted.starts_with("删除成功")
+                            {
+                                refresh_manager_items(kind, &mgr, app);
+                            }
+                            notify(app);
+                        }
+                    }),
+            ),
+        );
+    }
+    drop(m);
+
+    // 新建/编辑表单。
+    let mgr_form = {
+        let m = mgr.borrow();
+        let new_name = m.new_name.clone();
+        let new_type = m.new_type.clone();
+        let new_data = m.new_data.clone();
+        let editing = m.editing.clone();
+        let msg = m.msg.clone();
+        // 网络配置字段（Network 域）：按类型显示子集；`chain`（或未选类型）回落到原始 JSON 文本框。
+        let net_type_now = m
+            .new_type
+            .read(cx)
+            .selected_value()
+            .cloned()
+            .unwrap_or_default()
+            .to_string();
+        // 认证与网络都按类型声明展开字段；无声明（如 chain）回落原始 JSON。
+        let net_specs: Vec<NetFieldSpec> = if kind.has_type_column() {
+            meta_field_specs_now(&m, kind, &net_type_now)
+        } else {
+            Vec::new()
+        };
+        let net_rows: Vec<(NetFieldSpec, Entity<InputState>)> = net_specs
+            .iter()
+            .cloned()
+            .filter_map(|spec| net_input_entity(&m, spec.key).map(|input| (spec, input)))
+            .collect();
+        drop(m);
+        let mgr = mgr.clone();
+        let notify = notify.clone();
+        let mut type_row = div()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .child(div().text_xs().child(tr("类型")))
+            // 编辑态类型只读（原型口径）：类型决定字段集与落库列，改它等于换一条档案；
+            // 想换类型就新建一条（`Select::disabled` 关掉展开，值仍照常显示）。
+            .child(
+                Select::new(&new_type)
+                    .disabled(editing.is_some())
+                    .placeholder(tr("选择类型…")),
+            );
+        if editing.is_some() && kind.has_type_column() {
+            type_row = type_row.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(tr("类型创建后不可修改；要换类型请新建一条")),
+            );
+        }
+        if net_rows.is_empty() {
+            type_row = type_row
+                .child(div().text_xs().child(tr("数据(JSON)")))
+                .child(
+                    Input::new(&new_data)
+                        .w(cx.theme().font_size * crate::ui::DIALOG_JSON_INPUT_WIDTH),
+                );
+        }
+        let mut fields_block = div().v_flex().gap_1();
+        for (spec, input) in &net_rows {
+            // 凭据行（password / passphrase）：掩码显示 + 眼睛按钮（默认不肩窥也能确认自己敲了没）。
+            let mut field = Input::new(input);
+            if is_secret_field(spec.key) {
+                field = field.mask_toggle();
+            }
+            let mut row = div()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .w(rems(NET_LABEL_W))
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_color(theme.colors.muted_foreground)
+                        .child(spec.label),
+                )
+                .child(field.w(rems(14.)));
+            if spec.required {
+                row = row.child(div().text_xs().text_color(theme.colors.danger).child("*"));
+            }
+            // 认证档案的「密码」行：给一个生成器入口。只填输入框、不落库
+            // （保存仍由 `upsert_manager_item` 交给 `encrypt_auth_data` 加密）。
+            if kind == ManagerKind::Auth && spec.key == "password" {
+                let input_entity = input.clone();
+                let notify_gen = notify.clone();
+                row = row.child(
+                    Button::new("mgr-gen-password")
+                        .secondary()
+                        .compact()
+                        .label(tr("生成"))
+                        .tooltip(tr("生成 20 位随机口令：大小写字母、数字、符号各至少一位"))
+                        .on_click(move |_, window, app| {
+                            let pwd = generate_password(DEFAULT_LEN);
+                            input_entity.update(app, |state, cx| state.set_value(pwd, window, cx));
+                            notify_gen(app);
+                        }),
+                );
+            }
+            fields_block = fields_block.child(row);
+        }
+        if !net_rows.is_empty() {
+            fields_block = fields_block.child(hint_line(
+                theme,
+                tr("字段按类型展开；协议链请选 chain 并直接填 JSON。"),
+            ));
+        }
+        div()
+            .v_flex()
+            .gap_2()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.colors.border)
+            .px_3()
+            .py_2()
+            .child({
+                let mgr_back = mgr.clone();
+                let notify_back = notify.clone();
+                let title = match &editing {
+                    Some(name) => format!("{} / 编辑：{}", manager_kind_label(kind), name),
+                    None => format!("{} / 新建", manager_kind_label(kind)),
+                };
                 div()
                     .h_flex()
                     .items_center()
                     .gap_2()
-                    .pb_1()
                     .child(
-                        div()
-                            .flex_1()
-                            .text_sm()
-                            .font_weight(FontWeight::BOLD)
-                            .child(count),
-                    )
-                    .child(
-                        Input::new(&m.filter_text)
-                            .w(cx.theme().font_size * crate::ui::DIALOG_NAME_INPUT_WIDTH),
-                    )
-                    .child(
-                        Button::new("mgr-new")
-                            .primary()
-                            .label(tr("新建"))
+                        Button::new("mgr-back")
+                            .secondary()
+                            .label(tr("‹ 返回列表"))
                             .on_click(move |_, window, app| {
-                                let mut m = mgr_new.borrow_mut();
-                                m.form_open = true;
+                                let mut m = mgr_back.borrow_mut();
+                                m.form_open = false;
                                 m.editing = None;
                                 m.msg = None;
                                 m.new_name.update(app, |s, cx| s.set_value("", window, cx));
                                 m.new_data.update(app, |s, cx| s.set_value("", window, cx));
                                 clear_net_values(&m, window, app);
                                 drop(m);
-                                notify_new(app);
-                            }),
-                    ),
-            );
-            // 类型筛选 chips（只在有类型列的域出现）：再点一次当前类型 = 回到「全部」。
-            // 放在空态之前：筛出 0 条时仍然看得到 chips，否则用户没法把筛选撤回来。
-            if kind.has_type_column() && !m.items.is_empty() {
-                let mut types: Vec<String> = Vec::new();
-                for it in &m.items {
-                    if !it.tpe.is_empty() && !types.iter().any(|t| t == &it.tpe) {
-                        types.push(it.tpe.clone());
-                    }
-                }
-                let current = m.type_filter.clone();
-                let mut chips = div().h_flex().items_center().gap_1().pb_1();
-                let mgr_all = mgr.clone();
-                let notify_all = notify.clone();
-                let mut all_btn = Button::new("mgr-type-all").label(tr("全部"));
-                all_btn = if current.is_none() {
-                    all_btn.secondary()
-                } else {
-                    all_btn.ghost()
-                };
-                chips = chips.child(all_btn.on_click(move |_, _window, app| {
-                    mgr_all.borrow_mut().type_filter = None;
-                    notify_all(app);
-                }));
-                for (ti, tpe) in types.iter().enumerate() {
-                    let mgr_chip = mgr.clone();
-                    let notify_chip = notify.clone();
-                    let active = current.as_deref() == Some(tpe.as_str());
-                    let tpe_for = tpe.clone();
-                    let mut chip = Button::new(format!("mgr-type-{ti}")).label(tpe.clone());
-                    chip = if active { chip.secondary() } else { chip.ghost() };
-                    chips = chips.child(chip.on_click(move |_, _window, app| {
-                        let mut m = mgr_chip.borrow_mut();
-                        m.type_filter = if active { None } else { Some(tpe_for.clone()) };
-                        drop(m);
-                        notify_chip(app);
-                    }));
-                }
-                rows = rows.child(chips);
-            }
-        }
-        if visible_items.is_empty() {
-            // 空态走 kit 的 `Empty`（标题 + 说明两槽，自带居中与留白），不再是一条手搓灰字。
-            let (title, desc) = if !raw_query.is_empty() {
-                (
-                    tr("没搜到匹配项").to_string(),
-                    format!("没搜到「{raw_query}」：换个关键词再试"),
-                )
-            } else if type_filter.is_some() {
-                (
-                    tr("该类型下暂无配置").to_string(),
-                    tr("点上方「全部」撤销类型筛选").to_string(),
-                )
-            } else {
-                (
-                    tr("暂无配置").to_string(),
-                    tr("点右上「新建」建一条").to_string(),
-                )
-            };
-            rows = rows.child(
-                Empty::new().header(
-                    EmptyHeader::new()
-                        .title(EmptyTitle::new().child(title))
-                        .description(EmptyDescription::new().child(desc)),
-                ),
-            );
-        }
-        for (i, item) in visible_items.into_iter().enumerate() {
-            let item = item.clone();
-            let idx = i;
-            let mut row = div()
-                .h_flex()
-                .items_center()
-                .gap_2()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.colors.border)
-                .px_2()
-                .py_1()
-                .child(div().text_sm().flex_1().child(item.name.clone()));
-            // 类型列（认证 / 网络有类型键；环境域列表不显示假类型）。
-            if !item.tpe.is_empty() {
-                row = row.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.colors.muted_foreground)
-                        .child(item.tpe.clone()),
-                );
-            }
-            // 被引用计数（原型 §3.6）：被引用时删除会被拦下，先在这里告知数量。
-            if item.refs > 0 {
-                row = row.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.colors.muted_foreground)
-                        .child(format!("被引用 {}", item.refs)),
-                );
-            }
-            if kind.is_env() {
-                row = row.child(
-                    Button::new(format!("mgr-policy-{idx}"))
-                        .secondary()
-                        .label(tr("策略"))
-                        .on_click({
-                            let item = item.clone();
-                            let mgr = mgr.clone();
-                            let notify = notify.clone();
-                            move |_, _window, app| {
-                                let mut m = mgr.borrow_mut();
-                                m.policy_env = Some(item.name.clone());
-                                m.policy_editing = None;
-                                m.policy_enabled.set(true);
-                                // 策略面板挂在列表态：先把表单收起来，避免两态互相压。
-                                m.form_open = false;
-                                drop(m);
-                                refresh_policy_items(&item.name, &mgr, app);
-                                let mut m = mgr.borrow_mut();
-                                m.msg = Some(format!("环境「{}」策略管理", item.name));
-                                drop(m);
-                                notify(app);
-                            }
-                        }),
-                );
-            }
-            rows = rows.child(row.child(
-                Button::new(format!("mgr-edit-{idx}"))
-                            .secondary()
-                            .label(tr("编辑"))
-                            .on_click({
-                                let item = item.clone();
-                                let mgr = mgr.clone();
-                                let notify = notify.clone();
-                                move |_, window, app| {
-                                    begin_edit_item(kind, &mgr, &item.name, window, app);
-                                    notify(app);
-                                }
+                                notify_back(app);
                             }),
                     )
+                    .child(div().text_sm().font_weight(FontWeight::BOLD).child(title))
+            })
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_xs().child(tr("名称")))
                     .child(
-                        Button::new(format!("mgr-del-{idx}"))
-                            .secondary()
-                            .label(tr("删除"))
-                            .on_click({
-                                let item = item.clone();
-                                let mgr = mgr.clone();
-                                let notify = notify.clone();
-                                move |_, _window, app| {
-                                    let project_root = mgr.borrow().project_root.clone();
-                                    let deleted = delete_manager_item(kind, &item.name, project_root.as_deref());
-                                    let mut m = mgr.borrow_mut();
-                                    m.msg = Some(deleted.clone());
-                                    drop(m);
-                                    if deleted.starts_with("已删除") || deleted.starts_with("删除成功") {
-                                        refresh_manager_items(kind, &mgr, app);
-                                    }
-                                    notify(app);
-                                }
-                            }),
+                        Input::new(&new_name)
+                            .w(cx.theme().font_size * crate::ui::DIALOG_NAME_INPUT_WIDTH),
                     ),
-            );
-        }
-        drop(m);
-
-        // 新建/编辑表单。
-        let mgr_form = {
-            let m = mgr.borrow();
-            let new_name = m.new_name.clone();
-            let new_type = m.new_type.clone();
-            let new_data = m.new_data.clone();
-            let editing = m.editing.clone();
-            let msg = m.msg.clone();
-            // 网络配置字段（Network 域）：按类型显示子集；`chain`（或未选类型）回落到原始 JSON 文本框。
-            let net_type_now = m
-                .new_type
-                .read(cx)
-                .selected_value()
-                .cloned()
-                .unwrap_or_default()
-                .to_string();
-            // 认证与网络都按类型声明展开字段；无声明（如 chain）回落原始 JSON。
-            let net_specs: Vec<NetFieldSpec> = if kind.has_type_column() {
-                meta_field_specs_now(&m, kind, &net_type_now)
-            } else {
-                Vec::new()
-            };
-            let net_rows: Vec<(NetFieldSpec, Entity<InputState>)> = net_specs
-                .iter()
-                .cloned()
-                .filter_map(|spec| net_input_entity(&m, spec.key).map(|input| (spec, input)))
-                .collect();
-            drop(m);
-            let mgr = mgr.clone();
-            let notify = notify.clone();
-            let mut type_row = div()
-                .h_flex()
-                .items_center()
-                .gap_2()
-                .child(div().text_xs().child(tr("类型")))
-                // 编辑态类型只读（原型口径）：类型决定字段集与落库列，改它等于换一条档案；
-                // 想换类型就新建一条（`Select::disabled` 关掉展开，值仍照常显示）。
-                .child(
-                    Select::new(&new_type)
-                        .disabled(editing.is_some())
-                        .placeholder(tr("选择类型…")),
-                );
-            if editing.is_some() && kind.has_type_column() {
-                type_row = type_row.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.colors.muted_foreground)
-                        .child(tr("类型创建后不可修改；要换类型请新建一条")),
-                );
-            }
-            if net_rows.is_empty() {
-                type_row = type_row
-                    .child(div().text_xs().child(tr("数据(JSON)")))
-                    .child(Input::new(&new_data).w(cx.theme().font_size * crate::ui::DIALOG_JSON_INPUT_WIDTH));
-            }
-            let mut fields_block = div().v_flex().gap_1();
-            for (spec, input) in &net_rows {
-                // 凭据行（password / passphrase）：掩码显示 + 眼睛按钮（默认不肩窥也能确认自己敲了没）。
-                let mut field = Input::new(input);
-                if is_secret_field(spec.key) {
-                    field = field.mask_toggle();
-                }
-                let mut row = div()
+            )
+            .child(type_row)
+            .child(fields_block)
+            .child(
+                div()
                     .h_flex()
                     .items_center()
                     .gap_2()
                     .child(
-                        div()
-                            .w(rems(NET_LABEL_W))
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(theme.colors.muted_foreground)
-                            .child(spec.label),
-                    )
-                    .child(field.w(rems(14.)));
-                if spec.required {
-                    row = row.child(div().text_xs().text_color(theme.colors.danger).child("*"));
-                }
-                // 认证档案的「密码」行：给一个生成器入口。只填输入框、不落库
-                // （保存仍由 `upsert_manager_item` 交给 `encrypt_auth_data` 加密）。
-                if kind == ManagerKind::Auth && spec.key == "password" {
-                    let input_entity = input.clone();
-                    let notify_gen = notify.clone();
-                    row = row.child(
-                        Button::new("mgr-gen-password")
-                            .secondary()
-                            .compact()
-                            .label(tr("生成"))
-                            .tooltip(tr(
-                                "生成 20 位随机口令：大小写字母、数字、符号各至少一位",
-                            ))
-                            .on_click(move |_, window, app| {
-                                let pwd = generate_password(DEFAULT_LEN);
-                                input_entity.update(app, |state, cx| {
-                                    state.set_value(pwd, window, cx)
-                                });
-                                notify_gen(app);
+                        Button::new("mgr-save")
+                            .primary()
+                            .label(tr("保存"))
+                            .on_click({
+                                let mgr = mgr.clone();
+                                let notify = notify.clone();
+                                move |_, window, app| {
+                                    let (name, tpe, raw_data, editing) = {
+                                        let m = mgr.borrow();
+                                        (
+                                            m.new_name.read(app).value().to_string(),
+                                            m.new_type
+                                                .read(app)
+                                                .selected_value()
+                                                .cloned()
+                                                .unwrap_or_default()
+                                                .to_string(),
+                                            m.new_data.read(app).value().to_string(),
+                                            m.editing.clone(),
+                                        )
+                                    };
+                                    if name.trim().is_empty() {
+                                        mgr.borrow_mut().msg = Some(tr("名称不能为空").into());
+                                        notify(app);
+                                        return;
+                                    }
+                                    // 认证 / 网络：有字段声明时由字段组装 JSON；校验失败只提示，不落库。
+                                    // 无声明（如 chain / 未知认证类型）→ 继续用原始 JSON 文本框。
+                                    let data = if kind.has_type_column() {
+                                        let specs = meta_field_specs_now(&mgr.borrow(), kind, &tpe);
+                                        if specs.is_empty() {
+                                            raw_data
+                                        } else {
+                                            let values = collect_net_values(&mgr.borrow(), app);
+                                            let built = if kind.is_auth() {
+                                                build_auth_config_json(&tpe, &values)
+                                            } else {
+                                                build_network_config_json(&tpe, &values)
+                                            };
+                                            match built {
+                                                Ok(json) => json,
+                                                Err(e) => {
+                                                    mgr.borrow_mut().msg = Some(e);
+                                                    notify(app);
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        raw_data
+                                    };
+                                    let outcome = upsert_manager_item(
+                                        kind,
+                                        &name,
+                                        &tpe,
+                                        &data,
+                                        editing.as_deref(),
+                                    );
+                                    let mut m = mgr.borrow_mut();
+                                    m.msg = Some(outcome.clone());
+                                    if outcome.starts_with("已保存")
+                                        || outcome.starts_with("保存成功")
+                                    {
+                                        m.editing = None;
+                                        m.form_open = false;
+                                        m.new_name.update(app, |s, cx| s.set_value("", window, cx));
+                                        m.new_data.update(app, |s, cx| s.set_value("", window, cx));
+                                        clear_net_values(&m, window, app);
+                                    }
+                                    drop(m);
+                                    refresh_manager_items(kind, &mgr, app);
+                                    notify(app);
+                                }
                             }),
-                    );
-                }
-                fields_block = fields_block.child(row);
-            }
-            if !net_rows.is_empty() {
-                fields_block = fields_block.child(hint_line(
-                    theme,
-                    tr("字段按类型展开；协议链请选 chain 并直接填 JSON。"),
-                ));
-            }
-            div()
-                .v_flex()
-                .gap_2()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.colors.border)
-                .px_3()
-                .py_2()
-                .child({
-                    let mgr_back = mgr.clone();
-                    let notify_back = notify.clone();
-                    let title = match &editing {
-                        Some(name) => format!("{} / 编辑：{}", manager_kind_label(kind), name),
-                        None => format!("{} / 新建", manager_kind_label(kind)),
-                    };
-                    div()
-                        .h_flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            Button::new("mgr-back")
-                                .secondary()
-                                .label(tr("‹ 返回列表"))
-                                .on_click(move |_, window, app| {
-                                    let mut m = mgr_back.borrow_mut();
-                                    m.form_open = false;
+                    )
+                    .child(
+                        Button::new("mgr-cancel-edit")
+                            .label(tr("取消编辑"))
+                            .on_click({
+                                let mgr = mgr.clone();
+                                let notify = notify.clone();
+                                move |_, window, app| {
+                                    let mut m = mgr.borrow_mut();
                                     m.editing = None;
+                                    m.form_open = false;
                                     m.msg = None;
                                     m.new_name.update(app, |s, cx| s.set_value("", window, cx));
                                     m.new_data.update(app, |s, cx| s.set_value("", window, cx));
                                     clear_net_values(&m, window, app);
                                     drop(m);
-                                    notify_back(app);
-                                }),
-                        )
-                        .child(div().text_sm().font_weight(FontWeight::BOLD).child(title))
-                })
-                .child(
-                    div().h_flex().items_center().gap_2()
-                        .child(div().text_xs().child(tr("名称")))
-                        .child(Input::new(&new_name).w(cx.theme().font_size * crate::ui::DIALOG_NAME_INPUT_WIDTH)),
-                )
-                .child(type_row)
-                .child(fields_block)
-                .child(
-                    div().h_flex().items_center().gap_2()
-                        .child(
-                            Button::new("mgr-save")
-                                .primary()
-                                .label(tr("保存"))
-                                .on_click({
-                                    let mgr = mgr.clone();
-                                    let notify = notify.clone();
-                                    move |_, window, app| {
-                                        let (name, tpe, raw_data, editing) = {
-                                            let m = mgr.borrow();
-                                            (
-                                                m.new_name.read(app).value().to_string(),
-                                                m.new_type.read(app).selected_value().cloned().unwrap_or_default().to_string(),
-                                                m.new_data.read(app).value().to_string(),
-                                                m.editing.clone(),
-                                            )
-                                        };
-                                        if name.trim().is_empty() {
-                                            mgr.borrow_mut().msg = Some(tr("名称不能为空").into());
-                                            notify(app);
-                                            return;
-                                        }
-                                        // 认证 / 网络：有字段声明时由字段组装 JSON；校验失败只提示，不落库。
-                                        // 无声明（如 chain / 未知认证类型）→ 继续用原始 JSON 文本框。
-                                        let data = if kind.has_type_column() {
-                                            let specs = meta_field_specs_now(&mgr.borrow(), kind, &tpe);
-                                            if specs.is_empty() {
-                                                raw_data
-                                            } else {
-                                                let values = collect_net_values(&mgr.borrow(), app);
-                                                let built = if kind.is_auth() {
-                                                    build_auth_config_json(&tpe, &values)
-                                                } else {
-                                                    build_network_config_json(&tpe, &values)
-                                                };
-                                                match built {
-                                                    Ok(json) => json,
-                                                    Err(e) => {
-                                                        mgr.borrow_mut().msg = Some(e);
-                                                        notify(app);
-                                                        return;
-                                                    }
-                                                }
-                                            }
-                                        } else {
-                                            raw_data
-                                        };
-                                        let outcome = upsert_manager_item(kind, &name, &tpe, &data, editing.as_deref());
-                                        let mut m = mgr.borrow_mut();
-                                        m.msg = Some(outcome.clone());
-                                        if outcome.starts_with("已保存") || outcome.starts_with("保存成功") {
-                                            m.editing = None;
-                                            m.form_open = false;
-                                            m.new_name.update(app, |s, cx| s.set_value("", window, cx));
-                                            m.new_data.update(app, |s, cx| s.set_value("", window, cx));
-                                            clear_net_values(&m, window, app);
-                                        }
-                                        drop(m);
-                                        refresh_manager_items(kind, &mgr, app);
-                                        notify(app);
-                                    }
-                                }),
-                        )
-                        .child(
-                            Button::new("mgr-cancel-edit")
-                                .label(tr("取消编辑"))
-                                .on_click({
-                                    let mgr = mgr.clone();
-                                    let notify = notify.clone();
-                                    move |_, window, app| {
-                                        let mut m = mgr.borrow_mut();
-                                        m.editing = None;
-                                        m.form_open = false;
-                                        m.msg = None;
-                                        m.new_name.update(app, |s, cx| s.set_value("", window, cx));
-                                        m.new_data.update(app, |s, cx| s.set_value("", window, cx));
-                                        clear_net_values(&m, window, app);
-                                        drop(m);
-                                        notify(app);
-                                    }
-                                }),
-                        ),
-                )
-                .child(
-                    if let Some(msg) = msg {
-                        div().text_xs().text_color(theme.colors.info).child(msg)
-                    } else {
-                        div().h(rems(crate::ui::DIALOG_HINT_PLACEHOLDER_HEIGHT))
-                    },
-                )
-        };
+                                    notify(app);
+                                }
+                            }),
+                    ),
+            )
+            .child(if let Some(msg) = msg {
+                div().text_xs().text_color(theme.colors.info).child(msg)
+            } else {
+                div().h(rems(crate::ui::DIALOG_HINT_PLACEHOLDER_HEIGHT))
+            })
+    };
 
-        // 策略管理面板（仅环境管理器且已点开某环境时显示）。
-        let policy_panel = {
-            if kind.is_env() {
-                let m = mgr.borrow();
-                let policy_env = m.policy_env.clone();
-                let policy_type = m.policy_type.clone();
-                let policy_enabled = m.policy_enabled.clone();
-                let policies = m.policies.clone();
-                let policy_editing = m.policy_editing.clone();
-                drop(m);
-                match policy_env {
-                    Some(env_name) => {
-                        let mut plist = div().v_flex().gap_1();
-                        let list = policies.borrow();
-                        if list.is_empty() {
-                            plist = plist.child(
-                                div().text_xs().text_color(theme.colors.muted_foreground).child(tr("该环境暂无策略")),
-                            );
-                        }
-                        for (i, (ptype, pid, enabled)) in list.iter().enumerate() {
-                            let (ptype, pid, enabled) = (ptype.clone(), pid.clone(), *enabled);
-                            plist = plist.child(
-                                div()
-                                    .h_flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(theme.colors.border)
-                                    .px_2()
-                                    .py_1()
-                                    .child(div().text_sm().flex_1().child(ptype.clone()))
-                                    .child(
-                                        div().text_xs()
-                                            .text_color(if enabled { theme.colors.success } else { theme.colors.muted_foreground })
-                                            .child(if enabled { tr("启用") } else { tr("停用") }),
-                                    )
-                                    .child(
-                                        Button::new(format!("pol-del-{i}"))
-                                            .secondary()
-                                            .label(tr("删除"))
-                                            .on_click({
-                                                let pid = pid.clone();
-                                                let mgr = mgr.clone();
-                                                let notify = notify.clone();
-                                                move |_, _window, app| {
-                                                    let outcome = delete_policy_item(&pid);
-                                                    let env = mgr.borrow().policy_env.clone();
-                                                    {
-                                                        let mut m = mgr.borrow_mut();
-                                                        m.msg = Some(outcome);
-                                                    }
-                                                    if let Some(e) = env {
-                                                        refresh_policy_items(&e, &mgr, app);
-                                                    }
-                                                    notify(app);
-                                                }
-                                            }),
-                                    ),
-                            );
-                        }
-                        drop(list);
-                        let env_name2 = env_name.clone();
-                        let mgr2 = mgr.clone();
-                        let notify2 = notify.clone();
-                        div()
-                            .v_flex()
-                            .gap_2()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(theme.colors.border)
-                            .px_3()
-                            .py_2()
-                            .child(
-                                div().text_sm().font_weight(FontWeight::BOLD)
-                                    .child(format!("策略管理：{}", env_name.clone())),
-                            )
-                            .child(plist)
-                            .child(
-                                div().h_flex().items_center().gap_2()
-                                    .child(div().text_xs().child(tr("类型")))
-                                    .child(Select::new(&policy_type).placeholder(tr("选择策略类型…")))
-                                    .child(div().text_xs().child(tr("启用")))
-                                    .child(
-                                        // 策略启用开关：gpui-component `Switch`（决策 #84；默认尺寸 36×20，
-                                        // 替代早期自绘 30×16 轨道，对齐原型 HTML）。
-                                        Switch::new("pol-toggle")
-                                            .checked(policy_enabled.get())
-                                            .on_click({
-                                                let policy_enabled = policy_enabled.clone();
-                                                let notify = notify.clone();
-                                                move |want, _window, app| {
-                                                    policy_enabled.set(*want);
-                                                    notify(app);
-                                                }
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new("pol-save")
-                                            .primary()
-                                            .label(if policy_editing.is_some() { tr("更新策略") } else { tr("添加策略") })
-                                            .on_click({
-                                                let env_name = env_name2.clone();
-                                                let mgr = mgr2.clone();
-                                                let notify = notify2.clone();
-                                                move |_, _window, app| {
-                                                    let (label, enabled, editing) = {
-                                                        let m = mgr.borrow();
-                                                        (
-                                                            m.policy_type.read(app).selected_value().cloned().unwrap_or_default().to_string(),
-                                                            m.policy_enabled.get(),
-                                                            m.policy_editing.clone(),
-                                                        )
-                                                    };
-                                                    if label.is_empty() {
-                                                        mgr.borrow_mut().msg = Some(tr("请选择策略类型").into());
-                                                        notify(app);
-                                                        return;
-                                                    }
-                                                    let outcome = upsert_policy_item(&env_name, &label, enabled, editing.as_deref());
-                                                    let ok = outcome.starts_with("已保存") || outcome.starts_with("保存成功");
+    // 策略管理面板（仅环境管理器且已点开某环境时显示）。
+    let policy_panel = {
+        if kind.is_env() {
+            let m = mgr.borrow();
+            let policy_env = m.policy_env.clone();
+            let policy_type = m.policy_type.clone();
+            let policy_enabled = m.policy_enabled.clone();
+            let policies = m.policies.clone();
+            let policy_editing = m.policy_editing.clone();
+            drop(m);
+            match policy_env {
+                Some(env_name) => {
+                    let mut plist = div().v_flex().gap_1();
+                    let list = policies.borrow();
+                    if list.is_empty() {
+                        plist = plist.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.colors.muted_foreground)
+                                .child(tr("该环境暂无策略")),
+                        );
+                    }
+                    for (i, (ptype, pid, enabled)) in list.iter().enumerate() {
+                        let (ptype, pid, enabled) = (ptype.clone(), pid.clone(), *enabled);
+                        plist = plist.child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_2()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(theme.colors.border)
+                                .px_2()
+                                .py_1()
+                                .child(div().text_sm().flex_1().child(ptype.clone()))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(if enabled {
+                                            theme.colors.success
+                                        } else {
+                                            theme.colors.muted_foreground
+                                        })
+                                        .child(if enabled { tr("启用") } else { tr("停用") }),
+                                )
+                                .child(
+                                    Button::new(format!("pol-del-{i}"))
+                                        .secondary()
+                                        .label(tr("删除"))
+                                        .on_click({
+                                            let pid = pid.clone();
+                                            let mgr = mgr.clone();
+                                            let notify = notify.clone();
+                                            move |_, _window, app| {
+                                                let outcome = delete_policy_item(&pid);
+                                                let env = mgr.borrow().policy_env.clone();
+                                                {
                                                     let mut m = mgr.borrow_mut();
                                                     m.msg = Some(outcome);
-                                                    if ok {
-                                                        m.policy_editing = None;
-                                                        m.policy_enabled.set(true);
-                                                    }
-                                                    drop(m);
-                                                    refresh_policy_items(&env_name, &mgr, app);
-                                                    notify(app);
                                                 }
-                                            }),
-                                    ),
-                            )
+                                                if let Some(e) = env {
+                                                    refresh_policy_items(&e, &mgr, app);
+                                                }
+                                                notify(app);
+                                            }
+                                        }),
+                                ),
+                        );
                     }
-                    None => div().h_0(),
+                    drop(list);
+                    let env_name2 = env_name.clone();
+                    let mgr2 = mgr.clone();
+                    let notify2 = notify.clone();
+                    div()
+                        .v_flex()
+                        .gap_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme.colors.border)
+                        .px_3()
+                        .py_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::BOLD)
+                                .child(format!("策略管理：{}", env_name.clone())),
+                        )
+                        .child(plist)
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(div().text_xs().child(tr("类型")))
+                                .child(Select::new(&policy_type).placeholder(tr("选择策略类型…")))
+                                .child(div().text_xs().child(tr("启用")))
+                                .child(
+                                    // 策略启用开关：gpui-component `Switch`（决策 #84；默认尺寸 36×20，
+                                    // 替代早期自绘 30×16 轨道，对齐原型 HTML）。
+                                    Switch::new("pol-toggle")
+                                        .checked(policy_enabled.get())
+                                        .on_click({
+                                            let policy_enabled = policy_enabled.clone();
+                                            let notify = notify.clone();
+                                            move |want, _window, app| {
+                                                policy_enabled.set(*want);
+                                                notify(app);
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    Button::new("pol-save")
+                                        .primary()
+                                        .label(if policy_editing.is_some() {
+                                            tr("更新策略")
+                                        } else {
+                                            tr("添加策略")
+                                        })
+                                        .on_click({
+                                            let env_name = env_name2.clone();
+                                            let mgr = mgr2.clone();
+                                            let notify = notify2.clone();
+                                            move |_, _window, app| {
+                                                let (label, enabled, editing) = {
+                                                    let m = mgr.borrow();
+                                                    (
+                                                        m.policy_type
+                                                            .read(app)
+                                                            .selected_value()
+                                                            .cloned()
+                                                            .unwrap_or_default()
+                                                            .to_string(),
+                                                        m.policy_enabled.get(),
+                                                        m.policy_editing.clone(),
+                                                    )
+                                                };
+                                                if label.is_empty() {
+                                                    mgr.borrow_mut().msg =
+                                                        Some(tr("请选择策略类型").into());
+                                                    notify(app);
+                                                    return;
+                                                }
+                                                let outcome = upsert_policy_item(
+                                                    &env_name,
+                                                    &label,
+                                                    enabled,
+                                                    editing.as_deref(),
+                                                );
+                                                let ok = outcome.starts_with("已保存")
+                                                    || outcome.starts_with("保存成功");
+                                                let mut m = mgr.borrow_mut();
+                                                m.msg = Some(outcome);
+                                                if ok {
+                                                    m.policy_editing = None;
+                                                    m.policy_enabled.set(true);
+                                                }
+                                                drop(m);
+                                                refresh_policy_items(&env_name, &mgr, app);
+                                                notify(app);
+                                            }
+                                        }),
+                                ),
+                        )
                 }
-            } else {
-                div().h_0()
+                None => div().h_0(),
             }
-        };
+        } else {
+            div().h_0()
+        }
+    };
 
     // 两态互斥组装：列表态 = 列表 +（环境）策略面板 + 结果行；表单态 = 编辑栏 + 表单 + 结果行。
     let list_msg = mgr.borrow().msg.clone();

@@ -12,7 +12,7 @@
 //! 隐私边界：本模块**只搬密文**，解密在 engine 侧（`SecretRuntime`），
 //! 日志与错误里只允许出现 `display_name` / `secret_type` / `scope`。
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::BTreeMap;
@@ -115,10 +115,7 @@ pub fn encode_keys(keys: &SecretKeys) -> Result<String, CoreError> {
 
 /// 按凭据表所在连接选钥加密：项目库（`.RSmeta/project.db`）用项目 DEK，
 /// 其余（内存 / 全局）用全局钥。
-pub fn encode_keys_for_conn(
-    keys: &SecretKeys,
-    conn: &Connection,
-) -> Result<String, CoreError> {
+pub fn encode_keys_for_conn(keys: &SecretKeys, conn: &Connection) -> Result<String, CoreError> {
     encode_keys_with_vault(keys, &CredentialVault::for_conn(conn))
 }
 
@@ -134,10 +131,7 @@ pub fn encode_keys_for_root(
     encode_keys_with_vault(keys, &vault)
 }
 
-fn encode_keys_with_vault(
-    keys: &SecretKeys,
-    vault: &CredentialVault,
-) -> Result<String, CoreError> {
+fn encode_keys_with_vault(keys: &SecretKeys, vault: &CredentialVault) -> Result<String, CoreError> {
     let json = keys_to_json(keys).map_err(|e| storage_err("encode_keys", e))?;
     vault.encrypt(&json)
 }
@@ -148,10 +142,7 @@ pub fn decode_keys(enc: &str) -> Result<SecretKeys, CoreError> {
 }
 
 /// 按凭据表所在连接选钥解密：项目 DEK 优先，失败回退全局钥集（旧密文懒兼容）。
-pub fn decode_keys_for_conn(
-    enc: &str,
-    conn: &Connection,
-) -> Result<SecretKeys, CoreError> {
+pub fn decode_keys_for_conn(enc: &str, conn: &Connection) -> Result<SecretKeys, CoreError> {
     decode_keys_with_vault(enc, &CredentialVault::for_conn(conn))
 }
 
@@ -167,10 +158,7 @@ pub fn decode_keys_for_root(
     decode_keys_with_vault(enc, &vault)
 }
 
-fn decode_keys_with_vault(
-    enc: &str,
-    vault: &CredentialVault,
-) -> Result<SecretKeys, CoreError> {
+fn decode_keys_with_vault(enc: &str, vault: &CredentialVault) -> Result<SecretKeys, CoreError> {
     let json = vault.decrypt(enc)?;
     keys_from_json(&json).map_err(|e| storage_err("decode_keys", e))
 }
@@ -282,7 +270,9 @@ pub fn taken_names(conn: &Connection, except_id: Option<&str>) -> Result<Vec<Str
         .prepare("SELECT display_name FROM analysis_credentials WHERE id <> ?1")
         .map_err(|e| storage_err("taken_names_prepare", e.to_string()))?;
     let rows = stmt
-        .query_map(params![except_id.unwrap_or("")], |row| row.get::<_, String>(0))
+        .query_map(params![except_id.unwrap_or("")], |row| {
+            row.get::<_, String>(0)
+        })
         .map_err(|e| storage_err("taken_names_query", e.to_string()))?;
     let mut out = Vec::new();
     for row in rows {
@@ -306,7 +296,10 @@ pub fn insert(conn: &Connection, row: &CredentialRow) -> Result<(), CoreError> {
             row.id,
             row.display_name.trim(),
             row.secret_type.trim(),
-            row.scope.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            row.scope
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
             row.keys_enc,
             row.note,
         ],
@@ -331,7 +324,10 @@ pub fn update(conn: &Connection, row: &CredentialRow) -> Result<bool, CoreError>
             row.id,
             row.display_name.trim(),
             row.secret_type.trim(),
-            row.scope.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            row.scope
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
             row.keys_enc,
             row.note,
         ],
@@ -350,9 +346,12 @@ pub fn delete(conn: &Connection, id: &str) -> Result<bool, CoreError> {
             format!("该凭据仍被 {} 个源引用：{}", users.len(), users.join(", ")),
         ));
     }
-    conn.execute("DELETE FROM analysis_credentials WHERE id = ?1", params![id])
-        .map(|n| n > 0)
-        .map_err(|e| storage_err("delete", e.to_string()))
+    conn.execute(
+        "DELETE FROM analysis_credentials WHERE id = ?1",
+        params![id],
+    )
+    .map(|n| n > 0)
+    .map_err(|e| storage_err("delete", e.to_string()))
 }
 
 /// 记一次使用（界面上按"最近用过"排序）。
@@ -406,7 +405,9 @@ mod tests {
     fn migration_048_creates_table() {
         let (c, dir) = migrated();
         let n: i64 = c
-            .query_row("SELECT count(*) FROM analysis_credentials", [], |r| r.get(0))
+            .query_row("SELECT count(*) FROM analysis_credentials", [], |r| {
+                r.get(0)
+            })
             .expect("analysis_credentials 应由迁移 048 建出");
         assert_eq!(n, 0);
         insert(&c, &cred("cred_ab12cd34ef", "商城库只读", "postgres", None)).unwrap();
@@ -417,7 +418,10 @@ mod tests {
     #[test]
     fn cloud_needs_scope_and_duplicate_name_rejected() {
         let (c, dir) = migrated();
-        assert!(insert(&c, &cred("cred_1", "S3", "s3", None)).is_err(), "云凭据必须有 scope");
+        assert!(
+            insert(&c, &cred("cred_1", "S3", "s3", None)).is_err(),
+            "云凭据必须有 scope"
+        );
         insert(&c, &cred("cred_1", "S3", "s3", Some("s3://lake/"))).unwrap();
         assert!(
             insert(&c, &cred("cred_2", "s3", "s3", Some("s3://other/"))).is_err(),
@@ -440,7 +444,10 @@ mod tests {
         f.insert("password".to_string(), "s3cr3t".to_string());
         let keys = SecretKeys::new("postgres", f);
         let json = keys_to_json(&keys).expect("序列化");
-        assert!(json.contains("\"type\":\"postgres\""), "类型要冗余存一份：{json}");
+        assert!(
+            json.contains("\"type\":\"postgres\""),
+            "类型要冗余存一份：{json}"
+        );
         assert_eq!(keys_from_json(&json).expect("反序列化"), keys);
         assert!(keys_from_json("{}").is_err(), "缺字段必须报错，不许猜");
         assert_eq!(keys.v, KEYS_VERSION);
@@ -492,8 +499,7 @@ mod tests {
 
         // 旧全局密文在项目作用域下回退全局钥集，仍可读。
         let legacy = encode_keys(&keys).expect("global encode");
-        let migrated =
-            decode_keys_for_root(&legacy, Some(&dir)).expect("legacy fallback decode");
+        let migrated = decode_keys_for_root(&legacy, Some(&dir)).expect("legacy fallback decode");
         assert_eq!(migrated, keys);
 
         // 无 root 与全局等价。

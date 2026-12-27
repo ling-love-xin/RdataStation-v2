@@ -5,9 +5,7 @@ use gpui_kit::TestAppContext;
 
 use super::support::*;
 use crate::ScratchpadView;
-use crate::scratchpad_view::primitives::{
-    ScratchpadClipboard, ScratchpadClipboardMode,
-};
+use crate::scratchpad_view::primitives::{ScratchpadClipboard, ScratchpadClipboardMode};
 use crate::scratchpad_view::scratchpad_jobs;
 
 /// K41：粘贴整链——视图动作（剪贴板绝对路径 → 相对路径 → 入队）→ 后台任务 → 结果回填，
@@ -197,7 +195,10 @@ fn import_dialog_copies_into_module_root_and_rejects_missing_paths(cx: &mut Test
         panel.update(cx, |view, cx| view.apply_scratchpad_ops(ops, cx));
     });
     let imported = root.join("scratchpad/raw.csv");
-    assert!(imported.is_file(), "导入必须真的复制进模块根（{imported:?}）");
+    assert!(
+        imported.is_file(),
+        "导入必须真的复制进模块根（{imported:?}）"
+    );
     assert_eq!(
         std::fs::read_to_string(&imported).unwrap(),
         "a,b",
@@ -253,16 +254,14 @@ fn copy_publishes_absolute_paths_to_system_clipboard_but_cut_does_not(cx: &mut T
         "复制必须把绝对路径（排序后）投进系统文件剪贴板"
     );
     assert!(
-        panel.read_with(cx, |view, _| view
-            .scratchpad
-            .borrow()
-            .clipboard
-            .is_some()),
+        panel.read_with(cx, |view, _| view.scratchpad.borrow().clipboard.is_some()),
         "内部剪贴板照旧要有（跨应用互通是附加能力，不是替代）"
     );
 
     cx.update(|_window, cx| {
-        panel.update(cx, |view, cx| view.set_scratchpad_clipboard(ScratchpadClipboardMode::Cut, cx));
+        panel.update(cx, |view, cx| {
+            view.set_scratchpad_clipboard(ScratchpadClipboardMode::Cut, cx)
+        });
     });
     assert_eq!(
         host.published.borrow().len(),

@@ -19,7 +19,8 @@ fn install_plugs_the_gateway_into_the_socket_and_refuses_a_second_time() {
     assert!(gateway.active().is_none());
 
     // 第二次装配：执行通道的 runtime 只允许一份，这里必须如实报错而不是悄悄再开一条
-    let second = rds_app::editor_install::install(&shared, rds_app::editor_ports::SCRIPT_TIMEOUT_MS);
+    let second =
+        rds_app::editor_install::install(&shared, rds_app::editor_ports::SCRIPT_TIMEOUT_MS);
     assert_eq!(
         second.expect_err("第二次装配要失败"),
         "执行通道已经装过一份，不能重复装配"

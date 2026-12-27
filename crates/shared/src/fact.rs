@@ -1303,10 +1303,8 @@ mod fact_tests {
         assert_eq!(fact.column_i128(9, 0), None, "越界行");
         assert_eq!(fact.column_i128(0, 9), None, "越界列");
 
-        let mut released = fact_from_arrays(
-            &["i"],
-            vec![Arc::new(Int64Array::from(vec![Some(5)]))],
-        );
+        let mut released =
+            fact_from_arrays(&["i"], vec![Arc::new(Int64Array::from(vec![Some(5)]))]);
         released.release_batches();
         assert_eq!(released.column_i128(0, 0), None, "表档不回读 Rust 堆");
     }
@@ -1316,7 +1314,7 @@ mod fact_tests {
     fn column_i128_reads_uint64_beyond_i64() {
         let fact = fact_from_arrays(
             &["u"],
-            vec![Arc::new(UInt64Array::from(vec![Some(u64::MAX)]) )],
+            vec![Arc::new(UInt64Array::from(vec![Some(u64::MAX)]))],
         );
         assert_eq!(
             fact.column_i128(0, 0),

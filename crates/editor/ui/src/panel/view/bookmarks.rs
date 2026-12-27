@@ -8,11 +8,11 @@
 // 不拆理由：三个函数共用一份 `bookmark_note` 校验口径与「状态权威、记号投影」这条纪律，
 // 再拆两个文件只会把这条纪律复制两遍。
 
-use gpui_kit::base::input::RopeExt as _;
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::input::RopeExt as _;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Theme;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 use editor_model::meta::resolve::{self, BookmarkState};
@@ -109,7 +109,9 @@ impl EditorView {
         let Some(label) = note.apply() else {
             return false;
         };
-        self.panel_mut().state_mut().set_bookmark_note(line, Some(label));
+        self.panel_mut()
+            .state_mut()
+            .set_bookmark_note(line, Some(label));
         self.sync_bookmarks(cx);
         self.emit_bookmarks_changed(cx);
         cx.emit(EditorViewEvent::StatusChanged);
@@ -173,7 +175,10 @@ impl EditorView {
     pub(crate) fn emit_bookmarks_changed(&mut self, cx: &mut Context<Self>) {
         let document = self.panel().document_id().clone();
         let bookmarks = self.bookmark_snapshot(&*cx);
-        cx.emit(EditorViewEvent::BookmarksChanged { document, bookmarks });
+        cx.emit(EditorViewEvent::BookmarksChanged {
+            document,
+            bookmarks,
+        });
     }
 
     /// 编辑后把面板状态里的书签行号对齐到 gutter 装饰的**真实位置**
@@ -203,7 +208,11 @@ impl EditorView {
             .iter()
             .map(|mark| rope.offset_to_point(mark.start).row)
             .collect();
-        if lines.iter().zip(&entries).all(|(line, (old, _))| line == old) {
+        if lines
+            .iter()
+            .zip(&entries)
+            .all(|(line, (old, _))| line == old)
+        {
             return false;
         }
         let items: Vec<(usize, Option<String>)> = lines
@@ -342,7 +351,12 @@ impl EditorView {
     /// **只有书签列开着（`editor.bookmark_column` = 开）才看得见**——气泡的 note 取自
     /// `GutterMarkerLayout.markers`，零宽列早退时内核不登记 markers；关档下这一步仍是空操作，
     /// 不会报错，也不会留下悬空状态。
-    pub(crate) fn jump_to_bookmark(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn jump_to_bookmark(
+        &mut self,
+        line: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let has_note = self.panel().state().bookmark_note(line).is_some();
         self.reveal(line, 0, window, cx);
         self.body().update(cx, |body, body_cx| {

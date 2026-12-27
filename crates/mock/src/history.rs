@@ -194,7 +194,11 @@ pub async fn list(project_root: &Path, limit: u32) -> Result<Vec<MockRunLog>, St
 }
 
 /// 删一条运行日志，并返回**删之后**的列表。
-pub async fn delete(project_root: &Path, run_id: &str, limit: u32) -> Result<Vec<MockRunLog>, String> {
+pub async fn delete(
+    project_root: &Path,
+    run_id: &str,
+    limit: u32,
+) -> Result<Vec<MockRunLog>, String> {
     let store = open_store(project_root).await?;
     store
         .delete_run(run_id)
@@ -213,10 +217,7 @@ pub async fn load_workset(project_root: &Path) -> Result<WorksetSnapshot, String
 }
 
 /// 整体覆盖设计态（编辑后静默落盘）。
-pub async fn save_workset(
-    project_root: &Path,
-    snapshot: WorksetSnapshot,
-) -> Result<(), String> {
+pub async fn save_workset(project_root: &Path, snapshot: WorksetSnapshot) -> Result<(), String> {
     let store = open_store(project_root).await?;
     store
         .save(&snapshot)

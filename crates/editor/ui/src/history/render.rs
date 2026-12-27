@@ -78,7 +78,11 @@ pub(super) fn panel(
                                 .small()
                                 .icon(star_icon())
                                 .toggled(is_favorite)
-                                .tooltip(if is_favorite { "取消收藏" } else { "收藏" })
+                                .tooltip(if is_favorite {
+                                    "取消收藏"
+                                } else {
+                                    "收藏"
+                                })
                                 .on_click(move |_, _window, app| {
                                     star_entity.update(app, |view, cx| {
                                         view.toggle_favorite(index, cx);
@@ -122,17 +126,19 @@ pub(super) fn panel(
                             entity.update(app, |view, cx| view.remove_at(index, cx));
                         }
                     }))
-                    .item(PopupMenuItem::new(if is_favorite {
-                        "取消收藏"
-                    } else {
-                        "收藏"
-                    })
-                    .on_click({
-                        let entity = entity.clone();
-                        move |_, _window, app| {
-                            entity.update(app, |view, cx| view.toggle_favorite(index, cx));
-                        }
-                    }))
+                    .item(
+                        PopupMenuItem::new(if is_favorite {
+                            "取消收藏"
+                        } else {
+                            "收藏"
+                        })
+                        .on_click({
+                            let entity = entity.clone();
+                            move |_, _window, app| {
+                                entity.update(app, |view, cx| view.toggle_favorite(index, cx));
+                            }
+                        }),
+                    )
                 })
                 .child(
                     div()
@@ -185,7 +191,9 @@ pub(super) fn panel(
                 .child(search)
                 .child(filter_row),
         )
-        .when(this.items().is_empty(), |panel| panel.child(empty_state(this)))
+        .when(this.items().is_empty(), |panel| {
+            panel.child(empty_state(this))
+        })
         .when(!this.items().is_empty(), |panel| {
             panel.child(list).when(this.has_more(), |panel| {
                 panel.child(
@@ -209,7 +217,12 @@ fn search_row(this: &HistoryPanel, cx: &mut Context<HistoryPanel>) -> Div {
         .gap_1()
         .px(rems(PANEL_PADDING))
         .py_1()
-        .child(div().flex_1().min_w_0().child(Input::new(this.query_input())))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Input::new(this.query_input())),
+        )
         .child(
             Button::new("history-clear")
                 .ghost()
@@ -298,13 +311,13 @@ fn filter_row(this: &HistoryPanel, cx: &mut Context<HistoryPanel>) -> Div {
                 for driver in &driver_candidates {
                     let entity = entity.clone();
                     let id = driver.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(driver.clone()).on_click(move |_, _, app| {
+                    menu = menu.item(PopupMenuItem::new(driver.clone()).on_click(
+                        move |_, _, app| {
                             entity.update(app, |view, cx| {
                                 view.set_driver_filter(Some(id.clone()), cx);
                             });
-                        }),
-                    );
+                        },
+                    ));
                 }
                 menu
             })
@@ -347,9 +360,7 @@ fn filter_row(this: &HistoryPanel, cx: &mut Context<HistoryPanel>) -> Div {
         .child(favorite_only)
         .child(db_button)
         .child(driver_button)
-        .when(this.selected_count() > 0, |row| {
-            row.child(remove_selected)
-        })
+        .when(this.selected_count() > 0, |row| row.child(remove_selected))
 }
 
 /// 空位：加载失败给 `Alert`（这是失败、不是"没有数据"）；真没有历史给 `Empty`

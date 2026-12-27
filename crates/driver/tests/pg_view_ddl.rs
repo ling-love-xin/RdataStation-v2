@@ -64,15 +64,10 @@ async fn pg_view_ddl_is_the_real_definition() {
     .expect("建物化视图");
 
     // ① 普通视图：`CREATE VIEW "<schema>"."<name>" AS` + 原文 SELECT
-    let view = <PostgresNativeDatabase as Database>::get_table_ddl(
-        &db,
-        SCHEMA,
-        Some(SCHEMA),
-        "v",
-    )
-    .await
-    .expect("内省成功")
-    .expect("视图必须有源版");
+    let view = <PostgresNativeDatabase as Database>::get_table_ddl(&db, SCHEMA, Some(SCHEMA), "v")
+        .await
+        .expect("内省成功")
+        .expect("视图必须有源版");
     assert!(
         view.starts_with(&format!("CREATE VIEW \"{SCHEMA}\".\"v\" AS\n")),
         "头部要能直接粘回 psql：{view}"
@@ -83,32 +78,25 @@ async fn pg_view_ddl_is_the_real_definition() {
     );
 
     // ② 引号：名字原样出现（空格 / 大小写不丢）
-    let quoted = <PostgresNativeDatabase as Database>::get_table_ddl(
-        &db,
-        SCHEMA,
-        Some(SCHEMA),
-        "My View",
-    )
-    .await
-    .expect("内省成功")
-    .expect("带引号的视图同样要给出源版");
+    let quoted =
+        <PostgresNativeDatabase as Database>::get_table_ddl(&db, SCHEMA, Some(SCHEMA), "My View")
+            .await
+            .expect("内省成功")
+            .expect("带引号的视图同样要给出源版");
     assert!(
         quoted.starts_with(&format!("CREATE VIEW \"{SCHEMA}\".\"My View\" AS\n")),
         "名字必须带引号，否则粘回 psql 指向另一张视图：{quoted}"
     );
 
     // ③ 物化视图：拼 `CREATE MATERIALIZED VIEW`
-    let mv = <PostgresNativeDatabase as Database>::get_table_ddl(
-        &db,
-        SCHEMA,
-        Some(SCHEMA),
-        "mv",
-    )
-    .await
-    .expect("内省成功")
-    .expect("物化视图必须有源版");
+    let mv = <PostgresNativeDatabase as Database>::get_table_ddl(&db, SCHEMA, Some(SCHEMA), "mv")
+        .await
+        .expect("内省成功")
+        .expect("物化视图必须有源版");
     assert!(
-        mv.starts_with(&format!("CREATE MATERIALIZED VIEW \"{SCHEMA}\".\"mv\" AS\n")),
+        mv.starts_with(&format!(
+            "CREATE MATERIALIZED VIEW \"{SCHEMA}\".\"mv\" AS\n"
+        )),
         "{mv}"
     );
 

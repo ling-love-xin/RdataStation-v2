@@ -11,16 +11,16 @@ use arrow::array::{
 };
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::traits::MetadataBrowser;
 use crate::utils::{
-    PG_LIST_CONSTRAINTS_SQL, PG_LIST_INDEXES_SQL, PG_TABLE_FACTS_SQL, PG_VIEW_SOURCE_SQL, SqlFlavor,
-    affected_rows_result, batch_to_string_rows, byte_offset_for_char,
+    PG_LIST_CONSTRAINTS_SQL, PG_LIST_INDEXES_SQL, PG_TABLE_FACTS_SQL, PG_VIEW_SOURCE_SQL,
+    SqlFlavor, affected_rows_result, batch_to_string_rows, byte_offset_for_char,
     is_read_only_sql as shared_is_read_only_sql, pg_constraint_kind, pg_fk_action, returns_rows,
     split_csv,
 };
@@ -180,7 +180,6 @@ impl PostgresNativeDatabase {
 
         // 获取服务器版本
         let server_version = {
-            
             client
                 .query("SELECT version()", &[])
                 .await
@@ -372,30 +371,34 @@ fn pg_param_boxes_typed(
     params
         .iter()
         .enumerate()
-        .map(|(index, value)| -> Box<dyn tokio_postgres::types::ToSql + Sync + Send> {
-            let target = types.get(index);
-            match (value, target) {
-                (Value::Null, Some(t)) => pg_null_box(t),
-                (Value::Int(n), Some(t)) if t == &Type::INT2 => Box::new(*n as i16),
-                (Value::Int(n), Some(t)) if t == &Type::INT4 => Box::new(*n as i32),
-                (Value::Int(n), Some(t)) if t == &Type::OID => Box::new(*n as u32),
-                (Value::Float(f), Some(t)) if t == &Type::FLOAT4 => Box::new(*f as f32),
-                (Value::Bool(b), Some(t)) if t == &Type::BOOL => Box::new(*b),
-                _ => match value {
-                    Value::Null => Box::new(None::<String>),
-                    Value::Bool(b) => Box::new(*b),
-                    Value::Int(i) => Box::new(*i),
-                    Value::Float(f) => Box::new(*f),
-                    Value::Text(s) => Box::new(s.clone()),
-                    Value::Bytes(b) => Box::new(b.clone()),
-                },
-            }
-        })
+        .map(
+            |(index, value)| -> Box<dyn tokio_postgres::types::ToSql + Sync + Send> {
+                let target = types.get(index);
+                match (value, target) {
+                    (Value::Null, Some(t)) => pg_null_box(t),
+                    (Value::Int(n), Some(t)) if t == &Type::INT2 => Box::new(*n as i16),
+                    (Value::Int(n), Some(t)) if t == &Type::INT4 => Box::new(*n as i32),
+                    (Value::Int(n), Some(t)) if t == &Type::OID => Box::new(*n as u32),
+                    (Value::Float(f), Some(t)) if t == &Type::FLOAT4 => Box::new(*f as f32),
+                    (Value::Bool(b), Some(t)) if t == &Type::BOOL => Box::new(*b),
+                    _ => match value {
+                        Value::Null => Box::new(None::<String>),
+                        Value::Bool(b) => Box::new(*b),
+                        Value::Int(i) => Box::new(*i),
+                        Value::Float(f) => Box::new(*f),
+                        Value::Text(s) => Box::new(s.clone()),
+                        Value::Bytes(b) => Box::new(b.clone()),
+                    },
+                }
+            },
+        )
         .collect()
 }
 
 /// NULL 也要按目标类型编码（`None::<String>` 绑 `int4` 列同样报序列化错）
-fn pg_null_box(t: &tokio_postgres::types::Type) -> Box<dyn tokio_postgres::types::ToSql + Sync + Send> {
+fn pg_null_box(
+    t: &tokio_postgres::types::Type,
+) -> Box<dyn tokio_postgres::types::ToSql + Sync + Send> {
     use tokio_postgres::types::Type;
 
     if t == &Type::BOOL {
@@ -803,9 +806,10 @@ fn names_to_trigger_nodes(result: &QueryResult) -> Vec<NodeInfo> {
         }
         let mut node = NodeInfo::new(name.to_string(), SchemaObjectKind::Trigger);
         if let Some(table_arr) = batch.column(1).as_any().downcast_ref::<StringArray>()
-            && !table_arr.is_null(row_idx) {
-                node = node.with_parent(table_arr.value(row_idx));
-            }
+            && !table_arr.is_null(row_idx)
+        {
+            node = node.with_parent(table_arr.value(row_idx));
+        }
         nodes.push(node);
     }
     nodes
@@ -817,9 +821,10 @@ fn names_to_trigger_nodes(result: &QueryResult) -> Vec<NodeInfo> {
 /// `ROLLBACK` 只发 Notice（warning）而不是 Error，所以无条件可调。
 async fn heal_leaked_transaction(client: &tokio_postgres::Client, leaked: &AtomicBool) {
     if leaked.swap(false, Ordering::SeqCst)
-        && let Err(e) = client.batch_execute("ROLLBACK").await {
-            tracing::warn!(target: "postgres_native", "回滚遗留事务失败: {}", e);
-        }
+        && let Err(e) = client.batch_execute("ROLLBACK").await
+    {
+        tracing::warn!(target: "postgres_native", "回滚遗留事务失败: {}", e);
+    }
 }
 
 // ============================================================================
@@ -947,10 +952,7 @@ impl Database for PostgresNativeDatabase {
         let mut guard = self.client.lock().await;
         heal_leaked_transaction(&guard, &self.tx_leaked).await;
 
-        let tx = guard
-            .transaction()
-            .await
-            .map_err(|e| query_error(sql, e))?;
+        let tx = guard.transaction().await.map_err(|e| query_error(sql, e))?;
         let stmt = tx.prepare(sql).await.map_err(|e| query_error(sql, e))?;
         // 列名先捞出来：offset 耗尽那条路会推一个**空页**，此时也要有表头。
         let columns: Vec<String> = stmt
@@ -965,10 +967,7 @@ impl Database for PostgresNativeDatabase {
             .iter()
             .map(|c| c.type_().name().to_string())
             .collect();
-        let portal = tx
-            .bind(&stmt, &[])
-            .await
-            .map_err(|e| query_error(sql, e))?;
+        let portal = tx.bind(&stmt, &[]).await.map_err(|e| query_error(sql, e))?;
 
         // ── 1) 消耗 offset（分块，内存恒定） ──
         let mut remaining = skip;
@@ -1027,11 +1026,7 @@ impl Database for PostgresNativeDatabase {
             // 声明值取能力表（`fetch::declared_limit`），不在驱动里写第二份。
             limit: declared_limit("postgres_native"),
             truncated: extra,
-            exhausted: if extra {
-                Exhausted::No
-            } else {
-                Exhausted::Yes
-            },
+            exhausted: if extra { Exhausted::No } else { Exhausted::Yes },
             scanned_hint: Some(consumed + total),
             consistency: Consistency::Moving,
             // `extra` = 多要一行判到底：停下就是驱动/语句自己的上限。
@@ -1082,10 +1077,7 @@ impl Database for PostgresNativeDatabase {
         heal_leaked_transaction(&client, &self.tx_leaked).await;
 
         // PG 的参数类型由**语句**声明，必须 prepare 才能拿到（见 `pg_param_boxes_typed`）
-        let statement = client
-            .prepare(sql)
-            .await
-            .map_err(|e| query_error(sql, e))?;
+        let statement = client.prepare(sql).await.map_err(|e| query_error(sql, e))?;
         let param_types = statement.params().to_vec();
         let pg_params = pg_param_boxes_typed(&params, &param_types);
         let param_refs = pg_param_refs(&pg_params);
@@ -1317,7 +1309,9 @@ impl Database for PostgresNativeDatabase {
         );
         match row[0].as_str() {
             "v" => Ok(Some(format!("CREATE VIEW {qualified} AS\n{body}"))),
-            "m" => Ok(Some(format!("CREATE MATERIALIZED VIEW {qualified} AS\n{body}"))),
+            "m" => Ok(Some(format!(
+                "CREATE MATERIALIZED VIEW {qualified} AS\n{body}"
+            ))),
             _ => Ok(None),
         }
     }
@@ -1504,14 +1498,14 @@ impl Database for PostgresNativeDatabase {
             .await?;
         if let shared::models::QueryPayload::Batches(batches) = &result.payload
             && let Some(batch) = batches.first()
-                && batch.num_rows() > 0
-                    && let Some(col) = batch
-                        .column(0)
-                        .as_any()
-                        .downcast_ref::<arrow::array::StringArray>()
-                    {
-                        return Ok(Some(col.value(0).to_string()));
-                    }
+            && batch.num_rows() > 0
+            && let Some(col) = batch
+                .column(0)
+                .as_any()
+                .downcast_ref::<arrow::array::StringArray>()
+        {
+            return Ok(Some(col.value(0).to_string()));
+        }
         Ok(None)
     }
 }
@@ -1594,10 +1588,7 @@ impl Transaction for PostgresNativeTransaction {
         let is_read_only = is_read_only_sql(sql);
 
         // 参数编码按语句声明的类型选（`pg_param_boxes_typed` 的注释解释了为什么必须这样）
-        let statement = client
-            .prepare(sql)
-            .await
-            .map_err(|e| query_error(sql, e))?;
+        let statement = client.prepare(sql).await.map_err(|e| query_error(sql, e))?;
         let param_types = statement.params().to_vec();
         let pg_params = pg_param_boxes_typed(&params, &param_types);
         let param_refs = pg_param_refs(&pg_params);
@@ -1754,10 +1745,10 @@ impl MetadataBrowser for PostgresNativeDatabase {
                                     .column(3)
                                     .as_any()
                                     .downcast_ref::<arrow::array::BooleanArray>(
-                                )
-                                    && part_arr.value(row_idx) {
-                                        node = node.with_partition();
-                                    }
+                                ) && part_arr.value(row_idx)
+                                {
+                                    node = node.with_partition();
+                                }
                             }
                         }
                         nodes.push(node);
@@ -1957,7 +1948,10 @@ mod tests {
             .expect("构造 TLS 连接器");
         let connector = DomainTlsConnector::new(base, None);
         assert_eq!(connector.cert_domain("127.0.0.1"), "127.0.0.1");
-        assert_eq!(connector.cert_domain("db.prod.example.com"), "db.prod.example.com");
+        assert_eq!(
+            connector.cert_domain("db.prod.example.com"),
+            "db.prod.example.com"
+        );
     }
 
     /// C4a 回归：隧道把拨号地址改写成 127.0.0.1 之后，证书仍必须认原来那个 host。

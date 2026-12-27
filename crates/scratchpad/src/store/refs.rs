@@ -8,15 +8,12 @@ use chrono::Utc;
 use tokio::fs;
 
 use crate::models::{
-    ExternalReference,
-    ExternalReferenceStatus,
-    ScratchpadEntry, ScratchpadEntryKind,
+    ExternalReference, ExternalReferenceStatus, ScratchpadEntry, ScratchpadEntryKind,
 };
 use shared::error::{CoreError, StorageError};
 
-
-use super::*;
 use super::path_ops::*;
+use super::*;
 
 impl ScratchpadStore {
     pub async fn import_external_file(&self, source: &Path) -> Result<ScratchpadEntry, CoreError> {

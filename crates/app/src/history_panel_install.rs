@@ -25,9 +25,7 @@ pub fn factory(port: Arc<dyn HistoryPort>) -> HistoryPanelFactory {
     Rc::new(
         move |replay: SeamHistoryReplay, window: &mut Window, cx: &mut App| -> AnyElement {
             let ui_replay: HistoryReplay =
-                Rc::new(move |sql: &str, conn: Option<&str>, app: &mut App| {
-                    replay(sql, conn, app)
-                });
+                Rc::new(move |sql: &str, conn: Option<&str>, app: &mut App| replay(sql, conn, app));
             let existing = slot.borrow().as_ref().and_then(|weak| weak.upgrade());
             let entity = match existing {
                 Some(entity) => {

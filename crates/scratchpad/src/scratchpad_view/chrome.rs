@@ -11,8 +11,8 @@
 //! - [`ScratchpadChrome`]（`&ScratchpadView`）—— 纯读，出元素、不碰 `&mut self`；
 //! - `impl ScratchpadView` 的 `render_scratchpad`（`&mut self`）—— 唯一入口壳，先做两件
 //!   render 期副作用（首帧触发加载、懒建输入框），再交给边界渲染。
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable;
@@ -583,7 +583,6 @@ impl<'a> ScratchpadChrome<'a> {
 }
 
 impl ScratchpadView {
-
     /// 工具栏布局持久化（2026-12-08 改口径）：把当前布局编码成串写进
     /// `settings.scratchpad.toolbar_layout`；等于出厂布局时写空串（「空串 = 未定制」）。
     ///

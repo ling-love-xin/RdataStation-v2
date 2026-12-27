@@ -55,8 +55,7 @@ impl InsightWorkspacePanel {
         } else {
             None
         };
-        let folded =
-            self.render_card_folded_row(col, &checker, entity, theme, open, explore_badge);
+        let folded = self.render_card_folded_row(col, &checker, entity, theme, open, explore_badge);
         let body = self.render_col_card_body(col, &checker, zone, entity, theme, temp_table);
         Collapsible::new()
             .motion_id(SharedString::from(format!(
@@ -87,15 +86,14 @@ impl InsightWorkspacePanel {
             ColZone::Rules => self.render_col_rules_zone(col, entity, theme),
         }
     }
-
 }
 
+pub(crate) mod body;
 pub(crate) mod boolean;
 pub(crate) mod datetime;
 pub(crate) mod folded;
 pub(crate) mod numeric;
 pub(crate) mod text;
-pub(crate) mod body;
 
 mod zones {
     pub(crate) mod checker;

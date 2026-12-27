@@ -11,15 +11,17 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::assets::IconName;
 use gpui_kit::component::{Root, Sizable as _};
-use gpui_kit::{App, AppContext as _, Bounds, Context, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, WeakEntity, Window, WindowBounds, div, px, size};
+use gpui_kit::{
+    App, AppContext as _, Bounds, Context, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, WeakEntity, Window, WindowBounds, div, px, size,
+};
 use shared::i18n::tr;
 use workbench_shell::window_title::WindowTitleBar;
 
@@ -39,7 +41,8 @@ thread_local! {
 }
 
 /// 打开「密钥」窗口（唯一入口：数据对象面板工具栏）。
-pub fn open_cred_manager(shared: Shared, _window: &mut Window, cx: &mut App) {    let existing = OPEN.with(|slot| slot.borrow().clone());
+pub fn open_cred_manager(shared: Shared, _window: &mut Window, cx: &mut App) {
+    let existing = OPEN.with(|slot| slot.borrow().clone());
     if let Some((handle, view)) = existing {
         let alive = view.upgrade().is_some()
             && handle
@@ -58,7 +61,8 @@ pub fn open_cred_manager(shared: Shared, _window: &mut Window, cx: &mut App) {  
         cx,
     )));
 
-    let slot: Rc<RefCell<Option<gpui_kit::Entity<CredManagerWindow>>>> = Rc::new(RefCell::new(None));
+    let slot: Rc<RefCell<Option<gpui_kit::Entity<CredManagerWindow>>>> =
+        Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
     let origin = shared.clone();
     let open = cx.open_window(options, move |window, cx| {
@@ -117,7 +121,14 @@ pub fn open_cred_form_window(
     let kind = kind.to_string();
     let open = cx.open_window(options, move |window, cx| {
         let view = cx.new(|cx| {
-            CredFormWindow::new(shared.clone(), model.clone(), &kind, existing.clone(), window, cx)
+            CredFormWindow::new(
+                shared.clone(),
+                model.clone(),
+                &kind,
+                existing.clone(),
+                window,
+                cx,
+            )
         });
         settings::SettingsService::apply_window_material(window, cx);
         *slot_in.borrow_mut() = Some(view.clone());
@@ -182,11 +193,8 @@ impl CredFormWindow {
             // 表单窗口不持有项目连接：用进程级当前项目根选 DEK；
             // 未发布项目根时退回全局钥（旧数据 / 测试场景）。
             let root = engine::persistence::analysis_sources::current_project_root();
-            engine::persistence::credentials::decode_keys_for_root(
-                &cred.keys_enc,
-                root.as_deref(),
-            )
-            .ok()
+            engine::persistence::credentials::decode_keys_for_root(&cred.keys_enc, root.as_deref())
+                .ok()
         });
         let mut fields: Vec<(String, bool, gpui_kit::Entity<InputState>)> = Vec::new();
         for key in keys {
@@ -250,23 +258,19 @@ impl Render for CredFormWindow {
         .icon(IconName::KeyRound)
         .subtitle(tr("密文列不回显：留空 = 不改已存的值"));
 
-        let mut body = div()
-            .v_flex()
-            .w_full()
-            .gap_2()
-            .child(
-                div()
-                    .v_flex()
-                    .w_full()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(SharedString::from(format!("{} · 名称", self.kind))),
-                    )
-                    .child(Input::new(&self.name_input)),
-            );
+        let mut body = div().v_flex().w_full().gap_2().child(
+            div()
+                .v_flex()
+                .w_full()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(SharedString::from(format!("{} · 名称", self.kind))),
+                )
+                .child(Input::new(&self.name_input)),
+        );
         if self.cloud {
             body = body.child(
                 div()
@@ -289,23 +293,21 @@ impl Render for CredFormWindow {
             );
         }
         for (key, mask, state) in &self.fields {
-            body = body.child(
-                div()
-                    .v_flex()
-                    .w_full()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(SharedString::from(if *mask {
+            body =
+                body.child(
+                    div()
+                        .v_flex()
+                        .w_full()
+                        .gap_1()
+                        .child(div().text_xs().text_color(muted).child(SharedString::from(
+                            if *mask {
                                 format!("{key}（密文保存）")
                             } else {
                                 key.clone()
-                            })),
-                    )
-                    .child(Input::new(state)),
-            );
+                            },
+                        )))
+                        .child(Input::new(state)),
+                );
         }
 
         let view = self.view.clone();
@@ -515,9 +517,7 @@ impl Render for CredManagerWindow {
 
         let header = WindowTitleBar::new(tr("密钥"))
             .icon(IconName::KeyRound)
-            .subtitle(tr(
-                "数据库凭据给 ATTACH 用；口令只存密文，登记表里只记引用",
-            ));
+            .subtitle(tr("数据库凭据给 ATTACH 用；口令只存密文，登记表里只记引用"));
 
         let view = self.view.clone();
         let footer = div()
@@ -543,9 +543,13 @@ impl Render for CredManagerWindow {
                         });
                     })
             })
-            .child(Button::new("cred-manager-close").small().ghost().label(tr("关闭")).on_click(
-                |_, window, _cx| window.remove_window(),
-            ));
+            .child(
+                Button::new("cred-manager-close")
+                    .small()
+                    .ghost()
+                    .label(tr("关闭"))
+                    .on_click(|_, window, _cx| window.remove_window()),
+            );
 
         div()
             .size_full()

@@ -1,4 +1,4 @@
-﻿// 责任: `MetaPort` 的工作台实现——把文档元数据的"两层、两个载体"落到真实文件系统。
+// 责任: `MetaPort` 的工作台实现——把文档元数据的"两层、两个载体"落到真实文件系统。
 //
 // 载体（为什么是两个）：
 //   - 便携层（书签 / 编码换行缩进 / 绑定意图）落 `file-meta` 的同目录 sidecar
@@ -21,8 +21,8 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use editor_model::contract::svc::{DocSnapshot, MetaPort};
 use editor_model::contract::ContractError;
+use editor_model::contract::svc::{DocSnapshot, MetaPort};
 use editor_model::meta::codec::{self, EXTRA_DOC};
 use editor_model::meta::types::{DocMeta, LocalDocState};
 use workbench::panels::Shared;
@@ -93,9 +93,13 @@ impl WorkbenchMeta {
     }
 
     /// 打开项目的书签表（短命连接，与方法同生命周期）
-    fn bookmark_store(&self, root: &Path) -> Result<engine::persistence::file_bookmark_store::FileBookmarkStore, ContractError> {
-        engine::persistence::file_bookmark_store::FileBookmarkStore::open_project(root)
-            .map_err(|error| ContractError::new(format!("书签库打开失败 {}: {error}", root.display())))
+    fn bookmark_store(
+        &self,
+        root: &Path,
+    ) -> Result<engine::persistence::file_bookmark_store::FileBookmarkStore, ContractError> {
+        engine::persistence::file_bookmark_store::FileBookmarkStore::open_project(root).map_err(
+            |error| ContractError::new(format!("书签库打开失败 {}: {error}", root.display())),
+        )
     }
 
     /// 本机层载体：项目内按相对路径分层，项目外按路径摘要扁平命名
@@ -104,11 +108,12 @@ impl WorkbenchMeta {
     pub(crate) fn local_path(&self, path: &str) -> PathBuf {
         let file = Path::new(path);
         if let Some(root) = (self.project_root)()
-            && let Ok(relative) = file.strip_prefix(&root) {
-                let mut name = relative.to_string_lossy().replace('\\', "/");
-                name.push_str(".json");
-                return paths::ProjectPaths::new(&root).doc_meta_dir().join(name);
-            }
+            && let Ok(relative) = file.strip_prefix(&root)
+        {
+            let mut name = relative.to_string_lossy().replace('\\', "/");
+            name.push_str(".json");
+            return paths::ProjectPaths::new(&root).doc_meta_dir().join(name);
+        }
         // 项目外：全局文档元数据域（`<RDS_HOME>/data/system/doc-meta`）
         paths::data_dir()
             .join("system")
@@ -122,8 +127,9 @@ impl WorkbenchMeta {
     /// `file_bookmarks`，项目外文件不加载（会话内临时物）。
     fn read_portable(&self, path: &str) -> Result<DocMeta, ContractError> {
         let target = self.portable_path(path);
-        let shell = file_meta::read_meta_at(&target)
-            .map_err(|error| ContractError::new(format!("元数据读取失败 {}: {error}", target.display())))?;
+        let shell = file_meta::read_meta_at(&target).map_err(|error| {
+            ContractError::new(format!("元数据读取失败 {}: {error}", target.display()))
+        })?;
         let mut meta = match shell.extra.get(EXTRA_DOC) {
             Some(value) => codec::doc_meta_from_value(value).map_err(|error| {
                 ContractError::new(format!("元数据解析失败 {}: {error}", target.display()))
@@ -142,7 +148,8 @@ impl WorkbenchMeta {
                             .map_err(|error| ContractError::new(format!("书签库读取失败: {error}")))
                     }) {
                         Ok(found) => {
-                            meta.bookmarks = found.rows.into_iter().map(bookmark_from_row).collect();
+                            meta.bookmarks =
+                                found.rows.into_iter().map(bookmark_from_row).collect();
                         }
                         Err(error) => {
                             // 库坏了不该挡住打开文件：降级为空书签，原因进日志
@@ -161,12 +168,15 @@ impl WorkbenchMeta {
         if !target.exists() {
             return Ok(LocalDocState::default());
         }
-        let text = std::fs::read_to_string(&target)
-            .map_err(|error| ContractError::new(format!("本机元数据读取失败 {}: {error}", target.display())))?;
-        let value: serde_json::Value = serde_json::from_str(&text)
-            .map_err(|error| ContractError::new(format!("本机元数据解析失败 {}: {error}", target.display())))?;
-        codec::local_state_from_value(&value)
-            .map_err(|error| ContractError::new(format!("本机元数据结构不符 {}: {error}", target.display())))
+        let text = std::fs::read_to_string(&target).map_err(|error| {
+            ContractError::new(format!("本机元数据读取失败 {}: {error}", target.display()))
+        })?;
+        let value: serde_json::Value = serde_json::from_str(&text).map_err(|error| {
+            ContractError::new(format!("本机元数据解析失败 {}: {error}", target.display()))
+        })?;
+        codec::local_state_from_value(&value).map_err(|error| {
+            ContractError::new(format!("本机元数据结构不符 {}: {error}", target.display()))
+        })
     }
 }
 
@@ -292,16 +302,18 @@ fn now_ms() -> u64 {
 /// 原子写 JSON：同目录临时文件 + rename（失败时旧文件原样保留）
 fn write_json_atomic(target: &Path, value: &impl serde::Serialize) -> Result<(), ContractError> {
     if let Some(parent) = target.parent()
-        && !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                ContractError::new(format!("元数据目录创建失败 {}: {error}", parent.display()))
-            })?;
-        }
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            ContractError::new(format!("元数据目录创建失败 {}: {error}", parent.display()))
+        })?;
+    }
     let text = serde_json::to_string_pretty(value)
         .map_err(|error| ContractError::new(format!("元数据编码失败: {error}")))?;
     let staging = target.with_extension("json.tmp");
-    std::fs::write(&staging, text)
-        .map_err(|error| ContractError::new(format!("元数据写入失败 {}: {error}", staging.display())))?;
+    std::fs::write(&staging, text).map_err(|error| {
+        ContractError::new(format!("元数据写入失败 {}: {error}", staging.display()))
+    })?;
     std::fs::rename(&staging, target).map_err(|error| {
         ContractError::new(format!("元数据落位失败 {}: {error}", target.display()))
     })

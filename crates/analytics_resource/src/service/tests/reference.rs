@@ -242,10 +242,8 @@ async fn t138_reference_trash_cycles_without_touching_source() {
 #[tokio::test]
 async fn t157_duplicate_reference_is_rejected_by_precheck() {
     let (service, dir) = test_service().await;
-    let outside = std::env::temp_dir().join(format!(
-        "ref_dup_{}.csv",
-        uuid::Uuid::new_v4().simple()
-    ));
+    let outside =
+        std::env::temp_dir().join(format!("ref_dup_{}.csv", uuid::Uuid::new_v4().simple()));
     fs::write(&outside, b"a,b\n1,2\n")
         .await
         .expect("write external source");

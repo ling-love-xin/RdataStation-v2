@@ -65,10 +65,7 @@ fn base_dir() -> PathBuf {
             std::fs::create_dir_all(&dir).expect("create temp dir");
             let rt = tokio::runtime::Runtime::new().expect("runtime");
             let manager = rt
-                .block_on(GlobalDatabaseManager::new(
-                    dir.join("global.db"),
-                    2,
-                ))
+                .block_on(GlobalDatabaseManager::new(dir.join("global.db"), 2))
                 .expect("init global db");
             engine::migration::install_global_db_manager(manager).expect("inject singleton");
             std::mem::forget(rt);

@@ -677,9 +677,10 @@ impl CacheVersionManager {
 
                     // 尝试回滚
                     if strategy.can_rollback()
-                        && let Err(rollback_err) = strategy.rollback(conn) {
-                            tracing::error!("回滚失败：{}", rollback_err);
-                        }
+                        && let Err(rollback_err) = strategy.rollback(conn)
+                    {
+                        tracing::error!("回滚失败：{}", rollback_err);
+                    }
 
                     return Err(e);
                 }

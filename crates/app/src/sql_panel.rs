@@ -86,7 +86,8 @@ pub fn open_explain(
 /// 两份清单都是**静态解析**，方言只影响解析器选哪套语法；认不出就按 `Ansi` 解，
 /// 不因为方言缺失而拒绝打开（拒绝只会让用户以为按钮坏了）。
 fn resolve_dialect(slug: Option<&str>) -> SqlDialect {
-    slug.and_then(SqlDialect::from_name).unwrap_or(SqlDialect::Ansi)
+    slug.and_then(SqlDialect::from_name)
+        .unwrap_or(SqlDialect::Ansi)
 }
 
 /// 快照 → 只读对话框（标题取 `kind`，内容取 ui 的纯渲染，页脚：复制源码 + 关闭）

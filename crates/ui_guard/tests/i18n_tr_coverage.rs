@@ -44,20 +44,62 @@ const BASELINE: &[(&str, usize)] = &[
     ("crates/analytics_resource/src/dialogs/origin_chain.rs", 2),
     ("crates/analytics_resource/src/dialogs/stale_base.rs", 4),
     ("crates/analytics_resource/src/dialogs/version/render.rs", 2),
-    ("crates/analytics_resource/src/resource_host/detail_actions.rs", 4),
-    ("crates/analytics_resource/src/resource_view/list_delegate/menu.rs", 3),
-    ("crates/analytics_resource/src/resource_view/panel_render/chrome.rs", 4),
-    ("crates/connection_dialog/src/components/config_center.rs", 5),
-    ("crates/connection_dialog/src/components/config_center_vault.rs", 6),
-    ("crates/connection_dialog/src/components/connection_dialog/footer.rs", 5),
-    ("crates/connection_dialog/src/components/connection_dialog/helpers/net_summary.rs", 9),
-    ("crates/connection_dialog/src/components/connection_dialog/helpers/ref_picker.rs", 4),
-    ("crates/connection_dialog/src/components/connection_dialog/managers.rs", 11),
-    ("crates/connection_dialog/src/components/connection_dialog/mod.rs", 1),
-    ("crates/connection_dialog/src/components/connection_dialog/render.rs", 3),
-    ("crates/connection_dialog/src/components/connection_dialog/side_panel.rs", 7),
-    ("crates/connection_dialog/src/components/connection_dialog/state.rs", 3),
-    ("crates/connection_dialog/src/services/connection_service/network.rs", 2),
+    (
+        "crates/analytics_resource/src/resource_host/detail_actions.rs",
+        4,
+    ),
+    (
+        "crates/analytics_resource/src/resource_view/list_delegate/menu.rs",
+        3,
+    ),
+    (
+        "crates/analytics_resource/src/resource_view/panel_render/chrome.rs",
+        4,
+    ),
+    (
+        "crates/connection_dialog/src/components/config_center.rs",
+        5,
+    ),
+    (
+        "crates/connection_dialog/src/components/config_center_vault.rs",
+        6,
+    ),
+    (
+        "crates/connection_dialog/src/components/connection_dialog/footer.rs",
+        5,
+    ),
+    (
+        "crates/connection_dialog/src/components/connection_dialog/helpers/net_summary.rs",
+        9,
+    ),
+    (
+        "crates/connection_dialog/src/components/connection_dialog/helpers/ref_picker.rs",
+        4,
+    ),
+    (
+        "crates/connection_dialog/src/components/connection_dialog/managers.rs",
+        11,
+    ),
+    (
+        "crates/connection_dialog/src/components/connection_dialog/mod.rs",
+        1,
+    ),
+    (
+        "crates/connection_dialog/src/components/connection_dialog/render.rs",
+        3,
+    ),
+    (
+        "crates/connection_dialog/src/components/connection_dialog/side_panel.rs",
+        7,
+    ),
+    (
+        "crates/connection_dialog/src/components/connection_dialog/state.rs",
+        3,
+    ),
+    (
+        "crates/connection_dialog/src/services/connection_service/network.rs",
+        2,
+    ),
     ("crates/database/src/nav_view/actions.rs", 1),
     ("crates/database/src/nav_view/editors.rs", 4),
     ("crates/insight/src/workspace/probe_dialog.rs", 3),
@@ -76,20 +118,41 @@ const BASELINE: &[(&str, usize)] = &[
     ("crates/result_panel/src/panel/dialog.rs", 1),
     ("crates/result_panel/src/panel/render.rs", 4),
     ("crates/scratchpad/src/scratchpad_view/actions.rs", 2),
-    ("crates/scratchpad/src/scratchpad_view/actions_clipboard.rs", 1),
-    ("crates/scratchpad/src/scratchpad_view/actions_dialogs.rs", 2),
+    (
+        "crates/scratchpad/src/scratchpad_view/actions_clipboard.rs",
+        1,
+    ),
+    (
+        "crates/scratchpad/src/scratchpad_view/actions_dialogs.rs",
+        2,
+    ),
     ("crates/scratchpad/src/scratchpad_view/chrome_dialogs.rs", 7),
     ("crates/scratchpad/src/scratchpad_view/chrome_header.rs", 1),
-    ("crates/scratchpad/src/scratchpad_view/chrome_refs_trash.rs", 4),
+    (
+        "crates/scratchpad/src/scratchpad_view/chrome_refs_trash.rs",
+        4,
+    ),
     ("crates/settings/src/skeleton.rs", 1),
     // 5 = i18n 自测**故意**用未登记词（`tr("未登记词")`、`tr_fmt("未登记的模板 {} 与 {}")`
     // 等），用来验证「未登记 → 回退中文」这条路径。它们永远不该进词表，故留在基线。
     ("crates/shared/src/i18n.rs", 5),
     ("crates/workbench/src/components/add_source/dialog.rs", 103),
-    ("crates/workbench/src/components/add_source/file_form_window.rs", 13),
-    ("crates/workbench/src/components/add_source/registry_host.rs", 1),
-    ("crates/workbench/src/components/add_source/registry_view.rs", 20),
-    ("crates/workbench/src/components/add_source/source_form_window.rs", 23),
+    (
+        "crates/workbench/src/components/add_source/file_form_window.rs",
+        13,
+    ),
+    (
+        "crates/workbench/src/components/add_source/registry_host.rs",
+        1,
+    ),
+    (
+        "crates/workbench/src/components/add_source/registry_view.rs",
+        20,
+    ),
+    (
+        "crates/workbench/src/components/add_source/source_form_window.rs",
+        23,
+    ),
     ("crates/workbench/src/components/add_source/window.rs", 22),
     ("crates/workbench/src/components/cred_manager.rs", 11),
     ("crates/workbench/src/components/engine_capabilities.rs", 5),
@@ -98,7 +161,10 @@ const BASELINE: &[(&str, usize)] = &[
     ("crates/workbench/src/panels/audit_view/mod.rs", 8),
     ("crates/workbench/src/panels/data_objects_tab.rs", 20),
     ("crates/workbench/src/panels/editor.rs", 2),
-    ("crates/workbench/src/panels/plugin_manager/extensions.rs", 1),
+    (
+        "crates/workbench/src/panels/plugin_manager/extensions.rs",
+        1,
+    ),
     ("crates/workbench/src/unlock.rs", 7),
     ("crates/workbench/src/view/actions.rs", 2),
     ("crates/workbench/src/view/dock.rs", 1),
@@ -310,11 +376,17 @@ fn keys_from_line_handles_boundaries_and_escapes() {
     // 正常调用
     assert_eq!(keys_from_line(r#"Text::new(tr("数据源"))"#), vec!["数据源"]);
     // 模块路径前缀
-    assert_eq!(keys_from_line(r#"shared::i18n::tr_fmt("已限定 {} 个库", &[&n])"#), vec!["已限定 {} 个库"]);
+    assert_eq!(
+        keys_from_line(r#"shared::i18n::tr_fmt("已限定 {} 个库", &[&n])"#),
+        vec!["已限定 {} 个库"]
+    );
     // `push_str("` 里含 `str("`，不是调用
     assert_eq!(keys_from_line(r#"out.push_str("…")"#), Vec::<String>::new());
     // `tr_dyn` 的第一个字面量参数不是词表键（入参是运行时值），不该命中
-    assert_eq!(keys_from_line(r#"tr_dyn(&row.label)"#), Vec::<String>::new());
+    assert_eq!(
+        keys_from_line(r#"tr_dyn(&row.label)"#),
+        Vec::<String>::new()
+    );
     // 转义引号还原成原字符，与词表键同形
     assert_eq!(
         keys_from_line(r#"tr("挂成 catalog，\"别名\".schema 可查")"#),

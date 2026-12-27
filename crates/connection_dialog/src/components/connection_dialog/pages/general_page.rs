@@ -89,7 +89,9 @@ fn session_entry<H: 'static>(
                 .min_w(rems(0.))
                 .text_xs()
                 .text_color(theme.colors.muted_foreground)
-                .child(tr("默认 schema 与连接保活不在本页：它们只影响建连之后的会话")),
+                .child(tr(
+                    "默认 schema 与连接保活不在本页：它们只影响建连之后的会话",
+                )),
         )
         .child(
             Button::new("goto-session-init")
@@ -304,7 +306,10 @@ pub(crate) fn capability_section_ui<H: 'static>(p: GeneralPage<'_, H>) -> Div {
         .w_full()
         .v_flex()
         .gap(rems(GAP_SM))
-        .child(hint_line(theme, tr("只读：来自驱动声明的 capabilities，不是可配置项")))
+        .child(hint_line(
+            theme,
+            tr("只读：来自驱动声明的 capabilities，不是可配置项"),
+        ))
         .child(capability_panel);
     make_section(
         "capability",

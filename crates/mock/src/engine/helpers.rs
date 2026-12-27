@@ -483,4 +483,3 @@ pub(crate) fn value_to_sql_literal(val: &duckdb::types::Value) -> String {
 pub(crate) fn quote_sql_text(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
-

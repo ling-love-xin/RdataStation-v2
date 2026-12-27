@@ -124,12 +124,13 @@ impl ProjectConnectionStore {
             }));
         }
         if let Some(ref h) = conn.host
-            && h.is_empty() {
-                return Err(CoreError::common(CommonError::InvalidArgument {
-                    param: "host".to_string(),
-                    reason: "主机地址不能为空字符串".to_string(),
-                }));
-            }
+            && h.is_empty()
+        {
+            return Err(CoreError::common(CommonError::InvalidArgument {
+                param: "host".to_string(),
+                reason: "主机地址不能为空字符串".to_string(),
+            }));
+        }
 
         let sqlite = self.db_manager.sqlite_pool().acquire().await?;
 

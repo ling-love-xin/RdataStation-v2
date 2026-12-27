@@ -95,7 +95,10 @@ pub fn build(results: &Results, query: &Query) -> Panel {
         let row = Row::of(hit);
         match groups.iter_mut().find(|group| group.name == name) {
             Some(group) => group.rows.push(row),
-            None => groups.push(Group { name, rows: vec![row] }),
+            None => groups.push(Group {
+                name,
+                rows: vec![row],
+            }),
         }
     }
     Panel {
@@ -109,7 +112,11 @@ pub fn build(results: &Results, query: &Query) -> Panel {
 /// 按字节区间切成三段；区间非字符边界 / 越界时整串进 `head`（不高亮，不切坏字符）
 fn split_at(title: &str, span: (usize, usize)) -> (String, String, String) {
     let (start, end) = span;
-    if start == end || end > title.len() || !title.is_char_boundary(start) || !title.is_char_boundary(end) {
+    if start == end
+        || end > title.len()
+        || !title.is_char_boundary(start)
+        || !title.is_char_boundary(end)
+    {
         return (title.to_string(), String::new(), String::new());
     }
     (

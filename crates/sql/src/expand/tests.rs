@@ -137,7 +137,12 @@ fn no_star_means_no_work() {
         "没有星号就直接不做"
     );
     assert!(
-        expand_stars("SELECT count(*) FROM shop.orders", SqlDialect::Duckdb, &tables).is_none(),
+        expand_stars(
+            "SELECT count(*) FROM shop.orders",
+            SqlDialect::Duckdb,
+            &tables
+        )
+        .is_none(),
         "count(*) 不是通配投影，不展开"
     );
 }

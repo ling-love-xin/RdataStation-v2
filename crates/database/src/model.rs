@@ -15,8 +15,7 @@ use serde::{Deserialize, Serialize};
 /// 连接来源标识（决定可见性与生命周期）。
 ///
 /// 与 engine `id_prefix` 一一对应：`P_` / `G_`。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum NavSource {
     /// 项目连接（`P_`，仅当前项目可见）
     #[default]
@@ -24,7 +23,6 @@ pub enum NavSource {
     /// 全局连接（`G_`，所有项目可见）
     Global,
 }
-
 
 impl NavSource {
     /// 来源短码（UI 默认展示，§2.3）

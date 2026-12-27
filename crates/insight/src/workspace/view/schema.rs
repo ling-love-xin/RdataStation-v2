@@ -3,13 +3,13 @@
 //! 四个区**都渲染**（哪怕为空）：空区的意义是「检查过、没问题」，直接隐藏会让人以为
 //! 这项没做。健康条上的导出是**导出你看到的这份结论**（内容由面板算好，宿主只选路径写文件）。
 
-use shared::i18n::tr;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::accordion::Accordion;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Icon, IconName, Sizable as _, Size, Theme};
 use gpui_kit::*;
+use shared::i18n::tr;
 
 use super::{grade_color, muted_line};
 use crate::insight_view::InsightView;

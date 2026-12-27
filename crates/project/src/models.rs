@@ -302,7 +302,10 @@ mod tests {
         assert_eq!(file.display_name.as_deref(), Some("sales-2026"));
 
         let json = serde_json::to_string(&file).unwrap();
-        assert!(json.contains("\"display_name\":\"sales-2026\""), "实际：{json}");
+        assert!(
+            json.contains("\"display_name\":\"sales-2026\""),
+            "实际：{json}"
+        );
     }
 
     #[test]

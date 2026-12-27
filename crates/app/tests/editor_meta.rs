@@ -97,7 +97,8 @@ fn portable_round_trip_keeps_scratchpad_bookmarks_and_schema_version() {
         "不再往草稿目录写 .{{name}}.meta.json"
     );
     let shell: file_meta::FileMeta =
-        serde_json::from_str(&fs::read_to_string(&sidecar).expect("sidecar 可读")).expect("合法 JSON");
+        serde_json::from_str(&fs::read_to_string(&sidecar).expect("sidecar 可读"))
+            .expect("合法 JSON");
     assert_eq!(
         shell.schema_version,
         file_meta::FileMeta::default().schema_version,
@@ -106,7 +107,10 @@ fn portable_round_trip_keeps_scratchpad_bookmarks_and_schema_version() {
     assert_eq!(shell.bookmarks.len(), 2, "旧字段 bookmarks 同步一份");
     assert_eq!(shell.bookmarks[0].line, 3);
     assert_eq!(shell.bookmarks[0].label, "review");
-    assert!(shell.extra.contains_key(EXTRA_DOC), "新语义进编辑器命名空间");
+    assert!(
+        shell.extra.contains_key(EXTRA_DOC),
+        "新语义进编辑器命名空间"
+    );
 
     let snapshot = store.snapshot(&path).expect("快照可读");
     assert_eq!(snapshot.portable, meta, "往返一致（含书签锚点与绑定意图）");
@@ -125,9 +129,16 @@ fn bookmarks_of_project_files_land_in_the_project_db() {
 
     let sidecar = file_meta::meta_path(std::path::Path::new(&path));
     let shell: file_meta::FileMeta =
-        serde_json::from_str(&fs::read_to_string(&sidecar).expect("sidecar 可读")).expect("合法 JSON");
-    assert!(shell.bookmarks.is_empty(), "普通文件的书签不再写 sidecar 旧字段");
-    assert!(shell.extra.contains_key(EXTRA_DOC), "编码 / 换行 / 绑定意图仍写");
+        serde_json::from_str(&fs::read_to_string(&sidecar).expect("sidecar 可读"))
+            .expect("合法 JSON");
+    assert!(
+        shell.bookmarks.is_empty(),
+        "普通文件的书签不再写 sidecar 旧字段"
+    );
+    assert!(
+        shell.extra.contains_key(EXTRA_DOC),
+        "编码 / 换行 / 绑定意图仍写"
+    );
 
     assert!(
         project.join(".RSmeta").join("project.db").exists(),
@@ -137,7 +148,10 @@ fn bookmarks_of_project_files_land_in_the_project_db() {
     // 换一个端口实例（模拟重开工作台）：书签从库里读回，其余便携字段照旧
     let reopened = WorkbenchMeta::with_root(Some(project.clone()));
     let snapshot = reopened.snapshot(&path).expect("快照可读");
-    assert_eq!(snapshot.portable.bookmarks, meta.bookmarks, "跨实例复现书签");
+    assert_eq!(
+        snapshot.portable.bookmarks, meta.bookmarks,
+        "跨实例复现书签"
+    );
     assert_eq!(snapshot.portable.encoding.as_deref(), Some("utf-8"));
 
     // 清空书签 = 删行，不留空记录
@@ -146,7 +160,11 @@ fn bookmarks_of_project_files_land_in_the_project_db() {
     reopened.save_doc(&path, &cleared).expect("清书签");
     let after = reopened.snapshot(&path).expect("快照可读");
     assert!(after.portable.bookmarks.is_empty(), "清空后读回为空");
-    assert_eq!(after.portable.encoding.as_deref(), Some("utf-8"), "其余字段不受影响");
+    assert_eq!(
+        after.portable.encoding.as_deref(),
+        Some("utf-8"),
+        "其余字段不受影响"
+    );
 }
 
 #[test]
@@ -159,7 +177,10 @@ fn bookmarks_of_files_outside_any_project_are_session_only() {
 
     store.save_doc(&path, &rich_meta()).expect("其余字段照写");
     let snapshot = store.snapshot(&path).expect("快照可读");
-    assert!(snapshot.portable.bookmarks.is_empty(), "项目外没有归属库，书签不落盘");
+    assert!(
+        snapshot.portable.bookmarks.is_empty(),
+        "项目外没有归属库，书签不落盘"
+    );
     assert_eq!(
         snapshot.portable.encoding.as_deref(),
         Some("utf-8"),
@@ -192,19 +213,29 @@ fn clearing_the_editor_segment_keeps_foreign_keys() {
 
     // 草稿箱先写了自己的 key（模拟同目录 sidecar 的共用方）
     let mut shell = file_meta::FileMeta::default();
-    shell
-        .extra
-        .insert("scratchpad.file".to_string(), serde_json::json!({ "tag": "hot" }));
-    fs::write(&sidecar, serde_json::to_string_pretty(&shell).expect("可编码")).expect("可写");
+    shell.extra.insert(
+        "scratchpad.file".to_string(),
+        serde_json::json!({ "tag": "hot" }),
+    );
+    fs::write(
+        &sidecar,
+        serde_json::to_string_pretty(&shell).expect("可编码"),
+    )
+    .expect("可写");
 
     store.save_doc(&path, &rich_meta()).expect("编辑器段可写");
-    store.save_doc(&path, &DocMeta::default()).expect("编辑器段可清");
+    store
+        .save_doc(&path, &DocMeta::default())
+        .expect("编辑器段可清");
 
     assert!(sidecar.exists(), "别人的 key 还在，文件不能删");
     let shell: file_meta::FileMeta =
         serde_json::from_str(&fs::read_to_string(&sidecar).expect("可读")).expect("合法 JSON");
     assert!(!shell.extra.contains_key(EXTRA_DOC), "编辑器段已移除");
-    assert!(shell.extra.contains_key("scratchpad.file"), "草稿箱段原样保留");
+    assert!(
+        shell.extra.contains_key("scratchpad.file"),
+        "草稿箱段原样保留"
+    );
     assert!(shell.bookmarks.is_empty());
 }
 
@@ -230,7 +261,9 @@ fn local_state_lands_under_project_doc_meta() {
     let snapshot = store.snapshot(&path).expect("快照可读");
     assert_eq!(snapshot.local, state);
 
-    store.save_local(&path, &LocalDocState::default()).expect("可清");
+    store
+        .save_local(&path, &LocalDocState::default())
+        .expect("可清");
     assert!(!expected.exists(), "空状态删除本机缓存文件");
 }
 

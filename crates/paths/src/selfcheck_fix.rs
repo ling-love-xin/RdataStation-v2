@@ -250,7 +250,10 @@ mod tests {
 
         let log = home.join("logs").join("selfcheck").join("deleted-1234.log");
         let text = std::fs::read_to_string(&log).expect("账本应存在");
-        assert!(text.contains("sql_history.json"), "账本要写清删了什么：{text}");
+        assert!(
+            text.contains("sql_history.json"),
+            "账本要写清删了什么：{text}"
+        );
 
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -304,7 +307,12 @@ mod tests {
         let findings = scan_home(&home);
         let applied = apply(&findings, &home, 1);
         assert!(!log.exists(), "原位置应已搬走");
-        assert!(home.join("logs").join("panic").join("panic-42.log").exists());
+        assert!(
+            home.join("logs")
+                .join("panic")
+                .join("panic-42.log")
+                .exists()
+        );
         assert_eq!(applied.relocated.len(), 1, "{applied:?}");
         assert!(applied.deleted.is_empty());
 

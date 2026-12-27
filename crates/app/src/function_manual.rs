@@ -9,11 +9,11 @@
 // 这条命令（`help.function-manual`）本来就在 `edit_commands::route` 里归 Host。
 
 use editor_ui::panel::EditorView;
-use gpui_kit::component::command::{Command, CommandItem, CommandState};
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::command::{Command, CommandItem, CommandState};
 use gpui_kit::*;
 
-use rds_sql::{ManualEntry, MANUAL};
+use rds_sql::{MANUAL, ManualEntry};
 
 /// 打开函数手册，并把它绑在 `view` 这份文档上（确认后插进这份文档）
 pub fn open(window: &mut Window, cx: &mut App, view: Entity<EditorView>) {
@@ -51,7 +51,9 @@ pub fn open(window: &mut Window, cx: &mut App, view: Entity<EditorView>) {
 /// `label` 只放函数名（面板会按它高亮命中）；中文描述、分类与别名都进 `keywords`，
 /// 这样"拼接""窗口"这类中文输入也能搜到（目录本身已按这个口径写过关键词）。
 fn command_item(entry: &ManualEntry) -> CommandItem {
-    CommandItem::new().label(entry.name).keywords(keywords_for(entry))
+    CommandItem::new()
+        .label(entry.name)
+        .keywords(keywords_for(entry))
 }
 
 /// 检索关键词（从目录条目现算，纯函数便于钉口径）
@@ -88,9 +90,10 @@ mod tests {
             "分类名必须进关键词：{keywords:?}"
         );
         assert!(
-            entry.keywords.iter().all(|alias| keywords
+            entry
+                .keywords
                 .iter()
-                .any(|word| word.as_ref() == *alias)),
+                .all(|alias| keywords.iter().any(|word| word.as_ref() == *alias)),
             "目录里的别名一个都不能丢：{keywords:?}"
         );
     }

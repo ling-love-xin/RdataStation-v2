@@ -1,10 +1,14 @@
 //! 字段区渲染：列编辑区的字段行。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 impl MockDetailView {
-    pub(crate) fn render_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_fields(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         // 每张 tab 的列操作都落回它自己那份配置
         let config_id = self.table_id();
         // 卡片 / chip / 按钮的形态都从 `style` 原语取，这里只留卡片说明行的两色
@@ -22,7 +26,9 @@ impl MockDetailView {
             return div()
                 .text_xs()
                 .text_color(muted)
-                .child(tr("暂无列：在这张 tab 里点「导入结构」或「＋ 加列」开始造表。"))
+                .child(tr(
+                    "暂无列：在这张 tab 里点「导入结构」或「＋ 加列」开始造表。",
+                ))
                 .into_any_element();
         }
         let columns = {
@@ -33,7 +39,9 @@ impl MockDetailView {
             return div()
                 .text_xs()
                 .text_color(muted)
-                .child(tr("没有匹配的列——清空「筛选列」看全部（匹配列名与生成器名）。"))
+                .child(tr(
+                    "没有匹配的列——清空「筛选列」看全部（匹配列名与生成器名）。",
+                ))
                 .into_any_element();
         }
 
@@ -70,8 +78,9 @@ impl MockDetailView {
                 .dependency
                 .as_ref()
                 .map(|dep| format!("↳ 引用 {}.{}", dep.ref_table, dep.ref_column));
-            let ref_note =
-                column.def.dependency.is_some().then_some("引用目标仅支持自增主键，按自增规律推算取值域，不读取父表已生成的数据。");
+            let ref_note = column.def.dependency.is_some().then_some(
+                "引用目标仅支持自增主键，按自增规律推算取值域，不读取父表已生成的数据。",
+            );
             let panel = self.panel.clone();
             let entity = cx.entity();
             let is_first = index == 0;
@@ -155,7 +164,7 @@ impl MockDetailView {
                     .on_click(move |_, _, app| {
                         panel.update(app, |panel, cx| {
                             {
- let config = config_id;
+                                let config = config_id;
                                 panel.focus_config(config);
                             }
                             panel.move_column(id, true, cx)
@@ -173,7 +182,7 @@ impl MockDetailView {
                     .on_click(move |_, _, app| {
                         panel.update(app, |panel, cx| {
                             {
- let config = config_id;
+                                let config = config_id;
                                 panel.focus_config(config);
                             }
                             panel.move_column(id, false, cx)
@@ -190,7 +199,7 @@ impl MockDetailView {
                     .on_click(move |_, _, app| {
                         panel.update(app, |panel, cx| {
                             {
- let config = config_id;
+                                let config = config_id;
                                 panel.focus_config(config);
                             }
                             panel.duplicate_column(id, cx)
@@ -207,7 +216,7 @@ impl MockDetailView {
                     .on_click(move |_, _, app| {
                         panel.update(app, |panel, cx| {
                             {
- let config = config_id;
+                                let config = config_id;
                                 panel.focus_config(config);
                             }
                             panel.remove_column(id, cx)
@@ -266,25 +275,22 @@ impl MockDetailView {
                 .child(name_cell)
                 // 生成器入口 = 编辑入口（同一个对话框：选生成器 + 调参数）
                 .child(
-                    div()
-                        .flex_none()
-                        .overflow_hidden()
-                        .child(
-                            button(
-                                SharedString::from(format!("mock-gen-{id}")),
-                                label,
-                                ActionKind::Quiet,
-                            )
-                            .xsmall()
-                            .dropdown_caret(true)
-                            .tooltip(tr("打开列编辑：选生成器 + 调参数（同一处改完再应用）"))
-                            .tooltip_show_delay(TOOLTIP_DELAY)
-                            .on_click(move |_, window, app| {
-                                entity.update(app, |view, cx| {
-                                    view.open_column_dialog(id, window, cx);
-                                });
-                            }),
-                        ),
+                    div().flex_none().overflow_hidden().child(
+                        button(
+                            SharedString::from(format!("mock-gen-{id}")),
+                            label,
+                            ActionKind::Quiet,
+                        )
+                        .xsmall()
+                        .dropdown_caret(true)
+                        .tooltip(tr("打开列编辑：选生成器 + 调参数（同一处改完再应用）"))
+                        .tooltip_show_delay(TOOLTIP_DELAY)
+                        .on_click(move |_, window, app| {
+                            entity.update(app, |view, cx| {
+                                view.open_column_dialog(id, window, cx);
+                            });
+                        }),
+                    ),
                 )
                 .child(summary_el)
                 // 三个 chip（类型 / 置信度 / 引用）挪到右侧：左边是「字段 + 生成器 + 参数」的工作区，

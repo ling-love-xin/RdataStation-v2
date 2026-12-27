@@ -1,6 +1,5 @@
 //! 插件管理页整页骨架：标题行 / 统计 / 反馈 / 筛选 / 滚动卡片区 / 右侧详情。
 
-use shared::i18n::tr;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
@@ -10,14 +9,15 @@ use gpui_kit::component::separator::Separator;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme, IconName, Sizable, Size, WindowExt as _};
 use gpui_kit::{Context, Div, FontWeight, IntoElement, SharedString, Window, div, rems};
+use shared::i18n::tr;
 
 // 面板顶部工具栏的统一容器（高度 / 内距 / 分隔线 / 左右槽都归它）。
 use workbench_shell::panel_toolbar::PanelToolbar;
 
 use super::widgets::{
-    driver_registry_rows, filtered_plugins, plugin_driver_chain, plugin_driver_stats,
-    plugin_driver_stats_label, plugin_state_is_active, plugin_stats, DriverChainLevel,
-    DriverRegistryStatus,
+    DriverChainLevel, DriverRegistryStatus, driver_registry_rows, filtered_plugins,
+    plugin_driver_chain, plugin_driver_stats, plugin_driver_stats_label, plugin_state_is_active,
+    plugin_stats,
 };
 use super::*;
 use crate::ui;
@@ -121,27 +121,23 @@ impl PluginManagerPanel {
         // 批量入口放在统计行右侧：用户看到「已停用 N」时，下一步通常就是把这批拉起来。
         // 停用全部会一次性改变所有驱动可见性，必须先确认；启用全部只碰 Inactive，无需确认。
         let busy = snapshot.progress.is_some();
-        let mut stats_row = stats_row
-            .child(div().flex_1())
-            .child(
-                Button::new("plugin-manager-enable-all")
-                    .ghost()
-                    .label(SharedString::from(format!(
-                        "启用全部已停用（{}）",
-                        stats.disabled
-                    )))
-                    .with_size(Size::XSmall)
-                    .tooltip(tr("启用并激活当前所有已停用的插件"))
-                    .disabled(busy || stats.disabled == 0)
-                    .on_click({
-                        let manager = cx.entity();
-                        move |_, _, app| {
-                            manager.update(app, |this, cx| {
-                                this.set_all_plugins_enabled(true, cx)
-                            });
-                        }
-                    }),
-            );
+        let mut stats_row = stats_row.child(div().flex_1()).child(
+            Button::new("plugin-manager-enable-all")
+                .ghost()
+                .label(SharedString::from(format!(
+                    "启用全部已停用（{}）",
+                    stats.disabled
+                )))
+                .with_size(Size::XSmall)
+                .tooltip(tr("启用并激活当前所有已停用的插件"))
+                .disabled(busy || stats.disabled == 0)
+                .on_click({
+                    let manager = cx.entity();
+                    move |_, _, app| {
+                        manager.update(app, |this, cx| this.set_all_plugins_enabled(true, cx));
+                    }
+                }),
+        );
         // 出错行单独给批量重试：冲突方停掉后，另一个插件不会因清单未变而自动恢复。
         if stats.error > 0 {
             stats_row = stats_row.child(
@@ -157,50 +153,47 @@ impl PluginManagerPanel {
                     .on_click({
                         let manager = cx.entity();
                         move |_, _, app| {
-                            manager.update(app, |this, cx| {
-                                this.retry_all_failed_plugins(cx)
-                            });
+                            manager.update(app, |this, cx| this.retry_all_failed_plugins(cx));
                         }
                     }),
             );
         }
-        let stats_row = stats_row
-            .child(
-                Button::new("plugin-manager-disable-all")
-                    .ghost()
-                    .label(SharedString::from(format!(
-                        "停用全部已启用（{}）",
-                        stats.enabled
-                    )))
-                    .with_size(Size::XSmall)
-                    .tooltip(tr("停用当前所有已启用插件（会先确认）"))
-                    .disabled(busy || stats.enabled == 0)
-                    .on_click({
-                        let manager = cx.entity();
-                        let count = stats.enabled;
-                        move |_, window, app| {
+        let stats_row = stats_row.child(
+            Button::new("plugin-manager-disable-all")
+                .ghost()
+                .label(SharedString::from(format!(
+                    "停用全部已启用（{}）",
+                    stats.enabled
+                )))
+                .with_size(Size::XSmall)
+                .tooltip(tr("停用当前所有已启用插件（会先确认）"))
+                .disabled(busy || stats.enabled == 0)
+                .on_click({
+                    let manager = cx.entity();
+                    let count = stats.enabled;
+                    move |_, window, app| {
+                        let manager = manager.clone();
+                        window.open_alert_dialog(app, move |alert, _window, _cx| {
                             let manager = manager.clone();
-                            window.open_alert_dialog(app, move |alert, _window, _cx| {
-                                let manager = manager.clone();
-                                alert
-                                    .confirm()
-                                    .title(tr("停用全部已启用插件"))
-                                    .description(SharedString::from(format!(
-                                        "将停用 {count} 个已启用插件，驱动会立即从连接下拉中移除。\n\
+                            alert
+                                .confirm()
+                                .title(tr("停用全部已启用插件"))
+                                .description(SharedString::from(format!(
+                                    "将停用 {count} 个已启用插件，驱动会立即从连接下拉中移除。\n\
                                          插件目录与 plugin-data 都会保留，可随时重新启用。"
-                                    )))
-                                    .ok_text("停用全部")
-                                    .cancel_text(tr("取消"))
-                                    .on_ok(move |_window, _cx, cx| {
-                                        manager.update(cx, |this, cx| {
-                                            this.set_all_plugins_enabled(false, cx)
-                                        });
-                                        true
-                                    })
-                            });
-                        }
-                    }),
-            );
+                                )))
+                                .ok_text("停用全部")
+                                .cancel_text(tr("取消"))
+                                .on_ok(move |_window, _cx, cx| {
+                                    manager.update(cx, |this, cx| {
+                                        this.set_all_plugins_enabled(false, cx)
+                                    });
+                                    true
+                                })
+                        });
+                    }
+                }),
+        );
 
         // 驱动链路：把「插件在、下拉空」的四段成败摊开，卡点写在同一行。
         let chain = plugin_driver_chain(&snapshot.plugins);
@@ -259,14 +252,15 @@ impl PluginManagerPanel {
                 let id = plugin_id.clone();
                 let manager = cx.entity();
                 chain_row = chain_row.child(
-                    Button::new(SharedString::from(format!("plugin-chain-disable-{plugin_id}")))
-                        .ghost()
-                        .label(SharedString::from(format!("停用 {plugin_id}")))
-                        .with_size(Size::Small)
-                        .on_click(move |_, _, app| {
-                            manager
-                                .update(app, |this, cx| this.disable_plugin(id.clone(), cx));
-                        }),
+                    Button::new(SharedString::from(format!(
+                        "plugin-chain-disable-{plugin_id}"
+                    )))
+                    .ghost()
+                    .label(SharedString::from(format!("停用 {plugin_id}")))
+                    .with_size(Size::Small)
+                    .on_click(move |_, _, app| {
+                        manager.update(app, |this, cx| this.disable_plugin(id.clone(), cx));
+                    }),
                 );
             }
         }
@@ -449,7 +443,7 @@ impl PluginManagerPanel {
             .child(
                 div()
                     .text_color(theme.colors.muted_foreground)
-                    .child(tr("留痕只为可查，失败原因原样保留"))
+                    .child(tr("留痕只为可查，失败原因原样保留")),
             )
             .child(div().flex_1());
 
@@ -471,12 +465,8 @@ impl PluginManagerPanel {
                     .on_click({
                         let manager = cx.entity();
                         move |ix, _window, app| {
-                            if let Some(filter) =
-                                widgets::OperationResultFilter::ALL.get(*ix)
-                            {
-                                manager.update(app, |this, cx| {
-                                    this.set_ops_filter(*filter, cx)
-                                });
+                            if let Some(filter) = widgets::OperationResultFilter::ALL.get(*ix) {
+                                manager.update(app, |this, cx| this.set_ops_filter(*filter, cx));
                             }
                         }
                     }),
@@ -505,7 +495,9 @@ impl PluginManagerPanel {
                         "导出 JSON".to_string()
                     }))
                     .with_size(Size::XSmall)
-                    .tooltip(tr("把最近 1000 条留痕写成 JSON（排障用），落到全局目录的 exports/"))
+                    .tooltip(tr(
+                        "把最近 1000 条留痕写成 JSON（排障用），落到全局目录的 exports/",
+                    ))
                     .on_click({
                         let manager = cx.entity();
                         move |_, _, app| {
@@ -513,121 +505,118 @@ impl PluginManagerPanel {
                         }
                     }),
             )
-            .children(ops_export.0.clone().map(|note| {
-                div()
-                    .text_color(theme.colors.success)
-                    .child(note)
-            }))
-            .children(ops_export.1.clone().map(|error| {
-                div()
-                    .text_color(theme.colors.danger)
-                    .child(error)
-            }));
+            .children(
+                ops_export
+                    .0
+                    .clone()
+                    .map(|note| div().text_color(theme.colors.success).child(note)),
+            )
+            .children(
+                ops_export
+                    .1
+                    .clone()
+                    .map(|error| div().text_color(theme.colors.danger).child(error)),
+            );
 
-        let ops_table = (self.show_operations()).then(|| {
-            let mut table = div()
-                .v_flex()
-                .gap_1()
-                .px_4()
-                .py_2()
-                .border_b(ui::HAIRLINE)
-                .border_color(theme.colors.border)
-                .text_xs();
-            if let Some(error) = ops_snapshot.2.clone() {
-                // 表不在 / 读不到：直接说清，不呈现成「0 条留痕」
-                table = table.child(
-                    div()
-                        .text_color(theme.colors.warning)
-                        .child(format!("操作记录读取失败：{error}")),
-                );
-            } else if ops_snapshot.3 {
-                table = table.child(
-                    div()
-                        .text_color(theme.colors.muted_foreground)
-                        .child(tr("正在读取操作记录…")),
-                );
-            } else if ops_snapshot.0.is_empty() {
-                table = table.child(
-                    div().text_color(theme.colors.muted_foreground).child(
+        let ops_table =
+            (self.show_operations()).then(|| {
+                let mut table = div()
+                    .v_flex()
+                    .gap_1()
+                    .px_4()
+                    .py_2()
+                    .border_b(ui::HAIRLINE)
+                    .border_color(theme.colors.border)
+                    .text_xs();
+                if let Some(error) = ops_snapshot.2.clone() {
+                    // 表不在 / 读不到：直接说清，不呈现成「0 条留痕」
+                    table = table.child(
+                        div()
+                            .text_color(theme.colors.warning)
+                            .child(format!("操作记录读取失败：{error}")),
+                    );
+                } else if ops_snapshot.3 {
+                    table = table.child(
+                        div()
+                            .text_color(theme.colors.muted_foreground)
+                            .child(tr("正在读取操作记录…")),
+                    );
+                } else if ops_snapshot.0.is_empty() {
+                    table = table.child(div().text_color(theme.colors.muted_foreground).child(
                         if ops_count == 0 {
                             "还没有操作记录（装插件、启停、改驱动之后会出现在这里）"
                         } else {
                             "当前筛选下没有记录"
                         },
-                    ),
-                );
-            } else {
-                table = table.child(
-                    div()
-                        .h_flex()
-                        .items_center()
-                        .gap_3()
-                        .py_1()
-                        .text_color(theme.colors.muted_foreground)
-                        .child(div().w(rems(14.)).flex_none().child(tr("时间")))
-                        .child(div().w(rems(7.)).flex_none().child(tr("动作")))
-                        .child(div().w(rems(5.)).flex_none().child(tr("结果")))
-                        .child(div().w(rems(18.)).flex_none().child(tr("对象")))
-                        .child(div().flex_1().min_w_0().child(tr("原因 / 说明"))),
-                );
-                for row in &ops_snapshot.0 {
-                    let ok = row.operation.result == "ok";
-                    let tone = if ok {
-                        theme.colors.success
-                    } else {
-                        theme.colors.danger
-                    };
+                    ));
+                } else {
                     table = table.child(
                         div()
                             .h_flex()
                             .items_center()
                             .gap_3()
                             .py_1()
-                            .child(
-                                div()
-                                    .w(rems(14.))
-                                    .flex_none()
-                                    .text_color(theme.colors.muted_foreground)
-                                    .child(row.occurred_at.clone()),
-                            )
-                            .child(
-                                div()
-                                    .w(rems(7.))
-                                    .flex_none()
-                                    .child(widgets::operation_action_label(&row.operation.action)),
-                            )
-                            .child(
-                                div()
-                                    .w(rems(5.))
-                                    .flex_none()
-                                    .text_color(tone)
-                                    .child(widgets::operation_result_label(&row.operation.result)),
-                            )
-                            .child(
-                                div()
-                                    .w(rems(18.))
-                                    .flex_none()
-                                    .min_w_0()
-                                    .text_ellipsis()
-                                    .child(widgets::operation_target(row)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_ellipsis()
-                                    .text_color(if ok {
-                                        theme.colors.muted_foreground
-                                    } else {
-                                        theme.colors.foreground
-                                    })
-                                    .child(row.operation.reason.clone().unwrap_or_default()),
-                            ),
+                            .text_color(theme.colors.muted_foreground)
+                            .child(div().w(rems(14.)).flex_none().child(tr("时间")))
+                            .child(div().w(rems(7.)).flex_none().child(tr("动作")))
+                            .child(div().w(rems(5.)).flex_none().child(tr("结果")))
+                            .child(div().w(rems(18.)).flex_none().child(tr("对象")))
+                            .child(div().flex_1().min_w_0().child(tr("原因 / 说明"))),
                     );
+                    for row in &ops_snapshot.0 {
+                        let ok = row.operation.result == "ok";
+                        let tone = if ok {
+                            theme.colors.success
+                        } else {
+                            theme.colors.danger
+                        };
+                        table =
+                            table.child(
+                                div()
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .py_1()
+                                    .child(
+                                        div()
+                                            .w(rems(14.))
+                                            .flex_none()
+                                            .text_color(theme.colors.muted_foreground)
+                                            .child(row.occurred_at.clone()),
+                                    )
+                                    .child(div().w(rems(7.)).flex_none().child(
+                                        widgets::operation_action_label(&row.operation.action),
+                                    ))
+                                    .child(div().w(rems(5.)).flex_none().text_color(tone).child(
+                                        widgets::operation_result_label(&row.operation.result),
+                                    ))
+                                    .child(
+                                        div()
+                                            .w(rems(18.))
+                                            .flex_none()
+                                            .min_w_0()
+                                            .text_ellipsis()
+                                            .child(widgets::operation_target(row)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_ellipsis()
+                                            .text_color(if ok {
+                                                theme.colors.muted_foreground
+                                            } else {
+                                                theme.colors.foreground
+                                            })
+                                            .child(
+                                                row.operation.reason.clone().unwrap_or_default(),
+                                            ),
+                                    ),
+                            );
+                    }
                 }
-            }
-            table
-        });
+                table
+            });
 
         // 操作反馈：错误 > 进行中 > 成功回执（同一时刻只显示一条，避免三行挤在一起）。
         let feedback = if let Some(error) = snapshot.error.as_deref() {

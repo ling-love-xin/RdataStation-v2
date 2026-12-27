@@ -53,15 +53,17 @@ pub fn open_engine_table_dialog(
     cx: &mut App,
 ) {
     use gpui_kit::base::StyledExt as _;
+    use gpui_kit::component::ActiveTheme as _;
     use gpui_kit::component::button::{Button, ButtonVariants as _};
     use gpui_kit::component::dialog::DialogFooter;
     use gpui_kit::component::input::{Input, InputState};
-    use gpui_kit::component::ActiveTheme as _;
     use gpui_kit::prelude::FluentBuilder as _;
     use gpui_kit::{AppContext as _, ParentElement as _, Styled as _, div};
 
     let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("表名"));
-    name_input.update(cx, |state, cx| state.set_value(ask.label.clone(), window, cx));
+    name_input.update(cx, |state, cx| {
+        state.set_value(ask.label.clone(), window, cx)
+    });
     let comment_input = cx.new(|cx| InputState::new(window, cx).placeholder("注释（可空）"));
 
     let ask = Rc::new(ask);
@@ -124,12 +126,10 @@ pub fn open_engine_table_dialog(
                     .v_flex()
                     .w_full()
                     .gap_2()
-                    .child(
-                        div().text_xs().text_color(muted).child(
-                            "临时表落在会话里（进程退出即消失，面板「表」段可重载）；\
+                    .child(div().text_xs().text_color(muted).child(
+                        "临时表落在会话里（进程退出即消失，面板「表」段可重载）；\
                              持久表落进项目分析库，跟着项目走。名字就是之后 SQL 里写的那个标识符。",
-                        ),
-                    )
+                    ))
                     .child(Input::new(&name_input))
                     .child(Input::new(&comment_input))
                     .when_some(error, |el, reason| {
@@ -297,8 +297,8 @@ fn rename_into(from: &str, to: &str) -> Result<(), String> {
 /// 走面板其余动作同一条路：`data_objects` owner 的会话 + `create_from_sql_named`
 /// （与 [`super::data_objects_load::reload_table_source`] 同一个句柄形态）。
 fn land_select(name: &str, select: &str) -> Result<(), String> {
-    let instance =
-        engine::duckdb::instance::instance().map_err(|reason| format!("分析实例起不来：{reason}"))?;
+    let instance = engine::duckdb::instance::instance()
+        .map_err(|reason| format!("分析实例起不来：{reason}"))?;
     let session = instance
         .ensure_session(
             engine::duckdb::federation::attach_mount::DATA_OBJECTS_OWNER,

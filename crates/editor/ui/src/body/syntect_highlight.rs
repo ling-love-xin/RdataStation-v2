@@ -155,7 +155,10 @@ impl InputHighlighter for SyntectHighlighter {
 /// 但它会挡住后面的候选（`.txt` 之后就该走纯文本），所以候选里逐个跳过再取第一个有效的。
 fn find_syntax(syntaxes: &'static SyntaxSet, name: &str) -> Option<&'static SyntaxReference> {
     let file_name = name.rsplit(['/', '\\']).next().unwrap_or(name);
-    let extension = file_name.rsplit_once('.').map(|(_, ext)| ext).filter(|ext| !ext.is_empty());
+    let extension = file_name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext)
+        .filter(|ext| !ext.is_empty());
     let candidates = [
         extension.and_then(|ext| syntaxes.find_syntax_by_extension(ext)),
         syntaxes.find_syntax_by_token(file_name),
@@ -200,11 +203,21 @@ fn parse(syntax: &SyntaxReference, text: &str) -> Vec<(Range<usize>, &'static st
         if let Ok(operations) = parser.parse_line(line, syntaxes) {
             let mut cursor = 0;
             for (index, operation) in operations {
-                push(&mut runs, offset + cursor..offset + index, &scopes, &mut names);
+                push(
+                    &mut runs,
+                    offset + cursor..offset + index,
+                    &scopes,
+                    &mut names,
+                );
                 let _ = scopes.apply(&operation);
                 cursor = index;
             }
-            push(&mut runs, offset + cursor..offset + line.len(), &scopes, &mut names);
+            push(
+                &mut runs,
+                offset + cursor..offset + line.len(),
+                &scopes,
+                &mut names,
+            );
         }
         offset += line.len();
     }
@@ -287,8 +300,19 @@ fn scope_name(scope: Scope) -> Option<&'static str> {
     if is("storage.type") {
         // `fn` / `class` / `let` 是声明关键字，`int` / `bool` 才是类型
         const DECLARATIONS: &[&str] = &[
-            "class", "enum", "function", "impl", "interface", "module", "namespace", "struct",
-            "trait", "type", "let", "var", "const",
+            "class",
+            "enum",
+            "function",
+            "impl",
+            "interface",
+            "module",
+            "namespace",
+            "struct",
+            "trait",
+            "type",
+            "let",
+            "var",
+            "const",
         ];
         if DECLARATIONS.iter().any(|word| text.contains(word)) {
             return Some("keyword");

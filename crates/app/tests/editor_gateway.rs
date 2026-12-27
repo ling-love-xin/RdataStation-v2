@@ -11,20 +11,22 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use editor_model::contract::ContractError;
 use editor_model::contract::exec::{ExecEvent, ExecHandle, ExecPlan, ExecRequest, ExecService};
 use editor_model::contract::svc::{
     ColumnInfo, ConnectionInfo, ConnectionPort, DocSnapshot, EnvInfo, EnvPort, FilePort,
     HistoryEntry, HistoryPort, KernelInfo, KernelPort, LoadedText, MetaPort, MetadataPort,
     ProjectPort, TableInfo,
 };
-use editor_model::contract::ContractError;
 use editor_model::doc::FileFormat;
 use editor_model::ids::DocumentId;
 use editor_model::limits::{HUGE_FILE_BYTES, LARGE_FILE_BYTES};
-use editor_model::meta::types::{BindingIntent, ConnFingerprint, ConnIdentity, CursorSpot, DocMeta, LocalDocState};
+use editor_model::meta::types::{
+    BindingIntent, ConnFingerprint, ConnIdentity, CursorSpot, DocMeta, LocalDocState,
+};
 use editor_model::session::ExecTarget;
-use editor_model::spec::mode::Mode;
 use editor_model::spec::Shape;
+use editor_model::spec::mode::Mode;
 use gpui_kit::component::Root;
 use gpui_kit::{AppContext as _, Context, IntoElement, Render, TestAppContext, Window};
 use workbench::editor_seam::{DocKey, DocPreset, DocTier, EditorGateway, EditorSignal};
@@ -300,9 +302,10 @@ impl FilePort for FakeFile {
     }
     fn size(&self, path: &str) -> Result<u64, ContractError> {
         if let Ok(sizes) = self.sizes.lock()
-            && let Some(bytes) = sizes.get(path) {
-                return Ok(*bytes);
-            }
+            && let Some(bytes) = sizes.get(path)
+        {
+            return Ok(*bytes);
+        }
         self.files
             .lock()
             .ok()
@@ -354,7 +357,10 @@ impl KernelPort for ResolvingKernel {
         _source: Option<&ExecTarget>,
         lang: editor_model::ids::LangId,
     ) -> Result<editor_model::ids::KernelRef, ContractError> {
-        Ok(editor_model::ids::KernelRef::new(format!("k-{}", lang.as_str())))
+        Ok(editor_model::ids::KernelRef::new(format!(
+            "k-{}",
+            lang.as_str()
+        )))
     }
 }
 
@@ -418,8 +424,16 @@ struct FakeMeta {
 
 impl MetaPort for FakeMeta {
     fn snapshot(&self, _path: &str) -> Result<DocSnapshot, ContractError> {
-        let portable = self.portable.lock().map(|meta| meta.clone()).unwrap_or_default();
-        let local = self.local.lock().map(|state| state.clone()).unwrap_or_default();
+        let portable = self
+            .portable
+            .lock()
+            .map(|meta| meta.clone())
+            .unwrap_or_default();
+        let local = self
+            .local
+            .lock()
+            .map(|state| state.clone())
+            .unwrap_or_default();
         Ok(DocSnapshot { portable, local })
     }
     fn save_doc(&self, path: &str, meta: &DocMeta) -> Result<(), ContractError> {
@@ -594,11 +608,18 @@ impl Render for Blank {
 }
 
 /// 建窗口并装一个接缝实现，交回（实现, 窗口上下文）
-fn boot(cx: &mut TestAppContext, exec: Arc<FakeExec>) -> (Rc<AppEditorGateway>, &mut gpui_kit::VisualTestContext) {
-    boot_with_file(cx, exec, Arc::new(FakeFile::new(&[
-        ("D:/proj/a.sql", "select 1;"),
-        ("D:/proj/notes.md", "# 笔记"),
-    ])))
+fn boot(
+    cx: &mut TestAppContext,
+    exec: Arc<FakeExec>,
+) -> (Rc<AppEditorGateway>, &mut gpui_kit::VisualTestContext) {
+    boot_with_file(
+        cx,
+        exec,
+        Arc::new(FakeFile::new(&[
+            ("D:/proj/a.sql", "select 1;"),
+            ("D:/proj/notes.md", "# 笔记"),
+        ])),
+    )
 }
 
 /// 同上，但文件端口由调用方持有（另存为要断言写出来的字节）
@@ -699,7 +720,8 @@ fn boot_with_kernel(
             .project(Arc::new(WritableProject))
             .build()
             .unwrap_or_else(|missing| panic!("缺端口: {missing:?}"));
-        let gateway = AppEditorGateway::new_with_meta(EditorAdapter::new(ports, exec.clone()), meta);
+        let gateway =
+            AppEditorGateway::new_with_meta(EditorAdapter::new(ports, exec.clone()), meta);
         *slot_in.borrow_mut() = Some(gateway);
         Root::new(cx.new(|_| Blank), window, cx)
     });
@@ -722,9 +744,15 @@ fn opening_a_query_gives_one_document_a_key_and_an_active_pointer(cx: &mut TestA
 
     assert_eq!(gateway.documents().len(), 1, "只该有一份文档");
     assert_eq!(gateway.documents()[0].key.as_str(), key.as_str());
-    assert_eq!(gateway.active().as_ref().map(DocKey::as_str), Some(key.as_str()));
+    assert_eq!(
+        gateway.active().as_ref().map(DocKey::as_str),
+        Some(key.as_str())
+    );
     assert!(gateway.has_panel(&key), "面板应当挂上");
-    assert!(gateway.panel(&key).is_some(), "已挂的文档必须给得出面板工厂");
+    assert!(
+        gateway.panel(&key).is_some(),
+        "已挂的文档必须给得出面板工厂"
+    );
     assert_eq!(
         cx.update(|_, cx| gateway.text_of(&key, cx)).as_deref(),
         Some("select 1"),
@@ -812,7 +840,10 @@ fn a_console_is_transient_until_save_as_gives_it_a_path(cx: &mut TestAppContext)
         .into_iter()
         .find(|face| face.key == key)
         .expect("控制台必须出现在清单里");
-    assert!(face.transient, "控制台必须自报 transient（否则关它会弹保存框）");
+    assert!(
+        face.transient,
+        "控制台必须自报 transient（否则关它会弹保存框）"
+    );
     assert!(face.untitled, "控制台没有落点");
     assert_eq!(
         face.connection.as_deref(),
@@ -824,11 +855,7 @@ fn a_console_is_transient_until_save_as_gives_it_a_path(cx: &mut TestAppContext)
     let error = cx
         .update(|_, cx| gateway.save(&key, cx))
         .expect_err("控制台不能直接保存");
-    assert!(
-        !error.is_write_failure(),
-        "没有落点不是写盘失败：{}",
-        error
-    );
+    assert!(!error.is_write_failure(), "没有落点不是写盘失败：{}", error);
 
     // 另存为给了落点 → 退役：从这一刻起它是普通文档（可保存、随会话恢复）
     let target = PathBuf::from(r"D:\proj\keep.sql");
@@ -902,7 +929,11 @@ fn the_same_empty_query_is_reused_so_the_key_does_not_move(cx: &mut TestAppConte
             .expect("再次打开")
     });
 
-    assert_eq!(first.as_str(), second.as_str(), "同一无内容查询应复用同一把钥匙");
+    assert_eq!(
+        first.as_str(),
+        second.as_str(),
+        "同一无内容查询应复用同一把钥匙"
+    );
     assert_eq!(gateway.documents().len(), 1);
 }
 
@@ -913,7 +944,13 @@ fn a_file_can_be_opened_read_only_and_says_so(cx: &mut TestAppContext) {
 
     let key = cx.update(|window, cx| {
         gateway
-            .open_file(std::path::Path::new("D:/proj/a.sql"), true, None, window, cx)
+            .open_file(
+                std::path::Path::new("D:/proj/a.sql"),
+                true,
+                None,
+                window,
+                cx,
+            )
             .expect("打开文件")
             .key
     });
@@ -1134,7 +1171,8 @@ fn an_opened_file_reports_the_preset_its_path_implies(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn reopening_the_same_file_reports_activation_and_keeps_one_document(cx: &mut TestAppContext) {    let exec = Arc::new(FakeExec::default());
+fn reopening_the_same_file_reports_activation_and_keeps_one_document(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
     let (gateway, cx) = boot(cx, exec);
     let path = std::path::Path::new("D:/proj/a.sql");
 
@@ -1151,7 +1189,10 @@ fn reopening_the_same_file_reports_activation_and_keeps_one_document(cx: &mut Te
             .open_file(path, false, Some("c2"), window, cx)
             .expect("再次打开")
     });
-    assert!(second.activated, "同路径只能激活，工作台据此跳过一次性副作用");
+    assert!(
+        second.activated,
+        "同路径只能激活，工作台据此跳过一次性副作用"
+    );
     assert_eq!(second.key, first.key, "同一把钥匙");
     assert_eq!(gateway.documents().len(), 1, "不产生第二份文档");
 }
@@ -1396,9 +1437,7 @@ fn center_tabs(
     area: &gpui_kit::Entity<gpui_kit::component::dock::DockArea>,
 ) -> (usize, Option<usize>) {
     // 中央顶层不一定是 tabs 节点（空树 / 单面板会是别的层），递归找第一个 tabs
-    fn tabs_of(
-        state: &gpui_kit::component::dock::PanelState,
-    ) -> Option<(usize, Option<usize>)> {
+    fn tabs_of(state: &gpui_kit::component::dock::PanelState) -> Option<(usize, Option<usize>)> {
         if state.info.active_index().is_some() {
             return Some((state.children.len(), state.info.active_index()));
         }
@@ -1434,12 +1473,19 @@ fn mounting_the_same_document_twice_selects_it_instead_of_duplicating_the_tab(
             .expect("第二份")
     });
 
-    cx.update(|window, cx| gateway.mount(&first, &area, window, cx)).expect("挂第一份");
-    cx.update(|window, cx| gateway.mount(&second, &area, window, cx)).expect("挂第二份");
-    assert_eq!(center_tabs(cx, &area), (2, Some(1)), "两份文档 → 两个标签，前台是后挂的");
+    cx.update(|window, cx| gateway.mount(&first, &area, window, cx))
+        .expect("挂第一份");
+    cx.update(|window, cx| gateway.mount(&second, &area, window, cx))
+        .expect("挂第二份");
+    assert_eq!(
+        center_tabs(cx, &area),
+        (2, Some(1)),
+        "两份文档 → 两个标签，前台是后挂的"
+    );
 
     // 再挂第一份：只切前台，不新增
-    cx.update(|window, cx| gateway.mount(&first, &area, window, cx)).expect("再挂第一份");
+    cx.update(|window, cx| gateway.mount(&first, &area, window, cx))
+        .expect("再挂第一份");
     assert_eq!(
         center_tabs(cx, &area),
         (2, Some(0)),
@@ -1461,10 +1507,12 @@ fn closing_a_mounted_document_removes_its_tab_from_the_dock(cx: &mut TestAppCont
             .expect("打开查询")
     });
 
-    cx.update(|window, cx| gateway.mount(&key, &area, window, cx)).expect("挂上");
+    cx.update(|window, cx| gateway.mount(&key, &area, window, cx))
+        .expect("挂上");
     assert_eq!(center_tabs(cx, &area).0, 1);
 
-    cx.update(|window, cx| gateway.close(&key, window, cx)).expect("关闭");
+    cx.update(|window, cx| gateway.close(&key, window, cx))
+        .expect("关闭");
     assert_eq!(center_tabs(cx, &area).0, 0, "标签必须一起摘掉");
     assert!(
         cx.update(|_, cx| area.read(cx).is_empty(DockPlacement::Center, cx)),
@@ -1492,7 +1540,10 @@ fn a_dirty_document_refuses_close_but_accepts_discard(cx: &mut TestAppContext) {
     assert!(gateway.documents()[0].dirty, "先真的弄脏");
 
     let refused = cx.update(|window, cx| gateway.close(&key, window, cx));
-    assert!(refused.is_err(), "脏文档不许直接关（会丢用户改动）：{refused:?}");
+    assert!(
+        refused.is_err(),
+        "脏文档不许直接关（会丢用户改动）：{refused:?}"
+    );
     assert!(!gateway.documents().is_empty(), "拒绝时文档必须还在");
 
     cx.update(|window, cx| gateway.discard(&key, window, cx))
@@ -1551,14 +1602,23 @@ fn appended_sql_does_not_dirty_the_document(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn saving_remembers_the_caret_in_the_local_layer(cx: &mut TestAppContext) {
     let exec = Arc::new(FakeExec::default());
-    let file = Arc::new(FakeFile::new(&[("D:/proj/a.sql", "select 1;\nselect 2;\nselect 3;")]));
+    let file = Arc::new(FakeFile::new(&[(
+        "D:/proj/a.sql",
+        "select 1;\nselect 2;\nselect 3;",
+    )]));
     let meta = Rc::new(FakeMeta::default());
     let meta_port: Rc<dyn MetaPort> = meta.clone();
     let (gateway, cx) = boot_with_meta(cx, exec, Arc::clone(&file), Some(meta_port));
 
     let key = cx
         .update(|window, cx| {
-            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+            gateway.open_file(
+                std::path::Path::new("D:/proj/a.sql"),
+                false,
+                None,
+                window,
+                cx,
+            )
         })
         .expect("打开文件")
         .key
@@ -1566,8 +1626,7 @@ fn saving_remembers_the_caret_in_the_local_layer(cx: &mut TestAppContext) {
     // 把光标挪到第 3 行第 2 列（0 起）——这一处必须原样出现在本机层里
     cx.update(|window, cx| gateway.reveal(&key, 2, 1, window, cx))
         .expect("跳行");
-    cx.update(|_, cx| gateway.save(&key, cx))
-        .expect("保存");
+    cx.update(|_, cx| gateway.save(&key, cx)).expect("保存");
 
     let saved = meta.saved.lock().map(|s| s.clone()).unwrap_or_default();
     assert_eq!(saved.len(), 1, "保存应当写一次本机层");
@@ -1591,7 +1650,13 @@ fn closing_remembers_the_caret_before_letting_go(cx: &mut TestAppContext) {
 
     let key = cx
         .update(|window, cx| {
-            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+            gateway.open_file(
+                std::path::Path::new("D:/proj/a.sql"),
+                false,
+                None,
+                window,
+                cx,
+            )
         })
         .expect("打开文件")
         .key
@@ -1627,8 +1692,14 @@ fn saving_before_the_first_frame_keeps_the_saved_folds(cx: &mut TestAppContext) 
     let file = Arc::new(FakeFile::new(&[("D:/proj/a.sql", text)]));
     let meta = Rc::new(FakeMeta::default());
     let stored = vec![
-        editor_model::meta::types::FoldSpan { start_line: 2, end_line: 5 },
-        editor_model::meta::types::FoldSpan { start_line: 40, end_line: 42 },
+        editor_model::meta::types::FoldSpan {
+            start_line: 2,
+            end_line: 5,
+        },
+        editor_model::meta::types::FoldSpan {
+            start_line: 40,
+            end_line: 42,
+        },
     ];
     if let Ok(mut local) = meta.local.lock() {
         local.view.folds = stored.clone();
@@ -1638,12 +1709,19 @@ fn saving_before_the_first_frame_keeps_the_saved_folds(cx: &mut TestAppContext) 
 
     let key = cx
         .update(|window, cx| {
-            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+            gateway.open_file(
+                std::path::Path::new("D:/proj/a.sql"),
+                false,
+                None,
+                window,
+                cx,
+            )
         })
         .expect("打开文件")
         .key
         .clone();
-    cx.update(|_window, cx| gateway.save(&key, cx)).expect("保存");
+    cx.update(|_window, cx| gateway.save(&key, cx))
+        .expect("保存");
 
     let saved = meta.saved.lock().map(|s| s.clone()).unwrap_or_default();
     assert_eq!(saved.len(), 1, "保存应当写一次本机层");
@@ -1667,9 +1745,15 @@ fn opening_queues_the_saved_folds_for_restore(cx: &mut TestAppContext) {
     let meta = Rc::new(FakeMeta::default());
     if let Ok(mut local) = meta.local.lock() {
         local.view.folds = vec![
-            editor_model::meta::types::FoldSpan { start_line: 2, end_line: 5 },
+            editor_model::meta::types::FoldSpan {
+                start_line: 2,
+                end_line: 5,
+            },
             // 文本里已没有的起点：内核那一步会跳过，接线这一层原样带着
-            editor_model::meta::types::FoldSpan { start_line: 40, end_line: 42 },
+            editor_model::meta::types::FoldSpan {
+                start_line: 40,
+                end_line: 42,
+            },
         ];
     }
     let meta_port: Rc<dyn MetaPort> = meta.clone();
@@ -1677,7 +1761,13 @@ fn opening_queues_the_saved_folds_for_restore(cx: &mut TestAppContext) {
 
     let key = cx
         .update(|window, cx| {
-            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+            gateway.open_file(
+                std::path::Path::new("D:/proj/a.sql"),
+                false,
+                None,
+                window,
+                cx,
+            )
         })
         .expect("打开文件")
         .key
@@ -1712,7 +1802,13 @@ fn opening_honours_the_language_override_in_the_portable_layer(cx: &mut TestAppC
 
     let key = cx
         .update(|window, cx| {
-            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+            gateway.open_file(
+                std::path::Path::new("D:/proj/a.sql"),
+                false,
+                None,
+                window,
+                cx,
+            )
         })
         .expect("打开文件")
         .key
@@ -1747,7 +1843,13 @@ fn switching_language_in_the_view_writes_the_portable_layer(cx: &mut TestAppCont
 
     let key = cx
         .update(|window, cx| {
-            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+            gateway.open_file(
+                std::path::Path::new("D:/proj/a.sql"),
+                false,
+                None,
+                window,
+                cx,
+            )
         })
         .expect("打开文件")
         .key
@@ -1761,10 +1863,17 @@ fn switching_language_in_the_view_writes_the_portable_layer(cx: &mut TestAppCont
             }),
             "换语言要报告已换"
         );
-        assert_eq!(view.read(cx).language(), editor_model::lang::registry::PYTHON);
+        assert_eq!(
+            view.read(cx).language(),
+            editor_model::lang::registry::PYTHON
+        );
     });
 
-    let docs = meta.docs.lock().map(|docs| docs.clone()).unwrap_or_default();
+    let docs = meta
+        .docs
+        .lock()
+        .map(|docs| docs.clone())
+        .unwrap_or_default();
     assert_eq!(docs.len(), 1, "切一次语言应写一次便携层");
     assert_eq!(docs[0].0, "D:/proj/a.sql", "写回原路径（不是另存路径）");
     assert_eq!(
@@ -1793,7 +1902,13 @@ fn opening_honours_the_mode_override_in_the_portable_layer(cx: &mut TestAppConte
 
     let key = cx
         .update(|window, cx| {
-            gateway.open_file(std::path::Path::new("D:/proj/notes.md"), false, None, window, cx)
+            gateway.open_file(
+                std::path::Path::new("D:/proj/notes.md"),
+                false,
+                None,
+                window,
+                cx,
+            )
         })
         .expect("打开文件")
         .key
@@ -1831,7 +1946,13 @@ fn switching_mode_in_the_view_writes_the_portable_layer(cx: &mut TestAppContext)
 
     let key = cx
         .update(|window, cx| {
-            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+            gateway.open_file(
+                std::path::Path::new("D:/proj/a.sql"),
+                false,
+                None,
+                window,
+                cx,
+            )
         })
         .expect("打开文件")
         .key
@@ -1845,7 +1966,11 @@ fn switching_mode_in_the_view_writes_the_portable_layer(cx: &mut TestAppContext)
         );
     });
 
-    let docs = meta.docs.lock().map(|docs| docs.clone()).unwrap_or_default();
+    let docs = meta
+        .docs
+        .lock()
+        .map(|docs| docs.clone())
+        .unwrap_or_default();
     assert_eq!(docs.len(), 1, "切一次模式写一次便携层");
     assert_eq!(docs[0].0, "D:/proj/a.sql", "写回原路径");
     assert_eq!(
@@ -1891,7 +2016,13 @@ fn switching_to_analysis_unbinds_and_switching_back_reconnects_by_fingerprint(
 
     let key = cx
         .update(|window, cx| {
-            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, Some("c1"), window, cx)
+            gateway.open_file(
+                std::path::Path::new("D:/proj/a.sql"),
+                false,
+                Some("c1"),
+                window,
+                cx,
+            )
         })
         .expect("打开文件")
         .key
@@ -1944,7 +2075,13 @@ fn switching_back_to_sql_says_which_connection_is_gone(cx: &mut TestAppContext) 
 
     let key = cx
         .update(|window, cx| {
-            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+            gateway.open_file(
+                std::path::Path::new("D:/proj/a.sql"),
+                false,
+                None,
+                window,
+                cx,
+            )
         })
         .expect("打开文件")
         .key
@@ -2048,7 +2185,13 @@ fn switching_the_connection_rebinds_the_whole_session(cx: &mut TestAppContext) {
 
     let key = cx
         .update(|window, cx| {
-            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, Some("c1"), window, cx)
+            gateway.open_file(
+                std::path::Path::new("D:/proj/a.sql"),
+                false,
+                Some("c1"),
+                window,
+                cx,
+            )
         })
         .expect("打开文件")
         .key
@@ -2126,7 +2269,9 @@ fn switching_the_connection_rebinds_the_whole_session(cx: &mut TestAppContext) {
         .unwrap_or(None)
         .expect("重绑要把新连接钉进便携层");
     assert_eq!(
-        pinned.fingerprint.map(|fingerprint| fingerprint.endpoint_digest),
+        pinned
+            .fingerprint
+            .map(|fingerprint| fingerprint.endpoint_digest),
         Some("digest-c2".to_string()),
         "钉住要带端点指纹（下次打开按它认连接）"
     );
@@ -2142,7 +2287,13 @@ fn binding_to_a_connection_that_is_gone_keeps_the_old_one(cx: &mut TestAppContex
 
     let key = cx
         .update(|window, cx| {
-            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, Some("c1"), window, cx)
+            gateway.open_file(
+                std::path::Path::new("D:/proj/a.sql"),
+                false,
+                Some("c1"),
+                window,
+                cx,
+            )
         })
         .expect("打开文件")
         .key
@@ -2199,7 +2350,9 @@ fn save_as_cleans_both_the_store_and_the_view(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         let view = gateway.view_of(&key).expect("面板已挂");
         let state = view.read(cx).body().read(cx).state().clone();
-        state.update(cx, |state, state_cx| state.insert("-- tweak\n", window, state_cx));
+        state.update(cx, |state, state_cx| {
+            state.insert("-- tweak\n", window, state_cx)
+        });
     });
     assert!(gateway.documents()[0].dirty, "改动后应是脏的");
 
@@ -2209,7 +2362,12 @@ fn save_as_cleans_both_the_store_and_the_view(cx: &mut TestAppContext) {
 
     assert!(!gateway.documents()[0].dirty, "存过后 store 不得仍是脏的");
     assert!(
-        !cx.update(|_, cx| gateway.view_of(&key).expect("面板在").read(cx).panel().dirty()),
+        !cx.update(|_, cx| gateway
+            .view_of(&key)
+            .expect("面板在")
+            .read(cx)
+            .panel()
+            .dirty()),
         "视图快照也必须翻回洁净"
     );
 }
@@ -2224,7 +2382,13 @@ fn save_writes_back_the_current_path_and_cleans_both_sides(cx: &mut TestAppConte
     // 打开的是有路径的文件（不是查询），所以"保存"有落点
     let opened = cx.update(|window, cx| {
         gateway
-            .open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+            .open_file(
+                std::path::Path::new("D:/proj/a.sql"),
+                false,
+                None,
+                window,
+                cx,
+            )
             .expect("打开文件")
     });
     let key = opened.key.clone();
@@ -2232,7 +2396,9 @@ fn save_writes_back_the_current_path_and_cleans_both_sides(cx: &mut TestAppConte
     cx.update(|window, cx| {
         let view = gateway.view_of(&key).expect("面板已挂");
         let state = view.read(cx).body().read(cx).state().clone();
-        state.update(cx, |state, state_cx| state.insert("-- tweak\n", window, state_cx));
+        state.update(cx, |state, state_cx| {
+            state.insert("-- tweak\n", window, state_cx)
+        });
     });
     assert!(gateway.documents()[0].dirty, "改动后应是脏的");
 
@@ -2247,7 +2413,12 @@ fn save_writes_back_the_current_path_and_cleans_both_sides(cx: &mut TestAppConte
 
     assert!(!gateway.documents()[0].dirty, "存过后 store 不得仍是脏的");
     assert!(
-        !cx.update(|_, cx| gateway.view_of(&key).expect("面板在").read(cx).panel().dirty()),
+        !cx.update(|_, cx| gateway
+            .view_of(&key)
+            .expect("面板在")
+            .read(cx)
+            .panel()
+            .dirty()),
         "视图快照也必须翻回洁净"
     );
 
@@ -2297,7 +2468,13 @@ fn reload_pulls_the_disk_version_and_cleans_both_sides(cx: &mut TestAppContext) 
 
     let opened = cx.update(|window, cx| {
         gateway
-            .open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+            .open_file(
+                std::path::Path::new("D:/proj/a.sql"),
+                false,
+                None,
+                window,
+                cx,
+            )
             .expect("打开文件")
     });
     let key = opened.key.clone();
@@ -2306,7 +2483,9 @@ fn reload_pulls_the_disk_version_and_cleans_both_sides(cx: &mut TestAppContext) 
     cx.update(|window, cx| {
         let view = gateway.view_of(&key).expect("面板已挂");
         let state = view.read(cx).body().read(cx).state().clone();
-        state.update(cx, |state, state_cx| state.insert("-- local\n", window, state_cx));
+        state.update(cx, |state, state_cx| {
+            state.insert("-- local\n", window, state_cx)
+        });
     });
     assert!(gateway.documents()[0].dirty, "本地改过应是脏的");
     file.put("D:/proj/a.sql", "select 2;");
@@ -2317,10 +2496,21 @@ fn reload_pulls_the_disk_version_and_cleans_both_sides(cx: &mut TestAppContext) 
     let text = cx
         .update(|_, cx| gateway.content(&key, cx))
         .expect("内容可读");
-    assert_eq!(text, "select 2;", "缓冲区应整篇换成磁盘版，不得保留本地改动");
-    assert!(!gateway.documents()[0].dirty, "重载后与磁盘一致，store 不得仍脏");
+    assert_eq!(
+        text, "select 2;",
+        "缓冲区应整篇换成磁盘版，不得保留本地改动"
+    );
     assert!(
-        !cx.update(|_, cx| gateway.view_of(&key).expect("面板在").read(cx).panel().dirty()),
+        !gateway.documents()[0].dirty,
+        "重载后与磁盘一致，store 不得仍脏"
+    );
+    assert!(
+        !cx.update(|_, cx| gateway
+            .view_of(&key)
+            .expect("面板在")
+            .read(cx)
+            .panel()
+            .dirty()),
         "视图脏标也必须同帧翻回"
     );
 }
@@ -2360,7 +2550,13 @@ fn reopening_with_another_encoding_rereads_the_disk_and_swaps_the_buffer(cx: &mu
     let (gateway, cx) = boot_with_file(cx, exec, Arc::clone(&file));
     let key = cx.update(|window, cx| {
         gateway
-            .open_file(std::path::Path::new("D:/proj/gbk.sql"), false, Some("c1"), window, cx)
+            .open_file(
+                std::path::Path::new("D:/proj/gbk.sql"),
+                false,
+                Some("c1"),
+                window,
+                cx,
+            )
             .expect("打开文件")
             .key
     });
@@ -2375,8 +2571,13 @@ fn reopening_with_another_encoding_rereads_the_disk_and_swaps_the_buffer(cx: &mu
     // 正文回写在 `window.defer` 里（命令分发退栈后才改视图，见网关注释）
     cx.run_until_parked();
 
-    let text = cx.update(|_, cx| gateway.text_of(&key, cx)).expect("内容可读");
-    assert_eq!(text, "select 2; -- 按 GBK 重读的磁盘版", "重开必须整篇换成磁盘版");
+    let text = cx
+        .update(|_, cx| gateway.text_of(&key, cx))
+        .expect("内容可读");
+    assert_eq!(
+        text, "select 2; -- 按 GBK 重读的磁盘版",
+        "重开必须整篇换成磁盘版"
+    );
     let format = cx.update(|_, cx| view.read(cx).format());
     assert_eq!(
         format.map(|format| format.encoding),
@@ -2406,7 +2607,13 @@ fn reopening_with_another_encoding_is_refused_while_the_buffer_is_dirty(cx: &mut
     let (gateway, cx) = boot_with_file(cx, exec, file);
     let key = cx.update(|window, cx| {
         gateway
-            .open_file(std::path::Path::new("D:/proj/a.sql"), false, Some("c1"), window, cx)
+            .open_file(
+                std::path::Path::new("D:/proj/a.sql"),
+                false,
+                Some("c1"),
+                window,
+                cx,
+            )
             .expect("打开文件")
             .key
     });
@@ -2425,7 +2632,9 @@ fn reopening_with_another_encoding_is_refused_while_the_buffer_is_dirty(cx: &mut
     );
 
     // 先挂座再发命令：失败原因是在 defer 里 emit 的，座必须已在订阅侧
-    let seat = cx.update(|_, cx| gateway.signals(&key, cx)).expect("已开文档必须有座");
+    let seat = cx
+        .update(|_, cx| gateway.signals(&key, cx))
+        .expect("已开文档必须有座");
     cx.update(|window, cx| {
         view.update(cx, |view, view_cx| {
             view.request_reopen_encoding(Encoding::Utf8, window, view_cx);
@@ -2434,7 +2643,8 @@ fn reopening_with_another_encoding_is_refused_while_the_buffer_is_dirty(cx: &mut
     cx.run_until_parked();
 
     assert_eq!(
-        cx.update(|_, cx| gateway.text_of(&key, cx)).expect("内容可读"),
+        cx.update(|_, cx| gateway.text_of(&key, cx))
+            .expect("内容可读"),
         "select 1; -- 还没保存的改动",
         "被拒之后缓冲区一个字都不许动"
     );
@@ -2461,7 +2671,13 @@ fn saving_with_another_encoding_writes_with_it_and_keeps_the_text(cx: &mut TestA
     let (gateway, cx) = boot_with_file(cx, exec, Arc::clone(&file));
     let key = cx.update(|window, cx| {
         gateway
-            .open_file(std::path::Path::new("D:/proj/a.sql"), false, Some("c1"), window, cx)
+            .open_file(
+                std::path::Path::new("D:/proj/a.sql"),
+                false,
+                Some("c1"),
+                window,
+                cx,
+            )
             .expect("打开文件")
             .key
     });
@@ -2491,7 +2707,11 @@ fn saving_with_another_encoding_writes_with_it_and_keeps_the_text(cx: &mut TestA
         .expect("应以所选编码写过盘");
     assert_eq!(format.0, "D:/proj/a.sql", "写回的是文档当前路径");
     assert_eq!(format.1.encoding, Encoding::Gbk, "落盘编码必须是所选的 GBK");
-    assert_eq!(format.1.newline, Newline::Lf, "换行沿用原来那一档，不跟着一起换");
+    assert_eq!(
+        format.1.newline,
+        Newline::Lf,
+        "换行沿用原来那一档，不跟着一起换"
+    );
     assert_eq!(
         file.written("D:/proj/a.sql").as_deref(),
         Some("select 2; -- 用 GBK 存"),
@@ -2514,7 +2734,12 @@ fn saving_with_another_encoding_writes_with_it_and_keeps_the_text(cx: &mut TestA
 // 是执行入口独有的判断，后面落库与出面由 3-5-1 的泵用例负责。
 
 /// 走真实命令出口：从视图实体按一次工具栏（与 `chrome` 里的回调同一条路）
-fn press(gateway: &Rc<AppEditorGateway>, key: &DocKey, tag: &'static str, cx: &mut gpui_kit::VisualTestContext) {
+fn press(
+    gateway: &Rc<AppEditorGateway>,
+    key: &DocKey,
+    tag: &'static str,
+    cx: &mut gpui_kit::VisualTestContext,
+) {
     let view = gateway.view_of(key).expect("面板已挂");
     cx.update(|window, cx| {
         view.update(cx, |view, view_cx| view.fire(tag, window, view_cx));
@@ -2608,7 +2833,9 @@ fn host_document_commands_are_handed_to_the_workbench_port(cx: &mut TestAppConte
 /// `RunCommand::parse` 之后，标签会先被当执行命令解析或落进"未认领"，按钮看着能点、
 /// 点了却什么也不发生。
 #[gpui_kit::test]
-fn static_analysis_commands_open_a_dialog_and_never_reach_the_exec_channel(cx: &mut TestAppContext) {
+fn static_analysis_commands_open_a_dialog_and_never_reach_the_exec_channel(
+    cx: &mut TestAppContext,
+) {
     // 对话框走 `WindowExt::open_dialog`，需要组件层先 init（否则 `Root` 报
     // "component window state is missing"）；既有的窗口用例都没开过弹层，故这里自己装。
     cx.update(gpui_kit::component::init);
@@ -2637,11 +2864,7 @@ fn static_analysis_commands_open_a_dialog_and_never_reach_the_exec_channel(cx: &
     // 调度后才落进 `cx.windows`；断言前要把执行器跑到静止。
     cx.run_until_parked();
     // 血缘是**独立窗口**（2026-12-04 起），headless 的 `debug_bounds` 只看测试自己那扇窗
-    assert_eq!(
-        open_window_count(cx),
-        before + 1,
-        "血缘窗口应当已经开出来"
-    );
+    assert_eq!(open_window_count(cx), before + 1, "血缘窗口应当已经开出来");
     assert!(
         exec.submitted.lock().expect("锁没坏").is_empty(),
         "两个静态面板都不该提交 SQL 执行"
@@ -2786,7 +3009,9 @@ fn the_status_bar_contrasts_the_connection_dialect_after_the_document_dialect_ch
 
     cx.update(|_window, cx| {
         let model = view.read(cx).status(cx);
-        let left = model.text_for(editor_ui::chrome::status_bar::Slot::Left).unwrap_or_default();
+        let left = model
+            .text_for(editor_ui::chrome::status_bar::Slot::Left)
+            .unwrap_or_default();
         assert!(
             left.contains("MySQL") && !left.contains("连接"),
             "一致时不该出对照段：{left}"
@@ -2808,7 +3033,9 @@ fn the_status_bar_contrasts_the_connection_dialect_after_the_document_dialect_ch
 
     cx.update(|_window, cx| {
         let model = view.read(cx).status(cx);
-        let left = model.text_for(editor_ui::chrome::status_bar::Slot::Left).unwrap_or_default();
+        let left = model
+            .text_for(editor_ui::chrome::status_bar::Slot::Left)
+            .unwrap_or_default();
         assert!(
             left.contains("PostgreSQL") && left.contains("连接 MySQL"),
             "不一致时文档方言与连接方言都要摆出来：{left}"
@@ -2834,7 +3061,11 @@ fn executing_takes_the_statement_under_the_caret_not_the_whole_document(cx: &mut
     press(&gateway, &key, "run.execute", cx);
 
     let request = last_submitted(&exec);
-    assert_eq!(exec.submitted.lock().expect("锁没坏").len(), 1, "只该提交一条");
+    assert_eq!(
+        exec.submitted.lock().expect("锁没坏").len(),
+        1,
+        "只该提交一条"
+    );
     assert_eq!(request.code(), "select 1", "光标在文首，跑第一条");
     assert_eq!(
         request.placement(),
@@ -2849,7 +3080,11 @@ fn executing_takes_the_statement_under_the_caret_not_the_whole_document(cx: &mut
     press(&gateway, &key, "run.execute", cx);
     let request = last_submitted(&exec);
     assert_eq!(request.code(), "select 2", "跟着光标走");
-    assert_eq!(exec.submitted.lock().expect("锁没坏").len(), 2, "两次执行两条请求");
+    assert_eq!(
+        exec.submitted.lock().expect("锁没坏").len(),
+        2,
+        "两次执行两条请求"
+    );
 }
 
 #[gpui_kit::test]
@@ -2890,7 +3125,9 @@ fn execute_all_hands_the_cells_out_one_at_a_time(cx: &mut TestAppContext) {
     let (gateway, cx) = boot_with_kernel(cx, exec.clone(), Arc::clone(&file), Some(meta_port));
 
     // 回执泵：与 `editor_install` 同一条接线（弱引用捕获网关，避免 Rc 环）
-    let store = Rc::new(RefCell::new(rds_app::editor_result_store::EditorResultStore::new()));
+    let store = Rc::new(RefCell::new(
+        rds_app::editor_result_store::EditorResultStore::new(),
+    ));
     let pump = Rc::new(RefCell::new(rds_app::editor_exec_pump::ExecPump::new(
         exec.clone(),
         store,
@@ -2908,14 +3145,25 @@ fn execute_all_hands_the_cells_out_one_at_a_time(cx: &mut TestAppContext) {
 
     let key = cx
         .update(|window, cx| {
-            gateway.open_file(std::path::Path::new("D:/proj/notes.md"), false, None, window, cx)
+            gateway.open_file(
+                std::path::Path::new("D:/proj/notes.md"),
+                false,
+                None,
+                window,
+                cx,
+            )
         })
         .expect("打开笔记")
         .key
         .clone();
     cx.update(|_window, cx| {
         assert_eq!(
-            gateway.view_of(&key).expect("面板已挂").read(cx).spec().shape,
+            gateway
+                .view_of(&key)
+                .expect("面板已挂")
+                .read(cx)
+                .spec()
+                .shape,
             Shape::Cells,
             "前提：这份文档是单元序列（便携层模式覆盖生效）"
         );
@@ -2947,7 +3195,11 @@ fn execute_all_hands_the_cells_out_one_at_a_time(cx: &mut TestAppContext) {
     );
     assert_eq!(last_submitted(&exec).handle(), "cell-2-2", "跳过了说明格");
     assert_eq!(
-        pump.borrow().cells().borrow().run(&document).map(|run| run.done),
+        pump.borrow()
+            .cells()
+            .borrow()
+            .run(&document)
+            .map(|run| run.done),
         Some(1),
         "失败也算跑过一格"
     );
@@ -3016,7 +3268,13 @@ fn stop_on_error_makes_run_all_stop_at_the_first_failure(cx: &mut TestAppContext
 
     let key = cx
         .update(|window, cx| {
-            gateway.open_file(std::path::Path::new("D:/proj/stop.md"), false, None, window, cx)
+            gateway.open_file(
+                std::path::Path::new("D:/proj/stop.md"),
+                false,
+                None,
+                window,
+                cx,
+            )
         })
         .expect("打开笔记")
         .key
@@ -3054,7 +3312,11 @@ fn stop_on_error_makes_run_all_stop_at_the_first_failure(cx: &mut TestAppContext
     press(&gateway, &key, "run.execute-all", cx);
     assert_eq!(submitted_codes(&exec), vec!["print(1)\n"], "先只交第一格");
     assert_eq!(
-        pump.borrow().cells().borrow().run(&document).map(|run| run.total),
+        pump.borrow()
+            .cells()
+            .borrow()
+            .run(&document)
+            .map(|run| run.total),
         Some(2),
         "两格都排了"
     );
@@ -3100,8 +3362,13 @@ fn stop_on_error_makes_run_all_stop_at_the_first_failure(cx: &mut TestAppContext
 // 下一拍再按停止不会再指向一条已经结束的执行。排程（批量 / 逐格）另有一条用例。
 
 /// 给网关接上真回执泵（与 `editor_install` 同一条接线：终态 → 泵 → `advance_batch_queue`）
-fn attach_test_pump(gateway: &Rc<AppEditorGateway>, exec: &Arc<FakeExec>) -> Rc<RefCell<rds_app::editor_exec_pump::ExecPump>> {
-    let store = Rc::new(RefCell::new(rds_app::editor_result_store::EditorResultStore::new()));
+fn attach_test_pump(
+    gateway: &Rc<AppEditorGateway>,
+    exec: &Arc<FakeExec>,
+) -> Rc<RefCell<rds_app::editor_exec_pump::ExecPump>> {
+    let store = Rc::new(RefCell::new(
+        rds_app::editor_result_store::EditorResultStore::new(),
+    ));
     let pump = Rc::new(RefCell::new(rds_app::editor_exec_pump::ExecPump::new(
         exec.clone(),
         store,
@@ -3162,17 +3429,30 @@ fn stop_also_drops_the_rest_of_a_batch_queue(cx: &mut TestAppContext) {
 
     let key = cx.update(|window, cx| {
         gateway
-            .open_query("select 1;\nselect 2;\nselect 3;", false, Some("c1"), window, cx)
+            .open_query(
+                "select 1;\nselect 2;\nselect 3;",
+                false,
+                Some("c1"),
+                window,
+                cx,
+            )
             .expect("打开查询")
     });
     press(&gateway, &key, "run.execute-batch", cx);
     assert_eq!(submitted_codes(&exec), vec!["select 1"], "先只交第一条");
 
     press(&gateway, &key, "run.cancel", cx);
-    assert_eq!(exec.cancelled.lock().expect("锁没坏").len(), 1, "在飞那条要中断");
+    assert_eq!(
+        exec.cancelled.lock().expect("锁没坏").len(),
+        1,
+        "在飞那条要中断"
+    );
 
     // 中断后的终态到账：队列已被摘掉，后面两条不该再发出去
-    exec.finish(&last_submitted(&exec), editor_model::result::Outcome::Cancelled);
+    exec.finish(
+        &last_submitted(&exec),
+        editor_model::result::Outcome::Cancelled,
+    );
     cx.update(|_window, cx| pump.borrow_mut().pump(cx));
     assert_eq!(
         submitted_codes(&exec),
@@ -3204,7 +3484,13 @@ fn batch_execution_submits_every_statement_one_at_a_time(cx: &mut TestAppContext
 
     let key = cx.update(|window, cx| {
         gateway
-            .open_query("select 1;\nselect 2;\nselect 3;", false, Some("c1"), window, cx)
+            .open_query(
+                "select 1;\nselect 2;\nselect 3;",
+                false,
+                Some("c1"),
+                window,
+                cx,
+            )
             .expect("打开查询")
     });
     press(&gateway, &key, "run.execute-batch", cx);
@@ -3240,7 +3526,12 @@ fn batch_execution_submits_every_statement_one_at_a_time(cx: &mut TestAppContext
 
 /// 模拟"泵收到一条终态信封"（SQL 批执行只关心"这条到账了"：句柄与种类它都不看）
 fn terminal(gateway: &Rc<AppEditorGateway>, document: &DocumentId) {
-    gateway.advance_batch_queue(document, "run-1", editor_model::result::ResultKind::Message, "");
+    gateway.advance_batch_queue(
+        document,
+        "run-1",
+        editor_model::result::ResultKind::Message,
+        "",
+    );
 }
 
 #[gpui_kit::test]
@@ -3302,7 +3593,11 @@ fn the_explicit_selection_command_takes_only_the_selection(cx: &mut TestAppConte
     let request = last_submitted(&exec);
     assert_eq!(request.code(), "select 1;\nselect 2;", "选区就是提交内容");
     assert_eq!(request.placement(), editor_model::result::Placement::NewSet);
-    assert_eq!(exec.submitted.lock().expect("锁没坏").len(), 1, "只提交一条");
+    assert_eq!(
+        exec.submitted.lock().expect("锁没坏").len(),
+        1,
+        "只提交一条"
+    );
 }
 
 #[gpui_kit::test]
@@ -3372,7 +3667,6 @@ fn execute_new_set_uses_the_main_target_and_lands_in_a_new_set(cx: &mut TestAppC
     assert_eq!(request.document().as_str(), key.as_str(), "归属不能错");
 }
 
-
 /// 执行计划：前缀是**方言的函数**，取段仍与主执行一致；结果落新结果集与原结果并排看
 #[gpui_kit::test]
 fn explain_wraps_the_statement_with_the_dialect_prefix(cx: &mut TestAppContext) {
@@ -3397,7 +3691,11 @@ fn explain_wraps_the_statement_with_the_dialect_prefix(cx: &mut TestAppContext) 
         editor_model::result::Placement::NewSet,
         "计划落新结果集：与上一条普通结果并排比对才有用"
     );
-    assert_eq!(exec.submitted.lock().expect("锁没坏").len(), 1, "只提交一条");
+    assert_eq!(
+        exec.submitted.lock().expect("锁没坏").len(),
+        1,
+        "只提交一条"
+    );
 }
 
 /// 本刀不覆盖的方言（MSSQL / Oracle 要多条下发，超出「前缀 + 语句」的形态）必须**明确拒绝**：
@@ -3449,7 +3747,13 @@ fn a_document_without_a_connection_is_refused_at_the_adapter_gate(cx: &mut TestA
 
     let opened = cx.update(|window, cx| {
         gateway
-            .open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+            .open_file(
+                std::path::Path::new("D:/proj/a.sql"),
+                false,
+                None,
+                window,
+                cx,
+            )
             .expect("打开文件")
     });
     let key = opened.key;
@@ -3648,7 +3952,8 @@ fn a_seat_is_lazy_one_per_document_and_dies_with_the_document(cx: &mut TestAppCo
         "没有视图的文档不给座"
     );
 
-    cx.update(|window, cx| gateway.close(&key, window, cx)).expect("关闭");
+    cx.update(|window, cx| gateway.close(&key, window, cx))
+        .expect("关闭");
     assert!(
         cx.update(|_, cx| gateway.signals(&key, cx)).is_none(),
         "文档关掉后座必须一起消失（不许给死实体留信使）"
@@ -3775,7 +4080,6 @@ fn a_submit_without_a_result_area_says_the_results_will_not_show(cx: &mut TestAp
     });
 }
 
-
 #[gpui_kit::test]
 fn an_execution_failure_reaches_the_seat_with_its_reason(cx: &mut TestAppContext) {
     use workbench::editor_seam::EditorSignal;
@@ -3809,7 +4113,6 @@ fn an_execution_failure_reaches_the_seat_with_its_reason(cx: &mut TestAppContext
     });
 }
 
-
 // ---------- 刀 B 前置：会话快照的组装点（宿主保存 / 恢复唯一一处） ----------
 
 /// 快照必须带全文档事实：路径 / 正文 / 光标 / 选区 / schema / 缩进 / 通道 / 连接 / 工具栏
@@ -3822,14 +4125,17 @@ fn a_snapshot_carries_every_document_fact_and_no_result_columns(cx: &mut TestApp
 
     let exec = Arc::new(FakeExec::default());
     // 文件本身两行：光标要落在第二行，得靠一个真的存在的第二行（不靠事后改文本）
-    let file = Arc::new(FakeFile::new(&[(
-        "D:/proj/a.sql",
-        "select 1;\nselect 2;",
-    )]));
+    let file = Arc::new(FakeFile::new(&[("D:/proj/a.sql", "select 1;\nselect 2;")]));
     let (gateway, cx) = boot_with_file(cx, exec, Arc::clone(&file));
     let key = cx.update(|window, cx| {
         gateway
-            .open_file(std::path::Path::new("D:/proj/a.sql"), false, Some("c1"), window, cx)
+            .open_file(
+                std::path::Path::new("D:/proj/a.sql"),
+                false,
+                Some("c1"),
+                window,
+                cx,
+            )
             .expect("打开 SQL")
             .key
     });
@@ -3860,23 +4166,37 @@ fn a_snapshot_carries_every_document_fact_and_no_result_columns(cx: &mut TestApp
         snap.path.as_deref(),
         Some(std::path::Path::new("D:/proj/a.sql"))
     );
-    assert_eq!(snap.key, SavedDoc::key_of(std::path::Path::new("D:/proj/a.sql")));
-    assert!(snap.key_matches_path(), "键必须由自己的路径算出（续存时按它找同一文件）");
+    assert_eq!(
+        snap.key,
+        SavedDoc::key_of(std::path::Path::new("D:/proj/a.sql"))
+    );
+    assert!(
+        snap.key_matches_path(),
+        "键必须由自己的路径算出（续存时按它找同一文件）"
+    );
     assert_eq!(snap.content, "select 1;\nselect 2;", "正文取当前内核内容");
     assert_eq!(snap.cursor, "select 1;\n".len(), "光标是字节偏移");
     assert_eq!(snap.selection, None, "没有选区就不编一个出来");
     assert_eq!(snap.schema.as_deref(), Some("public"));
     assert_eq!(snap.channel, ExecChannel::Accelerated);
-    assert_eq!(snap.connection.as_deref(), Some("c1"), "连接绑定要能重建执行目标");
+    assert_eq!(
+        snap.connection.as_deref(),
+        Some("c1"),
+        "连接绑定要能重建执行目标"
+    );
     assert_eq!(snap.tab_size, Some(4));
     assert_eq!(snap.hard_tabs, Some(true));
     assert_eq!(snap.toolbar.as_deref(), Some(code.as_str()));
-    assert!(snap.worth_saving(), "有内容 + 有偏移 + 非默认布局，必须可恢复");
+    assert!(
+        snap.worth_saving(),
+        "有内容 + 有偏移 + 非默认布局，必须可恢复"
+    );
 
     // 有选区时：快照记 `[start, end)`，光标落在选区尾端（内核语义），恢复时由 `select_range` 还原
     cx.update(|_, cx| {
         view.update(cx, |view, cx| {
-            view.body().update(cx, |body, cx| body.select_range(3, 9, cx));
+            view.body()
+                .update(cx, |body, cx| body.select_range(3, 9, cx));
         });
     });
     let selected = cx
@@ -3893,7 +4213,13 @@ fn snapshots_cover_every_open_document_and_never_claim_an_untitled_one(cx: &mut 
     let (gateway, cx) = boot(cx, exec);
     let file = cx.update(|window, cx| {
         gateway
-            .open_file(std::path::Path::new("D:/proj/a.sql"), false, Some("c1"), window, cx)
+            .open_file(
+                std::path::Path::new("D:/proj/a.sql"),
+                false,
+                Some("c1"),
+                window,
+                cx,
+            )
             .expect("打开 SQL")
             .key
     });
@@ -3946,7 +4272,13 @@ fn a_sql_document_gets_the_result_host_only(cx: &mut TestAppContext) {
     let (gateway, cx) = boot_with_three_files(cx, exec);
     let key = cx.update(|window, cx| {
         gateway
-            .open_file(std::path::Path::new("D:/proj/a.sql"), false, Some("c1"), window, cx)
+            .open_file(
+                std::path::Path::new("D:/proj/a.sql"),
+                false,
+                Some("c1"),
+                window,
+                cx,
+            )
             .expect("打开 SQL")
             .key
     });
@@ -3956,7 +4288,10 @@ fn a_sql_document_gets_the_result_host_only(cx: &mut TestAppContext) {
         gateway.output_host_of(&key).is_none(),
         "同一份文档不该再挂一个输出宿主（一份文档只有一种宿主）"
     );
-    assert!(gateway.panel(&key).is_some(), "宿主就是交给 Dock 的那个面板");
+    assert!(
+        gateway.panel(&key).is_some(),
+        "宿主就是交给 Dock 的那个面板"
+    );
 }
 
 /// 非 SQL 可执行文档（Python 单篇）：交输出区基础档，不建结果区
@@ -3966,7 +4301,13 @@ fn a_python_document_gets_the_output_host_only(cx: &mut TestAppContext) {
     let (gateway, cx) = boot_with_three_files(cx, exec);
     let key = cx.update(|window, cx| {
         gateway
-            .open_file(std::path::Path::new("D:/proj/run.py"), false, None, window, cx)
+            .open_file(
+                std::path::Path::new("D:/proj/run.py"),
+                false,
+                None,
+                window,
+                cx,
+            )
             .expect("打开 Python")
             .key
     });
@@ -3989,7 +4330,13 @@ fn a_plain_text_document_gets_no_output_pane(cx: &mut TestAppContext) {
     let (gateway, cx) = boot_with_three_files(cx, exec);
     let key = cx.update(|window, cx| {
         gateway
-            .open_file(std::path::Path::new("D:/proj/notes.md"), false, None, window, cx)
+            .open_file(
+                std::path::Path::new("D:/proj/notes.md"),
+                false,
+                None,
+                window,
+                cx,
+            )
             .expect("打开笔记")
             .key
     });
@@ -3999,10 +4346,7 @@ fn a_plain_text_document_gets_no_output_pane(cx: &mut TestAppContext) {
         "Markdown 没有运行候选，不该为一个永远没结果的文档占一条分栏"
     );
     assert!(gateway.host_of(&key).is_none());
-    assert!(
-        gateway.panel(&key).is_some(),
-        "裸编辑器视图照样要交得出去"
-    );
+    assert!(gateway.panel(&key).is_some(), "裸编辑器视图照样要交得出去");
 }
 
 /// 成功回执是「同一拍去重 + 取一次清空」：工作台每秒取走，网关不攒历史
@@ -4077,10 +4421,7 @@ fn boot_with_diagnostics(
     exec: Arc<FakeExec>,
     file: Arc<FakeFile>,
     metadata: Arc<dyn MetadataPort>,
-) -> (
-    Rc<AppEditorGateway>,
-    &mut gpui_kit::VisualTestContext,
-) {
+) -> (Rc<AppEditorGateway>, &mut gpui_kit::VisualTestContext) {
     let slot: Rc<RefCell<Option<Rc<AppEditorGateway>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
     let (_, cx) = cx.add_window_view(move |window, cx| {
@@ -4122,7 +4463,13 @@ fn a_sql_document_gets_diagnostics_from_the_catalog(cx: &mut TestAppContext) {
 
     let key = cx.update(|window, cx| {
         gateway
-            .open_file(std::path::Path::new("D:/proj/a.sql"), false, Some("c1"), window, cx)
+            .open_file(
+                std::path::Path::new("D:/proj/a.sql"),
+                false,
+                Some("c1"),
+                window,
+                cx,
+            )
             .expect("打开 SQL")
             .key
     });
@@ -4135,7 +4482,10 @@ fn a_sql_document_gets_diagnostics_from_the_catalog(cx: &mut TestAppContext) {
             .read(cx)
             .diagnostic_summary(cx)
     });
-    assert_eq!(summary.warnings, 1, "目录里没有 public.orders → 一条语义 Warning：{summary:?}");
+    assert_eq!(
+        summary.warnings, 1,
+        "目录里没有 public.orders → 一条语义 Warning：{summary:?}"
+    );
     assert_eq!(summary.errors, 0, "词法层没坏，不该有红色错：{summary:?}");
     assert_eq!(
         *loads.lock().expect("锁可用"),
@@ -4155,7 +4505,13 @@ fn a_text_document_gets_no_sql_diagnostics_even_with_broken_sql_inside(cx: &mut 
 
     let key = cx.update(|window, cx| {
         gateway
-            .open_file(std::path::Path::new("D:/proj/notes.md"), false, Some("c1"), window, cx)
+            .open_file(
+                std::path::Path::new("D:/proj/notes.md"),
+                false,
+                Some("c1"),
+                window,
+                cx,
+            )
             .expect("打开笔记")
             .key
     });
@@ -4190,7 +4546,8 @@ fn a_large_file_skips_typing_diagnostics(cx: &mut TestAppContext) {
     let metadata: Arc<dyn MetadataPort> = Arc::new(CatalogMetadata::users_only(Arc::clone(&loads)));
     let path = "D:/proj/big.sql";
     let file = Arc::new(
-        FakeFile::new(&[(path, "select * from public.orders;\n")]).with_size(path, LARGE_FILE_BYTES),
+        FakeFile::new(&[(path, "select * from public.orders;\n")])
+            .with_size(path, LARGE_FILE_BYTES),
     );
     let (gateway, cx) = boot_with_diagnostics(cx, exec, file, metadata);
 
@@ -4243,7 +4600,13 @@ fn the_second_tick_skips_an_unchanged_document(cx: &mut TestAppContext) {
 
     let key = cx.update(|window, cx| {
         gateway
-            .open_file(std::path::Path::new("D:/proj/a.sql"), false, Some("c1"), window, cx)
+            .open_file(
+                std::path::Path::new("D:/proj/a.sql"),
+                false,
+                Some("c1"),
+                window,
+                cx,
+            )
             .expect("打开 SQL")
             .key
     });
@@ -4367,7 +4730,9 @@ fn format_command_rewrites_the_document_and_keeps_the_cursor(cx: &mut TestAppCon
     let cursor = source.rfind('2').expect("第二条语句里有 2");
     cx.update(|_window, cx| {
         let body = view.read(cx).body().clone();
-        body.update(cx, |body, body_cx| body.select_range(cursor, cursor, body_cx));
+        body.update(cx, |body, body_cx| {
+            body.select_range(cursor, cursor, body_cx)
+        });
     });
 
     press(&gateway, &key, "edit.format", cx);

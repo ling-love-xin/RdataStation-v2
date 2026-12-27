@@ -52,8 +52,17 @@ mod tests {
     #[test]
     fn reconnect_only_when_asked_for_and_written() {
         assert!(should_reconnect(Some(true), true));
-        assert!(!should_reconnect(Some(false), true), "答了「只保存」就不许重连");
-        assert!(!should_reconnect(None, true), "没问过（宿主没接能力）不许自作主张重连");
-        assert!(!should_reconnect(Some(true), false), "没写这条连接就没有新配置可重连");
+        assert!(
+            !should_reconnect(Some(false), true),
+            "答了「只保存」就不许重连"
+        );
+        assert!(
+            !should_reconnect(None, true),
+            "没问过（宿主没接能力）不许自作主张重连"
+        );
+        assert!(
+            !should_reconnect(Some(true), false),
+            "没写这条连接就没有新配置可重连"
+        );
     }
 }

@@ -8,8 +8,8 @@
 // `Outcome::Error` 的信封，界面永远有一个终态可等（不会出现"按钮一直转"）。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use editor_model::contract::exec::{ExecBackend, ExecHandle, ExecRequest};
@@ -19,7 +19,7 @@ use editor_model::session::BackendKind;
 
 use crate::exec::event;
 use crate::exec::queue::Job;
-use crate::exec::{lock, pump, RunKey};
+use crate::exec::{RunKey, lock, pump};
 
 /// 后端种类的中文名（错误文案里说人话，不打印枚举）
 pub fn backend_label(kind: BackendKind) -> &'static str {
@@ -38,7 +38,10 @@ pub(crate) fn validate(
 ) -> Result<(), ContractError> {
     // 进程目标的"代码"本来就是可空的（程序与参数在 RunSpec 里，代码走 stdin）：只有
     // 连接 / 内核这类"内容就是语句"的目标才把空代码当错误
-    let code_carries_body = !matches!(request.target(), editor_model::session::ExecTarget::Process(_));
+    let code_carries_body = !matches!(
+        request.target(),
+        editor_model::session::ExecTarget::Process(_)
+    );
     if code_carries_body && request.is_empty() {
         return Err(ContractError::new("没有可执行内容：代码是空的"));
     }
@@ -67,7 +70,11 @@ pub(crate) fn validate(
 /// 造出"跑这一条"的 future：名额已在 `queue::next_runnable` 里登记，本函数负责开始 / 途中输出 /
 /// 收尾三件事，以及"结束之后不再接受块"的那道闸。
 pub(crate) fn start(job: Job, inner: Arc<crate::exec::Inner>) -> BoxFuture<'static, ()> {
-    let Job { request, backend, token } = job;
+    let Job {
+        request,
+        backend,
+        token,
+    } = job;
     let document = request.document().clone();
     let claim = request.handle().to_string();
     let key: RunKey = (document.clone(), claim.clone());

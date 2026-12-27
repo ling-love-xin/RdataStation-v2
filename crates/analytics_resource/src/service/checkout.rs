@@ -146,19 +146,27 @@ impl ArchiveService {
             .clone()
             .ok_or_else(|| service_err("restore", "该存档没有本体路径（非文件型或旧行）"))?;
 
-        let target = self.store.file_asset_version(resource_id, version).await?.ok_or_else(|| {
-            service_err(
-                "restore",
-                &format!("v{version} 没有 manifest：旧文件资产不再支持版本还原"),
-            )
-        })?;
+        let target = self
+            .store
+            .file_asset_version(resource_id, version)
+            .await?
+            .ok_or_else(|| {
+                service_err(
+                    "restore",
+                    &format!("v{version} 没有 manifest：旧文件资产不再支持版本还原"),
+                )
+            })?;
         if target.content_pruned {
             return Err(service_err(
                 "restore",
                 &format!("v{version} 的内容已被标记裁剪，无法还原"),
             ));
         }
-        let manifest = self.payload.cas().read_manifest(&target.manifest_id).await?;
+        let manifest = self
+            .payload
+            .cas()
+            .read_manifest(&target.manifest_id)
+            .await?;
         let entry = manifest.content_entry().ok_or_else(|| {
             service_err("restore", &format!("v{version} 的 manifest 缺少 Content"))
         })?;
@@ -191,10 +199,11 @@ impl ArchiveService {
                 reason: e.to_string(),
             })
         })?;
-        let temp = self.payload.project_root().join(".RSmeta/cas/staging").join(format!(
-            "restore-{}.tmp",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let temp = self
+            .payload
+            .project_root()
+            .join(".RSmeta/cas/staging")
+            .join(format!("restore-{}.tmp", uuid::Uuid::new_v4().simple()));
         self.payload
             .cas()
             .materialize_content(&manifest, &temp)
@@ -244,7 +253,10 @@ impl ArchiveService {
                 resource_id,
                 Some(updated.version),
                 crate::model::TimelineEventKind::Validated,
-                Some(&format!("还原内容未落地，暂存文件保留：{}", staged.display())),
+                Some(&format!(
+                    "还原内容未落地，暂存文件保留：{}",
+                    staged.display()
+                )),
                 Some(&copy_hash),
             )
             .await;
@@ -283,10 +295,14 @@ impl ArchiveService {
                 &format!("v{version} 的内容已被标记裁剪，无法查看"),
             ));
         }
-        let manifest = self.payload.cas().read_manifest(&target.manifest_id).await?;
-        let entry = manifest.content_entry().ok_or_else(|| {
-            service_err("version_file", "manifest 缺少 Content")
-        })?;
+        let manifest = self
+            .payload
+            .cas()
+            .read_manifest(&target.manifest_id)
+            .await?;
+        let entry = manifest
+            .content_entry()
+            .ok_or_else(|| service_err("version_file", "manifest 缺少 Content"))?;
         let name = std::path::Path::new(&entry.path)
             .file_name()
             .and_then(|name| name.to_str())
@@ -329,19 +345,27 @@ impl ArchiveService {
             ));
         }
         let resource = self.store.get_resource_by_id(resource_id).await?;
-        let target = self.store.file_asset_version(resource_id, version).await?.ok_or_else(|| {
-            service_err(
-                "checkout_version",
-                &format!("v{version} 没有 manifest：旧文件资产不再支持历史取回"),
-            )
-        })?;
+        let target = self
+            .store
+            .file_asset_version(resource_id, version)
+            .await?
+            .ok_or_else(|| {
+                service_err(
+                    "checkout_version",
+                    &format!("v{version} 没有 manifest：旧文件资产不再支持历史取回"),
+                )
+            })?;
         if target.content_pruned {
             return Err(service_err(
                 "checkout_version",
                 &format!("v{version} 的内容已被标记裁剪，无法取回"),
             ));
         }
-        let manifest = self.payload.cas().read_manifest(&target.manifest_id).await?;
+        let manifest = self
+            .payload
+            .cas()
+            .read_manifest(&target.manifest_id)
+            .await?;
         let file_meta = self
             .payload
             .cas()
@@ -364,5 +388,4 @@ impl ArchiveService {
             file_meta,
         })
     }
-
 }

@@ -88,7 +88,7 @@ pub fn take_outcomes() -> Vec<ExportOutcome> {
 
 #[cfg(test)]
 mod tests {
-    use super::{take_outcomes, ExportOutcome};
+    use super::{ExportOutcome, take_outcomes};
 
     /// 队列是"取空"语义：泵每拍取一次，不能重复播报同一条回执。
     #[test]

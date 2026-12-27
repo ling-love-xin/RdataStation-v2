@@ -235,7 +235,11 @@ mod tests {
     fn collapsed_root_hides_everything_below_it() {
         let rows = db_rows();
         let st = TreeState::new();
-        let visible: Vec<String> = st.visible_rows(&rows).iter().map(|r| r.label.clone()).collect();
+        let visible: Vec<String> = st
+            .visible_rows(&rows)
+            .iter()
+            .map(|r| r.label.clone())
+            .collect();
         assert_eq!(visible, vec!["数据库"], "根默认收起，只剩根一行");
     }
 
@@ -244,13 +248,25 @@ mod tests {
         let rows = db_rows();
         let mut st = TreeState::new();
         st.expand(&rows[0].id); // 展开「数据库」
-        let visible: Vec<&str> = st.visible_rows(&rows).iter().map(|r| r.label.as_str()).collect();
-        assert_eq!(visible, vec!["数据库", "mysql", "pg"], "连接层可见，表仍被收起挡住");
+        let visible: Vec<&str> = st
+            .visible_rows(&rows)
+            .iter()
+            .map(|r| r.label.as_str())
+            .collect();
+        assert_eq!(
+            visible,
+            vec!["数据库", "mysql", "pg"],
+            "连接层可见，表仍被收起挡住"
+        );
 
         st.expand(&rows[0].id); // 幂等：重复展开无副作用
         st.expand(&rows[1].id); // 展开 mysql
         st.expand(&rows[2].id); // 展开 analytics
-        let visible: Vec<&str> = st.visible_rows(&rows).iter().map(|r| r.label.as_str()).collect();
+        let visible: Vec<&str> = st
+            .visible_rows(&rows)
+            .iter()
+            .map(|r| r.label.as_str())
+            .collect();
         assert_eq!(
             visible,
             vec!["数据库", "mysql", "analytics", "orders", "pg"],
@@ -266,8 +282,16 @@ mod tests {
             st.expand(&r.id);
         }
         st.collapse(&rows[1].id); // 收起 mysql
-        let visible: Vec<&str> = st.visible_rows(&rows).iter().map(|r| r.label.as_str()).collect();
-        assert_eq!(visible, vec!["数据库", "mysql", "pg"], "mysql 后代隐藏，同级 pg 不受影响");
+        let visible: Vec<&str> = st
+            .visible_rows(&rows)
+            .iter()
+            .map(|r| r.label.as_str())
+            .collect();
+        assert_eq!(
+            visible,
+            vec!["数据库", "mysql", "pg"],
+            "mysql 后代隐藏，同级 pg 不受影响"
+        );
     }
 
     #[test]
@@ -286,7 +310,11 @@ mod tests {
         let rows = db_rows();
         let mut st = TreeState::new(); // 全收起
         st.set_query("orders");
-        let visible: Vec<&str> = st.visible_rows(&rows).iter().map(|r| r.label.as_str()).collect();
+        let visible: Vec<&str> = st
+            .visible_rows(&rows)
+            .iter()
+            .map(|r| r.label.as_str())
+            .collect();
         assert_eq!(visible, vec!["orders"], "搜索跨根直达，不要求先展开");
     }
 
@@ -313,7 +341,10 @@ mod tests {
         }
         assert!(st.selected_is_visible(&rows));
         st.set_query("events");
-        assert!(!st.selected_is_visible(&rows), "换了搜索词后不再出现在结果里");
+        assert!(
+            !st.selected_is_visible(&rows),
+            "换了搜索词后不再出现在结果里"
+        );
     }
 
     #[test]
@@ -324,7 +355,10 @@ mod tests {
         }
         assert_eq!(st.recent().len(), RECENT_CAP);
         assert_eq!(st.recent()[0], NodeId::Path("p6".into()), "最新置顶");
-        assert!(!st.recent().contains(&NodeId::Path("p0".into())), "最旧的被淘汰");
+        assert!(
+            !st.recent().contains(&NodeId::Path("p0".into())),
+            "最旧的被淘汰"
+        );
 
         // 重复使用不会撑大，只是前移
         st.push_recent(NodeId::Path("p4".into()));
@@ -344,14 +378,27 @@ mod tests {
                 NodeKind::Temp,
                 "order_items",
             ),
-            Row::new(NodeId::Path("orders".into()), 2, NodeKind::Folder, "orders_dir"),
+            Row::new(
+                NodeId::Path("orders".into()),
+                2,
+                NodeKind::Folder,
+                "orders_dir",
+            ),
             table("mysql", "orders", 3),
         ];
         let mut st = TreeState::new();
         st.push_recent(rows[0].id.clone());
         st.set_query("order");
-        let visible: Vec<&str> = st.visible_rows(&rows).iter().map(|r| r.label.as_str()).collect();
-        assert_eq!(visible, vec!["order_items", "orders"], "最近用过的排前；Folder 不参与");
+        let visible: Vec<&str> = st
+            .visible_rows(&rows)
+            .iter()
+            .map(|r| r.label.as_str())
+            .collect();
+        assert_eq!(
+            visible,
+            vec!["order_items", "orders"],
+            "最近用过的排前；Folder 不参与"
+        );
     }
 
     /// 上下键只停在可确认行：组 / 连接 / 目录一律跳过。
@@ -362,10 +409,20 @@ mod tests {
         for r in &rows[..3] {
             st.expand(&r.id); // 数据库 / mysql / analytics 全展开
         }
-        assert!(st.step_selection(&rows, true), "从无选中开始，落到第一张可确认的表");
-        assert_eq!(st.selected(), Some(&rows[3].id), "orders：跳过组、连接、目录");
+        assert!(
+            st.step_selection(&rows, true),
+            "从无选中开始，落到第一张可确认的表"
+        );
+        assert_eq!(
+            st.selected(),
+            Some(&rows[3].id),
+            "orders：跳过组、连接、目录"
+        );
 
-        assert!(!st.step_selection(&rows, true), "后面只有收起的 pg 子树，走到底不动");
+        assert!(
+            !st.step_selection(&rows, true),
+            "后面只有收起的 pg 子树，走到底不动"
+        );
         assert_eq!(st.selected(), Some(&rows[3].id));
 
         st.expand(&rows[4].id); // 展开 pg
@@ -396,7 +453,14 @@ mod tests {
     #[test]
     fn search_progress_reports_truncation() {
         let rows: Vec<Row> = (0..SEARCH_LIMIT + 7)
-            .map(|i| Row::new(NodeId::Path(format!("p{i}")), 3, NodeKind::File, format!("f{i:03}")))
+            .map(|i| {
+                Row::new(
+                    NodeId::Path(format!("p{i}")),
+                    3,
+                    NodeKind::File,
+                    format!("f{i:03}"),
+                )
+            })
             .collect();
         let mut st = TreeState::new();
         st.set_query("f");

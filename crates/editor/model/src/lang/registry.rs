@@ -119,7 +119,9 @@ pub const SQL_PROFILE: LangProfile = LangProfile {
     id: SQL,
     label: "SQL",
     extensions: SQL_EXTENSIONS,
-    highlight: HighlightPlan::Sql { dialect: SqlDialect::Generic },
+    highlight: HighlightPlan::Sql {
+        dialect: SqlDialect::Generic,
+    },
     indent: IndentRules::spaces_2(),
     completion: SQL_COMPLETION,
     // 语言服务 = 内置引擎（`editor_services::sql` 的目录缓存 / 补全 / 诊断，用户 2026-12-04 口径）：
@@ -307,9 +309,10 @@ impl LangRegistry {
     /// 全名优先是刻意的：`CMakeLists.txt` 的扩展名是 `txt`，若先按扩展名查就会落进纯文本。
     pub fn by_path(&self, path: &str) -> Option<&'static LangProfile> {
         let file_name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-        self.by_extension(file_name).or_else(|| match file_name.rsplit_once('.') {
-            Some((_, extension)) => self.by_extension(extension),
-            None => None,
-        })
+        self.by_extension(file_name)
+            .or_else(|| match file_name.rsplit_once('.') {
+                Some((_, extension)) => self.by_extension(extension),
+                None => None,
+            })
     }
 }

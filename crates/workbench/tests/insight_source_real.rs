@@ -115,7 +115,10 @@ async fn connect(
         match manager.create_connection_with_registry(config).await {
             Ok((conn_id, _db)) => {
                 if driver != target.driver {
-                    eprintln!("ℹ️  {}：改用内核驱动 {driver}（插件驱动未装）", target.driver);
+                    eprintln!(
+                        "ℹ️  {}：改用内核驱动 {driver}（插件驱动未装）",
+                        target.driver
+                    );
                 }
                 return Some(conn_id);
             }

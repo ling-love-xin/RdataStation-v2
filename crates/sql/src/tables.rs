@@ -74,7 +74,9 @@ pub fn cte_names(sql: &str, dialect: SqlDialect) -> Result<Vec<String>, String> 
     let mut names: Vec<String> = Vec::new();
     let mut paths: Vec<TablePath> = Vec::new();
     // `paths` 这里只是遍历的副产品（CTE 名的收集不需要它），不对外
-    collect_statement(&statement, &[], &mut paths, &mut |name| push_cte(name, &mut names));
+    collect_statement(&statement, &[], &mut paths, &mut |name| {
+        push_cte(name, &mut names)
+    });
     Ok(names)
 }
 
@@ -325,9 +327,9 @@ pub(crate) fn main_reads_in(statement: &Statement) -> Reads {
             merge_reads(&mut reads, main_reads_in(&set.right));
             reads
         }
-        Statement::Insert(_) | Statement::CreateTable(_) | Statement::CreateView(_) => select_of(statement)
-            .map(reads_of_body)
-            .unwrap_or_default(),
+        Statement::Insert(_) | Statement::CreateTable(_) | Statement::CreateView(_) => {
+            select_of(statement).map(reads_of_body).unwrap_or_default()
+        }
         // UPDATE / DELETE / MERGE：没有可还原的 CTE，整棵树都是读（写入目标由调用方剔除）
         _ => {
             let mut reads = Reads::default();
@@ -416,7 +418,7 @@ fn merge_reads(into: &mut Reads, other: Reads) {
 
 #[cfg(test)]
 mod tests {
-    use super::{cte_names, table_paths, TablePath};
+    use super::{TablePath, cte_names, table_paths};
     use crate::SqlDialect;
 
     fn shapes(sql: &str) -> Vec<String> {
@@ -484,7 +486,10 @@ mod tests {
 
     #[test]
     fn table_function_is_skipped() {
-        assert_eq!(shapes("SELECT * FROM read_csv('a.csv')"), Vec::<String>::new());
+        assert_eq!(
+            shapes("SELECT * FROM read_csv('a.csv')"),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -498,11 +503,7 @@ mod tests {
         assert_eq!(
             paths,
             vec![TablePath {
-                parts: vec![
-                    "shop".to_string(),
-                    "main".to_string(),
-                    "orders".to_string()
-                ]
+                parts: vec!["shop".to_string(), "main".to_string(), "orders".to_string()]
             }]
         );
         assert_eq!(paths[0].depth(), 3);

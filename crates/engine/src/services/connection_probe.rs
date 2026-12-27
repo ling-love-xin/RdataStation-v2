@@ -124,15 +124,20 @@ mod tests {
     #[test]
     fn test_connection_applies_the_same_server_name_gate() {
         crate::AutoDriverRegistrar::register_builtin_drivers();
-        let mut config = DriverConnectionConfig::new("sqlite")
-            .with_url_override("sqlite://:memory:");
+        let mut config =
+            DriverConnectionConfig::new("sqlite").with_url_override("sqlite://:memory:");
         config.server_name = Some("db.prod.example.com".to_string());
 
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let err = rt.block_on(test_connection(config)).expect_err("应被守门拒绝");
+        let err = rt
+            .block_on(test_connection(config))
+            .expect_err("应被守门拒绝");
         match err {
             CoreError::Connection(ConnectionError::Tls { reason, .. }) => {
-                assert!(reason.contains("server_name"), "文案要说明是证书名的问题：{reason}");
+                assert!(
+                    reason.contains("server_name"),
+                    "文案要说明是证书名的问题：{reason}"
+                );
             }
             other => panic!("应是 CONN_TLS，实得 {other:?}"),
         }

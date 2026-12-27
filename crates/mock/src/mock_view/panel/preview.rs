@@ -132,7 +132,11 @@ impl MockPanel {
     }
 
     /// 重查取样（当前表 = 「当前结果表」，排序可空）。行数档回到生成取样且无排序时退化成「丢缓存」。
-    pub(crate) fn refresh_preview_sample(&mut self, order: Option<PreviewSort>, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_preview_sample(
+        &mut self,
+        order: Option<PreviewSort>,
+        cx: &mut Context<Self>,
+    ) {
         let table = self.gen_info().map(|info| info.table_name.clone());
         let Some(table) = table else {
             return;
@@ -150,7 +154,11 @@ impl MockPanel {
         cx: &mut Context<Self>,
     ) {
         let limit = self.preview_limit;
-        let Some(info) = self.table_by_name(table).and_then(|t| t.run.as_ref()).cloned() else {
+        let Some(info) = self
+            .table_by_name(table)
+            .and_then(|t| t.run.as_ref())
+            .cloned()
+        else {
             return;
         };
         // 不需要查库：不排序且只要生成那几行——直接丢缓存回落到生成取样

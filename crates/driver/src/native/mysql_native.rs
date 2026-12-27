@@ -236,8 +236,8 @@ impl MySqlNativeDatabase {
             // 会话独占：池钉成一条物理连接 + 归还时不 reset 会话状态（见
             // `new_with_tls_server_name_dedicated` 的注释）。
             // `PoolConstraints::new(1, 1)` 一定成立（min <= max 且 max > 0）。
-            let constraints = mysql_async::PoolConstraints::new(1, 1)
-                .expect("1 <= 1 且 1 > 0，约束必然成立");
+            let constraints =
+                mysql_async::PoolConstraints::new(1, 1).expect("1 <= 1 且 1 > 0，约束必然成立");
             builder = builder.pool_opts(
                 mysql_async::PoolOpts::default()
                     .with_constraints(constraints)
@@ -617,18 +617,19 @@ fn detect_by_values(rows: &[mysql_async::Row], col_idx: usize) -> u8 {
 /// 文本协议下数值以 `Bytes` 回（`"18446744073709551615"`），二进制协议下是 `UInt`。
 /// 两者都要判：能按 `u64` 解析但按 `i64` 解析失败的，就是越界。
 fn column_overflows_i64(rows: &[mysql_async::Row], col_idx: usize) -> bool {
-    rows.iter().any(|row| match row.get::<mysql_async::Value, _>(col_idx) {
-        None | Some(mysql_async::Value::NULL) => false,
-        Some(mysql_async::Value::UInt(v)) => i64::try_from(v).is_err(),
-        Some(mysql_async::Value::Bytes(b)) => match std::str::from_utf8(&b) {
-            Ok(s) => {
-                let t = s.trim();
-                t.parse::<i64>().is_err() && t.parse::<u64>().is_ok()
-            }
-            Err(_) => false,
-        },
-        Some(_) => false,
-    })
+    rows.iter()
+        .any(|row| match row.get::<mysql_async::Value, _>(col_idx) {
+            None | Some(mysql_async::Value::NULL) => false,
+            Some(mysql_async::Value::UInt(v)) => i64::try_from(v).is_err(),
+            Some(mysql_async::Value::Bytes(b)) => match std::str::from_utf8(&b) {
+                Ok(s) => {
+                    let t = s.trim();
+                    t.parse::<i64>().is_err() && t.parse::<u64>().is_ok()
+                }
+                Err(_) => false,
+            },
+            Some(_) => false,
+        })
 }
 
 /// MySQL 列元数据 → 类型名（**驱动原话**，不经过 Arrow）
@@ -724,7 +725,11 @@ fn mysql_native_column_type_name(column: &mysql_async::Column) -> String {
     }
     .to_string();
     // 只有整数族带 `unsigned`：`decimal unsigned` 是 MySQL 不允许的写法，别造出来。
-    if unsigned && matches!(name.as_str(), "tinyint" | "smallint" | "mediumint" | "int" | "bigint")
+    if unsigned
+        && matches!(
+            name.as_str(),
+            "tinyint" | "smallint" | "mediumint" | "int" | "bigint"
+        )
     {
         return format!("{name} unsigned");
     }
@@ -1087,9 +1092,15 @@ impl Database for MySqlNativeDatabase {
                     seen += 1;
                 }
                 // 这里 drop `result`：剩余的 socket 数据由池在归还时 `drop_result()` 读完。
-                Ok::<(Vec<String>, Vec<mysql_async::Column>, Vec<mysql_async::Row>, bool), CoreError>(
-                    (columns, meta, collected, extra),
-                )
+                Ok::<
+                    (
+                        Vec<String>,
+                        Vec<mysql_async::Column>,
+                        Vec<mysql_async::Row>,
+                        bool,
+                    ),
+                    CoreError,
+                >((columns, meta, collected, extra))
             })
             .await
             .map_err(|_| mysql_native_timeout_error(sql))??;
@@ -1098,11 +1109,7 @@ impl Database for MySqlNativeDatabase {
             // 声明值取能力表（`fetch::declared_limit`），不在驱动里写第二份。
             limit: declared_limit("mysql_native"),
             truncated: extra,
-            exhausted: if extra {
-                Exhausted::No
-            } else {
-                Exhausted::Yes
-            },
+            exhausted: if extra { Exhausted::No } else { Exhausted::Yes },
             scanned_hint: None,
             // 续取 = 重新 `query_iter` + 逐行 drain：服务端全跑，快照逐语句变化。
             consistency: Consistency::Moving,
@@ -1125,10 +1132,7 @@ impl Database for MySqlNativeDatabase {
         };
         // 类型取列元数据（`Column::column_type`），**不是**从 Arrow 反推：
         // `NEWDECIMAL` 在 Arrow 那边塌成 `Utf8`，下游就再也认不出这是金额了。
-        let column_types: Vec<String> = meta
-            .iter()
-            .map(mysql_native_column_type_name)
-            .collect();
+        let column_types: Vec<String> = meta.iter().map(mysql_native_column_type_name).collect();
         let _flow = sink.push(Page {
             columns,
             column_types,
@@ -1551,7 +1555,8 @@ impl Database for MySqlNativeDatabase {
         catalog: &str,
         schema: Option<&str>,
         table: &str,
-    ) -> Result<Vec<IndexDetail>, CoreError> {        let schema = schema.unwrap_or(catalog);
+    ) -> Result<Vec<IndexDetail>, CoreError> {
+        let schema = schema.unwrap_or(catalog);
         let sql = "\
             SELECT INDEX_NAME, COLUMN_NAME, NON_UNIQUE, INDEX_TYPE \
               FROM INFORMATION_SCHEMA.STATISTICS \
@@ -1803,9 +1808,10 @@ impl Transaction for MySqlNativeTransaction {
         use mysql_async::prelude::Queryable;
         let mut guard = self.conn.lock().await;
         if let Some(ref mut conn) = *guard
-            && let Err(e) = conn.query_drop("ROLLBACK").await {
-                tracing::warn!("MySQL native transaction rollback error: {}", e);
-            }
+            && let Err(e) = conn.query_drop("ROLLBACK").await
+        {
+            tracing::warn!("MySQL native transaction rollback error: {}", e);
+        }
         *guard = None;
         Ok(())
     }
@@ -1937,10 +1943,9 @@ mod tests {
     /// 连接对话框按 `mysql` 拼了 `ssl-mode`，内核把 `mysql` 解析到本驱动后连不上）。
     #[test]
     fn sqlx_ssl_params_are_stripped_before_parsing() {
-        let cleaned = strip_sqlx_ssl_params(
-            "mysql://h:3306/db?ssl-mode=REQUIRED&ssl-ca=/ca.pem&sslmode=x",
-        )
-        .expect("应剥掉 sqlx 专属参数");
+        let cleaned =
+            strip_sqlx_ssl_params("mysql://h:3306/db?ssl-mode=REQUIRED&ssl-ca=/ca.pem&sslmode=x")
+                .expect("应剥掉 sqlx 专属参数");
         assert_eq!(cleaned, "mysql://h:3306/db?sslmode=x");
         assert_eq!(
             strip_sqlx_ssl_params("mysql://h:3306/db?ssl-mode=DISABLED").as_deref(),
@@ -2055,16 +2060,28 @@ mod tests {
         let via_nav = db.list_indexes("rds_meta_probe", None, "t").await?;
         assert_eq!(via_nav.len(), 2, "主键 + 二级索引：{via_nav:?}");
 
-        let primary = via_nav.iter().find(|i| i.name == "PRIMARY").expect("主键索引");
+        let primary = via_nav
+            .iter()
+            .find(|i| i.name == "PRIMARY")
+            .expect("主键索引");
         assert!(primary.is_unique, "主键必须唯一");
         assert!(primary.is_primary, "PRIMARY 必须标成主键");
         assert_eq!(primary.column_names, vec!["a"]);
 
-        let secondary = via_nav.iter().find(|i| i.name == "idx_bc").expect("二级索引");
+        let secondary = via_nav
+            .iter()
+            .find(|i| i.name == "idx_bc")
+            .expect("二级索引");
         assert!(!secondary.is_unique, "普通 INDEX 不是唯一索引");
-        assert_eq!(secondary.column_names, vec!["b", "c"], "按 SEQ_IN_INDEX 排序");
+        assert_eq!(
+            secondary.column_names,
+            vec!["b", "c"],
+            "按 SEQ_IN_INDEX 排序"
+        );
 
-        let via_panel = db.get_indexes("rds_meta_probe", "rds_meta_probe", "t").await?;
+        let via_panel = db
+            .get_indexes("rds_meta_probe", "rds_meta_probe", "t")
+            .await?;
         assert_eq!(
             via_nav.len(),
             via_panel.len(),
@@ -2103,9 +2120,7 @@ mod tests {
                  FOR EACH ROW SET @probe = 1",
             )
             .await
-            .map_err(|e| {
-                CoreError::database(DatabaseError::query("trg_create", e.to_string()))
-            })?;
+            .map_err(|e| CoreError::database(DatabaseError::query("trg_create", e.to_string())))?;
             conn.disconnect().await.ok();
         }
 
@@ -2161,10 +2176,8 @@ mod tests {
 
         db.query("DROP DATABASE IF EXISTS rds_facts_probe").await?;
         db.query("CREATE DATABASE rds_facts_probe").await?;
-        db.query(
-            "CREATE TABLE rds_facts_probe.t (a INT, b INT, KEY i_a (a)) ENGINE=MyISAM",
-        )
-        .await?;
+        db.query("CREATE TABLE rds_facts_probe.t (a INT, b INT, KEY i_a (a)) ENGINE=MyISAM")
+            .await?;
         db.query("INSERT INTO rds_facts_probe.t VALUES (1,2),(3,4),(5,6)")
             .await?;
 
@@ -2177,7 +2190,9 @@ mod tests {
 
         // 表不存在 → None（不是 0）
         assert!(
-            db.table_facts("rds_facts_probe", None, "nope").await?.is_none(),
+            db.table_facts("rds_facts_probe", None, "nope")
+                .await?
+                .is_none(),
             "查不到的表不能编一个 0 出来"
         );
 

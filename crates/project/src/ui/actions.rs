@@ -1,8 +1,8 @@
 //! 动作编排：打开 / 关闭 / 创建 / 重定位 / 删除 / 移出 / 归档 / 项目信息 / 默认连接，
 //! 以及选择器的加载与筛选动作。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 /// 从示例项目开始（内置最小示例：示例 SQL 草稿）。
 pub fn create_sample(host: &ProjectUiHost, window: &mut Window, cx: &mut App) {
@@ -420,10 +420,7 @@ pub fn do_close(host: &ProjectUiHost, cx: &mut App) {
 }
 
 /// 保存编辑区 SQL 草稿到项目根（唯一命名）。
-pub(super) fn save_draft(
-    host: &ProjectUiHost,
-    cx: &App,
-) -> Result<std::path::PathBuf, String> {
+pub(super) fn save_draft(host: &ProjectUiHost, cx: &App) -> Result<std::path::PathBuf, String> {
     let root = host.root().ok_or_else(|| "未打开项目".to_string())?;
     let sql = host.editor.sql(cx);
     if sql.trim().is_empty() {

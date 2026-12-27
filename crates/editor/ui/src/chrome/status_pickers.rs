@@ -24,22 +24,27 @@ use crate::panel::EditorView;
 /// 状态栏行尾段：`LF` / `CRLF` 按钮 → 候选菜单（当前项打勾）
 pub fn render_newline(current: Option<Newline>, entity: Entity<EditorView>) -> AnyElement {
     let label = current.unwrap_or_default().label();
-    status_popup::trigger("editor-newline", label, "选择行尾序列", move |menu, _window, _cx| {
-        let mut menu = menu.label("行尾序列");
-        for newline in Newline::ALL {
-            let target = entity.clone();
-            menu = menu.item(status_popup::item(
-                newline.label(),
-                current == Some(newline),
-                move |_, window, cx| {
-                    target.update(cx, |view, view_cx| {
-                        view.request_newline(newline, window, view_cx);
-                    });
-                },
-            ));
-        }
-        menu
-    })
+    status_popup::trigger(
+        "editor-newline",
+        label,
+        "选择行尾序列",
+        move |menu, _window, _cx| {
+            let mut menu = menu.label("行尾序列");
+            for newline in Newline::ALL {
+                let target = entity.clone();
+                menu = menu.item(status_popup::item(
+                    newline.label(),
+                    current == Some(newline),
+                    move |_, window, cx| {
+                        target.update(cx, |view, view_cx| {
+                            view.request_newline(newline, window, view_cx);
+                        });
+                    },
+                ));
+            }
+            menu
+        },
+    )
 }
 
 /// 状态栏编码段：当前编码 → 两段动作（`用其他编码重新打开` / `以其他编码保存`，各 5 档候选）
@@ -70,11 +75,15 @@ pub fn render_encoding(format: Option<FileFormat>, entity: Entity<EditorView>) -
             menu = menu.separator().label("以其他编码保存");
             for encoding in Encoding::ALL {
                 let target = entity.clone();
-                menu = menu.item(status_popup::item(encoding.label(), false, move |_, window, cx| {
-                    target.update(cx, |view, view_cx| {
-                        view.request_save_encoding(encoding, window, view_cx);
-                    });
-                }));
+                menu = menu.item(status_popup::item(
+                    encoding.label(),
+                    false,
+                    move |_, window, cx| {
+                        target.update(cx, |view, view_cx| {
+                            view.request_save_encoding(encoding, window, view_cx);
+                        });
+                    },
+                ));
             }
             menu
         },
@@ -96,24 +105,36 @@ pub fn render_cursors(count: usize, entity: Entity<EditorView>) -> AnyElement {
         move |menu, _window, _cx| {
             let mut menu = menu.label("多光标");
             let up = entity.clone();
-            menu = menu.item(status_popup::item("向上加光标", false, move |_, window, cx| {
-                up.update(cx, |view, view_cx| {
-                    view.add_cursor_above(window, view_cx);
-                });
-            }));
+            menu = menu.item(status_popup::item(
+                "向上加光标",
+                false,
+                move |_, window, cx| {
+                    up.update(cx, |view, view_cx| {
+                        view.add_cursor_above(window, view_cx);
+                    });
+                },
+            ));
             let down = entity.clone();
-            menu = menu.item(status_popup::item("向下加光标", false, move |_, window, cx| {
-                down.update(cx, |view, view_cx| {
-                    view.add_cursor_below(window, view_cx);
-                });
-            }));
+            menu = menu.item(status_popup::item(
+                "向下加光标",
+                false,
+                move |_, window, cx| {
+                    down.update(cx, |view, view_cx| {
+                        view.add_cursor_below(window, view_cx);
+                    });
+                },
+            ));
             menu = menu.separator().label("列选择：Alt+Shift 拖拽框一块");
             let collapse = entity.clone();
-            menu.item(status_popup::item("只留一个光标", false, move |_, window, cx| {
-                collapse.update(cx, |view, view_cx| {
-                    view.collapse_cursors(window, view_cx);
-                });
-            }))
+            menu.item(status_popup::item(
+                "只留一个光标",
+                false,
+                move |_, window, cx| {
+                    collapse.update(cx, |view, view_cx| {
+                        view.collapse_cursors(window, view_cx);
+                    });
+                },
+            ))
         },
     )
 }

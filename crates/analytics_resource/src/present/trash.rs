@@ -174,7 +174,11 @@ pub type FolderMemberships = std::collections::HashMap<String, String>;
 mod tests {
     use super::*;
 
-    fn entry(name: &str, table: Option<&str>, file: Option<&str>) -> crate::global::GlobalTrashEntry {
+    fn entry(
+        name: &str,
+        table: Option<&str>,
+        file: Option<&str>,
+    ) -> crate::global::GlobalTrashEntry {
         crate::global::GlobalTrashEntry {
             name: name.to_string(),
             version: 2,

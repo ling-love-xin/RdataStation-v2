@@ -8,7 +8,7 @@
 //!   cred.updated_at`）：与当下不一致 = "参数或凭据变过，需要重挂"，界面据此标状态；
 //! - `last_error` 存原文（写之前必须由调用方脱敏）。
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -256,7 +256,9 @@ mod tests {
         assert!(get(&c, OwnerKind::Attach, "s_1").unwrap().is_none());
 
         mark_mounted(&c, OwnerKind::Attach, "s_1", "fp_1").unwrap();
-        let row = get(&c, OwnerKind::Attach, "s_1").unwrap().expect("应有一行");
+        let row = get(&c, OwnerKind::Attach, "s_1")
+            .unwrap()
+            .expect("应有一行");
         assert!(row.mounted);
         assert!(row.is_current("fp_1"));
         assert!(!row.is_current("fp_2"), "参数变过就不算当前");

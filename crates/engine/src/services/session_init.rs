@@ -266,7 +266,10 @@ mod tests {
     #[test]
     fn rejects_global_state_and_non_session_statements() {
         // GLOBAL / PERSIST：改的是服务器，不是会话
-        for bad in ["SET GLOBAL max_connections = 500", "SET PERSIST autocommit = 0"] {
+        for bad in [
+            "SET GLOBAL max_connections = 500",
+            "SET PERSIST autocommit = 0",
+        ] {
             let err = bootstrap_statements(Some(&raw(bad))).expect_err("应当拒绝");
             assert!(err.contains("服务器全局"), "错误要说清原因：{err}");
         }
@@ -280,10 +283,7 @@ mod tests {
             "PRAGMA writable_schema = ON",
         ] {
             let err = bootstrap_statements(Some(&raw(bad))).expect_err("应当拒绝");
-            assert!(
-                err.contains("第 1 条"),
-                "错误要指出第几条：{err}"
-            );
+            assert!(err.contains("第 1 条"), "错误要指出第几条：{err}");
         }
     }
 
@@ -307,7 +307,11 @@ mod tests {
         assert_eq!(one_line("SET a = 1;\n  SET b = 2"), "SET a = 1; SET b = 2");
         let long = format!("SET x = '{}'", "y".repeat(200));
         let brief = one_line(&long);
-        assert!(brief.chars().count() <= 81, "截断后不该过长：{}", brief.chars().count());
+        assert!(
+            brief.chars().count() <= 81,
+            "截断后不该过长：{}",
+            brief.chars().count()
+        );
         assert!(brief.ends_with('…'));
     }
 }

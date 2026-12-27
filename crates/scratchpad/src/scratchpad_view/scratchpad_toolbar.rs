@@ -134,11 +134,7 @@ pub fn factory_layout() -> Layout<ScratchpadToolbarItem> {
             Side::Secondary => secondary.push(id.as_str()),
         }
     }
-    let code = format!(
-        "v2:{{{}}};{{{}}}",
-        primary.join(","),
-        secondary.join(",")
-    );
+    let code = format!("v2:{{{}}};{{{}}}", primary.join(","), secondary.join(","));
     Layout::decode(&code).unwrap_or_else(Layout::default_layout)
 }
 
@@ -160,7 +156,9 @@ pub fn layout_from_code(code: &str) -> Layout<ScratchpadToolbarItem> {
 ///
 /// 旧配置没有「组」的概念，所以迁移结果不造分隔符。旧表**只读不写**：迁移结果只进内存，
 /// 用户下次动面板才写新键（`persist_toolbar_cfg`），磁盘上的旧表原样留着供回退版本读。
-pub fn layout_from_legacy(cfg: &BTreeMap<String, ToolbarButtonCfg>) -> Layout<ScratchpadToolbarItem> {
+pub fn layout_from_legacy(
+    cfg: &BTreeMap<String, ToolbarButtonCfg>,
+) -> Layout<ScratchpadToolbarItem> {
     let catalog_order = |id: ScratchpadToolbarItem| {
         ScratchpadToolbarItem::ALL
             .iter()
@@ -279,10 +277,7 @@ mod tests {
         );
         assert_eq!(
             secondary,
-            vec![
-                ScratchpadToolbarItem::Sort,
-                ScratchpadToolbarItem::Refresh
-            ],
+            vec![ScratchpadToolbarItem::Sort, ScratchpadToolbarItem::Refresh],
             "排序与刷新贴右缘"
         );
         assert_eq!(

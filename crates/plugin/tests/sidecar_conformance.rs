@@ -377,8 +377,7 @@ async fn answers_the_metadata_methods() {
     // 字典的 `schema_browser`（`descriptors.rs` 与 `sqlx-rust` 都这么写）。只认前者会让
     // 真实插件的 schema 层**永远不被验**——PG 那次就是按「catalog 当 schema」跑，对象 0 个，
     // 详情/源码两项还被「空库合法」放过去了。两个键都认。
-    let schema_capability =
-        descriptor.supports("schemas") || descriptor.supports("schema_browser");
+    let schema_capability = descriptor.supports("schemas") || descriptor.supports("schema_browser");
     let schema_overridden = override_schema();
     let schema = if let Some(name) = schema_overridden.clone() {
         println!("  指定 schema：{name}（不取 schema[0]）");

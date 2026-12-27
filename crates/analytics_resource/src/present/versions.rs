@@ -83,7 +83,8 @@ pub fn build_version_rows(
         }
         for version in versions {
             // 快照是当时那条资源记录的序列化；字段结构随迁移演进，解析不出来不算错。
-            let snapshot = serde_json::from_value::<AnalyticsResource>(version.snapshot.clone()).ok();
+            let snapshot =
+                serde_json::from_value::<AnalyticsResource>(version.snapshot.clone()).ok();
             candidates.push(Candidate {
                 version: version.version,
                 size: snapshot.as_ref().and_then(|record| record.file_size),
@@ -92,7 +93,9 @@ pub fn build_version_rows(
                     .and_then(|record| record.content_hash.clone()),
                 time: version.created_at,
                 is_current: false,
-                has_copy: file_versions.iter().any(|file| file.version == version.version),
+                has_copy: file_versions
+                    .iter()
+                    .any(|file| file.version == version.version),
             });
         }
     }

@@ -318,7 +318,9 @@ mod tests {
     #[test]
     fn masked_urls_are_recognized_before_attach() {
         assert!(looks_masked("mysql://root:******@10.0.0.5:3306/demo"));
-        assert!(looks_masked("postgres://u:******@h:5432/db?sslmode=require"));
+        assert!(looks_masked(
+            "postgres://u:******@h:5432/db?sslmode=require"
+        ));
         assert!(
             !looks_masked("mysql://root:realpw@10.0.0.5:3306/demo"),
             "带真凭据的地址不能被误判"

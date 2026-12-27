@@ -1,8 +1,8 @@
 //! 回收站对话框：打开入口与列表装配。
 
-use shared::i18n::tr;
-use super::*;
 use super::render::{header_line, trash_line};
+use super::*;
+use shared::i18n::tr;
 
 /// 打开回收站对话框（宿主入口）。
 ///
@@ -173,7 +173,7 @@ pub fn open_trash_dialog_with(
                                 .show_cancel(true),
                         )
                         .on_ok(move |_, window, cx| {
-                            
+
                             state.set_busy(true);
                             state.set_note(Some("正在清空…".to_string()));
                             on_action(TrashAction::Empty, window, cx);
@@ -215,4 +215,3 @@ pub fn open_trash_dialog_with(
             .on_cancel(|_, _, _| true)
     });
 }
-

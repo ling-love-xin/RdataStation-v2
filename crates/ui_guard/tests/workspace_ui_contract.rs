@@ -148,8 +148,16 @@ const BASELINE: &[(&str, usize, usize)] = &[
     // 这些是引擎健康度页自己的布局取值，不随主题字号缩放，就地登记现状。
     // 2026-12-02 下调到 0：整页几何已提为 `engine_health` 自己的 `ui.rs` 常量（窄格档位 /
     // 浮层宽度 / 弹性零下限），源码里不再有字面量，两条基线一并归零保留，防止回退。
-    ("crates/workbench/src/components/engine_health/sections.rs", 0, 0),
-    ("crates/workbench/src/components/engine_health/view.rs", 0, 0),
+    (
+        "crates/workbench/src/components/engine_health/sections.rs",
+        0,
+        0,
+    ),
+    (
+        "crates/workbench/src/components/engine_health/view.rs",
+        0,
+        0,
+    ),
     // 1 = 导出对话框宽度 `w(px(520.0))`：同上（窗口尺寸按内容行宽定死，DBeaver 导出页同档）。
     ("crates/workbench/src/components/export_dialog.rs", 0, 1),
     // 3 = 对象属性弹窗的三处几何：`label_width(px(96.0))`（属性名列宽，按最长中文标签量出）、
@@ -164,8 +172,16 @@ const BASELINE: &[(&str, usize, usize)] = &[
     // 与原型 9.5–12.5px 的档位不一致——一提就是观感变化，得先真机看一眼再定档。
     // 因此本版按「原型 1:1 还原」直写并登记；令牌化排在加源窗口真机验收之后，
     // 届时按 `engine_health` 那一档收进本区域自己的 `ui.rs`，再把这三条基线归零。
-    ("crates/workbench/src/components/add_source/dialog.rs", 0, 127),
-    ("crates/workbench/src/components/add_source/registry_host.rs", 0, 8),
+    (
+        "crates/workbench/src/components/add_source/dialog.rs",
+        0,
+        127,
+    ),
+    (
+        "crates/workbench/src/components/add_source/registry_host.rs",
+        0,
+        8,
+    ),
     // 2026-12-23 9 → 7：标题栏那一行原先是裸写（`px_3` + `text_size(px(11.0))`），
     // 已换成 `WindowTitleBar`（高度 / 字号 / 内距全走组件与 `ui.rs` 常量）。
     ("crates/workbench/src/components/add_source/window.rs", 0, 7),
@@ -181,8 +197,16 @@ const BASELINE: &[(&str, usize, usize)] = &[
     // 窗口尺寸那两处与 `unlock` 同档（物理像素、不随字号缩放）；
     // 零下限是弹性占位语义，不是尺寸档位。文本域高度等加源窗真机验收时，与 9.5–12.5px
     // 字号档一并收进本区域 `ui.rs`，届时把这四条基线归零。
-    ("crates/workbench/src/components/add_source/file_form_window.rs", 0, 3),
-    ("crates/workbench/src/components/add_source/source_form_window.rs", 0, 5),
+    (
+        "crates/workbench/src/components/add_source/file_form_window.rs",
+        0,
+        3,
+    ),
+    (
+        "crates/workbench/src/components/add_source/source_form_window.rs",
+        0,
+        5,
+    ),
     ("crates/workbench/src/components/cred_manager.rs", 0, 3),
     ("crates/workbench/src/components/registry_settings.rs", 0, 1),
     // 「关于」弹窗（`version_dialog.rs`）的 1 处裸 px 已随版本弹窗改 `DescriptionList` 收进
@@ -655,12 +679,17 @@ fn divergence_guard_still_catches_real_splits() {
         "两个字面量不同必须判为分叉"
     );
     // 收敛后：同一字面量两处
-    assert!(divergent_literals(&[def("a.rs", "\".RSmeta\""), def("b.rs", "\".RSmeta\"")]).is_none());
+    assert!(
+        divergent_literals(&[def("a.rs", "\".RSmeta\""), def("b.rs", "\".RSmeta\"")]).is_none()
+    );
     // 单一来源 + re-export：别名不该被判成分叉（本次修订的起因）
     assert!(
         divergent_literals(&[
             def("paths/src/project.rs", "\".RSmeta\""),
-            def("payload/mod.rs", "engine::persistence::connection_org_store::RS_META_DIR_NAME"),
+            def(
+                "payload/mod.rs",
+                "engine::persistence::connection_org_store::RS_META_DIR_NAME"
+            ),
         ])
         .is_none(),
         "别名与字面量并存不是分叉"
@@ -719,7 +748,14 @@ fn shared_constants_do_not_diverge() {
 
         let literal_note = match literals.iter().next() {
             Some(v) => (*v).to_string(),
-            None => format!("（纯别名 → {}）", alias_targets.iter().cloned().collect::<Vec<_>>().join(" / ")),
+            None => format!(
+                "（纯别名 → {}）",
+                alias_targets
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" / ")
+            ),
         };
         let mixed = !literals.is_empty() && !alias_targets.is_empty();
         let multi_target = alias_targets.len() > 1;
@@ -795,9 +831,7 @@ fn editor_highlight_vocabulary_names_exist_in_the_theme_asset() {
         .find("pub fn theme_name(self) -> &'static str {")
         .expect("找到 TokenClass::theme_name");
     let body = &source[start..];
-    let end = body
-        .find("\n    }")
-        .expect("theme_name 函数体结束");
+    let end = body.find("\n    }").expect("theme_name 函数体结束");
     let body = &body[..end];
     let mut names: Vec<&str> = Vec::new();
     for line in body.lines() {

@@ -28,7 +28,7 @@
 use sqlglot_rust::optimizer::qualify_columns::qualify_columns;
 use sqlglot_rust::{generate, parse};
 
-use super::analysis::{catalog_of, schema_from_catalog_counted, TableCatalog, TypedTable};
+use super::analysis::{TableCatalog, TypedTable, catalog_of, schema_from_catalog_counted};
 use super::engine::SqlDialect;
 use super::parser::output_columns;
 use super::refs::to_inner_dialect;

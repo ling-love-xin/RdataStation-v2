@@ -1,7 +1,6 @@
 use super::*;
 use shared::i18n::tr;
 
-
 /// 已保存条目的来源短码（暂存列表徽标）：G 全局 / P 项目。
 pub(crate) fn saved_scope_short(id: &str) -> Option<&'static str> {
     if id.starts_with("G_") {
@@ -448,18 +447,23 @@ impl<H: 'static> ConnectionDialogState<H> {
             .update(cx, |s, cx| s.set_value(d.ssl_key.clone(), window, cx));
         self.cache_path
             .update(cx, |s, cx| s.set_value(d.cache_path.clone(), window, cx));
-        self.session_schema
-            .update(cx, |s, cx| s.set_value(d.session_schema.clone(), window, cx));
-        self.session_keepalive
-            .update(cx, |s, cx| s.set_value(d.session_keepalive.clone(), window, cx));
-        self.session_pre_query
-            .update(cx, |s, cx| s.set_value(d.session_pre_query.clone(), window, cx));
-        self.session_bootstrap
-            .update(cx, |s, cx| s.set_value(d.session_bootstrap.clone(), window, cx));
+        self.session_schema.update(cx, |s, cx| {
+            s.set_value(d.session_schema.clone(), window, cx)
+        });
+        self.session_keepalive.update(cx, |s, cx| {
+            s.set_value(d.session_keepalive.clone(), window, cx)
+        });
+        self.session_pre_query.update(cx, |s, cx| {
+            s.set_value(d.session_pre_query.clone(), window, cx)
+        });
+        self.session_bootstrap.update(cx, |s, cx| {
+            s.set_value(d.session_bootstrap.clone(), window, cx)
+        });
         self.session_bootstrap_ignore_errors
             .set(d.session_bootstrap_ignore_errors);
-        self.error_connect_ms
-            .update(cx, |s, cx| s.set_value(d.error_connect_ms.clone(), window, cx));
+        self.error_connect_ms.update(cx, |s, cx| {
+            s.set_value(d.error_connect_ms.clone(), window, cx)
+        });
         // 驱动：优先按驱动 id 定位（稳定），回退显示短名；同时把左侧类型恢复到条目值。
         let driver_value = if d.driver_id.is_empty() {
             d.driver_name.clone()
@@ -471,14 +475,15 @@ impl<H: 'static> ConnectionDialogState<H> {
         // 不一致就清地址与凭据，避免 Oracle 驱动配 mysql:// 地址。
         if !d.type_id.trim().is_empty()
             && let Some(driver) = self.resolve_driver(&driver_value)
-                && self.reset_stale_endpoint(&driver, window, cx) {
-    // 快照同步清掉，否则关闭对话框时又把旧地址写回草稿快照。
-                    if let Some(slot) = self.drafts.borrow_mut().get_mut(idx) {
-                        slot.url.clear();
-                        slot.user.clear();
-                        slot.pass.clear();
-                    }
-                }
+            && self.reset_stale_endpoint(&driver, window, cx)
+        {
+            // 快照同步清掉，否则关闭对话框时又把旧地址写回草稿快照。
+            if let Some(slot) = self.drafts.borrow_mut().get_mut(idx) {
+                slot.url.clear();
+                slot.user.clear();
+                slot.pass.clear();
+            }
+        }
         // 空作用域（旧草稿 / 未选过）按新建默认「仅项目」回填，与 collect 同一口径。
         set_select_value(&self.scope, &scope_label_or_default(&d.scope), window, cx);
         // 全局草稿：项目不参与落库 → 项目下拉回到空选中（显示「全局」占位）。

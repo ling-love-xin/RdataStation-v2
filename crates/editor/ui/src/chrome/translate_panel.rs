@@ -19,16 +19,12 @@ pub fn preview(state: &TranslatePanelState, cx: &App) -> AnyElement {
     let danger = cx.theme().colors.danger;
     let mono = cx.theme().mono_font_family.clone();
 
-    let mut content = div()
-        .v_flex()
-        .w_full()
-        .gap_2()
-        .child(
-            div()
-                .text_xs()
-                .text_color(muted)
-                .child(SharedString::from(state.summary())),
-        );
+    let mut content = div().v_flex().w_full().gap_2().child(
+        div()
+            .text_xs()
+            .text_color(muted)
+            .child(SharedString::from(state.summary())),
+    );
 
     if let Some(problem) = &state.problem {
         content = content.child(
@@ -69,10 +65,13 @@ mod tests {
         let mut partial = TranslatePanelState::new("MySQL", "Postgres");
         partial.transpiled = 1;
         partial.kept_verbatim = 1;
-        partial = partial.block("select `a` from t", true).block("select (", false);
+        partial = partial
+            .block("select `a` from t", true)
+            .block("select (", false);
         assert_eq!(partial.blocks.iter().filter(|b| !b.converted).count(), 1);
 
-        let refused = TranslatePanelState::new("MySQL", "MySQL").with_problem("源与目标是同一个方言");
+        let refused =
+            TranslatePanelState::new("MySQL", "MySQL").with_problem("源与目标是同一个方言");
         assert!(refused.problem.is_some());
         assert!(!refused.can_apply());
     }

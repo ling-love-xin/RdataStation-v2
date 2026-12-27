@@ -87,7 +87,6 @@ macro_rules! pg_wire_type {
                 ty.oid() == $oid
             }
         }
-
     };
 }
 
@@ -146,4 +145,3 @@ impl<'a> tokio_postgres::types::FromSql<'a> for PgBit {
         ty.oid() == OID_BIT || ty.oid() == OID_VARBIT
     }
 }
-

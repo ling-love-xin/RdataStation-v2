@@ -97,7 +97,10 @@ fn timestamp_units_share_one_format() {
 /// Date64 是日期类型：显示成日期，而不是 `2024-01-01T00:00:00`。
 #[test]
 fn date64_renders_like_date32() {
-    let d64 = rows_of("d64", Arc::new(Date64Array::from(vec![Some(1_704_067_200_000i64)])));
+    let d64 = rows_of(
+        "d64",
+        Arc::new(Date64Array::from(vec![Some(1_704_067_200_000i64)])),
+    );
     assert_eq!(d64[0][0], Value::Text("2024-01-01".into()));
     let d32 = rows_of("d32", Arc::new(Date32Array::from(vec![Some(19_723i32)])));
     assert_eq!(
@@ -140,11 +143,7 @@ fn time_keeps_its_unit_precision() {
 fn binary_has_one_reversible_hex_form() {
     let bytes: &[u8] = &[0x00, 0xff];
     let bin = rows_of("bin", Arc::new(BinaryArray::from(vec![Some(bytes)])))[0][0].clone();
-    let large = rows_of(
-        "large",
-        Arc::new(LargeBinaryArray::from(vec![Some(bytes)])),
-    )[0][0]
-        .clone();
+    let large = rows_of("large", Arc::new(LargeBinaryArray::from(vec![Some(bytes)])))[0][0].clone();
     let fixed = rows_of(
         "fixed",
         Arc::new(
@@ -154,13 +153,21 @@ fn binary_has_one_reversible_hex_form() {
     )[0][0]
         .clone();
 
-    for (label, value) in [("Binary", bin), ("LargeBinary", large), ("FixedSize", fixed)] {
+    for (label, value) in [
+        ("Binary", bin),
+        ("LargeBinary", large),
+        ("FixedSize", fixed),
+    ] {
         assert!(
             matches!(value, Value::Bytes(_)),
             "{label} 应收成 Bytes（而不是兜底文本）"
         );
         assert_eq!(value.to_string(), "0x00ff", "{label} 的 Display 口径");
-        assert_eq!(value.as_text().as_deref(), Some("0x00ff"), "{label} 的文本化");
+        assert_eq!(
+            value.as_text().as_deref(),
+            Some("0x00ff"),
+            "{label} 的文本化"
+        );
         assert_eq!(
             value.clone().to_json(),
             serde_json::Value::String("0x00ff".into()),

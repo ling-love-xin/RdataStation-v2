@@ -83,33 +83,39 @@ pub(crate) fn encrypt_auth_data_vault(
 
     // 加密 password 字段
     if let Some(pwd) = obj.get("password").and_then(|v| v.as_str())
-        && !pwd.is_empty() && !pwd.starts_with("AES:") {
-            let encrypted = vault.encrypt(pwd)?;
-            obj.insert(
-                "password".to_string(),
-                serde_json::Value::String(format!("AES:{}", encrypted)),
-            );
-        }
+        && !pwd.is_empty()
+        && !pwd.starts_with("AES:")
+    {
+        let encrypted = vault.encrypt(pwd)?;
+        obj.insert(
+            "password".to_string(),
+            serde_json::Value::String(format!("AES:{}", encrypted)),
+        );
+    }
 
     // 加密 passphrase 字段（SSH 密钥密码）
     if let Some(pp) = obj.get("passphrase").and_then(|v| v.as_str())
-        && !pp.is_empty() && !pp.starts_with("AES:") {
-            let encrypted = vault.encrypt(pp)?;
-            obj.insert(
-                "passphrase".to_string(),
-                serde_json::Value::String(format!("AES:{}", encrypted)),
-            );
-        }
+        && !pp.is_empty()
+        && !pp.starts_with("AES:")
+    {
+        let encrypted = vault.encrypt(pp)?;
+        obj.insert(
+            "passphrase".to_string(),
+            serde_json::Value::String(format!("AES:{}", encrypted)),
+        );
+    }
 
     // 加密 clientSecret 字段（OAuth2）
     if let Some(cs) = obj.get("clientSecret").and_then(|v| v.as_str())
-        && !cs.is_empty() && !cs.starts_with("AES:") {
-            let encrypted = vault.encrypt(cs)?;
-            obj.insert(
-                "clientSecret".to_string(),
-                serde_json::Value::String(format!("AES:{}", encrypted)),
-            );
-        }
+        && !cs.is_empty()
+        && !cs.starts_with("AES:")
+    {
+        let encrypted = vault.encrypt(cs)?;
+        obj.insert(
+            "clientSecret".to_string(),
+            serde_json::Value::String(format!("AES:{}", encrypted)),
+        );
+    }
 
     serde_json::to_string(&data)
         .map_err(|e| storage_err("serialize_auth_data", format!("JSON 序列化失败: {}", e)))
@@ -141,10 +147,11 @@ pub(crate) fn decrypt_auth_data_vault(
     for field in &["password", "passphrase", "clientSecret"] {
         if let Some(val) = obj.get(*field).and_then(|v| v.as_str())
             && let Some(enc) = val.strip_prefix("AES:")
-                && let Ok(decrypted) = vault.decrypt(enc) {
-                    obj.insert(field.to_string(), serde_json::Value::String(decrypted));
-                }
-                // 解密失败 → 保持原样（防止破坏数据）
+            && let Ok(decrypted) = vault.decrypt(enc)
+        {
+            obj.insert(field.to_string(), serde_json::Value::String(decrypted));
+        }
+        // 解密失败 → 保持原样（防止破坏数据）
     }
 
     serde_json::to_string(&data)
@@ -205,8 +212,8 @@ pub fn list_auth_configs(
     let items = if let Some(ref p) = param {
         stmt.query_map(params![p], |row| {
             let raw_auth_data: String = row.get(3)?;
-            let auth_data = decrypt_auth_data_vault(&raw_auth_data, &vault)
-                .unwrap_or(raw_auth_data);
+            let auth_data =
+                decrypt_auth_data_vault(&raw_auth_data, &vault).unwrap_or(raw_auth_data);
             Ok(AuthConfig {
                 id: row.get(0)?,
                 name: row.get(1)?,
@@ -225,8 +232,8 @@ pub fn list_auth_configs(
     } else {
         stmt.query_map([], |row| {
             let raw_auth_data: String = row.get(3)?;
-            let auth_data = decrypt_auth_data_vault(&raw_auth_data, &vault)
-                .unwrap_or(raw_auth_data);
+            let auth_data =
+                decrypt_auth_data_vault(&raw_auth_data, &vault).unwrap_or(raw_auth_data);
             Ok(AuthConfig {
                 id: row.get(0)?,
                 name: row.get(1)?,
@@ -260,8 +267,7 @@ pub fn get_auth_config(conn: &Connection, id: &str) -> Result<Option<AuthConfig>
 
     stmt.query_row(params![id], |row| {
         let raw_auth_data: String = row.get(3)?;
-        let auth_data = decrypt_auth_data_vault(&raw_auth_data, &vault)
-            .unwrap_or(raw_auth_data);
+        let auth_data = decrypt_auth_data_vault(&raw_auth_data, &vault).unwrap_or(raw_auth_data);
         Ok(AuthConfig {
             id: row.get(0)?,
             name: row.get(1)?,
@@ -363,8 +369,8 @@ pub fn list_global_auth_configs(
     let items = if let Some(ref p) = param {
         stmt.query_map(params![p], |row| {
             let raw_auth_data: String = row.get(3)?;
-            let auth_data = decrypt_auth_data_vault(&raw_auth_data, &vault)
-                .unwrap_or(raw_auth_data);
+            let auth_data =
+                decrypt_auth_data_vault(&raw_auth_data, &vault).unwrap_or(raw_auth_data);
             Ok(AuthConfig {
                 id: row.get(0)?,
                 name: row.get(1)?,
@@ -383,8 +389,8 @@ pub fn list_global_auth_configs(
     } else {
         stmt.query_map([], |row| {
             let raw_auth_data: String = row.get(3)?;
-            let auth_data = decrypt_auth_data_vault(&raw_auth_data, &vault)
-                .unwrap_or(raw_auth_data);
+            let auth_data =
+                decrypt_auth_data_vault(&raw_auth_data, &vault).unwrap_or(raw_auth_data);
             Ok(AuthConfig {
                 id: row.get(0)?,
                 name: row.get(1)?,
@@ -421,8 +427,7 @@ pub fn get_global_auth_config(
 
     stmt.query_row(params![id], |row| {
         let raw_auth_data: String = row.get(3)?;
-        let auth_data = decrypt_auth_data_vault(&raw_auth_data, &vault)
-            .unwrap_or(raw_auth_data);
+        let auth_data = decrypt_auth_data_vault(&raw_auth_data, &vault).unwrap_or(raw_auth_data);
         Ok(AuthConfig {
             id: row.get(0)?,
             name: row.get(1)?,
@@ -449,7 +454,8 @@ mod credential_vault_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("rds-auth-vault-{}-{nanos}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rds-auth-vault-{}-{nanos}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(".RSmeta")).unwrap();
         dir
@@ -535,11 +541,7 @@ mod credential_vault_tests {
     fn non_project_connection_uses_global_vault() {
         // 内存库 PRAGMA file 为空 → 全局域；全局 CRUD 往返不变。
         let conn = Connection::open_in_memory().unwrap();
-        create_global_auth_config(
-            &conn,
-            &basic_config("g1", r#"{"password":"gpw"}"#),
-        )
-        .unwrap();
+        create_global_auth_config(&conn, &basic_config("g1", r#"{"password":"gpw"}"#)).unwrap();
         let got = get_global_auth_config(&conn, "g1").unwrap().unwrap();
         assert!(got.auth_data.contains("gpw"));
     }

@@ -148,15 +148,12 @@ async fn workset_round_trips_every_field() {
 
     let snapshot = WorksetSnapshot {
         tables: vec![orders, users],
-        scenes: vec![
-            scene("1", "默认", true, 0, &["1"]),
-            {
-                // 场景注释：只存设计态（DuckDB 不支持 schema 注释），照样要往返
-                let mut shop = scene("2", "订单场景", false, 1, &["1", "2"]);
-                shop.comment = Some("电商下单链路".to_string());
-                shop
-            },
-        ],
+        scenes: vec![scene("1", "默认", true, 0, &["1"]), {
+            // 场景注释：只存设计态（DuckDB 不支持 schema 注释），照样要往返
+            let mut shop = scene("2", "订单场景", false, 1, &["1", "2"]);
+            shop.comment = Some("电商下单链路".to_string());
+            shop
+        }],
         generators: vec![generator("我的编号", "我的编号", 0)],
     };
     store.save(&snapshot).await.expect("保存设计态");
@@ -170,7 +167,10 @@ async fn workset_round_trips_every_field() {
     assert_eq!(orders.seed, Some(42));
     assert_eq!(names_of(&read, "1"), vec!["id", "name", "amount"]);
     let id_column = &orders.columns[0];
-    assert_eq!(id_column.generator_params, None, "没传的参数是 NULL 不是空串");
+    assert_eq!(
+        id_column.generator_params, None,
+        "没传的参数是 NULL 不是空串"
+    );
     assert_eq!(id_column.confidence, None);
     assert_eq!(id_column.sample_value, None);
     assert!(id_column.is_unique, "布尔位按 0/1 存");

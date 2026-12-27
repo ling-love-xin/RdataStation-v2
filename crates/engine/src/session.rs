@@ -56,9 +56,7 @@ where
             .name("rds-engine-bridge".to_string())
             .spawn(move || run(future))
             .map_err(|error| format!("同步桥起不了线程：{error}"))?;
-        handle
-            .join()
-            .map_err(|_| "同步桥线程 panic".to_string())?
+        handle.join().map_err(|_| "同步桥线程 panic".to_string())?
     } else {
         run(future)
     }
@@ -185,9 +183,7 @@ impl SessionRegistry {
             .entry(conn_id.to_string())
             .or_default()
             .insert(session_id.to_string());
-        inner
-            .by_id
-            .insert(session_id.to_string(), session.clone());
+        inner.by_id.insert(session_id.to_string(), session.clone());
         session
     }
 
@@ -301,7 +297,9 @@ impl SessionRegistry {
 
     /// 锁中毒不该拖垮调用方：注册表只是记账，拿到上一份状态比 panic 好
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -335,7 +333,10 @@ mod tests {
             registry.sessions_on("conn-1"),
             vec!["doc:a".to_string(), "doc:b".to_string()]
         );
-        assert_eq!(registry.get("doc:a").map(|s| s.conn_id().to_string()), Some("conn-1".to_string()));
+        assert_eq!(
+            registry.get("doc:a").map(|s| s.conn_id().to_string()),
+            Some("conn-1".to_string())
+        );
     }
 
     /// 同一会话重复登记幂等，`opened_at` 不变（记的是编辑器开了多久）
@@ -358,10 +359,17 @@ mod tests {
         let moved = registry.open("conn-2", "doc:a");
 
         assert_eq!(registry.len(), 1, "换连接不该多出一条会话");
-        assert!(registry.sessions_on("conn-1").is_empty(), "旧连接的集合要清干净");
+        assert!(
+            registry.sessions_on("conn-1").is_empty(),
+            "旧连接的集合要清干净"
+        );
         assert_eq!(registry.sessions_on("conn-2"), vec!["doc:a".to_string()]);
         assert_eq!(moved.conn_id(), "conn-2");
-        assert_eq!(moved.opened_at(), first.opened_at(), "打开时刻跟着编辑器，不跟着连接");
+        assert_eq!(
+            moved.opened_at(),
+            first.opened_at(),
+            "打开时刻跟着编辑器，不跟着连接"
+        );
     }
 
     /// 无事务释放 → 摘掉，并从反查里清掉

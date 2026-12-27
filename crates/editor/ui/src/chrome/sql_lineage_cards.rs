@@ -71,7 +71,8 @@ impl Render for CardDragGhost {
 
 /// 卡片的类别：同一个组件、三种数据
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CardKind {    /// 会话目录里的真表 / 语句里读到的表
+pub enum CardKind {
+    /// 会话目录里的真表 / 语句里读到的表
     Source,
     /// 语句内定义的 CTE（临时结果集）
     Cte,
@@ -377,7 +378,10 @@ fn route_edges(
         if (from.y + from.header / 2.0 - (to.y + to.header / 2.0)).abs() < 0.5 {
             continue; // 相邻列且同一水平线：一根横线，不占通道
         }
-        short_gaps.entry(depth_from.min(depth_to)).or_default().push(index);
+        short_gaps
+            .entry(depth_from.min(depth_to))
+            .or_default()
+            .push(index);
     }
 
     let mut lanes: HashMap<usize, f32> = HashMap::new();
@@ -397,7 +401,12 @@ fn route_edges(
     let corridor_y: HashMap<usize, f32> = long_edges(canvas, depths)
         .iter()
         .enumerate()
-        .map(|(order, index)| (*index, metrics.padding + (order as f32 + 0.5) * metrics.lane_step))
+        .map(|(order, index)| {
+            (
+                *index,
+                metrics.padding + (order as f32 + 0.5) * metrics.lane_step,
+            )
+        })
         .collect();
 
     let mut edges = Vec::with_capacity(canvas.edges.len());
@@ -446,7 +455,10 @@ fn route_edges(
             edges.push(vec![(start_x, from_y), (end_x, to_y)]);
             continue;
         }
-        let x = lanes.get(&index).copied().unwrap_or((start_x + end_x) / 2.0);
+        let x = lanes
+            .get(&index)
+            .copied()
+            .unwrap_or((start_x + end_x) / 2.0);
         let x = if forward {
             x.clamp(start_x, end_x.max(start_x))
         } else {
@@ -711,10 +723,7 @@ fn anchor_of(
     open: &HashSet<usize>,
 ) -> Option<Anchor> {
     let name = step.card.as_deref()?;
-    let card = board
-        .cards
-        .iter()
-        .position(|card| card.name == name)?;
+    let card = board.cards.iter().position(|card| card.name == name)?;
     let card_box = layout.cards.get(card)?;
     let header_y = card_box.y + card_box.header / 2.0;
     let y = if open.contains(&card) {
@@ -739,7 +748,11 @@ fn row_of(card: &LineageCardView, card_box: &CardBox, step: &ChainStepView) -> O
     if card_box.fields.len() != card.fields.len() {
         return None;
     }
-    if let Some(index) = card.fields.iter().position(|field| field.name == step.label) {
+    if let Some(index) = card
+        .fields
+        .iter()
+        .position(|field| field.name == step.label)
+    {
         return card_box.fields.get(index).copied();
     }
     let expression = step.expression.as_deref()?;
@@ -854,9 +867,7 @@ fn render_card(
             })
         })
         // 卡片可拖：拖动只改这一扇窗口里的偏移（表级 / 字段级都能拖，收起也拖得动）
-        .on_drag(CardDrag { index }, |_, _, _, cx| {
-            cx.new(|_| CardDragGhost)
-        })
+        .on_drag(CardDrag { index }, |_, _, _, cx| cx.new(|_| CardDragGhost))
         // 类别色条：三种卡片唯一的形状差别
         .child(div().w(FIELD_EDGE_WIDTH).h_full().flex_none().bg(accent))
         .child(
@@ -1042,7 +1053,10 @@ mod tests {
         let closed = HashSet::new();
         let Layout { cards, edges, .. } = layout(&canvas, &closed, &metrics);
 
-        assert!(cards[0].x < cards[2].x && cards[1].x < cards[2].x, "来源在左：{cards:?}");
+        assert!(
+            cards[0].x < cards[2].x && cards[1].x < cards[2].x,
+            "来源在左：{cards:?}"
+        );
         assert_eq!(edges.len(), 2);
         for card_box in &cards {
             assert_eq!(card_box.height, metrics.header, "收起只有头高");
@@ -1062,9 +1076,21 @@ mod tests {
         let canvas = LineageCanvasView {
             cards: vec![card("c1", 1), c2, c3, target],
             edges: vec![
-                TableEdgeView { from: 0, to: 1, written: false },
-                TableEdgeView { from: 1, to: 2, written: false },
-                TableEdgeView { from: 2, to: 3, written: false },
+                TableEdgeView {
+                    from: 0,
+                    to: 1,
+                    written: false,
+                },
+                TableEdgeView {
+                    from: 1,
+                    to: 2,
+                    written: false,
+                },
+                TableEdgeView {
+                    from: 2,
+                    to: 3,
+                    written: false,
+                },
             ],
             target: 3,
         };
@@ -1154,8 +1180,16 @@ mod tests {
         let canvas = LineageCanvasView {
             cards: vec![card("a", 0), card("b", 0), target],
             edges: vec![
-                TableEdgeView { from: 0, to: 2, written: false },
-                TableEdgeView { from: 1, to: 2, written: false },
+                TableEdgeView {
+                    from: 0,
+                    to: 2,
+                    written: false,
+                },
+                TableEdgeView {
+                    from: 1,
+                    to: 2,
+                    written: false,
+                },
             ],
             target: 2,
         };
@@ -1178,13 +1212,7 @@ mod tests {
         let mut region = card("region_rank", 1);
         region.cte = true;
         let canvas = LineageCanvasView {
-            cards: vec![
-                card("customers", 1),
-                card("sales", 1),
-                cte,
-                region,
-                target,
-            ],
+            cards: vec![card("customers", 1), card("sales", 1), cte, region, target],
             edges: vec![
                 TableEdgeView {
                     from: 0,
@@ -1233,10 +1261,7 @@ mod tests {
             skipping[2].1
         );
         // 预留的走廊高度不浪费：卡片整体下移后仍完整落在画板内
-        let bottom = cards
-            .iter()
-            .map(|c| c.y + c.height)
-            .fold(0.0_f32, f32::max);
+        let bottom = cards.iter().map(|c| c.y + c.height).fold(0.0_f32, f32::max);
         assert!((height - bottom - metrics.padding).abs() < 0.01);
     }
 

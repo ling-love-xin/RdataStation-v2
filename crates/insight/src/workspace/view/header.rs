@@ -15,11 +15,11 @@
 //! 重算当前画像、scope 切换统一取样↔全量，见 `workspace/toolbar.rs`）。
 //! 两栏触发的是同一 `InsightView` 取数链，无状态分裂。
 
-use shared::i18n::tr;
 use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Icon, IconName, Theme};
 use gpui_kit::*;
+use shared::i18n::tr;
 
 // 面板顶部工具栏的统一容器（高度 / 内距 / 分隔线 / 左右槽都归它）。
 use workbench_shell::panel_toolbar::PanelToolbar;
@@ -79,7 +79,8 @@ impl InsightView {
             .right({
                 let can_full = matches!(
                     self.target,
-                    Some(InsightTarget::SourceTable { .. }) | Some(InsightTarget::SourceColumn { .. })
+                    Some(InsightTarget::SourceTable { .. })
+                        | Some(InsightTarget::SourceColumn { .. })
                 );
                 Button::new("insight-full")
                     .ghost()

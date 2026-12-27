@@ -179,10 +179,7 @@ impl AnalyticsResourceStore {
     }
 
     /// 按工作副本相对路径反查 active 租约（再归档时确认 base）。
-    pub async fn lease_by_dest(
-        &self,
-        dest_rel: &str,
-    ) -> Result<Option<CheckoutLease>, CoreError> {
+    pub async fn lease_by_dest(&self, dest_rel: &str) -> Result<Option<CheckoutLease>, CoreError> {
         let conn = self.get_conn().await?;
         conn.inner()?
             .query_row(
@@ -220,7 +217,14 @@ impl AnalyticsResourceStore {
                     dest_rel, state, created_at
                 ) VALUES (?, ?, ?, ?, ?, 'active', ?)
                 "#,
-                rusqlite::params![&lease_id, resource_id, base_scope, base_version, dest_rel, now],
+                rusqlite::params![
+                    &lease_id,
+                    resource_id,
+                    base_scope,
+                    base_version,
+                    dest_rel,
+                    now
+                ],
             )
             .map_err(|error| {
                 let text = error.to_string();
@@ -311,8 +315,7 @@ fn map_lease(row: &rusqlite::Row<'_>) -> rusqlite::Result<CheckoutLease> {
         dest_rel: row.get(4)?,
         state: row.get(5)?,
         created_at: AnalyticsResourceStore::parse_datetime_sqlite(created_at)?,
-        closed_at: closed_at
-            .and_then(|text| AnalyticsResourceStore::parse_datetime(text).ok()),
+        closed_at: closed_at.and_then(|text| AnalyticsResourceStore::parse_datetime(text).ok()),
         consumed_version: row.get(8)?,
     })
 }

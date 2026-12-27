@@ -140,10 +140,18 @@ fn folding_arrow_visibility_reaches_the_kernel(cx: &mut TestAppContext) {
             ..FoldOptions::default()
         },
     );
-    assert_eq!(controls(&view, cx), FoldControls::Never, "「从不显示」同样要落地");
+    assert_eq!(
+        controls(&view, cx),
+        FoldControls::Never,
+        "「从不显示」同样要落地"
+    );
 
     push(&view, cx, FoldOptions::default());
-    assert_eq!(controls(&view, cx), FoldControls::MouseOver, "恢复默认档要能回来");
+    assert_eq!(
+        controls(&view, cx),
+        FoldControls::MouseOver,
+        "恢复默认档要能回来"
+    );
 }
 
 #[gpui_kit::test]

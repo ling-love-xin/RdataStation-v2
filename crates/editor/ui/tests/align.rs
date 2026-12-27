@@ -45,8 +45,8 @@ fn build<'a>(
     gpui_kit::Entity<EditorView>,
     &'a mut gpui_kit::VisualTestContext,
 ) {
-    use gpui_kit::component::Root;
     use gpui_kit::AppContext as _;
+    use gpui_kit::component::Root;
 
     cx.update(gpui_kit::init);
     cx.update(gpui_kit::component::init);
@@ -206,7 +206,9 @@ fn preset_action_aligns_or_opens_popup_with_reason(cx: &mut TestAppContext) {
     // 成功：正文改好，不开浮层
     cx.update(|window, cx| {
         window.dispatch_action(
-            Box::new(AlignSelection { separator: "=".to_string() }),
+            Box::new(AlignSelection {
+                separator: "=".to_string(),
+            }),
             cx,
         );
     });
@@ -221,7 +223,9 @@ fn preset_action_aligns_or_opens_popup_with_reason(cx: &mut TestAppContext) {
     // 失败（分隔符不在选中行里）：不改文本，把原因摊在浮层里让用户当拍换一个
     cx.update(|window, cx| {
         window.dispatch_action(
-            Box::new(AlignSelection { separator: "$$$".to_string() }),
+            Box::new(AlignSelection {
+                separator: "$$$".to_string(),
+            }),
             cx,
         );
     });

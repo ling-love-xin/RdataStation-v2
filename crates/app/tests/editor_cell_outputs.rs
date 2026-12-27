@@ -7,7 +7,7 @@
 
 use editor_model::ids::DocumentId;
 use editor_model::result::{Envelope, Outcome, Stream};
-use rds_app::editor_cell_outputs::{fingerprint, fingerprints, CellOutputs, CellState, Rescan};
+use rds_app::editor_cell_outputs::{CellOutputs, CellState, Rescan, fingerprint, fingerprints};
 
 fn doc() -> DocumentId {
     DocumentId::new("note-1")
@@ -90,9 +90,7 @@ fn rescan_marks_the_edited_cell_stale_and_prunes_the_gone_one() {
     );
     assert_eq!(
         cells.get(&doc(), "cell-0-1").map(|c| c.state.clone()),
-        Some(CellState::Done {
-            elapsed_ms: None
-        }),
+        Some(CellState::Done { elapsed_ms: None }),
         "没改的格保持原状态"
     );
     assert_eq!(
@@ -127,7 +125,11 @@ fn running_names_the_cell_between_started_and_finished() {
     assert_eq!(cells.running(&doc()), None, "没有卡就没有格在跑");
 
     cells.intend(&doc(), "cell-1-1", 7);
-    assert_eq!(cells.running(&doc()), None, "只是提交了、卡还没建：不算在跑");
+    assert_eq!(
+        cells.running(&doc()),
+        None,
+        "只是提交了、卡还没建：不算在跑"
+    );
 
     cells.started(&doc(), "cell-1-1");
     assert_eq!(cells.running(&doc()), Some(1));

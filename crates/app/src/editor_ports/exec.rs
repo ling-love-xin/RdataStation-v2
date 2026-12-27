@@ -1,4 +1,4 @@
-﻿// 责任: 执行通道的生产装配——一条专用 runtime 当 `Spawner`，把 `ConnectionExecutor`（接 `SqlGateway`）、
+// 责任: 执行通道的生产装配——一条专用 runtime 当 `Spawner`，把 `ConnectionExecutor`（接 `SqlGateway`）、
 //       `ProcessBackend` 与 `KernelBackend`（刀 D-1，内核会话按内核常驻）注册进 `ExecRuntime`；
 //       runtime 由本结构持有，保证 `Spawner` 的句柄不死。
 //
@@ -22,7 +22,7 @@ use editor_model::channel::ExecChannel;
 use editor_model::contract::exec::ExecService;
 use editor_model::contract::{BoxFuture, ContractError};
 use editor_model::session::BackendKind;
-use editor_runtime::exec::{ExecRuntime, Spawner, DEFAULT_MAX_PARALLEL};
+use editor_runtime::exec::{DEFAULT_MAX_PARALLEL, ExecRuntime, Spawner};
 use editor_services::backend::ProcessBackend;
 use editor_services::kernel::KernelBackend;
 use editor_services::sql::analysis::AnalysisGateway;

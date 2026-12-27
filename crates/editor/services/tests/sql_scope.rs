@@ -6,7 +6,7 @@
 use std::ops::Range;
 
 use rds_editor_services::sql::scope::{
-    all, selection_only, statement_at, statement_only, statements, target_at, RunScope,
+    RunScope, all, selection_only, statement_at, statement_only, statements, target_at,
 };
 use rds_sql::split_statements;
 
@@ -50,7 +50,10 @@ fn a_cursor_in_the_gap_takes_the_next_statement() {
 fn a_cursor_past_the_last_statement_takes_the_last_one() {
     let end = TWO.len();
     let target = target_at(TWO, end..end, end).expect("至少有一条语句");
-    assert_eq!(target.code, "select 2", "在文末回车键之后按下执行，跑最后一条");
+    assert_eq!(
+        target.code, "select 2",
+        "在文末回车键之后按下执行，跑最后一条"
+    );
 }
 
 #[test]
@@ -79,7 +82,10 @@ fn statement_only_reports_statement_scope_and_ignores_a_selection() {
 fn a_blank_selection_has_no_target_for_the_explicit_selection_command() {
     // 空选区 / 只有空白：不回退到光标语句，直接 `None`（调用方提示"先选一段"）
     assert!(selection_only(TWO, 0..0).is_none(), "空选区");
-    assert!(selection_only(TWO, 9..10).is_none(), "选中的是换行：trim 后为空");
+    assert!(
+        selection_only(TWO, 9..10).is_none(),
+        "选中的是换行：trim 后为空"
+    );
     assert!(selection_only("", 0..0).is_none(), "空文档");
 
     let target = selection_only(TWO, 10..18).expect("选中第二句");
@@ -119,10 +125,7 @@ fn nothing_to_run_is_none_rather_than_empty_text() {
 fn out_of_range_offsets_are_clamped_not_panicking() {
     let len = TWO.len();
     // 越界光标：钳到最后（回退到末条语句）
-    assert_eq!(
-        statement_at(TWO, len + 100).expect("有语句"),
-        "select 2"
-    );
+    assert_eq!(statement_at(TWO, len + 100).expect("有语句"), "select 2");
     // 越界选区：钳到文末，trim 后非空 → 仍算选区
     let target = target_at(TWO, 0..len + 100, 0).expect("钳制后非空");
     assert_eq!(target.scope, RunScope::Selection);
@@ -165,7 +168,10 @@ fn a_batch_is_every_statement_split_and_trimmed() {
     );
 
     // 与 `all` 对照：同一条文本，`all` 给整篇，`statements` 给逐条
-    assert_eq!(all("select 1;\nselect 2;").map(|t| t.code).as_deref(), Some("select 1;\nselect 2;"));
+    assert_eq!(
+        all("select 1;\nselect 2;").map(|t| t.code).as_deref(),
+        Some("select 1;\nselect 2;")
+    );
 }
 
 #[test]
@@ -185,7 +191,10 @@ fn spans_are_disjoint_and_ordered() {
     assert_eq!(got.len(), 2, "两条语句：{got:?}");
     assert!(got[0].1 <= got[1].0, "span 不重叠：{got:?}");
     let first = &TWO[got[0].0..got[0].1];
-    assert!(first.trim_start().starts_with("select 1"), "实际: {first:?}");
+    assert!(
+        first.trim_start().starts_with("select 1"),
+        "实际: {first:?}"
+    );
 }
 
 #[test]

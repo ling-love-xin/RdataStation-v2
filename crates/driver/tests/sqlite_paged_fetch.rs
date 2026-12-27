@@ -9,7 +9,10 @@
 //!
 //! 无需外部服务：in-memory SQLite，确定性可跑。
 
-use rds_driver::fetch::{Applied, Consistency, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan, FETCH_CAPABILITY_TABLE, Flow, LimitImpl, Page, PageSink, PageRows};
+use rds_driver::fetch::{
+    Applied, Consistency, Exhausted, FETCH_CAPABILITY_TABLE, FetchLimits, FetchMode, FetchOp,
+    FetchPlan, Flow, LimitImpl, Page, PageRows, PageSink,
+};
 use rds_driver::native::sqlite::SqliteDatabase;
 use rds_driver::traits::Database;
 use rusqlite::Connection;
@@ -49,17 +52,13 @@ impl PageSink for RecordingSink {
     fn push(&mut self, page: Page) -> Flow {
         let rows = match &page.rows {
             PageRows::Arrow(batches) => {
-                self.first_cells.push(
-                    batches
-                        .first()
-                        .filter(|b| b.num_rows() > 0)
-                        .and_then(|b| {
-                            b.column(0)
-                                .as_any()
-                                .downcast_ref::<arrow::array::Int64Array>()
-                                .map(|a| a.value(0).to_string())
-                        }),
-                );
+                self.first_cells
+                    .push(batches.first().filter(|b| b.num_rows() > 0).and_then(|b| {
+                        b.column(0)
+                            .as_any()
+                            .downcast_ref::<arrow::array::Int64Array>()
+                            .map(|a| a.value(0).to_string())
+                    }));
                 batches.iter().map(|b| b.num_rows()).sum()
             }
             PageRows::Values(rows) => {
@@ -114,7 +113,11 @@ async fn first_page_stops_after_n_plus_one_rows() {
 
     assert_eq!(sink.pages.len(), 1, "一次 execute_paged 只推一页");
     assert_eq!(sink.pages[0].0, 500, "首屏上限 500");
-    assert_eq!(sink.columns[0], vec!["n".to_string()], "列名要随页给出（表头唯一来源）");
+    assert_eq!(
+        sink.columns[0],
+        vec!["n".to_string()],
+        "列名要随页给出（表头唯一来源）"
+    );
     // 独立证据：拿**能力表**里的声明，而不是驱动返回的同一个常量 —— 驱动若自己
     // 写死一个字面量、或表改了驱动没跟上，这里就红。
     let declared = FETCH_CAPABILITY_TABLE
@@ -123,7 +126,10 @@ async fn first_page_stops_after_n_plus_one_rows() {
         .expect("sqlite 必须在取数能力表里")
         .caps
         .limit;
-    assert_eq!(applied.limit, declared, "Applied.limit 必须等于能力表的声明");
+    assert_eq!(
+        applied.limit, declared,
+        "Applied.limit 必须等于能力表的声明"
+    );
     assert!(applied.truncated, "第 501 行读到了 → 被拦住");
     assert_eq!(applied.exhausted, Exhausted::No);
     // 默认实现这里会是 600（全取）；覆写后必须是 501 量级。
@@ -150,7 +156,11 @@ async fn small_result_is_reported_as_exhausted() {
     assert_eq!(sink.pages[0].0, 5);
     assert!(!applied.truncated, "5 行没有上限可撞");
     assert_eq!(applied.exhausted, Exhausted::Yes);
-    assert_eq!(applied.scanned_hint, Some(5), "读到 NULL 结束也计 step 次数");
+    assert_eq!(
+        applied.scanned_hint,
+        Some(5),
+        "读到 NULL 结束也计 step 次数"
+    );
 }
 
 /// `Flow::Stop` 只是「不要下一页」，不得伪装成「被上限截断」。

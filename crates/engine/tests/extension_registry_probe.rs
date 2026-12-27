@@ -125,7 +125,10 @@ async fn record_best_effort_lands_a_row_and_an_operation() {
     assert_eq!(operation.operation.result, "ok");
     assert_eq!(operation.operation.actor, "probe");
     assert_eq!(operation.operation.scope, "global");
-    assert_eq!(operation.operation.kernel_version.as_deref(), Some("v2.0.1"));
+    assert_eq!(
+        operation.operation.kernel_version.as_deref(),
+        Some("v2.0.1")
+    );
 
     println!(
         "[probe] 登记行：{} / {} / {} / source={} / state={} / size={:?} / sha256={:?}",
@@ -139,7 +142,9 @@ async fn record_best_effort_lands_a_row_and_an_operation() {
     );
     println!(
         "[probe] 留痕行：{} {} {} by {}",
-        operation.occurred_at, operation.operation.action, operation.operation.result,
+        operation.occurred_at,
+        operation.operation.action,
+        operation.operation.result,
         operation.operation.actor
     );
 

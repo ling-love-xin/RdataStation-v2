@@ -13,14 +13,14 @@ use std::ops::Range;
 use std::sync::Mutex;
 
 use editor_model::lang::HighlightPlan;
-use gpui_kit::base::input::{HighlightStyleResolver, InputHighlighter};
 use gpui_kit::HighlightStyle;
+use gpui_kit::base::input::{HighlightStyleResolver, InputHighlighter};
 
 use rds_editor_ui::body::decorations::{
     Decoration, Decorations, DiagnosticLevel, Kind, Layer, ORDER,
 };
 use rds_editor_ui::body::highlight::{
-    plan_spans, sql_spans, SqlDialect, LexHighlighter, TokenClass,
+    LexHighlighter, SqlDialect, TokenClass, plan_spans, sql_spans,
 };
 
 // ---------------------------------------------------------------- 探针：记录词汇名
@@ -31,7 +31,9 @@ struct ProbeResolver {
 
 impl ProbeResolver {
     fn new() -> Self {
-        Self { names: Mutex::new(Vec::new()) }
+        Self {
+            names: Mutex::new(Vec::new()),
+        }
     }
 
     fn names(&self) -> Vec<String> {
@@ -55,8 +57,18 @@ fn assert_spans_well_formed(text: &str, spans: &[rds_editor_ui::body::highlight:
     let mut cursor = 0usize;
     for span in spans {
         assert!(span.start <= span.end, "区间反向: {:?}", span);
-        assert!(span.start >= cursor, "区间重叠或倒序: {:?} (cursor {})", span, cursor);
-        assert!(span.end <= text.len(), "越界: {:?} (len {})", span, text.len());
+        assert!(
+            span.start >= cursor,
+            "区间重叠或倒序: {:?} (cursor {})",
+            span,
+            cursor
+        );
+        assert!(
+            span.end <= text.len(),
+            "越界: {:?} (len {})",
+            span,
+            text.len()
+        );
         assert!(
             text.is_char_boundary(span.start) && text.is_char_boundary(span.end),
             "不在字符边界: {:?}",
@@ -83,11 +95,19 @@ fn sql_lexer_classifies_keyword_type_string_number_comment() {
     assert_spans_well_formed(text, &spans);
 
     let words: Vec<&str> = spans.iter().map(|span| text_of(text, span)).collect();
-    assert!(words.contains(&"SELECT"), "关键字 SELECT 必须成区间: {:?}", words);
+    assert!(
+        words.contains(&"SELECT"),
+        "关键字 SELECT 必须成区间: {:?}",
+        words
+    );
     assert!(words.contains(&"INT"), "类型 INT 必须成区间: {:?}", words);
     assert!(words.contains(&"VARCHAR"), "类型 VARCHAR 必须成区间");
     assert!(words.contains(&"100"), "数字必须成区间");
-    assert!(words.contains(&"-- tail"), "行注释到行尾（不含换行）: {:?}", words);
+    assert!(
+        words.contains(&"-- tail"),
+        "行注释到行尾（不含换行）: {:?}",
+        words
+    );
     assert!(words.contains(&"/* block */"), "块注释整体成区间");
     assert!(
         !spans.iter().any(|span| span.class == TokenClass::String),
@@ -112,7 +132,11 @@ fn strings_and_escapes_do_not_leak_into_following_tokens() {
         .filter(|span| span.class == TokenClass::String)
         .map(|span| text_of(text, span))
         .collect();
-    assert_eq!(strings, vec!["'it''s'", "'say \\'hi\\''"], "转义引号应留在字符串内");
+    assert_eq!(
+        strings,
+        vec!["'it''s'", "'say \\'hi\\''"],
+        "转义引号应留在字符串内"
+    );
     let numbers: Vec<&str> = spans
         .iter()
         .filter(|span| span.class == TokenClass::Number)
@@ -126,7 +150,9 @@ fn hash_comment_and_backticks_are_dialect_gated() {
     let text = "SELECT `a` # note\nFROM t";
     let standard = sql_spans(text, SqlDialect::Generic);
     assert!(
-        !standard.iter().any(|span| span.class == TokenClass::Comment),
+        !standard
+            .iter()
+            .any(|span| span.class == TokenClass::Comment),
         "标准 SQL 不认 # 注释"
     );
 
@@ -147,9 +173,8 @@ fn hash_comment_and_backticks_are_dialect_gated() {
 
     let sqlite = sql_spans("SELECT `a` FROM t", SqlDialect::Sqlite);
     assert!(
-        sqlite
-            .iter()
-            .any(|span| span.class == TokenClass::Variable && text_of("SELECT `a` FROM t", span) == "`a`"),
+        sqlite.iter().any(|span| span.class == TokenClass::Variable
+            && text_of("SELECT `a` FROM t", span) == "`a`"),
         "SQLite/DuckDB 认反引号标识符"
     );
     assert!(
@@ -173,7 +198,11 @@ fn unterminated_string_stops_at_line_end_and_next_line_survives() {
         .filter(|span| span.class == TokenClass::Keyword)
         .map(|span| text_of(text, span))
         .collect();
-    assert_eq!(keywords, vec!["SELECT", "SELECT"], "下一行的关键字不能被吞掉");
+    assert_eq!(
+        keywords,
+        vec!["SELECT", "SELECT"],
+        "下一行的关键字不能被吞掉"
+    );
 }
 
 #[test]
@@ -188,9 +217,7 @@ fn identifier_before_paren_is_function_and_plain_identifier_is_uncolored() {
         "标识符紧跟 ( → 函数"
     );
     assert!(
-        !spans
-            .iter()
-            .any(|span| text_of(text, span) == "name"),
+        !spans.iter().any(|span| text_of(text, span) == "name"),
         "普通标识符不上色（与主流编辑器一致）"
     );
 }
@@ -201,7 +228,9 @@ fn non_ascii_identifiers_stay_on_char_boundaries() {
     let spans = sql_spans(text, SqlDialect::Generic);
     assert_spans_well_formed(text, &spans);
     assert!(
-        spans.iter().all(|span| text.is_char_boundary(span.start) && text.is_char_boundary(span.end)),
+        spans
+            .iter()
+            .all(|span| text.is_char_boundary(span.start) && text.is_char_boundary(span.end)),
         "中文标识符不能把区间切在半个字符上"
     );
     assert!(
@@ -240,7 +269,10 @@ fn a_one_megabyte_document_scans_within_an_edit_budget() {
     let elapsed = started.elapsed();
     eprintln!("1 MiB SQL：{} 段，{:?}", spans.len(), elapsed);
     assert!(!spans.is_empty());
-    assert!(elapsed < std::time::Duration::from_secs(2), "1 MiB 词法扫描慢到 {elapsed:?}");
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "1 MiB 词法扫描慢到 {elapsed:?}"
+    );
 }
 
 #[test]
@@ -248,8 +280,11 @@ fn serving_a_range_does_not_rescan_and_matches_the_whole_scan() {
     // 【C2】撤掉 1 MB 上限之后的两条成本/正确性约定：
     //   1. 全扫只在文本变过的那一拍发生一次（滚动换区间不再重扫）；
     //   2. 取任意子区间得到的结果 = 整篇区间剪到该区间（二分 + 收段的口径）。
-    let text = "SELECT `a` # 注释\n-- 行注释\n/* 块注释\n   跨行 */\nSELECT 'x''y', 1.5e-3 FROM t;\n";
-    let mut highlighter = LexHighlighter::new(HighlightPlan::Sql { dialect: SqlDialect::MySql });
+    let text =
+        "SELECT `a` # 注释\n-- 行注释\n/* 块注释\n   跨行 */\nSELECT 'x''y', 1.5e-3 FROM t;\n";
+    let mut highlighter = LexHighlighter::new(HighlightPlan::Sql {
+        dialect: SqlDialect::MySql,
+    });
     highlighter.sync_text(text);
 
     let resolver = ProbeResolver::new();
@@ -270,7 +305,9 @@ fn serving_a_range_does_not_rescan_and_matches_the_whole_scan() {
     assert_eq!(highlighter.scans(), 2, "文本变过必须重扫");
 
     // 子区间的结果与"整篇剪裁"一致（只比结构，不比色值）
-    let mut again = LexHighlighter::new(HighlightPlan::Sql { dialect: SqlDialect::MySql });
+    let mut again = LexHighlighter::new(HighlightPlan::Sql {
+        dialect: SqlDialect::MySql,
+    });
     again.sync_text(text);
     let runs = again.styles(&(10..50), &resolver);
     assert!(!runs.is_empty());
@@ -287,15 +324,28 @@ fn serving_a_range_does_not_rescan_and_matches_the_whole_scan() {
 #[test]
 fn plan_none_colors_nothing_and_plan_sql_uses_its_dialect() {
     let text = "SELECT `a` # note";
-    assert!(plan_spans(text, HighlightPlan::None).is_empty(), "HighlightPlan::None 不上色");
+    assert!(
+        plan_spans(text, HighlightPlan::None).is_empty(),
+        "HighlightPlan::None 不上色"
+    );
 
-    let mysql = plan_spans(text, HighlightPlan::Sql { dialect: SqlDialect::MySql });
+    let mysql = plan_spans(
+        text,
+        HighlightPlan::Sql {
+            dialect: SqlDialect::MySql,
+        },
+    );
     assert!(
         mysql.iter().any(|span| span.class == TokenClass::Comment),
         "方言名 mysql 打开 # 注释"
     );
 
-    let pg = plan_spans(text, HighlightPlan::Sql { dialect: SqlDialect::Generic });
+    let pg = plan_spans(
+        text,
+        HighlightPlan::Sql {
+            dialect: SqlDialect::Generic,
+        },
+    );
     assert!(
         !pg.iter().any(|span| span.class == TokenClass::Comment),
         "方言名 postgres 关掉 # 注释"
@@ -310,7 +360,9 @@ fn plan_none_colors_nothing_and_plan_sql_uses_its_dialect() {
 
 #[test]
 fn styles_cover_the_range_in_order_and_ask_theme_by_name() {
-    let mut highlighter = LexHighlighter::new(HighlightPlan::Sql { dialect: SqlDialect::Generic });
+    let mut highlighter = LexHighlighter::new(HighlightPlan::Sql {
+        dialect: SqlDialect::Generic,
+    });
     let text = "SELECT name FROM t;";
     highlighter.sync_text(text);
 
@@ -335,15 +387,14 @@ fn styles_cover_the_range_in_order_and_ask_theme_by_name() {
         "SELECT / FROM 应走 keyword: {:?}",
         names
     );
-    assert!(
-        names.iter().all(|name| !name.is_empty()),
-        "词汇名不能为空"
-    );
+    assert!(names.iter().all(|name| !name.is_empty()), "词汇名不能为空");
 }
 
 #[test]
 fn styles_clip_to_sub_range_and_fill_gaps() {
-    let mut highlighter = LexHighlighter::new(HighlightPlan::Sql { dialect: SqlDialect::Generic });
+    let mut highlighter = LexHighlighter::new(HighlightPlan::Sql {
+        dialect: SqlDialect::Generic,
+    });
     let text = "SELECT 42";
     highlighter.sync_text(text);
 
@@ -369,7 +420,9 @@ fn styles_clip_to_sub_range_and_fill_gaps() {
 
 #[test]
 fn styles_on_empty_text_returns_no_runs() {
-    let highlighter = LexHighlighter::new(HighlightPlan::Sql { dialect: SqlDialect::Generic });
+    let highlighter = LexHighlighter::new(HighlightPlan::Sql {
+        dialect: SqlDialect::Generic,
+    });
     let resolver = ProbeResolver::new();
     assert!(highlighter.styles(&(0..0), &resolver).is_empty());
     assert!(resolver.names().is_empty());
@@ -390,7 +443,9 @@ fn plan_none_highlighter_returns_default_fill_only() {
 
 #[test]
 fn same_text_is_lexed_once_and_rescans_after_change() {
-    let mut highlighter = LexHighlighter::new(HighlightPlan::Sql { dialect: SqlDialect::Generic });
+    let mut highlighter = LexHighlighter::new(HighlightPlan::Sql {
+        dialect: SqlDialect::Generic,
+    });
     highlighter.sync_text("SELECT a FROM t");
     assert_eq!(highlighter.scans(), 0, "未查询前不算扫过");
 
@@ -416,14 +471,20 @@ fn same_text_is_lexed_once_and_rescans_after_change() {
 
 #[test]
 fn empty_sync_then_lexing_is_not_a_stale_cache() {
-    let mut highlighter = LexHighlighter::new(HighlightPlan::Sql { dialect: SqlDialect::Generic });
+    let mut highlighter = LexHighlighter::new(HighlightPlan::Sql {
+        dialect: SqlDialect::Generic,
+    });
     highlighter.sync_text("");
     let resolver = ProbeResolver::new();
     assert!(highlighter.styles(&(0..0), &resolver).is_empty());
     highlighter.sync_text("SELECT 1");
     let runs = highlighter.styles(&(0..8), &resolver);
     assert!(!runs.is_empty(), "从空文本写入后必须有区间");
-    assert_eq!(highlighter.scans(), 1, "空区间请求不触发扫描，写入后只扫一次");
+    assert_eq!(
+        highlighter.scans(),
+        1,
+        "空区间请求不触发扫描，写入后只扫一次"
+    );
 }
 
 // ---------------------------------------------------------------- 装饰层顺序
@@ -447,28 +508,57 @@ fn order_constant_is_strictly_increasing() {
 fn pushing_layers_in_order_is_accepted() {
     let mut decorations = Decorations::new();
     decorations
-        .push(Decoration { layer: Layer::Highlight, start: 0, end: 6, kind: Kind::Token(TokenClass::Keyword) })
+        .push(Decoration {
+            layer: Layer::Highlight,
+            start: 0,
+            end: 6,
+            kind: Kind::Token(TokenClass::Keyword),
+        })
         .expect("着色在最底层");
     decorations
-        .push(Decoration { layer: Layer::Fold, start: 8, end: 40, kind: Kind::Fold { text: "…".into() } })
+        .push(Decoration {
+            layer: Layer::Fold,
+            start: 8,
+            end: 40,
+            kind: Kind::Fold { text: "…".into() },
+        })
         .expect("折叠在着色之上");
     decorations
-        .push(Decoration { layer: Layer::Inlay, start: 12, end: 12, kind: Kind::Inlay { text: ": int".into() } })
+        .push(Decoration {
+            layer: Layer::Inlay,
+            start: 12,
+            end: 12,
+            kind: Kind::Inlay {
+                text: ": int".into(),
+            },
+        })
         .expect("虚文本在折叠之上");
     decorations
         .push(Decoration {
             layer: Layer::Diagnostics,
             start: 10,
             end: 14,
-            kind: Kind::Diagnostic { level: DiagnosticLevel::Warning, message: "未使用".into() },
+            kind: Kind::Diagnostic {
+                level: DiagnosticLevel::Warning,
+                message: "未使用".into(),
+            },
         })
         .expect("诊断在虚文本之上");
     decorations
-        .push(Decoration { layer: Layer::Dirty, start: 0, end: 0, kind: Kind::Dirty })
+        .push(Decoration {
+            layer: Layer::Dirty,
+            start: 0,
+            end: 0,
+            kind: Kind::Dirty,
+        })
         .expect("脏区在最上层");
 
     assert_eq!(decorations.len(), 5);
-    assert!(decorations.check().is_ok(), "顺序合法: {:?}", decorations.check());
+    assert!(
+        decorations.check().is_ok(),
+        "顺序合法: {:?}",
+        decorations.check()
+    );
     assert_eq!(decorations.layers_present(), ORDER.to_vec());
 }
 
@@ -480,12 +570,20 @@ fn out_of_order_push_is_rejected_and_leaves_state_untouched() {
             layer: Layer::Diagnostics,
             start: 4,
             end: 8,
-            kind: Kind::Diagnostic { level: DiagnosticLevel::Error, message: "x".into() },
+            kind: Kind::Diagnostic {
+                level: DiagnosticLevel::Error,
+                message: "x".into(),
+            },
         })
         .expect("第一条");
 
     let error = decorations
-        .push(Decoration { layer: Layer::Highlight, start: 0, end: 4, kind: Kind::Token(TokenClass::Keyword) })
+        .push(Decoration {
+            layer: Layer::Highlight,
+            start: 0,
+            end: 4,
+            kind: Kind::Token(TokenClass::Keyword),
+        })
         .expect_err("着色不能压在诊断之上");
     assert_eq!(error.last, Layer::Diagnostics);
     assert_eq!(error.pushed, Layer::Highlight);
@@ -497,7 +595,10 @@ fn out_of_order_push_is_rejected_and_leaves_state_untouched() {
             layer: Layer::Diagnostics,
             start: 12,
             end: 16,
-            kind: Kind::Diagnostic { level: DiagnosticLevel::Info, message: "y".into() },
+            kind: Kind::Diagnostic {
+                level: DiagnosticLevel::Info,
+                message: "y".into(),
+            },
         })
         .expect("同层追加");
     assert_eq!(decorations.len(), 2);
@@ -507,22 +608,45 @@ fn out_of_order_push_is_rejected_and_leaves_state_untouched() {
 fn of_layer_filters_and_compose_keeps_push_order() {
     let mut decorations = Decorations::new();
     decorations
-        .push(Decoration { layer: Layer::Highlight, start: 0, end: 3, kind: Kind::Token(TokenClass::Keyword) })
+        .push(Decoration {
+            layer: Layer::Highlight,
+            start: 0,
+            end: 3,
+            kind: Kind::Token(TokenClass::Keyword),
+        })
         .expect("h1");
     decorations
-        .push(Decoration { layer: Layer::Highlight, start: 3, end: 6, kind: Kind::Token(TokenClass::String) })
+        .push(Decoration {
+            layer: Layer::Highlight,
+            start: 3,
+            end: 6,
+            kind: Kind::Token(TokenClass::String),
+        })
         .expect("h2");
     decorations
-        .push(Decoration { layer: Layer::Dirty, start: 5, end: 5, kind: Kind::Dirty })
+        .push(Decoration {
+            layer: Layer::Dirty,
+            start: 5,
+            end: 5,
+            kind: Kind::Dirty,
+        })
         .expect("dirty");
 
     assert_eq!(decorations.of_layer(Layer::Highlight).len(), 2);
     assert_eq!(decorations.of_layer(Layer::Fold).len(), 0);
     let composed = decorations.compose();
     assert_eq!(composed.len(), 3);
-    assert_eq!(composed[0].kind, Kind::Token(TokenClass::Keyword), "合成结果 = 追加顺序");
+    assert_eq!(
+        composed[0].kind,
+        Kind::Token(TokenClass::Keyword),
+        "合成结果 = 追加顺序"
+    );
     assert_eq!(composed[2].layer, Layer::Dirty);
-    assert_eq!(decorations.layers_present(), vec![Layer::Highlight, Layer::Dirty], "缺失的层不出现在清单里");
+    assert_eq!(
+        decorations.layers_present(),
+        vec![Layer::Highlight, Layer::Dirty],
+        "缺失的层不出现在清单里"
+    );
 }
 
 #[test]
@@ -533,7 +657,10 @@ fn check_rejects_reversed_spans_inside_one_layer() {
             layer: Layer::Diagnostics,
             start: 10,
             end: 14,
-            kind: Kind::Diagnostic { level: DiagnosticLevel::Error, message: "a".into() },
+            kind: Kind::Diagnostic {
+                level: DiagnosticLevel::Error,
+                message: "a".into(),
+            },
         })
         .expect("a");
     decorations
@@ -541,10 +668,15 @@ fn check_rejects_reversed_spans_inside_one_layer() {
             layer: Layer::Diagnostics,
             start: 4,
             end: 6,
-            kind: Kind::Diagnostic { level: DiagnosticLevel::Error, message: "b".into() },
+            kind: Kind::Diagnostic {
+                level: DiagnosticLevel::Error,
+                message: "b".into(),
+            },
         })
         .expect("同层追加本身允许");
-    let error = decorations.check().expect_err("同层区间倒序应被 check 抓到");
+    let error = decorations
+        .check()
+        .expect_err("同层区间倒序应被 check 抓到");
     assert!(error.contains("倒序"), "错误说明要指出倒序: {}", error);
 }
 
@@ -552,7 +684,12 @@ fn check_rejects_reversed_spans_inside_one_layer() {
 fn check_rejects_reversed_range() {
     let mut decorations = Decorations::new();
     decorations
-        .push(Decoration { layer: Layer::Fold, start: 9, end: 3, kind: Kind::Fold { text: "…".into() } })
+        .push(Decoration {
+            layer: Layer::Fold,
+            start: 9,
+            end: 3,
+            kind: Kind::Fold { text: "…".into() },
+        })
         .expect("push 不管区间方向");
     let error = decorations.check().expect_err("反向区间应被 check 抓到");
     assert!(error.contains("反向"), "错误说明要指出反向: {}", error);
@@ -579,11 +716,21 @@ fn clear_resets_order_state() {
         })
         .expect("dirty");
     decorations
-        .push(Decoration { layer: Layer::Highlight, start: 0, end: 2, kind: Kind::Token(TokenClass::Keyword) })
+        .push(Decoration {
+            layer: Layer::Highlight,
+            start: 0,
+            end: 2,
+            kind: Kind::Token(TokenClass::Keyword),
+        })
         .expect_err("乱序被拒");
     decorations.clear();
     decorations
-        .push(Decoration { layer: Layer::Highlight, start: 0, end: 2, kind: Kind::Token(TokenClass::Keyword) })
+        .push(Decoration {
+            layer: Layer::Highlight,
+            start: 0,
+            end: 2,
+            kind: Kind::Token(TokenClass::Keyword),
+        })
         .expect("清空后可以重新从最底层开始");
     assert_eq!(decorations.len(), 1);
 }

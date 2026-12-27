@@ -163,7 +163,12 @@ fn byte_offset_for_col(line_text: &str, col: u32) -> usize {
 ///   - 每行只取**内容**，跨过行尾就截断（不把换行符吞进去）；
 ///   - 起始列已超出该行长度 → 该行没有区间（短行不产生残段）；
 ///   - 零宽（`min(col) == max(col)`）→ 返回空，调用方保留光标。
-pub fn columnar_ranges(index: &LineIndex, text: &str, from: LineCol, to: LineCol) -> Vec<TextRange> {
+pub fn columnar_ranges(
+    index: &LineIndex,
+    text: &str,
+    from: LineCol,
+    to: LineCol,
+) -> Vec<TextRange> {
     let top = from.line.min(to.line);
     let bottom = from.line.max(to.line);
     let col_start = from.col.min(to.col);

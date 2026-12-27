@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use connection::config::{ChainHop, ConnectionMethod, SslConfig};
 use connection::chain::TunnelLease;
+use connection::config::{ChainHop, ConnectionMethod, SslConfig};
 use connection::url_params::SslMode;
 use engine::connection_manager::{ConnectionInfo, ConnectionManager, ConnectionType};
 use engine::driver::registry::DriverConnectionConfig;
@@ -490,16 +490,15 @@ impl ConnectionService {
         // 内置 `postgres_native` 走 tokio-postgres 词汇（只认 disable|prefer|require），
         // 插件 sqlx 驱动认 verify-ca/verify-full —— 混了就是 `invalid connection string`。
         let ssl_driver = Self::ssl_vocabulary_driver(&db_type);
-        let (endpoint, tunnel_guards) =
-            connection::chain::apply_network_method_endpoint_with_tls(
-                &url_with_auth,
-                &network_method,
-                &conn_id,
-                &ssl_driver,
-                Some(&self.tunnel_pool),
-                tls.as_ref(),
-            )
-            .await?;
+        let (endpoint, tunnel_guards) = connection::chain::apply_network_method_endpoint_with_tls(
+            &url_with_auth,
+            &network_method,
+            &conn_id,
+            &ssl_driver,
+            Some(&self.tunnel_pool),
+            tls.as_ref(),
+        )
+        .await?;
         let server_name = endpoint.server_name.clone();
         // C5：层清单的路径描述（`socks_proxy:corp:1080 → ssh:bastion:22 → tls:verify-full`），
         // 进连接日志；空串 = 直连（不刷一行噪声）。
@@ -794,9 +793,10 @@ impl ConnectionService {
                 network_config_id: network_config_id.as_deref(),
                 driver_properties: driver_properties.as_deref(),
                 advanced_options: advanced_options.as_deref(),
-            }) {
-                tracing::warn!("Failed to save connection history: {}", e);
-            }
+            })
+        {
+            tracing::warn!("Failed to save connection history: {}", e);
+        }
 
         Ok((conn_id, db))
     }
@@ -867,27 +867,27 @@ impl ConnectionService {
             None => engine::migration::get_global_db_manager(),
         };
         if let Some(gdb) = global
-            && let Ok(Some(auth_config)) = gdb.get_auth_config(auth_id).await {
-                let auth_data = auth_store::decrypt_auth_data(&auth_config.auth_data)?;
-                return Ok(Some((auth_config.auth_type, auth_data)));
-            }
+            && let Ok(Some(auth_config)) = gdb.get_auth_config(auth_id).await
+        {
+            let auth_data = auth_store::decrypt_auth_data(&auth_config.auth_data)?;
+            return Ok(Some((auth_config.auth_type, auth_data)));
+        }
 
         // 全局未找到，尝试从项目数据库读取（不依赖 connection_type，
         // 确保 test_connection 等非 Project 类型也能查询到项目级认证配置）
         let should_check_project =
             connection_type == ConnectionType::Project || project_path.is_some();
-        if should_check_project
-            && let Some(pp) = project_path {
-                let db_path = paths::ProjectPaths::new(pp).project_db();
-                if db_path.exists() {
-                    let conn = rusqlite::Connection::open(&db_path)
-                        .map_err(|e| CoreError::from(format!("打开项目数据库失败: {}", e)))?;
-                    if let Some(auth_config) = auth_store::get_auth_config(&conn, auth_id)? {
-                        let auth_data = auth_store::decrypt_auth_data(&auth_config.auth_data)?;
-                        return Ok(Some((auth_config.auth_type, auth_data)));
-                    }
+        if should_check_project && let Some(pp) = project_path {
+            let db_path = paths::ProjectPaths::new(pp).project_db();
+            if db_path.exists() {
+                let conn = rusqlite::Connection::open(&db_path)
+                    .map_err(|e| CoreError::from(format!("打开项目数据库失败: {}", e)))?;
+                if let Some(auth_config) = auth_store::get_auth_config(&conn, auth_id)? {
+                    let auth_data = auth_store::decrypt_auth_data(&auth_config.auth_data)?;
+                    return Ok(Some((auth_config.auth_type, auth_data)));
                 }
             }
+        }
 
         Ok(None)
     }
@@ -952,9 +952,10 @@ impl ConnectionService {
             // 不从 `performance` 里读 `poolSize`：池大小由驱动自管，内核没有消费点。
             // 历史上这里读进 `config.pool_size` 后就再没人用过——「配了无效」的典型。
             if let Some(v) = perf.get("queryTimeout").and_then(|v| v.as_u64())
-                && v > 0 {
-                    config.query_timeout = Some(v as u32);
-                }
+                && v > 0
+            {
+                config.query_timeout = Some(v as u32);
+            }
             if let Some(v) = perf.get("heartbeat").and_then(|v| v.as_u64()) {
                 config.heartbeat_interval = Some(v as u32);
             }
@@ -965,22 +966,26 @@ impl ConnectionService {
 
         if let Some(conn) = obj.get("connection").and_then(|v| v.as_object()) {
             if config.connect_timeout.is_none()
-                && let Some(v) = conn.get("connectTimeout").and_then(|v| v.as_u64()) {
-                    config.connect_timeout = Some(v as u32);
-                }
+                && let Some(v) = conn.get("connectTimeout").and_then(|v| v.as_u64())
+            {
+                config.connect_timeout = Some(v as u32);
+            }
             if config.query_timeout.is_none()
                 && let Some(v) = conn.get("queryTimeout").and_then(|v| v.as_u64())
-                    && v > 0 {
-                        config.query_timeout = Some(v as u32);
-                    }
+                && v > 0
+            {
+                config.query_timeout = Some(v as u32);
+            }
             if config.heartbeat_interval.is_none()
-                && let Some(v) = conn.get("keepAlive").and_then(|v| v.as_u64()) {
-                    config.heartbeat_interval = Some(v as u32);
-                }
+                && let Some(v) = conn.get("keepAlive").and_then(|v| v.as_u64())
+            {
+                config.heartbeat_interval = Some(v as u32);
+            }
             if config.max_reconnect.is_none()
-                && let Some(v) = conn.get("maxReconnect").and_then(|v| v.as_u64()) {
-                    config.max_reconnect = Some(v as u32);
-                }
+                && let Some(v) = conn.get("maxReconnect").and_then(|v| v.as_u64())
+            {
+                config.max_reconnect = Some(v as u32);
+            }
         }
 
         if let Some(enc) = obj.get("encoding").and_then(|v| v.as_str()) {
@@ -1347,10 +1352,7 @@ impl ConnectionService {
             .await
             .and_then(|info| info.project_id);
         let _ = crate::services::secret_integration::remove_connection_secret_at(
-            crate::services::secret_integration::secret_scope_for(
-                conn_id,
-                project_id.as_deref(),
-            ),
+            crate::services::secret_integration::secret_scope_for(conn_id, project_id.as_deref()),
             conn_id,
         );
 
@@ -1773,7 +1775,10 @@ mod tests {
         );
         assert_eq!(dirs[1].0, "extension_directory");
         assert!(
-            dirs[1].1.replace('\\', "/").contains(".RSmeta/duckdb/extensions"),
+            dirs[1]
+                .1
+                .replace('\\', "/")
+                .contains(".RSmeta/duckdb/extensions"),
             "扩展应落项目 .RSmeta/duckdb/extensions：{}",
             dirs[1].1
         );

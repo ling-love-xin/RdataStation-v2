@@ -10,9 +10,11 @@ use chrono::{DateTime, Utc};
 
 use crate::analysis::AnalysisFacts;
 use crate::dialogs::trash::{ForeignTrash, TrashAction, TrashDialogSeed, TrashRow};
-use crate::payload::PayloadStore;
-use crate::present::{build_trash_snapshot, entity_trash_row, global_trash_row, registry_trash_rows};
 use crate::model::ArchiveAssertion;
+use crate::payload::PayloadStore;
+use crate::present::{
+    build_trash_snapshot, entity_trash_row, global_trash_row, registry_trash_rows,
+};
 use crate::{ArchiveKind, ArchiveRequest, ArchiveUndo, CheckoutRequest};
 
 use super::{Job, OpOutcome, free_dest, jobs, open_service};
@@ -138,11 +140,8 @@ pub fn enqueue_trash_action(project_root: PathBuf, read_only: bool, action: Tras
     }));
 }
 
-
 mod run;
 mod trash;
 
 pub(crate) use run::{run_archive, run_checkout, run_trash, run_undo};
 pub(crate) use trash::{load_trash, reload_trash_after, run_trash_action};
-
-

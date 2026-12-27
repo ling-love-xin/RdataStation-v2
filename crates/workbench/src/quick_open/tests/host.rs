@@ -18,7 +18,10 @@ fn toggle_intent_opens_closes_and_switches() {
     assert_eq!(toggle_intent(false, None, Mode::Default), Open);
     assert_eq!(toggle_intent(false, None, Mode::Goto), Open);
     // 开着同档：关
-    assert_eq!(toggle_intent(true, Some(Mode::Default), Mode::Default), Close);
+    assert_eq!(
+        toggle_intent(true, Some(Mode::Default), Mode::Default),
+        Close
+    );
     assert_eq!(toggle_intent(true, Some(Mode::Goto), Mode::Goto), Close);
     // 开着异档：换（不关闭）
     assert_eq!(toggle_intent(true, Some(Mode::Default), Mode::Goto), Switch);

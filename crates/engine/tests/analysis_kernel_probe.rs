@@ -1,4 +1,4 @@
-﻿//! 分析内核三档的**真跑**验证（不是纯类型单测）。
+//! 分析内核三档的**真跑**验证（不是纯类型单测）。
 //!
 //! 库内单测只能钉住「校验规则」；这里用真 DuckDB 文件把三档各跑一遍，回答的是
 //! 一个更关键的问题：**内核交出来的会话，真的能挂上、真的能跨源查**。
@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use rds_engine::analysis::channel::AnalysisChannel;
 use rds_engine::analysis::kernel::{self, PreparedMounts, SessionHandle};
 use rds_engine::analysis::materialize::{materialize_in_session, materialize_sample};
-use rds_engine::analysis::mount::{plan_for, MountSpec};
+use rds_engine::analysis::mount::{MountSpec, plan_for};
 use rds_engine::duckdb::accel::AccelSource;
 use rds_engine::duckdb::federation::registry::FederatedSource;
 
@@ -38,9 +38,7 @@ fn make_duckdb_file(name: &str, table: &str, sql_insert: &str) -> PathBuf {
 /// 并持一把进程级互斥锁，使并行跑也不会互相拆台（`cargo test` 默认并行）。
 fn clean_accel_slate() -> std::sync::MutexGuard<'static, ()> {
     static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let guard = GATE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let guard = GATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Ok(instance) = rds_engine::duckdb::instance::instance() {
         let prefix = rds_engine::duckdb::instance::AnalysisInstance::ACCEL_OWNER_PREFIX;
         let leftovers: Vec<String> = instance
@@ -84,7 +82,9 @@ fn accelerated_channel_runs_sql_on_a_real_duckdb_file() {
     );
     let handle = kernel::open(&plan, &prepared).expect("加速档开盘");
     assert_eq!(handle.channel_label(), "accelerated");
-    let result = handle.run("select count(*) as n from orders").expect("加速档执行");
+    let result = handle
+        .run("select count(*) as n from orders")
+        .expect("加速档执行");
     // 只断言「会话真的跑起来了」，不依赖具体 row 取值形态（各驱动 Arrow 表示不同）
     assert!(!result.columns.is_empty(), "应至少返回一列");
 
@@ -93,10 +93,15 @@ fn accelerated_channel_runs_sql_on_a_real_duckdb_file() {
     let instance = rds_engine::duckdb::instance::instance().expect("分析实例");
     let listed = instance.sessions();
     assert!(
-        listed.iter().any(|info| info.owner == "accel:C_kernel_accel"),
+        listed
+            .iter()
+            .any(|info| info.owner == "accel:C_kernel_accel"),
         "加速档会话 owner 应为源级键：{listed:?}"
     );
-    for info in listed.iter().filter(|info| info.owner.starts_with("accel:")) {
+    for info in listed
+        .iter()
+        .filter(|info| info.owner.starts_with("accel:"))
+    {
         let session = instance.session(&info.id).expect("会话在册");
         assert!(
             !rds_engine::duckdb::instance::AnalysisInstance::is_analysis_session(info, &session),
@@ -109,15 +114,16 @@ fn accelerated_channel_runs_sql_on_a_real_duckdb_file() {
 #[test]
 fn federated_channel_joins_two_real_sources() {
     let a = make_duckdb_file("fed_a", "orders", "insert into orders values (1, 'x');");
-    let b = make_duckdb_file("fed_b", "customers", "insert into customers values (1, 'x');");
+    let b = make_duckdb_file(
+        "fed_b",
+        "customers",
+        "insert into customers values (1, 'x');",
+    );
     let plan = plan_for(
         &AnalysisChannel::Federated {
             owner: "C_kernel_probe".into(),
         },
-        &[
-            MountSpec::duckdb_file(&a),
-            MountSpec::duckdb_file(&b),
-        ],
+        &[MountSpec::duckdb_file(&a), MountSpec::duckdb_file(&b)],
         Some("fed_a"),
         "orders ⋈ customers",
     )
@@ -152,7 +158,11 @@ fn federated_file_source_mounts_under_its_registered_alias() {
         "orders",
         "insert into orders values (1, 'x'); insert into orders values (2, 'y');",
     );
-    let b = make_duckdb_file("aliased_b", "customers", "insert into customers values (1, 'x');");
+    let b = make_duckdb_file(
+        "aliased_b",
+        "customers",
+        "insert into customers values (1, 'x');",
+    );
     let (alias_a, alias_b) = ("orders_v1", "crm_src");
 
     let plan = plan_for(
@@ -268,8 +278,8 @@ fn session_sample_moves_into_the_process_singleton_and_stays_queryable() {
     assert!(!landed.starts_with("memory."), "单例侧是裸名 {landed}");
 
     // 单例上必须真的读到 2 行（建表成功 ≠ 数据过来了），且表真被登记
-    let singleton_plan = plan_for(&AnalysisChannel::ProcessDuckDb, &[], None, "orders")
-        .expect("单例计划");
+    let singleton_plan =
+        plan_for(&AnalysisChannel::ProcessDuckDb, &[], None, "orders").expect("单例计划");
     let singleton = kernel::open(&singleton_plan, &PreparedMounts::none()).expect("单例开盘");
     let result = singleton
         .run(&format!("select count(*) as n from {landed}"))
@@ -277,17 +287,18 @@ fn session_sample_moves_into_the_process_singleton_and_stays_queryable() {
     assert!(!result.columns.is_empty(), "登记表应可查");
 
     // 已在单例上的表不做无意义搬运：这是可读错误，不是静默成功
-    let error = rds_engine::analysis::materialize::move_sample_to_process_db(
-        &singleton, &landed, "orders",
-    )
-    .expect_err("单例表不该再搬");
+    let error =
+        rds_engine::analysis::materialize::move_sample_to_process_db(&singleton, &landed, "orders")
+            .expect_err("单例表不该再搬");
     assert!(format!("{error}").contains("无需搬运"));
 
     // 登记表跟着 TTL 体系：前缀守卫认它，删得掉
     rds_engine::analysis::materialize::drop_materialized(&singleton, &landed).expect("删除");
-    assert!(singleton
-        .run(&format!("select count(*) as n from {landed}"))
-        .is_err());
+    assert!(
+        singleton
+            .run(&format!("select count(*) as n from {landed}"))
+            .is_err()
+    );
 }
 
 #[test]
@@ -307,7 +318,8 @@ fn session_materialization_uses_the_given_name() {
         AccelSource::new("C_kernel_mat2", "duckdb", file.to_str().unwrap()).expect("组装源"),
     );
     let handle = kernel::open(&plan, &prepared).expect("加速档开盘");
-    let table = materialize_in_session(&handle, "rs_copy", "select * from orders;").expect("形态 II 物化");
+    let table =
+        materialize_in_session(&handle, "rs_copy", "select * from orders;").expect("形态 II 物化");
     assert_eq!(table, "memory.rs_copy");
     // 末尾的分号必须被吃掉，否则 CREATE 会变成两条语句
     handle

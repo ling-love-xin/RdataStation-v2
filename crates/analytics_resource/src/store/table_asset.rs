@@ -9,8 +9,8 @@ use uuid::Uuid;
 
 use shared::error::{CoreError, StorageError};
 
-use crate::model::{NewArchiveInput, TimelineEventKind};
 use crate::AnalyticsResource;
+use crate::model::{NewArchiveInput, TimelineEventKind};
 use crate::table_asset::manifest::TableManifest;
 
 use super::AnalyticsResourceStore;
@@ -288,7 +288,12 @@ impl AnalyticsResourceStore {
             .map_err(|error| tav_err("begin", error))?;
         let result = (|| -> Result<(), CoreError> {
             Self::ensure_table_manifest_on(inner, &input.manifest, &now)?;
-            Self::insert_table_snapshot_on(inner, &input.snapshot, &input.manifest.manifest_id, &now)?;
+            Self::insert_table_snapshot_on(
+                inner,
+                &input.snapshot,
+                &input.manifest.manifest_id,
+                &now,
+            )?;
             Self::insert_table_version_on(
                 inner,
                 &input.asset_id,
@@ -636,7 +641,9 @@ impl AnalyticsResourceStore {
             std::collections::HashMap::new();
         for row in rows {
             let version = row.map_err(|error| tav_err("collect_all_versions", error))?;
-            out.entry(version.asset_id.clone()).or_default().push(version);
+            out.entry(version.asset_id.clone())
+                .or_default()
+                .push(version);
         }
         Ok(out)
     }
@@ -997,8 +1004,7 @@ fn map_snapshot(row: &rusqlite::Row<'_>) -> rusqlite::Result<TableSnapshot> {
         state: SnapshotState::parse(row.get::<_, String>(5)?.as_str())?,
         storage: SnapshotStorage::parse(row.get::<_, String>(8)?.as_str())?,
         created_at: AnalyticsResourceStore::parse_datetime_sqlite(created_at)?,
-        verified_at: verified_at
-            .and_then(|text| AnalyticsResourceStore::parse_datetime(text).ok()),
+        verified_at: verified_at.and_then(|text| AnalyticsResourceStore::parse_datetime(text).ok()),
     })
 }
 
@@ -1054,11 +1060,7 @@ mod tests {
             },
             scope: "project".to_string(),
         };
-        store
-            .insert_archive(input)
-            .await
-            .expect("seed asset")
-            .id
+        store.insert_archive(input).await.expect("seed asset").id
     }
 
     async fn bundle(
@@ -1072,7 +1074,14 @@ mod tests {
             TableColumn::new("amount", "DOUBLE", true, None, 1),
         ])
         .expect("schema");
-        let data = DataFingerprint::new(rows, 2, "7", "3", Some("1".to_string()), Some("9".to_string()));
+        let data = DataFingerprint::new(
+            rows,
+            2,
+            "7",
+            "3",
+            Some("1".to_string()),
+            Some("9".to_string()),
+        );
         let manifest = TableManifest::build(&schema, &data).expect("manifest");
         NewTableVersion {
             asset_id: asset_id.to_string(),
@@ -1102,9 +1111,15 @@ mod tests {
             .await
             .expect("v2");
 
-        let versions = store.table_asset_versions(&asset_id).await.expect("versions");
+        let versions = store
+            .table_asset_versions(&asset_id)
+            .await
+            .expect("versions");
         assert_eq!(versions.len(), 2);
-        assert_eq!(versions[0].manifest_id, versions[1].manifest_id, "同内容共享 manifest");
+        assert_eq!(
+            versions[0].manifest_id, versions[1].manifest_id,
+            "同内容共享 manifest"
+        );
         assert_eq!(versions[1].parent_version, Some(1));
 
         let manifest = store
@@ -1147,7 +1162,11 @@ mod tests {
             "回滚后不能留下 manifest"
         );
         assert_eq!(
-            store.table_asset_versions(&asset_id).await.expect("versions").len(),
+            store
+                .table_asset_versions(&asset_id)
+                .await
+                .expect("versions")
+                .len(),
             1
         );
 
@@ -1178,11 +1197,13 @@ mod tests {
             .consume_table_lease(&lease.lease_id, 2)
             .await
             .expect("consume");
-        assert!(store
-            .active_table_lease(&asset_id)
-            .await
-            .expect("active")
-            .is_none());
+        assert!(
+            store
+                .active_table_lease(&asset_id)
+                .await
+                .expect("active")
+                .is_none()
+        );
 
         let next = store
             .create_table_lease(&asset_id, 2, "rds_work", "wrk_asset_lease_3")
@@ -1204,7 +1225,10 @@ mod tests {
         let snapshot_id = first.snapshot.snapshot_id.clone();
         store.commit_table_version(&first).await.expect("v1");
         assert_eq!(
-            store.snapshot_version_refs(&snapshot_id).await.expect("refs"),
+            store
+                .snapshot_version_refs(&snapshot_id)
+                .await
+                .expect("refs"),
             1
         );
 
@@ -1269,8 +1293,7 @@ mod tests {
         );
         assert_eq!(physical.analytics_table_ref(), "arc_1");
 
-        let parquet =
-            NewTableSnapshot::parquet("tsnap_2", SnapshotInstance::Project, sha.as_str());
+        let parquet = NewTableSnapshot::parquet("tsnap_2", SnapshotInstance::Project, sha.as_str());
         assert_eq!(parquet.analytics_table_ref(), format!("cas:{sha}"));
         assert_eq!(
             analytics_table_ref_sha256(&parquet.analytics_table_ref()),

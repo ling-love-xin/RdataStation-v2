@@ -6,8 +6,8 @@ use std::time::Instant;
 
 // 子模块
 mod helpers;
-mod sinks;
 mod scenario;
+mod sinks;
 
 // 导入 impl 块（Rust 允许跨文件的 impl 块，不需要 use）
 // 导入辅助函数
@@ -139,9 +139,10 @@ impl MockEngine {
                 )));
             }
             if col.unique
-                && let Some(reason) = unique_capacity_problem(col, config.row_count) {
-                    return Err(MockError::InvalidColumn(reason));
-                }
+                && let Some(reason) = unique_capacity_problem(col, config.row_count)
+            {
+                return Err(MockError::InvalidColumn(reason));
+            }
         }
 
         let start = Instant::now();
@@ -698,4 +699,3 @@ impl MockEngine {
         Ok(QueryResult::from_batches(columns, vec![arrow_batch]))
     }
 }
-

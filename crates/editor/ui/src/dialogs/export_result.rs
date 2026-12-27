@@ -122,6 +122,10 @@ pub fn default_file_name(title: &str, format: Format) -> String {
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("result");
-    let stem = if stem.trim().is_empty() { "result" } else { stem };
+    let stem = if stem.trim().is_empty() {
+        "result"
+    } else {
+        stem
+    };
     format!("{stem}.{}", format.extension())
 }
