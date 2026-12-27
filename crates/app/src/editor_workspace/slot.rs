@@ -174,11 +174,7 @@ impl WorkspaceSlots {
     ///
     /// 返回被移除的槽状态，供适配器释放对应页面实体与订阅。
     pub fn close(&mut self, id: SlotId) -> Result<SlotState, SlotError> {
-        let state = self
-            .slots
-            .get(&id)
-            .cloned()
-            .ok_or(SlotError::NotFound)?;
+        let state = self.slots.get(&id).cloned().ok_or(SlotError::NotFound)?;
         if state.kind == SlotKind::Output {
             return Err(SlotError::OutputNotClosable);
         }
@@ -189,11 +185,12 @@ impl WorkspaceSlots {
             self.order.remove(pos);
         }
         if self.last_result == Some(id) {
-            self.last_result = self
-                .order
-                .iter()
-                .rev()
-                .find_map(|x| self.slots.get(x).filter(|s| s.kind == SlotKind::Result).map(|s| s.id));
+            self.last_result = self.order.iter().rev().find_map(|x| {
+                self.slots
+                    .get(x)
+                    .filter(|s| s.kind == SlotKind::Result)
+                    .map(|s| s.id)
+            });
         }
         if self.active == Some(id) {
             self.active = None;
