@@ -44,7 +44,9 @@ use crate::editor_result_edit::{probe_key_columns, result_editable, EditInputs};
 use crate::editor_result_exec::{
     build_commit, CommitDraft, ExecSink, PanelFacts, PanelWrite, Reply,
 };
+use crate::editor_result_page::ResultPagePanel;
 use crate::editor_result_store::EditorResultStore;
+use crate::editor_workspace::{SlotId, WorkspaceDock};
 
 /// 结果区高度出厂值（单位 rem，沿用旧宿主 `result_height` 口径：rem × `font_size`）。
 ///
@@ -281,6 +283,12 @@ pub struct EditorResultHost {
     pub(crate) _split_sub: Subscription,
     /// 面板变更订阅：面板 notify 之后本实体跟着重绘（不反向写面板）。
     pub(crate) _panel_sub: Subscription,
+    /// 内层结果工作区 Dock（刀3）：承载结果页与（刀4）累积输出页，纯内存、不接布局持久化。
+    pub(crate) workspace: WorkspaceDock,
+    /// 当前结果页适配器（包装 [`Self::panel`]）；刀3b 起改为每个槽位一个活适配器实体。
+    pub(crate) result_page: Entity<ResultPagePanel>,
+    /// 刀3a 唯一结果页绑定的槽位；刀3b 扩展为 `SlotId ↔ 页面` 多槽映射。
+    pub(crate) result_slot: SlotId,
     /// 执行类请求的出口（3-4b-2b）：分派表原样交回的请求从这里出宿主，交给网关翻译 + 提交。
     ///
     /// 为什么让宿主持一个闭包而不直接持网关：宿主在栈里比网关「低」，结果区不该知道
@@ -359,6 +367,15 @@ impl EditorResultHost {
             Self::apply_settings(panel, window, cx);
         });
         queue.set_panel(panel.downgrade());
+
+        // 刀3a（方案 A）：结果区下半改由内层 DockArea 承载，先挂单个结果页（包装同一 panel）。
+        // 关闭 ResultPanel 内嵌旧 sets 标签条，避免与 Dock 页签双层并存；旧条代码刀3c 再删。
+        // 单页阶段结果页 closable=false：Dock 摘除后的槽位 / 存储 / 下半显隐清理在刀3b/刀5 接通。
+        let result_slot = SlotId::from_raw(1);
+        let result_page = cx.new(|_cx| ResultPagePanel::new(panel.clone(), "结果", false));
+        panel.update(cx, |panel, _cx| panel.set_embedded_tabs_visible(false));
+        let mut workspace = WorkspaceDock::new(window, cx);
+        workspace.attach_page(result_slot, result_page.clone(), window, cx);
 
         // 【K6】列头菜单「按「X」升 / 降序」**下发源库**：拼 ORDER BY 重跑并替换当前结果
         // （offset 归零、作用于全量结果，不是已抓的这 500 行本地重排）
@@ -633,6 +650,9 @@ impl EditorResultHost {
             split_state,
             _split_sub,
             _panel_sub: sub,
+            workspace,
+            result_page,
+            result_slot,
             exec_sink: None,
             edit_inputs: EditInputs::default(),
             edit_target,
@@ -1285,7 +1305,6 @@ impl Render for EditorResultHost {
 
         let font_size = cx.theme().font_size;
         let editor = self.editor.clone().into_any_element();
-        let panel_element = self.panel.read(cx).render(cx).into_any_element();
 
         let edit_area = div()
             .size_full()
@@ -1293,6 +1312,9 @@ impl Render for EditorResultHost {
             .debug_selector(|| "editor-sql-code-area".to_string())
             .child(editor);
         let split = if self.panel.read(cx).has_content() {
+            // 刀3a：下半由内层 DockArea 承载（结果页适配器转发 ResultPanel 渲染），
+            // 不再在 Host 里直接渲染单个面板。
+            let dock_element = self.workspace.area().into_any_element();
             let height = self.height.clone();
             // 自持状态必须显式交给 group：交给它自建 `use_keyed_state` 就订不到 `Resized`
             //（见构造处注释）。clone 出来避免与后面的 `self` 借用相撞。
@@ -1308,7 +1330,7 @@ impl Render for EditorResultHost {
                                 .size_full()
                                 .min_h_0()
                                 .debug_selector(|| "editor-sql-result-area".to_string())
-                                .child(panel_element),
+                                .child(dock_element),
                         )
                         .size(panel_height)
                         .size_range(font_size * RESULT_MIN_HEIGHT..font_size * RESULT_MAX_HEIGHT),

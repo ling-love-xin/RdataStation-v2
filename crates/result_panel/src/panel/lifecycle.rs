@@ -26,6 +26,14 @@ impl ResultPanel {
         self.focus_handle.clone()
     }
 
+    /// 开关面板内嵌的旧多结果集标签条（`sets.rs`）。
+    ///
+    /// app 宿主改用内层 Dock 页签后关闭（刀3a 方案 A）；默认 `true` 保持独立预览 / 单测原样。
+    /// 仅切换渲染，不删除标签数据与动作（动作在刀3c 迁移后随 `sets.rs` 一起清理）。
+    pub fn set_embedded_tabs_visible(&mut self, visible: bool) {
+        self.embedded_tabs_visible = visible;
+    }
+
     /// 构造空面板：建筛选输入框（含 300ms 防抖订阅）。
     ///
     /// 网格实体由编辑器构造期创建（钩子注入依赖 editor 动作），经 [`Self::set_grids`]
@@ -342,6 +350,7 @@ impl ResultPanel {
             tabs: Vec::new(),
             tabs_scroll: ScrollHandle::default(),
             active: 0,
+            embedded_tabs_visible: true,
             notice: None,
             toolbar: None,
             status: None,

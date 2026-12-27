@@ -107,7 +107,9 @@ impl ResultPanel {
         toolbar.sql = self.result_sql.clone();
         // 【原型对齐】结果集标签条始终显示（即使只有 1 个结果集）：
         // 单个结果集时也显示名称（用户可重命名），对齐 DBeaver 口径。
-        let tabs = (!self.tabs.is_empty()).then(|| {
+        // 刀3a 方案 A：宿主用内层 Dock 页签承载多结果时关闭这套内嵌旧标签条，避免双层标签；
+        // 开关默认 true，独立预览 / 单测行为不变。旧条代码与动作在刀3c 迁移完成后删除。
+        let tabs = (self.embedded_tabs_visible && !self.tabs.is_empty()).then(|| {
             let queue_pick = self.queue.clone();
             let queue_rename = self.queue.clone();
             let queue_pin = self.queue.clone();

@@ -24,14 +24,24 @@ pub struct ResultPagePanel {
     panel: Entity<ResultPanel>,
     /// Dock 页签短名（结果集名 / 槽位标题；刀3b 随活动结果集与重命名刷新）。
     tab_name: SharedString,
+    /// 是否允许从 Dock 页签 ✕ 关闭。
+    ///
+    /// 刀3a 单页阶段传 `false`：Dock 摘除后的槽位 / 存储 / 下半显隐清理在刀3b/刀5 才接通，
+    /// 先隐藏 ✕ 避免出现「页签关了但宿主状态没清」的不一致；刀3b 多结果页按槽位开放。
+    closable: bool,
 }
 
 impl ResultPagePanel {
-    /// 包装一个已构造的结果面板；`tab_name` 为初始页签标题。
-    pub fn new(panel: Entity<ResultPanel>, tab_name: impl Into<SharedString>) -> Self {
+    /// 包装一个已构造的结果面板；`tab_name` 为初始页签标题，`closable` 控制页签 ✕。
+    pub fn new(
+        panel: Entity<ResultPanel>,
+        tab_name: impl Into<SharedString>,
+        closable: bool,
+    ) -> Self {
         Self {
             panel,
             tab_name: tab_name.into(),
+            closable,
         }
     }
 
@@ -54,9 +64,7 @@ impl BasePanel for ResultPagePanel {
     }
 
     fn closable(&self, _cx: &App) -> bool {
-        // 结果页可由 Dock 页签 ✕ 关闭；关闭后的槽位 / 数据清理由 Host 经 on_removed 与
-        // WorkspaceDock::remove_page 统一处理（刀3b/刀5）。
-        true
+        self.closable
     }
 }
 

@@ -238,6 +238,12 @@ pub struct ResultPanel {
     /// 标签条滚动句柄（标签随查询累积增多，传给 TabBar `track_scroll` 保持跨帧滚动）
     pub(crate) tabs_scroll: ScrollHandle,
     pub(crate) active: usize,
+    /// 是否渲染面板内嵌的旧多结果集标签条（`sets.rs`）。
+    ///
+    /// 默认 `true`：result_panel 独立预览与既有单测保持原样；app 宿主改用内层 Dock 页签承载
+    /// 多结果后由 `EditorResultHost` 关闭（刀3a 方案 A）。旧条代码在右键动作迁移到 Dock 页签
+    /// 菜单、测试改绿后的刀3c 统一删除，在此之前仅关闭渲染、不删动作。
+    pub(crate) embedded_tabs_visible: bool,
     pub(crate) notice: Option<String>,
     pub(crate) toolbar: Option<ResultToolbar>,
     pub(crate) status: Option<ResultStatus>,
