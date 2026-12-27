@@ -44,7 +44,7 @@ use crate::editor_result_edit::{EditInputs, probe_key_columns, result_editable};
 use crate::editor_result_exec::{
     CommitDraft, ExecSink, PanelFacts, PanelWrite, Reply, build_commit,
 };
-use crate::editor_result_store::EditorResultStore;
+use crate::editor_result_store::{EditorResultStore, Latest};
 
 /// 结果区高度出厂值（单位 rem，沿用旧宿主 `result_height` 口径：rem × `font_size`）。
 ///
@@ -251,6 +251,25 @@ pub fn sync_input(
         analysis_items: Vec::new(),
         export_ctx,
     }
+}
+
+/// 【失败可见】失败回执的正文卡：主查询失败**不占结果槽**（对齐 DBeaver），
+/// 原文只在 `EditorResultStore` 的消息快照里——结果区正文位按错误卡画它。
+///
+/// 只在「最新是卡片」时给：之后若有新的表格回执落槽，`record` 会把 `Latest` 改回
+/// `Table`，这张卡就该让位给网格，不能一直挂着上一次的错误。
+pub fn failure_card(document: &DocumentId, store: &EditorResultStore) -> Option<ErrorCard> {
+    if !matches!(store.latest(document), Some(Latest::Card)) {
+        return None;
+    }
+    let captured = store.output(document)?;
+    let Outcome::Error(reason) = &captured.outcome else {
+        return None;
+    };
+    Some(ErrorCard {
+        message: reason.clone(),
+        location: None,
+    })
 }
 
 /// SQL 结果区宿主：编辑器视图 + 结果面板 + 结果存储，三者在一个实体里组合。
@@ -885,7 +904,11 @@ impl EditorResultHost {
         self.probe_row_key(&document, active);
         let input = {
             let store = self.store.borrow();
-            sync_input(&document, store.store(), &self.edit_inputs)
+            let mut input = sync_input(&document, store.store(), &self.edit_inputs);
+            // 【失败可见】主查询失败不占结果槽（对齐 DBeaver）：原文画在结果区正文位，
+            // 否则用户只能去日志里找原因。旧结果集仍在标签条上，可切回。
+            input.error_card = failure_card(&document, &store);
+            input
         };
         // 【取数在途】`sync_input` 是纯投影（它看不到执行通道），在途这一位只能由宿主补：
         // 两钮置灰与「取数中…」全靠它，早先这里恒为 false 就是「点了没反应」的根源之一。

@@ -19,7 +19,7 @@ use gpui_kit::AppContext as _;
 use gpui_kit::TestAppContext;
 use rds_app::editor_result_edit::EditInputs;
 use rds_app::editor_result_store::EditorResultStore;
-use rds_app::editor_result_view::{EditorResultHost, fetch_note, sync_input};
+use rds_app::editor_result_view::{EditorResultHost, failure_card, fetch_note, sync_input};
 use result_panel::ports::{PageTarget, ResultRequest};
 use result_panel::store::{ResultEntry, ResultPlacement, ResultStore};
 
@@ -209,23 +209,30 @@ fn an_analysis_receipt_lands_a_new_set_badged_analysis() {
     );
 }
 
-/// 失败条目：标签标红、正文是错误卡、没有网格、不能复制。
+/// 失败回执：**不占结果集标签**（对齐 DBeaver），原文进消息快照并由结果区正文画成错误卡。
+///
+/// 0.2.22 起 `EditorResultStore::record` 把主查询失败留在 `outputs`（`Latest::Card`），
+/// 上一次成功的网格仍留在标签条上可切回——所以「失败可见」这件事落在了正文卡片上，
+/// 不再由「失败条目」占一个结果标签来表达。
 #[test]
-fn a_failed_entry_projects_an_error_card_without_grid() {
+fn a_failed_entry_goes_to_the_message_card_without_taking_a_tab() {
+    let document = doc();
     let store = landed(&[failed_envelope()]);
-    let input = sync_input(&doc(), store.store(), &EditInputs::default());
+    let input = sync_input(&document, store.store(), &EditInputs::default());
 
-    assert_eq!(input.tabs.len(), 1);
-    assert!(input.tabs[0].failed, "失败要在标签条上看得出来");
-    assert!(input.toolbar.as_ref().map(|t| t.failed).unwrap_or(false));
-
+    assert_eq!(input.tabs.len(), 0, "失败不占结果集槽");
     assert!(input.grid.is_none(), "失败没有网格");
     assert!(!input.can_copy);
     assert!(input.export_ctx.is_none());
+    assert_eq!(store.set_count(&document), 0, "存储里也不落结果集");
 
-    let card = input.error_card.as_ref().expect("失败必须给错误卡");
+    // 失败可见：原文在消息快照里，结果区正文位拿得到错误卡
+    let card = failure_card(&document, &store).expect("失败必须给错误卡");
     assert_eq!(card.message, "表不存在");
-    assert_eq!(input.sql.as_deref(), Some("select * from nope"));
+    assert!(
+        store.output(&document).is_some(),
+        "消息快照要留着：正文卡片与日志都读它"
+    );
 }
 
 /// 追加结果集：两份结果、活动索引跟着走，置顶位如实进标签。
