@@ -282,3 +282,182 @@ fn a_new_set_lands_as_a_second_tab_and_gets_selected() {
     );
     assert_eq!(host.active(&document("doc-1")).expect("有结果").sql, "select 2");
 }
+
+// ---------- 刀 4a：累积输出日志（方案甲，取代旧覆盖卡的累积事实） ----------
+
+/// 主查询失败：日志追加一条 Error（保留原文、可定位最新错误），旧成功网格仍在结果槽。
+#[test]
+fn failure_appends_an_error_log_entry_without_dropping_old_grid() {
+    let mut host = EditorResultStore::new();
+    let ok = Envelope::new(
+        "doc-1",
+        "h-0",
+        Some(3),
+        table(vec![row(1, "a", None)], false),
+    )
+    .with_meta(meta("select ok", Placement::Replace));
+    host.record(ok);
+
+    let failed = Envelope::new(
+        "doc-1",
+        "h-1",
+        Some(7),
+        Outcome::Error("表不存在".to_string()),
+    )
+    .with_meta(meta("select * from nope", Placement::Replace));
+    host.record(failed);
+
+    let log = host.output_log(&document("doc-1")).expect("失败要建输出日志");
+    assert_eq!(log.len(), 1, "失败追加一条，不覆盖历史");
+    let entry = log.iter().last().expect("必有一条");
+    assert_eq!(
+        entry.level,
+        rds_app::editor_workspace::OutputLevel::Error
+    );
+    assert!(entry.text.contains("表不存在"), "日志保留错误原文：{}", entry.text);
+    assert_eq!(
+        entry.source,
+        rds_app::editor_workspace::LogSource::ExecReceipt
+    );
+    assert_eq!(log.last_error_seq(), Some(entry.seq));
+    assert_eq!(host.set_count(&document("doc-1")), 1, "失败不新增结果槽");
+    assert_eq!(
+        host.active(&document("doc-1")).expect("旧网格保留").sql,
+        "select ok"
+    );
+}
+
+/// 非表格回执（提示 / 取消 / 错误）按文档累积进同一份日志，而不是像旧覆盖卡那样只留最后一条。
+#[test]
+fn non_table_receipts_accumulate_per_document() {
+    let mut host = EditorResultStore::new();
+    let outcomes = vec![
+        Outcome::Message("影响 0 行".to_string()),
+        Outcome::Cancelled,
+        Outcome::Error("boom".to_string()),
+    ];
+    for (index, outcome) in outcomes.into_iter().enumerate() {
+        let id = format!("doc-{index}");
+        let envelope = Envelope::new(id.as_str(), "h", Some(1), outcome)
+            .with_meta(meta("select 1", Placement::Replace));
+        host.record(envelope);
+    }
+    for index in 0..3 {
+        let id = document(&format!("doc-{index}"));
+        assert_eq!(
+            host.output_log(&id).expect("每文档一份日志").len(),
+            1,
+            "第 {index} 份文档各一条，互不串"
+        );
+    }
+
+    // 同一文档连续追加：取消(Warn) + 两条成功消息(Success) 累积，不被覆盖。
+    let doc = document("doc-1");
+    for text in ["m1", "m2"] {
+        let envelope = Envelope::new("doc-1", "h", Some(1), Outcome::Message(text.to_string()))
+            .with_meta(meta("select 1", Placement::Replace));
+        host.record(envelope);
+    }
+    let log = host.output_log(&doc).expect("日志还在");
+    assert_eq!(log.len(), 3, "取消与两条成功消息累积");
+    let levels: Vec<_> = log.iter().map(|e| e.level).collect();
+    assert_eq!(
+        levels,
+        vec![
+            rds_app::editor_workspace::OutputLevel::Warn,
+            rds_app::editor_workspace::OutputLevel::Success,
+            rds_app::editor_workspace::OutputLevel::Success,
+        ]
+    );
+}
+
+/// 续取失败：报 `Skipped` 不覆盖旧网格，同时追加一条 Warn 日志（不触发错误聚焦）。
+#[test]
+fn failed_append_records_a_warning_log() {
+    let mut host = EditorResultStore::new();
+    let first = Envelope::new("doc-1", "h", Some(12), table(vec![row(1, "a", None)], false))
+        .with_meta(meta("select * from big", Placement::Replace));
+    host.record(first);
+
+    let failed_segment = Envelope::new(
+        "doc-1",
+        "h",
+        Some(3),
+        Outcome::Error("第二段超时".to_string()),
+    )
+    .with_meta(ExecMeta {
+        placement: Placement::Append,
+        ..meta("select * from big", Placement::Append)
+    });
+    assert_eq!(host.record(failed_segment).0, Recorded::Skipped);
+
+    let log = host.output_log(&document("doc-1")).expect("续取失败也写日志");
+    assert_eq!(log.len(), 1);
+    assert_eq!(
+        log.iter().last().expect("一条").level,
+        rds_app::editor_workspace::OutputLevel::Warn
+    );
+    assert_eq!(host.active(&document("doc-1")).expect("旧网格在").row_count(), 1);
+}
+
+/// 关闭文档连带清空输出日志；其他文档的日志不受影响。
+#[test]
+fn output_log_is_cleared_with_document() {
+    let mut host = EditorResultStore::new();
+    for id in ["doc-1", "doc-2"] {
+        let envelope = Envelope::new(id, "h", Some(1), Outcome::Message("hi".to_string()))
+            .with_meta(meta("select 1", Placement::Replace));
+        host.record(envelope);
+    }
+    assert!(host.output_log(&document("doc-1")).is_some());
+    host.clear(&document("doc-1"));
+    assert!(host.output_log(&document("doc-1")).is_none(), "关文档清日志");
+    assert!(host.output_log(&document("doc-2")).is_some(), "其他文档保留");
+}
+
+/// 写回类回执（`NoSet`，不产结果网格）也累积日志：成功记 Success + 影响行数，失败记 Error 原文。
+#[test]
+fn write_receipts_append_success_or_error_logs() {
+    let mut host = EditorResultStore::new();
+
+    let ok = Envelope::new("doc-w", "h", Some(2), Outcome::Message("ok".to_string())).with_meta(
+        ExecMeta {
+            placement: Placement::NoSet,
+            affected_rows: Some(3),
+            ..meta("update t set a = 1", Placement::NoSet)
+        },
+    );
+    host.record(ok);
+
+    let log = host.output_log(&document("doc-w")).expect("写回成功也写日志");
+    assert_eq!(log.len(), 1);
+    let entry = log.iter().last().expect("一条");
+    assert_eq!(
+        entry.level,
+        rds_app::editor_workspace::OutputLevel::Success
+    );
+    assert_eq!(
+        entry.source,
+        rds_app::editor_workspace::LogSource::ExecReceipt
+    );
+    assert!(entry.text.contains('3'), "带影响行数：{}", entry.text);
+
+    let failed = Envelope::new(
+        "doc-e",
+        "h",
+        Some(1),
+        Outcome::Error("约束冲突".to_string()),
+    )
+    .with_meta(ExecMeta {
+        placement: Placement::NoSet,
+        ..meta("delete from t", Placement::NoSet)
+    });
+    host.record(failed);
+    let log = host.output_log(&document("doc-e")).expect("写回失败也写日志");
+    let entry = log.iter().last().expect("一条");
+    assert_eq!(
+        entry.level,
+        rds_app::editor_workspace::OutputLevel::Error
+    );
+    assert!(entry.text.contains("约束冲突"), "保留失败原文：{}", entry.text);
+}

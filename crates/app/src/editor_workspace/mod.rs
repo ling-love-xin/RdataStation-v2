@@ -14,7 +14,9 @@ pub mod output_log;
 pub mod slot;
 
 pub use dock::WorkspaceDock;
-pub use output_log::{DEFAULT_OUTPUT_CAPACITY, OutputEntry, OutputLevel, OutputLog};
+pub use output_log::{
+    DEFAULT_OUTPUT_CAPACITY, LogSource, OutputEntry, OutputLevel, OutputLog,
+};
 pub use slot::{
     MAX_RESULT_SLOTS, SlotError, SlotId, SlotKind, SlotState, WorkspaceSlots,
 };

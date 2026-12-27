@@ -1,6 +1,7 @@
 // 责任: app 侧结果存储宿主——把新栈回执（`Envelope`）落进按文档分槽的 `ResultStore`，
-//       并如实报告"落了什么、落在第几槽"；非表格回执另留一份输出快照（3-4a 卡片的数据源）。
-//       不碰 UI、不碰执行。
+//       并如实报告"落了什么、落在第几槽"；非表格 / 失败 / 写回回执同时追加进按文档的累积
+//       `OutputLog`（刀 4）。迁移期另留一份旧覆盖卡 `Captured`（仅旧 `EditorOutputHost` 读，
+//       刀 4c 随两套 Host 合一删除）。不碰 UI、不碰执行。
 //
 // 边界：
 //   - 只有成功表格进结果槽（与 `editor_result::entry_of` 同一形态口径）；
@@ -24,6 +25,7 @@ use editor_model::result::{Envelope, Outcome, Placement, ResultKind};
 use result_panel::store::{CountState, ResultEntry, ResultStore};
 
 use crate::editor_result::{entry_of, placement_of};
+use crate::editor_workspace::{LogSource, OutputLevel, OutputLog, SlotId};
 
 /// 一次回执的落库结果（调用方据此决定刷新哪块界面，不靠"没报错就算成功"）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,9 +121,17 @@ pub struct CommitInFlight {
 pub struct EditorResultStore {
     store: ResultStore,
     /// 非表格回执，按文档一份（最后一次回执决定卡片内容）
+    ///
+    /// 【刀 4 迁移期】旧覆盖卡，仅 `EditorOutputHost` 单卡档与旧测试读取；累积事实已改由
+    /// [`Self::logs`] 承担，待输出页合表（刀 4c）随 `last` 一并删除，不做长期双轨。
     outputs: HashMap<DocumentId, Captured>,
     /// 最后一次回执的样子（网格与卡片的先后由它定，不靠时间戳猜）
+    ///
+    /// 【刀 4 迁移期】随旧覆盖卡一并在刀 4c 删除；活动页权威将归 `WorkspaceSlots`。
     last: HashMap<DocumentId, Latest>,
+    /// 累积输出日志（方案甲，刀 4）：失败 / 非表格回执 / 续取错误 / 重读失败按序追加，
+    /// 环形上限与清空语义见 [`OutputLog`]；Tab 存活期内存态，不持久化。
+    logs: HashMap<DocumentId, OutputLog>,
     /// 在途写回提交（同一时刻只允许一条：并发提交会让「哪批标了 committed」说不清）
     commit: Option<CommitInFlight>,
 }
@@ -132,6 +142,7 @@ impl EditorResultStore {
             store: ResultStore::new(),
             outputs: HashMap::new(),
             last: HashMap::new(),
+            logs: HashMap::new(),
             commit: None,
         }
     }
@@ -151,9 +162,12 @@ impl EditorResultStore {
         if envelope.meta().placement == Placement::Count {
             return (self.record_count(&envelope), None);
         }
-        // 写回语句的回执（`NoSet`）：不落任何结果槽，只回投变更集标记（3-6-4）
+        // 写回语句的回执（`NoSet`）：不落任何结果槽，只回投变更集标记（3-6-4）；
+        // 写回成败同样累积进输出日志（网格写回不产结果网格，否则日志里没有它的痕迹）。
         if envelope.meta().placement == Placement::NoSet {
-            return (self.record_commit(&envelope), None);
+            let recorded = self.record_commit(&envelope);
+            self.push_write_receipt_log(&envelope);
+            return (recorded, None);
         }
         // placement 是 Copy，下面多处错误分流都要先看它（消费信封前取出）
         let placement = envelope.meta().placement;
@@ -164,6 +178,8 @@ impl EditorResultStore {
         // 顺手抹掉上一次的网格；"该看谁"由 `latest()` 回答，由宿主自己选。
         if !is_error && !matches!(envelope.outcome(), Outcome::Table(_)) {
             let (document, elapsed_ms, outcome, _) = envelope.into_parts();
+            let (level, text) = Self::log_entry_for_outcome(&outcome);
+            self.push_log(&document, level, LogSource::ExecReceipt, text, None);
             let kind = outcome.kind();
             self.outputs
                 .insert(document.clone(), Captured { outcome, elapsed_ms });
@@ -174,6 +190,19 @@ impl EditorResultStore {
         // 续取（Append）失败：已取回的段与旧网格原样保留，不进消息卡、不覆盖槽位，
         // 沿用 `Skipped` 口径（续取错误由分页/续取链路自己提示）。
         if is_error && placement == Placement::Append {
+            // 续取失败不覆盖已取回的段与旧网格，只在输出日志记一条警告（Warn 不抢焦点）。
+            let document = envelope.document().clone();
+            let text = match envelope.outcome() {
+                Outcome::Error(reason) => reason.clone(),
+                other => other.summary(),
+            };
+            self.push_log(
+                &document,
+                OutputLevel::Warn,
+                LogSource::ExecReceipt,
+                format!("续取失败，已保留当前结果：{text}"),
+                None,
+            );
             return (Recorded::Skipped, None);
         }
 
@@ -192,6 +221,13 @@ impl EditorResultStore {
                     self.store.mutate_change_set(&document, index, |set| {
                         set.mark_committed_stale();
                     });
+                    self.push_log(
+                        &document,
+                        OutputLevel::Warn,
+                        LogSource::ExecReceipt,
+                        "写回后重读失败，相关单元格可能已过期，请手动重跑确认".to_string(),
+                        None,
+                    );
                     return (Recorded::RefreshStale { stale }, None);
                 }
             }
@@ -202,6 +238,8 @@ impl EditorResultStore {
         // 对齐 DBeaver：失败不占结果集槽，只在消息/输出区给原因。
         if is_error {
             let (document, elapsed_ms, outcome, _) = envelope.into_parts();
+            let (level, text) = Self::log_entry_for_outcome(&outcome);
+            self.push_log(&document, level, LogSource::ExecReceipt, text, None);
             let kind = outcome.kind();
             self.outputs
                 .insert(document.clone(), Captured { outcome, elapsed_ms });
@@ -341,6 +379,7 @@ impl EditorResultStore {
         self.store.clear(document);
         self.outputs.remove(document);
         self.last.remove(document);
+        self.logs.remove(document);
         // 在途提交跟着文档一起丢：文档都关了，它的回执再回来也不该改任何变更集
         if self
             .commit
@@ -352,8 +391,63 @@ impl EditorResultStore {
     }
 
     /// 某文档最近一次非表格回执（卡片数据源；没有则 `None`）
+    ///
+    /// 【刀 4 迁移期】旧覆盖卡读口，随 `outputs` 字段在刀 4c 删除；新代码读 [`Self::output_log`]。
     pub fn output(&self, document: &DocumentId) -> Option<&Captured> {
         self.outputs.get(document)
+    }
+
+    /// 某文档的累积输出日志（方案甲；没有任何输出时 `None`）。
+    pub fn output_log(&self, document: &DocumentId) -> Option<&OutputLog> {
+        self.logs.get(document)
+    }
+
+    /// 某文档的可变输出日志（输出页清空 / 4b 投影操作）；不存在时返回 `None`。
+    pub fn output_log_mut(&mut self, document: &DocumentId) -> Option<&mut OutputLog> {
+        self.logs.get_mut(document)
+    }
+
+    /// 追加一条输出日志（懒建该文档的环形缓冲），返回单调序号。
+    fn push_log(
+        &mut self,
+        document: &DocumentId,
+        level: OutputLevel,
+        source: LogSource,
+        text: String,
+        source_slot: Option<SlotId>,
+    ) -> u64 {
+        self.logs
+            .entry(document.clone())
+            .or_default()
+            .push(level, source, text, source_slot)
+    }
+
+    /// 写回类语句（`Placement::NoSet`：网格编辑提交 / 写语句）的日志：
+    /// 成功给影响行数摘要（Success），失败保留原文（Error）；不依赖在途变更集是否匹配。
+    fn push_write_receipt_log(&mut self, envelope: &Envelope) {
+        let document = envelope.document().clone();
+        let (level, text) = match envelope.outcome() {
+            Outcome::Error(reason) => (OutputLevel::Error, format!("写回失败：{reason}")),
+            _ => {
+                let text = match envelope.meta().affected_rows {
+                    Some(rows) => format!("写操作已提交，影响 {rows} 行"),
+                    None => "写操作已提交".to_string(),
+                };
+                (OutputLevel::Success, text)
+            }
+        };
+        self.push_log(&document, level, LogSource::ExecReceipt, text, None);
+    }
+
+    /// 把一次非表格 / 失败回执折成日志级别与正文：错误保留原文（告警级），取消记警告，
+    /// 成功类消息（影响行数 / 完成提示）记 Success，流 / 富输出记 Info；错误正文即原文。
+    fn log_entry_for_outcome(outcome: &Outcome) -> (OutputLevel, String) {
+        match outcome {
+            Outcome::Error(text) => (OutputLevel::Error, text.clone()),
+            Outcome::Cancelled => (OutputLevel::Warn, outcome.summary()),
+            Outcome::Message(text) => (OutputLevel::Success, text.clone()),
+            other => (OutputLevel::Info, other.summary()),
+        }
     }
 
     /// 某文档最后一次回执的样子（没跑过则 `None`）
