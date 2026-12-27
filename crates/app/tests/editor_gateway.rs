@@ -4783,6 +4783,7 @@ fn export_command_walks_the_result_export_chain(cx: &mut TestAppContext) {
         workbench::editor_seam::export_dir_slot(),
         workbench::editor_seam::reveal_object_slot(),
         workbench::editor_seam::engine_table_slot(),
+        workbench::editor_seam::insight_result_set_slot(),
     );
 
     let key = cx.update(|window, cx| {
