@@ -263,3 +263,24 @@ EditorResultHost（app，外层 Dock 面板 + Tab 会话聚合根，panel_name �
 3. `resync` 按活动页投影；回执 `Recorded::Table{active}` 与 `WorkspaceSlots::on_run` 决策在 3b-2 接通（替换/新开），3b-1 可先保持单页行为不变、仅把结构改为表 + 单活动页，确保 `cargo check` 与现有测试全绿后再做多页。
 4. 测试：`crates/app/tests/editor_result_view.rs` 28 例多直接构造 Host 并断言单 `panel()/grids()/queue()`，用活动页访问器保持其可用；唯一存量红 `a_failed_entry_projects_an_error_card_without_grid` 仍归刀 4，不在 3b 顺手改。
 5. 环境：预览 `rds-app` 已停；编译一律 `$env:CARGO_BUILD_JOBS='1'` + 精确 `cargo test -p rds-app --lib <filter>` / `--test <name>`，避开并行 linked worktree 的 cargo，防止 OOM。
+
+### 9.5 3b-1 身份内核已提交（79bab89b）与 3b-2 精确拆步（2026-12-27 晚）
+
+**已完成（提交 `79bab89b`，仅 `store.rs`/`store/mod.rs`；result_panel lib 613 passed / 0 failed）**：
+
+- `store::SetId(u64)`（Copy/Eq/Hash/Ord，`raw`/`from_raw`），`SetSlot.id` 创建即分配、跨文档全局唯一（`ResultStore.next_set_id` 单调 `saturating_add`）；`reset_with` 不覆盖 id → Replace/Append 命中同槽时身份保留，`NewSet` 分配新 id，remove/move 随槽移动。
+- 解析原语：`set_id_at(document,index)`、`active_set_id(document)`、`index_of_set_id(document,id)`、`set_ids(document)`（按当前展示顺序）。现有按 `usize index` 的公共 API 全部保留，全仓约 157 处调用零改动。
+
+**命名澄清**：原 9.2 的「3b-1 多页状态表」拆成两层——身份内核（本节，已完成）+ Host 状态表内聚（下）。后续编号固定为：
+
+- **3b-2a Host 页状态内聚（行为不变，仍单页）**：
+  - 新增 `ResultPageState`（建议 `crates/app/src/editor_result_page_state.rs`）：`slot: SlotId`、`set_id: Option<SetId>`、`panel: Entity<ResultPanel>`、`page: Entity<ResultPagePanel>`、`main_grid/group_grid: Entity<TableState<ResultGridDelegate>>`、`queue: ResultActionQueue`、`_panel_sub: Subscription`、`edit_target: Rc<RefCell<Option<(DocumentId,usize)>>>`。
+  - 抽 `build_page(...)` 工厂，把 `EditorResultHost::new` 约 `:359-609` 的 grid/queue/panel/`set_grids`/`queue.set_panel`/约 200 行钩子闭包/`observe` 订阅整体内聚为「一页」装配；Host 持 `pages: HashMap<SlotId, ResultPageState>` + `active_slot: SlotId`。宿主级字段（`editor`/`store`/`height`/`split_state`/`_split_sub`/`exec_sink`/`edit_inputs`/各端口/`fetching`/`analysis_*`）留在 Host。
+  - **不保留 Host 上 `panel/main_grid/group_grid/queue` 数据字段做镜像**（避免双轨，违背物理分离要求）；统一保留同名**访问器方法** `panel()`/`queue()`/`grids()` 转发到活动页（前三者已存在，按需补 `main_grid()`/`group_grid()` 或收敛 `grids()` 调用点），把 `editor_result_actions.rs` 等对字段的直接访问 `self.panel`/`self.main_grid`/`self.group_grid`/`self.queue` 机械改为访问器调用；`editor_result_edit.rs` 纯函数只收 `&mut ResultStore`，不动。
+  - `edit_target` 下沉到页（提交钩子捕获该页自己的 Rc）；`resync` 仍只投影活动页，先维持 `active_index` 口径，2b 再用 `index_of_set_id` 翻译。
+  - 本步不接 `WorkspaceSlots` 多页、不开放 closable、不改 render 布局；唯一目标是 `cargo check -p rds-app` 与相关测试通过、行为与刀 3a 一致，再进 2b。
+- **3b-2b 多页生命周期（真正多页）**：`Recorded::Table{active}` 成功后取 `active_set_id`，与 `WorkspaceSlots::on_run(title)` 的 `Replace(SlotId)/Open(SlotId)` 对齐；Replace 复用页（SetId 不变，reset 已保身份），Open 调 `build_page` 新建并 `WorkspaceDock.attach_page`、插入 map、激活；Dock 切页 → `WorkspaceSlots.activate` + 按该页 `set_id` 经 `index_of_set_id` 切 store 活动下标 + `resync`；关闭（`ResultPagePanel` 开放 closable + `on_removed`/Dock ✕）→ `WorkspaceSlots.close` + `WorkspaceDock.remove_page/forget_slot` + 从 map 移除（drop 订阅/实体/队列）+ `ResultStore.remove_set` + 激活相邻页。
+  - **队列路由决策**：每页一个 `ResultActionQueue`（`set_panel` 单绑定，随页）；Host 只 drain **活动页**队列（非活动页不可见、无 UI 交互，后台入队极少），切到某页时先 drain 该页积压；不做全量并行分派，避免 `dispatch_one` 内 `self.panel()` 路由歧义。若后续证实后台请求必须跨页处理，再把 `dispatch_requests` 改为显式传 `&mut ResultPageState`。
+- **3b-3 页签菜单与重排**：按 9.2 原计划把 `sets.rs` 右键动作迁到 `Panel::tab_context_menu`，接原生 `TabBar::on_reorder`；刀 3c 删旧 `sets.rs` 与 `panel/render.rs` 旧 tabs 构造及专属测试，保留 `panel/tabs.rs`（右栏页签域）。
+
+**验证口径（防 OOM，沿用 9.4-5）**：`$env:CARGO_BUILD_JOBS='1'`；先 `cargo check -p rds-app`（或 `cargo test -p rds-app --lib --no-run` 编译测试 target），再精确 `cargo test -p rds-app --lib <filter>` 与 `cargo test -p rds-result-panel --lib`；**不要**裸跑 `cargo test -p rds-app`（会编译全部集成 target 并 OOM）。存量红 `a_failed_entry_projects_an_error_card_without_grid` 仍归刀 4，不在 3b 改。
