@@ -38,7 +38,8 @@ impl WorkspaceDock {
     /// 构造内层 DockArea 并安装统一皮肤。
     ///
     /// 第一版只承诺中央区多页签的切换 / 关闭 / 重排，因此：
-    /// - 显示每个页签的关闭按钮（是否真的可关仍由面板 `closable` 决定，输出页返回 `false`）；
+    /// - 显示每个页签的关闭按钮；结果页与两类辅助页均可关，关闭语义由宿主区分（结果页删内核
+    ///   `SetId`，辅助页只隐藏页签、保留文档级累积数据，可经工具条再开重挂）；
     /// - 隐藏 Dock 折叠按钮（不提供左右下 Dock 与折叠入口，避免覆盖编辑器状态栏）。
     pub fn new(window: &mut Window, cx: &mut App) -> Self {
         let seq = NEXT_DOCK_SEQ.fetch_add(1, Ordering::Relaxed);

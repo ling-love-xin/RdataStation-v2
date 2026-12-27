@@ -1,11 +1,15 @@
 // 责任: 文档结果工作区的槽位纯模型——槽身份、类型、顺序、活动状态，以及显式新增、激活、
 //       关闭等结构操作；不持有 GPUI 实体、不碰执行与存储，所有副作用（建/销页面、刷新网格、
-//       取消查询）由 app 适配器执行。
+//       取消查询、保留/删除内核数据）由 app 适配器执行。
 //
 // 边界：
 //   - [`SlotId`] 是进程内单调不透明身份，不用 Vec 下标当身份（关闭/重排后下标会漂移）；
-//   - 每个编辑器 Tab（一个 DocumentId）持有一份 [`WorkspaceSlots`]；输出槽全局唯一（方案甲的
-//     累积输出页），结果槽可多开，受 [`MAX_RESULT_SLOTS`] 软上限保护（只提示、不自动淘汰）；
+//   - 每个编辑器 Tab（一个 DocumentId）持有一份 [`WorkspaceSlots`]：结果槽可多开，受
+//     [`MAX_RESULT_SLOTS`] 软上限保护（只提示、不自动淘汰）；另有两类**辅助页**
+//     （[`AuxKind::Cells`] 单元输出、[`AuxKind::Log`] 日志），每类同时最多一个页签；
+//   - 辅助页**可关闭**：关闭只移除槽位与 Dock 页签（释放视图实体/订阅），文档级累积内核
+//     （`OutputLog` / `CellOutputs`）保留在 app store，工具条再开时经 [`WorkspaceSlots::ensure_aux`]
+//     拿到**新的 [`SlotId`]** 并重挂同一内核；结果页则是“页即数据”，关闭由宿主删对应 `SetId`；
 //   - 重跑替换 / 钉住新开的口径 A 由 app 宿主结合 `ResultStore` 决策（钉住权威在存储条目），
 //     本模型只维护槽位结构与活动页，不做替换决策、不保存钉住标记；也不创建 Dock 面板。
 
@@ -38,11 +42,56 @@ impl SlotId {
     }
 }
 
-/// 槽位种类：结果页（可多开）与唯一的累积输出页。
+/// 槽位种类：多开的结果页，以及两类可关的文档级辅助页。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotKind {
     Result,
-    Output,
+    /// 分析 / 可运行文本的单元格输出（cells）页。
+    Cells,
+    /// 累积执行日志页（一份 `OutputLog` + `source` 区分来源）。
+    Log,
+}
+
+impl SlotKind {
+    /// 是否为可关闭且“关页保留内核数据”的辅助页。
+    pub fn is_aux(self) -> bool {
+        matches!(self, SlotKind::Cells | SlotKind::Log)
+    }
+
+    /// 辅助页对应的分类；结果页返回 `None`。
+    pub fn aux_kind(self) -> Option<AuxKind> {
+        match self {
+            SlotKind::Cells => Some(AuxKind::Cells),
+            SlotKind::Log => Some(AuxKind::Log),
+            SlotKind::Result => None,
+        }
+    }
+}
+
+/// 辅助页分类（每类同时最多一个打开的页签），作为 [`WorkspaceSlots::aux`] 的键。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AuxKind {
+    /// 单元输出（cells）。
+    Cells,
+    /// 执行日志。
+    Log,
+}
+
+impl AuxKind {
+    /// 页签标题（渲染出口直接使用；如需 i18n 由视图层包 `tr`）。
+    pub fn title(self) -> &'static str {
+        match self {
+            AuxKind::Cells => "单元输出",
+            AuxKind::Log => "日志",
+        }
+    }
+
+    pub fn slot_kind(self) -> SlotKind {
+        match self {
+            AuxKind::Cells => SlotKind::Cells,
+            AuxKind::Log => SlotKind::Log,
+        }
+    }
 }
 
 /// 一个页签的纯状态；`active` 与 [`WorkspaceSlots::active`] 保持同步，供渲染直接读取。
@@ -59,8 +108,6 @@ pub struct SlotState {
 pub enum SlotError {
     /// 槽位不存在或已关闭。
     NotFound,
-    /// 输出页是累积页，不允许关闭（只能清空日志）。
-    OutputNotClosable,
     /// 结果页数量达到软上限。
     ResultLimitReached,
 }
@@ -68,25 +115,30 @@ pub enum SlotError {
 /// 一个文档工作区的槽位集合与活动状态（纯内存，关 Tab 即丢弃，不做布局持久化）。
 #[derive(Debug, Default)]
 pub struct WorkspaceSlots {
-    /// 页签顺序（含唯一输出槽），与 `slots` 保持一致。
+    /// 页签顺序（含打开的辅助页），与 `slots` 保持一致。
     order: Vec<SlotId>,
     slots: HashMap<SlotId, SlotState>,
     active: Option<SlotId>,
-    /// 唯一输出槽（懒创建）。
-    output: Option<SlotId>,
+    /// 当前打开的辅助页：分类 → 槽 id；辅助页关闭后移除，再开分配新 id。
+    aux: HashMap<AuxKind, SlotId>,
 }
 
 impl WorkspaceSlots {
-    /// 确保唯一输出槽存在；首次创建时若工作区还没有活动页则激活它。
-    pub fn ensure_output(&mut self) -> SlotId {
-        if let Some(id) = self.output {
-            return id;
+    /// 确保某类辅助页存在并返回其槽 id；同类页签已打开时幂等返回原 id。
+    ///
+    /// 首次创建且工作区还没有活动页时激活它；已有活动页（如正在看结果网格）时不抢活动，
+    /// 是否自动切页由宿主的失败路由策略显式调用 [`Self::activate`] 决定。
+    pub fn ensure_aux(&mut self, aux: AuxKind) -> SlotId {
+        if let Some(id) = self.aux.get(&aux) {
+            if self.slots.contains_key(id) {
+                return *id;
+            }
         }
         let id = SlotId::next();
         let state = SlotState {
             id,
-            kind: SlotKind::Output,
-            title: "输出".to_string(),
+            kind: aux.slot_kind(),
+            title: aux.title().to_string(),
             active: self.active.is_none(),
         };
         if state.active {
@@ -94,7 +146,7 @@ impl WorkspaceSlots {
         }
         self.slots.insert(id, state);
         self.order.push(id);
-        self.output = Some(id);
+        self.aux.insert(aux, id);
         id
     }
 
@@ -130,16 +182,19 @@ impl WorkspaceSlots {
         Ok(())
     }
 
-    /// 关闭一个结果槽；输出槽不可关闭。关闭活动槽时自动激活相邻页签。
+    /// 关闭一个槽位（结果页与辅助页都可关）。关闭活动槽时自动激活相邻页签。
     ///
-    /// 返回被移除的槽状态，供适配器释放对应页面实体与订阅。
+    /// 返回被移除的槽状态，供适配器释放对应页面实体与订阅；辅助页关闭时同步清掉
+    /// [`Self::aux`] 映射（内核数据不在此删除，由文档 store 保留）。
     pub fn close(&mut self, id: SlotId) -> Result<SlotState, SlotError> {
         let state = self.slots.get(&id).cloned().ok_or(SlotError::NotFound)?;
-        if state.kind == SlotKind::Output {
-            return Err(SlotError::OutputNotClosable);
-        }
 
         self.slots.remove(&id);
+        if let Some(aux) = state.kind.aux_kind() {
+            if self.aux.get(&aux) == Some(&id) {
+                self.aux.remove(&aux);
+            }
+        }
         let pos = self.order.iter().position(|x| *x == id);
         if let Some(pos) = pos {
             self.order.remove(pos);
@@ -169,8 +224,17 @@ impl WorkspaceSlots {
         self.active
     }
 
-    pub fn output_id(&self) -> Option<SlotId> {
-        self.output
+    /// 当前活动页的种类（无页签时 `None`）；宿主据此做失败是否抢切日志的纯策略判定。
+    pub fn active_kind(&self) -> Option<SlotKind> {
+        self.active.and_then(|id| self.slots.get(&id).map(|s| s.kind))
+    }
+
+    /// 某类辅助页当前打开的槽 id；已关闭（或从未打开）时为 `None`。
+    pub fn aux_id(&self, aux: AuxKind) -> Option<SlotId> {
+        self.aux
+            .get(&aux)
+            .copied()
+            .filter(|id| self.slots.contains_key(id))
     }
 
     pub fn result_count(&self) -> usize {
@@ -202,32 +266,41 @@ mod tests {
         let ws = WorkspaceSlots::default();
         assert!(ws.is_empty());
         assert_eq!(ws.active_id(), None);
-        assert_eq!(ws.output_id(), None);
+        assert_eq!(ws.active_kind(), None);
+        assert_eq!(ws.aux_id(AuxKind::Log), None);
+        assert_eq!(ws.aux_id(AuxKind::Cells), None);
         assert_eq!(ws.result_count(), 0);
     }
 
     #[test]
-    fn output_slot_is_unique_and_becomes_active_when_empty() {
+    fn aux_slot_is_unique_per_kind_and_activates_when_empty() {
         let mut ws = WorkspaceSlots::default();
-        let out = ws.ensure_output();
-        assert_eq!(ws.output_id(), Some(out));
-        assert_eq!(ws.active_id(), Some(out));
-        assert_eq!(ws.ensure_output(), out);
-        assert_eq!(ws.slots().count(), 1);
+        let log = ws.ensure_aux(AuxKind::Log);
+        assert_eq!(ws.aux_id(AuxKind::Log), Some(log));
+        assert_eq!(ws.active_id(), Some(log), "空工作区首个辅助页激活");
+        assert_eq!(ws.ensure_aux(AuxKind::Log), log, "同类辅助槽幂等唯一");
+
+        // 已有活动日志页时再开 cells：不抢活动，两类槽并存。
+        let cells = ws.ensure_aux(AuxKind::Cells);
+        assert_ne!(cells, log);
+        assert_eq!(ws.aux_id(AuxKind::Cells), Some(cells));
+        assert_eq!(ws.active_id(), Some(log), "非空时新建辅助页不抢活动");
+        assert_eq!(ws.slots().count(), 2);
     }
 
     #[test]
     fn open_result_activates_and_orders() {
         let mut ws = WorkspaceSlots::default();
-        let out = ws.ensure_output();
+        let log = ws.ensure_aux(AuxKind::Log);
         let a = ws.open_result("结果 1").unwrap();
         let b = ws.open_result("结果 2").unwrap();
         assert_eq!(ws.active_id(), Some(b));
         assert_eq!(ws.result_count(), 2);
         let order: Vec<SlotId> = ws.slots().map(|s| s.id).collect();
-        assert_eq!(order, vec![out, a, b]);
+        assert_eq!(order, vec![log, a, b]);
         assert!(!ws.get(a).unwrap().active);
         assert!(ws.get(b).unwrap().active);
+        assert_eq!(ws.active_kind(), Some(SlotKind::Result));
     }
 
     #[test]
@@ -245,37 +318,76 @@ mod tests {
     }
 
     #[test]
-    fn close_active_activates_neighbor_and_close_output_rejected() {
+    fn close_active_activates_neighbor_and_falls_back_to_aux() {
         let mut ws = WorkspaceSlots::default();
-        let out = ws.ensure_output();
+        let log = ws.ensure_aux(AuxKind::Log);
         let a = ws.open_result("A").unwrap();
         let b = ws.open_result("B").unwrap();
         assert_eq!(ws.active_id(), Some(b));
 
         ws.close(b).unwrap();
-        assert_eq!(ws.active_id(), Some(a)); // 关活动页激活前一个
+        assert_eq!(ws.active_id(), Some(a), "关活动页激活前一个结果页");
 
-        // 输出页不可关
-        assert!(matches!(ws.close(out), Err(SlotError::OutputNotClosable)));
-        assert!(ws.get(out).is_some());
-
-        // 关闭最后一个结果页后落到输出页
+        // 关闭最后一个结果页：相邻的日志辅助页接管活动。
         ws.close(a).unwrap();
-        assert_eq!(ws.active_id(), Some(out));
+        assert_eq!(ws.result_count(), 0);
+        assert_eq!(ws.active_id(), Some(log));
+        assert_eq!(ws.active_kind(), Some(SlotKind::Log));
     }
 
     #[test]
-    fn closing_all_results_without_output_leaves_no_active_slot() {
+    fn aux_slots_are_closable_and_reopen_with_new_id() {
+        let mut ws = WorkspaceSlots::default();
+        let log = ws.ensure_aux(AuxKind::Log);
+        let cells = ws.ensure_aux(AuxKind::Cells);
+
+        // 辅助页可关（旧模型拒绝关闭唯一输出槽，新口径允许隐藏）。
+        let removed = ws.close(log).unwrap();
+        assert_eq!(removed.kind, SlotKind::Log);
+        assert_eq!(ws.aux_id(AuxKind::Log), None, "关闭即清除当前槽映射");
+        assert!(ws.get(log).is_none());
+        assert_eq!(ws.aux_id(AuxKind::Cells), Some(cells), "cells 不受影响");
+
+        // 再开得到新 SlotId（旧 id 已销毁）；内核数据保留由文档 store 负责，模型不持有。
+        let log2 = ws.ensure_aux(AuxKind::Log);
+        assert_ne!(log2, log);
+        assert_eq!(ws.aux_id(AuxKind::Log), Some(log2));
+        assert_eq!(ws.slots().count(), 2, "cells + 新日志槽");
+
+        ws.close(cells).unwrap();
+        assert_eq!(ws.aux_id(AuxKind::Cells), None);
+        let cells2 = ws.ensure_aux(AuxKind::Cells);
+        assert_ne!(cells2, cells);
+    }
+
+    #[test]
+    fn closing_all_results_without_aux_leaves_no_active_slot() {
         let mut ws = WorkspaceSlots::default();
         let a = ws.open_result("A").unwrap();
         let b = ws.open_result("B").unwrap();
         ws.close(b).unwrap();
         assert_eq!(ws.active_id(), Some(a));
 
-        // 没有输出槽时关光全部结果：活动槽为空（宿主据此渲染 0 页空态）。
+        // 没有辅助槽时关光全部结果：活动槽为空（宿主据此渲染 0 页空态）。
         ws.close(a).unwrap();
         assert_eq!(ws.result_count(), 0);
         assert_eq!(ws.active_id(), None);
+        assert_eq!(ws.active_kind(), None);
+    }
+
+    #[test]
+    fn active_kind_distinguishes_result_and_aux() {
+        let mut ws = WorkspaceSlots::default();
+        assert_eq!(ws.active_kind(), None);
+
+        let log = ws.ensure_aux(AuxKind::Log); // 空时激活日志
+        assert_eq!(ws.active_kind(), Some(SlotKind::Log));
+
+        ws.open_result("R").unwrap();
+        assert_eq!(ws.active_kind(), Some(SlotKind::Result));
+
+        ws.activate(log).unwrap();
+        assert_eq!(ws.active_kind(), Some(SlotKind::Log));
     }
 
     #[test]
