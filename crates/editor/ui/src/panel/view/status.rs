@@ -444,7 +444,7 @@ impl EditorView {
                     content = content.child(segment.text.clone());
                     let mut badge = div()
                         .flex_none()
-                        .debug_selector({ move || format!("status-badge-{index}") })
+                        .debug_selector(move || format!("status-badge-{index}"))
                         .child(content)
                         .text_color(tone_color(segment.tone, theme));
                     if Some(index) == ellipsis_at {

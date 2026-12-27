@@ -151,11 +151,11 @@ pub(crate) fn apply_item(
                     .read(app)
                     .delegate()
                     .copy_column_names_for(Some(column_index));
-                if names.len() > 1 {
-                    if let Some(queue) = &queue {
-                        queue.request(ResultRequest::CopyColumnNames { names }, app);
-                        return;
-                    }
+                if names.len() > 1
+                    && let Some(queue) = &queue
+                {
+                    queue.request(ResultRequest::CopyColumnNames { names }, app);
+                    return;
                 }
                 let text = if names.is_empty() {
                     fallback.clone()
