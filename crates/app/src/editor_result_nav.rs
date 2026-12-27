@@ -56,16 +56,16 @@ impl EditorResultHost {
     /// 状态栏翻页（`GoPage`）：纯视图滚动，**不重查源库**。
     pub(crate) fn go_page(&mut self, target: PageTarget, cx: &mut Context<Self>) {
         // 一屏行数取面板段大小（状态行输入框可改，对齐 DBeaver `resultSetSize`）
-        let page = self.panel.read(cx).segment_rows();
+        let page = self.panel().read(cx).segment_rows();
         let (total, top) = {
-            let state = self.main_grid.read(cx);
+            let state = self.main_grid().read(cx);
             (state.delegate().view_total(), state.delegate().visible_top())
         };
         let Some(row) = page_target_row(target, total, top, page) else {
             // 空结果集：按钮本就不该出现，这里防御一次（不报错、不留噪）
             return;
         };
-        let grid = self.main_grid.clone();
+        let grid = self.main_grid().clone();
         grid.update(cx, |state, cx| state.scroll_to_row(row, cx));
         cx.notify();
     }
@@ -73,16 +73,16 @@ impl EditorResultHost {
     /// 状态栏行号跳转（`GoRow`，1 基）：滚到该行并选中（状态行「已选第 N 行」随之更新）。
     pub(crate) fn go_row(&mut self, row: usize, cx: &mut Context<Self>) {
         let total = {
-            let state = self.main_grid.read(cx);
+            let state = self.main_grid().read(cx);
             state.delegate().view_total()
         };
         let Some(target) = row_target_row(row, total) else {
-            self.panel.update(cx, |panel, cx| {
+            self.panel().update(cx, |panel, cx| {
                 panel.set_notice(Some("这份结果还没有行".to_string()), cx);
             });
             return;
         };
-        let grid = self.main_grid.clone();
+        let grid = self.main_grid().clone();
         grid.update(cx, |state, cx| {
             state.scroll_to_row(target, cx);
             // 选中同一行：否则滚过去了但"选中的"还停在原处

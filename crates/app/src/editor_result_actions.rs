@@ -122,66 +122,66 @@ impl EditorResultHost {
 
             // ---------- 呈现 / 转置 / 右栏 / 侧栏（面板态）----------
             ResultRequest::ToggleTranspose => {
-                self.panel.update(cx, |p, cx| p.toggle_transpose(cx));
+                self.panel().update(cx, |p, cx| p.toggle_transpose(cx));
                 None
             }
             ResultRequest::TransposePrev => {
-                self.panel.update(cx, |p, cx| p.transpose_step(-1, cx));
+                self.panel().update(cx, |p, cx| p.transpose_step(-1, cx));
                 None
             }
             ResultRequest::TransposeNext => {
-                self.panel.update(cx, |p, cx| p.transpose_step(1, cx));
+                self.panel().update(cx, |p, cx| p.transpose_step(1, cx));
                 None
             }
             ResultRequest::SetPresentation(presentation) => {
-                self.panel.update(cx, |p, cx| p.set_presentation(presentation, cx));
+                self.panel().update(cx, |p, cx| p.set_presentation(presentation, cx));
                 self.focus_after_presentation_switch(window, cx);
                 None
             }
             ResultRequest::CyclePresentation => {
-                self.panel.update(cx, |p, cx| p.cycle_presentation(cx));
+                self.panel().update(cx, |p, cx| p.cycle_presentation(cx));
                 self.focus_after_presentation_switch(window, cx);
                 None
             }
             ResultRequest::SetRightTab(tab) => {
-                self.panel.update(cx, |p, cx| p.set_right_tab(tab, cx));
+                self.panel().update(cx, |p, cx| p.set_right_tab(tab, cx));
                 self.persist_open_tabs(cx);
                 None
             }
             ResultRequest::ToggleRightTab(tab) => {
-                self.panel.update(cx, |p, cx| p.toggle_right_tab(tab, cx));
+                self.panel().update(cx, |p, cx| p.toggle_right_tab(tab, cx));
                 self.persist_open_tabs(cx);
                 None
             }
             ResultRequest::CloseRightTab(tab) => {
-                self.panel.update(cx, |p, cx| p.close_right_tab(tab, cx));
+                self.panel().update(cx, |p, cx| p.close_right_tab(tab, cx));
                 self.persist_open_tabs(cx);
                 None
             }
             ResultRequest::MoveRightTab { from, to } => {
-                self.panel.update(cx, |p, cx| p.move_right_tab(from, to, cx));
+                self.panel().update(cx, |p, cx| p.move_right_tab(from, to, cx));
                 self.persist_open_tabs(cx);
                 None
             }
             ResultRequest::OpenRightTab(tab) => {
-                self.panel.update(cx, |p, cx| p.open_right_tab(tab, cx));
+                self.panel().update(cx, |p, cx| p.open_right_tab(tab, cx));
                 self.persist_open_tabs(cx);
                 None
             }
             ResultRequest::ToggleValueSidebar => {
-                self.panel.update(cx, |p, cx| p.toggle_value_sidebar(cx));
+                self.panel().update(cx, |p, cx| p.toggle_value_sidebar(cx));
                 None
             }
             ResultRequest::SetPanelsVisible(visible) => {
-                self.panel.update(cx, |p, cx| p.set_panels_visible(visible, cx));
+                self.panel().update(cx, |p, cx| p.set_panels_visible(visible, cx));
                 None
             }
             ResultRequest::ToggleLeftSidebar => {
-                self.panel.update(cx, |p, cx| p.toggle_left_sidebar(cx));
+                self.panel().update(cx, |p, cx| p.toggle_left_sidebar(cx));
                 None
             }
             ResultRequest::ResizeRightSidebar(dx) => {
-                self.panel.update(cx, |p, cx| p.resize_right_sidebar(dx as f32, cx));
+                self.panel().update(cx, |p, cx| p.resize_right_sidebar(dx as f32, cx));
                 None
             }
             ResultRequest::EndResizeRightSidebar => {
@@ -197,25 +197,25 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::ToggleVerticalLayout => {
-                self.panel.update(cx, |p, cx| p.toggle_vertical_layout(cx));
+                self.panel().update(cx, |p, cx| p.toggle_vertical_layout(cx));
                 None
             }
             ResultRequest::TogglePanelMaximize => {
-                self.panel.update(cx, |p, cx| p.toggle_panel_maximize(cx));
+                self.panel().update(cx, |p, cx| p.toggle_panel_maximize(cx));
                 None
             }
             ResultRequest::HexPage(page) => {
-                self.panel.update(cx, |p, cx| p.set_hex_page(page, cx));
+                self.panel().update(cx, |p, cx| p.set_hex_page(page, cx));
                 None
             }
 
             // ---------- 筛选条 / 筛选设置（面板态；回填输入框要 window）----------
             ResultRequest::ClearFilter => {
-                self.panel.update(cx, |p, cx| p.clear_filter(window, cx));
+                self.panel().update(cx, |p, cx| p.clear_filter(window, cx));
                 None
             }
             ResultRequest::ClearFilterAndOrdering => {
-                self.panel.update(cx, |p, cx| p.clear_filter_and_ordering(window, cx));
+                self.panel().update(cx, |p, cx| p.clear_filter_and_ordering(window, cx));
                 None
             }
             ResultRequest::ApplyFilter(value) => {
@@ -229,28 +229,28 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::ToggleFilterExpand => {
-                self.panel.update(cx, |p, cx| p.toggle_filter_expand(cx));
+                self.panel().update(cx, |p, cx| p.toggle_filter_expand(cx));
                 None
             }
             ResultRequest::OpenFilterSettings => {
-                self.panel.update(cx, |p, cx| p.open_filter_settings(window, cx));
+                self.panel().update(cx, |p, cx| p.open_filter_settings(window, cx));
                 None
             }
             ResultRequest::CloseFilterSettings => {
-                self.panel.update(cx, |p, cx| p.close_filter_settings(window, cx));
+                self.panel().update(cx, |p, cx| p.close_filter_settings(window, cx));
                 None
             }
             ResultRequest::CommitFilterSettings => {
                 // 「应用」只入队无参请求：读输入框值要 `&mut Context`，面板自己读并入队带参那条。
-                self.panel.update(cx, |p, cx| p.apply_filter_settings(window, cx));
+                self.panel().update(cx, |p, cx| p.apply_filter_settings(window, cx));
                 None
             }
             ResultRequest::SaveFilterSetting => {
-                self.panel.update(cx, |p, cx| p.save_filter_setting(cx));
+                self.panel().update(cx, |p, cx| p.save_filter_setting(cx));
                 None
             }
             ResultRequest::ResetFilterSetting => {
-                self.panel.update(cx, |p, cx| p.reset_filter_setting(cx));
+                self.panel().update(cx, |p, cx| p.reset_filter_setting(cx));
                 None
             }
             ResultRequest::SetFilterSettingsTab(tab) => {
@@ -259,38 +259,38 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::ToggleFilterPanel { open } => {
-                self.panel.update(cx, |p, cx| p.toggle_filter_panel(open, cx));
+                self.panel().update(cx, |p, cx| p.toggle_filter_panel(open, cx));
                 self.persist_show_filter_panel(cx);
                 None
             }
             ResultRequest::SetPushdown { open } => {
-                self.panel.update(cx, |p, _cx| p.set_pushdown(open));
+                self.panel().update(cx, |p, _cx| p.set_pushdown(open));
                 None
             }
 
             // ---------- 查找（面板态；开栏要 window 交焦点）----------
             ResultRequest::ToggleFind => {
-                self.panel.update(cx, |p, cx| p.toggle_find(window, cx));
+                self.panel().update(cx, |p, cx| p.toggle_find(window, cx));
                 None
             }
             ResultRequest::OpenFind => {
-                self.panel.update(cx, |p, cx| p.open_find(window, cx));
+                self.panel().update(cx, |p, cx| p.open_find(window, cx));
                 None
             }
             ResultRequest::FindNext => {
-                self.panel.update(cx, |p, cx| p.find_step(true, cx));
+                self.panel().update(cx, |p, cx| p.find_step(true, cx));
                 None
             }
             ResultRequest::FindPrev => {
-                self.panel.update(cx, |p, cx| p.find_step(false, cx));
+                self.panel().update(cx, |p, cx| p.find_step(false, cx));
                 None
             }
             ResultRequest::CloseFind => {
-                self.panel.update(cx, |p, cx| p.close_find(cx));
+                self.panel().update(cx, |p, cx| p.close_find(cx));
                 None
             }
             ResultRequest::SetFindFilterOnly(on) => {
-                self.panel.update(cx, |p, cx| p.set_find_filter_only(on, cx));
+                self.panel().update(cx, |p, cx| p.set_find_filter_only(on, cx));
                 None
             }
             ResultRequest::SetFindInteractiveFilter(enabled) => {
@@ -299,21 +299,21 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::SetFindOption(option, on) => {
-                self.panel.update(cx, |p, cx| p.set_find_option(option, on, cx));
+                self.panel().update(cx, |p, cx| p.set_find_option(option, on, cx));
                 None
             }
 
             // ---------- 列约束 / 列布局（面板 + 网格 delegate）----------
             ResultRequest::ColumnsShowAll => {
-                self.panel.update(cx, |p, cx| p.show_all_columns(cx));
+                self.panel().update(cx, |p, cx| p.show_all_columns(cx));
                 None
             }
             ResultRequest::ColumnsHideAll => {
-                self.panel.update(cx, |p, cx| p.hide_all_columns(cx));
+                self.panel().update(cx, |p, cx| p.hide_all_columns(cx));
                 None
             }
             ResultRequest::ColumnsResetLayout => {
-                self.panel.update(cx, |p, cx| p.reset_column_layout(cx));
+                self.panel().update(cx, |p, cx| p.reset_column_layout(cx));
                 None
             }
             ResultRequest::MoveSelectedColumn(direction) => {
@@ -322,11 +322,11 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::SortColumnsByName => {
-                self.panel.update(cx, |p, cx| p.sort_columns_by_name(cx));
+                self.panel().update(cx, |p, cx| p.sort_columns_by_name(cx));
                 None
             }
             ResultRequest::ToggleColumnVisibility(column) => {
-                self.main_grid.update(cx, |table, cx| {
+                self.main_grid().update(cx, |table, cx| {
                     let delegate = table.delegate_mut();
                     if delegate.is_hidden_column(column) {
                         delegate.show_column(column);
@@ -335,19 +335,19 @@ impl EditorResultHost {
                     }
                     table.refresh(cx);
                 });
-                self.panel.update(cx, |p, cx| p.snapshot_column_layout(cx));
+                self.panel().update(cx, |p, cx| p.snapshot_column_layout(cx));
                 None
             }
             ResultRequest::ShowAllColumns => {
-                self.main_grid.update(cx, |table, cx| {
+                self.main_grid().update(cx, |table, cx| {
                     table.delegate_mut().show_all_columns();
                     table.refresh(cx);
                 });
-                self.panel.update(cx, |p, cx| p.snapshot_column_layout(cx));
+                self.panel().update(cx, |p, cx| p.snapshot_column_layout(cx));
                 None
             }
             ResultRequest::UnfreezeAllColumns => {
-                let changed = self.main_grid.update(cx, |table, cx| {
+                let changed = self.main_grid().update(cx, |table, cx| {
                     let changed = table.delegate_mut().unfreeze_all_columns();
                     if changed {
                         table.refresh(cx);
@@ -355,24 +355,24 @@ impl EditorResultHost {
                     changed
                 });
                 if changed {
-                    self.panel.update(cx, |p, cx| p.snapshot_column_layout(cx));
+                    self.panel().update(cx, |p, cx| p.snapshot_column_layout(cx));
                 }
                 None
             }
             ResultRequest::ResetAllFilterSettings => {
                 // 对齐 `FilterResetAllSettingsAction.run`：清筛选 → 显示全部列 → 解冻全部。
-                self.panel.update(cx, |p, cx| p.clear_filter_and_ordering(window, cx));
-                self.main_grid.update(cx, |table, cx| {
+                self.panel().update(cx, |p, cx| p.clear_filter_and_ordering(window, cx));
+                self.main_grid().update(cx, |table, cx| {
                     let delegate = table.delegate_mut();
                     delegate.show_all_columns();
                     delegate.unfreeze_all_columns();
                     table.refresh(cx);
                 });
-                self.panel.update(cx, |p, cx| p.snapshot_column_layout(cx));
+                self.panel().update(cx, |p, cx| p.snapshot_column_layout(cx));
                 None
             }
             ResultRequest::SelectColumn(column) => {
-                self.panel.update(cx, |p, cx| p.select_column(column, cx));
+                self.panel().update(cx, |p, cx| p.select_column(column, cx));
                 None
             }
             ResultRequest::SetColumnsHidden { columns, hidden } => {
@@ -381,25 +381,25 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::ColumnSelectionChanged(columns) => {
-                self.panel.update(cx, |p, cx| p.set_multi_selected(columns, cx));
+                self.panel().update(cx, |p, cx| p.set_multi_selected(columns, cx));
                 None
             }
             ResultRequest::ClearColumnSelection => {
-                self.panel.update(cx, |p, cx| p.clear_multi_selected(cx));
+                self.panel().update(cx, |p, cx| p.clear_multi_selected(cx));
                 None
             }
             ResultRequest::LocateColumn(column) => {
-                self.panel.update(cx, |p, cx| p.locate_column(column, cx));
+                self.panel().update(cx, |p, cx| p.locate_column(column, cx));
                 None
             }
             ResultRequest::ClearColumnSearch => {
-                self.panel.update(cx, |p, cx| p.clear_column_search(window, cx));
+                self.panel().update(cx, |p, cx| p.clear_column_search(window, cx));
                 None
             }
 
             // ---------- 格 / 行编辑态（只改面板编辑态；提交与撤销属执行类）----------
             ResultRequest::BeginEditCell => {
-                self.panel.update(cx, |p, cx| p.begin_edit_cell(cx));
+                self.panel().update(cx, |p, cx| p.begin_edit_cell(cx));
                 None
             }
             ResultRequest::BeginEditCellAt { row, col } => {
@@ -413,11 +413,11 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::SubmitGotoColumn => {
-                self.panel.update(cx, |p, cx| p.submit_goto_column(window, cx));
+                self.panel().update(cx, |p, cx| p.submit_goto_column(window, cx));
                 None
             }
             ResultRequest::CloseGotoColumn => {
-                self.panel.update(cx, |p, cx| p.close_goto_column(window, cx));
+                self.panel().update(cx, |p, cx| p.close_goto_column(window, cx));
                 None
             }
             ResultRequest::CloseFetchAllConfirm => {
@@ -449,7 +449,7 @@ impl EditorResultHost {
                     store.active(&document).is_some_and(|entry| entry.can_fetch_more())
                 };
                 if !more {
-                    self.panel.update(cx, |p, cx| {
+                    self.panel().update(cx, |p, cx| {
                         p.set_notice(Some("已经取完了：这份结果没有更多行".into()), cx)
                     });
                     return None;
@@ -479,44 +479,44 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::CommitRename => {
-                self.panel.update(cx, |p, cx| p.commit_rename(cx));
+                self.panel().update(cx, |p, cx| p.commit_rename(cx));
                 None
             }
             ResultRequest::CancelRename => {
-                self.panel.update(cx, |p, cx| p.cancel_rename(cx));
+                self.panel().update(cx, |p, cx| p.cancel_rename(cx));
                 None
             }
 
             // ---------- 计算页 / 分组页（面板态 + 偏好落盘）----------
             ResultRequest::AddStatsItem(item) => {
-                self.panel.update(cx, |p, cx| p.add_stats_item(item, cx));
+                self.panel().update(cx, |p, cx| p.add_stats_item(item, cx));
                 self.persist_stats_items(cx);
                 None
             }
             ResultRequest::RemoveStatsItem(item) => {
-                self.panel.update(cx, |p, cx| p.remove_stats_item(item, cx));
+                self.panel().update(cx, |p, cx| p.remove_stats_item(item, cx));
                 self.persist_stats_items(cx);
                 None
             }
             ResultRequest::ResetStatsItems => {
-                self.panel.update(cx, |p, cx| p.reset_stats_items(cx));
+                self.panel().update(cx, |p, cx| p.reset_stats_items(cx));
                 self.persist_stats_items(cx);
                 None
             }
             ResultRequest::SetStatsMode(mode) => {
-                self.panel.update(cx, |p, cx| p.set_stats_mode(mode, cx));
+                self.panel().update(cx, |p, cx| p.set_stats_mode(mode, cx));
                 None
             }
             ResultRequest::SetStatsGroupBy(on) => {
-                self.panel.update(cx, |p, cx| p.set_stats_group_by(on, cx));
+                self.panel().update(cx, |p, cx| p.set_stats_group_by(on, cx));
                 None
             }
             ResultRequest::SelectStatsItem(item) => {
-                self.panel.update(cx, |p, cx| p.select_stats_item(item, cx));
+                self.panel().update(cx, |p, cx| p.select_stats_item(item, cx));
                 None
             }
             ResultRequest::ToggleGroupColumn(column) => {
-                self.panel.update(cx, |p, cx| p.toggle_group_column(column, cx));
+                self.panel().update(cx, |p, cx| p.toggle_group_column(column, cx));
                 None
             }
             ResultRequest::MoveGroupColumn { column, delta } => {
@@ -525,7 +525,7 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::SetGroupSort(sort) => {
-                self.panel.update(cx, |p, cx| p.set_group_sort(sort, cx));
+                self.panel().update(cx, |p, cx| p.set_group_sort(sort, cx));
                 self.persist_group_sort(cx);
                 None
             }
@@ -537,14 +537,14 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::ClearGroupColumns => {
-                self.panel.update(cx, |p, cx| p.clear_group_columns(cx));
+                self.panel().update(cx, |p, cx| p.clear_group_columns(cx));
                 None
             }
 
             // ---------- 状态行 / 段大小 / 选中统计（面板态 + 偏好落盘）----------
             ResultRequest::SetSegmentRows(rows) => {
-                self.panel.update(cx, |p, cx| p.set_segment_rows(rows, cx));
-                let effective = self.panel.read(cx).segment_rows();
+                self.panel().update(cx, |p, cx| p.set_segment_rows(rows, cx));
+                let effective = self.panel().read(cx).segment_rows();
                 self.with_settings(cx, |cx| {
                     settings::SettingsService::set_result_panel_segment_rows(effective, cx)
                 });
@@ -553,7 +553,7 @@ impl EditorResultHost {
             ResultRequest::ToggleSelectionStat { kind, on } => {
                 self.panel
                     .update(cx, |p, cx| p.toggle_selection_stat(kind, on, cx));
-                let prefs = self.panel.read(cx).selection_stat_prefs();
+                let prefs = self.panel().read(cx).selection_stat_prefs();
                 self.with_settings(cx, |cx| {
                     settings::SettingsService::set_result_panel_selection_stats(
                         prefs.rows, prefs.columns, prefs.cells, cx,
@@ -564,7 +564,7 @@ impl EditorResultHost {
             ResultRequest::SetStatusCommandVisible { command, visible } => {
                 self.panel
                     .update(cx, |p, cx| p.set_status_command_visible(command, visible, cx));
-                let hidden = self.panel.read(cx).hidden_status_commands().clone();
+                let hidden = self.panel().read(cx).hidden_status_commands().clone();
                 let text = StatusCommand::hidden_list_text(&hidden);
                 self.with_settings(cx, |cx| {
                     settings::SettingsService::set_result_panel_hidden_status_commands(&text, cx)
@@ -574,23 +574,23 @@ impl EditorResultHost {
 
             // ---------- SQL 预览 / DDL 预览 / 复制（要 window 或剪贴板）----------
             ResultRequest::OpenSqlDialog => {
-                self.panel.update(cx, |p, cx| p.open_sql_dialog(window, cx));
+                self.panel().update(cx, |p, cx| p.open_sql_dialog(window, cx));
                 None
             }
             ResultRequest::CloseSqlDialog => {
-                self.panel.update(cx, |p, cx| p.close_sql_dialog(window, cx));
+                self.panel().update(cx, |p, cx| p.close_sql_dialog(window, cx));
                 None
             }
             ResultRequest::GenerateResultSetDdl => {
-                self.panel.update(cx, |p, cx| p.open_ddl_dialog(window, cx));
+                self.panel().update(cx, |p, cx| p.open_ddl_dialog(window, cx));
                 None
             }
             ResultRequest::SetSqlPopup(open) => {
-                self.panel.update(cx, |p, cx| p.set_sql_popup(open, cx));
+                self.panel().update(cx, |p, cx| p.set_sql_popup(open, cx));
                 None
             }
             ResultRequest::CopySql => {
-                let sql = self.panel.read(cx).sql().unwrap_or_default().to_string();
+                let sql = self.panel().read(cx).sql().unwrap_or_default().to_string();
                 if !sql.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(sql));
                 }
@@ -622,13 +622,13 @@ impl EditorResultHost {
             ResultRequest::CopyTsv => {
                 // 表格视图那份（CSV 文档分派属旧宿主的 `csv_active`，新栈 SQL 视图没有这一档）。
                 // 旧宿主 `copy_active_result`（copy.rs:25-44）连提示一起给：空则说一句，成则报行数。
-                let (tsv, rows) = self.main_grid.read(cx).delegate().active_result_tsv();
+                let (tsv, rows) = self.main_grid().read(cx).delegate().active_result_tsv();
                 if rows == 0 {
                     self.panel
                         .update(cx, |p, cx| p.set_notice(Some("没有可复制的结果集".into()), cx));
                 } else {
                     cx.write_to_clipboard(ClipboardItem::new_string(tsv));
-                    self.panel.update(cx, |p, cx| {
+                    self.panel().update(cx, |p, cx| {
                         p.set_notice(Some(format!("已复制 {rows} 行（TSV）")), cx)
                     });
                 }
@@ -650,14 +650,14 @@ impl EditorResultHost {
             // ---------- 落盘类：只取快照，不写会话文件（缺口 3）----------
             ResultRequest::ColumnOrderChanged { .. } | ResultRequest::ColumnWidthsChanged => None,
             ResultRequest::ColumnLayoutChanged => {
-                self.panel.update(cx, |p, cx| p.snapshot_column_layout(cx));
+                self.panel().update(cx, |p, cx| p.snapshot_column_layout(cx));
                 None
             }
             ResultRequest::SavedFilterChanged => None,
 
             // ---------- 引用页的纯面板态（取外键 / 开目标 属执行与导航，交回）----------
             ResultRequest::SetActiveReference(index) => {
-                self.panel.update(cx, |p, cx| p.set_active_reference(index, cx));
+                self.panel().update(cx, |p, cx| p.set_active_reference(index, cx));
                 None
             }
 
@@ -741,7 +741,7 @@ impl EditorResultHost {
                 let document = self.document(cx);
                 // 视图行 → 数据行必须在网格真值上翻译：排序 / 筛选后的视图行号
                 // 直接当数据下标会改错行（旧宿主 `reference_of` 同口径）。
-                let reference = self.main_grid.read(cx).delegate().reference_of(row);
+                let reference = self.main_grid().read(cx).delegate().reference_of(row);
                 let applied = reference.is_some_and(|reference| {
                     let mut store = self.store_mut();
                     crate::editor_result_edit::reset_cell(store.store_mut(), &document, reference, col)
@@ -781,7 +781,7 @@ impl EditorResultHost {
                 let document = self.document(cx);
                 // 锚点身份先翻译（`None` = 无选中，落点仍在末尾区段）
                 let anchor = anchor_view
-                    .and_then(|view| self.main_grid.read(cx).delegate().reference_of(view));
+                    .and_then(|view| self.main_grid().read(cx).delegate().reference_of(view));
                 let applied = {
                     let mut store = self.store_mut();
                     crate::editor_result_edit::insert_row(store.store_mut(), &document, anchor)
@@ -793,7 +793,7 @@ impl EditorResultHost {
             }
             ResultRequest::DuplicateRow(view) => {
                 let document = self.document(cx);
-                let reference = self.main_grid.read(cx).delegate().reference_of(view);
+                let reference = self.main_grid().read(cx).delegate().reference_of(view);
                 let applied = reference.is_some_and(|reference| {
                     let mut store = self.store_mut();
                     crate::editor_result_edit::duplicate_row(
@@ -809,7 +809,7 @@ impl EditorResultHost {
             }
             ResultRequest::DeleteRow(view) => {
                 let document = self.document(cx);
-                let reference = self.main_grid.read(cx).delegate().reference_of(view);
+                let reference = self.main_grid().read(cx).delegate().reference_of(view);
                 let applied = reference.is_some_and(|reference| {
                     let mut store = self.store_mut();
                     crate::editor_result_edit::delete_row(store.store_mut(), &document, reference)
@@ -827,9 +827,9 @@ impl EditorResultHost {
                 } else {
                     row.checked_add(1)
                 };
-                let target = self.main_grid.read(cx).delegate().reference_of(row);
+                let target = self.main_grid().read(cx).delegate().reference_of(row);
                 let source = source_view
-                    .and_then(|view| self.main_grid.read(cx).delegate().reference_of(view));
+                    .and_then(|view| self.main_grid().read(cx).delegate().reference_of(view));
                 let written = match (target, source) {
                     (Some(target), Some(source)) => {
                         let mut store = self.store_mut();
@@ -944,7 +944,7 @@ impl EditorResultHost {
             // 顺序固定：先本地定稿再交回——反过来的话，回执落新集时本地筛选会被覆盖一次。
             ResultRequest::PushdownFilter { value } => {
                 let value = value.clone();
-                self.panel.update(cx, |panel, cx| {
+                self.panel().update(cx, |panel, cx| {
                     panel.set_filter_value_dispatch(&value, cx);
                 });
                 Some(ResultRequest::PushdownFilter { value })
@@ -982,7 +982,7 @@ impl EditorResultHost {
                 if !self.engine_features_allowed(cx) {
                     self.notify_engine_disabled_by_setting(cx);
                 } else {
-                    self.panel.update(cx, |panel, cx| {
+                    self.panel().update(cx, |panel, cx| {
                         panel.set_notice(Some(
                             "结果集集合对比窗口将在后续版本开放；当前版本不会进入旧的双栏对比模式。".to_string(),
                         ), cx);
@@ -1008,7 +1008,7 @@ impl EditorResultHost {
 
     /// 呈现切换后移交焦点：目标由面板按当前呈现给出（文本态 → 面板根，网格态 → 网格）。
     fn focus_after_presentation_switch(&self, window: &mut Window, cx: &mut App) {
-        let target = self.panel.read(cx).presentation_focus_target(cx);
+        let target = self.panel().read(cx).presentation_focus_target(cx);
         window.focus(&target, cx);
     }
 
@@ -1034,28 +1034,28 @@ impl EditorResultHost {
     }
 
     fn persist_stats_items(&self, cx: &mut App) {
-        let ids = self.panel.read(cx).stats_items_ids();
+        let ids = self.panel().read(cx).stats_items_ids();
         self.with_settings(cx, |cx| {
             settings::SettingsService::set_result_panel_stats_items(&ids, cx)
         });
     }
 
     fn persist_show_filter_panel(&self, cx: &mut App) {
-        let show = self.panel.read(cx).show_filter_panel();
+        let show = self.panel().read(cx).show_filter_panel();
         self.with_settings(cx, |cx| {
             settings::SettingsService::set_result_panel_show_filter_panel(show, cx)
         });
     }
 
     fn persist_group_sort(&self, cx: &mut App) {
-        let id = self.panel.read(cx).group_sort_id();
+        let id = self.panel().read(cx).group_sort_id();
         self.with_settings(cx, |cx| {
             settings::SettingsService::set_result_panel_group_sort(id, cx)
         });
     }
 
     fn persist_group_duplicates_only(&self, cx: &mut App) {
-        let on = self.panel.read(cx).group_duplicates_only_value();
+        let on = self.panel().read(cx).group_duplicates_only_value();
         self.with_settings(cx, |cx| {
             settings::SettingsService::set_result_panel_group_duplicates_only(on, cx)
         });
@@ -1076,7 +1076,7 @@ impl EditorResultHost {
                 .is_some_and(|entry| entry.has_grid() && !entry.failed())
         };
         if !usable {
-            self.panel.update(cx, |panel, cx| {
+            self.panel().update(cx, |panel, cx| {
                 panel.set_notice(
                     Some("没有可分析的结果（空结果 / 失败回执不参与分析）".to_string()),
                     cx,
@@ -1165,7 +1165,7 @@ impl EditorResultHost {
     }
 
     fn notify_engine_disabled_by_setting(&mut self, cx: &mut Context<Self>) {
-        self.panel.update(cx, |panel, cx| {
+        self.panel().update(cx, |panel, cx| {
             panel.set_notice(Some(
                 "结果集分析引擎能力已关闭；可在设置中开启「允许结果集进入分析引擎」。"
                     .to_string(),
@@ -1229,7 +1229,7 @@ impl EditorResultHost {
     /// 【进入分析引擎】把当前结果送进工作台命名表窗口（临时表 / 持久表、表名与注释）。
     fn open_enter_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(port) = self.engine_table.clone() else {
-            self.panel.update(cx, |panel, cx| {
+            self.panel().update(cx, |panel, cx| {
                 panel.set_notice(Some("未接入「进入分析引擎」入口".to_string()), cx)
             });
             return;
@@ -1263,7 +1263,7 @@ impl EditorResultHost {
     /// 洞察侧取样来源。源库仍有未取完分段时拒绝，避免把局部结果误当成完整洞察样本。
     fn open_result_insight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(port) = self.insight_result_set.clone() else {
-            self.panel.update(cx, |panel, cx| {
+            self.panel().update(cx, |panel, cx| {
                 panel.set_notice(Some("未接入结果集洞察入口".to_string()), cx)
             });
             return;
@@ -1305,13 +1305,13 @@ impl EditorResultHost {
         let request = match prepared {
             Some(Ok(request)) => request,
             Some(Err(error)) => {
-                self.panel.update(cx, |panel, cx| {
+                self.panel().update(cx, |panel, cx| {
                     panel.set_notice(Some(format!("读取结果集失败：{error}")), cx)
                 });
                 return;
             }
             None => {
-                self.panel.update(cx, |panel, cx| {
+                self.panel().update(cx, |panel, cx| {
                     panel.set_notice(Some("没有可分析的结果".to_string()), cx)
                 });
                 return;
@@ -1328,7 +1328,7 @@ impl EditorResultHost {
         let task = shared::task::TaskHandle::new();
         let task_id = task.id();
         self.analysis_task = Some(task.clone());
-        self.panel.update(cx, |panel, cx| {
+        self.panel().update(cx, |panel, cx| {
             panel.set_notice(Some(format!("分析中…（任务 {task_id}）")), cx)
         });
 
@@ -1377,7 +1377,7 @@ impl EditorResultHost {
     fn run_source_full_analysis(&mut self, sql: String, cx: &mut Context<Self>) {
         let document = self.document(cx);
         let Some(offer) = self.full_offer(cx) else {
-            self.panel.update(cx, |panel, cx| {
+            self.panel().update(cx, |panel, cx| {
                 panel.set_notice(Some("没有可全量分析的结果".to_string()), cx)
             });
             return;
@@ -1392,7 +1392,7 @@ impl EditorResultHost {
         let task = shared::task::TaskHandle::new();
         let task_id = task.id();
         self.analysis_task = Some(task.clone());
-        self.panel.update(cx, |panel, cx| {
+        self.panel().update(cx, |panel, cx| {
             panel.set_notice(Some(format!("全量取数中…（任务 {task_id}）")), cx)
         });
 
@@ -1544,7 +1544,7 @@ impl EditorResultHost {
             return false;
         }
         task.cancel();
-        self.panel.update(cx, |panel, cx| {
+        self.panel().update(cx, |panel, cx| {
             panel.set_notice(Some("分析已取消".to_string()), cx)
         });
         true
@@ -1606,7 +1606,7 @@ impl EditorResultHost {
                     .update(cx, |panel, cx| panel.set_notice(Some(text), cx))
             }
             Err(message) => {
-                self.panel.update(cx, |panel, cx| {
+                self.panel().update(cx, |panel, cx| {
                     // 取消不是失败：两句话分开说，用户才分得清是自己叫停还是出错了
                     let text = if message == "已取消" {
                         "分析已取消".to_string()

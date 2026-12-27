@@ -820,7 +820,7 @@ impl EditorResultHost {
     /// 在设置变更回调里触发）。只重灌 [`Self::apply_runtime_settings`] 那一批；不重建
     /// 表格状态，所以不丢当前结果、不丢选区。
     pub fn reapply_result_style(&mut self, cx: &mut Context<Self>) {
-        let panel = self.panel.clone();
+        let panel = self.panel().clone();
         panel.update(cx, |panel, cx| {
             Self::apply_runtime_settings(panel, cx);
         });
@@ -840,7 +840,7 @@ impl EditorResultHost {
         match envelope.kind() {
             ResultKind::Table => {
                 let Some(entry) = entry_of(envelope) else {
-                    self.panel.update(cx, |panel, cx| {
+                    self.panel().update(cx, |panel, cx| {
                         panel.clear_group_projection(
                             "分组回执不是表格，读不出列与行",
                             Some(meta_sql),
@@ -852,7 +852,7 @@ impl EditorResultHost {
                 let sql = entry.sql.clone();
                 // 分组页嵌的是另一份结果集（小结果为主）；落表档按边界物化一次
                 let rows = entry.materialized_rows().unwrap_or_default();
-                self.panel.update(cx, |panel, cx| {
+                self.panel().update(cx, |panel, cx| {
                     panel.set_group_projection(
                         entry.columns,
                         rows,
@@ -870,7 +870,7 @@ impl EditorResultHost {
                 let Outcome::Error(reason) = outcome else {
                     unreachable!("kind 已判 Error，outcome 必为 Error");
                 };
-                self.panel.update(cx, |panel, cx| {
+                self.panel().update(cx, |panel, cx| {
                     panel.clear_group_projection(&reason, Some(meta_sql), cx);
                 });
             }
@@ -909,7 +909,7 @@ impl EditorResultHost {
             loading_more: self.fetching.borrow().contains(&document),
             ..input
         };
-        self.panel.update(cx, |panel, cx| panel.sync(cx, input));
+        self.panel().update(cx, |panel, cx| panel.sync(cx, input));
         // 谓词输入（§19.2）：`result.export` 的置灰依据是「有没有结果集」，而结果集只在
         // 本宿主的存储里——每次重投影顺手推一位，编辑器视图不留第二份真相。
         let has_result = self.store.borrow().store().active(&document).is_some();
@@ -918,7 +918,7 @@ impl EditorResultHost {
         // 【进入分析引擎】入口的开关跟着端口走：端口在本宿主构造后才接上（装配时序），
         // 所以每次重投影顺手推一位，网格右键菜单不多留一条点了只报错的项。
         let engine_ready = self.engine_table.is_some();
-        self.main_grid.update(cx, |state, _cx| {
+        self.main_grid().update(cx, |state, _cx| {
             state.delegate_mut().set_enter_engine_ready(engine_ready);
         });
         cx.notify();
@@ -970,7 +970,7 @@ impl EditorResultHost {
     ///
     /// 判据取面板自己的 `has_content`（旧宿主同口径），不看存储——存储里可能有已清空的槽。
     pub fn has_content(&self, cx: &App) -> bool {
-        self.panel.read(cx).has_content()
+        self.panel().read(cx).has_content()
     }
 
     /// 面板实体句柄（3-4b-2 接洞察页 / 筛选回填 / 导出时用）。
@@ -993,6 +993,19 @@ impl EditorResultHost {
         (&self.main_grid, &self.group_grid)
     }
 
+    /// 主网格句柄（活动结果页）。
+    ///
+    /// 刀 3b-2a 阶段宿主仍只有一页，访问器直接转发字段；刀 3b-2b 多页化后改为从
+    /// `active_slot` 对应的 [`ResultPageState`] 取，调用点无需再改。
+    pub(crate) fn main_grid(&self) -> &Entity<TableState<ResultGridDelegate>> {
+        &self.main_grid
+    }
+
+    /// 分组网格句柄（活动结果页，口径同 [`Self::main_grid`]）。
+    pub(crate) fn group_grid(&self) -> &Entity<TableState<ResultGridDelegate>> {
+        &self.group_grid
+    }
+
     /// 取出队列中的请求并交给统一分派表，返回未落地的执行类请求。
     ///
     /// 面板态、编辑器动作和执行通道都只在 `dispatch_requests` / `dispatch_one` 中维护一份
@@ -1002,7 +1015,7 @@ impl EditorResultHost {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<ResultRequest> {
-        let requests = self.queue.drain();
+        let requests = self.queue().drain();
         self.dispatch_requests(requests, window, cx)
     }
 
@@ -1011,7 +1024,7 @@ impl EditorResultHost {
     /// 给外部驱动用：面板按钮在渲染里自然会 push，而 app 侧动作（工具栏 / 快捷键 / 测试）
     /// 需要一个「不假装点了面板」的正式入口。
     pub fn request(&self, request: ResultRequest, cx: &mut Context<Self>) {
-        self.queue.request(request, cx);
+        self.queue().request(request, cx);
     }
 
     /// 分派本帧所有面板动作，并把仍未落地的执行类请求交给出口。
@@ -1098,7 +1111,7 @@ impl EditorResultHost {
 
     /// 出口要的面板事实（筛选文本 / 历史目标 / 历史某条 / 写回提交草稿）
     fn facts_for(&self, request: &ResultRequest, cx: &App) -> PanelFacts {
-        let panel = self.panel.read(cx);
+        let panel = self.panel().read(cx);
         PanelFacts {
             filter: panel.filter_text().to_string(),
             history: match request {
@@ -1188,13 +1201,13 @@ impl EditorResultHost {
     pub(crate) fn apply_write(&mut self, write: PanelWrite, cx: &mut Context<Self>) {
         match write {
             PanelWrite::Notice(text) => {
-                self.panel.update(cx, |panel, cx| panel.set_notice(Some(text), cx));
+                self.panel().update(cx, |panel, cx| panel.set_notice(Some(text), cx));
             }
             PanelWrite::ExecSql(sql) => {
-                self.panel.update(cx, |panel, cx| panel.set_exec_sql(Some(sql), cx));
+                self.panel().update(cx, |panel, cx| panel.set_exec_sql(Some(sql), cx));
             }
             PanelWrite::HistoryPos(position) => {
-                self.panel.update(cx, |panel, cx| panel.set_history_pos(position, cx));
+                self.panel().update(cx, |panel, cx| panel.set_history_pos(position, cx));
             }
         }
     }
@@ -1311,7 +1324,7 @@ impl Render for EditorResultHost {
             .min_h_0()
             .debug_selector(|| "editor-sql-code-area".to_string())
             .child(editor);
-        let split = if self.panel.read(cx).has_content() {
+        let split = if self.panel().read(cx).has_content() {
             // 刀3a：下半由内层 DockArea 承载（结果页适配器转发 ResultPanel 渲染），
             // 不再在 Host 里直接渲染单个面板。
             let dock_element = self.workspace.area().into_any_element();

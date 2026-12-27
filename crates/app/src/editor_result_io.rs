@@ -842,12 +842,12 @@ impl EditorResultHost {
         let (stem, extension, has_more, entry) = match prepared {
             Ok(value) => value,
             Err(reason) => {
-                self.panel.update(cx, |panel, cx| panel.set_notice(Some(reason), cx));
+                self.panel().update(cx, |panel, cx| panel.set_notice(Some(reason), cx));
                 return;
             }
         };
         if all && has_more {
-            self.panel.update(cx, |panel, cx| {
+            self.panel().update(cx, |panel, cx| {
                 panel.set_notice(
                     Some(
                         "这份结果来自写语句（或没记连接），不能重执行取全量；导出只能以已抓取的行为界"
@@ -859,7 +859,7 @@ impl EditorResultHost {
             return;
         }
         let Some(picker) = self.export_path.clone() else {
-            self.panel.update(cx, |panel, cx| {
+            self.panel().update(cx, |panel, cx| {
                 panel.set_notice(Some("宿主未接入保存对话框，导出没落盘".to_string()), cx);
             });
             return;
@@ -872,7 +872,7 @@ impl EditorResultHost {
             Ok(rows) => {
                 let shown = path.display().to_string();
                 tracing::debug!(path = %shown, rows = %rows, format = format.label(), "editor: 结果集已导出");
-                self.panel.update(cx, |panel, cx| {
+                self.panel().update(cx, |panel, cx| {
                     panel.set_notice(
                         Some(format!("已导出 {} 行 → {shown}", rows)),
                         cx,
@@ -882,7 +882,7 @@ impl EditorResultHost {
             Err(error) => {
                 let shown = path.display().to_string();
                 tracing::debug!(path = %shown, %error, "editor: 结果集写盘失败");
-                self.panel.update(cx, |panel, cx| {
+                self.panel().update(cx, |panel, cx| {
                     panel.set_notice(Some(format!("写文件失败（{shown}）：{error}")), cx);
                 });
             }
@@ -969,7 +969,7 @@ impl EditorResultHost {
             // 用户取消：不是错误，不弹提示
             Ok(None) => return true,
             Err(reason) => {
-                self.panel.update(cx, |panel, cx| {
+                self.panel().update(cx, |panel, cx| {
                     panel.set_notice(Some(reason.to_string()), cx);
                 });
                 return true;
@@ -977,7 +977,7 @@ impl EditorResultHost {
         };
         let shown = path.display().to_string();
         tracing::debug!(path = %shown, sql = %fetch.sql, format = format.label(), "editor: 结果集导出改为重执行取全量");
-        let panel = self.panel.clone();
+        let panel = self.panel().clone();
         let executor = cx.background_executor().clone();
         let format_for_log = format;
         let options_for_job = options.clone();
@@ -1055,7 +1055,7 @@ impl EditorResultHost {
             spill_table,
         )) = prepared
         else {
-            self.panel.update(cx, |panel, cx| {
+            self.panel().update(cx, |panel, cx| {
                 panel.set_notice(
                     Some("这份结果没有可导出的网格（失败 / 写语句结果没有行）".to_string()),
                     cx,
@@ -1064,7 +1064,7 @@ impl EditorResultHost {
             return;
         };
         if all && has_more {
-            self.panel.update(cx, |panel, cx| {
+            self.panel().update(cx, |panel, cx| {
                 panel.set_notice(
                     Some(
                         "这份结果来自写语句（或没记连接），不能重执行取全量；导出只能以已抓取的行为界"
@@ -1080,7 +1080,7 @@ impl EditorResultHost {
             // 用户取消：不是错误，不弹提示
             Ok(None) => return,
             Err(reason) => {
-                self.panel.update(cx, |panel, cx| {
+                self.panel().update(cx, |panel, cx| {
                     panel.set_notice(Some(reason.to_string()), cx);
                 });
                 return;
@@ -1093,7 +1093,7 @@ impl EditorResultHost {
             ExportFormat::Xlsx => engine::services::execution_service::DuckDbExportFormat::Xlsx,
             // 调用方只在 `is_duckdb_backed` 为真时进来；其余档是编码 bug，不是数据问题
             _ => {
-                self.panel.update(cx, |panel, cx| {
+                self.panel().update(cx, |panel, cx| {
                     panel.set_notice(Some(format!("{} 不走 DuckDB 导出", format.label())), cx);
                 });
                 return;
@@ -1101,7 +1101,7 @@ impl EditorResultHost {
         };
         let shown = path.display().to_string();
         let shown_for_log = shown.clone();
-        let panel = self.panel.clone();
+        let panel = self.panel().clone();
         let executor = cx.background_executor().clone();
         let extra = options.copy_fragment();
         cx.spawn(async move |_this, cx| {
@@ -1176,7 +1176,7 @@ impl EditorResultHost {
         };
         let Some(connection) = connection else {
             // 本仓自身原因（不是驱动不支持）：给用户一句能去修的话
-            self.panel.update(cx, |panel, cx| {
+            self.panel().update(cx, |panel, cx| {
                 panel.set_references(
                     ReferencesState::Failed("未绑定连接，读不到外键".to_string()),
                     cx,
@@ -1185,7 +1185,7 @@ impl EditorResultHost {
             return;
         };
 
-        let panel = self.panel.clone();
+        let panel = self.panel().clone();
         let executor = cx.background_executor().clone();
         let metadata = database::metadata_service::MetadataService::new(
             engine::get_connection_manager().clone(),
@@ -1233,13 +1233,13 @@ impl EditorResultHost {
                 .and_then(|entry| entry.connection.clone())
         };
         let Some(connection) = connection else {
-            self.panel.update(cx, |panel, cx| {
+            self.panel().update(cx, |panel, cx| {
                 panel.set_notice(Some("未绑定连接，无法定位目标表".to_string()), cx);
             });
             return;
         };
         let Some(port) = self.reveal_object.clone() else {
-            self.panel.update(cx, |panel, cx| {
+            self.panel().update(cx, |panel, cx| {
                 panel.set_notice(Some("宿主未接入导航定位".to_string()), cx);
             });
             return;
@@ -1257,11 +1257,11 @@ impl EditorResultHost {
         cx: &mut gpui_kit::Context<Self>,
     ) {
         let payload = {
-            let panel = self.panel.read(cx);
+            let panel = self.panel().read(cx);
             panel.selected_value_payload(cx)
         };
         let Some(payload) = payload else {
-            self.panel.update(cx, |panel, cx| {
+            self.panel().update(cx, |panel, cx| {
                 panel.set_notice(
                     Some("先选中一个有值的单元格再保存值（NULL / 行号槽没有内容）".to_string()),
                     cx,
@@ -1270,7 +1270,7 @@ impl EditorResultHost {
             return;
         };
         let Some(picker) = self.export_path.clone() else {
-            self.panel.update(cx, |panel, cx| {
+            self.panel().update(cx, |panel, cx| {
                 panel.set_notice(Some("保存值未接入（宿主未注入路径选择器）".to_string()), cx);
             });
             return;
@@ -1283,12 +1283,12 @@ impl EditorResultHost {
         match std::fs::write(&path, &payload.bytes) {
             Ok(()) => {
                 let shown = path.display().to_string();
-                self.panel.update(cx, |panel, cx| {
+                self.panel().update(cx, |panel, cx| {
                     panel.set_notice(Some(format!("已保存值到 {shown}")), cx);
                 });
             }
             Err(error) => {
-                self.panel.update(cx, |panel, cx| {
+                self.panel().update(cx, |panel, cx| {
                     panel.set_notice(Some(format!("保存值失败：{error}")), cx);
                 });
             }
@@ -1301,11 +1301,11 @@ impl EditorResultHost {
     /// 失败（写盘 / 唤起）只提示，不改任何结果集状态。
     pub(crate) fn open_selected_value_externally(&mut self, cx: &mut gpui_kit::Context<Self>) {
         let payload = {
-            let panel = self.panel.read(cx);
+            let panel = self.panel().read(cx);
             panel.selected_value_payload(cx)
         };
         let Some(payload) = payload else {
-            self.panel.update(cx, |panel, cx| {
+            self.panel().update(cx, |panel, cx| {
                 panel.set_notice(
                     Some(
                         "先选中一个有值的单元格再在外部程序打开（NULL / 行号槽没有内容）"
@@ -1318,14 +1318,14 @@ impl EditorResultHost {
         };
         let dir = std::env::temp_dir().join("rds-value-preview");
         if let Err(error) = std::fs::create_dir_all(&dir) {
-            self.panel.update(cx, |panel, cx| {
+            self.panel().update(cx, |panel, cx| {
                 panel.set_notice(Some(format!("创建临时目录失败：{error}")), cx);
             });
             return;
         }
         let path = dir.join(external_file_name(&payload.default_name));
         if let Err(error) = std::fs::write(&path, &payload.bytes) {
-            self.panel.update(cx, |panel, cx| {
+            self.panel().update(cx, |panel, cx| {
                 panel.set_notice(Some(format!("写临时文件失败：{error}")), cx);
             });
             return;
@@ -1333,12 +1333,12 @@ impl EditorResultHost {
         match open_with_default_app(&path) {
             Ok(()) => {
                 let shown = path.display().to_string();
-                self.panel.update(cx, |panel, cx| {
+                self.panel().update(cx, |panel, cx| {
                     panel.set_notice(Some(format!("已在外部程序中打开 {shown}")), cx);
                 });
             }
             Err(error) => {
-                self.panel.update(cx, |panel, cx| {
+                self.panel().update(cx, |panel, cx| {
                     panel.set_notice(Some(format!("打开外部程序失败：{error}")), cx);
                 });
             }
