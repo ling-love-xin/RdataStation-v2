@@ -13,7 +13,7 @@
 //     会重入正在渲染的实体（`result_panel/examples/preview.rs:47-50` 的实测结论）。
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use editor_model::channel::ExecChannel;
@@ -36,7 +36,7 @@ use result_panel::grid::{
 use result_panel::panel::{ExportCtx, GridPayload, ResultPanel, ResultSyncInput};
 use result_panel::ports::{ResultActionQueue, ResultRequest, RightTab, StatusCommand};
 use result_panel::sets::ResultSetTab;
-use result_panel::store::{CountState, Pushdown, ResultStore};
+use result_panel::store::{CountState, Pushdown, ResultStore, SetId};
 use result_panel::ui::{RESULT_MAX_HEIGHT, RESULT_MIN_HEIGHT, RESULT_PANE_HEIGHT};
 
 use crate::editor_result::entry_of;
@@ -255,6 +255,32 @@ pub fn sync_input(
     }
 }
 
+/// 一个结果页槽位的活状态：表格内核实体、Dock 页适配器、两张网格、动作队列、
+/// 面板订阅与该页的编辑提交指针。
+///
+/// 刀 3b-2a 阶段宿主只持有一个固定槽；刀 3b-2b 起由 `HashMap<SlotId, ResultPageState>`
+/// 承载多页，替换 / 新开 / 关闭都只增删本表。`SlotId` 是稳定 UI 身份，不随 store 下标漂移。
+struct ResultPageState {
+    /// 工作区槽位身份（与 `WorkspaceSlots` / `WorkspaceDock` 的映射一致）。
+    slot: SlotId,
+    /// 该页绑定的结果存储稳定身份；回执落地后回填，2a 单页阶段为 `None`。
+    set_id: Option<SetId>,
+    /// 结果面板内核（表格 / 右栏 / 状态栏）。
+    panel: Entity<ResultPanel>,
+    /// 内层 Dock 页适配器（转发 [`ResultPanel`] 渲染与页签契约）。
+    page: Entity<ResultPagePanel>,
+    /// 主网格（`TableState` 只能由宿主建：面板拿不到 `Window` 来建表格状态）。
+    main_grid: Entity<TableState<ResultGridDelegate>>,
+    /// 分组网格。
+    group_grid: Entity<TableState<ResultGridDelegate>>,
+    /// 本页动作队列（`set_panel` 单绑定，随页存活）。
+    queue: ResultActionQueue,
+    /// 面板变更订阅：面板 notify 后宿主跟着重绘；drop 即退订，必须随页持有。
+    _panel_sub: Subscription,
+    /// 本页提交钩子读取的 `(文档, 活动 store 下标)` 指针；钩子在 delegate 内部被调，拿不到 `App`。
+    edit_target: Rc<RefCell<Option<(DocumentId, usize)>>>,
+}
+
 /// SQL 结果区宿主：编辑器视图 + 结果面板 + 结果存储，三者在一个实体里组合。
 ///
 /// 为什么合成一个实体而不是两个并列：分栏 `on_resize` 要回写高度、面板动作要回落到
@@ -262,16 +288,12 @@ pub fn sync_input(
 pub struct EditorResultHost {
     /// 编辑器视图（分栏上半）。
     pub(crate) editor: Entity<EditorView>,
-    /// 结果面板实体（分栏下半）。
-    pub(crate) panel: Entity<ResultPanel>,
-    /// 面板动作出口：面板把「要宿主做」的请求压进来，本实体在 `render` 里 drain。
-    pub(crate) queue: ResultActionQueue,
     /// 结果存储（按 `DocumentId` 分槽；本实体只读投影，写入方是执行通道，见 3-3）。
     pub(crate) store: Rc<RefCell<EditorResultStore>>,
-    /// 主网格（`TableState` 只能由宿主建：面板拿不到 `Window` 来建表格状态）。
-    pub(crate) main_grid: Entity<TableState<ResultGridDelegate>>,
-    /// 分组网格（同上）。
-    pub(crate) group_grid: Entity<TableState<ResultGridDelegate>>,
+    /// 各结果页活状态，按槽位身份索引（刀 3b-2a 仅一个固定槽，2b 起多页增删）。
+    pub(crate) pages: HashMap<SlotId, ResultPageState>,
+    /// 当前活动结果页槽位（`pages` 中必存在）；`panel()/queue()/grids()` 均转发到它。
+    pub(crate) active_slot: SlotId,
     /// 结果区高度（rem）：拖到哪记到哪，重开沿用（内存档 + 全局设置回写）。
     pub(crate) height: Rc<Cell<f32>>,
     /// 垂直分栏的状态实体（自行持有而非交给 `use_keyed_state`）：只有拿到 handle
@@ -281,14 +303,8 @@ pub struct EditorResultHost {
     /// 分栏拖拽收尾订阅（`Resized` 事件）：`Subscription` 一 drop 订阅就没了，
     /// 必须随实体一起持有。
     pub(crate) _split_sub: Subscription,
-    /// 面板变更订阅：面板 notify 之后本实体跟着重绘（不反向写面板）。
-    pub(crate) _panel_sub: Subscription,
     /// 内层结果工作区 Dock（刀3）：承载结果页与（刀4）累积输出页，纯内存、不接布局持久化。
     pub(crate) workspace: WorkspaceDock,
-    /// 当前结果页适配器（包装 [`Self::panel`]）；刀3b 起改为每个槽位一个活适配器实体。
-    pub(crate) result_page: Entity<ResultPagePanel>,
-    /// 刀3a 唯一结果页绑定的槽位；刀3b 扩展为 `SlotId ↔ 页面` 多槽映射。
-    pub(crate) result_slot: SlotId,
     /// 执行类请求的出口（3-4b-2b）：分派表原样交回的请求从这里出宿主，交给网关翻译 + 提交。
     ///
     /// 为什么让宿主持一个闭包而不直接持网关：宿主在栈里比网关「低」，结果区不该知道
@@ -298,9 +314,6 @@ pub struct EditorResultHost {
     pub(crate) exec_sink: Option<ExecSink>,
     /// 编辑判据输入（通道 / 项目锁 / 文档只读）：由网关按当前文档快照填，`refresh` 前重算。
     pub(crate) edit_inputs: EditInputs,
-    /// 最近一次投影的 `(文档, 活动结果槽)`：提交钩子在网格 delegate 内部被调，
-    /// 拿不到 `App`，只能靠这个由宿主维护的指针找槽位（面板 `commit_edit` 回调无 `cx`）。
-    pub(crate) edit_target: Rc<RefCell<Option<(DocumentId, usize)>>>,
     /// 行定位探测（M6a-3-6-3）：`(连接 id, 裸表名) → 主键列`。由网关用 `Ports::metadata`
     /// 装配（读导航缓存快照，不做 I/O）；`None` = 不探测（测试 / 未装配 → 条目恒无键 → 只读）。
     pub(crate) key_probe: Option<Rc<dyn Fn(&str, &str) -> Option<Vec<String>>>>,
@@ -602,8 +615,10 @@ impl EditorResultHost {
         }
 
         // 订阅只请求重绘：回调里不碰面板（会重入正在渲染的实体）。
-        let sub = cx.observe(&panel, |host, _panel, cx| {
-            if !host.queue.is_empty() {
+        // 队列句柄随本页捕获，避免回调回读宿主活动页（多页后非活动页订阅也各查各的队列）。
+        let queue_for_sub = queue.clone();
+        let sub = cx.observe(&panel, move |_host, _panel, cx| {
+            if !queue_for_sub.is_empty() {
                 cx.notify();
             }
         });
@@ -639,23 +654,32 @@ impl EditorResultHost {
             },
         );
 
-        Self {
-            editor,
+        // 刀3b-2a：单页也走统一的页状态表，后续 2b 多页只需增删本表与 Dock 映射。
+        let page_state = ResultPageState {
+            slot: result_slot,
+            set_id: None,
             panel,
-            queue,
-            store,
+            page: result_page,
             main_grid,
             group_grid,
+            queue,
+            _panel_sub: sub,
+            edit_target,
+        };
+        let mut pages = HashMap::new();
+        pages.insert(result_slot, page_state);
+
+        Self {
+            editor,
+            store,
+            pages,
+            active_slot: result_slot,
             height,
             split_state,
             _split_sub,
-            _panel_sub: sub,
             workspace,
-            result_page,
-            result_slot,
             exec_sink: None,
             edit_inputs: EditInputs::default(),
-            edit_target,
             key_probe: None,
             export_path: None,
             export_dir: None,
@@ -895,7 +919,7 @@ impl EditorResultHost {
             let store = self.store.borrow();
             store.store().active_index(&document).unwrap_or(0)
         };
-        *self.edit_target.borrow_mut() = Some((document.clone(), active));
+        *self.active_page_mut().edit_target.borrow_mut() = Some((document.clone(), active));
         // 行定位探测（M6a-3-6-3）：放在投影之前——探到了先回填存储，这一次投影就能
         // 看到「可编辑」；探不到（缓存未命中 / 表无主键 / 抽不出表）就是没有键，投影照旧只读。
         self.probe_row_key(&document, active);
@@ -973,14 +997,26 @@ impl EditorResultHost {
         self.panel().read(cx).has_content()
     }
 
+    /// 当前活动结果页的活状态（`active_slot` 必在 `pages` 中）。
+    fn active_page(&self) -> &ResultPageState {
+        let slot = self.active_slot;
+        self.pages.get(&slot).expect("活动结果页必须存在")
+    }
+
+    /// 当前活动结果页的可变活状态。
+    fn active_page_mut(&mut self) -> &mut ResultPageState {
+        let slot = self.active_slot;
+        self.pages.get_mut(&slot).expect("活动结果页必须存在")
+    }
+
     /// 面板实体句柄（3-4b-2 接洞察页 / 筛选回填 / 导出时用）。
     pub fn panel(&self) -> &Entity<ResultPanel> {
-        &self.panel
+        &self.active_page().panel
     }
 
     /// 动作队列句柄（测试里用来断言 drain 前后队列状态）。
     pub fn queue(&self) -> &ResultActionQueue {
-        &self.queue
+        &self.active_page().queue
     }
 
     /// 两张网格句柄（主 / 分组）。
@@ -990,20 +1026,18 @@ impl EditorResultHost {
         &Entity<TableState<ResultGridDelegate>>,
         &Entity<TableState<ResultGridDelegate>>,
     ) {
-        (&self.main_grid, &self.group_grid)
+        let page = self.active_page();
+        (&page.main_grid, &page.group_grid)
     }
 
     /// 主网格句柄（活动结果页）。
-    ///
-    /// 刀 3b-2a 阶段宿主仍只有一页，访问器直接转发字段；刀 3b-2b 多页化后改为从
-    /// `active_slot` 对应的 [`ResultPageState`] 取，调用点无需再改。
     pub(crate) fn main_grid(&self) -> &Entity<TableState<ResultGridDelegate>> {
-        &self.main_grid
+        &self.active_page().main_grid
     }
 
     /// 分组网格句柄（活动结果页，口径同 [`Self::main_grid`]）。
     pub(crate) fn group_grid(&self) -> &Entity<TableState<ResultGridDelegate>> {
-        &self.group_grid
+        &self.active_page().group_grid
     }
 
     /// 取出队列中的请求并交给统一分派表，返回未落地的执行类请求。
@@ -1084,7 +1118,7 @@ impl EditorResultHost {
             let document = self.document(cx);
             self.fetching.borrow_mut().insert(document);
             // 不等回执：这一帧就要有反应（回执要等一次完整的库往返）。
-            self.panel
+            self.panel()
                 .update(cx, |panel, cx| panel.set_fetching_more(true, cx));
         }
         Vec::new()
