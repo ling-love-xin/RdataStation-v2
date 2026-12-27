@@ -151,13 +151,7 @@ pub(crate) fn open(
     let view_slot_in = view_slot.clone();
     let open = cx.open_window(options, move |window, cx| {
         let view = cx.new(|cx| {
-            EngineCapabilitiesWindow::new(
-                manager.clone(),
-                shared.clone(),
-                main_window.clone(),
-                window,
-                cx,
-            )
+            EngineCapabilitiesWindow::new(manager.clone(), shared.clone(), main_window, window, cx)
         });
         // 独立窗口同样是应用窗口：材质跟用户设置走，不开后门。
         settings::SettingsService::apply_window_material(window, cx);
@@ -1559,14 +1553,9 @@ impl EngineCapabilitiesWindow {
 
         // ── 最近活动：这张表（`extension_operations`）一直有数据，回答「刚刚那次成没成」 ──
         let mut activity_body = div().v_flex().gap_1();
-        if self.activity_for.as_deref() != Some(name) {
-            activity_body = activity_body.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.colors.muted_foreground)
-                    .child(tr("读取留痕…")),
-            );
-        } else if self.activity_busy {
+        // 还没读到这张表的留痕（或者正在读）：同一句提示，合并成一个分支
+        // （原来拆成 activity_for 不匹配 / activity_busy 两个 if，正文逐字相同）。
+        if self.activity_for.as_deref() != Some(name) || self.activity_busy {
             activity_body = activity_body.child(
                 div()
                     .text_xs()
@@ -2241,7 +2230,7 @@ impl EngineCapabilitiesWindow {
                                                 conn,
                                                 this.shared.clone(),
                                                 this.manager.clone(),
-                                                this.main_window.clone(),
+                                                this.main_window,
                                             ))
                                         });
                                         let Some((
@@ -2353,7 +2342,7 @@ impl EngineCapabilitiesWindow {
                                                 sql,
                                                 conn,
                                                 this.shared.clone(),
-                                                this.main_window.clone(),
+                                                this.main_window,
                                             ))
                                         });
                                         if let Some((sql, conn, shared, main_window)) = prepared {
