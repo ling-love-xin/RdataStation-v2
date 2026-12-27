@@ -1274,12 +1274,12 @@ mod header_interaction {
         }
     }
 
-    /// 推时钟 + 出帧直到组件内 spring 收敛（headless 下时钟不会自己走）。
+    /// 推时钟 + 出帧 `frames` 次。
     ///
     /// 每帧都先 `window.refresh()`：0.9 起手动 `draw` 只重放保留帧，窗口不脏时
     /// 元素树（含观测快照）不重建，`find` 会读到上一帧的事实。
-    fn settle_reveal(cx: &mut VisualTestContext) {
-        for _ in 0..60 {
+    fn step_reveal(cx: &mut VisualTestContext, frames: usize) {
+        for _ in 0..frames {
             cx.update(|window, cx| {
                 cx.background_executor()
                     .advance_clock(std::time::Duration::from_millis(16));
@@ -1287,6 +1287,11 @@ mod header_interaction {
                 window.draw(cx).clear(cx);
             });
         }
+    }
+
+    /// 推时钟 + 出帧直到组件内 spring 收敛（headless 下时钟不会自己走）。
+    fn settle_reveal(cx: &mut VisualTestContext) {
+        step_reveal(cx, 60);
     }
 
     #[gpui_kit::test]
@@ -1329,17 +1334,31 @@ mod header_interaction {
                 cx,
             )
         });
-        settle_reveal(cx);
+        step_reveal(cx, 1);
         assert!(flag.get(), "点标题行应触发 on_toggle");
-        let folded = snap(cx, body_id.clone());
+
+        // 收起途中（spring 刚从 1 往 0 走，`progress > 0` 才 prepaint 子元素）：
+        // 正文仍在观测里，可以断言「只是夹高度，宽度没丢」。
+        let easing = snap(cx, body_id.clone());
+        assert!(easing.visible(), "收起途中正文应仍可见");
         assert!(
-            !folded.visible(),
-            "收起后正文应被揭示进度夹成不可见（仍挂载）"
-        );
-        assert!(
-            folded.bounds().size.width > row.bounds().size.width / 2.,
+            easing.bounds().size.width > row.bounds().size.width / 2.,
             "收起只是夹高度：正文宽度还在（不是被删掉重建）"
         );
+
+        // 推到底：`MotionReveal` 在 progress 归 0 后**不再 prepaint 子元素**
+        // （`base/src/motion/reveal.rs` 的 `if self.progress == 0.0 { return }`），
+        // 子元素因此一并退出观测 / 命中 / a11y——上游组件测试同口径
+        // （`motion_id_keeps_closed_content_mounted_for_reversible_reveal` 也断言
+        // 收起时内容查不到）。所以这里用 `try_find` 钉「已退出 prepaint」，
+        // 并单独钉住标题行仍在，而不是继续对正文做 `find(..).visible()`。
+        settle_reveal(cx);
+        assert!(
+            cx.update(|window, _| window.try_find(body_id.clone()))
+                .is_none(),
+            "完全收起后正文应退出 prepaint（观测里查不到）"
+        );
+        assert!(snap(cx, row_id.clone()).visible(), "收起后标题行仍在");
 
         // 再点一次（行中）：复原。
         cx.update(|window, cx| {

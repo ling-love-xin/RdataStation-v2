@@ -391,8 +391,10 @@ pub(crate) fn outline_section_with_trailing(
                 .id(ElementId::Name(SharedString::from(format!(
                     "conn-sec-body-{id}"
                 ))))
-                // 测试快照：内容体（收起时**仍挂载**、但被揭示进度夹成不可见——
-                // `find(..).visible()` 正好能区分这两种状态）。
+                // 测试快照：内容体。注意 `MotionReveal` 在 progress 归 0 后连
+                // prepaint 都跳过（`base/src/motion/reveal.rs`），所以**完全收起**时
+                // 这个 id 连观测里都查不到，只有收起途中（progress > 0）才可断言；
+                // 真点击与「收起→展开可逆」在 `tests::header_interaction` 里钉。
                 .test_support()
                 .w_full()
                 .pt(rems(GAP_SM))
