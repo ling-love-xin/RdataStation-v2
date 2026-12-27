@@ -27,6 +27,12 @@ pub struct Editor {
     /// 即时生效：编辑器 render 权威同步点重新计算折叠候选。
     #[serde(default = "default_indent_folding")]
     pub indent_folding: bool,
+    /// 折叠箭头的显示时机（`"always"` / `"mouseover"` / `"never"`，默认 `"mouseover"`，
+    /// 对齐 VS Code `editor.showFoldingControls` 的默认档）。
+    /// 只决定箭头画不画：折叠列宽、折叠候选、折叠/展开动作都不受影响。
+    /// 即时生效：编辑器 render 权威同步点同步内核 `set_fold_controls`。
+    #[serde(default = "default_show_folding_controls")]
+    pub show_folding_controls: String,
     /// 自定义开块关键字列表（折叠用；逗号分隔，大写匹配）。
     /// 默认：`CASE,BEGIN,IF,LOOP,WHILE,FOR,REPEAT`
     /// 即时生效：编辑器 render 权威同步点重新计算折叠候选。
@@ -94,6 +100,7 @@ impl Default for Editor {
             bookmark_column: default_bookmark_column(),
             show_folds: default_show_folds(),
             indent_folding: default_indent_folding(),
+            show_folding_controls: default_show_folding_controls(),
             fold_open_keywords: default_fold_open_keywords(),
             fold_close_keywords: default_fold_close_keywords(),
             soft_wrap: default_soft_wrap(),
@@ -140,6 +147,11 @@ fn default_show_folds() -> bool {
 /// 基于缩进的折叠默认开（VS Code 风格，用户习惯）
 fn default_indent_folding() -> bool {
     true
+}
+
+/// 折叠箭头默认「悬停或当前行才显示」（对齐 VS Code `editor.showFoldingControls: mouseover`）
+fn default_show_folding_controls() -> String {
+    "mouseover".to_string()
 }
 
 /// 折叠开块关键字默认列表（逗号分隔）

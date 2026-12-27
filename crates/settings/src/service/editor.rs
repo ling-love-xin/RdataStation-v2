@@ -44,6 +44,16 @@ pub(crate) fn apply_slot(
             };
             SettingsService::set_indent_folding(on, cx);
         }
+        Slot::EditorShowFoldingControls => {
+            let Some(v) = value.as_text() else {
+                return false;
+            };
+            // 只认三档（与登记表同一套值域；手改坏时拒绝，不猜）。
+            if !(v == "always" || v == "mouseover" || v == "never") {
+                return false;
+            }
+            SettingsService::set_show_folding_controls(v, cx);
+        }
         Slot::EditorFoldOpenKeywords => {
             let Some(keywords) = value.as_text() else {
                 return false;
@@ -255,9 +265,35 @@ impl SettingsService {
         persist(&cx.global::<Settings>().clone());
         cx.refresh_windows();
     }
+    /// 读取「折叠箭头显示时机」（`always` / `mouseover` / `never`；`EditorHostPanel::render`
+    /// 渲染权威同步点读取 → 与面板缓存比较后同步内核 `set_fold_controls`）。
+    ///
+    /// 未注册 `Settings` 全局时退到出厂默认（同书签两档），返回静态串避免每帧分配。
+    pub fn show_folding_controls(cx: &App) -> &'static str {
+        let value = match cx.try_global::<Settings>() {
+            Some(settings) => settings.editor.show_folding_controls.as_str(),
+            None => return "mouseover",
+        };
+        match value {
+            "always" => "always",
+            "never" => "never",
+            _ => "mouseover",
+        }
+    }
+    /// 折叠箭头显示时机：更新 global → 持久化 → 立即重绘所有窗口。
+    ///
+    /// 即时生效靠 `refresh_windows`：下一帧 `EditorHostPanel::render` 读到新值，
+    /// 与面板缓存比较后落内核 `set_fold_controls`（值相同不通知，无重绘循环）。
+    pub fn set_show_folding_controls(value: &str, cx: &mut App) {
+        {
+            let settings = cx.global_mut::<Settings>();
+            settings.editor.show_folding_controls = value.to_string();
+        }
+        persist(&cx.global::<Settings>().clone());
+        cx.refresh_windows();
+    }
     /// 读取自定义开块关键字列表（折叠用；逗号分隔）。未注册全局时退到出厂默认。
-    pub fn fold_open_keywords(cx: &App) -> String {
-        match cx.try_global::<Settings>() {
+    pub fn fold_open_keywords(cx: &App) -> String {        match cx.try_global::<Settings>() {
             Some(settings) => settings.editor.fold_open_keywords.clone(),
             None => crate::model::Editor::default().fold_open_keywords,
         }

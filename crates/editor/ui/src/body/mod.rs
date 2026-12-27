@@ -34,7 +34,8 @@ pub use edit_commands::{
 };
 pub use edit_prefs::EditPrefs;
 pub use fold::{
-    FoldOptions, FoldSpec, ranges as fold_ranges, ranges_for_lang as fold_ranges_for_lang,
+    FoldOptions, FoldSpec, fold_controls_from_setting,
+    ranges as fold_ranges, ranges_for_lang as fold_ranges_for_lang,
 };
 pub use highlight::{plan_spans, sql_spans, LexHighlighter, Span, SqlDialect, TokenClass};
 pub use inlay::{normalize as normalize_inlay, visible_in as visible_inlay, InlayHint, InlayKind};
@@ -50,9 +51,9 @@ use editor_model::hidden::{HiddenKind, HiddenSet};
 use editor_model::indent::IndentRules;
 use editor_model::lang::{HighlightPlan, LangProfile};
 use gpui_kit::base::input::{
-    Diagnostic, DiagnosticSeverity, FoldRange, GutterDecoration, GutterDecorationCollection,
-    InputEdit, InputHighlighter, InputHighlighterFactory, RangeDecoration, RangeDecorationCollection,
-    RangeDecorationStyle, RopeExt as _, TabSize,
+    Diagnostic, DiagnosticSeverity, FoldControls, FoldRange, GutterDecoration,
+    GutterDecorationCollection, InputEdit, InputHighlighter, InputHighlighterFactory,
+    RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, RopeExt as _, TabSize,
 };
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, Rope};
 use gpui_kit::component::ActiveTheme as _;
@@ -253,6 +254,9 @@ pub struct EditorBody {
     /// 已落到内核的总开关（内核 `LayoutMode::code_editor.folding` 没有读口，
     /// 所以这里记一份"我们写下去过什么"，避免每帧重复 `set_folding`）
     fold_show_wall: bool,
+    /// 已落到内核的折叠箭头显示策略（设置 `editor.show_folding_controls`；
+    /// 与 `fold_show_wall` 同一条纪律——内核没有读口，记一份写下去过什么）
+    fold_controls_wall: FoldControls,
     /// 显示行号的**期望值**（宿主推；设置 `editor.show_line_numbers`）
     line_numbers: bool,
     /// 已落到内核的那一份（`render` 同步点写，理由同 `edit_prefs_wall`）
@@ -346,6 +350,8 @@ impl EditorBody {
             // 折叠两处出厂值也一致（设置 `default_show_folds = true`、内核 `folding: true`）
             fold_options: FoldOptions::default(),
             fold_show_wall: true,
+            // 内核出厂 `MouseOver`（`input/base/state.rs` 构造处），与设置出厂值一致
+            fold_controls_wall: FoldControls::MouseOver,
             // 行号两处出厂值一致（设置 `default_show_line_numbers = true`、内核默认也开）
             line_numbers: true,
             line_numbers_wall: true,

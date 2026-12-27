@@ -58,7 +58,8 @@
 ### 3.1 gutter / 书签两态（2026-12-27 追加）
 
 上表按「三方合并的冲突点」记，不等于私有 patch 的全集——gutter 这一族是**新增代码**而不是冲突，
-所以没出现在表里。2026-12-27 追加的两处改动登记如下（`input/base/` 两文件）：
+所以没出现在表里。2026-12-27 追加的改动登记如下（都在 `input/base/` 两个文件内，§3 的
+23 文件集不变）：
 
 | 位置 | 改动 | 为什么 |
 | --- | --- | --- |
@@ -66,6 +67,8 @@
 | `state.rs::set_gutter_marker_column` | doc 重写：默认**关**（对齐 `editor.glyphMargin`）、两态语义、非代码编辑器不受此开关影响 | 原 doc 还写「默认开」，与设置项默认值脱节 |
 | `element.rs::layout_gutter_markers` | 早退判据 `markers.is_empty() && column_width == 0` → `column_width == 0` | 列宽 0 时即使有标记也不画（书签走应用下发的行级装饰条带），免得字形挤到行号上 |
 | `element.rs::layout_gutter_markers` | 折叠说明下划线（`layout.fold_notes`）的收集提到早退**之前**，早退只跳过行映射与字形 | 下划线画在折叠列、不占书签列宽度。早退放前面会把「带说明的折叠行」的下划线一起砍掉——箭头常显还在（`fold_note_rows` 由 `layout_fold_icons` 独立收集），横线没了，能力就残缺一半 |
+| `state.rs::FoldControls` + `set_fold_controls` / `fold_controls`（2026-12-27 增） | 新增公开枚举与读写口（`Always` / `MouseOver` / `Never`），落 `fold_controls` 字段 | 对齐 VS Code `editor.showFoldingControls` 三档；上游只有「悬停或当前行」一档，没有对外开关 |
+| `element.rs::paint_fold_icons`（2026-12-27 改） | 绘制判据接 `FoldControls`：`Always` 恒显、`MouseOver` 保持原条件、`Never` 直接早退（连 hover 重绘都不登记） | 只改绘制，不动列宽与折叠能力；`Never` 时省掉无意义的 mouse-move 订阅 |
 
 同族但本次**未改**的旧 patch（0.9.0 起累积，属新增代码）：`gutter_markers` / `GutterMarker` /
 `GutterMarkerKind` / `gutter_marker_column`、`gutter_note_pin` + `set_gutter_note_pin` +

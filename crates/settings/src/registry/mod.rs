@@ -118,6 +118,9 @@ pub enum Slot {
     EditorShowFolds,
     /// 【2026-10-28】基于缩进的折叠开关（标量布尔，默认开；设在设置页，编辑器 render 同步）。
     EditorIndentFolds,
+    /// 【2026-12-27】折叠箭头显示时机（枚举 `always|mouseover|never`，默认 `mouseover`；
+    /// 只改绘制判据，不动折叠列宽与折叠能力）。
+    EditorShowFoldingControls,
     /// 【2026-10-28】自定义开块关键字列表（折叠用；逗号分隔）。
     EditorFoldOpenKeywords,
     /// 【2026-10-28】自定义闭块关键字列表（折叠用；逗号分隔）。
@@ -358,6 +361,7 @@ pub fn slot_for(key: &str) -> Option<Slot> {
         "editor.bookmark_column" => Slot::EditorBookmarkColumn,
         "editor.show_folds" => Slot::EditorShowFolds,
         "editor.indent_folding" => Slot::EditorIndentFolds,
+        "editor.show_folding_controls" => Slot::EditorShowFoldingControls,
         "editor.fold_open_keywords" => Slot::EditorFoldOpenKeywords,
         "editor.fold_close_keywords" => Slot::EditorFoldCloseKeywords,
         "editor.soft_wrap" => Slot::EditorSoftWrap,
@@ -513,6 +517,7 @@ pub fn slot_kind(slot: Slot) -> KindTag {
         Slot::EditorDefaultTabSize => KindTag::Number,
         Slot::EditorEnvTimeoutMs => KindTag::Number,
         Slot::EditorDefaultLineEnding | Slot::EditorDefaultEncoding => KindTag::Enum,
+        Slot::EditorShowFoldingControls => KindTag::Enum,
         Slot::EditorFoldOpenKeywords | Slot::EditorFoldCloseKeywords => KindTag::Text,
         // 工具栏默认布局是编码串：类型上是文本，但值域由 `rds-editor-model::toolbar` 的解释器管，
         // 设置页不列（`SettingEntry::Module`），只给面板一个可读可写的键（`decode` 失败即拒写）。

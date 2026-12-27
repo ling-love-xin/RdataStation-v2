@@ -12,7 +12,7 @@
 use editor_model::fold;
 use editor_model::ids::LangId;
 use editor_model::lang::registry::LangRegistry;
-use gpui_kit::base::input::FoldRange;
+use gpui_kit::base::input::{FoldControls, FoldRange};
 use gpui_kit::*;
 
 use super::EditorBody;
@@ -74,6 +74,9 @@ pub struct FoldOptions {
     /// 代码折叠总开关（设置 `editor.show_folds` → 内核 `set_folding`；关掉时内核会清掉
     /// 已有折起态，行号栏的折叠标记也不再画）
     pub show: bool,
+    /// 折叠箭头显示策略（设置 `editor.show_folding_controls` → 内核 `set_fold_controls`；
+    /// 只决定箭头画不画，不动列宽、不动折叠能力）
+    pub controls: FoldControls,
     /// 运行期覆盖（`editor.indent_folding` / `fold_open_keywords` / `fold_close_keywords`）
     pub overrides: fold::FoldOverrides,
 }
@@ -84,8 +87,23 @@ impl Default for FoldOptions {
         // 的 `folding: true`（`vendor/gpui-base/src/input/base/mode.rs:89`）
         Self {
             show: true,
+            // 内核出厂值同为 `MouseOver`（`input/base/state.rs` 构造处），
+            // 所以建正文时不推设置也与默认一致
+            controls: FoldControls::MouseOver,
             overrides: fold::FoldOverrides::EMPTY,
         }
+    }
+}
+
+/// 设置值（`always` / `mouseover` / `never`）→ 内核策略
+///
+/// 未知值回落到 `MouseOver`：设置文件被手改坏时按「默认档」渲染，不 panic、也不猜
+/// 用户想表达哪一档（设置层的白名单已经拦过一次，这里是最后一道兜底）。
+pub fn fold_controls_from_setting(value: &str) -> FoldControls {
+    match value {
+        "always" => FoldControls::Always,
+        "never" => FoldControls::Never,
+        _ => FoldControls::MouseOver,
     }
 }
 
@@ -127,14 +145,23 @@ impl EditorBody {
     /// render 同步点：总开关与已落值不一致时才写内核（与 `flush_edit_prefs` 同一条纪律）
     pub(super) fn flush_fold_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let show = self.fold_options.show;
-        if self.fold_show_wall == show {
-            return;
+        if self.fold_show_wall != show {
+            let state = self.state.clone();
+            state.update(cx, |state, state_cx| {
+                state.set_folding(show, window, state_cx);
+            });
+            self.fold_show_wall = show;
         }
-        let state = self.state.clone();
-        state.update(cx, |state, state_cx| {
-            state.set_folding(show, window, state_cx);
-        });
-        self.fold_show_wall = show;
+        // 箭头显示策略走同一条纪律：先记期望值、render 时落内核。
+        // 内核 setter 自身幂等，但每帧 update 一次实体不划算，这里再挡一层 wall。
+        let controls = self.fold_options.controls;
+        if self.fold_controls_wall != controls {
+            let state = self.state.clone();
+            state.update(cx, |state, state_cx| {
+                state.set_fold_controls(controls, state_cx);
+            });
+            self.fold_controls_wall = controls;
+        }
     }
 
     /// 当前折起来的区间（0 基闭区间）：宿主「保存 / 关闭」时记进本机层

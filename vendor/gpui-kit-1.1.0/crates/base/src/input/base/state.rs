@@ -201,6 +201,25 @@ impl PartialOrd for GutterMarker {
     }
 }
 
+/// 行号栏折叠箭头（chevron）的显示策略。
+///
+/// 对齐 VS Code `editor.showFoldingControls` 的三档。只管箭头画不画，**不影响列宽**：
+/// 折叠槽始终按 `FOLD_ICON_HITBOX_WIDTH` 占位，切档不会让文本区横向跳动，
+/// 键盘 / 命令面板的折叠动作也不受影响。
+///
+/// 【项目私有 patch】上游只有"悬停或当前行才画"这一种行为（`element.rs`
+/// `paint_fold_icons` 的早退条件），没有对外开关。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FoldControls {
+    /// 有折叠范围的行恒显箭头（非折叠候选行本来就没有箭头）。
+    Always,
+    /// 悬停行号栏、光标所在行、已折起的行、带折叠说明的行才画（默认档）。
+    #[default]
+    MouseOver,
+    /// 从不画箭头；折叠仍可由键盘快捷键 / 命令面板触发。
+    Never,
+}
+
 /// 一次文本编辑在行维度的增量（0 基）。
 ///
 /// 与折叠平移 `DisplayMap::adjust_folds_for_edit` 同一套口径：编辑发生在
@@ -692,6 +711,10 @@ pub struct InputBaseState<M: InputModeKind> {
     /// `GUTTER_NOTE_HOVER_DELAY` 才画（贴边划过一串行不会连弹一串气泡）。指针离开
     /// 标记列或换行即重置（`set_gutter_hover_row`）。
     pub(super) gutter_hover_note_since: Option<(usize, std::time::Instant)>,
+    /// 折叠箭头（chevron）的显示策略（默认 `MouseOver`，`set_fold_controls` 改）。
+    ///
+    /// 只影响 [`FoldControls`] 描述的那一档绘制，不改折叠列宽、不改折叠能力。
+    pub(super) fold_controls: FoldControls,
     /// What a consumer projected, kept verbatim so that resolution never
     /// consumes its own output: resolving in place would fill the unset
     /// colours once and then never see them as unset again, which is the same
@@ -1267,6 +1290,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             gutter_marker_column: true,
             gutter_note_pin: None,
             gutter_hover_note_since: None,
+            fold_controls: FoldControls::MouseOver,
             projected_editor_style: InputEditorStyle::default(),
             fold_placeholder_renderer: None,
             fold_background: None,
@@ -17151,6 +17175,23 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// 当前行号栏标记（按 `(line, kind)` 升序）。
     pub fn gutter_markers(&self) -> &[GutterMarker] {
         &self.gutter_markers
+    }
+
+    /// 设置折叠箭头的显示策略（对齐 VS Code `editor.showFoldingControls`）。
+    ///
+    /// 【项目私有 patch】只改绘制判据：折叠列宽、折叠候选、折叠/展开动作都不动，
+    /// 所以切档不会重解析文本、也不会丢已有折起态。
+    pub fn set_fold_controls(&mut self, controls: FoldControls, cx: &mut Context<Self>) {
+        if self.fold_controls == controls {
+            return;
+        }
+        self.fold_controls = controls;
+        cx.notify();
+    }
+
+    /// 当前折叠箭头显示策略（元素层绘制用；也是设置接线的回读口）。
+    pub fn fold_controls(&self) -> FoldControls {
+        self.fold_controls
     }
 
     /// 上报一次 gutter 标记单击（元素层在命中后调用）。

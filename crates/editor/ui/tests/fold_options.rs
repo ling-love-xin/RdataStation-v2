@@ -1,6 +1,6 @@
-// 责任: 折叠四项（`editor.show_folds` / `indent_folding` / `fold_open_keywords` /
-// `fold_close_keywords`）的窗口级断言——推的是期望值，真正的效果必须落在**内核**：
+// 责任: 折叠设置的窗口级断言——推的是期望值，真正的效果必须落在**内核**：
 //   - 总开关 → `is_folding`（vendor patch 加的回读口）；
+//   - 箭头显示时机 → `fold_controls`（同上，只改绘制判据）；
 //   - 缩进开关 / 自定义词对 → 重装高亮工厂后内核重算的**候选数**（`fold_candidate_count`）。
 // 不拆理由: 三条断言共用同一份建窗与推值夹具，规模远低于门禁 ⑦ 的 500 行门槛。
 
@@ -11,6 +11,7 @@ use editor_model::lang::registry::{PLAIN_PROFILE, PYTHON_PROFILE, SQL, SQL_PROFI
 use editor_model::session::BackendKind;
 use editor_model::spec::Shape;
 use gpui_kit::TestAppContext;
+use gpui_kit::base::input::FoldControls;
 use rds_editor_ui::body::FoldOptions;
 use rds_editor_ui::panel::{DocView, EditorPanel, EditorView, SessionView};
 
@@ -40,6 +41,17 @@ fn folding(view: &gpui_kit::Entity<EditorView>, cx: &mut gpui_kit::VisualTestCon
 /// 内核此刻的折叠候选数（由高亮器 `fold_ranges` 喂进去，随工厂重装/重解析变化）
 fn candidates(view: &gpui_kit::Entity<EditorView>, cx: &mut gpui_kit::VisualTestContext) -> usize {
     cx.update(|_window, cx| view.read(cx).body().read(cx).fold_candidate_count(cx))
+}
+
+/// 内核此刻的折叠箭头显示策略（读 vendor patch 加的回读口）
+fn controls(
+    view: &gpui_kit::Entity<EditorView>,
+    cx: &mut gpui_kit::VisualTestContext,
+) -> FoldControls {
+    cx.update(|_window, cx| {
+        let state = view.read(cx).body().read(cx).state().clone();
+        state.read(cx).fold_controls()
+    })
 }
 
 fn push(
@@ -90,6 +102,51 @@ fn show_folds_reaches_the_kernel(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn folding_arrow_visibility_reaches_the_kernel(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(
+            panel(),
+            &SQL_PROFILE,
+            "SELECT *\nFROM t\nWHERE id IN (\n  1\n);\n",
+            window,
+            cx,
+        )
+    });
+    draw(cx);
+
+    // 出厂与内核构造值一致（内核 `MouseOver`、设置 `mouseover`）
+    assert_eq!(controls(&view, cx), FoldControls::MouseOver);
+
+    push(
+        &view,
+        cx,
+        FoldOptions {
+            controls: FoldControls::Always,
+            ..FoldOptions::default()
+        },
+    );
+    assert_eq!(
+        controls(&view, cx),
+        FoldControls::Always,
+        "「始终显示」必须真的落到内核（只记期望值 = 设置照样不管用）"
+    );
+
+    push(
+        &view,
+        cx,
+        FoldOptions {
+            controls: FoldControls::Never,
+            ..FoldOptions::default()
+        },
+    );
+    assert_eq!(controls(&view, cx), FoldControls::Never, "「从不显示」同样要落地");
+
+    push(&view, cx, FoldOptions::default());
+    assert_eq!(controls(&view, cx), FoldControls::MouseOver, "恢复默认档要能回来");
+}
+
+#[gpui_kit::test]
 fn turning_indent_folding_off_removes_indent_candidates(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     // 纯缩进块，没有括号：候选只能来自缩进这一层
@@ -103,11 +160,11 @@ fn turning_indent_folding_off_removes_indent_candidates(cx: &mut TestAppContext)
         &view,
         cx,
         FoldOptions {
-            show: true,
             overrides: FoldOverrides {
                 indent: Some(false),
                 blocks: Vec::new(),
             },
+            ..FoldOptions::default()
         },
     );
     assert_eq!(
@@ -133,11 +190,11 @@ fn custom_keywords_fold_a_plain_text_document(cx: &mut TestAppContext) {
         &view,
         cx,
         FoldOptions {
-            show: true,
             overrides: FoldOverrides {
                 indent: None,
                 blocks: parse_pairs("START", "STOP"),
             },
+            ..FoldOptions::default()
         },
     );
     assert_eq!(

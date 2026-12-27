@@ -512,12 +512,13 @@ impl AppEditorGateway {
         }
     }
 
-    /// 把折叠开关（`editor.show_folds` / `indent_folding` / `fold_open_keywords` /
-    /// `fold_close_keywords`）重灌到所有**已打开**的编辑视图（折叠接线刀）。
+    /// 把折叠开关（`editor.show_folds` / `show_folding_controls` / `indent_folding` /
+    /// `fold_open_keywords` / `fold_close_keywords`）重灌到所有**已打开**的编辑视图（折叠接线刀）。
     ///
     /// 与 [`Self::reapply_bookmark_options`] / [`Self::reapply_edit_prefs`] 共用工作台那条
-    /// 设置变更插座（不为这四项单开一条）。覆盖层（缩进 / 自定义关键字）决定**候选**，
-    /// 正文收到就重装高亮工厂；总开关由正文渲染时落内核 `set_folding`。
+    /// 设置变更插座（不为这几项单开一条）。覆盖层（缩进 / 自定义关键字）决定**候选**，
+    /// 正文收到就重装高亮工厂；总开关与箭头显示时机由正文渲染时落内核
+    /// （`set_folding` / `set_fold_controls`）。
     pub fn reapply_fold_options(&self, cx: &mut App) {
         let options = fold_options_from_settings(cx);
         let views: Vec<Entity<EditorView>> = self.views.borrow().values().cloned().collect();
@@ -4554,6 +4555,9 @@ fn fold_options_from_settings(cx: &App) -> editor_ui::body::FoldOptions {
     let indent = settings::SettingsService::indent_folding(cx);
     editor_ui::body::FoldOptions {
         show: settings::SettingsService::show_folds(cx),
+        controls: editor_ui::body::fold_controls_from_setting(
+            settings::SettingsService::show_folding_controls(cx),
+        ),
         overrides: editor_model::fold::FoldOverrides {
             indent: (!indent).then_some(false),
             blocks: editor_model::fold::parse_pairs(&opens, &closes),

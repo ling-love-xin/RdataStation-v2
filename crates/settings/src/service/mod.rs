@@ -89,6 +89,9 @@ pub fn value_by_key(settings: &Settings, key: &str) -> Option<SettingValue> {
         Slot::EditorBookmarkColumn => SettingValue::Bool(settings.editor.bookmark_column),
         Slot::EditorShowFolds => SettingValue::Bool(settings.editor.show_folds),
         Slot::EditorIndentFolds => SettingValue::Bool(settings.editor.indent_folding),
+        Slot::EditorShowFoldingControls => {
+            SettingValue::Text(settings.editor.show_folding_controls.clone())
+        }
         Slot::EditorFoldOpenKeywords => {
             SettingValue::Text(settings.editor.fold_open_keywords.clone())
         }
@@ -445,6 +448,7 @@ impl SettingsService {
             | Slot::EditorBookmarkColumn
             | Slot::EditorShowFolds
             | Slot::EditorIndentFolds
+            | Slot::EditorShowFoldingControls
             | Slot::EditorFoldOpenKeywords
             | Slot::EditorFoldCloseKeywords
             | Slot::EditorSoftWrap

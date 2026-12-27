@@ -1,6 +1,7 @@
 use crate::input::{
     DiagnosticColors, DiagnosticEntry, DiagnosticSeverity, DiagnosticTag, DisplayMap,
-    EditorLineNumberRenderer, FoldRange, InputExtras as _, InputModeKind, OverviewRulerLane,
+    EditorLineNumberRenderer, FoldControls, FoldRange, InputExtras as _, InputModeKind,
+    OverviewRulerLane,
 };
 use gpui::Corners;
 use gpui::Half;
@@ -2925,7 +2926,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
     /// - Rendering fold icons (chevron-right for folded, chevron-down for expanded)
     /// - Mouse click handling to toggle fold state
     /// - Cursor style changes on hover
-    /// - Only show icon on hover or for current line
+    /// - Only show icon on hover or for current line (default), always, or never
+    ///   — see `FoldControls`
     fn paint_fold_icons(
         &mut self,
         fold_icon_layout: &mut FoldIconLayout,
@@ -2940,6 +2942,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             &fold_icon_layout.line_number_hitbox,
         );
         let is_hovered = fold_icon_layout.line_number_hitbox.is_hovered(window);
+        // 折叠箭头显示策略（VS Code `editor.showFoldingControls`）：只决定画不画，
+        // 列宽与折叠能力都不动。`Never` 连 hover 重绘都不用登记——没有会变的东西。
+        let controls = self.state.read(cx).fold_controls();
+        if controls == FoldControls::Never {
+            return;
+        }
         let note_rows = fold_icon_layout.fold_note_rows.clone();
         if !fold_icon_layout.icons.is_empty() {
             // Mouse moves do not repaint the editor, so repaint when the pointer
@@ -2956,9 +2964,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             let is_current_line = current_row == Some(*display_row);
             let has_note = note_rows.contains(&*display_row);
 
-            // A folded row stays visible anyway; a row with a note stays visible so
-            // the arrow + underline keeps telling "this fold has a note" off-hover.
-            if !is_hovered && !is_current_line && !*is_folded && !has_note {
+            // `Always` 档恒显。其余档：收起行恒显（它是「已折叠」的状态标记），带说明的行
+            // 恒显（箭头 + 下划线在指针移开后仍在说「这一块有说明」），剩下的只在悬停或当前行出现。
+            let hover_only = !matches!(controls, FoldControls::Always);
+            if hover_only && !is_hovered && !is_current_line && !*is_folded && !has_note {
                 continue;
             }
 

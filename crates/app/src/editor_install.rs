@@ -143,8 +143,8 @@ pub fn install(shared: &Shared, process_timeout_ms: u64) -> Result<(), String> {
                 // 同一个"设置变了"节拍顺手把编辑行为三开关也重灌（刀 D-14）：
                 // 自动换行 / 自动闭合 / 智能缩进在旧栈由 render 同步，新栈原本零消费点。
                 gateway.reapply_edit_prefs(app);
-                // 折叠四项（总开关 / 缩进折叠 / 自定义开闭关键字）同一拍重灌：
-                // 覆盖层决定候选，正文收到即重装高亮工厂；总开关下一帧落内核 `set_folding`。
+                // 折叠五项（总开关 / 缩进折叠 / 自定义开闭关键字 / 箭头显示时机）同一拍重灌：
+                // 覆盖层决定候选，正文收到即重装高亮工厂；总开关与箭头时机下一帧落内核。
                 gateway.reapply_fold_options(app);
                 // 显示行号同一拍重灌（`editor.show_line_numbers`）：内核落值同样在正文渲染时。
                 gateway.reapply_line_numbers(app);

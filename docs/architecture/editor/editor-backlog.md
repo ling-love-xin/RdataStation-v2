@@ -494,6 +494,7 @@ GUTTER_MARKER_HITBOX_WIDTH(18, shows_gutter_column) + gutter_decorations_width(3
 | `editor.glyphMargin` | `false` | `editor.bookmark_column`，本次改为默认 `false` | 已可配，本次对齐 |
 | `editor.lineNumbersMinChars` | RSCode 注释称 5（`textEditor.ts` 内置默认）、workbench 文本编辑器覆盖为 3——**二手转述，未核 VS Code 源码** | `MIN_LINE_NUMBER_DIGITS = 3`（`element.rs:141`，常量） | 按 workbench 档 3 对齐，且比内置默认 5 窄；常量够用，不做 patch |
 | `editor.lineDecorationsWidth` | RSCode 取 `DECORATIONS_WIDTH = 26.`——同为二手转述 | 折叠 18 + 装饰 3 = 21 | 比 26 窄，无需加宽；常量够用，不做 patch |
+| `editor.showFoldingControls` | `mouseover` | `editor.show_folding_controls`，默认 `mouseover`（2026-12-27 新增） | 三档全接出（见上表），此前只有「悬停才显」一档 |
 
 所以「预留 API」这件事在本仓库的结论是：唯一真差异是 glyph margin（已有设置项），另两项我们是更窄的一侧，
 把 `MIN_LINE_NUMBER_DIGITS` / `FOLD_ICON_HITBOX_WIDTH` / `gutter_decorations_width` 参数化只增加 vendor
@@ -505,10 +506,23 @@ RSCode（`rokartur/rscode`，GPUI 重写 VS Code）作参照：它也没把这�
 这套做法只在它自持布局时成立；我们的宽度由 gpui-kit `layout_line_numbers()` 内部算，要走同款得先把
 布局挪出来，属重构，不在本次对齐范围内。
 
-对齐后仍与 VS Code 有差距的一点：折叠箭头 `element.rs:2961` 的条件是
+对齐后仍与 VS Code 有差距的一点（**2026-12-27 已补上第三档**）：折叠箭头 `element.rs` 原条件是
 `!is_hovered && !is_current_line && !is_folded && !has_note` 即 `continue`——只在悬停行号槽 / 当前行 /
-已折叠行 / 带折叠说明的行显示，与 VS Code 一致（VSCode 同样是 hover 才显）。若现场「看不到折叠符号」
-发生在 hover 行号区时，则不是原生语义而是 hover 命中问题，需另查 gutter hitbox。
+已折叠行 / 带折叠说明的行显示，这正是 VS Code `showFoldingControls: mouseover` 的语义。用户在真机上看
+「找不到折叠符号」，于是把 VS Code 的三档一并接出：新增设置项 `editor.show_folding_controls`
+（`always` / `mouseover` / `never`，默认 `mouseover`），落点是 vendor 私有 patch
+`FoldControls` 枚举 + `InputBaseState::set_fold_controls` / `fold_controls()`（`input/base/state.rs`）
+与 `paint_fold_icons` 的绘制判据（`input/base/element.rs`）。
+
+| 档 | 行为 |
+| --- | --- |
+| `always` | 有折叠候选的行恒显箭头 |
+| `mouseover`（默认） | 悬停行号槽 / 当前行 / 已折起行 / 带折叠说明的行才显（= 原行为） |
+| `never` | 一个箭头都不画；`paint_fold_icons` 直接早退，连 hover 重绘都不登记 |
+
+三档都**不动列宽**（折叠槽恒按 `FOLD_ICON_HITBOX_WIDTH` 占位）、**不动折叠能力**：`Ctrl+Shift+[` /
+`Ctrl+Shift+]` / 命令面板的折叠展开照常可用，切档也不会丢已有折起态。若 `mouseover` 档下现场
+「悬停行号区也看不到箭头」，那仍不是语义问题而是 hover 命中问题，需另查 gutter hitbox。
 
 **缓存初值不能跟着设置默认值改**：`crates/editor/ui/src/panel/view/bookmarks.rs` 的
 `BookmarkOptions::default()` 里 `always_column` 必须保持 `true`（= 内核 `EditorState` 出厂

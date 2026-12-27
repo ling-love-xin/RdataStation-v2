@@ -59,7 +59,7 @@
 | ⬜ | V-4 | 列类型不匹配警示行可见 | 打开列编辑对话框并造出类型冲突：警示行出现且文案可读（不是高度占了但没字） | `rds-analytics-resource` 的 `column_dialog_shows_type_mismatch_warning` |
 | ⬜ | V-5 | 标题栏折叠后正文可还原 | 连接对话框点标题行折叠 → 正文收起；再点一次 → 正文完整回来 | `header_interaction::clicking_the_title_row_collapses_and_restores` |
 | ⬜ | V-6 | 书签图标在行号栏最左侧 | **两档都要走**（设置 → 编辑器 → 书签列）。**开档**：有书签的行图标贴 gutter 最左、行号整体右移一列。**关档（默认）**：列宽恒为 0，行号区不随书签增减移动（加/删书签时文本区不得横向跳），书签只剩行级 accent 条带（`set_bookmarks` 3px）与书签管理器，行号点击不被吞 | `element.rs` 的 `GutterMarkerLayout.column_width`、`marker_column_x = origin_x`；两态语义见 `editor-backlog.md` §15.7 |
-| ⬜ | V-7 | 有说明的折叠行：箭头常显 + 下方一道横线 | 带说明的折叠行箭头**常显**（不受 hover 影响），箭头下方 9×1.5 的横线可见；无说明的可折叠行仍只在 hover / 当前行 / 已折叠时显箭头。**关档下横线也要在**：它画在折叠列、不占书签列宽度（`4632a08f` 把它的收集提到早退之前） | `GUTTER_FOLD_NOTE_UNDERLINE_WIDTH 9` / `HEIGHT 1.5`、`FoldIconLayout.fold_note_rows`、`GutterMarkerLayout.fold_notes` |
+| ⬜ | V-7 | 有说明的折叠行：箭头常显 + 下方一道横线 | 带说明的折叠行箭头**常显**（不受 hover 影响），箭头下方 9×1.5 的横线可见；**无说明的可折叠行按 `editor.show_folding_controls` 当前档判**（`mouseover` 只在 hover / 当前行 / 已折叠时显；`always` 恒显；`never` 一个箭头都不画——三种都要走一遍）。**关档下横线也要在**：它画在折叠列、不占书签列宽度（`4632a08f` 把它的收集提到早退之前） | `GUTTER_FOLD_NOTE_UNDERLINE_WIDTH 9` / `HEIGHT 1.5`、`FoldIconLayout.fold_note_rows`、`GutterMarkerLayout.fold_notes`、`folding_arrow_visibility_reaches_the_kernel` |
 | ⬜ | V-8 | 书签悬停说明气泡 | **开档**下指针停在有说明的书签行 → 该行下方、书签列右侧浮出淡色气泡（长文本截断带 `…`）；设置里关掉 `editor.bookmark_hover_note` 后气泡不再出现。**关档下没有气泡**：气泡的 note 取自 `layout.markers`，而零宽列早退时不登记 markers；书签管理器「跳转」钉住的说明（`set_gutter_note_pin`）同理只在开档可见 | `bookmark_hover_note_setting_off_strips_note`（自动化已绿，视觉未验）、`bookmark_navigation_pins_the_note_of_the_target_line` |
 
 **已由自动化覆盖、不需要肉眼重复的部分**：书签投影 / 单击切换 / Shift 弹说明三条用例已绿
