@@ -12,7 +12,7 @@ use gpui::{
 };
 use gpui::{
     HighlightStyle, Hitbox, HitboxBehavior, Hsla, InteractiveElement, IntoElement, LayoutId,
-LongPressEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
+    LongPressEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
     ParentElement as _, Path, Pixels, Point, Position, ShapedLine, SharedString, Size,
     StrikethroughStyle, Style, Styled as _, TextAlign, TextRun, TextStyle, TouchDragEvent,
     TouchPhase, TransformationMatrix, UnderlineStyle, Window, fill, point, px, relative, size,
@@ -33,7 +33,7 @@ use crate::{
 };
 
 use super::{
-GutterColumn, GutterMarkerKind, InputBaseState, PrepaintCaretGeometry, RangeDecorationStyle,
+    GutterColumn, GutterMarkerKind, InputBaseState, PrepaintCaretGeometry, RangeDecorationStyle,
     TextDecoration,
     layout::{LastLayout, WhitespaceIndicators},
     mode::LayoutMode,
@@ -1438,7 +1438,6 @@ fn gutter_note_hover_ready(
     }
 }
 
-
 impl<M: InputModeKind> TextElement<M> {
     pub(super) fn new(state: Entity<InputBaseState<M>>) -> Self {
         Self {
@@ -2285,7 +2284,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             line_number_width += FOLD_ICON_HITBOX_WIDTH
         }
 
-// Gutter markers get a column of their own to the left of the fold icons.
+        // Gutter markers get a column of their own to the left of the fold icons.
         // 代码编辑器默认常显（零标记也留位，空行可悬停加书签）；关掉开关才回到
         // 「有标记才留宽」。
         if state.shows_gutter_column() {
@@ -4218,30 +4217,30 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         // 落地后常显该行说明，不必再手动悬停（指针一动 pin 即失效，见 state）。
         // 两种来源口径不同：hover 要停满 `GUTTER_NOTE_HOVER_DELAY` 才显示（划过不弹），
         // pin 是「刚跳过来」，落地即显示、不等延迟。
-        let hovered_now = gutter_hovered_row(&layout.marker_hitbox, top, last_layout.line_height, window);
-        let pinned_row = state
-            .gutter_note_pin()
-            .and_then(|line| layout.rows.iter().position(|buffer_line| *buffer_line == line));
+        let hovered_now =
+            gutter_hovered_row(&layout.marker_hitbox, top, last_layout.line_height, window);
+        let pinned_row = state.gutter_note_pin().and_then(|line| {
+            layout
+                .rows
+                .iter()
+                .position(|buffer_line| *buffer_line == line)
+        });
         let note_row = hovered_now.or(pinned_row);
         if let Some(note_row) = note_row {
-            let note = layout
-                .rows
-                .get(note_row)
-                .copied()
-                .and_then(|buffer_line| {
-                    layout
-                        .markers
-                        .iter()
-                        .find(|(line, kind, note)| {
-                            *line == buffer_line
-                                && !note.is_empty()
-                                && matches!(
-                                    kind,
-                                    GutterMarkerKind::Bookmark | GutterMarkerKind::BookmarkNote
-                                )
-                        })
-                        .map(|(_, _, note)| note.clone())
-                });
+            let note = layout.rows.get(note_row).copied().and_then(|buffer_line| {
+                layout
+                    .markers
+                    .iter()
+                    .find(|(line, kind, note)| {
+                        *line == buffer_line
+                            && !note.is_empty()
+                            && matches!(
+                                kind,
+                                GutterMarkerKind::Bookmark | GutterMarkerKind::BookmarkNote
+                            )
+                    })
+                    .map(|(_, _, note)| note.clone())
+            });
             if let Some(note) = note {
                 // hover 来的说明要等延迟：同一行停满 `GUTTER_NOTE_HOVER_DELAY` 才弹。
                 // 未到点就不画并申请下一帧（指针不动时没有鼠标事件，只能靠帧推进计时）；
@@ -4277,7 +4276,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     underline: None,
                     strikethrough: None,
                 }];
-                let shaped = window.text_system().shape_line(note_text, font_size, &runs, None);
+                let shaped = window
+                    .text_system()
+                    .shape_line(note_text, font_size, &runs, None);
                 let note_width = shaped.width + GUTTER_NOTE_POPOVER_PADDING_X * 2.;
                 let note_height = last_layout.line_height + GUTTER_NOTE_POPOVER_PADDING_Y * 2.;
                 let mut note_x = origin_x + last_layout.line_number_width + px(6.);
@@ -4455,7 +4456,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             );
         }
     }
-
 }
 
 /// Layout data for a single caret, produced by [`TextElement::layout_cursors`].
@@ -5920,7 +5920,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                     }
                 }
 
-let x = line_number_x(&prepaint.last_layout, folding, line_no.width);
+                let x = line_number_x(&prepaint.last_layout, folding, line_no.width);
                 // 书签列占住 gutter 最左侧，行号数字整体右移，书签才读作「行号左边」。
                 let p = point(
                     input_bounds.origin.x + x + prepaint.gutter_marker_layout.column_width,
@@ -5942,7 +5942,7 @@ let x = line_number_x(&prepaint.last_layout, folding, line_no.width);
             cx,
         );
 
-// Paint gutter markers (bookmarks always, faint hint under the pointer)
+        // Paint gutter markers (bookmarks always, faint hint under the pointer)
         self.paint_gutter_markers(&prepaint.gutter_marker_layout, window, cx);
 
         for (bounds, icon, color) in std::mem::take(&mut prepaint.line_decoration_layout.icons) {
