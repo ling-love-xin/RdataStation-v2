@@ -369,24 +369,38 @@ pub fn row_number_menu_items(row_number: &str) -> Vec<ContextMenuItem> {
     }]
 }
 
-/// 行号槽的冻结动作：gpui-kit 只支持顶部连续行，因此语义是“冻结到当前行”。
-pub(crate) fn row_freeze_menu_item(row: usize, frozen_rows: usize) -> ContextMenuItem {
+/// 行号槽的冻结动作：稳定提供“冻结首行”，并在非首行或冻结边界提供“冻结到当前行/取消”。
+///
+/// gpui-kit 只支持顶部连续行，因此区间冻结的语义始终是顶部前缀。
+pub fn row_freeze_menu_items(row: usize, frozen_rows: usize) -> Vec<ContextMenuItem> {
+    let mut items = vec![ContextMenuItem {
+        label: "冻结首行".to_string(),
+        action: ContextAction::FreezeRowsThrough(1),
+        separator_before: true,
+        disabled: false,
+    }];
+
     let is_boundary = frozen_rows > 0 && row + 1 == frozen_rows;
-    if is_boundary {
-        ContextMenuItem {
-            label: format!("取消冻结前 {frozen_rows} 行"),
-            action: ContextAction::UnfreezeRows,
-            separator_before: true,
-            disabled: false,
-        }
-    } else {
-        ContextMenuItem {
-            label: format!("冻结至第 {} 行", row + 1),
-            action: ContextAction::FreezeRowsThrough(row + 1),
-            separator_before: true,
-            disabled: false,
-        }
+    if row > 0 || is_boundary {
+        let item = if is_boundary {
+            ContextMenuItem {
+                label: format!("取消冻结前 {frozen_rows} 行"),
+                action: ContextAction::UnfreezeRows,
+                separator_before: false,
+                disabled: false,
+            }
+        } else {
+            ContextMenuItem {
+                label: format!("冻结至第 {} 行", row + 1),
+                action: ContextAction::FreezeRowsThrough(row + 1),
+                separator_before: false,
+                disabled: false,
+            }
+        };
+        items.push(item);
     }
+
+    items
 }
 /// 右键菜单的项（**纯函数**：有什么、叫什么都在这里定，界面只负责画）
 ///
@@ -1175,11 +1189,11 @@ pub(crate) fn context_menu(
     // 早退路径，不进 [`context_menu_items`]——那个纯函数回答的是「这一格数据能干什么」。
     if ResultGridDelegate::is_row_number(col) {
         let number = delegate.cell(row, col);
-        let freeze_item = row_freeze_menu_item(row, delegate.frozen_rows());
+        let freeze_items = row_freeze_menu_items(row, delegate.frozen_rows());
         let mut menu = menu;
         for item in row_number_menu_items(&number)
             .into_iter()
-            .chain(std::iter::once(freeze_item))
+            .chain(freeze_items)
         {
             if item.separator_before {
                 menu = menu.separator();

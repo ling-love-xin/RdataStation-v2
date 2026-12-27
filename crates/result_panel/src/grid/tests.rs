@@ -25,9 +25,9 @@ use crate::grid::{
     column_browser_menu_items, column_distinct_values, column_menu_items, column_stats,
     column_stats_from_values, context_menu_items, duration_text, filter_panel_menu_item,
     filter_settings_menu_items, filters_menu_items, format_cell_text, format_cell_text_with,
-    layout_presentation_menu_items, reset_cell_applicable, row_action_state, row_number_menu_items,
-    row_target_state, selection_stat_menu_items, selection_statistics, stats_lines,
-    status_action_placeholders, status_segments, thousands, validate_edit_value,
+    layout_presentation_menu_items, reset_cell_applicable, row_action_state, row_freeze_menu_items,
+    row_number_menu_items, row_target_state, selection_stat_menu_items, selection_statistics,
+    stats_lines, status_action_placeholders, status_segments, thousands, validate_edit_value,
 };
 use crate::ports::{FindCriteria, Presentation};
 use crate::rowset::{LocalRow, LocalRowSet, RowRef};
@@ -2682,6 +2682,41 @@ fn row_number_menu_offers_copying_the_visible_row_number() {
         !ctx.iter()
             .any(|i| matches!(i.action, ContextAction::CopyRowNumber(_)))
     );
+}
+
+#[test]
+fn row_freeze_menu_always_offers_first_row_without_duplicating_it() {
+    let items = row_freeze_menu_items(3, 0);
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].label, "冻结首行");
+    assert_eq!(items[0].action, ContextAction::FreezeRowsThrough(1));
+    assert!(items[0].separator_before);
+    assert_eq!(items[1].label, "冻结至第 4 行");
+    assert_eq!(items[1].action, ContextAction::FreezeRowsThrough(4));
+    assert!(!items[1].separator_before);
+
+    let first_row = row_freeze_menu_items(0, 0);
+    assert_eq!(
+        first_row.len(),
+        1,
+        "首行右键不重复展示等价的“冻结至第 1 行”"
+    );
+    assert_eq!(first_row[0].action, ContextAction::FreezeRowsThrough(1));
+
+    let boundary = row_freeze_menu_items(2, 3);
+    assert_eq!(boundary.len(), 2);
+    assert_eq!(boundary[0].action, ContextAction::FreezeRowsThrough(1));
+    assert_eq!(boundary[1].label, "取消冻结前 3 行");
+    assert_eq!(boundary[1].action, ContextAction::UnfreezeRows);
+    assert!(!boundary[1].separator_before);
+
+    let first_boundary = row_freeze_menu_items(0, 1);
+    assert_eq!(first_boundary.len(), 2);
+    assert_eq!(
+        first_boundary[0].action,
+        ContextAction::FreezeRowsThrough(1)
+    );
+    assert_eq!(first_boundary[1].action, ContextAction::UnfreezeRows);
 }
 
 /// 列头菜单筛选段：值列表（去重取值，按出现顺序）平铺成「按值筛选「值」」项，
