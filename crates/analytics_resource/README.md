@@ -15,7 +15,7 @@
 | kind | 本体在哪 | 复现强度 | 状态 |
 | --- | --- | --- | --- |
 | `file` | `{项目}/resources/` + `{项目}/.RSmeta/cas/`（归档后**消费草稿**，资产库只留一份只读本体；CAS 存内容与 `rds-file-meta` sidecar；`reference`：本体留原位、只存元数据） | **强**：内容冻结；文件版本按字节 sha256，`manifest` 同时收文件元数据；取回生成 lease；`reference` 读源 + 指纹校验 | ✅ 第一期 |
-| `analytics_table` | **分析库里的持久表**（项目侧 `{项目}/.RSmeta/analytics.duckdb`；全局侧 `<RDS_HOME>/data/system/analytics.duckdb`），表名登记在 `analytics_table` 列 | **强**（与 `file` 同级）：表在库内即冻结；取样走 `SampleSource::on_duckdb`，不按路径读 | ✅ 表名列已落；打开 / 查看统计已通 |
+| `analytics_table` | **分析库里的持久表 / CAS parquet 快照**（项目侧 `{项目}/.RSmeta/analytics.duckdb`；全局侧 2026-12-10 起是 `{system}/cas` 里的 parquet，`analytics_table = cas:<sha256>`，全局 DuckDB 已退役），定位登记在 `analytics_table` 列 | **强**（与 `file` 同级）：表在库内 / 快照在 CAS 即冻结；取样走 `SampleSource::on_duckdb`（parquet 形态解成本机路径 `read_parquet`），不按路径读 | ✅ 两档本体都已落；打开 / 查看统计已通 |
 | ~~`table_ref`~~ | ~~远端（不在本机）~~ | ~~**弱**~~ | ❌ 划掉：跨文件表引用属编辑器 / 联邦层语义（代码保留兼容读取，**不进筛选菜单**） |
 
 > **2026-11-16 口径收口（2026-11-27 文件 CAS 修订）**：`analysis` 档不再存在。它的本体一直是
@@ -101,38 +101,42 @@
 - 文件版本内容只存 CAS + manifest，**所有版本默认永久保留**；旧 `resources/versions/<id>/<v>/` 副本目录已删除，不再按份数裁剪。
 - `KeepVersions` 只作用于**表型**资产（全局表裁剪）：文件归档与版本还原不再接受保留策略，归档对话框也没有「保留历史内容」这一项。
 
-### 7. 全局实例：一版一张表（G2，2026-11-16）
+### 7. 全局实例：一版一份不可变快照（G2，2026-11-16；2026-12-10 改 parquet）
 
 跨项目只允许「项目 A → 全局 → 项目 B」，**每层版本各自编号**（A 的 v5 升级成全局 v1，再下发成 B 的 v1）。
 
-全局侧按版本铺表：每次升级落一张**新表** `res_<描述>_<yyyymmddHHMMSS>`，历史版本的表**不删**——
-「回到 v3 看数据」才有东西可看。登记行的 `name` 仍是资产名（列表 / 筛选 / 同名链版本号都靠它），
-表名单独记在 `analytics_table` 列（升级侧在 [`global/promote.rs`](src/global/promote.rs)，表快照链在
+全局侧按版本冻结快照：每次升级落一份**新的不可变副本**——2026-12-10 全局 DuckDB 退役后，
+它就是 CAS 里的 parquet（登记列 `analytics_table = cas:<sha256>`），历史版本的快照**不删**——
+「回到 v3 看数据」才有东西可看。登记行的 `name` 仍是资产名（列表 / 筛选 / **表型的同名链版本号**
+靠它；全局文件链改按 `parent_resource_id` 父链，见下），
+快照定位单独记在 `analytics_table` 列（升级侧在 [`global/promote.rs`](src/global/promote.rs)，表快照链在
 [`global/table_asset.rs`](src/global/table_asset.rs)）：
 
-| 场景 | 表名从哪来 |
+| 场景 | 快照从哪来 |
 | --- | --- |
-| 新升级 | `res_<slug>_<时间戳>`；同一秒撞名时追加 `_v<版本>` |
-| 读取（分发 / 打开 / 统计） | 一律按登记行 `analytics_table` 反查 |
+| 新升级 | 项目源 → `{system}/cas` 的 parquet（内容寻址，按 sha256 去重） |
+| 读取（分发 / 打开 / 统计） | 一律按登记行 `analytics_table` 反查；`cas:` 在打开时解析成本机路径 |
 | 迁移 `global/034` 之前的老行 | `analytics_table = name`（那时表名就等于资产名），读取面另有 `name` 回退 |
+| 表形态存量行（`rds_global.res_*`） | 只作历史记录：`present()` 恒 `false`、`read_expr()` 报错，提示重新升级 |
 
 项目侧的 `res_` 持久表名走同一条口径（**保留中文**，`engine` 的
 `sanitize_persistent_description`）：临时表名那把 ASCII 尺子只留给 `tmp_q_` / `tmp_i_`
 （它们要以裸名内联进 SQL、也不给人看），而持久表名要 `persistent_table_label` 反解成
 「订单明细 · 2026-11-15 10:30:00」——描述被抹成 `tmp` 的话，一屏几十张表全叫同一个名字。
 
-连带的口径变化：**升级冲突只剩登记层**（表名带时间戳，「全局表被同名对象占用」不再可能）；
-**覆盖式升级不再删旧表**（只软删旧登记），版本链按同名接续。
+连带的口径变化：**升级冲突只剩登记层**（`StaleBase` / `Conflict` 都判在登记与 head 版本上）；
+**覆盖 = 同一 `asset_id` 追加一版**（`append_global_table` 更新 head，不再软删旧登记），版本链按同名接续。
 
 > **2026-12-10 更新（全局 DuckDB 库退役）**：全局表资产的快照只剩一种可读形态——CAS 里的
-> parquet（登记列 `analytics_table = cas:<sha256>`）。历史上面向 `rds_global` 的读取路径已删：
-> 表形态存量行的 `present()` 恒 `false`、`read_expr()` 直接报错，打开 / 分发统一提示
-> “请重新升级一次生成 parquet 快照”。本节下文出现的 `on_global` / `rds_global.res_*` 属历史记录。
+> parquet。历史上面向 `rds_global` 的读取路径已删：表形态存量行的 `present()` 恒 `false`、
+> `read_expr()` 直接报错，打开 / 分发统一提示“请重新升级一次生成 parquet 快照”。
+> 本节下文出现的 `on_global` / `rds_global.res_*` 属历史记录。
 
-代价要说清：一版一张表 = 每版一份全量副本，全局库随版本数线性增长；**裁剪交给 `KeepVersions`**
-那套策略（`prune_version_tables`，升级成功后按设置执行，见「能力状态」）：
-只删更早版本的**表**，当前版本那张是本体、永远留，登记行与版本快照一条不删——被清掉的那版
-在分发时报「已被保留策略清理」，元数据仍在、版本链还看得见。
+代价要说清：一版一份快照 = 每版一份全量 parquet，**CAS 随版本数线性增长**（全局登记库不跟着涨）；
+**裁剪交给 `KeepVersions`** 那套策略（`prune_version_tables`，升级成功后按设置执行，见「能力状态」）：
+删的是更早版本的**版本行**（`table_asset_versions`），当前 head 与被 pin / 被 fork 的版本永远留；
+物理快照由 `jobs::table_gc` 按引用计数回收——版本行已删、快照还在 grace 内时，
+分发报「已被保留策略清理」，元数据仍在、版本链仍看得见。
 
 **全局 file-first（2026-11-27）**：文件型资产发布到全局时不再走“内容表 + `analytics_table`”，
 而是项目 manifest → 全局 CAS（`{system}/cas`）+ 全局 `file_asset_versions`；全局行
@@ -248,10 +252,10 @@ pin 全局版本（`global/refs.rs`、迁移 `global/038_analytics_global_refs.s
 | **默认排序 + 分组折叠记忆**【P2.4】`resources.default_sort`（面板里点排序即写回；“默认排序” = 上次用的那个）与 `resources.collapsed_groups`（折叠态，按项目分桶）；两者都是构造期注入 + 用户动作写回（注入不写，避免回声） | —（默认分组已落地；设置架构 §14 Q7 的历史待确认项已关闭） |
 | 回收站语义（项目级一套 + `origin` 归属；软删登记行保归属，永久删除连关联一起清） | 回收站自动清理策略（按时间 / 容量，后续刀） |
 | 迁移 020 + 新列接入（写入 + 读取 + 按本体路径查重） | `kind` 过滤的**存储层**入口（面板已能按 kind 筛可见行，SQL 未接，后续刀） |
-| **全局一版一张表**【刀 4 + 2026-11-25；2026-12-10 改 parquet】原形态是每版建一张 `rds_global.res_<描述>_<时间戳>`；全局 DuckDB 库退役后，一版 = 一个 CAS parquet + 一条 manifest，`analytics_table` 记 `cas:<sha256>`；升级冲突只剩登记层，覆盖只软删登记；表形态存量行不能再打开（提示重新升级）；**全局实例删除已落**（`global/delete.rs` + 详情危险区 + 列表右键「从全局实例删除…」，见下） | — |
-| **表型 `KeepVersions`**【刀 6】`prune_version_tables`：升级成功后按设置里的保留策略裁掉更早版本的**表**；当前版本那张是「本体」永远留，`keep` 数历史份数（`MetadataOnly` 只留当前一张）；**登记行与版本快照一条不删**；内容被清的那版分发时报「已被保留策略清理」而不是 DuckDB Catalog Error；裁剪失败只记日志，不回滚升级 | — |
+| **全局一版一份快照**【刀 4 + 2026-11-25；2026-12-10 改 parquet】原形态是每版建一张 `rds_global.res_<描述>_<时间戳>`；全局 DuckDB 库退役后，一版 = 一个 CAS parquet + 一条 manifest，`analytics_table` 记 `cas:<sha256>`；升级冲突只剩登记层（`StaleBase` / `Conflict`），覆盖 = 同一 `asset_id` 追加一版；表形态存量行不能再打开（提示重新升级）；**全局实例删除已落**（`global/delete.rs` + 详情危险区 + 列表右键「从全局实例删除…」，见下） | — |
+| **表型 `KeepVersions`**【刀 6】`prune_version_tables`：升级成功后按设置里的保留策略裁掉更早版本的**版本行**（`table_asset_versions`）；当前 head 是「本体」永远留，`keep` 数历史份数（`MetadataOnly` 只留当前一版）；**被项目 pin / 被 fork 引用的版本不裁**，登记行不删；物理快照交 `jobs::table_gc` 按引用计数回收；版本行被清的那版分发时报「已被保留策略清理」而不是 DuckDB Catalog Error；裁剪失败只记日志，不回滚升级 | — |
 | **表型动作判据 + 回收站闭环**【2026-11-25】`ActionContext` 增 `has_table`，「有本体」= 文件或分析库表：打开 / 升级 / 详情删除走 `has_body`，取回只认文件本体（表型置灰并给「去 SQL 里改数据」提示）；回收站 `tbl:` 条目只软删登记、分析库表保留，还原 / 永久删除按 `has_payload` 分派提示；**还原前只读挂载项目分析库预检表是否还在**，撞锁拿不到就不拦还原 | — |
-| **全局实例删除 → 回收站**【2026-11-26】`trash_global` 只软删当前活跃行、表与版本快照保留，manifest 落 `data/trash/global/`；`restore_global` 先校验表在再复活登记；`purge_global` 才逐张 `DROP` 同名各版表并清单 / 登记 / 分发回执；UI 动作改「移入全局回收站…」；**`delete_global` 旧硬删入口已撤**，全局删除只剩「移入 → 回收站永久删除」一条路 | 回收站 TTL；被 pin 跳过只在回执报数 |
+| **全局实例删除 → 回收站**【2026-11-26；2026-12-10 改快照】`trash_global` 只软删当前活跃行、表与版本快照保留，manifest 落 `data/trash/global/`；`restore_global` 先校验本体在再复活登记；`purge_global` **只清登记 / 版本行 / 分发回执**，物理快照交 `jobs::table_gc`（无引用且过 grace 才回收），不再逐张 `DROP`；UI 动作改「移入全局回收站…」；**`delete_global` 旧硬删入口已撤**，全局删除只剩「移入 → 回收站永久删除」一条路 | 回收站 TTL；被 pin 跳过只在回执报数 |
 | **全局 file-first**【2026-11-27】`global/file.rs`：`publish_file` 从项目 manifest 导入全局 CAS（按 hash 去重），全局行 `kind='file'`、`analytics_table=NULL`；无 manifest 的旧源文件现算单文件清单。`base_global_version` 不匹配返回 `StaleBase`，不覆盖 head；`fork_file` 复用 manifest 生成新资产、原 head 不动；`checkout_file` 物化到项目草稿并写项目/全局两道 lease；`distribute` 对文件行从 CAS 物化，不再要求内容表存在；`restore_file_version` 从历史 manifest 生成新 head。迁移 `global/040` | 旧 `analysis + file` 混合行迁移、派生表独立创建留 M5 |
 | **全局文件回收站与取回守卫**【2026-11-27】`trash_global` 可收文件型（当前物化本体进 `data/trash/global`，CAS 对象跨版本共享不搬），`restore_global` 移回，`purge_global` 前检查 `global_checkout_leases` 活跃取回（有则 `LeaseActive`）；`global_trash_root` 从 `system_dir.parent()/trash/global` 推导，测试隔离 | TTL；按来源分组 / 筛选 |
 | **刷新覆盖全部存活资产**【2026-11-27】`run_refresh` 改读 `list_alive_resources()`：文件 / 表 / `table_ref` 每个 head 按 **id** 独立成行，不再按显示名去重吞掉同名资产；项目表行一次装 `all_table_asset_versions()` 补版本链，详情历史数与时间线来自表版本链。表归档完成与快照回填都会触发资源面板 / 数据对象面板跟进 | —（刷新仍是全量扫描，未做增量） |
@@ -259,16 +263,16 @@ pin 全局版本（`global/refs.rs`、迁移 `global/038_analytics_global_refs.s
 | **文件 CAS GC 与跨介质补偿**【2026-11-27】`CasStore::gc` mark-sweep：按 `file_asset_versions` / 全局 manifest 引用保留 manifest 及全部 entry blob，超 24h grace 的孤儿 manifest / blob / staging 才删，解析失败一律保留；`jobs/file_gc.rs` 随表 GC 的小时节流跑项目 + 全局两侧。`global/distribute` 文件登记失败回删已物化文件，`global/promote` 登记失败回滚新建快照表，避免「文件 / 表在、资产不在」 | GC 只在后台节流触发，purge 后不会立即回收（24h grace 内保留） |
 | **项目文件任意两版对比**【2026-11-27】版本历史对话框 Shift+点一行设「对比基准」（再点取消），选中另一行后「与基准 vN 对比…」；两版由后端按版本号排成旧→新，旧侧 / 新侧都走 manifest 物化（新侧是当前版本时读本体）；同一版拒绝对比 | 行级 diff 对超大文件未加超时 / 采样阈值 |
 | **全局独立版本历史与对比**【2026-11-27】全局行也有版本历史入口：`VersionsJob` / `VersionDiffJob` 在项目库取不到该 id 时回退全局实例，`VersionRows.global` 标记来源；文件走 `file_asset_versions` 链、表走 `table_asset_versions` 链，任意两版对比（文件读 CAS manifest、表走 `table_version_diff`）。全局 scope 可「恢复为当前版本」（按表 / 文件路由到 `restore_global_table_version` / `restore_global_file_version`，旧版保留）；取回 / 分析 / 固化仍只在项目实例 | 全局历史暂不提供按版本 / 时间过滤；「取回到项目」仍走详情动作，不在历史对话框 |
-| **全局文件历史版本恢复**【2026-11-27】只认 manifest：`restore_file_version` 从历史 manifest 生成新 head（旧版行与 CAS 对象保留）；无 manifest 的旧版本直接拒绝恢复，旧 `resources/versions/<asset>/vN` 回退已删除。详情时间线读 `file_asset_versions` 最近 3 条，选中可还原版即「恢复为 vN+1」；完整历史与恢复在版本对话框 | 详情只列最近 3 条；版本对话框承担完整历史 |
-| **全局表历史版本恢复**【2026-11-26】`restore_global_table_version(name, N)` 从快照取旧表名，校验旧表还在后 `CREATE TABLE rds_global.<新表> AS SELECT * FROM rds_global.<旧表>`，软删旧活跃行、登记新版本（版本号 +1）；旧表 / 旧登记 / 快照全留；旧表被裁或快照缺表名明确拒绝；文件型走 `restore_global_file_version`；详情时间线读 `table_asset_versions` 最近 3 条，选中可还原版即「恢复为 vN+1」；完整历史与恢复在版本对话框 | 详情只列最近 3 条；版本对话框承担完整历史 |
+| **全局文件历史版本恢复**【2026-11-27】只认 manifest：`restore_file_version` 从历史 manifest 生成新 head（旧版行与 CAS 对象保留）；无 manifest 的旧版本直接拒绝恢复；旧 `resources/versions/<asset>/vN` 回退是**历史形态，已删除**。详情时间线读 `file_asset_versions` 最近 3 条，选中可还原版即「恢复为 vN+1」；完整历史与恢复在版本对话框 | 详情只列最近 3 条；版本对话框承担完整历史 |
+| **全局表历史版本恢复**【2026-11-26；2026-12-10 改零复制】`restore_global_table_version(name, N)` 取该版快照（`table_asset_versions` → `table_snapshots`），校验快照仍在本机后**追加一条新版本指向它**（`asset_id` 不变、版本号 +1），不 CTAS、不软删旧行；旧快照 / 旧版本行 / 登记全留；快照被裁或 manifest 缺失明确拒绝；文件型走 `restore_global_file_version`（复用旧 manifest 生成新 head）；详情时间线读 `table_asset_versions` 最近 3 条，选中可还原版即「恢复为 vN+1」；完整历史与恢复在版本对话框 | 详情只列最近 3 条；版本对话框承担完整历史 |
 | **来源链浏览 + 分发谱系**【刀 3 + 2026-11-25】`origin_kind` + `origin_ref` 记**直接上游**那一跳（全局行 `project` + 资源 id/版本；项目行 `global` + 实例/版本），详情「来源」区多一行「上游」；详情动作区「查看来源链…」按 id 在面板快照里逐跳往上追（最多 8 跳、防环；上游不在快照时如实灰显并注明可能已删除或在别的项目）；分发成功后补记 `derived_from`（项目产物 → 全局上游，失败只告警不回滚分发） | 升级路径尚无 `derived_from`（产物落在全局库，项目侧没有对应行可挂） |
-| **表型升级**【刀 5c + 2026-11-26】本体是项目分析库里一张表的存档也能升级：所有权收口后项目库与全局库同根，项目会话直接 `CREATE TABLE rds_global.<版本表> AS SELECT * FROM analytics.<源表>`；冲突 / 覆盖 / 版本号 / 登记 / 裁剪与文件型升级同口径；不再导出 parquet、不再先锁进程单例 | — |
+| **表型升级**【刀 5c + 2026-11-26；2026-12-10 改 parquet】本体是项目分析库里一张表的存档也能升级：工作线程用项目写连接算 manifest、把源表导出 parquet 到系统 CAS，登记 `analytics_table = cas:<sha256>`；项目源表原样保留、不经中转表、不锁进程单例；冲突 / 覆盖 / 版本号 / 登记 / 裁剪与文件型升级同口径 | — |
 | **数据对象面板的单一升级路径**【刀 7 / 刀 12】场景 3 在面板里闭环：会话表（结果集 / 洞察产物）→「存为表」（整表搬进项目库，成功顺手重取面板清单）。面板上**只有这一条升级路径**——「升级」的唯一含义是临时对象 → 项目持久表；全局升级入口在资产库：详情动作区与列表右键「升级到全局…」（`detail_actions::request_promote_to_global`），刀 12 撤掉了面板里那个第二个入口（同一动作两处语义会互相打脸） | 面板不再提供全局升级；文件型与表型资产都走资产库那两条入口 |
 | 行映射从 v1 的 4 份收敛为 1 份；测试库跑齐 007 + 020 | —（测试库现跑齐 007 + 020 + 023 + 024 + 027–030） |
 | 继承缺陷修复：分页除零与负数、`LIKE` 转义、连接嵌套、更新无事务、影响 0 行不报错、`parent_version_id` 语义、JSON 解析双策略、乱码副本名 | — |
 
 ## 设计与验证
 
-- 设计（权威）：`docs/architecture/analytics_resource/` —— `README.md`（模块入口）· `analytics-resource-architecture.md`（语义裁决与数据流）· `analytics-resource-prototype-design.md` + `analytics-resource-prototype.html`（原型）· `analytics-resource-dev-plan.md`（进度与任务）· `analytics-resource-user-guide.md`（使用手册）。**这些是阶段快照**：其中的测试数、迁移编号与待办状态停在 2026-10 / 11，当前状态以本 README、`D:\RdataStation\RDS\M6-终审问题清单-2026-11-12.md` 为准。
-- 验证（2026-11-27 实测）：`cargo test -p rds-analytics-resource --lib -- --test-threads=1` → **307 单测全绿**；`--test dialog_window` → 12 全绿；`--test panel_window` → 29 全绿（合计 **348**）。下游 `cargo test -p rds-workbench --lib` → **228 项全绿**，`cargo test -p rds-sql --lib` → **254 项全绿**；`cargo test -p rds-engine --lib archive_schema_rejects_writes_for_every_session` → 1 项全绿。**DuckDB 根连接是进程级单例，本 crate 单测必须加 `--test-threads=1`**，否则并行测试会互切 `analytics` 挂载、出现「Duplicate key version」或 WAL 打不开。全仓 `cargo test --workspace` 链接耗时较长；**CI 不跑产品测试**（`ci.yml` 只做 `clippy-all` 与单个 ui-guard 用例），合并前必须本地跑 `cargo test-all`。
+- 设计（权威）：`docs/architecture/analytics_resource/` —— 现状以实现文档 `table-asset-snapshot-design.md`（11-27 定稿，含 12-10 parquet 修订）与 `file-asset-cas-design.md`（11-27 定稿）为准；`README.md`（模块入口）· `analytics-resource-architecture.md`（语义裁决与数据流）· `analytics-resource-prototype-design.md` + `analytics-resource-prototype.html`（原型）· `analytics-resource-dev-plan.md`（进度与任务）· `analytics-resource-user-guide.md`（使用手册）**是阶段快照**：其中的测试数、迁移编号与待办状态停在 2026-10 / 11，只作设计沿革；旧指针 `D:\RdataStation\RDS\M6-终审问题清单-2026-11-12.md` 已不存在。
+- 验证（命令固定，数量以当次输出为准）：`cargo test -p rds-analytics-resource --lib -- --test-threads=1`、`--test dialog_window`、`--test panel_window` 三组全绿；下游 `cargo test -p rds-workbench --lib`、`cargo test -p rds-sql --lib` 全绿；`cargo test -p rds-engine --lib archive_schema_rejects_writes_for_every_session` 1 项全绿。**DuckDB 根连接是进程级单例，本 crate 单测必须加 `--test-threads=1`**，否则并行测试会互切 `analytics` 挂载、出现「Duplicate key version」或 WAL 打不开。全仓 `cargo test --workspace` 链接耗时较长；**CI 不跑产品测试**（`ci.yml` 只做 `clippy-all` 与单个 ui-guard 用例），合并前必须本地跑 `cargo test-all`。
 - **命令约定**：全量编译/测试必须限制并发（`cargo test-all` / `cargo check-all` 别名，含 `-j 2` 与 `RUST_MIN_STACK`）——并发链接重型 crate 会耗尽内存（DuckDB 已改动态链接）。
