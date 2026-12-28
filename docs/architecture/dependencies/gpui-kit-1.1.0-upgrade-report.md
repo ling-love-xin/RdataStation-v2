@@ -73,6 +73,16 @@
 | `element.rs:4259` 折叠说明气泡（2026-12-27 修） | `window.text_style().clone()` → 直接借 `&TextStyle` | vendor 的 `[workspace.lints.clippy]` 是 `redundant_clone = "deny"`，这行是我们的 gutter-note 补丁引入的多余 clone，`cargo clippy -p gpui-base` 直接报 error |
 | `dock/dock_area.rs::plan_node`（2026-12-27 修） | 补 `#[allow(clippy::too_many_arguments)]` + doc 说明 8 参来源 | 8 参是三方合并定局（上游 `emptiable`/`visible` + 我们的 `placement` + `collapsed`/`locked`/`out`），商品侧 workspace 早已 allow 这条 lint，vendor 侧没 allow 所以报 8/7 |
 
+### 3.2 dock 中央组约束刷新路径（2026-12-28 追加，`f1025a8c`）
+
+§3 表格记录的是三方合并冲突点；真机验收又在 `dock_area.rs` 补了一处**合并表之外**的私有 patch（文件仍在 23 个补丁文件集内，不新增文件）：
+
+| 位置 | 改动 | 为什么 |
+| --- | --- | --- |
+| `dock_area.rs::for_each_group_constraints` 与 `each_group_constraints` | 把 `DockPlacement` 透传进递归约束生成（中央组传 `Center`，各 dock 传自身 placement）；`PaneRef::Tabs` 分支与 `plan_node` 同口径补 `.at(placement).with_chrome(...)`：`Center` → `GroupChrome::Tabs`，其余 → `Auto`，并加简体中文注释要求两条路径一致 | 渲染前 `refresh_stale_constraints` 用 `for_each_group_constraints` 生成约束与现行约束做相等比较；该路径此前漏掉 `reconcile -> plan_tree` 已有的中央 `Tabs` chrome patch，每帧判定 stale 并用默认 `Auto` 覆盖中央组，导致单页签退化为无 ✕ 的纯标题行、标题回退 kit 默认「未命名」；可见面板 ≥2 时又无条件画完整页签条，表现为点开日志后「未命名」变成「结果 1」，像切换了 mock |
+
+> 教训：vendor 私有 patch 若同时存在于「reconcile/plan」与「渲染前刷新/约束比较」两条路径，必须逐路径对齐，否则后者会用默认值静默覆盖前者；后续升级 gpui-kit 时按 `for_each_group_constraints` / `each_group_constraints` / `plan_node` 三个符号一起核对。
+
 同族但本次**未改**的旧 patch（0.9.0 起累积，属新增代码）：`gutter_markers` / `GutterMarker` /
 `GutterMarkerKind` / `gutter_marker_column`、`gutter_note_pin` + `set_gutter_note_pin` +
 `on_mouse_move` 开头清 pin、`gutter_hover_note_since` + `set_gutter_hover_row`、

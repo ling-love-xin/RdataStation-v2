@@ -133,6 +133,12 @@ EditorResultHost（app，外层 Dock 面板 + Tab 会话聚合根，panel_name �
 - 分析 / 可运行文本文档：Output 页主体为 cells 卡片栈（迁移 `editor_output_view.rs` + `editor_cell_outputs.rs`），日志区可作为页内次级分区；纯文本无 runnable 不挂载工作区。
 - 日志可清空（页签菜单 / 工具栏），环形上限 500 条（`DEFAULT_OUTPUT_CAPACITY`）；不持久化。
 
+> **落地修订（2026-12-28，刀 4 完成，以代码为准）**：最终没有把日志做成 cells 页内次级分区，而是拆成「一份日志内核 + 两个可关辅助页」：
+> - `editor_workspace/output_log.rs::OutputLog` 是唯一日志真相（`push` / `push_kind` / `push_receipt` 三写口，环形上限 500，不持久化）；`editor_output_log_panel.rs::OutputLogPanel` 是日志页，✕ 只隐藏页签、保留内核，工具栏「日志」再开恢复。
+> - `editor_cells_output_panel.rs::CellsOutputPanel` 是「单元输出」页：非 SQL 可执行文档（Python 等）的 cells 卡片栈，或单次结构化回执（文本 / 只读表格网格 / 错误卡 / 取消 / Rich 占位）；它与 SQL 结果页同处一个内层 `WorkspaceDock`，由统一的 `EditorResultHost` 承载。旧 `EditorOutputHost` 与 `editor_output_view.rs` 已物理删除，不做双轨兼容。
+> - 日志入口挂在内层 Dock 面板工具栏右端的「日志」按钮（`ensure_log_page`），不设状态栏常驻兜底；所有页签关光后收起整个结果 Dock，下次执行 / 失败自动展开（SQL 主查询失败自动弹出日志页）。
+> - 结果页 ✕ 删除该 `Set` 与视图实体；日志页 ✕ 仅隐藏并保留 `OutputLog`，两者语义不同。
+
 ### 4.4 关闭 Tab（确认 A）
 
 - 关闭链路 `editor_gateway.rs::close_inner/unmount/close` 接入运行中判定：结合 `EditorResultHost.fetching`（旧 `:323`）与执行泵 / 提交句柄判断是否有在途查询。
@@ -151,7 +157,7 @@ EditorResultHost（app，外层 Dock 面板 + Tab 会话聚合根，panel_name �
   - 3a：`ResultPagePanel` 适配器包现有 `ResultPanel`；Host 下半换成 `WorkspaceDock`，单页跑通查询 / 筛选 / 导出 / 右栏 / 状态栏。
   - 3b：多槽多活实体、`SlotId` 映射、替换 / 钉住 / 追加、页签菜单与重排。
   - 3c：删除旧 `sets.rs` TabBar 与 `panel/render.rs` 旧 tabs 构造，动作全部迁移后再删模块及其测试；`ResultRequest` 按需带槽位。**动作迁移完成后才删，不得随 UI 一起丢业务动作。**
-- **刀 4 · 输出页与 Host 合一 —— 未开始**：`OutputPagePanel` 迁移日志 + cells；`outputs` 改累积日志；失败自动切页；gateway 合并两张 Host 表；按 preset 决定初始页。
+- **刀 4 · 输出页与 Host 合一 —— 已完成（4a–4d，2026-12-28，详见 §9.6 与纪要 13.10）**：`OutputLog` 累积日志单一真相 + 日志页 / 单元输出页两类可关辅助页；失败自动展开日志；gateway 两套 Host 合一并物理删除旧 `EditorOutputHost`；执行反馈闭环；旧宿主测试按新架构迁移；文档回写与 fmt 口径。
 - **刀 5 · 生命周期 —— 未开始**：关 Tab 确认与取消核实；unmount / close 释放顺序；分割高度内存态保留；切 Tab 隔离滚动 / 选中 / 右栏 / 日志。
 - **刀 6 · 测试、清理、真机、文档 —— 未开始**：重写红测试并补宿主级用例；本特性文件 `cargo fmt` / clippy / 相关测试全绿（全仓存量 fmt 漂移单独处理，不夹带）；真机验收（第 6 节）；回写纪要第 13 节状态与架构文档；本地提交并合回 `main`（**不 push**，push 需明确授权）。
 
@@ -311,3 +317,30 @@ EditorResultHost（app，外层 Dock 面板 + Tab 会话聚合根，panel_name �
 - **双轨收口**：删 `WorkspaceSlots` 的 `pinned / set_pinned / on_run / rename / last_result / RunDecision / InvalidState`；钉住权威归 `ResultStore.SetSlot.pinned`。
 - 验证：`cargo check -p rds-app --tests` 0 warning；`rds-result-panel --lib` 603、`rds-app --lib` 134、`editor_gateway` 91、`editor_adapter` 29 passed；`editor_result_view` 31 passed / 1 刀 4 基线红。
 - 遗留：Dock 页签的失败 / 分析 / 钉住视觉徽标与错误卡投影归刀 4；本特性文件 fmt / clippy 与真机验收归刀 6。
+
+### 9.6 刀 4 完成记录（2026-12-28，输出日志单一真相 + 两套 Host 合一；详见纪要 13.10）
+
+**提交链（新→旧）**：`ed0e712b` 刀4d 面板投影测试迁移 → `021f4af8` 刀4c 两套 Host 合一 / 删 `EditorOutputHost` / 输出日志单一真相（同提交并入结果面板筛选下发与来源 SQL 交互线）→ `d25078b4` 日志入口迁工具栏、末页可关、删启动占位页 → `2b263efa` 执行反馈闭环与 `CONN_NO_ACTIVE` 竞态修复 → `f1025a8c` vendor dock 中央组 placement/chrome 刷新修复 → `48d15771` 刀4b-2b-2 Host 日志页接线 / 失败路由 / 关闭回收 → `5575f1e0` 刀4b-2b-1 累积日志 Dock 面板与未读错误纯判定 → `4e37d890` 刀4b-2a 失败切页纯策略、错误卡红测试改日志合同 → `2af55db1` 刀4b-1 槽模型拆两类可关辅助页 → `15bbc85e` 刀4a 输出日志存储层与回执分流。
+
+**最终结构（壳删核留）**：
+
+- 删「壳」：`crates/app/src/editor_output_view.rs` 与 `crates/app/tests/editor_output_view.rs`（旧 `EditorOutputHost` 及其 17 例），以及旧 `outputs` / `Latest` / `last` 等并行输出状态。
+- 留「核」：`editor_workspace/output_log.rs`（`OutputLog` + `StructuredReceipt`）、`editor_cell_outputs.rs`（cells 状态机 / 指纹 / 进度，9 个内联测试）、`editor_result_store.rs`（结果槽 + 日志写口）、`result_panel` 内核与 `ResultGridDelegate`、`editor_ui::notebook::render_output` / `DataTable`。
+- 新增「投影」：`editor_output_log_panel.rs`（日志页）、`editor_cells_output_panel.rs`（单元输出页，含 `OutputSnapshot` / `CellCard` 纯投影与只读网格）。
+- 统一宿主：SQL 与非 SQL 可执行文档都由 `EditorResultHost` 承载，`with_document_mode(sql_mode, cells)` 切档；非 SQL 只插单元输出 / 日志面板，无运行候选的纯文本不建宿主。
+
+**关键口径落地**：
+
+- 成功执行只出结果页（决策 1 甲）；日志按需打开，主查询失败自动展开日志页并定位错误，未读红点提示。
+- 日志页 ✕ = 隐藏保 `OutputLog`（工具栏再开恢复）；结果页 ✕ = 删该 `Set` 与视图实体；最后一个结果页可关，关光后收起整个内层 Dock，不保留启动占位 mock（决策 2 b：全关后不设常驻日志入口，下次执行 / 失败自动展开）。
+- 执行反馈：状态栏下沿常驻进度条（空闲淡 track、仅切换 loading，避免跑完消失导致布局抖动）；修复连续执行无反馈与 `CONN_NO_ACTIVE` 连接竞态（`2b263efa`）。执行中再点「执行」=B（先取消旧再发新）仍归刀 5（#37），需先核实驱动取消能力。
+- 单元输出网格**不做本地排序 / 本地筛选 / 列 hook**（用户拍板去本地能力）；SQL 主网格经下发 SQL 的筛选条 / 列菜单排序筛选不在删除范围（已随 `021f4af8` 落地：`ClearFilterAndOrdering` 重查、`CopySql` / `OpenSqlInEditor` 用 `origin_sql`、`RunFilterAsQuery`）。
+- 徽标口径（用户拍板）：源库 / 分析徽标置于结果集 `#` 序号表头，文字过大时用图标 + tooltip；视觉实现随 #39 标题栏统一一并验收。
+
+**测试迁移（刀4d，`ed0e712b`）**：旧 `tests/editor_output_view.rs` 17 例不机械照搬——存储 / 回执分流由 `tests/editor_result_store.rs` 12 例承接，cells 状态机由 `editor_cell_outputs.rs` 内联 9 例承接，泵与「无宿主照样落库」由 `tests/editor_exec_pump.rs` 11 例（含 `a_receipt_lands_even_when_no_host_is_registered`）承接，非 SQL 统一宿主装配由 `tests/editor_gateway.rs`（`a_python_document_gets_the_unified_cells_host` 等）承接；面板投影缺口补 `editor_cells_output_panel.rs` 内联 6 例（快照内容判定、完成 / 失败卡顺序与卡头、执行中、取消 / 陈旧、折叠集合按句柄）。旧第 10–12 例（列 hook、本地排序、本地筛选）按去本地能力决策不迁移。
+
+**验证（2026-12-28）**：`cargo test -p rds-app --no-fail-fast` 33 个测试目标合计 **495 passed / 0 failed / 0 ignored**（其中 lib 146）；`cargo check -p rds-app --all-targets` 与 `-p rds-result-panel` 通过。真机 debug 包已构建并启动待验收（SQL 结果 / 日志、非 SQL 单元输出、关光收起、WHERE 草稿下发、`origin_sql` 打开来源 SQL）。
+
+**fmt 漂移（不夹带）**：仓库无 `rustfmt.toml`，`rust-toolchain.toml` 固定 1.100.0 / rustfmt 1.11.0；`cargo fmt --check -p rds-app` 对大量**本特性未触碰的存量文件**（如 `editor_keys.rs`、`sql_jump.rs`、`main.rs` 等）也报风格差异，属工具链升级后的全仓存量漂移。本刀只对新建文件 `editor_cells_output_panel.rs` 跑 rustfmt；`result_panel/src/panel/render.rs`、`examples/preview.rs` 两个纯折行改动是本刀文件的格式补全，拟单独 style 提交，不与功能提交混杂；全仓统一 fmt 另开 chore 评估（建议先定 rustfmt 版本 / 增加 `rustfmt.toml`），不在特性分支批量重排。
+
+**遗留**：#50 Dock 慢需 release 分段计时诊断（现有 release exe 为 2026-12-26 旧包，无分段证据不臆断根因）；#37 关 Tab 确认 A + 取消 / detach / 释放顺序；#39 标题栏 / 标签栏统一与弱边框（结果区先行，✕ 常显 / hover 口径并入）；#38 刀6 真机验收、文档回写收尾与本地合回 `main`（不 push）。

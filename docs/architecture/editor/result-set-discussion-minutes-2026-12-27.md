@@ -519,3 +519,20 @@ SELECT 'right_only' AS side, * FROM (
 - **测试迁移**：集成 `tests/editor_result_view.rs` 旧 `input.tabs` 断言改为直接钉 store 权威事实（`sets(doc).len()/sql`、`is_pinned`、`entry.analysis/channel/failed`）；新增 `editor_result_view` 内联 `tab_label` 单测；删除 `sets.rs` 与 slot 双轨专属测试。
 - **验证**：`cargo check -p rds-app --tests` 0 warning；`rds-result-panel --lib` 603 passed；`rds-app --lib` 134 passed；`editor_gateway` 91、`editor_adapter` 29 passed；`editor_result_view` 31 passed / 1 failed，唯一红仍是刀 4 基线 `a_failed_entry_projects_an_error_card_without_grid`（卡在 `toolbar.failed` 错误卡投影，stash 基线同红），不在刀 3 改绿。
 - **遗留（归刀 4 / 真机视觉补齐）**：旧 sets 条上的失败红标、「分析」徽标、钉住图标尚未投影到 Dock 原生页签（当前页签标题仅纯文本 `tab_label`，`ResultPageState.pinned` 只驱动右键菜单文案）；失败 / 输出页合并与错误卡投影在刀 4 处理。
+
+### 13.10 落地更新（2026-12-28，刀 4 输出页合并、两套 Host 合一与测试迁移）
+
+> 完整提交链、文件清单与验证数字见 `doc-result-workspace-plan-2026-12-27.md` §9.6；本节只记录对 13.5 待拍板项的最终结论与口径演进。
+
+- **13.5-1 重跑替换**：已按 13.8 落地口径 A（普通运行 Replace 复用当前页、钉住页重跑 NewSet、显式「追加结果页」/ EXPLAIN / 批处理 / 脚本恒 NewSet），不再讨论。
+- **13.5-2 执行中关 Tab**：用户拍板方案 A（有在途查询弹确认，「取消并关闭」先取消再销毁、「继续等待」留下），但**实现归刀 5（#37）**；取消能力需先核实 `exec-channel` / 驱动，不支持时对话框明确「关闭 UI 不保证源库查询立即停止」。
+- **13.5-3 实体策略**：按策略 A 落地（13.7）：每个打开的结果页保留活 `Entity<ResultPanel>`，Dock ✕ 经共享移除队列由 Host 在 render / refresh 开头统一回收。
+- **13.5-4 失败是否新增错误 Tab**：最终采用第三种形态——**不新增独立错误结果 Tab**，而是 `OutputLog` 单一真相 + 日志页错误条目与单元输出页错误卡：主查询失败写 Error 日志并自动展开日志页、定位最新错误，旧成功结果页与网格保留（`editor_result_store` 用例锁定「失败追加日志但不删旧网格」）；表格失败但槽内无网格时，单元输出页投影为 danger 错误卡而不是空网格。
+- **13.5-5 独立窗口**：本期不做（见 13.6）。
+- **输出页结构（取代 §4.3 早期「日志作为 cells 页内次级分区」设想）**：拆成日志页（`OutputLogPanel`，✕ 隐藏保内核、工具栏再开）与单元输出页（`CellsOutputPanel`，cells 卡栈 / 单次回执只读投影）两个可关辅助页，共用内层 `WorkspaceDock` 与统一 `EditorResultHost`；旧 `EditorOutputHost` + `editor_output_view.rs` 物理删除，不留双轨兼容。
+- **日志入口与 Dock 收起（用户多轮纠正后定稿）**：日志入口在内层 Dock 工具栏右端「日志」按钮（`ensure_log_page`），不做状态栏常驻兜底、不做首屏占位 mock；所有页签（含最后一个）可关，关光后收起整个结果 Dock；全关后不设常驻日志入口（决策 2 b），下次执行 / 失败自动展开。日志页 ✕ 仅隐藏保 `OutputLog`，结果页 ✕ 删除该 `Set`，二者语义不同。
+- **执行反馈**：针对「连续执行两次 SQL 完全无反馈、误以为没执行」，`2b263efa` 修复 `CONN_NO_ACTIVE` 会话竞态并在状态栏下沿加常驻进度条（空闲淡 track、只切 loading，避免跑完消失导致编辑器抖动）；执行中再点执行的 B 方案（先取消旧再发新）随 #37 落地。
+- **去本地能力（用户拍板）**：单元输出只读网格不做本地排序、本地筛选与列 hook（旧测试第 10–12 例不迁移）；SQL 主网格「下发 SQL」的筛选条 / 列菜单排序筛选保留并已随 `021f4af8` 落地（含 `origin_sql` 来源 SQL 与 `OpenSqlInEditor`）。
+- **测试迁移**：旧 `tests/editor_output_view.rs` 17 例按架构分层承接（store 12 / cells 内联 9 / pump 11 / gateway 装配 / panel 投影新增 6），不机械复制；详见 plan §9.6。
+- **fmt 漂移**：工具链升级到 1.100.0 / rustfmt 1.11.0 后全仓存量代码普遍不符合默认格式且无 `rustfmt.toml`；本特性只格式化新建文件与本刀改动文件，全仓统一 fmt 另开 chore，不夹带在功能提交。
+- **遗留**：#50 Dock 慢需 release 分段计时（无证据不臆断）；#37 关 Tab 生命周期；#39 标题栏 / 标签栏统一与弱边框；#38 真机验收与本地合回 `main`（不 push）。
