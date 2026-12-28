@@ -31,7 +31,11 @@ pub fn tab_variant_from_setting(raw: &str) -> TabVariant {
         "pill" => TabVariant::Pill,
         "segmented" => TabVariant::Segmented,
         "underline" => TabVariant::Underline,
-        _ => TabVariant::Tab,
+        "folder" => TabVariant::Folder,
+        // 真机验收暂定方案甲（原生 Folder：标签项之间带竖向弱分隔）。当前默认 / 未知值
+        // 统一走 Folder；设置页显式选项、默认值与文档回写在 #39 收尾时补齐，若视觉再调整
+        // 可回到「仅加项间竖分隔」的定制开关方案（见 #39 讨论）。
+        _ => TabVariant::Folder,
     }
 }
 
