@@ -367,7 +367,6 @@ impl NavView {
     ) {
         // 手动点击行 → 展开/折叠（连接行单击、对象行单击、键盘 →/← 均汇此）。
         let was_expanded = self.nav.borrow().expanded.contains(key);
-        tracing::info!(conn_id = %conn_id, key = %key, was_expanded, "【探针】toggle_nav_node 行展开/折叠");
         let do_load = {
             let mut view = self.nav.borrow_mut();
             if view.expanded.contains(key) {
@@ -501,7 +500,6 @@ impl NavView {
         cx: &mut Context<Self>,
     ) {
         for r in results {
-            tracing::info!(conn_id = %r.conn_id, ok = r.ok, msg = %r.message, "【探针】apply_connect_results 收到结果");
             if r.ok {
                 // 先判展开态与预连标记再改状态：`ensure_nav_loaded` 需要 `&self`，不能与
                 // `borrow_mut` 同时存活。
@@ -765,7 +763,6 @@ impl NavView {
         name: &str,
         cx: &mut Context<Self>,
     ) {
-        tracing::info!(name = %name, has_target = target.is_some(), "【探针】begin_reveal 在树中定位对象");
         match target {
             Some(target) => {
                 {
@@ -814,7 +811,6 @@ impl NavView {
                 None => {
                     // catalog 列表还没到：先把连接展开并排队，下一拍再看
                     self.nav.borrow_mut().expanded.insert(conn_key.clone());
-                    tracing::info!(key = %conn_key, "【探针】expanded.insert(pump_reveal ① 连接)");
                     // 定位途中展开的链路也要落库（否则重启后收回去，跟“定位完停在那里”不一致）。
                     self.mark_nav_state_dirty(&target.conn_id, cx);
                     // 定位链：后台路径，让位用户手点（S2-①）。
@@ -848,7 +844,6 @@ impl NavView {
         let levels = target.levels(&catalog);
         for (key, path) in &levels {
             self.nav.borrow_mut().expanded.insert(key.clone());
-            tracing::info!(key = %key, "【探针】expanded.insert(pump_reveal ② 逐层)");
             // 定位推进的每一拍都标脏：函数中间会提前 return，标注跟着插入走才不会漏。
             self.mark_nav_state_dirty(&target.conn_id, cx);
             // 某一层已经报错：不再等（等不到），当场把原因摆出来
@@ -1361,7 +1356,6 @@ impl NavView {
         let mut view = self.nav.borrow_mut();
         for key in state.expanded_keys {
             if key == conn_id || key.starts_with(&prefix) {
-                tracing::info!(key = %key, "【探针】expanded.insert(ensure_nav_state_loaded 恢复)");
                 view.expanded.insert(key);
             }
         }
@@ -1457,7 +1451,6 @@ impl NavView {
     /// 抽出来的两个理由：① 落库（搜索行那种瞬时键不写，见 [`nav_selection_is_persistable`]）；
     /// ② 只有一个地方记「选中变了」——旧写法是五处各自 `borrow_mut().selected_key = ...`。
     pub(super) fn set_nav_selected(&mut self, key: Option<String>, cx: &mut Context<Self>) {
-        tracing::info!(key = ?key, "【探针】set_nav_selected 树行选中/点击");
         let changed = {
             let mut view = self.nav.borrow_mut();
             if view.selected_key == key {
@@ -1863,7 +1856,6 @@ impl NavView {
 
     /// 删除连接（物理删除；元数据缓存保留）。
     pub(super) fn delete_connection(&mut self, conn_id: &str, name: &str, cx: &mut Context<Self>) {
-        tracing::info!(conn_id = %conn_id, name = %name, "【探针】右键菜单「删除连接」确认后执行");
         let result = self.host.delete_connection(conn_id);
         // 运行时连接一并断开（缓存保留，可在「缓存管理」清理）。
         self.host.disconnect(conn_id).ok();
@@ -1897,13 +1889,11 @@ impl NavView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        tracing::info!(conn_id = %conn_id, "【探针】toggle_connection 被调用");
         // 建连已改后台调度：项目根只用于 apply_connect_results 里的预热（从 host 现取），
         // 本入口不再直接使用；保留参数仅为调用方签名稳定。
         let _ = project_root;
         let already =
             self.host.is_connected(conn_id) || self.nav.borrow().connected.contains(conn_id);
-        tracing::info!(conn_id = %conn_id, already, "【探针】already 判定");
         if !already
             && let Some(reason) = self.prompt_missing_credential(conn_id)
         {
@@ -1918,7 +1908,6 @@ impl NavView {
         } else {
             self.host.connect(conn_id).map(|_| true)
         };
-        tracing::info!(conn_id = %conn_id, is_ok = outcome.is_ok(), "【探针】connect/disconnect 返回");
         match outcome {
             Ok(is_connected) => {
                 let mut view = self.nav.borrow_mut();
@@ -2016,7 +2005,6 @@ impl NavView {
         path: Option<NavPath>,
         cx: &mut Context<Self>,
     ) {
-        tracing::info!(conn_id = %conn_id, key = %key, "【探针】refresh_node 刷新节点元数据");
         let prefix = format!("{key}/");
         {
             let mut view = self.nav.borrow_mut();
@@ -2057,10 +2045,6 @@ impl NavView {
                 .map(|c| c.id.clone())
                 .collect()
         };
-        tracing::info!(
-            root_count = roots.len(),
-            "【探针】refresh_all 刷新全部已展开连接"
-        );
         {
             let mut view = self.nav.borrow_mut();
             view.children.clear();
@@ -2233,7 +2217,6 @@ impl NavView {
     /// 判存在：成功移除找不到条目自然空操作，失败回写定位不到条目也静默跳过。
     pub(super) fn commit_staged(&mut self, cx: &mut Context<Self>) {
         let plan = self.nav.borrow().commit_plan();
-        tracing::info!(total = plan.len(), "【探针】commit_staged 提交待变更 DDL");
         if plan.is_empty() {
             self.host.notice(tr("待提交清单为空").to_string(), cx);
             return;

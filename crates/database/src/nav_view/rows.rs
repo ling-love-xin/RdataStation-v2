@@ -1882,7 +1882,6 @@ impl NavView {
                             .item(
                                 PopupMenuItem::new(if is_connected { "断开" } else { "连接" })
                                     .on_click(move |_, window, app| {
-                                        tracing::info!(conn_id = %cid_connect, "【探针】右键菜单「连接」on_click 触发");
                                         let cid = cid_connect.clone();
                                         let root = root_connect.clone();
                                         e_connect.update(app, |this, cx| {
