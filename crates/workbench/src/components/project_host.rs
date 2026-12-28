@@ -687,6 +687,10 @@ mod tests {
             Ok(())
         }
 
+        fn cancel_execution(&self, _key: &DocKey, _cx: &mut App) -> bool {
+            true
+        }
+
         fn signals(&self, _key: &DocKey, _cx: &mut App) -> Option<Entity<EditorSignalSeat>> {
             None
         }

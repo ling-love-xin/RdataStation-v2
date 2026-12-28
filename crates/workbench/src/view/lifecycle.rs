@@ -655,7 +655,7 @@ impl WorkbenchView {
     // 编辑器侧的判定（脏不脏、要不要另存为）由接缝给出；流程编排归这里。
     // ══════════════════════════════════════════════════════════════════
 
-    /// 关闭一份编辑器文档：干净的直接关，脏的先问（保存 / 不保存 / 取消）
+    /// 关闭一份编辑器文档：先过「执行中」闸门，再按事务 / 脏态决定是否追问。
     pub fn close_editor_document(
         &mut self,
         key: crate::editor_seam::DocKey,
@@ -668,6 +668,27 @@ impl WorkbenchView {
         let Some(face) = gateway.documents().into_iter().find(|face| face.key == key) else {
             return;
         };
+        // 执行中闸门（刀5）：还有在飞 / 排程执行时先让用户裁决，避免关 Tab 后任务与迟到事件无人接管。
+        // 确认「取消并关闭」走 [`Self::cancel_and_close_document`]，它发完取消请求后直接进后续编排。
+        if face.executing {
+            let weak = cx.entity().downgrade();
+            open_executing_confirm(face.title.clone(), key, weak, window, cx);
+            return;
+        }
+        self.close_after_execution_gate(key, face, window, cx);
+    }
+
+    /// 执行中闸门已通过后的关闭编排：事务闸门 → 控制台档直关 → 脏文档三态确认。
+    ///
+    /// 单独成方法是为了让「取消并关闭」发完取消请求后复用同一套后续闸门，而不是重入
+    /// [`Self::close_editor_document`] 再被执行中框挡住（取消是异步的，executing 不会当帧清除）。
+    fn close_after_execution_gate(
+        &mut self,
+        key: crate::editor_seam::DocKey,
+        face: crate::editor_seam::DocumentFace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // 事务闸门（K1c）：这是该连接最后一个使用者、且连接上还欠着未提交事务时，
         // 先让用户裁决（提交 / 回滚 / 取消）。不留这一步的话，tab 关了事务还在引擎里挂着，
         // 新开的 tab 连同一个库会一头扎进那个未提交事务——看到的是别人没提交的数据。
@@ -692,6 +713,33 @@ impl WorkbenchView {
         }
         let weak = cx.entity().downgrade();
         open_close_confirm(face.title, key, weak, window, cx);
+    }
+
+    /// 执行中确认框选「取消并关闭」：先经 seam 发取消请求（不阻塞等待），再走后续关闭闸门。
+    ///
+    /// 取消是否被后端受理由 app 侧如实提示（不受理时 `cancel_run` 弹警告）；这里不阻断关闭——
+    /// 用户已明确要关 UI，后端查询可能在后台跑完，属已在确认框告知的语义。
+    fn cancel_and_close_document(
+        &mut self,
+        key: &crate::editor_seam::DocKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(gateway) = self.shared.editor_gateway() else {
+            return;
+        };
+        let accepted = gateway.cancel_execution(key, cx);
+        if !accepted {
+            tracing::warn!(
+                doc = key.as_str(),
+                "关闭文档前取消请求未被受理（或本就没有在跑的执行），继续关闭 UI"
+            );
+        }
+        // 重新取最新快照：取消后执行态 / 脏态可能变化；跳过执行中闸门，直接进后续编排。
+        let Some(face) = gateway.documents().into_iter().find(|face| &face.key == key) else {
+            return;
+        };
+        self.close_after_execution_gate(key.clone(), face, window, cx);
     }
 
     /// 关掉一份文档（**不再问脏**）：调用方已就未保存改动拿到用户选择。
@@ -1414,6 +1462,58 @@ fn open_close_confirm(
                     .child(summary.clone()),
             ))
             .footer(DialogFooter::new().child(cancel).child(discard).child(save))
+    });
+}
+
+/// 关闭前执行中确认（继续等待 / 取消并关闭）——宿主级对话框（刀5）。
+///
+/// 为什么对话框由工作台渲染：与 [`open_close_confirm`] 同因，`Root` 与对话框层挂在工作台 render 上。
+/// 「取消并关闭」先调 [`WorkbenchView::cancel_and_close_document`] 发取消请求，再走事务 / 脏态闸门。
+fn open_executing_confirm(
+    title: String,
+    key: crate::editor_seam::DocKey,
+    weak: gpui_kit::WeakEntity<WorkbenchView>,
+    window: &mut Window,
+    cx: &mut Context<WorkbenchView>,
+) {
+    use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+    use gpui_kit::component::dialog::DialogFooter;
+    use gpui_kit::component::WindowExt as _;
+
+    let summary = format!(
+        "「{title}」还有 SQL 或单元正在执行。关闭标签页会请求取消该执行并继续关闭；\
+         取消是异步请求，若数据库或内核不支持中断，查询可能在后台继续跑完，关闭标签页不保证源库查询立即停止。"
+    );
+
+    window.open_dialog(cx, move |dialog, _window, _cx| {
+        let wait = Button::new("close-exec-wait")
+            .label("继续等待")
+            .on_click(|_, window, cx| window.close_dialog(cx));
+
+        let cancel_close = Button::new("close-exec-cancel-close")
+            .label("取消并关闭")
+            .with_variant(ButtonVariant::Danger)
+            .on_click({
+                let key = key.clone();
+                let weak = weak.clone();
+                move |_, window, cx| {
+                    if let Some(view) = weak.upgrade() {
+                        let key = key.clone();
+                        view.update(cx, |this, cx| {
+                            this.cancel_and_close_document(&key, window, cx)
+                        });
+                    }
+                    window.close_dialog(cx);
+                }
+            });
+
+        dialog
+            .title("停止执行并关闭？")
+            .w(px(ui::DIALOG_CLOSE_DOC_WIDTH * ui::BASE_FONT_SIZE))
+            .child(crate::components::dialog_helpers::standard_dialog_body(
+                div().v_flex().w_full().gap_2().child(summary.clone()),
+            ))
+            .footer(DialogFooter::new().child(wait).child(cancel_close))
     });
 }
 

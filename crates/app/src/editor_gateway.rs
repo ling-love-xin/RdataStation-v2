@@ -2596,6 +2596,15 @@ impl EditorGateway for AppEditorGateway {
         self.close_inner(key, window, cx, true)
     }
 
+    fn cancel_execution(&self, key: &DocKey, cx: &mut App) -> bool {
+        let id = id_of(key);
+        // 复用既有停止链路：先停批量 / 逐格排程，再请求中断在飞句柄；不受理时 cancel_run 自行弹警告
+        matches!(
+            self.entry.cancel_run("doc.close-cancel", &id, cx),
+            Ran::Delegated
+        )
+    }
+
     fn signals(&self, key: &DocKey, cx: &mut App) -> Option<Entity<EditorSignalSeat>> {
         let id = id_of(key);
         if let Some(seat) = self.seats.borrow().get(&id).cloned() {

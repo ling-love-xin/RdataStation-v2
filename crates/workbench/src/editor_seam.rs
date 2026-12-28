@@ -366,6 +366,12 @@ pub trait EditorGateway {
     /// 是为了让"丢数据"这个动作在调用点显式可见。
     fn discard(&self, key: &DocKey, window: &mut Window, cx: &mut App) -> Result<(), String>;
 
+    /// 请求取消某份文档当前在飞 / 已排程的执行（关闭确认里「取消并关闭」时调用）。
+    ///
+    /// 返回 `true` = 取消请求已被受理（含排程队列已停）；`false` = 没有在跑的执行或后端不受理。
+    /// 取消是异步请求，不保证源库查询立即停止；后端不受理时由实现方给出如实提示，调用方不阻断关闭。
+    fn cancel_execution(&self, key: &DocKey, cx: &mut App) -> bool;
+
     /// 取某份文档的信号座（工作台订阅这一份，而不是订阅编辑器自己的事件）。
     ///
     /// 为什么不让工作台直接订阅编辑器：`EditorView` 的类型只在上游 crate 里可见
@@ -933,6 +939,11 @@ mod tests {
         ) -> Result<(), String> {
             self.log(&format!("discard:{}", key.as_str()));
             Ok(())
+        }
+
+        fn cancel_execution(&self, key: &DocKey, _cx: &mut App) -> bool {
+            self.log(&format!("cancel_execution:{}", key.as_str()));
+            true
         }
 
         /// 惰性建座、同一个 key 只建一个：工作台可能在多处订阅，不能造出两个座
