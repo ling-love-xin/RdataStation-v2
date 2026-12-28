@@ -237,7 +237,6 @@ impl InsightView {
     /// 留着旧载荷会直接渲染出上一个目标的数据（比空白更坏：看起来像新目标的结果）。
     /// 折叠偏好不在此列：它们是用户口味，不随目标变。
     pub fn set_target(&mut self, target: InsightTarget, cx: &mut Context<Self>) {
-        tracing::info!(target = %target.title(), "【探针】洞察面板目标切换");
         // 源目标：进入洞察先弹**探查确认窗口**（C3）——数据量 / 列由用户定（C1），
         // 确认前不取数、取消幂等（不建表不改状态）。临时表目标数据已既定，直接取数。
         if target.source().is_some() {
@@ -252,7 +251,6 @@ impl InsightView {
     /// `opened` 里已登记的目标 = 本次会话确认过（C3 只拦新进入洞察的源目标），
     /// 导航复用不再重复弹窗。
     pub fn set_target_loaded(&mut self, target: InsightTarget, cx: &mut Context<Self>) {
-        tracing::info!(target = %target.title(), "【探针】洞察已确认目标直接取数（会话内导航）");
         self.apply_target_and_request(target, cx);
     }
 
@@ -314,14 +312,6 @@ impl InsightView {
         auto_sample_rows: i64,
         cx: &mut Context<Self>,
     ) {
-        tracing::info!(
-            status_usage,
-            work_set_limit,
-            fetch_budget_mb,
-            auto_full_max_rows,
-            auto_sample_rows,
-            "【探针】洞察设置项变更（宿主转发 prefs）"
-        );
         self.status_usage = status_usage;
         self.work_set_limit = work_set_limit;
         self.fetch_budget_mb = fetch_budget_mb.clamp(1, 4096);
@@ -422,7 +412,6 @@ impl InsightView {
         ) {
             return;
         }
-        tracing::info!(target = %target.title(), "【探针】洞察确认全量口径（confirm_full）");
         self.scope = InsightScope::Full;
         // 已有评估产物时只切口径（数据不动）；未评估（含探查刚回填）则续跑评估。
         let evaluated = self
@@ -450,7 +439,6 @@ impl InsightView {
         let Some(temp_table) = self.data.sample_table(&target).map(str::to_string) else {
             return;
         };
-        tracing::info!(target = %target.title(), "【探针】洞察切回取样档（request_sample）");
         self.scope = InsightScope::Sample;
         cx.emit(InsightEvent::SampleInsightRequested { temp_table });
         cx.notify();
@@ -941,7 +929,6 @@ impl InsightView {
             return;
         };
         let source_label = target.source().map(|source| source.label().to_string());
-        tracing::info!(column = %column, temp_table = %temp_table, "【探针】历史 Tab 保存快照请求");
         self.history_saving = true;
         self.history_notice = None;
         cx.emit(InsightEvent::SnapshotSaveRequested {
@@ -1147,7 +1134,6 @@ impl InsightView {
     pub fn cancel_table_evaluation(&mut self, cx: &mut Context<Self>) {
         self.eval_cancel
             .store(true, std::sync::atomic::Ordering::Relaxed);
-        tracing::info!("【探针】取消评估全表（已完成列保留，未完成列灰态可补算）");
         cx.notify();
     }
 
@@ -1291,7 +1277,6 @@ impl InsightView {
     ///
     /// 不能放在 render 里做：那会造成「渲染一次发一次请求」。
     pub fn set_tab(&mut self, tab: PanelTab, cx: &mut Context<Self>) {
-        tracing::info!(tab = ?tab, old = ?self.tab, "【探针】洞察面板 Tab 切换");
         if self.tab != tab {
             self.tab = tab;
             cx.notify();

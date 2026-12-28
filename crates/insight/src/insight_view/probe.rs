@@ -17,7 +17,6 @@ impl InsightView {
     /// 确认后经 [`Self::confirm_probe_dialog`] 才真正切目标并带配置发取数请求。
     /// 打开同时发起列候选的轻量内省（`ProbeColumnsRequested`，失败默认全部列）。
     pub(crate) fn open_probe_dialog(&mut self, target: InsightTarget, cx: &mut Context<Self>) {
-        tracing::info!(target = %target.title(), "【探针】洞察打开探查确认窗口");
         if let Some(source) = target.source() {
             cx.emit(InsightEvent::ProbeColumnsRequested {
                 source: source.clone(),
@@ -84,7 +83,6 @@ impl InsightView {
         if self.probe_dialog.is_none() {
             return;
         }
-        tracing::info!("【探针】探查确认取消（幂等：不建表不改状态）");
         self.probe_dialog = None;
         self.target = None;
         self.data = PanelData::default();
