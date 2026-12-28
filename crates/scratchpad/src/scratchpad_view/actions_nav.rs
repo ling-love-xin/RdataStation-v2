@@ -170,10 +170,6 @@ impl ScratchpadView {
         let Some(path) = path else {
             return;
         };
-        tracing::info!(
-            path = %path,
-            "【探针】草稿箱 scratchpad_open_selection 触发（打开/展开选中）"
-        );
         let is_folder = self
             .scratchpad
             .borrow()
