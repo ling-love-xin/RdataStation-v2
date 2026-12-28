@@ -177,9 +177,21 @@ pub fn request_profile(
     request: ProfileRequest,
     cx: &mut App,
 ) {
+    request_profile_with_registrar(view, project_root, request, cx, None);
+}
+
+/// 同 [`request_profile`]，并在源取样任务创建时登记到宿主全局任务中心。
+pub fn request_profile_with_registrar(
+    view: &Entity<InsightView>,
+    project_root: Option<PathBuf>,
+    request: ProfileRequest,
+    cx: &mut App,
+    task_registrar: Option<&crate::jobs::TaskRegistrar>,
+) {
     let weak = view.downgrade();
     // D6：自动档阈值以「此刻设置」为准（设置页可调、下次取数生效）
     let request = request.with_sample_limits(view.read(cx).sample_limits());
+    let task_title = source_task_title(&request);
     // 源目标（要取样）：拆成「取样 → 画像」两段，中间把加载说明推进一档。
     //
     // 取样是慢的那一段：源库查询 + DuckDB 建分析临时表（大表 CTAS 可能较久，
@@ -218,6 +230,9 @@ pub fn request_profile(
                         active + 1
                     )),
                 });
+                if let Some(register) = task_registrar {
+                    register(&task_title, task.clone(), cx);
+                }
                 let _ = weak.update(cx, |panel, cx| {
                     panel.set_loading_note(
                         Some(format!(
@@ -376,6 +391,9 @@ pub fn request_profile(
             shared::task::TaskProgress::new("取样")
                 .with_note("正在取样并建分析临时表（大表可能需要一些时间）…"),
         );
+        if let Some(register) = task_registrar {
+            register(&task_title, task.clone(), cx);
+        }
         let _ = weak.update(cx, |panel, cx| {
             panel.set_loading_note(
                 Some("正在取样并建分析临时表（大表可能需要一些时间）…".into()),
@@ -532,6 +550,22 @@ enum ProfileOutcome {
         temp_table: String,
         view: TableProfileView,
     },
+}
+
+/// 任务中心里展示的洞察取样标题；只放来源/对象名，进度细节仍走 `TaskProgress.note`。
+fn source_task_title(request: &ProfileRequest) -> String {
+    match request {
+        ProfileRequest::SourceColumn { source, column, .. } => {
+            format!("洞察取样 · {} · {column}", source.label())
+        }
+        ProfileRequest::SourceTable { source, .. } => {
+            format!("洞察取样 · {}", source.label())
+        }
+        ProfileRequest::SourceTables { table_name, .. } => {
+            format!("洞察多源取样 · {table_name}")
+        }
+        ProfileRequest::Column { .. } | ProfileRequest::Table { .. } => "洞察画像".to_string(),
+    }
 }
 
 /// 探查确认窗口的列候选内省（C1）：后台轻量拿源查询列清单，回填面板。
