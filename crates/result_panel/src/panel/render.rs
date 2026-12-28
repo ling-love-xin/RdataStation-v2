@@ -909,7 +909,8 @@ impl ResultPanel {
                         .ghost()
                         .xsmall()
                         .debug_selector(|| "editor-result-refresh".to_string())
-                        .label(tr("⟳ 刷新"))
+                        .icon(IconName::RefreshCw)
+                        .label(tr("刷新"))
                         .tooltip(tooltip)
                         .on_click(move |_, _window, app| {
                             refresh_queue.request(ResultRequest::Refresh, app);
@@ -2167,8 +2168,7 @@ impl ResultPanel {
                 Button::new("editor-result-find-close")
                     .ghost()
                     .xsmall()
-                    // 与筛选行清除钮同一符号，读作「关掉这一行」
-                    .label("✕")
+                    .icon(IconName::X)
                     .debug_selector(|| "editor-result-find-close".to_string())
                     .tooltip(tr("关闭查找栏"))
                     .on_click(move |_, _window, app| {
