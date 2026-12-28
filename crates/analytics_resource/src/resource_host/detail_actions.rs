@@ -445,7 +445,7 @@ pub(super) fn request_solidify_ref(
     host.notice("资产库：正在固化引用版本…", cx);
 }
 
-/// 把全局资产恢复到历史版本：表型复制旧表，文件型复制旧副本，都生成新版本。
+/// 把全局资产恢复到历史版本：表型指向旧快照、文件型复用旧 manifest，都只追加新版本。
 ///
 /// `from = None` 用「上一版」；时间线选中了某版时由面板传 `Some(version)`。
 pub(super) fn request_restore_global_previous(

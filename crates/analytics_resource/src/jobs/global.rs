@@ -79,7 +79,7 @@ pub(crate) struct SolidifyRefJob {
     pub(crate) target: String,
 }
 
-/// 一次「恢复全局历史版本」任务：表型复制旧表，文件型复制旧副本，都生成新版本。
+/// 一次「恢复全局历史版本」任务：表型指向旧快照、文件型复用旧 manifest，都只追加新版本。
 pub(crate) struct RestoreGlobalVersionJob {
     pub(crate) project_root: PathBuf,
     pub(crate) name: String,
@@ -211,7 +211,7 @@ pub(crate) async fn run_fork_global_table_asset(job: &ForkGlobalTableAssetJob) -
     }
 }
 
-/// 从全局历史版本恢复（工作线程上执行）：表型复制旧表，文件型校验旧副本。
+/// 从全局历史版本恢复（工作线程上执行）：表型指向旧快照，文件型校验旧 manifest。
 pub(crate) async fn run_restore_global_version(job: &RestoreGlobalVersionJob) -> OpOutcome {
     use crate::global::GlobalInstanceStore;
 

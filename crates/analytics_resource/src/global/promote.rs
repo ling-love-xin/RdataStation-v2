@@ -44,8 +44,8 @@ fn check_publish_base(
 impl GlobalInstanceStore {
     /// 从全局文件历史版本恢复：从该版 manifest 生成新 head（不原地回滚）。
     ///
-    /// 新版文件资产每一版都有 `file_asset_versions` 行；没有 manifest 的旧资产不再走
-    /// 历史副本兼容路径，直接明确拒绝。
+    /// 新版文件资产每一版都有 `file_asset_versions` 行；没有 manifest 的旧资产
+    /// （`versions/<asset>/vN` 副本时代）直接明确拒绝，不做兼容回退。
     pub async fn restore_global_file_version(
         &self,
         name: &str,

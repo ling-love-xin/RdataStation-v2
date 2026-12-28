@@ -227,7 +227,7 @@ pub trait ResourcesHost: 'static {
     }
     /// 把全局资产移入回收站（刀 B）：只软删当前活跃登记，表 / 文件本体 / 版本快照保留。
     fn request_delete_global(&self, detail: &ArchiveDetail, window: &mut Window, cx: &mut App);
-    /// 把全局资产恢复到历史版本：表型复制旧表，文件型复制旧副本，都生成新版本。
+    /// 把全局资产恢复到历史版本：表型指向旧快照、文件型复用旧 manifest，都只追加新版本。
     ///
     /// `from = None` 兜底恢复「上一版」；`Some(v)` 恢复时间线选中的那一版。
     fn request_restore_global_previous(

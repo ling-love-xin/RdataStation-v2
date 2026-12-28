@@ -209,7 +209,8 @@ async fn load_project_versions(job: &VersionsJob) -> Result<VersionRows, String>
     })
 }
 
-/// 全局侧版本链：全局表按 asset_id，全局文件按 name 聚合（文件每版一行资源）。
+/// 全局侧版本链：全局表按稳定 `asset_id`，全局文件按 `parent_resource_id` 父链
+/// （文件每版一条 resource 行，`resource_id` 不是稳定键；`name` 只用来定位 head）。
 ///
 /// 全局行没有项目标签 / 分组 / 履历事件，时间线只给版本节点；动作栏由宿主按
 /// `VersionRows.global` 收敛为只读 + 对比。

@@ -47,8 +47,8 @@ impl GlobalInstanceStore {
 
     /// 全局「同名链」的下一版号。
     ///
-    /// 不过滤 `deleted_at`：覆盖路径会先软删旧登记，只看未删行就让覆盖退化成
-    /// 「从 v1 重开」（版本链断掉）。与项目侧 `register_project_table` 同口径。
+    /// 不过滤 `deleted_at`：回收站软删会留下历史行，只看未删行会让版本号回退、
+    /// 同名链断掉。与项目侧 `register_project_table` 同口径。
     pub(super) fn next_global_version(&self, name: &str) -> Result<i32, CoreError> {
         self.with_sqlite(|conn| {
             conn.query_row(

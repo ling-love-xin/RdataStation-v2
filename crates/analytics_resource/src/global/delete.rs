@@ -465,7 +465,7 @@ impl GlobalInstanceStore {
     /// 不再直接 `DROP`：裁剪和永久删除都只清引用，`jobs::table_gc` 在确认快照无任何版本行
     /// 引用且超过 grace 后才回收物理表。登记删除放在一个事务里，要么都清、要么都不清。
     pub async fn purge_global(&self, name: &str) -> Result<GlobalDeleteOutcome, InstanceOpError> {
-        // 1. 同名链全部版本行（**含软删**）：覆盖升级会软删旧登记，但旧表还在库里。
+        // 1. 同名链全部版本行（含历史软删行）：回收站软删与旧覆盖路径都会留下历史行。
         let rows: Vec<(String, Option<String>)> = self.with_sqlite(|conn| {
             let mut stmt = conn
                 .prepare(

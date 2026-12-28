@@ -18,10 +18,11 @@ pub struct VersionRow {
     pub size_label: String,
     /// 内容指纹前 12 位（可能为空：无指纹的旧行）。
     pub hash_short: String,
-    /// 内容副本在不在（当前版本 = 本体在位；历史行 = `.RSmeta` 下有副本）。
+    /// 内容副本在不在（当前版本 = 本体在位；历史行 = 能按 manifest 找到对象）。
     ///
-    /// 表型资产没有副本文件，这一版能不能回退由「快照里有没有本体表名」决定，
-    /// 与「有没有副本」不是同一件事——别拿 `has_copy` 当"可回退"的判据。
+    /// 表型资产没有副本文件，能不能回退看版本行是否指向可用快照
+    /// （12-10 起全局为 CAS parquet，项目侧为 `rds_archive` 表）——
+    /// 别拿 `has_copy` 当"可回退"的判据。
     pub has_copy: bool,
     /// 本体是不是项目分析库里的一张表（`ArchiveKind::AnalyticsTable`）。
     ///

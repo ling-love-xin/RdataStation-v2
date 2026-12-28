@@ -311,8 +311,8 @@ fn render_timeline_node(
     } else {
         colors.muted_foreground
     };
-    // 副本被裁过：版本行还在，但“还原它”做不到。明说比让用户点一下失败强。
-    // 表型资产没有副本这回事（回退只改指向），一律按“可回退”呈现。
+    // 内容不在（manifest 缺 / 对象已被清）：版本行还在，但“还原它”做不到。明说比让用户点一下失败强。
+    // 表型资产没有独立的副本文件（回退只追加一条新版本指向旧快照），一律按“可回退”呈现。
     let meta = match (line.size_label.is_empty(), line.has_copy || line.is_table) {
         (true, true) => line.time_label.clone(),
         (true, false) => format!("{} · 副本已裁剪", line.time_label),

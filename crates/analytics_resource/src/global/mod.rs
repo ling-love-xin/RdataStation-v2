@@ -39,7 +39,8 @@ pub(super) const LEGACY_TABLE_CATALOG: &str = "rds_global";
 #[derive(Clone)]
 pub struct GlobalInstanceStore {
     sqlite: Arc<Mutex<Option<rusqlite::Connection>>>,
-    /// 全局系统目录（`data/system`）：文件资产本体与历史副本都落在它下面。
+    /// 全局系统目录（`data/system`）：`cas/` 内容寻址对象、文件本体与版本 manifest 都在它下面
+    /// （旧 `resources/versions/<asset>/vN` 副本目录已不存在）。
     system_dir: PathBuf,
 }
 

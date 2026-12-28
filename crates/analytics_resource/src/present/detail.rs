@@ -100,10 +100,10 @@ pub fn to_detail(
             .map(str::to_string),
         // 没有历史版本时给空串：`detail_rows` 据此跳过"版本"分区（不产生空行）。
         history_label: if history_count > 0 {
-            // 有多少历史版**还能还原**（副本还在）：裁剪只删副本不删版本行，
+            // 有多少历史版**还能还原**：清单来自 `file_asset_versions`（manifest 索引），
             // 只报"N 个历史版本"会让用户以为每一版都点得开。
-            // 只数**当前版本之前**的副本（当前版本那不是"历史"，它的本体就在 `resources/` 下）；
-            // 没问到副本清单（`None`）时不加括号——不能把"不知道"说成"0 份可还原"。
+            // 只数**当前版本之前**的版本（当前版本不算"历史"，它的本体在 `resources/` + CAS）；
+            // 没问到（`None`）时不加括号——不能把"不知道"说成"0 份可还原"。
             let restorable = restorable_versions
                 .as_deref()
                 .map(|copies| copies.iter().filter(|v| **v < resource.version).count() as i64);
