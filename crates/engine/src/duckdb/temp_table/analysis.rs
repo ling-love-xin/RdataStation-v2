@@ -225,6 +225,44 @@ pub fn create_analysis_temp_table_as_for(
     Ok(table)
 }
 
+/// 把结果集续取 sink 的 `Query` 档表零搬运改名为洞察基础关系，并切到 `Insight` 登记口径。
+///
+/// 这是阶段 A 的物理落点：源库分段写入已经完成，不能再 CTAS 复制一份全量数据。
+/// 改名后全局 owner 与实例登记都以洞察表前缀 / `Insight` owner 为准，使其进入洞察
+/// TTL 与清理口径，而不是继续被当成结果面板的 `Query` spill。
+pub fn rename_query_spill_to_insight_base(
+    conn: &Connection,
+    old_table: &str,
+    description: &str,
+) -> Result<String, CoreError> {
+    super::temp_schema::ensure_shared_schema(conn).map_err(internal)?;
+    if let Err(error) = cleanup_analysis_temp_tables(conn) {
+        tracing::warn!("[analysis] 惰性清理洞察基础表失败: {error}");
+    }
+
+    let new_table = generate_table_name_for(TempTableSource::Insight, description);
+    let old_target = super::temp_schema::qualified(old_table);
+    conn.execute_batch(&format!(
+        "ALTER TABLE {old_target} RENAME TO {}",
+        quote_ident(&new_table)
+    ))
+    .map_err(|error| {
+        CoreError::common(CommonError::General(format!(
+            "洞察基础表改名 {old_table} → {new_table} 失败: {error}"
+        )))
+    })?;
+
+    // 先同步旧名 -> 新名（含实例登记），再用 Insight owner 覆盖全局登记；
+    // `register_temp_table` 会 upsert 实例册，避免留下旧名展示项。
+    DuckDBManager::rename_temp_table(old_table, &new_table);
+    DuckDBManager::register_temp_table(
+        &new_table,
+        TempTableSource::Insight.default_owner(),
+    );
+    warn_if_near_capacity();
+    Ok(new_table)
+}
+
 /// 登记数接近上限时给一条**可见信号**（K16 ④）。
 ///
 /// 登记表只增不减是 K16 的病症，而它没有任何外部表现（表在内存库里，界面看不到）。
@@ -507,6 +545,51 @@ mod tests {
         assert_eq!(n, 1, "数据应当真的落进去了");
 
         drop_analysis_temp_table(&conn, &table).expect("收掉");
+    }
+
+    /// Query spill 改名为洞察基础表后，物理表、前缀和 owner 登记必须一起切换。
+    #[test]
+    fn query_spill_can_promote_to_insight_base() {
+        let conn = Connection::open_in_memory().expect("内存连接");
+        crate::duckdb::temp_table::temp_schema::ensure_shared_schema(&conn)
+            .expect("共享 schema");
+
+        let old_table = "tmp_q_promote_source";
+        conn.execute_batch(&format!(
+            "CREATE TABLE {} AS SELECT 7 AS id",
+            crate::duckdb::temp_table::temp_schema::qualified(old_table)
+        ))
+        .expect("创建 Query sink");
+        DuckDBManager::register_temp_table(
+            old_table,
+            TempTableSource::Query.default_owner(),
+        );
+
+        let new_table =
+            rename_query_spill_to_insight_base(&conn, old_table, "insight_base")
+                .expect("提升为洞察基础表");
+
+        assert!(new_table.starts_with(ANALYSIS_TABLE_PREFIX));
+        assert!(!table_exists(&conn, old_table), "旧名应已消失");
+        assert!(table_exists(&conn, &new_table), "新名应存在");
+
+        let count: i64 = conn
+            .query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM {}",
+                    crate::duckdb::temp_table::temp_schema::qualified(&new_table)
+                ),
+                [],
+                |row| row.get(0),
+            )
+            .expect("计数");
+        assert_eq!(count, 1);
+
+        let manager = DuckDBManager::temp_table_manager();
+        assert_eq!(manager.owner_of(&new_table).as_deref(), Some("insight"));
+        assert_eq!(manager.owner_of(old_table), None);
+
+        drop_analysis_temp_table(&conn, &new_table).expect("按洞察表清理");
     }
 
     /// 建表失败时不留半成品（名字已经生成，不能只靠“反正没登记”）。
