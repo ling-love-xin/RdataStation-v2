@@ -127,7 +127,6 @@ pub fn connect_entry(conn_id: &str, project_path: Option<&str>) -> Result<(), St
         return Err("未打开项目，禁止打开数据库连接".to_string());
     };
     let project_path = Some(project_path);
-    tracing::info!(conn_id = %conn_id, project = ?project_path, "【探针】connect_entry 进入");
     let service = DataSourceService::global().map_err(|e| e.to_string())?;
 
     let ds = match load_entry_with(&service, conn_id, project_path) {
@@ -137,7 +136,6 @@ pub fn connect_entry(conn_id: &str, project_path: Option<&str>) -> Result<(), St
             return Err(e);
         }
     };
-    tracing::info!(conn_id = %conn_id, ds_id = %ds.id, "【探针】load_entry_with 成功");
 
     let rt = bridge_runtime()?;
     // 引用的网络配置档案（协议链 / SSH / 代理 / SSL）→ `ConnectionMethod`。
@@ -159,7 +157,6 @@ pub fn connect_entry(conn_id: &str, project_path: Option<&str>) -> Result<(), St
     let spawned = std::thread::Builder::new()
         .name(format!("nav-connect-{conn_id}"))
         .spawn(move || {
-            tracing::info!(conn_id = %conn_id, "【探针】建连线程启动");
             let rt = match bridge_runtime() {
                 Ok(rt) => rt,
                 Err(e) => {
@@ -176,7 +173,6 @@ pub fn connect_entry(conn_id: &str, project_path: Option<&str>) -> Result<(), St
             database::nav_jobs::connect_pending_dec();
             match outcome {
                 Ok(_) => {
-                    tracing::info!(conn_id = %conn_id, "【探针】建连成功");
                     // 【C1 余项】建连成功即提交 schema 预热（此前是死代码无调用方）：
                     // 延迟 3s 后台队列跑，让位语义保证不抢用户首次浏览；失败静默
                     //（预热本就 best-effort，导航展开时自然回填）。

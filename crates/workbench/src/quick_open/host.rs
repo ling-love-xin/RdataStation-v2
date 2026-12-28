@@ -132,7 +132,6 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        tracing::info!(action = ?action, keep_open, "【探针】execute_quick_open_action：命令面板执行一条动作");
         match action {
             Action::NewDocument(preset) => {
                 // B-2a：命令目录已搬回工作台，动作直接携带接缝三档形态（旧的 `EditorMode` 映射删除）
