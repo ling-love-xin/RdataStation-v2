@@ -3,6 +3,10 @@
 > 状态：设计定稿，2026-11-27。**旧表方案整体废弃，不做迁移、不做双写、不留兼容回退。**
 > 关系：本文取代 `global-file-asset-design.md` / `global-reference-design.md` 中「表资产」的部分；
 > 文件资产口径以 `file-asset-cas-design.md` 为准。
+> **2026-12-10 修订（全局 DuckDB 库退役）**：**全局**表快照改为 CAS parquet
+> （`table_snapshots.storage = 'parquet'`，登记 `analytics_table = cas:<sha256>`）；
+> 项目侧 `storage = 'table'` 的 `rds_archive.arc_*` 只作存量。本文 §2.2「不导出 parquet」与 §5
+> 的「全局分析库」两处按此修订阅读。
 > 一句话：**表资产不指向一张活表，而是指向不可变快照；活表只是草稿。**
 
 ## 0. 决策记录
@@ -54,7 +58,7 @@
 
 ### 2.2 非目标
 
-- 不把表导出成 Parquet 再入 CAS：M6 已删掉 parquet 中转，本文不重新引入。
+- ~~不把表导出成 Parquet 再入 CAS~~（2026-12-10 修订：**全局**表快照就是 CAS parquet；项目侧 `storage = 'table'` 存量仍走 `rds_archive`）。
 - 不做表级字节去重：同内容的两张物理快照可以同时存在；逻辑层用 `manifest_id` 识别同内容。
 - 不做行级 merge / rebase；冲突只有 fork。
 - 不做整库快照 / DuckDB checkpoint 级备份。
@@ -108,7 +112,7 @@ Lease（编辑租约）
 | 项目分析库 | `analytics` | 用户表名 | 普通持久表 / `存为表` 的落点，可写 |
 | 项目分析库 | `rds_archive` | `arc_<snapshot12>` | 项目表资产快照，只读 |
 | 项目分析库 | `rds_work` | `wrk_<asset12>_<lease8>` | checkout 出来的工作表，可写 |
-| 全局分析库 | `rds_archive` | `arc_<snapshot12>` | 全局表资产快照，只读 |
+| 全局分析库（存量，已退役） | `rds_archive` | `arc_<snapshot12>` | 2026-12-10 起全局表快照在 CAS parquet，不再写这里；仅存量行 |
 
 - `snapshot12 = snapshot_id` 去掉 `snap_` 后的前 12 位；物理表名不含显示名，rename 不影响。
 - `rds_work` 只在项目库存在；全局表资产不能直接编辑，必须先 checkout 到某个项目。

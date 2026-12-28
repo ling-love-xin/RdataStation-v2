@@ -3,6 +3,9 @@
 > 状态：草案，2026-11-26。分支 `feat/duckdb-ownership-m6-slim`，工作树
 > `D:\RdataStation\RDS\rds-v2-ownership`（从 `main` 49df3338 拉出）。
 >
+> **历史草案（部分已作废）**：全局 DuckDB 已于 2026-12-10 退役，本文“全局库 RW 挂载 / 同根 CTAS”
+> 那部分不再是现状（全局表快照改 CAS parquet）；该分支已删除。**仅作所有权收口的决策史。**
+>
 > 前置事实：DuckDB 2.0.1 已在 main（`0df23fc2`、`a9f0acc6`、`42d5dd99`），
 > `docs/architecture/database/analysis-instance-sessions.md` 已把“单实例 + 每编辑器一条会话”落地。
 > 本文处理它**没覆盖完的所有权问题**，以及 M6 为绕开多连接而堆出来的搬运代码。
