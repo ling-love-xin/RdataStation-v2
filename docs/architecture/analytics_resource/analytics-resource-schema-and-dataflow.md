@@ -186,6 +186,22 @@ jobs/refresh.rs（后台线程）
   └─ present::build_snapshot → 面板快照（纯函数）→ List/详情只读快照
 ```
 
+### 5.8 版本 diff 读路径（已有实现）
+
+```
+版本表 Shift 点选两版 → jobs/version.rs::load_version_diff（项目/全局分流）
+  ├─ 表型：table_asset::diff::table_version_diff
+  │        schema 差异 + 有界行级差异（ROW_DIFF_LIMIT = 200）→ patch + summary
+  └─ 文件型：两版各自读 UTF-8 文本
+           ├─ from_utf8 失败 → Err「该文件不是文本（可能是二进制），无法对比」
+           ├─ 任一侧 > 512 KiB（DIFF_MAX_TEXT_BYTES）→ Err「文件过大，请用编辑器查看差异」
+           └─ similar::TextDiff::from_lines().unified_diff().context_radius(3)
+              header = a/<name>@<旧版> / b/<name>@<新版>
+呈现：dialogs/version_diff.rs → gpui-kit `Diff` + `DiffState`（Unified / Split、行号、语法高亮、hover 行高亮），只读
+```
+
+组件（gpui-kit 1.1.0 `component::diff`）已具备、本模块尚未全部启用的能力：binary 标记（`DiffFile::is_binary` + `Binary files ... differ` 解析）、折叠/展开未变更区、gutter 标记与 span 高亮、行内单元（`DiffInlineUnit`）、冲突解决、选择复制、注释渲染。
+
 ## 6. 代码地图（谁写哪张表）
 
 | 表 | 写入方 |
@@ -207,6 +223,8 @@ jobs/refresh.rs（后台线程）
 2. **两张存量表不再写入**：`analytics_recycle_bin`（回收站改 `deleted_at` 软删）与 `analytics_tags`（定义上移全局 `tags`，只被迁移读）。
 3. **parquet 快照的 blob 没有回收接线**：`table_asset/sweep.rs` 无生产调用方，`cas/tables` 只增不减（详见审计 P1-1）。
 4. **文件型双份落盘**：CAS 一份 + `resources/` 物化一份。
+5. **非文本对比直接报错**：没有走 `DiffFile` 的 binary 通道，二进制（parquet 之外）目前只得到一句「无法对比」，看不到"哪两版、体积变化"。
+6. **文本/二进制分类不落库**：靠 diff 时试解码 UTF-8 现算，列表无法预先标出"哪些版本可对比"。
 
 ## 8. 未覆盖
 
