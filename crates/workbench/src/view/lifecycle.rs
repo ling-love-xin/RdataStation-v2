@@ -254,6 +254,7 @@ impl WorkbenchView {
             data_objects_pending_sig: None,
             receipt_pump: None,
             catalog_pump: None,
+            task_center_pump: None,
             dock_skin: None,
             applied_layout_locked: None,
         }

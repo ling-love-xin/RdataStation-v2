@@ -2,7 +2,9 @@
 //!
 //! 自 `view.rs` 拆分（行为不变）。
 
-use super::status::{mock_status_chip, render_lsp_manager, sb_toggle, toggle_sidebar_hidden};
+use super::status::{
+    mock_status_chip, render_lsp_manager, sb_toggle, task_center_item, toggle_sidebar_hidden,
+};
 use super::*;
 use connection_dialog::host::ConnectionDialogHost as _;
 use connection_dialog::{ConfigCenterPage, ManagerKind};
@@ -464,6 +466,11 @@ impl WorkbenchView {
                 this.spawn_engine_extensions_probe(cx);
             });
         }
+        if self.task_center_pump.is_none() && self.shared.task_center.has_active() {
+            cx.defer_in(window, |this, _window, cx| {
+                this.ensure_task_center_pump(cx);
+            });
+        }
         // 【通知】铃铛要拿 window 才能建视图实体（面板浮层需要它）——
         // 同样必须在 `cx.theme()` 之前算：那一步把 cx 借出去了（gpui-kit-dev 的借用约定）。
         let notification_bell = notification::bell(window, cx);
@@ -484,6 +491,11 @@ impl WorkbenchView {
         let theme = cx.theme().clone();
         let entity = cx.entity();
         let shared = self.shared.clone();
+        let task_center = task_center_item(
+            shared.task_center.clone(),
+            entity.downgrade(),
+            cx,
+        );
         // 底栏不再显示「数据连接」（编辑器状态栏已有连接信息）；这个位置改成
         // 「分析引擎」入口：点击从底部弹出健康度 Sheet（设计见
         // docs/architecture/ui/status-bar-analysis-engine.md）。
@@ -680,6 +692,7 @@ impl WorkbenchView {
                     // 全局栏只留应用级信息——Mock 任务 / 分析引擎 / LSP / 右侧开关，
                     // 去掉静态的「DuckDB 就绪」「UTF-8」与重复的「连接：{name}」。
                     .children(mock_chip)
+                    .child(task_center)
                     .child(cap_chip)
                     .child(engine_chip)
                     .child(lsp_item)

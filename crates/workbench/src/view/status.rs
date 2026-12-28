@@ -3,6 +3,16 @@
 //! 自 `view.rs` 拆分（行为不变）。
 
 use shared::i18n::tr;
+use shared::task::TaskState;
+
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_kit::component::list::ListItem;
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::scroll::ScrollableElement as _;
+
+use crate::services::task_center::{TaskCenter, TaskSnapshot};
+
 use super::*;
 
 /// 状态栏的 Mock 任务指示（有任务在跑时才给）：`◐ Mock 生成中 40%`（出口类任务给阶段名）
@@ -195,6 +205,223 @@ pub(super) fn render_lsp_manager(cx: &mut App) -> AnyElement {
             .child(tr("SQL 模式不使用外部语言服务：诊断由本地目录判据承担，打字期实时。")),
     );
     body.into_any_element()
+}
+
+/// 状态栏最小任务中心入口：Popover 内展示进度、取消、终态和错误。
+pub(super) fn task_center_item(
+    center: TaskCenter,
+    host: WeakEntity<WorkbenchView>,
+    cx: &mut App,
+) -> AnyElement {
+    let active = center.active_count();
+    let label = if active > 0 {
+        format!("任务 {active}")
+    } else {
+        tr("任务").to_string()
+    };
+    let (fg, hover) = {
+        let colors = &cx.theme().colors;
+        (colors.primary_foreground, colors.primary_active)
+    };
+
+    let content_center = center.clone();
+    let content_host = host.clone();
+
+    Popover::new("status-task-center-popover")
+        .anchor(gpui_kit::Anchor::BottomRight)
+        .offset(crate::ui::STATUS_LSP_OFFSET)
+        .trigger(
+            Button::new("status-task-center")
+                .custom(
+                    ButtonCustomVariant::new(cx)
+                        .color(cx.theme().transparent)
+                        .foreground(fg)
+                        .hover(hover),
+                )
+                .xsmall()
+                .label(label)
+                .tooltip(tr("后台任务")),
+        )
+        .content(move |_state, _window, cx| {
+            render_task_center(&content_center, &content_host, cx)
+        })
+        .into_any_element()
+}
+
+fn render_task_center(
+    center: &TaskCenter,
+    host: &WeakEntity<WorkbenchView>,
+    cx: &mut App,
+) -> AnyElement {
+    let snapshots = center.snapshots();
+    let has_terminal = snapshots
+        .iter()
+        .any(|item| item.state.is_terminal());
+    let muted = cx.theme().colors.muted_foreground;
+
+    let header = div()
+        .h_flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(div().text_sm().child(tr("任务中心")))
+        .when(has_terminal, |row| {
+            let center = center.clone();
+            let host = host.clone();
+            row.child(
+                Button::new("task-center-clear-finished")
+                    .ghost()
+                    .xsmall()
+                    .label(tr("清理已结束"))
+                    .on_click(move |_, _, cx| {
+                        center.clear_finished();
+                        if let Some(view) = host.upgrade() {
+                            view.update(cx, |_, cx| cx.notify());
+                        }
+                    }),
+            )
+        });
+
+    let mut body = div()
+        .v_flex()
+        .gap_2()
+        .p_3()
+        .w(rems(23.0))
+        .child(header);
+
+    if snapshots.is_empty() {
+        body = body.child(
+            div()
+                .py_5()
+                .text_center()
+                .text_xs()
+                .text_color(muted)
+                .child(tr("暂无后台任务")),
+        );
+        return body.into_any_element();
+    }
+
+    let mut list = div()
+        .v_flex()
+        .gap_1()
+        .max_h(rems(20.0))
+        .min_h_0()
+        .overflow_y_scrollbar();
+
+    for snapshot in snapshots {
+        list = list.child(task_row(snapshot, center, host, cx));
+    }
+
+    body.child(list).into_any_element()
+}
+
+fn task_row(
+    snapshot: TaskSnapshot,
+    center: &TaskCenter,
+    host: &WeakEntity<WorkbenchView>,
+    cx: &mut App,
+) -> AnyElement {
+    let muted = cx.theme().colors.muted_foreground;
+    let danger = cx.theme().colors.danger;
+    let success = cx.theme().colors.success;
+    let primary = cx.theme().colors.primary;
+
+    let status_color = match &snapshot.state {
+        TaskState::Failed(_) => danger,
+        TaskState::Cancelled => muted,
+        TaskState::Done(_) => success,
+        _ => primary,
+    };
+    let detail_color = if snapshot.error().is_some() {
+        danger
+    } else {
+        muted
+    };
+
+    let mut text = div()
+        .v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_1()
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .text_ellipsis()
+                        .child(snapshot.title.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(status_color)
+                        .child(snapshot.state.label()),
+                ),
+        );
+
+    if let Some(detail) = snapshot.detail.as_ref() {
+        text = text.child(
+            div()
+                .text_xs()
+                .text_color(detail_color)
+                .child(detail.clone()),
+        );
+    }
+
+    if snapshot.progress.is_some() || snapshot.indeterminate {
+        let progress = Progress::new(format!("task-progress-{}", snapshot.id))
+            .loading(snapshot.indeterminate && snapshot.progress.is_none())
+            .value(snapshot.progress.unwrap_or(0.0))
+            .color(status_color)
+            .small();
+        text = text.child(div().w_full().child(progress));
+    }
+
+    let id = snapshot.id;
+    let cancellable = snapshot.cancellable();
+    let action_center = center.clone();
+    let action_host = host.clone();
+
+    ListItem::new(format!("task-row-{id}"))
+        .px_2()
+        .py_2()
+        .suffix(move |_window, _cx| {
+            if cancellable {
+                let center = action_center.clone();
+                let host = action_host.clone();
+                Button::new(format!("task-cancel-{id}"))
+                    .ghost()
+                    .xsmall()
+                    .label(tr("取消"))
+                    .on_click(move |_, _, cx| {
+                        center.request_cancel(id);
+                        if let Some(view) = host.upgrade() {
+                            view.update(cx, |_, cx| cx.notify());
+                        }
+                    })
+            } else {
+                let center = action_center.clone();
+                let host = action_host.clone();
+                Button::new(format!("task-dismiss-{id}"))
+                    .ghost()
+                    .xsmall()
+                    .label(tr("移除"))
+                    .on_click(move |_, _, cx| {
+                        center.dismiss(id);
+                        if let Some(view) = host.upgrade() {
+                            view.update(cx, |_, cx| cx.notify());
+                        }
+                    })
+            }
+        })
+        .child(text)
+        .into_any_element()
 }
 
 /// 完全隐藏切换的纯状态转移：返回 `(新模式, 新快照)`。

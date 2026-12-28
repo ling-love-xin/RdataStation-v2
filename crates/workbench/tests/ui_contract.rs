@@ -1266,6 +1266,9 @@ fn shared_fields_are_whitelisted() {
         // 宿主 render 消费（`panels::ensure_stale_publish_dialog`），属宿主级共享状态。
         "stale_publish_dialog",
         "tag_dialog",
+        // 工作台后台任务集合（2026-12-29）：状态栏 Popover 的唯一任务注册表，
+        // 复用 shared::task 状态机；不是完整调度平台。
+        "task_center",
         "trash_dialog",
         "version_dialog",
         "version_diff_dialog",

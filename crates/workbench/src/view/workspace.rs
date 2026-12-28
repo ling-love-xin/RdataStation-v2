@@ -274,6 +274,43 @@ impl WorkbenchView {
         self.catalog_pump = Some(task);
     }
 
+    /// 启动任务中心进度泵：仅在有活动任务时存活，全部终态后刷新最后一帧并退出。
+    pub(super) fn ensure_task_center_pump(&mut self, cx: &mut Context<Self>) {
+        if self.task_center_pump.is_some() || !self.shared.task_center.claim_pump() {
+            return;
+        }
+
+        let weak = cx.entity().downgrade();
+        let pump_center = self.shared.task_center.clone();
+        let executor = cx.background_executor().clone();
+        let task = cx.spawn(async move |_this, cx| {
+            loop {
+                executor
+                    .timer(std::time::Duration::from_millis(200))
+                    .await;
+
+                let alive = weak
+                    .update(cx, |this, cx| {
+                        // 共享任务状态没有 GPUI 订阅；活动期间定时唤醒状态栏 Popover/chip。
+                        cx.notify();
+                        this.shared.task_center.has_active()
+                    })
+                    .unwrap_or(false);
+
+                if !alive {
+                    break;
+                }
+            }
+
+            // 即使视图弱句柄已失效，也要复位集合上的泵标记，避免 Shared 复用时后续任务无法起泵。
+            pump_center.finish_pump();
+            let _ = weak.update(cx, |this, _cx| {
+                this.task_center_pump = None;
+            });
+        });
+        self.task_center_pump = Some(task);
+    }
+
     /// 搜索结果标签页（VSCode「搜索: query」）：面板未建 → 建并加入中央 tab 组 + 聚焦；
     /// 已建（弱句柄有效）→ 只聚焦不重建。
     ///

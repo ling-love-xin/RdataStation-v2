@@ -64,9 +64,10 @@
 | ~~`loaded_files`~~ | — | **已删除（2026-11-27）**：宿主不再自己记一份已加载文件，读侧统一走 engine 的 `duckdb::file_view::file_entries()`（视图与 catalog 两类，由 global 入口单点记账）；白名单见 `tests/ui_contract.rs` 的 `shared_fields_are_whitelisted` |
 | ~~`working_set`~~ | — | **已删除（2026-12-20）**：工作集多选链路整体退役，按文档账本 / 落盘 / 活动文档跟踪泵一并移除；单行洞察走右键菜单 |
 | `detail_version` | 右栏 / 归档 tab 写（本面板内）→ 同面板 render 读 | 详情「版本时间线」选中的那一版（资产 id + 版本号；按 id 配对，换资产自动失效）。**不进快照**：选中是窗口级 UI 状态，进快照会让点一下节点就重建整份快照（2026-11-17 补登记） |
+| `task_center` | app / workbench 后台动作注册 → 状态栏 Popover 读 | 工作台级后台任务集合；复用 `shared::task::{TaskHandle,TaskState}`，只负责标题、进度快照、取消和终态清理，不承担任务调度（2026-12-29 补登记） |
 
-共 20 个字段跨模块。它们**没有类型级保护**：任何模块都能写任何字段，改一处语义不会有编译错误，
-只能靠约定与 review。
+这些跨模块字段**没有类型级保护**：任何模块都能写任何字段，改一处语义不会有编译错误，
+只能靠约定与 review。字段权威清单以 `tests/ui_contract.rs::shared_fields_are_whitelisted` 为准。
 
 > 另一类不在此列的字段是**宿主 ↔ 特性 crate 视图的实体弱句柄**（`mock_panel` / `mock_details` / `insight_panel` / `resources_panel` / `sidebar_panel` / `property_panel` / `plugin_manager` / `dashboard_panel`）：
 > 它们只在 workbench 内部读写——特性 crate 拿到的是注入的宿主端口，根本不认识 `Shared`——用途是
