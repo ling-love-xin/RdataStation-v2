@@ -751,7 +751,7 @@ impl ResultPanel {
                 let can_back = self.history_can_back();
                 let step = filter_icon_button(
                     "editor-result-history-back-step",
-                    IconName::ChevronLeft,
+                    IconName::ArrowBigLeft,
                     hint,
                 )
                 .on_click(move |_, _window, app| {
@@ -792,7 +792,7 @@ impl ResultPanel {
                 let can_forward = self.history_can_forward();
                 let step = filter_icon_button(
                     "editor-result-history-forward-step",
-                    IconName::ChevronRight,
+                    IconName::ArrowBigRight,
                     hint,
                 )
                 .on_click(move |_, _window, app| {
