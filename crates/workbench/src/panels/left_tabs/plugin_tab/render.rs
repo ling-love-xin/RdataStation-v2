@@ -218,7 +218,6 @@ impl BasePanel for PluginPanel {
 
     fn set_active(&mut self, active: bool, _window: &mut Window, cx: &mut Context<Self>) {
         if active {
-            tracing::info!(panel = "plugin", "【探针】左 dock Tab 激活：插件");
             let shared = self.shared.clone();
             shared.active_left.set(LeftPanel::Plugin);
             shared.notify_host(cx);

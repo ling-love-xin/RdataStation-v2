@@ -47,7 +47,6 @@ impl BasePanel for ScratchPanel {
 
     fn set_active(&mut self, active: bool, _window: &mut Window, cx: &mut Context<Self>) {
         if active {
-            tracing::info!(panel = "scratchpad", "【探针】左 dock Tab 激活：草稿箱");
             let shared = self.shared.clone();
             shared.active_left.set(LeftPanel::Draft);
             shared.notify_host(cx);
