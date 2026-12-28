@@ -348,6 +348,88 @@ pub fn materialize_named(request: &AnalysisRequest, name: &str) -> Result<(), St
     .map_err(message)
 }
 
+/// 已在结果落表档中的完整数据，用 CTAS 复制成命名 staging，避免整表读回 Rust 堆。
+pub fn copy_result_table_named(source_table: &str, target: &str) -> Result<(), String> {
+    let instance = engine::duckdb::instance::instance()
+        .map_err(|reason| format!("分析实例起不来：{reason}"))?;
+    let session = instance
+        .ensure_session(
+            engine::duckdb::federation::attach_mount::DATA_OBJECTS_OWNER,
+            "进入分析引擎",
+        )
+        .map_err(|reason| format!("会话开不起来：{reason}"))?;
+    let handle = engine::analysis::kernel::SessionHandle::Instance {
+        session,
+        label: "进入分析引擎",
+    };
+    let select = format!(
+        "SELECT * FROM {}",
+        engine_quote_ident(source_table)
+    );
+    engine::analysis::result_set::create_from_sql_named(&handle, &select, target)
+        .map(|_| ())
+        .map_err(|reason| format!("复制结果落表失败：{reason}"))
+}
+
+/// 源库全量续取任务的 owned 参数（跨后台线程 / runtime 传递）。
+pub struct SourceMaterializeJob {
+    pub conn_id: String,
+    pub sql: String,
+    pub label: String,
+    pub session_id: Option<String>,
+    pub schema: Option<String>,
+}
+
+/// 在专用 runtime 上执行源库全量续取并写入 DuckDB sink。
+///
+/// 取消只在续取段边界生效；正在执行的数据库段受驱动自身能力约束。
+pub fn materialize_source_blocking(
+    job: SourceMaterializeJob,
+    task: &shared::task::TaskHandle,
+) -> Result<(String, Option<u64>), String> {
+    use std::sync::mpsc;
+
+    static RUNTIME: std::sync::OnceLock<Result<tokio::runtime::Runtime, String>> =
+        std::sync::OnceLock::new();
+    let runtime = RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .thread_name("rds-engine-materialize-rt")
+            .build()
+            .map_err(|error| format!("分析物化取数通道建不起来：{error}"))
+    });
+    let runtime = match runtime {
+        Ok(runtime) => runtime,
+        Err(reason) => return Err(reason.clone()),
+    };
+
+    let task = task.clone();
+    let (sender, receiver) = mpsc::channel();
+    runtime.spawn(async move {
+        let outcome = engine::analysis::source_materialize::materialize_source_query(
+            engine::analysis::source_materialize::SourceMaterializeRequest {
+                conn_id: &job.conn_id,
+                sql: &job.sql,
+                label: &job.label,
+                session_id: job.session_id.as_deref(),
+                schema: job.schema.as_deref(),
+                task: Some(&task),
+            },
+        )
+        .await
+        .map(|materialized| (materialized.table, Some(materialized.rows)));
+        let _ = sender.send(outcome.map_err(|error| error.to_string()));
+    });
+    receiver
+        .recv()
+        .map_err(|_| "分析物化取数通道已关闭".to_string())?
+}
+
+fn engine_quote_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
 /// 桥接行 → typed `CellValue`（**Arrow 直灌的输入**，类型保真）。
 ///
 /// 只做一件事：把「位图说空」的格换成 `CellValue::Null`。位图缺格（`Unknown` / 形状不齐）时由

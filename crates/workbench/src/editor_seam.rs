@@ -584,7 +584,8 @@ pub fn export_dir(slot: &ExportDirSlot) -> Option<ExportDirPort> {
     slot.borrow().clone()
 }
 
-/// 结果区「进入分析引擎」口：把一份结果（已在 `rds_tmp` 的表名 + 配方）交给工作台开窗。
+/// 结果区「进入分析引擎」口：把结果配方和同步表种子，或命名确认后执行的后台物化作业，
+/// 交给工作台开窗。
 ///
 /// 为什么窗口在工作台：两档去处里「临时表」要写 `analysis_table_sources` 记录、
 /// 落地后还要刷数据对象面板——这些事实都长在面板那一侧；结果区只剩「把料递上去」。

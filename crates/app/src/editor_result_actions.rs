@@ -27,6 +27,9 @@ use result_panel::ports::{ResultRequest, StatusCommand};
 use crate::editor_result_analysis::AnalysisOutcome;
 use crate::editor_result_exec::PanelWrite;
 use crate::editor_result_view::EditorResultHost;
+use workbench::components::engine_table_dialog::{
+    EngineMaterializeJob, MaterializedTable,
+};
 
 /// 【S9c】「取全量再分析」需要的现场（源库档 + 还有未取行时才有）。
 ///
@@ -1255,7 +1258,10 @@ impl EditorResultHost {
         });
     }
 
-    /// 把当前已完整取得的结果物化为系统临时表，供命名落表或洞察取样复用。
+    /// 把当前已完整取得的结果同步物化为系统临时表；当前仅洞察入口复用。
+    ///
+    /// 分析命名窗使用 [`Self::engine_materialize_job`]，在用户确认表名和去处后才启动
+    /// 源库续取、复制或内存写入，避免开窗前产生不可见的大表和网络拉取。
     fn materialize_current_for_engine(
         &self,
         cx: &mut Context<Self>,
@@ -1348,7 +1354,97 @@ impl EditorResultHost {
         }
     }
 
-    /// 【进入分析引擎】把当前结果送进工作台命名表窗口（临时表 / 持久表、表名与注释）。
+    /// 构造命名确认后才执行的结果集物化作业。
+    ///
+    /// 这里只做能力检查和数据所有权提取：源库未取完时走分段续取内核；已有落表档时用
+    /// CTAS 复制；内存档才构造 `AnalysisRequest` 并在后台逐批写入。不得在命名弹窗前
+    /// 同步搬运数据，也不要求用户先手动抓完全部分页。
+    fn engine_materialize_job(
+        &self,
+        cx: &App,
+    ) -> Result<(String, String, EngineMaterializeJob), String> {
+        let document = self.document(cx);
+        let store = self.store.borrow();
+        let Some(entry) = store.active(&document) else {
+            return Err("没有可送进分析引擎的结果".to_string());
+        };
+        if !entry.has_grid() || entry.failed() {
+            return Err("这份结果没有可取的行".to_string());
+        }
+
+        let index = store.store().active_index(&document).unwrap_or(0);
+        let label = entry
+            .title
+            .clone()
+            .unwrap_or_else(|| format!("结果集{}", index + 1));
+        let formula = entry.sql.clone();
+        let staging_label = label.clone();
+
+        if entry.has_more && entry.channel == ExecChannel::Source {
+            let conn_id = entry
+                .connection
+                .clone()
+                .ok_or_else(|| "这份结果没有绑定源连接，无法续取全量数据".to_string())?;
+            let sql = entry.sql.clone();
+            let session_id = Some(document.as_str().to_string());
+            let task_label = label.clone();
+            let job = EngineMaterializeJob::new(move |task| {
+                task.set_running(
+                    shared::task::TaskProgress::new("全量取数并落表")
+                        .with_note(format!("正在从源库续取「{task_label}」…")),
+                );
+                crate::editor_result_analysis::materialize_source_blocking(
+                    crate::editor_result_analysis::SourceMaterializeJob {
+                        conn_id,
+                        sql,
+                        label: task_label,
+                        session_id,
+                        schema: None,
+                    },
+                    task,
+                )
+                .map(|(table, rows)| MaterializedTable { table, rows })
+            });
+            return Ok((label, formula, job));
+        }
+
+        if let Some(source_table) = entry.source.spill_table() {
+            let source_table = source_table.to_string();
+            let rows = Some(entry.source.len() as u64);
+            let job = EngineMaterializeJob::new(move |task| {
+                task.set_running(
+                    shared::task::TaskProgress::new("复制结果落表")
+                        .with_note("正在复用本地完整结果表…".to_string()),
+                );
+                let target = crate::editor_result_analysis::staging_table_name(&staging_label);
+                crate::editor_result_analysis::copy_result_table_named(&source_table, &target)?;
+                Ok(MaterializedTable { table: target, rows })
+            });
+            return Ok((label, formula, job));
+        }
+
+        let request = result_panel::analysis::request_for(
+            entry,
+            entry.sql.clone(),
+            None,
+            shared::StoragePref::Auto,
+            index,
+        )
+        .map_err(|error| format!("读取结果集失败：{error}"))?;
+        let rows = Some(request.rows.len() as u64);
+        let job = EngineMaterializeJob::new(move |task| {
+            task.set_running(
+                shared::task::TaskProgress::new("写入本地表")
+                    .with_note(format!("正在把 {} 行写入分析库…", request.rows.len())),
+            );
+            let target = crate::editor_result_analysis::staging_table_name(&staging_label);
+            crate::editor_result_analysis::materialize_named(&request, &target)?;
+            Ok(MaterializedTable { table: target, rows })
+        });
+        Ok((label, formula, job))
+    }
+
+    /// 【进入分析引擎】先打开命名窗口；用户确认后才在后台全量物化并落临时 / 持久表。
     fn open_enter_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(port) = self.engine_table.clone() else {
             self.panel().update(cx, |panel, cx| {
@@ -1356,8 +1452,8 @@ impl EditorResultHost {
             });
             return;
         };
-        let materialized = match self.materialize_current_for_engine(cx) {
-            Ok(materialized) => materialized,
+        let (label, formula, job) = match self.engine_materialize_job(cx) {
+            Ok(plan) => plan,
             Err(reason) => {
                 self.panel()
                     .update(cx, |panel, cx| panel.set_notice(Some(reason), cx));
@@ -1366,13 +1462,10 @@ impl EditorResultHost {
         };
         port(
             workbench::components::engine_table_dialog::EngineTableAsk {
-                label: materialized.label.clone(),
+                label,
                 kind: engine::persistence::analysis_table_sources::TableSourceKind::Result,
-                formula: materialized.sql,
-                seed: workbench::components::engine_table_dialog::EngineTableSeed::Table {
-                    table: materialized.staging,
-                    consume: true,
-                },
+                formula,
+                seed: workbench::components::engine_table_dialog::EngineTableSeed::Job(job),
             },
             window,
             cx,
