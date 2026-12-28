@@ -1716,8 +1716,13 @@ impl DockArea {
     /// Visit every group with the constraints its place in the dock calls for.
     fn for_each_group_constraints(&self, cx: &App, f: &mut dyn FnMut(NodeId, TabGroupConstraints)) {
         let visible = |node: &PaneNode| self.is_node_visible(node, cx);
+        // 【项目私有 patch：placement 级形态】必须与 `reconcile -> plan_tree` 同口径地把
+        // placement 透传下去：渲染前的 `refresh_stale_constraints` 用这里生成的约束与
+        // 现行约束做相等比较，若漏掉中央 `Tabs` chrome，会把 reconcile 刚设好的中央
+        // 恒标签条覆盖回 `Auto`，导致单页签退化成无 ✕ 的纯标题行（标题回退成“未命名”）。
         each_group_constraints(
             self.center.root(),
+            DockPlacement::Center,
             true,
             false,
             self.locked,
@@ -1725,9 +1730,10 @@ impl DockArea {
             &visible,
             f,
         );
-        for pane in self.docks.values() {
+        for (placement, pane) in self.docks.iter() {
             each_group_constraints(
                 pane.tree.root(),
+                *placement,
                 true,
                 !pane.dock.is_open(),
                 self.locked,
@@ -2137,6 +2143,7 @@ fn children_alone(alone: bool, children: &[PaneNode], visible: &dyn Fn(&PaneNode
 /// of a full plan.
 fn each_group_constraints(
     node: &PaneNode,
+    placement: DockPlacement,
     alone: bool,
     collapsed: bool,
     locked: bool,
@@ -2150,6 +2157,7 @@ fn each_group_constraints(
             for child in children {
                 each_group_constraints(
                     child,
+                    placement,
                     children_alone,
                     collapsed,
                     locked,
@@ -2161,7 +2169,14 @@ fn each_group_constraints(
         }
         PaneRef::Tabs { .. } => f(
             node.id(),
+            // 【项目私有 patch：placement 级形态】与 `plan_node` 保持完全一致的约束构造，
+            // 否则 `refresh_stale_constraints` 每帧都判定 stale 并用默认 `Auto` 覆盖中央组。
             TabGroupConstraints::in_split(alone)
+                .at(placement)
+                .with_chrome(match placement {
+                    DockPlacement::Center => GroupChrome::Tabs,
+                    _ => GroupChrome::Auto,
+                })
                 .dock_locked(locked)
                 .collapsed(collapsed)
                 .emptiable(emptiable),
