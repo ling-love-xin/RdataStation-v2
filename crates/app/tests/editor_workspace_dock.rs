@@ -69,6 +69,13 @@ impl Render for ProbePage {
 
 #[gpui_kit::test]
 fn dock_attaches_selects_and_removes_pages(cx: &mut TestAppContext) {
+    // #39-a 起 `WorkspaceDock::new` 经 `SettingsService::get` 读标签栏外观；容器测试先摆一份
+    // 默认全局 Settings（与 editor_gateway / editor_exec_pump 夹具同口径），否则 `cx.global` panic。
+    cx.update(|cx| {
+        if !cx.has_global::<settings::model::Settings>() {
+            cx.set_global(settings::model::Settings::default());
+        }
+    });
     // `TestAppContext::update` 只给 `&mut App`；带 `Window` 的两参 `update(|window, cx| ..)`
     // 由 `add_window_view` 返回的 `VisualTestContext` 提供（与 editor_gateway 测试同模式）。
     let (_, cx) = cx.add_window_view(|window, cx| Root::new(cx.new(|_| Blank), window, cx));

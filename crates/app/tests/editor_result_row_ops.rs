@@ -74,6 +74,12 @@ fn boot(
     &mut VisualTestContext,
 ) {
     cx.update(gpui_kit::init);
+    // #39-a 起内层结果 Dock 读外观设置；测试 App 不读磁盘配置，摆一份默认全局 Settings。
+    cx.update(|cx| {
+        if !cx.has_global::<settings::model::Settings>() {
+            cx.set_global(settings::model::Settings::default());
+        }
+    });
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     let store_in = Rc::clone(&store);
     let (host, cx) = cx.add_window_view(move |window, cx| {
