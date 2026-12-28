@@ -329,7 +329,6 @@ impl WorkbenchView {
         let is_open = self.shared.quick_open.get();
         let current = is_open.then_some(self.quick_open_mode_pending);
         let intent = crate::quick_open::host::toggle_intent(is_open, current, mode);
-        tracing::info!(?intent, mode = ?mode, "【探针】toggle_quick_open：Quick Open 浮层开关");
         match intent {
             crate::quick_open::host::ToggleIntent::Open
             | crate::quick_open::host::ToggleIntent::Switch => {

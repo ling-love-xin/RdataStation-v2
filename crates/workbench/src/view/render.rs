@@ -296,7 +296,6 @@ impl Render for WorkbenchView {
             .on_action({
                 let entity = cx.entity();
                 move |_: &OpenSettings, window, cx| {
-                    tracing::info!("【探针】OpenSettings：打开设置窗口（Ctrl+,）");
                     entity.update(cx, |this, cx| this.open_settings(window, cx));
                 }
             })
@@ -305,7 +304,6 @@ impl Render for WorkbenchView {
             .on_action({
                 let entity = cx.entity();
                 move |_: &settings::commands::OpenResultPanelSettings, window, cx| {
-                    tracing::info!("【探针】OpenResultPanelSettings：打开设置窗口（结果集节）");
                     entity.update(cx, |this, cx| {
                         this.open_settings_at(Some("result_panel"), window, cx)
                     });
@@ -332,7 +330,6 @@ impl Render for WorkbenchView {
                 let entity = cx.entity();
                 move |_: &CloseProject, window, cx| {
                     entity.update(cx, |this, cx| {
-                        tracing::info!("【探针】CloseProject：关闭项目动作触发");
                         let host = this.project_host().clone();
                         project::ui::request_close(&host, window, cx);
                     });
