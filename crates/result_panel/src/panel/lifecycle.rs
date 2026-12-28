@@ -1021,6 +1021,8 @@ impl ResultPanel {
             // 【B5b】这份结果还能不能再取一段 / 是不是正在取
             state.delegate_mut().set_has_more(input.has_more);
             state.delegate_mut().set_loading_more(input.loading_more);
+            // 【#39-b】来源二值徽标（源库 / 分析）投影到 `#` 序号表头角格。
+            state.delegate_mut().set_channel(input.channel);
             // 【T2a-4/6】单元格编辑开关 + 脏格 / 冲突格底色
             state.delegate_mut().set_editable(input.editable);
             state.delegate_mut().set_dirty(input.dirty);

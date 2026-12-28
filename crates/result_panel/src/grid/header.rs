@@ -262,6 +262,31 @@ pub(crate) fn render_th(
             .child(SharedString::from(sym))
     });
 
+    // 【#39-b】行号角格（`#`）的来源二值徽标：源库 / 分析（加速、联邦都按本机分析归并）。
+    // 只在行号槽生成；单字 + 语义色浅底，复用类型 badge 的视觉语言。它是 `main_row` 的
+    // `flex_none` 末位元素，`#` 名 `flex_1` 让位，在既有 48px 行号槽内即可容纳，不改进列宽
+    // 测量（`row_number_width` 与几何测试保持不变）。
+    let origin_badge = if ResultGridDelegate::is_row_number(col_ix) {
+        let (sym, color) = if delegate.channel.runs_locally() {
+            ("析", cx.theme().colors.warning)
+        } else {
+            ("源", cx.theme().colors.primary)
+        };
+        Some(
+            div()
+                .id("editor-result-origin-badge")
+                .flex_none()
+                .px_1()
+                .rounded(gpui_kit::px(3.))
+                .bg(color.opacity(0.18))
+                .text_color(color)
+                .text_size(gpui_kit::rems(crate::ui::RESULT_HEADER_TYPE_FONT_SIZE))
+                .child(SharedString::from(sym)),
+        )
+    } else {
+        None
+    };
+
     // 列名主行：类型 badge + 列名(flex_1) + 筛选图标 + 排序三态 + 三角菜单。
     //
     // 排序图标使用 gpui-kit 默认图标，但保留业务自己的点击槽：主结果网格是源库排序重查，
@@ -326,6 +351,8 @@ pub(crate) fn render_th(
                 .debug_selector(move || format!("editor-result-th-name-{col_ix}"))
                 .child(SharedString::from(name.clone())),
         )
+        // 行号角格的来源徽标（数据列时 origin_badge 为 None，不渲染）。
+        .when_some(origin_badge, |row, badge| row.child(badge))
         .when(delegate.has_column_filter(column), |row| {
             row.child(
                 // 筛选指示用图标而不是 `▽` 字符：与排序图标同尺寸（16px 槽内 12px 字形），
@@ -388,6 +415,8 @@ pub(crate) fn render_th(
     // `on_click` 是 `StatefulInteractiveElement` 方法，元素必须先有 `.id()`）。
     if ResultGridDelegate::is_row_number(col_ix) {
         let table = cx.entity().clone();
+        // tooltip 闭包可能被 hover 多次调用且需脱离 delegate 借用，先把文案物化为 owned。
+        let origin_tip = format!("结果来源：{}", delegate.channel.origin());
         return div()
             .id(("editor-result-th-corner", col_ix))
             .v_flex()
@@ -419,6 +448,10 @@ pub(crate) fn render_th(
                         cx.notify();
                     }
                 });
+            })
+            // 【#39-b】hover 整个角格给来源全称，解释单字徽标「源 / 析」。
+            .tooltip(move |window, cx| {
+                Tooltip::new(origin_tip.clone()).build(window, cx)
             })
             .into_any_element();
     }

@@ -230,6 +230,9 @@ pub fn sync_input(
         origin_sql,
         can_copy: has_grid,
         is_analysis: entry.map(|item| item.analysis).unwrap_or(false),
+        // 【#39-b】`#` 表头来源徽标的权威取值：执行通道二值（源库 / 分析），
+        // 与上面的 is_analysis（是否用户显式分析落表）不是同一语义。
+        channel: entry.map(|item| item.channel).unwrap_or_default(),
         // 结果格编辑（面板自带编辑域 + 本宿主给判据、记变更集；写库另算 M6a-3-6-4）。
         editable,
         dirty,

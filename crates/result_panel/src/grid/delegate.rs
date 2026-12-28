@@ -18,6 +18,7 @@ use super::view_rows::TextFingerprint;
 use crate::ports::Presentation;
 use crate::rowset::{LocalRowSet, RowRef};
 use crate::store::{ColumnType, RowSource, Rows, WindowCache};
+use ::exec_channel::ExecChannel;
 use ::shared::FactFrame;
 use workbench_shell::model::ColumnAnnotation;
 use workbench_shell::result_style::{ColumnHeaderExtra, TypeStylePrefs};
@@ -251,6 +252,9 @@ pub struct ResultGridDelegate {
     pub(crate) type_style: TypeStylePrefs,
     /// 空态文案（没有结果 / 执行失败都在这里说清楚）
     pub(crate) empty_text: String,
+    /// 这份结果的执行通道（`#` 序号表头来源徽标读它；视图态，不随 `set_data` 清空，
+    /// 由面板每次投影经 [`Self::set_channel`] 同步）。
+    pub(crate) channel: ExecChannel,
     /// 这份结果**还能不能取下一段**（面板从权威结果同步过来；`load_more` 据此决定要不要真的取）
     pub(crate) has_more: bool,
     /// 正在取下一段（防止“滚动到底”在回填之前反复触发）
@@ -461,6 +465,11 @@ impl ResultGridDelegate {
             empty_text: text.into(),
             ..Default::default()
         }
+    }
+
+    /// 同步执行通道（`#` 表头来源徽标）；每次投影随数据更新，不参与行数据重置。
+    pub(crate) fn set_channel(&mut self, channel: ExecChannel) {
+        self.channel = channel;
     }
 
     /// 【选中行】镜像组件报来的整行选中（`None` = 没有整行选中）。

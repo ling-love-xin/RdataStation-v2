@@ -350,6 +350,7 @@ fn demo_input() -> ResultSyncInput {
         origin_sql: Some(sql.clone()),
         can_copy: true,
         is_analysis: false,
+        channel: Default::default(),
         editable: false,
         dirty: Vec::new(),
         edits: Vec::new(),
