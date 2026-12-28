@@ -505,16 +505,19 @@ impl WorkbenchView {
                 .say_error(format!("打开文档失败：{reason}"), cx);
             return;
         }
-        if self.editor_hosts.iter().any(|mounted| mounted == &document) {
-            return; // 已在册：订阅早已建好，`mount` 也已经把它切到前台
-        }
-        // 会话登记（K1c / K11a）：文档挂上即登记一个**该编辑器独占**的会话。
-        // 幂等——同一份文档重复打开不会造出第二个会话。
+        // 会话登记（K1c / K11a）：每次 show 都按文档**当前绑定**幂等同步一个编辑器独占会话。
+        // 必须放在“已在册”提前返回之前：首次 show 时文档可能还没绑连接（`face.connection=None`），
+        // 之后后绑 / 换绑再 show（切回 tab、绑定回调重显）若被提前返回跳过，就再也不会补登记，
+        // 首次执行会在引擎侧报 `CONN_NO_ACTIVE`；执行桥（`editor_ports::sql`）提交前另有兜底。
+        // `open_session` 同键幂等，换连接时把会话归属迁移到新连接（见 `SessionStore::open`）。
         if let Some(face) = gateway.documents().into_iter().find(|face| face.key == document)
             && let Some(conn) = face.connection.as_deref()
         {
             engine::connection_manager::get_connection_manager()
                 .open_session(conn, document.as_str());
+        }
+        if self.editor_hosts.iter().any(|mounted| mounted == &document) {
+            return; // 已在册：订阅早已建好，`mount` 也已经把它切到前台（会话上面已幂等同步）
         }
         self.editor_hosts.push(document.clone());
 

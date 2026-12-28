@@ -151,14 +151,22 @@ pub fn install(shared: &Shared, process_timeout_ms: u64) -> Result<(), String> {
             }
         }));
     }
-    // 失败回流（N5-3）：结果槽里的错误卡由结果区自己画。**全局红条只由工作台订阅弹**
-    // （`EditorSignal::ExecutionFailed` → `notification::notify_error`）：刀 B-1b 之后
-    // 工作台已接管编辑区，这里再弹一次就是同一次失败两条红条。sink 只留日志（诊断用）。
-    pump.borrow_mut().set_failure_sink(Rc::new(|failures, _cx| {
-        for failure in failures {
-            tracing::warn!("执行失败：{}", failure.reason);
-        }
-    }));
+    // 失败回流（N5-3）：结果槽里的错误卡由结果区自己画；工作台全局红条只由
+    // `EditorSignal::ExecutionFailed` 订阅弹（`notification::notify_error`）。
+    // 同步拒绝走命令出口的视图事件；**已提交后的泵异步失败**在这里补桥到同一事件链，
+    // 两条路径互斥（见 `AppEditorGateway::report_pump_failure`），不会同一次失败双红条。
+    {
+        let weak_gateway = Rc::downgrade(&gateway);
+        pump.borrow_mut().set_failure_sink(Rc::new(move |failures, cx| {
+            for failure in failures {
+                tracing::warn!("执行失败：{}", failure.reason);
+            }
+            let Some(gateway) = weak_gateway.upgrade() else {
+                return;
+            };
+            gateway.report_pump_failure(failures, cx);
+        }));
+    }
     // 成功回流（刀 B-2f）：草稿元数据回写的原料。泵每帧把"跑成功的文档"交过来，
     // 网关只记 `DocKey`（工作台每秒 `take_exec_receipts` 取走）。用弱引用捕获：
     // 网关持有泵、泵若要强持有网关就是 Rc 环。

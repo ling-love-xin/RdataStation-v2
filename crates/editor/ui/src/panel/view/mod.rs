@@ -280,6 +280,9 @@ pub struct EditorView {
     bookmark_options: bookmarks::BookmarkOptions,
     /// 正文事件订阅（仅持有）
     _body_sub: Subscription,
+    /// 是否有在途 SQL（宿主按网关 inflight 推送）：只驱动状态栏下沿的不确定进度条，
+    /// 不在这里做防重入 / 取消（语义在网关命令出口）。
+    executing: bool,
 }
 
 /// 宿主事件的派发通道（app 侧 adapter 订阅后转成工作台侧的回调）
@@ -369,6 +372,7 @@ impl EditorView {
             cells,
             bookmark_options: bookmarks::BookmarkOptions::default(),
             _body_sub,
+            executing: false,
         };
         // 面板可能带着既有书签进来（会话恢复 / 重新打开）：有才同步。
         // 没书签时连颜色都不取——headless 环境（没装主题全局）不该因为"没有东西要画"而崩
@@ -908,6 +912,16 @@ impl EditorView {
         self.panel.audit()
     }
 
+    /// 宿主推送“该文档是否有在途 SQL”：状态栏下沿常驻进度条据此切换滑动动画（槽位不卸载，避免抖动）。
+    /// 真相在网关 inflight（命令出口提交成功置 `true`、终态回执置 `false`）；相同值不重绘。
+    pub fn set_executing(&mut self, executing: bool, cx: &mut Context<Self>) {
+        if self.executing == executing {
+            return;
+        }
+        self.executing = executing;
+        cx.notify();
+    }
+
     /// 报告一次执行失败（宿主订阅后弹全局错误通知；本层不弹、不吞）。
     ///
     /// 调用方：app 侧的执行泵（`editor_exec_pump` 已把失败收进 `Pumped.failures`），
@@ -1166,12 +1180,28 @@ impl Render for EditorView {
             .children(tier_banner)
             .child(content)
             .child(
+                // 状态栏（文档标题 / 状态行）与其下沿的执行进度条包成一个固定高纵向组：
+                // 进度条挂在状态栏下沿，结果区 Dock 收起时仍随编辑器状态栏可见。
                 div()
-                    .id("editor-status-frame")
-                    .test_support()
-                    .border_t_1()
-                    .border_color(theme.colors.border)
-                    .child(bar),
+                    .v_flex()
+                    .flex_none()
+                    .child(
+                        div()
+                            .id("editor-status-frame")
+                            .test_support()
+                            .border_t_1()
+                            .border_color(theme.colors.border)
+                            .child(bar),
+                    )
+                    // 库往返没有可百分比的进度，用原生不确定态（loading 滑动条）。
+                    // 槽位常驻：空闲时是 0% 空轨道，只切换 loading，避免挂载/卸载改变
+                    // 状态栏高度导致编辑器抖动。
+                    .child(
+                        gpui_kit::component::progress::Progress::new("editor-exec-progress")
+                            .loading(self.executing)
+                            .with_size(gpui_kit::component::Size::XSmall)
+                            .accessibility_label("正在执行 SQL"),
+                    ),
             )
     }
 }

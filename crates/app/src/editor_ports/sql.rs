@@ -254,6 +254,14 @@ async fn run_engine(
     params: Option<Vec<Value>>,
 ) -> Result<QueryOutcome, ContractError> {
     let manager = engine::connection_manager::get_connection_manager().clone();
+    // 会话登记兜底（P0 竞态）：生产路径只在工作台 `show_document` 首次且文档已绑连接时
+    // 登记会话；新建文档先无连接、随后才后绑 / 换绑连接时，UI 侧可能不再补登记，导致首次
+    // 执行在 `ensure_session_connection` 报 `CONN_NO_ACTIVE`。执行前按“当前 conn + 文档 owner”
+    // 幂等 `open_session`：同键幂等、换连接自动迁移归属（见 `SessionStore::open`），且不改变
+    // engine 对其它调用方“未登记即报错”的严格语义（这里是执行入口，owner 即会话键）。
+    if !owner.is_empty() {
+        manager.open_session(&conn, &owner);
+    }
     let service = SqlService::new(manager);
     let mut executed = service
         .execute(

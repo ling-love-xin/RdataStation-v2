@@ -272,6 +272,31 @@ struct DiagFingerprint {
 }
 
 impl AppEditorGateway {
+    /// 回执泵异步失败回流（补 N5-3 断链）。
+    ///
+    /// 命令出口的同步拒绝（`Ran::Failed` 等）经 `window.defer` → `EditorView::report_failure`
+    /// → `EditorViewEvent::ExecutionFailed` → 信号座 → 工作台唯一红条；但**已提交后**的终态
+    /// 失败（如 `CONN_NO_ACTIVE`、执行期错误）由回执泵收集进 `Failure`，此前装配点只写
+    /// `tracing::warn!`，用户完全看不到。这里复用同一条视图事件链上屏：同一请求要么同步
+    /// 拒绝、要么提交后出泵失败，两条路互斥，不会同一次失败弹两条红条。
+    pub(crate) fn report_pump_failure(
+        &self,
+        failures: &[crate::editor_exec_pump::Failure],
+        cx: &mut App,
+    ) {
+        for failure in failures {
+            let Some(view) = self.views.borrow().get(&failure.document).cloned() else {
+                tracing::warn!(
+                    document = %failure.document,
+                    reason = %failure.reason,
+                    "泵失败回执到达但没有编辑器视图，仅保留日志"
+                );
+                continue;
+            };
+            view.update(cx, |view, cx| view.report_failure(failure.reason.clone(), cx));
+        }
+    }
+
     pub fn new(adapter: EditorAdapter) -> Rc<Self> {
         Self::new_with_meta(adapter, None)
     }
@@ -1702,6 +1727,21 @@ impl AppEditorGateway {
                     };
                     let tag = command.tag;
                     let ran = entry.run_command(command, &command_id, window, cx);
+                    // 执行类命令一旦提交成功，立即在文档状态栏下沿亮不确定进度条，覆盖
+                    // “点下到终态回执”的整段库往返（此前这段时间界面零反馈，用户会连点）。
+                    // 命令 sink 同步栈内不能重入 update 同一视图（同失败出口），排到本帧之后。
+                    if matches!(&ran, Ran::Submitted { .. })
+                        && crate::editor_run::RunCommand::parse(tag.as_ref()).is_some()
+                    {
+                        let views = Rc::clone(&notice_views);
+                        let id = command_id.clone();
+                        window.defer(cx, move |_window, cx| {
+                            let Some(view) = views.borrow().get(&id).cloned() else {
+                                return;
+                            };
+                            view.update(cx, |view, cx| view.set_executing(true, cx));
+                        });
+                    }
                     tracing::debug!(tag, document = command_id.as_str(), ?ran, "editor: 命令出口落地");
                     // 执行链的**唯一 info 级锚点**：以前这条链只到 debug，出事时日志里什么都查不到，
                     // 只能靠猜是"没提交"还是"提交了没人收"。
