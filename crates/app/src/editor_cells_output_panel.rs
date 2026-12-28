@@ -20,15 +20,15 @@ use std::rc::Rc;
 
 use editor_model::ids::DocumentId;
 use editor_model::result::{Outcome, ResultKind, Stream, StreamChunk};
-use editor_ui::notebook::{render_output, OutputLines};
+use editor_ui::notebook::{OutputLines, render_output};
 use editor_ui::panel::EditorView;
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::accordion::Accordion;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dock::{BasePanel, Panel as DockPanel, PanelEvent};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::table::{DataTable, TableState};
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 use result_panel::grid::{ResultGridDelegate, new_table_state};
 use result_panel::store::RowSource;
@@ -222,16 +222,24 @@ impl CellsOutputPanel {
 
     /// 折叠态回写口（`Accordion::on_toggle_click` 把**展开的**下标送进来）。
     pub fn set_open_cells(&mut self, open: &[usize], cx: &mut Context<Self>) {
-        let mut next = HashSet::new();
-        for (ix, card) in self.cards.iter().enumerate() {
-            if !open.contains(&ix) {
-                next.insert(card.cell.clone());
-            }
-        }
+        let next = Self::collapsed_for(&self.cards, open);
         if self.collapsed != next {
             self.collapsed = next;
             cx.notify();
         }
+    }
+
+    /// 由「当前展开的卡片下标」算「被折叠的执行句柄集合」。
+    ///
+    /// 折叠态记句柄而不是下标：上方插入分隔行导致格号 / 下标位移时，折叠仍跟着同一格。
+    fn collapsed_for(cards: &[CellCard], open: &[usize]) -> HashSet<String> {
+        let mut next = HashSet::new();
+        for (ix, card) in cards.iter().enumerate() {
+            if !open.contains(&ix) {
+                next.insert(card.cell.clone());
+            }
+        }
+        next
     }
 
     /// 某张卡是否展开（测试读口）。
@@ -306,7 +314,8 @@ impl CellsOutputPanel {
                 total: run.total,
                 stopped: run.stopped,
             });
-            self.editor.update(cx, |view, cx| view.set_cells_run(run, cx));
+            self.editor
+                .update(cx, |view, cx| view.set_cells_run(run, cx));
             cx.notify();
             return;
         }
@@ -437,12 +446,10 @@ impl CellsOutputPanel {
                 .text_xs()
                 .text_color(header_tone)
                 .child(card.header.clone())
-                .children(card.stale.then(|| {
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child("· 旧结果")
-                }));
+                .children(
+                    card.stale
+                        .then(|| div().text_xs().text_color(muted).child("· 旧结果")),
+                );
             let body = match &card.lines {
                 Some(lines) if !lines.is_empty() => div()
                     .v_flex()
@@ -651,5 +658,153 @@ impl Render for CellsOutputPanel {
             .min_h_0()
             .child(self.empty_state(cx))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! 刀4d 迁移：旧 `tests/editor_output_view.rs` 中**只在面板投影层成立**的断言。
+    //! 存储分流（EditorResultStore）、格账状态机（CellOutputs）、泵 / 网关装配已分别有
+    //! 独立测试，这里不重复；本地排序 / 本地筛选 / 列 hook 三例按决策不再迁移（单元输出
+    //! 网格明确不提供这些能力）。
+
+    use super::{CellCard, CellsOutputPanel, OutputSnapshot};
+    use crate::editor_cell_outputs::CellOutputs;
+    use editor_model::ids::DocumentId;
+    use editor_model::result::{Envelope, ExecMeta, Outcome, Stream, StreamChunk};
+    use editor_ui::notebook::render_output;
+
+    fn doc() -> DocumentId {
+        DocumentId::new("note-1")
+    }
+
+    fn envelope(handle: &str, outcome: Outcome, elapsed: Option<u64>) -> Envelope {
+        Envelope::new(doc().as_str(), handle, elapsed, outcome).with_meta(ExecMeta::default())
+    }
+
+    fn card_of(ledger: &CellOutputs, handle: &str) -> CellCard {
+        let cell = ledger.get(&doc(), handle).expect("格卡已建");
+        CellCard::of(cell)
+    }
+
+    fn bare_card(cell: &str, index: usize) -> CellCard {
+        CellCard {
+            index,
+            cell: cell.to_string(),
+            header: String::new(),
+            lines: None,
+            failed: false,
+            running: false,
+            stale: false,
+        }
+    }
+
+    #[test]
+    fn empty_snapshot_has_no_content() {
+        let snapshot = OutputSnapshot::default();
+        assert!(
+            !snapshot.has_content(),
+            "从未执行不该占内容区：{snapshot:?}"
+        );
+        assert_eq!(snapshot.kind, None);
+        assert!(!snapshot.failed);
+    }
+
+    #[test]
+    fn table_or_rendered_lines_count_as_content() {
+        let mut table = OutputSnapshot::default();
+        table.has_table = true;
+        assert!(table.has_content());
+
+        let mut card = OutputSnapshot::default();
+        card.lines = Some(render_output(&Outcome::Message("影响 0 行".to_string())));
+        assert!(card.has_content(), "有正文卡片也算有内容");
+    }
+
+    #[test]
+    fn done_and_failed_cards_keep_order_headers_and_terminal_lines() {
+        // 先跑完第 2 格、再落第 1 格失败：In[n] 按执行先后发号，卡片顺序按格号。
+        let mut ledger = CellOutputs::new();
+        ledger.finish(&envelope(
+            "cell-1-1",
+            Outcome::Stream(vec![StreamChunk::new(Stream::Stdout, "done\n")]),
+            Some(9),
+        ));
+        ledger.finish(&envelope("cell-0-1", Outcome::Error("boom".into()), None));
+
+        let ordered = ledger.cells(&doc());
+        assert_eq!(ordered.len(), 2);
+        let failed = CellCard::of(ordered[0]);
+        let done = CellCard::of(ordered[1]);
+
+        assert_eq!(failed.index, 0);
+        assert!(failed.failed && !failed.running && !failed.stale);
+        assert!(failed.header.starts_with("In [2]"), "{}", failed.header);
+        assert!(failed.header.contains("第 1 格") && failed.header.contains("失败"));
+
+        assert_eq!(done.index, 1);
+        assert!(!done.failed);
+        assert!(done.header.starts_with("In [1]"), "{}", done.header);
+        assert!(done.header.contains("第 2 格") && done.header.contains("9 ms"));
+        assert_eq!(
+            done.lines.as_ref().map(|lines| lines.join()),
+            Some("done".to_string()),
+            "完成卡正文取终态流"
+        );
+    }
+
+    #[test]
+    fn running_card_shows_stream_and_running_flag() {
+        let mut ledger = CellOutputs::new();
+        ledger.started(&doc(), "cell-0-1");
+        ledger.chunk(
+            &doc(),
+            "cell-0-1",
+            &StreamChunk::new(Stream::Stdout, "loading\n"),
+        );
+
+        let card = card_of(&ledger, "cell-0-1");
+        assert!(card.running && !card.failed && !card.stale);
+        assert!(card.header.contains("执行中"), "{}", card.header);
+        assert_eq!(
+            card.lines.as_ref().map(|lines| lines.join()),
+            Some("loading".to_string())
+        );
+    }
+
+    #[test]
+    fn cancelled_is_neutral_and_stale_card_says_so() {
+        let mut ledger = CellOutputs::new();
+        ledger.finish(&envelope("cell-0-1", Outcome::Cancelled, None));
+        let cancelled = card_of(&ledger, "cell-0-1");
+        assert!(!cancelled.failed, "取消不是失败");
+        assert!(cancelled.header.contains("已取消"));
+
+        let mut stale_ledger = CellOutputs::new();
+        stale_ledger.finish(&envelope(
+            "cell-0-1",
+            Outcome::Message("1".to_string()),
+            Some(4),
+        ));
+        stale_ledger.stamp(&doc(), 0, 7);
+        assert_eq!(stale_ledger.mark_stale(&doc(), 0, 8), 1);
+        let stale = card_of(&stale_ledger, "cell-0-1");
+        assert!(stale.stale);
+        assert!(stale.header.contains("内容已变"), "{}", stale.header);
+    }
+
+    #[test]
+    fn collapsed_set_tracks_unopened_indices_by_handle() {
+        let cards = vec![bare_card("cell-0-1", 0), bare_card("cell-1-1", 1)];
+
+        // 只展开下标 1：下标 0 折叠，记其执行句柄（不是格号 / 下标）。
+        let collapsed = CellsOutputPanel::collapsed_for(&cards, &[1]);
+        assert!(collapsed.contains("cell-0-1"));
+        assert!(!collapsed.contains("cell-1-1"));
+
+        // 全部展开 → 空集合；空展开列表 → 全部折叠。
+        assert!(CellsOutputPanel::collapsed_for(&cards, &[0, 1]).is_empty());
+        let all = CellsOutputPanel::collapsed_for(&cards, &[]);
+        assert!(all.contains("cell-0-1") && all.contains("cell-1-1"));
     }
 }
