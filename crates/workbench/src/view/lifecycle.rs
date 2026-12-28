@@ -212,6 +212,19 @@ impl WorkbenchView {
                 }
             }));
         }
+        // Dock 标签 ✕ 关闭口（刀5 缺口修复）：vendor 点 ✕ 只问面板 `request_close`，
+        // 面板把带 key 的请求经此槽交回工作台，复用执行中 / 事务 / 脏态同一套闸门。
+        {
+            let weak = cx.entity().downgrade();
+            *shared.document_close_slot.borrow_mut() =
+                Some(Rc::new(move |key, window: &mut Window, cx: &mut App| {
+                    if let Some(view) = weak.upgrade() {
+                        view.update(cx, |this, cx| {
+                            this.close_editor_document(key, window, cx);
+                        });
+                    }
+                }));
+        }
         
         Self {
             shared,
@@ -1428,11 +1441,12 @@ fn open_close_confirm(
                 let key = key.clone();
                 let weak = weak.clone();
                 move |_, window, cx| {
+                    // 先关确认框，再摘面板，避免在对话框按钮栈内同步 remove_panel。
+                    window.close_dialog(cx);
                     if let Some(view) = weak.upgrade() {
                         let key = key.clone();
                         view.update(cx, |this, cx| this.discard_document(&key, window, cx));
                     }
-                    window.close_dialog(cx);
                 }
             });
 
@@ -1443,11 +1457,12 @@ fn open_close_confirm(
                 let key = key.clone();
                 let weak = weak.clone();
                 move |_, window, cx| {
+                    // 同上：先关框；保存失败时由保存路径自行提示，不与本框栈竞争。
+                    window.close_dialog(cx);
                     if let Some(view) = weak.upgrade() {
                         let key = key.clone();
                         view.update(cx, |this, cx| this.save_then_close(&key, window, cx));
                     }
-                    window.close_dialog(cx);
                 }
             });
 
@@ -1497,13 +1512,16 @@ fn open_executing_confirm(
                 let key = key.clone();
                 let weak = weak.clone();
                 move |_, window, cx| {
+                    // 必须先关本框再走关闭编排：`close_dialog` 只关栈顶最新框，而
+                    // `cancel_and_close_document` 可能紧接着打开「脏文档 / 事务」下一框；
+                    // 若先开新框再 close，会误关新框、反把本框留在屏幕上（按钮看似无效）。
+                    window.close_dialog(cx);
                     if let Some(view) = weak.upgrade() {
                         let key = key.clone();
                         view.update(cx, |this, cx| {
                             this.cancel_and_close_document(&key, window, cx)
                         });
                     }
-                    window.close_dialog(cx);
                 }
             });
 
@@ -1548,13 +1566,14 @@ fn open_tx_confirm(
                 let conn = conn.clone();
                 let weak = weak.clone();
                 move |_, window, cx| {
+                    // 先关事务框；settle 后续可能再弹脏文档 / 执行中框，避免 close 误关新框。
+                    window.close_dialog(cx);
                     if let Some(view) = weak.upgrade() {
                         let (key, conn) = (key.clone(), conn.clone());
                         view.update(cx, |this, cx| {
                             this.settle_close_transaction(&key, &conn, false, window, cx)
                         });
                     }
-                    window.close_dialog(cx);
                 }
             });
 
@@ -1566,13 +1585,14 @@ fn open_tx_confirm(
                 let conn = conn.clone();
                 let weak = weak.clone();
                 move |_, window, cx| {
+                    // 同上：先关事务框，再走提交 / 关闭编排。
+                    window.close_dialog(cx);
                     if let Some(view) = weak.upgrade() {
                         let (key, conn) = (key.clone(), conn.clone());
                         view.update(cx, |this, cx| {
                             this.settle_close_transaction(&key, &conn, true, window, cx)
                         });
                     }
-                    window.close_dialog(cx);
                 }
             });
 

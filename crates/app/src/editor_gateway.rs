@@ -215,6 +215,8 @@ pub struct AppEditorGateway {
     result_io: Rc<RefCell<Option<ResultIoSlots>>>,
     /// 结果集“在 SQL 编辑器打开来源 SQL”出口；装配点用弱网关回填。
     open_result_sql: Rc<RefCell<Option<OpenResultSqlPort>>>,
+    /// Dock 文档标签 ✕ 的带 key 关闭口插座（工作台首帧注入；见 `attach_document_close`）。
+    doc_close_slot: RefCell<Option<workbench::editor_seam::DocumentCloseSlot>>,
     /// 执行通道开关（宿主侧唯一可改通道的入口；`editor_install` 装配后注入）
     ///
     /// 为什么用插座：`assemble_exec` 在 `editor_install` 里跑，网关紧接着建，
@@ -362,6 +364,7 @@ impl AppEditorGateway {
             channel_switch,
             project_id: RefCell::new(String::new()),
             transient: Rc::new(RefCell::new(HashSet::new())),
+            doc_close_slot: RefCell::new(None),
         })
     }
 
@@ -436,6 +439,27 @@ impl AppEditorGateway {
     /// `editor_install` 之后就建好了——共用一个 `Rc<RefCell<Option<..>>>` 才能后装先见。
     pub fn attach_doc_commands(&self, slot: DocCommandSlot) {
         *self.entry.doc_slot.borrow_mut() = slot;
+    }
+
+    /// 接上 Dock 标签 ✕ 的带 key 关闭口插座（`editor_install` 装配时递入 `Shared` 的同一个槽）。
+    pub fn attach_document_close(&self, slot: workbench::editor_seam::DocumentCloseSlot) {
+        *self.doc_close_slot.borrow_mut() = Some(slot);
+    }
+
+    /// 为某个文档的结果区宿主组装 ✕ 关闭回调：绑定文档 id，点击时现取工作台端口
+    /// （端口在宿主首帧才注入，故每次调用从插座读，后装先见）。
+    fn close_request_for(
+        &self,
+        id: &str,
+    ) -> Option<crate::editor_result_view::HostCloseRequest> {
+        let slot = self.doc_close_slot.borrow().clone()?;
+        let id = id.to_string();
+        Some(Rc::new(move |window: &mut Window, cx: &mut App| {
+            let Some(port) = workbench::editor_seam::document_close(&slot) else {
+                return;
+            };
+            port(DocKey::new(id.as_str()), window, cx);
+        }))
     }
 
     /// 接上结果区 I/O 插座（`editor_install` 装配时递进来；工作台首帧再往里注入端口）。
@@ -1898,6 +1922,8 @@ impl AppEditorGateway {
                 insight_result_set,
             ) = self.result_io_ports();
             let open_result_sql = self.open_result_sql.borrow().clone();
+            // Dock 标签 ✕ 关闭口：绑定本文档 key，点击时经共享槽转到工作台关闭闸门。
+            let close_request = self.close_request_for(id.as_str());
             let host = cx.new(|host_cx| {
                 EditorResultHost::new(entity.clone(), store, window, host_cx)
                     .with_exec_sink(Rc::new(
@@ -1941,6 +1967,7 @@ impl AppEditorGateway {
                             .editor_read_only(editor_read_only)
                             .connection_read_only(project_read_only),
                     )
+                    .with_close_request(close_request)
             });
             self.panels.borrow_mut().insert(id.clone(), host);
         } else if has_output {
@@ -1959,10 +1986,13 @@ impl AppEditorGateway {
             } else {
                 None
             };
+            // Dock 标签 ✕ 关闭口：绑定本文档 key，点击时经共享槽转到工作台关闭闸门。
+            let close_request = self.close_request_for(id.as_str());
             self.panels.borrow_mut().remove(id);
             let host = cx.new(|host_cx| {
                 EditorResultHost::new(entity.clone(), store, window, host_cx)
                     .with_document_mode(false, cells)
+                    .with_close_request(close_request)
             });
             self.panels.borrow_mut().insert(id.clone(), host);
         } else {

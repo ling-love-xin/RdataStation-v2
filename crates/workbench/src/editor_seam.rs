@@ -541,6 +541,26 @@ pub fn doc_commands(slot: &DocCommandSlot) -> Option<DocCommandPort> {
     slot.borrow().clone()
 }
 
+/// Dock 文档标签 ✕ 的关闭请求口：**带明确文档 key**。
+///
+/// 与只关「当前活动文档」的 `panel.close` 命令不同：点标签 ✕ 时按钮会 `stop_propagation`，
+/// 该标签未必被激活，因此必须把被关文档的 key 显式带上来。工作台落地完整关闭闸门
+/// （执行中 → 事务 → 脏文档三态，见 `WorkbenchView::close_editor_document`）。
+pub type DocumentClosePort = Rc<dyn Fn(DocKey, &mut Window, &mut App)>;
+
+/// 文档关闭口的插座（工作台首帧注入实现，`rds-app` 的面板按需读取，后装先见）。
+pub type DocumentCloseSlot = Rc<RefCell<Option<DocumentClosePort>>>;
+
+/// 空的文档关闭口插座。
+pub fn document_close_slot() -> DocumentCloseSlot {
+    Rc::new(RefCell::new(None))
+}
+
+/// 从插座取文档关闭口（克隆 `Rc`，调用期间不长期借用 `RefCell`）。
+pub fn document_close(slot: &DocumentCloseSlot) -> Option<DocumentClosePort> {
+    slot.borrow().clone()
+}
+
 /// 结果区「导出选路径」口：建议文件名（不含扩展名）+ 扩展名 → 用户选定的绝对路径。
 ///
 /// 为什么在工作台：导出要弹系统文件对话框（`rfd`），而 `rds-app` 的结果区不认识

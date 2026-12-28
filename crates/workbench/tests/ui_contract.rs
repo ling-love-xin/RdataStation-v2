@@ -1172,6 +1172,11 @@ fn shared_fields_are_whitelisted() {
         // 文档元信息检查口（M7 B-2 系列）：标题 / 未保存星号 / 只读徽标的读口，
         // 数据源是接缝 `DocumentFace`，这里只存「谁问」（不缓存内容）。
         "doc_meta",
+        // Dock 文档标签 ✕ 的带 key 关闭口（刀5 缺口修复，2026-12-29）：vendor 点 ✕
+        // 只问面板 `request_close`，面板经网关读此槽转到工作台完整关闭闸门
+        // （执行中 / 事务 / 脏文档）；与 `doc_command_slot` 同属命名端口插座，
+        // 工作台首帧注入、`rds-app` 按需读取，工作台不持文档状态本体。
+        "document_close_slot",
         "driver_catalog",
         "editor_bridge",
         // 编辑器网关插口（M7 F-6c / B-2 系列）：`Rc<dyn EditorGateway>` 的宿主级插座，

@@ -278,6 +278,9 @@ struct ResultPageState {
     edit_target: Rc<RefCell<Option<(DocumentId, usize)>>>,
 }
 
+/// Dock 标签 ✕ 关闭回调：由网关绑定文档 id 后注入；宿主只负责在 `request_close` 时推迟调用。
+pub(crate) type HostCloseRequest = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// SQL 结果区宿主：编辑器视图 + 结果面板 + 结果存储，三者在一个实体里组合。
 ///
 /// 为什么合成一个实体而不是两个并列：分栏 `on_resize` 要回写高度、面板动作要回落到
@@ -364,6 +367,8 @@ pub struct EditorResultHost {
         Option<workbench::editor_seam::InsightResultSetPort>,
     /// 把来源 SQL 送到新 SQL 编辑器 Tab 的出口；`None` = 当前宿主未装配编辑器网关。
     pub(crate) open_result_sql: Option<OpenResultSqlPort>,
+    /// Dock 标签 ✕ 的关闭回调（绑定本文档 key，转发工作台关闭闸门）；`None` = 未装配，走默认关闭。
+    pub(crate) close_request: Option<HostCloseRequest>,
     /// 【取数在途】哪些文档正有一份取数（`FetchMore` / `FetchAll`）在跑——**取数的唯一在途真相**。
     ///
     /// 为什么是集合而不是一个 bool：宿主服务「当前活动文档」，但执行是异步的，
@@ -479,6 +484,7 @@ impl EditorResultHost {
             engine_table: None,
             insight_result_set: None,
             open_result_sql: None,
+            close_request: None,
             fetching: Rc::new(RefCell::new(HashSet::new())),
             analysis_task: None,
             analysis_pause: None,
@@ -498,6 +504,15 @@ impl EditorResultHost {
     ) -> Self {
         self.sql_mode = sql_mode;
         self.cells = cells;
+        self
+    }
+
+    /// 注入 Dock 标签 ✕ 关闭回调（网关按文档 id 绑定后传入）。
+    pub(crate) fn with_close_request(
+        mut self,
+        close_request: Option<HostCloseRequest>,
+    ) -> Self {
+        self.close_request = close_request;
         self
     }
 
@@ -1969,6 +1984,26 @@ impl BasePanel for EditorResultHost {
 }
 
 impl ComponentPanel for EditorResultHost {
+    /// Dock 标签 ✕：把关闭请求转发给工作台完整闸门（执行中 / 事务 / 脏文档，刀5）。
+    ///
+    /// 一律先返回 [`CloseRequest::Cancel`] 阻止 vendor 在本调用栈内直接移除面板；
+    /// 实际关闭（含弹确认框）推迟到本次点击派发结束后，由工作台经网关 `unmount` 摘面板，
+    /// 避免在面板实体的 `request_close` 借用栈内同步重入 `remove_panel` / 开对话框。
+    /// 未装配关闭口（单元测试 / 早期启动）时退回 vendor 默认 `Proceed`。
+    fn request_close(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::component::dock::CloseRequest {
+        let Some(close_request) = self.close_request.clone() else {
+            return gpui_kit::component::dock::CloseRequest::Proceed;
+        };
+        cx.defer_in(window, move |_host, window, cx| {
+            close_request(window, cx);
+        });
+        gpui_kit::component::dock::CloseRequest::Cancel
+    }
+
     fn tab_name(&self, cx: &App) -> Option<SharedString> {
         Some(SharedString::from(
             self.editor.read(cx).panel().title().to_string(),
