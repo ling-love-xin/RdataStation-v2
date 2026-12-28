@@ -128,7 +128,7 @@ pub fn build_host(
         let view = entity.clone();
         Rc::new(move |cx: &mut App| {
             let root = shared.project.borrow().as_ref().map(|p| p.root.clone());
-            tracing::info!(root = ?root, "【探针】on_opened：项目已打开/切换完成，宿主刷新连接与资源");
+            tracing::info!(root = ?root, "项目已打开或切换完成，刷新连接与资源");
             // 刀 4（2026-12-10）：分析引擎的根 = 项目库文件，**换项目就是换根**。
             // 必须先把上一个项目的实例与根连接拆掉，再发布新底座——否则旧根连接还攥着
             // 上个项目的 `analytics.duckdb`（Windows 单句柄：切回来会撞
@@ -167,9 +167,9 @@ pub fn build_host(
         let shared = shared.clone();
         let view = entity.clone();
         Rc::new(move |cx: &mut App| {
-            // 【探针】关项目这条路径以前完全没有日志，实机出问题是"看不见发生了什么"。
-            // 与 `on_opened` 的那条对齐：真机验证时日志里能对上"关 → 中央 tab 落位"。
-            tracing::info!("【探针】on_closed：项目已关闭，中央 tab 待落回项目列表");
+            // 关项目是关键生命周期：保留一条 info，便于在日志里对账“关闭 → 中央 tab 落位”，
+            // 与 `on_opened` 的日志对齐。
+            tracing::info!("项目已关闭，中央 tab 落回项目列表");
             // 刀 4：关项目 = 放掉分析引擎（实例 + 根连接），把项目 `analytics.duckdb`
             // 的文件句柄还给系统（否则下次打开/换机器接管会撞"文件已被占用"）。
             // 顺序不能反：实例先死（它持着根连接的克隆），根连接才关得掉。

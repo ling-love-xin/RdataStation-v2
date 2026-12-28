@@ -132,7 +132,7 @@ pub fn connect_entry(conn_id: &str, project_path: Option<&str>) -> Result<(), St
     let ds = match load_entry_with(&service, conn_id, project_path) {
         Ok(ds) => ds,
         Err(e) => {
-            tracing::error!(conn_id = %conn_id, error = %e, "【探针】load_entry_with 失败");
+            tracing::error!(conn_id = %conn_id, error = %e, "加载数据库连接档案失败");
             return Err(e);
         }
     };
@@ -162,7 +162,7 @@ pub fn connect_entry(conn_id: &str, project_path: Option<&str>) -> Result<(), St
                 Err(e) => {
                     database::nav_jobs::connect_pending_dec();
                     database::nav_jobs::submit_connect_outcome(&conn_id, false, &e);
-                    tracing::error!(conn_id = %conn_id, error = %e, "【探针】桥接运行时失败");
+                    tracing::error!(conn_id = %conn_id, error = %e, "建连桥接运行时初始化失败");
                     return;
                 }
             };
@@ -179,11 +179,11 @@ pub fn connect_entry(conn_id: &str, project_path: Option<&str>) -> Result<(), St
                     database::nav_jobs::warm_after_connect(&conn_id, warm_project_root.as_deref());
                     database::nav_jobs::submit_connect_outcome(&conn_id, true, "已连接")
                 }
-                // 探针建连失败属环境 / 数据性状态（离线、内网不可达、网络档案缺失），
+                // 建连失败属环境 / 数据性状态（离线、内网不可达、网络档案缺失），
                 // 失败结果已经 `submit_connect_outcome` 回填导航面板，不是进程缺陷 → WARN；
-                // 上方「桥接运行时失败」才是本进程缺陷，保留 ERROR。
+                // 上方「建连桥接运行时初始化失败」才是本进程缺陷，保留 ERROR。
                 Err(e) => {
-                    tracing::warn!(conn_id = %conn_id, error = %e, "【探针】建连失败");
+                    tracing::warn!(conn_id = %conn_id, error = %e, "数据库连接失败");
                     database::nav_jobs::submit_connect_outcome(&conn_id, false, &e.to_string())
                 }
             }
