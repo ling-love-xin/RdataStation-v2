@@ -3254,7 +3254,6 @@ impl ResultPanel {
     /// 行选中 → 状态行「已选第 N 行」增量更新（表格 `TableEvent::SelectRow` 事件路径调用；
     /// sync 会全量覆写 status，这里只补事件之间的增量）
     pub fn set_selected_row(&mut self, row: Option<usize>, cx: &mut Context<Self>) {
-        tracing::info!(row = ?row, "【探针】set_selected_row：结果网格行选中变化");
         if let Some(status) = self.status.as_mut() {
             status.selected_row = row;
         }
