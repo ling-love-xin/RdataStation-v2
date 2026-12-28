@@ -419,6 +419,9 @@ fn a_commit_request_reaches_the_sink_with_an_update_draft(cx: &mut TestAppContex
 
     cx.update(|window, cx| {
         host.update(cx, |host, cx| {
+            // 宿主不再预建占位页：先 refresh 让已落库的结果经 pending → materialize 建页并激活，
+            // 提交请求才有活动结果队列与面板事实可投递。
+            host.refresh(window, cx);
             host.request(ResultRequest::CommitPending, cx);
             let leftover = host.flush_actions(window, cx);
             assert!(leftover.is_empty(), "装了出口就不该有请求剩在宿主手里");

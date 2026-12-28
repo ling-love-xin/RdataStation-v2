@@ -303,7 +303,7 @@ fn the_result_area_appears_once_a_receipt_lands(cx: &mut TestAppContext) {
 }
 
 /// 刀3b-2b-2b：NewSet 回执经对账装配第二张 Dock 页；普通 Replace 复用当前页（SetId 不变），
-/// 不重复建页。覆盖「占位页认领 → pending 新 SetId → materialize 建页 → 分支①命中复用」。
+/// 不重复建页。覆盖「首跑 pending → materialize 建唯一页 → NewSet 再建一页 → 分支①命中复用」。
 #[gpui_kit::test]
 fn a_new_set_materializes_a_second_page_and_replace_reuses_it(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
@@ -314,7 +314,7 @@ fn a_new_set_materializes_a_second_page_and_replace_reuses_it(cx: &mut TestAppCo
         EditorResultHost::new(editor, store_in, window, cx)
     });
 
-    // 首跑 Replace：宿主构造时只有一个未绑定 SetId 的占位页，回执后由它认领。
+    // 首跑 Replace：宿主初始无页，回执对账登记 pending，refresh 经 materialize 建唯一页。
     store
         .borrow_mut()
         .record(table_envelope("select 1", Placement::Replace));
@@ -325,7 +325,7 @@ fn a_new_set_materializes_a_second_page_and_replace_reuses_it(cx: &mut TestAppCo
         window.draw(cx).clear(cx);
     });
     cx.update(|_window, cx| {
-        assert_eq!(host.read(cx).result_page_count(), 1, "首跑认领唯一占位页");
+        assert_eq!(host.read(cx).result_page_count(), 1, "首跑 materialize 唯一结果页");
     });
     let first_set_id = store
         .borrow()
@@ -533,7 +533,10 @@ fn ask_fetch_all_is_intercepted_by_the_host_not_the_executor(cx: &mut TestAppCon
     // 这份结果报过「还有下一段」：按「取全部」要弹确认浮层，不直接开跑
     store.borrow_mut().record(more_envelope());
     cx.update(|window, cx| {
-        host.update(cx, |host, _| host.queue().push(ResultRequest::AskFetchAll));
+        host.update(cx, |host, cx| {
+            host.refresh(window, cx);
+            host.queue().push(ResultRequest::AskFetchAll);
+        });
         let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
         assert!(rest.is_empty(), "AskFetchAll 在宿主就地拦下，不交回执行层");
         assert!(
@@ -557,7 +560,10 @@ fn ask_fetch_all_is_intercepted_by_the_host_not_the_executor(cx: &mut TestAppCon
     let host2 = host_slot2.borrow().clone().expect("宿主已创建");
     drained.borrow_mut().record(table_envelope("select 2", Placement::Replace));
     cx2.update(|window, cx| {
-        host2.update(cx, |host, _| host.queue().push(ResultRequest::AskFetchAll));
+        host2.update(cx, |host, cx| {
+            host.refresh(window, cx);
+            host.queue().push(ResultRequest::AskFetchAll);
+        });
         let rest = host2.update(cx, |host, cx| host.drain_actions(window, cx));
         assert!(rest.is_empty(), "没有下一段时同样不交回执行层");
         assert!(
@@ -597,6 +603,8 @@ fn the_analyze_result_set_hook_is_installed_and_intercepted_by_the_host(
         .record(table_envelope("select id, name from t", Placement::Replace));
 
     cx.update(|window, cx| {
+        // 先 refresh 让已落库结果 materialize 成活动页，`grids()` / `queue()` 才有实体。
+        host.update(cx, |host, cx| host.refresh(window, cx));
         let installed = host
             .read(cx)
             .grids()
@@ -616,7 +624,8 @@ fn the_analyze_result_set_hook_is_installed_and_intercepted_by_the_host(
         assert!(notice.is_none(), "有可分析的行时不回提示，得到 {notice:?}");
     });
 
-    // 空结果（没有行）→ 不开框，回一句能解释原因的话
+    // 新模型：完全没有结果集时不建页，网格右键分析入口也不存在。Host 级请求在无活动页时
+    // 必须被安全忽略（不 panic、不交回执行层），而不是依赖一个隐藏占位页承接。
     let empty = Rc::new(RefCell::new(EditorResultStore::new()));
     let empty_in = empty.clone();
     let slot2: Rc<RefCell<Option<gpui_kit::Entity<EditorResultHost>>>> = Rc::new(RefCell::new(None));
@@ -629,14 +638,11 @@ fn the_analyze_result_set_hook_is_installed_and_intercepted_by_the_host(
     });
     let host2 = slot2.borrow().clone().expect("宿主已创建");
     cx2.update(|window, cx| {
-        host2.update(cx, |host, _| host.queue().push(ResultRequest::AnalysisCustom));
+        host2.update(cx, |host, cx| {
+            host.request(ResultRequest::AnalysisCustom, cx);
+        });
         let rest = host2.update(cx, |host, cx| host.drain_actions(window, cx));
-        assert!(rest.is_empty(), "没有结果时同样不交回执行层");
-        let notice = host2.read(cx).panel().read(cx).notice();
-        assert!(
-            notice.is_some_and(|text| text.contains("没有可分析")),
-            "空态要给一句原因，得到 {notice:?}"
-        );
+        assert!(rest.is_empty(), "无活动结果页时请求被忽略，不交回执行层");
     });
 }
 
@@ -645,6 +651,10 @@ fn the_analyze_result_set_hook_is_installed_and_intercepted_by_the_host(
 fn panel_requests_land_and_execution_ones_are_handed_back(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    // 宿主不再预建占位页：先落一份结果，refresh 建页后才有活动结果面板承接面板类请求。
+    store
+        .borrow_mut()
+        .record(table_envelope("select id, name from t", Placement::Replace));
     let store_in = store.clone();
     let (host, cx) = cx.add_window_view(move |window, cx| {
         let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
@@ -652,7 +662,8 @@ fn panel_requests_land_and_execution_ones_are_handed_back(cx: &mut TestAppContex
     });
 
     cx.update(|window, cx| {
-        host.update(cx, |host, _| {
+        host.update(cx, |host, cx| {
+            host.refresh(window, cx);
             host.queue().push(ResultRequest::SetSegmentRows(8));
             host.queue().push(ResultRequest::Refresh);
             // 翻页 / 跳行自 M7-3-4b-2b-2 起已由宿主就地落地（见 `editor_result_nav`），

@@ -22,7 +22,6 @@ use editor_model::result::{Envelope, Outcome, ResultKind};
 use editor_ui::panel::EditorView;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::dock::{Panel as BasePanel, PanelEvent as BasePanelEvent};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{Panel as ComponentPanel, PanelControl};
 use gpui_kit::component::resizable::{
     resizable_panel, v_resizable, ResizablePanelEvent, ResizableState,
@@ -39,7 +38,6 @@ use result_panel::panel::{ExportCtx, GridPayload, ResultPanel, ResultSyncInput};
 use result_panel::ports::{ResultActionQueue, ResultRequest, RightTab, StatusCommand};
 use result_panel::store::{CountState, Pushdown, ResultStore, SetId};
 use result_panel::ui::{RESULT_MAX_HEIGHT, RESULT_MIN_HEIGHT, RESULT_PANE_HEIGHT};
-use workbench_shell::panel_toolbar::PanelToolbar;
 
 use crate::editor_output_log_panel::{is_unread_error, OutputLogPanel};
 use crate::editor_result::entry_of;
@@ -250,7 +248,8 @@ pub fn sync_input(
 struct ResultPageState {
     /// 工作区槽位身份（与 `WorkspaceSlots` / `WorkspaceDock` 的映射一致）。
     slot: SlotId,
-    /// 该页绑定的结果存储稳定身份；回执落地对账后回填，尚未认领结果的占位页为 `None`。
+    /// 该页绑定的结果存储稳定身份；`build_page` 装配瞬间为 `None`，插入 `pages` 前由
+    /// `materialize_pending_pages` 回填为 `Some`，故入表后的活页恒为 `Some`。
     set_id: Option<SetId>,
     /// 结果面板内核（表格 / 右栏 / 状态栏）。
     panel: Entity<ResultPanel>,
@@ -375,13 +374,11 @@ impl EditorResultHost {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        // 槽位纯模型与内层 Dock 是 Host 级容器：首屏开一个结果槽，后续回执新开 / 关闭
-        // 都在同一组容器上增删（刀 3b-2b）。
-        let mut slots = WorkspaceSlots::default();
-        let result_slot = slots
-            .open_result("结果")
-            .expect("空工作区的首个结果槽必然可开（远低于 20 个软上限）");
-        let mut workspace = WorkspaceDock::new(window, cx);
+        // 槽位纯模型与内层 Dock 是 Host 级容器：初始为空，**不预建占位结果页**。
+        // 首次回执由 `materialize_pending_pages` 开槽建页；所有页签关光后 `slots`/`pages`
+        // 同时为空，render 收起整个 Dock，下次执行再从零创建（与真机「关光即销毁」口径一致）。
+        let slots = WorkspaceSlots::default();
+        let workspace = WorkspaceDock::new(window, cx);
         // 与每个结果页适配器共享的 Dock 移除信号队列（见字段注释）。
         let removed_slots = Rc::new(RefCell::new(Vec::new()));
 
@@ -409,21 +406,9 @@ impl EditorResultHost {
             },
         );
 
-        // 宿主实体在 `cx.new(|cx| Host::new(..))` 闭包内已分配，可取自身弱引用交给页适配器，
-        // 供 Dock 切页回调转发；此时宿主尚未构造完成，弱引用只在后续事件中 upgrade，安全。
-        let host_weak = cx.entity().downgrade();
-        let page_state = Self::build_page(
-            store.clone(),
-            result_slot,
-            "结果",
-            host_weak,
-            removed_slots.clone(),
-            window,
-            cx,
-        );
-        workspace.attach_page(result_slot, page_state.page.clone(), window, cx);
-        let mut pages = HashMap::new();
-        pages.insert(result_slot, page_state);
+        // 初始无结果页：页实体统一由 `materialize_pending_pages` 在首次回执后按需构建
+        // （与「关光即销毁、下次执行重建」走同一条装配路径，见 `build_page` 文档）。
+        let pages = HashMap::new();
 
         Self {
             editor,
@@ -896,6 +881,11 @@ impl EditorResultHost {
     /// 在设置变更回调里触发）。只重灌 [`Self::apply_runtime_settings`] 那一批；不重建
     /// 表格状态，所以不丢当前结果、不丢选区。
     pub fn reapply_result_style(&mut self, cx: &mut Context<Self>) {
+        // 无活动结果页（首屏 / 关光，或正看日志辅助页）时没有可重灌的面板，直接跳过；
+        // 新页在 `build_page` 时会按当前全局设置完成初始注入，不丢样式。
+        if !self.active_result_page_exists() {
+            return;
+        }
         let panel = self.panel().clone();
         panel.update(cx, |panel, cx| {
             Self::apply_runtime_settings(panel, cx);
@@ -911,6 +901,11 @@ impl EditorResultHost {
     /// 会被当成一次主网格替换——用户会看到正在看的结果被分组结果顶掉。这里只碰面板
     /// 分组页（`set_group_projection` / `clear_group_projection`），主网格与结果标签条不动。
     pub fn apply_group_reply(&mut self, envelope: Envelope, cx: &mut Context<Self>) {
+        // 分组投影只写活动结果页的分组网格；无活动结果页（首屏 / 关光 / 正看日志）时丢弃，
+        // 避免 `panel()` 的 expect 在空窗期 panic（边缘竞态：页已关，回执才到）。
+        if !self.active_result_page_exists() {
+            return;
+        }
         let meta_sql = envelope.meta().sql.clone();
         // 先按终态分流再消费信封：Table 走 entry_of 整体 move，Error 取原文，其余不动
         match envelope.kind() {
@@ -976,9 +971,10 @@ impl EditorResultHost {
     /// 不构造 GPUI 实体、不需要 `Window`）。
     ///
     /// 1. 已有页绑定该 `SetId` → 激活对应槽位（普通 Replace 复用 / 切回旧结果）；
-    /// 2. 存在尚未绑定的首跑占位页 → 由它认领该 `SetId` 并刷新页签标题；
-    /// 3. 全新 `SetId`（显式 NewSet 等）→ 登记到 [`Self::pending_new_set`]，由
-    ///    [`Self::materialize_pending_pages`] 在有 `Window` 的 render 路径建页。
+    /// 2. 全新 `SetId`（首次执行 / 显式 NewSet 等）→ 登记到 [`Self::pending_new_set`]，由
+    ///    [`Self::materialize_pending_pages`] 在有 `Window` 的 render / refresh 路径建页。
+    ///
+    /// 宿主不再预建占位页，首次执行与后续新开走同一条 pending → materialize 路径。
     ///
     /// 数据真相唯一是 `ResultStore` 的 `SetId`；这里不另跑一套 `WorkspaceSlots::on_run`
     /// 落位决策（落位由发起边界的 placement 决定，见计划 §9.5 口径 A）。
@@ -1002,32 +998,8 @@ impl EditorResultHost {
             return;
         }
 
-        // 2) 首跑占位页（构造时建、尚未绑定 SetId）认领。先取出页实体句柄，结束对
-        //    `pages` 的可变借用后再 update 页适配器，避免借用冲突。
-        if let Some(slot) = self
-            .pages
-            .iter()
-            .find(|(_, page)| page.set_id.is_none())
-            .map(|(slot, _)| *slot)
-        {
-            let label = self.label_for_set(&document, set_id);
-            let page_entity = {
-                let Some(page) = self.pages.get_mut(&slot) else {
-                    return;
-                };
-                page.set_id = Some(set_id);
-                page.page.clone()
-            };
-            if let Some(label) = label {
-                page_entity.update(cx, |panel, panel_cx| {
-                    panel.set_tab_name(label, panel_cx);
-                });
-            }
-            let _ = self.slots.activate(slot);
-            return;
-        }
-
-        // 3) 全新结果集：排队等 render 装配（去重，避免同一 SetId 重复建页）。
+        // 2) 全新结果集（首次执行 / 显式 NewSet）：排队等 render / refresh 装配
+        //    （去重，避免同一 SetId 重复建页）。
         if !self.pending_new_set.contains(&set_id) {
             self.pending_new_set.push(set_id);
         }
@@ -1036,8 +1008,8 @@ impl EditorResultHost {
     /// 无结果集回执（失败 / 写回 / 消息）后的日志路由：只对**新增错误序号**反应一次。
     ///
     /// 折中口径（刀 4b，用户拍板）：活动页是有内容的结果网格时不抢切，仅让工具条「日志」
-    /// 按钮亮未读点；其余情况（空态 / 空占位结果页 / 活动页为辅助页）请求 render 自动打开
-    /// 日志页。本方法在无 `Window` 的对账路径执行，建页推迟到 [`Self::ensure_log_page`]。
+    /// 按钮亮未读点；其余情况（无结果页 / 结果页无可见网格 / 活动页为辅助页）请求 render
+    /// 自动打开日志页。本方法在无 `Window` 的对账路径执行，建页推迟到 [`Self::ensure_log_page`]。
     fn route_output_log_after_record(&mut self, cx: &mut Context<Self>) {
         let document = self.document(cx);
         let last_error = self
@@ -1066,7 +1038,7 @@ impl EditorResultHost {
     ///
     /// 辅助页关闭后 `WorkspaceSlots` 已清 aux 映射，但文档级 `OutputLog` 内核保留；
     /// 这里经 `ensure_aux` 拿新 `SlotId` 并重建面板重挂同一内核。
-    fn ensure_log_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn ensure_log_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let document = self.document(cx);
         let slot = self.slots.ensure_aux(AuxKind::Log);
 
@@ -1104,11 +1076,15 @@ impl EditorResultHost {
         self.on_dock_page_activated(slot, window, cx);
     }
 
-    /// 通知所有已挂载日志面板重读 `Rc<RefCell<EditorResultStore>>`（store 非 Entity，
-    /// Host `notify` 不会自动重绘 Dock 内子面板）。
-    fn notify_aux_panels(&self, cx: &mut Context<Self>) {
+    /// 通知内层 Dock 里的子面板重读共享 store（store 是 `Rc<RefCell<..>>` 而非 Entity，
+    /// Host 自身 `notify` 不会自动重绘 Dock 内的结果页 / 日志页）：日志页刷新正文，
+    /// 结果页刷新页签行右端的日志入口未读态。
+    fn notify_dock_panels(&self, cx: &mut Context<Self>) {
         for entity in self.log_pages.values() {
             entity.update(cx, |_panel, panel_cx| panel_cx.notify());
+        }
+        for page in self.pages.values() {
+            page.page.update(cx, |_panel, panel_cx| panel_cx.notify());
         }
     }
 
@@ -1123,55 +1099,18 @@ impl EditorResultHost {
             .any(|page| page.panel.read(cx).has_content())
     }
 
-    /// 结果区顶部的辅助页工具条：目前只有「日志」再开入口（带未读错误红点）；
-    /// 「单元输出」随刀 4c 两套 Host 合一后按文档模式加入。
-    fn build_aux_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// 日志入口是否有未读错误（供结果页签行右端按钮决定提示态）。
+    ///
+    /// 真相在文档级 OutputLog 与 Host 记录的已读序号；判定与日志页
+    /// `OutputLogPanel::has_unread_error` 同源（`is_unread_error`）。
+    pub(crate) fn log_has_unread(&self, cx: &App) -> bool {
         let document = self.document(cx);
         let last_error = self
             .store
             .borrow()
             .output_log(&document)
             .and_then(|log| log.last_error_seq());
-        let unread = is_unread_error(last_error, self.log_read_seq);
-        let danger = cx.theme().colors.danger;
-        let host_entity = cx.entity();
-
-        let log_button = Button::new("editor-aux-open-log")
-            .secondary()
-            .label("日志")
-            .on_click(move |_, window, cx| {
-                let _ = host_entity.update(cx, |host, host_cx| {
-                    host.ensure_log_page(window, host_cx);
-                });
-            });
-
-        let mut controls = div().h_flex().items_center().gap_1();
-        if unread {
-            controls = controls.child(
-                div()
-                    .flex_none()
-                    .size(px(6.))
-                    .rounded_full()
-                    .bg(danger),
-            );
-        }
-        controls = controls.child(log_button);
-
-        PanelToolbar::new("editor-result-aux-toolbar")
-            .left(controls)
-            .into_any_element()
-    }
-
-    /// 读某 `SetId` 对应结果的页签标题（自定义名优先，否则「结果 N」）；存储中已不存在返回 `None`。
-    fn label_for_set(&self, document: &DocumentId, set_id: SetId) -> Option<String> {
-        let store = self.store.borrow();
-        let result_store = store.store();
-        let index = result_store.index_of_set_id(document, set_id)?;
-        let custom = result_store
-            .sets(document)
-            .get(index)
-            .and_then(|entry| entry.title.clone());
-        Some(tab_label(custom.as_deref(), index))
+        is_unread_error(last_error, self.log_read_seq)
     }
 
     /// 把回执阶段登记的新结果集装配成真实 Dock 页（仅在有 `Window` 的 render / refresh 调用）。
@@ -1202,7 +1141,7 @@ impl EditorResultHost {
                             .and_then(|entry| entry.title.clone());
                         tab_label(custom.as_deref(), index)
                     }
-                    // 回执后存储里查不到（极端的关闭 / 清理竞态）：仍建一个占位页，标题用缺省。
+                    // 回执后存储里查不到（极端的关闭 / 清理竞态）：仍建页承接该 SetId，标题用缺省。
                     None => "结果".to_string(),
                 }
             };
@@ -1371,10 +1310,7 @@ impl EditorResultHost {
         // 只同步编辑器「有结果」位后返回。绝不能继续走 `active_page_mut()`——它按活动槽在
         // `pages` 里 expect，辅助页槽不在其中会 panic。关光后重跑的新页由 render / refresh
         // 的 materialize 装配，随后会再走一次 resync。
-        let active_is_result = self
-            .slots
-            .active_id()
-            .is_some_and(|slot| self.pages.contains_key(&slot));
+        let active_is_result = self.active_result_page_exists();
         if !active_is_result {
             let has_result = self
                 .store
@@ -1545,6 +1481,16 @@ impl EditorResultHost {
         }
     }
 
+    /// 当前活动槽是否对应一个活的结果页。
+    ///
+    /// 0 页空态（首屏 / 全部关光）或活动页是日志等辅助页时返回 `false`；所有会经
+    /// [`Self::panel`] / [`Self::active_page`] 取活动结果页的入口都应先过这道守卫。
+    fn active_result_page_exists(&self) -> bool {
+        self.slots
+            .active_id()
+            .is_some_and(|slot| self.pages.contains_key(&slot))
+    }
+
     /// 当前活动结果页的活状态。
     ///
     /// 仅在确认存在活动页时调用：`render` / `refresh` 已在 `pages.is_empty()` 时走空态提前
@@ -1630,7 +1576,14 @@ impl EditorResultHost {
     /// 给外部驱动用：面板按钮在渲染里自然会 push，而 app 侧动作（工具栏 / 快捷键 / 测试）
     /// 需要一个「不假装点了面板」的正式入口。
     pub fn request(&self, request: ResultRequest, cx: &mut Context<Self>) {
-        self.queue().request(request, cx);
+        // 0 页 / 活动页是辅助页时没有结果队列可收，静默忽略（外部动作可能在关光同帧到达）。
+        let Some(slot) = self.slots.active_id() else {
+            return;
+        };
+        let Some(page) = self.pages.get(&slot) else {
+            return;
+        };
+        page.queue.request(request, cx);
     }
 
     /// 分派本帧所有面板动作，并把仍未落地的执行类请求交给出口。
@@ -1717,7 +1670,12 @@ impl EditorResultHost {
         self.reconcile_after_record(cx);
         self.resync(cx);
         // 日志内核是 `Rc<RefCell>` 非 Entity：回执追加后显式通知已挂载的日志面板重绘。
-        self.notify_aux_panels(cx);
+        self.notify_dock_panels(cx);
+        // 终态 / 流式回执到达：关闭状态栏下沿的执行进度条。
+        // 单文档 SQL 只有终态信封会进 touched；连续提交的“先取消旧的再发新的”在后续刀次
+        // 由网关 inflight 统一收口，这里先保证“点了有反馈、结束会消失”。
+        self.editor
+            .update(cx, |editor, cx| editor.set_executing(false, cx));
     }
 
     /// 出口要的面板事实（筛选文本 / 历史目标 / 历史某条 / 写回提交草稿）
@@ -1973,10 +1931,9 @@ impl Render for EditorResultHost {
         }
 
         let split = if self.result_area_visible(cx) {
-            // 刀3a：下半由内层 DockArea 承载（结果页适配器转发 ResultPanel 渲染），
-            // 不再在 Host 里直接渲染单个面板；刀4b：Dock 上方加统一辅助页工具条（日志再开 + 红点）。
+            // 刀3a：下半由内层 DockArea 承载（结果页适配器转发 ResultPanel 渲染）。
+            // 日志入口已迁到 Dock 页签行右端（各页面板的 toolbar_buttons），不再有独立工具条行。
             let dock_element = self.workspace.area().into_any_element();
-            let aux_toolbar = self.build_aux_toolbar(cx);
             let height = self.height.clone();
             // 自持状态必须显式交给 group：交给它自建 `use_keyed_state` 就订不到 `Resized`
             //（见构造处注释）。clone 出来避免与后面的 `self` 借用相撞。
@@ -1993,7 +1950,6 @@ impl Render for EditorResultHost {
                                 .min_h_0()
                                 .v_flex()
                                 .debug_selector(|| "editor-sql-result-area".to_string())
-                                .child(aux_toolbar)
                                 .child(div().flex_1().min_h_0().child(dock_element)),
                         )
                         .size(panel_height)

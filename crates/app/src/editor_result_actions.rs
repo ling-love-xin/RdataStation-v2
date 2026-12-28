@@ -61,6 +61,12 @@ impl EditorResultHost {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<ResultRequest> {
+        // 0 页空态（从未执行 / 最后一页已关光）：没有承载面板，行操作等就地请求静默丢弃，
+        // 不进入 `dispatch_one` 的活动页 expect。真实队列在无页时本就为空，这里只兜底测试与
+        // 关光同帧的外部直投；执行类请求在无页时同样无出口可交，随空态一并丢弃。
+        if self.result_page_count() == 0 {
+            return Vec::new();
+        }
         let mut pending = requests;
         let mut unlanded = Vec::new();
         let mut landed = 0usize;

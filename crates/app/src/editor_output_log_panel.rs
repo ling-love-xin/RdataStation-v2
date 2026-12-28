@@ -13,6 +13,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use editor_model::ids::DocumentId;
+use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{BasePanel, Panel as DockPanel, PanelEvent};
@@ -147,6 +148,44 @@ impl BasePanel for OutputLogPanel {
 impl DockPanel for OutputLogPanel {
     fn tab_name(&self, _cx: &App) -> Option<SharedString> {
         Some(SharedString::from("日志"))
+    }
+
+    /// 日志正文自带内边距与清空工具行，不要 Dock 再补顶部 8px，避免页签行与内容间出现缝隙。
+    fn inner_padding(&self, _cx: &App) -> bool {
+        false
+    }
+
+    /// 已在日志页：页签行右端的日志入口置灰（可点的入口由活动结果页面板提供）。
+    fn toolbar_buttons(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Vec<Button>> {
+        Some(vec![
+            Button::new("editor-aux-open-log")
+                .label("日志")
+                .tooltip("当前已在日志页")
+                .disabled(true),
+        ])
+    }
+
+    /// 日志页签左端的未读错误红点（切走后又有新失败时，由 Host 通知重绘）。
+    fn tab_prefix(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.has_unread_error() {
+            return None;
+        }
+        Some(
+            div()
+                .flex_none()
+                .size(px(6.))
+                .rounded_full()
+                .bg(cx.theme().colors.danger)
+                .into_any_element(),
+        )
     }
 }
 

@@ -91,7 +91,8 @@ fn push_result(store: &Rc<RefCell<EditorResultStore>>, host: &Entity<EditorResul
         .borrow_mut()
         .store_mut()
         .push(entry, ResultPlacement::Replace, None);
-    cx.update(|_window, cx| host.update(cx, |host, cx| host.resync(cx)));
+    // 宿主不再预建占位页：refresh 内部对账发现活动 SetId，经 pending → materialize 建页并投影。
+    cx.update(|window, cx| host.update(cx, |host, cx| host.refresh(window, cx)));
 }
 
 /// 一格改动：变更集 + 格级历史栈各记一条（面板提交钩子的产物）。

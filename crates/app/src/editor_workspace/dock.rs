@@ -47,6 +47,14 @@ impl WorkspaceDock {
         let (area, skin) = DockSkin::dock_area(area_id, Some(1), window, cx);
         skin.set_close_button_visible(true, cx);
         skin.set_toggle_button_visible(false, cx);
+        // 允许中央区关闭最后一个页签。gpui-kit 默认 `center_emptiable=false`，
+        // `TabGroup::is_removable` 对「组内最后一个面板」直接返回 false，`close_panel`
+        // 静默 return，真机表现为最后一个页签的 ✕ 点了没反应。本宿主在结果页与日志页都为空时
+        // 自绘纯编辑区空态（见 `EditorResultHost::render` 的双空分支），正是该开关注释所说的
+        // “host draws its own empty state” 场景；Dock 停靠区（左右下）仍受默认保护，不受影响。
+        area.update(cx, |area, area_cx| {
+            area.set_center_emptiable(true, window, area_cx);
+        });
         Self {
             area,
             slot_to_panel: HashMap::new(),

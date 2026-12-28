@@ -16,8 +16,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use gpui_kit::component::button::Button;
 use gpui_kit::component::dock::{BasePanel, Panel as DockPanel, PanelEvent};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName};
+use gpui_kit::Styled as _;
 use gpui_kit::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, SharedString,
     WeakEntity, Window,
@@ -30,7 +33,7 @@ use crate::editor_workspace::SlotId;
 /// 结果页签右键菜单的只读展示快照（Host 从槽位 / 存储 / 该页网格投影，菜单构建不写状态）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct PageMenuState {
-    /// 该页已绑定结果集稳定身份；无 `SetId` 的占位页不显示数据动作。
+    /// 该页是否已绑定结果集稳定身份；正常活页在插入 `pages` 前回填为 `Some`，仅装配瞬间为 `None`。
     pub has_set: bool,
     /// 该份结果是否被用户钉住（决定菜单文案与页签图钉）。
     pub pinned: bool,
@@ -200,6 +203,42 @@ impl BasePanel for ResultPagePanel {
 impl DockPanel for ResultPagePanel {
     fn tab_name(&self, _cx: &App) -> Option<SharedString> {
         Some(self.tab_name.clone())
+    }
+
+    /// 结果面板自带工具条 / 状态栏，不要 Dock 再补顶部 8px，避免页签行与工具条之间出现缝隙。
+    fn inner_padding(&self, _cx: &App) -> bool {
+        false
+    }
+
+    /// 页签行右端的日志入口（kit 只渲染当前活动面板的按钮）：结果页活动时可点开日志页；
+    /// 有未读错误时按钮前挂主题色警示图标，替代旧独立工具条上的红点。
+    fn toolbar_buttons(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Vec<Button>> {
+        let host = self.host.upgrade()?;
+        let unread = host.read(cx).log_has_unread(cx);
+        let host_for_click = self.host.clone();
+
+        let mut button = Button::new("editor-aux-open-log")
+            .label("日志")
+            .tooltip(if unread {
+                "有未读错误，点击查看执行日志"
+            } else {
+                "打开执行日志（单元输出 / 错误）"
+            })
+            .on_click(move |_, window, cx| {
+                let _ = host_for_click.update(cx, |host, host_cx| {
+                    host.ensure_log_page(window, host_cx);
+                });
+            });
+        if unread {
+            button = button.icon(
+                Icon::new(IconName::TriangleAlert).text_color(cx.theme().colors.danger),
+            );
+        }
+        Some(vec![button])
     }
 
     /// 页签右键的对象级动作（分析 / 进入分析引擎 / 重命名 / 钉住）。

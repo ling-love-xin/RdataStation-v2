@@ -239,11 +239,11 @@ impl WorkspaceSlots {
     }
 
     /// 失败回执的切页策略：活动页是**有内容的**结果网格时只告警、不抢切；其余情况
-    /// （无活动页 / 辅助页 / 活动结果页仍是无内容空占位）自动打开并切换到日志页。
+    /// （无活动页 / 辅助页 / 活动结果页没有可见网格，如 0 行结果）自动打开并切换到日志页。
     /// 是否真的建页、亮徽标由 app 宿主执行，本方法只给决策。
     ///
     /// `active_result_has_content` 由宿主按活动结果页 `ResultPanel::has_content` 传入：
-    /// 首屏空占位结果槽虽在 [`SlotKind::Result`] 种类上，但没有可见网格，按「无可见结果网格」处理。
+    /// 结果槽虽在 [`SlotKind::Result`] 种类上，但没有可见网格时按「无可见结果网格」处理。
     pub fn failure_route(&self, active_result_has_content: bool) -> FailureRoute {
         match (self.active_kind(), active_result_has_content) {
             (Some(SlotKind::Result), true) => FailureRoute::AlertLogOnly,
@@ -426,11 +426,11 @@ mod tests {
         );
 
         ws.open_result("R").unwrap();
-        // 活动结果槽但仍是无内容空占位：没有可见网格，按空态自动开日志。
+        // 活动结果槽但没有可见网格（如 0 行结果 / 装配瞬间）：按空态自动开日志。
         assert_eq!(
             ws.failure_route(false),
             FailureRoute::OpenLog,
-            "空占位结果页不算正在看网格"
+            "无内容结果页不算正在看网格"
         );
         // 活动结果页已有网格内容：不抢切，仅亮错误徽标。
         assert_eq!(
