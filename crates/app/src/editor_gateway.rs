@@ -633,6 +633,9 @@ impl AppEditorGateway {
         self.views.borrow_mut().remove(&id);
         self.panels.borrow_mut().remove(&id);
         self.store.borrow_mut().clear(&id);
+        // 执行态回收（刀5-3）：清本地排程 / 在飞句柄，泵立墓碑丢弃迟到终态并注销宿主。
+        // 必须在本函数返回前同步完成——泵事件在下一帧才 drain，届时文档已关。
+        self.entry.detach_execution(&id);
         // 座与订阅一起摘：留着一个指向已关文档的座，等于给死实体留信使
         self.seats.borrow_mut().remove(&id);
         self.seat_subs.borrow_mut().remove(&id);
@@ -1528,6 +1531,8 @@ impl AppEditorGateway {
         self.apply_language_override(&opened.id, cx);
         // 模式同理（B 口径）：先换适配器模式，`materialize` 才知道结果区按哪一档分叉
         self.apply_mode_override(&opened.id, cx);
+        // 同一 DocKey 重开时 DocumentId 会复用：先清上一轮关闭墓碑，新会话事件才不会被误丢（刀5-3）。
+        self.entry.reopen_document(&opened.id);
         // 打开就是"新开始"：通道闸放回源库（用户口径：导航里打开编辑器默认「执行通道：源库」）。
         // 放在 `materialize` 之前，新面板首帧就按源库摆；闸是全局一处，见下面的理由。
         if matches!(opened.how, How::New | How::Reused) {
@@ -3067,6 +3072,51 @@ impl Entry {
         );
         notification::notify_warning("停止执行", Some(reason), cx);
         Ran::Refused
+    }
+
+    /// 关闭文档时的静默执行态清理（刀5-3）：停本地排程、清在飞句柄、立泵墓碑并注销宿主。
+    ///
+    /// 与 [`Self::cancel_run`] 的分工：
+    /// - 「取消并关闭」闸门在用户确认时已经调过 `cancel_run`（发后端中断、不受理会弹警告）；
+    /// - 本方法只做**关闭后的本地回收**，不重复请求中断、不弹通知：摘掉 `batch` / `notebook`
+    ///   队列（续跑口据此不再交下一条）、直接清 `inflight`（终态会被泵墓碑丢弃，不再走
+    ///   `clear_inflight` 按句柄比对）、让泵丢弃该文档迟到事件并移除宿主 Weak。
+    ///
+    /// 不保证后端任务停止：不支持取消的内核 / 连接仍可能在后台跑完，墓碑只丢弃其本进程副作用
+    /// （结果复活、关闭后通知、续跑、审计回写），与确认对话框的如实告知一致。
+    fn detach_execution(&self, id: &DocumentId) {
+        // ① 本地排程：摘掉队列即停续跑（与 cancel_run 同一套本地动作，但不发中断、不提示）
+        let stopped_batch = self.batch.borrow_mut().remove(id).is_some();
+        let stopped_schedule = {
+            let mut runs = self.notebook.borrow_mut();
+            runs.remove(id)
+                .map(|mut run| run.runner.cancel())
+                .is_some()
+        };
+        if stopped_schedule
+            && let Some(ledger) = self.ledger()
+        {
+            ledger.borrow_mut().finish_run(id, true);
+        }
+        if stopped_batch || stopped_schedule {
+            tracing::info!(document = id.as_str(), "editor: 关闭文档，已清本地执行排程");
+        }
+        // ② 在飞句柄：关闭即清，不等终态（终态到达时已被墓碑整体丢弃）
+        self.inflight.borrow_mut().remove(id);
+        // ③ 泵墓碑 + 宿主注销（泵未装 = 老装配 / 测试档，跳过）
+        if let Some(pump) = self.pump.borrow().as_ref() {
+            let mut pump = pump.borrow_mut();
+            pump.mark_closed(id.clone());
+            pump.unregister(id);
+        }
+    }
+
+    /// 文档重新打开（同一 `DocKey` 的 `DocumentId` 会复用）：清除关闭墓碑，
+    /// 避免上一轮关闭后的迟到事件过滤误伤重开后的新会话（刀5-3）。幂等。
+    fn reopen_document(&self, id: &DocumentId) {
+        if let Some(pump) = self.pump.borrow().as_ref() {
+            pump.borrow_mut().unmark_closed(id);
+        }
     }
 
     /// 「遇错即停」当前开没开（表里没有 = 关：与 `BatchPolicy::default()` 同档）

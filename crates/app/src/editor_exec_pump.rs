@@ -109,6 +109,39 @@ pub struct ExecPump {
     advance_sink: Option<Rc<dyn Fn(&DocumentId, &str, ResultKind, &str)>>,
     /// 【S7】已提醒过「结果集到阈值」的文档（用户关到阈值内就删，将来再超可再提醒一次）
     limit_notified: std::collections::HashSet<DocumentId>,
+    /// 已关闭文档墓碑（刀5-3）：关闭后迟到事件在 `pump` 入口整体丢弃；同 id 重开时清除
+    closed: ClosedDocuments,
+}
+
+/// 已关闭文档的终态墓碑（刀5-3）。
+///
+/// 文档关闭后，不支持取消的后端（Windows 内核 / 本地加速 / 联邦 DuckDB）仍可能送来迟到的
+/// `Finished`。墓碑让泵在事件入口把这些事件整体丢弃，避免 `store.record` 把已 `clear` 的结果
+/// "复活"、关闭后再弹成功 / 失败通知，或推进已销毁的批 / 逐格续跑队列。
+///
+/// 独立成小结构是为了把"标记 / 清除 / 判定"纯集合口径与 `ExecService`、存储隔开，便于单测。
+/// 注意 `DocumentId` 由 `DocKey` 稳定派生，同一文件关闭后重开 id 会复用，因此重开入口必须
+/// [`ClosedDocuments::unmark`]，否则新会话的事件会被上一轮墓碑误杀。
+#[derive(Debug, Default)]
+pub struct ClosedDocuments {
+    closed: std::collections::HashSet<DocumentId>,
+}
+
+impl ClosedDocuments {
+    /// 标记一份文档已关闭（此后它的迟到事件在泵入口丢弃）。
+    pub fn mark(&mut self, document: DocumentId) {
+        self.closed.insert(document);
+    }
+
+    /// 清除墓碑（同一 `DocKey` 重开时调用；幂等，重复清除无副作用）。
+    pub fn unmark(&mut self, document: &DocumentId) {
+        self.closed.remove(document);
+    }
+
+    /// 这份文档是否处于关闭墓碑中。
+    pub fn contains(&self, document: &DocumentId) -> bool {
+        self.closed.contains(document)
+    }
 }
 
 impl ExecPump {
@@ -123,6 +156,7 @@ impl ExecPump {
             audit_sink: None,
             advance_sink: None,
             limit_notified: std::collections::HashSet::new(),
+            closed: ClosedDocuments::default(),
         }
     }
 
@@ -161,6 +195,29 @@ impl ExecPump {
     pub fn register(&mut self, document: DocumentId, host: WeakEntity<EditorResultHost>) {
         self.hosts.retain(|(known, _)| known != &document);
         self.hosts.push((document, host));
+    }
+
+    /// 标记文档已关闭（刀5-3）：此后该文档的事件在 [`ExecPump::pump`] 入口整体丢弃。
+    pub fn mark_closed(&mut self, document: DocumentId) {
+        self.closed.mark(document);
+    }
+
+    /// 清除关闭墓碑（同一 `DocKey` 重开、`DocumentId` 复用时调用；幂等）。
+    pub fn unmark_closed(&mut self, document: &DocumentId) {
+        self.closed.unmark(document);
+    }
+
+    /// 文档是否已在关闭墓碑中（测试 / 诊断用）。
+    pub fn is_closed(&self, document: &DocumentId) -> bool {
+        self.closed.contains(document)
+    }
+
+    /// 注销一份文档的宿主登记（关闭时调用）。
+    ///
+    /// 宿主是 `WeakEntity`，不注销也不会阻止销毁（`upgrade` 失败即跳过）；显式注销是让
+    /// `documents()` 诊断表与 `hosts` 登记表不长期累积死 Weak。
+    pub fn unregister(&mut self, document: &DocumentId) {
+        self.hosts.retain(|(known, _)| known != document);
     }
 
     /// 已登记的文档（测试与诊断用；顺序 = 登记顺序）
@@ -203,6 +260,11 @@ impl ExecPump {
         let mut streamed_documents: Vec<DocumentId> = Vec::new();
 
         for event in events {
+            // 关闭墓碑（刀5-3）：文档已关，迟到事件整体丢弃——不计数、不落库、不审计、
+            // 不续跑、不通知宿主。事件已由 `drain` 取出，`continue` 即永久丢弃这一条。
+            if self.closed.contains(event_document_of(&event)) {
+                continue;
+            }
             match event {
                 // 逐格输出（刀 D-3）：受理与流式文本进格账，不再只数个数
                 ExecEvent::Started { document, handle } => {
@@ -464,6 +526,15 @@ impl ExecPump {
     }
 }
 
+/// 取一条执行事件所属文档（关闭墓碑过滤用）：`Started` / `Chunk` 自带 `document`，
+/// `Finished` 的文档在终态信封上。
+fn event_document_of(event: &ExecEvent) -> &DocumentId {
+    match event {
+        ExecEvent::Started { document, .. } | ExecEvent::Chunk { document, .. } => document,
+        ExecEvent::Finished { envelope } => envelope.document(),
+    }
+}
+
 /// 【S7】这份文档这次要不要提醒「结果集到阈值」：到点第一次 `true`，同份文档之后 `false`
 ///
 /// 提到外面是为了可测：判定只有三个事实（份数 / 阈值 / 已提醒过哪些文档），
@@ -485,7 +556,7 @@ fn should_warn_result_sets(
 
 #[cfg(test)]
 mod tests {
-    use super::should_warn_result_sets;
+    use super::{ClosedDocuments, should_warn_result_sets};
     use editor_model::ids::DocumentId;
     use result_panel::store::RESULT_SET_SOFT_LIMIT;
     use std::collections::HashSet;
@@ -540,5 +611,25 @@ mod tests {
             RESULT_SET_SOFT_LIMIT + 1,
             &mut notified
         ));
+    }
+
+    /// 刀5-3：关闭墓碑标记 / 判定 / 清除；他文档不误伤，同 id 重开清除后可重新收事件。
+    #[test]
+    fn closed_tombstone_isolates_documents_and_rearms_on_reopen() {
+        let mut closed = ClosedDocuments::default();
+        let a = DocumentId::new("doc-a");
+        let b = DocumentId::new("doc-b");
+
+        assert!(!closed.contains(&a));
+        closed.mark(a.clone());
+        assert!(closed.contains(&a));
+        assert!(!closed.contains(&b), "不能把别的文档连带标记成已关闭");
+
+        // 同一 DocKey 关闭后重开，DocumentId 复用：必须清除墓碑，新会话事件才不被误丢
+        closed.unmark(&a);
+        assert!(!closed.contains(&a));
+        // 重复清除幂等
+        closed.unmark(&a);
+        assert!(!closed.contains(&a));
     }
 }
