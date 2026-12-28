@@ -351,9 +351,10 @@ pub fn render_toolbar(
         // 由「30px 行高居中 24px 筛选区」自然形成 3px（见 `ui.rs` 常量注释）。
         .px(ui::RESULT_TOOLBAR_PADDING)
         // 收起态显式保持 30px（`ui::RESULT_TOOLBAR_HEIGHT`）；展开多行 WHERE 时取消固定高，
-        // 只保留最小高度和上下 3px 外边距，让同一行随输入框长高而不裁剪。
+        // 只保留最小高度和上下 3px 外边距（复用 `RESULT_TOOLBAR_PADDING` 的 DBeaver
+        // marginWidth=3 单源，不再裸写尺寸字面量），让同一行随输入框长高而不裁剪。
         .when(!expanded, |bar| bar.h(rems(ui::RESULT_TOOLBAR_HEIGHT)))
-        .when(expanded, |bar| bar.py(px(3.)))
+        .when(expanded, |bar| bar.py(ui::RESULT_TOOLBAR_PADDING))
         //
         // 【DBeaver 对齐 2026-11-08】底色铺 `tab_bar`：DBeaver 的筛选条与上方 TabFolder
         // 同属「非活动标签 / widget」背景档（`UIStyles.getDefaultWidgetBackground()`，

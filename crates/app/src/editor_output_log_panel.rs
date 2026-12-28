@@ -25,6 +25,11 @@ use crate::editor_result_store::EditorResultStore;
 use crate::editor_result_view::EditorResultHost;
 use crate::editor_workspace::{OutputLevel, SlotId};
 
+/// 日志页签未读红点与每行级别圆点的直径（物理像素，高密度 chrome，不随字号缩放）。
+const LOG_DOT_SIZE: Pixels = px(6.);
+/// 行级别圆点相对首行文字顶部的对齐偏移（与正文行高居中对齐的视觉修正）。
+const LOG_DOT_TOP_OFFSET: Pixels = px(3.);
+
 /// 未读错误判定（纯函数）：最新错误序号大于已读序号才算未读；从未读过时只要存在错误即未读。
 ///
 /// 日志清空后序号继续递增（见 `OutputLog::clear`），因此 `read_seq` 可能大于当前最新序号，
@@ -181,7 +186,7 @@ impl DockPanel for OutputLogPanel {
         Some(
             div()
                 .flex_none()
-                .size(px(6.))
+                .size(LOG_DOT_SIZE)
                 .rounded_full()
                 .bg(cx.theme().colors.danger)
                 .into_any_element(),
@@ -255,8 +260,8 @@ impl Render for OutputLogPanel {
                     .child(
                         div()
                             .flex_none()
-                            .mt(px(3.))
-                            .size(px(6.))
+                            .mt(LOG_DOT_TOP_OFFSET)
+                            .size(LOG_DOT_SIZE)
                             .rounded_full()
                             .bg(dot),
                     )

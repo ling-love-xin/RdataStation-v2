@@ -197,6 +197,16 @@ const BASELINE: &[(&str, usize, usize)] = &[
     // `NAV_GROUP_BAR_WIDTH`(2) / `ER_EDGE_WIDTH`(1.5) / `STATUS_LSP_OFFSET`(4)。
     // 这些都是"发丝线 / 状态条"的物理像素，本来就是常量表里的值（原先写 7 是漏了一次新增）。
     ("crates/workbench_shell/src/ui.rs", 0, 8),
+    // 2 = 刀4b 内层 Dock「日志」页的两个状态点几何常量（`editor_output_log_panel.rs`）：
+    // `LOG_DOT_SIZE = px(6.)`（页签未读红点 + 每行级别圆点共用）与
+    // `LOG_DOT_TOP_OFFSET = px(3.)`（圆点相对首行文字的顶部对齐偏移）。
+    // 已提成文件内常量单源，渲染处只引用常量；6/3px 是高密度日志 chrome 的物理像素，不随字号缩放。
+    ("crates/app/src/editor_output_log_panel.rs", 0, 2),
+    // 8 = 列浏览器四张元数据列（列名 / 类型 / 注释 / 可见性）在 `width()` / `min_width()`
+    // 两个 match 里的固定宽与最小宽（112/72/132/34 与 56/48/56/34）。它们已按列枚举集中在
+    // 同一文件的两个函数中（单一来源，非散落视图），属高密度元数据表的物理列宽；
+    // 后续与 `result_panel/src/ui.rs` 的列宽令牌一并令牌化，届时把基线归零。
+    ("crates/result_panel/src/column_browser.rs", 0, 8),
 ];
 
 /// 颜色构造（与既有 `ui_contract.rs` 同口径：视图层不得自己造颜色，只能用 token + `.opacity()`）
