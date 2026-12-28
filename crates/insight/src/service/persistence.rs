@@ -81,7 +81,19 @@ pub async fn sample_source_to_analysis_table_awaiting(
             // 源库侧只有投影 + 过滤（A7）：采样参数一个都不下推。
             let scan_sql =
                 build_source_scan_sql(source, config.filter.as_deref(), config.column_subset());
-            sample_from_connection(conn_id, &scan_sql, &source.label, config, task).await
+            if source.uses_full_materialize_sink() {
+                sample_from_editor_source(
+                    source,
+                    conn_id,
+                    &scan_sql,
+                    &source.label,
+                    config,
+                    task,
+                )
+                .await
+            } else {
+                sample_from_connection(conn_id, &scan_sql, &source.label, config, task).await
+            }
         }
         None => {
             // 走分析内核的「执行面 + 物化」：今天落 `ProcessDuckDb`（进程内存单例），
@@ -523,14 +535,14 @@ pub async fn probe_source_columns(source: &SampleSource) -> Result<Vec<String>, 
                 use_transaction: false,
                 timeout_ms: Some(15_000),
                 use_cache: false,
-                schema: None,
+                schema: source.schema().map(str::to_string),
                 lineage: None,
                 dml_confirmed: false,
                 fetch_all: false,
                 // 只要列名（`LIMIT 0`），没有「续取」可言
                 after_row: None,
-                // 洞察内部查列名：无编辑器归属，走共享连接
-                session_id: None,
+                // 结果集洞察复用文档会话；导航树等入口没有 session，仍走共享连接。
+                session_id: source.session_id().map(str::to_string),
                 // 列名内省不走分段预算
                 fetch_budget: None,
                 fetch_resume_at: None,
@@ -675,6 +687,83 @@ async fn sample_from_connection(
             mode: Some(sampling_mode_label(config)),
             seed: config.seed,
             truncated,
+        },
+    })
+}
+
+/// 编辑器结果集专用：复用文档会话，分段写入 DuckDB 后再在引擎内采样。
+///
+/// 与 [`sample_from_connection`] 的区别是不使用传输预算暂停，也不把各段累计成一份
+/// 内存 `QueryResult`。sink 只有在驱动明确报告耗尽时才返回；环境行数闸门、不支持
+/// offset 续取或提前停止都按失败处理，避免把截断数据当成完整洞察输入。
+async fn sample_from_editor_source(
+    source: &SampleSource,
+    conn_id: &str,
+    scan_sql: &str,
+    label: &str,
+    config: &crate::model::ProbeConfig,
+    task: Option<&shared::task::TaskHandle>,
+) -> Result<SampleOutcome, CoreError> {
+    if let Some(task) = task {
+        task.set_running(
+            shared::task::TaskProgress::new("全量取数并落表")
+                .with_note(format!("正在从编辑器会话续取「{label}」…")),
+        );
+    }
+
+    let materialized = engine::analysis::source_materialize::materialize_source_query(
+        engine::analysis::source_materialize::SourceMaterializeRequest {
+            conn_id,
+            sql: scan_sql,
+            label,
+            session_id: source.session_id(),
+            schema: source.schema(),
+            task,
+        },
+    )
+    .await?;
+    let source_rows = materialized.rows;
+
+    if let Some(task) = task {
+        task.set_running(
+            shared::task::TaskProgress::new("生成洞察样本")
+                .with_note(format!("已落表 {source_rows} 行，正在按探查参数采样…")),
+        );
+    }
+
+    let duckdb = insight_engine::get_or_create_duckdb()?;
+    let conn = duckdb
+        .lock()
+        .map_err(|e| CoreError::common(CommonError::General(format!("DuckDB lock error: {e}"))))?;
+
+    let qualified = engine::duckdb::temp_schema::qualified(&materialized.table);
+    let (sample_sql, notice) = engine_sample_select(&qualified, config, source_rows);
+    let sampled = engine::duckdb::analysis::create_analysis_temp_table_as(
+        &conn,
+        &sample_sql,
+        "source_sample",
+    );
+
+    // 基础落表只是本次采样输入；样本 CTAS 已完成，无论成功失败都清理该 sink 表。
+    if let Err(error) = materialized.spill.drop_table() {
+        tracing::warn!(
+            "[insight] 清理结果集全量扫描表 {} 失败：{error}",
+            materialized.table
+        );
+    }
+
+    let table = sampled?;
+    Ok(SampleOutcome {
+        table,
+        notice,
+        sampling: crate::store::SnapshotSampling {
+            source_rows: Some(source_rows),
+            sampled_rows: None,
+            bytes: None,
+            mode: Some(sampling_mode_label(config)),
+            seed: config.seed,
+            // sink 对非耗尽提前停止直接报错；成功返回即完整取完。
+            truncated: false,
         },
     })
 }

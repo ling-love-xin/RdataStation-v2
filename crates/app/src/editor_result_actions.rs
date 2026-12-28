@@ -1258,10 +1258,11 @@ impl EditorResultHost {
         });
     }
 
-    /// 把当前已完整取得的结果同步物化为系统临时表；当前仅洞察入口复用。
+    /// 把当前已完整取得的本地结果同步物化为系统临时表；供已抓完或本地 spill 的洞察入口复用。
     ///
-    /// 分析命名窗使用 [`Self::engine_materialize_job`]，在用户确认表名和去处后才启动
-    /// 源库续取、复制或内存写入，避免开窗前产生不可见的大表和网络拉取。
+    /// 源库仍有后续分段时，[`Self::open_result_insight`] 会直接传递源查询和文档会话，
+    /// 不进入这里的内存物化。分析命名窗使用 [`Self::engine_materialize_job`]，在用户确认
+    /// 表名和去处后才启动源库续取、复制或内存写入。
     fn materialize_current_for_engine(
         &self,
         cx: &mut Context<Self>,
@@ -1472,10 +1473,11 @@ impl EditorResultHost {
         );
     }
 
-    /// 【结果集洞察】完整结果先落系统临时表，再交给工作台洞察取样链。
+    /// 【结果集洞察】打开既有洞察探查窗。
     ///
-    /// 这里不打开命名表对话框，也不把它登记成数据对象面板中的普通表源；临时表只作为
-    /// 洞察侧取样来源。源库仍有未取完分段时拒绝，避免把局部结果误当成完整洞察样本。
+    /// 源库结果仍有后续分段时，把实际 SQL 与文档会话交给洞察侧，在用户确认字段 / WHERE /
+    /// 取样参数后再全量续取落表；已完整位于本地的结果继续走内存 / spill 物化复制。
+    /// 洞察表不打开用户命名对话框，也不登记为数据对象面板中的普通表源。
     fn open_result_insight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(port) = self.insight_result_set.clone() else {
             self.panel().update(cx, |panel, cx| {
@@ -1483,6 +1485,57 @@ impl EditorResultHost {
             });
             return;
         };
+
+        let source_seed: Result<
+            Option<workbench::editor_seam::InsightResultSetSeed>,
+            String,
+        > = {
+            let document = self.document(cx);
+            let store = self.store.borrow();
+            match store.active(&document) {
+                None => Err("没有可送进洞察的结果".to_string()),
+                Some(entry) if !entry.has_grid() || entry.failed() => {
+                    Err("这份结果没有可取的行".to_string())
+                }
+                Some(entry) if entry.has_more && entry.channel == ExecChannel::Source => {
+                    let index = store.store().active_index(&document).unwrap_or(0);
+                    let label = entry
+                        .title
+                        .clone()
+                        .unwrap_or_else(|| format!("结果集{}", index + 1));
+                    match entry.connection.clone() {
+                        None => Err("这份结果没有绑定源连接，无法续取全量数据".to_string()),
+                        Some(conn_id) => Ok(Some(
+                            workbench::editor_seam::InsightResultSetSeed::SourceQuery {
+                                conn_id,
+                                sql: entry.sql.clone(),
+                                label,
+                                session_id: document.as_str().to_string(),
+                                // 与分析物化一致：同一文档物理会话通常保留 search path；
+                                // 会话重建后的 schema 快照补齐留给后续会话身份收口。
+                                schema: None,
+                            },
+                        )),
+                    }
+                }
+                Some(_) => Ok(None),
+            }
+        };
+
+        let source_seed = match source_seed {
+            Ok(seed) => seed,
+            Err(reason) => {
+                self.panel()
+                    .update(cx, |panel, cx| panel.set_notice(Some(reason), cx));
+                return;
+            }
+        };
+
+        if let Some(seed) = source_seed {
+            port(seed, window, cx);
+            return;
+        }
+
         let materialized = match self.materialize_current_for_engine(cx) {
             Ok(materialized) => materialized,
             Err(reason) => {
@@ -1491,7 +1544,14 @@ impl EditorResultHost {
                 return;
             }
         };
-        port(materialized.staging, materialized.label, window, cx);
+        port(
+            workbench::editor_seam::InsightResultSetSeed::ReadyTable {
+                table: materialized.staging,
+                label: materialized.label,
+            },
+            window,
+            cx,
+        );
     }
 
     /// 【M7 刀 10】跑一条分析 SQL：物化当前结果 → 进程内 DuckDB 执行 → 后台回来落新集。

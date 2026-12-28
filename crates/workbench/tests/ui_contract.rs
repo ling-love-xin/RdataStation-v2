@@ -1196,9 +1196,9 @@ fn shared_fields_are_whitelisted() {
         "history_panel",
         "host_redraw",
         "insight_panel",
-        // 结果集整表洞察口（2026-12-27）：结果集右键「洞察」把完整结果写成临时表后开洞察取样，
-        // 形状与 `engine_table_slot` 同构（`Option<InsightResultSetPort>`），由 `rds-app`
-        // 装配期 `install_insight_result_set` 放入；未装配时入口如实报“未接入口”。
+        // 结果集整表洞察口：本地完整结果传 ReadyTable，未抓完的源查询传 SourceQuery，
+        // 由工作台打开既有探查窗并在确认参数后按需续取落表；形状与 `engine_table_slot`
+        // 同构（`Option<InsightResultSetPort>`），由 `rds-app` 装配期放入。
         "insight_result_set_slot",
         "insight_workspace_panel",
         "layout_locked",

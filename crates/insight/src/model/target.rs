@@ -22,6 +22,13 @@ pub struct SampleSource {
     pub sql: String,
     /// 人类可读的来源描述（面板副标题 / 快照来源）：如「analytics.orders」
     pub label: String,
+    /// 编辑器文档会话 id；仅结果集等编辑器内来源使用。
+    ///
+    /// `Some` 时列内省和续取都必须复用该会话，保证与产生当前结果页的连接、
+    /// 事务状态和 search path 一致；导航树等独立入口仍为 `None`。
+    pub session_id: Option<String>,
+    /// 文档绑定的 schema；会话连接重建或 search path 漂移时在每段执行前重新应用。
+    pub schema: Option<String>,
 }
 
 impl SampleSource {
@@ -35,7 +42,20 @@ impl SampleSource {
             conn_id: Some(conn_id.into()),
             sql: sql.into(),
             label: label.into(),
+            session_id: None,
+            schema: None,
         }
+    }
+
+    /// 绑定编辑器文档会话与 schema（结果集洞察入口使用）。
+    pub fn with_editor_session(
+        mut self,
+        session_id: impl Into<String>,
+        schema: Option<String>,
+    ) -> Self {
+        self.session_id = Some(session_id.into());
+        self.schema = schema;
+        self
     }
 
     /// **DuckDB 内存库**上的取样：文件（CSV / Parquet / Excel）与已 `ATTACH` 的库表。
@@ -44,6 +64,8 @@ impl SampleSource {
             conn_id: None,
             sql: sql.into(),
             label: label.into(),
+            session_id: None,
+            schema: None,
         }
     }
 
@@ -77,6 +99,21 @@ impl SampleSource {
     /// 样本要跑在哪条连接上；`None` = DuckDB 内存库。
     pub fn conn_id(&self) -> Option<&str> {
         self.conn_id.as_deref()
+    }
+
+    /// 编辑器文档会话 id；`None` = 独立源入口，使用共享连接。
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+
+    /// 文档 schema / search path；仅编辑器会话来源可能携带。
+    pub fn schema(&self) -> Option<&str> {
+        self.schema.as_deref()
+    }
+
+    /// 是否走结果集主动全量物化 sink，而不是旧的预算暂停 / 内存累计扫描。
+    pub fn uses_full_materialize_sink(&self) -> bool {
+        self.conn_id.is_some() && self.session_id.is_some()
     }
 }
 
@@ -333,5 +370,27 @@ impl InsightTarget {
             | InsightTarget::SourceTables { table_name, .. } => table_name.clone(),
             _ => self.temp_table().to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SampleSource;
+
+    #[test]
+    fn editor_session_only_enables_full_materialize_route() {
+        let shared_source = SampleSource::new("conn", "SELECT 1", "nav");
+        assert_eq!(shared_source.session_id(), None);
+        assert!(!shared_source.uses_full_materialize_sink());
+
+        let editor_source = SampleSource::new("conn", "SELECT 1", "result")
+            .with_editor_session("doc-1", Some("analytics".to_string()));
+        assert_eq!(editor_source.session_id(), Some("doc-1"));
+        assert_eq!(editor_source.schema(), Some("analytics"));
+        assert!(editor_source.uses_full_materialize_sink());
+
+        let local_source = SampleSource::on_duckdb("SELECT 1", "local")
+            .with_editor_session("doc-1", None);
+        assert!(!local_source.uses_full_materialize_sink());
     }
 }

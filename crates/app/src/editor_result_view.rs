@@ -359,7 +359,7 @@ pub struct EditorResultHost {
     /// 「进入分析引擎」口（结果集右键）：工作台开窗收表名 / 注释，两档去处（临时 / 持久）。
     /// `None` = 未装配 → 菜单项不出现，宿主如实报「未接进入口」。
     pub(crate) engine_table: Option<workbench::editor_seam::EngineTablePort>,
-    /// 结果集整表洞察口；`None` 时按钮给出未装配反馈。
+    /// 结果集洞察口：接收本地表或可续取源查询种子；`None` 时按钮给出未装配反馈。
     pub(crate) insight_result_set:
         Option<workbench::editor_seam::InsightResultSetPort>,
     /// 把来源 SQL 送到新 SQL 编辑器 Tab 的出口；`None` = 当前宿主未装配编辑器网关。

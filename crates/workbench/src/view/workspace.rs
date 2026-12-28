@@ -721,11 +721,10 @@ impl WorkbenchView {
             ));
             let shared_for_insight = shared.clone();
             shared.install_insight_result_set(Rc::new(
-                move |table, label, _window, cx| {
-                    crate::components::result_set_actions::open_insight_table(
+                move |seed, _window, cx| {
+                    crate::components::result_set_actions::open_insight_result_seed(
                         &shared_for_insight,
-                        &table,
-                        &label,
+                        seed,
                         cx,
                     );
                 },
