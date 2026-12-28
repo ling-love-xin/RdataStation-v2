@@ -219,7 +219,9 @@ impl Render for PreviewHost {
                     self.panel.update(cx, |p, cx| {
                         p.mark_filter_submitted();
                         p.set_notice(
-                            Some("预览未接数据库连接；生产环境会基于原始 SQL 重查源库。".to_string()),
+                            Some(
+                                "预览未接数据库连接；生产环境会基于原始 SQL 重查源库。".to_string(),
+                            ),
                             cx,
                         );
                     });
@@ -228,7 +230,10 @@ impl Render for PreviewHost {
                     self.panel.update(cx, |p, cx| {
                         p.clear_filter_and_ordering(window, cx);
                         p.set_notice(
-                            Some("预览只清空面板筛选状态；生产环境会用原始 SQL 重新查询。".to_string()),
+                            Some(
+                                "预览只清空面板筛选状态；生产环境会用原始 SQL 重新查询。"
+                                    .to_string(),
+                            ),
                             cx,
                         );
                     });

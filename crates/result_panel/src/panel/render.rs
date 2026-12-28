@@ -448,17 +448,15 @@ impl ResultPanel {
                     // （`ResultSetFilterPanel.java:1413-1436`）：已落地的条件串 vs
                     // 输入框文本，不等才亮（= 还有草稿没应用）。判据见
                     // `has_pending_filter_draft`，不可表达的两半在那边与差异表里写明。
-                    let can_run = self.has_pending_filter_draft()
-                        && !self.filter_text.trim().is_empty();
+                    let can_run =
+                        self.has_pending_filter_draft() && !self.filter_text.trim().is_empty();
                     Button::new("editor-result-filter-run")
                         .ghost()
                         .xsmall()
                         .icon(IconName::Play)
                         .disabled(!can_run)
                         .debug_selector(|| "editor-result-filter-run".to_string())
-                        .tooltip(tr(
-                            "按 WHERE 条件重新查询源库（替换当前结果集）",
-                        ))
+                        .tooltip(tr("按 WHERE 条件重新查询源库（替换当前结果集）"))
                         .on_click(move |_, _window, app| {
                             run_queue.request(ResultRequest::RunFilterAsQuery, app);
                         })
