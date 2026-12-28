@@ -74,10 +74,10 @@ impl ResultPanel {
                     let text = state.read(cx).value().to_string();
                     this.on_filter_input(text, cx);
                 }
-                // 【筛选历史】Enter = 提交（DBeaver `setCustomDataFilter()`，
-                // `ResultSetFilterPanel.java:296`；展开态里 Enter 是换行，由
-                // `commit_filter` 自己判掉）
-                InputEvent::PressEnter { .. } => this.commit_filter(window, cx),
+                // 单行 Enter 提交；展开多行后普通 Enter 换行，Ctrl/Cmd+Enter 强制提交。
+                InputEvent::PressEnter { secondary, .. } => {
+                    this.commit_filter(*secondary, window, cx)
+                }
                 _ => {}
             },
         ));

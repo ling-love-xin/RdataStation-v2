@@ -79,10 +79,10 @@ impl ResultPanel {
 
     /// Enter 显式提交 WHERE 源库查询。
     ///
-    /// 对齐 DBeaver：Enter 触发自定义过滤条件应用（`ResultSetFilterPanel.java:296`）。
-    /// 展开态保留多行编辑语义，Enter 不提交。
-    pub fn commit_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.filter_expanded {
+    /// 单行 Enter 直接提交；多行展开态的普通 Enter 用于换行，只有修饰键 Enter
+    /// （Windows/Linux 为 Ctrl+Enter，macOS 为 Cmd+Enter）才强制提交。
+    pub fn commit_filter(&mut self, force: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.filter_expanded && !force {
             return;
         }
         let text = self.filter_input.read(cx).value().to_string();
@@ -1408,7 +1408,7 @@ impl ResultPanel {
         cx.notify();
     }
 
-    /// 【1.2】筛选框展开 / 收起（点击筛选组展开按钮 / 展开条收起按钮触发）
+    /// 切换 WHERE 输入框的单行 / 多行高度。
     pub fn toggle_filter_expand(&mut self, cx: &mut Context<Self>) {
         self.filter_expanded = !self.filter_expanded;
         cx.notify();
@@ -2004,10 +2004,7 @@ impl ResultPanel {
 
     /// 【1.2】筛选框运行后宿主写入 wrapped SQL（执行完成后）。
     ///
-    /// 【2026-11-24 页签收口】原实现会切到「执行SQL」页签、并在右栏收起时强制展开；
-    /// 该页签已删（DBeaver 右栏五面板里没有对应物），SQL 改为常驻**筛选栏展开区**
-    /// （`sidebars.rs::render_filter_expand_bar`：点 ▶ 生成的那句就显示在那里，可弹全文 / 复制）。
-    /// 因此这里只存文本、不切页、也不再强开右栏。
+    /// 保存宿主最近一次实际下发重查的 SQL；不切换右侧页签，也不强制展开面板。
     pub fn set_exec_sql(&mut self, sql: Option<String>, cx: &mut Context<Self>) {
         self.exec_sql = sql;
         cx.notify();
@@ -3239,7 +3236,7 @@ impl ResultPanel {
         self.segment_rows
     }
 
-    /// 筛选框运行生成的 wrapped SQL（展示在筛选条展开区；`None` = 未运行过）
+    /// 宿主最近一次实际下发重查的 SQL（`None` = 尚未记录）。
     pub fn exec_sql(&self) -> Option<&str> {
         self.exec_sql.as_deref()
     }
@@ -3374,8 +3371,8 @@ impl ResultPanel {
     /// 【筛选条显隐】切换（数据格右键 layout 段经队列回调；对齐 DBeaver
     /// `ToggleFilterPanelAction.run:5434-5441` 的「改偏好 + setVisible」两步）。
     ///
-    /// 收起筛选条时顺带收掉展开态：展开条是筛选区的延伸，整条都不显示时不该留一条
-    /// 顶宽输入框在外面（DBeaver 整块 setVisible 也把内部展开区一起藏掉）。
+    /// 收起筛选条时顺带恢复 WHERE 单行高度：整条筛选区都隐藏时，不应保留多行展开态
+    /// （DBeaver 整块 setVisible 也会一起隐藏内部输入控件）。
     pub fn toggle_filter_panel(&mut self, open: bool, cx: &mut Context<Self>) {
         if !open {
             self.filter_expanded = false;

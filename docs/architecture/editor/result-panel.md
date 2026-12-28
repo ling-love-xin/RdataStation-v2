@@ -78,8 +78,8 @@
 | 分组 | `Group` / `group` | 分组键（可上下移 / 移除）+ 排序 + `COUNT(*)` | §8.42 / §9.18 |
 | 引用 | `Reference` / `reference` | 外键清单 + 「查看引用行」 | §8.79 / §8.80 |
 
-原先的「执行SQL」页已按拍板删除（DBeaver 没有对应面板）；它承载的 wrapped SQL 改为显示在
-筛选栏展开区（`sidebars.rs::render_filter_expand_bar`）。
+原先的「执行SQL」页已按拍板删除（DBeaver 没有对应面板）；WHERE 展开只增高同一个输入框，
+不再提供第二行展开工具条。宿主实际下发 SQL 仍保留在执行回执 / 复制端口中。
 
 页集合落盘为偏好 `result_panel.open_tabs`（§9.10、基线文档 §55.1）；整栏可见性不落盘，重启回
 出厂展开（§9.65.5）。

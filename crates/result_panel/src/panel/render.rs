@@ -164,11 +164,8 @@ impl ResultPanel {
         // 顶部 WHERE 只保存输入草稿；Enter、运行按钮和历史选择才请求源库重查。
         // `pushdown` 状态、`SetPushdown` / `PushdownFilter` 是旧关键词下发协议，
         // 当前顶部筛选条没有入口；删除需与 app 执行链和测试一起收口。
-        // 【1.2】筛选框升级：常态 180px 输入框内嵌 ▶ 运行（RunFilterAsQuery，
-        // 基于原始 SQL 包 WHERE 替换当前结果集重查）；展开按钮
-        // （Maximize2）打开顶宽筛选条（filter_expanded，输入框移到工具栏下方全宽）。
-        // 展开态下工具栏筛选组不再渲染输入框（同一 InputState 实体一帧只能渲染
-        // 一处，双渲染会元素 id 冲突），只留展开按钮（toggled 高亮指示展开态）。
+        // 【1.2】筛选框升级：WHERE 输入框与运行、历史、引擎动作始终是同一组控件；
+        // 展开按钮只把同一个多行输入框从 1 行高度切到 5 行高度，不另建第二行工具条。
         // 【DBeaver 对齐 2026-11-08】筛选区外框（`CompositeBorderPainter` 等价物）：
         // DBeaver 的 `filterComposite` 挂 `new CompositeBorderPainter(...)`
         // （`ResultSetFilterPanel.java:182`），`CompositeBorderPainter.paintControl` 沿外框
@@ -363,8 +360,7 @@ impl ResultPanel {
             // 本仓用 `Button::ghost()` 的常规 hover 底表达同一语义（「平时不抢眼，
             // 指过去才亮」）；灰度/实图双份资源要自定义绘制入口，P1 不做。
             //
-            // 这一列不随 `filter_expanded` 分支：展开态下工具栏只剩它（点它收起），
-            // 与 DBeaver 展开后工具条只剩图标钮同理。
+            // 这一列始终保留：展开态下它是收起多行输入框的开关。
             .child({
                 let expand_queue = self.queue.clone();
                 Button::new("editor-result-filter-expand")
@@ -386,15 +382,15 @@ impl ResultPanel {
                     .toggled(self.filter_expanded)
                     .debug_selector(|| "editor-result-filter-expand".to_string())
                     .tooltip(if self.filter_expanded {
-                        "收起筛选（回到工具栏输入框）"
+                        "收起为单行筛选输入框"
                     } else {
-                        "展开筛选（顶宽输入框）"
+                        "展开为多行筛选输入框"
                     })
                     .on_click(move |_, _window, app| {
                         expand_queue.request(ResultRequest::ToggleFilterExpand, app);
                     })
             })
-            .when(!self.filter_expanded, |row| {
+            .map(|row| {
                 let run_queue = self.queue.clone();
                 row.child(
                     div().flex_none().h_full().items_center().px_1().child(
@@ -427,17 +423,18 @@ impl ResultPanel {
                         // （`GridLayout(5)` 第 4 列，`ResultSetFilterPanel.java:174/209`），
                         // 不在文本框内部；且 `Textarea`（P3 要换的多行框）**没有 suffix 槽**，
                         // 提前改成一列，P3 时才不必再搬一次。
-                        // 【P3】换成多行控件 + 固定 1 行高。DBeaver 的 `filtersTextViewer`
-                        // 是 `TextViewer(SWT.MULTI)`（`ResultSetFilterPanel.java:192`），
-                        // 常态被 `gd.heightHint = getLineHeight() * 1` 钉在 1 行
-                        // （`togglePanelExpand`，`:1320-1327`）。
-                        // 本仓 `Textarea` 的行高是常量 `LINE_HEIGHT = Rems(1.25)` = 20px
-                        // （`input.rs:543`），所以 `.h(rems(1.25))` 就是 1 行、且与
-                        // `MIN_FILTER_TEXT_HEIGHT = 20` 逐像素相等；容器仍 24px。
+                        // DBeaver 的 `filtersTextViewer` 是 `TextViewer(SWT.MULTI)`
+                        // （`ResultSetFilterPanel.java:192`）；展开/收起只切换同一个控件的
+                        // `heightHint`：1 行或 5 行（`togglePanelExpand`）。这里不换组件、
+                        // 不渲染第二份输入框，只动态改变高度。
                         Textarea::new(&self.filter_input)
                             .xsmall()
                             .appearance(false)
-                            .h(rems(1.25)),
+                            .h(if self.filter_expanded {
+                                rems(6.25)
+                            } else {
+                                rems(1.25)
+                            }),
                     ),
                 )
                 .child({
@@ -450,13 +447,18 @@ impl ResultPanel {
                     // `has_pending_filter_draft`，不可表达的两半在那边与差异表里写明。
                     let can_run =
                         self.has_pending_filter_draft() && !self.filter_text.trim().is_empty();
+                    let run_tooltip = if self.filter_expanded {
+                        "按 WHERE 条件重新查询源库（Ctrl/Cmd+Enter）"
+                    } else {
+                        "按 WHERE 条件重新查询源库（Enter）"
+                    };
                     Button::new("editor-result-filter-run")
                         .ghost()
                         .xsmall()
                         .icon(IconName::Play)
                         .disabled(!can_run)
                         .debug_selector(|| "editor-result-filter-run".to_string())
-                        .tooltip(tr("按 WHERE 条件重新查询源库（替换当前结果集）"))
+                        .tooltip(tr(run_tooltip))
                         .on_click(move |_, _window, app| {
                             run_queue.request(ResultRequest::RunFilterAsQuery, app);
                         })
@@ -469,68 +471,65 @@ impl ResultPanel {
             // 之前**——也就是先于擦除 / 筛选设置 / 后退 / 前进那一排 ToolItem。
             // 2026-11-21 从「筛选设置之后」移回这里（此前顺序与 DBeaver 相反）。
             // 空历史不摆入口（DBeaver 列常在，但点了只有一张空表；本仓口径是「能力没有就不摆」）。
-            .when(
-                !self.filter_expanded && !self.filter_history.is_empty(),
-                |row| {
-                    // 行内容：**去掉「与当前输入框文本相同」的那条**——DBeaver
-                    // `createFilterHistoryPanel` 里 `filter(f -> !f.text().equals(currentFilterText))`
-                    // （`ResultSetFilterPanel.java:1233-1236`），避免浮层里第一条就是眼前这份。
-                    let current = self.filter_text.as_str();
-                    let items: Vec<String> = self
-                        .filter_history
-                        .iter()
-                        .filter(|text| text.as_str() != current)
-                        .cloned()
-                        .collect();
-                    let open = self.filter_history_popup_open;
-                    let toggle_queue = self.queue.clone();
-                    let apply_queue = self.queue.clone();
-                    // 【DBeaver 对齐 2026-11-25】历史格由「普通下拉菜单」改成「浮层里的一张表」：
-                    // DBeaver `HistoryPanel` 点开的是 `SWT.NO_TRIM` 独立 Shell 里的一张
-                    // **两列 `TableViewer`**（`createFilterHistoryPanel`，`:1207-1276`），
-                    // 不是菜单——菜单条目的样式（图标位、行高、选中反白）与那张表差得远。
-                    // 本仓落在 gpui-kit 的受控 `Popover`（浮层组件，禁手搓），内容 = 一张表。
-                    let button = Button::new("editor-result-filter-history")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::ChevronDown)
-                        .selected(open)
-                        // 【DBeaver 对齐 2026-11-25】历史格**左缘竖线**：`HistoryPanel.paintPanel`
-                        // 画 `drawLine(e.x + 2, e.y + 2 → e.x + 2, e.y + e.height - 4)`
-                        // （`ResultSetFilterPanel.java:1082-1085`）——下拉箭头左边一根 14px 线，
-                        // 是「输入/执行格 | 历史格」之间的分隔。
-                        .debug_selector(|| "editor-result-filter-history".to_string())
-                        .tooltip(tr("历史筛选（点开是一张历史表，选中一条即回到那个口径）"));
-                    row.child(
-                        div()
-                            .w(ui::HAIRLINE)
-                            .h(rems(0.875))
-                            .flex_none()
-                            .bg(theme.colors.border)
-                            .debug_selector(|| "editor-result-filter-vline-history".to_string()),
-                    )
-                    .child(
-                        Popover::new("editor-result-filter-history-popover")
-                            // 浮层落在输入框下方、左缘对齐：DBeaver
-                            // `y = parentRect.y + getSize().y`、`x = 文本框左下角`（`:1146-1165`）。
-                            .anchor(Anchor::TopLeft)
-                            .offset(px(2.))
-                            .open(open)
-                            .trigger(button)
-                            // 三个关闭入口都收在这一个回调里：再点箭头（BasePopover 自己 toggle）、
-                            // 点浮层外部（`overlay_closable`，≈ DBeaver 的失焦关闭 `:1176-1190`）、
-                            // 选行（`apply_filter_from_history` 里直接写回状态）。
-                            .on_open_change(move |is_open, _window, app| {
-                                toggle_queue
-                                    .request(ResultRequest::SetFilterHistoryPopup(*is_open), app);
-                            })
-                            .content(move |_state, _window, cx| {
-                                Self::render_filter_history_table(&items, &apply_queue, cx)
-                            }),
-                    )
-                },
-            )
-            .when(!self.filter_expanded, |row| {
+            .when(!self.filter_history.is_empty(), |row| {
+                // 行内容：**去掉「与当前输入框文本相同」的那条**——DBeaver
+                // `createFilterHistoryPanel` 里 `filter(f -> !f.text().equals(currentFilterText))`
+                // （`ResultSetFilterPanel.java:1233-1236`），避免浮层里第一条就是眼前这份。
+                let current = self.filter_text.as_str();
+                let items: Vec<String> = self
+                    .filter_history
+                    .iter()
+                    .filter(|text| text.as_str() != current)
+                    .cloned()
+                    .collect();
+                let open = self.filter_history_popup_open;
+                let toggle_queue = self.queue.clone();
+                let apply_queue = self.queue.clone();
+                // 【DBeaver 对齐 2026-11-25】历史格由「普通下拉菜单」改成「浮层里的一张表」：
+                // DBeaver `HistoryPanel` 点开的是 `SWT.NO_TRIM` 独立 Shell 里的一张
+                // **两列 `TableViewer`**（`createFilterHistoryPanel`，`:1207-1276`），
+                // 不是菜单——菜单条目的样式（图标位、行高、选中反白）与那张表差得远。
+                // 本仓落在 gpui-kit 的受控 `Popover`（浮层组件，禁手搓），内容 = 一张表。
+                let button = Button::new("editor-result-filter-history")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::ChevronDown)
+                    .selected(open)
+                    // 【DBeaver 对齐 2026-11-25】历史格**左缘竖线**：`HistoryPanel.paintPanel`
+                    // 画 `drawLine(e.x + 2, e.y + 2 → e.x + 2, e.y + e.height - 4)`
+                    // （`ResultSetFilterPanel.java:1082-1085`）——下拉箭头左边一根 14px 线，
+                    // 是「输入/执行格 | 历史格」之间的分隔。
+                    .debug_selector(|| "editor-result-filter-history".to_string())
+                    .tooltip(tr("历史筛选（点开是一张历史表，选中一条即回到那个口径）"));
+                row.child(
+                    div()
+                        .w(ui::HAIRLINE)
+                        .h(rems(0.875))
+                        .flex_none()
+                        .bg(theme.colors.border)
+                        .debug_selector(|| "editor-result-filter-vline-history".to_string()),
+                )
+                .child(
+                    Popover::new("editor-result-filter-history-popover")
+                        // 浮层落在输入框下方、左缘对齐：DBeaver
+                        // `y = parentRect.y + getSize().y`、`x = 文本框左下角`（`:1146-1165`）。
+                        .anchor(Anchor::TopLeft)
+                        .offset(px(2.))
+                        .open(open)
+                        .trigger(button)
+                        // 三个关闭入口都收在这一个回调里：再点箭头（BasePopover 自己 toggle）、
+                        // 点浮层外部（`overlay_closable`，≈ DBeaver 的失焦关闭 `:1176-1190`）、
+                        // 选行（`apply_filter_from_history` 里直接写回状态）。
+                        .on_open_change(move |is_open, _window, app| {
+                            toggle_queue
+                                .request(ResultRequest::SetFilterHistoryPopup(*is_open), app);
+                        })
+                        .content(move |_state, _window, cx| {
+                            Self::render_filter_history_table(&items, &apply_queue, cx)
+                        }),
+                )
+            })
+            .map(|row| {
                 let analysis_queue = self.queue.clone();
                 let insight_queue = self.queue.clone();
                 let compare_queue = self.queue.clone();
@@ -630,7 +629,7 @@ impl ResultPanel {
             // （`ResultSetFilterPanel.java:319-325`）。**恒可用**：DBeaver 的
             // `enablePanelControls` 把它无条件 `setEnabled(true)`（`:449-454`，
             // 旧条件 `hasFilters() || hasOrdering() || 词非空` 已被注释掉）。
-            .when(!self.filter_expanded, |row| {
+            .map(|row| {
                 let clear_queue = self.queue.clone();
                 let clear = filter_icon_button(
                     "editor-result-filter-clear",
@@ -746,7 +745,7 @@ impl ResultPanel {
             // 对齐用组件的 `DropdownButton`（左半是带图标的主体按钮，右半是 caret，ghost
             // 变体下两半连成一个控件）。菜单内容 = 该方向**全部可达状态**
             // （DBeaver `:1456-1481`），点哪条就跳哪条（`NavigateHistoryTo`）。
-            .when(!self.filter_expanded, |row| {
+            .map(|row| {
                 let step_queue = self.queue.clone();
                 let hint = self.history_hint(-1);
                 let can_back = self.history_can_back();
@@ -787,7 +786,7 @@ impl ResultPanel {
                         ),
                 )
             })
-            .when(!self.filter_expanded, |row| {
+            .map(|row| {
                 let step_queue = self.queue.clone();
                 let hint = self.history_hint(1);
                 let can_forward = self.history_can_forward();
@@ -832,9 +831,8 @@ impl ResultPanel {
             // DBeaver 在这个位置插 `UIUtils.createToolBarSeparator(filterToolbar, SWT.NONE)`
             // （`ResultSetFilterPanel.java:354`），把「筛选 / 历史」与「查找」分成两组。
             // 用标准 `Separator::vertical()`（gpui-kit-dev skill 的容器层表格禁止手搓分隔线），
-            // 宽 1px / 高 24px 与右段 Toolbar 的组间线同档。展开态不摆：那时
-            // clear / settings / history / back / forward 全收起，线条两侧没有可分的两组。
-            .when(!self.filter_expanded, |row| {
+            // 宽 1px / 高 24px 与右段 Toolbar 的组间线同档。
+            .map(|row| {
                 row.content(
                     // 壳只承载 debug 观测锚点与固定高度：20px 与同排按钮同档
                     // （DBeaver 的 separator 在 ToolBar 内也是按钮高），高于它会把
@@ -1399,7 +1397,12 @@ impl ResultPanel {
         };
         // 工具栏：右栏开关已移状态栏右端，这里不再摆（None）；导出/刷新已移状态栏
         // SQL 入口已并入筛选框第 1 格（「显示 SQL」，见上方 `sql_chip`），工具栏左段不再单摆
-        let toolbar_el = result_grid::render_toolbar(filter, tools, cx);
+        let toolbar_el = result_grid::render_toolbar(
+            filter,
+            self.show_filter_panel && self.filter_expanded,
+            tools,
+            cx,
+        );
         // 状态栏右段耗时取自工具栏投影；先取出再移动 `toolbar` 进 pane
         let elapsed_ms = toolbar.elapsed_ms;
         // 【状态栏三项】右段只显示 内存 / 查询时间 / 查询条数（用户口径 2026-10-28）。
@@ -1762,14 +1765,8 @@ impl ResultPanel {
         })
         // 第一行：C1 重命名条（仅重命名态出现；多结果页签由内层 Dock 承载）
         .children(rename_bar)
-        // 第二行：工具栏（跨全宽）
+        // 第二行：工具栏（跨全宽）；展开多行 WHERE 时由工具栏自身长高，不再追加第二行。
         .child(toolbar_el)
-        // 【1.2】筛选展开条：点击筛选组展开按钮后，工具栏下方顶宽输入框 + ▶ + ✕
-        // 【筛选条显隐】整条关掉时展开条一并收起（展开条是筛选区的延伸）
-        .children(
-            (self.show_filter_panel && self.filter_expanded)
-                .then(|| self.render_filter_expand_bar(cx)),
-        )
         // 【结果内查找】查找浮层挂在网格容器里（见 `body` 的 `grid_container` /
         // 文本视图容器）：DBeaver 是覆盖目标控件的浮动层，不是布局里的一行。
         // 第三行：主体

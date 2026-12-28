@@ -326,6 +326,7 @@ impl Default for ResultPane {
 /// 位于底部状态行，不在本筛选条中。
 pub fn render_toolbar(
     filter: Option<AnyElement>,
+    expanded: bool,
     // 【DBeaver 对齐 2026-11-25】框外工具条（`ResultSetFilterPanel.filterToolbar`）。
     // 它是**外层 GridLayout 的第 2 列**（`ResultSetFilterPanel.java:163` `new GridLayout(2, false)`），
     // 与带边框的 `filterComposite`（第 1 列，只含 5 格）是**两个并列控件**：
@@ -341,6 +342,7 @@ pub fn render_toolbar(
         .h_flex()
         .items_center()
         .justify_between()
+        .min_h(rems(ui::RESULT_TOOLBAR_HEIGHT))
         // 两列间距 5px：DBeaver 外层 `GridLayout(2, false)` 用的是 SWT 默认
         // `horizontalSpacing = 5`（未显式设置，`:163-166` 只改了 margin）。
         .gap(px(5.))
@@ -348,10 +350,10 @@ pub fn render_toolbar(
         // （`ResultSetFilterPanel.java:163-166`），此前 `px_2`(8px) 宽了 5px。垂直方向不加，
         // 由「30px 行高居中 24px 筛选区」自然形成 3px（见 `ui.rs` 常量注释）。
         .px(ui::RESULT_TOOLBAR_PADDING)
-        // 高度 30px（`ui::RESULT_TOOLBAR_HEIGHT`）= DBeaver 的 `3 + 2 + 20 + 2 + 3` 逐段相等：
-        // 右段控件 20px（XSmall 档，`sizing.rs:281-289` 的 `h_5`）+ 筛选区 24px
-        // （20 + 边框 1px 与内距 1px 各两道）。**不再与标签条（32px）等高**，
-        // 这是 DBeaver 的原生关系：筛选条比它上方的 TabFolder 矮。
+        // 收起态显式保持 30px（`ui::RESULT_TOOLBAR_HEIGHT`）；展开多行 WHERE 时取消固定高，
+        // 只保留最小高度和上下 3px 外边距，让同一行随输入框长高而不裁剪。
+        .when(!expanded, |bar| bar.h(rems(ui::RESULT_TOOLBAR_HEIGHT)))
+        .when(expanded, |bar| bar.py(px(3.)))
         //
         // 【DBeaver 对齐 2026-11-08】底色铺 `tab_bar`：DBeaver 的筛选条与上方 TabFolder
         // 同属「非活动标签 / widget」背景档（`UIStyles.getDefaultWidgetBackground()`，
@@ -364,7 +366,6 @@ pub fn render_toolbar(
         // 注意：编辑行被虚拟列表裁剪会丢 Input 焦点链（`cell_edit_esc` 曾因此回归），
         // 再压缩工具栏之前必须先量网格实际剩余高度；40→32→30 三次回收的都是控件降档
         // 让出的空白（容器边距与控件间距未动），网格可用高度反而增加。
-        .h(rems(ui::RESULT_TOOLBAR_HEIGHT))
         .flex_none()
         .bg(theme.colors.tab_bar)
         .border_b(ui::HAIRLINE)

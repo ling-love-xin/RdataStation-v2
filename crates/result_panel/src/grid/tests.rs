@@ -5598,7 +5598,7 @@ impl gpui_kit::Render for ToolbarHarness {
         cx: &mut gpui_kit::Context<Self>,
     ) -> impl gpui_kit::IntoElement {
         // 走生产路径：两段都留空（DBeaver 的复合体与工具条都允许为空），量的就是容器自己写死的高与底色
-        render_toolbar(None, None, cx)
+        render_toolbar(None, false, None, cx)
     }
 }
 

@@ -292,8 +292,7 @@ pub struct ResultPanel {
     pub(crate) goto_column_error: Option<gpui_kit::SharedString>,
     /// 输入框订阅（只持有；`PressEnter` 提交、`Change` 清错误）
     pub(crate) _goto_column_sub: Option<Subscription>,
-    /// 【1.2】筛选框展开态：点击筛选组展开按钮后，工具栏下方出现顶宽筛选条
-    /// （输入框全宽 + ▶ 运行 + ✕ 清除 + wrapped SQL 预览）。默认收起。
+    /// WHERE 输入框是否展开为多行高度；展开期间仍是顶部同一组筛选控件。
     pub(crate) filter_expanded: bool,
     /// 【DBeaver 对齐 `resultset.show.filterPanel`】工具栏左段整条筛选区是否渲染
     /// （SQL 预览 / 展开 / 输入 / 运行 / 清除 / 筛选设置 / 历史 / 后退前进 / 查找）。
@@ -472,8 +471,8 @@ pub struct ResultPanel {
     pub(crate) state_history: Vec<String>,
     /// 【状态历史】当前位置（`state_history` 下标）；空历史时为 0（无意义但省掉 `Option`）
     pub(crate) history_pos: usize,
-    /// 筛选框运行生成的 wrapped SQL（`select * from (原SQL) where …`）；
-    /// 展示在筛选条展开区，支持查看全文与复制。`None` = 尚未生成过筛选查询。
+    /// 宿主最近一次实际下发重查的 SQL（可能是包装后的筛选查询）；
+    /// 供执行回执、复制端口和宿主同步使用。`None` = 尚未记录实际执行 SQL。
     pub(crate) exec_sql: Option<String>,
     pub(crate) result_is_analysis: bool,
     /// 【自动刷新】刷新钮箭头菜单记下的开启态（DBeaver `AutoRefreshControl.autoRefreshEnabled`，

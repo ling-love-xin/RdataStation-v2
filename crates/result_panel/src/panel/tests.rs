@@ -978,8 +978,7 @@ fn text_paths_follow_the_display_order() {
 /// `TestWindowExt` / `VisualTestContext::debug_bounds`）：渲染**真实面板**（非纯函数），
 /// 断言本轮微调的关键 UI 元素存在且可见——**防回退**：
 /// - 空面板根 `editor-result-root` 恒渲染；
-/// - 展开筛选条后：`editor-result-filter-expand-bar` + **两内嵌按钮**
-///   （左=展开 `-toggle` / 右=运行 `-run`，无边框输入框）；
+/// - 展开 WHERE 后不出现第二行工具条，同一个筛选复合体长高，主运行按钮仍只有一份；
 /// - SQL 预览弹层：`open_sql_dialog` 后窗口级 dialog 挂上、正文卡片
 ///   `editor-result-sql-dialog-card` 出现、`close_sql_dialog` 后层撤掉且卡片消失。
 ///
@@ -992,7 +991,7 @@ fn text_paths_follow_the_display_order() {
 /// - 故 `visible()` 兜底查询两路：显式 id 走 `try_find().visible()`，
 ///   debug_selector div 走 `debug_bounds().is_some()`。
 ///
-/// 谁删了弹窗 / 改回旧展开条 / 拆掉两内嵌按钮，此测试即红。
+/// 谁删了 SQL 弹窗、重复挂载第二行筛选工具条或丢掉主运行按钮，此测试即红。
 #[gpui_kit::test]
 fn rendered_ui_elements_survive(cx: &mut gpui_kit::TestAppContext) {
     use gpui_kit::component::Root;
@@ -1139,33 +1138,35 @@ fn rendered_ui_elements_survive(cx: &mut gpui_kit::TestAppContext) {
         "关掉浮层后历史表应消失（再点箭头 / 选行 / 失焦都走这条）"
     );
 
-    // 2) 展开筛选条：两列按钮（左=收起 / 右=运行）+ 多行输入框随条出现
+    // 2) 展开 WHERE：仍是同一个筛选复合体，只把多行输入框长高；旧的第二行工具条不挂载。
     cx.update(|_, app| panel.update(app, |p, cx| p.toggle_filter_expand(cx)));
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-    for id in [
-        "editor-result-filter-expand-bar",
-        "editor-result-filter-expand-toggle",
-        "editor-result-filter-expand-run",
-    ] {
-        assert!(
-            visible(id, cx),
-            "展开筛选条元素 {id} 应渲染可见（回退检查）"
-        );
-    }
-
-    // 2.5) 展开条高度 = 5 行（P3 把筛选框换成多行 `Textarea` 的落点）。
-    //      DBeaver 展开是 `gd.heightHint = getLineHeight() * 5`
-    //      （`togglePanelExpand`，`ResultSetFilterPanel.java:1320-1327`）；本仓行高常量
-    //      20px（`input.rs:543` 的 `Rems(1.25)`）→ 控件 100px + 容器 `py_1` 上下 8px
-    //      + 下边框 1px = 109px。给区间不给精确值：只钉「真的变成 5 行」——
-    //      若这里量到 20~30px，说明多行控件的高度没生效（那是静默的形态回退）。
-    let expand_bar = cx
-        .debug_bounds("editor-result-filter-expand-bar")
-        .expect("展开条应带 debug_selector 才量得到");
-    let expand_h = f32::from(expand_bar.size.height);
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx)
+    });
     assert!(
-        (100.0..=115.0).contains(&expand_h),
-        "展开条应容纳 5 行（≈109px），实际 {expand_h}px"
+        visible("editor-result-filter-expand", cx),
+        "展开/收起按钮应保持可见"
+    );
+    assert!(
+        visible("editor-result-filter-run", cx),
+        "主运行按钮应保持可见且只有一份"
+    );
+    assert!(
+        !visible("editor-result-filter-expand-bar", cx),
+        "不应再渲染重复的第二行展开工具条"
+    );
+
+    // 2.5) 展开后的筛选复合体容纳 5 行输入框。DBeaver 展开是
+    //      `gd.heightHint = getLineHeight() * 5`；本仓行高 20px，输入框 100px，
+    //      外加 1px 内距和 1px 边框各两道，复合体约 104px。
+    let filter_bounds = cx
+        .debug_bounds("editor-result-filter")
+        .expect("筛选复合体应带 debug_selector 才量得到");
+    let filter_h = f32::from(filter_bounds.size.height);
+    assert!(
+        (100.0..=108.0).contains(&filter_h),
+        "展开后的筛选复合体应容纳 5 行（≈104px），实际 {filter_h}px"
     );
 
     // 3) SQL 预览弹窗：open 出现 / close 消失
@@ -2985,8 +2986,8 @@ fn right_panel_pages_share_the_toolbar_shape(cx: &mut gpui_kit::TestAppContext) 
         assert!(visible(id, cx), "分组页元素 {id} 应渲染可见");
     }
 
-    // 3) 原「执行SQL」页已删除（DBeaver 右栏无该面板）：那句 SQL 改由筛选栏展开区承载，
-    //    形态断言见 `executed_sql_shows_in_the_filter_expand_bar`。
+    // 3) 原「执行SQL」页已删除（DBeaver 右栏无该面板）；实际执行 SQL 只保留在宿主
+    //    回执 / 复制端口，右栏页签集合由 `right_tab_ids_round_trip` 等用例固定。
 
     // 4) 引用：此前整页只有空态、没有工具条 → 切到本页正文会顶到页签条下方
     cx.update(|_, app| panel.update(app, |p, cx| p.set_right_tab(RightTab::Reference, cx)));
@@ -4395,6 +4396,64 @@ fn commit_on_enter_records_filter_history(cx: &mut gpui_kit::TestAppContext) {
             .iter()
             .any(|request| matches!(request, crate::ports::ResultRequest::RunFilterAsQuery)),
         "Enter 应产生 RunFilterAsQuery 源库重查请求"
+    );
+}
+
+/// 多行展开态普通 Enter 保留换行语义；Ctrl/Cmd+Enter 才提交源库查询。
+#[gpui_kit::test]
+fn expanded_filter_enter_requires_modifier(cx: &mut gpui_kit::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (panel, cx) = panel_harness(cx);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    cx.update(|window, app| {
+        let input = panel.read(app).filter_input.clone();
+        input.update(app, |state, cx| state.set_value("id = 1", window, cx));
+        panel.update(app, |panel, cx| {
+            panel.on_filter_input("id = 1".to_string(), cx);
+            panel.toggle_filter_expand(cx);
+            panel.commit_filter(false, window, cx);
+        });
+    });
+
+    let plain_enter = cx.update(|_window, app| {
+        (
+            panel.read(app).filter_history().to_vec(),
+            panel.read(app).queue.drain(),
+        )
+    });
+    assert!(
+        plain_enter.0.is_empty(),
+        "展开态普通 Enter 是换行，不应记录筛选历史"
+    );
+    assert!(
+        plain_enter.1.is_empty(),
+        "展开态普通 Enter 不应请求源库重查"
+    );
+
+    cx.update(|window, app| {
+        panel.update(app, |panel, cx| {
+            panel.commit_filter(true, window, cx);
+        });
+    });
+
+    let modified_enter = cx.update(|_window, app| {
+        (
+            panel.read(app).filter_history().to_vec(),
+            panel.read(app).queue.drain(),
+        )
+    });
+    assert_eq!(
+        modified_enter.0,
+        vec!["id = 1".to_string()],
+        "Ctrl/Cmd+Enter 应显式提交并记录历史"
+    );
+    assert!(
+        modified_enter
+            .1
+            .iter()
+            .any(|request| matches!(request, crate::ports::ResultRequest::RunFilterAsQuery)),
+        "Ctrl/Cmd+Enter 应产生 RunFilterAsQuery 请求"
     );
 }
 

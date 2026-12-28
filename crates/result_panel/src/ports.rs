@@ -271,8 +271,10 @@ pub enum ResultRequest {
     /// 单击弹 `SWT.ON_TOP | SWT.RESIZE` 无边框 Shell（图标列 + 只读 SQL），再点同一颗、
     /// 点别处、失焦都关。与 [`Self::OpenSqlDialog`]（模态卡片、另被右栏复用）并存。
     SetSqlPopup(bool),
-    /// 【1.2】复制筛选栏展开区里那句「已执行的 SQL」（原「执行SQL」页签的复制钮，
-    /// 页签删除后迁到展开条上）
+    /// 复制宿主最近一次实际下发重查的 SQL。
+    ///
+    /// 当前主 SQL 入口展示的是原始 `origin_sql`；该请求保留给宿主回执、测试或后续
+    /// 执行详情入口，不与原始 SQL 复制语义混用。
     CopyExecSql,
     /// 【洞察心智提醒】列头右键「洞察此列」→ **先经宿主弹确认框**，确认后才真正开洞察。
     ///
@@ -1043,8 +1045,7 @@ impl RightTab {
     /// `availablePanels` 在那边是按扩展序收集的，故这里改成同一顺序。
     ///
     /// 【2026-11-24 收口为五页】本仓原有第六页「执行SQL」（`ExecSql`）在 DBeaver 里
-    /// **没有对应面板**，按拍板删除；它承载的 wrapped SQL 改为显示在筛选栏展开区
-    /// （见 `sidebars.rs::render_filter_expand_bar`）。
+    /// **没有对应面板**，按拍板删除；实际下发 SQL 仅保留给宿主回执 / 复制端口。
     pub const ALL: [RightTab; 5] = [
         RightTab::Value,
         RightTab::Stats,

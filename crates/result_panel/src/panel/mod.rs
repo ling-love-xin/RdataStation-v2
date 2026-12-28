@@ -11,7 +11,7 @@
 //! - `render`：主渲染组装
 //! - `events`：视图层动作 + 过滤器 API
 //! - `keymap`：键位桥（`crates/app` 绑的 `grid::*` action → 面板入口）
-//! - `sidebars`：文本视图 / 竖条 / 列浏览器 / 右栏 / 右缘 / 展开筛选条渲染
+//! - `sidebars`：文本视图 / 竖条 / 列浏览器 / 右栏 / 右缘渲染
 //! - `dialog`：SQL 预览弹层渲染
 //! - `tabs`：右栏各页签渲染 + 顶层辅助（`fmt_stat` / `right_tab_from_index`）
 //! - `tests`：全量单元测试（窗口测试仿 host.rs 包一层 `Render` 实体）
