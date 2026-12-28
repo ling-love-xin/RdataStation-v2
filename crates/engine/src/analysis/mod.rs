@@ -18,5 +18,7 @@ pub mod persistent;
 /// 分析源登记的幂等写入（「连接开关有值 → 必须有一行」的唯一落点，面板与对话框共用）
 pub mod registration;
 pub mod result_set;
-/// 源库分段全量取数（洞察取样与结果集分析共用的唯一实现）
+/// 源库分段续取（保留预算暂停问答的旧路径）
 pub mod source_fetch;
+/// 用户主动触发的源库全量续取，并按段写入 DuckDB sink
+pub mod source_materialize;
