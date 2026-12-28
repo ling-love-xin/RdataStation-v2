@@ -2320,6 +2320,8 @@ impl EditorGateway for AppEditorGateway {
                         _ => None,
                     }),
                 dirty: doc.is_dirty(),
+                // 关闭闸门只读这一位：在飞句柄 / 批量队列 / 逐格排程任一有这份文档即忙
+                executing: self.entry.is_executing(doc.id()),
                 read_only: adapter.read_only(doc.id()),
                 tier: face_tier(adapter.tier(doc.id())),
                 // 档位原因随面走：工作台不认编辑器模型类型，文案在适配层翻成一句人话
@@ -2955,6 +2957,32 @@ impl Entry {
         if table.get(id).map(String::as_str) == Some(handle) {
             table.remove(id);
         }
+    }
+
+    /// 单文档在途判定的纯口径：三张执行态表任一含该 id 即「还在跑 / 已排程」。
+    ///
+    /// 值类型用泛型放开，单测可直接塞 `()` 造假表，不必构造 `RunTarget` / `NotebookRun`。
+    fn executing_in_tables<A, B, C>(
+        inflight: &HashMap<DocumentId, A>,
+        batch: &HashMap<DocumentId, B>,
+        notebook: &HashMap<DocumentId, C>,
+        id: &DocumentId,
+    ) -> bool {
+        inflight.contains_key(id)
+            || batch.contains_key(id)
+            || notebook.contains_key(id)
+    }
+
+    /// 这份文档是否还有"在飞或已排程"的执行（关 Tab 前确认闸门的只读判据）。
+    ///
+    /// 三类任一即算：① `inflight` 里已提交未终态的句柄；② `batch` 整篇批量 FIFO；
+    /// ③ `notebook` 逐格「全部运行」排程。不能用 `pump.is_busy()`——那是全局口径，
+    /// 会把别的文档的执行误算到这份头上。
+    fn is_executing(&self, id: &DocumentId) -> bool {
+        let inflight = self.inflight.borrow();
+        let batch = self.batch.borrow();
+        let notebook = self.notebook.borrow();
+        Self::executing_in_tables(&inflight, &batch, &notebook, id)
     }
 
     /// 停止执行（刀 D-6）：先停排程，再请求中断在飞的那条
@@ -4638,5 +4666,63 @@ mod channel_option_tests {
                 .is_some_and(|reason| reason.contains("绑定")),
             "无绑定时应给出加速不可用原因"
         );
+    }
+}
+
+#[cfg(test)]
+mod executing_gate_tests {
+    use super::Entry;
+    use editor_model::ids::DocumentId;
+    use std::collections::HashMap;
+
+    fn empty<T>() -> HashMap<DocumentId, T> {
+        HashMap::new()
+    }
+
+    #[test]
+    fn no_execution_when_all_three_tables_empty() {
+        let id = DocumentId::new("d1");
+        let inflight = empty::<()>();
+        let batch = empty::<()>();
+        let notebook = empty::<()>();
+        assert!(!Entry::executing_in_tables(
+            &inflight, &batch, &notebook, &id
+        ));
+    }
+
+    #[test]
+    fn any_of_the_three_tables_marks_the_document_executing() {
+        let id = DocumentId::new("d1");
+        let other = DocumentId::new("d2");
+        let empty_b = empty::<()>();
+        let empty_n = empty::<()>();
+
+        // 仅在飞句柄表命中
+        let mut inflight = HashMap::new();
+        inflight.insert(id.clone(), "h1".to_string());
+        assert!(Entry::executing_in_tables(
+            &inflight, &empty_b, &empty_n, &id
+        ));
+
+        // 仅批量队列命中
+        let mut batch = HashMap::new();
+        batch.insert(id.clone(), ());
+        assert!(Entry::executing_in_tables(
+            &empty_b, &batch, &empty_n, &id
+        ));
+
+        // 仅逐格排程命中
+        let mut notebook = HashMap::new();
+        notebook.insert(id.clone(), ());
+        assert!(Entry::executing_in_tables(
+            &empty_b, &empty_b, &notebook, &id
+        ));
+
+        // 别的文档在跑，不能算到这份头上（避免关 A 文档时被 B 的执行挡住）
+        let mut other_inflight = HashMap::new();
+        other_inflight.insert(other, "h2".to_string());
+        assert!(!Entry::executing_in_tables(
+            &other_inflight, &empty_b, &empty_n, &id
+        ));
     }
 }

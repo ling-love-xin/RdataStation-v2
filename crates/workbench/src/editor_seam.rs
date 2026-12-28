@@ -188,6 +188,11 @@ pub struct DocumentFace {
     /// 为什么面上要有：另存为要拿"当前路径"定默认目录 / 文件名；工作台不读编辑器文档字段。
     pub path: Option<String>,
     pub dirty: bool,
+    /// 这份文档当前是否还有在飞执行或已排程的批量 / 逐格任务（关闭前要先确认取消）。
+    ///
+    /// 权威判据在 app 网关（在飞句柄表 + 批量 / 逐格排程队列），工作台只读本快照、
+    /// 不自行推断；`false` = 关 Tab 时没有需要先处理的执行。
+    pub executing: bool,
     pub read_only: bool,
     /// 文件档位（打开那一刻判定的结论；新建 / 查询文档恒 `Normal`）
     pub tier: DocTier,
@@ -987,6 +992,7 @@ mod tests {
             connection: None,
             path: None,
             dirty: false,
+            executing: false,
             read_only: false,
             tier: DocTier::Normal,
             notice: None,

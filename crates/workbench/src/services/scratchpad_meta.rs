@@ -87,6 +87,7 @@ mod tests {
             connection: connection.map(str::to_string),
             path: path.map(str::to_string),
             dirty: false,
+            executing: false,
             read_only: false,
             tier: crate::editor_seam::DocTier::Normal,
             notice: None,

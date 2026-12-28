@@ -725,6 +725,7 @@ mod tests {
             connection: None,
             path: None,
             dirty: true,
+            executing: false,
             read_only: false,
             tier: crate::editor_seam::DocTier::Normal,
             notice: None,
