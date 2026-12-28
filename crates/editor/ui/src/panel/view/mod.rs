@@ -179,6 +179,12 @@ pub enum Landing {
 /// 视图只翻自己的面板快照，不同步落盘、不进 I/O）
 pub type ChangeSink = Rc<dyn Fn(&DocumentId, &mut Window, &mut App)>;
 
+/// Dock 标签 ✕ 关闭回调：由宿主（app）按文档 key 注入，点击时转发工作台关闭闸门
+/// （执行中 / 事务 / 脏文档三态）。`None` = 未装配（测试 / 裸面板），Dock 走 vendor 默认关闭。
+///
+/// 类型定义在底层 `editor-ui`：本 crate 不依赖 workbench，只约定回调形状，具体闸门由宿主接。
+pub type CloseRequestSink = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// 面板对外事件：宿主**唯一**的订阅源。前三者与旧宿主 `EditorHostEvent` 一一对应；
 /// `LanguageChanged` 是刀 3 新增的落盘信号（旧栈把语言当视图态，没有对应事件）。
 ///
@@ -283,6 +289,8 @@ pub struct EditorView {
     /// 是否有在途 SQL（宿主按网关 inflight 推送）：只驱动状态栏下沿的不确定进度条，
     /// 不在这里做防重入 / 取消（语义在网关命令出口）。
     executing: bool,
+    /// Dock 标签 ✕ 关闭回调（宿主注入，转发执行中 / 脏态关闭闸门）；`None` 时走 vendor 默认关闭。
+    close_request: Option<CloseRequestSink>,
 }
 
 /// 宿主事件的派发通道（app 侧 adapter 订阅后转成工作台侧的回调）
@@ -373,6 +381,7 @@ impl EditorView {
             bookmark_options: bookmarks::BookmarkOptions::default(),
             _body_sub,
             executing: false,
+            close_request: None,
         };
         // 面板可能带着既有书签进来（会话恢复 / 重新打开）：有才同步。
         // 没书签时连颜色都不取——headless 环境（没装主题全局）不该因为"没有东西要画"而崩
@@ -389,6 +398,17 @@ impl EditorView {
     ) -> Self {
         self.on_change = Some(Rc::new(sink));
         self
+    }
+
+    /// 注入 Dock 标签 ✕ 关闭回调（实体创建后由宿主按文档 key 装配；重复注入以后一次为准）。
+    pub fn set_close_request(&mut self, sink: Option<CloseRequestSink>) {
+        self.close_request = sink;
+    }
+
+    /// Dock 关闭钩子读口（`panel::dock` 的 `request_close` 用；`Rc` 廉价克隆，不能 take——
+    /// 用户在确认框选「取消」后标签还在，再次点 ✕ 仍要能转发）。
+    pub(crate) fn close_request_sink(&self) -> Option<CloseRequestSink> {
+        self.close_request.clone()
     }
 
     /// 翻转面板脏标（落盘成功后由宿主翻回 false；`panel_mut` 后调用方负责 `notify`）

@@ -22,7 +22,8 @@ pub use dispatch::{action_of, entries, handled_action, Entry, HANDLED};
 pub use lifecycle::{Lifecycle, Phase, RevTrace};
 pub use state::{PanelState, DEFAULT_RESULT_HEIGHT, MIN_RESULT_HEIGHT};
 pub use view::{
-    CellsRun, CommandSink, EditorView, EditorViewEvent, HostCommand, HostCommandArgs, Landing,
+    CellsRun, CloseRequestSink, CommandSink, EditorView, EditorViewEvent, HostCommand,
+    HostCommandArgs, Landing,
 };
 
 use editor_model::command::{self, Place, SpecView};

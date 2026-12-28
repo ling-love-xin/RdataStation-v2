@@ -279,7 +279,10 @@ struct ResultPageState {
 }
 
 /// Dock 标签 ✕ 关闭回调：由网关绑定文档 id 后注入；宿主只负责在 `request_close` 时推迟调用。
-pub(crate) type HostCloseRequest = Rc<dyn Fn(&mut Window, &mut App)>;
+///
+/// 形状权威在 `editor_ui::panel::CloseRequestSink`：结果区宿主与裸 `EditorView` 共用同一关闭口，
+/// 避免两个同形 `dyn Fn` 别名日后漂移。
+pub(crate) type HostCloseRequest = editor_ui::panel::CloseRequestSink;
 
 /// SQL 结果区宿主：编辑器视图 + 结果面板 + 结果存储，三者在一个实体里组合。
 ///

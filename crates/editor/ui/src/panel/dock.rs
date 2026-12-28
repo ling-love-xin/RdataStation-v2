@@ -2,8 +2,9 @@
 // （基础行为：名字 / 可关闭 / 激活时把焦点交给正文；皮肤表现：标签名 / 脏点槽 / zoom 入口 / 内距）。
 //
 // 边界：
-//   - 不在这里判断"这份文档该不该关"：脏标与只读位归 `EditorPanel`，保存确认属宿主对话框（M7）；
-//     本层只把脏状态**画出来**（非激活标签也要看得见）。
+//   - 本层**不裁决**"这份文档该不该关"：脏标与只读位归 `EditorPanel`，执行中 / 事务 / 保存
+//     三态确认属宿主关闭闸门；`request_close` 只把 Dock 标签 ✕ 转发给注入的关闭口，未注入时
+//     才退回 vendor 默认关闭。本层同时把脏状态**画出来**（非激活标签也要看得见）。
 //   - 不碰文件 IO、不碰执行：那是 services / app 的事。
 //   - `on_removed` 不关文档：面板被摘掉 ≠ 文档关闭，关闭语义由宿主的 `close` 路径决定
 //     （旧实现在 `on_removed` 里关文档+落会话；新栈的会话持久化还没落，写成静默会丢改动）。
@@ -94,8 +95,29 @@ impl ComponentPanel for EditorView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
-        // 脏点已在 `tab_prefix`；这里留给 M7 的自绘 ✕（走保存确认）
+        // 脏点已在 `tab_prefix`；标签 ✕ 用 vendor 原生关闭钮，关闭拦截走下面的
+        // `request_close`，不在后缀槽自绘第二颗 ✕（避免与原生关闭钮重复）。
         None::<Div>
+    }
+
+    /// Dock 标签 ✕：转发宿主关闭闸门（执行中 / 事务 / 脏文档三态），与 `EditorResultHost` 同构。
+    ///
+    /// 有宿主回调时先返回 [`CloseRequest::Cancel`] 阻止 vendor 在本调用栈内直接移除面板；
+    /// 实际关闭（含弹确认框）推迟到本次点击派发结束后，由工作台经网关 `discard` 摘面板，
+    /// 避免在面板实体的 `request_close` 借用栈内同步重入 `remove_panel` / 开对话框。
+    /// 未装配关闭口（单元测试 / 裸面板）时退回 vendor 默认 `Proceed`。
+    fn request_close(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::component::dock::CloseRequest {
+        let Some(close_request) = self.close_request_sink() else {
+            return gpui_kit::component::dock::CloseRequest::Proceed;
+        };
+        cx.defer_in(window, move |_this, window, cx| {
+            close_request(window, cx);
+        });
+        gpui_kit::component::dock::CloseRequest::Cancel
     }
 
     /// zoom 入口：标题栏内联按钮 + 三点菜单都可用（只开一处用户找不到）

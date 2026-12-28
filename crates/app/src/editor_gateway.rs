@@ -1998,6 +1998,15 @@ impl AppEditorGateway {
         } else {
             // 纯文本（无输出能力）：不挂结果区宿主，中央 Dock 直接挂裸编辑器视图。
             self.panels.borrow_mut().remove(id);
+            // 裸视图的 Dock ✕ 同样要进工作台关闭闸门（执行中 / 事务 / 脏文档三态）：
+            // 与上面两个 Host 分支共用 `close_request_for` 同一条带 key 关闭口，
+            // 否则 vendor 默认 `group.close` 会绕过确认直接摘面板（#59）。
+            let close_request = self.close_request_for(id.as_str());
+            if let Some(entity) = self.views.borrow().get(id).cloned() {
+                entity.update(cx, |view, _view_cx| {
+                    view.set_close_request(close_request);
+                });
+            }
         }
     }
 }
