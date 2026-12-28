@@ -93,6 +93,48 @@ fn run_filter_wraps_original_sql_with_condition() {
 }
 
 #[test]
+fn run_filter_uses_origin_sql_instead_of_previous_wrapped_sql() {
+    let mut item = entry(
+        "SELECT * FROM (select 1) AS rds_filtered WHERE old_condition",
+        Some("c1"),
+    );
+    item.origin_sql = Some("select 1".to_string());
+
+    let (sql, _, _, _, _) = run(plan(
+        &ResultRequest::RunFilterAsQuery,
+        Some(&item),
+        &filter("a > 0"),
+    ));
+
+    assert!(sql.contains("WHERE a > 0"), "新条件应进外层 WHERE：{sql}");
+    assert!(sql.contains("select 1"), "应以原始 SQL 为内层：{sql}");
+    assert!(
+        !sql.contains("old_condition"),
+        "不能在上一轮包装 SQL 外再套 WHERE，旧条件应由新的自定义条件整体替换：{sql}"
+    );
+}
+
+#[test]
+fn clear_filter_and_ordering_reruns_origin_sql() {
+    let mut item = entry(
+        "SELECT * FROM (select 1) AS rds_filtered WHERE a > 0 ORDER BY a",
+        Some("c1"),
+    );
+    item.origin_sql = Some("select 1".to_string());
+
+    let (sql, placement, connection, _, show_sql) = run(plan(
+        &ResultRequest::ClearFilterAndOrdering,
+        Some(&item),
+        &PanelFacts::default(),
+    ));
+
+    assert_eq!(sql, "select 1");
+    assert_eq!(placement, Placement::Replace);
+    assert_eq!(connection.as_deref(), Some("c1"));
+    assert!(show_sql);
+}
+
+#[test]
 fn run_filter_with_empty_text_is_refused() {
     let item = entry("select 1", Some("c1"));
     let refused = plan(&ResultRequest::RunFilterAsQuery, Some(&item), &filter("   "));

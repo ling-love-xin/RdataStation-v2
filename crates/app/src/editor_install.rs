@@ -112,6 +112,23 @@ pub fn install(shared: &Shared, process_timeout_ms: u64) -> Result<(), String> {
         shared.engine_table_slot.clone(),
         shared.insight_result_set_slot.clone(),
     );
+    {
+        let weak_gateway = Rc::downgrade(&gateway);
+        gateway.attach_open_result_sql(Rc::new(move |sql, conn, window, cx| {
+            let gateway = weak_gateway
+                .upgrade()
+                .ok_or_else(|| "编辑器网关已释放".to_string())?;
+            workbench::editor_seam::EditorGateway::open_query(
+                gateway.as_ref(),
+                sql,
+                false,
+                conn,
+                window,
+                cx,
+            )
+            .map(|_| ())
+        }));
+    }
     // 结果集样式重应用口（M7 F-1）：设置页改了结果集偏好 → 工作台 `on_settings_changed`
     // 调这个口，由本网关把改动重灌到所有**已打开**的结果区宿主（`ResultStylePort` 无
     // `Window` 参数：重灌的是面板字段，下一帧自己重绘）。

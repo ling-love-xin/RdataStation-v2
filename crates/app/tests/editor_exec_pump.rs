@@ -183,12 +183,11 @@ fn a_failure_receipt_becomes_a_message_card_instead_of_a_set(cx: &mut TestAppCon
     assert_eq!(pumped.captured, 1, "失败转消息卡：{pumped:?}");
     assert_eq!(pumped.notified, 1, "消息区仍要刷新：{pumped:?}");
     assert_eq!(store.borrow().set_count(&doc()), 0);
-    let card = store
-        .borrow()
-        .output(&doc())
-        .cloned()
-        .expect("错误正文留在消息卡");
-    assert!(matches!(card.outcome, Outcome::Error(reason) if reason == "表不存在"));
+    let store_ref = store.borrow();
+    let receipt = store_ref
+        .latest_receipt(&doc())
+        .expect("错误正文留在结构化回执日志");
+    assert!(matches!(&receipt.outcome, Outcome::Error(reason) if reason == "表不存在"));
 }
 
 /// 失败回流（N5-3）：失败即使不占结果槽，也要交出一份"哪份文档 / 为什么"，供失败回流使用
@@ -264,8 +263,8 @@ fn a_receipt_without_a_table_or_failure_lands_nowhere_but_still_notifies(cx: &mu
     assert_eq!(pumped.notified, 1, "终态一律通知（提示 / 取消也要在结果区露面）：{pumped:?}");
     assert_eq!(store.borrow().set_count(&doc()), 0);
     assert!(
-        store.borrow().output(&doc()).is_some(),
-        "非表格回执必须有卡片数据源，否则宿主拿不到正文"
+        store.borrow().latest_receipt(&doc()).is_some(),
+        "非表格回执必须有结构化回执，否则单元输出页拿不到正文"
     );
 }
 

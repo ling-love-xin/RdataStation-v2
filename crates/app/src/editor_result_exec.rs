@@ -281,16 +281,44 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
                 Err(reason) => Plan::Refused(rewrite_refusal(&reason)),
             }
         }
-        // ---------- 筛选框「运行」：select * from (原SQL) where 条件 ----------
+        // ---------- 清除全部筛选 / 排序：回到结果链原始 SQL 重查 ----------
+        ResultRequest::ClearFilterAndOrdering => {
+            let Some(entry) = entry.filter(|item| item.has_grid()) else {
+                return Plan::Refused("没有可刷新的结果集".to_string());
+            };
+            let Some(origin) = entry
+                .origin_sql
+                .clone()
+                .filter(|sql| !sql.trim().is_empty())
+            else {
+                return Plan::Refused("这份结果没留下原句，无法清除源库筛选".to_string());
+            };
+            Plan::Run(SqlRun {
+                sql: origin,
+                placement: Placement::Replace,
+                connection: entry.connection.clone(),
+                history_pos: None,
+                show_sql: true,
+                notice: Some("已清除筛选和排序，重新查询原始结果".to_string()),
+                fetch: FetchDirective::default(),
+            })
+        }
+        // ---------- 筛选框「运行」：select * from (原始SQL) where 条件 ----------
         ResultRequest::RunFilterAsQuery => {
             let condition = facts.filter.trim();
             if condition.is_empty() {
-                return Plan::Refused("先填一个筛选词再运行".to_string());
+                return Plan::Refused("先填一个筛选条件再运行".to_string());
             }
             let Some(entry) = entry.filter(|item| item.has_grid()) else {
                 return Plan::Refused("没有可执行的结果集".to_string());
             };
-            match rewrite_with_where(&entry.sql, condition) {
+            let base_sql = entry
+                .origin_sql
+                .as_deref()
+                .map(str::trim)
+                .filter(|sql| !sql.is_empty())
+                .unwrap_or(entry.sql.as_str());
+            match rewrite_with_where(base_sql, condition) {
                 Ok(rewritten) => Plan::Run(SqlRun {
                     sql: rewritten.sql,
                     placement: Placement::Replace,
@@ -316,7 +344,13 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
                 return Plan::Refused("没有可执行的结果集".to_string());
             };
             let order = (!order_text.trim().is_empty()).then(|| order_text.trim());
-            match rewrite_with_where_order(&entry.sql, condition, order) {
+            let base_sql = entry
+                .origin_sql
+                .as_deref()
+                .map(str::trim)
+                .filter(|sql| !sql.is_empty())
+                .unwrap_or(entry.sql.as_str());
+            match rewrite_with_where_order(base_sql, condition, order) {
                 Ok(rewritten) => Plan::Run(SqlRun {
                     sql: rewritten.sql,
                     placement: Placement::Replace,

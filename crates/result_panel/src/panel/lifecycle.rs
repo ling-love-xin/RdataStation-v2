@@ -483,6 +483,7 @@ impl ResultPanel {
             segment_rows: crate::ui::RESULT_SEGMENT_ROWS_DEFAULT,
             right_sidebar_height: px(crate::ui::RESULT_SIDEBAR_RIGHT_HEIGHT * 16.0),
             result_sql: None,
+            origin_result_sql: None,
             state_history: Vec::new(),
             history_pos: 0,
             exec_sql: None,
@@ -503,8 +504,6 @@ impl ResultPanel {
             editable: false,
             filter_input,
             filter_text: String::new(),
-            filter_version: 0,
-            filter_debounce: RefCell::new(None),
             filter_history: Vec::new(),
             filter_history_popup_open: false,
             applied_filter_text: String::new(),
@@ -944,6 +943,7 @@ impl ResultPanel {
         self.error_card = input.error_card;
         self.script_card = input.script_card;
         self.result_sql = input.sql;
+        self.origin_result_sql = input.origin_sql.or_else(|| self.result_sql.clone());
         // 【计算行数】旧数字只对旧结果有意义：换进来一份新结果就清掉
         self.row_count_note = None;
         // 【状态历史】每份同步进来的结果 SQL 记一条状态（去重 / 截断前向由它自己管）
@@ -1032,19 +1032,12 @@ impl ResultPanel {
             state.refresh(cx);
         });
 
-        // 【筛选设置 · 存档】换进来的是**存档同一条 SQL** 的结果、且当前没有筛选词时，
-        // 自动套用存档——对齐 DBeaver：打开该表的数据编辑器就 `restoreDataFilter`
-        // （`ResultSetViewer.java:4266-4284`；只认 `hasFilters()` 的存档，本仓对应
-        // 「存档里的筛选词非空」）。三条边界：
-        // - `apply_filter_inner(cx, false)` 不 requeue：自动套用**不能**顺手触发「下发源库
-        //   重查」，否则每开一次结果就多跑一次数据库；
-        // 只恢复**筛选词**；存档里的自定义排序不自动套用——排序必须重查数据库才有意义，
-        // 那是用户的显式动作（打开筛选设置 → 应用），自动套用等于替用户下发查询。
+        // 筛选存档只回填为待提交草稿，不对当前已加载行做本地过滤，也不自动重查源库。
+        // 顶部 WHERE 的生效动作必须由用户显式触发（Enter / 运行 / 历史选择）。
         if let Some(saved) = self.saved_filter.clone()
             && saved_filter_applies(&saved, self.result_sql.as_deref(), &self.filter_text)
         {
             self.filter_text = saved.filter.clone();
-            self.apply_filter_inner(cx, false);
             self.filter_backfill = Some(saved.filter);
         }
 

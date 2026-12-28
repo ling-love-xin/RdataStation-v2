@@ -64,11 +64,10 @@ use workbench::editor_seam::{
 use crate::editor_adapter::{append_sql, DocumentText, EditorAdapter, How, OpenRequest, RunError, SaveError};
 use crate::editor_cell_outputs::CellOutputs;
 use crate::editor_exec_pump::ExecPump;
-use crate::editor_output_view::EditorOutputHost;
 use crate::editor_result_edit::EditInputs;
 use crate::editor_result_exec::{active_entry, plan, PanelFacts, PanelWrite, Plan, Reply};
 use crate::editor_result_store::EditorResultStore;
-use crate::editor_result_view::EditorResultHost;
+use crate::editor_result_view::{EditorResultHost, OpenResultSqlPort};
 use crate::editor_run::{
     cell_at, cell_run_id, cell_run_index, executable_cells, explain_code, target_for, Ran, RunCommand,
 };
@@ -102,8 +101,6 @@ struct Entry {
     adapter: Rc<RefCell<EditorAdapter>>,
     views: Rc<RefCell<HashMap<DocumentId, Entity<EditorView>>>>,
     panels: Rc<RefCell<HashMap<DocumentId, Entity<EditorResultHost>>>>,
-    /// 非 SQL 文档的执行输出宿主（3-4a 基础档；与 `panels` 互斥，一份文档只挂一种）
-    outputs: Rc<RefCell<HashMap<DocumentId, Entity<EditorOutputHost>>>>,
     /// 执行回执泵：装配点后到（`editor_install` 装完适配器才有通道），未装 = `None`
     pump: RefCell<Option<Rc<RefCell<ExecPump>>>>,
     /// 格账（与泵**同一份** `Rc`，不是第二本账）
@@ -167,8 +164,6 @@ pub struct AppEditorGateway {
     /// 与 `views` 分开存：文本读口 / 光标读口按 `DocumentId` 找 `EditorView`，
     /// 不该为了"这份有没有结果区"去读宿主再往里钻一层。
     panels: Rc<RefCell<HashMap<DocumentId, Entity<EditorResultHost>>>>,
-    /// 非 SQL 可执行文档的上下组合（编辑器 + 输出区）：与 `panels` 一样"谁在 Dock 里"在这分叉
-    outputs: Rc<RefCell<HashMap<DocumentId, Entity<EditorOutputHost>>>>,
     /// 命令出口用的同一批 Rc（不另存一份状态，只借引用）
     entry: Rc<Entry>,
     /// 结果存储：按 `DocumentId` 分槽，一份进程内共用（回执泵写入、宿主投影）
@@ -218,6 +213,8 @@ pub struct AppEditorGateway {
     /// 外面再包一层 `Rc`：编辑器的跳转定义（`sql_supply` 里的 `show_document` 钩子）要在
     /// **订阅闭包里**读这份插座，闭包活得比装配点还久，`RefCell` 的借用出不去。
     result_io: Rc<RefCell<Option<ResultIoSlots>>>,
+    /// 结果集“在 SQL 编辑器打开来源 SQL”出口；装配点用弱网关回填。
+    open_result_sql: Rc<RefCell<Option<OpenResultSqlPort>>>,
     /// 执行通道开关（宿主侧唯一可改通道的入口；`editor_install` 装配后注入）
     ///
     /// 为什么用插座：`assemble_exec` 在 `editor_install` 里跑，网关紧接着建，
@@ -312,17 +309,17 @@ impl AppEditorGateway {
         let adapter = Rc::new(RefCell::new(adapter));
         let views = Rc::new(RefCell::new(HashMap::new()));
         let panels = Rc::new(RefCell::new(HashMap::new()));
-        let outputs = Rc::new(RefCell::new(HashMap::new()));
         let store = Rc::new(RefCell::new(EditorResultStore::new()));
         let diag_ports: Rc<RefCell<Option<DiagPorts>>> = Rc::new(RefCell::new(None));
         let channel_switch: Rc<RefCell<Option<ChannelSwitch>>> = Rc::new(RefCell::new(None));
         let catalogs: Rc<RefCell<CatalogCache>> = Rc::new(RefCell::new(CatalogCache::new()));
         let result_io: Rc<RefCell<Option<ResultIoSlots>>> = Rc::new(RefCell::new(None));
+        let open_result_sql: Rc<RefCell<Option<OpenResultSqlPort>>> =
+            Rc::new(RefCell::new(None));
         let entry = Rc::new(Entry {
             adapter: Rc::clone(&adapter),
             views: Rc::clone(&views),
             panels: Rc::clone(&panels),
-            outputs: Rc::clone(&outputs),
             pump: RefCell::new(None),
             cells: RefCell::new(None),
             store: Rc::downgrade(&store),
@@ -345,7 +342,6 @@ impl AppEditorGateway {
             adapter,
             views,
             panels,
-            outputs,
             store,
             entry,
             meta,
@@ -362,6 +358,7 @@ impl AppEditorGateway {
             catalogs,
             diag_fingerprint: RefCell::new(None),
             result_io,
+            open_result_sql,
             channel_switch,
             project_id: RefCell::new(String::new()),
             transient: Rc::new(RefCell::new(HashSet::new())),
@@ -459,6 +456,11 @@ impl AppEditorGateway {
             engine_table,
             insight_result_set,
         });
+    }
+
+    /// 注入“结果集 SQL 在编辑器打开”出口。
+    pub(crate) fn attach_open_result_sql(&self, port: OpenResultSqlPort) {
+        *self.open_result_sql.borrow_mut() = Some(port);
     }
 
     /// 当前三条端口（插座里还没注入时给 `None`：宿主会如实报「未接入」）
@@ -630,7 +632,6 @@ impl AppEditorGateway {
             .map_err(|error| error.to_string())?;
         self.views.borrow_mut().remove(&id);
         self.panels.borrow_mut().remove(&id);
-        self.outputs.borrow_mut().remove(&id);
         self.store.borrow_mut().clear(&id);
         // 座与订阅一起摘：留着一个指向已关文档的座，等于给死实体留信使
         self.seats.borrow_mut().remove(&id);
@@ -648,14 +649,13 @@ impl AppEditorGateway {
 
     /// 把这份文档的面板从中央 Dock 摘掉（没挂过 / Dock 已重建 → 静默跳过）。
     ///
-    /// 类型三分支与 `mount` 同源：结果区 / 输出区挂的是宿主，通用文本挂的是视图。
+    /// 两分支与 `mount` 同源：可执行文档挂统一结果区宿主（SQL 结果页 / 单元输出页都在其内），
+    /// 通用文本挂裸编辑器视图。
     fn unmount(&self, id: &DocumentId, window: &mut Window, cx: &mut App) {
         let Some(area) = self.area.borrow().clone().and_then(|weak| weak.upgrade()) else {
             return;
         };
         if let Some(host) = self.panels.borrow().get(id).cloned() {
-            area.update(cx, |area, cx| area.remove_panel(host, window, cx));
-        } else if let Some(host) = self.outputs.borrow().get(id).cloned() {
             area.update(cx, |area, cx| area.remove_panel(host, window, cx));
         } else if let Some(view) = self.views.borrow().get(id).cloned() {
             area.update(cx, |area, cx| area.remove_panel(view, window, cx));
@@ -665,11 +665,6 @@ impl AppEditorGateway {
     /// 这份文档的结果区宿主（通用文本没有结果区 → `None`；测试与诊断读口）
     pub fn host_of(&self, key: &DocKey) -> Option<Entity<EditorResultHost>> {
         self.panels.borrow().get(&id_of(key)).cloned()
-    }
-
-    /// 这份文档的输出区宿主（非 SQL 可执行文档才有；测试与诊断读口）
-    pub fn output_host_of(&self, key: &DocKey) -> Option<Entity<EditorOutputHost>> {
-        self.outputs.borrow().get(&id_of(key)).cloned()
     }
 
     /// 便携层语言覆盖（打开路径的读侧）：`DocMeta.language` 在场时优先于扩展名判定。
@@ -1897,6 +1892,7 @@ impl AppEditorGateway {
                 engine_table,
                 insight_result_set,
             ) = self.result_io_ports();
+            let open_result_sql = self.open_result_sql.borrow().clone();
             let host = cx.new(|host_cx| {
                 EditorResultHost::new(entity.clone(), store, window, host_cx)
                     .with_exec_sink(Rc::new(
@@ -1928,6 +1924,7 @@ impl AppEditorGateway {
                     .with_export_dir(export_dir)
                     .with_engine_table(engine_table)
                     .with_insight_result_set(insight_result_set)
+                    .with_open_result_sql(open_result_sql)
                     // 编辑判据（M6a-3-6-4）：项目锁 / 文档只读从端口与视图取；
                     // 连接只读按旧 `read_only_flags`（`editor_body.rs:187-196`）口径折成项目锁——
                     // 旧 `ReadOnly{editor,connection}` 的 connection 维在生产代码里没有独立写入点
@@ -1941,34 +1938,31 @@ impl AppEditorGateway {
                     )
             });
             self.panels.borrow_mut().insert(id.clone(), host);
-            // 一份文档只挂一种宿主（登记表也按文档唯一）：从结果区切到输出区时先摘干净
-            self.outputs.borrow_mut().remove(id);
-        } else {
-            self.panels.borrow_mut().remove(id);
-            if has_output {
-                let store = Rc::clone(&self.store);
-                // 分析模式（`Shape::Cells`）：输出宿主切到逐格卡片栈档，格账与回执泵共用一份。
-                // 泵还没装（老装配 / 测试）时如实退回单卡档——不在这里新建一份会与泵脱钩的账。
-                let cells = if spec.is_cells() {
-                    self.entry
-                        .pump
-                        .borrow()
-                        .as_ref()
-                        .map(|pump| pump.borrow().cells().clone())
-                } else {
-                    None
-                };
-                let host = cx.new(|host_cx| {
-                    let host = EditorOutputHost::new(entity, store, window, host_cx);
-                    match cells {
-                        Some(cells) => host.with_cells(cells),
-                        None => host,
-                    }
-                });
-                self.outputs.borrow_mut().insert(id.clone(), host);
+        } else if has_output {
+            // 非 SQL 可执行文档（通用脚本 / 分析 cells）：与 SQL 共用同一个 `EditorResultHost`，
+            // 仅以 `sql_mode=false` 分流到内层「单元输出」页（只读网格 / 卡片 / cells 栈），
+            // 不再有独立的 `EditorOutputHost` 与 `outputs` 登记表。
+            let store = Rc::clone(&self.store);
+            // 分析模式（`Shape::Cells`）：单元输出页切到逐格卡片栈档，格账与回执泵共用一份。
+            // 泵还没装（老装配 / 测试）时如实退回单卡档——不在这里新建一份会与泵脱钩的账。
+            let cells = if spec.is_cells() {
+                self.entry
+                    .pump
+                    .borrow()
+                    .as_ref()
+                    .map(|pump| pump.borrow().cells().clone())
             } else {
-                self.outputs.borrow_mut().remove(id);
-            }
+                None
+            };
+            self.panels.borrow_mut().remove(id);
+            let host = cx.new(|host_cx| {
+                EditorResultHost::new(entity.clone(), store, window, host_cx)
+                    .with_document_mode(false, cells)
+            });
+            self.panels.borrow_mut().insert(id.clone(), host);
+        } else {
+            // 纯文本（无输出能力）：不挂结果区宿主，中央 Dock 直接挂裸编辑器视图。
+            self.panels.borrow_mut().remove(id);
         }
     }
 }
@@ -2384,14 +2378,9 @@ impl EditorGateway for AppEditorGateway {
 
     fn panel(&self, key: &DocKey) -> Option<PanelFactory> {
         let id = id_of(key);
-        // 有结果区 / 输出区就交宿主（上下分栏是同一个面板）：生产路径上 SQL 文档走 `panels`，
-        // 非 SQL 可执行文档走 `outputs`；通用文本仍交裸视图
+        // 有结果区宿主就交宿主（SQL 结果页与非 SQL 单元输出页都在其内，上下分栏是同一个面板）；
+        // 通用文本仍交裸视图。
         if let Some(host) = self.panels.borrow().get(&id).cloned() {
-            return Some(Rc::new(move |_window: &mut Window, _cx: &mut App| {
-                host.clone().into_any_element()
-            }));
-        }
-        if let Some(host) = self.outputs.borrow().get(&id).cloned() {
             return Some(Rc::new(move |_window: &mut Window, _cx: &mut App| {
                 host.clone().into_any_element()
             }));
@@ -2414,10 +2403,8 @@ impl EditorGateway for AppEditorGateway {
         let id = id_of(key);
         // Dock 句柄随装配记下：关闭 / 丢弃时只有这里认得面板的 `PanelId`，摘面板要它
         *self.area.borrow_mut() = Some(area.downgrade());
-        // 挂进 Dock 的必须与 `panel()` 交出去的是同一个实体：结果区 / 输出区挂宿主，通用文本挂视图
+        // 挂进 Dock 的必须与 `panel()` 交出去的是同一个实体：可执行文档挂统一宿主，通用文本挂视图
         let panel = if let Some(host) = self.panels.borrow().get(&id).cloned() {
-            panel_handle(host)
-        } else if let Some(host) = self.outputs.borrow().get(&id).cloned() {
             panel_handle(host)
         } else {
             let entity = self
@@ -4394,23 +4381,15 @@ impl Entry {
     }
 
     fn pump_after_submit(&self, id: &DocumentId, window: &mut Window) -> bool {
-        let sql_host = self.panels.borrow().get(id).cloned();
-        let plain_host = self.outputs.borrow().get(id).cloned();
+        // SQL 与非 SQL 文档统一登记到同一个 `EditorResultHost`（Host 内部按文档模式分流）。
+        let host = self.panels.borrow().get(id).cloned();
         let pump = self.pump.borrow().clone();
-        let Some(pump) = pump else {
+        let (Some(host), Some(pump)) = (host, pump) else {
             return false;
         };
-        if let Some(host) = sql_host {
-            pump.borrow_mut().register(id.clone(), host.downgrade());
-            ExecPump::schedule(pump, window);
-            return true;
-        }
-        if let Some(host) = plain_host {
-            pump.borrow_mut().register_plain(id.clone(), host.downgrade());
-            ExecPump::schedule(pump, window);
-            return true;
-        }
-        false
+        pump.borrow_mut().register(id.clone(), host.downgrade());
+        ExecPump::schedule(pump, window);
+        true
     }
 }
 

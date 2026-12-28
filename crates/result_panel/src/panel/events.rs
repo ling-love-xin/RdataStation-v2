@@ -27,30 +27,35 @@ use crate::store::ColumnKind;
 use workbench_shell::result_style::TypeStylePrefs;
 
 impl ResultPanel {
+    /// 顶部 WHERE 输入只更新草稿；不在输入过程中过滤已加载行，也不做防抖查询。
+    ///
+    /// 源库条件的显式提交入口是 Enter、运行按钮和筛选历史（见
+    /// [`Self::commit_filter`] / [`Self::apply_filter_from_history`]）。
     pub fn on_filter_input(&mut self, text: String, cx: &mut Context<Self>) {
         if self.filter_text == text {
             return;
         }
         self.filter_text = text;
-        self.filter_version = self.filter_version.wrapping_add(1);
-        let version = self.filter_version;
-        let weak = cx.entity().downgrade();
-        let executor = cx.background_executor().clone();
-        let task = cx.spawn(async move |_this, cx| {
-            executor.timer(std::time::Duration::from_millis(300)).await;
-            _ = weak.update(cx, |panel, cx| {
-                if panel.filter_version == version {
-                    panel.apply_filter(cx);
-                }
-            });
-        });
-        *self.filter_debounce.borrow_mut() = Some(task);
+        cx.notify();
     }
 
-    /// 【B15】把当前筛选词应用到网格（事件路径：重算一次视图行序）。
-    /// 下发源库开着且词非空时，同一份词也**入队**一次（编辑器重查，落新结果集）
-    pub fn apply_filter(&mut self, cx: &mut Context<Self>) {
-        self.apply_filter_inner(cx, true);
+    /// 把当前非空 WHERE 草稿记为已提交条件；宿主执行按钮入队后也会调用。
+    pub fn mark_filter_submitted(&mut self) {
+        let condition = self.filter_text.trim().to_string();
+        if condition.is_empty() {
+            return;
+        }
+        self.note_filter_commit();
+        self.applied_filter_text = condition;
+    }
+
+    /// 显式提交顶部 WHERE：记历史、快照已提交条件，并请求宿主重查源库。
+    fn submit_filter_query(&mut self) {
+        if self.filter_text.trim().is_empty() || !self.has_pending_filter_draft() {
+            return;
+        }
+        self.mark_filter_submitted();
+        self.queue.push(ResultRequest::RunFilterAsQuery);
     }
 
     /// 【筛选历史】把当前词记进历史（新的在前、去重、封顶 [`FILTER_HISTORY_LIMIT`]）。
@@ -72,33 +77,22 @@ impl ResultPanel {
         self.filter_history.truncate(FILTER_HISTORY_LIMIT);
     }
 
-    /// 【筛选历史】Enter 提交：立即应用（不等防抖），并记进历史。
+    /// Enter 显式提交 WHERE 源库查询。
     ///
-    /// 对齐 DBeaver：Enter 触发 `setCustomDataFilter()`（`ResultSetFilterPanel.java:296`）。
-    /// 展开态（多行框）里 Enter 是换行、**不提交**（同 `:288-290` 判 `filterExpanded`）。
+    /// 对齐 DBeaver：Enter 触发自定义过滤条件应用（`ResultSetFilterPanel.java:296`）。
+    /// 展开态保留多行编辑语义，Enter 不提交。
     pub fn commit_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.filter_expanded {
             return;
         }
-        let input = self.filter_input.clone();
-        let text = input.read(cx).value().to_string();
-        if self.filter_text == text {
-            // 词没变但用户按了 Enter：仍算一次显式确认，历史照记、不重复刷网格
-            self.filter_version = self.filter_version.wrapping_add(1);
-            self.note_filter_commit();
-            cx.notify();
-            return;
-        }
+        let text = self.filter_input.read(cx).value().to_string();
         self.filter_text = text;
-        // 在途防抖作废（版本号一变，到点的旧任务自己跳过）
-        self.filter_version = self.filter_version.wrapping_add(1);
-        self.note_filter_commit();
-        self.apply_filter(cx);
+        self.submit_filter_query();
         let _ = window;
+        cx.notify();
     }
 
-    /// 【筛选历史】从下拉里选一条：回填输入框 + 立即应用（不需要窗口也能定稿，
-    /// 输入框回填在有窗口时一并做）。
+    /// 从筛选历史选一条：回填输入框并立即请求源库重查。
     pub fn apply_filter_from_history(
         &mut self,
         value: &str,
@@ -106,16 +100,14 @@ impl ResultPanel {
         cx: &mut Context<Self>,
     ) {
         self.filter_text = value.to_string();
-        self.filter_version = self.filter_version.wrapping_add(1);
         // 选行即关浮层：DBeaver 三个入口（Enter / Space、单击、`↑` 归零）都先
         // `closeHistoryPopup()` 再落值（`ResultSetFilterPanel.java:1251-1253` / `:1268-1271`）
         self.filter_history_popup_open = false;
         let input = self.filter_input.clone();
         let text = value.to_string();
         input.update(cx, |state, cx| state.set_value(text, window, cx));
-        // 选历史等于「再用一次这个口径」：把它提到最前
-        self.note_filter_commit();
-        self.apply_filter(cx);
+        self.submit_filter_query();
+        cx.notify();
     }
 
     /// 【筛选历史】只读快照（渲染下拉用）
@@ -146,7 +138,7 @@ impl ResultPanel {
     ///
     /// 本仓没有「条件串」这一层，等价物是把**已落到网格上的** [`Self::applied_filter_text`]
     /// 与输入框的实时副本 [`Self::filter_text`] 一起 trim 再比：打字过程中后者变、前者
-    /// 不变 → 亮；提交（Enter / ▶ / 防抖到点 / 换历史条目）走 `apply_filter` 落地 → 灭。
+    /// 不变 → 有未提交草稿；Enter、运行或历史选择显式提交后快照到 `applied_filter_text`。
     /// DBeaver 那条判据里另有两半本仓不可表达：
     /// 「刷新进行中 → 灭」（本仓无刷新中态）、「无执行上下文 → 灭」（本仓恒有上下文），
     /// 都登记在基线文档的差异表里，不在此处假装实现。
@@ -476,10 +468,9 @@ impl ResultPanel {
     /// （drain 分派路径用，防队列死循环）
     pub(crate) fn apply_filter_inner(&mut self, cx: &mut Context<Self>, requeue: bool) {
         let filter = self.filter_text.clone();
-        // 这次真正落到网格上 ⇒ 记为「已应用」：执行钮的启用态按它比
-        // （DBeaver `ExecutePanel.isItemEnabled` 比「已落地条件」vs「输入框文本」，
-        // `ResultSetFilterPanel.java:1413-1436`）
-        self.applied_filter_text = filter.clone();
+        // 旧关键词下发 / 测试直调路径仍可把词落到本地视图过滤器；顶部 WHERE 的
+        // Enter、运行和历史选择不走这里，而是显式入队源库重查。
+        self.applied_filter_text = filter.trim().to_string();
         let grid = self.grid.clone();
         grid.update(cx, |state, cx| {
             state.delegate_mut().set_filter(filter);
@@ -502,7 +493,7 @@ impl ResultPanel {
     /// 与 DBeaver 一致；本方法保留给「只想清词」的路径（查找栏 / 测试直调）。
     pub fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.filter_text.clear();
-        self.filter_version = self.filter_version.wrapping_add(1);
+        self.applied_filter_text.clear();
         let input = self.filter_input.clone();
         input.update(cx, |state, cx| state.set_value("", window, cx));
         let grid = self.grid.clone();
@@ -530,7 +521,7 @@ impl ResultPanel {
     /// 回填输入框（同 [`Self::clear_filter`] 的宿主转手口径）。
     pub fn clear_filter_and_ordering(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.filter_text.clear();
-        self.filter_version = self.filter_version.wrapping_add(1);
+        self.applied_filter_text.clear();
         let input = self.filter_input.clone();
         input.update(cx, |state, cx| state.set_value("", window, cx));
         // 自定义排序一起清（连同浮层里的草稿，否则重新打开浮层又看到旧排序）
@@ -3139,8 +3130,7 @@ impl ResultPanel {
     /// 不可用时真值照样生效；输入框回填由编辑器在窗口可用时转手调 [`Self::sync_filter_input`]）
     pub fn set_filter_value(&mut self, value: &str, cx: &mut Context<Self>) {
         self.filter_text = value.to_string();
-        self.filter_version = self.filter_version.wrapping_add(1);
-        self.apply_filter(cx);
+        self.apply_filter_inner(cx, true);
     }
 
     /// 【B15】定稿筛选词但**不**触发「下发源库」重查入队——`drain_result_actions`
@@ -3148,7 +3138,6 @@ impl ResultPanel {
     /// `apply_filter` 入队一次会跟 drain 的 while 循环互相喂，队列无限增长撑爆内存。
     pub fn set_filter_value_dispatch(&mut self, value: &str, cx: &mut Context<Self>) {
         self.filter_text = value.to_string();
-        self.filter_version = self.filter_version.wrapping_add(1);
         self.apply_filter_inner(cx, false);
     }
 
@@ -3233,9 +3222,16 @@ impl ResultPanel {
         self.presentation
     }
 
-    /// 当前选中结果集的 SQL（「刷新」重跑它；`None` = 无可重跑）
+    /// 当前选中结果集实际执行的 SQL（「刷新」重跑它；`None` = 无可重跑）
     pub fn sql(&self) -> Option<&str> {
         self.result_sql.as_deref()
+    }
+
+    /// SQL 入口展示 / 复制 / 在编辑器打开时使用的原始查询。
+    pub fn origin_sql(&self) -> Option<&str> {
+        self.origin_result_sql
+            .as_deref()
+            .or_else(|| self.result_sql.as_deref())
     }
 
     /// 【R6 段大小】「取下一段」一次取多少行（宿主下发给 `ExecTarget::Segment { limit }`）

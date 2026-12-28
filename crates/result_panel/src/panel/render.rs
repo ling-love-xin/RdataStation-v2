@@ -102,8 +102,8 @@ impl ResultPanel {
             elapsed_ms: None,
             ..Default::default()
         });
-        // 【DBeaver 对齐】工具栏最左侧显示 SQL 预览（tooltip 看全文）
-        toolbar.sql = self.result_sql.clone();
+        // SQL 入口始终展示首次来源查询；筛选 / 排序产生的包装 SQL 不替换入口原文。
+        toolbar.sql = self.origin_sql().map(str::to_string);
         // 【C1】重命名态：面板顶部插入一个输入框条（输入框 + ✓ 提交 + ✕ 取消）。
         // 多结果页签由宿主内层 Dock 承载，旧内嵌结果集标签条（sets.rs）已随刀3c 删除。
         // 【2026-10-28 微调】输入框聚焦时 Enter 提交 / Esc 取消（§8.14 已知遗留补齐）。
@@ -161,13 +161,11 @@ impl ResultPanel {
         // 文本没有「格」）。不提前 return：文本视图只是**第三行主体**的一种内容，
         // 四行骨架（tabs / 工具栏 / 主体 / 状态栏）统一在下方组装。
 
-        // 筛选输入默认走 300ms 防抖（`on_filter_input`），先更新当前网格的本地过滤
-        // 视图；显式运行 / Enter 则走 `RunFilterAsQuery`，包一层 WHERE 重查源库。
-        // `pushdown` 状态、`SetPushdown` / `PushdownFilter` 宿主协议和测试仍保留，
-        // 但当前顶部筛选条没有“下发源库”图标或设置入口；是否删除整条旧通道需与 app
-        // 宿主执行链一起确认，不能只按顶部按钮缺失判定为可删死代码。
+        // 顶部 WHERE 只保存输入草稿；Enter、运行按钮和历史选择才请求源库重查。
+        // `pushdown` 状态、`SetPushdown` / `PushdownFilter` 是旧关键词下发协议，
+        // 当前顶部筛选条没有入口；删除需与 app 执行链和测试一起收口。
         // 【1.2】筛选框升级：常态 180px 输入框内嵌 ▶ 运行（RunFilterAsQuery，
-        // 用 `select * from (原SQL) where 词` 替换当前结果集重查）；展开按钮
+        // 基于原始 SQL 包 WHERE 替换当前结果集重查）；展开按钮
         // （Maximize2）打开顶宽筛选条（filter_expanded，输入框移到工具栏下方全宽）。
         // 展开态下工具栏筛选组不再渲染输入框（同一 InputState 实体一帧只能渲染
         // 一处，双渲染会元素 id 冲突），只留展开按钮（toggled 高亮指示展开态）。
@@ -218,8 +216,7 @@ impl ResultPanel {
         // 本仓按用户要求使用固定宽度，避免 SQL 长短变化挤压 WHERE 输入框；
         // 超长时组件内部裁切，完整 SQL 仍可点击查看。
         //
-        // 完整 SQL 仍可通过筛选条展开区的 SQL 弹层查看，与 DBeaver 单击弹 SQL 浮层
-        // （`createObjectPanel:728-772`）同口径；双击打开 SQL 编辑器的能力本仓没有对应物。
+        // 单击弹 SQL 浮层；双击入口或浮层按钮可把 SQL 预填到新的编辑器 Tab。
         //
         // 【DBeaver 对齐 2026-11-25】单击的**载体**换成非模态浮层：DBeaver 单击走
         // `ActiveObjectPanel.showObjectInfoPopup`（`:942-984`）造 `SWT.ON_TOP | SWT.RESIZE`
@@ -276,6 +273,7 @@ impl ResultPanel {
                     .foreground(theme.colors.success)
                     .hover(hover_bg)
                     .active(hover_bg);
+                let open_editor_queue = toggle_queue.clone();
                 let trigger = Button::new("editor-result-sql-preview")
                     .custom(object_name_style)
                     // 20px 档：与筛选框内其它子控件同高（框内高 20、外圈 24，见下方注释）
@@ -284,18 +282,19 @@ impl ResultPanel {
                     .w(rems(crate::ui::RESULT_SQL_SOURCE_WIDTH))
                     .selected(open)
                     .debug_selector(|| "editor-result-sql-preview".to_string())
-                    // 图标：DBeaver 取 `getActiveObjectImage()`（`:551-571`）三段——
-                    // `DBSEntity` 且能取到导航节点 → `dcNode.getNodeIcon()`；有
-                    // `DBPImageProvider` → `getObjectImage()`；`DBSEntity` → `TREE_TABLE`（表）；
-                    // 其余（SQL 查询结果集正是这一类）→ **`DBIcon.SQL_TEXT`**（`:568-569`）。
-                    // 本仓结果集恒是「一条 SQL 的结果」，拿不到实体类型，落兜底那一支，
-                    // 对应 lucide 的 `file-code`（`Table2` 是 `TREE_TABLE` 那支的对应物）。
+                    // 图标：DBeaver 取 `getActiveObjectImage()`（`:551-571`）三段。
                     .icon(IconName::FileCode)
                     .label(text)
-                    .tooltip(tr("点击查看完整 SQL（浮层）"));
+                    .tooltip(tr("单击查看 SQL；双击在编辑器中打开"))
+                    .on_click(move |event, _window, app| {
+                        if event.click_count() >= 2 {
+                            open_editor_queue.request(ResultRequest::SetSqlPopup(false), app);
+                            open_editor_queue.request(ResultRequest::OpenSqlInEditor, app);
+                        }
+                    });
+                let content_queue = toggle_queue.clone();
                 Popover::new("editor-result-sql-popover")
-                    // 浮层落在点击点右下方一像素（DBeaver `x = parentRect.x + e.x + 1`、
-                    // `y = parentRect.y + e.y + 1`，`:969-970`）；组件侧只做「触发器下方」近似
+                    // 浮层落在点击点右下方一像素；组件侧只做「触发器下方」近似。
                     .anchor(Anchor::TopLeft)
                     .offset(px(2.))
                     .open(open)
@@ -304,7 +303,12 @@ impl ResultPanel {
                         toggle_queue.request(ResultRequest::SetSqlPopup(*is_open), app);
                     })
                     .content(move |_state, _window, cx| {
-                        Self::render_object_info_popup(&full_sql, source.as_ref(), cx)
+                        Self::render_object_info_popup(
+                            &full_sql,
+                            source.as_ref(),
+                            &content_queue,
+                            cx,
+                        )
                     })
                     .into_any_element()
             });
@@ -444,7 +448,8 @@ impl ResultPanel {
                     // （`ResultSetFilterPanel.java:1413-1436`）：已落地的条件串 vs
                     // 输入框文本，不等才亮（= 还有草稿没应用）。判据见
                     // `has_pending_filter_draft`，不可表达的两半在那边与差异表里写明。
-                    let can_run = self.has_pending_filter_draft();
+                    let can_run = self.has_pending_filter_draft()
+                        && !self.filter_text.trim().is_empty();
                     Button::new("editor-result-filter-run")
                         .ghost()
                         .xsmall()
@@ -452,7 +457,7 @@ impl ResultPanel {
                         .disabled(!can_run)
                         .debug_selector(|| "editor-result-filter-run".to_string())
                         .tooltip(tr(
-                            "用 select * from (原SQL) where 词 重查（替换当前结果集）",
+                            "按 WHERE 条件重新查询源库（替换当前结果集）",
                         ))
                         .on_click(move |_, _window, app| {
                             run_queue.request(ResultRequest::RunFilterAsQuery, app);
@@ -1887,15 +1892,13 @@ impl ResultPanel {
     /// 高 `min(400, max(100, 内容高 + 30))`；去 `min(父宽, …)` 那半边本仓拿不到父宽，
     /// 用 `max_w(40rem)` 作近似上界（登记在基线文档）。
     ///
-    /// 本仓落点与差异：
-    /// - 列 1 用**只读文本**（等宽 + 滚动），不挂 `Textarea`：同一个 `TextareaState`
-    ///   若同时被模态卡片与本浮层渲染会撞 `ElementId`。代价是不可选/不可复制——卡片里有。
-    /// - 图标列点击「开 SQL 控制台」不做：本仓没有 SQL 控制台（§44.4 未决），图标只做标识。
-    /// - 血缘一行 DBeaver 没有、本仓卡片固有，按用户要求**保留**（放在 SQL 之上）。
+    /// 本仓用只读文本展示完整 SQL，并提供复制与在编辑器打开两个显式动作；
+    /// 血缘信息放在 SQL 上方。双击入口与「在编辑器打开」按钮共用 `OpenSqlInEditor`。
     fn render_object_info_popup(
         sql: &str,
         source: Option<&(String, Option<String>)>,
-        cx: &App,
+        queue: &ResultActionQueue,
+        cx: &mut App,
     ) -> AnyElement {
         let theme = cx.theme();
         let mono = theme.mono_font_family.clone();
@@ -1930,6 +1933,35 @@ impl ResultPanel {
                 .font_family(mono)
                 .debug_selector(|| "editor-result-sql-popover-sql".to_string())
                 .child(SharedString::from(sql.to_string())),
+        );
+        let copy_queue = queue.clone();
+        let open_queue = queue.clone();
+        body = body.child(
+            div()
+                .h_flex()
+                .justify_end()
+                .gap_1()
+                .child(
+                    Button::new("editor-result-sql-popover-copy")
+                        .ghost()
+                        .xsmall()
+                        .label(tr("复制 SQL"))
+                        .debug_selector(|| "editor-result-sql-popover-copy".to_string())
+                        .on_click(move |_, _window, app| {
+                            copy_queue.request(ResultRequest::CopySql, app);
+                        }),
+                )
+                .child(
+                    Button::new("editor-result-sql-popover-open-editor")
+                        .ghost()
+                        .xsmall()
+                        .label(tr("在编辑器打开"))
+                        .debug_selector(|| "editor-result-sql-popover-open-editor".to_string())
+                        .on_click(move |_, _window, app| {
+                            open_queue.request(ResultRequest::SetSqlPopup(false), app);
+                            open_queue.request(ResultRequest::OpenSqlInEditor, app);
+                        }),
+                ),
         );
         div()
             .h_flex()

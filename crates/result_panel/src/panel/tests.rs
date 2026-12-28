@@ -3085,6 +3085,53 @@ fn right_panel_pages_share_the_toolbar_shape(cx: &mut gpui_kit::TestAppContext) 
     );
 }
 
+#[gpui_kit::test]
+fn sql_popover_open_editor_button_queues_request(cx: &mut gpui_kit::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (panel, vcx) = panel_harness(cx);
+
+    vcx.update(|_, app| {
+        panel.update(app, |p, cx| {
+            p.result_sql =
+                Some("select * from (select * from orders) where amount > 100".to_string());
+            p.origin_result_sql = Some("select * from orders".to_string());
+            p.set_sql_popup(true, cx);
+        })
+    });
+    let origin_sql = vcx.update(|_, app| panel.read(app).origin_sql().map(str::to_string));
+    assert_eq!(
+        origin_sql.as_deref(),
+        Some("select * from orders"),
+        "SQL 入口应优先展示首次原始查询，而不是筛选重查后的包装 SQL"
+    );
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let button = vcx
+        .debug_bounds("editor-result-sql-popover-open-editor")
+        .expect("SQL 浮层应提供“在编辑器打开”按钮");
+    let point = gpui_kit::point(
+        button.origin.x + button.size.width / 2.,
+        button.origin.y + button.size.height / 2.,
+    );
+    vcx.simulate_click(point, gpui_kit::Modifiers::default());
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let requests = vcx.update(|_, app| panel.read(app).queue.drain());
+    assert!(
+        requests
+            .iter()
+            .any(|request| matches!(request, crate::ports::ResultRequest::OpenSqlInEditor)),
+        "浮层按钮应请求在 SQL 编辑器打开：{requests:?}"
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| matches!(request, crate::ports::ResultRequest::SetSqlPopup(false))),
+        "打开编辑器前应关闭 SQL 浮层：{requests:?}"
+    );
+}
+
 /// 【复制列名】清单多选集合算出的列名：多选里含右键列 → 整个集合（按数据列序）；
 /// 否则只拷它自己；越界下标跳过。
 ///
@@ -4222,9 +4269,8 @@ fn select_row_event_mirrors_into_the_delegate(cx: &mut gpui_kit::TestAppContext)
 /// 【B15 接线】筛选框的 `InputEvent::Change` 订阅必须真的挂着。
 ///
 /// 早先句柄写成 `let filter_sub = …; let _ = filter_sub;`：`Subscription` 是「掉了就
-/// 解订」的守卫，`let _ =` 等于当场丢弃 ⇒ 真敲键一次也到不了 `on_filter_input`，
-/// 「边打边筛」从未生效。编辑器侧那条 `filtering_waits_for_the_debounce` 直接调
-/// `on_filter_input`，绕过了订阅，所以一直没暴露——本条走**真输入框 + 真敲键**。
+/// 解订」的守卫，`let _ =` 等于当场丢弃 ⇒ 真敲键一次也到不了 `on_filter_input`。
+/// 现在输入只更新 WHERE 草稿，不本地过滤；本条走**真输入框 + 真敲键**验证订阅仍通。
 #[gpui_kit::test]
 fn typing_into_the_filter_box_reaches_the_panel(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::init);
@@ -4243,15 +4289,21 @@ fn typing_into_the_filter_box_reaches_the_panel(cx: &mut gpui_kit::TestAppContex
     let typed = cx.update(|_window, cx| panel.read(cx).filter_text.clone());
     assert_eq!(
         typed, "1",
-        "敲进筛选框的字没到面板：`InputEvent::Change` 订阅没挂着（边打边筛失效）"
+        "敲进 WHERE 框的字没到面板：`InputEvent::Change` 订阅没挂着"
     );
 
-    // 防抖到点后才应用：2 行里只有 `1` 那行匹配
+    // 输入过程中不做本地过滤，也不发源库查询；显式 Enter / 运行才提交。
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(400));
     cx.run_until_parked();
-    let rows = cx.update(|_window, app| grid.read(app).delegate().view_total());
-    assert_eq!(rows, 1, "防抖到点后筛选应生效（`2 / NULL` 那行要被筛掉）");
+    let (rows, queued) = cx.update(|_window, app| {
+        (
+            grid.read(app).delegate().view_total(),
+            panel.read(app).queue.drain(),
+        )
+    });
+    assert_eq!(rows, 2, "WHERE 草稿不能过滤当前已加载行");
+    assert!(queued.is_empty(), "输入防抖不能自动触发源库重查");
 }
 
 /// 【空提示文案】筛选框占位文案 = DBeaver `enter_sql_to_filter` 的前半句。
@@ -4281,14 +4333,10 @@ fn the_filter_box_hints_the_sql_expression_it_takes(cx: &mut gpui_kit::TestAppCo
     );
 }
 
-/// 【筛选历史 2026-11-18】Enter 提交：立即应用 + 记进历史。
+/// Enter 提交 WHERE：记历史并请求源库重查，但不过滤本地已加载行。
 ///
-/// 对齐 DBeaver：Enter 触发 `setCustomDataFilter()`（`ResultSetFilterPanel.java:296`）；
-/// 历史条在 `:214` 的 `HistoryPanel`（点开是历史表 `createFilterHistoryPanel`）。
-/// 本仓这条的口径：
-/// 1. Enter **不等防抖**（立即生效）；
-/// 2. 只有显式提交入历史 —— 打字过程中的防抖状态不入（否则历史被 `a`/`ab`/`abc` 灌满）；
-/// 3. 同一个词重复提交不重复记（提到最前）。
+/// 对齐 DBeaver：Enter 触发自定义过滤条件应用（`ResultSetFilterPanel.java:296`）。
+/// 只有显式提交入历史；同一个词重复提交不重复记（提到最前）。
 #[gpui_kit::test]
 fn commit_on_enter_records_filter_history(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::init);
@@ -4309,17 +4357,19 @@ fn commit_on_enter_records_filter_history(cx: &mut gpui_kit::TestAppContext) {
          `ResultSetFilterPanel.java:1413-1436` 比「已落地条件」与「输入框文本」）"
     );
 
-    // 此时还没到防抖点：网格未筛、历史为空（打字不算提交）
+    // 提交前：网格未本地过滤、历史为空（打字不算提交）
     let before = cx.update(|_window, app| {
         (
             grid.read(app).delegate().view_total(),
             panel.read(app).filter_history().to_vec(),
+            panel.read(app).queue.drain(),
         )
     });
-    assert_eq!(before.0, 2, "防抖未到点时不该已经筛掉行");
+    assert_eq!(before.0, 2, "输入草稿不能过滤当前已加载行");
     assert!(before.1.is_empty(), "打字过程中的状态不该进历史");
+    assert!(before.2.is_empty(), "输入草稿不能自动请求源库重查");
 
-    // Enter = 提交：立即应用 + 入历史
+    // Enter = 显式提交：入历史并产生源库查询请求
     cx.simulate_keystrokes("enter");
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
@@ -4330,18 +4380,25 @@ fn commit_on_enter_records_filter_history(cx: &mut gpui_kit::TestAppContext) {
         (
             grid.read(app).delegate().view_total(),
             panel.read(app).filter_history().to_vec(),
+            panel.read(app).queue.drain(),
         )
     });
-    assert_eq!(after.0, 1, "Enter 应立刻应用筛选（不等 300ms 防抖）");
+    assert_eq!(after.0, 2, "Enter 只请求源库重查，不本地过滤已加载行");
     assert_eq!(
         after.1,
         vec!["1".to_string()],
         "Enter 提交的筛选词应记进历史（新的在前）"
     );
+    assert!(
+        after
+            .2
+            .iter()
+            .any(|request| matches!(request, crate::ports::ResultRequest::RunFilterAsQuery)),
+        "Enter 应产生 RunFilterAsQuery 源库重查请求"
+    );
 }
 
-/// 【筛选历史 2026-11-18】历史口径：去重置顶 + 封顶 [`FILTER_HISTORY_LIMIT`]，
-/// 以及「从历史里选一条」会回填输入框并立即应用。
+/// 历史口径：去重置顶 + 封顶 [`FILTER_HISTORY_LIMIT`]；选择历史项会回填并请求源库重查。
 #[gpui_kit::test]
 fn filter_history_dedupes_caps_and_replays(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::init);
@@ -4394,13 +4451,18 @@ fn filter_history_dedupes_caps_and_replays(cx: &mut gpui_kit::TestAppContext) {
             panel.read(app).filter_text.clone(),
             panel.read(app).filter_input.read(app).value().to_string(),
             grid.read(app).delegate().view_total(),
+            panel.read(app).queue.drain(),
         )
     });
     assert_eq!(replayed.0, "k2", "面板筛选词应切到选中的历史");
     assert_eq!(replayed.1, "k2", "输入框应回填（所见即所得）");
-    assert_eq!(
-        replayed.2, 0,
-        "`k2` 不在两行数据里，应用后应筛成 0 行（证明真的下去了）"
+    assert_eq!(replayed.2, 2, "历史选择只请求源库重查，不本地过滤当前行");
+    assert!(
+        replayed
+            .3
+            .iter()
+            .any(|request| matches!(request, crate::ports::ResultRequest::RunFilterAsQuery)),
+        "选择历史项应产生 RunFilterAsQuery 请求"
     );
 }
 
@@ -6410,11 +6472,10 @@ fn saving_the_filter_setting_records_the_current_filter(cx: &mut gpui_kit::TestA
     );
 }
 
-/// 【筛选设置 · 存档】换进来同一条 SQL 的结果时自动套用；换个 SQL 就不套。
+/// 筛选存档只在 SQL 匹配时回填为待提交草稿；换个 SQL 不回填，也不自动查询。
 ///
-/// 对齐 `ResultSetUtils.restoreDataFilter:174-189`（打开结果时恢复存档，且只在
-/// `hasFilters()` 时算数）。本仓投影入口是 [`super::ResultPanel::sync`]：套用后
-/// 词进 `filter_text` 并立即应用，输入框回填留给宿主（`filter_backfill`）。
+/// 投影入口是 [`super::ResultPanel::sync`]：词进入 `filter_text`，输入框实体回填留给
+/// 宿主（`filter_backfill`）；用户显式提交后才请求源库重查。
 #[gpui_kit::test]
 fn a_saved_filter_is_reapplied_only_to_its_own_sql(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::init);
@@ -6439,7 +6500,7 @@ fn a_saved_filter_is_reapplied_only_to_its_own_sql(cx: &mut gpui_kit::TestAppCon
         "换了一条 SQL 不该套用别人的筛选"
     );
 
-    // 同一条 SQL：套用（词进真值，并留一份待回填输入框的内容）
+    // 同一条 SQL：回填草稿（词进真值，并留一份待回填输入框的内容）
     cx.update(|_window, app| {
         panel.update(app, |p, cx| {
             p.sync(cx, sync_input_with_sql("select * from orders"));

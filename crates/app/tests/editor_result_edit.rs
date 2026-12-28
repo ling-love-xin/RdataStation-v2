@@ -598,10 +598,12 @@ fn a_failed_replace_without_committed_cells_keeps_the_grid_and_shows_a_message()
         store.store().active(&doc()).is_some_and(|item| !item.failed()),
         "失败不覆盖上一次成功网格"
     );
-    let card = store.output(&doc()).expect("错误正文留在消息卡");
+    let receipt = store
+        .latest_receipt(&doc())
+        .expect("错误正文留在结构化回执日志");
     assert!(
-        matches!(&card.outcome, Outcome::Error(reason) if reason.contains("表不存在")),
+        matches!(&receipt.outcome, Outcome::Error(reason) if reason.contains("表不存在")),
         "{:?}",
-        card.outcome
+        receipt.outcome
     );
 }

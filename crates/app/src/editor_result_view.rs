@@ -19,7 +19,7 @@ use std::rc::Rc;
 use editor_model::channel::ExecChannel;
 use editor_model::ids::DocumentId;
 use editor_model::result::{Envelope, Outcome, ResultKind};
-use editor_ui::panel::EditorView;
+use editor_ui::panel::{EditorView, EditorViewEvent};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::dock::{Panel as BasePanel, PanelEvent as BasePanelEvent};
 use gpui_kit::component::dock::{Panel as ComponentPanel, PanelControl};
@@ -39,6 +39,8 @@ use result_panel::ports::{ResultActionQueue, ResultRequest, RightTab, StatusComm
 use result_panel::store::{CountState, Pushdown, ResultStore, SetId};
 use result_panel::ui::{RESULT_MAX_HEIGHT, RESULT_MIN_HEIGHT, RESULT_PANE_HEIGHT};
 
+use crate::editor_cell_outputs::CellOutputs;
+use crate::editor_cells_output_panel::CellsOutputPanel;
 use crate::editor_output_log_panel::{is_unread_error, OutputLogPanel};
 use crate::editor_result::entry_of;
 use crate::editor_result_edit::{probe_key_columns, result_editable, EditInputs};
@@ -58,6 +60,10 @@ use crate::editor_workspace::{AuxKind, FailureRoute, SlotId, WorkspaceDock, Work
 /// （每个文档各一份）；本仓落的是**全局一份**（与右栏宽度同口径）。按文档分别记忆
 /// 仍属「会话持久化缺口 3」（矩阵 §3-3），这一刀没有顺带做。
 const DEFAULT_RESULT_HEIGHT_REM: f32 = RESULT_PANE_HEIGHT;
+
+/// 把结果来源 SQL 预填到新的 SQL 编辑器 Tab；不自动执行。
+pub(crate) type OpenResultSqlPort =
+    Rc<dyn Fn(&str, Option<&str>, &mut Window, &mut App) -> Result<(), String>>;
 
 /// 无结果时的空态文案（沿用旧宿主措辞）。
 const EMPTY_HINT: &str = "尚未执行——按 Ctrl+Enter 执行当前语句";
@@ -142,6 +148,7 @@ pub fn sync_input(
     let has_grid = entry.map(|item| item.has_grid()).unwrap_or(false);
     let row_count = entry.map(|item| item.row_count()).unwrap_or(0);
     let sql = entry.map(|item| item.sql.clone());
+    let origin_sql = entry.and_then(|item| item.origin_sql.clone());
 
     let grid = entry.filter(|item| item.has_grid()).map(|item| GridPayload {
         columns: item.columns.clone(),
@@ -220,6 +227,7 @@ pub fn sync_input(
         // 脚本卡（DDL 预览 / 生成 SQL）属 3-4a 卡片档，SQL 结果区不摆。
         script_card: None,
         sql,
+        origin_sql,
         can_copy: has_grid,
         is_analysis: entry.map(|item| item.analysis).unwrap_or(false),
         // 结果格编辑（面板自带编辑域 + 本宿主给判据、记变更集；写库另算 M6a-3-6-4）。
@@ -310,6 +318,20 @@ pub struct EditorResultHost {
     log_read_seq: Option<u64>,
     /// 已处理过的最新错误序号，避免同一条失败回执在每次 `reconcile` 重复触发路由。
     seen_error_seq: Option<u64>,
+    /// 本 Host 服务的文档是否为 SQL 模式（完整结果页档）。
+    ///
+    /// `true`（默认，测试与 SQL 文档）：表格回执开完整 `ResultPagePanel`，失败走日志路由；
+    /// `false`（通用脚本 / 非 SQL 文档，原 `EditorOutputHost` 档）：表格 / 卡片 / cells 都进
+    /// 「单元输出」辅助页，不建完整结果页。由网关装配期经 [`Self::with_document_mode`] 指定。
+    sql_mode: bool,
+    /// 分析模式（`Shape::Cells`）的逐格账；`None` = 普通文档（单卡 / 只读网格档）。
+    cells: Option<Rc<RefCell<CellOutputs>>>,
+    /// 「单元输出」辅助页活实体，按槽位索引；关闭只回收 UI 实体，内核（store / CellOutputs）保留。
+    cells_pages: HashMap<SlotId, Entity<CellsOutputPanel>>,
+    /// 非 SQL 文档回执在无 `Window` 的对账路径请求打开单元输出页；`render` 开头消费。
+    pending_open_cells: bool,
+    /// 编辑器正文变更订阅（仅分析 cells 模式需要重扫陈旧）；随 Host 实体存活。
+    _editor_sub: Subscription,
     /// 执行类请求的出口（3-4b-2b）：分派表原样交回的请求从这里出宿主，交给网关翻译 + 提交。
     ///
     /// 为什么让宿主持一个闭包而不直接持网关：宿主在栈里比网关「低」，结果区不该知道
@@ -337,6 +359,8 @@ pub struct EditorResultHost {
     /// 结果集整表洞察口；`None` 时按钮给出未装配反馈。
     pub(crate) insight_result_set:
         Option<workbench::editor_seam::InsightResultSetPort>,
+    /// 把来源 SQL 送到新 SQL 编辑器 Tab 的出口；`None` = 当前宿主未装配编辑器网关。
+    pub(crate) open_result_sql: Option<OpenResultSqlPort>,
     /// 【取数在途】哪些文档正有一份取数（`FetchMore` / `FetchAll`）在跑——**取数的唯一在途真相**。
     ///
     /// 为什么是集合而不是一个 bool：宿主服务「当前活动文档」，但执行是异步的，
@@ -410,6 +434,19 @@ impl EditorResultHost {
         // （与「关光即销毁、下次执行重建」走同一条装配路径，见 `build_page` 文档）。
         let pages = HashMap::new();
 
+        // 编辑器正文变更 → 分析 cells 档重扫陈旧（仅 cells 模式生效；与旧 EditorOutputHost 同口径）。
+        // 必须 defer：此刻编辑器正在派发自己的事件、被可变借用，当场读它的正文会 panic。
+        let _editor_sub = cx.subscribe_in(
+            &editor,
+            window,
+            |host, _editor, event: &EditorViewEvent, window, cx| {
+                if !matches!(event, EditorViewEvent::StatusChanged) || host.cells.is_none() {
+                    return;
+                }
+                cx.defer_in(window, |host, _window, cx| host.rescan_cells_pages(cx));
+            },
+        );
+
         Self {
             editor,
             store,
@@ -425,6 +462,11 @@ impl EditorResultHost {
             pending_open_log: false,
             log_read_seq: None,
             seen_error_seq: None,
+            sql_mode: true,
+            cells: None,
+            cells_pages: HashMap::new(),
+            pending_open_cells: false,
+            _editor_sub,
             exec_sink: None,
             edit_inputs: EditInputs::default(),
             key_probe: None,
@@ -433,12 +475,27 @@ impl EditorResultHost {
             reveal_object: None,
             engine_table: None,
             insight_result_set: None,
+            open_result_sql: None,
             fetching: Rc::new(RefCell::new(HashSet::new())),
             analysis_task: None,
             analysis_pause: None,
             pause_shown: None,
             pause_defer_queued: false,
         }
+    }
+
+    /// 装配期指定文档模式与 cells 账（网关按 `spec.is_sql()` / `spec.is_cells()` 调用）。
+    ///
+    /// 默认 SQL 模式（[`Self::new`]）；非 SQL 文档置 `sql_mode=false`，表格 / 卡片 / cells
+    /// 改走「单元输出」辅助页。`cells` 仅分析模式（`Shape::Cells`）传入。
+    pub(crate) fn with_document_mode(
+        mut self,
+        sql_mode: bool,
+        cells: Option<Rc<RefCell<CellOutputs>>>,
+    ) -> Self {
+        self.sql_mode = sql_mode;
+        self.cells = cells;
+        self
     }
 
     /// 构造一个结果页的完整活状态（见 [`ResultPageState`]）：两张网格、动作队列、
@@ -810,6 +867,12 @@ impl EditorResultHost {
         self
     }
 
+    /// 装“在 SQL 编辑器打开来源 SQL”口。
+    pub(crate) fn with_open_result_sql(mut self, port: Option<OpenResultSqlPort>) -> Self {
+        self.open_result_sql = port;
+        self
+    }
+
     /// 运行时可变的那批结果集偏好（M7 F-1）：列头附加 / 类型样式 / 侧栏宽 / 状态栏显隐 /
     /// 选区统计 / 筛选栏开关。
     ///
@@ -963,7 +1026,11 @@ impl EditorResultHost {
         if self.pending_open_log {
             self.ensure_log_page(window, cx);
         }
+        if self.pending_open_cells {
+            self.ensure_cells_page(window, cx);
+        }
         self.resync(cx);
+        self.resync_cells_pages(cx);
         window.refresh();
     }
 
@@ -980,6 +1047,12 @@ impl EditorResultHost {
     /// 落位决策（落位由发起边界的 placement 决定，见计划 §9.5 口径 A）。
     fn reconcile_after_record(&mut self, cx: &mut Context<Self>) {
         let document = self.document(cx);
+        // 非 SQL 文档（原 `EditorOutputHost` 档）：不建完整结果页，表格 / 卡片 / cells 统一由
+        // 「单元输出」辅助页承接；回执后请求在有 Window 的 refresh / render 建页并投影。
+        if !self.sql_mode {
+            self.pending_open_cells = true;
+            return;
+        }
         let Some(set_id) = self.store.borrow().store().active_set_id(&document) else {
             // 失败 / 输出类回执不占结果槽（见 `EditorResultStore::record`），保持现有结果页；
             // 但错误回执要按折中口径路由日志页（看网格只亮红点，否则自动打开日志）。
@@ -1076,12 +1149,75 @@ impl EditorResultHost {
         self.on_dock_page_activated(slot, window, cx);
     }
 
+    /// 确保「单元输出」辅助页存在、挂载并激活；非 SQL 文档回执 / 工具条入口共用。
+    ///
+    /// 辅助页关闭后 `WorkspaceSlots` 清 aux 映射，但文档级内核（`OutputLog` / `ResultStore` /
+    /// `CellOutputs`）保留；经 `ensure_aux` 拿新 `SlotId` 重建面板重挂同一内核。
+    pub(crate) fn ensure_cells_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let document = self.document(cx);
+        let slot = self.slots.ensure_aux(AuxKind::Cells);
+
+        let entity = if let Some(entity) = self.cells_pages.get(&slot) {
+            entity.clone()
+        } else {
+            let store = self.store.clone();
+            let removed_slots = self.removed_slots.clone();
+            let host_weak = cx.entity().downgrade();
+            let panel_document = document.clone();
+            let editor = self.editor.clone();
+            let cells = self.cells.clone();
+            // 只读网格必须在有 Window 的 Host 上下文预建，再 move 进面板实体。
+            let grid = CellsOutputPanel::new_readonly_grid(window, cx);
+            let entity = cx.new(move |panel_cx| {
+                CellsOutputPanel::new(
+                    editor,
+                    store,
+                    panel_document,
+                    slot,
+                    host_weak,
+                    removed_slots,
+                    cells,
+                    grid,
+                    panel_cx,
+                )
+            });
+            self.workspace
+                .attach_page(slot, entity.clone(), window, cx);
+            self.cells_pages.insert(slot, entity.clone());
+            entity
+        };
+
+        self.pending_open_cells = false;
+        // 先投影一次避免首帧空态，再切页并走统一激活对齐。
+        entity.update(cx, |panel, panel_cx| panel.resync(panel_cx));
+        self.workspace.select_slot(slot, window, cx);
+        self.on_dock_page_activated(slot, window, cx);
+    }
+
+    /// 回执 / 刷新路径：让所有已挂载的单元输出页重读共享 store 并重投影。
+    fn resync_cells_pages(&mut self, cx: &mut Context<Self>) {
+        for entity in self.cells_pages.values() {
+            entity.update(cx, |panel, panel_cx| panel.resync(panel_cx));
+        }
+    }
+
+    /// 编辑器正文变更（分析 cells 模式）后转发各单元输出页重扫陈旧。
+    fn rescan_cells_pages(&mut self, cx: &mut Context<Self>) {
+        for entity in self.cells_pages.values() {
+            entity.update(cx, |panel, panel_cx| panel.rescan_cells(panel_cx));
+        }
+    }
+
     /// 通知内层 Dock 里的子面板重读共享 store（store 是 `Rc<RefCell<..>>` 而非 Entity，
     /// Host 自身 `notify` 不会自动重绘 Dock 内的结果页 / 日志页）：日志页刷新正文，
     /// 结果页刷新页签行右端的日志入口未读态。
     fn notify_dock_panels(&self, cx: &mut Context<Self>) {
         for entity in self.log_pages.values() {
             entity.update(cx, |_panel, panel_cx| panel_cx.notify());
+        }
+        // 单元输出页直接读 `Rc<RefCell<..>>` store，通知时顺带重投影（resync 内部会 notify）。
+        for entity in self.cells_pages.values() {
+            entity.update(cx, |panel, panel_cx| panel.resync(panel_cx));
         }
         for page in self.pages.values() {
             page.page.update(cx, |_panel, panel_cx| panel_cx.notify());
@@ -1091,7 +1227,7 @@ impl EditorResultHost {
     /// 下半区是否挂载：有日志辅助页，或任一结果页确实有内容（不依赖活动槽，避免活动页为
     /// 日志时误判 / 误调 `panel()` 的 expect）。
     fn result_area_visible(&self, cx: &App) -> bool {
-        if !self.log_pages.is_empty() {
+        if !self.log_pages.is_empty() || !self.cells_pages.is_empty() {
             return true;
         }
         self.pages
@@ -1188,6 +1324,11 @@ impl EditorResultHost {
     ) {
         let _ = self.slots.activate(slot);
 
+        // 切到「单元输出」辅助页时重投影一次（其数据来自 `Rc<RefCell<..>>` store，非 Entity 订阅）。
+        if let Some(panel) = self.cells_pages.get(&slot) {
+            panel.update(cx, |panel, panel_cx| panel.resync(panel_cx));
+        }
+
         let document = self.document(cx);
         if let Some(set_id) = self.pages.get(&slot).and_then(|page| page.set_id) {
             let index = self
@@ -1227,8 +1368,10 @@ impl EditorResultHost {
     fn destroy_page(&mut self, slot: SlotId, cx: &mut Context<Self>) {
         // 取出活状态后，`page` 在本函数结束时 drop（含页适配器 / 面板 / 网格 / 订阅 / 队列）。
         let page = self.pages.remove(&slot);
-        // 辅助页（日志）：回收 Host 侧面板实体；文档级 `OutputLog` 内核不在此删除（见字段注释）。
+        // 辅助页（日志 / 单元输出）：回收 Host 侧面板实体；文档级内核（OutputLog / CellOutputs）
+        // 不在此删除（见字段注释）。
         self.log_pages.remove(&slot);
+        self.cells_pages.remove(&slot);
         // Dock 映射：✕ 路径 Dock 不通知我们清 map；程序化路径 remove_page 已 unmap，forget 幂等。
         self.workspace.forget_slot(slot);
         // 槽位纯模型：关活动槽会自动选相邻；槽位已关（重复信号）则忽略 NotFound。
@@ -1878,6 +2021,9 @@ impl Render for EditorResultHost {
         if self.pending_open_log {
             self.ensure_log_page(window, cx);
         }
+        if self.pending_open_cells {
+            self.ensure_cells_page(window, cx);
+        }
 
         let font_size = cx.theme().font_size;
         let editor = self.editor.clone().into_any_element();
@@ -1888,11 +2034,11 @@ impl Render for EditorResultHost {
             .debug_selector(|| "editor-sql-code-area".to_string())
             .child(editor);
 
-        // 0 结果页且无辅助页（最后一个结果页 / 日志页都被关光）：不 drain 按页动作队列、
+        // 0 结果页且无辅助页（结果页 / 日志页 / 单元输出页都被关光）：不 drain 按页动作队列、
         // 不挂内层 Dock、不渲染下半区，只保留编辑区；重跑产生新 pending 页后下一帧 materialize。
-        // 若日志辅助页仍开着（pages 空但 log_pages 非空），继续往下挂 Dock 显示日志。
+        // 若任一辅助页仍开着（pages 空但 log/cells_pages 非空），继续往下挂 Dock 显示辅助页。
         // 先 resync 一次清编辑器「有结果」位（空守卫只做这件事），与上方 had_pending 同口径。
-        if self.pages.is_empty() && self.log_pages.is_empty() {
+        if self.pages.is_empty() && self.log_pages.is_empty() && self.cells_pages.is_empty() {
             self.resync(cx);
             return div()
                 .flex()

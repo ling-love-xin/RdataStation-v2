@@ -171,8 +171,10 @@ pub struct ResultSyncInput {
     pub error_card: Option<ErrorCard>,
     /// 脚本输出卡片（通用模式脚本结果）
     pub script_card: Option<ScriptCard>,
-    /// 当前选中结果集的 SQL（「刷新」重跑它；`None` = 无可重跑）
+    /// 当前选中结果集实际执行的 SQL（「刷新」重跑它；`None` = 无可重跑）
     pub sql: Option<String>,
+    /// 这条结果链首次执行时的原始 SQL；`None` 时由面板回退到 [`Self::sql`]。
+    pub origin_sql: Option<String>,
     /// 有没有可复制的东西（没网格不摆复制 / 转置 / 导出）
     pub can_copy: bool,
     /// 当前选中结果是本地分析产物（不摆「刷新」）
@@ -461,6 +463,8 @@ pub struct ResultPanel {
         ::shared::NullBits,
     )>,
     pub(crate) result_sql: Option<String>,
+    /// 首次执行的来源 SQL；筛选 / 排序生成的包装 SQL 不覆盖它。
+    pub(crate) origin_result_sql: Option<String>,
     /// 【状态历史】本面板见过的「结果状态」快照：每份被同步进来的结果 SQL 一条
     /// （对齐 DBeaver `HistoryStateItem` 里的 `dataContainer` + `filter`，本仓口径 ①：
     /// 一份状态 = 一份结果 SQL，因为重查通道就是 `ExecTarget::Statement(sql)`）。
@@ -524,14 +528,10 @@ pub struct ResultPanel {
     /// 【#28-B3】这份结果能不能编辑（sync 写入；行级新增 / 复制 / 删除钮据此决定是否注入）
     pub(crate) editable: bool,
 
-    // 【B15】本地筛选框（视图层自洽：防抖 + 清除 + 统计回填都在面板内）
+    // 顶部 WHERE 是源库查询条件：输入只保存草稿，显式运行 / Enter / 历史选择才请求重查。
     /// 【P3】多行控件：DBeaver 的筛选输入是 `TextViewer(SWT.MULTI)`，不是单行框
     pub(crate) filter_input: Entity<TextareaState>,
     pub(crate) filter_text: String,
-    /// 防抖版本号（连打时任务被取代，只有最后一次到点）
-    pub(crate) filter_version: u64,
-    /// 在途防抖任务（持有以保活；换词即被取代）
-    pub(crate) filter_debounce: RefCell<Option<Task<()>>>,
     /// 【筛选历史】最近**提交**的筛选词（新的在前，去重、上限见
     /// [`FILTER_HISTORY_LIMIT`]）。
     ///
@@ -552,12 +552,11 @@ pub struct ResultPanel {
     /// 本仓用受控 `Popover`（`gpui_kit` 组件，禁手搓浮层）承载同一张表，
     /// 展开态由这个字段驱动；行点击应用后由 `apply_filter_from_history` 收回。
     pub(crate) filter_history_popup_open: bool,
-    /// 【筛选条执行钮】**已落到网格上的**筛选词（`apply_filter_inner` 每次落地时快照）
+    /// 【筛选条执行钮】最近一次显式提交给源库的 WHERE 条件。
     ///
-    /// DBeaver `ExecutePanel.isItemEnabled` 比的是「已落到 model 的条件串」与
-    /// 「输入框文本」（`ResultSetFilterPanel.java:1415-1435`）；本仓 `filter_text`
-    /// 是**输入框的实时同步副本**（`on_filter_input` 一收到 change 就写，防抖只延迟
-    /// 「是否下发查询」），不能直接当「已落地」用——否则执行钮永远灭。故单独记一份。
+    /// DBeaver `ExecutePanel.isItemEnabled` 比较已落到 data filter 的条件串与输入框文本
+    /// （`ResultSetFilterPanel.java:1415-1435`）。输入过程中只更新 `filter_text` 草稿，
+    /// 不做本地行过滤；Enter、运行按钮或历史选择显式提交后才快照到这里。
     pub(crate) applied_filter_text: String,
     /// 【结果内查找】查找栏是否打开（筛选条上的查找钮 + 查找栏本身都按它渲染）
     ///
@@ -678,6 +677,6 @@ pub struct ResultPanel {
     pub(crate) saved_filter: Option<SavedFilterSetting>,
     /// 【筛选设置 · 存档】待回填筛选输入框的词：`sync` 套用存档时写在这里，由宿主在
     /// 窗口可用时转手调 [`Self::sync_filter_input`]（回填需要 `&mut Window`，`sync` 没有）。
-    /// 真值不等它——`sync` 里已经把词写进 `filter_text` 并应用过了。
+    /// `sync` 只把存档写成 `filter_text` 草稿；输入框实体仍需宿主在有窗口时回填。
     pub(crate) filter_backfill: Option<String>,
 }

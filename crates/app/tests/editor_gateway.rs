@@ -3559,6 +3559,12 @@ fn result_refresh_is_submitted_on_the_entry_connection(cx: &mut TestAppContext) 
             .expect("打开查询")
     });
     seed_result(&gateway, &key, "select 1", "c1");
+    // 多槽架构下 `request` 只投给已 materialize 的活动结果页；headless 测试没有渲染帧，
+    // 需显式走一次 `refresh` 完成「对账 → 建页 → 投影」，与真实回执路径同口径。
+    let host = gateway.host_of(&key).expect("SQL 文档有结果区");
+    cx.update(|window, app| {
+        host.update(app, |host, host_cx| host.refresh(window, host_cx));
+    });
 
     deliver(&gateway, &key, ResultRequest::Refresh, cx);
 
@@ -3953,9 +3959,9 @@ fn boot_with_three_files(
     )
 }
 
-/// SQL 单篇：交结果区宿主（完整档），不建输出宿主
+/// SQL 单篇：挂统一结果区宿主（SQL 模式，完整结果页档）
 #[gpui_kit::test]
-fn a_sql_document_gets_the_result_host_only(cx: &mut TestAppContext) {
+fn a_sql_document_gets_the_result_host(cx: &mut TestAppContext) {
     let exec = Arc::new(FakeExec::default());
     let (gateway, cx) = boot_with_three_files(cx, exec);
     let key = cx.update(|window, cx| {
@@ -3965,17 +3971,13 @@ fn a_sql_document_gets_the_result_host_only(cx: &mut TestAppContext) {
             .key
     });
 
-    assert!(gateway.host_of(&key).is_some(), "SQL 单篇必须挂结果区宿主");
-    assert!(
-        gateway.output_host_of(&key).is_none(),
-        "同一份文档不该再挂一个输出宿主（一份文档只有一种宿主）"
-    );
+    assert!(gateway.host_of(&key).is_some(), "SQL 单篇必须挂统一结果区宿主");
     assert!(gateway.panel(&key).is_some(), "宿主就是交给 Dock 的那个面板");
 }
 
-/// 非 SQL 可执行文档（Python 单篇）：交输出区基础档，不建结果区
+/// 非 SQL 可执行文档（Python 单篇）：挂同一个宿主的「单元输出」档（`sql_mode=false`）
 #[gpui_kit::test]
-fn a_python_document_gets_the_output_host_only(cx: &mut TestAppContext) {
+fn a_python_document_gets_the_unified_cells_host(cx: &mut TestAppContext) {
     let exec = Arc::new(FakeExec::default());
     let (gateway, cx) = boot_with_three_files(cx, exec);
     let key = cx.update(|window, cx| {
@@ -3986,19 +3988,15 @@ fn a_python_document_gets_the_output_host_only(cx: &mut TestAppContext) {
     });
 
     assert!(
-        gateway.output_host_of(&key).is_some(),
-        "能跑的非 SQL 文档要有输出区基础档"
-    );
-    assert!(
-        gateway.host_of(&key).is_none(),
-        "非 SQL 文档不进结果区完整档（那里有重查 / 分析 / 导出，语义都不成立）"
+        gateway.host_of(&key).is_some(),
+        "能跑的非 SQL 文档也挂统一宿主（内部切单元输出页，不再有独立输出宿主表）"
     );
     assert!(gateway.panel(&key).is_some());
 }
 
-/// 通用文本（Markdown，无运行候选）：两档都不建，panel() 交裸编辑器视图
+/// 通用文本（Markdown，无运行候选）：不建宿主，panel() 交裸编辑器视图
 #[gpui_kit::test]
-fn a_plain_text_document_gets_no_output_pane(cx: &mut TestAppContext) {
+fn a_plain_text_document_gets_no_result_host(cx: &mut TestAppContext) {
     let exec = Arc::new(FakeExec::default());
     let (gateway, cx) = boot_with_three_files(cx, exec);
     let key = cx.update(|window, cx| {
@@ -4009,10 +4007,9 @@ fn a_plain_text_document_gets_no_output_pane(cx: &mut TestAppContext) {
     });
 
     assert!(
-        gateway.output_host_of(&key).is_none(),
+        gateway.host_of(&key).is_none(),
         "Markdown 没有运行候选，不该为一个永远没结果的文档占一条分栏"
     );
-    assert!(gateway.host_of(&key).is_none());
     assert!(
         gateway.panel(&key).is_some(),
         "裸编辑器视图照样要交得出去"
@@ -4452,7 +4449,10 @@ fn export_command_walks_the_result_export_chain(cx: &mut TestAppContext) {
 
     seed_result(&gateway, &key, "select 1;", "c1");
     let host = gateway.host_of(&key).expect("SQL 文档有结果区");
-    cx.update(|_, cx| host.update(cx, |host, host_cx| host.resync(host_cx)));
+    // 同刷新用例：headless 无渲染帧，显式 `refresh` 建出活动结果页，导出命令才投得到页队列。
+    cx.update(|window, cx| {
+        host.update(cx, |host, host_cx| host.refresh(window, host_cx));
+    });
     assert!(
         has_result(cx),
         "摆进结果后谓词必须翻真（否则按钮永远点不动）"

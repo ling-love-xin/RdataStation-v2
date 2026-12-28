@@ -946,18 +946,30 @@ mod tests {
         let mut store = ResultStore::new();
         let document = DocumentId::new("doc-id");
 
-        store.push(entry("doc-id", "select 1", 1), ResultPlacement::Replace, None);
+        store.push(
+            entry("doc-id", "select 1", 1),
+            ResultPlacement::Replace,
+            None,
+        );
         let first = store.active_set_id(&document).expect("首份有 id");
         assert_eq!(store.set_id_at(&document, 0), Some(first));
         assert_eq!(store.index_of_set_id(&document, first), Some(0));
 
         // 同槽 Replace（刷新 / 重跑）：槽位身份不变（reset_with 保留 id）
-        store.push(entry("doc-id", "select 2", 2), ResultPlacement::Replace, None);
+        store.push(
+            entry("doc-id", "select 2", 2),
+            ResultPlacement::Replace,
+            None,
+        );
         assert_eq!(store.active_set_id(&document), Some(first));
         assert_eq!(store.set_count(&document), 1);
 
         // NewSet：新增一份，旧 id 不变，新 id 不同且活动指向新份
-        store.push(entry("doc-id", "select 3", 3), ResultPlacement::NewSet, None);
+        store.push(
+            entry("doc-id", "select 3", 3),
+            ResultPlacement::NewSet,
+            None,
+        );
         let second = store.active_set_id(&document).expect("新份有 id");
         assert_ne!(second, first, "新结果集分配新 id");
         assert_eq!(store.set_count(&document), 2);
@@ -1011,8 +1023,16 @@ mod tests {
     #[test]
     fn set_ids_are_unique_across_documents_and_isolated() {
         let mut store = ResultStore::new();
-        store.push(entry("doc-x", "select 1", 1), ResultPlacement::Replace, None);
-        store.push(entry("doc-y", "select 1", 1), ResultPlacement::Replace, None);
+        store.push(
+            entry("doc-x", "select 1", 1),
+            ResultPlacement::Replace,
+            None,
+        );
+        store.push(
+            entry("doc-y", "select 1", 1),
+            ResultPlacement::Replace,
+            None,
+        );
         let x = store.active_set_id(&DocumentId::new("doc-x")).unwrap();
         let y = store.active_set_id(&DocumentId::new("doc-y")).unwrap();
         assert_ne!(x, y);
@@ -1025,10 +1045,7 @@ mod tests {
             store.set_ids(&DocumentId::new("missing")),
             Vec::<SetId>::new()
         );
-        assert_eq!(
-            store.active_set_id(&DocumentId::new("missing")),
-            None
-        );
+        assert_eq!(store.active_set_id(&DocumentId::new("missing")), None);
     }
 
     #[test]

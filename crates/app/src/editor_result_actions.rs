@@ -272,7 +272,8 @@ impl EditorResultHost {
             }
             ResultRequest::ClearFilterAndOrdering => {
                 self.panel().update(cx, |p, cx| p.clear_filter_and_ordering(window, cx));
-                None
+                // 面板视觉态清空后交执行层用原始 SQL 重查，避免只清本地过滤而源库条件仍在。
+                Some(ResultRequest::ClearFilterAndOrdering)
             }
             ResultRequest::ApplyFilter(value) => {
                 self.panel()
@@ -656,10 +657,19 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::CopySql => {
-                let sql = self.panel().read(cx).sql().unwrap_or_default().to_string();
+                let sql = self
+                    .panel()
+                    .read(cx)
+                    .origin_sql()
+                    .unwrap_or_default()
+                    .to_string();
                 if !sql.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(sql));
                 }
+                None
+            }
+            ResultRequest::OpenSqlInEditor => {
+                self.open_sql_in_editor(window, cx);
                 None
             }
             ResultRequest::CopyExecSql => {
@@ -1015,6 +1025,12 @@ impl EditorResultHost {
                 });
                 Some(ResultRequest::PushdownFilter { value })
             }
+            ResultRequest::RunFilterAsQuery => {
+                self.panel().update(cx, |panel, _cx| {
+                    panel.mark_filter_submitted();
+                });
+                Some(ResultRequest::RunFilterAsQuery)
+            }
 
             // ---------- 结果集二次分析（M7 刀 10）：宿主自己就能做 ----------
             // 右键「分析这份结果集…」→ delegate 钩子入队 `AnalysisCustom` → 这里开确认框
@@ -1290,6 +1306,46 @@ impl EditorResultHost {
             label,
             staging,
         })
+    }
+
+    /// 把来源 SQL 预填到新的 SQL 编辑器 Tab；不自动执行。
+    fn open_sql_in_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(port) = self.open_result_sql.clone() else {
+            self.panel().update(cx, |panel, cx| {
+                panel.set_notice(Some("当前宿主未接入 SQL 编辑器".to_string()), cx);
+            });
+            return;
+        };
+
+        let (sql, connection) = {
+            let sql = self
+                .panel()
+                .read(cx)
+                .origin_sql()
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let document = self.document(cx);
+            let connection = self
+                .store
+                .borrow()
+                .active(&document)
+                .and_then(|entry| entry.connection.clone());
+            (sql, connection)
+        };
+
+        if sql.is_empty() {
+            self.panel().update(cx, |panel, cx| {
+                panel.set_notice(Some("没有可打开的来源 SQL".to_string()), cx);
+            });
+            return;
+        }
+
+        if let Err(error) = port(&sql, connection.as_deref(), window, cx) {
+            self.panel().update(cx, |panel, cx| {
+                panel.set_notice(Some(format!("在 SQL 编辑器打开失败：{error}")), cx);
+            });
+        }
     }
 
     /// 【进入分析引擎】把当前结果送进工作台命名表窗口（临时表 / 持久表、表名与注释）。

@@ -197,6 +197,42 @@ impl Render for PreviewHost {
                         );
                     });
                 }
+                ResultRequest::OpenSqlInEditor => {
+                    self.panel.update(cx, |p, cx| {
+                        p.set_sql_popup(false, cx);
+                        p.set_notice(
+                            Some(
+                                "预览未接编辑器 Tab；生产环境会新建查询并预填 SQL（不自动执行）。"
+                                    .to_string(),
+                            ),
+                            cx,
+                        );
+                    });
+                }
+                ResultRequest::ApplyFilter(value) => {
+                    let value = value.clone();
+                    self.panel.update(cx, |p, cx| {
+                        p.apply_filter_from_history(&value, window, cx);
+                    });
+                }
+                ResultRequest::RunFilterAsQuery => {
+                    self.panel.update(cx, |p, cx| {
+                        p.mark_filter_submitted();
+                        p.set_notice(
+                            Some("预览未接数据库连接；生产环境会基于原始 SQL 重查源库。".to_string()),
+                            cx,
+                        );
+                    });
+                }
+                ResultRequest::ClearFilterAndOrdering => {
+                    self.panel.update(cx, |p, cx| {
+                        p.clear_filter_and_ordering(window, cx);
+                        p.set_notice(
+                            Some("预览只清空面板筛选状态；生产环境会用原始 SQL 重新查询。".to_string()),
+                            cx,
+                        );
+                    });
+                }
                 _ => {}
             }
         }
@@ -306,6 +342,7 @@ fn demo_input() -> ResultSyncInput {
         error_card: None,
         script_card: None,
         sql: Some(sql.clone()),
+        origin_sql: Some(sql.clone()),
         can_copy: true,
         is_analysis: false,
         editable: false,

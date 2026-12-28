@@ -1,14 +1,12 @@
 // 责任: app 侧结果存储宿主——把新栈回执（`Envelope`）落进按文档分槽的 `ResultStore`，
 //       并如实报告"落了什么、落在第几槽"；非表格 / 失败 / 写回回执同时追加进按文档的累积
-//       `OutputLog`（刀 4）。迁移期另留一份旧覆盖卡 `Captured`（仅旧 `EditorOutputHost` 读，
-//       刀 4c 随两套 Host 合一删除）。不碰 UI、不碰执行。
+//       `OutputLog`（结构化回执随日志条目留存，供「单元输出」页渲染卡片）。不碰 UI、不碰执行。
 //
 // 边界：
 //   - 只有成功表格进结果槽（与 `editor_result::entry_of` 同一形态口径）；
-//   - 主查询失败不占结果标签条，与流 / 富输出 / 提示 / 取消一样留成 `Captured` 消息卡，
-//     上一次成功网格保留为标签（续取失败与 K9b 重读失败另有保留分支，见 `record`）；
-//     两种样子各自留存、都不覆盖对方：`latest()` 记「最后一次回执是网格还是卡片」，
-//     由宿主按它选——同一份 SQL 文档的提示不该顺手抹掉上一次的网格；
+//   - 主查询失败不占结果标签条，与流 / 富输出 / 提示 / 取消一样以结构化回执写进 `OutputLog`，
+//     由「单元输出」页渲染成卡片；上一次成功网格保留在结果槽，是否展示由宿主按文档模式与
+//     内层页签决定（同一份 SQL 文档的提示不该顺手抹掉上一次的网格）；
 //   - 事实档本切片统一落 `None`：`editor_model` 是零依赖层、信封里没有 arrow 帧，
 //     回执事实帧随执行通道的 `QueryData` 迁移后再接（M6a-3-5 起）；
 //   - **取段失败（`Append` + 失败）不入槽**：`ResultStore` 同口径跳过，这里如实报 `Skipped`，
@@ -25,14 +23,16 @@ use editor_model::result::{Envelope, Outcome, Placement, ResultKind};
 use result_panel::store::{CountState, ResultEntry, ResultStore};
 
 use crate::editor_result::{entry_of, placement_of};
-use crate::editor_workspace::{LogSource, OutputLevel, OutputLog, SlotId};
+use crate::editor_workspace::{
+    LogSource, OutputLevel, OutputLog, SlotId, StructuredReceipt,
+};
 
 /// 一次回执的落库结果（调用方据此决定刷新哪块界面，不靠"没报错就算成功"）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recorded {
     /// 表格入槽（含写语句：影响行数走 `affected_rows`，网格为空）
     Table { sets: usize, active: usize },
-    /// 留成一张消息快照（流 / 富输出 / 提示 / 取消 / 主查询失败）：不占结果标签条，等宿主画卡片
+    /// 留成一条结构化输出（流 / 富输出 / 提示 / 取消 / 主查询失败）：不占结果标签条，等「单元输出」页画卡片
     Output { kind: ResultKind },
     /// 什么都没留下（取段失败被保留分支拦下）
     Skipped,
@@ -55,41 +55,6 @@ pub enum Recorded {
     /// `ok` = 分组查成功了（表格走面板的 `set_group_projection`，失败走 `clear_group_projection`）。
     /// 存储层只报结局：分组投影是面板态，不在这里留副本——留着就会出现「两个分组视图谁对」。
     Grouped { ok: bool },
-}
-
-/// 非表格回执的留存：卡片要的全部（正文 + 耗时）
-///
-/// 只存 `Outcome` 与耗时，不存 `Envelope`：信封里的 handle / 伴随信息是执行期属性，
-/// 卡片只回答"这次跑出了什么、花了多久"。
-#[derive(Debug, Clone, PartialEq)]
-pub struct Captured {
-    pub outcome: Outcome,
-    /// 跑完花了多久（驱动给不出就 `None`，不编 0）
-    pub elapsed_ms: Option<u64>,
-}
-
-impl Captured {
-    /// 形态（卡片顶栏的标签取它）
-    pub fn kind(&self) -> ResultKind {
-        self.outcome.kind()
-    }
-
-    /// 状态行：`Outcome::summary` + 耗时（没有耗时就不带"0 ms"）
-    pub fn note(&self) -> String {
-        match self.elapsed_ms {
-            Some(ms) => format!("{} · {} ms", self.outcome.summary(), ms),
-            None => self.outcome.summary(),
-        }
-    }
-}
-
-/// 某文档「最后一次回执」的样子（宿主据此决定画网格还是卡片）
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Latest {
-    /// 成功表格进了结果槽：网格才是当前样子
-    Table,
-    /// 流 / 富输出 / 提示 / 取消：卡片才是当前样子
-    Card,
 }
 
 /// 一次写回提交的在途登记（提交已发出、回执还没回来）
@@ -120,17 +85,9 @@ pub struct CommitInFlight {
 #[derive(Debug, Default)]
 pub struct EditorResultStore {
     store: ResultStore,
-    /// 非表格回执，按文档一份（最后一次回执决定卡片内容）
-    ///
-    /// 【刀 4 迁移期】旧覆盖卡，仅 `EditorOutputHost` 单卡档与旧测试读取；累积事实已改由
-    /// [`Self::logs`] 承担，待输出页合表（刀 4c）随 `last` 一并删除，不做长期双轨。
-    outputs: HashMap<DocumentId, Captured>,
-    /// 最后一次回执的样子（网格与卡片的先后由它定，不靠时间戳猜）
-    ///
-    /// 【刀 4 迁移期】随旧覆盖卡一并在刀 4c 删除；活动页权威将归 `WorkspaceSlots`。
-    last: HashMap<DocumentId, Latest>,
     /// 累积输出日志（方案甲，刀 4）：失败 / 非表格回执 / 续取错误 / 重读失败按序追加，
-    /// 环形上限与清空语义见 [`OutputLog`]；Tab 存活期内存态，不持久化。
+    /// 非表格 / 失败条目同时携带结构化回执供「单元输出」页渲染；环形上限与清空语义见
+    /// [`OutputLog`]；Tab 存活期内存态，不持久化。
     logs: HashMap<DocumentId, OutputLog>,
     /// 在途写回提交（同一时刻只允许一条：并发提交会让「哪批标了 committed」说不清）
     commit: Option<CommitInFlight>,
@@ -140,8 +97,6 @@ impl EditorResultStore {
     pub fn new() -> Self {
         Self {
             store: ResultStore::new(),
-            outputs: HashMap::new(),
-            last: HashMap::new(),
             logs: HashMap::new(),
             commit: None,
         }
@@ -173,17 +128,22 @@ impl EditorResultStore {
         let placement = envelope.meta().placement;
         let is_error = matches!(envelope.outcome(), Outcome::Error(_));
 
-        // 非表格、非错误形态（提示 / 流 / 富输出 / 取消）：留消息卡（消费式：`outcome`
-        // 整个 move 进快照）。**不清结果槽**——同一份 SQL 文档的提示（"影响 0 行"）不该
-        // 顺手抹掉上一次的网格；"该看谁"由 `latest()` 回答，由宿主自己选。
+        // 非表格、非错误形态（提示 / 流 / 富输出 / 取消）：把结构化回执随日志留存，供
+        // 「单元输出」页渲染卡片。**不清结果槽**——同一份 SQL 文档的提示（"影响 0 行"）不该
+        // 顺手抹掉上一次的网格；是否在单元输出页展示由宿主按页签 / 文档模式决定。
         if !is_error && !matches!(envelope.outcome(), Outcome::Table(_)) {
             let (document, elapsed_ms, outcome, _) = envelope.into_parts();
             let (level, text) = Self::log_entry_for_outcome(&outcome);
-            self.push_log(&document, level, LogSource::ExecReceipt, text, None);
             let kind = outcome.kind();
-            self.outputs
-                .insert(document.clone(), Captured { outcome, elapsed_ms });
-            self.last.insert(document, Latest::Card);
+            let receipt = StructuredReceipt { outcome, elapsed_ms };
+            self.push_log_receipt(
+                &document,
+                level,
+                LogSource::ExecReceipt,
+                text,
+                None,
+                receipt,
+            );
             return (Recorded::Output { kind }, None);
         }
 
@@ -234,16 +194,21 @@ impl EditorResultStore {
         }
 
         // 主查询失败（NewSet / Replace / Analysis，且无 K9b 存量）：**不新增、不覆盖结果集
-        // 标签**，错误只落消息卡；上一次成功的网格仍保留为结果标签，用户可切回。
-        // 对齐 DBeaver：失败不占结果集槽，只在消息/输出区给原因。
+        // 标签**，错误以结构化回执写进日志，由「单元输出」页画卡片；上一次成功的网格仍保留为
+        // 结果标签，用户可切回。对齐 DBeaver：失败不占结果集槽，只在消息/输出区给原因。
         if is_error {
             let (document, elapsed_ms, outcome, _) = envelope.into_parts();
             let (level, text) = Self::log_entry_for_outcome(&outcome);
-            self.push_log(&document, level, LogSource::ExecReceipt, text, None);
             let kind = outcome.kind();
-            self.outputs
-                .insert(document.clone(), Captured { outcome, elapsed_ms });
-            self.last.insert(document, Latest::Card);
+            let receipt = StructuredReceipt { outcome, elapsed_ms };
+            self.push_log_receipt(
+                &document,
+                level,
+                LogSource::ExecReceipt,
+                text,
+                None,
+                receipt,
+            );
             return (Recorded::Output { kind }, None);
         }
 
@@ -259,9 +224,28 @@ impl EditorResultStore {
         let Some(active) = self.store.active_index(&document) else {
             return (Recorded::Skipped, None);
         };
-        // 落槽成功才算"最新是表格"：消息卡该让位给新网格
-        self.outputs.remove(&document);
-        self.last.insert(document.clone(), Latest::Table);
+        // 表格入槽即权威：留一条 `kind = Table` 摘要作为“最近回执形态”，让「单元输出」页
+        // 在“先提示后出表 / 先出表后提示”之间正确让位（替代旧 `Latest::Table`，不另存 map）。
+        // SQL 文档由宿主开完整结果页，非 SQL 文档由「单元输出」页只读网格投影。
+        let summary = self
+            .store
+            .active(&document)
+            .map(|entry| {
+                format!(
+                    "查询完成：{} 行 × {} 列",
+                    entry.source().len(),
+                    entry.columns.len()
+                )
+            })
+            .unwrap_or_else(|| "查询完成".to_string());
+        self.push_log_kind(
+            &document,
+            OutputLevel::Success,
+            LogSource::ExecReceipt,
+            summary,
+            None,
+            ResultKind::Table,
+        );
         let sets = self.store.set_count(&document);
         (Recorded::Table { sets, active }, None)
     }
@@ -377,8 +361,6 @@ impl EditorResultStore {
     /// 文档关闭时丢弃它的全部结果（结果不跟着已关闭的文档留着）
     pub fn clear(&mut self, document: &DocumentId) {
         self.store.clear(document);
-        self.outputs.remove(document);
-        self.last.remove(document);
         self.logs.remove(document);
         // 在途提交跟着文档一起丢：文档都关了，它的回执再回来也不该改任何变更集
         if self
@@ -390,13 +372,6 @@ impl EditorResultStore {
         }
     }
 
-    /// 某文档最近一次非表格回执（卡片数据源；没有则 `None`）
-    ///
-    /// 【刀 4 迁移期】旧覆盖卡读口，随 `outputs` 字段在刀 4c 删除；新代码读 [`Self::output_log`]。
-    pub fn output(&self, document: &DocumentId) -> Option<&Captured> {
-        self.outputs.get(document)
-    }
-
     /// 某文档的累积输出日志（方案甲；没有任何输出时 `None`）。
     pub fn output_log(&self, document: &DocumentId) -> Option<&OutputLog> {
         self.logs.get(document)
@@ -405,6 +380,13 @@ impl EditorResultStore {
     /// 某文档的可变输出日志（输出页清空 / 4b 投影操作）；不存在时返回 `None`。
     pub fn output_log_mut(&mut self, document: &DocumentId) -> Option<&mut OutputLog> {
         self.logs.get_mut(document)
+    }
+
+    /// 某文档最新一条结构化回执（「单元输出」页卡片数据源；没有则 `None`）。
+    pub fn latest_receipt(&self, document: &DocumentId) -> Option<&StructuredReceipt> {
+        self.logs
+            .get(document)
+            .and_then(|log| log.latest_receipt())
     }
 
     /// 追加一条输出日志（懒建该文档的环形缓冲），返回单调序号。
@@ -420,6 +402,38 @@ impl EditorResultStore {
             .entry(document.clone())
             .or_default()
             .push(level, source, text, source_slot)
+    }
+
+    /// 追加一条带结构化回执的输出日志（非表格 / 失败回执），返回单调序号。
+    fn push_log_receipt(
+        &mut self,
+        document: &DocumentId,
+        level: OutputLevel,
+        source: LogSource,
+        text: String,
+        source_slot: Option<SlotId>,
+        receipt: StructuredReceipt,
+    ) -> u64 {
+        self.logs
+            .entry(document.clone())
+            .or_default()
+            .push_receipt(level, source, text, source_slot, receipt)
+    }
+
+    /// 追加一条带回执形态的摘要日志（如表格成功的“N 行 × M 列”），不携带完整回执对象。
+    fn push_log_kind(
+        &mut self,
+        document: &DocumentId,
+        level: OutputLevel,
+        source: LogSource,
+        text: String,
+        source_slot: Option<SlotId>,
+        kind: ResultKind,
+    ) -> u64 {
+        self.logs
+            .entry(document.clone())
+            .or_default()
+            .push_kind(level, source, text, source_slot, kind)
     }
 
     /// 写回类语句（`Placement::NoSet`：网格编辑提交 / 写语句）的日志：
@@ -448,11 +462,6 @@ impl EditorResultStore {
             Outcome::Message(text) => (OutputLevel::Success, text.clone()),
             other => (OutputLevel::Info, other.summary()),
         }
-    }
-
-    /// 某文档最后一次回执的样子（没跑过则 `None`）
-    pub fn latest(&self, document: &DocumentId) -> Option<Latest> {
-        self.last.get(document).copied()
     }
 
     /// 只读视图（面板投影 / 导出读它）

@@ -1,5 +1,6 @@
 // 责任: 执行回执泵（M6a-3-5-1 / 3-4a 扩）——把 `ExecService` 事件队列里的终态信封落进结果存储，
-//       再把"哪份文档有了新结果"通知给该文档的宿主（SQL 结果区 / 非 SQL 输出区）；轮询排在下一帧继续。
+//       再把“哪份文档有了新结果”通知给该文档统一的 `EditorResultHost`（SQL 结果页 / 单元输出页
+//       由 Host 按文档模式内部分流）；轮询排在下一帧继续。
 //
 // 边界：
 //   - 只搬运，不重判：派发 / 排队 / 取消 / 超时全在 `ExecRuntime`，这里不重复任何一条规则；
@@ -7,8 +8,8 @@
 //   - 一条 `Finished` 只落一次库：`drain` 交出的就是"自上次以来"的新事件，泵不再去重；
 //   - 宿主用 `WeakEntity` 挂：泵与宿主共享同一份存储，强引用会成环（存储 → 宿主 → 存储）；
 //   - 泵不判断"该不该刷新"：只要某文档有新终态就通知它，宿主自己决定投影成什么；
-//   - 登记表**按文档只留一个宿主**：同一份文档要么走 SQL 结果区（完整档）、要么走输出区（基础档），
-//     两种类型都登记会让一条回执被两个宿主各画一遍；
+//   - 登记表**按文档只留一个宿主**：SQL 完整档与非 SQL 单元输出档已是同一个 `EditorResultHost`，
+//     同一份文档重复登记只保留最后一个，避免一条回执被两个宿主各画一遍；
 //   - **失败回流**（N5-3）：失败回执除了入槽（结果区自己画错误卡），还要被宿主拿去弹一次全局通知。
 //     泵只把"哪份文档失败了、失败原因是什么"交出去，弹不弹、怎么弹是宿主的事——旧
 //     `EditorHostEvent::ExecutionFailed` 的对应物，但去掉了"必须由面板发事件"这一层；
@@ -28,7 +29,6 @@ use gpui_kit::{App, WeakEntity, Window};
 use result_panel::ports::ResultRequest;
 
 use crate::editor_cell_outputs::CellOutputs;
-use crate::editor_output_view::EditorOutputHost;
 use crate::editor_result_store::{EditorResultStore, Recorded};
 use crate::editor_result_view::EditorResultHost;
 
@@ -42,14 +42,6 @@ pub struct Failure {
     pub document: DocumentId,
     /// 失败原因（驱动 / 引擎原文，不加工）
     pub reason: String,
-}
-
-/// 一份文档的宿主：SQL 完整档或非 SQL 基础档
-#[derive(Clone)]
-pub enum HostRef {
-    Sql(WeakEntity<EditorResultHost>),
-    /// 非 SQL 文档的执行输出区（3-4a）
-    Plain(WeakEntity<EditorOutputHost>),
 }
 
 /// 一轮取事件的结果（调用方据此写日志或断言，不靠"没报错就算成功"）
@@ -101,7 +93,8 @@ pub struct ExecPump {
     /// 逐格输出账（刀 D-3）：按执行句柄记 Running / 流式文本 / 终态；与 `store` 并行不替代
     /// （`store` 是"这份文档现在摆什么"，格账是"哪一格跑到哪了"，单文档执行不进格账）
     cells: Rc<RefCell<CellOutputs>>,
-    hosts: Vec<(DocumentId, HostRef)>,
+    /// 按文档登记的统一结果区宿主（SQL 完整档与非 SQL 单元输出档都是 [`EditorResultHost`]）。
+    hosts: Vec<(DocumentId, WeakEntity<EditorResultHost>)>,
     /// 失败回流口（装配点设一次；`None` = 只入槽、不弹全局通知）
     failure_sink: Option<Rc<dyn Fn(&[Failure], &mut App)>>,
     /// 成功回流口（装配点设一次；`None` = 成功回执不出本泵，草稿元数据不更新）
@@ -163,17 +156,9 @@ impl ExecPump {
         self.advance_sink = Some(sink);
     }
 
-    /// 登记一份文档的 SQL 结果区宿主；同一份文档重复登记只保留最后一个（同文档只有一个结果区）
+    /// 登记一份文档的结果区宿主（SQL 完整档 / 非 SQL 单元输出档统一类型）；
+    /// 同一份文档重复登记只保留最后一个（同文档只有一个结果区）。
     pub fn register(&mut self, document: DocumentId, host: WeakEntity<EditorResultHost>) {
-        self.put(document, HostRef::Sql(host));
-    }
-
-    /// 登记一份文档的非 SQL 输出区宿主（3-4a 基础档）
-    pub fn register_plain(&mut self, document: DocumentId, host: WeakEntity<EditorOutputHost>) {
-        self.put(document, HostRef::Plain(host));
-    }
-
-    fn put(&mut self, document: DocumentId, host: HostRef) {
         self.hosts.retain(|(known, _)| known != &document);
         self.hosts.push((document, host));
     }
@@ -330,13 +315,11 @@ impl ExecPump {
                     // 走 `ResultRequest` 而不是直接造 SQL：重查要经过与「取消排序」同一条
                     // 规划路径（`origin_sql` + offset 归零），不能在这里另拼一份。
                     if refresh_after_commit {
-                        for (known, host) in &self.hosts {
+                        for (known, weak) in &self.hosts {
                             if known != &document {
                                 continue;
                             }
-                            if let HostRef::Sql(weak) = host
-                                && let Some(host) = weak.upgrade()
-                            {
+                            if let Some(host) = weak.upgrade() {
                                 host.update(cx, |host, cx| {
                                     host.request(ResultRequest::RefreshAfterCommit, cx)
                                 });
@@ -347,17 +330,17 @@ impl ExecPump {
                     // 主结果集与标签条都不该动（动了用户会以为又跑出一份结果）。
                     // 信封由 record 原样退回，这里整体交给宿主（消费式）。
                     let mut grouped = grouped;
-                    for (known, host) in &self.hosts {
+                    for (known, weak) in &self.hosts {
                         if known != &document {
                             continue;
                         }
-                        if let HostRef::Sql(weak) = host
-                            && let Some(host) = weak.upgrade()
-                                && let Some(envelope) = grouped.take() {
-                                    host.update(cx, |host, cx| {
-                                        host.apply_group_reply(envelope, cx)
-                                    });
-                                }
+                        if let Some(host) = weak.upgrade()
+                            && let Some(envelope) = grouped.take()
+                        {
+                            host.update(cx, |host, cx| {
+                                host.apply_group_reply(envelope, cx)
+                            });
+                        }
                     }
                     if succeeded && !pumped.succeeded.contains(&document) {
                         pumped.succeeded.push(document.clone());
@@ -388,28 +371,17 @@ impl ExecPump {
         }
 
         for document in &touched_documents {
-            for (known, host) in &self.hosts {
+            for (known, weak) in &self.hosts {
                 if known != document {
                     continue;
                 }
-                match host {
-                    HostRef::Sql(weak) => {
-                        let Some(host) = weak.upgrade() else {
-                            continue;
-                        };
-                        // 【取数在途】走 `on_envelope` 而不是裸 `resync`：它先把本宿主的
-                        // 「在途」清掉再投影，否则两钮在回执落地后仍保持置灰。
-                        host.update(cx, |host, cx| host.on_envelope(&touched_documents, cx));
-                        pumped.notified += 1;
-                    }
-                    HostRef::Plain(weak) => {
-                        let Some(host) = weak.upgrade() else {
-                            continue;
-                        };
-                        host.update(cx, |host, cx| host.resync(cx));
-                        pumped.notified += 1;
-                    }
-                }
+                let Some(host) = weak.upgrade() else {
+                    continue;
+                };
+                // 统一走 `on_envelope`：它先清「取数在途」再对账 / 投影，并通知内层各辅助页；
+                // 非 SQL 文档的单元输出页由 Host 内部按文档模式路由，泵不再区分宿主类型。
+                host.update(cx, |host, cx| host.on_envelope(&touched_documents, cx));
+                pumped.notified += 1;
             }
         }
 

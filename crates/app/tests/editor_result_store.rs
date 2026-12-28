@@ -6,7 +6,7 @@
 use editor_model::channel::ExecChannel;
 use editor_model::ids::DocumentId;
 use editor_model::result::{CellValue, Column, Envelope, ExecMeta, Outcome, Placement, TableData};
-use rds_app::editor_result_store::{EditorResultStore, Latest, Recorded};
+use rds_app::editor_result_store::{EditorResultStore, Recorded};
 
 fn document(id: &str) -> DocumentId {
     DocumentId::new(id)
@@ -118,18 +118,18 @@ fn a_failure_receipt_becomes_a_message_card_without_a_new_slot() {
     assert_eq!(entry.sql, "select ok");
     assert_eq!(entry.connection.as_deref(), Some("conn-a"));
 
-    let card = host
-        .output(&document("doc-1"))
-        .expect("错误正文留在消息卡上");
+    let receipt = host
+        .latest_receipt(&document("doc-1"))
+        .expect("错误正文留在结构化回执日志");
     assert!(
-        matches!(&card.outcome, Outcome::Error(reason) if reason.contains("boom")),
+        matches!(&receipt.outcome, Outcome::Error(reason) if reason.contains("boom")),
         "{:?}",
-        card.outcome
+        receipt.outcome
     );
     assert_eq!(
-        host.latest(&document("doc-1")),
-        Some(Latest::Card),
-        "当前展示切到消息卡；旧网格仍可从结果标签切回"
+        receipt.kind(),
+        editor_model::result::ResultKind::Error,
+        "最近回执形态切到错误卡片；旧网格仍可从结果标签切回"
     );
 }
 
@@ -153,11 +153,13 @@ fn non_table_outcomes_become_cards_without_taking_a_slot() {
             "第 {index} 种非表格形态要留卡片（不是悄悄跳过）"
         );
         let document = document(&id);
-        assert!(host.output(&document).is_some(), "第 {index} 种：卡片正文要留得下来");
+        let receipt = host
+            .latest_receipt(&document)
+            .expect("第 {index} 种：卡片结构化回执要留得下来");
         assert_eq!(
-            host.latest(&document),
-            Some(Latest::Card),
-            "第 {index} 种：最后一次回执的样子是卡片"
+            receipt.kind(),
+            kind,
+            "第 {index} 种：最后一次回执的形态是卡片"
         );
     }
     assert_eq!(host.store().len(), 0, "一个槽都不该被建出来");
@@ -308,7 +310,15 @@ fn failure_appends_an_error_log_entry_without_dropping_old_grid() {
     host.record(failed);
 
     let log = host.output_log(&document("doc-1")).expect("失败要建输出日志");
-    assert_eq!(log.len(), 1, "失败追加一条，不覆盖历史");
+    // 刀4c 单一真相：成功表格先留一条 `kind = Table` 摘要，失败再追加一条 Error；
+    // 追加而非覆盖，故共 2 条，末条仍是错误（旧断言只数失败一条，未含成功摘要）。
+    assert_eq!(log.len(), 2, "成功摘要 + 失败错误各一条，失败追加不覆盖");
+    let table_summary = log.iter().next().expect("先有表格成功摘要");
+    assert_eq!(
+        table_summary.kind,
+        Some(editor_model::result::ResultKind::Table),
+        "首条是成功表格摘要"
+    );
     let entry = log.iter().last().expect("必有一条");
     assert_eq!(
         entry.level,
@@ -392,7 +402,8 @@ fn failed_append_records_a_warning_log() {
     assert_eq!(host.record(failed_segment).0, Recorded::Skipped);
 
     let log = host.output_log(&document("doc-1")).expect("续取失败也写日志");
-    assert_eq!(log.len(), 1);
+    // 成功表格摘要 + 续取失败 Warn 各一条；末条为 Warn（续取错误不抢错误焦点）。
+    assert_eq!(log.len(), 2, "表格摘要与续取警告都保留");
     assert_eq!(
         log.iter().last().expect("一条").level,
         rds_app::editor_workspace::OutputLevel::Warn

@@ -50,8 +50,8 @@ pub enum ResultRequest {
     TransposeNext,
     /// 工具栏筛选框「✕」清除（清空输入框 + 立即应用空词；`window` 由宿主分派时提供）
     ClearFilter,
-    /// 【筛选条 ✕】「删除所有过滤/排序」：一次清掉筛选词、自定义排序、列级筛选与本地排序，
-    /// **不动**隐藏列 / 冻结列。
+    /// 【筛选条 ✕】「删除所有过滤/排序」：面板先清掉 WHERE 草稿、自定义排序、列级筛选与
+    /// 本地排序，宿主再用原始 SQL 重查；**不动**隐藏列 / 冻结列。
     ///
     /// 对齐 DBeaver `CMD_FILTER_CLEAR_SETTING` → `ResultSetViewer.clearDataFilter(true)`
     /// （`ResultSetViewer.java:605-626`：造一份新 filter，但把每列的 `visible` / `options`
@@ -75,7 +75,7 @@ pub enum ResultRequest {
     /// `actions/FilterResetAllSettingsAction.java:44-63`）。
     /// 本仓没有颜色覆盖与转换器，落 `滤清 + 排序清 + 显示全部列 + 解冻全部`。
     ResetAllFilterSettings,
-    /// 【筛选历史】从筛选条右侧的历史下拉里选了一条：回填输入框 + 立即应用。
+    /// 【筛选历史】从历史下拉选一条：回填输入框并请求源库重查。
     ///
     /// 对齐 DBeaver 的 `HistoryPanel`（`ResultSetFilterPanel.java:214`，点击弹历史表，
     /// 选中一条即回到那个筛选口径）。回填输入框要 `&mut Window`，故照 `ClearFilter`
@@ -166,8 +166,7 @@ pub enum ResultRequest {
     SortGrouping { column: String, descending: bool },
     /// 下发源库开关翻转后的重查（开着时应用筛选会重查数据库）
     PushdownFilter { value: String },
-    /// 【1.2】筛选框运行按钮：用 `select * from (原SQL) where 词` **替换**当前结果集
-    /// 重查（词取面板实时筛选词）；生成 SQL 写入面板 `exec_sql`（展示在筛选栏展开区）
+    /// 筛选框显式运行 / Enter：基于结果链原始 SQL 追加 WHERE，并替换当前结果集。
     RunFilterAsQuery,
     /// 【1.2】筛选框展开 / 收起（点击展开按钮后出现顶宽筛选条）
     ToggleFilterExpand,
@@ -258,6 +257,8 @@ pub enum ResultRequest {
     CopyTsv,
     /// 复制来源 SQL（工具栏最左侧 SQL 预览点击）
     CopySql,
+    /// 把来源 SQL 预填到新的 SQL 编辑器 Tab；只打开，不自动执行。
+    OpenSqlInEditor,
     /// 【2026-10-28 微调】SQL 预览：点击工具栏 SQL 文本框弹出**窗口**显示原始 SQL
     /// （kit Dialog + 只读 Textarea；面板在事件路径预建实体——render 期只有 &App，
     /// `Dialog::new` 需 `&mut App`，走端口转手）
