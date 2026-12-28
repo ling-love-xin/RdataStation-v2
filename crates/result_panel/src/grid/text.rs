@@ -675,26 +675,6 @@ pub(crate) fn preview_of(value: &str) -> String {
     }
 }
 
-/// 按**字节**上限截断，且不切进多字节字符内部；超长时补省略号。
-///
-/// 为什么不能写 `&s[..80]`：那是**字节**切片，第 80 个字节若落在多字节字符中间会 panic
-/// （`byte index 80 is not a char boundary`）。筛选 SQL 预览里列名 / 中文标识符很常见，
-/// 而 `s.len() > 80` 这个前置判断又是按字节算的，两者口径必须一致才安全。
-/// 长度判断与截断都以字节为准，回退到最近的字符边界（最多 3 字节），所以预览最宽 80 字节。
-pub(crate) fn clip_bytes(value: &str, max_bytes: usize) -> String {
-    if value.len() <= max_bytes {
-        return value.to_string();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    let mut out = String::with_capacity(end + 3);
-    out.push_str(&value[..end]);
-    out.push('…');
-    out
-}
-
 /// 筛选栏第 1 格要显示的「来源查询」短文本（DBeaver `getActiveSourceQueryNormalized`）
 ///
 /// 对齐 `ResultSetFilterPanel.java:574-600` 的三步 + `:497` 的截断：
@@ -710,9 +690,8 @@ pub(crate) fn clip_bytes(value: &str, max_bytes: usize) -> String {
 /// `…` 反而多占一个字符）。①② 的正则语义已按 Java 正则行为对齐（含 `a/*x*/b` → `ab`
 /// 这种「删注释不补空格」的细节）。
 ///
-/// 为什么不用 [`clip_bytes`]：这条按 `char` 计数（DBeaver 的 200 是字符数）、且要单次遍历
-/// 只产出一个 String —— 它在每帧 render 里被调用，不能像 `clip_bytes` 那样先判字节长度
-/// 再整串复制。两者的分工：本函数负责「一张表里长什么样」，`clip_bytes` 负责「按字节上限硬截」。
+/// 截断按 `char` 计数（DBeaver 的 200 是字符数），并通过单次遍历产出短文本；
+/// 调用方仍需让容器负责视觉裁剪。
 ///
 /// 字符串字面量里的 `--`、`/*` 同样会被删 —— DBeaver 的正则没有 SQL 感知，这里保持一致。
 pub(crate) fn normalize_query_preview(sql: &str) -> String {

@@ -15,9 +15,7 @@ use crate::grid::stats::{
 };
 use crate::grid::status::{FIRST_PAGER_ACTION, FIRST_SYSTEM_ACTION};
 use crate::grid::status::{ResultControls, format_integer_cell, render_status_row, render_toolbar};
-use crate::grid::text::{
-    cell_matches, clip_bytes, find_in_cell, normalize_query_preview, preview_of,
-};
+use crate::grid::text::{cell_matches, find_in_cell, normalize_query_preview, preview_of};
 use crate::grid::view_rows::compare_cells;
 use crate::grid::{
     CELL_DISPLAY_LIMIT, ContextAction, ContextTarget, GridSelection, ResultGridDelegate,
@@ -1030,35 +1028,6 @@ fn context_menu_only_offers_insight_when_available() {
     );
 }
 
-/// 【§26.5-3】筛选 SQL 预览的字节截断：不许切进多字节字符内部
-///
-/// 原来是 `&wrapped[..80]`：`str` 的字节索引遇到非字符边界会 panic
-/// （`byte index 80 is not a char boundary`），而 `wrapped.len() > 80` 这个前置判断
-/// 又是字节口径，所以列名/中文标识符一长就会炸。这条钉的是修复后的行为。
-#[test]
-fn clip_bytes_never_splits_a_multibyte_character() {
-    // 短串原样返回（不补省略号）
-    assert_eq!(clip_bytes("select 1", 80), "select 1");
-    // 恰好等于上限也不补
-    let exact = "a".repeat(80);
-    assert_eq!(clip_bytes(&exact, 80), exact);
-    // ASCII 超长：80 字节 + 一个省略号
-    let long = "a".repeat(200);
-    let clipped = clip_bytes(&long, 80);
-    assert!(clipped.ends_with('…'), "{clipped}");
-    assert_eq!(clipped.chars().count(), 81, "80 个字符 + 省略号");
-    // 多字节：汉字 3 字节/个，第 80 字节必落在字符内部 → 回退到最近的边界且不 panic
-    let cjk = "中".repeat(60); // 180 字节
-    let clipped = clip_bytes(&cjk, 80);
-    assert!(clipped.ends_with('…'), "{clipped}");
-    assert_eq!(clipped.chars().count(), 27, "26 个汉字 + 省略号");
-    assert_eq!(clipped.len(), 81, "78 字节正文 + 3 字节省略号");
-    // 上限小于首字符宽度：正文退到空，只剩省略号
-    assert_eq!(clip_bytes("中", 1), "…");
-    // 空串
-    assert_eq!(clip_bytes("", 80), "");
-}
-
 /// 【§44】筛选栏第 1 格的来源查询短文本：剥注释 + 折叠空白 + 200 字符截断
 ///
 /// 期望值全部按 DBeaver `getActiveSourceQueryNormalized`（`ResultSetFilterPanel.java:574-600`）
@@ -1067,7 +1036,7 @@ fn clip_bytes_never_splits_a_multibyte_character() {
 /// - `/*.*.*/`(DOTALL) 跨行匹配 ⇒ 块注释可跨行删；`replaceAll` 不补空格 ⇒ `a/*x*/b` → `ab`；
 /// - 未闭合的 `/*` 匹配不上 ⇒ 原样保留（后续仍折叠空白）。
 ///   200 与 `char` 计数取自 `:497` 的 `truncateString(displayName, 200)` + 本仓「按字符不按字节」
-///   的既有约定（按字节切会 panic，见 `clip_bytes` 那条）。
+///   的既有约定（按字符截断，避免切进多字节字符边界）。
 #[test]
 fn query_preview_strips_comments_and_folds_whitespace() {
     // 行注释删到行尾
