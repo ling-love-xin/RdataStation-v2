@@ -19,19 +19,21 @@ impl WorkbenchView {
     /// 经 `on_settings_changed` 重应用）。vendor `dock/tab_panel.rs` 渲染时从
     /// `SkinShared` 读取这两个值；未知样式字符串回退 `Tab`（设置页只给五档预设）。
     pub(super) fn apply_tab_bar_settings(skin: &Rc<DockSkin>, cx: &mut App) {
-        let appearance = &settings::SettingsService::get(cx).appearance;
-        skin.set_tab_bar_max_width(appearance.tab_bar_max_width, cx);
-        let variant = match appearance.tab_bar_variant.as_str() {
-            "outline" => TabVariant::Outline,
-            "pill" => TabVariant::Pill,
-            "segmented" => TabVariant::Segmented,
-            "underline" => TabVariant::Underline,
-            _ => TabVariant::Tab,
-        };
-        // gpui-kit 1.1.0 起上游自带 `set_tab_variant`（我们 0.13.0 的私有扩展
-        // `set_tab_bar_variant` 已被上游吸收并统一命名），设置键名仍是 RDS 自有的
+        // 设置读取留在装配层（settings 反向依赖 workbench_shell，共享模块不能读设置）；
+        // 关闭钮 / 折叠钮 / 变体 / 最大宽度统一走 `dock_chrome`，文档结果区内层 Dock 复用
+        // 同一套口径（#39）。gpui-kit 1.1.0 起上游自带 `set_tab_variant`（0.13.0 的私有
+        // 扩展 `set_tab_bar_variant` 已被上游吸收并统一命名），设置键名仍是 RDS 自有的
         // `appearance.tab_bar_variant`。
-        skin.set_tab_variant(variant, cx);
+        let (variant, max_width) = {
+            let appearance = &settings::SettingsService::get(cx).appearance;
+            (
+                workbench_shell::dock_chrome::tab_variant_from_setting(
+                    &appearance.tab_bar_variant,
+                ),
+                appearance.tab_bar_max_width,
+            )
+        };
+        workbench_shell::dock_chrome::apply_dock_chrome(skin.as_ref(), variant, max_width, cx);
     }
 
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {

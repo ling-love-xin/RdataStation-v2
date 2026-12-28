@@ -725,15 +725,9 @@ impl WorkbenchView {
         // 动作在事件路径上直接完成，不再绕宿主 render 转发一轮。
 
         let (area, skin) = DockSkin::dock_area("workspace", Some(1), window, cx);
-        // 工程债修复（用户点名）：gpui-kit Dock 的每 tab 关闭按钮默认隐藏
-        // （`close_button_visible=false`），此前拿到 skin 后直接丢弃，导致
-        // 编辑器 tab 只有标签、没有 ✕ 管理按钮。这里显式启用；面板自身的
-        // `closable` 约束（gpui-base `Panel::closable` 默认 true）仍然生效。
-        skin.set_close_button_visible(true, cx);
-        // 用户点名：标签条/标题里不要再出现折叠（collapse）按钮。上游已有公开开关
-        // （`DockSkin::set_toggle_button_visible`，0.10.0 `dock/mod.rs:263`）——收起的
-        // 入口在项目侧（活动栏按钮 / 状态栏 / 视图菜单），dock chrome 不再重复一份。
-        skin.set_toggle_button_visible(false, cx);
+        // 标签栏 chrome（关闭钮 / 折叠钮 / 变体 / 最大宽度）统一在下方
+        // `apply_tab_bar_settings` → `workbench_shell::dock_chrome` 装配，
+        // 文档结果区内层 Dock 复用同一套（#39），此处不再分散设置。
         // 【三层 chrome】dock 标题的 ✕（= 收起这个 dock）与拖分隔线收起都属**用户动作**，
         // 上游统一用 `DockToggleEvent` 上报（`toggle_dock_by_user`）。这里把 `Shared` 的
         // 意图同步成 `Collapsed`——否则下一帧 `apply_left_mode` / `apply_right_mode`

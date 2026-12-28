@@ -24,6 +24,7 @@
 //! - [`window_title`]：独立窗口标题栏的**统一形态**（图标 / 标题 / 副标题 + 开窗选项里的任务栏名同源）。
 
 pub mod db_icons;
+pub mod dock_chrome;
 pub mod model;
 pub mod panel_toolbar;
 pub mod product_tokens;

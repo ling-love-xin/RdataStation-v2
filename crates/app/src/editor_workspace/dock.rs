@@ -18,6 +18,8 @@ use gpui_kit::component::dock::{
     DockArea, DockPlacement, DockSkin, Panel as DockPanel, PanelId, panel_handle,
 };
 use gpui_kit::{App, Entity, Window};
+use settings::SettingsService;
+use workbench_shell::dock_chrome::{apply_dock_chrome, tab_variant_from_setting};
 
 use super::slot::SlotId;
 
@@ -45,8 +47,17 @@ impl WorkspaceDock {
         let seq = NEXT_DOCK_SEQ.fetch_add(1, Ordering::Relaxed);
         let area_id = format!("doc-result-workspace-{seq}");
         let (area, skin) = DockSkin::dock_area(area_id, Some(1), window, cx);
-        skin.set_close_button_visible(true, cx);
-        skin.set_toggle_button_visible(false, cx);
+        // 与中央工作台 DockArea 同一套标签栏 chrome（#39）：关闭钮可见、折叠钮隐藏，
+        // 变体 / 最大宽度跟随外观设置。设置先在块内取出（`SettingsService::get` 借 cx），
+        // 块结束后再可变借用 cx 应用皮肤，避免与下方 `area.update(cx, ..)` 借用冲突。
+        let (variant, tab_bar_max_width) = {
+            let appearance = &SettingsService::get(cx).appearance;
+            (
+                tab_variant_from_setting(&appearance.tab_bar_variant),
+                appearance.tab_bar_max_width,
+            )
+        };
+        apply_dock_chrome(skin.as_ref(), variant, tab_bar_max_width, cx);
         // 允许中央区关闭最后一个页签。gpui-kit 默认 `center_emptiable=false`，
         // `TabGroup::is_removable` 对「组内最后一个面板」直接返回 false，`close_panel`
         // 静默 return，真机表现为最后一个页签的 ✕ 点了没反应。本宿主在结果页与日志页都为空时
