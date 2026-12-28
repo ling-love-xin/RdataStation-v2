@@ -475,12 +475,19 @@ impl ExecBackend for ConnectionExecutor {
                         (Outcome::Table(table), affected_rows, audit, spill)
                     }
                 }
-                Err(error) => (
-                    Outcome::Error(error.message().to_string()),
-                    None,
-                    None,
-                    None,
-                ),
+                Err(error) => {
+                    let message = error.message().to_string();
+                    // 用户主动取消（PG 57014 服务端取消文案 / 客户端“放弃等待”常量等）
+                    // 归为 `Outcome::Cancelled`，复用既有“取消不是失败”链路：不进泵的
+                    // failures、不弹全局红条，单元输出 / 格账只画中性“已取消”卡。
+                    // 判定集中在 shared，覆盖各库取消文案；其余错误照旧是 `Error`。
+                    let outcome = if shared::error::is_user_cancellation_reason(&message) {
+                        Outcome::Cancelled
+                    } else {
+                        Outcome::Error(message)
+                    };
+                    (outcome, None, None, None)
+                }
             };
             // 伴随信息随信封一起回去：结果区标签的 SQL / 连接 / 通道 / 落位都从这里读；
             // 影响行数与审计徽标由端口随表带回（C6e），失败回执两项都是 `None`——

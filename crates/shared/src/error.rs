@@ -1313,6 +1313,42 @@ pub fn storage_err(
     CoreError::storage(StorageError::persistence(store, operation, reason))
 }
 
+/// 判断一段执行错误文案是否源于**用户主动取消**（而不是真正的查询失败）。
+///
+/// 为什么需要文本识别：驱动的 `DatabaseError::Query` 目前不保留 SQLSTATE / 错误码，
+/// PG 取消（SQLSTATE `57014`，服务端文案 `Query cancelled by user`）在
+/// `query_with_cancel` 的 `tokio::select!` 竞争中可能先于客户端的
+/// `CANCELLED_BY_CLIENT_REASON`（“已放弃等待……”）分支返回，最终以普通查询错误的
+/// 完整 Display（形如 `[DB_QUERY] Query failed: Query cancelled by user (SQL: ...)`）
+/// 上达编辑器契约。这里集中识别各数据库 / 驱动的取消特征，供 services 层把它归类为
+/// `Outcome::Cancelled`——取消不是失败：不进失败回流、不弹红色全局通知，结果区只留中性
+/// 的“已取消”痕迹。
+///
+/// 只做小写子串匹配，入参通常是完整错误 Display；标记刻意只收**明确的取消短语**，
+/// 不使用 `interrupt` 这类宽泛词，避免把连接中断 / 超时等真实故障误判成取消。
+pub fn is_user_cancellation_reason(reason: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        // rds-driver::traits::CANCELLED_BY_CLIENT_REASON 的文案特征（客户端放弃等待）
+        "放弃等待",
+        "用户取消",
+        // PostgreSQL：SQLSTATE 57014（英式 / 美式拼写与完整句式）
+        "query cancelled",
+        "query canceled",
+        "canceling statement due to user request",
+        "cancelling statement due to user request",
+        // MySQL / MariaDB：KILL QUERY 中断正在执行的语句
+        "query execution was interrupted",
+        "query was interrupted",
+        // 通用服务端 / 驱动取消措辞
+        "cancelled by user",
+        "canceled by user",
+        "user requested cancel",
+        "user cancellation",
+    ];
+    let lower = reason.to_lowercase();
+    MARKERS.iter().any(|marker| lower.contains(marker))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1367,5 +1403,40 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("COMMON_INVALID_ARG"));
         assert!(msg.contains("host"));
+    }
+
+    #[test]
+    fn cancellation_reason_is_recognized_but_real_failures_are_not() {
+        // 真机 PG 57014 竞争胜出时的完整 Display（带错误码前缀与 SQL 后缀）
+        let pg_server =
+            "[DB_QUERY] Query failed: Query cancelled by user (SQL: select pg_sleep(10))";
+        assert!(is_user_cancellation_reason(pg_server));
+        // 客户端 cancel 分支的诚实常量
+        assert!(is_user_cancellation_reason(
+            "已放弃等待（服务端可能仍在执行该语句）"
+        ));
+        // PG 另一种句式（英式拼写）与 MySQL KILL 中断
+        assert!(is_user_cancellation_reason(
+            "canceling statement due to user request"
+        ));
+        assert!(is_user_cancellation_reason(
+            "cancelling statement due to user request"
+        ));
+        assert!(is_user_cancellation_reason(
+            "Query execution was interrupted"
+        ));
+
+        // 反例：真实查询 / 连接 / 超时故障不得被当成取消（否则会吞掉红条与错误卡）
+        assert!(!is_user_cancellation_reason(
+            "[DB_QUERY] Query failed: relation \"x\" does not exist (SQL: select * from x)"
+        ));
+        assert!(!is_user_cancellation_reason(
+            "[DB_QUERY] Query failed: syntax error at or near \"selec\" (SQL: selec 1)"
+        ));
+        assert!(!is_user_cancellation_reason(
+            "[DB_CONN] connection refused (host=127.0.0.1:5432)"
+        ));
+        assert!(!is_user_cancellation_reason("执行查询超时（30000 ms）"));
+        assert!(!is_user_cancellation_reason(""));
     }
 }

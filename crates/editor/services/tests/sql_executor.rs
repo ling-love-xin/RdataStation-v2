@@ -641,6 +641,27 @@ fn the_gateway_may_bring_back_affected_rows_and_the_audit_badge() {
 }
 
 #[test]
+fn a_user_cancellation_is_a_cancelled_outcome_not_an_error() {
+    // 真机 PG 取消竞争胜出时，网关带回的是服务端 57014 文案（完整 Display 形态）；
+    // 执行器必须把它归成 Cancelled，而不是普通 Error（否则会触发全局红色失败通知）。
+    let gateway = FakeGateway::failing(
+        "[DB_QUERY] Query failed: Query cancelled by user (SQL: select pg_sleep(10))",
+    );
+    let executor = ConnectionExecutor::new(gateway, ExecChannel::Source);
+    let envelope = block_on(run(
+        &executor,
+        request("doc-A", "h-cancel", connection("c1"), "select pg_sleep(10)"),
+    ))
+    .expect("取消也是一张信封，不是执行器 Err");
+    assert_eq!(envelope.outcome(), &Outcome::Cancelled);
+    assert!(!envelope.is_failure(), "取消不算失败，不弹红条");
+    assert_eq!(
+        envelope.kind(),
+        editor_model::result::ResultKind::Cancelled
+    );
+}
+
+#[test]
 fn a_truncated_table_flips_has_more() {
     let gateway = FakeGateway::ok_truncated();
     let executor = executor(gateway, ExecChannel::Source);
