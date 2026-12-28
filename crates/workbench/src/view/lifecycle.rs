@@ -377,7 +377,6 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        tracing::info!(path = %path.display(), read_only, "【探针】open_in_editor_with 进入：在编辑器打开文件");
         let Some(gateway) = self.shared.editor_gateway() else {
             return Err("编辑器未装配（接缝插座为空）".to_string());
         };
@@ -656,7 +655,6 @@ impl WorkbenchView {
         let Some(key) = gateway.active() else {
             return;
         };
-        tracing::info!(doc = key.as_str(), "【探针】close_active_editor 进入：关闭当前编辑器文档（Ctrl+W）");
         self.close_editor_document(key, window, cx);
     }
 
@@ -1127,7 +1125,6 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        tracing::info!(preset = ?preset, "【探针】new_editor_document 进入：新建未命名文档");
         let Some(gateway) = self.shared.editor_gateway() else {
             self.shared
                 .say_error("编辑器未装配（接缝插座为空）".to_string(), cx);
@@ -1198,10 +1195,6 @@ impl WorkbenchView {
         if paths.is_empty() {
             return;
         }
-        tracing::info!(
-            count = paths.len(),
-            "【探针】open_file_via_dialog：系统文件对话框已选定路径（Ctrl+O）"
-        );
         if paths.len() > OPEN_MANY_CONFIRM_THRESHOLD {
             open_many_confirm(paths, cx.entity().downgrade(), window, cx);
             return;
