@@ -158,8 +158,8 @@ EditorResultHost（app，外层 Dock 面板 + Tab 会话聚合根，panel_name �
   - 3b：多槽多活实体、`SlotId` 映射、替换 / 钉住 / 追加、页签菜单与重排。
   - 3c：删除旧 `sets.rs` TabBar 与 `panel/render.rs` 旧 tabs 构造，动作全部迁移后再删模块及其测试；`ResultRequest` 按需带槽位。**动作迁移完成后才删，不得随 UI 一起丢业务动作。**
 - **刀 4 · 输出页与 Host 合一 —— 已完成（4a–4d，2026-12-28，详见 §9.6 与纪要 13.10）**：`OutputLog` 累积日志单一真相 + 日志页 / 单元输出页两类可关辅助页；失败自动展开日志；gateway 两套 Host 合一并物理删除旧 `EditorOutputHost`；执行反馈闭环；旧宿主测试按新架构迁移；文档回写与 fmt 口径。
-- **刀 5 · 生命周期 —— 未开始**：关 Tab 确认与取消核实；unmount / close 释放顺序；分割高度内存态保留；切 Tab 隔离滚动 / 选中 / 右栏 / 日志。
-- **刀 6 · 测试、清理、真机、文档 —— 未开始**：重写红测试并补宿主级用例；本特性文件 `cargo fmt` / clippy / 相关测试全绿（全仓存量 fmt 漂移单独处理，不夹带）；真机验收（第 6 节）；回写纪要第 13 节状态与架构文档；本地提交并合回 `main`（**不 push**，push 需明确授权）。
+- **刀 5 · 生命周期 —— 已完成（`850ae653` / `7e61ddfe` / `96dc8c74`，详见 §9.7）**：关 Tab 前在途判定、执行中确认框（继续等待 / 取消并关闭）、取消与 detach、关闭后静默回收执行态并丢弃迟到终态；切 Tab 隔离由每文档独立 Host / Dock / 订阅天然保证。
+- **刀 6 · 测试、清理、真机、文档 —— 进行中（详见 §9.8）**：#39 标题栏 / 标签栏统一与徽标已提交（`47e35862` / `8e40fac3`）；自动化回归收尾（app / ui-guard / result-panel / workbench，wb 仅余 #54 两个基线既有红）；文档回写与本地提交；**真机验收清单见 §6.2 与 §9.8；合回 `main` 与 push 均需用户明确授权**（不 push）。全仓存量 rustfmt 漂移归 #53，不夹带。
 
 ---
 
@@ -253,6 +253,8 @@ EditorResultHost（app，外层 Dock 面板 + Tab 会话聚合根，panel_name �
 - 建议切分：**结果工作区（内层 Dock + 结果右栏）随刀 3b/3c 先落地统一规范并真机验收**；主窗外层 Dock 页签（编辑器/左右侧栏）与洞察页签的全局统一另开一刀（候选刀 7），避免夹在结果区重写里扩大回归面；全局边框 token 收敛（`border` vs `border_variant` vs `HAIRLINE`）单独小提交，不与功能重构混杂。
 - 范围确认：2026-12-27 晚就「标题栏统一范围」发起选择（结果区先行 / 全局一次统一 / 只补弱边框），用户暂离未答；按推荐 **A 结果区先行** 推进，全局项保留为候选刀 7，用户回来可改。
 
+**【2026-12-28 落地更新 · #39 已实现 a/b，详见 §9.8】** 实际调查纠正了「三套自建标签栏」的初判：用户感知的三处标签栏底层都是 gpui-kit 原生 `DockArea` / `TabBar`——①左右侧边栏与②编辑器 / 洞察 / mock 同属中央工作台**一个** DockArea（`crates/workbench/src/view/workspace.rs`），③结果集页签是每个编辑器 Tab 内嵌的独立 `WorkspaceDock`（`crates/app/src/editor_workspace/dock.rs`）；`result_panel/src/panel/tabs.rs` 是右栏详情页签、`insight/src/workspace/tab_strip.rs` 是洞察自建标签条（本刀未碰，列候选）。「不统一」根因是两个 DockArea 皮肤配置各自为政：中央 Dock 调了 `apply_tab_bar_settings`，内层 `WorkspaceDock::new` 只设 close/toggle、未应用 variant/max_width。#39-a 抽共享 `workbench_shell/src/dock_chrome.rs` 统一装配；#39-b 把源库 / 分析徽标移到 `#` 序号表头。弱边框观感、✕ 是否激活态常显属真机主观项，headless 无法判定，留 §9.8 清单验收；在真机看到前不盲改 `RESULT_ROW_NUMBER_WIDTH`，也不给结果工具栏额外加 `border_t`（vendor `TabBar` 自带底部 1px 弱分隔线，叠加会双线）。
+
 ### 9.4 刀 3b-1 开工前耦合点核查（2026-12-27 晚，行号随编辑漂移，以磁盘为准）
 
 `EditorResultHost` 当前是**单例深度耦合**，多页化必须逐处按页路由，不能只加 HashMap：
@@ -339,8 +341,53 @@ EditorResultHost（app，外层 Dock 面板 + Tab 会话聚合根，panel_name �
 
 **测试迁移（刀4d，`ed0e712b`）**：旧 `tests/editor_output_view.rs` 17 例不机械照搬——存储 / 回执分流由 `tests/editor_result_store.rs` 12 例承接，cells 状态机由 `editor_cell_outputs.rs` 内联 9 例承接，泵与「无宿主照样落库」由 `tests/editor_exec_pump.rs` 11 例（含 `a_receipt_lands_even_when_no_host_is_registered`）承接，非 SQL 统一宿主装配由 `tests/editor_gateway.rs`（`a_python_document_gets_the_unified_cells_host` 等）承接；面板投影缺口补 `editor_cells_output_panel.rs` 内联 6 例（快照内容判定、完成 / 失败卡顺序与卡头、执行中、取消 / 陈旧、折叠集合按句柄）。旧第 10–12 例（列 hook、本地排序、本地筛选）按去本地能力决策不迁移。
 
-**验证（2026-12-28）**：`cargo test -p rds-app --no-fail-fast` 33 个测试目标合计 **495 passed / 0 failed / 0 ignored**（其中 lib 146）；`cargo check -p rds-app --all-targets` 与 `-p rds-result-panel` 通过。真机 debug 包已构建并启动待验收（SQL 结果 / 日志、非 SQL 单元输出、关光收起、WHERE 草稿下发、`origin_sql` 打开来源 SQL）。
+**验证（2026-12-28）**：`cargo test -p rds-app --no-fail-fast` 33 个测试目标合计 **495 passed / 0 failed / 0 ignored**（其中 lib 146）；`cargo check -p rds-app --all-targets` 与 `-p rds-result-panel` 通过。刀 4 当时已构建 debug 包；后续用户真机点验后决定**刀 4 默认闭环**（SQL 结果 / 日志、非 SQL 单元输出、关光收起、WHERE 草稿下发、`origin_sql` 打开来源 SQL 等主路径通过），遗留视觉 / 交互统一项并入 #39 与刀 6 真机清单（§9.8），不再单独阻塞刀 4。
 
 **fmt 漂移（不夹带）**：仓库无 `rustfmt.toml`，`rust-toolchain.toml` 固定 1.100.0 / rustfmt 1.11.0；`cargo fmt --check -p rds-app` 对大量**本特性未触碰的存量文件**（如 `editor_keys.rs`、`sql_jump.rs`、`main.rs` 等）也报风格差异，属工具链升级后的全仓存量漂移。本刀只对新建文件 `editor_cells_output_panel.rs` 跑 rustfmt；`result_panel/src/panel/render.rs`、`examples/preview.rs` 两个纯折行改动是本刀文件的格式补全，拟单独 style 提交，不与功能提交混杂；全仓统一 fmt 另开 chore 评估（建议先定 rustfmt 版本 / 增加 `rustfmt.toml`），不在特性分支批量重排。
 
 **遗留**：#50 Dock 慢需 release 分段计时诊断（现有 release exe 为 2026-12-26 旧包，无分段证据不臆断根因）；#37 关 Tab 确认 A + 取消 / detach / 释放顺序；#39 标题栏 / 标签栏统一与弱边框（结果区先行，✕ 常显 / hover 口径并入）；#38 刀6 真机验收、文档回写收尾与本地合回 `main`（不 push）。
+
+### 9.7 刀 5 完成记录（2026-12-28，关 Tab 确认 / 取消 / 迟到终态回收）
+
+提交链（新→旧）：`96dc8c74` 刀5-3 静默回收执行态并丢弃迟到终态 → `7e61ddfe` 刀5-2 执行中关 Tab 确认并接入取消 → `850ae653` 刀5-1 单文档在途状态。（其间 `3c5cde1f` / `29c3cd72` / `802268ca` / `96e74f29` 为并行 result-panel 线提交，非本刀。）
+
+- **在途判定按文档而非全局**（`850ae653`）：`DocumentFace` 新增 `executing` 只读位，app 网关汇总该文档 inflight / batch / notebook 三类执行态；`Entry::is_executing` 按文档判定，避免误用全局 `pump.is_busy` 把其他文档的执行算到当前 Tab；补三表命中与他文档不误判单测，workbench 各测试 / 辅助构造点同步补字段。
+- **执行中关闭确认 A**（`7e61ddfe`）：seam `EditorGateway::cancel_execution` 经 app 既有 `cancel_run` 转发（受理口径沿用 `Ran::Delegated`）；关闭编排拆出执行中闸门，先弹「继续等待」（默认安全）/「取消并关闭」（Danger）；取消为异步请求，对话框如实说明「关闭 UI 不保证源库查询立即停止」。确认取消后复用事务 / 脏态后续闸门，避免重入被执行中框拦截；补齐 Fake / Recording / Seam 三个测试 mock。
+- **关闭后静默回收 + 迟到终态丢弃**（`96dc8c74`）：`ExecPump` 增关闭墓碑 `ClosedDocuments`，泵事件入口按文档整体丢弃已关文档的迟到事件（不计数 / 不落库 / 不审计 / 不续跑 / 不通知宿主），避免 `store.clear` 后结果复活、关闭后仍弹成功 / 失败通知或推进已销毁的批 / 逐格队列；`unregister` 清理宿主 `Weak` 登记，避免 hosts 累积死引用。`Entry::detach_execution` 关闭时摘 batch / notebook 本地排程（停续跑、幂等 `finish_run`）、清 inflight、泵 `mark_closed` + `unregister`，不重复发后端中断（「取消并关闭」闸门已在刀5-2 发过一次），也不弹警告。
+- **同文档重开**：同一 `DocKey` 重开时 `DocumentId` 复用，`open_and_report` 调 `reopen_document` 清墓碑，避免重开后新会话事件被上一轮墓碑误杀。
+- **边界 / 遗留**：跨重开且旧查询仍在跑的**代际竞态**（旧查询终态跨重开到达）需引入 generation 才能彻底解决，登记 #55，不在本刀扩大；「执行中再点执行 = 先取消旧再发新」（刀5b Q1-B）未实现，需先核实 DML / DDL 中途取消的事务后果，随 #55 或独立刀处理。切 Tab 隔离结果 / 选中 / 滚动 / 右栏 / 日志由每文档独立 `EditorResultHost` + 内层 `WorkspaceDock` + 订阅天然保证，无需额外状态搬运。
+
+### 9.8 #39 标题栏 / 标签栏统一 + 刀 6 自动化回归（2026-12-28）
+
+**#39-a 统一两个 DockArea 的标签栏 chrome（`47e35862`）**
+
+- 新增 `crates/workbench_shell/src/dock_chrome.rs`（**不读 settings** 的纯装配，避免 `workbench_shell → settings` 成环）：`tab_variant_from_setting(&str) -> TabVariant`（未知值回退 `Tab`）与 `apply_dock_chrome(&DockSkin, TabVariant, f32 max_width, &mut App)`，统一 `set_close_button_visible(true)` / `set_toggle_button_visible(false)` / `set_tab_bar_max_width` / `set_tab_variant`。
+- 中央工作台 `crates/workbench/src/view/actions.rs::apply_tab_bar_settings` 改为块内读 settings 后调共享函数，`workspace.rs` 删分散 set；内层结果 Dock `crates/app/src/editor_workspace/dock.rs::new` 同样块读 settings 并 apply，保留 `set_center_emptiable(true, …)`。默认 `tab_bar_variant="tab"`、`tab_bar_max_width=200.0`（`crates/settings/src/model/appearance.rs`），外观零变化。
+- 调查纠正「三套自建标签栏」初判：用户感知的三处标签栏底层都是 gpui-kit 原生 `DockArea` / `TabBar`——①左右侧边栏与②编辑器 / 洞察 / mock 同属中央工作台**一个** DockArea；③结果集页签是每个编辑器 Tab 内嵌的独立 `WorkspaceDock`。`result_panel/src/panel/tabs.rs` 是右栏详情页签，`insight/src/workspace/tab_strip.rs` 是洞察自建标签条（本刀未碰，列候选）。「不统一」根因是两个 DockArea 皮肤配置各自为政。
+
+**#39-b 源库 / 分析徽标移到 `#` 序号表头（`8e40fac3`）**
+
+- 权威语义用 `ExecChannel::origin()`（二值「源库」/「分析」，`runs_locally()` 把 `Accelerated` / `Federated` 归分析），**不用** `ResultEntry.analysis: bool`——后者是用户显式分析落表、决定是否摆刷新，语义不同，代码注释已写明不可互换。
+- 数据链：`ResultSyncInput.channel`（`result_panel/src/panel/data.rs`）→ `ResultGridDelegate::set_channel` → `panel/lifecycle.rs` sync 段；app 主投影 `editor_result_view.rs` 构造带 `channel`；`examples/preview.rs` 补 `Default`。
+- 渲染：`grid/header.rs::render_th` 仅在行号（`#`）列右端生成 `origin_badge`：`runs_locally()` 显示单字「析」（warning 色），否则「源」（primary 色）；样式照抄同文件 `type_badge`（浅底彩字、`px_1`、`rounded(px(3.))`、`text_size`、`flex_none`），**不改** `RESULT_ROW_NUMBER_WIDTH` 与列宽测量；corner 早退分支整格加 tooltip，文案物化为 `结果来源：{origin()}`。
+
+**弱边框 / ✕ 显隐调查结论（留真机，未盲改）**
+
+- vendor `TabBar` 在 Tab / Underline 变体下自带整条底部 1px 弱分隔线（`vendor/gpui-kit-1.1.0/crates/component/src/tab/tab_bar.rs`），结果工具栏**不应再加 `border_t`**，否则双线。
+- 结果页 `inner_padding() = false`（`editor_result_page.rs`），vendor `content_frame` 因此无顶部留白，排除「padding 造成工具栏与标题间隔」。
+- 结果工具栏是 `result_panel/src/grid/status.rs` 自绘高密度条（30px、`tab_bar` 底、仅 `border_b`），与统一容器 `workbench_shell/src/panel_toolbar.rs::PanelToolbar`（36px）口径不同；因 DBeaver 30px 几何与既有测试，本刀不强行替换，列真机观感项。
+- ✕ 显隐 vendor 已原生实现（`dock/tab_panel.rs` 私有 patch：关闭钮常驻占位但 `opacity(0.)`、group_hover 浮出，占位不抖宽；中键关闭、脏文档先询问）。历史「单页无 ✕」根因是 `center_emptiable=false` 致最后面板 `close_panel` 静默 return，已在 `dock.rs` 修。
+
+**刀 6 自动化回归（2026-12-28，本机 debug，`CARGO_BUILD_JOBS=1` / `RUST_TEST_THREADS=1`）**
+
+- `cargo test -p rds-ui-guard`：**6/6 通过**。
+- `cargo test -p rds-result-panel`：lib **604 passed** + `scroll_bench` **1 passed**（10 万行滚动帧预算），0 failed；`status.rs` 常量替换后复跑确认无回归。
+- `cargo test -p rds-app --no-fail-fast`：首轮暴露 #39-a 测试夹具缺口——内层 `WorkspaceDock::new` 读 `Settings` 全局状态，`editor_result_row_ops`（**0 passed / 9 failed**）、`editor_result_view`（**14 passed / 18 failed**，共 32）、`editor_workspace_dock`（**0 passed / 1 failed**）三个集成 target 均 panic `no state of type rds_settings::model::Settings exists`，其余 target 全绿（lib 149、`editor_gateway` 91、`editor_exec_pump` 11 等）。按 `tests/editor_gateway.rs` 既有口径在测试夹具显式摆 `Settings::default()`（不弱化生产契约、不用 try_global 容错）：`editor_exec_pump.rs` 抽文件内 `init_test_app` 并替换 11 处；`editor_result_row_ops.rs` 入共享 `boot()`；`editor_result_view.rs` 同样抽 `init_test_app` 替换 19 处；`editor_workspace_dock.rs` 测试开头内联注册。复跑 **row_ops 9 / result_view 32 / workspace_dock 1 全绿**，pump 11 例保持绿。
+- `cargo test -p rds-workbench --no-fail-fast`：lib **353 passed** 与其余集成 target 全绿；仅 #54 两个**刀5 / #39 之前已存在的基线红**，与本特性无关，不谎称全绿、不夹修：
+  1. `connection_render_matrix::outline_section_collapses_from_its_whole_title_row`：panic 缺 ElementId `conn-sec-body-conn`（注册路径停在 dialog 层，疑似 gpui-kit 1.1.0 升级后 headless 对话框 scope / 帧语义失修；该测试最后更新 2026-11-22）。
+  2. `data_source_lifecycle::network_profile_secrets_are_encrypted_and_masked_in_list`：断言「解析需拿到明文」`left: "AES:…"`（密文）vs `right: "jump-secret"`，疑似测试密钥 / 解密路径（同 binary 其余 28 例含其他 secret 用例通过）。
+- ui-guard 基线处置：`editor_output_log_panel.rs` 未读红点两个尺寸提为 `LOG_DOT_SIZE` / `LOG_DOT_TOP_OFFSET` 常量；`result_panel/src/grid/status.rs` 展开态裸 `px(3.)` 改引用既有 `ui::RESULT_TOOLBAR_PADDING`（同值单源，无视觉变化）；`result_panel/src/column_browser.rs` 四张元数据列宽（已按列枚举集中，后续令牌化进 `result_panel/ui.rs`）与上述红点常量在 `workspace_ui_contract.rs` BASELINE 登记并写中文理由。**已知扫描器盲区**：guard 遇文件中部首个 `#[cfg(test)]` 即 `break`，`grid/header.rs` 本次徽标 px 位于该标记之后被漏扫（guard 报 0）；本刀不改扫描器（改它需重校全仓基线，风险大），登记遗留。
+
+**真机验收（自动化不覆盖主观视觉项）**：#39 弱边框深浅、✕ 是否需要激活态常显（当前 hover 浮出 + 占位不抖）、`#` 表头「源 / 析」单字徽标与 tooltip、行号列是否需因徽标加宽、结果工具栏与标题行间隔，均需 `cargo run -p rds-app` 真机截图确认；真机确认前不盲改 `RESULT_ROW_NUMBER_WIDTH`，也不给结果工具栏加 `border_t`。完整可勾验清单见交付对话与 §6.2。
+
+**提交与合入边界**：刀 6 回归修复按文件定向分提交（app 测试夹具 / ui-guard 合规 / 文档回写），**不夹带**并行 analytics 文档线——工作区 `result-set-discussion-minutes-2026-12-27.md` 的未提交改动与两个 untracked `docs/architecture/analytics_resource/*.md` 一律不 add。合回 `main` 与 push 均需用户明确授权；合前协调 linked worktree `D:\RdataStation\RDS\rds-main-rel`（检出 `main`）。
