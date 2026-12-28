@@ -11,9 +11,9 @@
 //! 为什么一个版本一份 parquet、按内容 hash 去重：同一张表被反复归档时内容不变就
 //! 不重复占盘；「恢复历史版本」只改 manifest 指向，不复制字节（方案 §3.3）。
 //!
-//! **本模块只负责写与读表达式**，不决定"什么时候用 Parquet 存"——把
-//! `archive_table` 的快照从 `rds_archive` 表切到这里的决定，要等读取面
-//! （检出 / 详情 / 升级 / 面板）同时认两种形态之后再翻，避免半可用状态。
+//! **本模块只负责写、读与导出**，不决定"什么时候用 Parquet 存"：**2026-12-10 起全局**表快照
+//! 就是这里的 parquet（`table_snapshots.storage = 'parquet'`，`analytics_table = cas:<sha256>`）；
+//! 项目侧 `storage = 'table'` 的 `rds_archive.arc_*` 只作存量。
 //!
 //! 设计出处：`docs/architecture/database/engine-project-root-and-parquet-assets.md` §3。
 

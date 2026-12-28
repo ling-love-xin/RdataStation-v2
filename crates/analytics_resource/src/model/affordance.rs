@@ -130,7 +130,7 @@ pub fn can_promote(ctx: &ActionContext) -> bool {
 
 /// 分发到本项目：全局行、本体在位（表被删了但登记还在时 COPY 必失败）、单选、项目非只读。
 ///
-/// 注意**不**要求 `has_payload`：分析表型全局行的本体在全局 DuckDB 里，`file_rel_path`
+/// 注意**不**要求 `has_payload`：分析表型全局行的本体是 CAS parquet 快照，`file_rel_path`
 /// 本就是空——要求它会把最常分发的那一类挡掉。
 pub fn can_distribute(ctx: &ActionContext) -> bool {
     ctx.scope == RowScope::Global

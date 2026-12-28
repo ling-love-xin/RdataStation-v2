@@ -125,7 +125,8 @@
 「订单明细 · 2026-11-15 10:30:00」——描述被抹成 `tmp` 的话，一屏几十张表全叫同一个名字。
 
 连带的口径变化：**升级冲突只剩登记层**（`StaleBase` / `Conflict` 都判在登记与 head 版本上）；
-**覆盖 = 同一 `asset_id` 追加一版**（`append_global_table` 更新 head，不再软删旧登记），版本链按同名接续。
+**覆盖 = 同一 `asset_id` 追加一版**（`append_global_table` 更新 head，不再软删旧登记），版本链按同名接续；
+内容（`manifest_id`）与当前一致时短路返回当前版、不追加（`global/promote.rs` 的 `previous.manifest_id == manifest.manifest_id` 分支）。
 
 > **2026-12-10 更新（全局 DuckDB 库退役）**：全局表资产的快照只剩一种可读形态——CAS 里的
 > parquet。历史上面向 `rds_global` 的读取路径已删：表形态存量行的 `present()` 恒 `false`、

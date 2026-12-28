@@ -13,7 +13,7 @@ use shared::error::{CommonError, CoreError};
 
 use super::{ConflictContext, Job, OpOutcome, SQLITE_POOL_SIZE, jobs};
 
-/// 一次「升级到全局」任务（§13：项目 → 全局，表 + 版本信息进全局 DuckDB）。
+/// 一次「升级到全局」任务（§13：项目 → 全局，内容冻结成 CAS parquet 快照 + 全局登记库版本行）。
 pub(crate) struct PromoteJob {
     pub(crate) project_root: PathBuf,
     pub(crate) request: crate::global::PromoteRequest,

@@ -370,7 +370,7 @@ async fn load_project_version_diff(job: &VersionDiffJob) -> Result<VersionDiffRo
     })
 }
 
-/// 全局侧版本对比：表读全局快照 + 全局 DuckDB；文件读全局 CAS 的 manifest 内容。
+/// 全局侧版本对比：表读全局 parquet 快照；文件读全局 CAS 的 manifest 内容。
 async fn load_global_version_diff(job: &VersionDiffJob) -> Result<VersionDiffRows, String> {
     let store = crate::global::GlobalInstanceStore::production()
         .await

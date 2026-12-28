@@ -167,7 +167,7 @@ impl ListDelegate for ArchiveListDelegate {
             ));
         }
         let row = self.row_at(ix)?.clone();
-        // 全局行（§13）：本体在全局 DuckDB / 全局登记，项目侧动作一律不可用。
+        // 全局行（§13）：本体在全局 CAS / 全局登记，项目侧动作一律不可用。
         let is_global = row.scope == crate::model::RowScope::Global;
         let multi_count = self.multi_ids.len();
         let multi_selected = self.multi_selected(&row.id);

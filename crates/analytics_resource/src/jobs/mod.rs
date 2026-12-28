@@ -154,7 +154,7 @@ pub enum OpOutcome {
     TagDone { note: String },
     /// 分组动作完成（建 / 改名 / 删 / 移动，`note` 已是一句有信息量的话）。
     GroupDone { note: String },
-    /// 已升级到全局：显示名 / 版本（§13，表 + 版本信息进全局 DuckDB）。
+    /// 已升级到全局：显示名 / 版本（§13；2026-12-10 起本体是 CAS parquet 快照，全局 DuckDB 已退役）。
     Promoted { name: String, version: i32 },
     /// 已从全局分发到当前项目：显示名 / 版本 / 形态（表 or 文件）。
     Distributed {

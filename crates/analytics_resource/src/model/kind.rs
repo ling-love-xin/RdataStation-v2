@@ -8,7 +8,7 @@ pub enum RowScope {
     /// 项目实例（登记在项目 SQLite，数据在项目 DuckDB / resources/）。
     #[default]
     Project,
-    /// 全局实例（登记在全局 SQLite 镜像表，数据在全局 DuckDB）。
+    /// 全局实例（登记在全局 SQLite 镜像表；本体是全局 CAS——表型 parquet 快照、文件型 CAS 对象）。
     Global,
 }
 

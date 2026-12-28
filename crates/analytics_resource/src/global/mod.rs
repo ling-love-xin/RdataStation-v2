@@ -102,7 +102,7 @@ pub struct GlobalFileForkOutcome {
 /// 升级请求（项目 → 全局）。
 #[derive(Debug, Clone)]
 pub struct PromoteRequest {
-    /// 升级后的显示名 = 全局 DuckDB 表名（冲突检测 / 分发定位都靠它）。
+    /// 升级后的显示名 = 全局登记名（冲突检测 / 分发定位都靠它；不再是全局库表名）。
     pub name: String,
     /// 本体种类：数据文件（映射出表）/ 文件资产（CAS，不建表）。
     pub kind: PromoteKind,
