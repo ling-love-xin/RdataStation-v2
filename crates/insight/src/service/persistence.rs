@@ -843,42 +843,41 @@ async fn sample_from_editor_source(
 ) -> Result<SampleOutcome, CoreError> {
     let fingerprint = editor_base_fingerprint(source, scan_sql);
 
-    if let Some(fingerprint) = fingerprint {
-        if let Some(base) = take_cached_editor_base(fingerprint) {
-            let duckdb = insight_engine::get_or_create_duckdb()?;
-            let conn = duckdb.lock().map_err(|e| {
-                CoreError::common(CommonError::General(format!("DuckDB lock error: {e}")))
-            })?;
+    if let Some(fingerprint) = fingerprint
+        && let Some(base) = take_cached_editor_base(fingerprint)
+    {
+        let duckdb = insight_engine::get_or_create_duckdb()?;
+        let conn = duckdb.lock().map_err(|e| {
+            CoreError::common(CommonError::General(format!("DuckDB lock error: {e}")))
+        })?;
 
-            if insight_base_table_exists(&conn, &base.table)? {
-                if let Some(task) = task {
-                    task.set_running(shared::task::TaskProgress::new("生成洞察样本").with_note(
-                        format!(
-                            "复用过滤基础表 {}（{} 行），按新的取样参数生成样本…",
-                            base.table, base.rows
-                        ),
-                    ));
-                }
-
-                let (table, notice) =
-                    create_sample_from_base(&conn, &base.table, base.rows, config)?;
-                return Ok(SampleOutcome {
-                    table,
-                    notice,
-                    sampling: crate::store::SnapshotSampling {
-                        source_rows: Some(base.rows),
-                        sampled_rows: None,
-                        bytes: None,
-                        mode: Some(sampling_mode_label(config)),
-                        seed: config.seed,
-                        truncated: false,
-                    },
-                });
+        if insight_base_table_exists(&conn, &base.table)? {
+            if let Some(task) = task {
+                task.set_running(shared::task::TaskProgress::new("生成洞察样本").with_note(
+                    format!(
+                        "复用过滤基础表 {}（{} 行），按新的取样参数生成样本…",
+                        base.table, base.rows
+                    ),
+                ));
             }
 
-            // TTL / 手动清理可能已经删掉物理表；摘掉失效缓存后按新阶段重新续取。
-            invalidate_cached_editor_base(fingerprint);
+            let (table, notice) = create_sample_from_base(&conn, &base.table, base.rows, config)?;
+            return Ok(SampleOutcome {
+                table,
+                notice,
+                sampling: crate::store::SnapshotSampling {
+                    source_rows: Some(base.rows),
+                    sampled_rows: None,
+                    bytes: None,
+                    mode: Some(sampling_mode_label(config)),
+                    seed: config.seed,
+                    truncated: false,
+                },
+            });
         }
+
+        // TTL / 手动清理可能已经删掉物理表；摘掉失效缓存后按新阶段重新续取。
+        invalidate_cached_editor_base(fingerprint);
     }
 
     if let Some(task) = task {

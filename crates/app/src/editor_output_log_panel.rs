@@ -218,7 +218,7 @@ impl Render for OutputLogPanel {
             .secondary()
             .label("清空")
             .on_click(move |_, _window, cx| {
-                let _ = this.update(cx, |panel, cx| panel.clear_log(cx));
+                this.update(cx, |panel, cx| panel.clear_log(cx));
             });
 
         let body = if entries.is_empty() {

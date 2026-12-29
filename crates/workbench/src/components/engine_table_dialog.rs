@@ -316,7 +316,7 @@ fn launch_materialize_job(
             }
         }
 
-        let _ = cx.update(move |cx| {
+        cx.update(move |cx| {
             if outcome.is_ok() {
                 shared_done.say(
                     if persistent {
@@ -480,10 +480,8 @@ fn finalize_persistent_staged(
         Ok(())
     });
 
-    if let Err(error) = promote {
-        // 不提前删源临时表：提升失败时它是用户数据和排障现场。
-        return Err(error);
-    }
+    // 不提前删源临时表：提升失败时它是用户数据和排障现场。
+    promote?;
     if consume {
         let _ = engine::duckdb::instance::current().map(|instance| instance.drop_temp(name));
     }

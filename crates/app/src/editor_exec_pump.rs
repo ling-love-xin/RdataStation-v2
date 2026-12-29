@@ -342,13 +342,13 @@ impl ExecPump {
                             pumped.captured += 1;
                             // 主查询失败已转为消息卡（不占结果槽）；失败原文仍进 failures，
                             // 供失败回流 / 诊断日志使用。取消不算失败。
-                            if matches!(kind, ResultKind::Error) {
-                                if let Some(reason) = failure_reason.take() {
-                                    pumped.failures.push(Failure {
-                                        document: document.clone(),
-                                        reason,
-                                    });
-                                }
+                            if matches!(kind, ResultKind::Error)
+                                && let Some(reason) = failure_reason.take()
+                            {
+                                pumped.failures.push(Failure {
+                                    document: document.clone(),
+                                    reason,
+                                });
                             }
                         }
                         Recorded::Table { sets, .. } => {

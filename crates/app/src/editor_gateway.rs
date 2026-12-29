@@ -1788,7 +1788,7 @@ impl AppEditorGateway {
                         // “点下到终态回执”的整段库往返（此前这段时间界面零反馈，用户会连点）。
                         // 命令 sink 同步栈内不能重入 update 同一视图（同失败出口），排到本帧之后。
                         if matches!(&ran, Ran::Submitted { .. })
-                            && crate::editor_run::RunCommand::parse(tag.as_ref()).is_some()
+                            && crate::editor_run::RunCommand::parse(tag).is_some()
                         {
                             let views = Rc::clone(&notice_views);
                             let id = command_id.clone();

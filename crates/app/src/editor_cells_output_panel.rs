@@ -712,12 +712,16 @@ mod tests {
 
     #[test]
     fn table_or_rendered_lines_count_as_content() {
-        let mut table = OutputSnapshot::default();
-        table.has_table = true;
+        let table = OutputSnapshot {
+            has_table: true,
+            ..Default::default()
+        };
         assert!(table.has_content());
 
-        let mut card = OutputSnapshot::default();
-        card.lines = Some(render_output(&Outcome::Message("影响 0 行".to_string())));
+        let card = OutputSnapshot {
+            lines: Some(render_output(&Outcome::Message("影响 0 行".to_string()))),
+            ..Default::default()
+        };
         assert!(card.has_content(), "有正文卡片也算有内容");
     }
 

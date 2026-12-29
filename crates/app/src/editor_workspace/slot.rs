@@ -138,10 +138,10 @@ impl WorkspaceSlots {
     /// 首次创建且工作区还没有活动页时激活它；已有活动页（如正在看结果网格）时不抢活动，
     /// 是否自动切页由宿主的失败路由策略显式调用 [`Self::activate`] 决定。
     pub fn ensure_aux(&mut self, aux: AuxKind) -> SlotId {
-        if let Some(id) = self.aux.get(&aux) {
-            if self.slots.contains_key(id) {
-                return *id;
-            }
+        if let Some(id) = self.aux.get(&aux)
+            && self.slots.contains_key(id)
+        {
+            return *id;
         }
         let id = SlotId::next();
         let state = SlotState {
@@ -199,10 +199,10 @@ impl WorkspaceSlots {
         let state = self.slots.get(&id).cloned().ok_or(SlotError::NotFound)?;
 
         self.slots.remove(&id);
-        if let Some(aux) = state.kind.aux_kind() {
-            if self.aux.get(&aux) == Some(&id) {
-                self.aux.remove(&aux);
-            }
+        if let Some(aux) = state.kind.aux_kind()
+            && self.aux.get(&aux) == Some(&id)
+        {
+            self.aux.remove(&aux);
         }
         let pos = self.order.iter().position(|x| *x == id);
         if let Some(pos) = pos {
@@ -272,10 +272,10 @@ impl WorkspaceSlots {
     }
 
     fn set_active_flag(&mut self, id: Option<SlotId>, active: bool) {
-        if let Some(id) = id {
-            if let Some(state) = self.slots.get_mut(&id) {
-                state.active = active;
-            }
+        if let Some(id) = id
+            && let Some(state) = self.slots.get_mut(&id)
+        {
+            state.active = active;
         }
     }
 }

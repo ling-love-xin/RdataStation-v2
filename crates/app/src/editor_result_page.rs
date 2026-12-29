@@ -262,7 +262,7 @@ impl DockPanel for ResultPagePanel {
             let action = entry.action;
             let label = entry.label;
             menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                let _ = host.update(cx, |host, cx| {
+                host.update(cx, |host, cx| {
                     host.run_page_menu_action(slot, action, window, cx);
                 });
             }));

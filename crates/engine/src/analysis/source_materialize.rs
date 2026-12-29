@@ -244,24 +244,25 @@ fn source_segment_options(
     session_id: Option<&str>,
     schema: Option<&str>,
 ) -> crate::services::sql_service::SqlExecuteOptions {
-    let mut options = crate::services::sql_service::SqlExecuteOptions::default();
-    options.record_history = false;
-    options.use_transaction = false;
-    // 不额外施加首屏超时；环境策略仍可对单段执行设置超时。
-    options.timeout_ms = None;
-    options.use_cache = false;
-    options.schema = schema.map(str::to_string);
-    options.dml_confirmed = false;
-    options.fetch_all = true;
-    options.after_row = None;
-    options.session_id = session_id.map(str::to_string);
-    options.fetch_budget = Some(FetchAllBudget {
-        rows: u64::MAX,
-        bytes: SEGMENT_BYTE_BUDGET,
-    });
-    options.fetch_resume_at = Some(start);
-    options.params = None;
-    options
+    crate::services::sql_service::SqlExecuteOptions {
+        record_history: false,
+        use_transaction: false,
+        // 不额外施加首屏超时；环境策略仍可对单段执行设置超时。
+        timeout_ms: None,
+        use_cache: false,
+        schema: schema.map(str::to_string),
+        dml_confirmed: false,
+        fetch_all: true,
+        after_row: None,
+        session_id: session_id.map(str::to_string),
+        fetch_budget: Some(FetchAllBudget {
+            rows: u64::MAX,
+            bytes: SEGMENT_BYTE_BUDGET,
+        }),
+        fetch_resume_at: Some(start),
+        params: None,
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]

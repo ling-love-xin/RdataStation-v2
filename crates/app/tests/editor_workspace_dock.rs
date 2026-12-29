@@ -80,7 +80,7 @@ fn dock_attaches_selects_and_removes_pages(cx: &mut TestAppContext) {
     // 由 `add_window_view` 返回的 `VisualTestContext` 提供（与 editor_gateway 测试同模式）。
     let (_, cx) = cx.add_window_view(|window, cx| Root::new(cx.new(|_| Blank), window, cx));
 
-    let mut dock = cx.update(|window, cx| WorkspaceDock::new(window, cx));
+    let mut dock = cx.update(WorkspaceDock::new);
     assert!(dock.is_empty());
     assert_eq!(dock.len(), 0);
 

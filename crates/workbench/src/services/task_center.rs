@@ -209,10 +209,10 @@ fn progress_detail(progress: &shared::task::TaskProgress) -> String {
         parts.push(human_bytes(bytes));
     }
 
-    if let Some(note) = &progress.note {
-        if !note.is_empty() {
-            parts.push(note.clone());
-        }
+    if let Some(note) = &progress.note
+        && !note.is_empty()
+    {
+        parts.push(note.clone());
     }
 
     if parts.is_empty() {

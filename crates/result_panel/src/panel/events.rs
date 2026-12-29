@@ -3228,7 +3228,7 @@ impl ResultPanel {
     pub fn origin_sql(&self) -> Option<&str> {
         self.origin_result_sql
             .as_deref()
-            .or_else(|| self.result_sql.as_deref())
+            .or(self.result_sql.as_deref())
     }
 
     /// 【R6 段大小】「取下一段」一次取多少行（宿主下发给 `ExecTarget::Segment { limit }`）
