@@ -202,12 +202,6 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
             let Some(entry) = entry.filter(|item| item.has_grid()) else {
                 return Plan::Refused("这份结果没有可重跑的 SQL".to_string());
             };
-            if entry.analysis {
-                // 分析结果是当时那份已抓行算出来的，它的 SQL 跑不回原表
-                return Plan::Refused(
-                    "分析结果是当时那份已抓行算出来的，没有可重跑的源查询".to_string(),
-                );
-            }
             Plan::Run(SqlRun {
                 sql: entry.sql.clone(),
                 placement: Placement::Replace,
@@ -229,11 +223,6 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
             let Some(entry) = entry.filter(|item| item.has_grid()) else {
                 return Plan::Refused("这份结果没有可计数的查询".to_string());
             };
-            if entry.analysis {
-                return Plan::Refused(
-                    "分析结果是当时那份已抓行算出来的，它的 SQL 数不到源表总行数".to_string(),
-                );
-            }
             match rewrite_as_count(&entry.sql) {
                 Ok(rewritten) => Plan::Run(SqlRun {
                     sql: rewritten.sql,
@@ -616,11 +605,6 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
             let Some(entry) = entry.filter(|item| item.has_grid()) else {
                 return Plan::Refused("这份结果没有可续取的网格".to_string());
             };
-            if entry.analysis {
-                return Plan::Refused(
-                    "分析结果是当时那份已抓行算出来的，续取拿不回它的源数据".to_string(),
-                );
-            }
             if !entry.can_fetch_more() {
                 return Plan::Refused("已经取完了：这份结果没有更多行".to_string());
             }
@@ -655,11 +639,6 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
             let Some(entry) = entry.filter(|item| item.has_grid()) else {
                 return Plan::Refused("这份结果没有可重抓的网格".to_string());
             };
-            if entry.analysis {
-                return Plan::Refused(
-                    "分析结果是当时那份已抓行算出来的，重抓全部取不回它的源数据".to_string(),
-                );
-            }
             Plan::Run(SqlRun {
                 sql: entry.sql.clone(),
                 placement: Placement::Replace,

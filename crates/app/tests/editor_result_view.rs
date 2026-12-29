@@ -189,25 +189,6 @@ fn a_table_entry_fills_tabs_toolbar_grid_and_export() {
     assert!(!input.insight_available, "洞察端口 3-4b-2 才接");
 }
 
-/// 【刀 10】二次分析的回执：落成新的一份、条目带 `analysis` 标记。
-///
-/// 旧标签条的「分析」徽标已随刀3c 删除（页签由内层 Dock 承载）；权威事实是条目上的
-/// `analysis` 标记——分析结果 `channel` 仍是 `Source`（进程内 DuckDB 没有独立通道档），
-/// 刷新 / 取段等动作据 `analysis` 拒绝，不能只看通道。
-#[test]
-fn an_analysis_receipt_lands_a_new_set_badged_analysis() {
-    let store = landed(&[table_envelope(
-        "SELECT count(*) AS \"行数\" FROM tmp_q_demo",
-        Placement::Analysis,
-    )]);
-    let input = sync_input(&doc(), store.store(), &EditInputs::default());
-    assert!(input.grid.is_some(), "分析结果仍投影成网格");
-
-    let entry = store.store().active(&doc()).expect("落了一份");
-    assert!(entry.analysis, "条目必须带标记：刷新 / 取段要拒");
-    assert_eq!(entry.channel, ExecChannel::Source, "落位不变，通道仍为源库");
-}
-
 /// 失败回执（刀 4 新合同）：不进结果槽、不投影网格 / 结果内错误卡，原文追加到按文档日志。
 ///
 /// 旧的 `toolbar.failed` + `error_card` 投影只服务“`ResultStore` 内存在 failed 条目”的链路；

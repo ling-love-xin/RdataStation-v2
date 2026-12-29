@@ -22,8 +22,6 @@ use result_panel::store::{ResultEntry, ResultPlacement, Rows};
 /// 所记的第二处 borrow + clone 峰值双份）。调用方要复用信封须自行 clone。
 pub fn entry_of(envelope: Envelope) -> Option<ResultEntry> {
     let (document, elapsed_ms, outcome, meta) = envelope.into_parts();
-    // 本地二次分析的回执：落位是「新开一份」，条目还要带 `analysis` 标记（刷新 / 取段要拒）
-    let analysis = meta.placement == Placement::Analysis;
     // 【K5】端口已落表的回执：表名与行数先取出来（`meta` 其余字段逐个 move 进条目）
     let spill = meta.spill.clone();
     match outcome {
@@ -56,8 +54,7 @@ pub fn entry_of(envelope: Envelope) -> Option<ResultEntry> {
             .with_has_more(meta.has_more)
             .with_fetch(fetch)
             .with_connection(meta.connection)
-            .with_channel(meta.channel)
-            .with_analysis(analysis);
+            .with_channel(meta.channel);
             // 【D1a-2c】落表收尾：列类型 / NULL 位图都补齐之后才判（建表要用真实类型）。
             // 阈值内仍是内存档（行为零变化）；超阈值把行搬进本地 DuckDB，失败回退内存并记降级原因。
             //
@@ -72,8 +69,7 @@ pub fn entry_of(envelope: Envelope) -> Option<ResultEntry> {
         Outcome::Error(text) => Some(
             ResultEntry::failure(document, meta.sql, text, elapsed_ms.unwrap_or(0))
                 .with_connection(meta.connection)
-                .with_channel(meta.channel)
-                .with_analysis(analysis),
+                .with_channel(meta.channel),
         ),
         _ => None,
     }
@@ -89,8 +85,6 @@ pub fn placement_of(placement: Placement) -> Option<ResultPlacement> {
     Some(match placement {
         Placement::Replace => ResultPlacement::Replace,
         Placement::NewSet => ResultPlacement::NewSet,
-        // 本地二次分析：落位就是「新开一份」，分析属性由 `entry_of` 另外标（见该函数）
-        Placement::Analysis => ResultPlacement::NewSet,
         Placement::Append => ResultPlacement::Append,
         Placement::NoSet => return None,
         // 计数回执同样不进槽：`EditorResultStore::record` 在调本函数前就把它截走，

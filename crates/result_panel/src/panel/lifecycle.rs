@@ -487,7 +487,6 @@ impl ResultPanel {
             state_history: Vec::new(),
             history_pos: 0,
             exec_sql: None,
-            result_is_analysis: false,
             // 【自动刷新】出厂关闭、间隔未配置（对齐 DBeaver `RefreshSettings.java:26` 的
             // `refreshInterval = 0`；开启与间隔由刷新钮箭头菜单设置，定时重跑归宿主）
             auto_refresh_enabled: false,
@@ -948,7 +947,6 @@ impl ResultPanel {
         // 【状态历史】每份同步进来的结果 SQL 记一条状态（去重 / 截断前向由它自己管）
         self.note_state_sql();
         self.result_can_copy = input.can_copy;
-        self.result_is_analysis = input.is_analysis;
         self.export_ctx = input.export_ctx;
         self.pending_changes = input.pending_changes;
         self.committing = input.committing;

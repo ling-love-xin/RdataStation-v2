@@ -70,14 +70,6 @@ fn refresh_without_result_is_refused() {
     assert!(matches!(refused, Plan::Refused(_)), "没有结果集就没有可重跑的东西");
 }
 
-#[test]
-fn refresh_of_analysis_result_is_refused() {
-    // 分析结果是当时那份已抓行算出来的，它的 SQL 跑不回原表——如实拒绝，不假装能刷新
-    let item = entry("select 1", Some("c1")).with_analysis(true);
-    let refused = plan(&ResultRequest::Refresh, Some(&item), &PanelFacts::default());
-    assert!(matches!(refused, Plan::Refused(_)));
-}
-
 // ---------------- 按条件重查 ----------------
 
 #[test]
@@ -387,18 +379,6 @@ fn fetch_more_without_more_is_refused_not_rerun() {
 }
 
 #[test]
-fn fetch_more_of_analysis_result_is_refused() {
-    // 分析结果是当时那份已抓行算出来的，续取拿不回它的源数据
-    let item = entry("select 1", Some("c1"))
-        .with_analysis(true)
-        .with_has_more(true);
-    assert!(matches!(
-        plan(&ResultRequest::FetchMore, Some(&item), &PanelFacts::default()),
-        Plan::Refused(_)
-    ));
-}
-
-#[test]
 fn fetch_all_reruns_everything_and_replaces_the_slot() {
     // 取全部 = 从头取到底 + `Replace`：引擎口径是「取全部时 after_row 作废」，
     // 接在已加载段后面（Append）会整段重行——落位必须是原位换掉
@@ -461,16 +441,6 @@ fn row_count_runs_a_count_query_without_touching_the_slot() {
 fn row_count_without_result_is_refused() {
     assert!(matches!(
         plan(&ResultRequest::CountRows, None, &PanelFacts::default()),
-        Plan::Refused(_)
-    ));
-}
-
-#[test]
-fn row_count_of_analysis_result_is_refused() {
-    // 分析结果是当时那份已抓行算出来的：它的 SQL 数不到源表总行数，如实拒绝
-    let item = entry("select 1", Some("c1")).with_analysis(true);
-    assert!(matches!(
-        plan(&ResultRequest::CountRows, Some(&item), &PanelFacts::default()),
         Plan::Refused(_)
     ));
 }

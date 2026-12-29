@@ -173,14 +173,9 @@ pub struct ResultSyncInput {
     pub origin_sql: Option<String>,
     /// 有没有可复制的东西（没网格不摆复制 / 转置 / 导出）
     pub can_copy: bool,
-    /// 当前选中结果是本地分析产物（不摆「刷新」）
-    pub is_analysis: bool,
     /// 这份结果的执行通道（权威来源二值：`Source` = 源库，加速 / 联邦 = 分析）。
     ///
-    /// 只用于结果网格 `#` 序号表头的来源徽标与悬停提示；与 [`Self::is_analysis`]
-    /// （用户主动发起的分析落表、决定是否摆「刷新」）语义不同，二者不可互相替代：
-    /// 加速 / 联邦通道跑在本机 DuckDB 上，按 `ExecChannel::origin` 归为「分析」，
-    /// 但不一定是用户显式发起的分析落表。
+    /// 只用于结果网格 `#` 序号表头的来源徽标与悬停提示。
     pub channel: ::exec_channel::ExecChannel,
     /// 这份结果能不能编辑（入口级判据；双击进编辑 / 标脏都看它）
     pub editable: bool,
@@ -475,7 +470,6 @@ pub struct ResultPanel {
     /// 宿主最近一次实际下发重查的 SQL（可能是包装后的筛选查询）；
     /// 供执行回执、复制端口和宿主同步使用。`None` = 尚未记录实际执行 SQL。
     pub(crate) exec_sql: Option<String>,
-    pub(crate) result_is_analysis: bool,
     /// 【自动刷新】刷新钮箭头菜单记下的开启态（DBeaver `AutoRefreshControl.autoRefreshEnabled`，
     /// `AutoRefreshControl.java:50`）。**UI 态与定时器都在面板**：改态即重排（代际见
     /// `auto_refresh_epoch`），到点只入队 `ResultRequest::Refresh`，执行仍归宿主。
