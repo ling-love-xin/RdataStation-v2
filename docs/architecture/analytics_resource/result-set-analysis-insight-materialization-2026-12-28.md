@@ -1,8 +1,8 @@
 # 结果集候选值与分析/洞察物化任务流（2026-12-28）
 
-> 状态：**分析主链路已完成第一版后台化；洞察源查询可直通探查窗，编辑器会话源已具备进程内阶段 A 过滤基础表复用，源取样/多源取样任务已接入工作台全局任务中心；显式关闭清理、本地完整结果分支统一和其余洞察评估作业接入仍待实施**。本文从 `docs/architecture/editor/result-set-discussion-minutes-2026-12-27.md` §14 摘出，便于单独跟踪。
+> 状态：**分析主链路已完成第一版后台化，更早的“当前已加载行 → 自定义分析 SQL → 本地二次分析结果页”入口、执行器和不可刷新标记层已删除；洞察源查询可直通探查窗，编辑器会话源已具备进程内阶段 A 过滤基础表复用，源取样/多源取样任务已接入工作台全局任务中心；显式关闭清理、本地完整结果分支统一和其余洞察评估作业接入仍待实施**。本文从 `docs/architecture/editor/result-set-discussion-minutes-2026-12-27.md` §14 摘出，便于单独跟踪。
 >
-> 若本文与早期讨论纪要中的「分析前先获取全部」「分析先同步物化再弹命名窗」「传输预算到点先询问是否继续」等实现记录冲突，以本文为准；历史纪要保留时间线，不回改。#90 移除了未抓完源结果进入洞察探查窗前的同步物化拦截；#91 先闭合编辑器会话源的阶段 A/B 分离与采样参数复用，不代表所有洞察来源、面板关闭即时清理或本地完整结果分支都已统一。2026-12-29 的 `5813e55e` 进一步删除 app 层旧「源库全量分析范围询问 + 传输预算暂停 + `run_source_full_analysis`」路径，分析命名确认后的续取与写入统一走 `engine_materialize_job()` / `materialize_source_blocking()`。
+> 若本文与早期讨论纪要中的「分析前先获取全部」「分析先同步物化再弹命名窗」「传输预算到点先询问是否继续」「对已加载行运行自定义分析 SQL」等实现记录冲突，以本文为准；历史纪要保留时间线，不回改。#90 移除了未抓完源结果进入洞察探查窗前的同步物化拦截；#91 先闭合编辑器会话源的阶段 A/B 分离与采样参数复用，不代表所有洞察来源、面板关闭即时清理或本地完整结果分支都已统一。2026-12-29 的 `5813e55e` 删除 app 层旧「源库全量分析范围询问 + 传输预算暂停 + `run_source_full_analysis`」路径；`4b2cc418` 删除旧自定义 SQL 分析入口与执行链，`903b53e6` 删除无生产者的 `Placement::Analysis` / `ResultEntry.analysis` / `ResultSyncInput.is_analysis` 标记层。分析命名确认后的续取与写入统一走 `engine_materialize_job()` / `materialize_source_blocking()`。
 >
 > **2026-12-29 补充拍板**：① 第一版全量取数不设行数或传输量上限；② 结果集分析/洞察只面向可安全重跑的 `SELECT` 结果，其他结果不提供这两个入口；③ 洞察明确分成「全量取数落隐藏表」和「按洞察参数决定画像数据量」两步；④ 取数/写入进度第一版放任务中心。
 >
@@ -203,9 +203,9 @@
    - 补「同一数据重复打开不重复扫描」「追加/重查后失效」「纯列宽列序变化不失效」测试。
 
 6. **文档与注释清理**
-   - 【2026-12-29 已完成第一刀】删除 `editor_result_actions.rs`、`editor_result_analysis.rs`、`editor_result_view.rs` 中旧源库全量分析询问、传输预算暂停弹窗和不可达状态；本文同步标明 #86/#87 批次 sink 与任务中心才是分析主路径。
-   - 【待产品口径确认】结果网格右键中更早的“只用当前已抓行运行自定义分析 SQL”链路（`ResultRequest::Analysis/AnalysisCustom`、`run_analysis()`、`analysis_task` 及对应菜单/测试）尚未删除；它与 #87 的“命名后全量后台落表”不是同一条路径，是否整体下线需明确后再做跨 `result_panel`/`app` 删除。
-   - `ports.rs`、`result-panel.md` 中若仍把上述本地自定义 SQL 或普通浏览预算写成新物化主路径，继续按确认后的口径修正；历史 CHANGELOG、release notes 和时间线交接文档不回改。
+   - 【2026-12-29 已完成】删除 `editor_result_actions.rs`、`editor_result_analysis.rs`、`editor_result_view.rs` 中旧源库全量分析询问、传输预算暂停弹窗和不可达状态；本文同步标明 #86/#87 批次 sink 与任务中心才是分析主路径。
+   - 【2026-12-29 已完成】删除结果网格和页签中的“只用当前已抓行运行自定义分析 SQL”链路，包括 `ResultRequest::Analysis/AnalysisCustom`、旧 `run_analysis()`、`analysis_task`、菜单/弹窗/测试，以及随后无生产者的 `Placement::Analysis`、`ResultEntry.analysis`、`ResultSyncInput.is_analysis` 和刷新/计数/续取禁用分支。
+   - 当前用户指南已改为“命名确认后后台落表 + 洞察两阶段取数”的口径；历史 CHANGELOG、release notes、进度和时间线交接文档保留当时记录，不回改。
 
 ---
 
@@ -226,6 +226,8 @@
 - `5813e55e refactor(analysis): 删除旧源库全量分析询问链路`：删除 app 层源库全量分析询问、传输预算暂停弹窗和对应一次性请求/桥接代码；通用分段取数内核仍保留给旧洞察共享来源与普通浏览。
 - `67d6d55c test(app): 补齐结果宿主测试全局设置`：`editor_exec_pump` 与 `editor_result_view` 的窗口宿主测试在构造前补齐 `Settings` 全局，修复测试夹具缺失导致的 panic；未改生产行为。
 - `aecef242 docs(analytics): 回写旧分析询问链删除状态`：同步本文当前状态、任务复用边界和清理清单。
+- `4b2cc418 refactor(analysis): 删除旧自定义 SQL 分析入口`：删除旧菜单、请求枚举、弹窗、执行器、任务槽和对应测试；保留命名落表、源库续取、洞察取样与任务中心链路。
+- `903b53e6 refactor(analysis): 删除旧分析结果标记层`：删除无生产构造方的 `Placement::Analysis`、`ResultEntry.analysis`、`ResultSyncInput.is_analysis` 及刷新/计数/续取/全量重抓旧禁用分支。
 - 已通过的定向验证：
   - `cargo test -p rds-app --lib`：147 passed / 0 failed。
   - `cargo test -p rds-app --test editor_result --test editor_result_exec`：6 + 34 passed / 0 failed。
@@ -233,5 +235,10 @@
   - `cargo test -p rds-insight`：lib 280、`column_profile_e2e` 14、`federated_sample` 2、`ui_contract` 7，均通过。
   - `rds-workbench` lib：361 passed / 0 failed。
   - `cargo test -p rds-engine source_materialize`：退出码 0。
+- `4b2cc418` / `903b53e6` 删除后复跑：
+  - `cargo check -p rds-result-panel -p rds-app --all-targets`：通过。
+  - `cargo test -p rds-result-panel`：lib 599 passed、`scroll_bench` 1 passed、doctest 0 passed / 1 ignored。
+  - `cargo test -p rds-app --lib`：141 passed / 0 failed。
+  - `cargo test -p rds-app --test editor_result --test editor_result_exec --test editor_exec_pump --test editor_result_view`：6 + 30 + 11 + 30 passed / 0 failed。
 - 已知无关失败：`rds-workbench --test connection_render_matrix` 中 `outline_section_collapses_from_its_whole_title_row` 仍因 gpui-kit Dialog 内元素定位/已完成帧断言失败；失败栈位于连接配置弹窗，不经过结果分析物化代码。该问题应单独修复，不能算作本次删除引入的回归。
-- 尚未决定：更早的“当前已抓行 → 自定义分析 SQL → 本地桥接表结果页”链路是否整体删除；在产品口径确认前，`ResultRequest::Analysis/AnalysisCustom`、`run_analysis()`、网格/页签右键入口和对应测试保留。
+- 旧“当前已抓行 → 自定义分析 SQL → 本地桥接表结果页”链路及其结果标记层已按用户明确指令删除。`materialize_current_for_engine()` 仍服务“已完整位于本地的结果进入洞察”的桥接分支；它不是旧自定义 SQL 结果页链路，是否改为洞察确认后的后台任务属于 #88/#61 的本地来源统一切片。
