@@ -93,7 +93,7 @@ Windows 未签名、未公证：首次运行会被 SmartScreen 拦一次，选�
 - 未签名、未公证：Windows SmartScreen 会拦一次。
 - 插件安全模型只落地 H1 / H2 / H3 / H6：**H4（完整性分档 `trust_level`，需要 `Plugin` 表加列 + 迁移）与 H5（安装对话框显式揭示「sidecar 权限等同宿主」）仍未实现**。
 - 编辑器 V-1…V-8 目视项仍未走完（V-5 的自动化断言已绿，只剩「正文完整回来不闪」的肉眼确认）。
-- `tools/_archive/` 与 `.rds/tmp/` 里的历史过程产物未清理，不影响运行。
+- `target/` 与 `.rds/tmp/` 已在本版发版后清理（只留 `target/duckdb-extension-probe` 与 `dist/` 里 0.2.21 / 0.2.22 两套包供对比）；`tools/_archive/` 保留历史工具归档，不影响运行。
 
 ## 待验收（发布前真机过一遍）
 
